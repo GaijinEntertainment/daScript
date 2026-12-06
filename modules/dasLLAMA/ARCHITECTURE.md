@@ -145,7 +145,7 @@ Each companion's sections are anchored by topic; a citation spells `<doc>.md#<an
   softmax written in place), the mirror-fed window and mirror adoption
   (`ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-mirror`), the segmented window over several
   sessions' chunks (`ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-segments`), the recurrent scan over
-  half rows, and how a kernel's hot loads are addressed.
+  half rows, and how a kernel's hot loads are addressed; `ARCHITECTURE_GPU_METAL_QSA.md` - the QSA indexer on the Metal home.
 - `ARCHITECTURE_GPU_SHARED_ATTN.md` - the attention bodies both discrete homes (Vulkan and CUDA) stamp: the token
   command's attention key split, the prefill's flash-attention tile, the CUDA home's wide flash tile, the K/V mirror's block codecs (q8_0, tq4) with
   tq4's rotated basis, the batched rope store's strided k and v reads, and the FastConformer rel-position attention; `ARCHITECTURE_GPU_SHARED_DRAFTER.md` - the block drafter's tiled attention every home stamps, and Metal's matrix form of it.

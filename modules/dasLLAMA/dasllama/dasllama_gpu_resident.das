@@ -930,6 +930,7 @@ def private resident_head_decline(t : Model) : string {
     let c = t.config
     let l = c.n_layers
     if (c.n_layer_nextn != 1l) return "{c.n_layer_nextn} NextN heads (the draft command serves one)"
+    if (mtp_carry_pre(c)) return "the head reads the trunk's hidden before the final norm (the draft command hands it the normed row)"
     if (!rdec_draft_installed()) return "the tier installed no draft seat"
     if (!rdec_carry_installed()) return "the tier installed no carry landing (the draft's hidden rides it)"
     if (t.mtp_ehproj_off < 0l) return "no eh_proj plane"

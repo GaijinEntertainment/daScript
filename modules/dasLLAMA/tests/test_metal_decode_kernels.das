@@ -8,13 +8,14 @@ options persistent_heap   // a dastest root frees what it deletes only on this h
 
 require dastest/testing_boost public
 require dasllama/dasllama_kv_codec  // quantize/cvt q8kv + tq4kv rows, fwht rows, tq4_fill_signs — the codec fixtures + their dequant truth
+require dasllama/dasllama_common   // Model: the rope table's rope
 require ?das_metal dasllama/dasllama_metal_kernels  // the decode kernel set: the sq_attn family, the fused rope+KV-store family (Apple builds)
 require ?das_metal dasllama/dasllama_metal_common   // the pipeline globals the generated builders read
 require ?das_metal metal/das_metal_boost  // device/pipeline/buffer plumbing + the leak gate
 require ?das_metal _metal_kernel_common   // the MetalCell record, check_buf, the device shell
 require _attn_oracle
 require _compares   // Bar, Shape: the cells' bars
-require _kernel_oracles   // attn_q_val / attn_q_row: the query rows; rope_tab_ref: the engine's table rope by its pairing
+require _kernel_oracles   // attn_q_val / attn_q_row: the query rows; rope_tab_ref: the engine's table rope by its pairing; the indexer's picks, norm and rope, scores
 require math
 
 
@@ -27,6 +28,9 @@ require math
 // Coverage boundary: this cell exercises the f16 codec, which is the one the shared f16/f32
 // generic instantiates twice. The q8_0 and tq4 fill/accumulate stages have their own loads and
 // are gated token-for-token by the decode parity arms (arm7-q8kv / arm7b-tq4kv).
+//
+// Skips: without das_metal in the build or a Metal device every cell skips; the QSA indexer's matrix-unit score cells
+// skip by name on a box whose toolchain has no Metal-4 tensor ops (`tensor_pso_or_skip`).
 
 let HS = 64                             // head_size == threads per group; epl = HS/32 = 2
 let N_HEADS = 4
@@ -360,13 +364,21 @@ let private B_LAY = 1
 let private B_LAYSTRIDE = 4000      // element arenas (f16/f32)
 let private B_LAYSTRIDE_B = 2048    // byte arenas (q8/tq4)
 
+//! the bytes a fixture's route base counts in under `codec`: an element, or a byte under a block codec
+def private codec_unit(codec : string) : int => codec == "f32" ? 4 : codec == "f16" ? 2 : 1
+
+//! a fixture's route rows - its bases in `unit` bytes, as its oracle reads them - as the kernels read them: every base a route
+//! entry (`route_entry`), a count of the steps a kernel moves its arena planes by; `unit` untyped: the Apple half alone instantiates it
+def private route_rows(rt : array<uint4>; unit) : array<uint4>
+    => [for (r in rt); uint4(route_entry(uint64(r.x) * uint64(unit)), route_entry(uint64(r.y) * uint64(unit)), r.z, r.w)]
+
 def private build_batch_fix(codec : string; cnts : array<int>; qstride : int; var fx : BatchAttnFix) {
     let nb2 = length(cnts)
     let rowb = codec == "q8" ? NBLK * 34 : NBLK * 18
     // row spacing must clear the deepest slab: cnt <= 200 rows x KV_DIM elems (or rowb bytes)
     var easz = 90000
     for (r in range(nb2)) {
-        easz = max(easz, 500 + r * 27000 + 300 + (B_LAY + 1) * B_LAYSTRIDE + cnts[r] * KV_DIM)
+        easz = max(easz, 512 + r * 27008 + 304 + (B_LAY + 1) * B_LAYSTRIDE + cnts[r] * KV_DIM)
     }
     let basz = 92160
     if (codec == "f16") {
@@ -396,10 +408,10 @@ def private build_batch_fix(codec : string; cnts : array<int>; qstride : int; va
     raw |> resize(KV_DIM)
     unsafe {
         for (r in range(nb2)) {
-            let ebase = 500 + r * 27000
-            let bbase = 512 + r * 30000
+            let ebase = 512 + r * 27008   //! every base on a route step: 32 bytes, in halves, floats or bytes
+            let bbase = 512 + r * 30016
             fx.rt[r] = uint4(uint(codec == "q8" || codec == "tq4" ? bbase : ebase),
-                uint((codec == "q8" || codec == "tq4" ? bbase : ebase) + (codec == "q8" || codec == "tq4" ? 0 : 300)),
+                uint((codec == "q8" || codec == "tq4" ? bbase : ebase) + (codec == "q8" || codec == "tq4" ? 0 : 304)),
                 uint(codec == "q8" || codec == "tq4" ? B_LAYSTRIDE_B : B_LAYSTRIDE), uint(cnts[r]))
             let kb0 = int(fx.rt[r].x) + B_LAY * int(fx.rt[r].z)
             let vb0 = int(fx.rt[r].y) + B_LAY * int(fx.rt[r].z)
@@ -517,7 +529,8 @@ def private sq_b_gate(t : T?; var dev, queue; codec : string; cnts : array<int>;
         let kv = mc |> kv_planes(codec, fx)
         let bq = gated ? (mc |> in_(gated_batch(t, tag, fx.q, nb2, qstride, QD, HS, QD, want))) : (mc |> in_(fx.q))
         let by = mc |> out_words(nb2 * QD, -1000.0)
-        let brt = mc |> in_plain(fx.rt)
+        var inscope krt <- route_rows(fx.rt, codec_unit(codec))
+        let brt = mc |> in_plain(krt)
         let bsink = mc |> in_(plane_of(N_HEADS, sink_v))
         var ka = SqAttnBArgs(lay = uint(B_LAY), kstride = uint(quant ? NBLK : KV_DIM), nheads = uint(N_HEADS),
             kv_mul = uint(KV_MUL), hs = uint(HS), scale = scale, qstride = uint(gated ? 2 * QD : qstride),
@@ -568,7 +581,8 @@ def private sq_partb_gate(t : T?; var dev, queue; codec : string; cnts : array<i
         let bq = gated ? (mc |> in_(gated_batch(t, tag, fx.q, nb2, qstride, QD, HS, QD, want))) : (mc |> in_(fx.q))
         let bpart = mc |> out_words(nb2 * N_HEADS * nchmax * (HS + 2), -1000.0)
         let by = mc |> out_words(nb2 * QD, -1000.0)
-        let brt = mc |> in_plain(fx.rt)
+        var inscope krt <- route_rows(fx.rt, codec_unit(codec))
+        let brt = mc |> in_plain(krt)
         let bsink = mc |> in_(plane_of(N_HEADS, sink_v))
         var kap = SqAttnPartBArgs(lay = uint(B_LAY), kstride = uint(quant ? NBLK : KV_DIM), nheads = uint(N_HEADS),
             kv_mul = uint(KV_MUL), hs = uint(HS), scale = scale, qstride = uint(gated ? 2 * QD : qstride),
@@ -661,7 +675,8 @@ def private sq_d_gate(t : T?; var dev, queue; codec : string; cnts : array<int>;
         let by = mc |> out_words(nb2 * qd_row, -1000.0)
         var inscope routes <- [for (_ in range(lead)); uint4(fx.rt[0].x, fx.rt[0].y, fx.rt[0].z, 1u)]
         routes |> push_from([for (row in fx.rt); uint4(row.x, row.y, row.z, row.w / uint(rowx))])
-        let brt = mc |> in_plain(routes)
+        var inscope krt <- route_rows(routes, codec_unit(codec))
+        let brt = mc |> in_plain(krt)
         let rtoff = uint64(lead * 16)
         var kad = SqAttnDArgs(lay = uint(B_LAY), kstride = uint(quant ? NBLK * rowx : kvdim), nheads = uint(nheads),
             kv_mul = uint(kvmul), hs = uint(hs), scale = scale, qstride = uint(gated ? 2 * qd : qstride), nsgs = uint(nsgs), window = uint(window),
@@ -681,7 +696,7 @@ def private sq_d_gate(t : T?; var dev, queue; codec : string; cnts : array<int>;
                 }
             }
             stamp_run(sc, pso_c) {
-                invoke(sc.enc, enc, p, mc.buf[by], rt, rtoff, kac, mc.buf[bsink], nh * int64(halves), nr)
+                invoke(sc.enc, enc, p, mc.buf[by], 0ul, rt, rtoff, kac, mc.buf[bsink], nh * int64(halves), nr)
             }
         }
         return if (!ran)
@@ -698,7 +713,7 @@ def private sq_d_gate(t : T?; var dev, queue; codec : string; cnts : array<int>;
         let bxs = mc |> out_words(width / 32 * 8, sent)
         let ran2 = mc |> cell_record(t, "{tag} xt") $(enc : MetalComputeEncoder?) {
             stamp_run(sx, pso_x) {
-                invoke(sx.enc, enc, mc.buf[bpart], mc.buf[by2], mc.buf[brt], rtoff, kac, mc.buf[bxt], mc.buf[bxs], mc.buf[bsink], int64(nheads * halves), int64(nb2))
+                invoke(sx.enc, enc, mc.buf[bpart], mc.buf[by2], 0ul, mc.buf[brt], rtoff, kac, mc.buf[bxt], mc.buf[bxs], mc.buf[bsink], int64(nheads * halves), int64(nb2))
             }
         }
         return if (!ran2)
@@ -720,8 +735,11 @@ def private sq_d_gate(t : T?; var dev, queue; codec : string; cnts : array<int>;
 //! (`enc_attn_tilepk16_c`, `pack`) its rows off one stream, a chunk holding two rows' queries masked at different counts,
 //! the slots past the last query idle. A count under 64 runs the lanes, one off a multiple of 64 the slid-back last step,
 //! one under a piece's first key leaves that piece empty, one past 8192 gives a piece two steps; `lead` route rows sit
-//! ahead of the cell's own, as in `sq_d_gate`; `gated` (the packed stamp's) reads the q at its [q | gate] stride
-def private sq_tile_gate(t : T?; var dev, queue; pack : bool; keys : array<int>; hs, kvh, kvmul : int; lead : int = 0; gated : bool = false) {
+//! ahead of the cell's own, as in `sq_d_gate`; `gated` (the packed stamp's) reads the q at its [q | gate] stride. `all` is
+//! the all-queries form (`enc_attn_all_q_c` then `enc_attn_all16_c`) over the packed stamp's fixture: a step of 32 keys, a
+//! row group of eight rows, its queries halves
+def private sq_tile_gate(t : T?; var dev, queue; pack : bool; keys : array<int>; hs, kvh, kvmul : int; lead : int = 0; gated : bool = false;
+                         all : bool = false; tgs : int = 0) {
     let rowx = kvh * hs / KV_DIM
     let kvdim = kvh * hs
     let nheads = kvh * kvmul
@@ -732,15 +750,22 @@ def private sq_tile_gate(t : T?; var dev, queue; pack : bool; keys : array<int>;
     for (k in keys) {
         deepest = max(deepest, k)
     }
-    let pieces = int(attn_tile_pieces(int64(deepest)))
-    let tag = "sq_attn_tile{pack ? "_pk" : ""} keys={keys} hs={hs} kvh={kvh} kv_mul={kvmul} lead={lead} gated={gated}"
+    let pieces = int(attn_step_pieces(int64(deepest), int64(tgs), 1l))
+    let tag = "sq_attn_{all ? "all" : "tile"}{pack && !all ? "_pk" : ""} keys={keys} hs={hs} kvh={kvh} kv_mul={kvmul} lead={lead} gated={gated} tgs={tgs}"
     with_metal_cell(dev, queue) $(var mc : MetalCell) {
         var err : string
         let stt = stamp_of(@@enc_attn_tile16_c)
         let stp = stamp_of(@@enc_attn_tilepk16_c)
         let sc = stamp_of(@@enc_attncombd_c)
-        var pso_t = pack ? (mc |> keep_stamp(stp, err)) : (mc |> keep_stamp(stt, err))
-        let tile_ok = pso_ok(t, "{tag} tile", pso_t, err)
+        let sta = stamp_of(@@enc_attn_all16_c)
+        let stq = stamp_of(@@enc_attn_all_q_c)
+        var pso_t = all ? (mc |> keep_stamp(sta, err)) : pack ? (mc |> keep_stamp(stp, err)) : (mc |> keep_stamp(stt, err))
+        var tile_ok = pso_ok(t, "{tag} tile", pso_t, err)
+        var pso_q = pso_t
+        if (all) {
+            pso_q = mc |> keep_stamp(stq, err)
+            tile_ok = pso_ok(t, "{tag} q table", pso_q, err) && tile_ok
+        }
         var pso_c = mc |> keep_stamp(sc, err)
         return if (!pso_ok(t, "{tag} comb", pso_c, err) || !tile_ok)
         let qstride = qd + 36
@@ -760,18 +785,28 @@ def private sq_tile_gate(t : T?; var dev, queue; pack : bool; keys : array<int>;
         let bq = gated ? (mc |> in_(gated_batch(t, tag, q, nrows, qstride, qd, hs, qd, want))) : (mc |> in_(q))
         let bpart = mc |> out_words(nrows * nheads * halves * pieces * 132, -1000.0)
         let by = mc |> out_words(nrows * qd, -1000.0)
+        let rgroups = attn_all_rgroups(int64(nrows), int64(kvmul))
+        let bqh = mc |> out_words(int(attn_all_q_halves(int64(nrows), int64(kvh), int64(kvmul)) / 2l), -1000.0)
         var inscope routes <- [for (_ in range(lead)); uint4(fx.rt[0].x, fx.rt[0].y, fx.rt[0].z, 1u)]
         routes |> push_from([for (r in range(nrows)); uint4(fx.rt[pack ? 0 : r].x, fx.rt[pack ? 0 : r].y, fx.rt[pack ? 0 : r].z, uint(keys[r]))])
-        let brt = mc |> in_plain(routes)
+        var inscope krt <- route_rows(routes, 2)
+        let brt = mc |> in_plain(krt)
         let rtoff = uint64(lead * 16)
         let bsink = mc |> in_(plane_of(nheads * halves, 0.0))
         var kat = SqAttnTileArgs(lay = uint(B_LAY), layr = 0u, kstride = uint(kvdim), nheads = uint(nheads), kv_mul = uint(kvmul), hs = uint(hs),
             scale = scale, qstride = uint(gated ? 2 * qd : qstride), keys = uint(deepest), rows = uint(nrows),
-            qhs = gated ? uint(2 * hs) : 0u, gated = gated ? 1u : 0u)
+            qhs = gated ? uint(2 * hs) : 0u, gated = gated ? 1u : 0u, np = uint(pieces))
         var kac = SqAttnCombDArgs(nchmax = uint(pieces), nheads = uint(nheads * halves), hs = uint(D_HS), hass = 0u, hdiv = uint(halves))
         let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
             let (k, v, qb, p, rt) = (mc.buf[kv.x], mc.buf[kv.y], mc.buf[bq], mc.buf[bpart], mc.buf[brt])
-            if (pack) {
+            if (all) {
+                stamp_run(stq, pso_q) {
+                    invoke(stq.enc, enc, qb, 0ul, mc.buf[bqh], kat, int64(nheads), rgroups * attn_all_rows_tg(int64(kvmul)))
+                }
+                stamp_run(sta, pso_t) {
+                    invoke(sta.enc, enc, k, v, qb, p, rt, rtoff, kat, mc.buf[bqh], int64(pieces), int64(kvh), rgroups)
+                }
+            } elif (pack) {
                 stamp_run(stp, pso_t) {
                     invoke(stp.enc, enc, k, v, qb, p, rt, rtoff, kat, int64(pieces), int64(kvh) * attn_tile_pack_chunks(int64(nrows), int64(kvmul)))
                 }
@@ -781,7 +816,7 @@ def private sq_tile_gate(t : T?; var dev, queue; pack : bool; keys : array<int>;
                 }
             }
             stamp_run(sc, pso_c) {
-                invoke(sc.enc, enc, p, mc.buf[by], rt, rtoff, kac, mc.buf[bsink], int64(nheads * halves), int64(nrows))
+                invoke(sc.enc, enc, p, mc.buf[by], 0ul, rt, rtoff, kac, mc.buf[bsink], int64(nheads * halves), int64(nrows))
             }
         }
         return if (!ran)
@@ -880,6 +915,18 @@ def test_metal_attn_codec_kernels(t : T?) {
                 sq_tile_gate(t, dev, queue, true, [98, 99, 100], 256, 1, 6)
                 sq_tile_gate(t, dev, queue, true, [64, 65], 128, 2, 4)
                 sq_tile_gate(t, dev, queue, true, [98, 99, 100], 256, 1, 6, lead = 1, gated = true)
+                sq_tile_gate(t, dev, queue, true, [99, 100], 256, 1, 8, all = true)
+                sq_tile_gate(t, dev, queue, true, [21, 64, 65, 97, 98, 99, 100, 101], 256, 2, 8, all = true)
+                sq_tile_gate(t, dev, queue, true, [8290, 8291, 8300], 256, 1, 8, lead = 1, gated = true, all = true)
+                sq_tile_gate(t, dev, queue, true, [90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100], 256, 1, 8, all = true)
+                //! six q heads a K/V head: a row's heads cross a tile's edge, eight rows fill three tiles and leave the fourth empty
+                sq_tile_gate(t, dev, queue, true, [93, 94, 95, 96, 97, 98, 99, 100], 256, 4, 6, all = true)
+                sq_tile_gate(t, dev, queue, true, [99, 100, 101], 256, 1, 6, all = true)
+                sq_tile_gate(t, dev, queue, true, [8280, 8281, 8282, 8283, 8284, 8285, 8286, 8287, 8288, 8289, 8290, 8300], 256, 2, 6, lead = 1, gated = true, all = true)
+                //! a piece count under the most: 130 steps over 7 pieces is uneven shares, the short rows ending inside one
+                sq_tile_gate(t, dev, queue, true, [8290, 8291, 8300], 256, 1, 8, all = true, tgs = 7)
+                sq_tile_gate(t, dev, queue, false, [8300], 128, 1, 8, tgs = 5)
+                sq_tile_gate(t, dev, queue, true, [98, 99, 100], 256, 1, 6, tgs = 1)
                 //! a gated model's q (qwen35): the head read at its [q | gate] stride, the out under the gate's sigmoid, on every form
                 sq_codec_single_gate(t, dev, queue, "f32", 40, 0.0, false, true)
                 sq_codec_single_gate(t, dev, queue, "q8", 40, 0.0, true, true)
@@ -1078,7 +1125,7 @@ def private qkn_gate(t : T?; var dev, queue; f16dst, rows : bool; hs, nheads, kv
             tsin[k] = sin(0.017 * float((k * 5) % 83))
         }
         for (r in range(nb)) {
-            rt[r] = uint4(uint(r * 2500), uint(1000 + r * 2500), uint(laystride), uint(r + 2))
+            rt[r] = uint4(uint(r * 2496), uint(1008 + r * 2496), uint(laystride), uint(r + 2))   //! bases on a route step
         }
         var inscope want_qk := qk
         var inscope want_ka, want_va : array<float>
@@ -1121,7 +1168,8 @@ def private qkn_gate(t : T?; var dev, queue; f16dst, rows : bool; hs, nheads, kv
         let btc = mc |> in_(tcos)
         let bts = mc |> in_(tsin)
         let bw = mc |> in_(w)
-        let brt = mc |> in_plain(rt)
+        var inscope krt <- route_rows(rt, f16dst ? 2 : 4)
+        let brt = mc |> in_plain(krt)
         let bbias = mc |> in_(bias)
         let esz = f16dst ? 2ul : 4ul
         var ka = GkQknRopeArgs(qd = uint(qd), kvd = uint(kvd), hs = uint(hs), half = uint(halfr), neox = neox ? 1u : 0u, nh = uint(nheads),
@@ -1416,7 +1464,7 @@ def private rpst_b_gate(t : T?; var dev, queue; f16dst : bool; hs, nheads, kv_mu
             tsin[k] = sin(0.011 * float((k * 7) % 97))
         }
         for (r in range(nb)) {
-            rt[r] = uint4(uint(r * 2500), uint(1000 + r * 2500), uint(laystride), uint(r + 2))
+            rt[r] = uint4(uint(r * 2496), uint(1008 + r * 2496), uint(laystride), uint(r + 2))   //! bases on a route step
         }
         // CPU: per row, bias -> rope q in the fused row, rope k -> the k arena, v third + bias -> the
         // v arena. Whole arenas compare against sentinel-filled expectations — stray writes are reds.
@@ -1453,7 +1501,8 @@ def private rpst_b_gate(t : T?; var dev, queue; f16dst : bool; hs, nheads, kv_mu
         let bva = f16dst ? (mc |> out_words(asz, float16(-1000.0))) : (mc |> out_words(asz, -1000.0))
         let btc = mc |> in_(tcos)
         let bts = mc |> in_(tsin)
-        let brt = mc |> in_plain(rt)
+        var inscope krt <- route_rows(rt, f16dst ? 2 : 4)
+        let brt = mc |> in_plain(krt)
         let bbias = mc |> in_(bias)
         var ka = gk_rope_kv_args(int64(qd), int64(kvd), int64(hs), int64(npairs_q), int64(npairs), neox, hasbias, int64(rot),
             0l, 0l, int64(nb), int64(qstride), int64(qstride), int64(rot / 2), int64(lay))
@@ -1550,7 +1599,8 @@ def private rpst_bq8_gate(t : T?; var dev, queue; hs, nheads, kv_mul, nb : int; 
         let barena = mc |> out_words(asz, uint8(0xA5))
         let btc = mc |> in_(tcos)
         let bts = mc |> in_(tsin)
-        let brt = mc |> in_plain(rt)
+        var inscope krt <- route_rows(rt, 1)
+        let brt = mc |> in_plain(krt)
         let bbias = mc |> in_(bias)
         var ka = RopeStoreBQ8Args(lay = uint(lay), nblk = uint(nblk), qd = uint(qd), head_size = uint(hs),
             npairs_q = uint(npairs_q), qstride = uint(qstride), neox = neox ? 1u : 0u, has_bias = hasbias ? 1u : 0u, rot = uint(rot),
@@ -1655,7 +1705,8 @@ def private rpst_btq4_gate(t : T?; var dev, queue; hs, nheads, kv_mul, nb : int;
         let btc = mc |> in_(tcos)
         let bts = mc |> in_(tsin)
         let bsg = mc |> in_(signs)
-        let brt = mc |> in_plain(rt)
+        var inscope krt <- route_rows(rt, 1)
+        let brt = mc |> in_plain(krt)
         let bbias = mc |> in_(bias)
         var ka = RopeStoreBTq4Args(lay = uint(lay), qd = uint(qd), head_size = uint(hs), nheads = uint(nheads),
             kv_mul = uint(kv_mul), qstride = uint(qstride), neox = neox ? 1u : 0u, has_bias = hasbias ? 1u : 0u, rot = uint(rot),
@@ -1776,6 +1827,12 @@ def test_metal_attn_tile_gates(t : T?) {
             t |> equal(attn_tile_pieces(65l), 2l, "a key past it opens the second")
             t |> equal(attn_tile_pieces(8192l), 128l, "128 steps are 128 pieces")
             t |> equal(attn_tile_pieces(100000l), 128l, "the cap holds past them")
+            t |> equal(attn_step_pieces(100000l, 0l, 2l), 128l, "no raced count: the most pieces")
+            t |> equal(attn_step_pieces(100000l, 188l, 2l), 94l, "a raced count shared over the grid's other dimensions")
+            t |> equal(attn_step_pieces(100000l, 240l, 4l), 60l, "... a larger factor, fewer pieces")
+            t |> equal(attn_step_pieces(100000l, 188l, 400l), 1l, "a factor past the count is one piece")
+            t |> equal(attn_step_pieces(1000l, 188l, 2l), 16l, "a row with fewer steps than the count keeps a step a piece")
+            t |> equal(attn_step_pieces(100000l, 1000l, 2l), 128l, "a count past the plane's depth keeps the most")
             t |> equal(attn_d_entries(16l, 0l), 16l, "no tile stamp: the fused form's groups")
             t |> equal(attn_d_entries(16l, 8192l), 128l, "the tile form's pieces where they are more")
             t |> equal(attn_d_entries(16l, 200l), 16l, "the fused form's groups where they are more")
@@ -1855,6 +1912,864 @@ def test_metal_rope_store_kernels(t : T?) {
             }
         } else {
             t |> skip("das_metal is not built on this platform; rope-store kernel checks skipped")
+        }
+    }
+}
+
+// The QSA indexer's kernels (`MetalQsaProj` .. `MetalQsaSelect`, `MetalSqAttnGatherF16`) against CPU forms written from the
+// indexer's math, one stream's rows at consecutive positions: Flash-Next's indexer shape (a key of 128, four query heads, a
+// block of four positions, 512 blocks kept), the rope partial over 64 dims through a table.
+
+let private QSA_HS = 128
+let private QSA_NH = 4
+let private QSA_NOUT = QSA_HS + QSA_NH * QSA_HS
+let private QSA_RATIO = 4
+let private QSA_ROT = 64
+let private QSA_CROW = QSA_ROT / 2   //! a rope table row: the rotated pairs
+let private QSA_LEAD = 16     //! the elements ahead of a plane bound at an offset, read by no right bind
+let private QSA_EPS = 1e-6
+let private QSA_KEEP = 512
+let private QSA_SLOT = 1      //! every cell's planes hold two slots and the dispatch takes the second
+let private BAR_QSA_F32 = Bar(rel = 1e-5, abs_floor = 1e-5)    //! an f32 row against its double form: a few ulps of its sums
+let private BAR_QSA_HALF = Bar(rel = 1e-3, abs_floor = 1e-3, poison_scaled = true)   //! a pooled key stored as a half: one half step off the double form's rounding
+
+//! a float in [lo, hi) off a 24-bit hash of `i` and `salt`
+def private qsa_rand(i, salt : int; lo, hi : float) : float {
+    var h = uint(i) * 2654435761u + uint(salt) * 40503u + 0x9E3779B9u
+    h = (h ^ (h >> 16u)) * 0x7feb352du
+    h = (h ^ (h >> 15u)) * 0x846ca68bu
+    h = h ^ (h >> 16u)
+    return lo + (hi - lo) * float(h >> 8u) / 16777216.0
+}
+
+struct private QsaTables {
+    c : array<float>
+    s : array<float>
+}
+
+//! the rope table's cos and sin planes for positions [0, npos), `QSA_LEAD` NaN ahead: `QSA_CROW` floats a position, the pad NaN,
+//! pair j's angle the partial NeoX rope's over `QSA_ROT` dims at theta 1e7
+def private qsa_tables(npos : int) : QsaTables {
+    var c <- [for (_ in range(QSA_LEAD + npos * QSA_CROW)); NAN_SENTINEL]
+    var s <- [for (_ in range(QSA_LEAD + npos * QSA_CROW)); NAN_SENTINEL]
+    for (p in range(npos)) {
+        for (j in range(QSA_ROT / 2)) {
+            let ang = double(p) / pow(1.0e7lf, double(2 * j) / double(QSA_ROT))
+            c[QSA_LEAD + p * QSA_CROW + j] = float(cos(ang))
+            s[QSA_LEAD + p * QSA_CROW + j] = float(sin(ang))
+        }
+    }
+    return <- QsaTables(c <- c, s <- s)
+}
+
+//! a gain row of `QSA_HS` behind `QSA_LEAD` NaN
+def private qsa_gain(salt : int) : array<float> => <- [for (i in range(QSA_LEAD + QSA_HS)); i < QSA_LEAD ? NAN_SENTINEL : qsa_rand(i, salt, 0.5, 1.5)]
+
+//! row `v` RMS-normed under `gain` and rotated to position `pos` off the tables, in place (`qsa_norm_rope_ref`)
+def private qsa_row_norm_rope(var v : array<float>; gain : array<float>; tb : QsaTables; pos : int) {
+    qsa_norm_rope_ref(v, 0, QSA_HS, QSA_ROT, gain, QSA_LEAD, QSA_EPS, tb.c, tb.s, QSA_LEAD + pos * QSA_CROW)
+}
+
+//! the indexer kernels' arguments for `rows` rows from `pos0` over planes of `seq` positions a slot; untyped, so it
+//! instantiates only inside the Apple static_if
+def private qsa_args(pos0, rows, seq)
+    => GkQsaArgs(dim = 2560u, hs = uint(QSA_HS), nh = uint(QSA_NH), ratio = uint(QSA_RATIO), keep = uint(QSA_KEEP), pos0 = uint(pos0),
+        rows = uint(rows), rbase = uint(QSA_SLOT * seq * QSA_HS), pbase = uint(QSA_SLOT * (seq / QSA_RATIO) * QSA_HS),
+        prow = uint(QSA_NOUT), half = uint(QSA_ROT / 2), eps = QSA_EPS, wscale = 1.0 / sqrt(float(QSA_HS)))
+
+//! The projection over the slot's 640 half rows of 2560 against the double dot, within the f32 sum's envelope; the weights
+//! bound at the second slot's rows, the first slot's outputs outside the bar (the bind's control). The columns start at x's
+//! second row, its first NaN, and land from y's second row, its first left at the sentinel
+def private qsa_proj_gate(t : T?; var dev, queue; rows : int) {
+    let dim = 2560
+    let tag = "qsa_proj rows={rows}"
+    with_metal_cell(dev, queue) $(var mc : MetalCell) {
+        var err : string
+        let st = stamp_of(@@enc_qsa_rows_gemv)
+        var pso = mc |> keep_stamp(st, err)
+        return if (!pso_ok(t, tag, pso, err))
+        var inscope wh <- probe_halves(2 * QSA_NOUT * dim, 0x2468aceu, 1.0)
+        var inscope x <- [for (i in range((1 + rows) * dim)); i < dim ? NAN_SENTINEL : qsa_rand(i, 11, -1.0, 1.0)]
+        let bw = mc |> in_plain(wh)
+        let bx = mc |> in_plain(x)
+        let by = mc |> out_words((1 + rows) * QSA_NOUT, -1000.0)
+        var ka = GkRouterArgs(ne = uint(QSA_NOUT), dim = uint(dim), woff = uint(QSA_NOUT * dim), ncols = uint(rows), col0 = 1u)
+        let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
+            stamp_run(st, pso) {
+                invoke(st.enc, enc, mc.buf[bw], mc.buf[bx], mc.buf[by], ka, int64(QSA_NOUT), int64(rows))
+            }
+        }
+        return if (!ran)
+        var inscope xs <- [for (i in range(rows * dim)); x[dim + i]]
+        var inscope ref <- dense_ref_env(rows, dim, QSA_NOUT, xs) $(j; var w) {
+            for (c in range(dim)) {
+                w[c] = float(wh[(QSA_NOUT + j) * dim + c])
+            }
+        }
+        var inscope want <- [for (i in range((1 + rows) * QSA_NOUT)); i < QSA_NOUT ? -1000.0 : ref.want[i - QSA_NOUT]]
+        var inscope env <- [for (i in range((1 + rows) * QSA_NOUT)); i < QSA_NOUT ? 0.0 : ref.env[i - QSA_NOUT]]
+        check_buf(t, tag, mc.buf[by], want, staged_bar(0, dim, env), Shape(row_width = QSA_NOUT), env)
+        var inscope ctl <- dense_ref_env(rows, dim, QSA_NOUT, xs) $(j; var w) {
+            for (c in range(dim)) {
+                w[c] = float(wh[j * dim + c])
+            }
+        }
+        var inscope got <- buf_download(mc.buf[by], (1 + rows) * QSA_NOUT, type<float>)
+        var inscope ctl_full <- [for (i in range((1 + rows) * QSA_NOUT)); i < QSA_NOUT ? -1000.0 : ctl.want[i - QSA_NOUT]]
+        check_exceeds(t, "{tag}: against the first slot's rows (the weight bind's control)", got, ctl_full, Bar(rel = 1e-2))
+    }
+}
+
+//! The raw keys and the pooled blocks of `rows` rows from `pos0`: the raw plane bit for bit the rows' halves over what it held,
+//! and each block a row completes the double form's mean of its members as stored, normed and roped, within a half step. The
+//! plane holds a junk value at and past `pos0`, so the pool of a block whose members straddle the dispatch reads them off the
+//! projected rows - the same block over the plane's junk members outside the bar is the control. The dispatch's rows sit from
+//! projected row `row0`, the rows ahead of it NaN
+def private qsa_key_gate(t : T?; var dev, queue; pos0, rows : int; row0 : int = 0) {
+    let cap = 64
+    let nblk = cap / QSA_RATIO
+    let tag = "qsa_key pos0={pos0} rows={rows} row0={row0}"
+    with_metal_cell(dev, queue) $(var mc : MetalCell) {
+        var err : string
+        let st = stamp_of(@@enc_qsa_key)
+        var pso = mc |> keep_stamp(st, err)
+        return if (!pso_ok(t, tag, pso, err))
+        let lead = row0 * QSA_NOUT
+        var inscope y <- [for (i in range(lead + rows * QSA_NOUT)); i < lead ? NAN_SENTINEL : qsa_rand(i - lead, 23 + pos0, -2.0, 2.0)]
+        let rlen = QSA_LEAD + 2 * cap * QSA_HS
+        var inscope raw0 : array<float>
+        raw0 |> resize(rlen)
+        for (i in range(rlen)) {
+            let p = ((i - QSA_LEAD) / QSA_HS) % cap
+            raw0[i] = i < QSA_LEAD ? -7.0 : (p < pos0 ? float(float16(qsa_rand(i, 5, -2.0, 2.0))) : 9.0 + float(i % 7))
+        }
+        var inscope rawh <- [for (v in raw0); float16(v)]
+        let plen = QSA_LEAD + 2 * nblk * QSA_HS
+        var inscope gain <- qsa_gain(31)
+        var inscope tb <- qsa_tables(cap)
+        let by = mc |> in_plain(y)
+        let braw = mc |> in_plain(rawh)
+        let bpool = mc |> out_words(plen, float16(-1000.0))
+        let bc = mc |> in_plain(tb.c)
+        let bs = mc |> in_plain(tb.s)
+        let bg = mc |> in_plain(gain)
+        var qa = qsa_args(pos0, rows, cap)
+        qa.row0 = uint(row0)
+        let hb = uint64(QSA_LEAD * 2)
+        let fb = uint64(QSA_LEAD * 4)
+        let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
+            stamp_run(st, pso) {
+                invoke(st.enc, enc, mc.buf[by], mc.buf[braw], hb, mc.buf[bpool], hb, mc.buf[bg], fb, mc.buf[bc], fb, mc.buf[bs], fb, qa, int64(rows))
+            }
+        }
+        return if (!ran)
+        var inscope raw_want := raw0
+        for (r in range(rows)) {
+            for (i in range(QSA_HS)) {
+                raw_want[QSA_LEAD + (QSA_SLOT * cap + pos0 + r) * QSA_HS + i] = float(float16(y[lead + r * QSA_NOUT + i]))
+            }
+        }
+        check_buf_h(t, "{tag} raw", mc.buf[braw], raw_want, BAR_EXACT, Shape(row_width = QSA_HS))
+        var inscope pool_want <- [for (_ in range(plen)); -1000.0]
+        var inscope pool_ctl := pool_want
+        var pooled = 0
+        for (r in range(rows)) {
+            let p = pos0 + r
+            continue if ((p + 1) % QSA_RATIO != 0)
+            pooled++
+            let b = p / QSA_RATIO
+            for (side in range(2)) {   //! 0: the truth; 1: every member read off the plane as it stood
+                var inscope x <- [for (_ in range(QSA_HS)); 0.0lf]
+                for (m in range(QSA_RATIO)) {
+                    let pm = b * QSA_RATIO + m
+                    for (i in range(QSA_HS)) {
+                        x[i] += double(pm >= pos0 && side == 0 ? float(float16(y[lead + (pm - pos0) * QSA_NOUT + i]))
+                            : raw0[QSA_LEAD + (QSA_SLOT * cap + pm) * QSA_HS + i])
+                    }
+                }
+                for (i in range(QSA_HS)) {
+                    x[i] /= double(QSA_RATIO)
+                }
+                var inscope o <- [for (v in x); float(v)]
+                qsa_row_norm_rope(o, gain, tb, b * QSA_RATIO)
+                for (i in range(QSA_HS)) {
+                    let at = QSA_LEAD + (QSA_SLOT * nblk + b) * QSA_HS + i
+                    if (side == 0) {
+                        pool_want[at] = float(float16(o[i]))
+                    } else {
+                        pool_ctl[at] = float(float16(o[i]))
+                    }
+                }
+            }
+        }
+        check_buf_h(t, "{tag} pool", mc.buf[bpool], pool_want, BAR_QSA_HALF, Shape(row_width = QSA_HS))
+        if (pooled > 0) {
+            var inscope ph <- buf_download(mc.buf[bpool], plen, type<float16>)
+            var inscope pf <- [for (h in ph); float(h)]
+            check_exceeds(t, "{tag}: the pool over the plane's junk members (the straddle's control)", pf, pool_ctl, BAR_QSA_HALF)
+        }
+    }
+}
+
+//! The query heads of `rows` rows from `pos0`, in place in the projected rows from row `row0`, against the double form's norm
+//! and rope, every key and the rows ahead of `row0` as they were; each row's heads at the next position are the control
+def private qsa_query_gate(t : T?; var dev, queue; pos0, rows : int; row0 : int = 0) {
+    let tag = "qsa_query pos0={pos0} rows={rows} row0={row0}"
+    with_metal_cell(dev, queue) $(var mc : MetalCell) {
+        var err : string
+        let st = stamp_of(@@enc_qsa_query)
+        var pso = mc |> keep_stamp(st, err)
+        return if (!pso_ok(t, tag, pso, err))
+        let lead = row0 * QSA_NOUT
+        var inscope y <- [for (i in range(lead + rows * QSA_NOUT)); i < lead ? -7.0 : qsa_rand(i - lead, 41 + pos0, -2.0, 2.0)]
+        var inscope gain <- qsa_gain(43)
+        var inscope tb <- qsa_tables(pos0 + rows + 2)
+        let by = mc |> in_plain(y)
+        let bc = mc |> in_plain(tb.c)
+        let bs = mc |> in_plain(tb.s)
+        let bg = mc |> in_plain(gain)
+        var qa = qsa_args(pos0, rows, 64)
+        qa.row0 = uint(row0)
+        let fb = uint64(QSA_LEAD * 4)
+        let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
+            stamp_run(st, pso) {
+                invoke(st.enc, enc, mc.buf[by], mc.buf[bg], fb, mc.buf[bc], fb, mc.buf[bs], fb, qa, int64(QSA_NH * rows))
+            }
+        }
+        return if (!ran)
+        var inscope want := y
+        var inscope ctl := y
+        for (r in range(rows)) {
+            for (h in range(QSA_NH)) {
+                let at = lead + r * QSA_NOUT + QSA_HS + h * QSA_HS
+                var inscope o <- [for (i in range(QSA_HS)); y[at + i]]
+                var inscope o1 := o
+                qsa_row_norm_rope(o, gain, tb, pos0 + r)
+                qsa_row_norm_rope(o1, gain, tb, pos0 + r + 1)
+                for (i in range(QSA_HS)) {
+                    want[at + i] = o[i]
+                    ctl[at + i] = o1[i]
+                }
+            }
+        }
+        check_buf(t, tag, mc.buf[by], want, BAR_QSA_F32, Shape(row_width = QSA_NOUT))
+        var inscope got <- buf_download(mc.buf[by], length(want), type<float>)
+        check_exceeds(t, "{tag}: the heads at the next position (the rope position's control)", got, ctl, BAR_QSA_F32)
+    }
+}
+
+//! The scores of `rows` rows from `pos0` - the queries in the projected rows from row `row0`, the keys between them NaN - each
+//! row's seen blocks against the double form, every other block of its row -1, the rows past the dispatch at the sentinel; the
+//! scores without the heads' rectification are the control
+def private qsa_score_gate(t : T?; var dev, queue; pos0, rows : int; row0 : int = 0) {
+    let cap = 256
+    let nblk = cap / QSA_RATIO
+    let sw = nblk + 6
+    let tag = "qsa_score pos0={pos0} rows={rows} row0={row0}"
+    with_metal_cell(dev, queue) $(var mc : MetalCell) {
+        var err : string
+        let st = stamp_of(@@enc_qsa_score)
+        var pso = mc |> keep_stamp(st, err)
+        return if (!pso_ok(t, tag, pso, err))
+        var inscope ph <- probe_halves(QSA_LEAD + 2 * nblk * QSA_HS, 0x1357bdfu, 1.0)
+        for (i in range(QSA_LEAD)) {
+            ph[i] = float16(NAN_SENTINEL)
+        }
+        var inscope y <- [for (i in range((row0 + rows) * QSA_NOUT)); i < row0 * QSA_NOUT || i % QSA_NOUT < QSA_HS ? NAN_SENTINEL : qsa_rand(i, 53, -1.0, 1.0)]
+        let bq = mc |> in_plain(y)
+        let bp = mc |> in_plain(ph)
+        let bs = mc |> out_words((rows + 1) * sw, -1000.0)
+        var qa = qsa_args(pos0, rows, cap)
+        qa.cap = uint(sw)
+        qa.row0 = uint(row0)
+        let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
+            stamp_run(st, pso) {
+                invoke(st.enc, enc, mc.buf[bq], mc.buf[bp], uint64(QSA_LEAD * 2), mc.buf[bs], qa, int64(rows * sw))
+            }
+        }
+        return if (!ran)
+        var inscope want <- [for (i in range((rows + 1) * sw)); i < rows * sw ? -1.0 : -1000.0]
+        var inscope ctl := want
+        for (r in range(rows)) {
+            let seen = (pos0 + r + 1) / QSA_RATIO
+            for (b in range(seen)) {
+                let s = qsa_score_ref(y, (row0 + r) * QSA_NOUT + QSA_HS, QSA_NH, QSA_HS, ph, QSA_LEAD + (QSA_SLOT * nblk + b) * QSA_HS)
+                want[r * sw + b] = s.sc
+                ctl[r * sw + b] = s.lin
+            }
+        }
+        check_buf(t, tag, mc.buf[bs], want, BAR_QSA_F32, Shape(row_width = sw))
+        var inscope got <- buf_download(mc.buf[bs], (rows + 1) * sw, type<float>)
+        check_exceeds(t, "{tag}: the scores without the heads' rectification (its control)", got, ctl, BAR_QSA_F32)
+    }
+}
+
+let private BAR_QSA_MT_HALF = Bar(rel = 2e-3, abs_floor = 2e-3)   //! a query head rounded to half: a half step of each product, summed
+
+//! The matrix-unit scores' fixture: `rows` rows from `pos0`, the queries `row0` projected rows in among NaN keys and NaN lead
+//! rows, every slot's pooled keys behind a NaN lead and the plane's blocks past the deepest row's seen line NaN
+struct private QsaMtFix {
+    cap : int       //! the scores a row: the deepest row's seen blocks and one more, to a whole 32
+    nblk : int      //! a slot's blocks
+    y : array<float>
+    ph : array<float16>
+}
+
+def private qsa_mt_fix(pos0, rows, row0) : QsaMtFix {   //! untyped: the Apple half alone instantiates it
+    let seenmax = (pos0 + rows) / QSA_RATIO
+    let cap = (seenmax + 32) / 32 * 32
+    let nblk = cap + 16
+    var ph <- probe_halves(QSA_LEAD + 2 * nblk * QSA_HS, 0x1357bdfu, 1.0)
+    for (i in range(length(ph))) {
+        let b = (i - QSA_LEAD) / QSA_HS - QSA_SLOT * nblk
+        if (i < QSA_LEAD || b >= seenmax) {
+            ph[i] = float16(NAN_SENTINEL)
+        }
+    }
+    var y <- [for (i in range((row0 + rows) * QSA_NOUT)); i < row0 * QSA_NOUT || i % QSA_NOUT < QSA_HS ? NAN_SENTINEL : qsa_rand(i, 59 + pos0, -1.0, 1.0)]
+    return <- QsaMtFix(cap = cap, nblk = nblk, y <- y, ph <- ph)
+}
+
+//! the scores of the fixture `fx` through `pso`, dispatched by `run` (a score stamp's dispatch over the bound rows, keys and
+//! scores), into a fresh plane of `rows + 1` rows at the sentinel: the scores read back, empty where the dispatch did not run
+def private qsa_mt_run(t : T?; var mc; tag : string; st : auto(ST); var pso; fx : QsaMtFix; pos0, rows, row0 : int;
+                       run : block<(enc : MetalComputeEncoder?; by, bp, bs : MetalBuffer?; var qa : GkQsaArgs) : void>) : array<float> {
+    var got : array<float>
+    let bq = mc |> in_plain(fx.y)
+    let bp = mc |> in_plain(fx.ph)
+    let bs = mc |> out_words((rows + 1) * fx.cap, -1000.0)
+    var qa = qsa_args(pos0, rows, fx.nblk * QSA_RATIO)
+    qa.cap = uint(fx.cap)
+    qa.row0 = uint(row0)
+    let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
+        stamp_run(st, pso) {
+            invoke(run, enc, mc.buf[bq], mc.buf[bp], mc.buf[bs], qa)
+        }
+    }
+    if (ran) {
+        got <- buf_download(mc.buf[bs], (rows + 1) * fx.cap, type<float>)
+    }
+    return <- got
+}
+
+//! The matrix-unit scores (`enc_qsa_score_mt`) of `rows` rows from `pos0`, the queries `row0` projected rows in, the keys at a
+//! slot past a NaN lead: each row's seen blocks against the double form over the queries rounded to half, every other block
+//! of its row -1, the row past the dispatch at the sentinel; the scores without the heads' rectification are the control. A
+//! box whose toolchain has no Metal 4 tensor ops skips by name
+def private qsa_score_mt_gate(t : T?; var dev, queue; pos0, rows : int; row0 : int = 0) {
+    let tag = "qsa_score_mt pos0={pos0} rows={rows} row0={row0}"
+    with_metal_cell(dev, queue) $(var mc : MetalCell) {
+        var err : string
+        let st = stamp_of(@@enc_qsa_score_mt)
+        var pso = mc |> keep_stamp(st, err)
+        return if (!tensor_pso_or_skip(t, tag, pso, dev, err))
+        var inscope fx <- qsa_mt_fix(pos0, rows, row0)
+        var inscope got <- qsa_mt_run(t, mc, tag, st, pso, fx, pos0, rows, row0) $(enc; by, bp, bs; qa) {
+            invoke(st.enc, enc, by, bp, uint64(QSA_LEAD * 2), bs, qa, int64(fx.cap), int64(rows))
+        }
+        return if (empty(got))
+        let cap = fx.cap
+        var inscope yh <- [for (v in fx.y); float(float16(v))]
+        var inscope want <- [for (i in range((rows + 1) * cap)); i < rows * cap ? -1.0 : -1000.0]
+        var inscope ctl := want
+        for (r in range(rows)) {
+            let seen = (pos0 + r + 1) / QSA_RATIO
+            for (b in range(seen)) {
+                let s = qsa_score_ref(yh, (row0 + r) * QSA_NOUT + QSA_HS, QSA_NH, QSA_HS, fx.ph, QSA_LEAD + (QSA_SLOT * fx.nblk + b) * QSA_HS)
+                want[r * cap + b] = s.sc
+                ctl[r * cap + b] = s.lin
+            }
+        }
+        check(t, tag, got, want, BAR_QSA_F32, Shape(row_width = cap))
+        check_exceeds(t, "{tag}: the scores without the heads' rectification (its control)", got, ctl, BAR_QSA_F32)
+    }
+}
+
+//! The matrix-unit scores against the stamp's over the same rows: the queries' half rounding within its bound, every -1 alike
+def private qsa_score_mt_vs_stamp(t : T?; var dev, queue; pos0, rows : int) {
+    let tag = "qsa_score_mt vs stamp pos0={pos0} rows={rows}"
+    with_metal_cell(dev, queue) $(var mc : MetalCell) {
+        var err : string
+        let smt = stamp_of(@@enc_qsa_score_mt)
+        var pmt = mc |> keep_stamp(smt, err)
+        return if (!tensor_pso_or_skip(t, tag, pmt, dev, err))
+        let sst = stamp_of(@@enc_qsa_score)
+        var pst = mc |> keep_stamp(sst, err)
+        return if (!pso_ok(t, tag, pst, err))
+        var inscope fx <- qsa_mt_fix(pos0, rows, 1)
+        var inscope got <- qsa_mt_run(t, mc, tag, smt, pmt, fx, pos0, rows, 1) $(enc; by, bp, bs; qa) {
+            invoke(smt.enc, enc, by, bp, uint64(QSA_LEAD * 2), bs, qa, int64(fx.cap), int64(rows))
+        }
+        var inscope ref <- qsa_mt_run(t, mc, "{tag} (the stamp)", sst, pst, fx, pos0, rows, 1) $(enc; by, bp, bs; qa) {
+            invoke(sst.enc, enc, by, bp, uint64(QSA_LEAD * 2), bs, qa, int64(rows * fx.cap))
+        }
+        return if (empty(got) || empty(ref))
+        let n = rows * fx.cap   //! the sentinel row is the gate cells' to hold: its -1000 would swallow a relative poison
+        var inscope got_rows <- [for (i in range(n)); got[i]]
+        var inscope ref_rows <- [for (i in range(n)); ref[i]]
+        check(t, tag, got_rows, ref_rows, BAR_QSA_MT_HALF, Shape(row_width = fx.cap))
+    }
+}
+
+enum private QsaScores {
+    spread      //! 24-bit random scores in [0, 4)
+    quarters    //! multiples of a quarter in [0, 2): many ties at the bar
+    equal       //! every score 0.5
+    zeros       //! 300 random scores, the rest 0: the bar at zero
+}
+
+//! `rows` rows' scores from `pos0`, `sw` a row, of `kind`; past a row's seen blocks huge, so a select reading them misses
+def private qsa_select_scores(pos0, rows, sw : int; kind : QsaScores) : array<float> {
+    var sc : array<float>
+    sc |> resize(rows * sw)
+    for (r in range(rows)) {
+        let seen = (pos0 + r + 1) / QSA_RATIO
+        for (b in range(sw)) {
+            let i = r * sw + b
+            var v = qsa_rand(i, 61, 0.0, 4.0)
+            if (kind == QsaScores.quarters) {
+                v = floor(qsa_rand(i, 67, 0.0, 8.0)) * 0.25
+            } elif (kind == QsaScores.equal) {
+                v = 0.5
+            } elif (kind == QsaScores.zeros) {
+                v = (b * 7919) % seen < 300 ? qsa_rand(i, 71, 0.01, 4.0) : 0.0
+            }
+            sc[i] = b < seen ? v : 1.0e30
+        }
+    }
+    return <- sc
+}
+
+//! The bit masks of `rows` rows from `pos0` (`MetalQsaSelectBits`) against the CPU picks, word for word: a row's `sw / 32`
+//! words from row `lrow0`, the sentinel ahead of `lrow0` and in the guard words past the last row - a row with fewer words
+//! than the threadgroup's threads whose threads all wrote would overrun into both. The control: each row against the next
+//! row's picks
+def private qsa_select_bits_gate(t : T?; var dev, queue; pos0, rows : int; kind : QsaScores; lrow0 : int = 0) {
+    let seen_max = (pos0 + rows) / QSA_RATIO
+    let sw = (seen_max + 32) / 32 * 32   //! `qsa_score_cap`: the seen blocks and one more, to a whole 32
+    let mw = sw / 32
+    let guard = 1100   //! words past the last row: more than a row's threads
+    let sent = 0xDEADBEEFu
+    let tag = "qsa_select_bits pos0={pos0} rows={rows} scores={kind} lrow0={lrow0}"
+    with_metal_cell(dev, queue) $(var mc : MetalCell) {
+        var err : string
+        let st = stamp_of(@@enc_qsa_select_bits)
+        var pso = mc |> keep_stamp(st, err)
+        return if (!pso_ok(t, tag, pso, err))
+        var inscope sc <- qsa_select_scores(pos0, rows, sw, kind)
+        let bs = mc |> in_plain(sc)
+        let nw = (lrow0 + rows) * mw + guard
+        let bm = mc |> out_words(nw, sent)
+        var qa = qsa_args(pos0, rows, 4 * sw)
+        qa.cap = uint(sw)
+        qa.row0 = uint(lrow0)
+        let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
+            stamp_run(st, pso) {
+                invoke(st.enc, enc, mc.buf[bs], mc.buf[bm], qa, int64(rows))
+            }
+        }
+        return if (!ran)
+        var inscope want <- [for (_ in range(nw)); sent]
+        var inscope ctl := want
+        for (r in range(rows)) {
+            let seen = (pos0 + r + 1) / QSA_RATIO
+            for (w in range(mw)) {
+                want[(lrow0 + r) * mw + w] = 0u
+                ctl[(lrow0 + r) * mw + w] = 0u
+            }
+            var inscope picks <- qsa_picks_ref(sc, r * sw, seen, QSA_KEEP, false)
+            for (b in picks) {
+                want[(lrow0 + r) * mw + b / 32] |= 1u << uint(b % 32)
+            }
+            if (r + 1 < rows) {
+                let seen1 = (pos0 + r + 2) / QSA_RATIO
+                var inscope next <- qsa_picks_ref(sc, (r + 1) * sw, seen1, QSA_KEEP, false)
+                for (b in next) {
+                    ctl[(lrow0 + r) * mw + b / 32] |= 1u << uint(b % 32)
+                }
+            }
+        }
+        check_buf_exact(t, tag, mc.buf[bm], want)
+        if (rows > 1) {
+            var inscope got <- buf_download(mc.buf[bm], nw, type<uint>)
+            t |> success(mismatch_exact(got, ctl) > 0, "{tag}: the masks differ from the next row's picks (the compare's control)")
+        }
+    }
+}
+
+//! The pick lists of `rows` rows from `pos0` against the CPU form (`qsa_kept_list`: the kept blocks, then the unfinished one),
+//! word for word, the sentinel past each row's list; the scores past a row's seen blocks are huge, so a select reading them
+//! misses. The control: the ties at the bar taken last-first where a row keeps fewer than it sees, else the row's kept blocks
+//! in descending order
+def private qsa_select_gate(t : T?; var dev, queue; pos0, rows : int; kind : QsaScores; lrow0 : int = 0) {
+    let seen_max = (pos0 + rows) / QSA_RATIO
+    let sw = seen_max + 5
+    let lw = QSA_KEEP + 3
+    let sent = 0xDEADBEEFu
+    let tag = "qsa_select pos0={pos0} rows={rows} scores={kind} lrow0={lrow0}"
+    with_metal_cell(dev, queue) $(var mc : MetalCell) {
+        var err : string
+        let st = stamp_of(@@enc_qsa_select)
+        var pso = mc |> keep_stamp(st, err)
+        return if (!pso_ok(t, tag, pso, err))
+        var inscope sc <- qsa_select_scores(pos0, rows, sw, kind)
+        let bs = mc |> in_plain(sc)
+        let bl = mc |> out_words((lrow0 + rows) * lw, sent)
+        var qa = qsa_args(pos0, rows, 4 * sw)
+        qa.cap = uint(sw)
+        qa.lw = uint(lw)
+        qa.row0 = uint(lrow0)
+        let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
+            stamp_run(st, pso) {
+                invoke(st.enc, enc, mc.buf[bs], mc.buf[bl], qa, int64(rows))
+            }
+        }
+        return if (!ran)
+        var inscope want <- [for (_ in range((lrow0 + rows) * lw)); sent]
+        var inscope ctl := want
+        for (r in range(rows)) {
+            let lb = (lrow0 + r) * lw   //! the row's list: the rows ahead of `lrow0` keep their sentinel
+            let keys = pos0 + r + 1
+            let seen = keys / QSA_RATIO
+            var inscope picks <- qsa_picks_ref(sc, r * sw, seen, QSA_KEEP, false)
+            let cut = kind != QsaScores.spread && seen > QSA_KEEP
+            var inscope other <- qsa_picks_ref(sc, r * sw, seen, QSA_KEEP, cut)
+            let n = length(other)
+            var inscope ctl_kept <- [for (i in range(n)); cut ? other[i] : other[n - 1 - i]]
+            var inscope lst <- qsa_kept_list(picks, keys, QSA_RATIO)
+            var inscope lst_ctl <- qsa_kept_list(ctl_kept, keys, QSA_RATIO)
+            want[lb] = uint(length(lst))
+            ctl[lb] = uint(length(lst))
+            for (i in range(length(lst))) {
+                want[lb + 1 + i] = uint(lst[i])
+                ctl[lb + 1 + i] = uint(lst_ctl[i])
+            }
+        }
+        check_buf_exact(t, tag, mc.buf[bl], want)
+        var inscope got <- buf_download(mc.buf[bl], (lrow0 + rows) * lw, type<uint>)
+        t |> success(mismatch_exact(got, ctl) > 0, "{tag}: the lists differ from the control's (the tie order, or the list order)")
+    }
+}
+
+[test(description = "The Metal QSA indexer's key-side kernels against double forms of the indexer's math: the projection over a slot's 640 half rows of 2560 within the f32 sum's envelope at one, five and nine rows from x's second row; the raw keys stored as halves bit for bit, the pooled block a row completes - its members straddling the dispatch's first row, two blocks in one dispatch, none, the rows three projected rows in - within a half step; the query heads normed and roped within 1e-5")]
+def test_metal_qsa_rows_kernels(t : T?) {
+    t |> run("the indexer's projection, keys, pool and queries == their double forms") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(das_metal)) {
+            with_metal_gate(t) $(var dev : MetalDevice?; var queue : MetalCommandQueue?) {
+                qsa_proj_gate(t, dev, queue, 1)
+                qsa_proj_gate(t, dev, queue, 5)
+                qsa_proj_gate(t, dev, queue, 9)      //! two column groups, the second one column live
+                qsa_key_gate(t, dev, queue, 7, 1)    //! block 1: three members off the plane, one off the row
+                qsa_key_gate(t, dev, queue, 5, 1)    //! no block completes: the pooled plane untouched
+                qsa_key_gate(t, dev, queue, 7, 5)    //! blocks 1 and 2: the second's members all this dispatch's
+                qsa_key_gate(t, dev, queue, 2, 8)    //! blocks 0 and 1, the first straddling at its third member
+                qsa_key_gate(t, dev, queue, 2, 8, 3)   //! the same rows three projected rows in, as a window's segment
+                qsa_query_gate(t, dev, queue, 13, 1)
+                qsa_query_gate(t, dev, queue, 13, 5)
+                qsa_query_gate(t, dev, queue, 13, 5, 2)   //! the rows two projected rows in
+            }
+        } else {
+            t |> skip("das_metal is not built on this platform; QSA indexer kernel checks skipped")
+        }
+    }
+}
+
+[test(description = "The Metal QSA indexer's scores and picks: the scores of rows seeing different blocks against the double form within 1e-5, the heads' rectification told apart; the matrix-unit scores at 1, 5, 8 and 256 rows over runs and threadgroups straddling the seen line, against the double form over the half queries within 1e-5 and against the stamp within the half queries' bound, skipped by name without the Metal 4 tensor toolchain; the pick lists word for word the CPU form's over random scores, ties at the bar in quarters, every score equal and the bar at zero, at seen = keep - 1, keep, keep + 1, 4 keep + 3 and 32768, several rows a dispatch; the bit masks word for word the CPU picks' at keep - 1, keep, keep + 1, around a word's last block and across a 32-block edge and at 32768, from a mask row three rows in, the words ahead of it and the guard words past the last row untouched, each row against the next row's picks the control")]
+def test_metal_qsa_select_kernels(t : T?) {
+    t |> run("the indexer's scores and pick lists == their CPU forms") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(das_metal)) {
+            with_metal_gate(t) $(var dev : MetalDevice?; var queue : MetalCommandQueue?) {
+                qsa_score_gate(t, dev, queue, 13, 1)
+                qsa_score_gate(t, dev, queue, 150, 5)   //! 37 and 38 blocks: the rows' last blocks apart
+                qsa_score_gate(t, dev, queue, 150, 3, 2)   //! the queries two projected rows in
+                qsa_score_mt_gate(t, dev, queue, 63, 1)       //! sixteen blocks seen: the fewest the form serves, one run
+                qsa_score_mt_gate(t, dev, queue, 100, 1)      //! 25 blocks: the second run starts back over the seen line
+                qsa_score_mt_gate(t, dev, queue, 150, 5, 2)   //! 37 and 38 blocks, the queries two projected rows in
+                qsa_score_mt_gate(t, dev, queue, 507, 8, 3)   //! 127 and 128 blocks: the rows straddle a threadgroup's blocks
+                qsa_score_mt_gate(t, dev, queue, 1000, 256, 1)   //! 250 to 314 blocks, 32 row tiles, three threadgroups of blocks
+                qsa_score_mt_vs_stamp(t, dev, queue, 1000, 256)
+                qsa_score_mt_vs_stamp(t, dev, queue, 2049, 9)  //! a verify's rows at the dense line
+                let k4 = 4 * QSA_KEEP
+                qsa_select_gate(t, dev, queue, k4 - 5, 8, QsaScores.spread)          //! keep - 1 and keep blocks: every block
+                qsa_select_gate(t, dev, queue, k4 + 3, 5, QsaScores.spread)          //! keep + 1, then keep + 2
+                qsa_select_gate(t, dev, queue, 4 * (4 * QSA_KEEP + 3) - 3, 3, QsaScores.spread)   //! 4 keep + 2 and 4 keep + 3
+                qsa_select_gate(t, dev, queue, 131070, 2, QsaScores.spread)          //! 32767 and 32768 blocks
+                qsa_select_gate(t, dev, queue, k4 + 3, 5, QsaScores.quarters)
+                qsa_select_gate(t, dev, queue, 4 * (4 * QSA_KEEP + 3) - 3, 3, QsaScores.quarters)
+                qsa_select_gate(t, dev, queue, 131070, 2, QsaScores.quarters)
+                qsa_select_gate(t, dev, queue, k4 - 5, 8, QsaScores.equal)
+                qsa_select_gate(t, dev, queue, k4 + 3, 5, QsaScores.equal)
+                qsa_select_gate(t, dev, queue, 131070, 2, QsaScores.equal)
+                qsa_select_gate(t, dev, queue, 4 * (4 * QSA_KEEP + 3) - 3, 3, QsaScores.zeros)
+                qsa_select_gate(t, dev, queue, k4 + 3, 5, QsaScores.spread, 3)   //! a stream's lists three rows into the step's
+                qsa_select_gate(t, dev, queue, k4 - 5, 2, QsaScores.equal, 1)
+                qsa_select_bits_gate(t, dev, queue, k4 - 5, 8, QsaScores.spread)      //! keep - 1 and keep blocks: every block
+                qsa_select_bits_gate(t, dev, queue, k4 + 3, 5, QsaScores.spread)      //! keep + 1, then keep + 2
+                qsa_select_bits_gate(t, dev, queue, k4 + 3, 5, QsaScores.quarters, 3)   //! ties at the bar, the masks three rows in
+                qsa_select_bits_gate(t, dev, queue, k4 - 5, 8, QsaScores.equal)
+                qsa_select_bits_gate(t, dev, queue, 4 * 1024 - 9, 9, QsaScores.spread)   //! 1022 to 1024 blocks: the rows straddle a word's last block
+                qsa_select_bits_gate(t, dev, queue, 4 * 2080 - 1, 37, QsaScores.zeros, 2)   //! 37 rows, 2080 to 2089 blocks: words across a 32-block edge
+                qsa_select_bits_gate(t, dev, queue, 131070, 2, QsaScores.spread)      //! 32767 and 32768 blocks: two words a thread
+            }
+        } else {
+            t |> skip("das_metal is not built on this platform; QSA indexer kernel checks skipped")
+        }
+    }
+}
+
+//! row `r`'s keys in the gather cells: row `r` at `pos0 + r`, under `two` an odd row - the second stream's - eleven positions
+//! shallower
+def private gather_row_cnt(pos0, r : int; two : bool) : int => pos0 + r + 1 - (two && r % 2 == 1 ? 11 : 0)
+
+//! The attention of `rows` rows from `pos0` over their pick lists (`enc_attn_gather16_c`, then the tile form's combine), `kvh`
+//! K/V heads of `hs` serving `kvmul` q heads each, the keys split over `pieces`. `dense`: each row lists every block it sees,
+//! and the rows match the packed tile stamp's over the same mirror through the same combine - a list one block short outside
+//! the bar the control. Else each row lists eight hashed blocks of those it sees (each block's cells, then its unfinished
+//! block's) against the CPU attention over exactly those cells, the attention over every cell outside the bar the control.
+//! The route table sits past a row of a key at the plane's poisoned lead. `lead`: the queries bound past that many rows of NaN
+//! and the combined rows landing past as many sentinel rows, which stay as they were. `two`: the rows are two streams' in
+//! turn, each stream's K/V planes its own region of the mirror and its rows eleven positions apart from the other's
+def private qsa_gather_gate(t : T?; var dev, queue; kvh, kvmul, hs, pos0, rows, pieces : int; dense : bool; gated : bool = false; lead_rows : int = 0;
+                            two : bool = false) {
+    let nheads = kvh * kvmul
+    let kvdim = kvh * hs
+    let qd = nheads * hs
+    let parts = hs / D_HS
+    let qstride = qd + 36
+    let lead = 512   //! the halves ahead of the K and V rows: one route step's worth of NaN
+    let ncell = pos0 + rows
+    let nsel = 8
+    let lw = (dense ? ncell / QSA_RATIO : nsel) + 3
+    let scale = 1.0 / sqrt(float(hs))
+    let tag = "qsa_gather kvh={kvh} kv_mul={kvmul} hs={hs} pos0={pos0} rows={rows} pieces={pieces} dense={dense} gated={gated} lead={lead_rows} two={two}"
+    assert(lead_rows == 0 || !gated, "the gather stamp reads a gate off the queries' first row: an offset query plane carries none")
+    assert(!two || !dense, "the tile form reads its first row's planes alone: two streams' rows compare against the CPU attention")
+    let ns = two ? 2 : 1
+    with_metal_cell(dev, queue) $(var mc : MetalCell) {
+        var err : string
+        let sg = hs == 256 ? stamp_of(@@enc_attn_gather16_c) : stamp_of(@@enc_attn_gather128_c)
+        let sgq = stamp_of(@@enc_attn_gather_q_c)
+        let sc = stamp_of(@@enc_attncombd_c)
+        let stp = stamp_of(@@enc_attn_tilepk16_c)
+        var pso_g = mc |> keep_stamp(sg, err)
+        var gather_ok = pso_ok(t, "{tag} gather", pso_g, err)
+        var pso_q = mc |> keep_stamp(sgq, err)
+        gather_ok = pso_ok(t, "{tag} gather q", pso_q, err) && gather_ok
+        var pso_t = pso_g
+        if (dense) {
+            pso_t = mc |> keep_stamp(stp, err)
+            gather_ok = pso_ok(t, "{tag} tile", pso_t, err) && gather_ok
+        }
+        var pso_c = mc |> keep_stamp(sc, err)
+        return if (!pso_ok(t, "{tag} comb", pso_c, err) || !gather_ok)
+        var inscope kh <- probe_halves(lead + ns * ncell * kvdim, 0x51ed27u + uint(hs), 1.0)
+        var inscope vh <- probe_halves(lead + ns * ncell * kvdim, 0x2c1b3du + uint(kvmul), 1.0)
+        for (i in range(lead)) {
+            kh[i] = float16(NAN_SENTINEL)
+            vh[i] = float16(NAN_SENTINEL)
+        }
+        var inscope kf <- [for (i in range(ns * ncell * kvdim)); float(kh[lead + i])]
+        var inscope vf <- [for (i in range(ns * ncell * kvdim)); float(vh[lead + i])]
+        var inscope q <- [for (i in range(rows * qstride)); qsa_rand(i, 83, -2.0, 2.0)]
+        var inscope blocks : array<array<int>>
+        var inscope lst <- [for (_ in range(rows * lw)); 0xDEADBEEFu]
+        var inscope short := lst   //! each row's list less its first block: the dense compare's control
+        for (r in range(rows)) {
+            let cnt = gather_row_cnt(pos0, r, two)
+            let seen = cnt / QSA_RATIO
+            var inscope kept <- dense ? [for (b in range(seen)); b] : hashed_blocks(0, seen, nsel, 1000 + r)
+            var bl <- qsa_kept_list(kept, cnt, QSA_RATIO)
+            lst[r * lw] = uint(length(bl))
+            short[r * lw] = uint(length(bl) - 1)
+            for (i, b in count(), bl) {
+                lst[r * lw + 1 + i] = uint(b)
+                if (i > 0) {
+                    short[r * lw + i] = uint(b)
+                }
+            }
+            blocks |> emplace(bl)
+        }
+        var inscope want, ctl : array<float>
+        want |> resize(rows * qd)
+        ctl |> resize(rows * qd)
+        for (r in range(rows)) {
+            let cnt = gather_row_cnt(pos0, r, two)
+            let sb = (two ? r % 2 : 0) * ncell   //! the row's stream's first cell in the planes
+            var inscope cells <- qsa_list_cells(blocks[r], cnt, QSA_RATIO)
+            for (leg in range(dense ? 1 : 2)) {   //! 0: the listed cells; 1: every cell, the sparse lists' control
+                let n = leg == 0 ? length(cells) : cnt
+                var inscope kk <- [for (k in range(n * kvdim)); kf[(sb + (leg == 0 ? cells[k / kvdim] : k / kvdim)) * kvdim + k % kvdim]]
+                var inscope vv <- [for (k in range(n * kvdim)); vf[(sb + (leg == 0 ? cells[k / kvdim] : k / kvdim)) * kvdim + k % kvdim]]
+                for (h in range(nheads)) {
+                    if (leg == 0) {
+                        attn_row_oracle(q, r * qstride + h * hs, kk, 0, vv, 0, kvdim, h, hs, kvmul, n, scale, want, r * qd + h * hs)
+                    } else {
+                        attn_row_oracle(q, r * qstride + h * hs, kk, 0, vv, 0, kvdim, h, hs, kvmul, n, scale, ctl, r * qd + h * hs)
+                    }
+                }
+            }
+        }
+        if (gated) {
+            var inscope gate <- attn_gate_row(rows * qd)
+            gate_rows(ctl, gate)
+        }
+        let bk = mc |> in_plain(kh)
+        let bv = mc |> in_plain(vh)
+        var inscope qlead <- [for (_ in range(lead_rows * qstride)); NAN_SENTINEL]
+        qlead |> push_from(q)
+        let bq = gated ? (mc |> in_(gated_batch(t, tag, q, rows, qstride, qd, hs, qd, want))) : (mc |> in_(qlead))
+        let bq_tile = lead_rows > 0 ? (mc |> in_(q)) : bq   //! the tile form's queries from their first row
+        let qoff = uint64(lead_rows * qstride * 4)
+        let yoff = uint64(lead_rows * qd * 4)
+        let bl = mc |> in_plain(lst)
+        let bls = mc |> in_plain(short)
+        let tp = int(attn_tile_pieces(int64(ncell)))
+        let bpart = mc |> out_words(rows * nheads * parts * pieces * 132, -1000.0)
+        let bpart2 = mc |> out_words(rows * nheads * parts * tp * 132, -1000.0)
+        let bpart3 = mc |> out_words(rows * nheads * parts * pieces * 132, -1000.0)
+        let by = mc |> out_words((lead_rows + rows) * qd, -1000.0)
+        let by2 = mc |> out_words(rows * qd, -1000.0)
+        let by3 = mc |> out_words(rows * qd, -1000.0)
+        var inscope routes <- [uint4(0u, 0u, 0u, 1u)]
+        for (r in range(rows)) {
+            let ent = route_entry(uint64((lead + (two ? r % 2 : 0) * ncell * kvdim) * 2))
+            routes |> push(uint4(ent, ent, 0u, uint(gather_row_cnt(pos0, r, two))))
+        }
+        let brt = mc |> in_plain(routes)
+        let rtoff = 16ul
+        let bsink = mc |> in_(plane_of(nheads * parts, 0.0))
+        let qs = gated ? 2 * qd : qstride
+        var ga = SqAttnTileArgs(lay = 0u, layr = 0u, kstride = uint(kvdim), nheads = uint(nheads), kv_mul = uint(kvmul), hs = uint(hs),
+            scale = scale, qstride = uint(qs), qhs = gated ? uint(2 * hs) : 0u, gated = gated ? 1u : 0u, np = uint(pieces), lw = uint(lw),
+            ratio = uint(QSA_RATIO))
+        var kac = SqAttnCombDArgs(nchmax = uint(pieces), nheads = uint(nheads * parts), hs = uint(D_HS), hass = 0u, hdiv = uint(parts))
+        let bqh = mc |> out_words(int(attn_gather_q_halves(int64(rows), int64(kvh), int64(hs))), float16(NAN_SENTINEL))
+        let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
+            let (k, v, qb, p, rt, qt) = (mc.buf[bk], mc.buf[bv], mc.buf[bq], mc.buf[bpart], mc.buf[brt], mc.buf[bqh])
+            stamp_run(sgq, pso_q) {
+                invoke(sgq.enc, enc, qb, qoff, qt, ga, int64(nheads), int64(rows))
+            }
+            stamp_run(sg, pso_g) {
+                invoke(sg.enc, enc, k, v, qb, p, rt, rtoff, ga, qt, mc.buf[bl], int64(pieces), int64(kvh), int64(rows))
+            }
+            stamp_run(sc, pso_c) {
+                invoke(sc.enc, enc, p, mc.buf[by], yoff, rt, rtoff, kac, mc.buf[bsink], int64(nheads * parts), int64(rows))
+            }
+            if (dense) {
+                let (p2, p3) = (mc.buf[bpart2], mc.buf[bpart3])
+                stamp_run(sg, pso_g) {
+                    invoke(sg.enc, enc, k, v, qb, p3, rt, rtoff, ga, qt, mc.buf[bls], int64(pieces), int64(kvh), int64(rows))
+                }
+                stamp_run(sc, pso_c) {
+                    invoke(sc.enc, enc, p3, mc.buf[by3], 0ul, rt, rtoff, kac, mc.buf[bsink], int64(nheads * parts), int64(rows))
+                }
+                var kat = SqAttnTileArgs(lay = 0u, layr = 0u, kstride = uint(kvdim), nheads = uint(nheads), kv_mul = uint(kvmul), hs = uint(hs),
+                    scale = scale, qstride = uint(qs), keys = uint(ncell), rows = uint(rows), qhs = ga.qhs, gated = ga.gated, np = uint(tp))
+                var kat_c = kac
+                kat_c.nchmax = uint(tp)
+                stamp_run(stp, pso_t) {
+                    invoke(stp.enc, enc, k, v, mc.buf[bq_tile], p2, rt, rtoff, kat, int64(tp), int64(kvh) * attn_tile_pack_chunks(int64(rows), int64(kvmul)))
+                }
+                stamp_run(sc, pso_c) {
+                    invoke(sc.enc, enc, p2, mc.buf[by2], 0ul, rt, rtoff, kat_c, mc.buf[bsink], int64(nheads * parts), int64(rows))
+                }
+            }
+        }
+        return if (!ran)
+        //! `by`'s rows behind its sentinel lead: the lead's own rows the fill they were given
+        var inscope wantl <- [for (_ in range(lead_rows * qd)); -1000.0]
+        wantl |> push_from(want)
+        if (dense) {
+            var inscope tile <- buf_download(mc.buf[by2], rows * qd, type<float>)
+            var inscope tilel <- [for (_ in range(lead_rows * qd)); -1000.0]
+            tilel |> push_from(tile)
+            check_buf(t, tag, mc.buf[by], tilel, BAR_ATTN, Shape(row_width = qd, head_width = hs))
+            check_buf(t, "{tag} cpu", mc.buf[by], wantl, BAR_ATTN, Shape(row_width = qd, head_width = hs))
+            var inscope got3 <- buf_download(mc.buf[by3], rows * qd, type<float>)
+            check_exceeds(t, "{tag}: the lists one block short against the tile form (the compare's control)", got3, tile, BAR_ATTN)
+        } else {
+            check_buf(t, tag, mc.buf[by], wantl, BAR_ATTN, Shape(row_width = qd, head_width = hs))
+            var inscope got <- buf_download(mc.buf[by], (lead_rows + rows) * qd, type<float>)
+            var inscope ctll <- [for (_ in range(lead_rows * qd)); -1000.0]
+            ctll |> push_from(ctl)
+            check_exceeds(t, "{tag}: the attention over every cell (the pick list's control)", got, ctll, BAR_ATTN)
+        }
+    }
+}
+
+[test(description = "The Metal QSA indexer's rope table holds a power of two of rows from 4096: asking 100 rows builds it once, the next 3996 asks one row deeper each build nothing, row 4097 builds once more at 8192 and row 8192 nothing; a row's cos and sin are the same bits in the 4096-row and the 8192-row table; another rope of the same rows builds again")]
+def test_metal_qsa_rope_tab_growth(t : T?) {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        t |> equal(qsa_rope_tab_rows(1l), 4096l, "the first table holds 4096 rows")
+        t |> equal(qsa_rope_tab_rows(4096l), 4096l, "... which serve row 4096")
+        t |> equal(qsa_rope_tab_rows(4097l), 8192l, "a row past them doubles the table")
+        t |> equal(qsa_rope_tab_rows(120578l), 131072l, "120578 rows ride 131072")
+        with_metal_decode_gate(t) $(var _queue : MetalCommandQueue?) {
+            var m = Model()
+            m.config.head_size = 64l
+            m.config.rope_dim = 0l
+            m.config.rope_freq_base = 10000.0
+            m.config.rope_freq_scale = 1.0
+            let b0 = metal_qsa_rope_tab_builds()
+            var tab = metal_qsa_rope_tab(m, 100l)
+            t |> equal(tab.crow, 32l, "a head of 64 rotates 32 pairs")
+            t |> equal(metal_qsa_rope_tab_builds() - b0, 1l, "the first ask builds the table")
+            var first : array<float>
+            unsafe {
+                let pc = reinterpret<float?>(metal_buffer_contents(tab.bcos))
+                let ps = reinterpret<float?>(metal_buffer_contents(tab.bsin))
+                for (i in range64(4096l * 32l)) {
+                    first |> push(pc[i])
+                    first |> push(ps[i])
+                }
+            }
+            for (rows in range64(101l, 4097l)) {
+                tab = metal_qsa_rope_tab(m, rows)
+            }
+            t |> equal(metal_qsa_rope_tab_builds() - b0, 1l, "rows up to 4096 asked one deeper at a time build nothing")
+            tab = metal_qsa_rope_tab(m, 4097l)
+            t |> equal(metal_qsa_rope_tab_builds() - b0, 2l, "row 4097 builds the table again")
+            tab = metal_qsa_rope_tab(m, 8192l)
+            t |> equal(metal_qsa_rope_tab_builds() - b0, 2l, "... at 8192 rows, which row 8192 finds built")
+            var differ = 0
+            unsafe {
+                let pc = reinterpret<float?>(metal_buffer_contents(tab.bcos))
+                let ps = reinterpret<float?>(metal_buffer_contents(tab.bsin))
+                for (i in range64(4096l * 32l)) {
+                    differ += (pc[i] != first[i * 2l] || ps[i] != first[i * 2l + 1l]) ? 1 : 0
+                }
+            }
+            t |> equal(differ, 0, "a row's cos and sin are the same bits in the longer table")
+            m.config.rope_freq_base = 1000000.0
+            tab = metal_qsa_rope_tab(m, 100l)
+            t |> equal(metal_qsa_rope_tab_builds() - b0, 3l, "another rope builds its own table")
+        }
+    } else {
+        t |> skip("das_metal is not built on this platform")
+    }
+}
+
+[test(description = "The Metal attention over QSA pick lists, joined by the tile form's combine: every block listed matches the packed tile stamp within 2e-3 (a list one block short outside it), and eight hashed blocks with their rows' unfinished blocks - none, and three cells - match a CPU attention over exactly those cells (every cell outside it), at 24 q heads over two K/V heads of 256 gated and not, 16 over two of 256 and 8 over two of 128, one and five rows, one piece and several, a piece count leaving pieces empty, and the queries and combined rows at a byte offset past NaN query rows and sentinel rows, the sentinel rows left as they were")]
+def test_metal_qsa_gather_kernels(t : T?) {
+    t |> run("the gather attention over pick lists == the tile form, and the CPU attention over the listed cells") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(das_metal)) {
+            with_metal_gate(t) $(var dev : MetalDevice?; var queue : MetalCommandQueue?) {
+                qsa_gather_gate(t, dev, queue, 2, 12, 256, 130, 1, 1, true)
+                qsa_gather_gate(t, dev, queue, 2, 12, 256, 126, 5, 3, true, true)
+                qsa_gather_gate(t, dev, queue, 2, 4, 128, 126, 5, 2, true)
+                qsa_gather_gate(t, dev, queue, 2, 12, 256, 195, 1, 1, false)          //! a count of 196: no unfinished block
+                qsa_gather_gate(t, dev, queue, 2, 12, 256, 195, 5, 4, false)          //! counts 196 .. 200: tails of 0 to 3 cells
+                qsa_gather_gate(t, dev, queue, 2, 12, 256, 195, 5, 6, false, true)    //! 35 keys at most, three tiles: pieces 3 to 5 empty
+                qsa_gather_gate(t, dev, queue, 2, 8, 256, 198, 1, 3, false)           //! a count of 199: three tail cells
+                qsa_gather_gate(t, dev, queue, 2, 8, 256, 195, 5, 1, false, true)
+                qsa_gather_gate(t, dev, queue, 2, 4, 128, 195, 5, 4, false)
+                qsa_gather_gate(t, dev, queue, 2, 8, 256, 195, 5, 4, false, false, 3)   //! the window's chunk: queries and rows at an offset
+                qsa_gather_gate(t, dev, queue, 2, 12, 256, 126, 5, 3, true, false, 2)
+                qsa_gather_gate(t, dev, queue, 2, 12, 256, 195, 6, 4, false, false, 0, true)   //! two streams' rows in turn: planes and depths their own
+                qsa_gather_gate(t, dev, queue, 2, 4, 128, 195, 5, 4, false, true, 0, true)
+            }
+        } else {
+            t |> skip("das_metal is not built on this platform; QSA gather attention checks skipped")
         }
     }
 }

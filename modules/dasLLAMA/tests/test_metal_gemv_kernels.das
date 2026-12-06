@@ -14,6 +14,7 @@ require dasllama/dasllama_common   // nolint:STYLE030,LINT019 — MTP_MAX_ROWS, 
 require _compares   // Bar: the cells' bars
 require dasllama/dasllama_kqformat   // KqFmt: the per-format stamp tables' key
 require _kernel_oracles   // dense_ref_env, strided_ref: the GEMV references with their envelope
+require dasllama/dasllama_convert   // dequant_b32_plane_block: an affine fat plane's weights after its quant bytes flip
 require math
 
 // The K-quant decode GEMV corpus (single-stream KqGemv K4/K5/K5C/K6, the small-batch KqMv
@@ -1164,6 +1165,169 @@ def private moe_fused_aff_gate(t : T?; var dev, queue; fmt : KqFmt; hc, n, d, dd
     }
 }
 
+//! The routed down's row tiles over an mlx4b stack: the list (`MetalMoeTiles`) against the same pairing on the host - the picked
+//! experts ascending, an expert picked n times as ceil(n / 2) tiles, every tile past the last marked none - then each (row,
+//! slot)'s down row (`MetalMoeDnTilesMlx4b`) within the double form's envelope over the dequantized plane: `nst` rows of `k`
+//! picks over `net` experts, neighbouring rows sharing most of their picks, a down of `dd` rows over the experts' width `d`
+def private moe_row_tiles_gate(t : T?; var dev, queue; d, dd, net, k, nst : int; live : int = 0) {
+    let live_tag = live > 0 ? " live={live}" : ""
+    let tag = "moe_row_tiles mlx4b d={d} dd={dd} net={net} k={k} nst={nst}{live_tag}"
+    let rows_live = live > 0 ? live : nst   //! under `live` rows the rows past them take no tile: their down rows keep the sentinel
+    with_metal_cell(dev, queue) $(var mc : MetalCell) {
+        var err : string
+        let stl = stamp_of(@@enc_moe_tiles_c)
+        let sdn = stamp_of(@@enc_moe_dn_tiles_mlx4b_c)
+        var ptl = mc |> keep_stamp(stl, err)
+        var pdn = mc |> keep_stamp(sdn, err)
+        return if (!pso_ok(t, tag, ptl, err) || !pso_ok(t, tag, pdn, err))
+        var inscope dq, ds : array<uint8>
+        var inscope dref : array<float>
+        mlx_test_planes(KqFmt.mlx4b, net * dd, d, dq, ds, dref)
+        var inscope sel : array<uint>
+        sel |> resize(nst * 2 * k)
+        for (s in range(nst)) {
+            for (j in range(k)) {
+                sel[s * 2 * k + j] = uint((s + j * 3 + net - 1) % net)
+                sel[s * 2 * k + k + j] = unsafe(reinterpret<uint>(0.25))
+            }
+        }
+        //! the host's pairing: a slot row = row x picks + slot
+        var inscope tiles_want : array<uint>
+        for (e in range(net)) {
+            var have = -1
+            for (i in range(rows_live * k)) {
+                continue if (int(sel[(i / k) * 2 * k + i % k]) != e)
+                if (have < 0) {
+                    have = i
+                } else {
+                    tiles_want |> push_from([uint(e), uint(have), uint(i), 0u])
+                    have = -1
+                }
+            }
+            if (have >= 0) {
+                tiles_want |> push_from([uint(e), uint(have), MOE_TILE_NONE, 0u])
+            }
+        }
+        let ntiles = length(tiles_want) / 4
+        if (live == 0) {
+            t |> success(ntiles < rows_live * k, "{tag}: the rows share picks ({ntiles} tiles for {rows_live * k} slot rows)")
+        }
+        for (_ in range(ntiles, nst * k)) {
+            tiles_want |> push_from([MOE_TILE_NONE, MOE_TILE_NONE, MOE_TILE_NONE, 0u])
+        }
+        var inscope hv : array<float>
+        hv |> resize(nst * k * d)
+        for (i in range(nst * k * d)) {
+            hv[i] = (0.05 * float(i % 31) - 0.7) * 1e-2
+        }
+        let bdq = mc |> in_plain(dq)
+        let bds = mc |> in_plain(ds)
+        let bsel = mc |> in_plain(sel)
+        let bh = mc |> in_(hv)
+        let blive = mc |> in_plain([uint(rows_live)])
+        let btl = mc |> out_words(nst * k * 4, 0x55555555u)
+        let bpart = mc |> out_words(nst * k * dd, -1000.0)
+        var ua = MoeTilesArgs(ne = uint(net), nr = uint(nst), k = uint(k), ss = uint(2 * k), nfe = uint(d), dim = uint(dd),
+            eplane = uint(dd * d / 32), xs = uint(d), bxs = uint(k * d))
+        let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
+            stamp_run(stl, ptl) {
+                invoke(stl.enc, enc, mc.buf[bsel], mc.buf[btl], ua, mc.buf[blive])
+            }
+            stamp_run(sdn, pdn) {
+                invoke(sdn.enc, enc, mc.buf[bdq], 0ul, mc.buf[bds], 0ul, mc.buf[bh], mc.buf[bpart], mc.buf[btl], ua, int64(dd), int64(nst * k))
+            }
+        }
+        return if (!ran)
+        var inscope tiles_got <- buf_download(mc.buf[btl], nst * k * 4, type<uint>)
+        check_exact(t, "{tag}: the device's tile list is the host's pairing", tiles_got, tiles_want)
+        var inscope want, env : array<float>
+        want |> resize(nst * k * dd)
+        env |> resize(nst * k * dd)
+        for (i in range(nst * k)) {
+            let e = int(sel[(i / k) * 2 * k + i % k])
+            for (row in range(dd)) {
+                var dsum = 0.0lf
+                var dabs = 0.0lf
+                if (i >= rows_live * k) {   //! a row past the live ones: no tile, the sentinel stands
+                    want[i * dd + row] = -1000.0
+                    env[i * dd + row] = 0.0
+                    continue
+                }
+                for (c in range(d)) {
+                    let p = double(dref[(e * dd + row) * d + c]) * double(hv[i * d + c])
+                    dsum += p
+                    dabs += abs(p)
+                }
+                want[i * dd + row] = float(dsum)
+                env[i * dd + row] = float(dabs)
+            }
+        }
+        check_buf(t, "{tag} each (row, slot)'s down row", mc.buf[bpart], want, env_bar(2e-4, env), Shape(row_width = dd), env)
+    }
+}
+
+//! The fused gate and up under a step's live rows (`MetalMoeGuMlx4bLive`) against the pair's own stamp over the same stacks,
+//! picks and rows: the live rows' activations bit for bit, the rows past them left at the sentinel - `nst` rows, `live` of them
+//! live (all of them: the stamp is the pair's)
+def private moe_gu_live_gate(t : T?; var dev, queue; n, d, net, k, nst, live : int) {
+    let tag = "moe_gu_live mlx4b n={n} d={d} net={net} k={k} nst={nst} live={live}"
+    with_metal_cell(dev, queue) $(var mc : MetalCell) {
+        var err : string
+        let sgu = stamp_of(@@enc_moe_gu_mlx4b_c)
+        let sgl = stamp_of(@@enc_moe_gu_mlx4b_live_c)
+        var pgu = mc |> keep_stamp(sgu, err)
+        var pgl = mc |> keep_stamp(sgl, err)
+        return if (!pso_ok(t, tag, pgu, err) || !pso_ok(t, tag, pgl, err))
+        var inscope gq, gs, uq, us : array<uint8>
+        var inscope gref, uref : array<float>
+        mlx_test_planes(KqFmt.mlx4b, net * d, n, gq, gs, gref)
+        mlx_test_planes(KqFmt.mlx4b, net * d, n, uq, us, uref)
+        for (i in range(length(uq))) {   //! the up stack's codes off the gate stack's
+            uq[i] = uint8(uint(uq[i]) ^ 0xA5u)
+        }
+        var inscope sel : array<uint>
+        sel |> resize(nst * 2 * k)
+        for (s in range(nst)) {
+            for (j in range(k)) {
+                sel[s * 2 * k + j] = uint((s + j * 3 + net - 1) % net)
+                sel[s * 2 * k + k + j] = unsafe(reinterpret<uint>(0.25))
+            }
+        }
+        var inscope xv : array<float>
+        xv |> resize(nst * n)
+        for (i in range(nst * n)) {
+            xv[i] = (0.07 * float(i % 37) - 1.2) * 3e-4
+        }
+        let bgq = mc |> in_plain(gq)
+        let bgs = mc |> in_plain(gs)
+        let buq = mc |> in_plain(uq)
+        let bus = mc |> in_plain(us)
+        let bsel = mc |> in_plain(sel)
+        let bx = mc |> in_(xv)
+        let blive = mc |> in_plain([uint(live)])
+        let bh_ref = mc |> out_words(nst * k * d, -1000.0)
+        let bh = mc |> out_words(nst * k * d, -1000.0)
+        var ka = MoeGemvArgs(ndim = uint(n), ddim = uint(d), eplane = uint(d * n / 32), xs = 0u, ss = uint(2 * k), bxs = uint(n), bys = uint(k * d), hasb = 0u)
+        let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
+            stamp_run(sgu, pgu) {
+                invoke(sgu.enc, enc, mc.buf[bgq], 0ul, mc.buf[bgs], 0ul, mc.buf[bx], mc.buf[bh_ref], 0ul, ka, mc.buf[bsel],
+                    mc.buf[buq], 0ul, mc.buf[bus], 0ul, int64(d), int64(k), int64(nst))
+            }
+            stamp_run(sgl, pgl) {
+                invoke(sgl.enc, enc, mc.buf[bgq], 0ul, mc.buf[bgs], 0ul, mc.buf[bx], mc.buf[bh], 0ul, ka, mc.buf[blive], mc.buf[bsel],
+                    mc.buf[buq], 0ul, mc.buf[bus], 0ul, int64(d), int64(k), int64(nst))
+            }
+        }
+        return if (!ran)
+        var inscope want <- mc |> plane_run(bh_ref)
+        t |> success(moved_off(want, [for (_ in range(nst * k * d)); -1000.0], 0, BAR_EXACT), "{tag}: the pair's stamp wrote its rows")
+        for (i in range(live * k * d, nst * k * d)) {
+            want[i] = -1000.0
+        }
+        check_buf_exact(t, "{tag}: the live rows the pair's bit for bit, the rows past them unwritten", mc.buf[bh], want)
+    }
+}
+
 // ===== the fused QKV rope-store pair (MetalQ8GemvQkvRsF16/F32) =====
 
 // One dispatch = q8 GEMV over all three QKV segments + rope + segment stores: q rows to qo
@@ -1462,22 +1626,118 @@ let private BAR_FAT_NORM = Bar(rel = 5e-7, abs_floor = 1e-7, poison = 1e-3, pois
 let private FAT_NORM_ENV_REL = 1e-6   //! ... and a dot over that row: those ulps times the row's envelope (the truth bar is 2e-4 of it)
 
 //! `mc` untyped: the cell and the segment record sit behind the optional das_metal require
-def private fat_seg(var mc; ks, kq : int; doff : uint64; rows, ycol : int)
-    => KqFatSeg(bq = mc.buf[kq], qoff = 0ul, bs = mc.buf[ks], soff = 0ul, doff = doff, yoff = uint64(ycol * 4), rows = int64(rows))
+def private fat_seg(var mc; fmt : KqFmt; ks, kq : int; doff : uint64; rows, ycol : int)
+    => KqFatSeg(bq = mc.buf[kq], qoff = 0ul, bs = mc.buf[ks], soff = 0ul, doff = doff, yoff = uint64(ycol * 4), rows = int64(rows), fmt = fmt)
 
-//! the fat-threadgroup iq4xs family against the plain stamp and the seam kernels it fuses: three planes in one plain dispatch
-//! bit for bit the plain GEMV's rows (plane 0 within the double dot's envelope too), the normed-prologue dispatch within ulps of
-//! the residual seam's norm followed by the plain GEMV, the add epilogue bit for bit resid + the plain row - a separate y and in
-//! place - and the gate/up act dispatch within ulps of the seam's norm, two plain GEMVs and the swiglu pass, its stored x the seam's norm
-def private kq_fat_gate(t : T?; var dev, queue; n, d0, d1, d2 : int) {
-    let tag = "kq_fat_iq4xs n={n} d={d0},{d1},{d2}"
+//! a fat cell's family: the split-scale superblock formats (the fixture's format id), or the affine per-32 members
+struct private FatSplit {
+    id : int
+    fmt : KqFmt
+}
+
+struct private FatAff {
+    fmt : KqFmt
+}
+
+struct private FatQ8 {
+    fmt : KqFmt
+}
+
+//! `rows` rows of the family's planes over a reduction of `n`, their dense weights and the d tail's byte offset in the scale
+//! plane; `flip` flips every quant byte, so two planes of one shape differ. `rows`, `n` untyped: the planes helpers sit behind
+//! the optional das_metal require
+def private fat_fill(fam : FatSplit; rows, n; flip : bool; var pq, ps : array<uint8>; var w : array<float>) : uint64 {
+    let nb = n / 256
+    kq_fill_planes(fam.id, rows * nb, pq, ps)
+    if (flip) {
+        for (b in pq) {
+            b = uint8(uint(b) ^ 0x5Au)
+        }
+    }
+    w |> resize(rows * n)
+    var inscope wrow : array<float>
+    wrow |> resize(n)
+    for (r in range(rows)) {
+        kq_row_ref(fam.id, r * nb, nb, rows * nb, pq, ps, wrow)
+        for (c in range(n)) {
+            w[r * n + c] = wrow[c]
+        }
+    }
+    return kq_split_doff(fam.id, rows * nb)
+}
+
+def private fat_fill(fam : FatAff; rows, n; flip : bool; var pq, ps : array<uint8>; var w : array<float>) : uint64 {
+    mlx_test_planes(fam.fmt, rows, n, pq, ps, w)
+    if (flip) {
+        for (b in pq) {
+            b = uint8(uint(b) ^ 0x5Au)
+        }
+        for (b in range(rows * n / 32)) {
+            dequant_b32_plane_block(fam.fmt, pq, ps, int64(b), w, int64(b * 32))
+        }
+    }
+    return 0ul
+}
+
+//! q8's blob as both planes; the flipped plane spans the whole int8 range
+def private fat_fill(fam : FatQ8; rows, n; flip : bool; var pq, ps : array<uint8>; var w : array<float>) : uint64 {
+    q8_blob_fill(rows, n / 32, pq, w, flip ? 256 : 16)
+    ps := pq
+    return 0ul
+}
+
+//! the family's plain GEMV over one plane: `rows` rows of `bx` into `by` - the split-scale builder binds the scale plane twice
+//! (the d tail, the strips), the per-32 one its pair
+def private fat_plain(fam : FatSplit; sg; enc; bs; doff : uint64; bq, bx, by, bn, bd; rows, n : int) {
+    invoke(sg.enc, enc, bs, doff, bs, 0ul, bq, 0ul, bx, 0ul, by, 0ul, bn, bd, int64(rows), int64(n))
+}
+
+def private fat_plain(fam : FatAff; sg; enc; bs; doff : uint64; bq, bx, by, bn, bd; rows, n : int) {
+    invoke(sg.enc, enc, bq, 0ul, bs, 0ul, bx, 0ul, by, 0ul, bn, bd, int64(rows), int64(n))
+}
+
+//! q8's plain stamp: the row-per-simdgroup GEMV, the blob bound twice
+def private fat_plain(fam : FatQ8; sg; enc; bs; doff : uint64; bq, bx, by, bn, bd; rows, n : int) {
+    invoke(sg.enc, enc, bq, 0ul, bq, bx, 0ul, by, 0ul, bn, bd, int64(rows))
+}
+
+def private kq_fat_q8_gate(t : T?; var dev, queue; n, d0, d1, d2 : int) {
+    kq_fat_gate(t, dev, queue, FatQ8(fmt = KqFmt.q8), n, d0, d1, d2, stamp_of(@@enc_q8_fat_c), stamp_of(@@enc_q8_fat_n_c),
+        stamp_of(@@enc_q8_fat_a_c), stamp_of(@@enc_q8_fat_nx_c), stamp_of(@@enc_gemv_sg_c))
+}
+
+def private fat_sb_stamp(f) => kq_form_ladder(f, "stamp_of", "enc_kq_fat_%_c", "!b32")   //! generic, as the gates are: the Apple half alone instantiates it
+def private fat_sb_n_stamp(f) => kq_form_ladder(f, "stamp_of", "enc_kq_fat_%_n_c", "!b32")
+def private fat_sb_a_stamp(f) => kq_form_ladder(f, "stamp_of", "enc_kq_fat_%_a_c", "!b32")
+def private fat_sb_nx_stamp(f) => kq_form_ladder(f, "stamp_of", "enc_kq_fat_%_nx_c", "!b32")
+def private fat_sb_plain_stamp(f) => kq_form_ladder(f, "stamp_of", "enc_kq_%_c", "!b32")
+
+//! a superblock member's cell: `id` its fixture format id
+def private kq_fat_sb_gate(t : T?; var dev, queue; fmt : KqFmt; id, n, d0, d1, d2 : int) {
+    kq_fat_gate(t, dev, queue, FatSplit(id = id, fmt = fmt), n, d0, d1, d2, fat_sb_stamp(fmt), fat_sb_n_stamp(fmt), fat_sb_a_stamp(fmt),
+        fat_sb_nx_stamp(fmt), fat_sb_plain_stamp(fmt))
+}
+
+def private fat_aff_stamp(f) => kq_form_ladder(f, "stamp_of", "enc_kq_fat_%_c", "b32")
+def private fat_aff_n_stamp(f) => kq_form_ladder(f, "stamp_of", "enc_kq_fat_%_n_c", "b32")
+def private fat_aff_a_stamp(f) => kq_form_ladder(f, "stamp_of", "enc_kq_fat_%_a_c", "b32")
+def private fat_aff_nx_stamp(f) => kq_form_ladder(f, "stamp_of", "enc_kq_fat_%_nx_c", "b32")
+def private fat_aff_plain_stamp(f) => kq_form_ladder(f, "stamp_of", "enc_kq_%_w_c", "b32")   //! the wide one-row form: the lane map the affine fat stamps walk
+
+def private kq_fat_aff_gate(t : T?; var dev, queue; fmt : KqFmt; n, d0, d1, d2 : int) {
+    kq_fat_gate(t, dev, queue, FatAff(fmt = fmt), n, d0, d1, d2, fat_aff_stamp(fmt), fat_aff_n_stamp(fmt), fat_aff_a_stamp(fmt),
+        fat_aff_nx_stamp(fmt), fat_aff_plain_stamp(fmt))
+}
+
+//! a fat-threadgroup family's four stamps against its plain stamp `sg` and the seam kernels they fuse: three planes in one plain
+//! dispatch bit for bit the plain GEMV's rows (plane 0 within the double dot's envelope too), the normed-prologue dispatch within
+//! ulps of the residual seam's norm followed by the plain GEMV, the add epilogue bit for bit resid + the plain row - a separate y
+//! and in place - and the gate/up act dispatch within ulps of the seam's norm, two plain GEMVs and the swiglu pass, its stored x
+//! the seam's norm
+def private kq_fat_gate(t : T?; var dev, queue; fam; n, d0, d1, d2 : int; sf, sn, sa, sx, sg) {
+    let tag = "kq_fat {fam.fmt} n={n} d={d0},{d1},{d2}"
     with_metal_cell(dev, queue) $(var mc : MetalCell) {
         var err : string
-        let sf = stamp_of(@@enc_kq_fat_iq4xs_c)
-        let sn = stamp_of(@@enc_kq_fat_iq4xs_n_c)
-        let sa = stamp_of(@@enc_kq_fat_iq4xs_a_c)
-        let sx = stamp_of(@@enc_kq_fat_iq4xs_nx_c)
-        let sg = stamp_of(@@enc_kq_iq4xs_c)
         let sr = stamp_of(@@enc_addrms_c)
         let sw = stamp_of(@@enc_swiglu)
         var pf = mc |> keep_stamp(sf, err)
@@ -1494,11 +1754,10 @@ def private kq_fat_gate(t : T?; var dev, queue; n, d0, d1, d2 : int) {
         return if (!pso_ok(t, tag, pr, err))
         var pw = mc |> keep_stamp(sw, err)
         return if (!pso_ok(t, tag, pw, err))
-        let nb = n / 256
         let ds = fixed_array(d0, d1, d2, d0)   //! the fourth plane: the act dispatch's up rows, as many as plane 0's
         var ks, kq : array<int>
         var doffs : array<uint64>
-        var inscope pqs, pss : array<array<uint8>>
+        var inscope ws : array<array<float>>
         var inscope xv, nw, rv, zero : array<float>
         xv |> resize(n)
         nw |> resize(n)
@@ -1511,24 +1770,19 @@ def private kq_fat_gate(t : T?; var dev, queue; n, d0, d1, d2 : int) {
         for (i in range(d0)) {
             rv[i] = 0.3 * float(i % 7) - 1.0
         }
-        var inscope ref <- dense_ref_env(1, n, d0, xv) $(r; var wrow) {
-            var inscope pq, ps : array<uint8>
-            kq_fill_planes(44, d0 * nb, pq, ps)
-            kq_row_ref(44, r * nb, nb, d0 * nb, pq, ps, wrow)
-        }
         for (p in range(4)) {
             var inscope pq, ps : array<uint8>
-            kq_fill_planes(44, ds[p] * nb, pq, ps)
-            if (p == 3) {   //! the up plane: the gate plane's bytes with every quant byte flipped, so the act's two inputs differ
-                for (i in range(length(pq))) {
-                    pq[i] = uint8(uint(pq[i]) ^ 0x5Au)
-                }
-            }
-            doffs |> push(kq_split_doff(44, ds[p] * nb))
+            var inscope w : array<float>
+            doffs |> push(fat_fill(fam, ds[p], n, p == 3, pq, ps, w))   //! the up plane: the gate plane's quant bytes flipped, so the act's two inputs differ
             ks |> push(mc |> in_plain(ps))
             kq |> push(mc |> in_plain(pq))
-            pqs |> emplace(pq)
-            pss |> emplace(ps)
+            ws |> emplace(w)
+        }
+        var inscope ref <- dense_ref_env(1, n, d0, xv) $(r; var wrow) {
+            wrow |> resize(n)
+            for (c in range(n)) {
+                wrow[c] = ws[0][r * n + c]
+            }
         }
         let bx = mc |> in_(xv)
         let bxs = mc |> io_(xv)   //! the seam's own row: x + 0 written back as x
@@ -1558,8 +1812,8 @@ def private kq_fat_gate(t : T?; var dev, queue; n, d0, d1, d2 : int) {
             }
             stamp_run(sg, pg) {
                 for (p in range(4)) {
-                    invoke(sg.enc, enc, mc.buf[ks[p]], doffs[p], mc.buf[ks[p]], 0ul, mc.buf[kq[p]], 0ul, mc.buf[bx], 0ul, mc.buf[yp[p]], 0ul, mc.buf[bn], mc.buf[bd[p]], int64(ds[p]), int64(n))
-                    invoke(sg.enc, enc, mc.buf[ks[p]], doffs[p], mc.buf[ks[p]], 0ul, mc.buf[kq[p]], 0ul, mc.buf[bxn_ref], 0ul, mc.buf[yn[p]], 0ul, mc.buf[bn], mc.buf[bd[p]], int64(ds[p]), int64(n))
+                    fat_plain(fam, sg, enc, mc.buf[ks[p]], doffs[p], mc.buf[kq[p]], mc.buf[bx], mc.buf[yp[p]], mc.buf[bn], mc.buf[bd[p]], ds[p], n)
+                    fat_plain(fam, sg, enc, mc.buf[ks[p]], doffs[p], mc.buf[kq[p]], mc.buf[bxn_ref], mc.buf[yn[p]], mc.buf[bn], mc.buf[bd[p]], ds[p], n)
                 }
             }
         }
@@ -1570,7 +1824,10 @@ def private kq_fat_gate(t : T?; var dev, queue; n, d0, d1, d2 : int) {
         var inscope envs : array<array<float>>
         for (p in range(4)) {
             var inscope rp <- dense_ref_env(1, n, ds[p], xn_cpu) $(r; var wrow) {
-                kq_row_ref(44, r * nb, nb, ds[p] * nb, pqs[p], pss[p], wrow)
+                wrow |> resize(n)
+                for (c in range(n)) {
+                    wrow[c] = ws[p][r * n + c]
+                }
             }
             envs |> emplace(rp.env)
         }
@@ -1584,10 +1841,10 @@ def private kq_fat_gate(t : T?; var dev, queue; n, d0, d1, d2 : int) {
         return if (!ran2)
         var segs : KqFatSeg[3]
         for (p in range(3)) {
-            segs[p] = fat_seg(mc, ks[p], kq[p], doffs[p], ds[p], 0)
+            segs[p] = fat_seg(mc, fam.fmt, ks[p], kq[p], doffs[p], ds[p], 0)
         }
-        var sega = fat_seg(mc, ks[0], kq[0], doffs[0], d0, 0)
-        var segu = fat_seg(mc, ks[3], kq[3], doffs[3], d0, 0)
+        var sega = fat_seg(mc, fam.fmt, ks[0], kq[0], doffs[0], d0, 0)
+        var segu = fat_seg(mc, fam.fmt, ks[3], kq[3], doffs[3], d0, 0)
         let ran3 = mc |> cell_record(t, "{tag} fat") $(enc : MetalComputeEncoder?) {
             stamp_run(sf, pf) {
                 enc_kq_fat(enc, segs, 3, mc.buf[bx], int64(n), mc.buf[yf[0]], mc.buf[yf[1]], mc.buf[yf[2]])
@@ -1618,6 +1875,123 @@ def private kq_fat_gate(t : T?; var dev, queue; n, d0, d1, d2 : int) {
         check_buf(t, "{tag} act epilogue", mc.buf[bh], mc |> plane_run(bg), env_bar(FAT_NORM_ENV_REL, env_h), FLAT_SHAPE, env_h)
         check_buf(t, "{tag} stored normed x", mc.buf[bxn], xn_cpu, BAR_FAT_NORM, FLAT_SHAPE)
         t |> success(length(xn_cpu) == n, "{tag}: the normed row read back whole")
+    }
+}
+
+def private rg_n_stamp(f) => kq_form_ladder(f, "stamp_of", "enc_rg_%_n_c", "b32")
+def private rg_a_stamp(f) => kq_form_ladder(f, "stamp_of", "enc_rg_%_a_c", "b32")
+def private rg_nx_stamp(f) => kq_form_ladder(f, "stamp_of", "enc_rg_%_nx_c", "b32")
+
+//! the row's rms norm under the weights `nw` in double: `nw * (x / sqrt(mean(x^2) + eps))`, a row of `xr` rows of `n`
+def private rms_rows_cpu(x, nw : array<float>; n, xr : int; eps : float) : array<float> {
+    var xn <- [for (_i in range(n * xr)); 0.0]
+    for (b in range(xr)) {
+        var ss = 0.0lf
+        for (c in range(n)) {
+            ss += double(x[b * n + c]) * double(x[b * n + c])
+        }
+        let inv = 1.0lf / sqrt(ss / double(n) + double(eps))
+        for (c in range(n)) {
+            xn[b * n + c] = float(double(nw[c]) * double(x[b * n + c]) * inv)
+        }
+    }
+    return <- xn
+}
+
+//! An affine member's row-grid stamps over `xr` x rows against the dot in double (each within 2e-4 of its envelope, a row's
+//! floats past its outputs left at the fill): three planes over rows normed as they are read, at each slot's own y stride;
+//! the gate/up act with the normed rows stored; and the add stamp landing onto y in place. The x rows differ in every
+//! element and in their norm, so a row read as another shows
+def private kq_rowgrid_gate(t : T?; var dev, queue; fmt : KqFmt; n, d0, d1, d2, xr : int) {
+    let tag = "row grid {fmt} n={n} d={d0},{d1},{d2} x rows={xr}"
+    let fam = FatAff(fmt = fmt)
+    with_metal_cell(dev, queue) $(var mc : MetalCell) {
+        var err : string
+        let (sn, sa, sx) = (rg_n_stamp(fmt), rg_a_stamp(fmt), rg_nx_stamp(fmt))
+        var pn = mc |> keep_stamp(sn, err)
+        return if (!pso_ok(t, tag, pn, err))
+        var pa_ = mc |> keep_stamp(sa, err)
+        return if (!pso_ok(t, tag, pa_, err))
+        var px = mc |> keep_stamp(sx, err)
+        return if (!pso_ok(t, tag, px, err))
+        let ds = fixed_array(d0, d1, d2, d0)   //! the fourth plane: the act dispatch's up rows
+        var ks, kq : array<int>
+        var inscope ws : array<array<float>>
+        for (p in range(4)) {
+            var inscope pq, ps : array<uint8>
+            var inscope w : array<float>
+            fat_fill(fam, ds[p], n, p == 3, pq, ps, w)
+            ks |> push(mc |> in_plain(ps))
+            kq |> push(mc |> in_plain(pq))
+            ws |> emplace(w)
+        }
+        var inscope xv <- [for (i in range(n * xr)); (0.11 - 0.03 * float(i / n)) * float((i + 5 * (i / n)) % 41) - 2.2 + 1.3 * float(i / n)]
+        var inscope nw <- [for (i in range(n)); 0.4 + 0.05 * float(i % 11)]
+        var inscope xn <- rms_rows_cpu(xv, nw, n, xr, FAT_EPS)
+        let bx = mc |> in_(xv)
+        let bnw = mc |> in_(nw)
+        var segs : KqFatSeg[3]
+        var yn : array<int>
+        for (p in range(3)) {
+            segs[p] = fat_seg(mc, fmt, ks[p], kq[p], 0ul, ds[p], 0)
+            segs[p].ys = int64(ds[p] + 3)
+            yn |> push(mc |> out_words(xr * (ds[p] + 3), -1000.0))
+        }
+        var sega = segs[0]
+        var segu = fat_seg(mc, fmt, ks[3], kq[3], 0ul, d0, 0)
+        let ys0 = d0 + 3
+        var inscope res <- [for (i in range(xr * ys0)); 0.3 * float(i % 7) - 1.0]   //! the rows the add stamp lands onto
+        let bres = mc |> io_(res)
+        let bh = mc |> out_words(xr * ys0, -1000.0)
+        let bxn = mc |> out_words(xr * n, -1000.0)
+        let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
+            stamp_run(sn, pn) {
+                enc_kq_rowgrid_norm(enc, segs, 3, mc.buf[bx], int64(n), mc.buf[bnw], FAT_EPS, mc.buf[yn[0]], mc.buf[yn[1]], mc.buf[yn[2]], int64(xr))
+            }
+            stamp_run(sa, pa_) {
+                enc_kq_rowgrid_add(enc, sega, mc.buf[bx], int64(n), mc.buf[bres], int64(xr))
+            }
+            stamp_run(sx, px) {
+                enc_kq_rowgrid_act(enc, sega, segu, mc.buf[bx], int64(n), mc.buf[bnw], FAT_EPS, mc.buf[bxn], mc.buf[bh], int64(xr))
+            }
+        }
+        return if (!ran)
+        var inscope refs : array<DenseRef>   //! the normed rows against planes 0..3, x row major
+        for (p in range(4)) {
+            refs |> emplace(dense_ref_env(xr, n, ds[p], xn) $(r; var wrow) {
+                for (c in range(n)) {
+                    wrow[c] = ws[p][r * n + c]
+                }
+            })
+        }
+        for (p in range(3)) {
+            var inscope st <- strided_ref(refs[p], ds[p], ds[p] + 3, xr, -1000.0)
+            check_buf(t, "{tag} normed slot {p}", mc.buf[yn[p]], st.want, env_bar(2e-4, st.env), Shape(row_width = ds[p] + 3), st.env)
+        }
+        if (xr > 1) {
+            var differ = 0
+            for (i in range(d0)) {
+                differ += refs[0].want[i] != refs[0].want[d0 + i] ? 1 : 0
+            }
+            t |> success(differ * 2 > d0, "{tag}: the first two x rows' outputs differ on most rows ({differ} of {d0}) - a row read as another shows")
+        }
+        //! the act: silu(gate) x up over the normed rows; its envelope the gate's under |up| and the up's under |silu(gate)|
+        var act : DenseRef
+        act.want <- [for (g, u in refs[0].want, refs[3].want); float(silu_d(double(g)) * double(u))]
+        act.env <- [for (g, u, eg, eu in refs[0].want, refs[3].want, refs[0].env, refs[3].env); eg * abs(u) + eu * abs(float(silu_d(double(g))))]
+        var inscope sact <- strided_ref(act, d0, ys0, xr, -1000.0)
+        check_buf(t, "{tag} act", mc.buf[bh], sact.want, env_bar(2e-4, sact.env), Shape(row_width = ys0), sact.env)
+        check_buf(t, "{tag} stored normed rows", mc.buf[bxn], xn, Bar(rel = 2e-6, abs_floor = 1e-7, poison = 1e-3, poison_at = 0), FLAT_SHAPE)
+        //! the add: y's rows plus the dot over the raw x rows, the floats past a row's outputs y's own
+        var inscope raw <- dense_ref_env(xr, n, d0, xv) $(r; var wrow) {
+            for (c in range(n)) {
+                wrow[c] = ws[0][r * n + c]
+            }
+        }
+        var inscope sraw <- strided_ref(raw, d0, ys0, xr, 0.0)
+        var inscope want_add <- [for (v, b in sraw.want, res); b + v]
+        check_buf(t, "{tag} add in place", mc.buf[bres], want_add, env_bar(2e-4, sraw.env), Shape(row_width = ys0), sraw.env)
+        delete act
     }
 }
 
@@ -1672,9 +2046,24 @@ def test_metal_kq_gemv_kernels(t : T?) {
                 kq_gemv_gate(t, dev, queue, "iq2xxsf4", 1280, 11)
                 kq_gemv_gate(t, dev, queue, "iq2xxsf4", 512, 30)
                 // the fat-threadgroup family: row tails past the 16-row threadgroup, a one-row slot, K 2048, 512 and the stash's widest 6144
-                kq_fat_gate(t, dev, queue, 2048, 40, 16, 5)
-                kq_fat_gate(t, dev, queue, 512, 17, 32, 1)
-                kq_fat_gate(t, dev, queue, 6144, 33, 16, 2)
+                for (f, id in fixed_array(KqFmt.iq4xs, KqFmt.iq3s4, KqFmt.iq4nl, KqFmt.q40, KqFmt.nv4, KqFmt.k4, KqFmt.k5, KqFmt.k6, KqFmt.k3, KqFmt.k2),
+                        fixed_array(44, 35, 45, 40, 49, 4, 5, 6, 3, 2)) {
+                    kq_fat_sb_gate(t, dev, queue, f, id, 2048, 40, 16, 5)
+                    kq_fat_sb_gate(t, dev, queue, f, id, 512, 17, 32, 1)
+                    kq_fat_sb_gate(t, dev, queue, f, id, 6144, 33, 16, 2)
+                }
+                for (f in fixed_array(KqFmt.mlx4, KqFmt.mlx8, KqFmt.mlx4b, KqFmt.mlx8b)) {   //! the affine members; 1088: seventeen 64-groups, a reduction off the 256 stride
+                    kq_fat_aff_gate(t, dev, queue, f, 2048, 40, 16, 5)
+                    kq_fat_aff_gate(t, dev, queue, f, 1088, 17, 32, 1)
+                    kq_fat_aff_gate(t, dev, queue, f, 6144, 33, 16, 2)
+                    kq_rowgrid_gate(t, dev, queue, f, 2048, 40, 16, 5, 2)   //! the row-grid family: row tails past the 8-row threadgroup, two and three x rows
+                    kq_rowgrid_gate(t, dev, queue, f, 1088, 17, 32, 1, 3)   //! 1088: a lane's last step a partial sweep
+                    kq_rowgrid_gate(t, dev, queue, f, 4096, 33, 16, 2, 2)
+                    kq_rowgrid_gate(t, dev, queue, f, 2048, 40, 16, 5, 1)
+                }
+                kq_fat_q8_gate(t, dev, queue, 2048, 40, 16, 5)
+                kq_fat_q8_gate(t, dev, queue, 1056, 17, 32, 1)   //! 33 blocks: lanes past the four-block stride take the tail
+                kq_fat_q8_gate(t, dev, queue, 6144, 33, 16, 2)
                 // the fat chain's routed pair: a stream tail past the row pair (dd = 500), then the 35B's widths at eight picks
                 moe_fused_gate(t, dev, queue, 512, 512, 500, 5, 3, 2)
                 moe_fused_gate(t, dev, queue, 2048, 512, 2048, 6, 8, 1)
@@ -1692,6 +2081,15 @@ def test_metal_kq_gemv_kernels(t : T?) {
                     moe_fused_aff_gate(t, dev, queue, fa, 0, 2560, 640, 256, 6, 10, 1)
                     moe_fused_aff_gate(t, dev, queue, fa, 4, 512, 1088, 98, 5, 3, 2)   //! a 34-block down: a lane's second block
                 }
+                moe_row_tiles_gate(t, dev, queue, 512, 256, 12, 4, 8)    //! eight rows, 32 picks over 12 experts: most tiles two rows
+                moe_row_tiles_gate(t, dev, queue, 640, 384, 40, 8, 5)    //! the wide experts' ten 64-groups, an odd row count
+                moe_row_tiles_gate(t, dev, queue, 512, 1024, 16, 8, 2)   //! two rows of eight picks: the fewest rows the form takes
+                moe_row_tiles_gate(t, dev, queue, 512, 256, 12, 4, 8, 3)   //! a kept depth of three rows: five rows take no tile
+                moe_row_tiles_gate(t, dev, queue, 512, 256, 12, 4, 8, 1)   //! ... and of the anchor alone
+                moe_gu_live_gate(t, dev, queue, 512, 640, 12, 4, 8, 3)
+                moe_gu_live_gate(t, dev, queue, 2048, 512, 16, 8, 8, 8)
+                moe_fused_aff_gate(t, dev, queue, KqFmt.mlx4b, 0, 512, 640, 128, 12, 4, 8)   //! the pair's stamp at the live gate's shapes, against the double form
+                moe_fused_aff_gate(t, dev, queue, KqFmt.mlx4b, 0, 2048, 512, 256, 16, 8, 8)
                 // the small-batch twins: nr = 2 / 3 (b4 col guard) / 6 (b8 pad), ys > d
                 for (fmt in [4, 5, 6, 44, 35, 3, 33, 34, 45, 40, 49, 2, 22, 21, 13, 16, 23, 24, 25]) {
                     kq_mvb_gate(t, dev, queue, fmt, 2, 768, 17, 2, 22)

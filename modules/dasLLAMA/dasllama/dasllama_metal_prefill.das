@@ -256,11 +256,13 @@ class MetalHalfRows : GkClampRows {
     }
 }
 
-//! `n` f32 elements of `bx` from element `xoff` as halves at element `hoff` of `bxh`, scaled by `scale`
-def tw_half(enc : MetalComputeEncoder?; bx, bxh : MetalBuffer?; n : int64; scale : float = 1.0; hoff : uint64 = 0ul; xoff : uint64 = 0ul) {
+//! `n` f32 elements of `bx` from element `xoff` as halves at element `hoff` of `bxh`, scaled by `scale`; `hbase` binds `bxh`
+//! at that byte offset, `hoff` counted from it - a destination past a 32-bit element offset of the buffer's start
+def tw_half(enc : MetalComputeEncoder?; bx, bxh : MetalBuffer?; n : int64; scale : float = 1.0; hoff : uint64 = 0ul; xoff : uint64 = 0ul;
+            hbase : uint64 = 0ul) {
     var a = gk_f16_rows_args(uint(n), scale, uint(hoff))
     a.xoff = uint(xoff)
-    enc_half_rows(enc, bx, bxh, a, (n + 3l) / 4l)
+    enc_half_rows(enc, bx, bxh, hbase, a, (n + 3l) / 4l)
 }
 
 //! The window's `rows` roped K and V rows from row `src_row` of the layer's panels into a mirror slab of codec `dt` at byte
@@ -535,6 +537,11 @@ class MetalBf16MulMmTH128 : MetalBf16MulMmTensorT {
 //! other tile its own height - both MoE scaffolds' ADAPT arm
 def moe_tile_rows(mt, live : uint) : uint => mt != 32u ? mt : (live <= 8u ? 8u : (live <= 16u ? 16u : 32u))
 
+//! the wide remainder op's height over an expert's `rem` rows past its whole 128-row tiles: 8 or 16 for that few, else
+//! the rows padded to the bucket's whole 32-row tiles (32, 64, 96, 128)
+[arch(at="../ARCHITECTURE_GPU_PREFILL_MOE.md#prefill-moe-rem-wide")]
+def moe_wide_rows(rem : uint) : uint => rem <= 8u ? 8u : (rem <= 16u ? 16u : (rem + 31u) / 32u * 32u)
+
 //! The routed tile walk both MoE tensor scaffolds run: expert z's tile of MT rows (8 or 16 under `ADAPT` when it holds that few) over
 //! its bucket rows, W staged a chunk of `STAGE_K` a round by `STAGE_ITEMS` work items, the tensor op over the stage; a scaffold
 //! supplies its widths and the format's stage, and the derived class the x, y and twb planes
@@ -542,6 +549,7 @@ def moe_tile_rows(mt, live : uint) : uint => mt != 32u ? mt : (live <= 8u ? 8u :
 class template MetalMoeTileWalkT {
     @template_constant MT : uint = 32u
     @template_constant REM : bool = false   //!< the routed THR stamp's remainder pass
+    @template_constant WIDE : bool = false   //!< the routed THW stamp: an expert's remainder in one threadgroup, one op at its padded height
     @template_constant STAGE_ITEMS : uint = 256u     //! per staged chunk
     @template_constant STAGE_K : uint = 64u     //! staged chunk depth, in k elements
     @template_constant ADAPT : bool = true   //!< a routed 32-row tile runs the tensor op at 8 or 16 rows when its expert holds that few (bit-equal; the op is the tile's cost)
@@ -672,6 +680,132 @@ class template MetalMoeTileWalkT {
                         store_rows_mt(acc, cp, rbase + mBase, nBase)
                     }
                 }
+            }
+        }
+    }
+
+    //! after the wide walk's plain store of `nr` rows from `row0` - nothing here; the split scaffold's gated store walks them
+    [unused_argument(row0, nBase, nr)]
+    def store_tail(row0, nBase, nr : uint) {}
+
+    //! expert z's remainder past its whole 128-row tiles in ONE threadgroup, one tensor op at `moe_wide_rows`: six walks, one
+    //! an op height in its own scope (the cooperative-tensor declarations are block-scoped), the work loop striding 128
+    [arch(at="../ARCHITECTURE_GPU_PREFILL_MOE.md#prefill-moe-rem-wide")]
+    def moe_walk_wide(erows, rbase : uint) {   // nolint:STYLE038 - one kernel body: the six op heights' walks
+        static_if (!SK) {
+            let e = gl_WorkGroupID.z
+            let mBase = erows / 128u * 128u
+            if (erows == mBase) {
+                return
+            }
+            let tr = moe_wide_rows(erows - mBase)
+            let nBase = gl_WorkGroupID.y * 64u
+            let nkb = walk_kdim() / 32u
+            let nsb = walk_kdim() / 256u
+            let lid = gl_LocalInvocationID.x
+            var cp = unsafe(addr(y[(rbase + mBase) * walk_ndim() + nBase]))
+            if (tr == 8u) {
+                var acc : float[8192]
+                tmm2d_tg_begin_deva(acc, unsafe(addr(xf[0])), 8u, 64u, 4u, STAGE_K)
+                var kb = 0u
+                while (kb < nkb) {
+                    var work = lid
+                    while (work < STAGE_ITEMS) {
+                        walk_stage(work, kb, e, nBase, nsb)
+                        work += 128u
+                    }
+                    barrier()
+                    tmm2d_tg_step_deva(acc, unsafe(addr(xf[(rbase + mBase) * walk_kdim() + kb * 32u])), walk_kdim(), twb, 8u, 64u, STAGE_K)
+                    barrier()
+                    kb += STAGE_K / 32u
+                }
+                tmm2d_tg_store(acc, cp, 8u, 64u, walk_ndim())
+                store_tail(rbase + mBase, nBase, 8u)
+            } elif (tr == 16u) {
+                var acc : float[8192]
+                tmm2d_tg_begin_deva(acc, unsafe(addr(xf[0])), 16u, 64u, 4u, STAGE_K)
+                var kb = 0u
+                while (kb < nkb) {
+                    var work = lid
+                    while (work < STAGE_ITEMS) {
+                        walk_stage(work, kb, e, nBase, nsb)
+                        work += 128u
+                    }
+                    barrier()
+                    tmm2d_tg_step_deva(acc, unsafe(addr(xf[(rbase + mBase) * walk_kdim() + kb * 32u])), walk_kdim(), twb, 16u, 64u, STAGE_K)
+                    barrier()
+                    kb += STAGE_K / 32u
+                }
+                tmm2d_tg_store(acc, cp, 16u, 64u, walk_ndim())
+                store_tail(rbase + mBase, nBase, 16u)
+            } elif (tr == 32u) {
+                var acc : float[8192]
+                tmm2d_tg_begin_deva(acc, unsafe(addr(xf[0])), 32u, 64u, 4u, STAGE_K)
+                var kb = 0u
+                while (kb < nkb) {
+                    var work = lid
+                    while (work < STAGE_ITEMS) {
+                        walk_stage(work, kb, e, nBase, nsb)
+                        work += 128u
+                    }
+                    barrier()
+                    tmm2d_tg_step_deva(acc, unsafe(addr(xf[(rbase + mBase) * walk_kdim() + kb * 32u])), walk_kdim(), twb, 32u, 64u, STAGE_K)
+                    barrier()
+                    kb += STAGE_K / 32u
+                }
+                tmm2d_tg_store(acc, cp, 32u, 64u, walk_ndim())
+                store_tail(rbase + mBase, nBase, 32u)
+            } elif (tr == 64u) {
+                var acc : float[8192]
+                tmm2d_tg_begin_deva(acc, unsafe(addr(xf[0])), 64u, 64u, 4u, STAGE_K)
+                var kb = 0u
+                while (kb < nkb) {
+                    var work = lid
+                    while (work < STAGE_ITEMS) {
+                        walk_stage(work, kb, e, nBase, nsb)
+                        work += 128u
+                    }
+                    barrier()
+                    tmm2d_tg_step_deva(acc, unsafe(addr(xf[(rbase + mBase) * walk_kdim() + kb * 32u])), walk_kdim(), twb, 64u, 64u, STAGE_K)
+                    barrier()
+                    kb += STAGE_K / 32u
+                }
+                tmm2d_tg_store(acc, cp, 64u, 64u, walk_ndim())
+                store_tail(rbase + mBase, nBase, 64u)
+            } elif (tr == 96u) {
+                var acc : float[8192]
+                tmm2d_tg_begin_deva(acc, unsafe(addr(xf[0])), 96u, 64u, 4u, STAGE_K)
+                var kb = 0u
+                while (kb < nkb) {
+                    var work = lid
+                    while (work < STAGE_ITEMS) {
+                        walk_stage(work, kb, e, nBase, nsb)
+                        work += 128u
+                    }
+                    barrier()
+                    tmm2d_tg_step_deva(acc, unsafe(addr(xf[(rbase + mBase) * walk_kdim() + kb * 32u])), walk_kdim(), twb, 96u, 64u, STAGE_K)
+                    barrier()
+                    kb += STAGE_K / 32u
+                }
+                tmm2d_tg_store(acc, cp, 96u, 64u, walk_ndim())
+                store_tail(rbase + mBase, nBase, 96u)
+            } else {
+                var acc : float[8192]
+                tmm2d_tg_begin_deva(acc, unsafe(addr(xf[0])), 128u, 64u, 4u, STAGE_K)
+                var kb = 0u
+                while (kb < nkb) {
+                    var work = lid
+                    while (work < STAGE_ITEMS) {
+                        walk_stage(work, kb, e, nBase, nsb)
+                        work += 128u
+                    }
+                    barrier()
+                    tmm2d_tg_step_deva(acc, unsafe(addr(xf[(rbase + mBase) * walk_kdim() + kb * 32u])), walk_kdim(), twb, 128u, 64u, STAGE_K)
+                    barrier()
+                    kb += STAGE_K / 32u
+                }
+                tmm2d_tg_store(acc, cp, 128u, 64u, walk_ndim())
+                store_tail(rbase + mBase, nBase, 128u)
             }
         }
     }
@@ -830,10 +964,23 @@ class template MetalKqMulMmSplitTensorBase : MetalMoeTileWalkT {
         }
     }
 
+    def override store_tail(row0, nBase, nr : uint) {
+        static_if (MOE) {
+            if (gu != 0u) {
+                memoryBarrierBuffer()
+                gate_rows(row0, nBase, nr)
+            }
+        }
+    }
+
     def moe_kernel {
         static_if (MOE) {
             prologue()
-            moe_walk(cnt[gl_WorkGroupID.z], basep[gl_WorkGroupID.z], REM)
+            static_if (WIDE) {
+                moe_walk_wide(cnt[gl_WorkGroupID.z], basep[gl_WorkGroupID.z])
+            } else {
+                moe_walk(cnt[gl_WorkGroupID.z], basep[gl_WorkGroupID.z], REM)
+            }
         }
     }
 
@@ -1316,6 +1463,12 @@ class MetalMoeMulMmIq4xsTHR : MetalMoeMulMmIq4xsSplitT {
     override REM = true
 }
 
+[metal_dispatch(stamp = "moe_mm_split:iq4xs:thw")]
+class MetalMoeMulMmIq4xsTHW : MetalMoeMulMmIq4xsSplitT {
+    typedef XT = float16
+    override WIDE = true
+}
+
 [metal_dispatch(stamp = "kq_mm:iq3s4:t", kernel = "metal_kq_mulmm_iq4xs_t", pso = "g_pf_pso_kq_mm35_t")]
 class MetalKqMulMmIq3s4T : MetalKqMulMmIq4xsTensorT {
     typedef XT = float
@@ -1351,6 +1504,13 @@ class MetalMoeMulMmIq3s4TH128 : MetalMoeMulMmIq4xsSplitT {
 class MetalMoeMulMmIq3s4THR : MetalMoeMulMmIq4xsSplitT {
     typedef XT = float16
     override REM = true
+    override IQODD = true
+}
+
+[metal_dispatch(stamp = "moe_mm_split:iq3s4:thw")]
+class MetalMoeMulMmIq3s4THW : MetalMoeMulMmIq4xsSplitT {
+    typedef XT = float16
+    override WIDE = true
     override IQODD = true
 }
 
@@ -1422,6 +1582,14 @@ class MetalMoeMulMmQ40THR : MetalMoeMulMmIq4xsSplitT {
     override REM = true
 }
 
+[metal_dispatch(stamp = "moe_mm_split:q40:thw")]
+class MetalMoeMulMmQ40THW : MetalMoeMulMmIq4xsSplitT {
+    typedef XT = float16
+    override IQ4NL = true
+    override Q40 = true
+    override WIDE = true
+}
+
 [metal_dispatch(stamp = "moe_mm_split:nv4:t")]
 class MetalMoeMulMmNv4T : MetalMoeMulMmIq4xsSplitT {
     typedef XT = float
@@ -1448,6 +1616,13 @@ class MetalMoeMulMmNv4THR : MetalMoeMulMmIq4xsSplitT {
     override REM = true
 }
 
+[metal_dispatch(stamp = "moe_mm_split:nv4:thw")]
+class MetalMoeMulMmNv4THW : MetalMoeMulMmIq4xsSplitT {
+    typedef XT = float16
+    override NV4 = true
+    override WIDE = true
+}
+
 [metal_dispatch(stamp = "moe_mm_split:iq4nl:t")]
 class MetalMoeMulMmIq4nlT : MetalMoeMulMmIq4xsSplitT {
     typedef XT = float
@@ -1472,6 +1647,13 @@ class MetalMoeMulMmIq4nlTHR : MetalMoeMulMmIq4xsSplitT {
     typedef XT = float16
     override IQ4NL = true
     override REM = true
+}
+
+[metal_dispatch(stamp = "moe_mm_split:iq4nl:thw")]
+class MetalMoeMulMmIq4nlTHW : MetalMoeMulMmIq4xsSplitT {
+    typedef XT = float16
+    override IQ4NL = true
+    override WIDE = true
 }
 
 [ |> template_struct_instance]
@@ -1558,6 +1740,12 @@ class MetalMoeMulMmK3TH128 : MetalMoeMulMmK3SplitT {
 class MetalMoeMulMmK3THR : MetalMoeMulMmK3SplitT {
     typedef XT = float16
     override REM = true
+}
+
+[metal_dispatch(stamp = "moe_mm_split:k3:thw")]
+class MetalMoeMulMmK3THW : MetalMoeMulMmK3SplitT {
+    typedef XT = float16
+    override WIDE = true
 }
 
 //! the 1-bit grid formats' tile: a staged 16 is a half-block - two octets off the block's qs word and qh bits (`iq1_octet_f4`)
@@ -1842,12 +2030,26 @@ class MetalMoeMulMmK2THR : MetalMoeMulMmK2SplitT {
     override REM = true
 }
 
+[metal_dispatch(stamp = "moe_mm_split:k2:thw")]
+class MetalMoeMulMmK2THW : MetalMoeMulMmK2SplitT {
+    typedef XT = float16
+    override WIDE = true
+}
+
 [metal_dispatch(stamp = "moe_mm_split:tq2:thr")]
 class MetalMoeMulMmTq2THR : MetalMoeMulMmK2SplitT {
     override TQ2 = true
     override KQ_SD = true
     typedef XT = float16
     override REM = true
+}
+
+[metal_dispatch(stamp = "moe_mm_split:tq2:thw")]
+class MetalMoeMulMmTq2THW : MetalMoeMulMmK2SplitT {
+    override TQ2 = true
+    override KQ_SD = true
+    typedef XT = float16
+    override WIDE = true
 }
 
 [metal_dispatch(stamp = "moe_mm_split:iq1s:thr")]
@@ -1857,11 +2059,25 @@ class MetalMoeMulMmIq1sTHR : MetalMoeMulMmIq1SplitT {
     override REM = true
 }
 
+[metal_dispatch(stamp = "moe_mm_split:iq1s:thw")]
+class MetalMoeMulMmIq1sTHW : MetalMoeMulMmIq1SplitT {
+    override KQ_SD = true
+    typedef XT = float16
+    override WIDE = true
+}
+
 [metal_dispatch(stamp = "moe_mm_split:iq1m:thr")]
 class MetalMoeMulMmIq1mTHR : MetalMoeMulMmIq1SplitT {
     override IQ1M = true
     typedef XT = float16
     override REM = true
+}
+
+[metal_dispatch(stamp = "moe_mm_split:iq1m:thw")]
+class MetalMoeMulMmIq1mTHW : MetalMoeMulMmIq1SplitT {
+    override IQ1M = true
+    typedef XT = float16
+    override WIDE = true
 }
 
 [metal_dispatch(stamp = "moe_mm_split:tq1:thr")]
@@ -1871,6 +2087,15 @@ class MetalMoeMulMmTq1THR : MetalMoeMulMmK2SplitT {
     override KQ_SD = true
     typedef XT = float16
     override REM = true
+}
+
+[metal_dispatch(stamp = "moe_mm_split:tq1:thw")]
+class MetalMoeMulMmTq1THW : MetalMoeMulMmK2SplitT {
+    override TQ2 = true
+    override TQ1 = true
+    override KQ_SD = true
+    typedef XT = float16
+    override WIDE = true
 }
 
 [ |> template_struct_instance]
@@ -1962,6 +2187,12 @@ class MetalMoeMulMmIq3sTH128 : MetalMoeMulMmIq3sSplitT {
 class MetalMoeMulMmIq3sTHR : MetalMoeMulMmIq3sSplitT {
     typedef XT = float16
     override REM = true
+}
+
+[metal_dispatch(stamp = "moe_mm_split:iq3s:thw")]
+class MetalMoeMulMmIq3sTHW : MetalMoeMulMmIq3sSplitT {
+    typedef XT = float16
+    override WIDE = true
 }
 
 [metal_dispatch(stamp = "kq_mm:iq3s:th128", kernel = "metal_kq_mulmm_iq3s_t", pso = "g_pf_pso_kq_mm33_th128", requires = "mp % 128, rows % 64")]
@@ -2060,6 +2291,12 @@ class MetalMoeMulMmIq3xxsTHR : MetalMoeMulMmIq3xxsSplitT {
     override REM = true
 }
 
+[metal_dispatch(stamp = "moe_mm_split:iq3xxs:thw")]
+class MetalMoeMulMmIq3xxsTHW : MetalMoeMulMmIq3xxsSplitT {
+    typedef XT = float16
+    override WIDE = true
+}
+
 [metal_dispatch(stamp = "kq_mm:iq3xxs:th128", kernel = "metal_kq_mulmm_iq3xxs_t", pso = "g_pf_pso_kq_mm34_th128")]
 class MetalKqMulMmIq3xxsTH128 : MetalKqMulMmIq3xxsTensorT {
     typedef XT = float16
@@ -2145,6 +2382,12 @@ class MetalMoeMulMmIq2sTHR : MetalMoeMulMmIq2sSplitT {
     override REM = true
 }
 
+[metal_dispatch(stamp = "moe_mm_split:iq2s:thw")]
+class MetalMoeMulMmIq2sTHW : MetalMoeMulMmIq2sSplitT {
+    typedef XT = float16
+    override WIDE = true
+}
+
 [ |> template_struct_instance]
 class template MetalKqMulMmIq2xsTensorT : MetalKqMulMmSplitTensorBase {
     [metal_kernel(float_a_ok=true)]
@@ -2220,6 +2463,12 @@ class MetalMoeMulMmIq2xsTH128 : MetalMoeMulMmIq2xsSplitT {
 class MetalMoeMulMmIq2xsTHR : MetalMoeMulMmIq2xsSplitT {
     typedef XT = float16
     override REM = true
+}
+
+[metal_dispatch(stamp = "moe_mm_split:iq2xs:thw")]
+class MetalMoeMulMmIq2xsTHW : MetalMoeMulMmIq2xsSplitT {
+    typedef XT = float16
+    override WIDE = true
 }
 
 [ |> template_struct_instance]
@@ -4492,6 +4741,12 @@ class MetalMoeMulMmIq2xxsTHR : MetalMoeMulMmIq2xxsSplitT {
     override REM = true
 }
 
+[metal_dispatch(stamp = "moe_mm_split:iq2xxs:thw")]
+class MetalMoeMulMmIq2xxsTHW : MetalMoeMulMmIq2xxsSplitT {
+    typedef XT = float16
+    override WIDE = true
+}
+
 [ |> template_struct_instance]
 class template MetalKqDequantIq4xsT : MetalKqMulMmIq4xsTensorT {
     typedef XT = float16
@@ -4954,6 +5209,12 @@ class MetalMoeMulMmK4THR : MetalMoeMulMmK45SplitT {
     override REM = true
 }
 
+[metal_dispatch(stamp = "moe_mm_split:k4:thw")]
+class MetalMoeMulMmK4THW : MetalMoeMulMmK45SplitT {
+    typedef XT = float16
+    override WIDE = true
+}
+
 [metal_dispatch(stamp = "moe_mm_split:k5:t")]
 class MetalMoeMulMmK5T : MetalMoeMulMmK45SplitT {
     typedef XT = float
@@ -4982,6 +5243,14 @@ class MetalMoeMulMmK5THR : MetalMoeMulMmK45SplitT {
     override SB_UINTS = 40u
     override QH = true
     override REM = true
+}
+
+[metal_dispatch(stamp = "moe_mm_split:k5:thw")]
+class MetalMoeMulMmK5THW : MetalMoeMulMmK45SplitT {
+    typedef XT = float16
+    override SB_UINTS = 40u
+    override QH = true
+    override WIDE = true
 }
 
 //! the per-32 formats' routed twins: `MetalKqMulMmB32TensorT`'s decode on the split scaffold's expert walk
@@ -5029,6 +5298,15 @@ class MetalMoeMulMmQ51THR : MetalMoeMulMmB32SplitT {
     override REM = true
 }
 
+[metal_dispatch(stamp = "moe_mm_split:q51:thw")]
+class MetalMoeMulMmQ51THW : MetalMoeMulMmB32SplitT {
+    typedef XT = float16
+    override Q51 = true
+    override B32W = 5u
+    override B32S = 2u
+    override WIDE = true
+}
+
 [metal_dispatch(stamp = "moe_mm_split:iq4nl32:t")]
 class MetalMoeMulMmIq4nl32T : MetalMoeMulMmB32SplitT {
     typedef XT = float
@@ -5049,6 +5327,12 @@ class MetalMoeMulMmIq4nl32TH128 : MetalMoeMulMmB32SplitT {
 class MetalMoeMulMmIq4nl32THR : MetalMoeMulMmB32SplitT {
     typedef XT = float16
     override REM = true
+}
+
+[metal_dispatch(stamp = "moe_mm_split:iq4nl32:thw")]
+class MetalMoeMulMmIq4nl32THW : MetalMoeMulMmB32SplitT {
+    typedef XT = float16
+    override WIDE = true
 }
 
 [metal_dispatch(stamp = "moe_mm_split:q4032:t")]
@@ -5075,6 +5359,13 @@ class MetalMoeMulMmQ4032THR : MetalMoeMulMmB32SplitT {
     typedef XT = float16
     override Q40L = true
     override REM = true
+}
+
+[metal_dispatch(stamp = "moe_mm_split:q4032:thw")]
+class MetalMoeMulMmQ4032THW : MetalMoeMulMmB32SplitT {
+    typedef XT = float16
+    override Q40L = true
+    override WIDE = true
 }
 
 [metal_dispatch(stamp = "moe_mm_split:q5032:t")]
@@ -5105,6 +5396,14 @@ class MetalMoeMulMmQ5032THR : MetalMoeMulMmB32SplitT {
     override Q50 = true
     override B32W = 5u
     override REM = true
+}
+
+[metal_dispatch(stamp = "moe_mm_split:q5032:thw")]
+class MetalMoeMulMmQ5032THW : MetalMoeMulMmB32SplitT {
+    typedef XT = float16
+    override Q50 = true
+    override B32W = 5u
+    override WIDE = true
 }
 
 //! the affine members' routed twins: the dense twins' `AFF` arm on the expert walk, one template a member
@@ -5172,6 +5471,12 @@ class MetalMoeMulMmMlx4THR : MetalMoeMulMmMlx4SplitT {
     override REM = true
 }
 
+[metal_dispatch(stamp = "moe_mm_split:mlx4:thw")]
+class MetalMoeMulMmMlx4THW : MetalMoeMulMmMlx4SplitT {
+    typedef XT = float16
+    override WIDE = true
+}
+
 [metal_dispatch(stamp = "moe_mm_split:mlx8:t")]
 class MetalMoeMulMmMlx8T : MetalMoeMulMmMlx8SplitT {
     typedef XT = float
@@ -5194,6 +5499,12 @@ class MetalMoeMulMmMlx8THR : MetalMoeMulMmMlx8SplitT {
     override REM = true
 }
 
+[metal_dispatch(stamp = "moe_mm_split:mlx8:thw")]
+class MetalMoeMulMmMlx8THW : MetalMoeMulMmMlx8SplitT {
+    typedef XT = float16
+    override WIDE = true
+}
+
 [metal_dispatch(stamp = "moe_mm_split:mlx4b:t")]
 class MetalMoeMulMmMlx4bT : MetalMoeMulMmMlx4bSplitT {
     typedef XT = float
@@ -5214,6 +5525,12 @@ class MetalMoeMulMmMlx4bTH128 : MetalMoeMulMmMlx4bSplitT {
 class MetalMoeMulMmMlx4bTHR : MetalMoeMulMmMlx4bSplitT {
     typedef XT = float16
     override REM = true
+}
+
+[metal_dispatch(stamp = "moe_mm_split:mlx4b:thw")]
+class MetalMoeMulMmMlx4bTHW : MetalMoeMulMmMlx4bSplitT {
+    typedef XT = float16
+    override WIDE = true
 }
 
 [metal_dispatch(stamp = "moe_mm_split:mlx8b:t")]
@@ -5270,16 +5587,34 @@ class MetalMoeMulMmMlx8bTHR : MetalMoeMulMmMlx8bSplitT {
     override REM = true
 }
 
+[metal_dispatch(stamp = "moe_mm_split:mlx8b:thw")]
+class MetalMoeMulMmMlx8bTHW : MetalMoeMulMmMlx8bSplitT {
+    typedef XT = float16
+    override WIDE = true
+}
+
 [metal_dispatch(stamp = "moe_mm_split:q20:thr")]
 class MetalMoeMulMmQ20THR : MetalMoeMulMmQ20SplitT {
     typedef XT = float16
     override REM = true
 }
 
+[metal_dispatch(stamp = "moe_mm_split:q20:thw")]
+class MetalMoeMulMmQ20THW : MetalMoeMulMmQ20SplitT {
+    typedef XT = float16
+    override WIDE = true
+}
+
 [metal_dispatch(stamp = "moe_mm_split:q10:thr")]
 class MetalMoeMulMmQ10THR : MetalMoeMulMmQ10SplitT {
     typedef XT = float16
     override REM = true
+}
+
+[metal_dispatch(stamp = "moe_mm_split:q10:thw")]
+class MetalMoeMulMmQ10THW : MetalMoeMulMmQ10SplitT {
+    typedef XT = float16
+    override WIDE = true
 }
 
 
@@ -5314,6 +5649,12 @@ class MetalMoeMulMmK6TH128 : MetalMoeMulMmK6SplitT {
 class MetalMoeMulMmK6THR : MetalMoeMulMmK6SplitT {
     typedef XT = float16
     override REM = true
+}
+
+[metal_dispatch(stamp = "moe_mm_split:k6:thw")]
+class MetalMoeMulMmK6THW : MetalMoeMulMmK6SplitT {
+    typedef XT = float16
+    override WIDE = true
 }
 
 class template MetalMoeMulMmBase : MetalKqTileDecodeT {
@@ -6494,10 +6835,10 @@ class MetalAttnAVMmP : MetalAttnAVMmSgT {
 }
 
 //! A K and a V panel of `total` elements from element `xoff` as halves, the softmax scale on K: the device pair's twins, or
-//! the KV mirror's rows at `khoff`/`vhoff`.
-def enc_kv_twin(enc : MetalComputeEncoder?; bk, bv, bkh, bvh : MetalBuffer?; scale : float; total : int64; khoff : uint64 = 0ul; vhoff : uint64 = 0ul; xoff : uint64 = 0ul) {
-    tw_half(enc, bk, bkh, total, scale, khoff, xoff)
-    tw_half(enc, bv, bvh, total, 1.0, vhoff, xoff)
+//! the KV mirror's rows - each plane's at its own byte offset `kbase` / `vbase` of its buffer.
+def enc_kv_twin(enc : MetalComputeEncoder?; bk, bv, bkh, bvh : MetalBuffer?; scale : float; total : int64; kbase : uint64 = 0ul; vbase : uint64 = 0ul; xoff : uint64 = 0ul) {
+    tw_half(enc, bk, bkh, total, scale, (kbase & 15ul) / 2ul, xoff, kbase & ~15ul)
+    tw_half(enc, bv, bvh, total, 1.0, (vbase & 15ul) / 2ul, xoff, vbase & ~15ul)
 }
 
 [ |> template_struct_instance]
@@ -6589,6 +6930,216 @@ class MetalAttnAVDev128Tail : MetalAttnAVDevT {
     override MT = 128u
     override NT = 32u
     override TAIL = true
+}
+
+//! One-pass causal attention of a window's rows at a head of 256: a pair of simdgroups a tile of sixteen rows of one query
+//! head, a step sixteen keys off the K and V halves, no score slab and no row stat. The lane layout is the rows8 matrix
+//! unit's (`rows8_m0`, `rows8_kq`); `pf_attn_flash_probe` holds it on the box.
+[ |> template_struct_instance]
+class template MetalAttnFlashT {
+    @template_constant MASK : bool = false   //!< a row drops the keys of a block it sees whole whose mask bit is clear (`qmask`)
+    @ssbo @binding = 0 @role = "read" @off = "qboff" q : array<float16>    //!< [rows x qd] roped Q halves, the softmax scale folded; a segment's rows at its byte offset
+    @ssbo @binding = 1 @role = "read" @off = "koff" k : array<float16>     //!< [keys x kv_dim] roped K halves; no step reads a row past the tile's last key
+    @ssbo @binding = 2 @role = "read" @off = "voff" v : array<float16>
+    @ssbo @binding = 3 @role = "write" @off = "xboff" xb : array<float>   //!< [rows x qd]
+    @uniform @binding = 4 ka : FKA   //!< a stamp's `AttnArgs` (or their fields and the mask's): `qrows` the live rows; the first tile's last key is 15 or past it
+    @workgroup xs : float[1024]    //!< a simdgroup's partial scores, a lane's eight at lane 8
+
+    def attn_flash_body {   // nolint:STYLE037,STYLE038 — one kernel body, barrier-coupled
+        let sg = gl_SubgroupID
+        let lane = gl_SubgroupInvocationID
+        let d0 = (sg & 1u) * 128u
+        let h = gl_WorkGroupID.y
+        let tile0 = gl_WorkGroupID.x * 32u
+        let r0 = tile0 + (sg >> 1u) * 16u + rows8_m0(lane)
+        let kc = 4u * rows8_kq(lane)
+        var tk, lim, qb : uint[2]
+        var mcw : uint[2]     //! under `MASK` a row's mask word the lane holds, word `mci` of the row, eight steps a word
+        var mci : uint[2]
+        var mkeep : uint[2]   //! ... and the step's four keys the row keeps, a bit a key
+        for [unroll_full] (i in range(2)) {
+            let r = r0 + 8u * uint(i)
+            let t = min(r, ka.qrows - 1u)
+            tk[i] = r
+            lim[i] = ka.qoff + t
+            qb[i] = t * ka.qd + h * 256u + d0
+            static_if (MASK) {
+                mci[i] = 0xFFFFFFFFu
+            }
+        }
+        let tgl = ka.qoff + min(tile0 + 31u, ka.qrows - 1u)
+        var sacc : float[256]
+        tmm2d_rxp_begin(sacc, 16u, 16u, 128u)
+        for [unroll_full] (e in range(64)) {
+            let kd = 32u * uint(e >> 4) + 16u * uint((e >> 3) & 1) + kc + uint(e & 3)
+            tmm2d_rx_left(sacc, uint(e), q[qb[(e >> 2) & 1] + kd])
+        }
+        var pacc : float[256]
+        tmm2d_rxp_begin_nt(pacc, 16u, 16u, 16u)
+        var o : float[64]
+        for [unroll_full] (c in range(64)) {
+            o[c] = 0.0
+        }
+        var mx, ls : float[2]
+        for [unroll_full] (i in range(2)) {
+            mx[i] = -1.0e30
+            ls[i] = 0.0
+        }
+        let khead = (h / ka.kv_mul) * 256u + d0
+        let xme = sg * 256u + lane * 8u
+        let xpp = unsafe(addr(xs[(sg ^ 1u) * 256u + lane * 8u]))
+        var nb = 0u
+        while (nb <= tgl) {
+            barrier()
+            let kb = nb + 15u <= tgl ? nb : tgl - 15u   //! the last step ends on the tile's last key: it reads no row past it, and masks the keys the step before took
+            tmm2d_rxp_run(sacc, unsafe(addr(k[kb * ka.kv_dim + khead])), ka.kv_dim)
+            var s : float[8]
+            for [unroll_full] (d in range(8)) {
+                s[d] = tmm2d_rx_dest(sacc, uint(d))
+                xs[xme + uint(d)] = s[d]
+            }
+            barrier()
+            static_if (MASK) {
+                //! a block the row sees whole by its bit, the unfinished block always; four keys span two blocks only on the
+                //! tile's last, unaligned step
+                for [unroll_full] (i in range(2)) {
+                    let row_lim = lim[i]
+                    let k0 = kb + kc
+                    var keep = 15u
+                    if (row_lim >= ka.mpos0) {
+                        let mrow = (row_lim - ka.mpos0) * ka.mw
+                        let seen = (row_lim + 1u) >> ka.rsh
+                        let ba = k0 >> ka.rsh
+                        let bb = (k0 + 3u) >> ka.rsh
+                        let wi = ba >> 5u
+                        if (wi != mci[i]) {
+                            mci[i] = wi
+                            mcw[i] = qmask[mrow + wi]
+                        }
+                        let keep_a = ba >= seen || ((mcw[i] >> (ba & 31u)) & 1u) != 0u
+                        var keep_b = keep_a
+                        if (bb != ba) {
+                            keep_b = bb >= seen || ((qmask[mrow + (bb >> 5u)] >> (bb & 31u)) & 1u) != 0u
+                        }
+                        let lo = (1u << ((bb << ka.rsh) - k0)) - 1u   //! the keys in block `ba` when the four span two
+                        keep = bb != ba ? ((keep_a ? lo : 0u) | (keep_b ? (15u & ~lo) : 0u)) : (keep_a ? 15u : 0u)
+                    }
+                    mkeep[i] = keep
+                }
+            }
+            var corr : float[2]
+            for [unroll_full] (i in range(2)) {
+                var m = -1.0e30
+                for [unroll_full] (j in range(4)) {
+                    var val = s[4 * i + j] + unsafe(xpp[4 * i + j])
+                    let key = kb + kc + uint(j)
+                    static_if (MASK) {
+                        if (key > lim[i] || key < nb || ((mkeep[i] >> uint(j)) & 1u) == 0u) {
+                            val = -1.0e30
+                        }
+                    } else {
+                        if (key > lim[i] || key < nb) {
+                            val = -1.0e30
+                        }
+                    }
+                    s[4 * i + j] = val
+                    m = max(m, val)
+                }
+                m = max(m, simd_shuffle_xor(m, 1u))
+                m = max(m, simd_shuffle_xor(m, 8u))
+                let mn = max(mx[i], m)
+                corr[i] = exp(mx[i] - mn)
+                mx[i] = mn
+                var ps = 0.0
+                for [unroll_full] (j in range(4)) {
+                    let pv = exp(s[4 * i + j] - mn)
+                    s[4 * i + j] = pv
+                    ps += pv
+                }
+                ps += simd_shuffle_xor(ps, 1u)
+                ps += simd_shuffle_xor(ps, 8u)
+                ls[i] = ls[i] * corr[i] + ps
+            }
+            for [unroll_full] (e in range(8)) {
+                tmm2d_rx_left(pacc, uint(e), float16(s[e]))
+            }
+            let vp = unsafe(addr(v[kb * ka.kv_dim + khead]))
+            for [unroll_full] (c in range(8)) {
+                tmm2d_rxp_run(pacc, unsafe(vp + c * 16), ka.kv_dim)
+                for [unroll_full] (e in range(8)) {
+                    o[c * 8 + e] = o[c * 8 + e] * corr[e >> 2] + tmm2d_rx_dest(pacc, uint(e))
+                }
+            }
+            nb += 16u
+        }
+        for [unroll_full] (i in range(2)) {
+            if (tk[i] < ka.qrows) {
+                let inv = ls[i] > 0.0 ? 1.0 / ls[i] : 0.0
+                for [unroll_full] (c in range(8)) {
+                    for [unroll_full] (j in range(4)) {
+                        xb[qb[i] + uint(c) * 16u + kc + uint(j)] = o[c * 8 + 4 * i + j] * inv
+                    }
+                }
+            }
+        }
+    }
+}
+
+[metal_dispatch(name = "enc_attn_flash_c", pso = "g_pf_pso_attn_flash", tgmem = "metal_attn_flash_msl_tgmem", tg = 128, grid = "tiles, heads",
+    params = "tiles : int64, heads : int64", requires = "ka.head_size % 256"), arch(at="../ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-attn-flash")]
+class MetalAttnFlash : MetalAttnFlashT {
+    typedef FKA = AttnArgs
+
+    [metal_kernel(name="metal_attn_flash_msl")]
+    def metal_attn_flash {
+        attn_flash_body()
+    }
+}
+
+//! the masked flash's uniform: `AttnArgs`' fields, then the row masks - a row's `mw` words in the mask plane from the row at
+//! position `mpos0`, a bit a block of `1 << rsh` keys; a row at a position under `mpos0` keeps every key
+struct AttnFlashMaskArgs {
+    qd : uint
+    kv_dim : uint
+    head_size : uint
+    kv_mul : uint
+    npos : uint
+    np32 : uint
+    scale : float
+    qoff : uint
+    qrows : uint
+    window : uint
+    softcap : float
+    hass : uint
+    uend : uint
+    ulo : uint
+    ring : uint
+    mw : uint
+    mpos0 : uint
+    rsh : uint
+}
+
+//! `ka`'s fields under the row masks `mw`, `mpos0`, `rsh`
+def attn_flash_mask_args(ka : AttnArgs; mw, mpos0, rsh : uint) : AttnFlashMaskArgs {
+    return AttnFlashMaskArgs(qd = ka.qd, kv_dim = ka.kv_dim, head_size = ka.head_size, kv_mul = ka.kv_mul, npos = ka.npos, np32 = ka.np32,
+        scale = ka.scale, qoff = ka.qoff, qrows = ka.qrows, window = ka.window, softcap = ka.softcap, hass = ka.hass, uend = ka.uend,
+        ulo = ka.ulo, ring = ka.ring, mw = mw, mpos0 = mpos0, rsh = rsh)
+}
+
+//! The one-pass window attention with a block mask a row: a window's indexer rows past the dense line attend over the blocks
+//! their picks keep and their unfinished block, the rows under the line over every key, one dispatch a segment
+[metal_dispatch(name = "enc_attn_flash_mask_c", pso = "g_pf_pso_attn_flash_mask", tgmem = "metal_attn_flash_mask_msl_tgmem", tg = 128,
+    grid = "tiles, heads", params = "tiles : int64, heads : int64", requires = "ka.head_size % 256"),
+    arch(at="../ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa-mask")]
+class MetalAttnFlashMask : MetalAttnFlashT {
+    override MASK = true
+    typedef FKA = AttnFlashMaskArgs
+    @ssbo @binding = 5 @role = "read" @off = "moff" qmask : array<uint>   //!< [rows x mw] a row's kept blocks, the select's bits
+
+    [metal_kernel(name="metal_attn_flash_mask_msl")]
+    def metal_attn_flash_mask {
+        attn_flash_body()
+    }
 }
 
 //!@nolint
@@ -7501,18 +8052,22 @@ var private g_pf_pso_moe_mm_q51_t : MetalComputePipeline?   //!< moe q5_1 twins 
 var private g_pf_pso_moe_mm_q51_th : MetalComputePipeline?
 var private g_pf_pso_moe_mm_q51_th128 : MetalComputePipeline?
 var private g_pf_pso_moe_mm_q51_thr : MetalComputePipeline?
+var private g_pf_pso_moe_mm_q51_thw : MetalComputePipeline?   //!< the wide remainder; null where it did not build: the THR stamp serves
 var private g_pf_pso_moe_mm_iq4nl32_t : MetalComputePipeline?   //!< moe iq4nl32 twins (the same staging form as q51)
 var private g_pf_pso_moe_mm_iq4nl32_th : MetalComputePipeline?
 var private g_pf_pso_moe_mm_iq4nl32_th128 : MetalComputePipeline?
 var private g_pf_pso_moe_mm_iq4nl32_thr : MetalComputePipeline?
+var private g_pf_pso_moe_mm_iq4nl32_thw : MetalComputePipeline?   //!< the wide remainder; null where it did not build: the THR stamp serves
 var private g_pf_pso_moe_mm_q4032_t : MetalComputePipeline?   //!< moe q4032 twins (iq4nl32's staging under the linear code)
 var private g_pf_pso_moe_mm_q4032_th : MetalComputePipeline?
 var private g_pf_pso_moe_mm_q4032_th128 : MetalComputePipeline?
 var private g_pf_pso_moe_mm_q4032_thr : MetalComputePipeline?
+var private g_pf_pso_moe_mm_q4032_thw : MetalComputePipeline?   //!< the wide remainder; null where it did not build: the THR stamp serves
 var private g_pf_pso_moe_mm_q5032_t : MetalComputePipeline?   //!< moe q5032 twins (q5_1's staging under one d, the code q - 16)
 var private g_pf_pso_moe_mm_q5032_th : MetalComputePipeline?
 var private g_pf_pso_moe_mm_q5032_th128 : MetalComputePipeline?
 var private g_pf_pso_moe_mm_q5032_thr : MetalComputePipeline?
+var private g_pf_pso_moe_mm_q5032_thw : MetalComputePipeline?   //!< the wide remainder; null where it did not build: the THR stamp serves
 var private g_pf_pso_moe_mm_mlx4_t : MetalComputePipeline?   //!< moe affine-member twins (the dense twins' AFF staging)
 var private g_pf_pso_moe_mm_q20_t : MetalComputePipeline?
 var private g_pf_pso_moe_mm_q10_t : MetalComputePipeline?
@@ -7523,20 +8078,26 @@ var private g_pf_pso_moe_mm_mlx4_th128 : MetalComputePipeline?
 var private g_pf_pso_moe_mm_q20_th128 : MetalComputePipeline?
 var private g_pf_pso_moe_mm_q10_th128 : MetalComputePipeline?
 var private g_pf_pso_moe_mm_mlx4_thr : MetalComputePipeline?
+var private g_pf_pso_moe_mm_mlx4_thw : MetalComputePipeline?   //!< the wide remainder; null where it did not build: the THR stamp serves
 var private g_pf_pso_moe_mm_q20_thr : MetalComputePipeline?
+var private g_pf_pso_moe_mm_q20_thw : MetalComputePipeline?   //!< the wide remainder; null where it did not build: the THR stamp serves
 var private g_pf_pso_moe_mm_q10_thr : MetalComputePipeline?
+var private g_pf_pso_moe_mm_q10_thw : MetalComputePipeline?   //!< the wide remainder; null where it did not build: the THR stamp serves
 var private g_pf_pso_moe_mm_mlx8_t : MetalComputePipeline?
 var private g_pf_pso_moe_mm_mlx8_th : MetalComputePipeline?
 var private g_pf_pso_moe_mm_mlx8_th128 : MetalComputePipeline?
 var private g_pf_pso_moe_mm_mlx8_thr : MetalComputePipeline?
+var private g_pf_pso_moe_mm_mlx8_thw : MetalComputePipeline?   //!< the wide remainder; null where it did not build: the THR stamp serves
 var private g_pf_pso_moe_mm_mlx4b_t : MetalComputePipeline?
 var private g_pf_pso_moe_mm_mlx4b_th : MetalComputePipeline?
 var private g_pf_pso_moe_mm_mlx4b_th128 : MetalComputePipeline?
 var private g_pf_pso_moe_mm_mlx4b_thr : MetalComputePipeline?
+var private g_pf_pso_moe_mm_mlx4b_thw : MetalComputePipeline?   //!< the wide remainder; null where it did not build: the THR stamp serves
 var private g_pf_pso_moe_mm_mlx8b_t : MetalComputePipeline?
 var private g_pf_pso_moe_mm_mlx8b_th : MetalComputePipeline?
 var private g_pf_pso_moe_mm_mlx8b_th128 : MetalComputePipeline?
 var private g_pf_pso_moe_mm_mlx8b_thr : MetalComputePipeline?
+var private g_pf_pso_moe_mm_mlx8b_thw : MetalComputePipeline?   //!< the wide remainder; null where it did not build: the THR stamp serves
 var private g_pf_pso_moe_mm_k4_t : MetalComputePipeline?   //!< moe kq twins (contiguous rows; dense kq crowns gate)
 var private g_pf_pso_moe_mm_k4_th : MetalComputePipeline?
 var private g_pf_pso_moe_mm_k5_t : MetalComputePipeline?
@@ -7549,50 +8110,63 @@ var private g_pf_pso_moe_mm_mx4_th128 : MetalComputePipeline?
 var private g_pf_pso_moe_mm_mx4_thr : MetalComputePipeline?
 var private g_pf_pso_moe_mm_k4_th128 : MetalComputePipeline?
 var private g_pf_pso_moe_mm_k4_thr : MetalComputePipeline?
+var private g_pf_pso_moe_mm_k4_thw : MetalComputePipeline?   //!< the wide remainder; null where it did not build: the THR stamp serves
 var private g_pf_pso_moe_mm_k5_th128 : MetalComputePipeline?
 var private g_pf_pso_moe_mm_k5_thr : MetalComputePipeline?
+var private g_pf_pso_moe_mm_k5_thw : MetalComputePipeline?   //!< the wide remainder; null where it did not build: the THR stamp serves
 var private g_pf_pso_moe_mm_k6_th128 : MetalComputePipeline?
 var private g_pf_pso_moe_mm_k6_thr : MetalComputePipeline?
+var private g_pf_pso_moe_mm_k6_thw : MetalComputePipeline?   //!< the wide remainder; null where it did not build: the THR stamp serves
 var private g_pf_pso_moe_mm_k3_t : MetalComputePipeline?   //!< moe split-format twins (contiguous rows; the toolchain probe gates)
 var private g_pf_pso_moe_mm_k3_th : MetalComputePipeline?
 var private g_pf_pso_moe_mm_k3_th128 : MetalComputePipeline?
 var private g_pf_pso_moe_mm_k3_thr : MetalComputePipeline?
+var private g_pf_pso_moe_mm_k3_thw : MetalComputePipeline?   //!< the wide remainder; null where it did not build: the THR stamp serves
 var private g_pf_pso_moe_mm_iq4xs_t : MetalComputePipeline?
 var private g_pf_pso_moe_mm_iq4xs_th : MetalComputePipeline?
 var private g_pf_pso_moe_mm_iq4xs_th128 : MetalComputePipeline?
 var private g_pf_pso_moe_mm_iq4xs_thr : MetalComputePipeline?
+var private g_pf_pso_moe_mm_iq4xs_thw : MetalComputePipeline?   //!< the wide remainder; null where it did not build: the THR stamp serves
 var private g_pf_pso_moe_mm_iq3s4_t : MetalComputePipeline?
 var private g_pf_pso_moe_mm_iq3s4_th : MetalComputePipeline?
 var private g_pf_pso_moe_mm_iq3s4_th128 : MetalComputePipeline?
 var private g_pf_pso_moe_mm_iq3s4_thr : MetalComputePipeline?
+var private g_pf_pso_moe_mm_iq3s4_thw : MetalComputePipeline?   //!< the wide remainder; null where it did not build: the THR stamp serves
 var private g_pf_pso_moe_mm_q40_t : MetalComputePipeline?
 var private g_pf_pso_moe_mm_q40_th : MetalComputePipeline?
 var private g_pf_pso_moe_mm_q40_th128 : MetalComputePipeline?
 var private g_pf_pso_moe_mm_q40_thr : MetalComputePipeline?
+var private g_pf_pso_moe_mm_q40_thw : MetalComputePipeline?   //!< the wide remainder; null where it did not build: the THR stamp serves
 var private g_pf_pso_moe_mm_nv4_t : MetalComputePipeline?
 var private g_pf_pso_moe_mm_nv4_th : MetalComputePipeline?
 var private g_pf_pso_moe_mm_nv4_th128 : MetalComputePipeline?
 var private g_pf_pso_moe_mm_nv4_thr : MetalComputePipeline?
+var private g_pf_pso_moe_mm_nv4_thw : MetalComputePipeline?   //!< the wide remainder; null where it did not build: the THR stamp serves
 var private g_pf_pso_moe_mm_iq3s_t : MetalComputePipeline?
 var private g_pf_pso_moe_mm_iq3s_th : MetalComputePipeline?
 var private g_pf_pso_moe_mm_iq3s_th128 : MetalComputePipeline?
 var private g_pf_pso_moe_mm_iq3s_thr : MetalComputePipeline?
+var private g_pf_pso_moe_mm_iq3s_thw : MetalComputePipeline?   //!< the wide remainder; null where it did not build: the THR stamp serves
 var private g_pf_pso_moe_mm_iq3xxs_t : MetalComputePipeline?
 var private g_pf_pso_moe_mm_iq3xxs_th : MetalComputePipeline?
 var private g_pf_pso_moe_mm_iq3xxs_th128 : MetalComputePipeline?
 var private g_pf_pso_moe_mm_iq3xxs_thr : MetalComputePipeline?
+var private g_pf_pso_moe_mm_iq3xxs_thw : MetalComputePipeline?   //!< the wide remainder; null where it did not build: the THR stamp serves
 var private g_pf_pso_moe_mm_iq2s_t : MetalComputePipeline?
 var private g_pf_pso_moe_mm_iq2s_th : MetalComputePipeline?
 var private g_pf_pso_moe_mm_iq2s_th128 : MetalComputePipeline?
 var private g_pf_pso_moe_mm_iq2s_thr : MetalComputePipeline?
+var private g_pf_pso_moe_mm_iq2s_thw : MetalComputePipeline?   //!< the wide remainder; null where it did not build: the THR stamp serves
 var private g_pf_pso_moe_mm_iq2xs_t : MetalComputePipeline?
 var private g_pf_pso_moe_mm_iq2xs_th : MetalComputePipeline?
 var private g_pf_pso_moe_mm_iq2xs_th128 : MetalComputePipeline?
 var private g_pf_pso_moe_mm_iq2xs_thr : MetalComputePipeline?
+var private g_pf_pso_moe_mm_iq2xs_thw : MetalComputePipeline?   //!< the wide remainder; null where it did not build: the THR stamp serves
 var private g_pf_pso_moe_mm_iq2xxs_t : MetalComputePipeline?
 var private g_pf_pso_moe_mm_iq2xxs_th : MetalComputePipeline?
 var private g_pf_pso_moe_mm_iq2xxs_th128 : MetalComputePipeline?
 var private g_pf_pso_moe_mm_iq2xxs_thr : MetalComputePipeline?
+var private g_pf_pso_moe_mm_iq2xxs_thw : MetalComputePipeline?   //!< the wide remainder; null where it did not build: the THR stamp serves
 var private g_pf_kq_mm4_tensor : bool     //!< "kq_mulmm_k4" crowned
 var private g_pf_pso_kq_mm4_t : MetalComputePipeline?
 var private g_pf_pso_kq_mm4_t8 : MetalComputePipeline?
@@ -7963,6 +8537,9 @@ var private g_pf_pso_avmm_p : MetalComputePipeline?
 var private g_pf_attn_dev : bool          //!< "attn_dev" crowned
 var private g_pf_pso_qk_dev : MetalComputePipeline?
 var private g_pf_pso_qk_dev128 : MetalComputePipeline?
+var private g_pf_pso_attn_flash : MetalComputePipeline?   //!< the one-pass window attention at a head of 256
+var private g_pf_attn_flash_ok = false   //!< ... its probe passed on this box
+var private g_pf_pso_attn_flash_mask : MetalComputePipeline?   //!< ... its masked stamp, a window's indexer rows'
 var private g_pf_pso_pexp : MetalComputePipeline?
 var private g_pf_pso_av_dev : MetalComputePipeline?
 var private g_pf_pso_av_dev128 : MetalComputePipeline?
@@ -8021,14 +8598,20 @@ var private g_pf_pso_moe_mm_iq1s_th128 : MetalComputePipeline?
 var private g_pf_pso_moe_mm_iq1m_th128 : MetalComputePipeline?
 var private g_pf_pso_moe_mm_tq1_th128 : MetalComputePipeline?
 var private g_pf_pso_moe_mm_k2_thr : MetalComputePipeline?
+var private g_pf_pso_moe_mm_k2_thw : MetalComputePipeline?   //!< the wide remainder; null where it did not build: the THR stamp serves
 var private g_pf_pso_moe_mm_tq2_thr : MetalComputePipeline?
+var private g_pf_pso_moe_mm_tq2_thw : MetalComputePipeline?   //!< the wide remainder; null where it did not build: the THR stamp serves
 var private g_pf_pso_moe_mm_iq1s_thr : MetalComputePipeline?
+var private g_pf_pso_moe_mm_iq1s_thw : MetalComputePipeline?   //!< the wide remainder; null where it did not build: the THR stamp serves
 var private g_pf_pso_moe_mm_iq1m_thr : MetalComputePipeline?
+var private g_pf_pso_moe_mm_iq1m_thw : MetalComputePipeline?   //!< the wide remainder; null where it did not build: the THR stamp serves
 var private g_pf_pso_moe_mm_tq1_thr : MetalComputePipeline?
+var private g_pf_pso_moe_mm_tq1_thw : MetalComputePipeline?   //!< the wide remainder; null where it did not build: the THR stamp serves
 var private g_pf_pso_moe_mm_iq4nl_t : MetalComputePipeline?
 var private g_pf_pso_moe_mm_iq4nl_th : MetalComputePipeline?
 var private g_pf_pso_moe_mm_iq4nl_th128 : MetalComputePipeline?
 var private g_pf_pso_moe_mm_iq4nl_thr : MetalComputePipeline?
+var private g_pf_pso_moe_mm_iq4nl_thw : MetalComputePipeline?   //!< the wide remainder; null where it did not build: the THR stamp serves
 var private g_mm_legacy = false             //!< set_metal_prefill_mulmm_legacy — tests' exact-parity rail
 //! Timing-attribution knockout: DASLLAMA_METAL_PREFILL_SKIP / set_metal_prefill_skip names one
 //! stage family to leave unencoded. Output is GARBAGE while non-empty; the family names are the
@@ -8088,6 +8671,114 @@ def public metal_prefill_split_k_sites : int64 => g_pf_sk_sites
 //! f32 panels and the continuation's host gather - `DASLLAMA_METAL_PF_MIRROR`'s setter twin. Default on.
 def public set_metal_prefill_mirror(v : bool) {
     g_pf_env_mirror = v
+}
+
+var private g_pf_env_attn_flash = true
+
+//! A/B seat: the one-pass window attention against the three-pass device pair - `DASLLAMA_METAL_PF_ATTN_FLASH`'s setter twin
+def public set_metal_prefill_attn_flash(v : bool) {
+    g_pf_env_attn_flash = v
+}
+
+def public get_metal_prefill_attn_flash() : bool => g_pf_env_attn_flash
+
+var private g_pf_attn_flash_min_rows = 256u
+
+//! The fewest rows of a segment the one-pass form serves - `DASLLAMA_METAL_PF_ATTN_FLASH_MIN_ROWS`'s setter twin
+def public set_metal_prefill_attn_flash_min_rows(v : int) {
+    g_pf_attn_flash_min_rows = uint(max(v, 0))
+}
+
+def public get_metal_prefill_attn_flash_min_rows() : int => int(g_pf_attn_flash_min_rows)
+
+var private g_pf_attn_flash_served = 0l
+
+//! Lifetime attention segments the one-pass form served - the form's witness.
+def public metal_prefill_attn_flash_served : int64 => g_pf_attn_flash_served
+
+//! whether the one-pass form serves on this box: its knob and its probe
+def public metal_prefill_attn_flash_on : bool => g_pf_env_attn_flash && g_pf_attn_flash_ok
+
+//! the one-pass form serves a mirror-fed segment's attention: its knob, its probe, a head of 256 over causal rows - no window,
+//! soft cap, sinks, uniform span or ring - whose keys (`ka.npos`, one past the segment's last) fill a step and whose rows
+//! reach the knee: a tile walks every key in series, so under it the pair, whose cost follows the rows, is faster
+def private pf_attn_flash_serves(ka : AttnArgs) : bool {
+    return (g_pf_env_attn_flash && g_pf_attn_flash_ok && !pf_held("attn_flash") && ka.head_size == 256u && ka.window == 0u
+        && ka.softcap == 0.0 && ka.hass == 0u && ka.uend == 0u && ka.ring == 0u && ka.npos >= 16u   //! a step is sixteen live keys
+        && ka.qrows >= g_pf_attn_flash_min_rows)   //! the dispatch site sets `qrows` to the segment's rows
+}
+
+let private FLASH_PROBE_ROWS = 40      //! rows off the 32-row tile: the second tile's rows past the last are dead
+let private FLASH_PROBE_QOFF = 24      //! keys ahead of the window: the walk crosses a 16-key step inside a row's reach
+let private FLASH_PROBE_BAR = 2.0e-2   //! an f16 score and P against a double reference
+
+//! The form on this box: one head of 256 over `FLASH_PROBE_ROWS` rows behind `FLASH_PROBE_QOFF` keys through the stamp against
+//! the causal attention in double over the same halves. The kernel assumes the matrix unit's lane layout, which is the
+//! device's; a box that lays the lanes out otherwise misses the bar here and keeps the three-pass pair.
+[cold_path]
+def private pf_attn_flash_probe() : bool {
+    let rows = FLASH_PROBE_ROWS
+    let nk = FLASH_PROBE_QOFF + rows
+    let nkp = (nk + 15) / 16 * 16
+    var qh <- probe_halves(rows * 256, 0x1234567u, 0.0625)
+    var kh <- probe_halves(nkp * 256, 0x89abcdeu, 1.0)
+    var vh <- probe_halves(nkp * 256, 0x3141592u, 1.0)
+    for (i in range(nk * 256, nkp * 256)) {   //! past the last key: a row a step reads here turns its output non-finite
+        kh[i] = float16(1.0e30)
+        vh[i] = float16(1.0e30)
+    }
+    var bq = metal_buffer_from(g_dev, uint64(rows * 256 * 2), unsafe(addr<void?>(qh[0])))
+    var bk = metal_buffer_from(g_dev, uint64(nkp * 256 * 2), unsafe(addr<void?>(kh[0])))
+    var bv = metal_buffer_from(g_dev, uint64(nkp * 256 * 2), unsafe(addr<void?>(vh[0])))
+    var bo = metal_new_buffer(g_dev, uint64(rows * 256 * 4))
+    var ka = AttnArgs(qd = 256u, kv_dim = 256u, head_size = 256u, kv_mul = 1u, npos = uint(nk), np32 = uint(nkp), scale = 1.0,
+        qoff = uint(FLASH_PROBE_QOFF), qrows = uint(rows))
+    var err = ""
+    var ms = 0.0lf
+    let ran = with_compute_encoder_timed(g_queue, err, ms) $(enc) {
+        enc_attn_flash_c(enc, bq, 0ul, bk, 0ul, bv, 0ul, bo, 0ul, ka, int64((rows + 31) / 32), 1l)
+    }
+    var worst = 0.0
+    if (ran) {
+        var s : array<double>
+        s |> resize(nk)
+        unsafe {
+            let po = reinterpret<float?>(metal_buffer_contents(bo))
+            for (t in range(rows)) {
+                let cnt = FLASH_PROBE_QOFF + t + 1
+                var m = -1.0e300lf
+                for (j in range(cnt)) {
+                    var acc = 0.0lf
+                    for (d in range(256)) {
+                        acc += double(float(qh[t * 256 + d])) * double(float(kh[j * 256 + d]))
+                    }
+                    s[j] = acc
+                    m = max(m, acc)
+                }
+                var tot = 0.0lf
+                for (j in range(cnt)) {
+                    s[j] = exp(s[j] - m)
+                    tot += s[j]
+                }
+                for (d in range(256)) {
+                    var acc = 0.0lf
+                    for (j in range(cnt)) {
+                        acc += s[j] * double(float(vh[j * 256 + d]))
+                    }
+                    let want = float(acc / tot)
+                    worst = max(worst, abs(po[t * 256 + d] - want) / max(abs(want), 0.05))
+                }
+            }
+        }
+        delete s
+    }
+    release_handles(bq, bk, bv, bo)
+    delete qh
+    delete kh
+    delete vh
+    let good = ran && worst <= FLASH_PROBE_BAR
+    to_log(good ? LOG_INFO : LOG_WARNING, "dasLLAMA metal prefill: the one-pass attention's probe {good ? "passed" : "FAILED - the three-pass pair serves"} (worst relative difference {worst}{ran ? "" : ", dispatch: " + err})\n")
+    return good
 }
 
 def public get_metal_prefill_mirror() : bool => g_pf_env_mirror
@@ -8283,16 +8974,16 @@ def private pf_release_split_k {
 
 //! the per-32 routed forms' pipelines: every member's four twins, and the bases past q51's and iq4nl32's
 def private pf_release_moe_b32_psos {
-    release_handles(g_pf_pso_moe_mm_q51_t, g_pf_pso_moe_mm_q51_th, g_pf_pso_moe_mm_q51_th128, g_pf_pso_moe_mm_q51_thr)
-    release_handles(g_pf_pso_moe_mm_iq4nl32_t, g_pf_pso_moe_mm_iq4nl32_th, g_pf_pso_moe_mm_iq4nl32_th128, g_pf_pso_moe_mm_iq4nl32_thr)
-    release_handles(g_pf_pso_moe_mm_q4032_t, g_pf_pso_moe_mm_q4032_th, g_pf_pso_moe_mm_q4032_th128, g_pf_pso_moe_mm_q4032_thr, g_pf_pso_moe_mm_q4032)
-    release_handles(g_pf_pso_moe_mm_q5032_t, g_pf_pso_moe_mm_q5032_th, g_pf_pso_moe_mm_q5032_th128, g_pf_pso_moe_mm_q5032_thr, g_pf_pso_moe_mm_q5032)
-    release_handles(g_pf_pso_moe_mm_mlx4_t, g_pf_pso_moe_mm_mlx4_th, g_pf_pso_moe_mm_mlx4_th128, g_pf_pso_moe_mm_mlx4_thr, g_pf_pso_moe_mm_mlx4)
-    release_handles(g_pf_pso_moe_mm_q20_t, g_pf_pso_moe_mm_q20_th, g_pf_pso_moe_mm_q20_th128, g_pf_pso_moe_mm_q20_thr, g_pf_pso_moe_mm_q20)
-    release_handles(g_pf_pso_moe_mm_q10_t, g_pf_pso_moe_mm_q10_th, g_pf_pso_moe_mm_q10_th128, g_pf_pso_moe_mm_q10_thr, g_pf_pso_moe_mm_q10)
-    release_handles(g_pf_pso_moe_mm_mlx8_t, g_pf_pso_moe_mm_mlx8_th, g_pf_pso_moe_mm_mlx8_th128, g_pf_pso_moe_mm_mlx8_thr, g_pf_pso_moe_mm_mlx8)
-    release_handles(g_pf_pso_moe_mm_mlx4b_t, g_pf_pso_moe_mm_mlx4b_th, g_pf_pso_moe_mm_mlx4b_th128, g_pf_pso_moe_mm_mlx4b_thr, g_pf_pso_moe_mm_mlx4b)
-    release_handles(g_pf_pso_moe_mm_mlx8b_t, g_pf_pso_moe_mm_mlx8b_th, g_pf_pso_moe_mm_mlx8b_th128, g_pf_pso_moe_mm_mlx8b_thr, g_pf_pso_moe_mm_mlx8b)
+    release_handles(g_pf_pso_moe_mm_q51_t, g_pf_pso_moe_mm_q51_th, g_pf_pso_moe_mm_q51_th128, g_pf_pso_moe_mm_q51_thr, g_pf_pso_moe_mm_q51_thw)
+    release_handles(g_pf_pso_moe_mm_iq4nl32_t, g_pf_pso_moe_mm_iq4nl32_th, g_pf_pso_moe_mm_iq4nl32_th128, g_pf_pso_moe_mm_iq4nl32_thr, g_pf_pso_moe_mm_iq4nl32_thw)
+    release_handles(g_pf_pso_moe_mm_q4032_t, g_pf_pso_moe_mm_q4032_th, g_pf_pso_moe_mm_q4032_th128, g_pf_pso_moe_mm_q4032_thr, g_pf_pso_moe_mm_q4032_thw, g_pf_pso_moe_mm_q4032)
+    release_handles(g_pf_pso_moe_mm_q5032_t, g_pf_pso_moe_mm_q5032_th, g_pf_pso_moe_mm_q5032_th128, g_pf_pso_moe_mm_q5032_thr, g_pf_pso_moe_mm_q5032_thw, g_pf_pso_moe_mm_q5032)
+    release_handles(g_pf_pso_moe_mm_mlx4_t, g_pf_pso_moe_mm_mlx4_th, g_pf_pso_moe_mm_mlx4_th128, g_pf_pso_moe_mm_mlx4_thr, g_pf_pso_moe_mm_mlx4_thw, g_pf_pso_moe_mm_mlx4)
+    release_handles(g_pf_pso_moe_mm_q20_t, g_pf_pso_moe_mm_q20_th, g_pf_pso_moe_mm_q20_th128, g_pf_pso_moe_mm_q20_thr, g_pf_pso_moe_mm_q20_thw, g_pf_pso_moe_mm_q20)
+    release_handles(g_pf_pso_moe_mm_q10_t, g_pf_pso_moe_mm_q10_th, g_pf_pso_moe_mm_q10_th128, g_pf_pso_moe_mm_q10_thr, g_pf_pso_moe_mm_q10_thw, g_pf_pso_moe_mm_q10)
+    release_handles(g_pf_pso_moe_mm_mlx8_t, g_pf_pso_moe_mm_mlx8_th, g_pf_pso_moe_mm_mlx8_th128, g_pf_pso_moe_mm_mlx8_thr, g_pf_pso_moe_mm_mlx8_thw, g_pf_pso_moe_mm_mlx8)
+    release_handles(g_pf_pso_moe_mm_mlx4b_t, g_pf_pso_moe_mm_mlx4b_th, g_pf_pso_moe_mm_mlx4b_th128, g_pf_pso_moe_mm_mlx4b_thr, g_pf_pso_moe_mm_mlx4b_thw, g_pf_pso_moe_mm_mlx4b)
+    release_handles(g_pf_pso_moe_mm_mlx8b_t, g_pf_pso_moe_mm_mlx8b_th, g_pf_pso_moe_mm_mlx8b_th128, g_pf_pso_moe_mm_mlx8b_thr, g_pf_pso_moe_mm_mlx8b_thw, g_pf_pso_moe_mm_mlx8b)
 }
 
 //! Release every GPU object the driver holds — the tests' leak-gate rail (and the reset for
@@ -8303,11 +8994,13 @@ def public metal_prefill_shutdown {   // nolint:STYLE038 - flat one-release-per-
     residency_reset()   //! the set references pooled buffers the drains below release
     pool_drain(g_pf_pool)
     pool_drain(g_pf_upool)
+    pf_qsa_release()
     release_handles(g_pf_pso_rope, g_pf_pso_qkr, g_pf_pso_qkr_hx, g_pf_pso_half_rows)
     release_handles(g_pf_pso_qk, g_pf_pso_rowstat, g_pf_pso_av, g_pf_pso_qkmm, g_pf_pso_qkmm_t, g_pf_pso_qkmm_th)
     release_handles(g_pf_pso_avmm, g_pf_pso_avmm_p, g_pf_pso_avmm_t, g_pf_pso_avmm_tp)
     release_handles(g_pf_pso_qk_dev, g_pf_pso_qk_dev128, g_pf_pso_pexp, g_pf_pso_av_dev, g_pf_pso_av_dev128)
-    release_handles(g_pf_pso_av_dev_t, g_pf_pso_av_dev128_t)
+    release_handles(g_pf_pso_av_dev_t, g_pf_pso_av_dev128_t, g_pf_pso_attn_flash, g_pf_pso_attn_flash_mask)
+    g_pf_attn_flash_ok = false
     release_handles(g_pf_pso_fc_twin, g_pf_pso_fc_pexp)
     release_handles(g_pf_pso_mm_t, g_pf_pso_mm_th, g_pf_pso_mm_t128, g_pf_pso_mm_th128, g_pf_pso_mm_thdb, g_pf_pso_mm_thdb128)
     pf_release_split_k()
@@ -8319,9 +9012,9 @@ def public metal_prefill_shutdown {   // nolint:STYLE038 - flat one-release-per-
     release_handles(g_pf_pso_kq_mm6_t, g_pf_pso_kq_mm6_th, g_pf_pso_kq_mm6_th128, g_pf_pso_kq_mm6_thdb, g_pf_pso_kq_mm6_thdb128)
     release_handles(g_pf_pso_kq_mm44_t, g_pf_pso_kq_mm44_th, g_pf_pso_kq_mm45_t, g_pf_pso_kq_mm45_th, g_pf_pso_kq_mm40_t, g_pf_pso_kq_mm40_th)
     release_handles(g_pf_pso_kq_mm49_t, g_pf_pso_kq_mm49_th, g_pf_pso_kq_mm49_th128, g_pf_pso_kq_mm49_thdb, g_pf_pso_kq_mm49_thdb128, g_pf_pso_dq_kq49)
-    release_handles(g_pf_pso_moe_mm_nv4, g_pf_pso_moe_mm_nv4_t, g_pf_pso_moe_mm_nv4_th, g_pf_pso_moe_mm_nv4_th128, g_pf_pso_moe_mm_nv4_thr)
+    release_handles(g_pf_pso_moe_mm_nv4, g_pf_pso_moe_mm_nv4_t, g_pf_pso_moe_mm_nv4_th, g_pf_pso_moe_mm_nv4_th128, g_pf_pso_moe_mm_nv4_thr, g_pf_pso_moe_mm_nv4_thw)
     release_handles(g_pf_pso_kq_mm35_t, g_pf_pso_kq_mm35_th, g_pf_pso_moe_mm_iq3s4)
-    release_handles(g_pf_pso_moe_mm_iq3s4_t, g_pf_pso_moe_mm_iq3s4_th, g_pf_pso_moe_mm_iq3s4_th128, g_pf_pso_moe_mm_iq3s4_thr)
+    release_handles(g_pf_pso_moe_mm_iq3s4_t, g_pf_pso_moe_mm_iq3s4_th, g_pf_pso_moe_mm_iq3s4_th128, g_pf_pso_moe_mm_iq3s4_thr, g_pf_pso_moe_mm_iq3s4_thw)
     release_handles(g_pf_pso_kq_mm3_t, g_pf_pso_kq_mm3_th, g_pf_pso_kq_mm2_t, g_pf_pso_kq_mm2_th)
     release_handles(g_pf_pso_kq_mm33_t, g_pf_pso_kq_mm33_th, g_pf_pso_kq_mm33_th128, g_pf_pso_kq_mm34_t, g_pf_pso_kq_mm34_th, g_pf_pso_kq_mm34_th128)
     release_handles(g_pf_pso_kq_mm23_t, g_pf_pso_kq_mm23_th, g_pf_pso_kq_mm24_t, g_pf_pso_kq_mm24_th, g_pf_pso_kq_mm25_t, g_pf_pso_kq_mm25_th)
@@ -8343,30 +9036,30 @@ def public metal_prefill_shutdown {   // nolint:STYLE038 - flat one-release-per-
     release_handles(g_pf_pso_moe_mm_q8, g_pf_pso_moe_mm_k4, g_pf_pso_moe_mm_k5, g_pf_pso_moe_mm_k6, g_pf_pso_moe_mm_mx4, g_pf_pso_moe_mm_q51, g_pf_pso_moe_mm_iq4nl32)
     release_handles(g_pf_pso_moe_mm_k3, g_pf_pso_moe_mm_k2, g_pf_pso_moe_mm_iq4xs, g_pf_pso_moe_mm_iq4nl, g_pf_pso_moe_mm_q40)
     release_handles(g_pf_pso_moe_mm_iq3s, g_pf_pso_moe_mm_iq3xxs, g_pf_pso_moe_mm_iq2s, g_pf_pso_moe_mm_iq2xs, g_pf_pso_moe_mm_iq2xxs)
-    release_handles(g_pf_pso_moe_mm_k2_t, g_pf_pso_moe_mm_k2_th, g_pf_pso_moe_mm_k2_th128, g_pf_pso_moe_mm_k2_thr)
-    release_handles(g_pf_pso_moe_mm_tq2, g_pf_pso_moe_mm_tq2_t, g_pf_pso_moe_mm_tq2_th, g_pf_pso_moe_mm_tq2_th128, g_pf_pso_moe_mm_tq2_thr, g_pf_pso_dq_kq22)
+    release_handles(g_pf_pso_moe_mm_k2_t, g_pf_pso_moe_mm_k2_th, g_pf_pso_moe_mm_k2_th128, g_pf_pso_moe_mm_k2_thr, g_pf_pso_moe_mm_k2_thw)
+    release_handles(g_pf_pso_moe_mm_tq2, g_pf_pso_moe_mm_tq2_t, g_pf_pso_moe_mm_tq2_th, g_pf_pso_moe_mm_tq2_th128, g_pf_pso_moe_mm_tq2_thr, g_pf_pso_moe_mm_tq2_thw, g_pf_pso_dq_kq22)
     release_handles(g_pf_pso_kq_mm22_t, g_pf_pso_kq_mm22_th, g_pf_pso_kq_mm22_th128, g_pf_pso_kq_mm22_thdb, g_pf_pso_kq_mm22_thdb128)
-    release_handles(g_pf_pso_moe_mm_iq1s, g_pf_pso_moe_mm_iq1s_t, g_pf_pso_moe_mm_iq1s_th, g_pf_pso_moe_mm_iq1s_th128, g_pf_pso_moe_mm_iq1s_thr, g_pf_pso_dq_kq13)
+    release_handles(g_pf_pso_moe_mm_iq1s, g_pf_pso_moe_mm_iq1s_t, g_pf_pso_moe_mm_iq1s_th, g_pf_pso_moe_mm_iq1s_th128, g_pf_pso_moe_mm_iq1s_thr, g_pf_pso_moe_mm_iq1s_thw, g_pf_pso_dq_kq13)
     release_handles(g_pf_pso_kq_mm13_t, g_pf_pso_kq_mm13_th, g_pf_pso_kq_mm13_th128, g_pf_pso_kq_mm13_thdb, g_pf_pso_kq_mm13_thdb128)
-    release_handles(g_pf_pso_moe_mm_iq1m, g_pf_pso_moe_mm_iq1m_t, g_pf_pso_moe_mm_iq1m_th, g_pf_pso_moe_mm_iq1m_th128, g_pf_pso_moe_mm_iq1m_thr, g_pf_pso_dq_kq16)
+    release_handles(g_pf_pso_moe_mm_iq1m, g_pf_pso_moe_mm_iq1m_t, g_pf_pso_moe_mm_iq1m_th, g_pf_pso_moe_mm_iq1m_th128, g_pf_pso_moe_mm_iq1m_thr, g_pf_pso_moe_mm_iq1m_thw, g_pf_pso_dq_kq16)
     release_handles(g_pf_pso_kq_mm16_t, g_pf_pso_kq_mm16_th, g_pf_pso_kq_mm16_th128, g_pf_pso_kq_mm16_thdb, g_pf_pso_kq_mm16_thdb128)
-    release_handles(g_pf_pso_moe_mm_tq1, g_pf_pso_moe_mm_tq1_t, g_pf_pso_moe_mm_tq1_th, g_pf_pso_moe_mm_tq1_th128, g_pf_pso_moe_mm_tq1_thr, g_pf_pso_dq_kq21)
+    release_handles(g_pf_pso_moe_mm_tq1, g_pf_pso_moe_mm_tq1_t, g_pf_pso_moe_mm_tq1_th, g_pf_pso_moe_mm_tq1_th128, g_pf_pso_moe_mm_tq1_thr, g_pf_pso_moe_mm_tq1_thw, g_pf_pso_dq_kq21)
     release_handles(g_pf_pso_kq_mm21_t, g_pf_pso_kq_mm21_th, g_pf_pso_kq_mm21_th128, g_pf_pso_kq_mm21_thdb, g_pf_pso_kq_mm21_thdb128)
-    release_handles(g_pf_pso_moe_mm_iq4nl_t, g_pf_pso_moe_mm_iq4nl_th, g_pf_pso_moe_mm_iq4nl_th128, g_pf_pso_moe_mm_iq4nl_thr)
+    release_handles(g_pf_pso_moe_mm_iq4nl_t, g_pf_pso_moe_mm_iq4nl_th, g_pf_pso_moe_mm_iq4nl_th128, g_pf_pso_moe_mm_iq4nl_thr, g_pf_pso_moe_mm_iq4nl_thw)
     release_handles(g_pf_pso_moe_mm_q8_t, g_pf_pso_moe_mm_q8_th, g_pf_pso_moe_mm_q8_th128, g_pf_pso_moe_mm_q8_thr)
     release_handles(g_pf_pso_moe_mm_mx4_t, g_pf_pso_moe_mm_mx4_th, g_pf_pso_moe_mm_mx4_th128, g_pf_pso_moe_mm_mx4_thr)
-    release_handles(g_pf_pso_moe_mm_k4_t, g_pf_pso_moe_mm_k4_th, g_pf_pso_moe_mm_k4_th128, g_pf_pso_moe_mm_k4_thr)
-    release_handles(g_pf_pso_moe_mm_k5_t, g_pf_pso_moe_mm_k5_th, g_pf_pso_moe_mm_k5_th128, g_pf_pso_moe_mm_k5_thr)
-    release_handles(g_pf_pso_moe_mm_k6_t, g_pf_pso_moe_mm_k6_th, g_pf_pso_moe_mm_k6_th128, g_pf_pso_moe_mm_k6_thr)
+    release_handles(g_pf_pso_moe_mm_k4_t, g_pf_pso_moe_mm_k4_th, g_pf_pso_moe_mm_k4_th128, g_pf_pso_moe_mm_k4_thr, g_pf_pso_moe_mm_k4_thw)
+    release_handles(g_pf_pso_moe_mm_k5_t, g_pf_pso_moe_mm_k5_th, g_pf_pso_moe_mm_k5_th128, g_pf_pso_moe_mm_k5_thr, g_pf_pso_moe_mm_k5_thw)
+    release_handles(g_pf_pso_moe_mm_k6_t, g_pf_pso_moe_mm_k6_th, g_pf_pso_moe_mm_k6_th128, g_pf_pso_moe_mm_k6_thr, g_pf_pso_moe_mm_k6_thw)
     pf_release_moe_b32_psos()
-    release_handles(g_pf_pso_moe_mm_k3_t, g_pf_pso_moe_mm_k3_th, g_pf_pso_moe_mm_k3_th128, g_pf_pso_moe_mm_k3_thr)
-    release_handles(g_pf_pso_moe_mm_iq4xs_t, g_pf_pso_moe_mm_iq4xs_th, g_pf_pso_moe_mm_iq4xs_th128, g_pf_pso_moe_mm_iq4xs_thr)
-    release_handles(g_pf_pso_moe_mm_q40_t, g_pf_pso_moe_mm_q40_th, g_pf_pso_moe_mm_q40_th128, g_pf_pso_moe_mm_q40_thr)
-    release_handles(g_pf_pso_moe_mm_iq3s_t, g_pf_pso_moe_mm_iq3s_th, g_pf_pso_moe_mm_iq3s_th128, g_pf_pso_moe_mm_iq3s_thr)
-    release_handles(g_pf_pso_moe_mm_iq3xxs_t, g_pf_pso_moe_mm_iq3xxs_th, g_pf_pso_moe_mm_iq3xxs_th128, g_pf_pso_moe_mm_iq3xxs_thr)
-    release_handles(g_pf_pso_moe_mm_iq2s_t, g_pf_pso_moe_mm_iq2s_th, g_pf_pso_moe_mm_iq2s_th128, g_pf_pso_moe_mm_iq2s_thr)
-    release_handles(g_pf_pso_moe_mm_iq2xs_t, g_pf_pso_moe_mm_iq2xs_th, g_pf_pso_moe_mm_iq2xs_th128, g_pf_pso_moe_mm_iq2xs_thr)
-    release_handles(g_pf_pso_moe_mm_iq2xxs_t, g_pf_pso_moe_mm_iq2xxs_th, g_pf_pso_moe_mm_iq2xxs_th128, g_pf_pso_moe_mm_iq2xxs_thr)
+    release_handles(g_pf_pso_moe_mm_k3_t, g_pf_pso_moe_mm_k3_th, g_pf_pso_moe_mm_k3_th128, g_pf_pso_moe_mm_k3_thr, g_pf_pso_moe_mm_k3_thw)
+    release_handles(g_pf_pso_moe_mm_iq4xs_t, g_pf_pso_moe_mm_iq4xs_th, g_pf_pso_moe_mm_iq4xs_th128, g_pf_pso_moe_mm_iq4xs_thr, g_pf_pso_moe_mm_iq4xs_thw)
+    release_handles(g_pf_pso_moe_mm_q40_t, g_pf_pso_moe_mm_q40_th, g_pf_pso_moe_mm_q40_th128, g_pf_pso_moe_mm_q40_thr, g_pf_pso_moe_mm_q40_thw)
+    release_handles(g_pf_pso_moe_mm_iq3s_t, g_pf_pso_moe_mm_iq3s_th, g_pf_pso_moe_mm_iq3s_th128, g_pf_pso_moe_mm_iq3s_thr, g_pf_pso_moe_mm_iq3s_thw)
+    release_handles(g_pf_pso_moe_mm_iq3xxs_t, g_pf_pso_moe_mm_iq3xxs_th, g_pf_pso_moe_mm_iq3xxs_th128, g_pf_pso_moe_mm_iq3xxs_thr, g_pf_pso_moe_mm_iq3xxs_thw)
+    release_handles(g_pf_pso_moe_mm_iq2s_t, g_pf_pso_moe_mm_iq2s_th, g_pf_pso_moe_mm_iq2s_th128, g_pf_pso_moe_mm_iq2s_thr, g_pf_pso_moe_mm_iq2s_thw)
+    release_handles(g_pf_pso_moe_mm_iq2xs_t, g_pf_pso_moe_mm_iq2xs_th, g_pf_pso_moe_mm_iq2xs_th128, g_pf_pso_moe_mm_iq2xs_thr, g_pf_pso_moe_mm_iq2xs_thw)
+    release_handles(g_pf_pso_moe_mm_iq2xxs_t, g_pf_pso_moe_mm_iq2xxs_th, g_pf_pso_moe_mm_iq2xxs_th128, g_pf_pso_moe_mm_iq2xxs_thr, g_pf_pso_moe_mm_iq2xxs_thw)
     release_handles(g_pf_pso_twr_flash, g_pf_pso_twr_kvhc, g_pf_pso_twr_win)
     release_handles(g_pf_pso_fc_pack, g_pf_pso_fc_softmax, g_pf_pso_fc_unpack, g_pf_pso_cn_dw, g_pf_pso_pk_dw)
     release_handles(g_pf_pso_pk_dw2d, g_pf_pso_pk_xf, g_pf_pso_ga_dw, g_pf_pso_ga_dwh)
@@ -8410,6 +9103,48 @@ def private pf_compile_moe_kq_twins(var ok : bool&) {
         g_pf_pso_moe_mm_k6_thr = compile_stamp(MetalMoeMulMmK6THR_metal_moe_mulmm_k6_t_msl, ok)
     }
     pf_compile_moe_sb_twins(ok)
+    pf_compile_moe_rem_wide()
+}
+
+//! every split twin's wide remainder stamp, behind the toolchain probe, on a flag of their own: a stamp that fails to build
+//! leaves its format on the THR stamp and nothing else
+[cold_path]
+def private pf_compile_moe_rem_wide {
+    var ok = true
+    if (!g_env_metal.moe_rem_wide) {
+        to_log(LOG_WARNING, "dasLLAMA metal prefill: DASLLAMA_METAL_MOE_REM_WIDE=0 - the routed tall pair's remainder keeps the THR stamp's 32-row tiles on every format\n")
+    }
+    if (g_pf_tensor_ok) {
+        g_pf_pso_moe_mm_k4_thw = compile_stamp(MetalMoeMulMmK4THW_metal_moe_mulmm_k45_t_msl, ok)
+        g_pf_pso_moe_mm_k5_thw = compile_stamp(MetalMoeMulMmK5THW_metal_moe_mulmm_k45_t_msl, ok)
+        g_pf_pso_moe_mm_k6_thw = compile_stamp(MetalMoeMulMmK6THW_metal_moe_mulmm_k6_t_msl, ok)
+        g_pf_pso_moe_mm_q51_thw = compile_stamp(MetalMoeMulMmQ51THW_metal_moe_mulmm_b32_t_msl, ok)
+        g_pf_pso_moe_mm_iq4nl32_thw = compile_stamp(MetalMoeMulMmIq4nl32THW_metal_moe_mulmm_b32_t_msl, ok)
+        g_pf_pso_moe_mm_q4032_thw = compile_stamp(MetalMoeMulMmQ4032THW_metal_moe_mulmm_b32_t_msl, ok)
+        g_pf_pso_moe_mm_q5032_thw = compile_stamp(MetalMoeMulMmQ5032THW_metal_moe_mulmm_b32_t_msl, ok)
+        g_pf_pso_moe_mm_mlx4_thw = compile_stamp(MetalMoeMulMmMlx4THW_metal_moe_mulmm_b32_t_msl, ok)
+        g_pf_pso_moe_mm_q20_thw = compile_stamp(MetalMoeMulMmQ20THW_metal_moe_mulmm_b32_t_msl, ok)
+        g_pf_pso_moe_mm_q10_thw = compile_stamp(MetalMoeMulMmQ10THW_metal_moe_mulmm_b32_t_msl, ok)
+        g_pf_pso_moe_mm_mlx8_thw = compile_stamp(MetalMoeMulMmMlx8THW_metal_moe_mulmm_b32_t_msl, ok)
+        g_pf_pso_moe_mm_mlx4b_thw = compile_stamp(MetalMoeMulMmMlx4bTHW_metal_moe_mulmm_b32_t_msl, ok)
+        g_pf_pso_moe_mm_mlx8b_thw = compile_stamp(MetalMoeMulMmMlx8bTHW_metal_moe_mulmm_b32_t_msl, ok)
+        g_pf_pso_moe_mm_k3_thw = compile_stamp(MetalMoeMulMmK3THW_metal_moe_mulmm_k3_t_msl, ok)
+        g_pf_pso_moe_mm_iq4xs_thw = compile_stamp(MetalMoeMulMmIq4xsTHW_metal_moe_mulmm_iq4xs_t_msl, ok)
+        g_pf_pso_moe_mm_iq3s4_thw = compile_stamp(MetalMoeMulMmIq3s4THW_metal_moe_mulmm_iq4xs_t_msl, ok)
+        g_pf_pso_moe_mm_q40_thw = compile_stamp(MetalMoeMulMmQ40THW_metal_moe_mulmm_iq4xs_t_msl, ok)
+        g_pf_pso_moe_mm_nv4_thw = compile_stamp(MetalMoeMulMmNv4THW_metal_moe_mulmm_iq4xs_t_msl, ok)
+        g_pf_pso_moe_mm_iq4nl_thw = compile_stamp(MetalMoeMulMmIq4nlTHW_metal_moe_mulmm_iq4xs_t_msl, ok)
+        g_pf_pso_moe_mm_k2_thw = compile_stamp(MetalMoeMulMmK2THW_metal_moe_mulmm_k2_t_msl, ok)
+        g_pf_pso_moe_mm_tq2_thw = compile_stamp(MetalMoeMulMmTq2THW_metal_moe_mulmm_k2_t_msl, ok)
+        g_pf_pso_moe_mm_iq1s_thw = compile_stamp(MetalMoeMulMmIq1sTHW_metal_moe_mulmm_iq1_t_msl, ok)
+        g_pf_pso_moe_mm_iq1m_thw = compile_stamp(MetalMoeMulMmIq1mTHW_metal_moe_mulmm_iq1_t_msl, ok)
+        g_pf_pso_moe_mm_tq1_thw = compile_stamp(MetalMoeMulMmTq1THW_metal_moe_mulmm_k2_t_msl, ok)
+        g_pf_pso_moe_mm_iq3s_thw = compile_stamp(MetalMoeMulMmIq3sTHW_metal_moe_mulmm_iq3s_t_msl, ok)
+        g_pf_pso_moe_mm_iq3xxs_thw = compile_stamp(MetalMoeMulMmIq3xxsTHW_metal_moe_mulmm_iq3xxs_t_msl, ok)
+        g_pf_pso_moe_mm_iq2s_thw = compile_stamp(MetalMoeMulMmIq2sTHW_metal_moe_mulmm_iq2s_t_msl, ok)
+        g_pf_pso_moe_mm_iq2xs_thw = compile_stamp(MetalMoeMulMmIq2xsTHW_metal_moe_mulmm_iq2xs_t_msl, ok)
+        g_pf_pso_moe_mm_iq2xxs_thw = compile_stamp(MetalMoeMulMmIq2xxsTHW_metal_moe_mulmm_iq2xxs_t_msl, ok)
+    }
 }
 
 [cold_path]   //! the per-32 moe twins, behind the toolchain probe like every format's; each races its own `moe_mulmm_<fmt>` verdict
@@ -8891,6 +9626,10 @@ def private metal_prefill_init : bool {   // nolint:STYLE037,STYLE038 — flat o
         g_pf_pso_av_dev128 = compile_stamp(MetalAttnAVDev128_metal_attn_av_dev_msl, ok)
         g_pf_pso_av_dev_t = compile_stamp(MetalAttnAVDevTail_metal_attn_av_dev_msl, ok)
         g_pf_pso_av_dev128_t = compile_stamp(MetalAttnAVDev128Tail_metal_attn_av_dev_msl, ok)
+        g_pf_pso_attn_flash = compile_stamp(metal_attn_flash_msl, ok)
+        g_pf_attn_flash_ok = g_pf_pso_attn_flash != null && pf_attn_flash_probe()
+        var mask_ok = true   //! its own flag: without it the window keeps the gather everywhere
+        g_pf_pso_attn_flash_mask = compile_stamp(metal_attn_flash_mask_msl, mask_ok)
         g_pf_pso_fc_twin = compile_stamp(metal_fc_twin_msl, ok)
         g_pf_pso_fc_pexp = compile_stamp(metal_fc_pexp_msl, ok)
     }
@@ -10172,12 +10911,6 @@ def pf_enc_kq_mm8_planes(enc : MetalComputeEncoder?; fmt : KqFmt; bq : MetalBuff
 }
 
 
-//! the rows8 lane geometry of a 16-row product on this box's matrix unit: a lane's rows are m0 and m0 + 8, its k-slots the
-//! quads 4 kq + e of every 16-deep stripe; its destination elements are tokens 4 kq + t of row m0 (0..3) then m0 + 8 (4..7),
-//! and the lanes with bit 3 set hold the pad columns
-def rows8_m0(lane : uint) : uint => ((lane >> 1u) & 3u) + 4u * ((lane >> 4u) & 1u)
-
-def rows8_kq(lane : uint) : uint => (lane & 1u) + 2u * ((lane >> 3u) & 1u)
 
 def rows8_pad(lane : uint) : bool => ((lane >> 3u) & 1u) != 0u
 
@@ -11372,6 +12105,15 @@ def private rows8_init(var ok : bool&) {
     if (!g_env_metal.hc_mix8) {
         to_log(LOG_WARNING, "dasLLAMA metal prefill: DASLLAMA_METAL_HC_MIX8=0 - a three-to-eight-row step's hyper-connection mixer keeps the eight-dispatch chain (numerics move with the form)\n")
     }
+    if (!g_env_metal.hc_router_tile) {
+        to_log(LOG_WARNING, "dasLLAMA metal prefill: DASLLAMA_METAL_HC_ROUTER_TILE=0 - a hyper-connection window keeps the half router GEMV and both sites' convert passes (numerics move with the form)\n")
+    }
+    if (!g_env_metal.qsa_proj_tile) {
+        to_log(LOG_WARNING, "dasLLAMA metal prefill: DASLLAMA_METAL_QSA_PROJ_TILE=0 - a hyper-connection window keeps the indexer projection's per-segment GEMV (numerics move with the form)\n")
+    }
+    if (!g_env_metal.qsa_mask) {
+        to_log(LOG_WARNING, "dasLLAMA metal prefill: DASLLAMA_METAL_QSA_MASK=0 - a window's indexer rows past the dense line keep the gather over their pick lists at every depth (numerics move with the form)\n")
+    }
     if (!g_env_metal.rows_mt || !g_pf_tensor_ok) {
         return
     }
@@ -11920,8 +12662,8 @@ def private pf_enc_site_mm(enc : MetalComputeEncoder?; t : Model; fmt : KqFmt; w
 }
 
 //! whether layer l's beta and alpha projections run as ONE 2 x dt_rank-row site whose rows the walk reads as [beta | alpha]
-//! (`DnStages.ba_rows`): the f32 slabs where the exact tile takes the shape, a K-quant pair of one format whose alpha plane
-//! follows its beta plane (`IMAGE_VERSION` pins the order) - the pair's rows a whole number of the dense tiles' 64 either way
+//! (`DnStages.ba_rows`): the f32 slabs where the exact tile takes the shape, a K-quant or affine pair of one format whose alpha
+//! plane follows its beta plane (`IMAGE_VERSION` pins the order) - the pair's rows a whole number of the dense tiles' 64 either way
 def private pf_dn_ba_one(t : Model; l, mp : int64) : bool {
     let c = t.config
     let n = c.dim * c.ssm_dt_rank
@@ -11930,7 +12672,7 @@ def private pf_dn_ba_one(t : Model; l, mp : int64) : bool {
         return !pf_held("router_mm") && g_pso_f32_exact_mm != null && c.dim % 32l == 0l && mp > 0l && mp % 32l == 0l
     }
     let f = fmt_at(t.dnbeta_fmt, l)
-    return kq_sb(f) && f == fmt_at(t.dnalpha_fmt, l) && t.dnbeta_offs[l] >= 0l && t.dnalpha_offs[l] == t.dnbeta_offs[l] + n
+    return (kq_sb(f) || kq_mlx_affine(f)) && f == fmt_at(t.dnalpha_fmt, l) && t.dnbeta_offs[l] >= 0l && t.dnalpha_offs[l] == t.dnbeta_offs[l] + n
 }
 
 //! one deltanet beta/alpha plane over the window's rows: q8 through the narrow-projection GEMV, a K-quant plane through its
@@ -12091,8 +12833,15 @@ def public metal_prefill_keep_moe_rows(on : bool) {
 //! window ran under `metal_prefill_keep_moe_rows(true)`.
 def public metal_prefill_moe_rows() : array<uint> => <- clone_to_move(g_pf_moe_rows)
 
+var private g_pf_moe_rows_stash : MetalBuffer?
+var private @scratch g_pf_moe_rows_layers : array<uint>
+
+//! Probe-only: every routed layer's rows an expert of the last window kept under `metal_prefill_keep_moe_rows(true)`,
+//! layer-major (n_layers x n_expert; a layer that routes nothing reads zeros).
+def public metal_prefill_moe_rows_layers() : array<uint> => <- clone_to_move(g_pf_moe_rows_layers)
+
 //! Hold a prefill form off (or let it serve again) for a one-process race, the form it replaced serving meanwhile: "attn_dev"
-//! (the device attention pair), "router_mm" (the router's f32 tile GEMM), "dn_half" (the scan over half rows and prepared gates),
+//! (the device attention pair), "router_mm" (the router's half tile and the f32 rows' tile GEMMs), "dn_half" (the scan over half rows and prepared gates),
 //! "split_k16" (the 16-row split stamps; the 32-row ones serve). Returns the previous hold.
 def public set_metal_prefill_held(form : string; held : bool) : bool {
     let was = key_exists(g_pf_held, form)
@@ -12106,9 +12855,9 @@ def public set_metal_prefill_held(form : string; held : bool) : bool {
 
 def private pf_held(form : string) : bool => key_exists(g_pf_held, form)
 
-//! The window's router logits as one f32 tile GEMM over the layer's router rows in their own f32 bytes and the routed rows
-//! (`MetalF32ExactMm`: float tiles, no half rounding of either operand). false = no tile for the expert count, the width or the
-//! panel - the slab GEMV serves.
+//! A window's rows through f32 weight rows as one f32 tile GEMM (`MetalF32ExactMm`: float tiles, no half rounding of either
+//! operand) - the per-layer-embedding planes and the deltanet beta and alpha pair. false = no tile for the row count, the width
+//! or the panel - the slab GEMV serves.
 [arch(at="../ARCHITECTURE_GPU_PREFILL_MOE.md#prefill-moe-buckets")]
 def private pf_enc_router_mm(enc : MetalComputeEncoder?; bw_rt, bx, blg, bdim, bne : MetalBuffer?; ne, dim, mp : int64) : bool {
     if (pf_held("router_mm") || g_pso_f32_exact_mm == null || ne % 64l != 0l || dim % 32l != 0l || mp <= 0l || mp % 32l != 0l) {
@@ -12118,27 +12867,33 @@ def private pf_enc_router_mm(enc : MetalComputeEncoder?; bw_rt, bx, blg, bdim, b
     return true
 }
 
-//! layer l's router rows in their f32 bytes, the shared expert's gate row past them where the model has one (the decode router's
-//! one region: the rows tile reads the first ne rows, the gate GEMV the last)
-def private pf_moe_router_rows(t : Model; l : int64) : MetalBuffer? {
-    let c = t.config
-    let rows_bytes = uint64(c.n_expert * c.dim * 4l)
-    unsafe {
-        return (c.n_ff_shexp > 0l ? upload_region_cat(addr<void?>(t.fblob[t.router_off + l * c.n_expert * c.dim]), rows_bytes,
-                addr<void?>(t.fblob[t.shexp_gate_off + l * c.dim]), uint64(c.dim * 4l))
-            : upload_region(addr<void?>(t.fblob[t.router_off + l * c.n_expert * c.dim]), rows_bytes))
+//! The window's router logits as one half tile GEMM: the layer's rows in the blob's halves at `woff` elements of `bw` against
+//! the routed rows' f16 twin `bxh`, the operands the token step's router reads. false = no twin of the rows, a router bias, or
+//! no tile for the expert count, the width or the panel - the position-blocked GEMV serves, rounding the rows in the kernel
+[arch(at="../ARCHITECTURE_GPU_PREFILL_MOE.md#prefill-moe-buckets")]
+def private pf_enc_router_hmm(enc : MetalComputeEncoder?; bw : MetalBuffer?; woff : uint; bxh, blg, bdim, bne : MetalBuffer?; c : Config; mp : int64) : bool {
+    if (bxh == null || c.moe_router_bias || pf_held("router_mm") || g_pf_pso_hmm_th == null
+            || c.n_expert % 64l != 0l || c.dim % 32l != 0l || mp <= 0l || mp % 32l != 0l) {
+        return false
     }
+    pf_enc_hmm(enc, bw, bxh, blg, 0ul, bdim, bne, mp, c.n_expert, c.n_expert, c.dim, uint64(woff) * 2ul)
+    return true
 }
 
 [arch(at="../ARCHITECTURE_GPU_PREFILL_MOE.md#prefill-moe-buckets")]
 def private pf_enc_moe_route(enc : MetalComputeEncoder?; t : Model; l : int64;
                              bx, blg, bsel, bcnt, bbase, bbkt, binv, bdim, bne, bnk, brb, btot : MetalBuffer?; npos : int64;
-                             mp : int64 = 0l; bucket : bool = true; bds : MetalBuffer? = null) {
+                             mp : int64 = 0l; bucket : bool = true; bds : MetalBuffer? = null; bxh : MetalBuffer? = null) {
     let c = t.config
-    var bw_rt = pf_moe_router_rows(t, l)
-    if (c.moe_router_bias || !pf_enc_router_mm(enc, bw_rt, bx, blg, bdim, bne, c.n_expert, c.dim, mp)) {
-        var rka = moe_router_args(c.n_expert, c.dim, npos, 0l, c.moe_router_bias)
-        enc_moe_router_b(enc, bw_rt, bx, blg, brb, rka, c.n_expert, npos)
+    if (router_kq(t)) {   //! a router the file quantizes: its rows in their own format, the experts' rows a dense site of the window
+        pf_enc_kq_site_mm(enc, t, fmt_at(t.router_fmt, l), t.router_offs[l], c.n_expert, bx, blg, bdim, bne, mp, 0ul, bxh, c.dim, npos)
+    } else {
+        let bw_rt = router_rows_of(g_dev, t, l)
+        if (!pf_enc_router_hmm(enc, bw_rt.buf, bw_rt.woff, bxh, blg, bdim, bne, c, mp)) {
+            var rka = moe_router_args(c.n_expert, c.dim, npos, 0l, c.moe_router_bias)
+            rka.woff = bw_rt.woff
+            enc_moe_router_half_b(enc, bw_rt.buf, bx, blg, brb, rka, c.n_expert, npos)
+        }
     }
     return if (g_pf_skip == "moe_only_router")   //! attribution: router GEMV alone, no select/CSR
     enc_moe_select_rows(enc, c, blg, bsel, npos, 0l, bds)
@@ -12202,13 +12957,13 @@ typedef MoeB32BaseEnc = function<(enc : MetalComputeEncoder?; bksh : MetalBuffer
                                   bbkt : MetalBuffer?; rows : int64; npos : int64; ne : int64) : void>
 
 //! one superblock expert format's routed forms in one row - the simdgroup base, the four tensor twins, each pso with the
-//! builder that dispatches it; `d_soff` binds slot 0 at the compact scale plane's soff; a per-32 row's base builder is
-//! `enc_b32` (the verbatim plane pair, no strip view)
+//! builder that dispatches it, and the wide remainder where the format stamps one (`thw`, else null); `d_soff` binds slot
+//! 0 at the compact scale plane's soff; a per-32 row's base builder is `enc_b32` (the verbatim plane pair, no strip view)
 struct private MoeKqRow {
-    pso_base, pso_t, pso_th, pso_th128, pso_thr : MetalComputePipeline?
+    pso_base, pso_t, pso_th, pso_th128, pso_thr, pso_thw : MetalComputePipeline?
     enc_base : MoeBaseEnc
     enc_b32 : MoeB32BaseEnc
-    enc_t, enc_th, enc_th128, enc_thr : MoeSplitEnc
+    enc_t, enc_th, enc_th128, enc_thr, enc_thw : MoeSplitEnc
     d_soff : bool
 }
 
@@ -12216,62 +12971,62 @@ struct private MoeKqRow {
 //! walk read; a per-32 row carries no `enc_base` - its base binds the verbatim plane pair without the strip view
 def private pf_moe_kq_row(fmt : KqFmt) : MoeKqRow {   // nolint:STYLE037 - one arm a format
     if (fmt == KqFmt.k4) return MoeKqRow(pso_base = g_pf_pso_moe_mm_k4, enc_base = @@pf_enc_moe_mm_k4_c, d_soff = true,
-        pso_t = g_pf_pso_moe_mm_k4_t, pso_th = g_pf_pso_moe_mm_k4_th, pso_th128 = g_pf_pso_moe_mm_k4_th128, pso_thr = g_pf_pso_moe_mm_k4_thr,
-        enc_t = @@pf_enc_moe_mm_k4_t_c, enc_th = @@pf_enc_moe_mm_k4_th_c, enc_th128 = @@pf_enc_moe_mm_k4_th128_c, enc_thr = @@pf_enc_moe_mm_k4_thr_c)
+        pso_t = g_pf_pso_moe_mm_k4_t, pso_th = g_pf_pso_moe_mm_k4_th, pso_th128 = g_pf_pso_moe_mm_k4_th128, pso_thr = g_pf_pso_moe_mm_k4_thr, pso_thw = g_pf_pso_moe_mm_k4_thw,
+        enc_t = @@pf_enc_moe_mm_k4_t_c, enc_th = @@pf_enc_moe_mm_k4_th_c, enc_th128 = @@pf_enc_moe_mm_k4_th128_c, enc_thr = @@pf_enc_moe_mm_k4_thr_c, enc_thw = @@pf_enc_moe_mm_k4_thw_c)
     if (fmt == KqFmt.k5) return MoeKqRow(pso_base = g_pf_pso_moe_mm_k5, enc_base = @@pf_enc_moe_mm_k5_c, d_soff = true,
-        pso_t = g_pf_pso_moe_mm_k5_t, pso_th = g_pf_pso_moe_mm_k5_th, pso_th128 = g_pf_pso_moe_mm_k5_th128, pso_thr = g_pf_pso_moe_mm_k5_thr,
-        enc_t = @@pf_enc_moe_mm_k5_t_c, enc_th = @@pf_enc_moe_mm_k5_th_c, enc_th128 = @@pf_enc_moe_mm_k5_th128_c, enc_thr = @@pf_enc_moe_mm_k5_thr_c)
+        pso_t = g_pf_pso_moe_mm_k5_t, pso_th = g_pf_pso_moe_mm_k5_th, pso_th128 = g_pf_pso_moe_mm_k5_th128, pso_thr = g_pf_pso_moe_mm_k5_thr, pso_thw = g_pf_pso_moe_mm_k5_thw,
+        enc_t = @@pf_enc_moe_mm_k5_t_c, enc_th = @@pf_enc_moe_mm_k5_th_c, enc_th128 = @@pf_enc_moe_mm_k5_th128_c, enc_thr = @@pf_enc_moe_mm_k5_thr_c, enc_thw = @@pf_enc_moe_mm_k5_thw_c)
     if (fmt == KqFmt.k6) return MoeKqRow(pso_base = g_pf_pso_moe_mm_k6, enc_base = @@pf_enc_moe_mm_k6_c,
-        pso_t = g_pf_pso_moe_mm_k6_t, pso_th = g_pf_pso_moe_mm_k6_th, pso_th128 = g_pf_pso_moe_mm_k6_th128, pso_thr = g_pf_pso_moe_mm_k6_thr,
-        enc_t = @@pf_enc_moe_mm_k6_t_c, enc_th = @@pf_enc_moe_mm_k6_th_c, enc_th128 = @@pf_enc_moe_mm_k6_th128_c, enc_thr = @@pf_enc_moe_mm_k6_thr_c)
+        pso_t = g_pf_pso_moe_mm_k6_t, pso_th = g_pf_pso_moe_mm_k6_th, pso_th128 = g_pf_pso_moe_mm_k6_th128, pso_thr = g_pf_pso_moe_mm_k6_thr, pso_thw = g_pf_pso_moe_mm_k6_thw,
+        enc_t = @@pf_enc_moe_mm_k6_t_c, enc_th = @@pf_enc_moe_mm_k6_th_c, enc_th128 = @@pf_enc_moe_mm_k6_th128_c, enc_thr = @@pf_enc_moe_mm_k6_thr_c, enc_thw = @@pf_enc_moe_mm_k6_thw_c)
     if (fmt == KqFmt.k3) return MoeKqRow(pso_base = g_pf_pso_moe_mm_k3, enc_base = @@pf_enc_moe_mm_k3_c,
-        pso_t = g_pf_pso_moe_mm_k3_t, pso_th = g_pf_pso_moe_mm_k3_th, pso_th128 = g_pf_pso_moe_mm_k3_th128, pso_thr = g_pf_pso_moe_mm_k3_thr,
-        enc_t = @@pf_enc_moe_mm_k3_t_c, enc_th = @@pf_enc_moe_mm_k3_th_c, enc_th128 = @@pf_enc_moe_mm_k3_th128_c, enc_thr = @@pf_enc_moe_mm_k3_thr_c)
+        pso_t = g_pf_pso_moe_mm_k3_t, pso_th = g_pf_pso_moe_mm_k3_th, pso_th128 = g_pf_pso_moe_mm_k3_th128, pso_thr = g_pf_pso_moe_mm_k3_thr, pso_thw = g_pf_pso_moe_mm_k3_thw,
+        enc_t = @@pf_enc_moe_mm_k3_t_c, enc_th = @@pf_enc_moe_mm_k3_th_c, enc_th128 = @@pf_enc_moe_mm_k3_th128_c, enc_thr = @@pf_enc_moe_mm_k3_thr_c, enc_thw = @@pf_enc_moe_mm_k3_thw_c)
     if (fmt == KqFmt.k2) return MoeKqRow(pso_base = g_pf_pso_moe_mm_k2, enc_base = @@pf_enc_moe_mm_k2_c,
-        pso_t = g_pf_pso_moe_mm_k2_t, pso_th = g_pf_pso_moe_mm_k2_th, pso_th128 = g_pf_pso_moe_mm_k2_th128, pso_thr = g_pf_pso_moe_mm_k2_thr,
-        enc_t = @@pf_enc_moe_mm_k2_t_c, enc_th = @@pf_enc_moe_mm_k2_th_c, enc_th128 = @@pf_enc_moe_mm_k2_th128_c, enc_thr = @@pf_enc_moe_mm_k2_thr_c)
+        pso_t = g_pf_pso_moe_mm_k2_t, pso_th = g_pf_pso_moe_mm_k2_th, pso_th128 = g_pf_pso_moe_mm_k2_th128, pso_thr = g_pf_pso_moe_mm_k2_thr, pso_thw = g_pf_pso_moe_mm_k2_thw,
+        enc_t = @@pf_enc_moe_mm_k2_t_c, enc_th = @@pf_enc_moe_mm_k2_th_c, enc_th128 = @@pf_enc_moe_mm_k2_th128_c, enc_thr = @@pf_enc_moe_mm_k2_thr_c, enc_thw = @@pf_enc_moe_mm_k2_thw_c)
     if (fmt == KqFmt.tq2) return MoeKqRow(pso_base = g_pf_pso_moe_mm_tq2, enc_base = @@pf_enc_moe_mm_tq2_c, d_soff = true,
-        pso_t = g_pf_pso_moe_mm_tq2_t, pso_th = g_pf_pso_moe_mm_tq2_th, pso_th128 = g_pf_pso_moe_mm_tq2_th128, pso_thr = g_pf_pso_moe_mm_tq2_thr,
-        enc_t = @@pf_enc_moe_mm_tq2_t_c, enc_th = @@pf_enc_moe_mm_tq2_th_c, enc_th128 = @@pf_enc_moe_mm_tq2_th128_c, enc_thr = @@pf_enc_moe_mm_tq2_thr_c)
+        pso_t = g_pf_pso_moe_mm_tq2_t, pso_th = g_pf_pso_moe_mm_tq2_th, pso_th128 = g_pf_pso_moe_mm_tq2_th128, pso_thr = g_pf_pso_moe_mm_tq2_thr, pso_thw = g_pf_pso_moe_mm_tq2_thw,
+        enc_t = @@pf_enc_moe_mm_tq2_t_c, enc_th = @@pf_enc_moe_mm_tq2_th_c, enc_th128 = @@pf_enc_moe_mm_tq2_th128_c, enc_thr = @@pf_enc_moe_mm_tq2_thr_c, enc_thw = @@pf_enc_moe_mm_tq2_thw_c)
     if (fmt == KqFmt.iq1s) return MoeKqRow(pso_base = g_pf_pso_moe_mm_iq1s, enc_base = @@pf_enc_moe_mm_iq1s_c, d_soff = true,
-        pso_t = g_pf_pso_moe_mm_iq1s_t, pso_th = g_pf_pso_moe_mm_iq1s_th, pso_th128 = g_pf_pso_moe_mm_iq1s_th128, pso_thr = g_pf_pso_moe_mm_iq1s_thr,
-        enc_t = @@pf_enc_moe_mm_iq1s_t_c, enc_th = @@pf_enc_moe_mm_iq1s_th_c, enc_th128 = @@pf_enc_moe_mm_iq1s_th128_c, enc_thr = @@pf_enc_moe_mm_iq1s_thr_c)
+        pso_t = g_pf_pso_moe_mm_iq1s_t, pso_th = g_pf_pso_moe_mm_iq1s_th, pso_th128 = g_pf_pso_moe_mm_iq1s_th128, pso_thr = g_pf_pso_moe_mm_iq1s_thr, pso_thw = g_pf_pso_moe_mm_iq1s_thw,
+        enc_t = @@pf_enc_moe_mm_iq1s_t_c, enc_th = @@pf_enc_moe_mm_iq1s_th_c, enc_th128 = @@pf_enc_moe_mm_iq1s_th128_c, enc_thr = @@pf_enc_moe_mm_iq1s_thr_c, enc_thw = @@pf_enc_moe_mm_iq1s_thw_c)
     if (fmt == KqFmt.iq1m) return MoeKqRow(pso_base = g_pf_pso_moe_mm_iq1m, enc_base = @@pf_enc_moe_mm_iq1m_c, d_soff = true,
-        pso_t = g_pf_pso_moe_mm_iq1m_t, pso_th = g_pf_pso_moe_mm_iq1m_th, pso_th128 = g_pf_pso_moe_mm_iq1m_th128, pso_thr = g_pf_pso_moe_mm_iq1m_thr,
-        enc_t = @@pf_enc_moe_mm_iq1m_t_c, enc_th = @@pf_enc_moe_mm_iq1m_th_c, enc_th128 = @@pf_enc_moe_mm_iq1m_th128_c, enc_thr = @@pf_enc_moe_mm_iq1m_thr_c)
+        pso_t = g_pf_pso_moe_mm_iq1m_t, pso_th = g_pf_pso_moe_mm_iq1m_th, pso_th128 = g_pf_pso_moe_mm_iq1m_th128, pso_thr = g_pf_pso_moe_mm_iq1m_thr, pso_thw = g_pf_pso_moe_mm_iq1m_thw,
+        enc_t = @@pf_enc_moe_mm_iq1m_t_c, enc_th = @@pf_enc_moe_mm_iq1m_th_c, enc_th128 = @@pf_enc_moe_mm_iq1m_th128_c, enc_thr = @@pf_enc_moe_mm_iq1m_thr_c, enc_thw = @@pf_enc_moe_mm_iq1m_thw_c)
     if (fmt == KqFmt.tq1) return MoeKqRow(pso_base = g_pf_pso_moe_mm_tq1, enc_base = @@pf_enc_moe_mm_tq1_c, d_soff = true,
-        pso_t = g_pf_pso_moe_mm_tq1_t, pso_th = g_pf_pso_moe_mm_tq1_th, pso_th128 = g_pf_pso_moe_mm_tq1_th128, pso_thr = g_pf_pso_moe_mm_tq1_thr,
-        enc_t = @@pf_enc_moe_mm_tq1_t_c, enc_th = @@pf_enc_moe_mm_tq1_th_c, enc_th128 = @@pf_enc_moe_mm_tq1_th128_c, enc_thr = @@pf_enc_moe_mm_tq1_thr_c)
+        pso_t = g_pf_pso_moe_mm_tq1_t, pso_th = g_pf_pso_moe_mm_tq1_th, pso_th128 = g_pf_pso_moe_mm_tq1_th128, pso_thr = g_pf_pso_moe_mm_tq1_thr, pso_thw = g_pf_pso_moe_mm_tq1_thw,
+        enc_t = @@pf_enc_moe_mm_tq1_t_c, enc_th = @@pf_enc_moe_mm_tq1_th_c, enc_th128 = @@pf_enc_moe_mm_tq1_th128_c, enc_thr = @@pf_enc_moe_mm_tq1_thr_c, enc_thw = @@pf_enc_moe_mm_tq1_thw_c)
     if (fmt == KqFmt.iq4xs) return MoeKqRow(pso_base = g_pf_pso_moe_mm_iq4xs, enc_base = @@pf_enc_moe_mm_iq4xs_c,
-        pso_t = g_pf_pso_moe_mm_iq4xs_t, pso_th = g_pf_pso_moe_mm_iq4xs_th, pso_th128 = g_pf_pso_moe_mm_iq4xs_th128, pso_thr = g_pf_pso_moe_mm_iq4xs_thr,
-        enc_t = @@pf_enc_moe_mm_iq4xs_t_c, enc_th = @@pf_enc_moe_mm_iq4xs_th_c, enc_th128 = @@pf_enc_moe_mm_iq4xs_th128_c, enc_thr = @@pf_enc_moe_mm_iq4xs_thr_c)
+        pso_t = g_pf_pso_moe_mm_iq4xs_t, pso_th = g_pf_pso_moe_mm_iq4xs_th, pso_th128 = g_pf_pso_moe_mm_iq4xs_th128, pso_thr = g_pf_pso_moe_mm_iq4xs_thr, pso_thw = g_pf_pso_moe_mm_iq4xs_thw,
+        enc_t = @@pf_enc_moe_mm_iq4xs_t_c, enc_th = @@pf_enc_moe_mm_iq4xs_th_c, enc_th128 = @@pf_enc_moe_mm_iq4xs_th128_c, enc_thr = @@pf_enc_moe_mm_iq4xs_thr_c, enc_thw = @@pf_enc_moe_mm_iq4xs_thw_c)
     if (fmt == KqFmt.iq3s4) return MoeKqRow(pso_base = g_pf_pso_moe_mm_iq3s4, enc_base = @@pf_enc_moe_mm_iq3s4_c,
-        pso_t = g_pf_pso_moe_mm_iq3s4_t, pso_th = g_pf_pso_moe_mm_iq3s4_th, pso_th128 = g_pf_pso_moe_mm_iq3s4_th128, pso_thr = g_pf_pso_moe_mm_iq3s4_thr,
-        enc_t = @@pf_enc_moe_mm_iq3s4_t_c, enc_th = @@pf_enc_moe_mm_iq3s4_th_c, enc_th128 = @@pf_enc_moe_mm_iq3s4_th128_c, enc_thr = @@pf_enc_moe_mm_iq3s4_thr_c)
+        pso_t = g_pf_pso_moe_mm_iq3s4_t, pso_th = g_pf_pso_moe_mm_iq3s4_th, pso_th128 = g_pf_pso_moe_mm_iq3s4_th128, pso_thr = g_pf_pso_moe_mm_iq3s4_thr, pso_thw = g_pf_pso_moe_mm_iq3s4_thw,
+        enc_t = @@pf_enc_moe_mm_iq3s4_t_c, enc_th = @@pf_enc_moe_mm_iq3s4_th_c, enc_th128 = @@pf_enc_moe_mm_iq3s4_th128_c, enc_thr = @@pf_enc_moe_mm_iq3s4_thr_c, enc_thw = @@pf_enc_moe_mm_iq3s4_thw_c)
     if (fmt == KqFmt.iq4nl) return MoeKqRow(pso_base = g_pf_pso_moe_mm_iq4nl, enc_base = @@pf_enc_moe_mm_iq4nl_c, d_soff = true,
-        pso_t = g_pf_pso_moe_mm_iq4nl_t, pso_th = g_pf_pso_moe_mm_iq4nl_th, pso_th128 = g_pf_pso_moe_mm_iq4nl_th128, pso_thr = g_pf_pso_moe_mm_iq4nl_thr,
-        enc_t = @@pf_enc_moe_mm_iq4nl_t_c, enc_th = @@pf_enc_moe_mm_iq4nl_th_c, enc_th128 = @@pf_enc_moe_mm_iq4nl_th128_c, enc_thr = @@pf_enc_moe_mm_iq4nl_thr_c)
+        pso_t = g_pf_pso_moe_mm_iq4nl_t, pso_th = g_pf_pso_moe_mm_iq4nl_th, pso_th128 = g_pf_pso_moe_mm_iq4nl_th128, pso_thr = g_pf_pso_moe_mm_iq4nl_thr, pso_thw = g_pf_pso_moe_mm_iq4nl_thw,
+        enc_t = @@pf_enc_moe_mm_iq4nl_t_c, enc_th = @@pf_enc_moe_mm_iq4nl_th_c, enc_th128 = @@pf_enc_moe_mm_iq4nl_th128_c, enc_thr = @@pf_enc_moe_mm_iq4nl_thr_c, enc_thw = @@pf_enc_moe_mm_iq4nl_thw_c)
     if (fmt == KqFmt.q40) return MoeKqRow(pso_base = g_pf_pso_moe_mm_q40, enc_base = @@pf_enc_moe_mm_q40_c, d_soff = true,
-        pso_t = g_pf_pso_moe_mm_q40_t, pso_th = g_pf_pso_moe_mm_q40_th, pso_th128 = g_pf_pso_moe_mm_q40_th128, pso_thr = g_pf_pso_moe_mm_q40_thr,
-        enc_t = @@pf_enc_moe_mm_q40_t_c, enc_th = @@pf_enc_moe_mm_q40_th_c, enc_th128 = @@pf_enc_moe_mm_q40_th128_c, enc_thr = @@pf_enc_moe_mm_q40_thr_c)
+        pso_t = g_pf_pso_moe_mm_q40_t, pso_th = g_pf_pso_moe_mm_q40_th, pso_th128 = g_pf_pso_moe_mm_q40_th128, pso_thr = g_pf_pso_moe_mm_q40_thr, pso_thw = g_pf_pso_moe_mm_q40_thw,
+        enc_t = @@pf_enc_moe_mm_q40_t_c, enc_th = @@pf_enc_moe_mm_q40_th_c, enc_th128 = @@pf_enc_moe_mm_q40_th128_c, enc_thr = @@pf_enc_moe_mm_q40_thr_c, enc_thw = @@pf_enc_moe_mm_q40_thw_c)
     if (fmt == KqFmt.nv4) return MoeKqRow(pso_base = g_pf_pso_moe_mm_nv4, enc_base = @@pf_enc_moe_mm_nv4_c, d_soff = true,
-        pso_t = g_pf_pso_moe_mm_nv4_t, pso_th = g_pf_pso_moe_mm_nv4_th, pso_th128 = g_pf_pso_moe_mm_nv4_th128, pso_thr = g_pf_pso_moe_mm_nv4_thr,
-        enc_t = @@pf_enc_moe_mm_nv4_t_c, enc_th = @@pf_enc_moe_mm_nv4_th_c, enc_th128 = @@pf_enc_moe_mm_nv4_th128_c, enc_thr = @@pf_enc_moe_mm_nv4_thr_c)
+        pso_t = g_pf_pso_moe_mm_nv4_t, pso_th = g_pf_pso_moe_mm_nv4_th, pso_th128 = g_pf_pso_moe_mm_nv4_th128, pso_thr = g_pf_pso_moe_mm_nv4_thr, pso_thw = g_pf_pso_moe_mm_nv4_thw,
+        enc_t = @@pf_enc_moe_mm_nv4_t_c, enc_th = @@pf_enc_moe_mm_nv4_th_c, enc_th128 = @@pf_enc_moe_mm_nv4_th128_c, enc_thr = @@pf_enc_moe_mm_nv4_thr_c, enc_thw = @@pf_enc_moe_mm_nv4_thw_c)
     if (fmt == KqFmt.iq3s) return MoeKqRow(pso_base = g_pf_pso_moe_mm_iq3s, enc_base = @@pf_enc_moe_mm_iq3s_c,
-        pso_t = g_pf_pso_moe_mm_iq3s_t, pso_th = g_pf_pso_moe_mm_iq3s_th, pso_th128 = g_pf_pso_moe_mm_iq3s_th128, pso_thr = g_pf_pso_moe_mm_iq3s_thr,
-        enc_t = @@pf_enc_moe_mm_iq3s_t_c, enc_th = @@pf_enc_moe_mm_iq3s_th_c, enc_th128 = @@pf_enc_moe_mm_iq3s_th128_c, enc_thr = @@pf_enc_moe_mm_iq3s_thr_c)
+        pso_t = g_pf_pso_moe_mm_iq3s_t, pso_th = g_pf_pso_moe_mm_iq3s_th, pso_th128 = g_pf_pso_moe_mm_iq3s_th128, pso_thr = g_pf_pso_moe_mm_iq3s_thr, pso_thw = g_pf_pso_moe_mm_iq3s_thw,
+        enc_t = @@pf_enc_moe_mm_iq3s_t_c, enc_th = @@pf_enc_moe_mm_iq3s_th_c, enc_th128 = @@pf_enc_moe_mm_iq3s_th128_c, enc_thr = @@pf_enc_moe_mm_iq3s_thr_c, enc_thw = @@pf_enc_moe_mm_iq3s_thw_c)
     if (fmt == KqFmt.iq3xxs) return MoeKqRow(pso_base = g_pf_pso_moe_mm_iq3xxs, enc_base = @@pf_enc_moe_mm_iq3xxs_c,
-        pso_t = g_pf_pso_moe_mm_iq3xxs_t, pso_th = g_pf_pso_moe_mm_iq3xxs_th, pso_th128 = g_pf_pso_moe_mm_iq3xxs_th128, pso_thr = g_pf_pso_moe_mm_iq3xxs_thr,
-        enc_t = @@pf_enc_moe_mm_iq3xxs_t_c, enc_th = @@pf_enc_moe_mm_iq3xxs_th_c, enc_th128 = @@pf_enc_moe_mm_iq3xxs_th128_c, enc_thr = @@pf_enc_moe_mm_iq3xxs_thr_c)
+        pso_t = g_pf_pso_moe_mm_iq3xxs_t, pso_th = g_pf_pso_moe_mm_iq3xxs_th, pso_th128 = g_pf_pso_moe_mm_iq3xxs_th128, pso_thr = g_pf_pso_moe_mm_iq3xxs_thr, pso_thw = g_pf_pso_moe_mm_iq3xxs_thw,
+        enc_t = @@pf_enc_moe_mm_iq3xxs_t_c, enc_th = @@pf_enc_moe_mm_iq3xxs_th_c, enc_th128 = @@pf_enc_moe_mm_iq3xxs_th128_c, enc_thr = @@pf_enc_moe_mm_iq3xxs_thr_c, enc_thw = @@pf_enc_moe_mm_iq3xxs_thw_c)
     if (fmt == KqFmt.iq2s) return MoeKqRow(pso_base = g_pf_pso_moe_mm_iq2s, enc_base = @@pf_enc_moe_mm_iq2s_c,
-        pso_t = g_pf_pso_moe_mm_iq2s_t, pso_th = g_pf_pso_moe_mm_iq2s_th, pso_th128 = g_pf_pso_moe_mm_iq2s_th128, pso_thr = g_pf_pso_moe_mm_iq2s_thr,
-        enc_t = @@pf_enc_moe_mm_iq2s_t_c, enc_th = @@pf_enc_moe_mm_iq2s_th_c, enc_th128 = @@pf_enc_moe_mm_iq2s_th128_c, enc_thr = @@pf_enc_moe_mm_iq2s_thr_c)
+        pso_t = g_pf_pso_moe_mm_iq2s_t, pso_th = g_pf_pso_moe_mm_iq2s_th, pso_th128 = g_pf_pso_moe_mm_iq2s_th128, pso_thr = g_pf_pso_moe_mm_iq2s_thr, pso_thw = g_pf_pso_moe_mm_iq2s_thw,
+        enc_t = @@pf_enc_moe_mm_iq2s_t_c, enc_th = @@pf_enc_moe_mm_iq2s_th_c, enc_th128 = @@pf_enc_moe_mm_iq2s_th128_c, enc_thr = @@pf_enc_moe_mm_iq2s_thr_c, enc_thw = @@pf_enc_moe_mm_iq2s_thw_c)
     if (fmt == KqFmt.iq2xs) return MoeKqRow(pso_base = g_pf_pso_moe_mm_iq2xs, enc_base = @@pf_enc_moe_mm_iq2xs_c,
-        pso_t = g_pf_pso_moe_mm_iq2xs_t, pso_th = g_pf_pso_moe_mm_iq2xs_th, pso_th128 = g_pf_pso_moe_mm_iq2xs_th128, pso_thr = g_pf_pso_moe_mm_iq2xs_thr,
-        enc_t = @@pf_enc_moe_mm_iq2xs_t_c, enc_th = @@pf_enc_moe_mm_iq2xs_th_c, enc_th128 = @@pf_enc_moe_mm_iq2xs_th128_c, enc_thr = @@pf_enc_moe_mm_iq2xs_thr_c)
+        pso_t = g_pf_pso_moe_mm_iq2xs_t, pso_th = g_pf_pso_moe_mm_iq2xs_th, pso_th128 = g_pf_pso_moe_mm_iq2xs_th128, pso_thr = g_pf_pso_moe_mm_iq2xs_thr, pso_thw = g_pf_pso_moe_mm_iq2xs_thw,
+        enc_t = @@pf_enc_moe_mm_iq2xs_t_c, enc_th = @@pf_enc_moe_mm_iq2xs_th_c, enc_th128 = @@pf_enc_moe_mm_iq2xs_th128_c, enc_thr = @@pf_enc_moe_mm_iq2xs_thr_c, enc_thw = @@pf_enc_moe_mm_iq2xs_thw_c)
     if (fmt == KqFmt.iq2xxs) return MoeKqRow(pso_base = g_pf_pso_moe_mm_iq2xxs, enc_base = @@pf_enc_moe_mm_iq2xxs_c,
-        pso_t = g_pf_pso_moe_mm_iq2xxs_t, pso_th = g_pf_pso_moe_mm_iq2xxs_th, pso_th128 = g_pf_pso_moe_mm_iq2xxs_th128, pso_thr = g_pf_pso_moe_mm_iq2xxs_thr,
-        enc_t = @@pf_enc_moe_mm_iq2xxs_t_c, enc_th = @@pf_enc_moe_mm_iq2xxs_th_c, enc_th128 = @@pf_enc_moe_mm_iq2xxs_th128_c, enc_thr = @@pf_enc_moe_mm_iq2xxs_thr_c)
+        pso_t = g_pf_pso_moe_mm_iq2xxs_t, pso_th = g_pf_pso_moe_mm_iq2xxs_th, pso_th128 = g_pf_pso_moe_mm_iq2xxs_th128, pso_thr = g_pf_pso_moe_mm_iq2xxs_thr, pso_thw = g_pf_pso_moe_mm_iq2xxs_thw,
+        enc_t = @@pf_enc_moe_mm_iq2xxs_t_c, enc_th = @@pf_enc_moe_mm_iq2xxs_th_c, enc_th128 = @@pf_enc_moe_mm_iq2xxs_th128_c, enc_thr = @@pf_enc_moe_mm_iq2xxs_thr_c, enc_thw = @@pf_enc_moe_mm_iq2xxs_thw_c)
     return pf_moe_b32_row(fmt) if (kq_dense_b32(fmt))
     panic("metal moe prefill: expert plane format {fmt} has no routed row - moe_fmt_metal_served admitted it")
 }
@@ -12279,35 +13034,35 @@ def private pf_moe_kq_row(fmt : KqFmt) : MoeKqRow {   // nolint:STYLE037 - one a
 //! the per-32 rows of `pf_moe_kq_row`, one a `B32_STAMP_FMTS` member
 def private pf_moe_b32_row(fmt : KqFmt) : MoeKqRow {
     if (fmt == KqFmt.q51) return MoeKqRow(pso_base = g_pf_pso_moe_mm_q51, enc_b32 = @@pf_enc_moe_mm_q51_c, d_soff = true,
-        pso_t = g_pf_pso_moe_mm_q51_t, pso_th = g_pf_pso_moe_mm_q51_th, pso_th128 = g_pf_pso_moe_mm_q51_th128, pso_thr = g_pf_pso_moe_mm_q51_thr,
-        enc_t = @@pf_enc_moe_mm_q51_t_c, enc_th = @@pf_enc_moe_mm_q51_th_c, enc_th128 = @@pf_enc_moe_mm_q51_th128_c, enc_thr = @@pf_enc_moe_mm_q51_thr_c)
+        pso_t = g_pf_pso_moe_mm_q51_t, pso_th = g_pf_pso_moe_mm_q51_th, pso_th128 = g_pf_pso_moe_mm_q51_th128, pso_thr = g_pf_pso_moe_mm_q51_thr, pso_thw = g_pf_pso_moe_mm_q51_thw,
+        enc_t = @@pf_enc_moe_mm_q51_t_c, enc_th = @@pf_enc_moe_mm_q51_th_c, enc_th128 = @@pf_enc_moe_mm_q51_th128_c, enc_thr = @@pf_enc_moe_mm_q51_thr_c, enc_thw = @@pf_enc_moe_mm_q51_thw_c)
     if (fmt == KqFmt.iq4nl32) return MoeKqRow(pso_base = g_pf_pso_moe_mm_iq4nl32, enc_b32 = @@pf_enc_moe_mm_iq4nl32_c, d_soff = true,
-        pso_t = g_pf_pso_moe_mm_iq4nl32_t, pso_th = g_pf_pso_moe_mm_iq4nl32_th, pso_th128 = g_pf_pso_moe_mm_iq4nl32_th128, pso_thr = g_pf_pso_moe_mm_iq4nl32_thr,
-        enc_t = @@pf_enc_moe_mm_iq4nl32_t_c, enc_th = @@pf_enc_moe_mm_iq4nl32_th_c, enc_th128 = @@pf_enc_moe_mm_iq4nl32_th128_c, enc_thr = @@pf_enc_moe_mm_iq4nl32_thr_c)
+        pso_t = g_pf_pso_moe_mm_iq4nl32_t, pso_th = g_pf_pso_moe_mm_iq4nl32_th, pso_th128 = g_pf_pso_moe_mm_iq4nl32_th128, pso_thr = g_pf_pso_moe_mm_iq4nl32_thr, pso_thw = g_pf_pso_moe_mm_iq4nl32_thw,
+        enc_t = @@pf_enc_moe_mm_iq4nl32_t_c, enc_th = @@pf_enc_moe_mm_iq4nl32_th_c, enc_th128 = @@pf_enc_moe_mm_iq4nl32_th128_c, enc_thr = @@pf_enc_moe_mm_iq4nl32_thr_c, enc_thw = @@pf_enc_moe_mm_iq4nl32_thw_c)
     if (fmt == KqFmt.q4032) return MoeKqRow(pso_base = g_pf_pso_moe_mm_q4032, enc_b32 = @@pf_enc_moe_mm_q4032_c, d_soff = true,
-        pso_t = g_pf_pso_moe_mm_q4032_t, pso_th = g_pf_pso_moe_mm_q4032_th, pso_th128 = g_pf_pso_moe_mm_q4032_th128, pso_thr = g_pf_pso_moe_mm_q4032_thr,
-        enc_t = @@pf_enc_moe_mm_q4032_t_c, enc_th = @@pf_enc_moe_mm_q4032_th_c, enc_th128 = @@pf_enc_moe_mm_q4032_th128_c, enc_thr = @@pf_enc_moe_mm_q4032_thr_c)
+        pso_t = g_pf_pso_moe_mm_q4032_t, pso_th = g_pf_pso_moe_mm_q4032_th, pso_th128 = g_pf_pso_moe_mm_q4032_th128, pso_thr = g_pf_pso_moe_mm_q4032_thr, pso_thw = g_pf_pso_moe_mm_q4032_thw,
+        enc_t = @@pf_enc_moe_mm_q4032_t_c, enc_th = @@pf_enc_moe_mm_q4032_th_c, enc_th128 = @@pf_enc_moe_mm_q4032_th128_c, enc_thr = @@pf_enc_moe_mm_q4032_thr_c, enc_thw = @@pf_enc_moe_mm_q4032_thw_c)
     if (fmt == KqFmt.q5032) return MoeKqRow(pso_base = g_pf_pso_moe_mm_q5032, enc_b32 = @@pf_enc_moe_mm_q5032_c, d_soff = true,
-        pso_t = g_pf_pso_moe_mm_q5032_t, pso_th = g_pf_pso_moe_mm_q5032_th, pso_th128 = g_pf_pso_moe_mm_q5032_th128, pso_thr = g_pf_pso_moe_mm_q5032_thr,
-        enc_t = @@pf_enc_moe_mm_q5032_t_c, enc_th = @@pf_enc_moe_mm_q5032_th_c, enc_th128 = @@pf_enc_moe_mm_q5032_th128_c, enc_thr = @@pf_enc_moe_mm_q5032_thr_c)
+        pso_t = g_pf_pso_moe_mm_q5032_t, pso_th = g_pf_pso_moe_mm_q5032_th, pso_th128 = g_pf_pso_moe_mm_q5032_th128, pso_thr = g_pf_pso_moe_mm_q5032_thr, pso_thw = g_pf_pso_moe_mm_q5032_thw,
+        enc_t = @@pf_enc_moe_mm_q5032_t_c, enc_th = @@pf_enc_moe_mm_q5032_th_c, enc_th128 = @@pf_enc_moe_mm_q5032_th128_c, enc_thr = @@pf_enc_moe_mm_q5032_thr_c, enc_thw = @@pf_enc_moe_mm_q5032_thw_c)
     if (fmt == KqFmt.mlx4) return MoeKqRow(pso_base = g_pf_pso_moe_mm_mlx4, enc_b32 = @@pf_enc_moe_mm_mlx4_c, d_soff = true,
-        pso_t = g_pf_pso_moe_mm_mlx4_t, pso_th = g_pf_pso_moe_mm_mlx4_th, pso_th128 = g_pf_pso_moe_mm_mlx4_th128, pso_thr = g_pf_pso_moe_mm_mlx4_thr,
-        enc_t = @@pf_enc_moe_mm_mlx4_t_c, enc_th = @@pf_enc_moe_mm_mlx4_th_c, enc_th128 = @@pf_enc_moe_mm_mlx4_th128_c, enc_thr = @@pf_enc_moe_mm_mlx4_thr_c)
+        pso_t = g_pf_pso_moe_mm_mlx4_t, pso_th = g_pf_pso_moe_mm_mlx4_th, pso_th128 = g_pf_pso_moe_mm_mlx4_th128, pso_thr = g_pf_pso_moe_mm_mlx4_thr, pso_thw = g_pf_pso_moe_mm_mlx4_thw,
+        enc_t = @@pf_enc_moe_mm_mlx4_t_c, enc_th = @@pf_enc_moe_mm_mlx4_th_c, enc_th128 = @@pf_enc_moe_mm_mlx4_th128_c, enc_thr = @@pf_enc_moe_mm_mlx4_thr_c, enc_thw = @@pf_enc_moe_mm_mlx4_thw_c)
     if (fmt == KqFmt.q20) return MoeKqRow(pso_base = g_pf_pso_moe_mm_q20, enc_b32 = @@pf_enc_moe_mm_q20_c, d_soff = true,
-        pso_t = g_pf_pso_moe_mm_q20_t, pso_th = g_pf_pso_moe_mm_q20_th, pso_th128 = g_pf_pso_moe_mm_q20_th128, pso_thr = g_pf_pso_moe_mm_q20_thr,
-        enc_t = @@pf_enc_moe_mm_q20_t_c, enc_th = @@pf_enc_moe_mm_q20_th_c, enc_th128 = @@pf_enc_moe_mm_q20_th128_c, enc_thr = @@pf_enc_moe_mm_q20_thr_c)
+        pso_t = g_pf_pso_moe_mm_q20_t, pso_th = g_pf_pso_moe_mm_q20_th, pso_th128 = g_pf_pso_moe_mm_q20_th128, pso_thr = g_pf_pso_moe_mm_q20_thr, pso_thw = g_pf_pso_moe_mm_q20_thw,
+        enc_t = @@pf_enc_moe_mm_q20_t_c, enc_th = @@pf_enc_moe_mm_q20_th_c, enc_th128 = @@pf_enc_moe_mm_q20_th128_c, enc_thr = @@pf_enc_moe_mm_q20_thr_c, enc_thw = @@pf_enc_moe_mm_q20_thw_c)
     if (fmt == KqFmt.q10) return MoeKqRow(pso_base = g_pf_pso_moe_mm_q10, enc_b32 = @@pf_enc_moe_mm_q10_c, d_soff = true,
-        pso_t = g_pf_pso_moe_mm_q10_t, pso_th = g_pf_pso_moe_mm_q10_th, pso_th128 = g_pf_pso_moe_mm_q10_th128, pso_thr = g_pf_pso_moe_mm_q10_thr,
-        enc_t = @@pf_enc_moe_mm_q10_t_c, enc_th = @@pf_enc_moe_mm_q10_th_c, enc_th128 = @@pf_enc_moe_mm_q10_th128_c, enc_thr = @@pf_enc_moe_mm_q10_thr_c)
+        pso_t = g_pf_pso_moe_mm_q10_t, pso_th = g_pf_pso_moe_mm_q10_th, pso_th128 = g_pf_pso_moe_mm_q10_th128, pso_thr = g_pf_pso_moe_mm_q10_thr, pso_thw = g_pf_pso_moe_mm_q10_thw,
+        enc_t = @@pf_enc_moe_mm_q10_t_c, enc_th = @@pf_enc_moe_mm_q10_th_c, enc_th128 = @@pf_enc_moe_mm_q10_th128_c, enc_thr = @@pf_enc_moe_mm_q10_thr_c, enc_thw = @@pf_enc_moe_mm_q10_thw_c)
     if (fmt == KqFmt.mlx8) return MoeKqRow(pso_base = g_pf_pso_moe_mm_mlx8, enc_b32 = @@pf_enc_moe_mm_mlx8_c, d_soff = true,
-        pso_t = g_pf_pso_moe_mm_mlx8_t, pso_th = g_pf_pso_moe_mm_mlx8_th, pso_th128 = g_pf_pso_moe_mm_mlx8_th128, pso_thr = g_pf_pso_moe_mm_mlx8_thr,
-        enc_t = @@pf_enc_moe_mm_mlx8_t_c, enc_th = @@pf_enc_moe_mm_mlx8_th_c, enc_th128 = @@pf_enc_moe_mm_mlx8_th128_c, enc_thr = @@pf_enc_moe_mm_mlx8_thr_c)
+        pso_t = g_pf_pso_moe_mm_mlx8_t, pso_th = g_pf_pso_moe_mm_mlx8_th, pso_th128 = g_pf_pso_moe_mm_mlx8_th128, pso_thr = g_pf_pso_moe_mm_mlx8_thr, pso_thw = g_pf_pso_moe_mm_mlx8_thw,
+        enc_t = @@pf_enc_moe_mm_mlx8_t_c, enc_th = @@pf_enc_moe_mm_mlx8_th_c, enc_th128 = @@pf_enc_moe_mm_mlx8_th128_c, enc_thr = @@pf_enc_moe_mm_mlx8_thr_c, enc_thw = @@pf_enc_moe_mm_mlx8_thw_c)
     if (fmt == KqFmt.mlx4b) return MoeKqRow(pso_base = g_pf_pso_moe_mm_mlx4b, enc_b32 = @@pf_enc_moe_mm_mlx4b_c, d_soff = true,
-        pso_t = g_pf_pso_moe_mm_mlx4b_t, pso_th = g_pf_pso_moe_mm_mlx4b_th, pso_th128 = g_pf_pso_moe_mm_mlx4b_th128, pso_thr = g_pf_pso_moe_mm_mlx4b_thr,
-        enc_t = @@pf_enc_moe_mm_mlx4b_t_c, enc_th = @@pf_enc_moe_mm_mlx4b_th_c, enc_th128 = @@pf_enc_moe_mm_mlx4b_th128_c, enc_thr = @@pf_enc_moe_mm_mlx4b_thr_c)
+        pso_t = g_pf_pso_moe_mm_mlx4b_t, pso_th = g_pf_pso_moe_mm_mlx4b_th, pso_th128 = g_pf_pso_moe_mm_mlx4b_th128, pso_thr = g_pf_pso_moe_mm_mlx4b_thr, pso_thw = g_pf_pso_moe_mm_mlx4b_thw,
+        enc_t = @@pf_enc_moe_mm_mlx4b_t_c, enc_th = @@pf_enc_moe_mm_mlx4b_th_c, enc_th128 = @@pf_enc_moe_mm_mlx4b_th128_c, enc_thr = @@pf_enc_moe_mm_mlx4b_thr_c, enc_thw = @@pf_enc_moe_mm_mlx4b_thw_c)
     if (fmt == KqFmt.mlx8b) return MoeKqRow(pso_base = g_pf_pso_moe_mm_mlx8b, enc_b32 = @@pf_enc_moe_mm_mlx8b_c, d_soff = true,
-        pso_t = g_pf_pso_moe_mm_mlx8b_t, pso_th = g_pf_pso_moe_mm_mlx8b_th, pso_th128 = g_pf_pso_moe_mm_mlx8b_th128, pso_thr = g_pf_pso_moe_mm_mlx8b_thr,
-        enc_t = @@pf_enc_moe_mm_mlx8b_t_c, enc_th = @@pf_enc_moe_mm_mlx8b_th_c, enc_th128 = @@pf_enc_moe_mm_mlx8b_th128_c, enc_thr = @@pf_enc_moe_mm_mlx8b_thr_c)
+        pso_t = g_pf_pso_moe_mm_mlx8b_t, pso_th = g_pf_pso_moe_mm_mlx8b_th, pso_th128 = g_pf_pso_moe_mm_mlx8b_th128, pso_thr = g_pf_pso_moe_mm_mlx8b_thr, pso_thw = g_pf_pso_moe_mm_mlx8b_thw,
+        enc_t = @@pf_enc_moe_mm_mlx8b_t_c, enc_th = @@pf_enc_moe_mm_mlx8b_th_c, enc_th128 = @@pf_enc_moe_mm_mlx8b_th128_c, enc_thr = @@pf_enc_moe_mm_mlx8b_thr_c, enc_thw = @@pf_enc_moe_mm_mlx8b_thw_c)
     panic("metal moe prefill: per-32 expert plane format {fmt} has no routed row")
 }
 
@@ -12490,8 +13245,10 @@ def private pf_enc_moe_mm_kq(enc : MetalComputeEncoder?; t : Model; fmt : KqFmt;
     return false
 }
 
-//! a routed site's split tensor twins over the contiguous gather panel: the tall pair past `pf_moe_tall_pick`, else the half-X
-//! twin, the f32-X twin where no half panel was minted; `gu` = the up site's gated store, silu(`bgate`) times the tile into `bh`
+//! a routed site's split tensor twins over the contiguous gather panel: the tall pair past `pf_moe_tall_pick` - its remainder on
+//! the wide stamp where the format built one and the knob is on, else THR - else the half-X twin, the f32-X twin where no half
+//! panel was minted; `gu` = the up site's gated store, silu(`bgate`) times the tile into `bh`
+[arch(at="../ARCHITECTURE_GPU_PREFILL_MOE.md#prefill-moe-rem-wide")]
 def private pf_enc_moe_split_twins(enc : MetalComputeEncoder?; row : MoeKqRow; bq : tuple<buf : MetalBuffer?; qoff : uint64>;
                                    bs : tuple<buf : MetalBuffer?; soff : uint64; doff : uint64>; bx, bxh, by, bkd, bnd, bcnt, bbase : MetalBuffer?;
                                    mpad, rows, ne, nk, npos : int64; gu : bool = false; bgate : MetalBuffer? = null; bh : MetalBuffer? = null) {
@@ -12502,7 +13259,12 @@ def private pf_enc_moe_split_twins(enc : MetalComputeEncoder?; row : MoeKqRow; b
     if (bxh != null && row.pso_th != null) {
         if (pf_moe_tall_pick(npos, nk, ne, row.pso_th128, row.pso_thr)) {
             invoke(row.enc_th128, enc, bs.buf, d0, bs.buf, bs.soff, bq.buf, bq.qoff, bxh, 0ul, by, 0ul, bkd, bnd, bcnt, bbase, bga, bho, bgu, mpad, rows, ne, npos / 128l)
-            invoke(row.enc_thr, enc, bs.buf, d0, bs.buf, bs.soff, bq.buf, bq.qoff, bxh, 0ul, by, 0ul, bkd, bnd, bcnt, bbase, bga, bho, bgu, mpad, rows, ne, 4l)
+            if (g_metal_moe_rem_wide && row.pso_thw != null) {
+                invoke(row.enc_thw, enc, bs.buf, d0, bs.buf, bs.soff, bq.buf, bq.qoff, bxh, 0ul, by, 0ul, bkd, bnd, bcnt, bbase, bga, bho, bgu, mpad, rows, ne, 1l)
+                g_moe_rem_wide_served++
+            } else {
+                invoke(row.enc_thr, enc, bs.buf, d0, bs.buf, bs.soff, bq.buf, bq.qoff, bxh, 0ul, by, 0ul, bkd, bnd, bcnt, bbase, bga, bho, bgu, mpad, rows, ne, 4l)
+            }
         } else {
             invoke(row.enc_th, enc, bs.buf, d0, bs.buf, bs.soff, bq.buf, bq.qoff, bxh, 0ul, by, 0ul, bkd, bnd, bcnt, bbase, bga, bho, bgu, mpad, rows, ne, (npos + 31l) / 32l)
         }
@@ -12761,10 +13523,13 @@ struct private PfPle {
 }
 
 //! One mixer over the window's wide rows into `by` (the block input rows), its scatter logits into `binj`
-//! (inject_off < 0 = the head mixer, no scatter): the grouped norm, the down GEMM, silu(lo / hc), the up GEMM, the gated stream mean
+//! (inject_off < 0 = the head mixer, no scatter): the grouped norm, the down GEMM, silu(lo / hc), the up GEMM, the gated stream mean.
+//! Returns the rows' f16 twin the mean stored beside them where `twin` asked and a panel took it, else null
 [arch(at="../ARCHITECTURE_ENGINE_FORMATS_MLX.md#mlx-metal-forms")]
-def private pf_hc_mix(enc : MetalComputeEncoder?; t : Model; h : PfHc; norm_off, down_off, up_off, inject_off, site : int64; by, binj : MetalBuffer?) {
+def private pf_hc_mix(enc : MetalComputeEncoder?; t : Model; h : PfHc; norm_off, down_off, up_off, inject_off, site : int64; by, binj : MetalBuffer?;
+                      twin : bool = false) : MetalBuffer? {
     let c = t.config
+    var bxh : MetalBuffer?
     let hcd = hc_dim(c)
     let lr = c.hc_low_rank
     let f = hc_site_fmts(t, site)
@@ -12787,18 +13552,31 @@ def private pf_hc_mix(enc : MetalComputeEncoder?; t : Model; h : PfHc; norm_off,
             pf_enc_site_mm(enc, t, f.up, up_off, hcd, h.blo, h.bgate, h.u_lr, h.u_hcd, h.mp, lr, h.npos, pf_cvt_panel(enc, h.blo, h.mp, lr, g_pf_skip == "act_cvt"))
         }
         if (g_pf_skip != "ew" && g_pf_skip != "nongemm") {
-            enc_hc_mix(enc, h.bxn, h.bgate, by, hc_mix_args(c, h.npos), h.npos * c.dim)
+            bxh = twin && g_pso_hc_mix_h != null ? pf_twin_panel(h.mp, c.dim) : null   //! taken past the up's convert panel
+            if (bxh != null) {
+                enc_hc_mix_h(enc, h.bxn, h.bgate, by, bxh, hc_mix_args(c, h.npos), h.npos * c.dim)
+            } else {
+                enc_hc_mix(enc, h.bxn, h.bgate, by, hc_mix_args(c, h.npos), h.npos * c.dim)
+            }
         }
     }
+    return bxh
 }
 
-//! layer l's mixer at its attention (ffn = false) or ffn site - the CPU path's mix_prefill
-def private pf_hc_mix_site(enc : MetalComputeEncoder?; t : Model; h : PfHc; l : int64; ffn : bool; by, binj : MetalBuffer?) {
+//! layer l's mixer at its attention (ffn = false) or ffn site - the CPU path's mix_prefill; returns the block input rows' f16
+//! twin where `twin` asked and a panel took it
+def private pf_hc_mix_site(enc : MetalComputeEncoder?; t : Model; h : PfHc; l : int64; ffn : bool; by, binj : MetalBuffer?;
+                           twin : bool = false) : MetalBuffer? {
     let site = l * 2l + (ffn ? 1l : 0l)
     let hcd = hc_dim(t.config)
-    pf_hc_mix(enc, t, h, t.hc_norm_off + site * hcd, t.hc_down_offs[site], t.hc_up_offs[site],
-        t.hc_inject_off + site * hcd * t.config.hc_count, site, by, binj)
+    return pf_hc_mix(enc, t, h, t.hc_norm_off + site * hcd, t.hc_down_offs[site], t.hc_up_offs[site],
+        t.hc_inject_off + site * hcd * t.config.hc_count, site, by, binj, twin)
 }
+
+//! whether a hyper-connection window's mixer stores its block input rows' f16 twin: at the ffn site the panel the router tile
+//! and the shared expert read, at the attention site the one the input projections and the indexer's projection read - the
+//! A/B seat on and a window at the convert knee's rows, where those sites would convert the rows anyway
+def private pf_hc_twin(mp : int64) : bool => g_metal_hc_router_tile && mp >= CVT_MIN_ROWS
 
 //! a block's output rows scattered into the streams under the site's logits
 def private pf_hc_combine(enc : MetalComputeEncoder?; t : Model; h : PfHc; bout, binj : MetalBuffer?) {
@@ -12893,6 +13671,462 @@ struct PfSeg {
     u_kv : MetalBuffer?   //!< the chunk's K or V elements, the base class
     u_kv_sw : MetalBuffer?
     store_nrun : int64    //!< the chunk's physical runs in its session's cache
+}
+
+var private g_pf_qsa_y : MetalBuffer?   //!< a segment's projected indexer rows
+var private g_pf_qsa_y_bytes = 0ul
+var private g_pf_qsa_xh : MetalBuffer?   //!< the block input rows' halves the projection tile reads where no panel holds the twin
+var private g_pf_qsa_xh_bytes = 0ul
+
+let QSA_PROJ_TILE_MIN_ROWS = 64l   //! the window rows from which the projection's half tile beats its GEMV
+
+//! `buf` grown to `need` bytes, the old buffer retired behind the window's in-flight reads
+def private pf_qsa_grow(var buf : MetalBuffer?&; var bytes : uint64&; need : uint64) {
+    return if (need <= bytes)
+    if (buf != null) {
+        g_region_retire |> push(buf)
+    }
+    buf = metal_new_buffer(g_dev, need)
+    bytes = need
+}
+
+//! the indexer's projected row width: the key's `hs`, then the `nh` query heads'
+def private qsa_nout(c : Config) : int64 => c.indexer_head_size + c.indexer_n_head * c.indexer_head_size
+
+//! whether a hyper-connection window's indexer projection runs as the half tile: the A/B seat on, the knee's rows, the
+//! tile's shape and its pipelines built
+def private pf_qsa_proj_tile_on(c : Config; mp : int64) : bool {
+    return (g_metal_qsa_proj_tile && c.hyper_conn && mp >= QSA_PROJ_TILE_MIN_ROWS && mp % 32l == 0l && qsa_nout(c) % 64l == 0l
+        && c.dim % 32l == 0l && pf_hmm_ready())
+}
+
+//! Indexer layer `l`'s projections of every window row as ONE half tile (`pf_enc_hmm`) into the rows the key, query and score
+//! kernels read - window row r at `r nout` - off the block input's f16 twin `bxh`, or the rows converted into the projection's
+//! own halves where no panel holds one, `u_nout` the window's width uniform (null: the GEMV serves); false = the GEMV serves
+[arch(at="../ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa")]
+def private pf_enc_qsa_proj_tile(t : Model; enc : MetalComputeEncoder?; segs : array<PfSeg>; l : int64; bxb, bdim, u_nout : MetalBuffer?;
+                                 var bxh : MetalBuffer?; mp, npos : int64) : bool {
+    let c = t.config
+    return false if (u_nout == null)
+    var any_on = false
+    for (sg in segs) {
+        any_on = any_on || mirror_qsa_planes(sg.s.uid).on
+    }
+    return false if (!any_on)
+    let nout = qsa_nout(c)
+    pf_qsa_grow(g_pf_qsa_y, g_pf_qsa_y_bytes, uint64(mp * nout * 4l))
+    if (bxh == null) {
+        pf_qsa_grow(g_pf_qsa_xh, g_pf_qsa_xh_bytes, uint64(mp * c.dim * 2l))
+        bxh = g_pf_qsa_xh
+        tw_half(enc, bxb, bxh, npos * c.dim)
+    }
+    let w = plane_of(g_dev, t, t.qsa16blob, qsa_layer_slot(c, l) * nout * c.dim)
+    pf_enc_hmm(enc, w.buf, bxh, g_pf_qsa_y, 0ul, bdim, u_nout, mp, nout, nout, c.dim, w.boff)
+    g_qsa_proj_tile_served++
+    return true
+}
+
+//! Indexer layer `l`'s keys of a segment's rows, ahead of the layer's attention: the projections off the window's block
+//! input `bxb` at the segment's rows (`tiled`: the window's tile wrote them), the raw keys into the stream's plane at the rows'
+//! positions and the blocks they complete pooled - where the segment's slice holds the indexer's planes
+[arch(at="../ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa")]
+def private pf_enc_qsa_keys(t : Model; enc : MetalComputeEncoder?; sg : PfSeg; l : int64; bxb : MetalBuffer?; tiled : bool) {
+    let mq = mirror_qsa_planes(sg.s.uid)
+    return if (!mq.on)
+    let c = t.config
+    let nout = qsa_nout(c)
+    let slot = qsa_layer_slot(c, l)
+    pf_qsa_grow(g_pf_qsa_y, g_pf_qsa_y_bytes, uint64((sg.row0 + sg.npos) * nout * 4l))   //! the segment's rows sit at their window rows
+    let tab = metal_qsa_rope_tab(t, sg.start_pos + sg.npos)
+    var pa = metal_qsa_args(c, slot, mq.cap, sg.start_pos, sg.npos, 0l, 0l)
+    pa.row0 = uint(sg.row0)
+    if (!tiled) {
+        let w = plane_of(g_dev, t, t.qsa16blob, slot * nout * c.dim)
+        var ka = moe_router_args(nout, c.dim, sg.npos)
+        ka.woff = uint(w.boff / 2ul)
+        ka.col0 = uint(sg.row0)
+        enc_qsa_rows_gemv(enc, w.buf, bxb, g_pf_qsa_y, ka, nout, sg.npos)
+    }
+    let gk = plane_of(g_dev, t, t.fblob, t.idx_kn_offs[l])
+    enc_qsa_key(enc, g_pf_qsa_y, g_arena, mq.qoff, g_arena, mq.qpool, gk.buf, gk.boff, tab.bcos, 0ul, tab.bsin, 0ul, pa, sg.npos)
+}
+
+//! An indexer layer's query heads, block scores and pick lists over `pa.rows` rows at positions `pa.pos0` on: the queries in
+//! place in the projected rows `by` from row `pa.row0`, the scores `pa.cap` a row into `bsc` from its row 0 and the lists
+//! `pa.lw` words a row into `blst` from row `lrow0` - under `bits` the masks, `pa.cap / 32` words a row
+[arch(at="../ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa")]
+def metal_qsa_enc_picks(t : Model; enc : MetalComputeEncoder?; l : int64; pa : GkQsaArgs; by : MetalBuffer?; qpool : uint64;
+                        bsc, blst, bcos, bsin : MetalBuffer?; lrow0 : int64; bits : bool = false) {
+    let rows = int64(pa.rows)
+    var qa = pa
+    let gq = plane_of(g_dev, t, t.fblob, t.idx_qn_offs[l])
+    enc_qsa_query(enc, by, gq.buf, gq.boff, bcos, 0ul, bsin, 0ul, qa, int64(pa.nh) * rows)
+    if (metal_qsa_score_mt_serves(pa)) {
+        g_qsa_score_mt_served++
+        enc_qsa_score_mt(enc, by, g_arena, qpool, bsc, qa, int64(pa.cap), rows)
+    } else {
+        enc_qsa_score(enc, by, g_arena, qpool, bsc, qa, rows * int64(pa.cap))
+    }
+    qa.row0 = uint(lrow0)
+    if (bits) {
+        enc_qsa_select_bits(enc, bsc, blst, qa, rows)
+    } else {
+        enc_qsa_select(enc, bsc, blst, qa, rows)
+    }
+}
+
+//! An indexer layer's attention over `nrows` rows' pick lists (`blst`): the gather stamps' Q table off the queries at byte
+//! `qoff` of `bq`, then the gather stamp of the layer's head into the partial records `bpart`, `np` pieces a row, the rows'
+//! K/V routes at byte `rtoff` of `brt`
+[arch(at="../ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa")]
+def metal_qsa_enc_gather(enc : MetalComputeEncoder?; bq : MetalBuffer?; qoff : uint64; bqh, bpart, brt : MetalBuffer?; rtoff : uint64;
+                         var ga : SqAttnTileArgs; blst : MetalBuffer?; np, n_heads, kvh, nrows : int64) {
+    enc_attn_gather_q_c(enc, bq, qoff, bqh, ga, n_heads, nrows)
+    if (ga.hs == 256u) {
+        enc_attn_gather16_c(enc, g_arena, g_arena, bq, bpart, brt, rtoff, ga, bqh, blst, np, kvh, nrows)
+    } else {
+        enc_attn_gather128_c(enc, g_arena, g_arena, bq, bpart, brt, rtoff, ga, bqh, blst, np, kvh, nrows)
+    }
+}
+
+let private PF_QSA_SCORE_BYTES = 16l << 20l   //! a chunk's score plane at most: 128 rows at a 131072-position context
+let private PF_QSA_CHUNK_ROWS = 256l          //! a chunk's rows at most: its Q table 64 KiB a row at a head of 256 over two K/V heads
+let private PF_QSA_PIECES = 8l                //! the pieces a picked row's walk splits into: a chunk's rows fill the grid already
+
+//! The window's buffers for an indexer layer's rows past the dense rows, a chunk of `rows` rows at a time: the scores, the
+//! pick lists, the gather's Q table and partial records, and a route row a window row
+struct PfQsaPick {
+    on : bool
+    rows : int64
+    lw : int64
+    np : int64
+    bsc : MetalBuffer?
+    blst : MetalBuffer?
+    bqh : MetalBuffer?
+    bpart : MetalBuffer?
+    brt : MetalBuffer?
+    bytes_sc : uint64
+    bytes_lst : uint64
+    bytes_qh : uint64
+    bytes_part : uint64
+    bytes_rt : uint64
+    bmask : MetalBuffer?   //!< the masked flash's row masks: a segment's masked rows, `sw / 32` words a row
+    bytes_mask : uint64
+}
+
+var private g_pf_qsa_dense_said = false   //!< the window's dense fallback past the dense rows is said once
+
+[cold_path]
+def private pf_qsa_dense_say(dense : int64; why : string) {
+    to_log(LOG_INFO, "dasLLAMA metal prefill: a window's rows past {dense} positions attend to every key - {why}\n")
+    g_pf_qsa_dense_said = true
+}
+
+//! why the window attends densely past the indexer's dense rows on a stream whose slice holds the indexer's planes ("" = it
+//! does not)
+[arch(at="../ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa")]
+def private pf_qsa_dense_why(t : Model; mirk : bool) : string {
+    let c = t.config
+    let kv_mul = c.n_heads / c.n_kv_heads
+    return "the window's keys are not the f16 mirror's" if (!mirk)
+    return "a head of {c.head_size}: the gather stamps take 128 or 256" if (c.head_size != 128l && c.head_size != 256l)
+    return "{kv_mul} q heads a K/V head: the gather stamps take 16 at most" if (kv_mul > 16l)
+    return ""
+}
+
+//! The window's pick buffers where a segment's rows reach past the dense rows on a slice holding the indexer's planes: a
+//! chunk's rows are the score plane's `PF_QSA_SCORE_BYTES` over a row's scores at the deepest segment, `PF_QSA_CHUNK_ROWS` at
+//! most; else none, the reason said once where the window cannot serve them
+[arch(at="../ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa")]
+def private pf_qsa_pick_acquire(t : Model; segs : array<PfSeg>; npos : int64; mirk : bool) : PfQsaPick {
+    var q : PfQsaPick
+    let c = t.config
+    return q if (c.indexer_ratio <= 0l)
+    let dense = qsa_dense_rows(c)
+    var sw = 0l
+    var picked = 0l
+    var mask_words = 0l
+    for (sg in segs) {
+        if (sg.nk > dense && mirror_qsa_planes(sg.s.uid).on) {
+            let sw_seg = qsa_score_cap(c, sg.nk)
+            sw = max(sw, sw_seg)
+            picked = max(picked, sg.nk - max(dense, sg.start_pos))
+            let pk0 = max(dense - sg.start_pos, 0l)
+            mask_words = max(mask_words, (pf_qsa_mask_end(c, sg, pk0) - pk0) * (sw_seg / 32l))
+        }
+    }
+    return q if (picked == 0l)
+    let why = pf_qsa_dense_why(t, mirk)
+    if (!empty(why)) {
+        if (!g_pf_qsa_dense_said) {
+            pf_qsa_dense_say(dense, why)
+        }
+        return q
+    }
+    q.on = true
+    q.rows = min(clamp(PF_QSA_SCORE_BYTES / (sw * 4l), 1l, PF_QSA_CHUNK_ROWS), picked)
+    q.lw = qsa_list_words(c)
+    q.np = metal_qsa_gather_pieces(dense, PF_QSA_PIECES)
+    q.bytes_sc = uint64(q.rows * sw * 4l)
+    q.bytes_lst = uint64(q.rows * q.lw * 4l)
+    q.bytes_qh = uint64(attn_gather_q_halves(q.rows, c.n_kv_heads, c.head_size) * 2l)
+    q.bytes_part = uint64(attn_d_part_floats(q.rows, c.n_heads, c.head_size, q.np) * 4l)
+    q.bytes_rt = uint64(npos * 16l)
+    q.bsc = pool_acquire_pinned(g_pf_pool, g_dev, q.bytes_sc)
+    q.blst = pool_acquire_pinned(g_pf_pool, g_dev, q.bytes_lst)
+    q.bqh = pool_acquire_pinned(g_pf_pool, g_dev, q.bytes_qh)
+    q.bpart = pool_acquire_pinned(g_pf_pool, g_dev, q.bytes_part)
+    q.brt = pool_acquire_untracked_pinned(g_pf_upool, g_dev, q.bytes_rt)
+    if (mask_words > 0l) {
+        q.bytes_mask = uint64(mask_words * 4l)
+        q.bmask = pool_acquire_pinned(g_pf_pool, g_dev, q.bytes_mask)
+    }
+    pf_qsa_trace_arm(npos, q.lw, sw / 32l)
+    unsafe {
+        var rt = reinterpret<uint4?>(metal_buffer_contents(q.brt))
+        for (sg in segs) {
+            let ke = route_entry(sg.mir_koff)
+            let ve = route_entry(sg.mir_voff)
+            for (p in range64(sg.npos)) {
+                rt[sg.row0 + p] = uint4(ke, ve, uint(sg.mir_cap), uint(sg.start_pos + p + 1l))
+            }
+        }
+    }
+    return q
+}
+
+def private pf_qsa_pick_release(var q : PfQsaPick) {
+    return if (!q.on)
+    pool_release(g_pf_pool, q.bsc, q.bytes_sc)
+    pool_release(g_pf_pool, q.blst, q.bytes_lst)
+    pool_release(g_pf_pool, q.bqh, q.bytes_qh)
+    pool_release(g_pf_pool, q.bpart, q.bytes_part)
+    pool_release(g_pf_upool, q.brt, q.bytes_rt)
+    if (q.bmask != null) {
+        pool_release(g_pf_pool, q.bmask, q.bytes_mask)
+        q.bmask = null
+    }
+    q.on = false
+}
+
+let PF_QSA_MASK_KNEE = 14336l   //! a row's keys up to which the masked flash beats the gather over its picks (the window GPU ms both ways)
+
+var private g_pf_qsa_mask_knee = PF_QSA_MASK_KNEE
+
+//! The keys a row from which the window's indexer rows keep the gather, the masked flash serving the rows under them - the
+//! knee's measurement seat
+def public set_metal_prefill_qsa_mask_knee(keys : int64) {
+    g_pf_qsa_mask_knee = max(keys, 0l)
+}
+
+def public get_metal_prefill_qsa_mask_knee : int64 => g_pf_qsa_mask_knee
+
+//! whether the window's masked flash can serve a model's indexer rows: the seat on, the masked flash and the bit select built,
+//! the one-pass form's probe passed, a block of a power-of-two count of at least four keys - a lane's four keys span two
+//! blocks at most
+def private pf_qsa_mask_on(c : Config) : bool {
+    let r = c.indexer_ratio
+    return (g_metal_qsa_mask && g_pf_pso_attn_flash_mask != null && g_pso_qsa_select_bits != null && g_pf_attn_flash_ok
+        && r >= 4l && (r & (r - 1l)) == 0l)
+}
+
+//! one past a segment's last row the masked flash serves, its picked rows starting at `pk0`: the rows whose keys reach the
+//! knee at most; `pk0` where it serves none
+[arch(at="../ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa-mask")]
+def private pf_qsa_mask_end(c : Config; sg : PfSeg; pk0 : int64) : int64 {
+    return pk0 if (!pf_qsa_mask_on(c))
+    return clamp(g_pf_qsa_mask_knee - sg.start_pos, pk0, sg.npos)
+}
+
+//! The probe's record of a window's picks at some indexer layers, every window row's list and bit mask in its layer's run of rows
+struct public QsaPickTrace {
+    layers : array<int64>   //!< the traced layers, in the record's order
+    rows : int64            //!< a layer's rows: the window's
+    lw : int64              //!< a row's list words
+    mw : int64              //!< a row's mask words (a one-segment window's)
+    words : array<uint>     //!< [layer x rows x lw] the lists; a row no select wrote is all ones
+    bits : array<uint>      //!< [layer x rows x mw] the masks the bit select writes off the same scores
+}
+
+var private g_pf_qsa_trace_layers : array<int64>
+var private g_pf_qsa_trace_bufs : array<MetalBuffer?>   //!< the lists, the masks
+var private g_pf_qsa_trace_bytes : array<uint64>
+var private g_pf_qsa_trace_rows = 0l
+var private g_pf_qsa_trace_lw = 0l
+var private g_pf_qsa_trace_mw = 0l
+
+//! the indexer's window buffers, the probe's pick records and the rows-an-expert stash released with the prefill's device objects
+def private pf_qsa_release {
+    for (b in fixed_array(g_pf_qsa_y, g_pf_qsa_xh, g_pf_moe_rows_stash)) {
+        if (b != null) {
+            metal_release(b)
+        }
+    }
+    g_pf_qsa_y = null
+    g_pf_qsa_xh = null
+    g_pf_moe_rows_stash = null
+    g_pf_qsa_y_bytes = 0ul
+    g_pf_qsa_xh_bytes = 0ul
+    for (b in g_pf_qsa_trace_bufs) {
+        if (b != null) {
+            metal_release(b)
+        }
+    }
+    g_pf_qsa_trace_bufs |> clear()   //! released above: a delete of array<T?> would free the pointees again
+    g_pf_qsa_trace_bytes |> clear()
+}
+
+//! A debug seat for `harness/qsa_feed_probe.das`: the next windows also write the pick lists and bit masks of indexer layers
+//! `layers` to host-visible records (empty: none) - two select dispatches more a chunk, off every serving path
+def public set_metal_qsa_pick_trace(layers : array<int64>) {
+    g_pf_qsa_trace_layers := layers
+}
+
+//! `n` words of a trace record
+def private pf_qsa_trace_read(buf : MetalBuffer?; n : int64) : array<uint> {
+    var out : array<uint>
+    out |> reserve(n)
+    out |> resize(n)
+    unsafe {
+        memcpy(addr(out[0]), metal_buffer_contents(buf), n * 4l)
+    }
+    return <- out
+}
+
+//! the last traced window's record (empty where none was traced)
+def public metal_qsa_pick_trace : QsaPickTrace {
+    var r : QsaPickTrace
+    return <- r if (empty(g_pf_qsa_trace_bufs))
+    r.layers := g_pf_qsa_trace_layers
+    r.rows = g_pf_qsa_trace_rows
+    r.lw = g_pf_qsa_trace_lw
+    r.mw = g_pf_qsa_trace_mw
+    r.words <- pf_qsa_trace_read(g_pf_qsa_trace_bufs[0], long_length(r.layers) * r.rows * r.lw)
+    r.bits <- pf_qsa_trace_read(g_pf_qsa_trace_bufs[1], long_length(r.layers) * r.rows * r.mw)
+    return <- r
+}
+
+//! the trace's records sized for a window of `npos` rows, `lw` list and `mw` mask words a row, every word all ones
+[cold_path]
+def private pf_qsa_trace_arm(npos, lw, mw : int64) {
+    return if (empty(g_pf_qsa_trace_layers))
+    g_pf_qsa_trace_rows = npos
+    g_pf_qsa_trace_lw = lw
+    g_pf_qsa_trace_mw = mw
+    g_pf_qsa_trace_bufs |> resize(2)
+    g_pf_qsa_trace_bytes |> resize(2)
+    for (i, w in range(2), fixed_array(lw, mw)) {
+        let need = uint64(long_length(g_pf_qsa_trace_layers) * npos * w * 4l)
+        if (need > g_pf_qsa_trace_bytes[i]) {
+            if (g_pf_qsa_trace_bufs[i] != null) {
+                g_region_retire |> push(g_pf_qsa_trace_bufs[i])
+            }
+            g_pf_qsa_trace_bufs[i] = metal_new_buffer(g_dev, need)
+            g_pf_qsa_trace_bytes[i] = need
+        }
+        unsafe {
+            var pw = reinterpret<uint?>(metal_buffer_contents(g_pf_qsa_trace_bufs[i]))
+            for (k in range64(int64(need / 4ul))) {
+                pw[k] = 0xFFFFFFFFu
+            }
+        }
+    }
+}
+
+//! a traced layer's lists and masks of the chunk `pa` scored (its window rows from `pa.row0`) into the trace's records
+def private pf_qsa_trace_chunk(enc : MetalComputeEncoder?; q : PfQsaPick; l : int64; pa : GkQsaArgs) {
+    return if (empty(g_pf_qsa_trace_layers))
+    let at = find_index(g_pf_qsa_trace_layers, l)
+    return if (at < 0)
+    var qa = pa
+    qa.row0 = uint(int64(at) * g_pf_qsa_trace_rows + int64(pa.row0))
+    enc_qsa_select(enc, q.bsc, g_pf_qsa_trace_bufs[0], qa, int64(pa.rows))
+    if (g_pso_qsa_select_bits != null && int64(pa.cap / 32u) == g_pf_qsa_trace_mw) {
+        enc_qsa_select_bits(enc, q.bsc, g_pf_qsa_trace_bufs[1], qa, int64(pa.rows))
+    }
+}
+
+//! the shift of a power of two `r`
+def private pf_log2(r : int64) : uint {
+    var s = 0u
+    while ((1l << int64(s)) < r) {
+        s++
+    }
+    return s
+}
+
+//! Indexer layer `l`'s masked rows of a segment, `[pk0, pkn)`, and its rows under the dense line ahead of them as ONE masked
+//! flash dispatch: the rows' bit masks a chunk at a time - queries, scores, the bit select into the mask plane from its row 0 -
+//! then the flash over the segment's rows to `pkn` off the Q halves `bqh` at byte `qhoff`, the rows under `pk0` keeping every key
+[arch(at="../ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa-mask")]
+def private pf_enc_qsa_mask(t : Model; enc : MetalComputeEncoder?; q : PfQsaPick; sg : PfSeg; l, pk0, pkn : int64; bqh : MetalBuffer?;
+                            qhoff, mir_kb, mir_vb : uint64; bxb : MetalBuffer?; xoff : uint64; fka : AttnArgs; n_heads : int64) {
+    let c = t.config
+    let mq = mirror_qsa_planes(sg.s.uid)
+    let slot = qsa_layer_slot(c, l)
+    let sw = qsa_score_cap(c, sg.nk)
+    let tab = metal_qsa_rope_tab(t, sg.nk)
+    var p = pk0
+    while (p < pkn) {
+        let n = min(q.rows, pkn - p)
+        var pa = metal_qsa_args(c, slot, mq.cap, sg.start_pos + p, n, sw, q.lw)
+        pa.row0 = uint(sg.row0 + p)
+        metal_qsa_enc_picks(t, enc, l, pa, g_pf_qsa_y, mq.qpool, q.bsc, q.bmask, tab.bcos, tab.bsin, p - pk0, true)
+        pf_qsa_trace_chunk(enc, q, l, pa)
+        p += n
+    }
+    var mka = fka
+    mka.qrows = uint(pkn)
+    mka.npos = uint(sg.start_pos + pkn)
+    var ma = attn_flash_mask_args(mka, uint(sw / 32l), uint(sg.start_pos + pk0), pf_log2(c.indexer_ratio))
+    enc_attn_flash_mask_c(enc, bqh, qhoff, g_arena, mir_kb, g_arena, mir_vb, bxb, xoff, ma, q.bmask, 0ul, (pkn + 31l) / 32l, n_heads)
+    g_qsa_mask_served++
+}
+
+//! the first of a segment's rows indexer layer `l` attends over their picks, `sg.npos` where none does
+[arch(at="../ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa")]
+def private pf_qsa_first_picked(t : Model; q : PfQsaPick; sg : PfSeg; l : int64) : int64 {
+    let c = t.config
+    return sg.npos if (!q.on || !layer_is_qsa(c, l) || sg.nk <= qsa_dense_rows(c) || !mirror_qsa_planes(sg.s.uid).on)
+    return max(qsa_dense_rows(c) - sg.start_pos, 0l)
+}
+
+//! Indexer layer `l`'s attention of a segment's rows from `p0` on over their picks, a chunk at a time: picks, then the gather
+//! over the window's f32 queries `bq` and the combine into `bxb` at the rows' window offsets - the one-pass form's layout,
+//! ungated: the gate's pass after the attention takes every row
+[arch(at="../ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa")]
+def private pf_enc_qsa_attend(t : Model; enc : MetalComputeEncoder?; q : PfQsaPick; sg : PfSeg; l, p0 : int64; bq, bxb, bsnk : MetalBuffer?; scale : float) {
+    let c = t.config
+    let mq = mirror_qsa_planes(sg.s.uid)
+    let hs = layer_head_size(c, l)
+    let n_heads = c.n_heads
+    let qd = n_heads * hs
+    let kvd = layer_kv_dim(c, l)
+    let kv_mul = qd / kvd
+    let kvh = n_heads / kv_mul
+    let halves = attn_d_halves(hs)
+    let slot = qsa_layer_slot(c, l)
+    let sw = qsa_score_cap(c, sg.nk)
+    let tab = metal_qsa_rope_tab(t, sg.nk)
+    let lays = mirror_route_lay(t, KVDtype.f16, l)
+    var ga = SqAttnTileArgs(lay = lays.x, layr = lays.y, kstride = uint(kvd), nheads = uint(n_heads), kv_mul = uint(kv_mul), hs = uint(hs),
+        scale = scale, qstride = uint(qd), qhs = 0u, gated = 0u, np = uint(q.np), lw = uint(q.lw), ratio = uint(c.indexer_ratio))
+    var cka = SqAttnCombDArgs(nchmax = uint(q.np), nheads = uint(n_heads * halves), hs = uint(hs / halves),
+        hass = bsnk != null ? 1u : 0u, hdiv = uint(halves))
+    var p = p0
+    while (p < sg.npos) {
+        let n = min(q.rows, sg.npos - p)
+        let row = sg.row0 + p
+        var pa = metal_qsa_args(c, slot, mq.cap, sg.start_pos + p, n, sw, q.lw)
+        pa.row0 = uint(row)
+        metal_qsa_enc_picks(t, enc, l, pa, g_pf_qsa_y, mq.qpool, q.bsc, q.blst, tab.bcos, tab.bsin, 0l)
+        pf_qsa_trace_chunk(enc, q, l, pa)
+        let rtoff = uint64(row * 16l)
+        let xoff = uint64(row * qd * 4l)
+        metal_qsa_enc_gather(enc, bq, xoff, q.bqh, q.bpart, q.brt, rtoff, ga, q.blst, q.np, n_heads, kvh, n)
+        enc_attncombd_c(enc, q.bpart, bxb, xoff, q.brt, rtoff, cka, bsnk, n_heads * halves, n)
+        p += n
+    }
 }
 
 //! a segment's K and V panels at layer `l`: its own gathered pair under the panel form over several segments, the window's otherwise
@@ -13019,6 +14253,7 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
     }
     residency_flush()   //! pin/commit before the first submission (the post-CPU-window slack)
     let ts_all = ref_time_ticks()
+    g_pf_mark_n = 0
     let devw0 = metal_prefill_devw_scratch_stats()
     let c = t.config
     let dim = c.dim
@@ -13099,6 +14334,7 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
     for (sg in segs) {
         npos_seg = max(npos_seg, sg.npos)
     }
+    pf_mark(ts_all, "setup: recurrent mirrors")
     mirror_ring_ask(t, npos_seg)   //! the window's rows sit in a ring whole until the host store reads them back
     let hidden_only = prefill_logits_skipped() && s.keep_hidden   //! the segments share keep_hidden (`pf_segments_servable`)
     var mirk = (!hidden_only && g_pf_env_mirror && s.kv_dtype_k == KVDtype.f16 && s.kv_dtype_v == KVDtype.f16 && !s.device_kv
@@ -13133,8 +14369,7 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
                 mirror_quiesce()
             }
             let mir = mirror_prepare_rows(t, *sg.s, mirc ? sg.start_pos : 0l, sg.nk64)
-            //! the f16 forms convert into the arena at half-element offsets from its start, so the slice must lie in their reach
-            all_ok = all_ok && mir.ok && (kvdt != KVDtype.f16 || mirror_slice_in_reach(sg.s.uid))
+            all_ok = all_ok && mir.ok
             sg.mir_koff = mir.koff
             sg.mir_voff = mir.voff
             sg.mir_cap = mir.cap
@@ -13145,6 +14380,7 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
         mirk = mirk && all_ok
         mirw = mirw && all_ok
     }
+    pf_mark(ts_all, "setup: K/V mirror")
     let seg_panels = nseg > 1l && !mirk
     var kvrows_mx = 0l
     for (sg in segs) {
@@ -13254,8 +14490,10 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
     var bdnba = dn ? pool_acquire_pinned(g_pf_pool, g_dev, 2ul * bytes_dn_h) : null   //! the [beta | alpha] rows of the one-site form
     var bdnqg = c.q_gated ? pool_acquire_pinned(g_pf_pool, g_dev, bytes_dn_qg) : null
     var bdngate = c.q_gated ? pool_acquire_pinned(g_pf_pool, g_dev, bytes_q) : null
-    var batt = pool_acquire_pinned(g_pf_pool, g_dev, bytes_att)
+    pf_mark(ts_all, "setup: pool buffers")
+    var batt : MetalBuffer?   //!< the score slab, taken when the first three-pass piece is encoded: a window the one-pass form serves whole asks for none
     var bstats = pool_acquire_pinned(g_pf_pool, g_dev, bytes_stat)
+    var qpick = pf_qsa_pick_acquire(t, segs, npos, mirk)
     let nds = s.ds_active ? c.n_deepstack : 0l
     //! bds is GPU-written by the on-device slice, so it rides the TRACKED pool
     let wide = nds > 0l   //! a ds quantum always arrives as the wide borrow (forward_prefill_embd arms it with ds_active)
@@ -13428,6 +14666,7 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
     var u_total_h2 = hid2 > 0l ? uniform_u32(uint(npos * hid2)) : null
     var u_moe_ne = moe ? uniform_u32(uint(c.n_expert)) : null
     var u_moe_nk = moe ? uniform_u32(uint(c.n_expert_used)) : null
+    var u_moe_one = moe ? uniform_u32(1u) : null   //!< the gate row's plane holds one row
     var u_moe_tot = moe ? uniform_u32(uint(mtot)) : null
     var u_moe_nfe = moe ? uniform_u32(uint(c.n_ff_exp)) : null
     var u_moe_ptot = moe ? uniform_u32(uint(mpad * c.n_ff_exp)) : null
@@ -13442,6 +14681,7 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
     var u_dn_di = dn ? uniform_u32(uint(di_dn)) : null
     var u_dn_nvh = dn ? uniform_u32(uint(nvh_dn)) : null
     var u_dn_nvh2 = dn ? uniform_u32(uint(2l * nvh_dn)) : null
+    var u_qsa_nout = pf_qsa_proj_tile_on(c, mp) ? uniform_u32(uint(qsa_nout(c))) : null   //! the indexer projection tile's width
     var u_dn_qd2 = c.q_gated ? uniform_u32(uint(2l * qd)) : null
     var u_qtot = c.q_gated ? uniform_u32(uint(npos * qd)) : null
     var u_rot = (c.rope_dim > 0l && c.rope_dim != head_size) ? uniform_u32(uint(c.rope_dim)) : null
@@ -13530,6 +14770,7 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
     let bytes_kvh = uint64(kvrows_mx * max(kv_dim, kvd_sw) * 2l)
     var bkh = kv_twins ? pool_acquire_pinned(g_pf_pool, g_dev, bytes_kvh) : null
     var bvh = kv_twins ? pool_acquire_pinned(g_pf_pool, g_dev, bytes_kvh) : null
+    pf_mark(ts_all, "setup: rest")
     let ts_enc = ref_time_ticks()
     let setup_us = get_time_usec(ts_all)
     var err : string
@@ -13551,6 +14792,7 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
     var opened = false            //!< the layer's opening norm already landed in bxb (and bxh_open) by the previous layer's last seam
     {
         for (l in range64(n_enc_layers)) {
+            pf_mark(ts_all, "encode: before layer", int(l))
             if (l % layers_per_cb == 0l) {
                 if (enc != null) {
                     if (cap) {
@@ -13621,10 +14863,14 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
                         enc_hc_norm(enc, hcs.bhc, hcs.bxn, bw_hn, hc_norm_args(c), wm_rows)
                         enc_cat2(enc, bwm_cat, bxb, hcs.bxn, cat2_args(dim, wm_rows, c.hc_count), npos * hcd)
                     } else {
-                        var bw_fin = upload_region(addr < void? >(t.fblob[t.rms_final_off]), uint64(dim * 4l))
-                        pf_enc_rms(enc, bx, 0ul, bw_fin, bwm_tmp, u_dim, u_eps, npos)
                         var bw_hn = upload_region(addr < void? >(t.fblob[t.mtp_hnorm_off]), uint64(dim * 4l))
-                        pf_enc_rms(enc, bwm_tmp, 0ul, bw_hn, bxb2, u_dim, u_eps, npos)
+                        if (mtp_carry_pre(c)) {   //! the head's hnorm over the residual rows themselves
+                            pf_enc_rms(enc, bx, 0ul, bw_hn, bxb2, u_dim, u_eps, npos)
+                        } else {
+                            var bw_fin = upload_region(addr < void? >(t.fblob[t.rms_final_off]), uint64(dim * 4l))
+                            pf_enc_rms(enc, bx, 0ul, bw_fin, bwm_tmp, u_dim, u_eps, npos)
+                            pf_enc_rms(enc, bwm_tmp, 0ul, bw_hn, bxb2, u_dim, u_eps, npos)
+                        }
                         enc_cat2(enc, bwm_cat, bxb, bxb2, cat2_args(dim, npos), npos * dim)
                     }
                     var bwm_out = hcs.on ? hcs.bhc : bx
@@ -13664,7 +14910,7 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
                         pf_ple_side(enc, t, hcs, pls, u_dim, segs[0].start_pos, dn_pool_buffer(), segs[0].ple_ring_base,
                             segs[0].s.dn_captures, bcap, cap_bytes, (long_length(segs[0].s.dn_state) + long_length(segs[0].s.dn_conv_state)) * 4l)
                     }
-                    pf_hc_mix_site(enc, t, hcs, l, false, bxb, hcs.binj_a)
+                    bxh_x = pf_hc_mix_site(enc, t, hcs, l, false, bxb, hcs.binj_a, pf_hc_twin(mp))
                 } elif (opened) {   //! the previous layer's last seam normed the rows into bxb (and their halves into bxh_open)
                     bxh_x = bxh_open
                     opened = false
@@ -13882,12 +15128,19 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
                             let src = src_row + (p0 - mir_row0)
                             if (kvdt == KVDtype.f16) {
                                 enc_kv_twin(enc, pan.k, pan.v, g_arena, g_arena, 1.0, n * kvd_l,
-                                    (sg.mir_koff + lb + rows_off) / 2ul, (sg.mir_voff + lb + rows_off) / 2ul, uint64(src * kvd_l))
+                                    sg.mir_koff + lb + rows_off, sg.mir_voff + lb + rows_off, uint64(src * kvd_l))
                             } else {
                                 pf_enc_kv_feed(enc, kvdt, pan.k, pan.v, src, n, kvd_l, hs_l, sg.mir_koff + lb + rows_off, sg.mir_voff + lb + rows_off,
                                     n == sg.npos ? (het ? sg.u_kv_sw : sg.u_kv) : uniform_u32(uint(n * kvd_l)))
                             }
                         }
+                    }
+                }
+                if (!recr && l < c.n_layers && layer_is_qsa(c, l)) {
+                    //! under hyper-connections `bxh_x` still holds the block input's halves here: no panel was taken since but Q's
+                    let tiled = hcs.on && pf_enc_qsa_proj_tile(t, enc, segs, l, bxb, u_dim, u_qsa_nout, bxh_x, mp, npos)
+                    for (sg in segs) {
+                        pf_enc_qsa_keys(t, enc, sg, l, bxb, tiled)
                     }
                 }
                 if (head_kv) {
@@ -13928,8 +15181,37 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
                         if (dev && !mirk) {
                             enc_kv_twin(enc, kpan, vpan, bkh, bvh, atka.scale, sg.nk64 * kvd_l)
                         }
+                        //! an indexer layer's rows from `pk0` on attend over their picks; the dispatches below take the tiles and slab
+                        //! pieces that hold the rows before it, each as it would over the whole segment
+                        let pk0 = pf_qsa_first_picked(t, qpick, sg, l)
+                        var fka = atka
+                        fka.qrows = uint(sg.npos)
+                        fka.npos = uint(sg.start_pos + sg.npos)
+                        if (dev && mirk && pf_attn_flash_serves(fka) && g_pf_skip != "attn_qk" && g_pf_skip != "attn_sm" && g_pf_skip != "attn_av") {
+                            //! the one-pass form: the segment's rows one dispatch, no slab piece; the picked rows to `pkn` on its
+                            //! masked stamp, the rows past it on the gather
+                            let pkn = pk0 < sg.npos && qpick.bmask != null ? pf_qsa_mask_end(c, sg, pk0) : pk0
+                            if (pkn > pk0) {
+                                pf_enc_qsa_mask(t, enc, qpick, sg, l, pk0, pkn, bqh_l, uint64(sg.row0 * qd_l * 2l), mir_kb, mir_vb, bxb,
+                                    uint64(sg.row0 * qd_l * 4l), fka, n_heads)
+                                g_pf_attn_flash_served++
+                            } elif (pk0 > 0l) {
+                                enc_attn_flash_c(enc, bqh_l, uint64(sg.row0 * qd_l * 2l), g_arena, mir_kb, g_arena, mir_vb, bxb, uint64(sg.row0 * qd_l * 4l),
+                                    fka, (pk0 + 31l) / 32l, n_heads)
+                                g_pf_attn_flash_served++
+                            }
+                            if (pkn < sg.npos) {
+                                pf_enc_qsa_attend(t, enc, qpick, sg, l, pkn, bq, bxb, bsnk, scale_l)
+                            }
+                            continue
+                        }
+                        if (batt == null) {
+                            batt = pool_acquire_pinned(g_pf_pool, g_dev, bytes_att)
+                            residency_flush()   //! the slab's note, ahead of the buffer that reads it
+                            pf_mark(ts_all, "encode: score slab MB", int(bytes_att >> 20ul))
+                        }
                         var p0 = 0l
-                        while (p0 < sg.npos) {   //! the segment's rows a score slab at a time: one piece wherever the slab indexes whole
+                        while (p0 < pk0) {   //! the segment's rows a score slab at a time: one piece wherever the slab indexes whole
                             let pn = min(sg.npos - p0, sg.slab_rows)
                             let pmp = ((pn + 31l) / 32l) * 32l
                             let pnk64 = ((sg.start_pos + p0 + pn + 63l) / 64l) * 64l
@@ -13967,6 +15249,9 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
                                 }
                             }
                             p0 += pn
+                        }
+                        if (pk0 < sg.npos) {
+                            pf_enc_qsa_attend(t, enc, qpick, sg, l, pk0, bq, bxb, bsnk, scale_l)
                         }
                     }
                 }
@@ -14072,7 +15357,7 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
                 var bxh_ffn : MetalBuffer?
                 if (hcs.on) {   //! the attention output scatters into the streams; the ffn site's mixer makes the block input rows
                     pf_hc_combine(enc, t, hcs, bxb2, hcs.binj_a)
-                    pf_hc_mix_site(enc, t, hcs, l, true, bxb, hcs.binj_f)
+                    bxh_ffn = pf_hc_mix_site(enc, t, hcs, l, true, bxb, hcs.binj_f, pf_hc_twin(mp))
                 } elif (!narrow_last && g_pf_skip != "ew" && g_pf_skip != "nongemm") {
                     //! the attention branch under its post norm (the sandwich), the add and the FFN norm with its f16 twin - a dense FFN
                     //! reads the rows, the layer's own or a routed layer's shared expert, and so does the router's GEMM
@@ -14102,12 +15387,24 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
                     }
                     pf_enc_moe_route(enc, t, l, g4moe ? bmg4rt : bxb, bmlg, bmsel, bmcnt, bmbase, bmbkt, bminv,
                         u_dim, u_moe_ne, u_moe_nk, brb, u_moe_tot, npos,
-                        mp = mp, bucket = !moe_gemv_route, bds = bw_ds)
+                        mp = mp, bucket = !moe_gemv_route, bds = bw_ds, bxh = g4moe || (hcs.on && router_kq(t)) ? null : bxh_ffn)
+                    if (g_pf_moe_rows_on && !moe_gemv_route) {   //! probe-only: every routed layer's counts
+                        if (g_pf_moe_rows_stash == null) {
+                            g_pf_moe_rows_stash = metal_buffer_from(g_dev, uint64(c.n_layers * c.n_expert * 4l), null)
+                        }
+                        enc_copy_row(enc, bmcnt, 0ul, g_pf_moe_rows_stash, uint64(l * c.n_expert * 4l), u_moe_ne, c.n_expert)
+                    }
                     if (nsh > 0l) {
                         //! shexp raw gate dots (σ in the combine) off the router region's last row — bmlg is free once select consumed it
-                        var gka = moe_router_args(1l, dim, npos)
-                        gka.woff = uint(c.n_expert * dim)
-                        enc_moe_router_b(enc, pf_moe_router_rows(t, l), bxb, bmlg, g_one, gka, 1l, npos)
+                        if (router_kq(t)) {   //! the gate row past the experts' rows, one row of the plane over every position
+                            enc_kq_site_b(enc, t, fmt_at(t.router_fmt, l), t.router_offs[l] + c.n_expert * dim, 1l, dim, bxb, dim, bmlg, 1l, 0l,
+                                u_dim, u_moe_one, u_moe_one, npos, 0l)
+                        } else {
+                            var gka = moe_router_args(1l, dim, npos)
+                            let bw_gt = router_rows_of(g_dev, t, l)
+                            gka.woff = bw_gt.woff + uint(c.n_expert * dim)
+                            enc_moe_router_half_b(enc, bw_gt.buf, bxb, bmlg, g_one, gka, 1l, npos)
+                        }
                     }
                     if (!pf_skip_moe_mm()) {
                         if (moe_gemv_route) {
@@ -14377,6 +15674,7 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
         encode_ms = double(get_time_usec(ts_enc)) / 1000.0lf
         metal_commit(cb)
         cbs |> push(cb)
+        pf_mark(ts_all, "encode: last layer and commit")
     }
     var ran = true
     var gpu_t0 = 0.0lf
@@ -14386,6 +15684,8 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
         for (sg in segs) {   //! each session's physical runs for its chunk, once; its scratch holds them through the store
             sg.store_nrun = kv_runs(*sg.s, sg.start_pos, sg.start_pos + sg.npos, sg.s.kv_runs)
         }
+        g_pf_cb_spans |> clear()
+        g_pf_cb_spans |> reserve(length(cbs) * 2)
         for (cbi, i in cbs, count()) {
             metal_wait_until_completed(cbi)
             if (metal_command_buffer_failed(cbi)) {
@@ -14394,6 +15694,8 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
             }
             let t0 = metal_command_buffer_gpu_start_time(cbi)
             let t1 = metal_command_buffer_gpu_end_time(cbi)
+            g_pf_cb_spans |> push(t0)
+            g_pf_cb_spans |> push(t1)
             if (i == 0 || t0 < gpu_t0) {
                 gpu_t0 = t0
             }
@@ -14449,10 +15751,14 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
     cbs |> clear()
     gpu_ms = (gpu_t1 - gpu_t0) * 1000.0lf   //! whole-GPU window: first chunk start -> last chunk end
     let encwait_us = get_time_usec(ts_enc)
+    pf_mark(ts_all, "gpu wait and readback")
     let ok = ran
     if (mirk || mirw) {
         for (sg in segs) {
             mirror_set_watermark(sg.s.uid, ran ? sg.start_pos + sg.npos : (mirc ? sg.start_pos : 0l))
+            if (ran) {
+                mirror_qsa_writeback(t, *sg.s, sg.start_pos, sg.start_pos + sg.npos)
+            }
         }
         g_pf_mirror_served += ran && mirk ? nseg : 0l
         g_pf_mirror_panel_served += ran && mirw ? nseg : 0l
@@ -14479,11 +15785,14 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
                 }
             }
             if (gpu_logits && c.n_layer_nextn > 0l) {
-                //! forward_prefill's mtp_h contract: bxf holds each last row's post-final-norm hidden, a hyper-connection model the trunk's last WIDE row
+                //! forward_prefill's mtp_h contract: bxf holds each last row's post-final-norm hidden, a hyper-connection model the trunk's last WIDE row;
+                //! where the head reads the pre-norm hidden the carry is the residual panel's last row
                 unsafe {
                     if (hcs.on) {
                         let wrows = reinterpret<uint8?>(metal_buffer_contents(warm ? bwm_hc : hcs.bhc))
                         stash_mtp_carry(ss, reinterpret<void?>(wrows + uint64((sg.row0 + sg.npos - 1l) * hcd * 4l)), uint64(hcd * 4l), sg.start_pos + sg.npos)
+                    } elif (mtp_carry_pre(c)) {
+                        stash_mtp_carry(ss, contents_at(warm ? bwm_res : bx, uint64((sg.row0 + sg.npos - 1l) * dim * 4l)), uint64(dim * 4l), sg.start_pos + sg.npos)
                     } else {
                         stash_mtp_carry(ss, contents_at(bxf, uint64(int64(i) * dim * 4l)), uint64(dim * 4l), sg.start_pos + sg.npos)
                     }
@@ -14515,6 +15824,12 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
             g_pf_moe_rows |> resize(c.n_expert)
             unsafe {
                 memcpy(addr<void?>(g_pf_moe_rows[0]), metal_buffer_contents(bmcnt), c.n_expert * 4l)
+            }
+            if (g_pf_moe_rows_stash != null) {
+                g_pf_moe_rows_layers |> resize(c.n_layers * c.n_expert)
+                unsafe {
+                    memcpy(addr<void?>(g_pf_moe_rows_layers[0]), metal_buffer_contents(g_pf_moe_rows_stash), c.n_layers * c.n_expert * 4l)
+                }
             }
         }
         pool_release(g_pf_pool, bmlg, bytes_mlg)
@@ -14601,12 +15916,15 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
         g_pf_bwh2 = null
     }
     g_pf_bwh_bytes = 0ul
-    pool_release(g_pf_pool, batt, bytes_att)
+    if (batt != null) {
+        pool_release(g_pf_pool, batt, bytes_att)
+    }
     if (kv_twins) {
         pool_release(g_pf_pool, bkh, bytes_kvh)
         pool_release(g_pf_pool, bvh, bytes_kvh)
     }
     pool_release(g_pf_pool, bstats, bytes_stat)
+    pf_qsa_pick_release(qpick)
     if (seg_counts) {
         for (sg in segs) {
             pool_release(g_pf_upool, sg.u_kv, 4ul)
@@ -14706,12 +16024,16 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
     }
     pool_release(g_pf_upool, u_total_dim, 4ul)
     pool_release(g_pf_upool, u_total_h, 4ul)
+    if (u_qsa_nout != null) {
+        pool_release(g_pf_upool, u_qsa_nout, 4ul)
+    }
     if (u_total_h2 != null) {
         pool_release(g_pf_upool, u_total_h2, 4ul)
     }
     if (moe) {
         pool_release(g_pf_upool, u_moe_ne, 4ul)
         pool_release(g_pf_upool, u_moe_nk, 4ul)
+        pool_release(g_pf_upool, u_moe_one, 4ul)
         pool_release(g_pf_upool, u_moe_tot, 4ul)
         pool_release(g_pf_upool, u_moe_nfe, 4ul)
         pool_release(g_pf_upool, u_moe_ptot, 4ul)
@@ -14752,9 +16074,89 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
         g_pf_last_logits = gpu_logits ? 1 : (hidden_only ? 2 : 0)
         g_pf_last_kv = mirk ? 2 : (mirw ? 1 : 0)
         let total_us = get_time_usec(ts_all)
+        pf_mark(ts_all, "tail")
+        pf_log_cb_spans(npos, layers_per_cb)
+        pf_log_marks(npos)
         to_log(LOG_INFO, "dasLLAMA metal prefill: npos={npos} segs={nseg} gemm=mulmm total={float(total_us) / 1000.0}ms setup={float(setup_us) / 1000.0}ms encode+wait={float(encwait_us) / 1000.0}ms (encode {encode_ms}ms, gpu {gpu_ms}ms) kv+readback={float(readback_us) / 1000.0}ms dispatches={17l * c.n_layers + (gpu_logits ? 2l : 0l)} logits={gpu_logits ? "gpu" : (hidden_only ? "none" : "cpu")} kv={mirk ? "mirror" : (mirw ? "panels+mirror" : "panels")} devw_scratch={g_pf_devw_scratch_sites - devw0.sites} sites/{int64(g_pf_devw_scratch_bytes - devw0.bytes) >> 20l} MB\n")   // nolint:PERF028,PERF026 — one line per prefill call, not per token
     }
     return ok
+}
+
+let private PF_MARKS = 128
+var private g_pf_mark_us : int64[128]     //!< usec from the window's start at each mark
+var private g_pf_mark_tag : string[128]   //!< what ended at the mark
+var private g_pf_mark_arg : int[128]      //!< the mark's number - a layer, a size - or -1
+var private g_pf_mark_n = 0
+
+//! a host-side time mark of the window: the span since the mark before it is `tag`'s
+def private pf_mark(t0 : int64; tag : string; arg : int = -1) {
+    if (g_pf_mark_n < PF_MARKS) {
+        g_pf_mark_us[g_pf_mark_n] = int64(get_time_usec(t0))
+        g_pf_mark_tag[g_pf_mark_n] = tag
+        g_pf_mark_arg[g_pf_mark_n] = arg
+        g_pf_mark_n++
+    }
+}
+
+//! the window's host spans of a millisecond or more on one INFO line, the GPU wait aside
+[cold_path]
+def private pf_log_marks(npos : int64) {
+    return if (!g_env_gpu.gpu_prof)
+    var any = false
+    let line = build_string() $(var w) {
+        for (i in range(g_pf_mark_n)) {
+            let us = g_pf_mark_us[i] - (i > 0 ? g_pf_mark_us[i - 1] : 0l)
+            if (us < 1000l || g_pf_mark_tag[i] == "gpu wait and readback") {
+                continue
+            }
+            w |> write(any ? "; " : "")
+            w |> write(g_pf_mark_tag[i])
+            if (g_pf_mark_arg[i] >= 0) {
+                w |> write(" ")
+                w |> write(g_pf_mark_arg[i])
+            }
+            w |> write(" ")
+            w |> write(fmt(":.1f", double(us) / 1000.0lf))
+            w |> write(" ms")
+            any = true
+        }
+    }
+    if (any) {
+        var slab_mb = -1
+        for (i in range(g_pf_mark_n)) {
+            if (g_pf_mark_tag[i] == "encode: score slab MB") {
+                slab_mb = g_pf_mark_arg[i]
+            }
+        }
+        let slab = slab_mb >= 0 ? " (score slab taken: {slab_mb} MB)" : ""
+        to_log(LOG_INFO, "dasLLAMA metal prefill host spans: npos={npos}: {line}{slab}\n")
+    }
+}
+
+var private @scratch g_pf_cb_spans : array<double>   //!< the last window's command buffers: GPU start, GPU end, in seconds, a pair a buffer
+
+//! the last window's command buffers on one INFO line: each buffer's GPU ms and the GPU's idle ms ahead of it
+[cold_path]
+def private pf_log_cb_spans(npos, layers_per_cb : int64) {
+    let n = length(g_pf_cb_spans) / 2
+    return if (n == 0)
+    var busy = 0.0lf
+    let line = build_string() $(var w) {
+        for (i in range(n)) {
+            let ms = (g_pf_cb_spans[i * 2 + 1] - g_pf_cb_spans[i * 2]) * 1000.0lf
+            let idle = i > 0 ? (g_pf_cb_spans[i * 2] - g_pf_cb_spans[i * 2 - 1]) * 1000.0lf : 0.0lf
+            busy += ms
+            w |> write(i > 0 ? " " : "")
+            w |> write(fmt(":.1f", ms))
+            if (idle > 0.05lf || idle < -0.05lf) {
+                w |> write("(")
+                w |> write(fmt(":+.1f", idle))
+                w |> write(")")
+            }
+        }
+    }
+    let span = (g_pf_cb_spans[n * 2 - 1] - g_pf_cb_spans[0]) * 1000.0lf
+    to_log(LOG_INFO, "dasLLAMA metal prefill buffers: npos={npos}, {n} of {layers_per_cb} layer(s), gpu ms each (idle ahead): {line}; busy {fmt(":.1f", busy)} of span {fmt(":.1f", span)}\n")
 }
 
 //! Knobs resolve once at [init]: get_env_variable allocates in the context heap on every call (PERF027).
@@ -14829,6 +16231,14 @@ def dasllama_metal_prefill_register() {
     register_ple_gpu_gate(@@metal_ple_pre_gpu_gate)
     g_pf_env_mulmm = g_env_metal.mulmm
     g_pf_env_mirror = g_env_metal.pf_mirror
+    g_pf_env_attn_flash = g_env_metal.pf_attn_flash
+    g_pf_attn_flash_min_rows = uint(max(g_env_metal.pf_attn_flash_min_rows, 0))
+    if (!g_pf_env_attn_flash) {
+        to_log(LOG_WARNING, "dasLLAMA metal prefill: DASLLAMA_METAL_PF_ATTN_FLASH=0 - a mirror-fed window's attention at a head of 256 keeps the three-pass device pair (numerics move with the form)\n")
+    }
+    if (g_env_metal.pf_attn_flash_min_rows != 256) {
+        to_log(LOG_WARNING, "dasLLAMA metal prefill: DASLLAMA_METAL_PF_ATTN_FLASH_MIN_ROWS={g_env_metal.pf_attn_flash_min_rows} - a window segment takes the one-pass attention from that many rows (numerics move with the form)\n")
+    }
     if (!g_pf_env_mirror) {
         to_log(LOG_WARNING, "dasLLAMA metal prefill: DASLLAMA_METAL_PF_MIRROR=0 - a window's K/V rows take the f32 panels and the first decode step uploads them (numerics move with the form)\n")
     }
@@ -15509,8 +16919,8 @@ def private race_attn_dev(dev : MetalDevice?; queue : MetalCommandQueue?) : Meta
             enc_rowstat_pso(enc, psos[1], batt_b, rka, bstat_b, bsink, int64(mp), int64(heads))
             enc_av_mm_p_c_pso(enc, psos[2], batt_b, bkk, bxb_b, 0ul, rka, bstat_b, int64(mp), int64(heads), int64(hs))
         }, $(enc) {
-            enc_half_rows_pso(enc, psos[3], bkk, bkh, tka, int64((nk * kvd + 3) / 4))
-            enc_half_rows_pso(enc, psos[3], bkk, bvh, tva, int64((nk * kvd + 3) / 4))
+            enc_half_rows_pso(enc, psos[3], bkk, bkh, 0ul, tka, int64((nk * kvd + 3) / 4))
+            enc_half_rows_pso(enc, psos[3], bkk, bvh, 0ul, tva, int64((nk * kvd + 3) / 4))
             enc_qk_dev128_c_pso(enc, psos[4], bqh, 0ul, bkh, 0ul, batt_t, rka, int64(mp), int64(nk), int64(heads))
             enc_attn_pexp_pso(enc, psos[5], batt_t, rka, bstat_t, bsink, int64(mp), int64(heads))
             enc_av_dev128_c_pso(enc, psos[6], batt_t, bvh, 0ul, bxb_t, 0ul, rka, bstat_t, int64(mp), int64(heads), int64(hs / 64))
@@ -15642,6 +17052,9 @@ struct public MetalSplitKnees {
     kq_base_tgs : int64
     devw_min_tgs : int64
     hmm_tgs : int64
+    attn_tile_tgs : int64   //! the tile-form attention dispatches' threadgroup counts, a stamp each (`metal_attn_tgs_race`)
+    attn_tilepk_tgs : int64
+    attn_all_tgs : int64
     ran : bool
 }
 
@@ -15942,7 +17355,8 @@ def private knee_race_devw(dev : MetalDevice?; queue : MetalCommandQueue?; var k
 def public metal_split_knee_race : MetalSplitKnees {
     var kn = MetalSplitKnees(q8_tgs = metal_split_k_tgs(), kq_tgs = metal_split_k_tgs_kq(), q8_n32_rows = metal_q8_n32_rows(),
         q8_base_tgs = metal_split_k_tgs_base(), kq_base_tgs = metal_split_k_tgs_kq_base(), devw_min_tgs = metal_devw_min_tgs(),
-        hmm_tgs = metal_split_k_tgs_hmm())
+        hmm_tgs = metal_split_k_tgs_hmm(), attn_tile_tgs = metal_attn_tile_tgs(), attn_tilepk_tgs = metal_attn_tilepk_tgs(),
+        attn_all_tgs = metal_attn_all_tgs())
     var dev = metal_create_system_default_device()
     return kn if (dev == null)
     var queue = metal_new_command_queue(dev)
@@ -15952,6 +17366,10 @@ def public metal_split_knee_race : MetalSplitKnees {
     kn.kq_base_tgs = metal_knee_race_kq_base(dev, queue, SplitKnee(min_k = pf_knee_min_k(true)))
     knee_race_hmm(dev, queue, kn)
     knee_race_devw(dev, queue, kn)
+    let attn = metal_attn_tgs_race(dev, queue)
+    kn.attn_tile_tgs = attn.tile
+    kn.attn_tilepk_tgs = attn.pack
+    kn.attn_all_tgs = attn.all
     kn.ran = true
     metal_release(queue)
     metal_release(dev)

@@ -49,9 +49,11 @@ them; a whole run is as `../REVIEW_GPU_KERNEL_CLASSES.md` defines it. The pinned
   their logits exact against the host oracle, the row's max logit, the overflow flag and the recent ids' logits, the
   denominator within 2e-5, a poisoned id and a poisoned denominator its controls.
 - `test_metal_decode_kernels.das`'s `test_metal_attn_codec_kernels` cell must hold, by name, `sq_tile_gate` - the
-  census's evidence for the tile attention's two stamps: each stamp with the shipped combine against the CPU attention
-  at the bar the gate sets, over a row under 64 keys, rows ending on a step and off one, a lead, a row past 8192 keys
-  (two steps a piece), and on the packed stamp a gated q and a chunk with idle slots.
+  census's evidence for the tile attention's stamps: the plain and packed stamps and the all-queries pair
+  (`enc_attn_all_q_c` then `enc_attn_all16_c`), each with the shipped combine against the CPU attention at the bar the
+  gate sets, over a row under 64 keys, rows ending on a step and off one, a lead, a row past 8192 keys (two steps a
+  piece), on the packed stamp a gated q and a chunk with idle slots, on the all-queries pair six q heads a K/V head
+  with a row's heads crossing a tile's edge and an empty tile, and on each form a piece count under the most (`tgs`).
 - `test_metal_gemm_kernels.das`'s `test_metal_gemm_kernels` cell must hold every kernel gate it calls, at the bar each
   gate sets; and the short window's split-K stamps through the partial-plane reduce, NaN-poisoned outputs and planes
   their controls, each at its derived staging bar against the whole-K tile: `q8_split_gate`, `kq_split_gate` on every

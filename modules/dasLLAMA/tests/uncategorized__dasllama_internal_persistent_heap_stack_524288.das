@@ -21,6 +21,8 @@ require dasllama/dasllama_gemma4v
 require dasllama/dasllama_qwen25v
 require dasllama/dasllama_qwen3v
 require dasllama/dasllama_tokenizer   // load_tokenizer_auto: a snapshot directory's tokenizer
+require dasllama/dasllama_bpe   // set_bpe_piece_cache, bpe_piece_cache_hits: the piece cache's switch and witness
+require dasllama/dasllama_unicode   // cpt_class_read, cpt_class_searched: a codepoint's class by the table and by the search
 require _compares   // probe_fails, probe_counts: a verdict's failed asserts and skips counted
 require strings   // find: a refusal's words; starts_with: a blind entry no other opens
 require dasllama/dasllama_gpu_rail   // RailProfSums, rail_prof_lines: the homes' one profile report
@@ -29,6 +31,12 @@ require dasllama/dasllama_env   // g_env_gpu: the knob the ledger reads with the
 require math
 require _kernel_census   // the census files a run's processes write, merged, and the verdicts
 require ?das_metal dasllama/dasllama_metal_common   // nolint:STYLE030,LINT019 - the census counter
+require dasllama/dasllama_dflash   // load_dflash_drafter, dflash_mints, the lanes: a drafter's checkpoint folder as its source
+require dasllama/dasllama_kqformat   // KqFmt: the folder's planes' format
+require daslib/f16_cvt   // f16_to_f32, f32_to_f16: a Q8_0 block's half scale
+require _gguf_writer   // write_safetensors, half_bytes: the drafter's checkpoint folder
+require _scratch_dir   // scratch_path: the folder and its GGUF twin
+require _dflash_fixture   // synth_dflash_head, mint_lane, f32_bits: the drafter fixture's header, a lane's mint, a plane's bits
 
 // The SPIR-V dump differ (harness/vk_spv_diff.das) - the identity gate every kernel fold's
 // "byte-identical" claim rests on: its four bins over two in-memory dumps, and the verdict's refusal
@@ -729,4 +737,209 @@ def test_tokenizer_snapshot_without_weights(t : T?) {
     t |> equal(length(ids), 1, "the merge joins a and b: {ids}")
     t |> equal(ids[0], 2l, "into the piece ab")
     delete tk
+}
+
+[test(description = "The piece cache of the byte-level BPE encode answers a piece seen before with the ids its merge made: a text of repeated pieces encodes to the same ids with the cache on and off, its hits rising only when on; a second tokenizer's encode reads none of the first one's pieces")]
+def test_bpe_piece_cache(t : T?) {
+    let dir = path_join(test_temp_dir(), "dasllama_tokenizer_piece_cache")
+    mkdir_rec(dir)
+    t |> success(write_tokenizer_snapshot(dir), "the snapshot's three files are written")
+    var tk <- load_tokenizer_auto(dir)
+    var tk2 <- load_tokenizer_auto(dir)
+    let text = "ab abab b a ab abab b a ab 123 ab abab"
+    let was = get_bpe_piece_cache()
+    set_bpe_piece_cache(false)
+    let h0 = bpe_piece_cache_hits()
+    var inscope plain <- encode(tk, text, false)
+    t |> equal(bpe_piece_cache_hits() - h0, 0l, "off, no piece is answered from the cache")
+    set_bpe_piece_cache(true)
+    let h1 = bpe_piece_cache_hits()
+    var inscope first <- encode(tk, text, false)
+    let within = bpe_piece_cache_hits() - h1
+    var inscope again <- encode(tk, text, false)
+    let across = bpe_piece_cache_hits() - h1 - within
+    t |> success(!empty(plain) && within > 0l && across > within, "on, the repeated pieces hit inside one text ({within}) and every piece of the same text again ({across})")
+    t |> success(length(plain) == length(first) && length(plain) == length(again), "the three encodes make as many ids ({length(plain)})")
+    var same = length(plain) == length(first) && length(plain) == length(again)
+    for (i in range(same ? length(plain) : 0)) {
+        same &&= plain[i] == first[i] && plain[i] == again[i]
+    }
+    t |> success(same, "the cached encodes' ids are the merged ones")
+    let h2 = bpe_piece_cache_hits()
+    var inscope other <- encode(tk2, "ab", false)
+    t |> equal(bpe_piece_cache_hits() - h2, 0l, "another tokenizer's first piece is merged, not read from the first one's cache")
+    t |> success(length(other) == 1 && other[0] == 2l, "... into the piece ab")
+    set_bpe_piece_cache(was)
+    delete tk
+    delete tk2
+}
+
+[test(description = "A codepoint's class - letter, number, mark, whitespace - read off the low table equals the class the range search and the whitespace list give, for every codepoint; the classes of a letter, a digit, a space and a combining mark differ, and a codepoint past the table reads its range")]
+def test_unicode_class_table(t : T?) {
+    var off = 0
+    var first = -1
+    for (c in range(0x110000)) {
+        if (cpt_class_read(c) != cpt_class_searched(c)) {
+            off++
+            first = first < 0 ? c : first
+        }
+    }
+    t |> equal(off, 0, "every codepoint's class is the searched one (the first that differs: {first})")
+    t |> success(cpt_is_letter('a') && !cpt_is_number('a') && !cpt_is_whitespace('a'), "a is a letter")
+    t |> success(cpt_is_number('7') && !cpt_is_letter('7'), "7 is a number")
+    t |> success(cpt_is_whitespace(' ') && cpt_is_whitespace(12288) && !cpt_is_letter(' '), "the space and the ideographic space are whitespace")
+    t |> success(cpt_is_mark(769) && !cpt_is_letter(769), "the combining acute is a mark")
+    t |> success(cpt_is_letter(19968) && cpt_is_number(120782) && !cpt_is_whitespace(19968), "past the table a CJK ideograph is a letter and a mathematical digit a number")
+}
+
+//! the one-layer fixture as its checkpoint folder writes it: each tensor's folder name, GGUF name and folder shape (`d1`, `d2`
+//! 0 where the shape ends) - the GGUF's dims are the shape reversed
+def private folder_tensors() {
+    return <- [(hf = "fc.weight", gg = "fc.weight", d0 = 256, d1 = 256, d2 = 0),
+        (hf = "candidate_selector.hidden_projection.weight", gg = "selector_hidden.weight", d0 = 256, d1 = 256, d2 = 0),
+        (hf = "candidate_selector.predecessor_codebook", gg = "selector_predecessor.weight", d0 = 4, d1 = 256, d2 = 0),
+        (hf = "candidate_selector.successor_codebook", gg = "selector_successor.weight", d0 = 4, d1 = 256, d2 = 0),
+        (hf = "hidden_norm.weight", gg = "enc.output_norm.weight", d0 = 256, d1 = 0, d2 = 0),
+        (hf = "norm.weight", gg = "output_norm.weight", d0 = 256, d1 = 0, d2 = 0),
+        (hf = "layers.0.self_attn.q_proj.weight", gg = "blk.0.attn_q.weight", d0 = 256, d1 = 256, d2 = 0),
+        (hf = "layers.0.self_attn.k_proj.weight", gg = "blk.0.attn_k.weight", d0 = 128, d1 = 256, d2 = 0),
+        (hf = "layers.0.self_attn.v_proj.weight", gg = "blk.0.attn_v.weight", d0 = 128, d1 = 256, d2 = 0),
+        (hf = "layers.0.self_attn.o_proj.weight", gg = "blk.0.attn_output.weight", d0 = 256, d1 = 256, d2 = 0),
+        (hf = "layers.0.mlp.gate_proj.weight", gg = "blk.0.ffn_gate.weight", d0 = 256, d1 = 256, d2 = 0),
+        (hf = "layers.0.mlp.up_proj.weight", gg = "blk.0.ffn_up.weight", d0 = 256, d1 = 256, d2 = 0),
+        (hf = "layers.0.mlp.down_proj.weight", gg = "blk.0.ffn_down.weight", d0 = 256, d1 = 256, d2 = 0),
+        (hf = "layers.0.attention_conv.kernel_projection.weight", gg = "blk.0.attn_conv_proj.weight", d0 = 16, d1 = 256, d2 = 0),
+        (hf = "layers.0.mlp_conv.kernel_projection.weight", gg = "blk.0.ffn_conv_proj.weight", d0 = 16, d1 = 256, d2 = 0),
+        (hf = "layers.0.attention_conv.base_kernel", gg = "blk.0.attn_conv_base", d0 = 2, d1 = 2, d2 = 256),
+        (hf = "layers.0.mlp_conv.base_kernel", gg = "blk.0.ffn_conv_base", d0 = 2, d1 = 2, d2 = 256),
+        (hf = "layers.0.input_layernorm.weight", gg = "blk.0.attn_norm.weight", d0 = 256, d1 = 0, d2 = 0),
+        (hf = "layers.0.post_attention_layernorm.weight", gg = "blk.0.ffn_norm.weight", d0 = 256, d1 = 0, d2 = 0),
+        (hf = "layers.0.self_attn.q_norm.weight", gg = "blk.0.attn_q_norm.weight", d0 = 128, d1 = 0, d2 = 0),
+        (hf = "layers.0.self_attn.k_norm.weight", gg = "blk.0.attn_k_norm.weight", d0 = 128, d1 = 0, d2 = 0)]
+}
+
+//! tensor `seed`'s `n` fixture values, each a multiple of 1/64 inside [-2, 2): exact as a BF16 half and as an f32
+def private folder_values(seed, n : int) : array<float>
+    => <- [for (i in range(n)); float(int(((uint(i) + uint(seed) * 7919u + 7u) * 2654435761u) >> 24u) - 128) / 64.0]
+
+let private FOLDER_CONFIG = "\{\"architectures\":[\"DFlash2DraftModel\"],\"hidden_size\":256,\"intermediate_size\":256,\"num_hidden_layers\":1,\"num_attention_heads\":2,\"num_key_value_heads\":1,\"head_dim\":128,\"rms_norm_eps\":1e-06,\"rope_parameters\":\{\"rope_theta\":1000000\},\"sliding_window\":2048,\"use_sliding_window\":true,\"layer_types\":[\"sliding_attention\"],\"dflash_config\":\{\"block_size\":8,\"mask_token_id\":3,\"target_layer_ids\":[0],\"conv_group_size\":64,\"conv_kernel_size\":2,\"selector_rank\":256,\"selector_top_k\":4\}\}"
+
+//! the fixture as a checkpoint folder `name` in the scratch folder, every tensor BF16: its path back ("" = not written).
+//! `moved` adds a half to one fc weight; `stray` adds a tensor the drafter reads under no name
+def private synth_dflash_folder(name : string; moved : bool = false; stray : bool = false) : string {
+    let folder = scratch_path(name)
+    mkdir(folder)
+    var ts : array<tuple<name : string; dtype : string; shape : string; data : array<uint8>>>
+    for (te, i in folder_tensors(), count()) {
+        var vals <- folder_values(i, te.d0 * max(te.d1, 1) * max(te.d2, 1))
+        if (moved && i == 0) {
+            vals[5] += 0.5
+        }
+        let shape = te.d2 > 0 ? "[{te.d0},{te.d1},{te.d2}]" : (te.d1 > 0 ? "[{te.d0},{te.d1}]" : "[{te.d0}]")
+        ts |> emplace((name = te.hf, dtype = "BF16", shape = shape, data <- half_bytes(vals, true)))
+        delete vals
+    }
+    if (stray) {
+        ts |> emplace((name = "layers.0.side_gain.weight", dtype = "BF16", shape = "[4]", data <- half_bytes([1.0, 1.0, 1.0, 1.0], true)))
+    }
+    let ok = write_safetensors(path_join(folder, "model.safetensors"), ts) && fwrite(path_join(folder, "config.json"), FOLDER_CONFIG)
+    delete ts
+    return ok ? folder : ""
+}
+
+//! the same fixture as a `dflash` GGUF `name` in the scratch folder, every tensor F32 under its GGUF name: its path back
+def private synth_dflash_twin(name : string) : string {
+    var tens <- folder_tensors()
+    var b : array<uint8>
+    synth_dflash_head(b, uint64(long_length(tens)))
+    var off = 0l
+    for (te in tens) {
+        var dims <- te.d2 > 0 ? [uint64(te.d2), uint64(te.d1), uint64(te.d0)] : (te.d1 > 0 ? [uint64(te.d1), uint64(te.d0)] : [uint64(te.d0)])
+        gguf_tensor_info(b, te.gg, dims, GGML_TYPE_F32, uint64(off))
+        delete dims
+        off += (int64(te.d0) * int64(max(te.d1, 1)) * int64(max(te.d2, 1)) * 4l + 31l) & ~31l
+    }
+    gguf_pad_data(b)
+    let data0 = long_length(b)
+    b |> resize(data0 + off)
+    off = 0l
+    for (te, i in tens, count()) {
+        var vals <- folder_values(i, te.d0 * max(te.d1, 1) * max(te.d2, 1))
+        unsafe {
+            memcpy(addr(b[data0 + off]), addr(vals[0]), length(vals) * 4)
+        }
+        off += (long_length(vals) * 4l + 31l) & ~31l
+        delete vals
+    }
+    let p = path_join(scratch_path("."), name)
+    fopen(p, "wb") $(f) {
+        fwrite(f, b)
+    }
+    delete b
+    delete tens
+    return p
+}
+
+[test(description = "A block drafter's checkpoint folder (config.json beside a BF16 model.safetensors) is a source of the drafter's image: its CPU lane mints once into an image beside the folder and maps back with no mint; every plane, codebook and float row is the same fixture's F32 GGUF twin's bit for bit, with the folder's target layer 0 the trunk's first; the first fc block is the Q8_0 rule over its floats (the scale the block's largest magnitude over 127 as a half, every quant within half a scale plus the half's own rounding); a folder with one fc weight moved mints other planes (control); a folder carrying a tensor the loader reads under no name is refused with no panic.")]
+def test_dflash_folder_source(t : T?) {
+    let folder = synth_dflash_folder("folder_dflash")
+    t |> success(!empty(folder), "wrote the drafter folder")
+    return if (empty(folder))
+    var mints = 0l
+    var f <- mint_lane(folder, DFLASH_LANE_CPU, mints)
+    t |> success(f.ok, "the folder loads: '{f.why}'")
+    return if (!f.ok)
+    t |> equal(mints, 1l, "the folder's first load mints")
+    t |> success(stat(image_path_for(folder, DFLASH_LANE_CPU)).is_valid, "... its image beside the folder")
+    var g <- mint_lane(synth_dflash_twin("folder_dflash_twin.gguf"), DFLASH_LANE_CPU, mints)
+    t |> success(g.ok, "the F32 GGUF twin loads: '{g.why}'")
+    if (g.ok) {
+        t |> success(f.fc.fmt == KqFmt.q8 && f.wq[0].fmt == KqFmt.q8 && f.sel_prev.fmt == KqFmt.q8, "a float tensor serves as Q8_0")
+        t |> success(length(f.blob) == length(g.blob) && mismatch_exact(f.blob, g.blob, 0, 0, length(g.blob)) == 0, "the GEMV planes are the twin's ({length(f.blob)} bytes)")
+        t |> success(length(f.book_q) == length(g.book_q) && mismatch_exact(f.book_q, g.book_q, 0, 0, length(g.book_q)) == 0, "the codebooks are the twin's ({length(f.book_q)} bytes)")
+        var fbits <- f32_bits(f.fblob)
+        var gbits <- f32_bits(g.fblob)
+        t |> success(length(fbits) == length(gbits) && first_mismatch(fbits, gbits) < 0, "the norms and conv bases are the twin's ({length(fbits)} floats)")
+        delete fbits
+        delete gbits
+        t |> success(f.dim == g.dim && f.hidden == g.hidden && f.n_heads == g.n_heads && f.n_kv == g.n_kv && f.hs == g.hs && f.nblock == g.nblock
+            && f.conv_k == g.conv_k && f.conv_g == g.conv_g && f.rank == g.rank && f.topk == g.topk && f.window == g.window && f.mask_id == g.mask_id
+            && f.vocab == g.vocab && f.eps == g.eps && f.theta == g.theta, "the geometry, the block, the selector and the rope read as the twin's")
+        t |> equal(f.target_layers[0], 0l, "the folder's target layer id 0 is the trunk's first layer, as the twin's 1")
+    }
+    //! the Q8_0 rule on fc's first block: two scale bytes, then 32 quants
+    var vals <- folder_values(0, 32)
+    var amax = 0.0
+    for (v in vals) {
+        amax = max(amax, abs(v))
+    }
+    let half = uint(f.blob[f.fc.off]) | (uint(f.blob[f.fc.off + 1l]) << 8u)
+    let scale = f16_to_f32(half)
+    t |> equal(half, f32_to_f16(amax / 127.0), "the block's scale is its largest magnitude over 127, as a half")
+    var far = 0.0
+    for (v, i in vals, count()) {
+        let q = int(f.blob[f.fc.off + 2l + int64(i)])
+        far = max(far, nan_wide_diff(float(q < 128 ? q : q - 256) * scale, v))
+    }
+    let bound = 0.5 * (amax / 127.0) + 127.0 * abs(scale - amax / 127.0) + 1.0e-6   //! the quants round under the unrounded scale; the stored half then moves each by at most 127 of its own rounding
+    t |> success(far <= bound, "every quant sits within half a scale of its float, the stored half's rounding allowed (furthest {far}, bound {bound})")
+    var far_off = 0.0   //! the control: the quants against their floats in reverse order
+    for (i in range(32)) {
+        let q = int(f.blob[f.fc.off + 2l + int64(i)])
+        far_off = max(far_off, nan_wide_diff(float(q < 128 ? q : q - 256) * scale, vals[31 - i]))
+    }
+    t |> success(is_finite(scale) && far_off > bound, "control: the quants against their floats reversed land outside the bound (furthest {far_off})")
+    delete vals
+    let m0 = dflash_mints()
+    var warm <- load_dflash_drafter(folder, DFLASH_LANE_CPU)
+    t |> success(warm.ok && dflash_mints() == m0, "the folder's image maps back with no mint")
+    var moved <- mint_lane(synth_dflash_folder("folder_dflash_moved", true), DFLASH_LANE_CPU, mints)
+    t |> success(moved.ok && mismatch_exact(moved.blob, f.blob, 0, 0, length(f.blob)) != 0, "control: one fc weight moved, the planes differ")
+    var odd <- mint_lane(synth_dflash_folder("folder_dflash_stray", false, true), DFLASH_LANE_CPU, mints)
+    t |> success(!odd.ok && find(odd.why, "folder_dflash_stray") >= 0, "a folder with a tensor the loader reads under no name is refused by its path: '{odd.why}'")
+    delete f
+    delete g
+    delete warm
+    delete moved
+    delete odd
 }

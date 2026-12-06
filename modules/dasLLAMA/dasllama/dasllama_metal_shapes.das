@@ -470,6 +470,17 @@ def shexp_fmts_unserved(t : Model) : string {
     return ""
 }
 
+//! "" where a routed model holds its router rows as the halves the Metal home binds off the image (`Model.router16blob`) or in
+//! the file's own format (`Model.router_fmt`), or routes nothing; else what `moe_metal_ok` declines `graph` on
+def router_rows_metal_unserved(t : Model) : string {
+    let c = t.config
+    return "" if (c.n_expert <= 0l || t.router_f16)
+    return "the routed layers' router rows as f32 rows of `fblob`" if (empty(t.router_fmt))
+    //! a router in the file's own format: the window tiles its experts' rows 64 at a time, and no stamp of those formats adds a bias row
+    return "a quantized router of {c.n_expert} experts, off the window tile's 64 rows" if (c.n_expert % 64l != 0l)
+    return c.moe_router_bias ? "a quantized router under a bias row" : ""
+}
+
 //! the words a Metal decline `why` adds beside its enum value: the site and `KqFmt` member of the plane the gate stopped at, under
 //! `kquant_native` (a dense or table plane) and `graph` (a routed stack, a shared expert, a deltanet plane, and on the `prefill`
 //! window the β/α planes' batched form); "" for a decline no plane format decided
@@ -479,6 +490,7 @@ def metal_fmt_decline_words(kind, why : string; t : Model) : string {
         site = kq_load_gpu_unserved(t)
     } elif (why == "graph") {
         site = hc_planes_metal_unserved(t)
+        site = empty(site) ? router_rows_metal_unserved(t) : site
         site = empty(site) ? moe_fmts_unserved(t) : site
         site = empty(site) ? shexp_fmts_unserved(t) : site
         site = empty(site) ? dn_fmts_unserved(t) : site
@@ -558,7 +570,7 @@ def moe_metal_ok(t : Model) : bool {   // nolint:STYLE038 — flat per-shape ref
     if (ne < 1l || ne > 512l || k < 1l || k > 16l || k > ne || nfe <= 0l ||
             (c.dim % 64l) != 0l || (nfe % 64l) != 0l ||
             ne * ege > 3800000000l ||   // uint32 in-kernel indices (q8 byte view = elements * 34/32)
-            t.router_off < 0l || empty(t.we1_offs) || empty(t.we2_offs) || empty(t.we3_offs)) {
+            !empty(router_rows_metal_unserved(t)) || empty(t.we1_offs) || empty(t.we2_offs) || empty(t.we3_offs)) {
         return false
     }
     if (t.experts_mx4) {

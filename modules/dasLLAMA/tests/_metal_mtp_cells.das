@@ -22,6 +22,7 @@ require math
 require strings
 require daslib/strings_boost   // nolint:STYLE030,LINT019 - split, the crown list's parse
 require _model_tier
+require _compares   // nan_wide_diff: the carries' and the cut logits' distances
 require _model_form   // with_ctx_cut: the cells' context on the form's one load
 require _resident_feed   // nolint:STYLE029,LINT019 - sampled_stream, inside the das_metal halves
 require ../performance/model_specs.das   // nolint:STYLE030,LINT019 - counting_prompt
@@ -581,6 +582,10 @@ struct private RowStats {
     plain_steps : int64     //!< the plain side's steps
     plain_decodes : int64   //!< the plain steps the Metal decode served
     verify_decodes : int64  //!< the verify side's Metal decodes: the control
+    off_min : float = FLT_MAX   //!< the batch rows against the single step's rows a step before: the bar's control, nearest
+    off_rows : int64        //!< the rows that control compared
+    off_finite : bool = true   //!< every row that control read finite
+    finite : bool = true    //!< every row the compare read finite: a must-exceed control reads a NaN as infinite
 }
 
 //! one row's compare folded into the stats; the row's widest
@@ -590,6 +595,7 @@ def private compare_row(plain, store : array<float>; soff, n : int64; var st : R
     var mx = 0.0
     for (i in range64(n)) {
         mx = max(mx, nan_wide_diff(plain[i], store[soff + i]))
+        st.finite = st.finite && is_finite(plain[i]) && is_finite(store[soff + i])
     }
     st.rows++
     st.max_abs = max(st.max_abs, mx)
@@ -618,6 +624,17 @@ def private vff_round_rows(store, verify : array<float>; vocab, nr, pos : int64;
         }
         let rmx = compare_row(plain, verify, i * vocab, vocab, st, "vrow{i}", pos + i, verbose)
         rowmax[i] = max(rowmax[i], rmx)
+        if (i > 0l) {   //! the verify row against the plain row a step back: the bar's control
+            var off = 0.0
+            for (v in range64(vocab)) {
+                let a = store[(i - 1l) * vocab + v]
+                let b = verify[i * vocab + v]
+                st.off_finite = st.off_finite && is_finite(a) && is_finite(b)
+                off = max(off, nan_wide_diff(a, b))
+            }
+            st.off_min = min(st.off_min, off)
+            st.off_rows++
+        }
         if (verbose) {
             to_log(LOG_INFO, ("vff round pos={pos + i} row={i} maxd={rmx} " +
                 "plain_top={argmax_of(plain, 0l, vocab)} " +
@@ -740,8 +757,11 @@ def private dff_pair(m : Model; prompts : array<array<int64>>; nsteps : int64; v
                     cur |> push(argmax_of(sa[i].logits, vocab))
                 }
                 var one <- [0l]
+                var inscope before_rows : array<array<float>>   //! each single step's row a step back: the displaced control
+                before_rows |> resize(nb)
                 for (_step in range64(nsteps)) {
                     for (i in range64(nb)) {
+                        before_rows[i] := sa[i].logits
                         one[0] = cur[i]
                         eval_(m, sa[i], one)
                         finish_pending_step()
@@ -750,6 +770,13 @@ def private dff_pair(m : Model; prompts : array<array<int64>>; nsteps : int64; v
                     for (i in range64(nb)) {
                         compare_row(sa[i].logits, sb[i].logits, 0l, vocab, st, "drow{i}",
                                     sb[i].n_past - 1l, verbose)
+                        var off = 0.0
+                        for (v in range64(vocab)) {
+                            st.off_finite = st.off_finite && is_finite(before_rows[i][v]) && is_finite(sb[i].logits[v])
+                            off = max(off, nan_wide_diff(before_rows[i][v], sb[i].logits[v]))
+                        }
+                        st.off_min = min(st.off_min, off)
+                        st.off_rows++
                         cur[i] = argmax_of(sa[i].logits, vocab)
                     }
                 }
@@ -789,9 +816,34 @@ def private dff_cell(t : T?; m : Model; tag : string; prose_a, prose_b : array<i
                 "step within {tol} over {st.rows} rows (maxd {st.max_abs}, argmax flips " +
                 "{st.flips}, widest flipped margin {st.flip_margin_max})"))
             to_log(LOG_INFO, ("metal dff {tag} B={nb}: maxd={st.max_abs} " +
-                "flips={st.flips}/{st.rows} widest_margin={st.flip_margin_max} steps={served}\n"))
+                "flips={st.flips}/{st.rows} widest_margin={st.flip_margin_max} steps={served}; " +
+                "a step back nearest {st.off_min}\n"))
+            if (tol > MOE_FF_TOL) {   //! a bar past the plain MoE one: its controls
+                t |> success(st.off_rows == st.rows && st.off_finite && st.off_min > tol, ("{tag} dff B={nb} control: " +
+                    "every batch row against the single step's row a step back is outside {tol} (nearest {st.off_min} " +
+                    "over {st.off_rows} rows, every row finite {st.off_finite})"))
+                dff_knockout_cell(t, m, tag, sub, nb, tol)
+            }
         }
         delete sub
+    }
+}
+
+//! a widened distinct-session bar's control: the same steps with the
+//! GEMV stage knocked out must land OUTSIDE the bar
+def private dff_knockout_cell(t : T?; m : Model; tag : string; prompts : array<array<int64>>; nb : int64;
+                              tol : float) {   // nolint:LINT012,LINT019 - das_metal half
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        var st = RowStats()
+        var served = 0l
+        let skip0 = get_metal_decode_skip()
+        set_metal_decode_skip("gemv")
+        dff_pair(m, prompts, 24l, st, served, false)
+        set_metal_decode_skip(skip0)
+        to_log(LOG_INFO, "metal dff {tag} B={nb} control, the GEMV stage knocked out: maxd={st.max_abs} steps={served}\n")
+        t |> success(served > 0l && (!st.finite || st.max_abs > tol), ("{tag} dff B={nb} control: the steps with their " +
+            "GEMV stage knocked out red the {tol} bar (maxd {st.max_abs} over {st.rows} rows, steps {served}, every row " +
+            "finite {st.finite})"))
     }
 }
 
@@ -815,9 +867,10 @@ def private vff_control_cell(t : T?; m : Model; tag : string; prompt : array<int
                 "of {st.plain_steps})"))
             t |> equal(0l, st.verify_decodes, ("{tag} vff{nr} control: the batch verify counted " +
                 "no single-row Metal decode"))
-            t |> success(st.max_abs > bar, ("{tag} vff{nr} control: the {nr}-row verify with its " +
-                "GEMV stage knocked out reds the {bar} bar (maxd {st.max_abs} over {st.rows} " +
-                "rows)"))
+            //! a knocked-out stage reds the cell either way it shows: a row past the bar, or a row that is no number
+            t |> success(!st.finite || st.max_abs > bar, ("{tag} vff{nr} control: the {nr}-row verify with its " +
+                "GEMV stage knocked out reds the {bar} bar or leaves a non-finite row (maxd {st.max_abs} over " +
+                "{st.rows} rows, every row finite {st.finite})"))
         }
     }
 }
@@ -860,7 +913,12 @@ def private vff_served_asserts(t : T?; m : Model; tag : string; prompt : array<i
         "flipped margin {st.flip_margin_max}, half-x sites {half}, DASLLAMA_METAL_KQ_HALF " +
         "{kq_half})"))
     to_log(LOG_INFO, ("metal vff {tag}: maxd={st.max_abs} flips={st.flips}/{st.rows} " +
-        "widest_margin={st.flip_margin_max} steps={served} half_x={half}\n"))
+        "widest_margin={st.flip_margin_max} steps={served} half_x={half}; a step back nearest {st.off_min}\n"))
+    if (nr >= 2l && tol > MOE_FF_TOL) {   //! a bar past the plain MoE one: its control
+        t |> success(st.off_rows > 0l && st.off_finite && st.off_min > bar, ("{tag} vff control: every verify row " +
+            "against the plain row a step back is outside {bar} (nearest {st.off_min} over {st.off_rows} rows, every " +
+            "row finite {st.off_finite})"))
+    }
     if (bar > tol) {
         vff_control_cell(t, m, tag, prompt, nr, bar)
     }
@@ -908,6 +966,8 @@ struct MtpParityRow {
     family : string  //!< the family the cells run under: "" untagged
     head : string    //!< the NextN head file the block's form pins: "" the file's own
     served_only : bool   //!< the head-split hyper-connection shape: the dff arm, no census
+    ffk_fat : int = -1   //!< past -1: the fused chain's level the depth cells' plain step runs at (`set_metal_kq_fat`), the box's after
+    carry_bar : float = 0.0   //!< past 0: the row's own carry bar, in place of `CARRY_BAR`
 }
 
 //! whether the arm `stem` runs on this row: an arm of `held` runs on
@@ -943,21 +1003,27 @@ def private ff_arms(t : T?; m : Model; p : MtpParityRow;
             warm_cell(t, m, p.tag, prose_a)
         }
         if (fixture_arm(t, "mtp-ffk", p)) {
-            ff_cell(t, m, "{p.tag} k2", "prose-a", prose_a, 2l, p.tol)
-            ff_cell(t, m, "{p.tag} k4", "prose-b", prose_b, 4l, p.tol)
+            with_metal_kq_fat(p.ffk_fat) {
+                ff_cell(t, m, "{p.tag} k2", "prose-a", prose_a, 2l, p.tol)
+                ff_cell(t, m, "{p.tag} k4", "prose-b", prose_b, 4l, p.tol)
+            }
         }
     }
 }
 
 //! The packed tile stamp under the depth-1 counting walk: pinned on
 //! it serves the verify and the walk still emits the plain walk's
-//! tokens; pinned off, the control, it dispatches none
+//! tokens; pinned off, the control, it dispatches none. The
+//! all-queries form, which takes a one-stream step's rows ahead of
+//! the packed stamp where it serves, is pinned off on both legs
 def private tile_pack_cell(t : T?; m : Model; tag : string; count : array<int64>) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
         for (on in [true, false]) {
-            with_metal_attn_tile_far(on ? 0l : -1l) {
-                count_cell(t, m, "{tag} tile {on ? "on" : "off"}", count, 1l, false, KVDtype.f16,
-                    COUNT_STEPS, !on)
+            with_metal_attn_all_rows(0l) {
+                with_metal_attn_tile_far(on ? 0l : -1l) {
+                    count_cell(t, m, "{tag} tile {on ? "on" : "off"}", count, 1l, false, KVDtype.f16,
+                        COUNT_STEPS, !on)
+                }
             }
             let packed = metal_kernel_count("metal_sq_attn_tile_pk")
             if (on) {
@@ -1013,9 +1079,256 @@ def private select_cell(t : T?; m : Model; tag : string; prompt : array<int64>) 
 //! the walk arms: counting at depth 1, 2, 4 and 8, the other mirror
 //! codecs, the half-x crowns, the sampled walk, the selection
 //! landing, the packed tile
+//! the bar two device producers of one carry row hold: the verify's
+//! rows and the plain step round a residual apart by kernel spelling
+let private CARRY_BAR = 0.02
+
+//! the largest element distance of carry `b` from carry `a`, over
+//! `a`'s largest magnitude
+def private carry_rel_gap(a, b : array<float>; n : int64) : float {
+    var d = 0.0
+    var top = 1.0e-20
+    for (i in range64(n)) {
+        d = max(d, nan_wide_diff(a[i], b[i]))
+        top = max(top, abs(a[i]))
+    }
+    return d / top
+}
+
+//! whether a carry's first `n` elements are finite: a must-exceed gap reads a NaN as infinite
+def private carry_finite(a : array<float>; n : int64) : bool {
+    for (i in range64(n)) {
+        return false if (!is_finite(a[i]))
+    }
+    return true
+}
+
+//! how far the RMS of carry `h` over the final norm's gains sits from
+//! 1: nothing for the normed hidden, the residual's own scale for the
+//! row before the norm
+def private carry_unit_gap(m : Model; h : array<float>) : float {
+    let dim = m.config.dim
+    var sum = 0.0lf
+    for (i in range64(dim)) {
+        let v = double(h[i] / m.fblob[m.rms_final_off + i])
+        sum += v * v
+    }
+    return abs(float(sqrt(sum / double(dim))) - 1.0)
+}
+
+//! the carry the trunk hands the head, at its three device producers:
+//! the prefill's last row against a plain step's at the same position
+//! (the row a step earlier the control), then eight rounds' landed
+//! rows against a plain walk's; and the row is the one the model's
+//! head reads - the residual before the final norm where
+//! `Config.nextn_h_pre_norm` says so, else the normed hidden
+def private carry_cell(t : T?; m : Model; tag : string; prompt : array<int64>; bar : float) {   // nolint:LINT012,LINT019 - das_metal half
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        let c = m.config
+        let hd = mtp_h_dim(c)
+        let vocab = c.vocab_size
+        with_dasllama_jobque() {
+            var sa = make_run_state(c, KVDtype.f16, KVDtype.f16)
+            var sb = make_run_state(c, KVDtype.f16, KVDtype.f16)
+            var inscope lead <- [for (i in range(length(prompt) - 1)); prompt[i]]
+            metal_prefill_eval(m, sa, lead)
+            metal_prefill_eval(m, sb, prompt)
+            with_metal_rails(MetalRails(prefill = false)) {
+                var inscope before := sa.mtp_h
+                var one <- [prompt[length(prompt) - 1]]
+                eval_(m, sa, one)
+                let step_gap = carry_rel_gap(sb.mtp_h, sa.mtp_h, hd)
+                let off_gap = carry_rel_gap(sb.mtp_h, before, hd)
+                t |> success(sa.mtp_h_pos1 == sb.mtp_h_pos1 && step_gap < bar, ("{tag} carry: the prefill's " +
+                    "last row is the plain step's carry at the same position ({step_gap}, bar {bar})"))
+                t |> success(carry_finite(before, hd) && carry_finite(sb.mtp_h, hd), "{tag} carry control: both carries are finite")
+                t |> success(off_gap > bar, ("{tag} carry control: the carry a step earlier is outside " +
+                    "the bar ({off_gap})"))
+                if (!c.hyper_conn) {
+                    let unit = carry_unit_gap(m, sb.mtp_h)
+                    if (c.nextn_h_pre_norm) {
+                        t |> success(unit > CARRY_BAR, ("{tag} carry: the head reads the hidden before the " +
+                            "final norm, and the row is no normed one ({unit} off unit RMS under the norm's gains)"))
+                    } else {
+                        t |> success(unit < 1.0e-3, ("{tag} carry: the row is the normed hidden ({unit} " +
+                            "off unit RMS under the norm's gains)"))
+                    }
+                }
+                let depth0 = mtp_depth_pin()
+                set_mtp_depth(2l)
+                var worst = 0.0
+                var rounds = 0
+                var ctrl_low = FLT_MAX   //! each round's landed row against the round before's: a displaced row, the control
+                var ctrl_finite = true
+                var ctrl_rounds = 0
+                var inscope prev_h : array<float>
+                var tok = argmax_of(sb.logits, vocab)
+                for (_r in range(8)) {
+                    let a = mtp_spec_round(m, sb, tok)
+                    one[0] = tok
+                    eval_(m, sa, one)
+                    for (i in range64(a)) {
+                        one[0] = sb.mtp_vbatch[i + 1l]
+                        eval_(m, sa, one)
+                    }
+                    if (sb.mtp_h_pos1 > 0l && sa.mtp_h_pos1 == sb.mtp_h_pos1) {
+                        worst = max(worst, carry_rel_gap(sa.mtp_h, sb.mtp_h, hd))
+                        rounds++
+                        if (!empty(prev_h)) {
+                            ctrl_finite = ctrl_finite && carry_finite(prev_h, hd) && carry_finite(sa.mtp_h, hd)
+                            ctrl_low = min(ctrl_low, carry_rel_gap(sa.mtp_h, prev_h, hd))
+                            ctrl_rounds++
+                        }
+                        prev_h := sb.mtp_h
+                    }
+                    tok = argmax_of(sb.logits, vocab)
+                }
+                restore_mtp_depth(depth0)
+                to_log(LOG_INFO, "{tag} carry: prefill row vs plain step {step_gap}, a step earlier {off_gap}, {rounds} rounds' rows vs the plain walk worst {worst}, against the round before's nearest {ctrl_low} (bar {bar}); pre-norm {c.nextn_h_pre_norm}\n")
+                t |> success(rounds == 8 && worst < bar, ("{tag} carry: every round's landed row is " +
+                    "the plain walk's carry at its position ({rounds} of 8 rounds compared, worst {worst}, bar {bar})"))
+                t |> success(ctrl_rounds == 7 && ctrl_finite && ctrl_low > bar, ("{tag} carry control: every round's " +
+                    "landed row against the round before's is outside the bar ({ctrl_rounds} of 7 compared, nearest {ctrl_low}, bar {bar})"))
+                delete one
+            }
+            delete sa
+            delete sb
+        }
+    }
+}
+
+//! a stream whose slice lies apart from two standing streams' in the arena, wherever the free list places it
+//! (`ARCHITECTURE_GPU_PREFILL_WINDOW.md#kv-mirror-arena`): its window feeds the mirror and its rounds draft, the route entries
+//! naming its own slice - every round's next token is a near stream's plain step's (the control: the slice starts past the
+//! arena's first, so an entry of zero would read another slice's rows)
+def private far_slice_cell(t : T?; m : Model; tag : string; prompt : array<int64>) {   // nolint:LINT012,LINT019 - das_metal half
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        let c = m.config
+        let vocab = c.vocab_size
+        with_dasllama_jobque() {
+            var sa = make_run_state(c, KVDtype.f16, KVDtype.f16)
+            var sb = make_run_state(c, KVDtype.f16, KVDtype.f16)
+            metal_prefill_eval(m, sa, prompt)
+            metal_prefill_eval(m, sb, prompt)
+            let fed0 = metal_prefill_mirror_served()
+            var sc = make_run_state(c, KVDtype.f16, KVDtype.f16)   //! a stream of its own: its slice past both standing ones
+            metal_prefill_eval(m, sc, prompt)
+            let fed = metal_prefill_mirror_served() - fed0
+            let ka = metal_mirror_slice_start_(sa.uid)
+            let kb = metal_mirror_slice_start_(sb.uid)
+            let kc = metal_mirror_slice_start_(sc.uid)
+            t |> success(kc > 0ul && kc != ka && kc != kb && ka != kb,
+                "{tag} far slice: the third stream's slice starts past the arena's first, apart from the two standing streams' ({ka}, {kb}, {kc})")
+            let mirror0 = get_metal_prefill_mirror()
+            set_metal_prefill_mirror(false)   //! the control: a window with the mirror knob off feeds no mirror
+            var sd = make_run_state(c, KVDtype.f16, KVDtype.f16)
+            let fed_off0 = metal_prefill_mirror_served()
+            metal_prefill_eval(m, sd, prompt)
+            let fed_off = metal_prefill_mirror_served() - fed_off0
+            set_metal_prefill_mirror(mirror0)
+            delete sd
+            var agree = 0
+            var inscope far_toks, near_toks : array<int64>
+            with_metal_rails(MetalRails(prefill = false)) {
+                var one <- [0l]
+                var tok = argmax_of(sc.logits, vocab)
+                for (_r in range(6)) {
+                    let a = mtp_spec_round(m, sc, tok)
+                    one[0] = tok
+                    eval_(m, sa, one)   //! the near stream steps plain over the same tokens
+                    for (i in range64(a)) {
+                        one[0] = sc.mtp_vbatch[i + 1l]
+                        eval_(m, sa, one)
+                    }
+                    tok = argmax_of(sc.logits, vocab)
+                    far_toks |> push(tok)
+                    near_toks |> push(argmax_of(sa.logits, vocab))
+                    agree += tok == argmax_of(sa.logits, vocab) ? 1 : 0
+                }
+                delete one
+            }
+            log_gen_texts(m, "{tag} far slice: the near stream's plain picks (CPU) against the far stream's rounds (GPU)", near_toks, far_toks)
+            let drafted = sc.mtp_drafted
+            t |> equal(agree, 6, "{tag} far slice: every round's next token is the near stream's plain step's")
+            t |> success(fed > 0l && drafted > 0l, "{tag} far slice: the window feeds the mirror ({fed}) and the rounds draft ({drafted})")
+            t |> success(fed_off == 0l && sa.mtp_drafted == 0l, ("{tag} far slice control: a window with the mirror knob " +
+                "off feeds none ({fed_off}) and the plain stream drafts none ({sa.mtp_drafted})"))
+            delete sc
+            delete sa
+            delete sb
+        }
+    }
+}
+
+let private DRAFT_ROWS_CUT = 4096l   //! the draft cut the cell asks: sixteen groups of 256 rows
+
+//! the draft's row cut (`DASLLAMA_METAL_DRAFT_ROWS`, through its probe
+//! seam): a draft step under the cut lands the uncut draft's logits on
+//! the rows under it and no row past it, its pick among them - the
+//! uncut draft's rows past the cut all scored, and a draft off another
+//! seed token under the cut outside the bar (the controls); then the
+//! depth-1 and depth-2 walks under the cut are the plain walk's token
+//! for token
+def private draft_rows_cell(t : T?; m : Model; tag : string; prompt : array<int64>) {   // nolint:LINT012,LINT019 - das_metal half
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        let c = m.config
+        let vocab = c.vocab_size
+        let cut0 = get_metal_draft_rows_()
+        var inscope whole : array<float>
+        with_dasllama_jobque() {
+            for (leg in range(3)) {
+                set_metal_draft_rows_(leg == 0 ? 0l : DRAFT_ROWS_CUT)
+                var s = make_run_state(c, KVDtype.f16, KVDtype.f16)
+                metal_prefill_eval(m, s, prompt)
+                let seed = argmax_of(s.logits, vocab)
+                with_metal_rails(MetalRails(prefill = false)) {   //! leg 2 drafts off another seed token: the bar's control
+                    forward_mtp(m, s, leg == 2 ? (seed + 1l) % vocab : seed, s.n_past - 1l)
+                }
+                var unscored = 0l
+                var apart = 0.0
+                var finite = true
+                for (i in range64(vocab)) {
+                    unscored += s.logits[i] < -1.0e29 ? 1l : 0l
+                    if (leg > 0 && i < DRAFT_ROWS_CUT) {
+                        apart = max(apart, nan_wide_diff(s.logits[i], whole[i]))
+                        finite = finite && is_finite(s.logits[i]) && is_finite(whole[i])
+                    }
+                }
+                if (leg == 0) {
+                    whole := s.logits
+                    t |> equal(unscored, 0l, "{tag} draft rows control: with no cut the draft scores every row")
+                } elif (leg == 1) {
+                    var inscope under <- [for (i in range64(DRAFT_ROWS_CUT)); s.logits[i]]
+                    var inscope whole_under <- [for (i in range64(DRAFT_ROWS_CUT)); whole[i]]
+                    log_logits_pair(m, "{tag} draft rows {DRAFT_ROWS_CUT} against the uncut draft", under, whole_under, apart)
+                    t |> equal(unscored, vocab - DRAFT_ROWS_CUT, "{tag} draft rows: no row past the cut of {DRAFT_ROWS_CUT} is scored")
+                    t |> success(apart < 1.0e-3, "{tag} draft rows: the rows under the cut are the uncut draft's ({apart})")
+                    t |> success(argmax_of(s.logits, vocab) < DRAFT_ROWS_CUT, "{tag} draft rows: the pick lies under the cut")
+                } else {
+                    t |> success(finite, "{tag} draft rows control: the displaced draft's rows under the cut and the uncut draft's are finite")
+                    t |> success(apart > 1.0e-3, "{tag} draft rows control: a draft off another seed token is outside the bar ({apart})")
+                }
+                delete s
+            }
+        }
+        count_cell(t, m, "{tag} draft rows {DRAFT_ROWS_CUT}", prompt, 1l)
+        count_cell(t, m, "{tag} draft rows {DRAFT_ROWS_CUT}", prompt, 2l)
+        set_metal_draft_rows_(cut0)
+    }
+}
+
 def private walk_arms(t : T?; m : Model; p : MtpParityRow;
                       count : array<int64>) {   // nolint:LINT012,LINT019 - das_metal half
     static_if (typeinfo builtin_module_exists(das_metal)) {
+        if (fixture_arm(t, "mtp-draftrows", p)) {
+            draft_rows_cell(t, m, p.tag, count)
+        }
+        if (fixture_arm(t, "mtp-carry", p)) {
+            carry_cell(t, m, p.tag, count, p.carry_bar > 0.0 ? p.carry_bar : CARRY_BAR)
+        }
+        if (fixture_arm(t, "mtp-far", p)) {
+            far_slice_cell(t, m, p.tag, count)
+        }
         if (fixture_arm(t, "mtp-count", p)) {
             count_cell(t, m, p.tag, count, 1l)
             count_cell(t, m, p.tag, count, 2l)
@@ -1148,6 +1461,17 @@ def mtp_parity_qwen36_35b_iq4xs_cut() : MtpParityRow => MtpParityRow(
     file = "Qwen3.6-35B-A3B-4L-MTP-IQ4_XS-pure-local.gguf", tag = "35b-iq4xs", tol = MOE_FF_TOL,
     blocks = 4l, held = HELD_35B_IQ4XS)
 
+//! the 35B MLX pack's four-block cut with the pack's own draft head
+//! file beside it (`harness/mlx_cut_layers.py <pack> <folder> 4 head`);
+//! its bar is 0.1: the cut's rows a step apart sit 0.25 from each other
+//! on the first prose opener, and the verify's row reads under 0.01
+//! of a plain step off the single row's fused chain - the chain rounds
+//! the router's input apart from the rows form and a near-tie expert
+//! flips, 0.4 at depth 2 on that opener, so the depth cells' plain
+//! step runs at level 1
+def mtp_parity_qwen36_35b_mlx_cut() : MtpParityRow => MtpParityRow(
+    file = "Qwen3.6-35B-A3B-4L-MTP-MLX-4bit-local", tag = "35b-mlx", tol = 0.1, blocks = 4l, held = HELD_35B, ffk_fat = 1)
+
 //! the Q4_K_M trunk with its Q8_0 NextN head as a split shard: a
 //! mixed-quant pair the head adjacency cannot name, so the form
 //! pins it
@@ -1156,12 +1480,15 @@ def mtp_parity_qwen38_27b_split_head() : MtpParityRow => MtpParityRow(
 
 //! the hyper-connection carrier with its split `shared` head: the
 //! wide-residual carry, the n-gram panel and the sigmoid deltanet
-//! gate
+//! gate; its carry bar is 0.2 - the window's and the step's forms
+//! over forty-eight routed hyper-connection layers leave the
+//! prefill's row 0.03 from the plain step's and a round's 0.11, and
+//! the row a step earlier sits 0.49 away
 def mtp_parity_qwen38_flash_next() : MtpParityRow => MtpParityRow(
     file = "Qwen3.8-Flash-Next-GGUF/UD-IQ4_XS/Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf",
     tag = "3.8fn", tol = MOE_FF_TOL,
     head = "Qwen3.8-Flash-Next-GGUF/MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf",
-    served_only = true)
+    served_only = true, carry_bar = 0.2)
 
 //! the parameters of one model file's `mtp_verify_metal` call
 struct MtpVerifyRow {
@@ -1319,9 +1646,17 @@ def mtp_verify_gemma4_26b() : MtpVerifyRow => MtpVerifyRow(
 //! cap - the same-slab verify reads 3.54 on nine rows, its GEMV stage
 //! knocked out 15.9 and past
 let private G12_CUT_TOL = 6.0
-//! the 26B cut's bar: the distinct sessions read 0.49 off the single
-//! step and the same-slab verify 0.47
-let private G26_CUT_TOL = 2.0
+//! the 26B cut's bar, the whole file's: the router reads x rounded to
+//! a half, so a one-ulp difference between the batch rows' router
+//! input and the single step's can land on either side of a half's
+//! step and flip an expert at a near tie - the distinct sessions read
+//! 15.5 off the single step from four rows up with no argmax flip,
+//! 0.06 where no pick flips, the same-slab verify 0.39 to 0.67; the
+//! controls read far outside it - the distinct sessions with their
+//! GEMV stage knocked out 1640 to 2000, a batch row against the single
+//! step's row a step back 333, a verify row against the plain row a
+//! step back 215 and past
+let private G26_CUT_TOL = 24.0
 
 def mtp_verify_gemma4_26b_cut() : MtpVerifyRow => MtpVerifyRow(
     file = "gemma-4-26B-A4B-6L-Q4_K_M-local.gguf", tag = "g26", tol = G26_CUT_TOL, blocks = 6l,

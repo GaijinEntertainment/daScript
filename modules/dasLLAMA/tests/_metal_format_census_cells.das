@@ -413,9 +413,10 @@ def private iq4xs_hybrid_metal(t : T?; m : Model; row : CensusRow;
                 "and none rode the IQ4_XS expert-form GEMV")
             t |> equal(metal_kernel_count("MetalDnBa_metal_q8_gemv"), 0l,
                 "and the q8 narrow-projection GEMV read none of them")
-            let rt_n = metal_kernel_count("metal_f32_exact_mulmm")
-            t |> success(rt_n >= c.n_layers, ("the window's routers rode the f32 tile over their " +
-                "own F32 rows ({rt_n} dispatches, {c.n_layers} routed layers)"))
+            let rt_n = metal_kernel_count_prefix("MetalHalfMulMm")
+            let rt_f32 = metal_kernel_count("metal_f32_exact_mulmm")
+            t |> success(rt_n >= c.n_layers && rt_f32 == 0l, ("the window's routers rode the half tile over the blob's " +
+                "f16 rows ({rt_n} half-tile dispatches, {rt_f32} on the f32 tile, {c.n_layers} routed layers)"))
         }
         let gv_n = metal_kernel_count("MetalKqGemvIq4xs_metal_kq_gemv_iq4")
         let fat_n = (metal_kernel_count("MetalKqFatIq4xs_metal_kq_fat_iq4")
@@ -537,8 +538,9 @@ def private nv4_metal(t : T?; m : Model; row : CensusRow;
                 "({w} dispatches, {nplanes} planes)"))
         }
         let gv = metal_kernel_count("MetalKqGemvNv4_metal_kq_gemv_iq4")
-        t |> success(gv >= DECODE_STEPS * nplanes, ("{arm}: the steps read every nv4 plane " +
-            "through its GEMV ({gv} dispatches, {DECODE_STEPS * nplanes} planes)"))
+        t |> success(dense_planes_read(m, gv, DECODE_STEPS, nplanes), ("{arm}: the steps read every nv4 plane " +
+            "through its GEMV or the fused chain's fat stamps ({gv} plain dispatches, {DECODE_STEPS * nplanes} planes; " +
+            "{kq_fat_say()}, the chain serving {fat_chain_serves(m)})"))
     }
 }
 

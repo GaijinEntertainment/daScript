@@ -302,6 +302,32 @@ def test_metal_prefill_knobs_apply(t : T?) {
     remove(path)
 }
 
+[test(description = "The Metal attention threadgroup counts in a runtime section apply as written, and each setter refuses a negative count")]
+def test_metal_attn_tgs_knobs_apply(t : T?) {
+    var terr = ""
+    let dir = temp_directory(terr)
+    let path = path_join(dir, "dasllama_test_box_profile_metal_attn.json")
+    let prior_attn_tile = metal_attn_tile_tgs()
+    let prior_attn_pk = metal_attn_tilepk_tgs()
+    let prior_attn_all = metal_attn_all_tgs()
+    t |> success(fwrite(path, "\{\"runtime\":\{\"metal_attn_tile_tgs\":188,\"metal_attn_tilepk_tgs\":160,\"metal_attn_all_tgs\":240\}\}"),
+        "attention-knob profile written")
+    apply_box_profile_runtime(path)
+    t |> equal(metal_attn_tile_tgs(), 188l, "metal_attn_tile_tgs applied")
+    t |> equal(metal_attn_tilepk_tgs(), 160l, "metal_attn_tilepk_tgs applied")
+    t |> equal(metal_attn_all_tgs(), 240l, "metal_attn_all_tgs applied")
+    set_metal_attn_tile_tgs(-1l)
+    t |> equal(metal_attn_tile_tgs(), 188l, "a negative tile attention threadgroup count is refused by the setter")
+    set_metal_attn_tilepk_tgs(-1l)
+    t |> equal(metal_attn_tilepk_tgs(), 160l, "a negative packed tile attention threadgroup count is refused by the setter")
+    set_metal_attn_all_tgs(-1l)
+    t |> equal(metal_attn_all_tgs(), 240l, "a negative all-queries attention threadgroup count is refused by the setter")
+    set_metal_attn_tile_tgs(prior_attn_tile)
+    set_metal_attn_tilepk_tgs(prior_attn_pk)
+    set_metal_attn_all_tgs(prior_attn_all)
+    remove(path)
+}
+
 [test(description = "A runtime backend pin naming an unregistered backend keeps the active backend, and a pin to portable makes it the active kernel backend")]
 def test_backend_pin_applies(t : T?) {
     var terr = ""

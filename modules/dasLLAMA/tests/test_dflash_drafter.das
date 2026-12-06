@@ -22,14 +22,14 @@ require ?das_metal _metal_kernel_common   // nolint:STYLE030,LINT019 - with_meta
 require ?das_metal _rows8_probe   // nolint:STYLE030,LINT019 - rows8_probe_ok: the rows8 witnesses' layout fact
 require dasllama/dasllama_env   // nolint:STYLE030,LINT019 - g_env_metal.rows_mt, inside the das_metal half
 require daslib/fio
-require daslib/math_bits   // float_bits_to_uint: the fixture's float planes compared as bits
 require strings   // find: the refusal text's words
 require _gguf_writer   // gguf_header, gguf_tensor_info, gguf_pad_data: the synthesized drafter header
+require _dflash_fixture   // synth_dflash_head, mint_lane, f32_bits: the synthesized drafter's header, a lane's mint, a plane's bits
 require _model_tier   // _model_tier::models_dir() + model_available() presence/size-tier gate
 require _scratch_dir   // scratch_path / scratch_file: the refusal fixtures' files
 require _dflash_cells   // the walks every trunk runs: lossless, sampled, the planes' tags, the discrete legs
 require _mtp_cpu_cells   // invariance_ok, forced_invariance_ok, MTP_PROMPT: the NextN head's invariance pair on the large -MTP- carriers
-require _compares   // first_mismatch: the facade streams' ids
+require _compares   // first_mismatch: the facade streams' ids; nan_wide_diff: the quants' distance
 require _metal_blob_twin   // metal_kernel_count: the tile attention's dispatches
 require _scheduler_rig   // make_req, drain, toks_of
 require _resident_feed   // resident_trunk, load_resident_at: the discrete homes' trunk
@@ -79,9 +79,6 @@ def private allow_cpu_prefill_intent() {
 let private DRAFTER_FILE = "drafters/Qwen3.8-27B-DFlash2-GGUF/Qwen3.8-27B-DFlash2-Q8_0.gguf"
 let private DRAFTER_K4_FILE = "drafters/Qwen3.8-27B-DFlash2-GGUF/Qwen3.8-27B-DFlash2-Q4_K_M.gguf"
 let private DRAFTER_NV4_FILE = "drafters/Qwen3.8-27B-DFlash2-NVFP4-GGUF/Qwen3.8-27B-DFlash2-NVFP4.gguf"   //! every weight plane NVFP4, no `.scale` beside any
-
-let private GGUF_I32 = 5ul   //! the GGUF value types the synthesized header writes beside `_gguf_writer.das`'s
-let private GGUF_ARRAY = 9ul
 
 //! a one-layer `dflash` file 256 wide whose fc.weight is of disk type `fc_type`, its selector codebook Q8_0, and no other
 //! weight tensor: the loader reads the header, then fc.weight is the first plane it plans; `fc_scale` past 0 adds the
@@ -146,7 +143,7 @@ def test_dflash_metal_seat_rows(t : T?) {
     }
 }
 
-[test(description = "The block drafter's confidence cut: a pick's confidence is its share of its position's scored slots' softmax (an empty slot adds nothing), a round keeps the leading drafts whose confidences' running product stays at or above the cut, the setter clamps a negative cut to off, and unset a routed hyper-connection trunk runs its own default cut where every other trunk runs none")]
+[test(description = "The block drafter's confidence cut: a pick's confidence is its share of its position's scored slots' softmax (an empty slot adds nothing), a round keeps the leading drafts whose confidences' running product stays at or above the cut, the setter clamps a negative cut to off, and unset a routed hyper-connection trunk runs its own default cut where every other trunk runs none; a landed round's drafts past a device cut's kept depth, landed as -1, are counted out of its drafted count")]
 def test_dflash_confidence_cut(t : T?) {
     t |> run("a pick's confidence is its softmax share of the scored slots") @(t : T?) {
         let scores <- [2.0, 1.0, 0.0, -3.4e38]
@@ -166,6 +163,13 @@ def test_dflash_confidence_cut(t : T?) {
         t |> equal(dflash_conf_keep(conf, 2l, 0.3), 2l, "the count never passes the drafts asked")
         let edge <- [0.5]
         t |> equal(dflash_conf_keep(edge, 1l, 0.5), 1l, "a product equal to the cut is kept")
+    }
+    t |> run("a landed round's drafts the device cut left unverified leave its count") @(t : T?) {
+        let cut <- [11l, 5l, 7l, -1l, -1l, 9l]   //! the anchor, two kept drafts, two past the kept depth, a slot past the round
+        t |> equal(dflash_unverified(cut, 4l), 2l, "two of four drafts landed past the kept depth")
+        t |> equal(dflash_unverified(cut, 2l), 0l, "the kept drafts alone: none")
+        let whole <- [11l, 5l, 7l, 8l]
+        t |> equal(dflash_unverified(whole, 3l), 0l, "control: a round no cut touched counts every draft")
     }
     t |> run("the setter clamps a negative cut to off and the getter reads it back") @(t : T?) {
         let prior = get_dflash_confidence()
@@ -321,22 +325,7 @@ def private synth_dflash_full() : array<uint8> {
         (name = "blk.0.ffn_norm.weight", k = d, rows = 1ul, gt = f32), (name = "blk.0.attn_q_norm.weight", k = 128ul, rows = 1ul, gt = f32),
         (name = "blk.0.attn_k_norm.weight", k = 128ul, rows = 1ul, gt = f32)]
     var b : array<uint8>
-    gguf_header(b, uint64(long_length(ts)), 17ul)
-    gguf_kv_str(b, "general.architecture", "dflash")
-    for (kv in [("block_count", 1ul), ("embedding_length", d), ("feed_forward_length", d), ("attention.head_count", 2ul),
-                ("attention.head_count_kv", 1ul), ("attention.key_length", 128ul), ("block_size", 8ul), ("conv_kernel_size", 2ul),
-                ("conv_group_size", 64ul), ("selector_rank", d), ("selector_top_k", 4ul), ("attention.sliding_window", 2048ul)]) {
-        gguf_kv_u32(b, "dflash.{kv._0}", kv._1)
-    }
-    for (kv in [("attention.layer_norm_rms_epsilon", 0x358637BDul), ("rope.freq_base", 0x49742400ul)]) {   //! 1e-6 and 1e6 as f32 bits
-        gguf_kv_f32_bits(b, "dflash.{kv._0}", kv._1)
-    }
-    gguf_put_str(b, "dflash.target_layers")
-    gguf_put_le(b, GGUF_ARRAY, 4)
-    gguf_put_le(b, GGUF_I32, 4)
-    gguf_put_le(b, 1ul, 8)
-    gguf_put_le(b, 1ul, 4)
-    gguf_kv_u32(b, "tokenizer.ggml.mask_token_id", 3ul)
+    synth_dflash_head(b, uint64(long_length(ts)))
     var off = 0l
     for (te in ts) {
         gguf_tensor_info(b, te.name, te.rows == 1ul ? [te.k] : [te.k, te.rows], te.gt, uint64(off))
@@ -351,9 +340,6 @@ def private synth_dflash_full() : array<uint8> {
     return <- b
 }
 
-//! a float plane's bit patterns: the hashed fixture's floats hold NaNs, which compare unequal to themselves
-def private f32_bits(a : array<float>) : array<uint> => <- [for (v in a); float_bits_to_uint(v)]
-
 //! the synthesized whole drafter written to `name` in the scratch folder; its path back
 def private synth_dflash_file(name : string) : string {
     var inscope bytes <- synth_dflash_full()
@@ -362,18 +348,6 @@ def private synth_dflash_file(name : string) : string {
         fwrite(f, bytes)
     }
     return p
-}
-
-//! the drafter at `path` minted on `lane` into the lane's image beside it, the mints the load ran
-def private mint_lane(path, lane : string; var mints : int64&) : DflashDrafter {
-    let m0 = dflash_mints()
-    var dr : DflashDrafter
-    with_image_destination(image_path_for(path, lane)) {
-        delete dr
-        dr <- load_dflash_drafter(path, lane)
-    }
-    mints = dflash_mints() - m0
-    return <- dr
 }
 
 //! the device form the attach-time route built off the CPU lane's planes for `site` (`q8_repack` of the blob, the engine's
@@ -519,8 +493,9 @@ def test_dflash_gpu_decline_fails(t : T?) {
 
 let private SHALLOW_DEPTH = 3l   //! the asked round's drafts, under the block's seven
 
-//! the device arm's greedy walk round by round at `depth` (0 = no depth set, the drafter's whole block): every drafting round
-//! drafts `depth` (unset: past SHALLOW_DEPTH) and its verify runs one row more (`metal_verify_split`), the ids the plain walk's
+//! the device arm's greedy walk round by round at `depth` (0 = no depth set, the drafter's whole block): every drafting round's
+//! verify runs `depth` rows (unset: past SHALLOW_DEPTH) and the anchor's (`metal_verify_split`) and the round counts every one
+//! of those rows' drafts, the confidence cut pinned off (`set_dflash_confidence(0)`) - the ids the plain walk's
 def private depth_walk(t : T?; m : Model; drafter : string; depth : int64; tag : string) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
         let why = attach_dflash_drafter(m, path_join(_model_tier::models_dir(), drafter))
@@ -548,6 +523,9 @@ def private depth_walk(t : T?; m : Model; drafter : string; depth : int64; tag :
         var tok = parallel_argmax(s2.logits, vocab)
         var rounds = 0l
         var off = 0l
+        let conf0 = get_dflash_confidence()
+        let conf0_set = dflash_confidence_set()
+        set_dflash_confidence(0.0)   //! no cut: every row's draft counts
         while (long_length(ids) < total) {
             ids |> push(tok)
             break if (long_length(ids) >= total)
@@ -557,8 +535,9 @@ def private depth_walk(t : T?; m : Model; drafter : string; depth : int64; tag :
             if (drafted > 0l) {
                 rounds++
                 let rows = metal_verify_split().rows
-                let deep_ok = depth > 0l ? drafted == depth : drafted > SHALLOW_DEPTH
-                if (!deep_ok || rows != drafted + 1l) {
+                let deep_ok = depth > 0l ? rows == depth + 1l : rows > SHALLOW_DEPTH + 1l
+                let count_ok = drafted == rows - 1l
+                if (!deep_ok || !count_ok) {
                     off++
                     to_log(LOG_WARNING, "{tag}: a round drafted {drafted} and verified {rows} rows\n")
                 }
@@ -572,9 +551,14 @@ def private depth_walk(t : T?; m : Model; drafter : string; depth : int64; tag :
         }
         set_mtp_spec(spec0)
         restore_mtp_depth(pin)
+        if (conf0_set) {
+            set_dflash_confidence(conf0)
+        } else {
+            unset_dflash_confidence()
+        }
         detach_dflash_drafter()
         let asked = depth > 0l ? "{depth}" : "the whole block"
-        t |> success(rounds > 0l && off == 0l, "{tag}: {rounds - off} of {rounds} drafting rounds drafted {asked} and verified one row more")
+        t |> success(rounds > 0l && off == 0l, "{tag}: {rounds - off} of {rounds} drafting rounds verified {asked} and the anchor and counted every draft, the confidence cut off")
         var same = 0l
         while (same < long_length(plain) && same < long_length(ids) && plain[same] == ids[same]) {
             same++
@@ -672,6 +656,18 @@ def private metal_lossless_legs(t : T?; var m : Model; drafter : string; fmts, t
     static_if (typeinfo builtin_module_exists(das_metal)) {
         let knobs0 = metal_dflash_knobs()
         set_metal_dflash_knobs(MetalDflashKnobs(record = true, select = true, accept = true, tape = true, unwaited = true))
+        //! the device selector draws over the draft cut's rows, the host's selector over the vocabulary: uncut, one distribution
+        with_metal_draft_rows(0l) {
+            metal_lossless_trunk_legs(t, m, drafter, fmts, trunk_fmts, tag, rows8)
+        }
+        set_metal_dflash_knobs(knobs0)
+    }
+}
+
+//! `metal_lossless_legs`' walks on the Metal trunk, its knobs set
+def private metal_lossless_trunk_legs(t : T?; var m : Model; drafter : string; fmts, trunk_fmts : array<KqFmt>;
+                                      tag : string; rows8 : bool) {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
         on_metal_trunk() {
             let rp0 = metal_verify_replays()
             let tape0 = metal_verify_replays_in_place()
@@ -719,7 +715,6 @@ def private metal_lossless_legs(t : T?; var m : Model; drafter : string; fmts, t
             depth_walk(t, m, drafter, SHALLOW_DEPTH, "{tag} device arm at depth {SHALLOW_DEPTH}")
             depth_walk(t, m, drafter, 0l, "{tag} device arm, no depth set")
         }
-        set_metal_dflash_knobs(knobs0)
     }
 }
 
@@ -777,7 +772,10 @@ def private dflash_27b_metal_cells(t : T?; var m : Model) {
             let drafter = path_join(_model_tier::models_dir(), DRAFTER_FILE)
             return if (!arm_on(t, "dflash-27b-sampled-metal") || !model_available(t, drafter))
             on_metal_trunk() {
-                sampled_modes_walk(t, m, DRAFTER_FILE, device = true, tag = "sampled metal", tokens_hold = true)
+                //! the device selector draws over the draft cut's rows, the host's walk over the vocabulary: uncut, one distribution
+                with_metal_draft_rows(0l) {
+                    sampled_modes_walk(t, m, DRAFTER_FILE, device = true, tag = "sampled metal", tokens_hold = true)
+                }
             }
         }
         t |> run("On the Metal device arm over the 27B GGUF trunk the greedy DFlash walk is lossless; device accept and selector match the host's drafts and accept count, replays commit unwaited on the tape, the CPU arm on the device's captures accepts the same counts in the CPU home's turn, and depth pins hold") @capture(& m)(t : T ?) {
@@ -929,7 +927,10 @@ def private sampled_walks_cell(t : T?; var m : Model; tag : string) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
         return if (!model_available(t, path_join(_model_tier::models_dir(), DRAFTER_FILE)))
         on_metal_trunk() {
-            sampled_modes_walk(t, m, DRAFTER_FILE, true, tag)
+            //! the device selector draws over the draft cut's rows, the host's walk over the vocabulary: uncut, one distribution
+            with_metal_draft_rows(0l) {
+                sampled_modes_walk(t, m, DRAFTER_FILE, true, tag)
+            }
         }
     } else {
         t |> skip("{tag}: no das_metal in this build")

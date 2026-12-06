@@ -67,3 +67,12 @@ kernel void probe_i8_16x32(device int* out [[buffer(0)]], device half* scratch [
 kernel void probe_i8_16x64(device int* out [[buffer(0)]], device half* scratch [[buffer(1)]], uint lane [[thread_index_in_simdgroup]]) {
     probe_k<16, 64, int8_t>(out, scratch, lane);
 }
+kernel void probe_h_8x256n32(device int* out [[buffer(0)]], device half* scratch [[buffer(1)]], uint lane [[thread_index_in_simdgroup]]) {
+    probe_k<8, 256, half, 32>(out, scratch, lane);
+}
+kernel void probe_h_8x32n256(device int* out [[buffer(0)]], device half* scratch [[buffer(1)]], uint lane [[thread_index_in_simdgroup]]) {
+    probe_k<8, 32, half, 256>(out, scratch, lane);
+}
+kernel void probe_h_16x16n16(device int* out [[buffer(0)]], device half* scratch [[buffer(1)]], uint lane [[thread_index_in_simdgroup]]) {
+    probe_k<16, 16, half, 16>(out, scratch, lane);
+}

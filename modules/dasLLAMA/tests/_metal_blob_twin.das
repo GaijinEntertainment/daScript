@@ -10,6 +10,7 @@ require dasllama/dasllama_gemm_schema   // Q8_QPB, Q8_SPB, Q8_BLOCK_ELEMS - the 
 require daslib/f16_cvt   // f32_to_f16 - a float scale plane's halfword
 require dasllama/dasllama_common   // get_metal_mode / set_metal_mode: the home's mode a Metal form puts back
 require dasllama/dasllama_math   // kernel_backend_seat: the backend pin a Metal mode leaves
+require dasllama/dasllama_env   // g_env_metal.kq_fat: the fused chain's knob a pick reads
 require ?das_metal dasllama/dasllama_metal_common   // metal_kernel_coverage_of - the dispatch census
 require ?das_metal dasllama/dasllama_metal_decode   // the fused attention's knob
 require ?das_metal dasllama/dasllama_metal_prefill   // metal_prefill_segment_windows, metal_prefill_stats - the segmented window's witnesses
@@ -67,6 +68,28 @@ def metal_kernel_count_prefix(prefix : string) : int64 {
     }
 }
 
+//! whether the single row's fused chain serves `m`'s steps: `DASLLAMA_METAL_KQ_FAT` read off the environment at its chain level,
+//! and the loaded model's shape and plane formats the chain's (`metal_fat_chain_why`); its dense planes then ride the fat
+//! stamps, three or four planes a dispatch, and no plain GEMV of their format
+def fat_chain_serves(m : Model) : bool {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        return g_env_metal.kq_fat >= 2 && empty(metal_fat_chain_why(m))
+    } else {
+        return false
+    }
+}
+
+//! the knob `fat_chain_serves` picks by and its value, for an assert's text
+def kq_fat_say() : string => "DASLLAMA_METAL_KQ_FAT={g_env_metal.kq_fat}"
+
+//! whether the steps since the census reset read `m`'s dense planes: `plain` dispatches of their format's GEMVs for `nplanes`
+//! planes a step, or - on a model the fused chain serves - at least three fat dispatches a layer a step, every member's stamps
+//! counted
+def dense_planes_read(m : Model; plain, steps, nplanes : int64) : bool {
+    return plain >= steps * nplanes if (!fat_chain_serves(m))
+    return metal_kernel_count_prefix("MetalKqFat") + metal_kernel_count_prefix("MetalQ8Fat") >= steps * 3l * m.config.n_layers
+}
+
 //! a per-32 member's expert-indexed decode dispatches since the census reset, counted in routed stacks served, `cls` its
 //! class stem (`Q51`, `Mlx4b`): the two-row routed GEMV and, where the member has it (`B32_MOE_WIDE_FMTS`), its wide stamp
 //! a stack each; where the routed pair's affine arms serve the member (`moe_aff_pair_on`), the fused gate-and-up stamp two
@@ -119,6 +142,38 @@ def with_metal_attn_d(on : bool; body : block<void>) {
 def with_metal_attn_tile_far(far : int64; body : block<void>) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
         under_knob(get_metal_attn_tile_far(), far, @@set_metal_attn_tile_far, body)
+    } else {
+        invoke(body)
+    }
+}
+
+//! `body` under the all-queries attention's row floor pinned to `rows` (0 = never, negative = the knob's), the floor put back after
+def with_metal_attn_all_rows(rows : int64; body : block<void>) {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        under_knob(get_metal_attn_all_rows(), rows, @@set_metal_attn_all_rows, body)
+    } else {
+        invoke(body)
+    }
+}
+
+//! `body` under the single row's fused chain pinned to `level` (`set_metal_kq_fat`; negative = the box's level, untouched), the
+//! level put back after
+def with_metal_kq_fat(level : int; body : block<void>) {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        if (level < 0) {
+            invoke(body)
+            return
+        }
+        under_knob(metal_kq_fat_mode(), level, @@set_metal_kq_fat, body)
+    } else {
+        invoke(body)
+    }
+}
+
+//! `body` under the speculative draft's classifier row cut pinned to `rows` (0 = every row), the cut put back after
+def with_metal_draft_rows(rows : int64; body : block<void>) {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        under_knob(get_metal_draft_rows_(), rows, @@set_metal_draft_rows_, body)
     } else {
         invoke(body)
     }

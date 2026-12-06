@@ -289,11 +289,11 @@ no default stands in for it. An argument no flag claims - a flag and its value p
    * - ``--chunk``
      -
      - *backend*
-     - Prefill quantum in tokens while a stream is decoding: decode stalls at most this many per tick. Default: 512 where a GPU prefills (a window's cost is mostly fixed there, so a small chunk runs a prompt at a fraction of the window's rate), 64 on the CPU (a chunk costs its token count, so a short one keeps the stall short at 13 - 29% of the prompt's rate)
+     - Prefill quantum in tokens while a stream is decoding: decode stalls at most this many per tick. Default: a whole 4096-row window on Metal (a window's cost is mostly fixed, so a 512-row one costs half as much again a row; sixteen prompts together prefill at 5700 tok/s with it and 3400 at 512, a decoding stream pausing 0.7 s a window against 0.2), 512 on a discrete GPU, 64 on the CPU (a chunk costs its token count, so a short one keeps the stall short at 13 - 29% of the prompt's rate)
    * - ``--chunk-idle``
      -
      - *backend*
-     - Prefill quantum in tokens while no stream is decoding (never under ``--chunk``): nothing waits on the tick, so the window can be wide. Default: on a GPU the wider of 2048 and the driver's prompt window, 512 on the CPU
+     - Prefill quantum in tokens while no stream is decoding (never under ``--chunk``): nothing waits on the tick, so the window can be wide. Default: 4096 on Metal, on a discrete GPU the wider of 2048 and the driver's prompt window, 512 on the CPU
    * - ``--page-rows``
      -
      - ``64``
@@ -316,10 +316,29 @@ no default stands in for it. An argument no flag claims - a flag and its value p
      -
      - ---
      - Flat preallocated KV sessions --- disables paged serving and the prefix cache
+   * - ``--prewarm``
+     -
+     - *on*
+     - A Metal-served model runs one full prefill window, a short window and one step on
+       a scratch session at its load, so the first request pays no first-use cost;
+       ``--prewarm=false`` loads without it (config key ``prewarm``)
+   * - ``--turn-close``
+     -
+     - *on*
+     - A paged slot closes a finished turn --- evals its closing tokens and files the
+       turn's end in the prefix cache, so the conversation's next turn attaches there.
+       ``--turn-close=false`` files nothing at a turn's end; the close runs in line after
+       the last token, ahead of the next request (config key ``turn_close``)
+   * - ``--kv-fixed``
+     -
+     - *on*
+     - A Metal-served slot sizes every stream's device K/V once, at the context it serves,
+       when the slot starts; ``--kv-fixed=false`` lets it grow with the conversation,
+       rebuilt each time it is outgrown (config key ``kv_fixed``)
    * - ``--drafter``
      -
      - ---
-     - DFlash / DFlash2 block drafter GGUF for the default model (``drafter = "<gguf>"`` on a ``[[models]]`` entry names that model's): the model speculates through it --- the drafter proposes a block of tokens, the model's own verify accepts a run of them, so the reply is the model's own --- at any stream count on the Metal home; a tick of more streams than a joint round pays for decodes as one plain batched step. One block drafter serves a process: the first slot that names one keeps it. A file that is not there is dropped at boot and a drafter the model refuses leaves the slot decoding plain, each logged; a model loaded at run time (``/v1/models/load``) takes none. ``mtp = false`` on the slot, or ``--mtp false``, leaves it off
+     - DFlash / DFlash2 block drafter for the default model --- its GGUF, or its checkpoint folder, ``config.json`` beside ``model.safetensors`` (``drafter = "<path>"`` on a ``[[models]]`` entry names that model's). Unset, a model loaded from a checkpoint folder takes the ``dflash2`` folder inside it; ``none`` turns that off. The model speculates through it --- the drafter proposes a block of tokens, the model's own verify accepts a run of them, so the reply is the model's own --- at any stream count on the Metal home; a tick of more streams than a joint round pays for decodes as one plain batched step. One block drafter serves a process: the first slot that names one keeps it. A file that is not there is dropped at boot and a drafter the model refuses leaves the slot decoding plain, each logged; a model loaded at run time (``/v1/models/load``) takes none. ``mtp = false`` on the slot, or ``--mtp false``, leaves it off
    * - ``--mtp``
      -
      - *off*

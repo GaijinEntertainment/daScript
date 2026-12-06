@@ -893,7 +893,7 @@ def pk_is_kq_carrier(path : string) : bool {
         let ti = gguf_find_tensor(m, "enc.blocks.0.attn.linear_q.weight")
         if (gguf_str_or(m, bytes, "general.architecture", "") == PARAKEET_ARCH && ti >= 0) {
             let gt = m.tensors[ti].ggml_type
-            quantized = !tower_float_type(gt)
+            quantized = !ggml_float_type(gt)
         }
     }
     return quantized

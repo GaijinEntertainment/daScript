@@ -2578,7 +2578,7 @@ class template GkClampRows {
     @template_constant COPY : bool = false
     @template_constant STRIDED : bool = false  //!< the half rows land `pa.hxs` apart (`OUT16`): a consumer that reads a row a thread wants them off a page multiple
     @ssbo @binding = 0 @role = "readwrite" x : array<float>
-    @ssbo @binding = 1 @role = "write" @template_gate = OUT16 outh : array<float16>
+    @ssbo @binding = 1 @role = "write" @off = "hbase" @template_gate = OUT16 outh : array<float16>   //!< `hbase`: the Metal builder's bind offset, the base `pa.hoff` counts from
     @ssbo @binding = 2 @role = "write" @template_gate = COPY dst : array<float>
     @kargs pa : GkClampArgs
 
@@ -3059,6 +3059,7 @@ class template GkRouterGemv {
     @template_constant F16 : bool = false    //!< VW 1: the halfword is an f16
     @template_constant YSCALE : bool = false
     @template_constant XHALF : bool = false   //!< VW 1 and 2: x rounds to a half ahead of the product, as a window's f16 feed is
+    @template_constant XHALF_RMS : bool = false   //!< VW 2 under NORM: the half is of x under the norm row and the column's rms both, the sum unscaled
 
     //! x's element i of the column at element xb (VW 1 and 2), under the norm row when `norm_on`
     [tag_function(spirv_inline)]
@@ -3113,6 +3114,18 @@ class template GkRouterGemv {
                     d = float(wv) * xn(xb, i)   // nolint:PERF020,LINT019 - KT converts; the f32 stamp's cast is free, the rule fires where it lands
                 }
             }
+        }
+    }
+
+    //! under `XHALF_RMS`, pair i of the row dotted with the column at xb: each x under the norm row and the column's rms `sc`
+    //! where `norm_on`, in the norm kernels' order, then rounded to a half
+    [tag_function(spirv_inline)]
+    def pair_dot_rms_into(wv : KT; xb, i : uint; sc : float; var d : float&) {
+        static_if (XHALF_RMS) {
+            let e = 2u * i
+            let x0 = pa.norm_on != 0u ? wn[pa.nwoff + e] * (x[xb + e] * sc) : x[xb + e]
+            let x1 = pa.norm_on != 0u ? wn[pa.nwoff + e + 1u] * (x[xb + e + 1u] * sc) : x[xb + e + 1u]
+            d = unpackHalf2x16(wv).x * float(half_sat(x0)) + unpackHalf2x16(wv).y * float(half_sat(x1))
         }
     }
 
@@ -3230,7 +3243,11 @@ class template GkRouterGemv {
                 }
                 c = 0u
                 while (c < ncv) {
-                    inv[c] = rms_inv(inv[c] / float(pa.dim) + pa.eps, false)
+                    static_if (XHALF_RMS) {
+                        inv[c] = rms_inv(inv[c] / float(pa.dim) + pa.eps, true)   //! the norm kernels' rsqrt, whose half twin the window reads
+                    } else {
+                        inv[c] = rms_inv(inv[c] / float(pa.dim) + pa.eps, false)
+                    }
                     c++
                 }
             }
@@ -3241,14 +3258,22 @@ class template GkRouterGemv {
             static_if (COL_CLAMP) {
                 for [unroll_full] (c in range(NC)) {
                     var d = 0.0
-                    word_dot_into(wv, (pa.col0 + min(cb + uint(c), nct - 1u)) * xs, i, d)
+                    static_if (XHALF_RMS) {
+                        pair_dot_rms_into(wv, (pa.col0 + min(cb + uint(c), nct - 1u)) * xs, i, inv[c], d)
+                    } else {
+                        word_dot_into(wv, (pa.col0 + min(cb + uint(c), nct - 1u)) * xs, i, d)
+                    }
                     acc[c] += d
                 }
             } else {
                 var c = 0u
                 while (c < ncv) {
                     var d = 0.0
-                    word_dot_into(wv, xc0 + c * xs, i, d)
+                    static_if (XHALF_RMS) {
+                        pair_dot_rms_into(wv, xc0 + c * xs, i, inv[c], d)
+                    } else {
+                        word_dot_into(wv, xc0 + c * xs, i, d)
+                    }
                     acc[c] += d
                     c++
                 }
@@ -3271,7 +3296,11 @@ class template GkRouterGemv {
                 var v = acc[c]
                 col_total_into(c, 0u, v)
                 acc[c] = v
-                store_logit(e, pa.col0 + cb + c, acc[c] * inv[c])
+                static_if (XHALF_RMS) {
+                    store_logit(e, pa.col0 + cb + c, acc[c])
+                } else {
+                    store_logit(e, pa.col0 + cb + c, acc[c] * inv[c])
+                }
                 c++
             }
         }

@@ -100,13 +100,20 @@ there the same way (`tower_own_image` on every discrete seat).
 ### The block drafter is served from its home's image {#dflash-drafter-image}
 
 **A DFlash drafter (`dasllama_dflash.das`) is a weight carrier of its own: `DflashDrafter` goes live only through
-`load_dflash_drafter`, which maps the image of the lane the attach's home reads or mints it from the GGUF
-(`load_through_image` over `cache_via_image`: written beside the drafter file and mapped, or built in memory with the
-rail off).** The lanes are family tags, config-free - nothing but the file and the lane shapes their bytes:
+`load_dflash_drafter`, which maps the image of the lane the attach's home reads or mints it from the drafter's source
+(`load_through_image` over `cache_via_image`: written beside the source and mapped, or built in memory with the
+rail off).** The source is a `dflash` GGUF, or the folder a drafter's checkpoint ships as - `config.json` beside
+`model.safetensors`, read through the GGUF meta `hf_snapshot_meta` synthesizes
+(`ARCHITECTURE_ENGINE_FORMATS_MLX.md#mlx-snapshot-source`), so one loader walks both. A model's own checkpoint folder
+carries its drafter as the `dflash2` folder inside it (`pack_block_drafter`), and that drafter's image stands beside
+that folder, inside the model's. The lanes are family tags, config-free - nothing but the file and the lane shapes their bytes:
 `dflash-cpu`, `dflash-metal`, `dflash-vulkan`, `dflash-cuda`; a home's arm names its lane in its seams, and the CPU
 lane serves the CPU home alone.
 
-Each lane's planes are written once at mint, from the file's tensors:
+Each lane's planes are written once at mint, from the source's tensors. A tensor the source stores as floats (F32, F16,
+BF16 - a checkpoint folder's every plane) is a Q8_0 tensor to every lane: the mint quantizes it to the 34-byte blocks a
+Q8_0 file holds (`dflash_q8_blocks`: a block's scale its largest magnitude over 127, stored as a half), codebooks included.
+
 
 - `dflash-cpu`: the Q8_0 GEMV planes' 34-byte blocks verbatim in `blob`, the superblock ones transcoded into `kq` in
   disk order - the forms the CPU pass's GEMVs read.

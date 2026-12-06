@@ -12,6 +12,7 @@ require dasllama/dasllama_mint_only public
 require dasllama/dasllama_common   // Model / Session, the round's block seams, embed_row, mm_b_f
 require dasllama/dasllama_gpu_tier   // gpu_home_: the discrete home an attach serves
 require dasllama/dasllama_gguf     // the container reader (+ f16_to_f32 through its public re-export)
+require dasllama/dasllama_safetensors   // hf_snapshot, with_hf_snapshot: a drafter's folder read as its GGUF; DFLASH_ARCH
 require dasllama/dasllama_math     // reserve_resize
 require dasllama/dasllama_math_default   // matmul_kq: the CPU decode's K-quant plane GEMV over disk-order planes
 require dasllama/dasllama_convert   // quantize_q8_k_into_ptr, dequant_kq_plane_sb: the K-quant planes' activation rows and codebook rows
@@ -30,11 +31,11 @@ require daslib/random   // random_float: a sampled draft's draw off the session'
 require strings
 require math
 
-let DFLASH_ARCH = "dflash"
 let DFLASH_RING = 2048l       //! the context ring of a file that names no sliding window
 let DFLASH_PLAIN_DRAFTS = 3l   //! a drafter with no selector drafts this many a round by default: its fourth draft on lands too seldom for its verify row
 let DFLASH_ROUTED_DRAFTS = 5l   //! ... and any drafter over a trunk of routed experts this many: each verify row pays its own experts
 let DFLASH_HC_CUT = 0.5   //! the confidence cut a round over a hyper-connection trunk of routed experts runs where none is set (`dflash_round_cut`)
+let DFLASH_DEPTH_CUT = 0.25   //! ... and a round over any routed trunk where the seat applies the cut on the device: a row there costs its experts alone
 let DFLASH_MAX_BLOCK = 32l   //! the widest block a pass runs; a round verifies the first MTP_MAX_ROWS - 1 of its drafts
 let private DFLASH_FMTS = fixed_array(KqFmt.q8, KqFmt.k4, KqFmt.k5, KqFmt.k6, KqFmt.nv4)   //! the plane formats the CPU arm serves
 
@@ -252,6 +253,13 @@ struct DflashDeviceSeams {
     //! the last landed pass's candidate lists of `nd` draft rows from row `at`: [nd][k] ids (-1 an empty slot) and logits
     cands : function<(nd, at, k : int64; var cids : array<int64>; var cvals : array<float>) : bool>
     select_conf : bool = false                            //! a landed greedy `select_pass` leaves each pick's confidence in qs[0 .. nd) (`dflash_pick_conf`'s value)
+    //! a held greedy pass applies the round's cut on the device - its verify's live rows (`depth_cut` hands it the cut ahead of
+    //! `select_pass`) - so a cut round holds its pass like any other
+    select_depth : bool = false
+    depth_cut : function<(cut : float) : void>
+    //! the rows a tile of the home's verify holds, where its dense products run their rows a tile at a time: a default round's
+    //! anchor and drafts fill one, since a row past it runs every product a second tile over the same weights (0 = no tile)
+    verify_tile : int64 = 0l
 }
 
 //! a device arm's counters since the drafter attached: its passes and context commits with their wall, the passes whose top-k
@@ -734,9 +742,17 @@ def dflash_confidence_set() : bool => g_dflash_confidence_set
 [arch(at="../ARCHITECTURE_GPU_MTP_ACCEPT.md#dflash-confidence-cut")]
 def dflash_round_cut(t : Model) : float {
     return g_dflash_confidence if (g_dflash_confidence_set)
+    //! a seat that applies the cut on the device runs it over every routed trunk: a verify row pays its own experts
+    return DFLASH_DEPTH_CUT if (dflash_device_depth() && t.config.n_expert > 0l)
     let lands = !g_dflash_dev_on || dev_seams().select_conf
     return hc_routed_trunk(t) && lands ? DFLASH_HC_CUT : 0.0
 }
+
+//! the attached device seat applies a round's cut on the device (`DflashDeviceSeams.select_depth`)
+def dflash_device_depth() : bool => g_dflash_dev_on && dev_seams().select_depth
+
+//! the rows a tile of the attached home's verify holds (`DflashDeviceSeams.verify_tile`), 0 where it has none
+def dflash_verify_tile() : int64 => g_dflash_dev_on ? dev_seams().verify_tile : 0l
 
 //! a pick's confidence: its share of the softmax over its position's `n` scored slots (an empty slot adds nothing)
 def dflash_pick_conf(scores : array<float>; n, pick : int64) : float {
@@ -767,12 +783,56 @@ def private refuse(var dr : DflashDrafter; why : string) : bool {
     return false
 }
 
-//! the index in `DFLASH_FMTS` of the format disk type `gt` serves as (-1 = none)
+//! the index in `DFLASH_FMTS` of the format disk type `gt` serves as (-1 = none): its own member's, a float type's Q8_0
 def private dflash_fmt_index(gt : int) : int {
+    let served = ggml_float_type(gt) ? GGML_TYPE_Q8_0 : gt
     for (f, i in DFLASH_FMTS, count()) {
-        return i if (kq_ggml_type(f) == gt)
+        return i if (kq_ggml_type(f) == served)
     }
     return -1
+}
+
+//! tensor `name`'s floats quantized a block of 32 into `quants` and `scales`: the scale the block's largest magnitude over 127,
+//! each quant the value over that scale, rounded
+[mint_only(description = "this converts a drafter tensor a file stores as floats into Q8_0 quants and their scales")]
+def private dflash_q8_quantize(m : GGUFMeta; bytes : array<uint8> | #; name : string; @exact_size var quants : array<int8>;
+                               @exact_size var scales : array<float>) {
+    let n = m.tensors[gguf_find_tensor(m, name)].n_elem
+    var @exact_size vals : array<float>
+    vals |> reserve_resize(n)
+    quants |> reserve_resize(n)
+    scales |> reserve_resize(n / Q8_BLOCK_ELEMS)
+    gguf_read_tensor_f32(m, bytes, name, vals, 0l, n)
+    quantize_q8_0_into(vals, n, quants, scales, 0l, 0l)
+    delete vals
+}
+
+//! tensor `name`'s Q8_0 blocks into `raw`: the file's own where it stores them, else its floats quantized
+//! (`dflash_q8_quantize`), each block's scale stored as a half ahead of its 32 quants
+[mint_only(root = true, description = "this mints a drafter tensor a file stores as floats into Q8_0 blocks")]
+def private dflash_q8_blocks(m : GGUFMeta; bytes : array<uint8> | #; name : string; var raw : array<uint8>) {
+    let ti = gguf_find_tensor(m, name)
+    if (!ggml_float_type(m.tensors[ti].ggml_type)) {
+        gguf_read_tensor_raw(m, bytes, name, raw)
+        return
+    }
+    let n = m.tensors[ti].n_elem
+    var @exact_size quants : array<int8>
+    var @exact_size scales : array<float>
+    dflash_q8_quantize(m, bytes, name, quants, scales)
+    raw |> reserve_resize(n / Q8_BLOCK_ELEMS * Q8_BLOCK_BYTES)
+    unsafe {
+        var dst = addr(raw[0])
+        let qp = addr<uint8 const?>(quants[0])
+        for (b in range64(n / Q8_BLOCK_ELEMS)) {
+            let half = uint(f32_to_f16(scales[b]))
+            dst[b * Q8_BLOCK_BYTES] = uint8(half & 0xffu)
+            dst[b * Q8_BLOCK_BYTES + 1l] = uint8(half >> 8u)
+            memcpy(dst + b * Q8_BLOCK_BYTES + 2l, qp + b * Q8_BLOCK_ELEMS, Q8_BLOCK_ELEMS)
+        }
+    }
+    delete quants
+    delete scales
 }
 
 //! why site `name` of disk type `gt` is refused: the type, the `KqFmt` member it is where one is, the formats the drafter serves
@@ -919,7 +979,7 @@ def private plan_w(var dr : DflashDrafter; var sz : DflashSizing; m : GGUFMeta; 
     }
     let off = long_length(dr.blob)
     var raw : array<uint8>
-    gguf_read_tensor_raw(m, bytes, name, raw)
+    dflash_q8_blocks(m, bytes, name, raw)
     dr.blob |> push_from(raw)
     delete raw
     return DflashW(fmt = fmt, off = off)
@@ -932,7 +992,7 @@ def private dflash_book_w(var dr : DflashDrafter; m : GGUFMeta; bytes : array<ui
     if (fmt == KqFmt.q8) {
         let off = long_length(dr.book_q)
         var raw : array<uint8>
-        gguf_read_tensor_raw(m, bytes, name, raw)
+        dflash_q8_blocks(m, bytes, name, raw)
         dr.book_q |> push_from(raw)
         delete raw
         return off
@@ -949,10 +1009,34 @@ def private dflash_book_w(var dr : DflashDrafter; m : GGUFMeta; bytes : array<ui
 
 //! The discrete homes' device form of GEMV tensor `name` ([rows][k], format `fmt`, per-tensor `scale`), the one writer of the
 //! Vulkan and CUDA lanes, appended to its format's planes: a Q8_0 tensor split off the file's blocks (`q8_repack`) into `dq` /
-//! `ds`, a superblock tensor transcoded alone and gathered row-major in disk order into `kq`; its first device block back
+//! `ds`, a float tensor quantized straight into them, a superblock tensor transcoded alone and gathered row-major in disk order into `kq`; its first device block back
 [mint_only(root = true, description = "this mints a DFlash drafter tensor's discrete-home device form")]
 def private dflash_dev_w(var dr : DflashDrafter; m : GGUFMeta; bytes : array<uint8> | #; name : string; fmt : KqFmt; k, rows : int64;
                          scale : float) : int64 {
+    if (fmt == KqFmt.q8 && ggml_float_type(m.tensors[gguf_find_tensor(m, name)].ggml_type)) {
+        //! a float source quantized straight into the two planes: the quants as they are, each scale as a half
+        var @exact_size quants : array<int8>
+        var @exact_size scales : array<float>
+        dflash_q8_quantize(m, bytes, name, quants, scales)
+        let base = long_length(dr.dq) / Q8_BLOCK_ELEMS
+        let q0 = long_length(dr.dq)
+        dr.dq |> ensure_capacity(q0 + long_length(quants))
+        dr.dq |> resize(q0 + long_length(quants))
+        let s0 = long_length(dr.ds)
+        dr.ds |> ensure_capacity(s0 + long_length(scales) * 2l)
+        dr.ds |> resize(s0 + long_length(scales) * 2l)
+        unsafe {
+            memcpy(addr(dr.dq[q0]), addr(quants[0]), long_length(quants))
+        }
+        for (sc, b in scales, count()) {
+            let half = uint(f32_to_f16(sc))
+            dr.ds[s0 + int64(b) * 2l] = uint8(half & 0xffu)
+            dr.ds[s0 + int64(b) * 2l + 1l] = uint8(half >> 8u)
+        }
+        delete quants
+        delete scales
+        return base
+    }
     if (fmt == KqFmt.q8) {
         var raw : array<uint8>
         gguf_read_tensor_raw(m, bytes, name, raw)
@@ -1223,29 +1307,48 @@ var private g_dflash_mints = 0l
 //! the drafter mints this process ran: a load that maps its image adds none
 def dflash_mints() : int64 => g_dflash_mints
 
-//! The drafter at `path` minted for `lane` straight from the GGUF, owning its planes; `ok` false names why it refused
+//! the drafter's meta read and its planes planned off source meta `m` for `dr`'s lane
+def private mint_from_meta(var dr : DflashDrafter; m : GGUFMeta; bytes : array<uint8> | #) {
+    return if (!read_meta(dr, m, bytes))
+    var sz = DflashSizing()
+    if (dr.lane == DFLASH_LANE_METAL) {
+        size_metal_kq_planes(dr, dflash_sizing(m, bytes, dr.lane))
+    }
+    plan_planes(dr, sz, m, bytes)
+}
+
+//! The drafter at `path` minted for `lane` straight from its source - a `dflash` GGUF, or the folder a drafter's checkpoint
+//! ships as (`config.json` beside its safetensors, read through the GGUF meta `hf_snapshot_meta` synthesizes) - owning its
+//! planes; `ok` false names why it refused
 def private mint_dflash_drafter(path, lane : string) : DflashDrafter {
     g_dflash_mints++
     var dr <- DflashDrafter(ok = true, lane = lane)
-    let read = gguf_header_read(path) $(m; bytes) {
-        return if (!read_meta(dr, m, bytes))
-        var sz = DflashSizing()
-        if (lane == DFLASH_LANE_METAL) {
-            size_metal_kq_planes(dr, dflash_sizing(m, bytes, lane))
+    var read = false
+    if (hf_snapshot(path)) {
+        try {
+            with_hf_snapshot(path) $(m; bytes) {
+                mint_from_meta(dr, m, bytes)
+                read = true
+            }
+        } recover {
+            read = false
         }
-        plan_planes(dr, sz, m, bytes)
+    } else {
+        read = gguf_header_read(path) $(m; bytes) {
+            mint_from_meta(dr, m, bytes)
+        }
     }
     if (!read && dr.ok) {
-        refuse(dr, "cannot read {path} as a GGUF")
+        refuse(dr, "cannot read {path} as a drafter GGUF or a drafter's checkpoint folder")
     }
     return <- dr
 }
 
 //! The drafter at `path` served from its `lane` image (`ARCHITECTURE_IMAGE_GPU_PLANES.md#dflash-drafter-image`): the lane's
-//! `.dlim` beside the file maps, else the mint builds it from the GGUF - written beside the file, in memory with the rail
-//! off - and serves that image; a refused file comes back owning nothing, `ok` false naming why
+//! `.dlim` beside the file or folder maps, else the mint builds it from that source - written beside it, in memory with the
+//! rail off - and serves that image; a refused source comes back owning nothing, `ok` false naming why
 def load_dflash_drafter(path : string; lane : string = DFLASH_LANE_CPU) : DflashDrafter {
-    return <- load_through_image(path, lane, "dflash drafter", "source drafter gguf", type<DflashDrafter>, $(img : string; var out : DflashDrafter) {
+    return <- load_through_image(path, lane, "dflash drafter", "source drafter", type<DflashDrafter>, $(img : string; var out : DflashDrafter) {
         var dr <- mint_dflash_drafter(path, lane)
         if (!dr.ok) {
             out <- dr   // nolint:PERF030 - `out` is the load's fresh carrier
@@ -1285,6 +1388,15 @@ def private dflash_release(uid : uint64) {
 //! The facade's spellings: attach the block drafter at `path` to `t` ("" = attached, else why not), detach the process's,
 //! and whether one is attached to `t`
 def attach_block_drafter_(t : Model; path : string) : string => attach_dflash_drafter(t, path)
+
+let DFLASH_PACK_FOLDER = "dflash2"   //! the folder a model's checkpoint folder ships its own block drafter in
+
+//! the block drafter the checkpoint folder at `model_path` ships - its `dflash2` folder, a `config.json` beside the weights - else ""
+def pack_block_drafter_(model_path : string) : string {
+    return "" if (!hf_snapshot(model_path))
+    let folder = path_join(model_path, DFLASH_PACK_FOLDER)
+    return hf_snapshot(folder) ? folder : ""
+}
 
 def detach_block_drafter_() {
     detach_dflash_drafter()
@@ -1578,9 +1690,14 @@ def private dflash_capture_rows(var s : Session; img : array<float>; rows, pos0 
     q.caps_pos0 = pos0
 }
 
-//! the drafts a round asks for where no depth is set: the block's, under the cap of a selector-less drafter or a routed trunk
+//! the drafts a round asks for where no depth is set: the block's, under the cap of a selector-less drafter, a routed trunk or
+//! the home's verify tile
 def private dflash_default_drafts(t : Model; dr : DflashDrafter) : int64 {
-    let cap = !dr.v2 ? DFLASH_PLAIN_DRAFTS : t.config.n_expert > 0l ? DFLASH_ROUTED_DRAFTS : dr.nblock - 1l
+    //! a routed trunk drafts the block whole where the seat's device cut drops the rows a round's doubtful drafts would pay for
+    let tile = dflash_verify_tile()
+    let whole = tile > 0l ? min(dr.nblock - 1l, tile - 1l) : dr.nblock - 1l   //! the block's drafts, the anchor and they one tile of the verify at most
+    let routed = dflash_device_depth() ? whole : DFLASH_ROUTED_DRAFTS
+    let cap = !dr.v2 ? DFLASH_PLAIN_DRAFTS : t.config.n_expert > 0l ? routed : whole
     return min(dr.nblock - 1l, cap)
 }
 
@@ -2216,7 +2333,7 @@ def private dflash_block_draft_given(t : Model; var s : Session; tok, pos, k : i
     verify(!given || (!g_dflash_dev_on && draft_temp <= 0.0 && long_length(given_cids) == nd * dr.topk && long_length(given_cvals) == nd * dr.topk),
         "dasLLAMA: a block's taped candidate lists replay on the CPU arm's greedy selector, [drafts][topk] each")
     let cut = soft ? 0.0 : dflash_round_cut(t)
-    if (g_dflash_dev_on && invoke(dev_seams().selects, soft) && (cut <= 0.0 || dev_seams().select_conf)) {   // a home whose selector lands no confidence leaves a cut round to the host's walk
+    if (g_dflash_dev_on && invoke(dev_seams().selects, soft) && (cut <= 0.0 || dev_seams().select_conf || dev_seams().select_depth)) {   // a home whose selector lands no confidence leaves a cut round to the host's walk
         return dflash_device_select(t, s, dr, *q, tok, pos, rows, nd, soft, draft_temp, t0, landed, cut)
     }
     var logits, hsel : array<float>
@@ -2277,7 +2394,11 @@ def private dflash_device_select(t : Model; var s : Session; dr : DflashDrafter;
     let span = ring_span(q, pos, rows, g_dflash.window)
     var cids : array<int64>
     var qs : array<float>
-    let lands = landed || cut > 0.0   // a cut round reads its picks' confidences before its verify
+    let depth = dev_seams().select_depth   //! the seat cuts on the device: the round holds its pass
+    if (depth) {
+        invoke(dev_seams().depth_cut, cut)
+    }
+    let lands = landed || (cut > 0.0 && !depth)   // a cut round reads its picks' confidences before its verify
     let got = invoke(dev_seams().select_pass, t, dr, s.uid, tok, pos, rows, nd, span.lo, span.nctx, q.valid_lo, !lands && !sel_wanted(s), !lands && !sel_ask_reads_drafts(s), draft_temp,
         s.rng, s.mtp_vbatch, cids, qs)
     if (got == DflashSelect.failed) {
@@ -2302,6 +2423,17 @@ def private dflash_device_select(t : Model; var s : Session; dr : DflashDrafter;
     return kept
 }
 
+//! the drafts of a landed round's `nd` (`vbatch[1 ..]`) no verify row ran: a cut applied on the device lands the drafts past
+//! its kept depth as -1 (`DflashDeviceSeams.select_depth`)
+[arch(at="../ARCHITECTURE_GPU_MTP_ACCEPT.md#dflash-device-depth")]
+def dflash_unverified(vbatch : array<int64>; nd : int64) : int64 {
+    var n = 0l
+    for (r in range64(nd)) {
+        n += vbatch[r + 1l] < 0l ? 1l : 0l
+    }
+    return n
+}
+
 //! the round's land, after its verify: a held pass's picks into `s.mtp_vbatch[1 ..]` (a failed one's as -1, which the walk
 //! accepts none of), then the round's drafts onto the record; once a draft, a second call lands nothing
 [no_env]
@@ -2320,6 +2452,7 @@ def private dflash_land(var s : Session) {
                 s.mtp_vbatch[r + 1l] = -1l
             }
         } else {
+            s.mtp_drafted -= dflash_unverified(s.mtp_vbatch, nd)   //! the round drafted the ones its verify ran
             if (g_dflash_held_soft) {
                 let topk = g_dflash.topk
                 for (r in range64(nd)) {

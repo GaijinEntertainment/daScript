@@ -394,9 +394,6 @@ def private tower_mark_staging_dev(var st; dev : TowerDev) {
 
 let TOWER_KQ_MIXED = -1   //! a kq lane's `kq_fmt` where its K-quant seats mix
 
-//! a float disk type: a tensor the kq lane holds no plane of its own for
-def tower_float_type(gt : int) : bool => gt == GGML_TYPE_F32 || gt == GGML_TYPE_F16 || gt == GGML_TYPE_BF16
-
 //! the seats' one K-quant member (a `KqFmt` slot), `q8` where every seat is Q8_0, TOWER_KQ_MIXED where the K-quant seats mix
 def tower_kq_lane_fmt(seats : array<int64>) : int {
     var fmt = int(KqFmt.q8)
@@ -419,7 +416,7 @@ def tower_kq_lane_name(kq_fmt : int) : string => kq_fmt != TOWER_KQ_MIXED ? "{kq
 //! with `floats_q8` the q8 slot for a float tensor the lane quantizes; any other type panics under `who`, `pin` the knob that dequantizes it
 def tower_kq_seat_fmt(m : GGUFMeta; name : string; width : int64; floats_q8 : bool; who, pin : string) : KqFmt {
     let gt = gguf_tensor_type(m, name)
-    return KqFmt.q8 if (floats_q8 && tower_float_type(gt))
+    return KqFmt.q8 if (floats_q8 && ggml_float_type(gt))
     let f = kq_fmt_row_ok(kq_fmt_of(gt), width)   // the tag kq_tag reads, without its q8-rail demotion note: the lane refuses a demoted row
     let served = f == KqFmt.q8 ? gt == GGML_TYPE_Q8_0 : (kq_sb(f) && f != KqFmt.nv4)
     if (!served) {

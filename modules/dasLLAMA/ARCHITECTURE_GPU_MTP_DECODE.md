@@ -197,24 +197,24 @@ crossover moves on n and d, which is why the M5 classifier takes the slower form
 ### The fused fat chain {#metal-fat-chain}
 
 **On a model whose every trunk layer the fat family serves, the single row's layer has no seam
-dispatch: the norms ride the GEMV prologues, the adds the GEMV epilogues.** `fat_chain_ok`
-(`dasllama/dasllama_metal_decode.das`) admits a model when every layer's dense sites are iq4xs
-planes within the fat stash - the attention's q, k, v and wo, the deltanet's qkv, z, out and a
+dispatch: the norms ride the GEMV prologues, the adds the GEMV epilogues.** `metal_fat_chain_why`
+(`dasllama/dasllama_metal_decode.das`) admits a model when every layer's dense sites are planes of
+the fat family's members within the stash - the attention's q, k, v and wo, the deltanet's qkv, z, out and a
 [beta | alpha] pair stored contiguously (one slot of twice the rank's rows, `StepRes.dn_ba_rows`
 set so the recurrent stages read alpha past beta), the shared expert's or the dense FFN's three
 under the silu act - on a plain pre-norm layer: no sandwich norms, hyper-connections, per-layer
 embeddings, gemma-4 dense branch, output bias or scale, and a routed block only with a gated
 shared expert. `StepRes.fat` holds the verdict for a one-row, non-draft step with no knockout under
-`DASLLAMA_METAL_KQ_FAT` at 2 (`ARCHITECTURE_GPU_QUANT_PLANES.md#metal-kq-fat-gemv`). The layer
-then runs: q, k and v (or qkv, z and [beta | alpha]) as one `N` dispatch over the residual stream
-under the attention norm; the attention stages as before, the deltanet's conv, delta rule and
+`DASLLAMA_METAL_KQ_FAT` at 2 (`ARCHITECTURE_GPU_QUANT_PLANES.md#metal-kq-fat-gemv`), and at 3 for a two-row verify too where `metal_fat_rows_why` is empty: the same chain, its `N`, `A` and `NX` dispatches the row-grid family's over both rows (`#metal-row-grid-gemv` there; `enc_fat_out`, `enc_fat_act`), the NextN head's layer after it on the seamed chain. The layer
+then runs: q, k and v (or qkv, z and [beta | alpha]) as one `N` dispatch a format over the residual stream
+under the attention norm (`enc_fat_norm_site`); the attention stages as before, the deltanet's conv, delta rule and
 gated out-norm as one dispatch a value head (`MetalDnStepFused`: 4 ds lanes, the head's q, k
 and v channels convolved, activated and L2-normed into the stash with `GkDnConv`'s arithmetic,
 the scan's lane map over the stash, the gate over the stash's o column - each phase's values the
 separate kernels' bit for bit; the history advance stays beside it); wo (or the deltanet out)
 as one `A` dispatch adding onto the stream in place; the router over the stream under the FFN
-norm in its own prologue (`MetalMoeRouterN`, `GkRouterGemv` under `NORM` - the weighted row,
-the inverse at the store) beside - not after - the shared expert's gate and up, one `NX` dispatch
+norm in its own prologue (`MetalMoeRouterHalfN`, `GkRouterGemv` under `NORM` and `XHALF_RMS` - an
+element under the weight row and the rms, rounded to a half, on the blob's f16 rows; a router in the file's format reads the `NX` dispatch's stored row) beside - not after - the shared expert's gate and up, one `NX` dispatch
 under the same norm whose act lands in the shared panel and whose normed row lands in the norm
 scratch the routed gather reads; the select; the routed gate and up with the act in one dispatch
 (`MetalMoeGemvGuIq4xs`: a simdgroup's row pair of both stacks, silu(gate) x up into the gate

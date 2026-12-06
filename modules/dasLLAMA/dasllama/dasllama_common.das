@@ -190,6 +190,7 @@ struct Config {
     // MTP/NextN (qwen35 family -MTP files): block_count includes the appended draft block(s).
     // n_layers stays the TRUNK count everywhere; the MTP block lives at layer index n_layers.
     n_layer_nextn : int64 = 0          // 0 = no MTP block; 1 = single NextN head (only value supported)
+    nextn_h_pre_norm : bool = false    //! the NextN head norms the trunk's hidden as it stands BEFORE the final norm (`{arch}.nextn_hidden_pre_norm`); off: after it
     pooling : int64 = POOLING_MEAN     //! how `embed` reads the hidden rows: the file's `{arch}.pooling_type` (GGUF: 1 mean, 2 cls, 3 last), mean where the file carries none
     // qwen4exp (Qwen3.8-Flash-Next): the residual is hc_count parallel streams, mixed into every block's input and
     // scattered back after it (hyper-connections); the mixers carry the norms (no attn_norm / ffn_norm / output_norm
@@ -1895,7 +1896,9 @@ struct Model {
     ple_model_f16 : bool = false
     router16blob : array<uint16>
     router_f16 : bool = false   //! the router rows ride `router16blob` alone, in the device plane's layout (`router_half_at`): `router_off` and `shexp_gate_off` are -1
-    // the Vulkan home's indexer projection rows as halves, a slot an indexer layer: its key rows, then its query heads' rows
+    router_fmt : array<KqFmt>   //! a routed layer's router format where the file quantizes the router and the Metal blob keeps it as stored (`router_kq`); empty elsewhere
+    router_offs : array<int64>  //! ... and the layer's slot in that format's planes: the experts' rows, then the gate row (-1 = a layer with no router)
+    // the indexer's projection rows as halves on the Vulkan home and in the Metal blob, a slot an indexer layer: its key rows, then its query heads' rows
     qsa16blob : array<uint16>
     // Native K-quant planes, by int(KqFmt), valid when kquant_native; the matching *_fmt tag says which pair a weight indexes.
     @safe_when_uninitialized kq : KqPlanes[KQ_FMT_COUNT]
@@ -2095,9 +2098,9 @@ struct Model {
     ple_nconv_off : int64 = -1      // fblob: hc x dim
     ple_conv_off : int64 = -1       // fblob: (hc x dim) x conv_kernel, taps contiguous per channel
     // qwen4exp QSA indexer (config.indexer_n_head > 0): f32 in fblob, attention layers only
-    idx_q_offs : array<int64>       // per layer [ (n_head x head_size) x dim ], -1 on recurrent layers
-    idx_k_offs : array<int64>       // per layer [ head_size x dim ]
-    idx_qn_offs : array<int64>      // per layer [head_size]
+    idx_q_offs : array<int64>       // per layer [ (n_head x head_size) x dim ], -1 on recurrent layers and in the Metal blob
+    idx_k_offs : array<int64>       // per layer [ head_size x dim ], -1 where idx_q_offs is
+    idx_qn_offs : array<int64>      // per layer [head_size], -1 on recurrent layers: the indexer layers' mark
     idx_kn_offs : array<int64>      // per layer [head_size]
     qsa_ratio : array<int64>        // {arch}.attention.compress_ratios per layer (0 = dense)
     // vulkan-flavor bake (dasllama_image): the GPU walk's gathered device-layout planes + the
@@ -2116,6 +2119,10 @@ struct Model {
     image_map : void?
     image_bytes : uint64
 }
+
+//! the router rows ride their file format's planes (`Model.router_fmt`, `router_offs`), as a pack that quantizes the router stores
+//! them: no `fblob` row and no `router16blob` half holds one
+def router_kq(t : Model) : bool => !empty(t.router_offs)
 
 // ===== prepared-image backing =====
 
@@ -2773,6 +2780,9 @@ def apply_box_profile_runtime_at(ppath : string) {   // nolint:STYLE038 — a fl
     apply_i64_knob(rt, "metal_split_k_tgs_base") $(v) { set_metal_split_k_tgs_base(v) }
     apply_i64_knob(rt, "metal_devw_min_tgs") $(v) { set_metal_devw_min_tgs(v) }
     apply_i64_knob(rt, "metal_split_k_tgs_hmm") $(v) { set_metal_split_k_tgs_hmm(v) }
+    apply_i64_knob(rt, "metal_attn_tile_tgs") $(v) { set_metal_attn_tile_tgs(v) }
+    apply_i64_knob(rt, "metal_attn_tilepk_tgs") $(v) { set_metal_attn_tilepk_tgs(v) }
+    apply_i64_knob(rt, "metal_attn_all_tgs") $(v) { set_metal_attn_all_tgs(v) }
     apply_i64_knob(rt, "vk_split_k_tgs") $(v) { set_vk_split_k_tgs(v) }
     apply_i64_knob(rt, "vk_alt_stamps") $(v) { set_vk_alt_stamps(v) }
     apply_i64_knob(rt, "cud_split_k_tgs") $(v) { set_cud_split_k_tgs(v) }
@@ -3161,6 +3171,7 @@ struct KVPool {
     vdt : KVDtype
     nblobs : int64               // owning layers (shared-KV layers alias — see blob_of)
     capacity_groups : int64      // groups each blob currently holds (grows geometrically)
+    reserve_groups : int64       //!< groups the blobs' address room holds (`kv_pool_reserve`): growth up to it moves no blob
     blob_of : array<int64>       // layer -> owning blob index (shared layers -> their source's)
     krow_bytes : array<int64>    // per blob: one position row's K bytes
     vrow_bytes : array<int64>
@@ -4215,6 +4226,31 @@ def public set_metal_devw_min_tgs(v : int64) {
 
 def public metal_devw_min_tgs : int64 => g_metal_devw_min_tgs
 
+//! The threadgroups a step's tile-form attention dispatch is cut to, a count a stamp (plain tile, packed tile, all-queries):
+//! the piece count times the grid's other dimensions lands at or under it. 0 keeps a piece a 64-key step, 128 pieces at
+//! most. Read per step, not cached.
+var private g_metal_attn_tile_tgs = 0l
+var private g_metal_attn_tilepk_tgs = 0l
+var private g_metal_attn_all_tgs = 0l
+
+def public set_metal_attn_tilepk_tgs(v : int64) {
+    set_raced_knob(g_metal_attn_tilepk_tgs, v, 0l, "set_metal_attn_tilepk_tgs")
+}
+
+def public metal_attn_tilepk_tgs : int64 => g_metal_attn_tilepk_tgs
+
+def public set_metal_attn_tile_tgs(v : int64) {
+    set_raced_knob(g_metal_attn_tile_tgs, v, 0l, "set_metal_attn_tile_tgs")
+}
+
+def public metal_attn_tile_tgs : int64 => g_metal_attn_tile_tgs
+
+def public set_metal_attn_all_tgs(v : int64) {
+    set_raced_knob(g_metal_attn_all_tgs, v, 0l, "set_metal_attn_all_tgs")
+}
+
+def public metal_attn_all_tgs : int64 => g_metal_attn_all_tgs
+
 //! The dev-W half tile's split-K knee, read as `metal_split_k_tgs` is: a dequantized panel tile over a long K splits its walk.
 //! 0 keeps the half tiles whole. CACHED at metal_prefill_init.
 var private g_metal_split_k_tgs_hmm = 64l
@@ -4737,20 +4773,29 @@ def create_kv_pool_(c : Config; page_rows : int64; kdt_asked, vdt_asked : KVDtyp
     return <- p
 }
 
-let KV_POOL_RESERVE_BYTES = 4l * 1024l * 1024l * 1024l
+let KV_POOL_COMMIT_RESERVE_BYTES = 4l * 1024l * 1024l * 1024l   //! the reserve's cap where address room is charged as it is reserved
 
-//! Reserve address room for `positions` cached positions, up to KV_POOL_RESERVE_BYTES: growth inside the
-//! reserve moves no blob. The reserve is untouched memory - pages commit as groups are written.
+//! the groups a reserve for `positions` cached positions holds: all of them, cut to `KV_POOL_COMMIT_RESERVE_BYTES` of
+//! room where reserving `commits` it
+[arch(at="../ARCHITECTURE_ENGINE_SERVING.md#kv-pool-reserve")]
+def kv_reserve_groups(positions, page_rows, group_bytes : int64; commits : bool) : int64 {
+    let groups = (positions + page_rows - 1l) / page_rows
+    return commits ? min(groups, KV_POOL_COMMIT_RESERVE_BYTES / group_bytes) : groups
+}
+
+//! Reserve address room for `positions` cached positions: growth inside the reserve moves no blob. The reserve is
+//! untouched memory - pages commit as groups are written.
+[arch(at="../ARCHITECTURE_ENGINE_SERVING.md#kv-pool-reserve")]
 def kv_pool_reserve(var p : KVPool; positions : int64) {
     var group_bytes = 0l
     for (kb, vb in p.krow_bytes, p.vrow_bytes) {
         group_bytes += (kb + vb) * p.page_rows
     }
     return if (group_bytes <= 0l)
-    let groups = min((positions + p.page_rows - 1l) / p.page_rows, KV_POOL_RESERVE_BYTES / group_bytes)
+    p.reserve_groups = kv_reserve_groups(positions, p.page_rows, group_bytes, get_platform_name() == "windows")
     for (b in range64(p.nblobs)) {
-        p.kblobs[b] |> reserve(groups * p.page_rows * p.krow_bytes[b])
-        p.vblobs[b] |> reserve(groups * p.page_rows * p.vrow_bytes[b])
+        p.kblobs[b] |> reserve(p.reserve_groups * p.page_rows * p.krow_bytes[b])
+        p.vblobs[b] |> reserve(p.reserve_groups * p.page_rows * p.vrow_bytes[b])
     }
 }
 
@@ -4765,12 +4810,13 @@ def private kv_blob_grow(@exact_size var blob : array<uint8>; need : int64) {
     kv_bytes_start(blob, had, need)
 }
 
-// Double the pool's group capacity. Every blob resizes IN PLACE — a hoisted cache pointer would
-// dangle, which is why kv_ensure runs at the top of the forward entries, before any hoist.
+// Double the pool's group capacity, stopping at the reserve while under it. Every blob resizes IN PLACE — a hoisted
+// cache pointer would dangle, which is why kv_ensure runs at the top of the forward entries, before any hoist.
 [cold_path]   // doubling growth: amortized O(1) per page, and never on a flat session
 def private kv_pool_grow(var p : KVPool) {
     let oldcap = p.capacity_groups
-    let newcap = oldcap <= 0l ? 4l : oldcap * 2l
+    let twice = oldcap <= 0l ? 4l : oldcap * 2l
+    let newcap = oldcap < p.reserve_groups ? min(twice, p.reserve_groups) : twice
     for (b in range64(p.nblobs)) {
         kv_blob_grow(p.kblobs[b], newcap * p.page_rows * p.krow_bytes[b])
         kv_blob_grow(p.vblobs[b], newcap * p.page_rows * p.vrow_bytes[b])
@@ -6412,7 +6458,7 @@ def forward(t : Model; var s : Session; token, pos : int64) {   // nolint:STYLE0
         rms_at(s.xb, t, t.rms_final_off, s.x, dim)
     }
     if (c.n_layer_nextn > 0l) {   // stash h_nextn for the MTP draft head
-        mtp_stash_carry_row(t, s, s.hc_res, 0l, pos + 1l)
+        mtp_stash_carry_row(t, s, s.hc_res, 0l, s.x, 0l, pos + 1l)
     }
     let cls_fmt = c.shared_weights ? t.emb_fmt : t.wcls_fmt
     let tied_f32 = c.shared_weights && !t.cls_q8 && cls_fmt == KqFmt.q8
@@ -6431,27 +6477,37 @@ def forward(t : Model; var s : Session; token, pos : int64) {   // nolint:STYLE0
     prof_add("final", ts_final)
 }
 
-//! The draft head's carry width: the trunk's post-norm hidden, or under hyper-connections the wide
+//! The draft head's carry width: the trunk's hidden, or under hyper-connections the wide
 //! residual before the head mixer (the head norms its streams itself)
 def mtp_h_dim(c : Config) : int64 => c.hyper_conn ? hc_dim(c) : c.dim
 
-//! Stash the carry from row `row` of a residual image (`wide` = hc_res / hc_res_b) or from s.xb (the
-//! post-norm hidden the caller just produced), and mark its position
-def private mtp_stash_carry_row(t : Model; var s : Session; wide : array<float>; row, pos1 : int64) {
+//! The trunk's carry to the draft head is its residual row before the final norm (`Config.nextn_h_pre_norm`), not the normed
+//! hidden; a hyper-connection carry is the wide residual either way
+def mtp_carry_pre(c : Config) : bool => c.nextn_h_pre_norm && !c.hyper_conn
+
+//! Stash the carry and mark its position: row `row` of a residual image (`wide` = hc_res / hc_res_b) under hyper-connections,
+//! the residual row at `res[roff..]` where the head reads the pre-norm hidden (`mtp_carry_pre`), else s.xb (the post-norm
+//! hidden the caller just produced)
+def private mtp_stash_carry_row(t : Model; var s : Session; wide : array<float>; row : int64; res : array<float>; roff, pos1 : int64) {
     let c = t.config
     if (c.hyper_conn) {
         copy_floats(wide, row * hc_dim(c), s.mtp_h, 0l, hc_dim(c))
+    } elif (mtp_carry_pre(c)) {
+        copy_floats(res, roff, s.mtp_h, 0l, c.dim)
     } else {
         copy_floats(s.xb, 0l, s.mtp_h, 0l, c.dim)
     }
     s.mtp_h_pos1 = pos1
 }
 
-//! The verify's row-0 carry (= h_pos): the wide residual row under hyper-connections, else the normed hidden at `normed[noff..]`
+//! The verify's row-0 carry (= h_pos): the wide residual row under hyper-connections, the residual row 0 of `s.x_b` where the
+//! head reads the pre-norm hidden, else the normed hidden at `normed[noff..]`
 def private mtp_h0_from_row(t : Model; var s : Session; normed : array<float>; noff : int64) {
     let c = t.config
     if (c.hyper_conn) {
         copy_floats(s.hc_res_b, 0l, s.mtp_h0, 0l, hc_dim(c))
+    } elif (mtp_carry_pre(c)) {
+        copy_floats(s.x_b, 0l, s.mtp_h0, 0l, c.dim)
     } else {
         copy_floats(normed, noff, s.mtp_h0, 0l, c.dim)
     }
@@ -7042,9 +7098,13 @@ def private mtp_prefill_warm(t : Model; var s : Session; tokens : array<int64>; 
                 embed_row(t, tokens[p + 1l], unsafe(addr(s.x[0])))
                 rms_at(s.xb, t, t.mtp_enorm_off, s.x, dim)
                 copy_floats(s.xb, 0l, s.mtp_cat_b, p * 2l * dim, dim)
-                rms_at(s.xb, t, t.rms_final_off, s.x_b, p * dim, dim)   // h_{start_pos+p}
-                copy_floats(s.xb, 0l, s.x, 0l, dim)
-                rms_at(s.xb, t, t.mtp_hnorm_off, s.x, dim)
+                if (mtp_carry_pre(c)) {   //! the head's hnorm over the residual row itself
+                    rms_at(s.xb, t, t.mtp_hnorm_off, s.x_b, p * dim, dim)
+                } else {
+                    rms_at(s.xb, t, t.rms_final_off, s.x_b, p * dim, dim)   // h_{start_pos+p}
+                    copy_floats(s.xb, 0l, s.x, 0l, dim)
+                    rms_at(s.xb, t, t.mtp_hnorm_off, s.x, dim)
+                }
                 copy_floats(s.xb, 0l, s.mtp_cat_b, p * 2l * dim + dim, dim)
             }
             mm_b_f(s, s.x_b, t, t.mtp_ehproj_fmt, t.mtp_ehproj_off, s.mtp_cat_b, 2l * dim, dim, npos - 1l)
@@ -7443,11 +7503,13 @@ def private mtp_verify_rows(t : Model; var s : Session; seated : bool; n, pos : 
 }
 
 //! the committed row's carry after a CPU verify whose rows stand (no recurrent state to put back): row `a`'s wide residual
-//! under hyper-connections, else its normed hidden
+//! under hyper-connections, its residual where the head reads the pre-norm hidden, else its normed hidden
 def private mtp_cpu_row_carry(t : Model; var s : Session; a : int64) {
     let c = t.config
     if (c.hyper_conn) {
         copy_floats(s.hc_res_b, a * hc_dim(c), s.mtp_h, 0l, hc_dim(c))
+    } elif (mtp_carry_pre(c)) {
+        copy_floats(s.x_b, a * c.dim, s.mtp_h, 0l, c.dim)
     } else {
         copy_floats(s.mtp_norm_b, a * c.dim, s.mtp_h, 0l, c.dim)
     }
@@ -8599,7 +8661,7 @@ def private prefill_cpu_logits(t : Model; var s : Session; npos, start_pos : int
         rms_at(s.xb, t, t.rms_final_off, s.x_b, last * dim, dim)
     }
     if (c.n_layer_nextn > 0l) {   // stash the last position's h_nextn for the MTP draft head
-        mtp_stash_carry_row(t, s, s.hc_res_b, last, start_pos + last + 1l)
+        mtp_stash_carry_row(t, s, s.hc_res_b, last, s.x_b, last * dim, start_pos + last + 1l)
     }
     if (skip_logits) {   // MTP verify: the caller runs ONE batched classifier covering every row
         prof_add("final", ts_final)

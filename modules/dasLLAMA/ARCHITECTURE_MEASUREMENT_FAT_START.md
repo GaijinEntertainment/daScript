@@ -1,10 +1,11 @@
 # dasLLAMA Architecture - a fat exe's first start
 
 Companion to `ARCHITECTURE_MEASUREMENT.md`; a section is cited by its anchor. This document
-carries two sections: `ARCHITECTURE_MEASUREMENT_FAT_START.md#fat-first-start`, how a fat exe,
+carries three sections: `ARCHITECTURE_MEASUREMENT_FAT_START.md#fat-first-start`, how a fat exe,
 which ships no tuner, mints its sidecar's runtime section on its first start, and where that
-sidecar lives; and `ARCHITECTURE_MEASUREMENT_FAT_START.md#box-runtime-file`, the per-box file a
-run with no sidecar of its own races the same section into. The benchmark rig, the tune gate and
+sidecar lives; `ARCHITECTURE_MEASUREMENT_FAT_START.md#box-runtime-file`, the per-box file a
+run with no sidecar of its own races the same section into; and
+`ARCHITECTURE_MEASUREMENT_FAT_START.md#gpu-knees-mint`, the mint of the GPU knees alone. The benchmark rig, the tune gate and
 the instrumentation rails stay in `ARCHITECTURE_MEASUREMENT.md`.
 
 ### A fat exe races its runtime section at first start {#fat-first-start}
@@ -87,3 +88,14 @@ on a box shares one binary and a kernel edit moves the verdict without rebuildin
 at most once per process, so an unwritable home keeps the crowns for the process and says so. No
 kernels section is ever written to this file, so the tune framework's stale-sidecar merge cannot
 drop one from it.
+
+### A mint of the GPU knees alone {#gpu-knees-mint}
+
+The runtime section's raced GPU knobs - every home's knees: the Metal split-K, dev-W and attention threadgroup counts,
+the Vulkan short window's knee and alternate stamps, the CUDA knee - race on synthetic planes in a minute or two, where
+a full mint races every CPU kernel family for twenty. So the knees are a `--tune-only` family of their own, `gpu_knees`
+(`DAS_TUNE_ONLY=gpu_knees` on `dasllama_tuner`; `GPU_KNEES_FAMILY` in `harness/tune_kernels.das`): the kernel half runs
+`dasllama_knee_races` - the four races, and the runtime keys of the ones that ran - and merges those keys into the
+sidecar's runtime section. Every other runtime knob, the Metal twin crowns and every kernel winner stay as the sidecar
+holds them, since a filtered mint writes no snapshot; the generator half matches no family and writes nothing. A change
+to a knee's race or to its pick re-mints this way.

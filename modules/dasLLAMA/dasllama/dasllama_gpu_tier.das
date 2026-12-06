@@ -1637,6 +1637,22 @@ def public set_moe_gpu_dn_room_hook(room : MoeGpuDnRoomFn) {
     g_moe_gpu_dn_room = room
 }
 
+//! A serving context stated ahead of its sessions: `sessions` of them, each `rows` of K/V. A driver whose device K/V
+//! grows with a session sizes it once for that instead
+typedef GpuKvFixedRoomFn = function<(sessions : int64; rows : int64) : void>
+[unused_argument(sessions, rows)]
+def private gpu_noop_kv_fixed_room(sessions : int64; rows : int64) {}
+var g_gpu_kv_fixed_room = @@gpu_noop_kv_fixed_room
+
+def gpu_kv_fixed_room_(sessions : int64; rows : int64) {
+    invoke(g_gpu_kv_fixed_room, sessions, rows)
+}
+
+//! Tier registration of the fixed K/V room seam.
+def public set_gpu_kv_fixed_room_hook(room : GpuKvFixedRoomFn) {
+    g_gpu_kv_fixed_room = room
+}
+
 //! How many rows of context the armed driver holds a session's K/V for, given the bytes a row takes
 //! over every layer's two planes; a driver with no bound answers the largest count
 typedef GpuKvRoomFn = function<(row_bytes : int64) : int64>

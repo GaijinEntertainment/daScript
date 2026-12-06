@@ -29,14 +29,15 @@ def private qsa_rope(c : Config; t : Model; var v : float?; pos, n : int64) {
     }
 }
 
+//! block `b`'s pooled key of layer `l` left in `kbuf`: the mean of the block's raw keys at `raw` (a key after a key), normed
+//! under the layer's gain, rotated at the block's first position
 [arch(at = "../ARCHITECTURE_ENGINE.md#qsa")]
-def private qsa_pool_block(t : Model; var s : Session; l, slot, b : int64) {
+def private qsa_pool_core(t : Model; var kbuf : array<float>; l, b : int64; raw : float const?) {
     let c = t.config
     let hs = c.indexer_head_size
     let ratio = c.indexer_ratio
     unsafe {
-        var kp = addr(s.qsa_k[0])
-        let raw = addr<float const?>(s.qsa_raw[(slot * s.qsa_seq + b * ratio) * hs])
+        var kp = addr(kbuf[0])
         for (i in range64(hs)) {
             kp[i] = 0.0
         }
@@ -47,9 +48,36 @@ def private qsa_pool_block(t : Model; var s : Session; l, slot, b : int64) {
         for (i in range64(hs)) {
             kp[i] *= inv
         }
-        rms_batch(s.qsa_k, s.qsa_k, t, t.idx_kn_offs[l], hs, 1l)
+        rms_batch(kbuf, kbuf, t, t.idx_kn_offs[l], hs, 1l)
         qsa_rope(c, t, kp, b * ratio, hs)
-        qsa_through_f16(s, addr(s.qsa_pool[(slot * s.qsa_blocks + b) * hs]), kp, hs)
+    }
+}
+
+[arch(at = "../ARCHITECTURE_ENGINE.md#qsa")]
+def private qsa_pool_block(t : Model; var s : Session; l, slot, b : int64) {
+    let c = t.config
+    let hs = c.indexer_head_size
+    unsafe {
+        qsa_pool_core(t, s.qsa_k, l, b, addr<float const?>(s.qsa_raw[(slot * s.qsa_seq + b * c.indexer_ratio) * hs]))
+        qsa_through_f16(s, addr(s.qsa_pool[(slot * s.qsa_blocks + b) * hs]), addr<float const?>(s.qsa_k[0]), hs)
+    }
+}
+
+var private @scratch g_qsa_members : array<float>   //!< a block's raw keys widened for `qsa_pool_halves`
+var private @scratch g_qsa_kbuf : array<float>      //!< ... and its pooled key
+
+//! Block `b`'s pooled key of layer `l` as halves into `dst`, off the block's raw keys as a device plane stores them (`raw`,
+//! a key after a key, halves): the pool a home runs on the host where its planes are host-visible memory
+[arch(at = "../ARCHITECTURE_ENGINE.md#qsa")]
+def qsa_pool_halves(t : Model; l, b : int64; raw : uint16 const?; var dst : uint16?) {
+    let c = t.config
+    let hs = c.indexer_head_size
+    g_qsa_members |> resize(c.indexer_ratio * hs)
+    g_qsa_kbuf |> resize(hs)
+    unsafe {
+        cvt_f16_to_f32(addr(g_qsa_members[0]), raw, c.indexer_ratio * hs)
+        qsa_pool_core(t, g_qsa_kbuf, l, b, addr<float const?>(g_qsa_members[0]))
+        cvt_f32_to_f16(dst, addr<float const?>(g_qsa_kbuf[0]), hs)
     }
 }
 
@@ -163,6 +191,51 @@ def private qsa_attend(var s : Session; kcl, vcl : uint8 const?; n, head_size, k
                 }
             }
         }
+    }
+}
+
+var private @scratch g_qsa_runs : array<KVRun>
+
+//! page rows [j0, j1) of a pool's indexer plane - a position after a position, a key a slot - between `page` and the scratch
+//! `keys`, which holds positions [p0, p0 + n) a slot after a slot
+def private qsa_page_rows(var page : uint8?; var keys : uint16?; j0, j1, p0, n, slots, hs : int64; to_page : bool) {
+    for (j in range64(j0, j1)) {
+        for (slot in range64(slots)) {
+            unsafe {
+                var at_page = reinterpret<void?>(page + ((j - j0) * slots + slot) * hs * 2l)
+                var at_keys = reinterpret<void?>(keys + (slot * n + j - p0) * hs)
+                if (to_page) {
+                    memcpy(at_page, at_keys, hs * 2l)
+                } else {
+                    memcpy(at_keys, at_page, hs * 2l)
+                }
+            }
+        }
+    }
+}
+
+//! Positions [p0, p1) of `host`'s raw indexer keys into the scratch `keys` (a slot after a slot, halves), or out of it under
+//! `land`: a flat session's own rows, or a paged one's plane of its pool
+def qsa_host_keys(t : Model; var host : Session; p0, p1 : int64; var keys : uint16?; land : bool) {
+    let c = t.config
+    if (host.kv_pool == null) {
+        if (land) {
+            qsa_host_rows_in(t, host, p0, p1, keys)
+        } else {
+            qsa_host_rows_out(c, host, p0, p1, keys)
+        }
+        return
+    }
+    var pool & = unsafe(*host.kv_pool)
+    let pr = pool.page_rows
+    let qb = kv_pool_qsa_blob(pool)
+    let kb = pool.krow_bytes[qb]
+    g_qsa_runs |> resize((p1 - p0 + pr - 1l) / pr + 1l)
+    let nruns = kv_runs(host, p0, p1, g_qsa_runs)
+    for (i in range64(nruns)) {
+        let run = g_qsa_runs[i]
+        var page = unsafe(addr(pool.kblobs[qb][run.row0 * kb]))
+        qsa_page_rows(page, keys, run.j0, run.j1, p0, p1 - p0, qsa_slot_count(c), c.indexer_head_size, land)
     }
 }
 

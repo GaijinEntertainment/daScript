@@ -121,6 +121,31 @@ routed experts runs `DFLASH_HC_CUT` (`dflash_round_cut`), as the NextN chain cut
 confidences reach the host - the host's own selector, or a device selector that lands them
 (`DflashDeviceSeams.select_conf`); every other trunk keeps every draft.
 
+### The cut applied on the device {#dflash-device-depth}
+
+**On Metal a held greedy round applies the cut on the device, so a cut round holds its pass like any other**
+(`DflashDeviceSeams.select_depth`, `MetalDflashWalkConf`, `MetalDflashDepth`, `df_encode_select_held`). The walk's
+`CONF` stamp lands each pick's confidence past the picks, and a pass of one thread writes the round's live rows -
+the anchor and the leading drafts whose confidences' running product stays at or above the cut, the first draft
+always - into one word. The verify is encoded ahead at the block's whole rows and reads that word on the device:
+the routed block's tile list takes the live rows' picks alone (`#moe-row-tiles` of
+`ARCHITECTURE_GPU_MTP_DECODE_ROWS.md`), the fused gate and up's live stamp skips the rows past them, and the device
+accept stops at them. Every other kernel runs the block's rows, the rows past the live ones holding values no pass
+reads. The host learns the depth after the join and marks the drafts past it unverified; they leave the round's drafted
+count (`dflash_unverified`), so a session's drafted and accepted counts read the same on a home that cuts on the host and
+on one that cuts on the device.
+
+A row past the first therefore costs its experts alone, and that sets two defaults where the seat serves: a routed
+trunk drafts its whole block (`dflash_default_drafts`, in place of `DFLASH_ROUTED_DRAFTS`), and its round runs
+`DFLASH_DEPTH_CUT` where no cut is set. On the Apple M5 Max the model bench's DFlash2 rows over the 35B read level
+between a cut of 0.12 and 0.25 and lower at 0.5, which drops drafts that land.
+
+**A default round's rows fill one tile of the verify.** The Metal verify's dense products run their rows a tile of
+eight at a time (`ARCHITECTURE_GPU_MTP_DECODE_ROWS.md#rows8-matrix-unit`), so a ninth row runs every product a second
+tile over the same weights. The home states its tile (`DflashDeviceSeams.verify_tile`) and a round with no depth set
+drafts the tile less the anchor at most, seven: on the 27B a round of eight drafts took 56 ms and one of seven 46, the
+eighth draft landing three more tokens of 223.
+
 ### The NextN head's drafts under the three acceptances {#nextn-draft-temp}
 
 **The NextN head drafts as the block drafter does under greedy and exact; under rejection its temperature is its own
@@ -190,6 +215,10 @@ The cut is the device's own where the knob does not name one (`DASLLAMA_VK_DRAFT
 98,304 rows on an AMD device, the whole vocabulary elsewhere - an integrated AMD device reads the classifier at its
 memory's pace, and on the Coder (248,320 rows) on a Radeon 8060S (rizen) the cut takes one stream's 512-token row from 47.0 to 48.9 tok/s under
 the head's rounds (42.5 to 44.7 behind 4,096 tokens) and from 53.2 to 57.5 under the block drafter's (`PERF_LEDGER.md`, the block drafter's joint round and draft row cut entry).
+
+The Metal home cuts the NextN head's draft the same way (`metal_draft_rows`, `DASLLAMA_METAL_DRAFT_ROWS`, `StepRes.cls_rows`):
+the draft's classifier GEMV, the chained draft's pick and a draft step's selection read the rows under the cut, and a draft
+that lands its logits on the host reads the rows past it as never proposed. Its own cut is the AMD device's 98,304 rows.
 
 ### The block drafter's rounds of a tick {#dflash-tick-rounds}
 

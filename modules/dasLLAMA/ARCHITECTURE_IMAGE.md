@@ -67,9 +67,9 @@ path (identity hash, head fold) by renaming it into the lane once, so the switch
 
 The header's last word is a stamp of the source the image stands beside (`image_source_stamp`): the file's size and
 sixteen 64 KiB windows of its bytes spread from the first to the last (the whole file where it is no longer than
-those), over every shard of a split GGUF and every file of a directory source in name order. The identity names the
-box and the build, never the weights, so without the stamp a file replaced under its own name would go on serving
-the image of the file it replaced. `parse_image` declines an image whose source no longer stamps the same, and the
+those), over every shard of a split GGUF and every file of a directory source in name order - but an image standing
+inside that directory, which is a drafter folder's and no part of the source. The identity names the box and the build,
+never the weights, so without the stamp a file replaced under its own name would go on serving its image. `parse_image` declines an image whose source no longer stamps the same, and the
 load mints again as it does on any decline; a peek reads the same answer as the `STALE source` verdict. The explicit
 GC removes such an image; a save's GC leaves another lane's alone, because the replaced source may come back under
 its name, and a named image that declines for it says so (`refuse_moved_source`). The source is read off the image's own name

@@ -102,6 +102,9 @@ let private GGML_TYPE_NAMES <- {
 }
 
 //! The ggml type's upstream spelling for logs ("Q4_K", "IQ3_S"); "type N" for one the loader does not know.
+//! a float disk type (F32, F16, BF16): a tensor of it is no quantized member's own plane
+def ggml_float_type(gt : int) : bool => gt == GGML_TYPE_F32 || gt == GGML_TYPE_F16 || gt == GGML_TYPE_BF16
+
 def ggml_type_name(gt : int) : string => GGML_TYPE_NAMES?[gt] ?? "type {gt}"
 
 //! the served type nearest an unread one: Q4_1's (d, m) per-32 plane is Q5_1's shape at one bit less
@@ -869,10 +872,11 @@ def model_tier_skip_reason(path : string; full : bool; ceiling : uint64 = MODEL_
     return "{base_name(path)} is large-tier ({int64(total / (1024ul * 1024ul * 1024ul))} GB) - set DASLLAMA_PARITY_FULL=1 to run"
 }
 
-//! A header-only read of the GGUF at `path`: its parsed metadata and mapped bytes, handed to `blk`. A missing file, one
-//! that is not a GGUF, or one cut short of its own metadata (the way a download that stopped is) never reaches `blk`; a
-//! panic in the parse or in `blk` is recovered, so the read never panics. False when `blk` did not run to its end.
+//! A header-only read of the GGUF at `path`: its parsed metadata and mapped bytes, handed to `blk`. A missing file, a directory
+//! (a safetensors snapshot), a file that is no GGUF or is cut short of its own metadata never reaches `blk`; a panic in the parse
+//! or in `blk` is recovered, so the read never panics. False when `blk` did not run to its end.
 def gguf_header_read(path : string; blk : block<(m : GGUFMeta; bytes : array<uint8>#) : void>) : bool {
+    return false if (stat(path).is_dir)
     var done = false
     fopen(path, "rb") $(f) {
         return if (f == null)

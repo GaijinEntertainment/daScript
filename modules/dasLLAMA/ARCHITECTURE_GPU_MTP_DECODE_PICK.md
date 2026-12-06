@@ -4,6 +4,12 @@ Companion to `ARCHITECTURE_GPU_MTP_DECODE.md`; a section is cited by its anchor.
 
 ### The single-row driver's greedy chain {#greedy-chain}
 
+**A row's argmax is two passes.** One threadgroup over a whole vocab runs on one core's share of the GPU - 0.105 ms a
+token at 248320 ids on the M5 Max - so `enc_argmax_two_pass` folds 64 slices of the row side by side
+(`MetalArgmaxSliceT`) and then the 64 results (`MetalArgmaxMergeT`), 0.021 ms, under the one-pass stamp's tie rule (the
+maximum, the lowest id among equals). The token step's pick, the chain, the verify's and the batch's rows and the
+drafters' picks all take it; the one-pass stamps serve past `ARGMAX_PART_ROWS` rows.
+
 **The single-row driver pre-encodes the next step on the GPU's own argmax, and only a greedy
 caller can afford it.** `pre_encode_next` encodes step `pos + 1` while step `pos` runs. Armed,
 the new command buffer opens with an argmax over the running step's logits and the embed gather

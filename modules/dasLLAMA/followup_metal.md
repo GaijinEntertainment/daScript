@@ -1213,62 +1213,106 @@ amplifies the staging more than kokoro's), the exact twins the A/B. The served-l
 waveform figure without a bar; a phase-insensitive instrument - a per-window spectral compare tolerant of one
 frame of shift - would gate the served lane end to end.
 
-## 78. The router is f32 on the Metal home, in the blob and on the device
+## 80. The fused decode chain is short of the plain chain's formats and shapes
 
-A routed layer's router on a discrete home is 16-bit - halves in the image and on the device, read under an input row
-rounded to a half by the prompt window and the token step alike (`ARCHITECTURE_GPU_VULKAN_MOE.md#resident-moe-token`) -
-and the CPU home keeps f32 rows. The Metal home is f32 throughout, an asymmetry `ARCHITECTURE_GPU_ASYMMETRIES.md#gpu-asymmetries`
-lists. Its mint writes the router as f32 rows and no halves, and every reader copies a layer's rows into a device buffer
-at its first use, a gated shared expert's gate row glued on behind them (`upload_region`, `upload_region_cat`) - weight
-bytes put together at arm, which the serving-image rule does not allow.
+`metal_fat_chain_why` (`dasllama/dasllama_metal_decode.das`) admits a model whose every dense site is a plane the fat
+family stamps (`kq_fat_serves`: iq4xs, iq3s4, iq4nl, q40, nv4, k2 to k6, mlx4, mlx8, mlx4b, mlx8b, q8), and the model
+runs the plain chain whole where one site is not. What the plain chain serves and the fused one does not:
 
-What the discrete homes do, as the form to follow:
+- **Formats with no fat stamps:** mlx6b; the per-32 members q51, iq4nl32, q4032, q5032, q20, q10; the grid codebooks
+  (iq3s, iq3xxs, iq2s, iq2xs, iq2xxs and their f4 forms); iq1s, iq1m, tq1, tq2.
+- **A reduction wider than the stash** (`KQ_FAT_MAX_N`, 6144 floats): a dense FFN's down plane over a hidden past it
+  (the Qwen3.8-27B, the llamas) keeps its plain GEMV and an add dispatch, the rest of the layer fused; any other site
+  past the stash stands the whole chain down.
+- **A gate and an up plane in two formats** stand the chain down; a normed site's planes in two formats take a dispatch
+  a format (`enc_fat_norm_site`).
+- **The lone-site fat shape** (`enc_site_gemv` under `DASLLAMA_METAL_KQ_FAT` at 1) is iq4xs's alone: the other members'
+  plain GEMVs were never raced against their fat stamp at a lone site.
+- **Rounding against the plain chain:** a fat q8 row is the row-per-simdgroup stamp's, a fat k5 row `enc_kq_k5_c`'s, bit
+  for bit; the plain site picks the reduction-split q8 stamp past 1536 wide and k5's select form under 3072 wide or 1024
+  rows, so the two chains round apart there.
+- **A routed trunk's expert pick against the rows form:** on the Qwen3.6-35B MLX four-block cut with its draft head, a
+  plain step on the fused chain and the three-row verify's first row differ by 0.40 at depth 2 on one prose opener,
+  with no argmax flip, where rows a step apart sit 0.25 from each other; off the chain the two differ by 0.005. The
+  chain rounds the router's input apart from the rows form and a near-tie expert flips - read from the form knobs,
+  the picks themselves not compared. The depth cells of that row pin the plain step to the chain's level 1
+  (`MtpParityRow.ffk_fat`, `tests/_metal_mtp_cells.das`). Open: the chain's router input held to the rows form's
+  bits, or the flip shown on the picks.
 
-- **The mint.** `dasllama_load.das` sets `Model.router_f16` where `discrete_lane_mints()` holds and reads each routed
-  layer's `ffn_gate_inp.weight` rows, then its `ffn_gate_inp_shexp.weight` row where the shared expert is gated
-  (`router_gate_row`), straight off the file as halves into `Model.router16blob` at `router_half_at(config, l)`: a layer's
-  slot is `router_plane_rows(config)` rows of `dim`. Under `router_f16` `router_off` and `shexp_gate_off` are -1 and
-  `fblob` holds no router row. `serialize_image_meta` stores the flag; the blob is a plane of the image.
-- **The token step.** `GkRouterGemv` (`dasllama_gpu_kernels_common.das`) carries the half-pair weight arm and `XHALF`,
-  the input rounded through `half_sat`; the discrete stamps are `RouterGemvHalf` and `CuRouterGemvHalf`, each a few
-  lines over the shared body, tiled by `router_half_enc_cols` / `cud_router_half_enc_cols`.
-- **The prompt window.** The f16 GEMM serves the router where the device has one over the f16 feed; elsewhere
-  `RouterGemmT` under `HALFW` and `XHALF` (`RouterGemmHalf`, `CuRouterGemmHalf`).
-- **The arm.** The halves upload as stored (`rd_upload_halves`, `crd_upload_halves`); a model without them is declined
-  by name (`ROUTER_FORM_WHY`). A load with no image drops its halves once uploaded, and its re-arm lends them off the
-  gguf (`resident_router_rows_lend`).
+Done = each bullet closed or measured, and the folder's gate holding the fused predicates' format sets to the plain
+chain's (`REVIEW_KQ_FORMATS.md`: "a diff that adds or widens a fused kernel form stamps it for every weight format the unfused path serves at the same sites").
 
-The Metal readers to move: the decode step's `MetalMoeRouter` (the fat chain's `MetalMoeRouterN`), which serves the
-one-row and batched steps, the verify rows, the NextN layer, the gemma-4 form and the hyper-connection layers; the
-window's f32 tile (`MetalF32ExactMm` through `pf_enc_router_mm`, a function and a `router_mm` hold it shares with the
-per-layer-embedding planes and the deltanet beta and alpha pair, which stay f32); the window's fallback and the
-shared-gate dot on `MetalMoeRouterB`. The token step's Metal stamps are new stamps over the shared template and no new
-kernel code; the window's tile is the half tensor tile over the half twin of its input, or an f16-weights dense stamp
-where the box has no tensor tile, and the gemma-4 router's input has no half twin today.
+## 81. The single row's deltanet step: the conv as a pass of its own, the state read as contiguous float4
 
-The cells the discrete homes hold it with: the stamps' kernel-unit arms in `tests/test_vulkan_kernels.das` and
-`tests/test_cuda_kernels.das` (`router_cols_arm` under `half_x`, `moe_router_arm` / `cud_router_arm` under `half` and
-`subnormal_w`, the oracle `router_gemm_oracle` reading both operands as halves, the unrounded oracle the control), the
-routed carriers' forced feeds at `MOE_LOGIT_BAR_REL`, and a routed live load with its re-arm
-(`test_vulkan_live_load_moe`).
+`enc_dn_step_one` (`dasllama/dasllama_metal_kernels.das`) serves a recurrent layer's decode row as two dispatches:
+`MetalDnStepFused` (the conv, the delta rule, the gated out-norm) and `MetalDnConvHist` (the history advance). The
+advance is a dispatch of its own because the fused step's threadgroup is a value head and two value heads share a key
+head's history, so no threadgroup can roll it in place. The rule's lane holds a state column's 32 rows and reads them a
+float at a time, a row stride apart.
 
-Done = the Metal blob mints a layer's halves (the router rows, then the gate row) and no f32 router rows, its image
-version and layout stamp moved; the decode step, the window and its fallback read them under a half input, bound off
-the image with no copy at arm; `moe_metal_ok` refuses a model with no halves by name; `router_f32_gate` holds the
-halves tile against the dot over the f16 rows with the f32 rows as its control; the routed carriers' cells green at
-their bars; `harness/router_race.das` re-read on the halves forms; the asymmetry's entry deleted; and the Metal
-`GkRouterGemv` stamps' generated source (`DASLLAMA_METAL_MSL_DUMP=<dir>`) diffed against the tree before `XHALF`
-came to the shared template, which no Mac run has read. With row 79 it is what
-the Metal home owes a hyper-connection model's routing and attention; rows 31, 32, 61 and 70 are that model's other open
-items here.
+`benchmarks/deltanet/bench_metal_dn_step_race.das` races that pair against two changes, alone and together, at
+Qwen3.6-35B-A3B's shape (32 value heads over 16 key heads of 128), 30 layers a command buffer over a 61 MB state pool
+(M5 Max, microseconds a layer):
 
-## 79. An indexer model's attention layers attend to every key on Metal, and its blob holds no projection halves
+| Arm | us a layer |
+|---|---|
+| the fused step and the history advance (served) | 13.4 - 13.7 |
+| the fused step alone | 11.6 |
+| the conv with the history rolled in place, a threadgroup a channel chunk, then the rule and gate | 13.25 |
+| the fused step on a lane map of 4 rows by 4 adjacent columns, read as float4, 1024 threads a head | 13.3 |
+| both | 12.4 |
 
-The Metal home carries no indexer code: on a hyper-connection model with a QSA indexer (Qwen3.8-Flash-Next) its attention
-layers attend to every key, where the CPU chain and the Vulkan tier pick the indexer's keys
-(`ARCHITECTURE_ENGINE.md#qsa`, `ARCHITECTURE_GPU_VULKAN_HC_QSA.md#hc-qsa`). The two agree while a context is under the
-indexer's dense rows (`qsa_dense_rows`) and part past them, and no line at the load says so. The indexer's projection
-rows are minted as halves for the Vulkan lane alone (`Model.qsa16blob`, the one form the device holds), so a Metal blob
-carries none. Done = the indexer's projection rows minted as halves into the Metal blob, and its planes and dispatches
-on the Metal home's decode step and window, or its load declining an indexer model past the dense rows by name; until
-then one line at the load, as the discrete homes' rail says for a home with no seat (`resident_upload_qsa`).
+The GPU's limiter counters over the served pair and over the last arm read alike: the last-level cache and address
+translation limit the step, arithmetic sits under 3% used, and the float4 map lowers the buffer L1 miss rate from 21 to
+9 without moving either limiter.
+
+Open:
+
+- **The two changes as served stamps:** one template each, carrying what the lab stamps leave out - a head other than
+  128 states, more than one group, and the split state plane and capture records proven by a cell (the lab runs one
+  group with neither).
+- **Rounding:** `dn_step_fused_gate` (`tests/test_metal_prefill_kernels.das`) holds the fused step to the conv, scan and
+  gate chain bit for bit. Every lab arm passes the reference in double and none keeps the served pair's bits - the
+  kernels compile under fast-math, and a second shape of the same sums rounds apart.
+- **The float4 map's lane sums** fold a column at a time, the emitters taking scalar lane shuffles alone (issue 4894).
+- **The other engine's two kernels** are untimed in this race: its per-kernel profile and ours are two instruments.
+
+Done = the two changes served and held by cells with controls, or the race rerun with the reason they do not serve.
+
+## 82. The Metal f16 router: what its windows and its evidence still lack
+
+The Metal blob holds a routed layer's router rows as halves and every Metal reader binds them off the image
+(`ARCHITECTURE_GPU_PREFILL_MOE.md#prefill-moe-buckets`, `ARCHITECTURE_GPU_MTP_DECODE.md#metal-fat-chain`). Open:
+
+- **Two windows ride the blocked half GEMV, not the tile.** The gemma-4 router's own normed input and a hyper-connection
+  window's mixed rows under the convert knee (`pf_hc_twin`) have no f16 twin, so `pf_enc_router_hmm` declines them and `MetalMoeRouterHalfB` rounds the rows in
+  the kernel: 0.855 ms a layer at 2048 positions and 256 experts over 2048, where the tile reads 0.043
+  (`harness/router_race.das`, M5 Max). Done = a twin of each input and both windows on the tile, or the reading that
+  bounds what they lose.
+- **No cell tells the fat chain's rounding point from the other one.** `MetalMoeRouterHalfN` rounds an element under the
+  weight row and the rms (`XHALF_RMS`), as the normed row's twin is; `router_half_norm_gate` holds it at 1e-4, a bar the
+  rounding ahead of the rms also clears. Done = a cell that counts columns inside a bar the other rounding point misses.
+
+- **The CPU home reads a quantized router through f32 rows.** A pack that quantizes its router (an MLX pack's 8-bit or
+  4-bit `mlp.gate`) keeps it in that format on the Metal blob; the CPU home's planar load still decodes it to f32 rows
+  of `fblob` (`router_off`), a converted copy on a default run. Done = the CPU chain's router and gate dot reading the
+  file's format through the affine kernels its dense sites already use, `router_kq` set on the planar load too.
+
+- **A hyper-connection model's beta and alpha pair runs as two f32 GEMVs in a window.** The pair of 2 x 48 rows
+  (Flash-Next) is off the exact f32 tile's 64 rows; it rides that tile only when the image holds the pair padded to whole
+  tiles, a measured saving of about 25 ms on a 4K window (M5 Max). Done = the mint writing the padded pair as the plane a
+  hyper-connection model's Metal image serves, and the window's site reading it in place.
+
+Rows 31, 32, 61, 70 and 83 are a hyper-connection model's other open items here.
+
+## 83. An indexer model's decode step attends to every key off the f16 mirror, with no line
+
+The Metal home serves the QSA indexer over an f16 mirror (`ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa`). A session whose
+mirror is another codec (q8_0, tq4), a model whose indexer key is not whole 32-lanes, or a box whose select or gather
+pipeline did not build holds no indexer planes (`metal_qsa_on`), and its indexer layers attend to every key past the
+dense rows (`qsa_dense_rows`), where the CPU chain and the Vulkan tier pick (`ARCHITECTURE_ENGINE.md#qsa`). The window's
+line (`pf_qsa_dense_say`) speaks only for a slice that holds the planes, and the decode step says nothing. The step's
+gather also takes no head check of its own: its stamps take a head of 128 or 256 and sixteen q heads a K/V head at most,
+which the window checks (`pf_qsa_dense_why`) and `qsa_step_bufs` does not. Done = one line at the first session the
+home declines, as the discrete homes' rail says (`resident_upload_qsa`), and the step falling to every key on a head
+its gather has no stamp for, as the window does.

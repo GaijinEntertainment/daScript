@@ -53,7 +53,8 @@ def public dasllama_runtime_snapshot(metal_crowns : string) : JsonValue? {
         metal_cvt_min_rows = metal_cvt_min_rows(), metal_split_k_tgs = metal_split_k_tgs(), metal_split_k_tgs_kq = metal_split_k_tgs_kq(),
         metal_q8_n32_rows = metal_q8_n32_rows(), metal_split_k_tgs_base = metal_split_k_tgs_base(),
         metal_split_k_tgs_kq_base = metal_split_k_tgs_kq_base(), metal_devw_min_tgs = metal_devw_min_tgs(),
-        metal_split_k_tgs_hmm = metal_split_k_tgs_hmm(), vk_split_k_tgs = vk_split_k_tgs(), cud_split_k_tgs = cud_split_k_tgs(),
+        metal_split_k_tgs_hmm = metal_split_k_tgs_hmm(), metal_attn_tile_tgs = metal_attn_tile_tgs(), metal_attn_tilepk_tgs = metal_attn_tilepk_tgs(),
+        metal_attn_all_tgs = metal_attn_all_tgs(), vk_split_k_tgs = vk_split_k_tgs(), cud_split_k_tgs = cud_split_k_tgs(),
         vk_alt_stamps = vk_alt_stamps()))
 }
 
@@ -111,6 +112,10 @@ def public dasllama_metal_knee_race() : bool {
             set_metal_split_k_tgs_kq_base(kn.kq_base_tgs)
             set_metal_devw_min_tgs(kn.devw_min_tgs)
             set_metal_split_k_tgs_hmm(kn.hmm_tgs)
+            set_metal_attn_tile_tgs(kn.attn_tile_tgs)
+            set_metal_attn_tilepk_tgs(kn.attn_tilepk_tgs)
+            set_metal_attn_all_tgs(kn.attn_all_tgs)
+            to_log(LOG_INFO, "METAL_ATTN_TGS: metal_attn_tile_tgs={kn.attn_tile_tgs} metal_attn_tilepk_tgs={kn.attn_tilepk_tgs} metal_attn_all_tgs={kn.attn_all_tgs}\n")
             to_log(LOG_INFO, "METAL_KNEE: metal_split_k_tgs={kn.q8_tgs} metal_split_k_tgs_kq={kn.kq_tgs} metal_q8_n32_rows={kn.q8_n32_rows} metal_split_k_tgs_base={kn.q8_base_tgs} metal_split_k_tgs_kq_base={kn.kq_base_tgs} metal_devw_min_tgs={kn.devw_min_tgs} metal_split_k_tgs_hmm={kn.hmm_tgs}\n")
             ran = true
         }
@@ -157,6 +162,36 @@ def public dasllama_cuda_knee_race() : bool {
     } else {
         return false
     }
+}
+
+//! the runtime keys the Metal knee race sets, as this process holds them; none where it did not run
+def private metal_knee_keys(ran : bool) : table<string; JsonValue?> {
+    var none : table<string; JsonValue?>
+    return <- none if (!ran)
+    return <- {
+        "metal_split_k_tgs" => JV(metal_split_k_tgs()), "metal_split_k_tgs_kq" => JV(metal_split_k_tgs_kq()),
+        "metal_q8_n32_rows" => JV(metal_q8_n32_rows()), "metal_split_k_tgs_base" => JV(metal_split_k_tgs_base()),
+        "metal_split_k_tgs_kq_base" => JV(metal_split_k_tgs_kq_base()), "metal_devw_min_tgs" => JV(metal_devw_min_tgs()),
+        "metal_split_k_tgs_hmm" => JV(metal_split_k_tgs_hmm()), "metal_attn_tile_tgs" => JV(metal_attn_tile_tgs()),
+        "metal_attn_tilepk_tgs" => JV(metal_attn_tilepk_tgs()), "metal_attn_all_tgs" => JV(metal_attn_all_tgs())
+    }
+}
+
+//! Every home's knee races, and the runtime keys of the races that ran: what a mint of the knees alone merges into the
+//! runtime section (`--tune-only gpu_knees`), every other key of it left as the sidecar holds it
+[arch(at = "../ARCHITECTURE_MEASUREMENT_FAT_START.md#gpu-knees-mint")]
+def public dasllama_knee_races() : table<string; JsonValue?> {
+    var keys <- metal_knee_keys(dasllama_metal_knee_race())
+    if (dasllama_vulkan_knee_race()) {
+        keys |> insert("vk_split_k_tgs", JV(vk_split_k_tgs()))
+    }
+    if (dasllama_vulkan_alt_race()) {
+        keys |> insert("vk_alt_stamps", JV(vk_alt_stamps()))
+    }
+    if (dasllama_cuda_knee_race()) {
+        keys |> insert("cud_split_k_tgs", JV(cud_split_k_tgs()))
+    }
+    return <- keys
 }
 
 //! Write this process's runtime section - the knob snapshot under the crown list `crowns` - into the app sidecar
@@ -343,7 +378,9 @@ def public dasllama_box_runtime_write(path, digest, crowns : string; knees : boo
             runtime = (knees ? JV((metal_tensor = crowns, metal_split_k_tgs = metal_split_k_tgs(),
                 metal_split_k_tgs_kq = metal_split_k_tgs_kq(), metal_q8_n32_rows = metal_q8_n32_rows(),
                 metal_split_k_tgs_base = metal_split_k_tgs_base(), metal_split_k_tgs_kq_base = metal_split_k_tgs_kq_base(),
-                metal_devw_min_tgs = metal_devw_min_tgs(), metal_split_k_tgs_hmm = metal_split_k_tgs_hmm()))
+                metal_devw_min_tgs = metal_devw_min_tgs(), metal_split_k_tgs_hmm = metal_split_k_tgs_hmm(),
+                metal_attn_tile_tgs = metal_attn_tile_tgs(), metal_attn_tilepk_tgs = metal_attn_tilepk_tgs(),
+                metal_attn_all_tgs = metal_attn_all_tgs()))
                 : JV((metal_tensor = crowns)))))
         mkdir_rec(dir_name(path))
         let tmp = "{path}.{get_time_usec(0l)}.tmp"

@@ -27,13 +27,33 @@ rescanning the counts - was latency-bound at 1024 serial loads a lane: 23 ms of 
 window on the 35B against this kernel's 4. The selection is read GPU-side by the kernels;
 nothing reads back to the CPU, so encode-ahead and speculation stay compatible.
 
-The router's logits are one f32 tile GEMM (`pf_enc_router_mm`, the `MetalF32ExactMm` stamp): the
-routed rows against the layer's router rows in their own F32 bytes, staged as floats - no half copy
-of the plane, no rounding of either operand. At 2048 positions and 256 experts over 2048 it costs
-0.174 ms against the batched slab GEMV's 0.646 (M5 Max), its logits 8e-6 of a 4.2 logit from the
-double dot (the GEMV's 8e-7); a half panel ran 0.049 ms at 1.4e-3, which is a converted copy of the
-plane. The GEMV serves a router with a bias, an expert count off the 64-wide tile, a width off 32
-and an unpadded window.
+The router's logits are one half tile GEMM (`pf_enc_router_hmm`, the dev-W tile `pf_enc_hmm`): the
+layer's router rows as the blob holds them - halves, `Model.router16blob`, bound off the image at the
+layer's base - against the routed rows' f16 twin, the panel the FFN norm stores. On a
+hyper-connection window the ffn site's mixer stores that twin beside the block input rows
+(`MetalHcMixH`, `pf_hc_twin`): from the convert knee's rows (`metal_cvt_min_rows`), where the
+shared expert's gate and up would convert the rows anyway, so the twin costs its stores and saves that
+convert pass; under the knee the mixer stores no twin. The token step's
+router (`MetalMoeRouterHalf`, the fat chain's `MetalMoeRouterHalfN`) reads the same rows under an
+input it rounds to a half, so a window and a step score a row on the same 16-bit operands. The
+position-blocked half GEMV (`MetalMoeRouterHalfB`) serves where no twin of the routed rows exists (a
+hyper-connection window under the knee, the gemma-4 router's own normed input), and a router with a bias, an expert
+count off the 64-wide tile, a width off 32 and an unpadded window; it rounds its f32 rows in the
+kernel. The f32 exact tile (`pf_enc_router_mm`, the `MetalF32ExactMm` stamp) serves the
+per-layer-embedding planes and the deltanet beta and alpha pair, whose rows stay f32, where the pair's
+2 dt_rank rows are a whole number of the tile's 64. A pair off the 64 (Flash-Next's 2 x 48) runs as the
+two f32 GEMVs at every window size: the image holds the two planes as the file stores them, and the tile
+would read them only as one slab padded to whole tiles. The
+`DASLLAMA_METAL_HC_ROUTER_TILE` knob (`set_metal_hc_router_tile`) off keeps a hyper-connection window
+on the half GEMV and the shared expert's convert. A hyper-connection window whose router
+the file quantizes reads no twin at its router site. A file that
+quantizes its router (an MLX pack: `mlp.gate` and `shared_expert_gate`) keeps it in that format on the
+Metal blob (`Model.router_fmt`, `router_offs`, `router_kq`): the experts' rows are a dense site of the
+window (`pf_enc_kq_site_mm`), the gate row one row of the plane over every position, and the token step
+reads all of a layer's rows as one site (`enc_router_rows`). At 2048
+positions and 256 experts over 2048 the half tile's 32-row stamp costs 0.043 ms against the blocked
+half GEMV's 0.855 (M5 Max, `harness/router_race.das`), its logits 4e-6 of a 4.2 logit from the double
+dot over the halves (the GEMV's 9e-7); that dot sits 1.4e-3 from the dot over the f32 operands.
 
 Pad rows inside each expert's padded bucket carry a stamped sentinel and the reduce never
 references them; rows past the last expert's stamped tail are unstamped stale pool bytes, which
@@ -88,7 +108,7 @@ y plane at the gate slot, the X halves at the hidden slot), as every hand-bindin
 A routed site rides one of two ladders over an expert's rows. Below a mean of 32 rows an expert
 (`set_metal_moe_tall_avg`) the 32-row stamp serves every tile. From that mean up the tall pair
 serves: the 128-row stamp takes each expert's whole 128-row tiles and the remainder stamp its last
-rows in 32-row tiles past them. Both ladders compute a row the same way, so the logits are the
+rows in 32-row tiles past them (one wide op an expert on the split twins, `#prefill-moe-rem-wide`). Both ladders compute a row the same way, so the logits are the
 same bit for bit; the pair is the faster one from 1024 tokens up on a 256-expert model. A 64-row
 rung between the pair's two stamps serves the same rows in the same time, so the ladder carries none.
 
@@ -136,6 +156,21 @@ stamps read `totb[0] * tmul` off the basep buffer at its bind offset) rather tha
 padded bound, and writes the down site's f16 X twin alongside its f32 rows (the dense HX form), so
 a panel that is mostly padding - ten rows per expert at 512 experts - costs neither a convert pass
 nor an activation pass over its tail.
+
+### The tall pair's wide remainder {#prefill-moe-rem-wide}
+
+The tall pair's remainder rows - an expert's rows past its whole 128-row tiles, 0 to 127 of them - ride one
+threadgroup an expert on the wide stamp (`thw`, a stamp every split-format twin carries): it decodes the expert's weights once a K chunk for ONE tensor op at the
+remainder's padded height (`moe_wide_rows`: 8 or 16 for that few rows, else the bucket's whole 32-row tiles - 32, 64, 96
+or 128), where the THR stamp runs up to four 32-row tiles, each decoding the same weights again. The padded height
+never passes the bucket, which pads every expert to whole 32-row tiles, and the rows past the live ones are pad rows the
+reduce never reads. An op of 64 or 96 rows computes each row as two or three 32-row ops do, so the wide stamp's rows
+are THR's bit for bit, the gated store's halves included (`store_tail`, the gate pass over the op's rows). Its work loop
+strides the stamps' threadgroup of 128 as a constant. The mx4 and q8 scaffolds keep THR; so does a box where a wide stamp did not build (its own compile flag: the format falls back alone), and the
+`DASLLAMA_METAL_MOE_REM_WIDE` knob off (`set_metal_moe_rem_wide`); `metal_moe_rem_wide_served` counts its dispatches.
+On Flash-Next UD-Q2_K_XL (M5 Max, real text) the window's GPU time reads 852.8 against THR's 893.1 ms at 1818 tokens,
+1740.2 against 1799.3 at 4096 and 3812.6 against 3895.3 at 9000; per kernel at 1818 the IQ4_NL down remainder reads 42.9
+against 51.8 ms and the IQ2_XS gate/up 86.1 against 89.3 (`p0_ko_probe --kprof`).
 
 ### The superblock twins' pick {#prefill-moe-kq-twin-pick}
 

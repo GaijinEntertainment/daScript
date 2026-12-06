@@ -399,7 +399,7 @@ def private encode_gemma_draft(t : Model; s : Session; enc : MetalComputeEncoder
     var bw_on = upload_region(unsafe(addr < void? >(dr.fblob[dr.out_norm_off])), uint64(dim) * 4ul)
     enc_rms(enc, g.bxin, 0ul, bw_on, g.bhn, g.u_dim, g.u_eps)
     enc_gemv(enc, g.bblob, uint64(dr.tok_emb_off), g.bhn, g.blog, g.u_dim, g.u_vocab, dr.vocab)
-    enc_argmax(enc, g.blog, g.btok_out, g.u_vocab)
+    enc_argmax_two_pass(enc, g.blog, g.btok_out, g.u_vocab)
     enc_gemv(enc, g.bblob, uint64(dr.post_proj_off), g.bhn, g.bhnext, g.u_dim, g.u_tdim, dr.tdim)
 }
 

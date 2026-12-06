@@ -122,6 +122,17 @@ def public tg_store_half4(var dst; idx : uint; v : float4) {
     dst[int(idx) + 3] = float16(v.w)
 }
 
+// tg_copy_half8(dst, idx, src, live): dst[idx..idx+7] = the eight
+// device halves at src as ONE 16-byte word into a float16 @workgroup
+// array, zeros where `live` is false (idx % 8 == 0, src 16-byte
+// aligned). A staging copy's turn: the halves cross as bits, no
+// conversion.
+def public tg_copy_half8(var dst; idx : uint; src : float16 const?; live : bool) {
+    for (j in range(8)) {
+        dst[int(idx) + j] = live ? unsafe(src[j]) : float16(0.0)
+    }
+}
+
 // tg_store_float4(dst, idx, v): the float twin — one aligned float4 vector store into a float
 // @workgroup array (idx % 4 == 0 — 16-byte alignment).
 def public tg_store_float4(var dst; idx : uint; v : float4) {
@@ -591,8 +602,94 @@ def public tmm2d_rx_begin_i8(var acc; xt : float16 const?; kdim : uint; m, n, kk
     tmm2d_zero_acc(acc, m, n)
 }
 
+//! begin, rxp flavor: an rx product of half left elements whose right
+//! operand each run names by pointer (`tmm2d_rxp_run`), the plane's
+//! rows read in the weight layout - `n` rows, each `kk` deep -
+//! GPU-only
+[sideeffects]
+def public tmm2d_rxp_begin(var acc; m, n, kk : uint) {
+    tmm2d_zero_acc(acc, m, n)
+}
+
+//! ... the right operand in its natural layout: `kk` rows, each `n`
+//! wide
+[sideeffects]
+def public tmm2d_rxp_begin_nt(var acc; m, n, kk : uint) {
+    tmm2d_zero_acc(acc, m, n)
+}
+
+//! begin, rxp flavor over a right operand in THREADGROUP memory - a
+//! tile the threadgroup staged - in the weight layout
+[sideeffects]
+def public tmm2d_rxp_begin_tg(var acc; m, n, kk : uint) {
+    tmm2d_zero_acc(acc, m, n)
+}
+
+//! ... in its natural layout
+[sideeffects]
+def public tmm2d_rxp_begin_tg_nt(var acc; m, n, kk : uint) {
+    tmm2d_zero_acc(acc, m, n)
+}
+
+//! a run of an rxp product against the halves at `b` (device, or
+//! threadgroup memory under a `_tg` begin), a row `ldb` halves from
+//! the next; the product overwrites
+[unused_argument(acc, b, ldb), sideeffects]
+def public tmm2d_rxp_run(var acc; b : auto(TB) const?; ldb : uint) {}
+
 [unused_argument(acc, i, v), sideeffects]
 def public tmm2d_rx_left(var acc; i : uint; v : float16) {}
+
+//! begin, dt flavor: a product whose LEFT operand is a device half
+//! table - `m` rows, each `kk` deep - and whose right operand is a
+//! tile in threadgroup memory in the weight layout - `n` rows, each
+//! `kk` deep; a run names both by pointer and overwrites the product,
+//! the lanes reading it back by `tmm2d_rx_dest` -
+//! GPU-only
+[sideeffects]
+def public tmm2d_dt_begin(var acc; m, n, kk : uint) {
+    tmm2d_zero_acc(acc, m, n)
+}
+
+//! a run of a dt product: the left rows at `a`, a row `lda` halves
+//! from the next, against the tile at `b`, a row `ldb`
+[unused_argument(acc, a, lda, b, ldb), sideeffects]
+def public tmm2d_dt_run(var acc; a : float16 const?; lda : uint; b : float16 const?; ldb : uint) {}
+
+//! begin, rr flavor: a product of two operands the lanes fill from
+//! registers - the left by `tmm2d_rx_left`, the right in its natural
+//! layout (`kk` rows, each `n` wide) by `tmm2d_rr_right4` -
+//! accumulated onto a destination the lanes load
+//! (`tmm2d_rr_dest_put`) and read back (`tmm2d_rx_dest`); one of `m`,
+//! `n`, `kk` is 32 - GPU-only
+[sideeffects]
+def public tmm2d_rr_begin(var acc; m, n, kk : uint) {
+    tmm2d_zero_acc(acc, m, n)
+}
+
+//! the four right elements `i0` .. `i0 + 3` of an rr product: the
+//! four halves at `p` in threadgroup memory, one word
+[unused_argument(acc, i0, p), sideeffects]
+def public tmm2d_rr_right4(var acc; i0 : uint; p : float16 const?) {}
+
+//! the destination element `i` of an rr product, ahead of a run that
+//! accumulates onto it
+[unused_argument(acc, i, v), sideeffects]
+def public tmm2d_rr_dest_put(var acc; i : uint; v : float) {}
+
+[unused_argument(acc), sideeffects]
+def public tmm2d_rr_run(var acc) {}
+
+//! the bytes one step of `arena_step` moves a buffer
+let public ARENA_STEP_BYTES = 32ul
+
+//! the buffer member `buf` moved `units` steps of `ARENA_STEP_BYTES`
+//! on for this thread, the product taken in 64 bits: every later
+//! index of `buf`, a helper's included, counts from there. A 32-bit
+//! entry reaches 2^32 steps where a 32-bit element index reaches 2^32
+//! elements - GPU-only, the twin is inert
+[unused_argument(buf, units), sideeffects]
+def public arena_step(buf; units : uint) {}
 
 //! the four int8 left elements `i0` .. `i0 + 3` of a
 //! `tmm2d_rx_begin_i8` product from the bytes of `u`, lowest first

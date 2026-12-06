@@ -483,11 +483,24 @@ def private kernel_of_expr(at : LineInfo; stem, tgm, bname : string) : Expressio
         enc = $e(enc)))
 }
 
+//! the [metal_dispatch] builder `bname` of the two kernel modules: its stem, pipeline global and tgmem (empty where none)
+def private ladder_builder(prog : ProgramPtr; bname : string) : tuple<stem : string; pso : string; tgmem : string> {
+    var found = (stem = "", pso = "", tgmem = "")
+    for (mn in ["dasllama_metal_prefill", "dasllama_metal_kernels"]) {
+        let m = find_module(prog, mn)
+        if (m != null && empty(found.stem)) {
+            found = builder_stamp(m, bname)
+        }
+    }
+    return found
+}
+
 [call_macro(name = "kq_form_ladder")]
 class private KqFormLadderMacro : AstCallMacro {
-    //! ``kq_form_ladder(f, kind, "enc_kq_mm_%_thsk_c"[, "b32" | "!b32"])`` - a ladder on the format ``f`` over every ``KqFmt``
-    //! member a [metal_dispatch] builder exists for under the template's name with the member spliced at ``%`` - the per-32
-    //! members alone, or all but them, where a family's two halves bind different signatures - each arm ``kind``'s value
+    //! ``kq_form_ladder(f, kind, "enc_kq_mm_%_thsk_c"[, "b32" | "!b32" | "moe_split"])`` - a ladder on the format ``f`` over
+    //! every ``KqFmt`` member a [metal_dispatch] builder exists for under the template's name with the member spliced at ``%`` -
+    //! the per-32 members alone, or all but them, where a family's two halves bind different signatures, or the routed split
+    //! twins alone (the members with a `moe_mm_split` wide remainder builder) - each arm ``kind``'s value
     //! (``"kernel_of"`` or ``"stamp_of"``) for it; a format the family adds lands with its class, never as an arm
     def override visit(prog : ProgramPtr; mod : Module?; var expr : ExprCallMacro?) : ExpressionPtr {
         let nargs = length(expr.arguments)
@@ -501,15 +514,10 @@ class private KqFormLadderMacro : AstCallMacro {
         let only = nargs == 4 ? string((expr.arguments[3] as ExprConstString).value) : ""
         var ladder : ExpressionPtr
         for (fv in type<KqFmt>) {
-            continue if ((only == "b32" && !kq_dense_b32(fv)) || (only == "!b32" && kq_dense_b32(fv)))
+            continue if ((only == "b32" && !kq_dense_b32(fv)) || (only == "!b32" && kq_dense_b32(fv))
+                || (only == "moe_split" && empty(ladder_builder(prog, "pf_enc_moe_mm_{fv}_thw_c").stem)))
+            let found = ladder_builder(prog, replace(tmpl, "%", "{fv}"))
             let bname = replace(tmpl, "%", "{fv}")
-            var found = (stem = "", pso = "", tgmem = "")
-            for (mn in ["dasllama_metal_prefill", "dasllama_metal_kernels"]) {
-                let m = find_module(prog, mn)
-                if (m != null && empty(found.stem)) {
-                    found = builder_stamp(m, bname)
-                }
-            }
             continue if (empty(found.stem) || (kind == "stamp_of" && empty(found.pso)))
             var arm = kind == "stamp_of" ? stamp_of_expr(found.stem, found.pso, new ExprAddr(at = expr.at, target := bname)) : kernel_of_expr(expr.at, found.stem, found.tgmem, bname)
             if (ladder == null) {

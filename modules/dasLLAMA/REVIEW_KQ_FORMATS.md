@@ -71,13 +71,24 @@ element type; a converted copy is a site's weights in another form, not a served
 outlives the call or window or reaches the `.dlim`.
 
 **A diff that makes a site read a weight format through a converted copy, or hands a GPU site to
-the CPU's kernels, on a run with every lever at its default is a defect - add that backend's
-kernels for the format at the site instead.** The ledgers of converted copies that a default run
+the CPU's kernels, on a run with every lever at its default, where no knob's other setting serves
+the file's format as stored at that site on that backend's kernels, is a defect - add that
+backend's kernels for the format at the site instead, or that knob.** The ledgers of converted copies that a default run
 reads are `ARCHITECTURE_ENGINE_FORMATS.md#the-load-and-image-rail` and `#kq-token-table`. A flavor pick (a GPU family's
 `*_serves_model`) that declines the GPU image at load, with the device present, does one or the
 other at every site the image covers - the load maps the CPU image or another lane's converted
 copy - whatever it logs; a tower chain's encode decline that refuses the call (`tower_cpu_refuse`)
 does neither.
+
+**A diff that makes a converted copy a site's default form behind a knob also makes the load print
+the form it picked, in the same change.**
+
+**A diff that adds or widens a fused kernel form stamps it for every weight format the unfused path
+serves at the same sites - a fused form serving some of those formats and not others is a defect.**
+A fused form is one dispatch doing what the unfused path does in several - a norm in a product's
+prologue, a residual add in its epilogue, a gate and an up with their activation. A fused form
+short of its formats on the base branch is a row of the home's `followup_*.md` ledger, never an
+exception list.
 
 **A diff that adds a site, adds a backend's serving call to a site, or changes which `KqFmt`
 members a site serves, serves at it, on each backend whose serving call reaches the site, in the

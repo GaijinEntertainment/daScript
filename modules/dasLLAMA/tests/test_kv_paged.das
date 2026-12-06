@@ -141,6 +141,31 @@ def test_kv_pool_alloc_release(t : T?) {
         t |> equal(pool.kblobs[0][0], 0x5au8)
         delete pool
     }
+    t |> run("a growth stops at a reserve that is no power of two: the sixth group lands without a move, where a doubling to eight would pass the reserve") @(t : T?) {
+        let c = mk_config(2l, 4l, 2l, 16l, 32l)
+        var pool <- create_kv_pool_(c, 4l, KVDtype.f32, KVDtype.f32)
+        kv_pool_reserve(pool, 24l)
+        t |> equal(pool.reserve_groups, 6l)
+        kv_pool_alloc_group(pool)
+        pool.kblobs[0][0] = 0x5au8
+        let home = unsafe(addr(pool.kblobs[0][0]))
+        for (_i in range(5)) {
+            kv_pool_alloc_group(pool)
+        }
+        t |> equal(pool.capacity_groups, 6l)
+        t |> equal(home, unsafe(addr(pool.kblobs[0][0])))
+        t |> equal(6, kv_pool_alloc_group(pool))
+        t |> equal(pool.capacity_groups, 12l)
+        t |> equal(pool.kblobs[0][0], 0x5au8)
+        delete pool
+    }
+    t |> run("a reserve holds every position asked; where reserving commits the room it stops at the cap") @(t : T?) {
+        let group_bytes = 64l * 66432l   // a 27B's page: 64 positions of 66432 K and V bytes
+        t |> equal(kv_reserve_groups(131072l, 64l, group_bytes, false), 2048l)
+        t |> equal(kv_reserve_groups(131073l, 64l, group_bytes, false), 2049l)
+        t |> equal(kv_reserve_groups(131072l, 64l, group_bytes, true), KV_POOL_COMMIT_RESERVE_BYTES / group_bytes)
+        t |> equal(kv_reserve_groups(4096l, 64l, group_bytes, true), 64l)
+    }
 }
 
 [test(description = "`kv_ensure` grows a paged session's block table to ceil(upto / page) pages, idempotently and never shrinking, and releasing returns every page so the pool's free list is back to capacity")]

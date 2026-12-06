@@ -434,6 +434,47 @@ class private AccessVisitor : AstVisitor {
             }
             return
         }
+        if (cname |> ends_with("tmm2d_rxp_run")) {   // arg 1 = the plane the run reads
+            if (length(expr.arguments) == 3) {
+                let bn = claim_ptr_operand(expr.arguments[1])
+                if (!empty(bn)) {
+                    reads |> insert(bn)
+                }
+            }
+            return
+        }
+        if (cname |> ends_with("tmm2d_rxp_begin") || cname |> ends_with("tmm2d_rxp_begin_nt") || cname |> ends_with("tmm2d_rxp_begin_tg")
+                || cname |> ends_with("tmm2d_rxp_begin_tg_nt")) {   // the lanes' registers alone
+            return
+        }
+        if (cname |> ends_with("tmm2d_dt_run")) {   // arg 1 = the device table the run reads; its right operand is threadgroup memory
+            if (length(expr.arguments) == 5) {
+                let bn = claim_ptr_operand(expr.arguments[1])
+                if (!empty(bn)) {
+                    reads |> insert(bn)
+                }
+            }
+            return
+        }
+        if (cname |> ends_with("arena_step")) {   // arg 0 = the member the step moves: no read of it and no write
+            if (length(expr.arguments) == 2) {
+                claim_ptr_operand(expr.arguments[0])
+            }
+            return
+        }
+        if (cname |> ends_with("tg_copy_half8")) {   // arg 2 = the device halves the copy reads
+            if (length(expr.arguments) == 4) {
+                let bn = claim_ptr_operand(expr.arguments[2])
+                if (!empty(bn)) {
+                    reads |> insert(bn)
+                }
+            }
+            return
+        }
+        if (cname |> ends_with("tmm2d_dt_begin") || cname |> ends_with("tmm2d_rr_begin") || cname |> ends_with("tmm2d_rr_right4")
+                || cname |> ends_with("tmm2d_rr_dest_put") || cname |> ends_with("tmm2d_rr_run")) {   // the lanes' registers and threadgroup memory alone
+            return
+        }
         if (cname |> ends_with("tmm2d_rx_begin") || cname |> ends_with("tmm2d_rx_begin_i8")) {   // arg 1 = the x table the runs read; the rest are the lanes' registers
             if (length(expr.arguments) == 6) {
                 let bn = claim_ptr_operand(expr.arguments[1])

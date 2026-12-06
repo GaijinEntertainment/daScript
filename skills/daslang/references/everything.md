@@ -3191,9 +3191,13 @@ CPU large-language-model inference in pure daslang: load a GGUF model, tokenize,
 - `GpuTierWant`
 - `GpuModelMarks`
 
+### Constants
+
+- `BLOCK_DRAFTER_NONE` - the drafter name a tool reads as no block drafter, the model folder's own included
+
 ### Model loading and sessions
 
-- `attach_block_drafter` - Attach the DFlash / DFlash2 block drafter GGUF at `path` to `model`: "" where it attached, else why not (logged).
+- `attach_block_drafter` - Attach the DFlash / DFlash2 block drafter at `path` (its GGUF, or its checkpoint folder) to `model`: "" where it attached, else why not (logged).
 - `attach_mtp_drafter` - Attach the assistant drafter at `path` to `model` for speculative decode on the GPU driver that serves it (Metal or the Vulkan resident driver); false where every driver refused it (a drafter made for another target, a model the driver does not serve whole), each refusal logged.
 - `attach_mtp_sidecar` - Attach the assistant drafter that sits beside the model at `model_path` (`mtp_drafter_sidecar`): the drafter's path where it attached, "" where none sits there or every driver refused it (each refusal logged).
 - `block_drafter_attached` - Whether a block drafter is attached to `model`.
@@ -3211,6 +3215,7 @@ CPU large-language-model inference in pure daslang: load a GGUF model, tokenize,
 - `mtp_drafter_sidecar` - The assistant drafter file a model ships beside it (gemma-4: `mtp-<stem>-Q8_0.gguf`, `<stem>` the file name before its quant token, an unsloth `-UD` tag dropped where the head has none), "" where there is none.
 - `mtp_drafter_stats` - The attached drafter's device rounds since its attach: drafts made, drafts accepted, rounds, and the verifies whose rows carried two streams or more.
 - `nextn_head` - Whether a load takes a NextN/MTP draft head (`set_nextn_head`, else `DASLLAMA_NEXTN`, on by default).
+- `pack_block_drafter` - The block drafter a model's own checkpoint folder ships: its `dflash2` folder where `model_path` is a folder holding one, else "".
 - `release_kv_pages` - Return `session`'s KV pages to its pool (no-op on flat sessions).
 - `set_block_drafter_confidence` - The block drafter's confidence cut, process-wide: a greedy round keeps its drafts while the running product of their selector probabilities stays at or above `cut`, a verify row a kept draft; 0 or under keeps every draft.
 - `set_nextn_head` - Pin, for the loads that follow in this process, whether they take a NextN/MTP draft head.
@@ -3400,6 +3405,7 @@ CPU large-language-model inference in pure daslang: load a GGUF model, tokenize,
 - `gpu_dn_room` - Tell the GPU driver how many sessions' recurrent state it keeps device-resident at once: a scheduler names its stream count before the first prefill, so no stream's deltanet state evicts under the batched step it rides.
 - `gpu_host_layers_pin` - The host-layers pin as set (`set_gpu_host_layers`), or -1 where none is - what a caller reads before it pins and hands back to `set_gpu_host_layers` after.
 - `gpu_kv_dtype_pin` - The in-process ask as `set_gpu_kv_dtype` left it: `pinned` false where no caller asked and `DASLLAMA_GPU_KV` decides.
+- `gpu_kv_fixed_room` - State a serving context ahead of its sessions - `sessions` of them, each `rows` of K/V - so a driver whose device K/V grows with a session (the Metal mirror) sizes it once; rooms add up (the widest rows, every session), a negative `sessions` withdraws one stated before (a scheduler's delete does), and a driver with fixed regions ignores it.
 - `gpu_resident_decline` - Why the whole-model GPU driver does not serve the model loaded last: its decline reason (with the remedy where one exists), or why it was never attempted.
 - `gpu_resident_experts_host` - Whether the whole-model driver serving the model loaded last sums some routed layers' experts on the host (a hyper-connection MoE, a plain MoE the card does not hold whole, or one whose host-layers ask - `set_gpu_host_layers`, `DASLLAMA_GPU_HOST_LAYERS` - moved them): the form whose speculative round pays at the NextN depth alone (`mtp_auto_arms`).
 - `reset_gpu_kv_dtype` - Lift the in-process ask `set_gpu_kv_dtype` made: `DASLLAMA_GPU_KV` decides the next load's mirror codec again.

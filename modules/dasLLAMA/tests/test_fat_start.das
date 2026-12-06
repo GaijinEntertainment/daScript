@@ -79,13 +79,14 @@ def test_the_snapshot_needs_no_job_queue(t : T?) {
 //! as a cell found them
 struct private RacedKnobs {
     crowns : string
-    q8, kq, rows, q8b, kqb, hmm, devw, vk, cud : int64
+    q8, kq, rows, q8b, kqb, hmm, devw, vk, cud, attn_tile, attn_pk, attn_all : int64
 }
 
 def private raced_knobs() : RacedKnobs
     => RacedKnobs(crowns = get_metal_tensor_crowns(), q8 = metal_split_k_tgs(), kq = metal_split_k_tgs_kq(),
         rows = metal_q8_n32_rows(), q8b = metal_split_k_tgs_base(), kqb = metal_split_k_tgs_kq_base(),
-        hmm = metal_split_k_tgs_hmm(), devw = metal_devw_min_tgs(), vk = vk_split_k_tgs(), cud = cud_split_k_tgs())
+        hmm = metal_split_k_tgs_hmm(), devw = metal_devw_min_tgs(), vk = vk_split_k_tgs(), cud = cud_split_k_tgs(),
+        attn_tile = metal_attn_tile_tgs(), attn_pk = metal_attn_tilepk_tgs(), attn_all = metal_attn_all_tgs())
 
 def private put_back(knobs : RacedKnobs) {
     set_metal_tensor_crowns(knobs.crowns)
@@ -96,6 +97,9 @@ def private put_back(knobs : RacedKnobs) {
     set_metal_split_k_tgs_kq_base(knobs.kqb)
     set_metal_split_k_tgs_hmm(knobs.hmm)
     set_metal_devw_min_tgs(knobs.devw)
+    set_metal_attn_tile_tgs(knobs.attn_tile)
+    set_metal_attn_tilepk_tgs(knobs.attn_pk)
+    set_metal_attn_all_tgs(knobs.attn_all)
     set_vk_split_k_tgs(knobs.vk)
     set_cud_split_k_tgs(knobs.cud)
 }
@@ -172,6 +176,9 @@ def test_the_knee_race_sets_the_split_knees(t : T?) {
         t |> success(metal_devw_min_tgs() == 1048576l || has_value(devw_grids, metal_devw_min_tgs()),
             "the dev-W grid floor is a rung's grid, or off ({metal_devw_min_tgs()})")
         t |> success(metal_q8_n32_rows() == 0l || has_value(METAL_N32_ROWS, metal_q8_n32_rows()), "the one-way rows are a rung of their race ({metal_q8_n32_rows()})")
+        for (tgs, what in [metal_attn_tile_tgs(), metal_attn_tilepk_tgs(), metal_attn_all_tgs()], ["tile", "packed tile", "all-queries"]) {
+            t |> success(tgs >= 8l && tgs <= 256l && tgs % 8l == 0l, "the {what} attention's threadgroup count is a rung of its race ({tgs})")
+        }
     }
     var js = dasllama_runtime_snapshot("")
     t |> equal(read_json_field(js, "metal_split_k_tgs_kq", -1l), metal_split_k_tgs_kq(), "the snapshot records the raced K-quant knee")

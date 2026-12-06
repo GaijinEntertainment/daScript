@@ -186,17 +186,53 @@ def private range_flags(cpt : int) : int {
     return RANGES[lo] & 255
 }
 
+let private CLASS_LOW = 12544   //! codepoints under it read one byte of `CPT_CLASS`: Latin, Greek, Cyrillic, the punctuation blocks, every whitespace
+let private CLASS_WS = 32        //! the table's whitespace bit, beside the range bits
+let private CLASS_RANGE_BITS = 22   //! the range bits a class keeps: 2 number, 4 letter, 16 mark
+
+//! the class byte of every codepoint under `CLASS_LOW`: its range's letter, number and mark bits and the whitespace bit
+def private cpt_class_table() : array<uint8> {
+    var t : array<uint8>
+    t |> resize(CLASS_LOW)
+    for (c in range(CLASS_LOW)) {
+        t[c] = uint8(range_flags(c) & CLASS_RANGE_BITS)
+    }
+    for (w in WS) {
+        if (w < CLASS_LOW) {
+            t[w] = uint8(int(t[w]) | CLASS_WS)
+        }
+    }
+    return <- t
+}
+
+let private CPT_CLASS <- cpt_class_table()
+
+//! a codepoint's class bits: one table read under `CLASS_LOW`, the range search past it
+def private cpt_class(cpt : int) : int {
+    if (cpt >= 0 && cpt < CLASS_LOW) {
+        return int(CPT_CLASS[cpt])
+    }
+    return cpt_class_searched(cpt)
+}
+
 //! True if codepoint is a unicode letter (regex \p{L}).
-def cpt_is_letter(cpt : int) : bool => (range_flags(cpt) & 4) != 0
+def cpt_is_letter(cpt : int) : bool => (cpt_class(cpt) & 4) != 0
 
 //! True if codepoint is a unicode number (regex \p{N}).
-def cpt_is_number(cpt : int) : bool => (range_flags(cpt) & 2) != 0
+def cpt_is_number(cpt : int) : bool => (cpt_class(cpt) & 2) != 0
 
 //! True if codepoint is a unicode combining mark (regex \p{M}).
-def cpt_is_mark(cpt : int) : bool => (range_flags(cpt) & 16) != 0
+def cpt_is_mark(cpt : int) : bool => (cpt_class(cpt) & 16) != 0
 
 //! True if codepoint is whitespace (regex \s), per the upstream whitespace set.
-def cpt_is_whitespace(cpt : int) : bool => find_index(WS, cpt) >= 0
+def cpt_is_whitespace(cpt : int) : bool => (cpt_class(cpt) & CLASS_WS) != 0
+
+//! A codepoint's class by the range search and the whitespace list alone - what the table under `CLASS_LOW` was built
+//! from, for the test that holds the two to each other
+def cpt_class_searched(cpt : int) : int => (range_flags(cpt) & CLASS_RANGE_BITS) | (find_index(WS, cpt) >= 0 ? CLASS_WS : 0)
+
+//! A codepoint's class as the classifiers read it: 2 number, 4 letter, 16 mark, 32 whitespace
+def cpt_class_read(cpt : int) : int => cpt_class(cpt)
 
 //! True if codepoint is a letter of the Russian alphabet, either case: А-я and Ё/ё.
 def cpt_is_cyrillic(cpt : int) : bool => (cpt >= 1040 && cpt <= 1103) || cpt == 1025 || cpt == 1105

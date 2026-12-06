@@ -1658,8 +1658,9 @@ def private attn_av_mm_gate(t : T?; var dev, queue; tensor : bool; heads, hs, kv
 
 //! MetalHalfRows against the RNE narrow of the scaled f32 values - one multiply a value, so the device rounds as the host
 //! does and the bar is no difference at all - written past `lead` halves of a target that keeps them and the slack after
-//! `total` under a sentinel: the offset bind and the grid guard both hold. Two inputs sit past the half range on either sign
-//! and must land the clamp (a bare narrow writes an infinity). A poisoned input reruns each scale as the control.
+//! `total` under a sentinel: the offset bind and the grid guard both hold, with the lead as the kernel's element offset alone
+//! and split with the builder's bind offset (`hbase`). Two inputs sit past the half range on either sign and must land the
+//! clamp (a bare narrow writes an infinity). A poisoned input reruns each scale as the control.
 def private half_rows_gate(t : T?; var dev, queue) {
     let tag = "half_rows"
     with_metal_cell(dev, queue) $(var mc : MetalCell) {
@@ -1677,18 +1678,23 @@ def private half_rows_gate(t : T?; var dev, queue) {
             var inscope want <- [for (i in range(lead + total + slack)); i >= lead && i < lead + total ? float(float16(clamp(xv[i - lead] * scale, -65504.0, 65504.0))) : -77.0]
             let bx = mc |> in_(xv)
             let bh = mc |> out_words(lead + total + slack, float16(-77.0))
-            var ka = GkClampArgs(nelem = uint(total), lo = -65504.0, hi = 65504.0, scale = scale, hoff = uint(lead))
-            for (leg in range(2)) {
+            for (leg in range(3)) {
+                let bound = leg == 2 ? 160 : 0   //! the halves of the lead the bind offset carries
+                var ka = GkClampArgs(nelem = uint(total), lo = -65504.0, hi = 65504.0, scale = scale, hoff = uint(lead - bound))
+                if (leg == 2) {
+                    mc |> plane_upload(bx, xv)
+                    mc |> plane_refill(bh)
+                }
                 if (leg == 1) {
                     mc |> plane_upload(bx, poisoned_copy(xv, 300, 2.0))
                     mc |> plane_refill(bh)   // the sentinel back before the run that must write the plane anew
                 }
                 let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
-                    invoke(kh.enc, enc, pso, mc.buf[bx], mc.buf[bh], ka, int64((total + slack + 3) / 4))
+                    invoke(kh.enc, enc, pso, mc.buf[bx], mc.buf[bh], uint64(bound * 2), ka, int64((total + slack + 3) / 4))
                 }
                 return if (!ran)
-                if (leg == 0) {
-                    check_buf_h(t, "{tag} scale={scale}", mc.buf[bh], want, Bar(rel = 0.0), Shape(row_width = 256))
+                if (leg != 1) {
+                    check_buf_h(t, "{tag} scale={scale} bound={bound}", mc.buf[bh], want, Bar(rel = 0.0), Shape(row_width = 256))
                 } else {
                     var inscope halves <- buf_download(mc.buf[bh], lead + total + slack, type<float16>)
                     var inscope got <- [for (h in halves); float(h)]
@@ -1795,6 +1801,98 @@ def private attn_dev_pair_gate(t : T?; var dev, queue; mt, heads, hs, kv_mul, mp
         }
         return if (!ran)
         check_buf(t, tag, mc.buf[bxb], want, env_bar(2e-3, env), Shape(row_width = qd, head_width = hs), env)
+    }
+}
+
+//! the one-pass window attention (`MetalAttnFlash`) at a head of 256: `rows` causal rows of `heads` query heads over
+//! `heads / kv_mul` KV heads behind `qoff` keys against a double softmax over the same halves, the bar the device pair's - each
+//! weight a half, the products accumulated in float; Q, K and V bound past `lead` foreign rows, every K and V row past the
+//! last key non-finite - a step that read one would turn its rows non-finite; skips where the matrix unit's lane layout is
+//! another generation's (`rows8_probe_ok`), the layout the stamp assumes
+def private attn_flash_gate(t : T?; var dev, queue; heads, kv_mul, rows, qoff, lead : int) {
+    let tag = "attn_flash h={heads} kv_mul={kv_mul} rows={rows} qoff={qoff} lead={lead}"
+    with_metal_cell(dev, queue) $(var mc : MetalCell) {
+        var err : string
+        if (!rows8_probe_ok(t, mc, err)) {
+            t |> skip("{tag}: the matrix unit's lane layout is not the one the stamp assumes ({err})")
+            return
+        }
+        let kf = kernel_of(@@enc_attn_flash_c)
+        var pso = mc |> keep_stamp(kf, err)
+        return if (!tensor_pso_or_skip(t, tag, pso, dev, err))
+        let hs = 256
+        let qd = heads * hs
+        let kvd = (heads / kv_mul) * hs
+        let nk = qoff + rows
+        let nkp = (nk + 15) / 16 * 16
+        var inscope qh, kh, vh : array<float16>
+        qh |> resize((lead + rows) * qd)
+        kh |> resize((lead + nkp + 16) * kvd)
+        vh |> resize((lead + nkp + 16) * kvd)
+        for (i in range(length(qh))) {
+            qh[i] = float16(i < lead * qd ? 977.0 : float((i * 7 + 3) % 29 - 14) / 256.0)   //! the softmax scale folded: scores of a few units
+        }
+        for (i in range(length(kh))) {
+            let row = i / kvd - lead
+            let live = row >= 0 && row < nk
+            kh[i] = float16(live ? float((i * 5 + 1) % 23 - 11) * 0.125 : (row < 0 ? 977.0 : 1.0e30))
+            vh[i] = float16(live ? float((i * 11 + 5) % 19 - 9) * 0.25 : (row < 0 ? 977.0 : 1.0e30))
+        }
+        var inscope want, env : array<float>
+        var inscope pw : array<double>
+        want |> resize(rows * qd)
+        env |> resize(rows * qd)
+        pw |> resize(nk)
+        for (h in range(heads)) {
+            let kvo = (h / kv_mul) * hs
+            for (m in range(rows)) {
+                let cnt = qoff + m + 1
+                var rm = -1.0e300lf
+                for (pos in range(cnt)) {
+                    var acc = 0.0lf
+                    for (d in range(hs)) {
+                        acc += double(float(qh[(lead + m) * qd + h * hs + d])) * double(float(kh[(lead + pos) * kvd + kvo + d]))
+                    }
+                    pw[pos] = acc
+                    rm = max(rm, acc)
+                }
+                var tot = 0.0lf
+                for (pos in range(cnt)) {
+                    pw[pos] = exp(pw[pos] - rm)
+                    tot += pw[pos]
+                }
+                for (col in range(hs)) {
+                    var acc = 0.0lf
+                    var ev = 0.0lf
+                    for (pos in range(cnt)) {
+                        let p = pw[pos] / tot * double(float(vh[(lead + pos) * kvd + kvo + col]))
+                        acc += p
+                        ev += abs(p)
+                    }
+                    want[m * qd + h * hs + col] = float(acc)
+                    env[m * qd + h * hs + col] = float(ev)
+                }
+            }
+        }
+        var ka = AttnArgs(qd = uint(qd), kv_dim = uint(kvd), head_size = uint(hs), kv_mul = uint(kv_mul),
+            npos = uint(nk), np32 = uint(nkp), scale = 1.0, qoff = uint(qoff), qrows = uint(rows))
+        let bq = mc |> in_plain(qh)
+        let bk = mc |> in_plain(kh)
+        let bv = mc |> in_plain(vh)
+        let mp = (rows + 31) / 32 * 32   //! the output padded to whole 32-row tiles: a dead row's write lands in the pad
+        let bxb = mc |> out_words(mp * qd, -1000.0)
+        let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
+            invoke(kf.enc, enc, pso, mc.buf[bq], uint64(lead * qd * 2), mc.buf[bk], uint64(lead * kvd * 2), mc.buf[bv], uint64(lead * kvd * 2),
+                mc.buf[bxb], 0ul, ka, int64((rows + 31) / 32), int64(heads))
+        }
+        return if (!ran)
+        check_buf(t, tag, mc.buf[bxb], want, env_bar(2e-3, env), Shape(row_width = qd, head_width = hs), env)
+        if (mp > rows) {
+            var inscope all_rows <- buf_download(mc.buf[bxb], mp * qd, type<float>)
+            var inscope pad <- [for (i in range(rows * qd, mp * qd)); all_rows[i]]
+            var inscope pad_want <- [for (_ in range(rows * qd, mp * qd)); -1000.0]
+            check_exact(t, "{tag}: the last tile's {mp - rows} dead rows keep their sentinel", pad, pad_want)
+        }
     }
 }
 
@@ -2002,7 +2100,7 @@ def private rows8_split_gate(t : T?; var dev, queue; fmt, kdim, ndim, ys : int; 
                     invoke(kn.enc, enc, mc.buf[bx], 0ul, mc.buf[bw], mc.buf[by0], mc.buf[bk], mc.buf[beps], mc.buf[bxh], int64(nrows))
                 }
             } else {
-                invoke(kh.enc, enc, hpso, mc.buf[bx], mc.buf[bxh], ha, int64(8 * kdim / 4))
+                invoke(kh.enc, enc, hpso, mc.buf[bx], mc.buf[bxh], 0ul, ha, int64(8 * kdim / 4))
             }
             invoke(kg.enc, enc, gpso, mc.buf[bks], doff, mc.buf[bks], 0ul, mc.buf[bxh], mc.buf[by], 0ul, mc.buf[bkq], 0ul, mc.buf[bk], mc.buf[bys], mc.buf[bnt], int64(ndim), int64(7 * ys + ndim), int64(ndim / 16))
         }
@@ -2691,6 +2789,10 @@ def test_metal_gemm_kernels(t : T?) {
                 attn_qk_mm_gate(t, dev, queue, true, 2, 128, 1, 128, 384, 256, 0, pair_mt = 128, klead = 96)
                 attn_qk_mm_gate(t, dev, queue, true, 4, 96, 2, 64, 128, 0, 0, pair_mt = 32)
                 attn_qk_mm_gate(t, dev, queue, true, 4, 96, 2, 128, 256, 128, 0, pair_mt = 128)
+                attn_flash_gate(t, dev, queue, 4, 2, 64, 96, 3)     // two whole tiles behind 96 keys, the planes past foreign rows
+                attn_flash_gate(t, dev, queue, 2, 1, 40, 24, 0)     // rows off the 32-row tile: the last tile's dead rows
+                attn_flash_gate(t, dev, queue, 16, 8, 32, 0, 0)     // the 35B's heads, from position 0
+                attn_flash_gate(t, dev, queue, 2, 1, 21, 0, 0)      // 21 keys: the last step shifts back onto the first's
                 attn_dev_pair_gate(t, dev, queue, 32, 4, 64, 2, 32, 256, 256, 224, 0, vlead = 96)
                 attn_dev_pair_gate(t, dev, queue, 128, 4, 64, 2, 128, 256, 256, 128, 0, vlead = 96)
                 half_rows_gate(t, dev, queue)

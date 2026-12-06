@@ -829,9 +829,11 @@ def test_image_answers_for_its_source(t : T?) {
         t |> success(!probe_maps(folder_img), "a change in one of the directory's files declines the image")
         write_source(t, path_join(folder, "b.bin"), 4000)
         t |> success(probe_maps(folder_img), "control: the file restored, the image maps")
+        write_source(t, path_join(folder, "inner.lane.dlim"), 10)
+        t |> success(probe_maps(folder_img), "an image minted inside the directory is no file of the source: the directory's image still maps")
         write_source(t, path_join(folder, "c.bin"), 10)
         t |> success(!probe_maps(folder_img), "a file added to the directory declines the image")
-        for (name in fixed_array("a.bin", "b.bin", "c.bin")) {
+        for (name in fixed_array("a.bin", "b.bin", "c.bin", "inner.lane.dlim")) {
             remove(path_join(folder, name))
         }
         rmdir(folder)
