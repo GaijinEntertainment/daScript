@@ -2378,6 +2378,11 @@ struct ChatTemplate {
     tool_call_close : string = ""
     tool_resp_open : string = ""      // wraps one tool result in the reply turn
     tool_resp_close : string = ""
+    tool_result : ChatTurn = ChatTurn()   //! one tool result's own turn (Qwen4's `tool` role); empty = the tool mode's framing
+    call_tight : bool = false         //! replayed call blocks follow the content and one another with nothing between (Qwen4)
+    effort_lead : string = ""         //! opens every conversation as a system turn of its own, ahead of the reasoning level and a period (Qwen4); the tool block rides that turn, the caller's system text a system turn after it
+    think_block_always : bool = false //! a replayed assistant turn writes its think block whether or not its reasoning is kept
+    preserve_default : bool = false   //! a replayed turn keeps its reasoning unless the caller says otherwise
 }
 
 //! What a decoder honestly supports at the chat layer — declared by each arch registration,
@@ -8053,12 +8058,15 @@ def gemma_chat(var ct : ChatTemplate) {
     ct.stop <- ["<end_of_turn>", "<eos>"]
 }
 
+let private HERMES_TOOLS_PRELUDE = "# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>"   //! opens the tool block of the Hermes and the Qwen4 forms
+let QWEN4_EFFORT_LEAD = "Reasoning effort is set to "   //! the line a Qwen4 template opens every conversation with, ahead of the level
+
 //! Install the Hermes-style tool-calling format (the Qwen2.5/Qwen3 chat template's tool block):
 //! ``<tools>`` JSON definitions in the system turn, ``<tool_call>`` JSON calls in assistant
 //! output, ``<tool_response>`` results riding user turns.
 def hermes_tools(var ct : ChatTemplate) {
     ct.tool_mode = ToolMode.hermes
-    ct.tool_sys_prelude = "# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>"
+    ct.tool_sys_prelude = HERMES_TOOLS_PRELUDE
     ct.tool_sys_epilogue = "</tools>\n\nFor each function call, return a json object with function name and arguments within <tool_call></tool_call> XML tags:\n<tool_call>\n\{\"name\": <function-name>, \"arguments\": <args-json-object>}\n</tool_call>"
     ct.tool_call_open = "<tool_call>"
     ct.tool_call_close = "</tool_call>"
@@ -8085,6 +8093,23 @@ def xml_function_tools(var ct : ChatTemplate) {
     ct.tool_sys_prelude = "# Tools\n\nYou have access to the following functions:\n\n<tools>"
     ct.tool_sys_epilogue = "</tools>\n\nIf you choose to call a function ONLY reply in the following format with NO suffix:\n\n<tool_call>\n<function=example_function_name>\n<parameter=example_parameter_1>\nvalue_1\n</parameter>\n<parameter=example_parameter_2>\nThis is the value for the second parameter\nthat can span\nmultiple lines\n</parameter>\n</function>\n</tool_call>\n\n<IMPORTANT>\nReminder:\n- Function calls MUST follow the specified format: an inner <function=...></function> block must be nested within <tool_call></tool_call> XML tags\n- Required parameters MUST be specified\n- You may provide optional reasoning for your function call in natural language BEFORE the function call, but NOT after\n- If there is no function call available, answer the question like normal with your current knowledge and do not tell the user about function calls\n</IMPORTANT>"
     ct.assistant_open_think.parts <- [chat_special("<|im_start|>"), chat_text("assistant\n"), chat_special("<think>"), chat_text("\n")]
+}
+
+//! Install the Qwen4 chat form over the ChatML turns: a first system turn that states the reasoning level and carries the
+//! tool block, the think block opened bare on every assistant turn (closed at once on a turn that does not think, and
+//! written on every replayed turn), the Qwen3.5/3.6 call blocks tight under the content, and a tool result a turn of its own.
+def qwen4_chat(var ct : ChatTemplate) {
+    xml_function_tools(ct)
+    ct.tool_sys_prelude = HERMES_TOOLS_PRELUDE
+    ct.tool_sys_epilogue = "</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function=\{function-name}>\n<parameter=\{parameter-name}>\n\{parameter-value}\n</parameter>\n</function>\n</tool_call>"
+    ct.tool_result.parts <- [chat_special("<|im_start|>"), chat_text("tool\n"), chat_content(), chat_text("\n"), chat_special("<|im_end|>"), chat_text("\n")]
+    ct.call_tight = true
+    ct.effort_lead = QWEN4_EFFORT_LEAD
+    ct.default_system = ""
+    ct.assistant_open_think.parts <- [chat_special("<|im_start|>"), chat_text("assistant\n"), chat_special("<think>")]
+    ct.think_suppress.parts <- [chat_special("<think>"), chat_special("</think>")]
+    ct.think_block_always = true
+    ct.preserve_default = true
 }
 
 // ===== forward drivers (prefill, batched) =====

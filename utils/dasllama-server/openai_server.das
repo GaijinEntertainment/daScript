@@ -3471,7 +3471,7 @@ def private register_request(srv : FrontLink; writer : WriterRef;
 // Render a user-led suffix of the transcript. System messages are always retained (they were
 // folded into `system`); `start` applies only to conversational messages in the original array.
 def private render_chat_suffix(msgs_v : JsonValue?; system : string; tools : array<string>;   // nolint:STYLE037,STYLE038 — one arm per message role, each accumulating into the same renderer state
-                               max_new : int64; start : int; think_set, think_val, preserve_think : bool; effort : string; refs : array<MediaRef>;
+                               max_new : int64; start : int; think_set, think_val, preserve_set, preserve_think : bool; effort : string; refs : array<MediaRef>;
                                var prompt, stop_ids, close : array<int64>&;
                                var nothink_out : NothinkStopGuard&;
                                var call_open, call_close : string&; var think_out : ThinkStream&;
@@ -3482,7 +3482,9 @@ def private render_chat_suffix(msgs_v : JsonValue?; system : string; tools : arr
     if (think_set) {   // absent from the request => the family's own default (gemma-4 E: off)
         set_thinking(chat, think_val)
     }
-    set_preserve_thinking(chat, preserve_think)
+    if (preserve_set) {   // absent from the request => the template's own default (Qwen4: kept)
+        set_preserve_thinking(chat, preserve_think)
+    }
     set_reasoning_effort(chat, effort)
     if (!empty(tools)) {
         if (chat.tmpl.tool_mode == ToolMode.none) {
@@ -3954,10 +3956,12 @@ def private handle_chat_tail(srv : FrontLink; writer : WriterRef; js : JsonValue
     } elif (ctk != null && !(ctk.value is _null)) {
         to_log(LOG_WARNING, "/v1/chat/completions: 'chat_template_kwargs' must be an object — ignoring\n")
     }
-    let preserve_think = ctk?["preserve_thinking"] ?? false
-    let effort = js?["reasoning_effort"] ?? ""   //! OpenAI's field: harmony's `Reasoning:` line (`minimal` and `none` read as `low`); other families render nothing for it
-    if (!empty(effort) && effort != "low" && effort != "medium" && effort != "high" && effort != "minimal" && effort != "none") {
-        bad_request(srv, writer, "'reasoning_effort' is one of none, minimal, low, medium, high")
+    let pv = ctk?["preserve_thinking"]
+    let preserve_set = pv != null && pv.value is _bool   //! any other type leaves the template's own default, as `enable_thinking` does
+    let preserve_think = pv ?? false
+    let effort = js?["reasoning_effort"] ?? ""   //! OpenAI's field: harmony's `Reasoning:` line (`minimal` and `none` read as `low`), Qwen4's level line (`none` and `off` end thinking); other families render nothing for it
+    if (!empty(effort) && effort != "low" && effort != "medium" && effort != "high" && effort != "xhigh" && effort != "minimal" && effort != "none" && effort != "off") {
+        bad_request(srv, writer, "'reasoning_effort' is one of none, off, minimal, low, medium, high, xhigh")
         return
     }
     //! the reasoning budget: tokens a thinking reply may spend before the server closes its span for it (0 = none)
@@ -4002,7 +4006,7 @@ def private handle_chat_tail(srv : FrontLink; writer : WriterRef; js : JsonValue
     defer() { delete think_marks }
     var start = 0
     while (true) {
-        let render_error = render_chat_suffix(msgs_v, system, tools, max_new, start, think_set, think_val, preserve_think, effort,
+        let render_error = render_chat_suffix(msgs_v, system, tools, max_new, start, think_set, think_val, preserve_set, preserve_think, effort,
                                               refs, prompt, stop_ids, close, nothink, call_open, call_close,
                                               think_stream, wire_tool_mode, stable_at, system_at, system_head_at, messages_end_at, think_marks)
         if (!empty(render_error)) {

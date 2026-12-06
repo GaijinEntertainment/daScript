@@ -586,16 +586,16 @@ def set_thinking(var chat : ChatSession; on : bool) {
 }
 
 def set_preserve_thinking(var chat : ChatSession; on : bool) {
-    //! ``true`` makes every replayed assistant turn carry its think block - its ``reasoning`` between the
-    //! template's markers, the empty block when it had none - so a replayed transcript renders the tokens
-    //! the model generated and a prefix cache matches through it. No-op where ``set_thinking`` is; default off.
+    //! ``true`` makes every replayed assistant turn carry its think block - its ``reasoning`` between the template's
+    //! markers, the empty block when it had none - so a replayed transcript renders the tokens the model generated and a
+    //! prefix cache matches through it. No-op where ``set_thinking`` is; default off, on where the template keeps reasoning (Qwen4).
     set_preserve_thinking_(chat, on)
 }
 
 def set_reasoning_effort(var chat : ChatSession; effort : string) {
-    //! The reasoning level a harmony (gpt-oss) system turn asks for: ``low``, ``medium`` or ``high``. Unset, the
-    //! level follows ``set_thinking``: ``medium`` on, ``low`` off - the template has no off, and ``low`` is the
-    //! shortest analysis it writes. No-op on every other family.
+    //! The reasoning level the next turn asks for, on the families whose template states one - gpt-oss (harmony): ``low``,
+    //! ``medium`` or ``high``, unset following ``set_thinking`` (``medium`` on, ``low`` off); Qwen4: ``xhigh``, ``high`` (its
+    //! default) or ``low``, and ``off`` or ``none`` ends its thinking. No-op on every other family.
     set_reasoning_effort_(chat, effort)
 }
 

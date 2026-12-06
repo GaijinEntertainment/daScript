@@ -52,6 +52,42 @@ def test_chat_xml_function(t : T?) {
     }
 }
 
+[test(description = "A ChatML template that states the reasoning level sniffs to the Qwen4 chat form, a template without the line does not, and the level `off` ends thinking on that form alone")]
+def test_chat_qwen4_form(t : T?) {
+    t |> run("a template with the reasoning-level line installs the Qwen4 form (model-free)") @(t : T?) {
+        var m = Model()
+        m.chat_template_str = "xx '<|im_start|>system\\n' + 'Reasoning effort is set to ' + effort + '.' xx <|im_end|> xx <parameter= xx"
+        let ct <- chat_template(m)
+        t |> equal("Reasoning effort is set to ", ct.effort_lead, "the level line opens the conversation")
+        t |> success(ct.tool_mode == ToolMode.xml_function, "the Qwen3.6 call blocks")
+        t |> success(ct.call_tight, "the blocks sit tight under the content")
+        t |> success(starts_with(ct.tool_sys_prelude, "# Tools\n\nYou may call"), "its own tool block opener")
+        t |> equal(6, length(ct.tool_result.parts), "a tool result is a turn of its own")
+        t |> equal(3, length(ct.assistant_open_think.parts), "a thinking turn opens the think block bare")
+        t |> equal(2, length(ct.think_suppress.parts), "a turn that does not think closes the block at once")
+        t |> success(ct.think_block_always && ct.preserve_default, "a replayed turn writes its block and keeps its reasoning")
+        t |> equal("", ct.default_system, "the form states no system text of its own")
+        var m2 = Model()
+        m2.chat_template_str = "xx <|im_start|> role xx <|im_end|> xx <parameter= xx"
+        let ct2 <- chat_template(m2)
+        t |> equal("", ct2.effort_lead, "a ChatML template without the line keeps the plain opening")
+        t |> success(empty(ct2.tool_result.parts) && !ct2.call_tight && !ct2.think_block_always && !ct2.preserve_default, "and none of the form's rules")
+    }
+    t |> run("the level `off` ends thinking where the template states the level, and nowhere else (model-free)") @(t : T?) {
+        var c = ChatSession()
+        c.tmpl.effort_lead = "Reasoning effort is set to "
+        set_reasoning_effort_(c, "xhigh")
+        t |> success(c.enable_thinking, "a level leaves thinking on")
+        t |> equal(harmony_reasoning_level(c), "high", "harmony has no level above high")
+        set_reasoning_effort_(c, "off")
+        t |> success(!c.enable_thinking, "off ends thinking")
+        var h = ChatSession()
+        set_reasoning_effort_(h, "none")
+        t |> success(h.enable_thinking, "a template that states no level keeps the flag")
+        t |> equal(harmony_reasoning_level(h), "low", "where none still reads as low")
+    }
+}
+
 // ===== qwen35 Hermes tools (the qwen2/qwen3 block, kept by the 3.5 template) =====
 
 [test(description = "The qwen35 registration declares the Hermes tool markers and prelude, and on Qwen3.5-0.8B the system tool block renders those markers as single vocab ids")]
