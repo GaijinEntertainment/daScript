@@ -445,6 +445,84 @@ def test_gpu_resident_hc_micro_draft(t : T?) {
     }
 }
 
+let private HEAD_QSA_PAST = 160l   //! the head-picks cell's rows past the indexer's dense rows: forty whole blocks more than the head keeps
+
+//! One draft of `MICRO_DRAFT_TOKEN` at the head's last row behind an `n`-token prompt on the CPU home, and the same draft once
+//! the head slot's pooled keys trade places end for end: the two rows of logits, and the rows the head's slot holds after the first.
+//! `split` > 0 prefills the first `split` rows with speculation off - rows the head never wrote
+def private head_draft_keys_swapped(tc : Model; n, split : int64) : tuple<own : array<float>; swapped : array<float>; held : int64> {
+    let c = tc.config
+    var prompt <- resident_prompt(n)
+    var sc <- create_session(tc, mirror_kv_dtype())
+    if (split > 0l) {
+        var rest <- [for (i in range64(split, n)); prompt[i]]
+        set_mtp_spec(false)
+        forward_prefill(tc, sc, prompt, split, 0l)
+        set_mtp_spec(true)
+        forward_prefill(tc, sc, rest, n - split, split)
+        delete rest
+    } else {
+        forward_prefill(tc, sc, prompt, n, 0l)
+    }
+    sc.n_past = n
+    var h0 <- [for (x in sc.mtp_h); x]
+    let row = n - 1l
+    var own <- draft_from(tc, sc, MICRO_DRAFT_TOKEN, row, h0)
+    let slot = sc.qsa_slot[c.n_layers]
+    let held = sc.qsa_rows[slot]
+    let hs = c.indexer_head_size
+    let seen = n / c.indexer_ratio
+    let base = slot * sc.qsa_blocks * hs
+    for (b in range64(seen / 2l)) {
+        for (i in range64(hs)) {
+            swap(sc.qsa_pool[base + b * hs + i], sc.qsa_pool[base + (seen - 1l - b) * hs + i])
+        }
+    }
+    var swapped <- draft_from(tc, sc, MICRO_DRAFT_TOKEN, row, h0)
+    var res = (own <- own.logits, swapped <- swapped.logits, held = held)
+    delete own
+    delete swapped
+    delete h0
+    delete sc
+    delete prompt
+    return <- res
+}
+
+[test(description = "On micro-qwen4exp on the CPU home the draft head's layer holds the indexer's last slot; behind a prompt 160 rows past the indexer's dense rows its draft changes when its slot's pooled keys trade places, behind a 64-row prompt the same trade changes no logit, and a head that never wrote the prompt's first half still drafts")]
+def test_micro_head_attends_over_picks(t0 : T?) {
+    own_load("the CPU home's load of the trunk and its pinned head: the cell reads and rewrites the session's indexer rows")
+    t0 |> run("micro-qwen4exp on the CPU home: the draft head attends over its indexer's picks") @(t : T?) {
+        if (!jit_model_available(t, path_join(models_dir(), MICRO_TRUNK)) || !model_available(t, path_join(models_dir(), MICRO_HEAD))) return
+        let spec0 = get_mtp_spec()
+        with_put_back($ {
+            set_mtp_spec(spec0)
+        }) {
+            with_cpu_home_() {
+                with_dasllama_jobque_() {
+                    var tc <- load_micro()
+                    let c = tc.config
+                    let past = qsa_dense_rows(c) + HEAD_QSA_PAST
+                    t |> success(layer_is_qsa(c, c.n_layers) && qsa_slot_count(c) == qsa_trunk_slots(c) + 1l,
+                        "the head's layer is an indexer layer, its slot the one past the trunk's {qsa_trunk_slots(c)}")
+                    set_mtp_spec(true)
+                    var picked <- head_draft_keys_swapped(tc, past, 0l)
+                    t |> equal(picked.held, past, "the head's slot holds a key for every row through its draft's")
+                    t |> success(logits_maxdiff(picked.own, picked.swapped) > 0.0,
+                        "past the dense rows the head's draft follows its slot's pooled keys: the traded keys move its logits by {logits_maxdiff(picked.own, picked.swapped)}")
+                    var dense <- head_draft_keys_swapped(tc, 64l, 0l)
+                    t |> equal(logits_maxdiff(dense.own, dense.swapped), 0.0, "under the dense rows the head attends to every key: the traded keys change no logit (the control)")
+                    var holed <- head_draft_keys_swapped(tc, past, past / 2l)
+                    t |> equal(holed.held, past, "a head that never wrote the prompt's first half drafts all the same, its slot marked through its draft's row")
+                    delete picked
+                    delete dense
+                    delete holed
+                    delete tc
+                }
+            }
+        }
+    }
+}
+
 [test(description = "`with_rdec_draft_unset` runs its block on an unset NextN draft seat and puts back the seat it found - an installed one or an unset one - when the block panics, raising the block's panic again")]
 def test_with_rdec_draft_unset(t : T?) {
     t |> run("the seat found comes back after a panic inside the block, an installed seat installed and an unset one unset") @(t : T?) {

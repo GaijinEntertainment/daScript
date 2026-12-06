@@ -224,8 +224,8 @@ layers pick their keys through the QSA indexer (`#qsa`).
 
 ### The QSA indexer picks an attention layer's keys {#qsa}
 
-A trunk attention layer of a model with an indexer (`layer_is_qsa`: `Config.indexer_ratio` > 0,
-the one value of `attention.compress_ratios`) attends to a selection of its keys. Positions group
+An attention layer of a model with an indexer - the trunk's and the draft head's (`layer_is_qsa`: `Config.indexer_ratio` > 0,
+the one value of `attention.compress_ratios`) - attends to a selection of its keys. Positions group
 into blocks of `indexer_ratio` from position 0. Every position writes a raw indexer key
 (`indexer.k_proj` over the block input the q/k/v projections read); the position that completes a
 block pools it: the mean of the members' raw keys, RMS-normed under `indexer.k_norm`, rotated by
@@ -242,8 +242,8 @@ The rows are positional, like K/V: a rollback rewrites them in order. A session 
 (`Session.qsa_raw`, `qsa_pool`), sized with its host cache, and `qsa_rows` marks how far it wrote
 them; a query past that mark panics by name, since a flat context taken over on the host carries no indexer rows. A page
 pool holds the raw keys as a plane of its own (`KVPool.qsa_plane`), so its pages and a context file carry them; the CPU
-chain reads a flat session's rows alone. The draft head's layer stays dense. A GPU home serves the indexer through its
-own seat or attends to every key (`ARCHITECTURE_GPU_ASYMMETRIES.md#gpu-asymmetries`).
+chain reads a flat session's rows alone. The draft head's slot is the last and best effort like its K/V rows: a row the head skipped keeps a stale
+key and its query refuses nothing. A GPU home serves the indexer through its own seat or attends to every key (`ARCHITECTURE_GPU_ASYMMETRIES.md#gpu-asymmetries`).
 
 ### An in-process lever over a knob is one declaration {#levers}
 

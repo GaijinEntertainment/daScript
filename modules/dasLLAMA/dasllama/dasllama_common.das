@@ -3561,7 +3561,8 @@ struct Session {
     // gated attention (config.q_gated): fused [q | gate] projection + the deinterleaved gate half
     dn_qg : array<float>           // decode: 2 x qd
     dn_qgate : array<float>        // decode: qd
-    qsa_slot : array<int64>              // per layer: its slot, -1 on a layer with no indexer
+    qsa_slot : array<int64>              // per layer, the draft head's last: its slot, -1 on a layer with no indexer
+    qsa_trunk : int64                    // the trunk's slots: the slots past them are the draft head's, whose rows are best effort
     qsa_seq : int64                      // positions a slot holds
     qsa_blocks : int64                   // blocks a slot holds
     @exact_size qsa_rows : array<int64>  // per slot: positions [0, n) hold raw keys this session wrote
@@ -5951,16 +5952,22 @@ def has_ple(c : Config) : bool => c.n_embd_per_layer > 0l
 def layer_is_recurrent(c : Config; l : int64) : bool => l < c.n_layers && ((c.recr_mask >> uint64(l)) & 1ul) != 0ul
 
 [arch(at = "../ARCHITECTURE_ENGINE.md#qsa")]
-def layer_is_qsa(c : Config; l : int64) : bool => c.indexer_ratio > 0l && l < c.n_layers && !layer_is_recurrent(c, l)
+def layer_is_qsa(c : Config; l : int64) : bool => c.indexer_ratio > 0l && l < c.n_layers + c.n_layer_nextn && !layer_is_recurrent(c, l)
 
-//! the trunk's indexer slots: its indexer layers
-def qsa_slot_count(c : Config) : int64 {
+//! the slot of indexer layer `l`: the indexer layers below it
+def qsa_layer_slot(c : Config; l : int64) : int64 {
     var n = 0l
-    for (l in range64(c.n_layers)) {
-        n += layer_is_qsa(c, l) ? 1l : 0l
+    for (i in range64(l)) {
+        n += layer_is_qsa(c, i) ? 1l : 0l
     }
     return n
 }
+
+//! the trunk's indexer slots: its indexer layers
+def qsa_trunk_slots(c : Config) : int64 => qsa_layer_slot(c, c.n_layers)
+
+//! a model's indexer slots: the trunk's, then the draft head's
+def qsa_slot_count(c : Config) : int64 => qsa_layer_slot(c, c.n_layers + c.n_layer_nextn)
 
 //! one position's raw indexer keys as the halves a device plane or a pool page holds: a key a slot
 def qsa_row_bytes(c : Config) : int64 => qsa_slot_count(c) * c.indexer_head_size * 2l
@@ -5976,12 +5983,9 @@ def qsa_session_alloc(c : Config; var s : Session) {
     if (rot > hs) {
         panic("dasLLAMA: the indexer's keys are {hs} wide, the model rotates {rot} - the rotation does not fit an indexer key")
     }
-    var slots = 0l
-    s.qsa_slot |> reserve(c.n_layers)
-    for (l in range64(c.n_layers)) {
-        s.qsa_slot |> push(layer_is_qsa(c, l) ? slots : -1l)
-        slots += layer_is_qsa(c, l) ? 1l : 0l
-    }
+    let slots = qsa_slot_count(c)
+    s.qsa_slot <- [for (l in range64(c.n_layers + c.n_layer_nextn)); layer_is_qsa(c, l) ? qsa_layer_slot(c, l) : -1l]
+    s.qsa_trunk = qsa_trunk_slots(c)
     let picked = c.indexer_top_k + c.indexer_ratio
     s.qsa_seq = c.seq_len
     s.qsa_blocks = c.seq_len / c.indexer_ratio + 1l

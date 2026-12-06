@@ -3079,3 +3079,12 @@
     Qwen3.6-35B-A3B token is about 620 dispatches. Done = the prologue and epilogue forms on the template every home
     stamps, the discrete homes' token command taking them on every model the chain's shape admits, and a hybrid
     routed model's dispatches a token read against the Metal chain's.
+343. **The discrete homes' draft head attends to every key on an indexer model.** The draft head's layer is an indexer
+    layer (`ARCHITECTURE_ENGINE.md#qsa`): the CPU's and the Metal home's heads write its keys and attend over its picks.
+    The Vulkan seat serves the trunk's slots alone (`resident_upload_qsa`) and the CUDA home serves none, so the head's
+    slot - the last of a session's key rows and of a pool page's - is written by neither: its head attends to every
+    key, and the rows a discrete home moves to a host or a context file carry no head keys. The Vulkan lane's
+    `Model.qsa16blob` holds the trunk's slots alone.
+    Done = the Vulkan lane mints the head's halves in place of its f32 rows, the Vulkan head's draft, its rows of a
+    verify round and its prompt warm write the head's keys and attend over its picks, the micro carrier's device
+    draft held to the CPU's `forward_mtp` past the dense rows, and the rows a region moves carrying the head's slot.
