@@ -138,6 +138,9 @@ def h128_twin_on : bool => khr_kq_tile_on() && vk_fa_on()
 //! the cm2 flash tiles serve where the device was created in cm2 mode AND the mode still reads cm2 - a test that forces the mode in-process moves the pick with it
 def cm2_fa_on : bool => g_gpu.has_coopmat2_fa && g_gpu.coopmat_mode == COOPMAT_CM2
 
+//! ... and the cm2 GEMM tiles likewise: a device with the cm2 extension whose mode reads cm2
+def cm2_tile_on : bool => g_gpu.has_coopmat2 && g_gpu.coopmat_mode == COOPMAT_CM2
+
 //! the tower driver's chains (vision, whisper-class, GigaAM, VAD, TTS, NMT) ride cooperative-matrix flash and f16 GEMM
 //! stamps - the cm2 family, or the KHR tile at subgroup 32 - so a device with neither (a wave64 KHR device the tier cannot
 //! pin at 32) declines every tower `device`
@@ -3026,6 +3029,8 @@ struct RDec {
     pf_qsa_sel_reg : bool
     pf_qsa_ga_said : bool            //! the load said why its indexer layers have no gather tile
     pf_qsa_tile : bool               //! the window scores on the KHR tile (`QsaScoreKhr`) off the half-float queries
+    pf_qsa_tile_cm2 : bool           //! ... or on the cm2 tile (`QsaScoreCm2`) off the projected rows, where the KHR tile does not serve
+    pf_s_qsa_score_cm2 : VkDescriptorSet
     pf_qsa_q16 : uint64              //! ... the window rows' roped query heads as half floats
     pf_s_qsa_query16, pf_s_qsa_score_khr : VkDescriptorSet
     pf_s_qsa_proj, pf_s_qsa_store, pf_s_qsa_pool : VkDescriptorSet   //! the window's keys: its rows' raw keys and the blocks they complete

@@ -751,7 +751,7 @@ def vk_rdec_moe_ok(f1, f3, f2 : int) : bool {
 }
 
 //! the routed block's f16-fed tiles serve on this device: the cm2 tiles on a coopmat2 device in cm2 mode, the KHR tile in mm mode
-def private pf_moe_tiles : bool => (g_gpu.coopmat_mode == COOPMAT_CM2 && g_gpu.has_coopmat2) || (g_gpu.coopmat_mode == COOPMAT_MM && khr_kq_tile_on())
+def private pf_moe_tiles : bool => cm2_tile_on() || (g_gpu.coopmat_mode == COOPMAT_MM && khr_kq_tile_on())
 
 [arch(at="../ARCHITECTURE_GPU_VULKAN_MOE.md#vk-moe-q8-chain")]
 def private pf_q8_tile_ok(f : int) : bool => f == int(KqFmt.q8) || kq_sb(f) || blk32_rail(f)
@@ -1437,6 +1437,12 @@ def private pf_qsa_planes(np : int64) {
             fixed_array(np * prow * 4l, tokb, g_rd.qsa_gain_bytes, g_rd.qsa_freq_bytes, qbytes), fixed_array(VHZ_QSA, 0u, 0u, 0u, VHZ_QSA))
         g_rd.pf_s_qsa_score_khr = set_qsa_score_khr_cls(fixed_array(g_rd.pf_qsa_q16, g_rd.qsa_pool_dev, g_rd.pf_qsa_score, tok),
             fixed_array(qbytes, g_rd.qsa_pool_bytes, g_rd.pf_qsa_score_bytes, tokb), fixed_array(VHZ_QSA, VHZ_QSA, VHZ_QSA, 0u))
+    }
+    g_rd.pf_qsa_tile_cm2 = (!g_rd.pf_qsa_tile && cm2_tile_on() && g_env_vulkan.vk_qsa_score_cm2
+        && g_rd.qsa_hs == 128l && ensure_qsa_score_cm2_cls())
+    if (g_rd.pf_qsa_tile_cm2) {
+        g_rd.pf_s_qsa_score_cm2 = set_qsa_score_cm2_cls(fixed_array(g_rd.pf_qsa_proj, g_rd.qsa_pool_dev, g_rd.pf_qsa_score),
+            fixed_array(np * prow * 4l, g_rd.qsa_pool_bytes, g_rd.pf_qsa_score_bytes), fixed_array(VHZ_QSA, VHZ_QSA, VHZ_QSA))
     }
     g_rd.pf_s_qsa_score = set_qsa_score_cls(fixed_array(g_rd.pf_qsa_proj, tok, g_rd.qsa_pool_dev, g_rd.pf_qsa_score),
         fixed_array(np * prow * 4l, tokb, g_rd.qsa_pool_bytes, g_rd.pf_qsa_score_bytes), fixed_array(VHZ_QSA, 0u, VHZ_QSA, VHZ_QSA))
@@ -2894,10 +2900,12 @@ def private pf_qsa_keys(raw : VkCommandBuffer; var h : VkHaz; L : RLayer; wlen, 
         var pc = rd_qsa_args(L, rows, false, pos0w + r0)
         pc.row0 = uint(r0)
         pc.cap = uint(cap)
+        let last_row_blocks = (pos0w + r0 + rows) / g_rd.qsa_ratio   // the tiles' block extent; the plain kernel reads none
+        pc.kvlen = uint(last_row_blocks)
         if (g_rd.pf_qsa_tile) {
-            let last_row_blocks = (pos0w + r0 + rows) / g_rd.qsa_ratio
-            pc.kvlen = uint(last_row_blocks)
             enc_qsa_score_khr_cls(raw, h, g_rd.pf_s_qsa_score_khr, pc, ((rows + 63l) / 64l) * ((last_row_blocks + 63l) / 64l))
+        } elif (g_rd.pf_qsa_tile_cm2) {
+            enc_qsa_score_cm2_cls(raw, h, g_rd.pf_s_qsa_score_cm2, pc, ((rows + 63l) / 64l) * ((last_row_blocks + 31l) / 32l))
         } else {
             enc_qsa_score_cls(raw, h, g_rd.pf_s_qsa_score, pc, (rows * cap + 255l) / 256l)
         }

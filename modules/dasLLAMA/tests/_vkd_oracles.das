@@ -223,7 +223,7 @@ def vkd_k16_roundings() : int {
     return g_vkd_k16_roundings if (g_vkd_k16_roundings != 0)
     g_vkd_k16_roundings = 1
     let fmt = int(KqFmt.q8)
-    let served = g_gpu.coopmat_mode == COOPMAT_CM2 && g_gpu.has_coopmat2 && cm2_cls_ensure(fmt, 256l)
+    let served = cm2_tile_on() && cm2_cls_ensure(fmt, 256l)
     return g_vkd_k16_roundings if (!served)
     let d = K16_PROBE_D
     let rows = K16_PROBE_ROWS

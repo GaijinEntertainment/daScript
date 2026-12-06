@@ -1150,6 +1150,65 @@ class QsaScoreKhr {
     }
 }
 
+[spirv_per_element, unused_argument(r, c)]
+def qsa_cm2_rect(r, c : uint; v : float) : float => max(v, 0.0)
+
+//! a tile's summed scores as the plain kernel lands them: scaled where the row sees the block whole, -1 where it does not
+[spirv_per_element]
+def qsa_cm2_seen(r, c : uint; v : float; pos0, blk0, ratio : uint; wscale : float) : float => blk0 + c < (pos0 + r + 1u) / ratio ? v * wscale : -1.0
+
+//! a window chunk's indexer scores on the cm2 tile: 64 rows by 32 blocks a workgroup, the blocks' pooled keys loaded once and
+//! multiplied by each query head's rows, the heads' products rectified and summed as tiles. `pa.kvlen` is the blocks the
+//! chunk's last row sees - the dispatch's block tiles - `pa.row0` the chunk's first row in the projected rows; a row is at
+//! position `pa.pos0 + row`. The key is 128 wide, the head tile's width
+[vk_dispatch(name = "qsa_score_cm2_cls", grid = "wgs", params = "wgs : int64")]
+class QsaScoreCm2 {
+    @ssbo @binding = 0 y : array<float>         //! the projected rows: the roped query heads follow a row's key
+    @ssbo @binding = 1 pool : array<float16>    //! the pooled-key rows
+    @ssbo @binding = 2 score : array<float>     //! the scores [rows x cap]
+    @push_constant pa : GkQsaArgs
+
+    [spirv_kernel(local_size_x = 128, name = "qsa_score_cm2_cls_spv"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC_QSA.md#hc-qsa")]
+    def run {
+        let ctiles = (pa.kvlen + 31u) / 32u
+        let q0 = (gl_WorkGroupID.x / ctiles) * 64u
+        let b0 = (gl_WorkGroupID.x % ctiles) * 32u
+        var tlq : tensorLayout2DPad
+        tensorLayoutCreate(tlq)
+        tensorLayoutSetDimension(tlq, pa.row0 + pa.rows, pa.prow)
+        tensorLayoutSetStride(tlq, pa.prow, 1u)
+        var tlp : tensorLayout2DPad
+        tensorLayoutCreate(tlp)
+        tensorLayoutSetDimension(tlp, pa.kvlen, 128u)
+        tensorLayoutSetStride(tlp, 128u, 1u)
+        var tls : tensorLayout2DPad
+        tensorLayoutCreate(tls)
+        tensorLayoutSetDimension(tls, pa.rows, pa.cap)
+        tensorLayoutSetStride(tls, pa.cap, 1u)
+        var tv : tensorView2Dt
+        tensorViewCreate(tv)
+        var kt : coopmatWgB_f16_128x32
+        coopmatLoadTensor(kt, pool, pa.pbase, tlp, b0, 32u, 0u, 128u, tv)
+        var acc : coopmatWgAcc_f32_64x32
+        coopmatFill(acc, 0.0)
+        var hh = 0u
+        while (hh < pa.nh) {
+            var q : coopmatWgAcc_f32_64x128
+            coopmatLoadTensor(q, y, 0u, tlq, pa.row0 + q0, 64u, 128u + hh * 128u, 128u)
+            var qf : coopmatWgA_f16_64x128
+            coopmatConvert(qf, q)
+            var s : coopmatWgAcc_f32_64x32
+            coopmatFill(s, 0.0)
+            s = coopmatMulAdd(qf, kt, s)
+            coopmatPerElement(s, s, @@qsa_cm2_rect)
+            coopmatAdd(acc, acc, s)
+            hh++
+        }
+        coopmatPerElement(acc, acc, @@qsa_cm2_seen, pa.pos0 + q0, b0, pa.ratio, pa.wscale)
+        coopmatStoreTensor(acc, score, 0u, tls, q0, 64u, b0, 32u)
+    }
+}
+
 [vk_dispatch(name = "qsa_score_cls", grid = "wgs", params = "wgs : int64")]
 class QsaScore : QsaScoreT {
     [spirv_kernel(local_size_x = 256, name = "qsa_score_cls_spv")]

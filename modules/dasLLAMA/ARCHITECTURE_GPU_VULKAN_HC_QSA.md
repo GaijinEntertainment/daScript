@@ -64,7 +64,7 @@ A prompt window writes its rows' keys the same way before the layer's attention 
 rows `pf_qsa_key_rows`: the projections, the store and the pool, the rows' positions off the push), and
 the head's prompt warm writes its rows' keys through the same key rows ahead of its K/V store. A window that holds a
 row past the dense rows then runs the queries over its rows and the scores and picks a chunk of
-rows at a time - the scores of every row at once do not fit a plane - into a mask a row (the scores on the KHR tile where it serves, `pf_qsa_tile`; the selection in its
+rows at a time - the scores of every row at once do not fit a plane - into a mask a row (the scores on the KHR tile where it serves, `pf_qsa_tile`, on the cm2 tile on a device in the cm2 mode, `pf_qsa_tile_cm2`: `qsa_score_cm2_cls` multiplies 64 rows' query heads by 32 blocks' pooled keys a workgroup off the projected rows, a head's product rectified and summed as tiles, a block a row does not see landing -1; the selection in its
 register form over a plane of `QSA_SEL_REG_CAP` blocks, `qsa_select_reg_cls`), and its
 attention is the gated KHR flash tile's masked stamp (`fa_khr_h256_g_qsa_cls`, f32 and f16 out):
 the mask joins the causal test, and a step whose every key is dropped adds nothing. The cm2

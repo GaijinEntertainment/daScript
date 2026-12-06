@@ -5872,6 +5872,9 @@ def private qst_score_ref(y : array<float>; pos : array<int>; pool : array<uint1
     return <- sc
 }
 
+//! the first `wide` blocks' scores of each of `rows` rows of a score plane of `QST_CAP` blocks a row
+def private qst_cols(sc : array<float>; rows, wide : int) : array<float> => <- [for (i in range(rows * wide)); sc[(i / wide) * QST_CAP + i % wide]]
+
 //! the picks' CPU form, `qsa_pick`'s: every seen block while there are no more than `keep`, else the `keep` best - a higher
 //! score first, the lower block among equals - a bit a block, `cap / 32` words a row
 def private qst_select_ref(sc : array<float>; pos : array<int>; keep : int; cap : int = QST_CAP) : array<uint> {
@@ -6180,6 +6183,53 @@ def test_vkd_qsa_seams(t0 : T?) {
                     }
                     check_rows(t, "qsa_score (wtok {wtok}, positions {pos}) vs the CPU scores", cp |> plane_run(sp), want, QST_BAR, QST_CAP)
                 }
+            }
+        } else {
+            t |> skip("dasVulkan not present")
+        }
+    }
+    t0 |> run("qsa_score_cm2: a window chunk's scores on the cm2 tile - two row tiles, the second short, seventeen block tiles, the last short - the plain kernel's values over the blocks the chunk's last row sees, nothing past them") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            if (!vk_moe_init() || !cm2_tile_on() || !ensure_qsa_score_cm2_cls()) {
+                t |> skip("no Vulkan device in the cm2 mode")
+                return
+            }
+            let rows = 70
+            let lead = 3   // the chunk's first row in the projected rows (`pa.row0`): the rows ahead of it are another chunk's
+            let pos0 = 2000
+            let pbase = QST_BLOCKS * QST_HS
+            let pool <- qst_hashed_halves(2 * QST_BLOCKS * QST_HS, 29, 1.0)
+            var inscope pos <- [for (r in range(rows)); pos0 + r]
+            // the queries on the half lattice: the tile multiplies them as halves, the reference as they are
+            var inscope y <- [for (i in range(rows * QST_PROW)); qst_half(hash_weight(i, 23, 1.0))]
+            var inscope y_flip <- [for (i in range(rows * QST_PROW)); (i % QST_PROW) >= QST_HS + 3 * QST_HS ? -y[i] : y[i]]
+            var inscope y_dev <- [for (i in range((lead + rows) * QST_PROW)); i < lead * QST_PROW ? 1.0e30 : y[i - lead * QST_PROW]]
+            let blocks = (pos0 + rows) / QST_RATIO
+            let wide = (blocks + 31) / 32 * 32
+            var inscope full <- qst_score_ref(y, pos, pool, pbase)
+            var inscope full_flip <- qst_score_ref(y_flip, pos, pool, pbase)
+            var inscope want <- qst_cols(full, rows, wide)
+            var inscope want_flip <- qst_cols(full_flip, rows, wide)
+            let zeros = length([for (s in want); s; where s == 0.0])
+            let unseen = length([for (s in want); s; where s == -1.0])
+            t |> success(zeros > 0 && unseen > 0, "qsa_score_cm2: the reference holds rectified zeros ({zeros}) and blocks a row does not see ({unseen})")
+            with_cell_planes() $(var cp : CellPlanes) {
+                let yp = cp |> in_(y_dev)
+                let pp = cp |> in_plain(pool)
+                let sp = cp |> out_(rows * QST_CAP)
+                var s = cp |> cls_set(fixed_array(yp, pp, sp), @@set_qsa_score_cm2_cls)
+                var pa = qst_args(QST_HS, rows, 1, 1, 16, false, pos0)
+                pa.row0 = uint(lead)
+                pa.kvlen = uint(blocks)
+                cp |> cell_record() $(rw : VkCommandBuffer; var h : VkHaz) {
+                    enc_qsa_score_cm2_cls(rw, h, s, pa, int64(((rows + 63) / 64) * ((blocks + 31) / 32)))
+                }
+                var inscope got_full <- cp |> plane_run(sp)
+                var inscope got <- qst_cols(got_full, rows, wide)
+                check_rows(t, "qsa_score_cm2 ({rows} rows from {pos0}, {blocks} blocks) vs the CPU scores", got, want, QST_BAR, wide)
+                check_exceeds(t, "qsa_score_cm2 control: the last query head negated", got, want_flip, QST_BAR)
+                let past = length([for (i in range(rows * QST_CAP)); i; where i % QST_CAP >= wide && got_full[i] == got_full[i]])
+                t |> success(past == 0, "qsa_score_cm2: {past} scores past the dispatch's block tiles moved off the sentinel")
             }
         } else {
             t |> skip("dasVulkan not present")
