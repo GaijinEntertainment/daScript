@@ -369,13 +369,14 @@ def private has_half_x_rows_sites(m : Model) : bool {   // nolint:LINT012,LINT01
 //! the counters a counting walk reads before its run
 struct private WalkCounters {
     chained : int64
+    held : int64
     wide : int64
     tiled : int64
 }
 
 def private walk_counters() : WalkCounters {
     static_if (typeinfo builtin_module_exists(das_metal)) {
-        return WalkCounters(chained = metal_mtp_chained_rounds(), wide = metal_kq_mvb_wide_count(),
+        return WalkCounters(chained = metal_mtp_chained_rounds(), held = metal_mtp_held_rounds(), wide = metal_kq_mvb_wide_count(),
             tiled = metal_rows8_tiled_sites())
     } else {
         return WalkCounters()
@@ -400,6 +401,14 @@ def private walk_rail_asserts(t : T?; m : Model; tag, kind : string; depth, draf
             t |> equal(chained, chains ? drafted : 0l, ("{tag} {kind} k1: every drafted round " +
                 "{chains ? "rode" : "kept off"} one command buffer (table {m.emb_fmt}, {chained} " +
                 "chained of {drafted} rounds)"))
+            //! ... and the n-gram model's greedy round holds its draft:
+            //! the verify encoded while the draft runs
+            let holds = (!sampled && emb_dev_gather_ok(m) && has_ple_ngram(m.config)
+                && get_metal_mtp_hold_draft())
+            let held = wc.held - wc0.held
+            t |> equal(held, holds ? drafted : 0l, ("{tag} {kind} k1: every drafted round " +
+                "{holds ? "held" : "kept off holding"} its draft ({held} held of {drafted} " +
+                "rounds)"))
         }
         if (depth == 8l) {
             //! nine verify rows are one dispatch a superblock plane:
