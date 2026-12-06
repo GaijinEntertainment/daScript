@@ -1653,14 +1653,17 @@ def checkpoint_stops_plan(marks : int64[4]; matched, n, rows : int64) : int64[4]
     return fields
 }
 
+//! a request's checkpoint markers in the order later requests take them up. Non-private: test_scheduler.das pins it
+[arch(at="../ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#device-home-checkpoints")]
+def device_checkpoint_marks(req : PendingReq) : int64[4]
+    => fixed_array(req.system_at, req.messages_end_at, req.stable_at, req.system_head_at)
+
 //! a device-home recurrent stream's checkpoint stops: the request's openings, its last message's start and end, each past the
 //! adopted rows and short of the prompt's end, in order - its region keeps the state at each for a later request that shares it
+[arch(at="../ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#device-home-checkpoints")]
 def private device_checkpoints_plan(var st : Stream; req : PendingReq; matched : int64) {
     return if (empty(st.session.dn_state_prefix))
-    //! the region keeps so many states at once: the stops go in the order later requests take them up - the opening every
-    //! request on this system prompt shares, the history a retried last turn keeps, the prompt's messages whole, the opening's head
-    let fields = checkpoint_stops_plan(fixed_array(req.system_at, req.stable_at, req.messages_end_at, req.system_head_at),
-        matched, long_length(st.prompt), gpu_device_kv_checkpoint_rows())
+    let fields = checkpoint_stops_plan(device_checkpoint_marks(req), matched, long_length(st.prompt), gpu_device_kv_checkpoint_rows())
     st.ckpt_head_at = fields[0]
     st.ckpt_sys_at = fields[1]
     st.ckpt_at = fields[2]
