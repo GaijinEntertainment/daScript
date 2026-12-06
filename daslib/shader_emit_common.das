@@ -448,6 +448,18 @@ def public set_const_string_init(name : string; value : string; at : LineInfo) {
 //! registration
 [macro_function, arch(at="ARCHITECTURE_EMIT.md#shader-emit-common")]
 def public pin_reachable_never_inline(func : FunctionPtr) {
+    pin_dependencies(func)
+    return if (func.classParent == null)
+    for (fld in func.classParent.fields) {
+        var method = method_of_field(fld.init)
+        if (method != null && method._module == compiling_module()) {
+            method.moreFlags.neverInline = true
+            pin_dependencies(method)
+        }
+    }
+}
+
+def private pin_dependencies(func : Function?) {
     collect_dependencies(func) $(vfun, _vvar) {
         for (dfn in vfun) {
             if (dfn._module == compiling_module()) {
@@ -455,6 +467,14 @@ def public pin_reachable_never_inline(func : FunctionPtr) {
             }
         }
     }
+}
+
+def private method_of_field(init : ExpressionPtr) : Function? {
+    return null if (init == null)
+    return (init as ExprAddr).func if (init is ExprAddr)
+    return method_of_field((init as ExprCast).subexpr) if (init is ExprCast)
+    return method_of_field((init as ExprRef2Value).subexpr) if (init is ExprRef2Value)
+    return null
 }
 
 let private KERNEL_ANNOTATIONS = fixed_array("spirv_kernel", "cuda_kernel", "metal_kernel")
