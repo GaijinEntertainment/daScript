@@ -555,6 +555,9 @@ struct public VulkanEnv {
     @clarg_doc = "The gather tile on the cm2 matrices (the picked keys loaded through a decode callback) in place of the gather tile's KHR fragments, on a device in the cm2 mode."
     vk_qsa_gather_cm2 : bool = false
 
+    @clarg_doc = "The prompt window's indexer key and query projections on the f16 GEMM's cm2 tile (a device in the cm2 mode); 0 keeps the plain per-element kernel."
+    vk_qsa_proj_cm2 : bool = true
+
     @clarg_doc = "The prompt window's indexer scores on the cm2 tile (a device in the cm2 mode, a 128-wide indexer key); 0 keeps the plain per-element kernel."
     vk_qsa_score_cm2 : bool = true
 

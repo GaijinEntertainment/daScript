@@ -1417,11 +1417,12 @@ def private pf_qsa_planes(np : int64) {
     g_rd.pf_qsa_score = make_device_buf(g_rd.pf_qsa_score_bytes)
     g_rd.pf_qsa_mask = make_device_buf(np * cap / 8l)
     g_rd.pf_s_qsa_proj = set_qsa_proj_cls(fixed_array(g_rd.pf_xb, g_rd.qsa_w_dev, g_rd.pf_qsa_proj), fixed_array(np * dim * 4l, g_rd.qsa_w_bytes, np * prow * 4l), fixed_array(VHZ_XB, 0u, VHZ_QSA))
-    g_rd.pf_qsa_gemm = (f16_gemm_on() && f16_gemm_khr() && g_rd.pf_xf != 0ul && dim % 16l == 0l && prow % 16l == 0l && np % 32l == 0l
-        && f16_gemm_ensure(true) && ensure_tower_clamp_cvt_cls())
+    let proj_khr = f16_gemm_khr()   // the projections' f16 GEMM: the KHR tile, or the cm2 tile on a device in the cm2 mode
+    g_rd.pf_qsa_gemm = (f16_gemm_on() && (proj_khr || g_env_vulkan.vk_qsa_proj_cm2) && g_rd.pf_xf != 0ul && dim % 16l == 0l && prow % 16l == 0l && np % 32l == 0l
+        && f16_gemm_ensure(proj_khr) && ensure_tower_clamp_cvt_cls())
     if (g_rd.pf_qsa_gemm) {
         g_rd.pf_s_qsa_cvt = set_tower_clamp_cvt_cls(fixed_array(g_rd.pf_xb, g_rd.pf_xf), fixed_array(np * dim * 4l, np * dim * 2l), fixed_array(VHZ_XB, VHZ_XQ))
-        g_rd.pf_s_qsa_gemm = f16_gemm_set(true, fixed_array(g_rd.qsa_w_dev, g_rd.pf_xf, g_rd.pf_qsa_proj),
+        g_rd.pf_s_qsa_gemm = f16_gemm_set(proj_khr, fixed_array(g_rd.qsa_w_dev, g_rd.pf_xf, g_rd.pf_qsa_proj),
             fixed_array(g_rd.qsa_w_bytes, np * dim * 2l, np * prow * 4l), fixed_array(0u, VHZ_XQ, VHZ_QSA))
     }
     g_rd.pf_s_qsa_store = set_qsa_store_cls(fixed_array(g_rd.pf_qsa_proj, tok, g_rd.qsa_raw_dev), fixed_array(np * prow * 4l, tokb, g_rd.qsa_raw_bytes), fixed_array(VHZ_QSA, 0u, VHZ_QSA))
@@ -1429,7 +1430,7 @@ def private pf_qsa_planes(np : int64) {
         fixed_array(g_rd.qsa_raw_bytes, tokb, g_rd.qsa_gain_bytes, g_rd.qsa_freq_bytes, g_rd.qsa_pool_bytes), fixed_array(VHZ_QSA, 0u, 0u, 0u, VHZ_QSA))
     g_rd.pf_s_qsa_query = set_qsa_query_cls(fixed_array(g_rd.pf_qsa_proj, tok, g_rd.qsa_gain_dev, g_rd.qsa_freq_dev),
         fixed_array(np * prow * 4l, tokb, g_rd.qsa_gain_bytes, g_rd.qsa_freq_bytes), fixed_array(VHZ_QSA, 0u, 0u, 0u))
-    g_rd.pf_qsa_tile = g_rd.pf_qsa_gemm && g_rd.qsa_hs % 16l == 0l && ensure_qsa_query_f16_cls() && ensure_qsa_score_khr_cls()
+    g_rd.pf_qsa_tile = g_rd.pf_qsa_gemm && proj_khr && g_rd.qsa_hs % 16l == 0l && ensure_qsa_query_f16_cls() && ensure_qsa_score_khr_cls()
     if (g_rd.pf_qsa_tile) {
         let qbytes = (np + 16l) * g_rd.qsa_nh * g_rd.qsa_hs * 2l   // 16 rows of slack: the tile loads whole 16-row fragments
         g_rd.pf_qsa_q16 = make_device_buf(qbytes)
@@ -2875,7 +2876,7 @@ def private pf_qsa_key_rows(raw : VkCommandBuffer; var h : VkHaz; L : RLayer; wl
             enc_tower_clamp_cvt_cls(raw, h, g_rd.pf_s_qsa_cvt, pcc, (wlen * g_rd.dim / 4l + 255l) / 256l)
         }
         var pg = F16GemmArgs(n = pa.dim, d = pa.prow, rows = uint(wlen), woff = pa.wbase, ybase = 0u, ystride = pa.prow, ksplit = 0u)
-        f16_gemm_enc(true, raw, h, g_rd.pf_s_qsa_gemm, pg, wlen, int64(pa.prow))
+        f16_gemm_enc(f16_gemm_khr(), raw, h, g_rd.pf_s_qsa_gemm, pg, wlen, int64(pa.prow))
     } else {
         enc_qsa_proj_cls(raw, h, g_rd.pf_s_qsa_proj, pa, wlen * int64(pa.prow))
     }
