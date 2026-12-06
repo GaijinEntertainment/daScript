@@ -79,6 +79,13 @@ def test_window_take_odd_part_first(t : T?) {
         t |> equal(window_take(100l, 0l), 100l, "no quantum: what is left")
         t |> equal(window_take(0l, 4096l), 0l, "nothing left")
     }
+    t |> run("a finished turn's close: the scheduler's ask where it names one, else by the stream's kind, never with the knob off") @(t : T?) {
+        t |> success(turn_closes(TURN_CLOSE_BY_KIND, false, true), "unnamed, a paged stream closes its turn")
+        t |> success(!turn_closes(TURN_CLOSE_BY_KIND, true, true), "unnamed, a device-home stream parks with no close")
+        t |> success(turn_closes(1, true, true) && turn_closes(1, false, true), "named on, both kinds close")
+        t |> success(!turn_closes(0, true, true) && !turn_closes(0, false, true), "named off, neither does")
+        t |> success(!turn_closes(1, false, false) && !turn_closes(TURN_CLOSE_BY_KIND, false, false), "DASLLAMA_TURN_CLOSE=0 turns it off whatever is asked")
+    }
     t |> run("the chunk beside a decoding stream by home") @(t : T?) {
         t |> equal(chunk_default(true, true), METAL_IDLE_CHUNK_TOKENS, "Metal: its whole window")
         t |> equal(chunk_default(true, false), DEFAULT_CHUNK_TOKENS, "a discrete GPU: one 512-row window")

@@ -324,11 +324,15 @@ no default stands in for it. An argument no flag claims - a flag and its value p
        ``--prewarm=false`` loads without it (config key ``prewarm``)
    * - ``--turn-close``
      -
-     - *on*
-     - A paged slot closes a finished turn --- evals its closing tokens and files the
-       turn's end in the prefix cache, so the conversation's next turn attaches there.
-       ``--turn-close=false`` files nothing at a turn's end; the close runs in line after
-       the last token, ahead of the next request (config key ``turn_close``)
+     - *slot*
+     - A slot closes a finished turn --- evals its closing tokens in line after the last
+       token, ahead of the next request. Default by the slot's kind: on for a paged slot
+       (the CPU, Metal), where the close files the turn's end in the prefix cache so the
+       conversation's next turn attaches there, and ``--turn-close=false`` files nothing
+       at a turn's end; off for a slot whose streams live on a GPU device home (Vulkan,
+       CUDA), which parks its rows as the reply left them --- there the close costs a run
+       ahead of every back-to-back request and the next turn attaches no further for it
+       (config key ``turn_close``)
    * - ``--kv-fixed``
      -
      - *on*

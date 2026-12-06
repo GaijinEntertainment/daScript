@@ -45,7 +45,12 @@ anchor.
   on the CPU and on a GPU the wider of 2048 and the driver's prompt window, `idle_chunk_default` - on Metal one 4096-row window a call
   (`METAL_IDLE_CHUNK_TOKENS`), and on Vulkan a window streams the routed layers' expert stacks through the device once, so a chunk
   under the window streams them again per chunk: a 3k prompt in two 2048 chunks sweeps twice where the 4096 window sweeps once); paged serving donates finished streams'
-  KV pages to the prefix cache, device mode parks their regions (the pool's address room: `#kv-pool-reserve`). A prompt is one position stream: a media
+  KV pages to the prefix cache, device mode parks their regions (the pool's address room: `#kv-pool-reserve`). A finished turn's close - its
+  closing tokens evaled ahead of the donation or the park - runs where `turn_closes` says so: the scheduler's own `turn_close` where it names one, else by the stream's
+  kind - on for a paged stream, off for a device-home one, whose next request attaches no further for the close and waits
+  behind it - and never under `DASLLAMA_TURN_CLOSE=0`. Without it a paged stream files nothing at its turn's end and a
+  device-mode park leaves the region's rows as they stand, so the conversation's next turn prefills the closing tokens in
+  its own window. A prompt is one position stream: a media
   span's rows stand in it as ids of the media's content (`media_position_id`), so the prefix cache matches,
   attaches and donates across an image or a clip as across text. A span evals as one body, and up to
   a chunk of the text either side of it rides that body (`prefill_media_body`) - a prefill call's cost is mostly
@@ -160,7 +165,7 @@ context, never a correctness compare against a fresh prefill.
 The scheduler saves and restores a context only while it is idle - paged serving on, no stream admitted and none queued -
 and never on device-home streams that keep no host pool (`DASLLAMA_DEVICE_POOL=0`), whose rows live on the GPU alone
 (`context_file_why`). `context_save` writes the context the last finished request left - its prompt, its reply and the
-turn's close (`Scheduler.last_toks`) - after the rows a device-home region alone holds come down into the pool
+turn's close where it ran (`Scheduler.last_toks`) - after the rows a device-home region alone holds come down into the pool
 (`flush_parked` over every parked claim); `context_restore` sets `last_toks` to the file's ids, so a save after a restore
 writes the same context back.
 

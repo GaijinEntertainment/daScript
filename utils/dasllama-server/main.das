@@ -162,7 +162,7 @@ struct ServerArgs {
     prewarm : bool
 
     @clarg_name = "turn-close"
-    @clarg_doc = "A paged slot closes a finished turn - evals its closing tokens and files the turn's end in the prefix cache, so the conversation's next turn attaches there (default on). --turn-close=false files nothing at a turn's end: the close runs in line after the last token, ahead of the next request, and the next turn then prefills the reply again"
+    @clarg_doc = "A slot closes a finished turn - evals its closing tokens in line after the last token, ahead of the next request. Default by the slot's kind: on for a paged slot (the CPU, Metal), where the close files the turn's end in the prefix cache so the conversation's next turn attaches there, and --turn-close=false files nothing at a turn's end; off for a slot whose streams live on a GPU device home (Vulkan, CUDA), which parks its rows as the reply left them - there the close costs a run ahead of every back-to-back request and the next turn attaches no further for it"
     turn_close : bool
 
     @clarg_name = "kv-fixed"
@@ -1037,7 +1037,7 @@ def build_config_surface(cfg : ServerArgs; save_path : string) : string {
         prefix_state_mb = cfg.prefix_state_mb,   // 0 = a quarter of the box's RAM, resolved at init
         flat = cfg.flat,
         prewarm = default_on("prewarm", cfg.prewarm),
-        turn_close = default_on("turn_close", cfg.turn_close),
+        turn_close = cfg_sourced("turn_close") ? cfg.turn_close : !gpu_is_discrete(gpu),   // unnamed: the slot kind's own, on for a paged slot
         kv_fixed = default_on("kv_fixed", cfg.kv_fixed),
         mtp = config_mtp_resolved(cfg, gpu),
         rope_scaling = cfg.rope_scaling,
@@ -1482,7 +1482,7 @@ def init() {   // nolint:STYLE037,STYLE038 — boot sequence: the knobs are orde
     }
     set_bench_config(g_cfg.lcpp_bin, daslang_bin)
 
-    set_slot_policies(default_on("prewarm", g_cfg.prewarm), default_on("turn_close", g_cfg.turn_close), default_on("kv_fixed", g_cfg.kv_fixed))
+    set_slot_policies(default_on("prewarm", g_cfg.prewarm), mtp_setting(cfg_sourced("turn_close"), g_cfg.turn_close), default_on("kv_fixed", g_cfg.kv_fixed))
     g_server_ready = init_server(
         port, streams,
         [chunk_tokens = chunk, page_rows = page_rows, prefix_groups = prefix,
