@@ -8,6 +8,9 @@ require daslib/fio
 require daslib/strings_boost
 require _model_tier
 require _tokenizer_corpus
+require dasllama/dasllama_gguf          // GGUFMeta, gguf_kv_put_*: a tokenizer's keys built in memory
+require dasllama/dasllama_bpe           // bpe_tokenizer_of_meta
+require dasllama/dasllama_safetensors   // hf_bpe_pre
 
 // Tokenizer regression gates against the upstream test-tokenizer-0 corpora (the .inp/.out files
 // shipped next to each ggml-vocab-*.gguf), through the production facade (load_tokenizer_auto ->
@@ -151,6 +154,48 @@ def test_tokenizer_snapshot_twins(t : T?) {
 
 //! a snapshot tokenizer written to `dir`: config.json, a three-piece byte-level BPE tokenizer.json on llama3's split
 //! regex with one merge and one added token, and tokenizer_config.json spelling BOS - no weight file
+
+//! a tiny BPE vocab under the pre-tokenizer `pre`: one letter, then the think and tool markers and a turn end, every special typed as a control token
+def private marker_vocab(pre : string) : BpeTokenizer {
+    var m : GGUFMeta
+    var buf : array<uint8>
+    let toks <- ["a", "<think>", "</think>", "<tool_call>", "</tool_call>", "<tool_response>", "</tool_response>", "<|im_end|>"]
+    let types <- [1l, 3l, 3l, 3l, 3l, 3l, 3l, 3l]
+    let merges : array<string>
+    gguf_kv_put_str(m, buf, "tokenizer.ggml.model", "gpt2")
+    gguf_kv_put_str(m, buf, "tokenizer.ggml.pre", pre)
+    gguf_kv_put_str_array(m, buf, "tokenizer.ggml.tokens", toks)
+    gguf_kv_put_str_array(m, buf, "tokenizer.ggml.merges", merges)
+    gguf_kv_put_i32_array(m, buf, "tokenizer.ggml.token_type", types)
+    gguf_kv_put_int(m, buf, "tokenizer.ggml.eos_token_id", 7l)
+    var tk <- bpe_tokenizer_of_meta(m, buf)
+    delete m
+    return <- tk
+}
+
+[test(description = "A Qwen4 vocab's think and tool markers, typed as control tokens in the file, load as rendered tokens while its turn end stays a control token; a qwen35 vocab keeps the file's types; a tokenizer.json split with marks in its letter runs names qwen4 only where its model ignores merges")]
+def test_tokenizer_qwen4_markers(t : T?) {
+    t |> run("the six markers render on a qwen4 vocab alone (model-free)") @(t : T?) {
+        var q4 <- marker_vocab("qwen4")
+        for (id in range(1, 7)) {
+            t |> equal(q4.token_type[id], 4l, "{q4.vocab[id]} renders")
+        }
+        t |> equal(q4.token_type[7], 3l, "the turn end stays a control token")
+        delete q4
+        var q35 <- marker_vocab("qwen35")
+        for (id in range(1, 8)) {
+            t |> equal(q35.token_type[id], 3l, "control: a qwen35 vocab keeps {q35.vocab[id]} as the file types it")
+        }
+        delete q35
+    }
+    t |> run("a tokenizer.json names qwen4 by its model's ignore_merges (model-free)") @(t : T?) {
+        let marks = "[^\\r\\n\\p\{L\}\\p\{N\}]?[\\p\{L\}\\p\{M\}]+|\\p\{N\}"
+        t |> equal(hf_bpe_pre(marks, true), "qwen4")
+        t |> equal(hf_bpe_pre(marks, false), "qwen35")
+        t |> equal(hf_bpe_pre(marks), "qwen35", "the flag defaults off")
+        t |> equal(hf_bpe_pre("\\p\{N\}\{1,3\}", true), "llama-bpe", "a llama3 split is no Qwen4 vocab whatever its merges")
+    }
+}
 
 [test(description = "Without an add_bos_token key, BOS defaults on only for the llama-bpe and tekken pre-tokenizers, so the qwen35 vocab encodes Once upon a time to four ids with no BOS")]
 def test_tokenizer_bos_default(t : T?) {

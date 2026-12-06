@@ -676,9 +676,11 @@ def private put_qwen4exp_kvs(var m : GGUFMeta; var buf : array<uint8>; files : a
 }
 
 //! the BPE pre-tokenizer a split regex names: llama3's three-digit runs, qwen35's marks inside letter runs, qwen2's single
-//! digits; "" for a regex the encoder has no split for
-def hf_bpe_pre(regex : string) : string {
+//! digits; "" for a regex the encoder has no split for. Qwen4 splits as qwen35 does and is told from it by its model's
+//! `ignore_merges`
+def hf_bpe_pre(regex : string; ignore_merges : bool = false) : string {
     return "llama-bpe" if (find(regex, "\\p\{N\}\{1,3\}") >= 0)
+    return "qwen4" if (ignore_merges && find(regex, "\\p\{M\}") >= 0)
     return "qwen35" if (find(regex, "\\p\{M\}") >= 0)
     return "qwen2" if (find(regex, "\\p\{N\}") >= 0)
     return ""
@@ -786,7 +788,7 @@ def private put_tokenizer_kvs(var m : GGUFMeta; var buf : array<uint8>; dir : st
     var merges <- hf_merges(model?["merges"])
     let config_regex : string = tc?["pretokenize_regex"] ?? ""
     let regex = empty(config_regex) ? split_regex(tj?["pre_tokenizer"]) : config_regex
-    let pre = hf_bpe_pre(regex)
+    let pre = hf_bpe_pre(regex, model?["ignore_merges"] ?? false)
     if (empty(pre)) {
         panic("dasLLAMA: '{dir}' tokenizer's split regex '{regex}' names no BPE pre-tokenizer the encoder has (llama-bpe, qwen2, qwen35)")
     }
