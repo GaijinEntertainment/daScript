@@ -206,10 +206,10 @@ def private hf_family(model_type : string) : HfFamily {
     if (model_type == "qwen3_5_moe") {
         return HfFamily(arch = "qwen35moe", prefix = "language_model.", text_cfg = "text_config", mtp_prefix = "mtp.")
     }
-    if (model_type == "qwen4_exp") {
+    if (model_type == "qwen4_exp" || model_type == "qwen4_moe") {   //! Qwen4's released models keep Flash-Next's layout under their own type name
         return HfFamily(arch = "qwen4exp", prefix = "language_model.", text_cfg = "text_config", mtp_prefix = "mtp.")
     }
-    panic("dasLLAMA: config.json model_type '{model_type}' has no safetensors loader family (llama, qwen3_5, qwen3_5_moe, qwen4_exp)")
+    panic("dasLLAMA: config.json model_type '{model_type}' has no safetensors loader family (llama, qwen3_5, qwen3_5_moe, qwen4_exp, qwen4_moe)")
 }
 
 //! a layer parameter's GGUF stem, by the checkpoint's module path after `layers.<n>.`
