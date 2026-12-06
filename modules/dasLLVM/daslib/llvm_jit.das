@@ -250,8 +250,6 @@ struct TableWalkState {
     stride  : int                // value stride in bytes (values lane; keys GEP by element type)
 }
 
-def private is_int64_or_uint64(t : Type) : bool => t == Type.tInt64 || t == Type.tUInt64
-
 //! the hint arguments that name a parameter - `noalias = p`,
 //! `nocapture = p`, `align16 = p` - as (kind, name)
 def private for_each_parameter_hint(annotations : AnnotationList;
@@ -6357,48 +6355,13 @@ class public LlvmJitVisitor : AstVisitor {
         assume subE = getE(expr.subexpr)
         if (ect.isRef && subT.isRef) {
             res = LLVMBuildPointerCast(g_builder, subE, LLVMPointerType(type_to_llvm_type(ect), 0u), "")
-        } elif (ect.isPointer && (subT.isPointer || subT.isRefType)) {
-            res = LLVMBuildPointerCast(g_builder, subE, type_to_llvm_type(ect), "cast_p")
-        } elif (ect.baseType == Type.tFixedArray && subT.isPointer) {
-            res = LLVMBuildPointerCast(g_builder, subE, LLVMPointerType(type_to_llvm_type(ect), 0u), "")
-        } elif (ect.isInteger && (subT.isPointer || subT.isString)) {
-            res = LLVMBuildPtrToInt(g_builder, subE, type_to_llvm_type(ect), "cast_p_i")
-        } elif (subT.baseType == Type.tFunction && (ect.isPointer || is_int64_or_uint64(ect.baseType))) {
-            // reinterpret<uint64>(f)
-            let fn_ptr = LLVMBuildExtractValue(g_builder, subE, 0u, "fn_ptr")
-            res = ect.isPointer ? fn_ptr : LLVMBuildPtrToInt(g_builder, fn_ptr, type_to_llvm_type(ect), "cast_fn_i")
-        } elif (ect.baseType == Type.tFunction && (subT.isPointer || is_int64_or_uint64(subT.baseType))) {
-            // reinterpret<Fn>(h)
-            let fn_ptr = subT.isPointer ? subE : LLVMBuildIntToPtr(g_builder, subE, LLVMPointerType(g_t_simFunction, 0u), "fn_ptr")
-            res = LLVMBuildInsertValue(g_builder, LLVMGetUndef(g_t_function), fn_ptr, 0u, "cast_fn")
-        } elif (subT.baseType == Type.tLambda && is_int64_or_uint64(ect.baseType)) {
-            // reinterpret<uint64>(lam) - the value is its capture pointer
-            res = LLVMBuildPtrToInt(g_builder, subE, type_to_llvm_type(ect), "cast_lam_i")
-        } elif (ect.baseType == Type.tLambda && is_int64_or_uint64(subT.baseType)) {
-            // reinterpret<Lam>(h)
-            res = LLVMBuildIntToPtr(g_builder, subE, type_to_llvm_type(ect), "cast_i_lam")
-        } elif ((ect.isPointer || ect.isString) && subT.isInteger) {
-            res = LLVMBuildIntToPtr(g_builder, subE, type_to_llvm_type(ect), "cast_i_p")
-        } elif (!ect.isRefType && !subT.isRefType) {
-            if (ect.isBool && subT.isInteger) {
-                let low_byte = (subT.sizeOf > 1
-                    ? LLVMBuildTrunc(g_builder, subE, types.t_int8, "trunc_cast") : subE)
-                res = LLVMBuildICmp(g_builder, LLVMIntPredicate.LLVMIntNE, low_byte,
-                    LLVMConstNull(LLVMTypeOf(low_byte)), "cast_bool")
-            } elif (subT.isBool && ect.isInteger) {
-                res = LLVMBuildZExt(g_builder, subE, type_to_llvm_type(ect), "zext_cast")
-            } elif (ect.sizeOf == subT.sizeOf) {
-                res = LLVMBuildBitCast(g_builder, subE, type_to_llvm_type(ect), "cast_r")
-            } elif (ect.sizeOf > subT.sizeOf) {
-                if (subT.isSignedInteger) {
-                    res = LLVMBuildSExt(g_builder, subE, type_to_llvm_type(ect), "sext_cast")
-                } else {
-                    res = LLVMBuildZExt(g_builder, subE, type_to_llvm_type(ect), "zext_cast")
-                }
-            } else {
-                res = LLVMBuildTrunc(g_builder, subE, type_to_llvm_type(ect), "trunc_cast")
-            }
         } else {
+            let llvmT = type_to_llvm_type(ect)
+            let dstT = ect.isRefType ? LLVMPointerType(llvmT, 0u) : llvmT
+            let jit = JitCtx(ctx = g_ctx, builder = g_builder, types = types, target = jit_target)
+            res = jit_reinterpret(jit, subE, dstT)
+        }
+        if (res == null) {
             res = LLVMGetUndef(type_to_llvm_type(ect))
             failed_E(expr, "cast<{describe(expr.castType)}> is not supported yet in {describe(expr)} {describe(subT)} -> {describe(ect)}")
         }

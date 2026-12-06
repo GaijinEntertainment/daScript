@@ -106,3 +106,86 @@ def public lookup_interop_lowering(target : JitTarget; var g_ctx : LLVMContextRe
     }
     return result
 }
+
+def private reinterpret_is_ptr(t : LLVMOpaqueType?) =>
+    LLVMGetTypeKind(t) == LLVMTypeKind.LLVMPointerTypeKind
+
+def private reinterpret_has_bits(t : LLVMOpaqueType?) : bool {
+    let kind = LLVMGetTypeKind(t)
+    return (kind == LLVMTypeKind.LLVMIntegerTypeKind || kind == LLVMTypeKind.LLVMHalfTypeKind
+        || kind == LLVMTypeKind.LLVMFloatTypeKind || kind == LLVMTypeKind.LLVMDoubleTypeKind
+        || kind == LLVMTypeKind.LLVMVectorTypeKind || kind == LLVMTypeKind.LLVMPointerTypeKind
+        || t == g_t_function)
+}
+
+def private reinterpret_bit_width(t : LLVMOpaqueType?) : uint {
+    let kind = LLVMGetTypeKind(t)
+    return LLVMGetIntTypeWidth(t) if (kind == LLVMTypeKind.LLVMIntegerTypeKind)
+    return 16u if (kind == LLVMTypeKind.LLVMHalfTypeKind)
+    return 32u if (kind == LLVMTypeKind.LLVMFloatTypeKind)
+    if (kind == LLVMTypeKind.LLVMVectorTypeKind) {
+        return LLVMGetVectorSize(t) * reinterpret_bit_width(LLVMGetElementType(t))
+    }
+    return 64u  // double, pointer, function
+}
+
+def private reinterpret_to_bits(jit : JitCtx;
+                                var value : LLVMOpaqueValue?) : LLVMOpaqueValue? {
+    let t = LLVMTypeOf(value)
+    let kind = LLVMGetTypeKind(t)
+    return value if (kind == LLVMTypeKind.LLVMIntegerTypeKind)
+    if (t == g_t_function) {
+        let fn_ptr = LLVMBuildExtractValue(jit.builder, value, 0u, "fn_ptr")
+        return LLVMBuildPtrToInt(jit.builder, fn_ptr, jit.types.t_int64, "reinterpret_fn_i")
+    }
+    if (kind == LLVMTypeKind.LLVMPointerTypeKind) {
+        return LLVMBuildPtrToInt(jit.builder, value, jit.types.t_int64, "reinterpret_p_i")
+    }
+    let bitsT = LLVMIntTypeInContext(jit.ctx, reinterpret_bit_width(t))
+    return LLVMBuildBitCast(jit.builder, value, bitsT, "reinterpret_bits")
+}
+
+def private reinterpret_resize(jit : JitCtx; var bits : LLVMOpaqueValue?;
+                               width : uint) : LLVMOpaqueValue? {
+    let have = LLVMGetIntTypeWidth(LLVMTypeOf(bits))
+    return bits if (have == width)
+    let resT = LLVMIntTypeInContext(jit.ctx, width)
+    return (have < width ? LLVMBuildZExt(jit.builder, bits, resT, "reinterpret_zext")
+        : LLVMBuildTrunc(jit.builder, bits, resT, "reinterpret_trunc"))
+}
+
+def private reinterpret_from_bits(jit : JitCtx; var bits : LLVMOpaqueValue?;
+                                  dst : LLVMOpaqueType?) : LLVMOpaqueValue? {
+    let kind = LLVMGetTypeKind(dst)
+    if (kind == LLVMTypeKind.LLVMIntegerTypeKind) {
+        return bits if (LLVMGetIntTypeWidth(dst) != 1u)
+        let zero = LLVMConstNull(LLVMTypeOf(bits))
+        return LLVMBuildICmp(jit.builder, LLVMIntPredicate.LLVMIntNE, bits, zero, "reinterpret_b")
+    }
+    if (dst == g_t_function) {
+        let fn_ptr = LLVMBuildIntToPtr(jit.builder, bits, jit.types.LLVMVoidPtrType(), "fn_ptr")
+        return LLVMBuildInsertValue(jit.builder, LLVMGetUndef(dst), fn_ptr, 0u, "reinterpret_fn")
+    }
+    if (kind == LLVMTypeKind.LLVMPointerTypeKind) {
+        return LLVMBuildIntToPtr(jit.builder, bits, dst, "reinterpret_i_p")
+    }
+    return LLVMBuildBitCast(jit.builder, bits, dst, "reinterpret")
+}
+
+//! The bits of a value read as the target type. As in the
+//! interpreter, the bits above the source are zero and a bool reads
+//! the low byte. Null when a type has no bits form.
+def public jit_reinterpret(jit : JitCtx; var value : LLVMOpaqueValue?;
+                           dst : LLVMOpaqueType?) : LLVMOpaqueValue? {
+    let src = LLVMTypeOf(value)
+    return value if (src == dst)
+    return null if (!reinterpret_has_bits(src) || !reinterpret_has_bits(dst))
+    if (reinterpret_is_ptr(src) && reinterpret_is_ptr(dst)) {
+        return LLVMBuildPointerCast(jit.builder, value, dst, "reinterpret_p")
+    }
+    let is_bool = (LLVMGetTypeKind(dst) == LLVMTypeKind.LLVMIntegerTypeKind
+        && LLVMGetIntTypeWidth(dst) == 1u)
+    let width = is_bool ? 8u : reinterpret_bit_width(dst)
+    var bits = reinterpret_resize(jit, reinterpret_to_bits(jit, value), width)
+    return reinterpret_from_bits(jit, bits, dst)
+}
