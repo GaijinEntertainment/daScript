@@ -88,7 +88,7 @@ def private fake_replayed_tokens(body : string) : int {
 }
 
 //! a chat server that answers by the request's "model" field: `fail` every turn an error, `fakefailreps` every turn but
-//! an 8-token one, `notext`, `oneword`, `nousage`, `cached` (90 cached tokens), `fakenocache` (90 unless the request says
+//! an 8-token one, `fakefaileight` every 8-token turn, `fakefailkept` every turn that replays an assistant message, `notext`, `oneword`, `nousage`, `cached` (90 cached tokens), `fakenocache` (90 unless the request says
 //! `cache_prompt` false), `drafts`, `fakestall` (a pause ahead of the last word), `fakellama` (llama.cpp's timing names),
 //! `fakesized` (prompt tokens a quarter of the request's bytes); the model bench's eyeball asks get a working model's replies,
 //! but under `fakewrongeyes`, `fakefailreps` serves them, and `fakedrift` words every sky reply apart from the one before
@@ -106,7 +106,9 @@ class FakeChatServer : HvWebServer {
             let body = string(req.body)
             let warm = find(body, "\"max_tokens\":8") >= 0 || find(body, "\"max_tokens\": 8") >= 0
             let sees = find(body, "fakewrongeyes") >= 0 ? -1 : eyeball_ask_of(body)
-            if (find(body, "\"fail\"") >= 0 || (find(body, "fakefailreps") >= 0 && !warm && sees < 0)) {   // the model named fail, in either client's JSON spacing
+            let replays = max(find(body, "\"role\":\"assistant\""), find(body, "\"role\": \"assistant\"")) >= 0
+            let fails_later = (find(body, "fakefailkept") >= 0 && replays) || (find(body, "fakefaileight") >= 0 && warm)
+            if (find(body, "\"fail\"") >= 0 || fails_later || (find(body, "fakefailreps") >= 0 && !warm && sees < 0)) {   // the model named fail, in either client's JSON spacing
                 respond(server, writer, int(http_status.INTERNAL_SERVER_ERROR), "application/json", "\{\"error\":\"down\"}")
                 return
             }
