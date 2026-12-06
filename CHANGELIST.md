@@ -103,6 +103,7 @@
 - **`mkdir_rec` is a `fio_core` builtin, and the shipped module digest regains 124 descriptions** (#4505) - the `//!` comment reader requires nothing it documents
 - **On Linux the default job pool counts the CPUs the cgroup quota and the affinity mask grant** (#4418) - a container sees smaller pools
 - **`daspkg release wasm` links with `-O2` and a 1GB memory maximum** (#4431, #4432, #4438) - an app that needs more heap adds `release_emcc_arg("-sMAXIMUM_MEMORY=2GB")`; the page shell stays unminified, and one browser gate (`site/files/wasm-gate.js`) answers a browser that cannot run the page instead of the engine's raw error
+- **`daspkg release wasm` links with a 64MB initial memory** (#4920) - a threaded page's initial memory is fixed at the link and must hold the program's static data and stack, and emcc's 16MB default failed the link (`initial memory too small`) for a large program; `release_emcc_arg("-sINITIAL_MEMORY=...")` still overrides it
 - **dasAudio: `play_sound_from_pcm` takes `ignore_global_pause`** (#4411, #4547, #4578) - an exempt PCM sound plays through a global pause; channel fades clamp, a channel stopped while paused ends, a streaming sound seeks, and SF2 and reverb inputs are guarded
 - **NaN and inf survive a fast-math host** (#4391) - printing and C++ code generation test the IEEE bits where `-ffinite-math-only` folded `isnan()` to false
 - **`ast-verify --changed` runs the batch path** (#4550) - shared modules compile once instead of once a changed file

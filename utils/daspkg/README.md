@@ -326,9 +326,14 @@ as slots for a later step to fill (the dasLLAMA examples' `/* @image-version */ 
 link adds `-sMINIFY_HTML=0`: the shell ships as written, and only the JS and wasm shrink. A
 `-pthread` module's memory is shared, and a shared memory reserves its maximum up front, before
 the code compiles - emscripten's default maximum of 2GB is address space a constrained browser
-does not have. The link line puts the defaults first, then each module's flags, then the app's
+does not have. The link also sets `-sINITIAL_MEMORY=64MB`: a shared memory's initial size is fixed
+at the link and must hold the program's static data and its 4MB stack, and emcc's 16MB default
+fails the link (`wasm-ld: initial memory too small`) for a program whose static data has outgrown
+it; the memory still grows on demand to the maximum.
+
+The link line puts the defaults first, then each module's flags, then the app's
 `release_emcc_arg` lines, and emcc keeps the last `-O` level and the last value of each `-s`
-setting it reads. So an app overrides either default from its own `release()`:
+setting it reads. So an app overrides any default from its own `release()`:
 
 ```das
 release_emcc_arg("-sMAXIMUM_MEMORY=2GB")    // an app that needs more than 1GB of heap
