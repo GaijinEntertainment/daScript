@@ -179,3 +179,7 @@ them; a whole run is as `../REVIEW_GPU_KERNEL_CLASSES.md` defines it. The pinned
   its first steps whole.
 - `test_vulkan_kernels_attn.das`'s `test_vkd_fa_gather` cell must hold the indexer layer's gather attention over exactly a row's listed cells at or under its position: the CPU
   softmax over them within 2e-3, and the masked KHR stamp fed the same picks as a mask within 2e-3.
+- `test_vulkan_kernels_attn.das`'s `test_vkd_fa_gather_cm2` cell must hold the indexer layer's gather attention on the cooperative-matrix-2 (cm2) tiles over exactly a row's
+  listed cells at or under its position, on the f32 and the f16-out stamps: the f32 rows within 2e-3 of the CPU softmax over those cells, the f16-out rows within 2e-3 of the
+  f32 rows, both out planes' lead and slack rows at their sentinel, on a fixture whose running max moves between steps among the rest; the CPU attention over every cell at or
+  under the position and over the lists with one block changed in every row each outside that bar.

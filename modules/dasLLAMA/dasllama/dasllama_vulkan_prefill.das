@@ -1793,6 +1793,12 @@ def private pf_setup {
                     L.pf_qsa_ga = true
                     L.pf_s_fa_ga = set_fa_gather_cls(ga_bufs, ga_sizes, ga_bits)
                 }
+                if (g_env_vulkan.vk_qsa_gather_cm2 && ga_list
+                        && (fa_lands_f16 ? ensure_fa_gather_cm2_h256_g_f16_cls() : ensure_fa_gather_cm2_h256_g_cls())) {
+                    L.pf_qsa_ga = true
+                    L.pf_qsa_ga_cm2 = true
+                    L.pf_s_fa_ga = set_fa_gather_cm2_cls(ga_bufs, ga_sizes, ga_bits)
+                }
             }
             if (L.qsa_slot >= 0l && L.pf_fakhr && L.hs == 256l && rd_attn_gated() && !kvq
                     && (fa_lands_f16 ? ensure_fa_khr_h256_g_f16_qsa_cls() : ensure_fa_khr_h256_g_qsa_cls())) {
@@ -3238,7 +3244,13 @@ def private pf_attn_block(raw : VkCommandBuffer; var h : VkHaz; l : int64; b : i
                 pcf.qsa_ratio = uint(g_rd.qsa_ratio)
                 pcf.qsa_mw = uint(g_rd.pf_qsa_lw)
                 let gwgs = sg.npos * (kvd / hs)   // a workgroup a (row, K/V head)
-                if (fa_lands_f16) {
+                if (g_rd.layers[l].pf_qsa_ga_cm2) {
+                    if (fa_lands_f16) {
+                        enc_fa_gather_cm2_h256_g_f16_cls(raw, h, g_rd.layers[l].pf_s_fa_ga, pcf, gwgs)
+                    } else {
+                        enc_fa_gather_cm2_h256_g_cls(raw, h, g_rd.layers[l].pf_s_fa_ga, pcf, gwgs)
+                    }
+                } elif (fa_lands_f16) {
                     enc_fa_gather_h256_g_f16_cls(raw, h, g_rd.layers[l].pf_s_fa_ga, pcf, gwgs)
                 } else {
                     enc_fa_gather_h256_g_cls(raw, h, g_rd.layers[l].pf_s_fa_ga, pcf, gwgs)

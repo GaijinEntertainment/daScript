@@ -939,6 +939,10 @@ let private VK_CENSUS_NEVER_DISPATCHED <- [
     // ... and a cm2-mode device's scores of the same window on the cm2
     // tile; its coverage is test_vkd_qsa_seams in test_vulkan_kernels.das
     "qsa_score_cm2_cls_spv",
+    // ... and the gather tile on the cm2 matrices, f32 and f16 out,
+    // behind DASLLAMA_VK_QSA_GATHER_CM2=1; its coverage is
+    // test_vkd_fa_gather_cm2 in test_vulkan_kernels_attn.das
+    "fa_gather_cm2_h256_g_cls_spv", "fa_gather_cm2_h256_g_f16_cls_spv",
     // ... and the same carrier's prompt-window forms: the indexer's
     // queries landed as half floats and scored on the KHR tile (off a
     // cm2-mode device), and the mixer's fused read - the norm with

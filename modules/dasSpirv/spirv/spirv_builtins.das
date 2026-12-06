@@ -491,6 +491,7 @@ struct coopmatWgA_f16_64x256 {}
 [arch(at="../ARCHITECTURE_COOPMAT.md#cm2-tile-markers")]
 struct coopmatWgA_f16_128x256 {}
 struct coopmatWgB_f16_256x32 {}
+struct coopmatWgAcc_f32_256x32 {}   // Q^T ahead of its f16 convert (the cm2 gather tile)
 struct coopmatWgB_f16_32x256 {}
 struct coopmatWgAcc_f16_64x256 {}
 struct coopmatWgAcc_f32_64x256 {}

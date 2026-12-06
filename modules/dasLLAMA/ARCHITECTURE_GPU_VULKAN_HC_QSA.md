@@ -83,6 +83,9 @@ listed blocks, staged a step at a time from the K mirror, then the V mirror, int
 A row's cost is its picks', where the masked stamp walks every key of the context. The tile's fragments are the
 KHR cooperative matrices, which a device in the cm2 mode has too: its window takes the same tile, and the masked
 cm2 stamp serves the windows that cannot gather.
+A second gather stands on the cm2 matrices (`fa_gather_cm2_h256_g_cls`, the body `FaGatherCm2T`,
+`DASLLAMA_VK_QSA_GATHER_CM2=1`): the keys on the tiles' row side, 64 a step, loaded off the mirrors by a decode callback
+that reads the list's entry as the load's block, the K/V head's query heads the tiles' columns, the softmax down the keys.
 `ARCHITECTURE_GPU_VULKAN.md#vk-prefill-window-chain` says which windows gather; a window that cannot
 says why once - no pick list, a sliding or ring layer, or a device whose shared memory does not hold the
 tile's planes - and takes the masked stamp.
