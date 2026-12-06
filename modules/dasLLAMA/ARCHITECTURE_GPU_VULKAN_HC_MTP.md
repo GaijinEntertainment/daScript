@@ -33,7 +33,8 @@ after the window's head mixer and tail): head row j pairs the window's embed row
 trunk's wide residual at the row before it (the previous window's last row for row 0, kept in
 `head_pf_hsrc_w`), norms the pair per stream, lays the hc pairs out stream-major as cat rows, runs eh_proj
 with the rows as columns (`head_pf_wsm`), lays the head's wide rows row-major over the window's wide panel
-(dead past the head mixer), runs the head's attention mixer over the head rows and its k and v projections,
+(dead past the head mixer), runs the head's attention mixer over the head rows, an indexer head's key rows
+(`pf_qsa_key_rows`) and its k and v projections,
 q/k norm and rope store (`pf_head_kv_store`, the store the plain warm shares). The parity cell is
 `tests/test_gpu_resident_hc.das`'s draft cell: the device draft against the CPU `forward_mtp` on the
 same token, wide carry and row, the head's select pinned by the pick tape.

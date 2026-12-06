@@ -1990,6 +1990,9 @@ def private pf_hc_head_warm(raw : VkCommandBuffer; var h : VkHaz; w0, wlen, pos0
         cmd_copy_rows(raw, g_rd.head_pf_wsm, c * nh * rowb, rowb, g_rd.pf_hcres, c * rowb, wrowb, rowb, nh)
     }
     pf_hc_mix(raw, h, 2l * g_rd.n_layers, nh, false)
+    if (L.qsa_slot >= 0l) {   //! an indexer head's warm rows carry their keys: no up-mix tile lands this site's half floats, so they convert here
+        pf_qsa_key_rows(raw, h, L, nh, pos0 + w0 - prev_row, true)
+    }
     pf_head_kv_store(raw, h, L, nh, pos0 + w0 - prev_row)
 }
 
@@ -2842,13 +2845,13 @@ def private pf_qsa_cm2_attn(raw : VkCommandBuffer; var h : VkHaz; var L : RLayer
     }
 }
 
-[arch(at="../ARCHITECTURE_GPU_VULKAN_HC_QSA.md#hc-qsa"), arch(at="../ARCHITECTURE_GPU_VULKAN.md#vk-prefill-window-chain")]
-def private pf_qsa_keys(raw : VkCommandBuffer; var h : VkHaz; L : RLayer; wlen, pos0w : int64) {
+//! indexer layer `L`'s keys of a window's `wlen` rows from position `pos0w`: the projections off the block input, the raw keys
+//! and the blocks they complete. `cvt`: the block input's half floats are converted here, where no up-mix tile landed them
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC_QSA.md#hc-qsa")]
+def private pf_qsa_key_rows(raw : VkCommandBuffer; var h : VkHaz; L : RLayer; wlen, pos0w : int64; cvt : bool) {
     var pa = rd_qsa_args(L, wlen, false, pos0w)
-    let cap = min(g_rd.qsa_cap, rd_qsa_cap(pos0w + wlen, g_rd.qsa_ratio))   // the blocks the window's last row sees bound a row's scores and mask, not the context's
-    g_rd.pf_qsa_wcap = cap
     if (g_rd.pf_qsa_gemm) {
-        if (!g_rd.pf_hc_upmix) {
+        if (cvt) {
             var pcc = gk_f16_rows_args(uint(wlen * g_rd.dim))
             enc_tower_clamp_cvt_cls(raw, h, g_rd.pf_s_qsa_cvt, pcc, (wlen * g_rd.dim / 4l + 255l) / 256l)
         }
@@ -2861,6 +2864,14 @@ def private pf_qsa_keys(raw : VkCommandBuffer; var h : VkHaz; L : RLayer; wlen, 
     enc_qsa_store_cls(raw, h, g_rd.pf_s_qsa_store, pa, (wlen * g_rd.qsa_hs + 255l) / 256l)
     enc_qsa_pool_cls(raw, h, g_rd.pf_s_qsa_pool, pa, wlen)
     pf_hc_ts(raw, "qsa_keys")
+}
+
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC_QSA.md#hc-qsa"), arch(at="../ARCHITECTURE_GPU_VULKAN.md#vk-prefill-window-chain")]
+def private pf_qsa_keys(raw : VkCommandBuffer; var h : VkHaz; L : RLayer; wlen, pos0w : int64) {
+    var pa = rd_qsa_args(L, wlen, false, pos0w)
+    let cap = min(g_rd.qsa_cap, rd_qsa_cap(pos0w + wlen, g_rd.qsa_ratio))   // the blocks the window's last row sees bound a row's scores and mask, not the context's
+    g_rd.pf_qsa_wcap = cap
+    pf_qsa_key_rows(raw, h, L, wlen, pos0w, !g_rd.pf_hc_upmix)
     let first_pick = (g_rd.qsa_keep + 1l) * g_rd.qsa_ratio - 1l
     g_rd.pf_qsa_gathers = L.pf_qsa_ga && pos0w >= max(first_pick, PF_QSA_GATHER_POS)
     return if (!pf_qsa_picked(L, wlen, pos0w))

@@ -44,7 +44,7 @@ require dasllama/dasllama_tower   // own_home_refusal: an image another home hol
 // WhisperModel.enc) contribute their planes under dotted names ("enc.fblob"); string-array
 // fields ride the meta blob via serialize_strings — raw string pointers can't be planes.
 
-let IMAGE_VERSION = 205   // the Metal blob's indexer projection halves (`qsa16blob`) hold the draft head's slot after the trunk's: a slot an indexer layer, its key rows then its query heads' rows
+let IMAGE_VERSION = 206   // an image whose home reads an indexer model's projection halves (`qsa16blob`) holds them for every indexer layer, the draft head's last, and no f32 projection rows
 
 //! The metal (blob-only) flavor's identity tag: q8 planes ride the 34B block_q8_0 blob and the
 //! kq scale planes their GPU forms — flavors are per-config and

@@ -2648,6 +2648,12 @@ struct RLayer {
 //! the layer's dense FFN triple is placed: its own FFN, or an MoE layer's shared expert (an MoE layer without one has none)
 def has_dense_triple(L : RLayer) : bool => L.b1 >= 0l
 
+//! the indexer's token-step sets that read a token meta block: the trunk's rows read the token command's block, the draft
+//! head's rows the head's own
+struct QsaTokSets {
+    store, pool, query, query16, score, score_khr, select, list : VkDescriptorSet
+}
+
 //! one hyper-connection mixer site's planes: the down [low_rank x hc_dim] and up [hc_dim x low_rank] arena blocks, their GEMV sets and region metas
 struct HcSite {
     bdown, bup : int64
@@ -2998,13 +3004,15 @@ struct RDec {
     qsa_slots, qsa_nh, qsa_hs, qsa_ratio, qsa_keep, qsa_half, qsa_seq, qsa_cap : int64
     qsa_lw : int64                   //! a decode row's words in the pick lists: the count, the kept blocks, the unfinished block
     qsa_list_dev : uint64            //! the decode rows' pick lists (`QsaListT`), the indexer layers' attention reads
-    s_qsa_list : VkDescriptorSet
     qsa_tile : bool                  //! a verify's rows score on the KHR tile (`QsaScoreKhr` under `wtok`) off the half-float queries
     qsa_q16_dev : uint64             //! ... the rows' roped query heads as half floats
-    s_qsa_query16, s_qsa_score_khr : VkDescriptorSet
+    qsa_q16_bytes : int64
+    qsa_trunk : QsaTokSets       //! the trunk's token-step sets, over the token command's meta block
+    qsa_head : QsaTokSets        //! the draft head's sets over its own token meta, where the head holds an indexer slot
+    qsa_head_slot : int64 = -1l  //! ... and that slot: the seat's last (`vk_rdec_set_head`); -1 = the head attends to every key
     qsa_eps, qsa_mscale : float
     qsa_w_dev, qsa_gain_dev, qsa_freq_dev, qsa_proj_dev, qsa_raw_dev, qsa_pool_dev, qsa_score_dev, qsa_mask_dev : uint64
-    s_qsa_proj, s_qsa_store, s_qsa_pool, s_qsa_query, s_qsa_score, s_qsa_select : VkDescriptorSet
+    s_qsa_proj : VkDescriptorSet
     qsa_w_bytes, qsa_gain_bytes, qsa_freq_bytes, qsa_raw_bytes, qsa_pool_bytes : int64
     pf_qsa_proj : uint64             //! a window's projected rows
     pf_qsa_gemm : bool               //! the window projects through the f16 GEMM tile (`pf_qsa_planes`)
