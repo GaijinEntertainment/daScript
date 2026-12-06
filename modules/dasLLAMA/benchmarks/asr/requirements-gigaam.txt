@@ -11,7 +11,7 @@ click==8.5.0
 coloredlogs==15.0.1
 datasets==5.1.0
 dill==0.4.1
-filelock==4.2.4
+filelock==4.3.0
 flatbuffers==25.12.19
 frozenlist==1.8.0
 fsspec==2026.7.0
