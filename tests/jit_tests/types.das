@@ -982,3 +982,57 @@ def test_using_and_placement_new(t : T?) {
         test_ascend_ctor(t)
     }
 }
+
+variant CastVariant {
+    i : int
+    s : string
+}
+
+struct CastStruct {
+    a : int
+    b : float
+}
+
+def pass_value(x : auto(Q)) : Q => x
+
+def ref_as_string(value : auto(T)) : string => pass_value(unsafe(reinterpret<string>(value)))
+
+def ref_as_int(value : auto(T)) : int => pass_value(unsafe(reinterpret<int>(value)))
+
+def ref_as_float(value : auto(T)) : float => pass_value(unsafe(reinterpret<float>(value)))
+
+def ref_as_bool(value : auto(T)) : bool => pass_value(unsafe(reinterpret<bool>(value)))
+
+def variant_as_string(v : CastVariant) : string => ref_as_string(v)
+
+def variant_as_int(v : CastVariant) : int => ref_as_int(v)
+
+def struct_as_float(p : CastStruct) : float => ref_as_float(p)
+
+def struct_as_bool(p : CastStruct) : bool => ref_as_bool(p)
+
+def string_as_float(s : string) : float => ref_as_float(s)
+
+[test(description = "reinterpret of a variant, a struct or a string to a scalar is its address")]
+def test_reinterpret_ref_to_scalar(t : T?) {
+    t |> success(!jit_enabled() || is_jit_function(@@variant_as_string))
+    t |> success(!jit_enabled() || is_jit_function(@@variant_as_int))
+    t |> success(!jit_enabled() || is_jit_function(@@struct_as_float))
+    t |> success(!jit_enabled() || is_jit_function(@@struct_as_bool))
+    t |> success(!jit_enabled() || is_jit_function(@@string_as_float))
+    let v = CastVariant(i = 1)
+    let p = CastStruct(a = 1, b = 2.0)
+    let s = "text{p.a}"
+    let pv = unsafe(addr(v))
+    let pp = unsafe(addr(p))
+    let av = int(unsafe(reinterpret<int64>(pv)))
+    let ap = int(unsafe(reinterpret<int64>(pp)))
+    let as_ = int(unsafe(reinterpret<int64>(s)))
+    let vs = variant_as_string(v)
+    t |> equal(av, int(unsafe(reinterpret<int64>(vs))))
+    t |> equal(av, variant_as_int(v))
+    let pf = struct_as_float(p)
+    t |> equal(ap, unsafe(reinterpret<int>(pf)))
+    let sf = string_as_float(s)
+    t |> equal(as_, unsafe(reinterpret<int>(sf)))
+}
