@@ -96,6 +96,12 @@
                 "nextn_split": "MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf",
                 "dflash2": "drafters/Qwen3.8-Flash-Next-DFlash2-GGUF/Qwen3.8-Flash-Next-DFlash2-Q8_0.gguf"
             }
+        },
+        "Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002": {
+            "arms": ["off", "nextn", "dflash2"],
+            "drafters": {
+                "dflash2": "drafters/Qwen4-35B-A3B-DFlash2-GGUF/dflash2-Qwen4-35B-A3B-BF16.gguf"
+            }
         }
     }
 }
