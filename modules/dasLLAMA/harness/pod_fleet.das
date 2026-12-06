@@ -63,6 +63,7 @@ require ../tests/_model_categories.das   // CUDA_PASS_ONLY, VULKAN_FREE_ONLY, CU
 require ../tests/_daslang_argv.das   // disable_module_flags: the prewarm's flags for the modules a home leaves out
 require ../../../utils/common/text_lines.das   // non_empty_lines: a remote read's own line
 require ../../../utils/common/disk_room.das   // space_refusal, gb_text: the room a home's run needs
+require ../../../utils/common/container_memory.das   // memory_limit_of: a new pod's cgroup memory limit
 require math   // min: the times report's top cut
 
 [CommandLineArgs]
@@ -89,6 +90,9 @@ struct FleetArgs {
     min_cores : float = 20.0
     @clarg_doc = "up: the slowest a pod may hand a process fresh memory, in GB a second, else remade; 0 = off"
     min_gbs : float = 1.0
+    @clarg_name = "min-memory-gb"
+    @clarg_doc = "up: the least memory limit, in GB (10^9 bytes), a pod's cgroup may give it (memory.max), else remade - under a short limit a run's processes thrash against it and the kernel kills them; 0 = off"
+    min_memory_gb : float = float(MIN_MEMORY_GB)
     @clarg_doc = "the ssh private key the pods admit; its .pub is handed to every pod"
     key : string = "~/.ssh/runpod"
     @clarg_doc = "run: the children's environment - KEY=VALUE tokens separated by spaces; the models directory is the pod's own folder of links to the volume's models, each model the run opens copied in place of its link, the whisper packs sit in that folder and the ASR clips in its asr_corpus subfolder, the children's scratch is on the pod's own disk (the run's TMPDIR is the volume's, which reads a fresh file back slower than the pod's own disk), the image rail is off (DASLLAMA_IMAGE=0), allocations take no huge-page hint (DAS_NO_HUGEPAGE_HINT=1: a pod's host stalls on them) and so is the large tier off; an image suite's run passes its own --env with the rail on"
@@ -309,6 +313,23 @@ def cpu_reading(cpu : CpuMax) : string {
     return "no allotment read ({cpu as failure})"
 }
 
+//! the remote command that reads the pod's cgroup memory limit. Non-private: the pod-fleet tests read it
+def memory_max_command() : string => "cat /sys/fs/cgroup/memory.max"
+
+//! what `up` read of a new pod's memory limit - exit code `rc`, output `out` whose last non-empty line is the cgroup's -
+//! against a floor of `min_gb` GB, as its log line states it, and whether the pod stays: the check off, no limit (`max`),
+//! or one at the floor or over; an unread limit is replaced. Non-private: the pod-fleet tests read it
+def limit_reading(min_gb : float; rc : int; out : string) : tuple<kept : bool; text : string> {
+    return (kept = true, text = "") if (min_gb <= 0.0)
+    return (kept = false, text = "no memory limit read (ssh exit {rc})") if (rc != 0)
+    let line = last_line(out)
+    return (kept = true, text = "no memory limit") if (line == "max")
+    let limit = memory_limit_of(line)
+    return (kept = false, text = "no memory limit read ('{line}')") if (limit < 0l)
+    let gb = float(double(limit) / 1000000000.0lf)
+    return (kept = gb >= min_gb, text = "a {gb_text(limit)} GB memory limit")
+}
+
 //! what `up` read off a new pod - the CPU allotment `cpu`, and the memory read's exit code `rc` and output `out`
 //! where the memory floor is on - as its log line states it, and whether the pod stays: both floors met. A failed
 //! memory read is an unread rate. Non-private: the pod-fleet tests read it
@@ -321,7 +342,7 @@ def pod_reading(min_cores, min_gbs : float; cpu : CpuMax; rc : int; out : string
 //! the failure of `up` when every try at pod `index` came in
 //! under a floor: each floor that is on and each try's readings.
 //! Non-private: the pod-fleet tests read it
-def floor_refusal(index : int; min_cores, min_gbs : float; readings : array<string>) : string {
+def floor_refusal(index : int; min_cores, min_gbs, min_memory_gb : float; readings : array<string>) : string {
     var floors, offs : array<string>
     if (min_cores > 0.0) {
         floors |> push("the {fmt(":.1f", min_cores)}-core floor")
@@ -330,6 +351,10 @@ def floor_refusal(index : int; min_cores, min_gbs : float; readings : array<stri
     if (min_gbs > 0.0) {
         floors |> push("the {fmt(":.1f", min_gbs)} GB/s memory floor")
         offs |> push("`--min-gbs 0`")
+    }
+    if (min_memory_gb > 0.0) {
+        floors |> push("the {fmt(":.1f", min_memory_gb)} GB memory limit floor")
+        offs |> push("`--min-memory-gb 0`")
     }
     return ("pod_fleet: POD {index}: all {length(readings)} tries came in under {join(floors, " or ")}"
         + " ({join(readings, "; ")}); {join(offs, " and ")} keep{length(offs) == 1 ? "s" : ""} such a pod")
@@ -870,16 +895,22 @@ def private make_pod(cfg : FleetArgs; var fleet : Fleet; index, want : int;
             timed = run_capture(ssh_argv(cfg, pod, memory_rate_command()), 300.0)
         }
         let seen = pod_reading(cfg.min_cores, cfg.min_gbs, cpu, timed.rc, timed.out)
-        if (seen.kept) {
-            to_log(LOG_INFO, "POD {index} {rec.id}: {seen.text}\n")
+        var limited = (rc = 0, out = "")
+        if (cfg.min_memory_gb > 0.0) {
+            limited = run_capture(ssh_argv(cfg, pod, memory_max_command()), 60.0)
+        }
+        let room = limit_reading(cfg.min_memory_gb, limited.rc, limited.out)
+        let read_text = empty(room.text) ? seen.text : "{seen.text}, {room.text}"
+        if (seen.kept && room.kept) {
+            to_log(LOG_INFO, "POD {index} {rec.id}: {read_text}\n")
             return drop_pods(cfg, fleet, short_ids, "POD") ? 0 : 2
         }
-        readings |> push(seen.text)
+        readings |> push(read_text)
         short_ids |> push(rec.id)
-        to_log(LOG_INFO, "POD {index} {rec.id}: {seen.text}, under a floor - replaced once the tries end\n")
+        to_log(LOG_INFO, "POD {index} {rec.id}: {read_text}, under a floor - replaced once the tries end\n")
     }
     drop_pods(cfg, fleet, short_ids, "POD")
-    to_log(LOG_ERROR, "{floor_refusal(index, cfg.min_cores, cfg.min_gbs, readings)}\n")
+    to_log(LOG_ERROR, "{floor_refusal(index, cfg.min_cores, cfg.min_gbs, cfg.min_memory_gb, readings)}\n")
     return 2
 }
 

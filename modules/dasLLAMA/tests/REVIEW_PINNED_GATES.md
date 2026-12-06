@@ -39,7 +39,8 @@ measured on. This file's part of the pinned set, one entry a bullet, each with w
   the fleet's Vulkan-free slice of the model-free suite (`VULKAN_FREE_ONLY`) and the CUDA-only files a run drops
   with dasCUDA left out (`CUDA_ONLY_EXCLUDE`), the INCOMPLETE rule (a missing model file or a missing-model skip ends
   a run INCOMPLETE, its exit `RUN_INCOMPLETE_EXIT` unless `--allow-missing`; arm filters, another home's cells and an
-  absent device leave it complete), `--list-missing`, the `DISK_FLOOR_GB` stop, the skip counts by reason
+  absent device leave it complete), `--list-missing`, the `DISK_FLOOR_GB` stop, the container memory floor (`memory_floor_why`: no child under
+  `--min-memory-gb`) and the `MEMORY` stop on a kernel kill (`memory_step_line`), the skip counts by reason
   (`skip_kinds_of`, `skip_report`), `child_test_files`, the census reading each source and model path once, and the
   skips a rule makes (an M5-only file, a category the run did not ask) never counted missing.
 - `test_run_suites.das`'s `test_child_chunks` cell must hold the `--batch` chunking (`child_chunks`: `per` files a

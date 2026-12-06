@@ -60,7 +60,8 @@ Outside the full suite a model-free test past 30 s ends the run where it stands 
 ends without every file's verdict - its program did not compile, or it died midway - ends the run too (`LOST`, the
 first compiler error on the line): no run starts that batch's files again one child each. `--skip N` resumes at the
 child the `RESUME` line names, `--test-wall N` sets the wall for a run (0 = none) and `--stop-file <path>` shares the
-stop between a run's boxes. `--suite gpu-kernels` is the Vulkan and
+stop between a run's boxes. In a Linux container a run starts no child under a memory limit of `--min-memory-gb`
+(60; 0 = off) and stops by name (`MEMORY`) where the kernel kills a process at the limit. `--suite gpu-kernels` is the Vulkan and
 CUDA device kernel files - no model, no wall; the stocked suite runs them first.
 
 **What `--changed` reaches.** A test file itself, a fixture the tests requiring it, an engine module its

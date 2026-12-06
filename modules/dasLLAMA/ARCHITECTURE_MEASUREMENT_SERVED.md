@@ -235,6 +235,12 @@ start of its own, with the arguments the config's `arm_flags` table gives that a
 because a slot that drafts is set up to draft at boot; the plain start runs the whole ladder and the
 long plain rows the arms are read against.
 
+In a container the runner reads the container's memory limit (the cgroup's `memory.max`) before it starts a server, and
+the limit's counters around the whole run. Under `--min-memory-gb` (60 by default, a fleet pod's class; 0 is off) no
+server starts, since a load thrashes against a short limit. A run during which the kernel killed a process at the limit
+fails, since a row timed then measures the limit, not the model; limit hits without a kill are a log line. A box outside
+a container has no limit and is never refused, and `--report`, which starts no server, checks no floor.
+
 The reference's command line is `reference_server`'s: `<llama-server> -m <gguf> --port <port> -ngl 99 -np <streams>
 -c <context x streams> --temp 0`, then the arm's `llama` flags of `arm_flags` with the drafter's file filled in
 (`--spec-type draft-mtp` for a NextN head; `--spec-type draft-dflash2 --spec-draft-model <drafter> -ngld 99` for a block

@@ -26,6 +26,7 @@ require dastest/kill_switch   // KILL_SWITCH_EXIT_CODE: the exit of a child its 
 require ../performance/box_ident.das   // derive_box_name — hardware-keyed, engine-free
 require ../../../utils/common/text_lines.das   // split_trimmed: the comma lists
 require ../../../utils/common/disk_room.das   // free_under, gb_text: the room a child starts with
+require ../../../utils/common/container_memory.das   // the container's memory limit and its counters, read around every child
 
 let MODULE_CACHE = ".cache/daslang/module_cache/dastest.dascache"
 //! the children's per-test AST records (dastest's --module-cache-dir), one folder per daslang binary: a record is
@@ -95,6 +96,9 @@ struct RunArgs {
     @clarg_name = "free-gb"
     @clarg_doc = "The GB (10^9 bytes) free under the models and scratch folders the disk floor reads (DISK_FLOOR_GB) where their filesystem cannot say - a network volume under a quota, whose df reads the whole cluster's; default what the filesystem reports"
     free_gb : int = -1
+    @clarg_name = "min-memory-gb"
+    @clarg_doc = "The least memory limit, in GB (10^9 bytes), a container may give the run's processes (its cgroup's memory.max): a run in a container under it starts no child - a short limit has the children thrash against it and the kernel kill them. 60 is a fleet pod's class; 0 turns the check off. A box outside a container has no limit and is never refused"
+    min_memory_gb : int = MIN_MEMORY_GB
     @clarg_name = "poison-kv"
     @clarg_doc = "Start every child's K/V slabs as NaN (DASLLAMA_KV_INIT=poison): a read of a row no store wrote reaches the logits as NaN and reds its cell - the run a change to a K/V store or reader cites. Every session then touches its whole slab, so the run's memory is not the product's"
     poison_kv : bool
@@ -2337,6 +2341,22 @@ def media_run(files : array<string>) : bool {
     return !empty(files)
 }
 
+//! Whether child `tag`'s end stops the run: the kernel killed a process at the container's memory limit while it ran
+//! (`MEMORY`; limit hits alone are a line, the counters `before` it and `after`), or its exit `rc` is a red that
+//! does (`red_child`)
+def private child_stops(cfg : RunArgs; tag : string; chunk : array<string>; log_path : string; rc, at : int;
+                        before, after : MemoryEvents; var tally : RunTally) : bool {
+    let mem = memory_step_line(tag, container_memory_limit(), before, after)
+    if (mem.kill) {
+        stop_run(cfg, tag, "MEMORY", mem.text, at, tally, false)
+        return true
+    }
+    if (!empty(mem.text)) {
+        to_log(LOG_INFO, mem.text)
+    }
+    return rc != 0 && red_child(cfg, tag, chunk, log_path, rc, at, tally)
+}
+
 //! `envs` the children's environment (`child_envs` with the scratch
 //! and census folders), `media` whether `files` are a media run
 //! alone, `census` the run's census folder ("" none) and whether the
@@ -2396,10 +2416,12 @@ def private run_files(var disk : RunCensus; cfg : RunArgs; files : array<string>
             let cmd = "{envs}\"{exe}\"{disabled} -jit -module-cache {MODULE_CACHE} dastest/dastest.das --{file_args} --timeout {tmo * n}{wall_flag}{cache_flag}{skip}{run_env}{census_env} > \"{log_path}\" 2>&1"
             to_log(LOG_INFO, "START {tag}{rep_tag}: {seat}: {cmd}\n")
             let t0 = ref_time_ticks()
+            let mem0 = container_memory_events()
             let rc = unsafe(popen(cmd) $(f) {
                 let _drain = fread(f)   // output is redirected; drain keeps the pipe contract
             })
             let secs = double(get_time_nsec(t0)) / 1000000000.0lf
+            let mem1 = container_memory_events()
             let log_text = fread(log_path)
             let summary = child_summary(rc, log_text)
             let verdict = child_verdict(rc, summary, log_text)
@@ -2408,8 +2430,7 @@ def private run_files(var disk : RunCensus; cfg : RunArgs; files : array<string>
             tally.kinds += skip_kinds_of(log_text, cfg.category)
             tally.cached += cached_files(log_text)
             reap_after(cfg, models, kept_images, tag)
-            continue if (rc == 0)
-            return <- tally if (red_child(cfg, tag, chunk, log_path, rc, at, tally))
+            return <- tally if (child_stops(cfg, tag, chunk, log_path, rc, at, mem0, mem1, tally))
         }
     }
     return <- tally
@@ -2616,6 +2637,18 @@ def private run_plan(var disk : RunCensus; cfg : RunArgs; files : array<string>;
     var inscope tune <- tune_vars(cfg)
     for (e in tune) {   //! the test child's build reads the runner's own environment
         set_env_variable(e.name, e.value)
+    }
+    let limit = container_memory_limit()
+    if (limit >= 0l) {
+        to_log(LOG_INFO, "MEMORY the container's limit is {gb_text(limit)} GB (cgroup memory.max), read around every child\n")
+    }
+    let short = memory_floor_why(limit, cfg.min_memory_gb)
+    if (!empty(short)) {
+        to_log(LOG_ERROR, "MEMORY {short} - no child starts\n")
+        var tally : RunTally
+        tally.failures = 1
+        tally.failed_tags |> push("the container's memory limit")
+        return <- tally
     }
     return <- run_wasm(cfg, files) if (cfg.suite == "wasm" && !area_run)
     if (!child_exe_ready(disk, cfg, files)) {

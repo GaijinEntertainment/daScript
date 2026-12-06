@@ -1003,7 +1003,7 @@ def private runner_only_cell(t : T?) {
     t |> equal(only_unknown("pp,y,z", listed), "y", "the first word that is no kind, not long and no arm")
     t |> equal(only_unknown("off", listed), "off", "the plain start is named by its rows, not as an arm")
     t |> equal(only_unknown("ultralong", listed), "", "the ultralong pass is a word of --only")
-    var bare : RunnerArgs
+    var bare = RunnerArgs()
     var whole <- bench_argv(bare, "e", "stem", "ultralong", 8911, 1, false, 131072)
     t |> success(find(join(whole, " "), "--ultralong 131072 --streams 1") >= 0 && find(join(whole, " "), "--arm") < 0 && find(join(whole, " "), "--only") < 0, "the ultralong pass's bench takes its server's context and no kinds: {join(whole, " ")}")
     t |> equal(only_unknown("behind", listed), "", "the behind pass is a word of --only")
