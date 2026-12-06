@@ -75,6 +75,9 @@ drop so a dropped key weighs exactly 0. A device whose window has neither stamp 
 past the dense rows and says so once (`pf_qsa_picked`). The seat serves a 128-wide key over an f16 mirror and declines another key width or mirror at the arm by
 name (`vk_rdec_set_qsa`); an indexer layer's query group is over two heads, which the layer's set asserts.
 
+The key rows' projections ride the f16 GEMM tile off the lane's halves where it serves (`pf_qsa_gemm`): the KHR tile,
+or the cm2 tile on a device in the cm2 mode; elsewhere the plain projection kernel.
+
 **Where a block is four cells a window gathers.** The masks become a pick list a row (`qsa_list_cls`,
 `pf_qsa_lw` words), and a layer with no sliding window and no ring attends through the gather tile
 (`fa_gather_h256_g_cls`, f32 and f16 out, the body `FaGatherT`): a workgroup a (row, K/V head), its
