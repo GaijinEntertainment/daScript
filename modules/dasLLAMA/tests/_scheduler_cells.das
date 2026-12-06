@@ -526,7 +526,7 @@ def test_scheduler_idle_quantum(t : T?; m : Model) {
             var dsch <- create_scheduler(m)
             t |> equal(dsch.chunk_tokens, chunk_defaults(m).chunk, "an unset chunk is the serving backend's ({dsch.chunk_tokens})")
             t |> equal(dsch.idle_chunk_tokens, chunk_defaults(m).idle, "an unset idle size is the serving backend's ({dsch.idle_chunk_tokens})")
-            t |> equal(chunk_default(true), DEFAULT_CHUNK_TOKENS, "where a GPU prefills an unset chunk is one window")
+            t |> equal(chunk_default(true), GPU_CHUNK_TOKENS, "where a GPU prefills an unset chunk is the wide window")
             t |> equal(chunk_default(false), CPU_CHUNK_TOKENS, "and the short one on the CPU")
             delete dsch
             // a stream decoding: the next prompt's chunk is the stall bound again

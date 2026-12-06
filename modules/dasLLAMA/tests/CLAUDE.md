@@ -2411,7 +2411,7 @@ prompt under the idle quantum and one chunk with it off (`idle_chunk_tokens = 0`
 token for token alike under classic prefill, both decoded in the log; a prompt admitted beside a
 decoding stream takes one chunk; an unset chunk and idle size are the serving backend's
 (`chunk_defaults`), and `chunk_default` reads `CPU_CHUNK_TOKENS` on the CPU and
-`DEFAULT_CHUNK_TOKENS` on a GPU. `test_scheduler_chunk_sizes` and `scheduler_mtp_cell` pin the idle
+`GPU_CHUNK_TOKENS` (4096) on a discrete GPU, `METAL_IDLE_CHUNK_TOKENS` on Metal. `test_scheduler_chunk_sizes` and `scheduler_mtp_cell` pin the idle
 quantum off, since a lone stream would otherwise prefill their prompts in one window. `test_scheduler_device_mode_switch` holds the device
 mode's two CPU-decidable contracts: only an idle scheduler switches its session kind, and
 `submit` refuses a media request in device mode while it takes the same request with the mode off.

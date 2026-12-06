@@ -196,7 +196,7 @@ def test_mtp_setting_tri_state(t : T?) {
     }
     t |> run("an unset chunk resolves to one window where a GPU prefills, the short chunk on the CPU") @(t : T?) {
         t |> equal(chunk_default_resolved("metal", ""), 4096, "Metal: a whole window")
-        t |> equal(chunk_default_resolved("vulkan", ""), 512, "a Vulkan device")
+        t |> equal(chunk_default_resolved("vulkan", ""), 4096, "a Vulkan device: the wide window")
         t |> equal(chunk_default_resolved("", "required"), 4096, "the legacy --metal required")
         t |> equal(chunk_default_resolved("", ""), 64, "no device")
         t |> equal(chunk_default_resolved("off", "required"), 64, "the CPU, whatever --metal says")
@@ -218,7 +218,7 @@ def test_slot_chunk_defaults(t : T?) {
         t |> equal(metal.chunk, METAL_IDLE_CHUNK_TOKENS, "the Metal flavor's chunk is its whole 4096-row window, a stream decoding or none")
         t |> equal(metal.idle, METAL_IDLE_CHUNK_TOKENS, "the Metal flavor's idle chunk is its 4096-row window")
         let resident = slot_chunk_defaults(false, "gpu:resident")
-        t |> equal(resident.chunk, DEFAULT_CHUNK_TOKENS, "the resident driver's chunk is one window")
+        t |> equal(resident.chunk, GPU_CHUNK_TOKENS, "the resident driver's chunk is the wide window")
         t |> success(resident.idle >= GPU_IDLE_CHUNK_TOKENS, "the resident driver's idle chunk is the floor or the driver's wider prompt window ({resident.idle})")
     }
 }

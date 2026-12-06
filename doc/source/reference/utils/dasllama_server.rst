@@ -168,7 +168,7 @@ Run under ``-jit`` --- the interpreter is refused, it is far too slow for infere
    bin/daslang -jit utils/dasllama-server/main.das -- --model <model.gguf> [--port 8080] [--quant q8] \
        [--asr <asr.bin>] [--asr-workers 2] [--mmproj <mmproj.gguf>] [--image-mmproj <mmproj.gguf>] \
        [--audio-mmproj <mmproj.gguf>] \
-       [--ctx 4096] [--streams 4] [--chunk 512] [--chunk-idle 2048] [--page-rows 64] [--prefix N] \
+       [--ctx 4096] [--streams 4] [--chunk N] [--chunk-idle 2048] [--page-rows 64] [--prefix N] \
        [--prefix-states N] [--prefix-state-mb 0] [--tune]
 
 An unknown value of ``--quant``, ``--kv-dtype``, ``--metal``, ``--gpu`` or ``--tts-lane`` - as the flag, as
@@ -289,7 +289,7 @@ no default stands in for it. An argument no flag claims - a flag and its value p
    * - ``--chunk``
      -
      - *backend*
-     - Prefill quantum in tokens while a stream is decoding: decode stalls at most this many per tick. Default: a whole 4096-row window on Metal (a window's cost is mostly fixed, so a 512-row one costs half as much again a row; sixteen prompts together prefill at 5700 tok/s with it and 3400 at 512, a decoding stream pausing 0.7 s a window against 0.2), 512 on a discrete GPU, 64 on the CPU (a chunk costs its token count, so a short one keeps the stall short at 13 - 29% of the prompt's rate)
+     - Prefill quantum in tokens while a stream is decoding: decode stalls at most this many per tick. Default: a whole 4096-row window on Metal (a window's cost is mostly fixed, so a 512-row one costs half as much again a row; sixteen prompts together prefill at 5700 tok/s with it and 3400 at 512, a decoding stream pausing 0.7 s a window against 0.2), the same 4096 on a discrete GPU (a window that streams a routed model's expert stacks through the card pays that sweep whole), 64 on the CPU (a chunk costs its token count, so a short one keeps the stall short at 13 - 29% of the prompt's rate)
    * - ``--chunk-idle``
      -
      - *backend*
@@ -598,8 +598,7 @@ rule below applies to both homes alike.
 
 ``gpu = vulkan`` asks for the whole-model resident driver first: a model that
 fits the card serves entirely from VRAM, and so do its streams - the driver
-holds a K/V region per stream, the prompt prefills on the device in 512-token
-windows, the streams decode in one batched step, and a conversation's next turn
+holds a K/V region per stream, the prompt prefills on the device a window at a time, the streams decode in one batched step, and a conversation's next turn
 picks up its earlier rows from the region they were left in. ``/v1/stats``
 counts every call the device did not serve (``gpu_cpu_passes``); a
 slot served this way keeps it empty. The control page's model card says which

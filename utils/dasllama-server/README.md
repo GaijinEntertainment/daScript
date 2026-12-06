@@ -197,7 +197,7 @@ tree it keeps its own tune sidecar beside `cli.das`.
 bin/daslang -jit utils/dasllama-server/main.das -- --model <model.gguf> [--port 8080] [--quant q8] \
                                                     [--asr <asr.bin>] [--asr-workers 2] [--mmproj <mmproj.gguf>] \
                                                     [--image-mmproj <mmproj.gguf>] [--audio-mmproj <mmproj.gguf>] [--ctx 4096] \
-                                                    [--streams 4] [--chunk 512] [--chunk-idle 2048] [--page-rows 64] [--prefix N] \
+                                                    [--streams 4] [--chunk N] [--chunk-idle 2048] [--page-rows 64] [--prefix N] \
                                                     [--prefix-states N] [--prefix-state-mb 0]
 ```
 
@@ -237,7 +237,7 @@ Flags:
 | `--threads` | `-t` | `16` | Worker-lane cap for the matmul dispatch (`-1` = all cores) - decode is bandwidth-bound, so an uncapped dispatch just fights the rest of the box |
 | `--team-dispatch` | - | `hybrid` | `hybrid`: LLM uses the worker team; the ASR workers use it too when every LLM slot decodes on a GPU (Metal, or the whole model resident on a Vulkan device - the team is idle there, and a transcription runs at twice its inline rate) and run inline otherwise; the TTS worker runs inline; `team`: all callers use serialized team publishes; `inline`: every caller runs independently |
 | `--affinity` | - | `-1` | Worker CPU affinity: `-1` = the platform default (QoS on darwin, off elsewhere), `0` = off, `1` = an ideal-CPU hint, `2` = a hard mask (`DAS_JOBQUE_AFFINITY` overrides) |
-| `--chunk` | - | *backend* | Prefill quantum in tokens while a stream is decoding - decode stalls at most this per tick. Default: a whole 4096-row window on Metal (a window's cost is mostly fixed, so a 512-row one costs half as much again a row; sixteen prompts together prefill at 5700 tok/s with it and 3400 at 512, a decoding stream pausing 0.7 s a window against 0.2), 512 on a discrete GPU, 64 on the CPU (a chunk costs its token count, so a short one keeps the stall short at 13 - 29% of the prompt's rate) |
+| `--chunk` | - | *backend* | Prefill quantum in tokens while a stream is decoding - decode stalls at most this per tick. Default: a whole 4096-row window on Metal (a window's cost is mostly fixed, so a 512-row one costs half as much again a row; sixteen prompts together prefill at 5700 tok/s with it and 3400 at 512, a decoding stream pausing 0.7 s a window against 0.2), the same 4096 on a discrete GPU (a window that streams a routed model's expert stacks through the card pays that sweep whole), 64 on the CPU (a chunk costs its token count, so a short one keeps the stall short at 13 - 29% of the prompt's rate) |
 | `--chunk-idle` | - | *backend* | Prefill quantum in tokens while no stream is decoding (never under `--chunk`): nothing waits on the tick, so the window can be wide. Default: 4096 on Metal, on a discrete GPU the wider of 2048 and the driver's prompt window, 512 on the CPU |
 | `--page-rows` | - | `64` | KV page size in positions for paged serving |
 | `--prefix` | - | *auto* | Prefix-cache retention cap in pages (auto: one full context per stream; `-1` = unbounded) |
@@ -615,7 +615,7 @@ want, the control page's rail toggles - applies to both homes alike. A model the
 armed home cannot serve fails its load, naming the reason. `gpu = vulkan` asks for the **whole-model resident driver** first - a
 model that fits the card serves entirely from VRAM, and so do its streams: the driver holds a
 K/V region per stream (`streams`), a request's cache lives only there, the prompt prefills on
-the device in 512-token windows, the streams decode in one batched step, and a conversation's
+the device a window at a time, the streams decode in one batched step, and a conversation's
 next turn picks up its earlier turns' rows from the region they were left in. A stream's
 context is a region's. An explicit context - `ctx`, `--ctx`, or a load body's `ctx` - is asked
 whole: the driver holds it for every stream or the load fails naming the room, never
