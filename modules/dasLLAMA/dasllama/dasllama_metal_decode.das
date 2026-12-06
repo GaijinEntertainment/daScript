@@ -2431,14 +2431,17 @@ def private encode_draft_body(t : Model; var r : StepRes; enc : MetalComputeEnco
     }
 }
 
-def private encode_draft_step(t : Model; var r : StepRes; with_cls : bool = true) {
+def private encode_draft_step(t : Model; var r : StepRes; with_cls : bool = true; pick : bool = false) {
     var cb = metal_new_command_buffer_unretained(g_queue)
-    let conc = decode_concurrent() && empty(g_skip)
+    let conc = !pick && decode_concurrent() && empty(g_skip)   //! the pick's argmax rides the serial encoder
     var enc = conc ? metal_new_compute_encoder_concurrent(cb) : metal_new_compute_encoder(cb)
     gr_arm(conc)
     let hz_d0 = conc ? metal_dispatch_calls() : 0l
     let hz_g0 = g_hz_gated
     encode_draft_body(t, r, enc, with_cls)
+    if (pick) {
+        enc_argmax_two_pass(enc, r.blog, r.btok, r.u_cls)
+    }
     if (conc) {
         graph_flush_sched(enc)
         hz_coverage_check(metal_dispatch_calls() - hz_d0, g_hz_gated - hz_g0)
@@ -3016,8 +3019,10 @@ def private encode_verify_step(t : Model; var r : StepRes; dev_rows : MetalBuffe
         enc_embed_dev(enc, t, dev_rows, 0ul, r.bx, 0ul, nr, r.u_dim, r.u_embscale)
     }
     if (g_v_chain_on) {
-        encode_draft_body(t, g_v_chain, enc, true)
-        enc_argmax_two_pass(enc, g_v_chain.blog, g_v_chain.btok, g_v_chain.u_cls)
+        if (!g_v_chain_held) {
+            encode_draft_body(t, g_v_chain, enc, true)
+            enc_argmax_two_pass(enc, g_v_chain.blog, g_v_chain.btok, g_v_chain.u_cls)
+        }
         let xoff = uint64(dim * 4l)
         enc_embed_dev(enc, t, g_v_chain.btok, 0ul, r.bx, xoff, 1l, r.u_dim, r.u_embscale)
         enc_embed_dev(enc, t, g_v_chain.btok, 0ul, r.bcat, xoff, 1l, r.u_dim, r.u_embscale)
@@ -3610,6 +3615,19 @@ def private metal_mtp_cold_why(t : Model; s : Session; pos, k : int64) : string 
 
 var private g_v_chain : StepRes   //! the depth-1 round's parked draft step: encoded ahead of the verify on its encoder, its winner in `btok`
 var private g_v_chain_on = false
+var private g_v_chain_held = false   //! ... committed at the draft seat as a command buffer of its own: the verify is encoded while it runs
+var private g_chain_hold = g_env_metal.mtp_hold_draft   //! a depth-1 round on an n-gram model holds its draft (`set_metal_mtp_hold_draft`)
+var private g_chain_held_rounds = 0l
+
+//! the depth-1 rounds whose verify was encoded while their draft ran, since load
+def public metal_mtp_held_rounds() : int64 => g_chain_held_rounds
+
+//! false: a depth-1 round on an n-gram model waits its draft and reads its logits before the verify is encoded (the A/B rail)
+def public set_metal_mtp_hold_draft(on : bool) {
+    g_chain_hold = on
+}
+
+def public get_metal_mtp_hold_draft : bool => g_chain_hold
 var private g_v_chain_tok = 0l   //! ... and the draft's inputs, for the slow draft where the verify cannot take the parked step
 var private g_v_chain_row = 0l
 var private g_v_dev_rows : MetalBuffer?   //! the next verify's row ids on the device ([n] uint, the anchor at 0); null = the host's
@@ -3703,29 +3721,47 @@ def public metal_verify_late_rounds : int64 => g_v_late_rounds
 
 def private chain_draft_drop() {
     return if (!g_v_chain_on)
+    if (g_v_chain_held) {   //! a draft in flight still reads the buffers the release hands back
+        metal_wait_until_completed(g_v_chain.cb)
+    }
     release_step(g_v_chain)
     g_v_chain_on = false
+    g_v_chain_held = false
 }
 
-//! whether a depth-1 greedy round's draft can ride the verify's command buffer: the round asks the pick alone (greedy, no chain
-//! cut) at depth 1, the table gathers the winner on the device, and no n-gram side input reads the host's tokens before the join
+//! whether a round's draft can run ahead of its verify with no logits read back: the round asks the pick alone (greedy, no chain
+//! cut) at depth 1 and the table gathers the winner on the device
+def private chain_draft_round(t : Model; s : Session; pick_only : bool) : bool
+    => pick_only && mtp_depth_for(s, get_mtp_depth()) == 1l && emb_dev_gather_ok(t)
+
+//! whether such a draft can ride the verify's command buffer: no n-gram side input reads the host's tokens before the join
 def private can_park_chain_draft(t : Model; s : Session; pick_only : bool) : bool
-    => pick_only && mtp_depth_for(s, get_mtp_depth()) == 1l && emb_dev_gather_ok(t) && !has_ple_ngram(t.config)
+    => chain_draft_round(t, s, pick_only) && !has_ple_ngram(t.config)
+
+//! ... or, where an n-gram side input reads the draft's id on the host, as a command buffer of its own that the verify is
+//! encoded behind: the same round, the draft committed at its seat
+def private can_hold_chain_draft(t : Model; s : Session; pick_only : bool) : bool
+    => g_chain_hold && chain_draft_round(t, s, pick_only) && has_ple_ngram(t.config)
 
 [hot_path, arch(at="../ARCHITECTURE_GPU_MTP.md#mtp-nextn-chain")]   //! per draft row
 def private metal_mtp_draft_seat(t : Model; var s : Session; token, row : int64; pick_only : bool) : int64 {
     mtp_verify_unpark()
     chain_draft_drop()
     msel_install()
-    if (can_park_chain_draft(t, s, pick_only)) {
+    let hold = can_hold_chain_draft(t, s, pick_only)
+    if (hold || can_park_chain_draft(t, s, pick_only)) {
         var rd = metal_draft_step_open(t, s, token, row + 1l, s.n_past)
         if (!rd.gpu_logits) {
             release_step(rd)
             return -1l
         }
         rd.btok = pool_acquire(g_pool, g_dev, 64ul)
+        if (hold) {
+            encode_draft_step(t, rd, true, true)
+        }
         g_v_chain = rd
         g_v_chain_on = true
+        g_v_chain_held = hold
         g_v_chain_tok = token
         g_v_chain_row = row
         return token
@@ -3735,22 +3771,60 @@ def private metal_mtp_draft_seat(t : Model; var s : Session; token, row : int64;
 }
 
 def private chain_draft_slow(t : Model; var s : Session) {
+    if (g_v_chain_on && g_v_chain_held) {   //! the draft ran: its winner and its row land as the slow draft's do
+        metal_wait_until_completed(g_v_chain.cb)
+        if (!metal_command_buffer_failed(g_v_chain.cb)) {
+            chain_draft_winner(t, s)
+            chain_draft_drop()
+            return
+        }
+    }
     chain_draft_drop()
     if (metal_mtp_draft_forward(t, s, g_v_chain_tok, g_v_chain_row + 1l, false, s.n_past)) {
         s.mtp_vbatch[1] = parallel_argmax(s.logits, t.config.vocab_size)
     }
 }
 
-[arch(at="../ARCHITECTURE_GPU_MTP.md#mtp-nextn-chain")]
-def private chain_draft_land(t : Model; var s : Session) {
-    return if (!g_v_chain_on)
+//! the parked draft's winner into `s.mtp_vbatch[1]` and its K/V row to the host cache
+def private chain_draft_winner(t : Model; var s : Session) {
     unsafe {
         let tokp = reinterpret<uint?>(metal_buffer_contents(g_v_chain.btok))
         s.mtp_vbatch[1] = int64(tokp[0])
         land_draft_row(t, s, g_v_chain.pos, g_v_chain.cap, g_v_chain.koff, g_v_chain.voff, reinterpret<uint8?>(metal_buffer_contents(g_arena)), null, null)
     }
-    g_chain_rounds++
+}
+
+[arch(at="../ARCHITECTURE_GPU_MTP.md#mtp-nextn-chain")]
+def private chain_draft_land(t : Model; var s : Session) {
+    return if (!g_v_chain_on)
+    chain_draft_winner(t, s)
+    if (g_v_chain_held) {
+        g_chain_held_rounds++
+    } else {
+        g_chain_rounds++
+    }
     chain_draft_drop()
+}
+
+//! a verify encoded behind its held draft: the draft waited, its winner landed into `s.mtp_vbatch[1]`, the side rows gathered
+//! against it and poked, then the buffer committed
+[arch(at="../ARCHITECTURE_GPU_MTP_ROUND.md#nextn-held-draft")]
+def private chain_draft_late_commit(t : Model; var s : Session; var r : StepRes; n, pos : int64) {
+    wait_cb_spun(g_v_chain.cb)
+    unsafe {
+        var tokp = reinterpret<uint?>(metal_buffer_contents(g_v_chain.btok))
+        if (metal_command_buffer_failed(g_v_chain.cb)) {
+            to_log(LOG_ERROR, "dasLLAMA metal MTP draft: dispatch failed ({cb_error_text(g_v_chain.cb)})\n")   // nolint:PERF028,PERF026 — error path on a failed draft dispatch
+            decline(MetalDecodeDecline.gpu_error)
+            tokp[0] = uint(s.mtp_vbatch[0])   //! no winner landed: the round drafts its own token, an id the verify's gather reads and its rows judge
+        }
+        s.mtp_vbatch[1] = int64(tokp[0])
+    }
+    if (r.png) {
+        verify_ple_rows_poke(t, s, r, n, pos)
+    }
+    metal_commit(r.cb)
+    r.committed = true
 }
 
 //! the drafts a block drafter's round verifies on the row forms, where no matrix unit shares the weight pass over its rows: on
@@ -3804,6 +3878,20 @@ def private verify_room(t : Model; var s : Session; n, pos : int64) : tuple<ok :
     return (ok = mirror_prepare_rows(t, s, pos, pos + n).ok, grown = true)
 }
 
+//! `verify_room` with the round's chain draft settled around it: a held draft lands before its slice grows, and a draft whose
+//! arena moved under the verify's acquire (stale offsets), or whose verify is not two rows, runs the slow draft
+def private verify_room_chain(t : Model; var s : Session; n, pos : int64) : bool {
+    if (g_v_chain_on && g_v_chain_held && g_mirrors[s.uid].cap_rows < pos + n) {
+        chain_draft_slow(t, s)
+    }
+    let room = verify_room(t, s, n, pos)
+    return false if (!room.ok)
+    if (g_v_chain_on && (room.grown || n != 2l || g_v_chain.arena_epoch != g_arena_epoch)) {
+        chain_draft_slow(t, s)
+    }
+    return true
+}
+
 [hot_path, arch(at="../ARCHITECTURE_GPU_MTP.md#mtp-round-one-join"), arch(at="../ARCHITECTURE_GPU_MTP.md#mtp-verify-draft-warm")]   //! per round
 def private metal_mtp_verify_seat(t : Model; var s : Session; toks : array<int64>; n, pos : int64; pick_only : bool) : bool {   // nolint:STYLE038 — the verify's prep, tape, poke, encode and join share the step's locals
     let c = t.config
@@ -3827,14 +3915,11 @@ def private metal_mtp_verify_seat(t : Model; var s : Session; toks : array<int64
         chain_draft_drop()
         return false
     }
-    let room = verify_room(t, s, n, pos)
-    if (!room.ok) {
+    if (!verify_room_chain(t, s, n, pos)) {
         chain_draft_drop()
         return false
     }
-    if (g_v_chain_on && (room.grown || n != 2l || g_v_chain.arena_epoch != g_arena_epoch)) {   //! a parked draft whose arena moved under the verify's acquire holds stale offsets
-        chain_draft_slow(t, s)
-    }
+    let held = g_v_chain_on && g_v_chain_held
     let ts_prep = prof_ticks()
     kv_ensure(s, pos + n)
     if (dev_rows != null) {
@@ -3869,7 +3954,7 @@ def private metal_mtp_verify_seat(t : Model; var s : Session; toks : array<int64
         g_v_groups |> clear()
         return false
     }
-    if (r.png && !late) {
+    if (r.png && !late && !held) {
         verify_ple_rows_poke(t, s, r, n, pos)
     }
     unsafe {
@@ -3895,9 +3980,11 @@ def private metal_mtp_verify_seat(t : Model; var s : Session; toks : array<int64
     let ts_enc_us = ref_time_ticks()
     let ple_tail = ple_tail_armed(s, r)
     r.blive = dev_rows != null ? dev_live : null   //! the experts read the round's kept depth: the rows past it take none
-    encode_verify_step(t, r, dev_rows, head, dev_accept, !late, ple_tail)
+    encode_verify_step(t, r, dev_rows, head, dev_accept, !late && !held, ple_tail)
     if (late) {
         verify_late_commit(t, s, r, n, pos)
+    } elif (held) {
+        chain_draft_late_commit(t, s, r, n, pos)
     }
     prof_add("mtp.verify.enc", ts_enc)
     g_v_split.enc_us = int64(get_time_usec(ts_enc_us))

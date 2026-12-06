@@ -1,8 +1,8 @@
-# dasLLAMA Architecture - the DFlash2 round's host seams
+# dasLLAMA Architecture - the speculative round's host seams
 
 Companion to `ARCHITECTURE_GPU_MTP.md`; a section is cited by its anchor. This document carries how the Metal DFlash2 round
 keeps the host off the device's critical path: the verify encoded while the pass runs, and the n-gram model's commit stage
-folded into the buffers it follows. The round itself, its two command buffers and the device accept are
+folded into the buffers it follows; and how the NextN round of an n-gram model does the same with its draft. The round itself, its two command buffers and the device accept are
 `ARCHITECTURE_GPU_MTP.md#mtp-round-one-join`; the replay's own form is `ARCHITECTURE_GPU_MTP_DECODE.md#mtp-replay-form`.
 
 ### The verify is encoded while the pass runs {#verify-ahead}
@@ -39,3 +39,16 @@ classifier), and the restore and the committed rows follow the recurrent replay 
 buffer then commits unwaited as every other model's replay does - the parked step keeps the save and the conv-input rows
 alive until the unpark retires the replay. `DASLLAMA_METAL_COMMIT_ONE`; off, the copies run in buffers of their own, each
 waited, and the n-gram model's replay is waited.
+
+### The n-gram model's depth-1 NextN round holds its draft {#nextn-held-draft}
+
+**On an n-gram side-input model the depth-1 greedy NextN round commits its draft as a command buffer of its own and
+encodes the verify while it runs, because the side input's rows for the drafted position are built on the host from the
+drafted id** - so the draft cannot ride the verify's buffer as `ARCHITECTURE_GPU_MTP.md#mtp-nextn-chain`'s parked draft
+does. The draft seat commits the draft step ending in the device argmax into `btok` (`g_v_chain_held`) and answers the
+committed token as the placeholder; the verify seat encodes its rows, embedding row 1 off `btok` on the device, and commits
+late (`chain_draft_late_commit`): it waits the draft's buffer, writes the winner into `s.mtp_vbatch[1]`, pokes the side
+rows (`verify_ple_rows_poke`) and commits. The host's encode of the verify overlaps the draft's device time and no logits
+row is read back between them (`metal_mtp_held_rounds` counts the rounds). A verify that grows a slice, refuses, or takes
+other than two rows settles the held draft first, as the slow draft lands. `DASLLAMA_METAL_MTP_HOLD_DRAFT`; off, the
+draft is waited and its logits row read back before the verify is encoded.

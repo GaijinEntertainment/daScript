@@ -344,6 +344,9 @@ struct public MetalEnv {
     @clarg_doc = "An n-gram side-input model's speculative commit stage as two buffers instead of five waited ones: the conv ring's save and the verify's rows into the ring encoded at the verify's tail, and a rejected round's ring restore and committed rows encoded after the recurrent replay in its buffer, which then commits unwaited like any model's replay; 0 runs the five waited buffers (the A/B rail)."
     commit_one : bool = true
 
+    @clarg_doc = "The NextN head's depth-1 round on a model whose n-gram side input reads the draft's id on the host: the draft is committed at its seat as a command buffer of its own that ends in the device argmax, and the verify is encoded while it runs, then committed once the winner lands and the side rows are poked, the wait on the draft spinning under DASLLAMA_METAL_WAIT_SPIN; 0 waits the draft and reads its logits back before the verify is encoded (the A/B rail)."
+    mtp_hold_draft : bool = true
+
     @clarg_doc = "Apply the box profile's tensor-lane crowns (its runtime.metal_tensor set), so every family the box's race crowned serves its tensor twin; 0 leaves the set empty and every family on its base form past the routed twins' knee (`set_metal_moe_kq_twin_avg`) and the dev-W route, which ride the toolchain probe - what a GPU without the tensor lane (the M4 class) serves - the arm that proves a change, and the base kernel set, on that class from an M5."
     tensor : bool = true
 
