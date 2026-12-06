@@ -3414,7 +3414,11 @@ def private release_one_wasm_app(root, out_dir, app_name, main_script : string; 
         // wasmMemory: a page reads the linear memory's size (the dev rig's devlog tick) without an aborting getter.
         w |> write(" -O2 -sMINIFY_HTML=0 -sMEMORY64=2 -sFULL_ES3 -sMAX_WEBGL_VERSION=2")
         w |> write(" -sGL_ENABLE_GET_PROC_ADDRESS=1")
-        w |> write(" -sALLOW_MEMORY_GROWTH=1 -sMAXIMUM_MEMORY=1GB -sSTACK_SIZE=4MB")
+        // INITIAL_MEMORY: a -pthread link fixes the initial size. It
+        // must hold the static data and the stack, and emcc's 16MB
+        // default is too small for a large program: the link fails.
+        w |> write(" -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=64MB")
+        w |> write(" -sMAXIMUM_MEMORY=1GB -sSTACK_SIZE=4MB")
         w |> write(" -fwasm-exceptions -sWASM_LEGACY_EXCEPTIONS=0")
         w |> write(" -sEXIT_RUNTIME=0 -sFORCE_FILESYSTEM=1")
         w |> write(" -sEXPORTED_RUNTIME_METHODS=FS,ENV,wasmMemory")
