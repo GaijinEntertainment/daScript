@@ -302,6 +302,12 @@ struct public MetalEnv {
     @clarg_doc = "The one-row hyper-connection mixer over an affine member's planes (mlx4b, mlx6b, mlx8b) runs as the fused pair - the down under the grouped norm with the inject rows, the up over silu(lo / hc) with the gated stream mean - on the member's fill; 0 keeps those sites on the staged chain (the norm, the down GEMV, silu, the up GEMV, the mean), a q8 pair keeps the fused pair either way (the A/B rail)."
     hc_fused_aff : bool = true
 
+    @clarg_doc = "The most rows a hyper-connection mixer site carries on the fused down - the down projection under the grouped norm with the inject rows, one dispatch over a grid of the rows; a site of more rows takes the eight-row form or the staged chain. 1 keeps the fused forms to the single row (the A/B rail)."
+    hc_fused_rows : int = 2
+
+    @clarg_doc = "The most rows the fused pair's up serves; a site of more rows the fused down serves runs its up as the staged tail - silu, the up over the rows' own form, the gated mean. 2 runs a two-row site's up fused (the A/B rail)."
+    hc_fused_up_rows : int = 1
+
     @clarg_doc = "A hyper-connection window of the cvt knee's rows or more (metal_cvt_min_rows, 256) reaches the matrix tiles at its router sites: both sites' mixers store the block input's f16 twin beside its rows - at the ffn site the expert router runs the half tile and the shared expert's gate and up read the twin, at the attention site the input projections read it in place of their convert pass (the same halves); 0 keeps the half router GEMV and both sites' convert passes (the A/B rail; numerics move with the router's form)."
     hc_router_tile : bool = true
 
