@@ -6502,6 +6502,7 @@ struct GkDflashAttnArgs {
     rbase : uint   //! the block's first row of the q, K, V and output panels (several blocks a panel)
     koff : uint    //! the layer's ring K in `rk`, [w][nheads / grp][hs]
     voff : uint    //! ... and its ring V in `rv`
+    causal : uint  //! 1: a key past the query's own position is masked (a causal drafter); 0: the block attends both ways
 }
 
 let GK_DFLASH_ATTN_TILE = 256u   //! the keys a tile workgroup scores, a lane a key (`sc`'s literal)
@@ -6592,7 +6593,8 @@ class template GkDflashAttnTile : GkWgReduce {
         for [unroll] (u in range(8)) {
             let qi = c0 + uint(u)
             let qpos = int(pa.pos0 + qi / grp)
-            let s = (inkeys && qi < nq && qpos - kpos < int(pa.w) && kpos - qpos < int(pa.w)) ? dot[u] * pa.scale : -3.0e38
+            let seen = pa.causal == 0u || kpos <= qpos
+            let s = (inkeys && seen && qi < nq && qpos - kpos < int(pa.w) && kpos - qpos < int(pa.w)) ? dot[u] * pa.scale : -3.0e38
             var m = 0.0
             wg_max_into(s, 0u, m)
             mall[u] = m

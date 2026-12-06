@@ -80,6 +80,7 @@ struct DflashDrafter {
     rank : int64
     topk : int64
     window : int64
+    causal : bool             //! a block row attends no row past its own (the file's `attention.causal`); else the block attends both ways
     dense : array<bool>       //! a layer the file's sliding_window_pattern leaves unwindowed
     ring : DflashRingLayout   //! the attach's ring reading (`dflash_ring_layout`), outside the image
     lane : string             //! the image lane the planes are laid for
@@ -164,7 +165,7 @@ def finalize(var dr : DflashDrafter) {
 
 //! the meta fields `serialize_image_meta` lists, and the four it skips: `kq` rides sections, `ring` is the attach's,
 //! `image_map` / `image_bytes` the backing's
-let private DFLASH_META_FIELDS = 28 + 4
+let private DFLASH_META_FIELDS = 29 + 4
 
 def private serialize_image_meta(var arch : Archive; var dr : DflashDrafter) {
     verify(count_meta_fields(dr) == DFLASH_META_FIELDS)
@@ -184,6 +185,7 @@ def private serialize_image_meta(var arch : Archive; var dr : DflashDrafter) {
     arch |> serialize_raw(dr.rank)
     arch |> serialize_raw(dr.topk)
     arch |> serialize_raw(dr.window)
+    arch |> serialize_raw(dr.causal)
     arch |> serialize(dr.lane)
     arch |> serialize_raw(dr.eps)
     arch |> serialize_raw(dr.theta)
@@ -1207,6 +1209,7 @@ def private read_meta(var dr : DflashDrafter; m : GGUFMeta; bytes : array<uint8>
     }
     //! a file with no window attends its whole context: the ring holds the last DFLASH_RING positions of it
     dr.window = gguf_has(m, "{p}attention.sliding_window") ? gguf_int(m, bytes, "{p}attention.sliding_window") : DFLASH_RING
+    dr.causal = gguf_bool_or(m, bytes, "{p}attention.causal", false)
     dr.mask_id = gguf_int_or(m, bytes, "tokenizer.ggml.mask_token_id", -1l)
     let tl <- gguf_int_array(m, bytes, "{p}target_layers")
     dr.target_layers |> reserve(length(tl))
@@ -1891,7 +1894,7 @@ def private block_attention(dr : DflashDrafter; q : DflashSeq; l : int64; qv : a
             var mx = -3.0e38
             for (j in range64(nkeys)) {
                 let kpos = j < nctx ? lo + j : pos0 + (j - nctx)
-                if (qpos - kpos >= w || kpos - qpos >= w) {
+                if (qpos - kpos >= w || kpos - qpos >= w || (dr.causal && kpos > qpos)) {
                     sc[j] = -3.0e38
                     continue
                 }
@@ -2283,7 +2286,7 @@ def private cpu_block_pass(t : Model; var s : Session; dr : DflashDrafter; q : D
     delete hn
 }
 
-//! The block drafted from the anchor `tok` at `pos`: the whole block's pass (its attention is bidirectional, so a shorter
+//! The block drafted from the anchor `tok` at `pos`: the whole block's pass (where its attention runs both ways a shorter
 //! block would draft other ids), its first `k` drafts into `s.mtp_vbatch[1 ..]` (the selector's path through each position's
 //! top-k under the pairwise scores: greedy, or drawn at the drafter's temperature in a rejection-sampling round with its q
 //! recorded), their count back; 0 = the context ring does not reach `pos` (a plain step), or the device pass failed

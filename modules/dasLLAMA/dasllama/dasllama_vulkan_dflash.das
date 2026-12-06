@@ -563,8 +563,8 @@ def private df_layer(var g : DflashVk; dr : DflashDrafter; raw : VkCommandBuffer
     var pa = GkDflashAttnArgs(rows = uint(rows), pos0 = uint(pos), lo = uint(span.lo), nctx = uint(span.nctx),
         w = uint(dflash_ring_slots(dr, l, ring.cap)), hs = uint(dr.hs),
         nheads = uint(dr.n_heads), grp = uint(dr.n_heads / dr.n_kv), scale = dr.attn_scale, rbase = 0u,
-        koff = lbase, voff = lbase)
-    if (dr.ring.dense[l] && g.dense_tile) {   // the block's own rows joined to the ring past the context, every row attending them all on the flash tile's decode form
+        koff = lbase, voff = lbase, causal = dr.causal ? 1u : 0u)
+    if (dr.ring.dense[l] && g.dense_tile && !dr.causal) {   // the block's own rows joined to the ring past the context, every row attending them all on the flash tile's decode form
         let kvd = dr.n_kv * dr.hs
         let grp = dr.n_heads / dr.n_kv
         let k0 = int64(lbase) + span.lo * kvd

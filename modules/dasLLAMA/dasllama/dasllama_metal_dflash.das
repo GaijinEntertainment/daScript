@@ -85,6 +85,7 @@ struct public DfFlashArgs {
     voff : uint
     pieces : uint   //! the key pieces a (kv head, chunk of eight queries): a threadgroup a piece, the last the block's own rows too
     direct : uint   //! 1 at one piece: `tp` is the attention rows' plane, [rows][nheads][128], and the kernel writes them joined
+    causal : uint   //! 1: a key past the query's own position is masked (a causal drafter)
 }
 
 let private DF_FLASH_PIECES = 16l   //! the key pieces a (kv head, chunk) at most: the partials plane's depth
@@ -181,8 +182,8 @@ class MetalDflashFlash {
                 let pkb = pka + 1
                 let ina = blk ? ia < pa.rows : (p0 + ia >= pa.lo && p0 + ia < pa.lo + pa.nctx)
                 let inb = blk ? ib < pa.rows : (p0 + ib >= pa.lo && p0 + ib < pa.lo + pa.nctx)
-                let visa = ina && qi < nq && qpos - pka < int(pa.w) && pka - qpos < int(pa.w)
-                let visb = inb && qi < nq && qpos - pkb < int(pa.w) && pkb - qpos < int(pa.w)
+                let visa = ina && qi < nq && qpos - pka < int(pa.w) && pka - qpos < int(pa.w) && (pa.causal == 0u || pka <= qpos)
+                let visb = inb && qi < nq && qpos - pkb < int(pa.w) && pkb - qpos < int(pa.w) && (pa.causal == 0u || pkb <= qpos)
                 let sa = visa ? ss[j * 64u + ia] * pa.scale : -3.0e38
                 let sb = visb ? ss[j * 64u + ib] * pa.scale : -3.0e38
                 let mnew = simd_max(max(mold, max(sa, sb)))
@@ -1571,7 +1572,7 @@ def private df_layer_attn(enc : MetalComputeEncoder?; dr : DflashDrafter; g : Df
     if (df_flash_on(dr)) {
         let pieces = df_flash_pieces(span.lo, span.nctx)
         var fa = DfFlashArgs(rows = ka.rows, pos0 = ka.pos0, lo = ka.lo, nctx = ka.nctx, w = ka.w, nheads = ka.nheads, grp = ka.grp,
-            scale = ka.scale, rbase = ka.rbase, koff = ka.koff, voff = ka.voff, pieces = uint(pieces))
+            scale = ka.scale, rbase = ka.rbase, koff = ka.koff, voff = ka.voff, pieces = uint(pieces), causal = ka.causal)
         if (pieces == 1l) {   // one piece: the kernel joins its own rows
             fa.direct = 1u
             enc_dflash_flash(enc, g.bq, g.bk, g.bv, ring.bk, ring.bv, g.batt, fa, 1l, df_flash_groups(n, dr.n_heads, dr.n_kv))
@@ -1638,7 +1639,7 @@ def private df_pass_args(dr : DflashDrafter; g : DflashGpu; tok, pos, rows, lo, 
         }
     }
     return GkDflashAttnArgs(rows = uint(rows), pos0 = uint(pos), lo = uint(lo), nctx = uint(nctx), w = uint(dr.window), hs = uint(dr.hs),
-        nheads = uint(dr.n_heads), grp = uint(dr.n_heads / dr.n_kv), scale = dr.attn_scale)
+        nheads = uint(dr.n_heads), grp = uint(dr.n_heads / dr.n_kv), scale = dr.attn_scale, causal = dr.causal ? 1u : 0u)
 }
 
 //! the pass onto `enc`: the staged commit, the block's token rows off the trunk's table, the layers, the first `nd` draft rows

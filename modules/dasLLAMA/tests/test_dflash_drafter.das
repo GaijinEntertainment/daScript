@@ -308,8 +308,8 @@ def test_dflash_refusals(t : T?) {
 
 //! a whole one-layer DFlash2 drafter of `vocab` 4 and width 256: the selector projection, predecessor codebook and the
 //! attention and FFN planes across Q4_K / Q5_K / Q6_K, the successor codebook and the rest Q8_0, the norms and conv bases f32,
-//! every data byte hashed
-def private synth_dflash_full() : array<uint8> {
+//! every data byte hashed; `causal` writes the file's `attention.causal` key
+def private synth_dflash_full(causal : bool = false) : array<uint8> {
     let d = 256ul
     let f32 = GGML_TYPE_F32
     let q8 = GGML_TYPE_Q8_0
@@ -325,7 +325,7 @@ def private synth_dflash_full() : array<uint8> {
         (name = "blk.0.ffn_norm.weight", k = d, rows = 1ul, gt = f32), (name = "blk.0.attn_q_norm.weight", k = 128ul, rows = 1ul, gt = f32),
         (name = "blk.0.attn_k_norm.weight", k = 128ul, rows = 1ul, gt = f32)]
     var b : array<uint8>
-    synth_dflash_head(b, uint64(long_length(ts)))
+    synth_dflash_head(b, uint64(long_length(ts)), causal)
     var off = 0l
     for (te in ts) {
         gguf_tensor_info(b, te.name, te.rows == 1ul ? [te.k] : [te.k, te.rows], te.gt, uint64(off))
@@ -341,8 +341,8 @@ def private synth_dflash_full() : array<uint8> {
 }
 
 //! the synthesized whole drafter written to `name` in the scratch folder; its path back
-def private synth_dflash_file(name : string) : string {
-    var inscope bytes <- synth_dflash_full()
+def private synth_dflash_file(name : string; causal : bool = false) : string {
+    var inscope bytes <- synth_dflash_full(causal)
     let p = path_join(scratch_path("."), name)
     fopen(p, "wb") $(f) {
         fwrite(f, bytes)
@@ -446,6 +446,26 @@ def test_dflash_image_lanes(t : T?) {
         remove(image_path_for(p, lane))
     }
     remove(p)
+}
+
+[test(description = "A drafter file's `attention.causal` key lands on the loaded drafter and comes back off its image with no second mint, and a file without the key loads as attending both ways")]
+def test_dflash_causal_flag(t : T?) {
+    return if (!arm_on(t, "dflash-image"))
+    let p = synth_dflash_file("causal_dflash.gguf", true)
+    var mints = 0l
+    var dr <- mint_lane(p, DFLASH_LANE_CPU, mints)
+    t |> success(dr.ok, "the causal drafter loads: '{dr.why}'")
+    t |> success(dr.causal, "the file's key lands on the drafter")
+    t |> equal(mints, 1l, "its first load mints")
+    delete dr
+    let m0 = dflash_mints()
+    var warm <- load_dflash_drafter(image_path_for(p, DFLASH_LANE_CPU), DFLASH_LANE_CPU)
+    t |> equal(dflash_mints() - m0, 0l, "the image maps back with no mint")
+    t |> success(warm.ok && warm.causal, "... and holds the flag")
+    delete warm
+    var both <- mint_lane(synth_dflash_file("both_ways_dflash.gguf"), DFLASH_LANE_CPU, mints)
+    t |> success(both.ok && !both.causal, "control: a file without the key attends both ways")
+    delete both
 }
 
 [test(description = "The block drafter's device seat is keyed by the home asked: the discrete homes' one decode override maps to the tier's discrete home and every other override to itself, and on a discrete build the asked home's own arm is seated under its name")]

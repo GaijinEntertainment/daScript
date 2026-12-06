@@ -1353,6 +1353,9 @@ def private put_dflash_kvs(var m : GGUFMeta; var buf : array<uint8>; c : JsonVal
             gguf_kv_put_int(m, buf, "{p}{k}", cfg_int(dc, k))
         }
     }
+    if (cfg_has(c, "is_causal")) {
+        gguf_kv_put_bool(m, buf, "{p}attention.causal", c?["is_causal"] ?? false)
+    }
     let windowed : bool = c?["use_sliding_window"] ?? false
     if (windowed && cfg_has(c, "sliding_window")) {
         gguf_kv_put_int(m, buf, "{p}attention.sliding_window", cfg_int(c, "sliding_window"))
