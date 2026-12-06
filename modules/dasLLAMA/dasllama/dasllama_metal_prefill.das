@@ -9097,6 +9097,12 @@ def private pf_twin_panel(rows, kdim : int64) : MetalBuffer? {
     return bxh
 }
 
+//! a scratch panel other than `busy`, the panel a later dispatch still reads
+def private pf_twin_panel_off(rows, kdim : int64; busy : MetalBuffer?) : MetalBuffer? {
+    var bxh = pf_twin_panel(rows, kdim)
+    return bxh != null && bxh == busy ? pf_twin_panel(rows, kdim) : bxh
+}
+
 def private pf_cvt_panel(enc : MetalComputeEncoder?; bx : MetalBuffer?; rows, kdim : int64; skip_convert : bool = false) : MetalBuffer? {
     if (rows < CVT_MIN_ROWS) {
         return null
@@ -14177,7 +14183,7 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
                         }
                     }
                     if (nsh > 0l) {
-                        bxh_shh = g_pso_swiglu_hx != null ? pf_twin_panel(mp, nsh) : null
+                        bxh_shh = g_pso_swiglu_hx != null ? pf_twin_panel_off(mp, nsh, bxh_mg) : null   //! the routed down still reads `bxh_mg`
                         if (bxh_shh != null) {
                             enc_swiglu_hx(enc, bhb, 0ul, bhb2, 0ul, u_moe_shtot, bxh_shh, npos * nsh)
                         } else {
