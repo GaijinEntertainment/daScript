@@ -15136,7 +15136,7 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
                         }
                     }
                 }
-                if (!recr && l < c.n_layers && layer_is_qsa(c, l)) {
+                if (!recr && layer_is_qsa(c, l)) {
                     //! under hyper-connections `bxh_x` still holds the block input's halves here: no panel was taken since but Q's
                     let tiled = hcs.on && pf_enc_qsa_proj_tile(t, enc, segs, l, bxb, u_dim, u_qsa_nout, bxh_x, mp, npos)
                     for (sg in segs) {

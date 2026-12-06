@@ -588,7 +588,7 @@ def private acquire_qsa(t : Model; s : Session; var r : StepRes; top, nrows, str
     let c = t.config
     let mq = mirror_qsa_planes(s.uid)
     let multi = streams > 1l
-    r.qsa = !draft && (multi ? long_length(g_qsa_rows) == streams : mq.on)
+    r.qsa = multi ? long_length(g_qsa_rows) == streams : mq.on
     r.qsa_multi = multi
     if (r.qsa && !multi) {
         r.q_cap = mq.cap
@@ -3347,6 +3347,7 @@ def private land_draft_row(t : Model; var s : Session; pos : int64; cap : int64;
         let rowb = kv_row_bytes(s.kv_dtype_k, layer_kv_dim(c, l))
         let lb = mirror_lbase(t, s.kv_dtype_k, cap, l)
         mirror_row_writeback(s, c.seq_len, l, kv_ring_row(pos, mirror_ring(t, l)), kv_phys_row(s, pos), rowb, lb, ab, koff, voff)
+        mirror_qsa_writeback(t, s, pos, pos + 1l)   //! the head's indexer key of the row goes down beside its K/V row
         if (hx != null) {
             memcpy(addr < void? >(s.mtp_h[0]), hx, mtp_h_dim(c) * 4l)
             s.mtp_h_pos1 = 0l

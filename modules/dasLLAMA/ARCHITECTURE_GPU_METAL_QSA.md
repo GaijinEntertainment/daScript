@@ -43,7 +43,8 @@ pooled (`MetalQsaKey`), and - where the deepest row is past the dense rows - the
 a pick list a row (`metal_qsa_enc_picks`). One row is a single step, several rows of one stream a verify round, and a
 batched step or a joint verify's groups are several streams, each an entry of `g_qsa_rows` with its own planes and
 position (`qsa_rows_of_batch`, `qsa_rows_of_groups`). A step where any stream's slice holds no planes runs no indexer
-dispatch and attends to every key on every stream; a draft head's step stays dense. Past the dense rows the layer's
+dispatch and attends to every key on every stream. The draft head's layer is an indexer layer as the trunk's are - its
+draft step, its rows of a verify round and its prompt warm, which writes keys alone. Past the dense rows the layer's
 attention is the gather (`metal_qsa_enc_gather`): the queries staged as halves (`MetalSqAttnGatherQ`), then the
 all-queries template under `QSA` at a head of 128 or 256, one row a group, walking the cells of the row's pick list in
 pieces of 64 keys (`metal_qsa_gather_pieces`), its records joined as the tile form's.

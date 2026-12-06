@@ -2451,19 +2451,10 @@ def private mirror_upload_layer(t : Model; var s : Session; l, lo, hi : int64; k
 
 var private @scratch g_mirror_qsa_keys : array<uint16>   //!< a move's raw keys between a slice and its session's host rows
 
-//! the slot of indexer layer `l`: the indexer layers below it
-def qsa_layer_slot(c : Config; l : int64) : int64 {
-    var n = 0l
-    for (i in range64(l)) {
-        n += layer_is_qsa(c, i) ? 1l : 0l
-    }
-    return n
-}
-
 //! the indexer layer of slot `slot`
 def private qsa_slot_layer(c : Config; slot : int64) : int64 {
     var n = 0l
-    for (l in range64(c.n_layers)) {
+    for (l in range64(c.n_layers + c.n_layer_nextn)) {
         continue if (!layer_is_qsa(c, l))
         return l if (n == slot)
         n++

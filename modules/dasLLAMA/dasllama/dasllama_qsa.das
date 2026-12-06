@@ -89,7 +89,7 @@ def private qsa_put_key(t : Model; var s : Session; l, slot, pos : int64; kp : f
         panic("dasLLAMA: the indexer's rows hold {s.qsa_seq} positions, position {pos} is past them")
     }
     qsa_through_f16(s, unsafe(addr(s.qsa_raw[(slot * s.qsa_seq + pos) * hs])), kp, hs)
-    if (pos <= s.qsa_rows[slot]) {
+    if (pos <= s.qsa_rows[slot] || slot >= s.qsa_trunk) {   //! the draft head's rows are best effort, like its K/V rows: a row it skipped keeps a stale key
         s.qsa_rows[slot] = pos + 1l
     }
     if ((pos + 1l) % c.indexer_ratio == 0l && s.qsa_rows[slot] == pos + 1l) {
@@ -240,11 +240,11 @@ def qsa_host_keys(t : Model; var host : Session; p0, p1 : int64; var keys : uint
 }
 
 [cold_path]
-//! whether the session holds its own indexer rows of every slot through position `hi`
+//! whether the session holds its own indexer rows of every trunk slot through position `hi`
 def qsa_host_rows_hold(s : Session; hi : int64) : bool {
     return false if (empty(s.qsa_rows) || hi > s.qsa_seq)
-    for (n in s.qsa_rows) {
-        return false if (n < hi)
+    for (slot in range64(s.qsa_trunk)) {
+        return false if (s.qsa_rows[slot] < hi)
     }
     return true
 }
@@ -270,13 +270,13 @@ def qsa_host_rows_in(t : Model; var s : Session; lo, hi : int64; keys : uint16 c
     if (hi > s.qsa_seq) {
         panic("dasLLAMA: the indexer's rows hold {s.qsa_seq} positions, position {hi - 1l} is past them")
     }
-    for (l in range64(c.n_layers)) {
+    for (l in range64(long_length(s.qsa_slot))) {
         let slot = s.qsa_slot[l]
         continue if (slot < 0l)
         unsafe {
             cvt_f16_to_f32(addr(s.qsa_raw[(slot * s.qsa_seq + lo) * hs]), keys + slot * n * hs, n * hs)
         }
-        continue if (lo > s.qsa_rows[slot])
+        continue if (lo > s.qsa_rows[slot] && slot < s.qsa_trunk)
         s.qsa_rows[slot] = max(s.qsa_rows[slot], hi)
         for (b in range64(lo / c.indexer_ratio, hi / c.indexer_ratio)) {
             qsa_pool_block(t, s, l, slot, b)
