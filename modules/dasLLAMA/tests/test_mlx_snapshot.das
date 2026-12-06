@@ -22,6 +22,8 @@ require ?das_metal dasllama/dasllama_metal_decode   // nolint:STYLE030,LINT019 -
 require ?das_metal dasllama/dasllama_metal_prefill   // nolint:STYLE030,LINT019 - metal_prefill_stats, inside the das_metal halves
 require math
 require _kernel_census   // nolint:STYLE030,LINT019 - kernel_census_reset_metal, inside the das_metal halves
+require _metal_rows   // the headed cut's NextN rows on its served image
+require _metal_mtp_cells   // mtp_parity_qwen36_35b_mlx_cut, METAL_MTP_CELLS_CTX
 
 // The stocked safetensors snapshots, one block each
 // (`with_cpu_and_gpu_snapshot`): on the snapshot's CPU form the
@@ -191,9 +193,16 @@ def private routed_window_leg(t : T?; trg : Model; f : KqFmt; var k : RoutedKept
         }
         var sg = make_run_state(trg.config, KVDtype.f16, KVDtype.f16)
         let pf0 = metal_prefill_stats().prefills
+        let ba0 = metal_prefill_dn_ba_one_sites()
         kernel_census_reset_metal()
         eval_(trg, sg, k.prompt)
         t |> equal(metal_prefill_stats().prefills - pf0, 1l, "{tag} {leg}: the window was one prefill the device served")
+        var nrec = 0l
+        for (l in range64(trg.config.n_layers)) {
+            nrec += layer_is_recurrent(trg.config, l) ? 1l : 0l
+        }
+        let ba = metal_prefill_dn_ba_one_sites() - ba0
+        t |> equal(ba, nrec, "{tag} {leg}: every recurrent layer's beta and alpha planes ran as one site ({ba} sites, {nrec} layers)")
         let nb = metal_kernel_count("metal_moe_mulmm_{f}")
         let nt = routed_twin_dispatches(f, "metal_moe_mulmm_b32_t", false)
         if (base) {
@@ -207,6 +216,13 @@ def private routed_window_leg(t : T?; trg : Model; f : KqFmt; var k : RoutedKept
     } else {
         return <- make_run_state(trg.config, KVDtype.f16, KVDtype.f16)
     }
+}
+
+//! the affine fat stamps' dispatches since the census reset: the normed, add and act seams of member `f`
+def private fat_aff_dispatches(f : KqFmt) : int64 {
+    let cls = "MetalKqFat{f == KqFmt.mlx4b ? "Mlx4b" : (f == KqFmt.mlx8b ? "Mlx8b" : (f == KqFmt.mlx8 ? "Mlx8" : "Mlx4"))}"
+    return (metal_kernel_count("{cls}N_metal_kq_fat_aff") + metal_kernel_count("{cls}A_metal_kq_fat_aff")
+        + metal_kernel_count("{cls}NX_metal_kq_fat_aff"))
 }
 
 //! The routed snapshot on the Metal form's twin `trg` over `text`'s
@@ -250,6 +266,21 @@ def private routed_metal(t : T?; var trg : Model; f : KqFmt; text : string; nste
                 let gv = routed_gemv_dispatches(f, kq_stem(f))
                 t |> success(gv >= int64(nsteps) * nstacks, "{tag}: every step read every routed stack through the {f} routed stamps ({gv} stacks served, {int64(nsteps) * nstacks} stacks x steps)")
                 routed_steps_form_cell(t, f, kq_stem(f), tag, int64(nsteps), trg.config.n_layers)
+                //! the fused chain a layer: the attention or deltanet projections under the norm, the out projection onto the
+                //! stream, the shared expert's gate and up with the act - every encoded step's, the one encoded ahead among them
+                t |> equal(metal_fat_chain_why(trg), "", "{tag}: the fused chain serves the model")
+                let fat = fat_aff_dispatches(f)
+                let fat_step = 3l * trg.config.n_layers
+                t |> success(fat >= int64(nsteps) * fat_step && fat % fat_step == 0l, "{tag}: every step read every layer's dense planes through the {f} fat stamps, three dispatches a layer ({fat} dispatches, {fat_step} a step)")
+                //! the counters' control: two more steps with the fused chain off read no fat stamp, and a step runs no window
+                let ba0 = metal_prefill_dn_ba_one_sites()
+                with_metal_kq_fat(0) {
+                    kernel_census_reset_metal()
+                    var inscope more <- greedy_eval_steps(trg, sg, 2)
+                    let fat_off = fat_aff_dispatches(f)
+                    t |> equal(fat_off, 0l, "{tag} control: two steps with the fused chain off (set_metal_kq_fat(0)) read no {f} fat stamp ({fat_off} dispatches)")
+                }
+                t |> equal(metal_prefill_dn_ba_one_sites() - ba0, 0l, "{tag} control: the steps run no window, and no beta and alpha site counts")
                 delete sg
             }
         }
@@ -330,5 +361,180 @@ def test_mlx_qwen36_35b_a3b_4bit(t : T?) {
     }
     routed_verdict(t, k)
     format_census_verdict(t, row, census)
+    delete forms
+}
+
+let private WIDE_ROWS = fixed_array(4096, 8192)   //! the Metal home's idle window, and the comparison mode's
+let private WIDE_PIECE = 2048   //! the window the wide ones are held to: the same ids in calls of this many rows
+let private WIDE_BAR = 0.05   //! a wide window against the same driver's narrow ones (reads 0.0015; the two wide rows lie 2.8 apart)
+let private Q36_CUT_CTX = 8704l   //! the cut cell's context: the widest window and the steps past it
+
+//! the wide windows on the Metal form's twin `trg`, a driver-against-itself compare: a counting prompt's first 4096 and first
+//! 8192 ids, each as one prefill call the device serves as one window, its last row within `WIDE_BAR` of the same ids' row
+//! prefilled in 2048-row calls; the two wide rows outside the bar of each other (the control). Where the one-pass attention
+//! serves on the box, each wide window's attention layers ride it and the same window with the knob off - the three-pass pair,
+//! no one-pass segment counted - lands within the bar of it
+def private wide_windows_metal(t : T?; var trg : Model) {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        var inscope all <- encode(trg, counting_text(4000), true, false)
+        t |> success(length(all) >= WIDE_ROWS[1], "the counting prompt holds {WIDE_ROWS[1]} ids ({length(all)})")
+        return if (length(all) < WIDE_ROWS[1])
+        var inscope wide : array<array<float>>
+        var inscope wide3 : array<array<float>>   //! the three-pass pair's wide rows: their compare's control
+        let flash_knob = get_metal_prefill_attn_flash()
+        let flash = metal_prefill_attn_flash_on()
+        let flash_say = "DASLLAMA_METAL_PF_ATTN_FLASH {flash_knob}, the one-pass probe {flash}"
+        if (!flash) {
+            t |> skip("metal-35b-cut: the one-pass attention does not serve on this box ({flash_say}) - its legs do not run")
+        }
+        with_dasllama_jobque_() {
+            with_metal_rails(MetalRails(decode = false)) {
+                var natt = 0l
+                for (l in range64(trg.config.n_layers)) {
+                    natt += layer_is_recurrent(trg.config, l) ? 0l : 1l
+                }
+                for (n in WIDE_ROWS) {
+                    var inscope ids <- [for (i in range(n)); all[i]]
+                    var sg = make_run_state(trg.config, KVDtype.f16, KVDtype.f16)
+                    let pf0 = metal_prefill_stats().prefills
+                    let fl0 = metal_prefill_attn_flash_served()
+                    eval_(trg, sg, ids)
+                    t |> equal(metal_prefill_stats().prefills - pf0, 1l, "a {n}-row call was one window the device served")
+                    if (flash) {   //! the one-pass attention, then the same window on the three-pass pair
+                        t |> equal(metal_prefill_attn_flash_served() - fl0, natt, "... its {natt} attention layer(s) on the one-pass form ({flash_say})")
+                        set_metal_prefill_attn_flash(false)
+                        var s3 = make_run_state(trg.config, KVDtype.f16, KVDtype.f16)
+                        let fl1 = metal_prefill_attn_flash_served()
+                        eval_(trg, s3, ids)
+                        set_metal_prefill_attn_flash(flash_knob)
+                        t |> equal(metal_prefill_attn_flash_served() - fl1, 0l, "the knob off: the three-pass pair serves, no one-pass segment ({flash_say})")
+                        let d3 = logits_maxdiff(sg.logits, s3.logits)
+                        log_logits_pair(trg, "metal-35b-cut {n}-row window: one-pass attention against the three-pass pair (bar {WIDE_BAR})", sg.logits, s3.logits, d3)
+                        t |> success(all_finite(s3.logits) && d3 <= WIDE_BAR, "the {n}-row window's last row on the one-pass attention within {WIDE_BAR} of the three-pass pair's (maxd {d3}, {flash_say})")
+                        wide3 |> push_clone(s3.logits)
+                        delete s3
+                    }
+                    var sp = make_run_state(trg.config, KVDtype.f16, KVDtype.f16)
+                    let pf1 = metal_prefill_stats().prefills
+                    for (at in range(n / WIDE_PIECE)) {
+                        var inscope piece <- [for (i in range(WIDE_PIECE)); ids[at * WIDE_PIECE + i]]
+                        eval_(trg, sp, piece)
+                    }
+                    t |> equal(metal_prefill_stats().prefills - pf1, int64(n / WIDE_PIECE), "... and the same ids {n / WIDE_PIECE} windows of {WIDE_PIECE} rows")
+                    let d = logits_maxdiff(sg.logits, sp.logits)
+                    log_logits_pair(trg, "metal-35b-cut {n}-row window: last row against the {WIDE_PIECE}-row windows' (bar {WIDE_BAR})", sg.logits, sp.logits, d)
+                    t |> success(all_finite(sg.logits) && d <= WIDE_BAR, "the {n}-row window's last row within {WIDE_BAR} of the {WIDE_PIECE}-row windows' (maxd {d})")
+                    wide |> push_clone(sg.logits)
+                    delete sg
+                    delete sp
+                }
+                if (flash) {
+                    short_window_takes_the_pair(t, trg, all, natt)
+                }
+            }
+        }
+        let ctl = logits_maxdiff(wide[0], wide[1])
+        t |> success(ctl > WIDE_BAR, "the control - the two wide windows' rows lie outside the bar of each other ({ctl})")
+        if (length(wide3) == 2) {
+            let ctl3 = logits_maxdiff(wide3[0], wide3[1])
+            t |> success(all_finite(wide3[0]) && all_finite(wide3[1]) && ctl3 > WIDE_BAR, ("the control - the three-pass " +
+                "pair's two wide rows lie outside the bar of each other ({ctl3}, {flash_say})"))
+        }
+    }
+}
+
+let private SHORT_HEAD = 2048   //! the rows ahead of the short window, one window the one-pass form serves
+let private SHORT_ROWS = 64   //! a window under the one-pass form's knee
+
+//! a short window behind a head: at the shipped knee the three-pass pair serves its `natt` attention layers (no one-pass
+//! segment counted), with the knee at 0 the one-pass form does, and the two last rows lie within `WIDE_BAR`; the knee put back
+def private short_window_takes_the_pair(t : T?; var trg : Model; all : array<int64>; natt : int64) {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        let knee = get_metal_prefill_attn_flash_min_rows()
+        t |> success(SHORT_ROWS < knee && knee <= SHORT_HEAD, "the shipped knee ({knee}) sits between the short window's {SHORT_ROWS} rows and the head's {SHORT_HEAD}")
+        var inscope head <- [for (i in range(SHORT_HEAD)); all[i]]
+        var inscope tail <- [for (i in range(SHORT_ROWS)); all[SHORT_HEAD + i]]
+        var inscope rows : array<array<float>>
+        var inscope head_row : array<float>   //! the head's own last row: a sequence 64 rows short, the compare's control
+        rows |> reserve(2)
+        for (leg in range(2)) {
+            set_metal_prefill_attn_flash_min_rows(leg == 0 ? knee : 0)
+            var s = make_run_state(trg.config, KVDtype.f16, KVDtype.f16)
+            eval_(trg, s, head)
+            if (leg == 0) {
+                head_row := s.logits
+            }
+            let pf0 = metal_prefill_stats().prefills
+            let fl0 = metal_prefill_attn_flash_served()
+            eval_(trg, s, tail)
+            t |> equal(metal_prefill_stats().prefills - pf0, 1l, "the {SHORT_ROWS}-row window behind {SHORT_HEAD} rows was one window the device served")
+            t |> equal(metal_prefill_attn_flash_served() - fl0, leg == 0 ? 0l : natt,
+                leg == 0 ? "under the knee the three-pass pair serves it: no one-pass segment" : "the knee at 0: its {natt} attention layer(s) on the one-pass form")
+            rows |> push_clone(s.logits)
+            delete s
+        }
+        set_metal_prefill_attn_flash_min_rows(knee)
+        let d = logits_maxdiff(rows[0], rows[1])
+        log_logits_pair(trg, "metal-35b-cut {SHORT_ROWS}-row window behind {SHORT_HEAD}: the three-pass pair against the one-pass form (bar {WIDE_BAR})", rows[0], rows[1], d)
+        t |> success(all_finite(rows[0]) && d <= WIDE_BAR, "the short window's last row on the pair within {WIDE_BAR} of the one-pass form's (maxd {d})")
+        let ctl = logits_maxdiff(rows[0], head_row)
+        t |> success(all_finite(rows[0]) && all_finite(head_row) && ctl > WIDE_BAR, ("the control - the pair's row against " +
+            "the head's own last row, {SHORT_ROWS} rows short, lies outside the bar ({ctl})"))
+    }
+}
+
+let private Q36_CUT = "Qwen3.6-35B-A3B-4L-MLX-4bit-local"   //! the 35B pack's first four blocks (`harness/mlx_cut_layers.py`): three recurrent layers, one attention layer
+
+[test(description = "The four-block cut of the Qwen3.6-35B-A3B MLX pack keeps the pack's 8-bit router in the file's format on the Metal blob, serves its routed window on the tensor twins and on the base tile within the routed bar of the CPU rails' last row (the prompt one token short outside it), and decodes eight greedy device steps the CPU rails' token for token.")]
+def test_mlx_qwen36_35b_cut(t : T?) {
+    return if (!family_on(t, "qwen35moe"))
+    var inscope arms <- ["metal-35b-cut"]
+    var forms <- mlx_metal_forms(t, Q36_CUT, arms)
+    for (f in forms) {
+        if (f.on_metal) {
+            f.ctx = Q36_CUT_CTX
+        }
+    }
+    var k : RoutedKept
+    with_cpu_and_gpu_model(t, "llm", "Qwen3.6-35B-A3B-4L-MLX-4bit-local", Q36_CUT_CTX, forms) $(var m, form) {
+        if (form.on_metal) {
+            return if (!arm_on(t, "metal-35b-cut"))
+            t |> equal(m.config.n_layers, 4l, "the cut loads its four blocks")
+            t |> success(router_kq(m) && fmt_at(m.router_fmt, 0l) == KqFmt.mlx8b, "the router rides the pack's 8-bit planes, no half and no f32 row beside them")
+            t |> success(empty(m.router16blob) && m.router_off < 0l, "... and the blob holds no other form of it")
+            k.tag = "metal-35b-cut"
+            routed_metal(t, m, KqFmt.mlx4b, counting_text(24), 8, k)
+            wide_windows_metal(t, m)
+        } elif (alone_pass_of(form, mlx_cpu_form())) {
+            routed_cpu(m, k)
+        }
+    }
+    routed_verdict(t, k)
+    delete forms
+}
+
+[test(description = "The four-block cut of the Qwen3.6-35B-A3B MLX pack with the pack's own draft head file serves the NextN rail on its Metal image: the head block's expert stacks Q5_1, its float linears the trunk router's 8-bit member, then the MTP rows - the verify's row against the plain step, the speculative walk the plain walk's token for token.")]
+def test_mlx_qwen36_35b_cut_head(t : T?) {
+    return if (!family_on(t, "qwen35moe"))
+    let mr = MetalRows(mtp = true, mp = mtp_parity_qwen36_35b_mlx_cut())
+    var mk = MetalKept()
+    var forms : array<ModelForm>
+    var inscope no_arms : array<string>
+    metal_rows_forms(t, forms, mr, METAL_MTP_CELLS_CTX, no_arms, no_arms)
+    with_cpu_and_gpu_model(t, "llm", "Qwen3.6-35B-A3B-4L-MTP-MLX-4bit-local", METAL_MTP_CELLS_CTX, forms, false) $(var m, form) {
+        if (form.on_metal && arm_on(t, "mtp-head-35b-mlx")) {
+            let head = m.config.n_layers
+            t |> equal(m.config.n_layer_nextn, 1l, "the pack's head file loads as the NextN block")
+            t |> success(m.config.nextn_h_pre_norm, "the pack's runtime record names the hidden before the final norm as the head's")
+            t |> success(fmt_at(m.we1_fmt, head) == KqFmt.q51 && fmt_at(m.we2_fmt, head) == KqFmt.q51 && fmt_at(m.we3_fmt, head) == KqFmt.q51,
+                "the head's 4-bit 32-group expert modules serve as Q5_1 stacks")
+            t |> success(fmt_at(m.we1_fmt, 0l) == KqFmt.mlx4b, "control: the trunk's stacks keep the pack's 4-bit member")
+            t |> success(router_kq(m) && fmt_at(m.router_fmt, head) == KqFmt.mlx8b, "the head's float router rides the trunk router's 8-bit member")
+            t |> success(m.mtp_ehproj_fmt == KqFmt.mlx8b && fmt_at(m.wq_fmt, head) == KqFmt.mlx8b && fmt_at(m.wo_fmt, head) == KqFmt.mlx8b
+                && fmt_at(m.wsh1_fmt, head) == KqFmt.mlx8b, "... and so do its float input projection, attention projections and shared expert")
+        }
+        metal_rows_pass(t, m, form, mr, mk)
+    }
+    metal_rows_verdict(t, mr, mk)
     delete forms
 }

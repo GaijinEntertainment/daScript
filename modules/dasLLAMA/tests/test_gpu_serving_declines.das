@@ -325,7 +325,7 @@ def private moe_shell(fmt : KqFmt) : Model {
     m.config.n_expert_used = 2l
     m.config.n_ff_exp = 256l
     m.config.norm_topk_prob = true
-    m.router_off = 0l
+    m.router_f16 = true
     m.we1_offs <- [0l, 0l]
     m.we2_offs <- [0l, 0l]
     m.we3_offs <- [0l, 0l]
@@ -541,6 +541,29 @@ def test_decode_shape_dense_width(t : T?) {
             "and its lattice width passes - the width is what declined, not the rest of the shell")
         delete dense
         set_rope_table_mode(saved_rope)
+    }
+}
+
+[test(description = "A routed model whose router rows are f32 rows, not the halves the Metal home binds off the image, is declined by the routed block with a line naming the plane; a router kept in the file's quantized format serves at whole 64-row tiles with no bias row; a model that routes nothing holds no router rows.")]
+def test_metal_router_rows_decline(t : T?) {
+    t |> run("a routed model whose router rows are f32 declines the routed block and names the plane under graph") @(t : T?) {
+        var m <- moe_shell(KqFmt.k4)
+        t |> success(moe_metal_ok(m), "a shell holding its router rows as halves is served (the control)")
+        t |> equal(router_rows_metal_unserved(m), "")
+        m.router_f16 = false
+        t |> success(!moe_metal_ok(m), "the routed block declines f32 router rows")
+        t |> equal(metal_fmt_decline_line("decode", "{MetalDecodeDecline.graph}", m),
+            "dasLLAMA metal decode: declined graph - the routed layers' router rows as f32 rows of `fblob`, a format the Metal kernels do not read there; the CPU serves the call")
+        m.router_fmt <- [KqFmt.mlx8b, KqFmt.mlx8b]
+        t |> equal(router_rows_metal_unserved(m), "a quantized router of 8 experts, off the window tile's 64 rows", "a router the file quantizes, kept in its format")
+        m.config.n_expert = 64l
+        t |> equal(router_rows_metal_unserved(m), "", "... serves at a whole number of the window's 64-row tiles")
+        m.config.moe_router_bias = true
+        t |> equal(router_rows_metal_unserved(m), "a quantized router under a bias row")
+        m.config.moe_router_bias = false
+        m.config.n_expert = 0l
+        t |> equal(router_rows_metal_unserved(m), "", "a model that routes nothing holds no router rows")
+        delete m
     }
 }
 

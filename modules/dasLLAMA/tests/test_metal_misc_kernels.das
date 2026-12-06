@@ -422,9 +422,12 @@ def private df_accept_oracle(lg : array<float>; ids : array<uint>; nr, vocab : i
 //! the device accept over `nr` verify rows of `vocab` whose drafts match the rows' picks for the first `m` and, past a
 //! mismatched draft (the empty id where `none`), again: the rows' argmax stamp then the accept stamp in one command buffer,
 //! the landing words and the committed row bit for bit the CPU form's, the slots past both at their sentinel; the controls are
-//! the ties a row's maximum carries at a higher id, the count of every matching row past the mismatch, and row n + 1's logits
-def private df_accept_gate(t : T?; var dev, queue; nr, vocab, m : int; none : bool) {
-    let tag = "dflash accept nr={nr} vocab={vocab} m={m}{none ? " empty-id" : ""}"
+//! the ties a row's maximum carries at a higher id, the count of every matching row past the mismatch, and row n + 1's logits.
+//! Under `live` rows (0 = every row) the count stops a row short of them, as a round's kept depth stops it
+def private df_accept_gate(t : T?; var dev, queue; nr, vocab, m : int; none : bool; live : int = 0) {
+    let live_tag = live > 0 ? " live={live}" : ""
+    let tag = "dflash accept nr={nr} vocab={vocab} m={m}{none ? " empty-id" : ""}{live_tag}"
+    let rows_live = live > 0 ? live : nr
     var inscope lg <- [for (i in range(nr * vocab)); float(df_hash(i + 5) % 32) * 0.25 - 4.0]
     for (r in range(nr)) {
         let hi = (r * 7919 + 13) % vocab
@@ -442,6 +445,15 @@ def private df_accept_gate(t : T?; var dev, queue; nr, vocab, m : int; none : bo
     }
     var inscope want <- df_accept_oracle(lg, ids, nr, vocab)
     t |> equal(want.words[0], uint(m), "{tag}: the fixture's drafts match the picks for the leading {m}")
+    if (rows_live - 1 < m) {   //! the live rows end inside the matching run: the count is theirs, the committed row the last live one
+        let n = rows_live - 1
+        want.words[0] = uint(n)
+        want.words[1] = want.words[2 + n]
+        for (i in range(vocab)) {
+            want.row[i] = lg[n * vocab + i]
+        }
+        t |> success(n < m, "{tag}: the control - the drafts match past the live rows ({m} against {n})")
+    }
     let ties = length([for (r in range(nr)); r; where(r * 7919 + 13) % vocab + 3 < vocab])
     t |> success(ties > 0, "{tag}: the control - {ties} rows tie their maximum at a higher id, so the lower-id rule picks")
     let all_matches = length([for (r in range(nr - 1)); r; where want.words[2 + r] == ids[r + 1]])
@@ -462,12 +474,13 @@ def private df_accept_gate(t : T?; var dev, queue; nr, vocab, m : int; none : bo
         let ppick = mc |> out_words(nr + 4, DF_OUT_SENTINEL)
         let prow = mc |> out_(vocab, 0, 8)
         let pw = mc |> out_words(nr + 2 + 8, DF_OUT_SENTINEL)
+        let plive = mc |> in_plain([uint(rows_live)])
         var ka = DflashAcceptArgs(nr = uint(nr), vocab = uint(vocab))
         let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
             stamp_run(sa, pso_a) {
                 invoke(sa.enc, enc, mc.buf[plg], mc.buf[ppick], mc.buf[pn], int64(nr))
             }
-            invoke(kc.enc, enc, pso_c, mc.buf[plg], mc.buf[ppick], mc.buf[pids], mc.buf[prow], mc.buf[pw], ka, int64(vocab))
+            invoke(kc.enc, enc, pso_c, mc.buf[plg], mc.buf[ppick], mc.buf[pids], mc.buf[prow], mc.buf[pw], ka, mc.buf[plive], int64(vocab))
         }
         return if (!ran)
         var inscope words <- df_plane_and_past(mc, pw, nr + 2, DF_OUT_SENTINEL)
@@ -478,6 +491,82 @@ def private df_accept_gate(t : T?; var dev, queue; nr, vocab, m : int; none : bo
         if (m + 1 < nr) {
             var inscope next_row <- [for (i in range(vocab)); lg[(m + 1) * vocab + i]]
             t |> success(mismatch_exact(row.run, next_row) > 0, "{tag}: the control - row {m + 1}'s logits differ from the landed row")
+        }
+    }
+}
+
+//! The depth rule's pair on the walk gate's fixture: the `CONF` walk's picks the greedy walk's id for id and each pick's
+//! confidence the host's (`dflash_walk_conf`) within 1e-5, then `MetalDflashDepth` over those confidences at each cut of
+//! `cuts` - the live rows the anchor and the host's kept drafts (`dflash_conf_keep`), the first draft always, every draft at
+//! a cut of 0. The controls: some cut keeps fewer drafts than the block holds, and some keeps more than one
+def private df_depth_gate(t : T?; var dev, queue; pf, nf : KqFmt; rank, vocab, k : int; cuts : array<float>) {
+    let tag = "dflash depth {pf}/{nf} rank={rank} vocab={vocab} k={k}"
+    let nd = DF_WALK_ND
+    let tok = DF_WALK_TOK
+    var inscope fx <- df_walk_fixture(pf, nf, rank, vocab, k)
+    var inscope picks : array<int64>
+    picks |> resize(nd + 1)
+    picks[0] = int64(tok)
+    dflash_walk(fx.dr, int64(tok), int64(nd), fx.cids, fx.top.vals, fx.hsel, picks)
+    var inscope want_ids <- [for (v in picks); v < 0l ? DF_NONE : uint(v)]
+    var inscope conf : array<float>
+    dflash_walk_conf(fx.dr, int64(tok), int64(nd), fx.cids, fx.top.vals, fx.hsel, conf)
+    with_metal_cell(dev, queue) $(var mc : MetalCell) {
+        var err : string
+        let kw = kernel_of(@@enc_dflash_walk_conf)
+        let kd = kernel_of(@@enc_dflash_depth)
+        var pso_w = mc |> keep_stamp(kw, err)
+        var pso_d = mc |> keep_stamp(kd, err)
+        return if (!pso_ok(t, "{tag} walk", pso_w, err) || !pso_ok(t, "{tag} depth", pso_d, err))
+        var inscope b <- df_walk_binds(mc, fx.dr, tok, fx.hsel, fx.top.ids, fx.top.vals)
+        let pid = mc |> out_words(2 * nd + 1 + 4, DF_OUT_SENTINEL)
+        var ka = GkDflashWalkArgs(rank = uint(rank), k = uint(k), nd = uint(nd), pfmt = uint(dflash_walk_fmt_code(pf)), nfmt = uint(dflash_walk_fmt_code(nf)),
+            pq0 = b.q0[0], nq0 = b.q0[1], cbase = uint(nd + 1))
+        let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
+            invoke(kw.enc, enc, pso_w, mc.buf[b.tok], mc.buf[b.hsel], mc.buf[b.cid], mc.buf[b.cval], mc.buf[b.books[0]], mc.buf[b.books[0]],
+                mc.buf[b.books[1]], mc.buf[b.books[1]], mc.buf[b.books[2]], mc.buf[b.books[2]], mc.buf[b.books[3]], mc.buf[b.books[3]],
+                mc.buf[pid], ka)
+        }
+        return if (!ran)
+        var inscope ids <- mc |> plane_as(pid, type<uint>, 2 * nd + 1 + 4)
+        var inscope got <- [for (i in range(nd + 1)); ids[i]]
+        check_exact(t, "{tag}: the confidence walk's picks", got, want_ids)
+        var inscope got_conf <- [for (r in range(nd)); unsafe(reinterpret<float>(ids[nd + 1 + r]))]
+        var inscope want_conf <- [for (r in range(nd)); conf[r]]
+        check(t, "{tag}: each pick's confidence is the host's", got_conf, want_conf, Bar(abs_floor = 1.0e-5), Shape(row_width = nd))
+        let past = length([for (i in range(2 * nd + 1, 2 * nd + 5)); i; where ids[i] != DF_OUT_SENTINEL])
+        t |> equal(past, 0, "{tag}: the slots past the confidences keep their sentinel")
+        var fewer = false
+        var several = false
+        //! a cut between two neighbouring running products keeps the drafts up to the first of them: the fixture's own middle depth
+        var inscope all_cuts := cuts
+        var prod = conf[0]
+        for (r in range(1, nd - 1)) {
+            let next = prod * conf[r]
+            if (next > 1.0e-3 && conf[r + 1] < 0.9) {   //! a gap the device's confidences, an ulp or two off the host's, cannot cross
+                all_cuts |> push(0.5 * (next + next * conf[r + 1]))
+                break
+            }
+            prod = next
+        }
+        let middle = length(all_cuts) > length(cuts)
+        for (cut in all_cuts) {
+            let plive = mc |> out_words(1 + 4, DF_OUT_SENTINEL)
+            var da = DflashDepthArgs(nd = uint(nd), cbase = uint(nd + 1), cut = cut)
+            let ran_d = mc |> cell_record(t, "{tag} cut={cut}") $(enc : MetalComputeEncoder?) {
+                invoke(kd.enc, enc, pso_d, mc.buf[pid], mc.buf[plive], da)
+            }
+            continue if (!ran_d)
+            var inscope lw <- mc |> plane_as(plive, type<uint>, 1 + 4)
+            let kept = cut > 0.0 ? max(int(dflash_conf_keep(conf, int64(nd), cut)), 1) : nd
+            t |> equal(int(lw[0]), 1 + kept, "{tag} cut={cut}: the live rows are the anchor and the host's kept drafts")
+            t |> equal(length([for (i in range(1, 5)); i; where lw[i] != DF_OUT_SENTINEL]), 0, "{tag} cut={cut}: one word written")
+            fewer = fewer || kept < nd
+            several = several || (kept > 1 && kept < nd)
+        }
+        t |> success(fewer, "{tag}: the control - some cut keeps fewer drafts than the block's {nd}")
+        if (middle) {
+            t |> success(several, "{tag}: the control - the cut between two running products keeps several drafts and drops the rest")
         }
     }
 }
@@ -616,6 +705,64 @@ def private argmax_rows_gate(t : T?; var dev, queue; nrows, n : int) {
         }
         return if (!ran)
         check_buf_exact(t, tag, mc.buf[btok], want)
+    }
+}
+
+//! the two-pass argmax (`enc_argmax_slices_c`, `enc_argmax_merge_c`) over `nrows` rows of `n`: a row's maximum at `hi`, tied
+//! exactly at a higher id in another slice on odd rows and at the row's last id on every third - the lower id keeps the
+//! row; the slice scratch starts as a sentinel no slice may leave, and a row whose winner moved is the control
+def private argmax_two_pass_gate(t : T?; var dev, queue; nrows, n : int) {
+    let tag = "argmax two-pass nrows={nrows} n={n}"
+    with_metal_cell(dev, queue) $(var mc : MetalCell) {
+        var err : string
+        let ss = stamp_of(@@enc_argmax_slices_c)
+        var pso_s = mc |> keep_stamp(ss, err)
+        return if (!pso_ok(t, "{tag} slices", pso_s, err))
+        let sm = stamp_of(@@enc_argmax_merge_c)
+        var pso_m = mc |> keep_stamp(sm, err)
+        return if (!pso_ok(t, "{tag} merge", pso_m, err))
+        let per = (n + 63) / 64
+        var inscope lg : array<float>
+        lg |> resize(nrows * n)
+        var inscope want : array<uint>
+        want |> resize(nrows)
+        for (r in range(nrows)) {
+            for (i in range(n)) {
+                lg[r * n + i] = 0.07 * float((i + 3 * r) % 89) - 5.0
+            }
+            let hi = (r * 37 + 11) % max(n - 2 * per, 1)
+            lg[r * n + hi] = 9.5
+            if (r % 2 == 1) {   // an exact tie one slice up: the lower id keeps the row
+                lg[r * n + min(hi + per, n - 1)] = 9.5
+            }
+            if (r % 3 == 0) {   // ... and at the row's last id, the last slice's tail
+                lg[r * n + n - 1] = 9.5
+            }
+            want[r] = uint(hi)
+        }
+        let blg = mc |> in_(lg)
+        let bpv = mc |> out_words(nrows * 64, 7.0e37)
+        let bpi = mc |> out_words(nrows * 64, 0xFFFFFFFFu)
+        let btok = mc |> out_words(nrows, 0xFFFFFFFFu)
+        let bn = mc |> in_plain([uint(n)])
+        let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
+            stamp_run(ss, pso_s) {
+                invoke(ss.enc, enc, mc.buf[blg], mc.buf[bpv], mc.buf[bpi], mc.buf[bn], int64(nrows))
+            }
+            stamp_run(sm, pso_m) {
+                invoke(sm.enc, enc, mc.buf[bpv], mc.buf[bpi], mc.buf[btok], int64(nrows))
+            }
+        }
+        return if (!ran)
+        check_buf_exact(t, tag, mc.buf[btok], want)
+        var inscope got <- buf_download(mc.buf[btok], nrows, type<uint>)
+        t |> success(got[nrows - 1] != want[nrows - 1] + uint(per), "{tag}: the last row's pick is not the tied id a slice up (the control: {got[nrows - 1]})")
+        var inscope pvs <- buf_download(mc.buf[bpv], nrows * 64, type<float>)
+        var left = 0
+        for (v in pvs) {
+            left += v == 7.0e37 ? 1 : 0
+        }
+        t |> equal(left, 0, "{tag}: every slice wrote its maximum, none left at the sentinel")
     }
 }
 
@@ -3054,7 +3201,7 @@ def private dispatch_align_gate(t : T?; var dev, queue) {
     let ring32 <- [ "enc_attnd16_c", "enc_attnd32_c", "enc_attndw16_c", "enc_attndw32_c", "enc_attndx16_c", "enc_attndx32_c",
                     "enc_attnd_q8_c", "enc_attnd_tq4_c", "enc_attndw_q8_c", "enc_attndw_tq4_c", "enc_attndx_q8_c", "enc_attndx_tq4_c" ]
     let routers <- [ "enc_moe_router", "enc_moe_router_b" ]
-    let projs <- [ "enc_ple_proj_bf16", "enc_ple_proj_bf16_one" ]
+    let projs <- [ "enc_ple_proj_bf16", "enc_ple_proj_bf16_one", "enc_moe_router_half", "enc_moe_router_half_n", "enc_moe_router_half_b" ]
     let gathers <- [ "enc_q51_embed_b32", "enc_iq4nl32_embed_b32", "enc_q4032_embed_b32", "enc_q5032_embed_b32" ]
     with_metal_cell(dev, queue) $(var mc : MetalCell) {
         let b = mc.buf[mc |> out_words(64, 0.0)]
@@ -3104,6 +3251,9 @@ def private dispatch_align_gate(t : T?; var dev, queue) {
             enc_moe_router_b(null, b, b, b, b, pa, 4l, 1l)
             enc_ple_proj_bf16(null, b, b, b, pa, 4l, 1l)
             enc_ple_proj_bf16_one(null, b, b, b, pa, 4l, 1l)
+            enc_moe_router_half(null, b, b, b, b, pa, 4l, 1l)
+            enc_moe_router_half_n(null, b, b, b, b, b, pa, 4l, 1l)
+            enc_moe_router_half_b(null, b, b, b, b, pa, 4l, 1l)
             for (n in routers) {
                 want |> want_trips(s._0 % 4l != 0l ? [n] : array<string>(), "pa.dim % 4")
                 want |> want_trips(s._1 % 4u != 0u ? [n] : array<string>(), "pa.woff % 4")
@@ -3145,7 +3295,7 @@ def private dispatch_align_gate(t : T?; var dev, queue) {
         }
         gr_arm(false)
         restore_metal_requires_hook(saved_hook)
-        t |> equal(length(want), 54, "dispatch_align: the misaligned rings, router shapes, gather widths and walk offsets owe fifty-four trips")
+        t |> equal(length(want), 60, "dispatch_align: the misaligned rings, router shapes, gather widths and walk offsets owe sixty trips")
         t |> equal(join(g_align_trips, "\n"), join(want, "\n"), "dispatch_align: each builder trips on exactly the items its value breaks")
         delete g_align_trips
     }
@@ -3353,6 +3503,10 @@ def test_metal_misc_kernels(t : T?) {
                 argmax_gate(t, dev, queue, 700, 0, 699)         // winner at index 0
                 argmax_rows_gate(t, dev, queue, 5, 5000)        // the same-slab verify's per-row accept walk
                 argmax_rows_gate(t, dev, queue, 9, 700)         // MTP_MAX_ROWS rows, n below one threadgroup
+                argmax_two_pass_gate(t, dev, queue, 1, 248320)  // the served vocab, one row: the token step's pick
+                argmax_two_pass_gate(t, dev, queue, 9, 5000)    // the verify's rows, slices of 79 ids
+                argmax_two_pass_gate(t, dev, queue, 5, 700)     // slices of 11 ids, under a threadgroup's threads
+                argmax_two_pass_gate(t, dev, queue, 3, 40)      // fewer ids than slices: most slices empty
                 cls_select_gate(t, dev, queue, 262144)
                 cls_select_gate(t, dev, queue, 1000)
                 cls_select_gate(t, dev, queue, 248320)   //! the served vocab: a tail stride under a whole subgroup's worth
@@ -3382,6 +3536,10 @@ def test_metal_misc_kernels(t : T?) {
                 df_accept_gate(t, dev, queue, 8, 248320, 7, false)   //! every draft accepted: the last row committed
                 df_accept_gate(t, dev, queue, 5, 300, 2, true)       //! a draft slot the walk left empty
                 df_accept_gate(t, dev, queue, 2, 1000, 1, false)
+                df_accept_gate(t, dev, queue, 8, 300, 5, false, 4)    //! the kept depth ends inside the matching run: three accepted, not five
+                df_accept_gate(t, dev, queue, 8, 300, 2, false, 6)    //! ... and past the mismatch: the count is the drafts'
+                df_depth_gate(t, dev, queue, KqFmt.q8, KqFmt.q8, 64, 300, 16, [0.0, 1.0e-6, 0.05, 0.25, 0.5, 0.9, 0.999])
+                df_depth_gate(t, dev, queue, KqFmt.k4, KqFmt.k6, 256, 300, 16, [0.0, 0.01, 0.1, 0.25, 0.5, 0.75, 0.95])
                 sel_draw_gate(t, dev, queue, 1000)
                 sel_draw_gate(t, dev, queue, 248320)
                 embed_q8_gate(t, dev, queue, 512, 3, 2)

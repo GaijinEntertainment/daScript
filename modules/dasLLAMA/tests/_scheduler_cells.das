@@ -582,7 +582,7 @@ def test_scheduler_finishing_tick(t : T?; m : Model) {
             t |> equal(sch.n_finished, 1l, "the next tick reaped it")
             t |> equal(length(sch.recent_done), 1, "into the poll surface")
             t |> equal(n_active(sch), 1l, "freeing its slot")
-            t |> equal(sch.prefill_tokens - before, K, "and prefilled one chunk of stream 2 ({sch.prefill_tokens - before} tokens)")
+            t |> equal(sch.prefill_tokens - before, window_take(long_length(prompt), K), "and prefilled stream 2's first window, its odd part ({sch.prefill_tokens - before} tokens)")
             drain(m, sch, events)
             t |> equal(finished_of(events, 2l).stream, 2l, "stream 2 ran to its end")
             delete events
@@ -617,13 +617,14 @@ def test_scheduler_decode_events_precede_chunk(t : T?; m : Model) {
             t |> equal(sch.prefill_tokens, before, "the tick prefilled nothing for stream 2 ({sch.prefill_tokens - before} tokens)")
             delete events
             scheduler_step(m, sch, events)   // the owed chunk alone
-            t |> equal(sch.prefill_tokens - before, K, "the next tick prefilled one chunk of stream 2 ({sch.prefill_tokens - before} tokens)")
+            let first = window_take(long_length(prompt), K)   //! a prompt's odd part goes first
+            t |> equal(sch.prefill_tokens - before, first, "the next tick prefilled stream 2's first window, its odd part ({sch.prefill_tokens - before} tokens)")
             t |> equal(sch.decode_steps - steps, 1l, "and ran no decode step")
             t |> success(empty(toks_of(events, 1l)), "so stream 1 emitted nothing on it")
             delete events
             scheduler_step(m, sch, events)   // decode again
             t |> equal(long_length(toks_of(events, 1l)), 1l, "the tick after decodes stream 1 again")
-            t |> equal(sch.prefill_tokens - before, K, "and puts the next chunk off again")
+            t |> equal(sch.prefill_tokens - before, first, "and puts the next chunk off again")
             var ticks = 0l
             while (sch.prefill_tokens - before < long_length(prompt) && ticks < 64l) {   // the chunks and the decodes alternate until stream 2 is off its prompt
                 scheduler_step(m, sch, events)
@@ -1536,7 +1537,8 @@ def scheduler_capture_stops_cell(t : T?; var m : Model) {
                     set_deltanet_prefill_mode(mode)
                     let form = mode == DnPrefillMode.recurrent ? "recurrent" : "chunked"
                     var cap <- capture_stops_leg(t, m, prompt, stops, 1024l, "{form}, one window")
-                    var live <- capture_stops_leg(t, m, prompt, stops, stops[1], "{form}, a window ending on stop {stops[1]}")
+                    //! a chunk of the prompt less the stop: the prompt's odd part, its first window, then ends on the stop
+                    var live <- capture_stops_leg(t, m, prompt, stops, np - stops[1], "{form}, a window ending on stop {stops[1]}")
                     //! the capture at the second stop against the live state a window ending there leaves: both scans cut their
                     //! chunks at the first stop and at the second alike, so the two compute the same rows and the copy must be bit
                     //! for bit the live state - a lost or stale copy reads apart. The control: the first stop's state is another.

@@ -25,7 +25,7 @@ no relaunch. A box the profile covers only partly, or not at all, runs `dasllama
 first start under the default `auto` policy - it races only the families the profile could
 not answer, writes the sidecar, and relaunches with the winners; thereafter the app starts
 directly and logs the tune status. `--tune` forces a full re-mint, `--tune-only <family>`
-re-mints one family; `DAS_TUNE_POLICY=error` skips per-start tuning while developing (it
+re-mints one family (`gpu_knees`: the raced GPU knobs alone, a minute or two); `DAS_TUNE_POLICY=error` skips per-start tuning while developing (it
 prints the tuner command instead).
 
 `dasllama-cli` (`utils/dasllama-server/cli.das`) needs no per-app scope declaration either,

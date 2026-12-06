@@ -283,7 +283,7 @@ def private stamp_tall(form : string) : bool => form |> ends_with("128")
 
 def private stamp_form_ok(form : string; rem : bool) : bool {
     return (form == "t" || form == "th" || form == "th128"
-        || (rem ? form == "thr" : (form == "t8" || form == "tsk8" || form == "thdb" || form == "thdb128" || form == "thsk" || form == "tsk" || form == "thsk16" || form == "tsk16")))
+        || (rem ? (form == "thr" || form == "thw") : (form == "t8" || form == "tsk8" || form == "thdb" || form == "thdb128" || form == "thsk" || form == "tsk" || form == "thsk16" || form == "tsk16")))
 }
 
 //! an empty `name` back is an unknown family or an unserved form - the caller refuses the compile
@@ -303,6 +303,8 @@ def private stamp_spec(family, fmt, form : string) : StampSpec {
         s.pso = "g_pf_pso_moe_mm_{fmt}_{form}"
         if (form == "thr") {
             s.grid = "4, rows/64, ne"
+        } elif (form == "thw") {   //! the wide remainder: one threadgroup an expert's remainder
+            s.grid = "1, rows/64, ne"
         } else {
             s.grid = split ? "tiles, rows/64, ne" : (stamp_tall(form) ? "npos/128, rows/64, ne" : "npos/32, rows/64, ne")
         }
@@ -311,7 +313,7 @@ def private stamp_spec(family, fmt, form : string) : StampSpec {
             s.params = "mp : int64, rows : int64, ne : int64, tiles : int64"
             s.requires = "rows % 64"
         } else {
-            s.params = form == "thr" ? "rows : int64, ne : int64" : "rows : int64, npos : int64, ne : int64"
+            s.params = form == "thr" || form == "thw" ? "rows : int64, ne : int64" : "rows : int64, npos : int64, ne : int64"
         }
     }
     return <- s
@@ -356,7 +358,7 @@ class MetalDispatch : AstStructureAnnotation {
             }
             let spec <- stamp_spec(strip(parts[0]), strip(parts[1]), strip(parts[2]))
             if (empty(spec.name)) {
-                errors := "[metal_dispatch] {st.name}: stamp '{stamp}' names no family+form (kq_mm: t/th/t8/th128/thdb/thdb128/thsk/tsk/thsk16/tsk16/tsk8; moe_mm and moe_mm_split: t/th/th128/thr)"
+                errors := "[metal_dispatch] {st.name}: stamp '{stamp}' names no family+form (kq_mm: t/th/t8/th128/thdb/thdb128/thsk/tsk/thsk16/tsk16/tsk8; moe_mm and moe_mm_split: t/th/th128/thr/thw)"
                 return false
             }
             fn_name = empty(fn_name) ? spec.name : fn_name
@@ -647,7 +649,8 @@ class MetalDispatch : AstStructureAnnotation {
         var seen_offs : table<string>
         for (bf in bufs) {
             fn.arguments |> emplace_new <| mk_builder_param(at, bf)
-            if (!empty(bf.off) && !key_exists(seen_offs, bf.off)) {
+            //! an @off that names a module global (`g_...`) is no param: the builder binds at the global's value
+            if (!empty(bf.off) && !key_exists(seen_offs, bf.off) && !starts_with(bf.off, "g_")) {
                 seen_offs |> insert(bf.off)
                 fn.arguments |> emplace_new <| new Variable(at = at, name := "{bf.off}", _type = const_t(qmacro_type(type<uint64>)))
             }

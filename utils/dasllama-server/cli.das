@@ -119,8 +119,9 @@ def private load_llm(rig : Rig; spec : string; var why : string&) : Model {
         let decline = gpu_resident_decline()
         note(empty(decline) ? "served whole from the GPU, the cache with it" : "served from the CPU with GPU rails: {decline}")
     }
-    if (!empty(rig.drafter)) {
-        let dpath = resolve_aux(rig, rig.drafter, "block drafter", why)
+    let pack_drafter = empty(rig.drafter) ? pack_block_drafter(path) : ""
+    if (!empty(pack_drafter) || (!empty(rig.drafter) && rig.drafter != BLOCK_DRAFTER_NONE)) {
+        let dpath = empty(pack_drafter) ? resolve_aux(rig, rig.drafter, "block drafter", why) : pack_drafter
         let refused = empty(dpath) ? "" : attach_block_drafter(m, dpath)
         if (!empty(refused)) {
             why = "the block drafter {dpath} is not attached: {refused}"

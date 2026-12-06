@@ -60,7 +60,8 @@ def main() : int {
         var queue = metal_new_command_queue(dev)
         let only = g_env_harness.rows8_probe
         for (entry in ["probe128", "probe_h_16x128", "probe_u8_16x16", "probe_i8_16x16", "probe_h_16x16", "probe32x32", "probe_u8_16x32", "probe_u8_16x64",
-                       "probe_h_16x32", "probe_h_16x64", "probe_i8_16x32", "probe_i8_16x64", "probe_u8_16x64n16"]) {
+                       "probe_h_16x32", "probe_h_16x64", "probe_i8_16x32", "probe_i8_16x64", "probe_u8_16x64n16",
+                       "probe_h_8x256n32", "probe_h_8x32n256", "probe_h_16x16n16"]) {
             continue if (!empty(only) && find(only, entry) < 0)
             dump(dev, queue, entry)
         }

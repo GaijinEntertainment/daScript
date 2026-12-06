@@ -141,11 +141,11 @@ def main {
             race_pair_ms(queue, 5, t16, t8, $(enc) {
                 sa = (sa + 1) % nslots
                 enc_attnd16_c_pso(enc, p16, bkh, bvh, bq, bpart_a, rt16[sa], 0ul, ka16, int64(heads), int64(nsgs), int64(nrows))
-                enc_attncombd_c_pso(enc, pc, bpart_a, by_a, rt16[sa], 0ul, kac, bsink, int64(heads), int64(nrows))
+                enc_attncombd_c_pso(enc, pc, bpart_a, by_a, 0ul, rt16[sa], 0ul, kac, bsink, int64(heads), int64(nrows))
             }, $(enc) {
                 sb = (sb + 1) % nslots
                 enc_attnd_q8_c_pso(enc, pq8, bk8, bk8, bv8, bv8, bq, bpart_b, rt8[sb], 0ul, kaq, int64(heads), int64(nsgs), int64(nrows))
-                enc_attncombd_c_pso(enc, pc, bpart_b, by_b, rt8[sb], 0ul, kac, bsink, int64(heads), int64(nrows))
+                enc_attncombd_c_pso(enc, pc, bpart_b, by_b, 0ul, rt8[sb], 0ul, kac, bsink, int64(heads), int64(nrows))
             })
             var note = ""
             race_envelope_ok(by_a, by_b, nrows * qd, note)
@@ -154,11 +154,11 @@ def main {
             race_pair_ms(queue, 5, t16b, t4, $(enc) {
                 sa = (sa + 1) % nslots
                 enc_attnd16_c_pso(enc, p16, bkh, bvh, bq, bpart_a, rt16[sa], 0ul, ka16, int64(heads), int64(nsgs), int64(nrows))
-                enc_attncombd_c_pso(enc, pc, bpart_a, by_a, rt16[sa], 0ul, kac, bsink, int64(heads), int64(nrows))
+                enc_attncombd_c_pso(enc, pc, bpart_a, by_a, 0ul, rt16[sa], 0ul, kac, bsink, int64(heads), int64(nrows))
             }, $(enc) {
                 sb = (sb + 1) % nslots
                 enc_attnd_tq4_c_pso(enc, ptq, bk4, bk4, bv4, bv4, bq, bpart_b, rt4[sb], 0ul, kaq, int64(heads), int64(nsgs), int64(nrows))
-                enc_attncombd_c_pso(enc, pc, bpart_b, by_b, rt4[sb], 0ul, kac, bsink, int64(heads), int64(nrows))
+                enc_attncombd_c_pso(enc, pc, bpart_b, by_b, 0ul, rt4[sb], 0ul, kac, bsink, int64(heads), int64(nrows))
             })
             let keys = double(nrows * depth)
             let gb16 = keys * double(kv_dim) * 2.0lf * 2.0lf / 1.0e9lf

@@ -108,6 +108,7 @@ struct FrontReq {
     method : string
     path : string
     body : string
+    arrived : int64         //! ref_time_ticks when the front took the request off the wire
     loopback : bool         //! the peer, its Host and its Origin all say loopback (the operator surface's gate)
     file_path : string      //! a multipart upload the front saved to a temp file
     form_format : string    //! the upload's `response_format` field
@@ -3450,6 +3451,7 @@ def private register_request(srv : FrontLink; writer : WriterRef;
     g_slots[g_cur].last_used = ref_time_ticks()
     set_writer_keepalive_timeout(srv, writer, LLM_WRITER_KEEPALIVE_MS)
     to_log(LOG_INFO, "[req {rid}] {prefix}: prompt={np} tok, stream={streaming}, max_new={max_new}\n")
+    req_path_said(rid)
     var wire <- StreamWire(writer = writer, streaming = streaming, include_usage = include_usage, is_chat = is_chat,
                            slot = g_cur, id = cid, created = created,
                            has_tools = tools_declared && tool_mode != ToolMode.none,
@@ -3626,12 +3628,29 @@ def private next_user_start(msgs_v : JsonValue?; start : int) : int {
     return -1
 }
 
+var private g_req_arrived = 0l    //!< when the front took the chat request the engine is handling off the wire; 0 = none
+var private g_req_us : int64[3]   //!< usec from then: at the handler's entry, after the JSON parse, after the render
+
+//! a chat request's path to its submit on one INFO line: the wait for the engine loop, the parse, the render with its
+//! tokenizing, the submit
+[cold_path]
+def private req_path_said(rid : int64) {
+    return if (g_req_arrived == 0l)
+    let now = int64(get_time_usec(g_req_arrived))
+    let ms = fixed_array(double(g_req_us[0]), double(g_req_us[1] - g_req_us[0]), double(g_req_us[2] - g_req_us[1]), double(now - g_req_us[2]))
+    to_log(LOG_INFO, "[req {rid}] path: {fmt(":.1f", double(now) / 1000.0lf)} ms from the wire to the queue - waited for the engine {fmt(":.1f", ms[0] / 1000.0lf)}, JSON {fmt(":.1f", ms[1] / 1000.0lf)}, render and tokenize {fmt(":.1f", ms[2] / 1000.0lf)}, submit {fmt(":.1f", ms[3] / 1000.0lf)}\n")
+    g_req_arrived = 0l
+}
+
 def private handle_chat(srv : FrontLink; req : FrontReq; writer : WriterRef) {
     if (reject_deferred_while_draining(srv, writer) || reject_while_benching(srv, writer)) {
         return
     }
+    g_req_arrived = req.arrived
+    g_req_us[0] = g_req_arrived != 0l ? int64(get_time_usec(g_req_arrived)) : 0l
     var perr = ""
     var js = read_json(req.body, perr)
+    g_req_us[1] = g_req_arrived != 0l ? int64(get_time_usec(g_req_arrived)) : 0l
     if (js == null) {
         bad_request(srv, writer, "invalid JSON: {perr}")
         return
@@ -4036,6 +4055,7 @@ def private handle_chat_tail(srv : FrontLink; writer : WriterRef; js : JsonValue
         }
         to_log(LOG_INFO, "/v1/chat/completions: {spec.kind} constraint armed\n")
     }
+    g_req_us[2] = g_req_arrived != 0l ? int64(get_time_usec(g_req_arrived)) : 0l
     var spans <- media_spans(prompt, refs)
     register_request(srv, writer, prompt, stop_ids, close, stop_strs, spans, params, max_new,
                      streaming, true, "chatcmpl",
@@ -7416,7 +7436,7 @@ def private front_forward(var req : HttpRequest?; var writer : HttpResponseWrite
     let path = "{req.path}"
     let slot = method == "POST" ? slot_path_id(path) : ""
     let row = empty(slot) ? route_row(path, method) : RouteRow(route = Route.slot_action)
-    var fr = FrontReq(kind = FrontKind.request, wid = wid, route = row.route,
+    var fr = FrontReq(kind = FrontKind.request, wid = wid, route = row.route, arrived = ref_time_ticks(),
         method = method, path = path, loopback = front_is_loopback(req), slot = slot)
     if (!empty(slot)) {
         fr.action = get_param(req, "action")
@@ -8177,6 +8197,22 @@ struct private SchedDefaults {
 
 var private g_sched_defaults = SchedDefaults()
 
+var private g_slot_prewarm = true      //!< a Metal-served slot prewarms a window at its load (`--prewarm`)
+var private g_slot_turn_close = true   //!< a paged slot closes a finished turn (`--turn-close`)
+var private g_slot_kv_fixed = true     //!< a slot states its context, sizing the device K/V once (`--kv-fixed`)
+
+//! The slot policies the config names, set ahead of `init_server`: the load-time prewarm, the finished turn's close and
+//! the device K/V sized once at the served context. Each is on where the config names none.
+def set_slot_policies(prewarm, turn_close, kv_fixed : bool) {
+    g_slot_prewarm = prewarm
+    g_slot_turn_close = turn_close
+    g_slot_kv_fixed = kv_fixed
+}
+
+//! The slot policies in force: (prewarm, turn_close, kv_fixed).
+def slot_policies() : tuple<prewarm : bool; turn_close : bool; kv_fixed : bool>
+    => (prewarm = g_slot_prewarm, turn_close = g_slot_turn_close, kv_fixed = g_slot_kv_fixed)
+
 //! Whether an unset `mtp` arms a slot: one stream whose decode runs on a GPU - the Metal flavor, or the whole-model driver on a Vulkan device (`backend_effective` "gpu:resident"), its routed experts on the card or summed on the host alike (the round wins at the NextN depth on both) - and whose catalog row lists the platform. On the CPU and on a slot the device serves in part, the verify round costs more than the accepted drafts return. Non-private: test_openai_server_mtp.das gates it.
 def mtp_auto_arms(streams : int64; on_metal : bool; backend_effective : string; platforms : string = "") : bool
     => streams == 1l && decodes_on_gpu(on_metal, backend_effective) && mtp_platform_listed(platforms, on_metal ? "metal" : "vulkan")
@@ -8288,8 +8324,39 @@ def private init_one_scheduler(var s : ModelSlot) {
         to_log(LOG_INFO, "dasllama-server: {s.name}: a recurrent model's checkpoints: up to {states} within {g_sched_defaults.prefix_state_bytes / 1048576l} MB\n")
     }
     s.sched <- create_scheduler(s.model, s_streams, g_sched_defaults.max_queue, s_chunk, s_pages, pfx, s_kv, spec, s_idle,
-                                states, g_sched_defaults.prefix_state_bytes, false)   //! the slot refusal names an unserved shape (`slot_card_refusal`)
+                                states, g_sched_defaults.prefix_state_bytes, false,   //! the slot refusal names an unserved shape (`slot_card_refusal`)
+                                g_slot_kv_fixed, g_slot_turn_close)   //! the slot's context is the one it serves: the device K/V is sized once at it
     slot_default_chunk(s)
+    if (g_slot_prewarm) {
+        slot_prewarm(s)
+    }
+}
+
+let private PREWARM_TEXT = "The lamp in the hall is on and the door to the garden is shut. "
+
+//! One full idle window, a three-row window and one step on a scratch session at a Metal-served slot's load: the buffers a
+//! window of that size takes, their wiring and the first-use work of each form are paid here, not by the first request
+def private slot_prewarm(var s : ModelSlot) {
+    return if (!s.model.metal_blob)
+    let rows = min(s.sched.idle_chunk_tokens, s.model.config.seq_len - 16l)
+    return if (rows < 16l)
+    let t0 = ref_time_ticks()
+    var ids <- encode(s.model, PREWARM_TEXT, true, false)
+    return if (empty(ids))
+    let unit = long_length(ids)
+    ids |> reserve(rows)
+    for (i in range64(unit, rows)) {
+        ids |> push(ids[1l + (i - 1l) % (unit - 1l)])
+    }
+    ids |> resize(rows)
+    var ses <- create_session(s.model, slot_kv_dtype(s.opts))
+    eval(s.model, ses, ids)
+    var tail <- [for (i in range(3)); ids[1 + i]]
+    eval(s.model, ses, tail)
+    var one <- [ids[1]]
+    eval(s.model, ses, one)
+    delete ses
+    to_log(LOG_INFO, "dasllama-server: {s.name}: prewarmed a {rows}-row window, a 3-row window and a step in {get_time_usec(t0) / 1000} ms\n")
 }
 
 //! Whether a GPU prefills a slot: the Metal flavor, or a Vulkan tier arm of either kind - what picks the slot's default chunk. Non-private: test_server_flags.das gates it.
@@ -8297,12 +8364,12 @@ def prefills_on_gpu(on_metal : bool; backend_effective : string) : bool
     => on_metal || backend_effective != "cpu"
 
 //! The prefill quantum's two sizes for a slot the backend `backend_effective` (and the Metal flavor) prefills: `chunk` while a
-//! stream decodes, `idle` while none does - the resident driver's own prompt window widens the idle chunk, any other backend
-//! takes the floor. Non-private: test_server_flags.das gates it.
+//! stream decodes, `idle` while none does - the Metal home's window or the resident driver's own prompt window widens the idle
+//! chunk, any other backend takes the floor. Non-private: test_server_flags.das gates it.
 def slot_chunk_defaults(on_metal : bool; backend_effective : string) : tuple<chunk : int64; idle : int64> {
     let on_gpu = prefills_on_gpu(on_metal, backend_effective)
-    let window = backend_effective == "gpu:resident" ? gpu_device_prefill_window() : 0l
-    return (chunk = chunk_default(on_gpu), idle = idle_chunk_default(on_gpu, window))
+    let window = on_metal ? METAL_IDLE_CHUNK_TOKENS : (backend_effective == "gpu:resident" ? gpu_device_prefill_window() : 0l)
+    return (chunk = chunk_default(on_gpu, on_metal), idle = idle_chunk_default(on_gpu, window))
 }
 
 //! A slot's unset chunk and idle chunk follow the backend that prefills THIS slot now. The scheduler's own default reads the

@@ -190,6 +190,7 @@ def test_embedding_gguf(t : T?) {
         t |> success(embedding_gguf(EMB_PATH), "Qwen3-Embedding carries <arch>.pooling_type")
         t |> success(!embedding_gguf(CHAT_PATH), "Qwen3-0.6B carries no pooling_type")
         t |> success(!embedding_gguf(path_join(models_dir(), "no-such-model.gguf")), "a missing file is not one")
+        t |> success(!embedding_gguf(models_dir()), "a directory is not one: a snapshot folder is no GGUF, and the sniff does not panic on it")
     }
 }
 

@@ -320,6 +320,56 @@ class MetalDflashWalkSoft : GkDflashWalk {
     }
 }
 
+//! the greedy walk landing each pick's confidence past the picks (`CONF`): the depth rule's input
+[metal_dispatch(name = "enc_dflash_walk_conf", pso = "g_df_pso_walk_conf", tgmem = "metal_dflash_walk_conf_msl_tgmem", tg = 256, grid = "1",
+    requires = "ka.pq0 % 2, ka.nq0 % 2")]
+class MetalDflashWalkConf : GkDflashWalk {
+    override CONF = true
+
+    [metal_kernel(name = "metal_dflash_walk_conf_msl")]
+    def metal_dflash_walk_conf {
+        walk_body()
+    }
+}
+
+//! the depth rule's arguments: the round's drafts, the confidences' first word of the ids, the cut (0 = every draft)
+struct public DflashDepthArgs {
+    nd : uint
+    cbase : uint
+    cut : float
+}
+
+//! The round's kept depth on the device: the verify's live rows - the anchor and the leading drafts whose confidences' running
+//! product stays at or above the cut, the first draft always - into `live[0]`
+[metal_dispatch(name = "enc_dflash_depth", pso = "g_df_pso_depth", tg = 32, grid = "1"),
+    arch(at="../ARCHITECTURE_GPU_MTP_ACCEPT.md#dflash-device-depth")]
+class MetalDflashDepth {
+    @ssbo @binding = 0 @role = "read" ids : array<uint>     //! the walk's ids, each pick's confidence as a float's bits from `ka.cbase`
+    @ssbo @binding = 1 @role = "write" live : array<uint>
+    @uniform @binding = 2 ka : DflashDepthArgs
+
+    [metal_kernel(name = "metal_dflash_depth_msl")]
+    def metal_dflash_depth {
+        if (gl_LocalInvocationID.x == 0u) {
+            var keep = ka.nd
+            if (ka.cut > 0.0) {
+                keep = 0u
+                var p = 1.0
+                var open = true
+                while (keep < ka.nd && open) {
+                    p *= uint_bits_to_float(ids[ka.cbase + keep])
+                    if (p < ka.cut) {
+                        open = false
+                    } else {
+                        keep++
+                    }
+                }
+            }
+            live[0] = 1u + max(keep, 1u)
+        }
+    }
+}
+
 //! the accept's arguments: the verify's `nr` rows, `vocab` logits a row
 struct public DflashAcceptArgs {
     nr : uint
@@ -327,8 +377,8 @@ struct public DflashAcceptArgs {
 }
 
 //! The greedy accept over the verify's rows: every lane reads n = the leading run where row r's pick equals the id row r + 1
-//! verified (r < nr - 1) and copies its element of row n's logits into `row`; the first lane lands n, row n's pick and every
-//! row's pick into `words`
+//! verified (r < the live rows - 1) and copies its element of row n's logits into `row`; the first lane lands n, row n's pick
+//! and every row's pick into `words`
 [metal_dispatch(name = "enc_dflash_accept", pso = "g_df_pso_accept", tg = 256, grid = "vocab/256", params = "vocab : int64")]
 class MetalDflashAccept {
     @ssbo @binding = 0 @role = "read" lg : array<float>      //! [nr][vocab] the verify's logits
@@ -337,12 +387,14 @@ class MetalDflashAccept {
     @ssbo @binding = 3 @role = "write" row : array<float>    //! [vocab] row n's logits
     @ssbo @binding = 4 @role = "write" words : array<uint>   //! [2 + nr] n, row n's pick, every row's pick
     @uniform @binding = 5 ka : DflashAcceptArgs
+    @ssbo @binding = 6 @role = "read" live : array<uint>     //! the round's live rows (`MetalDflashDepth`): the rows past them were never verified
 
     [metal_kernel(name = "metal_dflash_accept_msl")]
     def metal_dflash_accept {
         let gid = gl_GlobalInvocationID.x
+        let nr = min(ka.nr, live[0])
         var n = 0u
-        while (n + 1u < ka.nr && pick[n] == ids[n + 1u]) {
+        while (n + 1u < nr && pick[n] == ids[n + 1u]) {
             n++
         }
         if (gid < ka.vocab) {
@@ -370,6 +422,8 @@ var private g_df_pso_topk_merge : MetalComputePipeline?
 var private g_df_pso_walk : MetalComputePipeline?
 var private g_df_pso_walk_soft : MetalComputePipeline?
 var private g_df_pso_accept : MetalComputePipeline?
+var private g_df_pso_walk_conf, g_df_pso_depth : MetalComputePipeline?   //! the depth rule's pair: the walk landing confidences, the kept depth
+var private g_df_cut = 0.0   //! the next held greedy round's cut (`df_depth_cut`)
 var private g_df_tried = false
 var private g_df_select = g_env_metal.dflash_select   //! the device selector serves where the drafter's shapes let it
 var private g_df_soft = g_env_metal.dflash_soft_pick   //! ... and draws a sampled round's drafts
@@ -441,6 +495,7 @@ struct private DflashGpu {
     sel_ns : MetalBuffer?
     sel_args : GkDflashWalkArgs
     sel_ok : bool           //! the device selector serves this drafter's shapes
+    blive : MetalBuffer?        //! [1] a held pass's kept depth: its verify's live rows (`MetalDflashDepth`)
     bacc_words : MetalBuffer?   //! [nblock + 2] the device accept's landing: the count, the next anchor, every row's pick
     bacc_row : MetalBuffer?     //! [vocab] ... the committed row's logits
     pends : DflashPend[DF_PEND_SLOTS]   //! the staged commits, a session a slot
@@ -457,6 +512,8 @@ struct private DflashGpu {
     u_rank : MetalBuffer?
     u_fcn : MetalBuffer?    //! fc's input width, ncap * dim
     u_vocab : MetalBuffer?
+    cls : int64             //! the classifier rows a device-selected pass scores: the draft cut (`metal_draft_rows`, read at the attach)
+    u_cls : MetalBuffer?    //! ... as a uniform, `u_vocab` itself where the cut is the vocabulary
     u_eps : MetalBuffer?
     u_act : MetalBuffer?    //! 0: the fused gate's silu
     u_escale : MetalBuffer?
@@ -475,6 +532,8 @@ struct private DflashGpu {
     soft : int64            //! ... that drew a sampled round's drafts
     accepts : int64         //! the verifies that landed the accept on the device
     ahead : int64           //! the held passes only `g_df_ahead` held: a sampled round's, or a late verify's
+    depth_rows : int64      //! the live rows the depth rule kept over `depth_rounds` held rounds
+    depth_rounds : int64
 }
 
 var private g_df : DflashGpu
@@ -525,6 +584,14 @@ def public set_metal_verify_ahead(level : int) {
 }
 
 def public get_metal_verify_ahead : int => g_df_ahead
+
+//! the depth rule's held rounds and the live rows it kept over them, since the attach
+def public metal_dflash_depth_stats : tuple<rounds : int64; rows : int64> => (rounds = g_df.depth_rounds, rows = g_df.depth_rows)
+
+//! the next held greedy round's cut (`DflashDeviceSeams.depth_cut`)
+def private df_depth_cut(cut : float) {
+    g_df_cut = cut
+}
 
 //! the pass's and the commits' weight sites encoded over a plane of format `fmt`, since the attach
 def public metal_dflash_sites(fmt : KqFmt) : int64 => g_df_sites[int(fmt)]
@@ -579,6 +646,9 @@ def private df_init : bool {
         g_df_pso_walk_soft = compile_stamp(metal_dflash_walk_soft_msl, soft_ok)
         var acc_ok = true
         g_df_pso_accept = compile_stamp(metal_dflash_accept_msl, acc_ok)
+        var depth_ok = true
+        g_df_pso_walk_conf = compile_stamp(metal_dflash_walk_conf_msl, depth_ok)
+        g_df_pso_depth = compile_stamp(metal_dflash_depth_msl, depth_ok)
     }
     return g_df_pso_conv != null && g_df_pso_qkn != null && g_df_pso_attn_tile != null && g_df_pso_attn_merge != null
 }
@@ -632,7 +702,7 @@ def private df_accepts : bool => g_df_accept && g_df_pso_accept != null && g_df.
 def private df_encode_accept(enc : MetalComputeEncoder?; blog, bvarg, ids : MetalBuffer?; nr : int64) {
     var g & = g_df
     var ka = DflashAcceptArgs(nr = uint(nr), vocab = uint(g.vocab))
-    enc_dflash_accept(enc, blog, bvarg, ids, g.bacc_row, g.bacc_words, ka, g.vocab)
+    enc_dflash_accept(enc, blog, bvarg, ids, g.bacc_row, g.bacc_words, ka, g.blive, g.vocab)
     g.accepts++
 }
 
@@ -650,7 +720,7 @@ def private df_release(var g : DflashGpu) {
     g_df_held_soft = false
     metal_verify_accept_unregister()
     metal_verify_early_land_unregister()
-    release_handles(g.bacc_words, g.bacc_row)
+    release_handles(g.bacc_words, g.bacc_row, g.blive)
     release_handles(g.binvf, g.btok, g.bx, g.bhn, g.bhc, g.bdyn)
     release_handles(g.bq, g.bk, g.bv, g.batt, g.bo, g.boc)
     release_handle(g.btp)
@@ -667,6 +737,10 @@ def private df_release(var g : DflashGpu) {
     g.sel_nq = null
     g.sel_ok = false
     release_handles(g.u_d, g.u_projw, g.u_qd, g.u_kvd, g.u_hidden, g.u_rank)
+    if (g.u_cls != g.u_vocab) {
+        release_handle(g.u_cls)
+    }
+    g.u_cls = null
     release_handles(g.u_fcn, g.u_vocab, g.u_eps, g.u_act, g.u_escale)
     for (u in g.u_tot) {
         metal_release(u)
@@ -729,6 +803,14 @@ def private df_plane(dr : DflashDrafter; base : void?; bytes : uint64) : MetalBu
     return unsafe(metal_new_buffer_no_copy_untracked(g_dev, base, (bytes + 16383ul) & ~16383ul))
 }
 
+//! the classifier's rows at the attach: the vocabulary, the device-selected pass's draft cut, and each as a uniform
+def private df_ready_vocab(var g : DflashGpu; vocab : int64) {
+    g.vocab = vocab
+    g.cls = metal_draft_rows(vocab)
+    g.u_vocab = ubuf_u32(uint(vocab))
+    g.u_cls = g.cls < vocab ? ubuf_u32(uint(g.cls)) : g.u_vocab
+}
+
 //! the Metal arm's attach: the image's planes bound as stored, the pass's buffers made; "" = ready, else the refusal - which
 //! fails the attach, and under the Metal mode panics naming it: the drafter's pass never moves to the CPU in its place
 [cold_path]
@@ -748,7 +830,7 @@ def private df_ready(t : Model; dr : DflashDrafter) : string {
     let ncap = length(dr.target_layers)
     let f4 = 4ul
     g.plain = !dr.v2
-    g.vocab = t.config.vocab_size
+    df_ready_vocab(g, t.config.vocab_size)
     let kq_ok = df_bind_planes(dr, g)
     g.binvf = metal_new_buffer(g_dev, uint64(dr.hs / 2l) * f4)
     unsafe {
@@ -781,7 +863,6 @@ def private df_ready(t : Model; dr : DflashDrafter) : string {
     g.u_hidden = ubuf_u32(uint(dr.hidden))
     g.u_rank = ubuf_u32(uint(dr.rank))
     g.u_fcn = ubuf_u32(uint(ncap) * uint(d))
-    g.u_vocab = ubuf_u32(uint(g.vocab))
     g.u_eps = ubuf_f32(dr.eps)
     g.u_act = ubuf_u32(0u)
     g.u_escale = ubuf_f32(t.config.embed_scale)
@@ -851,12 +932,16 @@ def private df_ready_select(dr : DflashDrafter; var g : DflashGpu) : bool {
     return false if (g_df_pso_topk_slices == null || g_df_pso_topk_merge == null || g_df_pso_walk == null
         || dr.topk > int64(DFLASH_SEL_K) || dr.rank > int64(DFLASH_SEL_RANK) || dr.topk * dr.rank > int64(DFLASH_SEL_PRODS))
     let nd = max(dr.nblock, DF_JOINT_ROWS)   //! a joint pass's draft rows over every stream
-    g.sel_nsl = gk_dflash_topk_slices(g.vocab)
+    g.sel_nsl = gk_dflash_topk_slices(g.cls)
     g.bcid = metal_new_buffer(g_dev, uint64(nd * dr.topk * 4l))
     g.bcval = metal_new_buffer(g_dev, uint64(nd * dr.topk * 4l))
     g.bpid = metal_new_buffer(g_dev, uint64(nd * g.sel_nsl * dr.topk * 4l))
     g.bpval = metal_new_buffer(g_dev, uint64(nd * g.sel_nsl * dr.topk * 4l))
-    g.bids = metal_new_buffer(g_dev, uint64(2l * nd * 4l))
+    g.bids = metal_new_buffer(g_dev, uint64(2l * nd * 4l))   //! a stream's anchor and picks, then - under the depth rule - its picks' confidences
+    g.blive = metal_new_buffer(g_dev, 16ul)
+    unsafe {
+        reinterpret<uint?>(metal_buffer_contents(g.blive))[0] = 0xFFFFu   //! every row live until a held pass writes its depth
+    }
     g.bsq = metal_new_buffer(g_dev, uint64(nd * dr.topk * 4l))
     g.brng = metal_new_buffer(g_dev, 16ul)
     var p = sel_codebook(dr, g, dr.sel_prev)
@@ -921,6 +1006,7 @@ def public metal_dflash_shutdown {
     df_detach()
     release_handles(g_df_pso_conv, g_df_pso_qkn, g_df_pso_attn_tile, g_df_pso_attn_merge, g_df_pso_flash)
     release_handles(g_df_pso_topk_slices, g_df_pso_topk_merge, g_df_pso_walk, g_df_pso_walk_soft, g_df_pso_accept)
+    release_handles(g_df_pso_walk_conf, g_df_pso_depth)
     g_df_tried = false
 }
 
@@ -1556,8 +1642,9 @@ def private df_pass_args(dr : DflashDrafter; g : DflashGpu; tok, pos, rows, lo, 
 }
 
 //! the pass onto `enc`: the staged commit, the block's token rows off the trunk's table, the layers, the first `nd` draft rows
-//! normed, the trunk's classifier and the selector's projection over them
-def private df_encode_pass(enc : MetalComputeEncoder?; t : Model; dr : DflashDrafter; ring : DflashRing; pos, rows, nd, dlo : int64; var ka : GkDflashAttnArgs) {
+//! normed, the trunk's classifier (under the draft cut where `cut`) and the selector's projection over them
+def private df_encode_pass(enc : MetalComputeEncoder?; t : Model; dr : DflashDrafter; ring : DflashRing; pos, rows, nd, dlo : int64; var ka : GkDflashAttnArgs;
+                           cut : bool) {
     let g & = g_df
     let d = dr.dim
     df_encode_pending(enc, dr)
@@ -1565,20 +1652,23 @@ def private df_encode_pass(enc : MetalComputeEncoder?; t : Model; dr : DflashDra
     for (l in range64(dr.n_layers)) {
         df_encode_layer(enc, dr, g, ring, l, rows, pos, dlo, ka)
     }
-    df_encode_draft_rows(enc, t, dr, g.bx, uint64(d * 4l), nd)
+    df_encode_draft_rows(enc, t, dr, g.bx, uint64(d * 4l), nd, cut)
 }
 
 //! `nr` draft rows at `xoff` of `bx` normed, the trunk's classifier over them (row tiles past eight) and the selector's
 //! projection where the file carries one
-def private df_encode_draft_rows(enc : MetalComputeEncoder?; t : Model; dr : DflashDrafter; bx : MetalBuffer?; xoff : uint64; nr : int64) {
+def private df_encode_draft_rows(enc : MetalComputeEncoder?; t : Model; dr : DflashDrafter; bx : MetalBuffer?; xoff : uint64; nr : int64; cut : bool) {
     let g & = g_df
     enc_rms_b(enc, bx, xoff, fw(dr, dr.norm_off, dr.dim), g.bhn, g.u_d, g.u_eps, nr)
+    //! a device-selected pass scores the draft cut's rows, its logits rows `g.cls` wide; a pass landed for the host the vocabulary
+    let rows = cut && g.cls < g.vocab ? g.cls : 0l
+    let u_rows = rows > 0l ? g.u_cls : g.u_vocab
     if (nr > 8l) {
         metal_rows_tiled_scope() {
-            enc_block_cls_rows(enc, t, g.bhn, g.blog, g.u_d, g.u_vocab, nr)
+            enc_block_cls_rows(enc, t, g.bhn, g.blog, g.u_d, u_rows, nr, rows)
         }
     } else {
-        enc_block_cls_rows(enc, t, g.bhn, g.blog, g.u_d, g.u_vocab, nr)
+        enc_block_cls_rows(enc, t, g.bhn, g.blog, g.u_d, u_rows, nr, rows)
     }
     if (dr.v2) {
         df_mm(enc, g, dr.sel_h, g.bhn, g.bhsel, g.u_d, g.u_rank, dr.dim, dr.rank, nr)
@@ -1590,7 +1680,7 @@ def private df_encode_draft_rows(enc : MetalComputeEncoder?; t : Model; dr : Dfl
 //! at `temp` above 0 drawn off the LCG state in `brng` with each position's q into `bsq`
 def private df_encode_select(enc : MetalComputeEncoder?; g : DflashGpu; nd : int64; temp : float; ns : int64 = 1l; rows : int64 = 0l) {
     if (g.plain) {
-        enc_argmax_rows(enc, g.blog, g.bcid, g.u_vocab, ns * nd)
+        enc_argmax_two_pass(enc, g.blog, g.bcid, g.u_cls, ns * nd)
         return
     }
     df_encode_topk(enc, g, ns * nd)
@@ -1599,9 +1689,36 @@ def private df_encode_select(enc : MetalComputeEncoder?; g : DflashGpu; nd : int
     }
 }
 
+//! the depth rule serves: its pair built and the live rows' word made
+def private df_depth_on : bool => g_df_pso_walk_conf != null && g_df_pso_depth != null && g_df.blive != null
+
+//! a held pass's select over one stream: the walk - under a greedy round's cut the stamp landing each pick's confidence past the
+//! ids - then the kept depth into `blive`, the verify's live rows (every draft's where no cut stands or the walk is sampled)
+[arch(at="../ARCHITECTURE_GPU_MTP_ACCEPT.md#dflash-device-depth")]
+def private df_encode_select_held(enc : MetalComputeEncoder?; g : DflashGpu; nd : int64; temp : float) {
+    let cut = temp > 0.0 || g.plain || !df_depth_on() ? 0.0 : g_df_cut
+    if (cut <= 0.0) {
+        df_encode_select(enc, g, nd, temp)
+    } else {
+        df_encode_topk(enc, g, nd)
+        var wka = g.sel_args
+        wka.nd = uint(nd)
+        wka.temp = temp
+        wka.tbase = 0u
+        wka.rbase = 0u
+        wka.cbase = uint(nd + 1l)
+        let ps = g.sel_ps != null ? g.sel_ps : g.sel_pq
+        let ns = g.sel_ns != null ? g.sel_ns : g.sel_nq
+        enc_dflash_walk_conf(enc, g.btok, g.bhsel, g.bcid, g.bcval, g.sel_pq, g.sel_pq, ps, ps, g.sel_nq, g.sel_nq, ns, ns, g.bids, wka)
+    }
+    if (g.blive != null && g_df_pso_depth != null) {
+        enc_dflash_depth(enc, g.bids, g.blive, DflashDepthArgs(nd = uint(nd), cbase = uint(nd + 1l), cut = cut))
+    }
+}
+
 //! each of `rows` draft rows' top-k over its logits: a list a slice, the slices' lists merged
 def private df_encode_topk(enc : MetalComputeEncoder?; g : DflashGpu; rows : int64) {
-    var ka = gk_dflash_topk_args(g.vocab, int64(g.sel_args.k))
+    var ka = gk_dflash_topk_args(g.cls, int64(g.sel_args.k))
     enc_dflash_topk_slices(enc, g.blog, g.blog, g.bpid, g.bpval, ka.slices, g.sel_nsl * rows)
     enc_dflash_topk_merge(enc, g.bpval, g.bpid, g.bcid, g.bcval, ka.merge, rows)
 }
@@ -1687,8 +1804,8 @@ def private df_select(t : Model; dr : DflashDrafter; uid : uint64; tok, pos, row
     if ((greedy_hold || (g_df_ahead >= 1 && may_hold_ahead)) && (takes || late)) {
         let ts = ref_time_ticks()
         g_df_held = df_submit_cb() $(enc) {
-            df_encode_pass(enc, t, dr, ring, pos, rows, nd, dlo, ka)
-            df_encode_select(enc, g, nd, temp)
+            df_encode_pass(enc, t, dr, ring, pos, rows, nd, dlo, ka, true)
+            df_encode_select_held(enc, g, nd, temp)
         }
         g.passes++
         g.selected++
@@ -1700,12 +1817,12 @@ def private df_select(t : Model; dr : DflashDrafter; uid : uint64; tok, pos, row
             g.soft++
         }
         g_df_held_soft = soft
-        metal_verify_rows_on_device(g.bids, df_accepts(), late)
+        metal_verify_rows_on_device(g.bids, df_accepts(), late, g.blive)
         g_df_held_submit_us = int64(get_time_usec(ts))
         return DflashSelect.held
     }
     let ok = df_run_cb() $(enc) {
-        df_encode_pass(enc, t, dr, ring, pos, rows, nd, dlo, ka)
+        df_encode_pass(enc, t, dr, ring, pos, rows, nd, dlo, ka, true)
         df_encode_select(enc, g, nd, temp)
     }
     return DflashSelect.failed if (!ok)
@@ -1761,7 +1878,7 @@ def private df_select_joint(t : Model; dr : DflashDrafter; uids : array<uint64>;
                 enc_copy_row(enc, g.bx, uint64(d * 4l), g.bdx, uint64(b * nd * d * 4l), g.u_tot[nd], nd * d)
             }
         }
-        df_encode_draft_rows(enc, t, dr, g.bdx, 0ul, r_all)
+        df_encode_draft_rows(enc, t, dr, g.bdx, 0ul, r_all, true)
         df_encode_select(enc, g, nd, 0.0, ns, rows)
     }
     return false if (!ok)
@@ -1820,6 +1937,17 @@ def private df_land(var drafts : array<int64>; nd : int64; var rng : int4&; var 
         return -1.0lf
     }
     df_land_ids(g_df, drafts, nd)
+    if (g_df.blive != null && g_df_pso_depth != null) {   //! the drafts past the kept depth were never verified: the walk accepts none of them
+        var live = nd + 1l
+        unsafe {
+            live = int64(reinterpret<uint const?>(metal_buffer_contents(g_df.blive))[0])
+        }
+        for (r in range64(max(live - 1l, 1l), nd)) {
+            drafts[1l + r] = -1l
+        }
+        g_df.depth_rows += live
+        g_df.depth_rounds++
+    }
     if (soft) {
         df_land_soft(g_df, nd, rng, cids, qs)
     }
@@ -1845,7 +1973,7 @@ def private df_pass(t : Model; dr : DflashDrafter; uid : uint64; tok, pos, rows,
     let ring = df_ring(dr, uid)
     var ka = df_pass_args(dr, g, tok, pos, rows, lo, nctx)
     let ok = df_run_cb() $(enc) {
-        df_encode_pass(enc, t, dr, ring, pos, rows, nd, dlo, ka)
+        df_encode_pass(enc, t, dr, ring, pos, rows, nd, dlo, ka, false)
     }
     return false if (!ok)
     g.passes++
@@ -1859,6 +1987,8 @@ def private df_pass(t : Model; dr : DflashDrafter; uid : uint64; tok, pos, rows,
     }
     return true
 }
+
+let private DF_VERIFY_TILE = 8l   //! the rows a tile of the verify's eight-row products holds (`MetalRows8T`)
 
 //! the cands seam: the last waited pass's candidate lists of `nd` draft rows from row `at`, `k` a row - a DFlash file's
 //! rows' argmax in slot 0 (the rest empty, logit 0)
@@ -1886,7 +2016,8 @@ def private df_cands(nd, at, k : int64; var cids : array<int64>; var cvals : arr
 [init]
 def metal_dflash_init {
     register_dflash_device("metal", DflashDeviceSeams(lane = DFLASH_LANE_METAL, ready = @@df_ready, commit = @@df_commit, draft_pass = @@df_pass, selects = @@df_selects,
-        select_pass = @@df_select, land = @@df_land, drop = @@df_drop, detach = @@df_detach, cands = @@df_cands))
+        select_pass = @@df_select, land = @@df_land, drop = @@df_drop, detach = @@df_detach, cands = @@df_cands,
+        select_depth = true, depth_cut = @@df_depth_cut, verify_tile = DF_VERIFY_TILE))
     register_dflash_joint(@@df_select_joint)
     register_mtp_block_rounds("metal", MtpBlockRoundSeams(serves = @@df_joint_serves, seat_serves = @@metal_mtp_seat_shape_ok, rounds = @@df_rounds))
 }

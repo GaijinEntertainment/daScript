@@ -68,7 +68,7 @@ struct CommonArgs {
     @clarg_doc = "Weight serving mode: fp32 | q8 (default; file-format spellings serve natively under q8); fp32 = the exactness instrument: CPU home, weights widened at each load, no image"
     quant : string
 
-    @clarg_doc = "DFlash / DFlash2 block drafter GGUF: a path, or a file name under --models-dir. The model speculates through it on the Metal home - the drafter proposes a block of tokens, the model's own verify accepts a run of them"
+    @clarg_doc = "DFlash / DFlash2 block drafter - its GGUF or its checkpoint folder: a path, or a name under --models-dir. The model speculates through it on the Metal home - the drafter proposes a block of tokens, the model's own verify accepts a run of them. Unset, a model loaded from a checkpoint folder takes the `dflash2` folder inside it; `none` turns that off"
     drafter : string
 
     @clarg_doc = "KV cache codec: auto | f32 | f16 | q8_0 | tq4 (rotated 4-bit; needs pow2 head_size) (default auto: f16, or q8_0 on a CPU with no hardware half-float convert); under --gpu vulkan the whole-model driver holds its cache in the same codec for f16, q8_0 and tq4"

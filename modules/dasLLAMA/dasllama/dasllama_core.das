@@ -304,10 +304,18 @@ def generate_drafted(model : Model; var session : Session; prompt : array<int64>
 }
 
 def attach_block_drafter(model : Model; path : string) : string {
-    //! Attach the DFlash / DFlash2 block drafter GGUF at ``path`` to ``model``: "" where it attached, else why not
-    //! (logged). A scheduler created with ``mtp`` on then speculates through it, ``respond`` drafts its text turns,
-    //! and ``generate_drafted`` streams with it. One block drafter is attached a process: a second attach replaces it.
+    //! Attach the DFlash / DFlash2 block drafter at ``path`` (its GGUF, or its checkpoint folder) to ``model``: "" where it
+    //! attached, else why not (logged). A scheduler created with ``mtp`` on then speculates through it, ``respond`` drafts
+    //! its text turns, ``generate_drafted`` streams with it. One is attached a process: a second attach replaces it.
     return attach_block_drafter_(model, path)
+}
+
+let BLOCK_DRAFTER_NONE = "none"   //! the drafter name a tool reads as no block drafter, the model folder's own included
+
+def pack_block_drafter(model_path : string) : string {
+    //! The block drafter a model's own checkpoint folder ships: its ``dflash2`` folder where ``model_path`` is a
+    //! folder holding one, else "". The path ``attach_block_drafter`` takes.
+    return pack_block_drafter_(model_path)
 }
 
 def detach_block_drafter() {
@@ -911,6 +919,13 @@ def gpu_dn_room(n : int64) {
     //! a scheduler names its stream count before the first prefill, so no stream's deltanet state
     //! evicts under the batched step it rides. A driver with no such cache ignores it.
     gpu_dn_room_(n)
+}
+
+def gpu_kv_fixed_room(sessions : int64; rows : int64) {
+    //! State a serving context ahead of its sessions - ``sessions`` of them, each ``rows`` of K/V - so a driver whose device
+    //! K/V grows with a session (the Metal mirror) sizes it once; rooms add up (the widest rows, every session), a negative
+    //! ``sessions`` withdraws one stated before (a scheduler's delete does), and a driver with fixed regions ignores it.
+    gpu_kv_fixed_room_(sessions, rows)
 }
 
 def gpu_slot_capture(var st : dasllama_gpu_resident::GpuModelMarks) : string {

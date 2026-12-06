@@ -1171,7 +1171,10 @@ def private tile_attention_leg(t : T?; var m : Model; prompt, plain_ids : array<
 def private e2b_metal_twins(t : T?; var m : Model) {
     unsafe {   //! the cell captures the loaded trunk by reference
         t |> run("gemma-4-E2B, the sampled DFlash walks on the Metal device arm: the exact walk spends one draw a judged row and opens on the plain sampled walk's first id, a stop id, the rejection walks accept some and reject some, the device selector, verify-ahead and soft pick give the same stream") @capture(& m)(t : T ?) {
-            sampled_modes_walk(t, m, E2B_DRAFTER_FILE, device = true, tag = "E2B sampled metal", joint = true)
+            //! the device selector draws over the draft cut's rows, the host's walk over the vocabulary: uncut, one distribution
+            with_metal_draft_rows(0l) {
+                sampled_modes_walk(t, m, E2B_DRAFTER_FILE, device = true, tag = "E2B sampled metal", joint = true)
+            }
         }
         t |> run("gemma-4-E2B on the Metal device arm, over a prompt past one of the DFlash2 drafter's windows: the ring that grew its dense layer drafts id for id what a ring reserved that wide drafts, and with every layer held to the window the drafts differ") @capture(& m)(t : T ?) {
             dense_ring_leg(t, m, E2B_DRAFTER_FILE, "E2B Metal, the dense layer", METAL_DENSE_ITEMS, HOST_CTX, 1l, true)

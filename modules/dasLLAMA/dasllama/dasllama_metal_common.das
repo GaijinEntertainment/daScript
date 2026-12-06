@@ -12,9 +12,11 @@ require daslib/strings_boost   // split: the kernel knockout's fragment list
 require dasllama/dasllama_env  // the g_env_* knob globals ([EnvConfig] declarations; ENVIRONMENT.md is generated from them)
 require metal/das_metal_boost
 require dasllama/dasllama_common
+require dasllama/dasllama_qsa   // qsa_host_keys, qsa_pool_halves: a slice's indexer keys between its planes and the session's host rows
 require dasllama/dasllama_gpu_tier   // set_moe_gpu_dn_room_hook: the scheduler's stream count reaches the mirror cache
 require dasllama/dasllama_math
 require dasllama/dasllama_gpu_math   // kv_ring_row / kv_ring_runs: a mirror position's row, a span's runs
+require dasllama/dasllama_gpu_knee   // vk_draft_rows_of: the draft cut's rule, one for both GPU homes
 require dasllama/dasllama_kv_codec  // tq4_fill_signs — GPU and CPU must share the exact sign vector
 require dasllama/dasllama_layout   // METAL_KQ_SCALE_ROW, kq_scale_d_tail: a K-quant scale plane's Metal form
 require dasllama/dasllama_metal_shapes public   // the extracted portable shape gates — re-exported so the driver family keeps its names
@@ -141,7 +143,10 @@ struct KVMirror {
     tick : int64          // LRU stamp
     koff : uint64         // arena byte offset of the K plane (n_layers slabs of cap_rows rows)
     voff : uint64         // ... and the V plane (koff + bytes/2 — one slice carries both)
-    bytes : uint64        // slice size (k + v planes)
+    bytes : uint64        // slice size (k + v planes, the indexer's planes behind them)
+    qsa : bool            //! the slice holds an indexer model's key planes
+    qoff : uint64         //! ... the raw keys', a slot after a slot of `cap_rows` positions
+    qpool : uint64        //! ... and the pooled keys', a slot after a slot of the positions' blocks
 }
 
 var @scratch g_mirrors : table<uint64; KVMirror>   // per-session mirrors; hot [] after key_exists is a hit
@@ -242,6 +247,10 @@ var g_pso_moe_router_b : MetalComputePipeline?   // position-blocked router / f3
 
 var g_pso_argmax : MetalComputePipeline?
 var g_pso_argmax_rows : MetalComputePipeline?   // the same-slab verify's per-row accept-walk argmax
+var g_pso_argmax_slices : MetalComputePipeline?   //!< the two-pass argmax: a row's vocab folded a slice a threadgroup
+var g_pso_argmax_merge : MetalComputePipeline?    //!< ... and the slices folded a row
+var g_argmax_pv : MetalBuffer?   //!< the slices' maxima, `ARGMAX_PART_ROWS` rows of them
+var g_argmax_pi : MetalBuffer?   //!< ... and the ids holding them
 var g_pso_copy_row : MetalComputePipeline?   // zero-copy logits: staging row -> wrapped session storage
 var g_pso_emb : MetalComputePipeline?
 var g_pso_emb_kq_k4 : MetalComputePipeline?     //! the token-table gather, one stamp a superblock format
@@ -275,7 +284,9 @@ var g_pso_emb_b32_mlx4b : MetalComputePipeline?
 var g_pso_emb_b32_mlx8b : MetalComputePipeline?
 var g_pso_emb_b32_mlx6b : MetalComputePipeline?
 var g_pso_moe_router : MetalComputePipeline?   // MoE (Wave C): router GEMV over the fp32 slab
-var g_pso_moe_router_n : MetalComputePipeline?   //! ... over the residual stream, x normed in the prologue (the fat chain's router)
+var g_pso_moe_router_half : MetalComputePipeline?     //!< a routed layer's router off its f16 rows, x rounded to a half
+var g_pso_moe_router_half_n : MetalComputePipeline?   //!< ... over the residual stream, x normed in the prologue (the fat chain's router)
+var g_pso_moe_router_half_b : MetalComputePipeline?   //!< ... position-blocked (the window's router off the tile)
 var g_pso_moe_select : MetalComputePipeline?   // softmax + top-k + renorm (one simdgroup)
 var g_pso_moe_select_512 : MetalComputePipeline?   // the 16-deep ladder past 256 experts
 var g_pso_moe_select_ds : MetalComputePipeline?   //! the select with the per-expert down scales (gemma-4)
@@ -294,6 +305,8 @@ var g_pso_moe_kq_iq4xs : MetalComputePipeline?
 var g_pso_moe_gu_iq4xs : MetalComputePipeline?     //! the fat chain's routed gate + up + act
 var g_pso_moe_down2_iq4xs : MetalComputePipeline?  //! ... and its routed down + shared down + combine onto the stream
 var g_pso_moe_union, g_pso_moe_gu_union_iq4xs, g_pso_moe_dn_union_iq4xs, g_pso_moe_down2p_iq4xs : MetalComputePipeline?   //! the rows' expert union and its pair
+var g_pso_moe_tiles, g_pso_moe_dn_tiles_mlx4b : MetalComputePipeline?   //! the routed down's row tiles: their list's pass and the mlx4b down over them
+var g_pso_moe_gu_mlx4b_live : MetalComputePipeline?   //! the fused gate and up under a step's live rows
 var g_pso_moe_down2_iq4nl32 : MetalComputePipeline?          //! the iq4nl32 routed down's four stamps: the shared down iq4nl32 or q8, landed on the row or into the hc streams
 var g_pso_moe_down2_iq4nl32_hc : MetalComputePipeline?
 var g_pso_moe_down2_iq4nl32_shq8 : MetalComputePipeline?
@@ -520,6 +533,7 @@ var g_pso_hc_lo : MetalComputePipeline?        // ... silu(lo / hc) on the low-r
 var g_pso_hc_init : MetalComputePipeline?      // ... the wide residual rows as hc copies of the embed rows
 var g_pso_cat2 : MetalComputePipeline?         //! the MTP head's [a ; b] eh_proj input rows
 var g_pso_hc_mix : MetalComputePipeline?       // ... the sigmoid-gated stream mean
+var g_pso_hc_mix_h : MetalComputePipeline?     //! ... storing the block input rows' f16 twin beside them
 var g_pso_hc_combine : MetalComputePipeline?   // ... the scatter of a block output into the streams
 var g_pso_hc_stream_mean : MetalComputePipeline?   //! ... the streams' plain mean: the layer output rows the block drafter reads
 var g_pso_ple_gate : MetalComputePipeline?     // the n-gram side input's per-stream gate + conv-input row
@@ -539,6 +553,74 @@ var g_pso_kq_fat_iq4xs : MetalComputePipeline?      //! the fat-threadgroup fami
 var g_pso_kq_fat_iq4xs_n : MetalComputePipeline?
 var g_pso_kq_fat_iq4xs_a : MetalComputePipeline?
 var g_pso_kq_fat_iq4xs_nx : MetalComputePipeline?
+var g_pso_kq_fat_iq3s4 : MetalComputePipeline?
+var g_pso_kq_fat_iq3s4_n : MetalComputePipeline?
+var g_pso_kq_fat_iq3s4_a : MetalComputePipeline?
+var g_pso_kq_fat_iq3s4_nx : MetalComputePipeline?
+var g_pso_kq_fat_iq4nl : MetalComputePipeline?
+var g_pso_kq_fat_iq4nl_n : MetalComputePipeline?
+var g_pso_kq_fat_iq4nl_a : MetalComputePipeline?
+var g_pso_kq_fat_iq4nl_nx : MetalComputePipeline?
+var g_pso_kq_fat_q40 : MetalComputePipeline?
+var g_pso_kq_fat_q40_n : MetalComputePipeline?
+var g_pso_kq_fat_q40_a : MetalComputePipeline?
+var g_pso_kq_fat_q40_nx : MetalComputePipeline?
+var g_pso_kq_fat_nv4 : MetalComputePipeline?
+var g_pso_kq_fat_nv4_n : MetalComputePipeline?
+var g_pso_kq_fat_nv4_a : MetalComputePipeline?
+var g_pso_kq_fat_nv4_nx : MetalComputePipeline?
+var g_pso_kq_fat_k4 : MetalComputePipeline?
+var g_pso_kq_fat_k4_n : MetalComputePipeline?
+var g_pso_kq_fat_k4_a : MetalComputePipeline?
+var g_pso_kq_fat_k4_nx : MetalComputePipeline?
+var g_pso_kq_fat_k5 : MetalComputePipeline?
+var g_pso_kq_fat_k5_n : MetalComputePipeline?
+var g_pso_kq_fat_k5_a : MetalComputePipeline?
+var g_pso_kq_fat_k5_nx : MetalComputePipeline?
+var g_pso_kq_fat_k6 : MetalComputePipeline?
+var g_pso_kq_fat_k6_n : MetalComputePipeline?
+var g_pso_kq_fat_k6_a : MetalComputePipeline?
+var g_pso_kq_fat_k6_nx : MetalComputePipeline?
+var g_pso_kq_fat_k3 : MetalComputePipeline?
+var g_pso_kq_fat_k3_n : MetalComputePipeline?
+var g_pso_kq_fat_k3_a : MetalComputePipeline?
+var g_pso_kq_fat_k3_nx : MetalComputePipeline?
+var g_pso_kq_fat_k2 : MetalComputePipeline?
+var g_pso_kq_fat_k2_n : MetalComputePipeline?
+var g_pso_kq_fat_k2_a : MetalComputePipeline?
+var g_pso_kq_fat_k2_nx : MetalComputePipeline?
+var g_pso_q8_fat : MetalComputePipeline?
+var g_pso_q8_fat_n : MetalComputePipeline?
+var g_pso_q8_fat_a : MetalComputePipeline?
+var g_pso_q8_fat_nx : MetalComputePipeline?
+var g_pso_kq_fat_mlx4 : MetalComputePipeline?
+var g_pso_kq_fat_mlx4_n : MetalComputePipeline?
+var g_pso_kq_fat_mlx4_a : MetalComputePipeline?
+var g_pso_kq_fat_mlx4_nx : MetalComputePipeline?
+var g_pso_kq_fat_mlx8 : MetalComputePipeline?
+var g_pso_kq_fat_mlx8_n : MetalComputePipeline?
+var g_pso_kq_fat_mlx8_a : MetalComputePipeline?
+var g_pso_kq_fat_mlx8_nx : MetalComputePipeline?
+var g_pso_kq_fat_mlx4b : MetalComputePipeline?
+var g_pso_kq_fat_mlx4b_n : MetalComputePipeline?
+var g_pso_kq_fat_mlx4b_a : MetalComputePipeline?
+var g_pso_kq_fat_mlx4b_nx : MetalComputePipeline?
+var g_pso_kq_fat_mlx8b : MetalComputePipeline?
+var g_pso_kq_fat_mlx8b_n : MetalComputePipeline?
+var g_pso_kq_fat_mlx8b_a : MetalComputePipeline?
+var g_pso_kq_fat_mlx8b_nx : MetalComputePipeline?
+var g_pso_rg_mlx4_n : MetalComputePipeline?
+var g_pso_rg_mlx4_a : MetalComputePipeline?
+var g_pso_rg_mlx4_nx : MetalComputePipeline?
+var g_pso_rg_mlx8_n : MetalComputePipeline?
+var g_pso_rg_mlx8_a : MetalComputePipeline?
+var g_pso_rg_mlx8_nx : MetalComputePipeline?
+var g_pso_rg_mlx4b_n : MetalComputePipeline?
+var g_pso_rg_mlx4b_a : MetalComputePipeline?
+var g_pso_rg_mlx4b_nx : MetalComputePipeline?
+var g_pso_rg_mlx8b_n : MetalComputePipeline?
+var g_pso_rg_mlx8b_a : MetalComputePipeline?
+var g_pso_rg_mlx8b_nx : MetalComputePipeline?
 var g_pso_kq_iq3s4 : MetalComputePipeline?
 var g_pso_kq_mvb2_iq3s4 : MetalComputePipeline?
 var g_pso_kq_mvb4_iq3s4 : MetalComputePipeline?
@@ -753,6 +835,16 @@ var g_pso_attndx16 : MetalComputePipeline?   // ... and its head-of-512 pair
 var g_pso_attndx32 : MetalComputePipeline?
 var g_pso_attn_tile16 : MetalComputePipeline?   //! the tile form of the fused attention; null where it failed to build (the fused form serves)
 var g_pso_attn_tilepk16 : MetalComputePipeline? //! ... and its packed stamp, null likewise
+var g_pso_attn_all16 : MetalComputePipeline?    //! the all-queries form of a step's attention; null where it failed to build (the tile or fused form serves)
+var g_pso_attn_all_q : MetalComputePipeline?    //! ... and its Q table's pass
+var g_attn_all_ok = false                       //! ... both built and the form's probe passed on this box
+var g_pso_attn_gather16 : MetalComputePipeline? //! the attention over a row's QSA pick list (`MetalSqAttnGatherF16`); null where it failed to build
+var g_pso_attn_gather128 : MetalComputePipeline? //! ... at a head of 128 (`MetalSqAttnGather128F16`)
+var g_pso_attn_gather_q : MetalComputePipeline?  //! ... and their Q table's pass (`MetalSqAttnGatherQ`)
+var g_pso_qsa_proj, g_pso_qsa_key, g_pso_qsa_query, g_pso_qsa_score, g_pso_qsa_select : MetalComputePipeline?   //! the QSA indexer's kernels; null where one failed to build
+var g_pso_qsa_score_mt : MetalComputePipeline?   //! the indexer's scores on the matrix unit (`MetalQsaScoreMt`)
+var g_qsa_score_mt_ok = false                    //! ... built and its probe passed on this box
+var g_pso_qsa_select_bits : MetalComputePipeline?   //! the indexer's picks as bit masks (`MetalQsaSelectBits`), the window's masked flash's
 var g_pso_attnd_q8 : MetalComputePipeline?   // the block-codec twins, a head of 64, 96 or 128 ...
 var g_pso_attnd_tq4 : MetalComputePipeline?
 var g_pso_attndw_q8 : MetalComputePipeline?   // ... of 256 ...
@@ -773,7 +865,7 @@ var g_pso_kv_rows_tq4 : MetalComputePipeline?   //! the same into a tq4 mirror
 var g_pin : table<uint64>
 
 def arena_alloc(size : uint64) : int64 {
-    let sz = (size + 15ul) & ~15ul   // 16B-align every slice (buffer binds at byte offsets)
+    let sz = (size + ROUTE_STEP_BYTES - 1ul) & ~(ROUTE_STEP_BYTES - 1ul)   //! every slice starts on a route step
     for (i in range(length(g_arena_free))) {
         if (g_arena_free[i].size >= sz) {
             let off = g_arena_free[i].off
@@ -1164,18 +1256,32 @@ def residency_note(buf : MetalBuffer?) {
     metal_residency_set_add_buffer(g_rset, buf)
     g_rset_seen[key] = true
     g_rset_count++
+    g_rset_pending++
     g_rset_dirty = true
 }
 
 //! Driver-entry hook: commit+request any pending adds. Cheap when clean.
+var private g_rset_pending = 0   //!< buffers noted since the last commit
+
+//! a residency commit of a millisecond or more, on one INFO line
+[cold_path]
+def private residency_commit_said(nbuf : int; us : int64) {
+    if (g_env_gpu.gpu_prof && us >= 1000l) {
+        to_log(LOG_INFO, "dasLLAMA metal residency: committed {nbuf} new buffer(s) in {fmt(":.1f", double(us) / 1000.0lf)} ms\n")
+    }
+}
+
 def residency_flush {
     if (!residency_ensure()) {
         return
     }
     if (g_rset_dirty) {
+        let t0 = ref_time_ticks()
         metal_residency_set_commit(g_rset)
         metal_residency_set_request(g_rset)
         g_rset_dirty = false
+        residency_commit_said(g_rset_pending, int64(get_time_usec(t0)))
+        g_rset_pending = 0
     }
     if (g_env_metal.heartbeat_s > 0) {
         // keep-alive kick: a requested set still un-wires over a long CPU-only window, and the
@@ -1440,6 +1546,13 @@ def plane_of(dev : MetalDevice?; t : Model; plane : array<auto(TT)>; off : int64
         return (buf = plane_buffer(dev, addr<void?>(plane[0]), uint64(long_length(plane) * esz), t.image_map != null),
                 boff = uint64(off * esz))
     }
+}
+
+//! Layer `l`'s router rows in the blob's halves plane (`t.router16blob`): the plane's buffer and the layer's row base in elements -
+//! the experts' rows, then the shared expert's gate row where the model has one
+def router_rows_of(dev : MetalDevice?; t : Model; l : int64) : tuple<buf : MetalBuffer?; woff : uint> {
+    let bw = plane_of(dev, t, t.router16blob, router_half_at(t.config, l))
+    return (buf = bw.buf, woff = uint(bw.boff / 2ul))
 }
 
 //! The native-MXFP4 expert planes (gpt-oss) + one stack's byte offsets within them: nibble
@@ -1721,19 +1834,151 @@ def mirror_ring_pieces(t : Model; l, lo, hi : int64; blk : block<(p0, n, slot : 
     kv_ring_runs(lo, hi, mirror_ring(t, l), blk)
 }
 
-// the slice mirror_prepare would build for (s, pos): chunked high-water cap (pow2 from 256,
-// never past the session's own seq cap; a ring holds its own rows) and the K/V plane sizes
-def private mirror_slice_shape(t : Model; s : Session; needed : int64) : tuple<cap : int64; kbytes : uint64; vbytes : uint64> {
+var private g_metal_qsa = true
+
+//! A/B seat: off, an indexer layer attends to every key and its slices hold no indexer planes
+def public set_metal_qsa(on : bool) {
+    g_metal_qsa = on
+}
+
+var g_metal_qsa_score_mt = g_env_metal.qsa_score_mt
+var g_qsa_score_mt_served = 0l
+
+//! A/B seat: off, every indexer score dispatch takes the stamp (`MetalQsaScore`) where the box has the matrix-unit form
+def public set_metal_qsa_score_mt(on : bool) {
+    g_metal_qsa_score_mt = on
+}
+
+//! the indexer score dispatches the matrix-unit form encoded since load (the form's witness)
+def public metal_qsa_score_mt_served : int64 => g_qsa_score_mt_served
+
+var g_metal_hc_router_tile = g_env_metal.hc_router_tile
+
+//! A/B seat: off, a hyper-connection window keeps its router sites' GEMVs - the half router GEMV, the shared expert's convert,
+//! the deltanet beta and alpha GEMVs - and both mixers' sites convert their block input rows themselves
+def public set_metal_hc_router_tile(on : bool) {
+    g_metal_hc_router_tile = on
+}
+
+var g_metal_qsa_proj_tile = g_env_metal.qsa_proj_tile
+var g_qsa_proj_tile_served = 0l
+
+//! A/B seat: off, a hyper-connection window's indexer projection keeps the per-segment GEMV (`MetalQsaProj`) off the half tile
+def public set_metal_qsa_proj_tile(on : bool) {
+    g_metal_qsa_proj_tile = on
+}
+
+//! the window indexer projections the half tile encoded since load (the form's witness)
+def public metal_qsa_proj_tile_served : int64 => g_qsa_proj_tile_served
+
+var g_metal_qsa_mask = g_env_metal.qsa_mask
+var g_qsa_mask_served = 0l
+
+//! A/B seat: off, a window's indexer rows past the dense line attend over their pick lists through the gather at every depth,
+//! none through the masked flash
+def public set_metal_qsa_mask(on : bool) {
+    g_metal_qsa_mask = on
+}
+
+def public get_metal_qsa_mask : bool => g_metal_qsa_mask
+
+//! the window segments the masked flash encoded since load (the form's witness)
+def public metal_qsa_mask_served : int64 => g_qsa_mask_served
+
+var g_metal_moe_rem_wide = g_env_metal.moe_rem_wide
+var g_moe_rem_wide_served = 0l
+
+//! A/B seat: off, the routed tall pair's remainder rides the THR stamp (its 32-row tiles) on every format, none the wide
+//! stamp
+def public set_metal_moe_rem_wide(on : bool) {
+    g_metal_moe_rem_wide = on
+}
+
+def public get_metal_moe_rem_wide : bool => g_metal_moe_rem_wide
+
+//! the routed remainder dispatches the wide stamp encoded since load (the form's witness)
+def public metal_moe_rem_wide_served : int64 => g_moe_rem_wide_served
+
+//! whether the Metal home serves a model's QSA indexer over a mirror of these codecs: the indexer kernels built, the projection
+//! halves in the blob, an f16 mirror, a key of whole 32-lanes
+[arch(at="../ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa")]
+def metal_qsa_on(t : Model; kdt, vdt : KVDtype) : bool {
+    let c = t.config
+    return (g_metal_qsa && c.indexer_ratio > 0l && kdt == KVDtype.f16 && vdt == KVDtype.f16 && !empty(t.qsa16blob)
+        && c.indexer_head_size % 32l == 0l && g_pso_qsa_select != null && g_pso_attn_gather16 != null)
+}
+
+//! the whole blocks `cap` positions make: a slot's rows in the pooled plane
+def qsa_blocks_of(c : Config; cap : int64) : int64 => cap / c.indexer_ratio
+
+//! a row's scores over rows whose deepest sees `keys` positions: its seen blocks and one more, to a whole 32
+[arch(at="../ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa")]
+def qsa_score_cap(c : Config; keys : int64) : int64 => (keys / c.indexer_ratio + 32l) / 32l * 32l
+
+//! a row's words in the pick lists: the count, the kept blocks and the unfinished one, to a whole 16
+[arch(at="../ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa")]
+def qsa_list_words(c : Config) : int64 => (c.indexer_top_k / c.indexer_ratio + 2l + 15l) / 16l * 16l
+
+//! the bytes of a slice's indexer planes at `cap` rows: the raw keys, then the pooled keys; none where no indexer is served
+def private mirror_qsa_bytes(t : Model; s : Session; cap : int64) : tuple<raw : uint64; pool : uint64> {
+    return (raw = 0ul, pool = 0ul) if (!metal_qsa_on(t, s.kv_dtype_k, s.kv_dtype_v))
+    let c = t.config
+    let key = qsa_slot_count(c) * c.indexer_head_size * 2l
+    return (raw = uint64(cap * key), pool = uint64(qsa_blocks_of(c, cap) * key))
+}
+
+// the slice mirror_prepare would build for (s, pos): chunked high-water cap (pow2 from 256, never past the session's own
+// seq cap; a ring holds its own rows) and the K/V plane sizes - `vbytes` the V plane and the indexer's planes behind it
+def private mirror_slice_shape(t : Model; s : Session; needed : int64) : tuple<cap : int64; kbytes : uint64; vbytes : uint64; qraw : uint64; qpool : uint64> {
     mirror_layout_ensure(t)
     let m & = unsafe(g_mirror_layout)
     var cap = 256l
-    while (cap < needed) {
-        cap *= 2l
+    if (g_mirror_fixed_rows > 0l) {   //! a stated context: the slice is made once at it
+        cap = g_mirror_fixed_rows
+    } else {
+        while (cap < needed) {
+            cap *= 2l
+        }
     }
     cap = clamp(cap, needed, t.config.seq_len)
+    let q = mirror_qsa_bytes(t, s, cap)
     return (cap = cap, kbytes = uint64(cap * kv_row_bytes(s.kv_dtype_k, m.flat_total) + kv_row_bytes(s.kv_dtype_k, m.ring_total)),
-            vbytes = uint64(cap * kv_row_bytes(s.kv_dtype_v, m.flat_total) + kv_row_bytes(s.kv_dtype_v, m.ring_total)))
+            vbytes = uint64(cap * kv_row_bytes(s.kv_dtype_v, m.flat_total) + kv_row_bytes(s.kv_dtype_v, m.ring_total)) + q.raw + q.pool,
+            qraw = q.raw, qpool = q.pool)
 }
+
+var private g_mirror_fixed_rows = 0l       //!< the widest stated context's rows: every slice is made at them, a model's own context bounding its slices; 0 = a slice doubles as its session grows
+var private g_mirror_fixed_sessions = 0l   //!< ... and every stated session, which the arena opens for
+var private g_mirror_fixed_rooms : array<tuple<sessions : int64; rows : int64>>   //!< each stated context still held
+
+//! a serving context stated ahead of its sessions (`gpu_kv_fixed_room`), or one stated before withdrawn by its negated
+//! `sessions`: the slices at the widest context held, the arena opened for every held session - every slot's sessions
+//! share the one arena - and that many idle slices kept past the idle budget
+def mirror_fixed_room(sessions : int64; rows : int64) {
+    let r = max(rows, 0l)
+    if (sessions >= 0l) {
+        g_mirror_fixed_rooms |> push((sessions = sessions, rows = r))
+    } else {
+        let i = find_index_if(g_mirror_fixed_rooms) $(h) => h.sessions == -sessions && h.rows == r
+        if (i >= 0) {
+            g_mirror_fixed_rooms |> erase(i)
+        }
+    }
+    g_mirror_fixed_sessions = 0l
+    g_mirror_fixed_rows = 0l
+    for (h in g_mirror_fixed_rooms) {
+        g_mirror_fixed_sessions += h.sessions
+        g_mirror_fixed_rows = max(g_mirror_fixed_rows, h.rows)
+    }
+}
+
+var private g_mirror_regrows = 0l
+
+//! Lifetime mirror slices rebuilt because their session outgrew them - none under a stated context.
+def public metal_mirror_regrows : int64 => g_mirror_regrows
+
+//! the stated contexts held: (every session, the widest rows), zeros where none is held
+def public metal_mirror_fixed_room : tuple<sessions : int64; rows : int64> => (sessions = g_mirror_fixed_sessions, rows = g_mirror_fixed_rows)
 
 var private g_mirror_device_max_probe = 0ul   //! a test's stand-in for the device's largest buffer; 0 = the device's
 
@@ -1785,34 +2030,37 @@ def private mirror_fits_device(total : uint64) : bool {
 
 let INDEX_REACH = 0x100000000ul   //! what a 32-bit index reaches: a span may end at it, its last unit the last index
 
-//! the bytes of one route unit under codec `dt`: an element under a scalar codec, a byte under a block codec
-def route_unit_bytes(dt : KVDtype) : uint64 => uint64(kv_block_codec(dt) ? 1l : kv_row_bytes(dt, 1l))
+//! the bytes a route entry counts in: the step a route-table kernel moves its arena planes by (`arena_step`)
+let ROUTE_STEP_BYTES = 32ul
 
+//! arena byte offset `off` as a route entry: a slice's start, or a layer's slab inside it - both lie on a route step
 [arch(at="../ARCHITECTURE_GPU_PREFILL_WINDOW.md#kv-mirror-arena")]
-def mirror_in_reach(dt : KVDtype; end : uint64) : bool => end / route_unit_bytes(dt) <= g_mirror_reach
-
-var private g_mirror_reach = INDEX_REACH   //! the units a route table indexes
-
-//! a test's stand-in for the route tables' reach (`units`; 0 = the tables' own 2^32): the past-reach forms' seam
-def public set_metal_mirror_reach_probe_(units : uint64) {
-    g_mirror_reach = units == 0ul ? INDEX_REACH : units
+def route_entry(off : uint64) : uint {
+    assert((off & (ROUTE_STEP_BYTES - 1ul)) == 0ul)
+    return uint(off / ROUTE_STEP_BYTES)
 }
 
-//! the route tables' reach in units: what a pre-encoded step's key holds, and what a test hands back to the setter
-def public get_metal_mirror_reach_probe_() : uint64 => g_mirror_reach
+var private g_metal_draft_rows_probe = -1l   //! PROBE SEAM (`set_metal_draft_rows_`): a cell's ask in the knob's place; under 0 = none
 
-//! the route units `uid`'s slice ends at (0 = no slice): the value a test sets the reach probe around
-def public metal_mirror_slice_units_(uid : uint64) : uint64 {
-    return 0ul if (!key_exists(g_mirrors, uid))
-    let mr = g_mirrors[uid]
-    return (mr.koff + mr.bytes) / route_unit_bytes(mr.kdt)
+//! PROBE SEAM: a cell's draft cut in `DASLLAMA_METAL_DRAFT_ROWS`' place (0 = the whole vocabulary, under 0 = the knob's)
+def public set_metal_draft_rows_(rows : int64) {
+    g_metal_draft_rows_probe = rows
 }
 
-//! `uid`'s whole slice lies inside the route tables' reach
-def mirror_slice_in_reach(uid : uint64) : bool {
-    let units = metal_mirror_slice_units_(uid)
-    return units != 0ul && units <= g_mirror_reach
+//! the cut `set_metal_draft_rows_` last wrote (under 0 = none, the knob's)
+def public get_metal_draft_rows_ : int64 => g_metal_draft_rows_probe
+
+//! the classifier rows a speculative draft scores of `vocab`: the knob's lowest token ids, rounded up to whole groups of 256,
+//! the home's own cut - the AMD device's - where the knob names none; 0, or `vocab` and past, scores every row
+[arch(at="../ARCHITECTURE_GPU_MTP_ACCEPT.md#vk-draft-rows")]
+def metal_draft_rows(vocab : int64) : int64 {
+    let ask = g_metal_draft_rows_probe >= 0l ? g_metal_draft_rows_probe : g_env_metal.draft_rows
+    return vk_draft_rows_of(ask < 0l ? -1l : (ask + 255l) & ~255l, VK_DRAFT_ROWS_AMD, vocab)
 }
+
+//! the arena byte `uid`'s slice starts at (0 = the arena's first slice, or no slice): a test's witness that a stream's slice
+//! lies past another's
+def public metal_mirror_slice_start_(uid : uint64) : uint64 => key_exists(g_mirrors, uid) ? g_mirrors[uid].koff : 0ul
 
 //! the arena's buffer at `g_arena_bytes`, every byte of it free
 def private arena_open {
@@ -2061,9 +2309,40 @@ def mirror_set_watermark(uid : uint64; rows : int64) {
     }
 }
 
+//! the record of a slice cut at arena offset `off`: the K plane, the V plane behind it, and in the V plane's tail the indexer's
+//! raw keys (`qraw` bytes) then pooled keys (`qpool` bytes)
+def private mirror_cut(t : Model; s : Session; off : uint64; cap : int64; kbytes, vbytes, qraw, qpool : uint64) : KVMirror
+    => KVMirror(uid = s.uid, kdt = s.kv_dtype_k, vdt = s.kv_dtype_v, cap_rows = cap, koff = off, voff = off + kbytes,
+        bytes = kbytes + vbytes, layout = mirror_layout_key_of(t), qsa = qraw > 0ul,
+        qoff = off + kbytes + vbytes - qraw - qpool, qpool = off + kbytes + vbytes - qpool)
+
 //! `mirror_prepare` with the capacity asked apart from the rows held: rows [0, pos) mirrored, room for `needed` rows.
+//! the arena's first buffer, for a session whose slice is `slice_bytes` of `cap` rows: 256 MiB, or every stated session's slice
+def private arena_open_for(slice_bytes : uint64; cap : int64; ceil_bytes : uint64) {
+    g_arena_bytes = clamp(uint64(g_mirror_fixed_sessions) * slice_bytes, min(256ul * 1024ul * 1024ul, ceil_bytes), ceil_bytes)
+    arena_open()
+    if (g_mirror_fixed_rows > 0l) {
+        mirror_fixed_said(cap, slice_bytes)
+    }
+}
+
+//! the arena opened for a stated context, on one INFO line
+[cold_path]
+def private mirror_fixed_said(rows : int64; slice_bytes : uint64) {
+    to_log(LOG_INFO, "dasLLAMA metal decode: KV mirror sized once for {g_mirror_fixed_sessions} session(s) of {rows} rows: {int64(slice_bytes >> 20ul)} MB a session, arena {int64(g_arena_bytes >> 20ul)} MB\n")
+}
+
+//! a mirror slice rebuilt for more rows, and the rows it took from the host cache again, on one INFO line
+[cold_path]
+def private mirror_regrow_said(cap0, cap1, rows, us : int64) {
+    return if (!g_env_gpu.gpu_prof)
+    to_log(LOG_INFO, "dasLLAMA metal decode: KV mirror slice outgrown at {cap0} rows, rebuilt at {cap1}: {rows} row(s) copied from the host cache again, {fmt(":.1f", double(us) / 1000.0lf)} ms\n")
+}
+
 def mirror_prepare_rows(t : Model; var s : Session; pos, needed : int64) : tuple<ok : bool; koff : uint64; voff : uint64; cap : int64> {
     let c = t.config
+    let t_prep = ref_time_ticks()
+    var outgrown = -1l   //!< the capacity of a slice this call rebuilt for more rows
     if (!key_exists(g_mirrors, s.uid)) {
         mirror_adopt(s, needed)
     }
@@ -2072,6 +2351,7 @@ def mirror_prepare_rows(t : Model; var s : Session; pos, needed : int64) : tuple
         // record; capacity growth rebuilds too (watermark 0 → full re-upload from the CPU cache)
         let mr0 = g_mirrors[s.uid]   // cheap copy — fields tested off it, one lookup per statement
         if (mr0.cap_rows < needed || mr0.kdt != s.kv_dtype_k || mr0.vdt != s.kv_dtype_v || mr0.layout != mirror_layout_key_of(t)) {
+            outgrown = mr0.cap_rows < needed ? mr0.cap_rows : -1l
             mirror_release(g_mirrors[s.uid])
             g_mirrors |> erase(s.uid)
         }
@@ -2085,8 +2365,7 @@ def mirror_prepare_rows(t : Model; var s : Session; pos, needed : int64) : tuple
         let vbytes = shp.vbytes
         let ceil_bytes = mirror_device_max_bytes()
         if (g_arena == null) {
-            g_arena_bytes = min(256ul * 1024ul * 1024ul, ceil_bytes)
-            arena_open()
+            arena_open_for(kbytes + vbytes, cap, ceil_bytes)
         }
         var off = arena_alloc(kbytes + vbytes)
         while (off < 0l) {   // arena full — evict LRU until the slice fits (or nothing evictable)
@@ -2102,13 +2381,12 @@ def mirror_prepare_rows(t : Model; var s : Session; pos, needed : int64) : tuple
             }
             off = arena_alloc(kbytes + vbytes)
         }
-        let mr = KVMirror(uid = s.uid, kdt = s.kv_dtype_k, vdt = s.kv_dtype_v, cap_rows = cap,
-            koff = uint64(off), voff = uint64(off) + kbytes, bytes = kbytes + vbytes, layout = mirror_layout_key_of(t))
+        let mr = mirror_cut(t, s, uint64(off), cap, kbytes, vbytes, shp.qraw, shp.qpool)
         g_mirror_bytes += mr.bytes
         g_mirrors[s.uid] = mr
         // the evict target honors the RAW knob (a tiny cap is legitimate idle-eviction policy - the LRU churn tests rely on it)
         let cap_mb = uint64(g_mirror_cap_mb >= 0 ? g_mirror_cap_mb : g_mirror_cap_env)
-        mirror_evict_to_cap(cap_mb * 1024ul * 1024ul, s.uid)
+        mirror_evict_to_cap(max(cap_mb * 1024ul * 1024ul, uint64(g_mirror_fixed_sessions) * mr.bytes), s.uid)   //! a stated context's slices are its room
     }
     g_tick++
     g_mirrors[s.uid].tick = g_tick
@@ -2130,9 +2408,14 @@ def mirror_prepare_rows(t : Model; var s : Session; pos, needed : int64) : tuple
             mirror_upload_layer(t, s, l, m.ring[l] > 0l ? max(ring_lo, pos - m.ring[l]) : wm, pos, koff + uint64(mirror_lbase(t, s.kv_dtype_k, cap, l)),
                 voff + uint64(mirror_lbase(t, s.kv_dtype_v, cap, l)))
         }
+        mirror_upload_qsa(t, s, wm, pos)
         g_mirror_uploaded_rows += pos - wm
         g_mirrors[s.uid].watermark = pos
         g_mirrors[s.uid].ring_stale = false
+        if (outgrown >= 0l) {
+            g_mirror_regrows++
+            mirror_regrow_said(outgrown, cap, pos - wm, int64(get_time_usec(t_prep)))
+        }
     }
     return (ok = true, koff = koff, voff = voff, cap = cap)
 }
@@ -2165,6 +2448,157 @@ def private mirror_upload_layer(t : Model; var s : Session; l, lo, hi : int64; k
 }
 
 
+
+var private @scratch g_mirror_qsa_keys : array<uint16>   //!< a move's raw keys between a slice and its session's host rows
+
+//! the slot of indexer layer `l`: the indexer layers below it
+def qsa_layer_slot(c : Config; l : int64) : int64 {
+    var n = 0l
+    for (i in range64(l)) {
+        n += layer_is_qsa(c, i) ? 1l : 0l
+    }
+    return n
+}
+
+//! the indexer layer of slot `slot`
+def private qsa_slot_layer(c : Config; slot : int64) : int64 {
+    var n = 0l
+    for (l in range64(c.n_layers)) {
+        continue if (!layer_is_qsa(c, l))
+        return l if (n == slot)
+        n++
+    }
+    return -1l
+}
+
+//! The raw indexer keys of positions [lo, hi) from `s`'s host rows into its slice's key plane at `qoff`, and the blocks they
+//! complete pooled into the plane at `qpool` on the host - the planes are host-visible memory. A session that brings rows up
+//! holds their keys, else the call refuses by name: past the dense rows its attention would pick off another history's keys.
+[arch(at="../ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa")]
+def private mirror_upload_qsa(t : Model; var s : Session; lo, hi : int64) {
+    let mq = g_mirrors[s.uid]   // a copy: the planes' offsets off one lookup
+    return if (hi <= lo || !mq.qsa)
+    let qoff = mq.qoff
+    let qpool = mq.qpool
+    let cap = mq.cap_rows
+    let c = t.config
+    let held = s.kv_pool != null ? s.kv_pool.qsa_plane && !s.kv_pool.qsa_keyless : qsa_host_rows_hold(s, hi)
+    if (!held) {
+        panic("dasLLAMA metal: a session at position {hi} brings no indexer keys of its own to its mirror - past {qsa_dense_rows(c)} positions its attention would pick from keys no row of it wrote")
+    }
+    let hs = c.indexer_head_size
+    let slots = qsa_slot_count(c)
+    let ratio = c.indexer_ratio
+    let n = hi - lo
+    g_mirror_qsa_keys |> grow_resize(slots * n * hs)
+    unsafe {
+        var keys = addr(g_mirror_qsa_keys[0])
+        qsa_host_keys(t, s, lo, hi, keys, false)
+        var ab = reinterpret<uint8?>(metal_buffer_contents(g_arena))
+        var raw = reinterpret<uint16?>(ab + qoff)
+        var pool = reinterpret<uint16?>(ab + qpool)
+        let blocks = qsa_blocks_of(c, cap)
+        for (slot in range64(slots)) {
+            memcpy(reinterpret<void?>(raw + (slot * cap + lo) * hs), reinterpret<void?>(keys + slot * n * hs), n * hs * 2l)
+            let l = qsa_slot_layer(c, slot)
+            for (b in range64(lo / ratio, hi / ratio)) {   //! the blocks a row of the span completes
+                qsa_pool_halves(t, l, b, raw + (slot * cap + b * ratio) * hs, pool + (slot * blocks + b) * hs)
+            }
+        }
+    }
+}
+
+//! The raw indexer keys of positions [lo, hi) from `s`'s slice back into its host rows: the host is the keys' source of truth,
+//! as it is the K/V rows'
+[arch(at="../ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa")]
+def mirror_qsa_writeback(t : Model; var s : Session; lo, hi : int64) {
+    return if (hi <= lo || !key_exists(g_mirrors, s.uid) || !g_mirrors[s.uid].qsa)
+    let c = t.config
+    let hs = c.indexer_head_size
+    let slots = qsa_slot_count(c)
+    let n = hi - lo
+    let cap = g_mirrors[s.uid].cap_rows
+    let qoff = g_mirrors[s.uid].qoff
+    g_mirror_qsa_keys |> grow_resize(slots * n * hs)
+    unsafe {
+        var keys = addr(g_mirror_qsa_keys[0])
+        let raw = reinterpret<uint16?>(reinterpret<uint8?>(metal_buffer_contents(g_arena)) + qoff)
+        for (slot in range64(slots)) {
+            memcpy(reinterpret<void?>(keys + slot * n * hs), reinterpret<void?>(raw + (slot * cap + lo) * hs), n * hs * 2l)
+        }
+        qsa_host_keys(t, s, lo, hi, keys, true)
+    }
+}
+
+//! a session's slice's indexer planes: their arena byte offsets and the rows a slot holds; `on` false on a mirror with none
+def mirror_qsa_planes(uid : uint64) : tuple<on : bool; qoff : uint64; qpool : uint64; cap : int64> {
+    return (on = false, qoff = 0ul, qpool = 0ul, cap = 0l) if (!key_exists(g_mirrors, uid) || !g_mirrors[uid].qsa)
+    let mr = g_mirrors[uid]
+    return (on = true, qoff = mr.qoff, qpool = mr.qpool, cap = mr.cap_rows)
+}
+
+var private g_qsa_tab_cos, g_qsa_tab_sin : MetalBuffer?   //!< the rope table of every position a mirror's rows reach
+var private g_qsa_tab_rows = 0l
+var private g_qsa_tab_rot = 0l      //!< the rope the table was built for: its rotated dims, ...
+var private g_qsa_tab_rope : float3  //!< ... its base, frequency scale and magnitude scale
+var private g_qsa_tab_builds = 0l
+var private @scratch g_qsa_tab_c : array<float>
+var private @scratch g_qsa_tab_s : array<float>
+
+let QSA_ROPE_TAB_MIN_ROWS = 4096l   //! the rope table's first rows; it doubles from there
+
+//! the rows the rope table holds once `rows` are asked: a power of two from `QSA_ROPE_TAB_MIN_ROWS`, so a step one row deeper
+//! than the last finds its row built
+[arch(at="../ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa")]
+def qsa_rope_tab_rows(rows : int64) : int64 {
+    var cap = QSA_ROPE_TAB_MIN_ROWS
+    while (cap < rows) {
+        cap *= 2l
+    }
+    return cap
+}
+
+//! the times the rope table was built since the process began (the growth's witness)
+def public metal_qsa_rope_tab_builds : int64 => g_qsa_tab_builds
+
+//! The model's rope table over positions [0, rows) and past them to `qsa_rope_tab_rows`: a position's cos row and sin row,
+//! `crow` floats each - what the indexer's key and query kernels rotate by, a block's key at the block's first position.
+//! Built for the first rows asked and rebuilt at twice the rows when a deeper row is asked, or for another rope.
+[arch(at="../ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa")]
+def metal_qsa_rope_tab(t : Model; rows : int64) : tuple<bcos : MetalBuffer?; bsin : MetalBuffer?; crow : int64> {
+    let c = t.config
+    let rot = c.rope_dim > 0l ? c.rope_dim : c.head_size
+    let crow = rot / 2l
+    let rope = float3(c.rope_freq_base, c.rope_freq_scale, c.rope_mscale)
+    if (rows > g_qsa_tab_rows || rot != g_qsa_tab_rot || rope != g_qsa_tab_rope) {
+        let cap = qsa_rope_tab_rows(rows)
+        build_rope_table(g_qsa_tab_c, g_qsa_tab_s, t, c.rope_freq_base, c.rope_freq_scale, 0l, cap, rot, true)
+        if (g_qsa_tab_cos != null) {   //! a step encoded ahead may still bind the shorter table
+            g_region_retire |> push(g_qsa_tab_cos)
+            g_region_retire |> push(g_qsa_tab_sin)
+        }
+        unsafe {
+            g_qsa_tab_cos = metal_buffer_from(g_dev, uint64(cap * crow * 4l), addr<void?>(g_qsa_tab_c[0]))
+            g_qsa_tab_sin = metal_buffer_from(g_dev, uint64(cap * crow * 4l), addr<void?>(g_qsa_tab_s[0]))
+        }
+        g_qsa_tab_rows = cap
+        g_qsa_tab_rot = rot
+        g_qsa_tab_rope = rope
+        g_qsa_tab_builds++
+    }
+    return (bcos = g_qsa_tab_cos, bsin = g_qsa_tab_sin, crow = crow)
+}
+
+//! the rope table released with the device's other buffers; the next ask builds it
+def private qsa_rope_tab_release {
+    if (g_qsa_tab_cos != null) {
+        metal_release(g_qsa_tab_cos)
+        metal_release(g_qsa_tab_sin)
+    }
+    g_qsa_tab_cos = null
+    g_qsa_tab_sin = null
+    g_qsa_tab_rows = 0l
+}
 
 // ===== deltanet recurrent-state mirrors (Wave D) — per-session GPU S + conv state =====
 // Forward-only, NOT re-derivable: pos 0 zeroes, s.dn_pos == pos syncs from CPU, an evicted session's stash restores, else decline;
@@ -3011,28 +3445,91 @@ def graph_flush_sched(enc : MetalComputeEncoder?) {
 var private g_kprof_on = false
 var private @scratch g_kprof_ms : table<string; double>
 
-//! Time every captured dispatch alone (or stop): a flush then commits and waits a command buffer
-//! a node, so a kernel's GPU time reads on the rows the run really computes. The sum runs over
-//! the window's own GPU time, since dispatches that overlap in one encoder no longer do.
+var private @scratch g_kprof_cbs : array<MetalCommandBuffer?>   //!< a flush's nodes' command buffers, committed back to back
+var private g_kprof_busy_ms = 0.0lf   //!< the profiled buffers' GPU ms
+var private g_kprof_span_ms = 0.0lf   //!< ... and the GPU spans of the flushes they ran in, the idle between buffers counted
+var private g_kprof_stage = ""        //!< the stage a flush's rows are filed under, a prefix of their names (`kprof_stage`)
+
+//! Time every captured dispatch in a command buffer of its own (or stop): a flush commits a buffer a node back to back
+//! and waits for the last, so a kernel's GPU time reads on the rows the run really computes, with the GPU never idle
+//! between two of them. The sum runs over the window's own GPU time, since dispatches that overlap in one encoder no longer do.
 def public metal_kernel_profile(on : bool) {
     g_kprof_on = on
     g_kprof_ms |> clear()
+    g_kprof_busy_ms = 0.0lf
+    g_kprof_span_ms = 0.0lf
 }
+
+//! the per-kernel profile is on: an encode that issues its dispatches on its own encoder captures them for it (`kprof_stage`)
+def public metal_kernel_profile_on() : bool => g_kprof_on
+
+//! Under the per-kernel profile, the nodes captured since the capture was last armed run alone, a command buffer each, and
+//! file under `stage`; the capture arms again for the encode's next stage. A no-op with the profile off.
+[cold_path]
+def kprof_stage(enc : MetalComputeEncoder?; stage : string) {
+    return if (!g_kprof_on)
+    g_kprof_stage = stage
+    graph_flush(enc)
+    g_kprof_stage = ""
+    gr_arm(true)
+}
+
+//! arms the capture ahead of an encode's first stage, where the profile is on
+def kprof_begin {
+    if (g_kprof_on) {
+        gr_arm(true)
+    }
+}
+
+//! an encode's last stage: its nodes run alone and file under `stage`, and the capture stays off
+[cold_path]
+def kprof_end(enc : MetalComputeEncoder?; stage : string) {
+    return if (!g_kprof_on)
+    g_kprof_stage = stage
+    graph_flush(enc)
+    g_kprof_stage = ""
+}
+
+//! The profile's own cost: (busy, span) GPU ms since `metal_kernel_profile(true)` - the buffers' sum against the time
+//! from each flush's first start to its last end.
+def public metal_kernel_profile_span() : tuple<busy : double; span : double> => (busy = g_kprof_busy_ms, span = g_kprof_span_ms)
 
 //! GPU ms since `metal_kernel_profile(true)`, by MSL entry name and dispatch grid - one kernel's
 //! sites of different shapes read apart.
 def public metal_kernel_profile_ms() : table<string; double> => <- clone_to_move(g_kprof_ms)
 
-//! one captured node in a command buffer of its own on the driver's queue, committed and waited
+//! one captured node in a command buffer of its own on the driver's queue, committed and not waited for
 [cold_path]   // the profile replay only - a serving flush never reaches it
 def private gr_profile_node(n : KNode) {
-    var err = ""
-    var gpu_ms = 0.0lf
-    with_compute_encoder_timed(g_queue, err, gpu_ms) $(enc : MetalComputeEncoder?) {
-        gr_encode_node(enc, n)
+    var cb = metal_new_command_buffer(g_queue)
+    var enc = metal_new_compute_encoder(cb)
+    gr_encode_node(enc, n)
+    metal_end_encoding(enc)
+    metal_release(enc)
+    metal_commit(cb)
+    g_kprof_cbs |> push(cb)
+}
+
+//! the flush's buffers, a node each in capture order, waited for and read into the profile
+[cold_path]
+def private gr_profile_collect() {
+    let nb = length(g_kprof_cbs)
+    return if (nb == 0)
+    metal_wait_until_completed(g_kprof_cbs[nb - 1])
+    let t_first = metal_command_buffer_gpu_start_time(g_kprof_cbs[0])
+    for (i in range(nb)) {   // nolint:PERF018 - the node of a buffer is the one at its index
+        let cb = g_kprof_cbs[i]
+        let n = g_gr_nodes[i]
+        let ms = (metal_command_buffer_gpu_end_time(cb) - metal_command_buffer_gpu_start_time(cb)) * 1000.0lf
+        let name = g_kcov_names?[intptr(n.pso)] ?? "pso"
+        g_kprof_ms["{g_kprof_stage}{name} {int(n.grid.x)}x{int(n.grid.y)}x{int(n.grid.z)}"] += ms
+        g_kprof_busy_ms += ms
     }
-    let name = g_kcov_names?[intptr(n.pso)] ?? "pso"
-    g_kprof_ms["{name} {int(n.grid.x)}x{int(n.grid.y)}x{int(n.grid.z)}"] += gpu_ms
+    g_kprof_span_ms += (metal_command_buffer_gpu_end_time(g_kprof_cbs[nb - 1]) - t_first) * 1000.0lf
+    for (cb in g_kprof_cbs) {
+        metal_release(cb)
+    }
+    g_kprof_cbs |> clear()
 }
 
 //! Replay the captured step graph onto `enc` in `order` (empty = capture order), the hz oracle
@@ -3042,8 +3539,9 @@ def graph_flush(enc : MetalComputeEncoder?; order : array<int>) {
     if (g_kprof_on) {
         //! capture order: every node waits for the one before it, so the order is any valid one
         for (i in range(length(g_gr_nodes))) {   // nolint:PERF018 — no for-in lock, as below
-            gr_profile_node(g_gr_nodes[i])
+            gr_profile_node(g_gr_nodes[i])   // nolint:LINT034 - the node makes the buffer it files, and gr_profile_collect empties the array
         }
+        gr_profile_collect()
         return
     }
     hz_arm(true)
@@ -3146,6 +3644,7 @@ struct BatchLanding {
     epoch : int64
     @scratch uids : array<uint64> //!< the rows' session uids (never reused) - a session pointer is not identity: the scheduler's reap moves streams
     gpu_logits : bool             //!< the classifier rode the step (landing scatter or zero-copy); the pre rail needs it
+    qsa_model : Model const?      //!< the model whose indexer keys the step's rows wrote, landed with their K/V rows; null = none
     nc_all : bool                 //!< every row's logits scatter went to its session's zero-copy wrap ...
     @scratch ncbufs : array<MetalBuffer?>   //!< ... these (borrowed from the nc cache); a re-resolve that differs voids a pre-encoded step
 }
@@ -3211,6 +3710,7 @@ def release_landing(var L : BatchLanding&) {
     L.dn_uids |> clear()
     L.dn_pos |> clear()
     L.dn_soffs |> clear()
+    L.qsa_model = null
     L.active = false
     L.pre_valid = false
 }
@@ -3368,6 +3868,9 @@ def finish_pending_step {   // nolint:STYLE038 — the pipeline join: wait/error
                         reinterpret<void?>(lgp + i * L.vocab * 4l), L.vocab * 4l)
                 }
                 land_row_carry(L, *sp, i, pos)
+                if (L.qsa_model != null) {
+                    mirror_qsa_writeback(*L.qsa_model, *sp, pos, pos + 1l)
+                }
             }
             if (L.sameslab && L.nrows > 0l) {
                 land_sameslab_rows(L, lgp)
@@ -3478,6 +3981,7 @@ def private metal_spin_window_register {
 
 def private metal_install_dn_room {
     set_moe_gpu_dn_room_hook(@@dn_mirror_room)
+    set_gpu_kv_fixed_room_hook(@@mirror_fixed_room)
 }
 
 [init]
@@ -3561,6 +4065,7 @@ def metal_common_release {
     // schedules key on PSO pointers — a re-init reallocates PSOs, so cached classes would lie
     delete g_gr_scheds
     nc_logits_release()
+    qsa_rope_tab_release()
     for (mr in values(g_mirrors)) {
         mirror_release(mr)
     }

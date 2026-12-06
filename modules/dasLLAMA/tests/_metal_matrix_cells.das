@@ -354,13 +354,6 @@ struct MatrixDepthKept {
     chunked : int64
 }
 
-struct private DepthLeg {
-    fused : int64
-    chunked : int64
-}
-
-typedef private DepthLegs = tuple<edge : DepthLeg; short : DepthLeg>
-
 //! one Metal step on the session's own pick, the pick kept
 def private depth_step(m : Model; var s : Session; var k : MatrixDepthKept) {
     let pick = argmax_of(s.logits, m.config.vocab_size)
@@ -370,47 +363,9 @@ def private depth_step(m : Model; var s : Session; var k : MatrixDepthKept) {
     delete one
 }
 
-//! the summed dispatches of `stamps` since the census reset
-def private stamps_sum(stamps : array<string>) : int64 {
-    var n = 0l
-    for (stamp in stamps) {
-        n += metal_kernel_count(stamp)
-    }
-    return n
-}
-
-//! the reach leg's three steps: the mirror left standing, the
-//! tables' reach at the slice's very end, then a unit short of it
-def private depth_reach_legs(t : T?; m : Model; var sg : Session; tag : string;
-                             stamps : array<string>;
-                             var k : MatrixDepthKept) : DepthLegs {   // nolint:LINT012,LINT019
-    var r : DepthLegs
-    static_if (typeinfo builtin_module_exists(das_metal)) {
-        let reach = get_metal_mirror_reach_probe_()
-        t |> equal(metal_mirror_slice_units_(0xfffffffffffffffful), 0ul,
-            "{tag} depth: a session id the driver never served has no mirror slice")
-        for (leg in range(3)) {
-            kernel_census_reset_metal()
-            let units = metal_mirror_slice_units_(sg.uid)
-            set_metal_mirror_reach_probe_(leg == 0 ? 0ul : leg == 1 ? units : units - 1ul)
-            depth_step(m, sg, k)
-            let here = DepthLeg(fused = stamps_sum(stamps),
-                chunked = metal_kernel_count(CHUNKED_STAMP))
-            if (leg == 1) {
-                r.edge = here
-            } elif (leg == 2) {
-                r.short = here
-            }
-        }
-        set_metal_mirror_reach_probe_(reach)
-    }
-    return r
-}
-
 //! the census of the three measured steps: every row on `stamps`,
-//! none on the chunked pair; the reach legs' routes where run
-def private depth_census(t : T?; tag : string; stamps : array<string>; reach_leg : bool;
-                         legs : DepthLegs; var k : MatrixDepthKept) {
+//! none on the chunked pair
+def private depth_census(t : T?; tag : string; stamps : array<string>; var k : MatrixDepthKept) {
     var every = true
     k.census = build_string() $(var w) {
         for (stamp in stamps) {
@@ -422,14 +377,6 @@ def private depth_census(t : T?; tag : string; stamps : array<string>; reach_leg
     k.chunked = metal_kernel_count(CHUNKED_STAMP)
     t |> success(every && k.chunked == 0l, ("{tag} depth: every attention row took the fused " +
         "stamps under DASLLAMA_METAL_ATTN_D pinned on ({k.census}; chunked: {k.chunked})"))
-    if (reach_leg) {
-        t |> success(legs.edge.fused > 0l && legs.edge.chunked == 0l, ("{tag} depth: a route " +
-            "table that reaches the slice's very end keeps the single row on the fused stamps " +
-            "({legs.edge.fused} fused, {legs.edge.chunked} chunked)"))
-        t |> success(legs.short.chunked > 0l && legs.short.fused == 0l, ("{tag} depth: a route " +
-            "table one unit short of the slice's end sends the single row to the chunked pair " +
-            "({legs.short.chunked} chunked, {legs.short.fused} fused)"))
-    }
 }
 
 //! The Metal side of decode past the single-dispatch ceiling: a
@@ -437,13 +384,11 @@ def private depth_census(t : T?; tag : string; stamps : array<string>; reach_leg
 //! kept, the census holding every row on the fused `stamps` (a model
 //! of two head classes names both; a head off the 64 lattice the
 //! narrow one)
-def private depth_metal(t : T?; m : Model; tag : string; stamps : array<string>;
-                        reach_leg : bool; var k : MatrixDepthKept) {   // nolint:LINT012,LINT019
+def private depth_metal(t : T?; m : Model; tag : string; stamps : array<string>; var k : MatrixDepthKept) {   // nolint:LINT012,LINT019
     static_if (typeinfo builtin_module_exists(das_metal)) {
         var inscope prompt <- encode(m, counting_prompt(1, 120), true, false)
         t |> success(long_length(prompt) > 224l, ("{tag} depth: the prompt " +
             "({long_length(prompt)} tokens) sits past the single-dispatch ceiling"))
-        var legs : DepthLegs
         with_dasllama_jobque() {
             with_metal_rails(MetalRails()) {
                 var sg = make_run_state(m.config, KVDtype.f16, KVDtype.f16)
@@ -452,9 +397,6 @@ def private depth_metal(t : T?; m : Model; tag : string; stamps : array<string>;
                     //! form pinned off
                     with_metal_attn_tile_far(-1l) {
                         eval_(m, sg, prompt)
-                        if (reach_leg) {
-                            legs = depth_reach_legs(t, m, sg, tag, stamps, k)
-                        }
                         kernel_census_reset_metal()
                         for (_i in range(3)) {
                             depth_step(m, sg, k)
@@ -465,7 +407,7 @@ def private depth_metal(t : T?; m : Model; tag : string; stamps : array<string>;
                 delete sg
             }
         }
-        depth_census(t, tag, stamps, reach_leg, legs, k)
+        depth_census(t, tag, stamps, k)
     }
 }
 
@@ -1020,7 +962,7 @@ def private family_metal_cells(t : T?; m : Model; p : MatrixFamilyRow;
     if (m.config.head_size == 96l) {
         //! a head off the 64 lattice: the single row past the ceiling
         //! takes the narrow fused stamp
-        depth_metal(t, m, tag, [HEAD96_STAMP], false, kept.depth)
+        depth_metal(t, m, tag, [HEAD96_STAMP], kept.depth)
     }
 }
 
@@ -2205,7 +2147,7 @@ def private eseries_metal_cells(t : T?; m : Model; p : MatrixEseriesRow;
         t |> equal(ple - ple0, 0l, "{p.tag} batch: no need_ple decline (the PLE rows form serves)")
         eseries_chain(t, m, p.tag, kept)
         depth_metal(t, m, p.tag, ["MetalSqAttnDXF16_metal_sq_attn_d",
-            "MetalSqAttnDWF16_metal_sq_attn_d"], true, kept.depth)
+            "MetalSqAttnDWF16_metal_sq_attn_d"], kept.depth)
         cont_metal(m, kept.cont)
         if (!empty(kernels)) {
             let fk = kernels_sum(kernels) - fk0

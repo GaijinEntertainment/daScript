@@ -30,6 +30,7 @@ require dasllama/dasllama_rope   // build_rope_tabs - the Pk rope gates' tables
 require _attn_oracle
 require _compares   // Bar, Shape: the cells' bars; mismatch_rel
 require _kernel_oracles   // padded_bases: the MoE route's padded-CSR prefix the GEMM cells read too; rope_tab_ref
+require _moe_routing_oracles   // the half router cell's planes, oracle and compares the discrete homes' cells share
 require _tts_kernel_oracles   // the StyleTTS2 cells' fixtures and double forms the Vulkan TTS cells share
 require _vad_oracle   // the silero VAD cells' fixture and references the Vulkan cells share
 require _rnnt_oracle   // the transducer cells' fixture and references the Vulkan cells share
@@ -3267,6 +3268,13 @@ def test_metal_prefill_kernels(t : T?) {
                 dn_chain_gate(t, dev, queue, 4, 4, 4, 3, 4)
                 dn_groups_gate(t, dev, queue)
                 dn_scan_half_gate(t, dev, queue, 2, 4, 5)
+                hc_twin_router_gate(t, dev, queue, 40, 256, 4, 128)   //! the window off the 32-row tile, two expert tiles
+                hc_twin_router_gate(t, dev, queue, 37, 96, 2, 64)     //! a row count whose elements end off the 64-thread group
+                qsa_proj_tile_gate(t, dev, queue, 96, 256, 40)   //! three 32-row tiles, two segments
+                qsa_proj_tile_gate(t, dev, queue, 37, 160, 21)   //! a window off the 32-row tile, a second segment of 16 rows
+                qsa_mask_flash_gate(t, dev, queue, 2, 12, 60, 40, 7, 5)   //! Flash-Next's heads; rows under and past the line, tiles off 32, the last step off 16
+                qsa_mask_flash_gate(t, dev, queue, 2, 8, 120, 70, 0, 9)   //! every row masked, seen blocks across a mask word's edge
+                qsa_mask_flash_gate(t, dev, queue, 1, 4, 129, 35, 33, 3)  //! one masked row past a whole tile of every-key rows
                 dn_scan_half_gate(t, dev, queue, 4, 4, 1)
                 dn_scan_half_gate(t, dev, queue, 2, 2, 37)   // npos x nvh off the prepare pass's 64-wide groups
                 // the fused deltanet step: two kv heads under four value heads, silu gate; one under three, sigmoid gate, state in plane two
@@ -3305,6 +3313,13 @@ def test_metal_prefill_kernels(t : T?) {
                 f32_rows_gate(t, dev, queue, 64, 7, 3, 2, false)    //! a base off the lattice
                 f32_rows_gate(t, dev, queue, 515, 5, 9, 1, true)    //! past the blocked stamp's lanes, an odd dim off an odd base
                 f32_rows_gate(t, dev, queue, 515, 5, 1, 1, false)   //! the one-column walk past whole strides of its 256 lanes
+                router_half_gate(t, dev, queue, MR_NE, "one")
+                router_half_gate(t, dev, queue, MR_NER, "one")          //! the shared expert's gate row past the experts
+                router_half_gate(t, dev, queue, MR_NER, "one", true)    //! weights under the half's normal range
+                router_half_gate(t, dev, queue, MR_NER, "blocked")
+                router_half_gate(t, dev, queue, MR_NER, "blocked", true)
+                router_half_gate(t, dev, queue, MR_NER, "stream")       //! the residual-stream stamp, its norm off
+                router_half_norm_gate(t, dev, queue, MR_NER)
                 geglu_side_gate(t, dev, queue, 64, 3, 2, 5)
                 ple_finish_gate(t, dev, queue, 3, 64, 5)
                 ple_finish_gate(t, dev, queue, 35, 256, 2)   //! the E2B's slices
@@ -3698,6 +3713,101 @@ def private f32_rows_gate(t : T?; var dev, queue; dim, ne, npos, woff : int; blo
     router_gemv_gate(t, dev, queue, tag, dim, ne, npos, woff, false, hasb, st) $(enc, bw, bx, by, brb; var ka) {
         enc_f32_rows_gemv(enc, bw, bx, by, brb, ka, int64(ne), int64(npos), blocked)
     }
+}
+
+//! One of the routed layers' f16 router stamps over the cell the discrete homes' half stamps run (`_moe_routing_oracles.das`):
+//! the second layer's rows as halves, x off the half grid with one row past the half's range; `gain` and `eps` the norm row and
+//! its epsilon a stream stamp reads. Returns the logits, empty where the cell did not run
+def private router_half_run(t : T?; var dev, queue; tag : string; ner : int; wh, xh, gain : array<float>; st : auto(ST);
+                            run : block<(enc : MetalComputeEncoder?; bw, bx, by, bwn, brb : MetalBuffer?; var ka : GkRouterArgs) : void>) : array<float> {
+    var got : array<float>
+    with_metal_cell(dev, queue) $(var mc : MetalCell) {
+        var err : string
+        var pso = mc |> keep_stamp(st, err)
+        return if (!pso_ok(t, tag, pso, err))
+        var inscope wh16 <- cvt_f32_to_f16_sat_array(wh)
+        var inscope rb <- [for (e in range(ner)); float(e)]
+        let bw = mc |> in_plain(wh16)
+        let bx = mc |> in_(xh)
+        let by = mc |> out_words(MR_NPOS * ner, -1000.0)
+        let bwn = mc |> in_(gain)
+        let brb = mc |> in_(rb)
+        var ka = moe_router_args(int64(ner), int64(MR_DIM), int64(MR_NPOS))
+        ka.woff = uint(ner * MR_DIM)
+        let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
+            stamp_run(st, pso) {
+                invoke(run, enc, mc.buf[bw], mc.buf[bx], mc.buf[by], mc.buf[bwn], mc.buf[brb], ka)
+            }
+        }
+        return if (!ran)
+        delete got
+        got <- mc |> plane_run(by)
+    }
+    return <- got
+}
+
+//! the f16 router stamps against the dot over both operands as halves (`router_gemm_check`: a poisoned element and the dot
+//! that rounds neither operand are the controls): `form` "one" the decode column's stamp over the cell's columns as streams,
+//! "blocked" the window's, "stream" the residual-stream stamp with its norm off
+def private router_half_gate(t : T?; var dev, queue; ner : int; form : string; subnormal_w : bool = false) {
+    let tag = "router_half {form} ner={ner}{subnormal_w ? " subnormal" : ""}"
+    var inscope wh, xh : array<float>
+    router_gemm_planes(ner, wh, xh, true, subnormal_w)
+    var inscope got <- router_half_form(t, dev, queue, tag, ner, form, wh, xh)
+    return if (empty(got))
+    router_gemm_check(t, ner, got, wh, xh, true)
+}
+
+//! `form`'s stamp over the cell's planes, the norm row all ones: the logits, empty where the cell did not run
+def private router_half_form(t : T?; var dev, queue; tag : string; ner : int; form : string; wh, xh : array<float>) : array<float> {
+    var inscope gain <- [for (_ in range(MR_DIM)); 1.0]
+    if (form == "one") {
+        return <- router_half_run(t, dev, queue, tag, ner, wh, xh, gain, stamp_of(@@enc_moe_router_half)) $(enc, bw, bx, by, _bwn, brb; var ka) {
+            enc_moe_router_half(enc, bw, bx, by, brb, ka, int64(ner), int64(MR_NPOS))
+        }
+    }
+    if (form == "blocked") {
+        return <- router_half_run(t, dev, queue, tag, ner, wh, xh, gain, stamp_of(@@enc_moe_router_half_b)) $(enc, bw, bx, by, _bwn, brb; var ka) {
+            enc_moe_router_half_b(enc, bw, bx, by, brb, ka, int64(ner), int64(MR_NPOS))
+        }
+    }
+    return <- router_half_run(t, dev, queue, tag, ner, wh, xh, gain, stamp_of(@@enc_moe_router_half_n)) $(enc, bw, bx, by, bwn, brb; var ka) {
+        enc_moe_router_half_n(enc, bw, bx, by, bwn, brb, ka, int64(ner), int64(MR_NPOS))
+    }
+}
+
+//! the residual-stream stamp under its norm (`MetalMoeRouterHalfN`, `XHALF_RMS`): each column under the gain row and its rms,
+//! rounded to a half, dotted with the rows as halves; a poisoned element and the dot over the unnormed columns are the controls
+def private router_half_norm_gate(t : T?; var dev, queue; ner : int) {
+    let tag = "router_half stream norm ner={ner}"
+    let eps = 1.0e-6
+    var inscope wh, xh : array<float>
+    router_gemm_planes(ner, wh, xh, true)
+    var inscope gain <- [for (i in range(MR_DIM)); 0.75 + 0.5 * hash_unit(uint(i) + 31_337u)]
+    var inscope got <- router_half_run(t, dev, queue, tag, ner, wh, xh, gain, stamp_of(@@enc_moe_router_half_n)) $(enc, bw, bx, by, bwn, brb; var ka) {
+        ka.norm_on = 1u
+        ka.eps = eps
+        enc_moe_router_half_n(enc, bw, bx, by, bwn, brb, ka, int64(ner), int64(MR_NPOS))
+    }
+    return if (empty(got))
+    var inscope xn : array<float>
+    xn |> resize(MR_NPOS * MR_DIM)
+    for (p in range(MR_NPOS)) {
+        var ss = 0.0lf
+        for (c in range(MR_DIM)) {
+            ss += double(xh[p * MR_DIM + c]) * double(xh[p * MR_DIM + c])
+        }
+        let inv = float(1.0lf / sqrt(ss / double(MR_DIM) + double(eps)))
+        for (c in range(MR_DIM)) {
+            xn[p * MR_DIM + c] = gain[c] * (xh[p * MR_DIM + c] * inv)
+        }
+    }
+    var inscope want <- router_gemm_oracle(wh, xn, ner, true)
+    check_rows(t, "{tag}: against the dot over the normed columns as halves", got, want, Bar(rel = 1e-4), ner)
+    want[5 * ner + 3] += 0.5
+    check_exceeds(t, "{tag} control: one poisoned element", got, want, Bar(rel = 1e-4))
+    var inscope flat <- router_gemm_oracle(wh, xh, ner, true)
+    check_exceeds(t, "{tag} control: the columns read with no norm", got, flat, Bar(rel = 1e-4))
 }
 
 //! the geglu over a position-major side input (`MetalGegluSide`, a `GkPleAct` stamp): npos rows' gate slices g [npos x ple] against
@@ -5348,6 +5458,133 @@ def private moe_mulmm_b32_gate(t : T?; var dev, queue; fmt : KqFmt; kdim, ndim :
     }
 }
 
+//! the tall pair's three stamps of a split-format expert twin: the 128-row stamp, the THR remainder, the wide one
+def private moe_rem_stamps(f) {   //! generic, as the gates are: the Apple half alone instantiates it
+    return (th128 = kq_form_ladder(f, "kernel_of", "pf_enc_moe_mm_%_th128_c", "moe_split"), thr = kq_form_ladder(f, "kernel_of", "pf_enc_moe_mm_%_thr_c", "moe_split"),
+        thw = kq_form_ladder(f, "kernel_of", "pf_enc_moe_mm_%_thw_c", "moe_split"))
+}
+
+//! a split twin's expert planes over `rows` weight rows `kdim` wide: the quants, the scales, and the d tail's byte offset
+def private rem_planes(fmt : KqFmt; rows, kdim) : tuple<q : array<uint8>; s : array<uint8>; doff : uint64> {   //! `rows`, `kdim` untyped: moe_gemv_planes sits behind the optional das_metal require
+    if (kq_dense_b32(fmt)) {
+        var inscope pl <- moe_gemv_planes(fmt, rows, kdim)
+        return <- (q <- pl.p0, s <- pl.p1, doff = 0ul)
+    }
+    let id = kq_schema_id(fmt)
+    let nsb = rows * (kdim / 256)
+    var q, s : array<uint8>
+    kq_fill_planes(id, nsb, q, s)
+    return <- (q <- q, s <- s, doff = kq_split_doff(id, nsb))
+}
+
+//! the rows of expert `e` whose bits differ between two runs' f32 planes `a` and `b`, row `r` of `a` against row `r + shift`
+//! of `b`, over the live rows `r0` to `r1` (each row `ndim` words)
+def private rem_rows_apart(a, b : array<uint>; base, r0, r1, shift, ndim : int) : int {
+    var apart = 0
+    for (r in range(r0, r1)) {
+        var same = true
+        for (c in range(ndim)) {
+            same = same && a[(base + r) * ndim + c] == b[(base + r + shift) * ndim + c]
+        }
+        apart += same ? 0 : 1
+    }
+    return apart
+}
+
+//! The routed remainder's wide stamp (THW) against the THR stamp it replaces, each behind the same 128-row stamp, over a
+//! split-format expert stack: the f32 rows (the down site's plain store) and the gated store's halves (the up site's)
+//! bit for bit on every live row; the control is the wide run's remainder rows against THR's one row on, which differ on every expert holding two
+[arch(at="../ARCHITECTURE_GPU_PREFILL_MOE.md#prefill-moe-rem-wide")]
+def private moe_rem_wide_gate(t : T?; var dev, queue; fmt : KqFmt; kdim, ndim : int; counts : array<int>) {
+    let tag = "moe {fmt} rem wide k={kdim} n={ndim}"
+    with_metal_cell(dev, queue) $(var mc : MetalCell) {
+        var err : string
+        let st = moe_rem_stamps(fmt)
+        var tl_pso = mc |> keep_stamp(st.th128, err)
+        return if (!tensor_pso_or_skip(t, tag, tl_pso, dev, err))
+        var rm_pso = mc |> keep_stamp(st.thr, err)
+        var wd_pso = mc |> keep_stamp(st.thw, err)
+        t |> success(rm_pso != null && wd_pso != null, "{tag}: pipeline: {err}")
+        return if (rm_pso == null || wd_pso == null)
+        let ne = length(counts)
+        var inscope csr <- padded_bases(counts)
+        let pad = csr.pad
+        var inscope pl <- rem_planes(fmt, ne * ndim, kdim)
+        var maxce = 0
+        for (c in counts) {
+            maxce = max(maxce, c)
+        }
+        let bq = mc |> in_plain(pl.q)
+        let bs = mc |> in_plain(pl.s)
+        let doff = pl.doff
+        let bxh = mc |> in_plain([for (i in range(pad * kdim)); float16(float((i * 7 + i / kdim * 5) % 13 - 6) * 0.125)])
+        let bgate = mc |> in_plain([for (i in range(pad * ndim)); float((i * 7 + 3) % 8) * 0.02 - 0.08])
+        let bk = mc |> in_plain([uint(kdim)])
+        let bn = mc |> in_plain([uint(ndim)])
+        let bcnt = mc |> in_plain(csr.cnt)
+        let bbase = mc |> in_plain(csr.base)
+        let bg0 = mc |> in_plain([0u])
+        let bg1 = mc |> in_plain([1u])
+        var inscope ys, hs : array<int>
+        for (arm in range(2)) {   //! 0: THR, 1: the wide stamp
+            let by = mc |> out_words(pad * ndim, -700.0)
+            let byg = mc |> out_words(pad * ndim, -700.0)
+            let bh = mc |> out_words(pad * ndim, float16(-1000.0))
+            let ran = mc |> cell_record(t, "{tag} arm {arm}") $(enc : MetalComputeEncoder?) {
+                for (gated in [false, true]) {
+                    let y = gated ? byg : by
+                    let ga = gated ? bgate : y
+                    let ho = gated ? bh : bxh
+                    let gu = gated ? bg1 : bg0
+                    invoke(st.th128.enc, enc, tl_pso, mc.buf[bs], doff, mc.buf[bs], 0ul, mc.buf[bq], 0ul, mc.buf[bxh], 0ul, mc.buf[y], 0ul, mc.buf[bk], mc.buf[bn],
+                        mc.buf[bcnt], mc.buf[bbase], mc.buf[ga], mc.buf[ho], mc.buf[gu], int64(pad), int64(ndim), int64(ne), int64((maxce + 127) / 128))
+                    if (arm == 0) {
+                        invoke(st.thr.enc, enc, rm_pso, mc.buf[bs], doff, mc.buf[bs], 0ul, mc.buf[bq], 0ul, mc.buf[bxh], 0ul, mc.buf[y], 0ul, mc.buf[bk], mc.buf[bn],
+                            mc.buf[bcnt], mc.buf[bbase], mc.buf[ga], mc.buf[ho], mc.buf[gu], int64(pad), int64(ndim), int64(ne), 4l)
+                    } else {
+                        invoke(st.thw.enc, enc, wd_pso, mc.buf[bs], doff, mc.buf[bs], 0ul, mc.buf[bq], 0ul, mc.buf[bxh], 0ul, mc.buf[y], 0ul, mc.buf[bk], mc.buf[bn],
+                            mc.buf[bcnt], mc.buf[bbase], mc.buf[ga], mc.buf[ho], mc.buf[gu], int64(pad), int64(ndim), int64(ne), 1l)
+                    }
+                }
+            }
+            return if (!ran)
+            ys |> push(by)
+            ys |> push(byg)
+            hs |> push(bh)
+        }
+        var inscope yr <- plane_as(mc, ys[0], type<uint>, pad * ndim)
+        var inscope yw <- plane_as(mc, ys[2], type<uint>, pad * ndim)
+        var inscope ygr <- plane_as(mc, ys[1], type<uint>, pad * ndim)
+        var inscope ygw <- plane_as(mc, ys[3], type<uint>, pad * ndim)
+        var inscope hr16 <- plane_as(mc, hs[0], type<uint16>, pad * ndim)
+        var inscope hw16 <- plane_as(mc, hs[1], type<uint16>, pad * ndim)
+        var inscope hr <- [for (h in hr16); uint(h)]
+        var inscope hw <- [for (h in hw16); uint(h)]
+        let unwritten = float_bits_to_uint(-700.0)
+        var apart, apart_g, apart_h, unwritten_rows, controls, controls_apart : int
+        for (e in range(ne)) {
+            let b = int(csr.base[e])
+            let ce = counts[e]
+            apart += rem_rows_apart(yr, yw, b, 0, ce, 0, ndim)
+            apart_g += rem_rows_apart(ygr, ygw, b, 0, ce, 0, ndim)
+            apart_h += rem_rows_apart(hr, hw, b, 0, ce, 0, ndim)
+            for (r in range(ce)) {
+                unwritten_rows += yw[(b + r) * ndim] == unwritten ? 1 : 0
+            }
+            let m0 = ce / 128 * 128
+            if (ce - m0 >= 2) {   //! the control: the wide run's remainder rows read one row off
+                controls++
+                controls_apart += rem_rows_apart(yw, yr, b, m0, ce - 1, 1, ndim) > 0 ? 1 : 0
+            }
+        }
+        t |> equal(apart, 0, "{tag}: live f32 rows whose bits differ from THR's (plain store)")
+        t |> equal(apart_g, 0, "{tag}: live f32 rows whose bits differ from THR's (gated store)")
+        t |> equal(apart_h, 0, "{tag}: live gated-half rows whose bits differ from THR's")
+        t |> equal(unwritten_rows, 0, "{tag}: live rows the pair left at the sentinel")
+        t |> success(controls > 0 && controls_apart == controls, "{tag}: control - the first remainder row one row off reads apart on {controls_apart} of {controls} experts")
+    }
+}
+
 // The weighted top-k reduce on exact data (integer dn, pow2 weights), BIT-exact.
 def private moe_combine_gate(t : T?; var dev, queue; dim, k : int) {
     let tag = "moe combine dim={dim} k={k}"
@@ -5543,6 +5780,357 @@ def private dn_step_fused_gate(t : T?; var dev, queue; nkh, nvh : int; zsig, spl
             check_buf_exact(t, "{tag} state", mc.buf[bst2], mc |> plane_run(bst))
             t |> success(moved_off(mc |> plane_run(bst2), st0, 0, BAR_EXACT), "{tag}: the state moved off its input")
         }
+    }
+}
+
+//! the `k` ids of the largest of row `r`'s `n` logits at `base`, the largest first
+def private top_ids(y : array<float>; base, n, k : int) : array<int> {
+    var ids : array<int>
+    ids |> reserve(k)
+    for (_j in range(k)) {
+        var best = -1
+        for (e in range(n)) {
+            continue if (find_index(ids, e) >= 0)
+            if (best < 0 || y[base + e] > y[base + best]) {
+                best = e
+            }
+        }
+        ids |> push(best)
+    }
+    return <- ids
+}
+
+//! A hyper-connection window's ffn site into its router: the mixer's twin stamp (`MetalHcMixH`) over `rows` rows of `hc` streams
+//! - its rows bit for bit the plain mixer's and within 1e-5 of the double mean, its halves the RNE narrow of those rows with the
+//! pad rows at their sentinel - then the half router tile (`MetalHalfMulMmTH`) over the twin and the window's half GEMV
+//! (`MetalMoeRouterHalfB`) over the rows, the router rows past a lead of NaN halves: both within the half operands' envelope of
+//! the double dot and every live row's top-10 picks the same, each row's against the next row's picks the control
+def private hc_twin_router_gate(t : T?; var dev, queue; rows, dim, hc, ne : int) {
+    let tag = "hc twin router rows={rows} dim={dim} hc={hc} ne={ne}"
+    let mp = (rows + 31) / 32 * 32
+    let lead = 3   //! NaN router rows ahead of the layer's
+    with_metal_cell(dev, queue) $(var mc : MetalCell) {
+        var err : string
+        let smix = stamp_of(@@enc_hc_mix)
+        let smh = stamp_of(@@enc_hc_mix_h)
+        let sgv = stamp_of(@@enc_moe_router_half_b)
+        let km = kernel_of(@@enc_gemm_hmm_th)
+        var pmix = mc |> keep_stamp(smix, err)
+        var pmh = mc |> keep_stamp(smh, err)
+        var pgv = mc |> keep_stamp(sgv, err)
+        return if (!pso_ok(t, tag, pmix, err) || !pso_ok(t, tag, pmh, err) || !pso_ok(t, tag, pgv, err))
+        var pmm = mc |> keep_stamp(km, err)
+        return if (!tensor_pso_or_skip(t, tag, pmm, dev, err))
+        var inscope xn <- [for (i in range(rows * hc * dim)); 0.8 * hash_unit(uint(i) * 3u + 7u) + 1.3e-3 * float(i % 7)]
+        var inscope g <- [for (i in range(rows * hc * dim)); 1.5 * hash_unit(uint(i) * 5u + 11u)]
+        var inscope xwant : array<float>
+        xwant |> resize(rows * dim)
+        for (r in range(rows)) {
+            for (i in range(dim)) {
+                var acc = 0.0lf
+                for (c in range(hc)) {
+                    let x = (r * hc + c) * dim + i
+                    acc += double(xn[x]) * sigmoid_d(double(g[x]))
+                }
+                xwant[r * dim + i] = float(acc / double(hc))
+            }
+        }
+        var inscope wh <- [for (i in range((lead + ne) * dim)); i < lead * dim ? float16(uint_bits_to_float(0x7FC00000u)) : float16(0.25 * hash_unit(uint(i) * 13u + 1u))]
+        var inscope rb <- [for (_e in range(ne)); 0.0]
+        let bxn = mc |> in_(xn)
+        let bg = mc |> in_(g)
+        let bxb0 = mc |> out_words(mp * dim, -1000.0)
+        let bxb1 = mc |> out_words(mp * dim, -1000.0)
+        let bxh = mc |> out_words(mp * dim, float16(-1000.0))
+        let bw = mc |> in_plain(wh)
+        let brb = mc |> in_(rb)
+        let byt = mc |> out_words(mp * ne, -1000.0)
+        let byg = mc |> out_words(mp * ne, -1000.0)
+        let bk = mc |> in_plain([uint(dim)])
+        let bn = mc |> in_plain([uint(ne)])
+        var pa = GkHcMixArgs(dim = uint(dim), hc = uint(hc), rows = uint(rows))
+        var ka = moe_router_args(int64(ne), int64(dim), int64(rows))
+        ka.woff = uint(lead * dim)
+        let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
+            stamp_run(smix, pmix) {
+                invoke(smix.enc, enc, mc.buf[bxn], mc.buf[bg], mc.buf[bxb0], pa, int64(rows * dim))
+            }
+            stamp_run(smh, pmh) {
+                invoke(smh.enc, enc, mc.buf[bxn], mc.buf[bg], mc.buf[bxb1], mc.buf[bxh], pa, int64(rows * dim))
+            }
+            invoke(km.enc, enc, pmm, mc.buf[bw], uint64(lead * dim) * 2ul, mc.buf[bxh], 0ul, mc.buf[byt], 0ul, mc.buf[bk], mc.buf[bn], int64(mp), int64(ne))
+            stamp_run(sgv, pgv) {
+                invoke(sgv.enc, enc, mc.buf[bw], mc.buf[bxb1], mc.buf[byg], mc.buf[brb], ka, int64(ne), int64(rows))
+            }
+        }
+        return if (!ran)
+        check_buf(t, "{tag}: the twin stamp's rows against the double mean", mc.buf[bxb1], xwant, Bar(rel = 1e-5, abs_floor = 1e-6), Shape(row_width = dim))
+        var inscope xb0 <- buf_download(mc.buf[bxb0], mp * dim, type<float>)
+        check_buf_exact(t, "{tag}: the twin stamp's rows are the plain mixer's, the pad rows at the sentinel", mc.buf[bxb1], xb0)
+        check_hx_narrow(t, "{tag}: the twin", mc.buf[bxh], mc.buf[bxb1], mp * dim, rows * dim)
+        var inscope xh <- [for (v in buf_download(mc.buf[bxb1], rows * dim, type<float>)); float(float16(v))]
+        var inscope wr <- [for (i in range(ne * dim)); float(wh[lead * dim + i])]
+        var inscope ref <- dense_ref_rows(wr, xh, rows, dim, ne)
+        let bar = env_bar(float(dim) * 5.9604645e-8 + 1e-6, ref.env)
+        var inscope yt <- buf_download(mc.buf[byt], mp * ne, type<float>)
+        var inscope yg <- buf_download(mc.buf[byg], mp * ne, type<float>)
+        var inscope ytl <- [for (i in range(rows * ne)); yt[i]]
+        var inscope ygl <- [for (i in range(rows * ne)); yg[i]]
+        check(t, "{tag}: the half tile over the twin", ytl, ref.want, bar, Shape(row_width = ne), ref.env)
+        check(t, "{tag}: the half GEMV over the rows", ygl, ref.want, bar, Shape(row_width = ne), ref.env)
+        var unwritten = 0
+        for (i in range(rows * ne, mp * ne)) {
+            unwritten += yg[i] == -1000.0 ? 0 : 1
+        }
+        t |> equal(unwritten, 0, "{tag}: the GEMV writes no row past the window's")
+        var differ = 0
+        var differ_next = 0
+        for (r in range(rows)) {
+            var inscope pt <- top_ids(yt, r * ne, ne, 10)
+            var inscope pg <- top_ids(yg, r * ne, ne, 10)
+            var inscope pn <- top_ids(yg, ((r + 1) % rows) * ne, ne, 10)
+            for (a, b, c in pt, pg, pn) {
+                differ += a != b ? 1 : 0
+                differ_next += a != c ? 1 : 0
+            }
+        }
+        t |> equal(differ, 0, "{tag}: the tile's top-10 picks are the GEMV's on every row")
+        t |> success(differ_next > rows, "{tag}: control - a row's picks against the next row's differ ({differ_next} picks)")
+    }
+}
+
+let private MASK_FLASH_BAR = Bar(rel = 2e-3, poison_scaled = true)   //! a weight a half, the products accumulated in float
+
+//! The window's masked one-pass attention (`MetalAttnFlashMask`) at a head of 256: `rows` rows from position `qoff` of `kvh x
+//! kvmul` query heads over `kvh` K/V heads, one dispatch; the rows from window row `mrow` on keep `nsel` hashed blocks of
+//! those they see (their mask bits, the words past a row's seen blocks zero) and their unfinished block's cells, the rows
+//! ahead of it every key. Against the attention in double over exactly those cells, and the masked rows against the gather
+//! over the same picks as lists (`enc_attn_gather16_c`, the combine) on the same halves; the flash over every key misses the
+//! bar (the control). Q, K and V bound past NaN rows, the keys past the deepest NaN, the mask plane past a lead of all-ones
+//! words, the output rows past sentinel rows and before more: the sentinels left as they were. Skips where the matrix unit's
+//! lane layout is another generation's (`rows8_probe_ok`)
+def private qsa_mask_flash_gate(t : T?; var dev, queue; kvh, kvmul, qoff, rows, mrow, nsel : int) {
+    let hs = 256
+    let heads = kvh * kvmul
+    let qd = heads * hs
+    let kvd = kvh * hs
+    let ratio = 4
+    let nk = qoff + rows
+    let lead = 3
+    let mw = (nk / ratio + 32) / 32
+    let mlead = 5   //! all-ones words ahead of the mask plane
+    let mrows = rows - mrow
+    let pieces = 1   //! the gather's split of a row's cells: these lists are short, the engine's a piece a 64-cell run at least
+    let nanf = uint_bits_to_float(0x7FC00000u)
+    let tag = "qsa_mask_flash kvh={kvh} kv_mul={kvmul} qoff={qoff} rows={rows} masked from row {mrow} keep {nsel}"
+    with_metal_cell(dev, queue) $(var mc : MetalCell) {
+        var err : string
+        if (!rows8_probe_ok(t, mc, err)) {
+            t |> skip("{tag}: the matrix unit's lane layout is not the one the stamp assumes ({err})")
+            return
+        }
+        let kf = kernel_of(@@enc_attn_flash_mask_c)
+        var pso = mc |> keep_stamp(kf, err)
+        return if (!tensor_pso_or_skip(t, tag, pso, dev, err))
+        let kp = kernel_of(@@enc_attn_flash_c)
+        var pso_p = mc |> keep_stamp(kp, err)
+        return if (!tensor_pso_or_skip(t, "{tag} (every key)", pso_p, dev, err))
+        let sg = stamp_of(@@enc_attn_gather16_c)
+        let sgq = stamp_of(@@enc_attn_gather_q_c)
+        let sc = stamp_of(@@enc_attncombd_c)
+        var pso_g = mc |> keep_stamp(sg, err)
+        return if (!pso_ok(t, "{tag} gather", pso_g, err))
+        var pso_q = mc |> keep_stamp(sgq, err)
+        return if (!pso_ok(t, "{tag} gather q", pso_q, err))
+        var pso_c = mc |> keep_stamp(sc, err)
+        return if (!pso_ok(t, "{tag} combine", pso_c, err))
+        var inscope qh, kh, vh : array<float16>
+        qh |> resize((lead + rows) * qd)
+        kh |> resize((lead + nk + 16) * kvd)
+        vh |> resize((lead + nk + 16) * kvd)
+        for (i in range(length(qh))) {
+            qh[i] = float16(i < lead * qd ? nanf : float((i * 7 + 3) % 29 - 14) / 256.0)   //! the softmax scale folded: scores of a few units
+        }
+        for (i in range(length(kh))) {
+            let row = i / kvd - lead
+            let live = row >= 0 && row < nk
+            kh[i] = float16(live ? float((i * 5 + 1) % 23 - 11) * 0.125 : nanf)
+            vh[i] = float16(live ? float((i * 11 + 5) % 19 - 9) * 0.25 : nanf)
+        }
+        var inscope qf <- [for (i in range(rows * qd)); float(qh[lead * qd + i])]
+        var inscope kf32 <- [for (i in range(nk * kvd)); float(kh[lead * kvd + i])]
+        var inscope vf32 <- [for (i in range(nk * kvd)); float(vh[lead * kvd + i])]
+        var inscope mask <- [for (_ in range(mlead + mrows * mw + mlead)); 0xFFFFFFFFu]
+        let lw = nsel + 3
+        var inscope lst <- [for (_ in range(mrows * lw)); 0xDEADBEEFu]
+        var inscope want <- [for (_ in range((lead + rows + lead) * qd)); -1000.0]
+        for (r in range(rows)) {
+            let keys = qoff + r + 1
+            let seen = keys / ratio
+            var inscope kept <- r < mrow ? [for (b in range(seen)); b] : hashed_blocks(0, seen, nsel, 300 + r)
+            if (r >= mrow) {
+                let m = r - mrow
+                for (w in range(mw)) {
+                    mask[mlead + m * mw + w] = 0u
+                }
+                for (b in kept) {
+                    mask[mlead + m * mw + b / 32] |= 1u << uint(b % 32)
+                }
+                var inscope bl <- qsa_kept_list(kept, keys, ratio)
+                lst[m * lw] = uint(length(bl))
+                for (i, b in count(), bl) {
+                    lst[m * lw + 1 + i] = uint(b)
+                }
+            }
+            var inscope cells <- qsa_list_cells(qsa_kept_list(kept, keys, ratio), keys, ratio)
+            let n = length(cells)
+            var inscope kk <- [for (k in range(n * kvd)); kf32[cells[k / kvd] * kvd + k % kvd]]
+            var inscope vv <- [for (k in range(n * kvd)); vf32[cells[k / kvd] * kvd + k % kvd]]
+            for (h in range(heads)) {
+                attn_row_oracle(qf, r * qd + h * hs, kk, 0, vv, 0, kvd, h, hs, kvmul, n, 1.0, want, (lead + r) * qd + h * hs)
+            }
+        }
+        var ka = AttnArgs(qd = uint(qd), kv_dim = uint(kvd), head_size = uint(hs), kv_mul = uint(kvmul), npos = uint(nk),
+            np32 = uint((nk + 15) / 16 * 16), scale = 1.0, qoff = uint(qoff), qrows = uint(rows))
+        var ma = attn_flash_mask_args(ka, uint(mw), uint(qoff + mrow), 2u)
+        let bq = mc |> in_plain(qh)
+        let bk = mc |> in_plain(kh)
+        let bv = mc |> in_plain(vh)
+        let bm = mc |> in_plain(mask)
+        let bx = mc |> out_words((lead + rows + lead) * qd, -1000.0)
+        let bxp = mc |> out_words((lead + rows + lead) * qd, -1000.0)
+        //! the gather over the masked rows' lists: f32 queries, the same halves' values
+        let bqf = mc |> in_(qf)
+        let bl = mc |> in_plain(lst)
+        let bqt = mc |> out_words(int(attn_gather_q_halves(int64(mrows), int64(kvh), int64(hs))), float16(nanf))
+        let bpart = mc |> out_words(int(attn_d_part_floats(int64(mrows), int64(heads), int64(hs), int64(pieces))), -1000.0)
+        let byg = mc |> out_words(mrows * qd, -1000.0)
+        let halves = int(attn_d_halves(int64(hs)))
+        var inscope routes <- [for (r in range(mrows)); uint4(route_entry(uint64(lead * kvd * 2)), route_entry(uint64(lead * kvd * 2)), 0u, uint(qoff + mrow + r + 1))]
+        let brt = mc |> in_plain(routes)
+        let bsink = mc |> in_(plane_of(heads * halves, 0.0))
+        var ga = SqAttnTileArgs(lay = 0u, layr = 0u, kstride = uint(kvd), nheads = uint(heads), kv_mul = uint(kvmul), hs = uint(hs),
+            scale = 1.0, qstride = uint(qd), qhs = 0u, gated = 0u, np = uint(pieces), lw = uint(lw), ratio = uint(ratio))
+        var kac = SqAttnCombDArgs(nchmax = uint(pieces), nheads = uint(heads * halves), hs = uint(hs / halves), hass = 0u, hdiv = uint(halves))
+        let tiles = int64((rows + 31) / 32)
+        let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
+            let (qb, k, v) = (mc.buf[bq], mc.buf[bk], mc.buf[bv])
+            invoke(kf.enc, enc, pso, qb, uint64(lead * qd * 2), k, uint64(lead * kvd * 2), v, uint64(lead * kvd * 2), mc.buf[bx], uint64(lead * qd * 4),
+                ma, mc.buf[bm], uint64(mlead * 4), tiles, int64(heads))
+            invoke(kp.enc, enc, pso_p, qb, uint64(lead * qd * 2), k, uint64(lead * kvd * 2), v, uint64(lead * kvd * 2), mc.buf[bxp], uint64(lead * qd * 4),
+                ka, tiles, int64(heads))
+            stamp_run(sgq, pso_q) {
+                invoke(sgq.enc, enc, mc.buf[bqf], uint64(mrow * qd * 4), mc.buf[bqt], ga, int64(heads), int64(mrows))
+            }
+            stamp_run(sg, pso_g) {
+                invoke(sg.enc, enc, k, v, mc.buf[bqf], mc.buf[bpart], mc.buf[brt], 0ul, ga, mc.buf[bqt], mc.buf[bl], int64(pieces), int64(kvh), int64(mrows))
+            }
+            stamp_run(sc, pso_c) {
+                invoke(sc.enc, enc, mc.buf[bpart], mc.buf[byg], 0ul, mc.buf[brt], 0ul, kac, mc.buf[bsink], int64(heads * halves), int64(mrows))
+            }
+        }
+        return if (!ran)
+        check_buf(t, "{tag}: against the attention in double over the picked cells, the sentinel rows untouched", mc.buf[bx], want, MASK_FLASH_BAR,
+            Shape(row_width = qd, head_width = hs))
+        var inscope got <- buf_download(mc.buf[bx], (lead + rows + lead) * qd, type<float>)
+        var inscope got_m <- [for (i in range(mrows * qd)); got[(lead + mrow) * qd + i]]
+        check_buf(t, "{tag}: the masked rows against the gather over the same picks", mc.buf[byg], got_m, MASK_FLASH_BAR, Shape(row_width = qd, head_width = hs))
+        var inscope every <- buf_download(mc.buf[bxp], (lead + rows + lead) * qd, type<float>)
+        check_exceeds(t, "{tag}: the flash over every key (the mask's control)", every, want, MASK_FLASH_BAR)
+    }
+}
+
+//! `ref`'s live rows behind `yl` sentinel rows of `nout`, then `tail` sentinel rows: the window's projected rows as the engine
+//! lays them past a lead, with a zero envelope on the sentinels
+def private qsa_rows_ref(ref : DenseRef; rows, nout, yl, tail : int; sentinel : float) : DenseRef {
+    var out : DenseRef
+    let n = (yl + rows + tail) * nout
+    out.want <- [for (i in range(n)); i >= yl * nout && i < (yl + rows) * nout ? ref.want[i - yl * nout] : sentinel]
+    out.env <- [for (i in range(n)); i >= yl * nout && i < (yl + rows) * nout ? ref.env[i - yl * nout] : 0.0]
+    return <- out
+}
+
+//! `staged_bar` with its poison on the first live element past `at`, scaled by that element's envelope
+def private live_poisoned(staged, kdim; env : array<float>; at : int) : Bar {   //! `staged`, `kdim` untyped: the Apple half alone instantiates it
+    var b = staged_bar(staged, kdim, env)
+    b.poison = env[at] * 0.1 + 1.0
+    b.poison_at = at
+    return b
+}
+
+//! A window's QSA indexer projection both ways into the rows the key, query and score kernels read - window row r at `r nout`
+//! past `yl` sentinel rows: the per-segment GEMV (`MetalQsaProj`) over the f32 rows as two segments, the second at `col0 = r1`,
+//! and the half conversion (`MetalHalfRows`) then the half tile (`MetalHalfMulMmTH`) over every row of the window padded to 32.
+//! The slot's half rows sit past a lead of NaN halves with NaN rows after them, the f32 rows' pad rows are NaN and the twin's at
+//! their sentinel; the GEMV within the f32 sum's envelope of the double dot over the f32 rows, its pad rows unwritten; the tile within
+//! it over the twin's halves; the tile within the half-input bound of the GEMV; the sentinels ahead and past untouched
+def private qsa_proj_tile_gate(t : T?; var dev, queue; rows, dim, r1 : int) {
+    let nout = 128 + 4 * 128   //! Flash-Next's key and four query heads
+    let mp = (rows + 31) / 32 * 32
+    let lead = 5   //! NaN weight rows ahead of the slot's
+    let yl = 3     //! sentinel rows ahead of the window's
+    let tail = 2
+    let tag = "qsa proj tile rows={rows}/{mp} dim={dim} segments 0..{r1}..{rows}"
+    let nanf = uint_bits_to_float(0x7FC00000u)
+    with_metal_cell(dev, queue) $(var mc : MetalCell) {
+        var err : string
+        let sgv = stamp_of(@@enc_qsa_rows_gemv)
+        let kh = kernel_of(@@enc_half_rows)
+        let km = kernel_of(@@enc_gemm_hmm_th)
+        var pgv = mc |> keep_stamp(sgv, err)
+        return if (!pso_ok(t, tag, pgv, err))
+        var ph = mc |> keep_stamp(kh, err)
+        return if (!pso_ok(t, tag, ph, err))
+        var pmm = mc |> keep_stamp(km, err)
+        return if (!tensor_pso_or_skip(t, tag, pmm, dev, err))
+        var inscope wh <- [for (i in range((lead + nout + 2) * dim)); i < lead * dim || i >= (lead + nout) * dim ? float16(nanf) : float16(0.06 * hash_unit(uint(i) * 13u + 5u))]
+        var inscope x <- [for (i in range(mp * dim)); i < rows * dim ? 1.7 * hash_unit(uint(i) * 7u + 3u) + 3.1e-4 * float(i % 11) : nanf]
+        let bw = mc |> in_plain(wh)
+        let bx = mc |> in_(x)
+        let bxh = mc |> out_words(mp * dim, float16(-1000.0))
+        let ylen = (yl + mp + tail) * nout
+        let byg = mc |> out_words(ylen, -1000.0)
+        let byt = mc |> out_words(ylen, -1000.0)
+        let bk = mc |> in_plain([uint(dim)])
+        let bn = mc |> in_plain([uint(nout)])
+        var ka0 = moe_router_args(int64(nout), int64(dim), int64(r1))
+        ka0.woff = uint(lead * dim)
+        ka0.obase = uint(yl * nout)
+        var ka1 = ka0
+        ka1.ncols = uint(rows - r1)
+        ka1.col0 = uint(r1)
+        let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
+            stamp_run(sgv, pgv) {
+                invoke(sgv.enc, enc, mc.buf[bw], mc.buf[bx], mc.buf[byg], ka0, int64(nout), int64(r1))
+                invoke(sgv.enc, enc, mc.buf[bw], mc.buf[bx], mc.buf[byg], ka1, int64(nout), int64(rows - r1))
+            }
+            invoke(kh.enc, enc, ph, mc.buf[bx], mc.buf[bxh], 0ul, gk_f16_rows_args(uint(rows * dim)), int64((rows * dim + 3) / 4))
+            invoke(km.enc, enc, pmm, mc.buf[bw], uint64(lead * dim) * 2ul, mc.buf[bxh], 0ul, mc.buf[byt], uint64(yl * nout) * 4ul,
+                mc.buf[bk], mc.buf[bn], int64(mp), int64(nout))
+        }
+        return if (!ran)
+        var inscope wr <- [for (i in range(nout * dim)); float(wh[lead * dim + i])]
+        var inscope xl <- [for (i in range(rows * dim)); x[i]]
+        var inscope xhl <- [for (v in xl); float(float16(v))]
+        var inscope refg <- qsa_rows_ref(dense_ref_rows(wr, xl, rows, dim, nout), rows, nout, yl, mp - rows + tail, -1000.0)
+        var inscope reft <- qsa_rows_ref(dense_ref_rows(wr, xhl, rows, dim, nout), rows, nout, yl, 0, -1000.0)
+        let at = yl * nout
+        check_buf(t, "{tag}: the GEMV's rows against the double dot, its pad rows and the sentinels untouched", mc.buf[byg], refg.want,
+            live_poisoned(0, dim, refg.env, at), Shape(row_width = nout), refg.env)
+        check_hx_narrow(t, "{tag}: the twin", mc.buf[bxh], mc.buf[bx], mp * dim, rows * dim)
+        check_buf(t, "{tag}: the tile's rows against the double dot over the twin, the lead untouched", mc.buf[byt], reft.want,
+            live_poisoned(0, dim, reft.env, at), Shape(row_width = nout), reft.env)
+        var inscope yt <- buf_download(mc.buf[byt], ylen, type<float>)
+        var inscope yg <- buf_download(mc.buf[byg], ylen, type<float>)
+        var tail_moved = 0
+        for (i in range((yl + mp) * nout, ylen)) {
+            tail_moved += yt[i] == -1000.0 ? 0 : 1
+        }
+        t |> equal(tail_moved, 0, "{tag}: the tile writes no row past the window's padded rows")
+        var inscope ytl <- [for (i in range(rows * nout)); yt[at + i]]
+        var inscope ygl <- [for (i in range(rows * nout)); yg[at + i]]
+        var inscope envl <- [for (i in range(rows * nout)); refg.env[at + i]]
+        check(t, "{tag}: the tile within the half-input bound of the GEMV", ytl, ygl, live_poisoned(1, dim, envl, 0), Shape(row_width = nout), envl)
     }
 }
 
@@ -6764,6 +7352,33 @@ def private nmt_pick_gate(t : T?; var dev, queue) {
                     }
                 }
             }
+        }
+    }
+}
+
+//! the remainders past whole 128-row tiles at every op height of the wide stamp: 1-8, 9-16, 17-32, 33-64, 65-96, 97-127
+//! rows, an empty expert, one of whole tiles alone, and experts of whole tiles plus a remainder
+let private REM_WIDE_COUNTS = fixed_array(0, 3, 8, 9, 16, 17, 32, 33, 64, 65, 96, 97, 127, 128, 131, 168, 356, 129)
+
+[test(description = "The routed tall pair's wide remainder stamp (THW: one threadgroup an expert's remainder, one op at its padded height) writes every live row bit for bit as the THR stamp does behind the 128-row stamp - the f32 rows of the plain store, and the f32 rows and halves of the gated store - on every split-format expert twin (the superblock, per-32, affine and low-bit members) over remainders at every op height, an empty expert and whole tiles with and without a remainder; read one row off, the wide run's remainder rows differ from THR's")]
+def test_metal_moe_rem_wide(t : T?) {
+    t |> run("the wide remainder == the THR remainder, bit for bit") @(t : T?) {
+        static_if (typeinfo builtin_module_exists(das_metal)) {
+            with_metal_gate(t) $(var dev : MetalDevice?; var queue : MetalCommandQueue?) {
+                var inscope counts <- [for (c in REM_WIDE_COUNTS); c]
+                moe_rem_wide_gate(t, dev, queue, KqFmt.iq2xs, 256, 128, counts)   //! Flash-Next's gate and up
+                moe_rem_wide_gate(t, dev, queue, KqFmt.iq3xxs, 512, 64, counts)   //! two superblocks a row
+                moe_rem_wide_gate(t, dev, queue, KqFmt.iq4nl32, 128, 128, counts)   //! Flash-Next's down
+                for (f in [KqFmt.k2, KqFmt.k3, KqFmt.k4, KqFmt.k5, KqFmt.k6, KqFmt.tq1, KqFmt.tq2, KqFmt.iq1s, KqFmt.iq1m, KqFmt.iq2xxs,
+                        KqFmt.iq2s, KqFmt.iq3s, KqFmt.iq3s4, KqFmt.iq4xs, KqFmt.iq4nl, KqFmt.q40, KqFmt.nv4]) {
+                    moe_rem_wide_gate(t, dev, queue, f, 256, 64, counts)
+                }
+                for (f in [KqFmt.q51, KqFmt.q4032, KqFmt.q5032, KqFmt.mlx4, KqFmt.mlx8, KqFmt.mlx4b, KqFmt.mlx8b, KqFmt.q20, KqFmt.q10]) {
+                    moe_rem_wide_gate(t, dev, queue, f, 128, 64, counts)
+                }
+            }
+        } else {
+            t |> skip("das_metal is not built on this platform")
         }
     }
 }

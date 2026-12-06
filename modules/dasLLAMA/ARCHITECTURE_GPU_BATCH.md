@@ -84,7 +84,7 @@ read and no key of a deep row is scored outside a matrix product; a row under 64
 shipped one reaches, goes a lane a key.
 
 A row's keys split into at most 128 pieces of whole steps (`attn_tile_pieces`; the 128 bounds the partial plane's
-bytes and is no race's pick), and a piece writes the record the fused form's slice group writes - a head of 128's sums, the piece's max and its sum - so the combine is the fused form's with
+bytes, and the count under it is the box's - `#metal-attn-pieces`), and a piece writes the record the fused form's slice group writes - a head of 128's sums, the piece's max and its sum - so the combine is the fused form's with
 the piece count as its entry count, and the partial plane is sized for the wider of the two counts
 (`attn_d_entries`). The form serves an f16 mirror, a head of 128, 256 or 512 with a multiple of eight q heads a K/V head,
 on a model with no attention sinks, no logit cap and no gated q; a layer with a window or a ring keeps the fused form in
@@ -105,3 +105,46 @@ forms, each with the shipped combine, in one process: one to eight rows of one s
 ending inside a step. On the Apple M5 Max the tile form is within 3% of the fused form or ahead of it from 8192 keys at
 every row count on each shape the rule serves, and level with it or behind at 2048 on a head of 512 at one and two
 rows (`PERF_LEDGER.md`, the tile attention's entry, which carries the partial plane's bytes too).
+
+### The all-queries form of a step's attention {#metal-attn-all}
+
+**A step of two or more rows of one stream, past the tile form's far count, attends on the all-queries form**
+(`MetalSqAttnAllQ`, `MetalSqAttnAllF16`; `attn_all_keys` is the step's gate, `attn_all_layer_ok` the layer's,
+`DASLLAMA_METAL_ATTN_ALL` the row floor and `set_metal_attn_all_rows` its setter, 0 keeping the tile forms). The tile form's threadgroup is one row or one chunk of
+eight queries, so every chunk reads its K/V head's keys again and a verify of eight rows walks the context eight times.
+The all-queries form's threadgroup is one key piece of one K/V head: its 256 threads stage a 32-key tile of K and of V
+in threadgroup memory ONCE a step, and every query of the head in a row group scores against it. A row group's queries
+of a K/V head stand in a line, row by row and q head by q head, and a pair of simdgroups takes a tile of sixteen of them:
+two rows at eight q heads a K/V head, where a group is eight rows; at six, eight rows fill three tiles and a row's heads
+cross a tile's edge (`attn_all_rows_tg`). Each simdgroup of the pair holds half of the head's 256 sums. The scores are one matrix-unit product, a device table of the queries as halves
+against the K tile in threadgroup memory (`tmm2d_dt_run`); the Q table's pass writes that table in tile order under the
+softmax scale and log2(e), so the scores are base-2 exponents. The sums are register products of sixteen keys by 32
+dims (`tmm2d_rr_run`), a V fragment loaded from the V tile a product.
+
+Three shapes carry the form's speed. Every constant-trip loop is unrolled, since a matrix-unit tensor indexed by a
+loop variable leaves the registers. The running sums live in plain registers and pass through ONE destination tensor a
+product, since several destination tensors held at once do the same. A query's reference exponent lags its running
+max and moves only when a step's max passes it by 2^12, which a half weight holds, so the sums rescale on few steps
+where a piece that restarts its max rescales on most.
+
+A piece is the tile form's piece and writes the tile form's record, the max as a natural log, so the combine and the
+partial plane are the tile form's. The form serves an f16 mirror at a head of 256 with sixteen q heads a K/V head or fewer on a
+model the packed tile stamp serves, the gate read in place; any other layer of the step keeps its tile or fused form.
+The kernel assumes the matrix unit's lane layout, which is the device's: `attn_all_probe` runs the form against a
+double reference when the pipelines build, and a box that misses the bar keeps the tile forms.
+
+### The piece count of a tile-form dispatch {#metal-attn-pieces}
+
+**A GPU runs a dispatch of long threadgroups in passes of a fixed count, so the piece count of a tile-form attention
+dispatch is the box's, raced.** A piece's threadgroup walks its share of the context from start to end, and the device
+takes only so many such threadgroups at a time: a dispatch one threadgroup past a pass runs a whole pass more, most of
+the GPU idle through it. On the Apple M5 Max the all-queries stamp's 256-thread threadgroups run 40 at a time - 82 of
+them take 48% longer than 80 - and the tile stamp's 128-thread ones are fastest at 188 and a quarter slower at 206,
+the packed stamp's at 160 and two fifths slower at 192. The count is the device's and the stamp's own, so
+`metal_attn_tgs_race` times each stamp at every fourth piece count over 65536 keys when the box's knees race, and the
+box profile's runtime section keeps each one's fastest rung's threadgroups (`metal_attn_tile_tgs`,
+`metal_attn_tilepk_tgs`, `metal_attn_all_tgs`). A step divides its form's count by the grid's other dimensions - the K/V
+heads or chunks, the rows or row groups - and takes that many pieces, `attn_tile_pieces` at most (`attn_step_pieces`).
+The kernel shares the row's 64-key steps evenly over the pieces it is told (`SqAttnTileArgs.np`), so every piece is
+used and the dispatch's threadgroups are the count the host chose. A box with no raced count keeps a piece a step,
+128 at most.

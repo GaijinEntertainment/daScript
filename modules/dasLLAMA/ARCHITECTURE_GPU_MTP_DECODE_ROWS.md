@@ -234,3 +234,28 @@ the 27B's 4-bit shapes; `PERF_LEDGER.md`'s same-weights entry carries the figure
 8-bit code as q - 128, its 128 s folded into the bias) runs 1-3% slower - the kernel is load-bound; a 64-group table order
 that puts a lane's codes of a row in one 8-byte (4-bit) or 16-byte (8-bit) load ties the two-load map; a half built as
 1024 + q less 1024 ties the per-element conversion the kernel uses.
+
+### The routed down as row tiles {#moe-row-tiles}
+
+**A step of two rows or more takes the routed down of an mlx4b expert stack as row tiles**
+(`MetalMoeTiles`, `MetalMoeDnTilesMlx4b`; `moe_row_tiles_serve` is the gate, `enc_moe_row_tiles_down` the encode,
+`DASLLAMA_METAL_MOE_ROW_TILES` the knob, 0 keeping the fused pair's down). The down is the routed block's short-K
+half: a row of the experts' width (512 or 640) for each of the stream's 2048 or 2560 rows. The fused pair spends a
+simdgroup on one weight row, its lanes splitting each 32-block and reducing across the simdgroup once a row, so the
+pass reads half the bytes of the gate and up and takes as long. A row tile is one expert and the one or two (row,
+pick) pairs that chose it. A threadgroup is 128 weight rows of the tile's expert and a THREAD is a weight row: it
+walks the row's whole K in registers against the tile's two activated rows, staged once in threadgroup memory with
+their 64-group sums, so the row's codes are read and unpacked once for both rows and nothing reduces across lanes.
+
+The tiles' list is a device pass, since the picks are on the device: a thread an expert counts the (row, slot) pairs
+that picked it, takes ceil(n / 2) tiles at the prefix sum of the experts before it, and writes them in ascending
+expert order, so an expert's tiles are neighbours and its later reads come from the cache. The down's grid is the
+worst case, rows x picks tiles, and the list marks every tile past its last as none; a threadgroup over one exits at
+once. Each (row, slot) lands a row of the stream's width in the partial rows the union's down keeps; the shared
+expert's down runs as a row site of its own, and `MetalMoeCombineSh` sums the slots under their weights with the
+shared row under its gate's sigmoid into the FFN-out panel. The gate and up stay the fused pair's.
+
+`harness/moe_pair_race.das` (its affine mode, a trailing `35b` for the 35B MLX pack's block) times the routed down
+alone on both forms. On the Apple M5 Max at the 35B's shapes the row tiles take 16.4 us a layer at two rows against
+22.4, 34.9 at six against 65.3 and 42.3 at eight against 88.2; one row is within a microsecond, so the single row
+keeps the fused pair.

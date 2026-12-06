@@ -1,6 +1,6 @@
 // The CPU references the Metal and the Vulkan kernel cells share - the engine's table rope by its pairing, the gated
 // activation, dense GEMM rows with their envelope, an expert's FFN rows, the Q8_0 requant block check, the attention cells'
-// query rows, the MoE route's padded-CSR prefix, the gemma-4 MoE step, the f16-tap depthwise conv, the audio fronts' im2cols, shuffles, spectrum, mel and frame forms, the audio blocks' GLU, depthwise convs, pair pool and rel table, the indexer's pick lists off its masks, and the rail role the discrete homes' cell rigs seat a plane at - with no device type and no backend require, so a
+// query rows, the MoE route's padded-CSR prefix, the gemma-4 MoE step, the f16-tap depthwise conv, the audio fronts' im2cols, shuffles, spectrum, mel and frame forms, the audio blocks' GLU, depthwise convs, pair pool and rel table, the indexer's picks, pick lists off its masks, norm and rope, and block scores, and the rail role the discrete homes' cell rigs seat a plane at - with no device type and no backend require, so a
 // build without either GPU module reads it.
 
 options gen2
@@ -1137,8 +1137,108 @@ def qsa_list_ref(mask : array<uint>; mw : int; positions : array<int>; row0, rat
     return <- lst
 }
 
+//! a row's pick list (`QsaListT`'s layout, `MetalQsaPickT`'s under `LIST`) past its count word: the whole blocks `kept` it keeps,
+//! ascending, then the unfinished block where the row's `keys` are off the ratio
+def qsa_kept_list(kept : array<int>; keys, ratio : int) : array<int> {
+    var lst := kept
+    if (keys % ratio != 0) {
+        lst |> push(keys / ratio)
+    }
+    return <- lst
+}
+
+//! the cells a row of `keys` keys walks over its list of `count` blocks: every listed block's but the unfinished block's past
+//! the row's last key
+def qsa_list_walk(keys, count, ratio : int) : int => count * ratio - (ratio - keys % ratio) % ratio
+
+//! the cells a row of `keys` keys walks over its listed blocks `lst` (`qsa_kept_list`), in the order a reader walks them
+def qsa_list_cells(lst : array<int>; keys, ratio : int) : array<int>
+    => <- [for (k in range(qsa_list_walk(keys, length(lst), ratio))); lst[k / ratio] * ratio + k % ratio]
+
 //! `qsa_list_ref` over a window's `rows` rows: row `r` at position `pos0 + r`
 def qsa_list_ref(mask : array<uint>; mw, rows, row0, pos0, ratio, keep, lw, nrows : int; sentinel : uint) : array<uint> {
     var inscope positions <- [for (r in range(rows)); pos0 + r]
     return <- qsa_list_ref(mask, mw, positions, row0, ratio, keep, lw, nrows, sentinel)
+}
+
+//! the indexer's picks (`qsa_pick`'s) of a row seeing `seen` blocks scored at `sc[at ..]`, ascending: every block while there
+//! are no more than `keep`, else the blocks above the `keep`-th largest score and, of those at it, the first in block order
+//! that fill `keep` (the last, `ties_last`)
+def qsa_picks_ref(sc : array<float>; at, seen, keep : int; ties_last : bool = false) : array<int> {
+    if (seen <= keep) {
+        return <- [for (b in range(seen)); b]
+    }
+    var out : array<int>
+    var inscope srt <- [for (b in range(seen)); sc[at + b]]
+    sort(srt)
+    let bar = srt[seen - keep]
+    var above = 0
+    var at_bar = 0
+    for (b in range(seen)) {
+        if (sc[at + b] > bar) {
+            above++
+        } elif (sc[at + b] == bar) {
+            at_bar++
+        }
+    }
+    let take = keep - above
+    var eq = 0
+    for (b in range(seen)) {
+        let v = sc[at + b]
+        if (v > bar) {
+            out |> push(b)
+        } elif (v == bar) {
+            if (ties_last ? eq >= at_bar - take : eq < take) {
+                out |> push(b)
+            }
+            eq++
+        }
+    }
+    return <- out
+}
+
+//! The indexer's RMS norm and rope over the `hs` elements of `v` from `at`, in place: normed under the gain row at `go`, the
+//! sum of squares in double, then the leading `rot` dims rotated on the table rows at `tbase` (`rope_tab_ref`, NEOX pairing)
+def qsa_norm_rope_ref(var v : array<float>; at, hs, rot : int; gain : array<float>; go : int; eps : float; tcos, tsin : array<float>; tbase : int) {
+    var ss = 0.0lf
+    for (d in range(hs)) {
+        ss += double(v[at + d]) * double(v[at + d])
+    }
+    let inv = 1.0lf / sqrt(ss / double(hs) + double(eps))
+    for (d in range(hs)) {
+        v[at + d] = float(double(v[at + d]) * inv * double(gain[go + d]))
+    }
+    rope_tab_ref(v, at, hs, rot, hs, true, tcos, tsin, tbase)
+}
+
+//! a pooled key's element as a float: a half, or its bits
+def qsa_half_at(h : float16) : float => float(h)
+def qsa_half_at(h : uint16) : float => f16_to_f32(uint(h))
+
+//! one block's score in the indexer's CPU form (`qsa_pick`'s), the dots in double
+struct QsaScoreRef {
+    sc : float   //! the `nh` heads' dots with the pooled key, rectified, summed, over sqrt(hs)
+    lin : float  //! ... the same sum unrectified
+    neg : int    //! the heads' dots under zero
+    pos : int    //! ... and over it
+}
+
+//! block score of the `nh` query heads at `q[qoff ..]`, `hs` apart, against the pooled key at `pool[poff ..]`
+def qsa_score_ref(q : array<float>; qoff, nh, hs : int; pool : array<auto(PT)>; poff : int) : QsaScoreRef {
+    var out : QsaScoreRef
+    var acc = 0.0lf
+    var lin = 0.0lf
+    for (h in range(nh)) {
+        var dot = 0.0lf
+        for (d in range(hs)) {
+            dot += double(q[qoff + h * hs + d]) * double(qsa_half_at(pool[poff + d]))
+        }
+        out.neg += dot < 0.0lf ? 1 : 0
+        out.pos += dot > 0.0lf ? 1 : 0
+        acc += max(dot, 0.0lf)
+        lin += dot
+    }
+    out.sc = float(acc / sqrt(double(hs)))
+    out.lin = float(lin / sqrt(double(hs)))
+    return out
 }

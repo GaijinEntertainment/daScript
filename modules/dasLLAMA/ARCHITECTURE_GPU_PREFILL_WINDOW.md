@@ -3,7 +3,7 @@
 Companion to `ARCHITECTURE_GPU_PREFILL.md`; a section is cited by its anchor. This document
 carries the third form of the prefill attention - the pair of device-direct tensor GEMMs around a
 row softmax written in place - the mirror-fed window that pair reads its keys from and the
-adoption of a released session's mirror, the mirror arena's growth and reach, the segmented window that holds several sessions' chunks,
+adoption of a released session's mirror, the mirror arena's growth and route entries, the segmented window that holds several sessions' chunks,
 the recurrent scan over half rows, and how a kernel's hot loads are addressed. The score slab the attention pair shares with the other two forms, and their
 kernels, stay in `ARCHITECTURE_GPU_PREFILL.md#prefill-attn-slab`.
 
@@ -93,6 +93,40 @@ part of the 128-row tile's, so one softmax stamp serves both AV heights.
 by 128, the 32-row stamps any other; a panel pads to 32 rows, never to 128, and a 128-row tile
 over a shorter panel would read and write past it.
 
+### The one-pass window attention at a head of 256 {#prefill-attn-flash}
+
+**A mirror-fed segment whose layer has a head of 256 and plain causal rows - no window, soft cap, sinks, uniform span or
+ring - runs its attention as one dispatch with no score slab** (`MetalAttnFlash`, `pf_attn_flash_serves`,
+`DASLLAMA_METAL_PF_ATTN_FLASH`). A threadgroup is four simdgroups: two pairs, a pair a tile of sixteen rows of one query
+head, each simdgroup one half of the head's 256 dims. A lane keeps its part of Q in the score product's left operand for
+the whole walk and 64 floats of O in registers; a step is sixteen keys, read straight off the mirror's K and V halves by
+each pair. The pair's two partial score tiles meet in threadgroup memory, each simdgroup runs the row softmax across its
+lanes - a row's four lanes differ in bits 0 and 3 - under a running max and sum, and P, a lane's own eight scores, is the
+left operand of eight 16-dim products against V, O rescaled as the max moves.
+
+- **The products are simdgroup-scope, their right operand named by pointer a run** (the shader DSL's register-left forms
+  `tmm2d_rxp_begin`, `tmm2d_rxp_run`): K's rows in the weight layout 128 deep, V's in their natural layout.
+- **What sets its time is the accumulator a lane holds, not the rows a key walk serves.** The same walk on
+  threadgroup-scope products, whose O is 128 or 256 floats a lane, runs 1.4 to 4 times the three-pass pair; at 64 floats a
+  lane this form runs 0.87 of the pair behind 3K keys, even with it behind 32K, and 60 ms against the pair's 65 to 93 behind
+  120K (a 1024-row window of 16 heads of 256, the M5 Max; `benchmarks/attn/bench_metal_pf_flash_race.das`). Eight
+  simdgroups a threadgroup run 2 to 6% slower than four and sixteen 30 to 40%; a row that is a token of one head and a
+  row that is one of the eight heads sharing a KV head time the same; a step's K and V tiles copied once a threadgroup
+  into threadgroup memory run 15 to 20% slower than each pair's own read, and K and V laid head-major time the same.
+- **No step reads a row past the tile's last key.** The last step of a tile whose key count is not a multiple of sixteen
+  starts sixteen keys before its last and masks the keys the step before took: the mirror's rows past the window's last
+  key are stale pool bytes, and a zero weight times a non-finite value is not zero. A segment whose keys do not fill one
+  step stays on the pair.
+- **A window this form serves whole takes no score slab.** The slab is 512 MB per 4096 keys of a 4096-row window of 16
+  heads and is wired at its first use; the window takes it when its first three-pass piece is encoded.
+- **A segment under 256 rows stays on the pair** (`DASLLAMA_METAL_PF_ATTN_FLASH_MIN_ROWS`). A tile walks every key in
+  series, so a segment of a few tiles pays the whole walk with nothing beside it, where the pair's cost follows the rows:
+  behind 60K keys the 35B's 3-row window runs 114 ms on this form and 26 on the pair, its 92-row window 158 and 95; from
+  256 to 768 rows the two time alike, and past 1024 this form leads.
+- **The lane layout is the device's.** Which lane holds which element of a product's operands is the rows8 matrix unit's
+  geometry (`rows8_m0`, `rows8_kq`); `pf_attn_flash_probe` runs the stamp on one head against a double reference at
+  init, and a box where it misses keeps the pair.
+
 ### The mirror-fed window {#prefill-kv-mirror}
 
 A host-cached session with f16 K and V keeps no K/V panel past the window's own rows. Each layer's
@@ -147,7 +181,7 @@ each time a group is allocated, so a group freed and taken again matches nothing
 prefix-cache hit attaches are a finished stream's, so the rows a warm turn skips on the host it
 skips on the device too; `DASLLAMA_METAL_MIRROR_ADOPT=0` uploads them.
 
-### The mirror arena and its reach {#kv-mirror-arena}
+### The mirror arena and its route entries {#kv-mirror-arena}
 
 Every session's KV mirror is a slice of one device buffer, the arena, which grows by a release-all
 rebuild. The arena has one bound, the device's largest buffer, since it is one buffer: a live step's
@@ -163,16 +197,24 @@ grew to. A slice is the session's rows rounded up to a power of two, never past 
 session's context in unified memory is what sizes its mirror. The rows-capacity sizes the flat
 layers alone: a sliding layer holds a ring of its window past them (`ARCHITECTURE_GPU_KV_RING.md#kv-sliding-ring`).
 
-**The forms that address the arena from its start reach 2^32 units.** A route table - the batch
-step's, the verify's and the single row's fused attention - carries each slice's base in elements
-under a scalar codec and in bytes under a block codec, and the window's half-row conversion carries
-the mirror row's element index in halves. A slice past that reach takes the forms that bind the arena
-at a 64-bit offset instead: the single row's chunked attention for the fused one, the window's panels
-without the mirror feed (the decode then uploads the rows) for the f16 forms; a batch step's slice past
-it retries on an empty arena, whose first slices land low, and a speculative round past it is cold
-(`mirror_in_reach`, `mirror_slice_in_reach`). The reach is read off the slice as the arena recorded it:
-a slice may end at 2^32 units exactly, its last unit the last index, and its size counts a sliding
-layer's ring where a product of the rows-capacity and the layers would count a flat layer.
+**A stated context sizes a slice once.** A session that outgrows its slice has it rebuilt at twice the rows and every
+earlier row copied from the host cache again (`metal_mirror_regrows`), and an arena that outgrows its buffer is wired
+anew. A scheduler that states its context (`create_scheduler`'s `kv_fixed`, `gpu_kv_fixed_room`, `mirror_fixed_room`) - a
+server's slot does - has every slice made at the model's context, the arena opened for its streams' slices at once, and
+that many idle slices kept past the idle budget: no prompt pays a rebuild. The stated rooms add up, since every slot's
+sessions share the one arena: slices at the widest context stated, each model's own context bounding its own, and the
+arena opened for every stated stream; a scheduler's delete withdraws its room (`KvFixedRoom`).
+
+**A route entry counts 32-byte steps from the arena's start.** A route table - the batch step's, the verify's and
+the single row's fused attention - names each row's K and V slice, or under a per-layer table the layer's slab inside
+it, as a 32-bit count of 32-byte steps (`route_entry`, `ROUTE_STEP_BYTES`): 2^32 steps are 128 GiB, past any arena a
+device holds, so every slice is addressed wherever it lies and no step asks whether its streams fit a table. A kernel
+moves its arena planes to the row's entry once a thread, the product taken in 64 bits (the shader DSL's `arena_step`),
+and indexes inside the slice in 32 bits as its body is written; the index inside one K or V plane is what a 32-bit
+element index still bounds, 8 GiB of halves a plane. Every slice starts on a step (`arena_alloc`) and every layer's
+slab lies on one: a K/V row is a multiple of 32 elements, a slice's rows a power of two and a ring a multiple of 32
+rows. The window's half-row conversion binds each plane's destination at its own byte offset, so neither plane's rows
+count from the other's.
 
 ### The segmented window {#prefill-segments}
 

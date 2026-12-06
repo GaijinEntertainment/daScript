@@ -500,7 +500,10 @@ let private MSL_LADDER_OWNED : table<string> <- {
     "tmm2d_tg_begin_devab", "tmm2d_tg_step_devab", "tmm2d_tg_begin_devabnt", "tmm2d_tg_step_devabnt",
     "tmm2d_rx_begin", "tmm2d_rx_begin_i8", "tmm2d_rx_left", "tmm2d_rx_left2", "tmm2d_rx_left4",
     "tmm2d_rx_run", "tmm2d_rx_dest", "tmm2d_rx_dest_valid", "tmm2d_rx_left_count",
-    "tmm2d_rx_dest_count",
+    "tmm2d_rx_dest_count", "tmm2d_rxp_begin", "tmm2d_rxp_begin_nt", "tmm2d_rxp_begin_tg",
+    "tmm2d_rxp_begin_tg_nt", "tmm2d_rxp_run",
+    "tmm2d_dt_begin", "tmm2d_dt_run", "tmm2d_rr_begin", "tmm2d_rr_right4", "tmm2d_rr_dest_put",
+    "tmm2d_rr_run", "tg_copy_half8", "arena_step",
     "ushort_bits_to_half", "unpackHalf2x16", "unpack8",
     "uint_bits_to_float", "int_bits_to_float", "float_bits_to_uint", "float_bits_to_int",
     "atomicAdd"
@@ -757,6 +760,10 @@ def private scan_body(var ctx : MslCtx; e : Expression?) {
                 || (scn == "tmm2d_tg_begin_deva" && length(ecs.arguments) == 6)
                 || ((scn == "tmm2d_rx_begin" || scn == "tmm2d_rx_begin_i8")
                     && length(ecs.arguments) == 6)
+                || ((scn == "tmm2d_rxp_begin" || scn == "tmm2d_rxp_begin_nt"
+                    || scn == "tmm2d_rxp_begin_tg" || scn == "tmm2d_rxp_begin_tg_nt"
+                    || scn == "tmm2d_dt_begin" || scn == "tmm2d_rr_begin")
+                    && length(ecs.arguments) == 4)
                 || ((scn == "tmm2d_tg_begin_devab" || scn == "tmm2d_tg_begin_devabnt") && length(ecs.arguments) == 4)) {
             var acc0 = ecs.arguments[0]
             if (acc0 is ExprRef2Value) {
@@ -3013,7 +3020,8 @@ def private rx_witness(ctx : MslCtx; a : Expression?) : array<string> {
     }
     let witness = a0 is ExprVar ? (ctx.tg_accs?[string((a0 as ExprVar).name)] ?? "") : ""
     var parts <- split(witness, "|")
-    if (length(parts) != 4 || (parts[3] != "rx" && parts[3] != "rx8")) {
+    if (length(parts) != 4 || (parts[3] != "rx" && parts[3] != "rx8"
+            && !starts_with(parts[3], "rxp") && parts[3] != "dt" && parts[3] != "rr")) {
         parts |> clear()
     }
     return <- parts
@@ -3037,13 +3045,279 @@ def private rx_begun_ok(var ctx : MslCtx; ec : ExprCall?; cname : string) : bool
 def private rx_fill_flavor_ok(var ctx : MslCtx; ec : ExprCall?; cname, flavor : string) : bool {
     return false if (!rx_begun_ok(ctx, ec, cname))
     var inscope parts <- rx_witness(ctx, ec.arguments[0])
-    if (parts[3] != flavor) {
+    if (parts[3] == "dt") {
+        let acc0 = tg_acc_name(ctx, ec.arguments[0])
+        shader_error(ctx, ec.at, ("{cname}: `{acc0}` was begun by tmm2d_dt_begin, " +
+            "whose left operand is a device table"))
+        return false
+    }
+    if ((parts[3] == "rx8" ? "rx8" : "rx") != flavor) {
         let begun = parts[3] == "rx8" ? "int8" : "half"
         let acc0 = tg_acc_name(ctx, ec.arguments[0])
         shader_error(ctx, ec.at, "{cname}: `{acc0}` was begun with {begun} left elements")
         return false
     }
     return true
+}
+
+//! the rxp begin: the rx product's operator and left operand, its
+//! right operand a strided device tensor a run names
+def private emit_tmm2d_rxp_begin(var ctx : MslCtx; ec : ExprCall?; indent : string;
+                                 var lines : array<string>; natural_b, tg_b : bool) {
+    let cname = "tmm2d_rxp_begin{tg_b ? "_tg" : ""}{natural_b ? "_nt" : ""}"
+    if (length(ec.arguments) != 4) {
+        shader_error(ctx, ec.at, "{cname} takes exactly 4 arguments")
+        return
+    }
+    let acc = tg_acc_name(ctx, ec.arguments[0])
+    let m = tmm2d_const_uint(ctx, ec.arguments[1], "m (tile rows)")
+    let n = tmm2d_const_uint(ctx, ec.arguments[2], "n (tile cols)")
+    let kk = tmm2d_const_uint(ctx, ec.arguments[3], "kk (product depth)")
+    if (m == 0u || n == 0u || kk == 0u) {
+        shader_error(ctx, ec.at,
+            "{cname}: m, n and kk must be non-zero compile-time uint constants")
+        return
+    }
+    var a0 = ec.arguments[0]
+    if (a0 is ExprRef2Value) {
+        a0 = (a0 as ExprRef2Value).subexpr
+    }
+    if (a0 is ExprVar) {
+        ctx.tg_accs[string((a0 as ExprVar).name)] = ("{int(m)}|{int(n)}|{int(kk)}|rxp" +
+            "{tg_b ? "t" : ""}{natural_b ? "n" : ""}")
+    }
+    ctx.mpp_used = true
+    note(ctx, "call.{cname}")
+    let tb = natural_b ? "false" : "true"
+    lines |> push("{indent}constexpr auto __tgd_{acc} = " +
+        "matmul2d_descriptor({int(m)}, {int(n)}, {int(kk)}, false, {tb}, true, " +
+        "matmul2d_descriptor::mode::multiply);")
+    lines |> push("{indent}matmul2d<__tgd_{acc}, execution_simdgroup> __tgop_{acc};")
+    lines |> push("{indent}auto __tgl_{acc} = __tgop_{acc}.template " +
+        "get_left_input_cooperative_tensor<half, half, float>();")
+    lines |> push("{indent}using __tgx_{acc} = tensor<{tg_b ? "threadgroup" : "device"} half, " +
+        "dextents<int32_t, 2>, tensor_inline>;")
+    lines |> push("{indent}auto __tgf_{acc} = __tgop_{acc}.template " +
+        "get_destination_cooperative_tensor<decltype(__tgl_{acc}), __tgx_{acc}, float>();")
+}
+
+def private emit_tmm2d_rxp_run(var ctx : MslCtx; ec : ExprCall?; indent : string;
+                               var lines : array<string>) {
+    if (length(ec.arguments) != 3) {
+        shader_error(ctx, ec.at, "tmm2d_rxp_run takes exactly 3 arguments")
+        return
+    }
+    let acc = tg_acc_name(ctx, ec.arguments[0])
+    var inscope parts <- rx_witness(ctx, ec.arguments[0])
+    if (length(parts) != 4 || !starts_with(parts[3], "rxp")) {
+        shader_error(ctx, ec.at, "tmm2d_rxp_run: `{acc}` was not begun by tmm2d_rxp_begin")
+        return
+    }
+    let space = starts_with(parts[3], "rxpt") ? "threadgroup" : "device"
+    //! a staged tile is halves under whatever words the threadgroup
+    //! copied it in
+    if (space == "device") {
+        tmm2d_devab_half(ctx, ec.arguments[1], "right")
+    }
+    let bp = emit_value(ctx, ec.arguments[1])
+    let ldb = emit_value(ctx, ec.arguments[2])
+    note(ctx, "call.tmm2d_rxp_run")
+    let bext = ends_with(parts[3], "n") ? "{parts[1]}, {parts[2]}" : "{parts[2]}, {parts[1]}"
+    lines |> push("{indent}\{")
+    lines |> push("{indent}    auto __B = __tgx_{acc}(({space} half *)({bp}), " +
+        "dextents<int32_t, 2>({bext}), metal::array<int32_t, 2>\{1, int({ldb})\});")
+    lines |> push("{indent}    __tgop_{acc}.run(__tgl_{acc}, __B, __tgf_{acc});")
+    lines |> push("{indent}\}")
+}
+
+//! the dt and rr begins: the operator, the operand types a run binds
+//! or the lanes fill, and the destination
+[arch(at="../ARCHITECTURE.md#tmm2d-register-left")]
+def private emit_tmm2d_dtrr_begin(var ctx : MslCtx; ec : ExprCall?; indent : string;
+                                  var lines : array<string>; rr : bool) {
+    let cname = rr ? "tmm2d_rr_begin" : "tmm2d_dt_begin"
+    if (length(ec.arguments) != 4) {
+        shader_error(ctx, ec.at, "{cname} takes exactly 4 arguments")
+        return
+    }
+    let acc = tg_acc_name(ctx, ec.arguments[0])
+    let m = tmm2d_const_uint(ctx, ec.arguments[1], "m (tile rows)")
+    let n = tmm2d_const_uint(ctx, ec.arguments[2], "n (tile cols)")
+    let kk = tmm2d_const_uint(ctx, ec.arguments[3], "kk (product depth)")
+    if (m == 0u || n == 0u || kk == 0u) {
+        shader_error(ctx, ec.at,
+            "{cname}: m, n and kk must be non-zero compile-time uint constants")
+        return
+    }
+    if (rr && m != 32u && n != 32u && kk != 32u) {
+        shader_error(ctx, ec.at,
+            "{cname}: a product of two register operands needs a 32 among m, n and kk")
+        return
+    }
+    var a0 = ec.arguments[0]
+    if (a0 is ExprRef2Value) {
+        a0 = (a0 as ExprRef2Value).subexpr
+    }
+    if (a0 is ExprVar) {
+        ctx.tg_accs[string((a0 as ExprVar).name)] = "{int(m)}|{int(n)}|{int(kk)}|{rr ? "rr" : "dt"}"
+    }
+    ctx.mpp_used = true
+    note(ctx, "call.{cname}")
+    let mode = rr ? "multiply_accumulate" : "multiply"
+    let tb = rr ? "false" : "true"
+    lines |> push("{indent}constexpr auto __tgd_{acc} = " +
+        "matmul2d_descriptor({int(m)}, {int(n)}, {int(kk)}, false, {tb}, true, " +
+        "matmul2d_descriptor::mode::{mode});")
+    lines |> push("{indent}matmul2d<__tgd_{acc}, execution_simdgroup> __tgop_{acc};")
+    if (rr) {
+        lines |> push("{indent}auto __tgl_{acc} = __tgop_{acc}.template " +
+            "get_left_input_cooperative_tensor<half, half, float>();")
+        lines |> push("{indent}auto __tgr_{acc} = __tgop_{acc}.template " +
+            "get_right_input_cooperative_tensor<half, half, float>();")
+        lines |> push("{indent}auto __tgf_{acc} = __tgop_{acc}.template " +
+            "get_destination_cooperative_tensor<decltype(__tgl_{acc}), " +
+            "decltype(__tgr_{acc}), float>();")
+    } else {
+        lines |> push("{indent}using __tga_{acc} = " +
+            "tensor<device half, dextents<int32_t, 2>, tensor_inline>;")
+        lines |> push("{indent}using __tgx_{acc} = " +
+            "tensor<threadgroup half, dextents<int32_t, 2>, tensor_inline>;")
+        lines |> push("{indent}auto __tgf_{acc} = __tgop_{acc}.template " +
+            "get_destination_cooperative_tensor<__tga_{acc}, __tgx_{acc}, float>();")
+    }
+}
+
+//! false, after a shader error, where `cname`'s product was not begun
+//! by the `flavor` begin ("dt" or "rr")
+def private dtrr_begun_ok(var ctx : MslCtx; ec : ExprCall?; cname, flavor : string) : bool {
+    var inscope parts <- rx_witness(ctx, ec.arguments[0])
+    if (length(parts) != 4 || parts[3] != flavor) {
+        let acc0 = tg_acc_name(ctx, ec.arguments[0])
+        shader_error(ctx, ec.at, "{cname}: `{acc0}` was not begun by tmm2d_{flavor}_begin")
+        return false
+    }
+    return true
+}
+
+def private emit_tmm2d_dt_run(var ctx : MslCtx; ec : ExprCall?; indent : string;
+                              var lines : array<string>) {
+    if (length(ec.arguments) != 5) {
+        shader_error(ctx, ec.at, "tmm2d_dt_run takes exactly 5 arguments")
+        return
+    }
+    return if (!dtrr_begun_ok(ctx, ec, "tmm2d_dt_run", "dt"))
+    var inscope parts <- rx_witness(ctx, ec.arguments[0])
+    let acc = tg_acc_name(ctx, ec.arguments[0])
+    tmm2d_devab_half(ctx, ec.arguments[1], "left")
+    let ap = emit_value(ctx, ec.arguments[1])
+    let lda = emit_value(ctx, ec.arguments[2])
+    let bp = emit_value(ctx, ec.arguments[3])
+    let ldb = emit_value(ctx, ec.arguments[4])
+    note(ctx, "call.tmm2d_dt_run")
+    lines |> push("{indent}\{")
+    lines |> push("{indent}    auto __A = __tga_{acc}((device half *)({ap}), " +
+        "dextents<int32_t, 2>({parts[2]}, {parts[0]}), " +
+        "metal::array<int32_t, 2>\{1, int({lda})\});")
+    lines |> push("{indent}    auto __B = __tgx_{acc}((threadgroup half *)({bp}), " +
+        "dextents<int32_t, 2>({parts[2]}, {parts[1]}), " +
+        "metal::array<int32_t, 2>\{1, int({ldb})\});")
+    lines |> push("{indent}    __tgop_{acc}.run(__A, __B, __tgf_{acc});")
+    lines |> push("{indent}\}")
+}
+
+def private emit_tmm2d_rr_right4(var ctx : MslCtx; ec : ExprCall?; indent : string;
+                                 var lines : array<string>) {
+    if (length(ec.arguments) != 3) {
+        shader_error(ctx, ec.at, "tmm2d_rr_right4 takes exactly 3 arguments")
+        return
+    }
+    return if (!dtrr_begun_ok(ctx, ec, "tmm2d_rr_right4", "rr"))
+    let acc = tg_acc_name(ctx, ec.arguments[0])
+    let i0 = emit_value(ctx, ec.arguments[1])
+    let p = emit_value(ctx, ec.arguments[2])
+    note(ctx, "call.tmm2d_rr_right4")
+    lines |> push("{indent}\{")
+    lines |> push("{indent}    const half4 __h4 = *(const threadgroup half4 *)({p});")
+    lines |> push("{indent}    __tgr_{acc}[{i0}] = __h4.x;")
+    lines |> push("{indent}    __tgr_{acc}[({i0}) + 1u] = __h4.y;")
+    lines |> push("{indent}    __tgr_{acc}[({i0}) + 2u] = __h4.z;")
+    lines |> push("{indent}    __tgr_{acc}[({i0}) + 3u] = __h4.w;")
+    lines |> push("{indent}\}")
+}
+
+def private emit_tmm2d_rr_dest_put(var ctx : MslCtx; ec : ExprCall?; indent : string;
+                                   var lines : array<string>) {
+    if (length(ec.arguments) != 3) {
+        shader_error(ctx, ec.at, "tmm2d_rr_dest_put takes exactly 3 arguments")
+        return
+    }
+    return if (!dtrr_begun_ok(ctx, ec, "tmm2d_rr_dest_put", "rr"))
+    let acc = tg_acc_name(ctx, ec.arguments[0])
+    let i = emit_value(ctx, ec.arguments[1])
+    let v = emit_value(ctx, ec.arguments[2])
+    note(ctx, "call.tmm2d_rr_dest_put")
+    lines |> push("{indent}__tgf_{acc}[{i}] = {v};")
+}
+
+def private emit_tmm2d_rr_run(var ctx : MslCtx; ec : ExprCall?; indent : string;
+                              var lines : array<string>) {
+    if (length(ec.arguments) != 1) {
+        shader_error(ctx, ec.at, "tmm2d_rr_run takes exactly 1 argument")
+        return
+    }
+    return if (!dtrr_begun_ok(ctx, ec, "tmm2d_rr_run", "rr"))
+    let acc = tg_acc_name(ctx, ec.arguments[0])
+    note(ctx, "call.tmm2d_rr_run")
+    lines |> push("{indent}__tgop_{acc}.run(__tgl_{acc}, __tgr_{acc}, __tgf_{acc});")
+}
+
+// tg_copy_half8(dst, idx, src, live): one 16-byte word of eight
+// halves from a device half stream into a float16 @workgroup array -
+// `*(threadgroup uint4*)(dst + idx) =
+//     live ? *(const device uint4*)(src) : uint4(0u);`
+def private emit_tg_copy_half8(var ctx : MslCtx; ec : ExprCall?; indent : string;
+                               var lines : array<string>) {
+    if (length(ec.arguments) != 4) {
+        shader_error(ctx, ec.at,
+            "tg_copy_half8 takes (workgroup array, index, device half pointer, live)")
+        return
+    }
+    let mem = member_lookup(ctx, ec.arguments[0])
+    if (empty(mem)) {
+        shader_error(ctx, ec.at, "tg_copy_half8 destination must be a float16 @workgroup member")
+        return
+    }
+    let m = ctx.members[mem]
+    if (!m.workgroup || m.elem != "half") {
+        shader_error(ctx, ec.at, "tg_copy_half8 destination must be a float16 @workgroup member")
+        return
+    }
+    tmm2d_devab_half(ctx, ec.arguments[2], "source")
+    let idx = emit_value(ctx, ec.arguments[1])
+    let src = emit_value(ctx, ec.arguments[2])
+    let live = emit_value(ctx, ec.arguments[3])
+    note(ctx, "call.tg_copy_half8")
+    lines |> push("{indent}*(threadgroup uint4*)({m.msl_name} + ({idx})) = " +
+        "({live}) ? *(const device uint4*)({src}) : uint4(0u);")
+}
+
+// arena_step(buf, units): the kernel's own buffer argument moved on
+// in 64 bits - `buf += size_t(units) * (32 / sizeof(buf[0]));`
+def private emit_arena_step(var ctx : MslCtx; ec : ExprCall?; indent : string;
+                            var lines : array<string>) {
+    let mem = length(ec.arguments) == 2 ? member_lookup(ctx, ec.arguments[0]) : ""
+    if (empty(mem)) {
+        shader_error(ctx, ec.at, "arena_step takes (buffer member, units)")
+        return
+    }
+    let m = ctx.members[mem]
+    if (m.workgroup || m.uniform || m.ustruct || m.state || m.packed) {
+        shader_error(ctx, ec.at, "arena_step moves a plain buffer member: `{mem}` is not one")
+        return
+    }
+    let units = emit_value(ctx, ec.arguments[1])
+    note(ctx, "call.arena_step")
+    lines |> push("{indent}{m.msl_name} += size_t({units}) * (32 / sizeof({m.msl_name}[0]));")
 }
 
 def private emit_tmm2d_rx_left(var ctx : MslCtx; ec : ExprCall?; indent : string;
@@ -3609,6 +3883,26 @@ def private emit_stmt(var ctx : MslCtx; e : Expression?; indent : string; var li
             emit_tmm2d_tg_step_devab(ctx, ec, indent, lines, cname == "tmm2d_tg_step_devabnt")
         } elif (cname == "tmm2d_rx_begin" || cname == "tmm2d_rx_begin_i8") {
             emit_tmm2d_rx_begin(ctx, ec, indent, lines, cname == "tmm2d_rx_begin_i8")
+        } elif (cname == "tmm2d_rxp_begin" || cname == "tmm2d_rxp_begin_nt"
+                || cname == "tmm2d_rxp_begin_tg" || cname == "tmm2d_rxp_begin_tg_nt") {
+            emit_tmm2d_rxp_begin(ctx, ec, indent, lines, ends_with(cname, "_nt"),
+                                 cname |> find("_tg") >= 0)
+        } elif (cname == "tmm2d_rxp_run") {
+            emit_tmm2d_rxp_run(ctx, ec, indent, lines)
+        } elif (cname == "tmm2d_dt_begin" || cname == "tmm2d_rr_begin") {
+            emit_tmm2d_dtrr_begin(ctx, ec, indent, lines, cname == "tmm2d_rr_begin")
+        } elif (cname == "tmm2d_dt_run") {
+            emit_tmm2d_dt_run(ctx, ec, indent, lines)
+        } elif (cname == "tmm2d_rr_right4") {
+            emit_tmm2d_rr_right4(ctx, ec, indent, lines)
+        } elif (cname == "tmm2d_rr_dest_put") {
+            emit_tmm2d_rr_dest_put(ctx, ec, indent, lines)
+        } elif (cname == "tmm2d_rr_run") {
+            emit_tmm2d_rr_run(ctx, ec, indent, lines)
+        } elif (cname == "tg_copy_half8") {
+            emit_tg_copy_half8(ctx, ec, indent, lines)
+        } elif (cname == "arena_step") {
+            emit_arena_step(ctx, ec, indent, lines)
         } elif (cname == "tmm2d_rx_left") {
             emit_tmm2d_rx_left(ctx, ec, indent, lines)
         } elif (cname == "tmm2d_rx_left2") {

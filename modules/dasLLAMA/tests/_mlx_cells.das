@@ -282,10 +282,12 @@ def mlx_served_metal(t : T?; var trg : Model; f : KqFmt; tag : string; prompt : 
             let served = metal_decode_stats().decodes - de0
             t |> equal(served, int64(nsteps), "{tag}: every step was a device decode")
             let gv = kq_gemv_dispatches(f)
-            t |> success(gv >= int64(nsteps) * np, "{tag}: the steps read every {f} plane through its GEMV ({gv} dispatches, {int64(nsteps) * np} planes x steps)")
+            t |> success(dense_planes_read(trg, gv, int64(nsteps), np), ("{tag}: the steps read every {f} plane through its GEMV or the fused chain's fat stamps ({gv} plain dispatches, " +
+                "{int64(nsteps) * np} planes x steps; {kq_fat_say()}, the chain serving {fat_chain_serves(trg)})"))
             let gw = metal_kernel_count("MetalKqGemv{kq_stem(f)}W_metal_b32_gemv_w")
-            t |> success(gw > 0l || !get_metal_b32_wide(),
-                "{tag}: the planes of 512 rows or more rode the wide one-row form ({gw} dispatches; DASLLAMA_METAL_B32_WIDE={get_metal_b32_wide()})")
+            t |> success(gw > 0l || !get_metal_b32_wide() || fat_chain_serves(trg),
+                ("{tag}: the planes of 512 rows or more rode the wide one-row form ({gw} dispatches; " +
+                "DASLLAMA_METAL_B32_WIDE={get_metal_b32_wide()}, {kq_fat_say()}, the chain serving {fat_chain_serves(trg)})"))
             let gl = metal_kernel_count("MetalKqGemv{kq_stem(f)}Glu_metal_b32_gemv_w")
             t |> success(gl >= int64(nsteps) * trg.config.n_layers || !get_metal_b32_glu() || !get_metal_b32_wide(),
                 "{tag}: every step's FFN read its gate and up planes in the fused dispatch ({gl} dispatches; DASLLAMA_METAL_B32_GLU={get_metal_b32_glu()}, DASLLAMA_METAL_B32_WIDE={get_metal_b32_wide()})")

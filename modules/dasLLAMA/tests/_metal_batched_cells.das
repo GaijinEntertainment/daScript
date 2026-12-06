@@ -358,6 +358,101 @@ def private pick_ask(t : T?; tr : Model) {   // nolint:LINT012,LINT019 - the bod
     }
 }
 
+//! one stream's prompt in 64-row windows past two doublings of a mirror slice: under a scheduler with no stated context the
+//! slice is rebuilt as the session outgrows it (the control); under one that states it (`kv_fixed`) the slice is made once at
+//! the model's context and never rebuilt, and both streams emit the same tokens
+def private mirror_fixed_room_cell(t : T?; tr : Model) {   // nolint:LINT012,LINT019 - the body is the das_metal half
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        let was = metal_mirror_fixed_room()
+        t |> success(was.sessions == 0l && was.rows == 0l, "no scheduler holds a stated context ahead of the cell")
+        var prompt <- encode(tr, repeat("The lamp in the hall is on and the door to the garden is shut. ", 48), true, false)
+        t |> success(length(prompt) > 600 && long_length(prompt) + 16l < tr.config.seq_len, "the prompt passes two doublings of a 256-row slice inside the context ({length(prompt)} ids)")
+        var none : array<int64>
+        var outs : array<array<int64>>
+        outs |> reserve(2)
+        for (leg in range(2)) {
+            let fixed = leg == 1
+            let grew0 = metal_mirror_regrows()
+            let pf0 = metal_prefill_stats().prefills
+            var sch <- create_scheduler(tr, 1l, 4l, 64l, 0l, 0l, KVDtype.f16, false, 64l, DEFAULT_PREFIX_STATES, 0l, true, fixed)
+            let room = metal_mirror_fixed_room()
+            t |> success(fixed ? (room.sessions == 1l && room.rows == tr.config.seq_len) : (room.sessions == 0l && room.rows == 0l),
+                fixed ? "the scheduler stated its one stream and the model's context ({room.rows} rows)" : "a scheduler that states no context leaves the room unset")
+            var events : array<SchedEvent>
+            t |> success(submit(tr, sch, make_req(int64(leg + 1), prompt, SamplingParams(), 8l, none)), "the stream is queued")
+            drain(tr, sch, events)
+            let grew = metal_mirror_regrows() - grew0
+            t |> success(metal_prefill_stats().prefills - pf0 >= 8l, "the prompt went in windows of 64 rows on the device ({metal_prefill_stats().prefills - pf0} windows)")
+            t |> success(fixed ? grew == 0l : grew >= 2l,
+                fixed ? "under the stated context no slice was rebuilt" : "with none stated the slice was rebuilt as the session outgrew it ({grew} times, the control)")
+            var got <- toks_of(events, int64(leg + 1))
+            outs |> emplace(got)
+            delete sch
+            delete events
+        }
+        log_gen_texts(tr, "mirror room (doubling, stated)", outs[0], outs[1])
+        t |> success(length(outs[0]) == 8 && ids_equal(outs[0], outs[1]), "both streams emit the same eight tokens")
+        delete outs
+        delete prompt
+    }
+}
+
+let MIRROR_SHORT_CTX = 512l   //! the rooms cell's short context: its prompt passes it, inside MIRROR_ROOM_CTX
+
+//! a scheduler that states its context (`kv_fixed`) at `streams` streams on `tr` cut to `ctx` rows
+def private fixed_room_scheduler(var tr : Model; streams, ctx : int64) : Scheduler {
+    let seq = tr.config.seq_len
+    tr.config.seq_len = min(seq, ctx)
+    var sch <- create_scheduler(tr, streams, 4l, 64l, 0l, 0l, KVDtype.f16, false, 64l, DEFAULT_PREFIX_STATES, 0l, true, true)
+    tr.config.seq_len = seq
+    return <- sch
+}
+
+//! one order's leg of the rooms cell over the two schedulers it stated: the room, the long stream's walk, each withdrawal
+def private mirror_rooms_leg(t : T?; var tr : Model; var long_s, short_s : Scheduler; leg : int; prompt : array<int64>) {   // nolint:LINT012,LINT019 - the body is the das_metal half
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        let order = leg == 0 ? "the long context stated first" : "the short context stated first"
+        let room = metal_mirror_fixed_room()
+        t |> success(room.sessions == 3l && room.rows == MIRROR_ROOM_CTX,
+            "{order}: the room holds all three stated streams at the widest context ({room.sessions} sessions of {room.rows} rows)")
+        let grew0 = metal_mirror_regrows()
+        var none : array<int64>
+        var events : array<SchedEvent>
+        with_ctx_cut(tr, MIRROR_ROOM_CTX) {
+            t |> success(submit(tr, long_s, make_req(int64(leg + 1), prompt, SamplingParams(), 4l, none)), "{order}: the long context's stream is queued")
+            drain(tr, long_s, events)
+        }
+        t |> equal(metal_mirror_regrows() - grew0, 0l, "{order}: the long context's stream walked past the short context with no slice rebuilt")
+        delete long_s
+        let left = metal_mirror_fixed_room()
+        t |> success(left.sessions == 2l && left.rows == MIRROR_SHORT_CTX,
+            "{order}: the long scheduler's delete withdraws its room ({left.sessions} sessions of {left.rows} rows left)")
+        delete short_s
+        let none_left = metal_mirror_fixed_room()
+        t |> success(none_left.sessions == 0l && none_left.rows == 0l, "{order}: the short scheduler's delete withdraws the last room")
+        delete events
+    }
+}
+
+//! two schedulers that state their contexts side by side - one stream at MIRROR_ROOM_CTX, two at MIRROR_SHORT_CTX - in
+//! both orders: the room is every stated stream at the widest context, the long one's stream walks a prompt past the
+//! short context with no slice rebuilt, and each scheduler's delete withdraws its room
+def private mirror_fixed_rooms_cell(t : T?; var tr : Model) {   // nolint:LINT012,LINT019 - the body is the das_metal half
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        let was = metal_mirror_fixed_room()
+        t |> success(was.sessions == 0l && was.rows == 0l, "no scheduler holds a stated context ahead of the cell")
+        var prompt <- encode(tr, repeat("The lamp in the hall is on and the door to the garden is shut. ", 48), true, false)
+        t |> success(long_length(prompt) > MIRROR_SHORT_CTX && long_length(prompt) + 16l < MIRROR_ROOM_CTX, "the prompt passes the short context inside the long one ({length(prompt)} ids)")
+        var long_s <- fixed_room_scheduler(tr, 1l, MIRROR_ROOM_CTX)
+        var short_s <- fixed_room_scheduler(tr, 2l, MIRROR_SHORT_CTX)
+        mirror_rooms_leg(t, tr, long_s, short_s, 0, prompt)
+        var short_s2 <- fixed_room_scheduler(tr, 2l, MIRROR_SHORT_CTX)
+        var long_s2 <- fixed_room_scheduler(tr, 1l, MIRROR_ROOM_CTX)
+        mirror_rooms_leg(t, tr, long_s2, short_s2, 1, prompt)
+        delete prompt
+    }
+}
+
 def private batched_row_mtp_joint_invariance(t : T?; tr : Model) {   // nolint:LINT012,LINT019 - the body is the das_metal half
     static_if (typeinfo builtin_module_exists(das_metal)) {
         let prev_spec = get_mtp_spec()
@@ -754,8 +849,8 @@ def private paged_mtp(t : T?; tr : Model) {   // nolint:LINT012,LINT019 - the bo
         let greedy = SamplingParams()
         var toks : array<array<int64>>
         toks |> reserve(2)
-        t |> equal(chunk_defaults(tr).idle, GPU_IDLE_CHUNK_TOKENS, "a Metal-served model's idle prefill quantum is the wide one")
-        t |> equal(chunk_defaults(tr).chunk, DEFAULT_CHUNK_TOKENS, "and its chunk beside a decoding stream is one window")
+        t |> equal(chunk_defaults(tr).idle, METAL_IDLE_CHUNK_TOKENS, "a Metal-served model's idle prefill quantum is its 4096-row window")
+        t |> equal(chunk_defaults(tr).chunk, METAL_IDLE_CHUNK_TOKENS, "and its chunk beside a decoding stream is the same whole window")
         for (page_rows in [0l, 64l]) {
             let kind = page_rows == 0l ? "flat" : "paged"
             var sch <- create_scheduler(tr, 1l, 4l, 64l, page_rows, 0l, KVDtype.f16, true)
@@ -847,7 +942,8 @@ def private prefix_checkpoint(t : T?; tr : Model) {   // nolint:LINT012,LINT019 
         req.stable_at = cut
         t |> success(submit(tr, near, req), "the request marked at its opening queued")
         scheduler_step(tr, near, events)
-        t |> equal(near.prefill_tokens, chunk, "the first window is the {chunk}-token chunk: a checkpoint {cut} tokens out no longer ends it")
+        let first = window_take(long_length(pb), chunk)   //! a prompt past one window sends its odd part first
+        t |> equal(near.prefill_tokens, first, "the first window is the prompt's odd part past whole {chunk}-token chunks ({first} tokens): a checkpoint {cut} tokens out does not end it")
         t |> equal(near.prefix.n_state_inserts, 0l, "... and no checkpoint stands yet")
         scheduler_step(tr, near, events)
         t |> success(near.prefix.n_state_inserts >= 1l, "the second window carried the stop at {cut} inside it and left its checkpoint ({near.prefix.n_state_inserts} standing)")
@@ -1355,6 +1451,7 @@ def private per_row_tick_sampled(t : T?; tr : Model) {   // nolint:LINT012,LINT0
     }
 }
 
+let MIRROR_ROOM_CTX = 2048l   //! the mirror room cell's context: its prompt passes two doublings of a 256-row slice inside it
 let METAL_ROW_CTX = 256l   //! the context most cells cut to: the Llama, E2B and shared-expert files' Metal forms'
 let METAL_DELTANET_CTX = 512l   //! the Qwen3.5-0.8B Q8_0 Metal form's: its paged and segmented cells' context
 let METAL_NEXTN_CTX = 1024l   //! the Qwen3.5-0.8B-MTP Q8_0 Metal form's: the staggered cell's deep prompt
@@ -1371,6 +1468,14 @@ def metal_llama_1b_cells(t : T?; var tr : Model) {
         "llama", tr, METAL_ROW_CTX, @@landing_release)
     metal_cell(t, "a two-row tick stepped one row at a time on Metal: each sampled stream emits what it emits sampling right after its own forward (Llama-3.2-1B Q8)",
         "llama", tr, METAL_ROW_CTX, @@per_row_tick_sampled)
+    metal_cell(t, "a scheduler that states its context makes a stream's K/V mirror slice once; one that states none rebuilds it as the stream grows (Llama-3.2-1B Q8)",
+        "llama", tr, MIRROR_ROOM_CTX, @@mirror_fixed_room_cell)
+    unsafe {
+        t |> run("two schedulers that state their contexts hold every stated stream at the widest context in either order, and each delete withdraws its room (Llama-3.2-1B Q8)") @capture(& tr)(t : T ?) {
+            return if (!family_on(t, "llama"))
+            mirror_fixed_rooms_cell(t, tr)
+        }
+    }
 }
 
 //! the gemma-4-E2B Q8_0 Metal form's cells on its model `tr`, a blob twin of 256 positions or more

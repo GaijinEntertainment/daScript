@@ -1980,6 +1980,15 @@ def private confirm_tg_run(model : string; wins : array<string>; extra : string;
 // fallback: the tuner rail drives this half explicitly (DAS_TUNE_MODE=tune) — the auto
 // policy must not fire a nested tuner off this program's own missing per-app sidecar
 
+//! the knee races' runtime keys where the mint runs them (`race`), none otherwise
+def private knees_raced(race : bool) : table<string; JsonValue?> {
+    var none : table<string; JsonValue?>
+    return <- none if (!race)
+    return <- dasllama_knee_races()
+}
+
+let GPU_KNEES_FAMILY = "gpu_knees"   //! the `--tune-only` family of every GPU home's knee races: a change to a raced GPU knob re-mints without a CPU race
+
 [export, tune_policy(missing = "fallback")]
 def main : int { // nolint:STYLE037,STYLE038 — flat one-bench-per-kernel rail; the noise probes are its checkpoints
     if (tuner_paranoid_requested()) {
@@ -2003,6 +2012,7 @@ def main : int { // nolint:STYLE037,STYLE038 — flat one-bench-per-kernel rail;
         ("dot_q8q8_laneq4x4", @@bench_laneq4x4)
     ]
     let partialMint = !empty(tune_only_filter())
+    let kneesOnly = partialMint && tune_family_selected(GPU_KNEES_FAMILY)
     if (partialMint) {
         let nb = length(benches)
         for (k in range(nb)) {
@@ -2011,12 +2021,12 @@ def main : int { // nolint:STYLE037,STYLE038 — flat one-bench-per-kernel rail;
                 benches |> erase(i)
             }
         }
-        if (empty(benches)) {
+        if (empty(benches) && !kneesOnly) {
             print("tune-only '{tune_only_filter()}': no loop-hint kernel matches - half skipped, sidecar untouched\n")
             delete benches
             return TUNE_ONLY_NO_MATCH
         }
-        tune_detail("tune-only '{tune_only_filter()}': racing {length(benches)} loop-hint kernel(s); the Metal tensor race and the runtime knob snapshot sit out (previous sidecar values survive)\n")
+        tune_detail("tune-only '{tune_only_filter()}': racing {length(benches)} loop-hint kernel(s){kneesOnly ? " and the GPU knees, whose keys alone the runtime section takes" : ""}; the Metal tensor race and the runtime knob snapshot sit out (previous sidecar values survive)\n")
     }
     let affinity_inherited = is_some(g_env_core.jobque_affinity)
     if (!affinity_inherited) {
@@ -2037,12 +2047,7 @@ def main : int { // nolint:STYLE037,STYLE038 — flat one-bench-per-kernel rail;
 
     // the GPU split-K knee races ahead of the kernel benches: the last bench pins a CPU backend, and a race behind it would run
     // under the pin; the knees land in the knobs the runtime snapshot records
-    if (!partialMint) {
-        dasllama_metal_knee_race()
-        dasllama_vulkan_knee_race()
-        dasllama_vulkan_alt_race()
-        dasllama_cuda_knee_race()
-    }
+    var knees <- knees_raced(!partialMint || kneesOnly)
 
     load_incumbents()
     for (b in benches) {
@@ -2160,6 +2165,13 @@ def main : int { // nolint:STYLE037,STYLE038 — flat one-bench-per-kernel rail;
     let ppath = box_profile_path()
     var wrote = tune_sidecar_merge(winners, runtime)
     wrote = tune_sidecar_section_merge("race", g_race) && wrote
+    if (kneesOnly) {   // the knees' keys alone: every other runtime knob stays as the sidecar holds it
+        wrote = tune_sidecar_section_merge("runtime", knees) && wrote
+    }
+    for (v in values(knees)) {   // a full mint's snapshot carries the knees: the keys are dropped
+        delete_json(v)
+    }
+    knees |> clear()
     if (wrote) {
         print("wrote {ppath}\n")
         // the sidecar body is what the display exists to replace — verbose only

@@ -10,6 +10,7 @@ require daslib/fio
 require strings
 require math
 require _gguf_writer   // write_safetensors, half_bytes: the synthetic files and their F16 planes
+require _compares   // nan_wide_diff: the head router's worst difference
 
 // gguf_shard_paths: GGUF split-name expansion ("<prefix>-NNNNN-of-NNNNN.gguf"), the
 // non-split passthrough arms, the missing_ok presence gate model_available rides (incomplete
@@ -69,7 +70,7 @@ def test_model_tier_skip_reason(t : T?) {
     t |> equal(model_tier_skip_reason(whole, true, 9ul), "", "a full run takes the large tier")
 }
 
-[test(description = "`gguf_file_int` reads an integer key off a GGUF's header alone, and answers its default for a missing key, a string-typed key, a file that is not a GGUF and a missing file")]
+[test(description = "`gguf_file_int` reads an integer key off a GGUF's header alone, and answers its default for a missing key, a string-typed key, a file that is not a GGUF, a missing file and a directory")]
 def test_gguf_file_int(t : T?) {
     var b : array<uint8>
     gguf_header(b, 0ul, 2ul)
@@ -90,6 +91,8 @@ def test_gguf_file_int(t : T?) {
     t |> equal(gguf_file_int(junk, "llama.context_length", -3l), -3l, "a file that is not a GGUF")
     t |> equal(gguf_file_int(path_join(test_temp_dir(), "absent.gguf"), "llama.context_length", -4l), -4l,
         "a missing file")
+    t |> equal(gguf_file_int(test_temp_dir(), "llama.context_length", -5l), -5l, "a directory: a snapshot folder is no GGUF")
+    t |> equal(gguf_file_arch(test_temp_dir()), "", "... and names no architecture")
 }
 
 [test(description = "`gguf_shard_paths` appends the NextN head as the last shard: the same-named mtp sibling, else the stem Q8_0 head (also for a -UD trunk), or the override exclusively; a missing override attaches nothing and a head never recurses")]
@@ -414,4 +417,158 @@ def private mlx_transcode_cells(t : T?; var m : GGUFMeta; bytes : array<uint8>) 
         segged += ws[i] == down_w(i / 128, k < 64 ? k + 64 : k - 64) ? 1 : 0
     }
     t |> equal(segged, 256, "segment s reads stored segment segs[s], its group pairs with it")
+}
+
+//! code j of group g of row r of an expert-major head plane (4-bit): every position its own value, so a block read in another
+//! order misses
+def private head_code(r, g, j : int) : int => (r * 5 + g * 3 + j * 7 + 1) & 15
+
+//! the (scale, bias) of group g of row r: halves a bf16 and an IEEE half both hold
+def private head_pair(r, g : int) : float2 => float2(0.25 * float(1 + ((r + g) & 7)), 0.5 * float(g) - float(r & 3))
+
+//! one head expert's projection as a 4-bit group-32 triplet of `rows` rows over `cols` weights, its rows counted from `row0`
+//! across the stack; `group` 64 writes the scale planes a 64-group wide (the refused layout)
+def private head_expert(base : string; row0, rows, cols, group : int) : array<tuple<name : string; dtype : string; shape : string; data : array<uint8>>> {
+    var codes : array<uint8>
+    codes |> resize(rows * cols / 2)
+    for (i in range(rows * cols)) {
+        let c = head_code(row0 + i / cols, (i % cols) / 32, i % 32)
+        codes[i / 2] = uint8(int(codes[i / 2]) | (c << ((i & 1) * 4)))
+    }
+    let groups = cols / group
+    var out : array<tuple<name : string; dtype : string; shape : string; data : array<uint8>>>
+    out |> reserve(3)
+    out |> emplace((name = "{base}.weight", dtype = "U32", shape = "[{rows},{cols / 8}]", data <- codes))
+    out |> emplace((name = "{base}.scales", dtype = "BF16", shape = "[{rows},{groups}]",
+        data <- half_bytes([for (i in range(rows * groups)); head_pair(row0 + i / groups, i % groups).x], true)))
+    out |> emplace((name = "{base}.biases", dtype = "BF16", shape = "[{rows},{groups}]",
+        data <- half_bytes([for (i in range(rows * groups)); head_pair(row0 + i / groups, i % groups).y], true)))
+    return <- out
+}
+
+//! router weight (r, k) of the head: a ramp whose every 64-group spans both signs
+def private head_router_w(r, k : int) : float => 0.03125 * float(((r * 37 + k * 11) % 96) - 40)
+
+let private HEAD_FFE = 32   //! the head fixture's expert width: its down planes' one 32-group a row
+
+//! `write_moe_snapshot`'s folder at an expert width of whole 32-groups, a draft head's own file and a runtime record naming
+//! the pre-norm hidden beside it: float input projection, norms and router, two experts a module of 4-bit group-32 triplets -
+//! group 64 where `wide`
+def private write_moe_head_snapshot(wide : bool) : string {
+    let dir = write_moe_snapshot(false, false)
+    return "" if (empty(dir))
+    let cfg = replace(replace(MOE_CONFIG, "\"moe_intermediate_size\":3", "\"moe_intermediate_size\":{HEAD_FFE}"),
+        "\"num_experts\":2", "\"num_experts\":2,\"mtp_num_hidden_layers\":1")
+    let hp = "mtp.layers.0.mlp"
+    var ts <- [(name = "mtp.fc.weight", dtype = "BF16", shape = "[64,128]", data <- half_bytes(ramp(64 * 128, 0.0078125), true)),
+        (name = "mtp.norm.weight", dtype = "BF16", shape = "[64]", data <- half_bytes(ramp(64, 0.25), true)),
+        (name = "mtp.pre_fc_norm_embedding.weight", dtype = "BF16", shape = "[64]", data <- half_bytes(ramp(64, 0.5), true)),
+        (name = "mtp.pre_fc_norm_hidden.weight", dtype = "BF16", shape = "[64]", data <- half_bytes(ramp(64, -0.5), true)),
+        (name = "{hp}.gate.weight", dtype = "BF16", shape = "[2,64]", data <- half_bytes([for (i in range(128)); head_router_w(i / 64, i % 64)], true)),
+        (name = "{hp}.shared_expert_gate.weight", dtype = "BF16", shape = "[1,64]", data <- half_bytes([for (k in range(64)); head_router_w(2, k)], true))]
+    ts |> reserve(length(ts) + 18)
+    for (e in range(2)) {
+        for (kind in fixed_array("gate", "up", "down")) {
+            let rows = kind == "down" ? 64 : HEAD_FFE
+            let cols = kind == "down" ? HEAD_FFE : 64
+            var tri <- head_expert("{hp}.experts.{e}.{kind}_proj", e * rows, rows, cols, (wide && kind == "gate") ? 64 : 32)
+            for (x in tri) {
+                ts |> emplace(x)
+            }
+            delete tri
+        }
+    }
+    let record = "\{\"forge_provenance\":\{\"mtp_contract\":\{\"base_hidden_variant\":\"pre_norm\"\}\}\}"
+    let ok = (write_safetensors(path_join(dir, HF_HEAD_FILE), ts, 0) && fwrite(path_join(dir, "config.json"), cfg)
+        && fwrite(path_join(dir, HF_HEAD_RECORD), record))
+    return ok ? dir : ""
+}
+
+//! the head's stacked expert plane `kind` read back as floats: every weight its own group's scale x code + bias, in the
+//! stack's expert-major row order
+def private head_stack_exact(m : GGUFMeta; bytes : array<uint8>; kind : string; rows, cols : int) : int {
+    var inscope w <- gguf_read_f32_arr(m, bytes, "blk.1.ffn_{kind}_exps.weight", "test")
+    var exact = 0
+    for (i in range(length(w))) {
+        let r = i / cols
+        let g = (i % cols) / 32
+        let pair = head_pair(r, g)
+        exact += w[i] == pair.x * float(head_code(r, g, i % 32)) + pair.y ? 1 : 0
+    }
+    return length(w) == 2 * rows * cols ? exact : -1
+}
+
+[test(description = "A qwen3_5_moe snapshot with a draft head's own file maps that file last on a load that takes a head: the head's count, its input projection and norms under their NextN names, its two experts a module as one exact Q5_1 stack a kind, its float input projection and router in the trunk router's 8-bit member, the router within a code step; the pack record's pre-norm hidden as the meta's key and absent without the record; a load that takes none maps no head file, and a head whose expert planes are 64-groups refuses the snapshot")]
+def test_safetensors_moe_head_file(t : T?) {
+    let dir = write_moe_head_snapshot(false)
+    t |> success(!empty(dir), "the synthetic routed snapshot with a head file is written")
+    return if (empty(dir))
+    var files <- hf_shard_files(dir)
+    t |> equal(length(files), 2, "the head's file rides the weight files")
+    t |> equal(base_name(files[length(files) - 1]), HF_HEAD_FILE, "... as the last of them")
+    delete files
+    with_hf_snapshot(dir) $(m, bytes) {
+        t |> equal(m.nextn_sidecar, 1l, "the head's layer count")
+        t |> equal(gguf_int_or(m, bytes, "qwen35moe.nextn_hidden_pre_norm", 0l), 1l, "the runtime record's pre-norm hidden is the meta's key")
+        t |> equal(gguf_tensor_type(m, "blk.1.nextn.eh_proj.weight"), GGML_TYPE_MLX8, "fc -> nextn.eh_proj, a float linear in the trunk router's member")
+        t |> equal(gguf_tensor_type(m, "blk.1.nextn.enorm.weight"), GGML_TYPE_BF16, "control: a head norm stays as stored")
+        for (want in ["blk.1.nextn.shared_head_norm.weight", "blk.1.nextn.enorm.weight", "blk.1.nextn.hnorm.weight"]) {
+            t |> success(gguf_find_tensor(m, want) >= 0, "the head's '{want}'")
+        }
+        for (kind in fixed_array("gate", "up", "down")) {
+            let rows = kind == "down" ? 64 : HEAD_FFE
+            let cols = kind == "down" ? HEAD_FFE : 64
+            let st = gguf_find_tensor(m, "blk.1.ffn_{kind}_exps.weight")
+            t |> success(st >= 0, "the head's {kind} experts are one stack")
+            continue if (st < 0)
+            t |> equal(m.tensors[st].ggml_type, GGML_TYPE_Q5_1, "... of Q5_1 blocks")
+            t |> equal(m.tensors[st].dims[0], int64(cols), "... {cols} weights a row")
+            t |> equal(m.tensors[st].dims[1], int64(rows), "... {rows} rows an expert")
+            t |> equal(m.tensors[st].dims[2], 2l, "... two experts, the outermost dim")
+            t |> equal(head_stack_exact(m, bytes, kind, rows, cols), 2 * rows * cols, "every {kind} weight is its group's scale x code + bias, expert after expert")
+        }
+        for (name, row0, rows in ["blk.1.ffn_gate_inp", "blk.1.ffn_gate_inp_shexp"], [0, 2], [2, 1]) {
+            t |> equal(gguf_tensor_type(m, "{name}.weight"), GGML_TYPE_MLX8, "the head's {name} is in the trunk router's member")
+            t |> equal(gguf_tensor_type(m, "{name}.scales"), GGML_TYPE_F16, "... its scales the trunk's halves")
+            var inscope w <- gguf_read_f32_arr(m, bytes, "{name}.weight", "test")
+            t |> equal(length(w), rows * 64, "... {rows} rows of 64")
+            var worst = 0.0
+            var apart = 0.0
+            for (i in range(length(w))) {
+                worst = max(worst, nan_wide_diff(w[i], head_router_w(row0 + i / 64, i % 64)))
+                apart = max(apart, nan_wide_diff(w[i], head_router_w(row0 + i / 64, (i + 1) % 64)))
+            }
+            //! a 64-group of the ramp spans under 3, an 8-bit step of it under 0.012: the grid's zero-side end sits on a whole
+            //! code, so the far end's weights round up to a step off
+            t |> success(worst < 0.012, "{name}: every weight within a code step of the head's float ({worst})")
+            t |> success(apart > 0.1, "control: the same plane against the floats one column on is outside the step ({apart})")
+        }
+    }
+    t |> success(remove(path_join(dir, HF_HEAD_RECORD)), "the runtime record is removed")
+    with_hf_snapshot(dir) $(m, _bytes) {
+        t |> success(!gguf_has(m, "qwen35moe.nextn_hidden_pre_norm"), "control: a head with no record reads the normed hidden")
+    }
+    with_nextn_head_(false) {
+        var trunk <- hf_shard_files(dir)
+        t |> equal(length(trunk), 1, "a load that takes no head maps no head file")
+        delete trunk
+        with_hf_snapshot(dir) $(m, _bytes) {
+            t |> equal(m.nextn_sidecar, 0l, "... counts no head")
+            t |> equal(gguf_find_tensor(m, "blk.1.ffn_gate_exps.weight"), -1, "... and builds no head plane")
+        }
+    }
+    rmdir_rec(dir)
+    let wide = write_moe_head_snapshot(true)
+    t |> success(!empty(wide), "the snapshot whose head gate experts are 64-groups is written")
+    return if (empty(wide))
+    var refused = false
+    try {
+        with_hf_snapshot(wide) $(_m, _bytes) {
+            t |> failure("a head with 64-group expert planes built a meta")
+        }
+    } recover {
+        refused = true
+    }
+    t |> success(refused, "a head expert plane off the 4-bit 32-group layout refuses the snapshot")
+    rmdir_rec(wide)
 }

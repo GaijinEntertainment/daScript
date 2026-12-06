@@ -324,7 +324,7 @@ routed stacks) - the teacher-forced logits on the Metal rails against mlx-lm's o
 then a counting window twice, every routed site on the member's tensor twins and then, the twin knee pinned to 0, on its base
 tile, each window's last row within 3.0 of the CPU rails' (reads 1.69 / 1.70, the prompt one token short outside), and eight
 greedy device steps from the base leg the CPU rails' ids with every routed stack read through the member's routed stamps -
-the routed pair's affine arms where the pair's knob is on, the expert-indexed GEMV's wide stamp otherwise. The CPU
+the routed pair's affine arms where the pair's knob is on, the expert-indexed GEMV's wide stamp otherwise; `metal-35b-cut` (family `qwen35moe`, small tier: `Qwen3.6-35B-A3B-4L-MLX-4bit-local`, the first four blocks of the 35B pack whose router is 8-bit, a snapshot folder under the models directory made by `harness/mlx_cut_layers.py <pack> <folder> 4`) - the blob holds the router in the pack's own format alone (`router_kq`, mlx8b, no half and no f32 row), the load asserting its four blocks, then `metal-35b`'s window on both tile forms - every recurrent layer's beta and alpha planes one site (`metal_prefill_dn_ba_one_sites`) - and its eight greedy steps against the CPU rails', the fused chain serving them (`metal_fat_chain_why` empty, the mlx4b fat stamps counted three a layer an encoded step), two more steps with the chain off (`with_metal_kq_fat(0)`) reading no fat stamp and the steps counting no beta and alpha site (the counters' control); then the wide windows, a driver-against-itself compare: the first 4096 and the first 8192 ids of a counting prompt each one device window, its last row within 0.05 of the same ids' row in 2048-row windows (reads 0.0015), the two wide rows outside that bar of each other (the control); where the one-pass attention serves (`DASLLAMA_METAL_PF_ATTN_FLASH` and its probe, both named in the asserts; a box where it does not registers a skip naming both) each wide window on the three-pass pair within that bar of the one-pass row, the pair's two wide rows outside it of each other (the control), and a 64-row window behind 2048 rows - under the one-pass attention's knee - on the three-pass pair with no one-pass segment counted, the same window with the knee at 0 on the one-pass form, the two last rows within that bar, the pair's row against the 2048-row head's own outside it (the control); every compare logs both argmax pieces. The CPU
 cell beside them (`test_mlx_qwen36_35b_a3b_4bit`, the same tier) holds the expert geometry, the mlx4b routed and shared planes,
 the teacher-forced CPU logits within 0.4 of mlx-lm's (reads 0.25; each row against the next position's oracle as the control)
 and a greedy count. The whole test is gated on
@@ -334,7 +334,7 @@ arm, and is the way to reach a sub-arm.
 
 MTP parity (`_metal_mtp_cells.das`, on the blocks of the MTP carriers' files; `--area llm --arm <token>`): `mtp-tile-<tag>` = the packed tile stamp pinned on at every
 depth under the depth-1 counting walk (the verify's rows take it, the tokens stay the plain walk's), then pinned off
-as the control; `mtp-ffh-<tag>` = the half-x crowns (k4, k5, k6) pinned
+as the control, the all-queries form pinned off on both legs (`set_metal_attn_all_rows`); `mtp-ffh-<tag>` = the half-x crowns (k4, k5, k6) pinned
 over the counting walk at depth 1 - a two-row verify, the row count the half-x forms serve on every box (a rows8 box
 takes a k4 or k6 site from three rows up): the verify's K-quant sites, the MTP head's own q/k/v among
 them, read the f16 twin, and the rounds the rail drafts hold up to the uncrowned walk's within a fifth - a head fed
@@ -343,11 +343,32 @@ runs with every half-x crown of the box's profile removed and the rail off, so t
 alone, and on a carrier whose q/k/v/o or dense FFN planes carry a k4 / k5 / k6 format the half-x forms' census
 count is asserted above zero (a leg that dispatched none measured the f32 forms twice); the crowns and the rail
 put back as found. `mtp-census-<tag>` = the served twin's format census, every site the file carries in its own format
-(the planar fixtures' tags; the split-shard served-only `3.8fn` has none). `mtp-warm-<tag>` = the
+(the planar fixtures' tags; the split-shard served-only `3.8fn` has none). `mtp-carry-<tag>` = the carry the trunk hands the head at its three device
+producers: the prefill's last row against a plain step's at the same position within 2% of the row's largest (the row a step
+earlier outside it, the control, both carries asserted finite first), eight depth-2 rounds' landed rows against a plain
+walk's the same way (each round's plain row against the round before's landed row outside the bar, the control), and the row's kind -
+its RMS under the final norm's gains at 1 where the head reads the normed hidden, off it where `Config.nextn_h_pre_norm` says
+the head reads the residual before the norm (the 35B MLX pack's head); `3.8fn`'s bar is 20% (`MtpParityRow.carry_bar`), its row a
+step earlier 49% away. `mtp-far-<tag>` = a stream whose slice lies apart
+from two standing streams' in the mirror arena, wherever the free list places it: its window feeds the mirror and its six
+rounds draft, each round's next token a near stream's plain step's (the control: its slice starts past the arena's first,
+so a route entry of zero would read another slice's rows), both streams' picks decoded in the log; a window with the mirror
+knob off (`set_metal_prefill_mirror(false)`, put back) feeds no mirror and the plain stream drafts none (the counters'
+control). `mtp-draftrows-<tag>` = the draft's row cut (`DASLLAMA_METAL_DRAFT_ROWS`, the
+home's own 98304 rows where unset; the cell sets it through `set_metal_draft_rows_` and puts back what
+`get_metal_draft_rows_` read): a draft step under a cut of 4096 rows lands the draft's logits with the cut off (0) on the
+rows under it within 1e-3 and none past it, its pick among them, both argmax pieces logged, the draft with the cut off
+scoring every row and a draft off another seed token under the cut outside the 1e-3 bar (the controls); the depth-1 and
+depth-2 counting walks under the cut the plain walk's token for token. `mtp-warm-<tag>` = the
 draft head's prompt warm adds only the head's own projections, norms and rope-and-store against the
 same prefill with the warm off, the rope count rising as the control.
 `mtp-ctrl-<tag> mtp-ff-<tag> mtp-ffk-<tag> mtp-vff-<tag> mtp-count-<tag>` per fixture tag
-`0.8b 4b 9b 27b 35b 35b-iq4xs 3.8-27b 3.8fn` (4b = Qwen3.5-4B-MTP
+`0.8b 4b 9b 27b 35b 35b-iq4xs 35b-mlx 3.8-27b 3.8fn` (35b-mlx = `Qwen3.6-35B-A3B-4L-MTP-MLX-4bit-local`, the 35B MLX pack's
+four-block cut with the pack's own draft head file, a snapshot folder made by `harness/mlx_cut_layers.py <pack> <folder> 4
+head`; its block is `test_mlx_qwen36_35b_cut_head` in `test_mlx_snapshot.das`, which opens on `mtp-head-35b-mlx` - the head
+block's expert stacks Q5_1, the trunk's mlx4b as the control, its float linears (router, input projection, attention, shared
+expert) mlx8b, and the pack record's pre-norm hidden read into `Config.nextn_h_pre_norm`; its `mtp-ffk` cells run the plain
+step at the fused chain's level 1 (`MtpParityRow.ffk_fat`), the chain's router input rounding flipping a near-tie expert past the row's 0.1 bar; 4b = Qwen3.5-4B-MTP
 Q8_0, the `qwen35-4b` category; 35b = Qwen3.6-35B-A3B-4L-MTP UD-Q4_K_M and 35b-iq4xs = Qwen3.6-35B-A3B-4L-MTP-IQ4_XS-pure, the
 four-block cuts with their NextN block, each load asserting the four trunk blocks - the IQ4_XS cut the format census's
 carrier, its routed head's eh_proj and expert stacks IQ4_XS; the arms a cut cannot hold run on each whole file alone
@@ -410,7 +431,10 @@ with the fixture arm. Bars: 0.5 dense, 2.0 plain MoE, 24.0 gemma-MoE = the suppo
 Q4_K_M forced-step bar (the routed experts amplify a float-class difference at a near-tie into
 the K/V history: floor 0.003-0.01, isolated spikes to 11, argmax never flips); a K-quant carrier's nine-row verify, and its
 two-to-eight-row verify where a rows site's half-x forms serve on the box, hold `MM_TOL` (1.5: both stage x to half) at the
-least, each such bar with its control - the same verify with its GEMV stage knocked out outside it; every vff compare counts
+least, each such bar with its control - the same verify with its GEMV stage knocked out outside it; a bar past the plain
+MoE bar (the 12B and 26B gemma rows') holds its controls on every compare: each dff batch row against the single step's row
+a step back, the same dff steps with the GEMV stage knocked out (`dff_knockout_cell`), and each vff row of two rows or more
+against the plain row a step back, all outside the bar with every row they read finite; every vff compare counts
 each plain step a Metal decode (`metal_decode_stats().decodes`) beside the batch side's served steps, its control's too, and
 the batch verify's steps counting none (the decode count's control). Each fixture's
 trunk-and-served-twin pair prefills on the GPU twin through the metal prefill override (a planar
@@ -485,7 +509,10 @@ knobs - before its first walk and puts each back at the value its getter read be
   none;
 - `dflash-image` - model-free: the drafter's lane images off a synthesized whole DFlash2 file - the CPU lane mints once and
   maps back with no mint (`dflash_mints`), the Metal lane's scale planes in the Metal form, the Vulkan and CUDA lanes' GEMV
-  sites byte for byte the attach-time route's - and, on a Metal build, an attach the Metal arm declines failing by name;
+  sites byte for byte the attach-time route's - and, on a Metal build, an attach the Metal arm declines failing by name (the
+  checkpoint-folder source's cell is model-free, `test_dflash_folder_source` in
+  `uncategorized__dasllama_internal_persistent_heap_stack_524288.das`; the synthesized drafter's header, a lane's mint and
+  a float plane's bits are `_dflash_fixture.das`'s, which both files require);
 - `dflash-27b-cpu` - the lossless gate on the CPU arm: the planar Qwen3.8-27B Q4_K_M (the `qwen35-27b` category) with
   its DFlash2 Q8_0 drafter under `drafters/`, a 24-token greedy speculative walk equal to the plain walk token for token with
   drafts accepted, both walks decoded in the log; under it, on the trunk's block, the trunk's model_specs parity row's CPU form (`parity_spec_form`: the row's load mode under `DASLLAMA_PIN_BACKEND`'s pin) runs the row's frozen greedy ids on every box (`parity_spec_cell`, `_parity_cells.das`), a skipped form where the box cannot take the pin;
@@ -505,8 +532,10 @@ knobs - before its first walk and puts each back at the value its getter read be
   for round, zeroed captures accepting fewer (`cpu_arm_on_device_tape`); then the device arm's walk round by round at
   `set_mtp_depth(3)`, every
   drafting round drafting three and verifying four rows (`metal_verify_split().rows`), and with no depth set, every round
-  drafting past three and verifying one row more (the control), both walks the plain walk's token for token; skips without
-  das_metal;
+  drafting past three and verifying one row more (the control), every round counting each of its rows' drafts with the
+  confidence cut pinned off (`set_dflash_confidence(0)`, put back as found), both walks the plain walk's token for token; every walk with
+  the draft cut off (`with_metal_draft_rows(0)`: the device selector draws over the cut's rows, the host's selector over the
+  vocabulary); skips without das_metal;
 - `dflash-27b-k4-cpu` / `dflash-27b-k4-metal` - the two arms again with the drafter's Q4_K_M file (Q4_K planes, Q6_K at some
   layers' v and down), every one of its weight planes first asserted tagged with its disk type's format; the device arm
   counts both the k4 and the k6 sites, and where the box runs the rows8 form, both formats' sites on it;
@@ -525,7 +554,7 @@ knobs - before its first walk and puts each back at the value its getter read be
   drafts and rejecting some (a rejection stream parts from the plain one at its first rejection, so its rate is not the
   exact walk's to compare; the closed form is `test_mtp_accept_walks.das`'s), the three rates logged, both streams
   decoded in the log; on the device arm the exact walk's passes ending on the device selector and the drawn drafts' none
-  (the control);
+  (the control), every walk with the draft cut off;
 - `dflash-26b-capture` (family `gemma4moe`, the `gemma4-moe` category's: gemma-4-26B-A4B Q4_K_M with its DFlash Q8_0 drafter, a drafter
   with no selector) - the Metal prefill window hands the drafter the prompt's layer rows on a trunk whose layers close on
   the gemma MoE step: the prompt commit's last row, a sum of magnitudes a captured layer (`dflash_recorded_prompt_sums`),
@@ -550,7 +579,8 @@ knobs - before its first walk and puts each back at the value its getter read be
   logits within 5e-3 of a row's largest (each step's control the fused row a step off), the drafted completion's steps
   and the scheduler's two streams' steps dispatch the tile stamp, and pinned off none of the three does; the detach reported; a stream given a stop id emits exactly the ids before that id's first
   occurrence, the stopless stream running past it (the control); then, on the same load, `dflash-27b-sampled-metal`'s
-  walks over the E2B's Q8_0 drafter (`sampled_modes_walk`, tag `E2B sampled metal`), the exact walk held by its draws and
+  walks over the E2B's Q8_0 drafter (`sampled_modes_walk`, tag `E2B sampled metal`) with the draft cut off (the device
+  selector draws over the cut's rows, the host's walk over the vocabulary), the exact walk held by its draws and
   its first id, not token for token, and no sampled round holding its pass (its rounds are joint); skips without das_metal;
 - `dflash-27b-discrete` (the `qwen35-27b` category's; the Q8_0, Q4_K_M and NVFP4 drafters over one trunk load) - the device arm on the serving discrete home (the CUDA home under its ask, else Vulkan) over the
   resident trunk (`resident_trunk`, an f16 mirror): a counting walk - one with no near tie, the home's rows and its one-row
@@ -722,9 +752,7 @@ pinned off takes none, both walks the same tokens; both E2B rows assert parity t
 equality, because freeform continuations from a 2B sit on near-ties; every fam-gemma4e row ends on the depth cell
 (`depth_metal`, `_metal_matrix_cells.das`): three forced steps past a 120-number prompt within the row's bar of the CPU's, the census holding the
 full-context layers on the head-of-512 fused stamp, the sliding ones on the head-of-256 stamp, and none on the chunked pair,
-the tile form pinned off; on a fam-gemma4e row three steps ahead of them are the reach leg - the mirror left standing, then
-the route tables' reach probed at the mirror slice's very end (the single row stays on the fused stamps) and a unit short
-of it (it goes to the chunked pair, no fused stamp);
+the tile form pinned off;
 the same cell closes every ENGAGE row of a head-96 carrier (`fam-phi3`), its census the narrow fused stamp - the head off the
 64 lattice admitted past the ceiling;
 fam-gemma3 (gemma-3-1b) and fam-gemma4e (E2B) carry the Metal ring row (`ring_cells`, `_metal_matrix_cells.das`): a counting prompt past the window
@@ -1107,7 +1135,11 @@ the rows and twin bit for bit, the table the twin's halves in the prep's slot la
 untouched, the plain twin's order the control the table must miss; its device pair arms (`attn_qk_mm_gate` with `pair_mt`, `attn_dev_pair_gate`) run both
 tile heights at a head of 96 too - QK's reduction width is the head, AV's 64-wide tiles plus the
 32-column tail stamp - and the misc file's `embed_kq_gate` the token-table gather of every K-quant format the Metal tier serves (three rows off the engine's own plane-row dequant, bit for bit), `embed_b32_gate` the per-32 gather (q51, iq4nl32, q4032, q5032, and q20 and q10 at whole scale groups; three rows against `dequant_b32_plane_block`, bit for bit, at 96 wide and at 2048 wide past a whole other table's blocks - an untied table's offset - and at 96 and 288 wide off the 16-byte grid, bound on the grid below as `enc_embed_table` binds it, the blocks past the bind asserted and both binds asserted on 16 bytes) and `embed_f32_gate` the greedy chain's fp32-table gather (the
-row gather at one row under the embed scale) at a 96-wide row and past a lead of foreign floats. The gemv file's
+row gather at one row under the embed scale) at a 96-wide row and past a lead of foreign floats. The gemv file's `kq_rowgrid_gate` holds the row-grid family's three stamps of each affine member (mlx4, mlx8, mlx4b, mlx8b)
+over one, two and three x rows to the dot in double, each within 2e-4 of its envelope: three planes over rows normed as they
+are read, at each slot's own y stride with the floats past a row's outputs at the fill; the gate/up act and the stored normed
+rows; and the add stamp landing onto y in place - at K 2048, 1088 (a lane's last sweep partial) and 4096, row tails past the
+eight-row threadgroup, the first two x rows' outputs asserted to differ. The gemv file's
 small-batch cells run every superblock format's eight-column form at 9 and 16 rows too - two column groups in one
 dispatch over an x of the live rows alone - and every kernel cell of the iq4 family carries the iq3s4 stamps (format 35:
 the GEMV, the small-batch forms, the routed GEMV, the base and tensor tiles, the routed tiles and twins, the token
@@ -1121,9 +1153,9 @@ columns a simdgroup and the decode column's threadgroup a row at 1536 wide, and 
 1537 and 1536 wide on the decode column past whole strides - past a lead of NaN halves with a NaN word after the rows, exact
 against the dot in double, the poisoned lead element the control; `f32_rows_gate`: the f32 rows through `enc_f32_rows_gemv` -
 the float4 router stamps on the lattice, with and without the bias row, the element-walk stamps off it (dim 66, base 2, dim 515 on an odd base, the one-column
-walk past whole strides) - NaN past both row ends, exact against the dot in double, the poisoned lead element the control; `geglu_side_gate`, `ple_finish_gate` - the finish's `XSCALE` stamp (`GkPleFinish`), the finish without the
+walk past whole strides) - NaN past both row ends, exact against the dot in double, the poisoned lead element the control; `router_half_gate`: the routed layers' f16 router stamps (`MetalMoeRouterHalf`, `HalfB`, and `HalfN` with its norm off) on the cell the discrete homes' half stamps run (`_moe_routing_oracles.das`) - the rows as halves, x off the half grid with one row past the half's range, against the dot over both operands as halves, a poisoned element and the dot that rounds neither the controls, at 20 and 21 rows and under subnormal weights; `router_half_norm_gate`: `HalfN` under its norm against the dot over the columns normed then rounded, a poisoned element and the unnormed columns the controls; `geglu_side_gate`, `ple_finish_gate` - the finish's `XSCALE` stamp (`GkPleFinish`), the finish without the
 prescale its control); the side rows' gather rides the token-table family, the misc file's embed gates. The misc file's `cls_select_gate` runs the selection kernel on the template both homes stamp (`GkClsSelect`) over the Vulkan cell's
-six rows at a 262144 and a 1000 vocab against `_sel_oracle.das`'s reading. Its `df_attn_gate` holds the block attention's stamps (`MetalDflashAttnTile` with
+six rows at a 262144 and a 1000 vocab against `_sel_oracle.das`'s reading. Its `argmax_two_pass_gate` holds the two-pass argmax (`enc_argmax_slices_c`, `enc_argmax_merge_c`) at the served vocab, at nine rows of 5000, at slices under a threadgroup's threads and at fewer ids than slices: the lowest id among exact ties in two slices and at the row's last id, every slice written past its sentinel. Its `df_attn_gate` holds the block attention's stamps (`MetalDflashAttnTile` with
 `MetalDflashAttnMerge`, and the matrix-kernel form) to the in-test softmax over rings of halves: the E2B drafter's shape (24 queries
 a key-value head in three chunks, nine key tiles), ten queries a head with a short last chunk, a dense layer with no window, and the
 panel's second block on each kernel - the rows ahead of the block poisoned, they and the slots past the partials at their sentinel.
@@ -1152,7 +1184,7 @@ carries the window's V arms (V off the pre-norm k rows, the v-norm in place, the
 the misc file's `add_rms_gate` every residual stamp (`GkAddRmsRows`: the plain step, the sandwich seam, the seam with no norm
 stored, the f16 twins) through its one-row, rows and window builders and the decode rows' 1024-lane builders, at widths within the
 4096-float slab and past it (5376, 8192: the columns past the slab re-read), the sandwich rows held off the plain step's as the
-control. The gemm file's `router_f32_gate` holds the prefill router's tile (`MetalF32ExactMm`) at the 35B-A3B shape and at
+control. The gemm file's `router_f32_gate` holds the f32 rows' window tile (`MetalF32ExactMm`) at the 35B-A3B shape and at
 64 experts against the dot in double on operands off the f16 lattice, the half-staged stamp over the same rows missing
 the bar as its control. The prefill file's `dn_groups_gate` carries one checkpoint capture on its second group after that
 group's second row: the capture arena holds the state and the history the oracle reaches over those two rows alone, and the
@@ -5023,7 +5055,11 @@ tower image on the CPU home (`cpu_home_refused`): qwen3a, gemma3v, gemma4v, qwen
 sized the rows a device chain lands and none of the CPU block scratch (`test_*_gpu_image_no_cpu_*`); on a das_metal build a
 CPU image that is not q8, encoded outside the CPU-home scope, declined by the Metal block chain once, by flavor
 (`test_{gemma3v,gemma4v,qwen3v}_metal_chain_declines_cpu_image`, skipped without das_metal). A snapshot directory with
-no weight file loading as a byte-level BPE tokenizer (`test_tokenizer_snapshot_without_weights`). The file sits in the
+no weight file loading as a byte-level BPE tokenizer (`test_tokenizer_snapshot_without_weights`). A block drafter's checkpoint folder as the source of its image
+(`test_dflash_folder_source`): a synthesized folder of BF16 tensors mints once beside itself and maps back, its planes,
+codebooks and float rows the same fixture's F32 GGUF twin's bit for bit, its first fc block the Q8_0 rule over its floats
+(the quants against their floats reversed outside the bound, the control); a folder with one weight moved mints other
+planes, and one with an unread tensor is refused. The file sits in the
 audio, vision, infra and llm areas and the tokenizer modules' witnesses.
 `test_vk_spv_diff_bins` and `test_vk_spv_diff_reads_a_directory`: the SPIR-V dump differ (`../harness/vk_spv_diff.das`, the
 identity gate a kernel fold's "byte-identical" claim rests on) - its four bins over two in-memory
@@ -5540,7 +5576,13 @@ under the scratch root (`write_safetensors` of `_gguf_writer`) - `test_safetenso
 into a synthesized GGUF meta (the KVs, the rope factors' low and high entries, the F16/BF16 tensors located by shard and
 offset off an unaligned data start, an affine triplet's codes, scales and biases as one mlx8 plane with its two-row
 window read, the refusal of a tensor no family rule maps, naming it); `test_safetensors_moe_snapshot`: a routed
-qwen3_5_moe snapshot's expert-major stacks and shared expert.
+qwen3_5_moe snapshot's expert-major stacks and shared expert; `test_safetensors_moe_head_file`: the same folder with a draft
+head's own file (`mtp.safetensors`) beside it - the file mapped last on a load that takes a head and not at all on one that
+takes none, the head's count, its input projection and norms under their NextN names, its two experts a module read back
+as one Q5_1 stack a kind, every weight its group's scale x code + bias in expert-major order, its float input projection and
+router in the trunk router's 8-bit member (a head norm as stored, the control), the router within a code step (the floats one
+column on outside it, the control), the runtime record's pre-norm hidden as the meta's key (absent once the record is
+removed, the control), and a head whose expert planes are 64-groups refused.
 `test_mlx_qwen4exp.das` - model-free cells over a synthetic qwen4_exp snapshot (`test_qwen4exp_snapshot_meta`: the
 family's KVs, the I64 hash constants, the per-tensor quantization entry, the zero-centred gains, the indexer's row split,
 the draft head's column concat, the refuse-or-map rule under the head's prefix, the n-gram table's row shards and the

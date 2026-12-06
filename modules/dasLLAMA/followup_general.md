@@ -2936,7 +2936,7 @@
     the rail shape and a serving width, and the profiles carry the winner.
 324. **No board cell runs a Metal step past 8192 keys.** The rig's cells prefill 512 tokens and decode 128, so the tile
     form of a step's attention (`ARCHITECTURE_GPU_BATCH.md#metal-attn-tile`), the prefill's pieced score slab
-    (`ARCHITECTURE_GPU_PREFILL.md#prefill-attn-slab`) and the single row past the route tables' reach
+    (`ARCHITECTURE_GPU_PREFILL.md#prefill-attn-slab`) and a slice past 8 GiB of the arena's start
     (`ARCHITECTURE_GPU_PREFILL_WINDOW.md#kv-mirror-arena`) enter no board row: their readings are the dated
     `PERF_LEDGER.md` entry on the tile attention race and the served bench's behind pass
     (`ARCHITECTURE_MEASUREMENT_SERVED.md#model-bench`). Done = the release re-mint adds a spawned Metal cell behind a
@@ -3053,3 +3053,29 @@
     which the records rig's routed cells reach on both legs with no cell of their own. Done = the release re-mint's
     `performance/gen_bench_records.das -- --legs vulkan` and `--legs cuda` rows of every routed model, each row's last
     board figure beside the new one in that re-mint's `PERF_LEDGER.md` entry.
+341. **The token step's fused forms are stamped for some weight formats where the unfused path serves every one, on both
+    discrete homes.** A model in a format a fused form lacks runs that part as its separate dispatches; NVFP4 routed
+    experts are one such model on both homes.
+    - **Routed gate and up with the act.** Vulkan: `KqGemvLeafT.gu_shell`, stamped for k4, iq4xs, iq3s4, iq2s and mx4
+      (`GEMV_SHELL_SKIP` in `dasllama_vulkan_classes.das` names every other format's `/gu_cls`, `nv4/gu_cls` among
+      them), and taken only over a per-32 or q8 down stack (`L.egu` in `dasllama_vulkan_decode.das`: `!kq_sb(L.fe2)`),
+      so a Q4_K or Q6_K down stack runs three dispatches too. CUDA: `Mx4GemvGuT`, mx4 gate and up alone (`L.egu` in
+      `dasllama_cuda_decode.das`); every other format runs the gate GEMV, the up GEMV and the act (`crd_moe_tail`).
+    - **The shared expert's gate and up with the act.** q8 alone on both: `Q8GemvGuN1` on Vulkan, `L.gate_up_fused`
+      (`cud_gu_n_enc`, `crd_ffn_hidden`) on CUDA.
+    - **The product whose epilogue carries the residual add and the next norm.** q8 alone on both: `Q8GemvAr`
+      (`enc_q8_gemv_ar_cls`).
+    - **The combine with the requant.** Vulkan: `ClsArCombRq` where the next head's feed is q8. CUDA: the combine
+      (`enc_cls_ar_comb`) and the requant (`crd_rq_rows`) are two dispatches a layer on every format.
+    Done = each form stamped for every format the unfused path serves at its sites on both homes, an NVFP4 routed model's
+    token step counting the fused gate and up, and the folder's gate holding each fused predicate's format set to the
+    unfused path's with no entry left on its exception list (`REVIEW_KQ_FORMATS.md`: "a diff that adds or widens a fused kernel form stamps it for every weight format the unfused path serves at the same sites").
+342. **No norm rides a product on the token step of a hybrid routed model, and no residual add does, on either discrete
+    home.** The Metal home's
+    fused chain folds a layer's norm into the prologue of the product that reads it and the residual add into the
+    epilogue of the product ahead of it (`ARCHITECTURE_GPU_MTP_DECODE.md#metal-fat-chain`), a layer's serial steps
+    seven where the discrete homes run about fifteen: here the norm rides the residual step (add, rms and requant in
+    one dispatch) and the add rides a product only through `Q8GemvAr`, which a routed model never takes, so a
+    Qwen3.6-35B-A3B token is about 620 dispatches. Done = the prologue and epilogue forms on the template every home
+    stamps, the discrete homes' token command taking them on every model the chain's shape admits, and a hybrid
+    routed model's dispatches a token read against the Metal chain's.

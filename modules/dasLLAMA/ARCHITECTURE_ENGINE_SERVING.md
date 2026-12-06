@@ -41,14 +41,11 @@ anchor.
   call, `prefill_one_chunk`) - the quantum `chunk_tokens` while
   a stream decodes, since the call is the stall every decoding stream waits out, and at least `idle_chunk_tokens`
   while none does, since a prefill window's cost is mostly fixed and nothing waits on it; `chunk_defaults` names
-  both sizes per serving backend (the chunk 512 where a GPU prefills and 64 on the CPU, whose chunk costs its token count, so the stall follows it down; idle 512
-  on the CPU and on a GPU the wider of 2048 and the driver's prompt window, `idle_chunk_default` - on Metal four windows in one call run within a few
-  percent of the whole prompt's rate, and on Vulkan a window streams the routed layers' expert stacks through the device once, so a chunk
+  both sizes per serving backend (the chunk 512 where a discrete GPU prefills, on Metal the whole 4096-row window - a 512-row window there costs half as much again a row, and sixteen prompts together prefill at 5700 tok/s under it against 3400 - and 64 on the CPU, whose chunk costs its token count, so the stall follows it down; a prompt past one window sends its odd part first, `window_take`, so the short window runs where the fewest keys lie behind it; idle 512
+  on the CPU and on a GPU the wider of 2048 and the driver's prompt window, `idle_chunk_default` - on Metal one 4096-row window a call
+  (`METAL_IDLE_CHUNK_TOKENS`), and on Vulkan a window streams the routed layers' expert stacks through the device once, so a chunk
   under the window streams them again per chunk: a 3k prompt in two 2048 chunks sweeps twice where the 4096 window sweeps once); paged serving donates finished streams'
-  KV pages to the prefix cache, device mode parks their regions. The paged pool's blobs hold reserved address
-  room for every stream's context plus the cache's retention, up to `KV_POOL_RESERVE_BYTES` (`kv_pool_reserve`):
-  inside it a doubling moves and fills nothing, where a moved blob is a copy of every cached page inside one
-  request's first token. A prompt is one position stream: a media
+  KV pages to the prefix cache, device mode parks their regions (the pool's address room: `#kv-pool-reserve`). A prompt is one position stream: a media
   span's rows stand in it as ids of the media's content (`media_position_id`), so the prefix cache matches,
   attaches and donates across an image or a clip as across text. A span evals as one body, and up to
   a chunk of the text either side of it rides that body (`prefill_media_body`) - a prefill call's cost is mostly
@@ -178,6 +175,17 @@ every byte 0xFF - a NaN in the f32 and f16 codecs and in a block codec's scale, 
 logits as NaN. A paged session's blobs grow the same way, the bytes a growth adds started as the knob asks (`kv_blob_grow`
 through `kv_bytes_start`, which both share and which says the start once where it writes). The test runner's
 `--poison-kv` runs a suite under the poison start: the run that holds a reader to written rows.
+
+### The paged pool's reserve {#kv-pool-reserve}
+
+A paged pool keeps a layer's pages in one array, so a growth past the array's capacity moves it: a copy of every cached
+page, on the scheduler's thread, inside one request's first token (2.2 GB where a 27B's pool passes 32768 positions). The
+scheduler therefore reserves the pool's address room when it is made - every stream's context plus the cache's retention
+(`kv_pool_reserve`) - and a growth stops at the reserve while under it (`kv_pool_grow`), since a doubling past a reserve
+that is no power of two would move the array for room the pool never asks for. The reserve is the whole ask
+(`kv_reserve_groups`): address room is untouched memory, and a page commits when a group is first written. Windows alone
+charges room as it is reserved, so there the reserve stops at `KV_POOL_COMMIT_RESERVE_BYTES` and a pool past it moves
+on its doublings.
 
 ### The host pool behind device-home streams {#device-home-pool}
 

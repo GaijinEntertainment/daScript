@@ -22,7 +22,7 @@ seats.** The round drafts its k tokens through the draft seat (`metal_mtp_draft_
 seat (`metal_mtp_verify_seat`: one group over the session's slab, `encode_verify_step`), walks and commits on the host as
 every home does, and rejects through the rollback seat (`metal_mtp_rollback_seat`, `#mtp-dn-shadow-replay`). The cold seat
 (`metal_mtp_cold_why`) names why a round steps plain before any seat is reached - the verify's shape gate, the recurrent
-mirror's position, the slab's rows and reach - since a blob model has no CPU rails for a declined seat to fall to. The
+mirror's position, the slab's rows - since a blob model has no CPU rails for a declined seat to fall to. The
 verify seat lands every row's pick (`mtp_picks`, the device argmax), post-norm hidden (`mtp_hrows`) and logits - none under
 the round's pick ask - the last row's as the session's, leaves the mirror's watermark at the round's full depth and parks its step for the rollback seat; the plain
 step, the next seat and the reload prep release a parked step. The gemma assistant drafter's round is one command buffer

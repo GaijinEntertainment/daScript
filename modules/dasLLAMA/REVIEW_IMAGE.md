@@ -208,7 +208,9 @@ what is still whole - the image already built in memory, or the carrier as loade
 written `bytes > msize || off > msize - bytes`, never `off + bytes > msize`, which wraps.**
 
 **A diff that stores a weight region of the form that serves the file's own planes unconverted in
-an element type other than its SOURCE tensors' is a defect - keep the source tensors' type.** A weight
+an element type other than its SOURCE tensors' is a defect - keep the source tensors' type.** A
+converted form a site reads by default is `REVIEW_KQ_FORMATS.md`'s to judge: a diff whose store
+is one also applies that checklist. A weight
 region is the set of source tensors a carrier stores in one plane (a block stack, a
 merger/projector).
 

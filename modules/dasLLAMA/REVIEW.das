@@ -97,6 +97,8 @@ var private FACADE_DEFS_WITHOUT_TUTORIAL <- {
     "gpu_device_kv_pool_armed",   //! the scheduler reads DASLLAMA_DEVICE_POOL through it; a user sets the variable
     "gpu_device_kv_pool_moves",   //! the region-pool traffic counter a fixture or a bench reads
     "metal_device_available",   //! the server's GPU auto-pick asks it; a user picks a home
+    "pack_block_drafter",   //! the server's default drafter when none is named; a user's program names its drafter to attach_block_drafter
+    "gpu_kv_fixed_room",   //! the scheduler states a server's context through it (create_scheduler's kv_fixed); a user's program asks the scheduler
     "gpu_free_regions", "gpu_resident_prefills",   //! the server's region check before a chat-route embedding and its embedder's device-prefill report
     "embed_session_dtype", "embed_window_rows",   //! the codec and window embed / embed_batch pass the embedding sessions; a user program calls embed / embed_batch
     "stage_gigaam_model", "mint_gigaam_model", "load_gigaam_model",   //! the ASR loader chain and dasllama-convert stage, mint and load GigaAM; a user program calls load_asr_model
@@ -1452,8 +1454,8 @@ let private TTS_BLOCKS_FILE = "modules/dasLLAMA/dasllama/dasllama_tts_blocks.das
 // the TTS block file's *_prepare mints, the layout helpers and the layout constants' declaration
 // lines, hashed in file order. A closure change with IMAGE_VERSION unmoved is red; the finding prints the
 // value to re-stamp with.
-let private IMAGE_LAYOUT_STAMP_VERSION = 201
-let private IMAGE_LAYOUT_STAMP_HASH = 0xde398400837b5f95ul
+let private IMAGE_LAYOUT_STAMP_VERSION = 204
+let private IMAGE_LAYOUT_STAMP_HASH = 0x8b6d6034dbfb788eul
 
 // The helpers that decide WHERE bytes land: the page pad, the plane and total sizing, the
 // writer's append / zero-fill / header patch, the header's scalar stores, the lattice
@@ -3057,10 +3059,11 @@ def private check_shared_template_homes {
     }
 }
 
-//! the dispatch stems whose homes keep their own bodies by a measured ruling, each with the anchor that rules it
+//! the dispatch stems whose homes keep their own bodies by a ruling, each with the anchor that rules it
 let private TWIN_BODY_RULED <- {
     "dn_conv" => "ARCHITECTURE_GPU_SHARED_KERNELS.md#gpu-kernel-pairs",
-    "dn_scan" => "ARCHITECTURE_GPU_SHARED_KERNELS.md#gpu-kernel-pairs"
+    "dn_scan" => "ARCHITECTURE_GPU_SHARED_KERNELS.md#gpu-kernel-pairs",
+    "qsa_score" => "ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa"
 }
 
 //! one class of a kernel file: where it is declared, its home ("" in a shared file), its base and its `@kargs` type
@@ -3194,8 +3197,10 @@ def private check_kernel_twin_bodies(shared_files, homes : array<string>) {
             gate_finding(d.path, d.line, ("`{name}` ({d.home}) dispatches `{stem}` with its own body while `{stamp}` " +
                 "({sd.home}) stamps the shared template `{stamp_root}` - a kernel more than one home runs is written " +
                 "once (ARCHITECTURE_GPU_SHARED_KERNELS.md#gpu-shared-kernels): derive `{name}` from `{stamp_root}` and override " +
-                "the one method its home lowers differently, or, where a measurement keeps the pair per home, rule it in " +
-                "ARCHITECTURE_GPU_SHARED_KERNELS.md#gpu-kernel-pairs and name `{stem}` in TWIN_BODY_RULED in REVIEW.das"))
+                "the one method its home lowers differently, or, where a measurement or a structure the shared file cannot hold " +
+                "keeps the pair per home, rule it in the section that states why (a measured pair in " +
+                "ARCHITECTURE_GPU_SHARED_KERNELS.md#gpu-kernel-pairs) and name `{stem}` in TWIN_BODY_RULED in REVIEW.das " +
+                "with that section's anchor"))
         }
         if (length(kargs) > 1) {
             let first = decls?[names[0]] ?? KernelDecl()

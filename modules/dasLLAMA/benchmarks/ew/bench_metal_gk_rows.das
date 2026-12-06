@@ -321,7 +321,7 @@ def private qkn_rows : array<Reading> {
     var brt = metal_new_buffer(g_dev, uint64(4 * 16))
     var prt = unsafe(reinterpret<uint4?>(metal_buffer_contents(brt)))
     for (r in range(4)) {
-        unsafe(prt[r]) = uint4(uint(r * kvd), uint(r * kvd), 0u, uint(r + 1))
+        unsafe(prt[r]) = uint4(route_entry(uint64(r * kvd) * 4ul), route_entry(uint64(r * kvd) * 4ul), 0u, uint(r + 1))
     }
     var bpq = fill_buf(npf * qd, 1.0)
     var bpk = fill_buf(npf * kvd, 1.0)

@@ -46,7 +46,7 @@ struct public EngineEnv {
     @clarg_doc = "Pin prefill to one registered override by name (e.g. metal, vulkan); anything else declines before upload."
     pin_prefill : string = ""
 
-    @clarg_doc = "The block drafter's confidence cut (DFlash2): a greedy round keeps its drafts while the running product of their selector probabilities - a pick's share of its position's top-k scores' softmax - stays at or above this; the verify runs one row a kept draft, so a draft the drafter itself doubts costs no row. 0 (default) leaves a trunk its own default - 0.5 over a hyper-connection trunk of routed experts, none elsewhere - and a negative value keeps every draft. The server's --draft-confidence and set_dflash_confidence set the same."
+    @clarg_doc = "The block drafter's confidence cut (DFlash2): a greedy round keeps its drafts while the running product of their selector probabilities - a pick's share of its position's top-k scores' softmax - stays at or above this; the verify runs one row a kept draft, so a draft the drafter itself doubts costs no row. 0 (default) leaves a trunk its own default - 0.25 over a trunk of routed experts on a home that applies the cut on the device (Metal: the verify keeps its rows and the experts skip the ones past the kept depth), 0.5 over a hyper-connection trunk of routed experts elsewhere, none on any other trunk - and a negative value keeps every draft. The server's --draft-confidence and set_dflash_confidence set the same."
     dflash_confidence : float = 0.0
 
     @clarg_doc = "The draft head's chain cut (MTP / NextN): a round of several drafts stops drafting at the first draft the head holds under this probability - that draft still takes its verify row, the ones after it are never drafted. 0 (default) leaves a trunk its own default - 0.5 on a greedy round over a hyper-connection trunk of routed experts, none elsewhere - and a negative value drafts the round's whole depth on every trunk; set_mtp_chain_min_p overrides it."
@@ -97,6 +97,9 @@ struct public EngineEnv {
 
     @clarg_doc = "A paged scheduler serving device-home streams keeps their openings in its prefix cache too - a recurrent model's checkpoints and the finished turns' rows copied down to host RAM under the cache's budget, taken back up into a region when a request opens with one the device no longer holds; 0 keeps the regions' parked claims and checkpoint rows alone - the A/B rail."
     device_pool : bool = true
+
+    @clarg_doc = "A paged scheduler closes a finished turn - evals its closing tokens and files the turn's end in the prefix cache, so the conversation's next turn attaches there. 0 files nothing at a turn's end: the next turn attaches at the prompt's own checkpoint and prefills the reply again. A measuring knob: the close runs in line after the last token, ahead of the next request."
+    turn_close : bool = true
 
     @clarg_default_doc = "2 (the top notch)"
     @clarg_doc = "A/B rail for the dispatch caller's thread priority, -2..2; unset claims the top notch."
@@ -212,7 +215,7 @@ struct public GpuTierEnv {
     @clarg_doc = "Hot expert slots a layer: on the whole-model driver with the routed experts on the host (a hyper-connection MoE, or a plain MoE's host layers), the slots of the hot expert pool - unset = every slot that fits beside the weights, the token table and the mirror, else up to 32 out of the mirror's context; a count asks that many; 0 keeps every routed expert on the host."
     gpu_heat : Option<int64>
 
-    @clarg_doc = "Report lifetime GPU queue submissions (real commands plus staging round-trips), and trace every routed row the host sums - the split token command's host segment and the CPU forward alike - as one moe_k line (the layer, the session, the first pick, the L1 of the feed row and of the routed sum). The tower chains' and the TTS seats' device time by profile role, a report a chain (`<home> tower <chain> gpu:`): the Vulkan tower's chains and every home's TTS seats - Vulkan, CUDA and Metal."
+    @clarg_doc = "Report lifetime GPU queue submissions (real commands plus staging round-trips), and trace every routed row the host sums - the split token command's host segment and the CPU forward alike - as one moe_k line (the layer, the session, the first pick, the L1 of the feed row and of the routed sum). The tower chains' and the TTS seats' device time by profile role, a report a chain (`<home> tower <chain> gpu:`): the Vulkan tower's chains and every home's TTS seats - Vulkan, CUDA and Metal. Also the host spans of a millisecond or more: a Metal window's host marks, a Metal residency commit, a K/V mirror slice's regrow, a scheduler stream's reap."
     gpu_prof : bool = false
 
     @clarg_doc = "Record the routed picks of every layer's host expert step under the whole-model driver - a layer, its rows, k expert ids and weights a row, in serving order - and write them to this file when the model drops: the hot expert pool's policy experiments replay the trace offline (harness/hot_pool_sim.das). Unset: no trace."
@@ -252,6 +255,10 @@ struct public MetalEnv {
 
     @clarg_doc = "Serve head-72 tower attention at %64 canvases on the lifted flash kernel (no score slab, no rowstat pass, no head restrides - the gemma3v-geometry ViTs); 0 pins the three-pass slab - the A/B rail."
     tower_flash : bool = true
+
+    @clarg_default_doc = "the home's own"
+    @clarg_doc = "The classifier rows a speculative draft scores on the Metal home: the NextN head's draft and the block drafter's selected pass score the lowest token ids alone, in whole groups of 256, so a token past the cut is never drafted and the verify's own pick stands at its position - the verify scores the whole vocabulary. 0 = the whole vocabulary; -1 = the home's own: 98304 rows."
+    draft_rows : int64 = -1l
 
     @clarg_doc = "Fused single-pass decode attention (a head of 64, 96, 128, 256 or 512 on every KV codec; sliding windows, attention sinks, the logit soft cap and a second head class included), on the single row, the speculative verify's rows and the batch; 0 is the A/B rail to the chunked pair."
     attn_d : bool = true
@@ -295,8 +302,26 @@ struct public MetalEnv {
     @clarg_doc = "The one-row hyper-connection mixer over an affine member's planes (mlx4b, mlx6b, mlx8b) runs as the fused pair - the down under the grouped norm with the inject rows, the up over silu(lo / hc) with the gated stream mean - on the member's fill; 0 keeps those sites on the staged chain (the norm, the down GEMV, silu, the up GEMV, the mean), a q8 pair keeps the fused pair either way (the A/B rail)."
     hc_fused_aff : bool = true
 
+    @clarg_doc = "A hyper-connection window of the cvt knee's rows or more (metal_cvt_min_rows, 256) reaches the matrix tiles at its router sites: both sites' mixers store the block input's f16 twin beside its rows - at the ffn site the expert router runs the half tile and the shared expert's gate and up read the twin, at the attention site the input projections read it in place of their convert pass (the same halves); 0 keeps the half router GEMV and both sites' convert passes (the A/B rail; numerics move with the router's form)."
+    hc_router_tile : bool = true
+
+    @clarg_doc = "The QSA indexer's scores run on the matrix unit where the box's probe passed (`MetalQsaScoreMt`: a run of 16 pooled keys against 8 rows' four query heads staged as halves); 0 keeps the simdgroup stamp (`MetalQsaScore`) on every box (the A/B rail; numerics move with the form)."
+    qsa_score_mt : bool = true
+
+    @clarg_doc = "A hyper-connection window of 64 rows or more projects its QSA indexer rows (the key and the query heads) as one half tile over every window row, off the attention site's f16 twin of the block input (converted for the projection under the cvt knee); 0 keeps the per-segment GEMV (`MetalQsaProj`) over the f32 rows, as decode steps and verify rounds always do (the A/B rail; numerics move with the form: the rows enter as halves)."
+    qsa_proj_tile : bool = true
+
+    @clarg_doc = "A window's rows of a QSA indexer layer past the dense line whose keys are at most the knee (14336) attend through the one-pass flash attention under a bit mask a row - the select writes each row's kept blocks as bits, the rows under the dense line keep every key, one flash dispatch a segment - where the one-pass form serves; deeper rows keep the gather over their pick lists; 0 keeps the gather for every picked row (the A/B rail; numerics move with the form). Decode steps and verify rounds take the gather either way."
+    qsa_mask : bool = true
+
     @clarg_doc = "The routed block's fused pair (gate + up + act, down + shared down + combine) takes mlx4b and mlx8b expert stacks on the per-32 family's stamps, the wide gathered GEMV's lane map; 0 keeps those stacks on the per-stack route (the A/B rail)."
     moe_aff_pair : bool = true
+
+    @clarg_doc = "The routed tall pair's remainder - an expert's rows past its whole 128-row tiles - runs as one threadgroup an expert, the weights decoded once for one tensor op at the remainder's height padded to 8, 16, 32, 64, 96 or 128 rows, on every split-format expert twin (the q8 and mx4 twins keep the remainder stamp); 0 keeps the remainder stamp's 32-row tiles, each decoding the expert's weights again (the A/B rail; the logits are the same bit for bit)."
+    moe_rem_wide : bool = true
+
+    @clarg_doc = "A step of two rows or more takes the routed down of mlx4b expert stacks as row tiles: a tile one expert and the one or two (row, pick) pairs that chose it, a thread a weight row walking the experts' whole width in registers for both, then the shared down and the combine as passes of their own. 0 keeps the fused pair's down (the A/B rail; numerics move with the form)."
+    moe_row_tiles : bool = true
 
     @clarg_doc = "The DFlash2 drafter's selector on the device: its pass's command buffer ends in the top-k over the draft rows' logits and the selector's walk, and the verify embeds its rows off the walk's picks, committed after the pass with no host wait between; 0 lands the logits and walks them on the host after a waited pass (the A/B rail)."
     dflash_select : bool = true
@@ -369,8 +394,11 @@ struct public MetalEnv {
     @clarg_doc = "Single-pass B8 twin for K-quant small-batch mv at B=5..8; 0 is the A/B rail."
     kq_b8 : bool = true
 
-    @clarg_doc = "The decode step's fused dispatches: 0 the plain chain, 1 the fat-threadgroup iq4xs GEMV shape at every single-row site it serves and the deltanet conv + scan + gate as one dispatch wherever a group holds one row (the single row, the batch's rows), 2 the single row's fused chain as well - the layer norms in the GEMV prologues, the residual adds in the wo / deltanet-out epilogues, the router under its own norm, the routed gate, up and act in one dispatch and the routed down with the shared expert's and the combine onto the residual in one, no seam dispatch (a model every layer of which the chain serves; the plain chain elsewhere)."
-    kq_fat : int = 2
+    @clarg_doc = "The decode step's fused dispatches: 0 the plain chain, 1 the fat-threadgroup iq4xs GEMV shape at every single-row site it serves and the deltanet conv + scan + gate as one dispatch wherever a group holds one row (the single row, the batch's rows), 2 the single row's fused chain as well - the layer norms in the GEMV prologues, the residual adds in the wo / deltanet-out epilogues, the router under its own norm, the routed gate, up and act in one dispatch and the routed down with the shared expert's and the combine onto the residual in one, no seam dispatch (a model every layer of which the chain serves; the plain chain elsewhere), 3 that chain over a two-row verify's rows too, its dense sites on the row-grid family (the affine members: an x row a threadgroup, four weight rows a simdgroup, the norm folded into the x read)."
+    kq_fat : int = 3
+
+    @clarg_doc = "The all-queries form of a step's attention: the rows from which a one-stream step past the tile form's far count attends, on a full-context layer at a head of 256 with eight q heads a K/V head, on the form that stages each 32-key tile of K and V once for every query of the head. 0 keeps the tile forms."
+    attn_all : int = 2
 
     @clarg_doc = "The device-side KV mirror's idle budget in MiB: the bytes idle mirrors evict down to once a step is served. A live step's demand is bounded by the device's largest buffer alone (unified memory: what fits, serves), and a batched step past that steps its rows one at a time with one logged line."
     kv_mirror_mb : int = 4096
@@ -380,6 +408,12 @@ struct public MetalEnv {
 
     @clarg_doc = "An f16-KV prefill writes its K/V rows into the session's KV mirror and its attention reads the cached rows there (the device pair, at any row count), so a continuation gathers nothing on the CPU and the first decode step uploads nothing; without the attn_dev crown the attention keeps its f32 panels and the gather, and the whole panel still converts into the mirror, so that first step uploads nothing there either; 0 keeps the panels and leaves the mirror to the decode step's upload - the A/B rail."
     pf_mirror : bool = true
+
+    @clarg_doc = "A mirror-fed window's attention at a head of 256 runs one pass - scores, row softmax and P V a 16-key step on simdgroup-scope products, no score slab - on a layer with no window, soft cap, sinks, ring or uniform span, where the box's probe of the form passes; 0 keeps the three-pass device pair - the A/B rail."
+    pf_attn_flash : bool = true
+
+    @clarg_doc = "The fewest rows of a window segment the one-pass attention serves; a shorter segment takes the three-pass device pair. One tile of the one-pass form walks every key in series, so a few tiles behind a long context pay the whole walk with nothing beside them, where the pair's cost follows the rows."
+    pf_attn_flash_min_rows : int = 256
 
     @clarg_doc = "Pin the served working set (weight regions, planes, the recycled pool buffers) in an MTLResidencySet, macOS 15+: the per-commit residency pass stays a no-op, so the first submission after a CPU-only window stops repaying it (~15 ms/encode on the M1 Max released-rig image cell; 0 is the A/B rail."
     residency : bool = true

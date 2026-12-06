@@ -6,7 +6,10 @@ members (four per-32, one 6-bit) that serve its affine-quantized planes from the
 
 ### A snapshot directory loads through a synthesized GGUF meta {#mlx-snapshot-source}
 
-A path is a snapshot when it is a directory holding `config.json` (`hf_snapshot`). Its weight files are
+A path is a snapshot when it is a directory holding `config.json` (`hf_snapshot`). A snapshot whose config carries
+`dflash_config` is a block drafter's: its meta is the `dflash` GGUF's - the drafter's keys, its tensors under their GGUF
+names, the target layer ids counted from one as that GGUF counts them - and the drafter's loader alone reads it
+(`ARCHITECTURE_IMAGE_GPU_PLANES.md#dflash-drafter-image`). The rest of this section is a text model's snapshot. Its weight files are
 `model.safetensors.index.json`'s distinct files, sorted, else `model.safetensors`; each maps as a shard,
 and each file's 8-byte header length plus its JSON header gives the data section's start, which need not
 be 4-byte aligned - every plane is copied out, never viewed in place.
@@ -53,14 +56,51 @@ them with no arm: an expert row keeps the dense planes' treatment, its codes ver
 expert's projections are `ffn_{gate,up,down}_shexp`, dense planes in their own member.
 
 The router (`mlp.gate`, `ffn_gate_inp`) and the shared expert's gate vector (`mlp.shared_expert_gate`, `ffn_gate_inp_shexp`)
-are the one converted plane. Each home that serves a snapshot reads the router as f32 rows (the CPU's top-k GEMV off the fblob, the Metal f32
-tile), as every converter writes them, and no site of theirs takes a `KqFmt` member; the checkpoint
-quantizes both as 8-bit members, so `gguf_read_tensor_f32` reads them through the member's own transcode and block dequant -
-`scale * q + bias`, the value mlx-lm's dequant gives. On the 35B-A3B snapshot that is 84 MB of f32 against 18.6 GB served
-(0.45%).
+are the one converted plane on the CPU home. The checkpoint quantizes both as 8-bit members; the CPU's top-k GEMV reads
+them as f32 rows of the fblob, as every converter writes them, `gguf_read_tensor_f32` reading them through the member's
+own transcode and block dequant - `scale * q + bias`, the value mlx-lm's dequant gives. On the 35B-A3B snapshot that is
+84 MB of f32 against 18.6 GB served (0.45%). A Metal blob keeps a router that every routed layer quantizes, its gate row
+alike, in the member's own format (`Model.router_fmt`, `router_kq`;
+`ARCHITECTURE_GPU_PREFILL_MOE.md#prefill-moe-buckets`).
 
 A text-model or draft-head tensor that maps to no GGUF name and no synthesis read panics naming it (`hf_refuse_unmapped`); a
-vision tower is not read. mlx-community snapshots ship no MTP head, so a routed snapshot loads with no NextN layer.
+vision tower is not read. mlx-community snapshots ship no MTP head, so a routed snapshot of theirs loads with no NextN layer;
+a pack that ships one in a file of its own loads it as `#mlx-head-file` says.
+
+### A pack's own draft head file loads as the NextN block {#mlx-head-file}
+
+A snapshot folder may carry its draft head in a file of its own, `mtp.safetensors`, that the weight index does not map (the
+35B-A3B and 27B MTPLX packs). `hf_shard_files` maps it after the indexed files on a load that takes a head (`nextn_head_`)
+and not otherwise, so a head-off load reads none of it. The qwen35 and qwen35moe families read its `mtp.*` tensors as block
+`num_hidden_layers`: `mtp.layers.0.*` under the trunk layer names, `fc` as `nextn.eh_proj` (the file concatenates the
+embedding then the hidden, as the forward does), `pre_fc_norm_embedding`, `pre_fc_norm_hidden` and `norm` as `nextn.enorm`,
+`nextn.hnorm` and `nextn.shared_head_norm`, and the head's layer count (`mtp_num_hidden_layers`) as a split head's
+(`GGUFMeta.nextn_sidecar`).
+
+The 27B pack's head is affine triplets in the trunk's member and loads as the trunk does. The 35B-A3B pack's head differs
+from its trunk at two places, each settled where the meta is built:
+
+- Its routed experts are a module an expert (`mlp.experts.<e>.{gate,up,down}_proj`) of 4-bit codes in 32-groups, and no
+  affine member has a 32-group. `hf_mtp_expert_stacks` writes each kind as one expert-major stack of Q5_1 blocks into the
+  meta's buffer: a group's scale is its block's `d`, its bias the block's `m`, its codes the block's low four bits, the fifth
+  bit clear, so the block's `d * q + m` is the group's `scale * q + bias`. A scale or bias no IEEE half holds is rounded to
+  one, and the load logs how many and the most a weight moves (the 35B-A3B pack: 2048 scales of 1e-38 on one expert's
+  constant groups, a weight moving under 2e-37).
+- Its linears - the input projection, the attention projections, the router and gate row, the shared expert - are floats
+  where the trunk's router is an 8-bit triplet. `hf_mtp_float_linears` writes each in the trunk router's member: a group's
+  end nearer zero on a whole code, the other end its bias, the codes rounded under the scale and bias as stored. A model
+  keeps one router format (`router_kq`), and every site of the head reads a quantized member's own planes.
+
+The head block's formats do not reach the trunk's fused decode chain, whose gate reads the trunk's layers alone.
+
+Which trunk hidden the head reads is the pack's to say. Where its runtime record (`mtplx_runtime.json`,
+`forge_provenance.mtp_contract.base_hidden_variant`, or the config's `mtplx_mtp_contract`) names `pre_norm`, the head's
+`hnorm` takes the trunk's residual row before the final norm, and the meta carries `{arch}.nextn_hidden_pre_norm`
+(`Config.nextn_h_pre_norm`, `mtp_carry_pre`); any other pack's head takes the normed hidden. The trunk's carry is then that
+residual row at every producer - the CPU stash and verify rows, the Metal prefill's panel and its warm, the plain step's
+residual, the verify's rows kept past the head's prelude (`StepRes.bx_res`) - while the head's own chained carry stays its
+normed hidden. A discrete home's draft command hands the head the normed row, so `resident_head_decline` names such a
+head. The 35B-A3B pack reads `pre_norm`, the 27B pack `post_norm`.
 
 ### A qwen4_exp snapshot maps its mixers, side input and draft head onto the converter's planes {#mlx-qwen4exp-snapshot}
 

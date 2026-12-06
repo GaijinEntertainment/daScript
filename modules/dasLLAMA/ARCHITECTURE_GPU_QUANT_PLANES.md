@@ -67,19 +67,25 @@ five-word block, and the `AFF` constant the affine members' verbatim codes under
 `ARCHITECTURE_ENGINE_FORMATS_MLX.md#mlx-metal-forms`) - a per-32 plane binds its own plane pair (`kq_dense_b32`,
 `b32_planes_of`) where a superblock plane binds the split scale plane.
 
-### The fat-threadgroup iq4xs GEMV family {#metal-kq-fat-gemv}
+### The fat-threadgroup GEMV family {#metal-kq-fat-gemv}
 
-**The single row's iq4xs sites take a 256-lane threadgroup of sixteen rows over one staged x; the
-plain 64-lane stamp stays beside it.** `MetalKqFatIq4T` (`dasllama/dasllama_metal_kernels.das`) is
-eight simdgroups of the plain stamp's row pair on the plain stamp's lane map and sum order, so a
-row it writes is the plain stamp's bit for bit; what changes is that x is staged ONCE a threadgroup
+**A single row's site takes a 256-lane threadgroup of sixteen rows over one staged x; the plain
+64-lane stamp stays beside it.** `MetalKqFatT` (`dasllama/dasllama_metal_kernels.das`) is the part
+no format touches - the stash, the three slots' grid, the seams - and a family supplies its plane
+binds, its codebook and a row pair's dot off the stash: `MetalKqFatIq4T` (iq4xs, iq3s4, iq4nl, q40,
+nv4), `MetalKqFatKT` (k2 to k6), `MetalKqFatAffT` (mlx4, mlx8, mlx4b, mlx8b) and `MetalQ8FatT`
+(q8). A family's dot is
+eight simdgroups of its plain stamp's row pair on that stamp's lane map and sum order, compiled
+under that stamp's math mode (the affine members' with fast math off), so a
+row it writes is the plain stamp's bit for bit - q8's the row-per-simdgroup stamp's, k5's the
+stamp without the select form; what changes is that x is staged ONCE a threadgroup
 in threadgroup memory instead of once a row pair, and that up to three weight planes ride one
-dispatch over that x (`KqFatArgs.tg1`, `tg2` the slots' first threadgroups, a slot's quant plane
+dispatch over that x - the planes of one dispatch in one format - (`KqFatArgs.tg1`, `tg2` the slots' first threadgroups, a superblock slot's quant plane
 and its scale buffer bound as bytes and as halves, the d plane `dd<slot>` halves past the strips -
 one bind a view, because a generated builder holds 32 arguments and the plain layout's three binds
 a plane would not fit three planes beside the x, the y rows and the fused seams). The stash is
 sized to the dispatch: the stamps declare `tgmem_param = "tgb"` and the dispatcher passes
-`kq_fat_tgb(n)` - the layout's members ahead of the stash (name-sorted by the emitter: the
+`kq_fat_tgb(fmt, n)` - the family's layout members ahead of the stash (name-sorted by the emitter: the
 codebook, the reduce slab) plus K floats - so a 512-wide reduction leaves a core room for eight
 threadgroups where the 16 KB a 4096-wide one needs leaves it two. Four stamps carry the fused
 chain's seams: the plain form, `N` (the row's rms norm under a norm row in the prologue - the
@@ -88,8 +94,32 @@ normed x matches the seam's to the ulp the compiler's math mode leaves between t
 which is the kernel cell's bar), `A` (one plane, y = resid + dot, in place where y binds as the
 residual row) and `NX` (the gate and up planes over the same rows, silu(gate) x up into one y, the
 normed x stored by threadgroup 0 for the kernels that read it after). `enc_site_gemv` takes the
-plain fat form for an iq4xs site whose reduction is a multiple of 256 within 4096 under
+plain fat form for an iq4xs site - the member raced at a lone site - whose reduction is a multiple of 256 within the stash under
 `DASLLAMA_METAL_KQ_FAT` at 1 or more; the fused chain the stamps serve at 2 is
+`ARCHITECTURE_GPU_MTP_DECODE.md#metal-fat-chain`.
+
+### The row-grid GEMV family {#metal-row-grid-gemv}
+
+**A few-row site of an affine plane runs the one-row shape once an x row, the rows neighbours on
+the grid: a second row costs about a sixth of the first, where a kernel that shares one weight
+decode between two rows in a thread costs half.** `MetalRowGridAffT`
+(`dasllama/dasllama_metal_kernels.das`; mlx4, mlx8, mlx4b, mlx8b) dispatches a grid of x rows by
+row tiles. A threadgroup is one x row against eight weight rows - two simdgroups of four - and a
+lane holds 16 values a step while its simdgroup walks all of K, so each simdgroup reads its x row
+once, straight from the buffer, for four rows of weights. Four rows a simdgroup is what the form
+turns on: at two the x loads double and the second row costs as the shared-decode forms do
+(`harness/verify_site_race.das` races the shapes; the threadgroup's size does not move it).
+There is no threadgroup memory and no barrier, so a 4096-wide reduction is served as a 2048-wide
+one is. The row's rms norm rides the x read under `NORM` - the squares summed as they load, the
+norm row multiplied in, the inverse applied to the finished sums - which reassociates the seam
+kernel's `w * (x * inv)`: the rows sit within the dot's envelope of the seam's, not on its bits.
+Up to three planes of one format ride a dispatch (`KqRowGridArgs.tg1`, `tg2`: the slots' first
+threadgroup rows on the grid's y), and three stamps carry the fused chain's seams over the rows:
+`N` (three planes over rows normed as read), `A` (one plane, its sums landed onto y in place) and
+`NX` (a gate and an up plane, silu(gate) x up into one y, each normed row stored by its first
+simdgroup). `enc_kq_rowgrid_norm`, `enc_kq_rowgrid_add` and `enc_kq_rowgrid_act` dispatch them; a
+slot's rows for x row b land `KqFatSeg.ys` floats apart. `kq_rowgrid_serves` admits a plane over
+whole 64-groups. The two-row verify's chain that takes the family is
 `ARCHITECTURE_GPU_MTP_DECODE.md#metal-fat-chain`.
 
 ### The per-32 small-batch form {#metal-b32-small-batch}

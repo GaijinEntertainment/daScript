@@ -307,12 +307,24 @@ def private race_arms(queue : MetalCommandQueue?; b : Bench; all : array<Arm>; p
     }
 }
 
-let AFF_NE = 512
-let AFF_K = 10
-let AFF_DIM = 2560
-let AFF_NFE = 640
-let AFF_NSH = 640
+//! the affine mode's routed block: the Flash-Next MLX pack's, or under a trailing `35b` the 35B MLX pack's (`aff_shape_35b`)
+var AFF_NE = 512
+var AFF_K = 10
+var AFF_DIM = 2560
+var AFF_NFE = 640
+var AFF_NSH = 640
 let AFF_HC = 4
+var ROWS_RT = 128   //! the weight rows a threadgroup of the row-tile down takes, a thread a row (a trailing `rt<N>` sets it)
+var ROWS_PAD = false   //! a trailing `pad`: the row-tile down runs a fixed grid of every slot row, the tiles past the plan's empty
+var AFF_ROWS <- [1, 6, 8]   //! the row counts the affine mode races (a trailing `rows<a>,<b>..` sets them)
+
+def private aff_shape_35b {
+    AFF_NE = 256
+    AFF_K = 8
+    AFF_DIM = 2048
+    AFF_NFE = 512
+    AFF_NSH = 512
+}
 let AFF_NLS = 6   //! the selection sets a chain rotates over: six steps' experts (~150 MB) stream past the SLC
 
 //! an affine member's plane pair: the codes (16 B a 32-block) and the BF16 halfwords (a 64-group's scale at its even block,
@@ -377,6 +389,8 @@ struct AffBench {
     sel : array<MetalBuffer?>
     distinct : int      //! the distinct experts over the AFF_NLS sets
     x, bg, bu, bh, bdn, bshr, bst, bhc, xsh, lg, inj, uhc, btot, un_sh, ud_dim : MetalBuffer?
+    tiles : array<MetalBuffer?>   //! a selection set's row tiles (`rows_tiles`)
+    ntiles : array<int>
 }
 
 struct AffStacks {
@@ -397,10 +411,15 @@ def private aff_floats(dev : MetalDevice?; n : int; amp : float) : MetalBuffer? 
 def private aff_bench(dev : MetalDevice?; nst : int; reuse : uint) : AffBench {
     var b = AffBench(nst = nst)
     b.sel |> reserve(AFF_NLS)
+    b.tiles |> reserve(AFF_NLS)
+    b.ntiles |> reserve(AFF_NLS)
     for (l in range(AFF_NLS)) {
         var s = aff_sel(dev, nst, l, reuse)
         b.sel |> push(s.b)
         b.distinct += s.distinct
+        var tl = rows_tiles(dev, s.b, nst)
+        b.tiles |> push(tl.b)
+        b.ntiles |> push(tl.n)
     }
     let nk = nst * AFF_K
     b.x = aff_floats(dev, nst * AFF_DIM, 0.03)
@@ -421,9 +440,61 @@ def private aff_bench(dev : MetalDevice?; nst : int; reuse : uint) : AffBench {
     return <- b
 }
 
-//! the stamps the two routes dispatch, compiled off the engine's own generated sources
+//! the stamps the two routes dispatch, compiled off the engine's own generated sources, and the lab's row-tile down (`rows`,
+//! moe_down_rows.metal)
 struct AffPsos {
-    gemv_w, gemv2, gu, swiglu, down2, down2_hc, sh_w, sh_mvb8, comb_sh, comb_sh_hc, hc_comb : MetalComputePipeline?
+    gemv_w, gemv2, gu, swiglu, down2, down2_hc, sh_w, sh_mvb8, comb_sh, comb_sh_hc, hc_comb, rows : MetalComputePipeline?
+}
+
+//! a selection set's row tiles for the row-tile down: its distinct experts in ascending id, an expert the rows chose n times
+//! as ceil(n / 2) tiles of (expert, slot row, slot row or none)
+def private rows_tiles(dev : MetalDevice?; sel : MetalBuffer?; nst : int) : tuple<b : MetalBuffer?; n : int> {
+    var inscope t : array<uint4>
+    t |> reserve(nst * AFF_K)
+    unsafe {
+        let ps = reinterpret<uint const?>(metal_buffer_contents(sel))
+        for (e in range(AFF_NE)) {
+            var have = -1
+            for (r in range(nst)) {
+                for (j in range(AFF_K)) {
+                    continue if (int(ps[r * 2 * AFF_K + j]) != e)
+                    let rs = r * AFF_K + j
+                    if (have < 0) {
+                        have = rs
+                    } else {
+                        t |> push(uint4(uint(e), uint(have), uint(rs), 0u))
+                        have = -1
+                    }
+                }
+            }
+            if (have >= 0) {
+                t |> push(uint4(uint(e), uint(have), 0xFFFFFFFFu, 0u))
+            }
+        }
+    }
+    let n = length(t)
+    t |> resize(nst * AFF_K)
+    for (i in range(n, nst * AFF_K)) {
+        t[i] = uint4(0xFFFFFFFFu)
+    }
+    return (b = metal_buffer_from(dev, uint64(long_length(t)) * 16ul, unsafe(addr<void?>(t[0]))), n = n)
+}
+
+//! the routed down alone as row tiles over `sel`'s tiles into the slot rows' outputs
+def private aff_dn_rows(enc : MetalComputeEncoder?; p : AffPsos; st : AffStacks; b : AffBench; set : int) {
+    metal_set_pipeline(enc, p.rows)
+    metal_set_buffer(enc, st.down.q, 0ul, 0)
+    metal_set_buffer(enc, st.down.s, 0ul, 1)
+    metal_set_buffer(enc, b.bh, 0ul, 2)
+    metal_set_buffer(enc, b.bdn, 0ul, 3)
+    metal_set_buffer(enc, b.tiles[set], 0ul, 4)
+    metal_dispatch_threadgroups(enc, uint3(uint((AFF_DIM + ROWS_RT - 1) / ROWS_RT), uint(ROWS_PAD ? b.nst * AFF_K : b.ntiles[set]), 1u), uint3(uint(ROWS_RT), 1u, 1u))
+}
+
+//! the per-stack route's routed down alone: the wide gathered GEMV over every slot
+def private aff_dn_routed_w(enc : MetalComputeEncoder?; p : AffPsos; st : AffStacks; b : AffBench; sel : MetalBuffer?) {
+    var ka = aff_dn_args(false)
+    enc_moe_gemv_mlx4b_w_c_pso(enc, p.gemv_w, st.down.q, 0ul, st.down.s, 0ul, b.bh, b.bdn, 0ul, ka, sel, int64(AFF_DIM), int64(AFF_K), int64(b.nst))
 }
 
 def private aff_psos(dev : MetalDevice?; var err : string&) : AffPsos {
@@ -438,12 +509,14 @@ def private aff_psos(dev : MetalDevice?; var err : string&) : AffPsos {
         sh_mvb8 = pipeline_from_source(dev, MetalB32MvB8Mlx4b_metal_b32_mvb_msl, MetalB32MvB8Mlx4b_metal_b32_mvb_msl_entry, MetalB32MvB8Mlx4b_metal_b32_mvb_msl_fastmath, err),
         comb_sh = pipeline_from_source(dev, metal_moe_combine_sh_msl, metal_moe_combine_sh_msl_entry, metal_moe_combine_sh_msl_fastmath, err),
         comb_sh_hc = pipeline_from_source(dev, metal_moe_combine_sh_hc_msl, metal_moe_combine_sh_hc_msl_entry, metal_moe_combine_sh_hc_msl_fastmath, err),
-        hc_comb = pipeline_from_source(dev, metal_hc_combine_msl, metal_hc_combine_msl_entry, metal_hc_combine_msl_fastmath, err))
+        hc_comb = pipeline_from_source(dev, metal_hc_combine_msl, metal_hc_combine_msl_entry, metal_hc_combine_msl_fastmath, err),
+        rows = pso_from_source(dev, "#define NFE {AFF_NFE}\n#define DIM {AFF_DIM}\n#define EPLANE {AFF_DIM * AFF_NFE / 32}\n#define RT {ROWS_RT}\n"
+            + fread("modules/dasLLAMA/harness/moe_down_rows.metal"), "dn_rows", true, err))
 }
 
 def private aff_psos_ok(p : AffPsos) : bool {
     return (p.gemv_w != null && p.gemv2 != null && p.gu != null && p.swiglu != null && p.down2 != null && p.down2_hc != null
-        && p.sh_w != null && p.sh_mvb8 != null && p.comb_sh != null && p.comb_sh_hc != null && p.hc_comb != null)
+        && p.sh_w != null && p.sh_mvb8 != null && p.comb_sh != null && p.comb_sh_hc != null && p.hc_comb != null && p.rows != null)
 }
 
 def private aff_gu_args : MoeGemvArgs {
@@ -555,6 +628,10 @@ def private aff_step(enc : MetalComputeEncoder?; p : AffPsos; st : AffStacks; b 
         aff_dn_stack(enc, p, st, b, sel, false)
     } elif (arm == "dn_pair") {
         aff_dn_pair(enc, p, st, b, sel, false)
+    } elif (arm == "dnr_w") {   //! the routed down alone: the wide gathered GEMV, then the row tiles
+        aff_dn_routed_w(enc, p, st, b, sel)
+    } elif (arm == "dnr_rows") {
+        aff_dn_rows(enc, p, st, b, i % AFF_NLS)
     } elif (arm == "block_stack") {   //! the whole routed block as each route encodes it
         aff_gu_stack(enc, p, st, b, sel, true)
         metal_memory_barrier(enc)
@@ -587,7 +664,17 @@ def private aff_race_rows(queue : MetalCommandQueue?; dev : MetalDevice?; p : Af
             aff_step(enc, p, st, b, "block_stack", i)
         }
     }
-    for (arm in ["gu_stack_w", "gu_stack_2r", "gu_pair", "dn_stack_w", "dn_stack_2r", "dn_pair", "dn_pair_hc", "block_stack", "block_pair"]) {
+    //! the row tiles' outputs held against the wide route's over set 0
+    with_compute_encoder_timed(queue, err, gms) $(enc) {
+        aff_step(enc, p, st, b, "dnr_w", 0)
+    }
+    var ref_dn <- buf_download(b.bdn, nst * AFF_K * AFF_DIM, type<float>)
+    with_compute_encoder_timed(queue, err, gms) $(enc) {
+        aff_step(enc, p, st, b, "dnr_rows", 0)
+    }
+    print("row tiles: {double(b.ntiles[0]):.0f} tiles for {nst * AFF_K} slot rows in set 0; dnr_rows vs dnr_w: rel {rel_of(ref_dn, b.bdn)}\n")
+    delete ref_dn
+    for (arm in ["gu_stack_w", "gu_stack_2r", "gu_pair", "dn_stack_w", "dn_stack_2r", "dn_pair", "dn_pair_hc", "dnr_w", "dnr_rows", "block_stack", "block_pair"]) {
         continue if (!arm_wanted(g_env_harness.moe_pair_arms, arm))
         let gu = starts_with(arm, "gu")
         var rd = 0.0
@@ -620,7 +707,7 @@ def private aff_race(dev : MetalDevice?; queue : MetalCommandQueue?) : int {
         return 1
     }
     let st = aff_stacks(dev)
-    for (nst in [1, 8]) {
+    for (nst in AFF_ROWS) {
         aff_race_rows(queue, dev, p, st, nst)
     }
     return 0
@@ -632,6 +719,18 @@ def main() : int {
         var dev = metal_create_system_default_device()
         var queue = metal_new_command_queue(dev)
         if (g_env_harness.moe_pair_fmt == "mlx4b") {
+            for (a in get_command_line_arguments()) {
+                if (a == "35b") {
+                    aff_shape_35b()
+                } elif (a == "pad") {
+                    ROWS_PAD = true
+                } elif (starts_with(a, "rt")) {
+                    ROWS_RT = to_int(slice(a, 2))
+                } elif (starts_with(a, "rows")) {
+                    delete AFF_ROWS
+                    AFF_ROWS <- [for (w in split(slice(a, 4), ",")); to_int(w)]
+                }
+            }
             return aff_race(dev, queue)
         }
         var err = ""

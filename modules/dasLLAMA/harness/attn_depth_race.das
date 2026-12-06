@@ -145,8 +145,8 @@ def main {   // nolint:STYLE038 — one-shot race harness; buffers + PSOs stay l
                 }
             }, $(enc) {
                 if (stage == 3) {
-                    enc_half_rows_pso(enc, tw_d, bk, bkh, tka, int64((NK * KVD + 3) / 4))
-                    enc_half_rows_pso(enc, tw_d, bv, bvh, tva, int64((NK * KVD + 3) / 4))
+                    enc_half_rows_pso(enc, tw_d, bk, bkh, 0ul, tka, int64((NK * KVD + 3) / 4))
+                    enc_half_rows_pso(enc, tw_d, bv, bvh, 0ul, tva, int64((NK * KVD + 3) / 4))
                 }
                 enc_qk_dev128_c_pso(enc, qk_d, bqh, 0ul, bkh, 0ul, batt_b, ka, int64(MP), int64(NK), int64(HEADS))
                 if (stage >= 1) {

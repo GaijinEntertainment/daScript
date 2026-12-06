@@ -44,7 +44,7 @@ require dasllama/dasllama_tower   // own_home_refusal: an image another home hol
 // WhisperModel.enc) contribute their planes under dotted names ("enc.fblob"); string-array
 // fields ride the meta blob via serialize_strings — raw string pointers can't be planes.
 
-let IMAGE_VERSION = 201   // a discrete lane serves any host-layer split: its plan holds no split marker and its name no `-h<N>`; it holds its router rows as halves alone, in the device's layout (`router16blob` under `router_f16`: a routed layer's rows, then its gate row); `fblob` holds no router row
+let IMAGE_VERSION = 204   // the Metal blob holds an indexer model's projection rows as halves (`qsa16blob`: a slot an indexer layer, its key rows then its query heads' rows), the plane the Vulkan home's image holds
 
 //! The metal (blob-only) flavor's identity tag: q8 planes ride the 34B block_q8_0 blob and the
 //! kq scale planes their GPU forms — flavors are per-config and
@@ -250,7 +250,8 @@ def private file_stamp(path : string) : uint64 {
     return h
 }
 
-//! the files a source is read from, in name order: a directory's entries, a split GGUF's shards, else the file itself
+//! the files a source is read from, in name order: a directory's entries but the images minted inside it (a drafter folder's
+//! lane image stands beside that folder, inside its model's), a split GGUF's shards, else the file itself
 def private source_files(source : string; is_dir : bool) : array<string> {
     if (!is_dir) {
         var shards <- gguf_split_paths(source, true)
@@ -261,7 +262,7 @@ def private source_files(source : string; is_dir : bool) : array<string> {
     }
     var files : array<string>
     dir(source) $(name : string) {
-        if (name != "." && name != "..") {
+        if (name != "." && name != ".." && !ends_with(name, ".dlim")) {
             files |> push(path_join(source, name))
         }
     }

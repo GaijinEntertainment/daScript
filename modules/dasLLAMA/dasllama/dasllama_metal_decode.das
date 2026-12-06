@@ -60,6 +60,7 @@ def private metal_context_shutdown {
 //! queue, device (the tests' leak-gate rail, same contract as metal_prefill_shutdown). Lazily
 //! re-initializes on the next served step; all mirrors rebuild from the CPU caches on demand.
 def public metal_decode_shutdown {
+    g_fat_said_for = null   //! the next model may load at the same address
     discard_pre()
     discard_batch_pre()
     finish_pending_step()   // land any in-flight pipelined step before tearing down
@@ -159,7 +160,6 @@ struct private StepRes {
     koff : uint64         // mirror arena offsets captured at encode time; arena_epoch pins the
     voff : uint64         // BUFFER those offsets index (a grow-rebuild frees it — stale pre-steps discard)
     arena_epoch : int64
-    reach : uint64        //! the route tables' reach the step's attention form was picked under
     cap : int64
     bx : MetalBuffer?
     bxb : MetalBuffer?
@@ -172,6 +172,8 @@ struct private StepRes {
     bsin_swa : MetalBuffer?
     bpart : MetalBuffer?
     bxf : MetalBuffer?
+    bx_res : MetalBuffer?   //! the trunk's residual rows kept past the draft head's prelude, where the head reads the pre-norm hidden (`mtp_carry_pre`): the carry the commit lands
+    u_res_tot : MetalBuffer?   //! nrows x dim, beside `bx_res`
     blog : MetalBuffer?   // pooled staging — only when blog_zero_copy is unavailable
     blog_zero_copy : MetalBuffer?    // zero-copy logits: the session's wrapped storage (registry-owned, never released here)
     draft : bool          // MTP draft-head step (metal_mtp_draft_forward) — bcat/u_dim2 live
@@ -196,6 +198,25 @@ struct private StepRes {
     d_nsgs : int64
     d_tile : int64        //! the deepest row's count where the tile form serves the step's full-context layers, else 0
     d_pack : int64        //! ... and where its packed stamp does, the step's rows one stream's
+    d_all : int64         //! ... and where the all-queries form does (`attn_all_keys`)
+    blive : MetalBuffer?  //! a verify's live rows on the device ([1] uint, a block drafter's kept depth); null = every row
+    bqh : MetalBuffer?    //! the all-queries form's Q table, `bytes_qh` of it
+    bytes_qh : uint64
+    qsa : bool            //! the step writes its rows' indexer keys
+    qsa_picked : bool     //! ... and its rows attend over their picks: the deepest row is past the dense rows
+    qsa_multi : bool      //! ... the rows of several streams, each stream's rows and planes a `g_qsa_rows` entry
+    bqy : MetalBuffer?    //! the indexer's projected rows: a row's key, then its query heads, normed and rotated in place
+    bqsc : MetalBuffer?   //! a row's block scores
+    bqlst : MetalBuffer?  //! a row's pick list
+    bytes_qy : uint64
+    bytes_qsc : uint64
+    bytes_qlst : uint64
+    q_cap : int64         //! the positions a slot of the stream's key plane holds
+    q_raw : uint64        //! the raw keys' plane in the arena
+    q_pool : uint64       //! ... and the pooled keys'
+    q_sw : int64          //! a row's stride in the scores
+    q_lw : int64          //! ... and in the pick lists
+    q_np : int64          //! the pieces the gather attention splits a row's keys into
     nchmax : int64        // the batch's chunk count over the deepest row
     u_total_dim : MetalBuffer?
     u_total_h : MetalBuffer?
@@ -213,6 +234,8 @@ struct private StepRes {
     u_scale : MetalBuffer?
     u_eps : MetalBuffer?
     u_vocab : MetalBuffer?
+    cls_rows : int64      //! the classifier rows the step scores: the vocabulary, or a draft step's cut (`metal_draft_rows`)
+    u_cls : MetalBuffer?  //! ... as a uniform: `u_vocab` itself where the step scores every row
     u_nch : MetalBuffer?
     u_neox : MetalBuffer?  // rope pairing mode (0 = NORM adjacent, 1 = NEOX j/j+half)
     u_hasb : MetalBuffer?  // QKV bias present (the rope-store/qkv_rs epilogue reads the bias plane)
@@ -269,6 +292,7 @@ struct private StepRes {
     bmoe_sel : MetalBuffer?    // [k idx u32][k w f32] — the select kernel's output pair
     bmoe_dn : MetalBuffer?     // [k x dim] per-slot down outputs (combine's input)
     u_moe_ne : MetalBuffer?
+    u_moe_ner : MetalBuffer?   //!< the router plane's rows a layer: the experts and the shared expert's gate row
     u_moe_k : MetalBuffer?
     u_moe_nfe : MetalBuffer?
     u_moe_knfe : MetalBuffer?  // k * n_ff_exp — the swiglu span over the slot rows
@@ -364,7 +388,7 @@ struct private StepRes {
     bdn_b : MetalBuffer?       //! [nvh] raw beta projections; [2 nvh] beta then alpha a row under `dn_ba_rows`
     bdn_g : MetalBuffer?       // [nvh] raw alpha projections
     dn_ba_rows : bool          //! the F32 beta/alpha planes ran as one GEMV into `bdn_b`, or the fat chain's [beta | alpha] slot
-    fat : bool                 //! the fused fat chain serves the step (`fat_chain_ok`): the norms in the GEMV prologues, the adds in the epilogues, no seam dispatch
+    fat : bool                 //! the fused fat chain serves the step (`metal_fat_chain_why`): the norms in the GEMV prologues, the adds in the epilogues, no seam dispatch
     moe_rt_fused : bool        //! the routed block's two fused dispatches serve the step's rows (`moe_rt_fused_ok`) where the fat chain does not
     u_nvh2 : MetalBuffer?      //! 2 nvh - the [beta; alpha] GEMV's row count
     bdn_grp : MetalBuffer?     //! the recurrent stages' group table (`dn_grp_push`)
@@ -474,6 +498,140 @@ def private metal_ple_decode_gate(t : Model; s : Session; npos, pos : int64) : b
     return npos == 1l ? metal_ple_decode_dev(t) : metal_ple_dev_said("batch decode", t)
 }
 
+//! A stream's rows in a step of several streams: its first row in the step, its rows, the first row's position, its slice's
+//! indexer planes
+struct private QsaRows {
+    row0 : int64
+    nrows : int64
+    pos0 : int64
+    qraw : uint64
+    qpool : uint64
+    cap : int64
+}
+
+var private @scratch g_qsa_rows : array<QsaRows>   //! the step being built over several streams: a stream's rows an entry
+
+//! The indexer's census of one kind of step - a step's rows whose streams' slices hold the indexer's planes: the steps
+//! encoded, those that wrote their rows' keys, those whose deepest row is past the dense rows, and of those the ones whose
+//! indexer layers attended over their picks
+struct MetalQsaCensus {
+    steps : int64
+    keyed : int64
+    past : int64
+    picked : int64
+}
+
+//! the census's kinds: a single row, one stream's verify rows, several streams' verify rows, a batched step's rows
+enum MetalQsaStep {
+    single
+    verify
+    groups
+    batch
+}
+
+var private g_qsa_census : MetalQsaCensus[4]
+
+//! the indexer's census of steps of kind `kind` (a `MetalQsaStep` in its order) since the process began
+def public metal_qsa_census(kind : int) : MetalQsaCensus => g_qsa_census[kind]
+
+//! a step of kind `kind` counted: `planes` its streams' slices hold the indexer's planes, `past` its deepest row's count
+//! is past the dense rows
+def private qsa_census_add(kind : MetalQsaStep; planes, past : bool; r : StepRes) {
+    return if (!planes)
+    var e & = g_qsa_census[int(kind)]
+    e.steps++
+    e.keyed += r.qsa ? 1l : 0l
+    e.past += past ? 1l : 0l
+    e.picked += r.qsa_picked ? 1l : 0l
+}
+
+//! The rows of the verify groups `g_v_groups` as the indexer's streams of a step (`g_qsa_rows`); false, the list empty,
+//! where a group's slice holds no indexer planes
+[arch(at="../ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa")]
+def private qsa_rows_of_groups() : bool {
+    g_qsa_rows |> clear()
+    g_qsa_rows |> reserve(length(g_v_groups))
+    for (g in g_v_groups) {
+        let mq = mirror_qsa_planes(g.uid)
+        if (!mq.on) {
+            g_qsa_rows |> clear()
+            return false
+        }
+        g_qsa_rows |> push(QsaRows(row0 = g.row0, nrows = g.nr, pos0 = g.pos, qraw = mq.qoff, qpool = mq.qpool, cap = mq.cap))
+    }
+    return true
+}
+
+//! The batched step's rows as the indexer's streams (`g_qsa_rows`): a row a stream, or a same-slab group's rows one stream,
+//! each at its row's position past `poff`; false, the list empty, where a stream's slice holds no indexer planes
+[arch(at="../ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa")]
+def private qsa_rows_of_batch(ws : BatchWorkspace; sessions : array<Session?>; nrows, poff : int64) : bool {
+    g_qsa_rows |> clear()
+    g_qsa_rows |> reserve(nrows)
+    for (i in range64(nrows)) {
+        continue if (g_b_grp_nr[i] == 0l)
+        let mq = mirror_qsa_planes(sessions[i].uid)
+        if (!mq.on) {
+            g_qsa_rows |> clear()
+            return false
+        }
+        g_qsa_rows |> push(QsaRows(row0 = i, nrows = g_b_grp_nr[i], pos0 = ws.positions[i] + poff, qraw = mq.qoff, qpool = mq.qpool, cap = mq.cap))
+    }
+    return true
+}
+
+//! The step's indexer buffers where its streams' slices hold the indexer's planes: the projected rows, and - a row past the
+//! dense rows - the query heads, the scores and the pick lists. The trunk's layers; several streams' rows are `g_qsa_rows`'
+//! entries, filled by the step's builder ahead of this call.
+[arch(at="../ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa")]
+def private acquire_qsa(t : Model; s : Session; var r : StepRes; top, nrows, streams : int64; draft : bool) {
+    let c = t.config
+    let mq = mirror_qsa_planes(s.uid)
+    let multi = streams > 1l
+    r.qsa = !draft && (multi ? long_length(g_qsa_rows) == streams : mq.on)
+    r.qsa_multi = multi
+    if (r.qsa && !multi) {
+        r.q_cap = mq.cap
+        r.q_raw = mq.qoff
+        r.q_pool = mq.qpool
+    }
+    qsa_step_bufs(t, r, top, nrows)
+    if (!draft) {
+        let kind = multi ? MetalQsaStep.groups : nrows > 1l ? MetalQsaStep.verify : MetalQsaStep.single
+        qsa_census_add(kind, mq.on, top + nrows > qsa_dense_rows(c), r)
+    }
+}
+
+//! the indexer buffers of a step whose rows write their keys (`r.qsa`), its deepest row's count `top + nrows`
+[arch(at="../ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa")]
+def private qsa_step_bufs(t : Model; var r : StepRes; top, nrows : int64) {
+    return if (!r.qsa)
+    let c = t.config
+    let hs = c.indexer_head_size
+    let nh = c.indexer_n_head
+    r.bytes_qy = uint64(nrows * (hs + nh * hs) * 4l)
+    r.bqy = pool_acquire(g_pool, g_dev, r.bytes_qy)
+    r.qsa_picked = r.attn_d && top + nrows > qsa_dense_rows(c)
+    return if (!r.qsa_picked)
+    r.q_sw = qsa_score_cap(c, top + nrows)
+    r.q_lw = qsa_list_words(c)
+    let entries = attn_d_entries(r.d_nsgs, max(max(r.d_tile, r.d_pack), r.d_all))
+    r.q_np = metal_qsa_gather_pieces(qsa_dense_rows(c), entries)   //! a row's walk: its picks' cells and its tail
+    let qh_bytes = uint64(attn_gather_q_halves(nrows, c.n_kv_heads, 256l) * 2l)   //! the gather's Q table at its widest head, the all-queries form's own where it holds it
+    if (r.bqh == null || r.bytes_qh < qh_bytes) {
+        if (r.bqh != null) {
+            pool_release(g_pool, r.bqh, r.bytes_qh)
+        }
+        r.bytes_qh = qh_bytes
+        r.bqh = pool_acquire(g_pool, g_dev, r.bytes_qh)
+    }
+    r.bytes_qsc = uint64(nrows * r.q_sw * 4l)
+    r.bqsc = pool_acquire(g_pool, g_dev, r.bytes_qsc)
+    r.bytes_qlst = uint64(nrows * r.q_lw * 4l)
+    r.bqlst = pool_acquire(g_pool, g_dev, r.bytes_qlst)
+}
+
+
 def private acquire_step(t : Model; s : Session; pos : int64; koff, voff : uint64; cap : int64; draft : bool = false; nrows : int64 = 1l; deepest : int64 = -1l; streams : int64 = 1l) : StepRes {   // nolint:STYLE037,STYLE038 — flat per-shape buffer/uniform acquire list
     let c = t.config
     let dim = c.dim
@@ -504,7 +662,7 @@ def private acquire_step(t : Model; s : Session; pos : int64; koff, voff : uint6
     var r = StepRes(valid = true, pos = pos, chain_pos = pos, uid = s.uid, nrows = nrows,
         kdt = s.kv_dtype_k, s16 = t.wscale_f16, hetero = hetero, moe = moe,
         dn = c.recr_mask != 0ul,
-        koff = koff, voff = voff, cap = cap, arena_epoch = g_arena_epoch, reach = get_metal_mirror_reach_probe_(),
+        koff = koff, voff = voff, cap = cap, arena_epoch = g_arena_epoch,
         bytes_x = uint64(mp * dim * 4l), bytes_q = uint64(mp * qd_mx * 4l), bytes_xb = uint64(mp * max(dim, qd_mx) * 4l),
         bytes_qkv = uint64(mp * qkvd_mx * 4l),
         bytes_h2 = uint64(mp * h2 * 4l), bytes_tab = uint64(nrows * (rot / 2l) * 4l),
@@ -618,6 +776,7 @@ def private acquire_step(t : Model; s : Session; pos : int64; koff, voff : uint6
         r.bmoe_sel = pool_acquire(g_pool, g_dev, r.bytes_moe_sel)   // k <= 16: [k idx][k w] per stream
         r.bmoe_dn = pool_acquire(g_pool, g_dev, r.bytes_moe_dn)
         r.u_moe_ne = uniform_u32(uint(c.n_expert))
+        r.u_moe_ner = uniform_u32(uint(router_plane_rows(c)))
         r.u_moe_k = uniform_u32(uint(c.n_expert_used))
         r.u_moe_nfe = uniform_u32(uint(c.n_ff_exp))
         r.k_moe_nfe = uint(c.n_ff_exp)
@@ -670,8 +829,9 @@ def private acquire_step(t : Model; s : Session; pos : int64; koff, voff : uint6
         r.dn_ba_rows = t.dn_ba_f32 || dn_ba_contiguous(t)
         r.u_nvh2 = uniform_u32(uint(2l * c.ssm_dt_rank))
     }
-    r.fat = nrows == 1l && !draft && empty(g_skip) && metal_kq_fat_mode() >= 2 && fat_chain_ok(t)
-    r.moe_rt_fused = !r.fat && !draft && empty(g_skip) && metal_kq_fat_mode() >= 1 && moe_rt_fused_ok(t)
+    r.fat = (!draft && fat_chain_admit(t, empty(g_skip) && metal_kq_fat_mode() >= 2)
+        && (nrows == 1l || (nrows == 2l && metal_kq_fat_mode() >= 3 && g_fat_said_rows)))
+    r.moe_rt_fused = !draft && empty(g_skip) && metal_kq_fat_mode() >= 1 && moe_rt_fused_ok(t)   //! under the fat chain: the layers it leaves (the draft head's)
     if (r.fat && r.dn) {
         r.dn_ba_rows = true   //! the fat chain's deltanet dispatch lands [beta | alpha] as one slot
     }
@@ -743,32 +903,40 @@ def private acquire_step(t : Model; s : Session; pos : int64; koff, voff : uint6
             r.u_embscale = uniform_f32(c.embed_scale)
         }
         r.bxf = pool_acquire(g_pool, g_dev, r.bytes_x)
+        if (c.n_layer_nextn > 0l && mtp_carry_pre(c) && nrows > 1l) {
+            r.bx_res = pool_acquire(g_pool, g_dev, r.bytes_x)
+            r.u_res_tot = uniform_u32(uint(nrows * dim))
+        }
         // zero-copy logits write straight into s.logits; the pooled staging is fallback (spec-capable models keep staging too — the speculative chain must only ever touch pooled memory). Multi-row steps (verify) always stage.
         r.blog_zero_copy = nrows == 1l ? nc_logits_for(g_dev, s) : null
         if (r.blog_zero_copy == null || spec_cls_capable(t)) {
             r.blog = pool_acquire(g_pool, g_dev, r.bytes_log)
         }
         r.u_vocab = uniform_u32(uint(c.vocab_size))
+        r.cls_rows = draft ? metal_draft_rows(c.vocab_size) : c.vocab_size
+        r.u_cls = r.cls_rows < c.vocab_size ? uniform_u32(uint(r.cls_rows)) : r.u_vocab
     }
     // chunked split-K attention above the single-tg depth: the form and the partials follow the DEEPEST row the step reaches, never row 0's depth
     let top = deepest >= 0l ? deepest : pos
     r.chunked = top + nrows > g_attn_single_max
     let nchunks = (top + nrows + ATTN_CHUNK_ROWS - 1l) / ATTN_CHUNK_ROWS
     r.bytes_part = uint64(nrows * n_heads * nchunks * (hs_mx + 2l) * 4l)
-    //! the single row's route addresses its slice from the arena's start: a slice past that reach takes the chunked pair
-    r.attn_d = (r.chunked && attn_d_serves(head_size, hs_sw) && (nrows == 1l || (c.sliding_window == 0l && !c.attn_sinks))
-        && (nrows > 1l || mirror_slice_in_reach(s.uid)))
+    r.attn_d = r.chunked && attn_d_serves(head_size, hs_sw) && (nrows == 1l || (c.sliding_window == 0l && !c.attn_sinks))
     if (r.attn_d) {
         r.d_nsgs = attn_d_groups(top + nrows)
         r.d_tile = attn_tile_keys(t, r.kdt, top + nrows, nrows)
         r.d_pack = attn_tile_keys(t, r.kdt, top + nrows, nrows, true, streams)
-        r.bytes_part = uint64(attn_d_part_floats(nrows, n_heads, hs_mx, attn_d_entries(r.d_nsgs, max(r.d_tile, r.d_pack))) * 4l)
+        r.d_all = attn_all_keys(t, r.kdt, top + nrows, nrows, streams)
+        r.bytes_part = uint64(attn_d_part_floats(nrows, n_heads, hs_mx, attn_d_entries(r.d_nsgs, max(max(r.d_tile, r.d_pack), r.d_all))) * 4l)
         r.bpart = pool_acquire(g_pool, g_dev, r.bytes_part)
+        if (r.d_all > 0l) {
+            r.bytes_qh = uint64(attn_all_q_halves(nrows, c.n_kv_heads, n_heads / c.n_kv_heads) * 2l)
+            r.bqh = pool_acquire(g_pool, g_dev, r.bytes_qh)
+        }
     }
     if (r.attn_d && nrows == 1l) {
         r.brt = pool_acquire_untracked(g_upool, g_dev, ROUTE_ROW_BYTES)
-        let esz = uint64(blockc0 ? 1l : kv_row_bytes(r.kdt, 1l))   // nolint:LINT021 — divides uint64 arena offsets; only the quotient narrows
-        var route = fixed_array(uint(koff / esz), uint(voff / esz), uint(cap), uint(pos + 1l))
+        var route = fixed_array(route_entry(koff), route_entry(voff), uint(cap), uint(pos + 1l))
         unsafe {
             memcpy(metal_buffer_contents(r.brt), addr<void?>(route[0]), int64(ROUTE_ROW_BYTES))
         }
@@ -776,6 +944,7 @@ def private acquire_step(t : Model; s : Session; pos : int64; koff, voff : uint6
         r.bpart = pool_acquire(g_pool, g_dev, r.bytes_part)
         r.u_nch = uniform_u32(uint(nchunks))
     }
+    acquire_qsa(t, s, r, top, nrows, streams, draft)
     if (!draft && nrows == 1l && emb_dev_gather_ok(t)) {
         r.btok_in = pool_acquire_untracked(g_upool, g_dev, 4ul)
     }
@@ -849,36 +1018,165 @@ def private dn_ba_contiguous(t : Model) : bool {
     return any
 }
 
-//! the fused fat chain's admission: every trunk layer's dense sites iq4xs planes the fat family stages, on a plain pre-norm
-//! layer, the routed block with a gated shared expert
+//! a normed fat site's planes over a reduction of `n`: each in a format the family serves there (`enc_fat_norm_site` gives every
+//! format its own dispatch)
+def private fat_group_ok(n : int64; f0, f1, f2 : KqFmt) : bool => kq_fat_serves(f0, n) && kq_fat_serves(f1, n) && kq_fat_serves(f2, n)
+
+//! a gate and an up plane of one act dispatch: one format the family serves over `n`
+def private fat_pair_ok(n : int64; f0, f1 : KqFmt) : bool => f0 == f1 && kq_fat_serves(f0, n)
+
+//! three planes over x normed under `bnw`, slot i's rows into `by<i>`: one fat dispatch a format - the planes of one format share
+//! theirs, in slot order (a file that keeps one plane of a site in another format pays one dispatch more there)
+def private enc_fat_norm_site(enc : MetalComputeEncoder?; var segs : KqFatSeg[3]; bx : MetalBuffer?; n : int64; bnw : MetalBuffer?; eps : float;   // nolint:LINT014 — a segment's buffer pointers copy out of a mutable array alone
+                              by0, by1, by2 : MetalBuffer?; nr : int64 = 1l) {
+    var done : bool[3]
+    for (i in range(3)) {
+        continue if (done[i])
+        var sub : KqFatSeg[3]
+        var at : int[3]
+        var cnt = 0
+        for (j in range(i, 3)) {
+            if (!done[j] && segs[j].fmt == segs[i].fmt) {
+                sub[cnt] = segs[j]
+                at[cnt] = j
+                cnt++
+                done[j] = true
+            }
+        }
+        if (nr > 1l) {
+            enc_kq_rowgrid_norm(enc, sub, cnt, bx, n, bnw, eps, at[0] == 0 ? by0 : (at[0] == 1 ? by1 : by2),
+                cnt > 1 ? (at[1] == 1 ? by1 : by2) : null, cnt > 2 ? by2 : null, nr)
+        } else {
+            enc_kq_fat_norm(enc, sub, cnt, bx, n, bnw, eps, at[0] == 0 ? by0 : (at[0] == 1 ? by1 : by2),
+                cnt > 1 ? (at[1] == 1 ? by1 : by2) : null, cnt > 2 ? by2 : null)
+        }
+    }
+}
+
+//! a fat chain's out projection (K `n`) of `bx` onto the residual stream: the one row's add epilogue, two rows' row-grid form
+//! adding in place
 [arch(at="../ARCHITECTURE_GPU_MTP_DECODE.md#metal-fat-chain")]
-def private fat_chain_ok(t : Model) : bool {
+def private enc_fat_out(r : StepRes; t : Model; enc : MetalComputeEncoder?; fmt : KqFmt; woff, n : int64; bx : MetalBuffer?) {
+    let dim = t.config.dim
+    if (r.nrows == 1l) {
+        enc_kq_fat_add(enc, kq_fat_seg(t, fmt, woff, dim, 0l), bx, n, r.bx, r.bx)
+    } else {
+        enc_kq_rowgrid_add(enc, kq_fat_seg(t, fmt, woff, dim, 0l, dim), bx, n, r.bx, r.nrows)
+    }
+}
+
+//! the fat chain's gate and up act over the residual stream normed under `bnw`: a row's act at its row of `by` (`rows` apart),
+//! the normed rows into bxb
+def private enc_fat_act(r : StepRes; t : Model; enc : MetalComputeEncoder?; f1, f3 : KqFmt; off1, off3, rows : int64; bnw, by : MetalBuffer?) {
+    let c = t.config
+    var sg = kq_fat_seg(t, f1, off1, rows, 0l, rows)
+    var su = kq_fat_seg(t, f3, off3, rows, 0l, rows)
+    if (r.nrows > 1l) {
+        enc_kq_rowgrid_act(enc, sg, su, r.bx, c.dim, bnw, c.norm_eps, r.bxb, by, r.nrows)
+    } else {
+        enc_kq_fat_act(enc, sg, su, r.bx, c.dim, bnw, c.norm_eps, r.bxb, by)
+    }
+}
+
+//! why the fat chain stands down on a two-row step of a model it serves a row of, "" where it serves: every dense site a
+//! plane the row-grid family serves over its reduction
+[arch(at="../ARCHITECTURE_GPU_MTP_DECODE.md#metal-fat-chain")]
+def metal_fat_rows_why(t : Model) : string {
+    let c = t.config
+    let dim = c.dim
+    for (l in range64(c.n_layers)) {
+        if (layer_is_recurrent(c, l)) {
+            return "layer {l}: a deltanet projection is off the row-grid stamps over {dim}" if (!kq_rowgrid_serves(fmt_at(t.dnqkv_fmt, l), dim)
+                || !kq_rowgrid_serves(fmt_at(t.dngate_fmt, l), dim) || !kq_rowgrid_serves(fmt_at(t.dnbeta_fmt, l), dim))
+            return "layer {l}: the deltanet out plane ({fmt_at(t.dnout_fmt, l)}) is off the row-grid stamps" if (
+                !kq_rowgrid_serves(fmt_at(t.dnout_fmt, l), c.ssm_d_inner))
+        } else {
+            return "layer {l}: q, k or v is off the row-grid stamps over {dim}" if (!kq_rowgrid_serves(fmt_at(t.wq_fmt, l), dim)
+                || !kq_rowgrid_serves(fmt_at(t.wk_fmt, l), dim) || !kq_rowgrid_serves(fmt_at(t.wv_fmt, l), dim))
+            return "layer {l}: the attention out plane ({fmt_at(t.wo_fmt, l)}) is off the row-grid stamps" if (
+                !kq_rowgrid_serves(fmt_at(t.wo_fmt, l), c.n_heads * layer_head_size(c, l)))
+        }
+        if (t.blocks.ffn_is_dense) {
+            return "layer {l}: the FFN's gate and up are off the row-grid stamps over {dim}" if (!kq_rowgrid_serves(fmt_at(t.w1_fmt, l), dim))
+            return "layer {l}: the FFN's down plane ({fmt_at(t.w2_fmt, l)}) is off the row-grid stamps" if (
+                !kq_rowgrid_serves(fmt_at(t.w2_fmt, l), layer_hidden(t, l)))
+        } elif (!kq_rowgrid_serves(shexp_plane(t, l, 1).f, dim)) {
+            return "layer {l}: the shared expert's gate and up are off the row-grid stamps over {dim}"
+        }
+    }
+    return ""
+}
+
+//! why the fused fat chain stands down on a model, "" where it serves: a plain pre-norm layer, the routed block with a gated
+//! shared expert, and every trunk layer's dense sites planes the fat family stages - an act dispatch's gate and up in one format,
+//! a dense FFN's down alone free to keep its plain GEMV (a hidden past the stash)
+[arch(at="../ARCHITECTURE_GPU_MTP_DECODE.md#metal-fat-chain")]
+def metal_fat_chain_why(t : Model) : string {
     let c = t.config
     let dim = c.dim
     let moe = !t.blocks.ffn_is_dense
-    return false if (c.pre_post_norm || c.hyper_conn || has_ple(c) || c.moe_dense_shexp || c.attn_out_bias || c.layer_out_scale
-        || c.ffn_act != FfnAct.silu || (moe && c.n_ff_shexp <= 0l))
+    return "a layer shape the chain's seams do not carry" if (c.pre_post_norm || c.hyper_conn || has_ple(c) || c.moe_dense_shexp
+        || c.attn_out_bias || c.layer_out_scale || c.ffn_act != FfnAct.silu || (moe && c.n_ff_shexp <= 0l))
     for (l in range64(c.n_layers)) {
         if (layer_is_recurrent(c, l)) {
-            return false if (t.dn_ba_f32 || t.dnbeta_offs[l] < 0l || t.dnalpha_offs[l] != t.dnbeta_offs[l] + c.ssm_dt_rank * dim
-                || !(kq_fat_serves(fmt_at(t.dnqkv_fmt, l), dim) && kq_fat_serves(fmt_at(t.dngate_fmt, l), dim)
-                    && kq_fat_serves(fmt_at(t.dnbeta_fmt, l), dim) && kq_fat_serves(fmt_at(t.dnalpha_fmt, l), dim)
-                    && kq_fat_serves(fmt_at(t.dnout_fmt, l), c.ssm_d_inner)))
+            return "layer {l}: beta and alpha are f32 rows, or not adjacent planes of one format" if (t.dn_ba_f32 || t.dnbeta_offs[l] < 0l
+                || t.dnalpha_offs[l] != t.dnbeta_offs[l] + c.ssm_dt_rank * dim || fmt_at(t.dnalpha_fmt, l) != fmt_at(t.dnbeta_fmt, l))
+            return "layer {l}: a deltanet projection ({fmt_at(t.dnqkv_fmt, l)}, {fmt_at(t.dngate_fmt, l)}, {fmt_at(t.dnbeta_fmt, l)}) is not served over {dim}" if (
+                !fat_group_ok(dim, fmt_at(t.dnqkv_fmt, l), fmt_at(t.dngate_fmt, l), fmt_at(t.dnbeta_fmt, l)))
+            return "layer {l}: the deltanet out plane ({fmt_at(t.dnout_fmt, l)}) is not served over {c.ssm_d_inner}" if (
+                !kq_fat_serves(fmt_at(t.dnout_fmt, l), c.ssm_d_inner))
         } else {
-            return false if (kv_shared_layer(t, l) || t.wv_offs[l] < 0l)
+            return "layer {l}: a shared K/V layer" if (kv_shared_layer(t, l) || t.wv_offs[l] < 0l)
             let qd = c.n_heads * layer_head_size(c, l)
-            return false if (!(kq_fat_serves(fmt_at(t.wq_fmt, l), dim) && kq_fat_serves(fmt_at(t.wk_fmt, l), dim)
-                && kq_fat_serves(fmt_at(t.wv_fmt, l), dim) && kq_fat_serves(fmt_at(t.wo_fmt, l), qd)))
+            return "layer {l}: q, k or v ({fmt_at(t.wq_fmt, l)}, {fmt_at(t.wk_fmt, l)}, {fmt_at(t.wv_fmt, l)}) is not served over {dim}" if (
+                !fat_group_ok(dim, fmt_at(t.wq_fmt, l), fmt_at(t.wk_fmt, l), fmt_at(t.wv_fmt, l)))
+            return "layer {l}: the attention out plane ({fmt_at(t.wo_fmt, l)}) is not served over {qd}" if (!kq_fat_serves(fmt_at(t.wo_fmt, l), qd))
         }
         if (moe) {
-            return false if (!(kq_fat_serves(shexp_plane(t, l, 1).f, dim) && kq_fat_serves(shexp_plane(t, l, 3).f, dim)
-                && kq_fat_serves(shexp_plane(t, l, 2).f, c.n_ff_shexp)))
+            let f1 = shexp_plane(t, l, 1).f
+            return "layer {l}: the shared expert's gate and up ({f1}, {shexp_plane(t, l, 3).f}) are not one served format over {dim}" if (
+                !fat_pair_ok(dim, f1, shexp_plane(t, l, 3).f))
+            return "layer {l}: the shared expert's down ({shexp_plane(t, l, 2).f}) is not served over {c.n_ff_shexp}" if (
+                !kq_fat_serves(shexp_plane(t, l, 2).f, c.n_ff_shexp))
+            return "layer {l}: the routed stacks are off the fused pair's formats" if (!moe_rt_layer_fused(t, l))
         } else {
-            return false if (!(kq_fat_serves(fmt_at(t.w1_fmt, l), dim) && kq_fat_serves(fmt_at(t.w3_fmt, l), dim)
-                && kq_fat_serves(fmt_at(t.w2_fmt, l), layer_hidden(t, l))))
+            let f1 = fmt_at(t.w1_fmt, l)
+            return "layer {l}: the FFN's gate and up ({f1}, {fmt_at(t.w3_fmt, l)}) are not one served format over {dim}" if (
+                !fat_pair_ok(dim, f1, fmt_at(t.w3_fmt, l)))
         }
     }
-    return true
+    return ""
+}
+
+var private g_fat_said_rows = false     //!< ... and whether its two-row steps take the chain (`metal_fat_rows_why`)
+var private g_fat_said_for : void?      //!< the model the chain's verdict was last worked out and said for
+var private g_fat_said_mode = -1        //!< ... under this mode of the knob
+var private g_fat_said_ok = false       //!< ... and what it was
+
+//! the fused chain's verdict for a model's one-row steps: worked out and said once a model and a mode of the knob - a step
+//! build asks every step, and the reasons are text
+def private fat_chain_admit(t : Model; on : bool) : bool {
+    let who = unsafe(addr<void?>(t))
+    if (g_fat_said_for != who || g_fat_said_mode != metal_kq_fat_mode()) {
+        fat_chain_say(t)
+    }
+    return on && g_fat_said_ok
+}
+
+[cold_path]
+def private fat_chain_say(t : Model) {
+    let why = metal_fat_chain_why(t)
+    g_fat_said_for = unsafe(addr<void?>(t))
+    g_fat_said_mode = metal_kq_fat_mode()
+    g_fat_said_ok = empty(why)
+    let verdict = !g_fat_said_ok ? "stands down - " + why : (g_fat_said_mode >= 2 ? "serves" : "is off")
+    to_log(LOG_INFO, "dasLLAMA metal decode: the single row's fused chain {verdict}\n")
+    let rows_why = g_fat_said_ok ? metal_fat_rows_why(t) : why
+    g_fat_said_rows = g_fat_said_ok && empty(rows_why)
+    if (g_fat_said_ok) {
+        let rows_verdict = !g_fat_said_rows ? "stands down - " + rows_why : (g_fat_said_mode >= 3 ? "serves" : "is off")
+        to_log(LOG_INFO, "dasLLAMA metal decode: the fused chain over a two-row verify {rows_verdict}\n")
+    }
 }
 
 //! the routed block's fused pair serves a model's rows outside the fat chain: expert stacks and a gated shared expert in the
@@ -1051,6 +1349,50 @@ def private rope_store_single(var e : SingleLayerEnc; t : Model; enc : MetalComp
     }
 }
 
+//! An indexer layer's dispatches over the step's rows, positions `pos` on, between its K/V store and its attention: the
+//! projections off the block input, the raw keys and the blocks they complete, and - a row past the dense rows - the query
+//! heads, every seen block's score and the picks as a list a row
+[arch(at="../ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa")]
+def private encode_qsa(t : Model; var r : StepRes; enc : MetalComputeEncoder?; l, pos : int64) {
+    let c = t.config
+    let hs = c.indexer_head_size
+    let nh = c.indexer_n_head
+    let nout = hs + nh * hs
+    let slot = qsa_layer_slot(c, l)
+    var deep = pos + r.nrows
+    if (r.qsa_multi) {
+        for (g in g_qsa_rows) {
+            deep = max(deep, g.pos0 + g.nrows)
+        }
+    }
+    let tab = metal_qsa_rope_tab(t, deep)
+    let w = plane_of(g_dev, t, t.qsa16blob, slot * nout * c.dim)
+    var ka = moe_router_args(nout, c.dim, r.nrows)
+    ka.woff = uint(w.boff / 2ul)
+    enc_qsa_rows_gemv(enc, w.buf, r.bxb, r.bqy, ka, nout, r.nrows)
+    let gk = plane_of(g_dev, t, t.fblob, t.idx_kn_offs[l])
+    if (!r.qsa_multi) {
+        encode_qsa_rows(t, r, enc, l, slot, QsaRows(row0 = 0l, nrows = r.nrows, pos0 = pos, qraw = r.q_raw, qpool = r.q_pool, cap = r.q_cap),
+            gk.buf, gk.boff, tab.bcos, tab.bsin)
+        return
+    }
+    for (g in g_qsa_rows) {
+        encode_qsa_rows(t, r, enc, l, slot, g, gk.buf, gk.boff, tab.bcos, tab.bsin)
+    }
+}
+
+//! A stream's rows `g` of an indexer layer's dispatches, their projected rows from row `g.row0`: the raw keys into its planes
+//! and the blocks they complete, and - past the dense rows - its rows' queries, scores and pick lists, the lists at its rows
+[arch(at="../ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa")]
+def private encode_qsa_rows(t : Model; r : StepRes; enc : MetalComputeEncoder?; l, slot : int64; g : QsaRows; bgain : MetalBuffer?; goff : uint64;
+                            bcos, bsin : MetalBuffer?) {
+    var pa = metal_qsa_args(t.config, slot, g.cap, g.pos0, g.nrows, r.q_sw, r.q_lw)
+    pa.row0 = uint(g.row0)
+    enc_qsa_key(enc, r.bqy, g_arena, g.qraw, g_arena, g.qpool, bgain, goff, bcos, 0ul, bsin, 0ul, pa, g.nrows)
+    return if (!r.qsa_picked)
+    metal_qsa_enc_picks(t, enc, l, pa, r.bqy, g.qpool, r.bqsc, r.bqlst, bcos, bsin, g.row0)
+}
+
 //! Whether the fused single-pass attention serves a model's rows: a lane owns one quad of the head (a head of 64, 96 or 128),
 //! a simdgroup 128 dims of a wide one (a head of 256 or 512), on every mirror codec. A model's two head classes each
 //! need their stamp: `hs_sw` is the sliding class's head, the base head where there is one class.
@@ -1067,6 +1409,26 @@ def private attn_tile_keys(t : Model; kdt : KVDtype; keys, nrows : int64; pack :
     let built = (pack ? g_pso_attn_tilepk16 : g_pso_attn_tile16) != null
     let model = attn_tile_model_ok(kdt == KVDtype.f16, c.attn_sinks, c.attn_logit_softcap != 0.0, c.q_gated, qg_direct(c, kdt), pack)
     return built && model && attn_tile_step_ok(nrows, streams, c.n_heads / c.n_kv_heads, keys, g_attn_tile_far, pack) ? keys : 0l
+}
+
+//! The deepest row's count where the all-queries form serves a step's full-context layers, else 0: its pipelines built and
+//! its probe passed, the model's attention one the packed tile stamp has, the step past the tile form's far count with the
+//! rows of one stream, `DASLLAMA_METAL_ATTN_ALL` of them or more
+[arch(at="../ARCHITECTURE_GPU_BATCH.md#metal-attn-all")]
+def private attn_all_keys(t : Model; kdt : KVDtype; keys, nrows, streams : int64) : int64 {
+    let c = t.config
+    let rows_min = g_attn_all_rows >= 0l ? g_attn_all_rows : int64(g_env_metal.attn_all)
+    let model = attn_tile_model_ok(kdt == KVDtype.f16, c.attn_sinks, c.attn_logit_softcap != 0.0, c.q_gated, qg_direct(c, kdt), true)
+    return (g_attn_all_ok && model && rows_min > 0l && nrows >= rows_min && streams == 1l
+        && g_attn_tile_far >= 0l && keys >= g_attn_tile_far) ? keys : 0l
+}
+
+//! a tile-form dispatch's pieces under the box's raced threadgroup count: the grid's other dimensions are `factor`
+def private attn_d_tile_pieces(r : StepRes; all, pack : bool; tkeys, kvh, kv_mul, n_heads : int64) : int64 {
+    let factor = (all ? kvh * attn_all_rgroups(r.nrows, kv_mul)
+        : pack ? kvh * attn_tile_pack_chunks(r.nrows, kv_mul) : (n_heads / 8l) * r.nrows)
+    let tgs = all ? metal_attn_all_tgs() : pack ? metal_attn_tilepk_tgs() : metal_attn_tile_tgs()
+    return attn_step_pieces(tkeys, tgs, factor)
 }
 
 //! Layer `l`'s fused single-pass attention over the rows of `r.brt` at `rtoff`, merged into `r.bxb`. Under `route_per_layer` each
@@ -1087,16 +1449,30 @@ def private encode_attn_d(t : Model; r : StepRes; enc : MetalComputeEncoder?; l,
         qstride = gd ? uint(2l * n_heads * head_size) : uint(n_heads * head_size) + 2u * kvd, nsgs = uint(r.d_nsgs),
         window = window, softcap = c.attn_logit_softcap, qhs = gd ? uint(2l * head_size) : 0u,
         gated = gd && r.kdt != KVDtype.tq4 ? 1u : 0u)
-    let tile = r.d_tile > 0l && attn_tile_layer_ok(head_size, int64(dka.kv_mul), window, dka.ring)
-    let pack = !tile && r.d_pack > 0l && attn_tile_layer_ok(head_size, int64(dka.kv_mul), window, dka.ring, true)
-    let tkeys = max(r.d_tile, r.d_pack)
-    let entries = tile || pack ? attn_tile_pieces(tkeys) : r.d_nsgs
-    if (tile || pack) {
+    let all = r.d_all > 0l && attn_all_layer_ok(head_size, int64(dka.kv_mul), window, dka.ring)
+    let tile = !all && r.d_tile > 0l && attn_tile_layer_ok(head_size, int64(dka.kv_mul), window, dka.ring)
+    let pack = !all && !tile && r.d_pack > 0l && attn_tile_layer_ok(head_size, int64(dka.kv_mul), window, dka.ring, true)
+    let tkeys = max(max(r.d_tile, r.d_pack), r.d_all)
+    let kvh = n_heads / int64(dka.kv_mul)
+    let gather = r.qsa_picked && layer_is_qsa(c, l)   //! an indexer layer past the dense rows: the rows' picks alone
+    let entries = gather ? r.q_np : all || tile || pack ? attn_d_tile_pieces(r, all, pack, tkeys, kvh, int64(dka.kv_mul), n_heads) : r.d_nsgs
+    if (gather) {
+        var ga = SqAttnTileArgs(lay = lays.x, layr = lays.y, kstride = kvd, nheads = uint(n_heads), kv_mul = dka.kv_mul, hs = uint(head_size),
+            scale = dka.scale, qstride = dka.qstride, qhs = dka.qhs, gated = dka.gated, np = uint(r.q_np), lw = uint(r.q_lw),
+            ratio = uint(c.indexer_ratio))
+        metal_qsa_enc_gather(enc, gd ? r.bdn_qg : r.bqkv, 0ul, r.bqh, r.bpart, r.brt, rtoff, ga, r.bqlst, r.q_np, n_heads, kvh, r.nrows)
+    } elif (all || tile || pack) {
         var tka = SqAttnTileArgs(lay = lays.x, layr = lays.y, kstride = kvd, nheads = uint(n_heads), kv_mul = dka.kv_mul, hs = uint(head_size),
-            scale = dka.scale, qstride = dka.qstride, keys = uint(tkeys), rows = uint(r.nrows), qhs = dka.qhs, gated = dka.gated)
-        if (pack) {
+            scale = dka.scale, qstride = dka.qstride, keys = uint(tkeys), rows = uint(r.nrows), qhs = dka.qhs, gated = dka.gated,
+            np = uint(entries))
+        if (all) {
+            let bq = gd ? r.bdn_qg : r.bqkv
+            let rgroups = attn_all_rgroups(r.nrows, int64(dka.kv_mul))
+            enc_attn_all_q_c(enc, bq, 0ul, r.bqh, tka, n_heads, rgroups * attn_all_rows_tg(int64(dka.kv_mul)))
+            enc_attn_all16_c(enc, g_arena, g_arena, bq, r.bpart, r.brt, rtoff, tka, r.bqh, entries, kvh, rgroups)
+        } elif (pack) {
             enc_attn_tilepk16_c(enc, g_arena, g_arena, gd ? r.bdn_qg : r.bqkv, r.bpart, r.brt, rtoff, tka, entries,
-                (n_heads / int64(dka.kv_mul)) * attn_tile_pack_chunks(r.nrows, int64(dka.kv_mul)))
+                kvh * attn_tile_pack_chunks(r.nrows, int64(dka.kv_mul)))
         } else {
             enc_attn_tile16_c(enc, g_arena, g_arena, r.bqkv, r.bpart, r.brt, rtoff, tka, entries, n_heads / 8l, r.nrows)
         }
@@ -1107,9 +1483,9 @@ def private encode_attn_d(t : Model; r : StepRes; enc : MetalComputeEncoder?; l,
     var cka = SqAttnCombDArgs(nchmax = uint(entries), nheads = uint(n_heads * halves), hs = uint(head_size / halves),
         hass = bsnk != null ? 1u : 0u, hdiv = uint(halves))
     if (bct != null) {
-        enc_attncombd_xt_c(enc, r.bpart, r.bxb, r.brt, rtoff, cka, bct, bcs, bsnk, n_heads * halves, r.nrows)
+        enc_attncombd_xt_c(enc, r.bpart, r.bxb, 0ul, r.brt, rtoff, cka, bct, bcs, bsnk, n_heads * halves, r.nrows)
     } else {
-        enc_attncombd_c(enc, r.bpart, r.bxb, r.brt, rtoff, cka, bsnk, n_heads * halves, r.nrows)
+        enc_attncombd_c(enc, r.bpart, r.bxb, 0ul, r.brt, rtoff, cka, bsnk, n_heads * halves, r.nrows)
     }
 }
 
@@ -1253,6 +1629,21 @@ def private norm_rows(enc : MetalComputeEncoder?; single : bool; bx, bw, by, u_d
     } else {
         enc_rms_b(enc, bx, 0ul, bw, by, u_dim, u_eps, nr)
     }
+}
+
+//! Layer `l`'s router logits over the step's rows of `bx` into `r.bmoe_lg`, `ner` a row: the blob's f16 rows under an x rounded
+//! to a half and the bias row `brb`, or - where the file quantizes the router (`router_kq`) - the rows in their own format
+//! through its site, the experts' rows and the gate row one plane
+def private enc_router_rows(r : StepRes; enc : MetalComputeEncoder?; t : Model; l : int64; bx, brb : MetalBuffer?; ner : int64) {
+    let c = t.config
+    if (router_kq(t)) {
+        site_rows(enc, t, r.nrows == 1l, fmt_at(t.router_fmt, l), t.router_offs[l], ner, c.dim, bx, r.bmoe_lg, r.u_dim, r.u_moe_ner, r.nrows)
+        return
+    }
+    let bw_rt = router_rows_of(g_dev, t, l)
+    var rka = moe_router_args(ner, c.dim, r.nrows, 0l, c.moe_router_bias)
+    rka.woff = bw_rt.woff
+    enc_moe_router_half(enc, bw_rt.buf, bx, r.bmoe_lg, brb, rka, ner, r.nrows)
 }
 
 //! The mixer `site` over `bres`'s nrows wide rows, its planes in the site's tags: the fused pair at one row (`hc_mixer_fused_fmt`),
@@ -1505,7 +1896,7 @@ struct template LayerEncT {
             // E-series shared-KV layer: Q-only — lkoff/lvoff alias the source slab via kv_row_prefix
             let kvsh = kv_shared_layer(t, l)
             // qk_norm needs the head-wide prepass between GEMV and rope — the fused form stands down (hetero too: its row map bakes one class geometry); q_gated packs [q|gate] (deint first)
-            let fused_qkv = SINGLE && scalar_kv && qkv_q8 && !c.qk_norm && !r.hetero && !c.q_gated && !kvsh
+            let fused_qkv = SINGLE && scalar_kv && qkv_q8 && !c.qk_norm && !r.hetero && !c.q_gated && !kvsh && !r.fat   //! the fat chain's q, k and v ride its normed dispatch: the rope and store stay their own stage
             if (recr) {
                 recurrent(self, t, enc, l, dnli)
             }
@@ -1519,11 +1910,11 @@ struct template LayerEncT {
             }
             if (!recr && r.fat) {   //! the fat chain: q, k and v one dispatch over bx normed in its prologue
                 var segs : KqFatSeg[3]
-                segs[0] = kq_fat_seg(t, fq, t.wq_offs[l], c.q_gated ? 2l * qd : qd, 0l)
-                segs[1] = kq_fat_seg(t, fk, t.wk_offs[l], kv_dim, qd)
-                segs[2] = kq_fat_seg(t, fv, t.wv_offs[l], kv_dim, qd + kv_dim)
-                enc_kq_fat_norm(enc, segs, 3, r.bx, dim, norm_row(t, t.rms_att_off + l * dim), c.norm_eps,
-                    c.q_gated ? r.bdn_qg : r.bqkv, r.bqkv, r.bqkv)
+                segs[0] = kq_fat_seg(t, fq, t.wq_offs[l], c.q_gated ? 2l * qd : qd, 0l, c.q_gated ? 2l * qd : qkvd)
+                segs[1] = kq_fat_seg(t, fk, t.wk_offs[l], kv_dim, qd, qkvd)
+                segs[2] = kq_fat_seg(t, fv, t.wv_offs[l], kv_dim, qd + kv_dim, qkvd)
+                enc_fat_norm_site(enc, segs, r.bx, dim, norm_row(t, t.rms_att_off + l * dim), c.norm_eps,
+                    c.q_gated ? r.bdn_qg : r.bqkv, r.bqkv, r.bqkv, r.nrows)
                 if (c.q_gated && !qg_direct(c, r.kdt)) {
                     enc_dn_deint(enc, r.bdn_qg, r.bqkv, r.bdn_gate, DnDeintArgs(hs = k_hs_l, qd = k_qd_l, qs = uint(qkvd)), qd, r.nrows)
                 }
@@ -1597,6 +1988,9 @@ struct template LayerEncT {
             if (!recr && g_skip != "ew" && !fused_qkv) {
                 rope_store(self, t, enc, l, het, kvsh, bbias, bcos_l, bsin_l, lkoff, lvoff, rowb, qd, kv_dim, head_size, n_heads)
             }
+            if (r.qsa && layer_is_qsa(c, l)) {
+                encode_qsa(t, *r, enc, l, pos)
+            }
             if (!recr && g_skip != "attn") {
                 // sliding only surfaces chunked (the gate pins window >= 128 >= the single-form ceiling)
                 var bsnk : MetalBuffer?   // null = the enc defaults bind the identity
@@ -1618,8 +2012,7 @@ struct template LayerEncT {
             }
             var scattered = recr && SINGLE && hc_dn_out_scatters(*r, t, l)   //! the block output already in the streams (the out projection's epilogue)
             if (!recr && r.fat) {   //! the fat chain: wo adds onto the residual stream in its epilogue
-                var seg = kq_fat_seg(t, fmt_at(t.wo_fmt, l), t.wo_offs[l], dim, 0l)
-                enc_kq_fat_add(enc, seg, r.bxb, qd, r.bx, r.bx)
+                enc_fat_out(*r, t, enc, fmt_at(t.wo_fmt, l), t.wo_offs[l], qd, r.bxb)
             } elif (!recr && SINGLE && r.hc && !c.attn_out_bias && hc_gemv_scatter_serves(fmt_at(t.wo_fmt, l), qd)) {
                 if (g_skip != "gemv" && g_skip != "wo") {
                     enc_q8_gemv_scatter(enc, t, t.wo_offs[l], dim, r.bxb, r.bhc, r.bhc_inj_a, u_qd_l, r.u_dim)
@@ -1723,11 +2116,14 @@ struct template LayerEncT {
         let th = total(self, u_hid_l, hid_l)
         let sites_on = g_skip != "gemv" && !(moe_with_dense && g_skip == "moe_sh")
         if (r.fat) {   //! the fat chain: gate and up with the act one dispatch over bx normed under the FFN norm, w2 adding onto the residual stream
-            var sg = kq_fat_seg(t, f1, t.w1_offs[l], hid_l, 0l)
-            var su = kq_fat_seg(t, f3, t.w3_offs[l], hid_l, 0l)
-            enc_kq_fat_act(enc, sg, su, r.bx, dim, norm_row(t, t.rms_ffn_off + l * dim), c.norm_eps, r.bxb, pan.fg)
-            var sd = kq_fat_seg(t, fmt_at(t.w2_fmt, l), t.w2_offs[l], dim, 0l)
-            enc_kq_fat_add(enc, sd, pan.fg, hid_l, r.bx, r.bx)
+            enc_fat_act(*r, t, enc, f1, f3, t.w1_offs[l], t.w3_offs[l], hid_l, norm_row(t, t.rms_ffn_off + l * dim), pan.fg)
+            let f2 = fmt_at(t.w2_fmt, l)
+            if (r.nrows == 2l || kq_fat_serves(f2, hid_l)) {
+                enc_fat_out(*r, t, enc, f2, t.w2_offs[l], hid_l, pan.fg)
+            } else {   //! a down plane past the stash or off the fat members: its plain GEMV over the acted row, then the add
+                enc_site_gemv(enc, t, f2, t.w2_offs[l], dim, hid_l, pan.fg, r.bxb, u_hid_l, r.u_dim)
+                enc_add(enc, r.bx, 0ul, r.bxb, 0ul, r.u_dim, dim)
+            }
             r.fgh_ok = false
             r.xh_ok = false
             return
@@ -1787,21 +2183,16 @@ struct template LayerEncT {
                 bmx = pan.moe_in
             }
             if (g_skip != "gemv") {
-                let rows_bytes = uint64(c.n_expert * dim * 4l)
-                var bw_rt = (shg ? upload_region_cat(addr < void? >(t.fblob[t.router_off + l * c.n_expert * dim]), rows_bytes,
-                        addr < void? >(t.fblob[t.shexp_gate_off + l * dim]), uint64(dim * 4l))
-                    : upload_region(addr < void? >(t.fblob[t.router_off + l * c.n_expert * dim]), rows_bytes))
                 var brb : MetalBuffer? = g_one
                 if (c.moe_router_bias) {
                     brb = upload_region(addr < void? >(t.fblob[t.router_b_off + l * c.n_expert]), uint64(c.n_expert * 4l))
                 }
-                var rka = moe_router_args(ner, dim, nr, 0l, c.moe_router_bias)
                 if (moe_with_dense) {
                     var bw_rs = upload_region(addr < void? >(t.fblob[t.moe_router_scale_off + l * dim]), uint64(dim * 4l))
                     enc_g4_router_norm(enc, r.bx, bw_rs, r.bmoe_rt, r.u_dim, r.u_eps, r.u_moe_invd, nr)
-                    enc_moe_router(enc, bw_rt, r.bmoe_rt, r.bmoe_lg, brb, rka, ner, nr)
+                    enc_router_rows(*r, enc, t, l, r.bmoe_rt, brb, ner)
                 } else {
-                    enc_moe_router(enc, bw_rt, r.bxb, r.bmoe_lg, brb, rka, ner, nr)
+                    enc_router_rows(*r, enc, t, l, r.bxb, brb, ner)
                 }
                 var bw_ds : MetalBuffer?
                 if (moe_with_dense) {
@@ -1876,9 +2267,20 @@ struct template LayerEncT {
             enc_moe_union_down(enc, t, l, nr, pan.mg, r.bh12s, r.bmoe_lg, r.bmoe_sel, r.bxb, dn_args)
             return
         }
-        enc_moe_gate_up_act(enc, t, l, nr, bmx, pan.mg, r.bmoe_sel, moe_args(self, r.k_dim, r.k_moe_nfe, 0u, 0u, mx4_hasb, false))
-        enc_shexp(*r, t, enc, l, SINGLE, false, r.bh12s)   //! the shared rows in their own panel: pan.mg (bh12) holds the routed activations until the down
         let dn_args = moe_args(self, r.k_moe_nfe, r.k_dim, 0u, r.k_moe_xs_dn, mx4_hasb, true)
+        let tiles = !hc_moe_lands(t, l) && r.u_moe_nsh != null && moe_row_tiles_serve(t, l, nr)
+        //! under the row tiles a verify's rows past its kept depth take no gate, up or down: their panel rows stay stale, unread
+        enc_moe_gate_up_act(enc, t, l, nr, bmx, pan.mg, r.bmoe_sel, moe_args(self, r.k_dim, r.k_moe_nfe, 0u, 0u, mx4_hasb, false), tiles ? r.blive : null)
+        if (tiles) {
+            //! the routed down as row tiles: the shared expert with its own down into bxb2, each (row, slot)'s down row, then
+            //! the combine under the slots' weights and the shared gate's sigmoid into the FFN-out panel
+            let c = t.config
+            enc_shexp(*r, t, enc, l, SINGLE, true, r.bh12s)
+            let bpart = enc_moe_row_tiles_down(enc, t, l, nr, pan.mg, r.bmoe_sel, dn_args, r.blive)
+            enc_moe_combine_sh(enc, r.bxb, r.bmoe_sel, bpart, r.bxb2, r.bmoe_lg, moe_comb_args(c.dim, c.n_expert_used, c.n_expert + 1l, c.n_expert), c.dim, nr)
+            return
+        }
+        enc_shexp(*r, t, enc, l, SINGLE, false, r.bh12s)   //! the shared rows in their own panel: pan.mg (bh12) holds the routed activations until the down
         if (hc_moe_lands(t, l)) {   //! the hyper-connection row: the down scatters into the streams itself, the layer's last seam
             enc_moe_down_stream(enc, t, l, nr, pan.mg, r.bh12s, r.bmoe_lg, r.bmoe_sel, r.bhc, dn_args, false, r.bhc_inj_f, r.u_hc, t.config.hc_count)
         } else {
@@ -1904,23 +2306,25 @@ struct template LayerEncT {
         let nr = r.nrows
         let ner = c.n_expert + 1l   //! the shared expert's gate logit rides the router as its row ne
         let hasb = c.moe_exps_bias ? 1u : 0u
-        unsafe {
-            enc_shexp_fat(*r, t, enc, l)
-            var bw_rt = upload_region_cat(addr < void? >(t.fblob[t.router_off + l * c.n_expert * dim]), uint64(c.n_expert * dim * 4l),
-                addr < void? >(t.fblob[t.shexp_gate_off + l * dim]), uint64(dim * 4l))
-            var brb : MetalBuffer? = g_one
-            if (c.moe_router_bias) {
-                brb = upload_region(addr < void? >(t.fblob[t.router_b_off + l * c.n_expert]), uint64(c.n_expert * 4l))
-            }
+        enc_shexp_fat(*r, t, enc, l)
+        var brb : MetalBuffer? = g_one
+        if (c.moe_router_bias) {
+            brb = upload_region(unsafe(addr < void? >(t.fblob[t.router_b_off + l * c.n_expert])), uint64(c.n_expert * 4l))
+        }
+        if (router_kq(t)) {   //! a router in the file's format reads the normed row the shared expert's prologue stored
+            enc_router_rows(*r, enc, t, l, r.bxb, brb, ner)
+        } else {
+            let bw_rt = router_rows_of(g_dev, t, l)
             var rka = moe_router_args(ner, dim, nr, 0l, c.moe_router_bias)
+            rka.woff = bw_rt.woff
             rka.norm_on = 1u
             rka.eps = c.norm_eps
-            enc_moe_router_n(enc, bw_rt, r.bx, r.bmoe_lg, norm_row(t, t.rms_ffn_off + l * dim), brb, rka, ner, nr)
-            enc_moe_select_rows(enc, c, r.bmoe_lg, r.bmoe_sel, nr, ner, null)
-            enc_moe_gate_up_act(enc, t, l, nr, r.bxb, pan.mg, r.bmoe_sel, moe_args(self, r.k_dim, r.k_moe_nfe, 0u, 0u, hasb, false))
-            enc_moe_down_stream(enc, t, l, nr, pan.mg, r.bh12s, r.bmoe_lg, r.bmoe_sel, r.bx,
-                moe_args(self, r.k_moe_nfe, r.k_dim, 0u, r.k_moe_xs_dn, hasb, true), true)
+            enc_moe_router_half_n(enc, bw_rt.buf, r.bx, r.bmoe_lg, norm_row(t, t.rms_ffn_off + l * dim), brb, rka, ner, nr)
         }
+        enc_moe_select_rows(enc, c, r.bmoe_lg, r.bmoe_sel, nr, ner, null)
+        enc_moe_gate_up_act(enc, t, l, nr, r.bxb, pan.mg, r.bmoe_sel, moe_args(self, r.k_dim, r.k_moe_nfe, 0u, 0u, hasb, false))
+        enc_moe_down_stream(enc, t, l, nr, pan.mg, r.bh12s, r.bmoe_lg, r.bmoe_sel, r.bx,
+            moe_args(self, r.k_moe_nfe, r.k_dim, 0u, r.k_moe_xs_dn, hasb, true), true)
         r.xh_ok = false   //! the routed sum landed on the stream, the shared expert's rows in the shared panel, no twin
         r.fgh_ok = false
     }
@@ -2046,6 +2450,8 @@ def private encode_draft_step(t : Model; var r : StepRes; with_cls : bool = true
     r.cb = cb
 }
 
+let private DRAFT_UNSCORED = -1.0e30   //! a landed draft row's logit past the draft's cut
+
 // land the draft step: the draft-slab KV row back to the CPU cache, logits + mtp_h handoff
 // (the seam variant lands the KV row ONLY). NO watermark/dn-cursor touch — the draft rewrites
 // a row BELOW the watermark in its OWN slab and never runs the recurrent branch
@@ -2059,6 +2465,11 @@ def private finish_draft_step(t : Model; var s : Session; r : StepRes; seam : bo
             land_draft_row(t, s, r.pos, r.cap, r.koff, r.voff, reinterpret<uint8?>(metal_buffer_contents(g_arena)),
                 seam ? null : metal_buffer_contents(r.hc ? r.bhc_save : r.bxf),
                 (seam || r.blog_zero_copy != null) ? null : metal_buffer_contents(r.blog))
+        }
+        if (!seam && r.cls_rows < t.config.vocab_size) {   //! the rows past the draft's cut hold an earlier step's logits: no draft scored them
+            for (i in range64(r.cls_rows, t.config.vocab_size)) {
+                s.logits[i] = DRAFT_UNSCORED
+            }
         }
     } else {
         to_log(LOG_ERROR, "dasLLAMA metal MTP draft: dispatch failed ({cb_error_text(r.cb)})\n")   // nolint:PERF028,PERF026 — error path on a failed draft dispatch
@@ -2410,12 +2821,12 @@ def private enc_dn_proj_rows(r : StepRes; t : Model; enc : MetalComputeEncoder?;
     let di = c.ssm_d_inner
     let nvh = c.ssm_dt_rank
     let nr = r.nrows
-    if (single && r.fat) {   //! the fat chain: qkv, z and [beta | alpha] one dispatch over bx normed in its prologue
+    if (r.fat && (single || nr == 2l)) {   //! the fat chain: qkv, z and [beta | alpha] one dispatch over bx normed in its prologue
         var segs : KqFatSeg[3]
-        segs[0] = kq_fat_seg(t, fmt_at(t.dnqkv_fmt, l), t.dnqkv_offs[l], cd, 0l)
-        segs[1] = kq_fat_seg(t, fmt_at(t.dngate_fmt, l), t.dngate_offs[l], di, 0l)
-        segs[2] = kq_fat_seg(t, fmt_at(t.dnbeta_fmt, l), t.dnbeta_offs[l], 2l * nvh, 0l)
-        enc_kq_fat_norm(enc, segs, 3, r.bx, dim, norm_row(t, t.rms_att_off + l * dim), c.norm_eps, r.bdn_qkv, r.bdn_z, r.bdn_b)
+        segs[0] = kq_fat_seg(t, fmt_at(t.dnqkv_fmt, l), t.dnqkv_offs[l], cd, 0l, cd)
+        segs[1] = kq_fat_seg(t, fmt_at(t.dngate_fmt, l), t.dngate_offs[l], di, 0l, di)
+        segs[2] = kq_fat_seg(t, fmt_at(t.dnbeta_fmt, l), t.dnbeta_offs[l], 2l * nvh, 0l, 2l * nvh)
+        enc_fat_norm_site(enc, segs, r.bx, dim, norm_row(t, t.rms_att_off + l * dim), c.norm_eps, r.bdn_qkv, r.bdn_z, r.bdn_b, nr)
         return
     }
     let tab = r.xh_ok && r.xt_ok   //! the norm that wrote bxb wrote its rows8 table beside the twin
@@ -2436,12 +2847,9 @@ def private enc_dn_proj_rows(r : StepRes; t : Model; enc : MetalComputeEncoder?;
 //! into bxb for the routed gather; its down rides the routed down's dispatch (`enc_moe_down_stream`)
 def private enc_shexp_fat(r : StepRes; t : Model; enc : MetalComputeEncoder?; l : int64) {
     let c = t.config
-    let nsh = c.n_ff_shexp
     let p1 = shexp_plane(t, l, 1)
     let p3 = shexp_plane(t, l, 3)
-    var sg = kq_fat_seg(t, p1.f, p1.off, nsh, 0l)
-    var su = kq_fat_seg(t, p3.f, p3.off, nsh, 0l)
-    enc_kq_fat_act(enc, sg, su, r.bx, c.dim, norm_row(t, t.rms_ffn_off + l * c.dim), c.norm_eps, r.bxb, r.bh12s)
+    enc_fat_act(r, t, enc, p1.f, p3.f, p1.off, p3.off, c.n_ff_shexp, norm_row(t, t.rms_ffn_off + l * c.dim), r.bh12s)
 }
 
 //! the shared expert over bxb into bxb2, each plane through its tag's site (two q8 gate/up planes keep the fused form); the
@@ -2492,9 +2900,8 @@ def private enc_shexp_site(r : StepRes; t : Model; enc : MetalComputeEncoder?; s
 def private enc_dn_out_rows(r : StepRes; t : Model; enc : MetalComputeEncoder?; l : int64; single : bool = false) {
     let dim = t.config.dim
     let di = t.config.ssm_d_inner
-    if (single && r.fat) {   //! the fat chain: the out projection adds onto the residual stream in its epilogue
-        var seg = kq_fat_seg(t, fmt_at(t.dnout_fmt, l), t.dnout_offs[l], dim, 0l)
-        enc_kq_fat_add(enc, seg, r.bdn_o, di, r.bx, r.bx)
+    if (r.fat && (single || r.nrows == 2l)) {   //! the fat chain: the out projection adds onto the residual stream
+        enc_fat_out(r, t, enc, fmt_at(t.dnout_fmt, l), t.dnout_offs[l], di, r.bdn_o)
         return
     }
     if (single && hc_dn_out_scatters(r, t, l)) {   //! the hyper-connection row: the out projection scatters into the streams in its epilogue
@@ -2604,19 +3011,21 @@ def private encode_verify_step(t : Model; var r : StepRes; dev_rows : MetalBuffe
     var brt = group_routes(t, r, nr)
     var cb = metal_new_command_buffer_unretained(g_queue)
     var enc = metal_new_compute_encoder(cb)
+    kprof_begin()   //! the per-kernel profile times the step's nodes alone, a stage after a stage
     if (dev_rows != null) {   //! the ids a pass committed ahead on the queue wrote: queue order and the tracked buffer order the read
         enc_embed_dev(enc, t, dev_rows, 0ul, r.bx, 0ul, nr, r.u_dim, r.u_embscale)
     }
     if (g_v_chain_on) {
         encode_draft_body(t, g_v_chain, enc, true)
-        enc_argmax(enc, g_v_chain.blog, g_v_chain.btok, g_v_chain.u_vocab)
+        enc_argmax_two_pass(enc, g_v_chain.blog, g_v_chain.btok, g_v_chain.u_cls)
         let xoff = uint64(dim * 4l)
         enc_embed_dev(enc, t, g_v_chain.btok, 0ul, r.bx, xoff, 1l, r.u_dim, r.u_embscale)
         enc_embed_dev(enc, t, g_v_chain.btok, 0ul, r.bcat, xoff, 1l, r.u_dim, r.u_embscale)
     }
+    kprof_stage(enc, "draft: ")
     if (r.hc) {   // the rows' embeds open the wide residual rows; the mixers stand at the seams
         enc_hc_init(enc, r.bx, r.bhc, hc_init_args(c, nr), nr * hc_dim(c))
-    } else {
+    } elif (!r.fat) {   //! the fat chain's first layer norms bx in its own prologue
         var bw_att0 = upload_region(unsafe(addr < void? >(t.fblob[t.rms_att_off])), uint64(dim * 4l))
         if (r.bxt != null) {
             enc_rms_bhxt(enc, r.bx, 0ul, bw_att0, r.bxb, r.u_dim, r.u_eps, r.bxh, r.bxt, r.bxs, nr)
@@ -2640,7 +3049,7 @@ def private encode_verify_step(t : Model; var r : StepRes; dev_rows : MetalBuffe
     }
     enc_cls_tail_rows(t, r, enc, t.rms_final_off, r.blog, nr)
     if (r.bvarg != null) {
-        enc_argmax_rows(enc, r.blog, r.bvarg, r.u_vocab, nr)
+        enc_argmax_two_pass(enc, r.blog, r.bvarg, r.u_vocab, nr)
         if (dev_accept) {
             invoke(g_v_accept.encode, enc, r.blog, r.bvarg, dev_rows, nr)
         }
@@ -2648,7 +3057,10 @@ def private encode_verify_step(t : Model; var r : StepRes; dev_rows : MetalBuffe
     enc_sel_tail(t, r, enc, r.blog, nr)
     if (r.hc) {
         enc_copy_row(enc, r.bhc, 0ul, r.bhc_save, 0ul, r.u_hcd_tot, nr * hc_dim(c))
+    } elif (r.bx_res != null) {
+        enc_copy_row(enc, r.bx, 0ul, r.bx_res, 0ul, r.u_res_tot, nr * c.dim)
     }
+    kprof_stage(enc, "verify: ")
     if (head) {
         enc_verify_head(t, r, enc, brt.buf, pdeep)
     }
@@ -2656,6 +3068,7 @@ def private encode_verify_step(t : Model; var r : StepRes; dev_rows : MetalBuffe
         enc_ple_ring_copy(enc, true)
         enc_commit_ple_rows(t, r, enc, 0l, nr)
     }
+    kprof_end(enc, "head warm: ")
     metal_end_encoding(enc)
     metal_release(enc)
     if (commit) {
@@ -2673,7 +3086,7 @@ def private enc_verify_head(t : Model; var r : StepRes; enc : MetalComputeEncode
     let c = t.config
     let dim = c.dim
     let nr = r.nrows
-    // the head's carry hiddens from committed history: a group's row 0 takes its saved pre-draft hidden (cat row nr + its index), row i the verify's post-norm row i-1
+    // the head's carry hiddens from committed history: a group's row 0 takes its saved pre-draft hidden (cat row nr + its index), row i the verify's post-norm row i-1 (its residual row where the head reads the pre-norm hidden)
     let rowb = uint64(dim * 4l)
     if (r.hc) {
         for (g in g_v_groups) {
@@ -2686,13 +3099,16 @@ def private enc_verify_head(t : Model; var r : StepRes; enc : MetalComputeEncode
             let g = g_v_groups[gi]
             enc_copy_row(enc, r.bcat, uint64(nr + gi) * rowb, r.bxb2, uint64(g.row0) * rowb, r.u_dim, dim)
             for (i in range64(1l, g.nr)) {
-                enc_copy_row(enc, r.bxf, uint64(g.row0 + i - 1l) * rowb, r.bxb2, uint64(g.row0 + i) * rowb, r.u_dim, dim)
+                enc_copy_row(enc, mtp_carry_pre(c) ? r.bx : r.bxf, uint64(g.row0 + i - 1l) * rowb, r.bxb2, uint64(g.row0 + i) * rowb, r.u_dim, dim)
             }
         }
     }
     enc_draft_head_rows(t, r, enc, r.bcat, nr)
     var dnw = 0l
+    let fat_was = r.fat   //! the head's block reads the prelude's normed rows on the seamed chain: its planes are the head file's own
+    r.fat = false
     encode_verify_layer(t, r, enc, brt, c.n_layers, pdeep, dnw)
+    r.fat = fat_was
 }
 
 //! the draft head's rows prelude: [enorm(embed) ; hnorm(carry)] -> eh_proj -> the trunk-shaped block's
@@ -2738,7 +3154,8 @@ def private enc_cls_tail_rows(t : Model; var r : StepRes; enc : MetalComputeEnco
             norm_rows(enc, single, r.bx, bwfin, r.bxf, r.u_dim, r.u_eps, nr)
         }
     }
-    site_rows(enc, t, single, cls_fmt_of(t), t.wcls_off, c.vocab_size, dim, r.bxf, bcls, r.u_dim, r.u_vocab, nr, bxh = twin ? r.bxh : null)
+    let cut = r.cls_rows > 0l && r.cls_rows < c.vocab_size   //! a draft step's rows under its cut: the lowest ids, the rows past them unscored
+    site_rows(enc, t, single, cls_fmt_of(t), t.wcls_off, cut ? r.cls_rows : c.vocab_size, dim, r.bxf, bcls, r.u_dim, cut ? r.u_cls : r.u_vocab, nr, bxh = twin ? r.bxh : null)
     if (r.cls_epi) {
         enc_cls_epi_rows(enc, bcls, r.bsupp, c.vocab_size, nr, c.final_logit_softcap, int64(r.bytes_supp / 4ul))
     }
@@ -2775,6 +3192,7 @@ def private verify_group_writeback(t : Model; var s : Session; r : StepRes; g : 
                 mirror_row_writeback(s, c.seq_len, l, kv_ring_row(g.pos + i, mirror_ring(t, l)), kv_phys_row(s, g.pos + i), rowb, lb, ab, g.koff, g.voff)
             }
         }
+        mirror_qsa_writeback(t, s, g.pos, g.pos + g.nr)
         s.mtp_logits_b |> ensure_length(g.nr * c.vocab_size)
         if (land_logits) {
             memcpy(addr < void? >(s.mtp_logits_b[0]), reinterpret<void?>(lg + g.row0 * vb), uint64(g.nr * vb))
@@ -2791,6 +3209,7 @@ def private encode_dn_replay(t : Model; var r : StepRes; gi : int64; nrun : int6
     let g = g_v_groups[gi]
     var cb = metal_new_command_buffer_unretained(g_queue)
     var enc = metal_new_compute_encoder(cb)
+    kprof_begin()
     //! the group's taped rows come back at row 0 of the planes: one group replays at a time
     dn_grp_clear()
     dn_grp_push(0l, nrun, g.dn_sbase, g.dn_salt, g.dn_cbase, g.dn_calt)
@@ -2835,6 +3254,7 @@ def private encode_dn_replay(t : Model; var r : StepRes; gi : int64; nrun : int6
         enc_ple_ring_copy(enc, false)
         enc_commit_ple_rows(t, r, enc, gi, nrun)
     }
+    kprof_end(enc, "replay: ")
     metal_end_encoding(enc)
     metal_release(enc)
     metal_commit(cb)
@@ -2875,18 +3295,17 @@ def mtp_mirror_short(s : Session; pos, k : int64) : bool {
     return mr.watermark < pos || mr.cap_rows < pos + k + 1l
 }
 
-//! one route entry per (layer, row): (k base, v base, cap, cnt) - the row at g.pos + i lands as row cnt - 1 of its stream's slab
-//! every group's rows' route entries (k base, v base, cap, position) per layer, the rows past the groups
-//! filled with row 0's; returns the pooled buffer and its byte size for the release
+//! every group's rows' route entries (k base, v base, cap, cnt) per layer - the row at g.pos + i lands as row cnt - 1 of its
+//! stream's slab, the bases route entries of the layer's slab - the rows past the groups filled with row 0's; returns the
+//! pooled buffer and its byte size for the release
 def private group_routes(t : Model; r : StepRes; nr : int64) : tuple<buf : MetalBuffer?; bytes : uint64> {
     let c = t.config
-    let esz = route_unit_bytes(r.kdt)   // nolint:LINT021 — divides uint64 arena offsets; only the quotient narrows
     g_vrt |> grow_resize((c.n_layers + c.n_layer_nextn) * 4l * nr)
     for (l in range64(c.n_layers + c.n_layer_nextn)) {
         for (g in g_v_groups) {
             //! each group's layer bases follow ITS mirror's cap - a deeper stream's slice is taller than group 0's
-            let lb = uint((g.koff + uint64(mirror_lbase(t, r.kdt, g.cap, l))) / esz)
-            let vb = uint((g.voff + uint64(mirror_lbase(t, r.kdt, g.cap, l))) / esz)
+            let lb = route_entry(g.koff + uint64(mirror_lbase(t, r.kdt, g.cap, l)))
+            let vb = route_entry(g.voff + uint64(mirror_lbase(t, r.kdt, g.cap, l)))
             for (i in range64(g.nr)) {
                 let e = (l * nr + g.row0 + i) * 4l
                 g_vrt[e] = lb
@@ -3020,7 +3439,7 @@ def private enc_sel_tail(t : Model; var r : StepRes; enc : MetalComputeEncoder?;
     r.sel_rows = 0l
     return if (!g_msel_ask || g_msel_ask_rows != nrows)
     g_msel_ask = false
-    var ka = GkClsSelArgs(vocab = uint(t.config.vocab_size))
+    var ka = GkClsSelArgs(vocab = uint(r.cls_rows > 0l ? r.cls_rows : t.config.vocab_size))   //! a draft step's selection reads the rows under its cut
     if (nrows == 1l) {   //! the single row alternates its slot: the chained step's tail lands while the host still reads this step's row
         ka.row0 = uint(g_msel_slot_next)
         r.sel_slot = g_msel_slot_next
@@ -3142,6 +3561,10 @@ def private mtp_verify_release_register {
     register_session_release_listener(@@mtp_verify_released)
 }
 
+//! the cold reason that stands for a stream's whole life, said once a process at warning level
+let private COLD_SHAPE = "the verify declines the model's shape or the session's codec"
+var private g_cold_said : table<string>
+
 [arch(at="../ARCHITECTURE_GPU_MTP.md#mtp-round-one-join")]
 def private metal_mtp_cold_why(t : Model; s : Session; pos, k : int64) : string {
     let c = t.config
@@ -3149,7 +3572,7 @@ def private metal_mtp_cold_why(t : Model; s : Session; pos, k : int64) : string 
     if (g_dev == null) {
         why = "no device"
     } elif (!metal_mtp_verify_ok(t, s)) {
-        why = "the verify declines the model's shape or the session's codec"
+        why = COLD_SHAPE
     } elif (c.recr_mask != 0ul && !dn_mirror_at(s.uid, pos)) {
         why = "the recurrent mirror does not stand at the round's position"   //! the verify scans the decode mirror's live region
     } elif (!key_exists(g_mirrors, s.uid)) {
@@ -3160,9 +3583,11 @@ def private metal_mtp_cold_why(t : Model; s : Session; pos, k : int64) : string 
             why = "the mirror's watermark sits below the round"
         } elif (kmr.cap_rows < pos + k + 1l) {
             why = "the slab holds fewer rows than the round's"
-        } elif (!mirror_slice_in_reach(s.uid)) {
-            why = "the route table does not reach the slab"
         }
+    }
+    if (why == COLD_SHAPE && !key_exists(g_cold_said, why)) {
+        g_cold_said |> insert(why)
+        to_log(LOG_WARNING, "dasLLAMA metal: a stream's speculative rounds run as plain steps - {why} (said once)\n")
     }
     if (!empty(why) && g_env_mtp_debug == "cold") {
         let dnp = c.recr_mask != 0ul && key_exists(g_dn_mirrors, s.uid) ? g_dn_mirrors[s.uid].pos : -1l
@@ -3179,6 +3604,7 @@ var private g_v_chain_row = 0l
 var private g_v_dev_rows : MetalBuffer?   //! the next verify's row ids on the device ([n] uint, the anchor at 0); null = the host's
 var private g_v_dev_rows_t0 = 0l          //! ... armed at
 var private g_v_dev_accept = false        //! ... and its greedy accept lands on the device
+var private g_v_dev_live : MetalBuffer?   //! ... and its live rows' word (a block drafter's kept depth); null = every row
 
 //! A block drafter's device accept: `encode` puts it on the verify's encoder after the rows' picks (`bvarg`) over their logits
 //! (`blog`) and the device row ids (`ids`), landing [the count, the next anchor, every row's pick] in `words` and the committed
@@ -3227,7 +3653,8 @@ def metal_verify_split : MetalVerifySplit => g_v_split
 //! the next verify embeds its rows off the ids in `ids`, which a command buffer committed ahead of it on the queue writes (a block
 //! drafter's pass with its selector), and with `accept` lands the registered device accept where the round asks a greedy one;
 //! null = the host's token list again
-def metal_verify_rows_on_device(var ids : MetalBuffer?; accept : bool = false; late : bool = false) {
+def metal_verify_rows_on_device(var ids : MetalBuffer?; accept : bool = false; late : bool = false; var live : MetalBuffer? = null) {
+    g_v_dev_live = ids != null ? live : null
     g_v_dev_rows = ids
     g_v_dev_rows_t0 = ref_time_ticks()
     g_v_dev_accept = accept && ids != null
@@ -3352,12 +3779,28 @@ def private verify_late_commit(t : Model; var s : Session; var r : StepRes; n, p
     g_v_late_rounds++
 }
 
+//! a slice about to grow: no step in flight writes it
+[cold_path]
+def private slice_grow_quiesce() {
+    finish_pending_step()
+}
+
+//! room in `s`'s slice for the verify's `n` rows from `pos`: a slice short of them grows first, the host's rows taken up again;
+//! `ok` false where it cannot
+[cold_path]   //! the fast return aside, a slice's rebuild
+def private verify_room(t : Model; var s : Session; n, pos : int64) : tuple<ok : bool; grown : bool> {
+    return (ok = true, grown = false) if (g_mirrors[s.uid].cap_rows >= pos + n)
+    return (ok = mirror_prepare_rows(t, s, pos, pos + n).ok, grown = true)
+}
+
 [hot_path, arch(at="../ARCHITECTURE_GPU_MTP.md#mtp-round-one-join"), arch(at="../ARCHITECTURE_GPU_MTP.md#mtp-verify-draft-warm")]   //! per round
 def private metal_mtp_verify_seat(t : Model; var s : Session; toks : array<int64>; n, pos : int64; pick_only : bool) : bool {   // nolint:STYLE038 — the verify's prep, tape, poke, encode and join share the step's locals
     let c = t.config
     let ts_seat = ref_time_ticks()
     var dev_rows = g_v_dev_rows
     g_v_dev_rows = null
+    var dev_live = g_v_dev_live
+    g_v_dev_live = null
     let dev_accept = g_v_dev_accept && dev_rows != null && g_v_accept_set && mtp_seat_accept_asked()
     g_v_dev_accept = false
     let late = g_v_dev_late && dev_rows != null
@@ -3373,7 +3816,12 @@ def private metal_mtp_verify_seat(t : Model; var s : Session; toks : array<int64
         chain_draft_drop()
         return false
     }
-    if (g_v_chain_on && (n != 2l || g_v_chain.arena_epoch != g_arena_epoch)) {   //! a parked draft whose arena moved under the verify's acquire holds stale offsets
+    let room = verify_room(t, s, n, pos)
+    if (!room.ok) {
+        chain_draft_drop()
+        return false
+    }
+    if (g_v_chain_on && (room.grown || n != 2l || g_v_chain.arena_epoch != g_arena_epoch)) {   //! a parked draft whose arena moved under the verify's acquire holds stale offsets
         chain_draft_slow(t, s)
     }
     let ts_prep = prof_ticks()
@@ -3435,6 +3883,7 @@ def private metal_mtp_verify_seat(t : Model; var s : Session; toks : array<int64
     let ts_enc = prof_ticks()
     let ts_enc_us = ref_time_ticks()
     let ple_tail = ple_tail_armed(s, r)
+    r.blive = dev_rows != null ? dev_live : null   //! the experts read the round's kept depth: the rows past it take none
     encode_verify_step(t, r, dev_rows, head, dev_accept, !late, ple_tail)
     if (late) {
         verify_late_commit(t, s, r, n, pos)
@@ -3523,7 +3972,7 @@ def private verify_land_rows(t : Model; var s : Session; r : StepRes; row0, n, p
     let hd = mtp_h_dim(c)
     s.mtp_hrows |> overwrite_resize(n * hd)
     unsafe {
-        memcpy(addr<void?>(s.mtp_hrows[0]), reinterpret<void?>(reinterpret<uint8?>(metal_buffer_contents(r.hc ? r.bhc_save : r.bxf)) + uint64(row0 * hd * 4l)),
+        memcpy(addr<void?>(s.mtp_hrows[0]), reinterpret<void?>(reinterpret<uint8?>(metal_buffer_contents(r.hc ? r.bhc_save : (r.bx_res != null ? r.bx_res : r.bxf))) + uint64(row0 * hd * 4l)),
             uint64(n * hd * 4l))
     }
     land_block_capture_rows(s, r.bcap, r.nrows, row0, n, pos, c.dim)
@@ -3552,7 +4001,7 @@ def public metal_mtp_verify_groups(t : Model; var sessions : array<Session?>; po
     let ng = long_length(sessions)
     return false if (g_dev == null || ng < 1l || n < 2l || n > MTP_MAX_ROWS || ng * n > max(MTP_MAX_ROWS, metal_verify_pass_rows()))
     for (i in range64(ng)) {
-        return false if (!key_exists(g_mirrors, sessions[i].uid) || !metal_mtp_verify_ok(t, *sessions[i])
+        return false if (!key_exists(g_mirrors, sessions[i].uid) || g_mirrors[sessions[i].uid].cap_rows < pos[i] + n || !metal_mtp_verify_ok(t, *sessions[i])
             || sessions[i].kv_dtype_k != sessions[0].kv_dtype_k || c.recr_mask != 0ul && !dn_mirror_at(sessions[i].uid, pos[i]))
     }
     g_v_dev_rows = null
@@ -3576,6 +4025,7 @@ def public metal_mtp_verify_groups(t : Model; var sessions : array<Session?>; po
     }
     let mr0 = g_mirrors[sessions[0].uid]
     let total = ng * n
+    qsa_rows_of_groups()
     var r = acquire_step(t, *sessions[0], pos[0] + 1l, mr0.koff, mr0.voff, mr0.cap_rows, [nrows = total, deepest = deepest + 1l, streams = ng])
     var refused = !r.gpu_logits
     if (!refused) {
@@ -3721,9 +4171,10 @@ def private metal_block_embed_rows(t : Model; toks : array<int64>; var dst : arr
 }
 
 //! the trunk's classifier over `n` normed rows (`bx`, [n][dim]) into `blog` ([n][vocab]) on an open encoder: the block drafter's
-//! draft rows, on the device pass or landed from the CPU one
-def enc_block_cls_rows(enc : MetalComputeEncoder?; t : Model; bx, blog, u_dim, u_vocab : MetalBuffer?; n : int64) {
-    site_rows(enc, t, n == 1l, cls_fmt_of(t), t.wcls_off, t.config.vocab_size, t.config.dim, bx, blog, u_dim, u_vocab, n, pair = true)
+//! draft rows, on the device pass or landed from the CPU one. Under `rows` (0 = the vocabulary) the plane's lowest `rows` ids
+//! alone are scored, `u_vocab` holding that count and `blog` rows of it - a pass's draft cut (`metal_draft_rows`)
+def enc_block_cls_rows(enc : MetalComputeEncoder?; t : Model; bx, blog, u_dim, u_vocab : MetalBuffer?; n : int64; rows : int64 = 0l) {
+    site_rows(enc, t, n == 1l, cls_fmt_of(t), t.wcls_off, rows > 0l ? rows : t.config.vocab_size, t.config.dim, bx, blog, u_dim, u_vocab, n, pair = true)
 }
 
 //! the block drafter's classifier: the trunk's output plane over `n` normed rows (`rows`, [n][dim]) into logits ([n][vocab])
@@ -3920,7 +4371,7 @@ def private encode_step(t : Model; var r : StepRes; commit_now : bool; var prev_
         if (r.spec_draw) {
             enc_sel_draw(enc, g_msel_hdr, g_msel_ids, g_msel_vals, r.brng, r.btok, r.draw_args)
         } else {
-            enc_argmax(enc, prev_blog, r.btok, r.u_vocab)
+            enc_argmax_two_pass(enc, prev_blog, r.btok, r.u_vocab)
         }
         enc_embed_dev(enc, t, r.btok, 0ul, r.bx, 0ul, 1l, r.u_dim, r.u_embscale)
         if (r.ple_dev) {
@@ -3950,7 +4401,7 @@ def private encode_step(t : Model; var r : StepRes; commit_now : bool; var prev_
     if (r.gpu_logits) {
         encode_cls_tail(t, r, enc, t.rms_final_off)
         if (r.pick_ask) {
-            enc_argmax(enc, r.blog_zero_copy != null ? r.blog_zero_copy : r.blog, r.bpick, r.u_vocab)
+            enc_argmax_two_pass(enc, r.blog_zero_copy != null ? r.blog_zero_copy : r.blog, r.bpick, r.u_vocab)
         }
     }
     if (conc) {
@@ -4003,6 +4454,7 @@ def private finish_step(t : Model; var s : Session; r : StepRes) : bool {
                 let lb = mirror_lbase(t, s.kv_dtype_k, cap, l)
                 mirror_row_writeback(s, c.seq_len, l, kv_ring_row(pos, mirror_ring(t, l)), prow, rowb, lb, ab, r.koff, r.voff)
             }
+            mirror_qsa_writeback(t, s, pos, pos + 1l)
             let pick = r.pick_ask && s.pick_asked
             if (r.gpu_logits && r.blog_zero_copy == null && !pick) {   // zero-copy steps: the GPU already wrote s.logits
                 memcpy(addr < void? >(s.logits[0]), metal_buffer_contents(r.blog), r.bytes_log)
@@ -4016,7 +4468,8 @@ def private finish_step(t : Model; var s : Session; r : StepRes) : bool {
             if (r.hc) {   // the draft head's carry is the wide residual before the head mixer
                 stash_mtp_carry(s, metal_buffer_contents(r.bhc), r.bytes_hcd, r.pos + 1l)
             } else {
-                stash_mtp_carry(s, metal_buffer_contents(g_mtp_carry_pre && c.n_layer_nextn <= 0l ? r.bx : r.bxf), r.bytes_x, r.pos + 1l)
+                let pre = c.n_layer_nextn > 0l ? mtp_carry_pre(c) : g_mtp_carry_pre
+                stash_mtp_carry(s, metal_buffer_contents(pre ? r.bx : r.bxf), r.bytes_x, r.pos + 1l)
             }
         }
         if (r.gpu_logits) {
@@ -4099,13 +4552,30 @@ def private release_step(var r : StepRes) {   // nolint:STYLE037,STYLE038 — fl
     }
     if (r.gpu_logits) {
         pool_release(g_pool, r.bxf, r.bytes_x)
+        if (r.bx_res != null) {
+            pool_release(g_pool, r.bx_res, r.bytes_x)
+            pool_release(g_upool, r.u_res_tot, 4ul)
+        }
         if (r.blog != null) {   // blog_zero_copy steps have no staging; blog_zero_copy itself is registry-owned
             pool_release(g_pool, r.blog, r.bytes_log)
         }
+        if (r.u_cls != r.u_vocab) {
+            pool_release(g_upool, r.u_cls, 4ul)
+        }
         pool_release(g_upool, r.u_vocab, 4ul)
+    }
+    if (r.qsa) {
+        pool_release(g_pool, r.bqy, r.bytes_qy)
+    }
+    if (r.qsa_picked) {
+        pool_release(g_pool, r.bqsc, r.bytes_qsc)
+        pool_release(g_pool, r.bqlst, r.bytes_qlst)
     }
     if (r.attn_d) {
         pool_release(g_pool, r.bpart, r.bytes_part)
+        if (r.bqh != null) {
+            pool_release(g_pool, r.bqh, r.bytes_qh)
+        }
         if (!r.verify) {   //! the verify's route table is its group's, released with it
             pool_release(g_upool, r.brt, ROUTE_ROW_BYTES)
         }
@@ -4163,6 +4633,7 @@ def private release_step(var r : StepRes) {   // nolint:STYLE037,STYLE038 — fl
         pool_release(g_pool, r.bmoe_sel, r.bytes_moe_sel)
         pool_release(g_pool, r.bmoe_dn, r.bytes_moe_dn)
         pool_release(g_upool, r.u_moe_ne, 4ul)
+        pool_release(g_upool, r.u_moe_ner, 4ul)
         pool_release(g_upool, r.u_moe_k, 4ul)
         pool_release(g_upool, r.u_moe_nfe, 4ul)
         pool_release(g_upool, r.u_moe_knfe, 4ul)
@@ -4435,7 +4906,7 @@ def metal_decode_forward(t : Model; var s : Session; token, pos : int64) : bool 
     residency_flush()   // pin/commit before the step's submission (the post-CPU-window slack)
     if (!(g_pre.valid && g_pre.uid == s.uid && g_pre.pos == pos &&
             g_pre.kdt == s.kv_dtype_k && g_pre.s16 == t.wscale_f16 &&
-            g_pre.arena_epoch == g_arena_epoch && g_pre.reach == get_metal_mirror_reach_probe_() &&
+            g_pre.arena_epoch == g_arena_epoch &&
             (!g_pre.dn || (g_pre.dn_epoch == g_dn_pool_epoch && dn_mirror_cur_at(s.uid, pos) == g_pre.dn_rd)))) {
         discard_pre()
         return metal_decode_slow(t, s, token, pos)
@@ -5008,9 +5479,6 @@ def private batch_step_land(t : Model; ws : BatchWorkspace; var sessions : array
 //! `maxcnt` is the deepest row's count; `ok = false` is a failed reserve or prepare - the caller chooses between declining and standing down.
 [arch(at="../ARCHITECTURE_GPU_MTP.md#mtp-round-one-join")]
 def batch_rows_prepare(t : Model; ws : BatchWorkspace; var sessions : array<Session?>; nrows, poff : int64) : tuple<ok : bool; maxcnt : int64> {
-    let kdt = ws.scr.kv_dtype_k
-    let blockc = kdt == KVDtype.q8_0 || kdt == KVDtype.tq4   // block codec: the row table carries byte offsets
-    let esz = kdt == KVDtype.f16 ? 2l : 4l
     // reserve the whole step's arena demand BEFORE pinning — growth is a release-all rebuild
     // and cannot run once the batch's rows are pinned (the readiness check above already
     // finished any in-flight step when a session needs a new slice)
@@ -5043,22 +5511,28 @@ def batch_rows_prepare(t : Model; ws : BatchWorkspace; var sessions : array<Sess
         for (i in range64(nrows)) {
             var sp = sessions[i]
             if (g_b_grp_nr[i] > 0l) {
-                mir_same = mirror_prepare(t, *sp, ws.positions[i] + poff)
+                let room = ws.positions[i + g_b_grp_nr[i] - 1l] + poff + 1l   //! the group's last row
+                if (key_exists(g_mirrors, sp.uid) && g_mirrors[sp.uid].cap_rows < room) {
+                    slice_grow_quiesce()
+                }
+                mir_same = mirror_prepare_rows(t, *sp, ws.positions[i] + poff, room)
             }
             let mir = mir_same
-            if (!mir.ok || !mirror_slice_in_reach(sp.uid)) {   //! a slice past the row table's reach takes the empty-arena retry too
+            if (!mir.ok) {
                 rows_ok = false
                 break
             }
             g_b_koffs[i] = mir.koff
             g_b_voffs[i] = mir.voff
             g_b_caps[i] = mir.cap
+        }
+        for (i in range64(nrows)) {
+            break if (!rows_ok)
             let cnt = ws.positions[i] + poff + 1l
             maxcnt = max(maxcnt, cnt)
-            //! block codecs address in bytes, scalar mirrors in elements; every row's slice lies in the uint32 reach (checked above)
-            g_b_rte[i * 4l] = uint(blockc ? mir.koff : mir.koff / uint64(esz))
-            g_b_rte[i * 4l + 1l] = uint(blockc ? mir.voff : mir.voff / uint64(esz))
-            g_b_rte[i * 4l + 2l] = uint(mir.cap)
+            g_b_rte[i * 4l] = route_entry(g_b_koffs[i])
+            g_b_rte[i * 4l + 1l] = route_entry(g_b_voffs[i])
+            g_b_rte[i * 4l + 2l] = uint(g_b_caps[i])
             g_b_rte[i * 4l + 3l] = uint(cnt)
         }
         if (rows_ok) {
@@ -5478,6 +5952,7 @@ def batch_step_build(t : Model; ws : BatchWorkspace; var sessions : array<Sessio
     var btoks = row_tok != null ? row_tok : g_b_same_toks
     // MoE per-step uniforms (the expert twins' stride set; see enc_moe_gemv)
     var u_moe_ne = moe ? uniform_u32(uint(c.n_expert)) : null
+    var u_moe_ner = moe ? uniform_u32(uint(router_plane_rows(c))) : null
     var u_moe_nsh = nsh > 0l ? uniform_u32(uint(nsh)) : null
     var u_moe_shtot = nsh > 0l ? uniform_u32(uint(nrows * nsh)) : null
     var u_moe_k = moe ? uniform_u32(uint(c.n_expert_used)) : null
@@ -5606,7 +6081,7 @@ def batch_step_build(t : Model; ws : BatchWorkspace; var sessions : array<Sessio
         u_dim = u_dim, u_qd = u_qd, u_kvd = u_kvd, u_qkvd = u_qkvd, u_hidden = u_hidden, u_hs = u_hs, u_eps = u_eps,
         u_zero32 = u_zero32, u_one32 = u_one32, u_total_dim = u_total_dim, u_total_h = u_total_h,
         u_hs_sw = u_hs_sw, u_kvd_sw = u_kvd_sw, u_qd_sw = u_qd_sw, u_qkvd_sw = u_qkvd_sw,
-        u_moe_ne = u_moe_ne, u_moe_k = u_moe_k, u_moe_nfe = u_moe_nfe, u_moe_knfe = u_moe_knfe, u_moe_ss = u_moe_ss, u_moe_nsh = u_moe_nsh, u_moe_shtot = u_moe_shtot,
+        u_moe_ne = u_moe_ne, u_moe_ner = u_moe_ner, u_moe_k = u_moe_k, u_moe_nfe = u_moe_nfe, u_moe_knfe = u_moe_knfe, u_moe_ss = u_moe_ss, u_moe_nsh = u_moe_nsh, u_moe_shtot = u_moe_shtot,
         u_moe_kdim = u_moe_kdim, u_moe_tot = u_moe_tot, u_moe_eblk = u_moe_eblk, u_moe_esb = u_moe_esb,
         u_moe_xs_dn = u_moe_xs_dn, u_moe_invd = u_moe_invd, u_moe_gmode = u_moe_gmode,
         k_dim = k_dim, k_qd = uint(qd), k_kvd = uint(kv_dim), k_qkvd = uint(qkvd), k_hs = uint(head_size), k_nh = uint(n_heads),
@@ -5621,6 +6096,11 @@ def batch_step_build(t : Model; ws : BatchWorkspace; var sessions : array<Sessio
         k_rot = uint(max(c.rope_dim, 0l)),
         k_moe_nfe = k_moe_nfe, k_moe_eblk = k_moe_eblk, k_moe_esb = k_moe_esb, k_moe_ss = k_moe_ss, k_moe_xs_dn = k_moe_xs_dn,
         k_moe_knfe = k_moe_knfe, k_moe_kdim = k_moe_kdim, k_moe_gmode = k_moe_gmode)
+    r.qsa = qsa_rows_of_batch(ws, sessions, nrows, poff)
+    r.qsa_multi = true
+    qsa_step_bufs(t, r, maxcnt - nrows, nrows)
+    L.qsa_model = r.qsa ? unsafe(addr(t)) : null
+    qsa_census_add(MetalQsaStep.batch, mirror_qsa_planes(sessions[0].uid).on, maxcnt > qsa_dense_rows(c), r)
     var le = BatchLayerEnc(r = unsafe(addr(r)))
     var dnli = 0l
     let tiled_was = g_rows_tiled
@@ -5670,7 +6150,7 @@ def batch_step_build(t : Model; ws : BatchWorkspace; var sessions : array<Sessio
         if (same) {
             let bytes_arg = uint64(max(nrows, 16l) * 4l)
             var bvarg = pool_acquire(g_pool, g_dev, bytes_arg)
-            enc_argmax_rows(enc, blog, bvarg, u_vocab, nrows)
+            enc_argmax_two_pass(enc, blog, bvarg, u_vocab, nrows)
             L.bvarg = bvarg
             L.pooled |> push((buf = bvarg, size = bytes_arg))
         }
@@ -5717,6 +6197,14 @@ def batch_step_build(t : Model; ws : BatchWorkspace; var sessions : array<Sessio
     if (use_attn_d || chunked) {
         L.pooled |> push((buf = bpart, size = bytes_part))
     }
+    if (r.qsa) {
+        L.pooled |> push((buf = r.bqy, size = r.bytes_qy))
+    }
+    if (r.qsa_picked) {
+        L.pooled |> push((buf = r.bqsc, size = r.bytes_qsc))   // nolint:STYLE012
+        L.pooled |> push((buf = r.bqlst, size = r.bytes_qlst))
+        L.pooled |> push((buf = r.bqh, size = r.bytes_qh))
+    }
     if (bytes_sk > 0ul) {
         L.pooled |> push((buf = bpsk, size = bytes_sk))
     }
@@ -5728,6 +6216,7 @@ def batch_step_build(t : Model; ws : BatchWorkspace; var sessions : array<Sessio
             L.pooled |> push((buf = bhs, size = bytes_h))
         }
         L.upooled |> push((buf = u_moe_ne, size = 4ul))   // nolint:STYLE012
+        L.upooled |> push((buf = u_moe_ner, size = 4ul))
         L.upooled |> push((buf = u_moe_k, size = 4ul))
         L.upooled |> push((buf = u_moe_nfe, size = 4ul))
         L.upooled |> push((buf = u_moe_eblk, size = 4ul))
@@ -5874,7 +6363,8 @@ def batch_step_build(t : Model; ws : BatchWorkspace; var sessions : array<Sessio
     }
     //! a plain step on a NextN-headed (or carry-armed) model lands each row's post-norm hidden into its session's `mtp_h`, so the stream's next speculative round starts warm - the same-slab verify lands the rows into `mtp_hrows` instead
     let carry = same || c.n_layer_nextn > 0l || g_mtp_carry_hidden
-    L.bxf = carry && gpu_logits ? (hc ? bhc : (g_mtp_carry_pre && c.n_layer_nextn <= 0l ? bx : bxf)) : null   //! a hyper-connection model's carry is the wide residual row before the head mixer
+    let carry_pre = c.n_layer_nextn > 0l ? mtp_carry_pre(c) : g_mtp_carry_pre
+    L.bxf = carry && gpu_logits ? (hc ? bhc : (carry_pre ? bx : bxf)) : null   //! a hyper-connection model's carry is the wide residual row before the head mixer
     L.bxf_bytes = L.bxf != null ? nrows * (hc ? hcd : dim) * 4l : 0l
     L.xb = null   // the CPU-classifier tail's x_b writeback is the forward's to arm (sync-only; the pre rail needs GPU logits)
     L.sessions |> clear()
@@ -5961,6 +6451,22 @@ def public set_metal_attn_tile_far(keys : int64) {
 }
 
 def public get_metal_attn_tile_far() : int64 => g_attn_tile_far
+
+var private g_attn_all_rows = -1l   //! the all-queries form's row floor as set (`set_metal_attn_all_rows`); under 0, the knob's
+
+//! Test and race lever: the rows from which a one-stream step past the tile form's far count attends on the all-queries form
+//! (0 = never, under 0 = `DASLLAMA_METAL_ATTN_ALL`'s floor)
+[arch(at="../ARCHITECTURE_GPU_BATCH.md#metal-attn-all")]
+def public set_metal_attn_all_rows(rows : int64) {
+    g_attn_all_rows = rows
+    discard_pre()         // a step encoded under the other form would serve it one step late
+    discard_batch_pre()
+    return if (rows < 0l)
+    let what = rows == 0l ? "never takes the all-queries form" : "takes the all-queries form from {rows} rows"
+    to_log(LOG_WARNING, "dasLLAMA metal decode: a one-stream step's attention {what}, as asked (set_metal_attn_all_rows; a negative count restores DASLLAMA_METAL_ATTN_ALL's floor)\n")
+}
+
+def public get_metal_attn_all_rows() : int64 => g_attn_all_rows
 
 [cold_path]   // one-time env resolution for the batched decode knobs; the caller tests one global
 def private load_batch_knobs() {

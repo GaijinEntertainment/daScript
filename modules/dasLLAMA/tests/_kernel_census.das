@@ -553,26 +553,31 @@ let private CENSUS_NEVER_DISPATCHED <- [
     "metal_moe_mulmm_iq3s",
     "metal_moe_mulmm_iq2xs",
     // the affine members' (mlx4 / mlx8 / mlx4b / mlx8b) forms no
-    // cell of the run dispatches: the bare `metal_kq_gemv_mlx`
-    // entry, the B4/B8 small-batch stamps, the dev-W pass, the dense
-    // tensor twins under their kq_mulmm_<member> crowns and their
-    // 16-row split, and the routed forms (the expert-indexed GEMV,
-    // the routed base tile and its twins). The run's dense affine
-    // cells (the metal-mlx8 / metal-mlx4 arms of
-    // test_mlx_snapshot.das, the batch-per32 arm of
-    // `_metal_decode_cells.das`) step no batch past two rows and bake
-    // no dev-W image; their prefill arms pin kq_mulmm_mlx4 / _mlx8
-    // and serve a twin of the member (`_mlx_cells.das`), so the bare
+    // cell of the run dispatches: the four-column small-batch
+    // stamps, the dense tensor twins under their
+    // kq_mulmm_<member> crowns and their 16-row split, and the
+    // expert-indexed GEMV. The run's dense affine cells (the
+    // metal-mlx8 / metal-mlx4 arms of test_mlx_snapshot.das, the
+    // batch-per32 arm of `_metal_decode_cells.das`) pin
+    // kq_mulmm_mlx4 / _mlx8 in their prefill arms and serve a twin
+    // of the member (`_mlx_cells.das`), so the bare
     // `MetalKqMulMmMlx4T` / `Mlx8T` prefixes are no entries, and a
     // 40-row window reaches none of the 128-row twins. The routed
-    // forms' carrier is the 35B-A3B snapshot (the metal-35b arm,
-    // large tier). The model-free coverage is the affine rows of the
-    // per-32 gates in test_metal_prefill_kernels.das, embed_b32_gate
-    // in test_metal_misc_kernels.das and rows8_aff_gate in
+    // carrier of the run is the 35B-A3B pack's four-block cut (the
+    // metal-35b-cut arm), whose routed stacks ride the fused pair;
+    // its NextN head's three-row verify (the mtp-head-35b-mlx arm)
+    // takes the 8-bit router's four-column K-split stamp, so
+    // `MetalB32MvB4Mlx8bKs` is no entry; its steps with the fused
+    // chain off take the 4-bit wide expert GEMV, so
+    // `MetalMoeGemvMlx4bW` is none either.
+    // The model-free coverage is the affine rows of the per-32
+    // gates in test_metal_prefill_kernels.das, embed_b32_gate in
+    // test_metal_misc_kernels.das and rows8_aff_gate in
     // test_metal_gemm_kernels.das
-    "metal_kq_gemv_mlx", "metal_moe_gemv_mlx",
-    "MetalB32MvB4Mlx", "MetalB32MvB8Mlx",
-    "MetalKqDequantMlx", "metal_moe_mulmm_mlx", "MetalMoeMulMmMlx", "MetalMoeGemvMlx",
+    "metal_moe_gemv_mlx",
+    "MetalB32MvB4Mlx4", "MetalB32MvB4Mlx6b", "MetalB32MvB4Mlx8_", "MetalB32MvB4Mlx8Ks",
+    "MetalB32MvB4Mlx8b_",
+    "MetalMoeGemvMlx4W", "MetalMoeGemvMlx8W", "MetalMoeGemvMlx8bW",
     "MetalKqMulMmMlx4TH", "MetalKqMulMmMlx4TH128", "MetalKqMulMmMlx4THDb",
     "MetalKqMulMmMlx4THDb128",
     "MetalKqMulMmMlx8TH", "MetalKqMulMmMlx8TH128", "MetalKqMulMmMlx8THDb",
@@ -595,13 +600,10 @@ let private CENSUS_NEVER_DISPATCHED <- [
     "MetalKqMulMmMlx6bT", "MetalKqMulMmMlx6bTH", "MetalKqMulMmMlx6bTH128", "MetalKqMulMmMlx6bTHDb",
     "MetalKqMulMmMlx6bTHDb128",
     "MetalKqMulMmMlx6bTHSk16_metal_kq_mulmm_db", "MetalKqMulMmMlx6bTSk16_metal_kq_mulmm_db",
-    // the fused mixer pair's affine arms and the routed pair's affine
-    // stamps: no cell of the run serves an affine mixer or an affine
-    // routed stack on the fused pair; the coverage is
-    // gemv_hcn_aff_gate / gemv_sg_lo_aff_gate in
-    // test_metal_misc_kernels.das and
-    // moe_fused_aff_gate in test_metal_gemv_kernels.das
-    "MetalGemvHcNMlx", "MetalGemvSgLoMlx", "metal_moe_down2_mlx", "MetalMoeGuMlx",
+    // the fused mixer pair's affine arms: no cell of the run serves
+    // an affine mixer; the coverage is gemv_hcn_aff_gate /
+    // gemv_sg_lo_aff_gate in test_metal_misc_kernels.das
+    "MetalGemvHcNMlx", "MetalGemvSgLoMlx",
     // the 16-deep router select stamp: it serves past 256 experts,
     // and no MoE model the run loads routes more than 256. Its
     // coverage is moe_select_gate's ne=512 and ne=300 cases in
@@ -625,6 +627,9 @@ let private CENSUS_NEVER_DISPATCHED <- [
     // test_metal_misc_kernels.das and the sigmoid leg of
     // dn_chain_gate in test_metal_prefill_kernels.das
     "metal_hc_norm", "MetalHcLo", "metal_hc_init", "metal_hc_mix", "metal_hc_combine",
+    // ... and the window ffn site's mixer storing the rows' f16
+    // twin: hc_twin_router_gate in test_metal_prefill_kernels.das
+    "metal_hc_mix_h",
     "metal_hc_stream_mean", "metal_ple_gate",
     "metal_ple_conv", "MetalDnGateSig",
     // ... and the single row's fused seams (the mixer's opening and

@@ -203,11 +203,11 @@ interior. The parameter declares it and the call site proves it:
   parameter does. (Writing through it in das additionally needs the handle non-const - `var o :
   T?` - because das flows the handle's const onto the dereference.)
 
-Tests (all repo root): `tests/msl/_msl_common.das` + `tests/msl/test_msl_functions.das`
-(signatures, forwarding, inline `addr` arguments, census), `tests/metal/test_metal_functions.das`
-(GPU advancing dot + threadgroup slab max vs a directly-computed expectation),
-`tests/msl/_fail_closed/_fc_ptr_space_{tg,dev}.das` and
-`tests/msl/_fail_closed/_fc_ptr_untraceable.das` (both mismatch directions + the untraceable
+`arena_step(member, units)` moves a buffer member `units` 32-byte steps on for its thread, the product in 64 bits: later indices and helpers count from there, a 32-bit entry reaching 128 GiB (GPU-only; `test_arena_step_gpu`).
+
+Tests (all repo root): `tests/msl/_msl_common.das` + `tests/msl/test_msl_functions.das` (signatures, forwarding, inline `addr` arguments, census),
+`tests/metal/test_metal_functions.das` (GPU advancing dot + threadgroup slab max vs a directly-computed expectation),
+`tests/msl/_fail_closed/_fc_ptr_space_{tg,dev}.das` and `tests/msl/_fail_closed/_fc_ptr_untraceable.das` (both mismatch directions + the untraceable
 case).
 
 ## 9. tmm2d staged-W threadgroup tiles {#tmm2d-staging}
@@ -257,26 +257,25 @@ operand is refused, since the pair exists for the native half x half path.
 
 ## 11. tmm2d register-left products {#tmm2d-register-left}
 
-The `rx` flavor hands `matmul2d` a LEFT operand the lanes fill from registers - a cooperative input tensor of half,
-`tmm2d_rx_left(acc, i, v)` an element a call - and a right operand that is a device half table of `n` rows, read
-`kk` deep a run (`tmm2d_rx_run(acc, koff)`, a slice at k offset `koff`), each run overwriting the product
-(`mode::multiply`), which the lanes read back by owned element (`tmm2d_rx_dest`, `tmm2d_rx_dest_valid`, the counts
-`tmm2d_rx_left_count` / `tmm2d_rx_dest_count`). Nothing is staged and no barrier runs: a weight that decodes to a few
-exact halves per lane goes straight from its bytes into the matrix unit, the form a small-M GEMM (the eight-row
-verify) takes, where a staged tile pays the threadgroup memory round trip for every weight.
+The `rx` flavor hands `matmul2d` a LEFT operand the lanes fill from registers - a cooperative input tensor of half, `tmm2d_rx_left(acc, i, v)` an element a call - and a right operand that is a device half table of `n` rows, read
+`kk` deep a run (`tmm2d_rx_run(acc, koff)`, a slice at k offset `koff`), each run overwriting the product (`mode::multiply`), which the lanes read back by owned element (`tmm2d_rx_dest`, `tmm2d_rx_dest_valid`, the counts
+`tmm2d_rx_left_count` / `tmm2d_rx_dest_count`). Nothing is staged and no barrier runs: a weight that decodes to a few exact halves per lane goes straight from its bytes into the matrix unit, the form a small-M GEMM (the eight-row
+verify) takes, where a staged tile pays the threadgroup memory round trip for every weight. The `rxp` begins (`tmm2d_rxp_begin`, `_nt` for a right operand in its natural layout - `kk` rows, each `n` wide -, `_tg` and `_tg_nt` for
+one in threadgroup memory) open the same product with no table bound: each `tmm2d_rxp_run(acc, b, ldb)` names its right operand by pointer and row stride, so a walk steps a plane's rows a run and one left operand serves every
+step.
 
-`tmm2d_rx_begin_i8` opens the same product over a LEFT operand of int8 elements, filled four signed bytes a word
-(`tmm2d_rx_left4(acc, i0, u)`, elements `i0` .. `i0 + 3`, lowest byte first): a code that is an exact small integer
-but whose product with its scale is not an exact half enters as the code, and the kernel applies the scale to the
-product. The two fills are each other's refusal - a half fill on an int8 product, or the reverse, is a shader
-error, since the packed word would land converted into elements of the other type.
+`tmm2d_rx_begin_i8` opens the same product over a LEFT operand of int8 elements, filled four signed bytes a word (`tmm2d_rx_left4(acc, i0, u)`, elements `i0` .. `i0 + 3`, lowest byte first): a code that is an exact small integer
+but whose product with its scale is not an exact half enters as the code, and the kernel applies the scale to the product. The two fills are each other's refusal - a half fill on an int8 product, or the reverse, is a shader error,
+since the packed word would land converted into elements of the other type.
 
-Which (row, k) a lane's left element `i` is, and which (row, column) its destination element, is the DEVICE's
-layout, not the API's: the index is `get_multidimensional_index`'s answer on that GPU, and another Apple generation
-answers differently. A kernel on this flavor assumes a layout, and the engine that dispatches it probes the layout on
-the box first and keeps the kernel off where the probe disagrees. The destination pads `n` to 16 columns; a lane's
-element in a pad column reads `tmm2d_rx_dest_valid` false. The CPU twins are inert - a kernel on this flavor is
-GPU-only, its oracle a plain CPU product.
+`tmm2d_dt_begin` opens a product with no register operand: each `tmm2d_dt_run(acc, a, lda, b, ldb)` names a LEFT device half table of `m` rows and a right tile in threadgroup memory in the weight layout, and overwrites the product
+- a tile the threadgroup staged once, scored against rows that never leave device memory. `tmm2d_rr_begin` opens one whose operands are BOTH registers: the left filled by `tmm2d_rx_left`, the right in its natural
+layout four halves a word off threadgroup memory (`tmm2d_rr_right4`), the destination loaded by element (`tmm2d_rr_dest_put`) and accumulated onto by `tmm2d_rr_run`. Both descriptors are relaxed, as every descriptor of the emitter is; over half operands and a float destination the products read the same bits relaxed or not on the M5 Max. The matrix unit takes two register operands
+only with a 32 among `m`, `n` and `kk`, which the begin checks. `tg_copy_half8` is the staging copy both lean on: eight device halves into a float16 threadgroup array as one 16-byte word.
+
+Which (row, k) a lane's left element `i` is, and which (row, column) its destination element, is the DEVICE's layout, not the API's: the index is `get_multidimensional_index`'s answer on that GPU, and another Apple generation
+answers differently. A kernel on this flavor assumes a layout, and the engine that dispatches it probes the layout on the box first and keeps the kernel off where the probe disagrees. The destination pads `n` to 16 columns; a
+lane's element in a pad column reads `tmm2d_rx_dest_valid` false. The CPU twins are inert - a kernel on this flavor is GPU-only, its oracle a plain CPU product.
 
 ## The q8 simdgroup block product {#sgmma-q8-blk2}
 

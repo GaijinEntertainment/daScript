@@ -22,6 +22,7 @@ The mint entry points, per home and carrier kind:
 | LLM | Vulkan, CUDA | `load_discrete_lane` -> `vk_mint_walk` (saved lane), `discrete_live` -> `gguf_live_walk` (not saved) | `vk_mint_gather_hook` -> `vk_mint_split_q8` / `layout_gather_dispatch` -> the `moe_gpu_gather_stack*` hooks |
 | Drafter | Vulkan, CUDA | the drafter's attach walk: `plan_w` (DFlash), `copy_planned` (Gemma assistant) | `dflash_dev_w`, `gemma_dev_w` |
 | Drafter | Metal | the DFlash plan's kq planes | `append_kq` -> `metal_kq_scale_land` |
+| Drafter | every home | a DFlash tensor its source stores as floats | `dflash_q8_blocks` |
 | Tower, TTS, translate | CPU | each family's staging (`stage_<family>`, run by `load_staged_image_src` / `load_through_image` only where no image maps), `stream_whisper_model`, GigaAM's `gg_mint` | the family repacks `cn_repack_all`, `pk_repack_all`, `g4a_repack_all`, `tw_repack` (`tower_compact_`, `q3a_cblob_compact`), `wm_repack`, `nmt_repack_q8`; the seat writers `tower_kq_seat_fill`, `kq_planes_seat`; `tower_read_gemm_q8_laid` (the vision block GEMMs, GigaAM's q8 GEMMs), `tower_quantize_q8_laid` (the padded FFN pairs) and `q8_matrix_seat` read into decode temps and lay the region once (`repack_q8q8_weight_from`) |
 | Tower, TTS, translate | discrete | each family's `*_bake` | `tower_bake_q8` -> `tower_dev_write_q8`, `tower_fc_bake`, `tts_part_bake` -> `ts_gather_member` -> `kq_gather_rows_dev` / `q8_gather_rows` |
 | Tower, TTS | Metal | each family's Metal stager | `ts_gather_member_metal`, `capture_q8`, `tw_kq_stage_member` |

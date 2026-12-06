@@ -192,7 +192,7 @@ def private layout_offsets(var t : Model) : LayoutSizes {   // nolint:STYLE037,S
         }
     }
     if (c.n_expert > 0l) {  // MoE: per-layer router matrices + shared-expert gate vectors - a discrete lane's halves, else fp32
-        if (t.router_f16) {
+        if (t.router_f16 || !empty(t.router_fmt)) {
             t.router_off = -1l
             t.shexp_gate_off = -1l
         } else {
@@ -340,6 +340,15 @@ def private layout_offsets(var t : Model) : LayoutSizes {   // nolint:STYLE037,S
             for (l in range64(layers)) { t.we2_offs |> push(l < c.n_layer_dense_lead ? -1l : kq_take(cur, fmt_at(t.we2_fmt, l), c.n_expert * ege)) }
             for (l in range64(layers)) { t.we3_offs |> push(l < c.n_layer_dense_lead ? -1l : kq_take(cur, fmt_at(t.we3_fmt, l), c.n_expert * ege)) }
         }
+        //! the router's slot in its own format's planes where the tags kept it (`router_kq`): a layer's rows, then its gate row
+        t.router_offs |> clear()
+        if (!empty(t.router_fmt)) {
+            t.router_offs |> reserve(layers)
+            for (l in range64(layers)) {
+                let f = fmt_at(t.router_fmt, l)
+                t.router_offs |> push(f == KqFmt.q8 ? -1l : kq_take(cur, f, router_plane_rows(c) * dim))
+            }
+        }
         if (c.n_ff_shexp > 0l) {
             let she = dim * c.n_ff_shexp
             let tq = shexp_reads_transcode(t) ? layers * she : 0l   //! no plane on q8: the transcode takes no room
@@ -442,8 +451,12 @@ def private layout_offsets(var t : Model) : LayoutSizes {   // nolint:STYLE037,S
                 t.idx_q_offs |> push(-1l); t.idx_k_offs |> push(-1l); t.idx_qn_offs |> push(-1l); t.idx_kn_offs |> push(-1l)
                 continue
             }
-            t.idx_q_offs |> push(fo); fo += dim * qw
-            t.idx_k_offs |> push(fo); fo += dim * hs
+            if (g_stream_want_blob) {   //! the Metal blob: the projection rows are the halves of `qsa16blob` alone
+                t.idx_q_offs |> push(-1l); t.idx_k_offs |> push(-1l)
+            } else {
+                t.idx_q_offs |> push(fo); fo += dim * qw
+                t.idx_k_offs |> push(fo); fo += dim * hs
+            }
             t.idx_qn_offs |> push(fo); fo += hs
             t.idx_kn_offs |> push(fo); fo += hs
         }
@@ -1888,6 +1901,26 @@ def private detect_kq_formats(var t : Model; m : GGUFMeta) {   // nolint:STYLE03
             any ||= t.wsh1_fmt[l] != KqFmt.q8 || t.wsh2_fmt[l] != KqFmt.q8 || t.wsh3_fmt[l] != KqFmt.q8
         }
     }
+    //! the router's tags on a Metal blob mint: a file that quantizes every routed layer's router - and its gate row alike - keeps
+    //! them in that format (`router_kq`); any other file's router is read as halves
+    if (t.config.n_expert > 0l && g_stream_want_blob) {
+        t.router_fmt |> reserve(layers)
+        t.router_fmt |> resize(layers)
+        var kept = true
+        for (l in range64(layers)) {
+            t.router_fmt[l] = KqFmt.q8
+            continue if (l < t.config.n_layer_dense_lead || gguf_find_tensor(m, "blk.{l}.ffn_gate_inp.weight") < 0)
+            let f = kq_tag(m, "blk.{l}.ffn_gate_inp.weight", t.config.dim)
+            let gate_alike = !router_gate_row(t.config) || kq_tag(m, "blk.{l}.ffn_gate_inp_shexp.weight", t.config.dim) == f
+            kept &&= f != KqFmt.q8 && gate_alike
+            t.router_fmt[l] = f
+        }
+        if (kept) {
+            any = true
+        } else {
+            delete t.router_fmt
+        }
+    }
     t.emb_fmt = kq_tag(m, "token_embd.weight", t.config.dim)
     any ||= t.emb_fmt != KqFmt.q8
     if (!t.config.shared_weights) {
@@ -2542,6 +2575,7 @@ def private load_gguf_parsed(var t : Model; m : GGUFMeta; bytes : array<uint8> |
             panic("dasLLAMA: {arch}.block_count = {layers + nextn_in} with nextn_predict_layers = {nextn_in} leaves no trunk layers")
         }
         t.config.n_layer_nextn = nextn
+        t.config.nextn_h_pre_norm = nextn > 0l && gguf_int_or(m, bytes, "{arch}.nextn_hidden_pre_norm", 0l) != 0l
         //! an embedding model names its pooling (Qwen3-Embedding: last); a chat model used as an embedder keeps the mean
         t.config.pooling = gguf_int_or(m, bytes, "{arch}.pooling_type", POOLING_MEAN)
         let embeds = mode == QuantMode.q8 && gguf_int_or(m, bytes, "{arch}.pooling_type", POOLING_NONE) != POOLING_NONE
@@ -3103,7 +3137,7 @@ def private load_gguf_parsed(var t : Model; m : GGUFMeta; bytes : array<uint8> |
         // gemma-4 E-series: keep per_layer_model_proj in its native BF16 — half the per-token
         // read; dot_bf16's widen is the exact bit shift, so the values match the fp32 expand
         t.ple_model_f16 = has_ple(t.config) && discrete_lane_mints()
-        t.router_f16 = t.config.n_expert > 0l && discrete_lane_mints()
+        t.router_f16 = t.config.n_expert > 0l && empty(t.router_fmt) && (discrete_lane_mints() || g_stream_want_blob)
         t.ple_model_bf16 = (has_ple(t.config) && !t.ple_model_f16
             && gguf_tensor_type(m, "per_layer_model_proj.weight") == GGML_TYPE_BF16)
         let kv = t.config.kv_dim
@@ -3344,7 +3378,9 @@ def private load_gguf_parsed(var t : Model; m : GGUFMeta; bytes : array<uint8> |
                 // we*_off + (l*n_expert + e) * (dim*n_ff_exp) slot
                 let ne = t.config.n_expert
                 let ege = dim * t.config.n_ff_exp
-                if (t.router_f16) {
+                if (router_kq(t)) {
+                    load_big(m, bytes, "blk.{l}.ffn_gate_inp.weight", t, t.router_offs[l], ne * dim, scratch, 0l, fmt_at(t.router_fmt, l))
+                } elif (t.router_f16) {
                     if (empty(t.router16blob)) {
                         t.router16blob |> reserve_resize(router_half_at(t.config, layers_ld))
                     }
@@ -3401,7 +3437,9 @@ def private load_gguf_parsed(var t : Model; m : GGUFMeta; bytes : array<uint8> |
                 if (t.config.n_ff_shexp > 0l) {
                     let she = dim * t.config.n_ff_shexp
                     if (t.config.moe_shexp_gated) {   // glm4moe's shared expert is ungated — no gate vector on disk
-                        if (t.router_f16) {
+                        if (router_kq(t)) {
+                            load_big(m, bytes, "blk.{l}.ffn_gate_inp_shexp.weight", t, t.router_offs[l] + ne * dim, dim, scratch, 0l, fmt_at(t.router_fmt, l))
+                        } elif (t.router_f16) {
                             gguf_read_tensor_f16_rows_into(m, bytes, "blk.{l}.ffn_gate_inp_shexp.weight", 1l, dim, t.router16blob, router_half_at(t.config, l) + ne * dim)
                         } else {
                             gguf_read_tensor_f32(m, bytes, "blk.{l}.ffn_gate_inp_shexp.weight", t.fblob, t.shexp_gate_off + l * dim, dim)
@@ -3542,12 +3580,14 @@ def private load_gguf_parsed(var t : Model; m : GGUFMeta; bytes : array<uint8> |
             let hs = t.config.indexer_head_size
             let qw = t.config.indexer_n_head * hs
             for (l in range64(layers_ld)) {
-                if (t.idx_q_offs[l] < 0l) {
+                if (t.idx_qn_offs[l] < 0l) {
                     continue
                 }
-                gguf_read_tensor_f32(m, bytes, "blk.{l}.indexer.q_proj.weight", t.fblob, t.idx_q_offs[l], dim * qw)
-                gguf_read_tensor_f32(m, bytes, "blk.{l}.indexer.k_proj.weight", t.fblob, t.idx_k_offs[l], dim * hs)
-                if (vulkan_lane_mints() && l < t.config.n_layers) {   // the trunk's indexer layers: the head's rows serve no window
+                if (t.idx_q_offs[l] >= 0l) {
+                    gguf_read_tensor_f32(m, bytes, "blk.{l}.indexer.q_proj.weight", t.fblob, t.idx_q_offs[l], dim * qw)
+                    gguf_read_tensor_f32(m, bytes, "blk.{l}.indexer.k_proj.weight", t.fblob, t.idx_k_offs[l], dim * hs)
+                }
+                if (qsa_halves_mint() && l < t.config.n_layers) {   // the trunk's indexer layers: the head's rows serve no window
                     let prow = hs + qw
                     if (empty(t.qsa16blob)) {
                         t.qsa16blob |> reserve_resize(qsa_slot_below(t, t.config.n_layers) * prow * dim)
@@ -3714,11 +3754,15 @@ def discrete_lane_mints() : bool => discrete_home_mints(QuantMode.q8) && moe_gpu
 //! the load builds the Vulkan home's model: its indexer projection rows read as halves (`qsa16blob`), the device's one projection plane
 def vulkan_lane_mints() : bool => discrete_lane_mints() && !gpu_want_cuda()
 
+//! the load reads the indexer's projection rows as halves (`qsa16blob`): the Vulkan home's model and the Metal blob, the two
+//! homes whose indexer kernels read that one plane
+def qsa_halves_mint() : bool => vulkan_lane_mints() || g_stream_want_blob
+
 //! the indexer layers below layer `l`: an indexer layer's slot, and at the layer count the slots a model holds
 def private qsa_slot_below(t : Model; l : int64) : int64 {
     var n = 0l
     for (i in range64(l)) {
-        n += t.idx_q_offs[i] >= 0l ? 1l : 0l
+        n += t.idx_qn_offs[i] >= 0l ? 1l : 0l
     }
     return n
 }
