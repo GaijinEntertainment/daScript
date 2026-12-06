@@ -1761,6 +1761,20 @@ def kq_fmt_of(gt : int) : KqFmt {
 }
 
 
+//! where a tensor some files store merged lives: its own tensor `own`, or `off` elements into the file's merged tensor `whole`
+def merged_src(m : GGUFMeta; own, whole : string; off : int64) : tuple<name : string; off : int64> =>
+    gguf_find_tensor(m, whole) >= 0 ? (name = whole, off = off) : (name = own, off = 0l)
+
+//! a recurrent layer's fused [q ; k ; v] rows, and its z gate `off` elements behind them in a file that stores the four merged
+def private dn_qkv_src(m : GGUFMeta; l : int64) => merged_src(m, "blk.{l}.attn_qkv.weight", "blk.{l}.attn_qkv_gate.weight", 0l)
+def private dn_gate_src(m : GGUFMeta; l, off : int64) => merged_src(m, "blk.{l}.attn_gate.weight", "blk.{l}.attn_qkv_gate.weight", off)
+//! a recurrent layer's beta rows, and its alpha rows `off` elements behind them in a file that stores the pair merged
+def private dn_beta_src(m : GGUFMeta; l : int64) => merged_src(m, "blk.{l}.ssm_beta.weight", "blk.{l}.ssm_beta_alpha.weight", 0l)
+def private dn_alpha_src(m : GGUFMeta; l, off : int64) => merged_src(m, "blk.{l}.ssm_alpha.weight", "blk.{l}.ssm_beta_alpha.weight", off)
+//! a mixer's down rows under `stem`, and its inject rows `off` elements behind them in a file that stores the pair merged
+def private hc_down_src(m : GGUFMeta; stem : string) => merged_src(m, "{stem}down.weight", "{stem}down_inject.weight", 0l)
+def private hc_inject_src(m : GGUFMeta; stem : string; off : int64) => merged_src(m, "{stem}inject.weight", "{stem}down_inject.weight", off)
+
 //! The format tensor `name`'s plane serves in on a `rows`-wide row: its disk type's tag where the row admits it, else the
 //! demotion `note_demotion` logs
 [arch(at="../ARCHITECTURE_ENGINE_FORMATS.md#per-32-tables")]
@@ -1791,7 +1805,7 @@ def private detect_hc_formats(var t : Model; m : GGUFMeta) : bool {
     t.hc_up_fmt |> resize(head + 2l)
     for (si in range64(head + 2l)) {
         let stem = si < head ? "blk.{si / 2l}.hc_{si % 2l == 0l ? "attn" : "ffn"}_" : (si == head ? "output_hc_" : "blk.{c.n_layers}.nextn.hc_head_")
-        t.hc_down_fmt[si] = kq_tag(m, "{stem}down.weight", hcd)
+        t.hc_down_fmt[si] = kq_tag(m, hc_down_src(m, stem).name, hcd)
         t.hc_up_fmt[si] = kq_tag(m, "{stem}up.weight", c.hc_low_rank)
     }
     if (has_ple_ngram(c)) {
@@ -2111,15 +2125,15 @@ def private detect_site_scales(var t : Model; m : GGUFMeta; bytes : array<uint8>
         note_plane_scale(t, m, bytes, "blk.{l}.attn_output.weight", t.wo_fmt, t.wo_offs, l)
         note_plane_scale(t, m, bytes, "blk.{l}.ffn_down.weight", t.w2_fmt, t.w2_offs, l)
         if (layer_is_recurrent(t.config, l) && l < long_length(t.dnqkv_offs)) {
-            note_site_scale(t, m, bytes, "blk.{l}.attn_qkv.weight", fmt_at(t.dnqkv_fmt, l), t.dnqkv_offs[l])
-            note_site_scale(t, m, bytes, "blk.{l}.attn_gate.weight", fmt_at(t.dngate_fmt, l), t.dngate_offs[l])
+            note_site_scale(t, m, bytes, dn_qkv_src(m, l).name, fmt_at(t.dnqkv_fmt, l), t.dnqkv_offs[l])
+            note_site_scale(t, m, bytes, dn_gate_src(m, l, 0l).name, fmt_at(t.dngate_fmt, l), t.dngate_offs[l])
             if (!t.dn_grouped) {
                 note_site_scale(t, m, bytes, "blk.{l}.ssm_out.weight", fmt_at(t.dnout_fmt, l), t.dnout_offs[l])
             }
             if (!t.dn_ba_f32) {
-                note_site_scale(t, m, bytes, t.dn_grouped ? "blk.{l}.ssm_ba.weight" : "blk.{l}.ssm_beta.weight", fmt_at(t.dnbeta_fmt, l), t.dnbeta_offs[l])
+                note_site_scale(t, m, bytes, t.dn_grouped ? "blk.{l}.ssm_ba.weight" : dn_beta_src(m, l).name, fmt_at(t.dnbeta_fmt, l), t.dnbeta_offs[l])
                 if (!t.dn_grouped) {
-                    note_site_scale(t, m, bytes, "blk.{l}.ssm_alpha.weight", fmt_at(t.dnalpha_fmt, l), t.dnalpha_offs[l])
+                    note_site_scale(t, m, bytes, dn_alpha_src(m, l, 0l).name, fmt_at(t.dnalpha_fmt, l), t.dnalpha_offs[l])
                 }
             }
         }
@@ -2159,16 +2173,16 @@ def private detect_dn_formats(var t : Model; m : GGUFMeta; layers : int64) : boo
         t.dnalpha_fmt |> resize(layers)
         for (l in range64(layers)) {
             if (layer_is_recurrent(t.config, l)) {
-                t.dnqkv_fmt[l] = kq_tag(m, "blk.{l}.attn_qkv.weight", t.config.dim)
-                t.dngate_fmt[l] = kq_tag(m, "blk.{l}.attn_gate.weight", t.config.dim)
+                t.dnqkv_fmt[l] = kq_tag(m, dn_qkv_src(m, l).name, t.config.dim)
+                t.dngate_fmt[l] = kq_tag(m, dn_gate_src(m, l, 0l).name, t.config.dim)
                 if (!t.dn_grouped) {
                     t.dnout_fmt[l] = kq_tag(m, "blk.{l}.ssm_out.weight", t.config.ssm_d_inner)
                 } else {
                     mint_demotion_note("blk.{l}.ssm_out.weight", "a grouped deltanet file's out plane has its input columns permuted across superblocks")
                 }
                 if (!t.dn_ba_f32) {
-                    t.dnbeta_fmt[l] = kq_tag(m, t.dn_grouped ? "blk.{l}.ssm_ba.weight" : "blk.{l}.ssm_beta.weight", t.config.dim)
-                    t.dnalpha_fmt[l] = t.dn_grouped ? t.dnbeta_fmt[l] : kq_tag(m, "blk.{l}.ssm_alpha.weight", t.config.dim)
+                    t.dnbeta_fmt[l] = kq_tag(m, t.dn_grouped ? "blk.{l}.ssm_ba.weight" : dn_beta_src(m, l).name, t.config.dim)
+                    t.dnalpha_fmt[l] = t.dn_grouped ? t.dnbeta_fmt[l] : kq_tag(m, dn_alpha_src(m, l, 0l).name, t.config.dim)
                 }
                 any ||= t.dnqkv_fmt[l] != KqFmt.q8 || t.dngate_fmt[l] != KqFmt.q8 || t.dnout_fmt[l] != KqFmt.q8
                 any ||= t.dnbeta_fmt[l] != KqFmt.q8 || t.dnalpha_fmt[l] != KqFmt.q8
@@ -2512,7 +2526,7 @@ def map_ngram_table(var t : Model; m : GGUFMeta; ti : int) {
 //! rail (no plane tags) the mixers and the n-gram projections ride q8 planes, which an affine triplet never converts to; on it
 //! each rides its tag's planes. The n-gram table must be a tensor either way
 def hc_planes_unserved(m : GGUFMeta; native : bool) : string {
-    var names <- ["blk.0.hc_attn_down.weight", "output_hc_down.weight"]
+    var names <- [hc_down_src(m, "blk.0.hc_attn_").name, "output_hc_down.weight"]
     var ple = false
     for (tn in m.tensors) {
         if (tn.name |> ends_with(".ple_key.weight")) {
@@ -2649,7 +2663,8 @@ def private load_gguf_parsed(var t : Model; m : GGUFMeta; bytes : array<uint8> |
             }
             if (gguf_is_array(m, "{arch}.attention.recurrent_layers")) {
                 let rl <- gguf_int_array(m, bytes, "{arch}.attention.recurrent_layers")
-                if (long_length(rl) != layers) {
+                //! a file with its draft head inside lists the head's block too
+                if (long_length(rl) != layers && long_length(rl) != layers + nextn_in) {
                     panic("dasLLAMA: recurrent_layers array has {long_length(rl)} entries, expected {layers}")
                 }
                 for (l in range64(layers)) {
@@ -3080,7 +3095,7 @@ def private load_gguf_parsed(var t : Model; m : GGUFMeta; bytes : array<uint8> |
                 frl++
             }
             t.dn_grouped = gguf_find_tensor(m, "blk.{frl}.ssm_ba.weight") >= 0
-            let ba0 = t.dn_grouped ? "blk.{frl}.ssm_ba.weight" : "blk.{frl}.ssm_beta.weight"
+            let ba0 = t.dn_grouped ? "blk.{frl}.ssm_ba.weight" : dn_beta_src(m, frl).name
             t.dn_ba_f32 = gguf_tensor_type(m, ba0) == GGML_TYPE_F32
         }
         // Native-MXFP4 expert stacks (gpt-oss, a gemma-4 MXFP4_MOE file): on a q8 load whose routed expert stacks are all
@@ -3288,8 +3303,9 @@ def private load_gguf_parsed(var t : Model; m : GGUFMeta; bytes : array<uint8> |
                     gguf_read_tensor_f32(m, bytes, "blk.{l}.ssm_dt.bias", t.fblob, t.dn_dt_off + l * nvh, nvh)
                     gguf_read_tensor_f32(m, bytes, "blk.{l}.ssm_a", t.fblob, t.dn_a_off + l * nvh, nvh)
                     if (t.dn_ba_f32) {  // F32-on-disk beta/alpha stay fp32
-                        gguf_read_tensor_f32(m, bytes, "blk.{l}.ssm_beta.weight", t.fblob, t.dn_betaf_off + l * dim * nvh, dim * nvh)
-                        gguf_read_tensor_f32(m, bytes, "blk.{l}.ssm_alpha.weight", t.fblob, t.dn_alphaf_off + l * dim * nvh, dim * nvh)
+                        let alpha = dn_alpha_src(m, l, dim * nvh)
+                        gguf_read_tensor_f32(m, bytes, dn_beta_src(m, l).name, t.fblob, t.dn_betaf_off + l * dim * nvh, dim * nvh)
+                        gguf_read_tensor_f32(m, bytes, alpha.name, t.fblob, t.dn_alphaf_off + l * dim * nvh, dim * nvh, alpha.off)
                     }
                 }
             }
@@ -3344,11 +3360,13 @@ def private load_gguf_parsed(var t : Model; m : GGUFMeta; bytes : array<uint8> |
                     load_dn_grouped(m, bytes, t, l, dim, scratch)
                 } else {
                     let cd = dn_conv_dim(t.config)
-                    load_big(m, bytes, "blk.{l}.attn_qkv.weight", t, t.dnqkv_offs[l], dim * cd, scratch, 0l, fmt_at(t.dnqkv_fmt, l))
-                    load_big(m, bytes, "blk.{l}.attn_gate.weight", t, t.dngate_offs[l], dim * t.config.ssm_d_inner, scratch, 0l, fmt_at(t.dngate_fmt, l))
+                    let gate = dn_gate_src(m, l, dim * cd)
+                    load_big(m, bytes, dn_qkv_src(m, l).name, t, t.dnqkv_offs[l], dim * cd, scratch, 0l, fmt_at(t.dnqkv_fmt, l))
+                    load_big(m, bytes, gate.name, t, t.dngate_offs[l], dim * t.config.ssm_d_inner, scratch, gate.off, fmt_at(t.dngate_fmt, l))
                     if (!t.dn_ba_f32) {
-                        load_big(m, bytes, "blk.{l}.ssm_beta.weight", t, t.dnbeta_offs[l], dim * t.config.ssm_dt_rank, scratch, 0l, fmt_at(t.dnbeta_fmt, l))
-                        load_big(m, bytes, "blk.{l}.ssm_alpha.weight", t, t.dnalpha_offs[l], dim * t.config.ssm_dt_rank, scratch, 0l, fmt_at(t.dnalpha_fmt, l))
+                        let alpha = dn_alpha_src(m, l, dim * t.config.ssm_dt_rank)
+                        load_big(m, bytes, dn_beta_src(m, l).name, t, t.dnbeta_offs[l], dim * t.config.ssm_dt_rank, scratch, 0l, fmt_at(t.dnbeta_fmt, l))
+                        load_big(m, bytes, alpha.name, t, t.dnalpha_offs[l], dim * t.config.ssm_dt_rank, scratch, alpha.off, fmt_at(t.dnalpha_fmt, l))
                     }
                     load_big(m, bytes, "blk.{l}.ssm_out.weight", t, t.dnout_offs[l], t.config.ssm_d_inner * dim, scratch, 0l, fmt_at(t.dnout_fmt, l))
                 }
@@ -3521,8 +3539,9 @@ def private load_gguf_parsed(var t : Model; m : GGUFMeta; bytes : array<uint8> |
                     let nm = site == 0l ? "attn" : "ffn"
                     let si = l * 2l + site
                     gguf_read_tensor_f32(m, bytes, "blk.{l}.hc_{nm}_norm.weight", t.fblob, t.hc_norm_off + si * hcd, hcd)
-                    gguf_read_tensor_f32(m, bytes, "blk.{l}.hc_{nm}_inject.weight", t.fblob, t.hc_inject_off + si * hcd * nh, hcd * nh)
-                    load_big(m, bytes, "blk.{l}.hc_{nm}_down.weight", t, t.hc_down_offs[si], hcd * lr, scratch, 0l, hc_site_fmts(t, si).down)
+                    let inject = hc_inject_src(m, "blk.{l}.hc_{nm}_", hcd * lr)
+                    gguf_read_tensor_f32(m, bytes, inject.name, t.fblob, t.hc_inject_off + si * hcd * nh, hcd * nh, inject.off)
+                    load_big(m, bytes, hc_down_src(m, "blk.{l}.hc_{nm}_").name, t, t.hc_down_offs[si], hcd * lr, scratch, 0l, hc_site_fmts(t, si).down)
                     load_big(m, bytes, "blk.{l}.hc_{nm}_up.weight", t, t.hc_up_offs[si], lr * hcd, scratch, 0l, hc_site_fmts(t, si).up)
                 }
             }

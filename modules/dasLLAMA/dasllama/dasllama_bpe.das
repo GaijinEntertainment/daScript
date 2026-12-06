@@ -483,7 +483,7 @@ def bpe_encode(tk : BpeTokenizer; text : string) : array<int64> {
         offs <- pretok_split_gpt2(cpts)   // nolint:PERF030 - offs is fresh (declared empty just above); exactly one arm runs
     } elif (tk.pre == "tekken") {
         offs <- pretok_split_tekken(cpts)   // nolint:PERF030 - offs is fresh (declared empty just above); exactly one arm runs
-    } elif (tk.pre == "qwen35") {
+    } elif (tk.pre == "qwen35" || tk.pre == "qwen4") {
         offs <- pretok_split(cpts, false, true)   // nolint:PERF030 - offs is fresh (declared empty just above); exactly one arm runs
     } else {
         offs <- pretok_split(cpts, tk.pre != "qwen2")   // nolint:PERF030 - offs is fresh (declared empty just above); exactly one arm runs

@@ -11,7 +11,8 @@ require dasllama/dasllama_math   // rmsnorm - the reference's grouped norm
 require dasllama/dasllama_math_gen   // bf16_bits - the affine fixture's scale and bias halves
 require dasllama/dasllama_gpu_math
 require dasllama/dasllama_par   // get_disp_count - the split legs' witness
-require dasllama/dasllama_load   // touch_ngram_span, stream_ngram_groups
+require dasllama/dasllama_load   // touch_ngram_span, stream_ngram_groups, merged_src
+require dasllama/dasllama_gguf   // GGUFMeta, GGUFTensorInfo: a tensor list built in memory
 require daslib/jobque_boost   // with_job_que - the threaded leg
 require math
 require _compares
@@ -387,6 +388,24 @@ def private ngram_fixture(var t : Model; eos : int64) {
 //! the row each head landed on, read back off the gathered F32 values
 def private gathered_rows(dst : array<float>) : array<int64> =>
     <- [for (h in range64(4l)); int64(dst[h * HD] + 0.5)]
+
+[test(description = "A tensor some files store merged resolves to the merged tensor at its element offset where the file carries one, and to its own tensor at offset 0 where it does not")]
+def test_merged_tensor_source(t : T?) {
+    t |> run("merged_src reads a half out of the merged tensor, or the tensor of its own (model-free)") @(t : T?) {
+        var m <- GGUFMeta(tensors <- [GGUFTensorInfo(name = "blk.0.ssm_beta_alpha.weight", n_elem = 128l),
+            GGUFTensorInfo(name = "blk.1.ssm_beta.weight", n_elem = 64l), GGUFTensorInfo(name = "blk.1.ssm_alpha.weight", n_elem = 64l)])
+        let merged = merged_src(m, "blk.0.ssm_alpha.weight", "blk.0.ssm_beta_alpha.weight", 64l)
+        t |> equal(merged.name, "blk.0.ssm_beta_alpha.weight", "the half lives in the merged tensor")
+        t |> equal(merged.off, 64l, "... at the offset asked")
+        let lead = merged_src(m, "blk.0.ssm_beta.weight", "blk.0.ssm_beta_alpha.weight", 0l)
+        t |> equal(lead.name, "blk.0.ssm_beta_alpha.weight", "the leading half reads the same tensor")
+        t |> equal(lead.off, 0l, "... from its start")
+        let apart = merged_src(m, "blk.1.ssm_alpha.weight", "blk.1.ssm_beta_alpha.weight", 64l)
+        t |> equal(apart.name, "blk.1.ssm_alpha.weight", "control: a layer stored apart reads its own tensor")
+        t |> equal(apart.off, 0l, "... from its start, whatever the offset asked")
+        delete m
+    }
+}
 
 [test(description = "`ngram_gather` lands each head on the hand-computed XOR-hash row of a 200-row table and copies the whole row, an EOS predecessor cuts older context, and the token's own EOS cuts nothing")]
 def test_ngram_gather(t : T?) {
