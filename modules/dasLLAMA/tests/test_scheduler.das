@@ -88,7 +88,8 @@ def test_window_take_odd_part_first(t : T?) {
     }
     t |> run("the chunk beside a decoding stream by home") @(t : T?) {
         t |> equal(chunk_default(true, true), METAL_IDLE_CHUNK_TOKENS, "Metal: its whole window")
-        t |> equal(chunk_default(true, false), DEFAULT_CHUNK_TOKENS, "a discrete GPU: one 512-row window")
+        t |> equal(chunk_default(true, false), GPU_CHUNK_TOKENS, "a discrete GPU: the wide window")
+        t |> equal(GPU_CHUNK_TOKENS, 4096l, "which is 4096 rows")
         t |> equal(chunk_default(false), CPU_CHUNK_TOKENS, "the CPU: the short chunk")
     }
 }
