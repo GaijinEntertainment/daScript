@@ -277,7 +277,25 @@ namespace das {
     }
 
     Structure * findChainFinalizerAncestor ( Structure * cls ) {
-        return findChainAncestor(cls, []( Structure * anc ) { return anc->hasUserFinalizer(); });
+        if ( !cls || !cls->isClass || !cls->parent ) return nullptr;
+        uint64_t hName = hash64z("finalize");
+        das_hash_map<Module *, das_hash_set<Structure *>> owners;
+        for ( auto * anc = cls->parent; anc; anc = anc->parent ) {
+            if ( !anc->module ) continue;
+            auto it = owners.find(anc->module);
+            if ( it==owners.end() ) {
+                it = owners.emplace(anc->module, das_hash_set<Structure *>()).first;
+                for ( auto * byName : { &anc->module->functionsByName, &anc->module->genericsByName } ) {
+                    if ( auto kv = byName->find(hName) ) {
+                        for ( auto * fn : kv->second ) {
+                            if ( !fn->generated && fn->classParent ) it->second.insert(fn->classParent);
+                        }
+                    }
+                }
+            }
+            if ( it->second.count(anc) ) return anc;
+        }
+        return nullptr;
     }
 
     // return [[t()]] -- or, for a class derived from a parent with a user ctor,
