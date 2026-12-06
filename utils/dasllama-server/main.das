@@ -330,7 +330,7 @@ var private g_cfg_authoritative = false
 let CONFIG_KEYS = fixed_array("model", "port", "host", "quant", "kv_dtype", "metal", "gpu",
     "gpu_stream", "gpu_vram_mb", "asr", "mmproj", "image_mmproj", "audio_mmproj", "drafter", "asr_workers", "tts", "tts_lane", "tts_voices_dir",
     "translate", "ctx", "max_tokens", "streams", "threads", "team_dispatch", "affinity", "chunk", "chunk_idle", "page_rows",
-    "prefix", "prefix_states", "prefix_state_mb", "flat", "prewarm", "turn_close", "kv_fixed", "mtp", "rope_scaling", "rope_scale", "yarn_orig_ctx", "lcpp_bin", "models_dir", "models")
+    "prefix", "prefix_states", "prefix_state_mb", "flat", "prewarm", "turn_close", "kv_fixed", "mtp", "mtp_accept", "draft_confidence", "mtp_depth", "rope_scaling", "rope_scale", "yarn_orig_ctx", "lcpp_bin", "models_dir", "models")
 
 //! a policy that is on unless the command line or the config file set it: `value` where either named `key`, else on
 def private default_on(key : string; value : bool) : bool => cfg_sourced(key) ? value : true
@@ -613,6 +613,15 @@ def mark_cli_sources(cfg : ServerArgs) {   // nolint:STYLE037,STYLE038 — one f
     if (cli_has_flag("--mtp")) {
         g_cfg_sources["mtp"] = "cli"
     }
+    if (!empty(cfg.mtp_accept) || cli_has_flag("--mtp-accept")) {
+        g_cfg_sources["mtp_accept"] = "cli"
+    }
+    if (cfg.draft_confidence != 0.0 || cli_has_flag("--draft-confidence")) {
+        g_cfg_sources["draft_confidence"] = "cli"
+    }
+    if (cfg.mtp_depth != 0 || cli_has_flag("--mtp-depth")) {
+        g_cfg_sources["mtp_depth"] = "cli"
+    }
     if (!empty(cfg.rope_scaling)) {
         g_cfg_sources["rope_scaling"] = "cli"
     }
@@ -665,6 +674,9 @@ def private apply_session_keys(root : JsonValue?; var cfg : ServerArgs; auth : b
     cfg_from_toml(root, "turn_close", cfg.turn_close, auth)
     cfg_from_toml(root, "kv_fixed", cfg.kv_fixed, auth)
     cfg_from_toml(root, "mtp", cfg.mtp, auth)
+    cfg_from_toml(root, "mtp_accept", cfg.mtp_accept, auth)
+    cfg_from_toml(root, "draft_confidence", cfg.draft_confidence, auth)
+    cfg_from_toml(root, "mtp_depth", cfg.mtp_depth, auth)
     cfg_from_toml(root, "rope_scaling", cfg.rope_scaling, auth)
     cfg_from_toml(root, "rope_scale", cfg.rope_scale, auth)
     cfg_from_toml(root, "yarn_orig_ctx", cfg.yarn_orig_ctx, auth)
@@ -1040,6 +1052,9 @@ def build_config_surface(cfg : ServerArgs; save_path : string) : string {
         turn_close = cfg_sourced("turn_close") ? cfg.turn_close : !gpu_is_discrete(gpu),   // unnamed: the slot kind's own, on for a paged slot
         kv_fixed = default_on("kv_fixed", cfg.kv_fixed),
         mtp = config_mtp_resolved(cfg, gpu),
+        mtp_accept = cfg.mtp_accept,
+        draft_confidence = double(cfg.draft_confidence),
+        mtp_depth = cfg.mtp_depth,
         rope_scaling = cfg.rope_scaling,
         rope_scale = double(cfg.rope_scale),
         yarn_orig_ctx = cfg.yarn_orig_ctx,
