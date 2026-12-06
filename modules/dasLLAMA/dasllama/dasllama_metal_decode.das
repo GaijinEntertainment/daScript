@@ -3161,11 +3161,21 @@ def private enc_cls_tail_rows(t : Model; var r : StepRes; enc : MetalComputeEnco
     }
 }
 
+//! waits `cb`; under the wait-spin knob the calling thread spins on its GPU end time first, since a blocking wake returns late
+def private wait_cb_spun(cb : MetalCommandBuffer?) {
+    if (g_wait_spin) {
+        let ts = ref_time_ticks()
+        while (metal_command_buffer_gpu_end_time(cb) == 0.0lf && get_time_usec(ts) < WAIT_SPIN_CAP_US) {   // clock: control — the spin's 200 ms bound, not a reported time
+        }
+    }
+    metal_wait_until_completed(cb)
+}
+
 //! waits the verify `r`; false = it failed, logged and declined. Each group's rows then land through
 //! `verify_group_writeback`, by the caller that holds the group's session
 def private finish_verify_step(r : StepRes) : bool {
     let ts_wait = prof_ticks()
-    metal_wait_until_completed(r.cb)
+    wait_cb_spun(r.cb)
     prof_add("mtp.verify.wait", ts_wait)
     let ok = !metal_command_buffer_failed(r.cb)
     g_msel_landed = ok ? r.sel_rows : 0l
@@ -4425,11 +4435,7 @@ def private encode_step(t : Model; var r : StepRes; commit_now : bool; var prev_
 // cache (the CPU never re-encodes), s.logits when the GPU classifier ran, watermark advance
 def private finish_step(t : Model; var s : Session; r : StepRes) : bool {
     let ts_wait = ref_time_ticks()
-    if (g_wait_spin) {
-        while (metal_command_buffer_gpu_end_time(r.cb) == 0.0lf && get_time_usec(ts_wait) < WAIT_SPIN_CAP_US) {   // clock: control — the spin's 200 ms bound, not a reported time
-        }
-    }
-    metal_wait_until_completed(r.cb)
+    wait_cb_spun(r.cb)
     let ok = !metal_command_buffer_failed(r.cb)
     g_msel_landed = ok ? r.sel_rows : 0l
     g_msel_landed_slot = r.sel_slot
