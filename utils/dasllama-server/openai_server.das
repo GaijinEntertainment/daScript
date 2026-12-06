@@ -8202,19 +8202,19 @@ struct private SchedDefaults {
 var private g_sched_defaults = SchedDefaults()
 
 var private g_slot_prewarm = true      //!< a Metal-served slot prewarms a window at its load (`--prewarm`)
-var private g_slot_turn_close = true   //!< a paged slot closes a finished turn (`--turn-close`)
+var private g_slot_turn_close = TURN_CLOSE_BY_KIND   //!< a slot's turn close: by its kind, or 0 / 1 where the config names it (`--turn-close`)
 var private g_slot_kv_fixed = true     //!< a slot states its context, sizing the device K/V once (`--kv-fixed`)
 
 //! The slot policies the config names, set ahead of `init_server`: the load-time prewarm, the finished turn's close and
-//! the device K/V sized once at the served context. Each is on where the config names none.
-def set_slot_policies(prewarm, turn_close, kv_fixed : bool) {
+//! the device K/V sized once at the served context.
+def set_slot_policies(prewarm : bool; turn_close : int; kv_fixed : bool) {
     g_slot_prewarm = prewarm
     g_slot_turn_close = turn_close
     g_slot_kv_fixed = kv_fixed
 }
 
 //! The slot policies in force: (prewarm, turn_close, kv_fixed).
-def slot_policies() : tuple<prewarm : bool; turn_close : bool; kv_fixed : bool>
+def slot_policies() : tuple<prewarm : bool; turn_close : int; kv_fixed : bool>
     => (prewarm = g_slot_prewarm, turn_close = g_slot_turn_close, kv_fixed = g_slot_kv_fixed)
 
 //! Whether an unset `mtp` arms a slot: one stream whose decode runs on a GPU - the Metal flavor, or the whole-model driver on a Vulkan device (`backend_effective` "gpu:resident"), its routed experts on the card or summed on the host alike (the round wins at the NextN depth on both) - and whose catalog row lists the platform. On the CPU and on a slot the device serves in part, the verify round costs more than the accepted drafts return. Non-private: test_openai_server_mtp.das gates it.

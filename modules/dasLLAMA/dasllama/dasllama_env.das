@@ -98,7 +98,7 @@ struct public EngineEnv {
     @clarg_doc = "A paged scheduler serving device-home streams keeps their openings in its prefix cache too - a recurrent model's checkpoints and the finished turns' rows copied down to host RAM under the cache's budget, taken back up into a region when a request opens with one the device no longer holds; 0 keeps the regions' parked claims and checkpoint rows alone - the A/B rail."
     device_pool : bool = true
 
-    @clarg_doc = "A paged scheduler closes a finished turn - evals its closing tokens and files the turn's end in the prefix cache, so the conversation's next turn attaches there. 0 files nothing at a turn's end: the next turn attaches at the prompt's own checkpoint and prefills the reply again. A measuring knob: the close runs in line after the last token, ahead of the next request."
+    @clarg_doc = "A paged scheduler closes a finished turn - evals its closing tokens and files the turn's end in the prefix cache, so the conversation's next turn attaches there. 0 files nothing at a turn's end: the next turn attaches at the prompt's own checkpoint and prefills the reply again. A measuring knob: the close runs in line after the last token, ahead of the next request. With it off a stream on a GPU device home parks its rows as they stand, no closing token evaled. A device-home stream closes no turn unless its slot asks (`turn_close`)."
     turn_close : bool = true
 
     @clarg_default_doc = "2 (the top notch)"

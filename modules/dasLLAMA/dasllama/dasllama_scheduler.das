@@ -223,7 +223,7 @@ struct Scheduler {
     // paged serving (page_rows > 0 at create): sessions page KV out of the pool, and finished
     // streams donate their pages to the prefix cache so repeat prefixes skip their prefill
     paged : bool
-    turn_close : bool = true                // a finished turn is closed into the prefix cache; off, nothing is filed at a turn's end
+    turn_close : int = TURN_CLOSE_BY_KIND   //! a finished turn's close: `turn_closes` reads it
     pool : KVPool
     prefix : PrefixCache
     kv_dtype : KVDtype = KVDtype.automatic       // KV codec for every stream (pool-wide when paged)
@@ -283,11 +283,18 @@ def scheduler_regions_why(model : Model; streams : int64) : string {
         "load it with a region a stream (set_gpu_resident_regions before the load) and admit device-home sessions (set_device_kv), or ask fewer streams")
 }
 
+let TURN_CLOSE_BY_KIND = -1   //! a scheduler's turn close left to the stream's kind; 0 names it off, 1 on
+
+//! Whether a finished turn is closed - its closing tokens evaled in line: the scheduler's own ask (`turn_close`) where
+//! it names one, else on for a paged stream and off for a device-home one; never with the knob off (`env_on`).
+def turn_closes(turn_close : int; device_home, env_on : bool) : bool
+    => env_on && (turn_close < 0 ? !device_home : turn_close != 0)
+
 //! the scheduler's environment override off its default, one line as the module comes up
 [init]
 def private scheduler_env_announce {
     if (!g_env_engine.turn_close) {
-        to_log(LOG_WARNING, "dasLLAMA scheduler: DASLLAMA_TURN_CLOSE=0 - a finished turn is not filed into the prefix cache\n")
+        to_log(LOG_WARNING, "dasLLAMA scheduler: DASLLAMA_TURN_CLOSE=0 - a finished turn is not filed into the prefix cache, and a device-home stream parks with no closing token evaled\n")
     }
 }
 
@@ -308,7 +315,8 @@ def create_scheduler(model : Model; max_streams : int64 = 4l; max_queue : int64 
                      prefix_groups : int64 = 0l; kv_dtype : KVDtype = KVDtype.automatic;
                      mtp : bool = false; idle_chunk_tokens : int64 = -1l;
                      prefix_states : int64 = DEFAULT_PREFIX_STATES; prefix_state_bytes : int64 = 0l;
-                     regions_checked : bool = true; kv_fixed : bool = false; turn_close : bool = true) : Scheduler {
+                     regions_checked : bool = true; kv_fixed : bool = false;
+                     turn_close : int = TURN_CLOSE_BY_KIND) : Scheduler {
     if (regions_checked) {
         let why = scheduler_regions_why(model, max(1l, max_streams))
         if (!empty(why)) {
@@ -813,7 +821,7 @@ def private reap_finished(m : Model; var sch : Scheduler) {
                 park_stream(m, sch, sch.streams[i])
                 prof_add("sched_park", t_park)
             } elif (sch.paged) {
-                if (sch.streams[i].finish != "media_lost" && !sch.streams[i].no_cache && sch.turn_close && g_env_engine.turn_close) {
+                if (sch.streams[i].finish != "media_lost" && !sch.streams[i].no_cache && turn_closes(sch.turn_close, false, g_env_engine.turn_close)) {
                     donate_stream(m, sch, sch.streams[i])
                 }
                 close_us = int64(get_time_usec(t_reap))
@@ -1394,12 +1402,13 @@ def private donate_stream(m : Model; var sch : Scheduler; var st : Stream) {
     }
 }
 
+[arch(at="../ARCHITECTURE_ENGINE_SERVING.md#scheduler-step")]
 def private park_stream(m : Model; var sch : Scheduler; var st : Stream) {
     if (!gpu_device_prefill_continues(m) || st.no_cache) {   // the region is given up with no claim kept: nothing adopts its rows
         gpu_device_kv_park(st.session)
         return
     }
-    close_turn(m, sch, st)
+    close_turn(m, sch, st, turn_closes(sch.turn_close, true, g_env_engine.turn_close))
     sch.donate_toks |> resize(min(long_length(sch.donate_toks), st.session.n_past))
     sch.last_toks := sch.donate_toks
     let pooled = device_pool_on(m, sch, st.session)
@@ -1677,11 +1686,12 @@ def private drop_parked(var sch : Scheduler; at : int) {
     sch.parked |> erase(at)
 }
 
-//! Eval the turn's closing tokens and leave in `donate_toks` the token list the session's rows hold.
-def private close_turn(m : Model; var sch : Scheduler; var st : Stream) {
+//! Eval the turn's closing tokens and leave in `donate_toks` the token list the session's rows hold; without `evals` nothing
+//! is evaled and the list ends where the rows do once its caller trims it to them.
+def private close_turn(m : Model; var sch : Scheduler; var st : Stream; evals : bool = true) {
     let stop_closes = st.stop_row_tok >= 0l && !empty(st.close_toks) && st.close_toks[0] == st.stop_row_tok
     let close_from = st.stop_row_tok < 0l ? 0l : (stop_closes ? 1l : long_length(st.close_toks))
-    if (st.finish != "evicted") {
+    if (evals && st.finish != "evicted") {
         sch.donate_toks |> clear()
         sch.donate_toks |> reserve(length(st.close_toks) + 1)
         if (st.finish == "length" && st.cur_tok >= 0l) {
