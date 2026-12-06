@@ -605,3 +605,37 @@ def test_call_chain_splice_stops_at_the_budget(t : T?) {
     let adds = length(split(body, " + ")) - 1
     t |> success(adds < 40, "{adds} additions spliced into f59: {body}")
 }
+
+def private while_scope_source() : string {
+    return build_string() $(w) {
+        w |> write("options gen2\nstruct Box \{\n    v : int\n\}\n")
+        w |> write("def finalize(var b : Box) \{\n    b.v = 0\n\}\n")
+        w |> write("[inline]\ndef has_more(var n : int&) : bool \{\n")
+        w |> write("    if (n <= 0) \{\n        return false\n    \}\n")
+        w |> write("    n--\n    return true\n\}\n")
+        w |> write("[never_inline]\ndef drain(n : int) : int \{\n")
+        w |> write("    var left = n\n    var total = 0\n")
+        w |> write("    while (has_more(left)) \{\n")
+        w |> write("        if (left == 100) \{\n            continue\n        \}\n")
+        w |> write("        var inscope seen = Box(v = left)\n")
+        w |> write("        total += seen.v\n    \}\n    return total\n\}\n")
+        w |> write("var g = 3\n[export]\ndef main \{\n    print(\"\{drain(g)\}\\n\")\n\}\n")
+    }
+}
+
+def private indent_of(body, marker : string) : int {
+    for (ln in split(body, "\n")) {
+        if (find(ln, marker) >= 0) {
+            return length(ln) - length(strip_left(ln))
+        }
+    }
+    return -1
+}
+
+[test(description = "a while condition that splices breaks before the old body's scope: that scope's finally does not run on the break")]
+def test_while_condition_splice_keeps_body_scope(t : T?) {
+    let body = compiled_body_of(t, "while_scope", while_scope_source(), "drain")
+    let head = indent_of(body, "while ( true )")
+    let scope = indent_of(body, "\} finally \{")
+    t |> success(head >= 0 && scope > head, "the finally sits inside the loop body: {body}")
+}

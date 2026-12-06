@@ -2831,7 +2831,13 @@ namespace das {
                     auto guard = makeIf(wh->cond->at,
                         makeNot(wh->cond->at, notFn, wh->cond), brkBlock, nullptr);
                     auto oldBody = static_cast<ExprBlock *>(wh->body);
-                    oldBody->list.insert(oldBody->list.begin(), guard);
+                    auto newBody = new ExprBlock();
+                    newBody->at = oldBody->at;
+                    newBody->inTheLoop = true;
+                    oldBody->inTheLoop = false;
+                    newBody->list.push_back(guard);
+                    newBody->list.push_back(oldBody);
+                    wh->body = newBody;
                     wh->cond = makeConstBool(wh->cond->at, true);
                     changed = true;
                     return true;
