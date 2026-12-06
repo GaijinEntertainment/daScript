@@ -103,8 +103,15 @@ def private stops_are(got : int64[4]; a, b, c, d : int64) : bool => got[0] == a 
 
 [test(description = "`checkpoint_stops_plan` answers a device-home stream's stops ascending, takes the request's markers in the order given until a region's rows are spent, and drops a marker at or under the matched rows, at or past the prompt's end, or equal to one already taken")]
 def test_checkpoint_stops_plan(t : T?) {
+    t |> run("a region of one row keeps the messages' end, the stop the conversation's next turn attaches at") @(t : T?) {
+        var req = PendingReq(system_head_at = 48l, system_at = 96l, stable_at = 160l, messages_end_at = 239l)
+        let marks = device_checkpoint_marks(req)
+        t |> success(stops_are(checkpoint_stops_plan(marks, 96l, 240l, 1l), 239l, 0l, 0l, 0l), "one row past the adopted opening: the messages' end, not the last message's start")
+        t |> success(stops_are(checkpoint_stops_plan(marks, 0l, 240l, 2l), 96l, 239l, 0l, 0l), "two rows: the system opening and the messages' end")
+        delete req
+    }
     t |> run("a region of fewer rows than markers keeps the first markers in the order given, ascending") @(t : T?) {
-        let marks = fixed_array(96l, 160l, 239l, 48l)   // the scheduler's order: the system opening, the stable stop, the messages' end, the opening's head
+        let marks = fixed_array(96l, 160l, 239l, 48l)   // a request's markers in the order given: the first rows' worth are kept
         let whole = checkpoint_stops_plan(marks, 0l, 240l, 4l)
         t |> success(stops_are(whole, 48l, 96l, 160l, 239l), "four rows: every marker a stop, ascending ({whole})")
         let two = checkpoint_stops_plan(marks, 0l, 240l, 2l)
