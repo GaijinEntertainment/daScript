@@ -33,6 +33,23 @@ the second - the reuse of a prefix shorter than any cache page, which the size r
 The changed request's cv is the one that voids the row, and the row is refused when the prompt or
 cached token count differs between reps.
 
+Its short rows (`--short`) time user messages of a few tokens to a few hundred, where a turn's fixed
+costs are most of its wait and no prefill rate of a long prompt shows them. A size is the tokens of
+the message's text, sized by a ruler of its own - two turns answered in one token read the tokens a
+word of the rows' fixed text makes - and the chat template's tokens ride on top. Each size has two
+rows. `fresh` is a new conversation a rep: one user message, opening on a nonce no server has seen.
+`turn` is one conversation the server keeps for the whole pass, continued by a message of that size
+a rep, every reply replayed as the server gave it; a rep's new tokens are its prompt's less the
+prompt and the reply of the turn before, so the row's prefill rate is over what the turn added. A
+server that reads again what it already held - the message before, the reply - shows as a `turn`
+row slower than the `fresh` row of its size, and the row prints the cached count the server reports
+for its last rep beside it. Every request is sent as the one before it ends: what a server does
+after a reply - closing the turn, filing a checkpoint - is inside the next request's clock, where a
+client that answers at once pays it. No rep of a short row is dropped: the two ruler turns and the kept
+conversation's opening turn run untimed ahead of them. The size rows run beside the short ones only where `--sizes`
+names them. A turn that fails refuses its row, and in the kept
+conversation ends the rows after it.
+
 Its speech rows time a whole transcription request - the clip uploaded as a multipart form to
 `/v1/audio/transcriptions` - one row a clip, over all reps behind one untimed request, every rep
 reading the same text. Every request uploads a copy of the clip with one sample moved, the sample

@@ -7,6 +7,7 @@ options indenting = 4
 //
 //   bin/daslang modules/dasLLAMA/harness/served_bench.das -- --url http://127.0.0.1:8080 [--label ours]
 //       [--model <id>] [--sizes 3000,9000] [--reply 200] [--reps 3] [--settle 0] [--corpus <file>] [--think] [--follow-up]
+//       [--short [--short-sizes 8,24,48,96,256,512] [--short-reply 64]]
 //       [--asr-url <base> --clip a.wav --clip b.wav [--asr-model <id>] [--under-load [--load-tokens 1500]]] [--no-chat]
 //       [--tts-url <base> [--tts-model <id> ...] [--tts-voice <name>] [--tts-text <text>]]
 //       [--scene [--scene-asr <id> ...] [--scene-flood]] [--image a.jpg ...] [--chat-clip a.wav ...]
@@ -20,12 +21,19 @@ options indenting = 4
 // counts are the server's own, off the closing usage chunk (`stream_options.include_usage`).
 // Rows, each over all `--reps` reps: cold TTFT and the prefill rate it implies (prompt tokens not
 // served from a cache / TTFT), warm TTFT, and the decode rate over both turns of every pair.
-// Warmup: ONE untimed turn ahead of every row - it also reads the server's characters per token,
+// Warmup: ONE untimed turn ahead of every size row - it also reads the server's characters per token,
 // which sizes the prompts; two servers compared on one model take the first one's figure through
 // --chars-per-token, so both read the same text. A row whose cv passes 3% is printed VOID; a row with a turn that failed
 // or carried no usage chunk is refused whole. Exit 1 when a row was refused or none was reported.
 // `--follow-up` adds one row: per rep a short request under a system line no server has seen, then the same
 // request with one word changed - both TTFTs, and the prompt tokens the server says the second one reused.
+// `--short` times short user messages, two rows a size of `--short-sizes` (tokens of the message's text; the chat
+// template's ride on top): `fresh` - a rep a new conversation of that one message, opening on a nonce - and `turn` - one
+// conversation the server keeps, continued by a message of that size a rep. Every request is sent as the one before it
+// ends, so what a server does after a reply is inside the next row's clock. A row is the TTFT, the new prompt tokens
+// (a turn's: its prompt less the prompt and the reply before it), the prefill rate the two imply and the decode rate.
+// No rep of a short row is dropped: two ruler turns and the kept conversation's opening turn run untimed ahead of
+// them. The size rows run beside the short ones only where `--sizes` names them.
 //
 // Speech rows (`--asr-url`, one row a `--clip`): the wall of a whole transcription request, the clip
 // uploaded as a multipart form, over `--reps` reps behind one untimed request; every rep must read
@@ -140,6 +148,15 @@ struct Args {
     @clarg_doc = "Add the follow-up row: a short request, then the same request with one word changed"
     follow_up : bool
 
+    @clarg_doc = "Time short user messages, the requests back to back: per size a fresh conversation a rep, then one kept conversation continued a message a rep. The size rows run beside them only where --sizes names them"
+    short : bool
+
+    @clarg_doc = "Comma-separated sizes of a short row's user message, in tokens of its text (default 8,24,48,96,256,512)"
+    short_sizes : string
+
+    @clarg_doc = "Reply token budget of a short row's turn (default 64)"
+    short_reply : int
+
     @clarg_doc = "An image to ask the chat server about (repeatable, jpg or png), one row each"
     image : array<string>
 
@@ -174,6 +191,7 @@ struct Turn {
     completion_tokens : int64
     self_ttft_ms : float        //! dasllama-server's own admit -> first token, 0 from a server that reports none
     self_gen_ms : float         //! its own first token -> finish
+    reply : string              //! the reply's text, its reasoning left out: what a kept conversation replays
 }
 
 //! one transcription request as the client saw it; `why` is non-empty when it cannot enter a row
@@ -263,11 +281,10 @@ def private client_of(url : string) : OpenAIClient {
     return cl
 }
 
-//! one streamed chat turn under the client clock; `started`, when given, reads 1 from the first reply text on
-def run_turn(plan : Plan; system, question : string; budget : int; started : Atomic32? = null) : Turn {
+//! `messages` as one streamed chat turn under the client clock; `started`, when given, reads 1 from the first reply text on
+def run_messages(plan : Plan; var messages : array<ChatMessage>; budget : int; started : Atomic32? = null) : Turn {
     var turn = Turn(cached_tokens = -1l)
-    var req <- ChatCompletionRequest(model = plan.model, max_tokens = budget, temperature = 0.0,
-                                     messages <- [ChatMessage(role = "system", content = system), ChatMessage(role = "user", content = question)],
+    var req <- ChatCompletionRequest(model = plan.model, max_tokens = budget, temperature = 0.0, messages <- messages,
                                      stream_options = StreamOptions(include_usage = true),
                                      chat_template_kwargs = "\{\"enable_thinking\":{plan.think}}")
     var got <- stream_marked(plan.url, req, TURN_TIMEOUT_S, started)
@@ -280,6 +297,7 @@ def run_turn(plan : Plan; system, question : string; budget : int; started : Ato
     turn.cached_tokens = int64(res.usage.prompt_tokens_details.cached_tokens)
     turn.self_ttft_ms = res.timings.ttft_ms
     turn.self_gen_ms = res.timings.gen_ms
+    turn.reply = res.content
     if (!res.ok) {
         turn.why = "HTTP {res.error.status}"
     } elif (first_us < 0l) {
@@ -293,6 +311,12 @@ def run_turn(plan : Plan; system, question : string; budget : int; started : Ato
     turn.gen_us = last_us - first_us
     delete got
     return turn
+}
+
+//! a system prompt and one question as a turn
+def run_turn(plan : Plan; system, question : string; budget : int; started : Atomic32? = null) : Turn {
+    var messages <- [ChatMessage(role = "system", content = system), ChatMessage(role = "user", content = question)]
+    return run_messages(plan, messages, budget, started)
 }
 
 //! a system prompt of `chars` characters cut from `base`, cycled, opening on `nonce`
@@ -424,6 +448,23 @@ def followup_row(plan : Plan; run : string) : bool {
     return stands
 }
 
+//! `text`'s token counts, comma-separated; one that is no count is said under `flag` and counted refused
+def private token_sizes(flag, text : string; var tally : Tally) : array<int> {
+    var sizes : array<int>
+    var each <- split(text, ",")
+    for (s in each) {
+        let size = try_to_int(strip(s)) ?? 0
+        if (size > 0) {
+            sizes |> push(size)
+        } else {
+            print("error: {flag} carries '{s}', not a token count\n")
+            tally.refused++
+        }
+    }
+    delete each
+    return <- sizes
+}
+
 //! the chat rows of every size in `sizes`: a calibration turn, then three rows a size
 def private chat_rows(plan : Plan; corpus, sizes : string; settle : int; fixed_chars_per_token : float) : Tally {
     var tally = Tally()
@@ -441,14 +482,8 @@ def private chat_rows(plan : Plan; corpus, sizes : string; settle : int; fixed_c
     let chars_per_token = fixed_chars_per_token > 0.0 ? fixed_chars_per_token : float(CALIBRATION_CHARS) / float(probe.prompt_tokens)
     let model = empty(plan.model) ? "the server's default model" : plan.model
     print("served_bench: {plan.tag} at {plan.url}, {model}, reply {plan.reply} tokens, {plan.reps} reps, thinking {plan.think ? "on" : "off"}, {chars_per_token:.4f} chars per token{fixed_chars_per_token > 0.0 ? " (given)" : ""}\n")
-    var each <- split(sizes, ",")
-    for (s in each) {
-        let size = try_to_int(strip(s)) ?? 0
-        if (size <= 0) {
-            print("error: --sizes carries '{s}', not a token count\n")
-            tally.refused++
-            continue
-        }
+    var each <- token_sizes("--sizes", sizes, tally)
+    for (size in each) {
         if (settle > 0) {
             sleep(uint(settle) * 1000u)
         }
@@ -458,6 +493,187 @@ def private chat_rows(plan : Plan; corpus, sizes : string; settle : int; fixed_c
             tally.refused++
         }
     }
+    delete each
+    return tally
+}
+
+let SHORT_SIZES = "8,24,48,96,256,512"   //! the short rows' sizes: a user message's text, in tokens
+let SHORT_REPLY = 64                     //! a short row's reply budget: the kept conversation stays a few thousand tokens
+let SHORT_OPENING_WORDS = 260            //! the kept conversation's first message
+let SHORT_RULER_WORDS = fixed_array(20, 220)   //! the two messages the short rows' ruler reads
+let SHORT_WORDS = "the harbour town woke slowly as fishing boats came in with the tide and the market filled with crates of herring baskets of bread and the smell of tar while gulls turned over the grey water and a bell rang twice from the hill where the old keeper counted sails wrote the wind in his book and waited for the mail boat from the north"
+let SHORT_ASKS = fixed_array("Write a long story from this.", "Tell at length what happens next.",
+    "Describe the next day in full detail.", "Write a long letter about it.")
+
+//! `words` words of the short rows' text: a walk over `SHORT_WORDS` that `salt` starts and paces
+def short_text(words, salt : int) : string {
+    var all <- split(SHORT_WORDS, " ")
+    let text = build_string() $(var w) {
+        var at = salt * 7
+        for (i in range(words)) {
+            if (i > 0) {
+                w |> write(" ")
+            }
+            w |> write(all[at % length(all)])
+            at += 1 + salt % 3
+        }
+    }
+    delete all
+    return text
+}
+
+//! A short row's user message: about `words` words that close on `ask`, behind `lead` - a fresh row's nonce, counted
+//! two words; "" in a kept conversation. The ask alone where it is the longer.
+def short_message(lead, ask : string; words, salt : int) : string {
+    let fill = words - (count(ask, " ") + 1) - (empty(lead) ? 0 : 2)
+    let body = fill > 0 ? "{short_text(fill, salt)} {ask}" : ask
+    return empty(lead) ? body : "{lead} {body}"
+}
+
+//! the short rows' ruler: the prompt tokens a word of their text makes at the server; `why` says where it did not read
+struct ShortRuler {
+    why : string
+    tokens_per_word : float
+}
+
+//! the ruler off two turns answered in one token, their messages `SHORT_RULER_WORDS` words
+def short_ruler(plan : Plan; run : string) : ShortRuler {
+    var read : int64[2]
+    for (i in range(2)) {
+        var one <- [ChatMessage(role = "user", content = "{run}-ruler-{i} {short_text(SHORT_RULER_WORDS[i], i + 1)}")]
+        read[i] = run_messages(plan, one, 1).prompt_tokens
+    }
+    if (read[0] <= 0l || read[1] <= read[0]) {
+        return ShortRuler(why = "the ruler turns read {read[0]} and {read[1]} prompt tokens: no usage chunk, or a count that does not follow the prompt")
+    }
+    return ShortRuler(tokens_per_word = float(read[1] - read[0]) / float(SHORT_RULER_WORDS[1] - SHORT_RULER_WORDS[0]))
+}
+
+//! a short row's reps beside their walls (`RepWalls.first`: the TTFTs)
+struct ShortReps {
+    new_tokens : array<float>      //! a rep's prompt tokens that no turn before it held
+    decode : array<float>
+    own_ttft : array<float>
+    last_prompt_tokens : int64
+    last_cached_tokens : int64     //! -1 where the server reports none
+}
+
+//! one served turn taken into its row, `new_tokens` the prompt tokens it added: the rep's wall
+def private short_take(var reps : ShortReps; turn : Turn; new_tokens : int64) : RepWall {
+    reps.new_tokens |> push(float(new_tokens))
+    reps.decode |> push(reply_rate(turn.completion_tokens, float(turn.gen_us)))
+    reps.own_ttft |> push(turn.self_ttft_ms)
+    reps.last_prompt_tokens = turn.prompt_tokens
+    reps.last_cached_tokens = turn.cached_tokens
+    return RepWall(first_ms = float(turn.ttft_us) / 1000.0)
+}
+
+//! a short row as its line: the median TTFT with every rep's beside it, the median new prompt tokens and the prefill
+//! rate the two imply, the decode rate, and the last rep's cached count where the server reports one
+def short_row_text(tag, state : string; size : int; var walls : RepWalls; var reps : ShortReps) : string {
+    var each <- [for (ms in walls.first); "{ms:.0f}"]
+    let ttft = spread_of(walls.first)
+    let new_tokens = spread_of(reps.new_tokens).median
+    let dec = spread_of(reps.decode)
+    let cached = reps.last_cached_tokens >= 0l ? ", the last rep {reps.last_cached_tokens} of {reps.last_prompt_tokens} prompt tokens cached" : ""
+    let text = "{tag}  {state} {size}: {new_tokens:.0f} new prompt tokens, TTFT {ttft.median:.1f} ms (cv {ttft.cv:.1f}%; each {join(each, " ")}), prefill {new_tokens * 1000.0 / ttft.median:.0f} tok/s, decode {dec.median:.1f} tok/s{cached}{own(reps.own_ttft, "TTFT", "ms")}{flag(ttft.cv)}"
+    delete each
+    return text
+}
+
+//! a short row printed, or its refusal; false when it was refused
+def private short_line(plan : Plan; state : string; size : int; var walls : RepWalls; var reps : ShortReps) : bool {
+    let stands = empty(walls.why)
+    if (stands) {
+        print("{short_row_text(plan.tag, state, size, walls, reps)}\n")
+    } else {
+        print("{plan.tag}  {state} {size}  REFUSED {walls.why}\n")
+    }
+    delete walls
+    delete reps
+    return stands
+}
+
+//! the fresh row of one size: a rep a new conversation of one user message, opening on a nonce no server has seen;
+//! false when a turn refused it
+def private short_fresh(plan : Plan; run : string; size, words : int) : bool {
+    var reps = ShortReps(last_cached_tokens = -1l)
+    var walls <- collect_reps(plan.reps) $(rep) {
+        let key = "{run}-{size}-{rep}"
+        let nonce = "{int(hash(key) % 65536ul)}"   // a few tokens: the size is the message's
+        var one <- [ChatMessage(role = "user", content = short_message(nonce, SHORT_ASKS[rep % length(SHORT_ASKS)], words, size + rep))]
+        let turn = run_messages(plan, one, plan.reply)
+        return RepWall(why = turn.why) if (!empty(turn.why))
+        return short_take(reps, turn, turn.prompt_tokens)
+    }
+    return short_line(plan, "fresh", size, walls, reps)
+}
+
+//! `history` sent as one turn, and the turn's reply appended to it as the assistant's
+def private kept_turn(plan : Plan; var history : array<ChatMessage>) : Turn {
+    var sent := history
+    let turn = run_messages(plan, sent, plan.reply)
+    if (empty(turn.why)) {
+        history |> emplace(ChatMessage(role = "assistant", content = turn.reply))
+    }
+    return turn
+}
+
+//! The turn rows: one conversation the server keeps, continued a user message a rep, a row a size.
+def private short_turns(plan : Plan; run : string; sizes : array<int>; ruler : ShortRuler) : Tally {
+    var tally = Tally()
+    var history <- [ChatMessage(role = "user", content = "id {run}-chat. {short_text(SHORT_OPENING_WORDS, 5)} Write a few sentences about this town.")]
+    let opening = kept_turn(plan, history)
+    if (!empty(opening.why)) {
+        print("{plan.tag}  turn  REFUSED at the conversation's opening turn: {opening.why}\n")
+        delete history
+        return Tally(refused = 1)
+    }
+    history |> reserve(2 + 2 * length(sizes) * plan.reps)
+    var held = opening.prompt_tokens + opening.completion_tokens
+    for (size in sizes) {
+        var reps = ShortReps(last_cached_tokens = -1l)
+        let words = max(1, roundi(float(size) / ruler.tokens_per_word))
+        var walls <- collect_reps(plan.reps) $(rep) {
+            history |> emplace(ChatMessage(role = "user", content = short_message("", SHORT_ASKS[(rep + 1) % length(SHORT_ASKS)], words, size * 3 + rep)))
+            let turn = kept_turn(plan, history)
+            return RepWall(why = "{held} tokens into the conversation: {turn.why}") if (!empty(turn.why))
+            let wall = short_take(reps, turn, turn.prompt_tokens - held)
+            held = turn.prompt_tokens + turn.completion_tokens
+            return wall
+        }
+        if (!short_line(plan, "turn", size, walls, reps)) {
+            tally.refused++
+            break
+        }
+        tally.rows++
+    }
+    delete history
+    return tally
+}
+
+//! The short rows: per size of `sizes` a fresh row, then the turn rows over one kept conversation, every request sent
+//! as the one before it ends.
+def short_rows(plan : Plan; run, sizes : string) : Tally {
+    var tally = Tally()
+    var each <- token_sizes("--short-sizes", sizes, tally)
+    let ruler = short_ruler(plan, run)
+    if (!empty(ruler.why)) {
+        print("{plan.tag}  short  REFUSED {ruler.why}\n")
+        delete each
+        return Tally(refused = tally.refused + 1)
+    }
+    print("served_bench: {plan.tag} at {plan.url}, the short rows: {ruler.tokens_per_word:.2f} tokens a word, reply {plan.reply} tokens, {plan.reps} reps, thinking {plan.think ? "on" : "off"}, requests back to back\n")
+    for (size in each) {
+        if (short_fresh(plan, run, size, max(1, roundi(float(size) / ruler.tokens_per_word)))) {
+            tally.rows++
+        } else {
+            tally.refused++
+        }
+    }
+    let turns = short_turns(plan, run, each, ruler)
+    tally.rows += turns.rows
+    tally.refused += turns.refused
     delete each
     return tally
 }
@@ -927,11 +1143,24 @@ def scene_rows(tag : string; load : LoadJob; var lanes : array<SceneJob>; reps :
     return tally
 }
 
-//! the chat rows the flags ask for: the size rows, then the follow-up row under `--follow-up`
+//! the size rows run: always without `--short`, and beside the short rows where `--sizes` names them
+def size_rows_asked(cfg : Args) : bool => !cfg.short || !empty(cfg.sizes)
+
+//! the chat rows the flags ask for: the size rows, the follow-up row under `--follow-up`, the short rows under `--short`
 def private chat_section(cfg : Args; tag : string; reps : int) : Tally {
     let plan = Plan(url = cfg.url, tag = tag, model = cfg.model, reply = cfg.reply > 0 ? cfg.reply : 200, reps = reps, think = cfg.think)
     let corpus = empty(cfg.corpus) ? path_join(get_das_root(), "modules/dasLLAMA/benchmarks/data/wikitext2_prompts.txt") : cfg.corpus
-    var tally = chat_rows(plan, corpus, empty(cfg.sizes) ? "3000,9000" : cfg.sizes, cfg.settle, cfg.chars_per_token)
+    var tally = Tally()
+    if (size_rows_asked(cfg)) {
+        tally = chat_rows(plan, corpus, empty(cfg.sizes) ? "3000,9000" : cfg.sizes, cfg.settle, cfg.chars_per_token)
+    }
+    if (cfg.short) {
+        var brief = plan
+        brief.reply = cfg.short_reply > 0 ? cfg.short_reply : SHORT_REPLY
+        let short = short_rows(brief, "{ref_time_ticks()}", empty(cfg.short_sizes) ? SHORT_SIZES : cfg.short_sizes)
+        tally.rows += short.rows
+        tally.refused += short.refused
+    }
     if (cfg.follow_up) {
         if (followup_row(plan, "{ref_time_ticks()}")) {
             tally.rows++
@@ -968,6 +1197,9 @@ def args_error(cfg : Args; reps : int) : string {
     }
     if (cfg.follow_up && (empty(cfg.url) || cfg.no_chat)) {
         return "--follow-up is one of the chat rows at --url - it needs --url, and not --no-chat"
+    }
+    if (cfg.short && (empty(cfg.url) || cfg.no_chat)) {
+        return "--short times chat rows at --url - it needs --url, and not --no-chat"
     }
     if (cfg.scene && (empty(cfg.url) || !speech_on || empty(cfg.tts_url))) {
         return "--scene times a chat turn at --url, the first --clip at --asr-url and a synthesis at --tts-url at once - it needs all of them"

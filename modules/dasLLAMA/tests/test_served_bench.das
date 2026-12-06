@@ -276,6 +276,11 @@ def test_scene_rows_flags_and_lanes(t : T?) {
         t |> success(find(args_error(Args(image <- img), 3), "--image") >= 0, "an image row needs the chat server")
         t |> success(find(args_error(Args(follow_up = true), 3), "--follow-up") >= 0, "the follow-up row needs the chat server")
         t |> success(find(args_error(Args(url = "u", follow_up = true, no_chat = true), 3), "--follow-up") >= 0, "and its chat rows")
+        t |> success(find(args_error(Args(short = true), 3), "--short") >= 0, "the short rows need the chat server")
+        t |> success(find(args_error(Args(url = "u", short = true, no_chat = true), 3), "--short") >= 0, "and its chat rows")
+        t |> equal(args_error(Args(url = "u", short = true), 3), "", "with both they stand")
+        t |> success(size_rows_asked(Args(url = "u")) && size_rows_asked(Args(url = "u", short = true, sizes = "512")), "the size rows run without --short, and beside it where --sizes names them")
+        t |> success(!size_rows_asked(Args(url = "u", short = true)), "--short alone runs no size row")
         var clips <- ["c.wav"]
         t |> success(find(args_error(Args(url = "u", asr_url = "a", clip <- clips, scene = true), 3), "--scene") >= 0, "a scene needs a speaking server")
         var clip2 <- ["c.wav"]
@@ -336,6 +341,29 @@ def test_prompt_and_rows(t : T?) {
     }
 }
 
+[test(description = "A short row's text is a walk over the fixed words that the salt starts and paces, and its message is that text closing on the ask behind the fresh row's nonce - the ask alone where the size is under the ask's own words")]
+def test_short_row_messages(t : T?) {
+    var walls : RepWalls
+    walls.first <- [40.0, 50.0, 60.0]
+    var reps = ShortReps(last_prompt_tokens = 700l, last_cached_tokens = 600l)
+    reps.new_tokens <- [100.0, 100.0, 100.0]
+    reps.decode <- [80.0, 80.0, 80.0]
+    reps.own_ttft <- [0.0, 0.0, 0.0]
+    let line = short_row_text("tag", "turn", 96, walls, reps)
+    t |> success(find(line, "tag  turn 96: 100 new prompt tokens, TTFT 50.0 ms") == 0 && find(line, "each 40 50 60") > 0, "the row opens on its median TTFT, each rep beside it: {line}")
+    t |> success(find(line, "prefill 2000 tok/s") > 0 && find(line, "decode 80.0 tok/s") > 0, "the prefill rate is the new tokens over the TTFT: {line}")
+    t |> success(find(line, "the last rep 600 of 700 prompt tokens cached") > 0, "and the server's cached count rides the row: {line}")
+    delete walls
+    delete reps
+    t |> equal(short_text(5, 0), "the harbour town woke slowly", "salt 0 walks the words in order")
+    t |> equal(short_text(3, 1), "boats in the", "salt 1 starts seven words in and takes every second word")
+    t |> success(short_text(5, 0) != short_text(5, 2), "another salt is another text")
+    t |> equal(short_message("", "Write it.", 6, 0), "the harbour town woke Write it.", "a kept conversation's message: the text, then the ask, six words together")
+    t |> equal(short_message("77", "Write it.", 6, 0), "77 the harbour Write it.", "a fresh row's nonce leads and counts two words")
+    t |> equal(short_message("77", "Write it.", 3, 0), "77 Write it.", "a size under the ask's own words is the ask alone")
+    t |> equal(short_message("", "Write it.", 2, 0), "Write it.", "with no nonce too")
+}
+
 [test(description = "Against a fake chat server a complete SSE stream yields exact token counts, cache hit, both clock spans and the server's own TTFT, image and audio rows stand or refuse per file, and every incomplete turn or dead address names its reason")]
 def test_turns_against_a_fake_server(t : T?) {
     with_test_server(type<FakeChatServer>) $(base_url) {
@@ -350,6 +378,25 @@ def test_turns_against_a_fake_server(t : T?) {
             t |> success(turn.gen_us >= TWO_PAUSES_US && turn.gen_us < 5000000l,
                          "the decode span covers the two later pieces ({turn.gen_us} us)")
             t |> equal(turn.self_ttft_ms, 12.5)
+        }
+        t |> run("the short rows: a fresh and a turn row a size over a server whose prompt count follows the prompt; refused where the ruler cannot read it, a turn fails or a size is no count") @(t : T?) {
+            let sized = short_rows(Plan(url = base_url, model = "fakesized", reply = 8, reps = 2), "run", "8,24")
+            t |> success(sized.rows == 4 && sized.refused == 0, "two sizes, a fresh and a turn row each: {sized.rows} rows, {sized.refused} refused")
+            let odd = short_rows(Plan(url = base_url, model = "fakesized", reply = 8, reps = 2), "run", "8,many")
+            t |> success(odd.rows == 2 && odd.refused == 1, "a size that is no count is refused, the others run: {odd.rows} rows, {odd.refused} refused")
+            let fixed = short_rows(Plan(url = base_url, model = "ok", reply = 8, reps = 2), "run", "8")
+            t |> success(fixed.rows == 0 && fixed.refused == 1, "a prompt count that does not follow the prompt reads no ruler: {fixed.rows} rows, {fixed.refused} refused")
+            let down = short_rows(Plan(url = base_url, model = "fail", reply = 8, reps = 2), "run", "8")
+            t |> success(down.rows == 0 && down.refused == 1, "a server that fails every turn is refused at the ruler: {down.rows} rows, {down.refused} refused")
+            let replies = short_rows(Plan(url = base_url, model = "fakesized-fakefaileight", reply = 8, reps = 2), "run", "8")
+            t |> success(replies.rows == 0 && replies.refused == 2, "the ruler reads, every 8-token turn fails: the fresh row and the conversation's opening are refused ({replies.rows} rows, {replies.refused} refused)")
+            let kept_fails = short_rows(Plan(url = base_url, model = "fakesized-fakefailkept", reply = 8, reps = 2), "run", "8,24")
+            t |> success(kept_fails.rows == 2 && kept_fails.refused == 1, "a turn that fails inside the kept conversation refuses its row and ends the turn rows; the fresh rows stand ({kept_fails.rows} rows, {kept_fails.refused} refused)")
+            var kept <- [ChatMessage(role = "user", content = "hello")]
+            let turn = run_messages(Plan(url = base_url, model = "ok"), kept, 8)
+            t |> equal(turn.why, "")
+            t |> equal(turn.reply, "one two three", "a turn keeps its reply's text, the text a kept conversation replays")
+            delete kept
         }
         t |> run("the follow-up row stands over complete turns and is refused by a failed one") @(t : T?) {
             t |> success(followup_row(Plan(url = base_url, model = "ok", reply = 8, reps = 2), "run"))
