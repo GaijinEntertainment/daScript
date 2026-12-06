@@ -2400,9 +2400,10 @@ def private hc_combine_gate(t : T?; var dev, queue; dim, hc, nrows : int) {
     }
 }
 
-//! `MetalQ8GemvHcN`: the normed streams as `hc_norm` stores them, the low-rank row, the inject logits (`with_inj` off: their sentinel)
-def private gemv_hcn_gate(t : T?; var dev, queue; dim, hc, lr : int; with_inj : bool) {
-    let tag = "gemv_hcn dim={dim} hc={hc} lr={lr} inj={with_inj}"
+//! `MetalQ8GemvHcN` over `nr` wide rows: the normed streams as `hc_norm` stores them, the low-rank rows, the inject logits
+//! (`with_inj` off: their sentinel); past one row the rows' low-rank outputs are asserted to differ
+def private gemv_hcn_gate(t : T?; var dev, queue; dim, hc, lr : int; with_inj : bool; nr : int = 1) {
+    let tag = "gemv_hcn dim={dim} hc={hc} lr={lr} inj={with_inj} rows={nr}"
     with_metal_cell(dev, queue) $(var mc : MetalCell) {
         var err : string
         let st = stamp_of(@@enc_gemv_hcn_c)
@@ -2410,34 +2411,37 @@ def private gemv_hcn_gate(t : T?; var dev, queue; dim, hc, lr : int; with_inj : 
         return if (!pso_ok(t, tag, pso, err))
         let hcd = hc * dim
         var inscope x, w, xn, wi : array<float>
-        x |> resize(hcd)
+        x |> resize(nr * hcd)
         w |> resize(hcd)
-        xn |> resize(hcd)
+        xn |> resize(nr * hcd)
         wi |> resize(hc * hcd)
-        for (i in range(hcd)) {
+        for (i in range(nr * hcd)) {
             x[i] = 0.23 * float(i % 41) - 3.1 + 0.7 * float(i / dim)
+        }
+        for (i in range(hcd)) {
             w[i] = 0.4 + 0.02 * float(i % 11) + 0.1 * float(i / dim)
         }
         for (i in range(hc * hcd)) {
             wi[i] = 0.05 * float(i % 19) - 0.4 + 0.01 * float(i / hcd)
         }
         unsafe {
-            for (c in range(hc)) {
-                rmsnorm(addr(xn[c * dim]), addr<float const?>(x[c * dim]), addr<float const?>(w[c * dim]), int64(dim), EPS)
+            for (c in range(nr * hc)) {
+                rmsnorm(addr(xn[c * dim]), addr<float const?>(x[c * dim]), addr<float const?>(w[(c % hc) * dim]), int64(dim), EPS)
             }
         }
         var inscope blob : array<uint8>
         var inscope wdeq : array<float>
         q8_blob_fill(lr, hcd / 32, blob, wdeq)
-        var inscope ref <- dense_ref_rows(wdeq, xn, 1, hcd, lr)
-        var inscope iref <- dense_ref_rows(wi, xn, 1, hcd, hc)
+        var inscope ref <- dense_ref_rows(wdeq, xn, nr, hcd, lr)
+        var inscope iref <- dense_ref_rows(wi, xn, nr, hcd, hc)
+        t |> success(nr == 1 || rows_apart(ref.want, lr), "{tag}: row 1's low-rank row is not row 0's")
         let bw = mc |> in_plain(blob)
         let bx = mc |> in_(x)
         let bwn = mc |> in_(w)
         let bwi = mc |> in_(wi)
-        let bxn = mc |> out_words(hcd, PAD_SENTINEL)
-        let blo = mc |> out_words(lr, PAD_SENTINEL)
-        let binj = mc |> out_words(hc, PAD_SENTINEL)
+        let bxn = mc |> out_words(nr * hcd, PAD_SENTINEL)
+        let blo = mc |> out_words(nr * lr, PAD_SENTINEL)
+        let binj = mc |> out_words(nr * hc, PAD_SENTINEL)
         let bn = mc |> in_plain([uint(hcd)])
         let bd = mc |> in_plain([uint(lr)])
         var ka = Q8HcArgs(dim = uint(dim), hc = uint(hc), eps = EPS)
@@ -2445,70 +2449,75 @@ def private gemv_hcn_gate(t : T?; var dev, queue; dim, hc, lr : int; with_inj : 
         let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
             stamp_run(st, pso) {
                 invoke(st.enc, enc, mc.buf[bw], 0ul, mc.buf[bw], mc.buf[bx], mc.buf[blo], mc.buf[bn], mc.buf[bd], mc.buf[bwn], mc.buf[bxn],
-                    mc.buf[bwi], mc.buf[binj], ka, int64(tgs), int64(lr))
+                    mc.buf[bwi], mc.buf[binj], ka, int64(tgs), int64(lr), int64(nr))
             }
         }
         return if (!ran)
-        check_buf(t, "{tag} xn", mc.buf[bxn], xn, hc_bar(BAR_TIGHT, hcd - 1), Shape(row_width = hcd, head_width = dim))
+        check_buf(t, "{tag} xn", mc.buf[bxn], xn, hc_bar(BAR_TIGHT, nr * hcd - 1), Shape(row_width = hcd, head_width = dim))
         check_buf(t, "{tag} lo", mc.buf[blo], ref.want, env_bar(2e-4, ref.env), FLAT_SHAPE, ref.env)
         if (with_inj) {
             check_buf(t, "{tag} inj", mc.buf[binj], iref.want, env_bar(2e-4, iref.env), FLAT_SHAPE, iref.env)
         } else {
             let got <- mc |> plane_run(binj)
-            t |> success(got[0] == PAD_SENTINEL && got[hc - 1] == PAD_SENTINEL, "{tag}: no inject row written without the inject threadgroups")
+            t |> success(got[0] == PAD_SENTINEL && got[nr * hc - 1] == PAD_SENTINEL, "{tag}: no inject row written without the inject threadgroups")
         }
     }
 }
 
+//! whether row 1 of `want` (rows of `width`) differs from row 0 by a thousandth of the rows' largest magnitude somewhere
+def private rows_apart(want : array<float>; width : int) : bool
+    => span_maxdiff(want, want, width, 0, width).diff > 1e-3 * logits_maxabs(want)
+
 //! `MetalQ8GemvSgLo`: the up over silu(lo / hc) landed as the gated stream mean; the bar the up rows' envelope through the sigmoid's slope
-def private gemv_sg_lo_gate(t : T?; var dev, queue; lr, dim, hc : int) {
+def private gemv_sg_lo_gate(t : T?; var dev, queue; lr, dim, hc : int; nr : int = 1) {
     let d = dim * hc
-    let tag = "gemv_sg_lo lr={lr} dim={dim} hc={hc}"
+    let tag = "gemv_sg_lo lr={lr} dim={dim} hc={hc} rows={nr}"
     with_metal_cell(dev, queue) $(var mc : MetalCell) {
         var err : string
         let st = stamp_of(@@enc_gemv_sg_lo_c)
         var pso = mc |> keep_stamp(st, err)
         return if (!pso_ok(t, tag, pso, err))
         var inscope x, xs, xn : array<float>
-        x |> resize(lr)
-        xs |> resize(lr)
-        xn |> resize(d)
-        for (i in range(lr)) {
+        x |> resize(nr * lr)
+        xs |> resize(nr * lr)
+        xn |> resize(nr * d)
+        for (i in range(nr * lr)) {
             x[i] = 0.37 * float(i % 29) - 5.0
             xs[i] = float(silu_d(double(x[i]) / double(hc)))
         }
-        for (i in range(d)) {
-            xn[i] = 0.11 * float(i % 23) - 1.2 + 0.3 * float(i / dim)
+        for (i in range(nr * d)) {
+            xn[i] = 0.11 * float(i % 23) - 1.2 + 0.3 * float((i % d) / dim) + 0.05 * float(i / d)
         }
         var inscope blob : array<uint8>
         var inscope wdeq : array<float>
         q8_blob_fill(d, lr / 32, blob, wdeq)
-        var inscope ref <- dense_ref_rows(wdeq, xs, 1, lr, d)
+        var inscope ref <- dense_ref_rows(wdeq, xs, nr, lr, d)
         var inscope want, env : array<float>
-        want |> resize(dim)
-        env |> resize(dim)
-        for (i in range(dim)) {
+        want |> resize(nr * dim)
+        env |> resize(nr * dim)
+        for (i in range(nr * dim)) {
             var s = 0.0lf
             var e = 0.0lf
             for (c in range(hc)) {
-                let k = c * dim + i
+                let k = (i / dim) * d + c * dim + i % dim
                 s += double(xn[k]) * sigmoid_d(double(ref.want[k]))
                 e += abs(double(xn[k])) * 0.25lf * double(ref.env[k])
             }
             want[i] = float(s / double(hc))
             env[i] = float(e / double(hc))
         }
+        t |> success(nr == 1 || rows_apart(want, dim), "{tag}: row 1's block input is not row 0's")
         let bw = mc |> in_plain(blob)
         let bx = mc |> in_(x)
         let bxn = mc |> in_(xn)
-        let by = mc |> out_words(dim, PAD_SENTINEL)
+        let by = mc |> out_words(nr * dim, PAD_SENTINEL)
         let bn = mc |> in_plain([uint(lr)])
         let bd = mc |> in_plain([uint(d)])
         let bhc = mc |> in_plain([uint(hc)])
         let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
             stamp_run(st, pso) {
                 invoke(st.enc, enc, mc.buf[bw], 0ul, mc.buf[bw], mc.buf[bx], mc.buf[bxn], mc.buf[bn], mc.buf[bd], mc.buf[by], mc.buf[bhc],
-                    int64(d), int64(dim))
+                    int64(d), int64(dim), int64(nr))
             }
         }
         return if (!ran)
@@ -2523,8 +2532,8 @@ def private hcn_aff_stamp(f) => kq_form_ladder(f, "stamp_of", "enc_gemv_hcn_%_c"
 def private sg_lo_aff_stamp(f) => kq_form_ladder(f, "stamp_of", "enc_gemv_sg_lo_%_c", "b32")   //! generic, as the gates are: the Apple half alone instantiates it
 
 //! `MetalGemvHcNT` over an affine member's planes: the q8 gate's three outputs against the double reference at 1e-4 of their magnitude
-def private gemv_hcn_aff_gate(t : T?; var dev, queue; fmt : KqFmt; dim, hc, lr : int; with_inj : bool) {
-    let tag = "gemv_hcn {fmt} dim={dim} hc={hc} lr={lr} inj={with_inj}"
+def private gemv_hcn_aff_gate(t : T?; var dev, queue; fmt : KqFmt; dim, hc, lr : int; with_inj : bool; nr : int = 1) {
+    let tag = "gemv_hcn {fmt} dim={dim} hc={hc} lr={lr} inj={with_inj} rows={nr}"
     with_metal_cell(dev, queue) $(var mc : MetalCell) {
         var err : string
         let st = hcn_aff_stamp(fmt)
@@ -2532,20 +2541,22 @@ def private gemv_hcn_aff_gate(t : T?; var dev, queue; fmt : KqFmt; dim, hc, lr :
         return if (!pso_ok(t, tag, pso, err))
         let hcd = hc * dim
         var inscope x, w, xn, wi : array<float>
-        x |> resize(hcd)
+        x |> resize(nr * hcd)
         w |> resize(hcd)
-        xn |> resize(hcd)
+        xn |> resize(nr * hcd)
         wi |> resize(hc * hcd)
-        for (i in range(hcd)) {
+        for (i in range(nr * hcd)) {
             x[i] = 0.23 * float(i % 41) - 3.1 + 0.7 * float(i / dim)
+        }
+        for (i in range(hcd)) {
             w[i] = 0.4 + 0.02 * float(i % 11) + 0.1 * float(i / dim)
         }
         for (i in range(hc * hcd)) {
             wi[i] = 0.05 * float(i % 19) - 0.4 + 0.01 * float(i / hcd)
         }
         unsafe {
-            for (c in range(hc)) {
-                rmsnorm(addr(xn[c * dim]), addr<float const?>(x[c * dim]), addr<float const?>(w[c * dim]), int64(dim), EPS)
+            for (c in range(nr * hc)) {
+                rmsnorm(addr(xn[c * dim]), addr<float const?>(x[c * dim]), addr<float const?>(w[(c % hc) * dim]), int64(dim), EPS)
             }
         }
         var inscope qp, sp : array<uint8>
@@ -2553,22 +2564,23 @@ def private gemv_hcn_aff_gate(t : T?; var dev, queue; fmt : KqFmt; dim, hc, lr :
         mlx_test_planes(fmt, lr, hcd, qp, sp, wdeq)
         var lmax = 0.0
         {   //! the planes' pow2 rescale: the low-rank row near the unit, so the bar's control (a half-unit poison) stays past it
-            var inscope r0 <- dense_ref_rows(wdeq, xn, 1, hcd, lr)
+            var inscope r0 <- dense_ref_rows(wdeq, xn, nr, hcd, lr)
             for (v in r0.want) {
                 lmax = max(lmax, abs(v))
             }
         }
         mlx_bf16_scale_planes(sp, wdeq, exp2(floor(log2(1.0 / lmax))))
-        var inscope ref <- dense_ref_rows(wdeq, xn, 1, hcd, lr)
-        var inscope iref <- dense_ref_rows(wi, xn, 1, hcd, hc)
+        var inscope ref <- dense_ref_rows(wdeq, xn, nr, hcd, lr)
+        var inscope iref <- dense_ref_rows(wi, xn, nr, hcd, hc)
+        t |> success(nr == 1 || rows_apart(ref.want, lr), "{tag}: row 1's low-rank row is not row 0's")
         let bs = mc |> in_plain(sp)
         let bq = mc |> in_plain(qp)
         let bx = mc |> in_(x)
         let bwn = mc |> in_(w)
         let bwi = mc |> in_(wi)
-        let bxn = mc |> out_words(hcd, PAD_SENTINEL)
-        let blo = mc |> out_words(lr, PAD_SENTINEL)
-        let binj = mc |> out_words(hc, PAD_SENTINEL)
+        let bxn = mc |> out_words(nr * hcd, PAD_SENTINEL)
+        let blo = mc |> out_words(nr * lr, PAD_SENTINEL)
+        let binj = mc |> out_words(nr * hc, PAD_SENTINEL)
         let bn = mc |> in_plain([uint(hcd)])
         let bd = mc |> in_plain([uint(lr)])
         var ka = Q8HcArgs(dim = uint(dim), hc = uint(hc), eps = EPS)
@@ -2576,7 +2588,7 @@ def private gemv_hcn_aff_gate(t : T?; var dev, queue; fmt : KqFmt; dim, hc, lr :
         let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
             stamp_run(st, pso) {
                 invoke(st.enc, enc, mc.buf[bs], 0ul, mc.buf[bq], 0ul, mc.buf[bx], mc.buf[blo], mc.buf[bn], mc.buf[bd], mc.buf[bwn], mc.buf[bxn],
-                    mc.buf[bwi], mc.buf[binj], ka, int64(tgs), int64(lr))
+                    mc.buf[bwi], mc.buf[binj], ka, int64(tgs), int64(lr), int64(nr))
             }
         }
         return if (!ran)
@@ -2584,8 +2596,8 @@ def private gemv_hcn_aff_gate(t : T?; var dev, queue; fmt : KqFmt; dim, hc, lr :
         for (v in ref.want) {
             m = max(m, abs(v))
         }
-        check_buf(t, "{tag} xn", mc.buf[bxn], xn, hc_bar(BAR_TIGHT, hcd - 1), Shape(row_width = hcd, head_width = dim))
-        check_buf(t, "{tag} lo", mc.buf[blo], ref.want, hc_bar(Bar(rel = 1e-4, abs_floor = 1e-4 * m), lr - 1), FLAT_SHAPE)
+        check_buf(t, "{tag} xn", mc.buf[bxn], xn, hc_bar(BAR_TIGHT, nr * hcd - 1), Shape(row_width = hcd, head_width = dim))
+        check_buf(t, "{tag} lo", mc.buf[blo], ref.want, hc_bar(Bar(rel = 1e-4, abs_floor = 1e-4 * m), nr * lr - 1), FLAT_SHAPE)
         if (with_inj) {
             check_buf(t, "{tag} inj", mc.buf[binj], iref.want, env_bar(2e-4, iref.env), FLAT_SHAPE, iref.env)
         }
@@ -2593,71 +2605,72 @@ def private gemv_hcn_aff_gate(t : T?; var dev, queue; fmt : KqFmt; dim, hc, lr :
 }
 
 //! `MetalGemvSgLoT` over an affine member's planes against the double reference at 1e-4; the gates checked off saturation first
-def private gemv_sg_lo_aff_gate(t : T?; var dev, queue; fmt : KqFmt; lr, dim, hc : int) {
+def private gemv_sg_lo_aff_gate(t : T?; var dev, queue; fmt : KqFmt; lr, dim, hc : int; nr : int = 1) {
     let d = dim * hc
-    let tag = "gemv_sg_lo {fmt} lr={lr} dim={dim} hc={hc}"
+    let tag = "gemv_sg_lo {fmt} lr={lr} dim={dim} hc={hc} rows={nr}"
     with_metal_cell(dev, queue) $(var mc : MetalCell) {
         var err : string
         let st = sg_lo_aff_stamp(fmt)
         var pso = mc |> keep_stamp(st, err)
         return if (!pso_ok(t, tag, pso, err))
         var inscope x, xs, xn : array<float>
-        x |> resize(lr)
-        xs |> resize(lr)
-        xn |> resize(d)
-        for (i in range(lr)) {
+        x |> resize(nr * lr)
+        xs |> resize(nr * lr)
+        xn |> resize(nr * d)
+        for (i in range(nr * lr)) {
             x[i] = 0.37 * float(i % 29) - 5.0
             xs[i] = float(silu_d(double(x[i]) / double(hc)))
         }
-        for (i in range(d)) {
-            xn[i] = 0.11 * float(i % 23) - 1.2 + 0.3 * float(i / dim)
+        for (i in range(nr * d)) {
+            xn[i] = 0.11 * float(i % 23) - 1.2 + 0.3 * float((i % d) / dim) + 0.05 * float(i / d)
         }
         var inscope qp, sp : array<uint8>
         var inscope wdeq : array<float>
         mlx_test_planes(fmt, d, lr, qp, sp, wdeq)
         var gmax = 0.0lf
-        for (r in range(d)) {
+        for (r in range(nr * d)) {
             var s = 0.0lf
             for (k in range(lr)) {
-                s += double(wdeq[r * lr + k]) * double(xs[k])
+                s += double(wdeq[(r % d) * lr + k]) * double(xs[(r / d) * lr + k])
             }
             gmax = max(gmax, abs(s))
         }
         mlx_bf16_scale_planes(sp, wdeq, exp2(floor(log2(2.0 / float(gmax)))))
-        var inscope ref <- dense_ref_rows(wdeq, xs, 1, lr, d)
+        var inscope ref <- dense_ref_rows(wdeq, xs, nr, lr, d)
         var live = 0
         for (g in ref.want) {
             live += abs(g) < 4.0 ? 1 : 0
         }
-        t |> success(live * 2 > d, "{tag}: {live} of {d} gates under |4| - the planes' scales keep the sigmoid off saturation")
+        t |> success(live * 2 > nr * d, "{tag}: {live} of {nr * d} gates under |4| - the planes' scales keep the sigmoid off saturation")
         var inscope want : array<float>
-        want |> resize(dim)
+        want |> resize(nr * dim)
         var m = 0.0
-        for (i in range(dim)) {
+        for (i in range(nr * dim)) {
             var s = 0.0lf
             for (c in range(hc)) {
-                let k = c * dim + i
+                let k = (i / dim) * d + c * dim + i % dim
                 s += double(xn[k]) * sigmoid_d(double(ref.want[k]))
             }
             want[i] = float(s / double(hc))
             m = max(m, abs(want[i]))
         }
+        t |> success(nr == 1 || rows_apart(want, dim), "{tag}: row 1's block input is not row 0's")
         let bs = mc |> in_plain(sp)
         let bq = mc |> in_plain(qp)
         let bx = mc |> in_(x)
         let bxn = mc |> in_(xn)
-        let by = mc |> out_words(dim, PAD_SENTINEL)
+        let by = mc |> out_words(nr * dim, PAD_SENTINEL)
         let bn = mc |> in_plain([uint(lr)])
         let bd = mc |> in_plain([uint(d)])
         let bhc = mc |> in_plain([uint(hc)])
         let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
             stamp_run(st, pso) {
                 invoke(st.enc, enc, mc.buf[bs], 0ul, mc.buf[bq], 0ul, mc.buf[bx], mc.buf[bxn], mc.buf[bn], mc.buf[bd], mc.buf[by], mc.buf[bhc],
-                    int64(d), int64(dim))
+                    int64(d), int64(dim), int64(nr))
             }
         }
         return if (!ran)
-        check_buf(t, tag, mc.buf[by], want, hc_bar(Bar(rel = 1e-4, abs_floor = 1e-4 * m), dim - 1), FLAT_SHAPE)
+        check_buf(t, tag, mc.buf[by], want, hc_bar(Bar(rel = 1e-4, abs_floor = 1e-4 * m), nr * dim - 1), FLAT_SHAPE)
     }
 }
 
@@ -3712,16 +3725,22 @@ def test_metal_misc_kernels(t : T?) {
                 gemv_hcn_gate(t, dev, queue, 2560, 4, 320, true)   // the served mixer shape
                 gemv_hcn_gate(t, dev, queue, 64, 3, 64, true)      // three streams: the inject pair's second row guarded off
                 gemv_hcn_gate(t, dev, queue, 64, 3, 64, false)     // the head mixer: no inject rows
+                gemv_hcn_gate(t, dev, queue, 2560, 4, 320, true, 2)   // the verify's two rows: the grid's y the row
+                gemv_hcn_gate(t, dev, queue, 64, 3, 64, false, 3)
                 gemv_sg_lo_gate(t, dev, queue, 320, 2560, 4)   // the served mixer shape
                 gemv_sg_lo_gate(t, dev, queue, 64, 52, 2)      // two streams: four columns a threadgroup
                 gemv_sg_lo_gate(t, dev, queue, 64, 96, 1)      // one stream: the mean is the gated row itself
+                gemv_sg_lo_gate(t, dev, queue, 320, 2560, 4, 2)   // the verify's two rows
+                gemv_sg_lo_gate(t, dev, queue, 64, 52, 2, 3)
                 for (fa in [KqFmt.mlx4b, KqFmt.mlx6b, KqFmt.mlx8b]) {   //! the fused pair's affine arms: the pack's 6-bit trunk and 8-bit head mixers
                     gemv_hcn_aff_gate(t, dev, queue, fa, 2560, 4, 320, true)   // the served mixer shape
                     gemv_hcn_aff_gate(t, dev, queue, fa, 64, 3, 64, true)      // three streams: the inject pair's second row guarded off
                     gemv_hcn_aff_gate(t, dev, queue, fa, 64, 3, 64, false)     // the head mixer: no inject rows
+                    gemv_hcn_aff_gate(t, dev, queue, fa, 2560, 4, 320, true, 2)   // the verify's two rows
                     gemv_sg_lo_aff_gate(t, dev, queue, fa, 320, 2560, 4)
                     gemv_sg_lo_aff_gate(t, dev, queue, fa, 64, 64, 2)          // two streams: four columns a threadgroup
                     gemv_sg_lo_aff_gate(t, dev, queue, fa, 64, 128, 1)         // one stream
+                    gemv_sg_lo_aff_gate(t, dev, queue, fa, 320, 2560, 4, 2)    // the verify's two rows
                 }
                 hc_mix8_gate(t, dev, queue, 8)   // the eight-row mixer at Flash-Next's shape, the verify's eight rows
                 hc_mix8_gate(t, dev, queue, 5)   // five live rows: the pad tokens' NaN table rows stay off the landing

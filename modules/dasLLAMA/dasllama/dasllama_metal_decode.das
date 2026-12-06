@@ -1646,9 +1646,9 @@ def private enc_router_rows(r : StepRes; enc : MetalComputeEncoder?; t : Model; 
     enc_moe_router_half(enc, bw_rt.buf, bx, r.bmoe_lg, brb, rka, ner, r.nrows)
 }
 
-//! The mixer `site` over `bres`'s nrows wide rows, its planes in the site's tags: the fused pair at one row (`hc_mixer_fused_fmt`),
+//! The mixer `site` over `bres`'s nrows wide rows, its planes in the site's tags: the fused pair at one row and its down at two (`hc_mixer_fused_fmt`),
 //! the four eight-row dispatches at three to eight (`metal_hc_mix8_fmt`), else the staged chain over the tags' own forms
-[arch(at="../ARCHITECTURE_ENGINE_FORMATS_MLX.md#mlx-metal-forms")]
+[arch(at="../ARCHITECTURE_ENGINE_FORMATS_MLX.md#mlx-metal-forms"), arch(at="../ARCHITECTURE_GPU_MTP_DECODE_HC.md#metal-hc-fused-rows")]
 def private hc_mix_rows(r : StepRes; t : Model; enc : MetalComputeEncoder?; bres : MetalBuffer?; norm_off, down_off, up_off, inject_off, site : int64;
                         by, binj : MetalBuffer?) {
     let c = t.config
@@ -1657,11 +1657,11 @@ def private hc_mix_rows(r : StepRes; t : Model; enc : MetalComputeEncoder?; bres
     let nr = r.nrows
     let f = hc_site_fmts(t, site)
     let q8 = f.down == KqFmt.q8 && f.up == KqFmt.q8
-    let fused = (nr == 1l && hc_mixer_fused_fmt(f.down) && hc_mixer_fused_fmt(f.up) && hc_mixer_fused_serves(c)
-        && (q8 || g_env_metal.hc_fused_aff))   //! the single row: the norm in the down's prologue, silu(lo / hc) in the up's x read, the gated mean in its landing
+    let fused = (nr <= max(1l, int64(g_env_metal.hc_fused_rows)) && hc_mixer_fused_fmt(f.down) && hc_mixer_fused_fmt(f.up) && hc_mixer_fused_serves(c)
+        && (q8 || g_env_metal.hc_fused_aff))   //! the norm in the down's prologue, silu(lo / hc) in the up's x read, the gated mean in its landing
     unsafe {
         var bw_n = upload_region(addr < void? >(t.fblob[norm_off]), uint64(hcd * 4l))
-        if (metal_hc_mix8_fmt(f.down, c.dim, lr) && metal_hc_mix8_fmt(f.up, c.dim, lr) && metal_hc_mix8_serves(c.dim, c.hc_count, lr, nr, binj != null)) {
+        if (!fused && metal_hc_mix8_fmt(f.down, c.dim, lr) && metal_hc_mix8_fmt(f.up, c.dim, lr) && metal_hc_mix8_serves(c.dim, c.hc_count, lr, nr, binj != null)) {
             if (g_skip != "gemv") {
                 var bw_i8 = upload_region(addr < void? >(t.fblob[inject_off]), uint64(c.hc_count * hcd * 4l))
                 pf_enc_hc_mix8(enc, t, bres, bw_n, bw_i8, down_off, up_off, by, binj, nr, f.down, f.up)
@@ -1677,9 +1677,9 @@ def private hc_mix_rows(r : StepRes; t : Model; enc : MetalComputeEncoder?; bres
                 bw_i = upload_region(addr < void? >(t.fblob[inject_off]), uint64(c.hc_count * hcd * 4l))
             }
             if (fused && binj != null) {   //! the inject rows ride the down's dispatch
-                enc_q8_gemv_hc_norm(enc, t, down_off, lr, bres, bw_n, r.bhc_xn, r.bhc_lo, r.u_hcd, r.u_lr, bw_i, binj, true, f.down)
+                enc_q8_gemv_hc_norm(enc, t, down_off, lr, bres, bw_n, r.bhc_xn, r.bhc_lo, r.u_hcd, r.u_lr, bw_i, binj, true, f.down, nr)
             } elif (fused) {
-                enc_q8_gemv_hc_norm(enc, t, down_off, lr, bres, bw_n, r.bhc_xn, r.bhc_lo, r.u_hcd, r.u_lr, g_one, g_one, false, f.down)
+                enc_q8_gemv_hc_norm(enc, t, down_off, lr, bres, bw_n, r.bhc_xn, r.bhc_lo, r.u_hcd, r.u_lr, g_one, g_one, false, f.down, nr)
             } else {
                 if (binj != null) {
                     var ika = moe_router_args(c.hc_count, hcd, nr)
@@ -1688,17 +1688,18 @@ def private hc_mix_rows(r : StepRes; t : Model; enc : MetalComputeEncoder?; bres
                 site_rows(enc, t, nr == 1l, f.down, down_off, lr, hcd, r.bhc_xn, r.bhc_lo, r.u_hcd, r.u_lr, nr)
             }
         }
-        if (g_skip != "ew" && !fused) {
+        let fused_up = fused && nr <= max(1l, int64(g_env_metal.hc_fused_up_rows))   //! past it the rows' own up form reads the planes once for the rows
+        if (g_skip != "ew" && !fused_up) {
             enc_hc_lo(enc, r.bhc_lo, 0ul, r.u_lr_tot, r.u_hc, nr * lr)
         }
         if (g_skip != "gemv") {
-            if (fused) {
-                enc_q8_gemv_lo(enc, t, up_off, hcd, c.dim, r.bhc_lo, r.bhc_xn, by, r.u_lr, r.u_hcd, r.u_hc, f.up)
+            if (fused_up) {
+                enc_q8_gemv_lo(enc, t, up_off, hcd, c.dim, r.bhc_lo, r.bhc_xn, by, r.u_lr, r.u_hcd, r.u_hc, f.up, nr)
             } else {
                 site_rows(enc, t, nr == 1l, f.up, up_off, hcd, lr, r.bhc_lo, r.bhc_gate, r.u_lr, r.u_hcd, nr)
             }
         }
-        if (g_skip != "ew" && !fused) {
+        if (g_skip != "ew" && !fused_up) {
             enc_hc_mix(enc, r.bhc_xn, r.bhc_gate, by, hc_mix_args(c, nr), nr * c.dim)
         }
     }

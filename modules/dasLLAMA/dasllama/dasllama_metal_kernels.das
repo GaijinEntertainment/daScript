@@ -6606,46 +6606,47 @@ def enc_q8_gemv_scatter(enc : MetalComputeEncoder?; t : Model; woff, d : int64; 
     enc_gemv_hc_c(enc, bw.buf, bw.boff, bw.buf, bx, bres, bn, bd, binj, ka, d, t.config.hc_count)
 }
 
-//! the mixer's down `woff` (`lr` rows over hc x dim) of the wide row `bres` under the site's gamma rows `bwn`: the normed streams
-//! into `bxn`, the low-rank row into `blo`, and under `with_inj` the inject rows `bwi` dotted into `binj` (else both placeholders)
+//! the mixer's down `woff` (`lr` rows over hc x dim) of the `nr` wide rows `bres` under the site's gamma rows `bwn`: the normed
+//! streams into `bxn`, the low-rank rows into `blo`, and under `with_inj` the inject rows `bwi` dotted into `binj` (else both placeholders)
 def enc_q8_gemv_hc_norm(enc : MetalComputeEncoder?; t : Model; woff, lr : int64; bres, bwn, bxn, blo, bn, bd, bwi, binj : MetalBuffer?; with_inj : bool;
-                        fmt : KqFmt = KqFmt.q8) {
+                        fmt : KqFmt = KqFmt.q8; nr : int64 = 1l) {
     let c = t.config
     var ka = Q8HcArgs(dim = uint(c.dim), hc = uint(c.hc_count), eps = c.norm_eps)
     let tgs = lr / 2l + (with_inj ? (c.hc_count + 1l) / 2l : 0l)
     if (fmt == KqFmt.q8) {
         let bw = blob_of(g_dev, t, woff)
-        enc_gemv_hcn_c(enc, bw.buf, bw.boff, bw.buf, bres, blo, bn, bd, bwn, bxn, bwi, binj, ka, tgs, lr)
+        enc_gemv_hcn_c(enc, bw.buf, bw.boff, bw.buf, bres, blo, bn, bd, bwn, bxn, bwi, binj, ka, tgs, lr, nr)
         return
     }
     g_hc_fused_aff_sites++
     let p = b32_planes_of(g_dev, t, fmt, woff)
     if (fmt == KqFmt.mlx4b) {
-        enc_gemv_hcn_mlx4b_c(enc, p.sbuf, p.soff, p.qbuf, p.qoff, bres, blo, bn, bd, bwn, bxn, bwi, binj, ka, tgs, lr)
+        enc_gemv_hcn_mlx4b_c(enc, p.sbuf, p.soff, p.qbuf, p.qoff, bres, blo, bn, bd, bwn, bxn, bwi, binj, ka, tgs, lr, nr)
     } elif (fmt == KqFmt.mlx6b) {
-        enc_gemv_hcn_mlx6b_c(enc, p.sbuf, p.soff, p.qbuf, p.qoff, bres, blo, bn, bd, bwn, bxn, bwi, binj, ka, tgs, lr)
+        enc_gemv_hcn_mlx6b_c(enc, p.sbuf, p.soff, p.qbuf, p.qoff, bres, blo, bn, bd, bwn, bxn, bwi, binj, ka, tgs, lr, nr)
     } else {
         verify(fmt == KqFmt.mlx8b, "the mixer's fused down has an arm for q8, mlx4b, mlx6b and mlx8b alone")
-        enc_gemv_hcn_mlx8b_c(enc, p.sbuf, p.soff, p.qbuf, p.qoff, bres, blo, bn, bd, bwn, bxn, bwi, binj, ka, tgs, lr)
+        enc_gemv_hcn_mlx8b_c(enc, p.sbuf, p.soff, p.qbuf, p.qoff, bres, blo, bn, bd, bwn, bxn, bwi, binj, ka, tgs, lr, nr)
     }
 }
 
-//! the mixer's up `woff` (`d` rows over the low-rank row `blo`) of silu(lo / hc), landed as the sigmoid-gated mean of the
-//! normed streams `bxn` into the block input `bxb` (`dim` wide)
-def enc_q8_gemv_lo(enc : MetalComputeEncoder?; t : Model; woff, d, dim : int64; blo, bxn, bxb, bn, bd, bhc : MetalBuffer?; fmt : KqFmt = KqFmt.q8) {
+//! the mixer's up `woff` (`d` rows over the `nr` low-rank rows `blo`) of silu(lo / hc), landed as the sigmoid-gated mean of the
+//! normed streams `bxn` into the block inputs `bxb` (`dim` wide a row)
+def enc_q8_gemv_lo(enc : MetalComputeEncoder?; t : Model; woff, d, dim : int64; blo, bxn, bxb, bn, bd, bhc : MetalBuffer?; fmt : KqFmt = KqFmt.q8;
+                   nr : int64 = 1l) {
     if (fmt == KqFmt.q8) {
         let bw = blob_of(g_dev, t, woff)
-        enc_gemv_sg_lo_c(enc, bw.buf, bw.boff, bw.buf, blo, bxn, bn, bd, bxb, bhc, d, dim)
+        enc_gemv_sg_lo_c(enc, bw.buf, bw.boff, bw.buf, blo, bxn, bn, bd, bxb, bhc, d, dim, nr)
         return
     }
     let p = b32_planes_of(g_dev, t, fmt, woff)
     if (fmt == KqFmt.mlx4b) {
-        enc_gemv_sg_lo_mlx4b_c(enc, p.sbuf, p.soff, p.qbuf, p.qoff, blo, bxn, bn, bd, bxb, bhc, d, dim)
+        enc_gemv_sg_lo_mlx4b_c(enc, p.sbuf, p.soff, p.qbuf, p.qoff, blo, bxn, bn, bd, bxb, bhc, d, dim, nr)
     } elif (fmt == KqFmt.mlx6b) {
-        enc_gemv_sg_lo_mlx6b_c(enc, p.sbuf, p.soff, p.qbuf, p.qoff, blo, bxn, bn, bd, bxb, bhc, d, dim)
+        enc_gemv_sg_lo_mlx6b_c(enc, p.sbuf, p.soff, p.qbuf, p.qoff, blo, bxn, bn, bd, bxb, bhc, d, dim, nr)
     } else {
         verify(fmt == KqFmt.mlx8b, "the mixer's fused up has an arm for q8, mlx4b, mlx6b and mlx8b alone")
-        enc_gemv_sg_lo_mlx8b_c(enc, p.sbuf, p.soff, p.qbuf, p.qoff, blo, bxn, bn, bd, bxb, bhc, d, dim)
+        enc_gemv_sg_lo_mlx8b_c(enc, p.sbuf, p.soff, p.qbuf, p.qoff, blo, bxn, bn, bd, bxb, bhc, d, dim, nr)
     }
 }
 
@@ -14877,12 +14878,12 @@ struct Q8HcArgs {
 }
 
 //! The mixer's opening in one dispatch: the down projection with `MetalHcNorm`'s pass and the inject rows folded in - a row's
-//! partial sum stands a stream and the stream's inverse norm, summed off the same x reads, scales it at the reduce; the
-//! threadgroups past the down's rows dot the f32 inject rows, threadgroup 0 stores the normed streams (`ARCHITECTURE_GPU_MTP_DECODE.md#metal-layer-enc`)
+//! partial sum stands a stream and the stream's inverse norm, summed off the same x reads, scales it at the reduce; the threadgroups past the down's rows
+//! dot the f32 inject rows and each stores its slice of the normed streams (`ARCHITECTURE_GPU_MTP_DECODE.md#metal-layer-enc`); the grid's y is the token row
 [ |> template_struct_instance]
 class template MetalGemvHcNT : MetalQ8GemvRsT {
     @ssbo @binding = 2 @role = "read" res : array<float4>      //! the wide residual [hc x dim], float4 view
-    @ssbo @binding = 3 @role = "write" @span = "d*4" y : array<float>   //! the low-rank row
+    @ssbo @binding = 3 @role = "write" @span = "d*nr*4" y : array<float>   //! the low-rank rows [nr x d]
     @ssbo @binding = 6 @role = "weight" wn : array<float4>     //! the site's gamma rows [hc x dim]
     @ssbo @binding = 7 @role = "write" xn : array<float4>      //! the normed streams [hc x dim], threadgroup 0's store
     @ssbo @binding = 8 @role = "weight" wi : array<float4>     //! the inject rows [hc x hc x dim], f32
@@ -14916,18 +14917,19 @@ class template MetalGemvHcNT : MetalQ8GemvRsT {
         let il = lane % 4u
         let injrows = first_row >= ddim
         let base_row = injrows ? first_row - ddim : first_row
+        let tok = gl_WorkGroupID.y
+        let r4 = tok * (ndim / 4u)
         var sumf : float[8]   // [2 rows][4 streams]
         var sq : float[4]
         var ib = sg * 8u + ix
         while (ib < nb) {
             let xi = ib * 8u + il * 2u
             let c = ib / nbs
-            let r0 = res[xi]
-            let r1 = res[xi + 1u]
+            let r0 = res[r4 + xi]
+            let r1 = res[r4 + xi + 1u]
             sq[c] += (r0.x * r0.x + r0.y * r0.y + r0.z * r0.z + r0.w * r0.w) + (r1.x * r1.x + r1.y * r1.y + r1.z * r1.z + r1.w * r1.w)
-            var x0 = float4(0.0)
-            var x1 = float4(0.0)
-            x2_at(xi, x0, x1)
+            let x0 = r0 * wn[xi]
+            let x1 = r1 * wn[xi + 1u]
             for [unroll_full] (r in range(2)) {
                 if (injrows) {
                     let wb = (base_row + uint(r)) * (ndim / 4u) + xi
@@ -14974,16 +14976,19 @@ class template MetalGemvHcNT : MetalQ8GemvRsT {
                     stash_sum_into(kr, pk)
                     tot += pk * inv[k]
                 }
-                if (injrows) {
-                    if (base_row + uint(r) < ka.hc) {
-                        inj[base_row + uint(r)] = tot
-                    }
-                } elif (first_row + uint(r) < ddim) {
-                    put(first_row + uint(r), tot)
-                }
+                land_at(tok, first_row + uint(r), tot)
             }
         }
         store_xn(tid, inv)
+    }
+
+    //! token row `tok`'s row `row` landed: a low-rank element, or past the down's rows an inject logit
+    def land_at(tok, row : uint; tot : float) {
+        if (row < ddim) {
+            put(tok * ddim + row, tot)
+        } elif (row - ddim < ka.hc) {
+            inj[tok * ka.hc + row - ddim] = tot
+        }
     }
 
     //! each down threadgroup stores its slice of the normed streams, (res x inv) x gamma as `MetalHcNorm` spells them (every
@@ -14996,30 +15001,31 @@ class template MetalGemvHcNT : MetalQ8GemvRsT {
             let end = min((gl_WorkGroupID.x + 1u) * slice, n4)
             var e = gl_WorkGroupID.x * slice + tid
             while (e < end) {
-                xn[e] = (res[e] * inv[e / (ka.dim / 4u)]) * wn[e]
+                let r4 = gl_WorkGroupID.y * n4
+                xn[r4 + e] = (res[r4 + e] * inv[e / (ka.dim / 4u)]) * wn[e]
                 e += 128u
             }
         }
     }
 }
 
-[metal_dispatch(name = "enc_gemv_hcn_c", pso = "g_pso_gemv_hcn", tgmem = "MetalQ8GemvHcN_metal_q8_gemv_msl_tgmem", tg = 128, grid = "tgs", params = "tgs : int64, d : int64")]
+[metal_dispatch(name = "enc_gemv_hcn_c", pso = "g_pso_gemv_hcn", tgmem = "MetalQ8GemvHcN_metal_q8_gemv_msl_tgmem", tg = 128, grid = "tgs, nr", params = "tgs : int64, d : int64, nr : int64")]
 class MetalQ8GemvHcN : MetalGemvHcNT {}
 
 //! the mixer's down over the BF16-paired affine members' planes: the q8 stamp's walk, norm and inject rows, the member's fill
-[metal_dispatch(name = "enc_gemv_hcn_mlx4b_c", pso = "g_pso_gemv_hcn_mlx4b", tgmem = "MetalGemvHcNMlx4b_metal_q8_gemv_msl_tgmem", tg = 128, grid = "tgs", params = "tgs : int64, d : int64")]
+[metal_dispatch(name = "enc_gemv_hcn_mlx4b_c", pso = "g_pso_gemv_hcn_mlx4b", tgmem = "MetalGemvHcNMlx4b_metal_q8_gemv_msl_tgmem", tg = 128, grid = "tgs, nr", params = "tgs : int64, d : int64, nr : int64")]
 class MetalGemvHcNMlx4b : MetalGemvHcNT {
     override AFF = true
 }
 
-[metal_dispatch(name = "enc_gemv_hcn_mlx6b_c", pso = "g_pso_gemv_hcn_mlx6b", tgmem = "MetalGemvHcNMlx6b_metal_q8_gemv_msl_tgmem", tg = 128, grid = "tgs", params = "tgs : int64, d : int64")]
+[metal_dispatch(name = "enc_gemv_hcn_mlx6b_c", pso = "g_pso_gemv_hcn_mlx6b", tgmem = "MetalGemvHcNMlx6b_metal_q8_gemv_msl_tgmem", tg = 128, grid = "tgs, nr", params = "tgs : int64, d : int64, nr : int64")]
 class MetalGemvHcNMlx6b : MetalGemvHcNT {
     override AFF = true
     override A6 = true
     override QW = 6u
 }
 
-[metal_dispatch(name = "enc_gemv_hcn_mlx8b_c", pso = "g_pso_gemv_hcn_mlx8b", tgmem = "MetalGemvHcNMlx8b_metal_q8_gemv_msl_tgmem", tg = 128, grid = "tgs", params = "tgs : int64, d : int64")]
+[metal_dispatch(name = "enc_gemv_hcn_mlx8b_c", pso = "g_pso_gemv_hcn_mlx8b", tgmem = "MetalGemvHcNMlx8b_metal_q8_gemv_msl_tgmem", tg = 128, grid = "tgs, nr", params = "tgs : int64, d : int64, nr : int64")]
 class MetalGemvHcNMlx8b : MetalGemvHcNT {
     override AFF = true
     override A8 = true
@@ -15090,12 +15096,12 @@ class MetalQ8GemvSg : MetalQ8GemvT {
 
 //! the hyper-connection mixer's up projection over its low-rank row with `MetalHcLo`'s pass and `metal_hc_mix` folded in:
 //! silu(lo / hc) as x is read; a threadgroup's eight simdgroups own 8 / hc columns across the hc streams, and the landing is
-//! the sigmoid-gated stream mean of those columns into the block input row `y` (dim wide)
+//! the sigmoid-gated stream mean of those columns into the block input row `y` (dim wide); the grid's y is the token row
 [ |> template_struct_instance]
 class template MetalGemvSgLoT : MetalQ8GemvT {
-    @ssbo @binding = 2 @role = "read" x : array<float4>                  //! the low-rank row
-    @ssbo @binding = 3 @role = "read" @span = "d*4" xn : array<float>    //! the normed streams [hc x dim]
-    @ssbo @binding = 6 @role = "write" @span = "dim*4" y : array<float>  //! the block input row
+    @ssbo @binding = 2 @role = "read" x : array<float4>                  //! the low-rank rows [nr x lr]
+    @ssbo @binding = 3 @role = "read" @span = "d*nr*4" xn : array<float>    //! the normed streams [nr x hc x dim]
+    @ssbo @binding = 6 @role = "write" @span = "dim*nr*4" y : array<float>  //! the block input rows [nr x dim]
     @uniform @binding = 7 hc : uint
     @workgroup stash : float[8]   //! the simdgroups' up rows, [stream][column]
 
@@ -15114,13 +15120,14 @@ class template MetalGemvSgLoT : MetalQ8GemvT {
         if (gl_SubgroupID == 0u && lane < ipt) {
             let i = gl_WorkGroupID.x * ipt + lane
             let dim = ddim / hc
+            let tok = gl_WorkGroupID.y
             var s = 0.0
             var c = 0u
             while (c < hc) {
-                s += xn[c * dim + i] * sigmoid_f32(stash[c * ipt + lane])
+                s += xn[tok * ddim + c * dim + i] * sigmoid_f32(stash[c * ipt + lane])
                 c++
             }
-            y[i] = s * (1.0 / float(hc))
+            y[tok * dim + i] = s * (1.0 / float(hc))
         }
     }
 
@@ -15128,27 +15135,28 @@ class template MetalGemvSgLoT : MetalQ8GemvT {
     def metal_q8_gemv {
         var g : uint[8]
         site_setup(g)
+        g[2] = gl_WorkGroupID.y * (ndim / 4u)
         gemv_body(g, unsafe(addr(x[g[2] + gl_SubgroupInvocationID])))
     }
 }
 
-[metal_dispatch(name = "enc_gemv_sg_lo_c", pso = "g_pso_gemv_sg_lo", tgmem = "MetalQ8GemvSgLo_metal_q8_gemv_msl_tgmem", tg = 256, grid = "d/8", params = "d : int64, dim : int64")]
+[metal_dispatch(name = "enc_gemv_sg_lo_c", pso = "g_pso_gemv_sg_lo", tgmem = "MetalQ8GemvSgLo_metal_q8_gemv_msl_tgmem", tg = 256, grid = "d/8, nr", params = "d : int64, dim : int64, nr : int64")]
 class MetalQ8GemvSgLo : MetalGemvSgLoT {}
 
 //! the mixer's up over the BF16-paired affine members' planes: the q8 stamp's rows, silu read and gated landing, the member's fill
-[metal_dispatch(name = "enc_gemv_sg_lo_mlx4b_c", pso = "g_pso_gemv_sg_lo_mlx4b", tgmem = "MetalGemvSgLoMlx4b_metal_q8_gemv_msl_tgmem", tg = 256, grid = "d/8", params = "d : int64, dim : int64")]
+[metal_dispatch(name = "enc_gemv_sg_lo_mlx4b_c", pso = "g_pso_gemv_sg_lo_mlx4b", tgmem = "MetalGemvSgLoMlx4b_metal_q8_gemv_msl_tgmem", tg = 256, grid = "d/8, nr", params = "d : int64, dim : int64, nr : int64")]
 class MetalGemvSgLoMlx4b : MetalGemvSgLoT {
     override AFF = true
 }
 
-[metal_dispatch(name = "enc_gemv_sg_lo_mlx6b_c", pso = "g_pso_gemv_sg_lo_mlx6b", tgmem = "MetalGemvSgLoMlx6b_metal_q8_gemv_msl_tgmem", tg = 256, grid = "d/8", params = "d : int64, dim : int64")]
+[metal_dispatch(name = "enc_gemv_sg_lo_mlx6b_c", pso = "g_pso_gemv_sg_lo_mlx6b", tgmem = "MetalGemvSgLoMlx6b_metal_q8_gemv_msl_tgmem", tg = 256, grid = "d/8, nr", params = "d : int64, dim : int64, nr : int64")]
 class MetalGemvSgLoMlx6b : MetalGemvSgLoT {
     override AFF = true
     override A6 = true
     override QW = 6u
 }
 
-[metal_dispatch(name = "enc_gemv_sg_lo_mlx8b_c", pso = "g_pso_gemv_sg_lo_mlx8b", tgmem = "MetalGemvSgLoMlx8b_metal_q8_gemv_msl_tgmem", tg = 256, grid = "d/8", params = "d : int64, dim : int64")]
+[metal_dispatch(name = "enc_gemv_sg_lo_mlx8b_c", pso = "g_pso_gemv_sg_lo_mlx8b", tgmem = "MetalGemvSgLoMlx8b_metal_q8_gemv_msl_tgmem", tg = 256, grid = "d/8, nr", params = "d : int64, dim : int64, nr : int64")]
 class MetalGemvSgLoMlx8b : MetalGemvSgLoT {
     override AFF = true
     override A8 = true

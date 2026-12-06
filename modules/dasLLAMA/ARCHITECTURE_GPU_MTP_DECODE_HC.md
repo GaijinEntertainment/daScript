@@ -5,7 +5,7 @@ Companion to `ARCHITECTURE_GPU_MTP_DECODE.md`; a section is cited by its anchor.
 ### The eight-row mixer is four dispatches on the matrix unit {#metal-hc-mix8}
 
 **At three to eight rows over four streams the mixer site runs as four dispatches, not the eight of the rows chain.** The
-rows chain (`hc_mix_rows` at any other row count, or under `DASLLAMA_METAL_HC_MIX8=0`) runs the grouped norm, the inject
+rows chain (`hc_mix_rows` at a row count neither this form nor the fused pair takes, or under `DASLLAMA_METAL_HC_MIX8=0`) runs the grouped norm, the inject
 router, a rows8 prep and the q8 down, `silu(lo / hc)`, a second prep and the q8 up, and the gated mean; its down is a plane
 of 320 rows - 20 rows8 threadgroups on a GPU of 40 cores - and every prep is a dependent link. `pf_enc_hc_mix8`
 (`dasllama/dasllama_metal_prefill.das`) runs instead:
@@ -34,3 +34,16 @@ form reads 0.55 of the chain and 0.63-0.66 of the one-row pair, its rows within 
 SIMT forms of the same split - a lane's load serving eight f32 rows - lose to the chain (1.1-1.7 of it): issue-bound on the
 byte loads and the eight rows' registers. The device cell is `hc_mix8_gate` (`tests/test_metal_misc_kernels.das`): the four
 dispatches against the chain's kernels at eight and five rows, over planes scaled off the sigmoid's saturation.
+
+### A two-row site runs the fused down and the rows' up {#metal-hc-fused-rows}
+
+**A two-row site runs the single row's fused down over a grid of the rows and keeps the staged tail for its up, because at
+two rows the eight-row form loses to the chain and the chain's opening is three dependent links.** `MetalGemvHcNT` and
+`MetalGemvSgLoT` take the token row as the grid's y: the wide rows, the normed streams, the low-rank rows, the scatter logits
+and the block inputs step a row a y, while the gamma and inject rows are the site's. `hc_mix_rows` picks the fused down at
+`nr <= DASLLAMA_METAL_HC_FUSED_ROWS` (2; 1 keeps it to the single row), ahead of the eight-row form: one dispatch stands for
+the norm, the inject rows and the down, at a shader time close to the single row's. The fused up serves to
+`DASLLAMA_METAL_HC_FUSED_UP_ROWS` (1): a row's threadgroups read the up plane on their own, so at two rows it costs twice
+the single row's, where the rows' own up form reads the plane once for both rows - past that count the site ends in silu,
+that up and the gated mean. The device cells are `gemv_hcn_gate` and `gemv_sg_lo_gate` with their affine twins
+(`tests/test_metal_misc_kernels.das`) at two and three rows, each asserting the rows' references differ.
