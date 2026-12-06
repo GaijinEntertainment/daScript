@@ -75,12 +75,14 @@ drop so a dropped key weighs exactly 0. A device whose window has neither stamp 
 past the dense rows and says so once (`pf_qsa_picked`). The seat serves a 128-wide key over an f16 mirror and declines another key width or mirror at the arm by
 name (`vk_rdec_set_qsa`); an indexer layer's query group is over two heads, which the layer's set asserts.
 
-**Where a block is four cells a KHR window gathers.** The masks become a pick list a row (`qsa_list_cls`,
+**Where a block is four cells a window gathers.** The masks become a pick list a row (`qsa_list_cls`,
 `pf_qsa_lw` words), and a layer with no sliding window and no ring attends through the gather tile
 (`fa_gather_h256_g_cls`, f32 and f16 out, the body `FaGatherT`): a workgroup a (row, K/V head), its
 tile's rows the K/V head's query heads - they share the row's picks - and its keys the cells of the row's
 listed blocks, staged a step at a time from the K mirror, then the V mirror, into the workgroup's memory.
-A row's cost is its picks', where the masked stamp walks every key of the context.
+A row's cost is its picks', where the masked stamp walks every key of the context. The tile's fragments are the
+KHR cooperative matrices, which a device in the cm2 mode has too: its window takes the same tile, and the masked
+cm2 stamp serves the windows that cannot gather.
 `ARCHITECTURE_GPU_VULKAN.md#vk-prefill-window-chain` says which windows gather; a window that cannot
 says why once - no pick list, a sliding or ring layer, or a device whose shared memory does not hold the
 tile's planes - and takes the masked stamp.

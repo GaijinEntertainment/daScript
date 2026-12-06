@@ -1777,12 +1777,22 @@ def private pf_setup {
             let fsizes = fixed_array(np * qrow * 4l, readbytes, readbytes, fa_lands_f16 ? np * qd * 2l : np * qd * 4l)
             let fgbits = fixed_array(VHZ_Q, readbit, readbit, fa_lands_f16 ? VHZ_AQ : VHZ_ATT)
             g_rd.pf_sets[b + 5] = fa_stamp_set(L.pf_fakhr, fbufs, fsizes, fgbits)
+            let ga_flat = L.window == 0l && L.ring == 0l
+            let ga_list = ga_flat && g_rd.pf_qsa_list != 0ul   // a layer the gather tile can serve: flat, with the window's pick lists
+            let ga_bufs = fixed_array(g_rd.pf_q, kread, vread, fa_lands_f16 ? g_rd.pf_af : g_rd.pf_attn, g_rd.pf_qsa_list)
+            let ga_sizes = fixed_array(np * qrow * 4l, readbytes, readbytes, fa_lands_f16 ? np * qd * 2l : np * qd * 4l, np * g_rd.pf_qsa_lw * 4l)
+            let ga_bits = fixed_array(VHZ_Q, readbit, readbit, fa_lands_f16 ? VHZ_AQ : VHZ_ATT, VHZ_QSA)
             if (L.qsa_slot >= 0l && L.pf_fa && L.hs == 256l && rd_attn_gated() && !kvq && ensure_qsa_bias_cls()
                     && (fa_lands_f16 ? ensure_fa_cm2_h256_g_f16_qsa_cls() : ensure_fa_cm2_h256_g_qsa_cls())) {
                 L.pf_qsa_fa = true
                 L.pf_s_fa_qsa = set_fa_cm2_qsa_cls(fixed_array(g_rd.pf_q, kread, vread, fa_lands_f16 ? g_rd.pf_af : g_rd.pf_attn, g_rd.pf_qsa_score),
                     fixed_array(np * qrow * 4l, readbytes, readbytes, fa_lands_f16 ? np * qd * 2l : np * qd * 4l, g_rd.pf_qsa_score_bytes),
                     fixed_array(VHZ_Q, readbit, readbit, fa_lands_f16 ? VHZ_AQ : VHZ_ATT, VHZ_QSA))
+                if (g_env_vulkan.vk_qsa_gather && ga_list && khr_kq_tile_on()
+                        && (fa_lands_f16 ? ensure_fa_gather_h256_g_f16_cls() : ensure_fa_gather_h256_g_cls())) {
+                    L.pf_qsa_ga = true
+                    L.pf_s_fa_ga = set_fa_gather_cls(ga_bufs, ga_sizes, ga_bits)
+                }
             }
             if (L.qsa_slot >= 0l && L.pf_fakhr && L.hs == 256l && rd_attn_gated() && !kvq
                     && (fa_lands_f16 ? ensure_fa_khr_h256_g_f16_qsa_cls() : ensure_fa_khr_h256_g_qsa_cls())) {
@@ -1790,8 +1800,7 @@ def private pf_setup {
                 L.pf_s_fa_qsa = set_fa_khr_qsa_cls(fixed_array(g_rd.pf_q, kread, vread, fa_lands_f16 ? g_rd.pf_af : g_rd.pf_attn, g_rd.pf_qsa_mask),
                     fixed_array(np * qrow * 4l, readbytes, readbytes, fa_lands_f16 ? np * qd * 2l : np * qd * 4l, np * g_rd.qsa_cap / 8l),
                     fixed_array(VHZ_Q, readbit, readbit, fa_lands_f16 ? VHZ_AQ : VHZ_ATT, VHZ_QSA))
-                let ga_flat = L.window == 0l && L.ring == 0l
-                let ga_cls = g_rd.pf_qsa_list != 0ul && ga_flat && (fa_lands_f16 ? ensure_fa_gather_h256_g_f16_cls() : ensure_fa_gather_h256_g_cls())
+                let ga_cls = ga_list && (fa_lands_f16 ? ensure_fa_gather_h256_g_f16_cls() : ensure_fa_gather_h256_g_cls())
                 if (!ga_cls && !g_rd.pf_qsa_ga_said) {
                     g_rd.pf_qsa_ga_said = true
                     let why = (g_rd.pf_qsa_list == 0ul ? "no pick list: a block is not four cells, or the list class declined"
@@ -1800,9 +1809,7 @@ def private pf_setup {
                 }
                 if (ga_cls) {
                     L.pf_qsa_ga = true
-                    L.pf_s_fa_ga = set_fa_gather_cls(fixed_array(g_rd.pf_q, kread, vread, fa_lands_f16 ? g_rd.pf_af : g_rd.pf_attn, g_rd.pf_qsa_list),
-                        fixed_array(np * qrow * 4l, readbytes, readbytes, fa_lands_f16 ? np * qd * 2l : np * qd * 4l, np * g_rd.pf_qsa_lw * 4l),
-                        fixed_array(VHZ_Q, readbit, readbit, fa_lands_f16 ? VHZ_AQ : VHZ_ATT, VHZ_QSA))
+                    L.pf_s_fa_ga = set_fa_gather_cls(ga_bufs, ga_sizes, ga_bits)
                 }
             }
         } else {
@@ -3227,9 +3234,7 @@ def private pf_attn_block(raw : VkCommandBuffer; var h : VkHaz; l : int64; b : i
                 scale = g_rd.scale, qstride = uint(qrow), qhs = uint(qhs), window = window, cap = g_rd.layers[l].attn_cap,
                 sinkoff = uint(l * g_rd.n_heads), row0 = uint(sg.row0), ring = kv_ring)
             let fa_wide = g_env_vulkan.vk_fa_wide != 0l && fa_stamp_wide(khr, hs, g_rd.has_sinks, pcf)
-            if (!khr && pf_qsa_picked(g_rd.layers[l], sg.npos, sg.pos0)) {
-                pf_qsa_cm2_attn(raw, h, g_rd.layers[l], pcf, sg.npos, sg.pos0, sg.row0, fa_lands_f16)
-            } elif (pf_qsa_picked(g_rd.layers[l], sg.npos, sg.pos0) && g_rd.pf_qsa_gathers && g_rd.layers[l].pf_qsa_ga) {
+            if (pf_qsa_picked(g_rd.layers[l], sg.npos, sg.pos0) && g_rd.pf_qsa_gathers && g_rd.layers[l].pf_qsa_ga) {
                 pcf.qsa_ratio = uint(g_rd.qsa_ratio)
                 pcf.qsa_mw = uint(g_rd.pf_qsa_lw)
                 let gwgs = sg.npos * (kvd / hs)   // a workgroup a (row, K/V head)
@@ -3238,6 +3243,8 @@ def private pf_attn_block(raw : VkCommandBuffer; var h : VkHaz; l : int64; b : i
                 } else {
                     enc_fa_gather_h256_g_cls(raw, h, g_rd.layers[l].pf_s_fa_ga, pcf, gwgs)
                 }
+            } elif (!khr && pf_qsa_picked(g_rd.layers[l], sg.npos, sg.pos0)) {
+                pf_qsa_cm2_attn(raw, h, g_rd.layers[l], pcf, sg.npos, sg.pos0, sg.row0, fa_lands_f16)
             } elif (pf_qsa_picked(g_rd.layers[l], sg.npos, sg.pos0)) {
                 pcf.qsa_ratio = uint(g_rd.qsa_ratio)
                 pcf.qsa_mw = uint(g_rd.pf_qsa_wcap / 32l)
