@@ -920,11 +920,33 @@ class HcNorm : GkHcNorm {
 }
 
 //! the mixer's low-rank row activated and requantized for the up GEMV on the template both discrete homes stamp (`HcLoRqT`)
-[vk_dispatch(name = "hc_lo_rq_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
+[vk_dispatch(name = "hc_lo_rq_cls", kernel = "run", family = "hc_lo_rq_cls", grid = "wgs", params = "wgs : int64")]
 class HcLoRq : HcLoRqT {
     [spirv_kernel(local_size_x = 256)]
     def run {
         rq_body()
+    }
+}
+
+//! ... into Q8_K superblocks: the feed of an up plane on a superblock format
+[vk_dispatch(name = "hc_lo_rqk_cls", kernel = "run", family = "hc_lo_rq_cls", grid = "wgs", params = "wgs : int64")]
+class HcLoRqK : HcLoRqT {
+    override KBLK = true
+
+    [spirv_kernel(local_size_x = 256)]
+    def run {
+        rq_body()
+    }
+}
+
+//! the mixer's `elems` low-rank floats activated and requantized into the feed its up plane reads: Q8_K superblocks where
+//! `kq` (a `kq_sb` format), Q8_0 blocks otherwise - the one spelling of the pair
+def hc_lo_rq_enc(raw : VkCommandBuffer; var h : VkHaz; var lo_set : VkDescriptorSet; kq : bool; inv_hc : float; elems : int64) {
+    var pcl = HcLoArgs(nblk = uint(elems / kq_unit(kq)), inv_hc = inv_hc)
+    if (kq) {
+        enc_hc_lo_rqk_cls(raw, h, lo_set, pcl, rq_wgs(kq, elems))
+    } else {
+        enc_hc_lo_rq_cls(raw, h, lo_set, pcl, rq_wgs(kq, elems))
     }
 }
 

@@ -4668,6 +4668,7 @@ def test_vkd_rope_b_pair(t0 : T?) {
 let private HCT_DIM = 96        //! off the 256-lane workgroup: the row loops take a tail, the elementwise grids a partial group
 let private HCT_HC = 4
 let private HCT_LR = 32         //! one Q8_0 block of low-rank row
+let private HCT_LR_K = 256      //! one Q8_K superblock of low-rank row, the feed of an up plane on a superblock format
 let private HCT_HCD = HCT_HC * HCT_DIM
 let private HCT_EPS = 1e-6
 
@@ -4702,7 +4703,7 @@ def private hct_comb_ref(res : array<float>; outr, inj, acc : array<float>; moe,
     return <- r
 }
 
-[test(description = "The hyper-connection seams match their CPU forms within 2e-3: grouped rms with a per-stream gamma at a site offset, silu(lo / hc) Q8_0 requant within a quant step, the gated stream mean, and the scatter on its four flag paths")]
+[test(description = "The hyper-connection seams match their CPU forms within 2e-3: grouped rms with a per-stream gamma at a site offset, silu(lo / hc) Q8_0 requant within a quant step and its Q8_K superblock form against the Q8_0 stamp's bytes as the control, the gated stream mean, and the scatter on its four flag paths")]
 def test_vkd_hc_seams(t0 : T?) {
     t0 |> run("hc_norm: stream c of the wide row under gamma row c == the CPU rmsnorm, the site's rows at an offset") <| @(t : T?) {
         static_if (typeinfo builtin_module_exists(vulkan)) {
@@ -4777,6 +4778,44 @@ def test_vkd_hc_seams(t0 : T?) {
             delete act
             delete q_ref
             delete s_ref
+        } else {
+            t |> skip("dasVulkan not present")
+        }
+    }
+    t0 |> run("hc_lo_rqk: silu(lo / hc) into a Q8_K superblock == the CPU quantizer over the activated row, where the Q8_0 stamp's bytes are another row's") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            if (!vk_moe_init() || !ensure_hc_lo_rq_cls() || !ensure_hc_lo_rqk_cls()) {
+                t |> skip("no Vulkan device")
+                return
+            }
+            let lo <- row_fill(HCT_LR_K, 19, 3, 0.4, 6.0)
+            let act <- [for (v in lo); silu_f32(v / float(HCT_HC))]
+            var inscope q_ref : array<uint>
+            var inscope s_ref : array<float>
+            requant_oracle(act, 0, HCT_LR_K, true, q_ref, s_ref)
+            for (kq in [true, false]) {
+                var inscope q_cls : array<uint>
+                var inscope s_cls : array<float>
+                with_cell_planes() $(var cp : CellPlanes) {
+                    let lp = cp |> in_(lo)
+                    let qp = cp |> out_words(int64(HCT_LR_K), I8_SENTINEL_BITS)
+                    let sp = cp |> out_(HCT_LR_K / 32)   //! the Q8_0 stamp's eight scales; the Q8_K stamp writes the first
+                    var s = cp |> cls_set(fixed_array(lp, qp, sp), @@set_hc_lo_rq_cls)
+                    cp |> cell_record() $(raw : VkCommandBuffer; var h : VkHaz) {
+                        hc_lo_rq_enc(raw, h, s, kq, 1.0 / float(HCT_HC), int64(HCT_LR_K))
+                    }
+                    delete q_cls
+                    delete s_cls
+                    q_cls <- cp |> plane_as(qp, type<uint>, HCT_LR_K / 4)
+                    s_cls <- cp |> plane_run(sp)
+                }
+                if (kq) {
+                    check_qbytes(t, "hc_lo_rqk quants", q_cls, q_ref)
+                    t |> success(abs(s_cls[0] - s_ref[0]) <= 2.0e-3 * abs(s_ref[0]), "hc_lo_rqk: the superblock's one scale {s_cls[0]} against the CPU quantizer's {s_ref[0]}")
+                } else {
+                    t |> success(mismatch_qbytes(q_cls, q_ref, 1) > 0, "the Q8_0 stamp over the same row lands other bytes than the superblock form's (the control): {mismatch_qbytes(q_cls, q_ref, 1)} off")
+                }
+            }
         } else {
             t |> skip("dasVulkan not present")
         }

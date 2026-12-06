@@ -1280,11 +1280,35 @@ def vk_rdec_set_cls(cls_block : int64; cls_fmt : int; cap : float; supp : array<
 
 //! a q8 mixer plane's GEMV set over the arena block `blk`: the feed pair `xq`/`xs` of `n` elements into `y` of `d` rows
 //! the feed and the output bind over the driver's `nb` rows, so the rows form's columns stay in range
-def private rd_hc_gemv_set(blk : int64; var meta : HostBuf; xq, xs : uint64; n : int64; xbit : uint; y : uint64; d : int64; ybit : uint) : VkDescriptorSet {
+def private rd_hc_gemv_set(fmt : int; blk : int64; var meta : HostBuf; xq, xs : uint64; n : int64; xbit : uint; y : uint64; d : int64; ybit : uint) : VkDescriptorSet {
     meta = rd_meta()
     fill_gemv_regions(meta, blk)
     let nb = g_rd.nb
-    return gemv_planes_set(int(KqFmt.q8), arena_planes(int(KqFmt.q8), blk), meta.buf, META_BYTES, 0u, xq, xs, n * nb, (n / Q8_BLOCK_ELEMS) * 4l * nb, xbit, y, d * 4l * nb, ybit)
+    return gemv_planes_set(fmt, arena_planes(fmt, blk), meta.buf, META_BYTES, 0u, xq, xs, n * nb, (n / Q8_BLOCK_ELEMS) * 4l * nb, xbit, y, d * 4l * nb, ybit)
+}
+
+var private g_vk_hc_fdown : array<int>   //! the mixer sites' down formats `vk_rdec_set_hc_fmts` took, for the `vk_rdec_set_hc` that follows
+var private g_vk_hc_fup : array<int>     //! ... and their up formats
+
+//! Whether the mixer seats serve a plane of format `fmt` beside q8 (`RdecHcFmtOkFn`): a superblock format whose K is whole
+//! superblocks - the GEMV family's Q8_K feed and the window's tiles take it as the dense layers' planes
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command")]
+def vk_rdec_hc_fmt_ok(fmt : int; kdim : int64; rows : int64) : bool => kq_sb(fmt) && kq_rows_ok(kdim, fmt) && rows % Q8_BLOCK_ELEMS == 0l
+
+//! The mixer planes' formats (`RdecSetHcFmtsFn`), kept for the seat's sets
+def vk_rdec_set_hc_fmts(down_fmts : array<int>; up_fmts : array<int>) {
+    g_vk_hc_fdown := down_fmts
+    g_vk_hc_fup := up_fmts
+}
+
+//! the mixer seats' rails for the formats handed over: every format's GEMV, and the Q8_K requant pair where a plane is a superblock format's
+def private rd_hc_fmt_rails() : bool {
+    var kq = false
+    for (fd, fu in g_vk_hc_fdown, g_vk_hc_fup) {
+        return false if (!(gemv_cls_ensure(fd) && gemv_cls_ensure(fu)))
+        kq = kq || kq_sb(fd) || kq_sb(fu)
+    }
+    return !kq || (ensure_cls_q8k_rq() && ensure_hc_lo_rqk_cls())
 }
 
 let QSA_POOL_SLACK = 64l   //! pooled-key rows past the last region's: the window's score tile loads whole 16-block fragments
@@ -1422,7 +1446,7 @@ def vk_rdec_set_hc(hc, lr, n_sites : int64; norm_rows : array<float>; inject_row
     let hcd = hc * dim
     let nb = g_rd.nb
     if (!(ensure_hc_init_cls() && ensure_hc_norm_cls() && ensure_router_gemv_cls() && ensure_cls_dn_rq() && gemv_cls_ensure(int(KqFmt.q8))
-            && ensure_hc_lo_rq_cls() && ensure_hc_mix_cls() && ensure_hc_comb_cls())) {
+            && ensure_hc_lo_rq_cls() && ensure_hc_mix_cls() && ensure_hc_comb_cls() && rd_hc_fmt_rails())) {
         to_log(LOG_WARNING, "dasLLAMA vulkan resident: the hyper-connection class rails declined on this device\n")
         return false
     }
@@ -1514,8 +1538,10 @@ def vk_rdec_set_hc(hc, lr, n_sites : int64; norm_rows : array<float>; inject_row
         var S & = unsafe(r.hc_sites[si])
         S.bdown = si < n_sites ? down_blks[si] : (si == n_sites ? head_down : mtp_head_down)
         S.bup = si < n_sites ? up_blks[si] : (si == n_sites ? head_up : mtp_head_up)
-        S.s_down = rd_hc_gemv_set(S.bdown, S.m_down, r.hcxnq_dev, r.hcxns_dev, hcd, VHZ_XQ, r.hclo_dev, lr, VHZ_GATE)
-        S.s_up = rd_hc_gemv_set(S.bup, S.m_up, r.hcloq_dev, r.hclos_dev, lr, VHZ_HQ, r.hcgate_dev, hcd, VHZ_UP)
+        S.fdown = si < long_length(g_vk_hc_fdown) ? g_vk_hc_fdown[si] : int(KqFmt.q8)   //! a caller that hands no formats registers q8 planes
+        S.fup = si < long_length(g_vk_hc_fup) ? g_vk_hc_fup[si] : int(KqFmt.q8)
+        S.s_down = rd_hc_gemv_set(S.fdown, S.bdown, S.m_down, r.hcxnq_dev, r.hcxns_dev, hcd, VHZ_XQ, r.hclo_dev, lr, VHZ_GATE)
+        S.s_up = rd_hc_gemv_set(S.fup, S.bup, S.m_up, r.hcloq_dev, r.hclos_dev, lr, VHZ_HQ, r.hcgate_dev, hcd, VHZ_UP)
     }
     rd_host_segments_setup(r)   // the chain's commands are its segments in either form: one where no layer is the host's
     rd_invalidate_token()
@@ -1589,8 +1615,8 @@ def vk_rdec_set_ngram(l, ind, nrows, kern, dil, bkey, bval : int64; norm_rows : 
     upload_region_at(r.plew_dev, 0l, unsafe(addr<uint8 const?>(norm_rows[0])), 3l * hcd * 4l)
     upload_region_at(r.plew_dev, 3l * hcd * 4l, unsafe(addr<uint8 const?>(conv_taps[0])), hcd * kern * 4l)
     r.s_ple_rq = rd_rq_set(r.ple_emb_dev, VHZ_COS, r.pleq_dev, r.ples_dev, VHZ_XQ, ind)
-    r.s_ple_key = rd_hc_gemv_set(bkey, r.m_ple_key, r.pleq_dev, r.ples_dev, ind, VHZ_XQ, r.plekey_dev, hcd, VHZ_Q)
-    r.s_ple_val = rd_hc_gemv_set(bval, r.m_ple_val, r.pleq_dev, r.ples_dev, ind, VHZ_XQ, r.pleval_dev, dim, VHZ_ATT)
+    r.s_ple_key = rd_hc_gemv_set(int(KqFmt.q8), bkey, r.m_ple_key, r.pleq_dev, r.ples_dev, ind, VHZ_XQ, r.plekey_dev, hcd, VHZ_Q)
+    r.s_ple_val = rd_hc_gemv_set(int(KqFmt.q8), bval, r.m_ple_val, r.pleq_dev, r.ples_dev, ind, VHZ_XQ, r.pleval_dev, dim, VHZ_ATT)
     r.s_ple_gate = set_ple_gate_cls(fixed_array(r.plekey_dev, r.hcres_dev, r.pleval_dev, r.plegated_dev, r.plehist_dev, r.plew_dev, r.tok_meta.buf, r.plepanel_dev),
         fixed_array(hcd * 4l * nb, hcd * 4l * nb, dim * 4l * nb, hcd * 4l * nb, hist_bytes, r.plew_bytes, TOK_META_BYTES * nb, hcd * 4l * nb), fixed_array(VHZ_Q, VHZ_X, VHZ_ATT, VHZ_AQ, VHZ_DNSM, 0u, 0u, VHZ_DNSM))
     r.s_ple_conv = set_ple_conv_cls(fixed_array(r.hcres_dev, r.plegated_dev, r.plehist_dev, r.plew_dev, r.tok_meta.buf, r.plepanel_dev),
@@ -1646,11 +1672,10 @@ def private rd_encode_hc_mix(raw : VkCommandBuffer; var h : VkHaz; site : int64;
         var pci = GkRouterArgs(ne = uint(hc), dim = uint(hcd), woff = uint(site * hc * hcd), obase = 0u, norm_on = 0u, nwoff = 0u, eps = g_rd.eps, ncols = uint(nrows))
         router_enc_cols(false, raw, h, g_rd.s_hc_inj, pci, hc)
     }
-    rq_enc(raw, h, g_rd.s_hc_xnrq, false, 0l, hcd * nrows)
-    rd_gemv(int(KqFmt.q8), raw, h, S.s_down, hcd, lr, uint(nrows), uint(lr))
-    var pcl = HcLoArgs(nblk = uint(lr * nrows / Q8_BLOCK_ELEMS), inv_hc = 1.0 / float(hc))
-    enc_hc_lo_rq_cls(raw, h, g_rd.s_hc_lorq, pcl, rq_wgs(false, lr * nrows))
-    rd_gemv(int(KqFmt.q8), raw, h, S.s_up, lr, hcd, uint(nrows), uint(hcd))
+    rq_enc(raw, h, g_rd.s_hc_xnrq, kq_sb(S.fdown), 0l, hcd * nrows)
+    rd_gemv(S.fdown, raw, h, S.s_down, hcd, lr, uint(nrows), uint(lr))
+    hc_lo_rq_enc(raw, h, g_rd.s_hc_lorq, kq_sb(S.fup), 1.0 / float(hc), lr * nrows)
+    rd_gemv(S.fup, raw, h, S.s_up, lr, hcd, uint(nrows), uint(hcd))
     var pcm = GkHcMixArgs(dim = uint(dim), hc = uint(hc), rows = uint(nrows))
     enc_hc_mix_cls(raw, h, g_rd.s_hc_mix, pcm, (dim * nrows + 255l) / 256l)
 }

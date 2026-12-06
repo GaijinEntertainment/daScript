@@ -2425,6 +2425,15 @@ def vk_rdec_set_ple_table(blk : int64; fmt : int) : bool {
 //! the ids prefill gathers and finishes the pre-step on device: the table placed and the projection held
 def private pf_ple_tbl_on : bool => g_rd.ple_tbl_blk >= 0l && g_rd.ple_gpu
 
+//! whether every trunk mixer site's up plane is q8: the up-mix tile is the q8 tile's, and the layers' feeds count on it landing
+//! every site's half floats or none
+def private pf_hc_trunk_ups_q8() : bool {
+    for (si in range64(2l * g_rd.n_layers)) {
+        return false if (g_rd.hc_sites[si].fup != int(KqFmt.q8))
+    }
+    return true
+}
+
 //! once per residency, after `pf_setup`
 [cold_path, arch(at="../ARCHITECTURE_GPU_VULKAN_HC_WINDOW.md#hc-window-chain")]
 def private pf_hc_setup {
@@ -2477,7 +2486,7 @@ def private pf_hc_setup {
                 fixed_array(np * hcd * 4l, g_rd.hcn_bytes, g_rd.hcinjw_bytes, np * xs * 2l, np * hc * 16l), fixed_array(VHZ_X, 0u, 0u, VHZ_XQ, VHZ_GATE))
         }
         g_rd.pf_hc_upmix = (g_gpu.coopmat_mode == COOPMAT_MM && hc == 4l && dim % 32l == 0l && xs % 8l == 0l && lr % 32l == 0l
-            && ensure_q8_batch_khr_upmix_cls())
+            && pf_hc_trunk_ups_q8() && ensure_q8_batch_khr_upmix_cls())
         g_rd.pf_s_hc_injsum = set_hc_inj_sum_cls(fixed_array(g_rd.pf_hcinjp, g_rd.pf_hcinj), fixed_array(np * hc * 16l, np * hc * 4l), fixed_array(VHZ_GATE, VHZ_MRT))
         g_rd.pf_s_hc_mixf = set_hc_mix_f16_cls(fixed_array(g_rd.pf_hcxf, g_rd.pf_hcup, g_rd.pf_xb),
             fixed_array(np * xs * 2l, np * hcd * 4l, np * dim * 4l), fixed_array(VHZ_XQ, VHZ_UP, VHZ_XB))
@@ -2579,17 +2588,17 @@ def private pf_hc_mix_fused(raw : VkCommandBuffer; var h : VkHaz; site, rows : i
     var pcm = GkHcMixArgs(dim = uint(dim), hc = uint(hc), rows = uint(rows))
     enc_hc_inj_sum_cls(raw, h, g_rd.pf_s_hc_injsum, pcm, (rows * hc + 255l) / 256l)
     pf_hc_ts(raw, "mix_inject")
-    let q8 = int(KqFmt.q8)
-    let pd = arena_planes(q8, S.bdown)
-    pf_gemm_enc(raw, h, g_rd.pf_hc_meta0 + int(site * 2l), q8, pd.wq, pd.ws, g_rd.pf_hcxf, g_rd.dummy, g_rd.pf_hclo,
+    let pd = arena_planes(S.fdown, S.bdown)
+    pf_gemm_enc(raw, h, g_rd.pf_hc_meta0 + int(site * 2l), S.fdown, pd.wq, pd.ws, g_rd.pf_hcxf, g_rd.dummy, g_rd.pf_hclo,
         pd.wqb, pd.wsb, np * xs * 2l, 256l, np * lr * 4l, VHZ_XQ, VHZ_GATE, hcd, lr, S.bdown, rows, true, 0l, 0l, false, xs == hcd ? 0l : xs,
         false, false, g_gpu.coopmat_mode == COOPMAT_MM ? PF_HC_DOWN_SPLIT : 0l)
     pf_hc_ts(raw, "mix_down")
     var pcl = HcLoF16Args(nelem = uint(rows * lr), inv_hc = 1.0 / float(hc))
     enc_hc_lo_f16_cls(raw, h, g_rd.pf_s_hc_lof16, pcl, (rows * lr + 255l) / 256l)
     pf_hc_ts(raw, "mix_lorq")
-    let pu = arena_planes(q8, S.bup)
-    if (g_rd.pf_hc_upmix) {
+    let q8 = int(KqFmt.q8)
+    let pu = arena_planes(S.fup, S.bup)
+    if (g_rd.pf_hc_upmix && S.fup == q8) {   //! the fused up and mix is the q8 tile's: another format's up takes the tile and the sum below
         let ui = g_rd.pf_hc_meta0 + int(site * 2l + 1l)
         let ugroups = int64(fill_arena_batch_sched(g_rd.pf_meta[ui], hcd, S.bup, rows, q8, true, 1l, 0l, 128l))
         // the half-float copy lands where the site's GEMMs feed: the plain rows, a recurrent layer's padded rows, a routed layer's mapped plane beside them
@@ -2620,7 +2629,7 @@ def private pf_hc_mix_fused(raw : VkCommandBuffer; var h : VkHaz; site, rows : i
         pf_hc_ts(raw, "mix_up")
         return
     }
-    pf_gemm_enc(raw, h, g_rd.pf_hc_meta0 + int(site * 2l + 1l), q8, pu.wq, pu.ws, g_rd.pf_hclof, g_rd.dummy, g_rd.pf_hcup,
+    pf_gemm_enc(raw, h, g_rd.pf_hc_meta0 + int(site * 2l + 1l), S.fup, pu.wq, pu.ws, g_rd.pf_hclof, g_rd.dummy, g_rd.pf_hcup,
         pu.wqb, pu.wsb, np * lr * 2l, 256l, np * hcd * 4l, VHZ_HQ, VHZ_UP, lr, hcd, S.bup, rows, true, 0l, 0l, false, 0l, true)
     pf_hc_ts(raw, "mix_up")
     var pcx = GkHcMixFArgs(dim = uint(dim), hc = uint(hc), rows = uint(rows), xs = uint(xs))
@@ -2656,18 +2665,16 @@ def private pf_hc_mix(raw : VkCommandBuffer; var h : VkHaz; site, wlen : int64; 
         router_gemm_enc(raw, h, g_rd.pf_s_hc_inj, rows, hc, hcd, site * hc * hcd)
         pf_hc_ts(raw, "mix_inject")
     }
-    rq_enc(raw, h, g_rd.pf_s_hc_xnrq, false, 0l, rows * hcd)
+    rq_enc(raw, h, g_rd.pf_s_hc_xnrq, kq_sb(S.fdown), 0l, rows * hcd)
     pf_hc_ts(raw, "mix_rq")
-    let q8 = int(KqFmt.q8)
-    let pd = arena_planes(q8, S.bdown)
-    pf_gemm_enc(raw, h, g_rd.pf_hc_meta0 + int(site * 2l), q8, pd.wq, pd.ws, g_rd.pf_hcxq, g_rd.pf_hcxs, g_rd.pf_hclo,
+    let pd = arena_planes(S.fdown, S.bdown)
+    pf_gemm_enc(raw, h, g_rd.pf_hc_meta0 + int(site * 2l), S.fdown, pd.wq, pd.ws, g_rd.pf_hcxq, g_rd.pf_hcxs, g_rd.pf_hclo,
         pd.wqb, pd.wsb, np * hcd, np * (hcd / Q8_BLOCK_ELEMS) * 4l, np * lr * 4l, VHZ_XQ, VHZ_GATE, hcd, lr, S.bdown, rows, false, 0l, 0l, false)
     pf_hc_ts(raw, "mix_down")
-    var pcl = HcLoArgs(nblk = uint(rows * lr / Q8_BLOCK_ELEMS), inv_hc = 1.0 / float(hc))
-    enc_hc_lo_rq_cls(raw, h, g_rd.pf_s_hc_lorq, pcl, rq_wgs(false, rows * lr))
+    hc_lo_rq_enc(raw, h, g_rd.pf_s_hc_lorq, kq_sb(S.fup), 1.0 / float(hc), rows * lr)
     pf_hc_ts(raw, "mix_lorq")
-    let pu = arena_planes(q8, S.bup)
-    pf_gemm_enc(raw, h, g_rd.pf_hc_meta0 + int(site * 2l + 1l), q8, pu.wq, pu.ws, g_gpu.hq_dev, g_gpu.hs_dev, g_rd.pf_hcup,
+    let pu = arena_planes(S.fup, S.bup)
+    pf_gemm_enc(raw, h, g_rd.pf_hc_meta0 + int(site * 2l + 1l), S.fup, pu.wq, pu.ws, g_gpu.hq_dev, g_gpu.hs_dev, g_rd.pf_hcup,
         pu.wqb, pu.wsb, BATCH_HQ_BYTES, BATCH_HS_BYTES, np * hcd * 4l, VHZ_HQ, VHZ_UP, lr, hcd, S.bup, rows, false, 0l, 0l, false)
     pf_hc_ts(raw, "mix_up")
     var pcm = GkHcMixArgs(dim = uint(dim), hc = uint(hc), rows = uint(rows))

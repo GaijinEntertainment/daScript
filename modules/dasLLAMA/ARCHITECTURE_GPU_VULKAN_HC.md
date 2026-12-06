@@ -20,14 +20,17 @@ scatters one output row.** The driver holds the wide residual on the device (`RD
 started as hc copies of the embedded row) and runs each block seam as a mixer: the grouped rms of the
 streams under the site's gamma rows (`HcNorm`, a workgroup a stream), the scatter logits as a router-form
 GEMV over the site's f32 inject rows (`RouterGemv` with `ne = hc`, `dim = hc x dim`), the normed streams'
-Q8_0 image, the q8 down GEMV into the low-rank row, `silu(lo / hc)` requantized (`HcLoRq`), the q8 up GEMV
+quantized image, the down GEMV into the low-rank row, `silu(lo / hc)` requantized (`HcLoRq`), the up GEMV
 back to the streams' width, and the gated stream mean into the block input row `xb` (`HcMix`). The block
 output - the wo row after a head, the FFN's row after the FFN - scatters back into every stream under
 `2 sigmoid(inject_c / hc)` (`HcCombine`); the head mixer is the same chain with no inject rows, into the
 classifier's feed. The block norms a plain model reads off the norms plane do not exist on this
 model - its mixers carry them - so those rows stay zero and no head reads them. The mixer planes are the
-site's q8 arena planes (`RDec.hc_sites`, `2 x layers` sites and the head's) beside two f32 device
-buffers, the norm rows and the inject rows.
+site's arena planes (`RDec.hc_sites`, `2 x layers` sites and the head's) beside two f32 device
+buffers, the norm rows and the inject rows. A site's down and up planes are q8 or a superblock format
+(`HcSite.fdown`, `fup`; `vk_rdec_hc_fmt_ok` admits them, `vk_rdec_set_hc_fmts` hands them over ahead of the seat):
+the GEMVs are the dense layers' family at the plane's format, a superblock plane's feed the Q8_K requant's
+(`rq_enc`, and `HcLoRqK` for the low-rank row, `hc_lo_rq_enc`).
 
 **The n-gram side input lands before one layer's attention mixer.** The host gathers the token's hash
 rows (`ngram_gather`, the arch's pre-step over the table in host memory) and hands the driver the row;

@@ -226,9 +226,9 @@ def test_hc_mixer_tagged(t : T?) {
             for (i in range64(HCD)) {
                 s.hc_res[i] = lcg(seed) * 4.0
             }
-            t |> equal(hc_planes_unserved_by(m) $(f : KqFmt; _k, _r : int64) => f == KqFmt.q8, "", "untagged mixers are q8 throughout")
+            t |> equal(hc_planes_unserved_by(m) $(f : KqFmt; _k, _r : int64; _mixer : bool) => f == KqFmt.q8, "", "untagged mixers are q8 throughout")
             hc_down_affine(m, false)
-            t |> equal(hc_planes_unserved_by(m) $(f : KqFmt; _k, _r : int64) => f == KqFmt.q8, "mixer site 0's down plane is mlx8b",
+            t |> equal(hc_planes_unserved_by(m) $(f : KqFmt; _k, _r : int64; _mixer : bool) => f == KqFmt.q8, "mixer site 0's down plane is mlx8b",
                 "a tagged plane names its site to a home's gate that refuses the member")
             hc_mix_reference(m, s.hc_res, want_mixed, want_inject)
             if (zero_scales) {

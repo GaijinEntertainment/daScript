@@ -904,7 +904,7 @@ let private VK_CENSUS_NEVER_DISPATCHED <- [
     // the n-gram side input; their coverage is test_vkd_hc_seams,
     // test_vkd_hc_rows, test_vkd_ple_side and test_vkd_ple_each, the
     // serving run test_gpu_resident_hc.das
-    "hc_init_cls_spv", "hc_norm_cls_spv", "hc_lo_rq_cls_spv", "hc_mix_cls_spv", "hc_comb_cls_spv",
+    "hc_init_cls_spv", "hc_norm_cls_spv", "hc_lo_rq_cls_spv", "hc_lo_rqk_cls_spv", "hc_mix_cls_spv", "hc_comb_cls_spv",
     "ple_gate_cls_spv", "ple_conv_cls_spv", "ple_commit_cls_spv",
     // ... and the deltanet out-gate's sigmoid stamps the same
     // carrier's recurrent layers take; their coverage is the sigmoid
