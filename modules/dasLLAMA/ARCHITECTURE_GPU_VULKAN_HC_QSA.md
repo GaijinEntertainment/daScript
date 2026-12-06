@@ -7,14 +7,16 @@ attention on the KHR and cm2 tiles.
 
 ### The QSA indexer on the chain {#hc-qsa}
 
-An indexer layer (`RLayer.qsa_slot`, the trunk attention layers of a model whose indexer the driver
-handed over through `RdecSetQsaFn`; `ARCHITECTURE_ENGINE.md#qsa` states the indexer itself) keeps
+An indexer layer (`RLayer.qsa_slot`, the trunk attention layers and the draft head's layer of a model whose
+indexer the driver handed over through `RdecSetQsaFn`; `ARCHITECTURE_ENGINE.md#qsa` states the indexer itself) keeps
 two planes a region: the raw indexer key of every position and the pooled key of every block, a
 slot a layer, both half floats. The projection rows of every slot (the key's, then the query
 heads') are the lane's minted halves (`Model.qsa16blob`), one plane the token's projection kernel and the window's f16
 tile both read; the gains and the rope's per-pair frequencies are f32 planes uploaded at the arm.
 `vk_rdec_set_qsa` runs before the layers' sets are made, since an indexer layer's attention set
-binds the pick list plane.
+binds the pick list plane. The draft head's slot is the seat's last (`vk_rdec_set_head`, `RDec.qsa_head_slot`):
+its rows read the head's own token block, so its dispatches ride sets of their own over that block
+(`RDec.qsa_head`, `rd_qsa_head_sets`) and the planes the trunk's sets read and write.
 
 Between a layer's K/V store and its attention the token command runs seven dispatches over its rows
 (`rd_encode_qsa`): the projections off the block input (`qsa_proj_cls`), the raw keys into the
@@ -25,7 +27,9 @@ block (`qsa_select_cls`: the bar is the kept count's largest score, found a bit 
 scores' words, the ties at the bar taken in block order), and each row's picks as a list (`qsa_list_tok_cls`: the entry
 count, the kept blocks in ascending order, then the block the row has not finished; `qsa_lw` words a row). The rows' positions come off the token
 block, so one recorded command serves every position. A row that sees no more blocks than the
-indexer keeps gets every seen block's bit, so the same command serves the dense rows.
+indexer keeps gets every seen block's bit, so the same command serves the dense rows. A pass that
+stores K/V rows alone - the head's warm rows of a verify round - runs the first three and stops: the rows
+carry their keys and attend to nothing.
 
 **Where the f16 GEMM serves on the KHR arm the scores are a cooperative-matrix tile's** (`qsa_tile`: a head
 size a multiple of 16, a plane capacity a multiple of 64). The queries land as half floats
@@ -49,15 +53,16 @@ touches none of those.
 rows; the seat's `RdecQsaRowsFn`, `vk_rdec_qsa_rows`). A region's planes hold the keys of whichever session last wrote a
 position, so a session that brings its rows up from the host - a region taken back, a pooled prefix imported - brings its
 raw keys too, a copy a slot through the pool's staging, and the driver then pools the blocks those rows complete with the
-token command's own pool kernel (`rd_qsa_pool_rows`): the pooled keys are the ones the session's own steps wrote, and
+token command's own pool kernel (`rd_qsa_pool_rows`, the head's slot with the trunk's): the pooled keys are the ones the session's own steps wrote, and
 only the raw keys are ever stored off the card. Down, the raw keys land in a flat session's own rows, which pools them
 on the host, or in a paged host's plane of its pool. A session that would take rows up with no indexer rows of its own
 is refused by name before a row moves (`rdec_qsa_up_check`): a flat session whose own rows end short of the position, or
 pages a writer that keeps no indexer keys wrote into (`KVPool.qsa_keyless` - a home with no indexer planes, a seat that
 moved none), a word a context file records and a restore reads.
 
-A prompt window writes its rows' keys the same way before the layer's attention (`pf_qsa_keys`:
-the projections, the store and the pool, the rows' positions off the push). A window that holds a
+A prompt window writes its rows' keys the same way before the layer's attention (`pf_qsa_keys`, the key
+rows `pf_qsa_key_rows`: the projections, the store and the pool, the rows' positions off the push), and
+the head's prompt warm writes its rows' keys through the same key rows ahead of its K/V store. A window that holds a
 row past the dense rows then runs the queries over its rows and the scores and picks a chunk of
 rows at a time - the scores of every row at once do not fit a plane - into a mask a row (the scores on the KHR tile where it serves, `pf_qsa_tile`; the selection in its
 register form over a plane of `QSA_SEL_REG_CAP` blocks, `qsa_select_reg_cls`), and its

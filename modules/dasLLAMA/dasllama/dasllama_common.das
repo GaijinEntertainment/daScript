@@ -2098,7 +2098,7 @@ struct Model {
     ple_nconv_off : int64 = -1      // fblob: hc x dim
     ple_conv_off : int64 = -1       // fblob: (hc x dim) x conv_kernel, taps contiguous per channel
     // qwen4exp QSA indexer (config.indexer_n_head > 0): f32 in fblob, attention layers only
-    idx_q_offs : array<int64>       // per layer [ (n_head x head_size) x dim ], -1 on recurrent layers and in the Metal blob
+    idx_q_offs : array<int64>       // per layer [ (n_head x head_size) x dim ], -1 on recurrent layers and in an image whose home reads the halves (`qsa16blob`)
     idx_k_offs : array<int64>       // per layer [ head_size x dim ], -1 where idx_q_offs is
     idx_qn_offs : array<int64>      // per layer [head_size], -1 on recurrent layers: the indexer layers' mark
     idx_kn_offs : array<int64>      // per layer [head_size]

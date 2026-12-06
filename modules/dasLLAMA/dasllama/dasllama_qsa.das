@@ -284,6 +284,13 @@ def qsa_host_rows_in(t : Model; var s : Session; lo, hi : int64; keys : uint16 c
     }
 }
 
+//! layer `l`'s f32 projection rows are in the model: an image of a GPU home holds them as that home's halves alone
+def private qsa_host_proj_or_panic(t : Model; l : int64) {
+    if (t.idx_k_offs[l] < 0l) {
+        panic("dasLLAMA: an indexer layer runs on the CPU rails of a model whose image holds the indexer's projection rows as its GPU home's halves alone - the home serves the layer, or the load is the CPU home's")
+    }
+}
+
 def private qsa_rows_absent_panic {
     panic("dasLLAMA: an indexer layer runs on a session that holds no indexer rows - a paged host cache serves no indexer model; start the server flat (--flat) or serve the model on the device")
 }
@@ -298,6 +305,7 @@ def qsa_decode(t : Model; var s : Session; l, pos : int64; kcl, vcl : uint8 cons
         qsa_rows_absent_panic()
     }
     let slot = s.qsa_slot[l]
+    qsa_host_proj_or_panic(t, l)
     mm_fblob(s.qsa_k, t, t.idx_k_offs[l], s.xb, c.dim, hs)
     qsa_put_key(t, s, l, slot, pos, unsafe(addr<float const?>(s.qsa_k[0])))
     if (pos < qsa_dense_rows(c)) return false
@@ -322,6 +330,7 @@ def qsa_window_keys(t : Model; var s : Session; l, npos, start_pos : int64) : in
         qsa_rows_absent_panic()
     }
     let slot = s.qsa_slot[l]
+    qsa_host_proj_or_panic(t, l)
     mm_fblob_b(s.qsa_k_b, t, t.idx_k_offs[l], s.xb_b, c.dim, hs, npos)
     for (p in range64(npos)) {
         qsa_put_key(t, s, l, slot, start_pos + p, unsafe(addr<float const?>(s.qsa_k_b[p * hs])))

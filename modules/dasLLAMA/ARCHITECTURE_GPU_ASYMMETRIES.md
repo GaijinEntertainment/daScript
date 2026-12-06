@@ -41,8 +41,8 @@ prefill, the FP4 expert rung, the nv4 nibble decode, the MMQ pin and the N-row f
   (`ARCHITECTURE_GPU_VULKAN_HC_QSA.md#hc-qsa`): the CUDA registration hands the seat back
   (`install_moe_gpu_resident_qsa(@@rdec_no_qsa, @@rdec_no_qsa_rows)`), its home stamps no indexer kernel, and an indexer layer of its chain
   attends to every key, said once at the load (`resident_upload_qsa`); the Metal home serves the indexer over an f16
-  mirror on stamps of its own (`ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa`), the draft head's layer with the trunk's,
-  where the Vulkan seat serves the trunk's slots alone and its head attends to every key. The indexer's, the fused mixer's and the routed fold's templates sit in
+  mirror on stamps of its own (`ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa`); both serve the draft head's layer with the trunk's.
+  The indexer's, the fused mixer's and the routed fold's templates sit in
   the discrete file under a one-home license until the CUDA home's family stamps them (`followup_general.md`). The mixer seats take superblock-format planes on the Vulkan and Metal homes, q8 alone on the CUDA home.
 - **The window's f32 per-layer-embedding gate and projection run through an f16 stage on Vulkan alone**
   (`ARCHITECTURE_GPU_VULKAN_KHR.md#f32-rows-staged-tile`, the knob `DASLLAMA_VK_PLE_F32_TILE`, Vulkan's alone): the

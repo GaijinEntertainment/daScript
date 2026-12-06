@@ -451,7 +451,7 @@ def private layout_offsets(var t : Model) : LayoutSizes {   // nolint:STYLE037,S
                 t.idx_q_offs |> push(-1l); t.idx_k_offs |> push(-1l); t.idx_qn_offs |> push(-1l); t.idx_kn_offs |> push(-1l)
                 continue
             }
-            if (g_stream_want_blob) {   //! the Metal blob: the projection rows are the halves of `qsa16blob` alone
+            if (qsa_halves_mint()) {   //! a home that reads the halves holds the projection rows as `qsa16blob` alone
                 t.idx_q_offs |> push(-1l); t.idx_k_offs |> push(-1l)
             } else {
                 t.idx_q_offs |> push(fo); fo += dim * qw
@@ -3598,7 +3598,6 @@ def private load_gguf_parsed(var t : Model; m : GGUFMeta; bytes : array<uint8> |
         if (t.config.indexer_n_head > 0l) {   // qwen4exp QSA indexer: f32 (BF16 on disk widens exactly)
             let hs = t.config.indexer_head_size
             let qw = t.config.indexer_n_head * hs
-            let qsa_half_layers = g_stream_want_blob ? layers_ld : t.config.n_layers   //! the Metal blob holds the draft head's halves too: the Vulkan seat serves the trunk's, and its head reads the f32 rows
             for (l in range64(layers_ld)) {
                 if (t.idx_qn_offs[l] < 0l) {
                     continue
@@ -3607,10 +3606,10 @@ def private load_gguf_parsed(var t : Model; m : GGUFMeta; bytes : array<uint8> |
                     gguf_read_tensor_f32(m, bytes, "blk.{l}.indexer.q_proj.weight", t.fblob, t.idx_q_offs[l], dim * qw)
                     gguf_read_tensor_f32(m, bytes, "blk.{l}.indexer.k_proj.weight", t.fblob, t.idx_k_offs[l], dim * hs)
                 }
-                if (qsa_halves_mint() && l < qsa_half_layers) {
+                if (qsa_halves_mint()) {
                     let prow = hs + qw
                     if (empty(t.qsa16blob)) {
-                        t.qsa16blob |> reserve_resize(qsa_slot_below(t, qsa_half_layers) * prow * dim)
+                        t.qsa16blob |> reserve_resize(qsa_slot_below(t, layers_ld) * prow * dim)
                     }
                     let slot = qsa_slot_below(t, l)
                     gguf_read_tensor_f16_rows_into(m, bytes, "blk.{l}.indexer.k_proj.weight", hs, dim, t.qsa16blob, slot * prow * dim)

@@ -16,6 +16,7 @@ require dasllama/dasllama_sampling
 require dasllama/dasllama_env   // pf_window_rows, PF_ROWS_WIDE: the window the plan picks with no pin
 require dasllama/dasllama_scheduler   // chunk_defaults, GPU_IDLE_CHUNK_TOKENS: the idle chunk follows the driver's window
 require dasllama/dasllama_moe   // moe_pick_tape: the CPU arm routes as the device arm did
+require dasllama/dasllama_qsa   // qsa_host_rows_out / qsa_host_rows_in: the device's head keys carried to the CPU arm
 require dasllama/dasllama_common   // allow_cpu_prefill: the feed cell's CPU arm prefills on the CPU
 require dasllama/dasllama_gpu_knee   // vk_alt_stamps: the batched cell pins the alternate stamps off
 require dasllama/dasllama_lever   // with_put_back: the pin handed back however the cell leaves
@@ -377,6 +378,9 @@ def test_gpu_resident_hc_micro_sampled_selection(t : T?) {
 let private MICRO_DRAFT_BAR_REL = 0.20
 let private MICRO_CARRY_BAR_REL = 0.05
 let private MICRO_DRAFT_TOKEN = 3000l
+//! the picks cell's logits bar, of the row's max |logit|: behind a long prompt the head's attention is a small share of the row,
+//! so another pick list moves the logits by a tenth of a row's scale and the draft bar would pass it
+let private MICRO_PICKS_BAR_REL = 0.02
 
 [test(description = "On micro-qwen4exp one NextN draft through the resident head on the asked home's hyper-connection chain matches the CPU forward_mtp of a CPU-home load of the same files on the same token, wide carry, head rows and replayed pick within the logits and carry bars, its device pick the argmax, the CPU draft one row back the control")]
 def test_gpu_resident_hc_micro_draft(t : T?) {
@@ -386,62 +390,109 @@ def test_gpu_resident_hc_micro_draft(t : T?) {
         var tr <- on_host_form() {
             return <- load_micro()
         }
-        t |> success(moe_gpu_resident_active(), "the whole-model driver armed on the trunk and its head (the load log names any decline)")
-        t |> success(gpu_resident_host_layers() > 0l, "the host-layers ask keeps the routed experts on the host: the tape records the device arm's selects")
-        with_dasllama_jobque_() {
-            var prompt <- resident_prompt(MICRO_PROMPT)
-            let spec0 = get_mtp_spec()
-            set_mtp_spec(true)
-            var s <- create_session(tr, mirror_kv_dtype())
-            moe_pick_tape(MoePickTape.record)   // the prompt's and the head's selects: the CPU chain routes as the device did
-            forward_prefill(tr, s, prompt, MICRO_PROMPT, 0l)
-            s.n_past = MICRO_PROMPT
-            t |> equal(s.mtp_h_pos1, MICRO_PROMPT, "the window chain landed the wide carry at the prompt's end")
-            var h0 <- [for (x in s.mtp_h); x]
-            t |> equal(long_length(h0), hc_dim(tr.config), "the carry is the wide residual")
-            let n_layers = tr.config.n_layers
-            let row = MICRO_PROMPT - 1l
-            let drafts0 = moe_gpu_resident_drafts()
-            var gpu <- draft_from(tr, s, MICRO_DRAFT_TOKEN, row, h0)
-            moe_pick_tape(MoePickTape.off)
-            t |> equal(moe_gpu_resident_drafts(), drafts0 + 1l, "the resident head drafted on the chain")
-            let pick = moe_gpu_resident_draft_pick()
-            served_every_call(t)
-            moe_gpu_hydrate_session(tr, s)   //! the head's history the device warmed, down for the CPU draft to attend
-            var head_rows <- layer_rows(tr, s, n_layers, row)
-            delete s
-            delete tr
-            moe_gpu_drop_model()
-            var cpu, one_row_back : Draft
-            var tape = moe_pick_tape_stats()
-            with_cpu_home_() {   //! the CPU reference is the CPU home's load of the files, in its own turn
-                var tc <- load_micro()
-                var sc <- create_session(tc, mirror_kv_dtype())
-                moe_pick_tape(MoePickTape.replay)
-                forward_prefill(tc, sc, prompt, MICRO_PROMPT, 0l)
-                sc.n_past = MICRO_PROMPT
-                layer_rows_into(tc, sc, n_layers, head_rows)   // the draft attends the device's head rows: its trunk's rounding stays out of the compare
-                delete cpu
-                cpu <- draft_from(tc, sc, MICRO_DRAFT_TOKEN, row, h0)
-                tape = moe_pick_tape_stats()
-                moe_pick_tape(MoePickTape.off)
-                delete one_row_back
-                one_row_back <- draft_from(tc, sc, prompt[row], row - 1l, h0)
-                delete sc
-                delete tc
-            }
-            set_mtp_spec(spec0)
-            t |> equal(tape.seen, MICRO_PROMPT * n_layers + 1l, "the CPU chain replayed every taped select: the prompt's at every layer and the head's one")
-            row_within_ctrl(t, "micro hc draft logits", gpu.logits, cpu.logits, one_row_back.logits, MICRO_DRAFT_BAR_REL, "(the CPU draft one row back as the control)")
-            row_within_ctrl(t, "micro hc draft wide carry", gpu.h, cpu.h, one_row_back.h, MICRO_CARRY_BAR_REL, "(the CPU draft one row back as the control)")
-            t |> equal(pick, argmax_of(gpu.logits), "the device pick is the argmax of the logits it landed")
-            delete gpu
-            delete cpu
-            delete one_row_back
-            delete head_rows
-            delete h0
-            delete prompt
+        micro_draft_vs_cpu(t, tr, MICRO_PROMPT, false)
+    }
+}
+
+//! the head slot's pooled keys of the blocks an `n`-row history completes, traded end for end: another pick for every query past the dense rows
+def private swap_head_pooled_keys(c : Config; var sc : Session; n : int64) {
+    let hs = c.indexer_head_size
+    let seen = n / c.indexer_ratio
+    let base = sc.qsa_slot[c.n_layers] * sc.qsa_blocks * hs
+    for (b in range64(seen / 2l)) {
+        for (i in range64(hs)) {
+            swap(sc.qsa_pool[base + b * hs + i], sc.qsa_pool[base + (seen - 1l - b) * hs + i])
         }
+    }
+}
+
+//! One NextN draft through the resident head behind an `n`-token prompt on `tr` (the cell's own, gone when it returns) against
+//! the CPU `forward_mtp` of a CPU-home load on the same token, wide carry, head rows and replayed picks. The control is the CPU
+//! draft one row back; under `picks` the CPU head attends over the device's own head keys and the control is the CPU draft with
+//! the head slot's pooled keys traded end for end - another pick list over the same rows
+def private micro_draft_vs_cpu(t : T?; var tr : Model; n : int64; picks : bool) {
+    t |> success(moe_gpu_resident_active(), "the whole-model driver armed on the trunk and its head (the load log names any decline)")
+    t |> success(gpu_resident_host_layers() > 0l, "the host-layers ask keeps the routed experts on the host: the tape records the device arm's selects")
+    with_dasllama_jobque_() {
+        var prompt <- resident_prompt(n)
+        let spec0 = get_mtp_spec()
+        set_mtp_spec(true)
+        var s <- create_session(tr, mirror_kv_dtype())
+        moe_pick_tape(MoePickTape.record)   // the prompt's and the head's selects: the CPU chain routes as the device did
+        forward_prefill(tr, s, prompt, n, 0l)
+        s.n_past = n
+        t |> equal(s.mtp_h_pos1, n, "the window chain landed the wide carry at the prompt's end")
+        var h0 <- [for (x in s.mtp_h); x]
+        t |> equal(long_length(h0), hc_dim(tr.config), "the carry is the wide residual")
+        let n_layers = tr.config.n_layers
+        let row = n - 1l
+        let drafts0 = moe_gpu_resident_drafts()
+        var gpu <- draft_from(tr, s, MICRO_DRAFT_TOKEN, row, h0)
+        moe_pick_tape(MoePickTape.off)
+        t |> equal(moe_gpu_resident_drafts(), drafts0 + 1l, "the resident head drafted on the chain")
+        let pick = moe_gpu_resident_draft_pick()
+        served_every_call(t)
+        moe_gpu_hydrate_session(tr, s)   //! the head's history the device warmed, down for the CPU draft to attend
+        var head_rows <- layer_rows(tr, s, n_layers, row)
+        var head_keys : array<uint16>
+        if (picks) {   //! ... and the raw indexer keys its rows carry, a slot after a slot
+            head_keys |> resize(qsa_slot_count(tr.config) * row * tr.config.indexer_head_size)
+            qsa_host_rows_out(tr.config, s, 0l, row, unsafe(addr(head_keys[0])))
+        }
+        let ctx = tr.config.seq_len
+        delete s
+        delete tr
+        moe_gpu_drop_model()
+        var cpu, ctrl : Draft
+        var tape = moe_pick_tape_stats()
+        with_cpu_home_() {   //! the CPU reference is the CPU home's load of the files, in its own turn
+            var tc <- load_micro()
+            tc.config.seq_len = min(tc.config.seq_len, ctx)
+            var sc <- create_session(tc, mirror_kv_dtype())
+            moe_pick_tape(MoePickTape.replay)
+            forward_prefill(tc, sc, prompt, n, 0l)
+            sc.n_past = n
+            layer_rows_into(tc, sc, n_layers, head_rows)   // the draft attends the device's head rows: its trunk's rounding stays out of the compare
+            if (picks) {
+                qsa_host_rows_in(tc, sc, 0l, row, unsafe(addr<uint16 const?>(head_keys[0])))
+            }
+            delete cpu
+            cpu <- draft_from(tc, sc, MICRO_DRAFT_TOKEN, row, h0)
+            tape = moe_pick_tape_stats()
+            moe_pick_tape(MoePickTape.off)
+            if (picks) {
+                swap_head_pooled_keys(tc.config, sc, n)
+            }
+            delete ctrl
+            ctrl <- draft_from(tc, sc, picks ? MICRO_DRAFT_TOKEN : prompt[row], picks ? row : row - 1l, h0)
+            delete sc
+            delete tc
+        }
+        set_mtp_spec(spec0)
+        let why = picks ? "(the CPU draft over traded head keys as the control)" : "(the CPU draft one row back as the control)"
+        t |> equal(tape.seen, n * n_layers + 1l, "the CPU chain replayed every taped select: the prompt's at every layer and the head's one")
+        row_within_ctrl(t, "micro hc draft logits", gpu.logits, cpu.logits, ctrl.logits, picks ? MICRO_PICKS_BAR_REL : MICRO_DRAFT_BAR_REL, why)
+        row_within_ctrl(t, "micro hc draft wide carry", gpu.h, cpu.h, ctrl.h, MICRO_CARRY_BAR_REL, why)
+        t |> equal(pick, argmax_of(gpu.logits), "the device pick is the argmax of the logits it landed")
+        delete gpu
+        delete cpu
+        delete ctrl
+        delete head_rows
+        delete head_keys
+        delete h0
+        delete prompt
+    }
+}
+
+[test(description = "On micro-qwen4exp on the Vulkan home, behind a 3400-token prompt past the indexer's dense rows, one NextN draft through the resident head matches the CPU forward_mtp over the device's head rows and head keys within the draft bars, where the CPU draft over traded head keys is outside them: the device head attends over its picks")]
+def test_gpu_resident_hc_micro_draft_picks(t : T?) {
+    own_load("drops the model mid-cell: the device draft's carry, head rows, head keys and taped picks replayed on a CPU-home load of the same files in its own turn")
+    t |> run("micro-qwen4exp: the device draft past the indexer's dense rows against the CPU forward_mtp over the same head keys") @(t : T?) {
+        if (!micro_ready(t) || !vulkan_home_asked(t, "the draft head's indexer slot is the Vulkan tier's of the discrete homes")) return
+        var tr <- load_micro_form(1l, 0l, QSA_CTX)
+        tr.config.seq_len = min(tr.config.seq_len, QSA_CTX)   // the sessions size their host rows to the context the load asked
+        t |> success(QSA_PAST > qsa_dense_rows(tr.config) + 1024l, "the {QSA_PAST}-token prompt runs well past the indexer's dense rows ({qsa_dense_rows(tr.config)})")
+        micro_draft_vs_cpu(t, tr, QSA_PAST, true)
     }
 }
 
@@ -468,16 +519,8 @@ def private head_draft_keys_swapped(tc : Model; n, split : int64) : tuple<own : 
     var h0 <- [for (x in sc.mtp_h); x]
     let row = n - 1l
     var own <- draft_from(tc, sc, MICRO_DRAFT_TOKEN, row, h0)
-    let slot = sc.qsa_slot[c.n_layers]
-    let held = sc.qsa_rows[slot]
-    let hs = c.indexer_head_size
-    let seen = n / c.indexer_ratio
-    let base = slot * sc.qsa_blocks * hs
-    for (b in range64(seen / 2l)) {
-        for (i in range64(hs)) {
-            swap(sc.qsa_pool[base + b * hs + i], sc.qsa_pool[base + (seen - 1l - b) * hs + i])
-        }
-    }
+    let held = sc.qsa_rows[sc.qsa_slot[c.n_layers]]
+    swap_head_pooled_keys(c, sc, n)
     var swapped <- draft_from(tc, sc, MICRO_DRAFT_TOKEN, row, h0)
     var res = (own <- own.logits, swapped <- swapped.logits, held = held)
     delete own

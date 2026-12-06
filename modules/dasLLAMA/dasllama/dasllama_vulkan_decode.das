@@ -1368,25 +1368,13 @@ def vk_rdec_set_qsa(layers : array<int64>; nh, hs, ratio, top_k, half, seq : int
     r.qsa_freq_bytes = fbytes
     r.qsa_raw_bytes = raw_bytes
     r.qsa_pool_bytes = pool_bytes
-    let tokb = TOK_META_BYTES * nb
-    let tok = r.tok_meta.buf
     r.s_qsa_proj = set_qsa_proj_cls(fixed_array(r.xb_dev, r.qsa_w_dev, r.qsa_proj_dev), fixed_array(r.dim * 4l * nb, wbytes, prow * 4l * nb), fixed_array(VHZ_XB, 0u, VHZ_QSA))
-    r.s_qsa_store = set_qsa_store_cls(fixed_array(r.qsa_proj_dev, tok, r.qsa_raw_dev), fixed_array(prow * 4l * nb, tokb, raw_bytes), fixed_array(VHZ_QSA, 0u, VHZ_QSA))
-    r.s_qsa_pool = set_qsa_pool_cls(fixed_array(r.qsa_raw_dev, tok, r.qsa_gain_dev, r.qsa_freq_dev, r.qsa_pool_dev),
-        fixed_array(raw_bytes, tokb, gbytes, fbytes, pool_bytes), fixed_array(VHZ_QSA, 0u, 0u, 0u, VHZ_QSA))
-    r.s_qsa_query = set_qsa_query_cls(fixed_array(r.qsa_proj_dev, tok, r.qsa_gain_dev, r.qsa_freq_dev), fixed_array(prow * 4l * nb, tokb, gbytes, fbytes), fixed_array(VHZ_QSA, 0u, 0u, 0u))
-    r.s_qsa_score = set_qsa_score_cls(fixed_array(r.qsa_proj_dev, tok, r.qsa_pool_dev, r.qsa_score_dev), fixed_array(prow * 4l * nb, tokb, pool_bytes, cap * 4l * nb), fixed_array(VHZ_QSA, 0u, VHZ_QSA, VHZ_QSA))
-    r.s_qsa_select = set_qsa_select_cls(fixed_array(r.qsa_score_dev, tok, r.qsa_mask_dev), fixed_array(cap * 4l * nb, tokb, cap / 8l * nb), fixed_array(VHZ_QSA, 0u, VHZ_QSA))
     r.qsa_tile = f16_gemm_on() && f16_gemm_khr() && hs % 16l == 0l && cap % 64l == 0l && ensure_qsa_query_f16_cls() && ensure_qsa_score_khr_cls()
     if (r.qsa_tile) {
-        let qbytes = (nb + 16l) * nh * hs * 2l   // 16 rows of slack: the tile loads whole 16-row fragments
-        r.qsa_q16_dev = make_device_buf(qbytes)
-        r.s_qsa_query16 = set_qsa_query_f16_cls(fixed_array(r.qsa_proj_dev, tok, r.qsa_gain_dev, r.qsa_freq_dev, r.qsa_q16_dev),
-            fixed_array(prow * 4l * nb, tokb, gbytes, fbytes, qbytes), fixed_array(VHZ_QSA, 0u, 0u, 0u, VHZ_QSA))
-        r.s_qsa_score_khr = set_qsa_score_khr_cls(fixed_array(r.qsa_q16_dev, r.qsa_pool_dev, r.qsa_score_dev, tok),
-            fixed_array(qbytes, pool_bytes, cap * 4l * nb, tokb), fixed_array(VHZ_QSA, VHZ_QSA, VHZ_QSA, 0u))
+        r.qsa_q16_bytes = (nb + 16l) * nh * hs * 2l   // 16 rows of slack: the tile loads whole 16-row fragments
+        r.qsa_q16_dev = make_device_buf(r.qsa_q16_bytes)
     }
-    r.s_qsa_list = set_qsa_list_tok_cls(fixed_array(r.qsa_mask_dev, r.qsa_list_dev, tok), fixed_array(cap / 8l * nb, r.qsa_lw * 4l * nb, tokb), fixed_array(VHZ_QSA, VHZ_QSA, 0u))
+    r.qsa_trunk = rd_qsa_tok_sets(r.tok_meta.buf)
     to_log(LOG_INFO, "dasLLAMA vulkan resident: the QSA indexer rides the device - {slots} layers, a region's keys {(raw_bytes + pool_bytes) / r.regions >> 20l} MB, {cap} score blocks a row\n")
     return true
 }
@@ -1405,33 +1393,68 @@ def rd_qsa_args(L : RLayer; nrows : int64; wtok : bool; pos0 : int64; treg : boo
         half = uint(g_rd.qsa_half), eps = g_rd.qsa_eps, wscale = 1.0 / sqrt(float(hs)), mscale = g_rd.qsa_mscale)
 }
 
+//! indexer layer `L`'s dispatches over `nrows` rows: their raw keys and the blocks they complete and, but under `keys_only`,
+//! their queries, scores and pick lists. The draft head's rows read the head's token meta, so they ride the head's sets
 [arch(at="../ARCHITECTURE_GPU_VULKAN_HC_QSA.md#hc-qsa")]
-def private rd_encode_qsa(raw : VkCommandBuffer; var h : VkHaz; L : RLayer; nrows : int64) {
+def private rd_encode_qsa(raw : VkCommandBuffer; var h : VkHaz; L : RLayer; nrows : int64; keys_only : bool = false) {
     let hs = g_rd.qsa_hs
     let nh = g_rd.qsa_nh
     let prow = hs + nh * hs
+    var ts = L.qsa_slot == g_rd.qsa_head_slot ? g_rd.qsa_head : g_rd.qsa_trunk
     var pa = rd_qsa_args(L, nrows, true, 0l, g_rd_rows_each)
     pa.lw = uint(g_rd.qsa_lw)
     enc_qsa_proj_cls(raw, h, g_rd.s_qsa_proj, pa, nrows * prow)
-    enc_qsa_store_cls(raw, h, g_rd.s_qsa_store, pa, (nrows * hs + 255l) / 256l)
-    enc_qsa_pool_cls(raw, h, g_rd.s_qsa_pool, pa, nrows)
+    enc_qsa_store_cls(raw, h, ts.store, pa, (nrows * hs + 255l) / 256l)
+    enc_qsa_pool_cls(raw, h, ts.pool, pa, nrows)
+    if (keys_only) {
+        rd_ts(raw, "a:qsa_keys")
+        return
+    }
     let tile = g_rd.qsa_tile   // a token, a verify row and a batched step's row ride one arithmetic, so a round's picks are the plain walk's
     if (tile) {
-        enc_qsa_query_f16_cls(raw, h, g_rd.s_qsa_query16, pa, nrows * nh)
+        enc_qsa_query_f16_cls(raw, h, ts.query16, pa, nrows * nh)
     } else {
-        enc_qsa_query_cls(raw, h, g_rd.s_qsa_query, pa, nrows * nh)
+        enc_qsa_query_cls(raw, h, ts.query, pa, nrows * nh)
     }
     rd_ts(raw, "a:qsa_keys")
     if (tile) {
         // one session's rows in order share their tiles (the last row sees the most blocks); rows of their own regions take a tile row each
-        enc_qsa_score_khr_cls(raw, h, g_rd.s_qsa_score_khr, pa, (g_rd_rows_each ? nrows : (nrows + 63l) / 64l) * (g_rd.qsa_cap / 64l))
+        enc_qsa_score_khr_cls(raw, h, ts.score_khr, pa, (g_rd_rows_each ? nrows : (nrows + 63l) / 64l) * (g_rd.qsa_cap / 64l))
     } else {
-        enc_qsa_score_cls(raw, h, g_rd.s_qsa_score, pa, (nrows * g_rd.qsa_cap + 255l) / 256l)
+        enc_qsa_score_cls(raw, h, ts.score, pa, (nrows * g_rd.qsa_cap + 255l) / 256l)
     }
     rd_ts(raw, "a:qsa_score")
-    enc_qsa_select_cls(raw, h, g_rd.s_qsa_select, pa, nrows)
-    enc_qsa_list_tok_cls(raw, h, g_rd.s_qsa_list, pa, nrows)
+    enc_qsa_select_cls(raw, h, ts.select, pa, nrows)
+    enc_qsa_list_tok_cls(raw, h, ts.list, pa, nrows)
     rd_ts(raw, "a:qsa_select")
+}
+
+//! the indexer's token-step sets over the token meta block `tok` (`QsaTokSets`): the trunk's over the token command's block, the
+//! draft head's over its own (`g_rd.head_tok`), both reading and writing the seat's one set of buffers
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC_QSA.md#hc-qsa")]
+def private rd_qsa_tok_sets(tok : uint64) : QsaTokSets {
+    let r & = unsafe(*g_rd)
+    let nb = r.nb
+    let prow = r.qsa_hs + r.qsa_nh * r.qsa_hs
+    let cap = r.qsa_cap
+    let tokb = TOK_META_BYTES * nb
+    var ts = QsaTokSets(
+        store = set_qsa_store_cls(fixed_array(r.qsa_proj_dev, tok, r.qsa_raw_dev), fixed_array(prow * 4l * nb, tokb, r.qsa_raw_bytes), fixed_array(VHZ_QSA, 0u, VHZ_QSA)),
+        pool = set_qsa_pool_cls(fixed_array(r.qsa_raw_dev, tok, r.qsa_gain_dev, r.qsa_freq_dev, r.qsa_pool_dev),
+            fixed_array(r.qsa_raw_bytes, tokb, r.qsa_gain_bytes, r.qsa_freq_bytes, r.qsa_pool_bytes), fixed_array(VHZ_QSA, 0u, 0u, 0u, VHZ_QSA)),
+        query = set_qsa_query_cls(fixed_array(r.qsa_proj_dev, tok, r.qsa_gain_dev, r.qsa_freq_dev),
+            fixed_array(prow * 4l * nb, tokb, r.qsa_gain_bytes, r.qsa_freq_bytes), fixed_array(VHZ_QSA, 0u, 0u, 0u)),
+        score = set_qsa_score_cls(fixed_array(r.qsa_proj_dev, tok, r.qsa_pool_dev, r.qsa_score_dev),
+            fixed_array(prow * 4l * nb, tokb, r.qsa_pool_bytes, cap * 4l * nb), fixed_array(VHZ_QSA, 0u, VHZ_QSA, VHZ_QSA)),
+        select = set_qsa_select_cls(fixed_array(r.qsa_score_dev, tok, r.qsa_mask_dev), fixed_array(cap * 4l * nb, tokb, cap / 8l * nb), fixed_array(VHZ_QSA, 0u, VHZ_QSA)),
+        list = set_qsa_list_tok_cls(fixed_array(r.qsa_mask_dev, r.qsa_list_dev, tok), fixed_array(cap / 8l * nb, r.qsa_lw * 4l * nb, tokb), fixed_array(VHZ_QSA, VHZ_QSA, 0u)))
+    if (r.qsa_tile) {
+        ts.query16 = set_qsa_query_f16_cls(fixed_array(r.qsa_proj_dev, tok, r.qsa_gain_dev, r.qsa_freq_dev, r.qsa_q16_dev),
+            fixed_array(prow * 4l * nb, tokb, r.qsa_gain_bytes, r.qsa_freq_bytes, r.qsa_q16_bytes), fixed_array(VHZ_QSA, 0u, 0u, 0u, VHZ_QSA))
+        ts.score_khr = set_qsa_score_khr_cls(fixed_array(r.qsa_q16_dev, r.qsa_pool_dev, r.qsa_score_dev, tok),
+            fixed_array(r.qsa_q16_bytes, r.qsa_pool_bytes, cap * 4l * nb, tokb), fixed_array(VHZ_QSA, VHZ_QSA, VHZ_QSA, 0u))
+    }
+    return ts
 }
 
 //! The hyper-connection mixers' planes (`RdecSetHcFn`): the wide residual and every site's device state.
@@ -2342,6 +2365,11 @@ def vk_rdec_set_head(beh : int64; feh : int; bq, bk, bv, bo, b1, b3, b2 : int64;
     let nb = g_rd.nb
     var L & = unsafe(g_rd.head)
     rd_layer_geom(L, g)
+    L.qsa_slot = g_rd.qsa && g_rd.n_attn < g_rd.qsa_slots ? g_rd.n_attn : -1l   //! the seat's last slot, where the load handed the head's layer over
+    g_rd.qsa_head_slot = L.qsa_slot
+    if (L.qsa_slot >= 0l) {
+        g_rd.qsa_head = rd_qsa_tok_sets(g_rd.head_tok.buf)
+    }
     rd_attn_sets(L, g_rd.n_attn, bq, bk, bv, bo, fq, fk, fv, fo, f1, f3, f2, g_rd.head_tok.buf, g_rd.head_cos_dev)
     rd_ffn_sets(L, b1, b3, b2, f1, f3, f2)
     L.made = true
@@ -2888,8 +2916,13 @@ def private rd_encode_attn_head(raw : VkCommandBuffer; var h : VkHaz; var L : RL
     if ((nrow_bx & NROW_BX_ROPE) == 0) {
         rd_enc_kv_store(raw, h, L.s_kv_store, false, kvd, hs, nrows, nqh, nkh, mirbase, 0u, q_plane_row, qstride, L.ring)
     }
-    return if (kv_only)
     let qsa = L.qsa_slot >= 0l
+    if (kv_only) {   //! the head's warm rows: their K/V rows and, on an indexer head, the keys those rows carry
+        if (qsa) {
+            rd_encode_qsa(raw, h, L, nrows, true)
+        }
+        return
+    }
     if (qsa && (nrow_bx & NROW_BX_ATTN) == 0) {
         rd_encode_qsa(raw, h, L, nrows)
     }
@@ -5788,19 +5821,27 @@ let private POOL_XFER_CAP = 256l * 1024l * 1024l   //! the pool staging's ceilin
 
 let private QSA_POOL_ROWS = 16384l   //! the rows a pool dispatch takes: a workgroup a row, under the device's workgroup count
 
+//! indexer layer `L`'s blocks that positions [row0, row0 + nrows) of the selected region complete, pooled a batch of rows a dispatch
+def private rd_qsa_pool_layer_rows(raw : VkCommandBuffer; var h : VkHaz; L : RLayer; row0, nrows : int64) {
+    var p0 = 0l
+    while (p0 < nrows) {
+        let n = min(QSA_POOL_ROWS, nrows - p0)
+        var pa = rd_qsa_args(L, n, false, row0 + p0)   // the rows' positions off the push: the set's token block is bound and unread, so the trunk's set serves the head's slot too
+        enc_qsa_pool_cls(raw, h, g_rd.qsa_trunk.pool, pa, n)
+        p0 += n
+    }
+}
+
 //! the blocks positions [row0, row0 + nrows) of the selected region complete, pooled off the raw keys the region holds: the token
 //! command's own pool kernel over the rows, so a moved session's pooled keys are the ones its own steps wrote
 def private rd_qsa_pool_rows(row0, nrows : int64) {
     cmd_one_shot() $(raw : VkCommandBuffer; var h : VkHaz) {
         for (L in g_rd.layers) {
             continue if (L.qsa_slot < 0l)
-            var p0 = 0l
-            while (p0 < nrows) {
-                let n = min(QSA_POOL_ROWS, nrows - p0)
-                var pa = rd_qsa_args(L, n, false, row0 + p0)
-                enc_qsa_pool_cls(raw, h, g_rd.s_qsa_pool, pa, n)
-                p0 += n
-            }
+            rd_qsa_pool_layer_rows(raw, h, L, row0, nrows)
+        }
+        if (g_rd.qsa_head_slot >= 0l) {
+            rd_qsa_pool_layer_rows(raw, h, g_rd.head, row0, nrows)
         }
     }
 }

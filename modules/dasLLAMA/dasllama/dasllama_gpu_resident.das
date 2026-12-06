@@ -2462,7 +2462,7 @@ def private resident_upload_qsa(t : Model; seq_cap : int64) : string {
         return ""
     }
     let hs = c.indexer_head_size
-    var layers <- [for (l in range64(c.n_layers)); l; where layer_is_qsa(c, l)]
+    var layers <- [for (l in range64(c.n_layers + c.n_layer_nextn)); l; where layer_is_qsa(c, l)]   //! the trunk's indexer layers, then the draft head's
     if (long_length(t.qsa16blob) != long_length(layers) * (hs + c.indexer_n_head * hs) * c.dim) {
         return "the load read no indexer projection halves for this home (`Model.qsa16blob`)"
     }
