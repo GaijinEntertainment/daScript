@@ -46,6 +46,14 @@ def bpe_pre_adds_bos(pre : string) : bool {
     return false
 }
 
+//! The control tokens a `pre` vocab renders, so the decoded reply keeps them: gpt-oss's channel markers, and Qwen4's think and
+//! tool markers, which its vocab types as control tokens where the earlier Qwen vocabs type them user-defined
+def private bpe_rendered_controls(pre : string) : array<string> {
+    return <- ["<|channel|>", "<|message|>", "<|start|>", "<|constrain|>"] if (pre == "gpt-4o")
+    return <- ["<think>", "</think>", "<tool_call>", "</tool_call>", "<tool_response>", "</tool_response>"] if (pre == "qwen4")
+    return <- array<string>()
+}
+
 //! Load the BPE vocab / merges / token-types from a llama-arch GGUF's tokenizer metadata.
 def load_bpe_tokenizer_gguf(path : string) : BpeTokenizer {
     var tk : BpeTokenizer
@@ -88,14 +96,11 @@ def bpe_tokenizer_of_meta(m : GGUFMeta; bytes : array<uint8> | #) : BpeTokenizer
             ? gguf_int(m, bytes, "tokenizer.ggml.add_bos_token") != 0l
             : bpe_pre_adds_bos(tk.pre))
         tk.add_eos = gguf_int_or(m, bytes, "tokenizer.ggml.add_eos_token", 0l) != 0l
-        if (tk.pre == "gpt-4o") {
-            // these gpt-oss control tokens force-render (attr -> USER_DEFINED) so channel
-            // markers stay visible in decoded text (type 4 escapes the type-3 mute rule)
-            for (name in ["<|channel|>", "<|message|>", "<|start|>", "<|constrain|>"]) {
-                let id = tk.lookup?[name] ?? -1l
-                if (id >= 0l) {
-                    tk.token_type[id] = 4l
-                }
+        var inscope rendered <- bpe_rendered_controls(tk.pre)
+        for (name in rendered) {   // type 4 (user-defined) escapes the type-3 mute rule
+            let id = tk.lookup?[name] ?? -1l
+            if (id >= 0l) {
+                tk.token_type[id] = 4l
             }
         }
     }
