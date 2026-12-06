@@ -1833,8 +1833,8 @@ def resident_decline_reason(t : Model) : string {
     if (t.quant != QuantMode.q8) return "weights are not in the q8 serving mode ({t.quant})"
     let unstamped = discrete_unstamped_plane(t)
     if (!empty(unstamped)) return "{unstamped}, a format the Vulkan and CUDA homes stamp no kernels for"
-    let hc = hc_planes_unserved_by(t) $(f : KqFmt; _kdim, _rows : int64) => f == KqFmt.q8
-    if (!empty(hc)) return "{hc}: the resident driver serves the hyper-connection mixers and the n-gram projections on q8 planes only"
+    let hc = hc_planes_unserved_by(t) $(f : KqFmt; kdim, rows : int64; mixer : bool) => f == KqFmt.q8 || (mixer && rdec_hc_fmt_ok(int(f), kdim, rows))
+    if (!empty(hc)) return "{hc}: the resident driver serves the n-gram projections on q8 planes only, and the hyper-connection mixers on q8 planes and the formats its home's mixer seats take"
     if (c.n_expert > 0l && !rdec_moe_installed()) return "routed experts ({c.n_expert}) - the tier installed no MoE seats"
     let run = resident_run_mode_decline()
     if (!empty(run)) return run
@@ -2512,6 +2512,13 @@ def private resident_upload_hc(t : Model; planes : array<ResidentPlane>; var cur
         bmu = place_plane(t, planes, cur, ResidentRole.hc_head_up, c.n_layers)
         if (bmd < 0l || bmu < 0l) return "arena placement failed at the NextN head's head mixer (the hyper-connection planes)"
     }
+    var mixer_sites <- [for (site in range64(n_sites)); site]
+    mixer_sites |> push(hc_head_site(c))
+    if (nextn) {
+        mixer_sites |> push(hc_head_site(c) + 1l)
+    }
+    let site_fmts <- [for (site in mixer_sites); hc_site_fmts(t, site)]
+    rdec_set_hc_fmts([for (f in site_fmts); int(f.down)], [for (f in site_fmts); int(f.up)])
     if (!rdec_set_hc(hc, lr, n_sites, norm_rows, inject_rows, down_blks, up_blks, head_norm, bhd, bhu, mtp_norm, bmd, bmu, hnorm_rows)) {
         return "the hyper-connection seats declined (the tier's line above)"
     }

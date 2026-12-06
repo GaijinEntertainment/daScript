@@ -2444,17 +2444,17 @@ def hc_site_fmts(t : Model; site : int64) : tuple<down : KqFmt; up : KqFmt> => (
 //! the n-gram side input's key and value projection tags
 def ple_kv_fmts(t : Model) : tuple<key : KqFmt; val : KqFmt> => (key = fmt_at(t.ple_kv_fmt, 0l), val = fmt_at(t.ple_kv_fmt, 1l))
 
-//! the first mixer or n-gram projection plane whose tag fails `served(f, kdim, rows)` - the plane's format, its K and its rows -
-//! named by site and member; "" where every one passes (a home's gate supplies the predicate)
-def hc_planes_unserved_by(t : Model; served : block<(f : KqFmt; kdim, rows : int64) : bool>) : string {
+//! the first mixer or n-gram projection plane whose tag fails `served(f, kdim, rows, mixer)` - the plane's format, its K, its rows
+//! and whether a mixer reads it - named by site and member; "" where every one passes (a home's gate supplies the predicate)
+def hc_planes_unserved_by(t : Model; served : block<(f : KqFmt; kdim, rows : int64; mixer : bool) : bool>) : string {
     let c = t.config
     let hcd = hc_dim(c)
     for (si, d, u in count(), t.hc_down_fmt, t.hc_up_fmt) {
-        return "mixer site {si}'s down plane is {d}" if (!invoke(served, d, hcd, c.hc_low_rank))
-        return "mixer site {si}'s up plane is {u}" if (!invoke(served, u, c.hc_low_rank, hcd))
+        return "mixer site {si}'s down plane is {d}" if (!invoke(served, d, hcd, c.hc_low_rank, true))
+        return "mixer site {si}'s up plane is {u}" if (!invoke(served, u, c.hc_low_rank, hcd, true))
     }
     for (f, what, rows in t.ple_kv_fmt, ["key", "value"], [hcd, c.dim]) {
-        return "the n-gram {what} projection is {f}" if (!invoke(served, f, ple_in_dim(c), rows))
+        return "the n-gram {what} projection is {f}" if (!invoke(served, f, ple_in_dim(c), rows, false))
     }
     return ""
 }

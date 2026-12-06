@@ -181,7 +181,7 @@ def kq_fmt_gpu_supported(f : KqFmt) : bool =>
 [arch(at="../ARCHITECTURE_ENGINE_FORMATS_MLX.md#mlx-metal-forms")]
 def hc_planes_metal_unserved(t : Model) : string {
     return "" if (!t.config.hyper_conn)
-    return hc_planes_unserved_by(t) $(f : KqFmt; kdim, rows : int64) => f == KqFmt.q8 || (kq_fmt_one_row_gemv(f, kdim) && rows % 64l == 0l)
+    return hc_planes_unserved_by(t) $(f : KqFmt; kdim, rows : int64; _mixer : bool) => f == KqFmt.q8 || (kq_fmt_one_row_gemv(f, kdim) && rows % 64l == 0l)
 }
 
 //! the formats the K-quant token-table gather has a stamp for: every

@@ -217,6 +217,7 @@ def cuda_install_seats() {
     install_rdec_tick_streams(@@rdec_no_tick_streams)
     install_rdec_hc_whole(false)
     install_moe_gpu_resident_qsa(@@rdec_no_qsa, @@rdec_no_qsa_rows)
+    install_moe_gpu_resident_hc_fmts(@@rdec_no_hc_fmt, @@rdec_no_hc_fmts)
     install_rdec_rollback(@@cud_rdec_rollback)
     install_rdec_select(@@cud_rdec_sel_ask, @@cud_rdec_sel_landing, @@cud_rdec_sel_land_rows)
     install_rdec_kv_xfer(@@cud_rdec_kv_xfer)

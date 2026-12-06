@@ -32,8 +32,9 @@ there** (`ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command`). The layer runs the p
 (`pf_s_hc_fold`; off half-float down rows where the block lands them so, `pf_s_hc_fold16`); a layer the
 plan keeps on the host cuts the window as above. Where the half-float feed serves (`pf_hc_f16`) a site's
 mixer read is the fused kernels' (`pf_hc_mix_fused`): one norm pass writes the streams as half floats with
-the scatter shares, the down and up GEMMs ride the half-float feed, the up GEMM's store is the mixer's sum
-where its class serves (`pf_hc_upmix`), and where the register norm serves too (`pf_hc_scatnorm`) each of a
+the scatter shares, the down and up GEMMs ride the half-float feed at the site's formats, the up GEMM's store is the mixer's sum
+where its class serves and every trunk site's up plane is q8 (`pf_hc_upmix`, `pf_hc_trunk_ups_q8`: the tile is the q8
+tile's, and the layers' feeds count on it landing every site's half floats or none), and where the register norm serves too (`pf_hc_scatnorm`) each of a
 layer's scatters waits for the next mixer read, which folds it into its norm. The head mixer keeps the plain form.
 
 **On the KHR arm the streams mixer's down GEMM splits k in `PF_HC_DOWN_SPLIT` chunks.** Its rows are few

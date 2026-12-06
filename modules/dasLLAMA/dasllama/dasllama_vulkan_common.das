@@ -2648,9 +2648,10 @@ struct RLayer {
 //! the layer's dense FFN triple is placed: its own FFN, or an MoE layer's shared expert (an MoE layer without one has none)
 def has_dense_triple(L : RLayer) : bool => L.b1 >= 0l
 
-//! one hyper-connection mixer site's planes: the q8 down [low_rank x hc_dim] and up [hc_dim x low_rank] arena blocks, their GEMV sets and region metas
+//! one hyper-connection mixer site's planes: the down [low_rank x hc_dim] and up [hc_dim x low_rank] arena blocks, their GEMV sets and region metas
 struct HcSite {
     bdown, bup : int64
+    fdown, fup : int   //! the planes' formats: q8, or a superblock format the mixer seats take (`vk_rdec_hc_fmt_ok`)
     s_down, s_up : VkDescriptorSet
     m_down, m_up : HostBuf
 }

@@ -420,6 +420,28 @@ def public rdec_prefill_hc(x_batch : array<float>; cos_batch : array<float>; sid
 }
 
 def public rdec_hc_installed() : bool => g_rdec_hc_installed
+
+//! Whether the home's mixer seats serve a plane of format `fmt` beside q8 (`kdim` its K, `rows` its rows)
+typedef RdecHcFmtOkFn = function<(fmt : int; kdim : int64; rows : int64) : bool>
+//! The mixer planes' formats ahead of `rdec_set_hc`: a site after a site as its blocks arrive, then the head mixer's, then the NextN
+//! head's own head mixer's where it rides
+typedef RdecSetHcFmtsFn = function<(down_fmts : array<int>; up_fmts : array<int>) : void>
+
+def public rdec_no_hc_fmt(_fmt : int; _kdim : int64; _rows : int64) : bool => false
+def public rdec_no_hc_fmts(_down_fmts : array<int>; _up_fmts : array<int>) {
+}
+
+var g_rdec_hc_fmt_ok = @@rdec_no_hc_fmt
+var g_rdec_set_hc_fmts = @@rdec_no_hc_fmts
+
+//! Install the mixer seats' formats: a home that installs none serves its mixers on q8 planes alone
+def public install_moe_gpu_resident_hc_fmts(fmt_ok : RdecHcFmtOkFn; set_fmts : RdecSetHcFmtsFn) {
+    g_rdec_hc_fmt_ok = fmt_ok
+    g_rdec_set_hc_fmts = set_fmts
+}
+
+def public rdec_hc_fmt_ok(fmt : int; kdim, rows : int64) : bool => invoke(g_rdec_hc_fmt_ok, fmt, kdim, rows)
+def public rdec_set_hc_fmts(down_fmts, up_fmts : array<int>) { invoke(g_rdec_set_hc_fmts, down_fmts, up_fmts) }
 //! `mtp_head_*` the NextN head's own head mixer and `hnorm_rows` the carry's per-stream norm gammas where the head rides the chain (empty rows and -1 blocks otherwise)
 def public rdec_set_hc(hc, lr, n_sites : int64; norm_rows : array<float>; inject_rows : array<float>; down_blks, up_blks : array<int64>; head_norm : array<float>; head_down, head_up : int64;
                        mtp_head_norm : array<float>; mtp_head_down, mtp_head_up : int64; hnorm_rows : array<float>) : bool
@@ -2845,6 +2867,8 @@ def private gpu_home_reset_flags {
     g_rdec_sinks_installed = false
     g_rdec_moe_installed = false
     g_rdec_hc_installed = false
+    g_rdec_hc_fmt_ok = @@rdec_no_hc_fmt
+    g_rdec_set_hc_fmts = @@rdec_no_hc_fmts
     g_rdec_hc_whole = false
     g_rdec_qsa_installed = false
     g_rdec_hot_installed = false

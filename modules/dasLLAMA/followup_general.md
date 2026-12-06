@@ -3088,3 +3088,9 @@
     Done = the Vulkan lane mints the head's halves in place of its f32 rows, the Vulkan head's draft, its rows of a
     verify round and its prompt warm write the head's keys and attend over its picks, the micro carrier's device
     draft held to the CPU's `forward_mtp` past the dense rows, and the rows a region moves carrying the head's slot.
+344. **The CUDA home's mixer seats serve q8 planes alone.** The Vulkan and Metal homes read a hyper-connection mixer's
+    down and up planes in superblock formats (`install_moe_gpu_resident_hc_fmts`; `ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command`);
+    the CUDA home's seat takes none, so a model whose draft head stores its mixers as K-quant planes - every published
+    Qwen4-35B-A3B quant - declines there by name at load. No model cell loads a K-quant mixer on any home: the micro
+    carrier's low rank (96) is no whole superblock. Done = the CUDA home's mixer GEMVs and window tiles at the planes'
+    formats behind the same seat, and a micro carrier with a 256-wide low rank whose K-quant mixers each home's cell drafts over.
