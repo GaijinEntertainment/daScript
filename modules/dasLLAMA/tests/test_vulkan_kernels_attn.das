@@ -1692,7 +1692,7 @@ def private fga_moved(w : array<uint>; lo, hi : int; sentinel : uint) : int
 //! the fixture through one command: `qsa_list_cls` off the mask, the gather (f32 and f16 out) over the CPU lists `lst`, the
 //! gather over `qsa_list_cls`'s lists, and the masked KHR stamp over the mask - the mirrors as halves behind `kvbase` halves of
 //! poison and the driver's slack rows past them
-def private fga_run(s : FgaShape; f : FgaFixture; mask, lst : array<uint>) : FgaRun {
+def private fga_run(s : FgaShape; f : FgaFixture; mask, lst : array<uint>; cm2 : bool = false) : FgaRun {
     var out : FgaRun
     static_if (typeinfo builtin_module_exists(vulkan)) {
         let qd = fga_qd(s)
@@ -1721,8 +1721,8 @@ def private fga_run(s : FgaShape; f : FgaFixture; mask, lst : array<uint>) : Fga
             let pyd = cp |> out_(ylen)
             let pyk = cp |> out_(yklen)
             var slist = cp |> cls_set(fixed_array(pm, pdl), @@set_qsa_list_cls)
-            var sga = cp |> cls_set(fixed_array(pq, pk, pv, py, pl), @@set_fa_gather_cls)
-            var sga16 = cp |> cls_set(fixed_array(pq, pk, pv, py16, pl), @@set_fa_gather_cls)
+            var sga = cp |> cls_set(fixed_array(pq, pk, pv, py, pl), cm2 ? @@set_fa_gather_cm2_cls : @@set_fa_gather_cls)
+            var sga16 = cp |> cls_set(fixed_array(pq, pk, pv, py16, pl), cm2 ? @@set_fa_gather_cm2_cls : @@set_fa_gather_cls)
             var sgd = cp |> cls_set(fixed_array(pq, pk, pv, pyd, pdl), @@set_fa_gather_cls)
             var skhr = cp |> cls_set(fixed_array(pq, pk, pv, pyk, pm), @@set_fa_khr_qsa_cls)
             var pa = GkQsaArgs(ratio = uint(FGA_RATIO), keep = uint(s.keep), rows = uint(s.rows), cap = uint(FGA_MW * 32), pos0 = uint(s.w0),
@@ -1733,11 +1733,16 @@ def private fga_run(s : FgaShape; f : FgaFixture; mask, lst : array<uint>) : Fga
             pck.qsa_mw = uint(FGA_MW)
             let gwgs = int64(s.rows * nkv)
             cp |> cell_record() $(raw : VkCommandBuffer; var h : VkHaz) {
-                enc_qsa_list_cls(raw, h, slist, pa, int64(s.rows))
-                enc_fa_gather_h256_g_cls(raw, h, sga, pcf, gwgs)
-                enc_fa_gather_h256_g_f16_cls(raw, h, sga16, pcf, gwgs)
-                enc_fa_gather_h256_g_cls(raw, h, sgd, pcf, gwgs)
-                enc_fa_khr_h256_g_qsa_cls(raw, h, skhr, pck, fa_stamp_wgs(true, int64(s.heads), int64(s.rows)))
+                if (cm2) {   // the cm2 stamps over the CPU lists alone: the list class and the masked KHR stamp are the other arm's
+                    enc_fa_gather_cm2_h256_g_cls(raw, h, sga, pcf, gwgs)
+                    enc_fa_gather_cm2_h256_g_f16_cls(raw, h, sga16, pcf, gwgs)
+                } else {
+                    enc_qsa_list_cls(raw, h, slist, pa, int64(s.rows))
+                    enc_fa_gather_h256_g_cls(raw, h, sga, pcf, gwgs)
+                    enc_fa_gather_h256_g_f16_cls(raw, h, sga16, pcf, gwgs)
+                    enc_fa_gather_h256_g_cls(raw, h, sgd, pcf, gwgs)
+                    enc_fa_khr_h256_g_qsa_cls(raw, h, skhr, pck, fa_stamp_wgs(true, int64(s.heads), int64(s.rows)))
+                }
             }
             let live0 = s.lead * qd
             let live1 = (s.lead + s.rows) * qd
@@ -1748,8 +1753,9 @@ def private fga_run(s : FgaShape; f : FgaFixture; mask, lst : array<uint>) : Fga
             let ykw <- cp |> plane_whole(pyk)
             let h16 <- cp |> plane_as(py16, type<float16>, s.rows * qd, live0)
             out.moved = (fga_moved([for (v in yw); float_bits_to_uint(v)], live0, live1, NAN_SENTINEL_BITS)
-                + fga_moved(w16, live0 / 2, live1 / 2, NAN_SENTINEL_BITS) + fga_moved([for (v in ydw); float_bits_to_uint(v)], live0, live1, NAN_SENTINEL_BITS))
-            out.moved_khr = fga_moved([for (v in ykw); float_bits_to_uint(v)], live0, live1, NAN_SENTINEL_BITS)
+                + fga_moved(w16, live0 / 2, live1 / 2, NAN_SENTINEL_BITS)
+                + (cm2 ? 0 : fga_moved([for (v in ydw); float_bits_to_uint(v)], live0, live1, NAN_SENTINEL_BITS)))
+            out.moved_khr = cm2 ? 0 : fga_moved([for (v in ykw); float_bits_to_uint(v)], live0, live1, NAN_SENTINEL_BITS)
             out.y <- copy_span(yw, live0, s.rows * qd)
             out.y16 <- [for (v in h16); float(v)]
             out.yd <- copy_span(ydw, live0, s.rows * qd)
@@ -1783,7 +1789,7 @@ def private fga_lazy_held(t : T?; tag : string; c : FgaLazy) {
     t |> success(c.margin >= 0.25lf, "{tag}: every step's best score sits {c.margin} or more from the move threshold")
 }
 
-def private fga_arm(t : T?; tag : string; s : FgaShape; spikes : array<FgaSpike>) {
+def private fga_arm(t : T?; tag : string; s : FgaShape; spikes : array<FgaSpike>; cm2 : bool = false) {
     t |> success(s.kvbase_rows * fga_kvd(s) % 8 == 0, "{tag}: the layer's base sits on a 16-byte word of the mirrors")
     var inscope mask <- fga_mask(s)
     var inscope lst <- fga_lists(s, mask)
@@ -1795,19 +1801,21 @@ def private fga_arm(t : T?; tag : string; s : FgaShape; spikes : array<FgaSpike>
     to_log(LOG_INFO, "{tag}: the lists hold {c}\n")
     t |> success(c.off_step > 0 && c.live1 > 0 && c.live2 > 0 && c.live3 > 0 && c.far_first > 0,
         "{tag}: the lists hold every claimed row: {c}")
-    var inscope r <- fga_run(s, f, mask, lst)
+    var inscope r <- fga_run(s, f, mask, lst, cm2)
     let qd = fga_qd(s)
     let rows = Shape(row_width = qd, head_width = FGA_HS)
     var inscope g <- fga_grid(f)
-    check_exact(t, "{tag}: qsa_list_cls's lists off the mask vs the CPU lists", r.lst, lst)
     var inscope want <- fga_oracle(s, g, lst, false)
     check(t, "{tag}: the gather's f32 rows vs the CPU attention over the listed cells", r.y, want, BAR_APPROX_CTRL, rows)
     check_rows(t, "{tag}: the gather's f16-out rows vs its f32 rows", r.y16, r.y, BAR_APPROX, qd, FGA_HS)
-    check_exact(t, "{tag}: the gather over qsa_list_cls's lists vs over the CPU lists", r.yd, r.y)
-    check(t, "{tag}: the masked KHR stamp vs the CPU attention over the listed cells", r.yk, want, BAR_APPROX_CTRL, rows)
-    check_rows(t, "{tag}: the gather vs the masked KHR stamp fed the mask the lists came from", r.y, r.yk, FGA_TWIN_BAR, qd, FGA_HS)
     t |> equal(r.moved, 0, "{tag}: the gathers' lead and slack rows keep their sentinel ({r.moved} words moved)")
-    t |> equal(r.moved_khr, 0, "{tag}: the masked KHR stamp's lead and tail rows keep their sentinel ({r.moved_khr} words moved)")
+    if (!cm2) {
+        check_exact(t, "{tag}: qsa_list_cls's lists off the mask vs the CPU lists", r.lst, lst)
+        check_exact(t, "{tag}: the gather over qsa_list_cls's lists vs over the CPU lists", r.yd, r.y)
+        check(t, "{tag}: the masked KHR stamp vs the CPU attention over the listed cells", r.yk, want, BAR_APPROX_CTRL, rows)
+        check_rows(t, "{tag}: the gather vs the masked KHR stamp fed the mask the lists came from", r.y, r.yk, FGA_TWIN_BAR, qd, FGA_HS)
+        t |> equal(r.moved_khr, 0, "{tag}: the masked KHR stamp's lead and tail rows keep their sentinel ({r.moved_khr} words moved)")
+    }
     var inscope dense <- fga_oracle(s, g, lst, true)
     check_exceeds(t, "{tag} control: the dense attention", r.y, dense, BAR_APPROX)
     var inscope changed <- fga_one_changed(s, lst)
@@ -1815,10 +1823,21 @@ def private fga_arm(t : T?; tag : string; s : FgaShape; spikes : array<FgaSpike>
     check_exceeds(t, "{tag} control: the lists with one block a row changed", r.y, moved_one, BAR_APPROX)
     var inscope lz <- fga_lazy(s, g, lst)
     to_log(LOG_INFO, "{tag}: the running max on the fixture: {lz.claims}\n")
-    if (!empty(spikes)) {
+    if (!empty(spikes) && !cm2) {   // the lazy max and its flush are the KHR-fragment tile's: the cm2 tile moves its max every step
         fga_lazy_held(t, tag, lz.claims)
         check_exceeds(t, "{tag} control: the attention a flush that leaves its rows unscaled would give", r.y, lz.unscaled, BAR_APPROX)
     }
+}
+
+//! the gather cells' three fixtures on one of the two gather tiles: 4 heads over 2 K/V heads behind lead rows with the layer into
+//! the mirrors, the model's 24 heads over 2 K/V heads, and the same with lifted scores that move the running max between steps
+def private fga_arms(t : T?; name : string; cm2 : bool) {
+    let still : array<FgaSpike>
+    fga_arm(t, "{name} 4 heads / 2 kv", FgaShape(heads = 4, kv_mul = 2, rows = 77, w0 = 130, lead = 3, kvbase_rows = 5, keep = 24), still, cm2)
+    fga_arm(t, "{name} 24 heads / 2 kv", FgaShape(heads = 24, kv_mul = 12, rows = 21, w0 = 300, lead = 1, kvbase_rows = 0, keep = 40), still, cm2)
+    var inscope spikes <- fga_moving_spikes()
+    fga_arm(t, "{name} 24 heads / 2 kv, the running max moved", FgaShape(heads = 24, kv_mul = 12, rows = 21, w0 = 300, lead = 2,
+        kvbase_rows = 3, keep = 48), spikes, cm2)
 }
 
 [test(description = "The indexer layer's gather attention (fa_gather_h256_g_cls, f32 and f16 out: a workgroup a row and K/V head, eight listed blocks a step) attends exactly a row's listed cells at or under its position: the CPU softmax over them within 2e-3, the f16-out rows within 2e-3 of the f32 ones; the same rows over qsa_list_cls's lists off the mask bit for bit, and within 2e-3 of the masked KHR stamp (fa_khr_h256_g_qsa_cls) fed that mask - 4 heads over 2 K/V heads at 77 rows from position 130 behind 3 lead rows, the layer 5 rows into the mirrors, and 24 heads over 2 K/V heads (12 a K/V head, the model's) at 21 rows from 300; list lengths off the 8-entry step, lists that end in the unfinished block with one, two and three live cells, the tile rows past kv_mul writing nothing; the same 24 heads at 48 blocks a row with lifted scores whose running max moves after the first step (the workgroup's flush, heads in the mover's subgroup and in others standing through it at alpha 1, a head that moves twice, moves in the second and in the last step, a rise of 5 a step the max waits through until it passes by 9, every wait's weight at most e^9); the dense attention, lists with one block changed, and the attention whose flushes leave a step's weights at that step's own max the controls that miss")]
@@ -1837,12 +1856,30 @@ def test_vkd_fa_gather(t0 : T?) {
                 t |> skip("the gather attention's stamps decline on this device (its planes take 29 KB of workgroup memory; the device allows {int(g_gpu.max_wg_bytes)} B)")
                 return
             }
-            let still : array<FgaSpike>
-            fga_arm(t, "fa_gather 4 heads / 2 kv", FgaShape(heads = 4, kv_mul = 2, rows = 77, w0 = 130, lead = 3, kvbase_rows = 5, keep = 24), still)
-            fga_arm(t, "fa_gather 24 heads / 2 kv", FgaShape(heads = 24, kv_mul = 12, rows = 21, w0 = 300, lead = 1, kvbase_rows = 0, keep = 40), still)
-            var inscope spikes <- fga_moving_spikes()
-            fga_arm(t, "fa_gather 24 heads / 2 kv, the running max moved", FgaShape(heads = 24, kv_mul = 12, rows = 21, w0 = 300, lead = 2,
-                kvbase_rows = 3, keep = 48), spikes)
+            fga_arms(t, "fa_gather", false)
+        } else {
+            t |> skip("dasVulkan not present")
+        }
+    }
+}
+
+[test(description = "The indexer layer's gather attention on the cm2 tiles (fa_gather_cm2_h256_g_cls, f32 and f16 out: a workgroup a row and K/V head, 64 listed cells a step loaded off the mirrors through the list's decode callback) attends exactly a row's listed cells at or under its position: the CPU softmax over them within 2e-3 and the f16-out rows within 2e-3 of the f32 ones, on the KHR gather's three fixtures - 4 heads over 2 K/V heads at 77 rows behind 3 lead rows with the layer 5 rows into the mirrors, 24 heads over 2 K/V heads at 21 rows, and the same at 48 blocks a row with lifted scores that move the running max between steps; the dense attention and lists with one block changed the controls that miss")]
+def test_vkd_fa_gather_cm2(t0 : T?) {
+    t0 |> run("the cm2 gather attention over a row's listed cells == the CPU attention over them") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            if (!ensure_tower_clamp_cvt_cls()) {
+                t |> skip("no Vulkan device")
+                return
+            }
+            if (!cm2_fa_on() || !ensure_fa_gather_cm2_h256_g_cls() || !ensure_fa_gather_cm2_h256_g_f16_cls()) {
+                t |> skip("no Vulkan device in the cm2 mode with its flash features")
+                return
+            }
+            if (!khr_kq_tile_on() || !fga_ensure()) {   // the fixture's run builds the other arm's sets beside this one's
+                t |> skip("the gather fixture's KHR stamps decline on this device")
+                return
+            }
+            fga_arms(t, "fa_gather_cm2", true)
         } else {
             t |> skip("dasVulkan not present")
         }

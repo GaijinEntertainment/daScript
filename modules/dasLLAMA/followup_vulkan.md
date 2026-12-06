@@ -2148,3 +2148,10 @@ module) is independent and can land any time - it is pure structure.
     experts (`MTP_HC_CHAIN_MIN_P`) each cite `PERF_LEDGER.md` entries tagged `direction-grade`. They are raced when
     the Flash-Next work ends, not before. Done = each pick from one script timing every candidate
     in one process on the AMD device and on an NVIDIA one, the constants set from it.
+177. **The cm2 gather tile is measured on one driver, which lacks the four-wide decode.** An indexer layer's window on
+    a cm2-mode device attends through the gather tile a KHR-mode device takes (`fa_gather_h256_g_cls`); the gather on
+    the cm2 matrices (`FaGatherCm2T`, `DASLLAMA_VK_QSA_GATHER_CM2=1`) loads a row's picked keys through a decode callback
+    and reads three times the other's time on the RTX PRO 4500, whose driver reports no
+    `VK_NV_cooperative_matrix_decode_vector`, so the callback loads an element a call. Done = both tiles' attention
+    stage read off the window's ledger (`DASLLAMA_GPU_PROF=1`) on a second NVIDIA device over an indexer model that
+    fits it, the knob's default set from the reading, and the tile that loses on both deleted.

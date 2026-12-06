@@ -1269,6 +1269,199 @@ class FaGatherH256GF16 : FaGatherT {
     }
 }
 
+//! a pick list's word as the block a gathered tensor load decodes: the listed indexer block
+struct VkFaPick {
+    e : uint
+}
+
+[spirv_combine]
+def fa_gx_sum(a, b : float) : float => a + b
+
+//! a key slot past the row's live cells scores under every live one
+[spirv_per_element, unused_argument(c)]
+def fa_gx_dead(r, c : uint; v : float; slot0, nlive : uint) : float => slot0 + r >= nlive ? -1.7e38 : v
+
+//! an indexer layer's window attention that gathers on the cm2 tiles: a workgroup a (row, K/V head), the keys of the row's
+//! listed blocks (`QsaListT`) on the tiles' row side, 64 a step, loaded straight off the mirrors through a decode callback that
+//! reads the list - the K/V head's query heads are the tiles' columns. A step is S^T = K x Q^T, the softmax down the keys, and
+//! O^T += V^T x P^T a half of the head at a time. A head of 256, gated, a block of four cells, a flat layer
+[ |> template_struct_instance]
+class template FaGatherCm2T {
+    @ssbo @binding = 0 qpanel : array<float>     //! the prepped/roped window q rows, the gated [q | gate] plane
+    @ssbo @binding = 1 kh : array<float16>       //! the f16 K mirror
+    @ssbo @binding = 2 vh : array<float16>       //! the f16 V mirror
+    @ssbo @binding = 3 outp : array<OT>          //! attention out plane (rows x qd)
+    @ssbo @binding = 4 lst : array<VkFaPick>     //! the rows' pick lists, `pa.qsa_mw` words a row: the count, then the blocks
+    @push_constant pa : FaArgs
+    @template_constant OUT16 : bool = false      //! the o store as f16
+    @workgroup wg_kv : uint                      //! the K/V head's first element in a mirror row, from the layer's base: staged for the callbacks
+    @workgroup wg_gq : uint                      //! the row's position: a cell past it is the unfinished block's, read at the row's own
+
+    [spirv_decode]
+    def gather_k(blk : VkFaPick; bc, cib : uint2) : float16 =>
+        kh[wg_kv + min(blk.e * 4u + cib.x, wg_gq) * pa.kvd + cib.y]
+
+    [spirv_decode]
+    def gather_v(blk : VkFaPick; bc, cib : uint2) : float16 =>
+        vh[wg_kv + min(blk.e * 4u + cib.y, wg_gq) * pa.kvd + cib.x]
+
+    def fa_gather_cm2_body {   // nolint:STYLE038 - one pass: the loads, the softmax and the accumulators share the step
+        let nkv = max(1u, pa.kvd / 256u)
+        let row = gl_WorkGroupID.x / nkv
+        let kvh = gl_WorkGroupID.x - row * nkv
+        let kv_mul = max(1u, pa.kv_mul)
+        let qstride = pa.qstride == 0u ? pa.qd : pa.qstride
+        let qhs = pa.qhs == 0u ? 256u : pa.qhs
+        let prow = pa.row0 + row
+        let gq = pa.w0 + row
+        let lb = prow * pa.qsa_mw
+        let n = lst[lb].e
+        let last = lst[lb + n].e
+        let nslots = n * 4u
+        // every listed block but the last is one the row sees whole; the last holds the cells up to the row's position
+        let nlive = n == 0u ? 0u : (n - 1u) * 4u + min(4u, gq + 1u - min(last * 4u, gq + 1u))
+        if (gl_LocalInvocationID.x == 0u) {
+            wg_kv = pa.kvbase + kvh * 256u
+            wg_gq = gq
+        }
+        barrier()
+        var tv : tensorView2Dt
+        tensorViewCreate(tv)
+        // the K/V head's query heads of the row, a head a tensor row: the gate half follows each head's q
+        var tlq : tensorLayout2DPad
+        tensorLayoutCreate(tlq)
+        tensorLayoutSetDimension(tlq, kv_mul, 256u)
+        tensorLayoutSetStride(tlq, qhs, 1u)
+        let qbase = prow * qstride + kvh * kv_mul * qhs
+        var q32 : coopmatWgAcc_f32_256x32
+        coopmatLoadTensor(q32, qpanel, qbase, tlq, 0u, 32u, 0u, 256u, tv)
+        coopmatScale(q32, pa.scale)
+        var qb : coopmatWgB_f16_256x32
+        coopmatConvert(qb, q32)
+        // the gathered tensors: K as [slots x 256], V^T as [256 x slots]; a block is one listed entry's four cells
+        var tlk : tensorLayout2D
+        tensorLayoutCreate(tlk)
+        tensorLayoutSetBlockSize(tlk, 4u, 256u)
+        tensorLayoutSetDimension(tlk, nslots, 256u)
+        tensorLayoutSetStride(tlk, 1u, 1u)
+        var tlkp : tensorLayout2DPad
+        tensorLayoutCreate(tlkp)
+        tensorLayoutSetBlockSize(tlkp, 4u, 256u)
+        tensorLayoutSetDimension(tlkp, nslots, 256u)
+        tensorLayoutSetStride(tlkp, 1u, 1u)
+        var tlv : tensorLayout2D
+        tensorLayoutCreate(tlv)
+        tensorLayoutSetBlockSize(tlv, 256u, 4u)
+        tensorLayoutSetDimension(tlv, 256u, nslots)
+        tensorLayoutSetStride(tlv, 1u, 1u)
+        var tlvp : tensorLayout2DPad
+        tensorLayoutCreate(tlvp)
+        tensorLayoutSetBlockSize(tlvp, 256u, 4u)
+        tensorLayoutSetDimension(tlvp, 256u, nslots)
+        tensorLayoutSetStride(tlvp, 1u, 1u)
+        var m, l : coopmatWgAcc_f32_64x32
+        coopmatFill(m, -1.7e38)
+        coopmatFill(l, 0.0)
+        var o0, o1 : coopmatWgAcc_f32_128x32
+        coopmatFill(o0, 0.0)
+        coopmatFill(o1, 0.0)
+        var j = 0u
+        while [dont_unroll] (j < nslots) {
+            let whole = j + 64u <= nslots
+            var ka : coopmatWgA_f16_64x256
+            if (whole) {
+                coopmatLoadTensorDecode(ka, lst, lb + 1u, tlk, j, 64u, 0u, 256u, self.gather_k, true)
+            } else {
+                coopmatLoadTensorDecode(ka, lst, lb + 1u, tlkp, j, 64u, 0u, 256u, self.gather_k, true)
+            }
+            var s : coopmatWgAcc_f32_64x32
+            coopmatFill(s, 0.0)
+            s = coopmatMulAdd(ka, qb, s)
+            coopmatPerElement(s, s, @@fa_gx_dead, j, nlive)
+            var cmax : coopmatWgAcc_f32_64x32
+            coopmatReduce(cmax, s, COOPMAT_REDUCE_COLUMN, @@facm2_max)
+            var mold : coopmatWgAcc_f32_64x32
+            coopmatCopy(mold, m)
+            coopmatPerElement(m, cmax, @@facm2_pick, mold)
+            coopmatSub(s, s, m)
+            coopmatPerElement(s, s, @@facm2_exp)                        // P^T = e^(S^T - M)
+            var em : coopmatWgAcc_f32_64x32
+            coopmatSub(em, mold, m)
+            coopmatPerElement(em, em, @@facm2_exp)                      // eM = e^(Mold - M)
+            var csum : coopmatWgAcc_f32_64x32
+            coopmatReduce(csum, s, COOPMAT_REDUCE_COLUMN, @@fa_gx_sum)
+            coopmatMulElem(l, em, l)
+            coopmatAdd(l, l, csum)                                      // L = eM * L + the step's column sums
+            var pb : coopmatWgB_f16_64x32
+            coopmatConvert(pb, s)
+            var emo : coopmatWgAcc_f32_128x32
+            coopmatReduce(emo, em, COOPMAT_REDUCE_COLUMN, @@facm2_smear)
+            coopmatMulElem(o0, emo, o0)
+            coopmatMulElem(o1, emo, o1)
+            var va0, va1 : coopmatWgA_f16_128x64
+            if (whole) {
+                coopmatLoadTensorDecode(va0, lst, lb + 1u, tlv, 0u, 128u, j, 64u, self.gather_v, true)
+                coopmatLoadTensorDecode(va1, lst, lb + 1u, tlv, 128u, 128u, j, 64u, self.gather_v, true)
+            } else {
+                coopmatLoadTensorDecode(va0, lst, lb + 1u, tlvp, 0u, 128u, j, 64u, self.gather_v, true)
+                coopmatLoadTensorDecode(va1, lst, lb + 1u, tlvp, 128u, 128u, j, 64u, self.gather_v, true)
+            }
+            o0 = coopmatMulAdd(va0, pb, o0)                             // O^T = eM * O^T + V^T x P^T
+            o1 = coopmatMulAdd(va1, pb, o1)
+            j += 64u
+        }
+        var ld : coopmatWgAcc_f32_128x32
+        coopmatReduce(ld, l, COOPMAT_REDUCE_COLUMN, @@facm2_smear)
+        coopmatPerElement(ld, ld, @@facm2_recip)
+        coopmatMulElem(o0, ld, o0)
+        coopmatMulElem(o1, ld, o1)
+        var g0, g1 : coopmatWgAcc_f32_128x32
+        coopmatLoadTensor(g0, qpanel, qbase + 256u, tlq, 0u, 32u, 0u, 128u, tv)
+        coopmatLoadTensor(g1, qpanel, qbase + 256u, tlq, 0u, 32u, 128u, 128u, tv)
+        coopmatPerElement(g0, g0, @@facm2_sigmoid)
+        coopmatPerElement(g1, g1, @@facm2_sigmoid)
+        coopmatMulElem(o0, g0, o0)
+        coopmatMulElem(o1, g1, o1)
+        var tlo : tensorLayout2DPad
+        tensorLayoutCreate(tlo)
+        tensorLayoutSetDimension(tlo, kv_mul, 256u)
+        tensorLayoutSetStride(tlo, 256u, 1u)
+        let obase = prow * pa.qd + kvh * kv_mul * 256u
+        static_if (OUT16) {
+            var h0, h1 : coopmatWgAcc_f16_128x32
+            coopmatConvert(h0, o0)
+            coopmatConvert(h1, o1)
+            coopmatStoreTensor(h0, outp, obase, tlo, 0u, 32u, 0u, 128u, tv)
+            coopmatStoreTensor(h1, outp, obase, tlo, 0u, 32u, 128u, 128u, tv)
+        } else {
+            coopmatStoreTensor(o0, outp, obase, tlo, 0u, 32u, 0u, 128u, tv)
+            coopmatStoreTensor(o1, outp, obase, tlo, 0u, 32u, 128u, 128u, tv)
+        }
+    }
+}
+
+//! the cm2 gather attention's stamps (`FaGatherCm2T`): f32 and f16 out, one set
+[vk_dispatch(name = "fa_gather_cm2_h256_g_cls", kernel = "run", family = "fa_gather_cm2_cls", grid = "wgs", params = "wgs : int64")]
+class FaGatherCm2H256G : FaGatherCm2T {
+    typedef OT = float
+
+    [spirv_kernel(local_size_x = 128)]
+    def run {
+        fa_gather_cm2_body()
+    }
+}
+
+[vk_dispatch(name = "fa_gather_cm2_h256_g_f16_cls", kernel = "run", family = "fa_gather_cm2_cls", grid = "wgs", params = "wgs : int64")]
+class FaGatherCm2H256GF16 : FaGatherCm2T {
+    typedef OT = float16
+    override OUT16 = true
+
+    [spirv_kernel(local_size_x = 128)]
+    def run {
+        fa_gather_cm2_body()
+    }
+}
+
 [vk_dispatch(name = "qsa_bias_cls", grid = "wgs", params = "wgs : int64")]
 class QsaBias : QsaBiasT {
     [spirv_kernel(local_size_x = 256, name = "qsa_bias_cls_spv")]

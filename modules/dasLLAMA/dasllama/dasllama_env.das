@@ -552,6 +552,9 @@ struct public VulkanEnv {
     @clarg_doc = "On a device in the cm2 mode an indexer layer's prompt window attends past the dense rows through the gather tile (a row's picked keys alone); 0 keeps the masked cm2 tile over every key."
     vk_qsa_gather : bool = true
 
+    @clarg_doc = "The gather tile on the cm2 matrices (the picked keys loaded through a decode callback) in place of the gather tile's KHR fragments, on a device in the cm2 mode."
+    vk_qsa_gather_cm2 : bool = false
+
     @clarg_doc = "The prompt window's indexer scores on the cm2 tile (a device in the cm2 mode, a 128-wide indexer key); 0 keeps the plain per-element kernel."
     vk_qsa_score_cm2 : bool = true
 

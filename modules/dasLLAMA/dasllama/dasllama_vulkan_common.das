@@ -2582,6 +2582,7 @@ struct RLayer {
     pf_xt_cvt_set, pf_xt_inv_set : VkDescriptorSet   //! ... the token rows as half floats into the gathered plane's head, the map behind them
     pf_qsa_ga : bool                //! ... and the layer has the gather tile's set (`pf_s_fa_ga`)
     pf_s_fa_ga : VkDescriptorSet
+    pf_qsa_ga_cm2 : bool            //! ... and that set is the cm2 gather tile's (`FaGatherCm2T`), not the KHR-fragment one's
     pf_s_fa_qsa : VkDescriptorSet
     bqkv, bz, bout, bbeta, balpha : int64   //! arena blocks: fused qkv, z gate, out projection, the beta/alpha rows (-1 on the f32 arm)
     fqkv, fz, fout : int
