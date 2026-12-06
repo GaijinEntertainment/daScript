@@ -14,10 +14,11 @@ require dasllama/dasllama_image   // with_image_destination, image_path_for: a l
 let GGUF_I32 = 5ul   //! the GGUF value types the synthesized header writes beside `_gguf_writer.das`'s
 let GGUF_ARRAY = 9ul
 
-//! the header and the 17 keys of the one-layer DFlash2 fixtures, width 256 over one target layer: `n_tensors` infos follow
-def synth_dflash_head(var b : array<uint8>; n_tensors : uint64) {
+//! the header and the 17 keys of the one-layer DFlash2 fixtures, width 256 over one target layer: `n_tensors` infos follow;
+//! `causal` adds the `attention.causal` key, true
+def synth_dflash_head(var b : array<uint8>; n_tensors : uint64; causal : bool = false) {
     let d = 256ul
-    gguf_header(b, n_tensors, 17ul)
+    gguf_header(b, n_tensors, causal ? 18ul : 17ul)
     gguf_kv_str(b, "general.architecture", "dflash")
     for (kv in [("block_count", 1ul), ("embedding_length", d), ("feed_forward_length", d), ("attention.head_count", 2ul),
                 ("attention.head_count_kv", 1ul), ("attention.key_length", 128ul), ("block_size", 8ul), ("conv_kernel_size", 2ul),
@@ -33,6 +34,9 @@ def synth_dflash_head(var b : array<uint8>; n_tensors : uint64) {
     gguf_put_le(b, 1ul, 8)
     gguf_put_le(b, 1ul, 4)
     gguf_kv_u32(b, "tokenizer.ggml.mask_token_id", 3ul)
+    if (causal) {
+        gguf_kv_bool(b, "dflash.attention.causal", true)
+    }
 }
 
 //! a float plane's bit patterns: the hashed fixture's floats hold NaNs, which compare unequal to themselves

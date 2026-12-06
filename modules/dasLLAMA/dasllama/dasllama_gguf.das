@@ -246,6 +246,12 @@ def gguf_kv_u32(var b : array<uint8>; key : string; v : uint64) {
     gguf_put_le(b, v, 4)
 }
 
+//! one GGUF key with a bool value, appended to `b`
+def gguf_kv_bool(var b : array<uint8>; key : string; v : bool) {
+    gguf_kv_head(b, key, GT_BOOL)
+    gguf_put_le(b, v ? 1ul : 0ul, 1)
+}
+
 //! one GGUF key with an f32 value given as its bits, appended to `b`
 def gguf_kv_f32_bits(var b : array<uint8>; key : string; bits : uint64) {
     gguf_kv_head(b, key, GT_F32)

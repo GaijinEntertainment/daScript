@@ -3366,10 +3366,12 @@ def private dn_tape_gate(t : T?; var dev, queue; ba_rows : bool; cd, nvh, n, ng 
 //! `nheads` query heads `hs` wide over `nheads / grp` key-value heads at `pos0` .., the `nctx` ring positions from `lo` under
 //! the window `w`. The block sits `rbase` rows into the q, K, V and output panels, the rows ahead of it poisoned: they and
 //! the slots past the partials keep their sentinel. Controls, each of which must land outside the bar: the rows' answers a
-//! row over (a row read another's query), and with `window_ctl` the softmax with no window (the shapes whose window masks
-//! enough to show)
-def private df_attn_gate(t : T?; var dev, queue; hs, nheads, grp, rows, w, pos0, lo, nctx : int; window_ctl : bool; flash : bool = false; rbase : int = 0) {
-    let tag = "dflash attention{flash ? " on the matrix kernel" : ""} hs={hs} heads={nheads}/{grp} rows={rows} w={w} keys={nctx + rows} block at row {rbase}"
+//! row over (a row read another's query), with `window_ctl` the softmax with no window (the shapes whose window masks
+//! enough to show), and with `causal` - a row attends no block row past its own - the softmax that attends both ways (a
+//! causal shape keeps its ring keys few: over a long ring the block's rows weigh under the bar)
+def private df_attn_gate(t : T?; var dev, queue; hs, nheads, grp, rows, w, pos0, lo, nctx : int; window_ctl : bool; flash : bool = false; rbase : int = 0;
+                         causal : bool = false) {
+    let tag = "dflash attention{flash ? " on the matrix kernel" : ""}{causal ? ", causal," : ""} hs={hs} heads={nheads}/{grp} rows={rows} w={w} keys={nctx + rows} block at row {rbase}"
     let kvd = (nheads / grp) * hs
     let qd = nheads * hs
     let tiles = int(gk_dflash_attn_tiles(int64(nctx + rows)))
@@ -3389,9 +3391,12 @@ def private df_attn_gate(t : T?; var dev, queue; hs, nheads, grp, rows, w, pos0,
     }
     var inscope o_ref <- plane_of(rows * qd, 0.0)
     var inscope o_open <- plane_of(rows * qd, 0.0)
+    var inscope o_both <- plane_of(rows * qd, 0.0)
     var inscope sc : array<float>
     sc |> resize(nkeys)
-    for (windowed in range(2)) {
+    for (arm in range(causal ? 3 : 2)) {   // no window; the device's rule; under `causal` the windowed softmax both ways
+        let windowed = arm == 0 ? 0 : 1
+        let masked = causal && arm != 2
         for (r in range(rows)) {
             for (h in range(nheads)) {
                 let kh = (h / grp) * hs
@@ -3399,7 +3404,7 @@ def private df_attn_gate(t : T?; var dev, queue; hs, nheads, grp, rows, w, pos0,
                 for (j in range(nkeys)) {
                     let kpos = j < nctx ? lo + j : pos0 + (j - nctx)
                     sc[j] = -3.0e38
-                    if (windowed == 0 || abs(pos0 + r - kpos) < w) {
+                    if ((windowed == 0 || abs(pos0 + r - kpos) < w) && (!masked || kpos <= pos0 + r)) {
                         var dot = 0.0
                         for (e in range(hs)) {
                             let kv = j < nctx ? rk[ringoff + (kpos % w) * kvd + kh + e] : kb[(j - nctx) * kvd + kh + e]
@@ -3420,10 +3425,12 @@ def private df_attn_gate(t : T?; var dev, queue; hs, nheads, grp, rows, w, pos0,
                         let kpos = j < nctx ? lo + j : pos0 + (j - nctx)
                         acc += sc[j] * (j < nctx ? rv[ringoff + (kpos % w) * kvd + kh + i] : vb[(j - nctx) * kvd + kh + i])
                     }
-                    if (windowed == 1) {
+                    if (arm == 1) {
                         o_ref[r * qd + h * hs + i] = acc / tot
-                    } else {
+                    } elif (arm == 0) {
                         o_open[r * qd + h * hs + i] = acc / tot
+                    } else {
+                        o_both[r * qd + h * hs + i] = acc / tot
                     }
                 }
             }
@@ -3448,11 +3455,13 @@ def private df_attn_gate(t : T?; var dev, queue; hs, nheads, grp, rows, w, pos0,
         let ptp = mc |> out_(partials, 0, 8)
         let po = mc |> out_(rows * qd, rbase * qd, 8)
         var ka = GkDflashAttnArgs(rows = uint(rows), pos0 = uint(pos0), lo = uint(lo), nctx = uint(nctx), w = uint(w), hs = uint(hs),
-            nheads = uint(nheads), grp = uint(grp), scale = scale, rbase = uint(rbase), koff = uint(ringoff), voff = uint(ringoff))
+            nheads = uint(nheads), grp = uint(grp), scale = scale, rbase = uint(rbase), koff = uint(ringoff), voff = uint(ringoff),
+            causal = causal ? 1u : 0u)
         let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
             if (flash) {
                 var fa = DfFlashArgs(rows = uint(rows), pos0 = uint(pos0), lo = uint(lo), nctx = uint(nctx), w = uint(w), nheads = uint(nheads),
-                    grp = uint(grp), scale = scale, rbase = uint(rbase), koff = uint(ringoff), voff = uint(ringoff), pieces = uint(pieces))
+                    grp = uint(grp), scale = scale, rbase = uint(rbase), koff = uint(ringoff), voff = uint(ringoff), pieces = uint(pieces),
+                    causal = ka.causal)
                 if (pieces == 1) {   // one piece: the kernel writes the joined rows itself
                     fa.direct = 1u
                     invoke(kf.enc, enc, pso_t, mc.buf[pq], mc.buf[pkb], mc.buf[pvb], mc.buf[prk], mc.buf[prv], mc.buf[po], fa, 1l,
@@ -3486,6 +3495,9 @@ def private df_attn_gate(t : T?; var dev, queue; hs, nheads, grp, rows, w, pos0,
         check_exceeds(t, "{tag} control: each row's answer a row over lands off the device's rows", o_run, o_next, BAR_APPROX)
         if (window_ctl) {
             check_exceeds(t, "{tag} control: the softmax with no window lands off the device's rows", o_run, o_open, BAR_APPROX)
+        }
+        if (causal) {
+            check_exceeds(t, "{tag} control: the softmax that attends both ways lands off the device's rows", o_run, o_both, BAR_APPROX)
         }
     }
 }
@@ -3521,6 +3533,9 @@ def test_metal_misc_kernels(t : T?) {
                 df_attn_gate(t, dev, queue, 64, 4, 2, 5, 300, 400, 101, 299, true, false, 5)        // the panel's second block: the scalar tiles
                 df_attn_gate(t, dev, queue, 128, 12, 3, 8, 2048, 3000, 953, 2047, false, true, 8)   // ... the matrix kernel's pieces and the merge
                 df_attn_gate(t, dev, queue, 128, 4, 2, 5, 128, 400, 273, 127, true, true, 5)        // ... the matrix kernel's one piece, written by the kernel
+                df_attn_gate(t, dev, queue, 128, 16, 8, 8, 2048, 3000, 2997, 3, false, false, 0, true)   // a causal drafter (Qwen4's heads: sixteen on two) over three ring keys, so the block's own rows carry the softmax: the scalar tiles
+                df_attn_gate(t, dev, queue, 128, 16, 8, 8, 2048, 3000, 2997, 3, false, true, 0, true)    // ... the matrix kernel
+                df_attn_gate(t, dev, queue, 128, 4, 2, 5, 128, 400, 397, 3, false, true, 0, true)        // ... ten queries a head in two chunks
                 df_walk_gate(t, dev, queue, KqFmt.q8, KqFmt.q8, 64, 300, 16)
                 df_walk_gate(t, dev, queue, KqFmt.k4, KqFmt.k6, 256, 300, 16)
                 df_walk_gate(t, dev, queue, KqFmt.k5, KqFmt.k4, 512, 200, 7)    //! two superblocks a row, the products under the 4096 a position stages
