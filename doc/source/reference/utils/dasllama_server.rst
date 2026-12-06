@@ -350,15 +350,15 @@ no default stands in for it. An argument no flag claims - a flag and its value p
    * - ``--mtp-accept``
      -
      - *engine*
-     - The sampled speculative round's acceptance, process-wide: ``rejection`` (the engine's default --- each draft accepted with the probability the verify row gives it over the drafter's recorded q, a rejected draft replaced by one draw over the residual), ``typical`` (a draft accepted wherever the sampler's own cuts admit it on its row, the first cut draft replaced by one draw over the survivors) or ``exact`` (sample-and-match: a draft accepted only where the row's seeded draw lands on it). A greedy stream is unchanged. Unset keeps the engine's default.
+     - The sampled speculative round's acceptance, process-wide (config key ``mtp_accept``): ``rejection`` (the engine's default --- each draft accepted with the probability the verify row gives it over the drafter's recorded q, a rejected draft replaced by one draw over the residual), ``typical`` (a draft accepted wherever the sampler's own cuts admit it on its row, the first cut draft replaced by one draw over the survivors) or ``exact`` (sample-and-match: a draft accepted only where the row's seeded draw lands on it). A greedy stream is unchanged. Unset keeps the engine's default.
    * - ``--draft-confidence``
      -
      - *0*
-     - The block drafter's confidence cut, process-wide (``--drafter``, DFlash2): a greedy round keeps its drafts while the running product of their selector probabilities stays at or above this, and its verify runs one row a kept draft; 0 takes ``DASLLAMA_DFLASH_CONFIDENCE``, else the trunk's own default (0.5 over a hyper-connection trunk of routed experts, none elsewhere); a negative value keeps every draft.
+     - The block drafter's confidence cut, process-wide (``--drafter``, DFlash2; config key ``draft_confidence``): a greedy round keeps its drafts while the running product of their selector probabilities stays at or above this, and its verify runs one row a kept draft; 0 takes ``DASLLAMA_DFLASH_CONFIDENCE``, else the trunk's own default (0.5 over a hyper-connection trunk of routed experts, none elsewhere); a negative value keeps every draft.
    * - ``--mtp-depth``
      -
      - *0*
-     - Drafts per speculative round, process-wide (the verify runs depth+1 rows); 0 = the box profile's depth for the round kind (``runtime.mtp_depth_nextn`` / ``mtp_depth_assistant``, 1 when unminted), or 3 on a Vulkan or CUDA home.
+     - Drafts per speculative round, process-wide (config key ``mtp_depth``; the verify runs depth+1 rows); 0 = the box profile's depth for the round kind (``runtime.mtp_depth_nextn`` / ``mtp_depth_assistant``, 1 when unminted), or 3 on a Vulkan or CUDA home.
    * - ``--slot-save-path``
      -
      - ---

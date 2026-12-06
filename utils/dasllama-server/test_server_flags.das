@@ -905,6 +905,70 @@ def test_gpu_spelling_refused(t : T?) {
     }
 }
 
+[test(description = "The speculation knobs are config keys: `mtp_accept`, `draft_confidence` and `mtp_depth` read off the TOML into the server's arguments, show on the GET /config surface with the config as their source, and a config that names none leaves them at their defaults with no source")]
+def test_speculation_config_keys(t : T?) {
+    let path = path_join(test_temp_dir(), "speculation_keys.toml")
+    t |> success(fwrite(path, "mtp_accept = \"exact\"\ndraft_confidence = 0.5\nmtp_depth = 4\n"), "wrote the config")
+    var cfg = ServerArgs(config = path)
+    t |> success(apply_config(cfg), "the config reads")
+    t |> equal(cfg.mtp_accept, "exact", "the acceptance is the config's")
+    t |> equal(cfg.draft_confidence, 0.5, "the confidence cut is the config's")
+    t |> equal(cfg.mtp_depth, 4, "the depth is the config's")
+    var err = ""
+    var js = read_json(build_config_surface(cfg, ""), err)
+    t |> equal(js?["config"]?["mtp_accept"] ?? "", "exact", "the acceptance is on the surface")
+    t |> equal(js?["config"]?["draft_confidence"] ?? 0.0lf, 0.5lf, "the cut is on the surface")
+    t |> equal(js?["config"]?["mtp_depth"] ?? 0, 4, "the depth is on the surface")
+    for (key in fixed_array("mtp_accept", "draft_confidence", "mtp_depth")) {
+        t |> equal(js?["sources"]?[key] ?? "", "toml", "{key}: its source is the config")
+    }
+    unsafe {
+        delete js
+    }
+    t |> success(fwrite(path, "port = 8099\n"), "wrote a config that names none of them")
+    for (key in fixed_array("mtp_accept", "draft_confidence", "mtp_depth")) {
+        set_cli_source(key, false)   // the sources are a process's own: the next config is another life's
+    }
+    var bare = ServerArgs(config = path)
+    t |> success(apply_config(bare), "the bare config reads")
+    t |> success(empty(bare.mtp_accept) && bare.draft_confidence == 0.0 && bare.mtp_depth == 0, "control: the knobs stay at their defaults")
+    var bjs = read_json(build_config_surface(bare, ""), err)
+    for (key in fixed_array("mtp_accept", "draft_confidence", "mtp_depth")) {
+        t |> equal(bjs?["sources"]?[key] ?? "", "default", "{key}: unnamed, its source is the default")
+    }
+    unsafe {
+        delete bjs
+    }
+    set_cli_source("port", false)
+    remove(path)
+}
+
+[test(description = "A speculation flag on the command line wins over the same key of a config file that is not authoritative, and the surface says its source is the command line")]
+def test_speculation_flags_over_config(t : T?) {
+    let path = path_join(test_temp_dir(), "speculation_flags.toml")
+    t |> success(fwrite(path, "mtp_accept = \"exact\"\ndraft_confidence = 0.5\nmtp_depth = 4\n"), "wrote the config")
+    let r <- parse_args(type<ServerArgs>, ["--config", path, "--mtp-accept", "typical", "--draft-confidence", "0.25", "--mtp-depth", "2"])
+    t |> success(r |> is_ok, "the flags parse")
+    if (r |> is_ok) {
+        var cfg = r |> unwrap
+        mark_cli_sources(cfg)
+        t |> success(apply_config(cfg), "the config reads beside the flags")
+        t |> equal(cfg.mtp_accept, "typical", "the acceptance is the flag's")
+        t |> equal(cfg.draft_confidence, 0.25, "the confidence cut is the flag's")
+        t |> equal(cfg.mtp_depth, 2, "the depth is the flag's")
+        var err = ""
+        var js = read_json(build_config_surface(cfg, ""), err)
+        for (key in fixed_array("mtp_accept", "draft_confidence", "mtp_depth")) {
+            t |> equal(js?["sources"]?[key] ?? "", "cli", "{key}: its source is the command line")
+            set_cli_source(key, false)
+        }
+        unsafe {
+            delete js
+        }
+    }
+    remove(path)
+}
+
 [test(description = "The slot policies prewarm, turn_close and kv_fixed are on where the config names none and take the config file's value where it names one: the surface carries each value, and the source of a named key")]
 def test_slot_policy_keys(t : T?) {
     let path = path_join(test_temp_dir(), "slot_policies.toml")

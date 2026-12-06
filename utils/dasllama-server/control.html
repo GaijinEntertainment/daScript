@@ -2123,6 +2123,7 @@ const FIELDS = [
     { k: "chunk", t: "int" },
     { k: "page_rows", t: "int" }, { k: "prefix", t: "int" },
     { k: "flat", t: "bool" }, { k: "mtp", t: "bool" },
+    { k: "mtp_accept", t: "sel", o: ["rejection", "typical", "exact"] }, { k: "draft_confidence", t: "float" }, { k: "mtp_depth", t: "int" },
     { k: "rope_scaling", t: "sel", o: ["yarn", "linear", "none"] },
     { k: "rope_scale", t: "float" }, { k: "yarn_orig_ctx", t: "int" },
     { k: "gpu", t: "sel", o: ["auto", "off", "metal", "metal-required", "vulkan", "cuda"] },
