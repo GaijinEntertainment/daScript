@@ -249,7 +249,9 @@ def chat_template(m : Model) : ChatTemplate {
         if (kind == "llama") {
             llama_system_header(m.chat_template_str, ct)
         }
-        if (kind == "qwen2") {
+        if (kind == "qwen2" && contains(m.chat_template_str, QWEN4_EFFORT_LEAD)) {
+            qwen4_chat(ct)
+        } elif (kind == "qwen2") {
             ct.default_system = chatml_default_system(m.chat_template_str)
             //! the Qwen3.5/3.6 template: <function=NAME> call blocks and the tools ahead of the system text as `tojson` lines; the
             //! Qwen3-Coder template writes the same call blocks but its tools as `<function>\n<name>` XML after the system text
@@ -467,18 +469,26 @@ def private system_content(c : ChatSession; with_tools : bool = true; with_text 
     if (empty(c.tools_json) || !with_tools || (mode != ToolMode.hermes && mode != ToolMode.xml_function)) {
         return base
     }
+    return tools_under_text(c, base) if (mode != ToolMode.xml_function)
+    // the tool block opens the turn, a definition a line in the template's `tojson` shape, the system text after it
     var parts : array<string>
-    if (mode == ToolMode.xml_function) {
-        // the tool block opens the turn, a definition a line in the template's `tojson` shape, the system text after it
-        parts |> reserve(length(c.tools_json) + 2)
-        parts |> push(c.tmpl.tool_sys_prelude)
-        parts |> push_from(c.tools_json)
-        parts |> push(empty(base) ? c.tmpl.tool_sys_epilogue : "{c.tmpl.tool_sys_epilogue}\n\n{base}")
-    } else {
-        parts |> push(empty(base) ? c.tmpl.tool_sys_prelude : "{base}\n\n{c.tmpl.tool_sys_prelude}")
-        parts |> push_from(c.tools_json)
-        parts |> push(c.tmpl.tool_sys_epilogue)
-    }
+    parts |> reserve(length(c.tools_json) + 2)
+    parts |> push(c.tmpl.tool_sys_prelude)
+    parts |> push_from(c.tools_json)
+    parts |> push(empty(base) ? c.tmpl.tool_sys_epilogue : "{c.tmpl.tool_sys_epilogue}\n\n{base}")
+    let s = join(parts, "\n")
+    delete parts
+    return s
+}
+
+//! the tool block under `lead`: the text, two newlines, the block's opener, a definition a line, its closer; the block alone
+//! where `lead` is empty
+def private tools_under_text(c : ChatSession; lead : string) : string {
+    var parts : array<string>
+    parts |> reserve(length(c.tools_json) + 2)
+    parts |> push(empty(lead) ? c.tmpl.tool_sys_prelude : "{lead}\n\n{c.tmpl.tool_sys_prelude}")
+    parts |> push_from(c.tools_json)
+    parts |> push(c.tmpl.tool_sys_epilogue)
     let s = join(parts, "\n")
     delete parts
     return s
@@ -499,10 +509,39 @@ def private dated_system(c : ChatSession; said : string) : string {
     return "{empty(c.tools_json) ? "" : "Environment: ipython\n"}{c.tmpl.system_lead}Today Date: {date}\n\n{strip(said)}"
 }
 
+//! the level a conversation's opening states: `off` on a turn that does not think, else the level set - `minimal` reads as
+//! `low`, `medium` and no level as the template's own default, `high`
+def private effort_level_(c : ChatSession) : string {
+    return "off" if (!think_turn_active_(c))
+    let e = c.reasoning_effort
+    return e == "xhigh" || e == "low" ? e : "high"
+}
+
+//! The opening of a template that states the reasoning level (`effort_lead`): a system turn with the level line and, two
+//! newlines under it, the tool block; then the caller's system text as a system turn of its own.
+def private render_effort_opening(m : Model; c : ChatSession; var out : array<int64>; with_tools, with_text : bool) {
+    let line = "{c.tmpl.effort_lead}{effort_level_(c)}."
+    if (empty(c.tools_json) || !with_tools || c.tmpl.tool_mode == ToolMode.none) {
+        render_parts(m, c.tmpl.system.parts, line, out)
+    } else {
+        var sp : array<ChatPart>
+        split_on_tool_markers(m, c, tools_under_text(c, line), sp)
+        render_parts_spliced(m, c.tmpl.system.parts, sp, out)
+        delete sp
+    }
+    if (with_text && !empty(c.system)) {
+        render_parts(m, c.tmpl.system.parts, c.system, out)
+    }
+}
+
 // The first-turn system block, shared by the text and audio prompt paths: the think gate spliced
 // before the content, tool markers split where declared. Returns the text to FOLD into the user
 // turn instead when the family has no system role (gemma-2/3); "" = rendered or nothing to do.
 def private render_system_turn(m : Model; c : ChatSession; var out : array<int64>; with_tools : bool = true; with_text : bool = true) : string {
+    if (!empty(c.tmpl.effort_lead)) {
+        render_effort_opening(m, c, out, with_tools, with_text)
+        return ""
+    }
     let tool_mode = empty(c.tools_json) || !with_tools ? ToolMode.none : c.tmpl.tool_mode
     let harmony = c.tmpl.tool_mode == ToolMode.harmony   //! the family's, tools or none: its system turn is the template's own text, the user's prompt a developer turn
     var sys = system_content(c, with_tools, with_text)
@@ -623,7 +662,9 @@ def private render_prompt(m : Model; c : ChatSession; var out : array<int64>; wi
     let mode = c.tmpl.tool_mode
     // results a later add_user displaced ([…, tool, user]): their turn renders first, in transcript order
     if (!empty(c.pending_results) && !c.pending_is_tool) {
-        if (mode == ToolMode.hermes || mode == ToolMode.xml_function || mode == ToolMode.none) {
+        if (!empty(c.tmpl.tool_result.parts)) {
+            render_result_turns(m, c, out)
+        } elif (mode == ToolMode.hermes || mode == ToolMode.xml_function || mode == ToolMode.none) {
             var rp : array<ChatPart>
             split_on_tool_markers(m, c, hermes_results_text(c), rp)
             render_parts_spliced(m, c.tmpl.user.parts, rp, out)
@@ -636,7 +677,9 @@ def private render_prompt(m : Model; c : ChatSession; var out : array<int64>; wi
     if (c.turn_open && !c.pending_is_tool) {
         render_parts(m, c.close_parts, "", out)
     }
-    if (c.pending_is_tool && mode != ToolMode.hermes && mode != ToolMode.xml_function && mode != ToolMode.none) {
+    if (c.pending_is_tool && !empty(c.tmpl.tool_result.parts)) {
+        render_result_turns(m, c, out)
+    } elif (c.pending_is_tool && mode != ToolMode.hermes && mode != ToolMode.xml_function && mode != ToolMode.none) {
         render_tool_results(m, c, out)   // these modes frame their own results turn, no user frame
     } elif (c.pending_is_tool) {
         // hermes/xml_function/none results ride the user turn frames, marker-split (none: empty markers = plain text)
@@ -715,6 +758,13 @@ def private render_user_spans(m : Model; c : ChatSession; user_content : string;
 //! `parts` rendered over `text[from, to)`
 def private render_user_span_text(m : Model; parts : array<ChatPart>; text : string; from, to : int; var out : array<int64>) {
     render_parts(m, parts, to > from ? slice(text, from, to) : "", out)
+}
+
+//! each pending tool result as a turn of its own, in the template's `tool_result` frame
+def private render_result_turns(m : Model; c : ChatSession; var out : array<int64>) {
+    for (r in c.pending_results) {
+        render_parts(m, c.tmpl.tool_result.parts, r, out)
+    }
 }
 
 // The pending tool results in the family's own framing (everything but hermes): harmony/llama
@@ -862,6 +912,7 @@ def create_chat_renderer_(model : Model; system : string = ""; max_new : int64 =
         c.tmpl.image_post.parts <- [chat_special("<|vision_eos|>")]
     }
     c.enable_thinking = c.tmpl.think_default
+    c.preserve_thinking = c.tmpl.preserve_default
     c.think_vocab = think_vocab_ok(model, c.tmpl)
     c.gate_ok = gate_vocab_ok(model, c.tmpl)
     if (!tool_vocab_ok(model, c.tmpl)) {
@@ -1161,10 +1212,10 @@ def private note_opening(var c : ChatSession; opening : int64) {
 // turn's reasoning between its markers - inside the text the form keeps there (ChatML's "\n\n" splits around it), bare
 // where it keeps none (GLM). Skips where the template has no suppress form or the vocab lacks the markers.
 def private render_think_replay(m : Model; c : ChatSession; reasoning_in : string; var out : array<int64>) {
-    if (!c.preserve_thinking || c.tmpl.think_mode != ThinkMode.symmetric || empty(c.tmpl.think_suppress.parts) || !c.think_vocab) {
+    if ((!c.preserve_thinking && !c.tmpl.think_block_always) || c.tmpl.think_mode != ThinkMode.symmetric || empty(c.tmpl.think_suppress.parts) || !c.think_vocab) {
         return
     }
-    let reasoning = strip(reasoning_in)   //! the template strips the reasoning's edge newlines before it writes the block
+    let reasoning = c.preserve_thinking ? strip(reasoning_in) : ""   //! the template strips the reasoning's edge newlines before it writes the block
     if (empty(reasoning)) {
         render_parts(m, c.tmpl.think_suppress.parts, "", out)
         return
@@ -1210,22 +1261,27 @@ def set_preserve_thinking_(var c : ChatSession; on : bool) {
     c.preserve_thinking = on
 }
 
-//! The harmony `Reasoning:` level for the next render: the one set, else `medium` on a thinking turn and `low` on a
-//! thinking-off one - gpt-oss has no way to skip its analysis channel, and `low` is the shortest it writes. `minimal`
-//! and `none`, the OpenAI spellings under `low`, read as `low`; "" returns to the flag; any other text panics.
+//! The reasoning level for the next render. Harmony: the one set, else `medium` on a thinking turn and `low` off one (it has no
+//! off); `minimal`, `none`, `off` read as `low`, `xhigh` as `high`. Qwen4: `xhigh`, `high` (its default, what `medium` reads as)
+//! or `low`; `none` and `off` end thinking. "" returns to the flag; any other text panics.
 def set_reasoning_effort_(var c : ChatSession; effort : string) {
-    if (effort == "minimal" || effort == "none") {
+    if (effort == "none" || effort == "off") {
         c.reasoning_effort = "low"
-    } elif (effort == "" || effort == "low" || effort == "medium" || effort == "high") {
+        if (!empty(c.tmpl.effort_lead)) {
+            c.enable_thinking = false   //! a template that states the level has `off` among its levels: the turn does not think
+        }
+    } elif (effort == "minimal") {
+        c.reasoning_effort = "low"
+    } elif (effort == "" || effort == "low" || effort == "medium" || effort == "high" || effort == "xhigh") {
         c.reasoning_effort = effort
     } else {
-        panic("set_reasoning_effort: '{effort}' is not a reasoning level - low, medium or high")
+        panic("set_reasoning_effort: '{effort}' is not a reasoning level - off, low, medium, high or xhigh")
     }
 }
 
 def harmony_reasoning_level(c : ChatSession) : string {
     if (!empty(c.reasoning_effort)) {
-        return c.reasoning_effort
+        return c.reasoning_effort == "xhigh" ? "high" : c.reasoning_effort
     }
     return think_turn_active_(c) ? "medium" : "low"
 }
@@ -1387,8 +1443,8 @@ def render_assistant_calls_(m : Model; var c : ChatSession; text : string; calls
         }
     } elif (mode == ToolMode.xml_function) {
         // the <function=NAME> blocks, two newlines under any content
-        let blocks = xml_function_calls_text(tcs)
-        split_on_tool_markers(m, c, empty(text) ? blocks : "{text}\n\n{blocks}", bp)
+        let blocks = xml_function_calls_text(tcs, c.tmpl.call_tight ? "" : "\n")
+        split_on_tool_markers(m, c, empty(text) || c.tmpl.call_tight ? "{text}{blocks}" : "{text}\n\n{blocks}", bp)
     } else {
         // hermes: marker-wrapped verbatim call JSONs, content alongside
         var parts : array<string>

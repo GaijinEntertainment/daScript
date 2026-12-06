@@ -571,10 +571,10 @@ def xml_function_call_text(name : string; args : string) : string {
     return "<tool_call>\n<function={name}>\n{params}</function>\n</tool_call>"
 }
 
-//! The replayed call blocks of one assistant turn, one under the other
-def xml_function_calls_text(calls : array<ToolCall>) : string {
+//! The replayed call blocks of one assistant turn, `gap` between one and the next (a newline: one under the other)
+def xml_function_calls_text(calls : array<ToolCall>; gap : string = "\n") : string {
     var parts <- [for (tc in calls); xml_function_call_text(tc.name, tc.args)]
-    let s = join(parts, "\n")
+    let s = join(parts, gap)
     delete parts
     return s
 }
