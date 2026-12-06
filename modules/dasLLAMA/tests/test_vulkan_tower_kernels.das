@@ -1253,7 +1253,7 @@ def test_vkt_rnnt(t0 : T?) {
     }
 }
 
-[test(description = "The block drafter's dynamic two-tap convolution, head norm and rope, and block attention over its ring on the Vulkan home match their in-test CPU forms, with a block-boundary, a position-shift and an unwindowed control (the CUDA cell's cases).")]
+[test(description = "The block drafter's dynamic two-tap convolution, head norm and rope, and block attention over its ring on the Vulkan home match their in-test CPU forms, with a block-boundary, a position-shift and an unwindowed control (the CUDA cell's cases), and a causal drafter's block at two shapes, where the softmax that attends the block both ways is the control.")]
 def test_vkt_dflash_pass_kernels(t0 : T?) {
     t0 |> run("the block drafter's conv, head norm + rope and block attention on the Vulkan home == the in-test CPU forms") <| @(t : T?) {
         static_if (typeinfo builtin_module_exists(vulkan)) {
@@ -1268,6 +1268,7 @@ def test_vkt_dflash_pass_kernels(t0 : T?) {
                 df_conv_case(t, cp)
                 df_qkn_case(t, cp)
                 df_attn_case(t, cp)
+                df_attn_causal_case(t, cp)
             }
         } else {
             t |> skip("dasVulkan not present")

@@ -2044,6 +2044,7 @@ struct private DfAttnShape {
     tiles : int
     wgs : int
     ctl_w : int
+    causal : bool   //!< a causal drafter's block: a row attends no block row past its own
 }
 
 //! the block drafter's attention (`GkDflashAttnTile`, `GkDflashAttnMerge`) against the in-test softmax at one shape, at the panel's
@@ -2058,7 +2059,7 @@ def private df_attn_shape(t : T?; var cp : auto(C); sh : DfAttnShape) {   // nol
     let nheads = sh.nheads
     let grp = sh.grp
     let rows = sh.rows
-    let tag = "dflash_attn hs{hs} w{w}, {nheads} heads, {grp} a key-value head, {rows} rows"
+    let tag = "dflash_attn{sh.causal ? " causal" : ""} hs{hs} w{w}, {nheads} heads, {grp} a key-value head, {rows} rows"
     let kvd = (nheads / grp) * hs
     let qd = nheads * hs
     let nkeys = nctx + rows
@@ -2094,7 +2095,8 @@ def private df_attn_shape(t : T?; var cp : auto(C); sh : DfAttnShape) {   // nol
         let op = cp |> out_(prow * qd)
         let tpp = cp |> out_(partials, 0, partials)
         var pa = GkDflashAttnArgs(rows = uint(rows), pos0 = uint(pos0), lo = uint(lo), nctx = uint(nctx), w = uint(w), hs = uint(hs),
-            nheads = uint(nheads), grp = uint(grp), scale = scale, rbase = uint(rbase), koff = uint(ringoff), voff = uint(ringoff))
+            nheads = uint(nheads), grp = uint(grp), scale = scale, rbase = uint(rbase), koff = uint(ringoff), voff = uint(ringoff),
+            causal = sh.causal ? 1u : 0u)
         cp |> cell_launch(t, tag) $(var rl) {
             enc_dflash_attn_tile_cls(rl, seats(fixed_array(qp, kbp, vbp, rkp, rvp, tpp)), pa, wgs)
             enc_dflash_attn_merge_cls(rl, seats(fixed_array(tpp, op)), pa, int64(nheads * rows))
@@ -2103,9 +2105,11 @@ def private df_attn_shape(t : T?; var cp : auto(C); sh : DfAttnShape) {   // nol
         var inscope o_dev <- [for (i in range(rows * qd)); o_all[rbase * qd + i]]
         var inscope o_ref <- plane_of(rows * qd, 0.0)
         var inscope o_open <- plane_of(rows * qd, 0.0)
+        var inscope o_both <- plane_of(rows * qd, 0.0)   //! a causal shape's control: the windowed softmax that attends both ways
         var sc : array<float>
         sc |> resize(nkeys)
-        for (windowed in range(2)) {
+        for (windowed in range(sh.causal ? 3 : 2)) {   // the control's window; the device's rule; under `causal` the device's window both ways
+            let masked = sh.causal && windowed != 2
             for (r in range(rows)) {
                 for (h in range(nheads)) {
                     let kh = (h / grp) * hs
@@ -2114,7 +2118,7 @@ def private df_attn_shape(t : T?; var cp : auto(C); sh : DfAttnShape) {   // nol
                         let kpos = j < nctx ? lo + j : pos0 + (j - nctx)
                         let dist = abs(pos0 + r - kpos)
                         sc[j] = -3.0e38
-                        if (key_in_view(dist, windowed == 1 ? w : sh.ctl_w)) {
+                        if (key_in_view(dist, windowed == 0 ? sh.ctl_w : w) && !(masked && kpos > pos0 + r)) {
                             var dot = 0.0
                             for (e in range(hs)) {
                                 let kv = j < nctx ? rk[ringoff + (kpos % w) * kvd + kh + e] : kb[(rbase + j - nctx) * kvd + kh + e]
@@ -2137,8 +2141,10 @@ def private df_attn_shape(t : T?; var cp : auto(C); sh : DfAttnShape) {   // nol
                         }
                         if (windowed == 1) {
                             o_ref[r * qd + h * hs + i] = acc / tot
-                        } else {
+                        } elif (windowed == 0) {
                             o_open[r * qd + h * hs + i] = acc / tot
+                        } else {
+                            o_both[r * qd + h * hs + i] = acc / tot
                         }
                     }
                 }
@@ -2147,11 +2153,21 @@ def private df_attn_shape(t : T?; var cp : auto(C); sh : DfAttnShape) {   // nol
         delete sc
         check_rows(t, "{tag} block {arm} vs the windowed softmax over the ring and the block", o_dev, o_ref, BAR_APPROX, qd, hs)
         check_exceeds(t, "{tag} block {arm} control: the softmax under {window_name(sh.ctl_w)} lands off the stamp's", o_dev, o_open, BAR_APPROX)
+        if (sh.causal) {
+            check_exceeds(t, "{tag} block {arm} control: the softmax that attends the block both ways lands off the stamp's", o_dev, o_both, BAR_APPROX)
+        }
         slack_kept(t, "{tag} block {arm} past the partials", cp, tpp, type<uint>, partials, partials, NAN_SENTINEL_BITS)
         if (rbase > 0) {
             slack_kept(t, tag, cp, op, type<uint>, 0, rbase * qd, NAN_SENTINEL_BITS)
         }
     }
+}
+
+//! a causal drafter's attention (`GkDflashAttnArgs.causal`) at eight rows and at a short last chunk, each over a short ring - over a
+//! long one the block's rows weigh under the bar; the controls are the window's and the softmax that attends the block both ways
+def df_attn_causal_case(t : T?; var cp : auto(C)) {
+    df_attn_shape(t, cp, DfAttnShape(hs = 64, w = 44, pos0 = 100, lo = 60, nctx = 40, nheads = 4, grp = 2, rows = 8, tiles = 1, wgs = 4, ctl_w = 20, causal = true))
+    df_attn_shape(t, cp, DfAttnShape(hs = 96, w = 12, pos0 = 100, lo = 92, nctx = 8, nheads = 3, grp = 1, rows = 5, tiles = 1, wgs = 3, ctl_w = 4, causal = true))
 }
 
 //! the attention at a dense layer's shape (nothing masked, three key tiles, the control windowing it), at one key tile, at two,
