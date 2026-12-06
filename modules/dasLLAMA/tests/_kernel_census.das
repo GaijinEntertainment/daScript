@@ -936,6 +936,9 @@ let private VK_CENSUS_NEVER_DISPATCHED <- [
     // test_vulkan_kernels_attn.das and test_vkd_qsa_bias in
     // test_vulkan_kernels.das
     "fa_cm2_h256_g_qsa_cls_spv", "fa_cm2_h256_g_f16_qsa_cls_spv", "qsa_bias_cls_spv",
+    // ... and a cm2-mode device's scores of the same window on the cm2
+    // tile; its coverage is test_vkd_qsa_seams in test_vulkan_kernels.das
+    "qsa_score_cm2_cls_spv",
     // ... and the same carrier's prompt-window forms: the indexer's
     // queries landed as half floats and scored on the KHR tile (off a
     // cm2-mode device), and the mixer's fused read - the norm with

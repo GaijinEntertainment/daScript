@@ -69,7 +69,7 @@ def private cell_arm_rows_per_wg(arm) => arm == ARM_CM2_L || arm == ARM_TOY_STRI
 
 def private cell_arm_tc(arm) => arm == ARM_CM2_E ? CM2_TC_E : int64(cell_arm_rows_per_wg(arm))
 
-def private cell_arm_served(arm) => arm == ARM_KHR ? khr_kq_tile_on() : (g_gpu.coopmat_mode == COOPMAT_CM2 && g_gpu.has_coopmat2)
+def private cell_arm_served(arm) => arm == ARM_KHR ? khr_kq_tile_on() : cm2_tile_on()
 
 def private cell_arm_set(arm, fmt : int; bufs; sizes; gbits) {
     if (arm == ARM_KHR) {
@@ -883,7 +883,7 @@ def test_vkd_cm2_decode_vector_pair(t0 : T?) {
                 t |> skip("no Vulkan device")
                 return
             }
-            if (!(g_gpu.coopmat_mode == COOPMAT_CM2 && g_gpu.has_coopmat2)) {
+            if (!cm2_tile_on()) {
                 t |> skip("the cm2 l-tile serves only in mode 4 on an NV_coopmat2 device (DASLLAMA_COOPMAT=cm2)")
                 return
             }
@@ -1198,7 +1198,7 @@ def test_vkd_cm2l_split(t0 : T?) {
                 t |> skip("no Vulkan device")
                 return
             }
-            if (!(g_gpu.coopmat_mode == COOPMAT_CM2 && g_gpu.has_coopmat2)) {
+            if (!cm2_tile_on()) {
                 t |> skip("the cm2 l-tile serves only in mode 4 on an NV_coopmat2 device (DASLLAMA_COOPMAT=cm2)")
                 return
             }

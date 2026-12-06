@@ -549,6 +549,9 @@ struct public VulkanEnv {
     @clarg_doc = "Vulkan flash attention: the decode fa kernel pick AND the cm2 prefill fa tile; 0 falls back to the chunked/scalar paths."
     vk_fa : bool = true
 
+    @clarg_doc = "The prompt window's indexer scores on the cm2 tile (a device in the cm2 mode, a 128-wide indexer key); 0 keeps the plain per-element kernel."
+    vk_qsa_score_cm2 : bool = true
+
     @clarg_doc = "GigaAM's lane policy on the discrete tower homes (the Vulkan tower, and the CUDA tower under the CUDA ask): 1 prefers the exact lane - the block GEMMs on the f16 GEMM over the carrier's own halfwords - over the q8 image for an un-pinned load; 0 (the default, until the two lanes are timed on a discrete card) keeps the q8 image. Both lanes serve on the device on the f16 GEMM feed alone (off it, the load fails naming the feed); the family's lane pin overrides it, `set_vulkan_gigaam_exact_lane` / `set_cuda_gigaam_exact_lane` are the in-process levers."
     vk_gigaam_exact : bool = false
 
