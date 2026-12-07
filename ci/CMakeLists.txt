@@ -122,6 +122,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     list(APPEND DAS_EXTENDED_NIGHTLY check_nano_arm check_ast_verify_tree run_coverage)
 endif()
 
+das_lane_group(run_extended_pr "Running the extended checks of a pull request" ${DAS_EXTENDED_CORE} ${DAS_EXTENDED_MODULES})
 das_lane_group(run_extended_core "Running the extended checks (core)" ${DAS_EXTENDED_CORE})
 das_lane_group(run_extended_modules "Running the extended checks (modules)" ${DAS_EXTENDED_MODULES})
 # Checks whose answer does not depend on the host. A linux cell runs each of them, so a windows

@@ -68,7 +68,7 @@ working-tree copy.
 | `nightly.yml` | `schedule` cron (daily 02:00 UTC), `workflow_dispatch`, and a `pull_request` whose body says `#nightly`, that carries `run-nightly` / `nightly-failure`, or that changes a file under `include/` or `src/` | `build` matrix (`build_matrix.yml`, lane `build_nightly`: the per-PR Release cells running `run_build_nightly` - the full AOT sweep and the three backend sweeps - plus the sanitizer cells - each three jobs, `tests`, `slow`, `backend`; `tests` and `backend` share one sccache slot, `slow` keeps its own - the fast-math cell, which runs `run_build` alone, and windows 64 Debug, which compiles and runs no test), `build_windows_relwithdebinfo_nightly`, `build_windows_release_llvm_nightly`, `build_windows_mingw`, `build_windows_clangcl`, and calls to `extended_checks.yml` (lane `extended_nightly`), `nightly_daspkg_index.yml`, `nightly_imgui.yml`, `nightly_playground.yml` and `nightly_vulkan.yml` - the only cron. `nightly_playground.yml` drives the deployed site, which no pull request's tree reaches before a deploy, so a pull request armed only by its `include/` or `src/` paths does not run it; the cron, a manual run and a pull request armed by tag or label do. Breaks surface within ~24 h, not at PR time |
 | `build_matrix.yml` | `workflow_call` from `build.yml` and `nightly.yml`, with the lane | the build matrix job - section below |
 | `nightly_imgui.yml` | `workflow_call` from `nightly.yml` + `workflow_dispatch` | dasImgui playwright suite on ubuntu + macos - section below |
-| `extended_checks.yml` (per-PR) | every PR, a push to `master`, `workflow_dispatch` | two linux x86_64 jobs, `core` and `modules` (`ci/ci_matrix.py extended`; self-hosted label `dasci` - section `Self-hosted runners`), ALL release modules ON, plus `commit_messages` and `no_merge_commits` (ubuntu, no build) - section below |
+| `extended_checks.yml` (per-PR) | every PR, a push to `master`, `workflow_dispatch` | linux x86_64, ALL release modules ON: one job, `pr`, on the self-hosted label `dasci` (`ci/ci_matrix.py extended` - section `Self-hosted runners`), or two, `core` and `modules`, when the run goes to hosted runners (`ci/ci_matrix.py extended_hosted`); plus `commit_messages` and `no_merge_commits` (ubuntu, no build) - section below |
 | `extended_checks.yml` (nightly) | `workflow_call` from `nightly.yml` | one job on linux (role `all`) and two on windows (`all_core`, `all_modules`), the windows jobs leaving out the platform-independent checks; between them every step runs, including the ones too slow for a PR: tutorial dry-runs, the run form of examples, coverage, the nano cross-compile, the AST verify tree sweep, doc-verify |
 | `wasm_build.yml` | every PR | emscripten build of `web/` on 3 OSes, the vecmath backend battery and `tests/language` under node, + `wasm_cross` |
 | `build_eastl.yml` | every PR | EASTL shadow-config build + no-fileio build (linux clang) |
@@ -99,8 +99,10 @@ caches under `.cache/daslang/`, vcpkg where the job builds it - lives in the fol
 step copies its local slot - its folder under `DASCI_CACHE` - into the checkout with
 `bash ci/local_slot.sh restore`, each "Save local ..." step writes it back with
 `bash ci/local_slot.sh save` on every run of any branch, and the GitHub cache restore, save and
-prune steps run on hosted runners only. CI tests the script in `check_local_slot`
-(`run_extended_core`); its local mirror is `python3 ci/test_local_slot.py`.
+prune steps run on hosted runners only. Two jobs on the box can use one slot at the same time, so
+the script locks the slot: a save waits for every other job's restore and save of it. CI tests the
+script in `check_local_slot` (`DAS_EXTENDED_CORE`); its local mirror is
+`python3 ci/test_local_slot.py`.
 
 ## build_matrix.yml - the build matrix
 
@@ -268,9 +270,12 @@ headers live there, and TUs like `src/simulate/fs_file_info.cpp` include them.
 
 ## extended_checks.yml
 
-Per PR the workflow is two linux jobs, `extended_checks (linux, core)` and
-`extended_checks (linux, modules)`, each inside the 35-minute budget; no cell runs on macOS,
-whose hosted runner (3 cores, 7 GB) took about twice linux's time on the same steps: `core` runs the
+Per PR the workflow is one linux job on the self-hosted runner, `extended_checks (linux, pr)`. A
+run that goes to hosted runners - a fork's pull request, or any run while `DASCI_RUNNERS` is not
+`on` - splits the same checks into two jobs, `extended_checks (linux, core)` and
+`extended_checks (linux, modules)`, because one job on a hosted runner takes far longer than the
+35-minute budget. `pre_job` picks the lane with the same condition `runs-on` uses. No cell runs on
+macOS, whose hosted runner (3 cores, 7 GB) took about twice linux's time on the same steps. `core` runs the
 tree's own gates - dasgen, utils tests, standalone exes, formatter, lint, line length, ast-verify, the
 python gates, review-md discovery, dastest's own suite, the REVIEW.das gates, ci-das -
 and `modules` the module and service suites - ser/deser, MCP tools, boulder-dash,
@@ -305,13 +310,14 @@ cmake -B build -DDAS_HV_DISABLED=OFF -DDAS_LLVM_DISABLED=OFF -DDAS_AUDIO_DISABLE
 ```
 
 **`extended_checks.yml` runs one target per job:** `run_extended_${{ matrix.role }}`, so
-`run_extended_core` and `run_extended_modules` per PR and, on the nightly, `run_extended_all`
-on linux and its two halves `run_extended_all_core` and `run_extended_all_modules` on windows.
+`run_extended_pr` per PR - or its two halves `run_extended_core` and `run_extended_modules` on hosted
+runners - and, on the nightly, `run_extended_all` on linux and its two halves
+`run_extended_all_core` and `run_extended_all_modules` on windows.
 `ci/CMakeLists.txt` holds the three membership lists and defines every check as its own target,
 so the local mirror is either the group or a single check by name. A platform that does not
 define a member drops it, and the configure prints which. A Windows configure also drops
 `DAS_EXTENDED_HOST_INDEPENDENT` from `run_extended_all` and its halves and prints that list: mirror those on
-Windows with `run_extended_core`, `run_extended_modules`, or one check by name. A new check
+Windows with `run_extended_pr`, either of its halves, or one check by name. A new check
 lands as a target there
 and joins a list; `ci/test_ci_matrix.py` pins all three sets, so one that joins none is a red
 test rather than a check that silently stopped running.

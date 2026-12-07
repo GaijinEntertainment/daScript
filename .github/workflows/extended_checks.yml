@@ -44,11 +44,13 @@ jobs:
         with:
           sparse-checkout: ci
       - id: matrix
+        # one job where runs-on below takes the self-hosted runner, two on hosted runners
+        env:
+          LANE: ${{ inputs.lane || (vars.DASCI_RUNNERS == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && 'extended' || 'extended_hosted' }}
         # two statements: a substitution inside echo would hide the script's exit code
         run: |
           set -eu
-          lane='${{ inputs.lane || 'extended' }}'
-          matrix=$(python3 ci/ci_matrix.py "$lane")
+          matrix=$(python3 ci/ci_matrix.py "$LANE")
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
   ###########################################################
@@ -213,7 +215,7 @@ jobs:
         key: sccache-extended-${{ matrix.target }}-${{ matrix.architecture }}@${{ github.run_id }}
         restore-keys: sccache-extended-${{ matrix.target }}-${{ matrix.architecture }}@
 
-    # The role is in the path because the two roles run at the same time.
+    # The role is in the path because each role runs its own set of checks.
     - name: "Restore local daslang caches"
       if: runner.environment == 'self-hosted'
       run: >-

@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """The job matrices of build.yml, nightly.yml and extended_checks.yml, one place, as JSON.
 
-    ci_matrix.py build|build_nightly|extended|extended_nightly    -> {"include": [cell, ...]}
+    ci_matrix.py build|build_nightly|extended|extended_hosted|extended_nightly
+                                                          -> {"include": [cell, ...]}
 
 A per-PR job fits a 35-minute wall or its cells run on the nightly cron (and on a manual
 dispatch) instead. The workflow's pre_job step evaluates this script and the fan-out job reads
 `fromJSON(needs.pre_job.outputs.<matrix>)`, so the cells are data here rather than an include
-list the runner merges by its own rules. `ci/test_ci_matrix.py` pins both sets.
+list the runner merges by its own rules. `ci/test_ci_matrix.py` pins every set.
 """
 import json
 import sys
@@ -82,9 +83,11 @@ def build_cells(nightly):
     return cells
 
 
-def extended_cells(nightly):
-    """extended_checks.yml: per PR two linux jobs split by role (core: the tree's own gates and
-    utils; modules: the module and service suites); the nightly runs every step on linux in one
+def extended_cells(nightly, hosted=False):
+    """extended_checks.yml: per PR one linux job on the self-hosted runner (role pr), or, where the
+    run may not use that runner (`hosted`), two jobs split by role (core: the tree's own gates and
+    utils; modules: the module and service suites), because one job on a hosted runner takes far
+    longer than the 35-minute wall; the nightly runs every step on linux in one
     job (role all) and on windows in two (all_core, all_modules): the windows build step alone
     takes as long as a whole linux job. No macOS cell: the hosted macOS runner is 3 cores and
     7 GB against linux's 4 and 16, and ran the same steps in about twice the time."""
@@ -97,16 +100,19 @@ def extended_cells(nightly):
             dict(target="windows", architecture=64, role=role, runner="windows-latest", architecture_string="x64", **cmake)
             for role in ("all_core", "all_modules")
         ]
-    return [dict(role="core", self_hosted_label="dasci", **linux),
-            dict(role="modules", self_hosted_label="dasci", **linux)]
+    if hosted:
+        return [dict(role=role, **linux) for role in ("core", "modules")]
+    return [dict(role="pr", self_hosted_label="dasci", **linux)]
 
 
 def main(argv):
-    if len(argv) != 2 or argv[1] not in ("build", "build_nightly", "extended", "extended_nightly"):
+    if len(argv) != 2 or argv[1] not in ("build", "build_nightly", "extended", "extended_hosted",
+                                         "extended_nightly"):
         sys.stderr.write(__doc__)
         return 2
     nightly = argv[1].endswith("_nightly")
-    cells = build_cells(nightly) if argv[1].startswith("build") else extended_cells(nightly)
+    hosted = argv[1].endswith("_hosted")
+    cells = build_cells(nightly) if argv[1].startswith("build") else extended_cells(nightly, hosted)
     print(json.dumps({"include": cells}, separators=(",", ":")))
     return 0
 
