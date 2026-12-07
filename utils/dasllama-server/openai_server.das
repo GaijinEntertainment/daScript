@@ -5471,6 +5471,11 @@ def configure_media_worker_dispatch(team_dispatch : bool) {
     set_jobque_thread_team_mode(team_dispatch)
 }
 
+//! `session` finalized where it stands: its buffers freed, the struct left empty for the next job's
+def private drop_asr_session(var session : AsrSession) {
+    delete session
+}
+
 def private asr_worker_main(
                             worker_index : int;
                             model_path, mmproj_path : string;
@@ -5487,23 +5492,23 @@ def private asr_worker_main(
         set_metal_mode(metal)
     }
     allow_cpu_prefill()   // a decline lands the decoder's prefill on the CPU arm: served, not a profiling slip
-    var model = AsrModel()
-    var session = AsrSession()
+    var model = new AsrModel       //! on the heap, with the session: both are tens of kilobytes, and a worker thread's stack is small
+    var session = new AsrSession
     var session_language = ""
     var has_session = false
     serve_worker(jobs, events, $ {
-        model <- empty(mmproj_path) ? load_asr_model(model_path) : load_asr_model(model_path, mmproj_path)   // nolint:PERF030 - target is the fresh empty decl above; the load runs inside the catch block, so it cannot fold into the declaration
+        *model <- empty(mmproj_path) ? load_asr_model(model_path) : load_asr_model(model_path, mmproj_path)
     }, $(load_failure : string) {
         to_log(LOG_ERROR, "dasllama-server: ASR worker {worker_index} could not load {model_path}: {load_failure}\n")
         emit_asr_event(events, AsrEvent(kind = AsrEventKind.failed, body = load_failure))
     }, $ {
-        var inscope ready_caps <- caps(model)
-        emit_asr_event(events, AsrEvent(kind = AsrEventKind.ready, body = asr_device_lane(model), translate = ready_caps.translate))
+        var inscope ready_caps <- caps(*model)
+        emit_asr_event(events, AsrEvent(kind = AsrEventKind.ready, body = asr_device_lane(*model), translate = ready_caps.translate))
     }, $(job : AsrJob#) => job.stop, $(job : AsrJob) {
-        process_asr_job(model, session, session_language, has_session, job, events)
+        process_asr_job(*model, *session, session_language, has_session, job, events)
     }, $(job : AsrJob; failure : string) {
         if (has_session) {
-            delete session
+            drop_asr_session(*session)
             has_session = false
         }
         session_language = ""
@@ -5515,9 +5520,12 @@ def private asr_worker_main(
             body = error_body(failure, "server_error")))
     }, $ {
         if (has_session) {
-            delete session
+            drop_asr_session(*session)
         }
-        delete model
+        unsafe {
+            delete session
+            delete model
+        }
         emit_asr_event(events, AsrEvent(kind = AsrEventKind.stopped))
     })
 }
@@ -5942,7 +5950,7 @@ def private register_voice_clips(var model : TtsModel; voices_dir : string) {
 def private tts_worker_main(slot : int; model_path : string; lane : string; voices_dir : string; team_dispatch : bool; var jobs : Channel?&; var events : Channel?&) {
     this_context().name := "dasllama_tts_{slot}"
     configure_media_worker_dispatch(team_dispatch)
-    var inscope model = TtsModel()
+    var model = new TtsModel   //! on the heap: the model is tens of kilobytes, and a worker thread's stack is small
     // the lane pins HERE, in the context that loads: this thread started every dasLLAMA module
     // global at its declared default, so a pin set by the spawning context never arrived
     pin_tts_lane(lane)
@@ -5950,23 +5958,23 @@ def private tts_worker_main(slot : int; model_path : string; lane : string; voic
         reset_tts_q8()
     }
     serve_worker(jobs, events, $ {
-        model <- load_tts_model(model_path)   // nolint:PERF030 - target is the fresh empty decl above; the load runs inside the catch block, so it cannot fold into the declaration
-        refuse_voiceless_tts(model, model_path)
-        register_voice_clips(model, voices_dir)
+        *model <- load_tts_model(model_path)
+        refuse_voiceless_tts(*model, model_path)
+        register_voice_clips(*model, voices_dir)
     }, $(load_failure : string) {
         to_log(LOG_ERROR, "dasllama-server: the TTS worker could not load {model_path}: {load_failure}\n")
         emit_tts_event(events, TtsEvent(kind = TtsEventKind.failed, slot = slot, body = load_failure))
         // no delete: whatever the load built, whole or half, dies with this thread's context
     }, $ {
-        var ready <- tts_ready_event(model)
+        var ready <- tts_ready_event(*model)
         ready.slot = slot
         emit_tts_event(events, ready)
         delete ready
     }, $(job : TtsJob#) => job.kind == TtsJobKind.stop, $(job : TtsJob) {
         if (job.kind == TtsJobKind.phonemes) {
-            process_tts_phonemes(model, job, events)
+            process_tts_phonemes(*model, job, events)
         } else {
-            process_tts_job(model, job, events)
+            process_tts_job(*model, job, events)
         }
     }, $(job : TtsJob; failure : string) {
         // a voice or a language the model lacks, a speed on a model with no speed control, or a
@@ -5980,7 +5988,9 @@ def private tts_worker_main(slot : int; model_path : string; lane : string; voic
             content_type = "application/json",
             body = error_body(failure, client ? "invalid_request_error" : "server_error")))
     }, $ {
-        delete model
+        unsafe {
+            delete model
+        }
         emit_tts_event(events, TtsEvent(kind = TtsEventKind.stopped, slot = slot))
     })
 }

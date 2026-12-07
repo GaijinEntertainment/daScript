@@ -1316,6 +1316,14 @@ def write_styletts2_gguf(src, dst : string; kq : bool) : bool {
     return true
 }
 
+//! the load under pinned recipe groups: minted in memory, no image read or written
+def private load_styletts2_pinned(path : string; q8, kq : bool) : StyleTts2Model {
+    var inscope pinned = StyleTts2Model()
+    var inscope st <- stage_styletts2_served(path, q8, kq)
+    mint_styletts2(st, pinned)
+    return <- pinned
+}
+
 //! Load a converted StyleTTS2-lineage GGUF through its prepared image on the current lane (the sibling `.dlim` maps when it
 //! exists, else the GGUF stages, bakes and maps; ``DASLLAMA_IMAGE=0`` mints in memory), or a `.dlim` path directly: the
 //! file names its lane, and the gguf is not needed.
@@ -1327,11 +1335,8 @@ def load_styletts2(path : string) : StyleTts2Model {
     let q8 = !empty(stored) || st2_serve_q8()
     let kq = empty(stored) ? st2_serve_kq() : stored == "kq"
     st2_announce_lane(dlim, stored)
-    if (kq && !empty(g_st2_recipe_pin) && !dlim && empty(stored)) {   // pinned groups: minted in memory, no image read or written
-        var inscope pinned = StyleTts2Model()
-        var inscope st <- stage_styletts2_served(path, q8, kq)
-        mint_styletts2(st, pinned)
-        return <- pinned
+    if (kq && !empty(g_st2_recipe_pin) && !dlim && empty(stored)) {
+        return <- load_styletts2_pinned(path, q8, kq)
     }
     let lane = image_path_lane(path, st2_tag_of(q8, kq), ST2_IMAGE_PREFIX)
     let tag = tower_dev_tag(lane, dlim ? tower_dlim_dev(g_styletts2_flavor) : styletts2_dev_flavor(kq))
