@@ -821,15 +821,16 @@ def test_category_run(t : T?) {
     var mixed <- [for (f in plain); f]
     mixed |> push(image)
     mixed |> push(kernels)
-    let chunks <- category_chunks(mixed, batch_files(named))
+    var disk : RunCensus
+    let chunks <- category_chunks(disk, mixed, batch_files(named))
     t |> equal(length(chunks), 4, "a process suite's files ride a child of their own, the others ten a child: {chunks}")
     t |> success(length(chunks[0]) == 1 && chunks[0][0] == kernels && length(chunks[1]) == 1 && chunks[1][0] == image, "the kernels file and the image file each alone, in the process suites' order")
     t |> success(length(chunks[2]) == 10 && length(chunks[3]) == 2, "the twelve other files in two children")
-    t |> equal(length(run_chunks(named, mixed, false)), 4, "a category run's children are the category's chunks")
+    t |> equal(length(run_chunks(disk, named, mixed, false)), 4, "a category run's children are the category's chunks")
     t |> equal(batch_files(named), batch_files(RunArgs(suite = "stocked")), "a category run batches as a model suite does")
     let mtp <- suite_files("mtp")
-    t |> success(length(mtp) > 1 && length(category_chunks(mtp, 10)) == 1, "the files of one process suite share its child")
-    t |> equal(length(category_chunks(mtp, 1)), length(mtp), "at one file a child - a failed root's rerun - each file is its own child")
+    t |> success(length(mtp) > 1 && length(category_chunks(disk, mtp, 10)) == 1, "the files of one process suite share its child")
+    t |> equal(length(category_chunks(disk, mtp, 1)), length(mtp), "at one file a child - a failed root's rerun - each file is its own child")
     t |> success(find(child_run_env(named, ""), " --run-env \"DASLLAMA_TEST_CATEGORIES=gemma4-e4b\"") >= 0, "a run-time pair of the child: {child_run_env(named, "")}")
     t |> success(find(child_envs(named, false), "DASLLAMA_TEST_") < 0 && find(child_envs(named, true), "DASLLAMA_TEST_") < 0, "no filter rides the child's environment prefix: it would name another compile record")
     t |> success(find(child_run_env(RunArgs(), ""), "DASLLAMA_TEST_CATEGORIES") < 0, "no flag, no names")
@@ -1296,37 +1297,59 @@ def test_pass_stamp(t : T?) {
     t |> success(find(out, "--skip-fully-cached") < 0, "a --rerun's children get no flag:\n{out}")
 }
 
-[test(description = "`child_chunks` batches files in order by the batch size, and gives the image file on area runs, an expected-failure compile test, and a tier contract file a child of its own that leaves the files around it in one batch")]
+[test(description = "`child_chunks` batches files in order by the batch size, gives the image file on area runs, an expected-failure compile test, and a tier contract file a child of its own that leaves the files around it in one batch, and puts a file whose options fence it off - fast_math among plain files - in a child of its own signature, leaving the plain batch whole")]
 def test_child_chunks(t : T?) {
+    var disk : RunCensus
+    // the real image file's options would fence it off the absent test_N files
+    disk.texts["{TESTS_DIR}/test_model_image.das"] = ""
     let files <- [for (i in range(7)); "{TESTS_DIR}/test_{i}.das"]
-    let threes <- child_chunks(files, 3, false)
+    let threes <- child_chunks(disk, files, 3, false)
     t |> equal(length(threes), 3, "seven files three a child: three children")
     t |> equal(join(threes[0], ","), "{TESTS_DIR}/test_0.das,{TESTS_DIR}/test_1.das,{TESTS_DIR}/test_2.das", "the first child takes the first three in order")
     t |> equal(length(threes[2]), 1, "the tail child takes the one left")
-    let ones <- child_chunks(files, 1, false)
+    let ones <- child_chunks(disk, files, 1, false)
     t |> equal(length(ones), 7, "one a child is one child a file")
     var with_image <- [for (i in range(2)); "{TESTS_DIR}/test_{i}.das"]
     with_image |> push("{TESTS_DIR}/test_model_image.das")
     with_image |> push("{TESTS_DIR}/test_9.das")
-    let area <- child_chunks(with_image, 10, true)
+    let area <- child_chunks(disk, with_image, 10, true)
     t |> equal(length(area), 2, "an area run takes the image file out: the image file, and the files around it as one batch")
     t |> equal(join(area[0], ","), "{TESTS_DIR}/test_model_image.das", "the image file's child carries it alone")
     t |> equal(join(area[1], ","), "{TESTS_DIR}/test_0.das,{TESTS_DIR}/test_1.das,{TESTS_DIR}/test_9.das", "the files before and after it ride one child")
-    let suite <- child_chunks(with_image, 10, false)
+    let suite <- child_chunks(disk, with_image, 10, false)
     t |> equal(length(suite), 1, "a suite run batches the image file like any other")
     var with_failed <- [for (i in range(2)); "{TESTS_DIR}/test_{i}.das"]
     with_failed |> push("{TESTS_DIR}/failed_lint.das")
     with_failed |> push("{TESTS_DIR}/test_9.das")
-    let expected_failure <- child_chunks(with_failed, 10, false)
+    let expected_failure <- child_chunks(disk, with_failed, 10, false)
     t |> equal(length(expected_failure), 2, "an expected-failure compile test leaves the batch whole: itself, and the files around it")
     t |> equal(join(expected_failure[0], ","), "{TESTS_DIR}/failed_lint.das", "it runs alone, where dastest reads its expected errors")
     var with_tier <- [for (i in range(2)); "{TESTS_DIR}/test_{i}.das"]
     with_tier |> push("{TESTS_DIR}/test_gpu_tier.das")
     with_tier |> push("{TESTS_DIR}/test_9.das")
-    let tier <- child_chunks(with_tier, 10, false)
+    let tier <- child_chunks(disk, with_tier, 10, false)
     t |> equal(length(tier), 2, "a tier contract file leaves the batch whole: itself, and the files around it")
     t |> equal(join(tier[0], ","), "{TESTS_DIR}/test_gpu_tier.das", "it runs alone, where no batch-mate's entry arms the tier at [init]")
     t |> equal(length(tier[1]), 3, "the files before and after it ride one child")
+    var fenced : RunCensus
+    let plain = "options gen2\noptions persistent_heap\n"
+    let fast = "{TESTS_DIR}/test_fast.das"
+    let fast_text = "options gen2\noptions fast_math\noptions persistent_heap\n"
+    for (i in range(3)) {
+        fenced.texts["{TESTS_DIR}/test_{i}.das"] = plain
+        fenced.texts["{TESTS_DIR}/test_fast_{i}.das"] = fast_text
+    }
+    fenced.texts[fast] = fast_text
+    let mixed <- child_chunks(fenced, ["{TESTS_DIR}/test_0.das", fast, "{TESTS_DIR}/test_1.das", "{TESTS_DIR}/test_2.das"], 10, false)
+    t |> equal("{TESTS_DIR}/test_0.das,{TESTS_DIR}/test_1.das,{TESTS_DIR}/test_2.das | {fast}",
+        join([for (c in mixed); join(c, ",")], " | "),
+        "a fast_math file rides no child with plain files: the plain files before and after it ride one child, the fast_math file a child of its own signature")
+    let pairs <- child_chunks(fenced, ["{TESTS_DIR}/test_0.das", "{TESTS_DIR}/test_fast_0.das", "{TESTS_DIR}/test_1.das",
+        "{TESTS_DIR}/test_fast_1.das", "{TESTS_DIR}/test_2.das"], 2, false)
+    t |> equal("{TESTS_DIR}/test_0.das,{TESTS_DIR}/test_1.das | {TESTS_DIR}/test_fast_0.das,{TESTS_DIR}/test_fast_1.das | {TESTS_DIR}/test_2.das",
+        join([for (c in pairs); join(c, ",")], " | "),
+        "each signature fills its own children: a full batch of one signature closes while the other's stays open")
+    t |> equal(0, fenced.reads, "the signatures come off the run's census, not off the disk")
 }
 
 [test(description = "`model_names` reads every whole quoted .gguf name out of a file's text once and skips interpolated names, paths and patterns, `model_paths` keeps a path under the models folder and drops a climb, an absolute path, a drive path, a backslash path and the bare suffix, and `missing_models` lists the names a run's files and the fixtures they require ask that the directory lacks, each with its askers, while a directory holding them lists none")]
@@ -1809,7 +1832,8 @@ def test_list_models(t : T?) {
     fopen(path_join(dir, "mtp-gemma-4-E2B-it-Q8_0.gguf"), "wb") $(f) {
         f |> fwrite("x")
     }
-    var inscope chunks <- run_chunks(cfg, files, false)
+    var disk : RunCensus
+    var inscope chunks <- run_chunks(disk, cfg, files, false)
     let text = model_list_text(cfg, chunks, dir, false)
     var inscope paths <- listed_paths(text)
     t |> success(find(text, "# child 0: {child_tag(chunks[0])}\n") == 0 && find(text, "# child 1: {child_tag(chunks[1])}\n") > 0, "a child line ahead of each child, in start order:\n{text}")
@@ -1834,7 +1858,7 @@ def test_list_models(t : T?) {
     cat_cfg.category = "gptoss-20b"
     var inscope cat_files <- category_files(cat_cfg.category)
     let cat_dir = stocked_models_dir("dasllama_list_models_category", cat_files)
-    var inscope cat_paths <- listed_paths(model_list_text(cat_cfg, run_chunks(cat_cfg, cat_files, false), cat_dir, false))
+    var inscope cat_paths <- listed_paths(model_list_text(cat_cfg, run_chunks(disk, cat_cfg, cat_files, false), cat_dir, false))
     t |> success(!empty(cat_paths) && !has_value([for (p in cat_paths); model_category(p) == "gptoss-20b"], false), "a category run lists its category's files and no other model: {cat_paths}")
     if (get_platform_name() != "windows") {
         var out : string
@@ -2169,7 +2193,7 @@ def test_run_census_reads_once(t : T?) {
     var disk : RunCensus
     var inscope missing <- missing_models(disk, files, dir)
     t |> success(!empty(missing), "the control: an empty directory misses the files' models")
-    var inscope chunks <- child_chunks(files, 10, true)
+    var inscope chunks <- child_chunks(disk, files, 10, true)
     for (chunk in chunks) {
         var inscope opened <- opened_models(disk, chunk, dir, "", "", false)
         pass_stamp(disk, dir, missing_names(missing), "cpu", "env")
@@ -2382,8 +2406,9 @@ def test_census_scope(t : T?) {
         t |> success(!census_verdict_owed(RunArgs(suite = suite)), "the {suite} suite owes none")
     }
     let files <- [CENSUS_VERDICT, "{TESTS_DIR}/test_a.das", "{TESTS_DIR}/test_b.das"]
+    var disk : RunCensus
     for (cfg in [RunArgs(), RunArgs(category = "x")]) {
-        var inscope chunks <- run_chunks(cfg, files, false)
+        var inscope chunks <- run_chunks(disk, cfg, files, false)
         t |> equal(join(chunks[length(chunks) - 1], ","), CENSUS_VERDICT,
             "the verdict is the last child, alone (category '{cfg.category}')")
         t |> equal(length([for (c in chunks); <- c; where has_value(c, CENSUS_VERDICT)]), 1,
