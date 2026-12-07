@@ -570,7 +570,7 @@ def private setup_venvs() : bool {
 struct private ReferenceVenv {
     name : string        // requirements-<name>.txt builds .venv-<name> under the asr dir
     py : string          // the interpreter the records rig resolves for it
-    probe : string       // the package whose import proves the venv whole
+    probe : string       // the modules whose import proves the venv whole and at its pin
     env : string         // the override variable naming another interpreter
     apple_only : bool    // MLX runs on Apple silicon alone
 }
@@ -581,7 +581,7 @@ def private reference_venvs() : array<ReferenceVenv> {
         ReferenceVenv(name = "nemo", py = nemo_py(), probe = "nemo", env = "NEMO_PY"),
         ReferenceVenv(name = "mlx", py = mlx_py(), probe = "mlx_audio, mlx_lm", env = "MLX_PY", apple_only = true),
         ReferenceVenv(name = "tts", py = tts_py(), probe = "kokoro, kittentts, onnxruntime, pocket_tts", env = "TTS_PY"),
-        ReferenceVenv(name = "gigaam", py = gigaam_py(), probe = "gigaam, torch", env = "GIGAAM_PY"),
+        ReferenceVenv(name = "gigaam", py = gigaam_py(), probe = "gigaam.language, torch", env = "GIGAAM_PY"),
         ReferenceVenv(name = "nmt", py = nmt_py(), probe = "numpy, sentencepiece", env = "NMT_PY")
     ]
 }

@@ -32,18 +32,18 @@ families' `tts_oracle/`), one set per carrier and head (`--variant`). The dumps 
 re-made by the script on the box that runs the external-reference cells; the clips they run on
 are the corpus's (`benchmarks/asr/corpus/`, which the tests read through `asr_clip`).
 
-The oracle rounds the weights the carrier stores at reduced precision through that precision
-before the forward - GigaAM's encoder and head GEMMs and depthwise taps through f16, its subsample
-convs, norms and biases kept f32, as its converter writes them - because the carrier's top
-precision is what the das chain serves. The exact lane is then the upstream graph over the same
-weights, and its per-stage bar is fp32 rounding, about 1e-4 relative; the q8 lane holds the
-tower's q8 tolerance. An oracle that skips the rounding sits a carrier's quantization away from
-both lanes, and the bar measures the file, not the code.
+The oracle rounds the weights the carrier stores at reduced precision through that precision before
+the forward, as each converter writes them - GigaAM v3's encoder and head GEMMs and depthwise taps
+through f16 (subsample convs, norms, biases f32), the Zapformer's stack GEMMs and RoPE table (front,
+taps, norms, heads and the Multilingual model's language tensors f32) - because the carrier's top precision is what the das chain serves. The exact
+lane is then the upstream graph over the same weights, and its per-stage bar is fp32 rounding, about
+1e-4 relative; the q8 lane holds the tower's q8 tolerance. An oracle that skips the rounding sits a
+carrier's quantization away from both lanes, and the bar measures the file, not the code.
 
 A `.npy` is a header dictionary, its length the u16 at byte 8, then raw little-endian f32 from
 byte `10 + length`. The header's `fortran_order` says the layout: numpy writes a transposed view
-column-major, and GigaAM's `front.npy` and `layer_NN.npy` are Fortran-order where `mel.npy` and
-`encoded.npy` are C-order, so a reader honors the flag or compares a transposed stage.
+column-major: GigaAM v3's `front.npy` and `layer_NN.npy` are Fortran-order, its `mel.npy`, `encoded.npy`
+and every Zapformer stage C-order, so a reader honors the flag or compares a transposed stage.
 
 ### Tokens, language and long form are the family's {#asr-tokens-long-form}
 

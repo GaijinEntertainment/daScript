@@ -85,6 +85,13 @@ Build the oracle from the upstream package in a pinned venv the rig builds
   creates `benchmarks/asr/.venv-<family>`, the interpreter's resolver `<family>_py()` over `ref_py`
   in `performance/profile_common.das`, and its override knob `<FAMILY>_PY` on `ProfilingEnv`
   (`dasllama_env.das`; regenerate `ENVIRONMENT.md`, `ARCHITECTURE_RUNTIME.md#env-knobs`).
+- A new model of a served family (GigaAM-v4 beside v3) extends the family's oracle, which
+  dispatches on the checkpoint's encoder, and bumps the family's pin when the served variants'
+  dumps made at the new pin match the old pin's byte for byte; otherwise the model takes its own
+  requirements file and venv. A bump moves the row's import probe to a module only the new pin
+  has (`gigaam.language`), so `--venvs` rebuilds a venv made at the old pin instead of calling it
+  present. The oracle loads every checkpoint by its full name (`v3_e2e_rnnt`, `v4_rnnt`): a
+  package's short names move to its newest model between releases.
 - Write `benchmarks/asr/<family>_oracle.py` (precedents `gigaam_oracle.py`, `canary_qwen_bench.py`):
   CPU, fp32 activations, one `.npy` per stage under `asr_oracle/<family>/<clip>_<variant>/` in the
   model root (`tests/_model_tier.das`'s `asr_oracle_dir`) - mel, front, every layer, the encoder
