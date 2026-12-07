@@ -1177,7 +1177,7 @@ def render_assistant_(m : Model; var c : ChatSession; text : string; var out : a
     }
     note_opening(c, render_prompt(m, c, out, true, false).opening)
     render_think_replay(m, c, reasoning, out)
-    out |> push_from(encode_(m, text, false, false))
+    out |> push_from(encode_(m, replay_content_(c, text), false, false))
     consume_pending_(c)
     render_parts(m, c.close_parts, "", out)
     c.history |> push(Message(role = Role.assistant, content = text))
@@ -1207,6 +1207,9 @@ def private note_opening(var c : ChatSession; opening : int64) {
         c.first_opening = opening
     }
 }
+
+//! A replayed assistant turn's content as its template writes it: without its edge whitespace on a form that trims it
+def replay_content_(c : ChatSession; text : string) : string => c.tmpl.trim_replay ? strip(text) : text
 
 // The think block a replayed assistant turn carries under preserve_thinking: the template's empty-block form with the
 // turn's reasoning between its markers - inside the text the form keeps there (ChatML's "\n\n" splits around it), bare
@@ -1401,6 +1404,7 @@ def render_assistant_calls_(m : Model; var c : ChatSession; text : string; calls
     }
     note_opening(c, render_prompt(m, c, out, true, false).opening)
     render_think_replay(m, c, reasoning, out)
+    let body = replay_content_(c, text)
     c.last_call_names |> clear()
     c.last_call_names |> reserve(length(calls))
     var tcs : array<ToolCall>
@@ -1432,8 +1436,8 @@ def render_assistant_calls_(m : Model; var c : ChatSession; text : string; calls
         }
         close_turn = false   // the model turn stays open — the tool responses continue it
     } elif (mode == ToolMode.mistral) {
-        if (!empty(text)) {
-            bp |> push(chat_text(text))
+        if (!empty(body)) {
+            bp |> push(chat_text(body))
         }
         split_on_markers(m, mistral_calls_text(tcs), fixed_array("[TOOL_CALLS]"), bp)
     } elif (mode == ToolMode.llama_json) {
@@ -1444,13 +1448,13 @@ def render_assistant_calls_(m : Model; var c : ChatSession; text : string; calls
     } elif (mode == ToolMode.xml_function) {
         // the <function=NAME> blocks, two newlines under any content
         let blocks = xml_function_calls_text(tcs, c.tmpl.call_tight ? "" : "\n")
-        split_on_tool_markers(m, c, empty(text) || c.tmpl.call_tight ? "{text}{blocks}" : "{text}\n\n{blocks}", bp)
+        split_on_tool_markers(m, c, empty(body) || c.tmpl.call_tight ? "{body}{blocks}" : "{body}\n\n{blocks}", bp)
     } else {
         // hermes: marker-wrapped verbatim call JSONs, content alongside
         var parts : array<string>
         parts |> reserve(length(calls) + 1)
-        if (!empty(text)) {
-            parts |> push(text)
+        if (!empty(body)) {
+            parts |> push(body)
         }
         for (cj in calls) {
             parts |> push("{c.tmpl.tool_call_open}\n{cj}\n{c.tmpl.tool_call_close}")
@@ -1489,7 +1493,7 @@ def add_assistant_(m : Model; var c : ChatSession; text : string) {
     var pre : array<int64>
     render_prompt(m, c, pre)   // user turn + the assistant-open generation prompt
     eval_(m, c.session, pre)
-    let body <- encode_(m, text, false, false)
+    let body <- encode_(m, replay_content_(c, text), false, false)
     eval_(m, c.session, body)
     consume_pending_(c)
     var inscope close : array<int64>
