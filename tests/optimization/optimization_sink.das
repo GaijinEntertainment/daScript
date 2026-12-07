@@ -183,6 +183,51 @@ def target_forward_keep_annotated(a : int) : int {
     return tripled + 1
 }
 
+def private let_run_source(lets : int) : string {
+    return build_string() $(w) {
+        w |> write("options gen2\n[never_inline]\ndef chain(c : int) : int \{\n")
+        for (i in range(lets)) {
+            w |> write("    let a{i} = c * {i + 3}\n")
+        }
+        w |> write("    if (c > 5) \{\n        return 0")
+        for (i in range(lets)) {
+            w |> write(" + a{i}")
+        }
+        w |> write("\n    \}\n    return 0\n\}\n")
+        w |> write("[export]\ndef main \{\n    print(\"\{chain(7)\}\\n\")\n\}\n")
+    }
+}
+
+def private ladder_source(arms : int) : string {
+    return build_string() $(w) {
+        w |> write("options gen2\ndef f(x : int) : int \{\n")
+        w |> write("    var res = 0\n    let flag = x * 3 + 1\n    ")
+        for (i in range(arms)) {
+            w |> write("if (x == {i}) \{ res = {i} \} else \{ ")
+        }
+        w |> write("res = flag")
+        for (_ in range(arms)) {
+            w |> write(" \}")
+        }
+        w |> write("\n    return res\n\}\n")
+        w |> write("[export]\ndef main \{\n    print(\"\{f(100)\}\\n\")\n\}\n")
+    }
+}
+
+def private forward_run_source(lets : int) : string {
+    return build_string() $(w) {
+        w |> write("options gen2\n[never_inline]\ndef chain(c : int) : int \{\n")
+        for (i in range(lets)) {
+            w |> write("    let a{i} = c * {i + 3}\n")
+        }
+        w |> write("    return 0")
+        for (i in range(lets)) {
+            w |> write(" + a{i}")
+        }
+        w |> write("\n\}\n[export]\ndef main \{\n    print(\"\{chain(7)\}\\n\")\n\}\n")
+    }
+}
+
 def private built_inside_if(body, text : string) : bool {
     let at_if = find(body, "if (")
     return at_if >= 0 && find(body, text) > at_if
@@ -337,4 +382,16 @@ def test_forward_behavior(t : T?) {
     t |> equal(target_forward_keep_annotated(2), 7)
     t |> equal(target_forward_in_hint_function(2), 7)
     t |> equal(target_forward_in_nodiscard_function(2), 7)
+}
+
+[test(description = "the optimizer needs as many rounds for 24 locals in front of an `if`, a 24-arm else-if ladder and 24 locals read once by a `return` as for four: the sink and the forward move a whole run in one round")]
+def test_sink_rounds_do_not_grow(t : T?) {
+    t |> equal(optimizer_log_lines(t, "let_run_4", let_run_source(4), "OPTIMIZE "),
+        optimizer_log_lines(t, "let_run_24", let_run_source(24), "OPTIMIZE "),
+        "a run of locals in front of an `if`")
+    t |> equal(optimizer_log_lines(t, "ladder_4", ladder_source(4), "OPTIMIZE "),
+        optimizer_log_lines(t, "ladder_24", ladder_source(24), "OPTIMIZE "), "an else-if ladder")
+    t |> equal(optimizer_log_lines(t, "forward_run_4", forward_run_source(4), "OPTIMIZE "),
+        optimizer_log_lines(t, "forward_run_24", forward_run_source(24), "OPTIMIZE "),
+        "a run of locals read by a `return`")
 }
