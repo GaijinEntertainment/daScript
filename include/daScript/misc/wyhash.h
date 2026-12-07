@@ -29,8 +29,12 @@
 #include <stdint.h>
 #include <string.h>
 #if defined(_MSC_VER) && defined(DAS_ARCH_X64)
-  #include <intrin.h>
+  extern "C" unsigned __int64 _umul128(unsigned __int64, unsigned __int64, unsigned __int64*);
   #pragma intrinsic(_umul128)
+  #ifndef __clang__
+    extern "C" __int64 _mm_popcnt_u64(unsigned __int64);
+    #pragma intrinsic(_mm_popcnt_u64)
+  #endif
 #endif
 
 //likely and unlikely macros
