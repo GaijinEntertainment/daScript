@@ -632,6 +632,9 @@ let private CENSUS_NEVER_DISPATCHED <- [
     "metal_hc_mix_h",
     "metal_hc_stream_mean", "metal_ple_gate",
     "metal_ple_conv", "MetalDnGateSig",
+    // ... and the n-gram heads' gather on the device, the same
+    // carrier's: ngram_gather_gate in test_metal_misc_kernels.das
+    "metal_ngram_gather",
     // ... and the single row's fused seams (the mixer's opening and
     // up, the out projections' scatter, the routed combine's
     // scatter): the gemv_hcn / gemv_sg_lo / gemv_hc / combine_sh_hc

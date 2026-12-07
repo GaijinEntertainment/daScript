@@ -19,6 +19,7 @@ require dasllama/dasllama_gpu_tier   // the SEL_* landing layout the selection g
 require ?das_metal dasllama/dasllama_metal_kernels  // the decode elementwise/misc kernel set (Apple builds)
 require ?das_metal dasllama/dasllama_metal_common   // the pipeline globals the generated builders read
 require dasllama/dasllama_common   // bump_weights_epoch: the region and ring-slack drops; the layout shell's Model
+require dasllama/dasllama_arch_qwen4exp   // ngram_gather: the device gather's reference
 require ?das_metal dasllama/dasllama_kqformat   // kq_fmt_of_id - the token-table gather gates name their format
 require dasllama/dasllama_convert    // dequant_b32_plane_block - the per-32 gather gate's rows; dequant_kq_plane_sb - the drafter's codebook rows
 require ?das_metal dasllama/dasllama_metal_prefill  // metal_moe_kq_twin_pick + its knee knob - the K-quant MoE twins' pick cell
@@ -3515,6 +3516,198 @@ def private df_attn_gate(t : T?; var dev, queue; hs, nheads, grp, rows, w, pos0,
     }
 }
 
+//! one element of a table row by the format's own arithmetic, off the table's bytes: an IQ4_NL block's f16 d times its nibble's
+//! codebook value, or the sharded affine table's bf16 scale times its 4-bit code plus its bf16 bias
+def private ngram_oracle_elem(tab : array<uint8>; row, e, hd, shard : int64; a4g32 : bool) : float {
+    let g = e / 32l
+    let j = e % 32l
+    if (!a4g32) {
+        let kv = fixed_array<int>(-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113)
+        let bp = row * (hd / 32l) * 18l + g * 18l
+        let nib = int(tab[bp + 2l + j % 16l])
+        return float(kv[j < 16l ? nib & 15 : nib >> 4]) * f16_to_f32(uint(tab[bp]) | (uint(tab[bp + 1l]) << 8u))
+    }
+    let code_row = hd / 2l
+    let pair_row = hd / 16l
+    let sbase = (row / shard) * shard * (code_row + 2l * pair_row)
+    let lr = row % shard
+    let sp = sbase + shard * code_row + lr * pair_row + g * 2l
+    let bp = sp + shard * pair_row
+    let code = (int(tab[sbase + lr * code_row + g * 16l + j / 2l]) >> (int(j & 1l) * 4)) & 15
+    let scale = uint_bits_to_float((uint(tab[sp]) | (uint(tab[sp + 1l]) << 8u)) << 16u)
+    let bias = uint_bits_to_float((uint(tab[bp]) | (uint(tab[bp + 1l]) << 8u)) << 16u)
+    return scale * float(code) + bias
+}
+
+let private ORACLE_NO_ID = 0xffffffffu   //! a context slot with no token, as the oracle reads it: the kernel's `NGRAM_ID_NONE`
+
+//! the heads of the token at `own` of `stream` by plain arithmetic: each head's table row off the hash of the token and its
+//! predecessors - an EOS or a missing id cuts the context, itself and every older slot reading as EOS - then the row's elements
+def private ngram_oracle_row(m : Model; stream : array<uint>; own : int64; a4g32 : bool; var dst : array<float>; at : int64) {
+    let c = m.config
+    let per = c.ple_heads_per_ngram
+    let hd = c.ple_head_dim
+    let eos = uint(c.ple_eos_token)
+    for (h in range64((c.ple_ngram_size - 1l) * per)) {
+        var mixed = uint64(stream[own]) * m.ple_mult[0]
+        var cut = false
+        for (k in range64(1l, h / per + 2l)) {
+            let raw = stream[own - k]
+            cut = cut || raw == ORACLE_NO_ID || raw == eos
+            mixed ^= uint64(cut ? eos : raw) * m.ple_mult[k]
+        }
+        let row = int64(mixed % uint64(m.ple_head_vocab[h])) + m.ple_head_off[h]
+        for (e in range64(hd)) {
+            dst[at + h * hd + e] = ngram_oracle_elem(m.ngram_tab, row, e, hd, m.ngram_shard_rows, a4g32)
+        }
+    }
+}
+
+//! the device's n-gram gather against the plain-arithmetic oracle - which the engine's `ngram_gather` is held to as well - over a
+//! table of one form: eight rows of one batch behind a session window whose older id is missing, an EOS in the batch - so a row's own EOS, an EOS one back and an EOS two back, and the missing id two back;
+//! each row has its own context, or under `nhost` above 0 the rows are one token list split - its first `nhost` ids in the id
+//! buffer, the rest in the token buffer
+def private ngram_gather_gate(t : T?; var dev, queue; a4g32 : bool; nhost : int = 0; hd : int = 128) {
+    let tag = "ngram_gather {a4g32 ? "a4g32" : "iq4nl"} {nhost > 0 ? "one list" : "a context a row"} nhost={nhost} hd={hd}"
+    with_metal_cell(dev, queue) $(var mc : MetalCell) {
+        var err : string
+        let st = stamp_of(@@enc_ngram_gather_c)
+        var pso = mc |> keep_stamp(st, err)
+        return if (!pso_ok(t, tag, pso, err))
+        let NS = 3l
+        let PER = 8l
+        let HEADS = (NS - 1l) * PER
+        let HD = int64(hd)
+        let EOS = 7l
+        let SHARD = 64l
+        var inscope m = Model()
+        m.config.ple_ngram_size = NS
+        m.config.ple_heads_per_ngram = PER
+        m.config.ple_head_dim = HD
+        m.config.ple_eos_token = EOS
+        m.ple_mult <- [23703573157769ul, 20109073645365ul, 8052911324071ul]
+        var rows = 0l
+        for (h in range64(HEADS)) {
+            m.ple_head_off |> push(rows)
+            m.ple_head_vocab |> push(199l + 6l * h)
+            rows += 199l + 6l * h
+        }
+        rows = ((rows + SHARD - 1l) / SHARD) * SHARD
+        let groups = HD / 32l
+        m.ngram_rows = rows
+        m.ngram_type = a4g32 ? GGML_TYPE_NGRAM_A4G32 : GGML_TYPE_IQ4_NL
+        m.ngram_row_bytes = a4g32 ? HD / 2l + 4l * groups : 18l * groups
+        m.ngram_shard_rows = a4g32 ? SHARD : 0l
+        m.ngram_tab |> resize(rows * m.ngram_row_bytes)
+        var seed = 0x5eedu
+        for (b in m.ngram_tab) {
+            seed = seed * 1664525u + 1013904223u
+            b = uint8(seed >> 24u)
+        }
+        //! the scale halves hold finite values of mixed sign: the byte fill alone would land infinities and NaNs among them
+        if (a4g32) {
+            let code_row = HD / 2l
+            let pair_row = groups * 2l
+            for (sh in range64(rows / SHARD)) {
+                let pairs = sh * SHARD * (code_row + 2l * pair_row) + SHARD * code_row
+                for (i in range64(SHARD * pair_row)) {   //! the shard's scales, then its biases: a bf16 is a float's high half
+                    seed = seed * 1664525u + 1013904223u
+                    let w = float_bits_to_uint((float(seed >> 20u) - 2048.0) * 0.001) >> 16u
+                    m.ngram_tab[pairs + i * 2l] = uint8(w & 0xffu)
+                    m.ngram_tab[pairs + i * 2l + 1l] = uint8(w >> 8u)
+                }
+            }
+        } else {
+            for (blk in range64(rows * groups)) {
+                seed = seed * 1664525u + 1013904223u
+                let w = uint(f32_to_f16((float(seed >> 20u) - 2048.0) * 0.001))
+                m.ngram_tab[blk * 18l] = uint8(w & 0xffu)
+                m.ngram_tab[blk * 18l + 1l] = uint8(w >> 8u)
+            }
+        }
+        var inscope s = Session()
+        s.ple_prev <- [-1l, 5l]
+        let toks <- [11l, 900l, 4321l, EOS, 17l, 248000l, 3l, 3l]
+        let nr = long_length(toks)
+        t |> equal(nr, 8l, "{tag}: the batch is the eight rows the cell names")
+        t |> equal(NGRAM_ID_NONE, ORACLE_NO_ID, "{tag}: the oracle's missing id is the kernel's")
+        let TAIL = 64l   //! past the last head's row: the lanes of its last threadgroup past the row's end write nothing there
+        var inscope engine : array<float>
+        engine |> resize(nr * HEADS * HD)
+        var inscope ids : array<uint>
+        for (r in range64(nr)) {
+            unsafe {
+                ngram_gather(m, s, toks, r, addr(engine[r * HEADS * HD]))
+            }
+        }
+        //! the stream's tokens behind its window, oldest first, where -1 is none: the split list, or a row's NS ids cut from it
+        var inscope stream : array<uint>
+        for (w in s.ple_prev) {
+            stream |> push(w < 0l ? NGRAM_ID_NONE : uint(w))
+        }
+        for (tok in toks) {
+            stream |> push(uint(tok))
+        }
+        var inscope want : array<float>
+        want |> resize(nr * HEADS * HD + TAIL)
+        for (r in range64(nr)) {
+            ngram_oracle_row(m, stream, r + NS - 1l, a4g32, want, r * HEADS * HD)
+        }
+        var off_engine = 0
+        for (i in range64(nr * HEADS * HD)) {
+            off_engine += want[i] != engine[i] ? 1 : 0
+        }
+        t |> equal(off_engine, 0, "{tag}: the engine's gather is the oracle's bit for bit")
+        for (i in range64(nr * HEADS * HD, nr * HEADS * HD + TAIL)) {
+            want[i] = PAD_SENTINEL
+        }
+        var inscope toklist : array<uint>
+        if (nhost > 0) {
+            for (j in range(length(stream))) {
+                if (j < nhost) {
+                    ids |> push(stream[j])
+                } else {
+                    toklist |> push(stream[j])
+                }
+            }
+        } else {
+            for (r in range64(nr)) {
+                for (k in range64(NS)) {
+                    ids |> push(stream[r + k])
+                }
+            }
+        }
+        var inscope meta : array<uint64>
+        meta |> push_from(m.ple_mult)
+        for (v in m.ple_head_vocab) {
+            meta |> push(uint64(v))
+        }
+        for (o in m.ple_head_off) {
+            meta |> push(uint64(o))
+        }
+        var pa = NgramGatherArgs(nsize = uint(NS), nhost = uint(nhost), per = uint(PER), heads = uint(HEADS), hd = uint(HD), eos = uint(EOS),
+            form = a4g32 ? NGRAM_FORM_A4G32 : NGRAM_FORM_IQ4NL, shard_rows = uint(SHARD))
+        let bids = mc |> in_plain(ids)
+        let btok = nhost > 0 ? mc |> in_plain(toklist) : bids   //! unsplit, the token buffer is never read: any buffer binds
+        let bmeta = mc |> in_plain(meta)
+        let btab = mc |> in_plain(m.ngram_tab)
+        let bemb = mc |> out_words(int(nr * HEADS * HD + TAIL), PAD_SENTINEL)
+        let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
+            stamp_run(st, pso) {
+                invoke(st.enc, enc, mc.buf[bids], 0ul, mc.buf[bmeta], 0ul, mc.buf[btab], mc.buf[bemb], 0ul, pa, mc.buf[btok], 0ul, (HD + 63l) / 64l, nr * HEADS)
+            }
+        }
+        return if (!ran)
+        //! control: the rows the cuts reach differ from their uncut neighbours' - row 0 and row 1 share no head row by the hash alone
+        var same01 = 0
+        for (i in range64(HEADS * HD)) {
+            same01 += want[i] == want[HEADS * HD + i] ? 1 : 0
+        }
+        t |> success(same01 * 2 < int(HEADS * HD), "{tag}: control - two rows' gathers differ ({same01} of {HEADS * HD} elements equal)")
+        check_buf(t, tag, mc.buf[bemb], want, BAR_BITS, Shape(row_width = int(HD)))
+    }
+}
+
 [test(description = "The Metal decode and tower elementwise corpus - argmax and draft top-k, accept and draw, embed gathers, add-rms and norms, activations, im2col, whisper-decoder, hyper-connection mixer and PLE kernels - matches direct CPU oracles on served and tail shapes.")]
 def test_metal_misc_kernels(t : T?) {
     t |> run("decode elementwise/misc kernels == direct CPU oracles") @(t : T?) {
@@ -3757,6 +3950,14 @@ def test_metal_misc_kernels(t : T?) {
                 ple_conv_gate(t, dev, queue, 100, 3, 4, 3, 10, 12, 1, false)    // %64 tail, the first wrap
                 ple_conv_gate(t, dev, queue, 100, 3, 4, 3, 10, 0, 14, true)     // the window form from position 0: taps before the sequence and inside the panel
                 ple_conv_gate(t, dev, queue, 100, 3, 4, 3, 10, 23, 6, true)     // a later window: taps in the ring (wrapped) and in the panel
+                ngram_gather_gate(t, dev, queue, false)
+                ngram_gather_gate(t, dev, queue, true)
+                ngram_gather_gate(t, dev, queue, false, 0, 160)   //! a head's row off the 64-lane threadgroup: the last one half live
+                ngram_gather_gate(t, dev, queue, true, 0, 160)
+                for (a4g32 in [false, true]) {   //! the list split after the window, and one token past it
+                    ngram_gather_gate(t, dev, queue, a4g32, 2)
+                    ngram_gather_gate(t, dev, queue, a4g32, 3)
+                }
                 mtl_toy_lens_gate(t, dev, queue, 1000)      // n%64 != 0 — the tail workgroup's guard
                 dispatch_align_gate(t, dev, queue)
             }

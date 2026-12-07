@@ -162,7 +162,7 @@ head's cat image on the device (`enc_embed_dev`), and after the join writes the 
 depth-1 step reads the draft back from there - and lands the draft row's K/V to the host cache as the slow draft's
 landing does; one commit, one join, no readback between the draft and the verify (`metal_mtp_chained_rounds` counts the
 rounds, the assistant's with them). The seat parks only where the round asks the pick alone (greedy, no chain cut) at
-depth 1, the table gathers on the device and no n-gram side input reads the host's tokens before the join; a parked
+depth 1, the table gathers on the device and the model has no n-gram side input (`ARCHITECTURE_GPU_MTP_ROUND.md#nextn-held-draft` holds that one's draft); a parked
 draft whose arena moved under the verify's acquire, or whose verify takes other than two rows, runs the slow draft
 first. A verify that refuses or whose command buffer failed drops the parked draft unrun. On the 0.8B the two-command
 round reads 0.93 of the one-command round at depth 1 (`debug-jit`), the host join between them the whole gap.

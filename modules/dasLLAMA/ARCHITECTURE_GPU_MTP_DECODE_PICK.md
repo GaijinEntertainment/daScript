@@ -59,6 +59,10 @@ The GPU argmax reproduces the CPU sampler's tie-break exactly: a lane keeps the 
 (strict `>`), and the cross-lane fold takes the lower index on a tie, so the lowest index wins - what lets
 the chain predict a bare-argmax sampler's pick bit for bit.
 
+**An n-gram side-input model chains where its heads gather on the device.** The chained step's gather takes the session's
+window as its host ids and the pick off the step's `btok` (`ARCHITECTURE_GPU_MTP_ROUND.md#ngram-device-gather`); where the
+host gathers, the heads are poked with the caller's token, so the step is encoded held and never chained.
+
 ### A sampled caller chains on the device's draw {#sampled-chain}
 
 **A sampled session chains like a greedy one when the device can draw its token.** The chained

@@ -6155,6 +6155,7 @@ def metal_decode_init : bool {   // nolint:STYLE038 — a flat compile_pso per k
     g_pso_hc_combine = compile_stamp(metal_hc_combine_msl, ok)
     g_pso_hc_stream_mean = compile_stamp(metal_hc_stream_mean_msl, ok)
     g_pso_ple_gate = compile_stamp(metal_ple_gate_msl, ok)
+    g_pso_ngram_gather = compile_stamp(metal_ngram_gather_msl, ok)
     g_pso_ple_conv = compile_stamp(metal_ple_conv_msl, ok)
     g_pso_dn_deint = compile_stamp(metal_dn_deint_msl, ok)
     g_pso_sigmul = compile_stamp(MetalSigmul_metal_ew2_msl, ok)
@@ -8880,7 +8881,7 @@ def metal_kernels_release {   // nolint:STYLE038 - flat one-release-per-PSO list
     metal_b32_release()
     release_handles(g_pso_dn_scan, g_pso_dn_step_fused, g_pso_dn_gate, g_pso_dn_gate_hx, g_pso_dn_deint, g_pso_sigmul, g_pso_sigmul_hx, g_mx4_vtab)
     release_handles(g_pso_dn_scan_h, g_pso_dn_prep)
-    release_handles(g_pso_dn_gate_sig, g_pso_hc_norm, g_pso_hc_lo, g_pso_hc_init, g_pso_cat2, g_pso_hc_mix, g_pso_hc_combine, g_pso_ple_gate, g_pso_ple_conv)
+    release_handles(g_pso_dn_gate_sig, g_pso_hc_norm, g_pso_hc_lo, g_pso_hc_init, g_pso_cat2, g_pso_hc_mix, g_pso_hc_combine, g_pso_ple_gate, g_pso_ple_conv, g_pso_ngram_gather)
     release_handles(g_pso_hc_stream_mean, g_pso_hc_mix_h)
     release_handles(g_pso_tw_rms, g_pso_tw_rope_tab, g_pso_tw_bias_gate, g_pso_tw_add_ln, g_pso_tw_add_rms, g_pso_tw_add_post_rms)
     release_handle(g_pso_tw_patch_im2col)
@@ -22775,6 +22776,85 @@ class MetalHcStreamMean : GkHcStreamMean {
 }
 
 // ===== the n-gram PLE side input (qwen4exp) =====
+
+let NGRAM_ID_NONE = 0xffffffffu   //! a context slot with no token: it reads as EOS and cuts every older slot
+let NGRAM_FORM_IQ4NL = 0u         //! the table's rows as IQ4_NL blocks of 32: an f16 d and sixteen nibble bytes
+let NGRAM_FORM_A4G32 = 1u         //! the sharded affine table: a shard's 4-bit codes, then its bf16 scales, then its biases, a pair a 32-group
+
+struct NgramGatherArgs {
+    nsize : uint        //! the ids of a row's context: its predecessors, the oldest first, then its own token
+    nhost : uint        //! 0: `ids` holds a context a row. Else the rows are one stream's consecutive tokens, the stream's first nhost ids in `ids` and the ids past them in `tok`
+    per : uint          //! the heads an n-gram order
+    heads : uint
+    hd : uint           //! the elements a head's row
+    eos : uint
+    form : uint
+    shard_rows : uint   //! the affine table's rows a shard
+}
+
+//! `ngram_gather` on the device: element e of head h of row r off the table row the row's context hashes to. `meta` holds the
+//! multipliers, then the heads' row counts, then their first rows; the products and the row's byte offset are 64-bit, a table
+//! passing 4 GB.
+[metal_dispatch(name = "enc_ngram_gather_c", pso = "g_pso_ngram_gather", tg = 64, grid = "tgs, rows", params = "tgs : int64, rows : int64"),
+    arch(at="../ARCHITECTURE_GPU_MTP_ROUND.md#ngram-device-gather")]
+class MetalNgramGather {
+    @ssbo @binding = 0 @off = "ioff" ids : array<uint>              //! the rows' context ids, `NGRAM_ID_NONE` where a slot has none
+    @ssbo @binding = 1 @off = "moff" meta : array<uint64>
+    @ssbo @binding = 2 @role = "weight" tab : array<uint8>
+    @ssbo @binding = 3 @role = "write" @off = "eoff" emb : array<float>   //! [rows x heads x hd] gathered rows out
+    @uniform @binding = 4 pa : NgramGatherArgs
+    @ssbo @binding = 5 @off = "toff" tok : array<uint>               //! the stream's ids past `nhost`: a step's own token list, which a pick on the device may have written
+
+    def ngram_byte(at : uint64) : uint => uint(tab[at])
+
+    def ngram_word(at : uint64) : uint => ngram_byte(at) | (ngram_byte(at + 1ul) << 8u)
+
+    [metal_kernel(name="metal_ngram_gather_msl")]
+    def metal_ngram_gather {
+        let e = gl_GlobalInvocationID.x
+        if (e >= pa.hd) {
+            return
+        }
+        let rh = gl_WorkGroupID.y
+        let r = rh / pa.heads
+        let h = rh % pa.heads
+        let order = h / pa.per + 2u
+        let split = pa.nhost != 0u
+        let own = (split ? r : r * pa.nsize) + pa.nsize - 1u   //! the row's own token: its place in the stream, or in its context
+        var mixed = uint64((split && own >= pa.nhost) ? tok[own - pa.nhost] : ids[own]) * meta[0]
+        var cut = false
+        var k = 1u
+        while (k < order) {
+            let at = own - k
+            let raw = (split && at >= pa.nhost) ? tok[at - pa.nhost] : ids[at]
+            cut = cut || raw == NGRAM_ID_NONE || raw == pa.eos
+            mixed ^= uint64(cut ? pa.eos : raw) * meta[k]
+            k++
+        }
+        let row = mixed % meta[pa.nsize + h] + meta[pa.nsize + pa.heads + h]
+        let g = uint64(e / KQ_B32_ELEMS_U)
+        let j = e % KQ_B32_ELEMS_U
+        let half = KQ_B32_ELEMS_U / 2u   //! a 32-group's nibble bytes: element j in byte j % half, the low nibble under half
+        var v = 0.0
+        if (pa.form == NGRAM_FORM_IQ4NL) {
+            let bb = KQ_B32_QWORDS * 4u + KQ_IQ4NL32_SBYTES   //! a block's disk bytes: its f16 d, then the nibble bytes
+            let bp = row * uint64((pa.hd / KQ_B32_ELEMS_U) * bb) + g * uint64(bb)
+            let nib = ngram_byte(bp + uint64(KQ_IQ4NL32_SBYTES + j % half))
+            v = iq4_lut(j < half ? (nib & 15u) : (nib >> 4u)) * unpackHalf2x16(ngram_word(bp)).x
+        } else {
+            let code_row = uint64(pa.hd / 2u)
+            let pair_row = uint64(pa.hd / 16u)
+            let sr = uint64(pa.shard_rows)
+            let lr = row % sr
+            let sbase = (row / sr) * sr * (code_row + 2ul * pair_row)
+            let sp = sbase + sr * code_row + lr * pair_row + g * 2ul
+            let code = (ngram_byte(sbase + lr * code_row + g * uint64(half) + uint64(j >> 1u)) >> ((j & 1u) * 4u)) & 15u
+            let bias_at = sp + sr * pair_row
+            v = gk_bf16_lo(ngram_word(sp)) * float(code) + gk_bf16_lo(ngram_word(bias_at))
+        }
+        emb[(rh * pa.hd) + e] = v
+    }
+}
 
 //! The side input's gate on the template both homes stamp (`GkPleGate`): the conv input row of row p into the window panel's
 //! row p (`direct`) or the ring's slot of position pos0 + p; the inverse norms `rsqrt`

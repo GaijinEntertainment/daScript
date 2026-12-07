@@ -142,7 +142,7 @@ tier, not the backend serving it. The roles:
   position-major; Vulkan's token commands gather each row off its id through one id plane (the
   one-row and N-row commands and the short-window peel), and only a prompt whose rows the host
   embeds (media) gathers its side rows on the host. qwen4exp's n-gram
-  side input splits the same way with no gate: the CPU pre-stack hook gathers the token's hashed heads (the 28 GB table stays host-side), the Metal decode projects, gates and convolves them (`ARCHITECTURE_GPU_MTP_DECODE.md#metal-layer-enc`).
+  side input splits the same way with no gate: the Metal decode gathers the token's hashed heads on the device off the mapped table (`ARCHITECTURE_GPU_MTP_ROUND.md#ngram-device-gather`) - the CPU pre-stack hook where it cannot -, then projects, gates and convolves them (`ARCHITECTURE_GPU_MTP_DECODE.md#metal-layer-enc`).
 - **Family-shared kernel classes live in `dasllama_metal_kernels`.** The `[metal_dispatch]` lens
   generates `enc_*` builders and MSL globals into the module the class COMPILES in, so co-location
   follows the class, never "the builder needs the driver module". Each builder has a

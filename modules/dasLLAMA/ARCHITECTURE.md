@@ -217,7 +217,7 @@ Each companion's sections are anchored by topic; a citation spells `<doc>.md#<an
   command - the select that reaches 512 experts two logits a thread, and the gemma-4 form both
   eras take.
 - `ARCHITECTURE_GPU_MTP.md` - the Metal speculative round over the batch driver's same-slab verify, and the box knob that sets the depth a round drafts.
-- `ARCHITECTURE_GPU_MTP_ROUND.md` - the round's two seams on the device: the verify encoded ahead of the pass's wait (`#verify-ahead`) and the n-gram commit as one stage (`#commit-one`).
+- `ARCHITECTURE_GPU_MTP_ROUND.md` - the round's two seams on the device: the verify encoded ahead of the pass's wait (`#verify-ahead`), the n-gram commit as one stage (`#commit-one`), the n-gram model's held NextN draft (`#nextn-held-draft`) and the n-gram heads' gather on the device (`#ngram-device-gather`).
 - `ARCHITECTURE_GPU_MTP_ACCEPT.md` - what a sampled stream's round does with its drafts on both homes: the three acceptances (`#mtp-accept-modes`), the sampler's seams, the drafter distribution a rejection round records, the DFlash2 drafter's drafts under each (`ARCHITECTURE_GPU_MTP_ACCEPT.md#dflash-sampled-drafts`), its rounds over a tick's streams (`#dflash-tick-rounds`), the drafter's draw temperature (`#nextn-draft-temp`), the hyper-connection stream-mean capture (`#dflash-hc-capture`), and the chain cut.
 - `ARCHITECTURE_GPU_KV_RING.md` - both homes' sliding-layer K/V ring: a sliding layer's mirror rows as a ring of its
   window and one command's rows (`ARCHITECTURE_GPU_KV_RING.md#kv-sliding-ring`).

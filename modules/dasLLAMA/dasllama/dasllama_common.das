@@ -3606,6 +3606,7 @@ struct Session {
     @scratch hc_inject_b : array<float>    // npos x hc
     // PLE n-gram side input (config.ple_layer >= 0): forward-only state like the deltanet's
     @pool ple_prev : array<int64>        // the last (ngram_size - 1) token ids, oldest first (-1 = none yet)
+    @exact_size ple_ids : array<int64>   //! decode: the step's context, oldest first - the window as the step found it, then its token
     @exact_size ple_conv_hist : array<float>   // the conv's history ring: (taps-1)*dilation + 1 rows of hc x dim
     ple_ring_device : bool         //! the ring's current rows sit in the resident driver's device slot, not here (the driver syncs them up before a token and down before a pass)
     ple_emb : array<float>         // decode: the gathered heads x head_dim row
@@ -3887,6 +3888,7 @@ def make_run_state(c : Config; kdt : KVDtype = KVDtype.f32; vdt : KVDtype = KVDt
         for (i in range64(c.ple_ngram_size - 1l)) {
             s.ple_prev[i] = -1l
         }
+        s.ple_ids |> reserve_resize(c.ple_ngram_size)
         s.ple_conv_hist |> reserve_resize(ple_hist_rows(c) * hc_dim(c))
         s.ple_emb |> resize(ple_in_dim(c))
         s.ple_key |> resize(hc_dim(c))

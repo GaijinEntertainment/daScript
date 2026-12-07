@@ -537,6 +537,7 @@ var g_pso_hc_mix_h : MetalComputePipeline?     //! ... storing the block input r
 var g_pso_hc_combine : MetalComputePipeline?   // ... the scatter of a block output into the streams
 var g_pso_hc_stream_mean : MetalComputePipeline?   //! ... the streams' plain mean: the layer output rows the block drafter reads
 var g_pso_ple_gate : MetalComputePipeline?     // the n-gram side input's per-stream gate + conv-input row
+var g_pso_ngram_gather : MetalComputePipeline? // the n-gram side input's hashed table rows
 var g_pso_ple_conv : MetalComputePipeline?     // ... its dilated causal conv + residual add
 var g_pso_sigmul : MetalComputePipeline?       // x ⊙ σ(g) — the gated-attention out-gate
 var g_pso_sigmul_hx : MetalComputePipeline?    //! the same storing the gated rows' f16 twin (the window's out projection reads it)

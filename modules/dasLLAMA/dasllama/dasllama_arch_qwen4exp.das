@@ -241,6 +241,11 @@ def private pre_stack_decode_qwen4exp(t : Model; var s : Session; token, pos : i
     hc_init_row(t, s.x, 0l, s.hc_res, 0l)
     var tok : int64[1]
     tok[0] = token
+    let nprev = long_length(s.ple_prev)
+    for (i in range64(nprev)) {
+        s.ple_ids[i] = s.ple_prev[i]
+    }
+    s.ple_ids[nprev] = token
     let ts_gather = prof_ticks()
     unsafe {
         let toks = temp_array(addr(tok[0]), 1l, type<int64>)

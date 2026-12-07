@@ -302,6 +302,9 @@ struct public MetalEnv {
     @clarg_doc = "The one-row hyper-connection mixer over an affine member's planes (mlx4b, mlx6b, mlx8b) runs as the fused pair - the down under the grouped norm with the inject rows, the up over silu(lo / hc) with the gated stream mean - on the member's fill; 0 keeps those sites on the staged chain (the norm, the down GEMV, silu, the up GEMV, the mean), a q8 pair keeps the fused pair either way (the A/B rail)."
     hc_fused_aff : bool = true
 
+    @clarg_doc = "The n-gram side input's table rows are gathered on the device: a decode step - the single row, the verify's rows, the batch's - pokes each row's context ids and one dispatch hashes them to the heads' rows and decodes those off the table in place, where the table is a plane of the mapped image in a form the kernel reads (IQ4_NL blocks, the sharded affine table); 0 keeps the host's gather and its copied rows (the A/B rail)."
+    ngram_dev : bool = true
+
     @clarg_doc = "The most rows a hyper-connection mixer site carries on the fused down - the down projection under the grouped norm with the inject rows, one dispatch over a grid of the rows; a site of more rows takes the eight-row form or the staged chain. 1 keeps the fused forms to the single row (the A/B rail)."
     hc_fused_rows : int = 2
 
