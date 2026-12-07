@@ -33,13 +33,10 @@ require jit
 // llvm_macro.das, llvm_jit_common.das, runtime helper ABI, default
 // target triple). Cache filenames fold this in, so a bump makes every
 // previously written DLL miss the cache on the next run and get GC'd.
-let public LLVM_JIT_CODEGEN_VERSION : uint64 = 0xEBul
+let public LLVM_JIT_CODEGEN_VERSION : uint64 = 0xECul
 
 let public JIT_FNV_PRIME : uint64 = 1099511628211ul
 
-// `options fast_math` stamps every FP op with VALUE-SAFE flags (reassoc|nsz|contract) before opt —
-// NON-bit-exact, default off, +8-10% e2e. nnan|ninf|arcp|afn are deliberately NOT stamped: engine
-// kernels make real infs; the arcp+ninf rcp div yields inf*0=NaN.
 var public g_jit_fast_math = false
 
 //! the wrapper of a JIT function nothing outside JIT code needs
