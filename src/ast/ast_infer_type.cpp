@@ -806,6 +806,7 @@ namespace das {
         returnCount = 0;
         canFoldResult = true;
         unsafeDepth = f->unsafeGenerator ? 1 : 0;
+        tryRecoverDepth = 0;
         consumeDepth = 0;
         func = f;
         func->hasReturn = false;
@@ -1108,7 +1109,17 @@ namespace das {
         if (func)
             func->hasUnsafe = true;
     }
-    // src/ast/ARCHITECTURE_INFER.md#generator-unsafe-block
+    // src/ast/ARCHITECTURE_GENERATORS.md#generator-unresumable-yield
+    void InferTypes::verifyNoYieldInFinallyBlock(Expression *body) {
+        if (func && func->generator && blocks.empty() && body && body->rtti_isBlock()) {
+            auto iblk = static_cast<ExprBlock *>(body);
+            if (!iblk->isClosure && !iblk->finalList.empty() && (iblk->getEvalFlags() & EvalFlags::yield)) {
+                error("can't yield inside a block with a finally section in a generator", "an await in an [async] function is a yield too",
+                      "move the yield out of the block", iblk->at, CompilationError::cant_yield_in_block_finally);
+            }
+        }
+    }
+    // src/ast/ARCHITECTURE_GENERATORS.md#generator-unsafe-block
     ExpressionPtr InferTypes::visit(ExprUnsafe *expr) {
         unsafeDepth--;
         if (func && func->generator && blocks.empty() && expr->body->rtti_isBlock()) {
@@ -1121,6 +1132,7 @@ namespace das {
                 return body;
             }
         }
+        verifyNoYieldInFinallyBlock(expr->body);
         // an expression-position wrapper (macro-made) carries its body's type; the
         // parser's statement-position `unsafe { }` wraps a statement block and stays untyped
         if (expr->body->type)
@@ -4044,6 +4056,7 @@ namespace das {
                 return nullptr;
             }
         }
+        verifyNoYieldInFinallyBlock(that);
         return Visitor::visitBlockExpression(block, that);
     }
     ExpressionPtr InferTypes::visit(ExprBlock *block) {
@@ -4985,6 +4998,7 @@ namespace das {
         }
         return Visitor::visit(expr);
     }
+    // src/ast/ARCHITECTURE_GENERATORS.md#generator-unresumable-yield
     ExpressionPtr InferTypes::visit(ExprYield *expr) {
         if (blocks.size()) {
             error("can't yield from inside the block", "", "",
@@ -4993,6 +5007,11 @@ namespace das {
             if (!func->generator) {
                 error("can't yield from non-generator", "", "",
                       expr->at, CompilationError::invalid_yield);
+                return Visitor::visit(expr);
+            }
+            if (tryRecoverDepth) {
+                error("can't yield inside try/recover in a generator", "an await in an [async] function is a yield too",
+                      "move the yield out of the try/recover", expr->at, CompilationError::cant_yield_in_try_recover);
                 return Visitor::visit(expr);
             }
             if (!expr->subexpr->type)
@@ -5353,7 +5372,12 @@ namespace das {
             moduleScope.push_back(mod);     // nullptr = poisoned scope, behaves as if absent
         }
     }
+    // src/ast/ARCHITECTURE_GENERATORS.md#generator-unresumable-yield
     ExpressionPtr InferTypes::visit(ExprWith *expr) {
+        const bool generatorRoot = !expr->isModuleWith() && expr->with->generated && expr->with->rtti_isVar() &&
+                                   static_cast<ExprVar *>(expr->with)->name == "__this";
+        if (!generatorRoot)
+            verifyNoYieldInFinallyBlock(expr->body);
         if (expr->isModuleWith()) {
             moduleScope.pop_back();
             if ((withModuleIsUnsafe || expr->moduleUnsafeByProject) && !expr->generated && !safeExpression(expr)) {
@@ -5361,6 +5385,11 @@ namespace das {
                       expr->at, CompilationError::unsafe_with_module);
             }
             with.pop_back();
+            if (func && func->generator && blocks.empty() && !program->getOptimize() && (expr->body->getEvalFlags() & EvalFlags::yield)) {
+                error("can't yield inside with (module " + expr->moduleName + ") in a generator with optimizations off",
+                      "an await in an [async] function is a yield too", "move the yield out of the with, or turn optimizations on",
+                      expr->at, CompilationError::cant_yield_in_module_with);
+            }
             return Visitor::visit(expr);
         }
         if (auto wT = expr->with->type) {
@@ -5395,6 +5424,16 @@ namespace das {
             }
         }
         with.pop_back();
+        if (!generatorRoot && func && func->generator && blocks.empty() && !scopes.empty() && expr->body->rtti_isBlock() &&
+            expr->with->type && !expr->with->type->isAutoOrAlias()) {
+            auto body = static_cast<ExprBlock *>(expr->body);
+            if (!body->isClosure && body->finalList.empty() && body->insideErrorCount == 0 && (body->getEvalFlags() & EvalFlags::yield)) {
+                body->isCollapseable = true;
+                scopes.back()->needCollapse = true;
+                reportAstChanged();
+                return body;
+            }
+        }
         return Visitor::visit(expr);
     }
     void InferTypes::resolveIntLoopHints(AnnotationArgumentList &args, const LineInfo &at) {

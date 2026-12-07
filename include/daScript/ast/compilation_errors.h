@@ -492,6 +492,9 @@ namespace das
     ,   cant_type                                                   =   30950    // 6 site(s)
     ,   cant_variant_field                                          =   30951    // 2 site(s)
     ,   cant_write                                                  =   30952    // 5 site(s)
+    ,   cant_yield_in_try_recover                                   =   30953
+    ,   cant_yield_in_block_finally                                 =   30954
+    ,   cant_yield_in_module_with                                   =   30955
 
 // unsafe_*
 

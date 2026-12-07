@@ -412,6 +412,9 @@ Can't tuple.
 Can't type.
 Can't variant field.
 Can't write.
+Can't yield inside a try or recover arm of a generator.
+Can't yield inside a nested generator block with a finally section.
+Can't yield inside a module with scope when optimizations are disabled.
 Unsafe address.
 Unsafe argument.
 Unsafe array safe index.

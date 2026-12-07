@@ -405,7 +405,94 @@ def test_for_finally_empty(t : T?) {
     checkSeq(t, gen, [])
 }
 
-[test(description = "a raw generator yields the right sequence through locals, refs, if/elif, while and for loops with break, continue, nesting and finally, and every range flavor")]
+[test(description = "yields after try/recover and non-yielding finalizers remain resumable")]
+def test_generator_yield_after_scopes(t : T?) {
+    var gen <- generator<int> {
+        var value = 0
+        try {
+            try {
+                value = 1
+            } recover {
+                value = 2
+            }
+        } recover {
+            value = 3
+        }
+        yield value
+        {
+            value = 4
+        } finally {
+            value ++
+        }
+        yield value
+        return false
+    }
+    checkSeq(t, gen, [1, 5])
+}
+
+[test(description = "a generator body finalizer leaves its yields resumable")]
+def test_generator_body_finally(t : T?) {
+    var gen <- generator<int> {
+        yield 1
+        yield 2
+        return false
+    } finally {
+        feint("generator finalized")
+    }
+    checkSeq(t, gen, [1, 2])
+}
+
+struct WithPair {
+    a : int
+    b : int
+}
+
+def test_with_in_while(t : T?) {
+    var gen <- generator<int> {
+        var p = WithPair(a = 1, b = 2)
+        var i = 0
+        while (i < 3) {
+            with (p) {
+                yield a + b * i
+            }
+            i ++
+        }
+        return false
+    }
+    checkSeq(t, gen, [1, 3, 5])
+}
+
+def test_with_in_if(t : T?) {
+    var gen <- generator<int> {
+        var p = WithPair(a = 1, b = 2)
+        var i = 0
+        while (i < 3) {
+            if (i != 1) {
+                with (p) {
+                    yield a + b * i
+                }
+            }
+            i ++
+        }
+        return false
+    }
+    checkSeq(t, gen, [1, 5])
+}
+
+def test_with_in_for(t : T?) {
+    var gen <- generator<int> {
+        var p = WithPair(a = 1, b = 2)
+        for (i in range(3)) {
+            with (p) {
+                yield a + b * i
+            }
+        }
+        return false
+    }
+    checkSeq(t, gen, [1, 3, 5])
+}
+
+[test(description = "generators resume through branches, loops, loop finalizers and with scopes")]
 def test_generators(t : T?) {
     t |> run("yield explicit values") @(t : T?) { test_yield(t); }
     t |> run("local variable in generator") @(t : T?) { test_local(t); }
@@ -430,6 +517,9 @@ def test_generators(t : T?) {
     t |> run("for over every range flavor") @(t : T?) { test_for_range_flavors(t); }
     t |> run("for over two ranges") @(t : T?) { test_for_two_ranges(t); }
     t |> run("for over range and iterator") @(t : T?) { test_for_range_and_iterator(t); }
+    t |> run("with inside a while in generator") @(t : T?) { test_with_in_while(t); }
+    t |> run("with inside an if in generator") @(t : T?) { test_with_in_if(t); }
+    t |> run("with inside a for in generator") @(t : T?) { test_with_in_for(t); }
 }
 
 // the inliner binds a block-literal argument to a local holder when

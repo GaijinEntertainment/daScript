@@ -27,6 +27,35 @@ def test_generator_yield_in_unsafe_block(t : T?) {
     t |> equal(sum, 6)
 }
 
+struct WithPair {
+    a : int
+    b : int
+}
+
+[test(description = "generators resume through with scopes outside and inside loops with optimizations off")]
+def test_generator_yield_in_with_block(t : T?) {
+    var gen <- generator<int> {
+        var p = WithPair(a = 1, b = 2)
+        with (p) {
+            yield a
+        }
+        for (i in range(2)) {
+            with (p) {
+                yield a + b * (i + 1)
+            }
+        }
+        return false
+    }
+    var got : array<int>
+    for (x in gen) {
+        got |> push(x)
+        if (length(got) > 3) {
+            break
+        }
+    }
+    t |> equal(got, [1, 3, 5])
+}
+
 enum KeywordNamed {
     short
     long
