@@ -5775,6 +5775,9 @@ def private metal_decode_env_announce {
     if (!g_env_metal.replay_unwaited) {
         to_log(LOG_WARNING, "dasLLAMA metal decode: DASLLAMA_METAL_REPLAY_UNWAITED=0 - a rejected round's recurrent replay is waited in the rollback seat\n")
     }
+    if (g_env_metal.rowgrid_rows != 2) {
+        to_log(LOG_WARNING, "dasLLAMA metal decode: DASLLAMA_METAL_ROWGRID_ROWS={g_env_metal.rowgrid_rows} - a deltanet layer's projections outside the fused chain share one row-grid dispatch at that many rows or fewer, 0 never (numerics move with the form)\n")
+    }
     if (!g_env_metal.replay_tape) {
         to_log(LOG_WARNING, "dasLLAMA metal decode: DASLLAMA_METAL_REPLAY_TAPE=0 - a rejected round's recurrent replay copies the tape slot back into the stage planes first\n")
     }
@@ -6348,15 +6351,19 @@ def metal_decode_init : bool {   // nolint:STYLE038 — a flat compile_pso per k
     g_pso_rg_mlx4_n = compile_stamp(MetalRowGridMlx4N_metal_rowgrid_aff_msl, ok)
     g_pso_rg_mlx4_a = compile_stamp(MetalRowGridMlx4A_metal_rowgrid_aff_msl, ok)
     g_pso_rg_mlx4_nx = compile_stamp(MetalRowGridMlx4NX_metal_rowgrid_aff_msl, ok)
+    g_pso_rg_mlx4_p = compile_stamp(MetalRowGridMlx4P_metal_rowgrid_aff_msl, ok)
     g_pso_rg_mlx8_n = compile_stamp(MetalRowGridMlx8N_metal_rowgrid_aff_msl, ok)
     g_pso_rg_mlx8_a = compile_stamp(MetalRowGridMlx8A_metal_rowgrid_aff_msl, ok)
     g_pso_rg_mlx8_nx = compile_stamp(MetalRowGridMlx8NX_metal_rowgrid_aff_msl, ok)
+    g_pso_rg_mlx8_p = compile_stamp(MetalRowGridMlx8P_metal_rowgrid_aff_msl, ok)
     g_pso_rg_mlx4b_n = compile_stamp(MetalRowGridMlx4bN_metal_rowgrid_aff_msl, ok)
     g_pso_rg_mlx4b_a = compile_stamp(MetalRowGridMlx4bA_metal_rowgrid_aff_msl, ok)
     g_pso_rg_mlx4b_nx = compile_stamp(MetalRowGridMlx4bNX_metal_rowgrid_aff_msl, ok)
+    g_pso_rg_mlx4b_p = compile_stamp(MetalRowGridMlx4bP_metal_rowgrid_aff_msl, ok)
     g_pso_rg_mlx8b_n = compile_stamp(MetalRowGridMlx8bN_metal_rowgrid_aff_msl, ok)
     g_pso_rg_mlx8b_a = compile_stamp(MetalRowGridMlx8bA_metal_rowgrid_aff_msl, ok)
     g_pso_rg_mlx8b_nx = compile_stamp(MetalRowGridMlx8bNX_metal_rowgrid_aff_msl, ok)
+    g_pso_rg_mlx8b_p = compile_stamp(MetalRowGridMlx8bP_metal_rowgrid_aff_msl, ok)
     g_pso_kq_mvb2_iq4xs = compile_stamp(MetalKqMvB2Iq4xs_metal_kq_mv_iq4_msl, ok)
     g_pso_kq_mvb4_iq4xs = compile_stamp(MetalKqMvB4Iq4xs_metal_kq_mv_iq4_msl, ok)
     g_pso_kq_mvb8_iq4xs = compile_stamp(MetalKqMvB8Iq4xs_metal_kq_mvb8_iq4_msl, ok)
@@ -6984,14 +6991,17 @@ let KQ_RG_FMTS = fixed_array(KqFmt.mlx4, KqFmt.mlx8, KqFmt.mlx4b, KqFmt.mlx8b)
 let KQ_RG_N_STEMS = "rg_mlx4_n rg_mlx8_n rg_mlx4b_n rg_mlx8b_n"
 let KQ_RG_A_STEMS = "rg_mlx4_a rg_mlx8_a rg_mlx4b_a rg_mlx8b_a"
 let KQ_RG_NX_STEMS = "rg_mlx4_nx rg_mlx8_nx rg_mlx4b_nx rg_mlx8b_nx"
+let KQ_RG_P_STEMS = "rg_mlx4_p rg_mlx8_p rg_mlx4b_p rg_mlx8b_p"
 let KQ_RG_ROWS_TG = 8l   //! the weight rows a row-grid threadgroup owns: two simdgroups of four
 
-//! the row-grid family serves a site: an affine member's plane over whole 64-groups, its stamps compiled
+//! the row-grid family serves a site: an affine member's plane over whole 64-groups, its stamps compiled - the fused chain's
+//! seam stamps, or under `plain` the stamp of a rows site outside the chain
 [arch(at="../ARCHITECTURE_GPU_QUANT_PLANES.md#metal-row-grid-gemv")]
-def kq_rowgrid_serves(fmt : KqFmt; n : int64) : bool {
+def kq_rowgrid_serves(fmt : KqFmt; n : int64; plain : bool = false) : bool {
     let a = find_index(KQ_RG_FMTS, fmt)
     return false if (a < 0 || n % (KQ_B32_ELEMS * kq_sgroup(fmt)) != 0l)
-    return fixed_array(g_pso_rg_mlx4_n, g_pso_rg_mlx8_n, g_pso_rg_mlx4b_n, g_pso_rg_mlx8b_n)[a] != null
+    return (plain ? fixed_array(g_pso_rg_mlx4_p, g_pso_rg_mlx8_p, g_pso_rg_mlx4b_p, g_pso_rg_mlx8b_p)[a]
+        : fixed_array(g_pso_rg_mlx4_n, g_pso_rg_mlx8_n, g_pso_rg_mlx4b_n, g_pso_rg_mlx8b_n)[a]) != null
 }
 
 //! the args and the grid's y: slot i's threadgroup rows ceil(rows_i / 8) in order, an absent slot's first one past any grid
@@ -7004,8 +7014,9 @@ def private kq_rowgrid_args(n : int64; eps : float; xr, r0, r1, r2 : int64; var 
         tg1 = r1 > 0l ? uint(t0) : 0xFFFFFFFF, tg2 = r2 > 0l ? uint(t0 + t1) : 0xFFFFFFFF)
 }
 
-//! `xr` x rows (`n` apart in `bx`) against `nseg` affine planes of one format, each row normed under `bnw` as it is read: slot
-//! i's rows for x row b into `by<i>` at its column, `segs[i].ys` floats a row. A builder's span params take every row's reach
+//! `xr` x rows (`n` apart in `bx`) against `nseg` affine planes of one format, each row normed under `bnw` as it is read - or,
+//! `bnw` null, as it stands (the plain stamp: a rows site outside the fused chain): slot i's rows for x row b into `by<i>` at
+//! its column, `segs[i].ys` floats a row. A builder's span params take every row's reach
 [arch(at="../ARCHITECTURE_GPU_QUANT_PLANES.md#metal-row-grid-gemv")]
 def enc_kq_rowgrid_norm(enc : MetalComputeEncoder?; segs : KqFatSeg[3]; nseg : int; bx : MetalBuffer?; n : int64; bnw : MetalBuffer?; eps : float;
                         by0, by1, by2 : MetalBuffer?; xr : int64) {
@@ -7019,13 +7030,23 @@ def enc_kq_rowgrid_norm(enc : MetalComputeEncoder?; segs : KqFatSeg[3]; nseg : i
     pb.ys1 = uint(segs[1].ys)
     pb.ys2 = uint(segs[2].ys)
     let back = xr - 1l
-    stamp_ladder(a, KQ_RG_N_STEMS) <| $() {
-        stamp_enc_c(enc, segs[0].bs, segs[0].soff, segs[0].bq, segs[0].qoff,
-            l1 ? segs[1].bs : null, segs[1].soff, l1 ? segs[1].bq : null, segs[1].qoff,
-            l2 ? segs[2].bs : null, segs[2].soff, l2 ? segs[2].bq : null, segs[2].qoff,
-            bx, by0, segs[0].yoff, by1, segs[1].yoff, by2, segs[2].yoff,
-            bnw, pb, xr, tgs, xr * n, back * segs[0].ys + segs[0].rows, l1 ? back * segs[1].ys + segs[1].rows : 0l,
-            l2 ? back * segs[2].ys + segs[2].rows : 0l)
+    let reach0 = back * segs[0].ys + segs[0].rows
+    let reach1 = l1 ? back * segs[1].ys + segs[1].rows : 0l
+    let reach2 = l2 ? back * segs[2].ys + segs[2].rows : 0l
+    if (bnw != null) {
+        stamp_ladder(a, KQ_RG_N_STEMS) <| $() {
+            stamp_enc_c(enc, segs[0].bs, segs[0].soff, segs[0].bq, segs[0].qoff,
+                l1 ? segs[1].bs : null, segs[1].soff, l1 ? segs[1].bq : null, segs[1].qoff,
+                l2 ? segs[2].bs : null, segs[2].soff, l2 ? segs[2].bq : null, segs[2].qoff,
+                bx, by0, segs[0].yoff, by1, segs[1].yoff, by2, segs[2].yoff, bnw, pb, xr, tgs, xr * n, reach0, reach1, reach2)
+        }
+    } else {
+        stamp_ladder(a, KQ_RG_P_STEMS) <| $() {
+            stamp_enc_c(enc, segs[0].bs, segs[0].soff, segs[0].bq, segs[0].qoff,
+                l1 ? segs[1].bs : null, segs[1].soff, l1 ? segs[1].bq : null, segs[1].qoff,
+                l2 ? segs[2].bs : null, segs[2].soff, l2 ? segs[2].bq : null, segs[2].qoff,
+                bx, by0, segs[0].yoff, by1, segs[1].yoff, by2, segs[2].yoff, pb, xr, tgs, xr * n, reach0, reach1, reach2)
+        }
     }
 }
 
@@ -8820,10 +8841,10 @@ def metal_kernels_release {   // nolint:STYLE038 - flat one-release-per-PSO list
     release_handles(g_pso_kq_fat_mlx8, g_pso_kq_fat_mlx8_n, g_pso_kq_fat_mlx8_a, g_pso_kq_fat_mlx8_nx)
     release_handles(g_pso_kq_fat_mlx4b, g_pso_kq_fat_mlx4b_n, g_pso_kq_fat_mlx4b_a, g_pso_kq_fat_mlx4b_nx)
     release_handles(g_pso_kq_fat_mlx8b, g_pso_kq_fat_mlx8b_n, g_pso_kq_fat_mlx8b_a, g_pso_kq_fat_mlx8b_nx)
-    release_handles(g_pso_rg_mlx4_n, g_pso_rg_mlx4_a, g_pso_rg_mlx4_nx)
-    release_handles(g_pso_rg_mlx8_n, g_pso_rg_mlx8_a, g_pso_rg_mlx8_nx)
-    release_handles(g_pso_rg_mlx4b_n, g_pso_rg_mlx4b_a, g_pso_rg_mlx4b_nx)
-    release_handles(g_pso_rg_mlx8b_n, g_pso_rg_mlx8b_a, g_pso_rg_mlx8b_nx)
+    release_handles(g_pso_rg_mlx4_n, g_pso_rg_mlx4_a, g_pso_rg_mlx4_nx, g_pso_rg_mlx4_p)
+    release_handles(g_pso_rg_mlx8_n, g_pso_rg_mlx8_a, g_pso_rg_mlx8_nx, g_pso_rg_mlx8_p)
+    release_handles(g_pso_rg_mlx4b_n, g_pso_rg_mlx4b_a, g_pso_rg_mlx4b_nx, g_pso_rg_mlx4b_p)
+    release_handles(g_pso_rg_mlx8b_n, g_pso_rg_mlx8b_a, g_pso_rg_mlx8b_nx, g_pso_rg_mlx8b_p)
     release_handles(g_pso_kq_mvb2h_nv4, g_pso_kq_mvb4h_nv4, g_pso_kq_mvb8h_nv4, g_pso_kq_fat_iq4xs, g_pso_kq_fat_iq4xs_n, g_pso_kq_fat_iq4xs_a, g_pso_kq_fat_iq4xs_nx)
     release_handles(g_pso_kq_mm_b40, g_pso_kq_k2, g_pso_kq_mvb2_k2, g_pso_kq_mvb4_k2, g_pso_kq_mvb8_k2, g_pso_kq_mm_b2)
     release_handles(g_pso_kq_tq2, g_pso_kq_tq1, g_pso_moe_kq_tq2, g_pso_moe_kq_tq1, g_pso_emb_kq_tq2, g_pso_emb_kq_tq1, g_pso_kq_mm_b22, g_pso_kq_mm_b21)
@@ -18161,6 +18182,16 @@ class template MetalRowGridAffT {
     }
 }
 
+//! the x rows as they stand, three planes, no seam, mlx4
+[metal_dispatch(name = "enc_rg_mlx4_p_c", pso = "g_pso_rg_mlx4_p", tg = 64, grid = "xr, tgs",
+    params = "xr : int64, tgs : int64, n : int64, rows0 : int64, rows1 : int64, rows2 : int64")]
+class MetalRowGridMlx4P : MetalRowGridAffT {
+    [metal_kernel]
+    def metal_rowgrid_aff {
+        rg_body()
+    }
+}
+
 //! x rows normed as they are read, three planes, mlx4
 [metal_dispatch(name = "enc_rg_mlx4_n_c", pso = "g_pso_rg_mlx4_n", tg = 64, grid = "xr, tgs",
     params = "xr : int64, tgs : int64, n : int64, rows0 : int64, rows1 : int64, rows2 : int64")]
@@ -18192,6 +18223,19 @@ class MetalRowGridMlx4NX : MetalRowGridAffT {
     override NORM = true
     override ACT = true
     override XN = true
+
+    [metal_kernel]
+    def metal_rowgrid_aff {
+        rg_body()
+    }
+}
+
+//! the x rows as they stand, three planes, no seam, mlx8
+[metal_dispatch(name = "enc_rg_mlx8_p_c", pso = "g_pso_rg_mlx8_p", tg = 64, grid = "xr, tgs",
+    params = "xr : int64, tgs : int64, n : int64, rows0 : int64, rows1 : int64, rows2 : int64")]
+class MetalRowGridMlx8P : MetalRowGridAffT {
+    override A8 = true
+    override QW = 8u
 
     [metal_kernel]
     def metal_rowgrid_aff {
@@ -18243,6 +18287,18 @@ class MetalRowGridMlx8NX : MetalRowGridAffT {
     }
 }
 
+//! the x rows as they stand, three planes, no seam, mlx4b
+[metal_dispatch(name = "enc_rg_mlx4b_p_c", pso = "g_pso_rg_mlx4b_p", tg = 64, grid = "xr, tgs",
+    params = "xr : int64, tgs : int64, n : int64, rows0 : int64, rows1 : int64, rows2 : int64")]
+class MetalRowGridMlx4bP : MetalRowGridAffT {
+    override BF = true
+
+    [metal_kernel]
+    def metal_rowgrid_aff {
+        rg_body()
+    }
+}
+
 //! x rows normed as they are read, three planes, mlx4b
 [metal_dispatch(name = "enc_rg_mlx4b_n_c", pso = "g_pso_rg_mlx4b_n", tg = 64, grid = "xr, tgs",
     params = "xr : int64, tgs : int64, n : int64, rows0 : int64, rows1 : int64, rows2 : int64")]
@@ -18277,6 +18333,20 @@ class MetalRowGridMlx4bNX : MetalRowGridAffT {
     override NORM = true
     override ACT = true
     override XN = true
+
+    [metal_kernel]
+    def metal_rowgrid_aff {
+        rg_body()
+    }
+}
+
+//! the x rows as they stand, three planes, no seam, mlx8b
+[metal_dispatch(name = "enc_rg_mlx8b_p_c", pso = "g_pso_rg_mlx8b_p", tg = 64, grid = "xr, tgs",
+    params = "xr : int64, tgs : int64, n : int64, rows0 : int64, rows1 : int64, rows2 : int64")]
+class MetalRowGridMlx8bP : MetalRowGridAffT {
+    override A8 = true
+    override QW = 8u
+    override BF = true
 
     [metal_kernel]
     def metal_rowgrid_aff {

@@ -1881,6 +1881,7 @@ def private kq_fat_gate(t : T?; var dev, queue; fam; n, d0, d1, d2 : int; sf, sn
 def private rg_n_stamp(f) => kq_form_ladder(f, "stamp_of", "enc_rg_%_n_c", "b32")
 def private rg_a_stamp(f) => kq_form_ladder(f, "stamp_of", "enc_rg_%_a_c", "b32")
 def private rg_nx_stamp(f) => kq_form_ladder(f, "stamp_of", "enc_rg_%_nx_c", "b32")
+def private rg_p_stamp(f) => kq_form_ladder(f, "stamp_of", "enc_rg_%_p_c", "b32")
 
 //! the row's rms norm under the weights `nw` in double: `nw * (x / sqrt(mean(x^2) + eps))`, a row of `xr` rows of `n`
 def private rms_rows_cpu(x, nw : array<float>; n, xr : int; eps : float) : array<float> {
@@ -1900,8 +1901,8 @@ def private rms_rows_cpu(x, nw : array<float>; n, xr : int; eps : float) : array
 
 //! An affine member's row-grid stamps over `xr` x rows against the dot in double (each within 2e-4 of its envelope, a row's
 //! floats past its outputs left at the fill): three planes over rows normed as they are read, at each slot's own y stride;
-//! the gate/up act with the normed rows stored; and the add stamp landing onto y in place. The x rows differ in every
-//! element and in their norm, so a row read as another shows
+//! the gate/up act with the normed rows stored; the add stamp landing onto y in place; and the plain stamp's three planes
+//! over the rows as they stand. The x rows differ in every element and in their norm, so a row read as another shows
 def private kq_rowgrid_gate(t : T?; var dev, queue; fmt : KqFmt; n, d0, d1, d2, xr : int) {
     let tag = "row grid {fmt} n={n} d={d0},{d1},{d2} x rows={xr}"
     let fam = FatAff(fmt = fmt)
@@ -1914,6 +1915,9 @@ def private kq_rowgrid_gate(t : T?; var dev, queue; fmt : KqFmt; n, d0, d1, d2, 
         return if (!pso_ok(t, tag, pa_, err))
         var px = mc |> keep_stamp(sx, err)
         return if (!pso_ok(t, tag, px, err))
+        let sp = rg_p_stamp(fmt)
+        var pp = mc |> keep_stamp(sp, err)
+        return if (!pso_ok(t, tag, pp, err))
         let ds = fixed_array(d0, d1, d2, d0)   //! the fourth plane: the act dispatch's up rows
         var ks, kq : array<int>
         var inscope ws : array<array<float>>
@@ -1931,11 +1935,12 @@ def private kq_rowgrid_gate(t : T?; var dev, queue; fmt : KqFmt; n, d0, d1, d2, 
         let bx = mc |> in_(xv)
         let bnw = mc |> in_(nw)
         var segs : KqFatSeg[3]
-        var yn : array<int>
+        var yn, yp : array<int>
         for (p in range(3)) {
             segs[p] = fat_seg(mc, fmt, ks[p], kq[p], 0ul, ds[p], 0)
             segs[p].ys = int64(ds[p] + 3)
             yn |> push(mc |> out_words(xr * (ds[p] + 3), -1000.0))
+            yp |> push(mc |> out_words(xr * (ds[p] + 3), -1000.0))
         }
         var sega = segs[0]
         var segu = fat_seg(mc, fmt, ks[3], kq[3], 0ul, d0, 0)
@@ -1953,6 +1958,9 @@ def private kq_rowgrid_gate(t : T?; var dev, queue; fmt : KqFmt; n, d0, d1, d2, 
             }
             stamp_run(sx, px) {
                 enc_kq_rowgrid_act(enc, sega, segu, mc.buf[bx], int64(n), mc.buf[bnw], FAT_EPS, mc.buf[bxn], mc.buf[bh], int64(xr))
+            }
+            stamp_run(sp, pp) {
+                enc_kq_rowgrid_norm(enc, segs, 3, mc.buf[bx], int64(n), null, 0.0, mc.buf[yp[0]], mc.buf[yp[1]], mc.buf[yp[2]], int64(xr))
             }
         }
         return if (!ran)
@@ -1991,6 +1999,16 @@ def private kq_rowgrid_gate(t : T?; var dev, queue; fmt : KqFmt; n, d0, d1, d2, 
         var inscope sraw <- strided_ref(raw, d0, ys0, xr, 0.0)
         var inscope want_add <- [for (v, b in sraw.want, res); b + v]
         check_buf(t, "{tag} add in place", mc.buf[bres], want_add, env_bar(2e-4, sraw.env), Shape(row_width = ys0), sraw.env)
+        //! the plain stamp: each plane's dot over the raw x rows, the floats past a row's outputs left at the fill
+        for (p in range(3)) {
+            var inscope rawp <- dense_ref_env(xr, n, ds[p], xv) $(r; var wrow) {
+                for (c in range(n)) {
+                    wrow[c] = ws[p][r * n + c]
+                }
+            }
+            var inscope sp_ref <- strided_ref(rawp, ds[p], ds[p] + 3, xr, -1000.0)
+            check_buf(t, "{tag} plain slot {p}", mc.buf[yp[p]], sp_ref.want, env_bar(2e-4, sp_ref.env), Shape(row_width = ds[p] + 3), sp_ref.env)
+        }
         delete act
     }
 }

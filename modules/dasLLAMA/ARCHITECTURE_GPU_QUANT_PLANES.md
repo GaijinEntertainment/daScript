@@ -122,6 +122,12 @@ slot's rows for x row b land `KqFatSeg.ys` floats apart. `kq_rowgrid_serves` adm
 whole 64-groups. The two-row verify's chain that takes the family is
 `ARCHITECTURE_GPU_MTP_DECODE.md#metal-fat-chain`.
 
+**A fourth stamp, `P`, carries no seam: up to three planes of one format over the rows as they stand, each slot into its
+own y** (`enc_kq_rowgrid_norm` with no norm row, `kq_rowgrid_serves` under `plain`). A deltanet layer's projections outside the
+fused chain take it at `DASLLAMA_METAL_ROWGRID_ROWS` rows or fewer (2): qkv, z and beta - or [beta | alpha] - are one
+dispatch, each x row read once for the three (`enc_dn_proj_rows`). The stamp is taken for the planes it groups: a single
+plane keeps the shared-decode form.
+
 ### The per-32 small-batch form {#metal-b32-small-batch}
 
 A per-32 dense plane serves two to eight x rows - a batched decode step, the verify, a prefill window

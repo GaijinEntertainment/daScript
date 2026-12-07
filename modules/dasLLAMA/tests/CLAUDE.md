@@ -1151,10 +1151,10 @@ the rows and twin bit for bit, the table the twin's halves in the prep's slot la
 untouched, the plain twin's order the control the table must miss; its device pair arms (`attn_qk_mm_gate` with `pair_mt`, `attn_dev_pair_gate`) run both
 tile heights at a head of 96 too - QK's reduction width is the head, AV's 64-wide tiles plus the
 32-column tail stamp - and the misc file's `embed_kq_gate` the token-table gather of every K-quant format the Metal tier serves (three rows off the engine's own plane-row dequant, bit for bit), `embed_b32_gate` the per-32 gather (q51, iq4nl32, q4032, q5032, and q20 and q10 at whole scale groups; three rows against `dequant_b32_plane_block`, bit for bit, at 96 wide and at 2048 wide past a whole other table's blocks - an untied table's offset - and at 96 and 288 wide off the 16-byte grid, bound on the grid below as `enc_embed_table` binds it, the blocks past the bind asserted and both binds asserted on 16 bytes) and `embed_f32_gate` the greedy chain's fp32-table gather (the
-row gather at one row under the embed scale) at a 96-wide row and past a lead of foreign floats. The gemv file's `kq_rowgrid_gate` holds the row-grid family's three stamps of each affine member (mlx4, mlx8, mlx4b, mlx8b)
+row gather at one row under the embed scale) at a 96-wide row and past a lead of foreign floats. The gemv file's `kq_rowgrid_gate` holds the row-grid family's four stamps of each affine member (mlx4, mlx8, mlx4b, mlx8b)
 over one, two and three x rows to the dot in double, each within 2e-4 of its envelope: three planes over rows normed as they
 are read, at each slot's own y stride with the floats past a row's outputs at the fill; the gate/up act and the stored normed
-rows; and the add stamp landing onto y in place - at K 2048, 1088 (a lane's last sweep partial) and 4096, row tails past the
+rows; the add stamp landing onto y in place; and the plain stamp's three planes over the rows as they stand - at K 2048, 1088 (a lane's last sweep partial) and 4096, row tails past the
 eight-row threadgroup, the first two x rows' outputs asserted to differ. The gemv file's
 small-batch cells run every superblock format's eight-column form at 9 and 16 rows too - two column groups in one
 dispatch over an x of the live rows alone - and every kernel cell of the iq4 family carries the iq3s4 stamps (format 35:

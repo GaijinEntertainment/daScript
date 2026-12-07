@@ -635,6 +635,12 @@ let private CENSUS_NEVER_DISPATCHED <- [
     // ... and the n-gram heads' gather on the device, the same
     // carrier's: ngram_gather_gate in test_metal_misc_kernels.das
     "metal_ngram_gather",
+    // ... and the row-grid family's plain stamps: they serve a
+    // few-row deltanet layer outside the fused chain over affine
+    // planes, which only a hyper-connection trunk's MLX pack has -
+    // a large-tier carrier no cell of the run loads. Their coverage
+    // is kq_rowgrid_gate's plain stamp in test_metal_gemv_kernels.das
+    "MetalRowGridMlx4P", "MetalRowGridMlx8P", "MetalRowGridMlx4bP", "MetalRowGridMlx8bP",
     // ... and the single row's fused seams (the mixer's opening and
     // up, the out projections' scatter, the routed combine's
     // scatter): the gemv_hcn / gemv_sg_lo / gemv_hc / combine_sh_hc
