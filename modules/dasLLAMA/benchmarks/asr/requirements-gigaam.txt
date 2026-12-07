@@ -16,7 +16,7 @@ flatbuffers==25.12.19
 frozenlist==1.8.0
 fsspec==2026.7.0
 gguf==0.19.0
-gigaam @ git+https://github.com/salute-developers/GigaAM@7447938d791c4f3e643386ee22c33777004293a5
+gigaam @ git+https://github.com/salute-developers/GigaAM@e9bbf2e773eedd217c6f0d3b89b9728c41332b7d
 h11==0.16.0
 hf-xet==1.7.0
 httpcore2==2.16.0
