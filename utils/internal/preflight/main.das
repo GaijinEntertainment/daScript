@@ -692,7 +692,7 @@ def gate_ast_verify(ctx : PreflightCtx) : GateResult {
     }
     if (empty(files)) {
         return GateResult(name = "ast-verify", status = GateStatus.Skip, seconds = seconds_since(t0),
-            detail = "no .das files changed vs {ctx.base}")
+            detail = ast_verify_empty_detail(length(ctx.changed_das), ctx.base))
     }
     files |> push("tests/linq/test_linq_fold.das")
     // each item is a whole-engine compile under the verifier (2-3x a plain compile, hundreds of MB),
