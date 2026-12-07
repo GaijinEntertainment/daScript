@@ -11,6 +11,7 @@ require dasllama/dasllama_plane
 require daslib/jobque_boost
 require _attn_oracle
 require _compares   // nan_wide_diff: the running largest differences' term
+require _kernel_oracles   // attention_bidir_ref: the double attention the span form is held to
 require daslib/f16_cvt   // the binary16 round-trip the geglu table property checks
 require dasllama/dasllama_tower_image   // tower_bake_block, tower_block_current: a flavored mint's device block
 require dasllama/dasllama_gpu_tier   // with_cpu_home_, gpu_want_auto: the one CPU-home scope
@@ -343,6 +344,398 @@ def test_attention_bidir(t : T?) {
         }
         t |> success(length(hp) >= int(4l * tt * d), "hp scratch grown by the core")
     }
+}
+
+//! the dense [tt][w] doubles of the columns at span `s` of `a`
+def private span_rows_d(a : array<float>; s : RowSpan; tt, w : int64) : array<double> =>
+    <- [for (i in range64(tt * w)); double(a[(i / w) * s.stride + s.col + i % w])]
+
+//! the dense [tt][w] floats of the columns at span `s` of `a`
+def private span_rows(a : array<float>; s : RowSpan; tt, w : int64) : array<float> =>
+    <- [for (i in range64(tt * w)); a[(i / w) * s.stride + s.col + i % w]]
+
+//! the elements of `a`'s `tt` rows outside span `s` (`w` columns from its col) that are not `kept`
+def private off_span(a : array<float>; s : RowSpan; tt, w : int64; kept : float) : int {
+    var bad = 0
+    for (r in range64(tt)) {
+        for (c in range64(s.stride)) {
+            if ((c < s.col || c >= s.col + w) && a[r * s.stride + c] != kept) {
+                bad++
+            }
+        }
+    }
+    return bad
+}
+
+[test(description = "`attention_bidir_rows` over a packed [q | k] row and a [v | gate_in | gate_out] row - 3 heads of 32 over 131 rows, two query blocks, the head columns 96 wide against row strides of 192, 288 and an output span of 96 at column 3 of 101 - lands within 2e-5 of the double oracle at scale hs^-0.5, leaves every output column outside its span as it was, and is bit for bit `attention_bidir` over dense copies of the same operands; k read at the q columns misses the bar (the control)")]
+def test_attention_bidir_rows(t : T?) {
+    let tt = 131l
+    let nh = 3l
+    let hs = 32l
+    let w = nh * hs
+    let qs = RowSpan(col = 0l, stride = 2l * w)
+    let ks = RowSpan(col = w, stride = 2l * w)
+    let vs = RowSpan(col = 0l, stride = 3l * w)
+    let os = RowSpan(col = 3l, stride = w + 5l)
+    let scale = 1.0 / sqrt(float(hs))
+    var inscope qk <- row_fill(int(tt * qs.stride), 7, 3, 0.025, 1.2, 97)
+    var inscope vg <- row_fill(int(tt * vs.stride), 5, 11, 0.02, 0.97, 89)
+    var inscope out <- plane_of(int(tt * os.stride), POISON)
+    var inscope wrong <- plane_of(int(tt * os.stride), POISON)
+    var inscope dense : array<float>
+    dense |> resize(tt * w)
+    var inscope qd <- span_rows(qk, qs, tt, w)
+    var inscope kd <- span_rows(qk, ks, tt, w)
+    var inscope vd <- span_rows(vg, vs, tt, w)
+    var hp, att : array<float>
+    with_dasllama_jobque_() {
+        attention_bidir_rows(out, os, qk, qs, qk, ks, vg, vs, hp, att, tt, nh, hs, scale)
+        attention_bidir(dense, qd, kd, vd, hp, att, tt, w, nh, scale)
+        attention_bidir_rows(wrong, os, qk, qs, qk, qs, vg, vs, hp, att, tt, nh, hs, scale)
+    }
+    var inscope want <- attention_bidir_ref(span_rows_d(qk, qs, tt, w), span_rows_d(qk, ks, tt, w), span_rows_d(vg, vs, tt, w), tt, w, nh)
+    var inscope got <- span_rows(out, os, tt, w)
+    let bar = Bar(rel = 2e-5)   //! f32 score and value GEMMs over 32 and 131 terms of O(1), the f32 softmax
+    check(t, "the spans against the double oracle", got, want, bar, Shape(row_width = int(w), head_width = int(hs)))
+    t |> equal(off_span(out, os, tt, w, POISON), 0, "every output column outside the span keeps its value")
+    check_exact(t, "the spans against attention_bidir over dense copies", got, dense)
+    var inscope missed <- span_rows(wrong, os, tt, w)
+    check_exceeds(t, "the control: k read at the q columns", missed, want, bar)
+    delete hp
+    delete att
+}
+
+[test(description = "`rope_norm_tab_rows` rotates adjacent pairs of a packed [q | k] row - 6 heads of 32 over 9 rows, tables from `build_rope_tabs` at base 10000 - within 5e-6 of an fp64 rotation, row 0 exactly as it was, and bit for bit the per-position `rope_scaled` leaf; `rope_neox_tab_rows` stays bit for bit the per-position `rope_scaled_neox` leaf; tables one position on miss the bar (the control)")]
+def test_rope_norm_tab_rows(t : T?) {
+    let npos = 9l
+    let nh = 6l
+    let hs = 32l
+    let d = nh * hs
+    let no_ff : array<float>
+    var cos_t, sin_t, cos_on, sin_on : array<float>
+    build_rope_tabs(cos_t, sin_t, 10000.0, 1.0, 1.0, no_ff, false, 0l, npos, hs)
+    build_rope_tabs(cos_on, sin_on, 10000.0, 1.0, 1.0, no_ff, false, 1l, npos, hs)
+    var inscope src <- row_fill(int(npos * d), 13, 5, 0.03, 1.4, 101)
+    var inscope v := src
+    var inscope on := src
+    var inscope neox := src
+    with_dasllama_jobque_() {
+        rope_norm_tab_rows(v, npos, nh, hs, cos_t, sin_t)
+        rope_norm_tab_rows(on, npos, nh, hs, cos_on, sin_on)
+        rope_neox_tab_rows(neox, npos, nh, hs, cos_t, sin_t)
+    }
+    var inscope want : array<double>
+    want |> resize(npos * d)
+    for (r in range64(npos)) {
+        for (h in range64(nh)) {
+            for (j in range64(hs / 2l)) {
+                let ang = double(r) / pow(10000.0lf, double(2l * j) / double(hs))
+                let at = r * d + h * hs + 2l * j
+                let (x0, x1) = (double(src[at]), double(src[at + 1l]))
+                want[at] = x0 * cos(ang) - x1 * sin(ang)
+                want[at + 1l] = x0 * sin(ang) + x1 * cos(ang)
+            }
+        }
+    }
+    let bar = Bar(rel = 5e-6)   //! the f32 angle's rounding at positions under 9 plus an f32 sin/cos ulp
+    check(t, "adjacent pairs against the fp64 rotation", v, want, bar, Shape(row_width = int(d), head_width = int(hs)))
+    var inscope row0 <- [for (i in range64(d)); v[i]]
+    check_exact(t, "row 0 at position 0 is the input", row0, [for (i in range64(d)); src[i]])
+    var inscope leaf := src
+    var inscope leaf_neox := src
+    for (r in range64(npos)) {
+        unsafe {
+            rope_scaled(addr(leaf[r * d]), r, hs, d, 10000.0, 1.0, false, null)
+            rope_scaled_neox(addr(leaf_neox[r * d]), r, hs, d, 10000.0, 1.0, false, null)
+        }
+    }
+    check_exact(t, "the interleaved rows against the per-position leaf", v, leaf)
+    check_exact(t, "the NEOX rows against the per-position leaf", neox, leaf_neox)
+    check_exceeds(t, "the control: tables one position on", on, want, bar)
+}
+
+//! the 3x3 im2col of `k` by its definition: the image zero-padded on each side, then every 3x3 window at the stride - rows
+//! [oh*ow], column (ic*3 + kh)*3 + kw
+def private im2col_k3_ref(x : array<float>; iw, ih, cin : int64; k : K3Conv) : array<float> {
+    let (pw, ph) = (iw + k.left + k.right, ih + k.top + k.bottom)
+    var inscope padded : array<float>
+    padded |> resize(pw * ph * cin)
+    for (iy in range64(ih)) {
+        for (ix in range64(iw)) {
+            for (c in range64(cin)) {
+                padded[((iy + k.top) * pw + ix + k.left) * cin + c] = x[(iy * iw + ix) * cin + c]
+            }
+        }
+    }
+    let (ow, oh) = ((pw - 3l) / k.stride + 1l, (ph - 3l) / k.stride + 1l)
+    var col : array<float>
+    col |> resize(oh * ow * cin * 9l)
+    for (oy in range64(oh)) {
+        for (ox in range64(ow)) {
+            for (c in range64(cin)) {
+                for (kh in range64(3l)) {
+                    for (kw in range64(3l)) {
+                        col[(oy * ow + ox) * cin * 9l + (c * 3l + kh) * 3l + kw] = padded[((oy * k.stride + kh) * pw + ox * k.stride + kw) * cin + c]
+                    }
+                }
+            }
+        }
+    }
+    return <- col
+}
+
+//! `n` input floats whose values name their own element and never sit at zero, the pads' value
+def private coord_rows(n : int64) : array<float> => <- [for (i in range64(n)); 1.0 + 0.5 * float(i)]
+
+//! `im2col_k3` of `k` over `x` [ih][iw][cin]
+def private im2col_k3_of(x : array<float>; iw, ih, cin : int64; k : K3Conv) : array<float> {
+    var col : array<float>
+    col |> resize(conv_k3_out_h(k, ih) * conv_k3_out_w(k, iw) * cin * 9l)
+    with_dasllama_jobque_() {
+        unsafe {
+            im2col_k3(addr(col[0]), addr<float const?>(x[0]), iw, ih, cin, k)
+        }
+    }
+    return <- col
+}
+
+[test(description = "`conv_k3_out` sizes the Zapformer front - 64 mel bins to 64 at stride 1 padded 1 / 1, to 31 and 15 at stride 2 unpadded, 7 frames to 7 padded 2 before, to 4 at stride 2 padded 1 / 1 - and `conv_s2_out` stays (l - 1) / 2 + 1; `im2col_k3` is bit for bit an explicitly zero-padded window walk at the causal pads, the stride-2 time-only pads, a one-sided stride-2 pad and `K3_S2_P1` through `im2col_k3s2p1`; the causal case cut with symmetric time pads misses (the control)")]
+def test_im2col_k3(t : T?) {
+    t |> equal(conv_k3_out(64l, 1l, 1l, 1l), 64l, "64 bins, stride 1, padded 1 / 1")
+    t |> equal(conv_k3_out(64l, 2l, 0l, 0l), 31l, "64 bins, stride 2, unpadded")
+    t |> equal(conv_k3_out(31l, 2l, 0l, 0l), 15l, "31 bins, stride 2, unpadded")
+    t |> equal(conv_k3_out(7l, 1l, 2l, 0l), 7l, "7 frames, stride 1, padded 2 before")
+    t |> equal(conv_k3_out(7l, 2l, 1l, 1l), 4l, "7 frames, stride 2, padded 1 / 1")
+    var s2_off = 0
+    for (l in range64(1l, 40l)) {
+        s2_off += conv_s2_out(l) == (l - 1l) / 2l + 1l ? 0 : 1
+    }
+    t |> equal(s2_off, 0, "conv_s2_out is (l - 1) / 2 + 1 at every length 1 .. 39")
+    let causal = K3Conv(stride = 1l, top = 2l, bottom = 0l, left = 1l, right = 1l)
+    let time_only = K3Conv(stride = 2l, top = 1l, bottom = 1l)
+    let one_sided = K3Conv(stride = 2l, top = 0l, bottom = 1l, left = 1l, right = 0l)
+    var inscope x1 <- coord_rows(7l * 10l)
+    var inscope x3 <- coord_rows(8l * 9l * 3l)
+    check_exact(t, "the causal pads, one channel", im2col_k3_of(x1, 10l, 7l, 1l, causal), im2col_k3_ref(x1, 10l, 7l, 1l, causal))
+    check_exact(t, "stride 2, the time axis padded alone", im2col_k3_of(x3, 9l, 8l, 3l, time_only), im2col_k3_ref(x3, 9l, 8l, 3l, time_only))
+    check_exact(t, "stride 2, one pad on each axis", im2col_k3_of(x3, 9l, 8l, 3l, one_sided), im2col_k3_ref(x3, 9l, 8l, 3l, one_sided))
+    var inscope s2 : array<float>
+    s2 |> resize(conv_s2_out(8l) * conv_s2_out(9l) * 27l)
+    unsafe {
+        im2col_k3s2p1(addr(s2[0]), addr<float const?>(x3[0]), 9l, 8l, 3l)
+    }
+    check_exact(t, "im2col_k3s2p1, the k3 s2 p1 form", s2, im2col_k3_ref(x3, 9l, 8l, 3l, K3_S2_P1))
+    let symmetric = K3Conv(stride = 1l, top = 1l, bottom = 1l, left = 1l, right = 1l)
+    check_exceeds(t, "the control: the causal case cut with time pads 1 / 1", im2col_k3_of(x1, 10l, 7l, 1l, symmetric), im2col_k3_ref(x1, 10l, 7l, 1l, causal), BAR_EXACT)
+}
+
+//! the depthwise 3x3 conv of `k` in double over an explicitly zero-padded image: taps [ch][kh][kw] at `w_off` of `blob`, the
+//! bias at `b_off`
+def private dw_conv3_ref(x, blob : array<float>; w_off, b_off, iw, ih, ch : int64; k : K3Conv) : array<double> {
+    let (pw, ph) = (iw + k.left + k.right, ih + k.top + k.bottom)
+    var inscope padded : array<double>
+    padded |> resize(pw * ph * ch)
+    for (iy in range64(ih)) {
+        for (ix in range64(iw)) {
+            for (c in range64(ch)) {
+                padded[((iy + k.top) * pw + ix + k.left) * ch + c] = double(x[(iy * iw + ix) * ch + c])
+            }
+        }
+    }
+    let (ow, oh) = ((pw - 3l) / k.stride + 1l, (ph - 3l) / k.stride + 1l)
+    var out : array<double>
+    out |> resize(oh * ow * ch)
+    for (oy in range64(oh)) {
+        for (ox in range64(ow)) {
+            for (c in range64(ch)) {
+                var acc = double(blob[b_off + c])
+                for (kh in range64(3l)) {
+                    for (kw in range64(3l)) {
+                        acc += double(blob[w_off + c * 9l + kh * 3l + kw]) * padded[((oy * k.stride + kh) * pw + ox * k.stride + kw) * ch + c]
+                    }
+                }
+                out[(oy * ow + ox) * ch + c] = acc
+            }
+        }
+    }
+    return <- out
+}
+
+//! canary's stride-2 pad-1 depthwise walk in float, as its front runs it: the bias, then each in-range tap's product in
+//! kh, kw order
+def private dw_s2p1_float_walk(x, blob : array<float>; w_off, b_off, iw, ih, ch : int64) : array<float> {
+    let (ow, oh) = (conv_s2_out(iw), conv_s2_out(ih))
+    var out : array<float>
+    out |> resize(oh * ow * ch)
+    for (oy in range64(oh)) {
+        for (ox in range64(ow)) {
+            for (c in range64(ch)) {
+                var acc = blob[b_off + c]
+                for (kh in range64(3l)) {
+                    let iy = oy * 2l - 1l + kh
+                    if (iy >= 0l && iy < ih) {
+                        for (kw in range64(3l)) {
+                            let ix = ox * 2l - 1l + kw
+                            if (ix >= 0l && ix < iw) {
+                                acc += blob[w_off + c * 9l + kh * 3l + kw] * x[(iy * iw + ix) * ch + c]
+                            }
+                        }
+                    }
+                }
+                out[(oy * ow + ox) * ch + c] = acc
+            }
+        }
+    }
+    return <- out
+}
+
+[test(description = "`dw_conv3_rows` over [9][11][5] rows with channel-major taps lands within 4e-6 of a double conv over an explicitly zero-padded image at the causal pads (2 before in time, 1 / 1 in mel, stride 1), at stride 2 with time pads alone and at `K3_S2_P1`, where it is also bit for bit canary's float walk; the causal case run with symmetric time pads misses the bar (the control)")]
+def test_dw_conv3_rows(t : T?) {
+    let (iw, ih, ch) = (11l, 9l, 5l)
+    let (w_off, b_off) = (3l, 3l + ch * 9l)
+    var inscope x <- row_fill(int(ih * iw * ch), 17, 7, 0.02, 1.0, 101)
+    var inscope blob <- row_fill(int(b_off + ch), 29, 3, 0.011, 0.5, 91)
+    var wp = PlaneF()
+    plane_view(wp, blob)
+    let causal = K3Conv(stride = 1l, top = 2l, bottom = 0l, left = 1l, right = 1l)
+    let time_only = K3Conv(stride = 2l, top = 1l, bottom = 1l)
+    let symmetric = K3Conv(stride = 1l, top = 1l, bottom = 1l, left = 1l, right = 1l)
+    let bar = Bar(rel = 4e-6)   //! nine f32 products and a bias summed in f32 against a double sum
+    var c_out, t_out, s_out, wrong : array<float>
+    with_dasllama_jobque_() {
+        dw_conv3_rows(c_out, x, wp, w_off, b_off, iw, ih, ch, causal)
+        dw_conv3_rows(t_out, x, wp, w_off, b_off, iw, ih, ch, time_only)
+        dw_conv3_rows(s_out, x, wp, w_off, b_off, iw, ih, ch, K3_S2_P1)
+        dw_conv3_rows(wrong, x, wp, w_off, b_off, iw, ih, ch, symmetric)
+    }
+    t |> equal(long_length(c_out), ih * iw * ch, "the causal pads keep every row and bin")
+    t |> equal(long_length(t_out), 5l * 5l * ch, "stride 2 with time pads: 9 frames to 5, 11 bins to 5")
+    check(t, "the causal pads", c_out, dw_conv3_ref(x, blob, w_off, b_off, iw, ih, ch, causal), bar, Shape(row_width = int(ch)))
+    check(t, "stride 2, time pads alone", t_out, dw_conv3_ref(x, blob, w_off, b_off, iw, ih, ch, time_only), bar, Shape(row_width = int(ch)))
+    check(t, "K3_S2_P1", s_out, dw_conv3_ref(x, blob, w_off, b_off, iw, ih, ch, K3_S2_P1), bar, Shape(row_width = int(ch)))
+    check_exact(t, "K3_S2_P1 against canary's float walk", s_out, dw_s2p1_float_walk(x, blob, w_off, b_off, iw, ih, ch))
+    check_exceeds(t, "the control: the causal case run with time pads 1 / 1", wrong, dw_conv3_ref(x, blob, w_off, b_off, iw, ih, ch, causal), bar)
+    wp.p = null
+    delete c_out
+    delete t_out
+    delete s_out
+    delete wrong
+}
+
+[test(description = "`sigmoid_gate_rows` over [v | gate_in | gate_out] rows of 13 columns (a float4 body and a scalar tail) gates v by gate_in in place and v by gate_out into a span of wider rows, each within 4e-6 of a double v * sigmoid(gate), every column outside the written span as it was and the in-place rows bit for bit the same with no job queue; gate_out read where gate_in is meant misses the bar (the control)")]
+def test_sigmoid_gate_rows(t : T?) {
+    let e = 13l
+    let npos = 6l
+    let rows = RowSpan(col = 0l, stride = 3l * e)
+    let gin = RowSpan(col = e, stride = 3l * e)
+    let gout = RowSpan(col = 2l * e, stride = 3l * e)
+    let ds = RowSpan(col = 1l, stride = e + 2l)
+    var inscope src <- row_fill(int(npos * rows.stride), 11, 2, 0.08, 3.9, 97)
+    var inscope vg := src
+    var inscope serial := src
+    var inscope wrong := src
+    var inscope dst <- plane_of(int(npos * ds.stride), POISON)
+    with_dasllama_jobque_() {
+        sigmoid_gate_rows(vg, rows, vg, rows, vg, gin, e, npos)
+        sigmoid_gate_rows(dst, ds, src, rows, src, gout, e, npos)
+        sigmoid_gate_rows(wrong, rows, wrong, rows, wrong, gout, e, npos)
+    }
+    sigmoid_gate_rows(serial, rows, serial, rows, serial, gin, e, npos)
+    var inscope want_in <- [for (i in range64(npos * e)); double(src[(i / e) * rows.stride + i % e]) * sigmoid_d(double(src[(i / e) * gin.stride + gin.col + i % e]))]
+    var inscope want_out <- [for (i in range64(npos * e)); double(src[(i / e) * rows.stride + i % e]) * sigmoid_d(double(src[(i / e) * gout.stride + gout.col + i % e]))]
+    let bar = Bar(rel = 4e-6)   //! exp4's ~2 ulp and one divide
+    check(t, "in place, v by gate_in", span_rows(vg, rows, npos, e), want_in, bar, Shape(row_width = int(e)))
+    t |> equal(mismatch_exact(span_rows(vg, gin, npos, 2l * e), span_rows(src, gin, npos, 2l * e)), 0, "the gate columns stay as they were")
+    check(t, "into a span of wider rows, v by gate_out", span_rows(dst, ds, npos, e), want_out, bar, Shape(row_width = int(e)))
+    t |> equal(off_span(dst, ds, npos, e, POISON), 0, "every destination column outside the span keeps its value")
+    check_exact(t, "the in-place rows with no job queue", serial, vg)
+    check_exceeds(t, "the control: gate_out read for gate_in", span_rows(wrong, rows, npos, e), want_in, bar)
+}
+
+[test(description = "`col_mean_rows` over the first half of [u | gate] rows - 37 columns (two whole 16-column units and a ragged one) over 23 rows - lands within 2.5e-7 of a double mean, unweighted and times a weight row read off a plane at an offset, the gate half too at its column; the means are bit for bit the same with no job queue, zero rows give zeros, and a poisoned row and a span one column off each miss the bar (the controls)")]
+def test_col_mean_rows(t : T?) {
+    let e = 37l
+    let tt = 23l
+    let us = RowSpan(col = 0l, stride = 2l * e)
+    let gs = RowSpan(col = e, stride = 2l * e)
+    var inscope x <- row_fill(int(tt * us.stride), 9, 4, 0.11, 5.0, 103)
+    var inscope wblob <- row_fill(int(e + 3l), 7, 1, 0.05, 1.1, 53)
+    var wp = PlaneF()
+    plane_view(wp, wblob)
+    var m, mw, mg, serial, off_one, z : array<float>
+    with_dasllama_jobque_() {
+        col_mean_rows(m, x, us, e, tt)
+        col_mean_rows(mw, x, us, e, tt, wp, 3l)
+        col_mean_rows(mg, x, gs, e, tt)
+        col_mean_rows(off_one, x, RowSpan(col = 1l, stride = us.stride), e, tt)
+        col_mean_rows(z, x, us, e, 0l)
+    }
+    col_mean_rows(serial, x, us, e, tt, wp, 3l)
+    var inscope want_u, want_g : array<double>
+    want_u |> resize(e)
+    want_g |> resize(e)
+    for (c in range64(e)) {
+        for (r in range64(tt)) {
+            want_u[c] += double(x[r * us.stride + c])
+            want_g[c] += double(x[r * gs.stride + gs.col + c])
+        }
+        want_u[c] /= double(tt)
+        want_g[c] /= double(tt)
+    }
+    var inscope want_w <- [for (c in range64(e)); want_u[c] * double(wblob[3l + c])]
+    let bar = Bar(rel = 2.5e-7)   //! the mean rounded once to float and, weighted, one f32 product
+    check(t, "the u half's means", m, want_u, bar, FLAT_SHAPE)
+    check(t, "the u half's means times the weight row", mw, want_w, bar, FLAT_SHAPE)
+    check(t, "the gate half's means", mg, want_g, bar, FLAT_SHAPE)
+    check_exact(t, "the weighted means with no job queue", serial, mw)
+    t |> success(long_length(z) == e && elem_all(z, 0.0), "zero rows: e zeros")
+    var inscope poisoned := x
+    poisoned[5l * us.stride + 20l] += POISON
+    var pm : array<float>
+    col_mean_rows(pm, poisoned, us, e, tt)
+    check_exceeds(t, "the control: one poisoned row element", pm, want_u, bar)
+    check_exceeds(t, "the control: the span one column off", off_one, want_u, bar)
+    wp.p = null
+    delete m
+    delete mw
+    delete mg
+    delete serial
+    delete off_one
+    delete z
+    delete pm
+}
+
+//! upstream's shifted Swish in double off its own literals: silu(a x + b) + c x + d
+def private shifted_swish_ref(v : float; right : bool) : double {
+    let x = double(v)
+    let u = right ? 0.683202862739563lf * x - 0.31602001190185547lf : 0.639521598815918lf * x - 2.087040662765503lf
+    let silu = u * sigmoid_d(u)
+    return right ? silu - 0.012898006476461887lf * x + 0.133248575988922lf : silu - 0.021007252857089043lf * x + 0.2303316444158554lf
+}
+
+[test(description = "`shifted_swish4_batch` with `SWISH_R` and `SWISH_L` lands within 4e-6 of upstream's SwishR and SwishL in double over [-8, 8], on 12-wide rows split across lanes and on 7-wide rows that run one pass with a scalar tail, the split rows bit for bit the same with no job queue; SwishL held to SwishR misses the bar (the control)")]
+def test_shifted_swish_rows(t : T?) {
+    let bar = Bar(rel = 4e-6)   //! exp4's ~2 ulp inside the silu, two f32 products and two adds
+    for (right in [true, false]) {
+        let s = right ? SWISH_R : SWISH_L
+        let tag = right ? "SwishR" : "SwishL"
+        for (d, npos in fixed_array(12l, 7l), fixed_array(5l, 3l)) {
+            var inscope src <- row_fill(int(d * npos), 37, 3, 0.17, 8.0, 97)
+            var inscope x := src
+            var inscope serial := src
+            with_dasllama_jobque_() {
+                shifted_swish4_batch(x, d, npos, s)
+            }
+            shifted_swish4_batch(serial, d, npos, s)
+            var inscope want <- [for (v in src); shifted_swish_ref(v, right)]
+            check(t, "{tag} on {npos} rows of {d}", x, want, bar, Shape(row_width = int(d)))
+            check_exact(t, "{tag} on {npos} rows of {d} with no job queue", serial, x)
+        }
+    }
+    var inscope src <- row_fill(60, 37, 3, 0.17, 8.0, 97)
+    var inscope left := src
+    shifted_swish4_batch(left, 12l, 5l, SWISH_L)
+    check_exceeds(t, "the control: SwishL held to SwishR", left, [for (v in src); shifted_swish_ref(v, true)], bar)
 }
 
 //! a fixture tower's model, staging and flavor record: the fields `tower_bake_block` and `tower_block_current` read
