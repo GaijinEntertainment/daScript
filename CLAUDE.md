@@ -1,5 +1,21 @@
 # daslang Project Instructions
 
+## Engineering judgment
+
+Engineering time, wall-clock time, and inference tokens are finite
+resources. Minimize the total cost of delivering a correct change.
+
+- Every verification must answer a specific unresolved question.
+- Reuse existing verification results unless subsequent changes
+  invalidate them.
+- Never validate intermediate rebase states. Regenerate derived
+  artifacts once on the final tree.
+- Use existing deterministic tooling for discovery, selection,
+  and orchestration. Do not substitute approximate implementations.
+- Before expanding work, consider its expected cost and benefit.
+- Do not manufacture additional requirements out of caution.
+- Apply these principles to all delegated work.
+
 ## Project Overview
 
 This is the [daslang](https://daslang.io/) programming language repository (GaijinEntertainment/daScript) - a high-performance statically-typed scripting language for games and real-time applications. The repository and many C++ API names still use the old "daScript" spelling.

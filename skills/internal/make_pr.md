@@ -1,5 +1,10 @@
 # Pre-PR Checklist
 
+The --list-only discovery output is authoritative for auditor
+allocation. Exactly one review-md-auditor per returned path.
+Routed companion documents are the responsibility of their
+parent auditor. Never discover checklists using filename globs.
+
 Complete every step in order; fix a failure before proceeding.
 
 **The mechanical gates are one command:** `daslang utils/internal/make-pr/main.das --` runs
