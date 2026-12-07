@@ -5778,6 +5778,9 @@ def private metal_decode_env_announce {
     if (g_env_metal.rowgrid_rows != 2) {
         to_log(LOG_WARNING, "dasLLAMA metal decode: DASLLAMA_METAL_ROWGRID_ROWS={g_env_metal.rowgrid_rows} - a deltanet layer's projections outside the fused chain share one row-grid dispatch at that many rows or fewer, 0 never (numerics move with the form)\n")
     }
+    if (!g_env_metal.dn_rows_fused) {
+        to_log(LOG_INFO, "dasLLAMA metal decode: DASLLAMA_METAL_DN_ROWS_FUSED=0 - a verify's deltanet rows keep the conv, the scan and the gate a dispatch each (bit for bit the fused step)\n")
+    }
     if (!g_env_metal.replay_tape) {
         to_log(LOG_WARNING, "dasLLAMA metal decode: DASLLAMA_METAL_REPLAY_TAPE=0 - a rejected round's recurrent replay copies the tape slot back into the stage planes first\n")
     }
@@ -6102,6 +6105,7 @@ def metal_decode_init : bool {   // nolint:STYLE038 — a flat compile_pso per k
     g_pso_dn_l2_hx = compile_stamp(MetalDnL2NormHX_metal_dn_l2norm_msl, ok)
     g_pso_dn_scan = compile_stamp(MetalDnScan_metal_dn_scan_msl, ok)
     g_pso_dn_step_fused = compile_stamp(MetalDnStepFused_metal_dn_step_fused_msl, ok)
+    g_pso_dn_rows_fused = compile_stamp(MetalDnRowsFused_metal_dn_rows_fused_msl, ok)
     g_pso_dn_scan_h = compile_stamp(MetalDnScanH_metal_dn_scan_msl, ok)
     g_pso_dn_prep = compile_stamp(metal_dn_prep_msl, ok)
     g_pso_st2_im2col = compile_stamp(metal_st2_im2col_msl, ok)
@@ -8900,7 +8904,7 @@ def metal_kernels_release {   // nolint:STYLE038 - flat one-release-per-PSO list
     release_handles(g_pso_swiglu_oai, g_pso_moe_gemv_mx4, g_pso_moe_gemv_q51, g_pso_moe_gemv_iq4nl32, g_pso_dn_conv, g_pso_dn_conv_hx, g_pso_dn_conv_n, g_pso_dn_conv_n4, g_pso_dn_hist, g_pso_dn_l2, g_pso_dn_l2_hx)
     release_handles(g_pso_moe_kq_iq4nl, g_pso_moe_kq_k2, g_pso_kq_q51, g_pso_kq_iq4nl32, g_pso_kq_mm_b51, g_pso_kq_mm_b4n32)
     metal_b32_release()
-    release_handles(g_pso_dn_scan, g_pso_dn_step_fused, g_pso_dn_gate, g_pso_dn_gate_hx, g_pso_dn_deint, g_pso_sigmul, g_pso_sigmul_hx, g_mx4_vtab)
+    release_handles(g_pso_dn_scan, g_pso_dn_step_fused, g_pso_dn_rows_fused, g_pso_dn_gate, g_pso_dn_gate_hx, g_pso_dn_deint, g_pso_sigmul, g_pso_sigmul_hx, g_mx4_vtab)
     release_handles(g_pso_dn_scan_h, g_pso_dn_prep)
     release_handles(g_pso_dn_gate_sig, g_pso_hc_norm, g_pso_hc_lo, g_pso_hc_init, g_pso_cat2, g_pso_hc_mix, g_pso_hc_combine, g_pso_ple_gate, g_pso_ple_conv, g_pso_ngram_gather)
     release_handles(g_pso_hc_stream_mean, g_pso_hc_mix_h)
@@ -22358,13 +22362,12 @@ class MetalDnGateHX : MetalDnGateT {
     }
 }
 
-//! The single row's deltanet step in one dispatch, a threadgroup of 4 ds lanes a value head: the conv (`GkDnConv`'s arithmetic),
-//! the delta rule (`MetalDnScanT`'s lane map, one position) and the gated out-norm (`GkDnGate`'s) over one stash
-[metal_dispatch(name = "enc_dn_step_fused_c", pso = "g_pso_dn_step_fused", tgmem = "MetalDnStepFused_metal_dn_step_fused_msl_tgmem", tg = "ds*4", grid = "nvh, ng",
-    params = "ds : int64, nvh : int64, ng : int64", requires = "ds % 32"),
-    arch(at="../ARCHITECTURE_GPU_MTP_DECODE.md#metal-fat-chain")]
-class MetalDnStepFused {
-    @ssbo @binding = 0 x : array<float>       //! [rows x cd] the projected qkv row
+//! A deltanet step's conv (`GkDnConv`'s arithmetic), delta rule (`MetalDnScanT`'s lane map) and gated out-norm (`GkDnGate`'s) over
+//! one stash, a threadgroup of 4 ds lanes a value head. The plain stamp serves the single row; `ROWS` walks a group's rows, the
+//! lanes holding the state from row to row, and stores the conv rows for the tape and - under `mid` - the state one row short
+[ |> template_struct_instance]
+class template MetalDnStepT {
+    @ssbo @binding = 0 x : array<float>       //! [rows x cd] the projected qkv rows
     @ssbo @binding = 1 hist : array<float>    //! the mirror pool: the group's channel-major history
     @ssbo @binding = 2 @role = "weight" w : array<float>     //! [cd x dconv] conv taps
     @ssbo @binding = 3 st : array<float>      //! the mirror pool: the group's state layer [nvh x ds x ds]
@@ -22373,29 +22376,39 @@ class MetalDnStepFused {
     @ssbo @binding = 6 @role = "weight" aa : array<float>
     @ssbo @binding = 7 @role = "weight" dtb : array<float>
     @ssbo @binding = 8 o : array<float>       //! [rows x di] the gated rows
-    @ssbo @binding = 9 @role = "alias" stm : array<float>    //! the chained step's state region
+    @ssbo @binding = 9 @role = "alias" stm : array<float>    //! the chained step's state region; under `ROWS` the shadow region too
     @ssbo @binding = 10 grp : array<uint>
     @uniform @binding = 11 ka : DnArgs
     @ssbo @binding = 12 @role = "alias" capb : array<float>  //! the capture arena (the pool when no group captures)
     @ssbo @binding = 13 z : array<float>      //! [rows x di] the gate rows
     @ssbo @binding = 14 @role = "weight" wn : array<float>   //! [ds] the out-norm weight row
+    @ssbo @binding = 15 @role = "write" @template_gate = ROWS cv : array<float>   //! [rows x cd] the conv rows, normed: the tape's
     @workgroup qs : float[128]
     @workgroup ks : float[128]
     @workgroup vs : float[128]
     @workgroup oh : float[128]
     @workgroup part : float[16]
+    @template_constant ROWS : bool = false
 
-    //! the conv + SiLU + L2 of channel `ch` (lane `lid`'s: block `b` of the head's q, k, v slices, element `e`) into the stash
-    def conv_into_stash(lid, b, e, ch : uint; live : bool) {
+    //! row `p`'s conv + SiLU + L2 of channel `ch` (lane `lid`'s: block `b` of the head's q, k, v slices, element `e`) into the
+    //! stash; under `ROWS` tap j reads the group's row p - taps + j, the history where that is before its first, and a `store`
+    //! lane lands the normed value in the conv rows
+    def conv_into_stash(p, lid, b, e, ch : uint; live, store : bool) {
         let taps = ka.dconv - 1u
-        let hb = grp[gl_WorkGroupID.y * 8u + 4u] + ka.cslice
+        let ge = gl_WorkGroupID.y * 8u
+        let hb = grp[ge + 4u] + ka.cslice
         var acc = 0.0
         var j = 0u
         while (j < taps) {
-            acc += w[ch * ka.dconv + j] * hist[hb + ch * taps + j]
+            static_if (ROWS) {
+                let sp = int(p) + int(j) - int(taps)
+                acc += w[ch * ka.dconv + j] * (sp >= 0 ? x[(grp[ge] + uint(max(sp, 0))) * ka.cd + ch] : hist[hb + ch * taps + uint(max(sp + int(taps), 0))])
+            } else {
+                acc += w[ch * ka.dconv + j] * hist[hb + ch * taps + j]
+            }
             j++
         }
-        acc += w[ch * ka.dconv + taps] * x[grp[gl_WorkGroupID.y * 8u] * ka.cd + ch]
+        acc += w[ch * ka.dconv + taps] * x[(grp[ge] + p) * ka.cd + ch]
         let y = silu_f32(acc)
         let normed = live && b < 2u
         var v = normed ? y * y : 0.0
@@ -22433,81 +22446,19 @@ class MetalDnStepFused {
             } else {
                 vs[e] = yv
             }
-        }
-        barrier()
-    }
-
-    //! the delta rule over the head's state off the stash, one position: lane `lane` of simdgroup `sg` holds column `j`'s rows
-    //! `r x 32 ..`; the o column into the stash, the state back to its region
-    def scan_into_stash(sg, lane, h : uint) {
-        let ds = ka.ds
-        let ge = gl_WorkGroupID.y * 8u
-        let row0 = grp[ge]
-        let sb = grp[ge + 2u] + ka.sslice
-        let smb = grp[ge + 3u] + ka.sslice
-        let j = sg * 8u + lane / 4u
-        let r = lane & 3u
-        let s0 = h * ds * ds + (r * 32u) * ds + j
-        var ls : float[32]
-        for [unroll_full] (e in range(32)) {
-            ls[e] = st[sb + s0 + uint(e) * ds]
-        }
-        let dec = dn_decay(aa[h], graw[ka.goff + row0 * ka.bstr + h] + dtb[h])
-        let beta = sigmoid_f32(braw[row0 * ka.bstr + h])
-        let kp = unsafe(addr(ks[r * 32u]))
-        let qp = unsafe(addr(qs[r * 32u]))
-        var part8 : float[8]
-        for [unroll_full] (pb in range(8)) {
-            var acc = 0.0
-            for [unroll_full] (c in range(4)) {
-                ls[pb * 4 + c] *= dec
-                acc += unsafe(kp[pb * 4 + c]) * ls[pb * 4 + c]
-            }
-            part8[pb] = acc
-        }
-        var sk = ((part8[0] + part8[1]) + (part8[2] + part8[3])) + ((part8[4] + part8[5]) + (part8[6] + part8[7]))
-        sk += simd_shuffle_xor(sk, 1u)
-        sk += simd_shuffle_xor(sk, 2u)
-        let d = (vs[j] - sk) * beta
-        for [unroll_full] (pb in range(8)) {
-            var acc = 0.0
-            for [unroll_full] (c in range(4)) {
-                ls[pb * 4 + c] += unsafe(kp[pb * 4 + c]) * d
-                acc += unsafe(qp[pb * 4 + c]) * ls[pb * 4 + c]
-            }
-            part8[pb] = acc
-        }
-        var yy = ((part8[0] + part8[1]) + (part8[2] + part8[3])) + ((part8[4] + part8[5]) + (part8[6] + part8[7]))
-        yy += simd_shuffle_xor(yy, 1u)
-        yy += simd_shuffle_xor(yy, 2u)
-        if (r == 0u) {
-            oh[j] = yy
-        }
-        var ci = 0u
-        while (ci < grp[ge + 6u]) {
-            let cw = grp[ge + 7u] + ci * 3u
-            if (grp[cw] == 1u) {
-                let capbase = grp[cw + 1u] + ka.sslice + s0
-                for [unroll_full] (e in range(32)) {
-                    capb[capbase + uint(e) * ds] = ls[e]
+            static_if (ROWS) {
+                if (store) {
+                    cv[(grp[ge] + p) * ka.cd + ch] = yv
                 }
             }
-            ci++
-        }
-        for [unroll_full] (e in range(32)) {
-            if (ka.split != 0u) {
-                stm[smb + s0 + uint(e) * ds] = ls[e]
-            } else {
-                st[sb + s0 + uint(e) * ds] = ls[e]
-            }
         }
         barrier()
     }
 
-    //! the gated out-norm over the stash into the o row, the first simdgroup's lanes four elements each
-    def gate_from_stash(lane, h : uint) {
+    //! row `p`'s gated out-norm over the stash into its o row, the first simdgroup's lanes four elements each
+    def gate_from_stash(p, lane, h : uint) {
         let ds = ka.ds
-        let ob = grp[gl_WorkGroupID.y * 8u] * ka.di + h * ds
+        let ob = (grp[gl_WorkGroupID.y * 8u] + p) * ka.di + h * ds
         var v4 : float[4]
         var ss = 0.0
         for [unroll_full] (c in range(4)) {
@@ -22524,8 +22475,9 @@ class MetalDnStepFused {
         }
     }
 
-    [metal_kernel(max_threads=512)]
-    def metal_dn_step_fused {
+    //! the head's rows: lane `lid & 31` of simdgroup `lid / 32` holds column `j`'s state rows `r x 32 ..` in its registers. The
+    //! single row loads them behind its conv and lands them ahead of its gate; a group's rows hold them across the walk
+    def dn_step_body {   // nolint:STYLE038 — MSL kernel body; a lane's state rows stay in its registers across the group's rows
         let ds = ka.ds
         let h = gl_WorkGroupID.x
         let kh = h % ka.nkh
@@ -22534,33 +22486,175 @@ class MetalDnStepFused {
         let e = lid % ds
         let live = b < 3u
         let ch = b == 0u ? kh * ds + e : (b == 1u ? ka.kd + kh * ds + e : (b == 2u ? 2u * ka.kd + h * ds + e : 0u))
-        conv_into_stash(lid, b, e, ch, live)
-        scan_into_stash(lid / 32u, lid & 31u, h)
-        if (lid < 32u) {
-            gate_from_stash(lid, h)
+        let store = b == 2u || h < ka.nkh   //! a q or k slice is its key head's: the first value head on it stores the rows
+        let ge = gl_WorkGroupID.y * 8u
+        let row0 = grp[ge]
+        let sb = grp[ge + 2u] + ka.sslice
+        let smb = grp[ge + 3u] + ka.sslice
+        let lane = lid & 31u
+        let j = (lid / 32u) * 8u + lane / 4u
+        let r = lane & 3u
+        let s0 = h * ds * ds + (r * 32u) * ds + j
+        var npos = 1u
+        var ls : float[32]
+        static_if (ROWS) {
+            npos = grp[ge + 1u]
+            for [unroll_full] (i in range(32)) {
+                ls[i] = st[sb + s0 + uint(i) * ds]
+            }
+        }
+        var p = 0u
+        while (p < npos) {
+            conv_into_stash(p, lid, b, e, ch, live, store)
+            static_if (!ROWS) {
+                for [unroll_full] (i in range(32)) {
+                    ls[i] = st[sb + s0 + uint(i) * ds]
+                }
+            }
+            let dec = dn_decay(aa[h], graw[ka.goff + (row0 + p) * ka.bstr + h] + dtb[h])
+            let beta = sigmoid_f32(braw[(row0 + p) * ka.bstr + h])
+            let kp = unsafe(addr(ks[r * 32u]))
+            let qp = unsafe(addr(qs[r * 32u]))
+            var part8 : float[8]
+            for [unroll_full] (pb in range(8)) {
+                var acc = 0.0
+                for [unroll_full] (c in range(4)) {
+                    ls[pb * 4 + c] *= dec
+                    acc += unsafe(kp[pb * 4 + c]) * ls[pb * 4 + c]
+                }
+                part8[pb] = acc
+            }
+            var sk = ((part8[0] + part8[1]) + (part8[2] + part8[3])) + ((part8[4] + part8[5]) + (part8[6] + part8[7]))
+            sk += simd_shuffle_xor(sk, 1u)
+            sk += simd_shuffle_xor(sk, 2u)
+            let d = (vs[j] - sk) * beta
+            for [unroll_full] (pb in range(8)) {
+                var acc = 0.0
+                for [unroll_full] (c in range(4)) {
+                    ls[pb * 4 + c] += unsafe(kp[pb * 4 + c]) * d
+                    acc += unsafe(qp[pb * 4 + c]) * ls[pb * 4 + c]
+                }
+                part8[pb] = acc
+            }
+            var yy = ((part8[0] + part8[1]) + (part8[2] + part8[3])) + ((part8[4] + part8[5]) + (part8[6] + part8[7]))
+            yy += simd_shuffle_xor(yy, 1u)
+            yy += simd_shuffle_xor(yy, 2u)
+            if (r == 0u) {
+                oh[j] = yy
+            }
+            static_if (ROWS) {
+                if (ka.mid != 0u && p + 2u == npos) {
+                    for [unroll_full] (i in range(32)) {
+                        stm[smb + s0 + uint(i) * ds] = ls[i]
+                    }
+                }
+            }
+            var ci = 0u
+            while (ci < grp[ge + 6u]) {
+                let cw = grp[ge + 7u] + ci * 3u
+                if (grp[cw] == p + 1u) {
+                    let capbase = grp[cw + 1u] + ka.sslice + s0
+                    for [unroll_full] (i in range(32)) {
+                        capb[capbase + uint(i) * ds] = ls[i]
+                    }
+                }
+                ci++
+            }
+            static_if (!ROWS) {
+                state_store(sb, smb, s0, ls)
+            }
+            barrier()
+            if (lid < 32u) {
+                gate_from_stash(p, lid, h)
+            }
+            static_if (ROWS) {
+                barrier()   //! the next row's conv writes the stash the gate read
+            }
+            p++
+        }
+        static_if (ROWS) {
+            state_store(sb, smb, s0, ls)
+        }
+    }
+
+    //! a lane's state rows back to the group's region, or to the second one under `split`
+    def state_store(sb, smb, s0 : uint; ls : float[32]) {
+        for [unroll_full] (i in range(32)) {
+            if (ka.split != 0u) {
+                stm[smb + s0 + uint(i) * ka.ds] = ls[i]
+            } else {
+                st[sb + s0 + uint(i) * ka.ds] = ls[i]
+            }
         }
     }
 }
 
-//! the single row's deltanet step as the one fused dispatch over its group (one row, no shadow row, a head of 128 states or
-//! fewer), the history advance beside it
-def enc_dn_step_one(enc : MetalComputeEncoder?; t : Model; l, dnli : int64; d : DnStages) {
+//! the single row's stamp: one position, no shadow row
+[metal_dispatch(name = "enc_dn_step_fused_c", pso = "g_pso_dn_step_fused", tgmem = "MetalDnStepFused_metal_dn_step_fused_msl_tgmem", tg = "ds*4", grid = "nvh, ng",
+    params = "ds : int64, nvh : int64, ng : int64", requires = "ds % 32"),
+    arch(at="../ARCHITECTURE_GPU_MTP_DECODE.md#metal-fat-chain")]
+class MetalDnStepFused : MetalDnStepT {
+    [metal_kernel(max_threads=512)]
+    def metal_dn_step_fused {
+        dn_step_body()
+    }
+}
+
+//! a group's rows in one dispatch: the verify's
+[metal_dispatch(name = "enc_dn_rows_fused_c", pso = "g_pso_dn_rows_fused", tgmem = "MetalDnRowsFused_metal_dn_rows_fused_msl_tgmem", tg = "ds*4", grid = "nvh, ng",
+    params = "ds : int64, nvh : int64, ng : int64", requires = "ds % 32"),
+    arch(at="../ARCHITECTURE_GPU_MTP.md#dn-group-stages")]
+class MetalDnRowsFused : MetalDnStepT {
+    override ROWS = true
+
+    [metal_kernel(max_threads=512)]
+    def metal_dn_rows_fused {
+        dn_step_body()
+    }
+}
+
+//! the most rows of a group the fused rows step serves: a verify's rows
+let DN_ROWS_FUSED_MAX = 16l
+
+//! a group's rows through the fused rows step (`MetalDnRowsFused`): rows the planes hold from their start, a gate, no half
+//! twin, a head of 128 states or fewer
+def dn_rows_fused_serves(c : Config; d : DnStages) : bool
+    => (g_pso_dn_rows_fused != null && d.z != null && d.cvh == null && d.cv != null && c.ssm_d_state <= 128l && c.ssm_d_state % 32l == 0l
+        && d.npmax <= DN_ROWS_FUSED_MAX && d.qkv_off == 0ul && d.cv_off == 0ul && d.b_off == 0ul && d.g_off == 0ul)
+
+//! a group's conv, delta rule and gate as the one fused dispatch a value head, the history advance beside it: every group's rows
+//! with the conv rows left in `d.cv` for the tape (`rows`), or the single row's step
+def private enc_dn_fused(enc : MetalComputeEncoder?; t : Model; l, dnli : int64; d : DnStages; rows : bool) {
     let c = t.config
     let cd = dn_conv_dim(c)
     let nvh = c.ssm_dt_rank
     let ds = c.ssm_d_state
-    assert(d.npmax == 1l && !d.mid && d.z != null && ds <= 128l && d.cvh == null, "the fused deltanet step serves one row a group, no shadow row, a head of 128 states or fewer")
     var ka = dn_stage_args(c, d, dnli)
     ka.zsig = c.dn_z_sigmoid ? 1u : 0u
     let pool = dn_pool_buffer()
+    let capb = d.capb != null ? d.capb : pool
     unsafe {
         var bw_cv = upload_region(addr < void? >(t.fblob[t.dn_conv_off + l * c.ssm_d_conv * cd]), uint64(c.ssm_d_conv * cd * 4l))
         var baa = upload_region(addr < void? >(t.fblob[t.dn_a_off + l * nvh]), uint64(nvh * 4l))
         var bdt = upload_region(addr < void? >(t.fblob[t.dn_dt_off + l * nvh]), uint64(nvh * 4l))
         var bwn = upload_region(addr < void? >(t.fblob[t.dn_norm_off + l * ds]), uint64(ds * 4l))
-        enc_dn_step_fused_c(enc, d.qkv, pool, bw_cv, pool, d.b, d.g, baa, bdt, d.o, pool, d.grp, ka, d.capb != null ? d.capb : pool, d.z, bwn, ds, nvh, d.ng)
+        if (rows) {
+            enc_dn_rows_fused_c(enc, d.qkv, pool, bw_cv, pool, d.b, d.g, baa, bdt, d.o, pool, d.grp, ka, capb, d.z, bwn, d.cv, ds, nvh, d.ng)
+        } else {
+            enc_dn_step_fused_c(enc, d.qkv, pool, bw_cv, pool, d.b, d.g, baa, bdt, d.o, pool, d.grp, ka, capb, d.z, bwn, ds, nvh, d.ng)
+        }
     }
     enc_dn_hist(enc, c, dnli, d)
+}
+
+def enc_dn_rows_fused(enc : MetalComputeEncoder?; t : Model; l, dnli : int64; d : DnStages) {
+    enc_dn_fused(enc, t, l, dnli, d, true)
+}
+
+//! the single row's deltanet step: one row a group, no shadow row, a head of 128 states or fewer
+def enc_dn_step_one(enc : MetalComputeEncoder?; t : Model; l, dnli : int64; d : DnStages) {
+    assert(d.npmax == 1l && !d.mid && d.z != null && t.config.ssm_d_state <= 128l && d.cvh == null, "the fused deltanet step serves one row a group, no shadow row, a head of 128 states or fewer")
+    enc_dn_fused(enc, t, l, dnli, d, false)
 }
 
 //! the deltanet output gate over `rows` rows from the stages' first row (`dka.row`): the family's z activation - sigmoid

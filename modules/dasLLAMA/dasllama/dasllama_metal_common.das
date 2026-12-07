@@ -522,6 +522,7 @@ var g_pso_dn_l2 : MetalComputePipeline?        // q/k per-head L2 norm + q pre-s
 var g_pso_dn_l2_hx : MetalComputePipeline?     //! the same storing the normed rows' f16 twin
 var g_pso_dn_scan : MetalComputePipeline?      // the fused sequential delta rule
 var g_pso_dn_step_fused : MetalComputePipeline?   //! the single row's conv + scan + gate in one dispatch (the fat chain)
+var g_pso_dn_rows_fused : MetalComputePipeline?   //! a group's rows through conv + scan + gate in one dispatch (the verify)
 var g_pso_dn_scan_h : MetalComputePipeline?    // its stamp over half rows and prepared gates
 var g_pso_dn_prep : MetalComputePipeline?      // the gates' prepare pass
 var g_pso_dn_gate : MetalComputePipeline?      // z-gated out-norm

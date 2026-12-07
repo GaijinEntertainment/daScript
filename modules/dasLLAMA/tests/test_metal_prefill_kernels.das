@@ -3278,8 +3278,15 @@ def test_metal_prefill_kernels(t : T?) {
                 dn_scan_half_gate(t, dev, queue, 4, 4, 1)
                 dn_scan_half_gate(t, dev, queue, 2, 2, 37)   // npos x nvh off the prepare pass's 64-wide groups
                 // the fused deltanet step: two kv heads under four value heads, silu gate; one under three, sigmoid gate, state in plane two
-                dn_step_fused_gate(t, dev, queue, 2, 4, false, false)
-                dn_step_fused_gate(t, dev, queue, 1, 3, true, true)
+                dn_chain_gate(t, dev, queue, 1, 3, 4, 1, 1)   //! the staged chain at the fused gate's shapes: its reference there
+                dn_chain_gate(t, dev, queue, 2, 4, 4, 2, 4)
+                dn_chain_gate(t, dev, queue, 1, 3, 4, 3, 4)
+                dn_chain_gate(t, dev, queue, 2, 4, 4, 5, 4)
+                dn_fused_gate(t, dev, queue, 2, 4, 1, false, false, false)
+                dn_fused_gate(t, dev, queue, 1, 3, 1, true, false, true)
+                dn_fused_gate(t, dev, queue, 2, 4, 2, true, true, false)    //! the two-row verify: the shadow one row short
+                dn_fused_gate(t, dev, queue, 1, 3, 3, false, false, true)   //! three rows, the state landing in the second plane
+                dn_fused_gate(t, dev, queue, 2, 4, 5, true, true, false)    //! five rows: every tap off the group's own rows
                 dn_deint_sigmul_gate(t, dev, queue, 3, 64, 2)
                 combine_sh_gate(t, dev, queue, 1, 96, 8, 257, 256)   // the decode shape: the gate logit the router's row ne
                 combine_sh_gate(t, dev, queue, 5, 64, 4, 1, 0)       // ... and the window's: a gate logit a position
@@ -5698,22 +5705,27 @@ def private dn_rule_oracle(cv, braw, graw, aa, dtb, st0 : array<float>; nkh, nvh
 }
 
 //! MetalDnPrep + MetalDnScanH vs the sequential rule on f16-lattice rows (so the f32 bar); gates compared alone; a rerun on the left state must miss
-//! the single row's fused deltanet step (`MetalDnStepFused`: conv + SiLU + L2, the delta rule, the gated out-norm, one dispatch
-//! a head) against the three dispatches it fuses over the same planes - the o row and the state bit for bit, under either gate
-//! activation; `split` lands the state in the second plane and leaves the first as it was
-def private dn_step_fused_gate(t : T?; var dev, queue; nkh, nvh : int; zsig, split : bool) {
+//! a group's rows through the fused deltanet step (`MetalDnStepT`: conv + SiLU + L2, the delta rule, the gated out-norm, one
+//! dispatch a head; the single row's stamp at one row, the rows stamp past it) against the three dispatches it fuses over the
+//! same planes, bit for bit: every o row and the state under either gate activation, and on the rows stamp the conv rows and,
+//! under `mid`, the shadow plane's state one row short; `split` lands the state in the second plane and leaves the first as it was
+def private dn_fused_gate(t : T?; var dev, queue; nkh, nvh, npos : int; zsig, mid, split : bool) {
     let ds = 128
     let kd = nkh * ds
     let di = nvh * ds
     let cd = 2 * kd + di
     let dconv = 4
-    let tag = "dn step fused nkh={nkh} nvh={nvh}{zsig ? " sigmoid" : ""}{split ? " split" : ""}"
+    let rows = npos > 1
+    let tag = "dn fused nkh={nkh} nvh={nvh} rows={npos}{zsig ? " sigmoid" : ""}{mid ? " mid" : ""}{split ? " split" : ""}"
     with_metal_cell(dev, queue) $(var mc : MetalCell) {
         var err : string
-        let sconv = stamp_of(@@enc_dn_conv_n)
+        let sconv = rows ? stamp_of(@@enc_dn_conv_n4) : stamp_of(@@enc_dn_conv_n)
         let sscan = stamp_of(@@enc_dn_scan)
         let sgate = zsig ? stamp_of(@@enc_dn_gate_sig) : stamp_of(@@enc_dn_gate)
-        let sfused = stamp_of(@@enc_dn_step_fused_c)
+        let sone = stamp_of(@@enc_dn_step_fused_c)
+        let sfused = stamp_of(@@enc_dn_rows_fused_c)
+        var pone = mc |> keep_stamp(sone, err)
+        return if (!pso_ok(t, "{tag} fused, the single row's", pone, err))
         var pconv = mc |> keep_stamp(sconv, err)
         return if (!pso_ok(t, "{tag} conv", pconv, err))
         var pscan = mc |> keep_stamp(sscan, err)
@@ -5722,20 +5734,21 @@ def private dn_step_fused_gate(t : T?; var dev, queue; nkh, nvh : int; zsig, spl
         return if (!pso_ok(t, "{tag} gate", pgate, err))
         var pfused = mc |> keep_stamp(sfused, err)
         return if (!pso_ok(t, "{tag} fused", pfused, err))
-        var inscope xr <- [for (k in range(cd)); float((k * 7 + 3) % 29 - 14) / 64.0]
+        var inscope xr <- [for (k in range(npos * cd)); float((k * 7 + 3 + 11 * (k / cd)) % 29 - 14) / 64.0]
         var inscope hist <- [for (k in range(cd * (dconv - 1))); float((k * 5 + 1) % 23 - 11) / 64.0]
         var inscope wtaps <- [for (k in range(cd * dconv)); 0.05 * float(k % 9) - 0.2]
-        var inscope zr <- [for (k in range(di)); 0.3 * float(k % 17) - 2.4]
+        var inscope zr <- [for (k in range(npos * di)); 0.3 * float((k + 5 * (k / di)) % 17) - 2.4]
         var inscope wn <- [for (k in range(ds)); 0.5 + 0.03 * float(k % 13)]
-        var inscope braw <- [for (k in range(nvh)); 0.3 * float(k % 11) - 1.5]
-        var inscope graw <- [for (k in range(nvh)); 0.2 * float(k % 13) - 1.0]
+        var inscope braw <- [for (k in range(npos * nvh)); 0.3 * float((k + 3 * (k / nvh)) % 11) - 1.5]
+        var inscope graw <- [for (k in range(npos * nvh)); 0.2 * float((k + 2 * (k / nvh)) % 13) - 1.0]
         var inscope aa <- [for (k in range(nvh)); -(0.4 + 0.15 * float(k))]
         var inscope dtb <- [for (k in range(nvh)); 0.1 * float(k) - 0.2]
         var inscope st0 <- [for (k in range(nvh * ds * ds)); 0.01 * float(k % 37) - 0.18]
-        var ka = DnArgs(cd = uint(cd), dconv = uint(dconv), npos = 1u, kd = uint(kd), ds = uint(ds),
-            nvh = uint(nvh), nkh = uint(nkh), di = uint(di), eps = EPS, qscale = 0.5, bstr = uint(nvh), split = split ? 1u : 0u, zsig = zsig ? 1u : 0u)
+        var ka = DnArgs(cd = uint(cd), dconv = uint(dconv), npos = uint(npos), kd = uint(kd), ds = uint(ds),
+            nvh = uint(nvh), nkh = uint(nkh), di = uint(di), eps = EPS, qscale = 0.5, bstr = uint(nvh), mid = mid ? 1u : 0u,
+            split = split ? 1u : 0u, zsig = zsig ? 1u : 0u)
         var gka = GkDnGateArgs(nvh = uint(nvh), di = uint(di), ds = uint(ds), eps = EPS)
-        var inscope grp0 <- [0u, 1u, 0u, 0u, 0u, 0u, 0u, 0u]
+        var inscope grp0 <- [0u, uint(npos), 0u, 0u, 0u, 0u, 0u, 0u]
         let bgrp = mc |> in_plain(grp0)
         let bx = mc |> in_(xr)
         let bhist = mc |> in_(hist)
@@ -5746,39 +5759,59 @@ def private dn_step_fused_gate(t : T?; var dev, queue; nkh, nvh : int; zsig, spl
         let bgr = mc |> in_(graw)
         let baa = mc |> in_(aa)
         let bdt = mc |> in_(dtb)
-        let bcv = mc |> out_(cd)
+        let bcv = mc |> out_(npos * cd)
         let bst = mc |> io_(st0)
         let bstm = mc |> out_(nvh * ds * ds)
-        let bo = mc |> out_(di)
+        let bo = mc |> out_(npos * di)
+        let bcv2 = mc |> out_(npos * cd)
         let bst2 = mc |> io_(st0)
         let bstm2 = mc |> out_(nvh * ds * ds)
-        let bo2 = mc |> out_(di)
+        let bo2 = mc |> out_(npos * di)
         let ran = mc |> cell_record(t, "{tag} reference") $(enc : MetalComputeEncoder?) {
             stamp_run(sconv, pconv) {
-                invoke(sconv.enc, enc, mc.buf[bx], mc.buf[bcv], mc.buf[bhist], mc.buf[bw], mc.buf[bgrp], dn_conv_args(ka), dn_conv_n_wgs(int64(cd), 1l), 1l)
+                invoke(sconv.enc, enc, mc.buf[bx], mc.buf[bcv], mc.buf[bhist], mc.buf[bw], mc.buf[bgrp], dn_conv_args(ka), rows ? dn_conv_n_wgs(int64(cd), int64(npos), 4l) : dn_conv_n_wgs(int64(cd), 1l), 1l)
             }
             stamp_run(sscan, pscan) {
                 invoke(sscan.enc, enc, mc.buf[bcv], 0ul, mc.buf[bst], mc.buf[bbr], 0ul, mc.buf[bgr], 0ul, mc.buf[baa], mc.buf[bdt], mc.buf[bo], mc.buf[bstm], mc.buf[bgrp], ka, mc.buf[bst], int64(ds), int64(nvh), 1l)
             }
             stamp_run(sgate, pgate) {
-                invoke(sgate.enc, enc, mc.buf[bz], mc.buf[bo], mc.buf[bwn], gka, int64(nvh), 1l)
+                invoke(sgate.enc, enc, mc.buf[bz], mc.buf[bo], mc.buf[bwn], gka, int64(nvh), int64(npos))
             }
         }
         return if (!ran)
         let ran2 = mc |> cell_record(t, "{tag} fused") $(enc : MetalComputeEncoder?) {
-            stamp_run(sfused, pfused) {
-                invoke(sfused.enc, enc, mc.buf[bx], mc.buf[bhist], mc.buf[bw], mc.buf[bst2], mc.buf[bbr], mc.buf[bgr], mc.buf[baa], mc.buf[bdt], mc.buf[bo2], mc.buf[bstm2], mc.buf[bgrp], ka,
-                    mc.buf[bst2], mc.buf[bz], mc.buf[bwn], int64(ds), int64(nvh), 1l)
+            if (rows) {
+                stamp_run(sfused, pfused) {
+                    invoke(sfused.enc, enc, mc.buf[bx], mc.buf[bhist], mc.buf[bw], mc.buf[bst2], mc.buf[bbr], mc.buf[bgr], mc.buf[baa], mc.buf[bdt], mc.buf[bo2], mc.buf[bstm2], mc.buf[bgrp], ka,
+                        mc.buf[bst2], mc.buf[bz], mc.buf[bwn], mc.buf[bcv2], int64(ds), int64(nvh), 1l)
+                }
+            } else {
+                stamp_run(sone, pone) {
+                    invoke(sone.enc, enc, mc.buf[bx], mc.buf[bhist], mc.buf[bw], mc.buf[bst2], mc.buf[bbr], mc.buf[bgr], mc.buf[baa], mc.buf[bdt], mc.buf[bo2], mc.buf[bstm2], mc.buf[bgrp], ka,
+                        mc.buf[bst2], mc.buf[bz], mc.buf[bwn], int64(ds), int64(nvh), 1l)
+                }
             }
         }
         return if (!ran2)
-        check_buf_exact(t, "{tag} o row", mc.buf[bo2], mc |> plane_run(bo))
+        check_buf_exact(t, "{tag} o rows", mc.buf[bo2], mc |> plane_run(bo))
+        if (rows) {
+            check_buf_exact(t, "{tag} conv rows", mc.buf[bcv2], mc |> plane_run(bcv))
+            var inscope o_ref <- mc |> plane_run(bo)
+            var differ = 0
+            for (k in range(di)) {
+                differ += o_ref[k] != o_ref[(npos - 1) * di + k] ? 1 : 0
+            }
+            t |> success(differ * 2 > di, "{tag}: the first and last rows' o differ on most elements ({differ} of {di}) - a row read as another shows")
+        }
         if (split) {
             check_buf_exact(t, "{tag} state in the second plane", mc.buf[bstm2], mc |> plane_run(bstm))
             check_buf_exact(t, "{tag} the first plane as it was", mc.buf[bst2], st0)
         } else {
             check_buf_exact(t, "{tag} state", mc.buf[bst2], mc |> plane_run(bst))
             t |> success(moved_off(mc |> plane_run(bst2), st0, 0, BAR_EXACT), "{tag}: the state moved off its input")
+            if (mid) {
+                check_buf_exact(t, "{tag} shadow state one row short", mc.buf[bstm2], mc |> plane_run(bstm))
+            }
         }
     }
 }
