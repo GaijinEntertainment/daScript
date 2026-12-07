@@ -2,12 +2,14 @@
 # A self-hosted runner's local cache slot: a folder under DASCI_CACHE, the runner's own disk.
 #
 # Usage: bash ci/local_slot.sh restore|save <slot> <path>...
-#   <slot>  the slot's folder under DASCI_CACHE, e.g. daslang/extended-linux-64-core
+#   <slot>  the slot's folder under DASCI_CACHE, e.g. daslang/extended-linux-64-pr
 #   <path>  a workspace folder; its last component may be a glob (.cache/daslang/_anon_*)
 #
 # restore copies every slot entry a path names back into the path's folder; a slot or entry
 # that does not exist yet restores nothing. save copies the paths that exist into a fresh copy
 # of the slot and swaps it in whole, so a job that dies mid-copy leaves the last good slot.
+# Jobs on one box share a slot: a save holds <slot>.lock alone, restores hold it together. Git's
+# bash has no flock, and the Windows runner runs one job at a time.
 set -euo pipefail
 
 mode=${1:?mode}
@@ -23,8 +25,17 @@ if command -v cygpath >/dev/null 2>&1; then
 fi
 dst="$root/$slot"
 
+lock_slot() {
+    if command -v flock >/dev/null 2>&1; then
+        mkdir -p "$(dirname "$dst")"
+        exec 9>"$dst.lock"
+        flock "$1" 9
+    fi
+}
+
 case "$mode" in
     restore)
+        lock_slot --shared
         for p in "$@"; do
             dir=$(dirname "$p")
             pat=$(basename "$p")
@@ -35,6 +46,7 @@ case "$mode" in
         done
         ;;
     save)
+        lock_slot --exclusive
         rm -rf "$dst.new" "$dst.old"
         mkdir -p "$dst.new"
         for p in "$@"; do
