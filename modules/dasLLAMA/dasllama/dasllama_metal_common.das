@@ -2528,6 +2528,10 @@ def mirror_qsa_planes(uid : uint64) : tuple<on : bool; qoff : uint64; qpool : ui
     return (on = true, qoff = mr.qoff, qpool = mr.qpool, cap = mr.cap_rows)
 }
 
+//! whether a session's slice holds the indexer's planes: its record's own answer, or - no slice cut yet - what the cut gives it
+def mirror_holds_qsa(t : Model; s : Session) : bool
+    => key_exists(g_mirrors, s.uid) ? g_mirrors[s.uid].qsa : metal_qsa_on(t, s.kv_dtype_k, s.kv_dtype_v)
+
 var private g_qsa_tab_cos, g_qsa_tab_sin : MetalBuffer?   //!< the rope table of every position a mirror's rows reach
 var private g_qsa_tab_rows = 0l
 var private g_qsa_tab_rot = 0l      //!< the rope the table was built for: its rotated dims, ...

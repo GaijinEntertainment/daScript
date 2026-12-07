@@ -13834,6 +13834,18 @@ def private pf_qsa_dense_why(t : Model; mir_f16 : bool) : string {
     return ""
 }
 
+//! every attention row of the window attends over its picks, so no dense form reads its keys: an indexer model's segments that
+//! all start past the dense rows, each on a slice that holds the indexer's planes, where the pick path serves
+def private pf_qsa_all_picked(t : Model; segs : array<PfSeg>) : bool {
+    let c = t.config
+    return false if (c.indexer_ratio <= 0l || !empty(pf_qsa_dense_why(t, true)))
+    let dense = qsa_dense_rows(c)
+    for (sg in segs) {
+        return false if (sg.start_pos < dense || !mirror_holds_qsa(t, *sg.s))
+    }
+    return true
+}
+
 //! The window's pick buffers where a segment's rows reach past the dense rows on a slice holding the indexer's planes: a
 //! chunk's rows are the score plane's `PF_QSA_SCORE_BYTES` over a row's scores at the deepest segment, `PF_QSA_CHUNK_ROWS` at
 //! most; else none, the reason said once where the window cannot serve them
@@ -13847,7 +13859,7 @@ def private pf_qsa_pick_acquire(t : Model; segs : array<PfSeg>; npos : int64; mi
     var picked = 0l
     var mask_words = 0l
     for (sg in segs) {
-        if (sg.nk > dense && mirror_qsa_planes(sg.s.uid).on) {
+        if (sg.nk > dense && mirror_holds_qsa(t, *sg.s)) {
             let sw_seg = qsa_score_cap(c, sg.nk)
             sw = max(sw, sw_seg)
             picked = max(picked, sg.nk - max(dense, sg.start_pos))
@@ -14087,7 +14099,7 @@ def private pf_enc_qsa_mask(t : Model; enc : MetalComputeEncoder?; q : PfQsaPick
 [arch(at="../ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa")]
 def private pf_qsa_first_picked(t : Model; q : PfQsaPick; sg : PfSeg; l : int64) : int64 {
     let c = t.config
-    return sg.npos if (!q.on || !layer_is_qsa(c, l) || sg.nk <= qsa_dense_rows(c) || !mirror_qsa_planes(sg.s.uid).on)
+    return sg.npos if (!q.on || !layer_is_qsa(c, l) || sg.nk <= qsa_dense_rows(c) || !mirror_holds_qsa(t, *sg.s))
     return max(qsa_dense_rows(c) - sg.start_pos, 0l)
 }
 
@@ -14338,7 +14350,8 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
     mirror_ring_ask(t, npos_seg)   //! the window's rows sit in a ring whole until the host store reads them back
     let hidden_only = prefill_logits_skipped() && s.keep_hidden   //! the segments share keep_hidden (`pf_segments_servable`)
     var mirk = (!hidden_only && g_pf_env_mirror && s.kv_dtype_k == KVDtype.f16 && s.kv_dtype_v == KVDtype.f16 && !s.device_kv
-        && (head_size % 32l) == 0l && (hs_sw % 32l) == 0l && g_pf_env_attn && pf_attn_dev_ready()   //! the device pair takes a head off the 64 lattice through its tail stamp
+        && (head_size % 32l) == 0l && (hs_sw % 32l) == 0l && g_pf_env_attn
+        && (pf_attn_dev_ready() || pf_qsa_all_picked(t, segs))   //! the device pair takes a head off the 64 lattice through its tail stamp; a window of picked rows alone asks no pair
         && seq_ok && g_pf_env_half_x && pf_twin_panels_wanted())   //! the Q twin rides a scratch panel, which covers the widest A panel
     //! the panel forms feed the mirror too, so the first decode step uploads none: an f16 session's whole panel as halves, another
     //! codec's window rows through its store stamp from the window's first row
