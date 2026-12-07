@@ -91,6 +91,42 @@ class LocalSlotTest(unittest.TestCase):
         leftovers = [n for n in os.listdir(self.cache) if n.endswith((".new", ".old"))]
         self.assertEqual(leftovers, [])
 
+    def start_under_lock(self, how, *args):
+        import fcntl
+        lock = os.path.join(self.cache, "s.lock")
+        os.makedirs(self.cache, exist_ok=True)
+        held = open(lock, "w")
+        self.addCleanup(held.close)
+        fcntl.flock(held, how)
+        job = subprocess.Popen([BASH, SCRIPT, *args], cwd=self.work, stdout=subprocess.DEVNULL,
+                               env=dict(os.environ, DASCI_CACHE=self.cache))
+        self.addCleanup(job.wait)
+        self.addCleanup(job.kill)
+        return held, job
+
+    @unittest.skipUnless(shutil.which("flock"), "no flock here: the script takes no lock")
+    def test_a_save_and_a_restore_wait_for_another_jobs_save(self):
+        import fcntl
+        self.put(self.work, "d/a.txt")
+        for mode in ("save", "restore"):
+            held, job = self.start_under_lock(fcntl.LOCK_EX, mode, "s", "d")
+            with self.assertRaises(subprocess.TimeoutExpired, msg=mode):
+                job.wait(timeout=1)
+            held.close()
+            self.assertEqual(job.wait(timeout=60), 0, mode)
+
+    @unittest.skipUnless(shutil.which("flock"), "no flock here: the script takes no lock")
+    def test_a_save_waits_for_a_restore_and_two_restores_run_together(self):
+        import fcntl
+        self.put(self.work, "d/a.txt")
+        held, job = self.start_under_lock(fcntl.LOCK_SH, "save", "s", "d")
+        with self.assertRaises(subprocess.TimeoutExpired):
+            job.wait(timeout=1)
+        held.close()
+        self.assertEqual(job.wait(timeout=60), 0)
+        held, job = self.start_under_lock(fcntl.LOCK_SH, "restore", "s", "d")
+        self.assertEqual(job.wait(timeout=60), 0)
+
     def test_a_job_without_dasci_cache_fails(self):
         r = self.run_slot("save", "vcpkg-x64", "vcpkg", cache=False)
         self.assertNotEqual(r.returncode, 0)
