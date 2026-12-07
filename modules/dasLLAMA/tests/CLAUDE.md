@@ -6302,7 +6302,17 @@ root reparses while the cache serves the kernels' modules: `dasllama_tuned_fallb
 fallback and as many kernels warm as cold, the served-from-cache verdict asserted.
 `test_tower_helpers.das` - model-free: the shared encoder-tower helpers in `dasllama/dasllama_tower`
 (clamp, row norms, f16-table GEGLU-quick, im2col, two-axis rope, avg-pool, `attention_bidir`),
-each against an in-test reference; `rel_pos_table` against an fp64 sin/cos reference, its
+each against an in-test reference; the Zapformer's pieces, each against a double or explicitly padded reference with a
+control that must miss: `test_attention_bidir_rows` (heads read and written at column spans of wider rows against
+`attention_bidir_ref`, bit for bit `attention_bidir` over dense copies; k read at the q columns misses),
+`test_rope_norm_tab_rows` (adjacent-pair rope over a packed q | k row against an fp64 rotation, bit for bit the
+per-position `rope_scaled` leaf, and the NEOX table form bit for bit `rope_scaled_neox`; tables one position on miss),
+`test_im2col_k3` (the conv sizes of the front, the general 3x3 im2col bit for bit a zero-padded window walk at each pad
+side and stride; symmetric time pads miss), `test_dw_conv3_rows` (the depthwise 3x3 against a double conv, at stride 2
+pad 1 bit for bit canary's float walk; symmetric time pads miss), `test_sigmoid_gate_rows` (gated column spans in place
+and into wider rows, lane-count invariant; the wrong gate misses), `test_col_mean_rows` (column means over spans,
+weighted and not, lane-count invariant; a poisoned row and a shifted span miss) and `test_shifted_swish_rows` (SwishR and
+SwishL against upstream's double forms, lane-count invariant; SwishL held to SwishR misses); `rel_pos_table` against an fp64 sin/cos reference, its
 relative-position-0 row exactly (0, 1) pairs, the table of one frame more as the control that
 must miss the bar; and a flavored mint's device block on a fixture tower (`test_tower_bake_block`,
 `dasllama/dasllama_tower_image`): `tower_bake_block` placing the driver's block in the staging and naming every weight

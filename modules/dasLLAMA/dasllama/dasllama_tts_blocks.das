@@ -2299,15 +2299,7 @@ def rope_rows(var x : array<float>; t, hidden, dh : int64; pos0 : int64; period 
     return if (t == 0l)
     let no_freqs : array<float>
     build_rope_tabs(cos_tab, sin_tab, period, 1.0, 1.0, no_freqs, false, pos0, t, dh)
-    let half = dh / 2l
-    unsafe {
-        var xp = addr(x[0])
-        let cosp = addr<float const?>(cos_tab[0])
-        let sinp = addr<float const?>(sin_tab[0])
-        for (r in range64(t)) {
-            rope_scaled_tab(xp + r * hidden, dh, hidden, cosp + r * half, sinp + r * half)
-        }
-    }
+    rope_norm_tab_rows(x, t, hidden / dh, dh, cos_tab, sin_tab)
 }
 
 // ===== normalization =====

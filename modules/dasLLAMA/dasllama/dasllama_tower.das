@@ -1264,6 +1264,85 @@ def rms_rows_weightless(var x : array<float>; d, npos : int64; eps : float) {
     }
 }
 
+//! Where an operand's columns sit in token-major rows: from column `col` of rows `stride` floats apart.
+struct RowSpan {
+    col : int64
+    stride : int64
+}
+
+//! dst rows = a rows ⊙ σ(b rows) over `e` columns of `npos` rows, each operand a column span of wider rows: the
+//! ``sigmoid_gate4`` math (float4 `exp4`, a scalar tail) row by row, so an output is the same bytes under any split of the rows
+//! across lanes. `dst` may be `a` at the same span (in place); it never overlaps `b`.
+def sigmoid_gate_rows(var dst : array<float>; ds : RowSpan; a : array<float>; sa : RowSpan; b : array<float>; sb : RowSpan;
+                      e, npos : int64) {
+    if (npos <= 0l || e <= 0l) return
+    unsafe {
+        var dp = addr(dst[0]) + ds.col
+        let ap = addr<float const?>(a[0]) + sa.col
+        let bp = addr<float const?>(b[0]) + sb.col
+        maybe_parallel_for(0, int(npos), lanes_for_work(npos * e * 4l, 0)) $(rb, re) {
+            unsafe {
+                for (r in range64(int64(rb), int64(re))) {
+                    var drow = dp + r * ds.stride
+                    let arow = ap + r * sa.stride
+                    if (intptr(drow) != intptr(arow)) {
+                        copy_floats(drow, arow, e)
+                    }
+                    sigmoid_gate4(drow, bp + r * sb.stride, e)
+                }
+            }
+        }
+    }
+}
+
+let COL_MEAN_BLOCK = 16l   //! the columns one unit of `col_mean_rows` sums: one cache line of floats a row
+
+//! The mean of each of `e` columns over `tt` rows of `x` at span `xs` into `out` [e], each column summed in double down the
+//! rows in order and divided once - the same bytes under any split of the columns across lanes; zeros where `tt` is 0.
+def col_mean_rows(@scratch var out : array<float>; x : array<float>; xs : RowSpan; e, tt : int64) {
+    col_mean_rows_at(out, x, xs, e, tt, null)
+}
+
+//! ``col_mean_rows`` times a per-column weight row at `w_off` of `w`: each mean rounded to float, then multiplied.
+def col_mean_rows(@scratch var out : array<float>; x : array<float>; xs : RowSpan; e, tt : int64; w : PlaneF; w_off : int64) {
+    col_mean_rows_at(out, x, xs, e, tt, plane_at(w, w_off))
+}
+
+def private col_mean_rows_at(@scratch var out : array<float>; x : array<float>; xs : RowSpan; e, tt : int64; wp : float const?) {
+    ensure_length(out, e)
+    if (e <= 0l) return
+    if (tt <= 0l) {
+        for (i in range64(e)) {
+            out[i] = 0.0
+        }
+        return
+    }
+    let nblk = int((e + COL_MEAN_BLOCK - 1l) / COL_MEAN_BLOCK)
+    unsafe {
+        var op = addr(out[0])
+        let xp = addr<float const?>(x[0]) + xs.col
+        maybe_parallel_for(0, nblk, lanes_for_work(e * tt, 0)) $(bb, be) {
+            unsafe {
+                for (blk in range64(int64(bb), int64(be))) {
+                    let c0 = blk * COL_MEAN_BLOCK
+                    let nc = min(COL_MEAN_BLOCK, e - c0)
+                    var acc : double[int(COL_MEAN_BLOCK)]
+                    for (t in range64(tt)) {
+                        let row = xp + t * xs.stride + c0
+                        for (j in range64(nc)) {
+                            acc[j] += double(row[j])
+                        }
+                    }
+                    for (j in range64(nc)) {
+                        let mean = float(acc[j] / double(tt))
+                        op[c0 + j] = wp != null ? mean * wp[c0 + j] : mean
+                    }
+                }
+            }
+        }
+    }
+}
+
 // The f16 table for geglu_quick_lut_rows, matching the reference CPU LUT:
 // idx = f32_to_f16(x), value = f16(x·σ(1.702x)) widened. Built once, main thread.
 var private g_gelu_quick_lut : array<float>
@@ -1304,6 +1383,54 @@ def geglu_quick_lut_rows(var h : array<float>; gate, up : array<float>; ff, npos
     }
 }
 
+//! A shifted Swish: silu(a·x + b) + c·x + d, each step rounded to float in that order.
+struct ShiftedSwish {
+    a : float
+    b : float
+    c : float
+    d : float
+}
+
+let SWISH_R = ShiftedSwish(a = 0.683202862739563, b = -0.31602001190185547, c = -0.012898006476461887, d = 0.133248575988922)   //! Zapformer's SwishR
+let SWISH_L = ShiftedSwish(a = 0.639521598815918, b = -2.087040662765503, c = -0.021007252857089043, d = 0.2303316444158554)    //! Zapformer's SwishL
+
+//! The shifted Swish `s` over the first `size` elements of `x`, in place: the silu as ``silu4``'s float4 `exp4` form, a
+//! scalar ``silu_f32`` tail - ~2 ulp of the silu, not bit-exact against the scalar form.
+def shifted_swish4(var x : float?; size : int64; s : ShiftedSwish) {
+    let one = float4(1.0)
+    let (a4, b4, c4, d4) = (float4(s.a), float4(s.b), float4(s.c), float4(s.d))
+    unsafe {
+        var x4 = reinterpret<float4?>(x)
+        let n4 = size / 4l
+        for (k in range64(n4)) {
+            let v = x4[k]
+            let u = a4 * v + b4
+            let arg = clamp(-u, EXP4_LO, EXP4_HI)
+            x4[k] = (u / (one + exp4(arg)) + c4 * v) + d4
+        }
+        for (i in range64(n4 * 4l, size)) {
+            let v = x[i]
+            x[i] = (silu_f32(s.a * v + s.b) + s.c * v) + s.d
+        }
+    }
+}
+
+//! ``shifted_swish4`` over a token-major image (npos rows x d columns), rows split across lanes where `d` is a multiple of 4 -
+//! the float4 grouping then starts each chunk on a row, so the bytes are the same at any lane count - else one pass.
+def shifted_swish4_batch(var x : array<float> | #; d, npos : int64; s : ShiftedSwish) {
+    if (d * npos <= 0l) return
+    unsafe {
+        var xp = addr(x[0])
+        if (d % 4l != 0l || npos <= 1l) {
+            shifted_swish4(xp, d * npos, s)
+            return
+        }
+        maybe_parallel_for(0, int(npos), lanes_for_work(npos * d * 16l, 0)) $(rb, re) {
+            shifted_swish4(unsafe(xp + int64(rb) * d), int64(re - rb) * d, s)
+        }
+    }
+}
+
 //! Tensor `name` stored as the lane's halfwords (BF16 where `bf16`, else F16) copied as stored into `wblob` at `wo`, its
 //! [rows][cols] laid at [pad_rows][pad_cols] with zero halfwords in the pad - the exact lane's GEMM as the file's own bits
 [arch(at="../ARCHITECTURE_IMAGE_GPU_PLANES.md#image-tower-twin-plane"), mint_only(description = "this converts a stored halfword tensor into the exact lane's padded GEMM layout")]
@@ -1334,15 +1461,38 @@ def tower_put_halves(m : GGUFMeta; b : array<uint8> | #; name : string; var wblo
 }
 
 //! the output length of a k3 / stride-2 / pad-1 conv stage over an axis of `l`
-def conv_s2_out(l : int64) : int64 => (l - 1l) / 2l + 1l
+//! A 3x3 conv's stride, one for both axes, and its pad on each side: `top` / `bottom` rows of the h axis (an audio front's
+//! time), `left` / `right` columns of the w axis (its mel bins).
+struct K3Conv {
+    stride : int64 = 1l
+    top : int64
+    bottom : int64
+    left : int64
+    right : int64
+}
 
-//! The 3x3, stride-2, pad-1 im2col every audio front runs (qwen3a, gemma4a, canary): input rows
-//! [ih][iw][cin] (cin fastest) to output rows [oh*ow][cin*9] with column (ic*3 + kh)*3 + kw, zero
-//! past the edges; the output rows split across lanes - pure copies, the same bytes under any split.
-def im2col_k3s2p1(var colp : float?; xp : float const?; iw, ih, cin : int64) {
-    let ow = conv_s2_out(iw)
-    let oh = conv_s2_out(ih)
+let K3_S2_P1 = K3Conv(stride = 2l, top = 1l, bottom = 1l, left = 1l, right = 1l)   //! the stride-2, pad-1 conv every audio front runs
+
+//! the output length of a 3-tap conv stage at `stride` over an axis of `l` padded by `p0` before and `p1` after
+def conv_k3_out(l, stride, p0, p1 : int64) : int64 => (l + p0 + p1 - 3l) / stride + 1l
+
+//! the output rows (h axis) of `k` over `ih` input rows
+def conv_k3_out_h(k : K3Conv; ih : int64) : int64 => conv_k3_out(ih, k.stride, k.top, k.bottom)
+
+//! the output columns (w axis) of `k` over `iw` input columns
+def conv_k3_out_w(k : K3Conv; iw : int64) : int64 => conv_k3_out(iw, k.stride, k.left, k.right)
+
+//! the output length of a k3 / stride-2 / pad-1 conv stage over an axis of `l`
+def conv_s2_out(l : int64) : int64 => conv_k3_out(l, 2l, 1l, 1l)
+
+//! The 3x3 im2col of conv `k`: input rows [ih][iw][cin] (cin fastest) to output rows [oh*ow][cin*9] with column
+//! (ic*3 + kh)*3 + kw, zero in the pads (`conv_k3_out_h` / `conv_k3_out_w` size them); the output rows split across lanes -
+//! pure copies, the same bytes under any split.
+def im2col_k3(var colp : float?; xp : float const?; iw, ih, cin : int64; k : K3Conv) {
+    let ow = conv_k3_out_w(k, iw)
+    let oh = conv_k3_out_h(k, ih)
     let kdim = cin * 9l
+    let stride = k.stride
     maybe_parallel_for(0, int(oh), lanes_for_work(oh * ow * kdim, 0)) $(rb, re) {
         unsafe {
             for (oy in range64(int64(rb), int64(re))) {
@@ -1350,9 +1500,9 @@ def im2col_k3s2p1(var colp : float?; xp : float const?; iw, ih, cin : int64) {
                     let r = (oy * ow + ox) * kdim
                     for (ic in range64(cin)) {
                         for (kh in range64(3l)) {
-                            let iy = oy * 2l - 1l + kh
+                            let iy = oy * stride - k.top + kh
                             for (kw in range64(3l)) {
-                                let ix = ox * 2l - 1l + kw
+                                let ix = ox * stride - k.left + kw
                                 colp[r + (ic * 3l + kh) * 3l + kw] = (iy >= 0l && iy < ih && ix >= 0l && ix < iw
                                     ? xp[(iy * iw + ix) * cin + ic]
                                     : 0.0)
@@ -1365,6 +1515,48 @@ def im2col_k3s2p1(var colp : float?; xp : float const?; iw, ih, cin : int64) {
     }
 }
 
+//! The 3x3, stride-2, pad-1 im2col every audio front runs (qwen3a, gemma4a, canary): `im2col_k3` at `K3_S2_P1`.
+def im2col_k3s2p1(var colp : float?; xp : float const?; iw, ih, cin : int64) {
+    im2col_k3(colp, xp, iw, ih, cin, K3_S2_P1)
+}
+
+//! The depthwise 3x3 conv `k` over rows [ih][iw][ch] (ch fastest) into rows [oh][ow][ch]: taps channel-major [ch][kh][kw]
+//! at `w_off` of `blob` (the carrier's order), the bias at `b_off`; each output is its bias plus its in-range taps' products
+//! added in kh, kw order, the rows split across lanes - the same bytes under any split.
+def dw_conv3_rows(@scratch var out : array<float>; x : array<float>; blob : PlaneF; w_off, b_off : int64; iw, ih, ch : int64;
+                  k : K3Conv) {
+    let ow = conv_k3_out_w(k, iw)
+    let oh = conv_k3_out_h(k, ih)
+    if (oh <= 0l || ow <= 0l || ch <= 0l) return
+    ensure_length(out, oh * ow * ch)
+    let stride = k.stride
+    unsafe {
+        var op = addr(out[0])
+        let xp = addr<float const?>(x[0])
+        let wp = plane_at(blob, w_off)
+        let bp = plane_at(blob, b_off)
+        maybe_parallel_for(0, int(oh), lanes_for_work(oh * ow * ch * 9l, 0)) $(rb, re) {
+            unsafe {
+                for (oy in range64(int64(rb), int64(re))) {
+                    for (ox in range64(ow)) {
+                        var orow = op + (oy * ow + ox) * ch
+                        for (c in range64(ch)) {
+                            var acc = bp[c]
+                            for (kh in range64(3l)) {
+                                let iy = oy * stride - k.top + kh
+                                if (iy >= 0l && iy < ih) {
+                                    for (kw in range64(3l)) {
+                                        let ix = ox * stride - k.left + kw
+                                        if (ix >= 0l && ix < iw) {
+                                            acc += wp[c * 9l + kh * 3l + kw] * xp[(iy * iw + ix) * ch + c]
+                                        }
+                                    }
+                                }
+                            }
+                            orow[c] = acc
+                        }
+                    }
+                }
 //! The im2col of a conv1d of odd kernel `k` and centered pad at `stride` over rows [tin][cin] (whisper's conv2, gigaam's
 //! front): output row t holds the k input rows stride * t - pad .. stride * t - pad + k - 1 back to back (column tap * cin + c),
 //! zeros past the edges; the rows split across lanes - pure copies, the same bytes under any split.
@@ -1466,6 +1658,18 @@ def rope_neox_2d_rows(var v : array<float>; npos, n_head, hs : int64;
 //! row (every head of a row shares its angles — the qwen3vl ViT's vision-mrope, tables from
 //! ``build_rope_tabs_vision``): row r applies cos/sin row r across all heads.
 def rope_neox_tab_rows(var v : array<float>; npos, n_head, hs : int64; cos_t, sin_t : array<float>) {
+    rope_tab_rows(v, npos, n_head, hs, cos_t, sin_t, true)
+}
+
+//! Interleaved (NORM) RoPE over token-major rows [npos × n_head·hs], in place: each head's adjacent pairs (2j, 2j + 1) rotate by
+//! row r's cos/sin entries, the tables `hs / 2` wide a row (``build_rope_tabs`` at head_size = hs). Rows packing two operands,
+//! q then k, take them as one row of their heads together.
+def rope_norm_tab_rows(var v : array<float>; npos, n_head, hs : int64; cos_t, sin_t : array<float>) {
+    rope_tab_rows(v, npos, n_head, hs, cos_t, sin_t, false)
+}
+
+//! the table walk of both full-head forms: `neox` rotates the half-split pairs, else the adjacent ones; rows split across lanes
+def private rope_tab_rows(var v : array<float>; npos, n_head, hs : int64; cos_t, sin_t : array<float>; neox : bool) {
     if (npos <= 0l) return
     let d = n_head * hs
     let half = hs / 2l
@@ -1476,7 +1680,11 @@ def rope_neox_tab_rows(var v : array<float>; npos, n_head, hs : int64; cos_t, si
         maybe_parallel_for(0, int(npos), lanes_for_work(npos * d * 4l, 0)) $(rb, re) {
             unsafe {
                 for (r in range64(int64(rb), int64(re))) {
-                    rope_scaled_neox_tab(vp + r * d, hs, d, ct + r * half, st + r * half)
+                    if (neox) {
+                        rope_scaled_neox_tab(vp + r * d, hs, d, ct + r * half, st + r * half)
+                    } else {
+                        rope_scaled_tab(vp + r * d, hs, d, ct + r * half, st + r * half)
+                    }
                 }
             }
         }
@@ -1589,9 +1797,18 @@ let ATTN_ENC_QB = 128l  // query rows per attention score block (15 MB att scrat
 //! Blocked bidirectional attention over token-major q/k/v [tt × d], ``n_head`` heads: out = softmax
 //! (scale·QKᵀ)·V per head, no cache, no mask; flattened over head × row-block units so 6 heads
 //! don't idle 8 lanes. ``hp``/``att`` are caller scratch grown here; ``scale`` is the caller's.
-def attention_bidir(var out : array<float>; qq, kk, vv : array<float>; @scratch var hp : array<float>; // nolint:STYLE038 — pack + blocked-attention phases share the per-head pack pointers; a split helper would take six raw pointers
+def attention_bidir(var out : array<float>; qq, kk, vv : array<float>; @scratch var hp : array<float>;
                     @scratch var att : array<float>; tt, d, n_head : int64; scale : float) {
-    let hs = d / n_head
+    let rows = RowSpan(col = 0l, stride = d)
+    attention_bidir_rows(out, rows, qq, rows, kk, rows, vv, rows, hp, att, tt, n_head, d / n_head, scale)
+}
+
+//! ``attention_bidir`` over operands that are column spans of wider rows (`RowSpan`): ``n_head`` heads of width ``hs`` read
+//! from q, k and v at their spans and written at the output's, every column outside the output span left as it was. The inputs
+//! are read before the first output write, so `out` may be any of them.
+def attention_bidir_rows(var out : array<float>; os : RowSpan; qq : array<float>; qs : RowSpan; kk : array<float>; ks : RowSpan; // nolint:STYLE038 — pack + blocked-attention phases share the per-head pack pointers; a split helper would take six raw pointers
+                         vv : array<float>; vs : RowSpan; @scratch var hp : array<float>; @scratch var att : array<float>;
+                         tt, n_head, hs : int64; scale : float) {
     let nqb = int((tt + ATTN_ENC_QB - 1l) / ATTN_ENC_QB)
     let nu = int(n_head) * nqb
     // que-less-creation guard: `att` may have been sized under a smaller slot bound
@@ -1600,18 +1817,19 @@ def attention_bidir(var out : array<float>; qq, kk, vv : array<float>; @scratch 
         att |> reserve(attNeed)
         att |> resize(attNeed)
     }
-    let hpNeed = 4l * tt * d
+    let hpNeed = 4l * tt * n_head * hs
     if (long_length(hp) < hpNeed) {
         hp |> reserve(hpNeed)
         hp |> resize(hpNeed)
     }
+    let (q_stride, k_stride, v_stride, o_stride) = (qs.stride, ks.stride, vs.stride, os.stride)
     unsafe {
-        let qp = addr<float const?>(qq[0])
-        let kp = addr<float const?>(kk[0])
-        let vp = addr<float const?>(vv[0])
+        let qp = addr<float const?>(qq[0]) + qs.col
+        let kp = addr<float const?>(kk[0]) + ks.col
+        let vp = addr<float const?>(vv[0]) + vs.col
         var hpp = addr(hp[0])
         var attp = addr(att[0])
-        var aop = addr(out[0])
+        var aop = addr(out[0]) + os.col
         var tp = ref_time_ticks()
         maybe_parallel_for(0, nu, min(get_dispatch_lanes(), nu)) $(ub, ue) {
             unsafe {
@@ -1626,9 +1844,9 @@ def attention_bidir(var out : array<float>; qq, kk, vv : array<float>; @scratch 
                     let p1 = min(p0 + ATTN_ENC_QB, tt)
                     for (p in range64(p0, p1)) {
                         for (j in range64(hs)) {
-                            qh[p * hs + j] = qp[p * d + hoff + j]
-                            kt[j * tt + p] = kp[p * d + hoff + j]
-                            vh[p * hs + j] = vp[p * d + hoff + j]
+                            qh[p * hs + j] = qp[p * q_stride + hoff + j]
+                            kt[j * tt + p] = kp[p * k_stride + hoff + j]
+                            vh[p * hs + j] = vp[p * v_stride + hoff + j]
                         }
                     }
                 }
@@ -1666,7 +1884,7 @@ def attention_bidir(var out : array<float>; qq, kk, vv : array<float>; @scratch 
                     // scatter this unit's rows back to token-major out
                     for (p in range64(qb0, qb0 + qbn)) {
                         for (j in range64(hs)) {
-                            aop[p * d + hoff + j] = oh[p * hs + j]
+                            aop[p * o_stride + hoff + j] = oh[p * hs + j]
                         }
                     }
                 }

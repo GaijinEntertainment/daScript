@@ -30,10 +30,14 @@ carriers name, and no TTS family file (`dasllama_kitten`, `dasllama_kokoro`, `da
   stores beside a weight tensor - `<base>.input_min` / `.input_max` / `.output_min` / `.output_max` - or an inactive
   +/-FLT_MAX clamp where the file carries none), `im2col_rgb_patches`, the Transformer-XL rel-position table
   `rel_pos_table` (each FastConformer family keeps only its requant and memo), `rope_neox_2d_rows`,
-  `rope_neox_tab_rows`, `avg_pool2d_rows`, `interpolate_grid_bilinear_aa`, `tower_read_conv_pair_folded`, the padded
+  `rope_neox_tab_rows` and its interleaved twin `rope_norm_tab_rows` (the TTS blocks' `rope_rows` applies its tables through
+  it), the 3x3 conv geometry `K3Conv` with `conv_k3_out`, its im2col `im2col_k3` and depthwise conv `dw_conv3_rows`, the
+  column-span row forms over `RowSpan` (`sigmoid_gate_rows`, `col_mean_rows`), the shifted Swish activations
+  (`shifted_swish4_batch` over `SWISH_R` / `SWISH_L`), `avg_pool2d_rows`, `interpolate_grid_bilinear_aa`, `tower_read_conv_pair_folded`, the padded
   stage readers (`tower_read_gemm_q8`, `tower_stage_q8_zero_rows`/`tower_stage_q8_pad_cols` and their f32 twins
   `tower_stage_f32_zero_rows`/`tower_stage_f32_pad_cols` - the load-scope padded stagers for FFN widths that are not
-  32-aligned - and `tower_zero_span`), blocked `attention_bidir` and its per-window form `attention_bidir_windows`, the
+  32-aligned - and `tower_zero_span`), blocked `attention_bidir`, its column-span form `attention_bidir_rows` and its
+  per-window form `attention_bidir_windows`, the
   FastConformer CPU block `fc_block_cpu`, the FastConformer GEMM records every home's q8 regions and sites read
   (`fc_gemm_records`, `fc_front_records`), and the encode-stage prof rail. `fc_block_cpu` branches per family on its
   `FcCpuForm` flags alone - `biased` (off for parakeet), `tap_major` (off for canary), `conv_ln` (gigaam's LayerNorm
