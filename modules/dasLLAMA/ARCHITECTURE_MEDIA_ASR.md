@@ -59,11 +59,11 @@ the one code of a caps sheet that lists one (GigaAM: `ru`), `auto` for a sheet t
 model detects the language), else `en`. The CLI, the server and the examples pass `""` through. The board's `asr_catalog()` row carries the
 clips' language in `lang`, which `benchmarks/lcpp_bench.das` reads to drive the ASR cells.
 
-A clip past the encoder's whole-clip window is the family's to split. GigaAM encodes up to 25 s
-whole and, past it, splits at silero-VAD silences (`dasllama_vad.das`) into spans of at most 25 s,
-encodes and decodes each alone, and emits one segment a span with `t0` / `t1` from the span's
-bounds in centiseconds. The reference package splits a long clip with a separate segmentation
-model, which the oracle does not reproduce, so the long clip's check is word agreement against the corpus's
+A clip past the encoder's whole-clip window is the family's to split. GigaAM encodes up to 25 s whole and, past it, splits
+at silero-VAD silences (`dasllama_vad.das`) into spans of at most 25 s, encodes and decodes each alone, and emits one segment
+a span with `t0` / `t1` from the span's bounds in centiseconds. A span starts at a silence, so at a word boundary: on every
+head a segment after one that carried words leads with a space. The reference package splits a long clip with a separate
+segmentation model, which the oracle does not reproduce, so the long clip's check is word agreement against the corpus's
 reference text rather than a token compare.
 
 ### GigaAM's log-mel frames start at the span's first sample, with no center padding {#gigaam-log-mel}

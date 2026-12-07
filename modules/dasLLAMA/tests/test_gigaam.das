@@ -977,6 +977,7 @@ def private test_gigaam_long_form(t : T?; m : GigaamModel) {
         to_log(LOG_INFO, "test_gigaam: ru_long [{s.t0}, {s.t1}] cs: {s.text}\n")
         t |> success(!empty(s.text), "ru_long: segment [{s.t0}, {s.t1}] carries text")
     }
+    span_seams_ok(t, [for (s in segs); s.text])
     let text = join([for (s in segs); s.text], " ")
     let agree = word_agreement(text, reference)
     to_log(LOG_INFO, "test_gigaam: ru_long words {agree} of {length(ru_words(reference))} reference words\n")
@@ -985,6 +986,49 @@ def private test_gigaam_long_form(t : T?; m : GigaamModel) {
     let control = word_agreement(text, shuffled)
     to_log(LOG_INFO, "test_gigaam: ru_long control (references in reverse order) {control}\n")
     t |> success(control < LONG_WORD_AGREE, "ru_long: the references in reverse order miss the bar ({control})")
+}
+
+//! ru_long's segment texts in span order, as `gigaam_transcribe` hands them out: every segment after one that carried words
+//! leads with a space, and the texts written back to back, as the one-call transcribe writes them, hold each segment's words,
+//! none glued across a seam
+def private span_seams_ok(t : T?; texts : array<string>) {
+    var seams = 0
+    var glued = 0
+    var after_words = false
+    var inscope seg_words : array<string>
+    for (s in texts) {
+        if (after_words && !empty(s)) {
+            seams++
+            glued += starts_with(s, " ") ? 0 : 1
+        }
+        after_words = after_words || !empty(s)
+        seg_words |> push_from(ru_words(s))
+    }
+    let one_call = join(texts, "")
+    to_log(LOG_INFO, "test_gigaam: ru_long one-call text: {one_call}\n")
+    t |> success(seams > 0, "ru_long: {seams} seams between segments that carry words")
+    t |> equal(glued, 0, "ru_long: segments after one that carried words that lead with no space")
+    t |> equal(join(ru_words(one_call), " "), join(seg_words, " "), "ru_long: the one-call text holds each segment's words, none glued across a seam")
+}
+
+// ru_long on a raw head, whose block runs no long-form cell: the one-call text's span seams (`span_seams_ok`).
+[cold_path]
+def private test_gigaam_span_seams(t : T?; m : GigaamModel) {
+    let wav = asr_clip("ru_long.wav")
+    if (!stat(wav).is_valid) {
+        t |> skip("ru_long.wav not present")
+        return
+    }
+    let samples <- load_audio_16k_mono(wav)
+    var st = GigaamState()
+    var inscope texts : array<string>
+    var lang = ""
+    let n = gigaam_transcribe(m, st, samples, $(seg) {
+        texts |> push(seg.text)
+    }, lang)
+    delete st
+    t |> success(n > 1, "ru_long: {n} segments")
+    span_seams_ok(t, texts)
 }
 
 [test(description = "Through the ASR facade a decoder GGUF needs its mmproj")]
@@ -1855,7 +1899,7 @@ def private e2e_rnnt_blocks(t : T?) {
     }
 }
 
-[test(description = "The GigaAM v3 e2e RNNT carriers load once a form. The f16 carrier matches the upstream dumps stage by stage within 1e-4 through the decode on two clips, its q8 lane's transcript holds 90 percent of the oracle's words with a half-silenced control under the bar; a long clip past the cap splits at silences into ascending non-overlapping spans of at most 25 s whose joined transcript holds 95 percent of the FLEURS references' words in order while the reversed references miss; through the ASR facade the carrier loads alone, its caps are Russian segment-timestamped whole-clip, an English session is refused, and transcribe yields the family's own one-segment transcript; the transducer decode on the build's device seat emits the CPU decoder's ids and frames with plog within 1e-5, counted once on the device; on Metal the conv front and every block run on the device within 1e-2 of the CPU exact rows with the CPU transcript, a scaled mel outside the bar, the q8 lane holding its three-way bar; on the discrete home the q8 lane and the exact f16 lane hold their bars with the CPU chain ids and poisons outside. The Q4_K carrier loads on the kq lane named k4 with members k4+q8, its transcripts hold the q8 word bar against the f16 lane on the CPU and on the serving GPU tower with no decline, the q8 flag leaves its lane and transcript unchanged, its rows sit within 1.5x the pinned q8 lane's distance from the widened carrier, pinned q8 and f32 lanes transcribe, its Q8_0 seats equal the file's blocks bit for bit, its load lands on the GPU flavor where the device stands up, and its kq lane holds the three-way bar on either GPU home with every member tile counted. The mixed Q4_K and Q6_K carrier serves as kq with members k4+k6+q8, its held staging minting the same transcript, and the all-Q8_0 carrier as q8 with seats equal to the file's blocks")]
+[test(description = "The GigaAM v3 e2e RNNT carriers load once a form. The f16 carrier matches the upstream dumps stage by stage within 1e-4 through the decode on two clips, its q8 lane's transcript holds 90 percent of the oracle's words with a half-silenced control under the bar; a long clip past the cap splits at silences into ascending non-overlapping spans of at most 25 s whose joined transcript holds 95 percent of the FLEURS references' words in order while the reversed references miss, and each segment after one that carried words leads with a space, the one-call text gluing no words across a seam; through the ASR facade the carrier loads alone, its caps are Russian segment-timestamped whole-clip, an English session is refused, and transcribe yields the family's own one-segment transcript; the transducer decode on the build's device seat emits the CPU decoder's ids and frames with plog within 1e-5, counted once on the device; on Metal the conv front and every block run on the device within 1e-2 of the CPU exact rows with the CPU transcript, a scaled mel outside the bar, the q8 lane holding its three-way bar; on the discrete home the q8 lane and the exact f16 lane hold their bars with the CPU chain ids and poisons outside. The Q4_K carrier loads on the kq lane named k4 with members k4+q8, its transcripts hold the q8 word bar against the f16 lane on the CPU and on the serving GPU tower with no decline, the q8 flag leaves its lane and transcript unchanged, its rows sit within 1.5x the pinned q8 lane's distance from the widened carrier, pinned q8 and f32 lanes transcribe, its Q8_0 seats equal the file's blocks bit for bit, its load lands on the GPU flavor where the device stands up, and its kq lane holds the three-way bar on either GPU home with every member tile counted. The mixed Q4_K and Q6_K carrier serves as kq with members k4+k6+q8, its held staging minting the same transcript, and the all-Q8_0 carrier as q8 with seats equal to the file's blocks")]
 def test_gigaam_carriers_e2e_rnnt(t : T?) {
     return if (!family_on(t, "gigaam"))
     with_dasllama_jobque_() {
@@ -1979,6 +2023,7 @@ def private charwise_rnnt_block(t : T?) {
             dec.form = form
             if (form == "f16") {
                 tower_cell(t, "rnnt: the f16 lane matches the external reference stage by stage", m.ga, kept, @@test_gigaam_charwise_rnnt)
+                tower_cell(t, "rnnt ru_long: a segment after one that carried words leads with a space, none glued across a seam", m.ga, @@test_gigaam_span_seams)
             } elif (form == "q8") {
                 tower_cell(t, "rnnt: the q8 lane's transcript agrees with the oracle's words", m.ga, kept, @@test_gigaam_charwise_rnnt)
             }
@@ -1995,7 +2040,7 @@ def private charwise_rnnt_block(t : T?) {
     }
 }
 
-[test(description = "The GigaAM v3 char-wise RNNT carrier loads once a form: its f16 lane matches the upstream dumps stage by stage within 1e-4 through the decode, its q8 lane's transcript holds 90 percent of the oracle's words with a half-silenced control under the bar, and on f16 and q8 lanes the transducer decode on the build's device seat emits the CPU decoder's ids and frames with plog within 1e-5, counted once on the device")]
+[test(description = "The GigaAM v3 char-wise RNNT carrier loads once a form: its f16 lane matches the upstream dumps stage by stage within 1e-4 through the decode, its q8 lane's transcript holds 90 percent of the oracle's words with a half-silenced control under the bar, on ru_long each segment after one that carried words leads with a space, the one-call text gluing no words across a seam, and on f16 and q8 lanes the transducer decode on the build's device seat emits the CPU decoder's ids and frames with plog within 1e-5, counted once on the device")]
 def test_gigaam_carrier_rnnt(t : T?) {
     return if (!family_on(t, "gigaam"))
     with_dasllama_jobque_() {

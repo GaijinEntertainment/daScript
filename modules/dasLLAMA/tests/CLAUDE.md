@@ -4384,7 +4384,9 @@ token logits, which must name token 0.
 external-reference compare: the f16 lane stage by stage (mel, front, every layer, encoded; each stage bar's control the
 clip at 1.1x through the same stages) and its decoded ids, frames and transcript, the CTC probabilities against the
 oracle's softmax, the q8 lane by its transcript's words (the clip with its second half silenced the control), the
-long-form spans of ru_long, the facade arms, the hparam refusals, the foreign `.dlim` refusal (SmolLM2's image saved under
+long-form spans of ru_long and their seams (`span_seams_ok`: each segment after one that carried words leads with a space,
+and the segments written back to back, as the one-call transcribe writes them, hold each segment's words - in the e2e
+transducer's long-form cell and, on the charwise RNNT carrier, `test_gigaam_span_seams`), the facade arms, the hparam refusals, the foreign `.dlim` refusal (SmolLM2's image saved under
 the test's temp dir), the device decode twin on the build's transducer seat (`rnnt_decode_dev_leg` beside `rnnt_decode_cpu_legs`, the serving tower pinned
 on, its control the encoder rows at 1.05x) and, on Metal, the CTC head on the device seat against the CPU head (each frame's
 log-sum within `CTC_PLOG_BAR`, the picks but at a near-tie frame, the clip at 1.05x through the device chain the control),
