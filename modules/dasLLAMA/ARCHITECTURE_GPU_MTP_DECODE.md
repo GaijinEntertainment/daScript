@@ -38,7 +38,7 @@ stays with the caller: the dispatch never pays a readback.
 **A multi-row verify sizes every row buffer to a whole 4-row tile, and the pad rows are owned
 scratch.** `acquire_step` takes `mp = ceil(nrows / 4) * 4` (a single-row step stays at 1) and sizes
 `bx`, `bxb`, `bqkv`, `bh12`, `blog` and the deltanet rows to `mp` rows; the rope tables stay at the
-live `nrows`. The fixed-B GEMV forms write a full tile - `enc_gemv_rows` dispatches the B2 form at
+live `nrows`. The fixed-B GEMV forms write a full tile - `enc_rows_tiles`, the ladder `enc_gemv_rows`, `enc_gemv_w13sw_rows` and `enc_mv_site` share, dispatches the B2 form at
 one or two rows, the B4 form at three or four, two B4 tiles at five to eight and three at nine to
 twelve, and the same ladder again for every twelve rows past that (the draft head's per-stream
 eh_proj rows of a hyper-connection model run nrows x hc of them), each tile past the first

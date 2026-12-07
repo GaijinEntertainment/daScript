@@ -8519,30 +8519,23 @@ def enc_gemv_b(enc : MetalComputeEncoder?; four : bool; bw : MetalBuffer?; boff 
     }
 }
 
-//! the tile block is handed its live row count and BYTE offsets off the site's x row width n and
-//! y row stride ys - a form that grids over four rows ignores the count, an mv form binds it
+//! a tile every four rows, and of every twelve rows the first is the two-row form where one or two rows are left; the tile block
+//! is handed its live row count and BYTE offsets off the site's x row width n and y row stride ys - a form that grids over four
+//! rows ignores the count, an mv form binds it
 def enc_rows_tiles(nrows, n, ys : int64; tile : block<(four : bool; live : int64; xoff, yoff : uint64) : void>) {
-    assert(nrows <= 12l, "three B4 tiles cover twelve rows")
-    invoke(tile, nrows > 2l, min(nrows, 4l), 0ul, 0ul)
-    if (nrows > 4l) {
-        invoke(tile, true, min(nrows - 4l, 4l), uint64(4l * n * 4l), uint64(4l * ys * 4l))
-    }
-    if (nrows > 8l) {
-        invoke(tile, true, nrows - 8l, uint64(8l * n * 4l), uint64(8l * ys * 4l))
+    var row = 0l
+    while (row < nrows) {
+        let left = nrows - row
+        invoke(tile, row % 12l != 0l || left > 2l, min(left, 4l), uint64(row * n * 4l), uint64(row * ys * 4l))
+        row += 4l
     }
 }
 
 [arch(at="../ARCHITECTURE_GPU_MTP_DECODE.md#verify-row-pad")]
 def enc_gemv_rows(enc : MetalComputeEncoder?; nrows : int64; bw : MetalBuffer?; boff : uint64;
                   bx, by, bn, bd, bys : MetalBuffer?; n, d, ys : int64; yoff : uint64 = 0ul) {
-    var base = 0l
-    while (base < nrows) {   // the tile ladder repeats every twelve rows, each pass offset by its first row
-        let xb = uint64(base * n * 4l)
-        let yb = uint64(base * ys * 4l)
-        enc_rows_tiles(min(nrows - base, 12l), n, ys) $(four; _live; xo, yo) {
-            enc_gemv_b(enc, four, bw, boff, bx, by, bn, bd, bys, d, yoff + yb + yo, xb + xo)
-        }
-        base += 12l
+    enc_rows_tiles(nrows, n, ys) $(four; _live; xo, yo) {
+        enc_gemv_b(enc, four, bw, boff, bx, by, bn, bd, bys, d, yoff + yo, xo)
     }
 }
 
