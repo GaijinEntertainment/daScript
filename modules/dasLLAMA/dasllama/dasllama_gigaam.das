@@ -1723,6 +1723,11 @@ def gigaam_spans(segs : array<SpeechSegment>; cap : int64) : array<SpeechSegment
     return <- out
 }
 
+//! A span's text after a span that carried words: a span starts at a silence, so at a word boundary, which the text writes
+//! as a space.
+def private gg_span_text(text : string; after_words : bool) : string =>
+    after_words && !empty(text) && !starts_with(text, " ") ? " {text}" : text
+
 //! The facade's transcribe arm: each span of [[gigaam_chunks]] encoded and decoded alone, one segment a span with
 //! its bounds in centiseconds from the clip start. Answers the segment count.
 def gigaam_transcribe(m : GigaamModel; var st : GigaamState; samples : array<float> | #;
@@ -1730,14 +1735,17 @@ def gigaam_transcribe(m : GigaamModel; var st : GigaamState; samples : array<flo
     detected_lang = "ru"
     let spans <- gigaam_chunks(st, samples)
     var n_seg = 0
+    var after_words = false
     for (sp in spans) {
         let tt = gigaam_encode_span(samples, sp.start, sp.end, m, st)
         continue if (st.n_len == 0l)
         let tp = ref_time_ticks()
         gigaam_decode(m, st, tt)
         asr_prof_add("ga.decode_total", tp)
+        let text = gigaam_detokenize(m, st.toks)
         let seg <- asr_segment(sp.start * 100l / AUDIO_SAMPLE_RATE, sp.end * 100l / AUDIO_SAMPLE_RATE,
-            gigaam_detokenize(m, st.toks), st.toks)
+            gg_span_text(text, after_words), st.toks)
+        after_words = after_words || !empty(text)
         blk |> invoke(seg)
         n_seg++
     }
