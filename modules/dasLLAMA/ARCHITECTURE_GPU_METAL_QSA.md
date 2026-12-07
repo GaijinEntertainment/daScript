@@ -52,8 +52,10 @@ pieces of 64 keys (`metal_qsa_gather_pieces`), its records joined as the tile fo
 **A window's rows past the dense rows take their picks a chunk at a time** (`PfQsaPick`, `pf_qsa_pick_acquire`): a
 chunk's rows are what a 16 MiB score plane holds at the deepest segment, 256 at most, and the gather splits a row's walk
 into eight pieces at most, the chunk's rows filling the grid. A segment's keys are written ahead of its attention
-(`pf_enc_qsa_keys`). The window attends to every key past the dense rows, said once, where its keys are not the f16
-mirror's, the attention head is not 128 or 256, or a K/V head carries more than sixteen q heads (`pf_qsa_dense_why`).
+(`pf_enc_qsa_keys`). The window attends to every key past the dense rows, said once, where the mirror does not hold
+its keys as halves ahead of its attention - the mirror-fed form and a panel-fed window of an f16 session both do
+(`ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-mirror`) -, the attention head is not 128 or 256, or a K/V head carries more
+than sixteen q heads (`pf_qsa_dense_why`).
 
 **The projection has two forms, and both write the rows the key, query and score kernels read** (window row r at
 `r (hs + nh hs)`). Decode steps, verify rounds and a short window run the stamp (`MetalQsaProj`) over the f32 block
