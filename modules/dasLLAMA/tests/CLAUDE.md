@@ -25,7 +25,7 @@ DASLLAMA_GPU=1 DASLLAMA_CUDA=1 ./bin/daslang -jit modules/dasLLAMA/tests/run.das
 ./bin/daslang -jit modules/dasLLAMA/tests/run.das -- --area audio            # one area: audio | vision | tts | translate | llm | infra (comma list)
 ./bin/daslang -jit modules/dasLLAMA/tests/run.das -- --area examples         # the browser examples' smoke tests (storyteller, storywish, parrot, interpreter): on demand - no other run takes them
 ./bin/daslang -jit modules/dasLLAMA/tests/run.das -- --area llm --rerun   # every file, recording no pass - for a defect in the pass records only, never a run's default: without --rerun a file whose program loaded whole from its compile record and whose last run on this box, over the same model files and environment, passed is reported from that pass, not run
-./bin/daslang -jit modules/dasLLAMA/tests/run.das -- --suite model-free --batch 1    # one child a file (the default is the whole suite in one child on this suite and ten a child on any other run, compiled as one program: the engine parsed and JIT'd once a batch)
+./bin/daslang -jit modules/dasLLAMA/tests/run.das -- --suite model-free --batch 1    # one child a file (the default: `--batch N` below)
 ```
 
 An AREA is what someone working on audio, vision, TTS, the LLM engine or the tooling runs after an
@@ -218,7 +218,7 @@ test program's AST record, one per file, the folder keyed by the daslang binary)
 unchanged module prefix, so an engine test file that parses in ~90 s cold opens in a few seconds warm, and an
 engine edit re-parses the edited module and the modules after it alone. The `CACHE` line names the folder; a
 run on the runner's own binary removes the folders of earlier binaries, whose records can never serve again,
-and a `--das` dry run keeps them. `--batch N` (default the whole suite in one child on the model-free suite - sixteen files a child on Windows, where a DLL's 65,535 exports bound a batch's JIT - and 10 on any other run; 1 = one child a file) hands N files to one child as ONE program (dastest's
+and a `--das` dry run keeps them. `--batch N` (default the whole suite in one child for each fence signature on the model-free suite - sixteen files a child on Windows, where a DLL's 65,535 exports bound a batch's JIT - and 10 on any other run; 1 = one child a file) hands N files to one child as ONE program (dastest's
 `--together`: a generated root requires every file, so the engine's parse and JIT - the 20 s a small file pays - are
 paid once a batch, and each file then runs in a clone of that program's one context - globals, heaps and `[init]`s
 of its own, the code and its JIT link shared, so a file costs a clone and no relink), each file still
@@ -228,7 +228,16 @@ error on it), on every run, as a test past the wall does (`WALL`), each with the
 that starts the run again at that child; no run starts a batch's files again one child each - and the image suite's child, every
 expected-failure compile test (`cant_*`, `failed_*`, `invalid_*` - a root requiring one fails to compile whole) and the
 tier contract files (`TIER_CONTRACT_FILES`: `test_gpu_tier.das`, `test_gpu_serving_declines.das`) run alone whatever
-the batch, without cutting the batch around them. A file's own context means fresh globals,
+the batch, without cutting the batch around them.
+
+A child's files share one fence signature: the `options` a file declares that change its compiled program, every
+option but the formatting and lint knobs (dastest's `fence_signature`, read once a run through the runner's census).
+The generated root carries the union of its files' `options` lines and the JIT reads `fast_math` off the root, so a
+`fast_math` file batched with plain ones would compile every one of them under fast math. The files of each signature
+fill their own children in run order (`child_chunks`), so a file of another signature between two plain files does not
+split their batch.
+
+A file's own context means fresh globals,
 `[init]`s and model caches a file - but the PROGRAM is shared: a module any file of the batch requires is in every
 file's context, so a batch-mate requiring the engine core brings the Vulkan home's entry, which arms the tier at
 `[init]` under the run's `DASLLAMA_GPU=1`, and a cell that reads the tier as no entry armed it (the contract files'
@@ -4787,8 +4796,9 @@ CPU-prefill tripwire the declared exemption; `run.das` carries no `[init]`), the
 (every standing area's file sits in the census, every census file has an area, the on-demand `examples` area
 holds the `examples` suite's files and none of the census, every arm an area names
 exists, every image-suite arm is reachable from an area or listed as unclaimed), the pure
-planners behind an area run, the `--batch` chunking (`child_chunks`: `per` files a child in
-order, the tail short, an area run's image file and an expected-failure compile test each alone),
+planners behind an area run, the `--batch` chunking (`child_chunks`: each fence signature's files
+`per` a child in order, the tail short, an area run's image file and an expected-failure compile
+test each alone),
 the argument contracts, the area map, the reach plan behind
 `--changed` (a test file itself, a fixture the tests requiring it and no model-suite file, a leaf
 module its witness row, a core module the core set and its other areas whole, a benchmark the

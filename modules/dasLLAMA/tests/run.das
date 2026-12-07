@@ -23,6 +23,7 @@ require llvm/daslib/llvm_env   // g_env_tune.tune_force: a tune file the caller 
 require _child_run   // child_exe_ensure: the test child's exe, built before the run's first child
 require _model_categories   // the model categories a run names with --category
 require dastest/kill_switch   // KILL_SWITCH_EXIT_CODE: the exit of a child its test wall ended
+require dastest/file_census   // fence_signature: the options that keep two files out of one child
 require ../performance/box_ident.das   // derive_box_name — hardware-keyed, engine-free
 require ../../../utils/common/text_lines.das   // split_trimmed: the comma lists
 require ../../../utils/common/disk_room.das   // free_under, gb_text: the room a child starts with
@@ -74,7 +75,7 @@ struct RunArgs {
     nreps : int = 1
 
     @clarg_short = "b"
-    @clarg_doc = "Files per child (default the whole suite in one child on the model-free suite, 10 on any other run): past 1 the child compiles its files as ONE program (dastest --together), so the engine's parse and JIT are paid once a batch and each file still reports as its own; a batch that dies before every file's verdict reruns the files without one, one child each - under a test wall it stops the run instead. The image suite's child always runs alone; 1 = one child a file"
+    @clarg_doc = "Files per child (default the whole suite in one child on the model-free suite - 16 a child on Windows - and 10 on any other run), the files of a child all of one fence signature: past 1 the child compiles its files as ONE program (dastest --together), so the engine's parse and JIT are paid once a batch and each file still reports as its own; a batch that dies before every file's verdict stops the run. The image suite's child always runs alone; 1 = one child a file"
     batch : int = 0
     @clarg_doc = "Run every file. Without it a file whose program loaded whole from its compile record and whose last run on this box - over the same model files and the same environment - passed is reported from that pass (dastest --skip-fully-cached). The run that signs an arc off takes it; the full suite (DASLLAMA_PARITY_FULL=1) runs every file whatever is given"
     rerun : bool
@@ -689,6 +690,9 @@ def private census_text_at(var c : RunCensus; path : string) : string {
     }
     return c.texts?[path] ?? ""
 }
+
+def private census_fence_signature(var c : RunCensus; path : string) : string =>
+    fence_signature(file_census::census_text(path, census_text_at(c, path)))
 
 //! the model `path`'s state off one stat a run: whether it is on disk, and its `file_stamp`
 def private census_stat(var c : RunCensus; path : string) {
@@ -2391,7 +2395,7 @@ def private run_files(var disk : RunCensus; cfg : RunArgs; files : array<string>
     for (rep in range(reps)) {
         let rep_tag = reps > 1 ? " rep {rep + 1}/{reps}" : ""
         census_rep_open(census.census)
-        var inscope chunks <- run_chunks(cfg, files, area_run)
+        var inscope chunks <- run_chunks(disk, cfg, files, area_run)
         for (chunk, at in chunks, count()) {
             let n = length(chunk)
             let seat = "child {at}/{length(chunks)}"
@@ -2694,37 +2698,44 @@ def operator +=(var a : RunTally; b : RunTally) {
     }
 }
 
-//! `per` files a child, in order; alone: an area run's image file, a cant_/failed_/invalid_ file (a root requiring it fails
-//! whole) and a tier contract file (`TIER_CONTRACT_FILES`). A file that runs alone leaves the batch around it whole: its
-//! neighbours ride one child, not one each
-def child_chunks(files : array<string>; per : int; area_run : bool) : array<array<string>> {
+//! each fence signature's files `per` a child, in order (`census_fence_signature`); alone: an area
+//! run's image file, a cant_/failed_/invalid_ file and a tier contract file. A file alone or of
+//! another signature leaves the batch around it whole
+def child_chunks(var disk : RunCensus; files : array<string>; per : int; area_run : bool) : array<array<string>> {
     var chunks : array<array<string>>
     chunks |> reserve(length(files) / max(per, 1) + 1)
-    var cur : array<string>
+    var sigs : array<string>
+    var open_batches : array<array<string>>
     for (f in files) {
         let b = base_name(f)
         if ((area_run && b == "test_model_image.das") || is_expected_failure_test(f) || has_value(TIER_CONTRACT_FILES, b)) {
             chunks |> emplace([f])
             continue
         }
-        if (empty(cur)) {
-            cur |> reserve(per)
+        let sig = census_fence_signature(disk, f)
+        var at = find_index(sigs, sig)
+        if (at < 0) {
+            at = length(sigs)
+            sigs |> push(sig)
+            open_batches |> resize(at + 1)
         }
-        cur |> push(f)
-        if (length(cur) >= per) {
-            chunks |> emplace(cur)
+        open_batches[at] |> push(f)
+        if (length(open_batches[at]) >= per) {
+            chunks |> emplace(open_batches[at])
         }
     }
-    if (!empty(cur)) {
-        chunks |> emplace(cur)
+    for (c in open_batches) {
+        if (!empty(c)) {
+            chunks |> emplace(c)
+        }
     }
     return <- chunks
 }
 
 //! a category run's children: the files of each process suite (`PROCESS_SUITES`) one child a suite, as that suite runs
 //! them, and the other files `per` a child; at `per` 1 - the rerun of a batch whose root failed - a file a child
-def category_chunks(files : array<string>; per : int) : array<array<string>> {
-    return <- child_chunks(files, 1, false) if (per == 1)
+def category_chunks(var disk : RunCensus; files : array<string>; per : int) : array<array<string>> {
+    return <- child_chunks(disk, files, 1, false) if (per == 1)
     var chunks : array<array<string>>
     var taken : table<string>
     for (suite in PROCESS_SUITES) {
@@ -2737,7 +2748,7 @@ def category_chunks(files : array<string>; per : int) : array<array<string>> {
             chunks |> emplace(own)
         }
     }
-    var rest <- child_chunks([for (f in files); f; where !key_exists(taken, f)], per, false)
+    var rest <- child_chunks(disk, [for (f in files); f; where !key_exists(taken, f)], per, false)
     chunks |> push_clone_from(rest)
     return <- chunks
 }
@@ -2745,10 +2756,10 @@ def category_chunks(files : array<string>; per : int) : array<array<string>> {
 //! the run's children: a category run's by suite, any other run's
 //! `batch_files` a child; the census verdict (`CENSUS_VERDICT`) where
 //! the run holds it a child of its own, the last
-def run_chunks(cfg : RunArgs; files : array<string>; area_run : bool) : array<array<string>> {
+def run_chunks(var disk : RunCensus; cfg : RunArgs; files : array<string>; area_run : bool) : array<array<string>> {
     var inscope rest <- [for (f in files); f; where f != CENSUS_VERDICT]
-    var chunks <- (!empty(cfg.category) ? category_chunks(rest, batch_files(cfg))
-        : child_chunks(rest, batch_files(cfg), area_run))
+    var chunks <- (!empty(cfg.category) ? category_chunks(disk, rest, batch_files(cfg))
+        : child_chunks(disk, rest, batch_files(cfg), area_run))
     if (length(rest) < length(files)) {
         chunks |> emplace([CENSUS_VERDICT])
     }
@@ -2959,16 +2970,16 @@ def main() : int {
             return 2
         }
     }
+    var disk : RunCensus
     if (cfg.list_models) {
-        var inscope chunks <- run_chunks(cfg, only, !empty(areas) || cfg.changed)
-        fwrite(fstdout(), model_list_text(cfg, chunks, models_dir_resolved(), parity_full_mode()))
+        var inscope chunks <- run_chunks(disk, cfg, only, !empty(areas) || cfg.changed)
+        fwrite(fstdout(), model_list_text(disk, cfg, chunks, models_dir_resolved(), parity_full_mode()))
         return 0
     }
     if (cfg.list_missing) {
         fwrite(fstdout(), missing_list_text(missing_opened(cfg, missing_models(only, models_dir_resolved()))))
         return 0
     }
-    var disk : RunCensus
     var inscope missing_files <- log_missing_models(disk, cfg, only)
     let missing <- [for (m in missing_files); m.name]
     let area_run = !empty(areas) || cfg.changed

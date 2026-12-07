@@ -56,6 +56,8 @@ test child's exe and the entry program's compile record (`CHILD`), and - on a Me
 
 **How a run is cut.** Ten files go to a child as one program - the whole suite on the model-free suite, sixteen files a child there on Windows - (`--batch N`;
 `--batch 1` is one child a file): the engine's parse and JIT are paid once a batch, each file in a context of its own.
+A child's files share one fence signature - the `options` that change a file's compiled program, every option but the
+formatting and lint knobs (`fence_signature`) - so a `fast_math` file never compiles its batch-mates under fast math.
 Outside the full suite a model-free test past 30 s ends the run where it stands (`WALL`). On every run a batch that
 ends without every file's verdict - its program did not compile, or it died midway - ends the run too (`LOST`, the
 first compiler error on the line): no run starts that batch's files again one child each. `--skip N` resumes at the

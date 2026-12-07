@@ -43,9 +43,10 @@ measured on. This file's part of the pinned set, one entry a bullet, each with w
   `--min-memory-gb`) and the `MEMORY` stop on a kernel kill (`memory_step_line`), the skip counts by reason
   (`skip_kinds_of`, `skip_report`), `child_test_files`, the census reading each source and model path once, and the
   skips a rule makes (an M5-only file, a category the run did not ask) never counted missing.
-- `test_run_suites.das`'s `test_child_chunks` cell must hold the `--batch` chunking (`child_chunks`: `per` files a
-  child in order; an area run's image file, a `cant_` / `failed_` / `invalid_` file and a tier contract file alone, the
-  files around it in one batch).
+- `test_run_suites.das`'s `test_child_chunks` cell must hold the `--batch` chunking (`child_chunks`: each fence
+  signature's files `per` a child in run order - a file's fence signature is the `options` it declares that change its
+  compiled program, every option but the formatting and lint knobs; an area run's image file, a `cant_` / `failed_` /
+  `invalid_` file and a tier contract file alone, the files around it in one batch).
 - `test_run_suites.das`'s `test_census_whole_run`, `test_census_whole_dry_run`, `test_census_inherited_dry_run`,
   `test_census_verdict_reads`, `test_reach_for_path` and `test_metal_witnesses_hold_metal_cells_files` cells must hold
   the census verdict's whole run (`census_whole`, the first three cells: every standing area, no narrowing flag, no
