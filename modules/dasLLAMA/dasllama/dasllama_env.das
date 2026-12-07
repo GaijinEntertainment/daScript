@@ -308,6 +308,9 @@ struct public MetalEnv {
     @clarg_doc = "The most rows of a step whose deltanet layers run their input projections - qkv, z and beta, three planes of one affine member (mlx4, mlx8, mlx4b, mlx8b) - as one row-grid dispatch outside the fused chain, where each plane was a dispatch of its own: the two-row verify and a two-stream batch. The dispatch costs what the three cost; the step has two launches fewer a layer. A step of more rows keeps a dispatch a plane; 0 keeps it at every row count (the A/B rail)."
     rowgrid_rows : int = 2
 
+    @clarg_doc = "A verify's deltanet layers run each group's rows through one dispatch a value head - the conv, the delta rule on the state the lanes carry from row to row, the gated out-norm - where the rows chain ran the conv, the scan and the gate as a dispatch each, on a head of 128 states or fewer; its values are the chain's bit for bit. 0 keeps the three dispatches (the A/B rail)."
+    dn_rows_fused : bool = true
+
     @clarg_doc = "The most rows a hyper-connection mixer site carries on the fused down - the down projection under the grouped norm with the inject rows, one dispatch over a grid of the rows; a site of more rows takes the eight-row form or the staged chain. 1 keeps the fused forms to the single row (the A/B rail)."
     hc_fused_rows : int = 2
 

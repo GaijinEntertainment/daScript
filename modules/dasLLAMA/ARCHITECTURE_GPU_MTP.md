@@ -252,7 +252,7 @@ encode, so the round keeps the serial encoder and pays no hazard-tracker work pe
 ### The recurrent stages run over groups of rows {#dn-group-stages}
 
 **A recurrent layer's conv, history advance, q/k L2, scan and gate are one dispatch each, whatever the
-rows.** A group is one session's rows against its mirror: the single row is one group of one row, the
+rows - a verify's groups aside, whose conv, scan and gate are one.** A group is one session's rows against its mirror: the single row is one group of one row, the
 batch step a group a row (a row a session), the same-slab step and the verify seat's rows a
 group of its k+1 rows, the prefill window a group a segment. The rows sit back to back in the planes,
 and a small table names each group's first row, its row count, its live and shadow state and
@@ -268,8 +268,8 @@ grid spans the longest group's rows by the
 group count, the history advance and the scan take the group count as their last axis, and each
 group's scan walks its own rows in order against its own state. The L2 and the gate read no state, so
 they run over every row as one window. `enc_dn_front` and `enc_dn_back`
-(`dasllama/dasllama_metal_kernels.das`) encode the stages for every row shape; the verify tapes its
-groups' operands between them and the replay runs the history and scan over one group's tape. The
+(`dasllama/dasllama_metal_kernels.das`) encode the stages for every row shape; the verify tapes its groups' operands between them and the replay runs the history and scan over one group's tape. The verify's layer runs the fused step's `ROWS` stamp for the conv, scan and gate (`MetalDnStepT`: `MetalDnRowsFused` beside the single row's `MetalDnStepFused`; `enc_dn_rows_fused`, `DASLLAMA_METAL_DN_ROWS_FUSED`, a head of 128 states or fewer): a threadgroup a value head walks the group's rows over one stash, its lanes holding the state from row to row, and stores
+the conv rows the tape reads and the shadow state one row short of the group's - every value the staged kernels' bit for bit. The
 layer's slice inside a region rides the kargs (`DnArgs.sslice`, `cslice`), so one table serves every
 layer of a step. F32-on-disk beta and alpha planes (the 35B) run as one router GEMV over the two planes
 concatenated, each row's [beta; alpha] landing in one plane the scan reads at a doubled row stride

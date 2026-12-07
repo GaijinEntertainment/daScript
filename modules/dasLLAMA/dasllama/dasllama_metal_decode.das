@@ -3074,7 +3074,12 @@ def private recurrent_verify(var e : VerifyLayerEnc; t : Model; enc : MetalCompu
     var d = dn_stages_of(r, r.dn_split)
     d.mid = !r.dn_split
     enc_dn_proj_rows(r, t, enc, l)
-    enc_dn_front(enc, t, l, dnli, d)
+    let fused = g_env_metal.dn_rows_fused && dn_rows_fused_serves(c, d)   //! the conv, the delta rule and the gate one dispatch; the tape reads the conv rows it stores
+    if (fused) {
+        enc_dn_rows_fused(enc, t, l, dnli, d)
+    } else {
+        enc_dn_front(enc, t, l, dnli, d)
+    }
     if (r.dn_split) {
         //! every group's operands in one dispatch: the groups hold the same rows, group g's from row g n, its slot g slots on
         let ng = long_length(g_v_groups)
@@ -3084,7 +3089,9 @@ def private recurrent_verify(var e : VerifyLayerEnc; t : Model; enc : MetalCompu
         enc_dn_tape(enc, r.bdn_cv, r.bdn_qkv, r.bdn_b, r.dn_ba_rows ? r.bdn_b : r.bdn_g, r.btape, r.tape_slot * uint64(dnli), ka,
             ng * n * max(cd, nvh))
     }
-    enc_dn_back(enc, t, l, dnli, d)
+    if (!fused) {
+        enc_dn_back(enc, t, l, dnli, d)
+    }
     enc_dn_out_rows(r, t, enc, l)
     dnli++
 }
