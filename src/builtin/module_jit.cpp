@@ -600,18 +600,30 @@ namespace das {
         context->invoke(block, args, nullptr, at);
     }
 
+    static void jit_run_engine_function ( void * lib, void * llvm_ee, const char * name ) {
+        typedef void * ( * LookupFn ) ( void *, uint64_t *, const char * );
+        typedef void ( * ConsumeFn ) ( void * );
+        auto lookup = (LookupFn) getFunctionAddress(lib, "LLVMOrcLLJITLookup");
+        auto consume = (ConsumeFn) getFunctionAddress(lib, "LLVMConsumeError");
+        if ( !lookup || !consume ) return;
+        uint64_t address = 0;
+        if ( auto err = lookup(llvm_ee, &address, name) ) consume(err);
+        if ( address ) ((void (*)())address)();
+    }
+
     // an in-memory engine's teardown, here and not in the emitter: a host may drop shared modules
     // after loading, and a context outliving the emitter still has to free its engine
     void jit_free_engine ( void * llvm_ee, void * llvm_context ) {
         auto lib = dasbind_get_library("llvm");
         if ( !lib ) return;
+        typedef void * ( * LlvmDisposeJitFn ) ( void * );
         typedef void ( * LlvmDisposeFn ) ( void * );
-        auto runStaticDestructors = (LlvmDisposeFn) getFunctionAddress(lib, "LLVMRunStaticDestructors");
-        auto disposeEngine = (LlvmDisposeFn) getFunctionAddress(lib, "LLVMDisposeExecutionEngine");
+        auto disposeJit = (LlvmDisposeJitFn) getFunctionAddress(lib, "LLVMOrcDisposeLLJIT");
+        auto consume = (LlvmDisposeFn) getFunctionAddress(lib, "LLVMConsumeError");
         auto disposeContext = (LlvmDisposeFn) getFunctionAddress(lib, "LLVMContextDispose");
-        if ( llvm_ee && runStaticDestructors && disposeEngine ) {
-            runStaticDestructors(llvm_ee);
-            disposeEngine(llvm_ee);
+        if ( llvm_ee && disposeJit && consume ) {
+            jit_run_engine_function(lib, llvm_ee, "fileinfo_destructor");
+            consume(disposeJit(llvm_ee));
         }
         if ( llvm_context && disposeContext ) disposeContext(llvm_context);
     }
@@ -629,6 +641,9 @@ namespace das {
         auto & held = context.code->jitState;
         held.reset();
         if ( !shared_lib && !llvm_ee && !llvm_context ) return;
+        if ( llvm_ee ) {
+            if ( auto lib = dasbind_get_library("llvm") ) jit_run_engine_function(lib, llvm_ee, "fileinfo_constructor");
+        }
         held = shared_ptr<void>(new JitState{shared_lib, llvm_ee, llvm_context}, [](void * p) {
             jit_release_state(static_cast<JitState *>(p));
         });
@@ -754,8 +769,8 @@ namespace das {
                 SideEffects::none, "das_get_jit_das_to_env");
             addExternInline<DAS_BIND_FUN(das_get_jit_try_recover)>(*this, lib, "get_jit_try_recover",
                 SideEffects::none, "das_get_jit_try_recover");
-            addExternInline<DAS_BIND_FUN(jit_seh_memory_manager)>(*this, lib, "jit_seh_memory_manager",
-                SideEffects::modifyExternal, "jit_seh_memory_manager");
+            addExternInline<DAS_BIND_FUN(jit_seh_lljit_builder)>(*this, lib, "jit_seh_lljit_builder",
+                SideEffects::modifyExternal, "jit_seh_lljit_builder");
             addExternInline<DAS_BIND_FUN(das_get_jit_ad_by_sid)>(*this, lib, "get_jit_ad_by_sid",
                 SideEffects::none, "das_get_jit_ad_by_sid");
             addExternInline<DAS_BIND_FUN(das_get_jit_debug)>(*this, lib, "get_jit_debug",

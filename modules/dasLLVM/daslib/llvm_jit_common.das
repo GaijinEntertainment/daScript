@@ -19,6 +19,7 @@ require llvm/daslib/llvm_targets
 require llvm/daslib/llvm_dsl
 require llvm/daslib/llvm_env
 require llvm/daslib/llvm_cpu_class
+require llvm/daslib/llvm_jit_engine public
 require daslib/ast_boost
 require daslib/strings
 require daslib/strings_boost
@@ -84,7 +85,7 @@ let public FN_JIT_INIT_EXTERN       = "jit_init_extern_function"
 var public g_ctx : LLVMContextRef
 var public g_prim_t : PrimitiveTypes?
 var public g_mod : LLVMOpaqueModule?
-var public g_engine : LLVMExecutionEngineRef
+var public g_engine : JitEngine?
 var public g_failed : bool = false
 //! the module in flight addresses a solid-context global
 var public g_solid_globals : bool = false
@@ -635,9 +636,13 @@ def public declare_extern_fn(name : string; typ : LLVMTypeRef) : LLVMOpaqueValue
 }
 
 
+def public jit_map_symbol(f : LLVMOpaqueValue?; address : void?) {
+    g_engine.map_symbol(LLVMGetValueName(f), address)
+}
+
 def public jit_add_extern(name : string; typ : LLVMTypeRef; fnAddr : void?) {
     var f = LLVMAddFunctionWithType(g_mod, name, typ)
-    LLVMAddGlobalMapping(g_engine, f, fnAddr)
+    jit_map_symbol(f, fnAddr)
     return f
 }
 
@@ -784,42 +789,10 @@ def public init_jit(target : JitTarget; cg_opt_level : uint; target_triple : str
     init_jit_state(target, cg_opt_level, target_triple, "llvm_jit_module")
 }
 
-struct private JitMCJITOptions {
-    OptLevel : uint
-    CodeModel : int
-    NoFramePointerElim : int
-    EnableFastISel : int
-    MCJMM : void?
-}
-
-[macro_function]
-def private create_jit_engine(cg_opt_level : uint) {
-    let mm = jit_seh_memory_manager()
-    if (mm == null) {
-        LLVMCreateJITCompilerForModule(g_engine, g_mod, cg_opt_level)
-        return
-    }
-    var opts : JitMCJITOptions
-    let size = uint64(typeinfo sizeof(opts))
-    let p = unsafe(addr(opts))
-    let o = unsafe(reinterpret<LLVMMCJITCompilerOptions?>(p))
-    LLVMInitializeMCJITCompilerOptions(o, size)
-    opts.OptLevel = cg_opt_level
-    opts.MCJMM = mm
-    var error : string
-    let engine = unsafe(addr(g_engine))
-    let err = unsafe(addr(error))
-    let failed = LLVMCreateMCJITCompilerForModule(engine, g_mod, o, size, err)
-    if (failed != 0) {
-        let msg = clone_string(error)
-        LLVMDisposeMessage(error)
-        panic(msg)
-    }
-}
-
 // nolint:STYLE014 - the overwrite-without-disposal contract below is load-bearing
-// One fresh emitter state: context, module (named module_name), MCJIT engine, PrimitiveTypes,
-// per-module caches, and the full runtime-extern declaration set. init_jit guards + delegates here.
+// One fresh emitter state: context, module (named module_name), jit
+// engine, PrimitiveTypes, per-module caches, and the full
+// runtime-extern declaration set. init_jit guards + delegates here.
 // The --jit-split-modules driver calls it directly, once per partition, OVERWRITING the g_* state
 // WITHOUT disposal - the previous partition's state deliberately stays live in g_split_parts until
 // the driver's phase C (its module is still queued for the emit pool); the first partition that
@@ -827,7 +800,6 @@ def private create_jit_engine(cg_opt_level : uint) {
 [macro_function]
 def public init_jit_state(target : JitTarget;  // nolint:STYLE038 - order-coupled LLVM setup calls
                           cg_opt_level : uint; target_triple : string; module_name : string) {
-    LLVMLinkInMCJIT()
     LLVMInitializeAllTargetInfos()
     LLVMInitializeAllTargets()
     LLVMInitializeAllTargetMCs()
@@ -842,7 +814,7 @@ def public init_jit_state(target : JitTarget;  // nolint:STYLE038 - order-couple
     g_target_wasm = target_wasm(target)
     g_str2v |> clear()
     g_mod = LLVMModuleCreateWithNameInContext(module_name, g_ctx)
-    create_jit_engine(cg_opt_level)
+    g_engine = new OrcEngine()
     // Cross-compile targets (wasm32, etc.): pin the module's data layout to the TARGET's, not the
     // host's, BEFORE any IR is built — LLVM constant-folds GEPs against the current layout, so a
     // host/target pointer-size mismatch bakes wrong strides and the loop never terminates.
@@ -862,6 +834,15 @@ def public init_jit_state(target : JitTarget;  // nolint:STYLE038 - order-couple
             LLVMSetTarget(g_mod, target_triple)
             LLVMDisposeTargetData(dl)
         }
+    } else {
+        let host_triple = LLVMGetDefaultTargetTriple()
+        with_target_machine(host_triple, "", "",
+                            cg_opt_level) $(targetMachine : LLVMTargetMachineRef) {
+            let dl = LLVMCreateTargetDataLayout(targetMachine)
+            LLVMSetModuleDataLayout(g_mod, dl)
+            LLVMDisposeTargetData(dl)
+        }
+        LLVMDisposeMessage(host_triple)
     }
     static_if (LLVM_DEBUG_EVERYTHING) {
         let hostcpu = LLVMGetHostCPUName()
@@ -984,7 +965,7 @@ def public init_jit_state(target : JitTarget;  // nolint:STYLE038 - order-couple
     var jit_simnode_interop = LLVMAddFunctionWithType(
         g_mod, "jit_simnode_interop", simnode_interop_type
     )
-    LLVMAddGlobalMapping(g_engine, jit_simnode_interop, get_jit_simnode_interop())
+    jit_map_symbol(jit_simnode_interop, get_jit_simnode_interop())
     let simnode_free_interop_type = LLVMFunctionType(g_prim_t.t_void,
         fixed_array<LLVMTypeRef>(
             g_prim_t.LLVMVoidPtrType(), // Node
@@ -993,7 +974,7 @@ def public init_jit_state(target : JitTarget;  // nolint:STYLE038 - order-couple
     var jit_free_simnode_interop = LLVMAddFunctionWithType(
         g_mod, "jit_free_simnode_interop", simnode_free_interop_type
     )
-    LLVMAddGlobalMapping(g_engine, jit_free_simnode_interop, get_jit_free_simnode_interop())
+    jit_map_symbol(jit_free_simnode_interop, get_jit_free_simnode_interop())
     jit_add_extern(FN_JIT_ITERATOR_CLOSE, jit_fn_type($(it, data, ctx : void?) : void {}),
         get_jit_iterator_close(), fixed_array(nounwind, willreturn), (nocapture, [0, 1, 2]))
     jit_add_extern(FN_JIT_DEBUG_ENTER, jit_fn_type($(message, ctx, at : void?) : void {}),
@@ -1176,6 +1157,14 @@ def public with_default_target_machine(target : JitTarget; opt_level : uint; use
     let targetMachine = create_default_target_machine(target, opt_level, use_host_cpu)
     invoke(blk, targetMachine)
     LLVMDisposeTargetMachine(targetMachine)
+}
+
+[macro_function]
+def public jit_load_object(target : JitTarget; cg_opt_level : uint; use_host_cpu : bool) {
+    with_default_target_machine(target, cg_opt_level,
+                                use_host_cpu) $(targetMachine : LLVMTargetMachineRef) {
+        g_engine.load(targetMachine, g_mod)
+    }
 }
 
 // Offline AOT: emit a native object only, no linker step (jit_emit_object path).

@@ -171,8 +171,8 @@ def generate_fileinfo_ctor_dtor(types : PrimitiveTypes; names : table<string>; j
     var initializeFunc = LLVMAddFunctionWithType(g_mod, "jit_initialize_fileinfo", initializeFuncType)
     var freeFunc = LLVMAddFunctionWithType(g_mod, "jit_free_fileinfo", freeFuncType)
 
-    LLVMAddGlobalMapping(g_engine, initializeFunc, get_jit_initialize_fileinfo())
-    LLVMAddGlobalMapping(g_engine, freeFunc, get_jit_free_fileinfo())
+    jit_map_symbol(initializeFunc, get_jit_initialize_fileinfo())
+    jit_map_symbol(freeFunc, get_jit_free_fileinfo())
 
     g_fn_types["jit_initialize_fileinfo"] = initializeFuncType
     g_fn_types["jit_free_fileinfo"] = freeFuncType
@@ -1062,12 +1062,6 @@ class public LlvmJitVisitor : AstVisitor {
         return line_info_ptr_global
     }
 
-    def instrument_and_map_global(at : LineInfo; line_info_ptr_global : LLVMOpaqueValue?) {
-        let info_ptr = instrument_line_info(at) // pointer in 'code' of the context
-        g_engine |> LLVMAddGlobalMapping(line_info_ptr_global, info_ptr)
-        return line_info_ptr_global
-    }
-
     def get_line_info_ptr(at : LineInfo) {
         let void_ptr = types.LLVMVoidPtrType()
         let file_name = at.fileInfo != null ? string(at.fileInfo.name) : "unknown_filename"
@@ -1078,7 +1072,6 @@ class public LlvmJitVisitor : AstVisitor {
             let fi = get_file_info_global(g_builder, types, file_name)
             let line_info_global = create_line_info_global(at, fi)
             line_info_ptr_global = create_line_info_ptr_global(line_info_global, name)
-            instrument_and_map_global(at, line_info_ptr_global)
         }
         var loaded_ptr = LLVMBuildLoad2(g_builder, void_ptr, line_info_ptr_global, "")
         // return g_builder |> LLVMBuildPointerCast(loaded_ptr, void_ptr, "")
@@ -8744,8 +8737,7 @@ def public generate_llvm_code(var dll : DLLHandle?; fmna : DllName; dll_enabled 
     if (dll_enabled) {
         to_log(LOG_ERROR, "Something wrong! Non dll function used in dll mode {fmna.publ()}\n")
     }
-    let fn_code = LLVMGetFunctionAddress(g_engine, fmna.publ())
-    code = unsafe(reinterpret<void?>(fn_code))
+    code = g_engine.lookup(fmna.publ())
     if (code == null) {
         to_log(LOG_ERROR, "LLVM JIT FAILED: not generated & not found in dll {fmna.publ()}\n")
     }

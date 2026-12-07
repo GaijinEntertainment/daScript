@@ -41,7 +41,7 @@ var LINK_WHOLE_LIB = false // when true, standalone exe links against the whole 
 
 // Read by tests-cpp/small/test_jit_emitter_pin.cpp: FNV-1a64 of the emitter sources
 // (normalized to LF; file list in the test)
-let LLVM_JIT_EMITTER_HASH : uint64 = 0x4672cc2d0b87519eul
+let LLVM_JIT_EMITTER_HASH : uint64 = 0xde332852ff51ac9ul
 
 def private is_fp_conversion(inst : LLVMOpaqueValue?) : bool {
     let op = LLVMGetInstructionOpcode(inst)
@@ -182,26 +182,17 @@ def finalize_jit(use_dll : bool; gen_exe : bool; lib_handle : DLLHandle?) : JitS
         fflush(fstderr())
     }
     var result : JitState? = null;
-    if (use_dll || gen_exe) {
-        // Note: ExecutionEngine is owner of the g_mod
-        LLVMDisposeExecutionEngine(g_engine);
-        LLVMContextDispose(g_ctx);
-
-        // JitState is dll only.
-        if (use_dll) {
-            result = new JitState(dll = lib_handle.handle, ee = null, ctx = null)
-        } else {
-            // Nothing to finalize.
-            result = new JitState(dll = null, ee = null, ctx = null)
-
-        }
+    LLVMContextDispose(g_ctx);
+    if (use_dll) {
+        result = new JitState(dll = lib_handle.handle, ee = null, ctx = null)
+    } elif (gen_exe) {
+        result = new JitState(dll = null, ee = null, ctx = null)
     } else {
-        g_engine |> LLVMRunStaticConstructors()
-
-        // JitState is engine + ctx.
-        result = new JitState(dll = null, ee = g_engine, ctx = g_ctx)
+        result = new JitState(dll = null, ee = g_engine.release(), ctx = null)
     }
-    g_engine = null
+    unsafe {
+        delete g_engine
+    }
     g_ctx = null
     g_mod = null
     unsafe {
@@ -221,12 +212,12 @@ def reset_jit_globals_after_failure() {
         dispose_split_part(p, p.ctx != g_ctx)
     }
     g_split_parts |> clear()
-    if (g_engine != null) {
-        LLVMDisposeExecutionEngine(g_engine)    // engine owns g_mod, frees it too
-    } elif (g_ctx != null) {
+    if (g_ctx != null) {
         LLVMContextDispose(g_ctx)
     }
-    g_engine = null
+    unsafe {
+        delete g_engine
+    }
     g_ctx = null
     g_mod = null
     g_failed = false
@@ -365,7 +356,7 @@ def private optimize_and_verify_module(jit_target : JitTarget; opt_level, size_l
 struct private JitSplitPart {
     ctx : LLVMContextRef
     mod : LLVMOpaqueModule?
-    engine : LLVMExecutionEngineRef
+    engine : JitEngine?
     prim_t : PrimitiveTypes?
     tm : LLVMTargetMachineRef
     pbo : LLVMOpaquePassBuilderOptions?
@@ -426,9 +417,9 @@ def private dispose_split_part(var p : JitSplitPart; dispose_state : bool) {
     LLVMDisposeTargetMachine(p.tm)
     LLVMDisposePassBuilderOptions(p.pbo)
     if (dispose_state) {
-        LLVMDisposeExecutionEngine(p.engine)   // engine owns p.mod
         LLVMContextDispose(p.ctx)
         unsafe {
+            delete p.engine
             delete p.prim_t
         }
     }
@@ -1196,17 +1187,18 @@ def public run_jit(prog : Program?; var ctx : Context?; cli_opts : JitCliOptions
                 let no_keep_objs : array<string>   // monolith artifacts all carry the dll-hash prefix
                 reopen_and_gc_dll(prog, g_dynamic_lib_handle, output_path, funcs, disabled, uids,
                                   dll_hash_basename, no_keep_objs, g_published_names)
+            } else {
+                jit_load_object(jit_target, opt_level |> uint, use_host_cpu)
             }
         }
         t_emit = get_time_usec(phase_tm)
         phase_tm = ref_time_ticks()
-        // Object emission is done; no live engine needed. finalize_jit teardown is skipped on
-        // this early return, so dispose the engine init_jit created (owns g_mod) + the context
-        // here, else LeakSanitizer flags MCJIT::createJIT.
+        // finalize_jit teardown is skipped on this early return
         if (emit_aot_object) {
-            LLVMDisposeExecutionEngine(g_engine)
             LLVMContextDispose(g_ctx)
-            g_engine = null
+            unsafe {
+                delete g_engine
+            }
             g_ctx = null
             g_mod = null
             unsafe {
