@@ -6,6 +6,7 @@ require ../parallel_workers.das
 require ../cmake_cache.das
 require ../verified_download.das
 require ../disk_room.das
+require ../verify_pool.das
 require _gzip_fixture
 require daslib/fio
 require daslib/strings_boost
@@ -294,4 +295,16 @@ def test_space_refusal(t : T?) {
         ("the plan needs 6.0 GB under /m (5.0 GB of files, 1.0 GB to spare)"
             + " and 5.0 GB is free: 1.0 GB short - free it"), "short by the headroom")
     t |> equal(gb_text(1500000000l), "1.5", "GB of 10^9 bytes, one decimal")
+}
+
+[test(description = "an empty verify set says which empty it is: nothing changed, or every changed file was left out, with the count and the kinds left out")]
+def test_ast_verify_empty_detail(t : T?) {
+    t |> equal(ast_verify_empty_detail(0, "origin/master"),
+        "no .das files changed vs origin/master", "nothing changed")
+    let left_out = ast_verify_empty_detail(2, "origin/master")
+    t |> success(left_out |> starts_with("2 changed .das left out vs origin/master"),
+        "the count of files the filter dropped: {left_out}")
+    t |> success(find(left_out, "dasllama") >= 0, "... and the kinds it drops")
+    t |> success(find(left_out, "no .das files changed") < 0,
+        "control: a filtered set never reads as an unchanged tree")
 }

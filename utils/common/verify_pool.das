@@ -34,6 +34,16 @@ def public ast_verify_skips(file : string; changed_mode : bool) : bool {
             || generic |> ends_with("doc/reflections/das2rst.das"))
 }
 
+//! What a changed-mode verify gate says when its set is empty:
+//! nothing changed, or `changed` files changed and
+//! `ast_verify_skips` left every one of them out
+def public ast_verify_empty_detail(changed : int; base : string) : string {
+    return "no .das files changed vs {base}" if (changed == 0)
+    return ("{changed} changed .das left out vs {base}: compile-fail fixtures, "
+            + "ast-fuzz breakers and whole-stack compiles (dasllama, das2rst) "
+            + "are not verified here")
+}
+
 struct public VerifyResult {
     index : int
     //! clean, unverifiable, AST verify, timed out, failed to start,
