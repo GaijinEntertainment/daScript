@@ -52,7 +52,7 @@ def test_chat_xml_function(t : T?) {
     }
 }
 
-[test(description = "A ChatML template that states the reasoning level sniffs to the Qwen4 chat form, a template without the line does not, and the level `off` ends thinking on that form alone")]
+[test(description = "A ChatML template that states the reasoning level sniffs to the Qwen4 chat form, a template without the line does not, the level `off` ends thinking on that form alone, and a replayed assistant turn's content is trimmed on that form alone")]
 def test_chat_qwen4_form(t : T?) {
     t |> run("a template with the reasoning-level line installs the Qwen4 form (model-free)") @(t : T?) {
         var m = Model()
@@ -61,6 +61,7 @@ def test_chat_qwen4_form(t : T?) {
         t |> equal("Reasoning effort is set to ", ct.effort_lead, "the level line opens the conversation")
         t |> success(ct.tool_mode == ToolMode.xml_function, "the Qwen3.6 call blocks")
         t |> success(ct.call_tight, "the blocks sit tight under the content")
+        t |> success(ct.trim_replay, "a replayed turn's content loses its edge whitespace")
         t |> success(starts_with(ct.tool_sys_prelude, "# Tools\n\nYou may call"), "its own tool block opener")
         t |> equal(6, length(ct.tool_result.parts), "a tool result is a turn of its own")
         t |> equal(3, length(ct.assistant_open_think.parts), "a thinking turn opens the think block bare")
@@ -72,6 +73,15 @@ def test_chat_qwen4_form(t : T?) {
         let ct2 <- chat_template(m2)
         t |> equal("", ct2.effort_lead, "a ChatML template without the line keeps the plain opening")
         t |> success(empty(ct2.tool_result.parts) && !ct2.call_tight && !ct2.think_block_always && !ct2.preserve_default, "and none of the form's rules")
+        t |> success(!ct2.trim_replay, "nor the trimmed replay")
+    }
+    t |> run("a replayed assistant turn's content is trimmed on the Qwen4 form alone (model-free)") @(t : T?) {
+        var c = ChatSession()
+        qwen4_chat(c.tmpl)
+        t |> equal(replay_content_(c, "\n\nAhoy there.\n"), "Ahoy there.", "the edge whitespace goes, the inner space stays")
+        t |> equal(replay_content_(c, "\n\n"), "", "a turn of whitespace alone writes nothing ahead of its call blocks")
+        var plain = ChatSession()
+        t |> equal(replay_content_(plain, "\n\nAhoy there.\n"), "\n\nAhoy there.\n", "a form that does not trim writes the content as given")
     }
     t |> run("the level `off` ends thinking where the template states the level, and nowhere else (model-free)") @(t : T?) {
         var c = ChatSession()

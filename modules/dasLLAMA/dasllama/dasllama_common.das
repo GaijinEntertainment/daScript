@@ -2380,6 +2380,7 @@ struct ChatTemplate {
     tool_resp_close : string = ""
     tool_result : ChatTurn = ChatTurn()   //! one tool result's own turn (Qwen4's `tool` role); empty = the tool mode's framing
     call_tight : bool = false         //! replayed call blocks follow the content and one another with nothing between (Qwen4)
+    trim_replay : bool = false        //! a replayed assistant turn's content is written without its edge whitespace (Qwen4)
     effort_lead : string = ""         //! opens every conversation as a system turn of its own, ahead of the reasoning level and a period (Qwen4); the tool block rides that turn, the caller's system text a system turn after it
     think_block_always : bool = false //! a replayed assistant turn writes its think block whether or not its reasoning is kept
     preserve_default : bool = false   //! a replayed turn keeps its reasoning unless the caller says otherwise
@@ -8110,6 +8111,7 @@ def qwen4_chat(var ct : ChatTemplate) {
     ct.tool_sys_epilogue = "</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function=\{function-name}>\n<parameter=\{parameter-name}>\n\{parameter-value}\n</parameter>\n</function>\n</tool_call>"
     ct.tool_result.parts <- [chat_special("<|im_start|>"), chat_text("tool\n"), chat_content(), chat_text("\n"), chat_special("<|im_end|>"), chat_text("\n")]
     ct.call_tight = true
+    ct.trim_replay = true
     ct.effort_lead = QWEN4_EFFORT_LEAD
     ct.default_system = ""
     ct.assistant_open_think.parts <- [chat_special("<|im_start|>"), chat_text("assistant\n"), chat_special("<think>")]
