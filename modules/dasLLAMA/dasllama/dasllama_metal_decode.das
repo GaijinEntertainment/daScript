@@ -2964,9 +2964,23 @@ def private enc_dn_proj_rows(r : StepRes; t : Model; enc : MetalComputeEncoder?;
         enc_fat_norm_site(enc, segs, r.bx, dim, norm_row(t, t.rms_att_off + l * dim), c.norm_eps, r.bdn_qkv, r.bdn_z, r.bdn_b, nr)
         return
     }
+    let f = fmt_at(t.dnqkv_fmt, l)
+    if (!single && nr <= int64(g_env_metal.rowgrid_rows) && !t.dn_ba_f32 && fmt_at(t.dngate_fmt, l) == f && fmt_at(t.dnbeta_fmt, l) == f
+            && kq_rowgrid_serves(f, dim, true)) {   //! a few rows outside the chain: qkv, z and beta one dispatch, each x row read once for the three
+        let brows = r.dn_ba_rows ? 2l * nvh : nvh
+        var segs : KqFatSeg[3]
+        segs[0] = kq_fat_seg(t, f, t.dnqkv_offs[l], cd, 0l, cd)
+        segs[1] = kq_fat_seg(t, f, t.dngate_offs[l], di, 0l, di)
+        segs[2] = kq_fat_seg(t, f, t.dnbeta_offs[l], brows, 0l, brows)
+        enc_kq_rowgrid_norm(enc, segs, 3, r.bxb, dim, null, 0.0, r.bdn_qkv, r.bdn_z, r.bdn_b, nr)
+        if (!r.dn_ba_rows) {
+            site_rows(enc, t, single, fmt_at(t.dnalpha_fmt, l), t.dnalpha_offs[l], nvh, dim, r.bxb, r.bdn_g, r.u_dim, r.u_nvh, nr)
+        }
+        return
+    }
     let tab = r.xh_ok && r.xt_ok   //! the norm that wrote bxb wrote its rows8 table beside the twin
     let xh = r.xh_ok ? r.bxh : null   //! ... and its f16 twin, the natural halves a k6 or iq4xs site reads
-    site_rows(enc, t, single, fmt_at(t.dnqkv_fmt, l), t.dnqkv_offs[l], cd, dim, r.bxb, r.bdn_qkv, r.u_dim, r.u_cd, nr, tab ? r.bxt : null, tab ? r.bxs : null, xh)
+    site_rows(enc, t, single, f, t.dnqkv_offs[l], cd, dim, r.bxb, r.bdn_qkv, r.u_dim, r.u_cd, nr, tab ? r.bxt : null, tab ? r.bxs : null, xh)
     site_rows(enc, t, single, fmt_at(t.dngate_fmt, l), t.dngate_offs[l], di, dim, r.bxb, r.bdn_z, r.u_dim, r.u_di, nr, tab ? r.bxt : null, tab ? r.bxs : null, xh)
     if (t.dn_ba_f32) {
         enc_dn_ba_f32(enc, t, l, r.bxb, r.bdn_b, nr)
