@@ -2085,18 +2085,15 @@ def selection_args(argv : array<string>) : string {
 }
 
 //! the kinds of the `missing` files: `fetch_models.das --run`'s plan over their list (`--list`, interpreted: its module
-//! record makes a warm start a second or two). Its plan unread, every file is unread and `unread` says why
-def private missing_kinds(missing : array<tuple<name : string; asked : string>>) : MissingKinds {
+//! record makes a warm start a second or two), spawned by argv with its errors in the text read. Its plan unread, every
+//! file is unread and `unread` says why. Non-private: test_run_suites.das pins it
+def missing_kinds(missing : array<tuple<name : string; asked : string>>) : MissingKinds {
     let list = path_join(temp_dir(), "dasllama_missing_{ref_time_ticks()}.txt")
     fwrite(list, missing_list_text(missing))
     var out = ""
     var rc = 0
     with_child_log_info() {   //! the plan's FETCH lines are info lines
-        rc = unsafe(popen("\"{das_exe()}\"{child_disable_flags()} modules/dasLLAMA/performance/fetch_models.das -- --list \"{list}\" --dry-run 2>&1") $(f) {
-            if (f != null) {
-                out = fread(f)
-            }
-        })
+        rc = run_and_capture(daslang_argv(das_exe(), ["modules/dasLLAMA/performance/fetch_models.das", "--", "--list", list, "--dry-run"]), out)
     }
     remove(list)
     var kinds <- plan_kinds(out)
@@ -2525,13 +2522,14 @@ def wasm_package(files : array<string>; das_root : string) : table<string; strin
     }
 }
 
-//! one logged step of the wasm suite; its exit code
-def private wasm_step(tag, cmd, log_path : string) : int {
-    to_log(LOG_INFO, "START {tag}: {cmd}\n")
+//! one logged step of the wasm suite: `argv` spawned with no shell, its output and its errors written to `log_path`; its
+//! exit code. Non-private: test_run_suites.das pins it
+def wasm_step(tag : string; argv : array<string>; log_path : string) : int {
+    to_log(LOG_INFO, "START {tag}: {join(argv, " ")}\n")
     let t0 = ref_time_ticks()
-    let rc = unsafe(popen("{cmd} > \"{log_path}\" 2>&1") $(f) {
-        let _drain = fread(f)   // output is redirected; drain keeps the pipe contract
-    })
+    var out = ""
+    let rc = run_and_capture(argv, out)
+    fwrite(log_path, out)
     let secs = double(get_time_nsec(t0)) / 1000000000.0lf
     to_log(rc == 0 ? LOG_INFO : LOG_ERROR, "DONE {tag}: exit={rc} elapsed={secs}s log={log_path}\n")
     return rc
@@ -2554,14 +2552,14 @@ def private run_wasm(cfg : RunArgs; files : array<string>) : RunTally {
         fwrite(path_join(pkg, name), text)
     }
     var tally : RunTally
-    let build = "\"{exe}\" utils/daspkg/main.das -- release wasm --root \"{pkg}\" --out \"{out}\""
+    let build <- daslang_argv(exe, ["utils/daspkg/main.das", "--", "release", "wasm", "--root", pkg, "--out", out])
     if (wasm_step("wasm release", build, build_log) != 0) {
         to_log(LOG_ERROR, "the wasm release did not build: it takes emcc on PATH and the wasm64 archives (`daspkg build --wasm`)\n")
         tally.failures = 1
         tally.failed_tags |> push("the wasm release")
     } else {
         let app = path_join(out, "{WASM_PACKAGE}/{WASM_PACKAGE}.js")
-        let rc = wasm_step("wasm tests", "node {WASM_RUN_JS} \"{app}\" \"{path_join(out, "io")}\"", run_log)
+        let rc = wasm_step("wasm tests", ["node", WASM_RUN_JS, app, path_join(out, "io")], run_log)
         var sum <- wasm_summary(fread(run_log))
         if (empty(sum.failed) && (rc != 0 || empty(sum.line))) {
             sum.failed |> push(empty(sum.line) ? "no summary line - the run died early (read the log)" : "exit {rc}")

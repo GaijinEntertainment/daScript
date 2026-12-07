@@ -342,16 +342,49 @@ def plan_line(item : FetchItem; dir : string) : string {
     return "UNFETCHABLE {item.name}: {why}{by}"
 }
 
-//! the census a `--run` plans over: the `--list` file's text, or the runner's `--list-missing` over `cfg.run` and its exit
+//! the words of the run.das arguments `text` as a shell parts them: spaces and tabs part words, and a span in single or
+//! double quotes - how `selection_args` (`tests/run.das`) writes a word holding a space - is part of its word, its quotes
+//! dropped. Non-private: the fetch tests read it
+def run_words(text : string) : array<string> {
+    var words : array<string>
+    var word : array<uint8>
+    var in_word = false
+    var quote = 0
+    for (c in text) {
+        if (quote != 0) {
+            if (c == quote) {
+                quote = 0
+            } else {
+                word |> push(uint8(c))
+            }
+        } elif (c == '\'' || c == '"') {
+            quote = c
+            in_word = true
+        } elif (c == ' ' || c == '\t') {
+            if (in_word) {
+                words |> push(string(word))
+                word |> clear()
+                in_word = false
+            }
+        } else {
+            word |> push(uint8(c))
+            in_word = true
+        }
+    }
+    if (in_word) {
+        words |> push(string(word))
+    }
+    return <- words
+}
+
+//! the census a `--run` plans over: the `--list` file's text, or the runner's `--list-missing` over `cfg.run` and its exit,
+//! the runner spawned by argv
 def private run_census(cfg : FetchArgs) : tuple<text : string; rc : int> {
     return (text = fread(cfg.list), rc = 0) if (!empty(cfg.list))
     var text = ""
-    let exe = get_command_line_arguments()[0]
-    let rc = unsafe(popen("\"{exe}\" -jit modules/dasLLAMA/tests/run.das -- {cfg.run} --list-missing") $(f) {
-        if (f != null) {
-            text = fread(f)
-        }
-    })
+    var argv <- [get_command_line_arguments()[0], "-jit", "modules/dasLLAMA/tests/run.das", "--"]
+    argv |> push_from(run_words(cfg.run), ["--list-missing"])
+    let rc = run_and_capture(argv, text)
     return (text = text, rc = rc)
 }
 

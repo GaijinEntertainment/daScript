@@ -491,6 +491,15 @@ def test_fetch_census_exits(t : T?) {
     rmdir_rec(dir, why)
 }
 
+[test(description = "fetch_models --run spawns the runner's census by argv over the run's arguments as a shell parts them: spaces and tabs part words, a single- or double-quoted span is part of its word without its quotes, an empty quoted span is an empty word, blanks alone no word")]
+def test_run_words(t : T?) {
+    t |> equal(join(run_words("--suite stocked  --only a,b"), "|"), "--suite|stocked|--only|a,b", "spaces part words, a run of them once")
+    t |> equal(join(run_words("--only 'a b' --base \"x y\"\t--changed"), "|"), "--only|a b|--base|x y|--changed", "a quoted span with a space is one word; a tab parts words")
+    t |> equal(join(run_words("--only=' a'b"), "|"), "--only= ab", "a quoted span inside a word joins it")
+    t |> equal(join(run_words("--x ''"), "|"), "--x|", "an empty quoted span is an empty word")
+    t |> equal(length(run_words(" \t ")), 0, "blanks alone are no word")
+}
+
 [test(description = "A file no row names that a row's recipe makes with its type swapped - the same stem, the recipe spelling the type - plans as unfetchable, said so and hosted nowhere; another stem or a name with no type has no such row")]
 def test_fetch_plan_type_sibling(t : T?) {
     let q2 = ProvEntry(name = "moe/m-exps-Q2_0.gguf", root = "llm", url = "https://huggingface.co/q2", bytes = 9l, sha256 = "ee",
