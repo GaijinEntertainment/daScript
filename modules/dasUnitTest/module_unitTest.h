@@ -7,6 +7,7 @@ public:
     Module_UnitTest();
     void addEnumTest(ModuleLibrary &);
     void addCrtMath(ModuleLibrary &);
+    void addJitAbiTest(ModuleLibrary &);
     virtual ModuleAotType aotRequire ( TextWriter & tw ) const override;
     bool appendCompiledFunctions();
 };

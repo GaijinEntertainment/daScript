@@ -471,3 +471,126 @@ inline float crt_powf ( float a, float b ) { return powf(a, b); }
 inline float crt_sinf ( float a ) { return sinf(a); }
 inline float crt_cosf ( float a ) { return cosf(a); }
 inline float crt_tanf ( float a ) { return tanf(a); }
+
+//! Shapes for tests/jit_tests/wrap_abi.das. Each class passes in other registers than its
+//! jit-side wrapper on some target, so the jit thunk must call the function with its real type.
+
+// a scalar alias of a class with a user constructor: MSVC x64 returns it through a hidden pointer
+struct AbiCtorId {
+    uint32_t value = 0;
+    AbiCtorId() = default;
+    explicit AbiCtorId ( uint32_t v ) : value(v) {}
+    explicit operator uint32_t () const { return value; }
+};
+struct AbiCtorId_WrapArg : AbiCtorId {
+    AbiCtorId_WrapArg ( uint32_t v ) : AbiCtorId(v) {}
+};
+
+// a scalar alias of a class that is not trivially copyable: every target passes it through a pointer
+struct AbiCopyId {
+    uint32_t value = 0;
+    AbiCopyId() = default;
+    AbiCopyId ( uint32_t v ) : value(v) {}
+    AbiCopyId ( const AbiCopyId & t ) : value(t.value) {}
+    AbiCopyId & operator = ( const AbiCopyId & t ) { value = t.value; return *this; }
+    explicit operator uint32_t () const { return value; }
+};
+
+// a C aggregate: MSVC x64 returns it in RAX, but a result wrapper with a constructor through a hidden pointer
+struct AbiTiny {
+    uint32_t value;
+    explicit operator uint32_t () const { return value; }
+};
+struct AbiTiny_WrapRet : AbiTiny {
+    AbiTiny_WrapRet ( const AbiTiny & t ) : AbiTiny(t) {}
+};
+struct AbiTiny_WrapArg : AbiTiny {
+    AbiTiny_WrapArg ( uint32_t v ) : AbiTiny{v} {}
+};
+struct AbiTinyF {
+    uint32_t value;
+    explicit operator uint32_t () const { return value; }
+};
+struct AbiTinyF_WrapArg : AbiTinyF {
+    AbiTinyF_WrapArg ( uint32_t v ) : AbiTinyF{v} {}
+};
+struct AbiTinyF_WrapRet {
+    uint32_t value;
+    AbiTinyF_WrapRet ( const AbiTinyF & t ) : value(t.value) {}
+    explicit operator uint32_t () const { return value; }
+};
+
+// a vector alias of four floats: SysV and AArch64 pass it in two registers, vec4f in one
+struct AbiFloat4 {
+    float x, y, z, w;
+    AbiFloat4() = default;
+    AbiFloat4 ( float X, float Y, float Z, float W ) : x(X), y(Y), z(Z), w(W) {}
+    AbiFloat4 ( vec4f t ) { v_stu(&x, t); }
+    operator vec4f () const { return v_ldu(&x); }
+};
+
+// a vector alias of one vec4f field: MSVC x64 returns it through a hidden pointer
+struct AbiQuat {
+    vec4f value;
+    explicit operator vec4f () const { return value; }
+};
+struct AbiQuat_WrapArg : AbiQuat {
+    AbiQuat_WrapArg ( vec4f t ) { value = t; }
+};
+
+namespace das {
+    template <> struct cast<AbiCtorId> {
+        static __forceinline AbiCtorId to ( vec4f x ) { return AbiCtorId(uint32_t(v_extract_xi(v_cast_vec4i(x)))); }
+        static __forceinline vec4f from ( AbiCtorId x ) { return v_cast_vec4f(v_seti_x(int32_t(x.value))); }
+    };
+    template <> struct WrapType<AbiCtorId> { enum { value = true }; typedef uint32_t type; typedef uint32_t rettype; };
+    template <> struct WrapRetType<AbiCtorId> { typedef uint32_t type; };
+    template <> struct WrapArgType<AbiCtorId> { typedef AbiCtorId_WrapArg type; };
+
+    template <> struct cast<AbiCopyId> {
+        static __forceinline AbiCopyId to ( vec4f x ) { return AbiCopyId(uint32_t(v_extract_xi(v_cast_vec4i(x)))); }
+        static __forceinline vec4f from ( const AbiCopyId & x ) { return v_cast_vec4f(v_seti_x(int32_t(x.value))); }
+    };
+    template <> struct WrapType<AbiCopyId> { enum { value = true }; typedef uint32_t type; typedef uint32_t rettype; };
+    template <> struct WrapRetType<AbiCopyId> { typedef uint32_t type; };
+    template <> struct WrapArgType<AbiCopyId> { typedef uint32_t type; };
+
+    template <> struct cast<AbiTiny> {
+        static __forceinline AbiTiny to ( vec4f x ) { return AbiTiny{uint32_t(v_extract_xi(v_cast_vec4i(x)))}; }
+        static __forceinline vec4f from ( AbiTiny x ) { return v_cast_vec4f(v_seti_x(int32_t(x.value))); }
+    };
+    template <> struct WrapType<AbiTiny> { enum { value = true }; typedef uint32_t type; typedef uint32_t rettype; };
+    template <> struct WrapRetType<AbiTiny> { typedef AbiTiny_WrapRet type; };
+    template <> struct WrapArgType<AbiTiny> { typedef AbiTiny_WrapArg type; };
+
+    template <> struct cast<AbiTinyF> {
+        static __forceinline AbiTinyF to ( vec4f x ) { return AbiTinyF{uint32_t(v_extract_xi(v_cast_vec4i(x)))}; }
+        static __forceinline vec4f from ( AbiTinyF x ) { return v_cast_vec4f(v_seti_x(int32_t(x.value))); }
+    };
+    template <> struct WrapType<AbiTinyF> { enum { value = true }; typedef uint32_t type; typedef uint32_t rettype; };
+    template <> struct WrapRetType<AbiTinyF> { typedef AbiTinyF_WrapRet type; };
+    template <> struct WrapArgType<AbiTinyF> { typedef AbiTinyF_WrapArg type; };
+
+    template <> struct cast<AbiFloat4> : cast_fVec<AbiFloat4> {};
+    template <> struct WrapType<AbiFloat4> { enum { value = true }; typedef vec4f type; typedef vec4f rettype; };
+    template <> struct WrapRetType<AbiFloat4> { typedef vec4f type; };
+    template <> struct WrapArgType<AbiFloat4> { typedef vec4f type; };
+
+    template <> struct cast<AbiQuat> : cast_fVec<AbiQuat> {};
+    template <> struct WrapType<AbiQuat> { enum { value = true }; typedef vec4f type; typedef vec4f rettype; };
+    template <> struct WrapRetType<AbiQuat> { typedef vec4f type; };
+    template <> struct WrapArgType<AbiQuat> { typedef AbiQuat_WrapArg type; };
+}
+
+DAS_MOD_API AbiCtorId abi_ctor_id ( int32_t v );
+DAS_MOD_API int32_t abi_ctor_id_value ( AbiCtorId id );
+DAS_MOD_API AbiCopyId abi_copy_id ( int32_t v );
+DAS_MOD_API int32_t abi_copy_id_value ( AbiCopyId id );
+DAS_MOD_API AbiTiny abi_tiny ( das::float3 a );
+DAS_MOD_API int32_t abi_tiny_value ( AbiTiny t );
+DAS_MOD_API AbiTinyF abi_tiny_f ( das::float3 a );
+DAS_MOD_API int32_t abi_tiny_f_value ( AbiTinyF t );
+DAS_MOD_API AbiFloat4 abi_float4 ( float k );
+DAS_MOD_API float abi_float4_sum ( AbiFloat4 a );
+DAS_MOD_API AbiQuat abi_quat ( float k );
+DAS_MOD_API float abi_quat_sum ( AbiQuat q );

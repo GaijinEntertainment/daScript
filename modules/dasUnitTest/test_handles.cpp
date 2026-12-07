@@ -763,6 +763,7 @@ Module_UnitTest::Module_UnitTest() : Module("UnitTest") {
     addBuiltinDependency(lib, Module::require("math"));
     addEnumTest(lib);
     addCrtMath(lib);
+    addJitAbiTest(lib);
     // options
     options["unit_test"] = Type::tFloat;
     // constant
