@@ -2163,15 +2163,21 @@ def test_metal_kq_gemv_kernels(t : T?) {
 
 // ===== the verify's q8 row tilers (enc_gemv_rows / enc_gemv_w13sw_rows over the decode PSOs) =====
 
-// the rows a tiler writes at nrows live rows: the B2 form covers two, every B4 tile four
-def private tiler_rows_written(nrows : int) : int => nrows <= 2 ? 2 : ((nrows + 3) / 4) * 4
+// the rows a tiler writes at nrows live rows: the ladder repeats every twelve rows, and of a pass's rows the B2 form covers two,
+// every B4 tile four
+def private tiler_rows_written(nrows : int) : int {
+    let tail = nrows % 12
+    return nrows - tail + (tail == 0 ? 0 : tail <= 2 ? 2 : ((tail + 3) / 4) * 4)
+}
 
-//! the compare covers the whole padded panel, so a live row the tiler skipped keeps its sentinel and reads as a mismatch
-def private gemv_rows_gate(t : T?; var queue; nrows, ndim, ddim, ys : int) {
-    let tag = "gemv_rows nrows={nrows} n={ndim} d={ddim} ys={ys}"
+//! a q8 rows tiler against the CPU dot: `enc_gemv_rows`, which writes whole tiles, or under `site` the mv site's
+//! (`enc_mv_site`), whose forms store live rows alone. The compare covers the whole padded panel, so a live row the tiler
+//! skipped keeps its sentinel and reads as a mismatch
+def private gemv_rows_gate(t : T?; var queue; nrows, ndim, ddim, ys : int; site : bool = false) {
+    let tag = "{site ? "mv_site" : "gemv_rows"} nrows={nrows} n={ndim} d={ddim} ys={ys}"
     with_metal_cell(g_dev, queue) $(var mc : MetalCell) {
         let mp = ((nrows + 3) / 4) * 4
-        let wrote = tiler_rows_written(nrows)
+        let wrote = site ? nrows : tiler_rows_written(nrows)
         var inscope blob : array<uint8>
         var inscope wdeq : array<float>
         q8_blob_fill(ddim, ndim / 32, blob, wdeq)
@@ -2186,7 +2192,11 @@ def private gemv_rows_gate(t : T?; var queue; nrows, ndim, ddim, ys : int) {
         let bd = mc |> in_plain([uint(ddim)])
         let bys = mc |> in_plain([uint(ys)])
         let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
-            enc_gemv_rows(enc, int64(nrows), mc.buf[bw], 0ul, mc.buf[bx], mc.buf[by], mc.buf[bn], mc.buf[bd], mc.buf[bys], int64(ndim), int64(ddim), int64(ys))
+            if (site) {
+                enc_mv_site(enc, mc.buf[bw], 0ul, mc.buf[bx], mc.buf[by], int64(ndim), int64(ndim / 4), int64(ddim), int64(nrows), int64(ys))
+            } else {
+                enc_gemv_rows(enc, int64(nrows), mc.buf[bw], 0ul, mc.buf[bx], mc.buf[by], mc.buf[bn], mc.buf[bd], mc.buf[bys], int64(ndim), int64(ddim), int64(ys))
+            }
         }
         return if (!ran)
         check_buf(t, tag, mc.buf[by], ref.want, lead_poisoned(BAR_EXACT, ref.want), Shape(row_width = ys))
@@ -2249,16 +2259,24 @@ def private w13sw_rows_gate(t : T?; var queue; nrows, ndim, hidden : int; gelu :
     }
 }
 
-[test(description = "The verify's q8 row tilers (`enc_gemv_rows`, `enc_gemv_w13sw_rows`) write every live row at 2, 5 and 9 rows to the CPU reference, over the whole padded panel so a skipped row keeps its sentinel and fails.")]
+[test(description = "The q8 row tilers (`enc_gemv_rows`, `enc_gemv_w13sw_rows`, `enc_mv_site`) write every live row to the CPU reference at 2, 5 and 9 rows and past one twelve-row pass of the tile ladder - 13 rows, whose second pass is the two-row form, and 16, whose second pass is a four-row tile - over the whole padded panel so a skipped row keeps its sentinel and fails.")]
 def test_metal_gemv_rows_tiles(t : T?) {
-    t |> run("the verify's q8 row tilers write every live row at 2, 5 and 9 rows") <| @(t : T?) {
+    t |> run("the q8 row tilers write every live row at 2, 5, 9, 13 and 16 rows") <| @(t : T?) {
         static_if (typeinfo builtin_module_exists(das_metal)) {
             with_metal_decode_gate(t) $(var queue : MetalCommandQueue?) {
                 gemv_rows_gate(t, queue, 2, 256, 8, 24)
                 gemv_rows_gate(t, queue, 5, 256, 8, 24)
+                t |> equal(MTP_MAX_ROWS, 9l, "the verify's row cap is the nine rows the cell names")
                 gemv_rows_gate(t, queue, int(MTP_MAX_ROWS), 256, 8, 24)
+                gemv_rows_gate(t, queue, 13, 256, 8, 24)
+                gemv_rows_gate(t, queue, 16, 256, 8, 24)
                 w13sw_rows_gate(t, queue, 5, 320, 18, false)
                 w13sw_rows_gate(t, queue, 9, 320, 18, true)
+                w13sw_rows_gate(t, queue, 13, 320, 18, false)
+                w13sw_rows_gate(t, queue, 16, 320, 18, true)
+                gemv_rows_gate(t, queue, 5, 256, 8, 20, true)
+                gemv_rows_gate(t, queue, 13, 256, 8, 20, true)
+                gemv_rows_gate(t, queue, 16, 256, 8, 20, true)
             }
         } else {
             t |> skip("das_metal is not built on this platform")
