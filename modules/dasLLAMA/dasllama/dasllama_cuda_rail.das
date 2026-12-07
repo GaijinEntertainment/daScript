@@ -118,8 +118,12 @@ def rail_site_rows(rl : CutRail; site : RailSite; rows : int64) : int64 => rows
 def rail_site_groups(rl : CutRail; site : RailSite; width, rows : int64) : int64
     => cm2_tiles_at(width, rows, rl.sites[int(site)].tc) * rail_site_nsplit(rl, site)
 
-[arch(at = "../ARCHITECTURE_GPU_TOWER_RAIL.md#rail-sites")]
-def rail_mm_kq(var rl : CutRail; site : RailSite; rid : int64; y : TowerBuf; n, dout, rows : int64) {
+//! the flash tile reads its K / V panels as halves on this rail
+[unused_argument(rl)]
+def rail_fa_kv32(rl : CutRail) : bool => false
+
+[arch(at = "../ARCHITECTURE_GPU_TOWER_RAIL.md#rail-sites"), unused_argument(x)]
+def rail_mm_kq(var rl : CutRail; site : RailSite; rid : int64; x, y : TowerBuf; n, dout, rows : int64) {
     let b = rail_bind(rl, site)
     let p = rl.sites[int(site)]
     let split = rail_site_nsplit(rl, site) > 1l

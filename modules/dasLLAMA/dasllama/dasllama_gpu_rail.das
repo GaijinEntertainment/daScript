@@ -124,6 +124,12 @@ enum TowerBuf {
     head_b
     logits      //! a classifier's logit rows (the whisper decoder's, the joint's, the CTC head's)
     picks       //! the records a head lands for the host (the transducer's tokens, the CTC picks)
+    layer_in    //! a layer's input rows, kept for its closing mix (the Zapformer)
+    bypass      //! a stack's bypass rows (the Zapformer)
+    lang        //! the session language's rows: its embedding, each FiLM's 1 + gamma and beta (the Zapformer)
+    col_stats   //! a column mean's block partials and means
+    kp          //! the padded attention's f32 K / V panels, on a rail whose attention reads f32 (`rail_fa_kv32`)
+    vp
 }
 
 let TOWER_BUFS = typeinfo enum_length(type<TowerBuf>)   //! the rail's plane table width
@@ -328,7 +334,8 @@ def rail_lane_of(f16 : bool) : RailLane => f16 ? RailLane.f16 : RailLane.q8
 //! a GEMM site on the rail - its tile pick (each home's `sites`) and the planes it binds (`binds`): the block sites (the d-wide, the
 //! ff-wide, the fused [q | k | v]-wide and the fc2 site, whose pick may split k over the `sk` planes), the conv module's 2d-wide
 //! pointwise GEMM, the rel table's projection, a projector tail's two GEMMs, the stem's second conv, a front's GEMM stages, a
-//! decoder's cross K / V site over the encoder rows, and the q8 GEMV records
+//! decoder's cross K / V site over the encoder rows, the q8 GEMV records, and the Zapformer's 2hq-wide [q | k] GEMM and its
+//! stack's ds d_model-wide closing projection
 enum RailSite {
     d
     ff
@@ -344,6 +351,8 @@ enum RailSite {
     front3
     cross
     gemv
+    qk
+    unfold
 }
 
 let RAIL_SITES = typeinfo enum_length(type<RailSite>)   //! the rail's site table width

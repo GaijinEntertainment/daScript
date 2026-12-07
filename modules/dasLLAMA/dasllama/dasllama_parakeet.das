@@ -1378,36 +1378,6 @@ def private pk_conv2d_dw_s2(@scratch var out : array<float>; x : array<float>; b
     }
 }
 
-// feature permute xf[t][fr + w3*c] = y6[t][fr][c]: float4 over the contiguous c axis,
-// 4 strided scalar stores per group (bench: 2.85x the scalar 3-loop); threads over t
-def private pk_xf_permute(var xf : array<float>; y6 : array<float>; tt, w3, nch : int64) {
-    let feat = w3 * nch
-    unsafe {
-        var fp = addr(xf[0])
-        let yp = addr<float const?>(y6[0])
-        maybe_parallel_for(0, int(tt), lanes_for_work(tt * feat, 0)) $(rb, re) {
-            unsafe {
-                for (t in range64(int64(rb), int64(re))) {
-                    let base = t * feat
-                    for (fr in range64(w3)) {
-                        let yr = base + fr * nch
-                        let fo = base + fr
-                        var c = 0l
-                        while (c < nch) {
-                            let v = *reinterpret<float4 const?>(yp + yr + c)
-                            fp[fo + w3 * c] = v.x
-                            fp[fo + w3 * (c + 1l)] = v.y
-                            fp[fo + w3 * (c + 2l)] = v.z
-                            fp[fo + w3 * (c + 3l)] = v.w
-                            c += 4l
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
 // ===== encoder =====
 
 //! The most encoder frames an encode takes: past it the oracle switches to local attention, which no chain here runs.
@@ -1483,7 +1453,7 @@ def private pk_encode_rows(m : ParakeetModel; var st : ParakeetState) : int64 {
     }
     let feat = w3 * nch
     ensure_length(st.xf, tt * feat)
-    pk_xf_permute(st.xf, st.y6, tt, w3, nch)
+    channel_major_rows(st.xf, st.y6, tt, w3, nch)
     ensure_length(st.x, tt * d)
     pk_scan("y6", st.y6, t3 * w3 * nch)
     tower_mm_rq(m, st.x, m.pre_w, st.xf, st.xqi, st.xsi, st.xbsi, feat, d, tt)

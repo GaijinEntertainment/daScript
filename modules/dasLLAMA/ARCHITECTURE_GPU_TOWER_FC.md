@@ -69,7 +69,7 @@ BatchNorm slots (`gigaam_layer_offsets`), which only this form reads.
 
 A quantized GigaAM carrier serves its block GEMMs as the engine's own planes, one seat a GEMM
 (`ARCHITECTURE_MEDIA_ASR.md#gigaam-planes`), and the chain runs each seat on the form its format names. The Metal flavor's
-bake (`tw_fc_kq_attach` over the CPU form, staged in disk order) puts the Q8_0 seats into the q8 slab at their seat offsets,
+bake (`tw_kq_records_attach` over its GEMM records, staged in disk order) puts the Q8_0 seats into the q8 slab at their seat offsets,
 as the q8 lane's regions go, and each K-quant member's seats into the kq slab (`g_tw_kq_fc`), both device-block pieces the
 attach binds: the member's superblocks in layout order, then its scale rows
 over that same order in the Metal form - k4 and k5's rows compacted to the 16-byte disk block, a split-scale member's

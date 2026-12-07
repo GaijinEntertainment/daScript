@@ -1460,7 +1460,6 @@ def tower_put_halves(m : GGUFMeta; b : array<uint8> | #; name : string; var wblo
     }
 }
 
-//! the output length of a k3 / stride-2 / pad-1 conv stage over an axis of `l`
 //! A 3x3 conv's stride, one for both axes, and its pad on each side: `top` / `bottom` rows of the h axis (an audio front's
 //! time), `left` / `right` columns of the w axis (its mel bins).
 struct K3Conv {
@@ -1557,6 +1556,48 @@ def dw_conv3_rows(@scratch var out : array<float>; x : array<float>; blob : Plan
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+//! Rows [tt][w][c] (c fastest) of `src` laid channel-major [tt][c][w] into `dst`, sized by the caller - the order a front's
+//! output GEMM reads a frame in: float4 over the contiguous c axis with a scalar tail, the frames split across lanes - pure
+//! copies, the same bytes under any split.
+def channel_major_rows(var dst : array<float>; src : array<float>; tt, w, c : int64) {
+    if (tt <= 0l || w <= 0l || c <= 0l) return
+    let feat = w * c
+    let c4 = c - c % 4l
+    unsafe {
+        var dp = addr(dst[0])
+        let sp = addr<float const?>(src[0])
+        maybe_parallel_for(0, int(tt), lanes_for_work(tt * feat, 0)) $(rb, re) {
+            unsafe {
+                for (t in range64(int64(rb), int64(re))) {
+                    let base = t * feat
+                    for (f in range64(w)) {
+                        let sr = base + f * c
+                        let d0 = base + f
+                        var ch = 0l
+                        while (ch < c4) {
+                            let v = *reinterpret<float4 const?>(sp + sr + ch)
+                            dp[d0 + w * ch] = v.x
+                            dp[d0 + w * (ch + 1l)] = v.y
+                            dp[d0 + w * (ch + 2l)] = v.z
+                            dp[d0 + w * (ch + 3l)] = v.w
+                            ch += 4l
+                        }
+                        while (ch < c) {
+                            dp[d0 + w * ch] = sp[sr + ch]
+                            ch++
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 //! The im2col of a conv1d of odd kernel `k` and centered pad at `stride` over rows [tin][cin] (whisper's conv2, gigaam's
 //! front): output row t holds the k input rows stride * t - pad .. stride * t - pad + k - 1 back to back (column tap * cin + c),
 //! zeros past the edges; the rows split across lanes - pure copies, the same bytes under any split.

@@ -5,6 +5,7 @@ options _dasllama_internal = true
 
 require dastest/testing_boost public
 require dasllama/dasllama_gigaam
+require dasllama/dasllama_gigaam_zap   // GigaamZap, zap_encode and the stage scan: the Zapformer's CPU encoder
 require dasllama/dasllama_asr   // the facade's gigaam arms: caps, asr_exec_fmt, create_session, transcribe
 require dasllama/dasllama_audio_io
 require dasllama/dasllama_vad   // set_vad_model_path_probe_: the missing-weights refusal's seam
@@ -42,6 +43,12 @@ require _audio_twin   // poison_fc_blocks / poison_kq_seats: a poisoned form's s
 require _audio_gigaam_cells   // the device twins' legs and compares, run under this file's blocks
 require _kernel_coverage_cells   // coverage_tower_gigaam_metal: the kernel census's GigaAM encode
 require dasllama/dasllama_lever   // with_put_back: the half-gate cell puts the seam back however its pick leaves
+require dasllama/dasllama_tower_chains_zap   // tower_zap_convs, tower_zap_fnorm_piece, tower_zap_ones_off: the Zapformer's Vulkan image's slabs
+require dasllama/dasllama_gpu_rail   // tower_front16_piece
+require dasllama/dasllama_tower_chains_fc   // tower_fc_wq_piece, tower_fc_piece: the device block's GEMM pieces
+require dasllama/dasllama_kqformat   // KqFmt, KQ_FMT_COUNT: a K-quant carrier's member pieces
+require dasllama/dasllama_gemm_schema   // nolint:STYLE029 - Q8_BLOCK_ELEMS, Q8_BLOCK_BYTES, Q8_SPB: the Metal q8 slab's blocks, read inside the Metal arms alone
+require daslib/math_boost   // round_up: a Metal image's mel panel and CTC head lattices
 
 // GigaAM v3 against the upstream package's per-stage dumps (benchmarks/asr/gigaam_oracle.py into the model root's
 // `asr_oracle/gigaam/<clip>_<variant>/`, minted by the `mint_gigaam.sh` stocked beside them over the corpus clips the
@@ -89,6 +96,7 @@ struct private OracleTokens {
     ids : array<int>
     frames : array<int>
     n_enc_frames : int
+    language : string   //!< a Multilingual model's conditioning (a code or `auto`); "" on a model with none
 }
 
 def private dump_dir(clip, kind : string) : string => path_join(asr_oracle_dir("gigaam"), "{clip}_{kind}")
@@ -128,7 +136,10 @@ def private gigaam_minted(path : string; f : TowerForm) : GigaamModel {
         var inscope probe <- stage_gigaam_model(path, q8, false)
         dev = gigaam_dev_flavor(probe.e)
     }
-    var inscope stg <- tower_dev_staged(dev) $ { return <- stage_gigaam_model(path, q8, held, f.edit == "pinned") }
+    let zap = gigaam_path_is_zap(path)
+    var inscope stg <- tower_dev_staged(dev) $ {
+        return <- zap ? stage_gigaam_zap_model(path, q8, held, f.edit == "pinned") : stage_gigaam_model(path, q8, held, f.edit == "pinned")
+    }
     if (f.zero_block >= 0l) {
         if (stg.e.kq_lane) {
             poison_kq_seats(stg.gemm_seats, f.zero_block * FC_BLOCK_GEMMS, long_length(stg.gemm_seats) / TOWER_SEAT_WORDS, stg.kq, stg.qblob)
@@ -212,18 +223,22 @@ def private encoder_rows(m : GigaamModel; samples : array<float>) : array<float>
     return <- r
 }
 
-//! the whole clip's transcript through `m`, one span
-[cold_path]
-def private transcript_of(m : GigaamModel; samples : array<float>) : string {
+//! the whole clip's transcript through `m` under the session language `lang` ("" the model's default), one span
+def private transcript_in(m : GigaamModel; samples : array<float>; lang : string) : string {
     var st = GigaamState()
+    gigaam_session_lang(m, st, lang)
     var text = ""
-    var lang = ""
+    var reported = ""
     gigaam_transcribe(m, st, samples, $(seg) {
         text += seg.text
-    }, lang)
+    }, reported)
     delete st
     return text
 }
+
+//! the whole clip's transcript through `m` under the model's default language, one span
+[cold_path]
+def private transcript_of(m : GigaamModel; samples : array<float>) : string => transcript_in(m, samples, "")
 
 //! The f16 lane on one clip against the external reference: stage by stage against its dumps, then the decoded ids against
 //! the oracle's; each stage bar's control the same stages over the clip at 1.1x, outside it.
@@ -258,6 +273,14 @@ def private reference_clip(t : T?; m : GigaamModel; clip, kind : string) {
     }
     let enc <- read_npy("{dir}/encoded.npy")
     stage_ok(t, "{tag} encoded", st.x, enc, tt, m.d_model, LAYER_BAR)
+    let lp <- oracle_decode_ctc_dump(t, m, st, dir, tag, tt)
+    stage_controls(t, m, samples, tag, mel, front, enc, lp)
+}
+
+//! The decode of the `tt` encoder rows in ``st.x`` against the oracle's `tokens.json` in `dir`: the ids, frames and text, then
+//! a CTC head's token probabilities within `PLOG_BAR` of the oracle's softmax, or a transducer's plogs the same over two
+//! decodes; answers the CTC head's log-probability dump, empty on a transducer.
+def private oracle_decode_ctc_dump(t : T?; m : GigaamModel; var st : GigaamState; dir, tag : string; tt : int64) : Npy {
     var tk = OracleTokens()
     t |> success(load_json_file("{dir}/tokens.json", tk), "{tag}: tokens.json read")
     t |> equal(int64(tk.n_enc_frames), tt, "{tag}: the encoder frame count")
@@ -272,7 +295,7 @@ def private reference_clip(t : T?; m : GigaamModel; clip, kind : string) {
     t |> success(sequence_equal(ids, tk.ids), "{tag}: the token ids match the oracle's")
     t |> success(sequence_equal(frames, tk.frames), "{tag}: the token frames match the oracle's")
     t |> equal(text, tk.text, "{tag}: the transcript")
-    let lp <- m.head == GigaamHead.ctc ? read_npy("{dir}/ctc_logprobs.npy") : Npy()
+    var lp <- m.head == GigaamHead.ctc ? read_npy("{dir}/ctc_logprobs.npy") : Npy()
     if (m.head == GigaamHead.ctc) {
         let worst = ctc_plog_worst(st.toks, lp)
         to_log(LOG_INFO, "test_gigaam: {tag} token probabilities off the oracle's softmax by {worst}\n")
@@ -287,7 +310,7 @@ def private reference_clip(t : T?; m : GigaamModel; clip, kind : string) {
         t |> equal(length(st.toks), length(first), "{tag}: a second decode's token count")
         t |> equal(unstable, 0, "{tag}: tokens whose plog moved between two decodes of the same rows")
     }
-    stage_controls(t, m, samples, tag, mel, front, enc, lp)
+    return <- lp
 }
 
 //! The stage bars' input-side controls: the clip at 1.1x through the same CPU stages - its mel, front rows and encoded rows each
@@ -944,7 +967,7 @@ def private test_gigaam_charwise_rnnt(t : T?; m : GigaamModel; k : GaKept) {
     variant_cell(t, m, k.form, "rnnt", "ru_short")
 }
 
-// A long clip past the cap splits at silences, on the f16 e2e carrier's `f16` form.
+// A long clip past the cap splits at silences, on the f16 e2e carrier's `f16` form; a Multilingual model conditioned on Russian.
 [cold_path]
 def private test_gigaam_long_form(t : T?; m : GigaamModel) {
     let wav = asr_clip("ru_long.wav")
@@ -958,6 +981,7 @@ def private test_gigaam_long_form(t : T?; m : GigaamModel) {
     let reference = join([for (c in refs.long_clips); c.text], " ")
     let samples <- load_audio_16k_mono(wav)
     var st = GigaamState()
+    gigaam_session_lang(m, st, gigaam_is_multilingual(m) ? "ru" : "")
     let spans <- gigaam_chunks(st, samples)
     t |> success(length(spans) > 1, "ru_long: {length(spans)} spans")
     var last_end = 0l
@@ -1021,6 +1045,7 @@ def private test_gigaam_span_seams(t : T?; m : GigaamModel) {
     }
     let samples <- load_audio_16k_mono(wav)
     var st = GigaamState()
+    gigaam_session_lang(m, st, gigaam_is_multilingual(m) ? "ru" : "")
     var inscope texts : array<string>
     var lang = ""
     let n = gigaam_transcribe(m, st, samples, $(seg) {
@@ -1044,21 +1069,28 @@ def test_gigaam_facade(tst : T?) {
 // and the family's own transcript.
 [cold_path]
 def private gigaam_facade_arms(t : T?; m : AsrModel) {
+    gigaam_facade_arms_of(t, m, E2E_RNNT, "f16", false)
+}
+
+//! `gigaam_facade_arms` over the carrier `file`, whose lane the facade names `exec`; `ru_en` a GigaAM-v4 carrier's, which
+//! transcribes Russian and English with the default auto, takes no language input and reports the code a session named
+def private gigaam_facade_arms_of(t : T?; m : AsrModel; file, exec : string; ru_en : bool) {
     return if (!jit_only(t))
     let wav = asr_clip("ru_short.wav")
     if (!stat(wav).is_valid) {
         t |> skip("ru_short.wav not present")
         return
     }
-    t |> success(!asr_needs_mmproj(path_join(models_dir(), E2E_RNNT)), "the gigaam GGUF loads alone")
+    t |> success(!asr_needs_mmproj(path_join(models_dir(), file)), "the gigaam GGUF loads alone")
     var inscope c <- caps(m)
-    t |> equal(join(c.languages, ","), "ru", "the caps' languages")
+    t |> equal(join(c.languages, ","), ru_en ? "ru,en" : "ru", "the caps' languages")
+    t |> equal(c.default_lang, ru_en ? "auto" : "ru", "the caps' default language")
     t |> success(c.timestamps == AsrTimestamps.segment && !c.translate && !c.streaming, "segment timestamps, no translate, whole-clip")
-    t |> equal(asr_exec_fmt(m), "f16", "the facade's exec format is the family's")
+    t |> equal(asr_exec_fmt(m), exec, "the facade's exec format is the family's")
     let refused = panic_text() ${
-        var inscope en <- create_session(m, "en")
+        var inscope other <- create_session(m, ru_en ? "de" : "en")
     }
-    t |> success(find(refused, "transcribes Russian (ru)") >= 0, "an English session is refused: {refused}")
+    t |> success(find(refused, ru_en ? "ru, en, or auto" : "transcribes Russian (ru)") >= 0, "a language the model does not transcribe is refused: {refused}")
     let samples <- load_audio_16k_mono(wav)
     var inscope s <- create_session(m, "")
     var segs : array<TranscribeSegment>
@@ -1072,8 +1104,16 @@ def private gigaam_facade_arms(t : T?; m : AsrModel) {
         direct += seg.text
     }, lang)
     t |> equal(n, 1, "one segment under the clip cap")
-    t |> equal(s.detected_lang, "ru", "the detected language")
+    t |> equal(s.detected_lang, ru_en ? "" : "ru", "the detected language")
     t |> success(n == 1 && segs[0].text == direct && !empty(direct), "the facade's transcript is the family's: '{direct}'")
+    if (ru_en) {
+        for (code in ["ru", "en"]) {
+            var inscope named <- create_session(m, code)
+            let text = transcribe(m, named, samples)
+            t |> equal(named.detected_lang, code, "a {code} session reports {code}")
+            t |> equal(text, direct, "a {code} session's transcript is the session's with no language: the model takes none")
+        }
+    }
     for (seg in segs) {
         t |> success(is_finite(seg.avg_logprob) && seg.avg_logprob <= 0.0,
             "a finite mean log-probability at or under 0 ({seg.avg_logprob})")
@@ -1209,11 +1249,12 @@ def test_gigaam_hparam_clauses(t : T?) {
 
 def private span_list(spans : array<SpeechSegment>) : string => join([for (s in spans); "[{s.start},{s.end})"], " ")
 
-[test(description = "`kq_members_of` names a kq carrier's K-quant members by their tiles' names with Q8_0 aside, and names none for an empty members string, so a carrier whose CPU cell wrote no members reaches no tile census")]
+[test(description = "`kq_members_of` names a kq carrier's K-quant members by their tiles' names with Q8_0 aside or absent, and names none for an empty members string, so a carrier whose CPU cell wrote no members reaches no tile census")]
 def test_kq_members_of(t : T?) {
     t |> run("the members' names split on '+', Q8_0 and empty names dropped") @(t : T?) {
         t |> equal(join(kq_members_of("k4+k6+q8"), "+"), "k4+k6", "the mixed carrier's K-quant members, Q8_0 aside")
         t |> equal(length(kq_members_of("")), 0, "an unwritten members string names no member")
+        t |> equal(join(kq_members_of("k4+k6"), "+"), "k4+k6", "a carrier of K-quant members alone, no Q8_0 seat among them")
         t |> equal(length(kq_members_of("q8")), 0, "control: a carrier whose every seat is Q8_0 names no K-quant member")
     }
 }
@@ -1706,6 +1747,63 @@ def test_gigaam_corpus_eval(tst : T?) {
     }
 }
 
+//! the hypotheses of a corpus run's TSV at `path`, a row's fifth column each, in the split's order
+def private corpus_hyps(path : string) : array<string> {
+    var hyps : array<string>
+    fopen(path, "rb") $(f) {
+        return if (f == null)
+        while (!feof(f)) {
+            var inscope cols <- split(strip_right(fgets(f)), "\t")
+            hyps |> push(cols[4]) if (length(cols) >= 5)
+        }
+    }
+    return <- hyps
+}
+
+//! the corpus harness over the split of `clips` clips at `corpus` on `model` and `lane`, its exit and clip count checked; its hypotheses
+def private corpus_lane_hyps(t : T?; model, corpus, lane : string; clips : int) : array<string> {
+    let hyp = path_join(corpus, "hyp/{lane}.tsv")
+    var out = ""
+    let rc = run_corpus_eval(["--model", model, "--corpus", corpus, "--out", hyp, "--lane", lane], out)
+    t |> equal(0, rc, "{base_name(model)} {lane}: the run exits clean: {slice(out, max(0, length(out) - 600))}")
+    t |> success(find(out, "DONE\t{clips} clips") >= 0, "{base_name(model)} {lane}: DONE counts the {clips} clips:\n{out}")
+    return <- corpus_hyps(hyp)
+}
+
+[test(description = "The corpus harness over the three Russian corpus clips - ru_short, ru_mid and ru_long past the 25 s cap - on the GigaAM-v4 e2e CTC carrier writes the q8 lane's hypotheses equal to the exact lane's clip for clip - a driver-against-itself compare on the home the load picks, whose serve the device cells prove; the control: each q8 hypothesis is off the next clip's exact one")]
+def test_gigaam_v4_corpus_lanes(tst : T?) {
+    tst |> run("the q8 lane's corpus words are the exact lane's on the v4 e2e CTC head") @(t : T?) {
+        let clips = fixed_array("ru_short.wav", "ru_mid.wav", "ru_long.wav")
+        for (c in clips) {
+            if (!stat(asr_clip(c)).is_valid) {
+                t |> skip("{c} not present under the ASR corpus")
+                return
+            }
+        }
+        let corpus = path_join(test_temp_dir(), "ga_v4_corpus")
+        mkdir_rec(path_join(corpus, "test"))
+        var why = ""
+        for (c in clips) {
+            t |> success(copy_file(asr_clip(c), path_join(corpus, "test/{c}"), true, why), "{c} staged: {why}")
+        }
+        fopen(path_join(corpus, "test.tsv"), "wb") $(f) {
+            fwrite(f, "1\tru_short.wav\t-\n2\tru_mid.wav\t-\n3\tru_long.wav\t-\n")
+        }
+        let model = path_join(models_dir(), V4_E2E_CTC)
+        return if (!model_available(t, model))
+        let n = length(clips)
+        var inscope exact <- corpus_lane_hyps(t, model, corpus, "exact", n)
+        var inscope q8 <- corpus_lane_hyps(t, model, corpus, "q8", n)
+        t |> equal(length(q8), n, "{V4_E2E_CTC}: a hypothesis a clip on the q8 lane")
+        t |> equal(length(exact), n, "{V4_E2E_CTC}: a hypothesis a clip on the exact lane")
+        return if (length(q8) != n || length(exact) != n)
+        for (i in range(n)) {
+            t |> equal(q8[i], exact[i], "{V4_E2E_CTC} {clips[i]}: the q8 lane's words are the exact lane's")
+            t |> success(q8[i] != exact[(i + 1) % n], "{V4_E2E_CTC} {clips[i]}: the control - the next clip's exact words differ")
+        }
+    }
+}
+
 
 //! a kq carrier's forms: its own lane's CPU form, then the Metal twin's (minted and run under the portable backend) and
 //! the discrete twin's
@@ -2045,5 +2143,1705 @@ def test_gigaam_carrier_rnnt(t : T?) {
     return if (!family_on(t, "gigaam"))
     with_dasllama_jobque_() {
         charwise_rnnt_block(t)
+    }
+}
+
+// GigaAM-v4: the Zapformer carriers against the upstream package's dumps (`gigaam_oracle.py --variant v4_<head>_<kind>`), the
+// default dumps reading the carrier's stored RoPE table. Each carrier loads once a form in its own block: an f16 carrier's
+// `f16` form (the exact lane) runs the stage cells and the transcripts, its `q8` form the transcripts; a K-quant carrier's `kq`
+// form (the file's own planes) and its `q8+pinned` and `f32+pinned` forms the transcripts at the word bar.
+
+let private V4_E2E_RNNT = "gigaam-v4-e2e-rnnt-f16.gguf"
+let private V4_E2E_CTC = "gigaam-v4-e2e-ctc-f16.gguf"
+let private ML_E2E = "gigaam-multilingual-v2-e2e-rnnt-f16.gguf"
+//! the K-quant Zapformer carriers, each fetched at its pin or derived on the box from its f16 carrier (`../performance/profile_common.das`'s entries)
+let private V4_E2E_RNNT_KQ = "gigaam-v4-e2e-rnnt-q4_k-local.gguf"
+let private V4_E2E_CTC_KQ = "gigaam-v4-e2e-ctc-q4_k-local.gguf"
+let private ML_E2E_KQ = "gigaam-multilingual-v2-e2e-rnnt-q4_k-mix-local.gguf"
+let private ZAP_CLIPS = "jfk,ru_short,ru_mid"
+//! the encoders' layer counts over their three stacks: the layer dumps a carrier's stage cells read
+let private V4_LAYERS = 19l
+let private ML_LAYERS = 25l
+//! the clips the Multilingual e2e carrier's `auto` dumps cover
+let private ML_AUTO_CLIPS = "jfk,ru_short"
+
+//! A Zapformer stage's bar on the exact lane: fp32 rounding over the carrier's own halfwords.
+let private ZAP_STAGE_BAR = 1e-4
+//! The mel's bar: jfk's quiet frames sit at the log's floor, where a float sum's last bits move the log (reads 3.9e-4).
+let private ZAP_MEL_BAR = 1e-3
+//! The device front's bar over the rows' largest magnitude and each frame's: the mel and every conv's input go to the f16 GEMM
+//! as halves (2^-11 each), reading 2.6e-4 to 6e-4 on v4 and Multilingual-v2 over jfk, ru_short and ru_mid; the clip at 1.1x
+//! (the log-mel moved by ln 1.1) reads near 1e-2, outside it.
+let private ZAP_DEV_FRONT_BAR = 2e-3
+//! The device encode's bars against the oracle past the front, over the rows' largest magnitude and each frame's. The f16 lane
+//! stages every GEMM input and the flash tile's k, v and P as halves (the device's 1e-3 floor, v3's twin class); the q8 lane
+//! adds the Q8_0 weights. Through the first two stacks every carrier reads under 1.1e-3 (f16) and 1.1e-2 (Q8_0); past
+//! them the transducer encoder reads 2.2e-3 (f16) and 2.7e-2 (Q8_0), the CTC encoder 3.8e-2 on the f16 lane and up to 1.06 of
+//! a frame on the q8 lane - where the CPU's own q8 lane reads 0.91, the Q8_0 weights' move on that encoder, so those
+//! stages are held by the transcript alone
+let private ZAP_DEV_F16_BAR = 5e-3
+let private ZAP_DEV_Q8_BAR = 2e-2
+let private ZAP_DEV_Q8_LATE_BAR = 5e-2
+let private ZAP_DEV_CTC_F16_LATE_BAR = 8e-2
+//! The Multilingual-v2 encoder's device bars, its language path's stages among them, over jfk, ru_short, ru_mid and the `auto`
+//! sets. The f16 lane reads under 1.9e-3 through the first two stacks (their FiLMs included) and under 3.8e-3 past them, but
+//! the late fusion's stages read up to 1.48e-2 of a frame (its hidden rows past the ReLU, whose small frames the bar divides
+//! by) and 8.7e-3 at the encoded rows. The q8 lane reads
+//! 1.59e-2 through the first two stacks and up to 0.22 of a frame past them (the encoded rows 0.148), where the CPU's own q8
+//! lane reads 0.103 of a frame at jfk's encoded rows: the Q8_0 weights' move on this encoder
+let private ZAP_DEV_ML_F16_FUSE_BAR = 3e-2
+let private ZAP_DEV_ML_Q8_BAR = 3e-2
+let private ZAP_DEV_ML_Q8_LATE_BAR = 0.3
+//! A K-quant carrier's kq lane against the oracle: the Q4_K and Q6_K weights move the rows further than Q8_0's - through the
+//! first two stacks (their FiLMs included) every carrier reads under 0.23 of a frame; past them up to 1.67 of a frame (the v4
+//! CTC encoder's encoded rows on ru_mid), where the device rows sit within 0.05 rel_l2 of the CPU chain over the same weights
+//! widened to f32 - the weights' move, held by the transcript and the CPU kq twin
+let private ZAP_DEV_KQ_BAR = 0.3
+//! the bar a device stage of `m` on `lane` is held at - a FiLM's by its stack `film_stack`, a K-quant carrier's kq lane's by
+//! its own - 0 where the transcript alone holds it (`ZAP_DEV_F16_BAR`, `ZAP_DEV_ML_F16_FUSE_BAR`, `ZAP_DEV_KQ_BAR`)
+def private zap_dev_bar(m : GigaamModel; lane : string; stop : TowerZapStop; film_stack : int64) : float {
+    return ZAP_DEV_FRONT_BAR if (stop == TowerZapStop.front)
+    let early = stop == TowerZapStop.stack0 || stop == TowerZapStop.stack1 || (stop == TowerZapStop.film && film_stack < 2l)
+    return (early ? ZAP_DEV_KQ_BAR : 0.0) if (zap_kquant_lane(m))
+    let f16 = lane == "f16"
+    let ml = gigaam_is_multilingual(m)
+    if (early) {
+        return f16 ? ZAP_DEV_F16_BAR : (ml ? ZAP_DEV_ML_Q8_BAR : ZAP_DEV_Q8_BAR)
+    } elif (m.head == GigaamHead.ctc) {
+        return f16 ? ZAP_DEV_CTC_F16_LATE_BAR : 0.0
+    } elif (ml) {
+        let fused = stop == TowerZapStop.none || stop == TowerZapStop.fusion_hidden
+        return f16 ? (fused ? ZAP_DEV_ML_F16_FUSE_BAR : ZAP_DEV_F16_BAR) : ZAP_DEV_ML_Q8_LATE_BAR
+    }
+    return f16 ? ZAP_DEV_F16_BAR : ZAP_DEV_Q8_LATE_BAR
+}
+
+//! the stages a device encode is held at, by its stage stop, and each stage's oracle dump
+let private ZAP_DEV_STOPS = fixed_array(TowerZapStop.front, TowerZapStop.stack0, TowerZapStop.stack1, TowerZapStop.stack2, TowerZapStop.out_norm, TowerZapStop.none)
+let private ZAP_DEV_DUMPS = fixed_array("front", "stack0_out", "stack1_out", "stack2_out", "out_norm", "encoded")
+
+//! the stage scan's rows of the encode under test, by tag (`zap_tap`)
+var private g_zap_taps : table<string; array<float>>
+
+[cold_path]
+def private zap_tap(tag : string; x : array<float>; span : RowSpan; cols, rows : int64) {
+    var r <- [for (i in range64(rows * cols)); x[span.col + (i / cols) * span.stride + i % cols]]
+    g_zap_taps[tag] <- r
+}
+
+//! the rows the scan kept under `tag`; empty where the encode ran no such stage
+def private zap_tapped(tag : string) : array<float> {
+    var r : array<float>
+    get(g_zap_taps, tag) $(v) {
+        r := v
+    }
+    return <- r
+}
+
+//! rows [rows][w][c], channels innermost, laid [rows][c][w] - the oracle's order for a front conv's output
+def private zap_channel_major_rows(x : array<float>; rows, w, c : int64) : array<float>
+    => <- [for (i in range64(rows * w * c)); x[(i / (w * c)) * w * c + (i % w) * c + (i / w) % c]]
+
+//! One Zapformer stage against its dump: the dump's shape (`dump_rows` rows - a padded frame past `rows` on a stack the fold
+//! pads), then the first `rows` rows each element within `bar` of the dump's largest magnitude.
+def private zap_stage_ok(t : T?; tag : string; got : array<float>; dir, dump : string; rows, cols, dump_rows : int64; bar : float) {
+    let path = "{dir}/{dump}.npy"
+    t |> success(stat(path).is_valid, "{tag}: the oracle dumped {dump}")
+    return if (!stat(path).is_valid)
+    let want <- read_npy(path)
+    t |> equal(want.rows, dump_rows, "{tag}: the dump's row count")
+    t |> equal(want.cols, cols, "{tag}: the column count")
+    t |> success(long_length(got) >= rows * cols, "{tag}: {long_length(got)} elements for {rows} rows of {cols}")
+    return if (want.rows < rows || want.cols != cols || long_length(got) < rows * cols)
+    check_rows(t, "test_gigaam: {tag}", copy_span(got, 0l, rows * cols), copy_span(want.data, 0l, rows * cols), stage_bar(bar), int(cols))
+}
+
+//! the front's three convs and the ConvNeXt against their dumps, each conv's rows taken channel-major as the oracle lays them
+def private zap_front_stages(t : T?; z : GigaamZap; dir, tag : string; n_len : int64) {
+    var w = z.n_mel
+    var rows = n_len
+    for (i, c in range(1, 4), fixed_array(z.ch1, z.ch2, z.ch3)) {
+        var inscope got <- zap_tapped("front_conv{i}")
+        var inscope lay <- zap_channel_major_rows(got, rows, w, c)
+        zap_stage_ok(t, "{tag} front_conv{i}", lay, dir, "front_conv{i}", rows, w * c, rows, ZAP_STAGE_BAR)
+        w = i < 3 ? (w - 3l) / 2l + 1l : w
+        rows = i < 3 ? (rows - 1l) / 2l + 1l : rows
+    }
+    let nx <- zap_tapped("front_convnext")
+    let lay <- zap_channel_major_rows(nx, rows, w, z.ch3)
+    zap_stage_ok(t, "{tag} front_convnext", lay, dir, "front_convnext", rows, w * z.ch3, rows, ZAP_STAGE_BAR)
+}
+
+let private ZAP_LAYER0_TAGS = fixed_array("ff1", "qk_norm", "q", "k", "q_rope", "k_rope", "vg", "v_gated", "attn_core", "attn_out",
+                                          "conv_u", "conv_gate", "conv_mean", "conv_dw", "conv_gated", "conv_act", "conv_out", "ff2", "mix")
+
+//! the first layer of stack `s` piece by piece against the oracle's `s<S>l0_*` dumps; a stack with no conv module has none of
+//! its pieces, in the scan or the dumps
+def private zap_layer0_stages(t : T?; dir, tag : string; s, ts, dump_rows : int64) {
+    for (name in ZAP_LAYER0_TAGS) {
+        var inscope got <- zap_tapped(name)
+        let dump = "s{s}l0_{name}"
+        if (empty(got)) {
+            t |> success(!stat("{dir}/{dump}.npy").is_valid, "{tag} {dump}: the oracle dumped a piece the encode did not run")
+            continue
+        }
+        let rows = name == "conv_mean" ? 1l : ts
+        zap_stage_ok(t, "{tag} {dump}", got, dir, dump, rows, long_length(got) / rows, dump_rows, ZAP_STAGE_BAR)
+    }
+}
+
+//! a layer's dump name by its index over every stack: two digits
+def private zap_layer_name(gl : int) : string => gl < 10 ? "0{gl}" : "{gl}"
+
+//! Stack `s` over the `tt` front rows in ``st.x``, stage by stage: its input, projection, every layer (the first piece by
+//! piece, block 0 against block 1's dump the control), the bypass, the transposed projection and its output.
+def private zap_stack_stages(t : T?; m : GigaamModel; var st : GigaamState; dir, tag : string; s, tt, padded : int64; var gl : int&) {
+    let z = m.zap
+    let mm = gigaam_zap_mm(m)
+    let sk = z.stacks[s]
+    let w = zap_stack_width(z, s)
+    let dump_rows = padded / sk.ds
+    g_zap_taps |> clear()
+    st.zap.scan_on = true
+    let ts = zap_stack_open(z, mm, st.zap, s, st.x, tt)
+    zap_stage_ok(t, "{tag} stack{s}_in", zap_tapped("stack_in"), dir, "stack{s}_in", ts, w, dump_rows, ZAP_STAGE_BAR)
+    zap_stage_ok(t, "{tag} stack{s}_proj", zap_tapped("stack_proj"), dir, "stack{s}_proj", ts, sk.dim, dump_rows, ZAP_STAGE_BAR)
+    for (l in range64(sk.n_layer)) {
+        let ln = zap_layer_name(gl)
+        zap_layer(z, mm, st.zap, s, l, ts)
+        if (l == 0l) {
+            zap_layer0_stages(t, dir, tag, s, ts, dump_rows)
+            st.zap.scan_on = false
+            let next <- read_npy("{dir}/layer_{zap_layer_name(gl + 1)}.npy")
+            check_exceeds(t, "{tag}: layer {ln}'s rows against the next layer's dump - the compare tells layers apart",
+                copy_span(st.zap.stream, 0l, ts * sk.dim), copy_span(next.data, 0l, ts * sk.dim), stage_bar(ZAP_STAGE_BAR))
+        }
+        zap_stage_ok(t, "{tag} layer_{ln}", st.zap.stream, dir, "layer_{ln}", ts, sk.dim, dump_rows, ZAP_STAGE_BAR)
+        zap_film_stage(t, z, st, dir, tag, s, int64(gl), ts, dump_rows)
+        zap_stack_bypass(z, mm, st.zap, s, l, ts)
+        gl++
+    }
+    g_zap_taps |> clear()
+    st.zap.scan_on = true
+    zap_stack_close(z, mm, st.zap, s, st.x, ts)
+    st.zap.scan_on = false
+    zap_stage_ok(t, "{tag} stack{s}_bypass", zap_tapped("stack_bypass"), dir, "stack{s}_bypass", ts, sk.dim, dump_rows, ZAP_STAGE_BAR)
+    zap_stage_ok(t, "{tag} stack{s}_proj_t", zap_tapped("stack_proj_t"), dir, "stack{s}_proj_t", ts, w, dump_rows, ZAP_STAGE_BAR)
+    zap_stage_ok(t, "{tag} stack{s}_out", zap_tapped("stack_out"), dir, "stack{s}_out", ts, w, dump_rows, ZAP_STAGE_BAR)
+}
+
+//! Layer `gl`'s FiLM on stack `s`'s stream against its `film_NN` dump where the carrier names one, the layer's own rows
+//! outside the dump's bar the control; a layer the carrier names none after has no dump.
+def private zap_film_stage(t : T?; z : GigaamZap; var st : GigaamState; dir, tag : string; s, gl, ts, dump_rows : int64) {
+    let ln = zap_layer_name(int(gl))
+    if (zap_film_of(z, gl) < 0l) {
+        t |> success(!stat("{dir}/film_{ln}.npy").is_valid, "{tag} film_{ln}: the oracle dumped a FiLM the carrier does not name")
+        return
+    }
+    let n = ts * z.stacks[s].dim
+    let want <- read_npy("{dir}/film_{ln}.npy")
+    check_exceeds(t, "{tag}: layer {ln}'s rows against its FiLM's dump - the FiLM moves them", copy_span(st.zap.stream, 0l, n),
+        copy_span(want.data, 0l, min(n, long_length(want.data))), stage_bar(ZAP_STAGE_BAR))
+    zap_film(z, st.zap, s, gl, ts)
+    zap_stage_ok(t, "{tag} film_{ln}", st.zap.stream, dir, "film_{ln}", ts, z.stacks[s].dim, dump_rows, ZAP_STAGE_BAR)
+}
+
+//! The language rows the session's slot fills against the dumps: the slot the one-hot `lang_vector`'s, the embedding
+//! `lang_embedding`'s; the next slot's row outside the bar the control.
+def private zap_lang_stages(t : T?; m : GigaamModel; var st : GigaamState; dir, tag : string) {
+    let lg = m.zap.lang
+    zap_lang_ready(m.zap, gigaam_zap_mm(m), st.zap)
+    let slot = st.zap.lang_at
+    let vec <- read_npy("{dir}/lang_vector.npy")
+    let hot <- [for (v, i in vec.data, count()); i; where v != 0.0]
+    t |> success(length(hot) == 1 && int64(hot[0]) == slot && vec.data[slot] == 1.0, "{tag}: the language vector is one-hot at the session's slot {slot}")
+    let emb <- read_npy("{dir}/lang_embedding.npy")
+    check_rows(t, "test_gigaam: {tag} lang_embedding", copy_span(st.zap.lang_emb, 0l, lg.dim), emb.data, stage_bar(ZAP_STAGE_BAR), int(lg.dim))
+    let other = (slot + 1l) % lg.n_slot
+    let next <- [for (i in range64(lg.dim)); m.blob[lg.emb + other * lg.dim + i]]
+    check_exceeds(t, "test_gigaam: {tag} the control - slot {other}'s embedding off the dump", next, emb.data, stage_bar(ZAP_STAGE_BAR))
+}
+
+//! The late fusion over the output norm's `tt` rows in ``st.x`` against `fusion_in`, `fusion_hidden` and `fusion_delta`; the
+//! output norm's rows outside the encoded dump's bar the control.
+def private zap_fusion_stages(t : T?; m : GigaamModel; var st : GigaamState; dir, tag : string; tt : int64) {
+    let z = m.zap
+    let d = z.d_model
+    let enc <- read_npy("{dir}/encoded.npy")
+    check_exceeds(t, "test_gigaam: {tag} the output norm's rows against the encoded dump - the late fusion moves them", copy_span(st.x, 0l, tt * d),
+        copy_span(enc.data, 0l, min(tt * d, long_length(enc.data))), stage_bar(ZAP_STAGE_BAR))
+    g_zap_taps |> clear()
+    st.zap.scan_on = true
+    zap_lang_fuse(z, gigaam_zap_mm(m), st.zap, st.x, tt)
+    st.zap.scan_on = false
+    zap_stage_ok(t, "{tag} fusion_in", zap_tapped("fusion_in"), dir, "fusion_in", tt, d + z.lang.dim, tt, ZAP_STAGE_BAR)
+    zap_stage_ok(t, "{tag} fusion_hidden", zap_tapped("fusion_hidden"), dir, "fusion_hidden", tt, z.lang.hidden, tt, ZAP_STAGE_BAR)
+    zap_stage_ok(t, "{tag} fusion_delta", zap_tapped("fusion_delta"), dir, "fusion_delta", tt, d, tt, ZAP_STAGE_BAR)
+}
+
+//! The Zapformer encode of ``st.mel`` stage by stage against the dumps in `dir`, answering the frames; an odd frame count reads one dump row fewer on the unfolded stacks (`#gigaam-zap-fold`).
+def private zap_encode_stages(t : T?; m : GigaamModel; var st : GigaamState; dir, tag : string) : int64 {
+    let z = m.zap
+    let mm = gigaam_zap_mm(m)
+    g_zap_taps |> clear()
+    st.zap.scan = @@zap_tap
+    st.zap.scan_on = true
+    let tt = zap_front(z, mm, st.zap, st.mel, st.n_len, st.x)
+    st.zap.scan_on = false
+    zap_front_stages(t, z, dir, tag, st.n_len)
+    zap_stage_ok(t, "{tag} front", st.x, dir, "front", tt, z.d_model, tt, ZAP_STAGE_BAR)
+    if (gigaam_is_multilingual(m)) {
+        zap_lang_stages(t, m, st, dir, tag)
+    }
+    var maxds = 1l
+    for (s in range64(z.n_stack)) {
+        maxds = max(maxds, z.stacks[s].ds)
+    }
+    let padded = (tt + maxds - 1l) / maxds * maxds
+    var gl = 0
+    for (s in range64(z.n_stack)) {
+        zap_stack_stages(t, m, st, dir, tag, s, tt, padded, gl)
+    }
+    zap_out_norm(z, mm, st.x, tt)
+    zap_stage_ok(t, "{tag} out_norm", st.x, dir, "out_norm", tt, z.d_model, tt, ZAP_STAGE_BAR)
+    if (gigaam_is_multilingual(m)) {
+        zap_fusion_stages(t, m, st, dir, tag, tt)
+    }
+    zap_stage_ok(t, "{tag} encoded", st.x, dir, "encoded", tt, z.d_model, tt, ZAP_STAGE_BAR)
+    return tt
+}
+
+//! The exact lane of a Zapformer carrier on one clip against the external reference, under the dump's language: the mel,
+//! every encoder stage, the decode's ids, frames, text and probabilities; the controls the clip at 1.1x off the mel, front
+//! and encoded dumps, and on a Multilingual model the clip under another language off the encoded dump.
+def private zap_reference_clip(t : T?; m : GigaamModel; clip, kind : string) {
+    let dir = dump_dir(clip, kind)
+    let tag = "{clip}_{kind}"
+    let samples <- load_audio_16k_mono(asr_clip("{clip}.wav"))
+    var tk = OracleTokens()
+    t |> success(load_json_file("{dir}/tokens.json", tk), "{tag}: tokens.json read")
+    var st = GigaamState()
+    gigaam_session_lang(m, st, tk.language)
+    gigaam_log_mel(samples, m, st)
+    let mel <- read_npy("{dir}/mel.npy")
+    stage_ok(t, "{tag} mel", st.mel, mel, st.n_len, m.n_mel, ZAP_MEL_BAR)
+    if (mel.rows == st.n_len) {
+        unsafe {
+            memcpy(addr(st.mel[0]), addr(mel.data[0]), mel.rows * m.n_mel * 4l)
+        }
+    }
+    let tt = zap_encode_stages(t, m, st, dir, tag)
+    let lp <- oracle_decode_ctc_dump(t, m, st, dir, tag, tt)
+    zap_stage_controls(t, m, samples, dir, tag, tk.language, lp)
+    delete st
+}
+
+//! The stage bars' input-side controls on a Zapformer: the clip at 1.1x through the served encode under the dump's language -
+//! its mel, front rows and encoded rows each outside the stage's bar of the dump, a CTC head's token probabilities past
+//! `PLOG_BAR` of the oracle's; on a Multilingual model the clip itself under another language, its encoded rows outside.
+def private zap_stage_controls(t : T?; m : GigaamModel; samples : array<float>; dir, tag, lang : string; lp : Npy) {
+    if (gigaam_is_multilingual(m)) {
+        let other = lang == "en" ? "ru" : "en"
+        var os = GigaamState()
+        gigaam_session_lang(m, os, other)
+        let n = gigaam_encode_span(samples, 0l, long_length(samples), m, os)
+        let enc <- read_npy("{dir}/encoded.npy")
+        check_exceeds(t, "test_gigaam: {tag} the control - the clip under {other} off the encoded dump", copy_span(os.x, 0l, min(n, enc.rows) * m.d_model),
+            copy_span(enc.data, 0l, min(n, enc.rows) * m.d_model), stage_bar(ZAP_STAGE_BAR))
+        delete os
+    }
+    var inscope loud <- [for (v in samples); v * 1.1]
+    var cs = GigaamState()
+    gigaam_session_lang(m, cs, lang)
+    gigaam_log_mel(loud, m, cs)
+    let mel <- read_npy("{dir}/mel.npy")
+    check_exceeds(t, "test_gigaam: {tag} the control - the clip at 1.1x off the mel dump", copy_span(cs.mel, 0l, mel.rows * mel.cols), mel.data,
+        stage_bar(ZAP_MEL_BAR))
+    let tt = zap_front(m.zap, gigaam_zap_mm(m), cs.zap, cs.mel, cs.n_len, cs.x)
+    let front <- read_npy("{dir}/front.npy")
+    check_exceeds(t, "test_gigaam: {tag} the control - the clip at 1.1x off the front dump", copy_span(cs.x, 0l, min(tt, front.rows) * m.d_model),
+        copy_span(front.data, 0l, min(tt, front.rows) * m.d_model), stage_bar(ZAP_STAGE_BAR))
+    let n = gigaam_encode(m, cs)
+    let enc <- read_npy("{dir}/encoded.npy")
+    check_exceeds(t, "test_gigaam: {tag} the control - the clip at 1.1x off the encoded dump", copy_span(cs.x, 0l, min(n, enc.rows) * m.d_model),
+        copy_span(enc.data, 0l, min(n, enc.rows) * m.d_model), stage_bar(ZAP_STAGE_BAR))
+    if (m.head == GigaamHead.ctc) {
+        gigaam_decode(m, cs, n)
+        let worst = ctc_plog_worst(cs.toks, lp)
+        t |> success(!empty(cs.toks) && is_finite(worst) && worst > PLOG_BAR, "{tag}: the control - the clip at 1.1x lands its token probabilities {worst} off the oracle's softmax, past {PLOG_BAR}")
+    }
+    delete cs
+}
+
+//! how a Zapformer transcript is held against the oracle's: letter for letter (the exact lane), word for word (the q8 lane),
+//! or at the word bar `Q8_WORD_AGREE` (every lane of a K-quant carrier, whose Q4_K weights flip a word the f16 weights do not)
+enum private ZapTextHold {
+    letters
+    words
+    agreement
+}
+
+//! the hold of a Zapformer lane's transcripts: `kquant` for a lane of a K-quant carrier
+def private zap_text_hold(m : GigaamModel; kquant : bool) : ZapTextHold
+    => m.gemm_f16 ? ZapTextHold.letters : (kquant ? ZapTextHold.agreement : ZapTextHold.words)
+
+//! a kq lane's model whose seats hold a K-quant member - a K-quant carrier's own planes
+def private zap_kquant_lane(m : GigaamModel) : bool => m.kq_lane && gigaam_exec_fmt(m) != "q8"
+
+//! one Zapformer transcript `text` of `what` against the oracle's `want` as `hold` says, the letter yo read as ye in the words
+def private zap_transcript_is(t : T?; hold : ZapTextHold; what, text, want : string) {
+    to_log(LOG_INFO, "test_gigaam: {what}: {text}\n")
+    if (hold == ZapTextHold.letters) {
+        t |> equal(text, want, "{what}: the transcript is the oracle's")
+    } elif (hold == ZapTextHold.words) {
+        t |> success(sequence_equal(ru_words(text), ru_words(want)), "{what}: the transcript's words are the oracle's: '{text}' against '{want}'")
+    } else {
+        let agree = word_agreement(text, want)
+        t |> success(agree >= Q8_WORD_AGREE, "{what}: {agree} of the oracle's words: '{text}' against '{want}'")
+    }
+}
+
+//! A Zapformer lane's transcript of each clip through the served path, under the dump's language, against the oracle's text as
+//! `hold` says; a Multilingual model's under `auto` too, whose text upstream's is on every clip. The control: the clip with its
+//! second half silenced reads other words (under the word bar on a K-quant carrier).
+def private zap_transcripts(t : T?; m : GigaamModel; kind : string; hold : ZapTextHold) {
+    let lane = gigaam_exec_fmt(m)
+    for (clip in split(ZAP_CLIPS, ",")) {
+        continue if (!dumps_present(t, clip, kind))
+        var tk = OracleTokens()
+        t |> success(load_json_file("{dump_dir(clip, kind)}/tokens.json", tk), "{clip}_{kind}: tokens.json read")
+        var inscope samples <- load_audio_16k_mono(asr_clip("{clip}.wav"))
+        zap_transcript_is(t, hold, "{clip}_{kind} {lane} {tk.language}", transcript_in(m, samples, tk.language), tk.text)
+        if (gigaam_is_multilingual(m)) {
+            zap_transcript_is(t, hold, "{clip}_{kind} {lane} auto", transcript_in(m, samples, "auto"), tk.text)
+        }
+        var inscope half <- [for (v, i in samples, count()); i < length(samples) / 2 ? v : 0.0]
+        let half_text = transcript_in(m, half, tk.language)
+        if (hold == ZapTextHold.agreement) {
+            let half_agree = word_agreement(half_text, tk.text)
+            t |> success(half_agree < Q8_WORD_AGREE, "{clip}_{kind} {lane}: the control - the clip with its second half silenced reads {half_agree} of the oracle's words, under the bar: '{half_text}'")
+        } else {
+            t |> success(!sequence_equal(ru_words(half_text), ru_words(tk.text)), "{clip}_{kind} {lane}: the control - the clip with its second half silenced reads other words: '{half_text}'")
+        }
+    }
+}
+
+//! The exact lane of a Zapformer carrier against the external reference on every clip, stage by stage; a Multilingual
+//! carrier's also on its `auto` dumps (`<kind>_auto`, the clips its kept `auto` names).
+[cold_path]
+def private zap_reference_cell(t : T?; m : GigaamModel; k : GaKept) {
+    let kind = k.strs?["kind"] ?? ""
+    let layers = k.nums?["layers"] ?? 0l
+    t |> equal(gigaam_exec_fmt(m), "f16", "{kind}: the exact lane serves the carrier's halfwords")
+    t |> success(gigaam_is_zap(m) && m.zap.n_stack == 3l && m.n_layer == layers, "{kind}: the Zapformer's three stacks of {layers} layers")
+    for (clip in split(ZAP_CLIPS, ",")) {
+        continue if (!dumps_present(t, clip, kind))
+        zap_reference_clip(t, m, clip, kind)
+    }
+    let auto_clips = k.strs?["auto"] ?? ""
+    for (clip in split(auto_clips, ",")) {
+        continue if (empty(clip) || !dumps_present(t, clip, "{kind}_auto"))
+        zap_reference_clip(t, m, clip, "{kind}_auto")
+    }
+}
+
+[cold_path]
+def private zap_transcripts_cell(t : T?; m : GigaamModel; k : GaKept) {
+    zap_transcripts(t, m, k.strs?["kind"] ?? "", zap_text_hold(m, (k.nums?["kquant"] ?? 0l) != 0l))
+}
+
+//! a lane's meta carrying the Zapformer record `z`: the meta a source load's flavor pick reads
+def private zap_lane_meta(m : GigaamModel; z : GigaamZap) : GigaamModel
+    => GigaamModel(q8 = m.q8, kq_lane = m.kq_lane, gemm_f16 = m.gemm_f16, ctc_f16 = m.ctc_f16, head = m.head, zap = z)
+
+//! The Zapformer's flavor pick and the CPU image's serve: under the CPU home's ask the pick is the CPU image, which encodes and
+//! decodes on the CPU; under a GPU home's ask the pick is that home's image, a shape the chain does not serve fails the load
+//! by name, a discrete home that is on refuses the CPU image's encode naming both homes, and the Metal home, whose seat declines it, leaves its encode and its decode to the CPU.
+[cold_path]
+def private zap_cpu_home_cell(t : T?; m : GigaamModel; k : GaKept) {
+    let kind = k.strs?["kind"] ?? ""
+    with_cpu_home_() {
+        t |> equal(gigaam_dev_flavor(m), TowerDev.none, "{kind}: under the CPU home's ask the Zapformer's flavor pick is the CPU image")
+    }
+    t |> success(!gigaam_device_gpu(m), "{kind}: no GPU tower serves the CPU image's encode")
+    let clip = asr_clip("ru_short.wav")
+    if (!stat(clip).is_valid) {
+        t |> skip("{kind}: ru_short.wav not present - the CPU image's serve")
+        return
+    }
+    let samples <- load_audio_16k_mono(clip)
+    with_cpu_home_() {
+        let before = rnnt_seat_stats().decodes
+        let text = transcript_of(m, samples)
+        t |> success(!empty(text), "{kind}: under the CPU home's ask the CPU image transcribes: '{text}'")
+        t |> equal(rnnt_seat_stats().decodes, before, "{kind}: the device transducer seat decoded none of the CPU image's transcript")
+    }
+    if (!gigaam_gpu_serves()) {
+        t |> skip("{kind}: no GPU tower serves gigaam on this box - the GPU home's picks and refusals")
+        return
+    }
+    let served = zap_image_home()
+    t |> equal(gigaam_dev_flavor(zap_lane_meta(m, m.zap)), served, "{kind}: the model's flavor pick is the box's {served} home's image")
+    t |> equal(gigaam_dev_flavor(GigaamModel(q8 = true, zap = m.zap)), served, "{kind}: the q8 lane's Zapformer meta picks the same")
+    t |> equal(gigaam_dev_flavor(GigaamModel(q8 = true)), served, "{kind}: the q8 lane's v3 meta picks the {served} home too")
+    var even = m.zap
+    even.stacks[0].conv_k = 4l
+    var picked = served
+    let unserved = panic_text() ${
+        picked = gigaam_dev_flavor(zap_lane_meta(m, even))
+    }
+    t |> success(find(unserved, "does not serve the carrier's shape") >= 0 && find(unserved, "takes 4 taps") >= 0,
+        "{kind}: a meta whose first stack's depthwise conv takes 4 taps - no centered conv - fails the {served} home's load by name, no {picked} image in its place: {unserved}")
+    if (!serving_tower_device_up(TowerFamily.gigaam)) {
+        t |> skip("{kind}: no GPU device stands up for the gigaam tower - the CPU image's serve under its home's ask")
+        return
+    }
+    if (served == TowerDev.metal) {
+        let encodes = gpu_tower_counters(TowerFamily.gigaam).encodes
+        let decodes = rnnt_seat_stats().decodes
+        let heads = gpu_ctc_stats().heads
+        let on_cpu = transcript_of(m, samples)
+        t |> success(!empty(on_cpu), "{kind}: under the Metal home's ask the CPU image transcribes on the CPU: '{on_cpu}'")
+        t |> equal(gpu_tower_counters(TowerFamily.gigaam).encodes, encodes, "{kind}: the Metal tower encoded none of the CPU image")
+        t |> equal(rnnt_seat_stats().decodes, decodes, "{kind}: the device transducer seat decoded none of the CPU image")
+        t |> equal(gpu_ctc_stats().heads, heads, "{kind}: the device CTC head served none of the CPU image")
+        return
+    }
+    var text = ""
+    let crossed = panic_text() ${
+        text = transcript_of(m, samples)
+    }
+    t |> success(find(crossed, "an image is served by its own home alone") >= 0,
+        "{kind}: the {served} home, asked, refuses the CPU image's encode naming both homes, transcribing nothing ('{text}'): {crossed}")
+}
+
+[cold_path]
+def private zap_facade_arms(t : T?; m : AsrModel) {
+    gigaam_facade_arms_of(t, m, V4_E2E_RNNT, "f16", true)
+}
+
+//! The facade over a Multilingual model: its caps' codes and default, an unknown code refused, a session's slot and report, and a language change encoding as a fresh state.
+[cold_path]
+def private ml_facade_arms(t : T?; m : AsrModel) {
+    return if (!jit_only(t))
+    let wav = asr_clip("jfk.wav")
+    if (!stat(wav).is_valid) {
+        t |> skip("jfk.wav not present")
+        return
+    }
+    var inscope c <- caps(m)
+    t |> equal(join(c.languages, ","), join(m.ga.lang_codes, ","), "the caps' languages are the carrier's codes in its order")
+    t |> success(length(c.languages) == 21 && has_value(c.languages, "en") && has_value(c.languages, "ru"), "21 languages, English and Russian among them")
+    t |> equal(c.default_lang, "auto", "the carrier's default language")
+    let refused = panic_text() ${
+        var inscope xx <- create_session(m, "xx")
+    }
+    t |> success(find(refused, "'xx' is not one of") >= 0 && find(refused, join(m.ga.lang_codes, ", ")) >= 0, "an unknown code is refused naming the carrier's codes: {refused}")
+    var inscope en <- create_session(m, "en")
+    var inscope dflt <- create_session(m, "")
+    t |> equal(en.gast.zap.lang_ask, zap_lang_slot(m.ga.lang_codes, "en"), "an English session asks English's slot")
+    t |> equal(dflt.gast.zap.lang_ask, 0l, "a session asking no language takes the default, auto's slot 0")
+    let samples <- load_audio_16k_mono(wav)
+    let text = transcribe(m, en, samples)
+    let auto_text = transcribe(m, dflt, samples)
+    t |> equal(en.detected_lang, "en", "an English session reports English")
+    t |> equal(dflt.detected_lang, "", "an auto session reports no language - none is detected")
+    t |> success(!empty(text) && text == transcript_in(m.ga, samples, "en"), "the facade's English transcript is the family's: '{text}'")
+    to_log(LOG_INFO, "test_gigaam: the facade's auto transcript: {auto_text}\n")
+    var st = GigaamState()
+    var inscope en_rows <- lang_rows(m.ga, st, samples, "en")
+    var inscope ru_rows <- lang_rows(m.ga, st, samples, "ru")
+    var fresh = GigaamState()
+    var inscope ru_fresh <- lang_rows(m.ga, fresh, samples, "ru")
+    let turned = logits_maxdiff(ru_rows, ru_fresh)
+    let other = logits_maxdiff(ru_rows, en_rows)
+    to_log(LOG_INFO, "test_gigaam: jfk rows of a state turned from en to ru off a fresh ru state's by {turned}, off its en rows by {other}\n")
+    t |> success(turned == 0.0, "a state whose session turns from English to Russian encodes as a fresh Russian one ({turned})")
+    t |> success(other > 0.0, "the control - the English rows are others ({other})")
+    delete st
+    delete fresh
+}
+
+//! the encoder rows of the whole clip through `st` under the session language `lang`
+def private lang_rows(m : GigaamModel; var st : GigaamState; samples : array<float>; lang : string) : array<float> {
+    gigaam_session_lang(m, st, lang)
+    let n = gigaam_encode_span(samples, 0l, long_length(samples), m, st)
+    return <- copy_span(st.x, 0l, n * m.d_model)
+}
+
+//! a Zapformer carrier's block: the `f16` form's stage cells, every form's transcripts; on an e2e transducer's f16 carrier the
+//! long clip and the facade's arms
+[cold_path]
+def private zap_form_cells(t : T?; var am : AsrModel; form : string; var kept : GaKept) {
+    let kind = kept.strs?["kind"] ?? ""
+    let file = kept.strs?["file"] ?? ""
+    kept.form = form
+    if (form == "f16") {
+        tower_cell(t, "{kind}: the Zapformer exact lane matches the external reference stage by stage", am.ga, kept, @@zap_reference_cell)
+    }
+    tower_cell(t, "{kind} {form}: the transcripts are the oracle's", am.ga, kept, @@zap_transcripts_cell)
+    return if (form != "f16" || (file != V4_E2E_RNNT && file != ML_E2E))
+    tower_cell(t, "{kind} ru_long: past the cap the clip splits at silences, the words the references'", am.ga, @@test_gigaam_long_form)
+    if (file == ML_E2E) {
+        tower_cell(t, "{kind}: the facade's gigaam arms over the Multilingual model", am, @@ml_facade_arms)
+    } else {
+        tower_cell(t, "{kind}: the facade's gigaam arms over the Zapformer", am, @@zap_facade_arms)
+    }
+}
+
+//! the gigaam tower's GPU home on this build - Vulkan, CUDA or Metal, each minting a Zapformer image of its own - else `none`
+def private zap_image_home() : TowerDev => serving_tower_dev(TowerFamily.gigaam)
+
+//! the GPU home's mint of a Zapformer carrier at `path`: it refuses a CPU staging and a held staging of its own whose front conv
+//! holds a value no f16 holds, each by name; the clean held staging mints, and the CPU refuses that image's encode; the CPU mint
+//! refuses the GPU staging
+def private zap_device_mint_refusals(t : T?; path : string) {
+    let home = zap_image_home()
+    if (home == TowerDev.none) {
+        t |> skip("the GPU mint's refusals: the gigaam tower has no GPU home on this build")
+        return
+    }
+    var inscope cpu_st <- stage_gigaam_zap_model(path)
+    var inscope m = GigaamModel()
+    let cpu_staged = panic_text() ${
+        mint_gigaam_model(cpu_st, m, false, home)
+    }
+    t |> success(find(cpu_staged, "staging was read for the CPU image") >= 0, "the {home} mint refuses a CPU staging by name: {cpu_staged}")
+    var inscope st <- tower_dev_staged(home) $ { return <- stage_gigaam_zap_model(path, false, true) }
+    let on_cpu = panic_text() ${
+        var inscope c = GigaamModel()
+        mint_gigaam_model(st, c, false)
+    }
+    t |> success(find(on_cpu, "the staging was read for a GPU home") >= 0, "the CPU mint refuses the {home} staging by name: {on_cpu}")
+    st.devrows[zap_front_rows(st.e.zap).c2_w + 5l] = 1.0 + 1.0 / 4096.0
+    let lossy = panic_text() ${
+        var inscope c = GigaamModel()
+        mint_gigaam_model(st, c, false, home)
+    }
+    t |> success(find(lossy, "'encoder.pre.conv2.weight' holds") >= 0 && find(lossy, "element 5") >= 0, "the {home} mint refuses a conv2 weight no f16 holds, naming it: {lossy}")
+    var inscope held <- tower_dev_staged(home) $ { return <- stage_gigaam_zap_model(path, false, true) }   // a GPU mint takes its held staging's rows
+    var inscope g = GigaamModel()
+    let clean = panic_text() ${
+        mint_gigaam_model(held, g, false, home)
+    }
+    t |> equal(clean, "", "the control - the same staging with the carrier's own value mints the {home} image")
+    t |> equal(g.dev_backend, home, "the mint is the {home}-flavored model")
+    var enc = GigaamState()
+    enc.n_len = 1l
+    let encode = panic_text() ${
+        gigaam_encode(g, enc)
+    }
+    t |> success(find(encode, "never runs on the CPU") >= 0, "the CPU refuses the {home} image's encode by name: {encode}")
+    delete enc
+}
+
+//! the halfword at element `i` of the device-block piece at byte `off` of `m`
+def private dev_half(m : GigaamModel; off, i : int64) : uint {
+    unsafe {
+        return uint(reinterpret<uint16 const?>(plane_at(m.dev, off))[i])
+    }
+}
+
+//! the float at element `i` of the device-block piece at byte `off` of `m`
+def private dev_float(m : GigaamModel; off, i : int64) : float {
+    unsafe {
+        return reinterpret<float const?>(plane_at(m.dev, off))[i]
+    }
+}
+
+//! the elements of the GPU image `gpu`'s front slabs that are not the CPU image `cpu`'s front convs - each weight as its half
+//! on the slab's lattices, each bias as stored, every pad zero (`tower_zap_convs`) - and the output norm's ones row behind the
+//! biases; -1 where a slab is missing or the fnorm slab is shorter than the biases and the ones row
+def private zap_slab_mismatch(gpu, cpu : GigaamModel) : int64 {
+    let home = tower_zap_home(gpu.dev_backend)
+    let f16 = tower_dev_find(gpu.devplan, tower_front16_piece(home, "zap"))
+    let fb = tower_dev_find(gpu.devplan, tower_zap_fnorm_piece(home))
+    let ones = tower_zap_ones_off(cpu.zap)
+    return -1l if (f16.off < 0l || fb.off < 0l || fb.bytes < (ones + cpu.zap.d_model) * 4l)
+    let co = zap_front_offs(cpu.zap).conv
+    var bad = 0l
+    for (c, w, b in tower_zap_convs(cpu.zap), fixed_array(co.c1_w, co.c2_w, co.c3_w), fixed_array(co.c1_b, co.c2_b, co.c3_b)) {
+        let kd = c.cin * 9l
+        for (r in range64(c.rowsp)) {
+            for (k in range64(c.kdp)) {
+                let want = r < c.cout && k < kd ? f32_to_f16(cpu.blob[w + r * kd + k]) : 0u
+                bad += dev_half(gpu, f16.off, c.woff + r * c.kdp + k) != want ? 1l : 0l
+            }
+        }
+        for (r in range64(c.cout)) {
+            bad += dev_float(gpu, fb.off, c.boff + r) != cpu.blob[b + r] ? 1l : 0l
+        }
+    }
+    for (j in range64(cpu.zap.d_model)) {
+        bad += dev_float(gpu, fb.off, ones + j) != 1.0 ? 1l : 0l
+    }
+    return bad
+}
+
+//! the f32 CTC head's floats a Metal image `gpu` carries in its piece in place of its f32 plane's tail (`ga.ctc`), 0 elsewhere
+def private zap_head_cut(gpu, cpu : GigaamModel) : int64
+    => gpu.dev_backend == TowerDev.metal && cpu.head == GigaamHead.ctc && !cpu.ctc_f16 ? cpu.n_classes * cpu.d_model + cpu.n_classes : 0l
+
+//! the elements of the GPU image `gpu`'s f32 plane that are not the CPU image `cpu`'s with its front convs cut out (and a Metal
+//! image's f32 CTC head off its tail, `zap_head_cut`)
+def private zap_blob_cut_mismatch(gpu, cpu : GigaamModel) : int64 {
+    let cut = zap_front_rows_n(cpu.zap)
+    let at = cpu.zap.front
+    return -1l if (gpu.blob.n != cpu.blob.n - cut - zap_head_cut(gpu, cpu))
+    var bad = 0l
+    for (i in range64(gpu.blob.n)) {
+        bad += gpu.blob[i] != cpu.blob[i < at ? i : i + cut] ? 1l : 0l
+    }
+    return bad
+}
+
+//! a discrete home's (Vulkan or CUDA) image `fresh`'s own pieces against the CPU image `cpu`: the lane's GEMM pieces (the q8 pieces'
+//! bytes, the kq lane's seat a record; the f16 lane's halfwords the CPU image's and no GEMM piece) and the device mel's twin piece
+def private zap_discrete_image_pieces(t : T?; fresh, cpu : GigaamModel; tag : string) {
+    let home = tower_dev_piece_prefix(fresh.dev_backend)
+    let wq = tower_dev_find(fresh.devplan, tower_fc_wq_piece(home))
+    let ws = tower_dev_find(fresh.devplan, tower_fc_ws_piece(home))
+    let seats = tower_dev_find(fresh.devplan, tower_fc_piece(home, "kq.seats"))
+    let nrec = long_length(tower_zap_recs(cpu.zap))
+    let f16 = tower_dev_find(fresh.devplan, tower_front16_piece(home, "zap"))
+    let fnorm = tower_dev_find(fresh.devplan, tower_zap_fnorm_piece(home))
+    let twin = tower_dev_find(fresh.devplan, tower_ga_twin_piece(home))
+    to_log(LOG_INFO, "test_gigaam: {tag}-{fresh.dev_backend}: device block {fresh.dev.n} bytes - wq {wq.bytes}, ws {ws.bytes}, kq.seats {seats.bytes}, front16 {f16.bytes}, fnorm {fnorm.bytes}, ga.twin {twin.bytes}; f32 plane {fresh.blob.n * 4l} bytes (the CPU image's {cpu.blob.n * 4l}), halfword plane {fresh.wblob.n * 2l} bytes\n")
+    t |> success(twin.off >= 0l, "the block carries the device mel's twin piece")
+    if (cpu.gemm_f16) {
+        t |> success(wq.off < 0l && seats.off < 0l, "the f16 lane's block carries no GEMM piece")
+        t |> success(planes_equal(fresh.wblob, cpu.wblob), "the f16 lane's GEMMs are the carrier's halfwords as the CPU image holds them")
+    } else {
+        t |> success(wq.bytes == cpu.qblob.n && ws.bytes == cpu.qscales.n * 2l, "the {tag} lane's q8 pieces hold every Q8_0 GEMM: {wq.bytes} quant bytes, {ws.bytes} scale bytes")
+        t |> equal(seats.off >= 0l ? seats.bytes : 0l, cpu.kq_lane ? nrec * 16l : 0l, "the kq lane alone carries a seat a record, every record of the {nrec}")
+        if (zap_kquant_lane(cpu)) {
+            zap_kq_member_pieces(t, fresh, cpu, tag)
+        }
+    }
+}
+
+//! the Q8_0 records' blocks in the Metal image `gpu`'s q8 slab that differ from the staging's rows `q` / `s`; -1 where a record names no slab byte or no q8 slab holds it
+def private zap_mt_q8_mismatch(gpu, cpu : GigaamModel; q : array<int8>; s : array<float>) : int64 {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        let slab = tower_dev_find(gpu.devplan, TW_FC_Q8_PIECE)
+        var inscope boffs : table<int64; int64>
+        let kq = cpu.kq_lane
+        var inscope w <- tw_dev_words(gpu.dev, gpu.devplan, kq ? TW_FC_KQ_BINDS_PIECE : TW_FC_Q8_OFFS_PIECE)
+        let stride = kq ? TW_KQ_BIND_WORDS : 2l
+        for (i in range64(long_length(w) / stride)) {
+            boffs[w[i * stride]] = w[i * stride + (kq ? 2l : 1l)]
+        }
+        var inscope recs <- tower_zap_recs(cpu.zap)
+        let mm = gigaam_zap_mm(cpu)
+        var bad = 0l
+        for (r, rid in recs, range64(long_length(recs))) {
+            continue if (kq && tower_gemm_seat(mm, rid).fmt != KqFmt.q8)
+            let bo = boffs?[r.woff] ?? -1l
+            return -1l if (bo < 0l || slab.off < 0l)
+            let src = kq ? tower_gemm_seat(mm, rid).qoff : r.woff
+            unsafe {
+                let sp = plane_at(gpu.dev, slab.off + bo)
+                for (b in range64(r.rows * r.n / Q8_BLOCK_ELEMS)) {
+                    let blk = sp + b * Q8_BLOCK_BYTES
+                    let quants = reinterpret<int8 const?>(blk + Q8_SPB)
+                    var same = uint(*reinterpret<uint16 const?>(blk)) == f32_to_f16(s[src / Q8_BLOCK_ELEMS + b])
+                    for (k in range64(Q8_BLOCK_ELEMS)) {
+                        same = same && quants[k] == q[src + b * Q8_BLOCK_ELEMS + k]
+                    }
+                    bad += same ? 0l : 1l
+                }
+            }
+        }
+        return bad
+    } else {
+        return -1l
+    }
+}
+
+//! the Metal kq lane's binds (`fc.kq.binds`) against the CPU image `cpu`'s seats: a bind a GEMM record, each naming its record's
+//! seat format, a K-quant bind's quant, scale and d offsets inside the kq slab (`fc.kq`); the records whose bind is off, -1 where
+//! the slab is missing or the binds are not one a record
+def private zap_mt_kq_bind_mismatch(gpu, cpu : GigaamModel) : int64 {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        let slab = tower_dev_find(gpu.devplan, TW_FC_KQ_PIECE)
+        var inscope w <- tw_dev_words(gpu.dev, gpu.devplan, TW_FC_KQ_BINDS_PIECE)
+        var inscope recs <- tower_zap_recs(cpu.zap)
+        return -1l if (slab.off < 0l || long_length(w) != long_length(recs) * TW_KQ_BIND_WORDS)
+        var inscope at : table<int64; int64>
+        for (i in range64(long_length(recs))) {
+            at[w[i * TW_KQ_BIND_WORDS]] = i * TW_KQ_BIND_WORDS
+        }
+        let mm = gigaam_zap_mm(cpu)
+        var bad = 0l
+        for (r, rid in recs, range64(long_length(recs))) {
+            let b = at?[r.woff] ?? -1l
+            let fmt = tower_gemm_seat(mm, rid).fmt
+            if (b < 0l || kq_fmt_of_slot(int(w[b + 1l])) != fmt) {
+                bad++
+                continue
+            }
+            continue if (fmt == KqFmt.q8)
+            for (j in range64(2l, TW_KQ_BIND_WORDS)) {
+                bad += w[b + j] >= 0l && w[b + j] < slab.bytes ? 0l : 1l
+            }
+        }
+        return bad
+    } else {
+        return -1l
+    }
+}
+
+//! the Metal image `fresh`'s own pieces against the CPU image `cpu` and the staging's Q8_0 rows `q` / `s`: the lane's GEMM pieces, the mel panel, an f32 CTC head's padded piece, and no device mel twin
+def private zap_metal_image_pieces(t : T?; fresh, cpu : GigaamModel; q : array<int8>; s : array<float>; tag : string) {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        let q8 = tower_dev_find(fresh.devplan, TW_FC_Q8_PIECE)
+        let offs = tower_dev_find(fresh.devplan, TW_FC_Q8_OFFS_PIECE)
+        let kqs = tower_dev_find(fresh.devplan, TW_FC_KQ_PIECE)
+        let binds = tower_dev_find(fresh.devplan, TW_FC_KQ_BINDS_PIECE)
+        let mel = tower_dev_find(fresh.devplan, TW_GA_MEL_PIECE)
+        let ctc = tower_dev_find(fresh.devplan, TW_GA_CTC_PIECE)
+        let home = tower_zap_home(TowerDev.metal)
+        let f16 = tower_dev_find(fresh.devplan, tower_front16_piece(home, "zap"))
+        let fnorm = tower_dev_find(fresh.devplan, tower_zap_fnorm_piece(home))
+        let nrec = long_length(tower_zap_recs(cpu.zap))
+        to_log(LOG_INFO, "test_gigaam: {tag}-metal: device block {fresh.dev.n} bytes - fc.q8 {q8.bytes}, fc.q8.offs {offs.bytes}, fc.kq {kqs.bytes}, fc.kq.binds {binds.bytes}, mt.zap.front16 {f16.bytes}, mt.zap.fnorm {fnorm.bytes}, ga.mel {mel.bytes}, ga.ctc {ctc.bytes}; f32 plane {fresh.blob.n * 4l} bytes (the CPU image's {cpu.blob.n * 4l}), halfword plane {fresh.wblob.n * 2l} bytes\n")
+        t |> success(tower_dev_find(fresh.devplan, tower_ga_twin_piece(home)).off < 0l, "the block carries no device mel twin: the Metal mel reads its own panel")
+        if (cpu.gemm_f16) {
+            t |> success(q8.off < 0l && kqs.off < 0l && binds.off < 0l, "the f16 lane's block carries no GEMM piece")
+            t |> success(planes_equal(fresh.wblob, cpu.wblob), "the f16 lane's GEMMs are the carrier's halfwords as the CPU image holds them")
+        } else {
+            t |> equal(zap_mt_q8_mismatch(fresh, cpu, q, s), 0l, "the {tag} lane's q8 slab holds every Q8_0 record's rows as 34-byte blocks, its half scale then its quants")
+            if (cpu.kq_lane) {
+                t |> success(kqs.off >= 0l && binds.bytes == nrec * TW_KQ_BIND_WORDS * 8l && offs.off < 0l, "the kq lane carries its kq slab and a bind a record, every record of the {nrec}")
+                t |> equal(zap_mt_kq_bind_mismatch(fresh, cpu), 0l, "each bind names its record's seat format ({gigaam_kq_members(cpu)}), a K-quant bind's planes inside the kq slab")
+            } else {
+                t |> success(offs.bytes == nrec * 16l && kqs.off < 0l && binds.off < 0l, "the q8 lane carries a region a record, every record of the {nrec}, and no kq piece")
+            }
+        }
+        let n_bins = cpu.n_fft / 2l + 1l
+        let woff = round_up(2l * n_bins, 64l) * cpu.n_fft
+        let foff = woff + cpu.n_fft
+        var mel_bad = mel.bytes == (foff + cpu.n_mel * n_bins) * 4l ? 0l : -1l
+        if (mel_bad == 0l) {
+            for (i in range64(cpu.n_fft)) {
+                mel_bad += dev_float(fresh, mel.off, woff + i) != cpu.window[i] ? 1l : 0l
+            }
+            for (i in range64(cpu.n_mel * n_bins)) {
+                mel_bad += dev_float(fresh, mel.off, foff + i) != cpu.filters[i] ? 1l : 0l
+            }
+        }
+        t |> equal(mel_bad, 0l, "the mel panel holds the twiddles' panel, the window and the filterbank at their offsets")
+        let head = zap_head_cut(fresh, cpu)
+        if (head == 0l) {
+            t |> success(ctc.off < 0l, "the block carries no CTC head piece: the head serves off the planes")
+        } else {
+            let d = cpu.d_model
+            let nc = cpu.n_classes
+            let ncp = round_up(nc, 64l)
+            var ctc_bad = ctc.bytes == (ncp * d + nc) * 4l ? 0l : -1l
+            if (ctc_bad == 0l) {
+                for (i in range64(ncp * d)) {
+                    let want = i < nc * d ? cpu.blob[cpu.ctc_w + i] : 0.0
+                    ctc_bad += dev_float(fresh, ctc.off, i) != want ? 1l : 0l
+                }
+                for (j in range64(nc)) {
+                    ctc_bad += dev_float(fresh, ctc.off, ncp * d + j) != cpu.blob[cpu.ctc_b + j] ? 1l : 0l
+                }
+            }
+            t |> equal(ctc_bad, 0l, "the CTC head's piece is the CPU image's head, its rows padded to 64 with zero rows and its bias behind them")
+        }
+    } else {
+        t |> failure("{tag}: the Metal image's pieces on a build without das_metal")
+    }
+}
+
+//! A Zapformer carrier's GPU-home image (`zap_image_home`) on lane `lane` (`q8`, `f16` or `kq`), minted in memory and then on disk: its planes and pieces against the CPU image's, its encode refused on the CPU
+[cold_path]
+def private zap_device_image_cell(t : T?; file, lane : string) {
+    let tag = "gigaam-zap-{lane}"
+    let q8 = lane == "q8"
+    let pinned = lane == "f16"
+    own_load("writes a `.dlim` image to the test's temp folder; holds several models loaded at once: the GPU home's and the CPU in-memory mints (on Metal the held staging's Q8_0 rows), the image's two loads beside them")
+    let path = path_join(models_dir(), file)
+    return if (!zap_file_on(t, path) || !jit_only(t))
+    let home = zap_image_home()
+    if (home == TowerDev.none) {
+        t |> skip("{tag}: the gigaam tower has no GPU home on this build")
+        return
+    }
+    let metal = home == TowerDev.metal
+    var inscope st <- tower_dev_staged(home) $ { return <- stage_gigaam_zap_model(path, q8, metal, pinned) }
+    var inscope ref_q : array<int8>
+    var inscope ref_s : array<float>
+    if (metal) {
+        ref_q := st.qblob
+        ref_s := st.qscales
+    }
+    var inscope fresh = GigaamModel()
+    mint_gigaam_model(st, fresh, q8, home)
+    var inscope cpu_st <- stage_gigaam_zap_model(path, q8, false, pinned)
+    var inscope cpu = GigaamModel()
+    mint_gigaam_model(cpu_st, cpu, q8)
+    t |> equal(fresh.dev_backend, home, "the mint is the {home}-flavored model")
+    t |> success(fresh.zap.front_on_rows && !cpu.zap.front_on_rows, "the {home} image's front convs ride the rows, the CPU image's the f32 plane")
+    t |> equal(zap_blob_cut_mismatch(fresh, cpu), 0l, "the f32 plane is the CPU image's with the front convs cut out{metal && zap_head_cut(fresh, cpu) > 0l ? ", and the f32 CTC head off its tail" : ""}")
+    t |> equal(zap_slab_mismatch(fresh, cpu), 0l, "the front slabs hold the CPU image's front convs as halves, their biases and the output norm's ones row")
+    let fnorm = tower_dev_find(fresh.devplan, tower_zap_fnorm_piece(tower_zap_home(home)))
+    t |> equal(fnorm.bytes, (tower_zap_ones_off(cpu.zap) + cpu.zap.d_model) * 4l, "the fnorm slab is the three convs' biases and the output norm's ones row of d_model {cpu.zap.d_model}, as f32")
+    if (metal) {
+        zap_metal_image_pieces(t, fresh, cpu, ref_q, ref_s, tag)
+    } else {
+        zap_discrete_image_pieces(t, fresh, cpu, tag)
+    }
+    var enc = GigaamState()
+    enc.n_len = 1l
+    let encode = panic_text() ${
+        gigaam_encode(fresh, enc)
+    }
+    t |> success(find(encode, "never runs on the CPU") >= 0, "the CPU refuses the {home} image's encode by name")
+    delete enc
+    zap_device_image_file(t, path, lane, fresh)
+}
+
+//! the K-quant members of a discrete home's image `gpu` against the CPU image `cpu`'s seats: each K-quant format the seats hold
+//! carries its quant and scale pieces in the block, and no other format a piece
+def private zap_kq_member_pieces(t : T?; gpu, cpu : GigaamModel; tag : string) {
+    let home = tower_dev_piece_prefix(gpu.dev_backend)
+    var held = 0u
+    for (s in range64(length(cpu.gemm_seats) / TOWER_SEAT_WORDS)) {
+        let fmt = int(cpu.gemm_seats[s * TOWER_SEAT_WORDS])
+        held |= (fmt == int(KqFmt.q8) ? 0u : 1u << uint(fmt))
+    }
+    var wrong = 0
+    for (fmt in range(KQ_FMT_COUNT)) {
+        let q = tower_dev_find(gpu.devplan, tower_fc_kq_piece(home, fmt, false))
+        let s = tower_dev_find(gpu.devplan, tower_fc_kq_piece(home, fmt, true))
+        let member = (held & (1u << uint(fmt))) != 0u
+        wrong += (member ? q.bytes > 0l && s.bytes > 0l : q.off < 0l && s.off < 0l) ? 0 : 1
+    }
+    let members = gigaam_kq_members(cpu)
+    t |> success(held != 0u, "{tag}: the CPU image's seats hold a K-quant member ({members})")
+    t |> equal(wrong, 0, "{tag}: the block carries each K-quant member's quant and scale pieces ({members}) and no other format's")
+}
+
+//! the image on disk under the home's pick (the pick asks the device): the cold load mints it to the test's temp folder and the
+//! warm load maps it back by path, both carrying the in-memory mint `fresh`'s device block and planes; a quantized carrier's
+//! un-pinned load takes the kq lane; the image removed after
+[cold_path]
+def private zap_device_image_file(t : T?; path, lane : string; fresh : GigaamModel) {
+    let tag = "gigaam-zap-{lane}"
+    let home = fresh.dev_backend
+    if (!serving_tower_device_up(TowerFamily.gigaam)) {
+        t |> skip("{tag}: no {home} device stands up for the gigaam tower - the pick that mints the image on disk asks it")
+        return
+    }
+    let img = path_join(test_temp_dir(), "{tag}-{home}.dlim")
+    remove(img)
+    var inscope cold = GigaamModel()
+    var inscope warm = GigaamModel()
+    with_image_destination(img) {
+        delete cold
+        cold <- load_gigaam_model(path, lane == "q8", lane == "f16")
+    }
+    delete warm
+    warm <- load_gigaam_model(img)
+    t |> equal(image_family_tag(img), "{tag}-{home}", "the cold load wrote the {home} image of the {tag} lane at the destination")
+    t |> success(cold.dev_backend == home && warm.dev_backend == home, "the cold and the warm load are the {home}-flavored model")
+    if (lane == "kq") {
+        t |> success(cold.kq_lane && warm.kq_lane && gigaam_exec_fmt(cold) == gigaam_exec_fmt(fresh), "the un-pinned load takes the kq lane, named {gigaam_exec_fmt(cold)} as the mint's")
+    }
+    t |> success(planes_equal(cold.dev, fresh.dev) && planes_equal(cold.devplan, fresh.devplan), "the cold image's device block is the in-memory mint's byte for byte")
+    t |> success(planes_equal(warm.dev, fresh.dev) && planes_equal(warm.devplan, fresh.devplan), "the warm image's device block is the in-memory mint's byte for byte")
+    t |> success(planes_equal(warm.blob, fresh.blob) && planes_equal(warm.wblob, fresh.wblob), "the warm image's f32 and halfword planes are the in-memory mint's")
+    t |> success(zap_same(warm.zap, fresh.zap) && warm.zap.front_on_rows, "the warm image's Zapformer record is the mint's, its front convs on the rows")
+    to_log(LOG_INFO, "test_gigaam: {tag}-{home}: the image on disk is {stat(img).size} bytes\n")
+    let clip = asr_clip("ru_short.wav")
+    if (stat(clip).is_valid) {
+        let samples <- load_audio_16k_mono(clip)
+        let want = transcript_of(fresh, samples)
+        let served = gpu_tower_counters(TowerFamily.gigaam).encodes
+        let got = transcript_of(warm, samples)
+        t |> success(gpu_tower_counters(TowerFamily.gigaam).encodes > served, "the warm image's encode served on the {home} device")
+        t |> equal(got, want, "the warm image transcribes ru_short as the in-memory mint: '{want}'")
+    } else {
+        t |> skip("{tag}: ru_short.wav not present - the warm image's serve")
+    }
+    delete cold
+    delete warm
+    remove(img)
+}
+
+//! the device rows `got` off the oracle's `want` (frames `d` wide): the largest difference over the rows' largest magnitude, and
+//! the worst frame's over its own
+def private zap_dev_err(got, want : array<float>; d : int64) : float2 {
+    var whole = 0.0
+    var peak = 0.0
+    var frame = 0.0
+    for (f in range64(long_length(want) / d)) {
+        var fd = 0.0
+        var fp = 0.0
+        for (i in range64(f * d, (f + 1l) * d)) {
+            fd = max(fd, nan_wide_diff(got[i], want[i]))
+            fp = max(fp, abs(want[i]))
+        }
+        whole = max(whole, fd)
+        peak = max(peak, fp)
+        frame = max(frame, fd / max(fp, 1e-30))
+    }
+    return float2(whole / max(peak, 1e-30), frame)
+}
+
+//! A Zapformer carrier's device front on its GPU-home image off each clip's device mel against the oracle's front dump of `kind`; the control the clip at 1.1x
+[cold_path]
+def private zap_device_front_cell(t : T?; file, kind : string) {
+    own_load("holds the carrier's image of the GPU home minted in memory: the device front's own form")
+    let path = path_join(models_dir(), file)
+    return if (!zap_file_on(t, path) || !jit_only(t))
+    let home = zap_image_home()
+    if (home == TowerDev.none || !serving_tower_device_up(TowerFamily.gigaam)) {
+        t |> skip("{kind}: no GPU device stands up for the gigaam tower")
+        return
+    }
+    var inscope st <- tower_dev_staged(home) $ { return <- stage_gigaam_zap_model(path, true) }
+    var inscope m = GigaamModel()
+    mint_gigaam_model(st, m, true, home)
+    let was = set_gigaam_zap_dev_stop(TowerZapStop.front)
+    with_put_back($ { set_gigaam_zap_dev_stop(was) }) {
+        zap_device_front_clips(t, m, kind)
+    }
+}
+
+//! `zap_device_front_cell`'s clips, the stop set to the front
+def private zap_device_front_clips(t : T?; m : GigaamModel; kind : string) {
+    let d = m.d_model
+    for (clip in split(ZAP_CLIPS, ",")) {
+        let dir = dump_dir(clip, kind)
+        let tag = "{clip}_{kind} device front"
+        t |> success(stat("{dir}/front.npy").is_valid, "{tag}: the oracle dumped the front")
+        continue if (!stat("{dir}/front.npy").is_valid)
+        let want <- read_npy("{dir}/front.npy")
+        var inscope samples <- load_audio_16k_mono(asr_clip("{clip}.wav"))
+        var es = GigaamState()
+        let tt = gigaam_encode_span(samples, 0l, long_length(samples), m, es)
+        t |> equal(tt, want.rows, "{tag}: the front's frames are the dump's")
+        if (tt == want.rows && want.cols == d) {
+            var inscope got <- copy_span(es.x, 0l, tt * d)
+            var inscope ref <- copy_span(want.data, 0l, tt * d)
+            let err = zap_dev_err(got, ref, d)
+            to_log(LOG_INFO, "test_gigaam: {tag}: max |device - oracle| = {err.x} of the rows' largest magnitude, {err.y} of the worst frame's own\n")
+            ga_check_rows(t, "test_gigaam: {tag}", got, ref, d, ZAP_DEV_FRONT_BAR)
+            var inscope loud <- [for (v in samples); v * 1.1]
+            var ls = GigaamState()
+            let lt = gigaam_encode_span(loud, 0l, long_length(loud), m, ls)
+            check_exceeds(t, "test_gigaam: {tag} the control - the clip at 1.1x off the front dump", copy_span(ls.x, 0l, min(lt, tt) * d),
+                copy_span(ref, 0l, min(lt, tt) * d), ga_bar(ZAP_DEV_FRONT_BAR))
+            delete ls
+        }
+        delete es
+    }
+}
+
+[test(description = "A GigaAM-v4 carrier's and a GigaAM-Multilingual-v2 carrier's front on their image of the gigaam tower's GPU home (Vulkan, CUDA or Metal) - the encode stopped after the front off the device mel, in the same command buffer on Metal - match the oracle's front dump (an external-reference compare) on jfk, ru_short and ru_mid within the device bar of the f16 activations, 2e-3 of the rows' largest magnitude and of each frame's own, SiLU on v4 and the shifted Swish pair on Multilingual-v2; the clip at 1.1x lands off the dump past the bar")]
+def test_gigaam_zap_device_front(t : T?) {
+    return if (!family_on(t, "gigaam"))
+    with_dasllama_jobque_() {
+        zap_device_front_cell(t, V4_E2E_RNNT, "v4_e2e_rnnt")
+        zap_device_front_cell(t, ML_E2E, "multilingual_v2_e2e_rnnt")
+    }
+}
+
+//! one stage a device encode is held at: its stop (the FiLM `film` under `TowerZapStop.film`) and its oracle dump
+struct private ZapDevStage {
+    stop : TowerZapStop
+    film : int64
+    dump : string
+}
+
+//! the stages a device encode of `z` is held at: `ZAP_DEV_STOPS`, then on a language-conditioned carrier each FiLM and the late
+//! fusion's input and hidden rows
+def private zap_dev_stages(z : GigaamZap) : array<ZapDevStage> {
+    var r <- [for (stop, dump in ZAP_DEV_STOPS, ZAP_DEV_DUMPS); ZapDevStage(stop = stop, dump = dump)]
+    r |> reserve(length(r) + int(z.lang.n_film) + 2)
+    for (j in range64(z.lang.n_film)) {
+        r |> push(ZapDevStage(stop = TowerZapStop.film, film = j, dump = "film_{zap_layer_name(int(z.lang.film_layer[j]))}"))
+    }
+    if (z.lang.n_slot > 0l) {
+        r |> push(ZapDevStage(stop = TowerZapStop.fusion_in, dump = "fusion_in"))
+        r |> push(ZapDevStage(stop = TowerZapStop.fusion_hidden, dump = "fusion_hidden"))
+    }
+    return <- r
+}
+
+//! A language-conditioned carrier's session language on the device (`ARCHITECTURE_GPU_TOWER_RAIL_ZAP.md#zap-lang-plane`): jfk
+//! encoded under Russian, then under English, takes one upload of the language rows; a second English encode on a fresh state
+//! none, its rows the first English encode's bit for bit; a switch back to Russian one upload, its rows off the English ones
+def private zap_device_lang_uploads(t : T?; m : GigaamModel; kind, lane : string) {
+    return if (!gigaam_is_multilingual(m) || !stat(asr_clip("jfk.wav")).is_valid)
+    var inscope samples <- load_audio_16k_mono(asr_clip("jfk.wav"))
+    var ru0 = GigaamState()
+    var inscope ru_rows0 <- lang_rows(m, ru0, samples, "ru")
+    let u0 = tower_zap_lang_uploads()
+    var en = GigaamState()
+    var inscope en_rows <- lang_rows(m, en, samples, "en")
+    let u1 = tower_zap_lang_uploads()
+    var en2 = GigaamState()
+    var inscope en_rows2 <- lang_rows(m, en2, samples, "en")
+    let u2 = tower_zap_lang_uploads()
+    var inscope ru_rows <- lang_rows(m, en2, samples, "ru")
+    let u3 = tower_zap_lang_uploads()
+    let tag = "{kind} {lane} device language rows"
+    t |> equal(u1 - u0, 1l, "{tag}: a switch from Russian to English uploads them once")
+    t |> equal(u2 - u1, 0l, "{tag}: a second English encode, on a fresh state, uploads nothing")
+    t |> equal(u3 - u2, 1l, "{tag}: a switch back to Russian uploads them once")
+    t |> success(logits_maxdiff(en_rows, en_rows2) == 0.0, "{tag}: the second English encode's rows are the first's")
+    t |> success(logits_maxdiff(ru_rows, ru_rows0) == 0.0 && logits_maxdiff(ru_rows, en_rows) > 0.0, "{tag}: the Russian rows are the first Russian encode's, off the English ones")
+    delete ru0
+    delete en
+    delete en2
+}
+
+//! A Zapformer carrier's encode on its GPU-home image of lane `lane` (`q8`, `f16` or `kq`) against the oracle's dumps and words; the control the rows a frame late, since the output norm takes a louder clip's scale away
+[cold_path]
+def private zap_device_encode_cell(t : T?; file, kind, lane : string; auto_clips : string = "") {
+    own_load("holds the carrier's image of the GPU home on one lane minted in memory: the device encode's own form")
+    let path = path_join(models_dir(), file)
+    return if (!zap_file_on(t, path) || !jit_only(t))
+    let home = zap_image_home()
+    if (home == TowerDev.none || !serving_tower_device_up(TowerFamily.gigaam)) {
+        t |> skip("{kind} {lane}: no GPU device stands up for the gigaam tower")
+        return
+    }
+    let q8 = lane == "q8"
+    var inscope st <- tower_dev_staged(home) $ { return <- stage_gigaam_zap_model(path, q8, false, lane == "f16") }
+    var inscope m = GigaamModel()
+    mint_gigaam_model(st, m, q8, home)
+    t |> success(m.dev_backend == home && m.q8 == q8 && m.kq_lane == (lane == "kq") && (lane != "f16" || m.gemm_f16),
+        "{kind} {lane}: the {home} image of the lane")
+    let declines = gpu_tower_counters(TowerFamily.gigaam).declines
+    let rnnt_declines = rnnt_seat_stats().declines
+    let ctc_declines = gpu_ctc_stats().declines
+    for (clip in split(ZAP_CLIPS, ",")) {
+        continue if (!dumps_present(t, clip, kind))
+        zap_device_clip(t, m, clip, kind, lane)
+    }
+    for (clip in split(auto_clips, ",")) {
+        continue if (empty(clip) || !dumps_present(t, clip, "{kind}_auto"))
+        zap_device_clip(t, m, clip, "{kind}_auto", lane)
+    }
+    zap_device_lang_uploads(t, m, kind, lane)
+    t |> equal(gpu_tower_counters(TowerFamily.gigaam).declines - declines, 0l, "{kind} {lane}: the gigaam tower declined none of the encodes")
+    if (zap_kquant_lane(m)) {
+        t |> equal(rnnt_seat_stats().declines - rnnt_declines, 0l, "{kind} {lane}: the device transducer seat declined none of the decodes")
+        t |> equal(gpu_ctc_stats().declines - ctc_declines, 0l, "{kind} {lane}: the device CTC head declined none of the heads")
+    }
+    if (home == TowerDev.vulkan && kind == "multilingual_v2_e2e_rnnt" && lane == "q8") {
+        coverage_tower_gigaam_zap_vulkan(t, "GigaAM-Multilingual-v2 e2e-rnnt: the kernel census's jfk on the Vulkan q8 image", m)
+    }
+    if (home == TowerDev.vulkan && kind == "v4_e2e_rnnt" && lane == "q8" && stat(asr_clip("ru_short.wav")).is_valid) {
+        var inscope samples <- load_audio_16k_mono(asr_clip("ru_short.wav"))
+        blocks_refused_leg(t, "{kind} {lane}", TowerFamily.gigaam, 64l << 20l) $ {
+            var es = GigaamState()
+            gigaam_encode_span(samples, 0l, long_length(samples), m, es)
+        }
+    }
+}
+
+//! one clip of `zap_device_encode_cell` under its dump's language: every stage stop against its dump, then the whole encode, the
+//! control and the transcript
+def private zap_device_clip(t : T?; m : GigaamModel; clip, kind, lane : string) {
+    let dir = dump_dir(clip, kind)
+    var tk = OracleTokens()
+    t |> success(load_json_file("{dir}/tokens.json", tk), "{clip}_{kind}: tokens.json read")
+    var inscope samples <- load_audio_16k_mono(asr_clip("{clip}.wav"))
+    for (sg in zap_dev_stages(m.zap)) {
+        let tag = "{clip}_{kind} {lane} device {sg.dump}"
+        let want <- read_npy("{dir}/{sg.dump}.npy")
+        let before = gpu_tower_counters(TowerFamily.gigaam).encodes
+        var es = GigaamState()
+        gigaam_session_lang(m, es, tk.language)
+        let was = set_gigaam_zap_dev_stop(sg.stop, sg.film)
+        var rows = 0l
+        with_put_back($ { set_gigaam_zap_dev_stop(was) }) {
+            rows = gigaam_encode_span(samples, 0l, long_length(samples), m, es)
+        }
+        let w = tower_zap_stop_land(m.zap, sg.stop, sg.film, 1l).width
+        let n = min(rows * w, want.rows * want.cols)
+        t |> success(rows > 0l && n == min(rows, want.rows * want.cols / w) * w, "{tag}: {rows} rows of the stage, the dump {want.rows} x {want.cols}")
+        if (sg.stop == TowerZapStop.none) {
+            t |> equal(gpu_tower_counters(TowerFamily.gigaam).encodes - before, 1l, "{tag}: the whole encode served on the device")
+            t |> success(es.enc_gen != 0ul, "{tag}: the encode recorded its rows' device generation")
+        }
+        if (n > 0l) {
+            var inscope got <- copy_span(es.x, 0l, n)
+            var inscope ref <- copy_span(want.data, 0l, n)
+            let err = zap_dev_err(got, ref, w)
+            to_log(LOG_INFO, "test_gigaam: {tag}: max |device - oracle| = {err.x} of the rows' largest magnitude, {err.y} of the worst frame's own\n")
+            let film_stack = sg.stop == TowerZapStop.film ? zap_layer_stack(m.zap, m.zap.lang.film_layer[sg.film]) : -1l
+            let bar = zap_dev_bar(m, lane, sg.stop, film_stack)
+            if (bar <= 0.0) {
+                t |> success(all_finite(got), "{tag}: every row finite - the quantized weights' move on this encoder past its first two stacks is held by the transcript")
+            } else {
+                ga_check_rows(t, "test_gigaam: {tag}", got, ref, w, bar)
+                if (sg.stop == TowerZapStop.none) {
+                    check_exceeds(t, "test_gigaam: {tag} the control - the rows a frame late off the dump", copy_span(got, w, n - w), copy_span(ref, 0l, n - w),
+                        ga_bar(bar))
+                } else {
+                    var inscope flipped <- [for (i in range64(n)); got[(n / w - 1l - i / w) * w + i % w]]
+                    check_exceeds(t, "test_gigaam: {tag} the control - the rows in reverse frame order off the dump", flipped, ref, ga_bar(bar))
+                }
+            }
+        }
+        delete es
+    }
+    zap_device_transcript(t, m, samples, clip, kind, lane, tk)
+}
+
+//! the device encode's transcript of a clip under the oracle's language against the oracle's words `tk`, its head decoding on the
+//! device off the encode's rows: the transducer's decode or the CTC head counted once, handed the rows device to device
+def private zap_device_transcript(t : T?; m : GigaamModel; samples : array<float>; clip, kind, lane : string; tk : OracleTokens) {
+    let tag = "{clip}_{kind} {lane} device"
+    let r0 = rnnt_seat_stats()
+    let c0 = gpu_ctc_stats()
+    let text = transcript_in(m, samples, tk.language)
+    let r1 = rnnt_seat_stats()
+    let c1 = gpu_ctc_stats()
+    zap_transcript_is(t, zap_kquant_lane(m) ? ZapTextHold.agreement : ZapTextHold.words, tag, text, tk.text)
+    if (m.head == GigaamHead.rnnt) {
+        t |> success(r1.decodes - r0.decodes >= 1l && r1.handoffs - r0.handoffs == r1.decodes - r0.decodes,
+            "{tag}: every transducer decode on the device off the encode's device rows ({r1.decodes - r0.decodes} decodes, {r1.handoffs - r0.handoffs} handoffs)")
+    } else {
+        t |> success(c1.heads - c0.heads >= 1l && c1.handoffs - c0.handoffs == c1.heads - c0.heads,
+            "{tag}: every CTC head on the device off the encode's device rows ({c1.heads - c0.heads} heads, {c1.handoffs - c0.handoffs} handoffs)")
+    }
+}
+
+[test(description = "The GigaAM-v4 e2e transducer and CTC carriers on their image of the gigaam tower's GPU home (Vulkan, CUDA or Metal) - each f16 carrier on the q8 lane and the f16 pin, each Q4_K carrier on its own planes (kq) - encode jfk (an odd frame count), ru_short and ru_mid on the device, in one command buffer on Metal: the front, each stack's output, the output norm and the encoded rows match the oracle's dumps (an external-reference compare) within the lane's bar over the rows' largest magnitude and each frame's own (2e-3 at the front; 5e-3 on the f16 lane and 2e-2 on the q8 lane through the first two stacks; past them 5e-3 and 5e-2 on the transducer encoder, 8e-2 on the CTC encoder's f16 lane, its q8 lane held by the transcript, as the CPU's q8 lane moves those rows as far; 0.3 on a Q4_K carrier's kq lane through the first two stacks, held by the transcript past them); the transcripts are the oracle's words (a Q4_K carrier's 90 percent of them), the head decoding on the device off the encode's device rows; the tower declines none of it, nor the decoder seats a Q4_K carrier's; wherever a bar holds a stage, its rows in reverse frame order - the encoded rows a frame late - land off the dump past it; and under a storage range its planes do not fit the Vulkan image's encode dispatches nothing and refuses the CPU")]
+def test_gigaam_zap_device_encode(t : T?) {
+    return if (!family_on(t, "gigaam"))
+    with_dasllama_jobque_() {
+        for (file, kind in fixed_array(V4_E2E_RNNT, V4_E2E_CTC), fixed_array("v4_e2e_rnnt", "v4_e2e_ctc")) {
+            zap_device_encode_cell(t, file, kind, "q8")
+            zap_device_encode_cell(t, file, kind, "f16")
+        }
+        zap_device_encode_cell(t, V4_E2E_RNNT_KQ, "v4_e2e_rnnt", "kq")
+        zap_device_encode_cell(t, V4_E2E_CTC_KQ, "v4_e2e_ctc", "kq")
+    }
+}
+
+[test(description = "The GigaAM-Multilingual-v2 e2e transducer's carriers on their image of the gigaam tower's GPU home (Vulkan, CUDA or Metal) - the f16 carrier on the q8 lane and the f16 pin, the mixed Q4_K and Q6_K carrier on its own planes (kq) - encode jfk under English, ru_short and ru_mid under Russian and the auto sets under auto on the device, in one command buffer on Metal, the session language's FiLMs and late fusion on the rail: the front, each stack's output, each FiLM, the output norm, the late fusion's input and hidden rows and the encoded rows match the oracle's dumps (an external-reference compare) within the lane's bar over the rows' largest magnitude and each frame's own (5e-3 on the f16 lane, 3e-2 at its fusion's hidden and encoded rows; 3e-2 on the q8 lane through the first two stacks and 0.3 past them, the CPU's own q8 lane moving the encoded rows a tenth of a frame; 0.3 on the K-quant carrier through the first two stacks, held by the transcript past them); the transcripts are the oracle's words (the K-quant carrier's 90 percent of them), decoded on the device off the encode's rows; the language rows upload once a slot change - none for a second encode on the same language, the rows equal bit for bit; the tower declines none of it; wherever a bar holds a stage, its rows in reverse frame order - the encoded rows a frame late - land off the dump past it; and on the e2e carrier's q8 lane the Vulkan kernel census's row encodes and decodes jfk")]
+def test_gigaam_ml2_device_encode(t : T?) {
+    return if (!family_on(t, "gigaam"))
+    with_dasllama_jobque_() {
+        for (file, lane in fixed_array(ML_E2E, ML_E2E, ML_E2E_KQ), fixed_array("q8", "f16", "kq")) {
+            zap_device_encode_cell(t, file, "multilingual_v2_e2e_rnnt", lane, ML_AUTO_CLIPS)
+        }
+    }
+}
+
+[test(description = "A GigaAM-v4 carrier's image of the gigaam tower's GPU home (Vulkan, CUDA or Metal), minted in memory: the e2e transducer's f16 carrier on the q8 and the f16 lane, the e2e CTC f16 carrier on the q8 lane, the e2e transducer's Q4_K carrier on the kq lane. The front slabs hold the CPU image's front convs as halves on the slab's lattices with their biases and the output norm's ones row, the f32 plane is the CPU image's less the front convs, and the CPU refuses the image's encode. On Vulkan the block holds every Q8_0 GEMM in its q8 pieces (the f16 lane's none, its halfwords the carrier's) and the mel's twin piece, the Q4_K carrier's block its K-quant member's quant and scale pieces and no other format's. On Metal the q8 slab holds every record's Q8_0 rows as 34-byte blocks with a region a record (the f16 lane's no GEMM piece, its halfwords the carrier's), the mel panel holds the window and the filterbank, the CTC carrier's f32 head rides its own piece padded to 64 rows - off the f32 plane's tail - and no twin piece rides beside them. Where the home's device stands up its pick mints the image to the destination, tagged gigaam-zap-q8, gigaam-zap-f16 and gigaam-zap-kq with the home's name, and maps it back, both loads carrying the mint's device block and planes byte for byte, the mapped image transcribing ru_short on the device as the mint does, the Q4_K carrier's un-pinned load taking the kq lane named k4")]
+def test_gigaam_v4_device_image(t : T?) {
+    return if (!family_on(t, "gigaam"))
+    with_dasllama_jobque_() {
+        zap_device_image_cell(t, V4_E2E_RNNT, "q8")
+        zap_device_image_cell(t, V4_E2E_RNNT, "f16")
+        zap_device_image_cell(t, V4_E2E_CTC, "q8")
+        zap_device_image_cell(t, V4_E2E_RNNT_KQ, "kq")
+    }
+}
+
+[test(description = "The GigaAM-Multilingual-v2 mixed Q4_K and Q6_K carrier's image of the gigaam tower's GPU home (Vulkan, CUDA or Metal) on the kq lane, minted in memory: the front slabs hold the CPU image's front convs as halves with their biases and the output norm's ones row, the f32 plane is the CPU image's less the front convs, and the CPU refuses the image's encode. On Vulkan the block holds a seat for every record, no q8 piece, and each K-quant member's quant and scale pieces and no other format's. On Metal the block holds the kq slab and a bind a record, each naming its record's seat format with its planes inside the slab. Where the home's device stands up its pick mints the image to the destination, tagged gigaam-zap-kq with the home's name, and maps it back, both loads carrying the mint's device block and planes byte for byte, the mapped image transcribing ru_short on the device as the mint does, the un-pinned load taking the kq lane named kq")]
+def test_gigaam_ml2_device_image(t : T?) {
+    return if (!family_on(t, "gigaam"))
+    with_dasllama_jobque_() {
+        zap_device_image_cell(t, ML_E2E_KQ, "kq")
+    }
+}
+
+//! a Zapformer carrier's kept record: its kind, file and layer count, and the clips of its `auto` dumps ("" for none)
+def private zap_kept(file, kind : string; layers : int64 = V4_LAYERS; auto_clips : string = "") : GaKept {
+    var k <- ga_kept()
+    k.strs["kind"] = kind
+    k.strs["file"] = file
+    k.strs["auto"] = auto_clips
+    k.nums["layers"] = layers
+    return <- k
+}
+
+//! a K-quant Zapformer carrier's kept record: `zap_kept`'s, its lane's name `fmt` and its members
+def private zap_kq_kept(file, kind, fmt, members : string; layers : int64 = V4_LAYERS) : GaKept {
+    var k <- zap_kept(file, kind, layers)
+    k.fmt = fmt
+    k.strs["members"] = members
+    k.nums["kquant"] = 1l
+    return <- k
+}
+
+//! the CPU kq lane's rows bar over the pinned q8 lane's distance from the same K-quant carrier widened to f32, on ru_short: the
+//! CPU kq lane's Q8_K activations (a scale per 256 elements) read 1.62x that distance on the v4 transducer's carrier, 0.95x on
+//! the v4 CTC carrier's and 1.47x on Multilingual-v2's
+let private ZAP_KQ_ROWS_SLACK = 2.0lf
+
+//! what keeps a Zapformer carrier's form on its GPU home's image off this box, "" where the gigaam tower's GPU device stands up
+def private zap_device_why() : string {
+    return "" if (zap_image_home() != TowerDev.none && serving_tower_device_up(TowerFamily.gigaam))
+    return "no GPU device stands up for the gigaam tower"
+}
+
+//! An f16 carrier's `f16` form keeps the exact lane's ru_short leg for its K-quant carrier's compares (`ru_short/exact`).
+[cold_path]
+def private zap_exact_kept(t : T?; m : GigaamModel; var k : GaKept) {
+    if (!asr_clip_present("ru_short.wav")) {
+        t |> skip("ru_short.wav not present - the K-quant carrier's reference rows")
+        return
+    }
+    var inscope samples <- load_audio_16k_mono(asr_clip("ru_short.wav"))
+    var leg <- ga_leg(m, samples)
+    ga_keep(k, "ru_short/exact", leg)
+}
+
+//! One form of a K-quant Zapformer carrier, its ru_short leg kept under `ru_short/<form>`: on `kq` the un-pinned mint's lane, its
+//! name and members and the CPU image's report; on `kq@dev` the image of the gigaam tower's GPU home (`zap_image_home`), its
+//! encode served with no tower, kq-lane or decoder decline and every K-quant member's tiles counted
+[cold_path]
+def private zap_kq_form_cell(t : T?; m : GigaamModel; var k : GaKept) {
+    let file = k.strs?["file"] ?? ""
+    let members = k.strs?["members"] ?? ""
+    if (k.form == "kq") {
+        t |> success(m.kq_lane, "{file}: the un-pinned mint takes the kq lane")
+        t |> equal(gigaam_exec_fmt(m), k.fmt, "{file}: the lane's name - its one K-quant member, or kq where the members mix")
+        t |> equal(gigaam_kq_members(m), members, "{file}: the carrier's members")
+        t |> success(!gigaam_device_gpu(m), "{file}: the device-lane report - the CPU image's encode is the CPU's")
+    } elif (k.form == "kq@dev") {
+        let home = zap_image_home()
+        t |> success(m.kq_lane && m.dev_backend == home && gigaam_device_gpu(m), "{file}: the {home} image of the kq lane, its encode the device's")
+        t |> equal(gigaam_exec_fmt(m), k.fmt, "{file}: the {home} image's lane name is the CPU image's")
+    }
+    if (!asr_clip_present("ru_short.wav")) {
+        t |> skip("ru_short.wav not present - the {k.form} form's rows")
+        return
+    }
+    var inscope samples <- load_audio_16k_mono(asr_clip("ru_short.wav"))
+    if (k.form != "kq@dev") {
+        var leg <- ga_leg(m, samples)
+        ga_keep(k, "ru_short/{k.form}", leg)
+        return
+    }
+    var inscope names <- kq_members_of(members)
+    var inscope tiles0 <- [for (n in names); kq_tile_count(n)]
+    let q8_tiles0 = q8_tile_count()
+    let c0 = gpu_tower_counters(TowerFamily.gigaam)
+    let kq0 = gpu_tower_declines_of("kq_lane", TowerFamily.gigaam)
+    let dec0 = rnnt_seat_stats().declines + gpu_ctc_stats().declines
+    var leg <- ga_leg(m, samples)
+    let c1 = gpu_tower_counters(TowerFamily.gigaam)
+    t |> equal(c1.encodes - c0.encodes, 1l, "{file}: the device served the kq lane's encode")
+    t |> equal(c1.declines - c0.declines, 0l, "{file}: the gigaam tower declined nothing")
+    t |> equal(gpu_tower_declines_of("kq_lane", TowerFamily.gigaam) - kq0, 0l, "{file}: no kq_lane decline - every member has a tile on the device")
+    t |> equal(rnnt_seat_stats().declines + gpu_ctc_stats().declines - dec0, 0l, "{file}: no decoder seat declined the head")
+    for (n, c in names, tiles0) {
+        t |> success(kq_tile_count(n) > c, "{file}: the {n} tiles served the {n} seats (the census counter rose)")
+    }
+    if (find(members, "q8") >= 0) {
+        t |> success(q8_tile_count() > q8_tiles0, "{file}: the q8 tiles served the Q8_0 seats as stored (the census counter rose)")
+    } else {
+        t |> equal(q8_tile_count(), q8_tiles0, "{file}: the control - a carrier with no Q8_0 seat dispatches no q8 tile")
+    }
+    ga_keep(k, "ru_short/kq@dev", leg)
+}
+
+//! The CPU kq lane's ru_short rows sit within ZAP_KQ_ROWS_SLACK of the pinned q8 lane's distance from the carrier widened to f32,
+//! on the rows the forms kept; the control the f16 carrier's exact rows, outside that bar.
+[cold_path]
+def private zap_kq_rows_held(t : T?; k : GaKept) {
+    let file = k.strs?["file"] ?? ""
+    return if (!ga_all_kept(t, k, ["ru_short/exact", "ru_short/kq", "ru_short/q8+pinned", "ru_short/f32+pinned"]))
+    let ex = ga_kept_at(k, "ru_short/exact")
+    let kq = ga_kept_at(k, "ru_short/kq")
+    let q8 = ga_kept_at(k, "ru_short/q8+pinned")
+    let wide = ga_kept_at(k, "ru_short/f32+pinned")
+    var sk, sq, sf = TowerParityStats()
+    return if (!tower_parity_stats(t, "{file} kq vs widened", k.legs[wide].leg.x, k.legs[kq].leg.x, sk)
+        || !tower_parity_stats(t, "{file} q8 vs widened", k.legs[wide].leg.x, k.legs[q8].leg.x, sq)
+        || !tower_parity_stats(t, "{file} f16 carrier vs widened", k.legs[wide].leg.x, k.legs[ex].leg.x, sf))
+    to_log(LOG_INFO, "test_gigaam: {file} rows rel_l2 from the widened carrier - kq lane {sk.rel_l2}, pinned q8 lane {sq.rel_l2}, the f16 carrier's exact lane {sf.rel_l2}\n")
+    t |> success(is_finite(sk.rel_l2) && sk.rel_l2 > 0.0lf, "{file}: the kq lane's activation quants move its rows off the widened chain's - two chains compared ({sk.rel_l2})")
+    let bar = ZAP_KQ_ROWS_SLACK * sq.rel_l2
+    t |> success(sk.rel_l2 <= bar, "{file}: the kq lane's rows within {ZAP_KQ_ROWS_SLACK}x the pinned q8 lane's distance from the widened carrier ({sk.rel_l2} vs {bar})")
+    t |> success(is_finite(sf.rel_l2) && sf.rel_l2 > bar, "{file}: the control - a chain on the f16 carrier's weights lands outside the bar ({sf.rel_l2} vs {bar})")
+}
+
+//! The device kq lane against the CPU kq lane on ru_short: its words the CPU's and its rows no further from the f32-widened carrier - the device reads f16 activations where the CPU reads Q8_K ones; the control the f16 carrier's exact rows.
+[cold_path]
+def private zap_kq_twin_held(t : T?; k : GaKept) {
+    let file = k.strs?["file"] ?? ""
+    return if (!ga_all_kept(t, k, ["ru_short/exact", "ru_short/kq", "ru_short/kq@dev", "ru_short/f32+pinned"]))
+    let home = zap_image_home()
+    let ex = ga_kept_at(k, "ru_short/exact")
+    let cpu = ga_kept_at(k, "ru_short/kq")
+    let dev = ga_kept_at(k, "ru_short/kq@dev")
+    let wide = ga_kept_at(k, "ru_short/f32+pinned")
+    t |> equal(k.legs[dev].leg.n, k.legs[cpu].leg.n, "{file}: the frame count")
+    to_log(LOG_INFO, "test_gigaam: {file} ru_short cpu kq : {k.legs[cpu].leg.text}\n")
+    to_log(LOG_INFO, "test_gigaam: {file} ru_short {home} : {k.legs[dev].leg.text}\n")
+    var inscope dev_words <- transcript_words(k.legs[dev].leg.text)
+    var inscope cpu_words <- transcript_words(k.legs[cpu].leg.text)
+    t |> success(sequence_equal(dev_words, cpu_words), "{file}: the {home} kq lane's words are the CPU kq lane's")
+    var sd, sk, sf, direct = TowerParityStats()
+    return if (!tower_parity_stats(t, "{file} {home} vs widened", k.legs[wide].leg.x, k.legs[dev].leg.x, sd)
+        || !tower_parity_stats(t, "{file} cpu kq vs widened", k.legs[wide].leg.x, k.legs[cpu].leg.x, sk)
+        || !tower_parity_stats(t, "{file} f16 carrier vs widened", k.legs[wide].leg.x, k.legs[ex].leg.x, sf)
+        || !tower_parity_stats(t, "{file} {home} vs cpu kq", k.legs[cpu].leg.x, k.legs[dev].leg.x, direct))
+    to_log(LOG_INFO, "test_gigaam: {file} rows rel_l2 from the widened carrier - {home} kq {sd.rel_l2}, cpu kq {sk.rel_l2}, the f16 carrier {sf.rel_l2}; {home} off the cpu kq rows {direct.rel_l2}\n")
+    t |> success(is_finite(sd.rel_l2) && sd.rel_l2 <= sk.rel_l2, "{file}: the {home} kq rows no further from the widened carrier than the CPU kq rows ({sd.rel_l2} vs {sk.rel_l2})")
+    t |> success(is_finite(sf.rel_l2) && sf.rel_l2 > sk.rel_l2, "{file}: the control - a chain on the f16 carrier's weights lands outside that bar ({sf.rel_l2} vs {sk.rel_l2})")
+}
+
+//! a K-quant Zapformer carrier's forms: the CPU kq lane, the pinned q8 and f32 lanes, and the kq lane on its GPU home's image where
+//! that home serves it (`zap_device_why`)
+def private zap_kq_forms(t : T?; k : GaKept) : array<string> {
+    var forms <- ["kq", "q8+pinned", "f32+pinned"]
+    add_served_forms(t, forms, k.strs?["file"] ?? "", ["kq@dev"], zap_device_why())
+    return <- forms
+}
+
+//! one form's cells of a K-quant Zapformer carrier: the transcripts at the word bar, then the lane and its ru_short leg
+[cold_path]
+def private zap_kq_cells(t : T?; var am : AsrModel; form : string; var k : GaKept) {
+    zap_form_cells(t, am, form, k)
+    tower_cell(t, "{k.strs?["file"] ?? ""} {form}: the lane and its ru_short rows", am.ga, k, @@zap_kq_form_cell)
+}
+
+//! a K-quant Zapformer carrier's compares after its block, on what its forms and its f16 carrier's `f16` form kept
+[cold_path]
+def private zap_kq_held(t : T?; var k : GaKept) {
+    let file = k.strs?["file"] ?? ""
+    kept_cell(t, "{file}: the CPU kq lane's rows within {ZAP_KQ_ROWS_SLACK}x the pinned q8 lane's distance from the widened carrier", k, @@zap_kq_rows_held)
+    if (empty(zap_device_why())) {
+        kept_cell(t, "{file}: the {zap_image_home()} kq lane against the CPU kq lane", k, @@zap_kq_twin_held)
+    }
+}
+
+[cold_path]
+def private v4_e2e_rnnt_blocks(t : T?) {
+    var inscope kf <- zap_kept(V4_E2E_RNNT, "v4_e2e_rnnt")
+    var inscope kk <- zap_kq_kept(V4_E2E_RNNT_KQ, "v4_e2e_rnnt", "k4", "k4+q8")
+    with_model_once(t, "audio", "gigaam-v4-e2e-rnnt-f16.gguf", ["f16", "q8"], @@gigaam_form) $(var m; form) {
+        with_image_home(m.ga.dev_backend) {
+            gigaam_form_is(t, V4_E2E_RNNT, form, m.ga)
+            zap_form_cells(t, m, form, kf)
+            if (form == "f16") {
+                tower_cell(t, "v4_e2e_rnnt: the exact lane's ru_short leg, the Q4_K carrier's reference", m.ga, kk, @@zap_exact_kept)
+            }
+        }
+        if (form == "f16") {
+            tower_cell(t, "v4_e2e_rnnt: the Zapformer's flavor pick and its CPU image's serve, by home", m.ga, kf, @@zap_cpu_home_cell)
+        }
+    }
+    let kq_ran = with_model_once(t, "audio", "gigaam-v4-e2e-rnnt-q4_k-local.gguf", zap_kq_forms(t, kk), @@gigaam_form) $(var m; form) {
+        with_image_home(m.ga.dev_backend) {
+            gigaam_form_is(t, V4_E2E_RNNT_KQ, form, m.ga)
+            zap_kq_cells(t, m, form, kk)
+        }
+    }
+    if (kq_ran) {
+        zap_kq_held(t, kk)
+    }
+}
+
+[test(description = "The GigaAM-v4 e2e transducer's Zapformer carriers load once a form. The f16 carrier's exact lane matches the upstream dumps stage by stage within 1e-4 - every front conv, every stack's input, projection, bypass and output, every layer and the first layer of each stack piece by piece, the output norm - on jfk (an odd frame count), ru_short and ru_mid, its decode the oracle's ids, frames and text, the clip at 1.1x outside each bar; the transcripts are the oracle's - the exact lane's letter for letter, the q8 lane's word for word - and a half-silenced clip reads other words; the long clip splits at silences with 95 percent of the references' words and each segment after one that carried words leads with a space, the one-call text gluing no words across a seam; the facade's caps list ru and en with the default auto, an unknown code is refused naming them, a ru or en session transcribes as the session with no language and reports its code, one with none reports none, and the transcribe is the family's; and the carrier's flavor pick under the CPU home's ask is the CPU image, which transcribes there with the device transducer seat decoding none of it; on a box whose GPU tower serves gigaam the pick is that home's image (Vulkan, CUDA or Metal), a meta of a shape the chain does not serve fails the load naming the shape, a discrete home that is on refuses the CPU image's encode naming both homes, and the Metal home, whose seat declines it, leaves its encode and its decode to the CPU. The Q4_K carrier (stacks 0 and 2's attention outputs Q8_0) serves on the kq lane named k4 with members k4+q8 on the CPU image and, where the gigaam tower's GPU device stands up, on that home's image - its encode on the device with no tower, kq-lane or decoder decline, every K-quant member's tiles counted and the q8 tiles counted for its Q8_0 seats; every lane's transcripts, the pinned q8 and f32 lanes among them, hold 90 percent of the oracle's words with a half-silenced control under the bar; the CPU kq lane's ru_short rows sit within 2x the pinned q8 lane's distance from the carrier widened to f32, the device kq lane's no further from it than the CPU kq lane's with the CPU lane's words, and the f16 carrier's rows land outside both bars")]
+def test_gigaam_v4_e2e_rnnt(t : T?) {
+    return if (!family_on(t, "gigaam"))
+    with_dasllama_jobque_() {
+        v4_e2e_rnnt_blocks(t)
+    }
+}
+
+[cold_path]
+def private v4_e2e_ctc_blocks(t : T?) {
+    var inscope kf <- zap_kept(V4_E2E_CTC, "v4_e2e_ctc")
+    var inscope kk <- zap_kq_kept(V4_E2E_CTC_KQ, "v4_e2e_ctc", "k4", "k4+q8")
+    with_model_once(t, "audio", "gigaam-v4-e2e-ctc-f16.gguf", ["f16", "q8"], @@gigaam_form) $(var m; form) {
+        with_image_home(m.ga.dev_backend) {
+            gigaam_form_is(t, V4_E2E_CTC, form, m.ga)
+            zap_form_cells(t, m, form, kf)
+            if (form == "f16") {
+                tower_cell(t, "v4_e2e_ctc: the exact lane's ru_short leg, the Q4_K carrier's reference", m.ga, kk, @@zap_exact_kept)
+            }
+        }
+        if (form == "f16") {
+            tower_cell(t, "v4_e2e_ctc: the Zapformer's flavor pick and its CPU image's serve, by home", m.ga, kf, @@zap_cpu_home_cell)
+        }
+    }
+    let kq_ran = with_model_once(t, "audio", "gigaam-v4-e2e-ctc-q4_k-local.gguf", zap_kq_forms(t, kk), @@gigaam_form) $(var m; form) {
+        with_image_home(m.ga.dev_backend) {
+            gigaam_form_is(t, V4_E2E_CTC_KQ, form, m.ga)
+            zap_kq_cells(t, m, form, kk)
+        }
+    }
+    if (kq_ran) {
+        zap_kq_held(t, kk)
+    }
+}
+
+[test(description = "The GigaAM-v4 e2e CTC carriers load once a form: the f16 carrier's exact lane matches the upstream dumps stage by stage within 1e-4 on jfk, ru_short and ru_mid, its decode the oracle's ids, frames and text with token probabilities within 1e-4 of the oracle's softmax, the clip at 1.1x outside each bar; the exact lane's transcripts are the oracle's letter for letter, the q8 lane's word for word, and a half-silenced clip reads other words; the carrier's flavor pick and its CPU image's serve hold by home as the transducer carrier's do, the device CTC head serving none of a CPU image on Metal. The Q4_K carrier (stacks 0 and 2's attention outputs Q8_0) serves on the kq lane named k4 with members k4+q8 on the CPU image and, where the gigaam tower's GPU device stands up, on that home's image - its encode on the device with no tower, kq-lane or decoder decline, every K-quant member's tiles counted and the q8 tiles counted for its Q8_0 seats; every lane's transcripts, the pinned q8 and f32 lanes among them, hold 90 percent of the oracle's words with a half-silenced control under the bar; the CPU kq lane's ru_short rows sit within 2x the pinned q8 lane's distance from the carrier widened to f32, the device kq lane's no further from it than the CPU kq lane's with the CPU lane's words, and the f16 carrier's rows land outside both bars")]
+def test_gigaam_v4_e2e_ctc(t : T?) {
+    return if (!family_on(t, "gigaam"))
+    with_dasllama_jobque_() {
+        v4_e2e_ctc_blocks(t)
+    }
+}
+
+[cold_path]
+def private ml2_e2e_blocks(t : T?) {
+    var inscope kf <- zap_kept(ML_E2E, "multilingual_v2_e2e_rnnt", ML_LAYERS, ML_AUTO_CLIPS)
+    var inscope kk <- zap_kq_kept(ML_E2E_KQ, "multilingual_v2_e2e_rnnt", "kq", "k4+k6", ML_LAYERS)
+    with_model_once(t, "audio", "gigaam-multilingual-v2-e2e-rnnt-f16.gguf", ["f16", "q8"], @@gigaam_form) $(var m; form) {
+        with_image_home(m.ga.dev_backend) {
+            gigaam_form_is(t, ML_E2E, form, m.ga)
+            zap_form_cells(t, m, form, kf)
+            if (form == "f16") {
+                tower_cell(t, "multilingual_v2_e2e_rnnt: the exact lane's ru_short leg, the Q4_K and Q6_K carrier's reference", m.ga, kk, @@zap_exact_kept)
+            }
+        }
+        if (form == "f16") {
+            tower_cell(t, "multilingual_v2_e2e_rnnt: the Zapformer's flavor pick and its CPU image's serve, by home", m.ga, kf, @@zap_cpu_home_cell)
+        }
+    }
+    let kq_ran = with_model_once(t, "audio", "gigaam-multilingual-v2-e2e-rnnt-q4_k-mix-local.gguf", zap_kq_forms(t, kk), @@gigaam_form) $(var m; form) {
+        with_image_home(m.ga.dev_backend) {
+            gigaam_form_is(t, ML_E2E_KQ, form, m.ga)
+            zap_kq_cells(t, m, form, kk)
+        }
+    }
+    if (kq_ran) {
+        zap_kq_held(t, kk)
+    }
+}
+
+[test(description = "The GigaAM-Multilingual-v2 e2e transducer's carriers load once a form. The f16 carrier's exact lane matches the upstream dumps stage by stage within 1e-4 under the dump's language - English on jfk (an odd frame count), Russian on ru_short and ru_mid, auto on jfk and ru_short: the front, the language vector's slot and its embedding, every stack, every layer, each FiLM after its layer (the layer's rows outside the FiLM's dump), the output norm, the late fusion's input, hidden rows and delta (the output norm outside the encoded dump) and the encoded rows, the decode the oracle's ids, frames and text, the clip at 1.1x and the clip under another language outside the bars; the transcripts under the dump's language and under auto are the oracle's - the exact lane's letter for letter, the q8 lane's word for word - and a half-silenced clip reads other words; the long clip under Russian splits at silences with 95 percent of the references' words and each segment after one that carried words leads with a space, the one-call text gluing no words across a seam; through the facade the caps list the carrier's 21 codes with its default auto, an unknown code is refused naming them, an English session transcribes as the family's arm, reporting English, and a state turned from English to Russian encodes as a fresh Russian one; and the carrier's flavor pick under the CPU home's ask is the CPU image, which transcribes there with the device transducer seat decoding none of it; on a box whose GPU tower serves gigaam the pick is that home's image (Vulkan, CUDA or Metal), a meta of a shape the chain does not serve fails the load naming the shape, a discrete home that is on refuses the CPU image's encode naming both homes, and the Metal home, whose seat declines it, leaves its encode and its decode to the CPU. The mixed carrier (Q4_K attention, projection and conv GEMMs, Q6_K FF) serves on the kq lane named kq with members k4+k6 on the CPU image and, where the gigaam tower's GPU device stands up, on that home's image - its encode on the device with no tower, kq-lane or decoder decline, every K-quant member's tiles counted and no q8 tile dispatched; every lane's transcripts under the dump's language and under auto, the pinned q8 and f32 lanes among them, hold 90 percent of the oracle's words with a half-silenced control under the bar; the CPU kq lane's ru_short rows sit within 2x the pinned q8 lane's distance from the carrier widened to f32, the device kq lane's no further from it than the CPU kq lane's with the CPU lane's words, and the f16 carrier's rows land outside both bars")]
+def test_gigaam_ml2_e2e_rnnt(t : T?) {
+    return if (!family_on(t, "gigaam"))
+    with_dasllama_jobque_() {
+        ml2_e2e_blocks(t)
+    }
+}
+
+//! a model file an own-load cell opens: the run's filters take it and the box holds it, else a skip naming why
+def private zap_file_on(t : T?; path : string) : bool {
+    return false if (!model_available(t, path))
+    return true if (stat(path).is_valid)
+    t |> skip("{base_name(path)} not present")
+    return false
+}
+
+[cold_path]
+def private zap_refusal_cells(t : T?) {
+    own_load("asserts on the load itself: its refusal: each staging refuses the other encoder's carrier; the GPU home's mint a CPU staging and a front conv no f16 holds, the CPU mint a GPU staging, the CPU the GPU image's encode")
+    let v4 = path_join(models_dir(), V4_E2E_RNNT)
+    let v3 = path_join(models_dir(), E2E_RNNT)
+    if (zap_file_on(t, v4)) {
+        let why = panic_text() ${
+            var inscope v3_stage <- stage_gigaam_model(v4)
+        }
+        t |> success(find(why, "is a Zapformer carrier") >= 0, "the v3 staging refuses the v4 carrier by name: {why}")
+        let taken = panic_text() ${
+            var inscope zap_stage <- stage_gigaam_zap_model(v4)
+        }
+        t |> equal(taken, "", "the control - the Zapformer staging takes it")
+        zap_device_mint_refusals(t, v4)
+    }
+    if (zap_file_on(t, v3)) {
+        let why = panic_text() ${
+            var inscope zap_stage <- stage_gigaam_zap_model(v3)
+        }
+        t |> success(find(why, "is a Conformer carrier") >= 0, "the Zapformer staging refuses the v3 carrier by name: {why}")
+    }
+}
+
+[test(description = "The v3 staging refuses a GigaAM-v4 Zapformer carrier and the Zapformer staging a v3 carrier, each naming the encoder; the Zapformer's mint on the gigaam tower's GPU home (Vulkan, CUDA or Metal) refuses a CPU staging and a front conv weight no f16 holds, naming the tensor and the element, the CPU mint refuses that home's staging, and the CPU refuses that home's image's encode, each by name; the controls: the Zapformer staging takes the v4 carrier, and the held staging with the carrier's own value mints the home's image")]
+def test_gigaam_v4_refusals(t : T?) {
+    return if (!family_on(t, "gigaam"))
+    with_dasllama_jobque_() {
+        zap_refusal_cells(t)
+    }
+}
+
+[cold_path]
+def private ml_refusal_cells(t : T?) {
+    own_load("asserts on the load itself: its refusal: the Zapformer staging and the facade over copies of the Multilingual carrier with a language tensor retyped, renamed or reshaped, or its default language renamed")
+    let ml = path_join(models_dir(), ML_E2E_KQ)
+    return if (!zap_file_on(t, ml))
+    for (name in ["lang.fusion.in.weight", "lang.film.7.bias", "lang.embedding.weight"]) {
+        let why = gguf_retyped_refusal(ml, "ga_ml_f16", { name => GGML_TYPE_F16 }) $(p) {
+            var inscope st <- stage_gigaam_zap_model(p)
+        }
+        t |> success(find(why, "'{name}' is F16") >= 0 && find(why, "f32 rows") >= 0, "an F16 '{name}' is refused by name: {why}")
+    }
+    let nothing : table<string; int>
+    let none = gguf_retyped_refusal(ml, "ga_ml_clean", nothing) $(p) {
+        var inscope st <- stage_gigaam_zap_model(p)
+    }
+    t |> equal(none, "", "the copy with nothing retyped stages (the control)")
+    let dst = path_join(test_temp_dir(), "ga_ml_default.gguf")
+    gguf_retyped_copy(ml, dst, nothing, [(key = "gigaam.lang.default", at = 11, v = 'x')])   // 'auto' read as 'autx', past the string's length word
+    let renamed = panic_text() ${
+        var inscope st <- stage_gigaam_zap_model(dst)
+    }
+    remove(dst)
+    t |> success(find(renamed, "the default language is neither auto nor one of the carrier's codes") >= 0, "an unknown default language is refused: {renamed}")
+    for (cut in ML_CUTS) {
+        let p = ml_cut_copy(ml, cut.tensor, cut.cut, cut.renamed)
+        let staged = panic_text() ${
+            var inscope st <- stage_gigaam_zap_model(p)
+        }
+        t |> success(find(staged, cut.want) >= 0, "{cut.what} is refused by name: {staged}")
+        var loaded = ""
+        with_image_destination(path_join(test_temp_dir(), "ga_ml_cut.dlim")) {
+            loaded = panic_text() ${
+                var inscope am <- load_asr_model(p)
+            }
+        }
+        t |> success(find(loaded, cut.want) >= 0, "the facade's unpinned load of {cut.what} names the cause: {loaded}")
+        remove(p)
+    }
+}
+
+//! how a cut edits the tensor it names
+enum private MlCut {
+    rename    //!< to a name of the same length
+    flatten   //!< its dims to one axis
+    widen     //!< its first axis 32 wider
+}
+
+//! the Multilingual carrier's cuts the reader refuses and the words each refusal names
+let private ML_CUTS = fixed_array(
+    (what = "a missing late fusion weight", tensor = "lang.fusion.in.weight", cut = MlCut.rename, renamed = "lang.fusion.xx.weight",
+        want = "names no two-axis 'lang.fusion.in.weight'"),
+    (what = "a one-axis embedding table", tensor = "lang.embedding.weight", cut = MlCut.flatten, renamed = "",
+        want = "names no two-axis 'lang.embedding.weight'"),
+    (what = "a late fusion weight of the wrong shape", tensor = "lang.fusion.in.weight", cut = MlCut.widen, renamed = "",
+        want = "'lang.fusion.in.weight' is F32 ["))
+
+//! a copy of the carrier at `ml` in the test's temp folder with `tensor` edited as `cut` says (`gguf_edited_copy`), a rename to `renamed`
+[cold_path]
+def private ml_cut_copy(ml, tensor : string; cut : MlCut; renamed : string) : string {
+    let dst = path_join(test_temp_dir(), "ga_ml_cut.gguf")
+    var inscope no_bytes : array<tuple<key : string; at : int; v : int>>
+    var inscope renames : table<string; string>
+    if (cut == MlCut.rename) {
+        renames |> insert(tensor, renamed)
+    }
+    gguf_edited_copy(ml, dst, no_bytes, renames) $ [unused_argument(gtype)] (ti : GGUFTensorInfo; var gtype : int&; var dims : array<uint64>) {
+        return if (cut == MlCut.rename || ti.name != tensor)
+        if (cut == MlCut.flatten) {
+            let n = dims[0] * dims[1]
+            dims |> clear()
+            dims |> push(n)
+        } else {
+            dims[0] += 32ul
+        }
+    }
+    return dst
+}
+
+[test(description = "Over copies of the GigaAM-Multilingual-v2 mixed Q4_K and Q6_K carrier the Zapformer staging refuses an F16 late fusion weight, FiLM bias or embedding table naming the tensor and the f32 rows it serves, a default language that is neither auto nor a carrier code, a missing late fusion weight, a one-axis embedding table and a late fusion weight of the wrong shape, each by name, and the facade's unpinned load of each of the last three names the same cause; the control: the copy with nothing retyped stages")]
+def test_gigaam_ml2_refusals(t : T?) {
+    return if (!family_on(t, "gigaam"))
+    with_dasllama_jobque_() {
+        ml_refusal_cells(t)
+    }
+}
+
+//! A Zapformer carrier's cold load into a scratch image on the lane `pinned` names (the exact lane pinned, else the file's
+//! own), loaded back through the facade: its tag `tag`, its record, language codes and planes the in-memory mint's, the
+//! image, the cold load and the mint transcribing `clip` under `lang` alike.
+[cold_path]
+def private zap_image_roundtrip(t : T?; file, tag : string; pinned : bool; clip, lang : string) {
+    own_load("writes a `.dlim` image beside the file: the image goes to the test's temp folder; holds several models loaded at once: the image's load beside an in-memory mint")
+    let path = path_join(models_dir(), file)
+    return if (!zap_file_on(t, path) || !jit_only(t))
+    if (!stat(asr_clip("{clip}.wav")).is_valid) {
+        t |> skip("{clip}.wav not present")
+        return
+    }
+    let img = path_join(test_temp_dir(), "{tag}.dlim")
+    var inscope cold = GigaamModel()
+    with_cpu_home_() {
+        with_image_destination(img) {
+            delete cold
+            cold <- load_gigaam_model(path, false, pinned)
+        }
+    }
+    t |> success(stat(img).is_valid, "the cold load wrote the image at the destination")
+    t |> equal(image_family_tag(img), tag, "the image's tag is the Zapformer's lane, never v3's")
+    var inscope am = AsrModel()
+    with_cpu_home_() {   //! the CPU image's own home: a v4 carrier's pick on a Vulkan box is the Vulkan image
+        delete am
+        am <- load_asr_model(img)
+    }
+    t |> success(am.kind == AsrKind.gigaam && gigaam_is_zap(am.ga), "the facade routes the image to gigaam's Zapformer")
+    var inscope st <- stage_gigaam_zap_model(path, false, false, pinned)
+    var inscope mem = GigaamModel()
+    mint_gigaam_model(st, mem, false)
+    t |> equal(asr_exec_fmt(am), gigaam_exec_fmt(mem), "the image serves the in-memory mint's lane")
+    t |> success(zap_same(mem.zap, am.ga.zap) && zap_same(st.e.zap, am.ga.zap), "the image's Zapformer record is the in-memory mint's and the staging's")
+    t |> equal(join(am.ga.lang_codes, ","), join(mem.lang_codes, ","), "the image's language codes are the carrier's")
+    t |> success(planes_equal(am.ga.blob, mem.blob) && planes_equal(am.ga.wblob, mem.wblob), "the image's f32 and halfword planes are the in-memory mint's element for element")
+    t |> success(planes_equal(am.ga.qblob, mem.qblob) && planes_equal(am.ga.qscales, mem.qscales), "the image's Q8_0 planes are the in-memory mint's element for element")
+    t |> success(planes_equal(am.ga.kq, mem.kq) && planes_equal(am.ga.ks, mem.ks) && planes_equal(am.ga.gemm_seats, mem.gemm_seats),
+        "the image's K-quant planes and seats are the in-memory mint's element for element")
+    let samples <- load_audio_16k_mono(asr_clip("{clip}.wav"))
+    with_cpu_home_() {
+        let want = transcript_in(mem, samples, lang)
+        t |> equal(transcript_in(am.ga, samples, lang), want, "the image transcribes as the in-memory mint: '{want}'")
+        t |> equal(transcript_in(cold, samples, lang), want, "the cold load transcribes as the in-memory mint")
+        if (pinned) {
+            var inscope again <- load_gigaam_model(img, false, true)
+            t |> success(gigaam_is_zap(again) && again.gemm_f16, "a load pinned on the exact lane takes the Zapformer's exact image")
+            let other = panic_text() ${
+                var inscope q8_load <- load_gigaam_model(img, true, true)
+            }
+            t |> success(find(other, "the load pins the gigaam-zap-q8 lane") >= 0, "a load pinned on the q8 lane refuses the exact lane's image by name: {other}")
+        }
+    }
+}
+
+//! two Zapformer records name the same geometry and offsets, the language conditioning's among them
+def private zap_same(a, b : GigaamZap) : bool {
+    return false if (a.n_stack != b.n_stack || a.d_model != b.d_model || a.front != b.front || a.out_norm != b.out_norm || a.gemm_base != b.gemm_base)
+    for (s in range64(a.n_stack)) {
+        let x = a.stacks[s]
+        let y = b.stacks[s]
+        return false if (x.dim != y.dim || x.n_layer != y.n_layer || x.conv_k != y.conv_k || x.aux0 != y.aux0 || x.gemm0 != y.gemm0 || x.seat0 != y.seat0 || x.proj_scale != y.proj_scale)
+    }
+    let (p, q) = (a.lang, b.lang)
+    return false if (p.n_slot != q.n_slot || p.dim != q.dim || p.default_slot != q.default_slot || p.emb != q.emb || p.n_film != q.n_film || p.hidden != q.hidden || p.fuse != q.fuse)
+    for (j in range(ZAP_MAX_FILMS)) {
+        return false if (p.film_layer[j] != q.film_layer[j] || p.film[j] != q.film[j])
+    }
+    return a.max_symbols == b.max_symbols && a.norm_eps == b.norm_eps && a.act == b.act
+}
+
+def private planes_equal(a, b : auto(PT)) : bool {
+    return false if (a.n != b.n)
+    for (i in range64(a.n)) {
+        return false if (a[i] != b[i])
+    }
+    return true
+}
+
+[test(description = "A GigaAM-v4 Zapformer carrier's cold load mints its exact lane's image, tagged gigaam-zap-f16, to the destination; the facade loads the image back as gigaam's Zapformer on the exact lane, its record and its f32 and halfword planes the in-memory mint's element for element, the image, the cold load and the in-memory mint transcribe ru_short alike, a load pinned on the exact lane takes the image and one pinned on the q8 lane refuses it by name")]
+def test_gigaam_v4_image(t : T?) {
+    return if (!family_on(t, "gigaam"))
+    with_dasllama_jobque_() {
+        zap_image_roundtrip(t, V4_E2E_RNNT, "gigaam-zap-f16", true, "ru_short", "")
+    }
+}
+
+[test(description = "The GigaAM-Multilingual-v2 mixed Q4_K and Q6_K carrier's cold load mints its kq lane's image, tagged gigaam-zap-kq, to the destination; the facade loads the image back as gigaam's Zapformer on the in-memory mint's lane, its record with the language conditioning's offsets, its language codes and its f32, halfword and K-quant planes and seats the in-memory mint's element for element, and the image, the cold load and the in-memory mint transcribe jfk under English alike")]
+def test_gigaam_ml2_image(t : T?) {
+    return if (!family_on(t, "gigaam"))
+    with_dasllama_jobque_() {
+        zap_image_roundtrip(t, ML_E2E_KQ, "gigaam-zap-kq", false, "jfk", "en")
     }
 }

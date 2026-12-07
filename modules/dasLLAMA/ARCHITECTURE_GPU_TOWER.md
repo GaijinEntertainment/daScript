@@ -17,6 +17,8 @@ included - stays in `ARCHITECTURE_GPU.md#gpu-backends`.
   through: the plane roles, the rail records, the lens-generated stamp overload, the primitives, the
   audio seats' install by home, and the family chains on the rail (the spectral fronts, gemma4a,
   qwen3a's front and the VAD; the FastConformer trio and its decoders; the whisper class and its decoder).
+- `ARCHITECTURE_GPU_TOWER_RAIL_ZAP.md` - GigaAM's Zapformer encoder on the rail: its descriptor, its GEMM records, the
+  device block its GPU-flavored image carries, the front's padded slabs.
 
 ### A tower driver and the hooks it registers {#tower-reach}
 

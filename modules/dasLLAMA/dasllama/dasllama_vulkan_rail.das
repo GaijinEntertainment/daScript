@@ -48,8 +48,12 @@ def rail_site_rows(rl : VtRail; site : RailSite; rows : int64) : int64 => vt_til
 def rail_site_groups(rl : VtRail; site : RailSite; width, rows : int64) : int64
     => vt_tile_groups(rl.sites[int(site)], width, rows) * rail_site_nsplit(rl, site)
 
-[arch(at = "../ARCHITECTURE_GPU_TOWER_RAIL.md#rail-sites")]
-def rail_mm_kq(var rl : VtRail; site : RailSite; rid : int64; y : TowerBuf; n, dout, rows : int64) {
+//! the flash tile reads its K / V panels as halves on this rail
+[unused_argument(rl)]
+def rail_fa_kv32(rl : VtRail) : bool => false
+
+[arch(at = "../ARCHITECTURE_GPU_TOWER_RAIL.md#rail-sites"), unused_argument(x)]
+def rail_mm_kq(var rl : VtRail; site : RailSite; rid : int64; x, y : TowerBuf; n, dout, rows : int64) {
     let b = rail_bind(rl, site)
     var t = rl.sites[int(site)]
     t.fmt = int(b.fmt)

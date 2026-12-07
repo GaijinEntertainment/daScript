@@ -271,6 +271,37 @@ def test_prov_merge(t : T?) {
     t |> success(!empty(ru_url), "tts_ctx_ru.gguf is fetched by its pinned url, not converted on-box")
 }
 
+[test(description = "Every ASR catalog entry a rig derive makes - a CrispASR-derived companion or a whisper.cpp q8 reference - says so in `rig_derived`, and no carrier and no other companion does: the field the fetch tool's convert arm reads")]
+def test_rig_derived_rows(t : T?) {
+    var derived = 0
+    for (a in asr_catalog()) {
+        t |> success(!a.prov.rig_derived, "{a.prov.name}: a row's carrier is fetched or converted, never rig-derived")
+        for (c in a.companions) {
+            let by_rig = !empty(c.crisp.args) || c.recipe == REF_Q8_RECIPE
+            t |> equal(c.rig_derived, by_rig, "{c.name}: rig_derived says whether setup_asr_rig --refs derives it")
+            derived += by_rig ? 1 : 0
+        }
+    }
+    t |> success(derived > 0, "the catalog carries rig-derived entries: {derived}")
+}
+
+[test(description = "Every CrispASR-derived companion (`ProvEntry.crisp`) reads an f16 GGUF its own ASR row carries - the row's carrier or a companion no derive makes - and its recipe spells that source and the quantize arguments")]
+def test_crisp_derived_companions(t : T?) {
+    var derived = 0
+    for (a in asr_catalog()) {
+        var inscope row_files <- [for (o in a.companions); o.name; where empty(o.crisp.args)]
+        row_files |> push(a.das_model)
+        for (c in a.companions) {
+            continue if (empty(c.crisp.args))
+            derived++
+            t |> success(has_value(row_files, c.crisp.source), "{c.name} derives from a file its row carries: {c.crisp.source}")
+            t |> success(find(c.recipe, "from {c.crisp.source} beside it") >= 0 && find(c.recipe, "crispasr-quantize {c.crisp.args}:") >= 0,
+                "{c.name}'s recipe spells its source and arguments")
+        }
+    }
+    t |> success(derived > 0, "the catalog carries CrispASR-derived companions: {derived}")
+}
+
 [test(description = "Every `models_provenance` entry - a spec row's own pin, its companions, an ASR carrier - whose `bytes` put its file past `MODEL_TIER_CEILING_BYTES` is a model category's file, so no run opens it unless the run names its category")]
 def test_large_rows_have_a_category(t : T?) {
     var inscope entries <- models_provenance()

@@ -25,6 +25,7 @@ require dasllama/dasllama_parakeet  // ParakeetModel/ParakeetState — the same 
 require daslib/cmp   // cmp_by: the q8 slab's regions in offset order
 require daslib/algorithm   // lower_bound: a GEMM record's region and seat by its offset
 require dasllama/dasllama_gigaam
+require dasllama/dasllama_gigaam_zap   // GigaamZap, ZapAct: the Zapformer's record and its activation
 require dasllama/dasllama_vad   // VadModel/VadState - the silero VAD seat
 require dasllama/dasllama_styletts2
 require dasllama/dasllama_pocket
@@ -41,6 +42,12 @@ require dasllama/dasllama_gpu_math   // the row stamps' activation codes
 require dasllama/dasllama_metal_kernels
 require dasllama/dasllama_metal_sites   // the stored-plane and conv tile ladders the shared driver's Metal sites dispatch too
 require dasllama/dasllama_metal_prefill   // pf_enc_bf16_mm + the attention trio — the crowned builders
+require dasllama/dasllama_tower_chains_zap   // the Zapformer's GEMM records, front slabs and seats, and its chain body: its Metal image and seat
+require dasllama/dasllama_tower_chains_fc   // tower_fc_kq_fmts_piece, TowerFcSeat: the chain body's kq lane words
+require dasllama/dasllama_gpu_rail   // TowerBuf, rail_seat: the Zapformer seat's planes
+require dasllama/dasllama_metal_rail   // MtRail, mtl_rail_shot: the Zapformer seat's rail
+require dasllama/dasllama_metal_classes_tower   // the tower stamps the Zapformer's chain body dispatches on the Metal rail
+require dasllama/dasllama_gpu_tier   // TILE_READ_SLACK: the Zapformer's f16 feed's read slack
 
 // The tower/embedder Metal driver: feed-forward encodes with no session and no mirror - one shot a
 // call, the Pocket frame loop's per-voice device K/V slot the one state kept across calls. Serves the
@@ -1247,9 +1254,28 @@ var private g_tw_q8_q3a : TwQ8Rg   //!< the served qwen3a tower's conv-out and p
 
 //! the slab byte offset of the region at element offset `woff` of the family's ``qblob``
 def private tw_q8_rg_boff(q : TwQ8Rg; woff : int64) : uint64 {
-    let i = lower_bound(q.woffs, woff)
-    assert(i < length(q.woffs) && q.woffs[i] == woff, "a tower GEMM names no region of its q8 slab")
+    let i = tw_q8_rg_at(q.woffs, woff)
+    assert(i >= 0, "a tower GEMM names no region of its q8 slab")
     return q.boffs[i]
+}
+
+//! the index of the region at element offset `woff` among `woffs`, ascending; -1 where none is
+def private tw_q8_rg_at(woffs : array<int64>; woff : int64) : int {
+    let i = lower_bound(woffs, woff)
+    return i < length(woffs) && woffs[i] == woff ? i : -1
+}
+
+//! a Metal image's q8 regions read back from their offsets piece (`#tower-dev-block`): each region's element offset and its
+//! slab byte offset, ascending
+def private tw_q8_offs_read(var woffs : array<int64>; var boffs : array<uint64>; dev : PlaneU8; plan : PlaneI64) {
+    var inscope offs <- tw_dev_words(dev, plan, TW_FC_Q8_OFFS_PIECE)
+    let n = long_length(offs) / 2l
+    woffs |> reserve_resize(n)
+    boffs |> reserve_resize(n)
+    for (i in range64(n)) {
+        woffs[i] = offs[2l * i]
+        boffs[i] = uint64(offs[2l * i + 1l])
+    }
 }
 
 //! the regions `rg` of the running bake's source form written into `q`, ascending by offset; true where the slab holds them, false
@@ -1288,14 +1314,7 @@ def private tw_q8_rg_dev_bind(var q : TwQ8Rg; dev : PlaneU8; plan : PlaneI64; ma
     var buf = tw_dev_buffer(dev, plan, TW_FC_Q8_PIECE, mapped)
     q.slab = St2SlabBase(buf = buf, key = tw_dev_key(dev), borrowed = true)
     return false if (buf == null)
-    var inscope offs <- tw_dev_words(dev, plan, TW_FC_Q8_OFFS_PIECE)
-    let n = long_length(offs) / 2l
-    q.woffs |> reserve_resize(n)
-    q.boffs |> reserve_resize(n)
-    for (i in range64(n)) {
-        q.woffs[i] = offs[2l * i]
-        q.boffs[i] = uint64(offs[2l * i + 1l])
-    }
+    tw_q8_offs_read(q.woffs, q.boffs, dev, plan)
     return true
 }
 
@@ -1314,11 +1333,30 @@ var private @exact_size g_tw_kq_fc_binds : array<TwKqBind>   //!< every GEMM rec
 var private @scratch @exact_size g_tw_fc_gseats : array<TowerGemmSeat>   //!< the kq lane's seat a GEMM record (eleven a block in the chain's order, a rel-form front's three behind them)
 
 def private tw_fc_kq_bind(woff : int64) : TwKqBind {
-    let i = lower_bound(g_tw_kq_fc_binds, woff) $(b : TwKqBind; w : int64) => b.woff < w
-    if (i >= length(g_tw_kq_fc_binds) || g_tw_kq_fc_binds[i].woff != woff) {
+    let i = tw_kq_bind_at(g_tw_kq_fc_binds, woff)
+    if (i < 0) {
         panic("dasLLAMA metal tower: the FastConformer GEMM at {woff} names no seat of the kq lane")
     }
     return g_tw_kq_fc_binds[i]
+}
+
+//! the index of the bind at chain offset `woff` among `binds`, ascending; -1 where none is
+def private tw_kq_bind_at(binds : array<TwKqBind>; woff : int64) : int {
+    let i = lower_bound(binds, woff) $(b : TwKqBind; w : int64) => b.woff < w
+    return i < length(binds) && binds[i].woff == woff ? i : -1
+}
+
+//! a Metal image's kq binds read back from their piece (`#tower-dev-block`), ascending by chain offset
+def private tw_kq_binds_read(var binds : array<TwKqBind>; dev : PlaneU8; plan : PlaneI64) {
+    var inscope words <- tw_dev_words(dev, plan, TW_FC_KQ_BINDS_PIECE)
+    let n = long_length(words) / TW_KQ_BIND_WORDS
+    binds |> reserve(n)
+    binds |> resize(n)
+    for (i in range64(n)) {
+        let w = i * TW_KQ_BIND_WORDS
+        binds[i] = TwKqBind(woff = words[w], fmt = kq_fmt_of_slot(int(words[w + 1l])), qoff = uint64(words[w + 2l]),
+            soff = uint64(words[w + 3l]), doff = uint64(words[w + 4l]))
+    }
 }
 
 def private tw_kq_key(fc : TwFc) : uint64 {
@@ -1372,14 +1410,15 @@ def private tw_kq_stage_member(fc : TwFc; recs : array<Q8Region>; kf : KqFmt; va
     return past
 }
 
-//! false where a device buffer cannot be made
-[cold_path, arch(at="../ARCHITECTURE_GPU_TOWER_FC.md#tower-fc-kq"), mint_only(description = "this converts a FastConformer kq lane's seats into the Metal kq slab, its Q8_0 seats into the q8 slab")]
-def private tw_fc_kq_attach(fc : TwFc) : bool {
+//! a kq lane's GEMM records `recs` at their seats (`g_tw_fc_gseats`, a record each) into the Metal kq slab - each K-quant member's
+//! superblocks and Metal-form scales - and the Q8_0 seats into the q8 slab, every record's bind set; false where a device buffer
+//! cannot be made
+[cold_path, arch(at="../ARCHITECTURE_GPU_TOWER_FC.md#tower-fc-kq"), mint_only(description = "this converts a kq lane's seats into the Metal kq slab, its Q8_0 seats into the q8 slab")]
+def private tw_kq_records_attach(fc : TwFc; recs : array<Q8Region>) : bool {
     assert(!fc.kq_repacked, "the Metal kq slab stages disk-order superblocks alone; the seat declines an interleaved carrier ahead of this")
     let key = tw_kq_key(fc)
     return true if (st2_slab_current(g_tw_kq_fc, key) && (fc.qblob.n == 0l || st2_slab_current(g_tw_q8_fc.slab, tw_src_key())))
     st2_slab_free(g_tw_kq_fc)
-    var recs <- fc_kq_records(g_tw_fc_offs, fc.n_layer, fc.d, fc.ff, fc.front)
     let nrec = long_length(recs)
     g_tw_kq_fc_binds |> reserve(nrec)
     g_tw_kq_fc_binds |> resize(nrec)
@@ -1412,20 +1451,19 @@ def private tw_fc_kq_attach(fc : TwFc) : bool {
         }
     }
     delete staging
-    delete recs
     g_tw_kq_fc.buf = blob
     g_tw_kq_fc.key = blob != null ? key : 0ul
     g_tw_kq_fc.bytes = uint64(max(cur, 16l))
     return blob != null
 }
 
-let private TW_FC_Q8_PIECE = "fc.q8"              //! the q8 slab: the q8 lane's GEMMs, or the kq lane's Q8_0 seats
-let private TW_FC_Q8_OFFS_PIECE = "fc.q8.offs"    //! ... its regions, two words each: the element offset in the family's qblob, the slab byte offset
-let private TW_FC_KQ_PIECE = "fc.kq"              //! the kq slab: the K-quant members' superblocks and Metal-form scales
-let private TW_FC_KQ_BINDS_PIECE = "fc.kq.binds"  //! ... every GEMM record's bind, `TW_KQ_BIND_WORDS` words each
-let private TW_GA_MEL_PIECE = "ga.mel"            //! GigaAM's mel panel: the twiddles, the window and the filterbank
-let private TW_GA_CTC_PIECE = "ga.ctc"            //! GigaAM's f32 CTC head padded to 64 rows, its bias behind
-let private TW_KQ_BIND_WORDS = 5l                 //! a bind's words: the virtual offset, the format slot, the quant, scale and d offsets
+let TW_FC_Q8_PIECE = "fc.q8"              //! the q8 slab: the q8 lane's GEMMs, or the kq lane's Q8_0 seats
+let TW_FC_Q8_OFFS_PIECE = "fc.q8.offs"    //! ... its regions, two words each: the element offset in the family's qblob, the slab byte offset
+let TW_FC_KQ_PIECE = "fc.kq"              //! the kq slab: the K-quant members' superblocks and Metal-form scales
+let TW_FC_KQ_BINDS_PIECE = "fc.kq.binds"  //! ... every GEMM record's bind, `TW_KQ_BIND_WORDS` words each
+let TW_GA_MEL_PIECE = "ga.mel"            //! GigaAM's mel panel: the twiddles, the window and the filterbank
+let TW_GA_CTC_PIECE = "ga.ctc"            //! GigaAM's f32 CTC head padded to 64 rows, its bias behind
+let TW_KQ_BIND_WORDS = 5l                 //! a bind's words: the virtual offset, the format slot, the quant, scale and d offsets
 
 //! A device-block piece as a Metal buffer: zero-copy on a mapped image, copied once otherwise; null where the block holds none
 def tw_dev_buffer(dev : PlaneU8; plan : PlaneI64; name : string; mapped : bool) : MetalBuffer? {
@@ -1464,24 +1502,20 @@ def private tw_fc_dev_bind(fc : TwFc) : bool {
         var kq = tw_dev_buffer(fc.dev, fc.devplan, TW_FC_KQ_PIECE, fc.mapped)
         return false if (kq == null)
         g_tw_kq_fc = St2SlabBase(buf = kq, key = key, borrowed = true)
-        var inscope words <- tw_dev_words(fc.dev, fc.devplan, TW_FC_KQ_BINDS_PIECE)
-        let n = long_length(words) / TW_KQ_BIND_WORDS
-        g_tw_kq_fc_binds |> reserve(n)
-        g_tw_kq_fc_binds |> resize(n)
-        for (i in range64(n)) {
-            let w = i * TW_KQ_BIND_WORDS
-            g_tw_kq_fc_binds[i] = TwKqBind(woff = words[w], fmt = kq_fmt_of_slot(int(words[w + 1l])), qoff = uint64(words[w + 2l]),
-                soff = uint64(words[w + 3l]), doff = uint64(words[w + 4l]))
-        }
+        tw_kq_binds_read(g_tw_kq_fc_binds, fc.dev, fc.devplan)
     }
     return q8 || !fc.q8
 }
 
-//! GigaAM's Metal chain serves a carrier on its lane (`e`, the lane's meta): the tower knob on and its pipelines compiled; on the kq
-//! lane a base mul_mm tile for every superblock member a carrier can hold, on the exact lane the half tensor GEMM its halfword
-//! planes read through - a lane the chain cannot serve fails the load by name (`tower_flavor_fails`, `#tower-dev-block`)
+//! GigaAM's Metal chain serves a carrier on its lane (`e`, the lane's meta), else the load fails by name (`#tower-dev-block`): a
+//! Zapformer meta's carrier's shape on the chain (`tower_zap_flavor_shape`, `ARCHITECTURE_GPU_TOWER_RAIL_ZAP.md#zap-chain`) and
+//! the chain's classes among what it asks
 def private metal_gigaam_serves_model(e : GigaamModel) : bool {
     return false if (!tw_device_up("gigaam"))
+    if (gigaam_is_zap(e)) {
+        return false if (!tower_zap_flavor_shape(TowerDev.metal, e.zap)
+            || !tower_flavor_needs(TowerDev.metal, "gigaam", tw_zap_chain_ready(), "the Zapformer's rail classes, its mel or the attention trio did not stand up on this device"))
+    }
     if (e.ctc_f16 && !tw_half_ready()) {
         return tower_flavor_fails(TowerDev.metal, "gigaam", "its F16 CTC head rides the half tensor GEMM on every lane, which this box's Metal toolchain did not compile (it carries no tensor ops)")
     }
@@ -1502,10 +1536,18 @@ def private tw_fc_kq_tiles(family : string) : bool {
     return true
 }
 
-//! a FastConformer kq lane's slabs and binds into their pieces (`#tower-dev-block`): the kq slab, every GEMM record's bind, the Q8_0 seats' slab; false where a slab cannot be made
+//! a FastConformer kq lane's slabs and binds into their pieces over its GEMM records (`fc_kq_records`, `tw_kq_bake`)
 [cold_path, mint_only(description = "this converts a FastConformer kq lane's seats into its Metal slab, bind and q8 pieces")]
 def private tw_fc_kq_bake(fc : TwFc; var b : TowerDevBuild) : bool {
-    let built = tw_fc_kq_attach(fc)
+    var inscope recs <- fc_kq_records(g_tw_fc_offs, fc.n_layer, fc.d, fc.ff, fc.front)
+    return tw_kq_bake(fc, recs, b)
+}
+
+//! a kq lane's slabs and binds into their pieces (`#tower-dev-block`) over its GEMM records `recs`: the kq slab, every record's
+//! bind, the Q8_0 seats' slab; false where a slab cannot be made
+[cold_path, mint_only(description = "this converts a kq lane's seats into its Metal slab, bind and q8 pieces")]
+def private tw_kq_bake(fc : TwFc; recs : array<Q8Region>; var b : TowerDevBuild) : bool {
+    let built = tw_kq_records_attach(fc, recs)
     return false if (!built)
     tw_dev_put_slab(b, TW_FC_KQ_PIECE, g_tw_kq_fc)
     var inscope words : array<int64>
@@ -1520,13 +1562,43 @@ def private tw_fc_kq_bake(fc : TwFc; var b : TowerDevBuild) : bool {
 }
 
 //! GigaAM's Metal device block (`#tower-dev-block`) off the GEMMs' source form `src` and the image's own planes `m`: the q8
-//! slab and its regions, the kq slab and its binds, the mel panel, an f32 CTC head's panel - each into its piece
+//! slab and its regions, the kq slab and its binds, the mel panel, an f32 CTC head's panel - each into its piece; a Zapformer
+//! carrier's with its front's slabs (`tw_zap_bake`)
 [cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
 def private metal_gigaam_bake(m : GigaamModel; src : TowerSrc; var b : TowerDevBuild) : bool {
     g_tw_bake_src = src
-    let ok = tw_ga_bake(m, src, b)
+    let ok = gigaam_is_zap(m) ? tw_zap_bake(m, src, b) : tw_ga_bake(m, src, b)
     g_tw_bake_src = TowerSrc()
     return ok
+}
+
+//! The Zapformer's Metal device block: the front's slabs off the leading rows of `src.rows` (`tower_zap_slabs_bake`), its GEMM
+//! records in seat order (`tower_zap_recs`) - the q8 lane's slab and regions, the kq lane's slabs and a bind a record, the f16
+//! lane none - the mel panel, and an f32 CTC head's panel off the rows behind the convs
+[cold_path, mint_only(root = true, description = "this mints the Zapformer's Metal device block")]
+def private tw_zap_bake(m : GigaamModel; src : TowerSrc; var b : TowerDevBuild) : bool {
+    return false if (!metal_tower_init())
+    let z = m.zap
+    let nfront = min(zap_front_rows_n(z), src.rows.n)
+    tower_zap_slabs_bake(m, PlaneF(p = src.rows.p, n = nfront), b, tower_zap_home(TowerDev.metal))
+    var inscope recs <- tower_zap_recs(z)
+    if (m.kq_lane) {
+        var fc = TwFc(qblob = src.q, kq = src.kq, ks = src.ks, kq_lane = true, kq_repacked = m.kq_repacked)
+        fc.kq_fmts = tower_zap_stage_seats(m, long_length(recs), g_tw_fc_gseats)
+        return false if (!tw_kq_bake(fc, recs, b))
+    } elif (m.q8) {
+        return false if (!tw_q8_rg_bake(g_tw_q8_fc, recs, b))
+    }
+    let g = tw_ga_mel_geo(m)
+    return false if (tw_ga_mel_panel(m, g) == null)
+    tw_dev_put_slab(b, TW_GA_MEL_PIECE, g_tw_ga_mel_panel)
+    if (m.head == GigaamHead.ctc && !m.ctc_f16) {
+        return false if (!metal_gigaam_ctc_bake(m, PlaneF(p = plane_at(src.rows, nfront), n = src.rows.n - nfront), b))
+    }
+    st2_slab_free(g_tw_q8_fc.slab)
+    st2_slab_free(g_tw_kq_fc)
+    st2_slab_free(g_tw_ga_mel_panel)
+    return true
 }
 
 [cold_path, mint_only(root = true, description = "this mints GigaAM's Metal device block")]
@@ -1942,16 +2014,16 @@ def private fc_submit(var c : FcGpuCtx; @scratch var x : array<float>; d, n_laye
         fc_prof_device(c, gpu_ms, rec_ms, n_layer)
     }
     if (served && c.form.holds_rows) {
-        tw_rows_keep(c, d)
+        tw_rows_keep(c.bx, c.bytes_row, c.npos * d)
     }
     fc_ctx_release(c)
     return served || (counted && tw_decline(MetalTowerDecline.gpu_error))
 }
 
-var private g_tw_rows : MetalBuffer?   //!< the last served FastConformer encode's residual rows [mp][d], held past the encode for the transducer decode
+var private g_tw_rows : MetalBuffer?   //!< the last served encode's rows [mp][d] - a FastConformer's or the Zapformer's - held past the encode for the head's decode
 var private g_tw_rows_bytes = 0ul
 var private g_tw_rows_elems = 0l
-var private g_tw_rows_gen = 0ul        //!< the served FastConformer encodes that held their rows, counted: each hold's generation
+var private g_tw_rows_gen = 0ul        //!< the served encodes that held their rows, counted: each hold's generation
 var private g_tw_rows_held_gen = 0ul   //!< the held rows' generation, 0 where none are held
 
 //! The held rows given back to the pool: an encode is starting, or the driver is shutting down.
@@ -1964,16 +2036,16 @@ def private tw_rows_drop {
     g_tw_rows_held_gen = 0ul
 }
 
-//! A served encode's residual rows held on the device under a new generation; the context gives up its buffer, the previous
-//! hold goes back to the pool.
-def private tw_rows_keep(var c : FcGpuCtx; d : int64) {
+//! A served encode's `elems` rows in the pool's `buf` of `bytes` held on the device under a new generation; the encode gives up
+//! its buffer (`buf` left null), the previous hold goes back to the pool.
+def private tw_rows_keep(var buf : MetalBuffer?&; bytes : uint64; elems : int64) {
     tw_rows_drop()
-    g_tw_rows = c.bx
-    g_tw_rows_bytes = c.bytes_row
-    g_tw_rows_elems = c.npos * d
+    g_tw_rows = buf
+    g_tw_rows_bytes = bytes
+    g_tw_rows_elems = elems
     g_tw_rows_gen++
     g_tw_rows_held_gen = g_tw_rows_gen
-    c.bx = null
+    buf = null
 }
 
 //! The generation of the encoder rows the tower holds on the device, 0 where it holds none - what a family session records
@@ -2602,6 +2674,322 @@ def metal_gigaam_mel(m : GigaamModel; samples : array<float>; @exact_size var me
     return ran ? n_len : -1l
 }
 
+var private g_tw_zap_rl : MtRail   //! the Zapformer seat's rail, its kq lane's seats and its site picks
+var private @scratch @exact_size g_tw_zap_seats : array<TowerFcSeat>
+var private @scratch @exact_size g_tw_zap_sites : array<MtPick>
+var private g_tw_zap_recs_key = 0ul   //! the image and slab buffers the rail's GEMM records bind (`tw_zap_recs_bind`), 0 for none
+let private TW_ZAP_FRONT16_PIECE = tower_front16_piece(tower_zap_home(TowerDev.metal), "zap")   //! the Zapformer front's slabs and the kq lane's format word, named once
+let private TW_ZAP_FNORM_PIECE = tower_zap_fnorm_piece(tower_zap_home(TowerDev.metal))
+let private TW_ZAP_KQ_FMTS_PIECE = tower_fc_kq_fmts_piece(tower_zap_home(TowerDev.metal))
+
+//! every class the Zapformer front dispatches on the Metal rail, on the activation `act`: the im2cols, the f16 GEMM's
+//! compaction and - off the half tensor GEMM (`hmm`) - its widening, the biases and activations, the ConvNeXt's depthwise conv
+//! and seam, the f32 tile and the shuffle
+def private tw_zap_front_classes(act : ZapAct; hmm : bool) : bool {
+    let acts = act == ZapAct.swish ? ensure_tower_bias_act_swr_cls() && ensure_tower_bias_act_swl_cls() : ensure_tower_bias_act_cls()
+    return (acts && ensure_tower_im2col_zk1_cls() && ensure_tower_im2col_zk2_cls() && ensure_tower_dw_conv_zk1_cls() && ensure_f32_gemm_cls()
+        && ensure_f32_gemm_b_cls() && ensure_tower_post_add_ln_cls() && ensure_tower_feat_shuffle_cls() && ensure_tts_pk_rows_cls()
+        && (hmm || ensure_tower_widen16_cls()))
+}
+
+//! every class the Zapformer stacks dispatch on the Metal rail: the f16 feed, the seams and norms, the plane copy and zero, the
+//! rope, the gates, the attention's restrides and its trio, the column mean, the depthwise conv, the activation `act`
+//! and a language-conditioned carrier's fusion concat (`fuse`)
+def private tw_zap_block_classes(act : ZapAct; fuse : bool) : bool {
+    let acts = act == ZapAct.swish ? ensure_tower_bias_act_swr_cls() && ensure_tower_act_swr_cls() : ensure_tower_act_cls()
+    return (acts && (!fuse || ensure_tts_concat_cls()) && ensure_tower_bias_act_cls() && ensure_tower_clamp_cvt_cls() && ensure_tower_post_add_ln_cls()
+        && ensure_tower_rms_cls() && ensure_tower_post_add_plain_cls() && ensure_tts_axpy_cls() && ensure_tower_affine_rows_cls()
+        && ensure_tts_pk_rope_cls() && ensure_tower_gate_span_cls() && ensure_tower_gate_span_row_cls() && ensure_tower_hpad_cls()
+        && ensure_tower_hunpad_cls() && ensure_tts_colpart_sum_cls() && ensure_tts_colreduce_mean_cls() && ensure_tts_pk_row_scale_cls()
+        && ensure_tower_ga_dw_cls() && ensure_tts_pk_rows_cls() && ensure_rail_zero_cls() && pf_ga_ready())
+}
+
+//! the Zapformer's whole chain on the Metal rail stands up, whatever the carrier: both activations' front and stack classes, the
+//! late fusion's, the f16 GEMM's widening where the half tensor GEMM did not compile, and the device mel - the flavor pick's ask
+def private tw_zap_chain_ready() : bool {
+    let hmm = tw_half_ready()
+    return (metal_tower_init() && tw_zap_front_classes(ZapAct.swish, hmm) && tw_zap_front_classes(ZapAct.silu, hmm)
+        && tw_zap_block_classes(ZapAct.swish, true) && tw_zap_block_classes(ZapAct.silu, true) && pf_ga_mel_ready())
+}
+
+//! A Metal image's GEMM records on the seat's rail in seat order (`MtRail.recs`, `tower_zap_recs`) off its pieces without a copy
+//! (`ARCHITECTURE_GPU_TOWER_RAIL_ZAP.md#zap-metal-seat`), and the kq lane's seat a record; kept while the image and its slabs'
+//! buffers stay; false where a piece or a record's row is missing
+def private tw_zap_recs_bind(m : GigaamModel; kq_lane : bool) : bool {
+    let mapped = m.image_map != null
+    let bq8 = tw_dev_buffer(m.dev, m.devplan, TW_FC_Q8_PIECE, mapped)
+    let bkq = kq_lane ? tw_dev_buffer(m.dev, m.devplan, TW_FC_KQ_PIECE, mapped) : null
+    let key = hash_combine64(tw_dev_key(m.dev), hash_combine64(intptr(bq8), intptr(bkq)))
+    return key == g_tw_zap_recs_key || tw_zap_recs_build(m, kq_lane, key, bq8, bkq)
+}
+
+//! the records and seats rebuilt off the image's q8 and kq slab buffers `bq8` / `bkq`, kept under `key`
+[cold_path]
+def private tw_zap_recs_build(m : GigaamModel; kq_lane : bool; key : uint64; bq8, bkq : MetalBuffer?) : bool {
+    g_tw_zap_recs_key = 0ul
+    return false if (kq_lane ? bkq == null : bq8 == null)
+    let q8 = RailBuf(dev = intptr(bq8), bytes = tower_dev_find(m.devplan, TW_FC_Q8_PIECE).bytes)
+    let kq = RailBuf(dev = intptr(bkq), bytes = tower_dev_find(m.devplan, TW_FC_KQ_PIECE).bytes)
+    var inscope recs <- tower_zap_recs(m.zap)
+    var inscope woffs : array<int64>
+    var inscope boffs : array<uint64>
+    var inscope binds : array<TwKqBind>
+    if (kq_lane) {
+        tw_kq_binds_read(binds, m.dev, m.devplan)
+    } else {
+        tw_q8_offs_read(woffs, boffs, m.dev, m.devplan)
+    }
+    let n = long_length(recs)
+    var rl & = g_tw_zap_rl
+    rl.recs |> reserve(n)
+    rl.recs |> resize(n)
+    g_tw_zap_seats |> grow_resize(n)
+    for (rid in range64(n)) {
+        if (!kq_lane) {
+            let i = tw_q8_rg_at(woffs, recs[rid].woff)
+            return false if (i < 0)
+            rl.recs[rid] = MtKqRec(fmt = KqFmt.q8, wq = q8, qoff = boffs[i])
+        } else {
+            let i = tw_kq_bind_at(binds, recs[rid].woff)
+            return false if (i < 0)
+            let b = binds[i]
+            let wq = b.fmt == KqFmt.q8 ? q8 : kq
+            return false if (wq.dev == 0ul)
+            rl.recs[rid] = MtKqRec(fmt = b.fmt, wq = wq, qoff = b.qoff, ws = kq, soff = b.soff, doff = b.doff)
+        }
+        g_tw_zap_seats[rid] = TowerFcSeat(fmt = rl.recs[rid].fmt)
+    }
+    g_tw_zap_recs_key = key
+    return true
+}
+
+//! a plane of `bytes` off the tower's pool into `s`, seated on the rail at `role`
+def private tw_zap_take(var s : MetalBufSet; var rl : MtRail; role : TowerBuf; bytes : int64) : MetalBuffer? {
+    var b = buf_set_take(s, g_tw_pool, uint64(bytes))
+    rail_seat(rl, role, intptr(b), bytes, 0u)
+    return b
+}
+
+//! The Zapformer stacks' planes off the tower's pool into `s`, seated on the rail at the cap rows of `tt` frames and the widest
+//! stack's widths, K and V as f32, the attention's score and statistics planes at the widest head count; answers the rope tables'
+//! plane (`tabs`)
+def private tw_zap_stack_planes(var s : MetalBufSet; var rl : MtRail; zc : TowerZap; tt : int64) : MetalBuffer? {
+    let cap = tower_cap_rows(tt)
+    let w = tower_zap_widths(zc.z)
+    let bx = cap * w.dim * 4l
+    let bp = cap * w.dp * 4l
+    for (role in fixed_array(TowerBuf.x, TowerBuf.xb, TowerBuf.v, TowerBuf.att, TowerBuf.yo, TowerBuf.yd, TowerBuf.hu, TowerBuf.layer_in, TowerBuf.bypass)) {
+        tw_zap_take(s, rl, role, bx)
+    }
+    for (role in fixed_array(TowerBuf.qp, TowerBuf.attp, TowerBuf.kp, TowerBuf.vp)) {
+        tw_zap_take(s, rl, role, bp)
+    }
+    tw_zap_take(s, rl, TowerBuf.xh, (cap + TILE_READ_SLACK) * w.hidden * 2l)
+    tw_zap_take(s, rl, TowerBuf.hg, cap * w.hidden * 4l)
+    tw_zap_take(s, rl, TowerBuf.qkv, cap * w.vg * 4l)
+    tw_zap_take(s, rl, TowerBuf.col_stats, tts_stats_floats(cap, w.dim) * 4l)
+    var heads = 0l
+    for (i in range64(zc.z.n_stack)) {
+        heads = max(heads, zc.z.stacks[i].n_head)
+    }
+    let mp = round_up(tt, 32l)
+    let att = heads * mp * round_up(tt, 64l) * 2l
+    let stat = heads * mp * 8l
+    rl.fa_att = RailBuf(dev = intptr(buf_set_take(s, g_tw_pool, uint64(att))), bytes = att)
+    rl.fa_stat = RailBuf(dev = intptr(buf_set_take(s, g_tw_pool, uint64(stat))), bytes = stat)
+    return tw_zap_take(s, rl, TowerBuf.tabs, cap * w.qd * 4l)
+}
+
+var private g_tw_zap_lang : MetalBuffer?   //! the seat's `lang` plane, resident across encodes (`#zap-lang-plane`)
+var private g_tw_zap_lang_bytes = 0l
+var private g_tw_zap_lang_key = 0ul        //! the image and session slot whose rows the plane holds, 0 for none
+
+//! the `lang` plane released, its rows' key cleared: a weights drop, the tower's shutdown, a plane that grows
+def private tw_zap_lang_release {
+    if (g_tw_zap_lang != null) {
+        metal_release(g_tw_zap_lang)
+        g_tw_zap_lang = null
+    }
+    g_tw_zap_lang_bytes = 0l
+    g_tw_zap_lang_key = 0ul
+}
+
+//! the `lang` plane remade to hold `bytes`, its rows' key cleared; false with none kept where it cannot be made
+[cold_path]
+def private tw_zap_lang_plane(bytes : int64) : bool {
+    tw_zap_lang_release()
+    g_tw_zap_lang = metal_new_buffer(g_dev, uint64(bytes))
+    return false if (g_tw_zap_lang == null)
+    residency_note(g_tw_zap_lang)
+    g_tw_zap_lang_bytes = bytes
+    return true
+}
+
+//! A language-conditioned carrier's session language on the seat's `lang` plane, seated on the rail: the slot's rows filled on
+//! the host where it moved (`zap_lang_ready`), written in place as the state holds them where the plane holds another slot's or
+//! another image's, counted (`tower_zap_lang_count_upload`); false where the plane cannot be made
+[arch(at = "../ARCHITECTURE_GPU_TOWER_RAIL_ZAP.md#zap-lang-plane")]
+def private tw_zap_lang(var rl : MtRail; m : GigaamModel; var st : GigaamState) : bool {
+    let bytes = tower_zap_lang_fill(m, st)
+    return true if (bytes == 0l)
+    return false if (g_tw_zap_lang_bytes < bytes && !tw_zap_lang_plane(bytes))
+    rail_seat(rl, TowerBuf.lang, intptr(g_tw_zap_lang), g_tw_zap_lang_bytes, 0u)
+    let plane = g_tw_zap_lang
+    let key = hash_combine64(tw_dev_key(m.dev), uint64(st.zap.lang_at + 1l))
+    tower_zap_lang_put(m.zap, st.zap, g_tw_zap_lang_key, key) $(off, src, n) {
+        unsafe {
+            memcpy(reinterpret<uint8?>(metal_buffer_contents(plane)) + off, src, n)
+        }
+    }
+    return true
+}
+
+//! the Zapformer encode's gates, each decline counted: the clip on the front's stamps and - past a front stop - on the stacks'
+//! (`tower_zap_shape_ok`); the samples or mel rows it reads; the device and every class its stages dispatch
+def private tw_zap_gate(m : GigaamModel; st : GigaamState; zc : TowerZap; blocks, dev_mel : bool; n_in : int64) : bool {
+    if (!tower_zap_clip_ok(zc, m, st, blocks, dev_mel, TOWER_ZAP_ROWS_UNCAPPED)
+            || (dev_mel && !tw_ga_mel_shape_ok(m, tw_ga_mel_geo(m), n_in, st.n_len))) {
+        return tw_decline(MetalTowerDecline.shape)
+    }
+    if (!metal_tower_init() || !tw_zap_front_classes(zc.z.act, tw_half_ready()) || (blocks && !tw_zap_block_classes(zc.z.act, zc.z.lang.n_slot > 0l))
+            || (dev_mel && !pf_ga_mel_ready())) {
+        return tw_decline(MetalTowerDecline.device)
+    }
+    return true
+}
+
+//! the Metal image's planes the chain reads, seated on the rail without a copy: the f32 plane as the norms, the front's slabs, on the
+//! f16 lane the carrier's halfwords and on the q8 and kq lanes - past a front stop - its GEMM records (`tw_zap_recs_bind`); false
+//! where one is missing
+def private tw_zap_weights(var rl : MtRail; m : GigaamModel; zc : TowerZap; blocks : bool) : bool {
+    let mapped = m.image_map != null
+    let fw = tower_dev_find(m.devplan, TW_ZAP_FRONT16_PIECE)
+    let fn = tower_dev_find(m.devplan, TW_ZAP_FNORM_PIECE)
+    let bfw = tw_dev_buffer(m.dev, m.devplan, TW_ZAP_FRONT16_PIECE, mapped)
+    let bfn = tw_dev_buffer(m.dev, m.devplan, TW_ZAP_FNORM_PIECE, mapped)
+    let bblob = plane_buffer(g_dev, unsafe(reinterpret<void?>(plane_at(m.blob, 0l))), uint64(length(m.blob) * 4l), mapped)
+    let nwh = zc.f16w ? length(m.wblob) * 2l : 0l
+    let bwh = zc.f16w ? plane_buffer(g_dev, unsafe(reinterpret<void?>(plane_at(m.wblob, 0l))), uint64(nwh), mapped) : null
+    if (bfw == null || bfn == null || bblob == null || (zc.f16w && bwh == null) || (blocks && !zc.f16w && !tw_zap_recs_bind(m, zc.kq_lane))) {
+        return false
+    }
+    rail_seat(rl, TowerBuf.norms, intptr(bblob), length(m.blob) * 4l, 0u)
+    rail_seat(rl, TowerBuf.fw16, intptr(bfw), fw.bytes, 0u)
+    rail_seat(rl, TowerBuf.fnorm, intptr(bfn), fn.bytes, 0u)
+    rail_seat(rl, TowerBuf.wb, intptr(bwh), nwh, 0u)
+    return true
+}
+
+//! The Zapformer encode's own planes off the tower's pool: the set its scratch rides, the mel rows, the rope tables (none on a front
+//! stop) and the output rows apart from the set - a whole encode's rows held past it for the head (`tw_rows_keep`)
+struct private TwZapPlanes {
+    bufs : MetalBufSet
+    mel : MetalBuffer?
+    tabs : MetalBuffer?
+    rows : MetalBuffer?
+    rows_bytes : int64
+}
+
+//! the encode's planes over `n_len` mel frames, seated on the rail: the mel rows and the front's stages at the clip's frames
+//! (`tower_zap_front_bytes`), past a front stop the stacks' (`tw_zap_stack_planes`) and the output rows at their cap rows with the
+//! fold's pad row behind; the set reads short where one is missing
+def private tw_zap_planes(var rl : MtRail; zc : TowerZap; n_len : int64; blocks : bool) : TwZapPlanes {
+    let fb = tower_zap_front_bytes(zc, n_len)
+    let tt = tower_zap_front_geom(n_len, zc.n_mel).t3
+    var p = TwZapPlanes(rows_bytes = blocks ? (tower_cap_rows(tt) + 1l) * zc.z.d_model * 4l : fb.rows_out)
+    p.mel = tw_zap_take(p.bufs, rl, TowerBuf.mel, fb.mel)
+    for (role, n in fixed_array(TowerBuf.col, TowerBuf.stage1, TowerBuf.stage2, TowerBuf.stage3, TowerBuf.stage4, TowerBuf.stage5, TowerBuf.feat),
+            fixed_array(fb.col, fb.stage1, fb.stage2, fb.stage3, fb.stage4, fb.stage5, fb.feat)) {
+        tw_zap_take(p.bufs, rl, role, n)
+    }
+    p.tabs = blocks ? tw_zap_stack_planes(p.bufs, rl, zc, tt) : null
+    p.rows = pool_acquire_pinned(g_tw_pool, g_dev, uint64(p.rows_bytes))
+    rail_seat(rl, TowerBuf.rows_out, intptr(p.rows), p.rows_bytes, 0u)
+    p.bufs.short = p.bufs.short || p.rows == null
+    return p
+}
+
+//! the encode's planes back to the pool, the output rows among them unless a hold took them
+def private tw_zap_planes_release(var p : TwZapPlanes) {
+    buf_set_release(p.bufs, g_tw_pool)
+    if (p.rows != null) {
+        pool_release(g_tw_pool, p.rows, uint64(p.rows_bytes))
+        p.rows = null
+    }
+}
+
+//! the stream's rope tables for `tt` frames into `tabs` (`zap_rope_fill`): the cosine rows, then the sine rows
+def private tw_zap_rope(var st : GigaamState; m : GigaamModel; tabs : MetalBuffer?; tt : int64) {
+    tower_zap_rope_put(m.zap, st.zap, tt) $(off, src, n) {
+        unsafe {
+            memcpy(reinterpret<uint8?>(metal_buffer_contents(tabs)) + off, src, n)
+        }
+    }
+}
+
+//! The Zapformer encode on its Metal image (`ARCHITECTURE_GPU_TOWER_RAIL_ZAP.md#zap-metal-seat`) off the device mel of `samples`
+//! (``st.mel`` where null), one command buffer: its rows into ``st.x`` and held on the device for the head; a test's stage stop
+//! lands that stage's rows (`tower_zap_stop_land`) and holds none; answers the rows' count, -1 with the decline counted
+[hot_path, arch(at = "../ARCHITECTURE_GPU_TOWER_RAIL_ZAP.md#zap-metal-seat")]
+def private tw_zap_encode(m : GigaamModel; var st : GigaamState; samples : float const?; n_in : int64) : int64 {
+    return -1l if (!tw_seat_gate(m.dev_backend))
+    tw_rows_drop()
+    let stop = tower_zap_dev_stop()
+    let film = tower_zap_dev_film()
+    let blocks = stop != TowerZapStop.front
+    let zc = tower_zap_of(m, TW_ZAP_KQ_FMTS_PIECE)
+    let n_len = st.n_len
+    let dev_mel = samples != null
+    return -1l if (!tw_zap_gate(m, st, zc, blocks, dev_mel, n_in))
+    var rl & = g_tw_zap_rl
+    rail_begin(rl, rail_lane_of(zc.f16w))
+    rl.hmm = tw_half_ready()
+    let g = tw_ga_mel_geo(m)
+    var bpan = dev_mel ? tw_ga_mel_panel(m, g) : null
+    if (!tw_zap_weights(rl, m, zc, blocks) || (dev_mel && bpan == null) || (blocks && !tw_zap_lang(rl, m, st))) {
+        tw_decline(MetalTowerDecline.memory)
+        return -1l
+    }
+    var p = tw_zap_planes(rl, zc, n_len, blocks)
+    var mr = dev_mel ? tw_ga_mel_take(p.bufs, g, bpan, samples, n_in, n_len) : TwGaMel()
+    if (p.bufs.short) {
+        tw_ga_mel_release(mr)
+        tw_zap_planes_release(p)
+        tw_decline(MetalTowerDecline.memory)
+        return -1l
+    }
+    if (!dev_mel) {
+        unsafe {
+            memcpy(metal_buffer_contents(p.mel), addr(st.mel[0]), n_len * m.n_mel * 4l)
+        }
+    }
+    let tt = tower_zap_front_geom(n_len, m.n_mel).t3
+    if (blocks) {
+        tw_zap_rope(st, m, p.tabs, tt)
+        g_tw_zap_sites |> grow_resize(zc.z.n_stack * int64(RAIL_SITES))
+    }
+    mtl_rail_shot(rl, "gigaam-zap", blocks ? zc.n_layer : 1l, tt) $ {
+        if (dev_mel) {
+            tw_ga_mel_enc(rl.enc, mr, p.mel)
+        }
+        tower_zap_encode(rl, zc, g_tw_zap_seats, g_tw_zap_sites, n_len, false, stop, film)
+    }
+    let land = tower_zap_stop_land(zc.z, stop, film, tt)
+    ensure_length(st.x, land.rows * land.width)
+    rail_tts_take(rl, rail_buf(rl, land.plane), 0l, unsafe(addr(st.x[0])), land.rows * land.width * 4l)
+    tw_ga_mel_release(mr)
+    if (stop == TowerZapStop.none) {
+        tw_rows_keep(p.rows, uint64(p.rows_bytes), tt * m.d_model)
+        tw_count_encode(tt, zc.n_layer, zc.f16w)
+    }
+    tw_zap_planes_release(p)
+    if (dev_mel) {
+        g_tw_ga_mels++
+    }
+    g_tower_convs++
+    return land.rows
+}
+
 //! The GigaAM encode whole as ONE command buffer: off the raw samples the device mel (`samples` non-null), else the uploaded
 //! ``st.mel``, then the conv front and the block loop; -1 with nothing counted where the chain cannot serve.
 [hot_path, arch(at="../ARCHITECTURE_GPU_TOWER.md#tower-encode-chains"), arch(at="../ARCHITECTURE_GPU_TOWER_FC.md#tower-fc-rotary")]
@@ -2683,9 +3071,15 @@ def private metal_gigaam_encode(m : GigaamModel; var st : GigaamState; samples :
 }
 
 var private g_tw_ga_ctcs = 0l                 //!< gigaam CTC heads the device served
+var private g_tw_ga_ctc_handoffs = 0l         //!< ... off the encode's rows the tower held on the device (`metal_tower_enc_rows`)
+var private g_tw_ga_ctc_uploads = 0l          //!< ... off rows uploaded from the host
 
 //! The gigaam CTC heads the device served (`metal_gigaam_ctc`); cells assert deltas.
 def metal_tower_ga_ctcs() : int64 => g_tw_ga_ctcs
+
+//! the gigaam CTC heads the device served, those off the encode's held device rows and those off uploaded rows; cells assert deltas
+def metal_tower_ga_ctc_stats : tuple<heads : int64; handoffs : int64; uploads : int64>
+    => (heads = g_tw_ga_ctcs, handoffs = g_tw_ga_ctc_handoffs, uploads = g_tw_ga_ctc_uploads)
 
 //! the Metal image's CTC head piece; null where the image holds none
 def private tw_ga_ctc_panel(m : GigaamModel) : MetalBuffer? => tw_dev_buffer(m.dev, m.devplan, TW_GA_CTC_PIECE, m.image_map != null)
@@ -2732,7 +3126,8 @@ def private metal_gigaam_ctc(m : GigaamModel; var st : GigaamState; n_frames : i
     let mp = round_up(n_frames, 32l)
     var s = MetalBufSet()
     var brows = metal_tower_enc_rows(st.enc_gen, n_frames * d)
-    if (brows == null) {
+    let handoff = brows != null
+    if (!handoff) {
         brows = buf_set_take(s, g_tw_pool, uint64(mp * d * 4l))
         if (brows != null) {
             upload_rows_padded(brows, unsafe(addr(st.x[0])), n_frames, mp, d)
@@ -2767,6 +3162,11 @@ def private metal_gigaam_ctc(m : GigaamModel; var st : GigaamState; n_frames : i
                 }
             }
             g_tw_ga_ctcs++
+            if (handoff) {
+                g_tw_ga_ctc_handoffs++
+            } else {
+                g_tw_ga_ctc_uploads++
+            }
         }
     }
     let short = s.short
@@ -4515,6 +4915,8 @@ def private tw_weights_drop {
     st2_slab_free(g_tw_conv1_pad)
     st2_slab_free(g_tw_ga_mel_panel)
     tw_rows_drop()
+    g_tw_zap_recs_key = 0ul
+    tw_zap_lang_release()
     tw_vad_release()
 }
 
@@ -4555,6 +4957,7 @@ def dasllama_metal_tower_register {
     register_gigaam_gpu(@@metal_tower_serves, true)
     register_gigaam_gpu_exact(@@metal_gigaam_exact_serves)
     register_gigaam_gpu_encode(@@metal_gigaam_encode)
+    register_gigaam_zap_gpu_encode(@@tw_zap_encode)
     register_gigaam_gpu_ctc(@@metal_gigaam_ctc)
     register_gigaam_flavor(TowerDev.metal, @@metal_gigaam_serves_model, @@metal_gigaam_bake)
     register_audio_tower_flavor(TowerDev.metal, @@metal_audio_tower_serves_model, @@metal_audio_tower_bake)

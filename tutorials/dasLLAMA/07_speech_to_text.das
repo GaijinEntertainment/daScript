@@ -26,8 +26,13 @@ require math
 //   - Gemma-4 E-series GGUF decoder + its Conformer mmproj — the same two-path shape
 //   - Canary-Qwen GGUF decoder + its "CNRY" FastConformer bin — the same two-path shape
 //   - Parakeet-TDT ggml bins (converted from the NVIDIA .nemo) — v2 English, v3 25-language
-//   - GigaAM v3 GGUFs (one file, Russian):
+//   - GigaAM v3 and v4 GGUFs (one file; v3 Russian, v4 Russian and
+//     English):
 //     https://huggingface.co/cstr/gigaam-v3-GGUF
+//     https://huggingface.co/cstr/gigaam-v4-GGUF
+//   - GigaAM-Multilingual-v2 GGUFs (one file, 21 languages, the
+//     session's language or auto):
+//     https://huggingface.co/cstr/gigaam-multilingual-v2-GGUF
 // A prepared .dlim image loads by either route as well — it routes on its baked family tag.
 //
 // Prerequisites: an ASR model file and a 16 kHz mono PCM16 WAV (e.g. whisper.cpp's
@@ -123,7 +128,12 @@ def main {  // nolint:STYLE038 - one linear tutorial walkthrough
         // "auto" asks whisper to detect the spoken language from the first 30 s window
         // (one extra prompt decode, then it sticks); Qwen3-ASR always
         // detects. One-language models take their one code: "en" for
-        // Parakeet v2, "ru" for GigaAM.
+        // Parakeet v2, "ru" for GigaAM v3. GigaAM v4 transcribes Russian and
+        // English and takes no language input: "ru" and "en" are reported
+        // back as asked, "auto" - its default - reports none.
+        // GigaAM-Multilingual-v2 encodes under the language its session names
+        // - one of its listed codes, or "auto", its default, which conditions
+        // on no language and reports none in detected_lang.
         let lang = empty(c.languages) || length(c.languages) > 1 ? "auto" : c.languages[0]
         var s <- create_session(m, lang)
         let text = transcribe(m, s, samples)
@@ -149,9 +159,11 @@ def main {  // nolint:STYLE038 - one linear tutorial walkthrough
         //
         // feed() buffers audio; drain() transcribes every COMPLETE 30 s window and keeps
         // the rest pending; flush() finishes the tail. This is the shape a live audio
-        // source drives (see the dasAudio capture tutorial). Whisper-only — clip-at-once
-        // models say so via a loud panic, per caps().streaming.
-        if (c.timestamps == AsrTimestamps.segment && !empty(c.languages) && length(c.languages) > 1) {
+        // source drives (see the dasAudio capture tutorial). Whisper-only: a
+        // multilingual whisper model is the one whose caps say it translates.
+        // Clip-at-once models (Parakeet, GigaAM, the decoder families) refuse
+        // feed with a loud panic.
+        if (c.translate) {
             var s3 <- create_session(m, "en")
             let half = length(samples) / 2
             var part <- [for (i in range(half)); samples[i]]

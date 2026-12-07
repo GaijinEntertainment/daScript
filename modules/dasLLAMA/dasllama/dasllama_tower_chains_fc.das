@@ -257,18 +257,14 @@ def private tower_fc_gather_kq_member(kq, ks : PlaneU8; recs : array<Q8Region>; 
     }
 }
 
-//! A FastConformer chain's planes for home `home`'s device block off the GEMMs' source form `src` (`tower_dev_write_q8`): the q8
-//! planes or the kq lane's member planes and seats, none on the exact lane
-[cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block"), mint_only(root = true, description = "this mints a FastConformer chain's discrete-home device planes")]
-def tower_fc_bake(fc : TowerFc; offs : array<CanaryLayerOffs>; gseats : array<TowerGemmSeat>; src : TowerSrc; var b : TowerDevBuild; home : string) {
-    assert(!fc.kq_repacked, "a GPU flavor stages its K-quant planes in disk order")
+//! A chain's GEMM planes for home `home`'s device block off the GEMMs' source form `src` (`tower_dev_write_q8`), its GEMM records
+//! `recs` in seat order: on the kq lane the member planes and every record's seat (`gseats` the records' seats, `kq_fmts` the
+//! members), else under `q8` the q8 planes of the records; none on the exact lane
+[cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block"), mint_only(root = true, description = "this mints a chain's GEMM records' discrete-home device planes")]
+def tower_fc_records_bake(recs : array<Q8Region>; gseats : array<TowerGemmSeat>; kq_lane, q8 : bool; kq_fmts : uint; src : TowerSrc;
+                          var b : TowerDevBuild; home : string) {
     var wq, ws : array<uint8>
-    if (fc.kq_lane) {
-        var kq_front : Q8Region[3]
-        if (!fc.rotary) {
-            kq_front = fc_front_records(fc.c3_w, fc.c6_w, fc.pre_w, fc.nch, fc.n_mel, fc.d)
-        }
-        var inscope recs <- fc_kq_records(offs, fc.n_layer, fc.d, fc.ff, kq_front)
+    if (kq_lane) {
         var inscope p <- tower_fc_kq_plan(recs, gseats)
         if (src.q.n > 0l) {
             wq |> reserve_resize(src.q.n)
@@ -281,7 +277,7 @@ def tower_fc_bake(fc : TowerFc; offs : array<CanaryLayerOffs>; gseats : array<To
         }
         tower_dev_put(b, tower_fc_piece(home, "kq.seats"), seats)
         delete seats
-        let fmts = [int64(fc.kq_fmts)]
+        let fmts = [int64(kq_fmts)]
         tower_dev_put(b, tower_fc_kq_fmts_piece(home), fmts)
         for (fmt, qb in keys(p.qbytes), values(p.qbytes)) {
             var kq, ks : array<uint8>
@@ -291,16 +287,10 @@ def tower_fc_bake(fc : TowerFc; offs : array<CanaryLayerOffs>; gseats : array<To
             delete kq
             delete ks
         }
-    } elif (fc.q8) {
-        var front : Q8Region[3]
-        if (!fc.rotary) {   // the rotary family's front convs stay f32 in the blob, uploaded as the f16 slab
-            front = fc_front_records(fc.c3_w, fc.c6_w, fc.pre_w, fc.nch, fc.n_mel, fc.d)
-        }
-        let proj = Q8Region(woff = fc.proj_w, n = fc.d, rows = fc.proj_w >= 0l ? fc.proj_dim : 0l)
-        var inscope regions <- fc_q8_regions(offs, fc.n_layer, fc.d, fc.ff, front, proj)
+    } elif (q8) {
         wq |> reserve_resize(src.q.n)
         ws |> reserve_resize(src.s16.n * 2l)
-        tower_dev_write_q8(src, regions, wq, ws)
+        tower_dev_write_q8(src, recs, wq, ws)
     }
     if (!empty(wq)) {
         tower_dev_put(b, tower_fc_wq_piece(home), wq)
@@ -310,9 +300,30 @@ def tower_fc_bake(fc : TowerFc; offs : array<CanaryLayerOffs>; gseats : array<To
     delete ws
 }
 
-//! the kq lane's record seats off a GPU image's device block (`tower_fc_bake`'s seats piece) into `seats`, each with its member pair
+//! A FastConformer chain's planes for home `home`'s device block off the GEMMs' source form `src` (`tower_fc_records_bake`): the
+//! kq lane's records, or the q8 lane's regions with the projector's, the rotary family's front convs left in the blob
+[cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block"), mint_only(root = true, description = "this mints a FastConformer chain's discrete-home device planes")]
+def tower_fc_bake(fc : TowerFc; offs : array<CanaryLayerOffs>; gseats : array<TowerGemmSeat>; src : TowerSrc; var b : TowerDevBuild; home : string) {
+    assert(!fc.kq_repacked, "a GPU flavor stages its K-quant planes in disk order")
+    var front : Q8Region[3]
+    if (!fc.rotary) {   // the rotary family's front convs stay f32 in the blob, uploaded as the f16 slab
+        front = fc_front_records(fc.c3_w, fc.c6_w, fc.pre_w, fc.nch, fc.n_mel, fc.d)
+    }
+    if (fc.kq_lane) {
+        var inscope recs <- fc_kq_records(offs, fc.n_layer, fc.d, fc.ff, front)
+        tower_fc_records_bake(recs, gseats, true, fc.q8, fc.kq_fmts, src, b, home)
+    } elif (fc.q8) {
+        let proj = Q8Region(woff = fc.proj_w, n = fc.d, rows = fc.proj_w >= 0l ? fc.proj_dim : 0l)
+        var inscope regions <- fc_q8_regions(offs, fc.n_layer, fc.d, fc.ff, front, proj)
+        tower_fc_records_bake(regions, gseats, false, true, 0u, src, b, home)
+    }
+}
+
+//! the kq lane's record seats off a GPU image's device block (`tower_fc_records_bake`'s seats piece) into `seats`, each with its
+//! member pair; `fc` a chain descriptor carrying the lane's flag and members and the image's device block (`kq_lane`, `kq_fmts`,
+//! `dev`, `devplan`)
 [cold_path]
-def tower_fc_dev_seats(fc : TowerFc; home : string; @scratch @exact_size var seats : array<TowerFcSeat>) {
+def tower_fc_dev_seats(fc : auto(F); home : string; @scratch @exact_size var seats : array<TowerFcSeat>) {
     seats |> clear()
     return if (!fc.kq_lane)
     let sp = tower_dev_find(fc.devplan, tower_fc_piece(home, "kq.seats"))
@@ -369,14 +380,27 @@ def tower_ga_front16(m : GigaamModel; rows : PlaneF) : array<uint16> {
 }
 
 //! GigaAM's front for `home`'s device block: the two convs' f16 slab (`tower_ga_front16`, off `rows` where the plane skips
-//! them), then the mel's twiddles and window
+//! them), then the mel's twiddles and window (`tower_ga_twin_bake`)
 [cold_path, mint_only(description = "this converts GigaAM's front convs and mel tables into a discrete home's device block")]
 def tower_ga_front_bake(m : GigaamModel; rows : PlaneF; var b : TowerDevBuild; home : string) : bool {
-    let n_bins = m.n_fft / 2l + 1l
-    let ntw = m.n_fft * 2l * n_bins
-    return false if (long_length(m.tabs.twiddles) < ntw || length(m.window) < m.n_fft || length(m.filters) < m.n_mel * n_bins)
+    return false if (!tower_ga_mel_tables_held(m))
     var inscope slab16 <- tower_ga_front16(m, rows)
     tower_dev_put(b, tower_front16_piece(home, "fc"), unsafe(addr<uint8 const?>(slab16[0])), long_length(slab16) * 2l)
+    return tower_ga_twin_bake(m, b, home)
+}
+
+//! the model holds the device mel's tables: the DFT twiddles, the window and the filterbank
+def private tower_ga_mel_tables_held(m : GigaamModel) : bool {
+    let n_bins = m.n_fft / 2l + 1l
+    return long_length(m.tabs.twiddles) >= m.n_fft * 2l * n_bins && length(m.window) >= m.n_fft && length(m.filters) >= m.n_mel * n_bins
+}
+
+//! GigaAM's device-mel twin piece for `home`'s device block, either encoder's: the DFT twiddles, the window behind them
+//! (`tower_ga_mel_woff`); false where the model holds no mel tables
+[cold_path, mint_only(description = "this converts GigaAM's mel tables into a discrete home's device block")]
+def tower_ga_twin_bake(m : GigaamModel; var b : TowerDevBuild; home : string) : bool {
+    return false if (!tower_ga_mel_tables_held(m))
+    let ntw = m.n_fft * 2l * (m.n_fft / 2l + 1l)
     var inscope twin : array<float>
     twin |> reserve(ntw + m.n_fft)
     for (i in range64(ntw)) {
@@ -444,7 +468,7 @@ def tower_fc_rec(rl : auto(R); fc : TowerFc; offs : array<CanaryLayerOffs>; seat
 }
 
 //! the site's planes bound to kq record `rid`'s seat: its member's pair and format, or the q8 planes
-def private tower_fc_bind_seat(var rl : auto(R); site : RailSite; s : TowerFcSeat) {
+def tower_fc_bind_seat(var rl : auto(R); site : RailSite; s : TowerFcSeat) {
     let i = int(site)
     rl.binds[i].fmt = s.fmt
     rl.binds[i].wq = s.member < 0 ? TowerBuf.wq : TOWER_KQ_Q[s.member]
@@ -548,7 +572,7 @@ def private tower_fc_rot_attn(var rl : auto(R); fc : TowerFc; seats : array<Towe
     _::rail_pt(rl, RailProfRole.gemm_q)
     tower_fc_mm(rl, fc, seats, RailSite.d, rb + FC_REC_K, TowerBuf.xb, TowerBuf.k, d, d, npos, lo.k_w)
     _::rail_pt(rl, RailProfRole.gemm_k)
-    tower_attn_padded(rl, TowerBuf.q, TowerBuf.k, TowerBuf.v, d, npos, fc.n_head, hs, tower_fc_hsp(hs), lo.q_b, lo.k_b, lo.v_b, 0l, 0l, 0l, false)
+    tower_attn_padded(rl, TowerBuf.q, TowerBuf.k, TowerBuf.v, d, npos, fc.n_head, hs, tower_fc_hsp(hs), lo.q_b, lo.k_b, lo.v_b, 0l, 0l, 0l, d, false)
 }
 
 //! the conv module's depthwise conv `hu` -> `yd`: GigaAM's biased taps then LayerNorm and SiLU, else the centered conv with folded BatchNorm and silu
@@ -851,9 +875,10 @@ def tower_fc_front_binds(var rl : auto(R)) {
     rail_bind_f16(rl, fixed_array(RailSite.front1, RailSite.front2, RailSite.front3), TowerBuf.feat16)
 }
 
-//! GigaAM's device mel off the samples in `planes` (`#gigaam-log-mel`): the window into `frames`, the power spectrum into `spec`, the log rows into `mel`
+//! GigaAM's device mel off the samples in `planes` (`#gigaam-log-mel`): the window into `frames`, the power spectrum into `spec`, the
+//! log rows into `mel`; `m` the model or either encoder's chain descriptor (its `n_fft`, `hop`, `n_mel`)
 [arch(at = "../ARCHITECTURE_GPU_TOWER_RAIL.md#fc-chains")]
-def tower_ga_mel(var rl : auto(R); m : GigaamModel; n_len : int64) {
+def tower_ga_mel(var rl : auto(R); m : auto(M); n_len : int64) {
     let n_bins = m.n_fft / 2l + 1l
     var pc_fw = GkFrameWindowArgs(n_fft = uint(m.n_fft), hop = uint(m.hop), frames = uint(n_len), rows = uint(n_len), woff = uint(tower_ga_mel_woff(m.n_fft)))
     _::enc_tower_ga_frames_cls(rl, fixed_array(TowerBuf.planes, TowerBuf.twiddle, TowerBuf.frames), pc_fw, (n_len * m.n_fft + 255l) / 256l)

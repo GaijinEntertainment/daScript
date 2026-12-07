@@ -1,11 +1,11 @@
 # dasLLAMA Architecture - the tower rail the discrete homes' chains dispatch through
 
-Companion to `ARCHITECTURE_GPU_TOWER.md`; a section is cited by its anchor. This document carries the rail a tower chain
-body runs on when the Vulkan and the CUDA home serve it from one text: the plane roles, the rail records and their GEMM
-site table, the stamp overload each dispatch lens generates over a rail, the primitives a chain cannot spell through a
-stamp alone, the audio seats' install by home (`#rail-audio-installs`), and the family chains on the rail - the spectral
-fronts, gemma4a, qwen3a's front and the VAD (`#g4a-chains`), the FastConformer trio and its decoders (`#fc-chains`), the
-whisper class (`#whisper-chains`) and the whisper decoder (`#whisper-decoder`).
+Companion to `ARCHITECTURE_GPU_TOWER.md`; a section is cited by its anchor. This document carries the rail a tower chain body runs
+on when the Vulkan and the CUDA home serve it from one text: the plane roles, the rail records and their GEMM site table, the
+stamp overload each dispatch lens generates over a rail, the primitives a chain cannot spell through a stamp alone, the audio
+seats' install by home (`#rail-audio-installs`), and the family chains on the rail - the spectral fronts, gemma4a, qwen3a's
+front and the VAD (`#g4a-chains`), the FastConformer trio and its decoders (`#fc-chains`), the whisper class
+(`#whisper-chains`) and the whisper decoder (`#whisper-decoder`); GigaAM's Zapformer is `ARCHITECTURE_GPU_TOWER_RAIL_ZAP.md`.
 
 ### The tower rail {#tower-rail}
 
@@ -71,25 +71,25 @@ the rail type, in `dasllama_tower_chains`. A generic resolves calls in its own m
 re-exports the Vulkan home's rail module (optional, the home may be absent), and each call the CUDA home overloads is
 `_::name(rl, ...)`, resolved where the CUDA home instantiates the body for `CutRail`, so no chain module nor the TTS driver pulls CUDA in.
 
-The Metal home has a rail too (`MtRail`, `[metal_rail_dispatch]`) for the chains it takes from the shared text - the TTS
-driver's - with the same four generated names a stamp (`ARCHITECTURE_GPU_TOWER.md#tower-tts-chain`).
+The Metal home's rail (`MtRail`, `[metal_rail_dispatch]`, the same four generated names a stamp) carries the TTS driver's chain
+(`ARCHITECTURE_GPU_TOWER.md#tower-tts-chain`) and the Zapformer's (`ARCHITECTURE_GPU_TOWER_RAIL_ZAP.md#zap-metal-seat`).
 
 ### The plane roles and the site table {#rail-sites}
 
-`TowerBuf` holds every plane a tower chain on either home binds, named by what the plane holds
-rather than by the family that first bound it, so one role serves every chain where its plane plays
-the same part: `planes` is a stem's input - the canvas's pixels, a front's samples or mel rows, the
-VAD's chunks; `col` a stem's or a front stage's im2col rows; `rows_out` an encoder's output rows - the
-stem's rows the blocks read, a front's, the rows a decoder reads; `tail_out`, `tail_proj`, `tail_hid`
-and `tail_gate` a projector tail's planes; `hg` an FFN's hidden rows. Beside the block, attention,
-stem and weight roles stand the fronts' stages (`spec`, `frames`, `mel`, `stage1` to `stage5`, `feat`,
-`feat16`, and the `fw16`, `fnorm`, `twiddle` and `filters` slabs), the rel-position tables and
-canary's rel plane (`rel_*`), gigaam's halfword `taps`, the kq lane's member planes (`kq_q0` to
-`kq_q3` with their scales, a pair a K-quant member of the carrier), the VAD's gates, state and
-probabilities, the whisper decoder's caches and partials (`kc`, `vc`, `kxr`, `vxr`, `cq`, `pms`,
-`py`, `dec_in`), the encoder rows' feeds and projection (`enc_h`, `enc_q`, `enc_s`, `enc_proj`), the
-transducer's weights and state, and a head's weights, logits and picks. The plane table is
-`TOWER_BUFS` wide, the enum's length, so a role the enum gains widens it.
+`TowerBuf` holds every plane a tower chain on either home binds, named by what the plane holds rather than by the
+family that first bound it, so one role serves every chain where its plane plays the same part: `planes` is a
+stem's input - the canvas's pixels, a front's samples or mel rows, the VAD's chunks; `col` a stem's or a front
+stage's im2col rows; `rows_out` an encoder's output rows - the stem's rows the blocks read, a front's, the rows a
+decoder reads; `tail_out`, `tail_proj`, `tail_hid` and `tail_gate` a projector tail's planes; `hg` an FFN's hidden
+rows. Beside the block, attention, stem and weight roles stand the fronts' stages (`spec`, `frames`, `mel`,
+`stage1` to `stage5`, `feat`, `feat16`, and the `fw16`, `fnorm`, `twiddle` and `filters` slabs), the rel-position
+tables and canary's rel plane (`rel_*`), gigaam's halfword `taps`, the kq lane's member planes (`kq_q0` to `kq_q3`
+with their scales, a pair a K-quant member of the carrier), the VAD's gates, state and probabilities, the whisper
+decoder's caches and partials (`kc`, `vc`, `kxr`, `vxr`, `cq`, `pms`, `py`, `dec_in`), the encoder rows' feeds and
+projection (`enc_h`, `enc_q`, `enc_s`, `enc_proj`), the transducer's weights and state, a head's weights, logits
+and picks, the Zapformer's rows - a layer's input kept for its closing mix (`layer_in`), a stack's bypass
+(`bypass`), the session language's embedding and FiLM rows (`lang`) - and a column mean's partials and means
+(`col_stats`). The plane table is `TOWER_BUFS` wide, the enum's length, so a role the enum gains widens it.
 
 A rail carries one schedule plane, `meta`. Every record a chain dispatches - a block site's GEMM, a
 front stage's, the cross site's, a GEMV - sits in it at the offset the seat's walk gave it
@@ -100,15 +100,15 @@ the start, its records viewed out of the plane one at a time.
 
 `RailSite` names the GEMM sites: the block sites (`d`, `ff`, `qkv`, and `fc2`, whose pick may split k over the `sk` planes), the conv
 module's `d2`, the rel table's projection `rel`, a projector tail's `tail1` and `tail2`, the stem's `conv2`, a front's `front1` to
-`front3`, a decoder's `cross` over the encoder rows, and the q8 GEMV records' `gemv`. Each home's rail holds a pick a site - `sites :
-VtTile[RAIL_SITES]` on Vulkan (the mul_mm variant or the cm2 token column, and the k split), `sites : CutPick[RAIL_SITES]` on CUDA -
-and every rail holds a `RailSiteBind` a site (`binds`): the planes the site's GEMM binds by role (the weight quants and scales, the
-schedule and its `meta_off`, the f16 feed `xh`, the Q8_0 feed `xq` and `xs`) and the weight format its tile decodes (`fmt`). A seat's
-rail begin puts every site on the block sites' planes and the q8 format (`rail_binds_reset`); the seat then picks the sites its chain
-dispatches and binds a site whose planes differ - a front's GEMM over its own feed, the cross site over the encoder rows' feed, a kq
-site over its member's planes. The tile (`rail_mm_kq`) reads both: the site's pick decoding the bound format, over the bound planes,
-at record `rid`'s map; a lane whose format differs record to record (gigaam's kq lane) binds the site again before the record. The
-site's split, rows and workgroups and the split's reduce read the pick of the site named.
+`front3`, a decoder's `cross` over the encoder rows, the q8 GEMV records' `gemv`, and a Zapformer stack's [q | k] GEMM `qk` and closing
+projection `unfold`. Each home's rail holds a pick a site - `sites : VtTile[RAIL_SITES]` on Vulkan (the mul_mm variant or the cm2 token
+column, and the k split), `sites : CutPick[RAIL_SITES]` on CUDA - and every rail holds a `RailSiteBind` a site (`binds`): the planes the
+site's GEMM binds by role (the weight quants and scales, the schedule and its `meta_off`, the f16 feed `xh`, the Q8_0 feed `xq` and `xs`)
+and the weight format its tile decodes (`fmt`). A seat's rail begin puts every site on the block sites' planes and the q8 format
+(`rail_binds_reset`); the seat then picks the sites its chain dispatches and binds a site whose planes differ - a front's GEMM over its own
+feed, the cross site over the encoder rows' feed, a kq site over its member's planes. The tile (`rail_mm_kq`) reads both: the site's pick
+decoding the bound format, over the bound planes, at record `rid`'s map; a lane whose format differs record to record (gigaam's kq lane)
+binds the site again before the record. The site's split, rows and workgroups and the split's reduce read the pick of the site named.
 
 ### The GEMM, GEMV, copy and zero primitives {#rail-primitives}
 

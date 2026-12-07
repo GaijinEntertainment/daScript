@@ -7,12 +7,12 @@ asymmetries a stamp family ledgers - stays in `ARCHITECTURE_GPU.md#gpu-backends`
 
 ### The allowed asymmetries between the backends {#gpu-asymmetries}
 
-**This list is closed; a new asymmetry lands with its entry here** - one of the CUDA home alone (the int8 MMQ
-prefill, the FP4 expert rung, the nv4 nibble decode, the MMQ pin and the N-row form knees) in `ARCHITECTURE_GPU_ASYMMETRIES_CUDA.md#cuda-asymmetries`:
+**This list is closed; a new asymmetry lands with its entry here** - one of the CUDA home alone (the int8 MMQ prefill, the FP4 expert rung, the nv4 nibble decode, the MMQ pin and the N-row form knees) in `ARCHITECTURE_GPU_ASYMMETRIES_CUDA.md#cuda-asymmetries`:
 
 - **The chunked deltanet scan is the discrete homes' alone** (`dn_scan_chunk_cls`, `DASLLAMA_DN_CHUNK`: the window's recurrent state advanced once a sixteen-token chunk on the cooperative tiles). Metal's window walks a token at a time over half rows (`#prefill-dn-scan` in `ARCHITECTURE_GPU_PREFILL_WINDOW.md`): a chunked body on the 8 x 8 simdgroup matrices - correct to 1e-7 of the sequential rule - raced 1.64 ms a layer against the walk's 0.97 at the 35B's 2048-row window and read pp512 4% and pp2048 5% under it on Qwen3.5-35B-A3B; a chunk's fixed cost (seven barriers, the gates, the o rows) alone is 0.4 ms.
 - **The block-rounds ask is the discrete homes' alone** (`set_gpu_resident_block_rounds`, `ARCHITECTURE_GPU_VULKAN_NROW.md#nrow-verify-command`): the shared resident driver sizes a head trunk's verify by it, where Metal's verify prepares `MTP_MAX_ROWS` on every trunk (`metal_mtp_verify_rows_cap`) and has nothing to ask.
 - **`metal_tower_mel_encodes` is Metal's mel counter, a function of its own**: it rises once a mel the device mel seat served (`register_whisper_mel_gpu`), the qwen3a mel and the chat towers' chunked mel alike. Vulkan counts the same seat as the `mels` field of `vulkan_tower_stats()`, where Metal's `metal_tower_stats()` carries no mel field. The caller outside the backend is `test_log_mel_chunks_gpu` (`tests/test_audio.das`).
+- **The Zapformer's attention reads f32 K and V panels on Metal, halves on the discrete homes** (`rail_fa_kv32`): Metal's rail attention is its tower trio over f32 panels, where the discrete homes' flash tile reads K and V as halves, so the shared chain body pads K and V straight to f32 on Metal (`tower_attn_pad_kv`) and stages no halfword panel there (`ARCHITECTURE_GPU_TOWER_RAIL_ZAP.md#zap-metal-seat`).
 - **The streaming lane mint and the trimmed lane are Vulkan-only** (`vulkan_mint_begin` / `vulkan_mint_end`): the Vulkan lane carries a device twin the GPU
   walk collects, so its mint streams the walk's entries into the save and drops the planar families the arena holds
   whole; the Metal flavor bakes device-form blobs the CPU planes convert into, with no walk to collect from and no

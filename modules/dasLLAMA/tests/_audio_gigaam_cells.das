@@ -67,10 +67,10 @@ def ga_leg(m : GigaamModel; samples : array<float>; scale : float = 1.0) : GaLeg
 
 //! the device rows' bar: within ``GA_TWIN_BAR`` of the CPU rows' largest magnitude, the poisoned expected element that
 //! magnitude off
-def private ga_bar() : Bar => Bar(kind = BarKind.rel_of_max, rel = GA_TWIN_BAR, poison = 1.0, poison_of_max = true)
+def ga_bar(rel : float = GA_TWIN_BAR) : Bar => Bar(kind = BarKind.rel_of_max, rel = rel, poison = 1.0, poison_of_max = true)
 
-//! each element's bar: ``GA_TWIN_BAR`` of its own frame's largest magnitude in `want`, frames `d` wide
-def private ga_frame_bars(want : array<float>; d : int64) : array<float> {
+//! each element's bar: `rel` of its own frame's largest magnitude in `want`, frames `d` wide
+def private ga_frame_bars(want : array<float>; d : int64; rel : float) : array<float> {
     var bars : array<float>
     bars |> reserve(length(want))
     for (f in range64(long_length(want) / d)) {
@@ -79,7 +79,7 @@ def private ga_frame_bars(want : array<float>; d : int64) : array<float> {
             peak = max(peak, abs(want[i]))
         }
         for (_ in range64(d)) {
-            bars |> push(GA_TWIN_BAR * peak)
+            bars |> push(rel * peak)
         }
     }
     return <- bars
@@ -87,9 +87,9 @@ def private ga_frame_bars(want : array<float>; d : int64) : array<float> {
 
 //! the device rows against the CPU's at the twin bar twice: over the rows' largest magnitude, and frame by frame over each frame's
 //! own, so a quiet frame's error cannot hide under a loud frame's scale
-def private ga_check_rows(t : T?; tag : string; got, want : array<float>; d : int64) {
-    check_rows(t, tag, got, want, ga_bar(), int(d))
-    var inscope bars <- ga_frame_bars(want, d)
+def ga_check_rows(t : T?; tag : string; got, want : array<float>; d : int64; rel : float = GA_TWIN_BAR) {
+    check_rows(t, tag, got, want, ga_bar(rel), int(d))
+    var inscope bars <- ga_frame_bars(want, d, rel)
     check(t, "{tag}, per frame", got, want, Bar(kind = BarKind.per_element, poison = 1.0, poison_of_max = true), Shape(row_width = int(d)), bars)
 }
 
@@ -273,7 +273,7 @@ def ga_kept_at(k : GaKept; key : string) : int {
 }
 
 //! every leg of `keys` kept, each miss a failure naming it
-def private ga_all_kept(t : T?; k : GaKept; keys : array<string>) : bool {
+def ga_all_kept(t : T?; k : GaKept; keys : array<string>) : bool {
     var all = true
     for (key in keys) {
         let kept = ga_kept_at(k, key) >= 0
@@ -667,17 +667,22 @@ def ga_metal_kq_legs(t : T?; m : GigaamModel; var k : GaKept) {
     }
 }
 
-//! the greedy picks of a kq-lane decode no two chains need agree on: both picks hold under half the token mass
-let private KQ_TIE_P = 0.5
+//! how far apart two chains' differing picks' token masses may sit, and how far past one their sum, at a near tie
+let private KQ_TIE_MARGIN = 0.05
 
-//! where `b`'s ids part from `a`'s: at a pick both hold under KQ_TIE_P (`ties`), or elsewhere - a count past the shorter stream
-//! counted there too (`firm`)
+//! the greedy picks of a kq-lane decode no two chains need agree on: masses `pa` and `pb` that one distribution's two leaders
+//! could hold - within KQ_TIE_MARGIN of each other, their sum no more than it past the whole; a pick is its row's largest
+//! mass, so two small ones are a flat row's
+def private ga_near_tie(pa, pb : float) : bool => abs(pa - pb) < KQ_TIE_MARGIN && pa + pb < 1.0 + KQ_TIE_MARGIN
+
+//! where `b`'s ids part from `a`'s: at a near tie (`ties`), or elsewhere - a count past the shorter stream counted there
+//! too (`firm`)
 def private ga_ids_apart(a, b : GaLeg) : tuple<ties : int; firm : int> {
     var ties = 0
     var firm = abs(length(a.ids) - length(b.ids))
     for (i in range(min(length(a.ids), length(b.ids)))) {
         continue if (a.ids[i] == b.ids[i])
-        if (a.ps[i] < KQ_TIE_P && b.ps[i] < KQ_TIE_P) {
+        if (ga_near_tie(a.ps[i], b.ps[i])) {
             ties++
         } else {
             firm++
@@ -694,7 +699,11 @@ def private ga_kq_held(t : T?; tag, home : string; n_layer : int64; ex, cpu, dev
     t |> success(all_finite(cpu.ps) && all_finite(dev.ps) && all_finite(bad.ps), "{tag}: every pick's token mass is finite, so a NaN is no firm part")
     let apart = ga_ids_apart(cpu, dev)
     to_log(LOG_INFO, "test_audio: {tag}: ids apart from the CPU kq chain's - {apart.ties} at a near tie, {apart.firm} elsewhere\n")
-    t |> equal(apart.firm, 0, "{tag}: the token ids are the CPU kq chain's but where both picks hold under {KQ_TIE_P} of the token mass ({apart.ties} such)")
+    for (i in range(min(length(cpu.ids), length(dev.ids)))) {
+        continue if (cpu.ids[i] == dev.ids[i])
+        to_log(LOG_INFO, "test_audio: {tag}: pick {i} parts - the CPU kq chain's {cpu.ids[i]} at {cpu.ps[i]}, {home}'s {dev.ids[i]} at {dev.ps[i]}\n")
+    }
+    t |> equal(apart.firm, 0, "{tag}: the token ids are the CPU kq chain's but where the two picks' token masses sit within {KQ_TIE_MARGIN} of each other and their sum no more than it past 1 ({apart.ties} such)")
     t |> success(ga_ids_apart(cpu, bad).firm > 0, "{tag}: the control - the poisoned carrier's ids part from the CPU kq chain's at a firm pick")
     to_log(LOG_INFO, "test_audio: {tag} cpu: {cpu.text}\n")
     to_log(LOG_INFO, "test_audio: {tag} gpu: {dev.text}\n")

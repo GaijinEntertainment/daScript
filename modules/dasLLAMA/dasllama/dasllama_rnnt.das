@@ -58,6 +58,7 @@ struct RnntNet {
     prof_pick : string = "rnnt.dec.pick"     //!< the bucket of a row's pick
     prof_joint : string = "rnnt.dec.joint"   //!< the bucket of a blank step's joint
     dev_only : bool                //!< a GPU-flavored image's net: the CPU never runs it, so a device decline panics
+    host_only : bool               //!< a net no device decode seat serves: the CPU loop decodes it on every box
     baked : bool                   //!< the image's form (`rnnt_bake`): the halves in `wh` / `jw`, and at `embed` one f32 slab in `rnnt_dev_layout`'s order - the f32 weight offsets name nothing
     wh : PlaneU16 = PlaneU16()     //!< ... the stack's weights as halves, the layout of `RnntState.wh`
     jw : PlaneU16 = PlaneU16()     //!< ... the joint net's columns as halves, the layout of `RnntState.joint_wt`
@@ -556,7 +557,7 @@ def rnnt_decode(net : RnntNet; var s : RnntState; enc : RnntEnc; x : array<float
                 @scratch var toks : array<RnntToken>; project : block<(var encp : array<float>) : void>) {
     toks |> clear()
     var projected = false
-    if (g_rnnt_gpu_set && !g_rnnt_seat_refuses) {
+    if (g_rnnt_gpu_set && !g_rnnt_seat_refuses && !net.host_only) {
         if (!invoke(g_rnnt_gpu_projects, enc)) {
             invoke(project, encp)
             projected = true

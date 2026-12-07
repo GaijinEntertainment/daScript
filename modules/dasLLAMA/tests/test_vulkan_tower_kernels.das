@@ -8,6 +8,8 @@ require math   // nolint:STYLE030,LINT019 — used only inside the vulkan static
 require daslib/f16_cvt   // nolint:STYLE030,LINT019 — used only inside the vulkan static_if arms; the no-vulkan lane sees it unused
 require dasllama/dasllama_plane   // nolint:STYLE030,LINT019 — the same
 require dasllama/dasllama_tower   // nolint:STYLE030,LINT019 — the same
+require dasllama/dasllama_tower_chains   // nolint:STYLE030,LINT019 - tower_attn_padded: the padded route on the rail, inside the vulkan arm alone
+require dasllama/dasllama_tower_rail   // nolint:STYLE030,LINT019 - TOWER_NO_BIAS, inside the vulkan arm alone
 require dasllama/dasllama_common
 require dasllama/dasllama_gpu_kernels_common   // nolint:STYLE030,LINT019 — NMT_NO_TOKEN: the q8 embed cell's no-token id, inside the vulkan arm alone
 require dasllama/dasllama_convert   // nolint:STYLE030,LINT019 — the same
@@ -38,7 +40,8 @@ require _discrete_cells   // nolint:STYLE030,LINT019 — the case bodies the CUD
 //! `DASLLAMA_VK_ALT_STAMPS` pin): the bidirectional flash tiles, the tower row classes, the Conformer and
 //! FastConformer classes, the biased-block classes and their f16-feed stamps, the whisper decoder's
 //! classes, the padded attention route, the window classes, the audio fronts' data movers and
-//! spectral classes, and canary's rel-plane attention.
+//! spectral classes, canary's rel-plane attention, and the Zapformer's front convs, strided gates,
+//! shifted Swish stamps and conv-module mean row.
 
 let private TOWER_NHEADS = 4
 let private TOWER_ROWS = 77       //! one whole 64-row tile and a 13-row partial: the tail mask past kvlen runs on the last K step of both arms
@@ -569,6 +572,80 @@ def test_vkt_tower_dw2d(t0 : T?) {
     }
 }
 
+[test(description = "The Zapformer front's two im2col stamps - stride 1 with two zero rows above the time axis over the mel, stride 2 with the mel axis unpadded over a padded pixel stride whose pad channels hold poison - land im2col_k3's columns as exact halves with zero pads, the idle lanes untouched, and the columns with the time pad moved land elsewhere")]
+def test_vkt_zap_im2col(t0 : T?) {
+    t0 |> run("the Zapformer im2col stamps == im2col_k3 at ZAP_K1 and ZAP_K2") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            return if (!vk_up(t) || !stamps_built(t, ensure_tower_im2col_zk1_cls() && ensure_tower_im2col_zk2_cls(), "tower_im2col_zk1_cls, tower_im2col_zk2_cls"))
+            with_cell_planes() $(var cp : CellPlanes) {
+                zap_im2col_case(t, cp)
+            }
+        } else {
+            t |> skip("dasVulkan not present")
+        }
+    }
+}
+
+[test(description = "The Zapformer ConvNeXt's causal depthwise 3x3 over channel-major taps matches dw_conv3_rows at ZAP_K1 at the approx bar with a poisoned row past the image never read and the idle lanes untouched, and the centered conv of the same shape lands elsewhere")]
+def test_vkt_zap_dw2d(t0 : T?) {
+    t0 |> run("the Zapformer causal depthwise conv2d == dw_conv3_rows at ZAP_K1") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            return if (!vk_up(t) || !stamps_built(t, ensure_tower_dw_conv_zk1_cls(), "tower_dw_conv_zk1_cls"))
+            with_cell_planes() $(var cp : CellPlanes) {
+                zap_dw2d_case(t, cp)
+            }
+        } else {
+            t |> skip("dasVulkan not present")
+        }
+    }
+}
+
+[test(description = "The strided sigmoid gates match sigmoid_gate_rows at the approx bar: the value gate inside one plane, the output gate in place over a second plane, and the conv module's gate with a row added; the reference at another gate column, or without the row, lands elsewhere")]
+def test_vkt_gate_span(t0 : T?) {
+    t0 |> run("the strided gate stamps == sigmoid_gate_rows") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            return if (!vk_up(t) || !stamps_built(t, ensure_tower_gate_span_cls() && ensure_tower_gate_span_row_cls(), "tower_gate_span_cls, tower_gate_span_row_cls"))
+            with_cell_planes() $(var cp : CellPlanes) {
+                gate_span_case(t, cp)
+            }
+        } else {
+            t |> skip("dasVulkan not present")
+        }
+    }
+}
+
+[test(description = "The shifted Swish stamps - the bias row then SwishR, then SwishL, and SwishR alone - match shifted_swish4_batch at the approx bar with the elements past the rows untouched; the other Swish, and the SiLU the activation code names, land elsewhere")]
+def test_vkt_swish_act(t0 : T?) {
+    t0 |> run("the shifted Swish stamps == shifted_swish4_batch") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            return if (!vk_up(t) || !stamps_built(t, ensure_tower_bias_act_swr_cls() && ensure_tower_bias_act_swl_cls() && ensure_tower_act_swr_cls(),
+                "tower_bias_act_swr_cls, tower_bias_act_swl_cls, tower_act_swr_cls"))
+            with_cell_planes() $(var cp : CellPlanes) {
+                swish_act_case(t, cp)
+            }
+        } else {
+            t |> skip("dasVulkan not present")
+        }
+    }
+}
+
+[test(description = "The Zapformer conv module's mean row on the device (column partials, their mean, the weight row) matches col_mean_rows with its weight over 300 rows, and the gate with that row matches the CPU conv module's at the approx bar; the rows over the unweighted mean land elsewhere")]
+def test_vkt_zap_conv_mean(t0 : T?) {
+    t0 |> run("the conv module's mean row and gate == col_mean_rows, add_bias_rows_at, sigmoid_gate_rows") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            return if (!vk_up(t))
+            let built = (ensure_tts_colpart_sum_cls() && ensure_tts_colreduce_mean_cls() && ensure_tts_pk_row_scale_cls()
+                && ensure_tower_gate_span_row_cls())
+            return if (!stamps_built(t, built, "tts_colpart_sum_cls, tts_colreduce_mean_cls, tts_pk_row_scale_cls, tower_gate_span_row_cls"))
+            with_cell_planes() $(var cp : CellPlanes) {
+                zap_conv_mean_case(t, cp)
+            }
+        } else {
+            t |> skip("dasVulkan not present")
+        }
+    }
+}
+
 let private LN_HS = 72   //! the SigLIP head width: off the flash tiles' 64 / 128, so the restride pads it to 128
 let private LN_HSP = 128
 
@@ -952,6 +1029,74 @@ def test_vkt_tower_padded_attn(t0 : T?) {
                 // the bar: `approx`'s 2e-3 covers the tile's f16 staging of the padded Q panel and of the softmax rows (P) that the
                 // f32 oracle keeps in f32, and the coopmat's reassociated sums; K and V are rounded to f16 on both sides
                 check_rows(t, "the padded route over {PAT_HEADS} heads of {LN_HS} vs attention_bidir", att_dev, att_ref, BAR_APPROX, dc, LN_HS)
+            }
+        } else {
+            t |> skip("dasVulkan not present")
+        }
+    }
+}
+
+let private VS_HS = 32      //! the v-stride route's head width: GigaAM-v4's, padded to the flash tile's 64
+let private VS_HSP = 64
+let private VS_HEADS = 4
+
+//! `tower_attn_padded` on a rail over q and k packed in one [rows][2 dq] plane (k at dq) and v in its own [rows][dq] plane - its
+//! own stride - against `attention_bidir`; the control the attention over v read at the q / k plane's stride
+[test(description = "The padded attention route on the rail reads q and k from one plane at its stride and v from another at its own, matching attention_bidir at the approx bar over four 32-wide heads padded to 64; v read at the q / k stride lands elsewhere"), arch(at = "../ARCHITECTURE_GPU_TOWER_VULKAN.md#vk-tower-routes")]
+def test_vkt_tower_attn_padded_vstride(t0 : T?) {
+    t0 |> run("tower_attn_padded with v at its own stride == attention_bidir") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            return if (!vk_up(t))
+            let khr = !cm2_fa_on()
+            if (!vkt_fa_arm_on(khr)) {
+                t |> skip("the device has neither the cm2 flash trio nor KHR cooperative matrices at subgroup 32: no flash tile builds")
+                return
+            }
+            let built = (fa_stamp_ensure(khr, int64(VS_HSP), false, false, false, false, true) && ensure_tower_hpad_cls() && ensure_tower_hpad16_cls()
+                && ensure_tower_hunpad_cls())
+            return if (!stamps_built(t, built, "the padded route's classes"))
+            let rows = TOWER_ROWS
+            let dq = VS_HEADS * VS_HS
+            let dp = VS_HEADS * VS_HSP
+            let rows_pad = int(tower_cap_rows(int64(rows)))
+            let scale = 1.0 / sqrt(float(VS_HS))
+            var inscope qk <- row_fill(rows * 2 * dq, 29, 11, 0.02, 0.9)
+            for (i in range(rows * 2 * dq)) {   // the k half rounds through f16 on the device: the oracle sees the same values
+                if (i % (2 * dq) >= dq) {
+                    qk[i] = f16r(qk[i])
+                }
+            }
+            var inscope v <- [for (x in row_fill(rows * dq, 53, 7, 0.04, 1.7)); f16r(x)]
+            var inscope q <- [for (i in range(rows * dq)); qk[(i / dq) * 2 * dq + i % dq]]
+            var inscope k <- [for (i in range(rows * dq)); qk[(i / dq) * 2 * dq + dq + i % dq]]
+            var inscope v_wide <- [for (i in range(rows * dq)); i / dq * 2 * dq + i % dq < rows * dq ? v[(i / dq) * 2 * dq + i % dq] : POISON]
+            with_cell_planes() $(var cp : CellPlanes) {
+                let planes = fixed_array(cp |> in_(qk), cp |> in_(v, 0, rows * dq), cp |> out_(rows_pad * dp),
+                    cp |> out_words(int64(rows_pad * dp) * 2l, F16_SENTINEL_BITS), cp |> out_words(int64(rows_pad * dp) * 2l, F16_SENTINEL_BITS),
+                    cp |> out_(rows_pad * dp), cp |> out_(rows * dq))
+                let roles = fixed_array(TowerBuf.q, TowerBuf.v, TowerBuf.qp, TowerBuf.kp16, TowerBuf.vp16, TowerBuf.attp, TowerBuf.att)
+                let devs = gather_planes(cp.dev, planes)
+                let bytes = gather_planes(cp.bytes, planes)
+                let bits = gather_planes(cp.hazard_bit, planes)
+                cp |> cell_launch(t, "the padded route at v's own stride") $(var rl) {
+                    for (i in range(length(roles))) {
+                        rail_seat(rl, roles[i], devs[i], bytes[i], bits[i])
+                    }
+                    rl.cm2 = true   // the cm2 feed's arm: no bias pass ahead of the restrides
+                    rl.khr = khr
+                    tower_attn_padded(rl, TowerBuf.q, TowerBuf.q, TowerBuf.v, int64(2 * dq), int64(rows), int64(VS_HEADS), int64(VS_HS),
+                        int64(VS_HSP), TOWER_NO_BIAS, TOWER_NO_BIAS, TOWER_NO_BIAS, 0l, int64(dq), 0l, int64(dq), false)
+                }
+                var inscope att_dev <- cp |> plane_run(planes[6])
+                var inscope att_ref, att_ctl, hp, attsc : array<float>
+                att_ref |> resize(rows * dq)
+                att_ctl |> resize(rows * dq)
+                with_dasllama_jobque_() {
+                    attention_bidir(att_ref, q, k, v, hp, attsc, int64(rows), int64(dq), int64(VS_HEADS), scale)
+                    attention_bidir(att_ctl, q, k, v_wide, hp, attsc, int64(rows), int64(dq), int64(VS_HEADS), scale)
+                }
+                check_rows(t, "the padded route, v at its own stride, vs attention_bidir", att_dev, att_ref, BAR_APPROX, dq, VS_HS)
+                check_exceeds(t, "the padded route control: v read at the q / k plane's stride lands elsewhere", att_dev, att_ctl, BAR_APPROX)
             }
         } else {
             t |> skip("dasVulkan not present")

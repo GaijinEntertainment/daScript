@@ -66,8 +66,9 @@ lines of the PR body.
 7. **Language set and caps.** The languages, whether the model translates, timestamp granularity
    (the encoder frame length), streaming and prompting - the `AsrCaps` the family returns
    (`ARCHITECTURE_MEDIA_ASR.md#asr-tokens-long-form`). `create_session(m)` defaults to `""`, which
-   the facade maps off the caps alone - the one listed code, `auto` for none, else `en` - so the
-   family's check accepts whichever of those its caps imply.
+   the facade maps off the caps alone - the sheet's `default_lang` where it sets one, else the one
+   listed code, `auto` for none, else `en` - so the family's check accepts whichever of those its
+   caps imply.
 8. **Clip window and long-form policy.** The longest clip the encoder takes whole, and what happens
    past it: whisper's 30 s windows, parakeet's local attention past `parakeet_max_frames()`, or
    silero-VAD spans (`dasllama_vad.das`) of at most the window, one segment a span with `t0` /
@@ -109,7 +110,16 @@ Build the oracle from the upstream package in a pinned venv the rig builds
 
 One file owns the family's weights, its encode, its decode loop and its quirks
 (`ARCHITECTURE_MEDIA.md#tower-audio-charters`). It requires `dasllama_asr_types.das` and the tower
-home, never another family file. In landing order:
+home, never another family file. A second encoder of a served family (GigaAM-v4's Zapformer beside v3's Conformer,
+`ARCHITECTURE_MEDIA_ZAPFORMER.md#gigaam-zapformer`) is no new family: its encoder - hparams, tensor list and layout,
+forward and scratch - lives in `dasllama/dasllama_<family>_<encoder>.das`, which requires no family file, and the family
+file requires it and keeps the served struct (the encoder's record a field of it), the staging, the image, the lanes,
+the mel and the heads, routing the encode by the record. The carrier names its encoder in a key the load reads; each
+staging refuses the other encoder's carrier by name, and the new encoder's lane tags carry a prefix of their own
+(`gigaam-zap-`), which the facade's route takes from the family's tag list. Its test cells are blocks of the family's
+test file; each model the encoder serves takes a board row of its own (`asr_catalog()`, `performance/profile_common.das`,
+step 7), its other carriers that row's `companions` - a carrier riding another model's row is fetched with that row. In
+landing order:
 
 - **The served struct and its staging pair.** `<Family>Model` holds planes that borrow the mapped
   image and the scalars; `<Family>Staging` owns the plane bytes the reader produced. Expose
@@ -151,7 +161,8 @@ home, never another family file. In landing order:
 - **Transcribe, caps, language.** `<family>_transcribe(m, st, samples, blk, detected_lang)` runs
   mel, encode and decode, applies the long-form policy and emits `TranscribeSegment`s in
   centiseconds; `<family>_asr_caps`, `<family>_check_lang` and `<family>_exec_fmt` answer for the
-  facade. An option `caps()` does not declare panics at the call site.
+  facade. A model that conditions its encode on the language takes it into its session's state at
+  `create_session`, its check first (`gigaam_session_lang`, `ARCHITECTURE_MEDIA_ZAPFORMER.md#gigaam-zap-language`). An option `caps()` does not declare panics at the call site.
 - **The GPU hooks.** One `var private` function slot plus a `register_<family>_gpu*` entry per
   seat the GPU can serve - the blocks, a front, or the whole encode - each answering decline in its
   return (`false`, `-1`), and the encode asking its hook first
@@ -281,7 +292,8 @@ the way `tests/CLAUDE.md` says.
   by the board runner `benchmarks/lcpp_bench.das`) and the reference tools (`AsrRef`,
   `ARCHITECTURE_MEASUREMENT_AUDIO.md#asr-cpu-references`). Prefer a variant of an existing tool to
   a new reference engine: GigaAM's reference is `onnx-asr`'s export as `tool = "onnx"` variants,
-  its keys in `benchmarks/asr/onnx_bench.py` and in `setup_asr_rig.das`'s export fetch list.
+  its keys in `benchmarks/asr/onnx_bench.py` and in `setup_asr_rig.das`'s export fetch list. A model no reference tool
+  serves at the rig's pins takes a row with no `refs`, its das cell timed alone (GigaAM v4 and Multilingual-v2).
 - **The fixture clips:** 16 kHz mono wavs in the family's languages, each with a licence that
   admits redistribution. The corpus is gitignored: `setup_asr_rig.das --corpus` makes the clips (a
   fetch script per source dataset, `benchmarks/asr/fetch_fleurs_ru.py` through the family's venv)
@@ -342,6 +354,23 @@ On a build without das_metal the family's dispatch sequence is ONE body generic 
 - **The chain:** the CPU loop's graph on the shared row templates' stamps, every plane by role
   (`TowerBuf`), every GEMM at a site (`RailSite`, `ARCHITECTURE_GPU_TOWER_RAIL.md#rail-sites`), a
   `rail_pt` mark where the Vulkan profile ledger takes one; `[arch(at = ...)]` on the body.
+- **Stacks of different widths:** where the chain's stacks differ in width or rows, each stack seats its own site picks
+  at its own widths and rows - a `RAIL_SITES` table a stack (`tower_zap_stack_sites`) that the schedule walk and the
+  dispatch both read - and the scratch sits at the widest stack's widths (`tower_zap_widths`,
+  `ARCHITECTURE_GPU_TOWER_RAIL_ZAP.md#zap-stack-chain`).
+- **A front conv off the f16 GEMM's lattice:** a conv served as im2col and the f16 GEMM whose `cin x k x k` is no 64
+  multiple serves from a padded halfword slab - each conv's weight rows [round_up(cout, 128)][round_up(cin x k x k, 64)],
+  every pad zero (`<home>.<family>.front16`) - with its biases in an f32 piece beside it (`<home>.zap.fnorm`). A
+  weightless norm's ones row rides that f32 piece, baked at mint: a home that binds the image without a copy (Metal)
+  cannot append one at upload, and an append is not the image's stored form. The discrete
+  staging lays those convs in its rows plane as stored and the f32 plane holds none of them; the bake refuses by name a
+  weight no f16 holds (`ARCHITECTURE_GPU_TOWER_RAIL_ZAP.md#zap-front-slab`,
+  `ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block`).
+- **A session-conditioned plane:** rows the session decides, not the weights (a language's embedding and FiLM rows), fill
+  on the host once a session change (`zap_lang_ready`) and upload into a plane of the resident keyed by its planes and the
+  slot, so a repeat encode uploads nothing and a switch uploads once, each upload counted (`tower_zap_lang_uploads`); only
+  the host writes the plane, so it sits on the rail unbit (`ARCHITECTURE_GPU_TOWER_RAIL_ZAP.md#zap-lang-plane`). A device
+  cell holds the counts: one upload a switch, none for a repeat, the rows equal bit for bit (`zap_device_lang_uploads`).
 - **The Vulkan seat** (`dasllama_vulkan_tower.das`): the gate, the key, the uploads, the scratch, the rail
   seated by role, the body in one command buffer; a decline is `vt_decline(r, TowerDecline.<why>)`, counted.
   It registers from the family's arm of `vulkan_tower_install_audio_of` (and `vulkan_asr_dec_install_of` for a
@@ -350,6 +379,13 @@ On a build without das_metal the family's dispatch sequence is ONE body generic 
   `CutRolePlanes` by role, the gate `cut_gate`): the same plumbing on the home's stream. Three edits move the family to it (`ARCHITECTURE_GPU_TOWER_RAIL.md#rail-audio-installs`): its
   arm of `cuda_tower_install_audio_family` (the hooks and the CUDA flavor), its `CUDA_AUDIO_HOMES` row flipped
   to `TowerDev.cuda`, and its `CUDA_AUDIO_FAMILIES` row in `tests/_gpu_knobs.das` flipped to `true`.
+- **A Metal home on the same body** (`ARCHITECTURE_GPU_TOWER_RAIL_ZAP.md#zap-metal-seat`): on a das_metal build the body
+  runs on the Metal rail (`MtRail`) - each stamp it dispatches gets a Metal rail stamp of the same template
+  (`dasllama_metal_classes_tower.das`), the home's primitives (`rail_mm16`, `rail_mm_kq`, `rail_fa`, `rail_copy`) are
+  Metal's own bodies in `dasllama_metal_sites.das`, and an arm no Metal seat takes fails by name on the rail. The seat binds
+  the image's pieces without a copy - its GEMM records by seat, since no schedule rides the Metal rail - takes its planes
+  from the tower's pool each encode, records the body in one command buffer and holds the output rows for the head
+  (`tw_rows_keep`); its pick asks every class the body dispatches.
 - **The seats:** `register_<family>_gpu(...)` and the front or whole-encode seat; an LLM decoder runs on
   the box's decode policy, a hand-written decoder on the GPU takes an ASR-decoder seat
   (`ARCHITECTURE_GPU_TOWER_VULKAN.md#vk-asr-decoder`).

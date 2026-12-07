@@ -8655,6 +8655,40 @@ class TowerIm2col : GkIm2col2d {
     }
 }
 
+//! the Zapformer front's first conv (stride 1, two zero rows above the time axis, one column each side of the mel axis) as the f16
+//! GEMM's feed, on the template both homes stamp (`GkIm2col2d`)
+[vk_dispatch(name = "tower_im2col_zk1_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class TowerIm2colZk1 : GkIm2col2d {
+    typedef OT = float16
+    override STRIDE = 1u
+    override PAD_T = 2u
+    override PAD_B = 0u
+    override PAD_L = 1u
+    override PAD_R = 1u
+
+    [spirv_kernel(local_size_x = 256, name = "tower_im2col_zk1_cls_spv")]
+    def run {
+        im2col2d_body()
+    }
+}
+
+//! the Zapformer front's stride-2 convs (one zero row each side of the time axis, the mel axis unpadded) as the f16 GEMM's
+//! feed, on the template both homes stamp (`GkIm2col2d`)
+[vk_dispatch(name = "tower_im2col_zk2_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class TowerIm2colZk2 : GkIm2col2d {
+    typedef OT = float16
+    override STRIDE = 2u
+    override PAD_T = 1u
+    override PAD_B = 1u
+    override PAD_L = 0u
+    override PAD_R = 0u
+
+    [spirv_kernel(local_size_x = 256, name = "tower_im2col_zk2_cls_spv")]
+    def run {
+        im2col2d_body()
+    }
+}
+
 //! the qwen3a feature rows as the f16 tile's feed, on the template both homes stamp
 [vk_dispatch(name = "tower_q3a_shuffle_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
 class TowerQ3aShuffle : GkQ3aShuffle {
@@ -8716,6 +8750,22 @@ class TowerPkDwConv2d : GkDwConv2d {
     override TAP_MAJOR = true
 
     [spirv_kernel(local_size_x = 256, name = "tower_pk_dw2d_cls_spv")]
+    def run {
+        dw_conv2d_body()
+    }
+}
+
+//! the Zapformer ConvNeXt's causal depthwise 3x3 (stride 1, two zero rows above the time axis, one column each side) over
+//! channel-major taps, on the template both homes stamp (`GkDwConv2d`)
+[vk_dispatch(name = "tower_dw_conv_zk1_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class TowerDwConvZk1 : GkDwConv2d {
+    override STRIDE = 1u
+    override PAD_T = 2u
+    override PAD_B = 0u
+    override PAD_L = 1u
+    override PAD_R = 1u
+
+    [spirv_kernel(local_size_x = 256, name = "tower_dw_conv_zk1_cls_spv")]
     def run {
         dw_conv2d_body()
     }
@@ -8849,6 +8899,28 @@ class TowerSwigluSwapped : GkGatedRows {
     [spirv_kernel(local_size_x = 256, name = "tower_swiglu_swapped_cls_spv")]
     def run {
         gated_rows_body()
+    }
+}
+
+//! the Zapformer's value and output gates, value rows times the sigmoid of gate rows over two strided planes, on the template
+//! both homes stamp (`GkGatedSpan`)
+[vk_dispatch(name = "tower_gate_span_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class TowerGateSpan : GkGatedSpan {
+    [spirv_kernel(local_size_x = 256, name = "tower_gate_span_cls_spv")]
+    def run {
+        gated_span_body()
+    }
+}
+
+//! the Zapformer conv module's gate: the column-mean row added to each value row ahead of the sigmoid gate, on the template
+//! both homes stamp (`GkGatedSpan`)
+[vk_dispatch(name = "tower_gate_span_row_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class TowerGateSpanRow : GkGatedSpan {
+    override ROW = true
+
+    [spirv_kernel(local_size_x = 256, name = "tower_gate_span_row_cls_spv")]
+    def run {
+        gated_span_body()
     }
 }
 
@@ -9227,6 +9299,40 @@ class TowerAct : GkBiasAct {
     override BIAS = false
 
     [spirv_kernel(local_size_x = 256, name = "tower_act_cls_spv")]
+    def run {
+        bias_act_body()
+    }
+}
+
+//! the bias row then the Zapformer's SwishR, on the template both homes stamp (`GkBiasAct`)
+[vk_dispatch(name = "tower_bias_act_swr_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class TowerBiasActSwr : GkBiasAct {
+    override SHIFTED = 1
+
+    [spirv_kernel(local_size_x = 256, name = "tower_bias_act_swr_cls_spv")]
+    def run {
+        bias_act_body()
+    }
+}
+
+//! the bias row then the Zapformer ConvNeXt's SwishL, on the template both homes stamp (`GkBiasAct`)
+[vk_dispatch(name = "tower_bias_act_swl_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class TowerBiasActSwl : GkBiasAct {
+    override SHIFTED = 2
+
+    [spirv_kernel(local_size_x = 256, name = "tower_bias_act_swl_cls_spv")]
+    def run {
+        bias_act_body()
+    }
+}
+
+//! the Zapformer's SwishR alone, on the template both homes stamp (`GkBiasAct`)
+[vk_dispatch(name = "tower_act_swr_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class TowerActSwr : GkBiasAct {
+    override BIAS = false
+    override SHIFTED = 1
+
+    [spirv_kernel(local_size_x = 256, name = "tower_act_swr_cls_spv")]
     def run {
         bias_act_body()
     }

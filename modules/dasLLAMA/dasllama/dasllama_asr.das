@@ -150,7 +150,7 @@ def set_asr_tower_q8(on : bool) {
 def asr_image_route(tag : string) : string {
     if (tag == "whisper-q8" || tag == "whisper-f32" || tag == "whisper-f32-q8" || tag == "whisper-f16-q8") return "whisper"
     if (tag == "parakeet-q8" || tag == "parakeet-f32" || tag == "parakeet-f16" || tag == PARAKEET_KQ_TAG) return "parakeet"
-    if (tag == "gigaam-q8" || tag == "gigaam-f16" || tag == GIGAAM_KQ_TAG) return "gigaam"
+    if (has_value(gigaam_image_tags(), tag)) return "gigaam"
     if (tag == "qwen3a-f32" || tag == "qwen3a-f16" || tag == "qwen3a-q8") return "qwen3a"
     if (tag == "gemma4a-f32" || tag == "gemma4a-f16" || tag == "gemma4a-q8") return "gemma4a"
     if (tag == "canary-q8" || tag == "canary-f32" || tag == "canary-f16") return "canary"
@@ -200,7 +200,7 @@ def load_asr_model(path : string) : AsrModel {
         }
         if (route == "gigaam") {
             var gm = AsrModel(kind = AsrKind.gigaam)
-            gm.ga <- load_gigaam_model(path, tag == "gigaam-q8")
+            gm.ga <- load_gigaam_image(path, tag)
             return <- gm
         }
         panic("dasLLAMA asr: '{path}' is baked as '{tag}' - a decoder/tower image needs the pair: load_asr_model(decoder, mmproj)")
@@ -462,7 +462,7 @@ def create_session(m : AsrModel; lang : string = "") : AsrSession {
     if (m.kind == AsrKind.parakeet) {
         parakeet_check_lang(m.pk, lang)   // no language conditioning — validate, then unused
     } elif (m.kind == AsrKind.gigaam) {
-        gigaam_check_lang(m.ga, lang)
+        gigaam_session_lang(m.ga, s.gast, lang)
     } elif (m.kind == AsrKind.canary) {
         s.cn <- create_canary_asr_session(m.dec, lang, g_asr_kv)
     } elif (m.kind == AsrKind.gemma4a) {

@@ -7,7 +7,8 @@ options _comment_hygiene = true
 // The CUDA stamps of the audio towers' block classes and the whisper-class chat tails (`dasllama_cuda_classes_blocks`) on the
 // case bodies their Vulkan stamps' cells in `test_vulkan_tower_kernels.das` run (`_discrete_cells.das`): the Conformer rows
 // (the GLU, the causal depthwise conv, the windowed RPE attention on both head widths), the FastConformer conv module tails,
-// gigaam's f16-tap conv, the chat tails' pair pool and swapped SwiGLU, the rel-position table, the bias-less and plain
+// gigaam's f16-tap conv, the Zapformer's strided gates, shifted Swish and conv module mean row, the chat tails' pair pool and
+// swapped SwiGLU, the rel-position table, the bias-less and plain
 // residual seams, the `rsqrt` norm stamps of `dasllama_cuda_classes` (the weighted rms, the gemma4v and qwen25v seams, the
 // layernorm and the biased seam into halves), canary's rel-plane attention, and the tower rail's f16 GEMM s column; then the
 // tower's GEMM column picks - the f16 tile's column rule over literal SM counts, the Q8_0 cm2 pick at the shapes the fc2 split
@@ -21,6 +22,7 @@ require daslib/defer   // the pick cell's seams put back on every exit
 require dasllama/dasllama_lint public
 require dasllama/dasllama_cuda_classes   // the f16 GEMM's s and m column stamps
 require dasllama/dasllama_cuda_classes_blocks
+require dasllama/dasllama_cuda_classes_tts   // the column statistics and the row scale the Zapformer's mean row rides
 require dasllama/dasllama_cuda_tower_seat   // cut_cm2_tc, cut_pick and their seams, cut_lane_arms
 require dasllama/dasllama_cuda_tower   // cut_vis_pick: a vision flavor's pick
 require dasllama/dasllama_gpu_math   // f16_cm2_col
@@ -70,6 +72,40 @@ def test_cud_tower_tail_rows(t0 : T?) {
         return if (!cuda_up(t) || !stamps_built(t, ensure_tower_pool_rows_cls() && ensure_tower_swiglu_swapped_cls(), "the tail stamps"))
         with_cu_planes() $(var cp) {
             tail_rows_case(t, cp)
+        }
+    }
+}
+
+[test(description = "The CUDA stamps of the strided sigmoid gates match sigmoid_gate_rows at the approx bar: the value gate inside one plane, the output gate in place over a second plane, and the conv module's gate with a row added; the reference at another gate column, or without the row, lands elsewhere")]
+def test_cud_gate_span(t0 : T?) {
+    t0 |> run("the strided gate stamps (CUDA) == sigmoid_gate_rows") <| @(t : T?) {
+        return if (!cuda_up(t) || !stamps_built(t, ensure_tower_gate_span_cls() && ensure_tower_gate_span_row_cls(), "tower_gate_span_cls, tower_gate_span_row_cls"))
+        with_cu_planes() $(var cp) {
+            gate_span_case(t, cp)
+        }
+    }
+}
+
+[test(description = "The CUDA stamps of the shifted Swish - the bias row then SwishR, then SwishL, and SwishR alone - match shifted_swish4_batch at the approx bar with the elements past the rows untouched; the other Swish, and the SiLU the activation code names, land elsewhere")]
+def test_cud_swish_act(t0 : T?) {
+    t0 |> run("the shifted Swish stamps (CUDA) == shifted_swish4_batch") <| @(t : T?) {
+        return if (!cuda_up(t) || !stamps_built(t, ensure_tower_bias_act_swr_cls() && ensure_tower_bias_act_swl_cls() && ensure_tower_act_swr_cls(),
+            "tower_bias_act_swr_cls, tower_bias_act_swl_cls, tower_act_swr_cls"))
+        with_cu_planes() $(var cp) {
+            swish_act_case(t, cp)
+        }
+    }
+}
+
+[test(description = "The Zapformer conv module's mean row on the CUDA home (column partials, their mean, the weight row) matches col_mean_rows with its weight over 300 rows, and the gate with that row matches the CPU conv module's at the approx bar; the rows over the unweighted mean land elsewhere")]
+def test_cud_zap_conv_mean(t0 : T?) {
+    t0 |> run("the Zapformer conv module's mean row and its gate (CUDA) == the CPU conv module's") <| @(t : T?) {
+        return if (!cuda_up(t))
+        let built = (ensure_tts_colpart_sum_cls() && ensure_tts_colreduce_mean_cls() && ensure_tts_pk_row_scale_cls()
+            && ensure_tower_gate_span_row_cls())
+        return if (!stamps_built(t, built, "tts_colpart_sum_cls, tts_colreduce_mean_cls, tts_pk_row_scale_cls, tower_gate_span_row_cls"))
+        with_cu_planes() $(var cp) {
+            zap_conv_mean_case(t, cp)
         }
     }
 }

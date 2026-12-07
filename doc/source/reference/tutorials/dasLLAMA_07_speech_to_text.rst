@@ -14,14 +14,17 @@ sniffs the file format, one verb set, and a ``caps()`` call that tells you what
 the loaded model honestly supports. No family names appear in the API — the
 same program runs a whisper.cpp bin, a Qwen3-ASR (or Qwen3-Omni) GGUF pair, a
 Gemma-4 E-series GGUF pair, a Canary-Qwen decoder + "CNRY" bin, a
-Parakeet-TDT bin or GGUF, or a GigaAM v3 GGUF (Russian).
+Parakeet-TDT bin or GGUF, a GigaAM v3 GGUF (Russian) or v4 GGUF (Russian and
+English), or a
+GigaAM-Multilingual-v2 GGUF (21 languages).
 
 Run it with any supported model and a 16 kHz mono PCM16 WAV::
 
    daslang.exe -jit tutorials/dasLLAMA/07_speech_to_text.das -- ggml-tiny.bin jfk.wav
    daslang.exe -jit ... -- Qwen3-ASR-0.6B-Q8_0.gguf mmproj-Qwen3-ASR-0.6B-bf16.gguf jfk.wav
    daslang.exe -jit ... -- ggml-parakeet-tdt-0.6b-v2-f32.bin jfk.wav
-   daslang.exe -jit ... -- gigaam-v3-e2e-rnnt-f16.gguf russian_clip.wav
+   daslang.exe -jit ... -- gigaam-v4-e2e-rnnt-f16.gguf russian_clip.wav
+   daslang.exe -jit ... -- gigaam-multilingual-v2-e2e-rnnt-f16.gguf clip.wav
 
 One loader, sniffed formats
 ===========================
@@ -79,6 +82,13 @@ the raw token ids, and ``avg_logprob``, the mean per-token log-probability
 Language auto-detection costs whisper one extra prompt decode on the first
 audio, then sticks for the session. Qwen3-ASR always detects — it reports the
 spoken language itself, surfaced through the same ``detected_lang`` field.
+GigaAM v4 transcribes Russian and English and takes no language input: a
+session names ``"ru"``, ``"en"`` or ``"auto"``, its default, and
+``detected_lang`` reports the code named, empty under ``"auto"``.
+GigaAM-Multilingual-v2 detects nothing: it encodes under the language its
+session names, one of the codes ``caps().languages`` lists, or ``"auto"``, its
+default, which conditions on no language and leaves ``detected_lang`` empty. A
+code it does not list panics naming the ones it does.
 
 The push-chunks rail
 ====================

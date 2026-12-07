@@ -119,11 +119,11 @@ Each companion's sections are anchored by topic; a citation spells `<doc>.md#<an
 - `ARCHITECTURE_GPU_TOWER_VULKAN_VISION.md` - the vision chains on the discrete homes: the stems, blocks, taps
   and tails of gemma4uv, gemma4v, gemma3v, qwen3v and qwen25v on both weight lanes, and the lane policy's
   Vulkan default.
-- `ARCHITECTURE_GPU_TOWER_RAIL.md` - the rail the Vulkan and CUDA homes' chain bodies dispatch through:
-  the plane roles, the rail records, the stamp overload each dispatch lens generates over a rail, the
-  primitives a chain cannot spell through a stamp, the audio seats' install by home, and the family chains on the
-  rail: the spectral fronts, gemma4a, qwen3a's front and the VAD, the FastConformer trio and its decoders, the
-  whisper class and the whisper decoder.
+- `ARCHITECTURE_GPU_TOWER_RAIL.md` - the rail the Vulkan and CUDA homes' chain bodies dispatch through: the plane
+  roles, the rail records, the stamp overload each dispatch lens generates over a rail, the primitives a chain cannot
+  spell through a stamp, the audio seats' install by home, and the family chains on the rail: the spectral fronts,
+  gemma4a, qwen3a's front and the VAD, the FastConformer trio and its decoders, the whisper class and the whisper
+  decoder; GigaAM's Zapformer chain is its companion `ARCHITECTURE_GPU_TOWER_RAIL_ZAP.md`.
 - `ARCHITECTURE_GPU_QUANT_PLANES.md` - the Metal kq split scale plane (`#metal-kq-split-scale-plane`), the iquant GEMV grid read with its f4-slab twin (`#metal-iquant-gemv-grid`), the Metal GEMV site abstraction (`#metal-gemv-site`), the fat iq4xs GEMV (`#metal-kq-fat-gemv`), the per-32 small-batch form (`#metal-b32-small-batch`), the wide (`#metal-b32-wide-gemv`) and fused gate|up (`#metal-b32-glu`) per-32 GEMVs, and the form matrix every Metal GEMM stamp family keeps (`ARCHITECTURE_GPU_QUANT_PLANES.md#metal-kq-form-matrix`).
 - `ARCHITECTURE_GPU_BATCH.md` - the per-layer FFN widths on the Metal drivers and the Vulkan
   whole-model driver, and the Metal batch driver's row shapes - the E-series rows, a MoE's shared
@@ -241,6 +241,8 @@ Each companion's sections are anchored by topic; a citation spells `<doc>.md#<an
   the shared transducer's decode step (`ARCHITECTURE_MEDIA_ASR.md#rnnt-decode-step`) and its device loop
   (`ARCHITECTURE_MEDIA_ASR.md#rnnt-device-decode`), and the plain-Model ASR decoders
   (`ARCHITECTURE_MEDIA_ASR.md#asr-decoder-session`).
+- `ARCHITECTURE_MEDIA_ZAPFORMER.md` - GigaAM's Zapformer encoder (v4, Multilingual-v2): the family seam and the forward
+  (`ARCHITECTURE_MEDIA_ZAPFORMER.md#gigaam-zapformer`), the fold, the filled rotary tables, the language conditioning.
 - `ARCHITECTURE_MEASUREMENT.md` - the benchmark rig, the tune gate, the sanctioned
   instrumentation rails, the `[tuned]` perm precedence, the mint wall in the sidecar's provenance,
   the audio outlier rule, the parity fixture's prefix bar, the committed records gate, and the

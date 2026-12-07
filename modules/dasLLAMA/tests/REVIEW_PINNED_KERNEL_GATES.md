@@ -136,9 +136,10 @@ them; a whole run is as `../REVIEW_GPU_KERNEL_CLASSES.md` defines it. The pinned
   `test_vkt_tower_front_movers`, `test_vkt_tower_front_mel`, `test_vkt_tower_ga_mel`,
   `test_vkt_tower_cn_attn_rel_plane`, `test_vkt_tower_conformer`, `test_vkt_tower_fastconformer`,
   `test_vkt_tower_ga_dwh`, `test_vkt_tower_dw2d`, `test_vkt_wdec_classes`, `test_vkt_wdec_fused_rq`, `test_vkt_rnnt`,
-  `test_vkt_ctc_pick`, `test_vkt_nmt`, `test_vkt_nmt_attn`, `test_vkt_dflash_pass_kernels`, `test_vkt_dflash_topk` and
-  `test_vkt_dflash_walk` cells - the census's evidence for the tower, transducer-decode, CTC-pick, translation and
-  block-drafter classes - must hold each class against its CPU oracle at the bar the cell sets, with the cell's
+  `test_vkt_ctc_pick`, `test_vkt_nmt`, `test_vkt_nmt_attn`, `test_vkt_dflash_pass_kernels`, `test_vkt_dflash_topk`,
+  `test_vkt_dflash_walk`, `test_vkt_zap_im2col`, `test_vkt_zap_dw2d`, `test_vkt_gate_span`, `test_vkt_swish_act` and
+  `test_vkt_zap_conv_mean` cells - the census's evidence for the tower, transducer-decode, CTC-pick, translation,
+  block-drafter and Zapformer classes - must hold each class against its CPU oracle at the bar the cell sets, with the cell's
   poisoned-element control; `test_vkt_wdec_fused_rq` must also hold each fused stamp to the separate pass's Q8_0 bytes
   and scales exactly, and `test_vkt_tower_vision_rows` the position add to the CPU form bit for bit - where
   `vk_rounds_alike` is false, the first within a quant step with the scales at the approx bar and the second at the

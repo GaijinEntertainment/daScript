@@ -32,7 +32,14 @@ model of the GigaAM project (https://github.com/salute-developers/GigaAM), Copyr
 GigaChat Team, MIT License - see `LICENSE.GIGAAM`; no GigaAM source is included. Its weights
 (`ai-sage/GigaAM-v3` on Hugging Face, MIT License) are read from the `cstr/gigaam-v3-GGUF`
 conversion (https://huggingface.co/cstr/gigaam-v3-GGUF), a format conversion of those weights
-whose MIT License is inherited from `ai-sage/GigaAM-v3`; neither is redistributed here. The Russian
+whose MIT License is inherited from `ai-sage/GigaAM-v3`; neither is redistributed here. The
+Zapformer encoder (`dasllama/dasllama_gigaam_zap.das`) reimplements GigaAM-v4's and
+GigaAM-Multilingual-v2's of the same project, the latter's language conditioning included, under
+the same MIT License. Their weights (`ai-sage/GigaAM-v4` and `ai-sage/GigaAM-Multilingual-v2` on
+Hugging Face, MIT License) are read from the `cstr/gigaam-v4-GGUF` and
+`cstr/gigaam-multilingual-v2-GGUF` conversions (https://huggingface.co/cstr/gigaam-v4-GGUF,
+https://huggingface.co/cstr/gigaam-multilingual-v2-GGUF), format conversions of those weights
+whose MIT License is inherited from them; neither is redistributed here. The Russian
 test and bench clips (`benchmarks/asr/corpus/ru_*.wav`, minted on-box by
 `benchmarks/asr/fetch_fleurs_ru.py`, never committed) are cut from the FLEURS `ru_ru` test split
 (`google/fleurs`, https://huggingface.co/datasets/google/fleurs, Google), Creative Commons

@@ -22,6 +22,7 @@ require dasllama/dasllama_vulkan_classes
 require dasllama/dasllama_vulkan_rail
 require dasllama/dasllama_tower_chains
 require dasllama/dasllama_tower_chains_fc
+require dasllama/dasllama_tower_chains_zap
 require dasllama/dasllama_tower_chains_g4a
 require dasllama/dasllama_tower_chains_whisper
 require dasllama/dasllama_gemma4v
@@ -34,6 +35,7 @@ require dasllama/dasllama_gemma4a
 require dasllama/dasllama_canary
 require dasllama/dasllama_parakeet
 require dasllama/dasllama_gigaam
+require dasllama/dasllama_gigaam_zap   // GigaamZap, ZapAct, zap_stack_rows: the Zapformer's record and its stacks' rows
 require dasllama/dasllama_vad   // VadModel/VadState - the silero VAD seat
 require dasllama/dasllama_qwen3a
 require dasllama/dasllama_gpu_math   // the row stamps' activation codes
@@ -193,6 +195,16 @@ struct private VtResident {
     fcn_dw5_dev : uint64
     fcn_feat_dev : uint64
     fcn_feed16_dev : uint64
+    zap_stage2_dev : uint64      //! the Zapformer's front and stack planes, each the rail role its name carries
+    zap_stage3_dev : uint64
+    zap_stage4_dev : uint64
+    zap_stage5_dev : uint64
+    zap_layer_in_dev : uint64
+    zap_bypass_dev : uint64
+    zap_col_stats_dev : uint64
+    zlang_dev : uint64        //! the Zapformer's session language rows (`lang`, 0 bytes = none) and the key of the rows it holds: the resident's and the slot's
+    zlang_bytes : int64
+    zlang_key : uint64
     fhost : HostBuf
     fmeta : HostBuf       //! the front's own schedule (gemma4a: the input projection's record and map)
     fmeta_bytes : int64
@@ -266,6 +278,7 @@ var private g_vt_g4a : VtResident
 var private g_vt_cn : VtResident
 var private g_vt_pk : VtResident   //! parakeet's resident: the FastConformer chain over its q8 planes, its front beside
 var private g_vt_ga : VtResident   //! gigaam's resident: the rotary FastConformer chain over its q8 planes, its conv front beside
+var private g_vt_zap : VtResident   //! gigaam's Zapformer resident: its GEMM planes, the front's slabs and scratch
 var private @scratch @exact_size g_vt_fc_offs : array<CanaryLayerOffs>   //! the FastConformer encode's block offsets, the family's record mapped onto canary's
 var private @scratch @exact_size g_vt_fc_gseats : array<TowerGemmSeat>   //! the kq lane's seat a GEMM record (`FC_GEMM_RECORDS` a block, the rel record empty): the family's `tower_gemm_seat` over its offsets
 var private g_vt_q3a_front : VtResident   //! the qwen3a conv front's resident: the conv_out q8 plane, the f16 conv slab, the chunk scratch
@@ -415,6 +428,10 @@ def private vt_front_release(var r : VtResident) {
         release_device_buf(r.fcn_dw5_dev)
         release_device_buf(r.fcn_feat_dev)
         release_device_buf(r.fcn_feed16_dev)
+        release_device_buf(r.zap_stage2_dev)
+        release_device_buf(r.zap_stage3_dev)
+        release_device_buf(r.zap_stage4_dev)
+        release_device_buf(r.zap_stage5_dev)
         release_host_buf(r.fhost)
         release_host_buf(r.fmeta)
         r.fmeta_bytes = 0l
@@ -446,6 +463,9 @@ def private vt_release_scratch(var r : VtResident) {
     release_device_buf(r.hu_dev)
     release_device_buf(r.yd_dev)
     release_device_buf(r.tabs_dev)
+    release_device_buf(r.zap_layer_in_dev)
+    release_device_buf(r.zap_bypass_dev)
+    release_device_buf(r.zap_col_stats_dev)
     if (r.pad_dp > 0l) {
         release_device_buf(r.qp_dev)
         release_device_buf(r.kp16_dev)
@@ -526,6 +546,11 @@ def private vt_forget_scratch(var r : VtResident) {
 [cold_path]
 def private vt_release(var r : VtResident) {
     vt_release_scratch(r)
+    if (r.zlang_bytes > 0l) {
+        release_device_buf(r.zlang_dev)
+        r.zlang_bytes = 0l
+        r.zlang_key = 0ul
+    }
     if (r.key != 0ul) {
         release_device_buf(r.wq_dev)
         release_device_buf(r.ws_dev)
@@ -577,6 +602,7 @@ def private vt_each_resident(blk : block<(var r : VtResident; family : string) :
     invoke(blk, g_vt_g4v, "gemma4v")
     invoke(blk, g_vt_pk, "parakeet")
     invoke(blk, g_vt_ga, "gigaam")
+    invoke(blk, g_vt_zap, "gigaam-zap")
     invoke(blk, g_vt_g3v, "gemma3v")
     invoke(blk, g_vt_uv, "gemma4uv")
     invoke(blk, g_vt_q3v, "qwen3v")
@@ -601,6 +627,9 @@ def private vt_forget_one(var r : VtResident) {
     r.kq_seats |> clear()
     r.taps_dev = 0ul
     r.taps_bytes = 0l
+    r.zlang_dev = 0ul
+    r.zlang_bytes = 0l
+    r.zlang_key = 0ul
     r.rel_cap_rows = 0l
     r.front = false
     r.oom = false
@@ -824,10 +853,9 @@ def private vt_upload(var r : VtResident; key : uint64; blob : PlaneF; rows_off,
     vt_upload_begin(r, key)
     r.wq_bytes = vt_piece_bytes(src, "{prefix}.wq")
     r.ws_bytes = vt_piece_bytes(src, "{prefix}.ws")
-    if (r.wq_bytes > 0l) {   // a kq-lane chain with no Q8_0 seats carries no q8 planes
-        r.wq_dev = vt_dev_buf(r, r.wq_bytes)
-        r.ws_dev = vt_dev_buf(r, r.ws_bytes)
-    }
+    let q8_planes = r.wq_bytes > 0l   // a kq-lane chain with no Q8_0 seat carries no q8 planes: its q8 seats bind stubs
+    r.wq_dev = vt_dev_buf(r, q8_planes ? r.wq_bytes : VT_STUB_BYTES)
+    r.ws_dev = vt_dev_buf(r, q8_planes ? r.ws_bytes : VT_STUB_BYTES)
     r.ones_off = rows_n
     r.norms_bytes = (rows_n + ones_n) * 4l
     r.norms_dev = vt_dev_buf(r, r.norms_bytes)
@@ -835,8 +863,10 @@ def private vt_upload(var r : VtResident; key : uint64; blob : PlaneF; rows_off,
         vt_release(r)
         return false
     }
-    vt_put_piece(src, "{prefix}.wq", r.wq_dev)
-    vt_put_piece(src, "{prefix}.ws", r.ws_dev)
+    if (q8_planes) {
+        vt_put_piece(src, "{prefix}.wq", r.wq_dev)
+        vt_put_piece(src, "{prefix}.ws", r.ws_dev)
+    }
     upload_float_ranges(r.norms_dev, [(p = plane_at(blob, rows_off), n = rows_n)], ones_n)
     r.cap_rows = 0l
     return true
@@ -1185,8 +1215,9 @@ def private vt_fc_rail_seats(var rl : VtRail; r : VtResident; fc : TowerFc) {
     vt_fc_kq_member_seats(rl, r, fc)
 }
 
-//! the kq lane's member pairs on the rail in slot order: the blocks' rail and the rel-form front's
-def private vt_fc_kq_member_seats(var rl : VtRail; r : VtResident; fc : TowerFc) {
+//! the kq lane's member pairs on the rail in slot order: the blocks' rail and the rel-form front's; `fc` a chain descriptor
+//! carrying the lane's members (`kq_fmts`)
+def private vt_fc_kq_member_seats(var rl : VtRail; r : VtResident; fc : auto(F)) {
     var m = 0
     for (fmt in range(KQ_FMT_COUNT)) {
         continue if ((fc.kq_fmts & (1u << uint(fmt))) == 0u || m >= TOWER_KQ_MEMBERS)
@@ -1205,8 +1236,8 @@ def private vt_fc_range_ok(fc : TowerFc; npos : int64) : bool {
         && (!fc.kq_lane || vt_fc_kq_range_ok(fc)))
 }
 
-//! the kq lane's member pieces of the Vulkan image inside the storage range
-def private vt_fc_kq_range_ok(fc : TowerFc) : bool {
+//! the kq lane's member pieces of the Vulkan image inside the storage range; `fc` a chain descriptor (`TowerFc`, `TowerZap`)
+def private vt_fc_kq_range_ok(fc : auto(F)) : bool {
     for (fmt in range(KQ_FMT_COUNT)) {
         return false if (!vk_range_ok(tower_dev_find(fc.devplan, VT_FC_KQ_Q[fmt]).bytes)
             || !vk_range_ok(tower_dev_find(fc.devplan, VT_FC_KQ_S[fmt]).bytes))
@@ -1433,8 +1464,9 @@ def private vt_front_arm(var r : VtResident; n_len, cap_floor : int64; classes :
     return arm
 }
 
-//! a FastConformer resident's GEMM planes off its Vulkan image (`#tower-dev-block`), as stored where its key moved; reached only with a Vulkan image (a CPU image declines `flavor` at `vt_gate`)
-def private vt_fc_planes(var r : VtResident; fc : TowerFc) : bool {
+//! a FastConformer or Zapformer resident's GEMM planes off its Vulkan image (`#tower-dev-block`), as stored where its key moved;
+//! reached only with a Vulkan image (a CPU image declines `flavor` at `vt_gate`); `fc` a chain descriptor (`TowerFc`, `TowerZap`)
+def private vt_fc_planes(var r : VtResident; fc : auto(F)) : bool {
     verify(fc.dev_backend == TowerDev.vulkan, "vulkan tower: a FastConformer seat reached the planes with a CPU image")
     if (fc.f16w) {
         let key16 = vt_fold_taps(vt_key_f16(fc.wblob, fc.w_off, fc.w_n, fc.blob, 0l, fc.blob.n, fc.n_layer), fc)
@@ -1444,10 +1476,11 @@ def private vt_fc_planes(var r : VtResident; fc : TowerFc) : bool {
     return r.key == kd || (vt_upload_fc_dev(r, kd, fc) && vt_upload_taps(r, fc))
 }
 
-//! The FastConformer chain's planes off a Vulkan image's pieces (`#tower-dev-block`): each piece uploaded as it is - the q8
-//! planes, the kq lane's member planes and seats - beside the blob; false where a buffer cannot be made
+//! A chain's GEMM planes off a Vulkan image's pieces (`#tower-dev-block`): each piece uploaded as it is - the q8 planes, the kq
+//! lane's member planes and seats - beside the blob; `fc` a chain descriptor carrying the blob, the image's device block and the
+//! kq lane's flag and members; false where a buffer cannot be made
 [cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
-def private vt_upload_fc_dev(var r : VtResident; key : uint64; fc : TowerFc) : bool {
+def private vt_upload_fc_dev(var r : VtResident; key : uint64; fc : auto(F)) : bool {
     let src = VtDevSrc(on = true, dev = fc.dev, devplan = fc.devplan)
     return false if (!vt_upload(r, key, fc.blob, 0l, fc.blob.n, 0l, src, "{VT_HOME}.fc"))
     tower_fc_dev_seats(fc, VT_HOME, r.kq_seats)
@@ -1469,19 +1502,22 @@ def private vt_upload_fc_dev(var r : VtResident; key : uint64; fc : TowerFc) : b
     return true
 }
 
-//! GigaAM's Vulkan chain serves a carrier on its lane (`e`, the lane's meta): the device armed with its tiles, the f16 GEMM
-//! feed its conv front rides, and block GEMM planes the chain reads - each missing fails the load by name
+//! GigaAM's Vulkan chain serves a carrier on its lane (`e`, the lane's meta): the device armed with its tiles, the f16 GEMM feed
+//! and block GEMM planes, and for a Zapformer meta its carrier's shape on the chain (`tower_zap_flavor_shape`) and the chain's
+//! classes (`vt_zap_chain_classes`) - each missing fails the load by name
 def private vulkan_gigaam_serves_model(e : GigaamModel) : bool {
     return false if (!vt_flavor_armed("gigaam"))
     return (tower_flavor_needs(TowerDev.vulkan, "gigaam", gigaam_gpu_lane_planes(e), "its lane holds f32 block GEMMs - the Vulkan chains read the q8, K-quant and f16 lanes")
         && tower_flavor_needs(TowerDev.vulkan, "gigaam", vulkan_tower_tiles_on(), "the tower tiles are off on this device")
-        && tower_flavor_needs(TowerDev.vulkan, "gigaam", vt_cm2_feed(), "its block GEMMs ride the f16 GEMM feed, off on this device"))
+        && tower_flavor_needs(TowerDev.vulkan, "gigaam", vt_cm2_feed(), "its block GEMMs ride the f16 GEMM feed, off on this device")
+        && (!gigaam_is_zap(e) || (tower_zap_flavor_shape(TowerDev.vulkan, e.zap)
+            && tower_flavor_needs(TowerDev.vulkan, "gigaam", vt_zap_chain_classes(e.zap), "a class of the Zapformer's chain did not build on this device"))))
 }
 
-//! GigaAM's Vulkan device block (`#tower-dev-block`, `tower_ga_dev_bake`)
+//! GigaAM's Vulkan device block (`#tower-dev-block`): the Zapformer's (`tower_zap_dev_bake`) or v3's (`tower_ga_dev_bake`)
 [cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
 def private vulkan_gigaam_bake(m : GigaamModel; src : TowerSrc; var b : TowerDevBuild) : bool
-    => tower_ga_dev_bake(m, src, b, VT_HOME, VT_FC_KQ_FMTS_PIECE, g_vt_fc_offs, g_vt_fc_gseats)
+    => tower_gigaam_dev_bake(m, src, b, VT_HOME, VT_FC_KQ_FMTS_PIECE, g_vt_fc_offs, g_vt_fc_gseats)
 
 //! Parakeet's Vulkan device block (`#tower-dev-block`, `tower_pk_dev_bake`)
 [cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
@@ -1558,6 +1594,10 @@ def private vt_fold_taps(k : uint64; fc : TowerFc) : uint64 {
     return tower_fold_words(kt, unsafe(reinterpret<uint8 const?>(plane_at(fc.taps, fc.taps_off))), fc.taps_n * 2l)
 }
 
+//! the Zapformer's resident key: its depthwise taps sit in the f32 plane, which the key folds already
+[unused_argument(zc)]
+def private vt_fold_taps(k : uint64; zc : TowerZap) : uint64 => k
+
 //! the family's f16 depthwise taps uploaded as its own halfwords behind a fresh plane upload; nothing where the taps are f32
 [cold_path]
 def private vt_upload_taps(var r : VtResident; fc : TowerFc) : bool {
@@ -1571,6 +1611,10 @@ def private vt_upload_taps(var r : VtResident; fc : TowerFc) : bool {
     upload_region_at(r.taps_dev, 0l, unsafe(reinterpret<uint8 const?>(plane_at(fc.taps, fc.taps_off))), r.taps_bytes)
     return true
 }
+
+//! the Zapformer's taps ride the f32 plane: no halfword taps to upload
+[unused_argument(r, zc)]
+def private vt_upload_taps(var r : VtResident; zc : TowerZap) : bool => true
 
 //! the encode's landing, one text for every chain: the residual rows back to the host, the counters, the announcement once
 def private vt_served(var r : VtResident; var x : array<float>; bx, npos, n_layer : int64) : bool
@@ -3305,6 +3349,419 @@ def private vulkan_gigaam_encode(m : GigaamModel; var st : GigaamState; samples 
     return tt
 }
 
+let private VT_ZAP_FRONT16_PIECE = tower_front16_piece(VT_HOME, "zap")   //! the Zapformer front's halfword slab and bias slab pieces, named once
+let private VT_ZAP_FNORM_PIECE = tower_zap_fnorm_piece(VT_HOME)
+
+//! the Zapformer's planes of the Vulkan image inside the device's buffer range: the f32 plane, the lane's GEMM planes - the
+//! halfwords, the q8 quants or the kq members' pieces - and the front's slabs
+def private vt_zap_range_ok(zc : TowerZap) : bool {
+    let gemms = zc.f16w ? zc.w_n * 2l : tower_dev_find(zc.devplan, VT_FC_WQ_PIECE).bytes
+    let front = max(tower_dev_find(zc.devplan, VT_ZAP_FRONT16_PIECE).bytes, tower_dev_find(zc.devplan, VT_ZAP_FNORM_PIECE).bytes)
+    return vk_range_ok(max(max(gemms, front), zc.blob.n * 4l)) && (!zc.kq_lane || vt_fc_kq_range_ok(zc))
+}
+
+//! the Zapformer front's slabs off the Vulkan image: the convs' halfword slab with the mel's twiddles, window and filterbank, then
+//! the biases' slab; false with nothing left bound where a piece is missing or a buffer cannot be made
+[cold_path]
+def private vt_zap_front_slab(var r : VtResident; m : GigaamModel) : bool {
+    let f16 = tower_dev_find(m.devplan, VT_ZAP_FRONT16_PIECE)
+    let fb = tower_dev_find(m.devplan, VT_ZAP_FNORM_PIECE)
+    let twin = tower_dev_find(m.devplan, tower_ga_twin_piece(VT_HOME))
+    return false if (f16.off < 0l || fb.off < 0l || twin.off < 0l)
+    r.fnorm_bytes = fb.bytes
+    r.fnorm_dev = vt_dev_buf(r, fb.bytes)
+    if (r.oom || !vt_front_upload16(r, plane_at(m.dev, f16.off), f16.bytes, PlaneF(p = unsafe(reinterpret<float const?>(plane_at(m.dev, twin.off))),
+            n = twin.bytes / 4l), twin.bytes, m.filters, m.n_mel * (m.n_fft / 2l + 1l) * 4l)) {
+        release_device_buf(r.fnorm_dev)
+        return false
+    }
+    upload_region_at(r.fnorm_dev, 0l, plane_at(m.dev, fb.off), fb.bytes)
+    return true
+}
+
+//! the Zapformer front's scratch at `cap` mel frames (`tower_zap_front_bytes`) and the front rows' readback
+[cold_path]
+def private vt_zap_front_scratch(var r : VtResident; zc : TowerZap; cap : int64) : VtBuild {
+    vt_front_release(r)
+    r.oom = false
+    let b = tower_zap_front_bytes(zc, cap)
+    let convs = max(max(b.stage1, b.stage2), max(max(b.stage3, b.stage4), b.stage5))
+    let widest = max(max(max(b.samples, b.frames), max(b.pow, b.col)), max(max(convs, b.rows_out), max(b.feat, b.mel)))
+    return VtBuild.shape if (!vk_range_ok(widest))
+    r.front_cap = cap
+    r.fxin_dev = vt_call_buf(r, b.samples)
+    r.fy2_dev = vt_dev_buf(r, b.frames)
+    r.fy3_dev = vt_dev_buf(r, b.pow)
+    r.fmel_dev = vt_call_buf(r, b.mel)
+    r.fcol_dev = vt_dev_buf(r, b.col)
+    r.fy1_dev = vt_dev_buf(r, b.stage1)
+    r.zap_stage2_dev = vt_dev_buf(r, b.stage2)
+    r.zap_stage3_dev = vt_dev_buf(r, b.stage3)
+    r.zap_stage4_dev = vt_dev_buf(r, b.stage4)
+    r.zap_stage5_dev = vt_dev_buf(r, b.stage5)
+    r.ffeat_dev = vt_dev_buf(r, b.feat)
+    r.fx_dev = vt_call_buf(r, b.rows_out)
+    r.fhost = vt_host_buf(r, b.rows_out, true)
+    if (r.oom) {
+        vt_front_release(r)
+        return VtBuild.memory
+    }
+    return VtBuild.built
+}
+
+//! The Zapformer encode's own planes' hazard bits (`ARCHITECTURE_GPU_TOWER_RAIL_ZAP.md#zap-encode-seat`): the front's stages, the
+//! output rows, the layer input, the bypass and the column statistics, each on a bit of the block set whose plane its chain
+//! never seats
+let private VT_ZAP_PLANES = 0x8u
+let private VT_ZAP_FRAMES = 0x10u
+let private VT_ZAP_SPEC = 0x100u
+let private VT_ZAP_MEL = 0x20000u
+let private VT_ZAP_COL = 0x40000u
+let private VT_ZAP_STAGE1 = 0x80000u
+let private VT_ZAP_STAGE2 = 0x100000u
+let private VT_ZAP_STAGE3 = 0x200000u
+let private VT_ZAP_STAGE4 = 0x400000u
+let private VT_ZAP_STAGE5 = 0x800000u
+let private VT_ZAP_FEAT = 0x1000000u
+let private VT_ZAP_ROWS = 0x2000000u
+let private VT_ZAP_LAYER_IN = 0x4000000u
+let private VT_ZAP_BYPASS = 0x8000000u
+let private VT_ZAP_COL_STATS = 0x10000000u
+
+var private @scratch @exact_size g_vt_zap_sites : array<VtTile>   //! the Zapformer's site picks, `RAIL_SITES` a stack (`tower_zap_stack_sites`)
+
+//! the Zapformer stacks' scratch over `tt` frames at the widest stack's widths (`tower_zap_widths`) with a schedule of
+//! `meta_bytes`: rebuilt where the scratch does not hold them already
+def private vt_zap_scratch(var r : VtResident; zc : TowerZap; tt, meta_bytes : int64) : VtBuild {
+    let cap = tower_cap_rows(tt)
+    let w = tower_zap_widths(zc.z)
+    return VtBuild.built if (r.cap_rows >= cap && r.meta_bytes >= meta_bytes && r.d == w.dim && r.ff == w.hidden && r.pad_dp == w.dp)
+    return vt_zap_scratch_build(r, zc, cap, meta_bytes)
+}
+
+//! the stacks' scratch rebuilt for `cap` rows and a schedule of `meta_bytes`, the front's scratch kept
+[cold_path]
+def private vt_zap_scratch_build(var r : VtResident; zc : TowerZap; cap, meta_bytes : int64) : VtBuild {
+    let w = tower_zap_widths(zc.z)
+    vt_zap_scratch_release(r)
+    let bx = cap * w.dim * 4l
+    let bh = cap * w.hidden * 4l
+    let bq = cap * w.vg * 4l
+    let bp = cap * w.dp * 4l
+    let feed = (cap + TILE_READ_SLACK) * w.hidden * 2l
+    return VtBuild.shape if (!vk_range_ok(max(max(bh, bq), max(bp, feed))))
+    r.oom = false
+    r.cap_rows = cap
+    r.d = w.dim
+    r.ff = w.hidden
+    r.hs = w.qd
+    r.pad_dp = w.dp
+    r.cm2 = true
+    r.fused = true
+    r.meta_bytes = max(meta_bytes, BATCH_META_BYTES)
+    r.meta = vt_host_buf(r, r.meta_bytes, false)
+    r.x_dev = vt_call_buf(r, bx)
+    r.xb_dev = vt_call_buf(r, bx)
+    r.xh_dev = vt_dev_buf(r, feed)
+    r.v_dev = vt_dev_buf(r, bx)
+    r.att_dev = vt_dev_buf(r, bx)
+    r.yo_dev = vt_dev_buf(r, bx)
+    r.yd_dev = vt_dev_buf(r, bx)
+    r.hu_dev = vt_dev_buf(r, bx)
+    r.hg_dev = vt_dev_buf(r, bh)
+    r.qkv_dev = vt_dev_buf(r, bq)
+    r.qp_dev = vt_dev_buf(r, bp)
+    r.attp_dev = vt_dev_buf(r, bp)
+    r.kp16_dev = vt_dev_buf(r, cap * w.dp * 2l)
+    r.vp16_dev = vt_dev_buf(r, cap * w.dp * 2l)
+    r.tabs_dev = vt_call_buf(r, cap * w.qd * 4l)
+    r.zap_layer_in_dev = vt_dev_buf(r, bx)
+    r.zap_bypass_dev = vt_dev_buf(r, bx)
+    r.zap_col_stats_dev = vt_dev_buf(r, tts_stats_floats(cap, w.dim) * 4l)
+    if (r.oom) {
+        vt_zap_scratch_release(r)
+        return VtBuild.memory
+    }
+    return VtBuild.built
+}
+
+//! the Zapformer stacks' scratch released, the front's kept
+[cold_path]
+def private vt_zap_scratch_release(var r : VtResident) {
+    return if (r.cap_rows == 0l)
+    release_device_buf(r.x_dev)
+    release_device_buf(r.xb_dev)
+    release_device_buf(r.xh_dev)
+    release_device_buf(r.v_dev)
+    release_device_buf(r.att_dev)
+    release_device_buf(r.yo_dev)
+    release_device_buf(r.yd_dev)
+    release_device_buf(r.hu_dev)
+    release_device_buf(r.hg_dev)
+    release_device_buf(r.qkv_dev)
+    release_device_buf(r.qp_dev)
+    release_device_buf(r.attp_dev)
+    release_device_buf(r.kp16_dev)
+    release_device_buf(r.vp16_dev)
+    release_device_buf(r.tabs_dev)
+    release_device_buf(r.zap_layer_in_dev)
+    release_device_buf(r.zap_bypass_dev)
+    release_device_buf(r.zap_col_stats_dev)
+    release_host_buf(r.meta)
+    r.meta_bytes = 0l
+    r.cap_rows = 0l
+    r.pad_dp = 0l
+    r.cm2 = false
+    r.fused = false
+}
+
+//! The Zapformer encode's planes on the rail: the block planes at the stacks' scratch (`vt_rail_seats`, the u and [v | g_in |
+//! g_out] rows at their own widths), the layer input, the bypass, the column statistics, the language rows unbit, the f16
+//! lane's halfwords, the kq lane's member pairs, then the front's stages, its output rows, its slabs and the mel's planes
+def private vt_zap_rail_seats(var rl : VtRail; r : VtResident; zc : TowerZap) {
+    vt_rail_seats(rl, r, 0l)
+    let cap = r.cap_rows
+    let bx = cap * r.d * 4l
+    rail_seat(rl, TowerBuf.hu, r.hu_dev, bx, VT_HU)
+    rail_seat(rl, TowerBuf.qkv, r.qkv_dev, cap * tower_zap_widths(zc.z).vg * 4l, VT_QKV)
+    rail_seat(rl, TowerBuf.layer_in, r.zap_layer_in_dev, bx, VT_ZAP_LAYER_IN)
+    rail_seat(rl, TowerBuf.bypass, r.zap_bypass_dev, bx, VT_ZAP_BYPASS)
+    rail_seat(rl, TowerBuf.col_stats, r.zap_col_stats_dev, tts_stats_floats(cap, r.d) * 4l, VT_ZAP_COL_STATS)
+    if (r.zlang_bytes > 0l) {
+        rail_seat(rl, TowerBuf.lang, r.zlang_dev, r.zlang_bytes, 0u)
+    }
+    if (zc.f16w) {
+        rail_seat(rl, TowerBuf.wb, r.wq_dev, r.wq_bytes, 0u)
+    }
+    vt_fc_kq_member_seats(rl, r, zc)
+    let b = tower_zap_front_bytes(zc, r.front_cap)
+    rail_seat(rl, TowerBuf.planes, r.fxin_dev, b.samples, VT_ZAP_PLANES)
+    rail_seat(rl, TowerBuf.frames, r.fy2_dev, b.frames, VT_ZAP_FRAMES)
+    rail_seat(rl, TowerBuf.spec, r.fy3_dev, b.pow, VT_ZAP_SPEC)
+    rail_seat(rl, TowerBuf.mel, r.fmel_dev, b.mel, VT_ZAP_MEL)
+    rail_seat(rl, TowerBuf.col, r.fcol_dev, b.col, VT_ZAP_COL)
+    rail_seat(rl, TowerBuf.stage1, r.fy1_dev, b.stage1, VT_ZAP_STAGE1)
+    rail_seat(rl, TowerBuf.stage2, r.zap_stage2_dev, b.stage2, VT_ZAP_STAGE2)
+    rail_seat(rl, TowerBuf.stage3, r.zap_stage3_dev, b.stage3, VT_ZAP_STAGE3)
+    rail_seat(rl, TowerBuf.stage4, r.zap_stage4_dev, b.stage4, VT_ZAP_STAGE4)
+    rail_seat(rl, TowerBuf.stage5, r.zap_stage5_dev, b.stage5, VT_ZAP_STAGE5)
+    rail_seat(rl, TowerBuf.feat, r.ffeat_dev, b.feat, VT_ZAP_FEAT)
+    rail_seat(rl, TowerBuf.rows_out, r.fx_dev, b.rows_out, VT_ZAP_ROWS)
+    rail_seat(rl, TowerBuf.fw16, r.fw16_dev, r.fw16_bytes, 0u)
+    rail_seat(rl, TowerBuf.fnorm, r.fnorm_dev, r.fnorm_bytes, 0u)
+    rail_seat(rl, TowerBuf.twiddle, r.front_twiddles_dev, b.tw, 0u)
+    rail_seat(rl, TowerBuf.filters, r.front_filters_dev, b.fil, 0u)
+}
+
+//! every class the Zapformer front dispatches, on the activation `act`
+def private vt_zap_front_classes(act : ZapAct) : bool {
+    let acts = (act == ZapAct.swish ? ensure_tower_bias_act_swr_cls() && ensure_tower_bias_act_swl_cls() : ensure_tower_bias_act_cls())
+    return (acts && ensure_tower_im2col_zk1_cls() && ensure_tower_im2col_zk2_cls() && ensure_tower_dw_conv_zk1_cls() && ensure_f32_gemm_cls()
+        && ensure_f32_gemm_b_cls() && ensure_tower_post_add_ln_cls() && ensure_tower_feat_shuffle_cls() && ensure_tower_ga_frames_cls()
+        && ensure_tower_spec_dft_cls() && ensure_tower_mel_log_cls())
+}
+
+//! every class the Zapformer stacks dispatch on the activation `act`: the feed, the seams and norms, the rope, the gates, the
+//! restrides and the flash tile at the padded head width `hsp` (its `khr` arm), the column mean, the depthwise conv, a
+//! language-conditioned carrier's fusion concat (`fuse`), and the f16 GEMM on the f16 lane (`f16w`)
+def private vt_zap_block_classes(act : ZapAct; fuse : bool; hsp : int64; khr, f16w, gemm_khr : bool) : bool {
+    let acts = act == ZapAct.swish ? ensure_tower_bias_act_swr_cls() && ensure_tower_act_swr_cls() : ensure_tower_act_cls()
+    return (acts && (!fuse || ensure_tts_concat_cls()) && ensure_tower_bias_act_cls() && ensure_tower_clamp_cvt_cls() && ensure_tower_post_add_ln_cls()
+        && ensure_tower_rms_cls() && ensure_tower_post_add_plain_cls() && ensure_tts_axpy_cls() && ensure_tower_affine_rows_cls() && ensure_tts_pk_rope_cls()
+        && ensure_tower_gate_span_cls() && ensure_tower_gate_span_row_cls() && ensure_tower_hpad_cls() && ensure_tower_hpad16_cls()
+        && ensure_tower_hunpad_cls() && fa_stamp_ensure(khr, hsp, false, false, false, false, true)
+        && ensure_tts_colpart_sum_cls() && ensure_tts_colreduce_mean_cls() && ensure_tts_pk_row_scale_cls() && ensure_tower_ga_dw_cls()
+        && (!f16w || f16_gemm_ensure(gemm_khr)))
+}
+
+//! the Zapformer's whole chain on this home for the meta `z` a flavor pick reads: both activations' front and stack classes, the
+//! late fusion's, the f16 GEMM, and the flash tile at the carrier's head width - at both widths where the meta carries no
+//! encoder record (`tower_zap_shape_known`)
+def private vt_zap_chain_classes(z : GigaamZap) : bool {
+    let khr = !cm2_fa_on()
+    let gemm_khr = f16_gemm_khr()
+    let known = tower_zap_shape_known(z)
+    let narrow = known ? tower_fc_hsp(z.stacks[0].qd) : 64l
+    let wide = known ? narrow : 128l
+    for (act in fixed_array(ZapAct.silu, ZapAct.swish)) {
+        return false if (!vt_zap_front_classes(act) || !vt_zap_block_classes(act, true, narrow, khr, true, gemm_khr)
+            || !vt_zap_block_classes(act, true, wide, khr, true, gemm_khr))
+    }
+    return true
+}
+
+//! each stack's site picks on the cm2 tiles at its widths and rows over `tt` frames into `g_vt_zap_sites`, the q8 slot's tile
+//! classes built on the q8 and kq lanes; false where one does not build
+def private vt_zap_sites(zc : TowerZap; tt : int64) : bool {
+    let z = zc.z
+    g_vt_zap_sites |> grow_resize(z.n_stack * int64(RAIL_SITES))
+    for (s in range64(z.n_stack)) {
+        let st = z.stacks[s]
+        let ts = zap_stack_rows(tt, st.ds)
+        let base = s * int64(RAIL_SITES)
+        for (i in range64(int64(RAIL_SITES))) {
+            g_vt_zap_sites[base + i] = VtTile()
+        }
+        for (site, width in tower_zap_site_list(), tower_zap_site_widths(z, s)) {
+            continue if (width == 0l)
+            let t = vt_tile(true, width, ts)
+            g_vt_zap_sites[base + int64(int(site))] = t
+            return false if (!zc.f16w && !vt_tile_ensure(t))
+        }
+    }
+    return true
+}
+
+//! the kq lane's member tile classes at every stack's sites, built
+def private vt_zap_kq_tiles_ok(zc : TowerZap; tt : int64) : bool {
+    let z = zc.z
+    for (fmt in range(KQ_FMT_COUNT)) {
+        continue if ((zc.kq_fmts & (1u << uint(fmt))) == 0u)
+        for (s in range64(z.n_stack)) {
+            let ts = zap_stack_rows(tt, z.stacks[s].ds)
+            for (width in tower_zap_site_widths(z, s)) {
+                return false if (width > 0l && !vt_tile_ensure(vt_tile(true, width, ts, fmt)))
+            }
+        }
+    }
+    return true
+}
+
+//! the Zapformer stacks armed over `tt` frames on the begun rail: the site picks and their tiles (else `device`), the kq
+//! members' tiles (else `kq_lane`), the schedule's bytes off a walk of every record, then the scratch; false with the decline counted
+def private vt_zap_blocks_arm(var r : VtResident; var rl : VtRail; zc : TowerZap; tt : int64) : bool {
+    if (!vt_zap_sites(zc, tt)) {
+        vt_decline(r, TowerDecline.device)
+        return false
+    }
+    if (zc.kq_lane && !vt_zap_kq_tiles_ok(zc, tt)) {
+        vt_decline_kq(r, tower_kq_members_of(zc.kq_fmts, true))
+        return false
+    }
+    let nrec = tower_zap_nrec(zc.z)
+    var words = nrec * 4l
+    if (!zc.f16w) {
+        for (rid in range64(nrec)) {
+            words += tower_zap_rec(rl, zc, r.kq_seats, g_vt_zap_sites, tt, rid).groups
+        }
+    }
+    return vt_built(r, vt_zap_scratch(r, zc, tt, words * 4l))
+}
+
+//! the `lang` plane remade to hold `bytes`, its rows' key cleared; false with nothing kept where it cannot be made
+[cold_path]
+def private vt_zap_lang_plane(var r : VtResident; bytes : int64) : bool {
+    if (r.zlang_bytes > 0l) {
+        release_device_buf(r.zlang_dev)
+    }
+    r.oom = false
+    r.zlang_key = 0ul
+    r.zlang_dev = vt_call_buf(r, bytes)
+    r.zlang_bytes = r.oom ? 0l : bytes
+    return !r.oom
+}
+
+//! A language-conditioned carrier's session language on the resident's `lang` plane: the slot's rows filled on the host where
+//! it moved (`zap_lang_ready`), uploaded as the state holds them where the plane holds another slot's or another image's,
+//! counted; false where the plane cannot be made
+[arch(at = "../ARCHITECTURE_GPU_TOWER_RAIL_ZAP.md#zap-lang-plane")]
+def private vt_zap_lang(var r : VtResident; m : GigaamModel; var st : GigaamState) : bool {
+    let bytes = tower_zap_lang_fill(m, st)
+    return true if (bytes == 0l)
+    return false if (r.zlang_bytes < bytes && !vt_zap_lang_plane(r, bytes))
+    let plane = r.zlang_dev
+    let key = vt_fold_int(r.key, st.zap.lang_at)
+    tower_zap_lang_put(m.zap, st.zap, r.zlang_key, key) $(off, src, n) {
+        upload_region_at(plane, off, unsafe(reinterpret<uint8 const?>(src)), n)
+    }
+    return true
+}
+
+//! The Zapformer encode on the Vulkan image (`#zap-encode-seat`) off the device mel of `samples` (the CPU mel rows where null),
+//! its rows into ``st.x`` and left on the device; a test's stage stop lands that stage's rows (`tower_zap_stop_land`), answering
+//! their count; -1 with the gate, shape, arm or allocation decline counted
+[hot_path, arch(at = "../ARCHITECTURE_GPU_TOWER_RAIL_ZAP.md#zap-encode-seat")]
+def private vt_zap_encode(m : GigaamModel; var st : GigaamState; samples : float const?; n_in : int64) : int64 {
+    var r & = g_vt_zap
+    g_vt_fc_rows.bytes = 0l
+    return -1l if (!vt_gate(r, gigaam_gpu_lane_planes(m), m.dev_backend))
+    let stop = tower_zap_dev_stop()
+    let blocks = stop != TowerZapStop.front
+    let zc = tower_zap_of(m, VT_FC_KQ_FMTS_PIECE)
+    let n_len = st.n_len
+    let tt = tower_zap_front_geom(n_len, m.n_mel).t3
+    let dev_mel = samples != null
+    let n_use = (n_len - 1l) * m.hop + m.n_fft   //! the samples the frames reach
+    if (!tower_zap_clip_ok(zc, m, st, blocks, dev_mel, VT_MAX_ENCODE_ROWS) || (dev_mel && !tower_zap_samples_ok(m, n_len, n_in))
+            || !vt_zap_range_ok(zc)) {
+        vt_decline(r, TowerDecline.shape)
+        return -1l
+    }
+    let arm = vt_front_arm(r, n_len, GIGAAM_MAX_CLIP_S * AUDIO_SAMPLE_RATE / max(m.hop, 1l),
+        $(gemm_khr : bool) => vt_zap_front_classes(zc.z.act) && (!blocks
+            || vt_zap_block_classes(zc.z.act, zc.z.lang.n_slot > 0l, tower_fc_hsp(zc.z.stacks[0].qd), !cm2_fa_on(), zc.f16w, gemm_khr)),
+        $(var rr : VtResident) => vt_fc_planes(rr, zc) && (rr.front || vt_zap_front_slab(rr, m)),
+        $(var rr : VtResident; cap : int64; _gemm_khr : bool) => vt_zap_front_scratch(rr, zc, cap))
+    return -1l if (!arm.ok)
+    var rl & = g_vt_rl
+    vt_rail_begin(rl, rail_lane_of(zc.f16w), true, arm.khr, arm.gemm_khr)
+    return -1l if (blocks && !vt_zap_blocks_arm(r, rl, zc, tt))
+    if (dev_mel) {
+        upload_region_at(r.fxin_dev, 0l, unsafe(reinterpret<uint8 const?>(samples)), n_use * 4l)
+    } else {
+        upload_region_at(r.fmel_dev, 0l, unsafe(addr<uint8 const?>(st.mel[0])), n_len * m.n_mel * 4l)
+    }
+    if (blocks && !vt_zap_lang(r, m, st)) {
+        vt_decline(r, TowerDecline.memory)
+        return -1l
+    }
+    vt_zap_rail_seats(rl, r, zc)
+    if (blocks) {
+        let tabs = r.tabs_dev
+        tower_zap_rope_put(m.zap, st.zap, tt) $(off, src, n) {
+            upload_region_at(tabs, off, unsafe(reinterpret<uint8 const?>(src)), n)
+        }
+        if (!zc.f16w) {
+            vt_sched_walk(rl.maps, r.meta, tower_zap_nrec(zc.z)) $(rid : int64) : TowerSchedRec {
+                return tower_zap_rec(rl, zc, r.kq_seats, g_vt_zap_sites, tt, rid)
+            }
+        }
+    }
+    let film = tower_zap_dev_film()
+    let land = tower_zap_stop_land(zc.z, stop, film, tt)
+    let bx = land.rows * land.width * 4l
+    let out = rail_buf(rl, land.plane)
+    var stop_host = HostBuf()
+    if (stop != TowerZapStop.none) {
+        r.oom = false
+        stop_host = vt_host_buf(r, bx, true)
+        if (r.oom) {
+            vt_decline(r, TowerDecline.memory)
+            return -1l
+        }
+    }
+    let host = stop == TowerZapStop.none ? r.fhost.buf : stop_host.buf
+    vt_rail_one_shot(rl, "gigaam-zap", blocks ? zc.n_layer : 1l, tt) $ {
+        tower_zap_encode(rl, zc, r.kq_seats, g_vt_zap_sites, n_len, dev_mel, stop, film)
+        vhz_dep(rl.raw, rl.h, out.bit, 0u, true)
+        cmd_copy_range(rl.raw, out.dev, out.off, host, 0l, bx)
+        vt_pt(rl.raw, RailProfRole.copy_out)
+    }
+    ensure_length(st.x, land.rows * land.width)
+    if (dev_mel) {
+        g_vt_mels++
+    }
+    g_vt_convs++
+    if (stop != TowerZapStop.none) {
+        host_buf_read(stop_host, unsafe(addr<void?>(st.x[0])), bx)
+        release_host_buf(stop_host)
+        return land.rows
+    }
+    rows_handoff_land(g_vt_fc_rows, r.fx_dev, bx)
+    vt_served_from(r, r.fhost, st.x, bx, tt, zc.n_layer)
+    return tt
+}
+
 var private g_vt_q3am : VtResident   //! the device mel's resident: the frame scratch at `cap_rows` frames for an `ff`-tap window into `d` mel rows
 
 //! the twiddle and filter panels are per-call uploads: the CPU builds them per call too
@@ -3550,6 +4007,7 @@ def vulkan_tower_install_audio_of(fam : TowerAudioFamily) {
         } elif (fam == TowerAudioFamily.gigaam) {
             set_vulkan_gigaam_exact_lane(g_env_vulkan.vk_gigaam_exact)
             register_gigaam_gpu_encode(@@vulkan_gigaam_encode)
+            register_gigaam_zap_gpu_encode(@@vt_zap_encode)
             register_gigaam_flavor(TowerDev.vulkan, @@vulkan_gigaam_serves_model, @@vulkan_gigaam_bake)
         } elif (fam == TowerAudioFamily.transducer) {
             register_tower_rows_gen(@@vulkan_tower_fc_gen)

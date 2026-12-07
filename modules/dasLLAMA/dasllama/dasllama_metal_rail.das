@@ -15,6 +15,7 @@ require metal/msl_shader
 require metal/das_metal_boost
 require dasllama/dasllama_gpu_rail public
 require dasllama/dasllama_tower   // TowerDev
+require dasllama/dasllama_kqformat   // KqFmt: a GEMM record's format
 require dasllama/dasllama_metal_common public
 
 var private g_mtl_epoch = 1
@@ -166,8 +167,20 @@ struct MtPick {
     ksplit : int64
 }
 
+//! a GEMM record's weights on the q8 and kq lanes' tiles (`rail_mm_kq`): its format, its quant plane and the byte its blocks start
+//! at (a Q8_0 record's 34-byte blocks), a K-quant record's scale plane with its scale rows' byte and its d tail's
+struct MtKqRec {
+    fmt : KqFmt
+    wq : RailBuf
+    qoff : uint64
+    ws : RailBuf
+    soff : uint64
+    doff : uint64
+}
+
 //! the Metal home's tower rail: the encoder a chain body records on, the planes by role (`TowerBuf`; a seat's `dev` the
-//! `MetalBuffer?`), the lane the chain runs
+//! `MetalBuffer?`), the lane the chain runs; the seat's own state the home's primitives read - the GEMM records by record id,
+//! the half tensor GEMM's arm and the attention's score and row-statistics planes
 struct MtRail {
     enc : MetalComputeEncoder?
     bufs : RailBuf[TOWER_BUFS]
@@ -177,6 +190,10 @@ struct MtRail {
     sites : MtPick[RAIL_SITES]
     binds : RailSiteBind[RAIL_SITES]
     @scratch @exact_size maps : array<uint>
+    @exact_size recs : array<MtKqRec>
+    hmm : bool             //! `rail_mm16` rides the half tensor GEMM, else the stored-halves tile over its widened rows
+    fa_att : RailBuf       //! [heads][round_up(rows, 32)][round_up(rows, 64)] halves: `rail_fa`'s scores
+    fa_stat : RailBuf      //! [heads][round_up(rows, 32)][2] f32: their rows' max and sum
 }
 
 //! the buffer a seat holds
@@ -397,20 +414,83 @@ def rail_site_groups(rl : MtRail; site : RailSite; width, rows : int64) : int64 
     panic("dasLLAMA metal rail: no schedule-fed tile on this home")
 }
 
-[unused_argument(rl, site, rid, y, n, dout, rows)]
-def rail_mm_kq(var rl : MtRail; site : RailSite; rid : int64; y : TowerBuf; n, dout, rows : int64) {
-    panic("dasLLAMA metal rail: no schedule-fed tile on this home")
+//! no Q8_0-feed arm on this rail: the tiles read the f32 rows and the f16 feed
+[unused_argument(rl)]
+def rail_mulmm(rl : MtRail) : bool => false
+
+//! the attention reads its K / V panels as f32 on this rail (`kp`, `vp`)
+[unused_argument(rl)]
+def rail_fa_kv32(rl : MtRail) : bool => true
+
+//! no cut between a chain's blocks: the encode is one command buffer
+[unused_argument(rl)]
+def rail_block_cut(var rl : MtRail) {}
+
+//! an arm of a shared chain body no seat of this home takes, reached: the body compiles over the rail, the arm fails by name
+[cold_path]
+def private mtl_rail_unreached(arm : string) {
+    panic("dasLLAMA metal rail: {arm} reached the Metal rail, which no seat of this home takes")
 }
 
-[unused_argument(rl, w, x, y, n, dout, rows, woff, ystride)]
-def rail_mm16(var rl : MtRail; w, x, y : TowerBuf; n, dout, rows, woff : int64; ystride : int64 = 0l) {
-    panic("dasLLAMA metal rail: no f16 GEMM on this home")
+[unused_argument(rl, roles, pc, wgs)]
+def enc_f32_gemm_bf16_cls(var rl : MtRail; roles; var pc : auto&; wgs : int64) {
+    mtl_rail_unreached("the f32 tile's bf16 weight arm (`rail_mm32` over bf16 rows)")
+}
+
+[unused_argument(rl, roles, pc, wgs)]
+def enc_f32_gemm_bf16_b_cls(var rl : MtRail; roles; var pc : auto&; wgs : int64) {
+    mtl_rail_unreached("the f32 tile's biased bf16 weight arm (`rail_mm32` over bf16 rows)")
+}
+
+[unused_argument(rl, roles, pc, wgs)]
+def enc_tower_clamp_rq_cls(var rl : MtRail; roles; var pc : auto&; wgs : int64) {
+    mtl_rail_unreached("the Q8_0 feed's requant arm (`rail_site_feed` under `rail_mulmm`, which this rail answers no)")
+}
+
+[unused_argument(rl, roles, pc, wgs)]
+def enc_tower_ga_frames_cls(var rl : MtRail; roles; var pc : auto&; wgs : int64) {
+    mtl_rail_unreached("the rail's GigaAM frame window (`tower_ga_mel`: a Metal seat runs its own mel)")
+}
+
+[unused_argument(rl, roles, pc, wgs)]
+def enc_tower_spec_dft_cls(var rl : MtRail; roles; var pc : auto&; wgs : int64) {
+    mtl_rail_unreached("the rail's GigaAM power spectrum (`tower_ga_mel`: a Metal seat runs its own mel)")
+}
+
+[unused_argument(rl, roles, pc, wgs)]
+def enc_tower_mel_log_cls(var rl : MtRail; roles; var pc : auto&; wgs : int64) {
+    mtl_rail_unreached("the rail's GigaAM log-mel (`tower_ga_mel`: a Metal seat runs its own mel)")
+}
+
+[unused_argument(rl, roles, pc, wgs)]
+def enc_tower_hpad_b_cls(var rl : MtRail; roles; var pc : auto&; wgs : int64) {
+    mtl_rail_unreached("the head restride with a bias row (`tower_attn_padded` over biased projections)")
+}
+
+[unused_argument(rl, roles, pc, wgs)]
+def enc_tower_hpad16_cls(var rl : MtRail; roles; var pc : auto&; wgs : int64) {
+    mtl_rail_unreached("the head restride onto a halfword panel (`tower_attn_pad_kv`: this rail pads K and V to f32, `rail_fa_kv32`)")
+}
+
+[unused_argument(rl, roles, pc, wgs)]
+def enc_tower_hpad16_b_cls(var rl : MtRail; roles; var pc : auto&; wgs : int64) {
+    mtl_rail_unreached("the biased head restride onto a halfword panel (`tower_attn_pad_kv`: this rail pads K and V to f32, `rail_fa_kv32`)")
+}
+
+[unused_argument(rl, roles, pc, wgs)]
+def enc_tower_hunpad16_cls(var rl : MtRail; roles; var pc : auto&; wgs : int64) {
+    mtl_rail_unreached("the padded panel's rows back as halves (`tower_attn_padded` on the f16 feed)")
 }
 
 def rail_tts_shot(var rl : MtRail; chain : string; nl, npos : int64; rec : block<() : void>) {
-    //! `rec`'s dispatches through `rl` on one command buffer of the home's queue, on the f32 lane,
-    //! committed and waited on; under the profile ledger a command buffer a mark (`mtl_prof_shot`)
+    //! `rec`'s dispatches through `rl` on one command buffer of the home's queue, on the f32 lane (`mtl_rail_shot`)
     rail_begin(rl, RailLane.f32)
+    mtl_rail_shot(rl, chain, nl, npos, rec)
+}
+
+def mtl_rail_shot(var rl : MtRail; chain : string; nl, npos : int64; rec : block<() : void>) {
+    //! `rec`'s dispatches through `rl` on one command buffer of the home's queue, on the lane the rail began, committed and
+    //! waited on; under the profile ledger a command buffer a mark (`mtl_prof_shot`)
     residency_flush()
     var err : string
     var ran = false

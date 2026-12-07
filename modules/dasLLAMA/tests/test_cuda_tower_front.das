@@ -129,6 +129,26 @@ def test_cud_tower_pk_dw2d(t0 : T?) {
     }
 }
 
+[test(description = "The CUDA stamps of the Zapformer front's two im2col geometries - stride 1 with two zero rows above the time axis over the mel, stride 2 with the mel axis unpadded over a padded pixel stride whose pad channels hold poison - land im2col_k3's columns as exact halves with zero pads, the idle lanes untouched, and the columns with the time pad moved land elsewhere")]
+def test_cud_zap_im2col(t0 : T?) {
+    t0 |> run("the Zapformer im2col stamps (CUDA) == im2col_k3's columns at ZAP_K1 and ZAP_K2, as halves") <| @(t : T?) {
+        return if (!cuda_up(t) || !stamps_built(t, ensure_tower_im2col_zk1_cls() && ensure_tower_im2col_zk2_cls(), "tower_im2col_zk1_cls, tower_im2col_zk2_cls"))
+        with_cu_planes() $(var cp) {
+            zap_im2col_case(t, cp)
+        }
+    }
+}
+
+[test(description = "The CUDA stamp of the Zapformer ConvNeXt's causal depthwise 3x3 over channel-major taps matches dw_conv3_rows at ZAP_K1 at the approx bar with a poisoned row past the image never read and the idle lanes untouched, and the centered conv of the same shape lands elsewhere")]
+def test_cud_zap_dw2d(t0 : T?) {
+    t0 |> run("the Zapformer causal depthwise conv2d (CUDA) == dw_conv3_rows at ZAP_K1") <| @(t : T?) {
+        return if (!cuda_up(t) || !stamps_built(t, ensure_tower_dw_conv_zk1_cls(), "tower_dw_conv_zk1_cls"))
+        with_cu_planes() $(var cp) {
+            zap_dw2d_case(t, cp)
+        }
+    }
+}
+
 //! the leak gate: every device buffer the cells made freed, the tier shut down with nothing counted live
 def private same_names(a, b : array<string>) : bool {
     return false if (length(a) != length(b))

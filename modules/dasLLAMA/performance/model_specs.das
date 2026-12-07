@@ -28,6 +28,8 @@ struct ProvEntry {
     sha256 : string
     recipe : string
     quantize : QuantizeRecipe   //! a row `fetch_models --convert` mints with llama-quantize; an empty `fmt` = none
+    crisp : CrispDerive         //! a companion `setup_asr_rig --refs` derives with crispasr-quantize; an empty `args` = none
+    rig_derived : bool          //! `setup_asr_rig --refs` derives the file on the box: `fetch_models --convert` mints none of it
 }
 
 //! whether `e`'s url serves its file gzipped: the url ends in `.gz` and the file's own name does not, so its `bytes` and
@@ -41,6 +43,13 @@ struct QuantizeRecipe {
     imatrix : string      //! the importance matrix built once from `source` over the calibration text
     fmt : string          //! llama-quantize's type: every plane in it (`--pure`)
     token_type : string   //! the token table's and the output's type
+}
+
+//! A companion `setup_asr_rig --refs` derives with CrispASR's crispasr-quantize: the arguments its recipe text and the
+//! derive both read, so the two cannot drift
+struct CrispDerive {
+    source : string   //! the f16 GGUF beside it the quantize reads
+    args : string     //! the quantize arguments: the type, then any per-tensor overrides
 }
 
 //! The two commands minting `file` from `q`, every path under `root`: the importance matrix over `calib`, then the
@@ -499,13 +508,34 @@ let HF = "https://huggingface.co"   // shared with profile_common's asr_catalog 
 
 //! The q8 reference-carrier recipe: derived on-box by setup_asr_rig --refs (whisper.cpp
 //! quantize over the fp bin beside it); size varies with the quantize tool's build, so
-//! presence-gated, not sha-gated. fetch_models' --convert arm skips this string,
-//! CRISPASR_Q8_RECIPE and GIGAAM_KQ_MIX_RECIPE: setup_asr_rig --refs derives them.
+//! presence-gated, not sha-gated. Its rows are `rig_derived`.
 let REF_Q8_RECIPE = "derive: setup_asr_rig.das --refs quantizes it from the fp bin beside it (whisper.cpp quantize q8_0); reference-side carrier, presence-gated"
-let CRISPASR_Q8_RECIPE = "derive: setup_asr_rig.das --refs quantizes it from the f16 GGUF beside it (CrispASR crispasr-quantize q8_0: the ten block GEMMs a layer, the rest copied); reference-side carrier, presence-gated"
 //! the quantize arguments of the GigaAM kq lane's mixed-member carrier: q4_k with the FF GEMMs overridden to Q6_K
 let GIGAAM_KQ_MIX_ARGS = "q4_k --tensor-type \"ff[12]\\.linear[12]\\.weight=q6_k\""
-let GIGAAM_KQ_MIX_RECIPE = "derive: setup_asr_rig.das --refs quantizes it from the f16 GGUF beside it (CrispASR crispasr-quantize {GIGAAM_KQ_MIX_ARGS}: Q4_K attention, Q6_K FF, Q8_0 conv pointwise) - the kq lane's mixed-member carrier (tests/test_gigaam.das, tests/test_audio.das); presence-gated"
+//! the quantize arguments of GigaAM-v4's kq-lane carriers: q4_k with stacks 0 and 2's attention outputs overridden to Q8_0 - their
+//! 384-wide rows tile no K-quant superblock, and the quantizer's own fallback for such a row, Q4_0, has no kq-lane seat
+let GIGAAM_V4_KQ_ARGS = "q4_k --tensor-type \"stacks\\.[02]\\.layers\\.[0-9]+\\.attn\\.out\\.weight=q8_0\""
+//! the quantize arguments of GigaAM-Multilingual-v2's mixed-member kq-lane carrier: q4_k with the FF GEMMs overridden to Q6_K and
+//! the language tensors kept f32 - the quantizer at CRISPASR_COMMIT quantizes `lang.*` unless told
+let GIGAAM_ML2_KQ_MIX_ARGS = "q4_k --tensor-type \"lang\\.=f32\" --tensor-type \"ff[12]\\.[a-z]+\\.weight=q6_k\""
+
+//! the members GigaAM-v4's kq-lane carriers write
+let GIGAAM_V4_KQ_MEMBERS = "every stack GEMM Q4_K but stacks 0 and 2's attention outputs, Q8_0"
+
+//! A companion `name` setup_asr_rig --refs derives with crispasr-quantize from `source` beside it at `args` - `what` the members
+//! it writes, `role` the lane that reads it -, its recipe text spelled from the same `source` and `args`; a hosted copy's `url`,
+//! `bytes` and `sha256` as given
+def crisp_derived(name, source, args, what, role : string; url : string = ""; bytes : int64 = 0l; sha256 : string = "") : ProvEntry {
+    return ProvEntry(name = name, root = "llm", url = url, bytes = bytes, sha256 = sha256, rig_derived = true,
+        crisp = CrispDerive(source = source, args = args),
+        recipe = "derive: setup_asr_rig.das --refs quantizes it from {source} beside it (CrispASR crispasr-quantize {args}: {what}) - {role}; presence-gated")
+}
+
+//! A Zapformer kq-lane carrier `name` derived from the f16 GGUF `source` at `args`, `what` the members it writes; its hosted
+//! copy's `url`, `bytes` and `sha256` as given
+def zap_kq_derived(name, source, args, what, url : string; bytes : int64; sha256 : string) : ProvEntry
+    => crisp_derived(name, source, args, "{what}, the rest as the f16 file", "the kq lane's K-quant Zapformer carrier (tests/test_gigaam.das)",
+        url, bytes, sha256)
 
 // The parakeet conversion rail is retired: ggml-org/parakeet-GGUF hosts the v3 bin
 // byte-identical to the canonical conversion (sha-verified), so v3 fetches like any
@@ -519,6 +549,12 @@ let PARAKEET_GGUF_AT = "{HF}/handy-computer/parakeet-tdt-0.6b-v3-gguf/resolve/d8
 let PARAKEET_BIN_AT = "{HF}/ggml-org/parakeet-GGUF/resolve/35156454d1a39de06863303dd209fd2bed6ee079"
 let WHISPER_BIN_AT = "{HF}/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1"
 let GIGAAM_AT = "{HF}/cstr/gigaam-v3-GGUF/resolve/5df03d88f87f66ab6afc17c615370d20cda93669"
+//! the GigaAM-v4 Zapformer carriers' pinned revision and recipe: the GigaAM v4 ASR row's carrier and companions
+let GIGAAM_V4_AT = "{HF}/cstr/gigaam-v4-GGUF/resolve/e871032515f71694ac45ee2cc9e1790ec58a718f"
+let GIGAAM_V4_RECIPE = "fetched: cstr/gigaam-v4-GGUF, converted by CrispASR's convert-gigaam-v4-to-gguf.py from salute-developers/GigaAM v4 (the stacks' GEMMs f16, the rest f32); THIRD_PARTY_NOTICES.md (module root) carries the attribution"
+//! the GigaAM-Multilingual-v2 Zapformer carriers' pinned revision and recipe: the GigaAM-Multilingual-v2 ASR row's carrier and companions
+let GIGAAM_ML2_AT = "{HF}/cstr/gigaam-multilingual-v2-GGUF/resolve/16115dad78d959ab725350a294f58dd20fb3eaa1"
+let GIGAAM_ML2_RECIPE = "fetched: cstr/gigaam-multilingual-v2-GGUF, converted by CrispASR from salute-developers/GigaAM Multilingual v2 (the stacks' GEMMs f16, the rest f32); THIRD_PARTY_NOTICES.md (module root) carries the attribution"
 //! pinned: the repo's `main` holds another Q8_0 file and no bf16 mmproj
 let QWEN3_ASR_AT = "{HF}/ggml-org/Qwen3-ASR-0.6B-GGUF/resolve/928ab958557df9aa2ef1c93e0e83c7ad0933fae2"
 let QWEN3_OMNI_AT = "{HF}/ggml-org/Qwen3-Omni-30B-A3B-Instruct-GGUF/resolve/6e35a28f4a19b18730f8949b0c579c6429649ab8"
@@ -527,7 +563,7 @@ let CANARY_ENC_RECIPE = "convert: modules/dasLLAMA/harness/convert_canary_to_ggm
 let CANARY_DEC_RECIPE = "convert: modules/dasLLAMA/harness/convert_canary_to_ggml.py over nvidia/canary-qwen-2.5b (nemo venv), then llama-quantize Q8_0 (a Q8_0 disk embedding lets the tied classifier serve cls_q8 on the Metal rail); bytes are per-arch (fp16 LoRA merge) - gate via asr_bench --text over jfk/jfk3/gb1 vs benchmarks/asr/canary_transcripts.expected"
 let CANARY_DEC_F16_RECIPE = "convert: modules/dasLLAMA/harness/convert_canary_to_ggml.py over nvidia/canary-qwen-2.5b (nemo venv) --decoder-outtype f16 - the decoder the Q8_0 quantize reads (fetch_models --convert writes it on the way)"
 let TTS_HF = "{HF}/borisbat/dasllama-tts/resolve/a62130a44d6f8fef8a5113825c5f15b01e1c8f80"   //! the published set, commit-pinned
-let ASR_HF = "{HF}/borisbat/dasllama-asr/resolve/ad7f8fedbeb982abb82dfe7f0a0a29c080a962a6"   //! the ASR carriers minted here, commit-pinned
+let ASR_HF = "{HF}/borisbat/dasllama-asr/resolve/4826f94b7607e5d37395dc6ec88a2b06a8364d50"   //! the ASR carriers minted here, commit-pinned
 //! the F32 vision projectors converted on a box here and published to the format repository; it carries no converter script
 let F32_PROJECTOR_RECIPE = "convert: a locally converted F32 vision projector of the model it rides beside, published as converted; the format repository carries no converter script for it"
 let FORMATS_HF = "{HF}/borisbat/dasllama-formats/resolve/d77742da19d1ba1dbd9d3c6964c9c19be7ea01fa"   //! the format matrix, commit-pinned

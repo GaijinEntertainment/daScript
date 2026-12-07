@@ -25,7 +25,7 @@ require ?vulkan dasllama/dasllama_vulkan_tower   // vulkan_tower_stats: the rang
 require ?vulkan dasllama/dasllama_vulkan_common   // g_gpu: the storage range the refusal stands in; vk_kernel_coverage_of
 require ?das_metal dasllama/dasllama_metal_common   // metal_kernel_coverage: the kq lane's mul_mm stamps
 require ?cuda dasllama/dasllama_cuda_common   // cud_kernel_census_of: the kq lane's tile census on the CUDA home
-require strings   // nolint:STYLE030,LINT019 - ends_with, inside the das_metal half
+require strings   // nolint:STYLE030,LINT019 - ends_with, starts_with, to_upper, inside the das_metal half
 
 def zero_plane(var q : array<auto(PT)>; off, n : int64) {
     for (i in range64(n)) {
@@ -137,20 +137,61 @@ def kq_mm_count() : int64 {
 }
 
 //! the device's k4 cm2 and KHR tile dispatches: the kq lane's K-quant seats run on one of them, by the device's mode and the column pick
-//! the dispatches of the K-quant member `fmt`'s batch tiles (`kq_batch_<fmt>_*`) the census counted
+//! the dispatches of the K-quant member `fmt`'s batch tiles (`kq_batch_<fmt>_*`) the census counted; on Metal its mul_mm stamps
+//! (`MetalKqMulMm<FMT>*`)
 [unused_argument(fmt, fam)]
 def kq_tile_count(fmt : string; fam : TowerFamily = TowerFamily.gigaam) : int64 {
-    static_if (typeinfo builtin_module_exists(cuda)) {
-        if (tower_family_cuda(fam)) {
-            return (max(cud_kernel_census_of("kq_batch_{fmt}_cm2l_cls_cuda"), 0l) + max(cud_kernel_census_of("kq_batch_{fmt}_cm2m_cls_cuda"), 0l)
-                + max(cud_kernel_census_of("kq_batch_{fmt}_cm2s_cls_cuda"), 0l))
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        let cls = "MetalKqMulMm{to_upper(fmt)}"
+        var n = 0l
+        var inscope cov <- metal_kernel_coverage()
+        for (k, v in keys(cov), values(cov)) {
+            n += starts_with(k, cls) && find(k, "_metal_kq_mulmm") > 0 ? v : 0l
+        }
+        return n
+    } else {
+        static_if (typeinfo builtin_module_exists(cuda)) {
+            if (tower_family_cuda(fam)) {
+                return (max(cud_kernel_census_of("kq_batch_{fmt}_cm2l_cls_cuda"), 0l) + max(cud_kernel_census_of("kq_batch_{fmt}_cm2m_cls_cuda"), 0l)
+                    + max(cud_kernel_census_of("kq_batch_{fmt}_cm2s_cls_cuda"), 0l))
+            }
+        }
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            return (vk_kernel_coverage_of("kq_batch_{fmt}_cm2l_cls_spv") + vk_kernel_coverage_of("kq_batch_{fmt}_cm2m_cls_spv")
+                + vk_kernel_coverage_of("kq_batch_{fmt}_cm2s_cls_spv") + vk_kernel_coverage_of("kq_batch_{fmt}_khr_cls_spv"))
+        } else {
+            return 0l
         }
     }
-    static_if (typeinfo builtin_module_exists(vulkan)) {
-        return (vk_kernel_coverage_of("kq_batch_{fmt}_cm2l_cls_spv") + vk_kernel_coverage_of("kq_batch_{fmt}_cm2m_cls_spv")
-            + vk_kernel_coverage_of("kq_batch_{fmt}_cm2s_cls_spv") + vk_kernel_coverage_of("kq_batch_{fmt}_khr_cls_spv"))
+}
+
+//! the dispatches of the q8 batch tiles the census counted, every route's: a kq lane's Q8_0 seats and the q8 lane ride them,
+//! no K-quant seat does; on Metal the q8 mul_mm stamps (`MetalQ8MulMm*`)
+[unused_argument(fam)]
+def q8_tile_count(fam : TowerFamily = TowerFamily.gigaam) : int64 {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        var n = 0l
+        var inscope cov <- metal_kernel_coverage()
+        for (k, v in keys(cov), values(cov)) {
+            n += starts_with(k, "MetalQ8MulMm") ? v : 0l
+        }
+        return n
     } else {
-        return 0l
+        static_if (typeinfo builtin_module_exists(cuda)) {
+            if (tower_family_cuda(fam)) {
+                return (max(cud_kernel_census_of("q8_batch_cm2l_cls_cuda"), 0l) + max(cud_kernel_census_of("q8_batch_cm2m_cls_cuda"), 0l)
+                    + max(cud_kernel_census_of("q8_batch_cm2s_cls_cuda"), 0l))
+            }
+        }
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            var n = 0l
+            for (route in fixed_array("cm2l", "cm2m", "cm2s", "khr", "khr_upmix", "khr_rot", "mm", "mm_a", "mm_m", "cmf16", "cmi8", "mmq", "mmqs")) {
+                n += vk_kernel_coverage_of("q8_batch_{route}_cls_spv")
+            }
+            return n + vk_kernel_coverage_of("q8_batch_cls_spv")
+        } else {
+            return 0l
+        }
     }
 }
 
