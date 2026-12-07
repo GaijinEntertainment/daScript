@@ -2453,7 +2453,7 @@ by the drafted rounds; a pick left unconsumed would refuse the next round's open
 and `test_scheduler_mtp_device_home`, the same speculative stream with the scheduler in device mode (the stream's K/V in
 the driver's region alone, `gpu_resident_mtp_device_home` asserted first): token for token the host-cached speculating
 stream, the device's draft counter (`moe_gpu_resident_drafts`) and verify counter each up by the drafted rounds, no call
-passed off the device; same skips. On the q8 CPU form, the context cut to 512 for the first two,
+passed off the device; same skips. On the q8 CPU form, the context cut to 512 for the first three,
 `test_scheduler_mtp_stop_close` (depth 2, the bit-exact kernels pinned - `pin_spec_kernels`, put back): a
 speculating stream finishes on a stop token at cuts 2, 4, 8 and 10 of the counting reply, its tokens before the stop the plain
 reply's, its draft count exactly the figure `drain_owed_drafts` owes (each tick's round the depth under the reply's remaining
@@ -2468,6 +2468,10 @@ reads the plain scheduler's either way, and a stop's row stands on some cut. `te
 capped at two tokens - the one round past the prefill's token drafts one row, so an uncapped round accepts rows past the
 reply's end - and at seven, each finishing on its length with the plain reply, its draft count exactly the capped figure,
 turn 2 attaching the prompt and the reply whole; the depth-1 control drafts one row a tick and the seven-token stream more.
+`test_scheduler_mtp_calls_only` (depth 1, a scheduler created with `mtp_calls_only`, the call's marks two tokens the
+counting reply writes once each): a stream whose reply never writes the open mark, and one whose request names no close
+mark, draft nothing; the stream between the marks drafts, one row a tick that drafted and at most one a token of the span,
+and fewer rows than the control that drafts on every tick; the two logged legs read the plain reply.
 `scheduler_capture_stops_cell` (the same carrier, `pin_spec_kernels`; the cell pins the region's checkpoint rows itself, four
 then two - under two the first window ends at the third stop and the prompt takes two windows, every stop still attached
 whole): a counting prompt of 120 numbers (502 tokens; a count,
@@ -2737,8 +2741,8 @@ one region, two regions, the head kept off, depth 8, depth 1, depth 2, the block
 cells, `test_scheduler_mtp_resident_picks` and `test_scheduler_mtp_device_home`) and the driver's own regions (the
 self-speculative streams against the plain scheduler, `scheduler_mtp_cell`); each asserts the file carries its NextN head (`mtp_carrier_held`). Its q8
 CPU form stands alone (`cpu_cells_form`) and run on every box, the GPU tier armed or not: the q8 form's first codec
-runs `_mtp_cpu_cells.das`'s cells after the head cells' CPU halves, then the speculative scheduler's stop-close and
-length-cap cells at 512 positions, `scheduler_mtp_cell` where the GPU tier is not armed and the checkpoint stops
+runs `_mtp_cpu_cells.das`'s cells after the head cells' CPU halves, then the speculative scheduler's stop-close,
+length-cap and calls-only cells at 512 positions, `scheduler_mtp_cell` where the GPU tier is not armed and the checkpoint stops
 (`_scheduler_cells.das`). The
 one-region form runs its served cells first, then the cells whose calls pass to the CPU by design (the pass arms, the rewind)
 with the passes they leave cleared, then the suppressed id's re-arm and the NaN carry's panic last; on the CUDA home it also

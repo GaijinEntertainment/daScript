@@ -18,6 +18,7 @@ require math
 require _server_rig
 require dasllama/dasllama_gpu_resident
 require dasllama/dasllama_scheduler
+require dasllama/dasllama_tokenizer   // TokKind: the marks cell's model is a vocabulary alone
 require dasllama/dasllama_image   // load_model_uncached: the product's load with no image
 
 // Model-free unit coverage for the flag-presence test behind the config surface's provenance:
@@ -905,12 +906,13 @@ def test_gpu_spelling_refused(t : T?) {
     }
 }
 
-[test(description = "The speculation knobs are config keys: `mtp_accept`, `draft_confidence` and `mtp_depth` read off the TOML into the server's arguments, show on the GET /config surface with the config as their source, and a config that names none leaves them at their defaults with no source")]
+[test(description = "The speculation knobs are config keys: `mtp_accept`, `draft_confidence`, `mtp_depth` and `mtp_calls_only` read off the TOML into the server's arguments, show on the GET /config surface with the config as their source, and a config that names none leaves them at their defaults with no source")]
 def test_speculation_config_keys(t : T?) {
     let path = path_join(test_temp_dir(), "speculation_keys.toml")
-    t |> success(fwrite(path, "mtp_accept = \"exact\"\ndraft_confidence = 0.5\nmtp_depth = 4\n"), "wrote the config")
+    t |> success(fwrite(path, "mtp_accept = \"exact\"\ndraft_confidence = 0.5\nmtp_depth = 4\nmtp_calls_only = true\n"), "wrote the config")
     var cfg = ServerArgs(config = path)
     t |> success(apply_config(cfg), "the config reads")
+    t |> success(cfg.mtp_calls_only, "the rounds are kept to tool calls by the config")
     t |> equal(cfg.mtp_accept, "exact", "the acceptance is the config's")
     t |> equal(cfg.draft_confidence, 0.5, "the confidence cut is the config's")
     t |> equal(cfg.mtp_depth, 4, "the depth is the config's")
@@ -919,21 +921,22 @@ def test_speculation_config_keys(t : T?) {
     t |> equal(js?["config"]?["mtp_accept"] ?? "", "exact", "the acceptance is on the surface")
     t |> equal(js?["config"]?["draft_confidence"] ?? 0.0lf, 0.5lf, "the cut is on the surface")
     t |> equal(js?["config"]?["mtp_depth"] ?? 0, 4, "the depth is on the surface")
-    for (key in fixed_array("mtp_accept", "draft_confidence", "mtp_depth")) {
+    t |> equal(js?["config"]?["mtp_calls_only"] ?? false, true, "the tool-call policy is on the surface")
+    for (key in fixed_array("mtp_accept", "draft_confidence", "mtp_depth", "mtp_calls_only")) {
         t |> equal(js?["sources"]?[key] ?? "", "toml", "{key}: its source is the config")
     }
     unsafe {
         delete js
     }
     t |> success(fwrite(path, "port = 8099\n"), "wrote a config that names none of them")
-    for (key in fixed_array("mtp_accept", "draft_confidence", "mtp_depth")) {
+    for (key in fixed_array("mtp_accept", "draft_confidence", "mtp_depth", "mtp_calls_only")) {
         set_cli_source(key, false)   // the sources are a process's own: the next config is another life's
     }
     var bare = ServerArgs(config = path)
     t |> success(apply_config(bare), "the bare config reads")
-    t |> success(empty(bare.mtp_accept) && bare.draft_confidence == 0.0 && bare.mtp_depth == 0, "control: the knobs stay at their defaults")
+    t |> success(empty(bare.mtp_accept) && bare.draft_confidence == 0.0 && bare.mtp_depth == 0 && !bare.mtp_calls_only, "control: the knobs stay at their defaults")
     var bjs = read_json(build_config_surface(bare, ""), err)
-    for (key in fixed_array("mtp_accept", "draft_confidence", "mtp_depth")) {
+    for (key in fixed_array("mtp_accept", "draft_confidence", "mtp_depth", "mtp_calls_only")) {
         t |> equal(bjs?["sources"]?[key] ?? "", "default", "{key}: unnamed, its source is the default")
     }
     unsafe {
@@ -943,11 +946,33 @@ def test_speculation_config_keys(t : T?) {
     remove(path)
 }
 
+[test(description = "The tool-call marks of a request are the template's two markers as tokens where each is one piece of the vocabulary, and none where a marker is empty or absent from it; the slot policy carries the calls-only flag the server was started with")]
+def test_mtp_calls_only_marks(t : T?) {
+    var m = Model()
+    m.tok.kind = TokKind.bpe
+    m.tok.bpe.lookup["<tool_call>"] = 7l
+    m.tok.bpe.lookup["</tool_call>"] = 8l
+    let marks = tool_call_marks(m, "<tool_call>", "</tool_call>")
+    t |> equal(marks.open, 7l, "the open marker's token")
+    t |> equal(marks.close, 8l, "the close marker's token")
+    let no_close = tool_call_marks(m, "<tool_call>", "")
+    t |> success(no_close.open == -1l && no_close.close == -1l, "a family with no close marker has no marks")
+    let no_open = tool_call_marks(m, "", "</tool_call>")
+    t |> success(no_open.open == -1l && no_open.close == -1l, "nor one with no open marker")
+    let absent = tool_call_marks(m, "<tool_call>", "<tool_call|>")
+    t |> success(absent.open == -1l && absent.close == -1l, "a marker that is no piece of the vocabulary leaves no marks")
+    let was = slot_policies()
+    t |> success(!was.mtp_calls_only, "control: a process that was given no flag keeps its rounds on every step")
+    set_slot_policies(was.prewarm, was.turn_close, was.kv_fixed, true)
+    t |> success(slot_policies().mtp_calls_only, "the slot policy carries the flag")
+    set_slot_policies(was.prewarm, was.turn_close, was.kv_fixed, was.mtp_calls_only)
+}
+
 [test(description = "A speculation flag on the command line wins over the same key of a config file that is not authoritative, and the surface says its source is the command line")]
 def test_speculation_flags_over_config(t : T?) {
     let path = path_join(test_temp_dir(), "speculation_flags.toml")
     t |> success(fwrite(path, "mtp_accept = \"exact\"\ndraft_confidence = 0.5\nmtp_depth = 4\n"), "wrote the config")
-    let r <- parse_args(type<ServerArgs>, ["--config", path, "--mtp-accept", "typical", "--draft-confidence", "0.25", "--mtp-depth", "2"])
+    let r <- parse_args(type<ServerArgs>, ["--config", path, "--mtp-accept", "typical", "--draft-confidence", "0.25", "--mtp-depth", "2", "--mtp-calls-only"])
     t |> success(r |> is_ok, "the flags parse")
     if (r |> is_ok) {
         var cfg = r |> unwrap
@@ -956,9 +981,10 @@ def test_speculation_flags_over_config(t : T?) {
         t |> equal(cfg.mtp_accept, "typical", "the acceptance is the flag's")
         t |> equal(cfg.draft_confidence, 0.25, "the confidence cut is the flag's")
         t |> equal(cfg.mtp_depth, 2, "the depth is the flag's")
+        t |> success(cfg.mtp_calls_only, "--mtp-calls-only, which the config does not name, is the flag's")
         var err = ""
         var js = read_json(build_config_surface(cfg, ""), err)
-        for (key in fixed_array("mtp_accept", "draft_confidence", "mtp_depth")) {
+        for (key in fixed_array("mtp_accept", "draft_confidence", "mtp_depth", "mtp_calls_only")) {
             t |> equal(js?["sources"]?[key] ?? "", "cli", "{key}: its source is the command line")
             set_cli_source(key, false)
         }

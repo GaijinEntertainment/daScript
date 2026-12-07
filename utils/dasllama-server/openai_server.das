@@ -3371,6 +3371,15 @@ def private resolve_stream_slot(srv : FrontLink; writer : WriterRef; js : JsonVa
     return true
 }
 
+//! The two tokens a reply's tool call sits between, as the scheduler tracks them (`PendingReq.call_open_tok`,
+//! `call_close_tok`): the template's two markers by name, both -1 unless each is one piece of the vocabulary.
+//! Non-private: test_server_flags.das reads it.
+def tool_call_marks(m : Model; call_open, call_close : string) : tuple<open : int64; close : int64> {
+    let open = !empty(call_open) && !empty(call_close) ? special_id(m, call_open) : -1l
+    let close = open >= 0l ? special_id(m, call_close) : -1l
+    return close >= 0l ? (open = open, close = close) : (open = -1l, close = -1l)
+}
+
 // Validate the rendered prompt, submit it to the scheduler, and register the wire that routes its
 // SchedEvents back to `writer`. Owns the mandatory 400 (prompt does not fit the context — submit
 // would panic) and the 503 (queue full). Moves prompt/stop_ids/close_toks into the request.
@@ -3430,6 +3439,9 @@ def private register_request(srv : FrontLink; writer : WriterRef;
     var preq <- PendingReq(id = rid, params = params, max_new = max_new, seed = seed, stable_at = stable_at, system_at = system_at, system_head_at = system_head_at,
                            messages_end_at = messages_end_at, think_budget = think_budget, no_cache = no_cache)
     preq.think_marks <- think_marks
+    let call_marks = tool_call_marks(cur_model(), call_open, call_close)
+    preq.call_open_tok = call_marks.open
+    preq.call_close_tok = call_marks.close
     var encoded_rows = 0l
     for (sp in spans) {
         encoded_rows += empty(sp.rows) ? 0l : sp.n
@@ -4852,7 +4864,7 @@ let private CONFIG_KEY_KINDS <- {
     "tts" => "s", "tts_lane" => "s", "tts_voices_dir" => "s", "translate" => "s",
     "ctx" => "i", "max_tokens" => "i", "streams" => "i", "threads" => "i", "team_dispatch" => "s",
     "affinity" => "i", "chunk" => "i", "chunk_idle" => "i", "page_rows" => "i", "prefix" => "i", "prefix_states" => "i", "prefix_state_mb" => "i", "flat" => "b",
-    "mtp" => "b", "mtp_accept" => "s", "draft_confidence" => "f", "mtp_depth" => "i", "rope_scaling" => "s", "rope_scale" => "f", "yarn_orig_ctx" => "i",
+    "mtp" => "b", "mtp_calls_only" => "b", "mtp_accept" => "s", "draft_confidence" => "f", "mtp_depth" => "i", "rope_scaling" => "s", "rope_scale" => "f", "yarn_orig_ctx" => "i",
     "lcpp_bin" => "s", "models_dir" => "s", "image_mmproj" => "s", "audio_mmproj" => "s", "drafter" => "s", "models" => "a",
     "exchange_url" => "s", "exchange_accept" => "s", "exchange_submit" => "s", "host" => "s"
 }
@@ -8204,18 +8216,20 @@ var private g_sched_defaults = SchedDefaults()
 var private g_slot_prewarm = true      //!< a Metal-served slot prewarms a window at its load (`--prewarm`)
 var private g_slot_turn_close = TURN_CLOSE_BY_KIND   //!< a slot's turn close: by its kind, or 0 / 1 where the config names it (`--turn-close`)
 var private g_slot_kv_fixed = true     //!< a slot states its context, sizing the device K/V once (`--kv-fixed`)
+var private g_slot_mtp_calls_only = false   //!< a speculating slot runs a stream's rounds only inside a tool call (`--mtp-calls-only`)
 
-//! The slot policies the config names, set ahead of `init_server`: the load-time prewarm, the finished turn's close and
-//! the device K/V sized once at the served context.
-def set_slot_policies(prewarm : bool; turn_close : int; kv_fixed : bool) {
+//! The slot policies the config names, set ahead of `init_server`: the load-time prewarm, the finished turn's close,
+//! the device K/V sized once at the served context and the speculative rounds kept to tool calls.
+def set_slot_policies(prewarm : bool; turn_close : int; kv_fixed : bool; mtp_calls_only : bool = false) {
     g_slot_prewarm = prewarm
     g_slot_turn_close = turn_close
     g_slot_kv_fixed = kv_fixed
+    g_slot_mtp_calls_only = mtp_calls_only
 }
 
-//! The slot policies in force: (prewarm, turn_close, kv_fixed).
-def slot_policies() : tuple<prewarm : bool; turn_close : int; kv_fixed : bool>
-    => (prewarm = g_slot_prewarm, turn_close = g_slot_turn_close, kv_fixed = g_slot_kv_fixed)
+//! The slot policies in force: (prewarm, turn_close, kv_fixed, mtp_calls_only).
+def slot_policies() : tuple<prewarm : bool; turn_close : int; kv_fixed : bool; mtp_calls_only : bool>
+    => (prewarm = g_slot_prewarm, turn_close = g_slot_turn_close, kv_fixed = g_slot_kv_fixed, mtp_calls_only = g_slot_mtp_calls_only)
 
 //! Whether an unset `mtp` arms a slot: one stream whose decode runs on a GPU - the Metal flavor, or the whole-model driver on a Vulkan device (`backend_effective` "gpu:resident"), its routed experts on the card or summed on the host alike (the round wins at the NextN depth on both) - and whose catalog row lists the platform. On the CPU and on a slot the device serves in part, the verify round costs more than the accepted drafts return. Non-private: test_openai_server_mtp.das gates it.
 def mtp_auto_arms(streams : int64; on_metal : bool; backend_effective : string; platforms : string = "") : bool
@@ -8329,7 +8343,7 @@ def private init_one_scheduler(var s : ModelSlot) {
     }
     s.sched <- create_scheduler(s.model, s_streams, g_sched_defaults.max_queue, s_chunk, s_pages, pfx, s_kv, spec, s_idle,
                                 states, g_sched_defaults.prefix_state_bytes, false,   //! the slot refusal names an unserved shape (`slot_card_refusal`)
-                                g_slot_kv_fixed, g_slot_turn_close)   //! the slot's context is the one it serves: the device K/V is sized once at it
+                                g_slot_kv_fixed, g_slot_turn_close, g_slot_mtp_calls_only)   //! the slot's context is the one it serves: the device K/V is sized once at it
     slot_default_chunk(s)
     if (g_slot_prewarm) {
         slot_prewarm(s)

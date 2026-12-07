@@ -1167,8 +1167,9 @@ def private plain_reply(m : Model; prompt : array<int64>; n : int64; id : int64;
 }
 
 //! `sch` stepped until idle, stream `id`'s rounds counted: the drafts its rounds owe - every speculative tick's round drafts
-//! `depth` rows under the reply's remaining length (`round_depth_cap`), a tick with no round none
-def private drain_owed_drafts(m : Model; var sch : Scheduler; var events : array<SchedEvent>; id, depth, max_new : int64) : int64 {
+//! `depth` rows under the reply's remaining length (`round_depth_cap`), a tick with no round none; under `drafting_only` a tick
+//! owes only where it drafted at all - the count of a stream whose rounds run on some ticks and not on others
+def private drain_owed_drafts(m : Model; var sch : Scheduler; var events : array<SchedEvent>; id, depth, max_new : int64; drafting_only : bool = false) : int64 {
     var owed = 0l
     var steps = 0
     while (true) {
@@ -1177,8 +1178,9 @@ def private drain_owed_drafts(m : Model; var sch : Scheduler; var events : array
             n_gen += e.stream == id && e.kind == SchedEventKind.piece ? 1l : 0l
         }
         let ticks0 = sch.decode_steps
+        let drafted0 = sch.mtp_drafted
         let more = scheduler_step(m, sch, events)
-        if (sch.decode_steps > ticks0) {
+        if (sch.decode_steps > ticks0 && (!drafting_only || sch.mtp_drafted > drafted0)) {
             owed += clamp(max_new - n_gen, 1l, depth)
         }
         break if (!more)
@@ -1200,16 +1202,17 @@ struct SpecRun {
 }
 
 //! one request through a fresh speculating scheduler at depth `depth` (the knob pinned for the run, put back), every round's
-//! draft count asserted to be the depth's under the length cap
-def private spec_run(t : T?; m : Model; var req : PendingReq; depth : int64; tag : string) : SpecRun {
+//! draft count asserted to be the depth's under the length cap; `calls_only` keeps the scheduler's rounds to tool calls, and
+//! the count is then over the ticks that drafted
+def private spec_run(t : T?; m : Model; var req : PendingReq; depth : int64; tag : string; calls_only : bool = false) : SpecRun {
     let pin = mtp_depth_pin()
     set_mtp_depth(depth)
-    var sch <- create_scheduler(m, 1l, 4l, 8l, 16l, 0l, KVDtype.f16, true, 0l)
+    var sch <- create_scheduler(m, 1l, 4l, 8l, 16l, 0l, KVDtype.f16, true, 0l, [mtp_calls_only = calls_only])
     var events : array<SchedEvent>
     let id = req.id
     let max_new = req.max_new
     submit(m, sch, req)
-    let owed = drain_owed_drafts(m, sch, events, id, depth, max_new)
+    let owed = drain_owed_drafts(m, sch, events, id, depth, max_new, calls_only)
     t |> equal(sch.mtp_drafted, owed, "{tag}: every round drafted depth {depth} under the length cap ({sch.mtp_drafted} drafts over {sch.decode_steps} ticks)")
     var run <- SpecRun(toks <- toks_of(events, id), drafted = sch.mtp_drafted, ticks = sch.decode_steps, stop_rows = sch.mtp_stop_rows)
     delete events
@@ -1410,6 +1413,72 @@ def test_scheduler_mtp_length_cap(t : T?; m : Model) {
             delete ref
             delete prompt
             restore_mtp_depth(depth)
+            restore_spec_pins(pins)
+        }
+    }
+}
+
+//! the first index at or past `from` whose token `toks` holds once, -1 with none
+def private once_only_at(toks : array<int64>; from : int) : int {
+    for (i in range(from, length(toks))) {
+        var n = 0
+        for (x in toks) {
+            if (x == toks[i]) {
+                n++
+            }
+        }
+        return i if (n == 1)
+    }
+    return -1
+}
+
+//! a greedy 24-token request whose tool call sits between `open_tok` and `close_tok`
+def private call_req(id : int64; prompt : array<int64>; open_tok, close_tok : int64) : PendingReq {
+    var none : array<int64>
+    var req <- make_req(id, prompt, SamplingParams(), 24l, none)
+    req.call_open_tok = open_tok
+    req.call_close_tok = close_tok
+    return <- req
+}
+
+//! Under `mtp_calls_only` a depth-1 stream drafts only between its call marks: nothing where the reply never writes the open mark or the request names no close, at most one draft a token of the span between two marks the reply writes once each - fewer than the stream drafting on every tick - and the plain reply's tokens on every leg
+def test_scheduler_mtp_calls_only(t : T?; m : Model) {
+    unsafe {
+        t |> run("scheduler mtp: rounds only inside a tool call (needs Qwen3.5-0.8B-MTP)") @capture(& m)(t : T ?) {
+            let pins = pin_spec_kernels()
+            set_mtp_spec(false)
+            var prompt <- encode(m, "Count from one to twenty: one, two, three,", true, false)
+            var ref <- plain_reply(m, prompt, 24l, 1l)
+            let at_open = once_only_at(ref, 2)
+            let at_close = at_open >= 0 ? once_only_at(ref, at_open + 4) : -1
+            t |> success(at_open >= 0 && at_close > at_open && at_close < length(ref) - 4, "the reply writes two tokens once each, a span apart and short of its end ({at_open}, {at_close} of {length(ref)})")
+            if (at_open >= 0 && at_close > at_open) {
+                var absent = 5l
+                while (find_index(ref, absent) >= 0) {
+                    absent++
+                }
+                set_mtp_spec(true)
+                var outside <- spec_run(t, m, call_req(20l, prompt, absent, ref[at_close]), 1l, "the open mark never written", true)
+                t |> equal(outside.drafted, 0l, "a reply that never writes the open mark drafts nothing")
+                log_gen_texts(m, "the open mark never written (CPU = plain, GPU = spec)", ref, outside.toks)
+                t |> success(ids_equal(outside.toks, ref), "... and is the plain reply")
+                var unclosed <- spec_run(t, m, call_req(21l, prompt, ref[at_open], -1l), 1l, "no close mark", true)
+                t |> equal(unclosed.drafted, 0l, "a request that names no close mark is never inside a call")
+                var inside <- spec_run(t, m, call_req(22l, prompt, ref[at_open], ref[at_close]), 1l, "between the marks", true)
+                t |> success(inside.drafted > 0l, "the span between the marks drafts ({inside.drafted} drafts)")
+                t |> success(inside.drafted <= int64(at_close - at_open), "... one draft a token of the span at most ({inside.drafted} over {at_close - at_open} tokens)")
+                log_gen_texts(m, "between the marks (CPU = plain, GPU = spec)", ref, inside.toks)
+                t |> success(ids_equal(inside.toks, ref), "... and is the plain reply")
+                var none : array<int64>
+                var always <- spec_run(t, m, make_req(23l, prompt, SamplingParams(), 24l, none), 1l, "every-tick control")
+                t |> success(inside.drafted < always.drafted, "control: the stream drafting on every tick drafts more ({always.drafted} against {inside.drafted})")
+                delete always
+                delete inside
+                delete unclosed
+                delete outside
+            }
+            delete ref
+            delete prompt
             restore_spec_pins(pins)
         }
     }

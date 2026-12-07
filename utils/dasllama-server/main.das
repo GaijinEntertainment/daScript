@@ -172,6 +172,10 @@ struct ServerArgs {
     @clarg_doc = "MTP/NextN self-speculative decode. Unset: off, except a slot that runs one stream (--streams 1) on a GPU the model's catalog row lists under serve_mtp (performance/model_specs.das: the platforms, metal or vulkan, where its self-speculation measured a win) - Metal, or the whole model resident on a Vulkan device; off at several streams, on the CPU, on a model the device serves in part, or on a model with no catalog row; a MoE whose routed experts the resident driver sums on the host arms too, and a NextN round on a Vulkan or CUDA home drafts three; a drafting Vulkan slot keeps its streams' caches on the card where the driver runs the draft head, its verify and a rejected round's rollback on the device, and is refused at the load naming it where any of them stays on the host; true/false sets it outright; false (mtp = false on a [[models]] entry) also loads the model with no NextN head, so a head the home cannot serve never fails a slot that does not speculate. Needs a model with an in-file NextN head (the -MTP- GGUFs), a split NextN head beside the model file or named by its catalog row's serve_drafter (mtp-<file>, else mtp-<stem>-Q8_0.gguf, <stem> the file name before its quant token, an unsloth -UD tag dropped; loaded as the trunk's last shard), or an assistant drafter GGUF beside it (gemma-4: the same mtp-<stem>-Q8_0.gguf names), which the load attaches on Metal or on the Vulkan resident driver and which drafts at the box's runtime.mtp_depth_assistant depth on Metal and three a round on a Vulkan or CUDA home - any other model serves plain with a log line. A sampled or penalized request draws each verify row with its own sampler, keeping its distribution at a lower acceptance rate. A constrained reply (response_format, a forced tool_choice) decodes plain."
     mtp : bool
 
+    @clarg_name = "mtp-calls-only"
+    @clarg_doc = "A speculating slot (--mtp, or the single-stream default) runs a stream's rounds only while its reply is inside a tool call - from the family's call-open token to its call-close token; every other step of the reply is plain. Process-wide. Acts on families whose template writes a call between two markers of one token each (Qwen's <tool_call> pair, gemma-4's); a reply of any other family, and a raw completion, drafts nothing under it. Default off"
+    mtp_calls_only : bool
+
     @clarg_name = "mtp-accept"
     @clarg_doc = "The sampled speculative round's acceptance, process-wide: rejection (the engine's default: the head samples its draft and records q, the round accepts with min(1, p/q)), typical (the sampler's cuts judge the draft on its own row), exact (a draft accepted where the row's draw equals it); a greedy stream is unchanged. Unset keeps the engine's default."
     mtp_accept : string = ""
@@ -330,7 +334,7 @@ var private g_cfg_authoritative = false
 let CONFIG_KEYS = fixed_array("model", "port", "host", "quant", "kv_dtype", "metal", "gpu",
     "gpu_stream", "gpu_vram_mb", "asr", "mmproj", "image_mmproj", "audio_mmproj", "drafter", "asr_workers", "tts", "tts_lane", "tts_voices_dir",
     "translate", "ctx", "max_tokens", "streams", "threads", "team_dispatch", "affinity", "chunk", "chunk_idle", "page_rows",
-    "prefix", "prefix_states", "prefix_state_mb", "flat", "prewarm", "turn_close", "kv_fixed", "mtp", "mtp_accept", "draft_confidence", "mtp_depth", "rope_scaling", "rope_scale", "yarn_orig_ctx", "lcpp_bin", "models_dir", "models")
+    "prefix", "prefix_states", "prefix_state_mb", "flat", "prewarm", "turn_close", "kv_fixed", "mtp", "mtp_calls_only", "mtp_accept", "draft_confidence", "mtp_depth", "rope_scaling", "rope_scale", "yarn_orig_ctx", "lcpp_bin", "models_dir", "models")
 
 //! a policy that is on unless the command line or the config file set it: `value` where either named `key`, else on
 def private default_on(key : string; value : bool) : bool => cfg_sourced(key) ? value : true
@@ -613,6 +617,9 @@ def mark_cli_sources(cfg : ServerArgs) {   // nolint:STYLE037,STYLE038 — one f
     if (cli_has_flag("--mtp")) {
         g_cfg_sources["mtp"] = "cli"
     }
+    if (cfg.mtp_calls_only || cli_has_flag("--mtp-calls-only")) {
+        g_cfg_sources["mtp_calls_only"] = "cli"
+    }
     if (!empty(cfg.mtp_accept) || cli_has_flag("--mtp-accept")) {
         g_cfg_sources["mtp_accept"] = "cli"
     }
@@ -674,6 +681,7 @@ def private apply_session_keys(root : JsonValue?; var cfg : ServerArgs; auth : b
     cfg_from_toml(root, "turn_close", cfg.turn_close, auth)
     cfg_from_toml(root, "kv_fixed", cfg.kv_fixed, auth)
     cfg_from_toml(root, "mtp", cfg.mtp, auth)
+    cfg_from_toml(root, "mtp_calls_only", cfg.mtp_calls_only, auth)
     cfg_from_toml(root, "mtp_accept", cfg.mtp_accept, auth)
     cfg_from_toml(root, "draft_confidence", cfg.draft_confidence, auth)
     cfg_from_toml(root, "mtp_depth", cfg.mtp_depth, auth)
@@ -1052,6 +1060,7 @@ def build_config_surface(cfg : ServerArgs; save_path : string) : string {
         turn_close = cfg_sourced("turn_close") ? cfg.turn_close : !gpu_is_discrete(gpu),   // unnamed: the slot kind's own, on for a paged slot
         kv_fixed = default_on("kv_fixed", cfg.kv_fixed),
         mtp = config_mtp_resolved(cfg, gpu),
+        mtp_calls_only = cfg.mtp_calls_only,
         mtp_accept = cfg.mtp_accept,
         draft_confidence = double(cfg.draft_confidence),
         mtp_depth = cfg.mtp_depth,
@@ -1497,7 +1506,7 @@ def init() {   // nolint:STYLE037,STYLE038 — boot sequence: the knobs are orde
     }
     set_bench_config(g_cfg.lcpp_bin, daslang_bin)
 
-    set_slot_policies(default_on("prewarm", g_cfg.prewarm), mtp_setting(cfg_sourced("turn_close"), g_cfg.turn_close), default_on("kv_fixed", g_cfg.kv_fixed))
+    set_slot_policies(default_on("prewarm", g_cfg.prewarm), mtp_setting(cfg_sourced("turn_close"), g_cfg.turn_close), default_on("kv_fixed", g_cfg.kv_fixed), g_cfg.mtp_calls_only)
     g_server_ready = init_server(
         port, streams,
         [chunk_tokens = chunk, page_rows = page_rows, prefix_groups = prefix,
