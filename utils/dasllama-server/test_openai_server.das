@@ -652,7 +652,7 @@ def test_openai_server(t : T?) {   // nolint:STYLE038 — one live server sessio
                 }
             }
             // POST /config — validated body writes an authoritative TOML to the registered path
-            POST("{base_url}/config", "\{\"model\":\"m.gguf\",\"port\":8123,\"mtp\":true,\"gpu\":\"vulkan\",\"image_mmproj\":\"mm.gguf\",\"audio_mmproj\":\"am.gguf\",\"tts_voices_dir\":\"voices\",\"chunk_idle\":1024}") $(resp) {
+            POST("{base_url}/config", "\{\"model\":\"m.gguf\",\"port\":8123,\"mtp\":true,\"mtp_calls_only\":true,\"gpu\":\"vulkan\",\"image_mmproj\":\"mm.gguf\",\"audio_mmproj\":\"am.gguf\",\"tts_voices_dir\":\"voices\",\"chunk_idle\":1024}") $(resp) {
                 t |> equal(int(resp.status_code), int(http_status.OK))
                 t |> success(find(string(resp.body), "restart_required") >= 0, "save response flags restart")
             }
@@ -667,6 +667,7 @@ def test_openai_server(t : T?) {   // nolint:STYLE038 — one live server sessio
                     t |> equal(troot?["port"] ?? 0l, 8123l)
                     t |> equal(troot?["model"] ?? "", "m.gguf")
                     t |> success(troot?["mtp"] ?? false, "bool key round-trips")
+                    t |> success(troot?["mtp_calls_only"] ?? false, "the tool-call policy is a key the save takes")
                     t |> equal(troot?["image_mmproj"] ?? "", "mm.gguf")   // a save must not eat the vision arm
                     t |> equal(troot?["audio_mmproj"] ?? "", "am.gguf")   // nor the audio arm
                     t |> equal(troot?["tts_voices_dir"] ?? "", "voices")   // every key the page's field list carries is a key the save takes

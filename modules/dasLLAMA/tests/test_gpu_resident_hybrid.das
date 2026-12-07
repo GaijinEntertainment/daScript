@@ -894,6 +894,7 @@ def private mtp_scheduler_cpu_cells(t : T?; var m : Model) {
     with_ctx_cut(m, MTP_SCHED_CTX) {
         test_scheduler_mtp_stop_close(t, m)
         test_scheduler_mtp_length_cap(t, m)
+        test_scheduler_mtp_calls_only(t, m)
     }
     if (!empty(gpu_tier_why())) {
         scheduler_mtp_cell(t, m)

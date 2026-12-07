@@ -78,6 +78,8 @@ struct PendingReq {
     messages_end_at : int64 = 0l            //! prompt tokens through the last message's close, ahead of the generation prompt (`RenderedTurn.messages_end`): the last checkpoint sits there, where the conversation's next turn still matches whatever its replayed assistant turn renders (0 = unknown; the prompt's end less one token stands in)
     think_budget : int64 = 0l               //! reasoning tokens the reply may spend before the span is closed for it (0 = no budget)
     think_marks : ThinkBudgetMarks = ThinkBudgetMarks()   //! the span's open and forced-close tokens (`think_budget_marks_`); an empty close leaves the budget inert
+    call_open_tok : int64 = -1l             //! the one token the family writes to open a tool call, and the one that closes it; -1 where the family has no such pair of single tokens - a stream missing either is never inside a call
+    call_close_tok : int64 = -1l
     // MEDIA splice (images today; audio rides the same fields): `n_media` embedding rows that
     // prefill BETWEEN prompt[media_at-1] and prompt[media_at] — the render seam hands the two
     // token spans and the encoder hands the rows. Zero rows = an ordinary text request.
@@ -89,6 +91,13 @@ struct PendingReq {
     spans : array<MediaSpan>                //! media already INLINE in `prompt` as position ids (a transcript renderer's form); `submit` folds the splice fields above into one
     constraint : TokenConstraintBox         //! the token admission the stream samples under (null = unconstrained); the stream takes it over at admission, an evicted request frees it
     no_cache : bool                         //! the request takes no part in the prefix cache: it attaches no cached opening, stops at no checkpoint and leaves nothing behind
+}
+
+//! Why a speculating tick steps a stream plain beside its round
+enum RoundSkip {
+    none
+    held            //! constrained, or a forced close pending
+    outside_call    //! under `mtp_calls_only`, the reply is not inside a tool call
 }
 
 //! One active generation stream: the owned KV session plus its request state. Managed wholly by
@@ -115,6 +124,10 @@ struct Stream {
     n_think : int64                         //! reasoning tokens emitted so far
     think_state : int = 0                   //! 0 = the span not opened, 1 = inside the span, 2 = past it (closed by the model or forced)
     forced : array<int64>                   //! tokens the next steps emit in place of their samples - the budget's forced close
+    call_open_tok : int64 = -1l             //! the request's tool-call marks (`PendingReq.call_open_tok`, `call_close_tok`)
+    call_close_tok : int64 = -1l
+    in_call : bool                          //! the reply's last token left it inside a tool call: past the open mark, short of the close
+    round_skip : RoundSkip = RoundSkip.none //! a speculating tick's ruling on the stream, taken once at the tick's start (`round_skips`)
     think_open_at : int = 0                 //! how many tokens of the span's open sequence the reply has written in a row
     state : StreamState = StreamState.prefilling
     finish : string = ""
@@ -233,6 +246,7 @@ struct Scheduler {
     parked : array<ParkedKv>
     pool_host : Session                     //! device mode's carrier between the regions and the prefix cache: a paged session of `pool` whose pages hold the rows a device-home stream's opening brings down or a pooled opening takes up, released after each move (`pool_carrier`)
     pool_host_made : bool
+    mtp_calls_only : bool                  //! a speculating scheduler runs a stream's rounds only while its reply is inside a tool call (`Stream.in_call`); every other step of it is plain
     mtp : bool                             // MTP/NextN self-spec ticks for every decoding stream - sampled and penalized ones draw the walk through their own sampler (the server also sets the engine's prefill-warm gate)
     // per-step gather scratch. @do_not_delete is load-bearing: delete of a plain array<T?>
     // CASCADES to the pointees — these are borrowed rows into streams[i].session
@@ -317,7 +331,7 @@ def create_scheduler(model : Model; max_streams : int64 = 4l; max_queue : int64 
                      mtp : bool = false; idle_chunk_tokens : int64 = -1l;
                      prefix_states : int64 = DEFAULT_PREFIX_STATES; prefix_state_bytes : int64 = 0l;
                      regions_checked : bool = true; kv_fixed : bool = false;
-                     turn_close : int = TURN_CLOSE_BY_KIND) : Scheduler {
+                     turn_close : int = TURN_CLOSE_BY_KIND; mtp_calls_only : bool = false) : Scheduler {
     if (regions_checked) {
         let why = scheduler_regions_why(model, max(1l, max_streams))
         if (!empty(why)) {
@@ -333,6 +347,7 @@ def create_scheduler(model : Model; max_streams : int64 = 4l; max_queue : int64 
                          idle_chunk_tokens = idle_chunk_tokens >= 0l ? idle_chunk_tokens : dflt.idle,
                          kv_dtype = kv_dtype, mtp = mtp && mtp_capable_(model))
     sch.turn_close = turn_close
+    sch.mtp_calls_only = mtp_calls_only
     gpu_dn_room(sch.max_streams)   //! every stream's recurrent state device-resident at once, before the first prefill
     if (kv_fixed) {   //! a server's stated context: every stream's device K/V sized once at it
         gpu_kv_fixed_room(sch.max_streams, model.config.seq_len)
@@ -623,6 +638,7 @@ def private advance_with(m : Model; var st : Stream; tok : int64; var events : a
         return false
     }
     think_budget_track(st, tok)
+    call_span_track(st, tok)
     var emit = ptxt
     if (!empty(st.stop_strs) && stop_scan(st.stop_hold, ptxt, st.stop_strs, emit)) {
         if (!empty(emit)) {
@@ -659,6 +675,23 @@ def private advance_with(m : Model; var st : Stream; tok : int64; var events : a
 def private think_budget_armed(st : Stream) : bool => st.think_budget > 0l && !empty(st.think_marks.close) && st.think_state != 2
 
 def private round_depth_cap(st : Stream) : int64 => think_budget_armed(st) ? 1l : max(st.max_new - st.n_gen, 1l)
+
+[arch(at="../ARCHITECTURE_ENGINE_SERVING.md#mtp-calls-only")]
+def private call_span_track(var st : Stream; tok : int64) {
+    return if (st.call_open_tok < 0l || st.call_close_tok < 0l)
+    if (tok == st.call_open_tok) {
+        st.in_call = true
+    } elif (tok == st.call_close_tok) {
+        st.in_call = false
+    }
+}
+
+//! why the stream steps plain on a tick whose other streams run rounds; a tick asks once, at its start (`Stream.round_skip`)
+[arch(at="../ARCHITECTURE_ENGINE_SERVING.md#mtp-calls-only")]
+def private round_skips(sch : Scheduler; st : Stream) : RoundSkip {
+    return RoundSkip.held if (st.constraint.constraint != null || !empty(st.forced))
+    return sch.mtp_calls_only && !st.in_call ? RoundSkip.outside_call : RoundSkip.none
+}
 
 //! Where the emitted token stands against the reasoning budget: the span's open token enters it, every token inside it counts,
 //! the close token the model writes leaves it, and the budget reached inside it - or the length cap drawing closer than the
@@ -897,6 +930,7 @@ def scheduler_step(m : Model; var sch : Scheduler; var events : array<SchedEvent
                          spans <- sch.queue[0].spans, constraint <- sch.queue[0].constraint,
                          max_new = sch.queue[0].max_new, t_admit = ref_time_ticks(),
                          think_budget = sch.queue[0].think_budget, think_marks <- sch.queue[0].think_marks,
+                         call_open_tok = sch.queue[0].call_open_tok, call_close_tok = sch.queue[0].call_close_tok,
                          no_cache = sch.queue[0].no_cache)
         st.think_state = st.think_marks.opened ? 1 : 0
         if (sch.device_kv && st.no_cache) {
@@ -1015,7 +1049,8 @@ def scheduler_step(m : Model; var sch : Scheduler; var events : array<SchedEvent
     var picks = true
     if (sch.mtp) {
         for (st in sch.streams) {
-            if (st.state == StreamState.decoding && st.constraint.constraint == null && empty(st.forced)) {
+            st.round_skip = round_skips(sch, st)
+            if (st.state == StreamState.decoding && st.round_skip == RoundSkip.none) {
                 free++
                 picks = picks && sampler_is_argmax(st.params)
             }
@@ -1030,8 +1065,8 @@ def scheduler_step(m : Model; var sch : Scheduler; var events : array<SchedEvent
             finish_stream(sch.streams[i], "length", events)
             continue
         }
-        if (rounds && (sch.streams[i].constraint.constraint != null || !empty(sch.streams[i].forced))) {
-            continue   // a constrained stream, or one with a forced close pending, decodes plain, after the speculative round (below)
+        if (rounds && sch.streams[i].round_skip != RoundSkip.none) {
+            continue   // a stream the round skips decodes plain, after the speculative round (below)
         }
         //! the stream's sampler at the step: the selection ask and the sampled chain read it on the plain tick, the round on its own;
         //! the pointer aims into `streams`, which admission and reaping move, so every tick clears it after the step
@@ -1087,8 +1122,11 @@ def scheduler_step(m : Model; var sch : Scheduler; var events : array<SchedEvent
         sch.batch_idx |> clear()
     }
     if (rounds) {
-        for (i in range64(long_length(sch.streams))) {   // the constrained and forced-close streams the round skipped: one plain step, round or no round
-            if (sch.streams[i].state == StreamState.decoding && (sch.streams[i].constraint.constraint != null || !empty(sch.streams[i].forced))) {
+        for (i in range64(long_length(sch.streams))) {   // the streams the round skipped, and one whose round's own tokens queued a forced close: one plain step, round or no round
+            if (sch.streams[i].state == StreamState.decoding && (sch.streams[i].round_skip != RoundSkip.none || !empty(sch.streams[i].forced))) {
+                if (sch.streams[i].round_skip == RoundSkip.outside_call) {
+                    sch.streams[i].session.spec_params = unsafe(addr(sch.streams[i].params))   //! outside its call the stream's step is a plain tick's, its sampler's selection ask with it
+                }
                 sch.batch_rows |> push(unsafe(addr(sch.streams[i].session)))
                 sch.batch_toks |> push(sch.streams[i].cur_tok)
                 sch.batch_idx |> push(i)

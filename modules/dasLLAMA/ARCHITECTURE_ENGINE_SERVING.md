@@ -66,7 +66,8 @@ anchor.
   its session at it, and frees it with the stream. A constrained stream never joins a speculative
   round and never asks the device for its pick: both would commit tokens the constraint has not
   seen. On a self-speculative scheduler the round skips such streams and they take one plain
-  `eval_batch` step after it, in a batch of their own. A stream whose constraint admits no token
+  `eval_batch` step after it, in a batch of their own; a stream outside its tool call under
+  `mtp_calls_only` is skipped the same way (`#mtp-calls-only`). A stream whose constraint admits no token
   finishes `constraint` with nothing emitted for that step. A request's stop strings (`PendingReq.stop_strs`)
   end the stream where one's text begins, finish `stop`, through a hold on the piece stream: a token's text
   that could still begin a stop string waits in `Stream.stop_hold` (`stop_scan`), rides the next piece event once
@@ -135,6 +136,24 @@ see an asymmetric bracket such as `<channel|>`. A stream with a forced close pen
 leaves the speculative round for a plain step, as a constrained stream does: the round's drafts
 would run past the close. A budget on a turn that does not think, or on a vocab without the
 markers, has empty marks and acts on nothing.
+
+### Speculative rounds inside a tool call only {#mtp-calls-only}
+
+A speculating scheduler created with `mtp_calls_only` runs a stream's round only on a tick the stream
+enters inside a tool call; every other step of the reply is plain. The policy is for a model whose
+round pays on a call's fixed shape and not on free prose. The call's bounds come with the request as two tokens
+(`PendingReq.call_open_tok`, `call_close_tok`): the one token the family writes to open a call and
+the one that closes it, which the server looks up by name from the template's `tool_call_open` and
+`tool_call_close`. A stream sets `Stream.in_call` on the open token and clears it on the close
+(`call_span_track`), a round's accepted drafts included. A tick rules on each stream once, at its
+start (`round_skips` into `Stream.round_skip`): a stream outside a call is one more stream the round
+skips, and it takes the tick's plain step beside the constrained and forced-close streams, with its
+sampler's selection ask as on a plain tick. A stream whose round closes its call takes its next
+plain step on the next tick. A stream missing either
+token - a family whose call does not sit between two single tokens, a raw completion - is never
+inside a call and drafts nothing. A plain step of a speculating scheduler lands the trunk's carry
+row for the draft head, so a call's first round starts warm; the head's own K/V rows for the plain
+stretch stay unwritten, and a round reads them as they stand.
 
 ### The prefix cache on a recurrent model {#prefix-recurrent-checkpoints}
 
