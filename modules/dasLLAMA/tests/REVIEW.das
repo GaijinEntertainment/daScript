@@ -238,7 +238,7 @@ let private ENGINE_LOADERS = fixed_array("load_model_", "load_model", "load_gguf
     "load_gemma3v_tower", "load_gemma4v_tower", "load_gemma4uv_embedder", "load_qwen3v_tower", "load_qwen25v_tower",
     "load_vision_embedder", "load_tts_model", "load_styletts2", "load_pocket", "load_g2p", "load_pos_tagger", "load_ru_stress",
     "load_ru_stress_pack", "load_nmt_model", "load_translator", "load_checkpoint",
-    "stage_whisper_model", "stage_parakeet_model", "stage_parakeet_kq_model", "stage_gigaam_model", "stage_canary_encoder",
+    "stage_whisper_model", "stage_parakeet_model", "stage_parakeet_kq_model", "stage_gigaam_model", "stage_gigaam_zap_model", "stage_canary_encoder",
     "stage_audio_tower", "stage_gemma4a_encoder", "stage_qwen3a_tower", "stage_gemma3v_tower", "stage_gemma4v_tower",
     "stage_gemma4uv_embedder", "stage_qwen3v_tower", "stage_qwen25v_tower", "stage_styletts2", "stage_styletts2_served", "stage_pocket",
     "stage_pocket_served", "stage_nmt_model")
@@ -258,7 +258,7 @@ let private LOADERS = fixed_array("aud_form", "aud_stage", "beside_cpu_lane_cell
     "staged_tower_form", "staged_twin_tower", "stored_file_pins", "stories15m_form",
     "stream_twin_within", "styletts2_form", "tagger_pack_form", "tail_after_load",
     "translator_form", "translator_stage", "tts_dev_pieces", "tts_unbuilt_seats_fail_the_load", "vad_form",
-    "whisper_form", "whisper_stage", "with_cold_lane", "with_gemma_rig")
+    "whisper_form", "whisper_stage", "with_cold_lane", "with_gemma_rig", "zap_device_image_file", "zap_device_mint_refusals")
 
 //! the parity spec walk's loader (`test_parity.das`): a call of it
 //! loads each spec-table row with a parity fixture that no table of

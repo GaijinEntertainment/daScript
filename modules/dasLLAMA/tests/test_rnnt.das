@@ -665,6 +665,42 @@ def test_rnnt_device_twin(t : T?) {
     }
 }
 
+[test(description = "One GPU-flavored net decoded twice on the Vulkan transducer seat, its symbol cap 1 over 64 frames, then 3 over 20, then 3 over 10: each decode is the reference's tokens, the second rebuilds the per-clip planes - the token records the larger cap holds - though its frames fit the first's planes, its weights stay attached, and its tokens fit the first's records, and the third, at the same cap over fewer frames, rebuilds none")]
+def test_rnnt_device_symbol_cap_planes(t : T?) {
+    t |> run("a larger symbol cap regrows the token records on the same net") @(t : T?) {
+        return if (rnnt_seat_skip(t, "symbol cap planes"))
+        if (rnnt_seat_plane_builds() < 0l) {
+            t |> skip("symbol cap planes: the plane builds are the Vulkan seat's counter")
+            return
+        }
+        with_dasllama_jobque_() {
+            var f <- build(NetSpec(n_frames = 64l, max_symbols = 1, seed = 43u))
+            make_dev(f)
+            let was = rnnt_seat_pin(true)
+            for (cap, frames, builds in fixed_array(1, 3, 3), fixed_array(64l, 20l, 10l), fixed_array(1l, 1l, 0l)) {
+                f.net.max_symbols = cap
+                f.ref.max_symbols = cap
+                f.enc |> resize(frames * f.net.joint_dim)
+                let b0 = rnnt_seat_plane_builds()
+                var s = RnntState()
+                var leg = Leg(lanes = 1)
+                var inscope run <- seat_decode(f, s, "")
+                leg.got := run.toks
+                leg.want <- ref_greedy(f)
+                same_tokens(t, "symbol cap {cap} over {frames} frames", leg)
+                t |> equal(run.decodes, 1l, "symbol cap {cap}: the decode served on the device")
+                t |> equal(rnnt_seat_plane_builds() - b0, builds, "symbol cap {cap} over {frames} frames: the per-clip planes built {builds} time(s) - once for a cap they do not hold, never where they hold it")
+                delete s
+                delete leg
+            }
+            rnnt_seat_pin(was)
+            unsafe {
+                delete f
+            }
+        }
+    }
+}
+
 [test(description = "A zero-frame clip on the device transducer seat yields no tokens, matching the reference, with one device decode and no decline")]
 def test_rnnt_device_zero_frames(t : T?) {
     t |> run("a clip of no frames serves as no tokens") @(t : T?) {

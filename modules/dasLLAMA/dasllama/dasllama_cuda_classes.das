@@ -6616,6 +6616,40 @@ class CuTowerAct : GkBiasAct {
     }
 }
 
+//! the bias row then the Zapformer's SwishR (`GkBiasAct`)
+[cuda_dispatch(name = "tower_bias_act_swr_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class CuTowerBiasActSwr : GkBiasAct {
+    override SHIFTED = 1
+
+    [cuda_kernel(local_size_x = 256, name = "tower_bias_act_swr_cls_cuda")]
+    def run {
+        bias_act_body()
+    }
+}
+
+//! the bias row then the Zapformer ConvNeXt's SwishL (`GkBiasAct`)
+[cuda_dispatch(name = "tower_bias_act_swl_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class CuTowerBiasActSwl : GkBiasAct {
+    override SHIFTED = 2
+
+    [cuda_kernel(local_size_x = 256, name = "tower_bias_act_swl_cls_cuda")]
+    def run {
+        bias_act_body()
+    }
+}
+
+//! the Zapformer's SwishR alone (`GkBiasAct`)
+[cuda_dispatch(name = "tower_act_swr_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class CuTowerActSwr : GkBiasAct {
+    override BIAS = false
+    override SHIFTED = 1
+
+    [cuda_kernel(local_size_x = 256, name = "tower_act_swr_cls_cuda")]
+    def run {
+        bias_act_body()
+    }
+}
+
 //! the head restride onto the flash tile's padded width (`GkRestride`)
 [cuda_dispatch(name = "tower_hpad_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
 class CuTowerHpad : GkRestride {

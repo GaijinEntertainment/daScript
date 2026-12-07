@@ -8,14 +8,14 @@ require daslib/fio
 require strings
 require daslib/strings_boost
 
-//! A reference dump: `rows` x `cols` f32 in row-major order.
+//! A reference dump: `rows` x `cols` f32 in row-major order, every dim past the first folded into `cols`.
 struct Npy {
     rows : int64
     cols : int64
     data : array<float>
 }
 
-//! A little-endian f32 .npy of one or two dims, read into row-major order (a Fortran-order dump transposes).
+//! A little-endian f32 .npy, read into row-major order: a Fortran-order dump of two dims transposes.
 def read_npy(path : string) : Npy {
     var r = Npy()
     fopen(path, "rb") $(f) {
@@ -42,8 +42,14 @@ def read_npy(path : string) : Npy {
                     dims |> push(to_int64(v, false))
                 }
             }
+            if (fortran && length(dims) > 2) {
+                panic("_npy: '{path}' is a Fortran-order array of {length(dims)} dims - read in row-major order only")
+            }
             r.rows = dims[0]
-            r.cols = length(dims) > 1 ? dims[1] : 1l
+            r.cols = 1l
+            for (d in range(1, length(dims))) {
+                r.cols *= dims[d]
+            }
             let n = r.rows * r.cols
             r.data |> reserve(n)
             r.data |> resize(n)

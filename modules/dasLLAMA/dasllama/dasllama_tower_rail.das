@@ -2,9 +2,9 @@ options gen2
 options indenting = 4
 options _dasllama_internal = true
 
-//! The rail primitives both discrete homes meet with one body, generic over the rail (`VtRail`, `CutRail`): each dispatches
-//! through the home's stamp overloads and per-home primitives - the Vulkan ones re-exported here, the CUDA ones reached by
-//! `_::` from the CUDA home that instantiates the body, so no chain module requires the CUDA home.
+//! The rail primitives every GPU home meets with one body, generic over the rail (`VtRail`, `CutRail`, `MtRail`): each dispatches
+//! through the home's stamp overloads and per-home primitives - the Vulkan ones re-exported here, the CUDA and Metal ones reached
+//! by `_::` from the home that instantiates the body, so no chain module requires the CUDA or the Metal home.
 module dasllama_tower_rail shared public
 
 require dasllama/dasllama_lint public
@@ -84,7 +84,7 @@ def rail_lane_mm(var rl : auto(R); site : RailSite; rid : int64; x, y : TowerBuf
     } elif (rl.lane == RailLane.f16) {
         _::rail_mm16(rl, TowerBuf.wb, rail_bind(rl, site).xh, y, n, dout, rows, woff)
     } else {
-        _::rail_mm_kq(rl, site, rid, y, n, dout, rows)
+        _::rail_mm_kq(rl, site, rid, x, y, n, dout, rows)
     }
 }
 

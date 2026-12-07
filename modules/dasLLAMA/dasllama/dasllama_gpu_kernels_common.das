@@ -1220,6 +1220,41 @@ class template GkGatedRows {
     }
 }
 
+struct GkGatedSpanArgs {
+    d : uint        //! the output row width
+    nelem : uint    //! rows x d
+    astride : uint  //! the value rows' stride in `h`, from column 0
+    bstride : uint  //! the gate rows' stride in `g`
+    boff : uint     //! the gate rows' first column in `g`
+}
+
+//! the sigmoid gate over two strided planes, one element an invocation: y [rows][d] = h's value rows times the sigmoid of g's
+//! gate rows (the Zapformer's value and output gates), ROW adding the row `r` [d] to each value row ahead of the gate (its conv
+//! module's column mean)
+[ |> template_struct_instance]
+class template GkGatedSpan {
+    @template_constant ROW : bool = false
+    @ssbo @binding = 0 @role = "read" h : array<float>
+    @ssbo @binding = 1 @role = "write" y : array<float>
+    @ssbo @binding = 2 @role = "read" g : array<float>
+    @ssbo @binding = 3 @role = "read" @template_gate = ROW r : array<float>
+    @kargs pa : GkGatedSpanArgs
+
+    def gated_span_body {
+        let e = gl_GlobalInvocationID.x
+        if (e < pa.nelem) {
+            let dd = max(1u, pa.d)
+            let t = e / dd
+            let c = e % dd
+            var a = h[t * pa.astride + c]
+            static_if (ROW) {
+                a += r[c]
+            }
+            y[e] = sig_gate(a, g[t * pa.bstride + pa.boff + c])
+        }
+    }
+}
+
 struct GkPoolRowsArgs {
     width : uint   //! the OUTPUT row's width
     total : uint   //! output elements
@@ -1358,11 +1393,16 @@ struct GkDwConv2dArgs {
     boff : uint    //! the bias row [ch] in wn
 }
 
-//! a depthwise conv2d k3 s2 p1 with its bias (the FastConformer subsample stacks), bias first, one thread an output element;
-//! a tap off the image adds nothing
+//! a depthwise 3x3 conv2d with its bias (k3 s2 p1 by default: the FastConformer subsample stacks; the stamp names another
+//! geometry, the pads summing to at most 3 an axis), bias first, one thread an output element; a tap off the image adds nothing
 [ |> template_struct_instance]
 class template GkDwConv2d {
     @template_constant TAP_MAJOR : bool = false
+    @template_constant STRIDE : uint = 2u   //!< both axes' stride
+    @template_constant PAD_T : uint = 1u    //!< the zero rows above the h axis
+    @template_constant PAD_B : uint = 1u    //!< ... below it
+    @template_constant PAD_L : uint = 1u    //!< the zero columns left of the w axis
+    @template_constant PAD_R : uint = 1u    //!< ... right of it
     @ssbo @binding = 0 @role = "read" x : array<float>
     @ssbo @binding = 1 @role = "write" y : array<float>
     @ssbo @binding = 2 @role = "weight" wn : array<float>
@@ -1379,8 +1419,8 @@ class template GkDwConv2d {
     def dw_conv2d_body {
         let gid = gl_GlobalInvocationID.x
         let ch = max(1u, pa.ch)
-        let ow = (pa.iw - 1u) / 2u + 1u
-        let oh = (pa.ih - 1u) / 2u + 1u
+        let ow = (pa.iw - (3u - PAD_L - PAD_R)) / STRIDE + 1u
+        let oh = (pa.ih - (3u - PAD_T - PAD_B)) / STRIDE + 1u
         if (gid < oh * ow * pa.ch) {
             let c = gid % ch
             let o = gid / ch
@@ -1389,11 +1429,11 @@ class template GkDwConv2d {
             var acc = wn[pa.boff + c]
             var kh = 0u
             while (kh < 3u) {
-                let iy = int(oy * 2u + kh) - 1
+                let iy = int(oy * STRIDE + kh) - int(PAD_T)
                 if (iy >= 0 && iy < int(pa.ih_valid)) {
                     var kw = 0u
                     while (kw < 3u) {
-                        let ix = int(ox * 2u + kw) - 1
+                        let ix = int(ox * STRIDE + kw) - int(PAD_L)
                         if (ix >= 0 && ix < int(pa.iw)) {
                             acc += tap2d(c, kh * 3u + kw) * x[(uint(iy) * pa.iw + uint(ix)) * ch + c]
                         }
@@ -2455,11 +2495,16 @@ struct GkIm2col2dArgs {
     soff : uint       //! the source's element base in its binding
 }
 
-//! the im2col of a k3 s2 p1 conv2d over a window's chunks, the conv GEMM's feed: row r = (chunk, oy, ox), column k = (ic x 3 + kh)
+//! the im2col of a 3x3 conv2d over a window's chunks, the conv GEMM's feed: row r = (chunk, oy, ox), column k = (ic x 3 + kh)
 //! x 3 + kw - the file's weight order, so the weights need no permute; the source rows are [chunk][ih][iw][sstride]; the stamp
-//! names the feed's element type `OT`
+//! names the feed's element type `OT` and the conv's geometry (k3 s2 p1 by default; the pads sum to at most 3 an axis)
 [ |> template_struct_instance]
 class template GkIm2col2d {
+    @template_constant STRIDE : uint = 2u   //!< both axes' stride
+    @template_constant PAD_T : uint = 1u    //!< the zero rows above the h axis (an audio front's time)
+    @template_constant PAD_B : uint = 1u    //!< ... below it
+    @template_constant PAD_L : uint = 1u    //!< the zero columns left of the w axis (its mel bins)
+    @template_constant PAD_R : uint = 1u    //!< ... right of it
     @ssbo @binding = 0 @role = "read" src : array<float>
     @ssbo @binding = 1 @role = "write" col : array<OT>
     @kargs pa : GkIm2col2dArgs
@@ -2472,16 +2517,16 @@ class template GkIm2col2d {
             let k = gid % kdp
             var v = 0.0
             if (k < pa.cin * 9u) {
-                let ow = (pa.iw - 1u) / 2u + 1u
-                let oh = (pa.ih - 1u) / 2u + 1u
+                let ow = (pa.iw - (3u - PAD_L - PAD_R)) / STRIDE + 1u
+                let oh = (pa.ih - (3u - PAD_T - PAD_B)) / STRIDE + 1u
                 let per_chunk = max(1u, oh * ow)
                 let ci = r / per_chunk
                 let rr = r % per_chunk
                 let ic = k / 9u
                 let kh = (k % 9u) / 3u
                 let kw = k % 3u
-                let iy = int((rr / ow) * 2u + kh) - 1
-                let ix = int((rr % ow) * 2u + kw) - 1
+                let iy = int((rr / ow) * STRIDE + kh) - int(PAD_T)
+                let ix = int((rr % ow) * STRIDE + kw) - int(PAD_L)
                 if (iy >= 0 && iy < int(pa.ih) && ix >= 0 && ix < int(pa.iw)) {
                     v = src[pa.soff + ci * (pa.ih * pa.iw * pa.sstride) + (uint(iy) * pa.iw + uint(ix)) * pa.sstride + ic]
                 }
@@ -2499,13 +2544,14 @@ struct GkBiasActArgs {
     xoff : uint     //! the rows' base in x (a Metal site inside a larger buffer; 0 elsewhere)
 }
 
-//! a GEMM output's bias row added in place, then the activation `pa.act` names (`act_f32`); the SCALE stamp multiplies the
-//! rows by the row at `boff` instead (TtsPkRowScale's layer scale)
+//! a GEMM output's bias row added in place, then the activation `pa.act` names (`act_f32`), or the shifted Swish SHIFTED names;
+//! the SCALE stamp multiplies the rows by the row at `boff` instead (TtsPkRowScale's layer scale)
 [ |> template_struct_instance]
 class template GkBiasAct {
     @template_constant OUT16 : bool = false   //! the biased, activated rows stored as f16 into `outh` (the cm2 tile's feed), x read alone; else in place
     @template_constant BIAS : bool = true     //! the bias row added ahead of the activation; false = the activation alone (the Conformer's silu rows)
     @template_constant SCALE : bool = false   //! the row at `boff` multiplies the rows instead (a layer scale), no activation; BIAS stays true for the binding
+    @template_constant SHIFTED : int = 0      //! 1 the Zapformer's SwishR, 2 its SwishL (the CPU `SWISH_R` / `SWISH_L`), `pa.act` unread; 0 `pa.act`
     @ssbo @binding = 0 @role = "readwrite" x : array<float>
     @ssbo @binding = 1 @role = "weight" @template_gate = BIAS wn : array<float>
     @ssbo @binding = 2 @role = "write" @template_gate = OUT16 outh : array<float16>
@@ -2529,7 +2575,13 @@ class template GkBiasAct {
             static_if (BIAS) {
                 v += wn[pa.boff + c]
             }
-            v = act_f32(v, pa.act)
+            static_if (SHIFTED == 1) {
+                v = shifted_swish_f32(v, 0.683202862739563, -0.31602001190185547, -0.012898006476461887, 0.133248575988922)
+            } static_elif (SHIFTED == 2) {
+                v = shifted_swish_f32(v, 0.639521598815918, -2.087040662765503, -0.021007252857089043, 0.2303316444158554)
+            } else {
+                v = act_f32(v, pa.act)
+            }
         }
         store(e, v)
     }
@@ -2571,31 +2623,38 @@ struct GkClampArgs {
 
 //! rows clamped to [lo, hi] - in place, into `dst` (COPY: the clamp ahead of an f32 GEMM on Metal), or as halves into `outh` with
 //! the bounds cut to the half range (OUT16: the f16 feed of a clamped GEMM input, or at the half range's bounds the plain
-//! f32 -> f16 rows); four elements an invocation
+//! f32 -> f16 rows; IN16 with COPY: half rows read from `inh` widened into `dst`); four elements an invocation
 [ |> template_struct_instance]
 class template GkClampRows {
     @template_constant OUT16 : bool = false
     @template_constant COPY : bool = false
+    @template_constant IN16 : bool = false     //!< the rows read as halves from `inh` in place of `x` (`COPY`: the f32 tile's feed off an f16 one)
     @template_constant STRIDED : bool = false  //!< the half rows land `pa.hxs` apart (`OUT16`): a consumer that reads a row a thread wants them off a page multiple
-    @ssbo @binding = 0 @role = "readwrite" x : array<float>
+    @ssbo @binding = 0 @role = "readwrite" @template_gate = "!IN16" x : array<float>
     @ssbo @binding = 1 @role = "write" @off = "hbase" @template_gate = OUT16 outh : array<float16>   //!< `hbase`: the Metal builder's bind offset, the base `pa.hoff` counts from
     @ssbo @binding = 2 @role = "write" @template_gate = COPY dst : array<float>
+    @ssbo @binding = 3 @role = "read" @template_gate = IN16 inh : array<float16>
     @kargs pa : GkClampArgs
 
     def store_clamped(e : uint) : void {
-        let v = x[pa.xoff + e] * pa.scale
-        static_if (OUT16) {
-            static_if (STRIDED) {
-                let row = e / pa.rown
-                outh[pa.hoff + row * pa.hxs + (e - row * pa.rown)] = half_sat(clamp(v, pa.lo, pa.hi))
-            } else {
-                outh[pa.hoff + e] = half_sat(clamp(v, pa.lo, pa.hi))
-            }
+        static_if (IN16) {
+            let w = float(inh[pa.xoff + e]) * pa.scale
+            dst[pa.hoff + e] = min(max(w, pa.lo), pa.hi)   // nolint:STYLE019,LINT019 - the same
         } else {
-            static_if (COPY) {
-                dst[pa.hoff + e] = min(max(v, pa.lo), pa.hi)   // nolint:STYLE019,LINT019 - the same
+            let v = x[pa.xoff + e] * pa.scale
+            static_if (OUT16) {
+                static_if (STRIDED) {
+                    let row = e / pa.rown
+                    outh[pa.hoff + row * pa.hxs + (e - row * pa.rown)] = half_sat(clamp(v, pa.lo, pa.hi))
+                } else {
+                    outh[pa.hoff + e] = half_sat(clamp(v, pa.lo, pa.hi))
+                }
             } else {
-                x[pa.xoff + e] = min(max(v, pa.lo), pa.hi)   // nolint:STYLE019,LINT019 - the same
+                static_if (COPY) {
+                    dst[pa.hoff + e] = min(max(v, pa.lo), pa.hi)   // nolint:STYLE019,LINT019 - the same
+                } else {
+                    x[pa.xoff + e] = min(max(v, pa.lo), pa.hi)   // nolint:STYLE019,LINT019 - the same
+                }
             }
         }
     }

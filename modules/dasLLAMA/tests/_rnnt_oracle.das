@@ -99,6 +99,20 @@ def rnnt_seat_stats : tuple<decodes : int64; handoffs : int64; projects : int64;
     }
 }
 
+//! the Vulkan transducer seat's per-clip plane builds (`vulkan_rnnt_stats`), -1 on a build whose seat is another home's or none
+def rnnt_seat_plane_builds : int64 {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        return -1l
+    } else {
+        return -1l if (rnnt_seat_name() != "vulkan")
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            return vulkan_rnnt_stats().builds
+        } else {
+            return -1l
+        }
+    }
+}
+
 //! the build's device transducer seat's declines of reason `why`, a knob's included (0 with no seat)
 [unused_argument(why)]
 def rnnt_seat_declines(why : string) : int64 {

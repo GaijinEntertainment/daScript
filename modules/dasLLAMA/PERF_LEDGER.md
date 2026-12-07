@@ -12032,3 +12032,70 @@ kernels of the box's profile, each reading the feed cell's logged difference; th
 under `DASLLAMA_CUDA=1` beside it and none of these readings is theirs. The rows compare two trees - the f32 row the
 tree before the change, the others work-in-progress commits of it - so they tell a direction and no more. Not
 recorded: the driver version and those commits' hashes, which this change's history does not keep.
+
+### GigaAM's Zapformer: the encode's bars and what a load holds (2026-12-06, rizen: Radeon 8060S, Vulkan; direction-grade)
+
+The cells are `tests/test_gigaam.das`'s, run as `DASLLAMA_GPU=1 bin/Release/daslang.exe -jit
+modules/dasLLAMA/tests/run.das -- --area audio --only test_gigaam`. The carriers are GigaAM-v4's e2e transducer and CTC
+files and GigaAM-Multilingual-v2's e2e transducer file, f16 and K-quant; the clips are jfk, ru_short and ru_mid, and the
+Multilingual `auto` sets. The reference is the upstream package's stage dumps (`benchmarks/asr/gigaam_oracle.py`).
+
+**The CPU exact lane against the dumps - an external-reference compare.** `ZAP_STAGE_BAR` (1e-4) holds every stage of the
+f16 carrier's exact lane: each front conv, each stack's input, projection, bypass and output, every layer, the output
+norm, and on Multilingual-v2 each FiLM and the late fusion. The worst stage reads 4.9e-6 on the v4 transducer, 3.8e-5 on
+the v4 CTC encoder and 3.8e-6 on Multilingual-v2. `ZAP_MEL_BAR` (1e-3) holds the mel, which reads 3.9e-4 on jfk's quiet
+frames.
+
+**The device encode against the dumps - an external-reference compare** (`test_gigaam_zap_device_front`,
+`test_gigaam_zap_device_encode`, `test_gigaam_ml2_device_encode`). Each bar is the largest difference over the rows'
+largest magnitude and over each frame's own. "Early" is the first two stacks, a Multilingual carrier's FiLMs among
+them; "late" is every stage past them.
+
+| bar | value | holds | reading |
+|---|---|---|---|
+| `ZAP_DEV_FRONT_BAR` | 2e-3 | the front, every lane | 2.6e-4 to 6e-4; the clip at 1.1x reads near 1e-2 |
+| `ZAP_DEV_F16_BAR` | 5e-3 | the f16 lane: early; late on the transducer encoders but the fusion's rows | v4 under 1.1e-3 early and 2.2e-3 late; Multilingual-v2 under 1.9e-3 early and 3.8e-3 late |
+| `ZAP_DEV_CTC_F16_LATE_BAR` | 8e-2 | the v4 CTC encoder's f16 lane, late | 3.8e-2 |
+| `ZAP_DEV_ML_F16_FUSE_BAR` | 3e-2 | Multilingual-v2's f16 lane: the fusion's hidden rows and the encoded rows | 1.48e-2 and 8.7e-3 |
+| `ZAP_DEV_Q8_BAR` | 2e-2 | v4's q8 lane, early | under 1.1e-2 |
+| `ZAP_DEV_Q8_LATE_BAR` | 5e-2 | the v4 transducer's q8 lane, late | 2.7e-2 |
+| `ZAP_DEV_ML_Q8_BAR` | 3e-2 | Multilingual-v2's q8 lane, early | 1.59e-2 |
+| `ZAP_DEV_ML_Q8_LATE_BAR` | 0.3 | Multilingual-v2's q8 lane, late | up to 0.22 of a frame, 0.148 at the encoded rows |
+| `ZAP_DEV_KQ_BAR` | 0.3 | a K-quant carrier's kq lane, early | under 0.23 of a frame |
+
+No bar holds the v4 CTC encoder's q8 lane late, nor a K-quant carrier's kq lane late: the quantized weights move those
+rows as far on the CPU (the CPU's q8 lane reads 0.91 of a frame where the device reads 1.06; a K-quant carrier reads up
+to 1.67 of a frame on ru_mid), so the transcript holds them - the oracle's words on the q8 lane, 90 percent of them on a
+K-quant carrier. Wherever a bar holds the encoded rows, the same rows a frame late must land outside it.
+
+**A K-quant carrier's kq lane.** `ZAP_KQ_ROWS_SLACK` (2.0) is a driver-against-itself compare on the CPU: the kq lane's
+ru_short rows sit within 2x the pinned q8 lane's distance (rel_l2) from the same carrier widened to f32. It reads 1.62x
+on the v4 transducer's carrier, 0.95x on the v4 CTC carrier's and 1.47x on Multilingual-v2's. The device's kq rows are
+then held to the CPU kq lane - a parity compare (`zap_kq_twin_held`): no further from the widened carrier than the CPU
+kq rows, with the CPU lane's words; the device rows read within 0.05 rel_l2 of the widened chain. The f16 carrier's
+rows must land outside both.
+
+**The q8 lane against the exact lane on the corpus - a driver-against-itself compare** (`test_gigaam_v4_corpus_lanes`):
+the q8 lane's words are the exact lane's on ru_short, ru_mid and ru_long, on the box's serving home.
+
+The CUDA home (zen2: RTX 5060 Ti, `DASLLAMA_CUDA=1`) and the Metal home (Apple M1) pass the same cells at the same
+bars; their readings sit under the ones above and are not listed.
+
+**What a served Zapformer holds past v3's.** Sizes are bytes; `cap` is the encode's frames rounded up to 256, grown to
+the widest clip served (512 for an 11 s clip, 768 for 25 s); `dim` is the widest stack, `heads x head` its widest
+attention.
+
+| what | where | bytes | v4 at 512 / 768 | Multilingual-v2 at 512 / 768 |
+|---|---|---|---|---|
+| the layer input and the bypass planes | each GPU home's resident | 2 x cap x dim x 4 | 4.2 MB / 6.3 MB | 5.2 MB / 7.9 MB |
+| the [v, g_in, g_out] plane | each GPU home's resident | cap x 3 x heads x head x 4 | 3.1 MB / 4.7 MB | 7.9 MB / 11.8 MB |
+| the rope tables' plane | each GPU home's resident | cap x head x 4 | 66 KB / 98 KB | 131 KB / 197 KB |
+| the column statistics | each GPU home's resident | (2 + cap / stats rows) x dim x 4 | under 0.1 MB | under 0.1 MB |
+| the session language's plane | each GPU home's resident | (embedding + FiLMs x 2 x dim) x 4 | none | 62 KB |
+| the site picks and the record seats | host, a GPU home | a pick a site a stack; a seat a GEMM record | under 4 KB | under 4 KB |
+| the CPU encode's scratch and tables (`ZapState`) | host, a session on the CPU image | the stage buffers at the clip's frames; the rope tables frames x head / 2 x 4 x 2; the language rows as the plane's | grows with the clip | grows with the clip |
+
+A v3 model holds none of these: its Zapformer record has no stack and its session's Zapformer state stays empty. The
+front conv weights reach a GPU image as halves (the carrier stores them f32, each value an f16's exactly - the mint
+checks every one) and stay f32 on the CPU image, as stored. A discrete home uploads its planes off the image's device
+block, which stays mapped, as v3's seat does. The peak footprint of a load was not measured.

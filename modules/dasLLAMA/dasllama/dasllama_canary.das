@@ -729,35 +729,6 @@ def private cn_conv0(m : CanaryEncoder; var st : CanaryState; ih, iw : int64) {
     bias_relu_rows(st.y0, m.blob, m.c0_b, cout, rows)
 }
 
-// depthwise conv2d k3 s2 p1: per-channel 3x3, + bias, NO relu. w [ch × 9] (kh·3+kw).
-def private cn_conv_dw(m : CanaryEncoder; @scratch var out : array<float>; x : array<float>;
-                       w_off, b_off : int64; iw, ih : int64) {
-    let ch = m.n_sub_ch
-    let ow = conv_s2_out(iw)
-    let oh = conv_s2_out(ih)
-    ensure_length(out, oh * ow * ch)
-    for (oy in range64(oh)) {
-        for (ox in range64(ow)) {
-            let obase = (oy * ow + ox) * ch
-            for (c in range64(ch)) {
-                var acc = m.blob[b_off + c]
-                for (kh in range64(3l)) {
-                    let iy = oy * 2l - 1l + kh
-                    if (iy >= 0l && iy < ih) {
-                        for (kw in range64(3l)) {
-                            let ix = ox * 2l - 1l + kw
-                            if (ix >= 0l && ix < iw) {
-                                acc += m.blob[w_off + c * 9l + kh * 3l + kw] * x[(iy * iw + ix) * ch + c]
-                            }
-                        }
-                    }
-                }
-                out[obase + c] = acc
-            }
-        }
-    }
-}
-
 // pointwise 1x1 conv (channel mix) + bias + relu, over rows
 def private cn_conv_pw(m : CanaryEncoder; @scratch var out : array<float>; x : array<float>;
                        @scratch var xq : array<int8>; @scratch var xs : array<float>; w_off, b_off, rows : int64) {
@@ -780,12 +751,12 @@ def private cn_front_cpu(m : CanaryEncoder; var st : CanaryState) : int64 {
     let l2 = conv_s2_out(l0)
     cn_conv0(m, st, st.n_len, n_mel)                              // -> y0 [t1 × w1 × nch]
     cn_mask_rows(st.y0, l0, t1, w1 * nch)                         // mask before conv2 (depthwise)
-    cn_conv_dw(m, st.y2, st.y0, m.c2_w, m.c2_b, w1, t1)          // -> y2 [t2 × w2 × nch]
+    dw_conv3_rows(st.y2, st.y0, m.blob, m.c2_w, m.c2_b, w1, t1, nch, K3_S2_P1)   // -> y2 [t2 × w2 × nch]
     let t2 = conv_s2_out(t1)
     let w2 = conv_s2_out(w1)
     cn_conv_pw(m, st.y3, st.y2, st.xqi, st.xsi, m.c3_w, m.c3_b, t2 * w2)   // -> y3
     cn_mask_rows(st.y3, l2, t2, w2 * nch)                        // mask before conv5 (depthwise)
-    cn_conv_dw(m, st.y5, st.y3, m.c5_w, m.c5_b, w2, t2)         // -> y5 [t3 × w3 × nch]
+    dw_conv3_rows(st.y5, st.y3, m.blob, m.c5_w, m.c5_b, w2, t2, nch, K3_S2_P1)   // -> y5 [t3 × w3 × nch]
     let t3 = conv_s2_out(t2)
     let w3 = conv_s2_out(w2)
     cn_conv_pw(m, st.y6, st.y5, st.xqi, st.xsi, m.c6_w, m.c6_b, t3 * w3)   // -> y6
@@ -793,13 +764,7 @@ def private cn_front_cpu(m : CanaryEncoder; var st : CanaryState) : int64 {
     let tt = t3
     let feat = w3 * nch
     ensure_length(st.xf, tt * feat)                                  // xf[t][f + w3·c] = y6[t][f][c]
-    for (t in range64(tt)) {
-        for (fr in range64(w3)) {
-            for (c in range64(nch)) {
-                st.xf[t * feat + fr + w3 * c] = st.y6[(t * w3 + fr) * nch + c]
-            }
-        }
-    }
+    channel_major_rows(st.xf, st.y6, tt, w3, nch)
     ensure_length(st.x, tt * d)
     tower_mm_rq(m, st.x, m.pre_w, st.xf, st.xqi, st.xsi, feat, d, tt)
     add_bias_rows(st.x, m.blob, m.pre_b, d, tt)

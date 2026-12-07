@@ -4,15 +4,17 @@ options stack = 524288   // every dasLLAMA program root takes this budget (optio
 options indenting = 4
 options _dasllama_internal = true
 
-// The TTS chains' Metal rail stamps (`dasllama_metal_classes_tts`) on the case bodies the discrete homes' cells run
-// (`_discrete_tts_cells.das`, `_discrete_tts_conv_cells.das`, `_discrete_tts_pocket_cells.das`,
-// `_discrete_tts_source_cells.das`), one cell a stamp family. Model-free; every cell skips without a Metal device, and a
+// The TTS chains' and the tower chains' Metal rail stamps (`dasllama_metal_classes_tts`, `dasllama_metal_classes_tower`) on
+// the case bodies the discrete homes' cells run (`_discrete_tts_cells.das`, `_discrete_tts_conv_cells.das`,
+// `_discrete_tts_pocket_cells.das`, `_discrete_tts_source_cells.das`, `_discrete_cells.das`), one cell a stamp family.
+// Model-free; every cell skips without a Metal device, and a
 // stamp that does not compile on the device reds its cell. `test_mtl_tts_widened_counts` serves a hand-built frame model
 // (`_tts_widened_cells.das`) through the home's registered seats, and skips too where the tower's pipelines do not stand up.
 
 require dastest/testing_boost public
 require dasllama/dasllama_lint public
 require ?das_metal dasllama/dasllama_metal_classes_tts
+require ?das_metal dasllama/dasllama_metal_classes_tower   // the tower chains' stamps
 require ?das_metal _metal_cell
 require ?das_metal _discrete_tts_cells
 require ?das_metal _discrete_tts_conv_cells
@@ -23,8 +25,16 @@ require ?das_metal _compares
 require ?das_metal _kernel_oracles   // cell_role
 require ?das_metal dasllama/dasllama_gpu_rail   // TtsMmSite, TtsConvSite, RailBuf
 require ?das_metal dasllama/dasllama_kqformat
+require ?das_metal dasllama/dasllama_gemm_schema   // Q8_BLOCK_ELEMS, Q8_BLOCK_BYTES: the q8 slab's blocks
 require ?das_metal dasllama/dasllama_metal_sites   // rail_tts_mm, rail_tts_conv: the home's own dense and conv tiles
 require ?das_metal dasllama/dasllama_metal_tower   // metal_tower_init: the tile's pipelines
+require ?das_metal dasllama/dasllama_metal_prefill   // pf_hmm_ready, pf_q8_mm_half, pf_ga_ready: the rail primitives' tiles
+require ?das_metal dasllama/dasllama_tower   // attention_bidir_rows: the attention's CPU oracle
+require ?das_metal dasllama/dasllama_gpu_kernels_discrete   // FaArgs
+require ?das_metal dasllama/dasllama_convert   // cvt_f32_to_f16_sat_array
+require ?das_metal daslib/f16_cvt
+require ?das_metal daslib/math_boost   // round_up
+require ?das_metal math
 require ?das_metal dasllama/dasllama_common   // bump_weights_epoch: a model's discharge
 require ?das_metal dasllama/dasllama_metal_tts   // nolint:STYLE030,LINT019 - the home's seats and its discharge hook register here
 require ?das_metal _tts_widened_cells
@@ -801,6 +811,389 @@ def test_mtl_tts_widened_counts(t0 : T?) {
         static_if (typeinfo builtin_module_exists(das_metal)) {
             return if (!metal_up(t))
             tts_widened_counts_case(t)
+        } else {
+            t |> skip("das_metal is not built on this platform; the Metal rail is not compiled")
+        }
+    }
+}
+
+[test(description = "The Metal rail stamps of the Zapformer front's two im2col geometries - stride 1 with two zero rows above the time axis over the mel, stride 2 with the mel axis unpadded over a padded pixel stride whose pad channels hold poison - land im2col_k3's columns as exact halves with zero pads, the idle lanes untouched, and the columns with the time pad moved land elsewhere")]
+def test_mtl_zap_im2col(t0 : T?) {
+    t0 |> run("the Zapformer im2col stamps (Metal rail) == im2col_k3's columns as halves") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(das_metal)) {
+            return if (!metal_up(t) || !stamps_built(t, ensure_tower_im2col_zk1_cls() && ensure_tower_im2col_zk2_cls(), "tower_im2col_zk1_cls, tower_im2col_zk2_cls"))
+            with_mt_planes() $(var cp) {
+                zap_im2col_case(t, cp)
+            }
+        } else {
+            t |> skip("das_metal is not built on this platform; the Metal rail is not compiled")
+        }
+    }
+}
+
+[test(description = "The Metal rail stamp of the Zapformer ConvNeXt's causal depthwise 3x3 over channel-major taps matches dw_conv3_rows at ZAP_K1 at the approx bar with a poisoned row past the image never read and the idle lanes untouched, and the centered conv of the same shape lands elsewhere")]
+def test_mtl_zap_dw2d(t0 : T?) {
+    t0 |> run("the Zapformer causal depthwise 3x3 (Metal rail) == dw_conv3_rows") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(das_metal)) {
+            return if (!metal_up(t) || !stamps_built(t, ensure_tower_dw_conv_zk1_cls(), "tower_dw_conv_zk1_cls"))
+            with_mt_planes() $(var cp) {
+                zap_dw2d_case(t, cp)
+            }
+        } else {
+            t |> skip("das_metal is not built on this platform; the Metal rail is not compiled")
+        }
+    }
+}
+
+[test(description = "The Metal rail stamps of the strided sigmoid gates match sigmoid_gate_rows at the approx bar: the value gate inside one plane, the output gate in place over a second plane, and the conv module's gate with a row added; the reference at another gate column, or without the row, lands elsewhere")]
+def test_mtl_gate_span(t0 : T?) {
+    t0 |> run("the strided sigmoid gates (Metal rail) == sigmoid_gate_rows") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(das_metal)) {
+            return if (!metal_up(t) || !stamps_built(t, ensure_tower_gate_span_cls() && ensure_tower_gate_span_row_cls(), "tower_gate_span_cls, tower_gate_span_row_cls"))
+            with_mt_planes() $(var cp) {
+                gate_span_case(t, cp)
+            }
+        } else {
+            t |> skip("das_metal is not built on this platform; the Metal rail is not compiled")
+        }
+    }
+}
+
+[test(description = "The Metal rail stamps of the shifted Swish - the bias row then SwishR, then SwishL, and SwishR alone - match shifted_swish4_batch at the approx bar with the elements past the rows untouched; the other Swish, and the SiLU the activation code names, land elsewhere")]
+def test_mtl_swish_act(t0 : T?) {
+    t0 |> run("the shifted Swish stamps (Metal rail) == shifted_swish4_batch") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(das_metal)) {
+            return if (!metal_up(t) || !stamps_built(t, ensure_tower_bias_act_swr_cls() && ensure_tower_bias_act_swl_cls() && ensure_tower_act_swr_cls(),
+                "tower_bias_act_swr_cls, tower_bias_act_swl_cls, tower_act_swr_cls"))
+            with_mt_planes() $(var cp) {
+                swish_act_case(t, cp)
+            }
+        } else {
+            t |> skip("das_metal is not built on this platform; the Metal rail is not compiled")
+        }
+    }
+}
+
+[test(description = "The Zapformer conv module's mean row on the Metal rail (column partials, their mean, the weight row) matches col_mean_rows with its weight over 300 rows, and the gate with that row matches the CPU conv module's at the approx bar; the rows over the unweighted mean land elsewhere")]
+def test_mtl_zap_conv_mean(t0 : T?) {
+    t0 |> run("the Zapformer conv module's mean row and its gate (Metal rail) == the CPU conv module's") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(das_metal)) {
+            let built = (ensure_tts_colpart_sum_cls() && ensure_tts_colreduce_mean_cls() && ensure_tts_pk_row_scale_cls()
+                && ensure_tower_gate_span_row_cls())
+            return if (!metal_up(t) || !stamps_built(t, built, "tts_colpart_sum_cls, tts_colreduce_mean_cls, tts_pk_row_scale_cls, tower_gate_span_row_cls"))
+            with_mt_planes() $(var cp) {
+                zap_conv_mean_case(t, cp)
+            }
+        } else {
+            t |> skip("das_metal is not built on this platform; the Metal rail is not compiled")
+        }
+    }
+}
+
+[test(description = "The Metal rail stamp of the feature shuffle lays the [time][freq][ch] image as [time][ch][freq] rows bit for bit, with no pad row and with two exact-zero pad rows, the lanes past the rows left at the sentinel")]
+def test_mtl_feat_shuffle(t0 : T?) {
+    t0 |> run("the feature shuffle (Metal rail) == the CPU rows, exact") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(das_metal)) {
+            return if (!metal_up(t) || !stamps_built(t, ensure_tower_feat_shuffle_cls(), "tower_feat_shuffle_cls"))
+            with_mt_planes() $(var cp) {
+                feat_shuffle_case(t, cp)
+            }
+        } else {
+            t |> skip("das_metal is not built on this platform; the Metal rail is not compiled")
+        }
+    }
+}
+
+[test(description = "The Metal rail stamps of the weighted rms rows and the plain seam match rms_rows and x + ascale . y with the next rms within the norm bar, x left as found by the rms rows and the pre-norm output untouched with the norm off; the rows under the other weight row and the post-norm seam land elsewhere")]
+def test_mtl_rms_rows(t0 : T?) {
+    t0 |> run("the rms rows and the plain seam (Metal rail) == rms_rows and the CPU seam") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(das_metal)) {
+            return if (!metal_up(t) || !stamps_built(t, ensure_tower_rms_cls() && ensure_tower_post_add_plain_cls(), "tower_rms_cls, tower_post_add_plain_cls"))
+            with_mt_planes() $(var cp) {
+                rms_case(t, cp)
+                post_add_plain_case(t, cp)
+            }
+        } else {
+            t |> skip("das_metal is not built on this platform; the Metal rail is not compiled")
+        }
+    }
+}
+
+[test(description = "The Metal rail stamps of the head restride lay 40-wide heads read off the second third of wider rows onto the 64-lane padded panel, the pad lanes and rows zero, and read a panel's rows back compact, each the CPU walk's bit for bit with the slack past it kept; the heads read off the first third land off the panel and the compact rows are not the panel's own")]
+def test_mtl_restride(t0 : T?) {
+    t0 |> run("the head restride both ways (Metal rail) == the CPU walk, exact") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(das_metal)) {
+            return if (!metal_up(t) || !stamps_built(t, ensure_tower_hpad_cls() && ensure_tower_hunpad_cls(), "tower_hpad_cls, tower_hunpad_cls"))
+            with_mt_planes() $(var cp) {
+                restride_case(t, cp)
+            }
+        } else {
+            t |> skip("das_metal is not built on this platform; the Metal rail is not compiled")
+        }
+    }
+}
+
+[test(description = "The Metal rail stamps of the affine rows and the activation alone match the CPU forms - (x . scale - b) . m and x . scale at the approx bar, SiLU at the approx bar and ReLU exact - with the elements past the rows untouched; the input and the other activation land elsewhere")]
+def test_mtl_affine_act(t0 : T?) {
+    t0 |> run("the affine rows and the activation alone (Metal rail) == the CPU forms") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(das_metal)) {
+            return if (!metal_up(t) || !stamps_built(t, ensure_tower_affine_rows_cls() && ensure_tower_act_cls(), "tower_affine_rows_cls, tower_act_cls"))
+            with_mt_planes() $(var cp) {
+                affine_rows_case(t, cp)
+                act_rows_case(t, cp)
+            }
+        } else {
+            t |> skip("das_metal is not built on this platform; the Metal rail is not compiled")
+        }
+    }
+}
+
+[test(description = "The Metal rail stamp of GigaAM's depthwise conv - the bias row then the centered nine taps over tap-major taps - matches the CPU loop at the approx bar with the source's poisoned rows past the clip never read and the idle lanes untouched; the taps read channel-major land elsewhere")]
+def test_mtl_ga_dw(t0 : T?) {
+    t0 |> run("GigaAM's depthwise conv (Metal rail) == the CPU loop") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(das_metal)) {
+            return if (!metal_up(t) || !stamps_built(t, ensure_tower_ga_dw_cls(), "tower_ga_dw_cls"))
+            with_mt_planes() $(var cp) {
+                ga_dw_case(t, cp)
+            }
+        } else {
+            t |> skip("das_metal is not built on this platform; the Metal rail is not compiled")
+        }
+    }
+}
+
+[test(description = "The Metal rail stamps of the f16 feed's clamp and its widening back land x clamped to [-3, 2.5] as the CPU clamp's halves and widen those halves exactly, then under [-1, 1], the halves past the rows left at the sentinel; the unclamped halves and the widening without the tighter bounds land elsewhere")]
+def test_mtl_clamp16(t0 : T?) {
+    t0 |> run("the f16 feed's clamp and its widening (Metal rail) == the CPU clamp's halves, exact") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(das_metal)) {
+            return if (!metal_up(t) || !stamps_built(t, ensure_tower_clamp_cvt_cls() && ensure_tower_widen16_cls(), "tower_clamp_cvt_cls, tower_widen16_cls"))
+            with_mt_planes() $(var cp) {
+                clamp16_case(t, cp)
+            }
+        } else {
+            t |> skip("das_metal is not built on this platform; the Metal rail is not compiled")
+        }
+    }
+}
+
+//! a Metal q8 slab's bytes and the rows its blocks dequantize to
+struct private Q8Slab {
+    bytes : array<uint8>
+    deq : array<float>
+}
+
+//! the slab of `w` [dout][n] as Q8_0 blocks - a halfword scale, then the quants - behind `pre` bytes of poison
+def private q8_slab_of(w : array<float>; n, dout, pre : int) : Q8Slab {
+    var s : Q8Slab
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        let elems = int(Q8_BLOCK_ELEMS)
+        let block_bytes = int(Q8_BLOCK_BYTES)
+        s.bytes |> resize(pre + dout * (n / elems) * block_bytes)
+        s.deq |> resize(dout * n)
+        for (i in range(pre)) {
+            s.bytes[i] = uint8(0x7c)
+        }
+        for (b in range(dout * n / elems)) {
+            var amax = 0.0
+            for (j in range(elems)) {
+                amax = max(amax, abs(w[b * elems + j]))
+            }
+            let hd = f32_to_f16(amax / 127.0)
+            let d = f16_to_f32(hd)
+            let at = pre + b * block_bytes
+            s.bytes[at] = uint8(hd & 0xffu)
+            s.bytes[at + 1] = uint8(hd >> 8u)
+            for (j in range(elems)) {
+                let q = d > 0.0 ? clamp(int(round(w[b * elems + j] / d)), -127, 127) : 0
+                s.bytes[at + block_bytes - elems + j] = uint8(q & 0xff)
+                s.deq[b * elems + j] = float(q) * d
+            }
+        }
+    }
+    return <- s
+}
+
+//! y [rows][dout] = x [rows][n] . w [dout][n]^T, each dot summed in double
+def private mm_ref(x, w : array<float>; rows, n, dout : int) : array<float> {
+    var y : array<float>
+    y |> resize(rows * dout)
+    for (r in range(rows)) {
+        for (o in range(dout)) {
+            var acc = 0.0lf
+            for (k in range(n)) {
+                acc += double(x[r * n + k]) * double(w[o * n + k])
+            }
+            y[r * dout + o] = float(acc)
+        }
+    }
+    return <- y
+}
+
+[test(description = "The Metal rail's plane copy moves 1203 floats from element 7 of one plane to element 13 of another in the order of the rail's dispatches, every float the source's, the destination's floats around the run left at the sentinel")]
+def test_mtl_rail_copy(t0 : T?) {
+    t0 |> run("the rail's plane copy (Metal) at offsets == the source floats, the rest kept") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(das_metal)) {
+            return if (!metal_up(t) || !stamps_built(t, ensure_tts_pk_rows_cls(), "tts_pk_rows_cls"))
+            with_mt_planes() $(var cp) {
+                let n = 1203
+                var inscope src <- row_fill(n + 20, 31, 7, 0.05, 2.4)
+                let sp = cp |> in_(src)
+                let dp = cp |> out_(n + 30)
+                cp |> cell_launch(t, "rail_copy") $(var rl) {
+                    rail_copy(rl, cell_role(sp), 7l * 4l, cell_role(dp), 13l * 4l, int64(n) * 4l)
+                }
+                var inscope got <- cp |> plane_as(dp, type<uint>, n + 30)
+                var inscope want <- [for (i in range(n + 30)); i >= 13 && i < 13 + n ? float_bits_to_uint(src[i - 13 + 7]) : NAN_SENTINEL_BITS]
+                check_exact(t, "rail_copy: the run is the source's floats, the destination around it the sentinel", got, want)
+            }
+        } else {
+            t |> skip("das_metal is not built on this platform; the Metal rail is not compiled")
+        }
+    }
+}
+
+//! one f16 GEMM on the rail (`rail_mm16`) over x [rows][n] halves and w's [dout][n] halves at element `woff` of a slab padded to
+//! 128 rows, `hmm` the half tensor GEMM's arm: y vs the CPU GEMM over the same halves, the rows past y's kept
+def private mm16_leg(t : T?; var cp : auto(C); rows, n, dout : int; hmm : bool) {
+    cp |> cell_clear()
+    let tag = "rail_mm16 [{rows} x {n}] -> {dout} on the {hmm ? "half tensor GEMM" : "stored-halves tile"}"
+    let woff = 128 * n
+    let wrows = round_up(dout, 128)
+    var inscope xf <- row_fill(rows * n, 29, 5, 0.05, 1.7)
+    var inscope wf <- row_fill(dout * n, 13, 3, 0.02, 0.9)
+    var inscope xh <- cvt_f32_to_f16_sat_array(xf)
+    var inscope wh <- cvt_f32_to_f16_sat_array(wf)
+    var inscope xh_pad <- [for (i in range((round_up(rows, 64) + 64) * n)); i < rows * n ? xh[i] : uint16(0)]
+    var inscope slab <- [for (i in range(woff + wrows * n)); i >= woff && i < woff + dout * n ? wh[i - woff] : uint16(0)]
+    var inscope xw <- [for (h in xh); f16_to_f32(uint(h))]
+    var inscope ww <- [for (h in wh); f16_to_f32(uint(h))]
+    var inscope want <- mm_ref(xw, ww, rows, n, dout)
+    let wp = cp |> in_plain(slab)
+    let xp = cp |> in_plain(xh_pad)
+    let yp = cp |> out_(rows * dout, 0, dout)
+    cp |> cell_launch(t, tag) $(var rl) {
+        rl.hmm = hmm
+        rail_mm16(rl, cell_role(wp), cell_role(xp), cell_role(yp), int64(n), int64(dout), int64(rows), int64(woff))
+    }
+    var inscope got <- cp |> plane_run(yp)
+    check_rows(t, tag, got, want, BAR_APPROX, dout)
+    slack_kept(t, tag, cp, yp, type<uint>, rows * dout, dout, NAN_SENTINEL_BITS)
+}
+
+[test(description = "The Metal rail's f16 GEMM over halves at a weight offset matches the CPU GEMM over the same halves at the approx bar at 16 and 64 outputs, 37 and 64 rows, on the half tensor GEMM where this box compiles it and on the stored-halves tile over the widened rows, the floats past y left at the sentinel")]
+def test_mtl_rail_mm16(t0 : T?) {
+    t0 |> run("the rail's f16 GEMM (Metal) == the CPU GEMM over halves, both arms") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(das_metal)) {
+            return if (!metal_up(t) || !stamps_built(t, metal_tower_init() && ensure_tts_pk_rows_cls() && ensure_tower_widen16_cls(), "the tower's tiles, tts_pk_rows_cls, tower_widen16_cls"))
+            with_mt_planes() $(var cp) {
+                for (hmm in [false, true]) {
+                    continue if (hmm && !pf_hmm_ready())
+                    mm16_leg(t, cp, 37, 64, 16, hmm)
+                    mm16_leg(t, cp, 64, 128, 64, hmm)
+                }
+            }
+            if (!pf_hmm_ready()) {
+                t |> skip("test_mtl_rail_mm16: this box's toolchain compiles no half tensor GEMM - the half tensor arm")
+            }
+        } else {
+            t |> skip("das_metal is not built on this platform; the Metal rail is not compiled")
+        }
+    }
+}
+
+[test(description = "The Metal rail's q8 GEMM over a Q8_0 record of the slab at a byte offset matches the CPU GEMM over the blocks' dequantized rows within 2e-3 of its largest output on 37 rows of 64 into 128 outputs, reading the f32 rows and the site's f16 feed as their half twin where its tile reads one (the oracle over the same halves); a record naming the blocks 34 bytes on lands elsewhere")]
+def test_mtl_rail_mm_kq(t0 : T?) {
+    t0 |> run("the rail's q8 GEMM (Metal) over a slab record == the CPU GEMM over its dequantized rows") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(das_metal)) {
+            return if (!metal_up(t) || !stamps_built(t, metal_tower_init(), "the tower's tiles"))
+            let tile_half_bar = Bar(kind = BarKind.rel_of_max, rel = 2e-3)   // the q8 tile's half twin of x: within 2e-3 of the largest output
+            let (rows, n, dout, pre) = (37, 64, 128, 48)
+            let mp = round_up(rows, 32)
+            var inscope xf <- row_fill(mp * n, 29, 5, 0.05, 1.7)
+            var inscope wf <- row_fill(dout * n, 13, 3, 0.02, 0.9)
+            var inscope slab <- q8_slab_of(wf, n, dout, pre)
+            var inscope xh <- cvt_f32_to_f16_sat_array(xf)
+            var inscope xhw <- [for (h in xh); f16_to_f32(uint(h))]
+            var inscope want : array<float>
+            if (pf_q8_mm_half()) {
+                want <- mm_ref(xhw, slab.deq, rows, n, dout)
+            } else {
+                want <- mm_ref(xf, slab.deq, rows, n, dout)
+            }
+            to_log(LOG_INFO, "test_mtl_rail_mm_kq: the q8 tile reads the half twin: {pf_q8_mm_half()}\n")
+            with_mt_planes() $(var cp) {
+                for (shift in [0, int(Q8_BLOCK_BYTES)]) {
+                    cp |> cell_clear()
+                    let wp = cp |> in_plain(slab.bytes)
+                    let xp = cp |> in_(xf)
+                    let hp = cp |> in_plain(xh)
+                    let yp = cp |> out_(mp * dout)
+                    cp |> cell_launch(t, "rail_mm_kq") $(var rl) {
+                        rl.binds[int(RailSite.d)].xh = cell_role(hp)
+                        rl.recs |> push(MtKqRec(fmt = KqFmt.q8, wq = rl.bufs[int(cell_role(wp))], qoff = uint64(pre + shift)))
+                        rail_mm_kq(rl, RailSite.d, 0l, cell_role(xp), cell_role(yp), int64(n), int64(dout), int64(rows))
+                    }
+                    var inscope got <- copy_span(cp |> plane_run(yp), 0, rows * dout)
+                    if (shift == 0) {
+                        check_rows(t, "rail_mm_kq: the record's blocks vs the CPU GEMM over their dequantized rows", got, want, tile_half_bar, dout)
+                    } else {
+                        check_exceeds(t, "rail_mm_kq control: the record 34 bytes on lands elsewhere", got, want, tile_half_bar)
+                    }
+                }
+            }
+        } else {
+            t |> skip("das_metal is not built on this platform; the Metal rail is not compiled")
+        }
+    }
+}
+
+//! the `rows` [rows][heads x hsp] panel of the compact rows `x` [rows][heads x hs], each head's lanes past hs and the rows past
+//! `rows` up to `cap` zero
+def private head_panel(x : array<float>; rows, cap, heads, hs, hsp : int) : array<float>
+    => <- [for (i in range(cap * heads * hsp)); (i / (heads * hsp)) < rows && i % hsp < hs ? x[(i / (heads * hsp)) * heads * hs + ((i % (heads * hsp)) / hsp) * hs + i % hsp] : 0.0]
+
+//! one attention on the rail (`rail_fa`) of four heads of `hs` padded to 64 lanes over 37 rows vs `attention_bidir_rows` on the
+//! compact rows, read back compact off the output panel
+def private fa_leg(t : T?; var cp : auto(C); hs : int) {
+    cp |> cell_clear()
+    let fa_slab_bar = Bar(kind = BarKind.rel_of_max, rel = 5e-3)   // a raw score s in the f16 slab carries up to s . 2^-11 of logit error into its weight
+    let (rows, heads, hsp, cap) = (37, 4, 64, 64)
+    let tag = "rail_fa {heads} heads of {hs} on {hsp} lanes over {rows} rows"
+    let dq = heads * hs
+    let dp = heads * hsp
+    var inscope q <- row_fill(rows * dq, 31, 7, 0.05, 2.4)
+    var inscope k <- row_fill(rows * dq, 23, 5, 0.06, 2.1)
+    var inscope v <- row_fill(rows * dq, 19, 3, 0.04, 1.9)
+    var inscope hp, att : array<float>
+    var inscope want <- plane_of(rows * dq, 0.0)
+    let rs = RowSpan(col = 0l, stride = int64(dq))
+    attention_bidir_rows(want, rs, q, rs, k, rs, v, rs, hp, att, int64(rows), int64(heads), int64(hs), 1.0 / sqrt(float(hs)))
+    let qp = cp |> in_(head_panel(q, rows, cap, heads, hs, hsp))
+    let kp = cp |> in_(head_panel(k, rows, cap, heads, hs, hsp))
+    let vp = cp |> in_(head_panel(v, rows, cap, heads, hs, hsp))
+    let op = cp |> out_(cap * dp)
+    let ap = cp |> out_words(int64(heads * cap * cap) * 2l, F16_SENTINEL_BITS)
+    let sp = cp |> out_(heads * cap * 2)
+    var pc = FaArgs(rows = uint(rows), w0 = 0u, qd = uint(dp), kvd = uint(dp), kv_mul = 1u, kvbase = 0u, scale = 1.0 / sqrt(float(hs)), window = 0u, sinkoff = 0u)
+    cp |> cell_launch(t, tag) $(var rl) {
+        rl.fa_att = rl.bufs[int(cell_role(ap))]
+        rl.fa_stat = rl.bufs[int(cell_role(sp))]
+        rail_fa(rl, int64(hsp), cell_role(qp), cell_role(kp), cell_role(vp), cell_role(op), pc, int64(heads))
+    }
+    var inscope panel <- cp |> plane_run(op)
+    var inscope got <- [for (i in range(rows * dq)); panel[(i / dq) * dp + ((i % dq) / hs) * hsp + i % hs]]
+    check_rows(t, "{tag} vs attention_bidir_rows", got, want, fa_slab_bar, dq, hs)
+}
+
+[test(description = "The Metal rail's attention over f32 panels of four heads padded to 64 lanes matches attention_bidir_rows on the compact rows over an odd 37 rows within 5e-3 of the largest output - its scores ride an f16 slab - at head widths 32 and 64")]
+def test_mtl_rail_fa(t0 : T?) {
+    t0 |> run("the rail's attention (Metal) == attention_bidir_rows at head widths 32 and 64") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(das_metal)) {
+            return if (!metal_up(t) || !stamps_built(t, metal_tower_init() && pf_ga_ready(), "the tower's attention trio"))
+            with_mt_planes() $(var cp) {
+                fa_leg(t, cp, 32)
+                fa_leg(t, cp, 64)
+            }
         } else {
             t |> skip("das_metal is not built on this platform; the Metal rail is not compiled")
         }

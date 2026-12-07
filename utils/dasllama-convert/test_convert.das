@@ -40,11 +40,16 @@ def private convert_run(args : array<string>; var log : string&) : int {
     return run_and_capture(argv, cwd, env, log, 1200.0)
 }
 
-[test(description = "the converter sniffs a GGUF as gigaam, parakeet, decoder, qwen3a or bergamot and refuses a non-Marian item table")]
+[test(description = "the converter sniffs a GGUF as gigaam (v3 and the v4 Zapformer), parakeet, decoder, qwen3a or bergamot and refuses a non-Marian item table")]
 def test_sniff_asr_kind(t : T?) {
     t |> run("the four GigaAM v3 carriers sniff as gigaam") @(t : T?) {
         for (v in ["ctc", "rnnt", "e2e-ctc", "e2e-rnnt"]) {
             sniff_cell(t, "gigaam-v3-{v}-f16.gguf", AsrCarrierKind.gigaam)
+        }
+    }
+    t |> run("the GigaAM-v4 Zapformer carriers sniff as gigaam: one family, its encoder told by the carrier's key") @(t : T?) {
+        for (v in ["e2e-rnnt-f16", "e2e-ctc-q4_k-local"]) {
+            sniff_cell(t, "gigaam-v4-{v}.gguf", AsrCarrierKind.gigaam)
         }
     }
     t |> run("the F32 and Q4_K_M Parakeet GGUFs sniff as parakeet") @(t : T?) {

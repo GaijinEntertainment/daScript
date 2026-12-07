@@ -5,17 +5,19 @@ options stack = 524288   // every dasLLAMA program root takes this budget (optio
 require dasllama/dasllama         // the facade: load_asr_model / caps / create_session / transcribe
 require daslib/jobque_boost
 require strings
+require daslib/strings_boost   // join: the carrier's language codes
 require math
 
 // Speech-to-text over the uniform ASR surface: any audio format miniaudio decodes goes in,
 // segments come out. load_asr_model sniffs the file format — stock ggerganov/whisper.cpp
 // ggml-*.bin files (timestamped segments; --lang auto detects the
-// language), a one-file GGUF (GigaAM, Russian), or a Qwen3-ASR GGUF
+// language), a one-file GigaAM GGUF (v3 in Russian, v4 in Russian and English; Multilingual-v2 in 21
+// languages, --lang naming one or auto, the carrier's default), or a Qwen3-ASR GGUF
 // decoder + its mmproj (one segment, the model reports the language;
 // --context biases).
 //
 //   bin/daslang -jit examples/dasLLAMA/transcribe.das --
-//       <ggml-model.bin | gigaam.gguf> <audio-file>
+//       <ggml-model.bin | gigaam-v4-*.gguf | gigaam-multilingual-v2-*.gguf> <audio-file>
 //       [--lang <code>] [--translate] [--no-timestamps]
 
 def pad2(v : int64) => v < 10l ? "0{v}" : "{v}"
@@ -23,6 +25,14 @@ def pad2(v : int64) => v < 10l ? "0{v}" : "{v}"
 // centiseconds -> hh:mm:ss.cc (whisper-cli's timestamp shape)
 def fmt_ts(cs : int64) : string =>
     "{pad2(cs / 360000l)}:{pad2(cs / 6000l % 60l)}:{pad2(cs / 100l % 60l)}.{pad2(cs % 100l)}"
+
+// the model's caps, and the codes --lang takes where the model lists several beside a default
+def print_caps(c : AsrCaps) {
+    print("model: {length(c.languages)} language(s), translate {c.translate ? "yes" : "no"}, {c.timestamps} timestamps\n")
+    if (length(c.languages) > 1 && !empty(c.default_lang)) {
+        print("languages (--lang <code> or auto, default {c.default_lang}): {join(c.languages, " ")}\n")
+    }
+}
 
 [export]
 def main {
@@ -63,7 +73,7 @@ def main {
     }
     let paired = !empty(model_path) && asr_needs_mmproj(model_path)
     if (empty(model_path) || empty(audio_path) || (paired && empty(mmproj_path))) {
-        let models = "<ggml-model.bin | gigaam.gguf | decoder.gguf mmproj.gguf>"
+        let models = "<ggml-model.bin | gigaam-*.gguf | decoder.gguf mmproj.gguf>"
         let flags = "[--lang <code>] [--context <text>] [--translate] [--no-timestamps]"
         let script = "examples/dasLLAMA/transcribe.das"
         print("usage: daslang -jit {script} -- {models} <audio-file> {flags}\n")
@@ -73,7 +83,7 @@ def main {
     var w <- (empty(mmproj_path) ? load_asr_model(model_path) : load_asr_model(model_path, mmproj_path))
     allow_cpu_prefill()   // CPU inference, said explicitly — on a Mac, set_metal_mode(MetalMode.required) picks the GPU rails instead
     let c <- caps(w)
-    print("model: {length(c.languages)} language(s), translate {c.translate ? "yes" : "no"}, {c.timestamps} timestamps\n")
+    print_caps(c)
     let samples <- load_audio_16k_mono(audio_path)
     if (empty(samples)) {
         print("could not decode audio: {audio_path}\n")

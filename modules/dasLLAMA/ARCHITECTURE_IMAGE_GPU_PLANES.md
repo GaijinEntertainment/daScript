@@ -57,11 +57,13 @@ mints through `tower_mint_src` (the halfword scales in the staging's ``qscales16
 from floats narrows its scales there once, `tower_stage_scales_src`; a second GEMM set - whisper's decoder, qwen3a's conv-out and
 projector - rides `TowerSrc`'s ``xq`` / ``xs16``). A Metal staging puts the f32 rows its bake pads into a piece of their own -
 canary's and parakeet's first conv, gemma4a's two subsample convs, the whisper-class stem's first conv off the 32 lattice,
-qwen3a's three convs and biases, GigaAM's f32 CTC head and bias - into the staging's ``devrows`` (`tower_rows_piece_only`,
+qwen3a's three convs and biases, GigaAM's f32 CTC head and bias (behind the Zapformer's three front convs with their biases,
+which its slabs take, `tower_front_rows_piece`) - into the staging's ``devrows`` (`tower_rows_piece_only`,
 `TowerSrc`'s ``rows``), which no image carries; the f32 plane skips them and their offsets are -1, so the piece is their one copy.
 A discrete staging does the same for the front convs its f16 slab is staged from (`tower_rows_discrete`, `tower_front_rows_piece`):
 canary's and parakeet's first conv, gemma4a's two subsample convs, the whisper-class stem's first conv at any mel count,
-GigaAM's two front convs (its plan's `rows` plane) and qwen3a's three conv weights (their biases stay in `cblob`); the
+GigaAM's two front convs (its plan's `rows` plane), the Zapformer's three front convs with their biases (``front_on_rows``; the
+biases' f32 slab `<home>.zap.fnorm`, the output norm's ones row behind them, beside its halfword one) and qwen3a's three conv weights (their biases stay in `cblob`); the
 slab (`<home>.<family>.front16`) is their one copy, a CPU image is never minted off such a staging, and an audio image whose plane skips the stem conv with no slab is refused at
 its open (`audio_conv1_refusal`). No tower family mints a CPU form to bake over. The attach finds each piece by name (`tower_dev_find`) and binds it: zero-copy on
 Metal, a byte-for-byte upload on Vulkan and on CUDA (the two discrete homes write the same row-major q8 layout through

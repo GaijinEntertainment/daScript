@@ -1016,12 +1016,6 @@ let private VK_CENSUS_NEVER_DISPATCHED <- [
     // their kernel coverage is test_vkt_fa_bidir in
     // test_vulkan_tower_kernels.das
     "fa_khr_h64_bidir_cls_spv", "fa_khr_h128_bidir_cls_spv",
-    // gigaam's biased tap-major depthwise conv: no census row reaches
-    // it because the Vulkan census loads no gigaam carrier
-    // (gigaam-v3-e2e-rnnt-f16.gguf, run by
-    // test_gigaam_discrete_twin); its coverage is
-    // test_vkt_tower_fastconformer
-    "tower_ga_dw_cls_spv",
     // canary's rel-plane attention at the 64-wide stamp (the canary
     // twin dispatches the 128-wide stamp, canary's head width): it
     // serves no stocked carrier; its kernel coverage is

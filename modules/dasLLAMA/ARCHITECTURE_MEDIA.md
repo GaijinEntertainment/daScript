@@ -75,9 +75,9 @@ carriers name, and no TTS family file (`dasllama_kitten`, `dasllama_kokoro`, `da
   family appears in a carrier at four places only - its union field, its finalize line, its kind value, and its one-line
   arms. `check_family_seams` over `AsrKind` licenses (`ASR_SEAM_EXEMPT`) the files driving a family past the facade's
   verbs: the audio carrier, the GPU family hooks - the Metal and Vulkan tower and ASR-decoder drivers and the CUDA home's
-  seats (`dasllama_cuda_tower_fc`, `dasllama_cuda_tower_g4a`, `dasllama_cuda_asr_dec`, `dasllama_cuda_asr_dec_fc`), each
+  seats (`dasllama_cuda_tower_fc`, `dasllama_cuda_tower_zap`, `dasllama_cuda_tower_g4a`, `dasllama_cuda_asr_dec`, `dasllama_cuda_asr_dec_fc`), each
   filling a family's seat with its model and state - and the chain bodies both discrete homes' seats run
-  (`dasllama_tower_chains_fc`, `dasllama_tower_chains_g4a`, `dasllama_asr_dec_chains`), which read a family's offsets,
+  (`dasllama_tower_chains_fc`, `dasllama_tower_chains_zap`, `dasllama_tower_chains_g4a`, `dasllama_asr_dec_chains`), which read a family's offsets,
   geometry and quirk constants to write its dispatch sequence once, `asr_bench.das`, the bake tool,
   `harness/pk_parity_probe.das`, `harness/cpu_asr_race.das`, `tests/`. `ASR_KIND_FILES` maps an `AsrKind` that has no family file of its own to the
   family file that serves it: `qwen3omni` to `dasllama_qwen3a.das`.
@@ -85,7 +85,10 @@ carriers name, and no TTS family file (`dasllama_kitten`, `dasllama_kokoro`, `da
   **`dasllama_qwen3a.das`** / **`dasllama_gemma4a.das`** - one file per model family, each owning its weights, its
   decode loop, and its quirks; the transducer families (parakeet, gigaam's RNN-T head) delegate the decode loop to
   `dasllama_rnnt.das`. Shared tower pieces go up into `dasllama_tower`, not sideways between families.
-  `dasllama_gigaam.das` is GigaAM v3 (Russian, one-file GGUF): the rotary Conformer encoder with its CTC or RNN-T head.
+  `dasllama_gigaam.das` is GigaAM (one-file GGUF; Russian, Multilingual-v2's 21 languages): the served model, its staging, image and lanes, the v3 rotary
+  Conformer encoder, and the CTC and RNN-T heads both encoders share; `dasllama_gigaam_zap.das` is the Zapformer
+  encoder of GigaAM-v4 and Multilingual-v2 with its language conditioning, which the family file requires and routes a Zapformer model's encode to - it requires no family file
+  (`ARCHITECTURE_MEDIA_ZAPFORMER.md#gigaam-zapformer`).
 - **`dasllama_rnnt.das`** - the transducer home: the LSTM prediction network, the joint and the
   greedy loop, serving parakeet's TDT (duration logits) and GigaAM's RNN-T (none) alike - its weight rows halves, or floats
   read through `dot` where the target converts halves in software (`ARCHITECTURE_CPU_KERNELS_TILES.md#half-rows-by-target`) - the

@@ -443,14 +443,16 @@ var private g_rv_steps = 0l
 var private g_rv_tokens = 0l
 var private g_rv_cbs = 0l
 var private g_rv_uploads = 0l   //! the weight uploads: one a model, again only where another net takes the seat
+var private g_rv_builds = 0l    //! the per-clip planes' builds: a longer clip than any yet, or a net of another shape or symbol cap
 var private g_rv_rate = RNNT_DEV_RATE0   //! the rounds a frame the last served clip took: the first command buffer's estimate
 
 //! Engage counters: `decodes` served on the device, `handoffs` among them off the encode's device rows, `projects` among them
 //! projected on the device, `rounds` / `steps` the picks' rounds and predictor steps, `tokens`, `cbs` the command buffers,
 //! `uploads` the weight uploads, `declines` every decline but the knob's.
-def vulkan_rnnt_stats : tuple<decodes : int64; handoffs : int64; projects : int64; rounds : int64; steps : int64; tokens : int64; cbs : int64; uploads : int64; declines : int64> {
+def vulkan_rnnt_stats : tuple<decodes : int64; handoffs : int64; projects : int64; rounds : int64; steps : int64; tokens : int64; cbs : int64; uploads : int64; builds : int64; declines : int64> {
     return (decodes = g_rv_decodes, handoffs = g_rv_handoffs, projects = g_rv_projects, rounds = g_rv_rounds, steps = g_rv_steps,
-        tokens = g_rv_tokens, cbs = g_rv_cbs, uploads = g_rv_uploads, declines = g_rv_declines.total - (g_rv_declines.counts?["{RnntDevDecline.knob}"] ?? 0l))
+        tokens = g_rv_tokens, cbs = g_rv_cbs, uploads = g_rv_uploads, builds = g_rv_builds,
+        declines = g_rv_declines.total - (g_rv_declines.counts?["{RnntDevDecline.knob}"] ?? 0l))
 }
 
 //! The transducer seat's declines-by-reason table (a copy), keyed by the decline's name, the knob's among them.
@@ -560,9 +562,10 @@ def private rv_attach_build(net : RnntNet; enc : RnntEnc; key : uint64) : bool {
     return true
 }
 
-//! the per-clip planes for `n_frames` (a whole 64-frame step past the largest clip yet) and the round's four sets
+//! the per-clip planes for `n_frames` (a whole 64-frame step past the largest clip yet) and the round's four sets, keyed on every
+//! width they are sized by - the token records' by the symbol cap (`rnnt_dev_cap`)
 def private rv_scratch(net : RnntNet; n_frames, n_logits, d : int64) : bool {
-    let shape = hash_combine64(hash_combine64(uint64(net.pred_dim), uint64(net.joint_dim)),
+    let shape = hash_combine64(hash_combine64(hash_combine64(uint64(net.pred_dim), uint64(net.joint_dim)), uint64(net.max_symbols)),
         hash_combine64(uint64(net.n_layers), hash_combine64(uint64(n_logits), uint64(d))))
     return true if (g_rv.cap_frames >= n_frames && g_rv.cap_shape == shape && g_rv.st_dev != 0ul)
     return rv_scratch_build(net, n_frames, n_logits, d, shape)
@@ -604,6 +607,7 @@ def private rv_scratch_build(net : RnntNet; n_frames, n_logits, d : int64; shape
     }
     r.cap_frames = cap
     r.cap_shape = shape
+    g_rv_builds++
     return true
 }
 

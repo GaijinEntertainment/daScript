@@ -14,6 +14,7 @@ require daslib/strings_boost
 require daslib/apply
 require daslib/archive
 require daslib/cmp   // cmp_by: a plane's jobs in offset order
+require daslib/rtti   // this_context().last_exception: the lane peek re-raises the encoder reader's refusal by its own words
 require dasllama/dasllama_env
 require dasllama/dasllama_math
 require dasllama/dasllama_gpu_math
@@ -33,6 +34,7 @@ require dasllama/dasllama_image
 require dasllama/dasllama_rope
 require dasllama/dasllama_vad public
 require dasllama/dasllama_rnnt public   // public: GigaamToken is RnntToken
+require dasllama/dasllama_gigaam_zap   // GigaamZap, ZapState: the Zapformer encoder's record and state
 
 //! The CTC head's row lattice in ``wblob``: its weight rows padded with zero rows to the device GEMMs' 64-row column tile, so a
 //! device GEMM reads the plane in place.
@@ -94,6 +96,7 @@ struct GigaamModel {
     head : GigaamHead
     spm : bool
     vocab : array<string>
+    lang_codes : array<string>      //!< a GigaAM-Multilingual carrier's languages, code i at slot i + 1 (`#gigaam-zap-language`); none on v3 and v4
     filters : PlaneF = PlaneF()     //!< [n_mel][n_fft/2 + 1]
     window : PlaneF = PlaneF()
     blob : PlaneF = PlaneF()
@@ -129,6 +132,7 @@ struct GigaamModel {
     dev_backend : TowerDev               //!< the driver whose device block the image carries (`#tower-dev-block`); `none` on a CPU image
     dev : PlaneU8 = PlaneU8()            //!< ... the device block's bytes
     devplan : PlaneI64 = PlaneI64()      //!< ... and its plan, `TOWER_DEV_PIECE_WORDS` words a piece
+    zap : GigaamZap = GigaamZap()        //!< the Zapformer encoder of a v4 carrier (`#gigaam-zapformer`); ``n_stack`` 0 on a v3 carrier
     tabs : GigaamMelTabs = GigaamMelTabs()
     image_map : void?
     image_bytes : uint64
@@ -136,6 +140,7 @@ struct GigaamModel {
 
 def finalize(var t : GigaamModel) {
     delete t.vocab
+    delete t.lang_codes
     delete t.tabs
     if (t.image_map != null) {
         image_backing_release(t.image_map, t.image_bytes)
@@ -144,8 +149,60 @@ def finalize(var t : GigaamModel) {
     }
 }
 
-//! serialize_image_meta(GigaamModel) covers 53 fields; tabs (rebuilt at load), image_map and image_bytes are skipped
-let private GIGAAM_META_FIELDS = 45 + 3
+//! serialize_image_meta(GigaamModel) covers 47 fields; tabs (rebuilt at load), image_map and image_bytes are skipped
+let private GIGAAM_META_FIELDS = 47 + 3
+let private GIGAAM_ZAP_FIELDS = 16
+let private GIGAAM_ZAP_STACK_FIELDS = 12
+let private GIGAAM_ZAP_LANG_FIELDS = 9
+
+def private serialize_zap_lang(var arch : Archive; var lg : ZapLang) {
+    verify(count_meta_fields(lg) == GIGAAM_ZAP_LANG_FIELDS)
+    arch |> serialize_raw(lg.n_slot)
+    arch |> serialize_raw(lg.dim)
+    arch |> serialize_raw(lg.default_slot)
+    arch |> serialize_raw(lg.emb)
+    arch |> serialize_raw(lg.n_film)
+    for (i in range(ZAP_MAX_FILMS)) {
+        arch |> serialize_raw(lg.film_layer[i])
+        arch |> serialize_raw(lg.film[i])
+    }
+    arch |> serialize_raw(lg.hidden)
+    arch |> serialize_raw(lg.fuse)
+}
+
+def private serialize_zap(var arch : Archive; var z : GigaamZap) {
+    verify(count_meta_fields(z) == GIGAAM_ZAP_FIELDS)
+    verify(count_meta_fields(z.stacks[0]) == GIGAAM_ZAP_STACK_FIELDS)
+    arch |> serialize_raw(z.n_stack)
+    for (i in range(ZAP_MAX_STACKS)) {
+        arch |> serialize_raw(z.stacks[i].dim)
+        arch |> serialize_raw(z.stacks[i].n_layer)
+        arch |> serialize_raw(z.stacks[i].n_head)
+        arch |> serialize_raw(z.stacks[i].qd)
+        arch |> serialize_raw(z.stacks[i].vd)
+        arch |> serialize_raw(z.stacks[i].ds)
+        arch |> serialize_raw(z.stacks[i].ff)
+        arch |> serialize_raw(z.stacks[i].conv_k)
+        arch |> serialize_raw(z.stacks[i].proj_scale)
+        arch |> serialize_raw(z.stacks[i].aux0)
+        arch |> serialize_raw(z.stacks[i].gemm0)
+        arch |> serialize_raw(z.stacks[i].seat0)
+    }
+    arch |> serialize_raw(z.d_model)
+    arch |> serialize_raw(z.n_mel)
+    arch |> serialize_raw(z.ch1)
+    arch |> serialize_raw(z.ch2)
+    arch |> serialize_raw(z.ch3)
+    arch |> serialize_raw(z.act)
+    arch |> serialize_raw(z.norm_eps)
+    arch |> serialize_raw(z.rope_base)
+    arch |> serialize_raw(z.max_symbols)
+    arch |> serialize_raw(z.front)
+    arch |> serialize_raw(z.front_on_rows)
+    arch |> serialize_raw(z.out_norm)
+    arch |> serialize_raw(z.gemm_base)
+    serialize_zap_lang(arch, z.lang)
+}
 
 def private serialize_image_meta(var arch : Archive; var t : GigaamModel) {
     verify(count_meta_fields(t) == GIGAAM_META_FIELDS)
@@ -172,6 +229,7 @@ def private serialize_image_meta(var arch : Archive; var t : GigaamModel) {
     arch |> serialize_raw(t.head)
     arch |> serialize_raw(t.spm)
     serialize_strings(arch, t.vocab)
+    serialize_strings(arch, t.lang_codes)
     arch |> serialize_raw(t.c0_w)
     arch |> serialize_raw(t.c0_b)
     arch |> serialize_raw(t.c2_w)
@@ -194,6 +252,7 @@ def private serialize_image_meta(var arch : Archive; var t : GigaamModel) {
     arch |> serialize_raw(t.kq_repacked)
     arch |> serialize_raw(t.kq_fmt)
     arch |> serialize_raw(t.dev_backend)
+    serialize_zap(arch, t.zap)
 }
 
 def private image_post_load(var t : GigaamModel) {
@@ -201,6 +260,12 @@ def private image_post_load(var t : GigaamModel) {
 }
 
 let GIGAAM_KQ_TAG = "gigaam-kq"   //! the kq lane's image tag: its planes are repacked for the load's backend, so the box keys it like the q8 lane's
+
+//! The lane tags of a Zapformer carrier's images start with it: a Zapformer image is never a v3 one (`#gigaam-zapformer`)
+let GIGAAM_ZAP_PREFIX = "gigaam-zap-"
+let private GIGAAM_ZAP_Q8_TAG = "{GIGAAM_ZAP_PREFIX}q8"     //! a Zapformer image's lane tags: the q8 lane's,
+let private GIGAAM_ZAP_F16_TAG = "{GIGAAM_ZAP_PREFIX}f16"   //! ... the exact lane's
+let private GIGAAM_ZAP_KQ_TAG = "{GIGAAM_ZAP_PREFIX}kq"     //! ... and the kq lane's
 
 [init]
 def private register_gigaam_image_tags {
@@ -210,7 +275,26 @@ def private register_gigaam_image_tags {
     for (lane in ["gigaam-q8", "gigaam-f16", GIGAAM_KQ_TAG]) {
         register_tower_dev_tags(lane)
     }
+    register_image_family_tag(GIGAAM_ZAP_Q8_TAG)
+    register_image_family_tag(GIGAAM_ZAP_F16_TAG, config_free = true)
+    register_image_family_tag(GIGAAM_ZAP_KQ_TAG)
+    for (lane in [GIGAAM_ZAP_Q8_TAG, GIGAAM_ZAP_F16_TAG, GIGAAM_ZAP_KQ_TAG]) {
+        register_tower_dev_tags(lane)
+    }
 }
+
+//! Every lane tag a GigaAM image carries on the CPU home - the facade's route
+def gigaam_image_tags() : array<string>
+    => <- ["gigaam-f16", "gigaam-q8", GIGAAM_KQ_TAG, GIGAAM_ZAP_F16_TAG, GIGAAM_ZAP_Q8_TAG, GIGAAM_ZAP_KQ_TAG]
+
+//! A lane tag of the q8 lane, v3's or the Zapformer's
+def private gg_tag_q8(tag : string) : bool => tag == "gigaam-q8" || tag == GIGAAM_ZAP_Q8_TAG
+
+//! A lane tag of the kq lane, v3's or the Zapformer's
+def private gg_tag_kq(tag : string) : bool => tag == GIGAAM_KQ_TAG || tag == GIGAAM_ZAP_KQ_TAG
+
+//! The model's encoder is the Zapformer (a v4 carrier)
+def gigaam_is_zap(m : GigaamModel) : bool => m.zap.n_stack > 0l
 
 //! The plane a GigaAM fill job lands in.
 enum GigaamPlane {
@@ -218,7 +302,7 @@ enum GigaamPlane {
     wblob   //!< the carrier's f16 halfwords: the block GEMMs, the depthwise taps (permuted tap-major), an f16 CTC head
     q8      //!< the block GEMMs quantized to Q8_0 into ``qblob``, their scales at ``off / 32`` in ``qscales``; on the kq lane a Q8_0 GEMM's own blocks, moved exactly
     kq      //!< the kq lane's K-quant GEMMs: a tensor's superblocks transcoded into ``kq`` at the byte offset ``off``, its scales into ``ks`` at ``soff``
-    rows    //!< a discrete staging's front convs (`tower_rows_discrete`), tap-major into ``devrows``: the f16 slab's source, never in an image
+    rows    //!< a GPU staging's front convs into ``devrows`` - a discrete staging's v3 convs tap-major (`tower_rows_discrete`), a GPU staging's Zapformer convs as stored with their biases (`tower_front_rows_piece`): the slabs' source, never in an image
 }
 
 //! One tensor's place in a GigaAM plane - the plan the held staging and the streamed mint both replay.
@@ -268,7 +352,7 @@ struct GigaamStaging {
     @exact_size rnnt_jw : array<uint16>
     @exact_size dev : array<uint8>          //!< a GPU-flavored mint's device block (`TowerDevBuild`)
     @exact_size devplan : array<int64>      //!< ... and its plan
-    @exact_size devrows : array<float>      //!< a discrete staging's two front convs, c0 then c2 (`GigaamPlane.rows`), never in an image
+    @exact_size devrows : array<float>      //!< a GPU staging's front convs (`GigaamPlane.rows`): a discrete staging's v3 c0 then c2, the Zapformer's three with their biases (`zap_front_rows`); never in an image
     src : string
     plan : GigaamPlan = GigaamPlan()
 }
@@ -348,12 +432,6 @@ def gigaam_layer_offsets(m : GigaamModel; l : int64) : CanaryLayerOffs {
     return r
 }
 
-def private gg_take(var cursor : int64&; n : int64) : int64 {
-    let at = cursor
-    cursor += n
-    return at
-}
-
 //! a tensor's job in `plane` at `off`, its element count checked against the file
 def private gg_job(var p : GigaamPlan; m : GGUFMeta; name : string; plane : GigaamPlane; off, n : int64) {
     gguf_expect_elems(m, name, n, GG_WHO)
@@ -382,23 +460,30 @@ def private gg_dw_f16(m : GGUFMeta; n_layer : int64) : bool {
     return f16
 }
 
-//! every block GEMM's tensor name and ggml type, layer by layer in layout order
-def private gg_each_gemm(m : GGUFMeta; n_layer : int64; blk : block<(name : string; gt : int) : void>) {
-    for (l in range64(n_layer)) {
-        for (g in GG_GEMM_NAMES) {
-            let name = "encoder.layers.{l}.{g}.weight"
-            invoke(blk, name, gguf_tensor_type(m, name))
-        }
+//! a v3 carrier's block GEMM tensor names, layer by layer in layout order
+def private gg_v3_gemm_names(n_layer : int64) : array<string>
+    => <- [for (i in range64(n_layer * FC_BLOCK_GEMMS)); "encoder.layers.{i / FC_BLOCK_GEMMS}.{GG_GEMM_NAMES[i % FC_BLOCK_GEMMS]}.weight"]
+
+//! the carrier's encoder GEMM tensor names in layout order, the Zapformer's or v3's, read off its keys and tensor table
+def private gg_gemm_names(m : GGUFMeta; b : array<uint8> | #) : array<string> {
+    return <- zap_gemm_names(m, b) if (zap_carrier(m, b))
+    return <- gg_v3_gemm_names(gg_count_layers(m))
+}
+
+//! every encoder GEMM's tensor name in `names` and its ggml type
+def private gg_each_gemm(m : GGUFMeta; names : array<string>; blk : block<(name : string; gt : int) : void>) {
+    for (name in names) {
+        invoke(blk, name, gguf_tensor_type(m, name))
     }
 }
 
 //! the block GEMMs' kinds: a quantized one's name ("" where every GEMM is float), and the refusal a carrier mixing quantized
 //! and float GEMMs earns ("" where it does not)
 [arch(at="../ARCHITECTURE_MEDIA_ASR.md#gigaam-planes")]
-def private gg_gemm_kinds(m : GGUFMeta; n_layer : int64) : tuple<quant : string; why : string> {
+def private gg_gemm_kinds(m : GGUFMeta; names : array<string>) : tuple<quant : string; why : string> {
     var quant = ""
     var flt = ""
-    gg_each_gemm(m, n_layer) $(name, gt) {
+    gg_each_gemm(m, names) $(name, gt) {
         if (gt == GGML_TYPE_F32 || gt == GGML_TYPE_F16 || gt == GGML_TYPE_BF16) {
             flt = name
         } else {
@@ -411,8 +496,8 @@ def private gg_gemm_kinds(m : GGUFMeta; n_layer : int64) : tuple<quant : string;
 }
 
 //! the carrier's block GEMMs are quantized - the kq lane's carrier; a mix of quantized and float GEMMs panics
-def private gg_is_kq_carrier(m : GGUFMeta; n_layer : int64) : bool {
-    let kinds = gg_gemm_kinds(m, n_layer)
+def private gg_is_kq_carrier(m : GGUFMeta; names : array<string>) : bool {
+    let kinds = gg_gemm_kinds(m, names)
     if (!empty(kinds.why)) {
         panic(kinds.why)
     }
@@ -429,12 +514,12 @@ def private gg_count_layers(m : GGUFMeta) : int64 {
 }
 
 [arch(at="../ARCHITECTURE_MEDIA_ASR.md#gigaam-planes")]
-def private gg_gemm_plane(m : GGUFMeta; n_layer : int64; q8, kq : bool) : GigaamPlane {
+def private gg_gemm_plane(m : GGUFMeta; names : array<string>; q8, kq : bool) : GigaamPlane {
     return GigaamPlane.kq if (kq)
     return GigaamPlane.q8 if (q8)
     var first = ""
     var first_f16 = false
-    gg_each_gemm(m, n_layer) $(name, gt) {
+    gg_each_gemm(m, names) $(name, gt) {
         let f16 = gt == GGML_TYPE_F16
         if (empty(first)) {
             first = name
@@ -449,12 +534,6 @@ def private gg_gemm_plane(m : GGUFMeta; n_layer : int64; q8, kq : bool) : Gigaam
 //! A block's ten GEMM tensors in their layout order (`gg_gemm_shapes`), by name under ``encoder.layers.<l>.``.
 let private GG_GEMM_NAMES = fixed_array("ff1.linear1", "ff1.linear2", "attn.q", "attn.k", "attn.v", "attn.out", "conv.pw1", "conv.pw2",
                                         "ff2.linear1", "ff2.linear2")
-
-def private gg_expect(ok : bool; what : string) {
-    if (!ok) {
-        panic("{GG_WHO}: {what}")
-    }
-}
 
 //! The header fields the loader refuses a carrier on, as the GGUF spells them; `n_tokens` is the token table's length.
 struct GigaamHparams {
@@ -483,49 +562,81 @@ struct GigaamHparams {
 
 //! Refuses a GGUF whose architecture is not gigaam.
 def gigaam_check_arch(arch, path : string) {
-    gg_expect(arch == GIGAAM_ARCH, "'{path}' is a '{arch}' GGUF, not {GIGAAM_ARCH}")
+    gigaam_expect(GG_WHO, arch == GIGAAM_ARCH, "'{path}' is a '{arch}' GGUF, not {GIGAAM_ARCH}")
+}
+
+//! Refuses a header the mel and the decoders do not take - the fields v3 and the Zapformer share; `pred_layers` is read on an
+//! rnnt head alone.
+def private gg_check_shared(h : GigaamHparams) {
+    gigaam_expect(GG_WHO, h.sample_rate == AUDIO_SAMPLE_RATE, "the sample rate is not 16 kHz")
+    gigaam_expect(GG_WHO, !h.mel_center, "a centered STFT is not the GigaAM front")
+    gigaam_expect(GG_WHO, h.win_length == h.n_fft, "the window length differs from n_fft")
+    gigaam_expect(GG_WHO, h.n_classes == h.n_vocab + 1l && h.blank_id == h.n_vocab, "the blank is not the class past the vocab")
+    gigaam_expect(GG_WHO, h.head == "ctc" || h.head == "rnnt", "head type '{h.head}' is neither ctc nor rnnt")
+    gigaam_expect(GG_WHO, h.tokenizer == "spm" || h.tokenizer == "charwise", "tokenizer type '{h.tokenizer}' is neither spm nor charwise")
+    gigaam_expect(GG_WHO, h.n_tokens == h.n_vocab, "the token table has {h.n_tokens} entries, the vocab {h.n_vocab}")
+    gigaam_expect(GG_WHO, h.head != "rnnt" || h.pred_layers == 1l, "the predictor has {h.pred_layers} layers - the GigaAM carriers ship one")
 }
 
 //! Refuses a header the served encoder and decoders do not take; `pred_layers` is read on an rnnt head alone.
 def gigaam_check_hparams(h : GigaamHparams) {
-    gg_expect(h.sample_rate == AUDIO_SAMPLE_RATE, "the sample rate is not 16 kHz")
-    gg_expect(!h.mel_center, "a centered STFT is not the v3 front")
-    gg_expect(h.attention == "rotary", "only rotary attention is served")
-    gg_expect(h.conv_norm == "layer_norm", "only the layer_norm conv module is served")
-    gg_expect(h.win_length == h.n_fft, "the window length differs from n_fft")
-    gg_expect(h.n_head * h.head_dim == h.d_model, "n_heads x head_dim is not d_model")
-    gg_expect(h.d_model % 32l == 0l, "d_model {h.d_model} is not a multiple of 32 - the Q8_0 blocks tile it")
-    gg_expect(h.head_dim % 2l == 0l, "head_dim {h.head_dim} is odd - the rotary pairs need an even head")
-    gg_expect(h.n_ff % 32l == 0l, "ff_dim {h.n_ff} is not a multiple of 32 - the Q8_0 blocks tile it")
-    gg_expect(h.subsampling == 4l, "the front is two stride-2 convs: subsampling 4 only")
-    gg_expect(h.n_sub_ch == h.d_model, "the front has no projection: its channels must be d_model")
-    gg_expect(h.subs_kernel % 2l == 1l && h.conv_kernel % 2l == 1l, "even conv kernels have no centered pad")
-    gg_expect(h.n_classes == h.n_vocab + 1l && h.blank_id == h.n_vocab, "the blank is not the class past the vocab")
-    gg_expect(h.head == "ctc" || h.head == "rnnt", "head type '{h.head}' is neither ctc nor rnnt")
-    gg_expect(h.tokenizer == "spm" || h.tokenizer == "charwise", "tokenizer type '{h.tokenizer}' is neither spm nor charwise")
-    gg_expect(h.n_tokens == h.n_vocab, "the token table has {h.n_tokens} entries, the vocab {h.n_vocab}")
-    gg_expect(h.head != "rnnt" || h.pred_layers == 1l, "the predictor has {h.pred_layers} layers - the v3 carriers ship one")
+    gg_check_shared(h)
+    gigaam_expect(GG_WHO, h.attention == "rotary", "only rotary attention is served")
+    gigaam_expect(GG_WHO, h.conv_norm == "layer_norm", "only the layer_norm conv module is served")
+    gigaam_expect(GG_WHO, h.n_head * h.head_dim == h.d_model, "n_heads x head_dim is not d_model")
+    gigaam_expect(GG_WHO, h.d_model % 32l == 0l, "d_model {h.d_model} is not a multiple of 32 - the Q8_0 blocks tile it")
+    gigaam_expect(GG_WHO, h.head_dim % 2l == 0l, "head_dim {h.head_dim} is odd - the rotary pairs need an even head")
+    gigaam_expect(GG_WHO, h.n_ff % 32l == 0l, "ff_dim {h.n_ff} is not a multiple of 32 - the Q8_0 blocks tile it")
+    gigaam_expect(GG_WHO, h.subsampling == 4l, "the front is two stride-2 convs: subsampling 4 only")
+    gigaam_expect(GG_WHO, h.n_sub_ch == h.d_model, "the front has no projection: its channels must be d_model")
+    gigaam_expect(GG_WHO, h.subs_kernel % 2l == 1l && h.conv_kernel % 2l == 1l, "even conv kernels have no centered pad")
 }
 
-def private gg_read_hparams(m : GGUFMeta; b : array<uint8> | #; var e : GigaamModel) {
+//! the header fields v3 and the Zapformer share, the vocab read into ``e``
+def private gg_shared_hparams(m : GGUFMeta; b : array<uint8> | #; var e : GigaamModel) : GigaamHparams {
     e.vocab <- gguf_str_array(m, b, "tokenizer.ggml.tokens")
     let head = gguf_str(m, b, "gigaam.head_type")
-    let h = GigaamHparams(
+    return GigaamHparams(
         sample_rate = gguf_int(m, b, "gigaam.sample_rate"), mel_center = gguf_bool_or(m, b, "gigaam.mel_center", false),
-        attention = gguf_str(m, b, "gigaam.self_attention_model"), conv_norm = gguf_str(m, b, "gigaam.conv_norm_type"),
-        n_fft = gguf_int(m, b, "gigaam.n_fft"), win_length = gguf_int(m, b, "gigaam.win_length"),
-        d_model = gguf_int(m, b, "gigaam.d_model"), n_head = gguf_int(m, b, "gigaam.n_heads"), head_dim = gguf_int(m, b, "gigaam.head_dim"),
-        n_ff = gguf_int(m, b, "gigaam.ff_dim"), subsampling = gguf_int(m, b, "gigaam.subsampling_factor"),
-        n_sub_ch = gguf_int(m, b, "gigaam.subsampling_channels"), subs_kernel = gguf_int(m, b, "gigaam.subs_kernel"),
-        conv_kernel = gguf_int(m, b, "gigaam.conv_kernel"), n_classes = gguf_int(m, b, "gigaam.num_classes"),
-        n_vocab = gguf_int(m, b, "gigaam.vocab_size"), blank_id = gguf_int(m, b, "gigaam.blank_id"),
+        n_fft = gguf_int(m, b, "gigaam.n_fft"), win_length = gguf_int(m, b, "gigaam.win_length"), d_model = gguf_int(m, b, "gigaam.d_model"),
+        n_classes = gguf_int(m, b, "gigaam.num_classes"), n_vocab = gguf_int(m, b, "gigaam.vocab_size"), blank_id = gguf_int(m, b, "gigaam.blank_id"),
         head = head, tokenizer = gguf_str(m, b, "gigaam.tokenizer_type"), n_tokens = long_length(e.vocab),
         pred_layers = head == "rnnt" ? gguf_int(m, b, "gigaam.pred_layers") : 1l)
-    gigaam_check_hparams(h)
+}
+
+//! the shared fields of a checked header into the served model
+def private gg_set_shared(m : GGUFMeta; b : array<uint8> | #; h : GigaamHparams; var e : GigaamModel) {
     e.n_mel = gguf_int(m, b, "gigaam.n_mels")
     e.n_fft = h.n_fft
     e.hop = gguf_int(m, b, "gigaam.hop_length")
     e.d_model = h.d_model
+    e.rope_base = gguf_f32(m, b, "gigaam.rope_base")
+    e.frame_cs = gguf_int(m, b, "gigaam.frame_dur_cs")
+    e.n_classes = h.n_classes
+    e.n_vocab = h.n_vocab
+    e.blank_id = int(h.blank_id)
+    e.head = h.head == "ctc" ? GigaamHead.ctc : GigaamHead.rnnt
+    e.spm = h.tokenizer == "spm"
+    if (e.head == GigaamHead.rnnt) {
+        e.pred_dim = gguf_int(m, b, "gigaam.pred_hidden")
+        e.pred_layers = h.pred_layers
+        e.joint_dim = gguf_int(m, b, "gigaam.joint_hidden")
+    }
+}
+
+def private gg_read_hparams(m : GGUFMeta; b : array<uint8> | #; var e : GigaamModel) {
+    var h = gg_shared_hparams(m, b, e)
+    h.attention = gguf_str(m, b, "gigaam.self_attention_model")
+    h.conv_norm = gguf_str(m, b, "gigaam.conv_norm_type")
+    h.n_head = gguf_int(m, b, "gigaam.n_heads")
+    h.head_dim = gguf_int(m, b, "gigaam.head_dim")
+    h.n_ff = gguf_int(m, b, "gigaam.ff_dim")
+    h.subsampling = gguf_int(m, b, "gigaam.subsampling_factor")
+    h.n_sub_ch = gguf_int(m, b, "gigaam.subsampling_channels")
+    h.subs_kernel = gguf_int(m, b, "gigaam.subs_kernel")
+    h.conv_kernel = gguf_int(m, b, "gigaam.conv_kernel")
+    gigaam_check_hparams(h)
+    gg_set_shared(m, b, h, e)
     e.n_layer = gguf_int(m, b, "gigaam.n_layers")
     e.n_head = h.n_head
     e.head_dim = h.head_dim
@@ -533,18 +644,16 @@ def private gg_read_hparams(m : GGUFMeta; b : array<uint8> | #; var e : GigaamMo
     e.n_sub_ch = h.n_sub_ch
     e.subs_kernel = h.subs_kernel
     e.conv_kernel = h.conv_kernel
-    e.rope_base = gguf_f32(m, b, "gigaam.rope_base")
-    e.frame_cs = gguf_int(m, b, "gigaam.frame_dur_cs")
-    e.n_classes = h.n_classes
-    e.n_vocab = h.n_vocab
-    e.blank_id = int(h.blank_id)
-    e.head = head == "ctc" ? GigaamHead.ctc : GigaamHead.rnnt
-    e.spm = h.tokenizer == "spm"
-    if (e.head == GigaamHead.rnnt) {
-        e.pred_dim = gguf_int(m, b, "gigaam.pred_hidden")
-        e.pred_layers = h.pred_layers
-        e.joint_dim = gguf_int(m, b, "gigaam.joint_hidden")
-    }
+}
+
+//! a Zapformer carrier's header: the shared fields checked, the encoder's record off its `gigaam.zap.*` keys
+def private gg_read_zap_hparams(m : GGUFMeta; b : array<uint8> | #; var e : GigaamModel) {
+    let h = gg_shared_hparams(m, b, e)
+    gg_check_shared(h)
+    gg_set_shared(m, b, h, e)
+    e.zap = zap_read(m, b, e.d_model, e.n_mel, e.rope_base)
+    e.n_layer = zap_layers(e.zap)
+    e.lang_codes <- zap_lang_codes(m, b)
 }
 
 //! Every weight tensor's job on the lane, its offset set in ``e``: the f32 plane the front convs (a discrete staging's in ``devrows``),
@@ -558,38 +667,26 @@ def private gg_plan(m : GGUFMeta; var e : GigaamModel; q8, kq : bool) : GigaamPl
     let nk = e.conv_kernel
     let ks = e.subs_kernel
     let nch = e.n_sub_ch
-    let gplane = gg_gemm_plane(m, e.n_layer, q8, kq)
+    let gplane = gg_gemm_plane(m, gg_v3_gemm_names(e.n_layer), q8, kq)
     e.gemm_f16 = gplane == GigaamPlane.wblob
     e.dw_f16 = gg_dw_f16(m, e.n_layer)
     var ao = 0l
     var ro = 0l
     let fr = tower_rows_discrete() ? GigaamPlane.rows : GigaamPlane.blob
-    let c0_at = fr == GigaamPlane.rows ? gg_take(ro, nch * ks * e.n_mel) : gg_take(ao, nch * ks * e.n_mel)
+    let c0_at = fr == GigaamPlane.rows ? gigaam_take(ro, nch * ks * e.n_mel) : gigaam_take(ao, nch * ks * e.n_mel)
     e.c0_w = fr == GigaamPlane.rows ? -1l : c0_at
-    e.c0_b = gg_take(ao, nch)
-    let c2_at = fr == GigaamPlane.rows ? gg_take(ro, d * ks * nch) : gg_take(ao, d * ks * nch)
+    e.c0_b = gigaam_take(ao, nch)
+    let c2_at = fr == GigaamPlane.rows ? gigaam_take(ro, d * ks * nch) : gigaam_take(ao, d * ks * nch)
     e.c2_w = fr == GigaamPlane.rows ? -1l : c2_at
-    e.c2_b = gg_take(ao, d)
+    e.c2_b = gigaam_take(ao, d)
     e.aux_stride = gg_aux_stride(d, ff, nk, !e.dw_f16)
-    e.aux_off = gg_take(ao, e.n_layer * e.aux_stride)
+    e.aux_off = gigaam_take(ao, e.n_layer * e.aux_stride)
     e.gemm_stride = gigaam_gemm_stride(d, ff)
     let gemm_n = e.n_layer * e.gemm_stride
-    e.gemm_off = gplane == GigaamPlane.blob ? gg_take(ao, gemm_n) : 0l
-    let nc = e.n_classes
-    let pd = e.pred_dim
-    let jd = e.joint_dim
+    e.gemm_off = gplane == GigaamPlane.blob ? gigaam_take(ao, gemm_n) : 0l
     var hw = gplane == GigaamPlane.wblob ? gemm_n : 0l
-    e.dw_off = e.dw_f16 ? gg_take(hw, e.n_layer * nk * d) : 0l
-    if (e.head == GigaamHead.ctc) {
-        e.ctc_f16 = gguf_tensor_type(m, "head.ctc.weight") == GGML_TYPE_F16
-        e.ctc_w = e.ctc_f16 ? gg_take(hw, round_up(nc, GIGAAM_CTC_ROW_TILE) * d) : gg_take(ao, nc * d)
-        e.ctc_b = gg_take(ao, nc)
-    } else {
-        let dec = rnnt_dev_layout(e.pred_layers, pd, jd, nc, nc)
-        e.dec_slab = gg_take(ao, dec.wf_floats)
-        e.jenc_w = gg_take(ao, jd * d)
-        e.jenc_b = e.dec_slab + dec.jeb
-    }
+    e.dw_off = e.dw_f16 ? gigaam_take(hw, e.n_layer * nk * d) : 0l
+    gg_head_offsets(m, e, ao, hw)
     p.blob_n = ao
     p.wblob_n = hw
     p.rows_n = ro
@@ -644,13 +741,85 @@ def private gg_plan(m : GGUFMeta; var e : GigaamModel; q8, kq : bool) : GigaamPl
         p.ks_n = cur.ks
         e.kq_fmt = tower_kq_lane_fmt(p.seats)
     }
+    gg_head_jobs(p, m, e)
+    return <- p
+}
+
+//! the head's offsets at the cursors: an f16 CTC head's padded rows in ``wblob`` at `hw`, an f32 one's and its bias in ``blob``
+//! at `ao`; a transducer's decoder slab and joint encoder half in ``blob``
+def private gg_head_offsets(m : GGUFMeta; var e : GigaamModel; var ao, hw : int64&) {
+    let d = e.d_model
+    let nc = e.n_classes
+    if (e.head == GigaamHead.ctc) {
+        e.ctc_f16 = gguf_tensor_type(m, "head.ctc.weight") == GGML_TYPE_F16
+        e.ctc_w = e.ctc_f16 ? gigaam_take(hw, round_up(nc, GIGAAM_CTC_ROW_TILE) * d) : gigaam_take(ao, nc * d)
+        e.ctc_b = gigaam_take(ao, nc)
+    } else {
+        let dec = rnnt_dev_layout(e.pred_layers, e.pred_dim, e.joint_dim, nc, nc)
+        e.dec_slab = gigaam_take(ao, dec.wf_floats)
+        e.jenc_w = gigaam_take(ao, e.joint_dim * d)
+        e.jenc_b = e.dec_slab + dec.jeb
+    }
+}
+
+//! the head's jobs at the offsets `gg_head_offsets` laid
+def private gg_head_jobs(var p : GigaamPlan; m : GGUFMeta; e : GigaamModel) {
+    let d = e.d_model
+    let nc = e.n_classes
+    let fb = GigaamPlane.blob
     if (e.head == GigaamHead.ctc) {
         gg_job(p, m, "head.ctc.weight", e.ctc_f16 ? GigaamPlane.wblob : fb, e.ctc_w, nc * d)
         gg_job(p, m, "head.ctc.bias", fb, e.ctc_b, nc)
     } else {
-        p.jobs |> push(GigaamFillJob(plane = fb, off = e.dec_slab, n = rnnt_dev_layout(e.pred_layers, pd, jd, nc, nc).wf_floats, dec = true))
-        gg_job(p, m, "joint.enc.weight", fb, e.jenc_w, jd * d)
+        p.jobs |> push(GigaamFillJob(plane = fb, off = e.dec_slab, n = rnnt_dev_layout(e.pred_layers, e.pred_dim, e.joint_dim, nc, nc).wf_floats, dec = true))
+        gg_job(p, m, "joint.enc.weight", fb, e.jenc_w, e.joint_dim * d)
     }
+}
+
+//! A Zapformer carrier's jobs on the lane, its offsets set in ``e``: the encoder's f32 rows and tap-major depthwise taps in
+//! ``blob``, its GEMMs in the lane's plane in seat order (`zap_tensors`), the head as v3's; the carrier's RoPE tables are
+//! not read (`#gigaam-zap-rope`).
+[arch(at="../ARCHITECTURE_MEDIA_ZAPFORMER.md#gigaam-zapformer")]
+def private gg_zap_plan(m : GGUFMeta; var e : GigaamModel; q8, kq : bool) : GigaamPlan {
+    var p = GigaamPlan()
+    var ao = 0l
+    e.zap.front_on_rows = tower_front_rows_piece()
+    let gemm_n = zap_layout(e.zap, ao)
+    var ts <- zap_tensors(e.zap)
+    let names <- [for (t in ts); t.name; where t.kind == ZapTensorKind.gemm]
+    let gplane = gg_gemm_plane(m, names, q8, kq)
+    e.gemm_f16 = gplane == GigaamPlane.wblob
+    e.zap.gemm_base = gplane == GigaamPlane.blob ? gigaam_take(ao, gemm_n) : 0l
+    var hw = gplane == GigaamPlane.wblob ? gemm_n : 0l
+    gg_head_offsets(m, e, ao, hw)
+    p.blob_n = ao
+    p.wblob_n = hw
+    p.rows_n = e.zap.front_on_rows ? zap_front_rows_n(e.zap) : 0l
+    p.q8_n = gplane == GigaamPlane.q8 ? gemm_n : 0l
+    var cur = TowerKqCursor()
+    for (t in ts) {
+        if (t.kind == ZapTensorKind.rows) {
+            gg_job(p, m, t.name, GigaamPlane.blob, t.off, t.n)
+        } elif (t.kind == ZapTensorKind.front_rows) {
+            gg_job(p, m, t.name, GigaamPlane.rows, t.off, t.n)
+        } elif (t.kind == ZapTensorKind.taps) {
+            gg_conv_job(p, m, t.name, GigaamPlane.blob, t.off, 1l, t.width, t.taps)
+        } elif (gplane == GigaamPlane.kq) {
+            gigaam_expect(GG_WHO, long_length(p.seats) == t.seat * TOWER_SEAT_WORDS, "'{t.name}' takes seat {t.seat} out of the seats' order")
+            gg_kq_job(p, m, t.name, t.width, t.n, cur)
+        } else {
+            gg_job(p, m, t.name, gplane, e.zap.gemm_base + t.off, t.n)
+            p.jobs[length(p.jobs) - 1].width = t.width
+        }
+    }
+    if (gplane == GigaamPlane.kq) {
+        p.q8_n = cur.q8
+        p.kq_n = cur.kq
+        p.ks_n = cur.ks
+        e.kq_fmt = tower_kq_lane_fmt(p.seats)
+    }
+    gg_head_jobs(p, m, e)
+    delete ts
     return <- p
 }
 
@@ -659,21 +828,26 @@ def private gg_plan(m : GGUFMeta; var e : GigaamModel; q8, kq : bool) : GigaamPl
 def private gg_kq_gemm_jobs(var p : GigaamPlan; m : GGUFMeta; lp : string; shapes : array<int2>; var cur : TowerKqCursor) {
     var qkv_q8 = fixed_array(false, false, false)
     for (g, s, i in GG_GEMM_NAMES, shapes, count()) {
-        let name = "{lp}{g}.weight"
         let width = int64(s.x)
-        let n = width * int64(s.y)
-        gguf_expect_elems(m, name, n, GG_WHO)
-        let f = tower_kq_seat_fmt(m, name, width, false, GG_WHO, "set_gigaam_q8")
+        let f = gg_kq_job(p, m, "{lp}{g}.weight", width, width * int64(s.y), cur)
         if (i >= 2 && i <= 4) {
             qkv_q8[i - 2] = f == KqFmt.q8
         }
-        let seat = tower_kq_seat_take(cur, f, n)
-        p.jobs |> push(GigaamFillJob(name = name, plane = f == KqFmt.q8 ? GigaamPlane.q8 : GigaamPlane.kq, off = seat.qoff, n = n, width = width, fmt = int(f), soff = seat.soff))
-        p.seats |> push_from([int64(int(f)), seat.qoff, seat.soff])
     }
     if (qkv_q8[0] != qkv_q8[1] || qkv_q8[0] != qkv_q8[2]) {
         panic("{GG_WHO}: '{lp}attn.q', '{lp}attn.k' and '{lp}attn.v' mix Q8_0 with a K-quant format - q and k read one activation image (v too, off the rotary form), so the lane holds the three to one class; pin a lane (set_gigaam_q8) to dequantize them")
     }
+}
+
+//! a kq-lane GEMM's job and its seat words, at the cursor its format takes (Q8_0 elements, or K-quant quant and scale bytes),
+//! advancing it; answers the format
+def private gg_kq_job(var p : GigaamPlan; m : GGUFMeta; name : string; width, n : int64; var cur : TowerKqCursor) : KqFmt {
+    gguf_expect_elems(m, name, n, GG_WHO)
+    let f = tower_kq_seat_fmt(m, name, width, false, GG_WHO, "set_gigaam_q8")
+    let seat = tower_kq_seat_take(cur, f, n)
+    p.jobs |> push(GigaamFillJob(name = name, plane = f == KqFmt.q8 ? GigaamPlane.q8 : GigaamPlane.kq, off = seat.qoff, n = n, width = width, fmt = int(f), soff = seat.soff))
+    p.seats |> push_from([int64(int(f)), seat.qoff, seat.soff])
+    return f
 }
 
 //! one job's tensor into its plane's array at `at` (a K-quant job's scales at `scale_at`), every quantized region repacked where `rep`
@@ -694,8 +868,10 @@ def private gg_fill(m : GGUFMeta; b : array<uint8> | #; j : GigaamFillJob; at, s
         tower_kq_seat_fill(m, b, j.name, seat, j.width, j.n, rep.q8, rep.kq, qblob, qscales, kq, ks, wscratch, GG_WHO)
     } elif (j.plane == GigaamPlane.q8) {
         tower_read_gemm_q8_laid(m, b, j.name, qblob, qscales, wscratch, at, j.width, j.n, rep.q8, GG_WHO)
-    } elif (j.plane == GigaamPlane.rows) {
+    } elif (j.plane == GigaamPlane.rows && j.conv_out != 0l) {
         tower_read_conv_tap_major(m, b, j.name, rows, at, j.conv_out, j.conv_in, j.conv_k, GIGAAM_ARCH)
+    } elif (j.plane == GigaamPlane.rows) {
+        gguf_read_tensor_f32(m, b, j.name, rows, at, j.n)
     } elif (j.conv_out != 0l) {
         tower_read_conv_tap_major(m, b, j.name, blob, at, j.conv_out, j.conv_in, j.conv_k, GIGAAM_ARCH)
     } else {
@@ -713,14 +889,14 @@ def private gg_conv_f16_tap_major(m : GGUFMeta; b : array<uint8> | #; j : Gigaam
             memcpy(addr(raw[0]), p, int64(nbytes))
         }
     }
-    gg_expect(long_length(raw) == j.n, "'{j.name}' holds {length(raw)} halfwords, the plan {j.n}")
+    gigaam_expect(GG_WHO, long_length(raw) == j.n, "'{j.name}' holds {length(raw)} halfwords, the plan {j.n}")
     repack_conv_out_tap_in(raw, dst, at, j.conv_out, j.conv_in, j.conv_k)
 }
 
 //! an f16 tensor's bytes handed to `sink` straight off the mapping
 def private gg_stream_f16(m : GGUFMeta; b : array<uint8> | #; name : string; sink : block<(p : void?; nbytes : uint64) : void>) {
     let ti = gguf_find_tensor(m, name)
-    gg_expect(ti >= 0 && m.tensors[ti].ggml_type == GGML_TYPE_F16, "'{name}' is not an f16 tensor of the carrier")
+    gigaam_expect(GG_WHO, ti >= 0 && m.tensors[ti].ggml_type == GGML_TYPE_F16, "'{name}' is not an f16 tensor of the carrier")
     gguf_stream_tensor_raw(m, b, ti, sink)
 }
 
@@ -823,11 +999,28 @@ def private gg_stream_plane(m : GGUFMeta; b : array<uint8> | #; plan : GigaamPla
     return w.ok
 }
 
-//! The GGUF reader proper: the scalars into the served model, the mel planes and the fill plan into the staging; a quantized
-//! carrier takes the kq lane unless a lane is `pinned`, where `q8` names it. With `hold` every weight plane is read into the
-//! staging's arrays too (a control that edits a plane before the mint; the carrier widened in RAM), else the mint streams them one tensor at a time.
+//! The GGUF reader of a v3 carrier, a Zapformer one refused by name: scalars, mel planes and fill plan; a quantized carrier takes the kq
+//! lane unless a lane is `pinned`, where `q8` names it. `hold` reads every weight plane into the staging too (a control that edits a
+//! plane before the mint; the carrier widened in RAM), else the mint streams them one tensor at a time.
+[mint_only(root = true, description = "this mints the GigaAM model staging off its gguf")]
+def stage_gigaam_model(path : string; q8 : bool = false; hold : bool = false; pinned : bool = false) : GigaamStaging
+    => <- gg_stage(path, q8, hold, pinned, false)
+
+//! `stage_gigaam_model` of a Zapformer carrier (GigaAM-v4, `#gigaam-zapformer`); a v3 carrier is refused by name.
+[mint_only(root = true, description = "this mints the GigaAM Zapformer model staging off its gguf")]
+def stage_gigaam_zap_model(path : string; q8 : bool = false; hold : bool = false; pinned : bool = false) : GigaamStaging
+    => <- gg_stage(path, q8, hold, pinned, true)
+
+//! refuses a carrier whose encoder is not the one the staging reads: `zap` the Zapformer's, else v3's Conformer
+def private gg_expect_encoder(m : GGUFMeta; b : array<uint8> | #; path : string; zap : bool) {
+    let is_zap = zap_carrier(m, b)
+    gigaam_expect(GG_WHO, is_zap == zap, is_zap
+        ? "'{path}' is a Zapformer carrier (gigaam.encoder_type = {ZAP_ENCODER}, GigaAM-v4) - the Conformer staging does not read it; stage_gigaam_zap_model does, and load_gigaam_model picks the encoder itself"
+        : "'{path}' is a Conformer carrier (no gigaam.encoder_type = {ZAP_ENCODER}, GigaAM v3) - the Zapformer staging does not read it; stage_gigaam_model does, and load_gigaam_model picks the encoder itself")
+}
+
 [arch(at="../ARCHITECTURE_MEDIA_ASR.md#gigaam-planes"), mint_only(root = true, description = "this mints the GigaAM model staging off its gguf")]
-def stage_gigaam_model(path : string; q8 : bool = false; hold : bool = false; pinned : bool = false) : GigaamStaging {
+def private gg_stage(path : string; q8, hold, pinned, zap : bool) : GigaamStaging {
     var st = GigaamStaging(src = path)
     let f = fopen(path, "rb")
     if (f == null) {
@@ -839,8 +1032,13 @@ def stage_gigaam_model(path : string; q8 : bool = false; hold : bool = false; pi
     fmap(f) $(var bytes : array<uint8>#) {
         var inscope m <- parse_gguf_meta(bytes)
         gigaam_check_arch(gguf_str_or(m, bytes, "general.architecture", ""), path)
-        gg_read_hparams(m, bytes, st.e)
-        st.e.kq_lane = !pinned && gg_is_kq_carrier(m, st.e.n_layer)
+        gg_expect_encoder(m, bytes, path, zap)
+        if (zap) {
+            gg_read_zap_hparams(m, bytes, st.e)
+        } else {
+            gg_read_hparams(m, bytes, st.e)
+        }
+        st.e.kq_lane = !pinned && gg_is_kq_carrier(m, gg_gemm_names(m, bytes))
         st.e.q8 = q8 && !st.e.kq_lane
         let n_bins = st.e.n_fft / 2l + 1l
         st.filters |> reserve(st.e.n_mel * n_bins)
@@ -851,7 +1049,7 @@ def stage_gigaam_model(path : string; q8 : bool = false; hold : bool = false; pi
         st.window |> resize(st.e.n_fft)
         gguf_expect_elems(m, "preprocessor.window", st.e.n_fft, GG_WHO)
         gguf_read_tensor_f32(m, bytes, "preprocessor.window", st.window, 0l, st.e.n_fft)
-        st.plan <- gg_plan(m, st.e, st.e.q8, st.e.kq_lane)
+        st.plan <- zap ? gg_zap_plan(m, st.e, st.e.q8, st.e.kq_lane) : gg_plan(m, st.e, st.e.q8, st.e.kq_lane)
         st.gemm_seats := st.plan.seats
         if (st.e.head != GigaamHead.ctc) {
             gg_bake_decoder(m, bytes, st)
@@ -873,18 +1071,18 @@ def private gg_bake_decoder(m : GGUFMeta; b : array<uint8> | #; var st : GigaamS
     let jd = st.e.joint_dim
     let nc = st.e.n_classes
     var net = RnntNet(n_layers = st.e.pred_layers, pred_dim = pd, joint_dim = jd, n_tokens = nc, torch_gates = true, two_biases = true)
-    gg_expect(net.n_layers == 1l, "the carrier names one predictor layer (decoder.lstm.0), the header {net.n_layers}")
+    gigaam_expect(GG_WHO, net.n_layers == 1l, "the carrier names one predictor layer (decoder.lstm.0), the header {net.n_layers}")
     var at = 0l
-    net.embed = gg_take(at, nc * pd)
-    net.lstm_ih[0] = gg_take(at, 4l * pd * pd)
-    net.lstm_hh[0] = gg_take(at, 4l * pd * pd)
-    net.lstm_b[0] = gg_take(at, 4l * pd)
-    net.lstm_b2[0] = gg_take(at, 4l * pd)
-    net.joint_pred_w = gg_take(at, jd * pd)
-    net.joint_pred_b = gg_take(at, jd)
-    net.joint_net_w = gg_take(at, nc * jd)
-    net.joint_net_b = gg_take(at, nc)
-    let enc_b = gg_take(at, jd)
+    net.embed = gigaam_take(at, nc * pd)
+    net.lstm_ih[0] = gigaam_take(at, 4l * pd * pd)
+    net.lstm_hh[0] = gigaam_take(at, 4l * pd * pd)
+    net.lstm_b[0] = gigaam_take(at, 4l * pd)
+    net.lstm_b2[0] = gigaam_take(at, 4l * pd)
+    net.joint_pred_w = gigaam_take(at, jd * pd)
+    net.joint_pred_b = gigaam_take(at, jd)
+    net.joint_net_w = gigaam_take(at, nc * jd)
+    net.joint_net_b = gigaam_take(at, nc)
+    let enc_b = gigaam_take(at, jd)
     var inscope raw : array<float>
     raw |> reserve_resize(at)
     for (name, off, n in fixed_array("decoder.embed.weight", "decoder.lstm.0.w_ih", "decoder.lstm.0.w_hh", "decoder.lstm.0.b_ih", "decoder.lstm.0.b_hh",
@@ -943,39 +1141,62 @@ def private gg_select_repack(var e : GigaamModel) : GgRepack {
     return (q8 = rep, kq = e.kq_repacked)
 }
 
-//! The ``.dlim`` family tag of a weight lane: ``gigaam-kq`` for the kq lane, ``gigaam-q8``, or ``gigaam-f16`` for the exact lane.
-def gigaam_image_tag(q8 : bool; kq : bool = false) : string => kq ? GIGAAM_KQ_TAG : (q8 ? "gigaam-q8" : "gigaam-f16")
+//! The ``.dlim`` family tag of a weight lane: ``gigaam-kq`` for the kq lane, ``gigaam-q8``, or ``gigaam-f16`` for the exact lane;
+//! with `zap` the Zapformer's, ``gigaam-zap-`` before the lane.
+def gigaam_image_tag(q8 : bool; kq : bool = false; zap : bool = false) : string {
+    let lane = kq ? "kq" : (q8 ? "q8" : "f16")
+    return zap ? "{GIGAAM_ZAP_PREFIX}{lane}" : "gigaam-{lane}"
+}
 
 //! The tag the load of `path` serves: a prepared image's own; a carrier whose block GEMMs are quantized planes the kq lane's
 //! unless a lane is `pinned`; else the lane `q8` names. A pinned lane refuses an image of another lane.
 def gigaam_lane_tag(path : string; q8, pinned : bool) : string {
     if (path |> ends_with(".dlim")) {
         let tag = image_family_tag(path)
-        let want = gigaam_image_tag(q8)
+        let want = gigaam_image_tag(q8, false, tag |> starts_with(GIGAAM_ZAP_PREFIX))
         if (pinned && tag != want && !(tag |> starts_with("{want}-"))) {
             panic("{GG_WHO}: '{path}' is an image of the {tag} lane, and the load pins the {want} lane - load the source model, or that lane's image")
         }
         return image_tag_lane(tag)
     }
     var kq = false
+    let zap = gigaam_path_is_zap(path)
     if (!pinned) {
-        // the header read recovers a panic inside its block: the facts come out, the refusals run after it
+        // the header read recovers a panic inside its block: the facts and the encoder reader's refusal come out, the refusals run after it
         var arch = ""
         var kinds = (quant = "", why = "")
+        var refused = ""
         let read = gguf_header_read(path) $(m; bytes) {
             arch = gguf_str_or(m, bytes, "general.architecture", "")
-            kinds = gg_gemm_kinds(m, gg_count_layers(m))
+            try {
+                kinds = gg_gemm_kinds(m, gg_gemm_names(m, bytes))
+            } recover {
+                refused = this_context().last_exception
+            }
         }
         if (!read) {
             panic("{GG_WHO}: cannot read model '{path}'")
         }
         gigaam_check_arch(arch, path)
+        if (!empty(refused)) {
+            panic(refused)
+        }
         if (!empty(kinds.why)) {
             panic(kinds.why)
         }
         kq = !empty(kinds.quant)
     }
-    return gigaam_image_tag(q8, kq)
+    return gigaam_image_tag(q8, kq, zap)
+}
+
+//! The carrier or image at `path` holds a Zapformer encoder: a `.dlim` by its lane tag, a GGUF by its `gigaam.encoder_type`.
+def gigaam_path_is_zap(path : string) : bool {
+    return image_family_tag(path) |> starts_with(GIGAAM_ZAP_PREFIX) if (path |> ends_with(".dlim"))
+    var zap = false
+    gguf_header_read(path) $(m; bytes) {
+        zap = zap_carrier(m, bytes)
+    }
+    return zap
 }
 
 //! The kq lane's seat for every GEMM record of the device chains (`fc_gemm_records`) into the driver's reused `seats`, sized by
@@ -1016,7 +1237,7 @@ def gigaam_kq_members(m : GigaamModel) : string {
 //! as held, one it leaves empty streams off ``st.src`` one tensor at a time. True only when the file was written.
 [arch(at="../ARCHITECTURE_MEDIA_ASR.md#gigaam-planes")]
 def private gg_mint(var st : GigaamStaging; var out : GigaamModel; img : string) : bool {
-    let tag = tower_dev_tag(gigaam_image_tag(st.e.q8, st.e.kq_lane), st.e.dev_backend)
+    let tag = tower_dev_tag(gigaam_image_tag(st.e.q8, st.e.kq_lane, gigaam_is_zap(st.e)), st.e.dev_backend)
     let rep = gg_select_repack(st.e)
     var plan : GigaamPlan
     plan := st.plan
@@ -1066,9 +1287,39 @@ def gigaam_dev_flavor(e : GigaamModel) : TowerDev {
     return TowerDev.none
 }
 
-//! the lane flags a lane's tag names and the head's form - the meta a flavor's `serves` reads before the staging exists
-def private gg_lane_meta(lane : string; gemm_f16, ctc_f16 : bool) : GigaamModel
-    => GigaamModel(q8 = lane == "gigaam-q8", kq_lane = lane == GIGAAM_KQ_TAG, gemm_f16 = gemm_f16, ctc_f16 = ctc_f16)
+//! the lane flags a lane's tag names, the head's form and the encoder - a source carrier's Zapformer record (`zap`, its stacks'
+//! shape and language conditioning), else a Zapformer lane's one stack and no widths (a `.dlim`'s lane, whose image its home's
+//! pick minted off the carrier) - the meta a flavor's `serves` reads before the staging exists
+def private gg_lane_meta(lane : string; gemm_f16, ctc_f16 : bool; zap : GigaamZap = GigaamZap()) : GigaamModel {
+    var e = GigaamModel(q8 = gg_tag_q8(lane), kq_lane = gg_tag_kq(lane), gemm_f16 = gemm_f16, ctc_f16 = ctc_f16, zap = zap)
+    if (lane |> starts_with(GIGAAM_ZAP_PREFIX) && e.zap.n_stack == 0l) {
+        e.zap.n_stack = 1l
+    }
+    return <- e
+}
+
+//! the Zapformer record of the carrier at `path` off its header (`zap_read`: the stacks' shape and the language conditioning);
+//! no stack on a v3 carrier
+def private gg_carrier_zap(path : string) : GigaamZap {
+    var z = GigaamZap()
+    gguf_header_read(path) $(m; bytes) {
+        if (zap_carrier(m, bytes)) {
+            z = zap_read(m, bytes, gguf_int(m, bytes, "gigaam.d_model"), gguf_int(m, bytes, "gigaam.n_mels"), gguf_f32(m, bytes, "gigaam.rope_base"))
+        }
+    }
+    return z
+}
+
+//! The home a load of `path` on `lane` asks: a source file's flavor pick (`gigaam_dev_flavor`) on its encoder's record; a
+//! `.dlim`'s registered driver (`tower_dlim_dev`) - for a Zapformer image only where that home's pick serves the Zapformer,
+//! else the CPU's, whose image a source load of the carrier mints (`#gigaam-zapformer`)
+def private gg_load_dev(path, lane : string; exact : bool) : TowerDev {
+    if (!(path |> ends_with(".dlim"))) {
+        return gigaam_dev_flavor(gg_lane_meta(lane, exact && gg_carrier_gemm_f16(path), gg_carrier_ctc_f16(path), gg_carrier_zap(path)))
+    }
+    return TowerDev.none if (lane |> starts_with(GIGAAM_ZAP_PREFIX) && tower_dev_flavor(g_gigaam_flavor, gg_lane_meta(lane, exact, false)) == TowerDev.none)
+    return tower_dlim_dev(g_gigaam_flavor)
+}
 
 //! the carrier at `path` stores its CTC head F16 - rows every lane serves as the carrier's halfwords (`ctc_f16`)
 def private gg_carrier_ctc_f16(path : string) : bool {
@@ -1090,8 +1341,8 @@ def private gg_ctc_half_open(m : GigaamModel) {
 //! carrier's exact lane is f32
 def private gg_carrier_gemm_f16(path : string) : bool {
     var f16 = true
-    let read = gguf_header_read(path) $(m; _bytes) {
-        gg_each_gemm(m, gg_count_layers(m)) $(_name, gt) {
+    let read = gguf_header_read(path) $(m; bytes) {
+        gg_each_gemm(m, gg_gemm_names(m, bytes)) $(_name, gt) {
             f16 = f16 && gt == GGML_TYPE_F16
         }
     }
@@ -1122,7 +1373,8 @@ def private gg_mint_gpu(var st : GigaamStaging; var out : GigaamModel; img : str
             gg_take_held(st, q, s16, kq, ks)
         }
         gg_ctc_rows(st, rows)
-        if (st.plan.rows_n > 0l) {   //! a discrete staging: the front convs are the rows its slab is baked from
+        if (st.plan.rows_n > 0l) {   //! the front convs lead the rows their slabs are baked from, a Metal staging's f32 CTC head behind them
+            st.devrows |> push_from(rows)
             delete rows
             rows <- st.devrows
         }
@@ -1245,7 +1497,7 @@ def mint_gigaam_model(var st : GigaamStaging; var out : GigaamModel; q8 : bool =
     }
     if (dev == TowerDev.none) {
         if (st.plan.rows_n > 0l) {
-            panic("{GG_WHO}: the staging was read for a discrete home - its front convs ride the device slab alone, and the CPU image cannot be minted from it")
+            panic("{GG_WHO}: the staging was read for a GPU home - its front convs ride the device slab alone, and the CPU image cannot be minted from it")
         }
         gg_mint(st, out, "")
         return
@@ -1254,22 +1506,31 @@ def mint_gigaam_model(var st : GigaamStaging; var out : GigaamModel; q8 : bool =
     gg_mint_gpu(st, out, "", dev)
 }
 
-//! Load a GigaAM v3 GGUF (or a prepared ``.dlim`` of one). A quantized carrier serves its block GEMMs as its own planes - the kq
-//! lane - unless a lane is `pinned`; then ``q8`` transcodes them to Q8_0, and the exact lane, f16 taps and an f16 CTC head serve
-//! the carrier's f16 (`#gigaam-planes`). A missing image is minted streaming the carrier one tensor at a time; cached like ``load_model``.
+//! Load a GigaAM GGUF - v3's or a Zapformer carrier (`#gigaam-zapformer`) - or its ``.dlim``. A quantized carrier serves its block
+//! GEMMs as its own planes (the kq lane) unless a lane is `pinned`; then ``q8`` transcodes them to Q8_0, and the exact lane, f16 taps
+//! and an f16 CTC head serve the carrier's f16 (`#gigaam-planes`). A missing image is minted streaming the carrier a tensor at a time.
 def load_gigaam_model(path : string; q8 : bool = false; facade_fp32_pin : bool = false) : GigaamModel {
+    let zap = gigaam_path_is_zap(path)
     let pinned = facade_fp32_pin || gigaam_lane_pinned()
     let lane = gigaam_lane_tag(path, q8, pinned)
-    let exact = lane != GIGAAM_KQ_TAG && lane != gigaam_image_tag(true)
-    let dev = path |> ends_with(".dlim") ? tower_dlim_dev(g_gigaam_flavor) : gigaam_dev_flavor(gg_lane_meta(lane, exact && gg_carrier_gemm_f16(path), gg_carrier_ctc_f16(path)))
+    let dev = gg_load_dev(path, lane, !gg_tag_q8(lane) && !gg_tag_kq(lane))
     let tag = tower_dev_tag(lane, dev)
     var m <- load_through_image(path, tag, GIGAAM_ARCH, "source model", type<GigaamModel>, $(img : string; var out : GigaamModel) {
-        var inscope st <- tower_dev_staged(dev) $ {   //! a discrete home's plan lays the front convs in the rows its slab is baked from
-            return <- stage_gigaam_model(path, q8, false, pinned)
+        var inscope st <- tower_dev_staged(dev) $ {   //! a GPU home's plan lays the front convs in the rows its slab is baked from
+            return <- zap ? stage_gigaam_zap_model(path, q8, false, pinned) : stage_gigaam_model(path, q8, false, pinned)
         }
         return dev == TowerDev.none ? gg_mint(st, out, img) : gg_mint_gpu(st, out, img, dev)
     }, $ [unused_argument(t)] (t : GigaamModel) => true, $ [unused_argument(t, src)] (t : GigaamModel; src : string) {})
     gg_ctc_half_open(m)
+    gg_announce_lane(m, pinned, gigaam_gpu_exact_serves())
+    return <- m
+}
+
+//! Load the GigaAM image at `path` whose baked lane tag is `tag`: the facade's route of a prepared image
+def load_gigaam_image(path, tag : string) : GigaamModel => <- load_gigaam_model(path, gg_tag_q8(tag))
+
+//! the LOG_INFO line naming the loaded lane and its reason
+def private gg_announce_lane(m : GigaamModel; pinned, gpu_exact : bool) {
     if (m.kq_lane) {
         let unheard = audio_lane_unheard("a quantized carrier's own planes (set_gigaam_q8 dequantizes them)")
         if (m.dev_backend != TowerDev.none) {   // the seats live in the device block: the image names no member on the host
@@ -1279,9 +1540,8 @@ def load_gigaam_model(path : string; q8 : bool = false; facade_fp32_pin : bool =
             to_log(LOG_INFO, "dasLLAMA {GIGAAM_ARCH}: GEMM lane kq ({gigaam_kq_members(m)}) - the block GEMMs as the carrier's own planes, {layout}{unheard}\n")
         }
     } else {
-        announce_lane(GIGAAM_ARCH, m.q8, m.gemm_f16, "set_gigaam_q8", pinned, gigaam_gpu_exact_serves())
+        announce_lane(GIGAAM_ARCH, m.q8, m.gemm_f16, "set_gigaam_q8", pinned, gpu_exact)
     }
-    return <- m
 }
 
 //! `load_gigaam_model` for a prepared image its host holds in memory (`ARCHITECTURE_IMAGE.md#image-borrowed-memory`): the lane
@@ -1339,6 +1599,7 @@ struct GigaamState {
     enc_gen : uint64                 //!< the device rows' generation the last encode left (`tower_rows_gen`), 0 for none
     vad : VadModel = VadModel()
     vad_ready : bool
+    zap : ZapState = ZapState()   //!< the Zapformer encode's scratch
 }
 
 [hot_path, arch(at="../ARCHITECTURE_MEDIA_ASR.md#gigaam-log-mel")]
@@ -1436,6 +1697,8 @@ typedef GigaamGpuEncodeFn = function<(m : GigaamModel; var st : GigaamState; sam
 var private g_ga_seat = GpuLaneSeat()
 var private g_ga_gpu_encode : GigaamGpuEncodeFn
 var private g_ga_gpu_encode_set = false
+var private g_ga_zap_gpu_encode : GigaamGpuEncodeFn
+var private g_ga_zap_gpu_encode_set = false
 
 //! the driver's lane answers - whether it serves; the whole encode is its one seat. `exact_lane`: the driver's halfword GEMMs are
 //! its faster lane, so the policy prefers the exact planes over the q8 image
@@ -1458,6 +1721,13 @@ def register_gigaam_gpu_exact(fn : GigaamServesFn) {
 def register_gigaam_gpu_encode(fn : GigaamGpuEncodeFn) {
     g_ga_gpu_encode = fn
     g_ga_gpu_encode_set = true
+}
+
+//! the Zapformer's GPU encode hook: a driver's seat for a v4 or Multilingual model's whole encode
+[arch(at="../ARCHITECTURE_MEDIA.md#tower-gpu-hook")]
+def register_gigaam_zap_gpu_encode(fn : GigaamGpuEncodeFn) {
+    g_ga_zap_gpu_encode = fn
+    g_ga_zap_gpu_encode_set = true
 }
 
 //! Would a GPU driver serve the block loop; false with no driver or the knob off.
@@ -1489,6 +1759,10 @@ def gigaam_serves_q8() : bool => audio_lane_serves_q8(g_ga_pin) $ => !gigaam_gpu
 def gigaam_encode(m : GigaamModel; var st : GigaamState) : int64 {
     st.enc_gen = 0ul
     return 0l if (st.n_len <= 0l)
+    if (gigaam_is_zap(m)) {
+        let served = gg_zap_dev_encode(m, st, null, 0l)
+        return served >= 0l ? served : gg_zap_encode(m, st)
+    }
     dispatch_phase_encode(gigaam_conv_out(gigaam_conv_out(st.n_len, m.subs_kernel), m.subs_kernel))
     var tt = g_ga_gpu_encode_set ? invoke(g_ga_gpu_encode, m, st, null, 0l) : -1l
     if (tt < 0l) {
@@ -1510,6 +1784,14 @@ def gigaam_encode_span(samples : array<float> | #; s0, s1 : int64; m : GigaamMod
     st.enc_gen = 0ul
     st.n_len = gigaam_mel_frames(m, s1 - s0)
     return 0l if (st.n_len <= 0l)
+    if (gigaam_is_zap(m)) {
+        let served = gg_zap_dev_encode(m, st, unsafe(addr<float const?>(samples[s0])), s1 - s0)
+        return served if (served >= 0l)
+        let tp = ref_time_ticks()
+        gg_log_mel_span(samples, s0, s1, m, st)
+        asr_prof_add("ga.mel", tp)
+        return gg_zap_encode(m, st)
+    }
     dispatch_phase_encode(gigaam_conv_out(gigaam_conv_out(st.n_len, m.subs_kernel), m.subs_kernel))
     if (g_ga_gpu_encode_set) {
         let tp = ref_time_ticks()
@@ -1528,6 +1810,47 @@ def gigaam_encode_span(samples : array<float> | #; s0, s1 : int64; m : GigaamMod
     let tt = gg_encode_cpu_front(m, st)
     asr_prof_add(GIGAAM_ENCODE_BUCKET, tp)
     st.enc_gen = tower_rows_gen()
+    return tt
+}
+
+//! The planes a Zapformer GEMM reads off the served model (`ZapMm`): the kq lane names its GEMMs by seat.
+def gigaam_zap_mm(m : GigaamModel) : ZapMm {
+    return ZapMm(q8 = m.q8, gemm_f16 = m.gemm_f16, kq_lane = m.kq_lane, kq_repacked = m.kq_repacked, blob = m.blob, wblob = m.wblob,
+        qblob = m.qblob, qscales = m.qscales, kq = m.kq, ks = m.ks, gemm_seats = m.gemm_seats)
+}
+
+//! a Zapformer's encode on the registered hook - off the `n_in` raw samples at `samples` (the mel on the device), or off ``st.mel``
+//! where `samples` is null - its rows' device generation recorded for the decoders. The hook is handed every image: -1 where it
+//! declines a CPU image, a GPU image's decline the CPU's refusal (`#gigaam-zapformer`)
+def private gg_zap_dev_encode(m : GigaamModel; var st : GigaamState; samples : float const?; n_in : int64) : int64 {
+    if (g_ga_zap_gpu_encode_set) {
+        let tp = ref_time_ticks()
+        let served = invoke(g_ga_zap_gpu_encode, m, st, samples, n_in)
+        if (served >= 0l) {
+            asr_prof_add(GIGAAM_ENCODE_BUCKET, tp)
+            st.enc_gen = tower_rows_gen()
+            return served
+        }
+    } elif (m.dev_backend != TowerDev.none) {
+        gg_zap_no_hook(m.dev_backend)
+    }
+    gg_cpu_refuse(m, "encode")
+    return -1l
+}
+
+//! a GPU image's Zapformer encode with no hook registered: the home's tower module is not in the program
+[cold_path]
+def private gg_zap_no_hook(dev : TowerDev) {
+    let mod = dev == TowerDev.vulkan ? "dasllama_vulkan_tower" : (dev == TowerDev.cuda ? "dasllama_cuda_tower_zap" : "dasllama_metal_tower")
+    panic("{GG_WHO}: a {dev}-flavored Zapformer image reached its encode with no encode hook registered - the program must require dasllama/{mod}")
+}
+
+//! a CPU image's Zapformer encode off ``st.mel`` into ``st.x`` (`#gigaam-zapformer`)
+def private gg_zap_encode(m : GigaamModel; var st : GigaamState) : int64 {
+    dispatch_phase_encode(zap_frames(st.n_len))
+    let tp = ref_time_ticks()
+    let tt = zap_encode(m.zap, gigaam_zap_mm(m), st.zap, st.mel, st.n_len, st.x)
+    asr_prof_add(GIGAAM_ENCODE_BUCKET, tp)
     return tt
 }
 
@@ -1592,11 +1915,14 @@ def private gg_ctc_plog(logits : array<float>; row, nc : int64; best : int) : fl
     return -float(log(lse))
 }
 
+//! a Zapformer's CPU image: its heads decode on the CPU, the device seats passed by
+def private gg_zap_cpu_image(m : GigaamModel) : bool => gigaam_is_zap(m) && m.dev_backend == TowerDev.none
+
 def private gg_decode_ctc(m : GigaamModel; var st : GigaamState; n_frames : int64) {
     let nc = m.n_classes
     ensure_length(st.picks, n_frames)
     ensure_length(st.plogs, n_frames)
-    let dev = g_ga_gpu_ctc_set && invoke(g_ga_gpu_ctc, m, st, n_frames)
+    let dev = !gg_zap_cpu_image(m) && g_ga_gpu_ctc_set && invoke(g_ga_gpu_ctc, m, st, n_frames)
     if (!dev) {
         gg_cpu_refuse(m, "CTC head")
         ensure_length(st.logits, n_frames * nc)
@@ -1615,8 +1941,9 @@ def private gg_decode_ctc(m : GigaamModel; var st : GigaamState; n_frames : int6
 
 def private gg_rnnt_net(m : GigaamModel) : RnntNet {
     var net = RnntNet(blob = m.blob, n_layers = m.pred_layers, pred_dim = m.pred_dim, joint_dim = m.joint_dim,
-        n_tokens = m.n_classes, blank_id = m.blank_id, max_symbols = GG_MAX_SYMBOLS, zero_start = true,
-        prof_step = "ga.dec.step", prof_pick = "ga.dec.pick", prof_joint = "ga.dec.joint", dev_only = m.dev_backend != TowerDev.none)
+        n_tokens = m.n_classes, blank_id = m.blank_id, max_symbols = gigaam_is_zap(m) ? m.zap.max_symbols : GG_MAX_SYMBOLS, zero_start = true,
+        prof_step = "ga.dec.step", prof_pick = "ga.dec.pick", prof_joint = "ga.dec.joint", dev_only = m.dev_backend != TowerDev.none,
+        host_only = gg_zap_cpu_image(m))
     rnnt_net_baked(net, m.dec_slab, m.rnnt_wh, m.rnnt_jw)
     return net
 }
@@ -1651,20 +1978,61 @@ def gigaam_detokenize(m : GigaamModel; toks : array<GigaamToken> | #) : string {
     }
 }
 
-//! The capability sheet: Russian only, segment timestamps, whole-clip.
-[unused_argument(m)]
+//! The model conditions its encode on a language: a GigaAM-Multilingual carrier's (`#gigaam-zap-language`).
+def gigaam_is_multilingual(m : GigaamModel) : bool => m.zap.lang.n_slot > 0l
+
+//! GigaAM-v4: a Zapformer with no language conditioning - it transcribes Russian and English and takes no language input.
+def private gigaam_is_v4(m : GigaamModel) : bool => gigaam_is_zap(m) && !gigaam_is_multilingual(m)
+
+//! The capability sheet: segment timestamps, whole-clip; Russian on v3, Russian and English on v4 with the default `auto`, the
+//! carrier's codes on a Multilingual model, whose default is the carrier's own (`auto` - its slot 0 - where it names none of its
+//! codes).
 def gigaam_asr_caps(m : GigaamModel) : AsrCaps {
     var c = AsrCaps(translate = false, timestamps = AsrTimestamps.segment, streaming = false, prompt = false, default_lang = "ru")
-    c.languages <- ["ru"]
+    if (gigaam_is_multilingual(m)) {
+        c.languages := m.lang_codes
+        let d = m.zap.lang.default_slot
+        c.default_lang = d > 0l ? m.lang_codes[d - 1l] : ZAP_AUTO
+    } elif (gigaam_is_v4(m)) {
+        c.languages <- ["ru", "en"]
+        c.default_lang = ZAP_AUTO
+    } else {
+        c.languages <- ["ru"]
+    }
     return <- c
 }
 
-//! Session-create validation: GigaAM v3 transcribes Russian; "ru", "" and "auto" are accepted.
-[unused_argument(m)]
+//! Session-create validation: v3 transcribes Russian and takes "ru", "" and "auto"; v4 takes "ru", "en", "" and "auto"; a
+//! Multilingual model takes "", "auto" and its codes; an unknown code refused naming the model's codes.
 def gigaam_check_lang(m : GigaamModel; lang : string) {
-    if (lang != "ru" && lang != "" && lang != "auto") {
+    if (gigaam_is_multilingual(m)) {
+        if (lang != "" && zap_lang_slot(m.lang_codes, lang) < 0l) {
+            panic("dasLLAMA asr: '{lang}' is not one of this GigaAM-Multilingual model's languages - {join(m.lang_codes, ", ")}, or auto")
+        }
+    } elif (gigaam_is_v4(m)) {
+        if (lang != "ru" && lang != "en" && lang != "" && lang != ZAP_AUTO) {
+            panic("dasLLAMA asr: '{lang}' is not one of this GigaAM model's languages - ru, en, or auto")
+        }
+    } elif (lang != "ru" && lang != "" && lang != ZAP_AUTO) {
         panic("dasLLAMA asr: '{lang}' is not this GigaAM model's language - it transcribes Russian (ru)")
     }
+}
+
+//! A session's language into its state (`gigaam_check_lang` first): on a Multilingual model the slot its encode conditions on,
+//! "" the carrier's default; v3 and v4 condition on none, v4 keeping the code named for its report.
+def gigaam_session_lang(m : GigaamModel; var st : GigaamState; lang : string) {
+    gigaam_check_lang(m, lang)
+    st.zap.lang_ask = gigaam_is_multilingual(m) && lang != "" ? zap_lang_slot(m.lang_codes, lang) : -1l
+    st.zap.lang_named = lang == ZAP_AUTO ? "" : lang
+}
+
+//! The language a transcribe reports: Russian on v3; on v4 the code the session named, "" under "" or auto; on a Multilingual
+//! model the code its encode conditioned on, "" under auto. No language is detected.
+def private gigaam_reported_lang(m : GigaamModel; st : GigaamState) : string {
+    return st.zap.lang_named if (gigaam_is_v4(m))
+    return "ru" if (!gigaam_is_multilingual(m))
+    let slot = zap_session_slot(m.zap, st.zap)
+    return slot > 0l ? m.lang_codes[slot - 1l] : ""
 }
 
 //! The clip spans one encode each: the whole clip up to ``GIGAAM_MAX_CLIP_S``; past it, the silero VAD's speech regions
@@ -1732,7 +2100,7 @@ def private gg_span_text(text : string; after_words : bool) : string =>
 //! its bounds in centiseconds from the clip start. Answers the segment count.
 def gigaam_transcribe(m : GigaamModel; var st : GigaamState; samples : array<float> | #;
                       blk : block<(seg : TranscribeSegment)>; var detected_lang : string&) : int {
-    detected_lang = "ru"
+    detected_lang = gigaam_reported_lang(m, st)
     let spans <- gigaam_chunks(st, samples)
     var n_seg = 0
     var after_words = false

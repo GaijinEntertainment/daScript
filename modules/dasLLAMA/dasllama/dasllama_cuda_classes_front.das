@@ -31,6 +31,40 @@ class CuTowerIm2col : GkIm2col2d {
     }
 }
 
+//! the Zapformer front's first conv (stride 1, two zero rows above the time axis, one column each side of the mel axis) as the f16
+//! tile's feed, on the template both homes stamp (`GkIm2col2d`)
+[cuda_dispatch(name = "tower_im2col_zk1_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class CuTowerIm2colZk1 : GkIm2col2d {
+    typedef OT = float16
+    override STRIDE = 1u
+    override PAD_T = 2u
+    override PAD_B = 0u
+    override PAD_L = 1u
+    override PAD_R = 1u
+
+    [cuda_kernel(local_size_x = 256, name = "tower_im2col_zk1_cls_cuda")]
+    def run {
+        im2col2d_body()
+    }
+}
+
+//! the Zapformer front's stride-2 convs (one zero row each side of the time axis, the mel axis unpadded) as the f16 tile's feed,
+//! on the template both homes stamp (`GkIm2col2d`)
+[cuda_dispatch(name = "tower_im2col_zk2_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class CuTowerIm2colZk2 : GkIm2col2d {
+    typedef OT = float16
+    override STRIDE = 2u
+    override PAD_T = 1u
+    override PAD_B = 1u
+    override PAD_L = 0u
+    override PAD_R = 0u
+
+    [cuda_kernel(local_size_x = 256, name = "tower_im2col_zk2_cls_cuda")]
+    def run {
+        im2col2d_body()
+    }
+}
+
 //! the 1-D conv's im2col as the f16 tile's feed, four columns an invocation, on the template both homes stamp (`GkIm2col1d`)
 [cuda_dispatch(name = "tts_im2col16_cls", kernel = "run", grid = "total/1024", params = "total : int64")]
 class CuTtsIm2col16 : GkIm2col1d {
@@ -102,6 +136,22 @@ class CuTowerPkDwConv2d : GkDwConv2d {
     override TAP_MAJOR = true
 
     [cuda_kernel(local_size_x = 256, name = "tower_pk_dw2d_cls_cuda")]
+    def run {
+        dw_conv2d_body()
+    }
+}
+
+//! the Zapformer ConvNeXt's causal depthwise 3x3 (stride 1, two zero rows above the time axis, one column each side) over
+//! channel-major taps, on the template both homes stamp (`GkDwConv2d`)
+[cuda_dispatch(name = "tower_dw_conv_zk1_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class CuTowerDwConvZk1 : GkDwConv2d {
+    override STRIDE = 1u
+    override PAD_T = 2u
+    override PAD_B = 0u
+    override PAD_L = 1u
+    override PAD_R = 1u
+
+    [cuda_kernel(local_size_x = 256, name = "tower_dw_conv_zk1_cls_cuda")]
     def run {
         dw_conv2d_body()
     }

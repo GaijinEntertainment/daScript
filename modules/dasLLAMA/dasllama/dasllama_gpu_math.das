@@ -828,3 +828,6 @@ def iq1m_d(w0, w1 : uint) : float => unpackHalf2x16(iq1m_d_bits(w0 & 0xFFFFu, w0
 
 //! IQ1_M: half-block `hb`'s (0 .. 15) scale 2s + 1 off the same two words (`iq1m_half_scale` of the scale half holding it)
 def iq1m_sc(w0, w1, hb : uint) : float => float(2 * iq1m_half_scale(((hb & 8u) != 0u ? w1 : w0) >> (((hb >> 2u) & 1u) * 16u), int(hb)) + 1)
+
+//! the shifted Swish silu(a v + b) + c v + d, its steps in the CPU `shifted_swish4` tail's order
+def shifted_swish_f32(v, a, b, c, d : float) : float => (silu_f32(a * v + b) + c * v) + d

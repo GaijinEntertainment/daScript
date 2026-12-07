@@ -62,21 +62,69 @@ def gguf_retyped_copy(src, dst : string; retype : table<string; int>) {
 //! ... with `kv_bytes` written over the header: byte `v` at offset `at` of key `key`'s value
 [cold_path]
 def gguf_retyped_copy(src, dst : string; retype : table<string; int>; kv_bytes : array<tuple<key : string; at : int; v : int>>) {
+    var inscope no_names : table<string; string>
+    gguf_edited_copy(src, dst, kv_bytes, no_names) $ [unused_argument(dims)] (ti : GGUFTensorInfo; var gtype : int&; var dims : array<uint64>) {
+        gtype = retype?[ti.name] ?? ti.ggml_type
+    }
+}
+
+//! the tensor `old_name` in the head `out`, whose tensor table starts at `table_off`, renamed `new_name` - a name of the same length
+def private gguf_head_rename(var out : array<uint8>; table_off : int64; old_name, new_name : string) {
+    if (length(old_name) != length(new_name)) {
+        panic("'{old_name}' renamed '{new_name}': a rename keeps the name's length")
+    }
+    var key : array<uint8>
+    gguf_put_str(key, old_name)
+    let n = long_length(key)
+    for (at in range64(table_off, long_length(out) - n)) {
+        var hit = true
+        for (k in range64(n)) {
+            if (out[at + k] != key[k]) {
+                hit = false
+                break
+            }
+        }
+        if (hit) {
+            peek_data(new_name) $(d) {
+                for (c, k in d, count()) {
+                    out[at + 8l + int64(k)] = c
+                }
+            }
+            delete key
+            return
+        }
+    }
+    panic("the carrier names no tensor '{old_name}'")
+}
+
+//! a copy of the GGUF at `src` written to `dst` with each tensor's type and dims as `edit` leaves them (it is handed the
+//! source's), the tensors `renames` maps renamed, `kv_bytes` written over the header, every weight byte zero and every offset
+//! recomputed
+[cold_path]
+def gguf_edited_copy(src, dst : string; kv_bytes : array<tuple<key : string; at : int; v : int>>; renames : table<string; string>;
+                     edit : block<(ti : GGUFTensorInfo; var gtype : int&; var dims : array<uint64>) : void>) {
     var out : array<uint8>
     var zeros = 0l
     let f = fopen(src, "rb")
     fmap(f) $(var bytes : array<uint8>#) {
         var inscope m <- parse_gguf_meta(bytes)
         var inscope none : array<uint8>
-        zeros = gguf_rewritten_head(m, bytes, 0, none, out) $ [unused_argument(dims)] (ti : GGUFTensorInfo; var gtype : int&; var dims : array<uint64>; var nbytes : int64&) {
-            gtype = retype?[ti.name] ?? ti.ggml_type
-            nbytes = ggml_type_bytes(gtype, ti.n_elem)
+        zeros = gguf_rewritten_head(m, bytes, 0, none, out) $(ti : GGUFTensorInfo; var gtype : int&; var dims : array<uint64>; var nbytes : int64&) {
+            invoke(edit, ti, gtype, dims)
+            var n = 1l
+            for (d in dims) {
+                n *= int64(d)
+            }
+            nbytes = ggml_type_bytes(gtype, n)
         }
         for (kb in kv_bytes) {   // the head keeps the source's key records at the source's own offsets
             if (!key_exists(m.kv, kb.key)) {
                 panic("the carrier holds no key '{kb.key}'")
             }
             out[(m.kv?[kb.key] ?? default<GGUFKVLoc>).data_off + int64(kb.at)] = uint8(kb.v)
+        }
+        for (old_name, new_name in keys(renames), values(renames)) {
+            gguf_head_rename(out, m.tensors_off, old_name, new_name)
         }
     }
     fclose(f)

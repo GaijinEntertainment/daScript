@@ -229,6 +229,7 @@ def suite_files(name : string) : array<string> {   // nolint:STYLE038 - a flat s
                     "modules/dasLLAMA/tests/test_cuda_tower_whisper_chain.das",
                     "modules/dasLLAMA/tests/test_cuda_tts_kernels.das",
                     "modules/dasLLAMA/tests/uncategorized__dasllama_internal_persistent_heap_stack_524288.das",
+                    "modules/dasLLAMA/tests/uncategorized__dasllama_internal_fast_math_persistent_heap_stack_524288.das",
                     "modules/dasLLAMA/tests/uncategorized_persistent_heap_stack_524288.das",
                     "modules/dasLLAMA/tests/uncategorized_no_aot_persistent_heap.das" ]
     } elif (name == "examples") {   //! the files of the on-demand `examples` area, which `--area examples` runs: each spawns a browser example under a window
@@ -348,7 +349,8 @@ def area_tests(area : string) : array<string> {
         return <- [ "test_asr_verbs.das", "test_audio.das", "test_audio_embedder.das", "test_cuda_tower_asr.das", "test_cuda_tower_blocks.das",
                     "test_cuda_tower_front.das", "test_cuda_tower_whisper_chain.das", "test_dasllama_lint_contracts.das", "test_gigaam.das",
                     "test_model_image.das", "test_rnnt.das", "test_tower_asr_kernels.das", "test_tower_helpers.das", "test_vad.das",
-                    "test_vulkan_tower_kernels.das", "test_whisper.das", "uncategorized__dasllama_internal_persistent_heap_stack_524288.das" ]
+                    "test_vulkan_tower_kernels.das", "test_whisper.das", "uncategorized__dasllama_internal_persistent_heap_stack_524288.das",
+                    "uncategorized__dasllama_internal_fast_math_persistent_heap_stack_524288.das" ]
     } elif (area == "vision") {
         return <- [ "test_attn_span.das", "test_cuda_tower_blocks.das", "test_gemma3v.das", "test_gemma4uv.das", "test_gemma4v.das", "test_model_image.das",
                     "test_qwen25v.das", "test_qwen3v.das", "test_tower_helpers.das", "test_vision.das", "test_vision_chat.das",
@@ -433,17 +435,19 @@ let MODULE_AREAS <- {
     "dasllama_tower_chains_g4a" => "audio", "dasllama_cuda_tower_g4a" => "audio",   // the spectral fronts', gemma4a's, qwen3a's front and the VAD's chains, and their CUDA seats
     "dasllama_tower_chains_whisper" => "audio", "dasllama_cuda_tower_whisper" => "audio",   // the whisper class's stem, blocks and chat tail, and their CUDA seats
     "dasllama_asr_dec_chains" => "audio", "dasllama_cuda_asr_dec" => "audio",   // the whisper decoder's chains and its CUDA seat
-    "dasllama_tower_chains_fc" => "audio", "dasllama_cuda_tower_fc" => "audio", "dasllama_cuda_asr_dec_fc" => "audio",   // the FastConformer trio's chains, fronts and decoders, and their CUDA seats
+    "dasllama_tower_chains_fc" => "audio", "dasllama_cuda_tower_fc" => "audio", "dasllama_cuda_tower_zap" => "audio", "dasllama_cuda_asr_dec_fc" => "audio",   // the FastConformer trio's chains, fronts and decoders, and their CUDA seats
+    "dasllama_tower_chains_zap" => "audio",   // GigaAM's Zapformer chain
     "dasllama_cuda_classes_front" => "audio", "dasllama_cuda_classes_blocks" => "audio,vision", "dasllama_cuda_classes_asr" => "audio",
     "dasllama_tts_slab" => "tts",
     "dasllama_vulkan_tts" => "tts", "dasllama_tower_tts" => "tts", "dasllama_cuda_tts" => "tts", "dasllama_cuda_classes_tts" => "tts",   // the TTS driver, each home's seats and stamps
-    "dasllama_metal_tts" => "tts", "dasllama_metal_sites" => "tts", "dasllama_metal_classes_tts" => "tts", "dasllama_metal_rail" => "tts", "dasllama_metal_dispatch" => "tts",
+    "dasllama_metal_tts" => "tts", "dasllama_metal_classes_tts" => "tts",
+    "dasllama_metal_sites" => "audio,tts", "dasllama_metal_rail" => "audio,tts", "dasllama_metal_dispatch" => "audio,tts", "dasllama_metal_classes_tower" => "audio,tts",   // the Metal rail: the TTS chains' and GigaAM's Zapformer chain
     "dasllama_gpu_kernels_common" => "audio,vision,tts,translate,llm",   // the kernels both GPU homes stamp: the TTS chains', the depthwise rows and rope the audio and vision towers stamp, the Bergamot step's
     "dasllama_asr" => "audio", "dasllama_asr_types" => "audio", "dasllama_audio" => "audio",
     "dasllama_audio_embedder" => "audio", "dasllama_audio_io" => "audio", "dasllama_canary" => "audio",
     "dasllama_gemma4a" => "audio", "dasllama_metal_asr_dec" => "audio", "dasllama_vulkan_asr_dec" => "audio", "dasllama_parakeet" => "audio",
     "dasllama_nmt" => "translate", "dasllama_metal_nmt" => "translate", "dasllama_vulkan_nmt" => "translate", "dasllama_translate" => "translate",
-    "dasllama_gigaam" => "audio", "dasllama_rnnt" => "audio", "dasllama_qwen3a" => "audio", "dasllama_vad" => "audio", "dasllama_whisper" => "audio",
+    "dasllama_gigaam" => "audio", "dasllama_gigaam_zap" => "audio", "dasllama_rnnt" => "audio", "dasllama_qwen3a" => "audio", "dasllama_vad" => "audio", "dasllama_whisper" => "audio",
     "dasllama_gemma3v" => "vision", "dasllama_gemma4uv" => "vision", "dasllama_gemma4v" => "vision",
     "dasllama_qwen25v" => "vision", "dasllama_qwen3v" => "vision", "dasllama_vision" => "vision",
     "dasllama_vision_embedder" => "vision", "dasllama_vision_io" => "vision",

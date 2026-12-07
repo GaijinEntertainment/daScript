@@ -1,7 +1,8 @@
 # dasLLAMA Architecture - the prepared-image rail, the exception ledger
 
 Companion to `ARCHITECTURE_IMAGE.md`; this document carries the rail's ledgered cases - the
-loads that serve with none, and the suite cells that mint one by design - each section cited by its anchor.
+loads that serve with none, the suite cells that mint one by design, and the weight an image serves in two layouts - each
+section cited by its anchor.
 
 ### A gguf streamed onto a discrete home is a ledgered non-image load {#live-load-non-image}
 
@@ -91,3 +92,11 @@ its slab; the stress model takes its K-quant layers' planes, mints its f32 layer
 its head. A whole load costs less than a frame of audio - on an M5 Max with the file in the page cache the VAD 1.7 ms,
 ruElectra-small Q4 and ruBert-base Q4 8 to 12 ms, a first cold load 33 to 83 ms - so an image's tag, version stamp and second
 file a model would not pay back.
+
+### A Zapformer stack's projection is served as the carrier's two tensors {#zap-two-projections}
+
+**Each Zapformer stack's projection reaches the image as both tensors the carrier stores: `proj.weight` and `proj_t.weight`,
+its transpose, each as stored and unscaled, the stack's `proj_scale` applied to each GEMM's output** (`zap_proj_in`, `zap_proj_out`,
+`ARCHITECTURE_MEDIA_ZAPFORMER.md#gigaam-zapformer`). The encoder reads `proj` into a stack and `proj_t` out of it; one
+plane would need a transposed GEMM no lane carries, and the carrier serves both as its own planes. This is the ruled
+exception, for this weight, to `REVIEW_IMAGE.md`'s rule "One loaded model holds a weight in one layout".

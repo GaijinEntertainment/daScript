@@ -24,7 +24,9 @@ require dasllama/dasllama_gpu_kernels_discrete
 require dasllama/dasllama_kqformat   // kq_elems: the Q8_0 block width
 require dasllama/dasllama_plane   // PlaneF: the CPU rms rows' weight plane
 require dasllama/dasllama_tower
+require dasllama/dasllama_gigaam_zap   // ZAP_K1, ZAP_K2: the Zapformer front's conv geometries
 require dasllama/dasllama_common   // requant_rows_q8_sized
+require dasllama/dasllama_convert   // cvt_f32_to_f16_sat_array: the im2col controls' halves
 require dasllama/dasllama_whisper   // wdec_kscale
 require dasllama/dasllama_gemma4a   // gemma4a_attn_scales, gemma4a_attn_past, gemma4a_softcap
 require dasllama/dasllama_qwen3a   // QWEN3A_TOK_PER_CHUNK
@@ -37,8 +39,10 @@ require ?cuda dasllama/dasllama_cuda_classes_front
 require ?cuda dasllama/dasllama_cuda_classes_blocks
 require ?cuda dasllama/dasllama_cuda_classes_asr
 require ?cuda dasllama/dasllama_cuda_classes_dflash
+require ?cuda dasllama/dasllama_cuda_classes_tts   // the column statistics and the row scale the Zapformer's mean row rides
 require ?cuda _cuda_cell
 require ?das_metal dasllama/dasllama_metal_classes_tts
+require ?das_metal dasllama/dasllama_metal_classes_tower
 require ?das_metal _metal_cell
 require _compares
 require _kernel_oracles
@@ -77,6 +81,23 @@ let private DW_CH = 6
 let private DW2D_IH = 11          //! the depthwise conv2d image: odd along one axis, even along the other, so each edge drops its own taps
 let private DW2D_IW = 10
 let private DW2D_CH = 8
+let private ZAP_IW = 7           //! the Zapformer im2col image: odd on both axes, so each stride-2 edge drops its own taps
+let private ZAP_IH = 9
+let private ZAP_CIN = 3          //! the stride-2 convs' live channels ...
+let private ZAP_SSTRIDE = 5      //! ... at a GEMM's padded pixel stride, the two channels past them poisoned
+let private ZAP_KDP = 64         //! the column row's padded width
+let private GS_D = 70            //! the strided gates' row width: off the 4 and 64 lattices
+let private SW_D = 68            //! the shifted Swish rows' width: a 4-multiple off the 64 lattice
+let private SW_BOFF = 3          //! the bias row's element base in its plane
+let private SW_SLACK = 5         //! elements past the rows, left as they were
+let private CM_D = 72            //! the conv mean's channels: a 4-multiple, the row scale's lattice
+let private CM_ROWS = 300        //! three statistics blocks, the last short
+let private RS_HS = 40           //! the restride's head width: off the padded head's lanes
+let private RS_HSP = 64          //! ... the padded head
+let private RS_ROWS_PAD = 64     //! ... the panel's rows: a pad past ROWS_N
+let private AR_D = 70            //! the affine rows' width: off the 4 and 64 lattices
+let private AR_BOFF = 5          //! ... the bias row's element base in its plane
+let private AR_MOFF = 5          //! ... the scale row's element base in its plane
 let private REL_D = 64
 let private REL_PAD_ROWS = 3      //! the rel table's zero rows past 2 tt - 1 on the padded leg
 let private CN_CONV_KERNEL = 9    //! canary's depthwise taps (centered)
@@ -551,6 +572,431 @@ def pk_dw2d_case(t : T?; var cp : auto(C)) {
     t |> success(mismatch_exact(want, masked) > 0, "{tag} control: the mask moves the rows past the valid length")
     slack_kept(t, "{tag}: the idle lanes past the output", cp, ypk, type<uint>, fx.total, idle, NAN_SENTINEL_BITS)
     slack_kept(t, "{tag} under the mask: the idle lanes past the output", cp, ymask, type<uint>, fx.total, idle, NAN_SENTINEL_BITS)
+}
+
+//! the columns `im2col_k3` lays for conv `k` over `x` [ZAP_IH][ZAP_IW][cin], each row padded to ZAP_KDP with zeros: the
+//! Zapformer front's im2col as its GEMM reads it
+def private zap_col_rows(x : array<float>; k : K3Conv; cin : int) : array<float> {
+    let rows = int(conv_k3_out_h(k, int64(ZAP_IH)) * conv_k3_out_w(k, int64(ZAP_IW)))
+    let kd = cin * 9
+    var col : array<float>
+    col |> resize(rows * kd)
+    unsafe {
+        im2col_k3(addr(col[0]), addr<float const?>(x[0]), int64(ZAP_IW), int64(ZAP_IH), int64(cin), k)
+    }
+    return <- [for (i in range(rows * ZAP_KDP)); i % ZAP_KDP < kd ? col[(i / ZAP_KDP) * kd + i % ZAP_KDP] : 0.0]
+}
+
+//! one Zapformer im2col stamp - `k` the first conv's `ZAP_K1`, else the stride-2 convs' `ZAP_K2` - over [ZAP_IH][ZAP_IW]
+//! pixels of `cin` live channels at the pixel stride `sstride`, the channels past cin poisoned: the columns as halves vs
+//! `zap_col_rows`, the lanes past them kept; the control the reference at `moved`, the same shape with the time pad moved
+def private zap_im2col_arm(t : T?; var cp : auto(C); k : K3Conv; cin, sstride : int; moved : K3Conv) {
+    cp |> cell_clear()
+    let stride1 = k.stride == 1l
+    let tag = "{stride1 ? "tower_im2col_zk1" : "tower_im2col_zk2"} cin {cin} at pixel stride {sstride}"
+    let pixels = ZAP_IH * ZAP_IW
+    var inscope live <- row_fill(pixels * cin, 31, 5, 0.07, 3.3)
+    var inscope src <- [for (i in range(pixels * sstride)); i % sstride < cin ? live[(i / sstride) * cin + i % sstride] : POISON]
+    var inscope want <- zap_col_rows(live, k, cin)
+    var inscope ctl <- zap_col_rows(live, moved, cin)
+    let rows = length(want) / ZAP_KDP
+    let n_col = rows * ZAP_KDP
+    let lanes = round_up(n_col, WG)
+    let srcp = cp |> in_(src)
+    let colp = cp |> out_words(int64(lanes) * 2l, F16_SENTINEL_BITS)
+    var pa = GkIm2col2dArgs(iw = uint(ZAP_IW), ih = uint(ZAP_IH), cin = uint(cin), sstride = uint(sstride), kdp = uint(ZAP_KDP), rows = uint(rows), soff = 0u)
+    cp |> cell_launch(t, tag) $(var rl) {
+        if (stride1) {
+            enc_tower_im2col_zk1_cls(rl, seats(fixed_array(srcp, colp)), pa, int64(lanes / WG))
+        } else {
+            enc_tower_im2col_zk2_cls(rl, seats(fixed_array(srcp, colp)), pa, int64(lanes / WG))
+        }
+    }
+    var inscope col_dev <- cp |> plane_as(colp, type<uint16>, n_col)
+    check_halves(t, "{tag}: the columns vs im2col_k3, each row padded with zeros", col_dev, want)
+    var inscope ctl_h <- cvt_f32_to_f16_sat_array(ctl)
+    t |> success(mismatch_exact(col_dev, ctl_h) > 0, "{tag} control: the columns with the time pad moved land elsewhere")
+    slack_kept(t, tag, cp, colp, type<uint16>, n_col, lanes - n_col, uint16(F16_SENTINEL))
+}
+
+//! the Zapformer front's two im2col geometries: the first conv's over the mel (one channel), the stride-2 convs' over a GEMM's
+//! padded rows
+def zap_im2col_case(t : T?; var cp : auto(C)) {
+    zap_im2col_arm(t, cp, ZAP_K1, 1, 1, K3Conv(stride = 1l, top = 1l, bottom = 1l, left = 1l, right = 1l))
+    zap_im2col_arm(t, cp, ZAP_K2, ZAP_CIN, ZAP_SSTRIDE, K3Conv(stride = 2l, top = 0l, bottom = 2l, left = 0l, right = 0l))
+}
+
+//! the Zapformer ConvNeXt's causal depthwise 3x3 over channel-major taps with its bias vs `dw_conv3_rows` at `ZAP_K1`, a poisoned
+//! image row past the source; the control the centered conv of the same shape
+def zap_dw2d_case(t : T?; var cp : auto(C)) {
+    cp |> cell_clear()
+    let tag = "tower_dw_conv_zk1"
+    var inscope fx <- dw2d_fix()
+    var inscope wn <- [for (i in range(9 * DW2D_CH)); fx.taps[(i % 9) * DW2D_CH + i / 9]]   // the carrier's [ch][9] taps, then the bias row
+    wn |> push_from(fx.bias)
+    let wplane = PlaneF(p = unsafe(addr<float const?>(wn[0])), n = long_length(wn))
+    let (iw, ih, ch) = (int64(DW2D_IW), int64(DW2D_IH), int64(DW2D_CH))
+    var inscope want : array<float>
+    dw_conv3_rows(want, fx.x, wplane, 0l, 9l * ch, iw, ih, ch, ZAP_K1)
+    var inscope centered : array<float>
+    dw_conv3_rows(centered, fx.x, wplane, 0l, 9l * ch, iw, ih, ch, K3Conv(stride = 1l, top = 1l, bottom = 1l, left = 1l, right = 1l))
+    let total = length(want)
+    let idle = lanes_past(total, WG)
+    let xp = cp |> in_(fx.x, 0, DW2D_IW * DW2D_CH)   // an image row of poison past the source: a tap below the image the row guard lets through reads it
+    let yp = cp |> out_(total, 0, idle)
+    let wp = cp |> in_(wn)
+    var pa = GkDwConv2dArgs(iw = uint(iw), ih = uint(ih), ih_valid = uint(ih), ch = uint(ch), woff = 0u, boff = uint(9l * ch))
+    cp |> cell_launch(t, tag) $(var rl) {
+        enc_tower_dw_conv_zk1_cls(rl, seats(fixed_array(xp, yp, wp)), pa, int64(round_up(total, WG) / WG))
+    }
+    var inscope dev <- cp |> plane_run(yp)
+    check_rows(t, "{tag} causal depthwise taps with the bias vs dw_conv3_rows", dev, want, BAR_APPROX, DW2D_CH)
+    check_exceeds(t, "{tag} control: the centered conv of the same shape lands elsewhere", dev, centered, BAR_APPROX)
+    slack_kept(t, "{tag}: the idle lanes past the output", cp, yp, type<uint>, total, idle, NAN_SENTINEL_BITS)
+}
+
+//! the Zapformer's strided sigmoid gates vs `sigmoid_gate_rows`: the value gate inside one plane [rows][3d] (gate at d), the
+//! output gate in place over the attention rows (gate at 2d of that plane), the conv module's gate with a row added (gate at d
+//! of [rows][2d]); each control the reference at another column or without the row
+def gate_span_case(t : T?; var cp : auto(C)) {
+    cp |> cell_clear()
+    let tag = "tower_gate_span"
+    let d = GS_D
+    let rows = ROWS_N
+    let nd = rows * d
+    let idle = lanes_past(nd, WG)
+    var inscope qkv <- row_fill(rows * 3 * d, 31, 7, 0.05, 2.4)
+    var inscope att <- row_fill(nd, 23, 5, 0.06, 2.1)
+    var inscope hg <- row_fill(rows * 2 * d, 19, 3, 0.04, 1.9)
+    var inscope yd <- row_fill(nd, 37, 11, 0.05, 1.7)
+    var inscope mean <- row_fill(d, 13, 2, 0.08, 0.6)
+    let qp = cp |> in_(qkv)
+    let vp = cp |> out_(nd, 0, idle)
+    let ap = cp |> io_(att, 0, idle)
+    let hp = cp |> in_(hg)
+    let dp = cp |> in_(yd)
+    let mp = cp |> in_(mean)
+    let gp = cp |> out_(nd, 0, idle)
+    var pa_v = GkGatedSpanArgs(d = uint(d), nelem = uint(nd), astride = uint(3 * d), bstride = uint(3 * d), boff = uint(d))
+    var pa_o = GkGatedSpanArgs(d = uint(d), nelem = uint(nd), astride = uint(d), bstride = uint(3 * d), boff = uint(2 * d))
+    var pa_c = GkGatedSpanArgs(d = uint(d), nelem = uint(nd), astride = uint(d), bstride = uint(2 * d), boff = uint(d))
+    let wgs = int64(round_up(nd, WG) / WG)
+    cp |> cell_launch(t, "the strided gate stamps") $(var rl) {
+        enc_tower_gate_span_cls(rl, seats(fixed_array(qp, vp, qp)), pa_v, wgs)
+        enc_tower_gate_span_cls(rl, seats(fixed_array(ap, ap, qp)), pa_o, wgs)
+        enc_tower_gate_span_row_cls(rl, seats(fixed_array(dp, gp, hp, mp)), pa_c, wgs)
+    }
+    var inscope v_dev <- cp |> plane_run(vp)
+    var inscope o_dev <- cp |> plane_run(ap)
+    var inscope c_dev <- cp |> plane_run(gp)
+    let rs = RowSpan(col = 0l, stride = int64(d))
+    let (e, n) = (int64(d), int64(rows))
+    var inscope v_ref <- plane_of(nd, 0.0)
+    sigmoid_gate_rows(v_ref, rs, qkv, RowSpan(col = 0l, stride = 3l * e), qkv, RowSpan(col = e, stride = 3l * e), e, n)
+    var inscope v_ctl <- plane_of(nd, 0.0)
+    sigmoid_gate_rows(v_ctl, rs, qkv, RowSpan(col = 0l, stride = 3l * e), qkv, RowSpan(col = 2l * e, stride = 3l * e), e, n)
+    check_rows(t, "{tag}: the value gate inside one plane vs sigmoid_gate_rows", v_dev, v_ref, BAR_APPROX, d)
+    check_exceeds(t, "{tag} control: the value rows under the output gate's column land elsewhere", v_dev, v_ctl, BAR_APPROX)
+    slack_kept(t, "{tag} value gate", cp, vp, type<uint>, nd, idle, NAN_SENTINEL_BITS)
+    var inscope o_ref := att
+    sigmoid_gate_rows(o_ref, rs, o_ref, rs, qkv, RowSpan(col = 2l * e, stride = 3l * e), e, n)
+    var inscope o_ctl := att
+    sigmoid_gate_rows(o_ctl, rs, o_ctl, rs, qkv, RowSpan(col = e, stride = 3l * e), e, n)
+    check_rows(t, "{tag}: the output gate in place over the attention rows vs sigmoid_gate_rows", o_dev, o_ref, BAR_APPROX, d)
+    check_exceeds(t, "{tag} control: the attention rows under the value gate's column land elsewhere", o_dev, o_ctl, BAR_APPROX)
+    slack_kept(t, "{tag} output gate in place", cp, ap, type<float>, nd, idle, POISON)
+    var inscope c_ctl := yd
+    sigmoid_gate_rows(c_ctl, rs, c_ctl, rs, hg, RowSpan(col = e, stride = 2l * e), e, n)
+    var inscope c_ref := yd
+    add_bias_rows_at(c_ref, unsafe(addr<float const?>(mean[0])), e, n)
+    sigmoid_gate_rows(c_ref, rs, c_ref, rs, hg, RowSpan(col = e, stride = 2l * e), e, n)
+    check_rows(t, "tower_gate_span_row: the conv module's gate with the row added vs add_bias_rows_at + sigmoid_gate_rows", c_dev, c_ref, BAR_APPROX, d)
+    check_exceeds(t, "tower_gate_span_row control: the rows gated without the row land elsewhere", c_dev, c_ctl, BAR_APPROX)
+    slack_kept(t, "tower_gate_span_row", cp, gp, type<uint>, nd, idle, NAN_SENTINEL_BITS)
+}
+
+//! the shifted-Swish stamps: the bias row then SwishR, the bias row then SwishL, SwishR alone
+enum private SwishStamp {
+    bias_swr
+    bias_swl
+    swr
+}
+
+//! the shifted-Swish stamp `stamp` in place over `x` [ROWS_N][SW_D] (`pa.act` naming SiLU, which the stamp leaves unread), a biased
+//! stamp's row at SW_BOFF of `wn`: exact rows past the run kept, the rows vs `want` at the approx bar, then vs `ctl` past it
+def private swish_arm(t : T?; var cp : auto(C); tag : string; x, wn, want, ctl : array<float>; stamp : SwishStamp) {
+    cp |> cell_clear()
+    let nelem = SW_D * ROWS_N
+    let xp = cp |> io_(x)
+    let wp = cp |> in_(wn)
+    var pa = GkBiasActArgs(d = uint(SW_D), nelem = uint(nelem), boff = uint(SW_BOFF), act = BIAS_ACT_SILU)
+    let wgs = (int64(nelem) / 4l + 255l) / 256l
+    cp |> cell_launch(t, tag) $(var rl) {
+        if (stamp == SwishStamp.swr) {
+            enc_tower_act_swr_cls(rl, seats(fixed_array(xp)), pa, wgs)
+        } elif (stamp == SwishStamp.bias_swl) {
+            enc_tower_bias_act_swl_cls(rl, seats(fixed_array(xp, wp)), pa, wgs)
+        } else {
+            enc_tower_bias_act_swr_cls(rl, seats(fixed_array(xp, wp)), pa, wgs)
+        }
+    }
+    var inscope got <- cp |> plane_run(xp)
+    var inscope rows <- copy_span(got, 0, nelem)
+    check_rows(t, tag, rows, want, BAR_APPROX, SW_D)
+    check_exceeds(t, "{tag} control", rows, ctl, BAR_APPROX)
+    t |> success(outside_run(got, 0, nelem, x), "{tag}: the elements past the rows are untouched")
+}
+
+//! `x`'s first ROWS_N x SW_D elements, plus the bias row at SW_BOFF of `wn` where `bias`, under the shifted Swish `s` - the CPU
+//! Zapformer's `add_bias_rows` then `shifted_swish4_batch`
+def private swish_ref(x, wn : array<float>; bias : bool; s : ShiftedSwish) : array<float> {
+    var r <- [for (i in range(SW_D * ROWS_N)); bias ? x[i] + wn[SW_BOFF + i % SW_D] : x[i]]
+    shifted_swish4_batch(r, int64(SW_D), int64(ROWS_N), s)
+    return <- r
+}
+
+//! the Zapformer's shifted Swish stamps vs the CPU `shifted_swish4_batch`: the bias row then SwishR, then SwishL (the ConvNeXt's),
+//! and SwishR alone; the controls the other Swish, and plain SiLU - the code `pa.act` carries
+def swish_act_case(t : T?; var cp : auto(C)) {
+    let nelem = SW_D * ROWS_N
+    var inscope x <- row_fill(nelem + SW_SLACK, 29, 5, 0.09, 4.2)   // both signs, past each Swish's knee
+    var inscope wn <- row_fill(SW_BOFF + SW_D, 11, 3, 0.13, 0.4)
+    var inscope r_b <- swish_ref(x, wn, true, SWISH_R)
+    var inscope l_b <- swish_ref(x, wn, true, SWISH_L)
+    var inscope r_alone <- swish_ref(x, wn, false, SWISH_R)
+    var inscope silu_alone <- [for (i in range(nelem)); silu_f32(x[i])]
+    swish_arm(t, cp, "tower_bias_act_swr: the bias row then SwishR vs shifted_swish4_batch", x, wn, r_b, l_b, SwishStamp.bias_swr)
+    swish_arm(t, cp, "tower_bias_act_swl: the bias row then SwishL vs shifted_swish4_batch", x, wn, l_b, r_b, SwishStamp.bias_swl)
+    swish_arm(t, cp, "tower_act_swr: SwishR alone vs shifted_swish4_batch, pa.act's SiLU unread", x, wn, r_alone, silu_alone, SwishStamp.swr)
+}
+
+//! the Zapformer conv module's mean row on the device - the column partials, their mean, the weight row (`tts_colpart_sum`,
+//! `tts_colreduce_mean`, `tts_pk_row_scale`) - fed to the gate with the row, vs `col_mean_rows` with its weight, then
+//! `add_bias_rows_at` and `sigmoid_gate_rows`; over three statistics blocks, the last short; the control the unweighted mean
+def zap_conv_mean_case(t : T?; var cp : auto(C)) {
+    cp |> cell_clear()
+    let tag = "the Zapformer conv module's mean row"
+    let d = CM_D
+    let rows = CM_ROWS
+    let nd = rows * d
+    let idle = lanes_past(nd, WG)
+    var inscope u <- row_fill(nd, 41, 9, 0.03, 0.4)   // a positive mean, so the weight row moves the gate's input by more than the bar
+    var inscope w <- row_fill(d, 17, 5, 0.07, 0.9)
+    var inscope yd <- row_fill(nd, 37, 11, 0.05, 1.7)
+    var inscope hg <- row_fill(rows * 2 * d, 19, 3, 0.04, 1.9)
+    let nblk = tts_stats_blocks(int64(rows))
+    let up = cp |> in_(u)
+    let stp = cp |> out_(int(tts_stats_floats(int64(rows), int64(d))))
+    let wp = cp |> in_(w)
+    let dp = cp |> in_(yd)
+    let hp = cp |> in_(hg)
+    let gp = cp |> out_(nd, 0, idle)
+    var pa_st = TtsStatsArgs(t = uint(rows), c = uint(d), nblk = uint(nblk), poff = uint(2 * d))
+    var pa_sc = GkBiasActArgs(d = uint(d), nelem = uint(d), boff = 0u)
+    var pa_g = GkGatedSpanArgs(d = uint(d), nelem = uint(nd), astride = uint(d), bstride = uint(2 * d), boff = uint(d))
+    cp |> cell_launch(t, tag) $(var rl) {
+        enc_tts_colpart_sum_cls(rl, seats(fixed_array(up, stp)), pa_st, nblk)
+        enc_tts_colreduce_mean_cls(rl, seats(fixed_array(stp, stp)), pa_st, int64(d))
+        enc_tts_pk_row_scale_cls(rl, seats(fixed_array(stp, wp)), pa_sc, int64(d))
+        enc_tower_gate_span_row_cls(rl, seats(fixed_array(dp, gp, hp, stp)), pa_g, int64(round_up(nd, WG) / WG))
+    }
+    let rs = RowSpan(col = 0l, stride = int64(d))
+    let (e, n) = (int64(d), int64(rows))
+    let wplane = PlaneF(p = unsafe(addr<float const?>(w[0])), n = e)
+    var inscope mean_ref : array<float>
+    col_mean_rows(mean_ref, u, rs, e, n, wplane, 0l)
+    var inscope mean_ctl : array<float>
+    col_mean_rows(mean_ctl, u, rs, e, n)
+    var inscope mean_dev <- subarray(cp |> plane_run(stp), range(d))
+    check_rows(t, "{tag}: the weighted column means vs col_mean_rows", mean_dev, mean_ref, BAR_APPROX, d)
+    var inscope g_ref := yd
+    add_bias_rows_at(g_ref, unsafe(addr<float const?>(mean_ref[0])), e, n)
+    sigmoid_gate_rows(g_ref, rs, g_ref, rs, hg, RowSpan(col = e, stride = 2l * e), e, n)
+    var inscope g_ctl := yd
+    add_bias_rows_at(g_ctl, unsafe(addr<float const?>(mean_ctl[0])), e, n)
+    sigmoid_gate_rows(g_ctl, rs, g_ctl, rs, hg, RowSpan(col = e, stride = 2l * e), e, n)
+    var inscope g_dev <- cp |> plane_run(gp)
+    check_rows(t, "{tag}: the gated rows vs the CPU conv module's", g_dev, g_ref, BAR_APPROX, d)
+    check_exceeds(t, "{tag} control: the rows over the unweighted mean land elsewhere", g_dev, g_ctl, BAR_APPROX)
+    slack_kept(t, "{tag}: the gate's idle lanes", cp, gp, type<uint>, nd, idle, NAN_SENTINEL_BITS)
+}
+
+//! element `i` of the padded panel [RS_ROWS_PAD][ROWS_HEADS][RS_HSP] off rows three panels' heads wide, read from their third
+//! `third`: zero past a head's RS_HS lanes and past ROWS_N rows
+def private restride_pad_ref(src : array<float>; i, third : int) : float {
+    let dq = ROWS_HEADS * RS_HS
+    let row = i / (ROWS_HEADS * RS_HSP)
+    let head = (i % (ROWS_HEADS * RS_HSP)) / RS_HSP
+    let lane = i % RS_HSP
+    return 0.0 if (lane >= RS_HS || row >= ROWS_N)
+    return src[row * 3 * dq + third * dq + head * RS_HS + lane]
+}
+
+//! The head restride both ways (`GkRestride`) vs the CPU walk, bit for bit: the heads read off the second third of wider rows onto
+//! the padded panel, the pad lanes and rows zero, and a panel's rows back compact. The controls: the heads read off the first
+//! third land off the panel, and the compact rows are not the panel's own
+def restride_case(t : T?; var cp : auto(C)) {
+    cp |> cell_clear()
+    let tag = "tower_hpad / tower_hunpad"
+    let dq = ROWS_HEADS * RS_HS
+    let dp = ROWS_HEADS * RS_HSP
+    let npad = RS_ROWS_PAD * dp
+    let nun = ROWS_N * dq
+    var inscope src <- row_fill(ROWS_N * 3 * dq, 31, 7, 0.05, 2.4)
+    var inscope pan <- row_fill(npad, 23, 5, 0.06, 2.1)
+    let sp = cp |> in_(src)
+    let p32 = cp |> out_(npad, 0, WG)
+    let pp = cp |> in_(pan)
+    let u32 = cp |> out_(nun, 0, WG)
+    var pa = GkRestrideArgs(rows = uint(ROWS_N), rows_pad = uint(RS_ROWS_PAD), nheads = uint(ROWS_HEADS), hs = uint(RS_HS), hsp = uint(RS_HSP),
+        sstride = uint(3 * dq), soff = uint(dq), boff = 0u, doff = 0u)
+    var pu = GkRestrideArgs(rows = uint(ROWS_N), rows_pad = uint(RS_ROWS_PAD), nheads = uint(ROWS_HEADS), hs = uint(RS_HS), hsp = uint(RS_HSP),
+        sstride = uint(dq), soff = 0u, boff = 0u, doff = 0u)
+    let wg_pad = int64(round_up(npad, WG) / WG)
+    let wg_un = int64(round_up(ROWS_N * dp, WG) / WG)
+    cp |> cell_launch(t, tag) $(var rl) {
+        enc_tower_hpad_cls(rl, seats(fixed_array(sp, p32)), pa, wg_pad)
+        enc_tower_hunpad_cls(rl, seats(fixed_array(pp, u32)), pu, wg_un)
+    }
+    var inscope want <- [for (i in range(npad)); restride_pad_ref(src, i, 1)]
+    var inscope first_third <- [for (i in range(npad)); restride_pad_ref(src, i, 0)]
+    var inscope un_want <- [for (i in range(nun)); pan[(i / dq) * dp + ((i % dq) / RS_HS) * RS_HSP + i % RS_HS]]
+    var inscope p32_dev <- cp |> plane_run(p32)
+    var inscope u32_dev <- cp |> plane_run(u32)
+    check_rows(t, "tower_hpad: the panel vs the CPU walk, zero lanes and rows past the heads and the rows", p32_dev, want, BAR_EXACT, dp)
+    check_rows(t, "tower_hunpad: the panel's rows back compact vs the CPU walk", u32_dev, un_want, BAR_EXACT, dq)
+    t |> success(all_finite(p32_dev) && mismatch_exact(p32_dev, first_third) > 0, "{tag} control: the heads read off the first third land off the panel")
+    t |> success(all_finite(u32_dev) && mismatch_exact(u32_dev, pan, 0, 0, nun) > 0, "{tag} control: the compact rows are not the panel's own")
+    slack_kept(t, "tower_hpad", cp, p32, type<uint>, npad, WG, NAN_SENTINEL_BITS)
+    slack_kept(t, "tower_hunpad", cp, u32, type<uint>, nun, WG, NAN_SENTINEL_BITS)
+}
+
+//! The affine rows (`GkAffineRows`) in place vs the CPU form at the approx bar: (x . scale - b) . m under `std`, x . scale alone
+//! without it, the bias and scale rows at element bases; the lanes past the rows kept, the input itself the control
+def affine_rows_case(t : T?; var cp : auto(C)) {
+    cp |> cell_clear()
+    let tag = "tower_affine_rows"
+    let d = AR_D
+    let nd = ROWS_N * d
+    let idle = lanes_past(nd, WG)
+    let scale = 1.7
+    var inscope x <- row_fill(nd, 19, 7, 0.06, 2.8)
+    var inscope b <- row_fill(AR_BOFF + d, 7, 1, 0.01, -0.6)
+    var inscope m <- row_fill(AR_MOFF + d, 31, 2, 0.02, 0.97)
+    let xs = cp |> io_(x, 0, idle)
+    let x0 = cp |> io_(x, 0, idle)
+    let bp = cp |> in_(b)
+    let mp = cp |> in_(m)
+    var pa = GkAffineRowsArgs(width = uint(d), total = uint(nd), scale = scale, boff = uint(AR_BOFF), moff = uint(AR_MOFF), std = 1u)
+    var pa0 = pa
+    pa0.std = 0u
+    let wgs = int64(round_up(nd, WG) / WG)
+    cp |> cell_launch(t, tag) $(var rl) {
+        enc_tower_affine_rows_cls(rl, seats(fixed_array(xs, bp, mp)), pa, wgs)
+        enc_tower_affine_rows_cls(rl, seats(fixed_array(x0, bp, mp)), pa0, wgs)
+    }
+    var inscope want <- [for (i in range(nd)); (x[i] * scale - b[AR_BOFF + i % d]) * m[AR_MOFF + i % d]]
+    var inscope want0 <- [for (i in range(nd)); x[i] * scale]
+    var inscope s_dev <- cp |> plane_run(xs)
+    var inscope s0_dev <- cp |> plane_run(x0)
+    check_rows(t, "{tag}: (x . scale - b) . m vs the CPU form", s_dev, want, BAR_APPROX, d)
+    check_rows(t, "{tag}: x . scale alone on the scale-only arm", s0_dev, want0, BAR_APPROX, d)
+    check_exceeds(t, "{tag} control: the rows moved off x", s_dev, x, BAR_APPROX)
+    slack_kept(t, tag, cp, xs, type<float>, nd, idle, POISON)
+    slack_kept(t, "{tag} scale-only", cp, x0, type<float>, nd, idle, POISON)
+}
+
+//! The activation alone (`GkBiasAct`, the bias row off) in place under the code `pa.act` names vs the CPU form - SiLU at the
+//! approx bar, ReLU exact - the elements past the rows untouched; the other activation the control
+def act_rows_case(t : T?; var cp : auto(C)) {
+    let nelem = SW_D * ROWS_N
+    var inscope x <- row_fill(nelem + SW_SLACK, 23, 5, 0.09, 6.0)
+    var inscope silu_ref <- [for (i in range(nelem)); silu_f32(x[i])]
+    var inscope relu_ref <- [for (i in range(nelem)); max(x[i], 0.0)]
+    for (relu in [false, true]) {
+        cp |> cell_clear()
+        let tag = relu ? "tower_act BIAS_ACT_RELU" : "tower_act BIAS_ACT_SILU"
+        let xp = cp |> io_(x)
+        var pa = GkBiasActArgs(d = uint(SW_D), nelem = uint(nelem), boff = 0u, act = relu ? BIAS_ACT_RELU : BIAS_ACT_SILU)
+        cp |> cell_launch(t, tag) $(var rl) {
+            enc_tower_act_cls(rl, seats(fixed_array(xp)), pa, rq_wgs(false, int64(nelem)))
+        }
+        var inscope got <- cp |> plane_run(xp)
+        var inscope rows <- copy_span(got, 0, nelem)
+        if (relu) {
+            check_rows(t, tag, rows, relu_ref, BAR_EXACT, SW_D)
+            check_exceeds(t, "{tag} control: SiLU lands elsewhere", rows, silu_ref, BAR_APPROX)
+        } else {
+            check_rows(t, tag, rows, silu_ref, BAR_APPROX, SW_D)
+            check_exceeds(t, "{tag} control: ReLU lands elsewhere", rows, relu_ref, BAR_APPROX)
+        }
+        t |> success(outside_run(got, 0, nelem, x), "{tag}: the elements past the rows are untouched")
+    }
+}
+
+//! GigaAM's depthwise conv (`GkDwConvRows` FORM 3 over tap-major taps): the bias row then the centered taps vs the CPU loop at the
+//! approx bar, the source's rows past the clip poisoned and the idle lanes kept; the taps read the other way round the control
+def ga_dw_case(t : T?; var cp : auto(C)) {
+    cp |> cell_clear()
+    let tag = "tower_ga_dw"
+    let d = ROWS_D
+    let k = CN_CONV_KERNEL
+    let nd = ROWS_N * d
+    let idle = lanes_past(nd, WG)
+    var inscope x <- row_fill(nd, 31, 7, 0.06, 2.5)
+    var inscope wn <- row_fill(d * k + d, 7, 1, 0.01, 0.3)   // the taps channel-major [c][k], the bias row behind
+    var inscope wn_tm <- [for (i in range(d * k + d)); i < d * k ? wn[(i % d) * k + i / d] : wn[i]]   // the same taps tap-major [k][c]
+    var inscope want <- fc_dw_ref(x, wn, ROWS_N, d, k, 0, d * k, d * k)
+    var inscope ctl <- fc_dw_ref(x, wn_tm, ROWS_N, d, k, 0, d * k, d * k)
+    let xp = cp |> in_(x, 0, ((k - 1) / 2) * d)   // the rows past the clip carry poison: a tap the bound lets through reads it
+    let yp = cp |> out_(nd, 0, idle)
+    let wp = cp |> in_(wn_tm)
+    var pa = GkDwConvRowsArgs(c = uint(d), k = uint(k), t_in = uint(ROWS_N), t_out = uint(ROWS_N), woff = 0u, boff = uint(d * k))
+    cp |> cell_launch(t, tag) $(var rl) {
+        enc_tower_ga_dw_cls(rl, seats(fixed_array(xp, yp, wp)), pa, int64(round_up(nd, WG) / WG))
+    }
+    var inscope dev <- cp |> plane_run(yp)
+    check_rows(t, "{tag} the biased centered conv over tap-major taps vs the CPU loop", dev, want.ga, BAR_APPROX, d)
+    check_exceeds(t, "{tag} control: the taps read channel-major land elsewhere", dev, ctl.ga, BAR_APPROX)
+    slack_kept(t, tag, cp, yp, type<uint>, nd, idle, NAN_SENTINEL_BITS)
+}
+
+//! The f16 feed's clamp (`GkClampRows` OUT16) and the f32 rows widened back off it (IN16, COPY): x clamped as halves vs the CPU
+//! clamp rounded; the halves widened exactly, then widened under tighter bounds; the halves past the rows kept. The controls:
+//! the unclamped halves, and the halves widened without the tighter bounds
+def clamp16_case(t : T?; var cp : auto(C)) {
+    cp |> cell_clear()
+    let tag = "tower_clamp_cvt / tower_widen16"
+    let nd = SW_D * ROWS_N
+    let wgs = rq_wgs(false, int64(nd))
+    let lanes = int(wgs) * WG * 4
+    var inscope x <- row_fill(nd, 29, 5, 0.09, 4.2)
+    let xp = cp |> in_(x)
+    let hp = cp |> out_words(int64(lanes) * 2l, F16_SENTINEL_BITS)
+    let wp = cp |> out_(nd, 0, lanes - nd)
+    let tp = cp |> out_(nd, 0, lanes - nd)
+    var pc = GkClampArgs(nelem = uint(nd), lo = -3.0, hi = 2.5, scale = 1.0)
+    var pw = GkClampArgs(nelem = uint(nd), lo = -NO_CLAMP, hi = NO_CLAMP, scale = 1.0)
+    var pt = GkClampArgs(nelem = uint(nd), lo = -1.0, hi = 1.0, scale = 1.0)
+    cp |> cell_launch(t, tag) $(var rl) {
+        enc_tower_clamp_cvt_cls(rl, seats(fixed_array(xp, hp)), pc, wgs)
+        enc_tower_widen16_cls(rl, seats(fixed_array(wp, hp)), pw, wgs)
+        enc_tower_widen16_cls(rl, seats(fixed_array(tp, hp)), pt, wgs)
+    }
+    var inscope clamped <- [for (v in x); clamp(v, -3.0, 2.5)]
+    var inscope h_dev <- cp |> plane_as(hp, type<uint16>, nd)
+    var inscope wide <- [for (h in h_dev); f16_to_f32(uint(h))]
+    var inscope tight <- [for (v in wide); clamp(v, -1.0, 1.0)]
+    var inscope w_dev <- cp |> plane_run(wp)
+    var inscope t_dev <- cp |> plane_run(tp)
+    var inscope unclamped <- cvt_f32_to_f16_sat_array(x)
+    check_halves(t, "tower_clamp_cvt: x clamped to [-3, 2.5] as halves vs the CPU clamp rounded", h_dev, clamped)
+    t |> success(mismatch_exact(h_dev, unclamped) > 0, "tower_clamp_cvt control: the unclamped halves differ")
+    check_rows(t, "tower_widen16: the halves widened, exact", w_dev, wide, BAR_EXACT, SW_D)
+    check_rows(t, "tower_widen16: the halves widened under [-1, 1]", t_dev, tight, BAR_EXACT, SW_D)
+    t |> success(all_finite(t_dev) && mismatch_exact(t_dev, wide) > 0, "tower_widen16 control: the bounds move the widened rows")
+    slack_kept(t, "tower_clamp_cvt", cp, hp, type<uint16>, nd, lanes - nd, uint16(F16_SENTINEL))
+    slack_kept(t, "tower_widen16", cp, wp, type<uint>, nd, lanes - nd, NAN_SENTINEL_BITS)
 }
 
 //! the Conformer rows: the GLU, the causal depthwise taps and the windowed RPE attention on both head widths - the 128-wide

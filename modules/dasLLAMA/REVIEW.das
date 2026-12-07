@@ -104,12 +104,13 @@ var private FACADE_DEFS_WITHOUT_TUTORIAL <- {
     "stage_gigaam_model", "mint_gigaam_model", "load_gigaam_model",   //! the ASR loader chain and dasllama-convert stage, mint and load GigaAM; a user program calls load_asr_model
     "gigaam_check_arch", "gigaam_check_hparams", "gigaam_image_tag",   //! the GigaAM loader chain's file checks and its prepared-image tag
     "gigaam_transcribe", "gigaam_asr_caps", "gigaam_check_lang", "gigaam_exec_fmt",   //! the ASR surface's GigaAM arm; a user program calls transcribe / caps / create_session
+    "gigaam_session_lang", "gigaam_is_multilingual",   //! the ASR surface's GigaAM language arm; a user program calls create_session and reads caps
     "gigaam_device_gpu", "gigaam_gpu_serves", "gigaam_gpu_exact_serves", "gigaam_serves_q8",   //! the ASR surface's lane report for a GigaAM model; a user program reads it through the surface
     "set_gigaam_q8", "reset_gigaam_q8",   //! the family's weight-lane pin a fixture sets; a user program pins the ASR lane with set_asr_fp32
     "gigaam_log_mel", "gigaam_conv_out", "gigaam_encode_front", "gigaam_rope_tables",   //! the encoder stages the transcribe arm and the device towers drive
     "gigaam_encode_block", "gigaam_encode", "gigaam_mel_frames", "gigaam_encode_span",   //! the encoder stages the transcribe arm and the device towers drive
     "gigaam_layer_offsets", "gigaam_decode", "gigaam_detokenize", "gigaam_chunks", "gigaam_spans",   //! the encoder's plane offsets and the decode stages the transcribe arm drives
-    "register_gigaam_gpu", "register_gigaam_gpu_exact", "register_gigaam_gpu_encode", "register_gigaam_gpu_ctc", "register_rnnt_gpu",   //! the Metal and Vulkan towers and decoders register their device seats through them
+    "register_gigaam_gpu", "register_gigaam_gpu_exact", "register_gigaam_gpu_encode", "register_gigaam_zap_gpu_encode", "register_gigaam_gpu_ctc", "register_rnnt_gpu",   //! the Metal and Vulkan towers and decoders register their device seats through them
     "rnnt_greedy", "rnnt_decode", "rnnt_n_logits", "rnnt_joint_blocks", "rnnt_step_lanes",   //! the shared transducer decode the parakeet and gigaam families drive
     "rnnt_dev_args", "rnnt_dev_cap", "rnnt_dev_faulted", "rnnt_dev_first_input", "rnnt_dev_key",   //! the host half of the device transducer decode the Metal and Vulkan seats call
     "rnnt_bake", "rnnt_net_baked", "rnnt_baked_rows_f32",   //! the transducer decoder's image form: a family's staging bakes it, its served net reads it
@@ -119,6 +120,8 @@ var private FACADE_DEFS_WITHOUT_TUTORIAL <- {
     "set_rnnt_trace",   //! the CPU transducer decode's per-frame trace an engine developer flips while bringing a family up
     "gigaam_gemm_stride", "gigaam_lane_tag", "gigaam_kq_members",   //! the kq lane's seat geometry, image tag and members - the next line's reasons
     "gigaam_fc_record_seats", "tower_kq_members_of",   //! the kq lane's seat geometry a test pins, the lane's image tag the bake tool names, the lane's members the load log and the tests read, the record seats the device chains read
+    "stage_gigaam_zap_model", "gigaam_path_is_zap", "gigaam_is_zap", "gigaam_zap_mm",   //! the ASR loader chain's Zapformer staging and encoder pick, and the stage gate's view of a Zapformer model's planes; a user program calls load_asr_model
+    "gigaam_image_tags", "load_gigaam_image",   //! the ASR surface's route of a GigaAM image's lane tag; a user program calls load_asr_model
     "with_rnnt_device_refusing",   //! a test's seat: the device decode answering no, the GPU flavors' named refusals reached on a box whose seat serves
     "gigaam_dev_flavor", "rnnt_gpu_projects", "gigaam_gpu_lane_planes"   //! the load's and the tests' pick of the GPU flavor, the transducer halves a driver's bake places in its device block (`#tower-dev-block`), the lane's planes a driver's serves predicate asks
 }
@@ -177,10 +180,12 @@ var private ASR_SEAM_EXEMPT <- {
     "modules/dasLLAMA/dasllama/dasllama_vulkan_tower.das",
     "modules/dasLLAMA/dasllama/dasllama_vulkan_asr_dec.das",
     "modules/dasLLAMA/dasllama/dasllama_cuda_tower_fc.das",
+    "modules/dasLLAMA/dasllama/dasllama_cuda_tower_zap.das",
     "modules/dasLLAMA/dasllama/dasllama_cuda_tower_g4a.das",
     "modules/dasLLAMA/dasllama/dasllama_cuda_asr_dec.das",
     "modules/dasLLAMA/dasllama/dasllama_cuda_asr_dec_fc.das",
     "modules/dasLLAMA/dasllama/dasllama_tower_chains_fc.das",
+    "modules/dasLLAMA/dasllama/dasllama_tower_chains_zap.das",
     "modules/dasLLAMA/dasllama/dasllama_tower_chains_g4a.das",
     "modules/dasLLAMA/dasllama/dasllama_asr_dec_chains.das",
     "modules/dasLLAMA/benchmarks/asr/asr_bench.das",
@@ -299,7 +304,7 @@ def private check_family_seams(carrier, kind_enum : string; exempt : table<strin
 // ARCHITECTURE_GPU.md#gpu-backends's role table carries — a new role file adds its role to BOTH.
 var private GPU_ROLES_METAL <- {
     "kernels", "common", "decode", "prefill", "gemm", "shapes", "tower", "asr_dec", "nmt", "lens", "mtp_gemma", "dflash",
-    "rail", "dispatch", "classes_tts", "tts", "sites"
+    "rail", "dispatch", "classes_tts", "classes_tower", "tts", "sites"
 }
 
 var private GPU_ROLES_VULKAN <- {
@@ -309,7 +314,7 @@ var private GPU_ROLES_VULKAN <- {
 
 var private GPU_ROLES_CUDA <- {
     "classes", "classes_front", "classes_blocks", "classes_asr", "common", "dispatch", "decode", "stream", "rail",
-    "tower", "tower_seat", "tower_audio", "tower_whisper", "tower_fc", "tower_g4a", "asr_dec", "asr_dec_fc", "mtp_gemma",
+    "tower", "tower_seat", "tower_audio", "tower_whisper", "tower_fc", "tower_zap", "tower_g4a", "asr_dec", "asr_dec_fc", "mtp_gemma",
     "classes_rows", "classes_dflash", "dflash", "classes_tts", "tts", "nmt"
 }
 
@@ -1455,7 +1460,7 @@ let private TTS_BLOCKS_FILE = "modules/dasLLAMA/dasllama/dasllama_tts_blocks.das
 // lines, hashed in file order. A closure change with IMAGE_VERSION unmoved is red; the finding prints the
 // value to re-stamp with.
 let private IMAGE_LAYOUT_STAMP_VERSION = 206
-let private IMAGE_LAYOUT_STAMP_HASH = 0x9b3ab8881fe1cf79ul
+let private IMAGE_LAYOUT_STAMP_HASH = 0xa5848f12c9f2b103ul
 
 // The helpers that decide WHERE bytes land: the page pad, the plane and total sizing, the
 // writer's append / zero-fill / header patch, the header's scalar stores, the lattice
@@ -1475,13 +1480,13 @@ var private LAYOUT_HELPERS <- {
     "gg_hold_source", "tower_kq_seat_src", "tower_dev_write_q8", "q8_src_region_append", "tower_ga_dev_bake",
     "tower_quantize_q8_s16", "tower_stage_scales_src", "tower_mint_src", "tower_pk_dev_bake", "tower_cn_dev_bake",
     "kq_gather_rows_dev", "nv4_dev_unit", "kq_dev_qsb", "kq_dev_ssb", "pack_iq_dev_row", "wd_gather", "tower_fc_gather_kq_member",
-    "fc_kq_records", "tower_kq_seat_take", "parakeet_fc_record_seats", "tw_fc_kq_attach",
+    "fc_kq_records", "tower_kq_seat_take", "parakeet_fc_record_seats", "tw_kq_records_attach",
     "q8_gather_rows", "q8_gather_slice", "rnnt_dev_slab", "rnnt_dev_layout", "rnnt_bake", "rnnt_pred_rows", "rnnt_joint_cols",
     "ts_gather_member", "ts_gather_member_metal", "tsw_store", "tts_slab_build_stored", "kq_scale_doff", "kq_scale_d_tail", "metal_kq_scale_moves", "metal_kq_scale_row", "metal_kq_scale_form_of", "metal_kq_scale_form_bytes", "image_config_for", "kq_region_to_metal_planes", "kq_bind_offs",
     "fc_q8_regions", "fc_gemm_records", "fc_front_records", "tower_fc_kq_plan", "tower_aud_regions", "ln_block_regions",
     "tower_ct_regions", "tower_q3a_regions", "gemma4a_all_regions", "gemma4a_block_regions",
     "tower_aud_stem16", "tower_aud_stem_kdp", "tower_g4a_front16", "tower_ga_front16", "tower_q3a_front16", "q3a_read_conv_parts", "q3a_conv_weights_len", "q3a_conv_layout", "tower_q3a_stages", "tower_conv_stage",
-    "tower_stage_conv0_panel", "tower_stage_f32_pad_row_stride",
+    "tower_stage_conv0_panel", "tower_stage_f32_pad_row_stride", "tower_zap_recs", "tower_zap_convs", "tower_zap_ones_off", "zap_front_rows", "zap_tensors", "tower_zap_stage_seats",
     "trim_plane_dropped", "trim_drop_planes", "trim_emb_tied", "trim_emb_dev_bytes", "trim_emb_plane_bytes", "vk_mint_emb_decline",
     "plan_planes", "plan_w", "plan_f32", "append_kq", "dflash_book_w", "dflash_dev_w", "dflash_sizing", "size_metal_kq_planes", "mint_dflash_drafter"
 }
@@ -1493,7 +1498,7 @@ var private LAYOUT_HELPERS <- {
 var private LAYOUT_CONSTANTS <- {
     "IMAGE_PAGE", "IMAGE_HEADER_BYTES", "IMAGE_STAMP_AT", "IMAGE_HEAD_STAMP_AT", "IMAGE_HEAD_PATH_AT", "IMAGE_HEAD_PATH_MAX", "SECTION_TABLE_SLACK",
     "DWRITE_STAGING_BAND", "BLOB_ALIGN_FLOATS", "TOWER_DEV_ALIGN",
-    "NV4_DEV_QSB", "NV4_DEV_SSB"
+    "NV4_DEV_QSB", "NV4_DEV_SSB", "TOWER_ZAP_ROW_LATTICE"
 }
 
 def private is_archive_serializer(header : string) : bool =>

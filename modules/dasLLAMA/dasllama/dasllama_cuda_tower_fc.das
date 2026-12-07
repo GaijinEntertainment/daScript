@@ -11,7 +11,6 @@ module dasllama_cuda_tower_fc shared public
 require dasllama/dasllama_lint public
 require math
 require daslib/math_boost   // round_up: the front's column panels
-require dasllama/dasllama_env   // g_env_vulkan.vk_gigaam_exact: the lane knob's env twin both homes read
 require dasllama/dasllama_kqformat
 require dasllama/dasllama_math   // ensure_length
 require dasllama/dasllama_plane
@@ -30,6 +29,7 @@ require dasllama/dasllama_canary
 require dasllama/dasllama_parakeet
 require dasllama/dasllama_gigaam
 require dasllama/dasllama_tower_chains_fc
+require dasllama/dasllama_tower_chains_zap   // tower_gigaam_dev_bake: GigaAM's device block, the Zapformer's or v3's
 
 
 //! the FastConformer chains' planes the shared resident does not carry, by role: the rel quartet and canary's rel plane, the
@@ -38,9 +38,9 @@ let private CUF_ROLES = fixed_array(TowerBuf.rel_tab, TowerBuf.rel_tabh, TowerBu
     TowerBuf.taps, TowerBuf.frames, TowerBuf.spec, TowerBuf.mel, TowerBuf.stage2, TowerBuf.stage3, TowerBuf.stage4, TowerBuf.stage5,
     TowerBuf.feat, TowerBuf.feat16, TowerBuf.rows_out, TowerBuf.twiddle, TowerBuf.filters)
 
-//! a FastConformer family's residency on this home: the shared seat record, the family's own planes by role (`CUF_ROLES`), the
-//! kq lane's member pairs and seats, and the front's own schedule
-struct private CufResident {
+//! a FastConformer or Zapformer family's residency on this home: the shared seat record, the family's own planes by role
+//! (`CUF_ROLES`), the kq lane's member pairs and seats, and the front's own schedule
+struct CufResident {
     t : CutResident
     p : CutRolePlanes
     kq_q : CutBuf[TOWER_KQ_MEMBERS]
@@ -69,6 +69,16 @@ def cuda_tower_fc_gen : uint64 => rows_handoff_gen(g_cuf_rows)
 //! the device plane of generation `gen`'s FastConformer rows (`bytes` long) where no seat has run since, else 0: the decoders read it device to device
 def cuda_tower_fc_rows(gen : uint64; bytes : int64) : uint64 => rows_handoff_dev(g_cuf_rows, gen, bytes)
 
+//! no encoder rows left on the device: a seat's encode in flight drops the last one's
+def cuda_tower_fc_rows_drop {
+    g_cuf_rows.bytes = 0l
+}
+
+//! a served encode's `bytes` of rows at `dev` left on the device for the decoders under a new generation (the Zapformer seat's)
+def cuda_tower_fc_rows_land(dev : uint64; bytes : int64) {
+    rows_handoff_land(g_cuf_rows, dev, bytes)
+}
+
 //! Test A/B seat: a parakeet / GigaAM front hands its rows to the blocks on the device (`on`), or reads them back for the blocks
 //! to upload; answers the setting it replaced
 def set_cuda_fc_front_handoff(on : bool) : bool {
@@ -83,7 +93,7 @@ def set_cuda_fc_front_handoff(on : bool) : bool {
 def cuda_fc_front_handoff_on : bool => g_cuf_front_handoff
 
 [cold_path]
-def private cuf_release(var r : CufResident) {
+def cuf_release(var r : CufResident) {
     cut_release(r.t)
     cp_release(r.p, CUF_ROLES)
     cut_free(r.fsched)
@@ -104,31 +114,52 @@ def private cuf_release_all {
     g_cuf_rows.bytes = 0l
 }
 
-//! a CUDA-flavored FastConformer image's resident key: its device block and f32 rows, the exact lane's halfwords, the f16 taps where read
-def private cuf_key(fc : TowerFc) : uint64 {
+//! a CUDA-flavored FastConformer image's resident key: its device block and f32 rows, the exact lane's halfwords, the f16 taps
+//! where read; `fc` a chain descriptor (`TowerFc`, `TowerZap`)
+def private cuf_key(fc : auto(F)) : uint64 {
     var k = cut_key_dev(fc.dev, fc.devplan, fc.blob, fc.n_layer)
     k = hash_combine64(hash_combine64(k, uint64(fc.w_off)), uint64(fc.w_n))
     if (fc.w_n > 0l) {
         k = hash_combine64(k, intptr(unsafe(reinterpret<void?>(fc.wblob.p))))
         k = tower_fold_words(k, unsafe(reinterpret<uint8 const?>(plane_at(fc.wblob, fc.w_off))), fc.w_n * 2l)
     }
-    k = hash_combine64(hash_combine64(k, uint64(fc.taps_off)), uint64(fc.taps_n))
-    if (fc.taps_n > 0l) {
-        k = hash_combine64(k, intptr(unsafe(reinterpret<void?>(fc.taps.p))))
-        k = tower_fold_words(k, unsafe(reinterpret<uint8 const?>(plane_at(fc.taps, fc.taps_off))), fc.taps_n * 2l)
-    }
-    return k
+    return cuf_fold_taps(k, fc)
 }
 
-//! the chain's planes for the image the key names: as they are where it did not move, else uploaded (`cuf_upload`)
-def private cuf_planes(var r : CufResident; fc : TowerFc) : bool {
+def private cuf_fold_taps(k : uint64; fc : TowerFc) : uint64 {
+    var kt = hash_combine64(hash_combine64(k, uint64(fc.taps_off)), uint64(fc.taps_n))
+    if (fc.taps_n > 0l) {
+        kt = hash_combine64(kt, intptr(unsafe(reinterpret<void?>(fc.taps.p))))
+        kt = tower_fold_words(kt, unsafe(reinterpret<uint8 const?>(plane_at(fc.taps, fc.taps_off))), fc.taps_n * 2l)
+    }
+    return kt
+}
+
+//! the Zapformer's depthwise taps sit in the f32 plane, which the key folds already
+[unused_argument(zc)]
+def private cuf_fold_taps(k : uint64; zc : TowerZap) : uint64 => k
+
+//! the chain's planes for the image the key names: as they are where it did not move, else uploaded (`cuf_upload`); `fc` a chain
+//! descriptor (`TowerFc`, `TowerZap`)
+def cuf_planes(var r : CufResident; fc : auto(F)) : bool {
     let key = cuf_key(fc)
     return r.t.key == key || cuf_upload(r, fc, key)
 }
 
+//! the family's f16 depthwise taps uploaded as stored, where it reads them
+def private cuf_upload_taps(var r : CufResident; fc : TowerFc) {
+    if (fc.taps_n > 0l) {
+        cp_up(r.t, r.p, TowerBuf.taps, unsafe(reinterpret<void?>(plane_at(fc.taps, fc.taps_off))), fc.taps_n * 2l)
+    }
+}
+
+//! the Zapformer's taps ride the f32 plane: no halfword taps to upload
+[unused_argument(r, zc)]
+def private cuf_upload_taps(var r : CufResident; zc : TowerZap) {}
+
 //! the chain's planes off a CUDA image's device block (`#tower-dev-block`) under `key`, each as stored; false with the resident released on a refused allocation
 [cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
-def private cuf_upload(var r : CufResident; fc : TowerFc; key : uint64) : bool {
+def private cuf_upload(var r : CufResident; fc : auto(F); key : uint64) : bool {
     cuf_release(r)
     return false if (!cut_upload_planes(r.t, key, fc.blob, PlaneU16(), 0l))
     if (fc.f16w) {
@@ -146,9 +177,7 @@ def private cuf_upload(var r : CufResident; fc : TowerFc; key : uint64) : bool {
         cut_put_piece(r.t, r.kq_s[m], fc, tower_fc_kq_piece(CUT_HOME, fmt, true))
         m++
     }
-    if (fc.taps_n > 0l) {
-        cp_up(r.t, r.p, TowerBuf.taps, unsafe(reinterpret<void?>(plane_at(fc.taps, fc.taps_off))), fc.taps_n * 2l)
-    }
+    cuf_upload_taps(r, fc)
     if (r.t.oom) {
         cuf_release(r)
         return false
@@ -179,7 +208,7 @@ def private cuf_scratch(var r : CufResident; fc : TowerFc; npos : int64) : bool 
 }
 
 //! the family's planes beside the shared seats on the rail
-def private cuf_rail_seats(var rl : CutRail; r : CufResident) {
+def cuf_rail_seats(var rl : CutRail; r : CufResident) {
     cut_rail_seats(rl, r.t)
     cp_seats(rl, r.p, CUF_ROLES)
     for (m in range(TOWER_KQ_MEMBERS)) {
@@ -538,9 +567,10 @@ def private cuf_ga_front(var r : CufResident; fc : TowerFc; m : GigaamModel; var
     return tt
 }
 
-//! the GigaAM encode whole (the front, the rope tables, the blocks); -1 uncounted where the front cannot serve or the blocks declined behind it
+//! GigaAM v3's encode whole (the front, the rope tables, the blocks); -1 uncounted where the front cannot serve or the blocks
+//! declined behind it
 [hot_path, arch(at = "../ARCHITECTURE_GPU_TOWER_RAIL.md#fc-chains")]
-def private cuda_gigaam_encode(m : GigaamModel; var st : GigaamState; samples : float const?; n_in : int64) : int64 {
+def cuda_gigaam_fc_encode(m : GigaamModel; var st : GigaamState; samples : float const?; n_in : int64) : int64 {
     var r & = g_cuf_ga
     g_cuf_rows.bytes = 0l
     return -1l if (!cut_gate(r.t, gigaam_gpu_lane_planes(m), m.dev_backend))
@@ -575,12 +605,16 @@ def private cuda_fc_serves_model(q8 : bool) : bool
 //! parakeet's lanes (`e`, the lane's meta) on this chain: q8, the exact pick's f16 image, and the kq lane on the tiles of the f16 feed
 def private cuda_parakeet_serves_model(e : ParakeetModel) : bool => cuda_fc_serves_model(e.q8)
 
-//! GigaAM's chain serves a carrier on its lane: the device, the block GEMM planes it reads, the chain's and the front's classes -
-//! each missing fails the load by name
-def private cuda_gigaam_serves_model(m : GigaamModel) : bool
+//! a GigaAM carrier's lane on this home: the device with the q8 lane's tiles, then the block GEMM planes it reads - each missing
+//! fails the load by name
+def cuda_gigaam_lane_serves(m : GigaamModel) : bool
     => (cut_lane_arms("gigaam", m.q8)
-        && tower_flavor_needs(TowerDev.cuda, "gigaam", gigaam_gpu_lane_planes(m), "its lane holds f32 block GEMMs - the CUDA chains read the q8, K-quant and f16 lanes")
-        && cut_flavor_classes("gigaam", cuf_blocks_ensure(true, 64l) && cuf_ga_front_ensure()))
+        && tower_flavor_needs(TowerDev.cuda, "gigaam", gigaam_gpu_lane_planes(m), "its lane holds f32 block GEMMs - the CUDA chains read the q8, K-quant and f16 lanes"))
+
+//! GigaAM v3's chain serves a carrier on its lane (`cuda_gigaam_lane_serves`) with the chain's and the front's classes built, else
+//! the load fails naming them
+def cuda_gigaam_fc_serves_model(m : GigaamModel) : bool
+    => cuda_gigaam_lane_serves(m) && cut_flavor_classes("gigaam", cuf_blocks_ensure(true, 64l) && cuf_ga_front_ensure())
 
 [cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
 def private cuda_canary_bake(m : CanaryEncoder; src : TowerSrc; var b : TowerDevBuild) : bool
@@ -590,11 +624,13 @@ def private cuda_canary_bake(m : CanaryEncoder; src : TowerSrc; var b : TowerDev
 def private cuda_parakeet_bake(m : ParakeetModel; src : TowerSrc; var b : TowerDevBuild) : bool
     => tower_pk_dev_bake(m, src, b, CUT_HOME, CUT_FC_KQ_FMTS_PIECE, g_cuf_offs, g_cuf_gseats)
 
+//! GigaAM's CUDA device block (`#tower-dev-block`): the Zapformer's (`tower_zap_dev_bake`) or v3's (`tower_ga_dev_bake`)
 [cold_path, arch(at = "../ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block")]
-def private cuda_gigaam_bake(m : GigaamModel; src : TowerSrc; var b : TowerDevBuild) : bool
-    => tower_ga_dev_bake(m, src, b, CUT_HOME, CUT_FC_KQ_FMTS_PIECE, g_cuf_offs, g_cuf_gseats)
+def cuda_gigaam_bake(m : GigaamModel; src : TowerSrc; var b : TowerDevBuild) : bool
+    => tower_gigaam_dev_bake(m, src, b, CUT_HOME, CUT_FC_KQ_FMTS_PIECE, g_cuf_offs, g_cuf_gseats)
 
-//! the FastConformer families' tower seats on this home - their hooks and flavors: canary's, parakeet's and GigaAM's
+//! the FastConformer families' tower seats on this home - their hooks and flavors: canary's and parakeet's, and the transducer's
+//! rows generation; GigaAM's install is the Zapformer seat's (`cuda_tower_install_gigaam`), which routes v3 here
 [arch(at = "../ARCHITECTURE_GPU_TOWER_RAIL.md#rail-audio-installs")]
 def cuda_tower_install_fc(fam : TowerAudioFamily) {
     if (fam == TowerAudioFamily.canary) {
@@ -604,13 +640,6 @@ def cuda_tower_install_fc(fam : TowerAudioFamily) {
     } elif (fam == TowerAudioFamily.parakeet) {
         register_parakeet_gpu_encode(@@cuda_parakeet_encode)
         register_parakeet_flavor(TowerDev.cuda, @@cuda_parakeet_serves_model, @@cuda_parakeet_bake)
-    } elif (fam == TowerAudioFamily.gigaam) {
-        if (g_env_vulkan.vk_gigaam_exact) {
-            to_log(LOG_INFO, "dasLLAMA cuda tower: DASLLAMA_VK_GIGAAM_EXACT=1 reaches this home too - GigaAM's un-pinned loads take the exact lane on CUDA (unset it for the q8 lane)\n")
-        }
-        set_cuda_gigaam_exact_lane(g_env_vulkan.vk_gigaam_exact)
-        register_gigaam_gpu_encode(@@cuda_gigaam_encode)
-        register_gigaam_flavor(TowerDev.cuda, @@cuda_gigaam_serves_model, @@cuda_gigaam_bake)
     } elif (fam == TowerAudioFamily.transducer) {
         register_tower_rows_gen(@@cuda_tower_fc_gen)
     }

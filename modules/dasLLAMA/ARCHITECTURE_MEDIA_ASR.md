@@ -5,7 +5,7 @@ ASR facade picks a family from a file, the oracle a family is specified by, the 
 language and long-form policy, Parakeet's two containers and its kq lane (`#parakeet-gguf`,
 `#parakeet-kq-seats`), the transducer decode step parakeet and GigaAM share and its device loop
 (`#rnnt-device-decode`), and the GigaAM Conformer chain's own mechanisms - its log-mel, its
-rotary input and its planes.
+rotary input and its planes; GigaAM-v4's Zapformer encoder is `ARCHITECTURE_MEDIA_ZAPFORMER.md`.
 
 ### The ASR facade picks a family from the file, in one order {#asr-carrier-sniff}
 

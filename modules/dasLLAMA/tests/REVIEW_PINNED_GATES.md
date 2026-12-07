@@ -118,6 +118,45 @@ measured on. This file's part of the pinned set, one entry a bullet, each with w
   effect.
 - `test_tts_pocket.das`'s `test_pocket_seat_stats` cell must hold `pocket_gpu_seats()`'s stage names in dispatch
   order, and `pocket_gpu_stats` panicking on a name it does not list.
+- `test_gigaam.das`'s `zap_reference_cell` cell (on each GigaAM-v4 and GigaAM-Multilingual-v2 f16 carrier's block, its
+  `f16` form) must hold, against the Zapformer oracle's dumps on jfk, ru_short and ru_mid (and a Multilingual carrier's
+  `auto` dumps) under each dump's language, the mel at `ZAP_MEL_BAR` and every encoder stage - each front conv, the
+  ConvNeXt, the front, every stack's input, projection, bypass, transposed projection and output, every layer, the first
+  layer of each stack piece by piece, the output norm, and on a Multilingual carrier the language slot and embedding, each
+  FiLM and the late fusion's input, hidden rows and delta - at `ZAP_STAGE_BAR` over the clip's rows, the decode's ids,
+  frames and text the oracle's, and the clip at 1.1x (and on a Multilingual carrier under another language) outside the bars.
+- `test_gigaam.das`'s `test_gigaam_zap_device_front` cell must hold the front of a GigaAM-v4 and a GigaAM-Multilingual-v2
+  carrier's image of the gigaam tower's GPU home (Vulkan, CUDA or Metal), off each clip's device mel, against the Zapformer oracle's
+  front dump on jfk, ru_short and ru_mid within `ZAP_DEV_FRONT_BAR` over the rows' scale and each frame's, and the clip at
+  1.1x outside it.
+- `test_gigaam.das`'s `test_gigaam_zap_device_encode` cell must hold each GigaAM-v4 carrier's image of the gigaam tower's
+  GPU home (Vulkan, CUDA or Metal) on each lane it serves - an f16 carrier's q8 lane and f16 pin, a Q8_0 carrier's kq lane, a Q4_K
+  carrier's kq lane - against the Zapformer oracle's dumps on jfk, ru_short and ru_mid at every stage stop and the encoded
+  rows, within the stage's bar (`zap_dev_bar`, a K-quant carrier's `ZAP_DEV_KQ_BAR`) over the rows' scale and each frame's,
+  the transcripts the oracle's words (a K-quant carrier's at `Q8_WORD_AGREE` of them) decoded on the device seat off the
+  encode's device rows, a K-quant carrier's with no decoder decline, and the encoded rows a frame late outside the bar
+  wherever a bar holds them.
+- `test_gigaam.das`'s `test_gigaam_ml2_device_encode` cell must hold each GigaAM-Multilingual-v2 transducer carrier's image
+  of the gigaam tower's GPU home (Vulkan, CUDA or Metal) on each lane it serves - an f16 carrier's q8 lane and f16 pin, a Q8_0
+  carrier's kq lane, the K-quant carrier's kq lane at `ZAP_DEV_KQ_BAR`, its transcripts at `Q8_WORD_AGREE` of the oracle's
+  words and no decoder decline - against the Zapformer oracle's dumps on jfk under English, ru_short and ru_mid under Russian
+  and the `auto` sets under `auto`, at every stage
+  stop, each FiLM, the late fusion's input and hidden rows and the encoded rows, within the stage's bar (`zap_dev_bar`)
+  over the rows' scale and each frame's, the transcripts the oracle's words decoded on the device seat off the encode's
+  device rows, the language rows uploaded once a slot change and never for a second encode on the same language, and the
+  encoded rows a frame late outside the bar.
+- `test_gigaam.das`'s `zap_kq_cells` cell (on each K-quant Zapformer carrier's block: the GigaAM-v4 e2e transducer's and CTC
+  head's Q4_K carriers, the GigaAM-Multilingual-v2 e2e transducer's Q4_K and Q6_K carrier) must hold each form's lane - the
+  kq lane named by its one K-quant member or `kq`, the carrier's members, the CPU image's report, and on the GPU home's form the
+  device's encode with no tower, kq-lane or decoder decline and every member's tiles counted - each form's transcripts
+  (`zap_transcripts_cell`) at `Q8_WORD_AGREE` of the Zapformer oracle's words on jfk, ru_short and ru_mid under each dump's
+  language (and under `auto` on a Multilingual carrier) with the half-silenced clip under the bar, and after the block the
+  CPU kq lane's ru_short rows within `ZAP_KQ_ROWS_SLACK` of the pinned q8 lane's distance from the carrier widened to f32
+  (`zap_kq_rows_held`) and the device kq lane's rows no further from it than the CPU kq lane's, with its words
+  (`zap_kq_twin_held`), the f16 carrier's exact rows outside both bars.
+- `test_gigaam.das`'s `test_gigaam_v4_corpus_lanes` cell must hold, over the three Russian corpus clips, each GigaAM-v4 CTC
+  carrier's q8 lane hypotheses equal to its exact lane's clip for clip on the box's serving home, and the next clip's exact
+  hypothesis off each one.
 - `test_tts_pocket.das`'s `test_pocket_q8_file` cell must hold the published file's tensor formats against the f16
   file's load-time quants.
 - `test_tts_pocket.das`'s `test_pocket_parity` cell (on the file's pocket-tts-en block) must hold, on the f32 CPU lane

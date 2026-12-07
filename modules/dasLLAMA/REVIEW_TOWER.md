@@ -41,8 +41,9 @@ counts as not run.**
 run, the category holding its decoder cell) and `test_qwen3v_4b` in
 `tests/test_qwen3v.das` and `test_qwen25v_tower` in `tests/test_qwen25v.das`; the audio gates
 `tests/test_whisper.das`, `tests/test_audio.das`, `tests/test_audio_embedder.das`, `tests/test_vad.das`,
-`test_rnnt_device_twin` in `tests/test_rnnt.das` and `test_gigaam_carriers_e2e_rnnt` and
-`test_gigaam_carrier_rnnt` in `tests/test_gigaam.das`; the TTS seat tests; `test_metal_prefill_kernels`
+`test_rnnt_device_twin` in `tests/test_rnnt.das` and `test_gigaam_carriers_e2e_rnnt`,
+`test_gigaam_carrier_rnnt`, `test_gigaam_zap_device_front`, `test_gigaam_zap_device_encode` and
+`test_gigaam_ml2_device_encode` in `tests/test_gigaam.das`; the TTS seat tests; `test_metal_prefill_kernels`
 in `tests/test_metal_prefill_kernels.das`, the gate of the kernels the tower chains share;
 `tests/test_metal_tts_kernels.das`, the gate of the TTS seats' kernels and profile ledger; and the
 audio-tower run, `tests/test_model_image.das` with the `mtower` arm and no `--family` filter
@@ -57,7 +58,8 @@ with its file untouched.
 and `test_whisper_turbo` in `tests/test_whisper.das`, `test_qwen2audio_carrier`,
 `test_voxtral_carrier`, `test_omni3b_carrier`, `test_ultravox_v0_5_carrier`,
 `test_gemma4a_carrier_e2b`, `test_gemma4a_carrier_e4b`, `test_canary_carrier` and
-`test_qwen3a_carrier` in `tests/test_audio.das`, `test_gigaam_carriers_e2e_rnnt` in
+`test_qwen3a_carrier` in `tests/test_audio.das`, `test_gigaam_carriers_e2e_rnnt`,
+`test_gigaam_zap_device_front`, `test_gigaam_zap_device_encode` and `test_gigaam_ml2_device_encode` in
 `tests/test_gigaam.das`, `test_vad_silero` in `tests/test_vad.das`,
 `tests/test_vulkan_tower_kernels.das`, the TTS kernel gates `tests/test_vulkan_tts_kernels.das`,
 `tests/test_vulkan_tts_conv_kernels.das`, `tests/test_vulkan_tts_source_kernels.das` and
@@ -81,7 +83,8 @@ as not run.**
 function it calls that another file defines runs `test_whisper_vulkan_wdec_lifetime`
 (`tests/test_whisper.das`), `test_rnnt_device_twin` (`tests/test_rnnt.das`),
 `test_parakeet_carrier_v2` and `test_parakeet_carrier_v3` (`tests/test_audio.das`) and
-`test_gigaam_carriers_e2e_rnnt` and `test_gigaam_carrier_rnnt` (`tests/test_gigaam.das`) on a build
+`test_gigaam_carriers_e2e_rnnt`, `test_gigaam_carrier_rnnt`, `test_gigaam_zap_device_encode` and
+`test_gigaam_ml2_device_encode` (`tests/test_gigaam.das`) on a build
 without the Metal module, once for each driver file the change reaches: with `DASLLAMA_CUDA` unset
 for a Vulkan file, and on a build carrying dasCUDA, on a machine with a CUDA device, with
 `DASLLAMA_GPU=1` and `DASLLAMA_CUDA=1` set, for a CUDA file.**

@@ -1033,7 +1033,7 @@ def private ts_cm2_mm(var rl : auto(R); slab : TsSlab; leaf : TsLeaf; xh, y : Ra
     let meta = RailBuf(dev = g_ts_sched.dev, bytes = g_ts_sched.bytes)
     let roles = _::rail_seats(rl, fixed_array(slab.wq[leaf.member], slab.ws[leaf.member], meta, xh, y))
     rl.binds[int(site)] = RailSiteBind(wq = roles[0], ws = roles[1], meta = roles[2], xh = roles[3], xq = roles[3], xs = roles[3], meta_off = 0l, fmt = fmt)
-    _::rail_mm_kq(rl, site, 0l, roles[4], n, dout, rows)
+    _::rail_mm_kq(rl, site, 0l, roles[3], roles[4], n, dout, rows)
     return true
 }
 

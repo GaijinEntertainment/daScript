@@ -56,7 +56,8 @@ Vulkan flavor's bake gathers the Q8_0 seats into the q8 planes at their seat off
 own, and each K-quant member's seats into planes of that member's own in the tier's device layout (`kq_gather_rows_dev`,
 the MoE stack gather's core over raw planes, the staging in disk order), one device-block piece pair a member keyed by its
 format slot (`tower_fc_kq_piece`), in layout order, so a record's block base is its row base in the member's planes; the attach
-uploads each piece as stored, and `kq_seats` keeps the slot, the base and the member pair a record. A GEMM record's site
+uploads each piece as stored - a carrier with no Q8_0 seat carries no q8 planes, and its q8 seats bind stub buffers
+(`vt_upload`) - and `kq_seats` keeps the slot, the base and the member pair a record. A GEMM record's site
 bind carries the format: on a K-quant seat the body binds the site to the member's planes and format before the tile
 (`ARCHITECTURE_GPU_TOWER_RAIL.md#fc-chains`), the chain's tile at the same column decoding the member, and the prefill's K-quant
 cm2 tile - or its KHR twin - decodes the superblocks on the way in, over the f16 feed the cm2 route already converts each

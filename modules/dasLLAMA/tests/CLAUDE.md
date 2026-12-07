@@ -864,7 +864,7 @@ reaping only its own lane's legacy other while another lane's OTHER survives, a 
 image going in any lane, and the rope-scaling override as a lane suffix and an identity element
 that leaves the tag parsing intact, the IQ3_S serve pin's `-lut` / `-grid` on the planar and blob lanes; a tower's exact lane - the whisper, parakeet, gigaam, canary,
 gemma4a, qwen3a and whisper-class tower f32 lanes, the discrete homes' f16 lanes of canary, parakeet, gemma4a, qwen3a and the
-whisper-class tower, the Bergamot students' f32 lane (`bergamot-f32`), the gemma4v, gemma3v,
+whisper-class tower, the GigaAM Zapformer's f16 lane (`gigaam-zap-f16`), the Bergamot students' f32 lane (`bergamot-f32`), the gemma4v, gemma3v,
 gemma4uv, qwen3v and qwen25v towers - keying one identity under every whole CPU backend, while the q8 lane names the backend; the per-format
 plane table's slot claim - a `kq_sb` slot's planes ride the image under the slot's section names
 while a non-sb slot rides no section, its planes being the top-level pair; the split-scale
@@ -1047,7 +1047,8 @@ trimmed, no planar family on the host (`holds_planes`) - while the CPU lane keep
 declines the model.
 
 The kernel coverage census (`test_kernel_coverage.das`, the verdict a run appends as its last child, the verdict code, blind
-lists and pick tables in `_kernel_census.das`; its rows the cells of `_kernel_coverage_cells.das` on the carriers' blocks -
+lists and pick tables in `_kernel_census.das`; its rows the cells of `_kernel_coverage_cells.das` on the carriers' blocks, the Zapformer's row
+(`coverage_tower_gigaam_zap_vulkan`) on the model its device encode cell mints in memory -
 a Vulkan model or routed row on the block's census form (`vk_census_form`: the planes kept on the host, which the row's f32
 sessions read), a codec row on the mirror form asking its codec;
 the verdicts take no arm; the rows' arm is `coverage`, and `coverage-vk` = the vulkan SERVING census - needs a vulkan device + `DASLLAMA_GPU=1` + `DASLLAMA_MODELS_DIR`, MoE rows
@@ -1061,7 +1062,9 @@ that tells the two apart - the int8 columns (`vk_mmq_any`), whose carriers are t
 are the two DeltaNet rows (C60, C61) - a cm2-mode device's mode sweep runs no DeltaNet vehicle in the KHR mode: where the pick does not hold the entry counts no dispatch, where it holds and every
 carrier row ran it counts one, and where it holds and a carrier row did not run (a family filter, a category run, an
 absent file) it skips by name; the
-TTS classes are dispatched by `cov_tower_styletts2` and `cov_tower_pocket` on their carriers, their
+TTS classes are dispatched by `cov_tower_styletts2` and `cov_tower_pocket` on their carriers, the Zapformer's front, gate and
+shifted Swish classes and gigaam's tap-major depthwise conv by `coverage_tower_gigaam_zap_vulkan` on the Multilingual-v2 e2e
+transducer's Vulkan q8 image, their
 kernel cells the `test_vulkan_tts_*` files, and a box without the carriers reads them at zero - a
 warning, never an entry; the Bergamot translation driver's five classes (`nmt_*_cls`) are `VK_CENSUS_NEVER_DISPATCHED`
 entries - the serving census loads no translation model, and its Bergamot row (`cov_tower_bergamot`, ru-en tiny minted in
@@ -1376,7 +1379,7 @@ left at their sentinel, one block's dequant past the half range landing the clam
 512 and under the head gate at 128 at the approx bar (the ungated rows the control).
 The four `test_vulkan_tts_*kernels.das` files, `test_cuda_tts_kernels.das` and `test_metal_tts_kernels.das` run one set of
 case bodies, written once over any home's rig - the Metal file's rig is `_metal_cell.das`'s `MtPlanes`, its stamps the Metal
-rail's (`dasllama_metal_classes_tts`), with the row GEMV's own-layout dots, the rail's zero fill and the home's own dense tile under inputs narrower than a weight row as its own cells (`test_mtl_mm_own_pad`: `dasllama_metal_sites`' `rail_tts_mm` over a Q8_0 leaf in the home's layout, 40 inputs under 64-wide weight rows after a whole-width call left NaN in the tile's scratch rows - the sum over the 40 inputs, every output finite, the sum over the weight rows moved down one the control; `test_mtl_conv_tile_follows_half`: `rail_tts_conv` over a Q4_K leaf in the home's layout on operands off the f16 lattice - the float tile within 1e-4 of the k-ordered sum, the f16-staged tile under the site's half flag within the half tile's bar and outside the float tile's; `test_mtl_tts_prof_ledger`: a TTS shot under the profile ledger's pin against the one-buffer shot, and a weights-epoch bump - a model's discharge, which reaches the home's forget through its registered reload prep - dropping the last report; `test_mtl_tts_widened_counts`: `_tts_widened_cells.das`'s `tts_widened_counts_case`, the home's count of dense dispatches over widened rows (`tts_home_stats(dev).widened`) on a hand-built Pocket frame model no file stocks - a backbone 36 wide and a latent 20 wide, both off the stored members' 32 lattice, two layers, a one-block pointwise head - whose frame part the case bakes (`tts_part_bake`) and serves through the registered prompt and frames seats: a backbone projection held as half floats counts once a layer on the prompt's rows GEMM and once a layer a frame on the frame loop's fused projection over its 3 frames, an input linear of halves once a frame on the row GEMV, the model of floats nothing on either seat (the control); a weights-epoch bump discharges each model, and the cell skips where no GPU device serves the TTS seats) - (`_discrete_tts_cells.das` and its `_conv`, `_pocket` and `_source` companions, in `_discrete_cells.das`'s form): a
+rail's (`dasllama_metal_classes_tts`, and `dasllama_metal_classes_tower` for the tower chains' rows and the rail primitives GigaAM's Zapformer chain runs), with the row GEMV's own-layout dots, the rail's zero fill and the home's own dense tile under inputs narrower than a weight row as its own cells (`test_mtl_mm_own_pad`: `dasllama_metal_sites`' `rail_tts_mm` over a Q8_0 leaf in the home's layout, 40 inputs under 64-wide weight rows after a whole-width call left NaN in the tile's scratch rows - the sum over the 40 inputs, every output finite, the sum over the weight rows moved down one the control; `test_mtl_conv_tile_follows_half`: `rail_tts_conv` over a Q4_K leaf in the home's layout on operands off the f16 lattice - the float tile within 1e-4 of the k-ordered sum, the f16-staged tile under the site's half flag within the half tile's bar and outside the float tile's; `test_mtl_tts_prof_ledger`: a TTS shot under the profile ledger's pin against the one-buffer shot, and a weights-epoch bump - a model's discharge, which reaches the home's forget through its registered reload prep - dropping the last report; `test_mtl_tts_widened_counts`: `_tts_widened_cells.das`'s `tts_widened_counts_case`, the home's count of dense dispatches over widened rows (`tts_home_stats(dev).widened`) on a hand-built Pocket frame model no file stocks - a backbone 36 wide and a latent 20 wide, both off the stored members' 32 lattice, two layers, a one-block pointwise head - whose frame part the case bakes (`tts_part_bake`) and serves through the registered prompt and frames seats: a backbone projection held as half floats counts once a layer on the prompt's rows GEMM and once a layer a frame on the frame loop's fused projection over its 3 frames, an input linear of halves once a frame on the row GEMV, the model of floats nothing on either seat (the control); a weights-epoch bump discharges each model, and the cell skips where no GPU device serves the TTS seats) - (`_discrete_tts_cells.das` and its `_conv`, `_pocket` and `_source` companions, in `_discrete_cells.das`'s form): a
 Vulkan cell and its CUDA twin (`test_cud_*`, a CUDA device with NVRTC, else it skips; a stamp NVRTC refuses reds its cell)
 call the same case, so the paragraphs below describe both homes' cells. `test_vkt_tts_im2col16` has no CUDA twin: it
 drives the Vulkan f16 GEMM's arms. Two CUDA cells have no Vulkan twin and dispatch no kernel: `test_cud_tts_carveout`
@@ -1659,7 +1662,16 @@ through `check_exceeds` and `nmt_pick_moved`) and its attention pair (`test_vkt_
 of 32, 48 and 64 over 300 and 150 keys against `wdec_attn_ref`, the keys scaled twice the control), the attention
 controls scaling the keys (a uniform shift leaves a softmax alone); and the chat projector tails' row
 classes (`test_vkt_tower_tail_rows`: the pair pool against the mean of each row pair, the swapped SwiGLU
-against `swiglu_swapped_rows` with the halves-swapped form as the control). Every compare in the file
+against `swiglu_swapped_rows` with the halves-swapped form as the control); and the Zapformer's stamps on the shared
+bodies (`test_vkt_zap_im2col`: `zap_im2col_case`, the front's two im2col geometries - `ZAP_K1` over one channel, `ZAP_K2`
+over a padded pixel stride whose pad channels hold poison - against `im2col_k3` as halves, the time pad moved the control;
+`test_vkt_zap_dw2d`: `zap_dw2d_case`, the ConvNeXt's causal depthwise conv against `dw_conv3_rows` at `ZAP_K1`, the centered
+conv the control; `test_vkt_gate_span`: `gate_span_case`, the value gate inside one plane, the output gate in place and the
+conv module's gate with its row against `sigmoid_gate_rows`, another gate column or no row the controls;
+`test_vkt_swish_act`: `swish_act_case`, SwishR and SwishL after the bias row and SwishR alone against
+`shifted_swish4_batch`, the other Swish and the SiLU `pa.act` names the controls; `test_vkt_zap_conv_mean`:
+`zap_conv_mean_case`, the conv module's weighted column mean on the device fed to the gate with the row against
+`col_mean_rows`, the unweighted mean the control). Every compare in the file
 carries its own poisoned-element control - a value added to the expected element that must red
 the bar - and every float compare runs through `check_rows`, which logs its measured max difference;
 the attention oracles share `_attn_oracle.das`'s softmax row, `attn_row_scored`, each spelling only
@@ -3281,12 +3293,15 @@ where they write; `test_cud_moe_share` the routed step's sharing count to the di
 slots, one slot on a fresh expert counting one more.
 `test_cuda_tower_front.das`, `test_cuda_tower_blocks.das`, `test_cuda_tower_asr.das` - model-free (a CUDA device with
 NVRTC, else every cell but the closing leak gate, the blocks file's two device-free cells and the front file's three skips; a stamp NVRTC refuses on a box with a device reds its cell): the CUDA
-home's tower stamps (`dasllama_cuda_classes_front`, `_blocks`, `_asr`, and the clamped Q8_0 feed and the `rsqrt` norm stamps of `dasllama_cuda_classes`)
+home's tower stamps (`dasllama_cuda_classes_front`, `_blocks`, `_asr`, and the clamped Q8_0 feed, the shifted Swish and the `rsqrt` norm stamps of `dasllama_cuda_classes`)
 on the case bodies their Vulkan twins' cells in `test_vulkan_tower_kernels.das` run (`_discrete_cells.das`, one body a stamp
 family for both homes, the oracles `_kernel_oracles.das`, `_attn_oracle.das`, `_vad_oracle.das`, `_rnnt_oracle.das`, `_ctc_oracle.das`) - the
-front file the audio fronts (the im2cols, the shuffles, the LayerNorm-ReLU rows, the spectrum, the mel laws, canary's
-normalization, gigaam's frames, the depthwise 2D convs, each with the lanes past its run kept at the sentinel), the blocks
-file the Conformer and FastConformer rows, gigaam's f16-tap conv, the chat tails' rows, the rel table, the bias-less and plain
+front file the audio fronts (the im2cols, the Zapformer front's two im2col geometries, the shuffles, the LayerNorm-ReLU rows, the spectrum, the mel laws, canary's
+normalization, gigaam's frames, the depthwise 2D convs and the Zapformer ConvNeXt's causal one, each with the lanes past its run kept at the sentinel - `test_cud_zap_im2col`,
+`test_cud_zap_dw2d` on `zap_im2col_case` and `zap_dw2d_case`), the blocks
+file the Conformer and FastConformer rows, gigaam's f16-tap conv, the Zapformer's strided gates, shifted Swish and conv module mean
+row (`test_cud_gate_span`, `test_cud_swish_act`, `test_cud_zap_conv_mean` on `gate_span_case`, `swish_act_case` and
+`zap_conv_mean_case`), the chat tails' rows, the rel table, the bias-less and plain
 seams, the norm stamps that compile `rsqrt` where their Vulkan siblings compile `1 / sqrt` (`test_cud_tower_rms`,
 `test_cud_tower_post_add`, `test_cud_tower_post_add_rms`, `test_cud_tower_ln16`, `test_cud_tower_post_add_ln16`:
 `CuTowerRms`, `CuTowerPostAdd`, `CuTowerPostAddRms`, `CuTowerLn16`, `CuTowerPostAddLn16` on the shared bodies of
@@ -4377,7 +4392,9 @@ by `rnnt_bake`, the net reading them as its planes, `dev_only` set) - `test_rnnt
 to the scalar reference, model-free - on the build's seat
 against the reference, a clip of no frames, the knob off keeping a CPU net on the CPU loop, each other decline (a shape past
 the staged rows, a device fault, the round budget, a failed command buffer on Metal or a failed allocation on Vulkan)
-refusing the GPU-flavored net with its reason counted, and two sessions sharing one model's device weights. Its kernel references and fixture are `_rnnt_oracle.das`'s, at two shapes (`rc_shapes`: one off every lattice,
+refusing the GPU-flavored net with its reason counted, and two sessions sharing one model's device weights; on the Vulkan
+seat `test_rnnt_device_symbol_cap_planes` decodes one net under a larger symbol cap on fewer frames and holds the per-clip
+planes rebuilt for it (`rnnt_seat_plane_builds`). Its kernel references and fixture are `_rnnt_oracle.das`'s, at two shapes (`rc_shapes`: one off every lattice,
 one on them) run by `test_metal_rnnt_kernels` and `test_vkt_rnnt`; the pick's cases include a frame of NaN and one of -inf
 token logits, which must name token 0.
 `test_gigaam.das` - stocked suite (area audio): GigaAM v3 against the upstream package's per-stage dumps - the
@@ -4414,14 +4431,84 @@ control);
 `test_gigaam_tower_mm_needs_the_sums` (model-free) `tower_mm`'s form without the Q8_K sums refusing a kq-lane model;
 `test_gigaam_corpus_eval` the corpus harness (`../harness/asr_corpus_eval.das`, spawned with the image rail off) over a
 FLEURS-layout split up to `--limit`, translating where `--nmt` names a student, and refusing a lane it has no name for;
+`test_gigaam_v4_corpus_lanes` the same harness over the three Russian corpus clips on the v4 e2e CTC carrier, the q8 lane's
+hypotheses the exact lane's clip for clip - a driver-against-itself compare on the home the load picks - (the next clip's words the control);
 `test_gigaam_seat_index` (model-free) the ten
-block GEMMs' virtual offsets mapping to their seats in layout order; the pick's kernel cell is the prefill
+block GEMMs' virtual offsets mapping to their seats in layout order; GigaAM-v4's Zapformer carriers (`test_gigaam_v4_e2e_rnnt`,
+`test_gigaam_v4_e2e_ctc`: each f16 carrier's `f16` form stage by stage
+against the `v4_e2e_<kind>` dumps on jfk - an odd frame count, the fold's zero half - ru_short and ru_mid
+(`zap_reference_cell`), the transcripts the oracle's - the exact lane's letter for letter, the q8 lane's word for word, the
+letter yo read as ye, a half-silenced clip the control - and on the e2e transducer the long clip and its seams,
+the facade's arms (the caps `ru` and `en` with the default `auto`, another code refused naming them, a `ru` or `en`
+session's transcript the one with no language and its report the code named, none under `auto`) and the flavor pick and the
+CPU image's serve by home (`zap_cpu_home_cell`, outside the form's home: under the CPU home's ask the pick is the CPU image,
+which transcribes there, the device transducer seat's decodes unmoved; on a box whose GPU tower serves gigaam the pick is that
+home's image - Vulkan, CUDA or Metal - as a v3 meta's, a meta whose first stack's depthwise conv takes an even tap count - a
+shape the chain does not serve - fails the load naming the shape, and a discrete home that is on refuses the CPU image's
+encode naming both homes); the CPU forms' cells run under the CPU home (`with_image_home`), as v3's do;
+GigaAM-Multilingual-v2's carriers (`test_gigaam_ml2_e2e_rnnt`: the same cells under each dump's
+language - English on jfk, Russian on ru_short and ru_mid, `auto` on the `<kind>_auto` dumps the oracle makes with no
+`--language` (jfk and ru_short) - the stage cells adding the language slot and embedding, each FiLM after its
+layer (the layer's rows outside the FiLM's dump the control), the late fusion (the output norm outside the encoded dump the
+control) and the clip under another language outside the encoded dump, the transcripts under `auto` too, the long clip under
+Russian and its seams, and on the f16 carrier the facade's Multilingual arms (`ml_facade_arms`: the caps' codes and default, an
+unknown code refused naming them, an English session's transcript and reported language) and the flavor pick as v4's);
+the K-quant Zapformer carriers (`gigaam-v4-e2e-{rnnt,ctc}-q4_k-local.gguf`: Q4_K, stacks 0 and 2's 384-wide attention
+outputs Q8_0; `gigaam-multilingual-v2-e2e-rnnt-q4_k-mix-local.gguf`: Q4_K and Q6_K, no Q8_0 GEMM - each fetched at its pin or derived
+on the box by `../performance/setup_asr_rig.das --refs`), each a block after its f16 carrier's in the same `[test]`
+(`zap_kq_cells`): the `kq`, `q8+pinned`, `f32+pinned` and, where the gigaam tower's GPU device serves the carrier (`zap_device_why`), `kq@dev` forms' transcripts at
+`Q8_WORD_AGREE` of the oracle's words (a Q4_K weight flips a word the f16 weights do not), the `kq` form's lane name and
+members, the `kq@dev` form's device encode with no tower, kq-lane or decoder decline and every member's tiles counted;
+after the block the CPU kq lane's ru_short rows within `ZAP_KQ_ROWS_SLACK` of the pinned q8 lane's distance from the
+carrier widened to f32 (`zap_kq_rows_held`) and the device kq lane's rows no further from it than the CPU kq lane's, with
+its words (`zap_kq_twin_held`), the f16 carrier's exact rows (`zap_exact_kept`, on its `f16` form) outside both bars; the
+K-quant carriers' GPU images also ride the two device encode cells below at `ZAP_DEV_KQ_BAR` and the image cells (each
+member's quant and scale pieces, the un-pinned load's kq lane);
+`test_gigaam_v4_refusals` each staging refusing the other encoder's carrier, the Zapformer's mint on the gigaam tower's GPU
+home (Vulkan, CUDA or Metal) refusing a CPU staging and a front conv weight no f16 holds, the CPU mint that home's staging, the CPU
+that home's image's encode (the clean held staging's mint the control); `test_gigaam_v4_device_image` (the e2e transducer's q8
+and f16 lanes, the e2e CTC carrier's q8 lane, the e2e transducer's Q4_K carrier's kq lane) and `test_gigaam_ml2_device_image`
+(the mixed K-quant carrier's kq lane) the in-memory mint of the GPU
+home's image - its front slabs the CPU image's convs as halves, their biases and the output norm's ones row (the fnorm slab's
+size checked), its f32 plane the CPU image's less the convs, its encode refused on the CPU; on Vulkan and CUDA its lane's GEMM pieces
+and the mel's twin piece (`zap_discrete_image_pieces`); on Metal its q8 slab every record's Q8_0 rows as 34-byte blocks against the held staging's, a
+region or a bind a record, the mel panel's window and filterbank, an f32 CTC head's piece padded to 64 rows and cut off the
+f32 plane's tail, and no twin piece; and where the home's device stands up (`zap_device_image_file`), the image under the
+home's pick minted to a scratch destination, mapped back with the mint's device block and planes, and removed;
+`test_gigaam_zap_device_front` a v4 and a Multilingual-v2 carrier's front on their image of the gigaam tower's GPU home, Vulkan,
+CUDA or Metal (the encode stopped after the front, `set_gigaam_zap_dev_stop`) off each clip's device mel against the oracle's front
+dump at `ZAP_DEV_FRONT_BAR`, the clip at 1.1x the control (skipped where no GPU device stands up);
+`test_gigaam_zap_device_encode` the v4 e2e heads' carriers on their image of the gigaam tower's GPU home, Vulkan, CUDA or Metal -
+each f16 carrier on the q8 lane and the f16 pin, each Q4_K carrier on the kq lane, minted
+in memory - over jfk, ru_short and ru_mid: every stage stop
+(`ZAP_DEV_STOPS`: the front, each stack's output, the output norm) and the whole encode against the oracle's dumps, an
+external-reference compare,
+(`ZAP_DEV_DUMPS`) at the stage's bar (`zap_dev_bar`: the front's, the f16 and q8 lanes' through the first two stacks, the
+encoder's past them - the CTC encoder's q8 lane held there by the transcript alone) over the rows' scale and each frame's, the whole encode's transcript the oracle's words with the head counted on its device seat off the
+encode's device rows, no tower decline, the controls a bar-held stage's rows in reverse frame order and the encoded rows a
+frame late off the dump (skipped where no GPU
+device stands up); `test_gigaam_ml2_device_encode` the same cell over the Multilingual-v2 e2e transducer's
+carriers (the f16 carrier's q8 lane and f16 pin, the K-quant carrier's kq lane) under each
+dump's language - English on jfk, Russian on
+ru_short and ru_mid, `auto` on the `<kind>_auto` sets - its stages (`zap_dev_stages`) adding each FiLM (a `film` stop
+naming the FiLM) and the late fusion's input and hidden rows, the Multilingual bars (`ZAP_DEV_ML_*`), and the language
+rows' uploads (`zap_device_lang_uploads`: one a slot change, none for a second encode on the same language, its rows equal
+bit for bit, the Russian rows off the English ones), and on the e2e carrier's q8 lane the Vulkan census row C71
+(`coverage_tower_gigaam_zap_vulkan`: jfk encoded and decoded);
+`test_gigaam_ml2_refusals` the Zapformer staging over copies of the Multilingual K-quant carrier refusing an F16
+language tensor and an unknown default language by name, an unchanged copy staging, and over edited copies
+(`gguf_edited_copy`: `ML_CUTS`, a late fusion weight renamed away, a one-axis embedding table, a late fusion weight of the
+wrong shape) the staging and the facade's unpinned load each naming the cause; `test_gigaam_v4_image` the exact lane's
+image minted to a scratch destination, tagged `gigaam-zap-f16`, loaded back through `load_asr_model` with its planes the
+in-memory mint's, and `test_gigaam_ml2_image` the Multilingual K-quant carrier's kq lane the same (`gigaam-zap-kq`, its
+K-quant planes and seats, its language record and codes, jfk under English); the pick's kernel cell is the prefill
 file's `test_metal_ctc_pick_kernel` (`_ctc_oracle.das`'s cases against the CPU row loop: three row widths, a tie, a row of
 NaN picking class 0, a poisoned bias the control), the Vulkan one `test_vkt_ctc_pick`. The CTC legs the device cells
 share (`ctc_leg`, `ctc_cpu_leg`, `ctc_hard_flips`, `CTC_PLOG_BAR`) live in `_ctc_oracle.das`. The cells skip
 without their carrier, the oracle dumps (`asr_oracle/gigaam/` under `models_dir()`) or the corpus clips; the facade, `.dlim` and CTC-head
-cells also when interpreted, the carrier's own `.dlim` cell also with the image rail off (`DASLLAMA_IMAGE=0`); the side-file arm
-without the Qwen3-ASR-0.6B mmproj and decoder.
+cells also when interpreted, the carrier's own `.dlim` cell also with the image rail off (`DASLLAMA_IMAGE=0`); the Zapformer's
+device cells also when interpreted, where the gigaam tower has no GPU home on the build (`test_gigaam_v4_refusals`' mint arm
+among them) and where no GPU device stands up; the side-file arm without the Qwen3-ASR-0.6B mmproj and decoder.
 `test_interpreter.das` - examples suite (area examples, on demand): the interpreter example
 (`examples/dasLLAMA/interpreter`). Its listen's pure side (`turn.das`) directly - the utterance's window, its cap and its
 idle rule, the turn ledger - then the smoke cell: the example spawned under `--smoke` with a Russian clip standing in for the
@@ -4555,8 +4642,8 @@ off, the device chain with the conv front and every block on the driver (encodes
 the CPU rows' scale with the CPU's transcript, a x3 mel outside the bar as
 the control, and the q8 lane's one `quant_mode` decline with no encode and its mel seat's -1; the kq lane (`ga_metal_kq_legs`, `ga_metal_kq_twin`) on
 the Q4_K carrier and, on `ru_short`, the mixed-member carrier - the Metal image's encode, every block and the mel on the
-device with no `quant_mode` decline, a K-quant mul_mm stamp counted, the ids the CPU kq chain's but where both picks hold
-under half the token mass (every pick's mass finite), the poisoned carrier's ids apart from the CPU's at a firm pick the
+device with no `quant_mode` decline, a K-quant mul_mm stamp counted, the ids the CPU kq chain's but at a near tie - the two picks'
+token masses within 0.05 of each other and their sum no more than 0.05 past 1 (every pick's mass finite), the poisoned carrier's ids apart from the CPU's at a firm pick the
 control, the rows within the twin bar of the exact chain; on `ru_short` the seats' side
 arms - the mel seat declining on the knob, a clip under one window and a scratch past the device's largest buffer
 (`set_metal_take_max_probe_`) with no mel counted, the encode off a CPU mel (`gigaam_encode`) on the device within
@@ -5060,6 +5147,9 @@ writing no store and removing the cell file, where the asked home's own row is a
 `grow_resize` geometric reuse and its re-added tail reading zero, `ensure_length` grow-only with
 the grown tail zeroed, `overwrite_resize` grow-only no-init) fed directly, including grows past
 the `max_unreserved_size` guard that must not panic.
+`uncategorized__dasllama_internal_fast_math_persistent_heap_stack_524288.das` - model-free, `options fast_math` (the shipped
+programs' option): `test_zap_rope_fill_fast_math` the Zapformer's rotary tables of (qd 64, 300 positions, base 10000)
+bit for bit the fill's without fast math, the program linking under `-jit`.
 `uncategorized__dasllama_internal_persistent_heap_stack_524288.das` - model-free: the prefix cache's context file
 (`test_prefix_context_file`, over `_kv_prefix_cells.das`'s cells on a synthetic Config: a dense context saved off one
 pool and restored into a pool of another page size, a recurrent request's two checkpoints with their state, a file cut

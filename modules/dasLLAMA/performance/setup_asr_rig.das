@@ -20,7 +20,8 @@ require math
 //             SLR12) — fetched, converted to 16 kHz mono wav. Parakeet-v3 scope only.
 //   --refs    reference engines: whisper.cpp (whisper-cli + parakeet-cli) at the pinned commit,
 //             the mtmd reference at the pinned commit + patches/mtmd-timing.patch, CPU-only build,
-//             CrispASR at the pinned commit (a Metal build and a CPU-only build) + the GigaAM q8_0,
+//             CrispASR at the pinned commit (a Metal build and a CPU-only build) + the GigaAM carriers its
+//             quantizer derives (a companion's `crisp`),
 //             the Bergamot translation reference: Mozilla's marian-decoder at the pinned commit +
 //             benchmarks/nmt/patches (followup_general.md row 258 moves it to a translate rig).
 //   --venvs   the reference python environments from requirements-<name>.txt (reference_venvs).
@@ -439,7 +440,7 @@ def private setup_marian() : bool {
 
 //! CrispASR (the GigaAM reference): the pinned checkout with its ggml submodule, built twice - `build/`
 //! with Metal on Apple boxes (the gpu leg) and `build-cpu/` with Metal OFF (the CPU leg) - then
-//! the q8_0 sibling of the GigaAM f16 carrier through its own quantize tool.
+//! the GigaAM carriers a companion's `crisp` derives through its own quantize tool.
 [arch(at="../ARCHITECTURE_MEASUREMENT_AUDIO.md#asr-cpu-references")]
 def private setup_crispasr() : bool {
     let croot = crispasr_root()
@@ -470,14 +471,13 @@ struct private CrispSibling {
     args : string
 }
 
-//! The catalog's CrispASR-derived companions (`CRISPASR_Q8_RECIPE`, `GIGAAM_KQ_MIX_RECIPE`), each beside its spec's das-side
-//! carrier, with its quantize arguments.
+//! The catalog's CrispASR-derived companions (`ProvEntry.crisp`), each beside the f16 GGUF its derive reads, with its quantize
+//! arguments.
 def private crispasr_siblings() : array<CrispSibling> {
     var out : array<CrispSibling>
     for (spec in asr_catalog()) {
-        out |> push_from([for (c in spec.companions);
-            CrispSibling(dir = spec.root, src = spec.das_model, dst = c.name, args = c.recipe == CRISPASR_Q8_RECIPE ? "q8_0" : GIGAAM_KQ_MIX_ARGS);
-            where c.recipe == CRISPASR_Q8_RECIPE || c.recipe == GIGAAM_KQ_MIX_RECIPE])
+        out |> push_from([for (c in spec.companions); CrispSibling(dir = spec.root, src = c.crisp.source, dst = c.name, args = c.crisp.args);
+            where !empty(c.crisp.args)])
     }
     return <- out
 }

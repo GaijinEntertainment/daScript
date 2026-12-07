@@ -74,6 +74,10 @@ GigaAM's row runs the three FLEURS ru clips; `corpus/ru_fleurs.json` carries the
 `ru_long.wav` runs past the family's 25 s whole-clip window, so the das cell encodes it as VAD spans. Its `onnx` reference
 (`gigaam-v3-e2e-rnnt-int8`, `onnx-asr`'s export of the same e2e-RNNT) encodes it in one whole-clip pass. The long-clip pair
 therefore compares two long-form policies as well as two engines.
+The GigaAM v4 and GigaAM-Multilingual-v2 rows run the same three clips, the Multilingual session in Russian, and pair with
+no reference tool: CrispASR at `CRISPASR_COMMIT` dies on a Zapformer carrier, and no `onnx_bench.py` key names one. Its
+`crispasr-quantize`, which reads a GGUF's tensors by name, derives the kq lane's K-quant Zapformer carriers
+(each one's `ProvEntry.crisp`, `performance/model_specs.das`).
 
 GigaAM's two `crispasr` references are CrispASR at `CRISPASR_COMMIT` (`setup_asr_rig --refs` clones it with its ggml
 submodule to `$CRISPASR`, default `../CrispASR`, and builds `build/` with Metal ON and `build-cpu/` with Metal OFF, Accelerate

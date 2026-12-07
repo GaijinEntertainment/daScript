@@ -4,7 +4,8 @@ options _dasllama_internal = true
 
 //! The Metal home's tile sites: the stored-plane and conv tile ladders over explicit planes, which the home's own tower
 //! driver dispatches from its slab blobs and the shared TTS driver's sites (`rail_tts_*` over `MtRail`) from the planes of
-//! the home's device block.
+//! the home's device block; the rail primitives a shared tower chain body calls on `MtRail` over the home's own tiles
+//! (`rail_copy`, `rail_mm16`, `rail_mm_kq`, `rail_fa`).
 module dasllama_metal_sites shared public
 
 require dasllama/dasllama_lint public
@@ -17,6 +18,10 @@ require dasllama/dasllama_layout   // kq_scale_d_tail: a split scale plane's bin
 require dasllama/dasllama_metal_kernels public
 require dasllama/dasllama_gpu_rail   // TtsConvSite, RailBuf
 require dasllama/dasllama_metal_classes_tts public   // the rail, and the shared stamps a site runs beside its tile
+require dasllama/dasllama_metal_classes_tower   // tower_widen16_cls: the f16 GEMM's widened rows
+require dasllama/dasllama_metal_prefill   // the half tensor GEMM, the q8 and kq tiles, the attention trio
+require dasllama/dasllama_gpu_kernels_discrete   // FaArgs, rq_wgs
+require dasllama/dasllama_tower   // NO_CLAMP
 
 //! Where a stored leaf sits on the device: its quant plane and the byte its first block starts at (the halves' own plane; a
 //! Q8_0 plane's 34-byte blocks, scales inside), and a K-quant member's scale plane with its scale rows' byte and - a split
@@ -303,4 +308,117 @@ def rail_tts_lstm_q8(var rl : MtRail; g, wq, y : RailBuf; qoff, t, hidden : int6
     var bq = rail_mtl_buf(wq)
     enc_st2_lstm_q8(rl.enc, rail_mtl_buf(g), rail_mtl_buf(y), bq, uint64(qoff), ka, bq, 4l * hidden)
     return true
+}
+
+//! the dispatch `blk` records with `a` and `b` seated at the rail's first two roles (handed to `blk`), the chain's own seats at
+//! those roles put back after: a site's own rows beside the chain's planes
+def private mtl_with_seats2(var rl : MtRail; a, b : RailBuf; blk : block<(roles : TowerBuf[2]) : void>) {
+    let keep0 = rl.bufs[0]
+    let keep1 = rl.bufs[1]
+    let roles = rail_seats(rl, fixed_array(a, b))
+    invoke(blk, roles)
+    rl.bufs[0] = keep0
+    rl.bufs[1] = keep1
+}
+
+//! `bytes` of plane `src` from byte `src_off` into plane `dst` at byte `dst_off`, a row copy in the order of the rail's dispatches
+[arch(at = "../ARCHITECTURE_GPU_TOWER_RAIL.md#rail-primitives")]
+def rail_copy(var rl : MtRail; src : TowerBuf; src_off : int64; dst : TowerBuf; dst_off, bytes : int64) {
+    if (src_off % 4l != 0l || dst_off % 4l != 0l || bytes % 4l != 0l || !ensure_tts_pk_rows_cls()) {
+        panic("dasLLAMA metal rail: a plane copy of {bytes} bytes from {src_off} to {dst_off} off the float lattice, or its row stamp did not compile")
+    }
+    let n = bytes / 4l
+    var pc = GkPkRowsArgs(rows = 1u, width = uint(n), ss = uint(n), sc = uint(src_off / 4l), sr0 = 0u, ds = uint(n), dc = uint(dst_off / 4l), dr0 = 0u)
+    enc_tts_pk_rows_cls(rl, fixed_array(src, dst), pc, n)
+}
+
+//! the f16 GEMM y [rows x dout] (rows `ystride` apart; 0: `dout`) = x [rows x n] halves . w [dout x n] halves at element `woff`:
+//! the half tensor GEMM under `rl.hmm`, else x widened to f32 and the stored-halves tile; the tiles' lattices (rows on 32, dout
+//! on 64) land in the rail's own rows where the call's are off them, compacted into y after
+[arch(at = "../ARCHITECTURE_GPU_TOWER_RAIL.md#rail-primitives")]
+def rail_mm16(var rl : MtRail; w, x, y : TowerBuf; n, dout, rows, woff : int64; ystride : int64 = 0l) {
+    let mp = round_up(rows, 32l)
+    let dp = round_up(dout, 64l)
+    let ys = ystride > 0l ? ystride : dout
+    let yb = rl.bufs[int(y)]
+    let direct = dp == dout && ys == dout && yb.off == 0l && yb.bytes >= mp * dout * 4l
+    let land = direct ? yb : mtl_rail_tmp(mp * dp * 4l, 1)
+    var u_k = mtl_rail_u32(uint(n))
+    var u_n = mtl_rail_u32(uint(dp))
+    let wb = rl.bufs[int(w)]
+    let xb = rl.bufs[int(x)]
+    if (xb.off != 0l || xb.bytes < mp * n * 2l) {
+        panic("dasLLAMA metal rail: the f16 GEMM's rows hold under its {mp} tile rows of {n} halves")
+    }
+    if (rl.hmm) {
+        pf_enc_hmm(rl.enc, rail_mtl_buf(wb), rail_mtl_buf(xb), rail_mtl_buf(land), uint64(land.off), u_k, u_n, mp, dp, dp, n,
+            uint64(wb.off + woff * 2l))
+    } else {
+        if (!ensure_tower_widen16_cls()) {
+            panic("dasLLAMA metal rail: the f16 rows' widening stamp did not compile on this device")
+        }
+        let xw = mtl_rail_tmp(mp * n * 4l, 0)
+        var pw = GkClampArgs(nelem = uint(rows * n), lo = -NO_CLAMP, hi = NO_CLAMP, scale = 1.0)
+        mtl_with_seats2(rl, xw, xb) $(roles) {
+            enc_tower_widen16_cls(rl, roles, pw, rq_wgs(false, rows * n))
+        }
+        enc_st2_f16_exact_mm(rl.enc, rail_mtl_buf(wb), uint64(wb.off + woff * 2l), rail_mtl_buf(xw), rail_mtl_buf(land), uint64(land.off), u_k, u_n, mp, dp)
+    }
+    if (!direct) {
+        var pc = GkPkRowsArgs(rows = uint(rows), width = uint(dout), ss = uint(dp), sc = 0u, sr0 = 0u, ds = uint(ys), dc = 0u, dr0 = 0u)
+        mtl_with_seats2(rl, land, yb) $(roles) {
+            enc_tts_pk_rows_cls(rl, roles, pc, rows * dout)
+        }
+    }
+}
+
+//! the q8 / kq lanes' GEMM y [rows x dout] = x [rows x n] . record `rid`'s weights (`rl.recs`): a Q8_0 record's 34-byte blocks
+//! on the q8 tile, a K-quant record's superblocks on its format's tile, over the f32 rows `x` - and the site's f16 feed as their
+//! half twin where the tile reads one; rows padded to 32 land in y, which holds them
+[arch(at = "../ARCHITECTURE_GPU_TOWER_RAIL.md#rail-sites")]
+def rail_mm_kq(var rl : MtRail; site : RailSite; rid : int64; x, y : TowerBuf; n, dout, rows : int64) {
+    let mp = round_up(rows, 32l)
+    let yb = rl.bufs[int(y)]
+    let xb = rl.bufs[int(x)]
+    if (rid < 0l || rid >= long_length(rl.recs) || dout % 64l != 0l || n % 32l != 0l || xb.off != 0l || yb.off != 0l || yb.bytes < mp * dout * 4l
+            || xb.bytes < mp * n * 4l) {
+        panic("dasLLAMA metal rail: GEMM record {rid} of {long_length(rl.recs)} at [{rows} x {n}] -> {dout} is off the q8 tiles' lattice or its planes")
+    }
+    let r = rl.recs[rid]
+    let hb = rl.bufs[int(rail_bind(rl, site).xh)]
+    var bxh = pf_q8_mm_half() ? rail_mtl_buf(hb) : null
+    var u_k = mtl_rail_u32(uint(n))
+    var u_n = mtl_rail_u32(uint(dout))
+    if (r.fmt == KqFmt.q8) {
+        pf_enc_q8_mm(rl.enc, rail_mtl_buf(r.wq), r.qoff, rail_mtl_buf(xb), bxh, rail_mtl_buf(yb), u_k, u_n, mp, dout, n)
+    } elif (kq_fmt_gpu_supported(r.fmt)) {
+        pf_enc_kq_mm(rl.enc, r.fmt, int64(r.qoff), (buf = rail_mtl_buf(r.wq), qoff = r.qoff), (buf = rail_mtl_buf(r.ws), soff = r.soff, doff = r.doff),
+            rail_mtl_buf(xb), bxh, rail_mtl_buf(yb), u_k, u_n, mp, dout, n)
+    } else {
+        panic("dasLLAMA metal rail: GEMM record {rid} holds {r.fmt}, a format no Metal tile serves")
+    }
+}
+
+//! the bidirectional attention of `nheads` heads of `hsp` over the f32 panels q, k, v ([rows][heads x hsp], `pc.rows` of them)
+//! into `o`: the scores into `rl.fa_att`, their rows' statistics into `rl.fa_stat`, the weighted rows (the prefill trio)
+[arch(at = "../ARCHITECTURE_GPU_TOWER_RAIL.md#rail-primitives")]
+def rail_fa(var rl : MtRail; hsp : int64; q, k, v, o : TowerBuf; var pc : FaArgs; nheads : int64) { // nolint:LINT014 - every home takes the shared body's attention args by var
+    let rows = int64(pc.rows)
+    let mp = round_up(rows, 32l)
+    let nk64 = round_up(rows, 64l)
+    let att = rl.fa_att
+    let stat = rl.fa_stat
+    let qb = rl.bufs[int(q)]
+    let kb = rl.bufs[int(k)]
+    let vb = rl.bufs[int(v)]
+    let ob = rl.bufs[int(o)]
+    if (kb.off != 0l || vb.off != 0l || ob.off != 0l || att.off != 0l || stat.off != 0l || att.bytes < nheads * mp * nk64 * 2l
+            || stat.bytes < nheads * mp * 8l || !pf_ga_ready()) {
+        panic("dasLLAMA metal rail: the attention over {rows} rows of {nheads} heads has no score or statistics plane of its size, or its trio did not compile")
+    }
+    var ka = AttnArgs(qd = pc.qd, kv_dim = pc.kvd, head_size = uint(hsp), kv_mul = 1u, npos = pc.rows, np32 = uint(nk64), scale = pc.scale,
+        qoff = 0u, qrows = uint(mp), window = 0u, softcap = 0.0, hass = 0u, uend = pc.rows)
+    enc_qk_mm(rl.enc, rail_mtl_buf(qb), rail_mtl_buf(kb), rail_mtl_buf(att), ka, mp, nk64, nheads, null, uint64(qb.off))
+    enc_rowstat(rl.enc, rail_mtl_buf(att), ka, rail_mtl_buf(stat), null, rows, nheads)
+    enc_av_mm(rl.enc, rail_mtl_buf(att), rail_mtl_buf(vb), rail_mtl_buf(ob), ka, rail_mtl_buf(stat), mp, nheads, hsp)
 }

@@ -17,7 +17,8 @@ require ?vulkan dasllama/dasllama_vulkan_asr_dec   // vulkan_asr_dec_install_of:
 require dasllama/dasllama_cuda_tower_whisper   // the whisper class's seats on this home
 require dasllama/dasllama_cuda_asr_dec   // the whisper decoder's seats on this home
 require dasllama/dasllama_cuda_tower_g4a   // gemma4a's, qwen3a's own, the VAD's seats and the device mel on this home
-require dasllama/dasllama_cuda_tower_fc   // canary's, parakeet's and GigaAM's seats on this home
+require dasllama/dasllama_cuda_tower_fc   // canary's, parakeet's and GigaAM v3's seats on this home
+require dasllama/dasllama_cuda_tower_zap   // GigaAM's install and its Zapformer seat on this home
 require dasllama/dasllama_cuda_asr_dec_fc   // the transducer's and GigaAM's CTC head's seats on this home
 
 //! the home whose seats serve each audio family under the CUDA ask: `cuda` for every family on the rail
@@ -47,7 +48,10 @@ def private cuda_tower_install_audio_family(fam : TowerAudioFamily) {
         cuda_qwen3a_install()
     } elif (fam == TowerAudioFamily.vad) {
         cuda_vad_install()
-    } elif (fam == TowerAudioFamily.canary || fam == TowerAudioFamily.parakeet || fam == TowerAudioFamily.gigaam || fam == TowerAudioFamily.transducer) {
+    } elif (fam == TowerAudioFamily.gigaam) {
+        cuda_tower_install_gigaam()
+        cuda_asr_dec_install_fc(fam)
+    } elif (fam == TowerAudioFamily.canary || fam == TowerAudioFamily.parakeet || fam == TowerAudioFamily.transducer) {
         cuda_tower_install_fc(fam)
         cuda_asr_dec_install_fc(fam)
     } else {

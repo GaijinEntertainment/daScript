@@ -113,6 +113,26 @@ class CuTowerSwigluSwapped : GkGatedRows {
     }
 }
 
+//! the Zapformer's value and output gates: value rows times the sigmoid of gate rows over two strided planes (`GkGatedSpan`)
+[cuda_dispatch(name = "tower_gate_span_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class CuTowerGateSpan : GkGatedSpan {
+    [cuda_kernel(local_size_x = 256, name = "tower_gate_span_cls_cuda")]
+    def run {
+        gated_span_body()
+    }
+}
+
+//! the Zapformer conv module's gate: the column-mean row added to each value row ahead of the sigmoid gate (`GkGatedSpan`)
+[cuda_dispatch(name = "tower_gate_span_row_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class CuTowerGateSpanRow : GkGatedSpan {
+    override ROW = true
+
+    [cuda_kernel(local_size_x = 256, name = "tower_gate_span_row_cls_cuda")]
+    def run {
+        gated_span_body()
+    }
+}
+
 //! the chat projector tails' pair pool (`GkPoolRows`)
 [cuda_dispatch(name = "tower_pool_rows_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
 class CuTowerPoolRows : GkPoolRows {

@@ -7,6 +7,8 @@ require daslib/strings_boost   // count: the knob's lines a child printed
 require dasllama/dasllama_whisper
 require dasllama/dasllama_parakeet
 require dasllama/dasllama_gigaam
+require dasllama/dasllama_gigaam_zap   // GigaamZap, ZapLang, zap_lang_why, zap_check: the Zapformer's record and its refusals
+require dasllama/dasllama_tower_chains_zap   // tower_zap_flavor_shape: the GPU chain's shape gate
 require dasllama/dasllama_canary
 require daslib/defer
 require dasllama/dasllama_gemma4a
@@ -138,6 +140,196 @@ def test_gigaam_check_lang(t : T?) {
             gigaam_check_lang(m, "en")
         }
         t |> success(find(why, "transcribes Russian (ru)") >= 0, "'en' refused: {why}")
+    }
+}
+
+//! a GigaAM-Multilingual model's language record alone: `codes` at slots 1 on, 32 slots, the default at `default_slot`
+def private ml_model(codes : array<string>; default_slot : int64) : GigaamModel {
+    var m = GigaamModel()
+    m.lang_codes := codes
+    m.zap.lang = ZapLang(n_slot = 32l, dim = 128l, default_slot = default_slot)
+    return <- m
+}
+
+[test(description = "On a GigaAM-Multilingual model the caps list its codes with its default language (auto at slot 0, else the code), gigaam_check_lang takes \"\", auto and its codes and refuses another code naming them, and gigaam_session_lang asks a code's slot, auto's 0 and -1 (the default) for \"\"; a v3 model keeps Russian and asks no slot")]
+def test_gigaam_multilingual_lang(t : T?) {
+    t |> run("the caps and the default language") @(t : T?) {
+        var inscope m <- ml_model(["ru", "en", "kk"], 0l)
+        var inscope c <- gigaam_asr_caps(m)
+        t |> equal(join(c.languages, ","), "ru,en,kk", "the carrier's codes in its order")
+        t |> equal(asr_default_lang(c), "auto", "a default at slot 0 is auto")
+        var inscope e <- ml_model(["ru", "en", "kk"], 2l)
+        var inscope ce <- gigaam_asr_caps(e)
+        t |> equal(ce.default_lang, "en", "a default at slot 2 is the second code")
+        var inscope v3 = GigaamModel()
+        var inscope cv <- gigaam_asr_caps(v3)
+        t |> equal(join(cv.languages, ","), "ru", "a v3 model: Russian (the control)")
+    }
+    t |> run("the session's language and its slot") @(t : T?) {
+        var inscope m <- ml_model(["ru", "en", "kk"], 0l)
+        for (lang, slot in ["en", "kk", "auto", ""], [2l, 3l, 0l, -1l]) {
+            var st = GigaamState()
+            let taken = panic_text() ${
+                gigaam_session_lang(m, st, lang)
+            }
+            t |> equal(taken, "", "'{lang}' taken")
+            t |> equal(st.zap.lang_ask, slot, "'{lang}' asks slot {slot}")
+        }
+        let why = panic_text() ${
+            gigaam_check_lang(m, "xx")
+        }
+        t |> success(find(why, "'xx' is not one of") >= 0 && find(why, "ru, en, kk") >= 0, "an unknown code refused naming the codes: {why}")
+        var inscope v3 = GigaamModel()
+        var st = GigaamState()
+        gigaam_session_lang(v3, st, "ru")
+        t |> equal(st.zap.lang_ask, -1l, "a v3 model asks no slot (the control)")
+    }
+}
+
+//! a GigaAM-v4 model's encoder record alone: a Zapformer of three stacks with no language conditioning
+def private v4_model() : GigaamModel {
+    var m = GigaamModel()
+    m.zap.n_stack = 3l
+    return <- m
+}
+
+[test(description = "On a GigaAM-v4 model - a Zapformer with no language conditioning - the caps list ru and en with the default auto, gigaam_check_lang takes ru, en, \"\" and auto and refuses another code naming ru and en, and gigaam_session_lang asks no slot and keeps the code named for the report, \"\" for auto; a v3 model refuses en (the control)")]
+def test_gigaam_v4_lang(t : T?) {
+    t |> run("the caps, the codes taken and the refusal") @(t : T?) {
+        var inscope m <- v4_model()
+        var inscope c <- gigaam_asr_caps(m)
+        t |> equal(join(c.languages, ","), "ru,en", "v4 transcribes Russian and English")
+        t |> equal(c.default_lang, "auto", "its default is auto")
+        for (lang, named in ["ru", "en", "", "auto"], ["ru", "en", "", ""]) {
+            var st = GigaamState()
+            let taken = panic_text() ${
+                gigaam_session_lang(m, st, lang)
+            }
+            t |> equal(taken, "", "'{lang}' taken")
+            t |> equal(st.zap.lang_ask, -1l, "'{lang}' asks no slot: the model takes no language input")
+            t |> equal(st.zap.lang_named, named, "'{lang}' keeps '{named}' for the report")
+        }
+        let why = panic_text() ${
+            gigaam_check_lang(m, "de")
+        }
+        t |> success(find(why, "'de' is not one of") >= 0 && find(why, "ru, en, or auto") >= 0, "an unknown code refused naming ru and en: {why}")
+        var inscope v3 = GigaamModel()
+        let en = panic_text() ${
+            gigaam_check_lang(v3, "en")
+        }
+        t |> success(find(en, "transcribes Russian (ru)") >= 0, "a v3 model refuses en (the control): {en}")
+    }
+}
+
+[test(description = "zap_lang_slot maps auto to 0, code i to i + 1 and an unnamed code to -1, and zap_lang_why refuses no codes, as many codes as slots, an unknown default and a FiLM weight count the encoder does not read, each by its own clause, and passes a served record")]
+def test_zap_lang_why(t : T?) {
+    t |> run("the slots and the refusals") @(t : T?) {
+        let codes <- ["ru", "en"]
+        t |> equal(zap_lang_slot(codes, "auto"), 0l)
+        t |> equal(zap_lang_slot(codes, "en"), 2l)
+        t |> equal(zap_lang_slot(codes, "xx"), -1l)
+        let good = ZapLang(n_slot = 32l, dim = 128l, default_slot = 0l, n_film = 6l)
+        t |> equal(zap_lang_why(good, 21l, 6l), "", "a served record (the control)")
+        t |> success(find(zap_lang_why(good, 0l, 6l), "0 language codes for 32") >= 0, "no codes")
+        t |> success(find(zap_lang_why(good, 32l, 6l), "32 language codes for 32") >= 0, "as many codes as slots")
+        var bad = good
+        bad.default_slot = -1l
+        t |> success(find(zap_lang_why(bad, 21l, 6l), "the default language") >= 0, "an unknown default")
+        t |> success(find(zap_lang_why(good, 21l, 7l), "names 7 FiLM weights and the encoder reads 6") >= 0, "a FiLM the encoder does not read")
+    }
+}
+
+//! a one-stack Zapformer record every check serves: 64 wide, one 64-wide head, no conv module, 64 mel bins into fronts of 4, 4 and 32 channels
+def private zap_served_record() : GigaamZap {
+    var z = GigaamZap(n_stack = 1l, d_model = 64l, n_mel = 64l, ch1 = 4l, ch2 = 4l, ch3 = 32l)
+    z.stacks[0] = ZapStack(dim = 64l, n_layer = 1l, n_head = 1l, qd = 64l, vd = 64l, ds = 1l, ff = 64l)
+    return z
+}
+
+//! `zap_check` over the served record as `edit` leaves it refuses naming `want`
+def private zap_check_refuses(t : T?; want : string; edit : block<(var z : GigaamZap) : void>) {
+    var z = zap_served_record()
+    invoke(edit, z)
+    let why = panic_text() ${
+        zap_check(z)
+    }
+    t |> success(find(why, want) >= 0, "'{want}': {why}")
+}
+
+[test(description = "zap_check takes a one-stack record and refuses, each by its own clause, an output width off the Q8_0 block, a downsampling other than 1 or 2, query and value heads that differ, an odd query head, a stack width off the block, a stack with no layer and an even conv kernel")]
+def test_zap_check_clauses(t : T?) {
+    t |> run("each clause refuses its own record") @(t : T?) {
+        let served = panic_text() ${
+            zap_check(zap_served_record())
+        }
+        t |> equal(served, "", "the served record (the control)")
+        zap_check_refuses(t, "d_model 48 is not a multiple of 32") $(var z) {
+            z.d_model = 48l
+        }
+        zap_check_refuses(t, "downsampling 3 - the fold serves 1 and 2") $(var z) {
+            z.stacks[0].ds = 3l
+        }
+        zap_check_refuses(t, "query head 64 and value head 32 differ") $(var z) {
+            z.stacks[0].vd = 32l
+        }
+        zap_check_refuses(t, "query head 63 is not even") $(var z) {
+            z.stacks[0].qd = 63l
+            z.stacks[0].vd = 63l
+        }
+        zap_check_refuses(t, "dim 48, ff 64 or heads x value head 64 is not a multiple of 32") $(var z) {
+            z.stacks[0].dim = 48l
+        }
+        zap_check_refuses(t, "0 layers of 1 heads") $(var z) {
+            z.stacks[0].n_layer = 0l
+        }
+        zap_check_refuses(t, "conv kernel 4 is even") $(var z) {
+            z.stacks[0].conv_k = 4l
+        }
+    }
+}
+
+//! the GPU chain's shape gate over the served record as `edit` leaves it fails the load naming `want`
+def private zap_shape_unserved(t : T?; want : string; edit : block<(var z : GigaamZap) : void>) {
+    var z = zap_served_record()
+    invoke(edit, z)
+    var taken = false
+    let why = panic_text() ${
+        taken = tower_zap_flavor_shape(TowerDev.vulkan, z)
+    }
+    t |> success(!taken && find(why, "does not serve the carrier's shape") >= 0 && find(why, want) >= 0, "'{want}': {why}")
+}
+
+[test(description = "The GPU chain's shape gate (tower_zap_flavor_shape) takes a one-stack record and a meta that carries no encoder record, and fails the load naming what the chain does not serve: no stack, an output width off 64, front channels off their lattices, late fusion rows off 32, head widths that differ, a downsampling of 3, an even tap count and a stack width off 64")]
+def test_zap_shape_gate(t : T?) {
+    t |> run("each unserved shape fails the load by name") @(t : T?) {
+        t |> success(tower_zap_flavor_shape(TowerDev.vulkan, zap_served_record()), "the served record (the control)")
+        t |> success(tower_zap_flavor_shape(TowerDev.vulkan, GigaamZap(n_stack = 1l)), "a meta with no encoder record asks nothing")
+        zap_shape_unserved(t, "it names no stack") $(var z) {
+            z.n_stack = 0l
+        }
+        zap_shape_unserved(t, "its output width 96 is no multiple of 64") $(var z) {
+            z.d_model = 96l
+        }
+        zap_shape_unserved(t, "its front convs' channels (4, 4, 48) over 64 mel bins") $(var z) {
+            z.ch3 = 48l
+        }
+        zap_shape_unserved(t, "its late fusion reads rows 74 wide into 64 hidden ones") $(var z) {
+            z.lang.n_slot = 2l
+            z.lang.dim = 10l
+            z.lang.hidden = 64l
+        }
+        zap_shape_unserved(t, "stack 0's heads are 64 wide for q and k and 32 for v") $(var z) {
+            z.stacks[0].vd = 32l
+        }
+        zap_shape_unserved(t, "stack 0 downsamples by 3") $(var z) {
+            z.stacks[0].ds = 3l
+        }
+        zap_shape_unserved(t, "stack 0's depthwise conv takes 4 taps") $(var z) {
+            z.stacks[0].conv_k = 4l
+        }
+        zap_shape_unserved(t, "stack 0 is 96 wide with an FF of 64 and an attention of 64") $(var z) {
+            z.stacks[0].dim = 96l
+        }
     }
 }
 

@@ -62,13 +62,38 @@ def tower_qwen3v_rec(rl : auto(R); t : Qwen3vTower; npos, rid : int64) : TowerSc
     return TowerSchedRec(wblk0 = recs[g].woff / kq_elems(KqFmt.q8), rows = _::rail_site_rows(rl, site, npos), groups = _::rail_site_groups(rl, site, width, npos))
 }
 
-//! q / k / v at their offsets in `sstride`-wide rows restrided onto `hsp` heads with their bias rows, the flash tile, the rows back compact (`xh` under `att16`, else `att`)
-def tower_attn_padded(var rl : auto(R); q, k, v : TowerBuf; sstride, npos, nheads, hs, hsp, q_b, k_b, v_b, q_off, k_off, v_off : int64; att16 : bool) {
+//! k or v rows `src` restrided by `pc` onto the padded panel `dst` - halves, f32 under `kv32` - its bias row at `bias_off` added
+//! where that is no `TOWER_NO_BIAS`
+def private tower_attn_pad_kv(var rl : auto(R); src, dst : TowerBuf; bias_off : int64; kv32 : bool; var pc : GkRestrideArgs; wg_pad : int64) {
+    let biased = bias_off >= 0l
+    if (biased) {
+        pc.boff = uint(bias_off - rl.norms_base)
+    }
+    if (kv32 && biased) {
+        _::enc_tower_hpad_b_cls(rl, fixed_array(src, dst, TowerBuf.norms), pc, wg_pad)
+    } elif (kv32) {
+        _::enc_tower_hpad_cls(rl, fixed_array(src, dst), pc, wg_pad)
+    } elif (biased) {
+        _::enc_tower_hpad16_b_cls(rl, fixed_array(src, dst, TowerBuf.norms), pc, wg_pad)
+    } else {
+        _::enc_tower_hpad16_cls(rl, fixed_array(src, dst), pc, wg_pad)
+    }
+    _::rail_pt(rl, RailProfRole.hpad)
+}
+
+//! q / k at their offsets in `sstride`-wide rows and v at its offset in `v_stride`-wide ones restrided onto `hsp` heads with their
+//! bias rows - k and v as halves, as f32 on a rail whose attention reads f32 (`rail_fa_kv32`) - the flash tile, the rows back
+//! compact (`xh` under `att16`, else `att`)
+def tower_attn_padded(var rl : auto(R); q, k, v : TowerBuf; sstride, npos, nheads, hs, hsp, q_b, k_b, v_b, q_off, k_off, v_off, v_stride : int64;
+                      att16 : bool) {
     let dq = nheads * hs
     let dp = nheads * hsp
     let npos_pad = tower_cap_rows(npos)
     let wg_pad = (npos_pad * dp + 255l) / 256l
     let mulmm = _::rail_mulmm(rl)
+    let kv32 = _::rail_fa_kv32(rl)
+    let kp = kv32 ? TowerBuf.kp : TowerBuf.kp16
+    let vp = kv32 ? TowerBuf.vp : TowerBuf.vp16
     if (mulmm) {
         rail_bias_pass(rl, q, dq, npos, q_b)
         rail_bias_pass(rl, k, dq, npos, k_b)
@@ -83,23 +108,12 @@ def tower_attn_padded(var rl : auto(R); q, k, v : TowerBuf; sstride, npos, nhead
     }
     _::rail_pt(rl, RailProfRole.hpad)
     pc_rs.soff = uint(k_off)
-    if (!mulmm && k_b >= 0l) {
-        pc_rs.boff = uint(k_b - rl.norms_base)
-        _::enc_tower_hpad16_b_cls(rl, fixed_array(k, TowerBuf.kp16, TowerBuf.norms), pc_rs, wg_pad)
-    } else {
-        _::enc_tower_hpad16_cls(rl, fixed_array(k, TowerBuf.kp16), pc_rs, wg_pad)
-    }
-    _::rail_pt(rl, RailProfRole.hpad)
+    tower_attn_pad_kv(rl, k, kp, !mulmm ? k_b : TOWER_NO_BIAS, kv32, pc_rs, wg_pad)
     pc_rs.soff = uint(v_off)
-    if (!mulmm && v_b >= 0l) {
-        pc_rs.boff = uint(v_b - rl.norms_base)
-        _::enc_tower_hpad16_b_cls(rl, fixed_array(v, TowerBuf.vp16, TowerBuf.norms), pc_rs, wg_pad)
-    } else {
-        _::enc_tower_hpad16_cls(rl, fixed_array(v, TowerBuf.vp16), pc_rs, wg_pad)
-    }
-    _::rail_pt(rl, RailProfRole.hpad)
+    pc_rs.sstride = uint(v_stride)
+    tower_attn_pad_kv(rl, v, vp, !mulmm ? v_b : TOWER_NO_BIAS, kv32, pc_rs, wg_pad)
     var pc_fa = FaArgs(rows = uint(npos), w0 = 0u, qd = uint(dp), kvd = uint(dp), kv_mul = 1u, kvbase = 0u, scale = 1.0 / sqrt(float(hs)), window = 0u, sinkoff = 0u)
-    _::rail_fa(rl, hsp, TowerBuf.qp, TowerBuf.kp16, TowerBuf.vp16, TowerBuf.attp, pc_fa, nheads)
+    _::rail_fa(rl, hsp, TowerBuf.qp, kp, vp, TowerBuf.attp, pc_fa, nheads)
     _::rail_pt(rl, RailProfRole.fa)
     var pc_un = GkRestrideArgs(rows = uint(npos), rows_pad = uint(npos_pad), nheads = uint(nheads), hs = uint(hs), hsp = uint(hsp), sstride = uint(dq), soff = 0u)
     let wg_unpad = (npos * dp + 255l) / 256l
@@ -145,7 +159,7 @@ def tower_ln_chain(var rl : auto(R); offs : array<LayerOffs>; k_bias : bool; fc1
         rail_lane_mm(rl, RailSite.d, rb + LN_GEMM_V, TowerBuf.xb, TowerBuf.v, d, d, npos, o.v_w)
         _::rail_pt(rl, RailProfRole.gemm_v)
         _::rail_join(rl) if (qkv_fork)
-        tower_attn_padded(rl, TowerBuf.q, TowerBuf.k, TowerBuf.v, d, npos, nheads, hs, hsp, o.q_b, k_bias ? o.k_b : TOWER_NO_BIAS, o.v_b, 0l, 0l, 0l, f16)
+        tower_attn_padded(rl, TowerBuf.q, TowerBuf.k, TowerBuf.v, d, npos, nheads, hs, hsp, o.q_b, k_bias ? o.k_b : TOWER_NO_BIAS, o.v_b, 0l, 0l, 0l, d, f16)
         rail_rq_feed(rl, TowerBuf.att, nd)
         rail_lane_mm(rl, RailSite.d, rb + LN_GEMM_O, TowerBuf.att, TowerBuf.yo, d, d, npos, o.o_w)
         _::rail_pt(rl, RailProfRole.gemm_o)
@@ -259,7 +273,7 @@ def tower_mm_clamped32(var rl : auto(R); c : Clamp; copy, bf16 : bool; xin : Tow
 //! the q8 lane's clamped site: the input bounds on the way into the feed, the q8 tile over record `rid` at `site`, the output bounds under `out_cl`
 def tower_mm_clamped_q8(var rl : auto(R); c : Clamp; xin : TowerBuf; nin : int64; site : RailSite; rid, n, dout, rows : int64; y : TowerBuf; out_cl : bool) {
     rail_site_feed(rl, site, xin, nin, clamp_lo(c, true), clamp_hi(c, true))
-    _::rail_mm_kq(rl, site, rid, y, n, dout, rows)
+    _::rail_mm_kq(rl, site, rid, xin, y, n, dout, rows)
     tower_clamp_out(rl, c, out_cl, y, rows, dout)
 }
 
@@ -438,7 +452,7 @@ def tower_qwen3v_chain(var rl : auto(R); t : Qwen3vTower; w, hsp, npos : int64; 
         _::enc_tower_rope_tab_cls(rl, fixed_array(TowerBuf.qkv, TowerBuf.cos, TowerBuf.sin), pc_rope, wg_rope)
         pc_rope.col = uint(d)
         _::enc_tower_rope_tab_cls(rl, fixed_array(TowerBuf.qkv, TowerBuf.cos, TowerBuf.sin), pc_rope, wg_rope)
-        tower_attn_padded(rl, TowerBuf.qkv, TowerBuf.qkv, TowerBuf.qkv, 3l * d, npos, nh, hs, hsp, TOWER_NO_BIAS, TOWER_NO_BIAS, TOWER_NO_BIAS, 0l, d, 2l * d, f16)
+        tower_attn_padded(rl, TowerBuf.qkv, TowerBuf.qkv, TowerBuf.qkv, 3l * d, npos, nh, hs, hsp, TOWER_NO_BIAS, TOWER_NO_BIAS, TOWER_NO_BIAS, 0l, d, 2l * d, 3l * d, f16)
         rail_rq_feed(rl, TowerBuf.att, nd)
         rail_lane_mm(rl, RailSite.d, rb + QWEN3V_GEMM_O, TowerBuf.att, TowerBuf.yo, d, d, npos, o.w[QWEN3V_GEMM_O])
         var pc_post = gk_add_ln_args(uint(d), uint(npos), t.eps, uint(o.out_b - nb), true, uint(o.ln2_w - nb), uint(o.ln2_b - nb))
@@ -515,7 +529,7 @@ def tower_qwen25v_chain(var rl : auto(R); t : Qwen25vTower; w, hsp, npos, nwin :
         _::enc_tower_rope_tab_cls(rl, fixed_array(TowerBuf.q, TowerBuf.cos, TowerBuf.sin), pc_rope, wg_rope)
         _::enc_tower_rope_tab_cls(rl, fixed_array(TowerBuf.k, TowerBuf.cos, TowerBuf.sin), pc_rope, wg_rope)
         if (qwen25v_layer_full(t, l)) {
-            tower_attn_padded(rl, TowerBuf.q, TowerBuf.k, TowerBuf.v, d, npos, nh, hs, hsp, TOWER_NO_BIAS, TOWER_NO_BIAS, TOWER_NO_BIAS, 0l, 0l, 0l, false)
+            tower_attn_padded(rl, TowerBuf.q, TowerBuf.k, TowerBuf.v, d, npos, nh, hs, hsp, TOWER_NO_BIAS, TOWER_NO_BIAS, TOWER_NO_BIAS, 0l, 0l, 0l, d, false)
         } else {
             _::enc_tower_win_attn_cls(rl, fixed_array(TowerBuf.q, TowerBuf.k, TowerBuf.v, TowerBuf.att, TowerBuf.win_table), pc_win, nwin * nh)
         }

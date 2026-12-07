@@ -259,13 +259,13 @@ def asr_dec_whisper_cross_kv(var rl : auto(R); w : WhisperModel; g : WdecGeom; h
     for (l in range64(g.nl)) {
         let lo = dec_layer_offsets(w, l)
         pc16.dst_off = uint(l * d * ta)
-        _::rail_mm_kq(rl, RailSite.cross, 2l * l, TowerBuf.enc_proj, d, d, ta)
+        _::rail_mm_kq(rl, RailSite.cross, 2l * l, TowerBuf.rows_out, TowerBuf.enc_proj, d, d, ta)
         _::rail_pt(rl, RailProfRole.gemm_k)
         pc16.boff = 0u
         pc16.bias_on = 0u
         _::enc_tower_wdec_kv16_cls(rl, fixed_array(TowerBuf.enc_proj, TowerBuf.kxr, TowerBuf.norms), pc16, wg_kv)
         _::rail_pt(rl, RailProfRole.kv_store)
-        _::rail_mm_kq(rl, RailSite.cross, 2l * l + 1l, TowerBuf.enc_proj, d, d, ta)
+        _::rail_mm_kq(rl, RailSite.cross, 2l * l + 1l, TowerBuf.rows_out, TowerBuf.enc_proj, d, d, ta)
         _::rail_pt(rl, RailProfRole.gemm_v)
         pc16.boff = uint(lo.cv_b - rl.norms_base)
         pc16.bias_on = 1u

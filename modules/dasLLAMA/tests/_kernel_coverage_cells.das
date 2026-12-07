@@ -306,13 +306,7 @@ def private cov_canvas(side : int64; freq, amp, bias : float) : array<float> {
 }
 
 //! the jfk clip at 16 kHz mono, empty where the corpus lacks it
-def private cov_samples : array<float> {
-    var samples : array<float>
-    static_if (typeinfo builtin_module_exists(das_metal)) {
-        samples <- load_audio_16k_mono(asr_clip("jfk.wav"))
-    }
-    return <- samples
-}
+def private cov_samples : array<float> => <- load_audio_16k_mono(asr_clip("jfk.wav"))
 
 //! the census home of a Metal-only cell: Metal on a das_metal build,
 //! none on any other
@@ -474,6 +468,14 @@ def private parakeet_census(t : T?; var pm : ParakeetModel; home : CovHome) {
 //! transducer decode's four stamps
 def coverage_tower_gigaam_metal(t : T?; what : string; var gm : GigaamModel) {
     coverage_cell(t, what, cov_metal_home(), gm, cov_metal_home(), @@gigaam_census)
+}
+
+//! C71 (Vulkan): a Zapformer carrier's whole encode of jfk off raw samples on its Vulkan image - the device mel, the front's
+//! im2col convs and causal ConvNeXt, the stacks' strided gates and tap-major depthwise conv, a Multilingual carrier's shifted
+//! Swish stamps and language path - and its head's decode; the row rides an own load, so it writes the process's census itself
+def coverage_tower_gigaam_zap_vulkan(t : T?; what : string; var gm : GigaamModel) {
+    coverage_cell(t, what, cov_vk_home(), gm, cov_vk_home(), @@gigaam_census)
+    kernel_census_write()
 }
 
 def private gigaam_census(t : T?; var gm : GigaamModel; home : CovHome) {

@@ -234,19 +234,25 @@ def gpu_tower_tail_encodes(fam : TowerFamily) : int64 {
     }
 }
 
-//! the CTC head's device counters on gigaam's home - heads, handoffs, uploads, declines - zeros off the discrete homes
+//! the CTC head's device counters on gigaam's home - heads, handoffs, uploads, declines - Metal's with das_metal, whose head's
+//! declines count among the tower's (`gpu_tower_counters`); zeros with no device home
 def gpu_ctc_stats() : tuple<heads : int64; handoffs : int64; uploads : int64; declines : int64> {
-    static_if (typeinfo builtin_module_exists(cuda)) {
-        if (tower_family_cuda(TowerFamily.gigaam)) {
-            let c = cuda_ctc_stats()
-            return (heads = c.heads, handoffs = c.handoffs, uploads = c.uploads, declines = c.declines)
-        }
-    }
-    static_if (typeinfo builtin_module_exists(vulkan)) {
-        let s = vulkan_ctc_stats()
-        return (heads = s.heads, handoffs = s.handoffs, uploads = s.uploads, declines = s.declines)
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        let m = metal_tower_ga_ctc_stats()
+        return (heads = m.heads, handoffs = m.handoffs, uploads = m.uploads, declines = 0l)
     } else {
-        return (heads = 0l, handoffs = 0l, uploads = 0l, declines = 0l)
+        static_if (typeinfo builtin_module_exists(cuda)) {
+            if (tower_family_cuda(TowerFamily.gigaam)) {
+                let c = cuda_ctc_stats()
+                return (heads = c.heads, handoffs = c.handoffs, uploads = c.uploads, declines = c.declines)
+            }
+        }
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            let s = vulkan_ctc_stats()
+            return (heads = s.heads, handoffs = s.handoffs, uploads = s.uploads, declines = s.declines)
+        } else {
+            return (heads = 0l, handoffs = 0l, uploads = 0l, declines = 0l)
+        }
     }
 }
 
