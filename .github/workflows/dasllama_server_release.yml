@@ -190,6 +190,8 @@ jobs:
           test -f "$APP/control.html"
           test -f "$APP/tray.ico"
           test -f "$APP/watchdog.json"
+          # the Silero VAD weights sit where the engine looks under the executable's folder
+          test -f "$APP/modules/dasLLAMA/models/silero_vad.bin"
           # the notices ride in every bundle: the daslang license, and the engine's and a shipped
           # module's third-party terms as the samples (the .das_package lists the full set)
           test -f "$APP/licenses/LICENSE"
@@ -223,6 +225,9 @@ jobs:
           done
           cat smoke_stats.json
           grep -q '"setup":true' smoke_stats.json
+          # the engine finds the VAD weights the bundle carries: a /vad post with no clip is refused
+          # for the missing clip (400), where missing weights would answer 501
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST -F probe=1 http://127.0.0.1:18099/vad)" = 400
           curl -sf -X POST http://127.0.0.1:18099/shutdown
           wait "$SERVER_PID"
           tail -5 smoke_server.log

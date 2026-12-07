@@ -50,6 +50,8 @@ def release() {
     release_include_from("modules/dasLLAMA/LICENSE.VLLM", "licenses/VLLM.LICENSE")
     release_include_from("modules/dasLLAMA/LICENSE.MLX", "licenses/MLX.LICENSE")
     release_include_from("modules/dasLLAMA/LICENSE.SILERO", "licenses/SILERO.LICENSE")
+    // the Silero VAD weights a long GigaAM clip splits at and the /vad preview reads, at the path `vad_model_path` looks under the executable's folder
+    release_include_from("modules/dasLLAMA/models/silero_vad.bin", "modules/dasLLAMA/models/silero_vad.bin")
     release_include_from("modules/dasLLAMA/LICENSE.APACHE-2.0", "licenses/APACHE-2.0.LICENSE")
     release_include_from("modules/dasLLAMA/LICENSE.STYLETTS2", "licenses/STYLETTS2.LICENSE")
     release_include_from("modules/dasLLAMA/LICENSE.POCKET_TTS", "licenses/POCKET_TTS.LICENSE")
