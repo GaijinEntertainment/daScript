@@ -11,6 +11,7 @@ require run   // spec_files_of: the runner census's text read of the table
 require ../../../utils/common/verified_download.das   // verified_download: the rail fetch_models downloads through
 require daslib/fio
 require ../../../tests/dasHV/_dashv_test_common.das   // with_test_server: the hub stand-in a failed fetch reads
+require ../../../utils/common/tests/_gzip_fixture.das   // gzip_stored: the .gz a gzipped row's fetch unpacks
 
 // The shape invariants of the model-set table (../performance/model_specs.das, re-exported by
 // profile_common — the one source of truth behind llm_catalog / official_catalog /
@@ -498,6 +499,68 @@ def test_run_words(t : T?) {
     t |> equal(join(run_words("--only=' a'b"), "|"), "--only= ab", "a quoted span inside a word joins it")
     t |> equal(join(run_words("--x ''"), "|"), "--x|", "an empty quoted span is an empty word")
     t |> equal(length(run_words(" \t ")), 0, "blanks alone are no word")
+}
+
+//! the hub stand-in of the gzipped fetch's cell: every path answers HTTP 416, as a hub answers a range past a file's end
+class FetchWholeServer : HvWebServer {
+    def override onInit {
+        ANY("*") <| @ [unused_argument(req)] (var req : HttpRequest?; var resp : HttpResponse?) : http_status {
+            return resp |> JSON("\{\"error\":\"range\"}", http_status.RANGE_NOT_SATISFIABLE)
+        }
+    }
+}
+
+[test(description = "A row whose url serves its file gzipped - the url ends in .gz, the file's name does not: every Bergamot row and vocabulary - downloads into `<file>.partial.gz` and lands unpacked: a whole .gz partial met again, the hub answering HTTP 416, unpacks into place at the row's bytes and sha256 with its sidecar; each end of the gzipped rail says what failed, and an HTTP status speaks only for a transfer that stopped short", timeout = 1200)]
+def test_fetch_gzipped_rows(t : T?) {
+    t |> run("a .gz url for a file not named .gz is gzipped, every Bergamot row's among them") @(t : T?) {
+        t |> success(gzipped_source(ProvEntry(name = "m/x.bin", url = "https://h/x.bin.gz")), "a .gz url, a .bin file")
+        t |> success(!gzipped_source(ProvEntry(name = "x.tar.gz", url = "https://h/x.tar.gz")), "a .gz file named .gz downloads as it is")
+        t |> success(!gzipped_source(ProvEntry(name = "x.bin", url = "https://h/x.bin")), "a plain url")
+        var inscope entries <- models_provenance()
+        var bergamot = 0
+        for (e in entries) {
+            if (e.recipe == BERGAMOT_RECIPE) {
+                bergamot++
+                t |> success(gzipped_source(e), "a Bergamot entry is gzipped: {e.name}")
+            }
+        }
+        t |> equal(bergamot, 10, "the five students and their vocabularies")
+    }
+    t |> run("a whole .gz partial the hub answers HTTP 416 for unpacks into place") @(t : T?) {
+        let dir = path_join(test_temp_dir(), "dasllama_fetch_gz")
+        var why : string
+        rmdir_rec(dir, why)
+        mkdir_rec(dir)
+        let raw <- [for (i in range(3000)); uint8(i * 13 % 251)]
+        let raw_path = path_join(dir, "raw.bin")
+        write_fixture_bytes(raw_path, raw)
+        let sha = file_sha256(raw_path)
+        let final_path = path_join(dir, "student.bin")
+        write_fixture_bytes("{final_path}.partial.gz", gzip_stored(raw))
+        with_test_server(type<FetchWholeServer>) $(base) {
+            var inscope entries <- [ProvEntry(name = "student.bin", root = "llm", url = "{base}/student.bin.gz", bytes = long_length(raw), sha256 = sha)]
+            var inscope companions : table<string; array<string>>
+            t |> equal(fetch_census((text = "student.bin\ttest_x.das\n", rc = 0), "--suite x", entries, companions, dir, 1000, true), 0,
+                "the whole partial lands")
+        }
+        t |> equal(file_sha256(final_path), sha, "at the row's sha256")
+        t |> success(fread("{final_path}.sha") |> starts_with("{sha}\t"), "its sidecar names the unpacked file's sha256")
+        t |> success(!stat("{final_path}.partial.gz").is_valid && !stat("{final_path}.partial").is_valid, "no partial left")
+        rmdir_rec(dir, why)
+    }
+    t |> run("each end of the gzipped rail says what failed; an HTTP status speaks only for a transfer that stopped short") @(t : T?) {
+        let e = ProvEntry(name = "s.bin", root = "llm", url = "https://h/s.bin.gz", bytes = 100l, sha256 = "aa")
+        let no_tool = fetch_failure(e, DownloadOutcome(end = DownloadEnd.no_gunzip))
+        t |> success(find(no_tool, "FAILED s.bin: ") == 0 && find(no_tool, "{gunzip_tool()} is not on the box") > 0, no_tool)
+        let bad = fetch_failure(e, DownloadOutcome(end = DownloadEnd.bad_gzip, have_bytes = 60l, http = 416, unpack_said = "not in gzip format"))
+        t |> success(find(bad, "did not unpack") > 0 && find(bad, "not in gzip format") > 0 && find(bad, "HTTP") < 0, bad)
+        let size = fetch_failure(e, DownloadOutcome(end = DownloadEnd.unpacked_size, have_bytes = 99l, http = 200))
+        t |> success(find(size, "unpacked to 99 bytes, its row pins 100") > 0, size)
+        let sha = fetch_failure(e, DownloadOutcome(end = DownloadEnd.sha_mismatch, have_sha = "ff", http = 416))
+        t |> success(find(sha, "sha256 ff, its row pins aa") > 0, "a whole partial's hash off the pin says the hash, not the 416: {sha}")
+        let short = fetch_failure(e, DownloadOutcome(end = DownloadEnd.incomplete, http = 404))
+        t |> success(find(short, "answered HTTP 404") > 0, "a transfer stopped short names its status: {short}")
+    }
 }
 
 [test(description = "A file no row names that a row's recipe makes with its type swapped - the same stem, the recipe spelling the type - plans as unfetchable, said so and hosted nowhere; another stem or a name with no type has no such row")]

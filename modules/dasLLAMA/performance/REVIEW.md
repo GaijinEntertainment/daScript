@@ -161,7 +161,8 @@ the changed tree** - the serving catalog is a view over these rows, so a row thi
 can fail that test.
 
 **A convert, a bench, or a tune-state write reached from `fetch_models.das --fetch` is a
-defect - `--fetch` downloads only.** Each has its own home: a conversion recipe runs
+defect - `--fetch` downloads only, and unpacking a `gzipped_source` row's `.gz` to its pinned
+`bytes` and `sha256` is the download.** Each has its own home: a conversion recipe runs
 under `--convert`, a timing runs under `gen_bench_records.das` or a
 `../benchmarks/lcpp_bench.das` cell, and a tune sidecar is written under a `--tune` run.
 

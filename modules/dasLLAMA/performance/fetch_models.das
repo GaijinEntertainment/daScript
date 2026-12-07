@@ -177,30 +177,44 @@ def private try_convert(e : ProvEntry; path : string; var canary_done : bool&) {
 }
 
 //! why a download of `e` that ended `got` failed: a refusal to read (HTTP 401 or 403) is a gated file, which a fetch
-//! without a token never gets; "" where it landed. Non-private: the fetch tests (tests/test_model_specs.das) read it
+//! without a token never gets - an HTTP status speaks only for an incomplete transfer; "" where it
+//! landed. Non-private: the fetch tests (tests/test_model_specs.das) read it
 def fetch_failure(e : ProvEntry; got : DownloadOutcome) : string {
     return "" if (got.end == DownloadEnd.done)
-    if (got.http == 401 || got.http == 403) {
+    let incomplete = got.end == DownloadEnd.incomplete
+    if (incomplete && (got.http == 401 || got.http == 403)) {
         return ("NEEDS-ACCESS {e.name}: {e.url} answered HTTP {got.http} - a gated file, and this tool fetches without"
             + " a token: the file comes onto the box by hand, or its row moves to a source anyone can read")
     }
-    return "FAILED {e.name}: {e.url} answered HTTP {got.http}" if (got.http >= 400)
+    return "FAILED {e.name}: {e.url} answered HTTP {got.http}" if (incomplete && got.http >= 400)
     return "FAILED {e.name}: curl is not on the box" if (got.end == DownloadEnd.no_curl)
-    return "FAILED {e.name}: {got.have_bytes} of {e.bytes} bytes arrived - a rerun resumes the partial file" if (got.end == DownloadEnd.incomplete)
+    return "FAILED {e.name}: {got.have_bytes} of {e.bytes} bytes arrived - a rerun resumes the partial file" if (incomplete)
     if (got.end == DownloadEnd.sha_mismatch) {
         return "FAILED {e.name}: sha256 {got.have_sha}, its row pins {e.sha256} - the partial file is removed; find the recorded repo and revision, never waive"
     }
+    return "FAILED {e.name}: {e.url} serves the file gzipped and {gunzip_tool()} is not on the box to unpack it - nothing was downloaded" if (got.end == DownloadEnd.no_gunzip)
+    return "FAILED {e.name}: the .gz from {e.url} did not unpack ({got.unpack_said}) - truncated or corrupt; it is removed, and a rerun downloads it whole" if (got.end == DownloadEnd.bad_gzip)
+    return "FAILED {e.name}: the .gz from {e.url} unpacked to {got.have_bytes} bytes, its row pins {e.bytes} - removed; find the recorded run, never waive" if (got.end == DownloadEnd.unpacked_size)
     return "FAILED {e.name}: verified, and the partial file could not be renamed into place"
 }
 
-//! `e` downloaded to `path` through `<path>.partial`, accepted at its row's bytes and sha256 alone, a `.sha` sidecar
-//! beside it; a partial file holding an HTTP error's body is removed. The failure line, "" where it landed
+//! `e` downloaded to `path` through a partial file beside it - `<path>.partial`, or `<path>.partial.gz` unpacked before the
+//! check for a row whose url serves the file gzipped (`gzipped_source`) -, accepted at its row's bytes and sha256 alone, a
+//! `.sha` sidecar beside it; a partial file holding an HTTP error's body is removed. The failure line, "" where it landed
 def private fetch_one(e : ProvEntry; path : string) : string {
     to_log(LOG_INFO, "fetch_models: START {e.name} ({e.bytes / 1000000l} MB)\n")
     mkdir_rec(dir_name(path))
-    let partial = "{path}.partial"
-    let got = verified_download(e.url, partial, path, "{path}.sha", e.sha256, e.bytes) $ {
-        to_log(LOG_INFO, "fetch_models: VERIFY {e.name}\n")
+    let gz = gzipped_source(e)
+    let partial = gz ? "{path}.partial.gz" : "{path}.partial"
+    var got : DownloadOutcome
+    if (gz) {
+        got = verified_gz_download(e.url, partial, path, "{path}.sha", e.sha256, e.bytes) $ {
+            to_log(LOG_INFO, "fetch_models: VERIFY {e.name}\n")
+        }
+    } else {
+        got = verified_download(e.url, partial, path, "{path}.sha", e.sha256, e.bytes) $ {
+            to_log(LOG_INFO, "fetch_models: VERIFY {e.name}\n")
+        }
     }
     if (got.http >= 400) {
         remove(partial)
