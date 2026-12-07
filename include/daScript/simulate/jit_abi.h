@@ -167,23 +167,40 @@ struct ImplWrapCall<true,wrap,RetT(*)(Args...),fn> {                            
     static_assert(((!JitConstRefByValue<Args>::value || (is_lvalue_reference_v<Args> && is_const_v<remove_reference_t<Args>>)) && ...),
             "JitConstRefByValue can be implemented only for const T&!");
     static void static_call (remove_cv_t<RetT> * result, JitSideT_t<Args>... args ) {
-        typedef RetT (* FuncType)(typename WrapArgType<Args>::type...);
-        // deliberate fn-pointer type-erasure: round-trip through a generic fn pointer
-        auto fnPtr = reinterpret_cast<FuncType>(reinterpret_cast<void(*)()>(fn));
-        new (result) RetT (fnPtr(args...));
+        new (result) RetT (fn(static_cast<typename WrapArgType<Args>::type>(args)...));
     };
     static void * get_builtin_address() { return (void *) &static_call; }
     static const char * get_builtin_link_name() { return linker_name_of<&static_call>(); }
+};
+
+// a result wrapper derived from the result only adds conversions, so it views the result;
+// any other wrapper (a class to its integer handle) is a value conversion
+template <typename RetT, typename WrapT, bool view = is_class<RetT>::value && is_base_of<RetT, WrapT>::value>
+struct WrapRetValue {
+    static_assert(sizeof(WrapT) == sizeof(RetT), "a result wrapper must not add state");
+    static const WrapT & to ( const RetT & res ) { return static_cast<const WrapT &>(res); }
+};
+template <typename RetT, typename WrapT>
+struct WrapRetValue<RetT, WrapT, false> {
+    static WrapT to ( const RetT & res ) { return static_cast<WrapT>(res); }
+};
+// no wrapper: the temporary goes on as is, its conversion to the jit side can be non-const (smart_ptr)
+template <typename RetT>
+struct WrapRetValue<RetT, RetT, true> {
+    static RetT && to ( RetT && res ) { return static_cast<RetT &&>(res); }
 };
 
 template <typename RetT, typename ...Args, RetT(*fn)(Args...)>
 struct ImplWrapCall<false,true,RetT(*)(Args...),fn> {   // no cmres, wrap
     DAS_SUPPRESS_UB
     static typename ResolvedWrapType<RetT>::rettype static_call (JitSideT_t<Args>... args ) {
-        typedef typename WrapRetType<RetT>::type (* FuncType)(typename WrapArgType<Args>::type...);
-        // deliberate fn-pointer type-erasure: round-trip through a generic fn pointer
-        auto fnPtr = reinterpret_cast<FuncType>(reinterpret_cast<void(*)()>(fn));
-        return static_cast<typename ResolvedWrapType<RetT>::rettype>(fnPtr(args...));   // note explicit cast
+        // fn is called with its own signature: a class and its wrapper can pass in different registers
+        if constexpr ( is_void<RetT>::value ) {
+            fn(static_cast<typename WrapArgType<Args>::type>(args)...);
+        } else {
+            return static_cast<typename ResolvedWrapType<RetT>::rettype>(
+                WrapRetValue<RetT, typename WrapRetType<RetT>::type>::to(fn(static_cast<typename WrapArgType<Args>::type>(args)...)));
+        }
     };
     static void * get_builtin_address() { return (void *) &static_call; }
     static const char * get_builtin_link_name() { return linker_name_of<&static_call>(); }
