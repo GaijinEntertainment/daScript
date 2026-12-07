@@ -43,6 +43,42 @@ class UArith {
     }
 }
 
+// the 64-bit integer scalars: the widening and narrowing casts, the
+// wrapping product, a literal past int64's range, the signed twin
+class WideArith {
+    @ssbo @binding = 0 a : array<uint>
+    @ssbo @binding = 1 m : array<uint64>
+    @ssbo @binding = 2 c : array<uint>
+    @ssbo @binding = 3 d : array<int64>
+
+    [metal_kernel(name="widearith_msl"), marker(no_coverage)]
+    def widearith {
+        let i = gl_GlobalInvocationID.x
+        var mixed = uint64(a[i]) * m[0] ^ uint64(a[i] + 1u) * m[1]
+        mixed ^= (uint64(a[i] + 2u) * m[2]) >> 3ul
+        mixed += 0xfedcba9876543210ul
+        c[i] = uint(mixed % 20000003ul)
+        let s = int64(int(a[i])) - 5000000000l
+        d[i] = s < -4999999990l ? -s : s - 1l
+    }
+}
+
+// ... and their other homes: a @uniform member, threadgroup memory,
+// the most negative literal
+class WideForms {
+    @ssbo @binding = 0 d : array<int64>
+    @uniform @binding = 1 k : uint64
+    @workgroup w : int64[4]
+
+    [metal_kernel(name="wideforms_msl"), marker(no_coverage)]
+    def wideforms {
+        let i = gl_GlobalInvocationID.x
+        w[i & 3u] = int64(k >> 1ul)
+        barrier()
+        d[i] = w[i & 3u] == -9223372036854775807l - 1l ? 0l : w[i & 3u]
+    }
+}
+
 class IArith {
     @ssbo @binding = 0 a : array<int>
     @ssbo @binding = 1 b : array<int>
@@ -1339,6 +1375,25 @@ def public declared_msl_census : table<string> {   // nolint:STYLE038 — one fl
         "op.bnot.u32",
         "op.shl.u32",
         "op.shr.u32",
+        // the 64-bit integers: literals, the casts, the hash's ops
+        "const.int64",
+        "const.int64.min",
+        "const.uint64",
+        "const.uint64.hex",
+        "cvt.i32.i64",
+        "cvt.u32.u64",
+        "cvt.u64.u32",
+        "cvt.u64.i64",
+        "op.eq.i64",
+        "op.mul.u64",
+        "op.mod.u64",
+        "op.bxor.u64",
+        "op.shr.u64",
+        "op.bxor_assign.u64",
+        "op.add_assign.u64",
+        "op.sub.i64",
+        "op.neg.i64",
+        "op.lt.i64",
         // int scalar arithmetic + bitwise
         "op.add.i32",
         "op.sub.i32",
@@ -1633,7 +1688,8 @@ class AtomicHist {
 
 //! Every fixture kernel's census companion, for the census meta-test's union.
 def public all_msl_censuses : array<string> {
-    return <- [mul_ab_msl_census, atomic_hist_msl_census, uarith_msl_census, iarith_msl_census,
+    return <- [mul_ab_msl_census, atomic_hist_msl_census, uarith_msl_census,
+        widearith_msl_census, wideforms_msl_census, iarith_msl_census,
         farith_msl_census,
         vecarith_msl_census, control_msl_census, loops_msl_census, reduce_msl_census, simd_msl_census,
         halfarith_msl_census, latconv_msl_census, packed3_msl_census, sgmat_msl_census,

@@ -86,6 +86,43 @@ def test_uarith_shape(t : T?) {
     }
 }
 
+[test(description = "The 64-bit integer scalars emit as MSL's `ulong` and `long`: the buffer element types, the casts across the 32-bit line, a literal past int64's range in hex and one under it in decimal, and the modulo that narrows back.")]
+def test_widearith_shape(t : T?) {
+    t |> run("widearith: the 64-bit integer spellings") <| @(t : T?) {
+        t |> success(contains(widearith_msl, "device const ulong* m [[buffer(1)]]"),
+            "read-only uint64 buffer")
+        t |> success(contains(widearith_msl, "device long* d [[buffer(3)]]"),
+            "written int64 buffer")
+        t |> success(contains(widearith_msl,
+            "ulong mixed = ((ulong(a[i]) * m[0]) ^ (ulong((a[i] + 1u)) * m[1]));"),
+            "widening cast, 64-bit product, xor")
+        t |> success(contains(widearith_msl, "mixed ^= ((ulong((a[i] + 2u)) * m[2]) >> 3ul);"),
+            "shift by a 64-bit count, compound xor")
+        t |> success(contains(widearith_msl, "mixed += 0xfedcba9876543210ul;"),
+            "a literal past int64's range stays hex")
+        t |> success(contains(widearith_msl, "c[i] = uint((mixed % 20000003ul));"),
+            "modulo by a decimal literal, narrowing cast")
+        t |> success(contains(widearith_msl, "long s = (long(int(a[i])) - 5000000000l);"),
+            "signed widening and a signed literal past 32 bits")
+        t |> success(contains(widearith_msl, "d[i] = ((s < -4999999990l) ? (-s) : (s - 1l));"),
+            "signed compare against a negative literal, negate")
+    }
+}
+
+[test(description = "A uint64 @uniform member emits as a `constant ulong&`, an int64 @workgroup array as a `threadgroup long *` over the shared block, and the most negative int64 as the expression MSL has a literal for.")]
+def test_wideforms_shape(t : T?) {
+    t |> run("wideforms: 64-bit uniform, threadgroup memory, lowest value") <| @(t : T?) {
+        t |> success(contains(wideforms_msl, "constant ulong& k [[buffer(1)]]"),
+            "uint64 @uniform member")
+        t |> success(contains(wideforms_msl, "threadgroup long * w = (threadgroup long *)(shmem);"),
+            "int64 @workgroup array")
+        t |> success(contains(wideforms_msl, "w[(i & 3u)] = long((k >> 1ul));"),
+            "a uint64 shift narrowed to the signed twin")
+        t |> success(contains(wideforms_msl, "(w[(i & 3u)] == (-9223372036854775807l - 1l))"),
+            "the most negative int64 has no literal of its own")
+    }
+}
+
 [test(description = "int arithmetic and unary negate emit the expected MSL and match the golden snapshot.")]
 def test_iarith_shape(t : T?) {
     t |> run("iarith: int arithmetic + unary negate") <| @(t : T?) {
