@@ -143,7 +143,10 @@ reads them, so no sweep loads one), planned with their corpora where a run names
 swapped, hosted nowhere - or a row pinning nothing, each with the test files that name it, and `PLAN` with the bytes and the room.
 A plan short of room is `REFUSED`, by how much; without `--fetch` (or with `--dry-run`) the plan is all. A fetched file
 lands under the models directory at its row's bytes and sha256 through the server's download rail
-(`utils/common/verified_download.das`), its `.sha` sidecar beside it; an HTTP 401 or 403 is `NEEDS-ACCESS` - a gated
+(`utils/common/verified_download.das`), its `.sha` sidecar beside it; a row whose url serves its file gzipped (`gzipped_source`:
+the url ends in `.gz`, the file's name does not - the Bergamot rows) downloads into `<file>.partial.gz` and is checked unpacked
+(`verified_gz_download`: Windows PowerShell's `GZipStream` on Windows, gzip elsewhere; a box without the tool fetches nothing
+and says so); an HTTP 401 or 403 is `NEEDS-ACCESS` - a gated
 file, and the fetch reads no token. The fleet runs the same step on its first pod against the volume's models
 directory before every `run` (`pod_fleet.das -- fetch` alone), its room the volume's quota (`--volume-gb`) less what
 `du` counts, then links the new files into every pod's folder; a fetch that fails or is refused starts no home. Then it sizes each
@@ -4697,11 +4700,16 @@ absent companions once, the bytes, the list read back, each kind's line, the roo
 said so, hosted nowhere), `test_fetch_census_exits` (`--run`'s exits - 2 on a failed census or a plan past the room, 1 on
 a failed fetch - and a partial file holding an HTTP error's body removed, against an in-process server answering 404),
 `test_run_words` (the run's arguments the census spawn takes as argv: spaces and tabs part words, a quoted span is part of its
+word without its quotes, an empty quoted span an empty word), `test_fetch_gzipped_rows` (`gzipped_source` - a `.gz` url for
+a file not named `.gz`, all ten Bergamot entries -, a whole `.gz` partial the in-process hub answers HTTP 416 for unpacked
+into place at the row's bytes and sha256 with its sidecar, no partial left, and each gzipped end's failure line, an HTTP
+status named only for a transfer that stopped short) and
 `test_fetch_download_online` (the smallest pinned huggingface.co file into the test's
 scratch directory at its pin; an offline box skips loudly); the test fixtures (`test_fixtures_pinned`: each pinned at a
 commit, no spec row or provenance entry) and the verify walk (`test_fetch_walk_holds_the_fixtures`: every provenance
-entry and fixture once, none on the board's walk). The download rail's own offline cell is
-`utils/common/tests/uncategorized.das`'s `test_fetch_download_offline` (repo root).
+entry and fixture once, none on the board's walk). The download rail's own offline cells are
+`utils/common/tests/uncategorized.das`'s `test_fetch_download_offline`, `test_gz_download_offline` and
+`test_gz_download_refusals` (repo root).
 `test_parity.das` - stocked suite; model-gated: the frozen parity gates - token for token, or on a
 `prefix_bar` carrier (the gemma-4-26B MoE, `../ARCHITECTURE_MEASUREMENT.md#fixture-prefix-bar`) the
 half-span prefix on every arm, the main arm carrying the loosened bar's control on the same live

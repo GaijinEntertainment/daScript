@@ -30,6 +30,10 @@ struct ProvEntry {
     quantize : QuantizeRecipe   //! a row `fetch_models --convert` mints with llama-quantize; an empty `fmt` = none
 }
 
+//! whether `e`'s url serves its file gzipped: the url ends in `.gz` and the file's own name does not, so its `bytes` and
+//! `sha256` are the unpacked file's (`BERGAMOT_RECIPE`) and a fetch unpacks the `.gz` before it checks them
+def gzipped_source(e : ProvEntry) : bool => ends_with(e.url, ".gz") && !ends_with(e.name, ".gz")
+
 //! A row minted on-box by llama-quantize from a fetched row: the arguments the row's `recipe` text and the mint both read
 //! through ``quantize_commands``, so the two cannot drift
 struct QuantizeRecipe {

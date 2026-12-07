@@ -6,6 +6,7 @@ require ../parallel_workers.das
 require ../cmake_cache.das
 require ../verified_download.das
 require ../disk_room.das
+require _gzip_fixture
 require daslib/fio
 require daslib/strings_boost
 require strings
@@ -89,9 +90,10 @@ def test_run_chunk_workers(t : T?) {
 }
 
 //! a local path as the file:// url curl reads on every platform:
-//! forward slashes, a drive letter after a third slash
+//! forward slashes, a drive letter after a third slash, a space
+//! (a Windows profile folder holds one) and a percent sign escaped
 def private file_url(path : string) : string {
-    let p = replace(path, "\\", "/")
+    let p = replace(replace(replace(path, "\\", "/"), "%", "%25"), " ", "%20")
     return p |> starts_with("/") ? "file://{p}" : "file:///{p}"
 }
 
@@ -141,6 +143,143 @@ def test_fetch_download_offline(t : T?) {
     t |> equal(download_http_status("curl: (6) Could not resolve host"), 0,
         "no status where curl wrote none")
     rmdir_rec(dir, why)
+}
+
+typedef GzFixture = tuple<dir : string; src : string; sha : string; bytes : int64>
+
+//! the gzipped rail's fixture in the test's scratch folder `name`: a
+//! 5000-byte file's .gz as `src.bin.gz`, a whole copy of it as the
+//! partial `again.bin.partial.gz`, the .gz cut inside its trailer as
+//! `cut.bin.gz` and with its magic byte broken as `bad.bin.gz`; the
+//! folder, the source, and the file's sha256 and size
+def private gz_fixture(name : string) : GzFixture {
+    let dir = path_join(test_temp_dir(), name)
+    var why : string
+    rmdir_rec(dir, why)
+    mkdir_rec(dir)
+    let raw <- [for (i in range(5000)); uint8(i * 7 % 251)]
+    let raw_path = path_join(dir, "raw.bin")
+    write_fixture_bytes(raw_path, raw)
+    var packed <- gzip_stored(raw)
+    let src = path_join(dir, "src.bin.gz")
+    write_fixture_bytes(src, packed)
+    write_fixture_bytes(path_join(dir, "again.bin.partial.gz"), packed)
+    write_fixture_bytes(path_join(dir, "cut.bin.gz"),
+        [for (b, i in packed, count()); b; where i < length(packed) - 6])
+    packed[0] = 0u8
+    write_fixture_bytes(path_join(dir, "bad.bin.gz"), packed)
+    return (dir = dir, src = src, sha = file_sha256(raw_path), bytes = long_length(raw))
+}
+
+//! the gzipped rail over the file:// source `<dir>/<name>.bin.gz`,
+//! which does not unpack: `bad_gzip`, the tool's words, and no file
+//! left
+def private bad_gz_case(t : T?; dir, name : string; sha : string; bytes : int64) {
+    let from = path_join(dir, "{name}.bin.gz")
+    let dest = path_join(dir, "{name}.bin")
+    let got = verified_gz_download(file_url(from), "{dest}.partial.gz", dest, "{dest}.sha", sha,
+        bytes) $ {
+        pass
+    }
+    t |> equal(got.end, DownloadEnd.bad_gzip, "the {name} .gz does not unpack")
+    t |> success(!empty(got.unpack_said), "the tool says why: {got.unpack_said}")
+    t |> success(!stat(dest).is_valid && !stat("{dest}.partial.gz").is_valid
+        && !stat("{dest}.partial").is_valid, "nothing left of the {name} one")
+}
+
+[test(description = "The gzipped download rail fetches a file:// .gz and accepts what it unpacks to at the pinned size and sha256 with its sidecar, no .gz and no unpacked partial left; a whole .gz partial met again unpacks; an unpacked size or sha256 off the pin ends by name with every file removed", timeout = 1200)]
+def test_gz_download_offline(t : T?) {
+    let fx = gz_fixture("das_fetch_gz")
+    t |> run("a .gz unpacks into place at the unpacked file's pins") @(t : T?) {
+        let dest = path_join(fx.dir, "got.bin")
+        var verified = 0
+        let got = verified_gz_download(file_url(fx.src), "{dest}.partial.gz", dest, "{dest}.sha",
+            fx.sha, fx.bytes) $ {
+            verified++
+        }
+        t |> equal(got.end, DownloadEnd.done, "the unpacked file lands: {got.unpack_said}")
+        t |> equal(verified, 1, "the verify hook ran once")
+        t |> equal(file_sha256(dest), fx.sha, "at the unpacked file's sha256")
+        t |> success(fread("{dest}.sha") |> starts_with("{fx.sha}\t"),
+            "its sidecar names that sha256")
+        t |> success(!stat("{dest}.partial.gz").is_valid && !stat("{dest}.partial").is_valid,
+            "no .gz and no unpacked partial left")
+    }
+    t |> run("a whole .gz partial met again unpacks") @(t : T?) {
+        let dest = path_join(fx.dir, "again.bin")
+        let got = verified_gz_download(file_url(fx.src), "{dest}.partial.gz", dest, "{dest}.sha",
+            fx.sha, fx.bytes) $ {
+            pass
+        }
+        t |> equal(got.end, DownloadEnd.done, "the whole partial unpacks: {got.unpack_said}")
+        t |> equal(file_sha256(dest), fx.sha, "at the pinned sha256")
+    }
+    t |> run("an unpacked size off the pin ends by name, every file removed") @(t : T?) {
+        let dest = path_join(fx.dir, "long.bin")
+        let got = verified_gz_download(file_url(fx.src), "{dest}.partial.gz", dest, "{dest}.sha",
+            fx.sha, fx.bytes + 1l) $ {
+            pass
+        }
+        t |> equal(got.end, DownloadEnd.unpacked_size, "the size off the pin")
+        t |> equal(got.have_bytes, fx.bytes, "naming what it unpacked to")
+        t |> success(!stat(dest).is_valid && !stat("{dest}.partial.gz").is_valid
+            && !stat("{dest}.partial").is_valid, "nothing left")
+    }
+    t |> run("an unpacked sha256 off the pin ends by name, every file removed") @(t : T?) {
+        let dest = path_join(fx.dir, "off.bin")
+        let got = verified_gz_download(file_url(fx.src), "{dest}.partial.gz", dest, "{dest}.sha",
+            "00{slice(fx.sha, 2)}", fx.bytes) $ {
+            pass
+        }
+        t |> equal(got.end, DownloadEnd.sha_mismatch, "the hash off the pin")
+        t |> equal(got.have_sha, fx.sha, "naming the hash it carries")
+        t |> success(!stat(dest).is_valid && !stat("{dest}.partial.gz").is_valid
+            && !stat("{dest}.partial").is_valid, "nothing left")
+    }
+    var why : string
+    rmdir_rec(fx.dir, why)
+}
+
+[test(description = "The gzipped download rail ends a corrupt or cut .gz by name with the tool's words and every file removed, a source that does not answer as incomplete, and with no unpack tool on the box fetches nothing; curl's transfer of a .gz is whole on a clean exit under no HTTP error, or on HTTP 416", timeout = 1200)]
+def test_gz_download_refusals(t : T?) {
+    let fx = gz_fixture("das_fetch_gz_refusals")
+    t |> run("a corrupt .gz ends by name, every file removed") @(t : T?) {
+        bad_gz_case(t, fx.dir, "bad", fx.sha, fx.bytes)
+    }
+    t |> run("a cut .gz ends by name, every file removed") @(t : T?) {
+        bad_gz_case(t, fx.dir, "cut", fx.sha, fx.bytes)
+    }
+    t |> run("a source that does not answer is incomplete") @(t : T?) {
+        let dest = path_join(fx.dir, "gone.bin")
+        let got = verified_gz_download(file_url(path_join(fx.dir, "no-such.bin.gz")),
+            "{dest}.partial.gz", dest, "{dest}.sha", fx.sha, fx.bytes) $ {
+            pass
+        }
+        t |> equal(got.end, DownloadEnd.incomplete, "nothing whole arrived")
+    }
+    t |> run("with no unpack tool on the box nothing is fetched") @(t : T?) {
+        let dest = path_join(fx.dir, "notool.bin")
+        var got : DownloadOutcome
+        with_env_variables([(name = "PATH", value = "")]) {
+            got = verified_gz_download(file_url(fx.src), "{dest}.partial.gz", dest, "{dest}.sha",
+                fx.sha, fx.bytes) $ {
+                pass
+            }
+        }
+        t |> equal(got.end, DownloadEnd.no_gunzip, "{gunzip_tool()} is not on the emptied PATH")
+        t |> success(!stat("{dest}.partial.gz").is_valid, "and nothing was downloaded")
+    }
+    t |> run("a .gz transfer is whole on a clean exit with no HTTP error, or on 416") @(t : T?) {
+        t |> success(gz_transfer_whole(0, 0), "a file:// source, curl clean")
+        t |> success(gz_transfer_whole(0, 200) && gz_transfer_whole(0, 206),
+            "a clean transfer and a clean resume")
+        t |> success(gz_transfer_whole(0, 416) && gz_transfer_whole(33, 416),
+            "a range past the end: the partial is whole")
+        t |> success(!gz_transfer_whole(0, 404), "an HTTP error's body is no .gz")
+        t |> success(!gz_transfer_whole(18, 206), "a transfer cut short")
+    }
+    var why : string
+    rmdir_rec(fx.dir, why)
 }
 
 [test(description = "space_refusal refuses bytes plus headroom past the free room by how much, in GB to a decimal, and refuses nothing where they fit exactly or the room is unread")]

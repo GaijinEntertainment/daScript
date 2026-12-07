@@ -67,8 +67,8 @@ anchor.
   line). A sanctioned public entry point, required by path, like the exchange: the fifth door in
   `dasllama_lint`'s allowed table, and the SDK bundle installs it beside `model_specs.das`.
 - **`performance/fetch_models.das`** - the fetch/verify driver over the provenance view, or (`--run`) over a test run's
-  missing files. Verify by default, `--fetch` downloads through the server's rail (`utils/common/verified_download.das`);
-  it never converts on `--fetch`, never benches, and touches no tune state. BRINGUP.md sec.2 is the runbook.
+  missing files. Verify by default, `--fetch` downloads through the server's rail (`utils/common/verified_download.das`, a
+  gzipped row's `.gz` unpacked before its check); it never converts on `--fetch`, never benches, and touches no tune state. BRINGUP.md sec.2 is the runbook.
 - **`dasllama/dasllama_exchange_schema.das`** - engine-free validation for exchange submissions
   (record stores + tune sidecars) and the board policy the recorder, the site projection and the
   ladder share (`RETIRED_BOXES`, the audio outlier rule and its clip rates, the run-key matcher);
