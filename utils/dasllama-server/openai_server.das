@@ -5014,7 +5014,7 @@ def private handle_vad(req : FrontReq; var resp : Reply) : http_status {
         if (!stat(path).is_valid) {
             drop_upload(req)
             return resp |> JSON(
-                error_body("silero_vad.bin not found ({path}) — the VAD preview needs a source tree", "server_error"),
+                error_body("silero_vad.bin not found ({path}) — the VAD preview reads its weights there", "server_error"),
                 http_status.NOT_IMPLEMENTED)
         }
         g_vad <- load_vad_model(path)   // nolint:PERF030 — one-shot lazy load; g_vad_loaded proves the target is still the empty default

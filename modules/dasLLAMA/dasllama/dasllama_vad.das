@@ -124,8 +124,13 @@ def private sv_read_conv(recs : table<string; SvRec>; b : array<uint8> | #; name
 
 var private g_vad_path_probe = ""   //! a test's stand-in for the shipped weights' path; "" = the shipped one
 
-//! Where the shipped Silero-VAD weights live: ``modules/dasLLAMA/models/silero_vad.bin`` under the daslang root.
-def vad_model_path() : string => !empty(g_vad_path_probe) ? g_vad_path_probe : path_join(get_das_root(), "modules/dasLLAMA/models/silero_vad.bin")
+//! Where the shipped Silero-VAD weights live: ``modules/dasLLAMA/models/silero_vad.bin`` under the daslang root, and
+//! under the executable's own folder in a release bundle, which has no daslang root.
+def vad_model_path() : string {
+    return g_vad_path_probe if (!empty(g_vad_path_probe))
+    let root = is_standalone_exe() ? dir_name(get_executable_path()) : get_das_root()
+    return path_join(root, "modules/dasLLAMA/models/silero_vad.bin")
+}
 
 //! A test's stand-in for `vad_model_path` (`path`; "" reads the shipped one again) - the missing-weights refusal's seam.
 //! Answers the stand-in it replaced.
