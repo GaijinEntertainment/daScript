@@ -583,17 +583,20 @@ namespace das {
     bool link_wasm ( const char *, const char *, const char *, const char *, bool, Context * ) { return true; }
 #endif
 
-    void jit_set_jit_state(Context & context, void *shared_lib, void *llvm_ee, void *llvm_context) {
-        context.deleteJITOnFinish.shared_lib = shared_lib;
-        context.deleteJITOnFinish.llvm_ee = llvm_ee;
-        context.deleteJITOnFinish.llvm_context = llvm_context;
-    }
+    struct JitState {
+        void *shared_lib = nullptr;
+        void *llvm_ee = nullptr;
+        void *llvm_context = nullptr;
+    };
 
     void jit_get_jit_state(const TBlock<void,const void*, const void*, const void*> &block, Context * context, LineInfoArg * at) {
+        JitState none;
+        auto held = static_cast<const JitState *>(context->code->jitState.get());
+        const auto & state = held ? *held : none;
         vec4f args[3];
-        args[0] = cast<void *>::from(context->deleteJITOnFinish.shared_lib);
-        args[1] = cast<void *>::from(context->deleteJITOnFinish.llvm_ee);
-        args[2] = cast<void *>::from(context->deleteJITOnFinish.llvm_context);
+        args[0] = cast<void *>::from(state.shared_lib);
+        args[1] = cast<void *>::from(state.llvm_ee);
+        args[2] = cast<void *>::from(state.llvm_context);
         context->invoke(block, args, nullptr, at);
     }
 
@@ -611,6 +614,28 @@ namespace das {
             disposeEngine(llvm_ee);
         }
         if ( llvm_context && disposeContext ) disposeContext(llvm_context);
+    }
+
+    static void jit_release_state ( JitState * state ) {
+        if ( state->shared_lib ) {
+            closeLibrary(state->shared_lib);
+        } else {
+            jit_free_engine(state->llvm_ee, state->llvm_context);
+        }
+        delete state;
+    }
+
+    void jit_set_jit_state(Context & context, void *shared_lib, void *llvm_ee, void *llvm_context) {
+        auto & held = context.code->jitState;
+        held.reset();
+        if ( !shared_lib && !llvm_ee && !llvm_context ) return;
+        held = shared_ptr<void>(new JitState{shared_lib, llvm_ee, llvm_context}, [](void * p) {
+            jit_release_state(static_cast<JitState *>(p));
+        });
+    }
+
+    void jit_release_jit_state ( Context * context ) {
+        if ( context->code.use_count() == 1 ) context->code->jitState.reset();
     }
 
     class Module_Jit : public Module {
@@ -805,6 +830,9 @@ namespace das {
             addExternInline<DAS_BIND_FUN(jit_get_jit_state)>(*this, lib,  "get_jit_state",
                 SideEffects::worstDefault, "jit_get_jit_state")
                     ->args({"block","context","at"});
+            addExternInline<DAS_BIND_FUN(jit_release_jit_state)>(*this, lib,  "release_jit_state",
+                SideEffects::worstDefault, "jit_release_jit_state")
+                    ->args({"context"});
             addExternInline<DAS_BIND_FUN(jit_free_engine)>(*this, lib, "free_jit_engine",
                 SideEffects::worstDefault, "jit_free_engine")
                     ->args({"llvm_ee","llvm_ctx"});

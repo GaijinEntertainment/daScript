@@ -7,11 +7,5 @@ require jit
 
 [finalize(late), no_jit]
 def public free_jit_dll {
-    if (get_context_share_counter() == 1ul) {
-        get_jit_state() $(dll, _ee, _ctx : void?) {
-            if (dll != null) {
-                close_dynamic_library(dll)
-            }
-        }
-    }
+    release_jit_state()
 }

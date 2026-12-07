@@ -464,6 +464,10 @@ namespace das {
     public:
         bool prefixWithHeader = true;
         uint32_t totalNodesAllocated = 0;
+        // the jit's engine or dll, owned by the jit module (module_jit.cpp). Its lifetime is tied
+        // to the nodes, not to a context: the jit patches these nodes to call into it, and every
+        // clone, worker and relocated copy of a context shares them, so it is freed with them
+        shared_ptr<void> jitState;
     public:
         NodeAllocator() {}
 

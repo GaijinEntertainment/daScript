@@ -995,13 +995,6 @@ namespace das
     public:
         int32_t         fnDepth = 0;
     public:
-        // It's better to use shared memory + finalize for things like this.
-        struct JitContext {
-            void *shared_lib;
-            void *llvm_ee;
-            void *llvm_context;
-        };
-        JitContext deleteJITOnFinish = {};
         vector<FileInfo*>  deleteUponFinish;
     protected:
         vector<Context *>               forkContextPool;
