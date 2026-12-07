@@ -124,13 +124,5 @@ def public run_jit_linked(prog : Program?; var ctx : Context?) : bool {
 //! function, so a jitted program carries one finalizer only.
 [finalize(late), no_jit]
 def public free_jit_context {
-    if (get_context_share_counter() == 1ul) {
-        get_jit_state() $(dll, ee, ctx : void?) {
-            if (dll != null) {
-                close_dynamic_library(dll)
-            } elif (ee != null || ctx != null) {
-                free_jit_engine(ee, ctx)
-            }
-        }
-    }
+    release_jit_state()
 }

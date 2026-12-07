@@ -490,6 +490,7 @@ namespace das
         }
         // swap the code
         rel.newCode->totalNodesAllocated = rel.totalNodes;
+        rel.newCode->jitState = move(code->jitState);
         // we need small repro of this happening. disabling the assert until i find one
         // DAS_ASSERTF(rel.newCode->depth()<=1,"after code relocation all code should be on one page");
         code = rel.newCode;
