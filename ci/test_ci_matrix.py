@@ -123,10 +123,24 @@ class SelfHostedBuildCells(unittest.TestCase):
             self.assertNotIn("self_hosted_label", cell, cell)
 
 
+# the cells of every lane extended_checks.yml can run
+EXTENDED_LANES = [ci_matrix.extended_cells(False), ci_matrix.extended_cells(False, hosted=True),
+                  ci_matrix.extended_cells(True)]
+
+
 class ExtendedMatrix(unittest.TestCase):
-    def test_per_pr_is_two_linux_roles(self):
+    def test_per_pr_is_one_job_on_the_self_hosted_runner_and_two_on_hosted_ones(self):
         cells = ci_matrix.extended_cells(False)
+        self.assertEqual([(c["target"], c["role"]) for c in cells], [("linux", "pr")])
+        cells = ci_matrix.extended_cells(False, hosted=True)
         self.assertEqual([(c["target"], c["role"]) for c in cells], [("linux", "core"), ("linux", "modules")])
+
+    def test_the_one_job_builds_what_the_two_build(self):
+        with open(os.path.join(HERE, "CMakeLists.txt"), encoding="utf-8") as f:
+            text = f.read()
+        members = dict(re.findall(r'^das_lane_group\(run_extended_(pr|core|modules) "[^"]+" (.*)\)$', text, re.M))
+        self.assertEqual(members, {"pr": "${DAS_EXTENDED_CORE} ${DAS_EXTENDED_MODULES}",
+                                   "core": "${DAS_EXTENDED_CORE}", "modules": "${DAS_EXTENDED_MODULES}"})
 
     def test_nightly_is_one_full_job_on_linux_and_two_halves_on_windows(self):
         cells = ci_matrix.extended_cells(True)
@@ -136,8 +150,8 @@ class ExtendedMatrix(unittest.TestCase):
     def test_every_role_names_a_group_and_the_two_halves_make_the_whole(self):
         with open(os.path.join(HERE, "CMakeLists.txt"), encoding="utf-8") as f:
             text = f.read()
-        for nightly in (False, True):
-            for cell in ci_matrix.extended_cells(nightly):
+        for cells in EXTENDED_LANES:
+            for cell in cells:
                 self.assertIn("das_lane_group(run_extended_%s " % cell["role"], text)
         self.assertIn("set(_extended_all_modules ${_extended_all})\n"
                       "list(REMOVE_ITEM _extended_all_modules ${DAS_EXTENDED_CORE} ${DAS_EXTENDED_NIGHTLY})\n"
@@ -180,15 +194,15 @@ class ExtendedMatrix(unittest.TestCase):
         self.assertIn("${DAS_BUILD_LANE_APPLE}", block[1].split(")", 1)[0])
 
     def test_every_cell_names_a_runner(self):
-        for nightly in (False, True):
-            for cell in ci_matrix.extended_cells(nightly):
+        for cells in EXTENDED_LANES:
+            for cell in cells:
                 self.assertTrue(cell.get("runner"), cell)
                 self.assertIn("architecture", cell, cell)
 
-    def test_only_the_per_pr_linux_cells_name_a_self_hosted_label(self):
+    def test_only_the_one_job_per_pr_cell_names_a_self_hosted_label(self):
         for cell in ci_matrix.extended_cells(False):
             self.assertEqual(cell.get("self_hosted_label"), "dasci", cell)
-        for cell in ci_matrix.extended_cells(True):
+        for cell in ci_matrix.extended_cells(False, hosted=True) + ci_matrix.extended_cells(True):
             self.assertNotIn("self_hosted_label", cell, cell)
 
 
@@ -230,6 +244,14 @@ class WorkflowShapes(unittest.TestCase):
     def test_extended_checks_routes_its_labelled_cells_off_forks_and_behind_the_switch(self):
         self.assert_self_hosted_routing("extended_checks.yml")
 
+    def test_extended_checks_picks_the_one_job_lane_where_runs_on_takes_the_self_hosted_runner(self):
+        text = self.read("extended_checks.yml")
+        switch = "vars.DASCI_RUNNERS == 'on' && " + self.SELF_HOSTED_GUARD + ")"
+        self.assertIn("          LANE: ${{ inputs.lane || (" + switch
+                      + " && 'extended' || 'extended_hosted' }}\n", text)
+        self.assertIn('matrix=$(python3 ci/ci_matrix.py "$LANE")\n', text)
+        self.assertIn("runs-on: ${{ (matrix.self_hosted_label && " + switch + " && fromJSON(", text)
+
     def test_build_matrix_routes_its_labelled_cells_off_forks_and_behind_the_switch(self):
         self.assert_self_hosted_routing("build_matrix.yml")
 
@@ -268,9 +290,9 @@ class WorkflowShapes(unittest.TestCase):
         for step in steps:
             if "matrix.role !=" in step:
                 self.assertIn("matrix.role != 'modules' && matrix.role != 'all_modules'", step)
-        for nightly in (False, True):
+        for cells in EXTENDED_LANES:
             by_target = {}
-            for cell in ci_matrix.extended_cells(nightly):
+            for cell in cells:
                 by_target.setdefault(cell["target"], []).append(cell["role"])
             for target, roles in by_target.items():
                 savers = [r for r in roles if r not in ("modules", "all_modules")]
@@ -490,6 +512,10 @@ class CommandLine(unittest.TestCase):
         extended = json.loads(self.run_tool("extended").stdout)["include"]
         self.assertTrue(all("sanitizers" in c and "role" not in c for c in build))
         self.assertTrue(all("role" in c and "sanitizers" not in c for c in extended))
+
+    def test_each_extended_lane_emits_its_own_cells(self):
+        for lane, cells in zip(("extended", "extended_hosted", "extended_nightly"), EXTENDED_LANES):
+            self.assertEqual(json.loads(self.run_tool(lane).stdout)["include"], cells, lane)
 
 
 if __name__ == "__main__":

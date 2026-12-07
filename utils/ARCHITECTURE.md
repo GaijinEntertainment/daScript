@@ -48,7 +48,7 @@ A pull-request lane is a CI job that runs on every pull request.
 
 The utils suites run through one chain. `.github/workflows/extended_checks.yml` (repo root) runs
 on every pull request and builds `run_extended_<role>`. `ci/CMakeLists.txt` (repo root) puts
-`run_utils_tests` into `DAS_EXTENDED_CORE`, the group the `core` role builds. `run_utils_tests`
+`run_utils_tests` into `DAS_EXTENDED_CORE`, which the `pr` and `core` roles build. `run_utils_tests`
 (`CMakeLists.txt`, beside this file) runs `dastest --test` on every `DAS_UTILS_TO_TEST` line and
 `dastest --compile-only --test` on every `DAS_UTILS_TO_COMPILE` line. A compile-only line checks
 that the file compiles; it executes no assertion.
