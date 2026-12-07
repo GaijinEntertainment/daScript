@@ -250,6 +250,7 @@ namespace das {
         bool standaloneContext = false;
         Expression *lastEnuValue = nullptr;
         int32_t unsafeDepth = 0;
+        int32_t tryRecoverDepth = 0;
         bool checkNoGlobalVariablesAtAll = false;
         bool strictSmartPointers = false;
         bool disableInit = false;
@@ -717,6 +718,7 @@ namespace das {
         virtual void preVisitBlockExpression(ExprBlock *block, Expression *that) override;
         virtual void preVisitBlockFinalExpression(ExprBlock *block, Expression *that) override;
         virtual ExpressionPtr visitBlockExpression(ExprBlock *block, Expression *that) override;
+        void verifyNoYieldInFinallyBlock(Expression *body);
 
         virtual ExpressionPtr visit(ExprBlock *block) override;
         // Swizzle
@@ -798,6 +800,7 @@ namespace das {
         virtual ExpressionPtr visit(ExprClone *expr) override;
         // ExprTryCatch
         void preVisit(ExprTryCatch *expr) override;
+        virtual ExpressionPtr visit(ExprTryCatch *expr) override;
         // ExprReturn
         bool inferReturnType(TypeDeclPtr &resType, ExprReturn *expr);
         bool nullReturnWaitsForTypedReturn(const TypeDeclPtr &resType, ExprReturn *expr);

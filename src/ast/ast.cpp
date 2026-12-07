@@ -2573,6 +2573,10 @@ namespace das {
         return body->getEvalFlags();
     }
 
+    uint32_t ExprWith::getEvalFlags() const {
+        return body->getEvalFlags();
+    }
+
     // ExprWhile
 
     ExpressionPtr ExprWhile::visit(Visitor & vis) {

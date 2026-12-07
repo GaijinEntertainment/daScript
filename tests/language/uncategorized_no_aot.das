@@ -8,6 +8,7 @@ options no_aot
 require UnitTest
 require dastest/testing_boost public
 require daslib/ast_boost
+require daslib/debugger
 require daslib/fio
 require daslib/strings_boost
 require daslib/command_line
@@ -335,4 +336,29 @@ def test_unsafe_mark_survives_call_rewrites(t : T?) {
     }
     let in_method = no_unsafe_errors(unsafe_mark_source("h.bump_twice()", "unsafe(bump()) + 1"))
     t |> success(find(in_method, "31012") >= 0, "unsafe(bump()) in a method: {in_method}")
+}
+
+[test(description = "an optimized generator resumes a module with inside a loop", timeout = 1200)]
+def test_generator_module_with(t : T?) {
+    if (get_running_platform_name() == "emscripten") {
+        t |> skip("the fixture sits outside the web build das root")
+        return
+    }
+    let path = path_join(get_das_root(), "tests/language/_generator_module_with_fixture.das")
+    var inscope access <- make_file_access("")
+    using() $(var mg : ModuleGroup) {
+        using() $(var cop : CodeOfPolicies) {
+            cop.threadlock_context = true
+            compile_file(path, access, unsafe(addr(mg)), cop) $(ok; program; issues) {
+                t |> success(ok, "the fixture compiles: {issues}")
+                return if (!ok)
+                simulate(program) $(sok; ctx; errors) {
+                    t |> success(sok, "the fixture simulates: {errors}")
+                    if (sok) {
+                        t |> equal(panic_text() $ { unsafe(invoke_in_context(ctx, "run")); }, "")
+                    }
+                }
+            }
+        }
+    }
 }

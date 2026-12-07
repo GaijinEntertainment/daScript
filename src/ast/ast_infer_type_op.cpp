@@ -1316,6 +1316,11 @@ namespace das {
         Visitor::preVisit(expr);
         if (func)
             func->hasTryRecover = true;
+        tryRecoverDepth++;
+    }
+    ExpressionPtr InferTypes::visit(ExprTryCatch *expr) {
+        tryRecoverDepth--;
+        return Visitor::visit(expr);
     }
 
 }
