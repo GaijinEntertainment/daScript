@@ -151,8 +151,8 @@ in its epilogue (`MetalQ8GemvHc`), and the routed block's combine scatters the r
 the gated shared row (`MetalMoeCombineShHc`), so a layer's chain loses six dispatches. The folds
 move no time on Flash-Next: its step is body-bound (the kernels summed alone run past the step),
 not link-bound as the 35B's chain was. The n-gram side input runs before layer `ple_layer`'s attention mixer
-(`ple_side_step`): the key and value GEMVs read the heads the arch's CPU pre-stack hook gathered
-and poked (`StepRes.bple_emb`), the per-stream gate writes the gated rows and the ring's slot, the
+(`ple_side_step`): the key and value GEMVs read the heads in `StepRes.bple_emb` - gathered on the device off the step's contexts (`ARCHITECTURE_GPU_MTP_ROUND.md#ngram-device-gather`),
+or by the arch's CPU pre-stack hook and poked -, the per-stream gate writes the gated rows and the ring's slot, the
 dilated conv adds its row. The conv history ring sits once in the session's `DnMirror` past every
 region (`dn_mirror_prepare`'s `ple_off`), synced from the CPU prefix with the state and conv
 planes; the ring is exactly the conv window, so slot `pos` aliases the oldest tap of `pos - 1`. The
@@ -164,8 +164,8 @@ rejected row never clobbers a slot a later conv reads and the shadow flip retire
 `finish_step` copies the wide residual back to `Session.hc_res`. `decode_shape_decline` admits
 `hyper_conn` under `allow_hc` on the single decode, the mint-time gate, the verify and the batch
 driver's distinct-session step (`batch_step_build` opens the rows' wide residual, runs the mixers
-through the shared layer body, gathers each row's n-gram heads through the arch's pre-stack hook
-on that row's session - its window advances there - and writes each row's ring in place, one row
+through the shared layer body, takes each row's n-gram context - or its heads, where the host gathers - through the arch's pre-stack
+hook on that row's session, whose window advances there, and writes each row's ring in place, one row
 a session, at `g_b_ple_bases`; the head mixer stands in the rows' classifier tail and the wide
 row is the row's NextN carry); the same-slab verify keeps `graph`, since its rows are one session.
 The prefill serves the same seams over the window's rows

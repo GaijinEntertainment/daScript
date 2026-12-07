@@ -2931,7 +2931,7 @@ def private qwen4exp_count_cell(t : T?; trg : Model) {   // nolint:LINT012,LINT0
         let n_prompt = length(fx.prompt)
         let pf0 = metal_prefill_count()
         let de0 = metal_decode_count()
-        let pk0 = metal_decode_spec_stats().poked
+        let sp0 = metal_decode_spec_stats()
         var inscope pdecl0 <- metal_prefill_declines()
         var inscope ddecl0 <- metal_decode_declines()
         var inscope ids <- metal_generate(trg, fx.prompt, n_prompt - 1 + length(fx.gen))
@@ -2943,12 +2943,14 @@ def private qwen4exp_count_cell(t : T?; trg : Model) {   // nolint:LINT012,LINT0
         t |> equal(metal_prefill_count() - pf0, 1l,
             "qwen4exp prefill: the Metal driver served the prompt")
         let nde = metal_decode_count() - de0
-        let npk = metal_decode_spec_stats().poked - pk0
+        let npk = metal_decode_spec_stats().poked - sp0.poked
+        let nhit = metal_decode_spec_stats().hits - sp0.hits
         t |> success(nde >= int64(length(fx.gen) - 1),
             "qwen4exp decode: the Metal driver served every step ({nde})")
-        t |> success(npk >= int64(length(fx.gen) - 2),
-            ("qwen4exp decode: every step after the first " +
-            "was encoded ahead and committed on the poked token ({npk} of {length(fx.gen) - 1})"))
+        t |> success(npk + nhit >= int64(length(fx.gen) - 2),
+            ("qwen4exp decode: every step after the first was encoded ahead - chained on the device's pick where " +
+            "the n-gram heads gather on the device, else committed on the poked token ({nhit} chained, {npk} " +
+            "poked of {length(fx.gen) - 1})"))
         var inscope pdecl1 <- metal_prefill_declines()
         var inscope ddecl1 <- metal_decode_declines()
         t |> equal("{pdecl1}", "{pdecl0}", "qwen4exp prefill: no decline")

@@ -60,7 +60,7 @@ def private metal_context_shutdown {
 //! queue, device (the tests' leak-gate rail, same contract as metal_prefill_shutdown). Lazily
 //! re-initializes on the next served step; all mirrors rebuild from the CPU caches on demand.
 def public metal_decode_shutdown {
-    g_fat_said_for = null   //! the next model may load at the same address
+    model_verdicts_forget()
     discard_pre()
     discard_batch_pre()
     finish_pending_step()   // land any in-flight pipelined step before tearing down
@@ -368,9 +368,15 @@ struct private StepRes {
     bytes_hcd : uint64         // one wide row
     bytes_lr : uint64
     bytes_hc : uint64
-    // the n-gram PLE side input (config.ple_layer >= 0): the CPU-gathered heads poke in; the ring rides the DnMirror
+    // the n-gram PLE side input (config.ple_layer >= 0): the heads gather on the device or poke in from the CPU's gather; the ring rides the DnMirror
     png : bool
-    bple_emb : MetalBuffer?    // [in] the gathered heads (poked, GPU-read-only)
+    bple_emb : MetalBuffer?    // the gathered heads: the gather kernel's output, or poked and GPU-read-only
+    ple_gather_dev : bool      //! the heads are gathered on the device off `bple_ids`, into `bple_emb`
+    bple_ids : MetalBuffer?    //! the device gather's input: the meta words, then a context of ngram_size ids a row
+    bytes_ple_ids : uint64
+    ple_ids_off : uint64       //! the meta words' bytes: where the contexts begin
+    ple_nhost : int64          //! above 0 the rows are one stream whose first ple_nhost ids the gather's ids hold; the ids past them are `bple_tok`'s
+    bple_tok : MetalBuffer?    //! ... the step's own token list, a pick on the device among its ids
     bple_key : MetalBuffer?    // [hc x dim] the key projection
     bple_val : MetalBuffer?    // [dim] the value projection
     bple_gated : MetalBuffer?  // [hc x dim] value x gate per stream
@@ -870,10 +876,19 @@ def private acquire_step(t : Model; s : Session; pos : int64; koff, voff : uint6
             r.bhc_cat = pool_acquire(g_pool, g_dev, rows * 2ul * r.bytes_hcd)
         }
     }
-    if (has_ple_ngram(c)) {   // qwen4exp: the poked heads + the two projections' rows (nrows of each)
+    if (has_ple_ngram(c)) {   // qwen4exp: the gathered heads + the two projections' rows (nrows of each)
         r.png = true
         r.bytes_ple_in = uint64(ple_in_dim(c) * 4l)
-        r.bple_emb = pool_acquire_untracked(g_upool, g_dev, uint64(mp) * r.bytes_ple_in)
+        r.ple_gather_dev = ngram_dev_ok(t)
+        if (r.ple_gather_dev) {
+            var ng = ngram_gather_acquire(t, mp, r.bytes_ple_in)
+            r.bple_emb = ng.emb
+            r.bple_ids = ng.ids
+            r.bytes_ple_ids = ng.bytes_ids
+            r.ple_ids_off = ng.ids_off
+        } else {
+            r.bple_emb = pool_acquire_untracked(g_upool, g_dev, uint64(mp) * r.bytes_ple_in)
+        }
         r.bple_key = pool_acquire(g_pool, g_dev, uint64(mp) * r.bytes_hcd)
         r.bple_gated = pool_acquire(g_pool, g_dev, uint64(mp) * r.bytes_hcd)
         if (nrows > 1l) {
@@ -979,7 +994,9 @@ def private poke_step(s : Session; r : StepRes; token : int64) {
         if (r.ple && !r.ple_dev) {   // forward()'s ple_pre_decode filled s.ple_inp before the hook
             memcpy(metal_buffer_contents(r.bple), addr < void? >(s.ple_inp[0]), r.bytes_ple)
         }
-        if (r.png) {   // the arch's pre-stack step gathered this token's heads before the hook
+        if (r.ple_gather_dev) {   //! the arch's pre-stack step left this token's context before the hook
+            ngram_ctx_poke(r.bple_ids, r.ple_ids_off, 0l, s.ple_ids)
+        } elif (r.png) {   // the arch's pre-stack step gathered this token's heads before the hook
             memcpy(metal_buffer_contents(r.bple_emb), addr < void? >(s.ple_emb[0]), r.bytes_ple_in)
         }
     }
@@ -1148,33 +1165,52 @@ def metal_fat_chain_why(t : Model) : string {
     return ""
 }
 
-var private g_fat_said_rows = false     //!< ... and whether its two-row steps take the chain (`metal_fat_rows_why`)
-var private g_fat_said_for : void?      //!< the model the chain's verdict was last worked out and said for
-var private g_fat_said_mode = -1        //!< ... under this mode of the knob
-var private g_fat_said_ok = false       //!< ... and what it was
+//! a verdict about a model, worked out and said once a model and a value of the knob it turns on: a step build asks every
+//! step, and the reasons are text
+struct private ModelVerdict {
+    who : void?      //! the model it was worked out for
+    key : int = -1   //! ... under this value of its knob
+    ok : bool
+}
 
-//! the fused chain's verdict for a model's one-row steps: worked out and said once a model and a mode of the knob - a step
-//! build asks every step, and the reasons are text
+def private verdict_stale(v : ModelVerdict; t : Model; key : int) : bool => v.who != unsafe(addr<void?>(t)) || v.key != key
+
+def private verdict_keep(var v : ModelVerdict; t : Model; key : int; ok : bool) {
+    v.who = unsafe(addr<void?>(t))
+    v.key = key
+    v.ok = ok
+}
+
+var private g_fat_verdict = ModelVerdict()     //!< the single row's fused chain, by the knob's mode
+var private g_fat_said_rows = false          //!< ... and whether its two-row steps take the chain (`metal_fat_rows_why`)
+var private g_ngram_verdict = ModelVerdict()   //!< the n-gram heads' gather on the device
+
+//! the next model may load at the address a verdict was worked out for: a shutdown and a weights reload both forget them
+[cold_path]
+def private model_verdicts_forget {
+    g_fat_verdict.who = null
+    g_ngram_verdict.who = null
+}
+
+//! the fused chain's verdict for a model's one-row steps
 def private fat_chain_admit(t : Model; on : bool) : bool {
-    let who = unsafe(addr<void?>(t))
-    if (g_fat_said_for != who || g_fat_said_mode != metal_kq_fat_mode()) {
+    if (verdict_stale(g_fat_verdict, t, metal_kq_fat_mode())) {
         fat_chain_say(t)
     }
-    return on && g_fat_said_ok
+    return on && g_fat_verdict.ok
 }
 
 [cold_path]
 def private fat_chain_say(t : Model) {
     let why = metal_fat_chain_why(t)
-    g_fat_said_for = unsafe(addr<void?>(t))
-    g_fat_said_mode = metal_kq_fat_mode()
-    g_fat_said_ok = empty(why)
-    let verdict = !g_fat_said_ok ? "stands down - " + why : (g_fat_said_mode >= 2 ? "serves" : "is off")
+    let mode = metal_kq_fat_mode()
+    verdict_keep(g_fat_verdict, t, mode, empty(why))
+    let verdict = !g_fat_verdict.ok ? "stands down - " + why : (mode >= 2 ? "serves" : "is off")
     to_log(LOG_INFO, "dasLLAMA metal decode: the single row's fused chain {verdict}\n")
-    let rows_why = g_fat_said_ok ? metal_fat_rows_why(t) : why
-    g_fat_said_rows = g_fat_said_ok && empty(rows_why)
-    if (g_fat_said_ok) {
-        let rows_verdict = !g_fat_said_rows ? "stands down - " + rows_why : (g_fat_said_mode >= 3 ? "serves" : "is off")
+    let rows_why = g_fat_verdict.ok ? metal_fat_rows_why(t) : why
+    g_fat_said_rows = g_fat_verdict.ok && empty(rows_why)
+    if (g_fat_verdict.ok) {
+        let rows_verdict = !g_fat_said_rows ? "stands down - " + rows_why : (mode >= 3 ? "serves" : "is off")
         to_log(LOG_INFO, "dasLLAMA metal decode: the fused chain over a two-row verify {rows_verdict}\n")
     }
 }
@@ -1739,15 +1775,110 @@ def private hc_draft_prelude(t : Model; var r : StepRes; enc : MetalComputeEncod
     }
 }
 
-//! The n-gram side input before layer ple_layer's attention mixer: the key/value projections of the poked heads, then the
-//! gate, ring write, dilated conv and residual add - the prefill window's (`enc_ple_side_rows`); the projections stay the
-//! step's GEMVs where the window has its GEMM, a shape split. A single row writes its own ring, a verify's rows each stream's
+//! the n-gram heads gather on the device: the table a plane of the mapped image - wrapped in place, where a table the model owns
+//! would be copied - in a form the kernel decodes, a head's row whole 32-groups
+def private ngram_dev_why(t : Model) : string {
+    return "DASLLAMA_METAL_NGRAM_DEV=0" if (!g_env_metal.ngram_dev)
+    return "the gather kernel did not compile" if (g_pso_ngram_gather == null)
+    return "the table is in no form the kernel decodes (IQ4_NL blocks, the sharded affine table)" if (
+        t.ngram_type != GGML_TYPE_IQ4_NL && t.ngram_type != GGML_TYPE_NGRAM_A4G32)
+    return "a head's row of {t.config.ple_head_dim} is not whole 32-groups" if (t.config.ple_head_dim % 32l != 0l)
+    return "the table is no plane of a mapped image" if (t.image_map == null || empty(t.ngram_tab))
+    return "the table's plane starts off a page" if ((intptr(unsafe(addr(t.ngram_tab[0]))) & 16383ul) != 0ul)
+    return ""
+}
+
+def private ngram_dev_ok(t : Model) : bool {
+    if (verdict_stale(g_ngram_verdict, t, 0)) {
+        ngram_dev_say(t)
+    }
+    return g_ngram_verdict.ok
+}
+
+[cold_path]
+def private ngram_dev_say(t : Model) {
+    let why = ngram_dev_why(t)
+    verdict_keep(g_ngram_verdict, t, 0, empty(why))
+    to_log(LOG_INFO, "dasLLAMA metal decode: the n-gram heads are gathered {g_ngram_verdict.ok ? "on the device" : "on the host - " + why}\n")
+}
+
+//! a step's device-gather buffers for `rows` rows: the heads the kernel writes - a tracked buffer - and beside them its input,
+//! the meta words poked
+def private ngram_gather_acquire(t : Model; rows : int64; bytes_in : uint64) : tuple<emb : MetalBuffer?; ids : MetalBuffer?; bytes_ids : uint64; ids_off : uint64> {
+    let c = t.config
+    let bytes_ids = ngram_ids_bytes(c, rows)
+    var ids = pool_acquire_untracked(g_upool, g_dev, bytes_ids)
+    ngram_meta_poke(t, ids)
+    return (emb = pool_acquire(g_pool, g_dev, uint64(rows) * bytes_in), ids = ids, bytes_ids = bytes_ids, ids_off = uint64(ngram_meta_words(c) * 8l))
+}
+
+//! the device gather's meta words: the multipliers, then the heads' row counts, then their first rows
+def private ngram_meta_words(c : Config) : int64 => c.ple_ngram_size + 2l * ple_n_heads(c)
+
+//! the bytes of a step's gather input: the meta words, then `rows` contexts of ngram_size ids
+def private ngram_ids_bytes(c : Config; rows : int64) : uint64 => uint64(ngram_meta_words(c) * 8l + rows * c.ple_ngram_size * 4l)
+
+def private ngram_meta_poke(t : Model; buf : MetalBuffer?) {
+    let c = t.config
+    let heads = ple_n_heads(c)
+    unsafe {
+        var mp = reinterpret<uint64?>(metal_buffer_contents(buf))
+        for (i in range64(c.ple_ngram_size)) {
+            mp[i] = t.ple_mult[i]
+        }
+        for (h in range64(heads)) {
+            mp[c.ple_ngram_size + h] = uint64(t.ple_head_vocab[h])
+            mp[c.ple_ngram_size + heads + h] = uint64(t.ple_head_off[h])
+        }
+    }
+}
+
+//! row `row`'s context `ctx` - its ids oldest first, a negative one a slot with no token - into a gather input whose ids begin
+//! `ioff` bytes in
+def private ngram_ctx_poke(buf : MetalBuffer?; ioff : uint64; row : int64; ctx : array<int64>) {
+    let n = long_length(ctx)
+    unsafe {
+        var ip = reinterpret<uint?>(reinterpret<uint8?>(metal_buffer_contents(buf)) + ioff)
+        for (k in range64(n)) {
+            ip[row * n + k] = ctx[k] < 0l ? NGRAM_ID_NONE : uint(ctx[k])
+        }
+    }
+}
+
+//! the contexts of `nrows` consecutive tokens of one stream, from row `row0`: row p's is the stream's ids p to p + |window|, the
+//! stream `window` then `tokens`
+def private ngram_rows_poke(buf : MetalBuffer?; ioff : uint64; row0 : int64; window, tokens : array<int64>; nrows : int64) {
+    let nw = long_length(window)
+    let n = nw + 1l
+    unsafe {
+        var ip = reinterpret<uint?>(reinterpret<uint8?>(metal_buffer_contents(buf)) + ioff)
+        for (p in range64(nrows)) {
+            for (k in range64(n)) {
+                let j = p + k
+                let id = j < nw ? window[j] : tokens[j - nw]
+                ip[(row0 + p) * n + k] = id < 0l ? NGRAM_ID_NONE : uint(id)
+            }
+        }
+    }
+}
+
+//! The n-gram side input before layer ple_layer's attention mixer: the heads' gather where the device does it, their key/value
+//! projections, then the gate, ring write, dilated conv and residual add - the prefill window's (`enc_ple_side_rows`); the projections
+//! stay the step's GEMVs where the window has its GEMM, a shape split. A single row writes its own ring, a verify's rows each stream's
 def private ple_side_step(r : StepRes; t : Model; enc : MetalComputeEncoder?) {
     let c = t.config
     let hcd = hc_dim(c)
     let ind = ple_in_dim(c)
     let nr = r.nrows
     let pf = ple_kv_fmts(t)
+    if (r.ple_gather_dev) {
+        var pa = NgramGatherArgs(nsize = uint(c.ple_ngram_size), nhost = uint(r.ple_nhost), per = uint(c.ple_heads_per_ngram),
+            heads = uint(ple_n_heads(c)), hd = uint(c.ple_head_dim), eos = uint(c.ple_eos_token),
+            form = t.ngram_type == GGML_TYPE_NGRAM_A4G32 ? NGRAM_FORM_A4G32 : NGRAM_FORM_IQ4NL, shard_rows = uint(t.ngram_shard_rows))
+        var btab = plane_buffer(g_dev, unsafe(addr<void?>(t.ngram_tab[0])), uint64(long_length(t.ngram_tab)), true)
+        enc_ngram_gather_c(enc, r.bple_ids, r.ple_ids_off, r.bple_ids, 0ul, btab, r.bple_emb, 0ul, pa, r.ple_nhost > 0l ? r.bple_tok : r.bple_ids, 0ul,
+            (c.ple_head_dim + 63l) / 64l, nr * ple_n_heads(c))   //! a head's last threadgroup may be part live
+    }
     if (g_skip != "gemv") {
         if (nr == 1l) {
             enc_site_gemv(enc, t, pf.key, t.ple_key_off, hcd, ind, r.bple_emb, r.bple_key, r.u_ple_in, r.u_hcd)
@@ -3739,8 +3870,8 @@ def private chain_draft_round(t : Model; s : Session; pick_only : bool) : bool
 def private can_park_chain_draft(t : Model; s : Session; pick_only : bool) : bool
     => chain_draft_round(t, s, pick_only) && !has_ple_ngram(t.config)
 
-//! ... or, where an n-gram side input reads the draft's id on the host, as a command buffer of its own that the verify is
-//! encoded behind: the same round, the draft committed at its seat
+//! ... or, on an n-gram side-input model, as a command buffer of its own that the verify is encoded behind: the same round, the
+//! draft committed at its seat
 def private can_hold_chain_draft(t : Model; s : Session; pick_only : bool) : bool
     => g_chain_hold && chain_draft_round(t, s, pick_only) && has_ple_ngram(t.config)
 
@@ -3839,9 +3970,31 @@ def metal_verify_rows_for(drafter, rows8, pinned : bool) : int64 => drafter && !
 
 def private metal_mtp_verify_rows_cap(t : Model) : int64 => metal_verify_rows_for(mtp_block_attached(t), metal_rows8_on(), mtp_depth_pin().pinned)
 
+//! the verify's side input ahead of its encode, and whether its gather reads the held draft's pick on the device - a verify that
+//! waits on nothing the host lands: then the ids hold the stream up to the round's own token and the pick follows in the draft's
+//! `btok`; a late or held verify whose heads the host gathers pokes after its ids land
+def private verify_ple_seat_poke(t : Model; var s : Session; var r : StepRes; toks : array<int64>; n, pos : int64; late, held : bool) : bool {
+    if (held && r.ple_gather_dev) {
+        mtp_ple_window_snapshot(s)
+        ngram_rows_poke(r.bple_ids, r.ple_ids_off, 0l, s.ple_prev, toks, 1l)
+        r.ple_nhost = long_length(s.ple_prev) + 1l
+        r.bple_tok = g_v_chain.btok
+        return true
+    }
+    if (r.png && !late && !held) {
+        verify_ple_rows_poke(t, s, r, n, pos)
+    }
+    return false
+}
+
 //! the verify's rows [tok, drafts] gathered against the n-gram window into its side-input rows; the window advances at the
 //! commit, not here
 def private verify_ple_rows_poke(t : Model; var s : Session; r : StepRes; n, pos : int64) {
+    if (r.ple_gather_dev) {
+        mtp_ple_window_snapshot(s)   //! a rejected round restores the window from here, as it does behind the host's gather
+        ngram_rows_poke(r.bple_ids, r.ple_ids_off, 0l, s.ple_prev, s.mtp_vbatch, n)
+        return
+    }
     mtp_ple_rows_gather(t, s, n, pos)
     unsafe {
         memcpy(metal_buffer_contents(r.bple_emb), addr < void? >(s.ple_emb_b[0]), uint64(n) * r.bytes_ple_in)
@@ -3955,9 +4108,7 @@ def private metal_mtp_verify_seat(t : Model; var s : Session; toks : array<int64
         g_v_groups |> clear()
         return false
     }
-    if (r.png && !late && !held) {
-        verify_ple_rows_poke(t, s, r, n, pos)
-    }
+    let held_dev = verify_ple_seat_poke(t, s, r, toks, n, pos, late, held)
     unsafe {
         let rowb = uint64(c.dim * 4l)
         if (dev_rows == null) {
@@ -3981,10 +4132,10 @@ def private metal_mtp_verify_seat(t : Model; var s : Session; toks : array<int64
     let ts_enc_us = ref_time_ticks()
     let ple_tail = ple_tail_armed(s, r)
     r.blive = dev_rows != null ? dev_live : null   //! the experts read the round's kept depth: the rows past it take none
-    encode_verify_step(t, r, dev_rows, head, dev_accept, !late && !held, ple_tail)
+    encode_verify_step(t, r, dev_rows, head, dev_accept, !late && (!held || held_dev), ple_tail)
     if (late) {
         verify_late_commit(t, s, r, n, pos)
-    } elif (held) {
+    } elif (held && !held_dev) {
         chain_draft_late_commit(t, s, r, n, pos)
     }
     prof_add("mtp.verify.enc", ts_enc)
@@ -4153,7 +4304,10 @@ def public metal_mtp_verify_groups(t : Model; var sessions : array<Session?>; po
         var s & = unsafe(*sessions[i])
         s.mtp_cat |> ensure_length(n * c.dim)
         mtp_verify_prep_n(t, s, s.mtp_vbatch, n, pos[i])
-        if (r.png) {   //! the group's n-gram input rows, gathered off its own window
+        if (r.ple_gather_dev) {   //! the group's rows' contexts off its own window
+            mtp_ple_window_snapshot(s)
+            ngram_rows_poke(r.bple_ids, r.ple_ids_off, i * n, s.ple_prev, s.mtp_vbatch, n)
+        } elif (r.png) {   //! the group's n-gram input rows, gathered off its own window
             mtp_ple_rows_gather(t, s, n, pos[i])
             unsafe {
                 memcpy(reinterpret<void?>(reinterpret<uint8?>(metal_buffer_contents(r.bple_emb)) + uint64(i * n) * r.bytes_ple_in),
@@ -4798,7 +4952,12 @@ def private release_step(var r : StepRes) {   // nolint:STYLE037,STYLE038 — fl
     }
     if (r.png) {
         let rows = uint64(r.nrows <= 1l ? 1l : ((r.nrows + 3l) / 4l) * 4l)
-        pool_release(g_upool, r.bple_emb, rows * r.bytes_ple_in)
+        if (r.ple_gather_dev) {
+            pool_release(g_pool, r.bple_emb, rows * r.bytes_ple_in)
+            pool_release(g_upool, r.bple_ids, r.bytes_ple_ids)
+        } else {
+            pool_release(g_upool, r.bple_emb, rows * r.bytes_ple_in)
+        }
         pool_release(g_pool, r.bple_key, rows * r.bytes_hcd)
         pool_release(g_pool, r.bple_gated, rows * r.bytes_hcd)
         if (r.bple_cin != null) {
@@ -4885,7 +5044,7 @@ def private pre_encode_next(t : Model; s : Session; npos : int64; var prev_blog 
         dn_grp_take(r, 1l, 1l)
     }
     if (r.gpu_logits && prev_blog != null && spec_cls_capable(t) &&
-            (!r.ple || r.ple_dev) && !r.png && (!s.sampled || sampled_chain_ok(t, s, prev_sel)) && spec_armed()) {   //! the n-gram heads are the host's gather, poked with the token
+            (!r.ple || r.ple_dev) && (!r.png || r.ple_gather_dev) && (!s.sampled || sampled_chain_ok(t, s, prev_sel)) && spec_armed()) {   //! a host gather of the n-gram heads is poked with the token
         // speculative chain: the cb runs the moment the previous one drains — CPU tail/sampling/next forward() all overlap GPU execution
         r.spec = true
         if (s.sampled) {   //! the sampled chain: the device draws over the step in flight's landing with the session's LCG state as it stands before the host's own draw
@@ -4901,6 +5060,11 @@ def private pre_encode_next(t : Model; s : Session; npos : int64; var prev_blog 
         // a spec step is IN FLIGHT after forward() returns — must not touch session memory (staging only; acceptance lands it via finish_step)
         r.blog_zero_copy = null
         r.btok = pool_acquire(g_pool, g_dev, 64ul)
+        if (r.png) {   //! the gather reads the pick off `btok`; the window behind it is the session's, the step in flight's token its newest id
+            r.ple_nhost = long_length(s.ple_prev)
+            r.bple_tok = r.btok
+            ngram_ctx_poke(r.bple_ids, r.ple_ids_off, 0l, s.ple_prev)
+        }
         build_decode_rope_row(t, npos + s.rope_pos_delta, g_rope_cos_next, g_rope_sin_next)   // the delta keeps this bit-identical to forward()'s row for post-image mrope sessions
         unsafe {
             memcpy(metal_buffer_contents(r.bcos), addr < void? >(g_rope_cos_next[0]), r.bytes_tab)
@@ -5981,7 +6145,15 @@ def batch_step_build(t : Model; ws : BatchWorkspace; var sessions : array<Sessio
     var u_hcd_tot = hc ? uniform_u32(uint(nrows * hcd)) : null
     let ind = png ? ple_in_dim(c) : 0l
     let bytes_ple_in = uint64(ind * 4l)
-    var bple_emb = png ? pool_acquire_untracked(g_upool, g_dev, uint64(nrows) * bytes_ple_in) : null
+    let ple_gather_dev = png && ngram_dev_ok(t)
+    var ng : tuple<emb : MetalBuffer?; ids : MetalBuffer?; bytes_ids : uint64; ids_off : uint64>
+    if (ple_gather_dev) {
+        ng = ngram_gather_acquire(t, nrows, bytes_ple_in)
+    }
+    var bple_emb = ple_gather_dev ? ng.emb : (png ? pool_acquire_untracked(g_upool, g_dev, uint64(nrows) * bytes_ple_in) : null)
+    let bytes_ple_ids = ng.bytes_ids
+    let ple_ids_off = ng.ids_off
+    var bple_ids = ng.ids
     var bple_key = png ? pool_acquire(g_pool, g_dev, rows_hc * bytes_hcd) : null
     var bple_gated = png ? pool_acquire(g_pool, g_dev, rows_hc * bytes_hcd) : null
     var bple_val = png ? pool_acquire(g_pool, g_dev, bytes_x) : null
@@ -6095,8 +6267,12 @@ def batch_step_build(t : Model; ws : BatchWorkspace; var sessions : array<Sessio
             for (i in range64(nrows)) {
                 var sp = sessions[i]
                 invoke(t.blocks.pre_stack_decode, t, *sp, ws.row_tokens[i], ws.positions[i])
-                unsafe {
-                    memcpy(reinterpret<void?>(reinterpret<uint8?>(metal_buffer_contents(bple_emb)) + uint64(i) * bytes_ple_in), addr < void? >(sp.ple_emb[0]), bytes_ple_in)
+                if (ple_gather_dev) {
+                    ngram_ctx_poke(bple_ids, ple_ids_off, i, sp.ple_ids)
+                } else {
+                    unsafe {
+                        memcpy(reinterpret<void?>(reinterpret<uint8?>(metal_buffer_contents(bple_emb)) + uint64(i) * bytes_ple_in), addr < void? >(sp.ple_emb[0]), bytes_ple_in)
+                    }
                 }
             }
         }
@@ -6162,6 +6338,7 @@ def batch_step_build(t : Model; ws : BatchWorkspace; var sessions : array<Sessio
         bhc = bhc, bhc_xn = bhc_xn, bhc_gate = bhc_gate, bhc_lo = bhc_lo, bhc_inj_a = bhc_inj_a, bhc_inj_f = bhc_inj_f,
         u_hcd = u_hcd, u_hc = u_hc, u_lr = u_lr, u_lr_tot = u_lr_tot, u_hcd_tot = u_hcd_tot,
         bple_emb = bple_emb, bple_key = bple_key, bple_gated = bple_gated, bple_val = bple_val, u_ple_in = u_ple_in,
+        ple_gather_dev = ple_gather_dev, bple_ids = bple_ids, bytes_ple_ids = bytes_ple_ids, ple_ids_off = ple_ids_off,
         dn = dn, bdn_qkv = bdn_qkv, bdn_cv = bdn_cv, bdn_z = bdn_z, bdn_o = bdn_o, bdn_b = bdn_b, bdn_g = bdn_g,
         u_cd = u_cd, u_nvh = u_nvh, u_nvh2 = u_nvh2, u_di = u_di, dn_ba_rows = dn && (t.dn_ba_f32 || dn_ba_contiguous(t)),
         moe_rt_fused = empty(g_skip) && metal_kq_fat_mode() >= 1 && moe_rt_fused_ok(t),
@@ -6433,7 +6610,12 @@ def batch_step_build(t : Model; ws : BatchWorkspace; var sessions : array<Sessio
         L.upooled |> push((buf = u_hcd_tot, size = 4ul))
     }
     if (png) {
-        L.upooled |> push((buf = bple_emb, size = uint64(nrows) * bytes_ple_in))
+        if (ple_gather_dev) {
+            L.pooled |> push((buf = bple_emb, size = uint64(nrows) * bytes_ple_in))
+            L.upooled |> push((buf = bple_ids, size = bytes_ple_ids))
+        } else {
+            L.upooled |> push((buf = bple_emb, size = uint64(nrows) * bytes_ple_in))
+        }
         L.pooled |> push((buf = bple_key, size = rows_hc * bytes_hcd))   // nolint:STYLE012
         L.pooled |> push((buf = bple_gated, size = rows_hc * bytes_hcd))
         L.pooled |> push((buf = bple_val, size = bytes_x))
@@ -6605,6 +6787,7 @@ def dasllama_metal_decode_register() {
     register_mtp_block_device("metal", MtpBlockDeviceSeams(embed_rows = @@metal_block_embed_rows, cls_rows = @@metal_block_cls_rows))
     register_batch_decode_override("metal", @@metal_batch_decode_served)
     register_ple_gpu_decode_gate(@@metal_ple_decode_gate)
+    register_reload_prep(@@model_verdicts_forget)
     register_reload_prep(@@discard_pre_encoded_steps)   // a reload orphans the pre-encoded steps — retire them before the regions drop
     register_mirror_quiesce(@@discard_pre_encoded_steps)
     register_mtp_draft_override("metal", @@metal_mtp_draft_seat)
