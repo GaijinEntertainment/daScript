@@ -4695,7 +4695,8 @@ off-board row and no on-box parity oracle), and the fetch of a run's missing mod
 absent companions once, the bytes, the list read back, each kind's line, the room refusal, `NEEDS-ACCESS` on a 401 or
 403), `test_fetch_plan_type_sibling` (a file no row names that a row's recipe makes with its type swapped: unfetchable,
 said so, hosted nowhere), `test_fetch_census_exits` (`--run`'s exits - 2 on a failed census or a plan past the room, 1 on
-a failed fetch - and a partial file holding an HTTP error's body removed, against an in-process server answering 404) and
+a failed fetch - and a partial file holding an HTTP error's body removed, against an in-process server answering 404),
+`test_run_words` (the run's arguments the census spawn takes as argv: spaces and tabs part words, a quoted span is part of its
 `test_fetch_download_online` (the smallest pinned huggingface.co file into the test's
 scratch directory at its pin; an offline box skips loudly); the test fixtures (`test_fixtures_pinned`: each pinned at a
 commit, no spec row or provenance entry) and the verify walk (`test_fetch_walk_holds_the_fixtures`: every provenance
@@ -4820,7 +4821,11 @@ verdict no whole knob; `test_list_missing`: `--list-missing` prints a `<path>\t<
 starting no child; `missing_opened` leaves a category's file out of a run naming no category and another family's out
 of a family run; `test_incomplete_kinds`: a `no-such-` name is no model, the plan's lines read back by kind, the
 selection a fetch takes without the runner-only flags, the REPORT's split by kind, the NEXT lines - fetch, make, and
-nothing on the box for a file no row pins), the reap
+nothing on the box for a file no row pins; `test_missing_kinds_spawn`: `missing_kinds` spawns `fetch_models.das --list
+--dry-run` by argv, no shell, over a row's file and a name no row names under an empty models directory, and reads the
+first back as fetched by url and the second as unfetchable, none unread), the wasm suite's step (`test_wasm_step_logs`:
+`wasm_step` spawns its argv with no shell and writes the program's output and errors to its log - the binary's version and
+exit 0, a missing script's error and a nonzero exit), the reap
 (`test_reap_images`: the images and temp files a directory gained go, the kept ones and every other file stay; through
 `reap_after` a run without `--reap-images` removes nothing and one with it removes a subfolder's image too), the K/V
 start a `--poison-kv` run hands its children (`test_poison_kv_envs`: `DASLLAMA_KV_INIT=poison` on both shells' forms,

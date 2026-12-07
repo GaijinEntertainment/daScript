@@ -1587,6 +1587,37 @@ def test_incomplete_kinds(t : T?) {
     t |> success(length(only_gap) == 1 && find(only_gap[0], "NEXT nothing on this box can fix it: 1 file(s)") == 0, "only gaps left: nothing on the box fixes them: {only_gap}")
 }
 
+[test(description = "The REPORT's kinds of the missing files come from a spawned `fetch_models.das --list --dry-run` over their list - a row's file read back as fetched by url, a name no row names as unfetchable, none unread - on every platform, Windows' cmd.exe included", timeout = 1200)]
+def test_missing_kinds_spawn(t : T?) {
+    // one path a box: the child's compile record is keyed by every DAS* variable, DASLLAMA_MODELS_DIR among them
+    let dir = path_join(dir_name(test_temp_dir()), "dasllama_missing_kinds_models")
+    mkdir_rec(dir)
+    let missing <- [(name = "SmolLM2-135M-Instruct-Q8_0.gguf", asked = "test_a.das"), (name = "no-such-plan-row.gguf", asked = "test_b.das")]
+    with_env_variables([(name = "DASLLAMA_MODELS_DIR", value = "{dir}/")]) {
+        var inscope kinds <- missing_kinds(missing)
+        t |> equal(kinds.unread, "", "the plan is read")
+        t |> equal(join(kinds.fetch, ","), "SmolLM2-135M-Instruct-Q8_0.gguf", "the row's file is fetched by url")
+        t |> equal(join(kinds.unfetchable, ","), "no-such-plan-row.gguf", "a name no row names is unfetchable")
+        t |> equal(length(kinds.make), 0, "nothing is made on the box")
+    }
+    var why : string
+    rmdir_rec(dir, why)
+}
+
+[test(description = "A wasm suite step spawns its argv with no shell and writes the program's output and its errors to the step's log: the binary's version line and exit 0, then a missing script's error and a nonzero exit", timeout = 1200)]
+def test_wasm_step_logs(t : T?) {
+    let log_path = path_join(test_temp_dir(), "dasllama_wasm_step.log")
+    let rc = wasm_step("version", daslang_argv(das_exe(), ["--version"]), log_path)
+    let said = fread(log_path)
+    t |> equal(rc, 0, "the version step exits 0:\n{said}")
+    t |> success(find(strip(said), ".") > 0, "the log holds the version line:\n{said}")
+    let bad = wasm_step("missing", daslang_argv(das_exe(), ["no-such-wasm-step-root.das"]), log_path)
+    let err = fread(log_path)
+    t |> success(bad != 0, "a missing script exits nonzero: {bad}")
+    t |> success(find(err, "no-such-wasm-step-root") >= 0, "the log holds its error:\n{err}")
+    remove(log_path)
+}
+
 [test(description = "A child starts only with DISK_FLOOR_GB free under the run's models and scratch folders: under it the run stops by name and says the GB free, at or past it or with the room unread it starts")]
 def test_disk_floor(t : T?) {
     let gb = 1000000000l
