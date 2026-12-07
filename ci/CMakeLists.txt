@@ -197,6 +197,10 @@ foreach(_host daslang-live watchdog dasbind_probe)
         add_dependencies(das_build_products ${_host})
     endif()
 endforeach()
+# what the extended checks compile and nothing they run: the nightly's hosted job that refreshes the
+# sccache slot of the hosted jobs
+das_lane_group(run_extended_seed "Compiling what the extended checks run"
+    das_build_products daslang_static)
 foreach(_lane ${DAS_EXTENDED_CORE} ${DAS_EXTENDED_MODULES} ${DAS_EXTENDED_NIGHTLY}
               test-small test-big check_bundle_smoke
               run_tests_interpreter run_tests_interpreter_isolated

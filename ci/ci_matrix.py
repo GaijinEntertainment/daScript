@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The job matrices of build.yml, nightly.yml and extended_checks.yml, one place, as JSON.
 
-    ci_matrix.py build|build_nightly|extended|extended_hosted|extended_nightly
+    ci_matrix.py build|build_nightly|extended|extended_hosted|extended_nightly|extended_seed
                                                           -> {"include": [cell, ...]}
 
 A per-PR job fits a 35-minute wall or its cells run on the nightly cron (and on a manual
@@ -95,7 +95,7 @@ def extended_cells(nightly, hosted=False):
     linux = dict(target="linux", architecture=64, runner="ubuntu-latest", **cmake)
     if nightly:
         return [
-            dict(role="all", **linux),
+            dict(role="all", self_hosted_label="dasci", **linux),
         ] + [
             dict(target="windows", architecture=64, role=role, runner="windows-latest", architecture_string="x64", **cmake)
             for role in ("all_core", "all_modules")
@@ -105,15 +105,26 @@ def extended_cells(nightly, hosted=False):
     return [dict(role="pr", self_hosted_label="dasci", **linux)]
 
 
+def extended_seed_cells():
+    """The hosted job that compiles and saves the linux slot. The nightly's `all` job runs on the
+    self-hosted runner and saves nothing to GitHub, while a fork's pull request restores the slot."""
+    return [dict(role="seed", target="linux", architecture=64, runner="ubuntu-latest", build_system="cmake",
+                 cmake_generator="Ninja")]
+
+
 def main(argv):
-    if len(argv) != 2 or argv[1] not in ("build", "build_nightly", "extended", "extended_hosted",
-                                         "extended_nightly"):
+    lanes = {
+        "build": lambda: build_cells(False),
+        "build_nightly": lambda: build_cells(True),
+        "extended": lambda: extended_cells(False),
+        "extended_hosted": lambda: extended_cells(False, hosted=True),
+        "extended_nightly": lambda: extended_cells(True),
+        "extended_seed": extended_seed_cells,
+    }
+    if len(argv) != 2 or argv[1] not in lanes:
         sys.stderr.write(__doc__)
         return 2
-    nightly = argv[1].endswith("_nightly")
-    hosted = argv[1].endswith("_hosted")
-    cells = build_cells(nightly) if argv[1].startswith("build") else extended_cells(nightly, hosted)
-    print(json.dumps({"include": cells}, separators=(",", ":")))
+    print(json.dumps({"include": lanes[argv[1]]()}, separators=(",", ":")))
     return 0
 
 
