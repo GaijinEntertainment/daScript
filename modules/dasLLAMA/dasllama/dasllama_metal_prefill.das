@@ -13825,10 +13825,10 @@ def private pf_qsa_dense_say(dense : int64; why : string) {
 //! why the window attends densely past the indexer's dense rows on a stream whose slice holds the indexer's planes ("" = it
 //! does not)
 [arch(at="../ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa")]
-def private pf_qsa_dense_why(t : Model; mirk : bool) : string {
+def private pf_qsa_dense_why(t : Model; mir_f16 : bool) : string {
     let c = t.config
     let kv_mul = c.n_heads / c.n_kv_heads
-    return "the window's keys are not the f16 mirror's" if (!mirk)
+    return "the window's keys are not the f16 mirror's" if (!mir_f16)
     return "a head of {c.head_size}: the gather stamps take 128 or 256" if (c.head_size != 128l && c.head_size != 256l)
     return "{kv_mul} q heads a K/V head: the gather stamps take 16 at most" if (kv_mul > 16l)
     return ""
@@ -13838,7 +13838,7 @@ def private pf_qsa_dense_why(t : Model; mirk : bool) : string {
 //! chunk's rows are the score plane's `PF_QSA_SCORE_BYTES` over a row's scores at the deepest segment, `PF_QSA_CHUNK_ROWS` at
 //! most; else none, the reason said once where the window cannot serve them
 [arch(at="../ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa")]
-def private pf_qsa_pick_acquire(t : Model; segs : array<PfSeg>; npos : int64; mirk : bool) : PfQsaPick {
+def private pf_qsa_pick_acquire(t : Model; segs : array<PfSeg>; npos : int64; mir_f16 : bool) : PfQsaPick {
     var q : PfQsaPick
     let c = t.config
     return q if (c.indexer_ratio <= 0l)
@@ -13856,7 +13856,7 @@ def private pf_qsa_pick_acquire(t : Model; segs : array<PfSeg>; npos : int64; mi
         }
     }
     return q if (picked == 0l)
-    let why = pf_qsa_dense_why(t, mirk)
+    let why = pf_qsa_dense_why(t, mir_f16)
     if (!empty(why)) {
         if (!g_pf_qsa_dense_said) {
             pf_qsa_dense_say(dense, why)
@@ -14493,7 +14493,7 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
     pf_mark(ts_all, "setup: pool buffers")
     var batt : MetalBuffer?   //!< the score slab, taken when the first three-pass piece is encoded: a window the one-pass form serves whole asks for none
     var bstats = pool_acquire_pinned(g_pf_pool, g_dev, bytes_stat)
-    var qpick = pf_qsa_pick_acquire(t, segs, npos, mirk)
+    var qpick = pf_qsa_pick_acquire(t, segs, npos, mirk || (mirw && kvdt == KVDtype.f16))   //! either feed leaves the layer's keys in the mirror as halves ahead of its attention
     let nds = s.ds_active ? c.n_deepstack : 0l
     //! bds is GPU-written by the on-device slice, so it rides the TRACKED pool
     let wide = nds > 0l   //! a ds quantum always arrives as the wide borrow (forward_prefill_embd arms it with ds_active)
@@ -15205,7 +15205,7 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
                             }
                             continue
                         }
-                        if (batt == null) {
+                        if (batt == null && pk0 > 0l) {
                             batt = pool_acquire_pinned(g_pf_pool, g_dev, bytes_att)
                             residency_flush()   //! the slab's note, ahead of the buffer that reads it
                             pf_mark(ts_all, "encode: score slab MB", int(bytes_att >> 20ul))
