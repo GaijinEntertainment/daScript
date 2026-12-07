@@ -20,7 +20,8 @@ concurrency:
   # Without it a merge landing mid-cron shares the master `github.ref` group and
   # cancel-in-progress kills the cron — which then skips itself as a duplicate,
   # so the sccache seeding the cron exists to do silently never happens.
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name }}
+  # The lane is part of it because one nightly run calls this workflow twice.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name }}-${{ inputs.lane }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -63,7 +64,8 @@ jobs:
       (github.event_name == 'schedule' && github.repository == 'GaijinEntertainment/daScript')
       || (github.event_name != 'schedule' && needs.pre_job.outputs.should_skip != 'true')
     name: "extended_checks (${{ matrix.target }}, ${{ matrix.role }})"
-    runs-on: ${{ (matrix.self_hosted_label && vars.DASCI_RUNNERS == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(format('["self-hosted","{0}"]', matrix.self_hosted_label)) || matrix.runner }}
+    # a nightly a pull request armed stays hosted: it would hold a slot the per-PR jobs wait for
+    runs-on: ${{ (matrix.self_hosted_label && (inputs.lane != 'extended_nightly' || github.event_name != 'pull_request') && vars.DASCI_RUNNERS == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(format('["self-hosted","{0}"]', matrix.self_hosted_label)) || matrix.runner }}
     timeout-minutes: 300
     # actions: write needed for `gh cache delete` in the sccache refresh step.
     permissions:

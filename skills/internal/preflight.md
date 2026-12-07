@@ -65,11 +65,11 @@ working-tree copy.
 | Workflow | Trigger | Jobs |
 |---|---|---|
 | `build.yml` (per-PR) | every PR commit (`pull_request`) + pushes to `master`, `workflow_dispatch` | `build` matrix (`build_matrix.yml`, lane `build`: Debug + Release on linux, linux_arm, darwin15, darwin26; windows 32 Release, windows 64 Release (self-hosted label `dasci-win` - section `Self-hosted runners`)), `bundle_smoke`, `build_linux_gcc` |
-| `nightly.yml` | `schedule` cron (daily 02:00 UTC), `workflow_dispatch`, and a `pull_request` whose body says `#nightly`, that carries `run-nightly` / `nightly-failure`, or that changes a file under `include/` or `src/` | `build` matrix (`build_matrix.yml`, lane `build_nightly`: the per-PR Release cells running `run_build_nightly` - the full AOT sweep and the three backend sweeps - plus the sanitizer cells - each three jobs, `tests`, `slow`, `backend`; `tests` and `backend` share one sccache slot, `slow` keeps its own - the fast-math cell, which runs `run_build` alone, and windows 64 Debug, which compiles and runs no test), `build_windows_relwithdebinfo_nightly`, `build_windows_release_llvm_nightly`, `build_windows_mingw`, `build_windows_clangcl`, and calls to `extended_checks.yml` (lane `extended_nightly`), `nightly_daspkg_index.yml`, `nightly_imgui.yml`, `nightly_playground.yml` and `nightly_vulkan.yml` - the only cron. `nightly_playground.yml` drives the deployed site, which no pull request's tree reaches before a deploy, so a pull request armed only by its `include/` or `src/` paths does not run it; the cron, a manual run and a pull request armed by tag or label do. Breaks surface within ~24 h, not at PR time |
+| `nightly.yml` | `schedule` cron (daily 02:00 UTC), `workflow_dispatch`, and a `pull_request` whose body says `#nightly`, that carries `run-nightly` / `nightly-failure`, or that changes a file under `include/` or `src/` | `build` matrix (`build_matrix.yml`, lane `build_nightly`: the per-PR Release cells running `run_build_nightly` - the full AOT sweep and the three backend sweeps - plus the sanitizer cells - each three jobs, `tests`, `slow`, `backend`; `tests` and `backend` share one sccache slot, `slow` keeps its own - the fast-math cell, which runs `run_build` alone, and windows 64 Debug, which compiles and runs no test), `build_windows_relwithdebinfo_nightly`, `build_windows_release_llvm_nightly`, `build_windows_mingw`, `build_windows_clangcl`, and calls to `extended_checks.yml` (lane `extended_nightly`, and `extended_seed` when the linux job runs on the self-hosted runner), `nightly_daspkg_index.yml`, `nightly_imgui.yml`, `nightly_playground.yml` and `nightly_vulkan.yml` - the only cron. `nightly_playground.yml` drives the deployed site, which no pull request's tree reaches before a deploy, so a pull request armed only by its `include/` or `src/` paths does not run it; the cron, a manual run and a pull request armed by tag or label do. Breaks surface within ~24 h, not at PR time |
 | `build_matrix.yml` | `workflow_call` from `build.yml` and `nightly.yml`, with the lane | the build matrix job - section below |
 | `nightly_imgui.yml` | `workflow_call` from `nightly.yml` + `workflow_dispatch` | dasImgui playwright suite on ubuntu + macos - section below |
 | `extended_checks.yml` (per-PR) | every PR, a push to `master`, `workflow_dispatch` | linux x86_64, ALL release modules ON: one job, `pr`, on the self-hosted label `dasci` (`ci/ci_matrix.py extended` - section `Self-hosted runners`), or two, `core` and `modules`, when the run goes to hosted runners (`ci/ci_matrix.py extended_hosted`); plus `commit_messages` and `no_merge_commits` (ubuntu, no build) - section below |
-| `extended_checks.yml` (nightly) | `workflow_call` from `nightly.yml` | one job on linux (role `all`) and two on windows (`all_core`, `all_modules`), the windows jobs leaving out the platform-independent checks; between them every step runs, including the ones too slow for a PR: tutorial dry-runs, the run form of examples, coverage, the nano cross-compile, the AST verify tree sweep, doc-verify |
+| `extended_checks.yml` (nightly) | `workflow_call` from `nightly.yml` | one job on linux (role `all`) and two on windows (`all_core`, `all_modules`), the windows jobs leaving out the platform-independent checks; between them every step runs, including the ones too slow for a PR: tutorial dry-runs, the run form of examples, coverage, the nano cross-compile, the AST verify tree sweep, doc-verify. Lane `extended_seed` is one linux job that only compiles (section `Self-hosted runners`) |
 | `wasm_build.yml` | every PR | emscripten build of `web/` on 3 OSes, the vecmath backend battery and `tests/language` under node, + `wasm_cross` |
 | `build_eastl.yml` | every PR | EASTL shadow-config build + no-fileio build (linux clang) |
 | `doc.yml` | only if `doc/**`, `daslib/**`, `src/builtin/**`, `modules/dasImgui/**`, `modules/dasVulkan/**`, or `modules/dasLLAMA/dasllama/**` changed; `release: prereleased` of a daslang tag (a `dasllama-*` tag runs nothing) | the doc gates |
@@ -92,6 +92,16 @@ repository variable `DASCI_RUNNERS` is `on` and the run is not a fork's pull req
 cell's `runner` otherwise, so setting the variable to anything else moves every cell back to hosted
 runners without a code change. `ci/test_ci_matrix.py` asserts the fork check and the
 `DASCI_RUNNERS` test in each routed workflow's `runs-on`.
+
+Two nightly jobs run there too, on the cron and on a manual dispatch: extended checks linux `all` on
+`dasci`, and `build_windows_release_llvm_nightly (exceptions ON)` on `dasci-win`, whose label is in
+`nightly.yml`'s own matrix. A nightly that a pull request armed runs every job on hosted runners, so
+it never holds a slot the per-PR jobs wait for.
+
+A job on the box saves no GitHub cache entry, and hosted runs still restore the entries those two
+jobs used to save. So the same nightly runs two hosted jobs that compile, run no test and save them:
+`extended_seed` (`ci/ci_matrix.py extended_seed`, target `run_extended_seed`) and
+`build_windows_release_llvm_nightly (exceptions ON, seed)`.
 
 On the self-hosted runner every cache a job keeps between runs - its sccache objects, the result
 caches under `.cache/daslang/`, vcpkg where the job builds it - lives in the folder the runner's
@@ -206,13 +216,15 @@ the strict-warning compile of the default targets.
 Both configure Ninja in `build/`. `build_windows_relwithdebinfo_nightly` builds RelWithDebInfo
 and its `Test` step runs `run_build_sanitizers`; `build_windows_release_llvm_nightly` builds
 Release and its `Test` step runs `run_build`, retried as `run_build_isolated` when it fails. It is
-a matrix over `DAS_CPP_EXCEPTIONS` (`OFF`, `ON`); the `ON` job also runs `run_tests_jit_in_memory`
+a matrix over `DAS_CPP_EXCEPTIONS` (`OFF`, `ON`), plus a compile-only `seed` row (section
+`Self-hosted runners`); the `ON` job also runs `run_tests_jit_in_memory`
 (step `Test: in-memory JIT`): JIT code stays in memory and a panic is a C++ throw that unwinds
 through it. That needs Windows to mirror; on Linux and mac the unwinder finds JIT frames on its own.
 
 | CI step | Local mirror | Notes |
 |---|---|---|
 | Test | `cmake --build build --config <type> --target <lane>` | the job's build type and lane target, named above |
+| Compile | `cmake --build build --config Release --target das_build_products tests-cpp-small test_aot_subset` | the `seed` row only |
 | Test: in-memory JIT | `cmake --build build --config Release --target run_tests_jit_in_memory` | exceptions `ON` job only |
 | Build time by target | `python3 ci/ninja_log_report.py build/.ninja_log` | red or green; what it prints is in the build matrix table |
 

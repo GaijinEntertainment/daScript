@@ -89,6 +89,18 @@ jobs:
     with:
       lane: extended_nightly
 
+  # extended_checks' linux job is on the self-hosted runner then, and saves no GitHub slot
+  extended_seed:
+    needs: pre_job
+    if: needs.pre_job.outputs.nightly == 'true' && github.event_name != 'pull_request' && vars.DASCI_RUNNERS == 'on'
+    permissions:
+      contents: read
+      actions: write
+      pull-requests: read
+    uses: ./.github/workflows/extended_checks.yml
+    with:
+      lane: extended_seed
+
   daspkg_index:
     needs: pre_job
     if: needs.pre_job.outputs.nightly == 'true'
@@ -253,17 +265,19 @@ jobs:
     # run still owns the full AOT suite, so do not duplicate that sweep here.
     needs: pre_job
     if: needs.pre_job.outputs.nightly == 'true'
-    runs-on: windows-latest
+    runs-on: ${{ matrix.self_hosted_label && fromJSON(format('["self-hosted","{0}"]', matrix.self_hosted_label)) || 'windows-latest' }}
     timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - exceptions: 'OFF'
-            slot: ''
-          - exceptions: 'ON'
-            slot: '-eh'
-    name: build_windows_release_llvm_nightly (exceptions ${{ matrix.exceptions }})
+        # A nightly a pull request armed stays hosted: the box has one Windows slot, and the per-PR job
+        # needs it. The ON job on the box saves no GitHub slot, so a seed row compiles on a hosted runner
+        # and saves the one those pull requests restore.
+        include: >-
+          ${{ fromJSON((github.event_name != 'pull_request' && vars.DASCI_RUNNERS == 'on')
+          && '[{"exceptions":"OFF","slot":""},{"exceptions":"ON","slot":"-eh","self_hosted_label":"dasci-win"},{"exceptions":"ON","slot":"-eh","seed":"ON"}]'
+          || '[{"exceptions":"OFF","slot":""},{"exceptions":"ON","slot":"-eh"}]') }}
+    name: build_windows_release_llvm_nightly (exceptions ${{ matrix.exceptions }}${{ matrix.seed == 'ON' && ', seed' || '' }})
     permissions:
       contents: read
       actions: write
@@ -300,10 +314,15 @@ jobs:
 
     # Restore-only: the PR matrix job above is the single seeder for this key.
     - name: "Restore vcpkg + openssl"
+      if: runner.environment != 'self-hosted'
       uses: actions/cache/restore@v4
       with:
         path: vcpkg
         key: vcpkg-x64-windows-v2
+
+    - name: "Restore local vcpkg"
+      if: runner.environment == 'self-hosted'
+      run: bash ci/local_slot.sh restore vcpkg-x64 vcpkg
 
     - name: "Install openssl windows"
       run: |
@@ -312,6 +331,8 @@ jobs:
         fi
         ./vcpkg/vcpkg install openssl:x64-windows --binarycaching
         echo "VCPKG_ROOT=$(pwd)/vcpkg" >> $GITHUB_ENV
+        # libhv's own sub-build finds vcpkg's openssl through it; only a hosted image has one to fall back on
+        echo "CMAKE_TOOLCHAIN_FILE=$(pwd)/vcpkg/scripts/buildsystems/vcpkg.cmake" >> $GITHUB_ENV
         rm -rf vcpkg/buildtrees vcpkg/downloads vcpkg/packages
 
     - uses: mozilla-actions/sccache-action@v0.0.10
@@ -321,9 +342,15 @@ jobs:
       run: |
         echo "SCCACHE_DIR=${{ runner.temp }}/sccache" >> $GITHUB_ENV
         echo "SCCACHE_CACHE_SIZE=6000M" >> $GITHUB_ENV
+        # DASCI_CACHE is the self-hosted runner's own disk; the repository's cache quota does not bound it.
+        if [ -n "${DASCI_CACHE:-}" ]; then
+          echo "SCCACHE_DIR=$DASCI_CACHE/sccache/windows-64-Release-llvm${{ matrix.slot }}" >> $GITHUB_ENV
+          echo "SCCACHE_CACHE_SIZE=50000M" >> $GITHUB_ENV
+        fi
 
     # Its own slot (the matrix's windows Release cell builds LLVM-free, so its objects differ).
     - name: "Restore sccache objects"
+      if: runner.environment != 'self-hosted'
       uses: actions/cache/restore@v4
       with:
         path: ${{ runner.temp }}/sccache
@@ -342,13 +369,18 @@ jobs:
           -DDAS_CPP_EXCEPTIONS=${{ matrix.exceptions }} \
           -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake"
 
+    - name: "Compile"
+      if: matrix.seed == 'ON'
+      run: cmake --build ./build --config Release --target das_build_products tests-cpp-small test_aot_subset --parallel
+
     - name: "Test"
+      if: matrix.seed != 'ON'
       run: |
         cmake --build ./build --config Release --target run_build --parallel \
           || cmake --build ./build --config Release --target run_build_isolated --parallel
 
     - name: "Test: in-memory JIT"
-      if: matrix.exceptions == 'ON'
+      if: matrix.exceptions == 'ON' && matrix.seed != 'ON'
       run: cmake --build ./build --config Release --target run_tests_jit_in_memory --parallel
 
     - name: "Build time by target"
@@ -356,14 +388,14 @@ jobs:
       run: python3 ci/ninja_log_report.py build/.ninja_log
 
     - name: "Save sccache objects"
-      if: ${{ !cancelled() && github.ref == 'refs/heads/master' }}
+      if: ${{ !cancelled() && github.ref == 'refs/heads/master' && runner.environment != 'self-hosted' }}
       uses: actions/cache/save@v4
       with:
         path: ${{ runner.temp }}/sccache
         key: sccache-windows-64-Release-llvm${{ matrix.slot }}@${{ github.run_id }}
 
     - name: "Prune older sccache slots"
-      if: ${{ !cancelled() && github.ref == 'refs/heads/master' }}
+      if: ${{ !cancelled() && github.ref == 'refs/heads/master' && runner.environment != 'self-hosted' }}
       env:
         GH_TOKEN: ${{ github.token }}
         SCKEY: sccache-windows-64-Release-llvm${{ matrix.slot }}@
@@ -665,6 +697,7 @@ jobs:
     needs:
       - build
       - extended_checks
+      - extended_seed
       - daspkg_index
       - imgui
       - playground

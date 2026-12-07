@@ -125,7 +125,7 @@ class SelfHostedBuildCells(unittest.TestCase):
 
 # the cells of every lane extended_checks.yml can run
 EXTENDED_LANES = [ci_matrix.extended_cells(False), ci_matrix.extended_cells(False, hosted=True),
-                  ci_matrix.extended_cells(True)]
+                  ci_matrix.extended_cells(True), ci_matrix.extended_seed_cells()]
 
 
 class ExtendedMatrix(unittest.TestCase):
@@ -199,11 +199,10 @@ class ExtendedMatrix(unittest.TestCase):
                 self.assertTrue(cell.get("runner"), cell)
                 self.assertIn("architecture", cell, cell)
 
-    def test_only_the_one_job_per_pr_cell_names_a_self_hosted_label(self):
-        for cell in ci_matrix.extended_cells(False):
-            self.assertEqual(cell.get("self_hosted_label"), "dasci", cell)
-        for cell in ci_matrix.extended_cells(False, hosted=True) + ci_matrix.extended_cells(True):
-            self.assertNotIn("self_hosted_label", cell, cell)
+    def test_only_the_one_job_linux_cells_name_a_self_hosted_label(self):
+        named = [(c["target"], c["role"], c["self_hosted_label"])
+                 for cells in EXTENDED_LANES for c in cells if "self_hosted_label" in c]
+        self.assertEqual(named, [("linux", "pr", "dasci"), ("linux", "all", "dasci")])
 
 
 class WorkflowShapes(unittest.TestCase):
@@ -250,7 +249,40 @@ class WorkflowShapes(unittest.TestCase):
         self.assertIn("          LANE: ${{ inputs.lane || (" + switch
                       + " && 'extended' || 'extended_hosted' }}\n", text)
         self.assertIn('matrix=$(python3 ci/ci_matrix.py "$LANE")\n', text)
-        self.assertIn("runs-on: ${{ (matrix.self_hosted_label && " + switch + " && fromJSON(", text)
+        self.assertIn("runs-on: ${{ (matrix.self_hosted_label && (inputs.lane != 'extended_nightly' || "
+                      "github.event_name != 'pull_request') && " + switch + " && fromJSON(", text)
+
+    def nightly_llvm_job(self):
+        text = self.read("nightly.yml")
+        start = text.index("\n  build_windows_release_llvm_nightly:\n")
+        return text[start:text.index("\n  ####", text.index("    steps:\n", start))]
+
+    def test_the_nightly_takes_the_windows_slot_for_one_llvm_job_and_never_for_a_pull_request(self):
+        job = self.nightly_llvm_job()
+        self.assertIn("    runs-on: ${{ matrix.self_hosted_label && fromJSON(format('[\"self-hosted\",\"{0}\"]',"
+                      " matrix.self_hosted_label)) || 'windows-latest' }}\n", job)
+        rows = re.search(r"include: >-\n +\$\{\{ fromJSON\(\((.*)\)\n +&& '(.*)'\n +\|\| '(.*)'\) \}\}\n", job)
+        self.assertEqual(rows.group(1), "github.event_name != 'pull_request' && vars.DASCI_RUNNERS == 'on'")
+        off = {"exceptions": "OFF", "slot": ""}
+        on = {"exceptions": "ON", "slot": "-eh"}
+        self.assertEqual(json.loads(rows.group(2)), [off, dict(on, self_hosted_label="dasci-win"), dict(on, seed="ON")])
+        self.assertEqual(json.loads(rows.group(3)), [off, on])
+
+    def test_the_nightly_seeds_the_linux_slot_exactly_when_its_linux_job_is_off_github(self):
+        text = self.read("nightly.yml")
+        job = text.split("\n  extended_seed:\n", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("    if: needs.pre_job.outputs.nightly == 'true' && github.event_name != 'pull_request'"
+                      " && vars.DASCI_RUNNERS == 'on'\n", job)
+        self.assertIn("      lane: extended_seed", job)
+        # two calls of one workflow in one run wait for each other unless their groups differ
+        group = re.search(r"^  group: (.*)$", self.read("extended_checks.yml"), re.M).group(1)
+        self.assertIn("${{ inputs.lane }}", group)
+
+    def test_every_nightly_job_is_in_the_issue_jobs_needs(self):
+        text = self.read("nightly.yml").split("\njobs:\n", 1)[1]
+        jobs = set(re.findall(r"^  ([a-z_0-9]+):$", text, re.M)) - {"pre_job", "nightly_issue"}
+        needs = text.split("\n  nightly_issue:\n    needs:\n", 1)[1].split("    if:", 1)[0]
+        self.assertEqual(set(re.findall(r"- ([a-z_0-9]+)", needs)), jobs)
 
     def test_build_matrix_routes_its_labelled_cells_off_forks_and_behind_the_switch(self):
         self.assert_self_hosted_routing("build_matrix.yml")
@@ -258,17 +290,19 @@ class WorkflowShapes(unittest.TestCase):
     def test_cache_steps_split_on_the_runner_kind(self):
         # a GitHub cache step on a self-hosted runner moves gigabytes the runner's own disk already
         # holds; a local-slot step on a hosted runner has no DASCI_CACHE to read or write
-        routed = [n for n in sorted(os.listdir(WORKFLOWS))
-                  if n.endswith(".yml") and "matrix.self_hosted_label" in self.read(n)]
-        self.assertTrue(routed)
-        for name in routed:
-            text = self.read(name)
+        routed = {n: self.read(n) for n in sorted(os.listdir(WORKFLOWS))
+                  if n.endswith(".yml") and "matrix.self_hosted_label" in self.read(n)}
+        self.assertEqual(sorted(routed), ["build_matrix.yml", "extended_checks.yml", "nightly.yml"])
+        # the one routed job of nightly.yml; its other jobs are hosted and keep their cache steps
+        routed["nightly.yml"] = self.nightly_llvm_job()
+        for name, text in routed.items():
             for step in re.split(r"\n(?=    - )", text):
                 if "uses: actions/cache" in step:
                     self.assertIn("runner.environment != 'self-hosted'", step, (name, step))
                 if "ci/local_slot.sh" in step:
                     self.assertIn("runner.environment == 'self-hosted'", step, (name, step))
-            self.assertIn("ci/local_slot.sh save", text, name)
+            # the nightly job only reads the vcpkg slot, which the per-PR Windows job writes
+            self.assertIn("ci/local_slot.sh " + ("restore" if name == "nightly.yml" else "save"), text, name)
 
     def test_role_conditions_only_exclude(self):
         # `matrix.role == 'core'` would drop the step from the nightly `all` job; the only admitted
@@ -514,7 +548,7 @@ class CommandLine(unittest.TestCase):
         self.assertTrue(all("role" in c and "sanitizers" not in c for c in extended))
 
     def test_each_extended_lane_emits_its_own_cells(self):
-        for lane, cells in zip(("extended", "extended_hosted", "extended_nightly"), EXTENDED_LANES):
+        for lane, cells in zip(("extended", "extended_hosted", "extended_nightly", "extended_seed"), EXTENDED_LANES):
             self.assertEqual(json.loads(self.run_tool(lane).stdout)["include"], cells, lane)
 
 
