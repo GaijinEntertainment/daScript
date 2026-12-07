@@ -671,13 +671,15 @@ def test_gemm_f32_walk_order(t : T?) {
     t |> equal(off_rows, 0, "rows outermost: one call a row block over all 7 columns")
 }
 
-[test(description = "`gemm_f16w_jo` over a plane of halves lands, bit for bit, `gemm_f32_jo` over the same plane widened, on every family shape; over the halves of another plane it lands elsewhere")]
+[test(description = "`gemm_f16w_jo` over a plane of halves lands `gemm_f32_jo` over the same plane widened within the rounding of two sums in k order - twice `gemm_f32_sum_bar` and a half ulp a product (3e-8, the products being under 1), since a one-column strip's sum may round each product where the reference fuses it - on every family shape; over the halves of another plane it lands outside that bar")]
 def test_gemm_f16w(t : T?) {
     var elems = 0
     var off = 0
-    var other_same = 0
-    var first_shape = -1
-    var first_elem = -1
+    var other_in = 0
+    var bits_off = 0
+    var worst = 0.0
+    var worst_bar = 0.0
+    var worst_at = (shape = -1, row = -1, col = -1)
     for (s in range(length(FAMILY_SHAPES) / 3)) {
         let M = FAMILY_SHAPES[s * 3]
         let K = FAMILY_SHAPES[s * 3 + 1]
@@ -694,20 +696,24 @@ def test_gemm_f16w(t : T?) {
         gemm_f16w_jo(unsafe(addr(got[0])), unsafe(addr(a[0])), unsafe(addr(bh[0])), int64(M), int64(K), int64(N))
         var inscope ctl := c0
         gemm_f16w_jo(unsafe(addr(ctl[0])), unsafe(addr(a[0])), unsafe(addr(bo[0])), int64(M), int64(K), int64(N))
+        let bar = 2.0 * gemm_f32_sum_bar(int64(K)) + 3.0e-8 * float(K)
         for (g, w, o, e in got, want, ctl, count()) {
             elems++
-            off += g != w ? 1 : 0
-            other_same += o == w ? 1 : 0
-            if (first_shape < 0 && g != w) {
-                first_shape = s
-                first_elem = e
+            let d = abs(g - w)
+            if (d > worst) {
+                worst = d
+                worst_bar = bar
+                worst_at = (shape = s, row = e / N, col = e % N)
             }
+            bits_off += g != w ? 1 : 0
+            other_in += abs(o - w) <= bar ? 1 : 0
+            off += d <= bar ? 0 : 1
         }
     }
-    feint("gemm_f16w_jo: {off} of {elems} outputs off the widened plane's, the first at shape {first_shape} element {first_elem}\n")
+    feint("gemm_f16w_jo: {off} of {elems} outputs outside the bar of the widened plane's, {bits_off} on other bits; the largest difference {worst} against bar {worst_bar} at shape {worst_at.shape} row {worst_at.row} col {worst_at.col}\n")
     t |> success(elems > 0, "the sweep must compare at least one element")
-    t |> equal(off, 0, "outputs off the f32 GEMM over the widened plane, of {elems}")
-    t |> success(other_same * 4 < elems, "control: another plane's halves land elsewhere ({other_same} of {elems} equal)")
+    t |> equal(off, 0, "outputs outside the bar of the f32 GEMM over the widened plane, of {elems}")
+    t |> success(other_in * 4 < elems, "control: another plane's halves land outside the bar ({other_in} of {elems} inside)")
     feint("half-weight GEMM: hardware convert {target_half_converts()}, {elems} outputs\n")
 }
 

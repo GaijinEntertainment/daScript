@@ -111,6 +111,12 @@ ascending, each step fused where the target fuses. No tile shape changes that, s
 width and the hand-written tile land the same bits, and the family's cell holds a stamped tile to
 the scalar sum bit for bit (`test_math_activations.das`).
 
+A B row stride of one is the exception - a one-column plane, or the half-weight walk's one-column
+strip. There the JIT's loop vectorizer may sum a column's products in k order unfused, each product
+rounded before its add (LLVM does on arm64, at a k count of four or more), so the output sits within
+the rounding of the fused sum and not on its bits: `test_gemm_f16w` holds the half-weight walk to
+the widened plane's GEMM within twice `gemm_f32_sum_bar` and a half ulp a product.
+
 A tile walks its own columns: whole tiles, then single vectors, then each narrower vector down to
 four lanes, then columns one at a time, so a column count off the tile's width keeps its columns on
 vectors. The conformer's key count is rarely a multiple of sixteen - 138 keys for an 11-second clip
