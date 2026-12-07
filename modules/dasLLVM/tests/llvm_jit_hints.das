@@ -87,11 +87,8 @@ def test_never_fast_math_rekeys_the_jit_cache(t : T?) {
     t |> success(fold_source_function_hints(t, two_functions(marker, true)) != fold_source_function_hints(t, two_functions(marker, false)), "[never_fast_math] moved to another function changes the key")
 }
 
-// Under options fast_math every FP instruction is stamped reassoc|nsz|contract before the optimizer;
-// a [never_fast_math] function, and a block literal written in its body, keep no flags
-// (modules/dasLLVM/ARCHITECTURE_FAST_MATH.md#never-fast-math). The check reads the dumped IR, so it
-// holds on every host - the numeric failure it prevents shows only on an AVX-512 target.
-
+//! checks the dumped IR, not a result: the stamp shows on every
+//! host, the numeric failure only on AVX-512
 def private expect_unstamped(t : T?; ir, what : string) {
     t |> success(!empty(ir), "the dump carries {what}")
     t |> success(find(ir, "fmul double") >= 0, "{what} keeps its multiply:\n{ir}")
@@ -107,6 +104,21 @@ def test_never_fast_math_keeps_flags_off(t : T?) {
     t |> success(find(fast, "fmul reassoc nsz contract double") >= 0, "an unmarked function is stamped under options fast_math:\n{fast}")
     expect_unstamped(t, function_ir(out, "`precise_mac Cd Cd Cd implementation"), "the [never_fast_math] function")
     expect_unstamped(t, function_ir(out, "_block_ Cd implementation"), "a block literal in a [never_fast_math] function")
+}
+
+[test(description = "under options fast_math f32_to_f16(float(d)) keeps both its roundings: no fptrunc or fpext carries a flag, the program runs under -jit, and the double whose float is a tie between two halves rounds to the even half 0x3C00", timeout = 1200)]
+def test_fast_math_keeps_every_conversion_rounding(t : T?) {
+    let out = jit_dump(t, "modules/dasLLVM/tests/_fast_math_conversions_root.das", [])
+    t |> success(find(out, "HALF 0x3c00") >= 0,
+        "the tie rounds to the even half 0x3c00, one rounding gives 0x3c01: {tail(out)}")
+    let ir = function_ir(out, "`half_of_double Cd implementation")
+    t |> success(!empty(ir), "the dump carries half_of_double: {tail(out)}")
+    t |> success(find(ir, "fptrunc double") >= 0, "the double-to-float conversion stays:\n{ir}")
+    t |> equal(-1, find(ir, "fptrunc reassoc"), "no narrowing carries a fast-math flag:\n{ir}")
+    let wide = function_ir(out, "`widened Cf implementation")
+    t |> success(!empty(wide), "the dump carries widened: {tail(out)}")
+    t |> success(find(wide, "fpext float") >= 0, "the float-to-double conversion stays:\n{wide}")
+    t |> equal(-1, find(wide, "fpext reassoc"), "no widening carries a fast-math flag:\n{wide}")
 }
 
 [test(description = "[never_fast_math] sets the function's neverInline flag, so no AST splice moves its arithmetic into an unmarked caller")]

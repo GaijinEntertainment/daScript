@@ -41,17 +41,24 @@ var LINK_WHOLE_LIB = false // when true, standalone exe links against the whole 
 
 // Read by tests-cpp/small/test_jit_emitter_pin.cpp: FNV-1a64 of the emitter sources
 // (normalized to LF; file list in the test)
-let LLVM_JIT_EMITTER_HASH : uint64 = 0xb791e644c5dc54dbul
+let LLVM_JIT_EMITTER_HASH : uint64 = 0x2aca429c118bac81ul
 
-[arch(at = "../ARCHITECTURE_FAST_MATH.md#never-fast-math")]
+def private is_fp_conversion(inst : LLVMOpaqueValue?) : bool {
+    let op = LLVMGetInstructionOpcode(inst)
+    return op == LLVMOpcode.LLVMFPTrunc || op == LLVMOpcode.LLVMFPExt
+}
+
+[arch(at = "../ARCHITECTURE_FAST_MATH.md#never-fast-math"),
+    arch(at = "../ARCHITECTURE_FAST_MATH.md#stamp-scope")]
 def private apply_fast_math_to_module(m : LLVMOpaqueModule?) {
     var fn = LLVMGetFirstFunction(m)
     while (fn != null) {
         if (!has_fn_attr(fn, JIT_NEVER_FAST_MATH_ATTR)) {
             for_each_instruction(fn) $(inst) {
                 // authored flags win — the blanket stamp only fills instructions with no explicit FMF
-                if (LLVMCanValueUseFastMathFlags(inst) != 0 && LLVMGetFastMathFlags(inst) == 0u) {
-                    LLVMSetFastMathFlags(inst, 0x29u)   // reassoc|nsz|contract (see header note)
+                if (LLVMCanValueUseFastMathFlags(inst) != 0 && LLVMGetFastMathFlags(inst) == 0u
+                        && !is_fp_conversion(inst)) {
+                    LLVMSetFastMathFlags(inst, 0x29u)   // reassoc|nsz|contract
                 }
             }
         }
@@ -1116,7 +1123,7 @@ def public run_jit(prog : Program?; var ctx : Context?; cli_opts : JitCliOptions
                 }
             }
             if (g_jit_fast_math) {
-                apply_fast_math_to_module(g_mod)   // EXPERIMENT: stamp all FP ops fast (non-bit-exact ceiling)
+                apply_fast_math_to_module(g_mod)
             }
             apply_strict_aliasing_to_module(g_mod)
             if (!(compile_only || emit_aot_object || gen_lib || gen_wasm || gen_exe || use_dll)) {
