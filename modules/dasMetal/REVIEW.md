@@ -21,7 +21,7 @@ for another builtin name is a second shape. A census kind is a label `declared_m
 (`tests/msl/_msl_common.das`, repo root) declares. Shapes sharing a kind let either go untested.
 
 **A diff that adds a code path to `metal/msl_emit.das` whose text varies by the type filling a
-place in that text puts the type's `census_class` (`daslib/shader_emit_common.das`, repo root), or
+place in that text puts the type's `msl_census_class` (`metal/msl_types.das`), or
 its type name, in the path's census kind.** Without it the census counts an `f16` and an `f32`
 instantiation as one covered construct.
 

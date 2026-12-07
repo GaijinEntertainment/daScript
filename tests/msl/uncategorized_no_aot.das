@@ -24,6 +24,10 @@ require strings
 // argument); and the Metal-4 tensor-op surface: an unlicensed FLOAT A operand, a staged K-chunk
 // depth that names no generated helper, and a deva step streaming the element type the begin's
 // witness did not type.
+// what both member rejections say of a type with no lowering
+let private NO_FORM = ("has no MSL form (int/uint/float scalars, " +
+    "the 16/8-bit lattice, their 2/3/4 vectors, int64/uint64)")
+
 def private check_rejects(t : T?; fixture, needle : string) {
     // fixtures live in a non-globbed subdir so the tests/msl/*.das AOT glob never tries to compile
     // these intentionally-failing kernels
@@ -67,6 +71,8 @@ def test_fail_closed_rejections(t : T?) {
             "names a base class's method the kernel class overrides")
         check_rejects(t, "_fc_wg_binding", "threadgroup memory is not a bindable buffer")
         check_rejects(t, "_fc_wg_type", "@workgroup member `tile` must be a scalar, vector, or single-dimension fixed array")
+        check_rejects(t, "_fc_ssbo_elem_double", "@ssbo member `src` element type double {NO_FORM}")
+        check_rejects(t, "_fc_uniform_elem_double", "@uniform member `k` type double {NO_FORM}")
         check_rejects(t, "_fc_lattice_wide", "is CPU-only (8/16-lane lattice forms do not exist in shaders")
         check_rejects(t, "_fc_lattice_wide_local", "is CPU-only (8/16-lane lattice forms do not exist in shaders")
         check_rejects(t, "_fc_packed_partial", "component or swizzle writes into a packed 3-lane buffer element")

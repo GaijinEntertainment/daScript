@@ -189,7 +189,7 @@ def private scan_members(var ctx : MslCtx; fn : FunctionPtr) {
                     continue
                 }
                 let pelem = msl_buffer_elem_name(spt)
-                if (empty(pelem) || pelem != shader_type_name(spt)) {
+                if (empty(pelem) || pelem != msl_type_name(spt)) {
                     shader_error(ctx, fld.at, "pointer member `{fld.name}` pointee type " +
                         "{describe(spt)} has no MSL pointer form")
                     continue
@@ -213,7 +213,7 @@ def private scan_members(var ctx : MslCtx; fn : FunctionPtr) {
                 if (reject_cpu_only_width(ctx, fld.at, fld._type.firstType)) {
                     continue
                 }
-                let aelem = shader_type_name(fld._type.firstType)
+                let aelem = msl_type_name(fld._type.firstType)
                 if (empty(aelem) || fld._type.fixedDim == 0) {
                     shader_error(ctx, fld.at,
                         "state member `{fld.name}` element type has no MSL form")
@@ -232,7 +232,7 @@ def private scan_members(var ctx : MslCtx; fn : FunctionPtr) {
             if (reject_cpu_only_width(ctx, fld.at, fld._type)) {
                 continue
             }
-            let selem = fld._type != null ? shader_type_name(fld._type) : ""
+            let selem = fld._type != null ? msl_type_name(fld._type) : ""
             if (empty(selem)) {
                 shader_error(ctx, fld.at, "member `{fld.name}` is neither @ssbo, @uniform, " +
                     "@workgroup, nor a state-capable thread-local (scalars, their vectors, T[N], " +
@@ -245,7 +245,8 @@ def private scan_members(var ctx : MslCtx; fn : FunctionPtr) {
                 if (sie is ExprRef2Value) {
                     sie = (sie as ExprRef2Value).subexpr
                 }
-                if (!(sie is ExprConstInt || sie is ExprConstUInt || sie is ExprConstFloat ||
+                if (!(sie is ExprConstInt || sie is ExprConstUInt || sie is ExprConstInt64 ||
+                        sie is ExprConstUInt64 || sie is ExprConstFloat ||
                         sie is ExprConstFloat16 || sie is ExprConstBool)) {
                     shader_error(ctx, fld.at, "state member `{fld.name}` initializer must be a " +
                         "scalar constant - complex init belongs in a method")
@@ -281,14 +282,14 @@ def private scan_members(var ctx : MslCtx; fn : FunctionPtr) {
                 if (reject_cpu_only_width(ctx, fld.at, fld._type.firstType)) {
                     continue
                 }
-                wgElem = shader_type_name(fld._type.firstType)
+                wgElem = msl_type_name(fld._type.firstType)
                 wgElemBytes = msl_tg_elem_bytes(fld._type.firstType)
                 wgDim = fld._type.fixedDim
             } else {
                 if (reject_cpu_only_width(ctx, fld.at, fld._type)) {
                     continue
                 }
-                wgElem = shader_type_name(fld._type)
+                wgElem = msl_type_name(fld._type)
                 wgElemBytes = msl_tg_elem_bytes(fld._type)
             }
             if (empty(wgElem) || (wgDim == 0)) {
@@ -322,11 +323,11 @@ def private scan_members(var ctx : MslCtx; fn : FunctionPtr) {
                 continue
             }
             elem = msl_buffer_elem_name(fld._type.firstType)
-            valueElem = shader_type_name(fld._type.firstType)
+            valueElem = msl_type_name(fld._type.firstType)
             if (empty(elem)) {
                 shader_error(ctx, fld.at, "@ssbo member `{fld.name}` element type " +
                     "{describe(fld._type.firstType)} has no MSL form (int/uint/float scalars, " +
-                    "the 16/8-bit lattice, their 2/3/4 vectors)")
+                    "the 16/8-bit lattice, their 2/3/4 vectors, int64/uint64)")
                 continue
             }
         } elif (fld._type != null && fld._type.baseType == Type.tStructure) {
@@ -349,11 +350,12 @@ def private scan_members(var ctx : MslCtx; fn : FunctionPtr) {
                 continue
             }
             elem = msl_buffer_elem_name(fld._type)
-            valueElem = shader_type_name(fld._type)
+            valueElem = msl_type_name(fld._type)
             if (empty(elem)) {
                 shader_error(ctx, fld.at, "@uniform member `{fld.name}` type " +
                     "{fld._type == null ? "?" : describe(fld._type)} has no MSL form " +
-                    "(int/uint/float scalars, the 16/8-bit lattice, their 2/3/4 vectors)")
+                    "(int/uint/float scalars, the 16/8-bit lattice, their 2/3/4 vectors, " +
+                    "int64/uint64)")
                 continue
             }
         }
@@ -879,6 +881,18 @@ def private emit_value(var ctx : MslCtx; e : Expression?) : string {
     } elif (e is ExprConstUInt) {
         note(ctx, "const.uint")
         return uint_literal((e as ExprConstUInt).value)
+    } elif (e is ExprConstInt64) {
+        let v = (e as ExprConstInt64).value
+        // the most negative value has no literal of its own
+        let lowest = v == -9223372036854775807l - 1l
+        note(ctx, lowest ? "const.int64.min" : "const.int64")
+        return lowest ? "(-9223372036854775807l - 1l)" : "{v}l"
+    } elif (e is ExprConstUInt64) {
+        let v = (e as ExprConstUInt64).value
+        // das writes a uint64 past int64's range in hex: MSL reads it too
+        let hex = v > 0x7ffffffffffffffful
+        note(ctx, hex ? "const.uint64.hex" : "const.uint64")
+        return hex ? "{v}ul" : "{int64(v)}ul"
     } elif (e is ExprConstFloat) {
         note(ctx, "const.float")
         return msl_float_literal(ctx, e.at, (e as ExprConstFloat).value, "f")
@@ -1038,7 +1052,7 @@ def private emit_value(var ctx : MslCtx; e : Expression?) : string {
         }
         let cmp = cmp_census_name(op)
         if (!empty(cmp)) {
-            let lcls = census_class(op2.left._type)
+            let lcls = msl_census_class(op2.left._type)
             let l = emit_value(ctx, op2.left)
             let r = emit_value(ctx, op2.right)
             if (is_vec_class(lcls)) {
@@ -1068,7 +1082,7 @@ def private emit_value(var ctx : MslCtx; e : Expression?) : string {
             shader_error(ctx, op2.at, "operator `{op}` is not in the supported MSL set")
             return "/*op {op}*/"
         }
-        let cls = census_class(op2._type)
+        let cls = msl_census_class(op2._type)
         if (cls == "?") {
             shader_error(ctx, op2.at,
                 "operator `{op}` result type {describe(op2._type)} has no MSL form")
@@ -1089,13 +1103,13 @@ def private emit_value(var ctx : MslCtx; e : Expression?) : string {
         }
         let sub = emit_value(ctx, op1.subexpr)
         if (op == "-") {
-            note(ctx, "op.neg.{census_class(op1._type)}")
+            note(ctx, "op.neg.{msl_census_class(op1._type)}")
             return "(-{sub})"
         } elif (op == "!") {
             note(ctx, "op.lnot")
             return "(!{sub})"
         } elif (op == "~") {
-            note(ctx, "op.bnot.{census_class(op1._type)}")
+            note(ctx, "op.bnot.{msl_census_class(op1._type)}")
             return "(~{sub})"
         } elif (op == "++") {
             note(ctx, "op.preinc")
@@ -1293,7 +1307,7 @@ def private emit_call_value(var ctx : MslCtx; ec : ExprCall?) : string {
         if (reject_cpu_only_width(ctx, ec.at, ec.arguments[0]._type)) {
             return "/*call {cname}*/"
         }
-        let acls = census_class(ec.arguments[0]._type)
+        let acls = msl_census_class(ec.arguments[0]._type)
         let ok = (acls |> starts_with("f")) || (cname == "abs" && (acls |> starts_with("i")))
         if (!ok) {
             shader_error(ctx, ec.at, "{cname} lowers for " +
@@ -1313,8 +1327,9 @@ def private emit_call_value(var ctx : MslCtx; ec : ExprCall?) : string {
             return "/*call {cname}*/"
         }
         let v = emit_value(ctx, ec.arguments[0])
-        note(ctx, "call.bitcast.{census_class(ec.arguments[0]._type)}.{census_class(ec._type)}")
-        return "as_type<{shader_type_name(ec._type)}>({v})"
+        let src_cls = msl_census_class(ec.arguments[0]._type)
+        note(ctx, "call.bitcast.{src_cls}.{msl_census_class(ec._type)}")
+        return "as_type<{msl_type_name(ec._type)}>({v})"
     }
     if (cname == "unpackHalf2x16" || cname == "unpack8") {
         if (na != 1) {
@@ -1326,8 +1341,8 @@ def private emit_call_value(var ctx : MslCtx; ec : ExprCall?) : string {
             note(ctx, "call.unpackHalf2x16")
             return "float2(as_type<half2>(uint({v})))"
         }
-        note(ctx, "call.unpack8.{shader_type_name(ec._type)}")
-        return "as_type<{shader_type_name(ec._type)}>({v})"
+        note(ctx, "call.unpack8.{msl_type_name(ec._type)}")
+        return "as_type<{msl_type_name(ec._type)}>({v})"
     }
     if (cname == "ushort_bits_to_half") {
         if (na != 1) {
@@ -1382,7 +1397,7 @@ def private emit_call_value(var ctx : MslCtx; ec : ExprCall?) : string {
         if (reject_cpu_only_width(ctx, ec.at, ec.arguments[0]._type)) {
             return "/*call {cname}*/"
         }
-        let acls = census_class(ec.arguments[0]._type)
+        let acls = msl_census_class(ec.arguments[0]._type)
         if (!(acls |> starts_with("f")) && !(acls |> starts_with("i")) && !(acls |> starts_with("u"))) {
             shader_error(ctx, ec.at, "{cname} lowers for numeric classes only - argument is {acls}")
             return "/*call {cname}*/"
@@ -1400,7 +1415,7 @@ def private emit_call_value(var ctx : MslCtx; ec : ExprCall?) : string {
         if (reject_cpu_only_width(ctx, ec.at, ec.arguments[0]._type)) {
             return "/*call {cname}*/"
         }
-        let acls = census_class(ec.arguments[0]._type)
+        let acls = msl_census_class(ec.arguments[0]._type)
         if (!(acls |> starts_with("f")) && !(acls |> starts_with("i")) && !(acls |> starts_with("u"))) {
             shader_error(ctx, ec.at, "{cname} lowers for numeric classes only - argument is {acls}")
             return "/*call {cname}*/"
@@ -1423,7 +1438,7 @@ def private emit_call_value(var ctx : MslCtx; ec : ExprCall?) : string {
         }
         return "/*call {cname}*/" if (!scalar_operand_ok(ctx, ec, cname))
         let v = emit_value(ctx, ec.arguments[0])
-        note(ctx, "call.{cname}.{census_class(ec._type)}")
+        note(ctx, "call.{cname}.{msl_census_class(ec._type)}")
         return "{cname}({v})"
     } elif (cname == "simd_shuffle" || cname == "simd_shuffle_up" ||
             cname == "simd_shuffle_down" || cname == "simd_shuffle_xor") {
@@ -1434,7 +1449,7 @@ def private emit_call_value(var ctx : MslCtx; ec : ExprCall?) : string {
         return "/*call {cname}*/" if (!scalar_operand_ok(ctx, ec, cname))
         let v = emit_value(ctx, ec.arguments[0])
         let l = emit_value(ctx, ec.arguments[1])
-        note(ctx, "call.{cname}.{census_class(ec._type)}")
+        note(ctx, "call.{cname}.{msl_census_class(ec._type)}")
         return "{cname}({v}, {l})"
     } elif (cname == "atomicAdd") {
         if (na != 2) {
@@ -1443,7 +1458,7 @@ def private emit_call_value(var ctx : MslCtx; ec : ExprCall?) : string {
             return "/*call {cname}*/"
         }
         //! u32 or i32: the two overloads the shared builtins declare
-        let acls = census_class(ec._type)
+        let acls = msl_census_class(ec._type)
         let a0 = ec.arguments[0]
         let tgt : Expression? = a0 is ExprRef2Value ? (a0 as ExprRef2Value).subexpr : a0
         let mem = tgt is ExprAt ? member_lookup(ctx, (tgt as ExprAt).subexpr) : ""
@@ -1479,7 +1494,7 @@ def private emit_call_value(var ctx : MslCtx; ec : ExprCall?) : string {
     if (ec._type != null && reject_cpu_only_width(ctx, ec.at, ec._type)) {
         return "/*call {cname}*/"
     }
-    let spell = ec._type != null ? das_type_spelling(ec._type.baseType) : ""
+    let spell = ec._type != null ? msl_type_spelling(ec._type.baseType) : ""
     if (!empty(spell) && na >= 1 && (cname == spell || (cname == "half" && spell == "float16"))) {
         // lanes / splat / lane-wise convert — MSL's own conversion-ctor semantics (C-truncation
         // on integer narrowing, RNE on float->half) match das
@@ -1488,11 +1503,11 @@ def private emit_call_value(var ctx : MslCtx; ec : ExprCall?) : string {
         for (arg in ec.arguments) {
             args |> push(emit_value(ctx, arg))
         }
-        let dst = census_class(ec._type)
+        let dst = msl_census_class(ec._type)
         if (na > 1) {
             note(ctx, "ctor.{dst}")
         } else {
-            let src = census_class(ec.arguments[0]._type)
+            let src = msl_census_class(ec.arguments[0]._type)
             if ("{src}v" == dst) {
                 note(ctx, "ctor.splat.{dst}")
             } elif (src == dst) {
@@ -1501,7 +1516,7 @@ def private emit_call_value(var ctx : MslCtx; ec : ExprCall?) : string {
                 note(ctx, "cvt.{src}.{dst}")
             }
         }
-        return "{shader_type_name(ec._type)}({join(args, ", ")})"
+        return "{msl_type_name(ec._type)}({join(args, ", ")})"
     }
     if (!empty(spell) && na == 1 && cname == "{spell}_sat") {
         let cls = scalar_class(ec._type.baseType)
@@ -1514,8 +1529,9 @@ def private emit_call_value(var ctx : MslCtx; ec : ExprCall?) : string {
                 lo = w == 16 ? "-32768" : "-128"
                 hi = w == 16 ? "32767" : "127"
             }
-            note(ctx, "cvt_sat.{census_class(ec.arguments[0]._type)}.{census_class(ec._type)}")
-            return "{shader_type_name(ec._type)}(clamp({v}, {lo}, {hi}))"
+            let src_cls = msl_census_class(ec.arguments[0]._type)
+            note(ctx, "cvt_sat.{src_cls}.{msl_census_class(ec._type)}")
+            return "{msl_type_name(ec._type)}(clamp({v}, {lo}, {hi}))"
         }
     }
     if (is_user_fn(ec.func)) {
@@ -1744,8 +1760,9 @@ def private arg_pure_text(ctx : MslCtx; e : Expression?) : bool {
     if (e is ExprRef2Value) {
         return arg_pure_text(ctx, (e as ExprRef2Value).subexpr)
     }
-    return (arg_single_ident(ctx, e) || e is ExprConstInt || e is ExprConstUInt || e is ExprConstFloat ||
-        e is ExprConstFloat16 || e is ExprConstBool)
+    return (arg_single_ident(ctx, e) || e is ExprConstInt || e is ExprConstUInt ||
+        e is ExprConstInt64 || e is ExprConstUInt64 ||
+        e is ExprConstFloat || e is ExprConstFloat16 || e is ExprConstBool)
 }
 
 // lvalue shapes a `&` parameter may alias by substitution (variable / member / element / lane)
@@ -1797,7 +1814,7 @@ def private splice_ptr_local_type(var ctx : MslCtx; pt : TypeDecl?; arg : Expres
         return ""
     }
     let elem = msl_buffer_elem_name(pointee)
-    if (empty(elem) || elem != shader_type_name(pointee)) {
+    if (empty(elem) || elem != msl_type_name(pointee)) {
         shader_error(ctx, at, "method `{mname}` parameter `{pname}` pointee type " +
             "{describe(pointee)} has no MSL pointer form")
         return ""
@@ -1895,7 +1912,7 @@ def private bind_method_args(var ctx : MslCtx; mfn : FunctionPtr; mname : string
             bind.ok = false
             continue
         }
-        let tn = shader_type_name(pt)
+        let tn = msl_type_name(pt)
         if (empty(tn)) {
             shader_error(ctx, ei.at, "method `{mname}` parameter `{pname}` type has no MSL form")
             bind.ok = false
@@ -3570,7 +3587,7 @@ def private hoist_const_table(var ctx : MslCtx; v : VariablePtr) {
     if (reject_cpu_only_width(ctx, v.at, et)) {
         return
     }
-    let ename = shader_type_name(et)
+    let ename = msl_type_name(et)
     if (empty(ename)) {
         shader_error(ctx, v.at,
             "local array `{v.name}` element type {describe(et)} has no MSL form")
@@ -3733,7 +3750,7 @@ def private emit_stmt(var ctx : MslCtx; e : Expression?; indent : string; var li
                 if (reject_cpu_only_width(ctx, v.at, et)) {
                     continue
                 }
-                let ename = shader_type_name(et)
+                let ename = msl_type_name(et)
                 if (empty(ename)) {
                     shader_error(ctx, v.at,
                         "local array `{v.name}` element type {describe(et)} has no MSL form")
@@ -3746,7 +3763,7 @@ def private emit_stmt(var ctx : MslCtx; e : Expression?; indent : string; var li
             if (reject_cpu_only_width(ctx, v.at, v._type)) {
                 continue
             }
-            let tname = shader_type_name(v._type)
+            let tname = msl_type_name(v._type)
             if (empty(tname)) {
                 shader_error(ctx, v.at, "local `{v.name}` type {describe(v._type)} has no MSL form")
                 continue
@@ -3784,7 +3801,7 @@ def private emit_stmt(var ctx : MslCtx; e : Expression?; indent : string; var li
         }
         let l = emit_value(ctx, op2.left)
         let r = emit_value(ctx, op2.right)
-        let cls = census_class(op2.left._type)
+        let cls = msl_census_class(op2.left._type)
         note(ctx, "op.{op2_census_name(base)}_assign.{cls}")
         if (base == "%" && (cls == "f32" || cls == "f32v")) {
             lines |> push("{indent}{l} = fmod({l}, {r});")      // MSL % is integral-only
@@ -4095,7 +4112,7 @@ def private ufn_param_ptr(var ctx : MslCtx; v : VariablePtr; t : TypeDecl?;
         shader_error(ctx, at, "parameter `{dname}` pointee type has no MSL form")
         return ""
     }
-    if (elem != shader_type_name(pt)) {
+    if (elem != msl_type_name(pt)) {
         shader_error(ctx, at,
             "parameter `{dname}`: 3-lane packed elements do not lower through pointer parameters")
         return ""
@@ -4129,7 +4146,7 @@ def private ufn_param(var ctx : MslCtx; v : VariablePtr; at : LineInfo) : string
             shader_error(ctx, at, "parameter `{dname}` element type has no MSL form")
             return ""
         }
-        if (elem != shader_type_name(t.firstType)) {
+        if (elem != msl_type_name(t.firstType)) {
             shader_error(ctx, at,
                 "parameter `{dname}`: 3-lane packed elements do not lower through parameters")
             return ""
@@ -4141,7 +4158,7 @@ def private ufn_param(var ctx : MslCtx; v : VariablePtr; at : LineInfo) : string
         if (reject_cpu_only_width(ctx, at, t.firstType)) {
             return ""
         }
-        let elem = shader_type_name(t.firstType)
+        let elem = msl_type_name(t.firstType)
         if (empty(elem)) {
             shader_error(ctx, at, "parameter `{dname}` element type has no MSL form")
             return ""
@@ -4155,7 +4172,7 @@ def private ufn_param(var ctx : MslCtx; v : VariablePtr; at : LineInfo) : string
     if (reject_cpu_only_width(ctx, at, t)) {
         return ""
     }
-    let tn = shader_type_name(t)
+    let tn = msl_type_name(t)
     if (empty(tn)) {
         shader_error(ctx, at, "parameter `{dname}` type has no MSL form (scalars, their 2/3/4 " +
             "vectors, array<T>, T[N])")
@@ -4195,7 +4212,7 @@ def private emit_one_ufn(var ctx : MslCtx; idx : int) {
     var ret = "void"
     if (fn.result != null && fn.result.baseType != Type.tVoid) {
         if (!reject_cpu_only_width(ctx, fn.at, fn.result)) {
-            ret = shader_type_name(fn.result)
+            ret = msl_type_name(fn.result)
             if (empty(ret)) {
                 shader_error(ctx, fn.at,
                     "return type of `{ctx.user_fns[idx].name}` has no MSL form")

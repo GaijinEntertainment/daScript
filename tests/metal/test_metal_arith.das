@@ -36,6 +36,24 @@ class UArith {
     }
 }
 
+class WideArith {
+    @ssbo @binding = 0 a : array<uint>
+    @ssbo @binding = 1 m : array<uint64>
+    @ssbo @binding = 2 c : array<uint>
+    @ssbo @binding = 3 d : array<int64>
+
+    [metal_kernel(name="widearith_gpu_msl"), marker(no_coverage)]
+    def widearith {
+        let i = gl_GlobalInvocationID.x
+        var mixed = uint64(a[i]) * m[0] ^ uint64(a[i] + 1u) * m[1]
+        mixed ^= (uint64(a[i] + 2u) * m[2]) >> 3ul
+        mixed += 0xfedcba9876543210ul
+        c[i] = uint(mixed % 20000003ul)
+        let s = int64(int(a[i])) - 5000000000l
+        d[i] = s < -4999999990l ? -s : s - 1l
+    }
+}
+
 class IArith {
     @ssbo @binding = 0 a : array<int>
     @ssbo @binding = 1 b : array<int>
@@ -83,6 +101,74 @@ class VecArith {
         let p = ia[i]
         let q = ib[i]
         flags[i] = (p == q) ? 1 : ((((p + q) - (p * q)) != q) ? 2 : 3)
+    }
+}
+
+[test(description = "64-bit integer arithmetic run on the GPU gives the CPU reference's values bit for bit: products that wrap past 64 bits, a modulo of the whole 64-bit value, and a signed difference past the 32-bit range.")]
+def test_widearith_gpu_vs_cpu(t : T?) {
+    t |> run("64-bit integer arithmetic: GPU == CPU-reference") <| @(t : T?) {
+        var oracle = new WideArith()
+        oracle.a |> resize(N)
+        oracle.m <- [23703573157769ul, 20109073645365ul, 8052911324071ul]
+        oracle.c |> resize(N)
+        oracle.d |> resize(N)
+        for (k in range(N)) {
+            oracle.a[k] = uint(k * 977 + 3)
+        }
+        for (k in range(N)) {
+            gl_GlobalInvocationID = uint3(uint(k), 0u, 0u)
+            oracle->widearith()
+        }
+        // a = 3: 3 - 5000000000 is under the bound, so negated:
+        // a value no 32-bit lowering holds
+        t |> equal(oracle.d[0], 4999999997l)
+        static_if (typeinfo builtin_module_exists(das_metal)) {
+            var gpu_bad = -1
+            with_metal_device() $(dev : MetalDevice?) {
+                if (dev == null) {
+                    t |> skip("no Metal device on this box; the GPU compare did not run")
+                    return
+                }
+                var perr : string
+                var pso = pipeline_from_source(dev, widearith_gpu_msl, widearith_gpu_msl_entry,
+                                               widearith_gpu_msl_fastmath, perr)
+                t |> success(pso != null, "pipeline_from_source: {perr}")
+                if (pso == null) {
+                    return
+                }
+                var queue = metal_new_command_queue(dev)
+                var ba = buf_upload(dev, oracle.a)
+                var bm = buf_upload(dev, oracle.m)
+                var bc = buf_fill(dev, N, 0u)
+                var bd = buf_fill(dev, N, 0l)
+                var bufs <- [ba, bm, bc, bd]
+                var rerr : string
+                let ran = run_compute_1d(queue, pso, bufs, uint(N), TPG, rerr)
+                t |> success(ran, "run_compute_1d: {rerr}")
+                if (ran) {
+                    gpu_bad = buf_mismatch_exact(bc, oracle.c) + buf_mismatch_exact(bd, oracle.d)
+                }
+                bufs |> clear()             // non-owning handles — clear() skips pointee finalize
+                unsafe {
+                    delete bufs
+                }
+                metal_release(ba)
+                metal_release(bm)
+                metal_release(bc)
+                metal_release(bd)
+                metal_release(pso)
+                metal_release(queue)
+            }
+            if (gpu_bad >= 0) {
+                t |> equal(gpu_bad, 0)
+            }
+            t |> equal(metal_live_object_count(), 0l)
+        } else {
+            t |> skip("das_metal is not built on this platform; the GPU compare did not run")
+        }
+        unsafe {
+            delete oracle
+        }
     }
 }
 

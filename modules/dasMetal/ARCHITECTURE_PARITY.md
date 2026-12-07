@@ -11,6 +11,13 @@ Cross-GPU parity of one source is secondary. Current entries:
   sampler2D/3D/Cube/2DArray overloads lower to explicit gradient operands in SPIR-V.
   Native `metal_kernel` rejects the call by name; it must not execute the marker-type CPU stub.
 
+- **The 64-bit integer scalars are not level across the emitters; pending, not deliberate.** `msl_emit` lowers `int64` and
+  `uint64` - locals, literals, the casts across the 32-bit line, the integer operators, buffer elements, uniform members and
+  threadgroup memory - to MSL's `long` and `ulong` (`msl_wide_int_name`, `metal/msl_types.das`). `spirv_emit` takes the two
+  as buffer elements, atomics and constants on a path of its own, and the CUDA emitter takes neither in a kernel body; a
+  kernel-argument struct takes 4-byte scalars on every emitter. The shared type-name rail (`daslib/shader_emit_common.das`)
+  stops at 32 bits. Done = one set of forms on the three emitters, spelled through the shared rail.
+
 - **`family=` surface sharing is Vulkan-only.** Both emitters accept N kernel methods per class
   with `kernel=` picking per instance (the sibling fixtures are
   `modules/dasLLAMA/tests/_mtl_toy.das` and `modules/dasLLAMA/tests/_vkd_toy.das`); `family=`
