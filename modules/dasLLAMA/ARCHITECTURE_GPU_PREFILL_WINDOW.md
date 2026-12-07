@@ -138,8 +138,11 @@ twin does - `QkRopeArgs.hscale` on the fused rope, a `MetalHalfRows` pass after 
 The host cache takes the window's rows from the mirror byte for byte and the watermark moves to
 the window's end, so a continuation gathers no cached row and the first decode step uploads none. A
 window that fails leaves the watermark at its own first row: the prepare uploaded the rows
-before it, so they stand. It needs the `attn_dev` crown, the forward's twin scratch panels, and key rows that pad to 64
-inside `seq_len`; `DASLLAMA_METAL_PF_MIRROR=0` keeps the panels.
+before it, so they stand. It needs the forward's twin scratch panels, key rows that pad to 64 inside `seq_len`, and a
+form to read the mirror's keys: the `attn_dev` crown's pair, or none where no row attends densely - an indexer model's
+window whose segments all start past the dense rows, every row over its picks (`pf_qsa_all_picked`,
+`ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa`), which a box without the tensor lane takes too. `DASLLAMA_METAL_PF_MIRROR=0`
+keeps the panels.
 
 **The panel forms feed the mirror too.** An f16 host-cached session whose window the mirror-fed
 form does not take reads its attention off the K/V panels, f32 or their half twins on the device
