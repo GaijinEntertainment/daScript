@@ -4064,8 +4064,9 @@ substring cases: "Arm filter mechanics" above. The three 26B carriers of
 `test_gpu_resident_gemma4_moe.das` each run the
 format cell on its six-block cut (`gemma_format_cell`, or `gemma_format_census` on a block's form): every site the file
 carries in its own format, the expert stacks the native-MXFP4 planes exactly on the mint, then a 40-token prompt and two
-fed steps on the driver, every call served, and on the mint the fed steps' mx4 fused gate + up and down stamps counted -
-`mx4_gemv_gu_cls_spv` and, for the down, the Vulkan token command's summed down `mx4_gemv_sum_cls_spv` or under the CUDA
+fed steps on the driver, every call served, and on the mint the fed steps' mx4 gate + up and down stamps counted - gate + up
+on the fused `mx4_gemv_gu_cls_spv`, or on the format's GEMV `mx4_gemv_cls_spv` where the Vulkan home's one-row routed step runs
+gate and up a dispatch each (`home_routed_splits`: the device's gate-up split alternate, `vk_egu_split`), and, for the down, the Vulkan token command's summed down `mx4_gemv_sum_cls_spv` or under the CUDA
 ask the per-slot down `mx4_gemv_cls` (the CUDA token step runs the routed down a slot at a time, its combine summing the
 slots) - the two other carriers dispatching neither (the stamps' control). Every feed and perplexity
 cell of the rig asserts the device served every call (`served_every_call`); a memory decline skips and logs the decline. Skips

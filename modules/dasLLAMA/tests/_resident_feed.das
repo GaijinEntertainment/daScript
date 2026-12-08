@@ -110,6 +110,17 @@ def home_routed_fuses : bool {
     }
     return false
 }
+
+//! whether the armed Vulkan home's one-row routed step, the fuse rail on, runs gate and up a dispatch each (`vk_egu_split`, a device's own rule): each on its format's GEMV stamp
+def home_routed_splits : bool {
+    static_if (typeinfo builtin_module_exists(cuda)) {
+        return false if (gpu_want_cuda())
+    }
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        return g_gpu != null && vk_fuse_on() && vk_egu_split()
+    }
+    return false
+}
 let private FAR_ROW_TOK = 1234l   //! the token the far row's step takes
 //! ... on a device whose compiler rounds a shader at a time (`home_rounds_alike`), where the row command's residual GEMV
 //! walks its K rotated and the rows command's tiles do not: the gemma-4-E2B's peel on the Radeon 8060S reads a 1-row tail bit
