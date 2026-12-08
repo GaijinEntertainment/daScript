@@ -1752,7 +1752,7 @@ namespace das {
                     program->error(message, extra,"",expr->at, CompilationError::static_assert_failed);
                 }
             }
-            return cond->constexpression ? nullptr : Visitor::visit(expr);
+            return ( cond->constexpression || result ) ? nullptr : Visitor::visit(expr);
         }
     // verify 'run'
         virtual void preVisit ( ExprCall * expr ) override {
