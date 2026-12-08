@@ -127,6 +127,7 @@ struct ChatMessageDelta {
     @optional role : string                    //!< Role, sent on the first delta.
     @optional content : string                 //!< Incremental text content.
     @optional reasoning_content : string       //!< Incremental reasoning text (a thinking model's channel).
+    @optional reasoning : string               //!< The same channel under the name vLLM gives it.
     @optional tool_calls : array<ToolCallDelta> //!< Incremental tool-call fragments (reassembled by ``chat_stream``).
 }
 
@@ -218,7 +219,9 @@ def chat_stream(client : OpenAIClient; var req : ChatCompletionRequest; // nolin
     //! increment as it arrives. Returns the full accumulated content plus status.
     //!
     //! Text deltas (``choices[0].delta.content``) are accumulated into ``result.content`` and reasoning
-    //! deltas (``reasoning_content``) into ``result.reasoning``, ``on_delta`` firing for either as it arrives;
+    //! deltas (``reasoning_content``, or ``reasoning`` from a server that
+    //! names it so) into ``result.reasoning``,
+    //! ``on_delta`` firing for either as it arrives;
     //! streamed tool-call fragments are reassembled by ``index`` into ``result.tool_calls``; a chunk
     //! carrying ``usage`` (``stream_options.include_usage``) fills ``result.usage`` and ``result.timings``.
     //! Tolerates CRLF line endings and SSE comment lines.
@@ -269,7 +272,9 @@ def chat_stream(client : OpenAIClient; var req : ChatCompletionRequest; // nolin
                                         parts |> push(delta)
                                         invoke(on_delta, delta)
                                     }
-                                    let thought = frame.choices[0].delta.reasoning_content
+                                    let by_content = frame.choices[0].delta.reasoning_content
+                                    let by_name = frame.choices[0].delta.reasoning
+                                    let thought = empty(by_content) ? by_name : by_content
                                     if (!empty(thought)) {
                                         thoughts |> push(thought)
                                         invoke(on_delta, thought)
