@@ -5564,9 +5564,11 @@ cb640x320 = the merge-reorder/transposed-grid gate) at 2e-4 + 1.5e-2*token-rms (
 width regroups the down GEMM's f32 accumulation; the live exact-lane zero-layer poison reds
 the bar at 0.87), plus the
 merged-patch-grid panic gate; and the Qwen3-VL 4B DEEPSTACK leg (taps 5/11/17, wide
-10240-float rows) on four fixtures at 2e-4 + 4e-2*rms - the 4B dumps carry q1/q2/q3 quarter-offset probe
+10240-float rows) on three structured fixtures at 2e-4 + 4e-2*rms and the gray one at 2e-4 + 1e-1*rms (its
+summation-order floor follows the box's GEMM order; the `f32_z11` cell, the tap-1 block zeroed, must red
+that bar on that fixture) - the 4B dumps carry q1/q2/q3 quarter-offset probe
 fields - the compare applies them when the dump has them - hitting each concatenated
-slice's first element (a skipped-tap poison lands at 6.9-9.7 on them, 600x; mean+v0..v3
+slice's first element (a skipped-tap poison lands at 6.9-9.7 on them; mean+v0..v3
 alone are BLIND to a zeroed slice). The q8 serving lane (the CPU policy default when neither
 the Metal tower nor the accelerate float-batch tier serves - `qwen3v_gpu_exact_serves()` is the
 driver clause) gets its own cells, each bar carrying its own
