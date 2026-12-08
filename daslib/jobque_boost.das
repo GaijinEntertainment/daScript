@@ -715,6 +715,34 @@ class private TeamParallelForIndexedMacro : TeamParallelForMacro {
     override function_name : string = "team_parallel_for_indexed_invoke"
 }
 
+[tag_function(tag_team_parallel_for_indexed_begin), unused_argument(num_jobs)]
+def team_parallel_for_indexed_begin(range_begin, range_end, num_jobs : int;
+                                    var l : lambda<(slot, job_lo, job_hi : int) : void>) : void? {
+    //!@nolint
+    //! ``team_parallel_for_indexed`` split in two: the chunks are
+    //! published and the WORKERS start on them, and the call returns at
+    //! once, so the caller does something else meanwhile.
+    //! ``team_parallel_for_indexed_end`` with the handle returned here
+    //! has the caller serve the chunks that are left and join. One begun
+    //! dispatch at a time; begin and end run on one thread, in one
+    //! function, and everything the lambda reaches stays alive between
+    //! them. A team dispatch the caller makes in between runs inline.
+    //! Degenerate paths (no job queue, team mode off, a trivial range or
+    //! pool) run one inline invoke over the whole range as slot 0 inside
+    //! ``team_parallel_for_indexed_end``. The dispatch is held until its
+    //! end: a caller whose own code can panic between the two ends it in
+    //! a ``recover`` before the panic goes on.
+    invoke(l, 0, range_begin, range_end)
+    return null
+}
+
+[tag_function_macro(tag="tag_team_parallel_for_indexed_begin")]
+class private TeamParallelForIndexedBeginMacro : TeamParallelForMacro {
+    //! Same lowering as ``TeamParallelForMacro``; the C++ entry point
+    //! publishes the chunks and returns the dispatch's handle.
+    override function_name : string = "team_parallel_for_indexed_begin_invoke"
+}
+
 def _parallel_for_each(arr : array<auto(TT)>; num_jobs : int; blk : block<(job_begin : int; job_end : int; var wg : JobStatus?) : void>) {
     //! Runtime implementation for ``parallel_for_each``.
     _parallel_for(0, length(arr), num_jobs, blk)
