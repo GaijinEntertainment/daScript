@@ -545,6 +545,70 @@ def team_indexed_single_invoke_round(t : T?; nj, total : int) {
     delete stats
 }
 
+def team_split_round(t : T?; nj, total : int) {
+    // begin / end: every index once, the caller's own work done before
+    // the join, and a team dispatch made in between runs to its end
+    var hits : array<int>
+    hits |> resize(total)
+    var pr = unsafe(addr(hits[0]))
+    var inner : array<int>
+    inner |> resize(8)
+    var pi = unsafe(addr(inner[0]))
+    var batch = team_parallel_for_indexed_begin(0, total, nj) <| @(slot, jb, je : int) {
+        for (i in range(jb, je)) {
+            unsafe(pr[i]) ++
+        }
+    }
+    var own = 0
+    for (i in range(1000)) {
+        own += i
+    }
+    team_parallel_for(0, 8, 4) <| @(job_begin : int; job_end : int) {
+        for (i in range(job_begin, job_end)) {
+            unsafe(pi[i]) ++
+        }
+    }
+    team_parallel_for_indexed_end(batch)
+    t |> equal(own, 499500, "the caller's own work ran between begin and end")
+    var once = 0
+    for (h in hits) {
+        once += h == 1 ? 1 : 0
+    }
+    t |> equal(once, total, "split dispatch: {nj} jobs over {total} cover every index once")
+    var inner_once = 0
+    for (h in inner) {
+        inner_once += h == 1 ? 1 : 0
+    }
+    t |> equal(inner_once, 8, "a team dispatch inside an open split covers its range once")
+}
+
+def team_split_panic_round(t : T?) {
+    // the caller panics between begin and end: its recover ends the
+    // dispatch, and the queue serves the next team dispatch
+    var hits : array<int>
+    hits |> resize(64)
+    var pr = unsafe(addr(hits[0]))
+    var batch = team_parallel_for_indexed_begin(0, 64, 8) <| @(slot, jb, je : int) {
+        for (i in range(jb, je)) {
+            unsafe(pr[i]) ++
+        }
+    }
+    var recovered = false
+    try {
+        panic("between begin and end")
+    } recover {
+        team_parallel_for_indexed_end(batch)
+        recovered = true
+    }
+    t |> success(recovered, "the caller's panic was recovered")
+    var once = 0
+    for (h in hits) {
+        once += h == 1 ? 1 : 0
+    }
+    t |> equal(once, 64, "the ended dispatch covered every index once")
+    team_sum_round(t, 8, 64)
+}
+
 def team_indexed_storm(t : T?; rounds : int) {
     for (_r in range(rounds)) {
         team_indexed_round(t, 4, 16)
@@ -555,7 +619,7 @@ def team_indexed_storm(t : T?; rounds : int) {
     }
 }
 
-[test(description = "Team mode dispatches correctly across inline, fifo, fork-pool, worker-limit, rank-gate, epoch and indexed shapes, and chunk panics stay recoverable", timeout = 1200)]
+[test(description = "Team mode dispatches correctly across inline, fifo, fork-pool, worker-limit, rank-gate, epoch, indexed and split (begin / end) shapes, chunk panics stay recoverable, and a split whose caller panics is ended by its recover", timeout = 1200)]
 def test_jobque_team(t : T?) {   // nolint:STYLE038 flat list of arms sharing one with_job_que scope
     with_job_que() {
         t |> run("mode off - inline fallback") @(t : T?) {
@@ -763,6 +827,20 @@ def test_jobque_team(t : T?) {   // nolint:STYLE038 flat list of arms sharing on
             }
             team_indexed_round(t, 8, 32)
             set_jobque_team_mode(false)
+        }
+        t |> run("split - begin, own work, end; unpublished; a caller's panic") @(t : T?) {
+            set_jobque_team_mode(true)
+            for (_r in range(5)) {
+                team_split_round(t, 4, 16)
+                team_split_round(t, 2 * get_total_hw_jobs(), 4 * get_total_hw_jobs())
+                team_split_round(t, 1, 16)
+            }
+            team_split_panic_round(t)
+            set_jobque_worker_limit(0)    // caller-only: nothing is published
+            team_split_round(t, 8, 32)
+            set_jobque_worker_limit(-1)
+            set_jobque_team_mode(false)
+            team_split_round(t, 8, 32)    // team mode off: one invoke at the end
         }
     }
 }

@@ -121,6 +121,36 @@ queue-level record is at the end of a `with_job_que` block, and dropped too when
 while referenced raises `synch primitive deleted while being used`. Every other group's record - an
 outer group's job, another thread's group - belongs to that group and is raised at that group's end.
 
+### A team dispatch its caller works beside is begun and ended by that caller {#jobque-team-split}
+
+`team_parallel_for_indexed_begin` publishes a dispatch's chunks to the workers and returns, so
+the calling thread does other work while they run; `team_parallel_for_indexed_end` with the handle it
+returned has that thread claim the chunks still left, waits for the ones in flight, and raises a
+chunk's panic as any team dispatch does (`#jobque-team-panic`). Between the two the calling
+thread holds the queue's team dispatch (`JobQue::teamParallelBegin` to `teamParallelEnd`): no
+other thread's team dispatch starts, and one the calling thread makes runs inline on it. The
+split's state is written under that hold. Where the queue publishes nothing - one chunk, no
+workers, team mode off, or a split of the same thread already open - begin answers false and
+the end runs every chunk on the caller, which the handle carries (`TeamSplitState::published`).
+A panic of the caller's own code between the two skips the end and would leave the dispatch
+held, so that code runs under a `try` whose `recover` ends the dispatch before the panic goes
+on.
+
+### A word another party writes is waited on in two spins {#spin-wait-word}
+
+`spin_wait_word(word, was, limit_usec)` returns true once the 32-bit word at `word` differs
+from `was`. The writer is outside the program's sight - a device storing through page-locked
+memory mapped into its address space, or another thread - so every read is an atomic load: the
+word is loaded again every pass, where a plain read in a daslang loop is one the optimizer may
+lift out of the loop, and another thread's store is seen in order. The wait is two
+spins, the spin window's shape (`src/misc/ARCHITECTURE.md#spin-window-clock-stride`). The first is
+`SPIN_WAIT_WORD_FREE_PASSES` passes of one CPU spin hint and one read, with no clock: a wait
+that ends inside it, the common one, costs no clock read. The second reads the clock once
+every `SPIN_WAIT_WORD_CLOCK_STRIDE` passes and returns false at `limit_usec`, counted from the
+second spin's start; a limit of zero or less ends the wait after the first. The caller owns
+what a false means - its own blocking wait, or an error. The function never parks the thread,
+so it belongs where the answer is microseconds away.
+
 ### Idle channel consumers {#channel-idle-wait}
 
 `Channel::pop` waits on a condition variable until an item arrives or all producers

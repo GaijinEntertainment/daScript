@@ -1372,6 +1372,117 @@ namespace das {
         }
     }
 
+    // src/builtin/ARCHITECTURE_JOBQUE.md#jobque-team-split
+    struct TeamSplitState {
+        Lambda lambda;
+        int nW = 0;
+        int rangeBegin = 0;
+        int rangeEnd = 0;
+        int chunkSz = 0;
+        int rem = 0;
+        int actualChunks = 0;
+        bool whole = false;
+        bool published = false;
+        bool pooled = false;
+        vector<Context *> forkCtx;
+        vector<char *> clonePtr;
+        vector<shared_ptr<Context>> ownedCtx;
+        daScriptEnvironment * bound = nullptr;
+        JobPanic panic;
+        JobChunk work;
+        TeamSplitState ( Lambda l ) : lambda(l) {}
+    };
+
+    // src/builtin/ARCHITECTURE_JOBQUE.md#jobque-team-split
+    void * team_parallel_for_indexed_begin_invoke ( int32_t rangeBegin, int32_t rangeEnd, int32_t numChunks, Lambda lambda, Func fn, int32_t lambdaSize, Context * context, LineInfoArg * lineinfo ) {
+        int total = rangeEnd - rangeBegin;
+        if ( total <= 0 || numChunks <= 0 ) {
+            das_delete<Lambda>::clear(context, lambda);
+            return nullptr;
+        }
+        auto st = new TeamSplitState(lambda);
+        st->rangeBegin = rangeBegin;
+        st->rangeEnd = rangeEnd;
+        st->actualChunks = numChunks < total ? numChunks : total;
+        st->nW = g_jobQue ? g_jobQue->getNumWorkers() : 0;
+        if ( !g_jobQue || st->actualChunks == 1 || st->nW == 0 || !g_jobQue->getTeamMode() || !g_threadTeamMode ) {
+            st->whole = true;
+            return st;
+        }
+        int nW = st->nW;
+        st->chunkSz = total / st->actualChunks;
+        st->rem = total % st->actualChunks;
+        st->forkCtx.resize(nW);
+        st->clonePtr.resize(nW);
+        st->pooled = context->keepForkContexts.load(std::memory_order_relaxed);
+        if ( !st->pooled ) st->ownedCtx.resize(nW);
+        for ( int w = 0; w != nW; ++w ) {
+            Context * fc;
+            if ( st->pooled ) {
+                fc = context->acquireForkContext(uint32_t(ContextCategory::job_clone));
+            } else {
+                st->ownedCtx[w].reset(get_clone_context(context, uint32_t(ContextCategory::job_clone)));
+                st->ownedCtx[w]->sharedPtrContext = true;
+                fc = st->ownedCtx[w].get();
+            }
+            auto ptr = fc->allocate(lambdaSize + 16, lineinfo);
+            fc->heap->mark_comment(ptr, "new [[ ]] in team_parallel_for_indexed_begin");
+            memset(ptr, 0, lambdaSize + 16);
+            ptr += 16;
+            das_invoke_function<void>::invoke(fc, lineinfo, fn, ptr, lambda.capture);
+            st->forkCtx[w] = fc;
+            st->clonePtr[w] = ptr;
+        }
+        st->bound = daScriptEnvironment::getBound();
+        st->work = [st, context, lineinfo](int chunkIdx, int slot) {
+            int rb = st->rangeBegin + chunkIdx * st->chunkSz + (chunkIdx < st->rem ? chunkIdx : st->rem);
+            int re = rb + st->chunkSz + (chunkIdx < st->rem ? 1 : 0);
+            Context * cc = slot == st->nW ? context : st->forkCtx[slot];
+            st->panic.run(cc, [&]() {
+                if ( slot == st->nW ) {
+                    das_invoke_lambda<void>::invoke(context, lineinfo, st->lambda, slot, rb, re);
+                } else {
+                    daScriptEnvironment::setBound(st->bound);
+                    Lambda flambda(st->clonePtr[slot]);
+                    das_invoke_lambda<void>::invoke(st->forkCtx[slot], lineinfo, flambda, slot, rb, re);
+                }
+            });
+        };
+        st->published = g_jobQue->teamParallelBegin(st->actualChunks, &st->work);
+        return st;
+    }
+
+    void team_parallel_for_indexed_end ( void * handle, Context * context, LineInfoArg * lineinfo ) {
+        if ( !handle ) return;
+        auto st = (TeamSplitState *) handle;
+        if ( st->whole ) {
+            Lambda lambda = st->lambda;
+            int rb = st->rangeBegin;
+            int re = st->rangeEnd;
+            delete st;
+            das_invoke_lambda<void>::invoke(context, lineinfo, lambda, 0, rb, re);
+            das_delete<Lambda>::clear(context, lambda);
+            return;
+        }
+        if ( st->published ) {
+            g_jobQue->teamParallelEnd();
+        } else {
+            for ( int c = 0; c != st->actualChunks; ++c ) st->work(c, st->nW);
+        }
+        for ( int w = 0; w != st->nW; ++w ) {
+            Lambda flambda(st->clonePtr[w]);
+            das_delete<Lambda>::clear(st->forkCtx[w], flambda);
+            if ( st->pooled ) context->releaseForkContext(st->forkCtx[w]);
+        }
+        das_delete<Lambda>::clear(context, st->lambda);
+        char panicMsg[JobPanic::MSG_BYTES];
+        bool panicked = st->panic.report(panicMsg);
+        delete st;
+        if ( panicked ) {
+            context->throw_error_at(lineinfo, "%s", panicMsg);
+        }
+    }
+
     // src/builtin/ARCHITECTURE_JOBQUE.md#jobque-team-panic
     void team_parallel_stages_invoke ( const TArray<int3> & stages, Lambda lambda, Func fn, int32_t lambdaSize, Context * context, LineInfoArg * lineinfo ) {
         // Multi-stage team dispatch (see JobQue::teamParallelForStages): one rendezvous, one join,
@@ -1947,6 +2058,9 @@ namespace das {
             addExtern<DAS_BIND_FUN(atomicDec<int64_t>)>(*this, lib, "dec",
                 SideEffects::modifyArgumentAndExternal, "atomicDec<int64_t>")
                     ->args({ "atomic", "context","line" });
+            addExtern<DAS_BIND_FUN(spinWaitWord)>(*this, lib, "spin_wait_word",
+                SideEffects::accessExternal, "spinWaitWord")
+                    ->args({ "word", "was", "limit_usec", "context","line" })->unsafeOperation = true;
             // lock box
             addExtern<DAS_BIND_FUN(lockBoxCreate)>(*this, lib, "lock_box_create",
                 SideEffects::invoke, "lockBoxCreate")
@@ -2219,6 +2333,12 @@ namespace das {
             addExtern<DAS_BIND_FUN(team_parallel_stages_invoke)>(*this, lib,  "team_parallel_stages_invoke",
                 SideEffects::modifyExternal, "team_parallel_stages_invoke")
                     ->args({"stages","lambda","function","lambdaSize","context","line"});
+            addExtern<DAS_BIND_FUN(team_parallel_for_indexed_begin_invoke)>(*this, lib,  "team_parallel_for_indexed_begin_invoke",
+                SideEffects::modifyExternal, "team_parallel_for_indexed_begin_invoke")
+                    ->args({"range_begin","range_end","num_chunks","lambda","function","lambdaSize","context","line"});
+            addExtern<DAS_BIND_FUN(team_parallel_for_indexed_end)>(*this, lib,  "team_parallel_for_indexed_end",
+                SideEffects::modifyExternal, "team_parallel_for_indexed_end")
+                    ->args({"handle","context","line"});
             addExtern<DAS_BIND_FUN(withJobQue)>(*this, lib,  "with_job_que",
                 SideEffects::modifyExternal, "withJobQue")
                     ->args({"block","context","line"});

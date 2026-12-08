@@ -190,6 +190,8 @@ namespace das {
             int numChunks;
         };
         void teamParallelForStages ( const TeamStage * stages, int numStages );
+        bool teamParallelBegin ( int numChunks, const JobChunk * work );
+        void teamParallelEnd ();
         // Programmatic access to the DAS_TEAM_PROF aggregates (below) so probes can
         // reset, run a dispatch storm, and snapshot without destroying the queue.
         // All times are ns (ref_time_ticks deltas). Set/reset from the dispatching
@@ -346,6 +348,10 @@ namespace das {
     protected:
         mutex mEvalMainThreadMutex;
         vector<Job> mEvalMainThread;
+        const JobChunk * mTeamSplitWork = nullptr;
+        uint32_t         mTeamSplitSeq = 0;
+        atomic<bool>     mTeamSplitOpen{false};
+        thread::id       mTeamSplitOwner;
     };
 
     void SetCurrentThreadName ( const string & str );

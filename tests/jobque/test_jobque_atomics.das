@@ -4,6 +4,8 @@ options no_unused_block_arguments = false
 
 require dastest/testing_boost public
 require jobque
+require daslib/jobque_boost
+require daslib/fio
 
 [test(description = "with_atomic32 scopes an atomic through set, get, inc and dec, starting at 0 and holding negative and large values")]
 def test_atomic32_with(t : T?) {
@@ -127,5 +129,39 @@ def test_lpipe(t : T?) {
         t |> equal(14l, ch |> inc)
         t |> equal(13l, ch |> dec)
         unsafe(atomic64_remove(ch))
+    }
+}
+
+[test(description = "spin_wait_word answers true once the word differs from the value it had - at once, or when another thread stores it - and false at its limit while the word holds", timeout = 1200)]
+def test_spin_wait_word(t : T?) {
+    t |> run("a word that already differs") @(t : T?) {
+        var word = 7u
+        var pword = unsafe(addr(word))
+        t |> success(unsafe(spin_wait_word(pword, 0u, 0)))
+    }
+    t |> run("a word that holds ends the wait at the limit") @(t : T?) {
+        var word = 7u
+        var pword = unsafe(addr(word))
+        t |> success(!unsafe(spin_wait_word(pword, 7u, 0)),
+            "no limit: the wait ends after its first spin")
+        let t0 = ref_time_ticks()
+        t |> success(!unsafe(spin_wait_word(pword, 7u, 20000)))
+        t |> success(get_time_usec(t0) >= 20000, "the limit is waited out")
+    }
+    t |> run("a word another thread stores") @(t : T?) {
+        var word = 0u
+        var pword = unsafe(addr(word))
+        with_job_que() {
+            with_job_status(1) $(done) {
+                new_thread() <| @capture(= pword, = done) {
+                    sleep(20u)
+                    *pword = 1u
+                    done |> notify_and_release()
+                }
+                t |> success(unsafe(spin_wait_word(pword, 0u, 10_000_000)))
+                done |> join()
+            }
+        }
+        t |> equal(1u, word)
     }
 }
