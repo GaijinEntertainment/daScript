@@ -221,7 +221,7 @@ static CompileResult compile_script(const string & fn) {
     string cachePath = noModuleCache ? string() : moduleCacheFile;
     bool cacheQuiet = false;
     if (cachePath.empty() && !noModuleCache) {
-        cachePath = ModuleFileCache::defaultPath(fn, hostBinary, hostOptions);
+        cachePath = ModuleFileCache::defaultPath(fn, hostBinary, hostOptions, cacheRoot(policies));
         cacheQuiet = true;
     }
     result.moduleCache.install(cachePath, cachePath, cacheQuiet);

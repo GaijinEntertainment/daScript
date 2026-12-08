@@ -8,6 +8,7 @@ require strings
 require dastest/testing_boost
 require daslib/strings_boost
 require daslib/clargs
+require debugapi
 require _jit_children
 
 // Tests JIT DLL content-addressed caching:
@@ -446,4 +447,146 @@ def test_jit_lib_android(tt : T?) {
         t |> success(rc != 0, join(lines, "\n"))
         t |> success(!fexist("{stem}.o"), "no object is written")
     }
+}
+
+let SOLID_LAYOUT_PROBE = "{test_temp_dir()}/solid_layout_probe.das"
+
+def private write_solid_layout_probe(extra_global : bool) {
+    mkdir_rec(test_temp_dir())
+    fopen("{test_temp_dir()}/solid_layout_lib.das", "w") $(f) {
+        fprint(f, "options gen2\noptions solid_context\nmodule solid_layout_lib public\n\n")
+        fprint(f, extra_global ? "var g0 = 7\n" : "")
+        fprint(f, "var g1 = 1\nvar g2 = 2\n\n")
+        fprint(f, "def solid_layout_g2() : int \{\n    return g2\n\}\n")
+    }
+    fopen(SOLID_LAYOUT_PROBE, "w") $(f) {
+        fprint(f, "options gen2\noptions solid_context\nrequire daslib/just_in_time\n")
+        fprint(f, "require solid_layout_lib\n\n")
+        fprint(f, "[export]\ndef run(var out : int?) \{\n")
+        fprint(f, "    *out = solid_layout_g2(){extra_global ? " + g0 - 7" : ""}\n\}\n\n")
+        fprint(f, "[export]\ndef jitted(var out : bool?) \{\n")
+        fprint(f, "    *out = is_jit_function(@@solid_layout_g2)\n\}\n")
+    }
+}
+
+def private run_solid_layout_probe(t : T?; extra_global : bool) {
+    write_solid_layout_probe(extra_global)
+    var inscope access <- make_file_access("")
+    access |> add_extra_module("just_in_time", "{get_das_root()}/daslib/just_in_time.das")
+    using() $(var mg : ModuleGroup) {
+        using() $(var cop : CodeOfPolicies) {
+            cop.jit_enabled = true
+            cop.jit_dll_mode = true
+            cop.threadlock_context = true
+            compile_file(SOLID_LAYOUT_PROBE, access, unsafe(addr(mg)), cop) $(ok, program, errors) {
+                t |> success(ok, string(errors))
+                return if (!ok)
+                simulate(program) $(sok, context, serrors) {
+                    t |> success(sok, string(serrors))
+                    return if (!sok)
+                    var value = 0
+                    var jit = false
+                    unsafe {
+                        invoke_in_context(reinterpret<Context?>(context), "run", addr(value))
+                        invoke_in_context(reinterpret<Context?>(context), "jitted", addr(jit))
+                    }
+                    t |> equal(value, 2)
+                    t |> success(jit, "the library runs jitted")
+                }
+            }
+        }
+    }
+}
+
+[test(description = "a cached object of a solid-context module is not reused when a new global moves the offsets its code reads")]
+def test_new_global_rekeys_solid_object(t : T?) {
+    return if (!jit_enabled())
+    run_solid_layout_probe(t, false)
+    run_solid_layout_probe(t, true)
+}
+
+let PARTITION_DEPS_PROBE = "{test_temp_dir()}/partition_deps_probe.das"
+
+def private write_partition_deps_module(name : string; scale : int) {
+    fopen("{test_temp_dir()}/{name}.das", "w") $(f) {
+        fprint(f, "options gen2\nmodule {name} public\n\n")
+        fprint(f, "def {name}_sum(n : int) : int \{\n    var s = 0\n")
+        fprint(f, "    for (i in range(n)) \{\n        s += i * {scale}\n    \}\n")
+        fprint(f, "    return s\n\}\n")
+    }
+}
+
+def private write_partition_deps_probe(first_scale : int) {
+    mkdir_rec(test_temp_dir())
+    write_partition_deps_module("partition_deps_first", first_scale)
+    write_partition_deps_module("partition_deps_second", 1)
+    fopen(PARTITION_DEPS_PROBE, "w") $(f) {
+        fprint(f, "options gen2\nrequire daslib/just_in_time\n")
+        fprint(f, "require partition_deps_first\nrequire partition_deps_second\n\n")
+        fprint(f, "var g_n = 4\n\n[export]\ndef run(var out : int?) \{\n")
+        fprint(f, "    *out = partition_deps_first_sum(g_n)")
+        fprint(f, " + partition_deps_second_sum(g_n)\n\}\n\n")
+        fprint(f, "[export]\ndef jitted(var out : bool?) \{\n")
+        fprint(f, "    *out = is_jit_function(@@partition_deps_second_sum)\n\}\n")
+    }
+}
+
+//! the cached objects of one partition, by file name
+def private partition_objects(tag : string) : string {
+    var res : array<string>
+    dir(".cache/daslang") $(folder) {
+        if (!starts_with(folder, ".")) {
+            dir(".cache/daslang/{folder}") $(name) {
+                if (ends_with(name, ".m_{tag}.o")) {
+                    res |> push("{folder}/{name}")
+                }
+            }
+        }
+    }
+    sort(res)
+    return join(res, ",")
+}
+
+def private run_partition_deps_probe(t : T?; first_scale : int; expected : int) {
+    write_partition_deps_probe(first_scale)
+    var inscope access <- make_file_access("")
+    access |> add_extra_module("just_in_time", "{get_das_root()}/daslib/just_in_time.das")
+    using() $(var mg : ModuleGroup) {
+        using() $(var cop : CodeOfPolicies) {
+            cop.jit_enabled = true
+            cop.jit_dll_mode = true
+            cop.threadlock_context = true
+            let probe = PARTITION_DEPS_PROBE
+            compile_file(probe, access, unsafe(addr(mg)), cop) $(ok, program, errors) {
+                t |> success(ok, string(errors))
+                return if (!ok)
+                simulate(program) $(sok, context, serrors) {
+                    t |> success(sok, string(serrors))
+                    return if (!sok)
+                    var value = 0
+                    var jit = false
+                    unsafe {
+                        invoke_in_context(reinterpret<Context?>(context), "run", addr(value))
+                        invoke_in_context(reinterpret<Context?>(context), "jitted", addr(jit))
+                    }
+                    t |> equal(value, expected)
+                    t |> success(jit, "the modules run jitted")
+                }
+            }
+        }
+    }
+}
+
+[test(description = "an edit in one module re-keys the cached objects of the modules that use it, not those that only come after it in require order")]
+def test_unrelated_module_keeps_its_object(t : T?) {
+    return if (!jit_enabled())
+    run_partition_deps_probe(t, 2, 18)
+    let first = partition_objects("partition_deps_first")
+    let second = partition_objects("partition_deps_second")
+    t |> success(!empty(second), "the second module has a cached object")
+    run_partition_deps_probe(t, 3, 24)
+    let first_after = partition_objects("partition_deps_first")
+    t |> success(first_after != first, "the edited module is emitted again")
+    let second_after = partition_objects("partition_deps_second")
+    t |> success(second_after == second, "the other module keeps its object")
 }

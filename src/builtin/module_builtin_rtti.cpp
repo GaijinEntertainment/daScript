@@ -1086,6 +1086,8 @@ namespace das {
             addField<DAS_BIND_MANAGED_FIELD(jit_exe_mode)>("jit_exe_mode");
             addField<DAS_BIND_MANAGED_FIELD(jit_emit_object)>("jit_emit_object");
             addField<DAS_BIND_MANAGED_FIELD(jit_emit_prologue)>("emit_prologue");
+            addField<DAS_BIND_MANAGED_FIELD(jit_keep_objects)>("jit_keep_objects");
+            addField<DAS_BIND_MANAGED_FIELD(cache_dir)>("cache_dir");
             addField<DAS_BIND_MANAGED_FIELD(jit_output_path)>("jit_output_path");
             addField<DAS_BIND_MANAGED_FIELD(jit_path_to_shared_lib)>("jit_path_to_shared_lib");
             addField<DAS_BIND_MANAGED_FIELD(jit_path_to_linker)>("jit_path_to_linker");

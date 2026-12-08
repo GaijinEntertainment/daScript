@@ -964,7 +964,7 @@ extern "C" {
     static const size_t JIT_SEH_PAGE = 4096;
 
     static uint8_t * jit_seh_alloc ( JitSehMemory * mm, uintptr_t size, size_t align, const char * name, bool isCode ) {
-        if ( align == 0 ) return nullptr;
+        if ( align == 0 || !mm->base ) return nullptr;
         if ( isCode && align < JIT_SEH_PAGE ) align = JIT_SEH_PAGE;
         const size_t at = (mm->used + align - 1) & ~(align - 1);
         size_t end = at + size;
@@ -1004,25 +1004,37 @@ extern "C" {
     static void jit_seh_destroy ( void * opaque ) {
         auto mm = (JitSehMemory *)opaque;
         for ( auto table : mm->tables ) RtlDeleteFunctionTable(table);
-        VirtualFree(mm->base, 0, MEM_RELEASE);
+        if ( mm->base ) VirtualFree(mm->base, 0, MEM_RELEASE);
         delete mm;
     }
 
-    void * jit_seh_memory_manager () {
-        typedef void * ( * CreateFn ) ( void *, void *, void *, void *, void * );
-        auto lib = dasbind_get_library("llvm");
-        auto create = lib ? (CreateFn) getFunctionAddress(lib, "LLVMCreateSimpleMCJITMemoryManager") : nullptr;
-        if ( !create ) return nullptr;
+    static void * jit_seh_create_context ( void * ) {
         auto mm = new JitSehMemory();
         mm->base = (uint8_t *)VirtualAlloc(nullptr, JIT_SEH_RESERVE, MEM_RESERVE, PAGE_NOACCESS);
-        if ( !mm->base ) {
-            delete mm;
-            return nullptr;
-        }
-        return create(mm, (void *)&jit_seh_alloc_code, (void *)&jit_seh_alloc_data, (void *)&jit_seh_finalize, (void *)&jit_seh_destroy);
+        return mm;
+    }
+    static void jit_seh_notify_terminating ( void * ) {}
+    static void * jit_seh_object_layer ( void * create, void * session, const char * ) {
+        typedef void * ( * CreateFn ) ( void *, void *, void *, void *, void *, void *, void *, void * );
+        return ((CreateFn)create)(session, nullptr, (void *)&jit_seh_create_context, (void *)&jit_seh_notify_terminating,
+            (void *)&jit_seh_alloc_code, (void *)&jit_seh_alloc_data, (void *)&jit_seh_finalize, (void *)&jit_seh_destroy);
+    }
+
+    void * jit_seh_lljit_builder () {
+        typedef void * ( * CreateBuilderFn ) ();
+        typedef void ( * SetCreatorFn ) ( void *, void *, void * );
+        auto lib = dasbind_get_library("llvm");
+        if ( !lib ) return nullptr;
+        auto createBuilder = (CreateBuilderFn) getFunctionAddress(lib, "LLVMOrcCreateLLJITBuilder");
+        auto setCreator = (SetCreatorFn) getFunctionAddress(lib, "LLVMOrcLLJITBuilderSetObjectLinkingLayerCreator");
+        auto createLayer = getFunctionAddress(lib, "LLVMOrcCreateRTDyldObjectLinkingLayerWithMCJITMemoryManagerLikeCallbacks");
+        if ( !createBuilder || !setCreator || !createLayer ) return nullptr;
+        auto builder = createBuilder();
+        setCreator(builder, (void *)&jit_seh_object_layer, createLayer);
+        return builder;
     }
 #else
-    void * jit_seh_memory_manager () { return nullptr; }
+    void * jit_seh_lljit_builder () { return nullptr; }
 #endif
 
     template <typename KeyType>

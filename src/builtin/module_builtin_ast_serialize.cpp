@@ -18,6 +18,7 @@
 #include <cstdio>
 #include <sys/stat.h>
 #include <algorithm>
+#include <mutex>
 #if !DAS_NO_FILEIO
 #ifdef _WIN32
 #include <io.h>
@@ -3120,10 +3121,10 @@ namespace das {
         X(fail_on_no_aot) X(fail_on_lack_of_aot_export) X(no_fast_call) X(max_fast_call_depth) X(fusion) X(scoped_stack_allocator) X(lifetime_stack_allocator) \
         X(force_inscope_pod) X(log_inscope_pod) X(debugger) X(profiler) X(jit_enabled) \
         X(jit_jit_all_functions) X(jit_debug_info) X(jit_opt_level) X(jit_size_level) X(jit_dll_mode) \
-        X(jit_output_path) X(jit_path_to_shared_lib) X(jit_path_to_linker) X(threadlock_context) \
+        X(cache_dir) X(jit_output_path) X(jit_path_to_shared_lib) X(jit_path_to_linker) X(threadlock_context) \
         X(lint_check) X(no_lint) X(abi_stamp) X(paranoid_validation) X(cross_platform) X(aot_result) \
         X(no_init_check) X(always_report_candidates_threshold) X(jit_exe_mode) X(jit_emit_object) \
-        X(jit_emit_prologue) X(aot_lib) X(standalone_context) X(gc_infer_collect) \
+        X(jit_emit_prologue) X(jit_keep_objects) X(aot_lib) X(standalone_context) X(gc_infer_collect) \
         X(gc_infer_collect_nodes) X(gc_infer_collect_pct) X(report_invisible_functions) \
         X(report_private_functions) X(log_compile_time) X(log_total_compile_time) \
         X(log_module_compile_time) X(log_optimization) X(log_optimization_passes) X(force_escape_free) \
@@ -3608,7 +3609,9 @@ namespace das {
 #endif
 
 #if !DAS_NO_FILEIO
-    static const char * MODULE_CACHE_DEFAULT_DIR = ".cache/daslang/module_cache/";
+    // the default dirs handed out; only they are pruned
+    static std::mutex g_defaultDirsMutex;
+    static das_set<string> g_defaultDirs;
 
     // DAS_MODULE_CACHE_LIMIT, megabytes: 4096 unless set, 0 = no eviction; garbage keeps the default
     static uint64_t moduleCacheLimitBytes () {
@@ -3661,12 +3664,15 @@ namespace das {
     // just written stays, and a record a run read was touched, so it is never the oldest. An
     // explicit -module-cache path is the user's directory and is never pruned.
     static void evictModuleCache ( const string & justWrote ) {
-        size_t dirLen = strlen(MODULE_CACHE_DEFAULT_DIR);
-        if ( justWrote.compare(0, dirLen, MODULE_CACHE_DEFAULT_DIR) != 0 ) return;
+        string dir = justWrote.substr(0, justWrote.find_last_of('/') + 1);
+        {
+            std::lock_guard<std::mutex> guard(g_defaultDirsMutex);
+            if ( g_defaultDirs.find(dir) == g_defaultDirs.end() ) return;
+        }
         uint64_t limit = moduleCacheLimitBytes();
         if ( limit == 0 ) return;
         vector<CacheRecordInfo> recs;
-        listCacheRecords(MODULE_CACHE_DEFAULT_DIR, recs);
+        listCacheRecords(dir, recs);
         uint64_t total = 0;
         for ( auto & r : recs ) total += r.size;
         if ( total <= limit ) return;
@@ -3702,7 +3708,7 @@ namespace das {
         return stamps;
     }
 
-    string ModuleFileCache::defaultPath ( const string & scriptPath, const string & hostBinary, const string & hostOptions ) {
+    string ModuleFileCache::defaultPath ( const string & scriptPath, const string & hostBinary, const string & hostOptions, const string & cacheRoot ) {
         string norm = normalizeFileName(scriptPath.c_str());
         size_t slash = norm.find_last_of("/\\");
         string stem = slash == string::npos ? norm : norm.substr(slash + 1);
@@ -3722,7 +3728,14 @@ namespace das {
         }
         char hex[17];
         snprintf(hex, sizeof(hex), "%016llx", (unsigned long long) hash_blockz64((const uint8_t *) key.c_str()));
-        return string(".cache/daslang/module_cache/") + stem + "-" + string(hex, 8) + ".dascache";
+        string dir = cacheRoot + "/module_cache/";
+#if !DAS_NO_FILEIO
+        {
+            std::lock_guard<std::mutex> guard(g_defaultDirsMutex);
+            g_defaultDirs.insert(dir);
+        }
+#endif
+        return dir + stem + "-" + string(hex, 8) + ".dascache";
     }
 
     static bool namesDasFile ( const char * arg ) {
@@ -3763,7 +3776,8 @@ namespace das {
     string ModuleFileCache::embeddedPath ( const string & scriptPath, const CodeOfPolicies & policies, bool hostScripts ) {
         char exePath[4096];
         size_t exeLen = getExecutablePathName(exePath, sizeof(exePath));
-        return defaultPath(scriptPath, exeLen ? string(exePath, exeLen) : string(), embeddedHostOptions(policies, hostScripts));
+        return defaultPath(scriptPath, exeLen ? string(exePath, exeLen) : string(), embeddedHostOptions(policies, hostScripts),
+            cacheRoot(policies));
     }
 
     void ModuleFileCache::install ( const string & readFrom, const string & writeTo, bool quiet ) {

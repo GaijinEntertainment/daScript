@@ -231,15 +231,21 @@ struct JitFnEntry {
     wrapper : void?
 }
 
+def private library_symbol(lib : void?; name : string) : void? => lib |> get_function_address(name)
+
 // All dll operations pass through this class
 class public DLLHandle {
     handle : void?
     created_fileinfos : table<FileInfo?; FileInfo?>
     fn_entries : table<uint64; JitFnEntry?>
+    //! an in-memory engine's objects take the place of a library
+    symbol : function<(lib : void?; name : string) : void?>
 
-    def DLLHandle(handle_ : void?) {
+    def DLLHandle(handle_ : void?;
+                  symbol_ : function<(lib : void?; name : string) : void?> = @@library_symbol) {
         handle = handle_
-        let first = handle != null ? handle |> get_function_address(JIT_FN_TABLE) : null
+        symbol = symbol_
+        let first = handle != null ? invoke(symbol, handle, JIT_FN_TABLE) : null
         var e = unsafe(reinterpret<JitFnEntry?>(first))
         while (e != null && e.wrapper != null) {
             fn_entries[e.key] = e
@@ -249,7 +255,9 @@ class public DLLHandle {
 
     def reset() {
         if (handle != null) {
-            handle |> close_dynamic_library()
+            if (symbol == @@library_symbol) {
+                handle |> close_dynamic_library()
+            }
             handle = null
         }
         fn_entries |> clear()
@@ -267,7 +275,7 @@ class public DLLHandle {
 
     def get_function_impl(fn : DllName) {
         assert(handle != null, "dynamic_lib_handle is null")
-        return handle |> get_function_address(fn.impl());
+        return invoke(symbol, handle, fn.impl())
     }
 
     def get_function_hash(fn : DllName) : uint64? {
@@ -277,7 +285,7 @@ class public DLLHandle {
 
     def set_glob_address(fn : DllName, ptr : void?) {
         assert(handle != null, "dynamic_lib_handle is null")
-        var fn_addr = unsafe(reinterpret<void ??>(handle |> get_function_address(fn.glob())))
+        var fn_addr = unsafe(reinterpret<void ??>(invoke(symbol, handle, fn.glob())))
         // assert(fn_addr != null)
         if (fn_addr == null) return false
         *fn_addr = ptr;
@@ -288,8 +296,8 @@ class public DLLHandle {
     def create_fileinfo(fi : FileInfo?) {
         if (!created_fileinfos |> key_exists(fi)) {
             let fi_ptr = unsafe(reinterpret<void?>(fi))
-            let sym = handle |> get_function_address("fileinfo_at_{fi_ptr}")
-            let sym_name = handle |> get_function_address("fileinfo_at_{fi_ptr}_name")
+            let sym = invoke(symbol, handle, "fileinfo_at_{fi_ptr}")
+            let sym_name = invoke(symbol, handle, "fileinfo_at_{fi_ptr}_name")
             let name = unsafe(reinterpret<string>(sym_name))
 
             var src_fi = unsafe(reinterpret<FileInfo?>(sym))

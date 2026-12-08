@@ -41,7 +41,7 @@ var LINK_WHOLE_LIB = false // when true, standalone exe links against the whole 
 
 // Read by tests-cpp/small/test_jit_emitter_pin.cpp: FNV-1a64 of the emitter sources
 // (normalized to LF; file list in the test)
-let LLVM_JIT_EMITTER_HASH : uint64 = 0xbfc07a95f855c8c7ul
+let LLVM_JIT_EMITTER_HASH : uint64 = 0xb629d1ad733ecfcful
 
 def private is_fp_conversion(inst : LLVMOpaqueValue?) : bool {
     let op = LLVMGetInstructionOpcode(inst)
@@ -182,26 +182,17 @@ def finalize_jit(use_dll : bool; gen_exe : bool; lib_handle : DLLHandle?) : JitS
         fflush(fstderr())
     }
     var result : JitState? = null;
-    if (use_dll || gen_exe) {
-        // Note: ExecutionEngine is owner of the g_mod
-        LLVMDisposeExecutionEngine(g_engine);
-        LLVMContextDispose(g_ctx);
-
-        // JitState is dll only.
-        if (use_dll) {
-            result = new JitState(dll = lib_handle.handle, ee = null, ctx = null)
-        } else {
-            // Nothing to finalize.
-            result = new JitState(dll = null, ee = null, ctx = null)
-
-        }
+    LLVMContextDispose(g_ctx);
+    if (use_dll) {
+        result = new JitState(dll = lib_handle.handle, ee = null, ctx = null)
+    } elif (gen_exe) {
+        result = new JitState(dll = null, ee = null, ctx = null)
     } else {
-        g_engine |> LLVMRunStaticConstructors()
-
-        // JitState is engine + ctx.
-        result = new JitState(dll = null, ee = g_engine, ctx = g_ctx)
+        result = new JitState(dll = null, ee = g_engine.release(), ctx = null)
     }
-    g_engine = null
+    unsafe {
+        delete g_engine
+    }
     g_ctx = null
     g_mod = null
     unsafe {
@@ -221,12 +212,12 @@ def reset_jit_globals_after_failure() {
         dispose_split_part(p, p.ctx != g_ctx)
     }
     g_split_parts |> clear()
-    if (g_engine != null) {
-        LLVMDisposeExecutionEngine(g_engine)    // engine owns g_mod, frees it too
-    } elif (g_ctx != null) {
+    if (g_ctx != null) {
         LLVMContextDispose(g_ctx)
     }
-    g_engine = null
+    unsafe {
+        delete g_engine
+    }
     g_ctx = null
     g_mod = null
     g_failed = false
@@ -365,7 +356,7 @@ def private optimize_and_verify_module(jit_target : JitTarget; opt_level, size_l
 struct private JitSplitPart {
     ctx : LLVMContextRef
     mod : LLVMOpaqueModule?
-    engine : LLVMExecutionEngineRef
+    engine : JitEngine?
     prim_t : PrimitiveTypes?
     tm : LLVMTargetMachineRef
     pbo : LLVMOpaquePassBuilderOptions?
@@ -373,6 +364,7 @@ struct private JitSplitPart {
     obj_final : string
     tag : string
     solid : bool    //! the partition addresses a solid-context global
+    keep : void?    //! the kept object the emit fills, in place of a file
 }
 
 [arch(at = "../ARCHITECTURE_JIT_ENTRY.md#artifact-publish")]
@@ -426,9 +418,9 @@ def private dispose_split_part(var p : JitSplitPart; dispose_state : bool) {
     LLVMDisposeTargetMachine(p.tm)
     LLVMDisposePassBuilderOptions(p.pbo)
     if (dispose_state) {
-        LLVMDisposeExecutionEngine(p.engine)   // engine owns p.mod
         LLVMContextDispose(p.ctx)
         unsafe {
+            delete p.engine
             delete p.prim_t
         }
     }
@@ -462,6 +454,7 @@ struct private SplitEmitJob {
     pbo : uint64
     pipeline : string
     obj : string
+    keep : uint64
 }
 
 struct private SplitEmitResult {
@@ -497,7 +490,19 @@ def private run_split_emit_job(job : SplitEmitJob implicit) : SplitEmitResult {
     let t1 = ref_time_ticks()
     var emit_msg : string
     let file_type = LLVMCodeGenFileType.LLVMObjectFile
-    if (LLVMTargetMachineEmitToFile(tm, mod, job.obj, file_type, safe_addr(emit_msg)) != 0) {
+    if (job.keep != 0ul) {
+        var buf : LLVMOpaqueMemoryBuffer?
+        let failed = LLVMTargetMachineEmitToMemoryBuffer(tm, mod, file_type, safe_addr(emit_msg),
+            safe_addr(buf))
+        if (failed != 0) {
+            res.error = "emit failed for {job.obj}: {emit_msg}"
+            LLVMDisposeMessage(emit_msg)
+        } else {
+            jit_kept_object_store(unsafe(reinterpret<void?>(job.keep)),
+                unsafe(reinterpret<void?>(LLVMGetBufferStart(buf))), LLVMGetBufferSize(buf))
+            LLVMDisposeMemoryBuffer(buf)
+        }
+    } elif (LLVMTargetMachineEmitToFile(tm, mod, job.obj, file_type, safe_addr(emit_msg)) != 0) {
         res.error = "emit failed for {job.obj}: {emit_msg}"
         LLVMDisposeMessage(emit_msg)
     }
@@ -548,6 +553,17 @@ def private run_split_emit(jobs : array<SplitEmitJob>; threads : int; log_jit_ti
     return ok
 }
 
+struct SplitCodegenResult {
+    objs : array<string>
+    t_irgen : int
+    t_optemit : int
+    link_whole_lib : bool
+    main_ok : bool
+    partitions : int
+    cached : int
+    kept_objs : array<void?>
+}
+
 // nolint:STYLE014
 // --jit-split-modules driver, three phases. A (serial das): partition `funcs` by owning das-module
 // (program order), codegen each partition into its OWN (context, module, engine) emitter state -
@@ -564,7 +580,7 @@ def private run_split_codegen(prog : Program?; ctx : Context?; funcs : array<Fun
                               opt_level, size_level, split_threads : int; use_host_cpu : bool;
                               debug_info, dump_ir, obj_cache : bool; dump_to : string; target_triple : string;
                               output_path : string; log_jit_time : bool; sanitize : JitSanitize;
-                              target : SplitTarget) : tuple<objs : array<string>; t_irgen : int; t_optemit : int; link_whole_lib : bool; main_ok : bool; partitions : int; cached : int> {
+                              target : SplitTarget; kept : void?) : SplitCodegenResult {
     var n_partitions = 0
     var n_cached = 0
     var phase_tm = ref_time_ticks()   // t_irgen covers partitioning + per-partition declare/irgen/ctors
@@ -580,15 +596,21 @@ def private run_split_codegen(prog : Program?; ctx : Context?; funcs : array<Fun
         buckets[mname] |> push(unsafe(reinterpret<Function?>(fn)))   // nolint:PERF006 - per-module counts unknown up front, one-shot build
     }
     let thrTag = split_threads < 0 ? "auto" : "{split_threads}"
-    to_log(LOG_INFO, "LLVM JIT: split codegen (--jit-split-modules) - {length(order)} das-module partitions, {thrTag} threads -> one {target.gen_exe ? "exe" : "DLL"}\n")
+    let dest = target.gen_exe ? "exe" : (kept != null ? "engine" : "DLL")
+    to_log(LOG_INFO, "LLVM JIT: split codegen (--jit-split-modules) - "
+        + "{length(order)} das-module partitions, {thrTag} threads -> one {dest}\n")
     // the dir must exist before the FIRST emit (a missing dir crashes LLVMTargetMachineEmitToFile)
-    mkdir_rec(dir_name(output_path))
+    if (kept == null || obj_cache) {
+        mkdir_rec(dir_name(output_path))
+    }
+    var kept_objs : array<void?>
+    var fileinfo_suffixes : array<string>
     var emit_jobs : array<SplitEmitJob>
     g_split_parts |> reserve(length(order))
     // empty pipeline = pool skips optimization (the LLVM_ENABLE_OPT_PASS / LLVM_DEBUG_EVERYTHING rail)
     let pipeline = LLVM_ENABLE_OPT_PASS ? opt_pipeline_string(opt_level |> uint, size_level |> uint, sanitize) : ""
-    // obj cache key = env salt + the RUNNING chained fold of module hashes: positional invalidation (ARCHITECTURE_CODEGEN_IDENTITY.md §2.1); probe = file existence on key-named objs
-    var chain = LLVM_JIT_CODEGEN_VERSION
+    // key = env salt + own functions; AOT hashes cover their callees
+    var part_keys : array<uint64>
     let env_salt = jit_program_salt(prog, opt_level, size_level, jit_flags.emit_prologue,
         debug_info, target_triple, jit_target.klass, true, use_host_cpu, sanitize)
     // DAS_JIT_DUMP_HASHES: per-function fold forensics - diff two runs to locate a key divergence
@@ -602,6 +624,7 @@ def private run_split_codegen(prog : Program?; ctx : Context?; funcs : array<Fun
     let codegen_level = target.gen_exe ? 3u : uint(opt_level)   //! an exe pins codegen level 3 like the one-unit form (a shipped artifact); the DLL split follows the dev rail's level
     for (pname, pi in order, count()) {
         let ptag = empty(pname) ? "main" : pname
+        var chain = LLVM_JIT_CODEGEN_VERSION
         for (fun in buckets[pname]) {
             if (dump_hashes) {
                 let aot_hash = get_function_aot_hash(prog, fun)
@@ -612,13 +635,38 @@ def private run_split_codegen(prog : Program?; ctx : Context?; funcs : array<Fun
             chain = (chain ^ (uids.block_light |> key_exists(fun) ? 2ul : 1ul)) * JIT_FNV_PRIME
         }
         chain = fold_jit_only_inputs(prog, buckets[pname], chain)
+        if (pi == length(order) - 1) {
+            // the last partition names the functions of every other one
+            for (k in part_keys) {
+                chain = (chain ^ k) * JIT_FNV_PRIME
+            }
+        }
         let pkey = (chain ^ env_salt) * JIT_FNV_PRIME
+        part_keys |> push(pkey)
         // cache off (incl. a pinned output path, where no GC may run): positional names, overwritten in place - key-named objs would accumulate without bound there
-        let obj_final = (obj_cache ? artifact_path("{dir_name(output_path)}/{pkey}.m_{ptag}", JitArtifact.object)
+        let kind = kept != null ? "k" : "m"   // a kept object has its own fileinfo ctors
+        let key_path = "{dir_name(output_path)}/{pkey}.{kind}_{ptag}"
+        let obj_final = (obj_cache ? artifact_path(key_path, JitArtifact.object)
                              : artifact_path("{output_path}.p{pi}_{ptag}", JitArtifact.object))
         let obj = "{obj_final}.{publish_token}.tmp"
         objs |> push(obj_final)   // link order = partition order, hit or miss
-        if (obj_cache && stat(obj_final).is_valid) {
+        var keep : void?
+        if (kept != null) {
+            fileinfo_suffixes |> push("_{pkey}")
+            keep = jit_kept_object_find(kept, pkey)
+            if (keep != null) {
+                kept_objs |> push(keep)
+                cached++
+                continue
+            }
+            keep = jit_kept_object_add(kept, pkey)
+            kept_objs |> push(keep)
+            if (obj_cache && jit_kept_object_load(keep, obj_final)) {
+                cached++
+                continue
+            }
+        }
+        if (kept == null && obj_cache && stat(obj_final).is_valid) {
             cached++
             if (log_jit_time) {
                 to_log(LOG_INFO, "LLVM JIT: obj cache hit {ptag}\n")
@@ -656,7 +704,15 @@ def private run_split_codegen(prog : Program?; ctx : Context?; funcs : array<Fun
         di_finalize()
         verify_module_or_panic(buckets[pname])
         // fileinfo ctors ride llvm.global_ctors (private; the link appends all, LoadLibrary runs every one)
-        generate_global_ctors_dtors(jit_target, g_prim_t, false)
+        if (keep != null) {
+            // an engine runs no static ctors; the state calls them by name
+            generate_global_ctors_dtors(jit_target, g_prim_t, true, null, null, "_{pkey}")
+            if (pi == length(order) - 1) {
+                generate_fileinfo_calls(fileinfo_suffixes)
+            }
+        } else {
+            generate_global_ctors_dtors(jit_target, g_prim_t, false)
+        }
         if (g_jit_fast_math) {
             apply_fast_math_to_module(g_mod)
         }
@@ -664,7 +720,8 @@ def private run_split_codegen(prog : Program?; ctx : Context?; funcs : array<Fun
         g_split_parts |> push(JitSplitPart(ctx = g_ctx, mod = g_mod, engine = g_engine, prim_t = g_prim_t,
             tm = create_default_target_machine(jit_target, codegen_level, use_host_cpu),
             pbo = create_jit_pass_builder_options(LLVM_INLINE_THRESHOLD),
-            obj = obj, obj_final = obj_final, tag = ptag, solid = take_solid_globals()))
+            obj = keep != null ? "llvm_jit_{ptag}" : obj, obj_final = obj_final, tag = ptag,
+            solid = take_solid_globals(), keep = keep))
     }
     if (target.gen_exe) {
         let ptag = "exe_main"
@@ -710,7 +767,7 @@ def private run_split_codegen(prog : Program?; ctx : Context?; funcs : array<Fun
                 obj = obj, obj_final = obj_final, tag = ptag, solid = take_solid_globals()))
         }
     }
-    if (obj_cache) {
+    if (obj_cache || kept != null) {
         n_partitions = length(order)
         n_cached = cached
         to_log(LOG_INFO, "LLVM JIT: obj cache - {cached}/{length(order)} partitions cached\n")
@@ -719,7 +776,8 @@ def private run_split_codegen(prog : Program?; ctx : Context?; funcs : array<Fun
         to_log(LOG_INFO, "LLVM JIT: obj cache off - all {length(order)} partitions re-emit\n")
     }
     //! the probe is the DLL rail's: an exe takes its LTO from the plan
-    let lto_run = main_ok && (target.lto || (g_env_jit.jit_probe_lto && !target.gen_exe))
+    let lto_run = (main_ok && kept == null
+        && (target.lto || (g_env_jit.jit_probe_lto && !target.gen_exe)))
     if (main_ok) {
         for (p in g_split_parts) {
             stamp_module_target(p.mod, p.tm)
@@ -736,7 +794,7 @@ def private run_split_codegen(prog : Program?; ctx : Context?; funcs : array<Fun
             let obj = (lto_run || hide_run) ? "" : p.obj
             emit_jobs |> push(SplitEmitJob(
                 mod = intptr(p.mod), tm = intptr(p.tm), pbo = intptr(p.pbo),
-                pipeline = pipeline, obj = obj))
+                pipeline = pipeline, obj = obj, keep = hide_run ? 0ul : intptr(p.keep)))
         }
     }
     let tIr = get_time_usec(phase_tm)
@@ -756,7 +814,7 @@ def private run_split_codegen(prog : Program?; ctx : Context?; funcs : array<Fun
                 }
                 emit_jobs |> push(SplitEmitJob(
                     mod = intptr(p.mod), tm = intptr(p.tm), pbo = intptr(p.pbo),
-                    pipeline = "", obj = p.obj))
+                    pipeline = "", obj = p.obj, keep = intptr(p.keep)))
             }
             ok = run_split_emit(emit_jobs, split_threads, log_jit_time)
         }
@@ -765,7 +823,9 @@ def private run_split_codegen(prog : Program?; ctx : Context?; funcs : array<Fun
             panic("LLVM JIT: split parallel optimize+emit failed")
         }
         for (p in g_split_parts) {
-            publish_object(p.obj, p.obj_final, !obj_cache)
+            if (p.keep == null || (obj_cache && jit_kept_object_save(p.keep, p.obj))) {
+                publish_object(p.obj, p.obj_final, !obj_cache)
+            }
         }
     }
     // phase C - the opt-in IR dump only (workers verified each module post-optimize, pre-emit; cached partitions have no live IR)
@@ -811,8 +871,26 @@ def private run_split_codegen(prog : Program?; ctx : Context?; funcs : array<Fun
     g_split_parts |> clear()
     // captured AFTER phase C: verifies, dump, and teardown land inside "optimize" - no untimed gap
     let tOptEmit = get_time_usec(phase_tm)
-    return <- (objs <- objs, t_irgen = tIr, t_optemit = tOptEmit, link_whole_lib = link_whole_lib, main_ok = main_ok, partitions = n_partitions, cached = n_cached)
+    return <- SplitCodegenResult(objs <- objs, t_irgen = tIr, t_optemit = tOptEmit,
+        link_whole_lib = link_whole_lib, main_ok = main_ok, partitions = n_partitions,
+        cached = n_cached, kept_objs <- kept_objs)
 }
+
+//! the kept objects of a run, cached and new, link into one engine
+def private load_kept_objects(objs : array<void?>) {
+    jit_kept_symbols() $(name : string; var address : void?) {
+        g_engine.map_symbol(name, address)
+    }
+    for (obj, i in objs, count()) {
+        // ORC names an object's init symbols after its buffer
+        let data = unsafe(reinterpret<string>(jit_kept_object_data(obj)))
+        let size = jit_kept_object_size(obj)
+        let name = "llvm_jit_kept_{i}"
+        g_engine.load_object(LLVMCreateMemoryBufferWithMemoryRangeCopy(data, size, name))
+    }
+}
+
+def private engine_symbol(_lib : void?; name : string) : void? => g_engine.lookup(name)
 
 struct public JitRun {
     ok : bool
@@ -889,6 +967,8 @@ def public run_jit(prog : Program?; var ctx : Context?; cli_opts : JitCliOptions
     defer() { g_emit_aot_object_globals = false; }
     g_jit_split_active = jit_split
     defer() { g_jit_split_active = false; }
+    g_jit_keep_objects = plan.keep_objects
+    defer() { g_jit_keep_objects = false; }
     g_jit_split_exe = jit_split && gen_exe
     g_split_glob_names |> clear()   // collection starts with the flag: a slot minted before the partitions would otherwise miss the entry's declare loop
     defer() {
@@ -966,7 +1046,7 @@ def public run_jit(prog : Program?; var ctx : Context?; cli_opts : JitCliOptions
         var jit_flags : LlvmJitFlags
         jit_flags.emit_prologue = emit_prologue
         jit_flags.need_di = debug_info
-        jit_flags.dll_cache = use_dll && !(gen_lib || gen_wasm)
+        jit_flags.dll_cache = (use_dll || plan.keep_objects) && !(gen_lib || gen_wasm)
         jit_flags.direct_builtins = (lib_static || emit_aot_object) && !gen_lib
         let jit_mode = emit_aot_object ? LlvmJitMode.LLVM_AOT : (gen_exe ? LlvmJitMode.EXE : LlvmJitMode.JIT)
 
@@ -1009,13 +1089,14 @@ def public run_jit(prog : Program?; var ctx : Context?; cli_opts : JitCliOptions
         phase_tm = ref_time_ticks()
         var jit_has_externals = false
         var split_parts = 0
+        let kept = plan.keep_objects ? jit_kept_set_new() : null
         if (recompile_prog && jit_split) {
             let sres <- run_split_codegen(prog, ctx, funcs, jit_target, uids, jit_flags, opt_level,
                 size_level, split_modules, use_host_cpu, debug_info, dump_ir, obj_cache,
                 plan.dump_ir_path, target_triple, output_path, log_jit_time, plan.sanitize,
                 SplitTarget(gen_exe = gen_exe, exe_main = exe_main, exe_strict = exe_strict,
                     register_all_modules = register_all_modules, lib_static = lib_static,
-                    lto = jit_lto))
+                    lto = jit_lto), kept)
             let link_base = "{output_path}.{ref_time_ticks()}"
             t_irgen = sres.t_irgen
             // the pool interleaves passes and emission, so "optimize" carries the combined
@@ -1044,6 +1125,17 @@ def public run_jit(prog : Program?; var ctx : Context?; cli_opts : JitCliOptions
                     remove_split_link_files(sres.objs, output_path)   // the partition set is the link's alone: a failed link leaves nothing beside the user's -output
                     emit_failed = true
                 }
+            } elif (kept != null) {
+                load_kept_objects(sres.kept_objs)
+                let engine = unsafe(reinterpret<void?>(g_engine))
+                g_dynamic_lib_handle = new DLLHandle(engine, @@engine_symbol)
+                if (obj_cache) {
+                    var keep_names : table<string>
+                    for (obj in sres.objs) {
+                        keep_names |> insert(base_name(obj))
+                    }
+                    jit_gc_stale_dlls(dir_name(output_path), "", keep_names, g_published_names)
+                }
             } elif (!link_from_objects(sres.objs, link_base, JitArtifact.jit_dll, path_to_shared_lib, path_to_linker, linker_string, LINK_WHOLE_LIB, debug_info, log_jit_time)) {
                 // self-heal: drop the whole link set before the panic - a truncated .o from a
                 // killed emit would otherwise probe-hit (and re-fail this link) forever
@@ -1054,7 +1146,7 @@ def public run_jit(prog : Program?; var ctx : Context?; cli_opts : JitCliOptions
                 reset_jit_globals_after_failure()
                 panic("LLVM JIT: split link failed for {output_path} - cached partition objects dropped, the next run re-emits them")
             }
-            if (!gen_exe) {
+            if (!gen_exe && kept == null) {
                 publish_link_set(link_base, output_path, empty(dll_hash_basename))
                 // partition objects are named by partition key, not the dll hash - the GC keep-set
                 // preserves exactly the current link set. The LTO probe's artifact set is one-off:
@@ -1188,17 +1280,18 @@ def public run_jit(prog : Program?; var ctx : Context?; cli_opts : JitCliOptions
                 let no_keep_objs : array<string>   // monolith artifacts all carry the dll-hash prefix
                 reopen_and_gc_dll(prog, g_dynamic_lib_handle, output_path, funcs, disabled, uids,
                                   dll_hash_basename, no_keep_objs, g_published_names)
+            } else {
+                jit_load_object(jit_target, opt_level |> uint, use_host_cpu)
             }
         }
         t_emit = get_time_usec(phase_tm)
         phase_tm = ref_time_ticks()
-        // Object emission is done; no live engine needed. finalize_jit teardown is skipped on
-        // this early return, so dispose the engine init_jit created (owns g_mod) + the context
-        // here, else LeakSanitizer flags MCJIT::createJIT.
+        // finalize_jit teardown is skipped on this early return
         if (emit_aot_object) {
-            LLVMDisposeExecutionEngine(g_engine)
             LLVMContextDispose(g_ctx)
-            g_engine = null
+            unsafe {
+                delete g_engine
+            }
             g_ctx = null
             g_mod = null
             unsafe {
@@ -1209,7 +1302,7 @@ def public run_jit(prog : Program?; var ctx : Context?; cli_opts : JitCliOptions
             run.ok = !emit_failed
             return run
         }
-        if (use_dll) {
+        if (use_dll || kept != null) {
             assert(g_dynamic_lib_handle.handle != null)
             let extern_errors <- resolve_dll_externs(prog, g_dynamic_lib_handle, ctx, uids, funcs)
             for (e in extern_errors) {
@@ -1217,7 +1310,7 @@ def public run_jit(prog : Program?; var ctx : Context?; cli_opts : JitCliOptions
             }
         }
         if (!gen_exe && !compile_only) {
-            if (use_dll) {
+            if (use_dll || kept != null) {
                 install_dll_functions(g_dynamic_lib_handle, ctx, uids, funcs)
             } else {
                 for (fun in funcs) {
@@ -1239,6 +1332,9 @@ def public run_jit(prog : Program?; var ctx : Context?; cli_opts : JitCliOptions
         var result = finalize_jit(use_dll, gen_exe || compile_only, g_dynamic_lib_handle)
 
         set_jit_state(*ctx, result.dll, result.ee, result.ctx)
+        if (kept != null) {
+            set_jit_kept_objects(*ctx, kept)
+        }
         let t_finalize = get_time_usec(phase_tm)
 
         // a pinned jit_output_path cache probe compares function hashes only (not opt level),
