@@ -25,3 +25,9 @@ RTX PRO 4500 fleet pod, one home a run.
   of term magnitudes, with an absolute floor of 1e-5 - against the double-precision reference. A sample where terms in
   the hundreds cancel carries their f32 rounding, which a bar on the sample's own value would read as an error. The
   control is a log-magnitude moved by 2.0 in one frame, which every sample that frame overlaps must miss.
+- **The Bergamot q8 embed rows on the Vulkan home** (`NMT_EMBED_BAR`, `tests/test_vulkan_tower_kernels.das`): the device
+  rows (`NmtEmbedQ8`) against the CPU's. A device's compiler may scale a quant by `sqrt(d)` ahead of its block scale,
+  which lands an element an ulp or two off the CPU's order, so the bar is a relative 1e-6 with an absolute floor of 1e-6.
+  Read at 1.2e-7 on the encoder's rows and 1.5e-7 on the step's on the Radeon 8060S (the KHR mode; `test_vkt_nmt` through
+  dastest under `-jit` and `DASLLAMA_GPU=1`, `DAS_TUNE_POLICY` and `DASLLAMA_COOPMAT` unset). The control is a poisoned
+  quant of a gathered row on the same bar, which lands 13.8 and 8.2 off.
