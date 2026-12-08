@@ -1257,7 +1257,7 @@ def private make_callbacks(var cv : ComponentValue; value : auto(TT)) {
                 let offset = i * stride
                 unsafe {
                     var adel = addr<TT -const -& -#?>(arr[offset])
-                    delete * adel
+                    delete *adel
                 }
             }
         }
@@ -1340,7 +1340,7 @@ def private write_direct_at(var arch : Archetype; comp_idx : int; eidx : int; va
     unsafe {
         static_if (!typeinfo can_copy(value) && typeinfo can_delete(type<TT -const -& -#>)) {
             var held = addr<TT -const -& -#?>(arch.components[comp_idx].data[offset])
-            delete * held
+            delete *held
         }
         memcpy(addr(arch.components[comp_idx].data[offset]), addr(value), typeinfo sizeof(value))
     }

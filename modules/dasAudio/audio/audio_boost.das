@@ -1464,7 +1464,7 @@ def public end_batch() {
         panic("no batch")
     }
     g_command_stream |> push_batch(*global_batch)
-    delete * global_batch
+    delete *global_batch
     global_batch = null
 }
 
