@@ -59,6 +59,17 @@ AOT-compile a script:
 bin/daslang -aot examples/hello_world.das hello_world_aot.cpp
 ```
 
+Shell completion: `<Tab>` completes `daslang` options and their values, read from
+`daslang --help`. An install to `/usr` or `/usr/local` is picked up by bash, zsh
+and fish automatically; for any other prefix, or for PowerShell, do once:
+
+| Shell | Setup |
+|-------|-------|
+| bash | copy `share/bash-completion/completions/daslang` to `~/.local/share/bash-completion/completions/` |
+| zsh | add `fpath=(<sdk>/share/zsh/site-functions $fpath)` to `~/.zshrc` before `compinit` |
+| fish | copy `share/fish/vendor_completions.d/daslang.fish` to `~/.config/fish/completions/` |
+| PowerShell | add `. <sdk>/share/daslang/daslang.ps1` to `$PROFILE` |
+
 ## Embedding via CMake
 
 ```cmake

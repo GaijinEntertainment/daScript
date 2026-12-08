@@ -1649,6 +1649,20 @@ if (NOT ${DAS_TOOLS_DISABLED})
         EXPORT DASTargets
         RUNTIME DESTINATION ${DAS_INSTALL_BINDIR}
     )
+    set(DAS_COMPLETION_DIR ${PROJECT_SOURCE_DIR}/utils/daslang/completion)
+    install(FILES ${DAS_COMPLETION_DIR}/daslang.bash
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/bash-completion/completions
+        RENAME daslang
+    )
+    install(FILES ${DAS_COMPLETION_DIR}/_daslang
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/zsh/site-functions
+    )
+    install(FILES ${DAS_COMPLETION_DIR}/daslang.fish
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/fish/vendor_completions.d
+    )
+    install(FILES ${DAS_COMPLETION_DIR}/daslang.ps1
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/daslang
+    )
 
     # cpp-mcp: standalone AOT C++-only MCP server (gated, OFF by default).
     # Statically links libDaScript + the AOT-compiled cpp_main.das into one
