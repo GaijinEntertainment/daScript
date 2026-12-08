@@ -9,8 +9,9 @@ runtime libraries. `ARCHITECTURE.md` beside this file holds the folder's other m
 das root, loads the host library from `<root>/lib` (`<root>/bin` on Windows, where the runtime
 DLLs sit beside the executables) and calls its one export - `daslang_main` for daslang and every
 tool copy of it, `daslang_live_main` for `daslang-live`, chosen by the stub's own file name. The
-host library is `utils/daslang/main.cpp` built with `DAS_MAIN_LIBRARY`, which renames `main` and
-exports it; `daslang_static` builds the same source with `main` and no stub. A stub that finds no
+host library is `utils/daslang/host_library.cpp`, which exports `daslang_main` as a C symbol over
+`das::daslang_main` (`src/misc/daslang_driver.cpp`); `daslang_static` calls the same function
+from a plain `main` with no stub. A stub that finds no
 library exits 1 naming every path it looked at and the sidecar that would have pointed it right.
 
 The root comes from one of two places, in `getDasRoot` (`sysos.cpp`) and in the stub alike. A
