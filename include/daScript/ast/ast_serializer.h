@@ -397,6 +397,17 @@ namespace das {
         ___noinline bool trySerialize ( const callable<void(AstSerializer&)> &cb ) noexcept;
 
         template <typename TT>
+        AstSerializer & operator << ( thin_vector<TT> & value ) {
+            vector<TT> tmp;
+            if ( writing ) {
+                return *this << (value.empty() ? tmp : value.get());
+            }
+            *this << tmp;
+            value = das::move(tmp);
+            return *this;
+        }
+
+        template <typename TT>
         AstSerializer & operator << ( vector<TT> & value ) {
             dtag("Vector",hash_tag("Vector"));
 #if DAS_SERIALIZE_PROFILE

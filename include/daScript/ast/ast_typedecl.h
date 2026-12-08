@@ -6,6 +6,7 @@
 #include "daScript/misc/free_list.h"
 #include "daScript/misc/gc_node.h"
 #include "daScript/misc/basic_type.h"
+#include "daScript/misc/thin_vector.h"
 
 namespace das {
 
@@ -271,15 +272,21 @@ namespace das {
         TypeAnnotation *        annotation = nullptr;
         TypeDeclPtr             firstType = nullptr;      // map.first or array, or pointer
         TypeDeclPtr             secondType = nullptr;     // map.second
-        vector<TypeDeclPtr>     argTypes;       // block arguments
-        vector<string>          argNames;
+        thin_vector<TypeDeclPtr> argTypes;      // block arguments
+        thin_vector<string>     argNames;
         // tFixedArray rework (FIXED_ARRAY_REWORK.md): fixedDim/fixedDimExpr are meaningful
         // only on baseType==tFixedArray nodes (one size per node, element in firstType,
         // dimAuto/dimConst sentinels apply). typeMacroExpr carries the typeMacro/typeDecl/tag
         // payload (dimExpr's old duty).
         int32_t                 fixedDim = 0;
         ExpressionPtr           fixedDimExpr = nullptr;
-        vector<ExpressionPtr>   typeMacroExpr;
+        thin_vector<ExpressionPtr> typeMacroExpr;
+        vector<TypeDeclPtr> & argTypesVector() { return argTypes.get(); }
+        const vector<TypeDeclPtr> & argTypesVector() const { return argTypes.get(); }
+        vector<string> & argNamesVector() { return argNames.get(); }
+        const vector<string> & argNamesVector() const { return argNames.get(); }
+        vector<ExpressionPtr> & typeMacroExprVector() { return typeMacroExpr.get(); }
+        const vector<ExpressionPtr> & typeMacroExprVector() const { return typeMacroExpr.get(); }
         union {
             struct {
                 bool    ref : 1 ;

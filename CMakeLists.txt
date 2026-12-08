@@ -1058,6 +1058,7 @@ include/daScript/misc/sysos.h
 include/daScript/misc/callable.h
 include/daScript/misc/instance_debugger.h
 include/daScript/misc/gc_node.h
+include/daScript/misc/thin_vector.h
 include/daScript/misc/job_que.h
 include/daScript/misc/handle_registry.h
 include/daScript/misc/uric.h
@@ -1879,6 +1880,7 @@ SET(DAS_RELEASE_MISC_INCLUDE
     include/daScript/misc/float2string.h
     include/daScript/misc/string_writer.h
     include/daScript/misc/sysos.h
+    include/daScript/misc/thin_vector.h
     include/daScript/misc/type_name.h
     include/daScript/misc/uric.h
     include/daScript/misc/vectypes.h

@@ -21,6 +21,12 @@ namespace das {
         }
     };
 
+    #define DAS_BIND_MANAGED_THIN_VECTOR(NAME) \
+        addPropertyExtConst< \
+            decltype(ManagedType::NAME)::vector_type & (ManagedType::*)(), &ManagedType::NAME##Vector, \
+            const decltype(ManagedType::NAME)::vector_type & (ManagedType::*)() const, &ManagedType::NAME##Vector \
+        >(#NAME, #NAME "Vector")
+
     struct AstTypeDeclAnnnotation : ManagedStructureAnnotation <TypeDecl, true, false> {
         AstTypeDeclAnnnotation(ModuleLibrary & ml)
             : ManagedStructureAnnotation ("TypeDecl", ml) {
@@ -32,11 +38,11 @@ namespace das {
             addField<DAS_BIND_MANAGED_FIELD(annotation)>("annotation");
             addField<DAS_BIND_MANAGED_FIELD(firstType)>("firstType");
             addField<DAS_BIND_MANAGED_FIELD(secondType)>("secondType");
-            addField<DAS_BIND_MANAGED_FIELD(argTypes)>("argTypes");
-            addField<DAS_BIND_MANAGED_FIELD(argNames)>("argNames");
+            DAS_BIND_MANAGED_THIN_VECTOR(argTypes);
+            DAS_BIND_MANAGED_THIN_VECTOR(argNames);
             addField<DAS_BIND_MANAGED_FIELD(fixedDim)>("fixedDim");
             addField<DAS_BIND_MANAGED_FIELD(fixedDimExpr)>("fixedDimExpr");
-            addField<DAS_BIND_MANAGED_FIELD(typeMacroExpr)>("typeMacroExpr");
+            DAS_BIND_MANAGED_THIN_VECTOR(typeMacroExpr);
             addFieldEx ( "flags", "flags", offsetof(TypeDecl, flags), makeTypeDeclFlags() );
             addField<DAS_BIND_MANAGED_FIELD(alias)>("alias");
             addField<DAS_BIND_MANAGED_FIELD(at)>("at");
