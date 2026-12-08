@@ -1463,7 +1463,8 @@ def private resident_kv_row_bytes(t : Model; kdt, vdt : KVDtype) : tuple<krow : 
 def resident_plan(t : Model; seq_cap : int64; kdt, vdt : KVDtype; hot_cap : int64 = HOT_SLOTS_AUTO; host_layers : int64 = -1l) : ResidentPlan {   // nolint:STYLE037 - one plan's sum: every part's bytes land on the same plan its fit verdict reads
     let c = t.config
     var p = ResidentPlan(budget_bytes = moe_gpu_weight_budget_())
-    if (p.budget_bytes <= 0l) {
+    let carve_bytes = moe_gpu_weight_carve_()
+    if (p.budget_bytes <= 0l && carve_bytes <= 0l) {
         p.reason = "no GPU tier armed"
         return p
     }
@@ -1485,7 +1486,7 @@ def resident_plan(t : Model; seq_cap : int64; kdt, vdt : KVDtype; hot_cap : int6
     let n_moe = resident_moe_layers(t)
     p.host_layers = host_layers >= 0l ? min(host_layers, n_moe) : (resident_hc_routed(c) ? n_moe : 0l)
     if (p.host_layers == 0l && n_moe > 0l) {   // no layer's experts on the host: no prompt streams a stack, and the streamed slots' carve is the plan's own room
-        p.budget_bytes += moe_gpu_weight_carve_()
+        p.budget_bytes += carve_bytes
         fill_plan_room(p, false)
     }
     if (rdec_ring_form() && n_moe > 0l && p.host_layers == n_moe) {   // every routed layer's experts on the host: decode runs no window plane, and the ring lends a prompt its tail
