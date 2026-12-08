@@ -1,0 +1,46 @@
+#compdef daslang daslang.exe
+
+local line ph i
+local -a specs argopts argvals
+local re='^    (-[^ ,]+)(, (-[^ ,]+))?( <([^>]*)>)? *(.*)'
+
+for line in "${(@f)$(${words[1]} --help 2>/dev/null)}"; do
+    line=${line%$'\r'}
+    [[ $line =~ $re ]] || continue
+    specs+=("${match[1]//:/\\:}:${match[6]//:/\\:}")
+    [[ -n $match[3] ]] && specs+=("${match[3]//:/\\:}:${match[6]//:/\\:}")
+    if [[ -n $match[5] ]]; then
+        argopts+=("$match[1]")
+        argvals+=("$match[5]")
+    fi
+done
+
+for (( i = 2; i < CURRENT; i++ )); do
+    if [[ $words[i] == "--" ]]; then
+        _files
+        return
+    fi
+done
+
+for (( i = 1; i <= $#argopts; i++ )); do
+    if [[ $words[CURRENT-1] == "$argopts[i]" ]]; then
+        ph=$argvals[i]
+        case $ph in
+            *'|'*) compadd -- ${(s:|:)ph} ;;
+            *.das_project) _files -g '*.das_project' ;;
+            *path*|*file*|*output*|*root*|*script*|*.das*) _files ;;
+        esac
+        return
+    fi
+done
+
+if [[ -z $words[CURRENT] ]]; then
+    local -a scripts
+    scripts=(*.das(N-.))
+    _describe -t daslang-options 'daslang option' specs
+    compadd -a scripts
+elif [[ $words[CURRENT] == -* ]]; then
+    _describe -t options 'daslang option' specs
+else
+    _files -g '*.das'
+fi
