@@ -19,9 +19,7 @@ require daslib/fio
 require daslib/strings_boost
 require openai/openai_chat public
 
-def private sse_frame(json : string) : string {
-    return "data: {json}\n\n"
-}
+def private sse_frame(json : string) : string => "data: {json}\n\n"
 
 def private content_chunk(text : string) : string {
     let chunk = ChatCompletionChunk(id = "chatcmpl-mock", _object = "chat.completion.chunk",
@@ -102,16 +100,19 @@ def private mock_stream_tool_calls_body() : string {
 // A thinking model's stream under stream_options.include_usage: a role-only opening delta, a reasoning
 // delta, two content deltas, then the usage chunk (no choices) with the server's own timings; a request
 // whose model id carries "nodetails" gets a usage chunk without prompt_tokens_details, one carrying
-// "nousage" none at all. The request's stream_options and chat_template_kwargs are echoed as content
-// so a test can see what reached the wire.
+// "nousage" none at all. The request's stream_options and
+// chat_template_kwargs are echoed as content so a test can see what
+// reached the wire, a temperature of 0 among them.
 def private mock_stream_usage_body(body : string; details, usage : bool) : string {
     let opening = ChatCompletionChunk(id = "chatcmpl-mock", _object = "chat.completion.chunk", created = 0, model = "mock-model",
         choices <- [ChunkChoice(index = 0, delta <- ChatMessageDelta(role = "assistant"))])
     let thought = ChatCompletionChunk(id = "chatcmpl-mock", _object = "chat.completion.chunk", created = 0, model = "mock-model",
         choices <- [ChunkChoice(index = 0, delta <- ChatMessageDelta(reasoning_content = "hm"))])
     let wire = "{find(body, "\"include_usage\":true") >= 0 ? "usage-asked" : "usage-unasked"} {find(body, "\"enable_thinking\":false") >= 0 ? "thinking-off" : "thinking-on"}"
+    let asked = find(body, "\"temperature\":0") >= 0 ? "{wire} temperature-0" : wire
     var frames <- [sse_frame(sprint_json(opening, false)), sse_frame(sprint_json(thought, false)),
-        sse_frame(content_chunk("ok ")), sse_frame(content_chunk(wire)), sse_frame(finish_chunk("stop"))]
+        sse_frame(content_chunk("ok ")), sse_frame(content_chunk(asked)),
+        sse_frame(finish_chunk("stop"))]
     if (usage) {
         let det = details ? ",\"prompt_tokens_details\":\{\"cached_tokens\":40}" : ""
         frames |> push(sse_frame("\{\"id\":\"chatcmpl-mock\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"mock-model\",\"choices\":[],\"usage\":\{\"prompt_tokens\":100,\"completion_tokens\":3,\"total_tokens\":103{det}},\"timings\":\{\"ttft_ms\":12.5,\"gen_ms\":20}}"))

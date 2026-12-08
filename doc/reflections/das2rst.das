@@ -321,7 +321,7 @@ def document_module_openai(_root : string) {
         find_module("openai_vision")]
     var groups <- array<DocGroup>(
         group_by_regex("Client and transport", mod, %regex~(openai_client|configure_request|percent_encode|parse_error_body|post_json|get_json|post_for_bytes|post_and_decode|get_and_decode)$%%),
-        group_by_regex("Chat completions", mod, %regex~(chat|chat_text|chat_stream|json_object_format)$%%),
+        group_by_regex("Chat completions", mod, %regex~(chat|chat_text|chat_stream|chat_request_body|json_object_format)$%%),
         group_by_regex("Embeddings", mod, %regex~(embeddings|embed)$%%),
         group_by_regex("Models", mod, %regex~(list_models|retrieve_model)$%%),
         group_by_regex("Legacy completions", mod, %regex~(completions|complete)$%%),

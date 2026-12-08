@@ -1330,6 +1330,7 @@ A pure-daslang client for OpenAI-compatible REST APIs — OpenAI itself, plus an
 ### Chat completions
 
 - `chat` - Sends a non-streaming `/chat/completions` request and decodes the response.
+- `chat_request_body` - The JSON body `chat` and `chat_stream` send for `req`.
 - `chat_stream` - Streams a `/chat/completions` response, invoking `on_delta` with each text increment as it arrives.
 - `chat_text` - Convenience: one user turn, returns the assistant's text ("" on error).
 - `json_object_format` - Returns the `response_format` value for JSON mode (assign to `req.response_format`).

@@ -44,6 +44,38 @@ def test_chat_request_serialization(t : T?) {
     }
 }
 
+[test(description = "The body chat and chat_stream send is the request's own JSON, where a temperature of 0 is left out; a greedy request carries temperature 0 once, whatever its temperature field holds, and no greedy key.")]
+def test_chat_request_body_greedy(t : T?) {
+    t |> run("greedy goes out as temperature 0; the float's own 0 goes out as nothing") @(t : T?) {
+        var req = ChatCompletionRequest(
+            model = "m1",
+            temperature = 0.0,
+            messages <- [ChatMessage(role = "user", content = "hi")])
+        let plain = chat_request_body(req)
+        t |> equal(plain, sprint_json(req, false), "a request that is not greedy is its own JSON")
+        t |> success(find(plain, "\"temperature\"") == -1, "control: a 0 temperature is left out")
+        req.greedy = true
+        var err = ""
+        var js = read_json(chat_request_body(req), err)
+        t |> success(js != null, "greedy: the body is JSON ({err})")
+        let temp_kind = js?["temperature"] is _longint || js?["temperature"] is _number
+        t |> success(temp_kind, "with a temperature in it")
+        t |> equal(js?["temperature"] ?? 1.0lf, 0.0lf, "of 0")
+        t |> success(js?["greedy"] is _null, "and no greedy key")
+        t |> equal(js?["model"] ?? "", "m1", "beside the request's other fields")
+        req.temperature = 0.7
+        let both = chat_request_body(req)
+        var bjs = read_json(both, err)
+        t |> equal(bjs?["temperature"] ?? 1.0lf, 0.0lf, "greedy stands over a set temperature")
+        let temp_key = "\"temperature\""
+        t |> equal(find(both, temp_key), rfind(both, temp_key), "with one temperature key")
+        unsafe {
+            delete js
+            delete bjs
+        }
+    }
+}
+
 [test(description = "A chat.completion response round-trips through sprint_json and sscan_json with every field intact, and its _object field is written under the JSON key object.")]
 def test_chat_response_decode(t : T?) {
     t |> run("chat.completion round-trips through sprint_json/sscan_json") @(t : T?) {

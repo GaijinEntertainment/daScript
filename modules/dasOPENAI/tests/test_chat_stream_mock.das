@@ -77,7 +77,7 @@ def test_stream_tool_calls(t : T?) {
     }
 }
 
-[test(description = "Under stream_options.include_usage chat_stream reads the usage chunk's counts, cache hit and timings and keeps reasoning apart from content; without details or a usage chunk it reads no cache hit and no counts.", timeout = 1200)]
+[test(description = "Under stream_options.include_usage chat_stream reads the usage chunk's counts, cache hit and timings and keeps reasoning apart from content; without details or a usage chunk it reads no cache hit and no counts; a greedy request's body reaches the wire with a temperature of 0.", timeout = 1200)]
 def test_stream_usage(t : T?) {
     t |> run("stream_options.include_usage: the usage chunk's counts, cache hit and timings; reasoning deltas fire too; the request's template kwargs reach the wire") @(t : T?) {
         with_stream_server() $(base_url) {
@@ -119,6 +119,21 @@ def test_stream_usage(t : T?) {
             t |> equal(none.content, "ok usage-unasked thinking-on", "a request with neither field sends neither")
             t |> equal(none.usage.prompt_tokens, 0, "no usage chunk: no counts")
             t |> equal(none.timings.ttft_ms, 0.0, "no timings: a server that keeps no clock of its own")
+        }
+    }
+    t |> run("a greedy request's body reaches the wire with a temperature of 0") @(t : T?) {
+        with_stream_server() $(base_url) {
+            let client = openai_client(base_url)
+            var req = ChatCompletionRequest(model = "mock-stream-usage", greedy = true,
+                messages <- [ChatMessage(role = "user", content = "hi")],
+                stream_options = StreamOptions(include_usage = true))
+            var deltas = 0
+            let res = chat_stream(client, req) $(delta : string) {
+                deltas++
+            }
+            t |> success(res.ok && deltas > 0, "stream ok")
+            let saw = "ok usage-asked thinking-on temperature-0"
+            t |> equal(res.content, saw, "the server saw the temperature")
         }
     }
 }

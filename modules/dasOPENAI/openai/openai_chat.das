@@ -62,7 +62,8 @@ struct ChatCompletionRequest {
     //! Request body for ``/chat/completions``. Default-valued optional fields are omitted on send.
     @optional model : string             //!< Chat model id; empty = the server's own default model (local servers).
     messages : array<ChatMessage>        //!< The conversation, in order.
-    @optional temperature : float        //!< Sampling temperature.
+    @optional temperature : float        //!< Sampling temperature; 0 is left out. ``greedy`` asks for 0.
+    @optional greedy : bool              //!< Greedy decoding: the request carries ``temperature`` 0.
     @optional top_p : float              //!< Nucleus-sampling probability mass.
     @optional n : int                    //!< Number of choices to generate.
     @optional stream : bool              //!< Request a streamed response (set automatically by ``chat_stream``).
@@ -171,10 +172,23 @@ struct ChatStreamResult {
 
 // ===== Chat =====
 
+def chat_request_body(req : ChatCompletionRequest) : string {
+    //! The JSON body ``chat`` and ``chat_stream`` send for ``req``.
+    //! A ``greedy`` request carries ``temperature`` 0 and no ``greedy``
+    //! key: the float field's own 0 means unset, so it cannot say it.
+    return sprint_json(req, false) if (!req.greedy)
+    var asked := req
+    asked.greedy = false
+    asked.temperature = 0.0
+    let rest = sprint_json(asked, false)
+    delete asked
+    return "\{\"temperature\":0,{slice(rest, 1)}"
+}
+
 def chat(client : OpenAIClient; req : ChatCompletionRequest) : ChatResult {
     //! Sends a non-streaming ``/chat/completions`` request and decodes the response.
     var response : ChatCompletionResponse
-    let err = post_and_decode(client, "/chat/completions", sprint_json(req, false), response)
+    let err = post_and_decode(client, "/chat/completions", chat_request_body(req), response)
     return ChatResult(ok = empty(err.kind), response <- response, error = err)
 }
 
@@ -209,7 +223,7 @@ def chat_stream(client : OpenAIClient; var req : ChatCompletionRequest; // nolin
     //! carrying ``usage`` (``stream_options.include_usage``) fills ``result.usage`` and ``result.timings``.
     //! Tolerates CRLF line endings and SSE comment lines.
     req.stream = true
-    let body_json = sprint_json(req, false)
+    let body_json = chat_request_body(req)
     let url = "{client.base_url}/chat/completions"
 
     var result = ChatStreamResult(usage = Usage(prompt_tokens_details = PromptTokensDetails(cached_tokens = -1)))
