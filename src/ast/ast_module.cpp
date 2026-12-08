@@ -273,7 +273,10 @@ namespace das {
         // Collect reachable TypeDecl from thread root into module roots, sweep the rest.
         auto & threadRoot = gc_root::gc_get_thread_root();
         for ( auto m = daScriptEnvironment::getBound()->modules; m ; m = m->next ) {
+            TypeDeclRemap remap;
+            m->module_gc_root->typeRemap = &remap;
             m->gc_collect(&threadRoot);
+            m->module_gc_root->typeRemap = nullptr;
         }
         threadRoot.gc_sweep();
         for ( auto m = daScriptEnvironment::getBound()->modules; m ; m = m->next ) {

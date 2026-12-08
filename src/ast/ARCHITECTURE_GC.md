@@ -2,7 +2,7 @@
 
 Companion to `ARCHITECTURE.md` in this folder.
 
-## Type remap at module finalize (`ast_typedecl.cpp`, `ast_gc_collect.cpp`, `ast_parse.cpp`) {#type-remap}
+## Type remap at module finalize (`ast_typedecl.cpp`, `ast_gc_collect.cpp`, `ast_parse.cpp`, `ast_module.cpp`) {#type-remap}
 
 A dependency module that ends with no errors - inferred and finalized, built, or read from the
 module cache - shares its equal types. `ModuleGcFinalize` collects the module's live nodes into
@@ -14,6 +14,9 @@ the table. When the table holds an
 equal type, the slot is pointed at that type, and the node it held stays on the old root, which
 the finalize sweeps. Otherwise the type is collected and joins the table. A type the walk reaches
 through a plain `TypeDecl::gc_collect` joins the table too, but its holder keeps its own node.
+
+The C++ modules share theirs the same way: `Module::Initialize` collects each one from the
+thread root into its own root with a `TypeDeclRemap`, before the modules freeze.
 
 A module read from the module cache comes back already shared
 (`src/builtin/ARCHITECTURE_MODULE_CACHE.md#module-cache-record-bytes`) and its decode leaves no garbage, so its
