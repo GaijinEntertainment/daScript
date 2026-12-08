@@ -1600,10 +1600,6 @@ class private AstGcReachVisitor : AstVisitor {
         }
     }
 
-    def override preVisitExprLooksLikeCall(var expr : ExprLooksLikeCall?) : void {
-        reach_type(expr.aliasSubstitution, "{expr.__rtti}.aliasSubstitution")
-    }
-
     def override preVisitExprReturn(var expr : ExprReturn?) : void {
         reach_type(expr.returnType, "ExprReturn.returnType")
     }

@@ -973,7 +973,7 @@ namespace das {
 
         bool inferArguments(vector<TypeDeclPtr> &types, const vector<ExpressionPtr> &arguments);
 
-        FunctionPtr inferFunctionCall(ExprLooksLikeCall *expr, InferCallError cerr = InferCallError::functionOrGeneric, Function *lookupFunction = nullptr, bool failOnMissingCtor = true, bool visCheck = true);
+        FunctionPtr inferFunctionCall(ExprLooksLikeCall *expr, InferCallError cerr = InferCallError::functionOrGeneric, Function *lookupFunction = nullptr, bool failOnMissingCtor = true, bool visCheck = true, TypeDeclPtr *aliasSubstitution = nullptr);
         ExpressionPtr inferGenericOperator3(const string &opN, const LineInfo &expr_at, ExpressionPtr arg0, ExpressionPtr arg1, ExpressionPtr arg2, InferCallError err = InferCallError::tryOperator);
         ExpressionPtr inferGenericOperator(const string &opN, const LineInfo &expr_at, ExpressionPtr arg0, ExpressionPtr arg1, InferCallError err = InferCallError::tryOperator);
         ExpressionPtr inferGenericOperatorWithName(const string &opN, const LineInfo &expr_at, ExpressionPtr arg0, const string &arg1, InferCallError err = InferCallError::tryOperator);

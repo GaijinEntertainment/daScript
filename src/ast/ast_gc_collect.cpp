@@ -321,7 +321,6 @@ namespace das {
     void ExprLooksLikeCall::gc_collect ( gc_root * target, gc_root * from ) {
         Expression::gc_collect(target, from);
         for ( auto & arg : arguments ) if ( arg ) arg->gc_collect(target, from);
-        gc_collect_type(aliasSubstitution, target, from);
     }
 
     // ExprCallMacro : ExprLooksLikeCall

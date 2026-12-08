@@ -2106,7 +2106,7 @@ namespace das {
     void SerializeVisitor::serializeLooksLikeCall ( ExprLooksLikeCall * expr ) {
         serializeBase(expr);
         ser << expr->name                   << expr->arguments;
-        ser << expr->argumentsFailedToInfer << expr->aliasSubstitution << expr->atEnclosure;
+        ser << expr->argumentsFailedToInfer << expr->atEnclosure;
         ser << expr->pipedCallArgument;
     }
 

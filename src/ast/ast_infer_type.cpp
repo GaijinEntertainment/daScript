@@ -6520,9 +6520,10 @@ namespace das {
                 return Visitor::visit(expr);
             }
         }
+        TypeDeclPtr substT = nullptr;
         if (forceInscopePod) {
             bool resolvedBefore = expr->genericFunction && expr->func;
-            expr->func = inferFunctionCall(expr, InferCallError::functionOrGeneric, expr->genericFunction ? expr->func : nullptr);
+            expr->func = inferFunctionCall(expr, InferCallError::functionOrGeneric, expr->genericFunction ? expr->func : nullptr, true, true, &substT);
             if (expr->func && expr->func->fromGeneric) {
                 expr->genericFunction = true;
                 if (!resolvedBefore && isConsumeArgumentFunc(expr->func))
@@ -6530,22 +6531,21 @@ namespace das {
             }
         } else {
             auto b4 = expr->func;
-            expr->func = inferFunctionCall(expr, InferCallError::functionOrGeneric, expr->genericFunction ? expr->func : nullptr);
+            expr->func = inferFunctionCall(expr, InferCallError::functionOrGeneric, expr->genericFunction ? expr->func : nullptr, true, true, &substT);
             if (expr->func && expr->func->fromGeneric)
                 expr->genericFunction = true;
             if (b4 != expr->func) reportAstChanged();
         }
-        if (expr->aliasSubstitution) {
+        if (substT) {
             if (expr->arguments.size() != 1) {
                 error("casting to bitfield requires one argument", "", "",
                       expr->at, CompilationError::invalid_bitfield_cast_argument_count);
                 return Visitor::visit(expr);
             }
-            auto ecast = new ExprCast(expr->at, expr->clone(), new TypeDecl(*expr->aliasSubstitution));
+            auto ecast = new ExprCast(expr->at, expr->clone(), new TypeDecl(*substT));
             if ( !ecast->castType->at.fileInfo ) ecast->castType->at = expr->at;
             ecast->reinterpret = true;
             ecast->alwaysSafe = true;
-            expr->aliasSubstitution = nullptr;
             reportAstChanged();
             return ecast;
         }

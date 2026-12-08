@@ -189,7 +189,7 @@ def ancestry(kind : string; bases : table<string; string>) : array<string> {
 }
 
 def denied(nm : string) : bool {
-    return (nm == "type" || nm == "aliasSubstitution" || nm == "__rtti" || nm == "at"
+    return (nm == "type" || nm == "__rtti" || nm == "at"
         || nm == "atEnclosure" || nm == "ptrType")
 }
 
