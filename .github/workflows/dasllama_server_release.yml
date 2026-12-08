@@ -20,7 +20,10 @@ name: dasllama-server release
 #     profiles a fat build clones its kernels from) - the same build check, as workflow
 #     artifacts, so an edit proves itself before it reaches master (a dispatch needs the file
 #     on master). The engine itself is not on the list: every dasLLAMA push rebuilding four
-#     fat bundles is the price a release cut pays once.
+#     fat bundles is the price a release cut pays once. Its exes are split (`daspkg release
+#     --split`), which builds faster; a release and a dispatch build the one-unit form that ships.
+# No other job compiles the linux and macOS trees with the same compiler and modules, so the
+# nightly's `dasllama_seed` job compiles them and saves the sccache slots these cells restore.
 #
 # The matrix is the SDK's: linux x86_64, linux arm64, darwin arm64, windows x64. A fat build
 # needs no target hardware - the clones compile from the shipped profiles - so every class ships
@@ -42,6 +45,7 @@ on:
       - 'modules/dasLLAMA/dasllama/dasllama_bench.das'
       - 'modules/dasLLAMA/performance/defaults/**'
       - 'ci/packaging/**'
+      - 'ci/dasllama_tree.sh'
       - '!**/*.md'
   workflow_dispatch:
     inputs:
@@ -108,19 +112,7 @@ jobs:
           arch: x64
 
       - name: Install required dev packages
-        run: |
-          set -eux
-          case "${{ runner.os }}" in
-            Linux)
-              sudo bash ci/apt_install.sh --no-install-recommends \
-                libatomic-ops-dev libglu1-mesa-dev freeglut3-dev mesa-common-dev libglfw3-dev \
-                libfreetype6-dev libudev-dev libopenal-dev libvorbis-dev libflac-dev libx11-dev \
-                libdbus-1-dev libxrandr-dev libxcursor-dev libxinerama-dev libxi-dev libssl-dev
-              ;;
-            macOS)
-              brew install bison openssl
-              ;;
-          esac
+        run: bash ci/dasllama_tree.sh packages
 
       - name: Restore vcpkg + openssl (Windows)
         if: runner.os == 'Windows'
@@ -139,33 +131,45 @@ jobs:
           echo "VCPKG_ROOT=$(pwd)/vcpkg" >> $GITHUB_ENV
           rm -rf vcpkg/buildtrees vcpkg/downloads vcpkg/packages
 
-      - name: Configure and build daslang with the release modules
+      - if: runner.os != 'Windows'
+        uses: ./.github/actions/sccache-slot
+        with:
+          mode: restore
+          key: sccache-dasllama-${{ matrix.name }}
+          sccache-size: 400M
+
+      # Windows reads the slot of the nightly's LLVM job, and its launcher goes on the main configure
+      # only: the sub-builds keep plain cl
+      - if: runner.os == 'Windows'
+        uses: mozilla-actions/sccache-action@v0.0.10
+
+      - name: Configure sccache (Windows)
+        if: runner.os == 'Windows'
         run: |
-          set -eux
-          ACTIVE_MODULES=$(cat ci/release_modules.txt | grep -v "^#" | cut -d':' -f2 | sed 's|^|-D|' | xargs)
-          LEAN="-DDAS_TUTORIAL_DISABLED=ON -DDAS_AOT_EXAMPLES_DISABLED=ON"
-          case "${{ runner.os }}" in
-            Linux)
-              CC=clang-15 CXX=clang++-15 cmake --no-warn-unused-cli -B build -G Ninja -DCMAKE_BUILD_TYPE=Release $ACTIVE_MODULES $LEAN
-              ;;
-            macOS)
-              CC=clang CXX=clang++ cmake --no-warn-unused-cli -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
-                -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_CXX_FLAGS="-Wno-elaborated-enum-base" $ACTIVE_MODULES $LEAN
-              ;;
-            Windows)
-              export PATH="/c/Strawberry/perl/bin:$PATH"
-              cmake --no-warn-unused-cli -B build -G Ninja -DCMAKE_BUILD_TYPE=Release $ACTIVE_MODULES $LEAN \
-                -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake"
-              ;;
-          esac
-          cmake --build build --config Release --parallel
+          echo "SCCACHE_DIR=${{ runner.temp }}/sccache" >> $GITHUB_ENV
+          echo "SCCACHE_CACHE_SIZE=2000M" >> $GITHUB_ENV
+
+      - name: Restore sccache objects (Windows)
+        if: runner.os == 'Windows'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/sccache
+          key: sccache-windows-64-Release-llvm@${{ github.run_id }}
+          restore-keys: sccache-windows-64-Release-llvm@
+
+      - name: Configure and build daslang with the release modules
+        run: bash ci/dasllama_tree.sh build
+
+      - name: Compiler cache hits
+        run: sccache --show-stats
 
       - name: Release the server as a fat ${{ matrix.fat_class }} bundle
         run: |
           set -eux
           if [[ "${{ runner.os }}" == "Windows" ]]; then DASLANG=bin/daslang.exe; else DASLANG=bin/daslang; fi
           test -x "$DASLANG"
-          "$DASLANG" utils/daspkg/main.das -- release --fat ${{ matrix.fat_class }} --root utils/dasllama-server --out dist
+          "$DASLANG" utils/daspkg/main.das -- release --fat ${{ matrix.fat_class }} --compile-threads auto \
+            ${{ github.event_name == 'push' && '--split' || '' }} --root utils/dasllama-server --out dist
 
       - name: Smoke-test the bundle
         # the server has no --help (its flag is --show-help, and an unknown flag is ignored), so the

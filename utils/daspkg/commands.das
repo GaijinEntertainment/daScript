@@ -8,6 +8,7 @@ module commands shared public
 require daslib/fio
 require strings
 require daslib/strings_boost
+require daslib/strings_convert
 require daslib/json
 require daslib/json_boost
 
@@ -78,6 +79,14 @@ struct DaspkgArgs {
     @clarg_name = "fat"
     @clarg_doc = "During `release`, build a FAT exe for this CPU class (x86-avx2, x86-vnni512, arm-neon, ...): the plain code targets the class, every [tune] kernel ships one clone per class the library has a profile for, and the exe picks the clone from cpuid at startup. No mint and no shipped sidecar - the kernels come from the profiles, and a kernel with no profile entry for the class refuses the release"
     fat : string = ""
+
+    @clarg_name = "compile-threads"
+    @clarg_doc = "During `release`, threads each exe's das modules compile on: a count, or `auto` for the job queue's thread count (default: daslang's own, one)"
+    compile_threads : string = ""
+
+    @clarg_name = "split"
+    @clarg_doc = "During `release`, build each exe as one codegen unit per das module, optimized and emitted in parallel: a faster build whose code does not inline across modules, so a build check and not the exe to ship"
+    split : bool
 
     @clarg_name = "wasm"
     @clarg_doc = "Target wasm64 (memory64, lowered to a 32-bit memory at link so every browser runs it): `build --wasm` builds the wasm64 runtime + module archives; `release wasm` ships compiled .wasm artifacts"
@@ -1717,14 +1726,15 @@ def private release_manifest_env(manifest : string) : string {
 //! the main exe's does. Returns 0, or 1 with the reason logged and the half-built files removed;
 //! `deps_file` is left for the caller to merge.
 def private release_build_program(daslang, main_path, bundle_dir, name, deps_file, fat : string;
-                                  manifest, force_args, disable_args : string;
+                                  manifest, force_args, disable_args : string; speed : ReleaseSpeed;
                                   main_scopes : array<string>; is_mac_app : bool;
                                   var shipped : array<string>) : int {
     let exe_path = path_join(bundle_dir, name)
     let module_args = release_module_args(get_command_line_arguments())
-    let cmd = ("{release_fat_env(fat)}{release_manifest_env(manifest)}\"{daslang}\" -exe "
+    let cmd = ("{release_fat_env(fat)}{release_manifest_env(manifest)}"
+        + "\"{daslang}\"{release_host_args(speed)} -exe "
         + "-output \"{exe_path}.exe\" --list-shared-modules \"{deps_file}\"{force_args}"
-        + "{disable_args}{module_args} \"{main_path}\"")
+        + "{disable_args}{module_args} \"{main_path}\"{release_jit_args(speed)}")
     let mode_note = empty(fat) ? "" : " ({fat} class, fat)"
     log("  build: companion {name} from {base_name(main_path)}{mode_note}\n")
     let t0 = ref_time_ticks()
@@ -1798,6 +1808,25 @@ def private release_drop_program_files(exe_path : string) {
     }
     release_drop_link_residue(exe_path)
 }
+
+//! the options that speed up a release's exe builds
+struct ReleaseSpeed {
+    compile_threads : string
+    split : bool
+}
+
+//! empty, `auto` or a positive number: the build line is unquoted
+def release_threads_valid(threads : string) : bool {
+    return true if (empty(threads) || threads == "auto")
+    let count = try_to_int(threads) |> unwrap_or(0)
+    return count > 0 && "{count}" == threads
+}
+
+def release_host_args(speed : ReleaseSpeed) : string =>
+    empty(speed.compile_threads) ? "" : " -compile-threads {speed.compile_threads}"
+
+def release_jit_args(speed : ReleaseSpeed) : string =>
+    speed.split ? " -- --jit-split-modules=-1" : ""
 
 // the env prefix a fat release builds its exe under: the baseline class and the fat tune mode
 def private release_fat_env(fat : string) : string {
@@ -2557,7 +2586,11 @@ def private release_note_ship_manifest(manifest : string; var ship_manifest : st
     }
 }
 
-def private release_in_workspace(root, out_dir, workspace : string; paranoid, quick : bool; fat : string) : int { // nolint:STYLE037,STYLE038 — phased orchestrator sharing bundle state end to end; the real split belongs to the daspkg cleanup pass
+// a phased orchestrator sharing bundle state end to end; the real
+// split belongs to the daspkg cleanup pass
+def private release_in_workspace(root, out_dir, workspace : string; // nolint:STYLE037,STYLE038
+                                 paranoid, quick : bool; fat : string;
+                                 speed : ReleaseSpeed) : int {
     let release_t0 = ref_time_ticks()
     if (paranoid && quick) {
         to_log(LOG_WARNING, "release: --paranoid no longer changes the tuner's budget; --quick wins\n")
@@ -2750,11 +2783,17 @@ def private release_in_workspace(root, out_dir, workspace : string; paranoid, qu
         to_log(LOG_ERROR, "release --fat: '{fat}' is not a CPU class name (letters, digits, '-', '_' and '.' only)\n")
         return 1
     }
+    if (!release_threads_valid(speed.compile_threads)) {
+        to_log(LOG_ERROR, "release --compile-threads: '{speed.compile_threads}' is neither "
+            + "a positive number nor `auto`\n")
+        return 1
+    }
     let disable_args = release_disable_args(spec.disabled_modules)
     let module_args = release_module_args(get_command_line_arguments())
-    let cmd = ("{release_fat_env(fat)}\"{daslang}\" -exe -output \"{exe_path}.exe\" "
+    let cmd = ("{release_fat_env(fat)}\"{daslang}\"{release_host_args(speed)} -exe "
+        + "-output \"{exe_path}.exe\" "
         + "--list-shared-modules \"{deps_file}\"{force_args}{disable_args}{module_args} "
-        + "\"{main_path}\"")
+        + "\"{main_path}\"{release_jit_args(speed)}")
     if (!empty(fat)) {
         log("  build: fat exe for the {fat} class (DAS_JIT_BASELINE={fat}, DAS_TUNE_MODE=fat)\n")
     }
@@ -2870,7 +2909,8 @@ def private release_in_workspace(root, out_dir, workspace : string; paranoid, qu
         run_cmd_counter ++
         let pdeps = path_join(workspace, "companion_{run_cmd_counter}.json")
         let rc_p = release_build_program(daslang, path_join(root, p.script), bundle_dir, p.name,
-            pdeps, fat, ship_manifest, force_args, disable_args, main_scopes, is_mac_app, shipped)
+            pdeps, fat, ship_manifest, force_args, disable_args, speed,
+            main_scopes, is_mac_app, shipped)
         if (rc_p != 0) {
             return rc_p
         }
@@ -3123,9 +3163,10 @@ def private release_in_workspace(root, out_dir, workspace : string; paranoid, qu
     return 0
 }
 
-def cmd_release(root : string; out_dir : string; paranoid = false; quick = false; fat = "") : int {
+def cmd_release(root : string; out_dir : string; paranoid = false; quick = false; fat = "";
+                speed : ReleaseSpeed = ReleaseSpeed()) : int {
     return with_release_workspace() $(workspace) : int {
-        return release_in_workspace(root, out_dir, workspace, paranoid, quick, fat)
+        return release_in_workspace(root, out_dir, workspace, paranoid, quick, fat, speed)
     }
 }
 

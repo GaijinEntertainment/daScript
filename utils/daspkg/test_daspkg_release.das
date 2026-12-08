@@ -561,6 +561,54 @@ def test_cmd_release_fat(t : T?) {
     }
 }
 
+[test(description = "--compile-threads and --split reach every exe build line, build an exe that runs, and a bad thread count refuses", timeout = 1200)]
+def test_cmd_release_speed(t : T?) {
+    let low = get_architecture_name() == "x86_64" ? "x86-avx2" : "arm-neon"
+    t |> run("--compile-threads and --split build a fat exe that runs") @(tt : T?) {
+        let tmp_root = "{get_das_root()}/_test_release_fat_speed"
+        let out_dir = "{get_das_root()}/_test_release_fat_speed_out"
+        force_rmdir(tmp_root)
+        force_rmdir(out_dir)
+        write_fat_fixture(tmp_root, true)
+        let speed = ReleaseSpeed(compile_threads = "2", split = true)
+        let rc = cmd_release(tmp_root, out_dir, false, false, low, speed)
+        tt |> equal(0, rc, "cmd_release --fat {low} --compile-threads 2 --split returns 0")
+        var output : string
+        let run_rc = run_cmd("\"{bundle_exe_path(out_dir, "fatstub")}\"", output)
+        tt |> success(run_rc == 0 && find(output, "R 6") >= 0,
+            "the split exe runs the k2 profile clone: rc={run_rc} {output}")
+        force_rmdir(tmp_root)
+        force_rmdir(out_dir)
+    }
+    t |> run("--compile-threads refuses all but a positive number or auto") @(tt : T?) {
+        for (good in ["", "auto", "1", "16"]) {
+            tt |> success(release_threads_valid(good), "'{good}' is accepted")
+        }
+        for (bad in ["0", "-1", "4x", "04", "2 -exe", "2;echo"]) {
+            tt |> success(!release_threads_valid(bad), "'{bad}' is refused")
+        }
+        let tmp_root = "{get_das_root()}/_test_release_fat_threads"
+        let out_dir = "{get_das_root()}/_test_release_fat_threads_out"
+        force_rmdir(tmp_root)
+        force_rmdir(out_dir)
+        write_fat_fixture(tmp_root, true)
+        let speed = ReleaseSpeed(compile_threads = "2;echo")
+        let rc = cmd_release(tmp_root, out_dir, false, false, low, speed)
+        tt |> success(rc != 0, "the release refuses a bad count")
+        tt |> success(!fexist(bundle_exe_path(out_dir, "fatstub")),
+            "no exe was built for a refused count")
+        force_rmdir(tmp_root)
+        force_rmdir(out_dir)
+    }
+    t |> run("the build line carries the speed options only when asked") @(tt : T?) {
+        tt |> equal(release_host_args(ReleaseSpeed()), "")
+        tt |> equal(release_jit_args(ReleaseSpeed()), "")
+        let speed = ReleaseSpeed(compile_threads = "auto", split = true)
+        tt |> equal(release_host_args(speed), " -compile-threads auto")
+        tt |> equal(release_jit_args(speed), " -- --jit-split-modules=-1")
+    }
+}
+
 [test(description = "a release with a native dependency bundles it and runs from a moved location", timeout = 1200)]
 def test_cmd_release_native_dep(t : T?) {
     var dasSQLITE_present = false

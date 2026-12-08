@@ -32,6 +32,7 @@ def print_usage() {
     print("  cleanup                            Remove modules/ and daspkg.lock for a fresh install\n")
     print("  doctor                             Check environment (git, cmake, gh)\n")
     print("  release [--out <dir>] [--paranoid | --quick | --fat <class>]\n")
+    print("          [--compile-threads <n|auto>] [--split]\n")
     print("                                       Bundle project as a redistributable standalone\n\n")
     print(format_help_with_auto_help(get_command_info(type<DaspkgArgs>), "daspkg"))
 }
@@ -111,7 +112,8 @@ def main() { // nolint:STYLE037,STYLE038 — the subcommand dispatch table: one 
         if (command_arg == "wasm") {
             rc = cmd_release_wasm(root, parsed.out, parsed.wasm_lib_dir)
         } else {
-            rc = cmd_release(root, parsed.out, parsed.paranoid, parsed.quick, parsed.fat)
+            rc = cmd_release(root, parsed.out, parsed.paranoid, parsed.quick, parsed.fat,
+                ReleaseSpeed(compile_threads = parsed.compile_threads, split = parsed.split))
         }
     } elif (command == "doctor") {
         rc = cmd_doctor()

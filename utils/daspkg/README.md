@@ -42,7 +42,7 @@ daslang utils/daspkg/main.das -- install --global dasImgui
 | `build [name]` | Build all C/C++ packages (cmake), or only the named one |
 | `check` | Verify installed packages are present |
 | `doctor` | Check environment (git, cmake, gh) |
-| `release [--out <dir>] [--paranoid \| --quick \| --fat <class>]` | Bundle project as a redistributable standalone. A plain release mints the tune sidecar on the build box and ships it; `--quick` inherits a complete existing one instead of minting; `--fat <class>` builds a fat exe from the class profiles - no mint, no sidecar. The sidecar is the app's own `<stem>.tune.json`: `release_in_workspace` clears a `DAS_TUNE_MANIFEST` inherited from the environment daspkg was started in before its first build, and the tuner command `release_tuner_cmd` builds names the scope's manifest itself |
+| `release [--out <dir>] [--paranoid \| --quick \| --fat <class>] [--compile-threads <n\|auto>] [--split]` | Bundle project as a redistributable standalone. A plain release mints the tune sidecar on the build box and ships it; `--quick` inherits a complete existing one instead of minting; `--fat <class>` builds a fat exe from the class profiles - no mint, no sidecar. The sidecar is the app's own `<stem>.tune.json`: `release_in_workspace` clears a `DAS_TUNE_MANIFEST` inherited from the environment daspkg was started in before its first build, and the tuner command `release_tuner_cmd` builds names the scope's manifest itself |
 | `introduce [url]` | Submit a package to the index via PR |
 | `withdraw <name>` | Remove a package from the index via PR |
 | `update-index [--commit \| --dry-run]` | Re-read every index entry's manifest from its repo and refresh the entry. Default opens a PR on the index repo; `--commit` pushes straight to its main branch; `--dry-run` prints the diff and changes nothing. A package whose clone or manifest fails is reported and exits 1 after the rest refreshed |
@@ -68,6 +68,8 @@ All package commands accept `--global` / `-g` to operate on global modules.
 | `--commit` | During `update-index`, commit the refreshed index straight to the index repo's main branch (needs push access) |
 | `--dry-run` | During `update-index`, print the refreshed `packages.json` as a diff and change nothing |
 | `--fat <class>` | During `release`, build a fat exe for a CPU class (`x86-avx2`, `x86-vnni512`, `x86-amx`, `arm-neon`, `arm-i8mm`, ...): the plain code targets the class, every `[tune]` kernel ships one clone per class the library has a profile for, and the exe picks the clone from cpuid at startup. No mint and no shipped sidecar; a kernel with no profile entry for the class refuses the release. `skills/tune.md`, *The fat exe* |
+| `--compile-threads <n\|auto>` | During `release`, threads each exe's das modules compile on: a count, or `auto` for the job queue's thread count (default: daslang's own, one) |
+| `--split` | During `release`, build each exe as one codegen unit per das module, optimized and emitted in parallel: a faster build whose code does not inline across modules, so a build check and not the exe to ship |
 
 ## Global modules
 
