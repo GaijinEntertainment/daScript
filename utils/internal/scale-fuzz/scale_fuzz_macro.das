@@ -184,11 +184,14 @@ def private scale_function(var func : FunctionPtr; copies : int; only, lines : s
     }
     if (added > 0) {
         func.not_inferred()
-        if (!empty(get_env_variable("DAS_SCALE_FUZZ_DUMP"))) {
-            to_log(LOG_WARNING, "SCALE-FUZZ scaled {func.name}:\n{describe(func)}\n")
-        }
     }
     return added
+}
+
+def private dump_scaled(func : FunctionPtr; n : int) {
+    if (n > 0 && !empty(get_env_variable("DAS_SCALE_FUZZ_DUMP"))) {
+        to_log(LOG_WARNING, "SCALE-FUZZ scaled {func.name}:\n{describe(func)}\n")
+    }
 }
 
 def private wants(kinds, kind : string) : bool {
@@ -246,16 +249,18 @@ class ScaleFuzzMacro : AstPassMacro {
         for_each_function(mod, "") $(var func) {
             return if (func.fromGeneric != null && func.fromGeneric._module != mod
                 || is_copy(string(func.name)))
-            let n = ((stmts ? scale_function(func, copies, only, lines) : 0)
-                + (exprs ? grow_in(func, copies, only, lines) : 0))
+            let scaled = stmts ? scale_function(func, copies, only, lines) : 0
+            let n = scaled + (exprs ? grow_in(func, copies, only, lines) : 0)
+            dump_scaled(func, n)
             if (n > 0) {
                 funcs++
                 added += n
             }
         }
         for_each_generic(mod) $(var func) {
-            let n = ((stmts ? scale_function(func, copies, only, lines) : 0)
-                + (exprs ? grow_in(func, copies, only, lines) : 0))
+            let scaled = stmts ? scale_function(func, copies, only, lines) : 0
+            let n = scaled + (exprs ? grow_in(func, copies, only, lines) : 0)
+            dump_scaled(func, n)
             if (n > 0) {
                 funcs++
                 added += n
