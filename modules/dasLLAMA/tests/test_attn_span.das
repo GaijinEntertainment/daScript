@@ -67,53 +67,53 @@ def private row_maxdiff(a, b : array<float>; row, dim : int64) : float {
     return m
 }
 
-// one prefill: returns the full residual plane x_b (npos × dim), caller owns
-def private span_prefill(t : Model; embd : array<float>; non_causal : bool; keep : bool = true) : array<float> {
+// a fresh session's residual plane x_b (NPOS × dim) after `prefill` ran on it, caller owns
+def private plane_after(t : Model; keep : bool; prefill : block<(var s : Session) : void>) : array<float> {
     var s <- make_run_state(t.config)
     s.keep_hidden = keep   //! the instrument reads the whole plane - no last-layer tail narrowing
-    forward_prefill_embd(t, s, embd, NPOS, 0l, non_causal)
-    var plane : array<float>
-    plane |> resize(NPOS * t.config.dim)
-    for (i in range64(NPOS * t.config.dim)) {
-        plane[i] = s.x_b[i]
-    }
+    invoke(prefill, s)
+    var plane <- [for (i in range64(NPOS * t.config.dim)); s.x_b[i]]
     delete s
     return <- plane
+}
+
+// a fresh session's logits after `prefill` ran on it and, under `decode_step`, one decode step at its end — that step's
+// logits fold in every cached row, so any KV divergence between two prefill shapes surfaces whichever quantum wrote it
+def private turn_logits(t : Model; decode_step : bool; prefill : block<(var s : Session) : void>) : array<float> {
+    var s <- make_run_state(t.config)
+    invoke(prefill, s)
+    if (decode_step) {
+        forward(t, s, 1l, s.n_past)
+    }
+    var lg <- logits_of(s, long_length(s.logits))
+    delete s
+    return <- lg
+}
+
+def private span_prefill(t : Model; embd : array<float>; non_causal : bool; keep : bool = true) : array<float> {
+    return <- plane_after(t, keep) $(var s) {
+        forward_prefill_embd(t, s, embd, NPOS, 0l, non_causal)
+    }
 }
 
 let SPAN_LO = 7l
 let SPAN_HI = 29l
 
-// the spliced turn through eval_embd_span_ (fused or the three-eval splice), then one decode
-// step at NPOS — its logits fold in every cached row, so any KV divergence between the two
-// prefill shapes surfaces regardless of which quantum wrote it
+// the spliced turn through eval_embd_span_ (fused or the three-eval splice), then one decode step at NPOS
 def private span_turn_logits(t : Model; embd : array<float>; fuse : bool) : array<float> {
     set_span_fuse(fuse)
-    var s <- make_run_state(t.config)
-    eval_embd_span_(t, s, embd, NPOS, SPAN_LO, SPAN_HI)
-    forward(t, s, 1l, s.n_past)
-    var lg : array<float>
-    lg |> resize(long_length(s.logits))
-    for (i in range64(long_length(s.logits))) {
-        lg[i] = s.logits[i]
+    var lg <- turn_logits(t, true) $(var s) {
+        eval_embd_span_(t, s, embd, NPOS, SPAN_LO, SPAN_HI)
     }
-    delete s
     set_span_fuse(true)
     return <- lg
 }
 
 // one FUSED prefill with the mid-turn span; returns the full x_b plane, caller owns
 def private fused_plane(t : Model; embd : array<float>) : array<float> {
-    var s <- make_run_state(t.config)
-    s.keep_hidden = true   //! the instrument reads the whole plane - no last-layer tail narrowing
-    forward_prefill_embd(t, s, embd, NPOS, 0l, span_lo = SPAN_LO, span_hi = SPAN_HI)
-    var plane : array<float>
-    plane |> resize(NPOS * t.config.dim)
-    for (i in range64(NPOS * t.config.dim)) {
-        plane[i] = s.x_b[i]
+    return <- plane_after(t, true) $(var s) {
+        forward_prefill_embd(t, s, embd, NPOS, 0l, span_lo = SPAN_LO, span_hi = SPAN_HI)
     }
-    delete s
-    return <- plane
 }
 
 def private arr_maxdiff(a, b : array<float>) : float {
@@ -198,18 +198,15 @@ def private test_attn_span(tt : T?; var tr : Model) {
 // logits fold in every cached row AND the delta'd decode position
 def private mrope_turn_logits(t : Model; embd : array<float>; fuse : bool; nx, ny : int64) : array<float> {
     set_span_fuse(fuse)
-    var s <- make_run_state(t.config)
-    eval_embd_span_mrope_(t, s, embd, NPOS, SPAN_LO, SPAN_HI, nx, ny)
-    forward(t, s, 1l, s.n_past)
-    var lg : array<float>
-    lg |> resize(long_length(s.logits))
-    for (i in range64(long_length(s.logits))) {
-        lg[i] = s.logits[i]
+    var lg <- turn_logits(t, true) $(var s) {
+        eval_embd_span_mrope_(t, s, embd, NPOS, SPAN_LO, SPAN_HI, nx, ny)
     }
-    delete s
     set_span_fuse(true)
     return <- lg
 }
+
+//! a control's bar: an element moved by more than 1e-4
+let private MOVED = Bar(kind = BarKind.rel_of_max, abs_floor = 1e-4)
 
 // The mrope quantum, on the `f32` form: fused == splice, the delta advances, the map reaches the math. The toy's config
 // is stamped as an mrope arch for the cell and put back after it.
@@ -454,15 +451,9 @@ def private make_wide_embd(dim, n_ds : int64; mode : int; only : int64 = -1l) : 
 }
 
 def private ds_eval_logits(t : Model; embd : array<float>) : array<float> {
-    var s <- make_run_state(t.config)
-    eval_embd_(t, s, embd, NPOS)
-    var lg : array<float>
-    lg |> resize(long_length(s.logits))
-    for (i in range64(long_length(s.logits))) {
-        lg[i] = s.logits[i]
+    return <- turn_logits(t, false) $(var s) {
+        eval_embd_(t, s, embd, NPOS)
     }
-    delete s
-    return <- lg
 }
 
 // The deepstack wide-row seam, on the `f32` form: split, per-layer adds, clean reset. The toy's config is stamped as a
