@@ -23,26 +23,25 @@ phase binds (`DllExternResolver`, `generate_llvm_code`, `instrument_jit`). A pin
 bypasses the content-addressed name entirely; its probe compares function hashes only, which is why
 the summary line asserts the opt-level tag only when the tier is actually known.
 
-### 2.1 The split obj cache - positional invalidation {#split-obj-cache}
+### 2.1 The split obj cache - per-partition keys {#split-obj-cache}
 
 Under `--jit-split-modules`, each per-module partition object is content-addressed too
-(`--jit-obj-cache`, on by default under split): its key is the running fold of every module
-hash up to and including its own - symbol names, per-function AOT hashes, and the JIT-only
-inputs `fold_jit_only_inputs` collects - combined with `jit_env_salt`, the ONE helper both the DLL key and the partition
-keys fold their config/environment inputs through (a component folded into one key but not
-the other would let a config change link stale objects). The chained prefix makes
-invalidation **positional**: module order is topological, so a change in module j re-keys
-every partition from j on, while everything before j links its cached `.o` - the probe is
-bare file existence, before any per-partition LLVM state is created, so a hit skips
-declaration, irgen, and the optimize/emit pool outright. Three consequences for consumers:
-**require order is the cache layout** - a module you edit often belongs as late in the
-require chain as its dependencies allow (registration-only requires, like the dasLLAMA GPU
-tiers, belong at the END of an umbrella, not in a root module everything depends on); a
-rename-without-body change still re-keys, because the module hash folds symbol names, not
-just function hashes; and **a process collects only what it wrote itself** - after a link,
-`jit_gc_stale_dlls` deletes the artifacts this process published that the current link set
-does not name, and leaves every file an earlier process wrote. Those stay until a sweep
-(`#jit-cache-sweep`).
+(`--jit-obj-cache`, on by default under split): its key folds its own functions - symbol
+names, per-function AOT hashes, and the JIT-only inputs `fold_jit_only_inputs` collects -
+combined with `jit_env_salt`, the ONE helper both the DLL key and the partition keys fold
+their config/environment inputs through (a component folded into one key but not the other
+would let a config change link stale objects). A function's AOT hash already folds the hashes
+of the functions it calls, so an edit re-keys the partitions whose functions reach the edited
+one and no other: modules that come before or after it in program order but do not use it
+link their cached `.o`. The last partition is the exception: it names the functions of every
+other partition (the function table of every jitted function), so its key also folds every
+other partition's key, and any edit re-emits it. The probe is bare file
+existence, before any per-partition LLVM state is created, so a hit skips declaration, irgen,
+and the optimize/emit pool outright. Two consequences for consumers: a rename-without-body
+change still re-keys, because the key folds symbol names, not just function hashes; and **a
+process collects only what it wrote itself** - after a link, `jit_gc_stale_dlls` deletes the
+artifacts this process published that the current link set does not name, and leaves every
+file an earlier process wrote. Those stay until a sweep (`#jit-cache-sweep`).
 
 ### The runtime's type layouts are a key input {#handled-layouts-key}
 

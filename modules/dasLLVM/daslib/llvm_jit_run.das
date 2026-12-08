@@ -587,8 +587,8 @@ def private run_split_codegen(prog : Program?; ctx : Context?; funcs : array<Fun
     g_split_parts |> reserve(length(order))
     // empty pipeline = pool skips optimization (the LLVM_ENABLE_OPT_PASS / LLVM_DEBUG_EVERYTHING rail)
     let pipeline = LLVM_ENABLE_OPT_PASS ? opt_pipeline_string(opt_level |> uint, size_level |> uint, sanitize) : ""
-    // obj cache key = env salt + the RUNNING chained fold of module hashes: positional invalidation (ARCHITECTURE_CODEGEN_IDENTITY.md §2.1); probe = file existence on key-named objs
-    var chain = LLVM_JIT_CODEGEN_VERSION
+    // key = env salt + own functions; AOT hashes cover their callees
+    var part_keys : array<uint64>
     let env_salt = jit_program_salt(prog, opt_level, size_level, jit_flags.emit_prologue,
         debug_info, target_triple, jit_target.klass, true, use_host_cpu, sanitize)
     // DAS_JIT_DUMP_HASHES: per-function fold forensics - diff two runs to locate a key divergence
@@ -602,6 +602,7 @@ def private run_split_codegen(prog : Program?; ctx : Context?; funcs : array<Fun
     let codegen_level = target.gen_exe ? 3u : uint(opt_level)   //! an exe pins codegen level 3 like the one-unit form (a shipped artifact); the DLL split follows the dev rail's level
     for (pname, pi in order, count()) {
         let ptag = empty(pname) ? "main" : pname
+        var chain = LLVM_JIT_CODEGEN_VERSION
         for (fun in buckets[pname]) {
             if (dump_hashes) {
                 let aot_hash = get_function_aot_hash(prog, fun)
@@ -612,7 +613,14 @@ def private run_split_codegen(prog : Program?; ctx : Context?; funcs : array<Fun
             chain = (chain ^ (uids.block_light |> key_exists(fun) ? 2ul : 1ul)) * JIT_FNV_PRIME
         }
         chain = fold_jit_only_inputs(prog, buckets[pname], chain)
+        if (pi == length(order) - 1) {
+            // the last partition names the functions of every other one
+            for (k in part_keys) {
+                chain = (chain ^ k) * JIT_FNV_PRIME
+            }
+        }
         let pkey = (chain ^ env_salt) * JIT_FNV_PRIME
+        part_keys |> push(pkey)
         // cache off (incl. a pinned output path, where no GC may run): positional names, overwritten in place - key-named objs would accumulate without bound there
         let obj_final = (obj_cache ? artifact_path("{dir_name(output_path)}/{pkey}.m_{ptag}", JitArtifact.object)
                              : artifact_path("{output_path}.p{pi}_{ptag}", JitArtifact.object))

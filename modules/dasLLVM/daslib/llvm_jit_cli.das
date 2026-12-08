@@ -27,7 +27,7 @@ struct public JitCliOptions {
     split_modules : Option<int>
 
     @clarg_name = "jit-obj-cache"
-    @clarg_doc = "JIT (dll mode, with --jit-split-modules): reuse cached per-module partition objects, keyed by a chained module-prefix hash - a changed das-module re-emits itself and every module after it in program order; unchanged prefix modules link their cached .o. Require order is therefore the cache layout: place hot-edit modules as late in the require chain as their dependencies allow. 1 = on (default under split; off under a pinned jit_output_path, where no GC runs); 0 = always re-emit with positional object names. Script-level pin: options jit_obj_cache = false"
+    @clarg_doc = "JIT (dll mode, with --jit-split-modules): reuse cached per-module partition objects, keyed by the hashes of their own functions, which cover the functions they call - an edit re-emits the modules that use the edited function and the last partition; every other module links its cached .o. 1 = on (default under split; off under a pinned jit_output_path, where no GC runs); 0 = always re-emit with positional object names. Script-level pin: options jit_obj_cache = false"
     obj_cache : Option<int>
 
     @clarg_name = "jit-lto"
