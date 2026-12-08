@@ -30,7 +30,7 @@ grows: on a discrete card the two compete directly, and evicting weights to grow
 re-uploading gigabytes. The mirror's codec is f16 by default (`resident_mirror_dtype`; q8_0 where sessions default to it, `ARCHITECTURE_CPU_KERNELS_TILES.md#half-rows-by-target`): the
 flash-attention arms read f16 rows natively, and an f16 row is half an f32 row; a block codec the caller
 asks for (q8_0, tq4: `ARCHITECTURE_GPU_SHARED_ATTN.md#vk-kv-block-codecs`) is about half or a quarter of that again, and `DASLLAMA_VK_KV32=1`
-arms f32 mirrors as an A/B instrument. Only sessions of the armed codec are served. A decline carries a reason, and where the numbers allow one it carries
+arms f32 mirrors as an A/B instrument. Only sessions of the armed codec are served. A home that reports neither a budget nor a carve has no tier armed; a pinned room the streamed slots' carve takes whole is still planned, so its decline names the bytes. A decline carries a reason, and where the numbers allow one it carries
 the remedy that works - a shorter context, because the weights are fixed and the KV is not. The
 plan takes that remedy itself once: a mirror that does not fit is re-planned at seven eighths of
 the room that is left after the weights (`resident_fit_ctx`: a block codec's shadow shortens with the mirror), as long as that context clears the arming floor - the
