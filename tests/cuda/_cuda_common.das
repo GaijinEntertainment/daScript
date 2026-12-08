@@ -1308,6 +1308,28 @@ class Intrin {
     }
 }
 
+//! the k-half s8 products and a wait on a word another party stores
+class IntrinK16 {
+    @ssbo @binding = 0 @readonly flag : array<uint>
+    @ssbo @binding = 1 o : array<float>
+
+    [cuda_kernel(name="intrin_k16_cuda", local_size_x = 32), marker(no_coverage)]
+    def intrin_k16 {
+        var n = 0u
+        while (volatile_load(flag[0]) == 0u && n < 64u) {
+            n++
+        }
+        let fa : coopmatA_s8_16x32
+        let fb : coopmatB_s8_32x16
+        var s : coopmatAcc_s32_16x16
+        mma_k16_acc(s, fa, fb, 0)
+        mma_k16_acc(s, fa, fb, 1)
+        var f : coopmatAcc_f32_16x16
+        mma_scale_acc(f, s, float2(1.0), float4(float(n)))
+        coopmatStore(f, o, 0, 16, 0)
+    }
+}
+
 //! the `IntrinFp4` fixture's section offsets: `xin` holds 128 e2m1 inputs, 64 UE4M3 inputs, then the product's sixteen column factors; `cvt_out` 64 e2m1 pair bytes, then 64 UE4M3 codes
 let FP4_XIN_UE4M3 = 128u
 let FP4_XIN_COL_FACTORS = 192u
@@ -1532,6 +1554,8 @@ def public declared_cuda_census : table<string> {   // nolint:STYLE038 - one fla
         "call.mma_acc_row",
         "call.mma_acc_col",
         "call.mma_scale_acc",
+        "call.mma_k16_acc",
+        "call.volatile_load",
         "call.ldmatrix.A.e2m1",
         "call.ldmatrix.B.e2m1",
         "call.mma_block_scaled",
@@ -1817,7 +1841,7 @@ def public all_cuda_censuses : array<string> {
         userfns_cuda_census, atomics_cuda_census, consttab_cuda_census, lattice_cuda_census, ptrs_cuda_census,
         alias_cuda_census, blocks_cuda_census, packs_cuda_census, coop_cuda_census, cm2_cuda_census, cm2flash_cuda_census, cm2flash_loads_first_cuda_census, cm2w8_cuda_census,
         cm2dec_cuda_census, cm2deck_cuda_census, cm2raw_cuda_census, cm2i8_cuda_census, intrin_cuda_census, intrin_fp4_cuda_census,
-        diverge_cuda_census, pins_cuda_census, pvkid_cuda_census, pbkid_cuda_census]
+        intrin_k16_cuda_census, diverge_cuda_census, pins_cuda_census, pvkid_cuda_census, pbkid_cuda_census]
 }
 
 //! `min_cc`: the lowest compute capability whose NVRTC target compiles the text, 0 for every card
@@ -1855,6 +1879,7 @@ def public all_cuda_texts : array<tuple<name : string; text : string; entry : st
         (name = "cm2i8", text = cm2i8_cuda, entry = cm2i8_cuda_entry, min_cc = 80),
         (name = "intrin", text = intrin_cuda, entry = intrin_cuda_entry, min_cc = 80),
         (name = "intrin_fp4", text = intrin_fp4_cuda, entry = intrin_fp4_cuda_entry, min_cc = 120),
+        (name = "intrin_k16", text = intrin_k16_cuda, entry = intrin_k16_cuda_entry, min_cc = 80),
         (name = "diverge", text = diverge_cuda, entry = diverge_cuda_entry, min_cc = 0),
         (name = "pins", text = pins_cuda, entry = pins_cuda_entry, min_cc = 0)]
 }

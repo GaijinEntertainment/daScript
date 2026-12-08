@@ -39,6 +39,9 @@ def public mma_frag_set(var m : coopmatA_s8_16x32; i : int; w : uint) : void {}
 [unused_argument(m, i, w), sideeffects, arch(at = "../ARCHITECTURE_EMIT.md#cuda-kernel-vocabulary-tiers")]
 def public mma_frag_set(var m : coopmatB_s8_32x16; i : int; w : uint) : void {}
 
+[unused_argument(s, a, b, half), sideeffects, arch(at = "../ARCHITECTURE_EMIT.md#cuda-kernel-vocabulary-tiers")]
+def public mma_k16_acc(var s : coopmatAcc_s32_16x16; a : coopmatA_s8_16x32; b : coopmatB_s8_32x16; half : int) : void {}
+
 [unused_argument(f, s, rs, cs), sideeffects, arch(at = "../ARCHITECTURE_EMIT.md#cuda-kernel-vocabulary-tiers")]
 def public mma_scale_acc(var f : coopmatAcc_f32_16x16; s : coopmatAcc_s32_16x16; rs : float2; cs : float4) : void {}
 
@@ -137,6 +140,9 @@ def public byte_perm(a, b, sel : uint) : uint {
 
 //! the SM's cycle counter, low 32 bits (a kernel's locals are 32-bit): differences inside one kernel
 [sideeffects] def public clock32() : uint => uint(ref_time_ticks())
+
+[sideeffects, arch(at = "../ARCHITECTURE_EMIT.md#cuda-kernel-vocabulary-tiers")]
+def public volatile_load(x : uint) : uint => x
 
 [unused_argument(fmt), sideeffects] def public cuda_asm(fmt : string) : void {}
 [unused_argument(fmt, a0), sideeffects] def public cuda_asm(fmt : string; a0 : uint) : void {}
