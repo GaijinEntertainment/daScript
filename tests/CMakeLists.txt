@@ -60,6 +60,13 @@ if(NOT DAS_TOOLS_DISABLED)
 
     if(NOT DAS_LLVM_DISABLED)
         set(_DAS_JIT_FLAGS ${DAS_JIT_LINKER_STRING} ${DAS_JIT_PATH_TO_LINKER} $<IF:$<CONFIG:Debug>,--jit-opt-level=0,--jit-opt-level=3>)
+        # A flag, not DAS_JIT_BASELINE: a test's child process inherits the variable, and one that
+        # cross-compiles for another architecture refuses the class.
+        set(DAS_TEST_JIT_CPU_CLASS "" CACHE STRING
+            "CPU class the JIT sweeps build for (x86-avx2, ...); empty is the host's own CPU")
+        if(DAS_TEST_JIT_CPU_CLASS)
+            list(APPEND _DAS_JIT_FLAGS --jit-target-arch=${DAS_TEST_JIT_CPU_CLASS})
+        endif()
 
         # The sanitizer runtimes read these from the environment of the process under test, so
         # the target carries them - otherwise every caller repeats them and they drift apart.

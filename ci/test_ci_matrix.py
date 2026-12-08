@@ -101,6 +101,19 @@ class BuildMatrix(unittest.TestCase):
             text = open(os.path.join(WORKFLOWS, name), encoding="utf-8").read()
             self.assertGreaterEqual(text.count('echo "SCCACHE_CACHE_SIZE='), 2, name)
 
+    def test_the_linux_x86_cells_and_no_other_build_jit_code_for_one_cpu_class(self):
+        # without it a DLL carries its runner's own CPU in the key, and the slot serves no other model
+        for nightly in (False, True):
+            for cell in ci_matrix.build_cells(nightly):
+                (self.assertIn if cell["target"] == "linux" else self.assertNotIn)(
+                    " -DDAS_TEST_JIT_CPU_CLASS=x86-avx2", cell["cmake_extra"], cell)
+        tree = os.path.dirname(HERE)
+        with open(os.path.join(tree, "tests", "CMakeLists.txt"), encoding="utf-8") as f:
+            self.assertIn("        if(DAS_TEST_JIT_CPU_CLASS)\n"
+                          "            list(APPEND _DAS_JIT_FLAGS --jit-target-arch=${DAS_TEST_JIT_CPU_CLASS})\n", f.read())
+        with open(os.path.join(tree, "modules", "dasLLVM", "daslib", "llvm_cpu_class.das"), encoding="utf-8") as f:
+            self.assertIn("JitCpuClass(klass = CpuClass.x86_avx2,", f.read())
+
     def test_half_speed_sweeps_carry_raised_watchdogs(self):
         # the sanitizer cells run their sweeps at half speed and lose the default whole-suite
         # watchdog to runner variance; every other cell keeps the defaults, so a hang still
