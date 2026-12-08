@@ -1937,7 +1937,7 @@ namespace das {
         return SeedLiteral::untouched;
     }
 
-    FunctionPtr InferTypes::inferFunctionCall(ExprLooksLikeCall *expr, InferCallError cerr, Function *lookupFunction, bool failOnMissingCtor, bool visCheck) {
+    FunctionPtr InferTypes::inferFunctionCall(ExprLooksLikeCall *expr, InferCallError cerr, Function *lookupFunction, bool failOnMissingCtor, bool visCheck, TypeDeclPtr *aliasSubstitution) {
         if ( inferDepth > 1 ) {
             error("infer expression depth exceeded maximum allowed", "", "",
                 expr->at, CompilationError::exceeds_expression_recursion);
@@ -2238,7 +2238,7 @@ namespace das {
                         expr->name = das_to_string(aliasT->baseType);
                         if (aliasT->baseType == Type::tBitfield || aliasT->baseType == Type::tBitfield8 ||
                             aliasT->baseType == Type::tBitfield16 || aliasT->baseType == Type::tBitfield64) {
-                            expr->aliasSubstitution = aliasT;
+                            if (aliasSubstitution) *aliasSubstitution = aliasT;
                         }
                         reportAstChanged();
                     } else if (aliasT->isStructure()) {
