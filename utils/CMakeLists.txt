@@ -138,7 +138,9 @@ if(TARGET libDasModuleHV AND TARGET libDasModuleStdDlg AND TARGET libDasModuleSt
             -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/watchdog_smoke
             -P ${PROJECT_SOURCE_DIR}/utils/watchdog/smoke_test.cmake)
     set_tests_properties(watchdog_smoke PROPERTIES LABELS "small" TIMEOUT 120)
-    add_dependencies(test-small watchdog)
+    if(TARGET test-small)
+        add_dependencies(test-small watchdog)
+    endif()
 endif()
 
 

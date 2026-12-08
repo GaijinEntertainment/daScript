@@ -121,6 +121,11 @@ jobs:
             runner: ubuntu-22.04-arm
           - name: darwin-arm64
             runner: macos-26
+          - name: windows-x64
+            runner: windows-latest
+    defaults:
+      run:
+        shell: bash
     steps:
       - name: SCM Checkout
         uses: actions/checkout@v4
@@ -128,17 +133,43 @@ jobs:
       - name: Install CMake and Ninja
         uses: lukka/get-cmake@latest
 
+      - if: runner.os == 'Windows'
+        uses: ilammy/setup-nasm@v1
+
+      - name: Set up MSVC environment (Windows)
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
       - name: Install required dev packages
         run: bash ci/dasllama_tree.sh packages
+
+      - name: Restore vcpkg + openssl (Windows)
+        if: runner.os == 'Windows'
+        uses: actions/cache/restore@v4
+        with:
+          path: vcpkg
+          key: vcpkg-x64-windows-v2
+
+      - name: Install openssl (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          if [ ! -x vcpkg/vcpkg.exe ] && [ ! -x vcpkg/vcpkg ]; then
+              git clone https://github.com/microsoft/vcpkg && ./vcpkg/bootstrap-vcpkg.sh
+          fi
+          ./vcpkg/vcpkg install openssl:x64-windows --binarycaching
+          echo "VCPKG_ROOT=$(pwd)/vcpkg" >> $GITHUB_ENV
+          rm -rf vcpkg/buildtrees vcpkg/downloads vcpkg/packages
 
       - uses: ./.github/actions/sccache-slot
         with:
           mode: restore
           key: sccache-dasllama-${{ matrix.name }}
-          sccache-size: 400M
+          sccache-size: ${{ runner.os == 'Windows' && '1000M' || '400M' }}
 
       - name: Configure and build daslang with the release modules
-        run: bash ci/dasllama_tree.sh build
+        run: bash ci/dasllama_tree.sh build-check
 
       - uses: ./.github/actions/sccache-slot
         with:
