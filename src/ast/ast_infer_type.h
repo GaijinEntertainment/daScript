@@ -1021,4 +1021,5 @@ namespace das {
 
     void inferTypes ( Program * program, TextWriter & logs, ModuleGroup & libGroup );
     void inferTypesDirty ( Program * program, TextWriter & logs, bool verbose, bool keepFoldedIfShape = false );
+    uint64_t gcCollectModuleRoot ( Program * program, uint64_t lastCount );
 }

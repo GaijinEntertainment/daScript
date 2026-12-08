@@ -1532,6 +1532,7 @@ namespace das {
             program->thisModule->generics.foreach([&](auto && fn) { fn->requestNoJit = true; });
         }
         gcStageReportDelta(moduleName.c_str(), fileName.c_str(), "parse", logs);
+        gcCollectModuleRoot(program.get(), 0);
         callCompilationCallback(moduleName, fileName, "infer");
         // restartInfer: timer must be inside the label so each leg is timed independently.
         // The pre-edit form (timeI set ONCE before the label) over-counted the infer total on
