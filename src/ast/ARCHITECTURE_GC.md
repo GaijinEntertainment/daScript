@@ -24,7 +24,9 @@ enumeration, annotation, module, alias and argument names - the child types are 
 pointers, and all five fields of `at` match. Children are remapped before their parent, so equal
 child pointers mean equal content and equal locations all the way down. `at` is part of the key
 because a declared type reports at its own position (`x : int`): a shared node without it would
-move diagnostics and editor ranges. The alias-cache bits (`TypeDecl::aliasCacheFlags`) are not
+move diagnostics and editor ranges. An expression's result type (`Expression::type`) and the
+types under it drop the line and column of their `at` before the lookup and keep its file: the
+expression reports at its own `at`, and the position its type carried only repeated it. The alias-cache bits (`TypeDecl::aliasCacheFlags`) are not
 compared - they are derived from the content. A type that holds expressions (`fixedDimExpr`,
 type-macro arguments) is never shared.
 

@@ -26,11 +26,20 @@ namespace das {
 
     // ---- base classes ----
 
+    static void clearResultTypePosition ( TypeDecl * t, gc_root * from ) {
+        if ( !t || t->gc_owner != from || t->fixedDimExpr || !t->typeMacroExpr.empty() ) return;
+        t->at.line = t->at.column = t->at.last_line = t->at.last_column = 0;
+        clearResultTypePosition(t->firstType, from);
+        clearResultTypePosition(t->secondType, from);
+        for ( auto & a : t->argTypes ) clearResultTypePosition(a, from);
+    }
+
     void Expression::gc_collect ( gc_root * target, gc_root * from ) {
         if ( gc_owner == target ) return;
         if ( from && gc_owner != from ) return;
         if ( !from && gc_owner == nullptr ) return;
         gc_assign(target);
+        if ( target->typeRemap ) clearResultTypePosition(type, from);
         gc_collect_type(type, target, from);
     }
 
