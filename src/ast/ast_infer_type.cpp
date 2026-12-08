@@ -1066,6 +1066,18 @@ namespace das {
     bool InferTypes::isConstantType(ExprConst *c) const {
         return !c->foldedNonConst;
     }
+    void InferTypes::setPlainType ( TypeDeclPtr & slot, Type baseType, const LineInfo & at ) {
+        TypeDecl * t = slot;
+        if ( t && t->gc_owner == gc_root::gc_get_active_root() && !t->firstType && !t->secondType && t->argTypes.empty() && t->argNames.empty()
+                && !t->structType && !t->enumType && !t->annotation && !t->fixedDim && !t->fixedDimExpr
+                && t->typeMacroExpr.empty() && t->alias.empty() && !t->module ) {
+            t->baseType = baseType;
+            t->flags = 0;
+            t->at = at;
+        } else {
+            slot = new TypeDecl(baseType, at);
+        }
+    }
     ExpressionPtr InferTypes::visit(ExprConst *c) {
         if (c->baseType == Type::tEnumeration || c->baseType == Type::tEnumeration8 ||
             c->baseType == Type::tEnumeration16 || c->baseType == Type::tEnumeration64) {
@@ -1101,7 +1113,7 @@ namespace das {
                 c->type->constant = false; // true;
             }
         } else {
-            c->type = new TypeDecl(c->baseType, c->at);
+            setPlainType(c->type, c->baseType, c->at);
             c->type->constant = isConstantType(c);
         }
         return Visitor::visit(c);
@@ -1599,7 +1611,7 @@ namespace das {
             }
         }
 
-        expr->type = new TypeDecl(Type::tVoid, expr->at);
+        setPlainType(expr->type, Type::tVoid, expr->at);
         return Visitor::visit(expr);
     }
     void InferTypes::preVisit(ExprAssert *expr) {
@@ -1633,7 +1645,7 @@ namespace das {
             error("assert comment must be string constant", "", "",
                   expr->at, CompilationError::invalid_assert_comment_type);
         }
-        expr->type = new TypeDecl(Type::tVoid, expr->at);
+        setPlainType(expr->type, Type::tVoid, expr->at);
         return Visitor::visit(expr);
     }
     ExpressionPtr InferTypes::visit(ExprQuote *expr) {
@@ -1698,7 +1710,7 @@ namespace das {
             error("memzero argument can't be constant", "", "",
                   expr->at, CompilationError::invalid_memzero_argument);
         }
-        expr->type = new TypeDecl();
+        setPlainType(expr->type, Type::tVoid, LineInfo());
         return Visitor::visit(expr);
     }
     ExprLooksLikeCall *InferTypes::makeCallMacro(const LineInfo &at, const string &funcName) {
@@ -2198,7 +2210,7 @@ namespace das {
         if (blockT->firstType) {
             TypeDecl::clone(expr->type, blockT->firstType);
         } else {
-            expr->type = new TypeDecl();
+            setPlainType(expr->type, Type::tVoid, LineInfo());
         }
         // we replace invoke/*method*/(cptr.method, cptr, ...) with invoke/*method*/(typedecl(cptr.type).method, cptr, ...)
         if (auto eField = expr->methodField()) {
@@ -3308,7 +3320,7 @@ namespace das {
                 cloneFn->arguments.push_back(expr->subexpr->clone());
                 return cloneFn;
             } else {
-                expr->type = new TypeDecl();
+                setPlainType(expr->type, Type::tVoid, LineInfo());
                 return Visitor::visit(expr);
             }
         }
@@ -4702,7 +4714,7 @@ namespace das {
         const bool isDotQualifier = pendingDotQualifier == expr;
         pendingDotQualifier = nullptr;
         if (expr->variantCase) {
-            expr->type = new TypeDecl(Type::tVoid, expr->at);
+            setPlainType(expr->type, Type::tVoid, expr->at);
             return Visitor::visit(expr);
         }
         // assume (that on the stack)
@@ -4993,7 +5005,7 @@ namespace das {
                 return blk;
             }
         }
-        expr->type = new TypeDecl();
+        setPlainType(expr->type, Type::tVoid, LineInfo());
         if (forceInscopePod && func) {
             if (returnCount == 0)
                 oneReturn = expr;
@@ -5026,7 +5038,7 @@ namespace das {
             reportAstChanged();
             return blk;
         }
-        expr->type = new TypeDecl();
+        setPlainType(expr->type, Type::tVoid, LineInfo());
         return Visitor::visit(expr);
     }
     ExpressionPtr InferTypes::visit(ExprBreak *expr) {

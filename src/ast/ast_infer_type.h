@@ -208,6 +208,7 @@ namespace das {
         uint64_t *gcLastCount = nullptr;
 
     protected:
+        static void setPlainType ( TypeDeclPtr & slot, Type baseType, const LineInfo & at );
         Structure *currentStructure = nullptr;
         mutable vector<Variable *> aliasGlobals;
         mutable size_t aliasGlobalsCount = size_t(-1);
