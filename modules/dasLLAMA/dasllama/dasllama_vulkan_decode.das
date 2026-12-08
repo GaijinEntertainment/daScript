@@ -3997,14 +3997,33 @@ var private g_rdec_head_emb_gathered = 0l
 //! The NextN head rows - a draft's, a verify re-warm's - whose embed half the device gathered off the row's token id, in this process (a cell's served witness)
 def vk_rdec_head_embed_gathered : int64 => g_rdec_head_emb_gathered
 
-//! every region of the K/V mirror, the head's rows with it, set to all-ones words - NaN under f32, f16 and a block codec's
-//! scale - so a row nothing wrote reads non-finite; false where no driver is up
+let private RDEC_POISON_NAN = 0xFFFFFFFFu      //! all-ones words: NaN under f32, f16 and a block codec's scale
+let private RDEC_POISON_HALF_MAX = 0x7BFF7BFFu   //! the largest finite half, twice: the KHR flash tile's zero probability times it stays zero
+
+//! the word the poison fills a V plane with: the largest finite half where a KHR flash tile reads an f16 mirror's V rows, else NaN
+def rdec_poison_v_word(khr_reads_v, kv16 : bool) : uint => khr_reads_v && kv16 ? RDEC_POISON_HALF_MAX : RDEC_POISON_NAN
+
+//! whether a KHR flash tile reads this mirror's V rows: the prefill's arm, or a layer of the decode tile's shape
+def private rd_fa_khr_reads_v : bool {
+    return true if (g_rd.pf_fakhr)
+    for (L in g_rd.layers) {
+        return true if (!L.recurrent && rd_attn_tile_shape(L))
+    }
+    return false
+}
+
+//! whether the resident driver is up, its K/V mirrors standing
+def vk_rdec_mirror_up : bool => g_rd != null && g_rd.ready
+
+//! every region of the K/V mirror, the head's rows with it, poisoned so a key row nothing wrote reads NaN; false where no driver is up
+[arch(at="../ARCHITECTURE_GPU_SHARED_ATTN.md#flash-attn-tile")]
 def vk_rdec_poison_mirror : bool {
-    return false if (g_rd == null || !g_rd.ready)
+    return false if (!vk_rdec_mirror_up())
     rd_chain_settle()
+    let v_word = rdec_poison_v_word(rd_fa_khr_reads_v(), rd_kv16())
     for (k, v in g_rd.k_slabs, g_rd.v_slabs) {
-        upload_fill(k, 0l, rd_mir_bytes(), 0xFFFFFFFFu)
-        upload_fill(v, 0l, rd_mir_bytes(), 0xFFFFFFFFu)
+        upload_fill(k, 0l, rd_mir_bytes(), RDEC_POISON_NAN)
+        upload_fill(v, 0l, rd_mir_bytes(), v_word)
     }
     return true
 }
