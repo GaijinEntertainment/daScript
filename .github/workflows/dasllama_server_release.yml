@@ -21,9 +21,12 @@ name: dasllama-server release
 #     artifacts, so an edit proves itself before it reaches master (a dispatch needs the file
 #     on master). The engine itself is not on the list: every dasLLAMA push rebuilding four
 #     fat bundles is the price a release cut pays once. Its exes are split (`daspkg release
-#     --split`), which builds faster; a release and a dispatch build the one-unit form that ships.
-# No other job compiles the linux and macOS trees with the same compiler and modules, so the
-# nightly's `dasllama_seed` job compiles them and saves the sccache slots these cells restore.
+#     --split`) and its Windows tree links without LTO, which builds faster; a release and a
+#     dispatch build the form that ships: one-unit exes, LTO on.
+# No other job compiles these trees with the same compiler, modules and flags, so the nightly's
+# `dasllama_seed` job compiles them as a push does and saves the sccache slots a push restores.
+# Off Windows a release restores them too; the Windows release tree has the objects of the
+# nightly's LLVM job.
 #
 # The matrix is the SDK's: linux x86_64, linux arm64, darwin arm64, windows x64. A fat build
 # needs no target hardware - the clones compile from the shipped profiles - so every class ships
@@ -131,26 +134,25 @@ jobs:
           echo "VCPKG_ROOT=$(pwd)/vcpkg" >> $GITHUB_ENV
           rm -rf vcpkg/buildtrees vcpkg/downloads vcpkg/packages
 
-      - if: runner.os != 'Windows'
+      - if: runner.os != 'Windows' || github.event_name == 'push'
         uses: ./.github/actions/sccache-slot
         with:
           mode: restore
           key: sccache-dasllama-${{ matrix.name }}
-          sccache-size: 400M
+          sccache-size: ${{ runner.os == 'Windows' && '1000M' || '400M' }}
 
-      # Windows reads the slot of the nightly's LLVM job, and its launcher goes on the main configure
-      # only: the sub-builds keep plain cl
-      - if: runner.os == 'Windows'
+      # a Windows release compiles with LTO, as the nightly's LLVM job does, and reads its slot
+      - if: runner.os == 'Windows' && github.event_name != 'push'
         uses: mozilla-actions/sccache-action@v0.0.10
 
-      - name: Configure sccache (Windows)
-        if: runner.os == 'Windows'
+      - name: Configure sccache (Windows release)
+        if: runner.os == 'Windows' && github.event_name != 'push'
         run: |
           echo "SCCACHE_DIR=${{ runner.temp }}/sccache" >> $GITHUB_ENV
           echo "SCCACHE_CACHE_SIZE=2000M" >> $GITHUB_ENV
 
-      - name: Restore sccache objects (Windows)
-        if: runner.os == 'Windows'
+      - name: Restore sccache objects (Windows release)
+        if: runner.os == 'Windows' && github.event_name != 'push'
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/sccache
@@ -158,7 +160,7 @@ jobs:
           restore-keys: sccache-windows-64-Release-llvm@
 
       - name: Configure and build daslang with the release modules
-        run: bash ci/dasllama_tree.sh build
+        run: bash ci/dasllama_tree.sh ${{ github.event_name == 'push' && 'build-check' || 'build' }}
 
       - name: Compiler cache hits
         run: sccache --show-stats

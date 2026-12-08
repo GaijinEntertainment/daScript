@@ -242,10 +242,10 @@ through it. That needs Windows to mirror; on Linux and mac the unwinder finds JI
 
 ## nightly.yml - dasllama_seed
 
-Compiles the linux x86_64, linux arm64 and macOS trees of `dasllama_server_release.yml` and saves
-their sccache slots; runs on the cron and on a dispatch, never for a pull request. Its mirror is
-that workflow's build: `RUNNER_OS=<Linux or macOS> bash ci/dasllama_tree.sh build`, with `sccache`
-on PATH.
+Compiles the four trees of `dasllama_server_release.yml` as a branch push does and saves their
+sccache slots; runs on the cron and on a dispatch, never for a pull request. Its mirror is that
+workflow's build: `RUNNER_OS=<Linux, macOS or Windows> bash ci/dasllama_tree.sh build-check`, with
+`sccache` on PATH, and on Windows `VCPKG_ROOT` set in an MSVC environment.
 
 ## nightly.yml - build_windows_mingw
 
@@ -544,10 +544,11 @@ smokes every cell and publishes nothing - or with the next RC cut.
 
 `ci/dasllama_tree.sh` installs the packages and builds the tree, for every cell and for
 `nightly.yml`'s `dasllama_seed`, so the job that saves a compiler cache slot compiles with the
-flags of the jobs that restore it. The linux and macOS cells restore the slots `dasllama_seed`
-saves, the Windows cell the nightly's `windows-64-Release-llvm` one.
-Every cell passes `--compile-threads auto`; a branch push also passes `--split`, so its exes are
-not the one-unit form a release ships - a dispatch builds that form.
+flags of the jobs that restore it. Every cell restores the slot `dasllama_seed` saves, except the
+Windows cell of a release or a dispatch, which restores the nightly's `windows-64-Release-llvm` one.
+Every cell passes `--compile-threads auto`. A branch push also passes `--split`, and its Windows
+tree is built without LTO (`build-check`), so it is not the form a release ships - a dispatch
+builds that form.
 
 Each cell: release-modules build -> "Compiler cache hits" -> "Release the server as a fat <class> bundle" -> "Smoke-test
 the bundle" (from a copy with a fresh HOME: the bundle unchanged after, the logs under

@@ -59,7 +59,8 @@ option(DAS_TREE_SITTER_DISABLED "Disable dasTreeSitter and the tree-sitter-dasla
 option(DAS_TERMINAL_DISABLED "Disable the renderless dasTerminal state machine" OFF)
 option(DAS_AOT_EXAMPLES_DISABLED "Disable dasAOT examples" OFF)
 option(DAS_TUTORIAL_DISABLED "Disable dasTutorial" OFF)
-option(DAS_TESTS_DISABLED "Disable dasTests" OFF)
+option(DAS_TESTS_DISABLED "Disable the test executables and the examples ctest runs" OFF)
+option(DAS_LTO_DISABLED "Build Release without link-time optimization (a faster link, a slower binary)" OFF)
 option(DAS_BUILD_DOCUMENTATION "Build HTML documentation via Sphinx during install" OFF)
 option(DAS_ENABLE_PIC "Build static libs as position-independent code (UNIX, required to link into shared objects)" ON)
 # Single source of truth for the MSVC C runtime: drives CMAKE_MSVC_RUNTIME_LIBRARY
@@ -1779,23 +1780,27 @@ if (NOT ${DAS_TOOLS_DISABLED})
     #      MACOSX_BUNDLE_INFO_PLIST ${CMAKE_SOURCE_DIR}/utils/daslang/MacOSXBundleInfo.plist.in)
     #ENDIF()
 
-    # C++ test infrastructure (doctest under tests-cpp/, plus big-test executables).
-    # Owns ALL C++-test-related CMake. enable_testing() lives at the top of this file.
-    add_subdirectory(tests-cpp)
+    if(NOT DAS_TESTS_DISABLED)
+        # C++ test infrastructure (doctest under tests-cpp/, plus big-test executables).
+        # Owns ALL C++-test-related CMake. enable_testing() lives at the top of this file.
+        add_subdirectory(tests-cpp)
 
-    # Standalone-exe module-resolution integration test (uses daslang -exe at
-    # test time + dasModuleSQLITE; both must already be defined as targets).
-    add_subdirectory(tests/exe-paths)
+        # Standalone-exe module-resolution integration test (uses daslang -exe at
+        # test time + dasModuleSQLITE; both must already be defined as targets).
+        add_subdirectory(tests/exe-paths)
+    endif()
 
     # Build daslang utilities as standalone executables (-exe mode)
     add_subdirectory(utils)
 
-    # Standalone-AOT examples on libDaScriptNano. They need daslang to generate
-    # their C++, which is why they live here and not beside the nano library.
-    add_subdirectory(examples/standalone)
+    if(NOT DAS_TESTS_DISABLED)
+        # Standalone-AOT examples on libDaScriptNano. They need daslang to generate
+        # their C++, which is why they live here and not beside the nano library.
+        add_subdirectory(examples/standalone)
 
-    # `daslang -lib` libraries bound back into daslang through generated [extern] bindings.
-    add_subdirectory(examples/c_api_library)
+        # `daslang -lib` libraries bound back into daslang through generated [extern] bindings.
+        add_subdirectory(examples/c_api_library)
+    endif()
 
     # dasLLAMA behind a C ABI through both standalone backends, driven from C, C++ and daslang.
     # After the modules, which is where DAS_LLAMA_INCLUDED is set.
