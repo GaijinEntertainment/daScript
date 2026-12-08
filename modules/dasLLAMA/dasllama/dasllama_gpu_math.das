@@ -542,6 +542,16 @@ def ue4m3_half_f32(b : uint) : float {
     return uint_bits_to_float(((e + 119u) << 23u) | (m << 20u))
 }
 
+//! an FP8 E4M3 byte's value (a sign, four exponent bits at bias 7, three mantissa bits): e = 0 is the subnormal, m x 2^-9; the nan codes 0x7F and 0xFF read as zero
+def f8_e4m3_f32(b : uint) : float {
+    let a = b & 0x7Fu
+    return 0.0 if (a == 0x7Fu)
+    let e = a >> 3u
+    let m = a & 7u
+    let mag = e == 0u ? float(m) * 0.001953125 : uint_bits_to_float(((e + 120u) << 23u) | (m << 20u))
+    return (b & 0x80u) != 0u ? -mag : mag
+}
+
 //! `v` stored as a half, saturated at the half's largest finite magnitude instead of overflowing to infinity
 def half_sat(v : float) : float16 => float16(clamp(v, -65504.0, 65504.0))
 
@@ -662,6 +672,12 @@ def dn_conv_wgs(cd, npos : int64) : int64 => ((cd + 255l) / 256l) * ((npos + int
 
 //! The prefill's beta/alpha tile GEMM's workgroups: 16-position tiles x 16-output groups over the 2 x nvh rows.
 def dn_ba_wgs(npos, nvh : int64) : int64 => ((npos + 15l) / 16l) * ((2l * nvh + 15l) / 16l)
+
+let QSA_POOL_SLACK = 64l   //! pooled-key rows past the last region's: the window's score tile loads whole 16-block fragments
+let QSA_CAP_STEP = 8192l   //! a row's score blocks come in this step: the selection's 256 threads own whole 32-block mask words each
+
+//! a row's score blocks over a region of `seq` positions (`QSA_CAP_STEP`)
+def qsa_score_cap(seq, ratio : int64) : int64 => (seq / ratio + QSA_CAP_STEP) / QSA_CAP_STEP * QSA_CAP_STEP
 
 //! token column `c`'s slot in the rows tensor leaf's feed, a (block, slot) a scale or a block sum: accumulator lane t holds
 //! columns 2t, 2t + 1, 8 + 2t and 9 + 2t

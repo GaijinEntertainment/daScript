@@ -4,7 +4,8 @@ Companion to `ARCHITECTURE_GPU_VULKAN.md`; a section is cited by its anchor. Thi
 hot expert pool a routed layer keeps on the device beside the split token command of `ARCHITECTURE_GPU_VULKAN_HC.md` and the window
 chain of `ARCHITECTURE_GPU_VULKAN_HC_WINDOW.md`: how the plan sizes it, how the host places and swaps its
 experts, how a decode step's and a window's picks split between its slots and the host, the fill that
-lands a step's misses by DMA, and the prompt window that serves the pool's hits and leaves it warm.
+lands a step's misses by DMA, the prompt window that serves the pool's hits and leaves it warm, and the CUDA home's
+ring form, where a layer's decode experts live in its cache ring.
 The streamed expert stacks the pool draws on, and the slot the window chain streams through, are
 `ARCHITECTURE_GPU_VULKAN_STREAM.md`'s.
 
@@ -208,3 +209,15 @@ wrong expert into the victim slot). After the join, a miss the device took keeps
 (`rdec_pool_promote`) and the slot's old expert goes out. A window the chain declines falls to the
 streamed window (`rdec_stream_rows`), then to the host's sums. The knob is off by default: a decode
 token's picks through the meet as a one-row window lost to the DMA fill on every carrier measured.
+
+### A ring layer's decode experts live in the CUDA home's cache ring {#pool-ring-decode}
+
+**Where the home takes the ring form (`rdec_ring_form`), a routed layer's decode experts live in the cache ring its
+prompt streams through (`ARCHITECTURE_GPU_VULKAN_STREAM.md#stream-cache-ring`), in place of the pool's slots: the host
+keeps the layer's heat alone (`HotLayer.ring`), and every pool path sees no pool (`rdec_hot_on`).** A token step sends
+the picks the ring holds to the device by expert, sums the rest on the host, and keeps the hottest misses as the layer's
+offers (`rdec_ring_step`). The offers go to the ring behind the next segment's launch (`rdec_ring_offers_run`, the
+tier's `rdec_after_launch`): there the decode thread only waits, so the copy calls cost the step nothing, and the ring
+reads what lands from a later step. A ring layer's heat is decode's alone: a prompt window's picks say little of the
+text that follows it, so a swept window warms a pool layer's heat (`rdec_hot_note`) and never a ring layer's
+(`rdec_stream_rows`).

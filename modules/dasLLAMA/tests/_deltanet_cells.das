@@ -12,6 +12,8 @@ require dasllama/dasllama_math  // with_dasllama_jobque_ (the engine-standard jo
 require dasllama/dasllama_gpu_tier   // the deltanet chain and decode-step route pins
 require _model_tier   // argmax_of, logits_maxdiff, logits_maxabs
 require _cpu_gpu_model   // with_ctx_cut: the cell's 2048-position context
+require daslib/apply   // the session signature walks every field
+require math
 
 // Chunked-vs-recurrent deltanet prefill equivalence on Qwen3.5-0.8B. The 20-token parity fixture
 // covers only a single partial chunk, so this probe prefills 150 synthetic tokens — two full
@@ -88,6 +90,89 @@ def deltanet_chunked_prefill_cell(t : T?; var tr : Model) {
                 }
                 set_act_vec(prev_vec)
                 set_deltanet_prefill_mode(prev_dn)
+            }
+        }
+    }
+}
+
+//! every float and id array of `s` in field order: its length, then the sum of its values' magnitudes
+def private session_signature(var s : Session) : array<double> {
+    var sig : array<double>
+    apply(s) $ [unused_argument(name)] (name : string; var field) {
+        static_if (typeinfo stripped_typename(field) == typeinfo stripped_typename(type<array<float>>)) {
+            var sum = 0.0lf
+            for (v in field) {
+                sum += double(abs(v))
+            }
+            sig |> push(double(long_length(field)))
+            sig |> push(sum)
+        } static_elif (typeinfo stripped_typename(field) == typeinfo stripped_typename(type<array<int64>>)) {
+            var sum = 0.0lf
+            for (v in field) {
+                sum += double(abs(v))
+            }
+            sig |> push(double(long_length(field)))
+            sig |> push(sum)
+        } static_elif (typeinfo stripped_typename(field) == typeinfo stripped_typename(type<array<int8>>)
+            || typeinfo stripped_typename(field) == typeinfo stripped_typename(type<array<int>>)) {
+            var sum = 0.0lf
+            for (v in field) {
+                sum += double(abs(int(v)))   // nolint:PERF020 - the branch serves array<int8> too, where the cast widens before abs
+            }
+            sig |> push(double(long_length(field)))
+            sig |> push(sum)
+        }
+    }
+    return <- sig
+}
+
+//! a prefill of `prompt` and 4 greedy steps on `s`, the logits of every row end to end
+def private session_run_rows(tr : Model; var s : Session; prompt : array<int64>) : array<float> {
+    let n = long_length(prompt)
+    var rows : array<float>
+    forward_prefill(tr, s, prompt, n, 0l)
+    rows |> push_from(s.logits)
+    for (st in range64(4l)) {
+        forward(tr, s, argmax_of(s.logits), n + st)
+        rows |> push_from(s.logits)
+    }
+    return <- rows
+}
+
+//! On Qwen3.5-0.8B a session made inside a used session's buffers (`session_strip_buffers_`) is a fresh session: every float and id array has a fresh one's length and values before its first call, and a 150-token prefill with 4 greedy steps lands no further from the used session's own run than a second fresh session does
+def session_buffers_reuse_cell(t : T?; var tr : Model) {
+    with_ctx_cut(tr, 2048l) {
+        unsafe {
+            t |> run("a session inside a used session's buffers == a fresh session (Qwen3.5-0.8B)") @capture(& tr)(t : T ?) {
+                let c = tr.config
+                with_dasllama_jobque_() {
+                    var prompt <- [for (i in range64(150l)); 1000l + (i * 37l) % 5000l]
+                    var used <- make_run_state(c)
+                    let rows_used <- session_run_rows(tr, used, prompt)
+                    var fresh <- make_run_state(c)
+                    var sig_fresh <- session_signature(fresh)
+                    let rows_fresh <- session_run_rows(tr, fresh, prompt)
+                    var kept <- session_strip_buffers_(used)
+                    t |> success(kept.bytes > 0l, "the used session's buffers hold room ({kept.bytes} bytes)")
+                    delete used
+                    var again <- make_run_state(c, KVDtype.f32, KVDtype.f32, true, kept)
+                    var sig_again <- session_signature(again)
+                    t |> equal(length(sig_fresh), length(sig_again), "the same arrays are signed")
+                    var differ = 0
+                    for (a, b in sig_fresh, sig_again) {
+                        differ += a != b ? 1 : 0
+                    }
+                    t |> equal(0, differ, "every array of the session inside the used buffers has a fresh session's length and values")
+                    let rows_again <- session_run_rows(tr, again, prompt)
+                    let noise = logits_maxdiff(rows_fresh, rows_used)
+                    let moved = logits_maxdiff(rows_again, rows_used)
+                    to_log(LOG_INFO, "session buffers reuse: a second fresh session {noise} from the first run, the session inside the used buffers {moved}\n")
+                    t |> success(moved <= noise, "the session inside the used buffers lands where a fresh one does (maxdiff {moved}, a fresh session's {noise})")
+                    delete kept
+                    delete again
+                    delete fresh
+                    delete prompt
+                }
             }
         }
     }

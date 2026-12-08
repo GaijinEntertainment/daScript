@@ -2155,3 +2155,9 @@ module) is independent and can land any time - it is pure structure.
     `VK_NV_cooperative_matrix_decode_vector`, so the callback loads an element a call. Done = both tiles' attention
     stage read off the window's ledger (`DASLLAMA_GPU_PROF=1`) on a second NVIDIA device over an indexer model that
     fits it, the knob's default set from the reading, and the tile that loses on both deleted.
+178. **The n-gram side input gathers on the host on the Vulkan home.** A hyper-connection model's n-gram heads are
+    hashed and gathered on the host and sent up a row a position, at the prompt window, the token step and a draft
+    round's verify rows; the CUDA home gathers them on the card where the table sits there or in page-locked memory
+    (`cud_rdec_ngram_table`, the `NgramGatherCuT` stamps), and the Metal home has its own device gather. Done = the
+    gather kernel stamped for the Vulkan home behind the tier's `install_moe_gpu_resident_ngram_device` seat, with its
+    kernel cell, and `ARCHITECTURE_GPU_ASYMMETRIES.md#gpu-asymmetries`' n-gram entry naming no home without one.

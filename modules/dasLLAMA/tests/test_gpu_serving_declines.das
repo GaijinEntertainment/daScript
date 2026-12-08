@@ -2693,3 +2693,40 @@ def test_resident_pool_after_table(t : T?) {
     resident_pool_and_table(no_pool, false, gib, 0l, HOT_SLOTS_NONE, HOT_SLOTS_AUTO, 0l, 512l)
     t |> success(no_pool.hot_slots == 0l && no_pool.hot_bytes == 0l && no_pool.emb_bytes == gib, "with no pool the table rides alone ({no_pool})")
 }
+
+[test(description = "The plan's speculation ask sizes a load: no verify rows under no speculation, the head's depth plus one under the head, the round's widest under a block drafter and on a head-less trunk with no ask; a sized drafter's planes, rows and every region's ring are set aside under the drafter ask alone, a position of context adding its ring's bytes a region, and the block-rounds ask is the drafter ask unsized")]
+def test_resident_speculation_plan(t : T?) {
+    t |> run("the verify rows a load prepares, by the ask") @(t : T?) {
+        t |> equal(verify_rows_planned(RdecSpec.none, true, false, 4l), 0l, "nothing speculates: no rows beside a homed head")
+        t |> equal(verify_rows_planned(RdecSpec.none, false, true, 4l), 0l, "... and none on a head-less trunk whose home would step a drafter's rows")
+        t |> equal(verify_rows_planned(RdecSpec.nextn, true, false, 4l), 4l, "the head: its depth plus one")
+        t |> equal(verify_rows_planned(RdecSpec.nextn, false, true, 4l), 0l, "the head asked of a trunk with none: no rows")
+        t |> equal(verify_rows_planned(RdecSpec.drafter, true, false, 4l), MTP_MAX_ROWS, "a block drafter beside a head: the round's widest")
+        t |> equal(verify_rows_planned(RdecSpec.drafter, false, true, 4l), MTP_MAX_ROWS, "a block drafter on a head-less trunk: the round's widest")
+        t |> equal(verify_rows_planned(RdecSpec.drafter, false, false, 4l), 0l, "... and none where the home steps no head-less rows")
+        t |> equal(verify_rows_planned(RdecSpec.unsaid, true, false, 4l), 4l, "no ask, a head: its depth plus one")
+        t |> equal(verify_rows_planned(RdecSpec.unsaid, false, true, 4l), MTP_MAX_ROWS, "no ask, no head: a drafter attached past the load finds its rows")
+    }
+    t |> run("the drafter's bytes the load sets aside") @(t : T?) {
+        let spec0 = rdec_spec_plan()
+        let need0 = rdec_drafter_need()
+        let regions0 = gpu_resident_regions_want()
+        let mb = 1_048_576l
+        let need = RdecDrafterNeed(fixed = 500l * mb, ring_base = 40l * mb, ring_pos = 2048l)
+        set_gpu_resident_regions_(2l)
+        set_rdec_spec_plan(RdecSpec.drafter, need)
+        t |> equal(rdec_drafter_bytes(1000l), 500l * mb + 2l * (40l * mb + 1000l * 2048l), "the planes and rows once, a ring a region at the context")
+        t |> equal(rdec_drafter_pos_bytes(), 2l * 2048l, "a position adds its ring's bytes a region")
+        t |> equal(rdec_drafter_bytes(1001l) - rdec_drafter_bytes(1000l), rdec_drafter_pos_bytes(), "... which is what one more position charges")
+        set_rdec_spec_plan(RdecSpec.drafter)
+        t |> success(rdec_drafter_bytes(1000l) == 0l && rdec_drafter_pos_bytes() == 0l, "a drafter asked with no size: nothing set aside")
+        set_rdec_spec_plan(RdecSpec.nextn, need)
+        t |> success(rdec_drafter_bytes(1000l) == 0l && rdec_drafter_pos_bytes() == 0l, "control: the head's ask sets no drafter's bytes aside")
+        set_gpu_resident_block_rounds_(true)
+        t |> success(rdec_spec_plan() == RdecSpec.drafter && rdec_drafter_need().fixed == 0l, "the block-rounds ask is the drafter ask, unsized")
+        set_gpu_resident_block_rounds_(false)
+        t |> equal(rdec_spec_plan(), RdecSpec.unsaid, "... and off puts back no ask")
+        set_gpu_resident_regions_(regions0)
+        set_rdec_spec_plan(spec0, need0)
+    }
+}

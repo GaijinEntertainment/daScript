@@ -92,6 +92,11 @@ def private ngram_row(t : Model; row : int64; var dst : float?) {
             }
         } elif (ty == GGML_TYPE_Q8_0) {
             dequant_q8_blocks(tab, n / KQ_B32_ELEMS, dst)
+        } elif (ty == GGML_TYPE_F8_E4M3) {
+            let sc = t.ngram_scale
+            for (i in range64(n)) {
+                dst[i] = f8_e4m3_f32(uint(tab[i])) * sc
+            }
         } elif (ty == GGML_TYPE_F16) {
             for (i in range64(n)) {
                 dst[i] = f16_to_f32(uint(tab[2l * i]) | (uint(tab[2l * i + 1l]) << 8u))
@@ -121,21 +126,27 @@ def private ngram_pred(s : Session; tokens : array<int64>; p, back : int64) : in
     return wi >= 0l ? s.ple_prev[wi] : -1l
 }
 
-//! Gather one token's heads into dst: ctx[0] = the token, ctx[s] = the predecessor s back (an EOS or a missing one
-//! reads as EOS and cuts everything older; the token's own EOS cuts nothing). Bigram heads hash ctx[0..1], trigram
-//! heads ctx[0..2] - mixed = XOR of token x multiplier - and head h lands on row mixed % vocab[h] + offset[h]
-def ngram_gather(t : Model; s : Session; tokens : array<int64>; p : int64; var dst : float?) {
-    let c = t.config
-    let n = c.ple_ngram_size
+//! Batch row p's ctx: ctx[0] = the token, ctx[s] = the predecessor s back (an EOS or a missing one reads as EOS and cuts
+//! everything older; the token's own EOS cuts nothing)
+def ngram_ctx(c : Config; s : Session; tokens : array<int64>; p : int64) : int64[8] {
     let eos = c.ple_eos_token
     var ctx : int64[8]
     ctx[0] = tokens[p]
     var cut = false
-    for (k in range64(1l, n)) {
+    for (k in range64(1l, c.ple_ngram_size)) {
         let raw = cut ? -1l : ngram_pred(s, tokens, p, k)
         cut = cut || raw < 0l || raw == eos
         ctx[k] = cut ? eos : raw
     }
+    return ctx
+}
+
+//! Gather one token's heads into dst off its ctx (`ngram_ctx`). Bigram heads hash ctx[0..1], trigram
+//! heads ctx[0..2] - mixed = XOR of token x multiplier - and head h lands on row mixed % vocab[h] + offset[h]
+def ngram_gather(t : Model; s : Session; tokens : array<int64>; p : int64; var dst : float?) {
+    let c = t.config
+    let n = c.ple_ngram_size
+    let ctx = ngram_ctx(c, s, tokens, p)
     let per = c.ple_heads_per_ngram
     let hd = c.ple_head_dim
     for (ng in range64(2l, n + 1l)) {
@@ -247,9 +258,19 @@ def private pre_stack_decode_qwen4exp(t : Model; var s : Session; token, pos : i
     }
     s.ple_ids[nprev] = token
     let ts_gather = prof_ticks()
+    s.ple_step_ctx = s.device_kv && rdec_ngram_device()
     unsafe {
         let toks = temp_array(addr(tok[0]), 1l, type<int64>)
-        ngram_gather(t, s, toks, 0l, addr(s.ple_emb[0]))
+        if (s.ple_step_ctx) {
+            let n = t.config.ple_ngram_size
+            let ctx = ngram_ctx(t.config, s, toks, 0l)
+            s.ple_ctx_b |> resize(n)
+            for (k in range64(n)) {
+                s.ple_ctx_b[k] = uint(ctx[k])
+            }
+        } else {
+            ngram_gather(t, s, toks, 0l, addr(s.ple_emb[0]))
+        }
         ngram_advance(s, toks, 1l)
     }
     prof_add("ple_gather", ts_gather)
@@ -262,8 +283,22 @@ def private pre_stack_prefill_qwen4exp(t : Model; var s : Session; tokens : arra
     }
     let hcd = hc_dim(c)
     let ind = ple_in_dim(c)
-    for (p in range64(npos)) {
-        hc_init_row(t, s.x_b, p * c.dim, s.hc_res_b, p * hcd)
+    if (!s.device_kv) {   // a device-home session's streams are made on the card from `x_b`
+        for (p in range64(npos)) {
+            hc_init_row(t, s.x_b, p * c.dim, s.hc_res_b, p * hcd)
+        }
+    }
+    if (s.ple_side_ctx) {
+        let n = c.ple_ngram_size
+        s.ple_ctx_b |> resize(npos * n)
+        for (p in range64(npos)) {
+            let ctx = ngram_ctx(c, s, tokens, p)
+            for (k in range64(n)) {
+                s.ple_ctx_b[p * n + k] = uint(ctx[k])
+            }
+        }
+        ngram_advance(s, tokens, npos)
+        return
     }
     let ts_gather = prof_ticks()
     let tp = unsafe(addr(t))

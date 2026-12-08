@@ -33,8 +33,8 @@ require math
 
 let DFLASH_RING = 2048l       //! the context ring of a file that names no sliding window
 let DFLASH_PLAIN_DRAFTS = 3l   //! a drafter with no selector drafts this many a round by default: its fourth draft on lands too seldom for its verify row
-let DFLASH_ROUTED_DRAFTS = 5l   //! ... and any drafter over a trunk of routed experts this many: each verify row pays its own experts
-let DFLASH_HC_CUT = 0.5   //! the confidence cut a round over a hyper-connection trunk of routed experts runs where none is set (`dflash_round_cut`)
+let DFLASH_ROUTED_DRAFTS = 5l   //! ... and any drafter over a trunk of routed experts this many where no confidence cut ends the round (`dflash_default_drafts`)
+let DFLASH_ROUTED_CUT = 0.5   //! the confidence cut a round over routed experts runs where none is set, on the trunks `dflash_trunk_cut` names
 let DFLASH_DEPTH_CUT = 0.25   //! ... and a round over any routed trunk where the seat applies the cut on the device: a row there costs its experts alone
 let DFLASH_MAX_BLOCK = 32l   //! the widest block a pass runs; a round verifies the first MTP_MAX_ROWS - 1 of its drafts
 let private DFLASH_FMTS = fixed_array(KqFmt.q8, KqFmt.k4, KqFmt.k5, KqFmt.k6, KqFmt.nv4)   //! the plane formats the CPU arm serves
@@ -503,6 +503,17 @@ def dflash_device_shape_why(dr : DflashDrafter; hs_max, keys_max, rows : int64) 
 //! a landed id word as the host reads it: a slot no id filled (all ones) is -1
 def dflash_slot_id(w : uint) : int64 => w == 0xFFFFFFFFu ? -1l : int64(w)
 
+//! a discrete home's greedy walk's confidences out of the landing at `land`, a pick's after the `nd + 1` picks (`select_conf`)
+def dflash_land_conf(land : void?; nd : int64; var qs : array<float>) {
+    qs |> resize(nd)
+    unsafe {
+        let cw = reinterpret<float?>(land)
+        for (r in range64(nd)) {
+            qs[r] = cw[nd + 1l + r]
+        }
+    }
+}
+
 //! a discrete home's sampled walk landing at `land` (its host view of the landing buffer), read behind the `nd + 1` picks: every
 //! position's `k` candidates into cids[r * k ..] (an empty slot as -1), their q into qs[r * k ..], and the LCG state the walk
 //! stepped back into `rng`
@@ -727,6 +738,7 @@ var private g_dflash_confidence_set = g_env_engine.dflash_confidence != 0.0   //
 def set_dflash_confidence(cut : float) {
     g_dflash_confidence = max(cut, 0.0)
     g_dflash_confidence_set = true
+    dflash_drafts_refresh()
     to_log(LOG_INFO, "dasLLAMA: set_block_drafter_confidence({cut}) - a greedy block round {cut > 0.0 ? "keeps its drafts while their confidences' product stays at or above it" : "keeps every draft"}\n")
 }
 
@@ -736,6 +748,24 @@ def get_dflash_confidence() : float => g_dflash_confidence
 def unset_dflash_confidence() {
     g_dflash_confidence = max(g_env_engine.dflash_confidence, 0.0)
     g_dflash_confidence_set = g_env_engine.dflash_confidence != 0.0
+    dflash_drafts_refresh()
+}
+
+var private g_dflash_routed = false   //! the attached drafter's trunk routes experts: its rounds take the routed cap
+var private g_dflash_trunk_cut = 0.0   //! the attached trunk's own cut (`dflash_trunk_cut`), read at the attach
+
+//! whether the cut that runs ends the attached drafter's rounds in place of the routed cap: one a caller or the environment
+//! set, or the trunk's own on a discrete home
+def private dflash_cut_ends() : bool {
+    return g_dflash_confidence > 0.0 if (g_dflash_confidence_set)
+    return g_dflash_trunk_cut > 0.0 && (g_dflash_home == "vulkan" || g_dflash_home == "cuda")
+}
+
+//! the attached drafter's drafts a round under the cut as it now stands
+def private dflash_drafts_refresh() {
+    if (g_dflash_on) {
+        mtp_block_drafts_set(dflash_default_drafts(g_dflash_routed, g_dflash, dflash_cut_ends()))
+    }
 }
 
 //! whether the environment or a caller set the cut
@@ -746,9 +776,13 @@ def dflash_round_cut(t : Model) : float {
     return g_dflash_confidence if (g_dflash_confidence_set)
     //! a seat that applies the cut on the device runs it over every routed trunk: a verify row pays its own experts
     return DFLASH_DEPTH_CUT if (dflash_device_depth() && t.config.n_expert > 0l)
-    let lands = !g_dflash_dev_on || dev_seams().select_conf
-    return hc_routed_trunk(t) && lands ? DFLASH_HC_CUT : 0.0
+    return dflash_trunk_cut(t.config.n_expert > 0l, hc_routed_trunk(t), g_dflash_dev_on ? g_dflash_home : "", !g_dflash_dev_on || dev_seams().select_conf)
 }
+
+//! a trunk's own confidence cut where none is set: `DFLASH_ROUTED_CUT` or 0. Non-private: the drafter's tests hold it
+[arch(at="../ARCHITECTURE_GPU_MTP_ACCEPT.md#dflash-confidence-cut")]
+def dflash_trunk_cut(routed, hc_routed : bool; home : string; lands : bool) : float
+    => lands && (hc_routed || (routed && (home == "vulkan" || home == "cuda"))) ? DFLASH_ROUTED_CUT : 0.0
 
 //! the attached device seat applies a round's cut on the device (`DflashDeviceSeams.select_depth`)
 def dflash_device_depth() : bool => g_dflash_dev_on && dev_seams().select_depth
@@ -1446,6 +1480,72 @@ def private dflash_refused(path, why : string; trunk : bool) : string {
     return why
 }
 
+let private DFLASH_PLAN_SLACK = 16l * 1024l * 1024l   //! the device arm's planes the sizing has no term for: the attention's partials, the top-k lists, the walk's rows
+
+//! The device bytes drafter `dr` takes on a discrete home, as the resident plan sets them aside (`RdecDrafterNeed`): its
+//! planes as the image stores them and a pass's activation rows, whatever the context, and a session's K and V ring planes -
+//! a base, and its dense layers' slots a position. `dr`'s ring is laid out (`dflash_ring_layout`)
+def dflash_device_need(dr : DflashDrafter) : RdecDrafterNeed {
+    let d = dr.dim
+    let qd = dr.n_heads * dr.hs
+    let kvd = dr.n_kv * dr.hs
+    let rows = DFLASH_DEVICE_ROWS
+    let ncap = long_length(dr.target_layers)
+    var planes = long_length(dr.dq) + long_length(dr.ds) + long_length(dr.book_q) + long_length(dr.book_s) + long_length(dr.fblob) * 4l
+    for (kq in dr.kq) {
+        planes += long_length(kq.q) + long_length(kq.s)
+    }
+    let wide = rows * max(max(max(qd, dr.hidden), d), ncap * d)
+    let acts = (rows * (4l * d + max(dflash_projw(dr), 4l) + 3l * qd + 3l * kvd + 2l * dr.hidden + ncap * d) * 4l
+        + wide + wide / 4l + (dr.nblock - 1l) * (dr.vocab + max(dr.rank, 4l)) * 4l)
+    let ring0 = dflash_ring_bytes(dr, 0l, rows)
+    return RdecDrafterNeed(fixed = planes + acts + DFLASH_PLAN_SLACK, ring_base = 2l * ring0, ring_pos = 2l * (dflash_ring_bytes(dr, 1l, rows) - ring0))
+}
+
+var private g_dflash_need_key = ""   //! the drafter file and home `g_dflash_need` was sized for
+var private g_dflash_need = RdecDrafterNeed()
+
+//! the device need of the drafter file `path` on the discrete home the tier is asked for; the zero record where no discrete
+//! home is asked, the home has no drafter arm, or the file does not load - the attach says why
+def private dflash_plan_need(path : string) : RdecDrafterNeed {
+    let home = gpu_home_()
+    return RdecDrafterNeed() if (!gpu_want_arms_tier() || (home != "vulkan" && home != "cuda") || !key_exists(g_dflash_dev, home))
+    let key = "{home}:{path}"
+    return g_dflash_need if (key == g_dflash_need_key)
+    var dr <- load_dflash_drafter(path, g_dflash_dev[home].lane)
+    var need = RdecDrafterNeed()
+    if (dr.ok) {
+        dflash_ring_layout(dr, true)
+        need = dflash_device_need(dr)
+        to_log(LOG_INFO, "dasLLAMA: the {home} home's plan sets room aside for the block drafter {base_name(path)}: {need.fixed >> 20l} MB of planes and rows, and a region's ring of {need.ring_base >> 20l} MB plus {need.ring_pos * 1000l >> 20l} MB a thousand positions\n")
+    }
+    delete dr
+    g_dflash_need_key = key
+    g_dflash_need = need
+    return need
+}
+
+//! The facade's spelling: what speculates on the models loaded next (`set_rdec_spec_plan`) - the block drafter file `drafter`
+//! where one is named, its device bytes sized off the file for the home asked; else the model's own NextN head (`nextn`),
+//! else nothing
+def set_gpu_resident_speculation_(nextn : bool; drafter : string = "") {
+    if (empty(drafter)) {
+        set_rdec_spec_plan(nextn ? RdecSpec.nextn : RdecSpec.none)
+    } else {
+        set_rdec_spec_plan(RdecSpec.drafter, dflash_plan_need(drafter))
+    }
+}
+
+//! the drafter's arm landed on `home` holding `landed` device bytes: handed to the tier, and said against what the load's plan set aside
+def private dflash_landed(home : string; landed : int64) {
+    set_rdec_drafter_landed(max(landed, 0l))
+    let need = rdec_drafter_need()
+    let planned = (rdec_spec_plan() == RdecSpec.drafter && need.fixed > 0l
+        ? "the load's plan set {need.fixed >> 20l} MB aside for them, and a ring's bytes a region beside"
+        : "the load's plan set none aside (a speculation ask naming the drafter ahead of the load sizes them)")
+    to_log(LOG_INFO, "dasLLAMA {home} dflash: the drafter's planes and rows hold {max(landed, 0l) >> 20l} MB of the card - {planned}\n")
+}
+
 //! Attach the drafter at `path` to `t`; "" = attached, else why not (logged). With a GPU home active the pass is the home's arm
 //! over the home's image, or the attach fails naming why; the CPU arm runs on the CPU home alone
 def attach_dflash_drafter(t : Model; path : string) : string {
@@ -1475,7 +1575,9 @@ def attach_dflash_drafter(t : Model; path : string) : string {
     dflash_ring_layout(g_dflash, dev_home)
     g_dflash_on = true
     g_dflash_hc = t.config.hyper_conn ? t.config.hc_count : 0l
+    g_dflash_routed = t.config.n_expert > 0l
     if (dev_home) {
+        let held0 = moe_gpu_os_memory().usage
         let declined = invoke(g_dflash_dev[home].ready, t, g_dflash)
         if (!empty(declined)) {
             invoke(g_dflash_dev[home].detach)
@@ -1483,15 +1585,17 @@ def attach_dflash_drafter(t : Model; path : string) : string {
             return dflash_refused(path, "the {home} arm declines the drafter: {declined}", true)
         }
         g_dflash_dev_on = true
+        dflash_landed(home, moe_gpu_os_memory().usage - held0)
     }
     g_dflash_home = g_dflash_dev_on ? home : ""
     if (!g_dflash_dev_on && t.planes_trimmed) {   // the CPU pass reads the trunk's classifier rows, which a trimmed lane does not hold
         detach_dflash_drafter()
         return dflash_refused(path, "the drafter's pass is on the CPU and the trunk's image is planes-trimmed: the CPU pass reads classifier planes the image does not hold", true)
     }
+    g_dflash_trunk_cut = dflash_trunk_cut(g_dflash_routed, hc_routed_trunk(t), g_dflash_home, !g_dflash_dev_on || dev_seams().select_conf)
     var layers := g_dflash.target_layers
     register_mtp_block_drafter(MtpBlockSeams(attached = @@dflash_attached, captured = @@dflash_capture, captured_rows = @@dflash_capture_rows,
-        draft = @@dflash_block_draft, land = @@dflash_land, commit = @@dflash_commit, layers <- layers, drafts = dflash_default_drafts(t, g_dflash)))
+        draft = @@dflash_block_draft, land = @@dflash_land, commit = @@dflash_commit, layers <- layers, drafts = dflash_default_drafts(g_dflash_routed, g_dflash, dflash_cut_ends())))
     if (!g_dflash_release_listening) {   //! the listener registry has no unregister: one registration a process
         register_session_release_listener(@@dflash_release)
         g_dflash_release_listening = true
@@ -1506,6 +1610,8 @@ def attach_dflash_drafter(t : Model; path : string) : string {
 def detach_dflash_drafter() {
     return if (!g_dflash_on)
     g_dflash_on = false
+    g_dflash_trunk_cut = 0.0
+    set_rdec_drafter_landed(0l)
     g_dflash_hc = 0l
     g_dflash_land_nd = 0l
     g_dflash_held = false
@@ -1693,14 +1799,13 @@ def private dflash_capture_rows(var s : Session; img : array<float>; rows, pos0 
     q.caps_pos0 = pos0
 }
 
-//! the drafts a round asks for where no depth is set: the block's, under the cap of a selector-less drafter, a routed trunk or
-//! the home's verify tile
-def private dflash_default_drafts(t : Model; dr : DflashDrafter) : int64 {
-    //! a routed trunk drafts the block whole where the seat's device cut drops the rows a round's doubtful drafts would pay for
+//! the drafts a round asks where no depth is set; `cut_ends`: a cut that runs ends the round (one a caller or the environment
+//! set, or the trunk's own on a discrete home). Non-private: the drafter's tests hold it
+[arch(at="../ARCHITECTURE_GPU_MTP_ACCEPT.md#dflash-confidence-cut")]
+def dflash_default_drafts(routed : bool; dr : DflashDrafter; cut_ends : bool) : int64 {
     let tile = dflash_verify_tile()
-    let whole = tile > 0l ? min(dr.nblock - 1l, tile - 1l) : dr.nblock - 1l   //! the block's drafts, the anchor and they one tile of the verify at most
-    let routed = dflash_device_depth() ? whole : DFLASH_ROUTED_DRAFTS
-    let cap = !dr.v2 ? DFLASH_PLAIN_DRAFTS : t.config.n_expert > 0l ? routed : whole
+    let whole = tile > 0l ? min(dr.nblock - 1l, tile - 1l) : dr.nblock - 1l
+    let cap = !dr.v2 ? DFLASH_PLAIN_DRAFTS : (routed && !cut_ends && !dflash_device_depth()) ? DFLASH_ROUTED_DRAFTS : whole
     return min(dr.nblock - 1l, cap)
 }
 

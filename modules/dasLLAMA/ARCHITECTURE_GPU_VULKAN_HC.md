@@ -3,7 +3,8 @@
 Companion to `ARCHITECTURE_GPU_VULKAN.md`; a section is cited by its anchor. This document carries the
 whole-model driver's form for a hyper-connection model (qwen4exp, Qwen3.8-Flash-Next): the wide residual
 and its mixer seams on the device, the n-gram side input, the split token command whose routed
-experts run on the host, and several streams' rows in one command; the hot expert
+experts run on the host, the CUDA home's form of that command as one graph with its device-side wait, and several
+streams' rows in one command; the hot expert
 pool beside the split command is `ARCHITECTURE_GPU_VULKAN_POOL.md#hc-hot-pool`. The heads the chain
 runs between its seams are
 `ARCHITECTURE_GPU_VULKAN_DECODE.md#hybrid-token-command`'s; the residency plan that admits the model is
@@ -45,7 +46,7 @@ scan kernels' `ZSIG` stamps (`dn_step_sig_cls`, `dn_scan_p3_sig_cls`), picked by
 **The routed experts ride the device where the tier runs the chain whole and the card holds them; else they
 serve on the host, and the token command splits at every routed block.** The whole form is a tier's word and a fit
 decision (`resident_hc_whole_plan`): the installed tier says whether its chain selects and sums on the device
-(`install_rdec_hc_whole` - the Vulkan tier's yes; the CUDA home's no, its chain summing on the host), a layer's stacks
+(`install_rdec_hc_whole` - the Vulkan tier's and the CUDA home's yes), a layer's stacks
 must sit in formats the routed block reads (`resident_hc_whole_decline`), and the card must hold them beside the mirror -
 at a context cut down to the pool's floor where it was not asked whole. A host-layers ask keeps the host form
 (`set_gpu_host_layers`), and the load says which form it took and why (`resident_hc_form_say`). In the whole form the
@@ -97,6 +98,24 @@ one `moe_k` line - the layer, the session, the first pick and its weight, and th
 the routed sum (`moe_trace_row`) - from the split command's host segment (`moe_routed_sum_k`) and from the
 CPU forward (`moe_experts_apply`) alike. Over a forced feed, a split-command feed row whose L1 holds
 constant across fed tokens while the CPU chain's moves says the device fed every step the same row.
+
+### On the CUDA home the split token command runs as one graph {#cuda-token-graph}
+
+Under `DASLLAMA_CUDA_TOKEN_GRAPH`, where every host layer's pool keeps a fixed hit chain (`crd_tg_on`), a token's whole
+split command is one captured graph, launched once (`crd_tg_record`, `crd_launch_token`). The device and the host meet
+on two words of page-locked mapped memory, with no launch between: segment `s` marks its cut at 2 s + 1 and its hits'
+end at 2 s + 2 in the device's word, and waits for the host's word to reach the same two values. The host waits for the
+device's word to show a segment's cut, runs the layer's host step (its hit records posted by `cud_rdec_hot_submit`),
+posts the routed sum, and hands the cache its offers once the hits' end is marked, so those copies need no mark on the
+device stream.
+
+### On the CUDA home the token graph waits the host on the device {#cuda-host-wait}
+
+**A device wait is one thread reading a word of a mapped host block until the word reaches a value** (`CuWaitWord`,
+`cud_wait`): the chain waits the host with no launch between, so a token's segments run as one captured graph
+(`#cuda-token-graph`). The word only grows, and the thread reads it through `volatile_load`, so every pass loads it
+again. A wait that runs its pass limit (`CUD_WAIT_PASSES`) short of the value writes the value into an error word, and
+a set error word ends every later wait at once.
 
 ### Several streams' rows in one command {#hc-rows-each}
 

@@ -57,6 +57,7 @@ def ggml_type_bytes(gt : int; n : int64) : int64 {   // nolint:STYLE037 - one ar
     if (gt == GGML_TYPE_MXFP4) return n / 32l * 17l
     if (gt == GGML_TYPE_NVFP4) return n / 64l * 36l
     if (gt == GGML_TYPE_Q2_0) return n / 64l * 18l
+    if (gt == GGML_TYPE_F8_E4M3) return n
     if (gt == GGML_TYPE_Q1_0) return n / 128l * 18l
     if (gt == GGML_TYPE_Q2_K) return n / 256l * 84l
     if (gt == GGML_TYPE_TQ2_0) return n / 256l * 66l
@@ -91,7 +92,7 @@ def kq_disk_bytes(f : KqFmt; n : int64) : int64 => ggml_type_bytes(kq_ggml_type(
 let private GGML_TYPE_NAMES <- {
     GGML_TYPE_F32 => "F32", GGML_TYPE_F16 => "F16", GGML_TYPE_BF16 => "BF16",
     GGML_TYPE_Q4_0 => "Q4_0", GGML_TYPE_Q5_0 => "Q5_0", GGML_TYPE_Q5_1 => "Q5_1", GGML_TYPE_Q8_0 => "Q8_0", GGML_TYPE_MXFP4 => "MXFP4", GGML_TYPE_NVFP4 => "NVFP4",
-    GGML_TYPE_Q2_0 => "Q2_0", GGML_TYPE_Q1_0 => "Q1_0",
+    GGML_TYPE_Q2_0 => "Q2_0", GGML_TYPE_Q1_0 => "Q1_0", GGML_TYPE_F8_E4M3 => "F8_E4M3",
     GGML_TYPE_Q2_K => "Q2_K", GGML_TYPE_Q3_K => "Q3_K", GGML_TYPE_Q4_K => "Q4_K", GGML_TYPE_Q5_K => "Q5_K", GGML_TYPE_Q6_K => "Q6_K",
     GGML_TYPE_IQ2_XXS => "IQ2_XXS", GGML_TYPE_IQ2_XS => "IQ2_XS", GGML_TYPE_IQ2_S => "IQ2_S",
     GGML_TYPE_IQ3_XXS => "IQ3_XXS", GGML_TYPE_IQ3_S => "IQ3_S", GGML_TYPE_IQ4_NL => "IQ4_NL", GGML_TYPE_IQ4_XS => "IQ4_XS",
@@ -819,6 +820,19 @@ def mtp_head_sidecar(path : string) : string {
     return side
 }
 
+//! Whether the GGUF at `path` has a NextN head a load could take or leave out: its own (`<arch>.nextn_predict_layers` above
+//! 0) or a split head found beside it (`mtp_head_found`). True where the header does not read - a source this peek cannot
+//! judge keeps whatever ask it was given - so false says the file is known to carry none.
+def file_has_nextn_head_(path : string) : bool {
+    return true if (!empty(mtp_head_found(path)))
+    var own = 0l
+    let read = gguf_header_read(path) $(m; bytes) {
+        let arch = gguf_str_or(m, bytes, "general.architecture", "")
+        own = gguf_int_or(m, bytes, "{arch}.nextn_predict_layers", 0l)
+    }
+    return !read || own > 0l
+}
+
 //! the split head beside `path`: the override / `DASLLAMA_MTP_HEAD`, else beside the trunk `mtp-<trunk basename>`, then
 //! `mtp-<stem>-Q8_0.gguf` for the quant stem with and without `-UD`, else "". An assistant drafter is never a head - its
 //! weights ride their own lane.
@@ -848,12 +862,24 @@ def private mtp_head_found(path : string) : string {
 def private head_file_or_empty(side : string) : string =>
     fexist(side) && !gguf_is_assistant(side) ? side : ""
 
+//! the n-gram table a conversion wrote as a file of its own, `ple-<trunk basename>` beside the trunk; "" where there is none
+def ple_table_sidecar(path : string) : string {
+    let name = base_name(path)
+    return "" if (name |> starts_with("ple-") || name |> starts_with("mtp-"))
+    let side = path_join(dir_name(path), "ple-{name}")
+    return fexist(side) ? side : ""
+}
+
 //! Expand a model path into its shard list: a GGUF split name ("<prefix>-00001-of-00003.gguf") yields
-//! every sibling (any index normalizes), anything else [path]; a split NextN head rides LAST. A
+//! every sibling (any index normalizes), anything else [path]; a split n-gram table follows, a split NextN head rides LAST. A
 //! missing sibling panics (a partial split must not run), or yields [] with `missing_ok` (presence gates).
 def gguf_shard_paths(path : string; missing_ok : bool = false) : array<string> {
     var res <- gguf_split_paths(path, missing_ok)
     if (!empty(res)) {
+        let ple = ple_table_sidecar(path)
+        if (!empty(ple)) {
+            res |> push(ple)
+        }
         let side = mtp_head_sidecar(path)
         if (!empty(side)) {
             res |> push(side)   // the head is the LAST shard: first-match lookups keep the trunk's tables

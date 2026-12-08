@@ -240,6 +240,7 @@ struct Scheduler {
     turn_close : int = TURN_CLOSE_BY_KIND   //! a finished turn's close: `turn_closes` reads it
     pool : KVPool
     prefix : PrefixCache
+    @pool spare_buffers : array<SessionBuffers>   //! reaped device-home sessions' buffers, a set a stream at most: the next admission sizes inside one
     kv_dtype : KVDtype = KVDtype.automatic       // KV codec for every stream (pool-wide when paged)
     device_kv : bool                        //! admitted sessions are DEVICE-HOME: their K/V lives only in the GPU driver's regions (`set_device_kv`)
     kv_room : KvFixedRoom                   //! the context `kv_fixed` stated, withdrawn when the scheduler is deleted
@@ -831,6 +832,27 @@ def private reap_said(id, close_us, pages_us, delete_us : int64) {
     }
 }
 
+//! the last reaped session's buffers, or an empty set where none waits
+def private spare_buffers_take(var sch : Scheduler) : SessionBuffers {
+    return <- SessionBuffers() if (empty(sch.spare_buffers))
+    var kept <- sch.spare_buffers[length(sch.spare_buffers) - 1]
+    sch.spare_buffers |> pop()
+    return <- kept
+}
+
+//! a device-home session for the next stream, sized inside the last reaped session's buffers where the scheduler holds a set
+def private device_session_in_spare(m : Model; var sch : Scheduler) : Session {
+    var kept <- spare_buffers_take(sch)
+    let t_make = ref_time_ticks()
+    let held = kept.bytes
+    var s <- create_device_session(m, gpu_device_session_dtype(), kept)
+    if (g_env_gpu.gpu_prof) {
+        to_log(LOG_INFO, "device session made in {get_time_usec(t_make) / 1000} ms inside {held >> 20l} MB of a reaped session's buffers\n")
+    }
+    delete kept
+    return <- s
+}
+
 def private reap_finished(m : Model; var sch : Scheduler) {
     var i = 0
     while (i < length(sch.streams)) {
@@ -862,6 +884,10 @@ def private reap_finished(m : Model; var sch : Scheduler) {
                 release_kv_pages(sch.streams[i].session)
             }
             let pages_us = int64(get_time_usec(t_reap))
+            if (sch.streams[i].session.device_kv && long_length(sch.spare_buffers) < sch.max_streams) {
+                var kept <- session_strip_buffers(sch.streams[i].session)
+                sch.spare_buffers |> emplace(kept)
+            }
             delete sch.streams[i]   // erase is a raw memmove — finalize the owned session first
             sch.streams |> erase(i)
             reap_said(reaped_id, close_us, pages_us - close_us, int64(get_time_usec(t_reap)) - pages_us)
@@ -934,14 +960,14 @@ def scheduler_step(m : Model; var sch : Scheduler; var events : array<SchedEvent
                          no_cache = sch.queue[0].no_cache)
         st.think_state = st.think_marks.opened ? 1 : 0
         if (sch.device_kv && st.no_cache) {
-            st.session <- create_device_session(m, gpu_device_session_dtype())
+            st.session <- device_session_in_spare(m, sch)
             if (device_pool_on(m, sch, st.session)) {   // the fresh session takes a region a parked claim may hold: that claim's tails go to the pool first
                 flush_victims(m, sch)
             }
             to_log(LOG_INFO, "[stream {st.id}] device prefix: none asked for, full {length(st.prompt)}-tok prefill, no stops\n")
         } elif (sch.device_kv) {
             let t_attach = prof_ticks()
-            st.session <- create_device_session(m, gpu_device_session_dtype())
+            st.session <- device_session_in_spare(m, sch)
             let hit = device_attach(m, sch, st.session, st.prompt)
             prof_add("sched_device_attach", t_attach)
             let matched = hit.n
@@ -1342,8 +1368,17 @@ def private prefill_one_chunk(m : Model; var sch : Scheduler; var events : array
             sch.prefill_evals ++
         } else {
             let head_end = si >= 0 ? sch.streams[i].spans[si].at : np   //! never past the next media span's start: a stop inside or past a span waits for the span's own eval
-            let quantum = prefill_chunk(m, sch, head_end)
-            let take = chunk_take(sch.streams[i], quantum, quantum, head_end)
+            var quantum = prefill_chunk(m, sch, head_end)
+            var whole = false
+            if (sch.device_kv && quantum >= gpu_device_prefill_window()) {   // a short part that can ride a window's layers goes last, in one call with the window before it: whole windows until then
+                let left = head_end - sch.streams[i].n_prefilled
+                let odd = left % quantum
+                if (left > quantum && odd != 0l && odd <= gpu_device_prefill_ride()) {
+                    whole = left > quantum + odd
+                    quantum = whole ? quantum : left
+                }
+            }
+            let take = whole ? take_within_rows(sch.streams[i], quantum) : chunk_take(sch.streams[i], quantum, quantum, head_end)
             window_stops(sch.streams[i], take)
             sch.chunk |> resize(take)
             for (k in range64(take)) {

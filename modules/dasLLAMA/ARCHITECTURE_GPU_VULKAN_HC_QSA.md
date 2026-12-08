@@ -73,7 +73,7 @@ bias plane added to the scores (`qsa_bias_cls`: 0, or a drop under every score),
 query tiles at a time as window segments (`pf_qsa_cm2_attn`), its running max seeded above the
 drop so a dropped key weighs exactly 0. A device whose window has neither stamp attends dense
 past the dense rows and says so once (`pf_qsa_picked`). The seat serves a 128-wide key over an f16 mirror and declines another key width or mirror at the arm by
-name (`vk_rdec_set_qsa`); an indexer layer's query group is over two heads, which the layer's set asserts.
+name (`vk_rdec_set_qsa`); the CUDA home's indexer seats read a q8_0 and a tq4 mirror beside the f16 one (`install_rdec_qsa_block_codecs`: its pick-list rows and its masked window are stamped a mirror codec), so an indexer model keeps a block-codec K/V there, and on a home that installs none a block-codec cache declines such a model by name; an indexer layer's query group is over two heads, which the layer's set asserts.
 
 The key rows' projections ride the f16 GEMM tile off the lane's halves where it serves (`pf_qsa_gemm`): the KHR tile,
 or the cm2 tile on a device in the cm2 mode; elsewhere the plain projection kernel.

@@ -140,7 +140,7 @@ and a wait between two dispatches each measured under the tile-first order on th
 
 **A whole-attention pass at a head of 512 or 256 on the CUDA home runs the wide tile (`FaMmaCuT`: the `fa_mma_h512` and
 `fa_mma_h256` stamps, f32 and f16 out, the 256 ones plain and gated; `cud_fa_wide`, `DASLLAMA_CUDA_FA_WIDE`), not the KHR arm
-or the cm2 tile.** The KHR arm's workgroup is sixteen query rows and each of its subgroups loads its K and V fragments
+or the cm2 tile.** An indexer layer's gather on this home is the same tile's `GATHER` stamp (`CuFaGatherH256G`, `fa_gather_h256_g_cls`, f32 and f16 out) where the Vulkan home stamps `FaGatherT`: the tile's fragments and registers are this home's, so the pair stays per home (`TWIN_BODY_RULED` in `REVIEW.das` names the two dispatches under this section, where its twin-body check would otherwise want one template). The KHR arm's workgroup is sixteen query rows and each of its subgroups loads its K and V fragments
 straight off the mirror, so a head's keys are read once for every sixteen rows and every fragment is a load the product waits
 on. The wide tile's block is twelve subgroups, a subgroup 128 columns of one head: 48 query rows at head 512 (three 16-row
 groups of four subgroups) and 96 at head 256 (six groups of two), and a step is 32 keys. The step's K rows and V rows land in

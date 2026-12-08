@@ -441,6 +441,7 @@ def private hybrid_q8_rows(t : T?; var r : HybridQ8Rows; var m : Model; form : M
         }
         if (!form.on_gpu && form.alone) {
             deltanet_chunked_prefill_cell(t, m)
+            session_buffers_reuse_cell(t, m)
         }
     }
 }

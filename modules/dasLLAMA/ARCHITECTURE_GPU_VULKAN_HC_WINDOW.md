@@ -3,7 +3,8 @@
 Companion to `ARCHITECTURE_GPU_VULKAN_HC.md`; a section is cited by its anchor. This document carries the
 prompt window's run through the hyper-connection chain - its mixers over the window's rows, the host's routed
 sums between its segments, the n-gram side input's panel form - and the streamed prompt window the host and
-the device meet in, the window's experts streamed a layer at a time.
+the device meet in, the window's experts streamed a layer at a time, and the CUDA home's walk of a long prompt's
+windows layer by layer.
 
 ### The hyper-connection window chain {#hc-window-chain}
 
@@ -83,7 +84,7 @@ over more rows: the sweep count is the prompt's rate (Qwen3.8-Flash-Next on the 
 expert resident: pp3000 368 at a 2048 window against 793 at 4096, one sweep instead of two; pp9000 663
 against 753, three sweeps instead of five), and the knob unset the driver takes the wide window where
 the plan fits with it and the narrow one otherwise (`resident_window_pick`, `PF_ROWS_WIDE` / `PF_ROWS_DEFAULT`),
-since the scratch the window sizes is the plan's third term. At load (`resident_stream_arm`) every host layer's gate, up and down planes gather
+since the scratch the window sizes is the plan's third term. On a hyper-connection model whose routed layers run inside the window's command (`rdec_hc_whole`), the narrow window wins too where the wide one's scratch sends routed layers' experts to the host and the narrow one keeps every one on the device, no host-layers ask standing: a host stage a routed layer costs more than the window's width buys. At load (`resident_stream_arm`) every host layer's gate, up and down planes gather
 into pinned mirrors in device layout - the stream stacks of the expert cache both discrete homes keep
 (`gather_upload_group` with `stream` on, `vk_moe_stream_stack` / `cud_moe_upload_stack`), registered from the last routed layer down so the tier's prefetch
 of the group below a bound one is the next layer's copy; a mirror the pinned budget refuses stops the
@@ -97,3 +98,14 @@ slot; the rows copy into the host's routed sum whole. A window under the pool's 
 the chain's f16 feed does not admit, falls back to the host's sums with a line said once. The pool's
 hits serve first, off their pool slots (`ARCHITECTURE_GPU_VULKAN_POOL.md#pool-window-prefix`); the two slots take the room a pool would (`DASLLAMA_GPU_HEAT=0` frees it on a
 card that holds no more).
+
+### On the CUDA home a long prompt walks its windows layer by layer {#cuda-layers-first}
+
+A call `crd_layers_first` admits under `DASLLAMA_GPU_PF_LAYERS` cuts its windows evenly and walks them a slice of layers
+at a time (`crd_prefill_layers_first`). Each slice ends behind a streamed layer, and the last one ends the stack. Within
+a slice every window runs in turn: its rows fed (on the first slice) or brought back from its parked device block, its
+rope rows sent up, the slice's head feeds normed off the residual the way the tail cut norms them, the slice itself,
+then its residual parked (behind the last layer, the classifier). So a streamed layer's expert stack crosses the bus
+once a call instead of once a window. A call whose parked blocks do not fit the card walks window by window. On the
+hyper-connection chain each window keeps its wide rows in a plane of its own, and a step repoints `pf_hcres` at it
+(`crd_prefill_hc_layers_first`).

@@ -1692,7 +1692,7 @@ def test_gpu_resident_moe_stream_twin_iq(t : T?) {
     delete forms
 }
 
-[test(description = "On Qwen3-30B-A3B-7L Q4_K_M, the seven-block cut of a MoE with no shared expert, the N-row routed block over K-quant stacks fed Q8_K batches two sessions within the wide bar of each alone - the routed bar where the N-column leaves walk rotated - at one window and past the unsplit position, the one-token-off control past it; off the CUDA home the default form feeds the Vulkan census's routed row; on the Metal home's blob twin the census's zoo row and the short prefill window on the gathered expert route within 0.10 of the portable CPU chain's peak, a changed last token outside, and on its served image the batch rail's same-slab verify rows and distinct-session steps within the 2.0 MoE bar of the plain GPU step; each form loads once")]
+[test(description = "On Qwen3-30B-A3B-7L Q4_K_M, the seven-block cut of a MoE with no shared expert, the N-row routed block over K-quant stacks fed Q8_K batches two sessions within the wide bar of each alone - the routed bar where the N-column leaves walk rotated - at one window and past the unsplit position, there the routed bar where the one-row step fuses the routed gate and up, the one-token-off control past it; off the CUDA home the default form feeds the Vulkan census's routed row; on the Metal home's blob twin the census's zoo row and the short prefill window on the gathered expert route within 0.10 of the portable CPU chain's peak, a changed last token outside, and on its served image the batch rail's same-slab verify rows and distinct-session steps within the 2.0 MoE bar of the plain GPU step; each form loads once")]
 def test_regions_batched_steps_q30(t : T?) {
     return if (!family_on(t, "qwen3moe"))
     var h : Held
@@ -1708,7 +1708,7 @@ def test_regions_batched_steps_q30(t : T?) {
         cut_held(h, m, QWEN3MOE_BLOCKS, "qwen3moe")
         let bar = home_ncol_rotates() ? LogitsBar.routed_bar : LogitsBar.wide_bar
         regions_batched_rows(h, m, bar)
-        regions_split_rows(h, m, LogitsBar.wide_bar)
+        regions_split_rows(h, m, home_routed_fuses() ? LogitsBar.routed_bar : LogitsBar.wide_bar)
     }
     if (ran) {
         held_within(t, h, "Qwen3-30B-A3B-7L Q4_K_M, the regions rig: ", false)

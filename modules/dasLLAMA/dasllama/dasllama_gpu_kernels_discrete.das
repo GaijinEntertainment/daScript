@@ -255,6 +255,9 @@ def mx4_word(nib : uint) : uint {
     return (mag & ~m) | (neg & m)
 }
 
+//! the weight block of a region record that names no expert: a stamp under `RSKIP` runs no dot for the region and stores nothing
+let GEMV_REGION_SKIP = 0xFFFFFFFFu
+
 struct GemvArgs {
     n : uint       //! reduction dim
     d : uint       //! output rows per region
@@ -1108,6 +1111,15 @@ class template Blk32GemvT {
 class template Blk32GemvRunT : Blk32GemvT {
     @template_constant NCOL : bool = false
     @template_constant EMB : bool = false   //!< the token-table gather (`emb_shell`) in place of either GEMV shell
+    @template_constant RSKIP : bool = false   //!< the one-row form leaves a region marked `GEMV_REGION_SKIP` alone: a chain of a fixed region count, some of them empty
+
+    def region_live(r : uint) : bool {
+        static_if (RSKIP) {
+            return regions[r * 2u] != GEMV_REGION_SKIP
+        } else {
+            return true
+        }
+    }
 
     //! the per-32 token-table gather: a thread a 32-block of a row, decoded by `blk_words` - element k the lo quad's lane k (k < 16),
     //! else the hi quad's, `d * q + m` (Q5_1) or `d * q` (the codebook formats) under `pa.escale`; row r's token id is `regions[r]`,
@@ -1200,9 +1212,11 @@ class template Blk32GemvRunT : Blk32GemvT {
                 let r = rmajor ? rg / pa.d : rg % pa.nreg
                 let row = rmajor ? rg % pa.d : rg / pa.nreg
                 let nb = pa.n / 32u
-                let total = row_dot(regions[r * 2u] + row * nb, regions[r * 2u + 1u], nb)
-                if (subgroupElect()) {
-                    y[pa.ybase + r * pa.d + row] = total
+                if (region_live(r)) {
+                    let total = row_dot(regions[r * 2u] + row * nb, regions[r * 2u + 1u], nb)
+                    if (subgroupElect()) {
+                        y[pa.ybase + r * pa.d + row] = total
+                    }
                 }
             }
         }
@@ -1217,8 +1231,7 @@ def mx4_sdot(nib, x : uint) : int {
 }
 
 [ |> template_struct_instance]
-class template Mx4GemvGuT : Blk32GemvT {
-    typedef FMT = KqTag_mx4
+class template Blk32GemvGuT : Blk32GemvT {
     @ssbo @binding = 6 regions3 : array<uint>   //! the up stack's (rel_wblock, xblock) pairs per slot
     @ssbo @binding = 7 @role = "weight" gb : array<float>   //! the gate-bias plane ([ne x d] rows a layer), read under `bias_on`
     @ssbo @binding = 8 @role = "weight" ub : array<float>   //! ... and the up-bias plane
@@ -1370,6 +1383,16 @@ class template KqGemvShellT : KqGemvBase {
     @template_constant NCMAX : int = 8   //!< the columns the N-column shell's stamp carries (4 or 8): a narrower stamp holds fewer accumulators, so more of its groups run at once
     @template_constant KROT : bool = false   //!< the alternate N-column walk: lane group g starts its blocks g steps in and wraps, so the groups of a workgroup read different columns at once
     @template_constant SITE_SCALE : bool = false   //!< the plane has a scale `blk_decode` leaves out: a shell multiplies a stored row by `plane_site_scale`
+    @template_constant XB32 : bool = false   //!< the activation's scales are a 32-block's (a Q8_0 feed), a superblock's otherwise: the routed down stack's read of the fused gate-up's hidden rows
+    @template_constant RSKIP : bool = false   //!< the one-row shell leaves a region marked `GEMV_REGION_SKIP` alone: a chain of a fixed region count, some of them empty
+
+    def region_live(r : uint) : bool {
+        static_if (RSKIP) {
+            return regions[r * 2u] != GEMV_REGION_SKIP
+        } else {
+            return true
+        }
+    }
 
     //! fills wl / wh with the lo / hi int8 quads (x's lo / hi words), returns (A_lo, B_lo, A_hi, B_hi): the block adds axs x (A_lo dot_lo + B_lo bsum_lo + A_hi dot_hi + B_hi bsum_hi)
     def override blk_decode(wsb, blk : uint; var wl : uint4&; var wh : uint4&) : float4 => float4(0.0)
@@ -1433,7 +1456,11 @@ class template KqGemvShellT : KqGemvBase {
             let bhi = sdot4(xh.x, KQC_ONES) + sdot4(xh.y, KQC_ONES) + sdot4(xh.z, KQC_ONES) + sdot4(xh.w, KQC_ONES)
             f = mad(terms.w, float(bhi), mad(terms.y, float(blo), f))
         }
-        return axs[xsb] * f
+        static_if (XB32) {
+            return axs[xsb * 8u + blk] * f
+        } else {
+            return axs[xsb] * f
+        }
     }
 
     def override blk_contrib(wsb, blk, xsb : uint) : float {
@@ -1495,10 +1522,10 @@ class template KqGemvShellT : KqGemvBase {
         let lane = gl_SubgroupInvocationID
         let row_lane = lane % lanes_per_row
         let rg = gemv_lane_row(gl_WorkGroupID.x, gl_SubgroupID, lane, lanes_per_row, gl_SubgroupSize, gl_NumSubgroups)
-        let live = rg < pa.nreg * pa.d
         let nreg = max(pa.nreg, 1u)   // the divisor guarded: a dead lane computes it too
         let r = rg % nreg
         let row = rg / nreg
+        let live = rg < pa.nreg * pa.d && region_live(r)
         var acc = 0.0
         if (live) {
             let nsb = pa.n / 256u
@@ -5292,6 +5319,7 @@ class template WgScanT : GkWgScan {
 [ |> template_struct_instance]
 class template TopKRecords : GkTopKRow {
     @template_constant META : bool = true
+    @template_constant RING : bool = false   //!< the token step's select over the cache ring: a slot's weight blocks are its expert's row of `tbl`, and `hpick` tells the host
     @ssbo @binding = 0 logits : array<float>  //! [npos x lstride]
     @ssbo @binding = 1 @template_gate = META meta1 : array<uint>   //! the gate stack's (wblock, xblock) per slot row
     @ssbo @binding = 2 @template_gate = META meta3 : array<uint>
@@ -5300,17 +5328,80 @@ class template TopKRecords : GkTopKRow {
     @ssbo @binding = 5 @role = "weight" ds : array<float>     //! the per-expert down scales (gemma-4), read at dsoff when the push names a row
     @ssbo @binding = 6 @role = "weight" rb : array<float>     //! the router biases ([ne] a layer, gpt-oss), read at rboff under `rbias_on`
     @ssbo @binding = 7 eidx : array<uint>    //! the picks' experts, a slot each: the bias rows the act and the combine read
+    @ssbo @binding = 8 @template_gate = RING tbl : array<uint>     //! [ne x 3] the layer's experts in the cache ring: the gate, up and down weight blocks, `GEMV_REGION_SKIP` where the ring does not hold the expert
+    @ssbo @binding = 9 @template_gate = RING hpick : array<uint>   //! [k x 3] a pick's expert, its weight's bits and whether the ring held it: what the host reads
+    @workgroup @template_gate = RING rlog : float[256]   //! the row's logits, a lane each: the rank pass reads them all
     override DSCALE = true
 
     def override logit_at(p, e : uint) : float => logits[p * pa.lstride + e] + (pa.rbias_on != 0u ? rb[pa.rboff + e] : 0.0)
     def override down_scale(e : uint) : float => ds[pa.dsoff + e]
 
-    //! row `p`: its logits selected, its k slots' records written by thread 0
     def row_picks(p : uint) {
-        let tid = gl_LocalInvocationID.x
-        select_row(p, pa.ne, pa.k, false)
-        if (tid == 0u) {
-            write_picks(p)
+        static_if (RING) {
+            ring_picks(p)
+        } else {
+            let tid = gl_LocalInvocationID.x
+            select_row(p, pa.ne, pa.k, false)
+            if (tid == 0u) {
+                write_picks(p)
+            }
+        }
+    }
+
+    [arch(at="../ARCHITECTURE_GPU_SHARED_ROWS.md#moe-ring-select")]
+    def ring_picks(p : uint) {
+        static_if (RING) {
+            let tid = gl_LocalInvocationID.x
+            let on = tid < pa.ne
+            let lv = on ? logit_at(p, tid) : -3.0e38
+            rlog[tid] = lv
+            if (tid < 64u) {
+                pick[tid] = 0xFFFFFFFFu
+                pickw[tid] = -3.0e38
+            }
+            barrier()
+            var rank = 0u
+            var i = 0u
+            while (i < pa.ne) {
+                let o = rlog[i]
+                rank += (o > lv || (o == lv && i < tid)) ? 1u : 0u
+                i++
+            }
+            if (on && rank < pa.k) {
+                pick[rank] = tid
+                pickw[rank] = lv
+            }
+            barrier()
+            let top = pickw[0]
+            var den = 0.0
+            if (pa.norm == 0u) {
+                wg_sum_into(on ? exp(max(lv - top, -80.0)) : 0.0, 1u, den)
+            }
+            if (tid < pa.k) {
+                if (pa.norm != 0u) {
+                    var j = 0u
+                    while (j < pa.k) {
+                        den += exp(max(pickw[j] - top, -80.0))
+                        j++
+                    }
+                }
+                let s = p * pa.k + tid
+                let ex = min(pick[tid], pa.ne - 1u)   // a NaN row leaves the sentinel: never a wild weight block
+                var wj = exp(max(pickw[tid] - top, -80.0)) / den
+                scale_weight(ex, pa.wscale, wj)
+                let held = tbl[ex * 3u] != GEMV_REGION_SKIP
+                eidx[s] = ex
+                w[s] = held ? wj : 0.0
+                meta1[s * 2u] = tbl[ex * 3u]
+                meta1[s * 2u + 1u] = p * pa.xnb1
+                meta3[s * 2u] = tbl[ex * 3u + 1u]
+                meta3[s * 2u + 1u] = p * pa.xnb1
+                meta2[s * 2u] = tbl[ex * 3u + 2u]
+                meta2[s * 2u + 1u] = s * pa.xnb2
+                hpick[s * 3u] = ex
+                hpick[s * 3u + 1u] = float_bits_to_uint(wj)
+                hpick[s * 3u + 2u] = held ? 1u : 0u
+            }
         }
     }
 
@@ -9427,10 +9518,20 @@ class template HcInjSumT {
 //! `GkHcMix` off the half-float streams of `HcNormFuseT`, a row at the stride `xs`
 [ |> template_struct_instance]
 class template HcMixF16T {
+    @template_constant G16 : bool = false   //!< the up projection arrives as half floats too (`gate16`)
     @ssbo @binding = 0 @role = "read" xf : array<float16>   //! the normed streams, a row of hc x dim at stride `xs`
-    @ssbo @binding = 1 @role = "read" gate : array<float>   //! the up projection [rows x hc x dim]
+    @ssbo @binding = 1 @role = "read" @template_gate = "!G16" gate : array<float>   //! the up projection [rows x hc x dim]
+    @ssbo @binding = 1 @role = "read" @template_gate = G16 gate16 : array<float16>
     @ssbo @binding = 2 @role = "write" xb : array<float>    //! the block input rows [rows x dim]
     @kargs pa : GkHcMixFArgs
+
+    def gate_at(e : uint) : float {
+        static_if (G16) {
+            return float(gate16[e])
+        } else {
+            return gate[e]
+        }
+    }
 
     def hc_mix_f16_body {
         let e = gl_GlobalInvocationID.x
@@ -9440,7 +9541,7 @@ class template HcMixF16T {
             var acc = 0.0
             var c = 0u
             while (c < pa.hc) {
-                acc += float(xf[r * pa.xs + c * pa.dim + i]) * sigmoid_f32(gate[r * pa.hc * pa.dim + c * pa.dim + i])
+                acc += float(xf[r * pa.xs + c * pa.dim + i]) * sigmoid_f32(gate_at(r * pa.hc * pa.dim + c * pa.dim + i))
                 c++
             }
             xb[e] = acc * (1.0 / float(pa.hc))
@@ -9594,9 +9695,10 @@ class template QsaQueryT : GkWgReduce {
 //! scaled; a block the row does not see scores under every seen one - a (row, block) an invocation
 [ |> template_struct_instance]
 class template QsaScoreT {
-    @ssbo @binding = 0 @role = "read" y : array<float>          //! the projected rows: the roped query heads
+    @template_constant DOTS : bool = false   //!< the heads' dot products arrive computed, a matrix tile's rows [rows x nh x cap] in `y`: the body rectifies, sums and scales them
+    @ssbo @binding = 0 @role = "read" y : array<float>          //! the projected rows: the roped query heads; under `DOTS` the heads' products
     @ssbo @binding = 1 @role = "read" tok : array<uint>         //! the token block as words
-    @ssbo @binding = 2 @role = "read" pool : array<float16>     //! the pooled-key rows
+    @ssbo @binding = 2 @role = "read" @template_gate = "!DOTS" pool : array<float16>     //! the pooled-key rows
     @ssbo @binding = 3 @role = "write" score : array<float>     //! the scores [rows x cap]
     @kargs pa : GkQsaArgs
 
@@ -9609,18 +9711,26 @@ class template QsaScoreT {
             var s = -1.0
             if (b < (pos + 1u) / pa.ratio) {
                 s = 0.0
-                let qb = (pa.row0 + row) * pa.prow + pa.hs
-                let kb = pa.pbase + (pa.treg != 0u ? tok[row * QSA_TOK_WORDS + 3u] / pa.mir_units : 0u) * pa.pstride + b * pa.hs
-                var hh = 0u
-                while (hh < pa.nh) {
-                    var acc = 0.0
-                    var d = 0u
-                    while (d < pa.hs) {
-                        acc = mad(y[qb + hh * pa.hs + d], float(pool[kb + d]), acc)
-                        d++
+                static_if (DOTS) {
+                    var hd = 0u
+                    while (hd < pa.nh) {
+                        s += max(y[(row * pa.nh + hd) * pa.cap + b], 0.0)
+                        hd++
                     }
-                    s += max(acc, 0.0)
-                    hh++
+                } else {
+                    let qb = (pa.row0 + row) * pa.prow + pa.hs
+                    let kb = pa.pbase + (pa.treg != 0u ? tok[row * QSA_TOK_WORDS + 3u] / pa.mir_units : 0u) * pa.pstride + b * pa.hs
+                    var hh = 0u
+                    while (hh < pa.nh) {
+                        var acc = 0.0
+                        var d = 0u
+                        while (d < pa.hs) {
+                            acc = mad(y[qb + hh * pa.hs + d], float(pool[kb + d]), acc)
+                            d++
+                        }
+                        s += max(acc, 0.0)
+                        hh++
+                    }
                 }
                 s = s * pa.wscale
             }

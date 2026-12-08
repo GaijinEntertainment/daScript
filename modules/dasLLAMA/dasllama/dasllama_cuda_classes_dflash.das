@@ -17,6 +17,7 @@ require dasllama/dasllama_gpu_kernels_common public
 require dasllama/dasllama_gpu_kernels_discrete public
 require daslib/templates
 require daslib/typemacro_boost
+require daslib/math_bits   // float_bits_to_uint: the walk's confidences land as a float's bits
 require math
 
 //! the block drafter's dynamic two-tap convolution (`GkDflashConv`)
@@ -67,6 +68,8 @@ class CuDflashTopkSlices : GkDflashTopk {
 //! the selector's greedy walk over the draft rows' top-k (`GkDflashWalk`), one workgroup
 [cuda_dispatch(name = "dflash_walk_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
 class CuDflashWalk : GkDflashWalk {
+    override CONF = true
+
     [cuda_kernel(local_size_x = 256, name = "dflash_walk_cls_cuda")]
     def run {
         walk_body()

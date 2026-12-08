@@ -291,7 +291,7 @@ def private pf_dn_window_cut : int64 {
 [arch(at="../ARCHITECTURE_GPU_VULKAN_WINDOW.md#vk-prefill-dn-block")]
 def private pf_window_len(npos, w0, keys0 : int64) : int64 {
     let taps = max(g_rd.dn_dconv - 1l, 0l)
-    var wlen = min(pf_window_cap(keys0), npos - w0)
+    var wlen = rdec_pf_window_take(npos - w0, pf_window_cap(keys0), g_env_gpu.gpu_pf_odd_first)
     if (g_rd.hybrid) {
         wlen = min(wlen, pf_dn_window_cut())
     }
@@ -2889,7 +2889,7 @@ def private pf_qsa_key_rows(raw : VkCommandBuffer; var h : VkHaz; L : RLayer; wl
 [arch(at="../ARCHITECTURE_GPU_VULKAN_HC_QSA.md#hc-qsa"), arch(at="../ARCHITECTURE_GPU_VULKAN.md#vk-prefill-window-chain")]
 def private pf_qsa_keys(raw : VkCommandBuffer; var h : VkHaz; L : RLayer; wlen, pos0w : int64) {
     var pa = rd_qsa_args(L, wlen, false, pos0w)
-    let cap = min(g_rd.qsa_cap, rd_qsa_cap(pos0w + wlen, g_rd.qsa_ratio))   // the blocks the window's last row sees bound a row's scores and mask, not the context's
+    let cap = min(g_rd.qsa_cap, qsa_score_cap(pos0w + wlen, g_rd.qsa_ratio))   // the blocks the window's last row sees bound a row's scores and mask, not the context's
     g_rd.pf_qsa_wcap = cap
     pf_qsa_key_rows(raw, h, L, wlen, pos0w, !g_rd.pf_hc_upmix)
     let first_pick = (g_rd.qsa_keep + 1l) * g_rd.qsa_ratio - 1l

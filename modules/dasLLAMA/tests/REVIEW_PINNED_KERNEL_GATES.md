@@ -103,7 +103,7 @@ them; a whole run is as `../REVIEW_GPU_KERNEL_CLASSES.md` defines it. The pinned
 - `test_vulkan_kernels_gemm.das`'s `test_vkd_f32_khr_batch` cell must hold the staged KHR tile over f32 rows against
   the CPU oracle with each weight rounded to f16, whole and in two k chunks through the reduce.
 - `test_vulkan_kernels.das`'s `test_vkd_kq_gemv_k4_gu` cell must hold the fused gate + up + act + requant on Q4_K,
-  IQ4_XS, iq3s4 and IQ2_S against the three-kernel path byte for byte and the CPU chain.
+  Q5_K, Q6_K, IQ4_XS, iq3s4, IQ2_S and NVFP4 (nv4) against the three-kernel path byte for byte and the CPU chain.
 - `test_vulkan_kernels.das`'s `test_vkd_q51_gemv`, `test_vkd_iq4nl32_gemv`, `test_vkd_q4032_gemv`,
   `test_vkd_q5032_gemv`, `test_vkd_q20_gemv`, `test_vkd_q10_gemv` and `test_vkd_mx4_gemv` cells must hold the format's GEMV against its scalar dot, and its
   summed twin (`per32_sum_rows_cell`) over one, two and four token rows - every row its slots' dots under their

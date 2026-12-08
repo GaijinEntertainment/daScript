@@ -111,7 +111,7 @@ struct ServerArgs {
     @clarg_doc = "Audio mmproj (a whisper-class tower: Qwen2-Audio, Qwen2.5-Omni, Ultravox, Voxtral; or gemma4a) for the default model — enables input_audio parts on /v1/chat/completions. An --image-mmproj that carries an audio tower arms it with no second flag"
     audio_mmproj : string
 
-    @clarg_doc = "DFlash / DFlash2 block drafter for the default model - its GGUF, or its checkpoint folder (config.json beside model.safetensors): the model speculates through it (the drafter proposes a block of tokens, the model's own verify accepts a run of them) at any stream count, on the Metal home. Unset, a model loaded from a checkpoint folder takes the `dflash2` folder inside it; `none` turns that off. A [[models]] entry names its own with `drafter`. One block drafter serves a process."
+    @clarg_doc = "DFlash / DFlash2 block drafter for the default model - its GGUF, or its checkpoint folder (config.json beside model.safetensors): the model speculates through it (the drafter proposes a block of tokens, the model's own verify accepts a run of them) at any stream count, on the Metal home. The drafter is its own ask: it attaches whatever --mtp says, and a model that names one loads with no NextN head, since nothing drafts through the head beside a drafter. Unset, a model loaded from a checkpoint folder takes the `dflash2` folder inside it; `none` turns that off. A [[models]] entry names its own with `drafter`. One block drafter serves a process."
     drafter : string
 
     @clarg_doc = "Long-lived asynchronous ASR worker threads (default 1; 2 permits two parallel transcriptions; with several ASR models, the first one's)"
@@ -169,7 +169,7 @@ struct ServerArgs {
     @clarg_doc = "A Metal-served slot sizes every stream's device K/V once, at the context it serves, when the slot starts (default on). --kv-fixed=false lets a stream's device K/V grow with its conversation, rebuilt each time it is outgrown"
     kv_fixed : bool
 
-    @clarg_doc = "MTP/NextN self-speculative decode. Unset: off, except a slot that runs one stream (--streams 1) on a GPU the model's catalog row lists under serve_mtp (performance/model_specs.das: the platforms, metal or vulkan, where its self-speculation measured a win) - Metal, or the whole model resident on a Vulkan device; off at several streams, on the CPU, on a model the device serves in part, or on a model with no catalog row; a MoE whose routed experts the resident driver sums on the host arms too, and a NextN round on a Vulkan or CUDA home drafts three; a drafting Vulkan slot keeps its streams' caches on the card where the driver runs the draft head, its verify and a rejected round's rollback on the device, and is refused at the load naming it where any of them stays on the host; true/false sets it outright; false (mtp = false on a [[models]] entry) also loads the model with no NextN head, so a head the home cannot serve never fails a slot that does not speculate. Needs a model with an in-file NextN head (the -MTP- GGUFs), a split NextN head beside the model file or named by its catalog row's serve_drafter (mtp-<file>, else mtp-<stem>-Q8_0.gguf, <stem> the file name before its quant token, an unsloth -UD tag dropped; loaded as the trunk's last shard), or an assistant drafter GGUF beside it (gemma-4: the same mtp-<stem>-Q8_0.gguf names), which the load attaches on Metal or on the Vulkan resident driver and which drafts at the box's runtime.mtp_depth_assistant depth on Metal and three a round on a Vulkan or CUDA home - any other model serves plain with a log line. A sampled or penalized request draws each verify row with its own sampler, keeping its distribution at a lower acceptance rate. A constrained reply (response_format, a forced tool_choice) decodes plain."
+    @clarg_doc = "MTP/NextN self-speculative decode. Unset: off, except a slot that runs one stream (--streams 1) on a GPU the model's catalog row lists under serve_mtp (performance/model_specs.das: the platforms, metal or vulkan, where its self-speculation measured a win) - Metal, or the whole model resident on a Vulkan device; off at several streams, on the CPU, on a model the device serves in part, or on a model with no catalog row; a MoE whose routed experts the resident driver sums on the host arms too, and a NextN round on a Vulkan or CUDA home drafts three; a drafting Vulkan slot keeps its streams' caches on the card where the driver runs the draft head, its verify and a rejected round's rollback on the device, and is refused at the load naming it where any of them stays on the host; true/false sets it outright; false (mtp = false on a [[models]] entry) also loads the model with no NextN head, so a head the home cannot serve never fails a slot that does not speculate; it says nothing of a block drafter (--drafter), which attaches under either value. Needs a model with an in-file NextN head (the -MTP- GGUFs), a split NextN head beside the model file or named by its catalog row's serve_drafter (mtp-<file>, else mtp-<stem>-Q8_0.gguf, <stem> the file name before its quant token, an unsloth -UD tag dropped; loaded as the trunk's last shard), or an assistant drafter GGUF beside it (gemma-4: the same mtp-<stem>-Q8_0.gguf names), which the load attaches on Metal or on the Vulkan resident driver and which drafts at the box's runtime.mtp_depth_assistant depth on Metal and three a round on a Vulkan or CUDA home - any other model serves plain with a log line. A sampled or penalized request draws each verify row with its own sampler, keeping its distribution at a lower acceptance rate. A constrained reply (response_format, a forced tool_choice) decodes plain."
     mtp : bool
 
     @clarg_name = "mtp-calls-only"
@@ -181,7 +181,7 @@ struct ServerArgs {
     mtp_accept : string = ""
 
     @clarg_name = "draft-confidence"
-    @clarg_doc = "The block drafter's confidence cut, process-wide (--drafter, DFlash2): a greedy round keeps its drafts while the running product of their selector probabilities stays at or above this, and its verify runs one row a kept draft; 0 (default) takes DASLLAMA_DFLASH_CONFIDENCE, else the trunk's own default (0.5 over a hyper-connection trunk of routed experts, none elsewhere); a negative value keeps every draft."
+    @clarg_doc = "The block drafter's confidence cut, process-wide (--drafter, DFlash2): a greedy round keeps its drafts while the running product of their selector probabilities stays at or above this, and its verify runs one row a kept draft; 0 (default) takes DASLLAMA_DFLASH_CONFIDENCE, else the trunk's own default (0.25 over any routed trunk where the drafter's seat applies the cut on the device, the Metal home's; else 0.5 over routed experts - a hyper-connection trunk on any home, any routed trunk on a Vulkan or CUDA home - and none elsewhere); a negative value keeps every draft."
     draft_confidence : float = 0.0
 
     @clarg_name = "mtp-depth"
@@ -190,6 +190,10 @@ struct ServerArgs {
 
     @clarg_doc = "RoPE scaling override for the load: yarn | linear | none (default: the model file's own rope.scaling keys; none drops them, a file's per-pair factor tensors stay). The Qwen families publish the YaRN recipe and enable it as a setting, for long conversations only: --rope-scaling yarn --rope-scale 4; no other vendor validates it, and a non-Qwen file logs a warning. The override is baked into the prepared image under its own lane (model.gguf.metal-yarn4.dlim). Per-model in a [[models]] roster: rope_scaling"
     rope_scaling : string
+
+    @clarg_name = "ngram-table"
+    @clarg_doc = "Where a hyper-connection model's n-gram table sits for the CUDA home's gather (the one home that reads it; the others gather on the host): host (the host gathers each row and sends it) | card (the table's bytes on the card, which hashes and gathers) | pinned (page-locked host memory the card reads) | auto (the card where the table fits with room to spare, else pinned). Unset: host, unless the engine's DASLLAMA_CUDA_NGRAM names another"
+    ngram_table : string
 
     @clarg_doc = "RoPE scaling factor for the override (default: the file's; yarn needs one)"
     rope_scale : float
@@ -334,7 +338,7 @@ var private g_cfg_authoritative = false
 let CONFIG_KEYS = fixed_array("model", "port", "host", "quant", "kv_dtype", "metal", "gpu",
     "gpu_stream", "gpu_vram_mb", "asr", "mmproj", "image_mmproj", "audio_mmproj", "drafter", "asr_workers", "tts", "tts_lane", "tts_voices_dir",
     "translate", "ctx", "max_tokens", "streams", "threads", "team_dispatch", "affinity", "chunk", "chunk_idle", "page_rows",
-    "prefix", "prefix_states", "prefix_state_mb", "flat", "prewarm", "turn_close", "kv_fixed", "mtp", "mtp_calls_only", "mtp_accept", "draft_confidence", "mtp_depth", "rope_scaling", "rope_scale", "yarn_orig_ctx", "lcpp_bin", "models_dir", "models")
+    "prefix", "prefix_states", "prefix_state_mb", "flat", "prewarm", "turn_close", "kv_fixed", "mtp", "mtp_calls_only", "mtp_accept", "draft_confidence", "mtp_depth", "rope_scaling", "rope_scale", "yarn_orig_ctx", "ngram_table", "lcpp_bin", "models_dir", "models")
 
 //! a policy that is on unless the command line or the config file set it: `value` where either named `key`, else on
 def private default_on(key : string; value : bool) : bool => cfg_sourced(key) ? value : true
@@ -632,6 +636,9 @@ def mark_cli_sources(cfg : ServerArgs) {   // nolint:STYLE037,STYLE038 — one f
     if (!empty(cfg.rope_scaling)) {
         g_cfg_sources["rope_scaling"] = "cli"
     }
+    if (!empty(cfg.ngram_table)) {
+        g_cfg_sources["ngram_table"] = "cli"
+    }
     if (cfg.rope_scale > 0.0) {
         g_cfg_sources["rope_scale"] = "cli"
     }
@@ -686,6 +693,7 @@ def private apply_session_keys(root : JsonValue?; var cfg : ServerArgs; auth : b
     cfg_from_toml(root, "draft_confidence", cfg.draft_confidence, auth)
     cfg_from_toml(root, "mtp_depth", cfg.mtp_depth, auth)
     cfg_from_toml(root, "rope_scaling", cfg.rope_scaling, auth)
+    cfg_from_toml(root, "ngram_table", cfg.ngram_table, auth)
     cfg_from_toml(root, "rope_scale", cfg.rope_scale, auth)
     cfg_from_toml(root, "yarn_orig_ctx", cfg.yarn_orig_ctx, auth)
 }
@@ -1065,6 +1073,7 @@ def build_config_surface(cfg : ServerArgs; save_path : string) : string {
         draft_confidence = double(cfg.draft_confidence),
         mtp_depth = cfg.mtp_depth,
         rope_scaling = cfg.rope_scaling,
+        ngram_table = empty(cfg.ngram_table) ? "host" : cfg.ngram_table,
         rope_scale = double(cfg.rope_scale),
         yarn_orig_ctx = cfg.yarn_orig_ctx,
         lcpp_bin = cfg.lcpp_bin,
@@ -1373,6 +1382,18 @@ def init() {   // nolint:STYLE037,STYLE038 — boot sequence: the knobs are orde
         }
         set_runtime_load_policy(slot_want, ctx)
         let env_rope = rope_scaling_override()   //! the env-seeded override every slot starts from; the flat keys, then the entry's, replace fields on top
+        if (!empty(g_cfg.mtp_accept)) {
+            set_mtp_accept(to_enum(type<MtpAccept>, g_cfg.mtp_accept))   // an unknown name panics naming the enum's members
+        }
+        if (g_cfg.mtp_depth > 0) {
+            set_mtp_depth(int64(g_cfg.mtp_depth))
+        }
+        if (g_cfg.draft_confidence != 0.0) {
+            set_block_drafter_confidence(g_cfg.draft_confidence)
+        }
+        if (!empty(g_cfg.ngram_table) && !set_ngram_table(g_cfg.ngram_table)) {
+            panic("dasllama-server: ngram_table = \"{g_cfg.ngram_table}\" names no home of the n-gram table - host, card, pinned or auto")
+        }
         for (i in range(length(g_models))) {
             var ent & = unsafe(g_models[i])
             if (empty(ent.name)) {
@@ -1386,30 +1407,21 @@ def init() {   // nolint:STYLE037,STYLE038 — boot sequence: the knobs are orde
                 continue
             }
             let slot_drafter = boot_slot_drafter(ent, i == def_idx, g_cfg.drafter)
+            let slot_mtp = ent.mtp >= 0 ? ent.mtp : mtp_setting(cfg_sourced("mtp"), g_cfg.mtp)
             if (gpu_is_discrete(gpu)) {
                 if (ent.backend != "cpu") {
                     gpu_slot_load_begin()
                 }
                 set_gpu_tier_want(ent.backend != "cpu" ? slot_want : GpuTierWant())   // zero want: loads CPU-only
                 gpu_residency_ask(ent.streams > 0 ? int64(ent.streams) : streams, ectx, pick_kv_dtype(empty(ent.kv_dtype) ? g_cfg.kv_dtype : ent.kv_dtype),
-                                  !empty(slot_drafter))
+                                  slot_takes_head(slot_mtp, slot_drafter), slot_drafter)
             }
             print("loading {ent.path} ...\n")
-            if (!empty(g_cfg.mtp_accept)) {
-                set_mtp_accept(to_enum(type<MtpAccept>, g_cfg.mtp_accept))   // an unknown name panics naming the enum's members
-            }
-            if (g_cfg.mtp_depth > 0) {
-                set_mtp_depth(int64(g_cfg.mtp_depth))
-            }
-            if (g_cfg.draft_confidence != 0.0) {
-                set_block_drafter_confidence(g_cfg.draft_confidence)
-            }
             set_rope_scaling_override(env_rope)
             apply_rope_scaling(g_cfg.rope_scaling, g_cfg.rope_scale, int64(g_cfg.yarn_orig_ctx))
             apply_rope_scaling(ent.rope_scaling, ent.rope_scale, int64(ent.yarn_orig_ctx))
             let head_pinned = pin_catalog_head(ent.path)
-            let slot_mtp = ent.mtp >= 0 ? ent.mtp : mtp_setting(cfg_sourced("mtp"), g_cfg.mtp)
-            var m <- slot_load_model(ent.path, pick_quant(!empty(ent.quant) ? ent.quant : g_cfg.quant), ent.backend, slot_mtp != 0)
+            var m <- slot_load_model(ent.path, pick_quant(!empty(ent.quant) ? ent.quant : g_cfg.quant), ent.backend, slot_takes_head(slot_mtp, slot_drafter))
             if (head_pinned) {
                 unpin_catalog_head()   // the pin named this slot's head; the next slot resolves its own
             }

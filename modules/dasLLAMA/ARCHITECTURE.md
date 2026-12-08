@@ -155,7 +155,7 @@ Each companion's sections are anchored by topic; a citation spells `<doc>.md#<an
   load waves (`ARCHITECTURE_GPU_SHARED_GEMM.md#ncol-load-waves`) and rotated walk, and the routed gate-up fusion.
 - `ARCHITECTURE_GPU_SHARED_ROWS.md` - the row kernels of the token step and the routed block more than one home
   stamps: the Q8 requant byte store, the residual step's two forms, the batched step's rows through the token block,
-  the token-table gather, the routed combine and its gemma-4 form, the select's depth, the routed weights' scales and
+  the token-table gather, the routed combine and its gemma-4 form, the select's depth and its form over the cache ring, the routed weights' scales and
   the f16 activation's row base.
 - `ARCHITECTURE_GPU_VULKAN.md` - the Vulkan resident driver's prefill chain - the
   prefill window chain, a per-32 plane's window GEMM, the decode GEMV family's grid codebook buffer,
@@ -210,7 +210,7 @@ Each companion's sections are anchored by topic; a citation spells `<doc>.md#<an
   a layer whose stacks live on the host, the per-expert chain its GPU head runs - an expert a
   transfer submit and a compute submit waiting its own copy - the pinned stacks in the device
   layout the host reads through row-major kernels, the streamed slot as a ring of experts, and
-  the expert cache whose misses read off the lane on demand.
+  the expert cache whose misses read off the lane on demand; its companion `ARCHITECTURE_GPU_CUDA_RING.md` carries the CUDA home's batches landed ahead of a window and the claim of a bundle the host takes back.
 
 - `ARCHITECTURE_GPU_VULKAN_MOE.md` - the resident driver's routed block in its two eras - the MoE
   block of the prefill window with its Q8-fed chain, and the whole-model driver's MoE token

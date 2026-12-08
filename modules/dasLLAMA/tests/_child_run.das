@@ -31,6 +31,10 @@ def run_child(cmd : string; var output : string&) : int => run_child_within(cmd,
 //! a verb of the test child's wall in seconds: under the wall of the test that spawns it
 let CHILD_VERB_SECONDS = 25.0
 
+//! the threads a child compiles its test program on (dastest's --compile-threads): the program is the engine whole, minutes on
+//! one thread wherever an engine module changed; the children run one at a time, so the threads are the run's own
+let CHILD_COMPILE_THREADS = 4
+
 //! `run_child` for a verb of the test child (`child_verb_cmd`): killed, with everything it spawned, past `CHILD_VERB_SECONDS`
 def run_verb_child(cmd : string; var output : string&) : int => run_child_within(cmd, CHILD_VERB_SECONDS, output)
 
@@ -226,10 +230,11 @@ def child_exe_ensure() : string {
     var exe = ChildBuild()
     var parse = ChildBuild()
     let noenv : array<string>
-    var inscope exe_argv <- daslang_argv(das_exe(), ["-dasroot", root, "-exe", "-output", path,
-        "{root}/{CHILD_ROOT}", "--", "--jit-split-modules=-1"])
-    var inscope parse_argv <- daslang_argv(das_exe(), ["-dasroot", root, "-module-cache", cache,
-        "-compile-only", entries])
+    let threads = "{CHILD_COMPILE_THREADS}"
+    var inscope exe_argv <- daslang_argv(das_exe(), ["-dasroot", root, "-compile-threads", threads, "-exe",
+        "-output", path, "{root}/{CHILD_ROOT}", "--", "--jit-split-modules=-1"])
+    var inscope parse_argv <- daslang_argv(das_exe(), ["-dasroot", root, "-compile-threads", threads,
+        "-module-cache", cache, "-compile-only", entries])
     unsafe {
         exe.proc = spawn_process(exe_argv, "", noenv)
         parse.proc = spawn_process(parse_argv, "", noenv)

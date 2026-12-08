@@ -342,7 +342,7 @@ no default stands in for it. An argument no flag claims - a flag and its value p
    * - ``--drafter``
      -
      - ---
-     - DFlash / DFlash2 block drafter for the default model --- its GGUF, or its checkpoint folder, ``config.json`` beside ``model.safetensors`` (``drafter = "<path>"`` on a ``[[models]]`` entry names that model's). Unset, a model loaded from a checkpoint folder takes the ``dflash2`` folder inside it; ``none`` turns that off. The model speculates through it --- the drafter proposes a block of tokens, the model's own verify accepts a run of them, so the reply is the model's own --- at any stream count on the Metal home; a tick of more streams than a joint round pays for decodes as one plain batched step. One block drafter serves a process: the first slot that names one keeps it. A file that is not there is dropped at boot and a drafter the model refuses leaves the slot decoding plain, each logged; a model loaded at run time (``/v1/models/load``) takes none. ``mtp = false`` on the slot, or ``--mtp false``, leaves it off
+     - DFlash / DFlash2 block drafter for the default model --- its GGUF, or its checkpoint folder, ``config.json`` beside ``model.safetensors`` (``drafter = "<path>"`` on a ``[[models]]`` entry names that model's). Unset, a model loaded from a checkpoint folder takes the ``dflash2`` folder inside it; ``none`` turns that off. The model speculates through it --- the drafter proposes a block of tokens, the model's own verify accepts a run of them, so the reply is the model's own --- at any stream count on the Metal home; a tick of more streams than a joint round pays for decodes as one plain batched step. One block drafter serves a process: the first slot that names one keeps it. A file that is not there is dropped at boot and a drafter the model refuses leaves the slot decoding plain, each logged; a model loaded at run time (``/v1/models/load``) takes none. The drafter is its own ask: it attaches whatever ``mtp`` on the slot or ``--mtp`` says, and a slot that names one loads with no NextN head
    * - ``--mtp``
      -
      - *off*
@@ -358,7 +358,11 @@ no default stands in for it. An argument no flag claims - a flag and its value p
    * - ``--draft-confidence``
      -
      - *0*
-     - The block drafter's confidence cut, process-wide (``--drafter``, DFlash2; config key ``draft_confidence``): a greedy round keeps its drafts while the running product of their selector probabilities stays at or above this, and its verify runs one row a kept draft; 0 takes ``DASLLAMA_DFLASH_CONFIDENCE``, else the trunk's own default (0.5 over a hyper-connection trunk of routed experts, none elsewhere); a negative value keeps every draft.
+     - The block drafter's confidence cut, process-wide (``--drafter``, DFlash2; config key ``draft_confidence``): a greedy round keeps its drafts while the running product of their selector probabilities stays at or above this, and its verify runs one row a kept draft; 0 takes ``DASLLAMA_DFLASH_CONFIDENCE``, else the trunk's own default (0.25 over any routed trunk where the drafter's seat applies the cut on the device, the Metal home's; else 0.5 over routed experts --- a hyper-connection trunk on any home, any routed trunk on a Vulkan or CUDA home --- and none elsewhere); a negative value keeps every draft.
+   * - ``--ngram-table``
+     -
+     - ``host``
+     - Where a hyper-connection model's n-gram table sits for the CUDA home's gather (config key ``ngram_table``; the one home that reads it, the others gather on the host). Unset, it is ``host`` unless the engine's ``DASLLAMA_CUDA_NGRAM`` names another home, and ``/config`` shows the key's own value: ``host`` (the host gathers each row and sends it), ``card`` (the table's bytes on the card, which hashes and gathers), ``pinned`` (page-locked host memory the card reads) or ``auto`` (the card where the table fits with room to spare, else pinned).
    * - ``--mtp-depth``
      -
      - *0*

@@ -2156,7 +2156,9 @@ def private detect_site_scales(var t : Model; m : GGUFMeta; bytes : array<uint8>
     }
     refuse_site_scale(m, "token_embd.weight")
     refuse_site_scale(m, "output.weight")
-    refuse_site_scale(m, "per_layer_token_embd.weight")
+    if (gguf_find_tensor(m, "per_layer_token_embd.weight") < 0 || gguf_tensor_type(m, "per_layer_token_embd.weight") != GGML_TYPE_F8_E4M3) {
+        refuse_site_scale(m, "per_layer_token_embd.weight")
+    }
     if (!empty(t.site_scale)) {
         to_log(LOG_INFO, "dasLLAMA load: {length(t.site_scale)} planes carry a site scale (NVFP4's per-tensor scale) - the matmul epilogues apply it\n")
     }
@@ -3570,9 +3572,17 @@ def private load_gguf_parsed(var t : Model; m : GGUFMeta; bytes : array<uint8> |
             }
             t.ngram_type = m.tensors[ti].ggml_type
             let sharded = t.ngram_type == GGML_TYPE_NGRAM_A4G32
-            if (t.ngram_type != GGML_TYPE_IQ4_NL && t.ngram_type != GGML_TYPE_Q8_0 && t.ngram_type != GGML_TYPE_F16
+            if (t.ngram_type != GGML_TYPE_IQ4_NL && t.ngram_type != GGML_TYPE_Q8_0 && t.ngram_type != GGML_TYPE_F8_E4M3 && t.ngram_type != GGML_TYPE_F16
                     && t.ngram_type != GGML_TYPE_BF16 && t.ngram_type != GGML_TYPE_F32 && !sharded) {
-                panic("dasLLAMA: per_layer_token_embd.weight type {t.ngram_type} has no row decoder (IQ4_NL / Q8_0 / F16 / BF16 / F32 / the affine row shards)")
+                panic("dasLLAMA: per_layer_token_embd.weight type {t.ngram_type} has no row decoder (IQ4_NL / Q8_0 / F8_E4M3 / F16 / BF16 / F32 / the affine row shards)")
+            }
+            t.ngram_scale = 1.0
+            if (t.ngram_type == GGML_TYPE_F8_E4M3 && gguf_find_tensor(m, gguf_scale_name("per_layer_token_embd.weight")) >= 0) {
+                var sv : array<float>
+                sv |> resize(1)
+                gguf_read_tensor_f32(m, bytes, gguf_scale_name("per_layer_token_embd.weight"), sv, 0l, 1l, 0l)
+                t.ngram_scale = sv[0]
+                delete sv
             }
             if ((t.ngram_type == GGML_TYPE_IQ4_NL || t.ngram_type == GGML_TYPE_Q8_0 || sharded) && hd % 32l != 0l) {   //! a block-typed row decodes in whole blocks of 32
                 panic("dasLLAMA: per_layer_token_embd.weight rows of {hd} are not whole blocks of 32 for type {t.ngram_type}")
@@ -3770,12 +3780,9 @@ def discrete_home_asked() : bool => moe_gpu_tier_installed() && gpu_want_auto()
 //! E-series projection and the router rows are then minted in that home's f16 form (`ple16blob`, `router16blob`)
 def discrete_lane_mints() : bool => discrete_home_mints(QuantMode.q8) && moe_gpu_bake_tag() != ""
 
-//! the load builds the Vulkan home's model: its indexer projection rows read as halves (`qsa16blob`), the device's one projection plane
-def vulkan_lane_mints() : bool => discrete_lane_mints() && !gpu_want_cuda()
-
-//! the load reads the indexer's projection rows as halves (`qsa16blob`): the Vulkan home's model and the Metal blob, the two
-//! homes whose indexer kernels read that one plane
-def qsa_halves_mint() : bool => vulkan_lane_mints() || g_stream_want_blob
+//! the load reads the indexer's projection rows as halves (`qsa16blob`): a discrete home's model and the Metal blob, the homes
+//! whose indexer kernels read that one plane
+def qsa_halves_mint() : bool => discrete_lane_mints() || g_stream_want_blob
 
 //! the indexer layers below layer `l`: an indexer layer's slot, and at the layer count the slots a model holds
 def private qsa_slot_below(t : Model; l : int64) : int64 {

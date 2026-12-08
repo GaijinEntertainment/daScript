@@ -95,7 +95,7 @@ anything attached later asks the card for memory: a block drafter attached to a 
 own check and keeps its pass on the CPU. `cud_dev_zeroed` counts the allocations the card refused
 (`cud_dev_failures`); a setup that allocates several planes reads the count before and after - the host-cut pair a
 routed model with experts on the host uploads (`pf_ones`, `pf_ident`) checked by its handles, no count seeing an
-upload - and a window whose planes are missing refuses by name (`crd_pf_ready`): no kernel launches over a null plane.
+upload - and a window whose planes are missing refuses by name (`crd_pf_ready`): no kernel launches over a null plane. Where a prompt's window planes ride the cache ring (`cud_ring_window_wanted`), the arm takes none: the planes are carved off the ring's tails, which the first prompt takes (`crd_window_hold`), and what the tails cannot hold takes device room of its own.
 
 ### A mapped n-gram table's pages are touched at load {#ngram-page-touch}
 

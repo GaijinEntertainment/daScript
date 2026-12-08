@@ -17,10 +17,10 @@ and `ARCHITECTURE_GPU_SHARED_GEMM.md`, the deltanet decode step and the hybrid t
 The resident driver is all-or-nothing, so the plan IS the decision, and it is computed from
 `Model` metadata alone. It sizes four numbers against the tier's weight budget: the dense weight
 planes, the KV mirror at `seq_cap` (a sliding layer's ring at its window, `ARCHITECTURE_GPU_KV_RING.md#kv-sliding-ring`), the driver's own device scratch, and the headroom the auto
-arm leaves unfilled (zero when the user pins VRAM). The scratch scales with the prompt window (`rdec_scratch_bytes` over
+arm leaves unfilled (zero when the user pins VRAM). A block drafter the host named before the load (`set_gpu_resident_speculation`) is in the scratch: its planes and a pass's rows, and every region's context ring a position (`dflash_device_need`, `rdec_drafter_bytes`) - one attached with no ask lands past the plan, and past a WDDM card's brim its kernels read demoted memory. The scratch scales with the prompt window (`rdec_scratch_bytes` over
 `pf_window_rows()`: the window's panels a row, a hyper-connection model's four-stream panels the widest), and the window
 is the plan's to pick where no knob or pin names one: the wide window first (`PF_ROWS_WIDE`, 4096 rows, one expert sweep
-for a 3k prompt), the narrow one (`PF_ROWS_DEFAULT`, 2048) where the plan does not fit with the wide
+for a 3k prompt; ahead of it the CUDA home's `PF_ROWS_WIDEST`, 8192, where it costs the plan no pool slot or checkpoint row), the narrow one (`PF_ROWS_DEFAULT`, 2048) where the plan does not fit with the wide
 (`resident_window_pick`; `ARCHITECTURE_GPU_VULKAN_HC_WINDOW.md#hc-stream-window` carries the rates). The weight planes are ONE list in placement order
 (`resident_planes`: per plane a row length, row count, format, offset and the role the upload registers it as):
 the plan sums its bytes and the upload reserves it and places it in order (`place_plane` panics on a role out of turn), so the two cannot drift; the router rows,
@@ -96,9 +96,11 @@ off the row's id where the driver holds the table and the projection (the N-row 
 (`rdec_batch_ple_row`).
 
 **A device-home session's region is its only copy.** `create_device_session` makes a session
-with scratch and no host cache (`Session.device_kv`), so nothing is allocated per request and
-nothing crosses the bus per token: the overrides bring no history up for it, read no row back
-after a batched step and hydrate nothing down. The CPU rails cannot take its call, so a pass
+with scratch and no host cache (`Session.device_kv`), so nothing crosses the bus per token: the
+overrides bring no history up for it, read no row back after a batched step and hydrate nothing
+down. Its prefill holds the rows the driver takes - the embedded rows, the n-gram rows, the host
+experts' requant feed - and none of a host layer's row scratch (`forward_prefill_alloc`); the host
+writes no stream row for it, since the card makes the streams from the embedded rows. The CPU rails cannot take its call, so a pass
 that reaches one panics with the pass's reason (`rdec_device_home_guard`) - the prefill pin
 is the one gate it walks past, because the pin guards host-cached sessions whose device-only
 rows another session's claim would strand. Its region is pinned while it lives
@@ -119,7 +121,10 @@ device-home, their prefill quantum is at least the device's window (`gpu_device_
 a media request is refused at `submit` (a device-home session serves no media span),
 and a reaped stream parks its claim under the token list its rows hold - one parked claim a
 stream slot - so the next request adopts the longest opening it shares, short of its last
-token: a conversation's next turn prefills its new suffix alone, with no copy. A recurrent
+token: a conversation's next turn prefills its new suffix alone, with no copy. A reaped
+stream's session leaves its numeric buffers with the scheduler (`session_strip_buffers`, a set a
+stream slot at most) and the next admission sizes its session inside one, so a request faults no
+fresh host pages for its state and rows. A recurrent
 model's parked claim is adopted at every token it holds or at the longest checkpoint the request
 shares (`#device-home-checkpoints`), since its state stands at those positions alone. `dasllama-server` turns the mode on
 per slot before each step (`sync_slot_device_kv`) while the slot is served whole from the device,

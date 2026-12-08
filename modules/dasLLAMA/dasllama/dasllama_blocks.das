@@ -4,6 +4,9 @@ options _dasllama_internal = true
 
 module dasllama_blocks shared public
 
+require daslib/cmp
+require daslib/rtti   // this_context().last_exception: the meet re-raises a panic it ended its host batch across
+require dasllama/dasllama_boot_restore
 require dasllama/dasllama_lint public
 require dasllama/dasllama_common
 require dasllama/dasllama_moe   // moe_select_core/moe_ffn_core/moe_shexp_gate — the router the MoE blocks drive
@@ -1294,17 +1297,25 @@ struct private RareLane {
     xq : array<int8>
     xs : array<float>
     xbs : array<int>
+    tq : array<int8>    //! a padded tile's four activation rows, their scales and sums, and its four result rows
+    ts : array<float>
+    tbs : array<int>
+    ty : array<float>
 }
 
 struct private RareLaneP {
     xq : int8?
     xs : float?
     xbs : int?
+    tq : int8?
+    ts : float?
+    tbs : int?
+    ty : float?
     hist : int64?   //! RARE_HIST_N pairs of (runs, us) by run row count, this lane's (the gpu_prof report)
 }
 
 let private RARE_HIST_N = 6l   //! 1, 2, 3, 4-7, 8-15, 16+ rows a run
-let private RARE_LANE_STATS = RARE_HIST_N * 2l + 2l   //! a lane's stats: the histogram's (runs, us) pairs, the rows its device-plane cores served, their us
+let private RARE_LANE_STATS = RARE_HIST_N * 2l + 3l   //! a lane's stats: the histogram's (runs, us) pairs, the rows its device-plane cores served, their us, and the us from the dispatch's start to the lane's last chunk's end
 
 var g_rare_dev_rows = 0l   //! the rows the rare rail read off the device planes, every layer and window (the matrix's witness)
 
@@ -1315,7 +1326,7 @@ var private @scratch g_rare_lanep : array<RareLaneP>
 var private @scratch g_rare_hist : array<int64>
 
 //! the lanes' scratch sized for `rows` rows of `n`, its pointers taken here in the main context
-def private rare_lanes_size(rows, n, xs_per_row, xbs_per_row : int64) : RareLaneP? {
+def private rare_lanes_size(rows, n, xs_per_row, xbs_per_row, tile_n : int64) : RareLaneP? {
     let slots = get_dispatch_slot_bound()
     ensure_length(g_rare_lanes, int64(slots))
     ensure_length(g_rare_lanep, int64(slots))
@@ -1329,15 +1340,21 @@ def private rare_lanes_size(rows, n, xs_per_row, xbs_per_row : int64) : RareLane
             ensure_length(ln.xq, rows * n)
             ensure_length(ln.xs, rows * xs_per_row)
             ensure_length(ln.xbs, max(rows * xbs_per_row, 1l))
-            g_rare_lanep[i] = RareLaneP(xq = addr(ln.xq[0]), xs = addr(ln.xs[0]), xbs = addr(ln.xbs[0]), hist = addr(g_rare_hist[int64(i) * RARE_LANE_STATS]))
+            ensure_length(ln.tq, tile_n * 4l)
+            ensure_length(ln.ts, tile_n * 4l)
+            ensure_length(ln.tbs, tile_n * 4l)
+            ensure_length(ln.ty, tile_n * 4l)
+            g_rare_lanep[i] = RareLaneP(xq = addr(ln.xq[0]), xs = addr(ln.xs[0]), xbs = addr(ln.xbs[0]), tq = addr(ln.tq[0]), ts = addr(ln.ts[0]),
+                tbs = addr(ln.tbs[0]), ty = addr(ln.ty[0]), hist = addr(g_rare_hist[int64(i) * RARE_LANE_STATS]))
         }
         return addr(g_rare_lanep[0])
     }
 }
 
 //! the region at element offset `woff` of plane `p` as a batched GEMM over `ntok` contiguous activation rows, on the calling
-//! lane: four rows a tile through the format's row-major tile, the tail a row
-def private rare_batch_core(p : RarePlane; var yp : float?; woff : int64; xq : int8 const?; xs : float const?; xbs : int const?; n, d, ntok : int64; var ln : RareLaneP) {
+//! lane: four rows a tile through the format's row-major tile, the tail a row - or, where it holds `pad` rows or more
+//! (`pad` 2 or 3), one more tile over the lane's scratch, whose spare rows read what the scratch last held and are dropped
+def private rare_batch_core(p : RarePlane; var yp : float?; woff : int64; xq : int8 const?; xs : float const?; xbs : int const?; n, d, ntok, pad : int64; var ln : RareLaneP) {
     unsafe {
         let t_dev = ref_time_ticks()
         var t = 0l
@@ -1346,6 +1363,17 @@ def private rare_batch_core(p : RarePlane; var yp : float?; woff : int64; xq : i
         while (t + 4l <= ntok) {
             rm_dev_tile4(p, yp + t * d, ptrs.q, ptrs.s, xq + t * n, xs + t * xs_row, xbs != null ? xbs + t * (n / 16l) : null, n, d)
             t += 4l
+        }
+        let left = ntok - t
+        if (pad > 0l && left >= pad) {
+            memcpy(ln.tq, xq + t * n, left * n)
+            memcpy(ln.ts, xs + t * xs_row, left * xs_row * 4l)
+            if (xbs != null) {
+                memcpy(ln.tbs, xbs + t * (n / 16l), left * (n / 16l) * 4l)
+            }
+            rm_dev_tile4(p, ln.ty, ptrs.q, ptrs.s, ln.tq, ln.ts, xbs != null ? ln.tbs : null, n, d)
+            memcpy(yp + t * d, ln.ty, left * d * 4l)
+            t = ntok
         }
         while (t < ntok) {
             rare_rows_core(p, yp + t * d, woff, xq + t * n, xs + t * xs_row, xbs != null ? xbs + t * (n / 16l) : null, n, 0l, d)
@@ -1435,17 +1463,125 @@ def rare_expert_slot_copy(t : Model; f : KqFmt; n, rows, base, eoff : int64; @sc
     return true
 }
 
+//! the jobs a rail pass hands the lanes (DASLLAMA_MOE_RAIL_JOBS a lane)
+def private rail_jobs : int => get_dispatch_lanes() * clamp(int(g_env_engine.moe_rail_jobs), 1, 16)
+
+//! a rail pass's split of `nreg` regions of `d` rows over `jobs` jobs: the rows a chunk (whole eights, two work items a job at
+//! least) and the chunks a region
+def private rail_split(nreg, d : int64; jobs : int) : tuple<rows8 : int64; nchunks : int64> {
+    let nch = clamp((2l * int64(jobs) + nreg - 1l) / nreg, 1l, d / 8l)
+    let rows = (d + nch - 1l) / nch
+    let rows8 = (rows + 7l) / 8l * 8l
+    return (rows8 = rows8, nchunks = (d + rows8 - 1l) / rows8)
+}
+
+var private @scratch g_rail_stages : array<int3>
+
+//! the one-row rail's passes over the first `k` picks as ONE team dispatch of four stages - the gate, the up, the activation
+//! with the hidden rows' requant (one job), the down - so the lanes' copies of the work are made once a layer. A stage reads
+//! the session's rows through its pointer where it runs: the requant's rows are the down's feed
+def private rail_staged(t : Model; var s : Session; l, k : int64; p1, p3, p2 : RarePlane; f1, f3, f2 : KqFmt) {   // nolint:STYLE038 - one team dispatch: the four stages' body shares the pointers hoisted ahead of it
+    let c = t.config
+    let dim = c.dim
+    let nfe = c.n_ff_exp
+    let ege = expert_elems(c)
+    let jobs = rail_jobs()
+    let gu = rail_split(k, nfe, jobs)
+    let dn = rail_split(k, dim, jobs)
+    g_rail_stages |> resize(4)
+    g_rail_stages[0] = int3(0, int(k * gu.nchunks), jobs)
+    g_rail_stages[1] = int3(0, int(k * gu.nchunks), jobs)
+    g_rail_stages[2] = int3(0, 1, 1)
+    g_rail_stages[3] = int3(0, int(k * dn.nchunks), jobs)
+    var w1, w3, w2 : int64[RDEC_RAIL_PICKS]
+    for (j in range64(k)) {
+        w1[j] = t.we1_offs[l] + s.moe_idx[j] * ege
+        w3[j] = t.we3_offs[l] + s.moe_idx[j] * ege
+        w2[j] = t.we2_offs[l] + s.moe_idx[j] * ege
+    }
+    unsafe {
+        let tp = addr(t)
+        var sp = addr(s)
+        let pp1 = addr(p1)
+        let pp3 = addr(p3)
+        let pp2 = addr(p2)
+        let wp1 = addr<int64 const?>(w1[0])
+        let wp3 = addr<int64 const?>(w3[0])
+        let wp2 = addr<int64 const?>(w2[0])
+        let sb1 = kq_sb(f1)
+        let sb3 = kq_sb(f3)
+        let sb2 = kq_sb(f2)
+        let gu_rows8 = gu.rows8
+        let gu_n = gu.nchunks
+        let dn_rows8 = dn.rows8
+        let dn_n = dn.nchunks
+        let act = c.ffn_act
+        let bias = c.moe_exps_bias
+        let vec = get_act_vec()
+        team_parallel_stages(g_rail_stages) <| @(stage : int; jb : int; je : int) {   // nolint:PERF026,LINT019 - dispatch-API lambda capture, see attention_chain_decode; the hot region enters from the resident driver
+            unsafe {
+                var S & = *sp
+                if (stage < 2) {
+                    let sb = stage == 0 ? sb1 : sb3
+                    let pp = stage == 0 ? pp1 : pp3
+                    let wp = stage == 0 ? wp1 : wp3
+                    var y = stage == 0 ? addr(S.moe_gu[0]) : addr(S.moe_gu2[0])
+                    let xq = sb ? addr<int8 const?>(S.kxq[0]) : addr<int8 const?>(S.moe_xq[0])
+                    let xs = sb ? addr<float const?>(S.kxs[0]) : addr<float const?>(S.moe_xs[0])
+                    var xb : int const?
+                    if (sb) {
+                        xb = addr<int const?>(S.kxbs[0])
+                    }
+                    for (w in range(jb, je)) {
+                        let j = int64(w) / gu_n
+                        let rb = (int64(w) % gu_n) * gu_rows8
+                        rare_rows_core(*pp, y + j * nfe, wp[j], xq, xs, xb, dim, rb, min(nfe, rb + gu_rows8))
+                    }
+                } elif (stage == 2) {
+                    if (bias) {
+                        rail_add_bias(*tp, l, S.moe_gu, S.moe_idx, k, nfe, tp.web1_off)
+                        rail_add_bias(*tp, l, S.moe_gu2, S.moe_idx, k, nfe, tp.web3_off)
+                    }
+                    gate_rows(addr(S.moe_gu[0]), addr<float const?>(S.moe_gu2[0]), act, vec, nfe, 0, int(k))   // a lane's fork context: the serial cores alone
+                    var bp : int?
+                    if (sb2) {
+                        bp = addr(S.moe_dbs[0])
+                    }
+                    requant_rows_ptr(sb2, addr<float const?>(S.moe_gu[0]), nfe, addr(S.moe_dq[0]), addr(S.moe_ds[0]), bp, 0, int(k))
+                } else {
+                    let xq = addr<int8 const?>(S.moe_dq[0])
+                    let xs = addr<float const?>(S.moe_ds[0])
+                    var xb : int const?
+                    if (sb2) {
+                        xb = addr<int const?>(S.moe_dbs[0])
+                    }
+                    let per = kq_unit(sb2)
+                    var y = addr(S.moe_dn[0])
+                    for (w in range(jb, je)) {
+                        let j = int64(w) / dn_n
+                        let rb = (int64(w) % dn_n) * dn_rows8
+                        let xo = j * nfe
+                        rare_rows_core(*pp2, y + j * dim, wp2[j], xq + xo, xs + xo / per, xb != null ? xb + xo / 16l : null, nfe, rb, min(dim, rb + dn_rows8))
+                    }
+                }
+            }
+        }
+    }
+    if (c.moe_exps_bias) {
+        rail_add_bias(t, l, s.moe_dn, s.moe_idx, k, dim, t.web2_off)
+    }
+}
+
 //! one GEMV pass of the one-row rail: `nreg` regions of plane `p` - region j's weights at `woffs[j]`, its activation row the
 //! `xoffs[j]`th of the image (`xq`, `xs` a scale every `xs_per` elements, `xbs` a sum every 16) - each region's `d` rows split
 //! into `nch` chunks, one fork over the (region, chunk) pairs, region j's row into `y + j * d`
 def private rm_rail_pass(p : RarePlane; var y : float?; woffs, xoffs : int64 const?; nreg : int64; xq : int8 const?; xs : float const?; xbs : int const?; xs_per, n, d : int64) {
-    let lanes = get_dispatch_lanes()
-    let nch = clamp((2l * int64(lanes) + nreg - 1l) / nreg, 1l, d / 8l)   //! two work items a lane at least, eight rows a chunk at least
-    let rows = (d + nch - 1l) / nch
-    let rows8 = (rows + 7l) / 8l * 8l
-    let nchunks = (d + rows8 - 1l) / rows8
+    let jobs = rail_jobs()
+    let split = rail_split(nreg, d, jobs)
+    let rows8 = split.rows8
+    let nchunks = split.nchunks
     unsafe {
-        maybe_parallel_for_indexed(0, int(nreg * nchunks), lanes) $(_slot, jb, je) {
+        maybe_parallel_for_indexed(0, int(nreg * nchunks), jobs) $(_slot, jb, je) {
             unsafe {
                 for (w in range(jb, je)) {
                     let j = int64(w) / nchunks
@@ -1482,9 +1618,115 @@ def private rail_down_pass(t : Model; var s : Session; l, k : int64; p2 : RarePl
     prof_add("mm_moe_dn", ts_down)
 }
 
+//! the driver's clock over the one-row rail's parts, in their order from 0 (the feed): a profile's split of the host's miss sum
+typedef MoeRailLapFn = function<(part : int) : void>
+
+[unused_argument(part)]
+def private moe_rail_lap_none(part : int) {}
+
+var private g_moe_rail_lap = @@moe_rail_lap_none
+
+def public set_moe_rail_lap_fn(lap : MoeRailLapFn) {
+    g_moe_rail_lap = lap
+}
+
+[init, boot_restore]
+def private restore_blocks_fn_defaults {}
+
+//! the one-row rail as a job a pick: the pick's whole chain - gate, up, activation, requantize, down - on one lane
+//! (DASLLAMA_MOE_RAIL_EXPERT_JOBS: the A/B arm of the staged dispatch, which cuts each pass by rows over every lane)
+def private rail_expert_jobs(t : Model; var s : Session; l, k : int64; p1, p3, p2 : RarePlane; f1, f3, f2 : KqFmt) {
+    let c = t.config
+    let dim = c.dim
+    let nfe = c.n_ff_exp
+    let ege = expert_elems(c)
+    let sb1 = kq_sb(f1)
+    let sb3 = kq_sb(f3)
+    let sb2 = kq_sb(f2)
+    let per = kq_unit(sb2)
+    let act = c.ffn_act
+    let vec = get_act_vec()
+    let biased = c.moe_exps_bias
+    let bias_l = l * c.n_expert
+    let we1 = t.we1_offs[l]
+    let we3 = t.we3_offs[l]
+    let we2 = t.we2_offs[l]
+    unsafe {
+        let b1 = biased ? addr<float const?>(t.fblob[t.web1_off + bias_l * nfe]) : null
+        let b3 = biased ? addr<float const?>(t.fblob[t.web3_off + bias_l * nfe]) : null
+        let idx = addr<int64 const?>(s.moe_idx[0])
+        let xq1 = sb1 ? addr<int8 const?>(s.kxq[0]) : addr<int8 const?>(s.moe_xq[0])
+        let xs1 = sb1 ? addr<float const?>(s.kxs[0]) : addr<float const?>(s.moe_xs[0])
+        let xq3 = sb3 ? addr<int8 const?>(s.kxq[0]) : addr<int8 const?>(s.moe_xq[0])
+        let xs3 = sb3 ? addr<float const?>(s.kxs[0]) : addr<float const?>(s.moe_xs[0])
+        var xb1, xb3 : int const?
+        if (sb1) {
+            xb1 = addr<int const?>(s.kxbs[0])
+        }
+        if (sb3) {
+            xb3 = addr<int const?>(s.kxbs[0])
+        }
+        var gu = addr(s.moe_gu[0])
+        var gu2 = addr(s.moe_gu2[0])
+        var dq = addr(s.moe_dq[0])
+        var ds = addr(s.moe_ds[0])
+        var dbs : int?
+        if (sb2) {
+            dbs = addr(s.moe_dbs[0])
+        }
+        var dn = addr(s.moe_dn[0])
+        maybe_parallel_for_indexed(0, int(k), int(k)) $(_slot, jb, je) {
+            unsafe {
+                for (w in range(jb, je)) {
+                    let j = int64(w)
+                    let e = idx[j]
+                    rare_rows_core(p1, gu + j * nfe, we1 + e * ege, xq1, xs1, xb1, dim, 0l, nfe)
+                    rare_rows_core(p3, gu2 + j * nfe, we3 + e * ege, xq3, xs3, xb3, dim, 0l, nfe)
+                    if (biased) {
+                        axpy(gu + j * nfe, b1 + e * nfe, 1.0, nfe)
+                        axpy(gu2 + j * nfe, b3 + e * nfe, 1.0, nfe)
+                    }
+                    gate_rows(gu, gu2, act, vec, nfe, w, w + 1)
+                    requant_rows_ptr(sb2, gu, nfe, dq, ds, dbs, w, w + 1)
+                    let xo = j * nfe
+                    rare_rows_core(p2, dn + j * dim, we2 + e * ege, dq + xo, ds + xo / per, dbs != null ? dbs + xo / 16l : null, nfe, 0l, dim)
+                }
+            }
+        }
+    }
+    if (c.moe_exps_bias) {
+        rail_add_bias(t, l, s.moe_dn, s.moe_idx, k, dim, t.web2_off)
+    }
+}
+
+var private g_rail_calls = 0l     //! the one-row rail's calls with a pick since the last `moe_rail_stats_take`, their picks, their time, us
+var private g_rail_experts = 0l
+var private g_rail_us = 0l
+
+//! the one-row rail's work since the last ask - the layer steps with a pick on the host, the picks, the time they took - and
+//! the count starts over
+def moe_rail_stats_take() : tuple<calls : int64; experts : int64; us : int64> {
+    let r = (calls = g_rail_calls, experts = g_rail_experts, us = g_rail_us)
+    g_rail_calls = 0l
+    g_rail_experts = 0l
+    g_rail_us = 0l
+    return r
+}
+
 //! the first `k` picks of s.moe_idx / s.moe_w summed into s.moe_acc through the rail's row-major kernels; false where a plane of the triple is not device-served, and `moe_routed_sum_k` serves
 [arch(at="../ARCHITECTURE_GPU_VULKAN_STREAM.md#streamed-layer-arena")]
 def moe_routed_rail_k(t : Model; var s : Session; l, k : int64) : bool {
+    let t0 = ref_time_ticks()
+    let done = moe_routed_rail_k_go(t, s, l, k)
+    if (done && k > 0l) {
+        g_rail_calls++
+        g_rail_experts += k
+        g_rail_us += int64(get_time_usec(t0))
+    }
+    return done
+}
+
+def private moe_routed_rail_k_go(t : Model; var s : Session; l, k : int64) : bool {   // nolint:STYLE038 - one row's rail: the fetch, then one of three pass shapes, each closed by the same lap-timed reduce
     return false if (!rare_dev_layer(t, l))
     let c = t.config
     let dim = c.dim
@@ -1497,7 +1739,9 @@ def moe_routed_rail_k(t : Model; var s : Session; l, k : int64) : bool {
     let f1 = expert_fmt(t, t.we1_fmt, l)
     let f3 = expert_fmt(t, t.we3_fmt, l)
     let f2 = expert_fmt(t, t.we2_fmt, l)
+    trace_tag(TRACE_TAG_MISS_FEED)
     moe_quant_feed(t, s, l, moe_layer_kq(t, l))
+    invoke(g_moe_rail_lap, 0)
     for (j in range64(k)) {   //! queued at once and read off the lane before the planes are captured: the ring may be born here
         rare_request_expert(t, l, s.moe_idx[j])
         expert_heat_add(t, l, s.moe_idx[j], 1l)
@@ -1510,6 +1754,36 @@ def moe_routed_rail_k(t : Model; var s : Session; l, k : int64) : bool {
     let p2 = rare_plane(t, f2, t.we2_offs[l]).p
     var woffs, xoffs : int64[RDEC_RAIL_PICKS]
     assert(k <= int64(RDEC_RAIL_PICKS), "moe_routed_rail_k: more picks than the rail's region list holds")
+    if (g_env_engine.moe_rail_expert_jobs) {
+        invoke(g_moe_rail_lap, 1)
+        trace_tag(TRACE_TAG_MISS_GATE)
+        rail_expert_jobs(t, s, l, k, p1, p3, p2, f1, f3, f2)
+        invoke(g_moe_rail_lap, 2)
+        trace_tag(TRACE_TAG_MISS_REDUCE)
+        moe_gpu_stream_ring_release()
+        moe_routed_reduce(s, k, dim)
+        invoke(g_moe_rail_lap, 7)
+        trace_tag(TRACE_TAG_NONE)
+        moe_trace_row(s, l, k, dim)
+        g_rare_dec_rows += k
+        return true
+    }
+    if (g_env_engine.moe_rail_staged != 0l) {
+        let ts_all = prof_ticks()
+        invoke(g_moe_rail_lap, 1)
+        trace_tag(TRACE_TAG_MISS_GATE)
+        rail_staged(t, s, l, k, p1, p3, p2, f1, f3, f2)
+        prof_add("mm_moe", ts_all)
+        invoke(g_moe_rail_lap, 2)   // the clock's gate part holds the whole dispatch: its stages are not the decode thread's to time
+        trace_tag(TRACE_TAG_MISS_REDUCE)
+        moe_gpu_stream_ring_release()
+        moe_routed_reduce(s, k, dim)
+        invoke(g_moe_rail_lap, 7)
+        trace_tag(TRACE_TAG_NONE)
+        moe_trace_row(s, l, k, dim)
+        g_rare_dec_rows += k
+        return true
+    }
     let ts_gu = prof_ticks()
     unsafe {
         for (j in range64(k)) {
@@ -1523,11 +1797,15 @@ def moe_routed_rail_k(t : Model; var s : Session; l, k : int64) : bool {
         for (j in range64(k)) {
             woffs[j] = t.we1_offs[l] + s.moe_idx[j] * ege
         }
+        invoke(g_moe_rail_lap, 1)
+        trace_tag(TRACE_TAG_MISS_GATE)
         if (kq_sb(f1)) {
             rm_rail_pass(p1, addr(s.moe_gu[0]), addr<int64 const?>(woffs[0]), addr<int64 const?>(xoffs[0]), k, xqk, xsk, xbk, 256l, dim, nfe)
         } else {
             rm_rail_pass(p1, addr(s.moe_gu[0]), addr<int64 const?>(woffs[0]), addr<int64 const?>(xoffs[0]), k, xq8, xs8, null, 32l, dim, nfe)
         }
+        invoke(g_moe_rail_lap, 2)
+        trace_tag(TRACE_TAG_MISS_UP)
         for (j in range64(k)) {
             woffs[j] = t.we3_offs[l] + s.moe_idx[j] * ege
         }
@@ -1536,6 +1814,7 @@ def moe_routed_rail_k(t : Model; var s : Session; l, k : int64) : bool {
         } else {
             rm_rail_pass(p3, addr(s.moe_gu2[0]), addr<int64 const?>(woffs[0]), addr<int64 const?>(xoffs[0]), k, xq8, xs8, null, 32l, dim, nfe)
         }
+        invoke(g_moe_rail_lap, 3)
     }
     if (c.moe_exps_bias) {
         rail_add_bias(t, l, s.moe_gu, s.moe_idx, k, nfe, t.web1_off)
@@ -1543,12 +1822,20 @@ def moe_routed_rail_k(t : Model; var s : Session; l, k : int64) : bool {
     }
     prof_add("mm_moe", ts_gu)
     let ts_act = prof_ticks()
+    trace_tag(TRACE_TAG_MISS_ACT)
     gate_batch(s.moe_gu, s.moe_gu2, c.ffn_act, nfe, k)
     prof_add("act", ts_act)
+    invoke(g_moe_rail_lap, 4)
     requant_rows_f(f2, s.moe_gu, nfe, k, s.moe_dq, s.moe_ds, s.moe_dbs)
+    invoke(g_moe_rail_lap, 5)
+    trace_tag(TRACE_TAG_MISS_DOWN)
     rail_down_pass(t, s, l, k, p2, kq_sb(f2))
+    invoke(g_moe_rail_lap, 6)
+    trace_tag(TRACE_TAG_MISS_REDUCE)
     moe_gpu_stream_ring_release()
     moe_routed_reduce(s, k, dim)
+    invoke(g_moe_rail_lap, 7)
+    trace_tag(TRACE_TAG_NONE)
     moe_trace_row(s, l, k, dim)
     g_rare_dec_rows += k
     return true
@@ -1566,6 +1853,100 @@ var g_moe_meet_cpu_rows = 0l
 var g_moe_meet_last_gpu_rows = 0l   //! the last meet's rows a side, for its caller's report line
 var g_moe_meet_last_cpu_rows = 0l
 var private g_moe_host_first_pin = -1l   //! `set_moe_host_first`'s pin: -1 reads the environment (DASLLAMA_MOE_HOST_FIRST)
+var private @pool g_moe_steals : array<int2>  //! the last meet's bundles the host took back off the device's queue, in the order taken: their regions [x, y)
+
+//! the bundles the last meet's host took back off the device's queue
+def moe_prefill_meet_steals : int => length(g_moe_steals)
+
+var private g_moe_steals_landed = 0   //! of `g_moe_steals`, the bundles the device had landed experts for: the tail's cost nothing
+var g_moe_meet_take_windows = 0l      //! the meets whose host took a bundle back, the bundles and the experts, since the load
+var g_moe_meet_take_bundles = 0l
+var g_moe_meet_take_experts = 0l
+let private MEET_TAKE_BATCH_BUNDLES = 4
+
+def moe_prefill_meet_landed_steals : int => g_moe_steals_landed
+
+var private @scratch g_moe_steal_at : array<int64>        //! under DASLLAMA_GPU_PF_FRONT: each taken bundle's pair index, beside g_moe_steals
+var private g_moe_walk_idle = false
+
+//! under DASLLAMA_GPU_PF_FRONT: the last meet's device had taken every bundle it was given before the host came for them
+def moe_prefill_meet_device_idle : bool => g_moe_walk_idle
+var private @scratch g_meet_reg_at : array<int64>   //! the walk's region -> pair index map
+
+//! DASLLAMA_GPU_PF_FRONT: the host's own end is summed, and it walks the device's bundles from the last one back as one
+//! batch of expert jobs - a job skips where the device took its bundle, else asks for the bundle and runs. Returns the
+//! experts and rows of the bundles a lane asked for; the settle after the join finds the ones the device began first
+def private moe_meet_walk(t : Model; var s : Session; l : int64) : tuple<experts : int64; rows : int64> {
+    var wk = matmul_moe_gpu_ffn_combined_xf_walk()
+    g_moe_walk_idle = false
+    return (experts = 0l, rows = 0l) if (wk.n == 0l)
+    var experts = 0l
+    var rows = 0l
+    unsafe {
+        var p0 = 0l
+        while (p0 < wk.n && wk.pairs[wk.at[p0] * 2l + 1l] == wk.device) {
+            p0++
+        }
+        if (p0 == wk.n) {
+            g_moe_walk_idle = true
+            return (experts = 0l, rows = 0l)
+        }
+        let r_lo = wk.lo[p0]
+        let r_hi = wk.hi[wk.n - 1l]
+        ensure_length(g_meet_reg_at, r_hi)
+        for (p in range64(p0, wk.n)) {
+            for (r in range64(wk.lo[p], wk.hi[p])) {
+                g_meet_reg_at[r] = wk.at[p]
+            }
+        }
+        trace_marker("walk", int(r_hi - r_lo))
+        var ra = rare_rows_prep(t, s, l, r_lo, r_hi - 1l)
+        if (ra.np > 0l && ra.rs != null) {
+            ra.rev = true
+            ra.front = wk.front
+            ra.claim = wk.pairs
+            ra.reg_at = addr<int64 const?>(g_meet_reg_at[0])
+            ra.claim_device = wk.device
+            maybe_parallel_for_indexed(0, ra.nwork, ra.jobs) $(slot, jb, je) {
+                rare_lane(ra, slot, jb, je)
+            }
+            rare_rows_report(l)
+        }
+        trace_marker("walked", int(r_hi - r_lo))
+        for (p in range64(p0, wk.n)) {
+            continue if (wk.pairs[wk.at[p] * 2l] == 0u)
+            g_moe_steals |> push(int2(int(wk.lo[p]), int(wk.hi[p])))
+            g_moe_steal_at |> push(wk.at[p])
+            g_moe_steals_landed += wk.lands[p] ? 1 : 0
+            for (r in range64(wk.lo[p], wk.hi[p])) {
+                s.moe_exp_gpu[int64(s.moe_ord[r].x)] = int8(0)
+                rows += int64(s.moe_ord[r].y)
+            }
+            experts += wk.hi[p] - wk.lo[p]
+        }
+    }
+    return (experts = experts, rows = rows)
+}
+
+//! After the join: a bundle the host took back that the device began before the ask crossed is the device's after all - its
+//! experts' weights leave the host's reduce. True where any was, and `s.moe_w_cpu` changed: the caller reduces again
+def moe_prefill_meet_settle(var s : Session; nk : int64) : bool {
+    var lost = false
+    let wk = matmul_moe_gpu_ffn_combined_xf_walk()
+    for (i in range(length(g_moe_steals))) {
+        let kept = empty(g_moe_steal_at) ? matmul_moe_gpu_ffn_combined_xf_stolen_kept(int64(i)) : unsafe(wk.pairs[g_moe_steal_at[i] * 2l + 1l]) == wk.host
+        continue if (kept)
+        lost = true
+        for (r in range(g_moe_steals[i].x, g_moe_steals[i].y)) {
+            s.moe_exp_gpu[int64(s.moe_ord[r].x)] = int8(1)
+        }
+    }
+    return false if (!lost)
+    for (j in range64(nk)) {
+        s.moe_w_cpu[j] = s.moe_exp_gpu[s.moe_idx_b[j]] != int8(0) ? 0.0 : s.moe_w_b[j]
+    }
+    return true
+}
 
 //! a fixture's lever over DASLLAMA_MOE_HOST_FIRST: the meet's host share starts with `experts` of the rarest experts whatever the
 //! device's pace, so a cell reaches the host rail on a carrier the device would take whole; 0 lifts it, -1 reads the environment
@@ -1581,7 +1962,7 @@ def private moe_meet_host_first() : int64 => g_moe_host_first_pin >= 0l ? g_moe_
 //! returns the device's expert count, -1 where the knob is off, no pinned mirror holds the layer's stack or the chain declined to open;
 //! the host experts' rows sit in s.moe_eout under s.moe_w_cpu, and the caller joins s.moe_gpu_out and sums the two
 [arch(at="../ARCHITECTURE_GPU_VULKAN_STREAM.md#streamed-layer-split")]
-def moe_prefill_meet(t : Model; var s : Session; l, nrows, nreg : int64; f1, f3, f2 : int; dev_limit : int64 = -1l) : int64 {
+def moe_prefill_meet(t : Model; var s : Session; l, nrows, nreg : int64; f1, f3, f2 : int; dev_limit : int64 = -1l) : int64 {   // nolint:STYLE037,STYLE038 - one window's meet: the device and host ends claim one region list, and its cursors and row counts thread through every phase
     let c = t.config
     let dim = c.dim
     let nk = nrows * c.n_expert_used
@@ -1603,11 +1984,62 @@ def moe_prefill_meet(t : Model; var s : Session; l, nrows, nreg : int64; f1, f3,
     var host_first = min(moe_meet_host_first(), nreg)
     let dl = dev_limit < 0l ? nreg : dev_limit   //! the device claims no region past it: the pool window's host-only tail
     let host_cap = nrows == 1l ? 1l : RARE_EXPERTS   //! one row an expert: the host takes one at a time, so the device keeps claiming between them
-    while (true) {
-        var a = min(rare_ready_prefix(t, s, l, g, h + 1l), dl)
+    g_moe_meet_host_us = 0l
+    g_moe_meet_host_rows = 0l
+    moe_meet_ahead_told(s, l)
+    let tail = g_env_gpu.gpu_pf_tail != 0l && g_env_gpu.gpu_pf_steal != 0l && dl < nreg   // the regions past the limit are both sides': the device's bundles there read the host's cache
+    if (g_env_gpu.gpu_pf_onego != 0l && nrows > 1l && dl < nreg && host_first <= 0l && !tail) {
+        // the host's end is one lane batch begun before this thread chains the device's group, joined after; every expert is cached before the lanes start
+        rare_fetch_regions(t, s, l, 0l, nreg - 1l)
+        var rows = 0l
+        for (r in range64(dl, nreg)) {
+            rows += int64(s.moe_ord[r].y)
+        }
+        let tb = ref_time_ticks()
+        trace_marker("host rows", int(rows))
+        let fronted = g_env_gpu.gpu_pf_front > 0l && g_env_gpu.gpu_pf_steal != 0l && g_env_engine.rare_expert_jobs
+        var front : uint?
+        if (fronted) {
+            front = matmul_moe_gpu_ffn_combined_xf_walk().front
+        }
+        var batch = moe_prefill_rare_rows_begin(t, s, l, dl, nreg - 1l, front)
+        var chain_us = 0
+        try {
+            while (g < dl) {
+                let g_hi = matmul_moe_gpu_ffn_combined_xf_bundle(g, dl)
+                verify(matmul_moe_gpu_ffn_combined_xf_push(g, g_hi, true), "dasLLAMA: the meet's waited push did not queue")
+                for (r in range64(g, g_hi)) {
+                    s.moe_exp_gpu[int64(s.moe_ord[r].x)] = int8(1)
+                    gpu_rows += int64(s.moe_ord[r].y)
+                }
+                g = g_hi
+            }
+            trace_marker("chained", int(g))
+            if (g_env_gpu.gpu_pf_out_early != 0l) {
+                matmul_moe_gpu_ffn_combined_xf_out()
+            }
+            moe_meet_land_ahead(t, l + 1l, nrows)
+            chain_us = get_time_usec(tb)
+        } recover {
+            moe_prefill_rare_rows_end(l, batch)   // the batch holds the queue's team dispatch until it is ended
+            panic(this_context().last_exception)
+        }
+        moe_prefill_rare_rows_end(l, batch)
+        g_moe_meet_host_us = g_moe_rare_wall_us
+        g_moe_meet_host_rows = rows
+        trace_marker("host done", int(rows))
+        if (g_env_gpu.gpu_prof) {
+            to_log(LOG_INFO, "rdec_onego l{l}: the host's end {nreg - dl} experts {rows} rows in {get_time_usec(tb)} us, the device's {dl} experts chained in {chain_us} us\n")   // nolint:PERF026,PERF028,LINT019 - gpu_prof-gated report leg
+        }
+        cpu_rows += rows
+        h = dl - 1l
+    }
+    while (g <= h) {
+        var a = tail ? rare_ready_prefix(t, s, l, g, h + 1l) : min(rare_ready_prefix(t, s, l, g, h + 1l), dl)
         while (g < a && host_first <= 0l) {
-            let g_hi = matmul_moe_gpu_ffn_combined_xf_bundle(g, a)
-            break if (!matmul_moe_gpu_ffn_combined_xf_push(g, g_hi, false))
+            let host = tail && g >= dl
+            let g_hi = matmul_moe_gpu_ffn_combined_xf_bundle(g, tail && !host ? min(a, dl) : a)
+            break if (!(host ? matmul_moe_gpu_ffn_combined_xf_push_host(g, g_hi) : matmul_moe_gpu_ffn_combined_xf_push(g, g_hi, false)))
             for (r in range64(g, g_hi)) {
                 s.moe_exp_gpu[int64(s.moe_ord[r].x)] = int8(1)
                 gpu_rows += int64(s.moe_ord[r].y)
@@ -1616,7 +2048,7 @@ def moe_prefill_meet(t : Model; var s : Session; l, nrows, nreg : int64; f1, f3,
         }
         break if (g > h)
         if (a == g) {
-            if (g >= dl) {
+            if (g >= dl && !tail) {
                 a = h + 1l
             } else {
                 rare_fetch_expert(t, l, int64(s.moe_ord[g].x))
@@ -1638,14 +2070,60 @@ def moe_prefill_meet(t : Model; var s : Session; l, nrows, nreg : int64; f1, f3,
         }
         host_first -= h - lo + 1l
         let tb = ref_time_ticks()
+        trace_marker("host fetch", int(h - lo + 1l))
         rare_fetch_regions(t, s, l, lo, h)   //! the batch's experts landed before the lanes fork
+        trace_marker("host rows", int(rows))
         moe_prefill_rare_rows(t, s, l, lo, h)
+        trace_marker("host done", int(rows))
         if (g_env_gpu.gpu_prof) {
             to_log(LOG_INFO, "rdec_rare l{l}: {h - lo + 1l} experts {rows} rows {get_time_usec(tb)} us\n")   // nolint:PERF026,PERF028,LINT019 — gpu_prof-gated report leg
         }
         cpu_rows += rows
         h = lo - 1l
     }
+    g_moe_steals |> clear()
+    g_moe_steal_at |> clear()
+    g_moe_steals_landed = 0
+    g_moe_walk_idle = false
+    var stolen = 0l
+    if (g_env_gpu.gpu_pf_front > 0l && g_env_gpu.gpu_pf_steal != 0l && g_env_engine.rare_expert_jobs && g_env_gpu.gpu_pf_onego != 0l && nrows > 1l) {
+        let took = moe_meet_walk(t, s, l)
+        stolen = took.experts
+        gpu_rows -= took.rows
+        cpu_rows += took.rows
+        g_moe_meet_take_windows += empty(g_moe_steals) ? 0l : 1l
+        g_moe_meet_take_bundles += long_length(g_moe_steals)
+        g_moe_meet_take_experts += stolen
+    } elif (g_env_gpu.gpu_pf_steal != 0l) {   // the host's own end is summed: it takes the device's queued bundles from the last one back
+        while (true) {   // the bundles come off the queue's end one behind another, so a batch's are one run of regions
+            var b_lo = -1l
+            var b_hi = -1l
+            var took = 0
+            while (took < MEET_TAKE_BATCH_BUNDLES) {
+                let b = matmul_moe_gpu_ffn_combined_xf_steal()
+                break if (b.lo < 0l || (b_lo >= 0l && b.hi != b_lo))
+                b_hi = b_hi < 0l ? b.hi : b_hi
+                b_lo = b.lo
+                g_moe_steals |> push(int2(int(b.lo), int(b.hi)))
+                g_moe_steals_landed += tail && b.lo >= dl ? 0 : 1
+                took++
+            }
+            break if (took == 0)
+            trace_marker("steal", int(b_hi - b_lo))
+            rare_fetch_regions(t, s, l, b_lo, b_hi - 1l)
+            moe_prefill_rare_rows(t, s, l, b_lo, b_hi - 1l)
+            for (r in range64(b_lo, b_hi)) {
+                s.moe_exp_gpu[int64(s.moe_ord[r].x)] = int8(0)
+                gpu_rows -= int64(s.moe_ord[r].y)
+                cpu_rows += int64(s.moe_ord[r].y)
+            }
+            stolen += b_hi - b_lo
+        }
+        g_moe_meet_take_windows += empty(g_moe_steals) ? 0l : 1l
+        g_moe_meet_take_bundles += long_length(g_moe_steals)
+        g_moe_meet_take_experts += stolen
+    }
+    g -= stolen
     matmul_moe_gpu_ffn_combined_xf_close()
     s.moe_w_cpu |> grow_resize(nk)
     for (j in range64(nk)) {
@@ -1653,6 +2131,9 @@ def moe_prefill_meet(t : Model; var s : Session; l, nrows, nreg : int64; f1, f3,
     }
     g_moe_meet_gpu_experts += g
     g_moe_meet_cpu_experts += nreg - g
+    if (g_env_gpu.gpu_prof && stolen > 0l) {
+        to_log(LOG_INFO, "rdec_steal l{l}: the host took back {stolen} experts in {length(g_moe_steals)} bundles\n")   // nolint:PERF026,PERF028,LINT019 - gpu_prof-gated report leg
+    }
     g_moe_meet_gpu_rows += gpu_rows
     g_moe_meet_cpu_rows += cpu_rows
     g_moe_meet_last_gpu_rows = gpu_rows
@@ -1660,8 +2141,10 @@ def moe_prefill_meet(t : Model; var s : Session; l, nrows, nreg : int64; f1, f3,
     return g
 }
 
+let private RARE_JOB_ROWS = 4l   //! a job's rows at the most where a job is one expert's: the four-row tile, so a much-picked expert spreads over the lanes at no cost - its planes are read a tile either way
+
 //! the pairs of regions [lo, hi] of s.moe_ord: each row's expert, its bucket row and its position
-def private rare_pairs(s : Session; k, lo, hi : int64; @scratch var pe : array<int64>; @scratch var pb : array<int64>; @scratch var pp : array<int64>) : int64 {
+def private rare_pairs(s : Session; k, lo, hi : int64; @scratch var pe : array<int64>; @scratch var pb : array<int64>; @scratch var pp : array<int64>; @scratch var rs : array<int64>; @scratch var rr : array<int64>) : tuple<np : int64; nruns : int64> {
     var np = 0l
     for (r in range64(lo, hi + 1l)) {
         np += int64(s.moe_ord[r].y)
@@ -1669,28 +2152,80 @@ def private rare_pairs(s : Session; k, lo, hi : int64; @scratch var pe : array<i
     ensure_length(pe, np)
     ensure_length(pb, np)
     ensure_length(pp, np)
+    ensure_length(rs, np + 1l)
+    ensure_length(rr, np + 1l)
     var j = 0l
+    var nruns = 0l
     for (r in range64(lo, hi + 1l)) {
         let e = int64(s.moe_ord[r].x)
         let b0 = e == 0l ? 0l : s.moe_cnt[e - 1l]
         for (b in range64(int64(s.moe_ord[r].y))) {
+            if (b % RARE_JOB_ROWS == 0l) {
+                rs[nruns] = j
+                rr[nruns] = r
+                nruns++
+            }
             pe[j] = e
             pb[j] = b0 + b
             pp[j] = s.moe_bkt[b0 + b] / k
             j++
         }
     }
-    return np
+    rs[nruns] = np
+    return (np = np, nruns = nruns)
 }
 
 var private @scratch g_rare_pe : array<int64>
 var private @scratch g_rare_pb : array<int64>
 var private @scratch g_rare_pp : array<int64>
+var private @scratch g_rare_rs : array<int64>   //! the pair list's run starts and the list's end: run r's pairs are [rs[r], rs[r + 1]), one expert's, RARE_JOB_ROWS at the most
+var private @scratch g_rare_rr : array<int64>   //! ... and each run's region of s.moe_ord
 
-//! regions [lo, hi] of s.moe_ord as (expert, row) pairs, each pair's whole chain on one lane, parked into s.moe_eout at its
-//! slot; the layer's stack is the tier's pinned device-layout mirror (`rare_dev_layer`)
+//! a rare-rail dispatch's operands: the planes, the row lists and the scratch a lane works a run of pairs over - plain
+//! addresses and numbers, so a lane's lambda copies the record
+struct private RareRun {
+    np : int64
+    jobs : int
+    nwork : int   //! what the jobs cut: the list's pairs, or its runs where a job is an expert's tile (`rs` set)
+    rev : bool    //! the runs taken from the list's last back: the host walking the device's bundles toward it
+    front_base : int64   //! with `front` and no `claim`: the frontier a lane writes is this region plus the runs still ahead of it
+    claim_device : uint  //! the answer word of a bundle the device took
+    @do_not_delete run_reg : int64 const?
+    @do_not_delete front : uint?            //! the word the lanes write the host's frontier in (DASLLAMA_GPU_PF_FRONT), null = none
+    @do_not_delete claim : uint?            //! the device's bundles' mapped pairs: a run asks for its bundle before it runs, and skips where the device took it
+    @do_not_delete reg_at : int64 const?    //! ... and each region's pair index
+    pad : int64   //! the leftover rows that ride a padded tile, 0 = none
+    @do_not_delete rs : int64 const?
+    t0 : int64   //! the dispatch's start, in ticks: a lane stamps its last chunk's end against it
+    dim, nfe, ege : int64
+    xs_stride, xbs_stride, hs_stride, hbs_stride : int64
+    we1, we3, we2 : int64
+    batched, biased, vec, is_gelu, is_oai, dn_sb : bool
+    p1, p3, p2 : RarePlane
+    @do_not_delete lanes : RareLaneP?
+    @do_not_delete pe : int64 const?
+    @do_not_delete pb : int64 const?
+    @do_not_delete pp : int64 const?
+    @do_not_delete bkt : int64 const?
+    @do_not_delete xq0 : int8 const?
+    @do_not_delete xs0 : float const?
+    @do_not_delete xbs0 : int const?
+    @do_not_delete b1 : float const?
+    @do_not_delete b3 : float const?
+    @do_not_delete b2 : float const?
+    @do_not_delete gu : float?
+    @do_not_delete gu2 : float?
+    @do_not_delete dq : int8?
+    @do_not_delete ds : float?
+    @do_not_delete dbs : int?
+    @do_not_delete dn : float?
+    @do_not_delete eout : float?
+}
+
+//! regions [lo, hi] of s.moe_ord as (expert, row) pairs readied for the lanes: the pair lists, the scratch sized, the planes
+//! and the rows' addresses taken; `np` 0 where the regions hold no row
 [arch(at="../ARCHITECTURE_GPU_VULKAN_STREAM.md#streamed-layer-split")]
-def private moe_prefill_rare_rows(t : Model; var s : Session; l, lo, hi : int64) {   // nolint:STYLE038 — one lane body: the region lists, the fork, the report
+def private rare_rows_prep(t : Model; var s : Session; l, lo, hi : int64) : RareRun {
     let c = t.config
     let dim = c.dim
     let nfe = c.n_ff_exp
@@ -1701,15 +2236,15 @@ def private moe_prefill_rare_rows(t : Model; var s : Session; l, lo, hi : int64)
     let f3 = expert_fmt(t, t.we3_fmt, l)
     let kform = moe_layer_kq(t, l) && moe_pair_kform(f1, f3)
     let dn_sb = kq_sb(f2)
-    let np = rare_pairs(s, k, lo, hi, g_rare_pe, g_rare_pb, g_rare_pp)
-    return if (np == 0l)
+    let pairs = rare_pairs(s, k, lo, hi, g_rare_pe, g_rare_pb, g_rare_pp, g_rare_rs, g_rare_rr)
+    let np = pairs.np
+    return RareRun() if (np == 0l)
     ensure_length(s.moe_gu, np * nfe)
     ensure_length(s.moe_gu2, np * nfe)
     ensure_length(s.moe_dq, np * nfe)
     ensure_length(s.moe_ds, np * nfe / 32l)
     ensure_length(s.moe_dbs, np * nfe / 16l)
     ensure_length(s.moe_dn, np * dim)
-    let ts = prof_ticks()
     let is_gelu = c.ffn_act == FfnAct.gelu
     let is_oai = c.ffn_act == FfnAct.swiglu_oai
     let vec = g_act_vec
@@ -1722,7 +2257,7 @@ def private moe_prefill_rare_rows(t : Model; var s : Session; l, lo, hi : int64)
     let xs_stride = kform ? dim / 256l : dim / 32l
     let xbs_stride = kform ? dim / 16l : 0l
     let batched = rare_batched_on()
-    var lanes = rare_lanes_size(np, dim, xs_stride, xbs_stride)
+    var lanes = rare_lanes_size(g_env_engine.rare_expert_jobs ? min(np, RARE_JOB_ROWS) : np, dim, xs_stride, xbs_stride, max(dim, nfe))   // a lane gathers one run's rows at a time
     let biased = c.moe_exps_bias   //! each row takes its expert's gate and up bias before the activation, its down bias after the down GEMV
     let bias_l = l * c.n_expert
     unsafe {
@@ -1745,90 +2280,170 @@ def private moe_prefill_rare_rows(t : Model; var s : Session; l, lo, hi : int64)
         let pb = addr<int64 const?>(g_rare_pb[0])
         let pp = addr<int64 const?>(g_rare_pp[0])
         let bkt = addr<int64 const?>(s.moe_bkt[0])
-        maybe_parallel_for_indexed(0, int(np), get_dispatch_lanes()) $(slot, jb, je) {
-            unsafe {
-                var ln & = lanes[slot]
-                var j = int64(jb)
-                while (j < int64(je)) {
-                    let e = pe[j]
-                    var run_end = j + 1l
-                    while (run_end < int64(je) && pe[run_end] == e) {
-                        run_end++
-                    }
-                    let ntok = run_end - j
-                    let t_run = ref_time_ticks()
-                    for (ti in range64(ntok)) {
-                        let p = pp[j + ti]
-                        memcpy(ln.xq + ti * dim, xq0 + p * dim, dim)
-                        memcpy(ln.xs + ti * xs_stride, xs0 + p * xs_stride, xs_stride * 4l)
-                        if (xbs0 != null) {
-                            memcpy(ln.xbs + ti * xbs_stride, xbs0 + p * xbs_stride, xbs_stride * 4l)
-                        }
-                    }
-                    let lxbs = xbs0 != null ? ln.xbs : null
-                    if (batched) {
-                        rare_batch_core(p1, gu + j * nfe, we1 + e * ege, ln.xq, ln.xs, lxbs, dim, nfe, ntok, ln)
-                        rare_batch_core(p3, gu2 + j * nfe, we3 + e * ege, ln.xq, ln.xs, lxbs, dim, nfe, ntok, ln)
-                    } else {
-                        for (ti in range64(ntok)) {
-                            let xq = ln.xq + ti * dim
-                            let xs = ln.xs + ti * xs_stride
-                            let xbs = lxbs != null ? lxbs + ti * xbs_stride : null
-                            rare_rows_core(p1, gu + (j + ti) * nfe, we1 + e * ege, xq, xs, xbs, dim, 0l, nfe)
-                            rare_rows_core(p3, gu2 + (j + ti) * nfe, we3 + e * ege, xq, xs, xbs, dim, 0l, nfe)
-                        }
-                    }
-                    for (ti in range64(ntok)) {
-                        var g = gu + (j + ti) * nfe
-                        var u = gu2 + (j + ti) * nfe
-                        if (biased) {
-                            axpy(g, b1 + e * nfe, 1.0, nfe)
-                            axpy(u, b3 + e * nfe, 1.0, nfe)
-                        }
-                        if (vec) {
-                            if (is_gelu) {
-                                geglu4(g, u, nfe)
-                            } elif (is_oai) {
-                                swiglu_oai4(g, u, nfe)
-                            } else {
-                                swiglu4(g, u, nfe)
-                            }
-                        } elif (is_gelu) {
-                            geglu(g, u, nfe)
-                        } elif (is_oai) {
-                            swiglu_oai(g, u, nfe)
-                        } else {
-                            swiglu(g, u, nfe)
-                        }
-                        if (dn_sb) {
-                            quantize_q8_k_into_ptr(g, nfe, dq, ds, dbs, (j + ti) * nfe, (j + ti) * hs_stride, (j + ti) * hbs_stride)
-                        } else {
-                            quantize_q8_0_bs_into_ptr(g, nfe, dq, ds, dbs, (j + ti) * nfe, (j + ti) * hs_stride, (j + ti) * hbs_stride)
-                        }
-                    }
-                    if (batched) {
-                        rare_batch_core(p2, dn + j * dim, we2 + e * ege, dq + j * nfe, ds + j * hs_stride, dbs + j * hbs_stride, nfe, dim, ntok, ln)
-                    } else {
-                        for (ti in range64(ntok)) {
-                            rare_rows_core(p2, dn + (j + ti) * dim, we2 + e * ege, dq + (j + ti) * nfe, ds + (j + ti) * hs_stride, dbs + (j + ti) * hbs_stride, nfe, 0l, dim)
-                        }
-                    }
-                    for (ti in range64(ntok)) {
-                        if (biased) {
-                            axpy(dn + (j + ti) * dim, b2 + e * dim, 1.0, dim)
-                        }
-                        copy_floats(eout + bkt[pb[j + ti]] * dim, dn + (j + ti) * dim, dim)
-                    }
-                    let hb = rare_hist_bin(ntok) * 2l
-                    ln.hist[hb]++
-                    ln.hist[hb + 1l] += int64(get_time_usec(t_run))
-                    ln.hist[RARE_HIST_N * 2l] += ntok
-                    j = run_end
+        let nl = get_dispatch_lanes()
+        let by_expert = g_env_engine.rare_expert_jobs
+        let nruns = int(pairs.nruns)
+        let jobs = by_expert ? nruns : nl * clamp(int(np) / nl, 1, rail_jobs() / nl)   // an expert a job; or whole waves of the lanes, a pair a job at the least
+        let pad = batched ? clamp(g_env_engine.rare_pad, 0l, 3l) : 0l
+        return RareRun(np = np, jobs = jobs, nwork = by_expert ? nruns : int(np), pad = pad == 1l ? 2l : pad,
+            rs = by_expert ? addr<int64 const?>(g_rare_rs[0]) : null, run_reg = by_expert ? addr<int64 const?>(g_rare_rr[0]) : null, t0 = ref_time_ticks(), dim = dim, nfe = nfe, ege = ege, xs_stride = xs_stride, xbs_stride = xbs_stride,
+            hs_stride = hs_stride, hbs_stride = hbs_stride, we1 = we1, we3 = we3, we2 = we2, batched = batched, biased = biased, vec = vec,
+            is_gelu = is_gelu, is_oai = is_oai, dn_sb = dn_sb, p1 = p1, p3 = p3, p2 = p2, lanes = lanes, pe = pe, pb = pb, pp = pp, bkt = bkt,
+            xq0 = xq0, xs0 = xs0, xbs0 = xbs0, b1 = b1, b3 = b3, b2 = b2, gu = gu, gu2 = gu2, dq = dq, ds = ds, dbs = dbs, dn = dn, eout = eout)
+    }
+}
+
+//! work items [jb, je) of a readied dispatch on lane `slot` - pairs, or regions where a job is an expert: each pair's whole
+//! chain, parked into the rows' slots of s.moe_eout
+def private rare_lane(var ra : RareRun; slot, jb, je : int) {   // nolint:STYLE037,STYLE038 - one lane body: a run's claim, gather, chain and park share the lane's scratch
+    let dim = ra.dim
+    let nfe = ra.nfe
+    let ege = ra.ege
+    let xs_stride = ra.xs_stride
+    let xbs_stride = ra.xbs_stride
+    let hs_stride = ra.hs_stride
+    let hbs_stride = ra.hbs_stride
+    let we1 = ra.we1
+    let we3 = ra.we3
+    let we2 = ra.we2
+    let batched = ra.batched
+    let biased = ra.biased
+    let vec = ra.vec
+    let is_gelu = ra.is_gelu
+    let is_oai = ra.is_oai
+    let dn_sb = ra.dn_sb
+    let pe = ra.pe
+    let pb = ra.pb
+    let pp = ra.pp
+    let rs = ra.rs
+    let pad = ra.pad
+    let bkt = ra.bkt
+    let xq0 = ra.xq0
+    let xs0 = ra.xs0
+    let xbs0 = ra.xbs0
+    let b1 = ra.b1
+    let b3 = ra.b3
+    let b2 = ra.b2
+    var lanes = ra.lanes
+    var gu = ra.gu
+    var gu2 = ra.gu2
+    var dq = ra.dq
+    var ds = ra.ds
+    var dbs = ra.dbs
+    var dn = ra.dn
+    var eout = ra.eout
+    unsafe {
+        var ln & = lanes[slot]
+        var at = int64(jb)
+        while (at < int64(je)) {
+            var j = at
+            var run_end = at + 1l
+            if (rs != null) {
+                let ri = ra.rev ? int64(ra.nwork) - 1l - at : at
+                j = rs[ri]
+                run_end = rs[ri + 1l]
+                at++
+                continue if (run_end == j)
+                if (ra.front != null) {   // the host's frontier, as the device's claim kernels read it: a later lane's write may land first, and the guard covers that
+                    ra.front[0] = uint(ra.claim != null ? ra.run_reg[ri] : ra.front_base + int64(ra.nwork) - 1l - ri)
+                }
+                if (ra.claim != null) {
+                    var pair = ra.claim + ra.reg_at[ra.run_reg[ri]] * 2l
+                    continue if (pair[1] == ra.claim_device)
+                    pair[0] = 1u
+                    continue if (pair[1] == ra.claim_device)   // the device began it while the ask crossed: the settle would drop this run's sums
+                }
+            } else {
+                while (run_end < int64(je) && pe[run_end] == pe[j]) {
+                    run_end++
+                }
+                at = run_end
+            }
+            let e = pe[j]
+            let ntok = run_end - j
+            let t_run = ref_time_ticks()
+            for (ti in range64(ntok)) {
+                let p = pp[j + ti]
+                memcpy(ln.xq + ti * dim, xq0 + p * dim, dim)
+                memcpy(ln.xs + ti * xs_stride, xs0 + p * xs_stride, xs_stride * 4l)
+                if (xbs0 != null) {
+                    memcpy(ln.xbs + ti * xbs_stride, xbs0 + p * xbs_stride, xbs_stride * 4l)
                 }
             }
+            let lxbs = xbs0 != null ? ln.xbs : null
+            if (batched) {
+                rare_batch_core(ra.p1, gu + j * nfe, we1 + e * ege, ln.xq, ln.xs, lxbs, dim, nfe, ntok, pad, ln)
+                rare_batch_core(ra.p3, gu2 + j * nfe, we3 + e * ege, ln.xq, ln.xs, lxbs, dim, nfe, ntok, pad, ln)
+            } else {
+                for (ti in range64(ntok)) {
+                    let xq = ln.xq + ti * dim
+                    let xs = ln.xs + ti * xs_stride
+                    let xbs = lxbs != null ? lxbs + ti * xbs_stride : null
+                    rare_rows_core(ra.p1, gu + (j + ti) * nfe, we1 + e * ege, xq, xs, xbs, dim, 0l, nfe)
+                    rare_rows_core(ra.p3, gu2 + (j + ti) * nfe, we3 + e * ege, xq, xs, xbs, dim, 0l, nfe)
+                }
+            }
+            for (ti in range64(ntok)) {
+                var g = gu + (j + ti) * nfe
+                var u = gu2 + (j + ti) * nfe
+                if (biased) {
+                    axpy(g, b1 + e * nfe, 1.0, nfe)
+                    axpy(u, b3 + e * nfe, 1.0, nfe)
+                }
+                if (vec) {
+                    if (is_gelu) {
+                        geglu4(g, u, nfe)
+                    } elif (is_oai) {
+                        swiglu_oai4(g, u, nfe)
+                    } else {
+                        swiglu4(g, u, nfe)
+                    }
+                } elif (is_gelu) {
+                    geglu(g, u, nfe)
+                } elif (is_oai) {
+                    swiglu_oai(g, u, nfe)
+                } else {
+                    swiglu(g, u, nfe)
+                }
+                if (dn_sb) {
+                    quantize_q8_k_into_ptr(g, nfe, dq, ds, dbs, (j + ti) * nfe, (j + ti) * hs_stride, (j + ti) * hbs_stride)
+                } else {
+                    quantize_q8_0_bs_into_ptr(g, nfe, dq, ds, dbs, (j + ti) * nfe, (j + ti) * hs_stride, (j + ti) * hbs_stride)
+                }
+            }
+            if (batched) {
+                rare_batch_core(ra.p2, dn + j * dim, we2 + e * ege, dq + j * nfe, ds + j * hs_stride, dbs + j * hbs_stride, nfe, dim, ntok, pad, ln)
+            } else {
+                for (ti in range64(ntok)) {
+                    rare_rows_core(ra.p2, dn + (j + ti) * dim, we2 + e * ege, dq + (j + ti) * nfe, ds + (j + ti) * hs_stride, dbs + (j + ti) * hbs_stride, nfe, 0l, dim)
+                }
+            }
+            for (ti in range64(ntok)) {
+                if (biased) {
+                    axpy(dn + (j + ti) * dim, b2 + e * dim, 1.0, dim)
+                }
+                copy_floats(eout + bkt[pb[j + ti]] * dim, dn + (j + ti) * dim, dim)
+            }
+            let hb = rare_hist_bin(ntok) * 2l
+            ln.hist[hb]++
+            ln.hist[hb + 1l] += int64(get_time_usec(t_run))
+            ln.hist[RARE_HIST_N * 2l] += ntok
         }
     }
-    prof_add("rare_onepass", ts)
+    unsafe {
+        lanes[slot].hist[RARE_HIST_N * 2l + 2l] = int64(get_time_usec(ra.t0))
+    }
+}
+
+var g_moe_rare_wall_us = 0l   //! the last rare-rail dispatch's wall time, its start to its last lane's last chunk, and its pairs
+var g_moe_rare_wall_rows = 0l
+
+//! a rare-rail dispatch is over: its lanes' device-plane rows counted, and under the profile flag its run histogram said
+def private rare_rows_report(l : int64) {
+    g_moe_rare_wall_us = 0l
+    for (i in range64(long_length(g_rare_hist) / RARE_LANE_STATS)) {
+        g_moe_rare_wall_us = max(g_moe_rare_wall_us, g_rare_hist[i * RARE_LANE_STATS + RARE_HIST_N * 2l + 2l])
+    }
     for (i in range64(long_length(g_rare_hist) / RARE_LANE_STATS)) {
         g_rare_dev_rows += g_rare_hist[i * RARE_LANE_STATS + RARE_HIST_N * 2l]
     }
@@ -1851,6 +2466,103 @@ def private moe_prefill_rare_rows(t : Model; var s : Session; l, lo, hi : int64)
         to_log(LOG_INFO, "{line}\n")   // nolint:PERF026,PERF028,LINT019 — gpu_prof-gated report line
     }
 }
+
+//! regions [lo, hi] of s.moe_ord as (expert, row) pairs, each pair's whole chain on one lane, parked into s.moe_eout at its slot
+def private moe_prefill_rare_rows(t : Model; var s : Session; l, lo, hi : int64) {
+    var ra = rare_rows_prep(t, s, l, lo, hi)
+    return if (ra.np == 0l)
+    let ts = prof_ticks()
+    maybe_parallel_for_indexed(0, ra.nwork, ra.jobs) $(slot, jb, je) {
+        rare_lane(ra, slot, jb, je)
+    }
+    prof_add("rare_onepass", ts)
+    rare_rows_report(l)
+    g_moe_rare_wall_rows = ra.np
+}
+
+//! regions [lo, hi] started on the job queue's lanes alone: the call returns with them at work, and the calling thread is
+//! no part of the batch until it joins it with `moe_prefill_rare_rows_end` - which it does in the same function, after
+//! whatever it has to do meanwhile. Nothing the lanes read may change in between: the host's expert cache, the window's rows
+def private moe_prefill_rare_rows_begin(t : Model; var s : Session; l, lo, hi : int64; var front : uint? = null) : void? {
+    var ra = rare_rows_prep(t, s, l, lo, hi)
+    return null if (ra.np == 0l)
+    if (ra.rs != null) {
+        ra.front = front
+        ra.front_base = lo
+    }
+    let jobs = is_job_que_available() && !get_single_thread_() ? ra.jobs : 1
+    return team_parallel_for_indexed_begin(0, ra.nwork, jobs) <| @(slot : int; jb : int; je : int) {   // nolint:PERF026,LINT019 - dispatch-API lambda capture, see attention_chain_decode; the hot region enters from the resident driver
+        rare_lane(ra, slot, jb, je)
+    }
+}
+
+def private moe_prefill_rare_rows_end(l : int64; batch : void?) {
+    return if (batch == null)
+    team_parallel_for_indexed_end(batch)
+    rare_rows_report(l)
+}
+
+var g_moe_ahead_landed = 0l     //! the experts landed ahead of their layer's window since the load, and the ones of them that window then picked
+var g_moe_ahead_hits = 0l
+var private g_ahead_layer = -1l           //! the layer the last landing ahead was for, and its experts
+var private @pool g_ahead_list : array<int>
+var private @scratch g_ahead_order : array<int>
+
+//! the last landing ahead told against layer `l`'s picks: the experts of it the window asked for
+def private moe_meet_ahead_told(s : Session; l : int64) {
+    return if (g_ahead_layer != l)
+    var hits = 0l
+    for (e in g_ahead_list) {
+        hits += s.moe_cnt[e] > (e == 0 ? 0l : s.moe_cnt[e - 1]) ? 1l : 0l
+    }
+    g_moe_ahead_hits += hits
+    if (g_env_gpu.gpu_prof) {
+        to_log(LOG_INFO, "rdec_ahead l{l}: {hits} of the {length(g_ahead_list)} experts landed ahead were picked\n")   // nolint:PERF026,PERF028,LINT019 - gpu_prof-gated report leg
+    }
+    g_ahead_layer = -1l
+}
+
+//! layer `l`'s likeliest experts land ahead of its window of `nrows` rows (DASLLAMA_GPU_PF_AHEAD), most picked first, those
+//! the ring lacks, behind the running window's copies: only experts whose share of the layer's picks so far gives the window
+//! DASLLAMA_GPU_PF_AHEAD_ROWS rows or more, at most the home's cap for the window's width
+def private moe_meet_land_ahead(t : Model; l, nrows : int64) {
+    let budget = g_env_gpu.gpu_pf_ahead
+    var at = 0
+    var w = nrows
+    while (w > 1l && at < 15) {
+        w >>= 1l
+        at++
+    }
+    return if (budget <= 0l || l >= t.config.n_layers || l >= g_expert_heat_layers || !rare_dev_layer(t, l))
+    let ne = t.config.n_expert
+    let base = l * g_expert_heat_experts
+    g_ahead_order |> resize(ne)
+    for (e in range64(ne)) {
+        g_ahead_order[e] = int(e)
+    }
+    sort(g_ahead_order) <| cmp_by(-(g_expert_heat[(base + int64(_))]))
+    var all = 0l
+    for (e in range64(ne)) {
+        all += g_expert_heat[base + e]
+    }
+    let picks = nrows * t.config.n_expert_used
+    var paying = 0l
+    while (paying < ne && g_expert_heat[base + int64(g_ahead_order[paying])] * picks >= max(g_env_gpu.gpu_pf_ahead_rows, 1l) * all && g_expert_heat[base + int64(g_ahead_order[paying])] > 0l) {
+        paying++
+    }
+    return if (paying == 0l)
+    g_ahead_list |> resize(budget)
+    var took : int64
+    unsafe {
+        took = moe_gpu_stream_ahead(t.we1_offs[l], int(expert_fmt(t, t.we1_fmt, l)), addr<int const?>(g_ahead_order[0]), paying, budget, at, addr(g_ahead_list[0]))
+    }
+    g_ahead_list |> resize(took)
+    g_ahead_layer = took > 0l ? l : -1l
+    g_moe_ahead_landed += took
+}
+
+var g_moe_meet_host_us = 0l     //! the last meet's one-go host batch: its lanes' wall time and its rows (0 where the meet ran none)
+var g_moe_meet_host_rows = 0l
 
 //! one expert's chain over its bucket rows - the gather, gate and up, the act, the requant, down - parked into s.moe_eout at the rows' slots
 def moe_prefill_expert_chain(t : Model; var s : Session; l, e : int64; moe_kform : bool) {
@@ -1924,20 +2636,20 @@ def private moe_prefill_scratch(t : Model; var s : Session; npos, grows : int64;
     s.moe_w_b |> grow_resize(nk)
     s.moe_cnt |> grow_resize(ne)
     s.moe_bkt |> grow_resize(nk)
-    s.moe_gxq |> grow_resize(grows * dim)
-    s.moe_gxs |> grow_resize(grows * nb)
-    s.moe_ghb |> grow_resize(grows * nfx)
-    s.moe_ghb2 |> grow_resize(grows * nfx)
-    s.moe_hq |> grow_resize(grows * nfx)
-    s.moe_hs |> grow_resize(grows * nfx / 32l)
-    s.moe_gout |> grow_resize(grows * dim)
-    s.moe_eout |> grow_resize(nk * dim)
+    s.moe_gxq |> ensure_length(grows * dim)
+    s.moe_gxs |> ensure_length(grows * nb)
+    s.moe_ghb |> ensure_length(grows * nfx)
+    s.moe_ghb2 |> ensure_length(grows * nfx)
+    s.moe_hq |> ensure_length(grows * nfx)
+    s.moe_hs |> ensure_length(grows * nfx / 32l)
+    s.moe_gout |> ensure_length(grows * dim)
+    s.moe_eout |> ensure_length(nk * dim)
     if (c.n_ff_shexp > 0l && c.moe_shexp_gated) {
         s.moe_gl_b |> grow_resize(npos)
     }
     if (kq_layer) {
-        s.moe_gxbs |> grow_resize(grows * dim / 16l)
-        s.moe_hbs |> grow_resize(grows * nfx / 16l)
+        s.moe_gxbs |> ensure_length(grows * dim / 16l)
+        s.moe_hbs |> ensure_length(grows * nfx / 16l)
     }
 }
 
@@ -2006,7 +2718,7 @@ def private moe_routed_rows_take_fused_regions(t : Model; l : int64) : bool {
 def moe_routed_rows_select(t : Model; var s : Session; l, npos : int64) {
     let nk = npos * t.config.n_expert_used
     moe_prefill_scratch(t, s, npos, moe_routed_rows_take_fused_regions(t, l) ? nk : npos, moe_layer_kq(t, l))
-    s.xb2_b |> grow_resize(npos * t.config.dim)
+    s.xb2_b |> ensure_length(npos * t.config.dim)
     moe_prefill_select_rows(t, s, l, npos)
 }
 

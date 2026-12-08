@@ -3,7 +3,8 @@
 Companion to `ARCHITECTURE_GPU.md`; a section is cited by its anchor. This document carries the row kernels of the token
 step and of the routed block that more than one home stamps (`dasllama_gpu_kernels_discrete.das`,
 `dasllama_gpu_kernels_common.das`): the Q8 requant byte store, the residual step's two forms, how the row kernels address a
-batched step's rows, the token-table gather, the routed combine and its gemma-4 form, the select's depth, the routed
+batched step's rows, the token-table gather, the routed combine and its gemma-4 form, the select's depth and its form
+over the cache ring, the routed
 weights' scales and the f16 activation's row base. The Vulkan commands that dispatch them are `ARCHITECTURE_GPU_VULKAN_NROW.md#nrow-token-command` and
 `ARCHITECTURE_GPU_VULKAN_MOE.md#resident-moe-token`.
 
@@ -121,6 +122,17 @@ arithmetic is the one-deep form's, so a model at 256 experts or fewer reads the 
 one-deep classes' set families), `RDEC_EXPERTS_MAX` (512) is the reach the plan admits, and the
 window's bucket schedule takes its 512-thread stamp at the same count. No 512-expert carrier fits
 the 32 GB card whole; the kernels hold to the host select (`test_vkd_topk_n`, `test_vkd_moe_routing`).
+
+### The token step's select over the cache ring leaves the ring's misses to the host {#moe-ring-select}
+
+**On a streamed layer the token step's select reads the cache ring
+(`ARCHITECTURE_GPU_VULKAN_STREAM.md#stream-cache-ring`), and a pick the ring does not hold is summed on the host.**
+Under `RING` (`TopKRecords`, `ring_picks`) each lane takes one expert. Its logit's rank is the count of logits above
+it, a tie going to the lower expert, and the first k land at their rank with no reduction round. A pick's weight is its
+softmax over the picks, or over the whole row where the renorm is off. Lane j writes slot j: the expert's gate, up and
+down weight blocks off the ring's table (`tbl`, `GEMV_REGION_SKIP` where the ring lacks the expert), its weight (0 for
+a missed expert), and its record for the host (`hpick`: the expert, its weight's bits, whether the ring held it). The
+GEMVs' `RSKIP` stamps run no dot for a skipped region, and the host sums the missed picks.
 
 ### The routed weights' scales {#moe-wscale}
 
