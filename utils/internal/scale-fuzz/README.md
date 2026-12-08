@@ -16,6 +16,7 @@ project. The summary lists:
 |---|---|
 | `SCALED-FAIL` / `SCALED-CRASH` / `SCALED-TIMEOUT` | compiles at 1, fails at a larger factor: a fixed limit, a stack or a crash that size reaches |
 | `SUPERLINEAR slope S` | between the two largest factors the compile time grew as `factor^S`, `S` over `--slope` (default 1.15), and took at least `--min-time` seconds |
+| `SUPERLINEAR-MEM slope S` | the compile's peak memory above the first factor grew as `factor^S` between the two largest factors, `S` over `--mem-slope` (default 1.15), by at least `--min-mem` MB (default 32); Linux only, read from `/proc/self/status` |
 
 One JSON line per file - every factor's status, seconds and first error - goes to
 `--out` (default `utils/internal/scale-fuzz/__results.jsonl`).
@@ -77,5 +78,6 @@ kind grows the program by the factor and the kinds do not multiply each other.
   ```
   `--compile` is the child mode the driver runs: one compile, the result written as JSON.
 
-Time is the only signal the tool has. A loop of the compiler whose rounds grow with the code
-(an infer pass, an optimizer or an inline round) shows up as a superlinear slope.
+A loop of the compiler whose rounds grow with the code (an infer pass, an optimizer or an
+inline round) shows up as a superlinear time slope; a structure that grows with the code it
+sees - a copy per use, a table per node - as a superlinear memory slope.
