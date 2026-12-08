@@ -47,6 +47,10 @@ def build_cells(nightly):
     cells = []
     cells += _cells("linux", 64, ["Debug", "Release"], release_target="linux", release_arch="x86_64",
                     runner="ubuntu-latest", archive_ext="tar.gz", cmake_extra=CLANG + JIT_X86_CLASS, **cmake)
+    if not nightly:
+        for cell in cells:
+            if cell["cmake_preset"] == "Release":
+                cell.update(self_hosted_label="dasci", self_hosted_pr_only="ON")
     cells += _cells("linux_arm", 64, ["Debug", "Release"], release_target="linux", release_arch="arm64",
                     runner="ubuntu-24.04-arm", archive_ext="tar.gz", cmake_extra=LINUX_ARM_EXTRA, **cmake)
     cells += _cells("darwin15", "arm64", ["Debug", "Release"], release_target="darwin15", release_arch="arm64",

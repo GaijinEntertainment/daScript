@@ -128,10 +128,11 @@ class BuildMatrix(unittest.TestCase):
 
 
 class SelfHostedBuildCells(unittest.TestCase):
-    def test_only_the_per_pr_win64_release_cell_names_a_self_hosted_label(self):
-        named = [(c["target"], c["architecture"], c["cmake_preset"], c["self_hosted_label"])
+    def test_only_the_per_pr_linux_and_win64_release_cells_name_a_self_hosted_label(self):
+        named = [(c["target"], c["architecture"], c["cmake_preset"], c["self_hosted_label"],
+                  c.get("self_hosted_pr_only"))
                  for c in ci_matrix.build_cells(False) if "self_hosted_label" in c]
-        self.assertEqual(named, [("windows", 64, "Release", "dasci-win")])
+        self.assertEqual(named, [("linux", 64, "Release", "dasci", "ON"), ("windows", 64, "Release", "dasci-win", None)])
         for cell in ci_matrix.build_cells(True):
             self.assertNotIn("self_hosted_label", cell, cell)
 
@@ -299,6 +300,18 @@ class WorkflowShapes(unittest.TestCase):
 
     def test_build_matrix_routes_its_labelled_cells_off_forks_and_behind_the_switch(self):
         self.assert_self_hosted_routing("build_matrix.yml")
+        self.assertIn("runs-on: ${{ (matrix.self_hosted_label && (matrix.self_hosted_pr_only != 'ON' || "
+                      "github.event_name == 'pull_request') && vars.DASCI_RUNNERS == 'on' && ",
+                      self.read("build_matrix.yml"))
+
+    def test_build_yml_sends_only_this_repos_pull_requests_to_the_self_hosted_runner(self):
+        # a master push stays hosted: it is what saves the slots a fork's pull request, a release
+        # and every other hosted run restore
+        runs_on = re.findall(r"^    runs-on: (.*)$", self.read("build.yml"), re.M)
+        own_pr = ("${{ (github.event_name == 'pull_request' && vars.DASCI_RUNNERS == 'on' && "
+                  "github.event.pull_request.head.repo.full_name == github.repository)"
+                  " && fromJSON('[\"self-hosted\",\"dasci\"]') || '%s' }}")
+        self.assertEqual(runs_on, ["ubuntu-latest", own_pr % "ubuntu-24.04", own_pr % "ubuntu-latest"])
 
     def test_cache_steps_split_on_the_runner_kind(self):
         # a GitHub cache step on a self-hosted runner moves gigabytes the runner's own disk already
@@ -308,6 +321,17 @@ class WorkflowShapes(unittest.TestCase):
         self.assertEqual(sorted(routed), ["build_matrix.yml", "extended_checks.yml", "nightly.yml"])
         # the one routed job of nightly.yml; its other jobs are hosted and keep their cache steps
         routed["nightly.yml"] = self.nightly_llvm_job()
+        # bundle_smoke keeps its objects on the runner's disk itself, build_linux_gcc through the action
+        bundle = self.read("build.yml").split("\n  bundle_smoke:\n", 1)[1].split("\n  build_linux_gcc:\n", 1)[0]
+        with open(os.path.join(os.path.dirname(WORKFLOWS), "actions", "sccache-slot", "action.yml"),
+                  encoding="utf-8") as f:
+            action = f.read()
+        for text in (bundle, action):
+            self.assertIn('echo "SCCACHE_DIR=$DASCI_CACHE/sccache/', text)
+            cache_steps = [s for s in re.split(r"\n(?=    - )", text) if "uses: actions/cache" in s]
+            self.assertEqual(len(cache_steps), 2)
+            for step in cache_steps:
+                self.assertIn("runner.environment != 'self-hosted'", step)
         for name, text in routed.items():
             for step in re.split(r"\n(?=    - )", text):
                 if "uses: actions/cache" in step:
