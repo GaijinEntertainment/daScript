@@ -78,10 +78,10 @@ def test_chat_qwen4_form(t : T?) {
     t |> run("a replayed assistant turn's content is trimmed on the Qwen4 form alone (model-free)") @(t : T?) {
         var c = ChatSession()
         qwen4_chat(c.tmpl)
-        t |> equal(replay_content_(c, "\n\nAhoy there.\n"), "Ahoy there.", "the edge whitespace goes, the inner space stays")
-        t |> equal(replay_content_(c, "\n\n"), "", "a turn of whitespace alone writes nothing ahead of its call blocks")
+        t |> equal(chat_replay_content(c, "\n\nAhoy there.\n"), "Ahoy there.", "the edge whitespace goes, the inner space stays")
+        t |> equal(chat_replay_content(c, "\n\n"), "", "a turn of whitespace alone writes nothing ahead of its call blocks")
         var plain = ChatSession()
-        t |> equal(replay_content_(plain, "\n\nAhoy there.\n"), "\n\nAhoy there.\n", "a form that does not trim writes the content as given")
+        t |> equal(chat_replay_content(plain, "\n\nAhoy there.\n"), "\n\nAhoy there.\n", "a form that does not trim writes the content as given")
     }
     t |> run("the level `off` ends thinking where the template states the level, and nowhere else (model-free)") @(t : T?) {
         var c = ChatSession()
