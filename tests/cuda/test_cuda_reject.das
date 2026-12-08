@@ -256,6 +256,9 @@ def test_cuda_reject_callee(t : T?) {
             decl_arm("_reject_byte_perm_arity", "byte_perm(a, b, sel)",
                 "def byte_perm(a, b : uint) : uint => a ^ b",
                 "        o[gl_GlobalInvocationID.x] = float(byte_perm(1u, 2u))"),
+            decl_arm("_reject_volatile_load_arity", "volatile_load(buffer[index])",
+                "def volatile_load(a, b : uint) : uint => a + b",
+                "        o[gl_GlobalInvocationID.x] = float(volatile_load(1u, 2u))"),
             decl_arm("_reject_asm_operands", "cuda_asm(fmt [, a0 [, a1 [, a2]]]) takes a constant PTX string",
                 "def cuda_asm(fmt : string; a0, a1, a2, a3 : uint) \{\n    let k = a0 + a1 + a2 + a3\n\}",
                 "        cuda_asm(\"nop;\", 1u, 2u, 3u, 4u)\n        o[0] = 1.0"),
@@ -396,6 +399,12 @@ def test_cuda_reject_class(t : T?) {
     }
 }
 
+//! the k-half product's s32 accumulator and s8 fragments
+let K16_LOCALS = "        var s : coopmatAcc_s32_16x16
+        var a : coopmatA_s8_16x32
+        var b : coopmatB_s8_32x16
+"
+
 [test(description = "A written args member, a method, a pointer field, a tile with no block or a bad intrinsic address space fails to compile.")]
 def test_cuda_reject_methods(t : T?) {
     t |> run("a written args member, a method, a pointer's field, a tile with no block, an intrinsic's address spaces") <| @(t : T?) {
@@ -434,7 +443,13 @@ def test_cuda_reject_methods(t : T?) {
             member_arm("_reject_mma_frag_set_f16", "mma_frag_set(s8 A or B fragment, word 0..3, value)",
                 "def mma_frag_set(var m : coopmatA_f16_16x16; i : int; w : uint) \{\n    let z = i\n\}",
                 "    @ssbo @binding = 0 o : array<float>",
-                "        var fa : coopmatA_f16_16x16\n        mma_frag_set(fa, 0, 1u)\n        o[0] = 1.0")
+                "        var fa : coopmatA_f16_16x16\n        mma_frag_set(fa, 0, 1u)\n        o[0] = 1.0"),
+            body_arm("_reject_k16_half_var", "the k half as a literal 0 or 1",
+                K16_LOCALS + "        mma_k16_acc(s, a, b, int(o[0]))\n        o[0] = 1.0"),
+            body_arm("_reject_k16_half_two", "the k half as a literal 0 or 1",
+                K16_LOCALS + "        mma_k16_acc(s, a, b, 2)\n        o[0] = 1.0"),
+            body_arm("_reject_volatile_value", "volatile_load(buffer[index])",
+                "        o[0] = float(volatile_load(gl_GlobalInvocationID.x + 1u))")
         ])
     }
 }
