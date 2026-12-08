@@ -37,6 +37,16 @@ def test_scaled_victim_compiles(t : T?) {
     t |> success(find(log, "SCALE-FUZZ: x5") >= 0, "the macro reports its copies: {log}")
 }
 
+[test(description = "on Linux the child reports the peak memory its compile took above the memory it started with", timeout = 600)]
+def test_child_reports_compile_memory(t : T?) {
+    return if (get_platform_name() != "linux")
+    var log = ""
+    var scaled = compile_scaled(1000, log)
+    let scaled_mb = scaled?.mem_mb ?? 0.0lf
+    t |> success(scaled_mb > 30.0lf,
+        "a compile 1000 times the victim grows the heap: {scaled_mb} MB")
+}
+
 [test(description = "every kind together - functions, structures, fields, globals, expressions and statements - still compiles the victim", timeout = 600)]
 def test_all_kinds_compile(t : T?) {
     var log = ""

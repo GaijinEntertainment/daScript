@@ -43,6 +43,14 @@ struct Config {
     @clarg_doc = "Ignore a file whose largest compile takes less than this many seconds (default 0.2)"
     min_time : float
 
+    @clarg_name = "mem-slope"
+    @clarg_doc = "Flag a file whose compile memory above the first factor grows faster than this slope (default 1.15)"
+    mem_slope : float
+
+    @clarg_name = "min-mem"
+    @clarg_doc = "Ignore memory growth under this many MB above the first factor (default 32)"
+    min_mem : float
+
     @clarg_doc = "Write one JSON line per file here (default: <scale-fuzz>/__results.jsonl)"
     out : string
 
@@ -79,6 +87,7 @@ struct Sample {
     factor : int
     status : string
     seconds : float
+    mem_mb : float
     error : string
 }
 
@@ -87,10 +96,25 @@ struct FileReport {
     samples : array<Sample>
 }
 
+def proc_status_kb(key : string) : int64 {
+    for (ln in split(fread("/proc/self/status"), "\n")) {
+        if (starts_with(ln, key)) {
+            return to_int64(strip(slice(ln, length(key), length(ln) - 3)), false)
+        }
+    }
+    return 0l
+}
+
+def reset_peak_memory : int64 {
+    fwrite("/proc/self/clear_refs", "5")
+    return proc_status_kb("VmRSS:")
+}
+
 def compile_child(path, result : string; no_inline, log_optimization : bool) : int {
     var status = "fail"
     var error = ""
     var seconds = 0.0
+    var mem_mb = 0.0
     using() $(var cop : CodeOfPolicies) {
         using() $(var mg : ModuleGroup) {
             var inscope access <- make_file_access("")
@@ -99,9 +123,12 @@ def compile_child(path, result : string; no_inline, log_optimization : bool) : i
             cop.disable_auto_inline = no_inline
             cop.log_optimization = log_optimization
             access |> add_extra_module("scale_fuzz_macro", "{get_das_root()}/{MACRO_PATH}")
+            let rss0 = reset_peak_memory()
             let t0 = ref_time_ticks()
             compile_file(path, access, unsafe(addr(mg)), cop) $(ok; _program; issues) {
                 seconds = float(get_time_usec(t0)) / 1000000.0
+                let peak = proc_status_kb("VmHWM:")
+                mem_mb = peak > rss0 ? float(peak - rss0) / 1024.0 : 0.0
                 if (log_optimization) {
                     to_log(LOG_WARNING, "{issues}\n")
                 }
@@ -124,7 +151,8 @@ def compile_child(path, result : string; no_inline, log_optimization : bool) : i
     }
     fopen(result, "wb") $(f) {
         if (f != null) {
-            fwrite(f, write_json_compact(JV((status = status, seconds = seconds, error = error))))
+            let res = JV((status = status, seconds = seconds, mem_mb = mem_mb, error = error))
+            fwrite(f, write_json_compact(res))
         }
     }
     return status == "ok" ? 0 : 1
@@ -184,7 +212,8 @@ def run_sample(cfg : Config; bin, path : string; factor : int; worker : int) : S
     var err = ""
     var js = read_json(text, err)
     return Sample(factor = factor, status = js?.status ?? "fail",
-        seconds = float(js?.seconds ?? 0.0lf), error = js?.error ?? "")
+        seconds = float(js?.seconds ?? 0.0lf), mem_mb = float(js?.mem_mb ?? 0.0lf),
+        error = js?.error ?? "")
 }
 
 def run_file(cfg : Config; bin, path : string; factors : array<int>; worker : int) : FileReport {
@@ -214,6 +243,22 @@ def growth(rep : FileReport) : float {
     return log(b.seconds / a.seconds) / log(float(b.factor) / float(a.factor))
 }
 
+def mem_growth(rep : FileReport) : float {
+    let ok <- [for (s in rep.samples); s; where s.status == "ok"]
+    if (length(ok) < 3) {
+        return 0.0
+    }
+    let base = ok[0]
+    let a = ok[length(ok) - 2]
+    let b = ok[length(ok) - 1]
+    let da = a.mem_mb - base.mem_mb
+    let db = b.mem_mb - base.mem_mb
+    if (da <= 0.0 || db <= 0.0) {
+        return 0.0
+    }
+    return log(db / da) / log(float(b.factor - base.factor) / float(a.factor - base.factor))
+}
+
 def report_line(rep : FileReport) : string => write_json_compact(JV(rep))
 
 def run_worker(cfg : Config; bin : string; files : array<string>; factors : array<int>;
@@ -237,6 +282,8 @@ def run_worker(cfg : Config; bin : string; files : array<string>; factors : arra
 def summarize(cfg : Config; reports : array<FileReport>) : int {
     let limit = cfg.slope > 0.0 ? cfg.slope : 1.15
     let min_time = cfg.min_time > 0.0 ? cfg.min_time : 0.2
+    let mem_limit = cfg.mem_slope > 0.0 ? cfg.mem_slope : 1.15
+    let min_mem = cfg.min_mem > 0.0 ? cfg.min_mem : 32.0
     var base_fail = 0
     var flagged = 0
     for (rep in reports) {
@@ -257,6 +304,14 @@ def summarize(cfg : Config; reports : array<FileReport>) : int {
             let slope = fmt(":.2f", g)
             let secs = fmt(":.3f", last.seconds)
             to_log(LOG_WARNING, "SUPERLINEAR slope {slope} x{last.factor} {secs}s {rep.file}\n")
+        }
+        let mg = mem_growth(rep)
+        let extra = last.mem_mb - rep.samples[0].mem_mb
+        if (mg > mem_limit && extra >= min_mem) {
+            flagged++
+            let slope = fmt(":.2f", mg)
+            let mb = fmt(":.0f", extra)
+            to_log(LOG_WARNING, "SUPERLINEAR-MEM slope {slope} x{last.factor} +{mb}MB {rep.file}\n")
         }
     }
     let files = length(reports)
