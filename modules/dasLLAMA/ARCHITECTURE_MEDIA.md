@@ -33,7 +33,7 @@ carriers name, and no TTS family file (`dasllama_kitten`, `dasllama_kokoro`, `da
   `rope_neox_tab_rows` and its interleaved twin `rope_norm_tab_rows` (the TTS blocks' `rope_rows` applies its tables through
   it), the 3x3 conv geometry `K3Conv` with `conv_k3_out`, its im2col `im2col_k3` and depthwise conv `dw_conv3_rows`, the
   column-span row forms over `RowSpan` (`sigmoid_gate_rows`, `col_mean_rows`), the shifted Swish activations
-  (`shifted_swish4_batch` over `SWISH_R` / `SWISH_L`), `avg_pool2d_rows`, `interpolate_grid_bilinear_aa`, `tower_read_conv_pair_folded`, the padded
+  (`shifted_swish4_batch` over `SWISH_R` / `SWISH_L`), `avg_pool2d_rows`, `tower_read_conv_pair_folded`, the padded
   stage readers (`tower_read_gemm_q8`, `tower_stage_q8_zero_rows`/`tower_stage_q8_pad_cols` and their f32 twins
   `tower_stage_f32_zero_rows`/`tower_stage_f32_pad_cols` - the load-scope padded stagers for FFN widths that are not
   32-aligned - and `tower_zero_span`), blocked `attention_bidir`, its column-span form `attention_bidir_rows` and its

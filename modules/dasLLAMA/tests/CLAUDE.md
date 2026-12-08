@@ -6444,7 +6444,8 @@ off every lane width, `add_bias_rows` and `add_inplace_rows` against the exact s
 lengths off the float4 block, `gelu_erf_batch` against an fp64 erf series and against its own
 whole-image form, `rope_neox_tab_rows` with a per-row-table-index leg, `attention_bidir_windows`
 against an oracle that attends strictly inside each ragged window with per-window content so a
-leak is material, `interpolate_grid_bilinear_aa` down and up at a non-zero plane offset, the
+leak is material, the qwen3v position-table resize `interpolate_grid_bilinear_corners` down and
+up at a non-zero plane offset, to and from one sample wide and to its own size, the
 audio front end's `build_fft_plan` / `fft_pow2_run` / `build_dft_twiddles` against an fp64
 O(n^2) DFT of the same forward convention (plus the plan's non-power-of-2 refusal), the TTS
 `resize_linear` / `resize_linear_torch` against an fp64 reference of each interpolation

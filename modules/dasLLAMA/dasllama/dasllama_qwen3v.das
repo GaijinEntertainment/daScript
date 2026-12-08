@@ -17,7 +17,8 @@ require dasllama/dasllama_image   // the dlim rail: mapped planes, no allocation
 require dasllama/dasllama_tower_image
 require dasllama/dasllama_tower_flavor   // [tower_flavor]: the family's GPU flavor seat
 require dasllama/dasllama_plane public
-require dasllama/dasllama_tower   // shared encoder-tower pieces: LN, bias, attention, im2col, the aa resize
+require dasllama/dasllama_tower   // shared encoder-tower pieces: LN, bias, attention, im2col
+require dasllama/dasllama_par   // maybe_parallel_for: the position-table resize's rows
 require dasllama/dasllama_rope    // build_rope_tabs_vision — the (h, w) ladder table
 require dasllama/dasllama_vision   // encode_image_: geometry + letterbox + normalize ahead of the tower
 require dasllama/dasllama_env     // g_env_engine.image — the dlim-rail switch
@@ -807,6 +808,47 @@ def private q3v_block(t : Qwen3vTower; var s : Qwen3vState; l, npos : int64) {
     asr_prof_add("q3v.ffn", tp)
 }
 
+//! Bilinear resize of a channel-inner grid [sh×sw rows × d] to [dh×dw rows × d] with the corners aligned: output sample i
+//! of a row reads source x = i / scale_x, scale_x = (dw - 1) / (sw - 1), so the first and the last land on the source's own. Single
+//! precision throughout: the scale a float, a coordinate the index divided by it, the four neighbours one summed expression.
+def interpolate_grid_bilinear_corners(@scratch @exact_size var out : array<float>; src : PlaneF; src_off : int64;
+                                      sw, sh, dw, dh, d : int64) {
+    if (long_length(out) < dw * dh * d) {
+        out |> reserve(dw * dh * d)
+        out |> resize(dw * dh * d)
+    }
+    let scale_x = dw > 1l && sw > 1l ? float(dw - 1l) / float(sw - 1l) : float(dw) / float(sw)
+    let scale_y = dh > 1l && sh > 1l ? float(dh - 1l) / float(sh - 1l) : float(dh) / float(sh)
+    unsafe {
+        let sp = plane_at(src, src_off)
+        var op = addr(out[0])
+        maybe_parallel_for(0, int(dh), lanes_for_work(dw * dh * d * 8l, 0)) $(yb, ye) {
+            unsafe {
+                for (i1 in range64(int64(yb), int64(ye))) {
+                    let y = float(i1) / scale_y
+                    let y0 = clamp(int64(floor(y)), 0l, sh - 1l)
+                    let y1 = clamp(int64(floor(y)) + 1l, 0l, sh - 1l)
+                    let wy = clamp(y - float(y0), 0.0, 1.0)
+                    for (i0 in range64(dw)) {
+                        let x = float(i0) / scale_x
+                        let x0 = clamp(int64(floor(x)), 0l, sw - 1l)
+                        let x1 = clamp(int64(floor(x)) + 1l, 0l, sw - 1l)
+                        let wx = clamp(x - float(x0), 0.0, 1.0)
+                        let ra = sp + (y0 * sw + x0) * d
+                        let rb = sp + (y0 * sw + x1) * d
+                        let rc = sp + (y1 * sw + x0) * d
+                        let rd = sp + (y1 * sw + x1) * d
+                        var orow = op + (i1 * dw + i0) * d
+                        for (c in range64(d)) {
+                            orow[c] = ra[c] * (1.0 - wx) * (1.0 - wy) + rb[c] * wx * (1.0 - wy) + rc[c] * (1.0 - wx) * wy + rd[c] * wx * wy
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 //! the stem's column half, both routes: the CPU route's im2col, the pos table resized off-grid, and the block scratch on a CPU
 //! image alone - a GPU image's chain reads the planes and the pos table, and the CPU chain refuses that image
 def private q3v_stem_cols(t : Qwen3vTower; var s : Qwen3vState; planes : array<float>; w, h, pw, ph : int64; im2col : bool) : int64 {
@@ -825,7 +867,7 @@ def private q3v_stem_cols(t : Qwen3vTower; var s : Qwen3vState; planes : array<f
         ensure_length(s.m0, (npos / 4l) * 4l * d)
     }
     if (pw != t.pos_side || ph != t.pos_side) {
-        interpolate_grid_bilinear_aa(s.pos_rs, t.blob, t.pos_w, t.pos_side, t.pos_side, pw, ph, d)
+        interpolate_grid_bilinear_corners(s.pos_rs, t.blob, t.pos_w, t.pos_side, t.pos_side, pw, ph, d)
     }
     return npos
 }
