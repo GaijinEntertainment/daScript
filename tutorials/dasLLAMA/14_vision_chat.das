@@ -161,10 +161,11 @@ def section_by_hand(m : Model; decoder_mmproj : string; image_path : string; pro
 // The qwen families (Qwen3-Omni, Qwen3-VL, Qwen2.5-Omni) rope image rows by
 // their 2D patch position instead of by sequence order: after the encode,
 // vision_mrope_grid reports the merged grid, and eval_embd_span_mrope
-// prefills the same non-causal span with grid-shaped angles. The position
-// advance after the image is max(grid.x, grid.y) — not the row count — and
-// the session tracks that delta for every later eval. A gemma pair reports a
-// zero grid, so this section falls back to the plain span shape there.
+// prefills the same span with grid-shaped angles, its rows causal.
+// The position advance after the image is max(grid.x, grid.y) — not
+// the row count — and the session tracks that delta for every later
+// eval. A gemma pair reports a zero grid, so this section falls back
+// to the plain span shape there.
 
 def section_mrope(m : Model; decoder_mmproj : string; image_path : string; prompt : string) {
     var inscope img <- load_image_rgb(image_path)

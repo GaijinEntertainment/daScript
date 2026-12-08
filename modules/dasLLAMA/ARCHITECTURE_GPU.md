@@ -120,8 +120,8 @@ tier, not the backend serving it. The roles:
   (head + media rows + tail as ONE eval, the per-query mask through `AttnArgs.ulo`); the Vulkan
   resident prefill fails span evals by name (`RdecPass.span`, `followup_general.md` #23) and registers
   the split-span capability (`register_prefill_override_split_span`), so `eval_embd_span_` keeps
-  the three-eval splice while vulkan is the active override. The qwen mrope quantum rides the same
-  shape through a second capability seat (`register_prefill_override_mrope_tables`): Metal's
+  the three-eval splice while vulkan is the active override. The qwen mrope quantum is a causal body
+  whose span rows rope on the grid map, through a second capability seat (`register_prefill_override_mrope_tables`): Metal's
   `enc_rope` reads the per-token table rows `prefill_rope_tables` builds from the grid map, so it
   serves mrope unchanged and registers the seat; an override without it (vulkan builds angles
   from a scalar position) declines the quantum by name, and a planes-trimmed lane's CPU loop refuses it (`blob_only_panic`). The deepstack quantum is

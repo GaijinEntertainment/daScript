@@ -155,9 +155,10 @@ A program that owns its encoder and scheduler prefills that turn as *one body*
 instead of three evals (text, rows, text). ``media_body_rows`` builds the
 body's rows — the head text, the media rows, the tail text — and
 ``eval_embd_body`` prefills them. The span ``(0, 0)`` is empty, so every row
-stays causal, as audio wants; an image passes its non-causal span and its
-grid. On a gemma-4 E-series decoder the body does one more thing: each text
-row's token id rides on the session, so text rows get their own per-layer
+stays causal, as audio wants; an image passes its span and, on a qwen
+family, its grid - a span with a grid stays causal too. On a gemma-4 E-series
+decoder the body does one more thing: each text row's token id rides on the
+session, so text rows get their own per-layer
 input, and ``eval_embd_body`` spends the ids:
 
 .. das-doc: given let bare = false; let key = 0ul
