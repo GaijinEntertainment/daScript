@@ -694,12 +694,28 @@ def public handled_layout_hash(prog : Program?) : uint64 {
     return acc
 }
 
+//! code bakes a solid-context global's offset, which no AOT hash
+//! holds: a new global shifts it with every hash unchanged
+def public solid_globals_layout_hash(prog : Program?) : uint64 {
+    var acc = 0ul
+    prog |> for_each_module() $(m) {
+        return if (!m.moduleFlags.isSolidContext)
+        m |> for_each_global() $(glob) {
+            return if (!is_used(prog, glob))
+            let kind = glob.flags.global_shared ? "shared" : "global"
+            acc += handled_layout_term(string(m.name), get_mangled_name(glob), kind,
+                uint64(glob.stackTop))
+        }
+    }
+    return acc
+}
+
 def public jit_program_salt(prog : Program?; opt_level : int; size_level : int;
                             emit_prologue : bool; debug_info : bool; target_triple : string;
                             baseline : CpuClass; split : bool; use_host_cpu : bool;
                             sanitize : JitSanitize) : uint64 =>
     jit_env_salt(opt_level, size_level, emit_prologue, debug_info, target_triple, baseline, split,
-        use_host_cpu, sanitize, handled_layout_hash(prog))
+        use_host_cpu, sanitize, handled_layout_hash(prog) + solid_globals_layout_hash(prog))
 
 // The environment/config salt shared by the whole-DLL key AND the per-partition obj cache key.
 // ONE helper on purpose: a salt component folded into the DLL key but not the partition key
