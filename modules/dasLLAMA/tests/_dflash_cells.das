@@ -38,6 +38,8 @@ require _metal_blob_twin   // nolint:STYLE029,STYLE030,LINT019 - the tile's coun
 require _kernel_census   // nolint:STYLE029,STYLE030,LINT019 - the census reset, das_metal halves
 require ?vulkan dasllama/dasllama_vulkan_dflash   // nolint:STYLE030,LINT019 - the discrete cell's static_if reads the Vulkan arm
 require ?cuda dasllama/dasllama_cuda_dflash   // nolint:STYLE030,LINT019 - ... and the CUDA arm
+require ?vulkan dasllama/dasllama_vulkan_common   // nolint:STYLE030,LINT019 - set_vk_draft_rows_: the discrete cells' draft cut
+require dasllama/dasllama_lever   // with_put_back: the cut handed back however a cell leaves
 
 let PROMPT = "Write a complete, well-commented Python module that implements a token-bucket rate limiter with per-key buckets, a sliding-window variant, a thread-safe wrapper, and a pytest test suite. Write at least 600 lines. Do not stop early."
 let STEPS = 24l
@@ -689,15 +691,30 @@ def discrete_embed_leg(t : T?; m : Model; drafter, tag : string) {
     discrete_lossless_walk(t, m, drafter, "{tag}, the walk after the embedding call")
     detach_dflash_drafter()
 }
+//! `body` with the Vulkan home's draft cut off (`set_vk_draft_rows_(0)`) and put back after: the device selector scores the vocabulary the host's does
+def with_vk_draft_cut_off(body : block<void>) {
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        let cut0 = vk_draft_rows_()
+        set_vk_draft_rows_(0l)
+        with_put_back($ { set_vk_draft_rows_(cut0) }) {
+            invoke(body)
+        }
+    } else {
+        invoke(body)
+    }
+}
+
 //! each drafter file of `drafters` on the discrete trunk `m` the caller loaded: its legs (`discrete_drafter_legs`), and under
 //! `stop_embed` the stop and embedding legs after them
 def discrete_drafter_cells(t : T?; m : Model; drafters : array<string>; tag : string; stop_embed : bool = false; chat : bool = false;
                            dflash2 : bool = true) {
-    for (d in drafters) {
-        discrete_drafter_legs(t, m, d, "{tag}, {base_name(d)}", chat, dflash2)
-        if (stop_embed) {
-            discrete_stop_leg(t, m, d, "{tag}, {base_name(d)}, a stop id")
-            discrete_embed_leg(t, m, d, "{tag}, {base_name(d)}, an embedding call")
+    with_vk_draft_cut_off() {
+        for (d in drafters) {
+            discrete_drafter_legs(t, m, d, "{tag}, {base_name(d)}", chat, dflash2)
+            if (stop_embed) {
+                discrete_stop_leg(t, m, d, "{tag}, {base_name(d)}, a stop id")
+                discrete_embed_leg(t, m, d, "{tag}, {base_name(d)}, an embedding call")
+            }
         }
     }
 }
@@ -728,7 +745,9 @@ def discrete_sampled_cell(t : T?; m : Model; title, drafter, tag : string) {
     static_if (typeinfo module_exists(dasllama_cuda_dflash) || typeinfo module_exists(dasllama_vulkan_dflash)) {
         unsafe {   //! the cell captures the loaded trunk by reference
             t |> run(title) @capture(& m)(t : T ?) {
-                sampled_modes_walk(t, m, drafter, device = true, tag = tag, joint = true)
+                with_vk_draft_cut_off() {
+                    sampled_modes_walk(t, m, drafter, device = true, tag = tag, joint = true)
+                }
             }
         }
     } else {
