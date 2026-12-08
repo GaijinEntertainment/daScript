@@ -2195,17 +2195,26 @@ def quant_error_stats(orig : array<float> | #; approx : array<float> | #; n : in
 //! xqb[p*n..]). Feeds matmul_q8q8_batch/group3; `par` gates the thread fan-out (callers own
 //! their threshold policy).
 def requant_rows_q8(x : array<float>; n, npos : int64; var xqb : array<int8>; var xsb : array<float>; par : bool) {
-    let nb = n / 32l
     unsafe {
         let xp = addr<float const?>(x[0])
         var qp = addr(xqb[0])
         var sp = addr(xsb[0])
         maybe_parallel_for(par, 0, int(npos), get_dispatch_lanes()) $(rb, re) {
-            unsafe {
-                for (p in range(rb, re)) {
-                    let pp = int64(p)
-                    quantize_q8_0_into_ptr(xp + pp * n, n, qp, sp, pp * n, pp * nb)
-                }
+            requant_rows_ptr(false, xp, n, qp, sp, null, rb, re)
+        }
+    }
+}
+
+//! rows `rb .. re` of a batch of `n`-wide rows requantized on the calling thread: under `sb` the Q8_K form with its per-16
+//! sums into `bp`, else Q8_0 (`bp` unread) - the requants' row loop, which a dispatch stage calls where it runs
+def requant_rows_ptr(sb : bool; xp : float const?; n : int64; var qp : int8?; var sp : float?; var bp : int?; rb, re : int) {
+    unsafe {
+        for (p in range(rb, re)) {
+            let pp = int64(p)
+            if (sb) {
+                quantize_q8_k_into_ptr(xp + pp * n, n, qp, sp, bp, pp * n, pp * (n / 256l), pp * (n / 16l))
+            } else {
+                quantize_q8_0_into_ptr(xp + pp * n, n, qp, sp, pp * n, pp * (n / 32l))
             }
         }
     }
@@ -2214,20 +2223,13 @@ def requant_rows_q8(x : array<float>; n, npos : int64; var xqb : array<int8>; va
 //! Q8_K-form batch requant (kq v2): per-256 scales + per-16 sums of the per-256-scaled quants.
 //! k4-weight batch matmuls and MoE gathers consume these rows.
 def requant_rows_q8k_bs(x : array<float>; n, npos : int64; var xqb : array<int8>; var xsb : array<float>; var xbsb : array<int>; par : bool) {
-    let nsb = n / 256l
-    let nh = n / 16l
     unsafe {
         let xp = addr<float const?>(x[0])
         var qp = addr(xqb[0])
         var sp = addr(xsb[0])
         var bp = addr(xbsb[0])
         maybe_parallel_for(par, 0, int(npos), get_dispatch_lanes()) $(rb, re) {
-            unsafe {
-                for (p in range(rb, re)) {
-                    let pp = int64(p)
-                    quantize_q8_k_into_ptr(xp + pp * n, n, qp, sp, bp, pp * n, pp * nsb, pp * nh)
-                }
-            }
+            requant_rows_ptr(true, xp, n, qp, sp, bp, rb, re)
         }
     }
 }

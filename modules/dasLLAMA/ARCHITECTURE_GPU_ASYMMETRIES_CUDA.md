@@ -87,8 +87,7 @@ prefill, the MXFP4 expert pieces on the FP4 tensor rung, the nv4 nibble decode, 
   what keeps a 256-expert window off eight times its work: at pp512 a bucket holds about 16 rows, and a 128-row tile a bucket
   would be mostly padding (`PERF_LEDGER.md`, the 35B NVFP4 prefill entry); the int8 form of the same pieces (Q8_0 feeds on the `MmqT` tile) measured behind the cm2 tiles on the same card; the 4-bit
   activation widens the gpt-oss cells' logit distance from a tenth of the bar to half of it (the routed-block entry of
-  `PERF_LEDGER.md`, 2026-10-26). Below the rung, and with the knob off, the pieces run on the schedule's s and e cm2 tiles as
-  the Vulkan window's do.
+  `PERF_LEDGER.md`, 2026-10-26). Below the rung, and with the knob off, the pieces run on the schedule's s and e cm2 tiles as the Vulkan window's do.
 - **The nv4 decode GEMV's nibble decode is a byte permute on CUDA, the SWAR formula on Vulkan and a staged codebook on
   Metal.** The shared leaf (`Nv4GemvT`) routes the e2m1 nibble decode through one virtual (`e2m1_split`); the CUDA home's
   `Nv4GemvPrmtT` overrides it with `byte_perm` over the doubled-magnitude table and its negation - 18 lane ops a quant word
@@ -133,8 +132,7 @@ prefill, the MXFP4 expert pieces on the FP4 tensor rung, the nv4 nibble decode, 
   gate, `#cuda-cm2-column`; default 4, 0 the pick's own rule), `set_cuda_tower_splitk_min_rows` /
   `cuda_tower_splitk_min_rows` (an encode row floor the split must also reach; default 0, no floor), and
   `set_cuda_tower_graphs` / `cuda_tower_graphs_on` (`#cuda-chain-graphs`; default on), `set_cuda_tts_shot_pdl` / `cuda_tts_shot_pdl_on` (on: a speech shot under the home's programmatic dependent launch, `ARCHITECTURE_GPU_TOWER_TTS.md`; default off). The Vulkan tower has none of the first three to flip:
-  its driver sizes the shared-memory split, its hazard rail overlaps independent dispatches with no marks, and its front
-  hands its rows to the blocks through the host.
+  its driver sizes the shared-memory split, its hazard rail overlaps independent dispatches with no marks, and its front hands its rows to the blocks through the host.
 - **The CUDA home takes its window chain's planes when the driver arms; the Vulkan home takes its own at the first window** (`crd_pf_setup` from `cud_rdec_upload_norms`, `ARCHITECTURE_ENGINE_MEMORY.md#cuda-window-planes-at-arm`): a CUDA drafter attached later checks its own room against a card already holding the window's planes, and a window whose planes found no room refuses by name (`crd_pf_ready`), where Vulkan's `pf_setup` allocates inside the first prefill. `set_cuda_window_fault_` is the CUDA-only test seat that reads the planes as missing at every arm until pinned back, answering the value it replaced; `cuda_window_planes_held` is its witness. `set_cuda_head_warm_fault_` is its twin for the NextN head's prompt-warm planes, `cuda_head_warm_declined` the witness.
 - **The CUDA home serves the vision, the audio, the TTS and the translation families**
   (`dasllama_cuda_tower`: gemma3v, gemma4v, gemma4uv, qwen3v, qwen25v - `ARCHITECTURE_GPU_TOWER_VULKAN_VISION.md#vk-vision-chains`;
@@ -151,6 +149,8 @@ prefill, the MXFP4 expert pieces on the FP4 tensor rung, the nv4 nibble decode, 
 - **The residual step runs a row on 1024 lanes** (`LANES` on the `GkAddRmsRows` stamps, `TG` on gemma's combine): a
   256-thread block walks a 5120-wide row twenty columns a lane, and a token step launches the step some 130 times, each a
   block's whole latency; 1024 lanes walk the row five columns a lane.
+
+- **The cache ring's, the copy stream's and the token graph's levers are CUDA-only** (`DASLLAMA_GPU_PF_LAYERS`, `DASLLAMA_GPU_PF_RIDE`, `DASLLAMA_GPU_PF_STEAL`, `DASLLAMA_GPU_XF_COMBINE`, `DASLLAMA_GPU_RING_SEED`, `DASLLAMA_CUDA_DEV_PICKS`, `DASLLAMA_CUDA_QSA_KNEE`): a long prompt's walk layer by layer and its short last window riding the layers the window before brought up (`ARCHITECTURE_GPU_VULKAN_HC_WINDOW.md#cuda-layers-first`), the host taking back bundles the device has queued and not begun (`ARCHITECTURE_GPU_CUDA_RING.md#cuda-bundle-claim`), a bundle's combine in one launch, the ring's fill from a ranked expert profile, the token graph's own expert picks (`ARCHITECTURE_GPU_VULKAN_HC.md#cuda-token-graph`) and the key count from which an indexer layer's window gathers (`ARCHITECTURE_GPU_SHARED_ATTN.md#cuda-fa-wide`). Each moves work the home's cache ring, copy stream or captured graph carries; the Vulkan home's streamed slot and command buffers have no such stage to move.
 
 ### The CUDA home picks its cm2 column by its own wave model {#cuda-cm2-column}
 
@@ -244,7 +244,7 @@ formats and on a 2B model's Q8_0 planes, narrow or small, whose turn is not wait
 The pass (`dasllama_cuda_dflash`) stamps the templates Metal stamps (`GkDflashConv`, `GkDflashQkn`, `GkDflashAttnTile`,
 `GkDflashAttnMerge`, `GkDflashTopk`, `GkDflashWalk`), runs its weight sites through the token chain's GEMV leaves in each plane's own format
 (`cud_rows_gemv`), and ends in the device selector - the top-k, then the walk over the two codebooks copied up from the image's book planes
-(`dflash_device_stats().walked`; a sampled round's draw too, off the stream's LCG state under `SOFT` - its candidates, q and stepped state land behind the picks and no logits leave, `dflash_device_stats().soft`; `set_dflash_device_selector` lands the lists for the host's walk, and a sampled round's logits, the reference the device walk is held to; a selector the walk has no form for - a per-tensor-scaled codebook, a rank past the staged row - fails the attach naming it, `df_walk_why`).
+(`dflash_device_stats().walked`, a greedy walk's picks landing with their confidences, which a round under a cut keeps by - `select_conf`; a sampled round's draw too, off the stream's LCG state under `SOFT` - its candidates, q and stepped state land behind the picks and no logits leave, `dflash_device_stats().soft`; `set_dflash_device_selector` lands the lists for the host's walk, and a sampled round's logits, the reference the device walk is held to; a selector the walk has no form for - a per-tensor-scaled codebook, a rank past the staged row - fails the attach naming it, `df_walk_why`).
 Where the round lets the pass hold, nothing waits it: its drafts - the walk's picks, or a selector-less file's one candidate a row - are
 copied on the device into the verify's in block (`cud_rdec_verify_dev_ids`), the verify's wait covers both, and the verify seat lands the
 drafts ahead of its walk (`rdec_held_drafts`). The verify lands every row's pick and no logits, and the host walks the picks for the count

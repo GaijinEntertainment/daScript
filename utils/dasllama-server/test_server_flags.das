@@ -397,7 +397,7 @@ def private string_key_precedence(t : T?; key : string; flag : block<(var a : Se
 
 //! The block drafter's two spellings: `--drafter` on the command line and `drafter` in the config, and a roster entry's own
 //! path reaching its slot's options.
-[test(description = "--drafter and --draft-confidence parse onto the server arguments (the cut 0 with no flag), the drafter's config key lands with no flag and under a flag only when the config is authoritative, a roster entry's drafter reaches its slot options, and both keys read back on the config surface")]
+[test(description = "--drafter and --draft-confidence parse onto the server arguments (the cut 0 with no flag), the drafter's config key lands with no flag and under a flag only when the config is authoritative, a roster entry's drafter reaches its slot options, a slot that names a drafter or asks mtp off loads with no NextN head, and both keys read back on the config surface")]
 def test_drafter_flag_and_key(t : T?) {
     t |> run("--drafter parses onto the server's arguments") @(t : T?) {
         let r <- parse_args(type<ServerArgs>, ["--drafter", "df.gguf", "--audio-mmproj", "au.gguf"])
@@ -430,6 +430,12 @@ def test_drafter_flag_and_key(t : T?) {
         t |> equal(boot_slot_drafter(ModelEntry(path = "m.gguf", drafter = "df.gguf"), true, "cli.gguf"), "df.gguf", "the entry's own wins")
         t |> equal(boot_slot_drafter(ModelEntry(path = "m.gguf"), true, "cli.gguf"), "cli.gguf", "the default model takes the flag's")
         t |> equal(boot_slot_drafter(ModelEntry(path = "m.gguf"), false, "cli.gguf"), "", "another model takes none")
+    }
+    t |> run("a slot's load takes the NextN head unless its mtp ask is off or it names a block drafter") @(t : T?) {
+        t |> success(slot_takes_head(-1, "") && slot_takes_head(1, ""), "unset or on, no drafter: the head rides the load")
+        t |> success(!slot_takes_head(0, ""), "mtp = 0 leaves the head out")
+        t |> success(!slot_takes_head(-1, "df.gguf") && !slot_takes_head(1, "df.gguf"), "a block drafter is the slot's speculator: no head beside it")
+        t |> success(!slot_takes_head(0, "df.gguf"), "nor under mtp = 0")
     }
     t |> run("with no drafter named a slot takes its model folder's own dflash2; `none` takes none") @(t : T?) {
         let pack = path_join(test_temp_dir(), "drafter_pack")
@@ -725,26 +731,32 @@ def test_slot_mtp_platforms(t : T?) {
     }
 }
 
-[test(description = "the residency ask of a slot that names a block drafter asks the driver for the drafter's round, a plain slot's ask clears it, and a re-arm asks again what the slot's load asked")]
-def test_residency_ask_block_rounds(t : T?) {
+[test(description = "the residency ask tells the driver's plan what speculates on the slot - a block drafter where the slot names one, the model's NextN head where its load takes it, nothing where it takes neither - and a re-arm asks again what the slot's load asked")]
+def test_residency_ask_speculation(t : T?) {
     let pins0 = gpu_ctx_pins()
     let kv_pin0 = gpu_kv_dtype_pin()
     let regions0 = gpu_resident_regions_want()
-    let rounds0 = gpu_resident_block_rounds_want()
-    gpu_residency_ask(1l, 0l, KVDtype.f16, true)
-    t |> success(gpu_resident_block_rounds_want(), "a slot with a block drafter: the next load prepares the drafter's round")
+    let spec0 = rdec_spec_plan()
+    let need0 = rdec_drafter_need()
+    let drafter = "no-such-drafter.gguf"   // the plan's kind is the ask's; no file, so no size
+    gpu_residency_ask(1l, 0l, KVDtype.f16, false, drafter)
+    t |> equal(rdec_spec_plan(), RdecSpec.drafter, "a slot with a block drafter: the next load is planned for the drafter's round")
+    t |> success(gpu_resident_block_rounds_want(), "... which is the block-rounds ask's own state")
     gpu_residency_ask(1l, 0l)
-    t |> success(!gpu_resident_block_rounds_want(), "a plain slot's ask clears it for the load that follows")
-    var slot = ModelSlot(gpu_ask_streams = 1l, gpu_ask_block_rounds = true)
+    t |> equal(rdec_spec_plan(), RdecSpec.nextn, "a slot whose load takes the head: planned for the head's rounds")
+    gpu_residency_ask(1l, 0l, KVDtype.f16, false)
+    t |> equal(rdec_spec_plan(), RdecSpec.none, "a slot that takes neither: planned for no speculation")
+    var slot = ModelSlot(gpu_ask_streams = 1l, gpu_ask_nextn = false, gpu_ask_drafter = drafter)
     slot_residency_ask(slot)
-    t |> success(gpu_resident_block_rounds_want(), "a re-arm asks again what the slot's load asked")
-    slot.gpu_ask_block_rounds = false
+    t |> equal(rdec_spec_plan(), RdecSpec.drafter, "a re-arm asks again what the slot's load asked")
+    slot.gpu_ask_drafter = ""
     slot_residency_ask(slot)
-    t |> success(!gpu_resident_block_rounds_want(), "and a plain slot's re-arm asks plain")
+    t |> equal(rdec_spec_plan(), RdecSpec.none, "and a plain slot's re-arm asks plain")
     unsafe {
         delete slot
     }
-    gpu_residency_ask(regions0, pins0.ctx_max, KVDtype.f16, rounds0)
+    gpu_residency_ask(regions0, pins0.ctx_max)
+    set_rdec_spec_plan(spec0, need0)
     set_gpu_ctx_strict(pins0.strict)
     if (kv_pin0.pinned) {
         set_gpu_kv_dtype(kv_pin0.dt)
@@ -906,36 +918,41 @@ def test_gpu_spelling_refused(t : T?) {
     }
 }
 
-[test(description = "The speculation knobs are config keys: `mtp_accept`, `draft_confidence`, `mtp_depth` and `mtp_calls_only` read off the TOML into the server's arguments, show on the GET /config surface with the config as their source, and a config that names none leaves them at their defaults with no source")]
+[test(description = "The speculation knobs and the n-gram table's home are config keys: `mtp_accept`, `draft_confidence`, `mtp_depth`, `mtp_calls_only` and `ngram_table` read off the TOML into the server's arguments, show on the GET /config surface with the config as their source, and a config that names none leaves them at their defaults with no source - the surface showing `host` for the table")]
 def test_speculation_config_keys(t : T?) {
     let path = path_join(test_temp_dir(), "speculation_keys.toml")
-    t |> success(fwrite(path, "mtp_accept = \"exact\"\ndraft_confidence = 0.5\nmtp_depth = 4\nmtp_calls_only = true\n"), "wrote the config")
+    t |> success(fwrite(path, "mtp_accept = \"exact\"\ndraft_confidence = 0.5\nmtp_depth = 4\nmtp_calls_only = true\nngram_table = \"card\"\n"), "wrote the config")
     var cfg = ServerArgs(config = path)
     t |> success(apply_config(cfg), "the config reads")
     t |> success(cfg.mtp_calls_only, "the rounds are kept to tool calls by the config")
     t |> equal(cfg.mtp_accept, "exact", "the acceptance is the config's")
     t |> equal(cfg.draft_confidence, 0.5, "the confidence cut is the config's")
     t |> equal(cfg.mtp_depth, 4, "the depth is the config's")
+    t |> equal(cfg.ngram_table, "card", "the n-gram table's home is the config's")
     var err = ""
     var js = read_json(build_config_surface(cfg, ""), err)
     t |> equal(js?["config"]?["mtp_accept"] ?? "", "exact", "the acceptance is on the surface")
     t |> equal(js?["config"]?["draft_confidence"] ?? 0.0lf, 0.5lf, "the cut is on the surface")
     t |> equal(js?["config"]?["mtp_depth"] ?? 0, 4, "the depth is on the surface")
     t |> equal(js?["config"]?["mtp_calls_only"] ?? false, true, "the tool-call policy is on the surface")
-    for (key in fixed_array("mtp_accept", "draft_confidence", "mtp_depth", "mtp_calls_only")) {
+    t |> equal(js?["config"]?["ngram_table"] ?? "", "card", "the table's home is on the surface")
+    for (key in fixed_array("mtp_accept", "draft_confidence", "mtp_depth", "mtp_calls_only", "ngram_table")) {
         t |> equal(js?["sources"]?[key] ?? "", "toml", "{key}: its source is the config")
     }
     unsafe {
         delete js
     }
     t |> success(fwrite(path, "port = 8099\n"), "wrote a config that names none of them")
-    for (key in fixed_array("mtp_accept", "draft_confidence", "mtp_depth", "mtp_calls_only")) {
+    for (key in fixed_array("mtp_accept", "draft_confidence", "mtp_depth", "mtp_calls_only", "ngram_table")) {
         set_cli_source(key, false)   // the sources are a process's own: the next config is another life's
     }
     var bare = ServerArgs(config = path)
     t |> success(apply_config(bare), "the bare config reads")
     t |> success(empty(bare.mtp_accept) && bare.draft_confidence == 0.0 && bare.mtp_depth == 0 && !bare.mtp_calls_only, "control: the knobs stay at their defaults")
+    t |> success(empty(bare.ngram_table), "control: no config names the table's home")
     var bjs = read_json(build_config_surface(bare, ""), err)
+    t |> equal(bjs?["config"]?["ngram_table"] ?? "", "host", "the surface shows `host` where no config names a home")
+    t |> equal(server_unknown_argument(["-m", "x.gguf", "--ngram-table", "pinned"]), "", "the flag is the server's own")
     for (key in fixed_array("mtp_accept", "draft_confidence", "mtp_depth", "mtp_calls_only")) {
         t |> equal(bjs?["sources"]?[key] ?? "", "default", "{key}: unnamed, its source is the default")
     }
@@ -995,15 +1012,15 @@ def test_speculation_flags_over_config(t : T?) {
     remove(path)
 }
 
-[test(description = "The slot policies prewarm, turn_close and kv_fixed are on where the config names none and take the config file's value where it names one: the surface carries each value, and the source of a named key")]
+[test(description = "The slot policies prewarm and kv_fixed are on where the config names none, turn_close unnamed is the slot kind's own - off on a discrete GPU slot, on elsewhere - and each takes the config file's value where it names one: the surface carries each value, and the source of a named key")]
 def test_slot_policy_keys(t : T?) {
     let path = path_join(test_temp_dir(), "slot_policies.toml")
-    t |> success(fwrite(path, "model = \"a.gguf\"\nturn_close = false\nprewarm = false\n"), "wrote the config")
+    t |> success(fwrite(path, "model = \"a.gguf\"\nturn_close = true\nprewarm = false\n"), "wrote the config")
     var cfg = ServerArgs(config = path)
     t |> success(apply_config(cfg), "the config reads")
     var err = ""
     var js = read_json(build_config_surface(cfg, ""), err)
-    t |> equal(js?["config"]?["turn_close"] ?? true, false, "turn_close off, as the file says")
+    t |> equal(js?["config"]?["turn_close"] ?? false, true, "turn_close on, as the file says")
     t |> equal(js?["config"]?["prewarm"] ?? true, false, "prewarm off, as the file says")
     t |> equal(js?["config"]?["kv_fixed"] ?? false, true, "kv_fixed, which the file does not name, is on (the control)")
     t |> equal(js?["sources"]?["turn_close"] ?? "", "toml", "a named key's source is the config")
@@ -1011,6 +1028,17 @@ def test_slot_policy_keys(t : T?) {
     t |> equal(server_unknown_argument(["-m", "x.gguf", "--prewarm=false", "--turn-close=false", "--kv-fixed=false"]), "", "the three flags are the server's own")
     unsafe {
         delete js
+    }
+    for (gpu, closes in ["vulkan", "off"], [false, true]) {
+        set_cli_source("turn_close", false)   // the sources are the process's: the first config's naming would stand
+        t |> success(fwrite(path, "model = \"a.gguf\"\ngpu = \"{gpu}\"\n"), "wrote a config that names no slot policy")
+        var bare = ServerArgs(config = path)
+        t |> success(apply_config(bare), "the bare config reads")
+        var bjs = read_json(build_config_surface(bare, ""), err)
+        t |> equal(bjs?["config"]?["turn_close"] ?? !closes, closes, "turn_close, unnamed, on a `{gpu}` slot")
+        unsafe {
+            delete bjs
+        }
     }
     remove(path)
 }

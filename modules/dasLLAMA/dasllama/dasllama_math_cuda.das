@@ -7,6 +7,7 @@ module dasllama_math_cuda shared public
 require dasllama/dasllama_lint public
 require dasllama/dasllama_math
 require dasllama/dasllama_gpu_tier
+require dasllama/dasllama_env   // PF_ROWS_WIDEST: the window this home's plan tries first
 require dasllama/dasllama_kqformat
 require dasllama/dasllama_gemm_schema
 require dasllama/dasllama_config   // DlimVulkanConfig, dlim_vulkan_tag: the lane's section and tag
@@ -68,8 +69,13 @@ def private cuda_repack_noop(var wp : int8?; var sp : uint8?; swp : int8 const?;
 def private install_cud_stream_seats {
     set_moe_gpu_streams(true)
     set_moe_gpu_ffn_xf_hooks(@@cud_moe_ffn_xf, @@cud_moe_ffn_xf_ok)
-    set_moe_gpu_ffn_xf_async_hooks(@@cud_moe_ffn_xf_begin, @@cud_moe_ffn_xf_join, @@cud_moe_ffn_xf_async_rows, false)   //! no batch chain: a pool-only prompt window has no route
+    set_moe_gpu_ffn_xf_async_hooks(@@cud_moe_ffn_xf_begin, @@cud_moe_ffn_xf_join, @@cud_moe_ffn_xf_async_rows, false, true)   // no batch chain: a pool-only prompt window has no route
     set_moe_gpu_ffn_xf_meet_hooks(@@cud_moe_ffn_xf_open, @@cud_moe_ffn_xf_push, @@cud_moe_ffn_xf_bundle_end, @@cud_moe_ffn_xf_close)
+    set_moe_gpu_ffn_xf_steal_hooks(@@cud_moe_ffn_xf_steal, @@cud_moe_ffn_xf_stolen_kept)
+    set_moe_gpu_ffn_xf_walk_hook(@@cud_moe_ffn_xf_walk)
+    set_moe_gpu_ffn_xf_out_hook(@@cud_moe_ffn_xf_out)
+    set_moe_gpu_ffn_xf_push_host_hook(@@cud_moe_ffn_xf_push_host)
+    set_moe_gpu_stream_ahead_hook(@@cud_ring_ahead)
     set_moe_gpu_xf_pool_window_fn(@@cud_xf_pool_window)
     set_moe_gpu_stream_cache_fns(@@stream_expert, @@stream_fetch, @@stream_cache_layer, @@stream_cache_ring, @@stream_ring_release)
     set_moe_gpu_stream_view_fn(@@stream_view)
@@ -77,6 +83,12 @@ def private install_cud_stream_seats {
     set_moe_gpu_stream_cache_stats_fn(@@stream_cache_stats)
     set_moe_gpu_stream_cache_order_fn(@@stream_cache_order)
     install_moe_gpu_resident_hot_dma(@@cud_rdec_hot_dma, @@cud_rdec_hot_dma_flush)
+    install_moe_gpu_resident_ring(@@cud_ring_pool_form, @@cud_rdec_ring_has, @@cud_rdec_ring_offer)
+    set_rdec_ring_window_fn(@@cud_ring_window_want)
+    set_rdec_ring_lend_fn(@@cud_ring_lend)
+    set_rdec_home_scratch_fn(@@cud_rdec_home_scratch, false, true)
+    set_rdec_pf_rows_widest(PF_ROWS_WIDEST)
+    install_moe_gpu_resident_ring_seed(@@cud_rdec_ring_seed_note, @@cud_rdec_ring_seed_run)
     install_moe_gpu_resident_hot_batch(@@cud_rdec_hot_batch)
     set_cxf_pool_planes_fn(@@crd_xf_pool_planes)
     set_cxf_bias_planes_fn(@@crd_xf_bias_planes)
@@ -103,9 +115,13 @@ def private cud_weight_budget : int64 {
     return 0l if (!cud_init())
     let dry = cud_dry_budget()   // a mint's dry walk plans against the lane identity's cap, not the free memory left beside what this process holds
     let pin = gpu_want_vram_mb()
-    let room = dry > 0l ? dry : (pin > 0l ? pin * 1_000_000l : int64(cuda_device_free_memory()) - CUD_VRAM_HEADROOM)
+    let room = dry > 0l ? dry : (pin > 0l ? pin * 1_000_000l : int64(cuda_device_free_memory()) - CUD_VRAM_HEADROOM + cud_drafter_held())
     return max(room - cud_stream_carve(), 0l)
 }
+
+//! the attached block drafter's bytes on the card where the plan charges the drafter itself (`RdecSpec.drafter`): the free
+//! bytes already miss them, and a re-arm's plan would charge them twice
+def private cud_drafter_held : int64 => rdec_spec_plan() == RdecSpec.drafter ? rdec_drafter_landed() : 0l
 
 def private cud_plane_bytes(n, rows : int64; fmt : int) : int64 {
     return 0l if (!kq_rows_ok(n, fmt))
@@ -208,6 +224,7 @@ def cuda_install_seats() {
     install_rdec_ple(@@cud_rdec_set_ple, @@cud_rdec_set_ple_layer, @@cud_rdec_set_ple_proj, @@cud_rdec_set_ple_table)
     set_moe_gpu_dn_state_hooks(@@cud_dn_step_flush, @@cud_dn_step_invalidate, @@cud_dn_step_release)
     install_rdec_prefill_segs(@@cud_rdec_prefill_segs)
+    install_rdec_prefill_hc_segs(@@cud_rdec_prefill_hc_segs)
     install_rdec_prefill_caps(@@cud_rdec_prefill_caps)
     install_rdec_carry(@@cud_rdec_land_carry)
     install_rdec_draft(@@cud_rdec_set_head, @@cud_rdec_draft)
@@ -215,9 +232,14 @@ def cuda_install_seats() {
     install_rdec_verify_why(@@rdec_v_last_why)
     install_rdec_verify_groups(@@rdec_no_verify_groups)
     install_rdec_tick_streams(@@rdec_no_tick_streams)
-    install_rdec_hc_whole(false)
-    install_moe_gpu_resident_qsa(@@rdec_no_qsa, @@rdec_no_qsa_rows)
-    install_moe_gpu_resident_hc_fmts(@@rdec_no_hc_fmt, @@rdec_no_hc_fmts)
+    install_rdec_hc_whole(true)
+    if (cud_rdec_qsa_wanted()) {
+        install_moe_gpu_resident_qsa(@@cud_rdec_set_qsa, @@cud_rdec_qsa_rows)
+        install_rdec_qsa_block_codecs(true)   // its pick-list rows and its masked window are stamped a mirror codec
+    } else {
+        install_moe_gpu_resident_qsa(@@rdec_no_qsa, @@rdec_no_qsa_rows)
+    }
+    install_moe_gpu_resident_hc_fmts(@@cud_rdec_hc_fmt_ok, @@cud_rdec_set_hc_fmts)
     install_rdec_rollback(@@cud_rdec_rollback)
     install_rdec_select(@@cud_rdec_sel_ask, @@cud_rdec_sel_landing, @@cud_rdec_sel_land_rows)
     install_rdec_kv_xfer(@@cud_rdec_kv_xfer)
@@ -237,7 +259,9 @@ def cuda_install_seats() {
     install_rdec_verify_plain()
     install_rdec_logits_rows(@@cud_rdec_logits_rows)
     install_moe_gpu_resident_hc(@@cud_rdec_set_hc, @@cud_rdec_set_ngram, @@cud_rdec_set_host_experts, @@cud_rdec_token_split, @@cud_rdec_ngram_ring, @@cud_rdec_prefill_hc)
+    install_moe_gpu_resident_ngram_device(@@cud_rdec_ngram_table, @@cud_rdec_ngram_ctx)
     install_moe_gpu_resident_hot(@@cud_rdec_hot_layer, @@cud_rdec_hot_upload, @@cud_rdec_hot_submit, @@cud_rdec_hot_submit_rows)
+    install_moe_gpu_resident_dev_picks(@@cud_rdec_ring_table, @@cud_rdec_dev_picks)
     set_moe_gpu_drop_model_hook(@@cud_drop_model)
     cuda_moe_gpu_arm()
 }

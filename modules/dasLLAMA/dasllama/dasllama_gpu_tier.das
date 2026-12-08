@@ -14,6 +14,7 @@ require daslib/fio                 // describe_pending_dynamic_modules — the a
 require daslib/algorithm
 require math
 require dasllama/dasllama_gpu_math public   // sel_lane_val: the lane floor the landing's readers share with the kernels
+require daslib/jobque_profile   // nolint:STYLE030 - JOBQUE_PROFILING_ENABLED and profile_marker (dec_lap_mark) fold away under static_if when profiling is off
 
 // The discrete homes' seam (SPI): hook types, install/unset slots, want/status state, and the
 // engine-facing forwarders of the resident whole-stack driver (rdec_*) and its expert stacks.
@@ -311,12 +312,13 @@ def public rdec_set_moe_layer(l, mir_idx, router_slot, bq, bk, bv, bo, b1, b3, b
 def public rdec_set_moe_experts(l, router_slot, be1, be3, be2 : int64; fe1, fe3, fe2 : int) { invoke(g_rdec_set_moe_experts, l, router_slot, be1, be3, be2, fe1, fe3, fe2) }
 
 //! The mixer sites' planes after the layers register (`hc` streams, low-rank `lr`, `n_sites` = 2 x the routed layers, a NextN head on the chain among them): the norm rows
-//! [sites x hc x dim] and inject rows [sites x hc x hc_dim] as f32, the q8 down/up arena blocks a site, the head mixer's; false = the rails declined
+//! [sites x hc x dim] and inject rows [sites x hc x hc_dim] as f32, the down/up arena blocks a site, the head mixer's, and each plane's format slot (`down_fmts`, `up_fmts`:
+//! the sites', then the head mixer's, then the NextN head's own); false = the rails declined
 typedef RdecSetHcFn = function<(hc : int64; lr : int64; n_sites : int64; norm_rows : array<float>; inject_rows : array<float>; down_blks : array<int64>; up_blks : array<int64>; head_norm : array<float>; head_down : int64; head_up : int64;
                                  mtp_head_norm : array<float>; mtp_head_down : int64; mtp_head_up : int64; hnorm_rows : array<float>) : bool>
-//! The n-gram side input before layer `l`'s attention mixer: the key [hc_dim x ind] and value [dim x ind] q8 planes' blocks, the
+//! The n-gram side input before layer `l`'s attention mixer: the key [hc_dim x ind] and value [dim x ind] planes' blocks and format slots (`fkey`, `fval`), the
 //! conv ring's rows, taps and dilation, the three norm rows [3 x hc x dim] (key, query, conv input) and the taps [hc_dim x kern].
-typedef RdecSetNgramFn = function<(l : int64; ind : int64; nrows : int64; kern : int64; dil : int64; bkey : int64; bval : int64; norm_rows : array<float>; conv_taps : array<float>) : bool>
+typedef RdecSetNgramFn = function<(l : int64; ind : int64; nrows : int64; kern : int64; dil : int64; bkey : int64; bval : int64; norm_rows : array<float>; conv_taps : array<float>; fkey, fval : int) : bool>
 //! Some routed layers' experts serve on the host (every one on a hyper-connection model, the first in layer order on a plain MoE): the token
 //! command splits at each such block, landing the mixed row and the router logits and taking the routed sum back (`RdecTokenSplitFn`);
 //! set after the prepare, before the MoE prepare and the layers' registration.
@@ -330,7 +332,8 @@ typedef RdecTokenSplitFn = function<(x : array<float>; cossin : array<float>; si
 //! or pass, down before the CPU rails read the session again.
 typedef RdecNgramRingFn = function<(var host : float?; up : bool) : void>
 //! The host's routed sums of layer `l`'s rows `row0 .. row0 + nrows` of a window: the FFN-mixed rows `xb` [rows x dim] and the
-//! router logits [rows x ner] in, the weighted expert sums into `acc` [rows x dim] - the rows before `row0` untouched.
+//! router logits [rows x ner] in, the weighted expert sums into `acc` [rows x dim] - the rows before `row0` untouched. A null
+//! `xb`: the home kept the window's rows on the device.
 typedef RdecHostExpertsRowsFn = function<(l : int64; xb : float const?; logits : float const?; var acc : float?; row0 : int64; nrows : int64) : void>
 //! The hyper-connection window chain: the embedded rows, the rope rows and the n-gram side rows [npos x ind] of a prompt from
 //! `pos0`, the host's routed sums called between every window's segments, the last row's logits out.
@@ -349,8 +352,8 @@ def private rdec_unset_ngram_ring(var host : float?; up : bool) {
 [unused_argument(hc, lr, n_sites, norm_rows, inject_rows, down_blks, up_blks, head_norm, head_down, head_up, mtp_head_norm, mtp_head_down, mtp_head_up, hnorm_rows)]
 def private rdec_unset_set_hc(hc, lr, n_sites : int64; norm_rows : array<float>; inject_rows : array<float>; down_blks, up_blks : array<int64>; head_norm : array<float>; head_down, head_up : int64;
                               mtp_head_norm : array<float>; mtp_head_down, mtp_head_up : int64; hnorm_rows : array<float>) : bool => false
-[unused_argument(l, ind, nrows, kern, dil, bkey, bval, norm_rows, conv_taps)]
-def private rdec_unset_set_ngram(l, ind, nrows, kern, dil, bkey, bval : int64; norm_rows : array<float>; conv_taps : array<float>) : bool => false
+[unused_argument(l, ind, nrows, kern, dil, bkey, bval, norm_rows, conv_taps, fkey, fval)]
+def private rdec_unset_set_ngram(l, ind, nrows, kern, dil, bkey, bval : int64; norm_rows : array<float>; conv_taps : array<float>; fkey, fval : int) : bool => false
 [unused_argument(on)]
 def private rdec_unset_set_host_experts(on : bool) {}
 [unused_argument(x, cossin, side, pos, cnt, pick_only, logits, experts)]
@@ -421,6 +424,58 @@ def public rdec_prefill_hc(x_batch : array<float>; cos_batch : array<float>; sid
 
 def public rdec_hc_installed() : bool => g_rdec_hc_installed
 
+//! The n-gram table handed to the home at arm: bytes as stored (`rows` x `row_bytes`), GGML type, scale, hash multipliers, a
+//! head's row count and first row; `n` the n-gram size, `per` the heads an order, `hd` a head's elements. True where the home
+//! gathers the side input itself (`rdec_ngram_ctx` hands it each prefill's ctx words), false where host-gathered rows go on
+typedef RdecNgramTableFn = function<(tab : uint8 const?; rows : int64; row_bytes : int64; ggml_type : int; scale : float; mult : array<uint64>; head_vocab : array<int64>; head_off : array<int64>; n : int64; per : int64; hd : int64) : bool>
+
+//! The next prefill call's ctx words, [rows x n]: a row's token, then its predecessors as the gather's rule leaves them
+typedef RdecNgramCtxFn = function<(ctx : array<uint>; rows : int64) : void>
+
+[unused_argument(tab, rows, row_bytes, ggml_type, scale, mult, head_vocab, head_off, n, per, hd)]
+def public rdec_no_ngram_table(tab : uint8 const?; rows, row_bytes : int64; ggml_type : int; scale : float; mult : array<uint64>; head_vocab, head_off : array<int64>; n, per, hd : int64) : bool => false
+
+[unused_argument(ctx, rows)]
+def public rdec_no_ngram_ctx(ctx : array<uint>; rows : int64) {}
+
+var g_rdec_ngram_table = @@rdec_no_ngram_table
+var g_rdec_ngram_ctx = @@rdec_no_ngram_ctx
+var g_rdec_ngram_device = false   //! the armed home gathers the n-gram side input itself: the table seat's last answer
+
+//! Install the home's n-gram table seat and its ctx hand-off (`rdec_no_ngram_table` keeps the host's gather)
+def public install_moe_gpu_resident_ngram_device(take_table : RdecNgramTableFn; ctx : RdecNgramCtxFn) {
+    g_rdec_ngram_table = take_table
+    g_rdec_ngram_ctx = ctx
+}
+
+[cold_path]   //! once an arm
+def public rdec_ngram_table(tab : uint8 const?; rows, row_bytes : int64; ggml_type : int; scale : float; mult : array<uint64>; head_vocab, head_off : array<int64>; n, per, hd : int64) : bool {
+    g_rdec_ngram_device = invoke(g_rdec_ngram_table, tab, rows, row_bytes, ggml_type, scale, mult, head_vocab, head_off, n, per, hd)
+    return g_rdec_ngram_device
+}
+
+def public rdec_ngram_ctx(ctx : array<uint>; rows : int64) { invoke(g_rdec_ngram_ctx, ctx, rows) }
+def public rdec_ngram_device() : bool => g_rdec_ngram_device
+
+let NGRAM_TABLE_HOST = 0l     //! the n-gram table's home: the host gathers each row and sends it
+let NGRAM_TABLE_CARD = 1l     //! ... the table's bytes on the card, which hashes and gathers
+let NGRAM_TABLE_PINNED = 2l   //! ... page-locked host memory the card's kernel reads
+let NGRAM_TABLE_AUTO = 3l     //! ... the card where the table fits with room to spare, else page-locked host memory
+
+var private g_ngram_table_named = -1l   //! the home a caller named (`set_ngram_table_`), else -1: the environment's (`cuda_ngram`)
+
+//! Name the n-gram table's home for the loads that follow - `host`, `card`, `pinned` or `auto` - or hand the choice back to
+//! the environment with an empty word. False for any other word, the choice left as it stood
+def set_ngram_table_(home : string) : bool {
+    let named = (empty(home) ? -1l : (home == "host" ? NGRAM_TABLE_HOST : (home == "card" ? NGRAM_TABLE_CARD
+        : (home == "pinned" ? NGRAM_TABLE_PINNED : (home == "auto" ? NGRAM_TABLE_AUTO : -2l)))))
+    return false if (named == -2l)
+    g_ngram_table_named = named
+    return true
+}
+
+def public ngram_table_home() : int64 => g_ngram_table_named >= 0l ? g_ngram_table_named : g_env_vulkan.cuda_ngram
+
 //! Whether the home's mixer seats serve a plane of format `fmt` beside q8 (`kdim` its K, `rows` its rows)
 typedef RdecHcFmtOkFn = function<(fmt : int; kdim : int64; rows : int64) : bool>
 //! The mixer planes' formats ahead of `rdec_set_hc`: a site after a site as its blocks arrive, then the head mixer's, then the NextN
@@ -446,8 +501,8 @@ def public rdec_set_hc_fmts(down_fmts, up_fmts : array<int>) { invoke(g_rdec_set
 def public rdec_set_hc(hc, lr, n_sites : int64; norm_rows : array<float>; inject_rows : array<float>; down_blks, up_blks : array<int64>; head_norm : array<float>; head_down, head_up : int64;
                        mtp_head_norm : array<float>; mtp_head_down, mtp_head_up : int64; hnorm_rows : array<float>) : bool
     => invoke(g_rdec_set_hc, hc, lr, n_sites, norm_rows, inject_rows, down_blks, up_blks, head_norm, head_down, head_up, mtp_head_norm, mtp_head_down, mtp_head_up, hnorm_rows)
-def public rdec_set_ngram(l, ind, nrows, kern, dil, bkey, bval : int64; norm_rows : array<float>; conv_taps : array<float>) : bool
-    => invoke(g_rdec_set_ngram, l, ind, nrows, kern, dil, bkey, bval, norm_rows, conv_taps)
+def public rdec_set_ngram(l, ind, nrows, kern, dil, bkey, bval : int64; norm_rows : array<float>; conv_taps : array<float>; fkey, fval : int) : bool
+    => invoke(g_rdec_set_ngram, l, ind, nrows, kern, dil, bkey, bval, norm_rows, conv_taps, fkey, fval)
 def public rdec_set_host_experts(on : bool) { invoke(g_rdec_set_host_experts, on) }
 def public rdec_token_split(x : array<float>; cossin : array<float>; side : array<float>; pos, cnt : int64; pick_only : bool; var logits : array<float>; experts : RdecHostExpertsFn) : int64
     => invoke(g_rdec_token_split, x, cossin, side, pos, cnt, pick_only, logits, experts)
@@ -562,6 +617,345 @@ def private rdec_unset_hot_dma_flush(l : int64) {}
 
 var private g_rdec_hot_dma = @@rdec_unset_hot_dma
 var private g_rdec_hot_dma_flush = @@rdec_unset_hot_dma_flush
+
+//! A home whose decode experts live in the cache ring its prompt streams through, in place of a pool of slots a layer: whether
+//! the model at hand takes that form
+typedef RdecRingFormFn = function<() : bool>
+//! whether expert `e` of the layer at `woff1` is on the device and read this step
+typedef RdecRingHasFn = function<(l, e, woff1 : int64; f1 : int) : bool>
+//! a miss offered with its heat, which the ring lands where it displaces experts no hotter than it (true), read from the next step
+typedef RdecRingOfferFn = function<(l, e, woff1 : int64; f1 : int; heat : float) : bool>
+//! the driver's word on expert `e` of layer `l`: its decaying pick count, which the ring keeps the hotter experts by
+typedef RdecRingInterestFn = function<(l, e : int64) : float>
+
+def rdec_ring_form_none : bool => false
+
+[unused_argument(l, e, woff1, f1)]
+def rdec_ring_has_none(l, e, woff1 : int64; f1 : int) : bool => false
+
+[unused_argument(l, e, woff1, f1, heat)]
+def rdec_ring_offer_none(l, e, woff1 : int64; f1 : int; heat : float) : bool => false
+
+[unused_argument(l, e)]
+def private rdec_ring_interest_none(l, e : int64) : float => 0.0
+
+var private g_rdec_ring_form = @@rdec_ring_form_none
+var private g_rdec_ring_has = @@rdec_ring_has_none
+var private g_rdec_ring_offer = @@rdec_ring_offer_none
+var private g_rdec_ring_interest = @@rdec_ring_interest_none
+
+def public install_moe_gpu_resident_ring(form : RdecRingFormFn; has : RdecRingHasFn; offer : RdecRingOfferFn) {
+    g_rdec_ring_form = form
+    g_rdec_ring_has = has
+    g_rdec_ring_offer = offer
+}
+
+def public set_rdec_ring_interest_fn(interest : RdecRingInterestFn) {
+    g_rdec_ring_interest = interest
+}
+
+def public rdec_ring_form() : bool => invoke(g_rdec_ring_form)
+
+//! The prefill window's planes ride the cache ring: `bytes` of the ring's planes are the window's while a prompt runs, and
+//! hold experts the rest of the time. The driver says the bytes once, ahead of the ring's making; 0 = the window's planes
+//! are the home's own allocations
+typedef RdecRingWindowFn = function<(bytes : int64) : void>
+
+[unused_argument(bytes)]
+def rdec_ring_window_none(bytes : int64) {}
+
+var private g_rdec_ring_window = @@rdec_ring_window_none
+
+def public set_rdec_ring_window_fn(window : RdecRingWindowFn) {
+    g_rdec_ring_window = window
+}
+
+//! What of a prompt's window the home's cache ring can lend, where every routed layer's experts stream through it: the
+//! streamed layers' expert planes a triple a layer (gate, up, down - each its format slot, row length and an expert's rows),
+//! the experts a layer, the pool's bytes that join the ring, and the window's bytes that ask to ride. `window_bytes` at the most
+typedef RdecRingLendFn = function<(fmts : array<int>; ns, rows : array<int64>; nexp, pool_bytes, window_bytes : int64) : int64>
+
+[unused_argument(fmts, ns, rows, nexp, pool_bytes)]
+def rdec_ring_lend_all(fmts : array<int>; ns, rows : array<int64>; nexp, pool_bytes, window_bytes : int64) : int64 => window_bytes
+
+var private g_rdec_ring_lend = @@rdec_ring_lend_all
+
+def public set_rdec_ring_lend_fn(lend : RdecRingLendFn) {
+    g_rdec_ring_lend = lend
+}
+
+def public rdec_ring_lend(fmts : array<int>; ns, rows : array<int64>; nexp, pool_bytes, window_bytes : int64) : int64
+    => invoke(g_rdec_ring_lend, fmts, ns, rows, nexp, pool_bytes, window_bytes)
+
+//! what the resident plan tells a home so it can answer its own device scratch: the prefill window's rows, the model's
+//! width, its widest row (the residual, the queries, the hidden), its layers and the recurrent ones with their geometry, the
+//! regions, whether it routes, and the context
+struct RdecHomeScratchAsk {
+    rows, dim, wide, n_layers, n_recurrent, regions, n_expert, seq_cap : int64
+    hc_n : int64   //! the hyper-connection streams a row carries, 0 on a plain model
+    head : bool    //! the load takes a NextN draft head, whose prompt warm has planes of its own
+    qsa_slots, qsa_hs, qsa_nh, qsa_ratio, qsa_keep : int64   //! the QSA indexer's layers, key width, query heads, cells a block and blocks kept; `qsa_slots` 0 on a model without one
+    dng : RdecDnGeom
+}
+
+//! a home's device allocations the plan's shared formulas do not cover, in bytes: the plan adds them to its scratch
+typedef RdecHomeScratchFn = function<(ask : RdecHomeScratchAsk) : int64>
+
+[unused_argument(ask)]
+def rdec_home_scratch_none(ask : RdecHomeScratchAsk) : int64 => 0l
+
+var private g_rdec_home_scratch = @@rdec_home_scratch_none
+var private g_rdec_hot_chain_on = true   //! the home's pool windows ride a batch chain of their own (the Vulkan batch arm's)
+var private g_rdec_home_counted = false  //! the home answers its own scratch: the plan's reserve no longer stands in for planes nobody counted
+var private g_rdec_pf_rows_widest = 0l   //! the window `set_rdec_pf_rows_widest` names (0 = none)
+
+def public set_rdec_home_scratch_fn(scratch : RdecHomeScratchFn; hot_chain, counted : bool) {
+    g_rdec_home_scratch = scratch
+    g_rdec_hot_chain_on = hot_chain
+    g_rdec_home_counted = counted
+    g_rdec_pf_rows_widest = 0l
+}
+
+//! the prompt window the home's plan tries ahead of `PF_ROWS_WIDE`, named after `set_rdec_home_scratch_fn`, which clears it
+def public set_rdec_pf_rows_widest(rows : int64) {
+    g_rdec_pf_rows_widest = rows
+}
+
+def public rdec_pf_rows_widest : int64 => g_rdec_pf_rows_widest
+
+def public rdec_home_counted : bool => g_rdec_home_counted
+
+def public rdec_home_scratch(ask : RdecHomeScratchAsk) : int64 => invoke(g_rdec_home_scratch, ask)
+
+def public rdec_hot_chain_on : bool => g_rdec_hot_chain_on
+
+def public rdec_ring_window(bytes : int64) {
+    invoke(g_rdec_ring_window, bytes)
+}
+
+//! The ring filled from a ranked profile: the driver names every ranked expert to it once, the most picked first
+typedef RdecRingSeedNoteFn = function<(l, e, woff1 : int64; f1 : int) : void>
+//! the profile's fill, asked at each token step: true where the ring ran one, which it does when it was made and after a
+//! prompt gave its window ends back
+typedef RdecRingSeedRunFn = function<() : bool>
+
+[unused_argument(l, e, woff1, f1)]
+def rdec_ring_seed_note_none(l, e, woff1 : int64; f1 : int) {}
+
+def rdec_ring_seed_run_none : bool => false
+
+var private g_rdec_ring_seed_note = @@rdec_ring_seed_note_none
+var private g_rdec_ring_seed_run = @@rdec_ring_seed_run_none
+
+def public install_moe_gpu_resident_ring_seed(note : RdecRingSeedNoteFn; run : RdecRingSeedRunFn) {
+    g_rdec_ring_seed_note = note
+    g_rdec_ring_seed_run = run
+}
+
+def public rdec_ring_seed_note(l, e, woff1 : int64; f1 : int) {
+    invoke(g_rdec_ring_seed_note, l, e, woff1, f1)
+}
+
+def public rdec_ring_seed_run() : bool => invoke(g_rdec_ring_seed_run)
+
+def public rdec_ring_has(l, e, woff1 : int64; f1 : int) : bool => invoke(g_rdec_ring_has, l, e, woff1, f1)
+
+def public rdec_ring_offer(l, e, woff1 : int64; f1 : int; heat : float) : bool => invoke(g_rdec_ring_offer, l, e, woff1, f1, heat)
+
+def public rdec_ring_interest(l, e : int64) : float => invoke(g_rdec_ring_interest, l, e)
+
+//! Layer `l`'s row of the home's ring table settled as the ring stands, for a token graph whose device looks its picks up.
+typedef RdecRingTableFn = function<(l, woff1 : int64; f1 : int) : void>
+//! The picks the device made for layer `l` of the running token graph - k records of an expert, its routing weight's bits
+//! and whether the ring held it - or null where the host picks off the logits.
+typedef RdecDevPicksFn = function<(l : int64) : uint const?>
+//! The driver's part of a row's settling: it knows the layer's stack, the home asks it by layer.
+typedef RdecDevTableFn = function<(l : int64) : void>
+
+[unused_argument(l, woff1, f1)]
+def rdec_ring_table_none(l, woff1 : int64; f1 : int) {}
+[unused_argument(l)]
+def rdec_dev_picks_none(l : int64) : uint const? => null
+[unused_argument(l)]
+def rdec_dev_table_none(l : int64) {}
+
+var private g_rdec_ring_table = @@rdec_ring_table_none
+var private g_rdec_dev_picks = @@rdec_dev_picks_none
+var private g_rdec_dev_table = @@rdec_dev_table_none
+
+//! Install the home's device picks: the ring table's row fill and the picks' read - separately, so a home without them
+//! leaves every pick to the host.
+def public install_moe_gpu_resident_dev_picks(row_fill : RdecRingTableFn; picks : RdecDevPicksFn) {
+    g_rdec_ring_table = row_fill
+    g_rdec_dev_picks = picks
+}
+
+def public set_rdec_dev_table_fn(settle : RdecDevTableFn) {
+    g_rdec_dev_table = settle
+}
+
+def public rdec_ring_table(l, woff1 : int64; f1 : int) { invoke(g_rdec_ring_table, l, woff1, f1) }
+def public rdec_dev_picks(l : int64) : uint const? => invoke(g_rdec_dev_picks, l)
+def public rdec_dev_table(l : int64) { invoke(g_rdec_dev_table, l) }
+
+//! The driver's work that serves no part of the running step (the cache's offers): a home whose token command waits a
+//! segment calls `rdec_after_launch` behind the segment's launch, so the work runs while the device does
+typedef RdecAfterLaunchFn = function<() : void>
+
+def rdec_after_launch_none() {}
+
+var private g_rdec_after_launch = @@rdec_after_launch_none
+
+def public set_rdec_after_launch_fn(after : RdecAfterLaunchFn) {
+    g_rdec_after_launch = after
+}
+
+def public rdec_after_launch() {
+    invoke(g_rdec_after_launch)
+}
+
+//! The decode thread's time across a token command, split by what the thread was doing. One running mark: `dec_lap` gives
+//! the time since the last mark to a part and moves the mark, so the parts sum to the token's wall with nothing counted twice
+enum DecClock {
+    outside        //! between two token commands: the sampler, the reply's bookkeeping, the next step's inputs
+    seg_launch     //! a segment's launch call
+    seg_wait       //! the wait for a segment's end
+    pick           //! a routed layer's picks: the rows read in, the top-k, the weight folds
+    cache          //! the cache's split of the picks into hits and misses, the hit records staged
+    hit_launch     //! a hit chain's launch call
+    offer          //! the cache's offers: the copy calls behind the misses
+    miss           //! the host's sum of the misses
+    tail           //! the rest of the host's layer step
+    close          //! the command past its last segment
+    miss_feed      //! the miss sum's parts, in its order (`dec_lap_miss`): the input row quantized for the experts
+    miss_fetch     //! ... the missed experts' planes asked and found
+    miss_gate      //! ... the gate pass over the misses, forked across the lanes
+    miss_up        //! ... the up pass, forked
+    miss_act       //! ... the bias and the activation, on the decode thread
+    miss_rq        //! ... the hidden rows quantized for the down pass, on the decode thread
+    miss_down      //! ... the down pass, forked
+    miss_reduce    //! ... the picks' rows summed under their weights, on the decode thread
+    hit_wait       //! the wait for the hit chain's end, ahead of the cache's offers
+}
+
+enum DecCount {
+    segments
+    hit_chains
+    hits
+    misses
+    offers
+}
+
+let private DEC_CLOCK_PARTS = 19
+let private DEC_CLOCK_COUNTS = 5
+let private DEC_CLOCK_NAMES = fixed_array("outside the command", "segment launch", "segment wait", "picks", "cache split", "hit launch", "offers", "miss sum", "step tail", "close",
+    "miss feed", "miss fetch", "miss gate", "miss up", "miss act", "miss requant", "miss down", "miss reduce", "hits' end wait")
+let private DEC_CLOCK_SAY_TOKENS = 64l           //! tokens a report line
+let private DEC_CLOCK_BREAK_NS = 50_000_000l     //! a longer gap between two token commands is a reply's boundary, left out
+
+var private g_dec_clock_live = false
+var private g_dec_clock_mark = 0l
+var private g_dec_clock_win = 0l
+var private g_dec_clock_tokens = 0l
+var private g_dec_clock_ticks : int64[DEC_CLOCK_PARTS]
+var private g_dec_clock_counts : int64[DEC_CLOCK_COUNTS]
+
+//! a token command opens (`on`: the profile's knob and a token command) or any other command does, which stops the laps
+def public dec_clock_open(on : bool) {
+    g_dec_clock_live = on
+    return if (!on)
+    let now = ref_time_ticks()
+    if (g_dec_clock_mark != 0l && get_time_nsec(g_dec_clock_mark) < DEC_CLOCK_BREAK_NS) {
+        g_dec_clock_ticks[int(DecClock.outside)] += now - g_dec_clock_mark
+    }
+    if (g_dec_clock_win == 0l) {
+        g_dec_clock_win = now
+    }
+    g_dec_clock_mark = now
+    dec_lap_mark(-1)
+}
+
+var private g_dec_lap_trace = false           //! the laps go to the job queue's trace as markers (`dec_lap_trace`)
+var private g_dec_lap_marks : array<string>   //! "lap:<part>", a part of `DEC_CLOCK_NAMES` each
+
+//! The clock's laps as markers of the job queue's trace while `on`: `lap:<part>` at the end of each part, `lap:` where a
+//! token command opens - the timeline viewer draws the stretch between two of them as the bar of the part the later one
+//! names. They compile in under JOBQUE_PROFILING alone, and the clock has to be live
+def public dec_lap_trace(on : bool) {
+    if (empty(g_dec_lap_marks)) {
+        g_dec_lap_marks |> reserve(length(DEC_CLOCK_NAMES))
+        for (n in DEC_CLOCK_NAMES) {
+            g_dec_lap_marks |> push("lap:{n}")
+        }
+    }
+    g_dec_lap_trace = on
+}
+
+def private dec_lap_mark(part : int) {   // nolint:LINT012,LINT019 - part is only read where JOBQUE_PROFILING_ENABLED compiles the body in
+    static_if (JOBQUE_PROFILING_ENABLED) {
+        if (g_dec_lap_trace) {
+            profile_marker(part < 0 ? "lap:" : g_dec_lap_marks[part], 0)
+        }
+    }
+}
+
+def public dec_lap(part : DecClock) {
+    return if (!g_dec_clock_live)
+    let now = ref_time_ticks()
+    g_dec_clock_ticks[int(part)] += now - g_dec_clock_mark
+    g_dec_clock_mark = now
+    dec_lap_mark(int(part))
+}
+
+//! the miss sum's part `part` (0 = the feed, in `DecClock`'s order from `miss_feed`) takes the time since the last mark
+def public dec_lap_miss(part : int) {
+    return if (!g_dec_clock_live)
+    let now = ref_time_ticks()
+    g_dec_clock_ticks[int(DecClock.miss_feed) + part] += now - g_dec_clock_mark
+    g_dec_clock_mark = now
+    dec_lap_mark(int(DecClock.miss_feed) + part)
+}
+
+def public dec_count(what : DecCount; n : int64) {
+    return if (!g_dec_clock_live)
+    g_dec_clock_counts[int(what)] += n
+}
+
+//! the token command's end: the report line every `DEC_CLOCK_SAY_TOKENS` tokens, a token's parts in microseconds
+def public dec_clock_close() {
+    return if (!g_dec_clock_live)
+    dec_lap(DecClock.close)
+    g_dec_clock_live = false
+    g_dec_clock_tokens++
+    if (g_dec_clock_tokens >= DEC_CLOCK_SAY_TOKENS) {
+        dec_clock_say()
+    }
+}
+
+[cold_path]
+def private dec_clock_say() {
+    let ns_tick = double(get_time_nsec(g_dec_clock_win)) / double(max(ref_time_ticks() - g_dec_clock_win, 1l))
+    let per = ns_tick / 1000.0lf / double(g_dec_clock_tokens)
+    var total = 0l
+    for (t in g_dec_clock_ticks) {
+        total += t
+    }
+    let line = build_string() $(var w) {
+        w |> write("decode clock: {g_dec_clock_tokens} tokens, a token {int64(double(total) * per)} us =")
+        for (i in range(DEC_CLOCK_PARTS)) {
+            w |> write("{i > 0 ? " +" : ""} {DEC_CLOCK_NAMES[i]} {int64(double(g_dec_clock_ticks[i]) * per)}")
+            g_dec_clock_ticks[i] = 0l
+        }
+        let n = double(g_dec_clock_tokens)
+        w |> write("; a token {double(g_dec_clock_counts[int(DecCount.segments)]) / n:.1f} segments, {double(g_dec_clock_counts[int(DecCount.hit_chains)]) / n:.1f} hit chains, {double(g_dec_clock_counts[int(DecCount.hits)]) / n:.1f} hits, {double(g_dec_clock_counts[int(DecCount.misses)]) / n:.1f} misses, {double(g_dec_clock_counts[int(DecCount.offers)]) / n:.1f} offers")
+    }
+    to_log(LOG_INFO, "{line}\n")
+    for (c in g_dec_clock_counts) {
+        c = 0l
+    }
+    g_dec_clock_tokens = 0l
+    g_dec_clock_win = 0l
+}
 
 def public install_moe_gpu_resident_hot_dma(dma : RdecHotDmaFn; flush : RdecHotDmaFlushFn) {
     g_rdec_hot_dma = dma
@@ -894,6 +1288,53 @@ def public set_rdec_prefill_tail_cut(on : bool) {
 
 def public rdec_prefill_tail_cut() : bool => g_rdec_pf_tail_cut && g_env_gpu.gpu_pf_tail_cut
 
+//! The rows a prefill call's next window takes of the `left` it still owes, a window holding `window` at most: whole windows
+//! first and the odd part last, or under `DASLLAMA_GPU_PF_ODD_FIRST` (`odd_first`) the odd part first where it is
+//! `PF_WINDOW_MIN` rows or more - a shorter one stays last, where a window's rows may be under the chain's tile
+def public rdec_pf_window_take(left, window : int64; odd_first : bool) : int64 {
+    return min(left, window) if (!odd_first || left <= window || window <= 0l)
+    let odd = left % window
+    return odd >= PF_WINDOW_MIN ? odd : window
+}
+
+var private g_rdec_window_device : array<int64>   //! a layer -> the rows from which its prompt window stays on the device, 0 = never
+
+//! Layer `l`'s prompt window of `min_rows` rows or more runs every routed expert on the device, its rows never brought down and
+//! its sums left in the home's accumulator (0 = never): the driver marks its streamed layers at the arm, and a home's window
+//! chain asks before the layer's cut (`rdec_window_device`), since the cut is where the rows would cross
+def public set_rdec_window_device(l, min_rows : int64) {
+    if (l >= long_length(g_rdec_window_device)) {
+        g_rdec_window_device |> resize(l + 1l)
+    }
+    g_rdec_window_device[l] = min_rows
+}
+
+//! no layer's window stays on the device: the arm's first step and the model's drop
+def public rdec_window_device_clear {
+    g_rdec_window_device |> clear()
+}
+
+def public rdec_window_device(l, nrows : int64) : bool
+    => l < long_length(g_rdec_window_device) && g_rdec_window_device[l] > 0l && nrows >= g_rdec_window_device[l]
+
+//! DASLLAMA_GPU_PF_DEVICE_ROWS said at a driver's load with streamed layers on a home that sweeps them (`sweeps`): nothing where
+//! the knob stands unset in `env`
+def public rdec_pf_device_rows_say(env : GpuTierEnv; sweeps : bool) {
+    return if (!sweeps || env.gpu_pf_device_rows == 0l)
+    if (env.gpu_pf_device_rows < 0l) {
+        to_log(LOG_INFO, "dasLLAMA: DASLLAMA_GPU_PF_DEVICE_ROWS={env.gpu_pf_device_rows} - a streamed layer's prompt window splits its experts with the host at every size, and its rows and routed sums cross the bus each layer (unset it, or set it to 0, to sweep a window of 1536 rows or more onto the device)\n")
+    } else {
+        to_log(LOG_INFO, "dasLLAMA: DASLLAMA_GPU_PF_DEVICE_ROWS={env.gpu_pf_device_rows} - a streamed layer's prompt window of {env.gpu_pf_device_rows} rows or more runs every picked expert on the device behind a whole-layer sweep (unset it, or set it to 0, for 1536 rows)\n")
+    }
+}
+
+//! DASLLAMA_GPU_PF_ODD_FIRST said at a driver's load: nothing where the knob stands off in `env`
+def public rdec_pf_odd_first_say(env : GpuTierEnv) {
+    if (env.gpu_pf_odd_first) {
+        to_log(LOG_INFO, "dasLLAMA: DASLLAMA_GPU_PF_ODD_FIRST=1 - a prefill call past the prompt window runs its odd part as the first window where it is {PF_WINDOW_MIN} rows or more (unset it for whole windows first)\n")
+    }
+}
+
 //! DASLLAMA_GPU_PF_TAIL_CUT=0 said at a driver's load on a model with a shared-K/V tail (`tail`): nothing where the knob
 //! stands on in `env` or the model has no tail to cut
 def public rdec_tail_cut_say(env : GpuTierEnv; tail : bool) {
@@ -953,6 +1394,17 @@ def public cuda_moe_fp4_rows_say(env : VulkanEnv; fp4_layers : int64) {
     }
 }
 
+//! DASLLAMA_CUDA_MOE_GU in `env` said at the CUDA driver's load on a model with `gu_layers` routed layers whose stacks take the fused gate-up stamp
+def public cuda_moe_gu_say(env : VulkanEnv; gu_layers : int64) {
+    return if (gu_layers <= 0l)
+    if (env.cuda_moe_gu == CUDA_MOE_GU_SPLIT) {
+        to_log(LOG_INFO, "dasLLAMA cuda tier: DASLLAMA_CUDA_MOE_GU=0 - the one-row routed step runs the gate GEMV, the up GEMV and the act as three dispatches on {gu_layers} routed layers (unset it, or set it to 1, for the fused gate-up stamp)\n")
+    }
+}
+
+let CUDA_MOE_GU_SPLIT = 0l    //! DASLLAMA_CUDA_MOE_GU: the gate GEMV, the up GEMV and the act as three dispatches
+let CUDA_MOE_GU_FUSED = 1l    //! ... the one-row step on the fused gate-up stamp
+
 //! a home's decode tile knob at 0 said at the block drafter's attach, where it leaves a drafter with dense layers at a head
 //! of 128 (`dense_h128`) on the scalar tiles: `knob` the env spelling, `value` its value
 def public dflash_tile_knob_say(home, knob : string; value : int64; dense_h128 : bool) {
@@ -972,6 +1424,32 @@ def private rdec_unset_prefill_segs(x_batch : array<float>; tokens : array<int64
 
 var g_rdec_prefill_segs = @@rdec_unset_prefill_segs
 var g_rdec_prefill_segs_installed = false
+
+//! The segmented resident prefill on the hyper-connection chain: every segment's embedded rows, rope rows and n-gram side rows
+//! back to back in segment order, each segment's logits at its slot of `logits`
+typedef RdecPrefillHcSegsFn = function<(x_batch : array<float>; cos_batch : array<float>; side : array<float>; segs : array<RdecPfSeg>; var logits : array<float>; experts : RdecHostExpertsRowsFn) : void>
+
+[unused_argument(x_batch, cos_batch, side, segs, logits, experts)]
+def private rdec_unset_prefill_hc_segs(x_batch : array<float>; cos_batch : array<float>; side : array<float>; segs : array<RdecPfSeg>; var logits : array<float>; experts : RdecHostExpertsRowsFn) {
+    panic("dasLLAMA: segmented hyper-connection prefill hit on a home that installs none (the CUDA tier installs it)")
+}
+
+var g_rdec_prefill_hc_segs = @@rdec_unset_prefill_hc_segs
+var g_rdec_prefill_hc_segs_installed = false
+
+//! Install the driver's segmented prefill on the hyper-connection chain (a home whose HC window takes several sessions' chunks)
+[arch(at="../ARCHITECTURE_GPU.md#gpu-backends")]
+def public install_rdec_prefill_hc_segs(prefill_hc_segs : RdecPrefillHcSegsFn) {
+    g_rdec_prefill_hc_segs = prefill_hc_segs
+    g_rdec_prefill_hc_segs_installed = true
+}
+
+[arch(at="../ARCHITECTURE_GPU.md#gpu-backends")]
+def public rdec_prefill_hc_segs_installed() : bool => g_rdec_prefill_hc_segs_installed
+[arch(at="../ARCHITECTURE_GPU.md#gpu-backends")]
+def public rdec_prefill_hc_segs(x_batch : array<float>; cos_batch : array<float>; side : array<float>; segs : array<RdecPfSeg>; var logits : array<float>; experts : RdecHostExpertsRowsFn) {
+    invoke(g_rdec_prefill_hc_segs, x_batch, cos_batch, side, segs, logits, experts)
+}
 
 //! Install the driver's segmented prefill (a GPU backend whose window chain takes several sessions' chunks)
 [arch(at="../ARCHITECTURE_GPU.md#gpu-backends")]
@@ -1191,6 +1669,15 @@ def public install_rdec_hc_whole(on : bool) {
 }
 
 def public rdec_hc_whole() : bool => g_rdec_hc_whole
+
+var private g_rdec_qsa_block_codecs = false
+
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC_QSA.md#hc-qsa")]
+def public install_rdec_qsa_block_codecs(on : bool) {
+    g_rdec_qsa_block_codecs = on
+}
+
+def public rdec_qsa_block_codecs() : bool => g_rdec_qsa_block_codecs
 
 //! the same-slab verify's plain form: the driver steps the rows with no head row - a block drafter's round, whose drafts are not
 //! the head's - when the verify is handed no head rope rows (`RdecVerifyFn`'s `hcos` empty)
@@ -1845,12 +2332,28 @@ var g_moe_gpu_ffn_xf_rows = @@moe_gpu_no_ffn_xf_rows
 //! Tier registration of the async f16-fed chain (beside set_moe_gpu_ffn_xf_hooks). `pool_window` says whether the chain
 //! serves a routed prompt window over the hot pool's own device planes, off any streamed group (`moe_gpu_pool_prompt_window`)
 def public set_moe_gpu_ffn_xf_async_hooks(begin : MoeGpuFfnXfBeginFn; join : MoeGpuFfnXfJoinFn; rows : MoeGpuFfnXfRowsFn;
-                                          pool_window : bool = true) {
+                                          pool_window : bool = true; sweeps : bool = false) {
     g_moe_gpu_ffn_xf_begin = begin
     g_moe_gpu_ffn_xf_join = join
     g_moe_gpu_ffn_xf_rows = rows
     g_moe_gpu_pool_prompt_window = pool_window
+    g_moe_gpu_stream_sweeps = sweeps
 }
+
+var private g_moe_gpu_stream_sweeps = false
+var private g_moe_gpu_stream_sweep = false
+
+//! whether the armed home's whole-layer rail serves a window whose rows and routed sums stay on the device, the next layer's
+//! stack copied onto its other slot meanwhile (`set_moe_gpu_ffn_xf_async_hooks`'s `sweeps`)
+def public moe_gpu_stream_sweeps() : bool => g_moe_gpu_stream_sweeps
+
+//! The load streams as whole-layer sweeps: two whole-layer slots where the ring form keeps one ring. The driver decides it with
+//! the plan, ahead of the carve, and the home counts its slots off it
+def public set_moe_gpu_stream_sweep(on : bool) {
+    g_moe_gpu_stream_sweep = on
+}
+
+def public moe_gpu_stream_sweep() : bool => g_moe_gpu_stream_sweep
 
 var private g_moe_gpu_pool_prompt_window = true
 
@@ -1889,6 +2392,104 @@ def private moe_gpu_unset_ffn_xf_bundle(r_lo, r_max : int64) : int64 {
 def private moe_gpu_unset_ffn_xf_close {
     panic("dasLLAMA: f16-fed GPU FFN close hit without an installed chain")
 }
+
+//! the meet's skip chain: hands the host the device's last queued bundle it has not begun (its regions [lo, hi), lo = -1
+//! where the device reached it or none is left). A home with no skip chain hands none
+typedef MoeGpuFfnXfStealFn = function<() : tuple<lo : int64; hi : int64>>
+//! after the join: whether the i-th bundle the steal took stayed the host's - false where the device began it before the
+//! ask crossed
+typedef MoeGpuFfnXfStolenFn = function<(i : int64) : bool>
+
+//! the skip chain as the host's lanes read it, where the home maps it into host memory: each queued bundle's pair of words
+//! (the host's ask, the device's answer) at `pairs[at[p] * 2]`, its regions [lo[p], hi[p]), the word the lanes write the
+//! host's frontier in (the lowest region they have reached), and the answer words' two values
+struct MoeXfWalk {
+    @do_not_delete pairs : uint?
+    @do_not_delete front : uint?
+    @do_not_delete at : int64 const?
+    @do_not_delete lo : int64 const?
+    @do_not_delete hi : int64 const?
+    @do_not_delete lands : bool const?   //! whether the bundle landed an expert: its copy is lost where the host takes it
+    n : int64
+    device, host : uint
+}
+
+typedef MoeGpuFfnXfWalkFn = function<() : MoeXfWalk>
+
+//! the opened window's sums queued for the host now, behind every bundle pushed so far: the window pushes no bundle after
+//! it, and its close queues nothing. A home with no chain does nothing
+typedef MoeGpuFfnXfOutFn = function<() : void>
+
+def private moe_gpu_unset_ffn_xf_out {}
+
+var g_moe_gpu_ffn_xf_out = @@moe_gpu_unset_ffn_xf_out
+
+def public set_moe_gpu_ffn_xf_out_hook(out : MoeGpuFfnXfOutFn) {
+    g_moe_gpu_ffn_xf_out = out
+}
+
+def public matmul_moe_gpu_ffn_combined_xf_out {
+    invoke(g_moe_gpu_ffn_xf_out)
+}
+
+def private moe_gpu_unset_ffn_xf_walk : MoeXfWalk => MoeXfWalk()
+
+var g_moe_gpu_ffn_xf_walk = @@moe_gpu_unset_ffn_xf_walk
+
+def public set_moe_gpu_ffn_xf_walk_hook(walk : MoeGpuFfnXfWalkFn) {
+    g_moe_gpu_ffn_xf_walk = walk
+}
+
+def public matmul_moe_gpu_ffn_combined_xf_walk : MoeXfWalk => invoke(g_moe_gpu_ffn_xf_walk)
+
+def private moe_gpu_unset_ffn_xf_steal : tuple<lo : int64; hi : int64> => (lo = -1l, hi = -1l)
+
+[unused_argument(i)]
+def private moe_gpu_unset_ffn_xf_stolen(i : int64) : bool => true
+
+var g_moe_gpu_ffn_xf_steal = @@moe_gpu_unset_ffn_xf_steal
+var g_moe_gpu_ffn_xf_stolen = @@moe_gpu_unset_ffn_xf_stolen
+
+//! the cache ring's landing ahead: of the `n` experts `experts` names of the stack at gate offset `woff1` (the likeliest first),
+//! up to `budget` the ring does not hold land now, behind the copies already queued, capped by the home's limit for width
+//! class `width` (log2 rows); `landed` takes the ones that did. Returns their count; a home with no ring lands none
+typedef MoeGpuStreamAheadFn = function<(woff1 : int64; f1 : int; experts : int const?; n : int64; budget : int64; width : int; var landed : int?) : int64>
+
+[unused_argument(woff1, f1, experts, n, budget, width, landed)]
+def private moe_gpu_no_stream_ahead(woff1 : int64; f1 : int; experts : int const?; n : int64; budget : int64; width : int; var landed : int?) : int64 => 0l
+
+var g_moe_gpu_stream_ahead = @@moe_gpu_no_stream_ahead
+
+def public set_moe_gpu_stream_ahead_hook(ahead : MoeGpuStreamAheadFn) {
+    g_moe_gpu_stream_ahead = ahead
+}
+
+def public moe_gpu_stream_ahead(woff1 : int64; f1 : int; experts : int const?; n : int64; budget : int64; width : int; var landed : int?) : int64
+    => invoke(g_moe_gpu_stream_ahead, woff1, f1, experts, n, budget, width, landed)
+
+//! the meet's host-read push: regions [r_lo, r_hi) as one bundle whose kernels read the experts off the host's pinned cache
+//! in place - nothing lands. False where the home has no such form, an expert is not at a pinned slot, or the chain is full
+typedef MoeGpuFfnXfPushHostFn = function<(r_lo : int64; r_hi : int64) : bool>
+
+[unused_argument(r_lo, r_hi)]
+def private moe_gpu_unset_ffn_xf_push_host(r_lo, r_hi : int64) : bool => false
+
+var g_moe_gpu_ffn_xf_push_host = @@moe_gpu_unset_ffn_xf_push_host
+
+def public set_moe_gpu_ffn_xf_push_host_hook(push : MoeGpuFfnXfPushHostFn) {
+    g_moe_gpu_ffn_xf_push_host = push
+}
+
+def public matmul_moe_gpu_ffn_combined_xf_push_host(r_lo, r_hi : int64) : bool => invoke(g_moe_gpu_ffn_xf_push_host, r_lo, r_hi)
+
+def public set_moe_gpu_ffn_xf_steal_hooks(steal : MoeGpuFfnXfStealFn; stolen : MoeGpuFfnXfStolenFn) {
+    g_moe_gpu_ffn_xf_steal = steal
+    g_moe_gpu_ffn_xf_stolen = stolen
+}
+
+def public matmul_moe_gpu_ffn_combined_xf_steal : tuple<lo : int64; hi : int64> => invoke(g_moe_gpu_ffn_xf_steal)
+
+def public matmul_moe_gpu_ffn_combined_xf_stolen_kept(i : int64) : bool => invoke(g_moe_gpu_ffn_xf_stolen, i)
 
 var g_moe_gpu_ffn_xf_open = @@moe_gpu_unset_ffn_xf_open
 var g_moe_gpu_ffn_xf_push = @@moe_gpu_unset_ffn_xf_push
@@ -2669,15 +3270,60 @@ def public moe_gpu_stream_ring() : bool => g_moe_gpu_stream_ring
 def public moe_gpu_stream_ring_experts() : int64 => g_moe_gpu_stream_ring_experts
 
 var private g_moe_gpu_stream_need = 0l
+var private g_moe_gpu_stream_chain = 0l
 
 //! Loader contract: worst-case streamed-slot bytes of THIS model (2x gate/up + down device
 //! planes of the largest expert layer, via moe_gpu_plane_bytes). The tier carves its stream
 //! reserve from this instead of a fixed guess; 0 = unknown (tier falls back to its constant).
-def public set_moe_gpu_stream_need(bytes : int64) {
+def public set_moe_gpu_stream_need(bytes : int64; chain : int64 = 0l) {
     g_moe_gpu_stream_need = bytes
+    g_moe_gpu_stream_chain = chain
 }
 
 def public moe_gpu_stream_need() : int64 => g_moe_gpu_stream_need
+
+//! the bytes of the expert chain's chunk planes at this model's widths, set with the need: a home whose chain sizes its own
+//! planes carves them with its slots
+def public moe_gpu_stream_chain() : int64 => g_moe_gpu_stream_chain
+
+//! what speculates on the models loaded next, as the resident plan reads it (`set_rdec_spec_plan`)
+enum RdecSpec {
+    unsaid   //! no ask: a model's own NextN head takes its depth's verify rows, a trunk with no head a block drafter's widest
+    none     //! nothing speculates: the load prepares no verify rows
+    nextn    //! the model's own NextN head, at its depth
+    drafter  //! a block drafter: its round's widest rows, and its device bytes where the ask sized them
+}
+
+//! a block drafter's bytes on a discrete home, as the resident plan sets them aside: `fixed` whatever the context - its planes
+//! and a pass's rows - and a region's context ring, `ring_base` plus `ring_pos` a position; all 0 = not sized
+struct RdecDrafterNeed {
+    fixed : int64
+    ring_base : int64
+    ring_pos : int64
+}
+
+var private g_rdec_spec = RdecSpec.unsaid
+var private g_rdec_drafter_need = RdecDrafterNeed()
+var private g_rdec_drafter_landed = 0l
+
+//! The loads that follow are planned for `spec`; under `RdecSpec.drafter`, `need` is the drafter's device bytes where the caller
+//! sized them (`dflash_device_need`)
+def public set_rdec_spec_plan(spec : RdecSpec; need : RdecDrafterNeed = RdecDrafterNeed()) {
+    g_rdec_spec = spec
+    g_rdec_drafter_need = need
+}
+
+def public rdec_spec_plan() : RdecSpec => g_rdec_spec
+
+def public rdec_drafter_need() : RdecDrafterNeed => g_rdec_drafter_need
+
+//! the bytes the attached block drafter's arm holds on the device (0 = none attached there): a home whose budget reads the
+//! device's free bytes hands them back to a plan that charges the drafter itself
+def public set_rdec_drafter_landed(bytes : int64) {
+    g_rdec_drafter_landed = bytes
+}
+
+def public rdec_drafter_landed() : int64 => g_rdec_drafter_landed
 
 var private g_moe_gpu_dat_need = 0l
 
@@ -2871,12 +3517,14 @@ def private gpu_home_reset_flags {
     g_rdec_set_hc_fmts = @@rdec_no_hc_fmts
     g_rdec_hc_whole = false
     g_rdec_qsa_installed = false
+    g_rdec_qsa_block_codecs = false
     g_rdec_hot_installed = false
     g_moe_gpu_streams = false
     g_rdec_regions_installed = false
     g_rdec_prefill_ids_installed = false
     g_rdec_prefill_side_ids_installed = false
     g_rdec_prefill_segs_installed = false
+    g_rdec_prefill_hc_segs_installed = false
     g_rdec_carry_installed = false
     g_rdec_block_caps_installed = false
     g_rdec_draft_installed = false

@@ -729,11 +729,13 @@ let private HOT_DMA_OFF = "dasLLAMA: resident driver - the hot expert pool's mis
 let private DEC_MEET_ON = "dasLLAMA: resident driver - a decode token's picks on a streamed layer go through the prefill's meet (set_gpu_dec_meet, DASLLAMA_GPU_DEC_MEET=1; =0 takes the one-row host step)"
 let private BATCHED_OFF = "dasLLAMA: resident driver - the one-pass lane runs the rows core a row (set_rare_batched, DASLLAMA_RARE_BATCHED=0; =1 runs the batched expert cores)"
 let private HOST_FIRST_8 = "dasLLAMA: resident driver - the meet hands the host its 8 rarest experts before the device claims (set_moe_host_first, DASLLAMA_MOE_HOST_FIRST=8; 0 lets the sides claim at their own pace)"
-let private PF_ROWS_300 = "dasLLAMA: resident driver - the prompt window is 256 rows (set_pf_window_rows_pin, DASLLAMA_GPU_PF_ROWS=300: rounded down to a multiple of 128, never under it; a recurrent model's window is cut at its deltanet chunk - the asked window on the Vulkan home where its scans run the 32-row form, 4096 rows elsewhere; unasked, the plan picks 4096 where it fits with its scratch, else 2048)"
+let private PF_ROWS_300 = "dasLLAMA: resident driver - the prompt window is 256 rows (set_pf_window_rows_pin, DASLLAMA_GPU_PF_ROWS=300: rounded down to a multiple of 128, never under it; a recurrent model's window is the asked one on the Vulkan home where its scans run the 32-row form and on the CUDA home where they run the chunked form, 4096 rows elsewhere; unasked, the plan picks 4096 where it fits with its scratch, else 2048)"
 let private GATHER_TAIL = " for the prefill window, the one-row step, the N-row command and the NextN draft and verify (set_gpu_resident_embed, DASLLAMA_VK_GPU_EMBED=0 keeps the host embed)"
 let private GATHER_OFF = "dasLLAMA metal batch decode: the batched rows take the rows the host embeds, not the device gather off their ids, as asked (set_metal_batch_gather)"
 let private G4_UNFUSED = "dasLLAMA metal decode: the gemma-4 MoE tail runs its unfused chain, not the one-step form, as asked (set_metal_moe_g4_unfused)"
 let private NO_SIDECAR_RESOLVER = "dasLLAMA: no assistant drafter sidecar resolver is registered - require dasllama/dasllama_mtp_gemma (dasllama/dasllama_transformer requires it)"
+let private ODD_FIRST_ON = "dasLLAMA: DASLLAMA_GPU_PF_ODD_FIRST=1 - a prefill call past the prompt window runs its odd part as the first window where it is 128 rows or more (unset it for whole windows first)"
+let private DEVICE_ROWS_OFF = "dasLLAMA: DASLLAMA_GPU_PF_DEVICE_ROWS=-1 - a streamed layer's prompt window splits its experts with the host at every size, and its rows and routed sums cross the bus each layer (unset it, or set it to 0, to sweep a window of 1536 rows or more onto the device)"
 let private TAIL_CUT_OFF = "dasLLAMA: DASLLAMA_GPU_PF_TAIL_CUT=0 - every prompt row walks every layer of the shared-K/V tail (unset it, or set it to 1, to stop a row nobody reads at the last layer that stores K/V rows)"
 let private DN_SNAPS_9 = "dasLLAMA: resident driver - a region keeps 4 recurrent checkpoint rows as asked (DASLLAMA_GPU_DN_SNAPS=9, held to 1 .. 4, whether the plan fits them or not; unset it, or set it to 0, for the most the plan holds)"
 let private VK_TILE_OFF = "dasLLAMA vulkan tier: DASLLAMA_VK_ATTN_TILE=0 - the rows of one session attend on the row form on 3 layers (unset it, or set it to -1, for the tile form where the device's prefill flash is the KHR arm)"
@@ -746,6 +748,7 @@ let private CUDA_FAR_64 = "dasLLAMA cuda tier: DASLLAMA_CUDA_ATTN_TILE_FAR=64 - 
 let private CUDA_PIECES_200 = "dasLLAMA cuda tier: DASLLAMA_CUDA_ATTN_TILE_PIECES=200 - the far row splits a K/V head's q tile into 128 key pieces, held to 128 at most (unset it, or set it to 0, for the driver's pick by the keys an SM serves)"
 let private CUDA_WIDE_OFF = "dasLLAMA cuda tier: DASLLAMA_CUDA_FA_WIDE=0 - the prefill flash pass at a head of 512 or 256 runs the narrower tiles every home shares on 2 layers (unset it, or set it to 1, for the wide tile)"
 let private CUDA_FP4_4 = "dasLLAMA cuda tier: DASLLAMA_CUDA_MOE_FP4_ROWS=4 - the N-row step feeds the FP4 expert chain from 4 rows on 5 routed layers (unset it, or set it to -1, for the driver's rule over the experts the rows touch)"
+let private CUDA_GU_OFF = "dasLLAMA cuda tier: DASLLAMA_CUDA_MOE_GU=0 - the one-row routed step runs the gate GEMV, the up GEMV and the act as three dispatches on 6 routed layers (unset it, or set it to 1, for the fused gate-up stamp)"
 let private CUDA_DFLASH_TILE_OFF = "dasLLAMA cuda dflash: DASLLAMA_CUDA_ATTN_TILE=0 - the block drafter's dense layers attend on the scalar tiles (unset it for the flash tile's decode form)"
 let private FUSE_OFF = "dasLLAMA metal decode: every decode sandwich seam runs the split chain (the branch's post norm, the add, the next norm) on the one-row step and every batched row step, as asked (set_metal_decode_fuse, DASLLAMA_METAL_FUSE=0)"
 
@@ -798,7 +801,7 @@ def test_override_announces(t : T?) {
         let quiet = case_lines(out, "knobs_default")
         t |> success(find(quiet, "DASLLAMA_") < 0, "every knob at its default, no line:\n{quiet}")
         let moved = case_lines(out, "knobs_moved")
-        for (line in [TAIL_CUT_OFF, DN_SNAPS_9, VK_TILE_OFF, VK_FAR_OFF, VK_WIDE_OFF, VK_DFLASH_TILE_OFF, CUDA_FAR_64, CUDA_PIECES_200, CUDA_WIDE_OFF, CUDA_FP4_4]) {
+        for (line in [TAIL_CUT_OFF, DEVICE_ROWS_OFF, ODD_FIRST_ON, DN_SNAPS_9, VK_TILE_OFF, VK_FAR_OFF, VK_WIDE_OFF, VK_DFLASH_TILE_OFF, CUDA_FAR_64, CUDA_PIECES_200, CUDA_WIDE_OFF, CUDA_FP4_4, CUDA_GU_OFF]) {
             t |> equal(count(moved, line), 1, "the moved knob's line once:\n{line}\nin\n{moved}")
         }
         let bare = case_lines(out, "knobs_moved_no_reach")
@@ -927,6 +930,18 @@ def test_unarmed_home_fails_the_load(t : T?) {
     }
 }
 
+[test(description = "`set_ngram_table_` names the n-gram table's home by word - host, card, pinned, auto - refuses any other word with the choice left as it stood, and hands the choice back to the environment on an empty word")]
+def test_ngram_table_words(t : T?) {
+    for (word, home in fixed_array("host", "card", "pinned", "auto"), fixed_array(NGRAM_TABLE_HOST, NGRAM_TABLE_CARD, NGRAM_TABLE_PINNED, NGRAM_TABLE_AUTO)) {
+        t |> success(set_ngram_table_(word), "`{word}` names a home")
+        t |> equal(ngram_table_home(), home, "`{word}` is the home in force")
+    }
+    t |> success(!set_ngram_table_("gpu"), "a word that names no home is refused")
+    t |> equal(ngram_table_home(), NGRAM_TABLE_AUTO, "the refused word left the choice as it stood")
+    t |> success(set_ngram_table_(""), "an empty word is taken")
+    t |> equal(ngram_table_home(), g_env_vulkan.cuda_ngram, "the choice is the environment's again")
+}
+
 //! the prompt window's rows: a pin or the knob rounded down to the chain's 128-row unit, never under it
 [test(description = "`pf_window_rows` rounds a pin or the knob down to a 128-row multiple with a 128 floor, and with neither set serves the driver's pick, the narrow default before one, a pin outranking it")]
 def test_pf_window_rows_rounding(t : T?) {
@@ -1023,4 +1038,15 @@ def test_rdec_caps_helpers(t : T?) {
 def test_gpu_tier_seats_put_back(t : T?) {
     t |> success(reinstall_gpu_home_seats(), "the home's entry installers run again over the doubles")
     t |> success(!moe_gpu_tier_arm_(), "the tier stays unarmed")
+}
+
+[test(description = "A prefill call's windows: whole windows first and the odd part last with the odd-first knob off; under it the odd part first where it is 128 rows or more, a shorter odd part still last, a call of whole windows unchanged, and a call that fits one window taken whole either way")]
+def test_rdec_pf_window_take(t : T?) {
+    t |> equal(rdec_pf_window_take(8318l, 4096l, false), 4096l, "the knob off: a whole window first")
+    t |> equal(rdec_pf_window_take(126l, 4096l, false), 126l, "... and the odd part last")
+    t |> equal(rdec_pf_window_take(8392l, 4096l, true), 200l, "the knob on: the odd part of 200 rows first")
+    t |> equal(rdec_pf_window_take(8192l, 4096l, true), 4096l, "... and whole windows after it")
+    t |> equal(rdec_pf_window_take(8318l, 4096l, true), 4096l, "an odd part of 126 rows, under the floor, stays last")
+    t |> equal(rdec_pf_window_take(4000l, 4096l, true), 4000l, "a call that fits one window is taken whole")
+    t |> equal(rdec_pf_window_take(4000l, 4096l, false), 4000l, "... with the knob off too (the control)")
 }

@@ -80,7 +80,7 @@ struct private DflashCud {
     walk_ok : bool             //! ... and the selector's walk runs there too: its two codebooks up in the CPU form the walk dequantizes
     dr : DflashDrafter const?  //! the drafter of the pass now held (the landing's decode reads its shape); null = none held yet
     cb : uint64[4]             //! the predecessor codebook's quant bytes and scale rows, then the successor's (a Q8_0 codebook's scale rows its own bytes)
-    wids : uint64              //! the walk's ids: the anchor, then the picks
+    wids : uint64              //! the walk's ids: the anchor, then the picks, then a greedy walk's confidences
     qo, rng : uint64           //! the sampled walk's q a position [nd][topk] and its LCG state [4]
     soft : int64               //! the passes whose walk drew a sampled round's drafts
     walk : GkDflashWalkArgs
@@ -222,7 +222,7 @@ def private df_walk_book(dr : DflashDrafter; w : DflashW; vocab : int64; var oom
 def private df_walk_books(dr : DflashDrafter; var g : DflashCud; vocab : int64; var oom : bool&) : bool {
     df_walk_book(dr, dr.sel_prev, vocab, oom, g.cb[0], g.cb[1])
     df_walk_book(dr, dr.sel_next, vocab, oom, g.cb[2], g.cb[3])
-    g.wids = cud_dev_zero(oom, (dr.nblock + 1l) * 4l)
+    g.wids = cud_dev_zero(oom, (2l * dr.nblock + 1l) * 4l)
     g.qo = cud_dev_zero(oom, dr.nblock * dr.topk * 4l)
     g.rng = cud_dev_zero(oom, 16l)
     g.walk = GkDflashWalkArgs(rank = uint(dr.rank), k = uint(dr.topk), pfmt = uint(dflash_walk_fmt_code(dr.sel_prev.fmt)),
@@ -681,6 +681,7 @@ def private df_walk_queue(var g : DflashCud; var s : void?; tok, nd : int64; tem
     }
     var wka = g.walk
     wka.nd = uint(nd)
+    wka.cbase = uint(nd + 1l)
     wka.temp = temp
     let ps = g.cb[1] != 0ul ? g.cb[1] : g.cb[0]   // a Q8_0 codebook's scales ride its blocks
     let ns = g.cb[3] != 0ul ? g.cb[3] : g.cb[2]
@@ -699,7 +700,7 @@ def private df_walk_queue(var g : DflashCud; var s : void?; tok, nd : int64; tem
     } else {
         enc_dflash_walk_cls(s, fixed_array(g.idin.dev, g.hsel, g.cid, g.cval, g.cb[0], g.cb[0], ps, ps, g.cb[2], g.cb[2], ns, ns, g.wids), wka, 1l)
     }
-    cuda_memcpy_dtoh(g.land.host, g.wids, uint64((nd + 1l) * 4l), s)
+    cuda_memcpy_dtoh(g.land.host, g.wids, uint64((temp > 0.0 ? nd + 1l : 2l * nd + 1l) * 4l), s)
 }
 
 //! the pass's lists and selector rows queued into the landing, for the host's own walk (a drafter with no selector takes each
@@ -774,6 +775,8 @@ def private df_select_pass(t : Model; dr : DflashDrafter; uid : uint64; tok, pos
     if (soft) {
         dflash_land_soft(g.land.host, nd, dr.topk, rng, cids, qs)
         g.soft++
+    } elif (on_device) {
+        dflash_land_conf(g.land.host, nd, qs)
     }
     g.pass_us += int64(get_time_usec(t0))
     return DflashSelect.landed
@@ -797,5 +800,5 @@ def private cud_dflash_install {
     }
     install_rdec_held_drafts(@@df_held_drafts)
     register_dflash_device("cuda", DflashDeviceSeams(lane = DFLASH_LANE_CUDA, ready = @@df_ready, commit = @@df_commit, draft_pass = @@df_pass, selects = @@df_selects,
-        select_pass = @@df_select_pass, land = @@df_land, drop = @@df_drop, detach = @@df_detach, stats = @@df_stats))
+        select_pass = @@df_select_pass, land = @@df_land, drop = @@df_drop, detach = @@df_detach, stats = @@df_stats, select_conf = true))
 }

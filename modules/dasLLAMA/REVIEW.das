@@ -88,6 +88,8 @@ var private FACADE_DEFS_WITHOUT_TUTORIAL <- {
     "nextn_head", "set_nextn_head", "with_nextn_head",   //! a server slot's `mtp = 0` load asks it; a user's program sets DASLLAMA_NEXTN=0
     "finalize", "tts_finish_styletts2", "tts_ru_stress_model_path",   //! the runtime or a loader chain calls them, never a user - `ARCHITECTURE_TTS.md#text-to-speech` lists them
     "gpu_resident_mtp_device_home", "gpu_device_prefill_segments",   //! the scheduler's device-mode and segmented-window decisions; a user's program asks the scheduler
+    "gpu_device_prefill_ride", "session_strip_buffers",   //! the scheduler's: whether a prompt's short part rides its last window, and a finished session's buffers handed to the next
+    "file_has_nextn_head", "set_gpu_resident_speculation", "set_ngram_table",   //! a server slot's load asks them ahead of the model: the head a file carries, what speculates, where the n-gram table sits
     "gpu_device_kv_claim", "gpu_device_kv_victim_claims", "gpu_device_kv_parked_pos",   //! the scheduler's region bookkeeping behind park and adopt
     "gpu_device_kv_checkpoint", "gpu_device_kv_checkpoints", "gpu_device_kv_checkpoint_rows",   //! the scheduler's recurrent checkpoints on a parked region, and how many a region keeps
     "gpu_device_kv_export", "gpu_device_kv_import",   //! the scheduler's moves between a region and its paged prefix pool
@@ -1459,8 +1461,8 @@ let private TTS_BLOCKS_FILE = "modules/dasLLAMA/dasllama/dasllama_tts_blocks.das
 // the TTS block file's *_prepare mints, the layout helpers and the layout constants' declaration
 // lines, hashed in file order. A closure change with IMAGE_VERSION unmoved is red; the finding prints the
 // value to re-stamp with.
-let private IMAGE_LAYOUT_STAMP_VERSION = 206
-let private IMAGE_LAYOUT_STAMP_HASH = 0xa5848f12c9f2b103ul
+let private IMAGE_LAYOUT_STAMP_VERSION = 208
+let private IMAGE_LAYOUT_STAMP_HASH = 0xa3cf57e67229eef7ul
 
 // The helpers that decide WHERE bytes land: the page pad, the plane and total sizing, the
 // writer's append / zero-fill / header patch, the header's scalar stores, the lattice
@@ -2965,9 +2967,7 @@ let private METAL_LANES_FILE = "modules/dasLLAMA/dasllama/dasllama_metal_rail.da
 
 //! the discrete templates one home stamps - each named in followup_general.md's row of stamps that wait on their families
 var private DISCRETE_ONE_HOME_STAMPS <- {
-    "FaGatherT", "HcInjSumT", "HcMixF16T", "HcNormFuseT", "HcScatNormT",
-    "MoeFold16T", "QsaBiasT", "QsaListT", "QsaPoolT", "QsaProjT",
-    "QsaQueryT", "QsaScoreT", "QsaSelectT", "QsaStoreT"
+    "FaGatherT", "HcInjSumT", "HcNormFuseT", "HcScatNormT", "MoeFold16T", "QsaBiasT"
 }
 
 //! `class [template] X : Y` lines of `path`: X's base, whether X is a
@@ -3068,6 +3068,8 @@ def private check_shared_template_homes {
 let private TWIN_BODY_RULED <- {
     "dn_conv" => "ARCHITECTURE_GPU_SHARED_KERNELS.md#gpu-kernel-pairs",
     "dn_scan" => "ARCHITECTURE_GPU_SHARED_KERNELS.md#gpu-kernel-pairs",
+    "fa_gather_h256_g" => "ARCHITECTURE_GPU_SHARED_ATTN.md#cuda-fa-wide",
+    "fa_gather_h256_g_f16" => "ARCHITECTURE_GPU_SHARED_ATTN.md#cuda-fa-wide",
     "qsa_score" => "ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa"
 }
 

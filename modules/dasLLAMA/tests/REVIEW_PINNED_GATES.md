@@ -35,7 +35,9 @@ measured on. This file's part of the pinned set, one entry a bullet, each with w
   every run's children carry but a `--rerun`'s, the full suite's keyed apart; the `REPORT` count of files not run), a
   media run's heap setting, the children's scratch folder, the `--disable-module` flags each child of a
   `DASLLAMA_DISABLE_MODULES` run carries and the pass stamp they key apart, the crown race's gate (`box_race_possible`,
-  `box_runtime_owed`, `box_manifest_pick`, the `BOXRACE` lines), every stocked model past the large tier a category's,
+  `box_runtime_owed`, `box_manifest_pick`, the `BOXRACE` lines), the CUDA kernel prewarm's gate (`cuda_prewarm_owed`)
+  and its lines (`cuda_prewarm_line`: the `PREWARM` line, the no-card note, a failure that starts no child), every
+  stocked model past the large tier a category's,
   the fleet's Vulkan-free slice of the model-free suite (`VULKAN_FREE_ONLY`) and the CUDA-only files a run drops
   with dasCUDA left out (`CUDA_ONLY_EXCLUDE`), the INCOMPLETE rule (a missing model file or a missing-model skip ends
   a run INCOMPLETE, its exit `RUN_INCOMPLETE_EXIT` unless `--allow-missing`; arm filters, another home's cells and an

@@ -89,12 +89,12 @@ def test_cud_dflash_topk(t0 : T?) {
     }
 }
 
-[test(description = "The block drafter's selector walk on the CUDA home picks the oracle's and the host walk's ids over Q8_0, Q4_K, Q5_K, Q6_K and NVFP4 codebooks, the last-best rule and the logit-alone walk missing as controls")]
+[test(description = "The block drafter's selector walk on the CUDA home picks the oracle's and the host walk's ids over Q8_0, Q4_K, Q5_K, Q6_K and NVFP4 codebooks and lands each pick's confidence within 1e-4 of the host walk's, a confidence cut keeping the host's count over them; the last-best rule and the logit-alone walk miss as controls")]
 def test_cud_dflash_walk(t0 : T?) {
     t0 |> run("the block drafter's selector walk on the CUDA home == the oracle's and the host's walk") <| @(t : T?) {
         return if (!cuda_up(t) || !stamps_built(t, ensure_dflash_walk_cls(), "the block drafter's walk stamp"))
         with_cu_planes() $(var cp) {
-            df_walk_case(t, cp)
+            df_walk_case(t, cp, true)
         }
     }
 }

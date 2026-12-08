@@ -2,7 +2,7 @@
 
 **Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture
 docs: `ARCHITECTURE.md`, `ARCHITECTURE_ENGINE.md`, `ARCHITECTURE_ENGINE_SUPPORT.md`, `ARCHITECTURE_MEASUREMENT.md`.
-Planned work: `followup_general.md`, `followup_vulkan.md`, `followup_metal.md`. `tests/`, `benchmarks/`,
+Planned work: `followup_general.md`, `followup_vulkan.md`, `followup_metal.md`, `followup_cuda.md`. `tests/`, `benchmarks/`,
 `performance/` and `harness/` carry their own `REVIEW.md`.
 
 **A change to the tokenizer - `dasllama/dasllama_tokenizer.das`, `dasllama/dasllama_spm.das`,

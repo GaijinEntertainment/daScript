@@ -419,7 +419,8 @@ let private WIDE_BAR_REL = 0.10
 //! so the carriers whose rows read a tenth keep the wide bar and its control. The Qwen3-30B seven-block cut holds it where
 //! the N-column leaves walk rotated (`home_ncol_rotates`): on the Radeon 8060S its batched rows sit at float noise from the
 //! row alone on the plain walk and, on the rotated one, past the wide bar where a near-tie flips an expert, the row one off
-//! well past this bar
+//! well past this bar; and where the one-row routed step fuses gate and up (`home_routed_fuses`): on the RTX 5060 Ti's Vulkan
+//! home one batched row of eight, past the unsplit position, reads 2.02 of a 13.5 peak
 let private ROUTED_BAR_REL = 0.25
 //! `ctrl_bar` holds no share of the peak but the control form (`tq4_within`): the gemma-4 26B's
 //! double router amplifies a float-class difference at a near-tie into whole logits (15.6 of a 23 peak on the RTX PRO 4500 against 20.7 for the row one off, the support matrix's own finding on the file), so its batched rows
@@ -1322,8 +1323,9 @@ struct private PooledRun {
 //! three 100-token system prompts, more openings than the two regions hold: the first three open one each, the fourth opens
 //! with the first's system prompt again, the fifth continues the second's conversation (its prompt, its eight tokens, a new
 //! turn). Every request marks its system prompt's end as its system and stable opening; `max_states` caps the checkpoints.
+//! The scheduler names its turn close on, so a device-home turn's last token is evaled as a host-cached one's is.
 def private serve_pooled(m : Model; device : bool; page_rows, max_states : int64; var events : array<SchedEvent>; mtp : bool = false) : PooledRun {
-    var sch <- create_scheduler(m, 2l, 8l, PF_WINDOW_ROWS, page_rows, 0l, mirror_kv_dtype(), mtp, -1l, max_states)
+    var sch <- create_scheduler(m, 2l, 8l, PF_WINDOW_ROWS, page_rows, 0l, mirror_kv_dtype(), mtp, -1l, max_states, 0l, true, false, 1)
     set_device_kv(sch, device)
     let moves0 = gpu_device_kv_pool_moves()
     var systems <- [for (k in range64(3l)); prose_ids(100l, 3l + k)]

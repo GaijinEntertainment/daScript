@@ -453,6 +453,7 @@ def private run(a : Args) : int {
         if (a.depth > 0) {   // ahead of the load too: a device home sizes its verify's rows to the depth it finds then
             set_mtp_depth(int64(a.depth))
         }
+        set_gpu_resident_speculation_(true, a.drafter)   // ahead of the load: a device home's plan holds the drafter's planes and ring
         var m <- load_model(a.model, QuantMode.q8)
         if (a.ctx > 0) {
             m.config.seq_len = min(m.config.seq_len, int64(a.ctx))

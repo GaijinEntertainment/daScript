@@ -101,6 +101,27 @@ def create_device_session(model : Model; kv_dtype : KVDtype = KVDtype.automatic)
     return <- create_device_session_(model, kv_dtype)
 }
 
+def create_device_session(model : Model; kv_dtype : KVDtype; var kept : SessionBuffers) : Session {
+    //! ``create_device_session`` inside ``kept``, the buffers of a session that finished (``session_strip_buffers``): a server's
+    //! next request then takes no fresh host memory for its state and row scratch. ``kept`` is left empty.
+    return <- create_device_session_(model, kv_dtype, kept)
+}
+
+def session_strip_buffers(var s : Session) : SessionBuffers {
+    //! Move a finished session's numeric buffers out, emptied, for the next session to size inside
+    //! (``create_device_session``'s ``kept``); the session itself is deleted as before.
+    return <- session_strip_buffers_(s)
+}
+
+def set_ngram_table(home : string) : bool {
+    //!@nolint
+    //! Name where a hyper-connection model's n-gram table sits for a GPU home's gather, ahead of the model's load: ``host`` (the
+    //! host gathers each row and sends it), ``card`` (the table's bytes on the card, which hashes and gathers), ``pinned``
+    //! (page-locked host memory the card reads) or ``auto`` (the card where the table fits with room to spare, else pinned).
+    //! An empty word hands the choice back to the environment. False for any other word.
+    return set_ngram_table_(home)
+}
+
 def create_kv_pool(model : Model; page_rows : int64 = 64l; kv_dtype : KVDtype = KVDtype.automatic) : KVPool {
     //! Create a caller-owned PAGED KV pool over ``model``'s cache geometry: sessions over it allocate pages of ``page_rows``
     //! positions on demand instead of the full ``seq_len`` slab, so many sessions share one elastic pool; keep it alive as
@@ -888,6 +909,13 @@ def nextn_head() : bool {
     return nextn_head_()
 }
 
+def file_has_nextn_head(path : string) : bool {
+    //! Whether the GGUF at ``path`` has a NextN/MTP draft head a load could take or leave out: its own, or a split head found
+    //! beside it. True where the file's header does not read, so false says the file is known to carry none - and a load of
+    //! it with the head ask off (``set_nextn_head``) would only name a second image of the same bytes.
+    return file_has_nextn_head_(path)
+}
+
 def set_nextn_head(on : bool) {
     //! Pin, for the loads that follow in this process, whether they take a NextN/MTP draft head. Off, a load takes the trunk
     //! alone on every home - no head plane read, mapped, uploaded or kept, so a head a home cannot serve never fails the
@@ -980,6 +1008,16 @@ def set_gpu_resident_block_rounds(on : bool) {
     //! its own NextN head then verifies the drafter's whole round on the device, for more device scratch - without the
     //! ask its round stops at the head's depth. Off by default; a model with no head of its own needs no ask.
     set_gpu_resident_block_rounds_(on)
+}
+
+def set_gpu_resident_speculation(nextn : bool; drafter : string = "") {
+    //!@nolint
+    //! Tell the whole-model GPU driver what speculates on the models loaded next, so its memory plan holds that and no more:
+    //! the block drafter file ``drafter`` where one is named (``attach_block_drafter`` after the load) - the round's widest
+    //! verify rows, and the drafter's own planes and context ring set aside on the card - else the model's own NextN head
+    //! (``nextn``) at its depth, else nothing, which prepares no verify rows. With no ask a model's head takes its depth's
+    //! rows, a model with no head a block drafter's widest, and no room is held for a drafter.
+    set_gpu_resident_speculation_(nextn, drafter)
 }
 
 def set_gpu_ctx_max(n : int64) {
@@ -1225,6 +1263,11 @@ def gpu_device_session_ctx() : int64 {
 def gpu_device_prefill_window() : int64 {
     //! The positions the device prefills in one window - the shortest chunk worth handing a device-home session.
     return gpu_device_prefill_window_()
+}
+
+def gpu_device_prefill_ride() : int64 {
+    //! The positions past its window a device-home prefill call may carry as a tail riding the window's layers; 0 = none.
+    return gpu_device_prefill_ride_()
 }
 
 def gpu_device_session_dtype() : KVDtype {

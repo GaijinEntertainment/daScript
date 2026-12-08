@@ -34,6 +34,76 @@ require daslib/strings_boost
 // home uses, so the format ladders read alike in both homes. The shared bodies' warp folds resolve
 // to the discrete file's gk_subgroup_* shims.
 
+let CUD_ALT_HC_INJ_V4 = 1l     //! `cuda_alt` bit 0: a hyper-connection site's scatter logits on the four-wide router stamp
+let CUD_ALT_Q8_GEMV_ROW = 2l   //! `cuda_alt` bit 1: a one-row Q8_0 GEMV over long rows a workgroup a row
+let CUD_ALT_Q8_GU_WIDE = 4l    //! `cuda_alt` bit 2: the one-row fused Q8_0 gate-up GEMV a subgroup an output row
+let CUD_ALT_HC_NORM_INJ = 8l   //! `cuda_alt` bit 3: a mixer site's grouped rms and scatter logits in one dispatch
+let CUD_ALT_COMBINE_WIDE = 16l   //! `cuda_alt` bit 4: the routed combine at 1024 lanes, four slots in flight
+let CUD_ALT_DN_STEP_HOLD = 32l   //! `cuda_alt` bit 5: the recurrent step holding its state rows in registers
+let CUD_ALT_QSA_SCORE_WIDE = 64l //! `cuda_alt` bit 6: the token step's indexer scores off a block's key in registers
+let CUD_ALT_PF_HC_NORM_INJ = 128l   //! `cuda_alt` bit 7: the prompt window's mixer sites on the fused norm and scatter logits
+let CUD_ALT_PF_HC_FUSED = 256l   //! `cuda_alt` bit 8: the prompt window's mixer read on `CuHcScatNormQ`, its tail off the half floats
+let CUD_ALT_PF_MOE_FEED = 512l   //! `cuda_alt` bit 9: the prompt window's FP4 expert feed quantized a position, gathered as it stands (`CuMoeGatherFp4`)
+let CUD_ALT_PF_HC_UP16 = 1024l   //! `cuda_alt` bit 10: a fused mixer site's up GEMM stores half floats (`CuQ8MmqY16`), the tail reads them (`CuHcMixG16`)
+let CUD_ALT_PF_DN_PRE = 2048l   //! `cuda_alt` bit 11: the chunked scan reads each chunk's gates, inverse and query-key triangle off `CuDnChunkIntra`'s records
+
+//! whether the alternate shape `bit` of `cuda_alt` is asked
+def cud_alt(bit : int64) : bool => (g_env_vulkan.cuda_alt & bit) != 0l
+
+let Q8_GEMV_ROW_MIN_N = 4096u   //! the shortest row the workgroup-a-row stamp takes: under it a subgroup's passes are few
+let Q8_GEMV_ROW_MAX_ROWS = 512u   //! ... and the most rows: past it the rows' workgroups outnumber the card's lanes and a bandwidth-bound site slows
+
+//! the Q8_0 decode GEMV a workgroup a row: two lanes a 32-block across the whole workgroup, a row of `TG / 2` blocks one load
+//! wave where `Q8GemvT`'s subgroup walks it sixteen blocks a pass - the few rows as wide as a hyper-connection site's streams
+[ |> template_struct_instance]
+class template Q8GemvRowCuT : GkWgReduce {
+    @ssbo @binding = 0 @role = "weight" wq4 : array<uint4>      //! weight quant words, vec4 view (16B loads)
+    @ssbo @binding = 1 @role = "weight" wsh : array<float16>    //! per-block f16 weight scales
+    @ssbo @binding = 2 regions : array<uint>   //! (rel_wblock, xblock) pairs per region
+    @ssbo @binding = 3 xq4 : array<uint4>      //! activation quant words: a lane's half-block, one 16-byte load
+    @ssbo @binding = 4 axs : array<float>      //! per-block activation scales
+    @ssbo @binding = 5 y : array<float>
+    @push_constant pa : GemvArgs
+    @template_constant TG : uint = 512u   //!< the workgroup's lanes
+
+    [spirv_inline]
+    def gemv_row_body {
+        let rg = gl_WorkGroupID.x
+        let r = rg % pa.nreg
+        let row = rg / pa.nreg
+        let nb = pa.n / 32u
+        let wb0 = regions[r * 2u] + row * nb
+        let xb0 = regions[r * 2u + 1u]
+        let lane = gl_LocalInvocationID.x
+        let bpp = TG / 2u
+        var acc = 0.0
+        var bi0 = 0u
+        while (bi0 < nb) {
+            let b = bi0 + lane / 2u
+            if (b < nb) {
+                let idot = q8_pair_dot(wq4[(wb0 + bi0) * 2u + lane], xq4[(xb0 + bi0) * 2u + lane])
+                if (lane % 2u == 0u) {
+                    acc = mad(float(idot) * float(wsh[wb0 + b]), axs[xb0 + b], acc)
+                }
+            }
+            bi0 += bpp
+        }
+        var total = 0.0
+        wg_sum_into(acc, 0u, total)
+        if (lane == 0u) {
+            y[pa.ybase + r * pa.d + row] = total
+        }
+    }
+}
+
+[cuda_dispatch(name = "q8_gemv_row_cls", grid = "wgs", params = "wgs : int64")]
+class CuQ8GemvRow : Q8GemvRowCuT {
+    [cuda_kernel(local_size_x = 512, name = "q8_gemv_row_cls_cuda")]
+    def run {
+        gemv_row_body()
+    }
+}
+
 //! the workhorse decode GEMV (`Q8GemvT`): two lanes a 32-block, a warp a row
 [cuda_dispatch(name = "q8_gemv_cls", grid = "wgs", params = "wgs : int64")]
 class CuQ8Gemv : Q8GemvT {
@@ -88,6 +158,17 @@ class CuQ8GemvGuN1 : Q8GemvGuNT {
     override NC = 1
 
     [cuda_kernel(local_size_x = 256, name = "q8_gemv_gu_n1_cls_cuda")]
+    def run {
+        gu_n_body()
+    }
+}
+
+//! the one-column fused gate-up at 1024 lanes: a workgroup's 32 output rows a subgroup each, a row's passes the stamp's only waves
+[cuda_dispatch(name = "q8_gemv_gu_n1w_cls", grid = "wgs", params = "wgs : int64")]
+class CuQ8GemvGuN1W : Q8GemvGuNT {
+    override NC = 1
+
+    [cuda_kernel(local_size_x = 1024, name = "q8_gemv_gu_n1w_cls_cuda")]
     def run {
         gu_n_body()
     }
@@ -355,6 +436,205 @@ class CuDaAttnF16 : DaAttnT {
     override KV16 = true
 
     [cuda_kernel(local_size_x = 256, name = "da_attn_f16_cls_cuda")]
+    def run {
+        da_attn_body()
+    }
+}
+
+//! the QSA indexer's kernels (`ARCHITECTURE_GPU_VULKAN_HC_QSA.md#hc-qsa`), the templates both discrete homes stamp: the projections,
+//! the raw keys' store, a finished block's pooled key, the queries, the scores, the picks and a decode row's pick list
+[cuda_dispatch(name = "qsa_proj_cls", grid = "wgs", params = "wgs : int64")]
+class CuQsaProj : QsaProjT {
+    [cuda_kernel(local_size_x = 256, name = "qsa_proj_cls_cuda")]
+    def run {
+        qsa_proj_body()
+    }
+}
+
+[cuda_dispatch(name = "qsa_store_cls", grid = "wgs", params = "wgs : int64")]
+class CuQsaStore : QsaStoreT {
+    [cuda_kernel(local_size_x = 256, name = "qsa_store_cls_cuda")]
+    def run {
+        qsa_store_body()
+    }
+}
+
+[cuda_dispatch(name = "qsa_pool_cls", grid = "wgs", params = "wgs : int64")]
+class CuQsaPool : QsaPoolT {
+    [cuda_kernel(local_size_x = 128, name = "qsa_pool_cls_cuda")]
+    def run {
+        qsa_pool_body()
+    }
+}
+
+[cuda_dispatch(name = "qsa_query_cls", grid = "wgs", params = "wgs : int64")]
+class CuQsaQuery : QsaQueryT {
+    [cuda_kernel(local_size_x = 128, name = "qsa_query_cls_cuda")]
+    def run {
+        qsa_query_body()
+    }
+}
+
+let QSA_SCORE_KW = 16   //! the 16-byte words of a pooled key `QsaScoreWideCuT` holds: a key of 128 halves
+
+//! whether an indexer's rows sit on the words `QsaScoreWideCuT` reads: a key of `QSA_SCORE_KW` words, the query rows on float4 words
+def qsa_score_wide_fits(hs, prow : int64) : bool => hs == int64(QSA_SCORE_KW) * 8l && prow % 4l == 0l
+
+//! `QsaScoreT`'s scores of a token step with a block's pooled key in registers: its sixteen words load in one wave, then every
+//! query head dots them - the shared body walks a key an element a step, once a head. An invocation a block of a row's capacity
+[ |> template_struct_instance]
+class template QsaScoreWideCuT {
+    @ssbo @binding = 0 @role = "read" y4 : array<float4>      //! the projected rows as float4 words: the roped query heads
+    @ssbo @binding = 1 @role = "read" tok : array<uint>       //! the token block as words
+    @ssbo @binding = 2 @role = "read" pool4 : array<uint4>    //! the pooled-key rows, eight halves a word
+    @ssbo @binding = 3 @role = "write" score : array<float>   //! the scores [rows x cap]
+    @kargs pa : GkQsaArgs
+
+    def qsa_score_wide_body {
+        let e = gl_GlobalInvocationID.x
+        let row = e / pa.cap
+        if (row < pa.rows) {
+            let b = e - row * pa.cap
+            let pos = pa.wtok != 0u ? tok[row * QSA_TOK_WORDS] : pa.pos0 + row
+            var s = -1.0
+            if (b < (pos + 1u) / pa.ratio) {
+                s = 0.0
+                let qb = ((pa.row0 + row) * pa.prow + pa.hs) / 4u
+                let kb = (pa.pbase + (pa.treg != 0u ? tok[row * QSA_TOK_WORDS + 3u] / pa.mir_units : 0u) * pa.pstride + b * pa.hs) / 8u
+                var kw : uint4[16]
+                for [unroll] (j in range(QSA_SCORE_KW)) {
+                    kw[j] = pool4[kb + uint(j)]
+                }
+                var hh = 0u
+                while (hh < pa.nh) {
+                    let hb = qb + hh * (pa.hs / 4u)
+                    var acc = 0.0
+                    for [unroll] (j in range(QSA_SCORE_KW)) {
+                        let k0 = float4(unpackHalf2x16(kw[j].x).x, unpackHalf2x16(kw[j].x).y, unpackHalf2x16(kw[j].y).x, unpackHalf2x16(kw[j].y).y)
+                        let k1 = float4(unpackHalf2x16(kw[j].z).x, unpackHalf2x16(kw[j].z).y, unpackHalf2x16(kw[j].w).x, unpackHalf2x16(kw[j].w).y)
+                        acc += dot4_seq(y4[hb + uint(j) * 2u], k0) + dot4_seq(y4[hb + uint(j) * 2u + 1u], k1)
+                    }
+                    s += max(acc, 0.0)
+                    hh++
+                }
+                s = s * pa.wscale
+            }
+            score[e] = s
+        }
+    }
+}
+
+[cuda_dispatch(name = "qsa_score_wide_cls", grid = "wgs", params = "wgs : int64")]
+class CuQsaScoreWide : QsaScoreWideCuT {
+    [cuda_kernel(local_size_x = 256, name = "qsa_score_wide_cls_cuda")]
+    def run {
+        qsa_score_wide_body()
+    }
+}
+
+[cuda_dispatch(name = "qsa_score_cls", grid = "wgs", params = "wgs : int64")]
+class CuQsaScore : QsaScoreT {
+    [cuda_kernel(local_size_x = 256, name = "qsa_score_cls_cuda")]
+    def run {
+        qsa_score_body()
+    }
+}
+
+//! the window's scores off the f16 matrix tile: the query stamp that also lands the heads as halves (`Q16`), the tile's feed ...
+[cuda_dispatch(name = "qsa_query_f16_cls", grid = "wgs", params = "wgs : int64")]
+class CuQsaQueryF16 : QsaQueryT {
+    override Q16 = true
+
+    [cuda_kernel(local_size_x = 128, name = "qsa_query_f16_cls_cuda")]
+    def run {
+        qsa_query_body()
+    }
+}
+
+//! ... and the score stamp over the tile's products (`DOTS`)
+[cuda_dispatch(name = "qsa_score_dots_cls", grid = "wgs", params = "wgs : int64")]
+class CuQsaScoreDots : QsaScoreT {
+    override DOTS = true
+
+    [cuda_kernel(local_size_x = 256, name = "qsa_score_dots_cls_cuda")]
+    def run {
+        qsa_score_body()
+    }
+}
+
+[cuda_dispatch(name = "qsa_select_cls", grid = "wgs", params = "wgs : int64")]
+class CuQsaSelect : QsaSelectT {
+    [cuda_kernel(local_size_x = 256, name = "qsa_select_cls_cuda")]
+    def run {
+        qsa_select_body()
+    }
+}
+
+//! the window rows' pick lists off their masks, the rows' positions off the push: the gather stamps' feed
+[cuda_dispatch(name = "qsa_list_cls", grid = "wgs", params = "wgs : int64")]
+class CuQsaList : QsaListT {
+    [cuda_kernel(local_size_x = 256, name = "qsa_list_cls_cuda")]
+    def run {
+        qsa_list_body()
+    }
+}
+
+[cuda_dispatch(name = "qsa_list_tok_cls", grid = "wgs", params = "wgs : int64")]
+class CuQsaListTok : QsaListT {
+    override WTOK = true
+
+    [cuda_kernel(local_size_x = 256, name = "qsa_list_tok_cls_cuda")]
+    def run {
+        qsa_list_body()
+    }
+}
+
+//! the f16 row stamp of an indexer layer (`QSA`): its buffers are the f16 stamp's and the rows' pick lists
+[cuda_dispatch(name = "da_attn_f16_qsa_cls", grid = "wgs", params = "wgs : int64")]
+class CuDaAttnF16Qsa : DaAttnT {
+    typedef KT = float16
+    override KV16 = true
+    override QSA = true
+
+    [cuda_kernel(local_size_x = 256, name = "da_attn_f16_qsa_cls_cuda")]
+    def run {
+        da_attn_body()
+    }
+}
+
+//! ... and the f32, q8_0 and tq4 mirrors' row stamps of an indexer layer
+[cuda_dispatch(name = "da_attn_qsa_cls", grid = "wgs", params = "wgs : int64")]
+class CuDaAttnQsa : DaAttnT {
+    typedef KT = float
+    override QSA = true
+
+    [cuda_kernel(local_size_x = 256, name = "da_attn_qsa_cls_cuda")]
+    def run {
+        da_attn_body()
+    }
+}
+
+[cuda_dispatch(name = "da_attn_q8_qsa_cls", grid = "wgs", params = "wgs : int64")]
+class CuDaAttnQ8Qsa : DaAttnT {
+    typedef KT = uint
+    override KVQ8 = true
+    override KVBLK = true
+    override QSA = true
+
+    [cuda_kernel(local_size_x = 256, name = "da_attn_q8_qsa_cls_cuda")]
+    def run {
+        da_attn_body()
+    }
+}
+
+[cuda_dispatch(name = "da_attn_tq4_qsa_cls", grid = "wgs", params = "wgs : int64")]
+class CuDaAttnTq4Qsa : DaAttnT {
+    typedef KT = uint
+    override KVTQ4 = true
+    override KVBLK = true
+    override QSA = true
+
+    [cuda_kernel(local_size_x = 256, name = "da_attn_tq4_qsa_cls_cuda")]
     def run {
         da_attn_body()
     }
@@ -798,6 +1078,110 @@ class CuKqGemvK5 : K5GemvT {
 [cuda_dispatch(name = "kq_gemv_k6_cls", kernel = "run", family = "kq_gemv_cls", grid = "wgs", params = "wgs : int64")]
 class CuKqGemvK6 : K6GemvT {
     [cuda_kernel(local_size_x = 64, name = "kq_gemv_k6_cls_cuda")]
+    def run {
+        leaf_body()
+    }
+}
+
+//! the routed experts' gate + up dots, the act and its requant in one dispatch on the one-row step (`KqGemvLeafT.gu_shell`): a
+//! stamp a superblock format, one family - a workgroup an activated Q8_0 block of the hidden rows
+[cuda_dispatch(name = "kq_gemv_k4_gu_cls", kernel = "run", family = "kq_gemv_gu_cls", grid = "wgs", params = "wgs : int64")]
+class CuKqGemvK4Gu : K4GemvT {
+    override GU = true
+
+    [cuda_kernel(local_size_x = 256, name = "kq_gemv_k4_gu_cls_cuda"), arch(at="../ARCHITECTURE_GPU_SHARED_GEMM.md#moe-gate-up-fused")]
+    def run {
+        gu_shell()
+    }
+}
+
+[cuda_dispatch(name = "kq_gemv_k5_gu_cls", kernel = "run", family = "kq_gemv_gu_cls", grid = "wgs", params = "wgs : int64")]
+class CuKqGemvK5Gu : K5GemvT {
+    override GU = true
+
+    [cuda_kernel(local_size_x = 256, name = "kq_gemv_k5_gu_cls_cuda")]
+    def run {
+        gu_shell()
+    }
+}
+
+[cuda_dispatch(name = "kq_gemv_k6_gu_cls", kernel = "run", family = "kq_gemv_gu_cls", grid = "wgs", params = "wgs : int64")]
+class CuKqGemvK6Gu : K6GemvT {
+    override GU = true
+
+    [cuda_kernel(local_size_x = 256, name = "kq_gemv_k6_gu_cls_cuda")]
+    def run {
+        gu_shell()
+    }
+}
+
+[cuda_dispatch(name = "kq_gemv_iq4xs_gu_cls", kernel = "run", family = "kq_gemv_gu_cls", grid = "wgs", params = "wgs : int64")]
+class CuKqGemvIq4xsGu : Iq4xsGemvCudT {
+    override GU = true
+
+    [cuda_kernel(local_size_x = 256, name = "kq_gemv_iq4xs_gu_cls_cuda")]
+    def run {
+        gu_shell()
+    }
+}
+
+[cuda_dispatch(name = "kq_gemv_nv4_gu_cls", kernel = "run", family = "kq_gemv_gu_cls", grid = "wgs", params = "wgs : int64")]
+class CuKqGemvNv4Gu : Nv4GemvPrmtT {
+    override GU = true
+
+    [cuda_kernel(local_size_x = 256, name = "kq_gemv_nv4_gu_cls_cuda")]
+    def run {
+        gu_shell()
+    }
+}
+
+//! the routed down stack's GEMV over the fused gate-up's hidden rows: the superblock leaf reading a Q8_0 feed, a scale a
+//! 32-block (`KqGemvShellT`'s `XB32`), a stamp a superblock format on the plain leaf's family
+[cuda_dispatch(name = "kq_gemv_k4_xb_cls", kernel = "run", family = "kq_gemv_cls", grid = "wgs", params = "wgs : int64")]
+class CuKqGemvK4Xb : K4GemvT {
+    override XB32 = true
+
+    [cuda_kernel(local_size_x = 64, name = "kq_gemv_k4_xb_cls_cuda")]
+    def run {
+        leaf_body()
+    }
+}
+
+[cuda_dispatch(name = "kq_gemv_k5_xb_cls", kernel = "run", family = "kq_gemv_cls", grid = "wgs", params = "wgs : int64")]
+class CuKqGemvK5Xb : K5GemvT {
+    override XB32 = true
+
+    [cuda_kernel(local_size_x = 64, name = "kq_gemv_k5_xb_cls_cuda")]
+    def run {
+        leaf_body()
+    }
+}
+
+[cuda_dispatch(name = "kq_gemv_k6_xb_cls", kernel = "run", family = "kq_gemv_cls", grid = "wgs", params = "wgs : int64")]
+class CuKqGemvK6Xb : K6GemvT {
+    override XB32 = true
+
+    [cuda_kernel(local_size_x = 64, name = "kq_gemv_k6_xb_cls_cuda")]
+    def run {
+        leaf_body()
+    }
+}
+
+[cuda_dispatch(name = "kq_gemv_iq4xs_xb_cls", kernel = "run", family = "kq_gemv_cls", grid = "wgs", params = "wgs : int64")]
+class CuKqGemvIq4xsXb : Iq4xsGemvCudT {
+    override XB32 = true
+
+    [cuda_kernel(local_size_x = 64, name = "kq_gemv_iq4xs_xb_cls_cuda")]
+    def run {
+        leaf_body()
+    }
+}
+
+[cuda_dispatch(name = "kq_gemv_nv4_xb_cls", kernel = "run", family = "kq_gemv_cls", grid = "wgs", params = "wgs : int64")]
+class CuKqGemvNv4Xb : Nv4GemvPrmtT {
+    override XB32 = true
+
+    [cuda_kernel(local_size_x = 64, name = "kq_gemv_nv4_xb_cls_cuda")]
     def run {
         leaf_body()
     }
@@ -1363,10 +1747,12 @@ class CuMx4GemvN : Blk32GemvRunT {
     }
 }
 
-//! the MXFP4 expert stacks' gate + up dots, the act and its Q8_0 requant in one dispatch on the one-row step (`Mx4GemvGuT`): a
+//! the MXFP4 expert stacks' gate + up dots, the act and its requant in one dispatch on the one-row step (`Blk32GemvGuT`): a
 //! workgroup an activated block of the hidden rows, the gate and up bias rows joined under the slot's expert where the model carries them
 [cuda_dispatch(name = "mx4_gemv_gu_cls", grid = "wgs", params = "wgs : int64")]
-class CuMx4GemvGu : Mx4GemvGuT {
+class CuMx4GemvGu : Blk32GemvGuT {
+    typedef FMT = KqTag_mx4
+
     [cuda_kernel(local_size_x = 256, name = "mx4_gemv_gu_cls_cuda"), arch(at="../ARCHITECTURE_GPU_SHARED_GEMM.md#moe-gate-up-fused")]
     def run {
         gu_body()
@@ -1460,6 +1846,130 @@ class CuQ20Gemv : Blk32GemvRunT {
     typedef FMT = KqTag_q20
 
     [cuda_kernel(local_size_x = 64, name = "q20_gemv_cls_cuda")]
+    def run {
+        b32_body()
+    }
+}
+
+//! the one-row GEMV stamps that leave a region marked `GEMV_REGION_SKIP` alone (`RSKIP`): the cache's hit chain keeps one
+//! region count a layer and marks the picks the cache does not hold
+[cuda_dispatch(name = "kq_gemv_iq2s_skip_cls", kernel = "run", family = "kq_gemv_cls", grid = "wgs", params = "wgs : int64")]
+class CuKqGemvIq2sSkip : Iq2sGemvT {
+    override RSKIP = true
+
+    [cuda_kernel(local_size_x = 64, name = "kq_gemv_iq2s_skip_cls_cuda")]
+    def run {
+        leaf_body()
+    }
+}
+
+[cuda_dispatch(name = "kq_gemv_iq3xxs_skip_cls", kernel = "run", family = "kq_gemv_cls", grid = "wgs", params = "wgs : int64")]
+class CuKqGemvIq3xxsSkip : Iq3xxsGemvT {
+    override RSKIP = true
+
+    [cuda_kernel(local_size_x = 64, name = "kq_gemv_iq3xxs_skip_cls_cuda")]
+    def run {
+        leaf_body()
+    }
+}
+
+[cuda_dispatch(name = "kq_gemv_iq3s4_skip_cls", kernel = "run", family = "kq_gemv_cls", grid = "wgs", params = "wgs : int64")]
+class CuKqGemvIq3s4Skip : Iq4xsGemvT {
+    override RSKIP = true
+    override IQODD = true
+
+    [cuda_kernel(local_size_x = 64, name = "kq_gemv_iq3s4_skip_cls_cuda")]
+    def run {
+        leaf_body()
+    }
+}
+
+[cuda_dispatch(name = "kq_gemv_iq4xs_skip_cls", kernel = "run", family = "kq_gemv_cls", grid = "wgs", params = "wgs : int64")]
+class CuKqGemvIq4xsSkip : Iq4xsGemvCudT {
+    override RSKIP = true
+
+    [cuda_kernel(local_size_x = 64, name = "kq_gemv_iq4xs_skip_cls_cuda")]
+    def run {
+        leaf_body()
+    }
+}
+
+[cuda_dispatch(name = "kq_gemv_iq4nl_skip_cls", kernel = "run", family = "kq_gemv_cls", grid = "wgs", params = "wgs : int64")]
+class CuKqGemvIq4nlSkip : Iq4nlGemvCudT {
+    override RSKIP = true
+
+    [cuda_kernel(local_size_x = 64, name = "kq_gemv_iq4nl_skip_cls_cuda")]
+    def run {
+        leaf_body()
+    }
+}
+
+[cuda_dispatch(name = "kq_gemv_k2_skip_cls", kernel = "run", family = "kq_gemv_cls", grid = "wgs", params = "wgs : int64")]
+class CuKqGemvK2Skip : K2GemvT {
+    override RSKIP = true
+
+    [cuda_kernel(local_size_x = 64, name = "kq_gemv_k2_skip_cls_cuda")]
+    def run {
+        leaf_body()
+    }
+}
+
+[cuda_dispatch(name = "kq_gemv_k3_skip_cls", kernel = "run", family = "kq_gemv_cls", grid = "wgs", params = "wgs : int64")]
+class CuKqGemvK3Skip : K3GemvT {
+    override RSKIP = true
+
+    [cuda_kernel(local_size_x = 64, name = "kq_gemv_k3_skip_cls_cuda")]
+    def run {
+        leaf_body()
+    }
+}
+
+[cuda_dispatch(name = "kq_gemv_k4_skip_cls", kernel = "run", family = "kq_gemv_cls", grid = "wgs", params = "wgs : int64")]
+class CuKqGemvK4Skip : K4GemvT {
+    override RSKIP = true
+
+    [cuda_kernel(local_size_x = 64, name = "kq_gemv_k4_skip_cls_cuda")]
+    def run {
+        leaf_body()
+    }
+}
+
+[cuda_dispatch(name = "kq_gemv_k5_skip_cls", kernel = "run", family = "kq_gemv_cls", grid = "wgs", params = "wgs : int64")]
+class CuKqGemvK5Skip : K5GemvT {
+    override RSKIP = true
+
+    [cuda_kernel(local_size_x = 64, name = "kq_gemv_k5_skip_cls_cuda")]
+    def run {
+        leaf_body()
+    }
+}
+
+[cuda_dispatch(name = "kq_gemv_k6_skip_cls", kernel = "run", family = "kq_gemv_cls", grid = "wgs", params = "wgs : int64")]
+class CuKqGemvK6Skip : K6GemvT {
+    override RSKIP = true
+
+    [cuda_kernel(local_size_x = 64, name = "kq_gemv_k6_skip_cls_cuda")]
+    def run {
+        leaf_body()
+    }
+}
+
+[cuda_dispatch(name = "iq4nl32_gemv_skip_cls", grid = "wgs", params = "wgs : int64")]
+class CuIq4nl32GemvSkip : Iq4nl32GemvCudT {
+    override RSKIP = true
+
+    [cuda_kernel(local_size_x = 64, name = "iq4nl32_gemv_skip_cls_cuda")]
+    def run {
+        b32_body()
+    }
+}
+
+[cuda_dispatch(name = "q20_gemv_skip_cls", grid = "wgs", params = "wgs : int64")]
+class CuQ20GemvSkip : Blk32GemvRunT {
+    override RSKIP = true
+    typedef FMT = KqTag_q20
+
+    [cuda_kernel(local_size_x = 64, name = "q20_gemv_skip_cls_cuda")]
     def run {
         b32_body()
     }
@@ -1796,6 +2306,41 @@ def cud_mmq_ensure(fmt : int) : bool {
     panic("cud_mmq_ensure: format slot {fmt} has no int8 MMQ leaf")
 }
 
+//! whether `fmt` has an expert leaf on the MMQ template (`MmqT` under `MOE`), compiled
+def cud_mmq_moe_ensure(fmt : int) : bool {
+    return ensure_iq4xs_mmq_moe() if (fmt == int(KqFmt.iq4xs))
+    return ensure_iq3s4_mmq_moe() if (fmt == int(KqFmt.iq3s4))
+    return ensure_iq3xxs_mmq_moe() if (fmt == int(KqFmt.iq3xxs))
+    return ensure_iq2s_mmq_moe() if (fmt == int(KqFmt.iq2s))
+    return ensure_iq4nl32_mmq_moe() if (fmt == int(KqFmt.iq4nl32))
+    return ensure_q20_mmq_moe() if (fmt == int(KqFmt.q20))
+    return false
+}
+
+//! whether the expert leaf of `fmt` reads its token rows through the row map (a gate / up leaf: `ROWMAP`), or in bucket order
+def cud_mmq_moe_mapped(fmt : int) : bool
+    => fmt == int(KqFmt.iq4xs) || fmt == int(KqFmt.iq3s4) || fmt == int(KqFmt.iq3xxs) || fmt == int(KqFmt.iq2s)
+
+//! the expert leaf of `fmt` over the expert schedule: the planes, the Q8_0 rows and their scales, the output rows, the schedule,
+//! and the row map a mapped leaf reads (unread by the others)
+def cud_mmq_moe_enc(fmt : int; var s : void?; bufs : uint64 const[7]; var pc : MmqArgs; wgs : int64) {
+    if (fmt == int(KqFmt.iq4xs)) {
+        enc_iq4xs_mmq_moe(s, bufs, pc, wgs)
+    } elif (fmt == int(KqFmt.iq3s4)) {
+        enc_iq3s4_mmq_moe(s, bufs, pc, wgs)
+    } elif (fmt == int(KqFmt.iq3xxs)) {
+        enc_iq3xxs_mmq_moe(s, bufs, pc, wgs)
+    } elif (fmt == int(KqFmt.iq2s)) {
+        enc_iq2s_mmq_moe(s, bufs, pc, wgs)
+    } elif (fmt == int(KqFmt.iq4nl32)) {
+        enc_iq4nl32_mmq_moe(s, fixed_array(bufs[0], bufs[1], bufs[2], bufs[3], bufs[4], bufs[5]), pc, wgs)
+    } elif (fmt == int(KqFmt.q20)) {
+        enc_q20_mmq_moe(s, fixed_array(bufs[0], bufs[1], bufs[2], bufs[3], bufs[4], bufs[5]), pc, wgs)
+    } else {
+        panic("dasLLAMA cuda: no MMQ expert leaf stamps format slot {fmt}")
+    }
+}
+
 //! one dispatch of the int8 MMQ leaf of `fmt`; `bufs` is [wq, ws, xq, xs, y, xsum] - a leaf without a min term binds the first five
 def cud_mmq_enc(fmt : int; var s : void?; bufs : uint64 const[6]; var pc : MmqArgs; wgs : int64) {
     var b5 = fixed_array(bufs[0], bufs[1], bufs[2], bufs[3], bufs[4])
@@ -1825,7 +2370,11 @@ def cud_mmq_enc(fmt : int; var s : void?; bufs : uint64 const[6]; var pc : MmqAr
 //! `bufs` is the family's [wq, ws, regions, xq, xs, y]; a kq leaf gets the grid codebooks appended as its seventh
 def cud_gemv_cls_enc(fmt : int; var s : void?; bufs : uint64 const[6]; var pc : GemvArgs; wgs : int64) {   // nolint:STYLE037 — kq_tile_stamp's generated arms, one a format
     if (fmt == int(KqFmt.q8)) {
-        enc_q8_gemv_cls(s, bufs, pc, wgs)
+        if (cud_alt(CUD_ALT_Q8_GEMV_ROW) && pc.n >= Q8_GEMV_ROW_MIN_N && pc.nreg * pc.d <= Q8_GEMV_ROW_MAX_ROWS) {
+            enc_q8_gemv_row_cls(s, bufs, pc, int64(pc.nreg) * int64(pc.d))
+        } else {
+            enc_q8_gemv_cls(s, bufs, pc, wgs)
+        }
     } elif (fmt == int(KqFmt.mx4)) {
         enc_mx4_gemv_cls(s, bufs, pc, wgs)
     } elif (kq_sb(fmt)) {
@@ -1837,6 +2386,125 @@ def cud_gemv_cls_enc(fmt : int; var s : void?; bufs : uint64 const[6]; var pc : 
         kq_tile_stamp(fmt, CUD_SKIP_B32, "gemv") <| $() {
             tile_enc_cls(s, bufs, pc, wgs)
         }
+    }
+}
+
+let CUD_GU_SHELLS = "gu_cls"   //! the fused routed gate-up shell, the one tail of its ladders
+//! the (format, shell) pairs no fused gate-up stamp serves: the superblock ladder (the per-32 members dropped), then the per-32 one
+let private CUD_GU_SKIP_KQ = "q8 q51 mx4 iq4nl32 q4032 q5032 q20 q10 q40/gu_cls k3/gu_cls iq3s/gu_cls iq3xxs/gu_cls iq4nl/gu_cls k2/gu_cls iq2s/gu_cls iq2xs/gu_cls iq2xxs/gu_cls iq3s4/gu_cls iq1s/gu_cls iq1m/gu_cls tq2/gu_cls tq1/gu_cls"
+let private CUD_GU_SKIP_B32 = "!b32 q8/gu_cls q51/gu_cls iq4nl32/gu_cls q4032/gu_cls q5032/gu_cls q20/gu_cls q10/gu_cls"
+
+//! whether format `fmt` stamps the fused routed gate-up shell on this home
+def cud_gemv_gu_fmt(fmt : int) : bool {
+    let shell = 0
+    return kq_sb(fmt) ? kq_tile_stamped(fmt, CUD_GU_SKIP_KQ, shell, CUD_GU_SHELLS) : kq_tile_stamped(fmt, CUD_GU_SKIP_B32, shell, CUD_GU_SHELLS)
+}
+
+//! the fused routed gate-up stamp of format `fmt` loads
+def cud_gemv_gu_ensure(fmt : int) : bool {   // nolint:STYLE037 - the stamp's ladders, one arm per KqFmt member
+    let shell = 0
+    var r = false
+    if (kq_sb(fmt)) {
+        kq_tile_stamp(fmt, CUD_GU_SKIP_KQ, "gemv", shell, CUD_GU_SHELLS) <| $() {
+            r = tile_ensure()
+        }
+    } else {
+        kq_tile_stamp(fmt, CUD_GU_SKIP_B32, "gemv", shell, CUD_GU_SHELLS) <| $() {
+            r = tile_ensure()
+        }
+    }
+    return r
+}
+
+//! one fused routed gate-up dispatch of format `fmt`: `bufs` is the per-32 family's [wq, ws, gate regions, xq, xs, y, up regions,
+//! gate bias, up bias, slot experts, outq, outs]; a superblock stamp carries no bias rows and takes the grid codebooks at its seventh
+def cud_gemv_gu_enc(fmt : int; var s : void?; bufs : uint64 const[12]; var pc : GemvArgs; wgs : int64) {   // nolint:STYLE037 - the stamp's ladders, one arm per KqFmt member
+    let shell = 0
+    if (kq_sb(fmt)) {
+        var kb = fixed_array(bufs[0], bufs[1], bufs[2], bufs[3], bufs[4], bufs[5], cud_kq_grid(), bufs[6], bufs[10], bufs[11])
+        kq_tile_stamp(fmt, CUD_GU_SKIP_KQ, "gemv", shell, CUD_GU_SHELLS) <| $() {
+            tile_enc(s, kb, pc, wgs)
+        }
+    } else {
+        kq_tile_stamp(fmt, CUD_GU_SKIP_B32, "gemv", shell, CUD_GU_SHELLS) <| $() {
+            tile_enc(s, bufs, pc, wgs)
+        }
+    }
+}
+
+let CUD_RSKIP_SHELLS = "skip_cls"   //! the one-row GEMV that leaves marked regions alone, the one tail of its ladders
+//! the (format, shell) pairs no such stamp serves: the superblock ladder (the per-32 members dropped), then the per-32 one
+let private CUD_RSKIP_KQ = "q8 q51 mx4 iq4nl32 q4032 q5032 q20 q10 q40/skip_cls iq3s/skip_cls iq2xs/skip_cls iq2xxs/skip_cls nv4/skip_cls iq1s/skip_cls iq1m/skip_cls tq2/skip_cls tq1/skip_cls"
+let private CUD_RSKIP_B32 = "!b32 q51/skip_cls q4032/skip_cls q5032/skip_cls q10/skip_cls"
+
+//! whether format `fmt` stamps the region-skipping one-row GEMV on this home
+def cud_gemv_rskip_fmt(fmt : int) : bool {
+    let shell = 0
+    return kq_sb(fmt) ? kq_tile_stamped(fmt, CUD_RSKIP_KQ, shell, CUD_RSKIP_SHELLS) : kq_tile_stamped(fmt, CUD_RSKIP_B32, shell, CUD_RSKIP_SHELLS)
+}
+
+//! the region-skipping one-row GEMV of format `fmt` loads
+def cud_gemv_rskip_ensure(fmt : int) : bool {   // nolint:STYLE037 - the stamp's ladders, one arm per KqFmt member
+    let shell = 0
+    var r = false
+    if (kq_sb(fmt)) {
+        kq_tile_stamp(fmt, CUD_RSKIP_KQ, "gemv", shell, CUD_RSKIP_SHELLS) <| $() {
+            r = tile_ensure()
+        }
+    } else {
+        kq_tile_stamp(fmt, CUD_RSKIP_B32, "gemv", shell, CUD_RSKIP_SHELLS) <| $() {
+            r = tile_ensure()
+        }
+    }
+    return r
+}
+
+//! one region-skipping GEMV of format `fmt` over `rows` rows: `bufs` is the family's [wq, ws, regions, xq, xs, y], a region
+//! whose record names `GEMV_REGION_SKIP` left alone
+def cud_gemv_rskip_enc(fmt : int; var s : void?; bufs : uint64 const[6]; var pc : GemvArgs; rows : int64) {   // nolint:STYLE037 - the stamp's ladders, one arm per KqFmt member
+    let shell = 0
+    pc.lanes_per_row = gemv_lanes_per_row(fmt, int64(pc.n))
+    let wgs = cud_gemv_wgs(rows, pc.lanes_per_row)
+    if (kq_sb(fmt)) {
+        var kb = fixed_array(bufs[0], bufs[1], bufs[2], bufs[3], bufs[4], bufs[5], cud_kq_grid())
+        kq_tile_stamp(fmt, CUD_RSKIP_KQ, "gemv", shell, CUD_RSKIP_SHELLS) <| $() {
+            tile_enc(s, kb, pc, wgs)
+        }
+    } else {
+        kq_tile_stamp(fmt, CUD_RSKIP_B32, "gemv", shell, CUD_RSKIP_SHELLS) <| $() {
+            tile_enc(s, bufs, pc, wgs)
+        }
+    }
+}
+
+let CUD_XB_SHELLS = "xb_cls"   //! the superblock GEMV over a Q8_0 feed, the one tail of its ladders
+//! the (format, shell) pairs no such stamp serves, the per-32 members dropped: their own GEMV reads the Q8_0 feed
+let private CUD_XB_SKIP = "q8 q51 mx4 iq4nl32 q4032 q5032 q20 q10 q40/xb_cls k3/xb_cls iq3s/xb_cls iq3xxs/xb_cls iq4nl/xb_cls k2/xb_cls iq2s/xb_cls iq2xs/xb_cls iq2xxs/xb_cls iq3s4/xb_cls iq1s/xb_cls iq1m/xb_cls tq2/xb_cls tq1/xb_cls"
+
+//! whether superblock format `fmt` stamps the GEMV over a Q8_0 feed on this home
+def cud_gemv_xb_fmt(fmt : int) : bool {
+    let shell = 0
+    return kq_sb(fmt) && kq_tile_stamped(fmt, CUD_XB_SKIP, shell, CUD_XB_SHELLS)
+}
+
+//! the GEMV over a Q8_0 feed of superblock format `fmt` loads
+def cud_gemv_xb_ensure(fmt : int) : bool {   // nolint:STYLE037 - the stamp's ladder, one arm per KqFmt member
+    let shell = 0
+    var r = false
+    kq_tile_stamp(fmt, CUD_XB_SKIP, "gemv", shell, CUD_XB_SHELLS) <| $() {
+        r = tile_ensure()
+    }
+    return r
+}
+
+//! one GEMV of superblock format `fmt` over `rows` rows against a Q8_0 feed: `bufs` is the family's [wq, ws, regions, xq, xs, y]
+def cud_gemv_xb_enc(fmt : int; var s : void?; bufs : uint64 const[6]; var pc : GemvArgs; rows : int64) {   // nolint:STYLE037 - the stamp's ladder, one arm per KqFmt member
+    let shell = 0
+    pc.lanes_per_row = gemv_lanes_per_row(fmt, int64(pc.n))
+    let wgs = cud_gemv_wgs(rows, pc.lanes_per_row)
+    var kb = fixed_array(bufs[0], bufs[1], bufs[2], bufs[3], bufs[4], bufs[5], cud_kq_grid())
+    kq_tile_stamp(fmt, CUD_XB_SKIP, "gemv", shell, CUD_XB_SHELLS) <| $() {
+        tile_enc(s, kb, pc, wgs)
     }
 }
 
@@ -1923,7 +2591,9 @@ def cud_gemv_enc(fmt : int; var s : void?; bufs : uint64 const[6]; var pc : Gemv
 //! the fused gate-up stamp over `pc.ncols` rows in tiles of GU_N_COLS: the narrowest stamp that holds a tile's columns
 def cud_gu_n_enc(var s : void?; bufs : uint64 const[8]; var pc : GuNArgs; wgs : int64) {
     each_col_tile(pc, pc.ncols, GU_N_COLS) $ {
-        if (pc.ncols <= 1u) {
+        if (pc.ncols <= 1u && cud_alt(CUD_ALT_Q8_GU_WIDE)) {
+            enc_q8_gemv_gu_n1w_cls(s, bufs, pc, wgs)
+        } elif (pc.ncols <= 1u) {
             enc_q8_gemv_gu_n1_cls(s, bufs, pc, wgs)
         } elif (pc.ncols <= 2u) {
             enc_q8_gemv_gu_n2_cls(s, bufs, pc, wgs)
@@ -1932,6 +2602,14 @@ def cud_gu_n_enc(var s : void?; bufs : uint64 const[8]; var pc : GuNArgs; wgs : 
         } else {
             enc_q8_gemv_gu_n8_cls(s, bufs, pc, wgs)
         }
+    }
+}
+
+//! the four-wide stamp's columns: rows, the row base and a column's stride on whole float4 words
+[arch(at="../ARCHITECTURE_GPU_VULKAN_NROW.md#nrow-col-tiles")]
+def cud_router_v4_enc_cols(var s : void?; bufs : uint64 const[4]; var pc : GkRouterArgs; ne : int64) {
+    each_col_tile(pc, max(pc.ncols, 1u), GEMV_COL_TILE) $ {
+        enc_router_gemv_v4_cls(s, bufs, pc, ne)
     }
 }
 
@@ -3301,7 +3979,8 @@ struct MmqArgs {
     n : uint      //! reduction width, a multiple of 256 (eight blocks a scale load)
     d : uint      //! the weight rows (the output width), a multiple of 128
     rows : uint   //! the tokens, a multiple of 128
-    wblk : uint   //! the plane's first Q8_0 block, a multiple of 8 (eight a quad)
+    wblk : uint   //! the plane's first Q8_0 block, a multiple of 8 (eight a quad); unread on a `MOE` stamp (the record's)
+    map_off : uint   //! a `MOE` stamp: the dispatch's per-workgroup map word offset in the schedule plane
 }
 
 //! the MMQ grid: a block a 128 x 128 tile of (weight rows x tokens)
@@ -3321,24 +4000,40 @@ class template MmqT {
     //! every leaf names a format tag `FMT`: a per-32 leaf's (`B32`) picks its block words, scale word and decode through the `blk32_*` family, the others' is unread
     @template_constant K4 : bool = false      //!< the weight side: Q4_K superblocks decoded to int8 through registers, a scale and a min a 32-block
     @template_constant LUT : bool = false     //!< ... a codebook superblock format (IQ4_XS, IQ4_NL): the nibbles through the codebook to signed int8, a scale a 32-block, no min
+    @template_constant IQODD : bool = false   //!< ... iq3s4: the nibbles to the odd codebook 2q - 15 by arithmetic, over IQ4_XS's tiling
+    @template_constant GRID : bool = false    //!< a grid codebook leaf (`GRID3X`, `GRID2S`): the weight plane as words, the codebook's `GRID_WORDS` words in workgroup memory
+    @template_constant GRID_WORDS : uint = 256u
+    @template_constant GRID3X : bool = false  //!< ... IQ3_XXS: a superblock 24 words (sixteen of grid index bytes, eight aux words), the halved codebook
+    @template_constant GRID2S : bool = false  //!< ... IQ2_S: a superblock 18 words (eight of index bytes, eight sign words, two of qh bytes), an index two codebook words
+    @template_constant S16 : bool = false     //!< the five-word scale row carries a strip byte a 16 (IQ2_S): a 32-block's two halves fold under their own scales, two products a block
+    @template_constant SCGRID : bool = false  //!< the two-word scale row's sub-scale is the iq3 row's 1 + 2s (iq3s4, IQ3_XXS); off, IQ4_XS's signed six bits
     @template_constant QSC : bool = false     //!< the superblock scale row is Q4_0's (five words of d pairs: Q4_0, IQ4_NL); off, IQ4_XS's two words or Q4_K's five
     @template_constant KQ : bool = false      //!< a superblock leaf (K4, LUT or the Q4_0 superblock leaf): the scale rows as words, the weight stage through registers
     @template_constant B32 : bool = false     //!< a per-32 leaf (`FMT`: Q5_1, Q4_0, Q5_0, IQ4_NL): a block's words through registers, a scale word a block; off every stage axis, raw Q8_0 blocks by cp.async
     @template_constant WORDS : bool = false   //!< the scale plane as words (`wsu`: every leaf but Q8_0's halves)
     @template_constant MIN : bool = false     //!< the leaf's blocks carry a min (Q4_K's dmin x mn, Q5_1's m): the activation sums feed the rank-sixteen correction
+    @template_constant ROWMAP : bool = false  //!< a `MOE` stamp whose token rows stand where the window left them: bucket row `b`'s quants and scales are row `bkt[b]`'s, so no gather copies them into bucket order
+    @template_constant Y16 : bool = false     //!< the output rows land as half floats (`y16`, saturated): a consumer that reads them through a sigmoid needs no more
+    @template_constant MOE : bool = false     //!< the expert schedule's form: the workgroup's record names the plane's block base, the bucket's row base and count and the tile among the bucket's `ceil(cnt / 128)` row tiles; the store is guarded at the bucket's end
     @ssbo @binding = 0 @readonly @role = "weight" wq4 : array<uint4>    //! Q8_0 blocks as two uint4: (row, kb) at (row * nb + kb) * 2; Q4_K and IQ4_XS superblocks as eight, block g's 16 nibble bytes at (row * nsb + sb) * 8 + g
     @ssbo @binding = 0 @readonly @role = "weight" @template_gate = B32 wq : array<uint>        //! the same plane as words: a per-32 block's four nibble words and, on Q5_1 and Q5_0, its qh word
+    @ssbo @binding = 0 @readonly @role = "weight" @template_gate = GRID wqg : array<uint>    //! the same plane as words: a grid leaf's superblock
     @ssbo @binding = 1 @readonly @template_gate = "!WORDS" ws4 : array<uint4>    //! weight scales as halves, (row, kb) at row * nb + kb
     @ssbo @binding = 1 @readonly @role = "weight" @template_gate = WORDS wsu : array<uint>        //! the scale rows: Q4_K's five words a superblock - d | dmin, eight sc bytes, eight mn bytes; IQ4_XS's two - d with the scales' high bits, the scales' low nibbles; a per-32 format's word a block or a pair
     @ssbo @binding = 2 @readonly xq4 : array<uint4>    //! the activation quants, the same shape over tokens
     @ssbo @binding = 3 @readonly xs4 : array<uint4>    //! activation scales as floats, (token, kb) at token * nb + kb
-    @ssbo @binding = 4 y : array<float>                //! [token][d]
+    @ssbo @binding = 4 @template_gate = "!Y16" y : array<float>                //! [token][d]
+    @ssbo @binding = 4 @template_gate = Y16 y16 : array<float16>   //! [token][d] as half floats
     @ssbo @binding = 5 @readonly @template_gate = MIN xsum4 : array<uint4>   //! the activation blocks' scale x quant sum, the shape of xs4
+    @ssbo @binding = 5 @readonly @template_gate = MOE sched : array<uint>   //! the expert schedule: 4-word records [wblk0, row0, cnt, wg0], the per-workgroup map at `pa.map_off`
+    @ssbo @binding = 6 @readonly @template_gate = ROWMAP bkt : array<uint>   //! bucket row -> its token row, a tile's read slack past the last bucket's rows
     @kargs pa : MmqArgs
     @workgroup sa : uint4[2304]     //! two stages x 128 rows x nine uint4 (four blocks and a pad)
     @workgroup sb : uint4[2304]
     @workgroup sws : float2[512]    //! row-scale pairs: slot (r >> 4) * 8 + (r & 7) holds rows g, g + 8
     @workgroup sxs : float4[256]    //! token-scale quads: slot (c >> 4) * 4 + ((c & 7) >> 1)
+    @workgroup @template_gate = GRID gridw : uint[int(GRID_WORDS)]   //! a grid leaf's codebook, a word four int8 magnitudes
+    @workgroup @template_gate = S16 sws2 : float2[512]   //! the rows' scales of each 32-block's high 16, in `sws`'s slots (`sws` holds the low 16's)
     @workgroup @template_gate = MIN rm16 : uint4[512]    //! the rows' min terms as halves (-dmin x mn, or m): [group][row][16 blocks], two groups of four steps in turn
     @workgroup @template_gate = MIN cx16 : uint4[512]    //! the tokens' scale x sum as halves: [group][token][16 blocks]
 
@@ -3349,6 +4044,12 @@ class template MmqT {
     def sb_codes(w : uint4; sh : uint) : uint4 {
         static_if (K4) {
             return blk32_nib_quad(w, sh)
+        } elif (GRID3X) {   // `w` is (index word 0, index word 1, aux): a half's four grid words under its two 7-bit sign fields
+            return grid_signed(iq3xxs_idx4(sh == 0u ? w.x : w.y), iq3xxs_sgn4(w.z, sh >> 1u))
+        } elif (GRID2S) {   // `w` is (index word, sign word, qh byte): a half's two indices, two grid words each, under its two sign bytes
+            return grid_signed(iq2s_idx4(w.x, w.z, sh >> 1u), sign_word_sgn4(w.y, sh >> 1u))
+        } elif (IQODD) {
+            return iq3s4_quad(w, sh)
         } elif (LUT) {
             return iq4_quad(blk32_nib_quad(w, sh))
         } else {
@@ -3356,10 +4057,49 @@ class template MmqT {
         }
     }
 
+    //! the four codebook words at `i`, each signed by its nibble of `sg`
+    def grid_signed(i, sg : uint4) : uint4 {
+        static_if (GRID) {
+            return uint4(iq3s_signed(gridw[i.x], sg.x), iq3s_signed(gridw[i.y], sg.y),
+                         iq3s_signed(gridw[i.z], sg.z), iq3s_signed(gridw[i.w], sg.w))
+        } else {
+            return uint4(0u)
+        }
+    }
+
+    //! a superblock leaf's raw words of the 32-block a lane stages at step `kb` (`ksrc` its quad of superblock 0): the nibble
+    //! quad, or a grid leaf's words of the block as `sb_codes` reads them
+    def kq_raw(ksrc, kb : uint) : uint4 {
+        static_if (GRID3X) {
+            let wsb = (ksrc >> 3u) + (kb >> 1u)
+            let blk = (kb & 1u) * 4u + (ksrc & 7u)
+            return uint4(wqg[wsb * 24u + blk * 2u], wqg[wsb * 24u + blk * 2u + 1u], wqg[wsb * 24u + 16u + blk], 0u)
+        } static_elif (GRID2S) {
+            let wsb = (ksrc >> 3u) + (kb >> 1u)
+            let blk = (kb & 1u) * 4u + (ksrc & 7u)
+            let qh = (wqg[wsb * 18u + 16u + (blk >> 2u)] >> ((blk & 3u) * 8u)) & 255u
+            return uint4(wqg[wsb * 18u + blk], wqg[wsb * 18u + 8u + blk], qh, 0u)
+        } else {
+            return wq4[ksrc + (kb >> 1u) * 8u + (kb & 1u) * 4u]
+        }
+    }
+
+    //! a two-word scale row's sub-scale of block `blk`
+    [unused_argument(w0)]
+    def sb_sub_sc(w0, w1, blk : uint) : int {
+        static_if (SCGRID) {
+            return grid_sc(w1, blk)
+        } else {
+            return iq4xs_sc(w0, w1, blk)
+        }
+    }
+
     //! a per-32 block's half `sh` as signed int8 lanes: the format's decode, IQ4_NL's through the home's permute
     def b32_codes(w4 : uint4; qh, sh : uint) : uint4 {
         static_if (typeinfo typename(type<FMT>) == typeinfo typename(type<KqTag_iq4nl32>)) {
             return iq4_quad(blk32_nib_quad(w4, sh))
+        } static_elif (typeinfo typename(type<FMT>) == typeinfo typename(type<KqTag_q20>)) {
+            return blk32_q20_quad(sh == 0u ? w4.x : w4.y)   // a half is one code word
         } else {
             return blk32_quad(type<FMT>, w4, qh, sh)
         }
@@ -3369,8 +4109,13 @@ class template MmqT {
     def b32_words(wb : uint; var w4 : uint4&; var qh : uint&) {
         static_if (B32) {
             let b = wb * blk32_qwords(type<FMT>)
-            w4 = uint4(wq[b], wq[b + 1u], wq[b + 2u], wq[b + 3u])
-            qh = wq[b + blk32_qh_off(type<FMT>)]
+            static_if (typeinfo typename(type<FMT>) == typeinfo typename(type<KqTag_q20>)) {
+                w4 = uint4(wq[b], wq[b + 1u], 0u, 0u)   // Q2_0's block is two code words
+                qh = 0u
+            } else {
+                w4 = uint4(wq[b], wq[b + 1u], wq[b + 2u], wq[b + 3u])
+                qh = wq[b + blk32_qh_off(type<FMT>)]
+            }
         } else {
             w4 = uint4(0u)
             qh = 0u
@@ -3386,15 +4131,45 @@ class template MmqT {
         }
     }
 
+    [spirv_inline]
+    def mmq_body {
+        static_if (MOE) {   // the workgroup's record off the map; a workgroup past the schedule's end (the sentinel) does nothing, as one block
+            static_if (MIN) {
+                concept_assert(false, "MmqT: the expert schedule's form carries no min term - its schedule sits in the sums' binding")
+            }
+            let rid = sched[pa.map_off + gl_WorkGroupID.x]
+            if (rid != SCHED_NONE) {
+                mmq_tile(rid)
+            }
+        } else {
+            mmq_tile(0u)
+        }
+    }
+
+    //! the tile's plane block base, its first weight row, its first token row and the token row past its last stored one: the
+    //! grid's (`rid` unread), or on a `MOE` stamp record `rid`'s bucket and the tile among its row tiles by the plane's column tiles
+    def tile_of(rid : uint) : uint4 {
+        static_if (MOE) {
+            let rb = rid * 4u
+            let ttiles = (sched[rb + 2u] + 127u) / 128u
+            let lt = gl_WorkGroupID.x - sched[rb + 3u]
+            return uint4(sched[rb], (lt / ttiles) * 128u, sched[rb + 1u] + (lt % ttiles) * 128u, sched[rb + 1u] + sched[rb + 2u])
+        } else {
+            let ttiles = pa.rows / 128u
+            let tix = gl_WorkGroupID.x
+            return uint4(pa.wblk, (tix / ttiles) * 128u, (tix % ttiles) * 128u, 0xFFFFFFFFu)
+        }
+    }
+
     [spirv_inline, arch(at="../ARCHITECTURE_GPU_ASYMMETRIES_CUDA.md#cuda-asymmetries")]
-    def mmq_body {   // nolint:STYLE037,STYLE038 - the pipeline and its unrolled products, register- and barrier-coupled; the Q4_K arm's stage and scale rows ride the same barriers
+    def mmq_tile(rid : uint) {   // nolint:STYLE037,STYLE038 - the pipeline and its unrolled products, register- and barrier-coupled; the Q4_K arm's stage and scale rows ride the same barriers
         let nb = pa.n / 32u
         let nb4 = pa.n / 128u
         let nsb = pa.n / 256u
-        let ttiles = pa.rows / 128u
-        let tix = gl_WorkGroupID.x
-        let m0 = (tix / ttiles) * 128u
-        let t0 = (tix % ttiles) * 128u
+        let tile = tile_of(rid)
+        let wblk = tile.x
+        let m0 = tile.y
+        let t0 = tile.z
         let tid = gl_LocalInvocationID.x
         let warp = tid >> 5u
         let lane = tid & 31u
@@ -3425,26 +4200,47 @@ class template MmqT {
         // the scales ride registers a 16-byte quad at a time: a row's eight weight halves serve two steps, the next pair's
         // quad loaded into the registers the second step's read frees; a token's four activation floats serve one step,
         // the next step's quad loaded once this step's is stored
-        let wsrc = ((m0 + srow) * nb + pa.wblk) * 2u + sj
-        let xsrc = ((t0 + srow) * nb) * 2u + sj
-        let wb8 = pa.wblk / 8u
+        let wsrc = ((m0 + srow) * nb + wblk) * 2u + sj
+        var xrow_a = t0 + srow         // the token rows the lane stages: its own, and the row 64 down
+        var xrow_b = t0 + srow + 64u
+        var xrow_s = t0 + xc           // ... and the one whose scales it carries
+        static_if (ROWMAP) {
+            xrow_a = bkt[xrow_a]
+            xrow_b = bkt[xrow_b]
+            xrow_s = bkt[xrow_s]
+        }
+        let xsrc = (xrow_a * nb) * 2u + sj
+        let xsrc2 = (xrow_b * nb) * 2u + sj
+        let wb8 = wblk / 8u
         let src2 = nb * 128u   // the row 64 down, in uint4
         let sdst = srow * 9u + sj
         // the KQ and B32 leaves' weight stage goes through registers: a lane one 32-block of a row (16 nibble bytes in, two int8 quads out),
         // eight rows a warp, the whole tile in one copy; the next step's quad is loaded under this step's products
         let krow = (warp << 3u) + (lane >> 2u)
         let kblk = lane & 3u
-        let ksrc = (pa.wblk + (m0 + krow) * nsb) * 8u + kblk   // the lane's quad of superblock 0: step kb adds (kb >> 1) * 8 + (kb & 1) * 4
+        let ksrc = (wblk + (m0 + krow) * nsb) * 8u + kblk   // the lane's quad of superblock 0: step kb adds (kb >> 1) * 8 + (kb & 1) * 4
         let kdst = krow * 9u + kblk * 2u
         var wnext : uint4
         var qhn = 0u
-        let b32b0 = pa.wblk + (m0 + krow) * nb + kblk   // a per-32 leaf: the lane's block of step 0; step kb adds kb * 4
+        let b32b0 = wblk + (m0 + krow) * nb + kblk   // a per-32 leaf: the lane's block of step 0; step kb adds kb * 4
+        static_if (GRID3X) {
+            if (tid < 256u) {
+                gridw[tid] = iq3xxs_grid_word(int(tid))
+            }
+            barrier()
+        }
+        static_if (GRID2S) {
+            for [unroll] (gk in range(4)) {
+                gridw[tid + uint(gk) * 512u] = iq2s_grid_word(int(tid + uint(gk) * 512u))
+            }
+            barrier()
+        }
         static_if (KQ) {
-            wnext = wq4[ksrc]
+            wnext = kq_raw(ksrc, 0u)
             sa[kdst] = sb_codes(wnext, 0u)
             sa[kdst + 1u] = sb_codes(wnext, 4u)
             if (nb4 > 1u) {
-                wnext = wq4[ksrc + 4u]
+                wnext = kq_raw(ksrc, 1u)
             }
         } else {
             static_if (B32) {
@@ -3460,16 +4256,16 @@ class template MmqT {
             }
         }
         cp_async_16(unsafe(addr(sb[sdst])), unsafe(addr(xq4[xsrc])))
-        cp_async_16(unsafe(addr(sb[sdst + 576u])), unsafe(addr(xq4[xsrc + src2])))
+        cp_async_16(unsafe(addr(sb[sdst + 576u])), unsafe(addr(xq4[xsrc2])))
         cp_async_commit()
         var wcur = uint4(0u)
         var xcur = uint4(0u)
         var xscur = uint4(0u)
-        let sb_sc_words = (K4 || QSC) ? 5u : 2u
+        let sb_sc_words = (K4 || QSC || S16) ? 5u : 2u
         var sb_sc_cur, sb_sc_next : uint[5]
-        let ksrow = (pa.wblk + (m0 + wr) * nsb) * sb_sc_words
+        let ksrow = (wblk + (m0 + wr) * nsb) * sb_sc_words
         var b32_sc_min : float2[4]
-        let b32_row_blk0 = pa.wblk + (m0 + wr) * nb
+        let b32_row_blk0 = wblk + (m0 + wr) * nb
         if (wstage) {
             static_if (KQ) {
                 for [unroll] (j in range(5)) {
@@ -3487,14 +4283,21 @@ class template MmqT {
                     }
                     rm16[wr * 2u][0] = packHalf2x16(float2(mn4[0], mn4[1]))   // step 0: group 0, piece 0, the first half of the piece
                     rm16[wr * 2u][1] = packHalf2x16(float2(mn4[2], mn4[3]))
-                } elif (QSC) {
+                } static_elif (QSC) {
                     for [unroll] (b in range(4)) {
                         sws[uint(b) * 64u + wslot][int(wcomp)] = q40_d_of(sb_sc_cur[b >> 1], uint(b))
+                    }
+                } static_elif (S16) {
+                    let dx = unpackHalf2x16(sb_sc_cur[0]).x
+                    for [unroll] (b in range(4)) {
+                        let strip = sb_sc_cur[1 + (b >> 1)] >> uint((b & 1) * 16)
+                        sws[uint(b) * 64u + wslot][int(wcomp)] = dx * float(strip & 255u)
+                        sws2[uint(b) * 64u + wslot][int(wcomp)] = dx * float((strip >> 8u) & 255u)
                     }
                 } else {
                     let dx = unpackHalf2x16(sb_sc_cur[0]).x
                     for [unroll] (b in range(4)) {
-                        sws[uint(b) * 64u + wslot][int(wcomp)] = dx * float(iq4xs_sc(sb_sc_cur[0], sb_sc_cur[1], uint(b)))
+                        sws[uint(b) * 64u + wslot][int(wcomp)] = dx * float(sb_sub_sc(sb_sc_cur[0], sb_sc_cur[1], uint(b)))
                     }
                 }
                 if (nsb > 1u) {
@@ -3530,183 +4333,224 @@ class template MmqT {
                 }
             }
         } elif (xstage) {
-            xcur = xs4[((t0 + xc) * nb) / 4u]
+            xcur = xs4[(xrow_s * nb) / 4u]
             sxs[xslot][int(xcomp)] = uint_bits_to_float(xcur.x)
             sxs[32u + xslot][int(xcomp)] = uint_bits_to_float(xcur.y)
             sxs[64u + xslot][int(xcomp)] = uint_bits_to_float(xcur.z)
             sxs[96u + xslot][int(xcomp)] = uint_bits_to_float(xcur.w)
             static_if (MIN) {
-                xscur = xsum4[((t0 + xc) * nb) / 4u]
+                xscur = xsum4[(xrow_s * nb) / 4u]
                 cx16[xc * 2u][0] = packHalf2x16(float2(uint_bits_to_float(xscur.x), uint_bits_to_float(xscur.y)))
                 cx16[xc * 2u][1] = packHalf2x16(float2(uint_bits_to_float(xscur.z), uint_bits_to_float(xscur.w)))
             }
             if (nb4 > 1u) {
-                xcur = xs4[((t0 + xc) * nb) / 4u + 1u]
+                xcur = xs4[(xrow_s * nb) / 4u + 1u]
                 static_if (MIN) {
-                    xscur = xsum4[((t0 + xc) * nb) / 4u + 1u]
+                    xscur = xsum4[(xrow_s * nb) / 4u + 1u]
                 }
             }
         }
+        // a bucket's last tile is part full: a warp's token columns past the bucket's end, sixteen at a time, run no product
+        let live0 = t0 + wn * 32u < tile.w
+        let live1 = t0 + wn * 32u + 16u < tile.w
         var kb2 = 0u
         while (kb2 < nb4) {
             for [unroll] (q in range(2)) {
                 let kb = kb2 + uint(q)
-                cp_async_wait(0)   // this step's stage landed
-                barrier()          // ... and every warp is done with the other stage, which the next copies overwrite
-                let st = kb & 1u
-                let nk = kb + 1u
-                if (nk < nb4) {
-                    let st2 = nk & 1u
-                    let nsrc = nk * 8u
-                    static_if (KQ) {
-                        sa[st2 * 1152u + kdst] = sb_codes(wnext, 0u)
-                        sa[st2 * 1152u + kdst + 1u] = sb_codes(wnext, 4u)
-                        if (nk + 1u < nb4) {
-                            wnext = wq4[ksrc + ((nk + 1u) >> 1u) * 8u + ((nk + 1u) & 1u) * 4u]
-                        }
-                    } else {
-                        static_if (B32) {
-                            sa[st2 * 1152u + kdst] = b32_codes(wnext, qhn, 0u)
-                            sa[st2 * 1152u + kdst + 1u] = b32_codes(wnext, qhn, 4u)
-                            if (nk + 1u < nb4) {
-                                b32_words(b32b0 + (nk + 1u) * 4u, wnext, qhn)
-                            }
-                        } else {
-                            cp_async_16(unsafe(addr(sa[st2 * 1152u + sdst])), unsafe(addr(wq4[wsrc + nsrc])))
-                            cp_async_16(unsafe(addr(sa[st2 * 1152u + sdst + 576u])), unsafe(addr(wq4[wsrc + nsrc + src2])))
-                        }
-                    }
-                    cp_async_16(unsafe(addr(sb[st2 * 1152u + sdst])), unsafe(addr(xq4[xsrc + nsrc])))
-                    cp_async_16(unsafe(addr(sb[st2 * 1152u + sdst + 576u])), unsafe(addr(xq4[xsrc + nsrc + src2])))
-                    if (wstage) {
+                if (kb < nb4) {   // a width of an odd count of k128s: the last pair is one step
+                    cp_async_wait(0)   // this step's stage landed
+                    barrier()          // ... and every warp is done with the other stage, which the next copies overwrite
+                    let st = kb & 1u
+                    let nk = kb + 1u
+                    if (nk < nb4) {
+                        let st2 = nk & 1u
+                        let nsrc = nk * 8u
                         static_if (KQ) {
-                            if (q == 1) {   // step nk opens a superblock: the prefetched row takes over, the row after it is fetched a superblock ahead
-                                for [unroll] (j in range(5)) {
-                                    sb_sc_cur[j] = sb_sc_next[j]
-                                }
-                                if ((nk >> 1u) + 1u < nsb) {
-                                    for [unroll] (j in range(5)) {
-                                        if (uint(j) < sb_sc_words) {
-                                            sb_sc_next[j] = wsu[ksrow + ((nk >> 1u) + 1u) * sb_sc_words + uint(j)]
-                                        }
-                                    }
-                                }
-                            }
-                            static_if (K4) {
-                                let dm = unpackHalf2x16(sb_sc_cur[0])
-                                let sc4 = q == 1 ? sb_sc_cur[1] : sb_sc_cur[2]   // step nk's four blocks: the superblock's first four (nk even) or last four
-                                let mnw = q == 1 ? sb_sc_cur[3] : sb_sc_cur[4]
-                                var mn4 : float[4]
-                                for [unroll] (b in range(4)) {
-                                    let sm = k4_scale_min(dm, sc4, mnw, uint(b))
-                                    sws[st2 * 256u + uint(b) * 64u + wslot][int(wcomp)] = sm.x
-                                    mn4[b] = -sm.y
-                                }
-                                let me = (((nk >> 2u) & 1u) * 128u + wr) * 2u + ((nk >> 1u) & 1u)   // step nk's group, its row, the piece holding its four blocks
-                                let mc = int((nk & 1u) * 2u)
-                                rm16[me][mc] = packHalf2x16(float2(mn4[0], mn4[1]))
-                                rm16[me][mc + 1] = packHalf2x16(float2(mn4[2], mn4[3]))
-                            } elif (QSC) {
-                                let b0 = (nk & 1u) * 4u   // step nk's four blocks of the superblock: their d pairs in words 2 .. 3 (nk odd) or 0 .. 1
-                                for [unroll] (b in range(4)) {
-                                    sws[st2 * 256u + uint(b) * 64u + wslot][int(wcomp)] = q40_d_of(sb_sc_cur[int((b0 + uint(b)) >> 1u)], b0 + uint(b))
-                                }
-                            } else {
-                                let dx = unpackHalf2x16(sb_sc_cur[0]).x
-                                let b0 = (nk & 1u) * 4u
-                                for [unroll] (b in range(4)) {
-                                    sws[st2 * 256u + uint(b) * 64u + wslot][int(wcomp)] = dx * float(iq4xs_sc(sb_sc_cur[0], sb_sc_cur[1], b0 + uint(b)))
-                                }
+                            sa[st2 * 1152u + kdst] = sb_codes(wnext, 0u)
+                            sa[st2 * 1152u + kdst + 1u] = sb_codes(wnext, 4u)
+                            if (nk + 1u < nb4) {
+                                wnext = kq_raw(ksrc, nk + 1u)
                             }
                         } else {
                             static_if (B32) {
-                                for [unroll] (b in range(4)) {
-                                    sws[st2 * 256u + uint(b) * 64u + wslot][int(wcomp)] = b32_sc_min[b].x
-                                }
-                                static_if (MIN) {
-                                    let me = (((nk >> 2u) & 1u) * 128u + wr) * 2u + ((nk >> 1u) & 1u)
-                                    let mc = int((nk & 1u) * 2u)
-                                    rm16[me][mc] = packHalf2x16(float2(b32_sc_min[0].y, b32_sc_min[1].y))
-                                    rm16[me][mc + 1] = packHalf2x16(float2(b32_sc_min[2].y, b32_sc_min[3].y))
-                                }
+                                sa[st2 * 1152u + kdst] = b32_codes(wnext, qhn, 0u)
+                                sa[st2 * 1152u + kdst + 1u] = b32_codes(wnext, qhn, 4u)
                                 if (nk + 1u < nb4) {
+                                    b32_words(b32b0 + (nk + 1u) * 4u, wnext, qhn)
+                                }
+                            } else {
+                                cp_async_16(unsafe(addr(sa[st2 * 1152u + sdst])), unsafe(addr(wq4[wsrc + nsrc])))
+                                cp_async_16(unsafe(addr(sa[st2 * 1152u + sdst + 576u])), unsafe(addr(wq4[wsrc + nsrc + src2])))
+                            }
+                        }
+                        cp_async_16(unsafe(addr(sb[st2 * 1152u + sdst])), unsafe(addr(xq4[xsrc + nsrc])))
+                        cp_async_16(unsafe(addr(sb[st2 * 1152u + sdst + 576u])), unsafe(addr(xq4[xsrc2 + nsrc])))
+                        if (wstage) {
+                            static_if (KQ) {
+                                if (q == 1) {   // step nk opens a superblock: the prefetched row takes over, the row after it is fetched a superblock ahead
+                                    for [unroll] (j in range(5)) {
+                                        sb_sc_cur[j] = sb_sc_next[j]
+                                    }
+                                    if ((nk >> 1u) + 1u < nsb) {
+                                        for [unroll] (j in range(5)) {
+                                            if (uint(j) < sb_sc_words) {
+                                                sb_sc_next[j] = wsu[ksrow + ((nk >> 1u) + 1u) * sb_sc_words + uint(j)]
+                                            }
+                                        }
+                                    }
+                                }
+                                static_if (K4) {
+                                    let dm = unpackHalf2x16(sb_sc_cur[0])
+                                    let sc4 = q == 1 ? sb_sc_cur[1] : sb_sc_cur[2]   // step nk's four blocks: the superblock's first four (nk even) or last four
+                                    let mnw = q == 1 ? sb_sc_cur[3] : sb_sc_cur[4]
+                                    var mn4 : float[4]
                                     for [unroll] (b in range(4)) {
-                                        b32_sc_min[b] = b32_scale(b32_row_blk0 + (nk + 1u) * 4u + uint(b))
+                                        let sm = k4_scale_min(dm, sc4, mnw, uint(b))
+                                        sws[st2 * 256u + uint(b) * 64u + wslot][int(wcomp)] = sm.x
+                                        mn4[b] = -sm.y
+                                    }
+                                    let me = (((nk >> 2u) & 1u) * 128u + wr) * 2u + ((nk >> 1u) & 1u)   // step nk's group, its row, the piece holding its four blocks
+                                    let mc = int((nk & 1u) * 2u)
+                                    rm16[me][mc] = packHalf2x16(float2(mn4[0], mn4[1]))
+                                    rm16[me][mc + 1] = packHalf2x16(float2(mn4[2], mn4[3]))
+                                } static_elif (QSC) {
+                                    let b0 = (nk & 1u) * 4u   // step nk's four blocks of the superblock: their d pairs in words 2 .. 3 (nk odd) or 0 .. 1
+                                    for [unroll] (b in range(4)) {
+                                        sws[st2 * 256u + uint(b) * 64u + wslot][int(wcomp)] = q40_d_of(sb_sc_cur[int((b0 + uint(b)) >> 1u)], b0 + uint(b))
+                                    }
+                                } static_elif (S16) {
+                                    let dx = unpackHalf2x16(sb_sc_cur[0]).x
+                                    let b0 = (nk & 1u) * 4u
+                                    for [unroll] (b in range(4)) {
+                                        let blk = b0 + uint(b)
+                                        let strip = sb_sc_cur[int(1u + (blk >> 1u))] >> ((blk & 1u) * 16u)
+                                        sws[st2 * 256u + uint(b) * 64u + wslot][int(wcomp)] = dx * float(strip & 255u)
+                                        sws2[st2 * 256u + uint(b) * 64u + wslot][int(wcomp)] = dx * float((strip >> 8u) & 255u)
+                                    }
+                                } else {
+                                    let dx = unpackHalf2x16(sb_sc_cur[0]).x
+                                    let b0 = (nk & 1u) * 4u
+                                    for [unroll] (b in range(4)) {
+                                        sws[st2 * 256u + uint(b) * 64u + wslot][int(wcomp)] = dx * float(sb_sub_sc(sb_sc_cur[0], sb_sc_cur[1], b0 + uint(b)))
                                     }
                                 }
                             } else {
-                                let h0 = unpackHalf2x16(q == 0 ? wcur.z : wcur.x)   // step nk's four halves: words 2 (nk & 1) .. of its pair's eight
-                                let h1 = unpackHalf2x16(q == 0 ? wcur.w : wcur.y)
-                                sws[st2 * 256u + wslot][int(wcomp)] = h0.x
-                                sws[st2 * 256u + 64u + wslot][int(wcomp)] = h0.y
-                                sws[st2 * 256u + 128u + wslot][int(wcomp)] = h1.x
-                                sws[st2 * 256u + 192u + wslot][int(wcomp)] = h1.y
-                                if (q == 0 && kb2 + 2u < nb4) {   // the quad's last word read: the next pair's quad takes its registers a step ahead
-                                    wcur = ws4[wb8 + (m0 + wr) * nb8 + (kb2 >> 1u) + 1u]
+                                static_if (B32) {
+                                    for [unroll] (b in range(4)) {
+                                        sws[st2 * 256u + uint(b) * 64u + wslot][int(wcomp)] = b32_sc_min[b].x
+                                    }
+                                    static_if (MIN) {
+                                        let me = (((nk >> 2u) & 1u) * 128u + wr) * 2u + ((nk >> 1u) & 1u)
+                                        let mc = int((nk & 1u) * 2u)
+                                        rm16[me][mc] = packHalf2x16(float2(b32_sc_min[0].y, b32_sc_min[1].y))
+                                        rm16[me][mc + 1] = packHalf2x16(float2(b32_sc_min[2].y, b32_sc_min[3].y))
+                                    }
+                                    if (nk + 1u < nb4) {
+                                        for [unroll] (b in range(4)) {
+                                            b32_sc_min[b] = b32_scale(b32_row_blk0 + (nk + 1u) * 4u + uint(b))
+                                        }
+                                    }
+                                } else {
+                                    let h0 = unpackHalf2x16(q == 0 ? wcur.z : wcur.x)   // step nk's four halves: words 2 (nk & 1) .. of its pair's eight
+                                    let h1 = unpackHalf2x16(q == 0 ? wcur.w : wcur.y)
+                                    sws[st2 * 256u + wslot][int(wcomp)] = h0.x
+                                    sws[st2 * 256u + 64u + wslot][int(wcomp)] = h0.y
+                                    sws[st2 * 256u + 128u + wslot][int(wcomp)] = h1.x
+                                    sws[st2 * 256u + 192u + wslot][int(wcomp)] = h1.y
+                                    if (q == 0 && kb2 + 2u < nb4) {   // the quad's last word read: the next pair's quad takes its registers a step ahead
+                                        wcur = ws4[wb8 + (m0 + wr) * nb8 + (kb2 >> 1u) + 1u]
+                                    }
+                                }
+                            }
+                        } elif (xstage) {
+                            sxs[st2 * 128u + xslot][int(xcomp)] = uint_bits_to_float(xcur.x)
+                            sxs[st2 * 128u + 32u + xslot][int(xcomp)] = uint_bits_to_float(xcur.y)
+                            sxs[st2 * 128u + 64u + xslot][int(xcomp)] = uint_bits_to_float(xcur.z)
+                            sxs[st2 * 128u + 96u + xslot][int(xcomp)] = uint_bits_to_float(xcur.w)
+                            static_if (MIN) {
+                                let xe = (((nk >> 2u) & 1u) * 128u + xc) * 2u + ((nk >> 1u) & 1u)
+                                let xcc = int((nk & 1u) * 2u)
+                                cx16[xe][xcc] = packHalf2x16(float2(uint_bits_to_float(xscur.x), uint_bits_to_float(xscur.y)))
+                                cx16[xe][xcc + 1] = packHalf2x16(float2(uint_bits_to_float(xscur.z), uint_bits_to_float(xscur.w)))
+                            }
+                            if (nk + 1u < nb4) {
+                                xcur = xs4[(xrow_s * nb) / 4u + nk + 1u]
+                                static_if (MIN) {
+                                    xscur = xsum4[(xrow_s * nb) / 4u + nk + 1u]
                                 }
                             }
                         }
-                    } elif (xstage) {
-                        sxs[st2 * 128u + xslot][int(xcomp)] = uint_bits_to_float(xcur.x)
-                        sxs[st2 * 128u + 32u + xslot][int(xcomp)] = uint_bits_to_float(xcur.y)
-                        sxs[st2 * 128u + 64u + xslot][int(xcomp)] = uint_bits_to_float(xcur.z)
-                        sxs[st2 * 128u + 96u + xslot][int(xcomp)] = uint_bits_to_float(xcur.w)
-                        static_if (MIN) {
-                            let xe = (((nk >> 2u) & 1u) * 128u + xc) * 2u + ((nk >> 1u) & 1u)
-                            let xcc = int((nk & 1u) * 2u)
-                            cx16[xe][xcc] = packHalf2x16(float2(uint_bits_to_float(xscur.x), uint_bits_to_float(xscur.y)))
-                            cx16[xe][xcc + 1] = packHalf2x16(float2(uint_bits_to_float(xscur.z), uint_bits_to_float(xscur.w)))
-                        }
-                        if (nk + 1u < nb4) {
-                            xcur = xs4[((t0 + xc) * nb) / 4u + nk + 1u]
-                            static_if (MIN) {
-                                xscur = xsum4[((t0 + xc) * nb) / 4u + nk + 1u]
+                    }
+                    cp_async_commit()
+                    for [unroll] (s in range(4)) {
+                        let su = uint(s)
+                        let abase = st * 1152u + (wm * 32u + mr + 8u * (mt & 1u)) * 9u + su * 2u + (mt >> 1u)   // the lane's A row: matrices (rows lo, k lo), (rows hi, k lo), (rows lo, k hi), (rows hi, k hi)
+                        let bbase = st * 1152u + (wn * 32u + mr + 8u * (mt >> 1u)) * 9u + su * 2u + (mt & 1u)   // the lane's B row: (n lo, k lo), (n lo, k hi), (n hi, k lo), (n hi, k hi)
+                        if (live0) {
+                            var a0, a1 : coopmatA_s8_16x32
+                            ldmatrix(a0, unsafe(addr(sa[abase])))
+                            ldmatrix(a1, unsafe(addr(sa[abase + 144u])))
+                            var b0, b1 : coopmatB_s8_32x16
+                            ldmatrix(b0, unsafe(addr(sb[bbase])))
+                            let sw = st * 256u + su * 64u + wm * 16u + g
+                            let sx = st * 128u + su * 32u + wn * 8u + t
+                            let rs0 = sws[sw]
+                            let rs1 = sws[sw + 8u]
+                            let cs0 = sxs[sx]
+                            let cs1 = sxs[sx + 4u]
+                            var s00, s01, s10, s11 : coopmatAcc_s32_16x16
+                            static_if (S16) {   // a k16 product a half, each under its own row scales
+                                let rh0 = sws2[sw]
+                                let rh1 = sws2[sw + 8u]
+                                var h00, h01, h10, h11 : coopmatAcc_s32_16x16
+                                ldmatrix(b1, unsafe(addr(sb[bbase + 144u])))   // sixteen products a block: one run, no branch a half
+                                mma_k16_acc(s00, a0, b0, 0)
+                                mma_scale_acc(f00, s00, rs0, cs0)
+                                mma_k16_acc(h00, a0, b0, 1)
+                                mma_scale_acc(f00, h00, rh0, cs0)
+                                mma_k16_acc(s01, a0, b1, 0)
+                                mma_scale_acc(f01, s01, rs0, cs1)
+                                mma_k16_acc(h01, a0, b1, 1)
+                                mma_scale_acc(f01, h01, rh0, cs1)
+                                mma_k16_acc(s10, a1, b0, 0)
+                                mma_scale_acc(f10, s10, rs1, cs0)
+                                mma_k16_acc(h10, a1, b0, 1)
+                                mma_scale_acc(f10, h10, rh1, cs0)
+                                mma_k16_acc(s11, a1, b1, 0)
+                                mma_scale_acc(f11, s11, rs1, cs1)
+                                mma_k16_acc(h11, a1, b1, 1)
+                                mma_scale_acc(f11, h11, rh1, cs1)
+                            } else {
+                                s00 = coopmatMulAdd(a0, b0, s00)
+                                mma_scale_acc(f00, s00, rs0, cs0)
+                                s10 = coopmatMulAdd(a1, b0, s10)
+                                mma_scale_acc(f10, s10, rs1, cs0)
+                                if (live1) {
+                                    ldmatrix(b1, unsafe(addr(sb[bbase + 144u])))
+                                    s01 = coopmatMulAdd(a0, b1, s01)
+                                    mma_scale_acc(f01, s01, rs0, cs1)
+                                    s11 = coopmatMulAdd(a1, b1, s11)
+                                    mma_scale_acc(f11, s11, rs1, cs1)
+                                }
                             }
                         }
                     }
-                }
-                cp_async_commit()
-                for [unroll] (s in range(4)) {
-                    let su = uint(s)
-                    let abase = st * 1152u + (wm * 32u + mr + 8u * (mt & 1u)) * 9u + su * 2u + (mt >> 1u)   // the lane's A row: matrices (rows lo, k lo), (rows hi, k lo), (rows lo, k hi), (rows hi, k hi)
-                    let bbase = st * 1152u + (wn * 32u + mr + 8u * (mt >> 1u)) * 9u + su * 2u + (mt & 1u)   // the lane's B row: (n lo, k lo), (n lo, k hi), (n hi, k lo), (n hi, k hi)
-                    var a0, a1 : coopmatA_s8_16x32
-                    ldmatrix(a0, unsafe(addr(sa[abase])))
-                    ldmatrix(a1, unsafe(addr(sa[abase + 144u])))
-                    var b0, b1 : coopmatB_s8_32x16
-                    ldmatrix(b0, unsafe(addr(sb[bbase])))
-                    ldmatrix(b1, unsafe(addr(sb[bbase + 144u])))
-                    let sw = st * 256u + su * 64u + wm * 16u + g
-                    let sx = st * 128u + su * 32u + wn * 8u + t
-                    let rs0 = sws[sw]
-                    let rs1 = sws[sw + 8u]
-                    let cs0 = sxs[sx]
-                    let cs1 = sxs[sx + 4u]
-                    var s00, s01, s10, s11 : coopmatAcc_s32_16x16
-                    s00 = coopmatMulAdd(a0, b0, s00)   // nolint:STYLE011 - MulAdd seeds from its own zero-filled tile
-                    mma_scale_acc(f00, s00, rs0, cs0)
-                    s01 = coopmatMulAdd(a0, b1, s01)
-                    mma_scale_acc(f01, s01, rs0, cs1)
-                    s10 = coopmatMulAdd(a1, b0, s10)
-                    mma_scale_acc(f10, s10, rs1, cs0)
-                    s11 = coopmatMulAdd(a1, b1, s11)
-                    mma_scale_acc(f11, s11, rs1, cs1)
-                }
-                static_if (MIN) {
-                    if ((kb & 3u) == 3u) {
-                        let mg = (kb >> 2u) & 1u
-                        let ra = (mg * 128u + wm * 32u + mr + 8u * (mt & 1u)) * 2u + (mt >> 1u)   // the lane's A row: (rows lo, blocks lo) .. (rows hi, blocks hi)
-                        let cb = (mg * 128u + wn * 32u + mr + 8u * (mt >> 1u)) * 2u + (mt & 1u)   // the lane's B row off the [token][blocks] tile
-                        var am0, am1 : coopmatA_f16_16x16
-                        ldmatrix(am0, unsafe(addr(rm16[ra])))
-                        ldmatrix(am1, unsafe(addr(rm16[ra + 32u])))
-                        var bm0, bm1 : coopmatB_f16_16x16
-                        ldmatrix(bm0, unsafe(addr(cx16[cb])))
-                        ldmatrix(bm1, unsafe(addr(cx16[cb + 32u])))
-                        f00 = coopmatMulAdd(am0, bm0, f00)
-                        f01 = coopmatMulAdd(am0, bm1, f01)
-                        f10 = coopmatMulAdd(am1, bm0, f10)
-                        f11 = coopmatMulAdd(am1, bm1, f11)
+                    static_if (MIN) {
+                        if ((kb & 3u) == 3u) {
+                            let mg = (kb >> 2u) & 1u
+                            let ra = (mg * 128u + wm * 32u + mr + 8u * (mt & 1u)) * 2u + (mt >> 1u)   // the lane's A row: (rows lo, blocks lo) .. (rows hi, blocks hi)
+                            let cb = (mg * 128u + wn * 32u + mr + 8u * (mt >> 1u)) * 2u + (mt & 1u)   // the lane's B row off the [token][blocks] tile
+                            var am0, am1 : coopmatA_f16_16x16
+                            ldmatrix(am0, unsafe(addr(rm16[ra])))
+                            ldmatrix(am1, unsafe(addr(rm16[ra + 32u])))
+                            var bm0, bm1 : coopmatB_f16_16x16
+                            ldmatrix(bm0, unsafe(addr(cx16[cb])))
+                            ldmatrix(bm1, unsafe(addr(cx16[cb + 32u])))
+                            f00 = coopmatMulAdd(am0, bm0, f00)
+                            f01 = coopmatMulAdd(am0, bm1, f01)
+                            f10 = coopmatMulAdd(am1, bm0, f10)
+                            f11 = coopmatMulAdd(am1, bm1, f11)
+                        }
                     }
                 }
             }
@@ -3714,10 +4558,51 @@ class template MmqT {
         }
         let d = int(pa.d)
         let ybase = int((t0 + wn * 32u) * pa.d + m0 + wm * 32u)   // column-major over [token][d]: a token's row is the fragment's column
-        coopmatStore(f00, y, ybase, d, 1)
-        coopmatStore(f01, y, ybase + 16 * d, d, 1)
-        coopmatStore(f10, y, ybase + 16, d, 1)
-        coopmatStore(f11, y, ybase + 16 * d + 16, d, 1)
+        let tend = tile.w
+        var whole = true
+        static_if (MOE) {
+            whole = t0 + 128u <= tend
+        }
+        static_if (Y16) {
+            static_if (MOE) {
+                concept_assert(false, "MmqT: the half-float store serves the grid's whole tiles, no expert schedule's guarded one")
+            }
+            let ucol = m0 + wm * 32u
+            let trow0 = t0 + wn * 32u
+            for [unroll] (e in range(8)) {
+                let r = ucol + mma_acc_row(lane, e)
+                let c = trow0 + mma_acc_col(lane, e)
+                y16[c * pa.d + r] = half_sat(mma_acc_get(f00, e))
+                y16[c * pa.d + r + 16u] = half_sat(mma_acc_get(f10, e))
+                y16[(c + 16u) * pa.d + r] = half_sat(mma_acc_get(f01, e))
+                y16[(c + 16u) * pa.d + r + 16u] = half_sat(mma_acc_get(f11, e))
+            }
+        } else {
+            if (whole) {
+                coopmatStore(f00, y, ybase, d, 1)
+                coopmatStore(f01, y, ybase + 16 * d, d, 1)
+                coopmatStore(f10, y, ybase + 16, d, 1)
+                coopmatStore(f11, y, ybase + 16 * d + 16, d, 1)
+            }
+            static_if (MOE) {
+                if (!whole) {   // the bucket's last tile: its rows past the bucket are the next bucket's, so each lane stores its own elements under the guard
+                    let ucol = m0 + wm * 32u
+                    let trow0 = t0 + wn * 32u
+                    for [unroll] (e in range(8)) {
+                        let r = ucol + mma_acc_row(lane, e)
+                        let c = trow0 + mma_acc_col(lane, e)
+                        if (c < tend) {
+                            y[c * pa.d + r] = mma_acc_get(f00, e)
+                            y[c * pa.d + r + 16u] = mma_acc_get(f10, e)
+                        }
+                        if (c + 16u < tend) {
+                            y[(c + 16u) * pa.d + r] = mma_acc_get(f01, e)
+                            y[(c + 16u) * pa.d + r + 16u] = mma_acc_get(f11, e)
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -3727,6 +4612,18 @@ class CuQ8Mmq : MmqT {
     typedef FMT = KqTag_q4032
 
     [cuda_kernel(local_size_x = 512, name = "q8_mmq_cuda")]
+    def run {
+        mmq_body()
+    }
+}
+
+//! ... and its half-float store (`Y16`): a hyper-connection mixer's up GEMM, whose rows the tail reads through a sigmoid
+[cuda_dispatch(name = "q8_mmq_y16", grid = "wgs", params = "wgs : int64"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC_WINDOW.md#hc-window-chain")]
+class CuQ8MmqY16 : MmqT {
+    typedef FMT = KqTag_q4032
+    override Y16 = true
+
+    [cuda_kernel(local_size_x = 512, name = "q8_mmq_y16_cuda")]
     def run {
         mmq_body()
     }
@@ -4575,6 +5472,105 @@ class CuIq4nl32Mmq : MmqT {
     }
 }
 
+//! the IQ4_XS expert leaf fed from the expert schedule (`MOE`, `ROWMAP`): a routed layer's gate and up stacks over the window's Q8_0
+//! rows where they stand, a bucket row through the row map
+[cuda_dispatch(name = "iq4xs_mmq_moe", grid = "wgs", params = "wgs : int64")]
+class CuIq4xsMmqMoe : MmqT {
+    typedef FMT = KqTag_q4032
+    override KQ = true
+    override WORDS = true
+    override LUT = true
+    override MOE = true
+    override ROWMAP = true
+
+    [cuda_kernel(local_size_x = 512, name = "iq4xs_mmq_moe_cuda")]
+    def run {
+        mmq_body()
+    }
+}
+
+//! the iq3s4 expert leaf (`IQODD`, `SCGRID`): IQ4_XS's tiling under the odd codebook and the iq3 row's sub-scale
+[cuda_dispatch(name = "iq3s4_mmq_moe", grid = "wgs", params = "wgs : int64")]
+class CuIq3s4MmqMoe : MmqT {
+    typedef FMT = KqTag_q4032
+    override KQ = true
+    override WORDS = true
+    override IQODD = true
+    override SCGRID = true
+    override MOE = true
+    override ROWMAP = true
+
+    [cuda_kernel(local_size_x = 512, name = "iq3s4_mmq_moe_cuda")]
+    def run {
+        mmq_body()
+    }
+}
+
+//! the IQ3_XXS expert leaf (`GRID3X`, `SCGRID`): the grid words signed to int8 off a codebook staged a tile
+[cuda_dispatch(name = "iq3xxs_mmq_moe", grid = "wgs", params = "wgs : int64")]
+class CuIq3xxsMmqMoe : MmqT {
+    typedef FMT = KqTag_q4032
+    override KQ = true
+    override WORDS = true
+    override GRID = true
+    override GRID3X = true
+    override SCGRID = true
+    override MOE = true
+    override ROWMAP = true
+
+    [cuda_kernel(local_size_x = 512, name = "iq3xxs_mmq_moe_cuda")]
+    def run {
+        mmq_body()
+    }
+}
+
+//! the IQ2_S expert leaf (`GRID2S`, `S16`): two codebook words an index, a 32-block's halves under their own strip scales
+[cuda_dispatch(name = "iq2s_mmq_moe", grid = "wgs", params = "wgs : int64")]
+class CuIq2sMmqMoe : MmqT {
+    typedef FMT = KqTag_q4032
+    override KQ = true
+    override WORDS = true
+    override GRID = true
+    override GRID_WORDS = 2048u
+    override GRID2S = true
+    override S16 = true
+    override MOE = true
+    override ROWMAP = true
+
+    [cuda_kernel(local_size_x = 512, name = "iq2s_mmq_moe_cuda")]
+    def run {
+        mmq_body()
+    }
+}
+
+//! the per-32 IQ4_NL expert leaf fed from the expert schedule (`MOE`): a routed layer's down stack over the hidden Q8_0 rows
+[cuda_dispatch(name = "iq4nl32_mmq_moe", grid = "wgs", params = "wgs : int64")]
+class CuIq4nl32MmqMoe : MmqT {
+    typedef FMT = KqTag_iq4nl32
+    override B32 = true
+    override WORDS = true
+    override MOE = true
+
+    [cuda_kernel(local_size_x = 512, name = "iq4nl32_mmq_moe_cuda")]
+    def run {
+        mmq_body()
+    }
+}
+
+//! the Q2_0 expert leaf fed from the expert schedule (`MOE`): a routed layer's down stack over the hidden Q8_0 rows
+[cuda_dispatch(name = "q20_mmq_moe", grid = "wgs", params = "wgs : int64")]
+class CuQ20MmqMoe : MmqT {
+    typedef FMT = KqTag_q20
+    override B32 = true
+    override WORDS = true
+    override MOE = true
+
+    [cuda_kernel(local_size_x = 512, name = "q20_mmq_moe_cuda")]
+    def run {
+        mmq_body()
+    }
+}
+
 struct WordsArgs {
     n : uint
 }
@@ -4614,10 +5610,330 @@ def public cud_words(var s : void?; src, dst : uint64; words : int64) {
     enc_words_copy(s, fixed_array(src, dst), pc, words_copy_wgs(words))
 }
 
+struct MarkArgs {
+    at : uint
+    v : uint
+}
+
+//! one word stored by one thread: a chain's own mark in a mapped host block, which the host reads in place with no driver call
+[cuda_dispatch(name = "mark_word", grid = "wgs", params = "wgs : int64")]
+class CuMarkWord {
+    @ssbo @binding = 0 dst : array<uint>
+    @kargs pa : MarkArgs
+
+    [cuda_kernel(local_size_x = 1, name = "mark_word_cuda")]
+    def run {
+        dst[pa.at] = pa.v
+    }
+}
+
+//! word `at` of mapped `dst` set to `v` behind everything queued on stream `s`
+def public cud_mark(var s : void?; dst : uint64; at : int; v : uint) {
+    var pc = MarkArgs(at = uint(at), v = v)
+    enc_mark_word(s, fixed_array(dst), pc, 1l)
+}
+
+struct WaitArgs {
+    at : uint
+    want : uint
+    limit : uint
+    err_at : uint
+}
+
+let private CUD_WAIT_PASSES = 2_000_000u   //! the passes a device wait takes before it gives up: seconds, far past any step of a live host
+
+[cuda_dispatch(name = "wait_word", grid = "wgs", params = "wgs : int64")]
+class CuWaitWord {
+    @ssbo @binding = 0 @readonly flag : array<uint>
+    @ssbo @binding = 1 err : array<uint>
+    @kargs pa : WaitArgs
+
+    [cuda_kernel(local_size_x = 1, name = "wait_word_cuda"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#cuda-host-wait")]
+    def run {
+        if (err[pa.err_at] == 0u) {
+            var n = 0u
+            while (volatile_load(flag[pa.at]) < pa.want && n < pa.limit) {
+                n += 1u
+            }
+            if (n >= pa.limit) {
+                err[pa.err_at] = pa.want
+            }
+        }
+    }
+}
+
+//! the device waits word `at` of mapped `flag` to reach `want`, behind everything queued on stream `s`; a wait that gives up
+//! sets word `err_at` of mapped `err`
+def public cud_wait(var s : void?; flag, err : uint64; at : int; want : uint; err_at : int) {
+    var pc = WaitArgs(at = uint(at), want = want, limit = CUD_WAIT_PASSES, err_at = uint(err_at))
+    enc_wait_word(s, fixed_array(flag, err), pc, 1l)
+}
+
+struct WaitWordsArgs {
+    at : uint
+    want : uint
+    limit : uint
+    err_at : uint
+    n : uint
+}
+
+//! `CuWaitWord` and a word copy in one dispatch of one block: thread 0 waits the host's word, then the block copies `n` words -
+//! the host's answer follows its signal with no kernel between
+[cuda_dispatch(name = "wait_words", grid = "wgs", params = "wgs : int64")]
+class CuWaitWords {
+    @ssbo @binding = 0 @readonly flag : array<uint>
+    @ssbo @binding = 1 err : array<uint>
+    @ssbo @binding = 2 @readonly src : array<uint>
+    @ssbo @binding = 3 dst : array<uint>
+    @ssbo @binding = 2 @readonly src4 : array<uint4>
+    @ssbo @binding = 3 dst4 : array<uint4>
+    @kargs pa : WaitWordsArgs
+
+    [cuda_kernel(local_size_x = 1024, name = "wait_words_cuda")]
+    def run {
+        let tid = gl_LocalInvocationID.x
+        if (tid == 0u && err[pa.err_at] == 0u) {
+            var n = 0u
+            while (volatile_load(flag[pa.at]) < pa.want && n < pa.limit) {
+                n += 1u
+            }
+            if (n >= pa.limit) {
+                err[pa.err_at] = pa.want
+            }
+        }
+        barrier()
+        let n4 = pa.n >> 2u
+        var i = tid
+        while (i < n4) {
+            dst4[i] = src4[i]
+            i += 1024u
+        }
+        var w = (n4 << 2u) + tid
+        while (w < pa.n) {
+            dst[w] = src[w]
+            w += 1024u
+        }
+    }
+}
+
+//! the device waits word `at` of mapped `flag` to reach `want` and then copies `words` words of `src` into `dst`, behind
+//! everything queued on stream `s` (`cud_wait`, then `cud_words`, as one kernel)
+def public cud_wait_words(var s : void?; flag, err : uint64; at : int; want : uint; err_at : int; src, dst : uint64; words : int64) {
+    var pc = WaitWordsArgs(at = uint(at), want = want, limit = CUD_WAIT_PASSES, err_at = uint(err_at), n = uint(words))
+    enc_wait_words(s, fixed_array(flag, err, src, dst), pc, 1l)
+}
+
+struct WordsMarkArgs {
+    na : uint
+    nb : uint
+    at : uint
+    v : uint
+}
+
+//! two word runs copied and a mark stored behind them in one dispatch of one block: a cut's rows and picks into the host's
+//! mapped blocks, then - past a barrier - the word the host waits
+[cuda_dispatch(name = "words_mark", grid = "wgs", params = "wgs : int64")]
+class CuWordsMark {
+    @ssbo @binding = 0 @readonly a : array<uint>
+    @ssbo @binding = 1 da : array<uint>
+    @ssbo @binding = 0 @readonly a4 : array<uint4>
+    @ssbo @binding = 1 da4 : array<uint4>
+    @ssbo @binding = 2 @readonly b : array<uint>
+    @ssbo @binding = 3 db : array<uint>
+    @ssbo @binding = 4 mark : array<uint>
+    @kargs pa : WordsMarkArgs
+
+    [cuda_kernel(local_size_x = 1024, name = "words_mark_cuda")]
+    def run {
+        let tid = gl_LocalInvocationID.x
+        let n4 = pa.na >> 2u
+        var i = tid
+        while (i < n4) {
+            da4[i] = a4[i]
+            i += 1024u
+        }
+        var w = (n4 << 2u) + tid
+        while (w < pa.na) {
+            da[w] = a[w]
+            w += 1024u
+        }
+        var j = tid
+        while (j < pa.nb) {
+            db[j] = b[j]
+            j += 1024u
+        }
+        barrier()
+        if (tid == 0u) {
+            mark[pa.at] = pa.v
+        }
+    }
+}
+
+//! `na` words of `a` into `da` and `nb` of `b` into `db`, then word `at` of mapped `mark` set to `v`, behind everything
+//! queued on stream `s` (two `cud_words` and a `cud_mark` as one kernel)
+def public cud_words_mark(var s : void?; a, da : uint64; na : int64; b, db : uint64; nb : int64; mark : uint64; at : int; v : uint) {
+    var pc = WordsMarkArgs(na = uint(na), nb = uint(nb), at = uint(at), v = v)
+    enc_words_mark(s, fixed_array(a, da, b, db, mark), pc, 1l)
+}
+
+let public XF_CLAIM_HOST = 2u     //! a bundle's answer word: the host asked before the device began it, and the device ran nothing of it
+let public XF_CLAIM_DEVICE = 3u   //! ... or the device began it with no ask standing: it is the device's
+
+struct XfClaimArgs {
+    at : uint      //! the bundle's word pair in the mapped claim block: the host's ask, then the device's answer
+    rows : uint    //! the bundle's chunk rows
+    map1 : uint    //! each schedule plane's map word offset and its workgroup count
+    wg1 : uint
+    map3 : uint
+    wg3 : uint
+    map2 : uint
+    wg2 : uint
+    front : uint   //! the word of the claim block the host's lanes write their frontier in: the lowest region they have reached
+    hi : uint      //! the bundle's end region
+    guard : uint   //! the bundle is the host's where it ends within this many regions of the frontier
+}
+
+[cuda_dispatch(name = "xf_claim", grid = "wgs", params = "wgs : int64")]
+class CuXfClaim {
+    @ssbo @binding = 0 claim : array<uint>
+    @ssbo @binding = 1 sched1 : array<uint>
+    @ssbo @binding = 2 sched3 : array<uint>
+    @ssbo @binding = 3 sched2 : array<uint>
+    @ssbo @binding = 4 w : array<uint>
+    @ssbo @binding = 5 @readonly bkt : array<uint>
+    @workgroup asked : uint[1]
+    @kargs pa : XfClaimArgs
+
+    [cuda_kernel(local_size_x = 1024, name = "xf_claim_cuda"), arch(at="../ARCHITECTURE_GPU_CUDA_RING.md#cuda-bundle-claim")]
+    def run {
+        let tid = gl_LocalInvocationID.x
+        if (tid == 0u) {
+            var a = volatile_load(claim[pa.at])
+            let fr = volatile_load(claim[pa.front])
+            if (pa.hi + pa.guard > fr) {
+                a = 1u
+            }
+            asked[0] = a
+            claim[pa.at + 1u] = a != 0u ? XF_CLAIM_HOST : XF_CLAIM_DEVICE
+        }
+        barrier()
+        if (asked[0] != 0u) {
+            var i = tid
+            while (i < pa.wg1) {
+                sched1[pa.map1 + i] = SCHED_NONE
+                i += 1024u
+            }
+            i = tid
+            while (i < pa.wg3) {
+                sched3[pa.map3 + i] = SCHED_NONE
+                i += 1024u
+            }
+            i = tid
+            while (i < pa.wg2) {
+                sched2[pa.map2 + i] = SCHED_NONE
+                i += 1024u
+            }
+            var r = tid
+            while (r < pa.rows) {
+                w[bkt[r]] = 0u
+                r += 1024u
+            }
+        }
+    }
+}
+
+//! a bundle's claim kernel behind everything queued on stream `s`: word pair `at` of mapped `claim`, the bundle's three
+//! schedule planes with their map offsets and workgroup counts, the window's weights and the bundle's row map
+def public cud_xf_claim(var s : void?; claim, s1, s3, s2, w, bkt : uint64; at : int64; rows, map_off, wg1, wg3, wg2, front, hi, guard : int64) {
+    var pc = XfClaimArgs(at = uint(at), rows = uint(rows), map1 = uint(map_off), wg1 = uint(wg1), map3 = uint(map_off), wg3 = uint(wg3),
+        map2 = uint(map_off), wg2 = uint(wg2), front = uint(front), hi = uint(hi), guard = uint(guard))
+    enc_xf_claim(s, fixed_array(claim, s1, s3, s2, w, bkt), pc, 1l)
+}
+
+struct XfCombineArgs {
+    n : uint      //! the row width
+    k : uint      //! the slots a position
+    list : uint   //! the position records' word offset in the row map plane: (first index word, rows) a workgroup
+}
+
+//! a bundle's combine in one launch: a workgroup a window position the bundle reaches, its chunk rows in chunk order added
+//! onto the position's accumulated row under their weights. The row map plane holds the chunk rows' grid entries, then at
+//! `list` a (first index word, rows) pair a workgroup, then the chunk-row indices the pairs name
+[cuda_dispatch(name = "xf_combine", grid = "wgs", params = "wgs : int64")]
+class CuXfCombine {
+    @ssbo @binding = 0 acc_rows : array<float>
+    @ssbo @binding = 1 @readonly slot_w : array<float>
+    @ssbo @binding = 2 @readonly down_rows : array<float>
+    @ssbo @binding = 3 @readonly bkt : array<uint>
+    @kargs pa : XfCombineArgs
+
+    [cuda_kernel(local_size_x = 256, name = "xf_combine_cuda")]
+    def run {
+        let rec = pa.list + gl_WorkGroupID.x * 2u
+        let st = bkt[rec]
+        let cnt = bkt[rec + 1u]
+        let p = bkt[bkt[st]] / pa.k
+        var i = gl_LocalInvocationID.x
+        while (i < pa.n) {
+            var acc = acc_rows[p * pa.n + i]
+            var j = 0u
+            while (j < cnt) {
+                let b = bkt[st + j]
+                acc += slot_w[bkt[b]] * down_rows[b * pa.n + i]
+                j++
+            }
+            acc_rows[p * pa.n + i] = acc
+            i += 256u
+        }
+    }
+}
+
+//! a bundle's one-launch combine behind everything queued on stream `s`: `wgs` positions' records at word `list` of `bkt`
+def public cud_xf_combine(var s : void?; acc, w, ydn, bkt : uint64; n, k, list, wgs : int64) {
+    var pc = XfCombineArgs(n = uint(n), k = uint(k), list = uint(list))
+    enc_xf_combine(s, fixed_array(acc, w, ydn, bkt), pc, wgs)
+}
+
+let private CUD_UP_BYTES = 16_777_216l   //! the staged uploads' block: a routed layer's maps and schedules are about a megabyte
+
+//! a swept window opens and closes the staged uploads (`cud_up`)
+def public cud_up_on(on : bool) {
+    g_cud.up.on = on
+}
+
+//! `bytes` (whole words) of host memory `src` onto device `dst` on the device stream: inside a swept window (`cud_up_on`)
+//! staged into the home's mapped block and copied by the word-copy kernel, so `src` is free once the call returns, a stage past
+//! the block's end draining the stream first; outside one, for a block too wide to stage and on the lane mint's dry walk, the plain copy
+[arch(at="../ARCHITECTURE_GPU_VULKAN_STREAM.md#stream-sweep")]
+def public cud_up(dst : uint64; src : void?; bytes : int64) {
+    assert((bytes & 3l) == 0l, "cud_up: an upload of whole words")
+    return if (bytes == 0l)
+    if (!g_cud.up.on || bytes > CUD_UP_BYTES || g_cud.dry) {
+        cuda_memcpy_htod(dst, src, uint64(bytes), g_cud.stream)
+        return
+    }
+    if (g_cud.up.host == null) {
+        let m = cuda_mem_alloc_host_mapped(uint64(CUD_UP_BYTES))
+        if (m.host == null) {
+            panic("dasLLAMA cuda tier: the staged uploads' mapped block ({CUD_UP_BYTES} bytes) did not allocate: {cuda_last_error()}")
+        }
+        g_cud.up.host = m.host
+        g_cud.up.dev = m.dev
+        g_cud.up.at = 0l
+    }
+    if (g_cud.up.at + bytes > CUD_UP_BYTES && !cud_sync()) {
+        panic("dasLLAMA cuda tier: the device stream did not drain for a staged upload: {cuda_last_error()}")
+    }
+    unsafe {
+        memcpy(reinterpret<void?>(reinterpret<uint8?>(g_cud.up.host) + g_cud.up.at), src, bytes)
+    }
+    cud_words(g_cud.stream, g_cud.up.dev + uint64(g_cud.up.at), dst, bytes / 4l)
+    g_cud.up.at = (g_cud.up.at + bytes + 15l) / 16l * 16l   // a stage starts on the copy kernel's four-word load
+}
+
 var private g_cud_dev_failures = 0l   //! the `cud_dev_zeroed` calls the card had no room for, since the process began
 
-//! the `cud_dev_zeroed` calls that came back 0: a setup that allocates several planes reads it before and after, and one that
-//! moved declines by name in place of launching a kernel over a null plane
+//! the `cud_dev_zeroed` calls that came back 0
 def public cud_dev_failures() : int64 => g_cud_dev_failures
 
 //! `bytes` of device memory, zeroed on the compute stream; 0 where the card has no room (`cud_dev_failures` counts it)
@@ -5038,27 +6354,57 @@ class template FaMmaCuT {
     @template_constant HS : uint = 512u          //! the head: 512, or 256
     @template_constant OUT16 : bool = false
     @template_constant GATED : bool = false      //! o times the sigmoid of the [q | gate] head's gate half (head 256, as `FaT`'s)
-    @workgroup stg : uint4[int(2u * FMC_KEYS * FMC_KST)]         //! the step's K rows, then its V rows, [key][dim] as f16 pairs; the q rows before the first step
-    @workgroup ps : float[int(FMC_QROWS * FMC_KEYS)]             //! the partial scores, [part][row][key]
-    @workgroup fp : uint4[int(FMC_QROWS / 2u * FMC_PST)]         //! P as f16 pairs, [row][key], sized for head 256's 96 rows
-    @workgroup fa : float[int(FMC_QROWS / 2u)]                   //! a row's rescale of the step; its 1 / L at the end
+    @template_constant QSA : bool = false        //! an indexer layer's rows: a key of a block the row has finished is attended where the row's mask keeps the block (`FaT`'s KHR arm)
+    @ssbo @binding = 4 @role = "read" @template_gate = "QSA" qmask : array<uint>   //! the window rows' indexer masks, a bit a block, `pa.qsa_mw` words a row
+    @template_constant GATHER : bool = false     //! an indexer layer's window row gathers (the Vulkan home's `FaGatherT` on this tile's block): a block a (window row, K/V head), its tile rows the K/V head's query heads, its keys the cells of the row's listed blocks
+    @template_constant NT : uint = 384u          //! the block's threads: the gather stamps run one group of sixteen rows, two subgroups
+    @template_constant QROWS : uint = 192u       //! the query rows the block's subgroups cover at one part a head
+    @template_constant KST : uint = 65u          //! the quads a staged row holds in `stg`: the gather stamps' head-256 row and its pad
+    @ssbo @binding = 4 @role = "read" @template_gate = "GATHER" lst : array<uint>   //! the window rows' pick lists (`QsaListT`), `pa.qsa_mw` words a row: the entries, then the listed blocks ascending
+    @workgroup stg : uint4[int(2u * FMC_KEYS * KST)]             //! the step's K rows, then its V rows, [key][dim] as f16 pairs; the q rows before the first step
+    @workgroup ps : float[int(QROWS * FMC_KEYS)]                 //! the partial scores, [part][row][key]
+    @workgroup fp : uint4[int(QROWS / 2u * FMC_PST)]             //! P as f16 pairs, [row][key], sized for head 256's rows
+    @workgroup fa : float[int(QROWS / 2u)]                       //! a row's rescale of the step; its 1 / L at the end
 
     //! the 32 rows from `j` of the K mirror or the V mirror into their stage, a thread its own 16-byte chunks; a row past `kvlen` lands as zeros
     [spirv_inline]
     def stage_keys(v : bool; j, kvlen, kq0, krq : uint) {
         let tid = gl_LocalInvocationID.x
-        for [unroll] (i in range(int((FMC_KEYS * (HS / 8u) + FMC_NT - 1u) / FMC_NT))) {
-            let e = tid + uint(i) * FMC_NT
-            if (e < FMC_KEYS * (HS / 8u)) {
-                let key = e / (HS / 8u)
-                let quad = e % (HS / 8u)
+        static_if (GATHER) {   // a thread a part of one listed cell's row: slot `j + key` of the row's list, its mirror row read off the list once
+            let per_key = NT / FMC_KEYS
+            let quads = (HS / 8u) / per_key
+            let key = tid / per_key
+            let nkv = max(1u, pa.kvd / HS)
+            let grow = gl_WorkGroupID.x / nkv
+            var cell = 0xFFFFFFFFu   // a slot past the list, and a cell past the row's own position, land as zeros
+            if (j + key < kvlen) {
+                cell = lst[(pa.row0 + grow) * pa.qsa_mw + 1u + (j + key) / pa.qsa_ratio] * pa.qsa_ratio + (j + key) % pa.qsa_ratio
+            }
+            for [unroll] (i in range(int((HS / 8u) / (NT / FMC_KEYS)))) {
+                let quad = (tid % per_key) * quads + uint(i)
                 let dst = (v ? FMC_KEYS + key : key) * (HS / 8u + 1u) + quad
-                if (j + key >= kvlen) {
+                if (cell > pa.w0 + grow) {
                     stg[dst] = uint4(0u, 0u, 0u, 0u)
                 } elif (v) {
-                    cp_async_16(unsafe(addr(stg[dst])), unsafe(addr(vh4[kq0 + (j + key) * krq + quad])))
+                    cp_async_16(unsafe(addr(stg[dst])), unsafe(addr(vh4[kq0 + cell * krq + quad])))
                 } else {
-                    cp_async_16(unsafe(addr(stg[dst])), unsafe(addr(kh4[kq0 + (j + key) * krq + quad])))
+                    cp_async_16(unsafe(addr(stg[dst])), unsafe(addr(kh4[kq0 + cell * krq + quad])))
+                }
+            }
+        } else {
+            for [unroll] (i in range(int((FMC_KEYS * (HS / 8u) + NT - 1u) / NT))) {
+                let e = tid + uint(i) * NT
+                if (e < FMC_KEYS * (HS / 8u)) {
+                    let key = e / (HS / 8u)
+                    let quad = e % (HS / 8u)
+                    let dst = (v ? FMC_KEYS + key : key) * (HS / 8u + 1u) + quad
+                    if (j + key >= kvlen) {
+                        stg[dst] = uint4(0u, 0u, 0u, 0u)
+                    } elif (v) {
+                        cp_async_16(unsafe(addr(stg[dst])), unsafe(addr(vh4[kq0 + (j + key) * krq + quad])))
+                    } else {
+                        cp_async_16(unsafe(addr(stg[dst])), unsafe(addr(kh4[kq0 + (j + key) * krq + quad])))
+                    }
                 }
             }
         }
@@ -5068,11 +6414,20 @@ class template FaMmaCuT {
     [spirv_inline, arch(at="../ARCHITECTURE_GPU_SHARED_ATTN.md#cuda-fa-wide")]
     def fa_mma_body {   // nolint:STYLE037,STYLE038 - one flash pass, its phases coupled by the block's barriers
         let PARTS = HS / FMC_PART
-        let ROWS = FMC_QROWS / PARTS
+        let ROWS = QROWS / PARTS
         let kst = int(HS / 8u + 1u)   // a staged row's quads and a pad: ldmatrix's eight rows land on eight bank groups
         let qtiles = (pa.rows + ROWS - 1u) / ROWS
-        let h = gl_WorkGroupID.x / qtiles
-        let q0 = (gl_WorkGroupID.x % qtiles) * ROWS
+        var h = gl_WorkGroupID.x / qtiles   // the tile's head; a gathering block's first query head
+        var q0 = (gl_WorkGroupID.x % qtiles) * ROWS
+        var grow = 0u   // a gathering block's window row, and its list's base
+        var lb = 0u
+        static_if (GATHER) {
+            let nkv = max(1u, pa.kvd / HS)
+            grow = gl_WorkGroupID.x / nkv
+            h = (gl_WorkGroupID.x % nkv) * pa.kv_mul
+            q0 = 0u
+            lb = (pa.row0 + grow) * pa.qsa_mw
+        }
         let tid = gl_LocalInvocationID.x
         let lane = tid & 31u
         let w = tid >> 5u
@@ -5080,20 +6435,29 @@ class template FaMmaCuT {
         let c = w % PARTS
         let mt = int(lane >> 3u)
         let mr = int(lane & 7u)
-        let kvlen = pa.w0 + pa.rows
-        let kend = pa.w0 + min(q0 + ROWS, pa.rows)
+        var kvlen = pa.w0 + pa.rows
+        var kend = pa.w0 + min(q0 + ROWS, pa.rows)
+        static_if (GATHER) {   // the row's listed cells stand where the keys do: the walk is the list's
+            kvlen = lst[lb] * pa.qsa_ratio
+            kend = kvlen
+        }
         let kq0 = (pa.kvbase + (h / pa.kv_mul) * HS) / 8u
         let krq = pa.kvd / 8u
         let qstride = pa.qstride == 0u ? (GATED ? 2u * pa.qd : pa.qd) : pa.qstride   // a gated panel is [q | gate] a head
         let qhs = pa.qhs == 0u ? (GATED ? 2u * HS : HS) : pa.qhs
         for [unroll] (i in range(8)) {
-            let e = tid + uint(i) * FMC_NT
+            let e = tid + uint(i) * NT
             let qr = q0 + e / (HS / 8u)
             let quad = e % (HS / 8u)
             var lo = float4(0.0)
             var hi = float4(0.0)
-            if (qr < pa.rows) {
-                let src = ((pa.row0 + qr) * qstride + h * qhs) / 4u + quad * 2u
+            var qlive = qr < pa.rows
+            var src = ((pa.row0 + qr) * qstride + h * qhs) / 4u + quad * 2u
+            static_if (GATHER) {   // tile row `qr` is the K/V head's query head `qr` of the one window row
+                qlive = qr < pa.kv_mul
+                src = ((pa.row0 + grow) * qstride + (h + qr) * qhs) / 4u + quad * 2u
+            }
+            if (qlive) {
                 lo = qpanel4[src] * pa.scale
                 hi = qpanel4[src + 1u] * pa.scale
             }
@@ -5142,9 +6506,18 @@ class template FaMmaCuT {
             }
             for [unroll] (sp in range(int(4u / PARTS))) {
                 let srow = srow0 + uint(sp) * 4u
-                let gq = pa.w0 + q0 + srow
+                var gq = pa.w0 + q0 + srow
+                static_if (GATHER) {   // every tile row is the one window row's
+                    gq = pa.w0 + grow
+                }
                 var sv : float[4]
                 var mloc = -3.0e38
+                var qsa_seen = 0u   // the blocks the row has finished, and its first mask word
+                var qsa_word0 = 0u
+                static_if (QSA) {
+                    qsa_seen = (gq + 1u) / pa.qsa_ratio
+                    qsa_word0 = (pa.row0 + min(q0 + srow, pa.rows - 1u)) * pa.qsa_mw
+                }
                 for [unroll] (i in range(4)) {
                     let at = srow * FMC_KEYS + sk0 + uint(i)
                     var v = ps[at]
@@ -5152,17 +6525,36 @@ class template FaMmaCuT {
                         v += ps[uint(part) * ROWS * FMC_KEYS + at]
                     }
                     let gk = j + sk0 + uint(i)
-                    sv[i] = (gk > gq || gk >= kvlen) ? -3.0e38 : v
+                    var drop = gk > gq || gk >= kvlen
+                    static_if (QSA) {
+                        let blk = gk / pa.qsa_ratio
+                        if (!drop && blk < qsa_seen) {
+                            drop = ((qmask[qsa_word0 + min(blk >> 5u, pa.qsa_mw - 1u)] >> (blk & 31u)) & 1u) == 0u
+                        }
+                    }
+                    static_if (GATHER) {   // `gk` is a slot of the row's list: its cell attends up to the row's own position
+                        drop = gk >= kvlen
+                        if (!drop) {
+                            drop = lst[lb + 1u + gk / pa.qsa_ratio] * pa.qsa_ratio + gk % pa.qsa_ratio > gq
+                        }
+                    }
+                    sv[i] = drop ? -3.0e38 : v
                     mloc = max(mloc, sv[i])
                 }
                 mloc = max(mloc, subgroupShuffleXor(mloc, 1u))
                 mloc = max(mloc, subgroupShuffleXor(mloc, 2u))
                 mloc = max(mloc, subgroupShuffleXor(mloc, 4u))
                 let mtop = max(m[sp], mloc + FA_MAX_BIAS)
-                let e0 = exp(sv[0] - mtop)
-                let e1 = exp(sv[1] - mtop)
-                let e2 = exp(sv[2] - mtop)
-                let e3 = exp(sv[3] - mtop)
+                var e0 = exp(sv[0] - mtop)
+                var e1 = exp(sv[1] - mtop)
+                var e2 = exp(sv[2] - mtop)
+                var e3 = exp(sv[3] - mtop)
+                static_if (QSA || GATHER) {   // a step whose every key is dropped leaves the running max at its floor, where a dropped score would read as the max
+                    e0 = sv[0] <= -1.0e38 ? 0.0 : e0
+                    e1 = sv[1] <= -1.0e38 ? 0.0 : e1
+                    e2 = sv[2] <= -1.0e38 ? 0.0 : e2
+                    e3 = sv[3] <= -1.0e38 ? 0.0 : e3
+                }
                 var lloc = e0 + e1 + e2 + e3
                 lloc += subgroupShuffleXor(lloc, 1u)
                 lloc += subgroupShuffleXor(lloc, 2u)
@@ -5209,16 +6601,24 @@ class template FaMmaCuT {
         for [unroll] (f in range(8)) {
             for [unroll] (e in range(8)) {
                 let row = q0 + g * 16u + mma_acc_row(lane, e)
-                if (row < pa.rows) {
+                var olive = row < pa.rows
+                var orow = pa.row0 + row   // the window row the element lands in, and its query head
+                var oh = h
+                static_if (GATHER) {
+                    olive = row < pa.kv_mul
+                    orow = pa.row0 + grow
+                    oh = h + row
+                }
+                if (olive) {
                     var ov = mma_acc_get(o[f], e) * ((e & 2) != 0 ? i_hi : i_lo)
                     let col = c * FMC_PART + uint(f) * 16u + mma_acc_col(lane, e)
                     static_if (GATED) {   // the gate half is read unscaled, one float of its word
-                        let gat = (pa.row0 + row) * qstride + h * qhs + HS + col
+                        let gat = orow * qstride + oh * qhs + HS + col
                         let gw = qpanel4[gat / 4u]
                         let gi = gat & 3u
                         ov *= sigmoid_f32(gi == 0u ? gw.x : (gi == 1u ? gw.y : (gi == 2u ? gw.z : gw.w)))
                     }
-                    let at = (pa.row0 + row) * pa.qd + h * HS + col
+                    let at = orow * pa.qd + oh * HS + col
                     static_if (OUT16) {
                         outp[at] = float16(ov)
                     } else {
@@ -5300,6 +6700,128 @@ class CuFaMmaH256GF16 : FaMmaCuT {
     override GATED = true
 
     [cuda_kernel(local_size_x = 384, name = "fa_mma_h256_g_f16_cls_cuda")]
+    def run {
+        fa_mma_body()
+    }
+}
+
+//! the wide flash tile of an indexer layer's window (`QSA`): head 256 under the head's gate, the rows' masks its fifth plane
+[cuda_dispatch(name = "fa_mma_h256_g_qsa_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class CuFaMmaH256GQsa : FaMmaCuT {
+    typedef OT = float
+    override HS = 256u
+    override GATED = true
+    override QSA = true
+
+    [cuda_kernel(local_size_x = 384, name = "fa_mma_h256_g_qsa_cls_cuda")]
+    def run {
+        fa_mma_body()
+    }
+}
+
+//! ... and the f16 O store
+[cuda_dispatch(name = "fa_mma_h256_g_f16_qsa_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class CuFaMmaH256GF16Qsa : FaMmaCuT {
+    typedef OT = float16
+    override HS = 256u
+    override OUT16 = true
+    override GATED = true
+    override QSA = true
+
+    [cuda_kernel(local_size_x = 384, name = "fa_mma_h256_g_f16_qsa_cls_cuda")]
+    def run {
+        fa_mma_body()
+    }
+}
+
+//! ... and the two with no gate: a tq4 mirror's window, whose un-rotation gates the rows after the tile
+[cuda_dispatch(name = "fa_mma_h256_qsa_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class CuFaMmaH256Qsa : FaMmaCuT {
+    typedef OT = float
+    override HS = 256u
+    override QSA = true
+
+    [cuda_kernel(local_size_x = 384, name = "fa_mma_h256_qsa_cls_cuda")]
+    def run {
+        fa_mma_body()
+    }
+}
+
+[cuda_dispatch(name = "fa_mma_h256_f16_qsa_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class CuFaMmaH256F16Qsa : FaMmaCuT {
+    typedef OT = float16
+    override HS = 256u
+    override OUT16 = true
+    override QSA = true
+
+    [cuda_kernel(local_size_x = 384, name = "fa_mma_h256_f16_qsa_cls_cuda")]
+    def run {
+        fa_mma_body()
+    }
+}
+
+//! an indexer layer's window rows that gather (`GATHER`): head 256, a block of two subgroups a (window row, K/V head); under the head's
+//! gate, f32 and f16 O store ...
+[cuda_dispatch(name = "fa_gather_h256_g_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class CuFaGatherH256G : FaMmaCuT {
+    typedef OT = float
+    override HS = 256u
+    override GATED = true
+    override GATHER = true
+    override NT = 64u
+    override QROWS = 32u
+    override KST = 33u
+
+    [cuda_kernel(local_size_x = 64, name = "fa_gather_h256_g_cls_cuda")]
+    def run {
+        fa_mma_body()
+    }
+}
+
+[cuda_dispatch(name = "fa_gather_h256_g_f16_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class CuFaGatherH256GF16 : FaMmaCuT {
+    typedef OT = float16
+    override HS = 256u
+    override OUT16 = true
+    override GATED = true
+    override GATHER = true
+    override NT = 64u
+    override QROWS = 32u
+    override KST = 33u
+
+    [cuda_kernel(local_size_x = 64, name = "fa_gather_h256_g_f16_cls_cuda")]
+    def run {
+        fa_mma_body()
+    }
+}
+
+//! ... and the two with no gate: a tq4 mirror's window, whose un-rotation gates the rows after the tile
+[cuda_dispatch(name = "fa_gather_h256_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class CuFaGatherH256 : FaMmaCuT {
+    typedef OT = float
+    override HS = 256u
+    override GATHER = true
+    override NT = 64u
+    override QROWS = 32u
+    override KST = 33u
+
+    [cuda_kernel(local_size_x = 64, name = "fa_gather_h256_cls_cuda")]
+    def run {
+        fa_mma_body()
+    }
+}
+
+[cuda_dispatch(name = "fa_gather_h256_f16_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class CuFaGatherH256F16 : FaMmaCuT {
+    typedef OT = float16
+    override HS = 256u
+    override OUT16 = true
+    override GATHER = true
+    override NT = 64u
+    override QROWS = 32u
+    override KST = 33u
+
+    [cuda_kernel(local_size_x = 64, name = "fa_gather_h256_f16_cls_cuda")]
     def run {
         fa_mma_body()
     }
@@ -5492,6 +7014,19 @@ class CuRouterGemv : RouterGemvT {
     }
 }
 
+//! the router GEMV (`RouterGemvT`) over the f32 rows a float4 a lane step: rows as wide as a hyper-connection site's streams
+[cuda_dispatch(name = "router_gemv_v4_cls", grid = "ne", params = "ne : int64")]
+class CuRouterGemvV4 : RouterGemvT {
+    typedef KT = float4
+    typedef XT = float4
+    override VW = 4u
+
+    [cuda_kernel(local_size_x = 256, name = "router_gemv_v4_cls_cuda")]
+    def run {
+        router_body()
+    }
+}
+
 //! the router GEMV (`RouterGemvT`) over the f16 rows read as f16 pairs, one word a step (the E-series pre-step's projection,
 //! the image's rows on the device)
 [cuda_dispatch(name = "router_gemv_f16_cls", grid = "ne", params = "ne : int64")]
@@ -5584,6 +7119,8 @@ let DNC_DB1 = uint(DN_MAX_DS / 32l)        //! the second state tile's first 16-
 let DNC_TS4 = 3u    //! a 16-wide pair matrix's row quads (T, P): two quads and a pad
 let DNC_VS4 = 5u    //! a 32-wide pair matrix's row quads (delta / solved, solved-to-end): four quads and a pad
 let DNC_LS = 17u    //! the lower matrix's row floats: sixteen and a pad
+let DNC_REC_T = DN_CHUNK_C * DNC_TS4   //! a (chunk, head) record's quads a pair matrix: T's pairs, T's residues, P's pairs, P's residues
+let DNC_REC_Q = 4u * DNC_REC_T + 3u * DN_CHUNK_C / 4u   //! ... and its quads in all: the four matrices, then the prefix, its exp and the beta as floats
 
 [ |> template_struct_instance]
 class template DnScanChunkCuT {
@@ -5594,6 +7131,9 @@ class template DnScanChunkCuT {
     @ssbo @binding = 3 orows : array<float>              //! the raw o rows at o_off
     @ssbo @binding = 4 @readonly caps : array<uint>      //! the window's capture records
     @ssbo @binding = 5 capst : array<float>              //! the checkpoint rows (`snap_dev`): a capture's state lands at its row's base plus the layer's
+    @template_constant PRE : bool = false   //!< the chunks' state-free work is made ahead for the whole part (`dn_chunk_intra_body`, a workgroup a (chunk, head)) and the scan reads it: no gate, Gram or solve inside the chain
+    @ssbo @binding = 6 @template_gate = PRE pre4 : array<uint4>   //! a record a (chunk, head): `DNC_REC_Q` quads
+    @ssbo @binding = 6 @role = "alias" @template_gate = PRE pref : array<float>
     @kargs pa : DnScanArgs
     @workgroup qhi : uint4[int(DN_CHUNK_C) * int(DNC_QS4)]   //! the chunk's q rows as f16 pairs, [t][d], and their residues
     @workgroup qlo : uint4[int(DN_CHUNK_C) * int(DNC_QS4)]
@@ -5634,14 +7174,12 @@ class template DnScanChunkCuT {
     //! the chunk at `cs`'s rows into registers: a thread eight consecutive q and k values (`pq` / `pk`), subgroup 7's first sixteen
     //! lanes the raw gate and beta; a row past the window reads zero
     [spirv_inline]
-    def fetch_chunk(cs : uint; var pq, pk : float4[2]; var pg, pb : float&) {
+    def fetch_chunk(cs, h : uint; gates : bool; var pq, pk : float4[2]; var pg, pb : float&) {
         let tid = gl_LocalInvocationID.x
         let lane = tid & 31u
         let sg = tid >> 5u
         let ds = pa.ds
         let dq = ds / 8u
-        let nsl = ds / DNC_V
-        let h = gl_WorkGroupID.x / nsl
         let kh = h % pa.nkh
         let cbase = pa.row0 * pa.cd
         {
@@ -5656,10 +7194,182 @@ class template DnScanChunkCuT {
             pk[0] = on ? conv4[k4] : float4(0.0)
             pk[1] = on ? conv4[k4 + 1u] : float4(0.0)
         }
-        if (sg == 7u && lane < DN_CHUNK_C) {
+        if (gates && sg == 7u && lane < DN_CHUNK_C) {
             let on = cs + lane < pa.npos
             pg = on ? smalls[pa.g_off + (pa.row0 + cs + lane) * pa.nvh + h] : 0.0
             pb = on ? smalls[pa.beta_off + (pa.row0 + cs + lane) * pa.nvh + h] : 0.0
+        }
+    }
+
+    //! the part's chunk `ri`'s record into registers (`PRE`): subgroup 7's first sixteen lanes the prefix, its exp and the beta,
+    //! the first `4 x DNC_REC_T` threads a quad each of T's and P's pairs; a chunk past the part (`on` false) reads zero
+    [spirv_inline]
+    def fetch_pre(ri, h : uint; on : bool; var pg, pb, pe : float&; var pt : uint4&) {
+        static_if (PRE) {
+            let tid = gl_LocalInvocationID.x
+            let rb = (ri * pa.nvh + h) * DNC_REC_Q
+            if (tid < 4u * DNC_REC_T) {
+                pt = on ? pre4[rb + tid] : uint4(0u)
+            }
+            if ((tid >> 5u) == 7u && (tid & 31u) < DN_CHUNK_C) {
+                let fb = (rb + 4u * DNC_REC_T) * 4u + (tid & 31u)
+                pg = on ? pref[fb] : 0.0
+                pe = on ? pref[fb + DN_CHUNK_C] : 0.0
+                pb = on ? pref[fb + 2u * DN_CHUNK_C] : 0.0
+            }
+        }
+    }
+
+    //! a (chunk, head)'s state-free work, a workgroup each over the whole part (`PRE`): the gates' prefix, the lower matrix
+    //! beta K K^T under the decays, its inverse T and the query-key triangle P, written as the record the scan reads
+    [spirv_inline]
+    def dn_chunk_intra_body {   // nolint:STYLE037,STYLE038 - the scan's own phases, lifted out of its chain
+        static_if (PRE) {
+            let QS4 = DNC_QS4
+            let LS = DNC_LS
+            let ds = pa.ds
+            let dq = ds / 8u
+            let nblk = ds / 16u
+            let chunk = gl_WorkGroupID.x / pa.nvh
+            let h = gl_WorkGroupID.x - chunk * pa.nvh
+            var c0 = 0u
+            var valid = 0u
+            {   // the scan's own cuts: sixteen rows a chunk from the part's start and from each capture row
+                var left = chunk
+                var start = 0u
+                var found = false
+                while (!found && start < pa.npos) {
+                    var next = pa.npos
+                    var ci = 0u
+                    while (ci < pa.cap_n) {
+                        let cr = caps[pa.cap_rec + ci * 2u]
+                        if (cr > start && cr < next) {
+                            next = cr
+                        }
+                        ci++
+                    }
+                    let n = (next - start + DN_CHUNK_C - 1u) / DN_CHUNK_C
+                    if (left < n) {
+                        c0 = start + left * DN_CHUNK_C
+                        valid = min(DN_CHUNK_C, next - c0)
+                        found = true
+                    } else {
+                        left -= n
+                        start = next
+                    }
+                }
+            }
+            let tid = gl_LocalInvocationID.x
+            let sg = tid >> 5u
+            let lane = tid & 31u
+            let mt = int(lane >> 3u)
+            let mr = int(lane & 7u)
+            let aa = smalls[pa.a_off + h]
+            let dtb = smalls[pa.dt_off + h]
+            var pq, pk : float4[2]
+            var pg = 0.0
+            var pb = 0.0
+            fetch_chunk(c0, h, true, pq, pk, pg, pb)
+            if (tid < DN_CHUNK_C * dq) {
+                let on = tid / dq < valid
+                let z = float4(0.0)
+                let at = (tid / dq) * QS4 + tid % dq
+                var lo : uint4
+                qhi[at] = split8(on ? pq[0] : z, on ? pq[1] : z, lo)
+                qlo[at] = lo
+                khi[at] = split8(on ? pk[0] : z, on ? pk[1] : z, lo)
+                klo[at] = lo
+            }
+            if (sg == 7u) {
+                var g = lane < valid ? aa * softplus(pg + dtb) : 0.0
+                for [unroll] (s in range(4)) {
+                    let off = 1u << uint(s)
+                    let up = subgroupShuffle(g, lane >= off ? lane - off : lane)
+                    if (lane >= off) {
+                        g += up
+                    }
+                }
+                if (lane < DN_CHUNK_C) {
+                    prefix[lane] = g
+                    egs[lane] = exp(g)
+                    bts[lane] = lane < valid ? sigmoid_f32(pb) : 0.0
+                }
+            }
+            barrier()
+            if (sg == 4u || sg == 5u) {   // K K^T and Q K^T, as the scan's subgroups 4 and 5 run them
+                var acc : coopmatAcc_f32_16x16
+                let aa0 = (mr + 8 * (mt & 1)) * int(QS4) + (mt >> 1)
+                let bb0 = (mr + 8 * (mt >> 1)) * int(QS4) + (mt & 1)
+                for (ks in range(int(nblk))) {
+                    var a0, a1 : coopmatA_f16_16x16
+                    var b0, b1 : coopmatB_f16_16x16
+                    if (sg == 4u) {
+                        ldmatrix(a0, unsafe(addr(khi[aa0 + ks * 2])))
+                        ldmatrix(a1, unsafe(addr(klo[aa0 + ks * 2])))
+                    } else {
+                        ldmatrix(a0, unsafe(addr(qhi[aa0 + ks * 2])))
+                        ldmatrix(a1, unsafe(addr(qlo[aa0 + ks * 2])))
+                    }
+                    ldmatrix(b0, unsafe(addr(khi[bb0 + ks * 2])))
+                    ldmatrix(b1, unsafe(addr(klo[bb0 + ks * 2])))
+                    acc = coopmatMulAdd(a1, b0, acc)
+                    acc = coopmatMulAdd(a0, b1, acc)
+                    acc = coopmatMulAdd(a0, b0, acc)
+                }
+                if (sg == 4u) {
+                    for [unroll] (e in range(8)) {
+                        let r = mma_acc_row(lane, e)
+                        let c = mma_acc_col(lane, e)
+                        lower[r * LS + c] = (c < r && r < valid) ? bts[r] * mma_acc_get(acc, e) * exp(prefix[r] - prefix[c]) : 0.0
+                    }
+                } else {
+                    for [unroll] (i in range(4)) {
+                        let e = i * 2
+                        let r = mma_acc_row(lane, e)
+                        let c = mma_acc_col(lane, e)
+                        let p0 = (c <= r && r < valid) ? mma_acc_get(acc, e) * exp(prefix[r] - prefix[c]) : 0.0
+                        let p1 = (c + 1u <= r && r < valid) ? mma_acc_get(acc, e + 1) * exp(prefix[r] - prefix[c + 1u]) : 0.0
+                        var lo = 0u
+                        let hi = split2(float2(p0, p1), lo)
+                        phi[pair_at(r, c)][pair_word(c)] = hi
+                        plo[pair_at(r, c)][pair_word(c)] = lo
+                    }
+                }
+            }
+            barrier()
+            {   // T = (I + beta A)^-1, the scan's own walk
+                let half = lane >> 4u
+                let col = lane & 15u
+                let ru = sg * 2u + half
+                var x = col == ru ? 1.0 : (col < ru ? -lower[ru * LS + col] : 0.0)
+                for [unroll] (i in range(15)) {
+                    let pu = 15u - uint(i)
+                    let xp = subgroupShuffle(x, half * 16u + pu)
+                    if (pu < ru && col < pu) {
+                        x -= xp * lower[pu * LS + col]
+                    }
+                }
+                let xn = subgroupShuffle(x, half * 16u + ((col + 1u) & 15u))
+                if ((col & 1u) == 0u) {
+                    let tp = split_pair(float2(x, xn))
+                    thi[pair_at(ru, col)][pair_word(col)] = tp.x
+                    tlo[pair_at(ru, col)][pair_word(col)] = tp.y
+                }
+            }
+            barrier()
+            let rb = gl_WorkGroupID.x * DNC_REC_Q
+            if (tid < DNC_REC_T) {
+                pre4[rb + tid] = thi[tid]
+                pre4[rb + DNC_REC_T + tid] = tlo[tid]
+                pre4[rb + 2u * DNC_REC_T + tid] = phi[tid]
+                pre4[rb + 3u * DNC_REC_T + tid] = plo[tid]
+            }
+            if (tid < DN_CHUNK_C) {
+                let fb = (rb + 4u * DNC_REC_T) * 4u + tid
+                pref[fb] = prefix[tid]
+                pref[fb + DN_CHUNK_C] = egs[tid]
+                pref[fb + 2u * DN_CHUNK_C] = bts[tid]
+            }
         }
     }
 
@@ -5725,7 +7435,11 @@ class template DnScanChunkCuT {
         var pv : float[8]
         var pg = 0.0
         var pb = 0.0
-        fetch_chunk(0u, pq, pk, pg, pb)
+        var pe = 0.0            // `PRE`: the chunk's decays' exp, beside its prefix in `pg` and its beta in `pb`
+        var pt = uint4(0u)      // ... and the thread's quad of T's and P's pairs
+        fetch_chunk(0u, h, !PRE, pq, pk, pg, pb)
+        fetch_pre(0u, h, pa.npos > 0u, pg, pb, pe, pt)
+        var ri = 0u             // ... the chunk's record
         if (sg < 2u) {
             fetch_v(0u, pv)
         }
@@ -5769,25 +7483,43 @@ class template DnScanChunkCuT {
                     slo[v * QS4 + c / 8u + DNC_DB1 * 2u][pair_word(c)] = lo
                 }
             }
-            if (sg == 7u) {
-                var g = lane < valid ? aa * softplus(pg + dtb) : 0.0
-                for [unroll] (s in range(4)) {
-                    let off = 1u << uint(s)
-                    let up = subgroupShuffle(g, lane >= off ? lane - off : lane)
-                    if (lane >= off) {
-                        g += up
+            static_if (PRE) {   // the chunk's record off the registers: the gates, T's and P's pairs
+                if (sg == 7u && lane < DN_CHUNK_C) {
+                    prefix[lane] = pg
+                    egs[lane] = pe
+                    bts[lane] = pb
+                }
+                if (tid < DNC_REC_T) {
+                    thi[tid] = pt
+                } elif (tid < 2u * DNC_REC_T) {
+                    tlo[tid - DNC_REC_T] = pt
+                } elif (tid < 3u * DNC_REC_T) {
+                    phi[tid - 2u * DNC_REC_T] = pt
+                } elif (tid < 4u * DNC_REC_T) {
+                    plo[tid - 3u * DNC_REC_T] = pt
+                }
+            } else {
+                if (sg == 7u) {
+                    var g = lane < valid ? aa * softplus(pg + dtb) : 0.0
+                    for [unroll] (s in range(4)) {
+                        let off = 1u << uint(s)
+                        let up = subgroupShuffle(g, lane >= off ? lane - off : lane)
+                        if (lane >= off) {
+                            g += up
+                        }
+                    }
+                    if (lane < DN_CHUNK_C) {
+                        prefix[lane] = g
+                        egs[lane] = exp(g)
+                        bts[lane] = lane < valid ? sigmoid_f32(pb) : 0.0
                     }
                 }
-                if (lane < DN_CHUNK_C) {
-                    prefix[lane] = g
-                    egs[lane] = exp(g)
-                    bts[lane] = lane < valid ? sigmoid_f32(pb) : 0.0
-                }
             }
-            fetch_chunk(c0 + valid, pq, pk, pg, pb)
+            fetch_chunk(c0 + valid, h, !PRE, pq, pk, pg, pb)
+            fetch_pre(ri + 1u, h, c0 + valid < pa.npos, pg, pb, pe, pt)
             barrier()
             // the six products, one a subgroup: K S and Q S over ds a half each (0-3), K K^T (4), Q K^T (5), each epilogue off the lane elements
-            if (sg < 6u) {
+            if (sg < (PRE ? 4u : 6u)) {
                 var acc : coopmatAcc_f32_16x16
                 let a_is_k = sg < 2u || sg == 4u
                 let b_is_s = sg < 4u
@@ -5876,25 +7608,27 @@ class template DnScanChunkCuT {
                     }
                 }
             }
-            barrier()
-            // T = (I + beta A)^-1, a row a lane half and a lane a column: the fifteen pivots walked on every lane under a predicate, so the shuffle chain stays converged
-            {
-                let half = lane >> 4u
-                let col = lane & 15u
-                let ru = sg * 2u + half
-                var x = col == ru ? 1.0 : (col < ru ? -lower[ru * LS + col] : 0.0)
-                for [unroll] (i in range(15)) {
-                    let pu = 15u - uint(i)
-                    let xp = subgroupShuffle(x, half * 16u + pu)
-                    if (pu < ru && col < pu) {
-                        x -= xp * lower[pu * LS + col]
+            static_if (!PRE) {
+                barrier()
+                // T = (I + beta A)^-1, a row a lane half and a lane a column: the fifteen pivots walked on every lane under a predicate, so the shuffle chain stays converged
+                {
+                    let half = lane >> 4u
+                    let col = lane & 15u
+                    let ru = sg * 2u + half
+                    var x = col == ru ? 1.0 : (col < ru ? -lower[ru * LS + col] : 0.0)
+                    for [unroll] (i in range(15)) {
+                        let pu = 15u - uint(i)
+                        let xp = subgroupShuffle(x, half * 16u + pu)
+                        if (pu < ru && col < pu) {
+                            x -= xp * lower[pu * LS + col]
+                        }
                     }
-                }
-                let xn = subgroupShuffle(x, half * 16u + ((col + 1u) & 15u))
-                if ((col & 1u) == 0u) {
-                    let tp = split_pair(float2(x, xn))
-                    thi[pair_at(ru, col)][pair_word(col)] = tp.x
-                    tlo[pair_at(ru, col)][pair_word(col)] = tp.y
+                    let xn = subgroupShuffle(x, half * 16u + ((col + 1u) & 15u))
+                    if ((col & 1u) == 0u) {
+                        let tp = split_pair(float2(x, xn))
+                        thi[pair_at(ru, col)][pair_word(col)] = tp.x
+                        tlo[pair_at(ru, col)][pair_word(col)] = tp.y
+                    }
                 }
             }
             barrier()
@@ -5994,6 +7728,7 @@ class template DnScanChunkCuT {
                 ci++
             }
             c0 += valid
+            ri++
         }
         for [unroll] (e in range(8)) {
             let v = vh * 16u + mma_acc_row(lane, e)
@@ -6005,6 +7740,28 @@ class template DnScanChunkCuT {
                 state[sbase + (d + DNC_DB1 * 16u) * ds + v] = mma_acc_get(st1, e)
             }
         }
+    }
+}
+
+//! the chunks' state-free work of a window part, a workgroup a (chunk, head) (`DnScanChunkCuT` under `PRE`, `dn_chunk_intra_body`)
+[cuda_dispatch(name = "dn_chunk_intra_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class CuDnChunkIntra : DnScanChunkCuT {
+    override PRE = true
+
+    [cuda_kernel(local_size_x = 256, name = "dn_chunk_intra_cls_cuda")]
+    def run {
+        dn_chunk_intra_body()
+    }
+}
+
+//! ... and the scan that reads its records: no gate, Gram or solve inside the chain
+[cuda_dispatch(name = "dn_scan_chunk_pre_cls", grid = "wgs", params = "wgs : int64")]
+class CuDnScanChunkPre : DnScanChunkCuT {
+    override PRE = true
+
+    [cuda_kernel(local_size_x = 256, min_blocks = 2, name = "dn_scan_chunk_pre_cls_cuda")]
+    def run {
+        dn_scan_chunk_cu_body()
     }
 }
 
@@ -6065,6 +7822,30 @@ class CuMoeCombine : GkMoeCombine {
     }
 }
 
+//! the routed combine with every slot live (a step whose experts all ride the device): `TG` lanes a position stride its row,
+//! the slots summed from zero four loads in flight - `GkMoeCombine` off the window
+[ |> template_struct_instance]
+class template MoeCombineWideCuT : GkMoeCombine {
+    override WINDOW = false
+    @template_constant TG : uint = 1024u   //!< the workgroup's lanes, the row loop's stride
+
+    def comb_wide_body {
+        var i = gl_LocalInvocationID.x
+        while (i < pa.n) {
+            comb_elem(gl_WorkGroupID.x, i)
+            i += TG
+        }
+    }
+}
+
+[cuda_dispatch(name = "combine_wide_cls", grid = "npos", params = "npos : int64")]
+class CuMoeCombineWide : MoeCombineWideCuT {
+    [cuda_kernel(local_size_x = 1024, name = "combine_wide_cls_cuda")]
+    def run {
+        comb_wide_body()
+    }
+}
+
 //! `GkMoeCombine`'s by-row form for the per-expert chain: a workgroup a window row, its weighted down row added onto its
 //! position's accumulated row (the chain zeroes the accumulator at its first expert)
 [cuda_dispatch(name = "combine_row_cls", grid = "rows", params = "rows : int64")]
@@ -6096,12 +7877,330 @@ class CuHcInit : GkHcInit {
     }
 }
 
+struct HcNormInjArgs {
+    dim : uint     //! a stream's width
+    hc : uint      //! the residual streams, four at most
+    woff : uint    //! the site's gamma rows in wn: stream c's at woff + c * dim
+    ioff : uint    //! the site's scatter rows in winj: logit j's at ioff + j * hc * dim
+    row0 : uint    //! the first wide row read; the normed rows and the logits land from row 0
+    eps : float
+}
+
+//! whether a site's planes sit on whole float4 words for `HcNormInjCuT`: the streams, the gamma rows and the scatter rows
+def hc_norm_inj_fits(dim, hc, woff, ioff : int64) : bool => hc >= 1l && hc <= 4l && dim % 4l == 0l && woff % 4l == 0l && ioff % 4l == 0l
+
+//! a mixer site's grouped rms (`GkHcNorm`) and its scatter logits (the router GEMV over the normed streams) in one dispatch: a
+//! workgroup a wide row, a lane the float4 words `TG` apart. Every stream's sum of squares comes off the slab, then the lane
+//! norms its words, stores them and dots them against the site's scatter rows - the streams read once, two load waves a row
+[ |> template_struct_instance]
+class template HcNormInjCuT : GkWgReduce {
+    @ssbo @binding = 0 @role = "read" res4 : array<float4>      //! the wide rows, [rows x hc x dim]
+    @ssbo @binding = 1 @role = "write" xn4 : array<float4>      //! the normed streams, the same layout
+    @ssbo @binding = 2 @role = "weight" wn4 : array<float4>     //! the gamma rows
+    @ssbo @binding = 3 @role = "weight" winj4 : array<float4>   //! the scatter rows
+    @ssbo @binding = 4 @role = "write" inj : array<float>       //! the logits, [rows x hc]
+    @kargs pa : HcNormInjArgs
+    @template_constant TG : uint = 1024u   //!< the workgroup's lanes: `part` holds four partials a subgroup, 32 subgroups
+
+    def hc_norm_inj_body {   // nolint:STYLE038 - the two passes share the lane's words and the streams' inverse norms
+        let row = gl_WorkGroupID.x
+        let lane = gl_LocalInvocationID.x
+        let wps = pa.dim / 4u
+        let hcd4 = pa.hc * wps
+        let src = (pa.row0 + row) * hcd4
+        let dst = row * hcd4
+        var s0 = 0.0
+        var s1 = 0.0
+        var s2 = 0.0
+        var s3 = 0.0
+        var w = lane
+        while (w < hcd4) {
+            let v = res4[src + w]
+            let d = dot4_seq(v, v)
+            let c = w / wps
+            s0 += c == 0u ? d : 0.0
+            s1 += c == 1u ? d : 0.0
+            s2 += c == 2u ? d : 0.0
+            s3 += c == 3u ? d : 0.0
+            w += TG
+        }
+        s0 = gk_subgroup_add(s0)
+        s1 = gk_subgroup_add(s1)
+        s2 = gk_subgroup_add(s2)
+        s3 = gk_subgroup_add(s3)
+        if (gl_SubgroupInvocationID == 0u) {
+            part[gl_SubgroupID * 4u] = s0
+            part[gl_SubgroupID * 4u + 1u] = s1
+            part[gl_SubgroupID * 4u + 2u] = s2
+            part[gl_SubgroupID * 4u + 3u] = s3
+        }
+        barrier()
+        var t0 = 0.0
+        var t1 = 0.0
+        var t2 = 0.0
+        var t3 = 0.0
+        var sgi = 0u
+        while (sgi < gl_NumSubgroups) {
+            t0 += part[sgi * 4u]
+            t1 += part[sgi * 4u + 1u]
+            t2 += part[sgi * 4u + 2u]
+            t3 += part[sgi * 4u + 3u]
+            sgi++
+        }
+        let i0 = rms_inv(t0 / float(pa.dim) + pa.eps, RSQRT)
+        let i1 = rms_inv(t1 / float(pa.dim) + pa.eps, RSQRT)
+        let i2 = rms_inv(t2 / float(pa.dim) + pa.eps, RSQRT)
+        let i3 = rms_inv(t3 / float(pa.dim) + pa.eps, RSQRT)
+        barrier()   // every lane holds the sums before the slab takes the logits' partials
+        let wnb = pa.woff / 4u
+        let ib = pa.ioff / 4u
+        let j1 = min(1u, pa.hc - 1u) * hcd4   // a logit past the streams redots the last row: its loads ride along, never stored
+        let j2 = min(2u, pa.hc - 1u) * hcd4
+        let j3 = min(3u, pa.hc - 1u) * hcd4
+        var a0 = 0.0
+        var a1 = 0.0
+        var a2 = 0.0
+        var a3 = 0.0
+        w = lane
+        while (w < hcd4) {
+            let c = w / wps
+            let inv = c == 0u ? i0 : (c == 1u ? i1 : (c == 2u ? i2 : i3))
+            let xv = (res4[src + w] * float4(inv)) * wn4[wnb + w]
+            xn4[dst + w] = xv
+            a0 += dot4_seq(winj4[ib + w], xv)
+            a1 += dot4_seq(winj4[ib + j1 + w], xv)
+            a2 += dot4_seq(winj4[ib + j2 + w], xv)
+            a3 += dot4_seq(winj4[ib + j3 + w], xv)
+            w += TG
+        }
+        a0 = gk_subgroup_add(a0)
+        a1 = gk_subgroup_add(a1)
+        a2 = gk_subgroup_add(a2)
+        a3 = gk_subgroup_add(a3)
+        if (gl_SubgroupInvocationID == 0u) {
+            part[gl_SubgroupID * 4u] = a0
+            part[gl_SubgroupID * 4u + 1u] = a1
+            part[gl_SubgroupID * 4u + 2u] = a2
+            part[gl_SubgroupID * 4u + 3u] = a3
+        }
+        barrier()
+        if (lane < pa.hc) {   // lane j sums logit j
+            var t = 0.0
+            sgi = 0u
+            while (sgi < gl_NumSubgroups) {
+                t += part[sgi * 4u + lane]
+                sgi++
+            }
+            inj[row * pa.hc + lane] = t
+        }
+    }
+}
+
+[cuda_dispatch(name = "hc_norm_inj_cls", grid = "wgs", params = "wgs : int64")]
+class CuHcNormInj : HcNormInjCuT {
+    [cuda_kernel(local_size_x = 1024, name = "hc_norm_inj_cls_cuda")]
+    def run {
+        hc_norm_inj_body()
+    }
+}
+
+let HCSN_LANE_WORDS = 2   //! the float4 words of a wide row a lane of `HcScatNormQCuT` holds
+
+struct HcScatNormArgs {
+    dim : uint       //! a stream's width
+    hc : uint        //! the residual streams, four at most
+    woff : uint      //! the site's gamma rows in wn: stream c's at woff + c * dim
+    ioff : uint      //! the site's scatter rows in winj: logit j's at ioff + j * hc * dim
+    eps : float
+    scat : uint      //! 1 = a block's output lands in the streams ahead of the norm, under the fields below (`GkHcCombArgs`'); 0 = the streams stand scattered
+    moe_on : uint
+    sh_on : uint
+    gated : uint
+    lstride : uint
+}
+
+//! whether a site's planes sit on the words `HcScatNormQCuT` holds: a wide row of `HCSN_LANE_WORDS` words a lane, whole Q8_0 blocks a stream
+def hc_scat_norm_fits(dim, hc, woff, ioff : int64) : bool
+    => hc >= 1l && hc <= 4l && hc * dim == 4l * 1024l * int64(HCSN_LANE_WORDS) && dim % 32l == 0l && woff % 4l == 0l && ioff % 4l == 0l
+
+//! a window mixer site's whole read of the wide rows in one pass, a workgroup a wide row, a lane its `HCSN_LANE_WORDS` float4 words `TG` apart:
+//! the landing block's output added under `scat` (`GkHcCombine`), the streams normed off the registers (`GkHcNorm`), each normed word
+//! stored as half pairs and Q8_0 feed bytes and dotted into the scatter logits; the landing block's logits are read before the row's own land
+[ |> template_struct_instance]
+class template HcScatNormQCuT : GkQ8BlockStore {
+    @ssbo @binding = 0 @role = "readwrite" res4 : array<float4>   //! the wide rows, [rows x hc x dim]
+    @ssbo @binding = 1 @role = "write" xnh : array<uint>          //! the normed streams' half pairs, the same layout
+    @ssbo @binding = 2 @role = "weight" wn4 : array<float4>       //! the gamma rows
+    @ssbo @binding = 3 @role = "weight" winj4 : array<float4>     //! the scatter rows
+    @ssbo @binding = 4 @role = "readwrite" inj : array<float>     //! the scatter logits, [rows x hc]
+    @ssbo @binding = 5 @role = "read" outr4 : array<float4>       //! the landing block's output rows [rows x dim]
+    @ssbo @binding = 6 @role = "read" acc4 : array<float4>        //! its routed sums [rows x dim], read under `moe_on`
+    @ssbo @binding = 7 @role = "read" logits : array<float>       //! the router logits rows, read under `gated`
+    @ssbo @binding = 8 @role = "write" outq : array<int8>         //! the normed streams' Q8_0 quants
+    @ssbo @binding = 9 @role = "write" outs : array<float>        //! ... and block scales
+    @kargs pa : HcScatNormArgs
+    @template_constant TG : uint = 1024u   //!< the workgroup's lanes: `part` holds four partials a subgroup, 32 subgroups
+    override OUT_Q8 = true
+
+    def hc_scat_norm_body {   // nolint:STYLE038 - the scatter, the norm and the three stores share the lane's words and the streams' inverse norms
+        let row = gl_WorkGroupID.x
+        let lane = gl_LocalInvocationID.x
+        let wps = pa.dim / 4u
+        let hcd4 = pa.hc * wps
+        let base = row * hcd4
+        var gt = 1.0
+        if (pa.scat != 0u && pa.moe_on != 0u && pa.gated != 0u) {
+            gt = sigmoid_f32(logits[row * pa.lstride + pa.lstride - 1u])
+        }
+        var x : float4[HCSN_LANE_WORDS]
+        var s0 = 0.0
+        var s1 = 0.0
+        var s2 = 0.0
+        var s3 = 0.0
+        for [unroll] (k in range(HCSN_LANE_WORDS)) {
+            let w = lane + uint(k) * TG
+            let c = w / wps
+            var v = res4[base + w]
+            if (pa.scat != 0u) {
+                let o4 = row * wps + (w - c * wps)
+                let wt = 2.0 / (1.0 + exp(-inj[row * pa.hc + c] / float(pa.hc)))
+                var add = float4(0.0)
+                if (pa.moe_on != 0u) {
+                    add = acc4[o4] * float4(wt)
+                    if (pa.sh_on != 0u) {
+                        add = add + outr4[o4] * float4(gt * wt)
+                    }
+                } else {
+                    add = outr4[o4] * float4(wt)
+                }
+                v = v + add
+                res4[base + w] = v
+            }
+            x[k] = v
+            let d = dot4_seq(v, v)
+            s0 += c == 0u ? d : 0.0
+            s1 += c == 1u ? d : 0.0
+            s2 += c == 2u ? d : 0.0
+            s3 += c == 3u ? d : 0.0
+        }
+        s0 = gk_subgroup_add(s0)
+        s1 = gk_subgroup_add(s1)
+        s2 = gk_subgroup_add(s2)
+        s3 = gk_subgroup_add(s3)
+        if (gl_SubgroupInvocationID == 0u) {
+            part[gl_SubgroupID * 4u] = s0
+            part[gl_SubgroupID * 4u + 1u] = s1
+            part[gl_SubgroupID * 4u + 2u] = s2
+            part[gl_SubgroupID * 4u + 3u] = s3
+        }
+        barrier()
+        var t0 = 0.0
+        var t1 = 0.0
+        var t2 = 0.0
+        var t3 = 0.0
+        var sgi = 0u
+        while (sgi < gl_NumSubgroups) {
+            t0 += part[sgi * 4u]
+            t1 += part[sgi * 4u + 1u]
+            t2 += part[sgi * 4u + 2u]
+            t3 += part[sgi * 4u + 3u]
+            sgi++
+        }
+        let i0 = rms_inv(t0 / float(pa.dim) + pa.eps, RSQRT)
+        let i1 = rms_inv(t1 / float(pa.dim) + pa.eps, RSQRT)
+        let i2 = rms_inv(t2 / float(pa.dim) + pa.eps, RSQRT)
+        let i3 = rms_inv(t3 / float(pa.dim) + pa.eps, RSQRT)
+        barrier()   // every lane holds the sums before the slab takes the logits' partials
+        let wnb = pa.woff / 4u
+        let ib = pa.ioff / 4u
+        let j1 = min(1u, pa.hc - 1u) * hcd4   // a logit past the streams redots the last row: its loads ride along, never stored
+        let j2 = min(2u, pa.hc - 1u) * hcd4
+        let j3 = min(3u, pa.hc - 1u) * hcd4
+        var a0 = 0.0
+        var a1 = 0.0
+        var a2 = 0.0
+        var a3 = 0.0
+        for [unroll] (k in range(HCSN_LANE_WORDS)) {
+            let w = lane + uint(k) * TG
+            let c = w / wps
+            let inv = c == 0u ? i0 : (c == 1u ? i1 : (c == 2u ? i2 : i3))
+            let xv = (x[k] * float4(inv)) * wn4[wnb + w]
+            xnh[(base + w) * 2u] = packHalf2x16(float2(xv.x, xv.y))
+            xnh[(base + w) * 2u + 1u] = packHalf2x16(float2(xv.z, xv.w))
+            blk_store((base + w) / 8u, lane % 8u, xv)
+            a0 += dot4_seq(winj4[ib + w], xv)
+            a1 += dot4_seq(winj4[ib + j1 + w], xv)
+            a2 += dot4_seq(winj4[ib + j2 + w], xv)
+            a3 += dot4_seq(winj4[ib + j3 + w], xv)
+        }
+        a0 = gk_subgroup_add(a0)
+        a1 = gk_subgroup_add(a1)
+        a2 = gk_subgroup_add(a2)
+        a3 = gk_subgroup_add(a3)
+        if (gl_SubgroupInvocationID == 0u) {
+            part[gl_SubgroupID * 4u] = a0
+            part[gl_SubgroupID * 4u + 1u] = a1
+            part[gl_SubgroupID * 4u + 2u] = a2
+            part[gl_SubgroupID * 4u + 3u] = a3
+        }
+        barrier()
+        if (lane < pa.hc) {   // lane j sums logit j
+            var t = 0.0
+            sgi = 0u
+            while (sgi < gl_NumSubgroups) {
+                t += part[sgi * 4u + lane]
+                sgi++
+            }
+            inj[row * pa.hc + lane] = t
+        }
+    }
+}
+
+[cuda_dispatch(name = "hc_scat_norm_q_cls", grid = "wgs", params = "wgs : int64"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC_WINDOW.md#hc-window-chain")]
+class CuHcScatNormQ : HcScatNormQCuT {
+    [cuda_kernel(local_size_x = 1024, name = "hc_scat_norm_q_cls_cuda")]
+    def run {
+        hc_scat_norm_body()
+    }
+}
+
+//! the mixer's tail off the half-float streams (`HcMixF16T`)
+[cuda_dispatch(name = "hc_mix_f16_cls", grid = "wgs", params = "wgs : int64")]
+class CuHcMixF16 : HcMixF16T {
+    [cuda_kernel(local_size_x = 256, name = "hc_mix_f16_cls_cuda")]
+    def run {
+        hc_mix_f16_body()
+    }
+}
+
+//! ... with the up projection as half floats too (`G16`)
+[cuda_dispatch(name = "hc_mix_g16_cls", grid = "wgs", params = "wgs : int64")]
+class CuHcMixG16 : HcMixF16T {
+    override G16 = true
+
+    [cuda_kernel(local_size_x = 256, name = "hc_mix_g16_cls_cuda")]
+    def run {
+        hc_mix_f16_body()
+    }
+}
+
 //! the grouped rms of the wide rows, a workgroup a stream row (`GkHcNorm`)
 [cuda_dispatch(name = "hc_norm_cls", grid = "wgs", params = "wgs : int64")]
 class CuHcNorm : GkHcNorm {
     [cuda_kernel(local_size_x = 256, name = "hc_norm_cls_cuda")]
     def run {
         hc_norm_body()
+    }
+}
+
+//! the mixer's low-rank row activated into Q8_K superblocks, the feed of an up plane in a superblock format (`HcLoRqT` under `KBLK`)
+[cuda_dispatch(name = "hc_lo_rq_k_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class CuHcLoRqK : HcLoRqT {
+    override KBLK = true
+
+    [cuda_kernel(local_size_x = 256, name = "hc_lo_rq_k_cls_cuda")]
+    def run {
+        rq_body()
     }
 }
 
@@ -6200,6 +8299,17 @@ class CuDnStepSig : DnStepFusedT {
     override REREAD = true
 
     [cuda_kernel(local_size_x = 256, name = "dn_step_sig_cls_cuda")]
+    def run {
+        dn_step_body()
+    }
+}
+
+//! the fused decode step's sigmoid out-gate stamp with a part's state rows held in registers (`DnStepFusedT` off `REREAD`)
+[cuda_dispatch(name = "dn_step_sig_hold_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class CuDnStepSigHold : DnStepFusedT {
+    override ZSIG = true
+
+    [cuda_kernel(local_size_x = 256, name = "dn_step_sig_hold_cls_cuda")]
     def run {
         dn_step_body()
     }
@@ -6308,6 +8418,17 @@ class CuTopKN2 : TopKRecords {
     }
 }
 
+//! the token step's select over the cache ring (`TopKRecords` under RING): a pick's hit records off the layer's ring row, the picks for the host
+[cuda_dispatch(name = "topk_ring_cls", grid = "npos", params = "npos : int64")]
+class CuTopKRing : TopKRecords {
+    override RING = true
+
+    [cuda_kernel(local_size_x = 256, name = "topk_ring_cls_cuda")]
+    def run {
+        row_picks(gl_WorkGroupID.x)
+    }
+}
+
 //! the window's per-row select (`TopKRecords`): the picks and weights alone, which the bucket schedule reads
 [cuda_dispatch(name = "topk_rows_cls", grid = "npos", params = "npos : int64")]
 class CuTopKRows : TopKRecords {
@@ -6401,6 +8522,163 @@ class CuClsArCombG4 : ArCombG4T {
     }
 }
 
+struct GatherFp4Args {
+    n : uint    //! the row width, a multiple of 64
+    k : uint    //! slots a position: grid entry r sits at position r / k
+    r1 : uint   //! the bucket rows: an entry mapped past them is left out
+}
+
+//! the routed block's gather of rows already in the FP4 feed's form, a workgroup a grid entry: its bucket row takes its
+//! position's nibble words, code words and row scale as they stand - a row is quantized once a position, not once a slot
+[ |> template_struct_instance]
+class template MoeGatherFp4CuT {
+    @ssbo @binding = 0 @role = "read" xq4 : array<uint4>       //! the positions' nibble words, n / 32 a row
+    @ssbo @binding = 1 @role = "read" xsw : array<uint>        //! ... their code words, n / 64 a row
+    @ssbo @binding = 2 @role = "read" xrs : array<float>       //! ... their row scales
+    @ssbo @binding = 3 @role = "read" slot_idx : array<uint>   //! grid entry -> its bucket row
+    @ssbo @binding = 4 @role = "write" gq4 : array<uint4>      //! the bucket rows' nibble words
+    @ssbo @binding = 5 @role = "write" gsw : array<uint>       //! ... code words
+    @ssbo @binding = 6 @role = "write" grs : array<float>      //! ... row scales
+    @kargs pa : GatherFp4Args
+    @template_constant TG : uint = 64u   //!< the workgroup's lanes, the copies' stride
+
+    def gather_fp4_body {
+        let r = gl_WorkGroupID.x
+        let b = slot_idx[r]
+        if (b < pa.r1) {
+            let p = r / pa.k
+            let lane = gl_LocalInvocationID.x
+            let nq = pa.n / 32u
+            let nw = pa.n / 64u
+            var i = lane
+            while (i < nq) {
+                gq4[b * nq + i] = xq4[p * nq + i]
+                i += TG
+            }
+            i = lane
+            while (i < nw) {
+                gsw[b * nw + i] = xsw[p * nw + i]
+                i += TG
+            }
+            if (lane == 0u) {
+                grs[b] = xrs[p]
+            }
+        }
+    }
+}
+
+[cuda_dispatch(name = "moe_gather_fp4_cls", grid = "nk", params = "nk : int64")]
+class CuMoeGatherFp4 : MoeGatherFp4CuT {
+    [cuda_kernel(local_size_x = 64, name = "moe_gather_fp4_cls_cuda")]
+    def run {
+        gather_fp4_body()
+    }
+}
+
+struct NgramGatherArgs {
+    n : uint       //! a row's ctx words: its token, then its n - 1 predecessors, an EOS where the gather's rule cuts
+    heads : uint   //! the heads a row gathers
+    per : uint     //! heads an n-gram order: head h hashes a row's first 2 + h / per ctx words
+    hd : uint      //! a head's elements, a multiple of 16
+    scale : float  //! the table's scale
+}
+
+//! the high word of a 32 x 32 product: the vocabulary carries no 64-bit integer, PTX does
+def u32_mulhi(a, b : uint) : uint => cuda_asm_value("mul.hi.u32 %0, %1, %2;", a, b)
+
+//! the 64-bit value (hi : lo) modulo `div`, as words
+def u64_rem_u32(hi, lo, div : uint) : uint
+    => cuda_asm_value("\{ .reg .u64 a, b; cvt.u64.u32 a, %1; shl.b64 a, a, 32; cvt.u64.u32 b, %2; or.b64 a, a, b; cvt.u64.u32 b, %3; rem.u64 a, a, b; cvt.u32.u64 %0, a; \}", hi, lo, div)
+
+//! the n-gram side input's gather on the device (`ngram_gather`'s hash and rows), a workgroup a (row, head): the head's hash of the
+//! row's ctx words - each word times its 64-bit multiplier, the products xored, modulo the head's rows, past its first row - then the
+//! table row decoded by the stamp (`tab_elem`): a byte an element, or under `NL4` IQ4_NL's 18-byte blocks of 32, a row starting on a word, not a quad
+[ |> template_struct_instance]
+class template NgramGatherCuT {
+    @ssbo @binding = 0 @role = "read" ctx : array<uint>        //! [rows x n] the ctx words
+    @ssbo @binding = 1 @role = "weight" tab16 : array<uint4>   //! the table as stored, a row `hd / 16` words
+    @ssbo @binding = 2 @role = "read" hm : array<uint>         //! the hash constants: n multipliers (lo, hi), then a head's (rows, first row)
+    @ssbo @binding = 3 @role = "write" side : array<float>     //! [rows x heads x hd] the side input rows
+    @kargs pa : NgramGatherArgs
+    @template_constant TG : uint = 32u   //!< the workgroup's lanes, four elements a lane a step
+    @template_constant NL4 : bool = false   //!< the table's rows are IQ4_NL blocks - a half-float scale, then 16 nibble bytes (the low nibbles the first 16 elements) - a lane an element of each block
+
+    def abstract tab_elem(b : uint) : float   //! the value of one stored code: a byte, or an IQ4_NL nibble before its block's scale
+
+    def ngram_gather_body {
+        let g = gl_WorkGroupID.x
+        let row = g / pa.heads
+        let h = g - row * pa.heads
+        let ng = 2u + h / pa.per
+        let t0 = ctx[row * pa.n]
+        var mlo = t0 * hm[0]
+        var mhi = u32_mulhi(t0, hm[0]) + t0 * hm[1]
+        var j = 1u
+        while (j < ng) {
+            let tj = ctx[row * pa.n + j]
+            mlo ^= tj * hm[2u * j]
+            mhi ^= u32_mulhi(tj, hm[2u * j]) + tj * hm[2u * j + 1u]
+            j++
+        }
+        let hb = 2u * pa.n + 2u * h
+        let trow = u64_rem_u32(mhi, mlo, hm[hb]) + hm[hb + 1u]
+        let dst = g * pa.hd
+        static_if (NL4) {
+            let lane = gl_LocalInvocationID.x
+            let rw = trow * (pa.hd / 64u * 9u)   // the row's first word: 18 bytes a block of 32
+            var blk = 0u
+            while (blk * 32u < pa.hd) {
+                let b0 = blk * 18u
+                let dw = rw + b0 / 4u
+                let d = unpackHalf2x16((quad_word(tab16[dw >> 2u], dw & 3u) >> ((b0 & 3u) * 8u)) & 0xFFFFu).x
+                let at = b0 + 2u + (lane & 15u)
+                let nw = rw + at / 4u
+                let nb = (quad_word(tab16[nw >> 2u], nw & 3u) >> ((at & 3u) * 8u)) & 255u
+                side[dst + blk * 32u + lane] = tab_elem(lane < 16u ? nb & 15u : nb >> 4u) * d
+                blk++
+            }
+        } else {
+            var e = gl_LocalInvocationID.x
+            while (e * 4u < pa.hd) {
+                let w = quad_word(tab16[trow * (pa.hd / 16u) + e / 4u], e & 3u)
+                side[dst + e * 4u] = tab_elem(w & 255u)
+                side[dst + e * 4u + 1u] = tab_elem((w >> 8u) & 255u)
+                side[dst + e * 4u + 2u] = tab_elem((w >> 16u) & 255u)
+                side[dst + e * 4u + 3u] = tab_elem(w >> 24u)
+                e += TG
+            }
+        }
+    }
+}
+
+//! the FP8 E4M3 table's stamp: a byte an element under the table's scale
+[cuda_dispatch(name = "ngram_gather_f8_cls", grid = "wgs", params = "wgs : int64"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC_WINDOW.md#hc-window-chain")]
+class CuNgramGatherF8 : NgramGatherCuT {
+    def override tab_elem(b : uint) : float => f8_e4m3_f32(b) * pa.scale
+
+    [cuda_kernel(local_size_x = 32, name = "ngram_gather_f8_cls_cuda")]
+    def run {
+        ngram_gather_body()
+    }
+}
+
+//! the IQ4_NL table's stamp: a nibble's codebook value under its block's scale
+[cuda_dispatch(name = "ngram_gather_nl4_cls", grid = "wgs", params = "wgs : int64"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC_WINDOW.md#hc-window-chain")]
+class CuNgramGatherNl4 : NgramGatherCuT {
+    override NL4 = true
+
+    def override tab_elem(b : uint) : float {
+        let tbl = uint4(IQ4NL_WORD0, IQ4NL_WORD1, IQ4NL_WORD2, IQ4NL_WORD3)
+        let v = (tbl[int(b >> 2u)] >> ((b & 3u) * 8u)) & 0xFFu
+        return float(int(v)) - (v >= 128u ? 256.0 : 0.0)
+    }
+
+    [cuda_kernel(local_size_x = 32, name = "ngram_gather_nl4_cls_cuda")]
+    def run {
+        ngram_gather_body()
+    }
+}
+
 //! the gather as floats (`MoeGatherT` F16 off): the rows the FP4 expert chain's MXFP4 feed reads
 [cuda_dispatch(name = "moe_gather_f32_cls", grid = "nk", params = "nk : int64")]
 class CuMoeGatherF32 : MoeGatherT {
@@ -6434,6 +8712,9 @@ def cud_topk_n_enc(ne : int64; var s : void?; bufs : uint64 const[8]; var pc : G
         enc_topk_n_cls(s, bufs, pc, npos)
     }
 }
+
+//! the token step's ring select, loaded: its one stamp holds a logit a thread, so it serves up to 256 experts
+def cud_topk_ring_ensure(ne : int64) : bool => topk_depth(ne) <= 1 && ensure_topk_ring_cls()
 
 //! the window's per-row select over `ne` experts, the same way
 def cud_topk_rows_ensure(ne : int64) : bool => topk_depth(ne) > 1 ? ensure_topk_rows2_cls() : ensure_topk_rows_cls()

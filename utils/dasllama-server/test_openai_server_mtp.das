@@ -212,7 +212,7 @@ def test_mtp_default_on_cpu(t : T?) {
     }
 }
 
-[test(description = "a slot whose mtp is 0 loads its model with no NextN head - a head no home serves never fails a slot that does not speculate - and puts the ask back after the load; the slot's default load takes the head", timeout = 1200)]
+[test(description = "a slot whose mtp is 0 loads its model with no NextN head - a head no home serves never fails a slot that does not speculate - and puts the ask back after the load; the slot's default load takes the head; a file with no head has none to leave out, so its slot's load makes no head-less ask and names no second image", timeout = 1200)]
 def test_slot_mtp_off_loads_no_head(t : T?) {
     t |> run("mtp = 0 reaches the slot's load: the trunk alone") @(t : T?) {
         return if (model_missing(t, MTP_PATH))
@@ -224,6 +224,20 @@ def test_slot_mtp_off_loads_no_head(t : T?) {
             var on <- slot_load_model(MTP_PATH, QuantMode.q8, "cpu")
             t |> equal(on.config.n_layer_nextn, 1l, "control: the slot's default load takes the head")
             delete on
+        }
+    }
+    t |> run("a file with no head: the slot's head-less load asks nothing of it") @(t : T?) {
+        return if (model_missing(t, MTP_PATH) || model_missing(t, PLAIN_PATH))
+        t |> success(file_has_nextn_head(MTP_PATH), "control: a file with the head in it has one")
+        t |> success(!file_has_nextn_head(PLAIN_PATH), "a file with no head key and no split head beside it has none")
+        t |> success(file_has_nextn_head(path_join(models_dir(), "no-such-file.gguf")), "a file the peek cannot read keeps its ask")
+        with_image_save(false) {
+            var off <- slot_load_model(PLAIN_PATH, QuantMode.q8, "cpu", false)
+            t |> success(off.nextn_ask, "the load ran under the ask as it stood: no head-less lane for a file with no head")
+            delete off
+            var mtp_off <- slot_load_model(MTP_PATH, QuantMode.q8, "cpu", false)
+            t |> success(!mtp_off.nextn_ask, "control: a file with a head still loads head-less")
+            delete mtp_off
         }
     }
 }

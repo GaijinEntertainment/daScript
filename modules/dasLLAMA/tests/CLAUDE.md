@@ -216,7 +216,8 @@ timeout - 3600 s per child on the stocked gate, under `--changed` and under `--c
 file alone runs past 20 minutes and the llama resident file's CPU chains run past 1200 s on a cold
 JIT cache; 1200 s in arm mode - and repeats a file only when `--nreps` is
 passed explicitly (default 1, never best-of-N). Every child runs `-jit -module-cache .cache/daslang/module_cache/dastest.dascache`
-(dastest's own module graph) and `--module-cache-dir .cache/daslang/module_cache/dastest_tests/<size>-<mtime>` (the
+(dastest's own module graph), `--compile-threads 4` (`CHILD_COMPILE_THREADS`: the test program's modules compile on four
+threads - the children run one at a time) and `--module-cache-dir .cache/daslang/module_cache/dastest_tests/<size>-<mtime>` (the
 test program's AST record, one per file, the folder keyed by the daslang binary): a record serves the child's
 unchanged module prefix, so an engine test file that parses in ~90 s cold opens in a few seconds warm, and an
 engine edit re-parses the edited module and the modules after it alone. The `CACHE` line names the folder; a
@@ -247,7 +248,7 @@ file's context, so a batch-mate requiring the engine core brings the Vulkan home
 "unset" seats, a shell's load with no decline) holds only alone. For the same reason no test file or fixture sets a
 knob or a pin at `[init]` - every module's `[init]` runs in every batch-mate's context - and a file's cells pin what
 they need (a codec pin around the cells, `set_pf_window_rows_pin`, `vk_force_coopmat_mode`, a tier want, a
-fixture's context cap beside its load) at the top of each `[test]` (`REVIEW_FILES.md`). A red that appears only under `--batch` names that test, not the batch. Every run but a `--rerun` (`skips_cached`) - the full suite's included, its passes keyed apart by the knob that asks for it - hands every child dastest's `--skip-fully-cached` and a `--pass-stamp` (`pass_stamp`: the box's CPU, the environment the child runs under - its command line's prefix and every declared knob the environment sets, `env_set_knobs`, so a pass on one GPU home is none on another, nor a pass with a module left out one with it - and the size and time of every model file the child opens: what a pass rests on and the child's compile record does not see): a child whose program loads whole from its record reports each file that passed last time as `CACHED` and runs the others, and where every file is cached it neither links the JIT nor loads a model. The record is one a child, so an edit to any file of a child - or to a module one of them requires - runs every file of that child again. Ahead of its first child, a run whose children may race the Metal crowns at their first Metal load - a build with the Metal module, no tune manifest the children read, no `--no-tune` and no reference or fallback policy (`box_race_possible`) - starts the per-box runtime file's program (`_box_runtime_root.das`) under the children's environment, outside any test wall: where no file valid for this tree's kernels exists it races the crowns and writes the file, said on one `BOXRACE` line with its seconds; a valid file costs that program's start and says nothing (the gate, the manifest pick and the line: `test_box_race_possible`, `test_box_runtime_lines`). Where `DASLLAMA_DISABLE_MODULES` names dynamic modules, every child's command line - the runner's and the children a test spawns (`child_cmd_root`) - carries `--disable-module <name>` for each, right after the binary, and the run names them on one `MODULES` line ahead of its first child (`test_runner_disabled_modules`); every other daslang child a test starts takes them through `_daslang_argv.das` (`daslang_argv` for an argv, `child_disable_flags()` in a command string - `compile_argv`, the spawned compile, held by `test_compile_argv_leaves_modules_out`; the test child's `disable-flags` verb, run under the knob and without it, shows each builder and the child exe's key reading it, `test_child_builders_read_the_knob`), and `REVIEW.das` reds a test-folder line that starts the binary without them. On Linux every child runs with `GLIBC_TUNABLES=glibc.rtld.optional_static_tls=16384`: glibc
+fixture's context cap beside its load) at the top of each `[test]` (`REVIEW_FILES.md`). A red that appears only under `--batch` names that test, not the batch. Every run but a `--rerun` (`skips_cached`) - the full suite's included, its passes keyed apart by the knob that asks for it - hands every child dastest's `--skip-fully-cached` and a `--pass-stamp` (`pass_stamp`: the box's CPU, the environment the child runs under - its command line's prefix and every declared knob the environment sets, `env_set_knobs`, so a pass on one GPU home is none on another, nor a pass with a module left out one with it - and the size and time of every model file the child opens: what a pass rests on and the child's compile record does not see): a child whose program loads whole from its record reports each file that passed last time as `CACHED` and runs the others, and where every file is cached it neither links the JIT nor loads a model. The record is one a child, so an edit to any file of a child - or to a module one of them requires - runs every file of that child again. Ahead of its first child, a run whose children may race the Metal crowns at their first Metal load - a build with the Metal module, no tune manifest the children read, no `--no-tune` and no reference or fallback policy (`box_race_possible`) - starts the per-box runtime file's program (`_box_runtime_root.das`) under the children's environment, outside any test wall: where no file valid for this tree's kernels exists it races the crowns and writes the file, said on one `BOXRACE` line with its seconds; a valid file costs that program's start and says nothing (the gate, the manifest pick and the line: `test_box_race_possible`, `test_box_runtime_lines`). Ahead of its first child too, a run on its own binary (no `--das` stand-in), on a build with the CUDA module whose children keep it (`DASLLAMA_DISABLE_MODULES` naming no `dasCUDA`), whose cubin cache holds no file - the folder `DASLLAMA_CUDA_CACHE_DIR` names, `.cache/daslang/cuda` under the working directory where it names none (`cuda_prewarm_owed`) - warms the CUDA kernels into that cache outside any test wall: the prewarm program (`../harness/cuda_prewarm.das`) under the children's environment, its own `PREWARM` line logged with the step's seconds; a box where no card arms says `PREWARM none` and leaves the note `prewarm.none` in the cache, so no later run asks a card again until the note is deleted; a prewarm that exits nonzero or prints no line of its own logs `PREWARM failed` with its output, and the run starts no child (`cuda_prewarm_line`; the gate and the line: `test_cuda_prewarm_lines`). Where `DASLLAMA_DISABLE_MODULES` names dynamic modules, every child's command line - the runner's and the children a test spawns (`child_cmd_root`) - carries `--disable-module <name>` for each, right after the binary, and the run names them on one `MODULES` line ahead of its first child (`test_runner_disabled_modules`); every other daslang child a test starts takes them through `_daslang_argv.das` (`daslang_argv` for an argv, `child_disable_flags()` in a command string - `compile_argv`, the spawned compile, held by `test_compile_argv_leaves_modules_out`; the test child's `disable-flags` verb, run under the knob and without it, shows each builder and the child exe's key reading it, `test_child_builders_read_the_knob`), and `REVIEW.das` reds a test-folder line that starts the binary without them. On Linux every child runs with `GLIBC_TUNABLES=glibc.rtld.optional_static_tls=16384`: glibc
 parks each late-loaded module's thread-local block in a 512-byte surplus, and `LLVM.dll`, a shared module (dasHV,
 which the server tests require) and the NVIDIA Vulkan driver's three libraries overrun it together - the driver's
 `vkCreateInstance` then fails for the rest of the process with `ERROR_INCOMPATIBLE_DRIVER`, whatever the order
@@ -1178,8 +1179,8 @@ panel's second block on each kernel - the rows ahead of the block poisoned, they
 The Metal ring's growth has its cell on a model: `_dflash_cells.das` runs `dense_ring_leg` on the E2B trunk, the
 discrete homes' dense leg at a prompt past one window, the growths read off `metal_dflash_ring_grows`.
 Its `df_topk_gate` and `df_walk_gate` hold the
-DFlash2 device selector to `_dflash_oracle.das`'s oracle (the fixture the CUDA home's walk cell, `test_cud_dflash_walk` in
-`test_cuda_tower_asr.das`, runs the same legs over through `_discrete_cells.das`'s `df_walk_case`; the Vulkan home's, `test_vkt_dflash_walk` in `test_vulkan_tower_kernels.das`, the same case under `conf` - its stamp lands
+DFlash2 device selector to `_dflash_oracle.das`'s oracle (the fixture the discrete homes' walk cells, `test_cud_dflash_walk` in
+`test_cuda_tower_asr.das` and `test_vkt_dflash_walk` in `test_vulkan_tower_kernels.das`, run the same legs over through `_discrete_cells.das`'s `df_walk_case` under `conf` - each home's stamp lands
 each pick's confidence after the picks (`cbase`), held within 1e-4 relative of the host's `dflash_walk_conf` and the
 confidence cut (`dflash_conf_keep`) over them keeping the host's count at cuts between the host's running products; the discrete homes' top-k cells, `test_cud_dflash_topk` and `test_vkt_dflash_topk`, run this gate's five shapes through `df_topk_case`, and their pass-kernel cells, `test_cud_dflash_pass_kernels` and `test_vkt_dflash_pass_kernels`, the conv, norm-and-rope and block-attention cases - `df_attn_case`'s nine shapes at the panel's two blocks: a dense layer's, one key tile, two, two at heads of 96, a key-value head of four, of one and of six query heads, and the chunks that end short at ten queries and at five, every tile dispatch a count worked out by hand, NaN rows after the block's V rows and sentinel slots after its partials) and to the engine's host twins (`dflash_top_k_row`, `dflash_walk`) id for id:
 the two-stage top-k (`MetalDflashTopkSlices`'s lists a slice against the oracle's list of each slice, `MetalDflashTopkMerge`'s rows
@@ -1994,7 +1995,7 @@ rows of one slot a dispatch a row (the row in the push, the same-slab verify's f
 one-row dispatch run a row at a time on the state and ring the row before it left - every row's o
 row, then the slot's state and both ring images after the last row, bit for bit, the state and the
 second row's ring image asserted moved off their inputs, and row 1 stepped from the untouched state
-as the control that misses. The gemma-family cells: `test_vkd_kq_gemv_k4_gu` (the Q4_K, IQ4_XS, iq3s4 and IQ2_S gate + up GEMVs with
+as the control that misses. The gemma-family cells: `test_vkd_kq_gemv_k4_gu` (the Q4_K, Q5_K, Q6_K, IQ4_XS, iq3s4, IQ2_S and nv4 gate + up GEMVs with
 the act and its Q8_0 requant in one dispatch, against the three-kernel path byte for byte and the CPU chain),
 `test_vkd_q8_gemv_gu` (the fused q8 gate + up + act + requant, gelu and silu, two depths),
 `test_vkd_topk_n` (the N-row command's per-row top-k over four rows against the one-row top-k run a row at a time - the
@@ -2538,7 +2539,8 @@ their places in the list and the rest to -1, a layer at 8 or -1 refused with no 
 the control; `rdec_caps_layer` reading that map, no slots capturing none; `rdec_caps_unpack` laying two slots' rows of a
 five-row stride out row-major from row 1, the slot-major span copied as it lies differing - the control); and the
 overrides' announces (`test_override_announces`: the discrete homes' kernel-form knobs and the checkpoint rows off knob structs
-the child builds (`knob_cases`: thirteen lines, silent at the defaults and on a model with nothing a knob moves), and two children on
+the child builds (`knob_cases`: sixteen lines - thirteen knobs moved, the prompt window's device rows and odd-first and the CUDA routed
+gate-up among them, the CUDA tile form off twice and the Vulkan one on once -, silent at the defaults and on a model with nothing a knob moves), and two children on
 the test child's `override-announce` verb (`_child_run.das`), unset and under `DASLLAMA_METAL_FUSE=0`, each case's lines read between
 its `CASE` records - the sliding layers' rings ringed, flat and silent on a model with none, on Metal once a layout; the pinned
 host embed only where the ids seat would gather; both device-gather lines; the Metal batch gather, gemma-4 MoE tail and fuse
@@ -2690,7 +2692,7 @@ output gate beside q - running over the rows. The two-region form with the plane
 outsider, its by-design pass cleared after (`reset_gpu_cpu_passes`). The planes-on-host form marked `drops_device` runs the
 scheduler's two deltanet streams as its drop cell (`scheduler_batching_deltanet_gpu_cell`, `_scheduler_cells.das`), the
 control off the tier after the device drop. On every box the q8 CPU form's first codec runs the chunked-vs-recurrent prefill
-cell (`deltanet_chunked_prefill_cell`, `_deltanet_cells.das`), the uncached form `chat_qwen35_cells` (`_chat_cells.das`) and
+cell (`deltanet_chunked_prefill_cell`, `_deltanet_cells.das`) and the session-buffers reuse cell (`session_buffers_reuse_cell`, the same module), the uncached form `chat_qwen35_cells` (`_chat_cells.das`) and
 the portable-pinned form, its context cut to 64, `batch_decode_hybrid_cells` (`_batch_decode_cells.das`).
 
 `test_gpu_resident_hybrid_kq` - the K-quant twin `Qwen3.5-0.8B-Q4_K_M.gguf`, minted from the Q8_0 by the recipe its row
@@ -3923,7 +3925,10 @@ the keys as the row alone does, else the wide bar (0.10 of the peak; the cut's r
 position: 0.0603 of a 13.3 peak on the RTX PRO 4500, the row one off 15-17).
 `test_regions_batched_steps_q30` (`test_gpu_resident_qwen_moe.das`) - Qwen3-30B-A3B-7L Q4_K_M, the seven-block cut, one two-region
 form with no CPU form, its blocks asserted on the load: the two batched-step cells (one window and past the unsplit position) on a MoE carrier with
-no shared expert, K-quant stacks fed by the rows' Q8_K requant, held to the wide bar with the one-token-off control (the
+no shared expert, K-quant stacks fed by the rows' Q8_K requant, held to the wide bar with the one-token-off control - the
+one-window cell to the routed bar where the home's N-column leaves walk a colliding plane rotated (`home_ncol_rotates`), the
+cell past the unsplit position to it where the home's one-row routed step fuses the gate and up (`home_routed_fuses`: the
+Vulkan home with the fuse rail on and the gate-up split off) - (the
 K-quant projection leaves round apart from the one-row command's, and a MoE's expert planes carry that rounding through
 every layer - the bar's reading is `_resident_regions.das`'s).
 `test_gpu_resident_moe_iq4xs` (`test_gpu_resident_qwen_moe.das`) - Qwen3.6-35B-A3B-4L-MTP-IQ4_XS-pure, the four-block cut of the
@@ -5440,7 +5445,11 @@ near-tie on a model this small, so llama.cpp's continuation is logged, not asser
 `_deltanet_cells.das` - `deltanet_chunked_prefill_cell`, the chunked-vs-recurrent prefill equivalence probe on
 Qwen3.5-0.8B (150 tokens: two full 64-token chunks and a partial tail), in the forced-feed logits-tolerance form at 4% of
 max logit over 8 fed steps, a one-step-off compare redding the bar, the context cut to 2048, with the tier's deltanet chain and decode step and the vector activation forms pinned off (its
-claim is the CPU chunk algebra), on the q8 CPU form's first codec of `test_gpu_resident_hybrid_q8`, on every box.
+claim is the CPU chunk algebra), on the q8 CPU form's first codec of `test_gpu_resident_hybrid_q8`, on every box; and
+`session_buffers_reuse_cell`, on the same form after it, the context cut to 2048: a session made inside a used session's
+buffers (`session_strip_buffers_`, the kept buffers asserted to hold room) holds a fresh session's every float and id
+array before its first call - each array's length and absolute sum alike - and its 150-token prefill with 4 greedy steps
+lands no further from the used session's run, by the logits' max difference, than a second fresh session does.
 `test_vision.das` - model-free: the vision preprocessing rail (geometry, letterbox, normalize)
 bit-exact against pinned mtmd oracle hashes (dumps + mint scripts in the models dir's
 `gemma4-vision-oracle/` and `qwen3vl-vision-oracle/` - the qwen rail letterboxes at align 32),

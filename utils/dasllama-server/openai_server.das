@@ -254,7 +254,8 @@ struct ModelSlot {
     gpu_ask_streams : int64        //! the K/V regions and the context this slot's load asked the whole-model driver for:
     gpu_ask_ctx : int64             //! the engine keeps one process-wide ask, so a rearm restores the slot's own first
     gpu_ask_kv : KVDtype = KVDtype.f16   //! the K/V codec this slot's load asked the device mirror in
-    gpu_ask_block_rounds : bool    //! this slot's load asked the driver to prepare a block drafter's round
+    gpu_ask_nextn : bool = true    //! this slot's load took the model's NextN head: it speculates through it where no drafter is named
+    gpu_ask_drafter : string       //! the block drafter file this slot's load named to the driver's plan ("" = none)
     resident_decline : string               //! why the whole-model GPU driver does not serve this slot (its decline, with the remedy where one exists); "" when it does, or no GPU was asked for
     is_default : bool
     last_used : int64
@@ -454,7 +455,8 @@ def add_model(var m : Model; name : string; opts : SlotOpts = SlotOpts(); path :
     slot.gpu_ask_streams = g_gpu_ask_streams
     slot.gpu_ask_ctx = g_gpu_ask_ctx
     slot.gpu_ask_kv = g_gpu_ask_kv
-    slot.gpu_ask_block_rounds = g_gpu_ask_block_rounds
+    slot.gpu_ask_nextn = g_gpu_ask_nextn
+    slot.gpu_ask_drafter = g_gpu_ask_drafter
     slot_clamp_ctx_to_region(slot)
     // the load's arm outcome (routing marks + resident-driver state) belongs to THIS slot:
     // capture it, so two models' offset-keyed marks never mix. Whichever slot is stepped gets
@@ -535,17 +537,20 @@ def private uninstall_slot_marks() {
 var private g_gpu_ask_streams = 0l
 var private g_gpu_ask_ctx = 0l
 var private g_gpu_ask_kv = KVDtype.f16
-var private g_gpu_ask_block_rounds = false
+var private g_gpu_ask_nextn = true
+var private g_gpu_ask_drafter = ""
 
 //! before the load or rearm: a K/V region per stream of `ctx` positions, asked whole when `ctx` > 0 (0 = the model's own, shortened
-//! to the card's room), held in the streams' codec `kv`; `block_rounds` where the slot names a block drafter, so a model with
-//! its own NextN head prepares the drafter's whole round
-def gpu_residency_ask(streams, ctx : int64; kv : KVDtype = KVDtype.f16; block_rounds : bool = false) {
+//! to the card's room), held in the streams' codec `kv`, and what speculates on the slot, which the driver's plan holds room
+//! for and no more - the block drafter file `drafter` where the slot names one, else the model's NextN head where its load
+//! takes it (`nextn`, `slot_takes_head`), else nothing
+def gpu_residency_ask(streams, ctx : int64; kv : KVDtype = KVDtype.f16; nextn : bool = true; drafter : string = "") {
     g_gpu_ask_streams = streams
     g_gpu_ask_ctx = ctx
     g_gpu_ask_kv = kv
-    g_gpu_ask_block_rounds = block_rounds
-    set_gpu_resident_block_rounds(block_rounds)
+    g_gpu_ask_nextn = nextn
+    g_gpu_ask_drafter = drafter
+    set_gpu_resident_speculation(nextn, drafter)
     set_gpu_resident_regions(streams)
     set_gpu_ctx_max(ctx)
     set_gpu_ctx_strict(gpu_ctx_asked_whole(ctx))
@@ -554,7 +559,7 @@ def gpu_residency_ask(streams, ctx : int64; kv : KVDtype = KVDtype.f16; block_ro
 
 //! the residency ask slot `s`'s load made, asked again: the engine keeps one process-wide ask, so a re-arm restores the slot's own
 def slot_residency_ask(s : ModelSlot) {
-    gpu_residency_ask(s.gpu_ask_streams, s.gpu_ask_ctx, s.gpu_ask_kv, s.gpu_ask_block_rounds)
+    gpu_residency_ask(s.gpu_ask_streams, s.gpu_ask_ctx, s.gpu_ask_kv, s.gpu_ask_nextn, s.gpu_ask_drafter)
 }
 
 def private slot_clamp_ctx_to_region(var slot : ModelSlot) {
@@ -3037,9 +3042,11 @@ def gpu_slot_load_begin() {
 //! a slot's model loaded on the home the slot asks: a `cpu` slot, and every slot of a server on the CPU home
 //! (`set_server_cpu_home`), on the CPU home (`load_model_on_cpu_home`) whatever the environment asks or another slot
 //! armed, every other slot under the want the caller set; `head` false - the slot's mtp = 0 - loads it with no NextN
-//! draft head (`with_nextn_head`), so a head the home cannot serve never fails a slot that does not speculate
+//! draft head (`with_nextn_head`), so a head the home cannot serve never fails a slot that does not speculate. A file
+//! with no head (`file_has_nextn_head`) loads under the ask as it stands: the head-less ask of it would only name a
+//! second image of the same bytes
 def slot_load_model(path : string; quant : QuantMode; backend : string; head : bool = true) : Model {
-    return <- slot_load_on_home(path, quant, backend) if (head)
+    return <- slot_load_on_home(path, quant, backend) if (head || !file_has_nextn_head(path))
     var m = Model()
     with_nextn_head(false) {
         delete m   // fresh above; the delete licenses the move on this heap (PERF030)
@@ -3168,7 +3175,7 @@ def private handle_model_load(req : FrontReq; var resp : Reply) : http_status { 
     var m = Model()
     var failure = ""
     if (!cpu_only) {
-        gpu_residency_ask(g_sched_defaults.max_streams, js?["ctx"] ?? g_boot_ctx, g_sched_defaults.kv_dtype)   // a model loaded at run time takes no block drafter
+        gpu_residency_ask(g_sched_defaults.max_streams, js?["ctx"] ?? g_boot_ctx, g_sched_defaults.kv_dtype, g_sched_defaults.mtp != 0)   // a model loaded at run time takes no block drafter
     }
     var failed = catch_worker_panic(failure) {
         delete m   // fresh above; the delete licenses the move on this heap (PERF030)
@@ -4864,7 +4871,7 @@ let private CONFIG_KEY_KINDS <- {
     "tts" => "s", "tts_lane" => "s", "tts_voices_dir" => "s", "translate" => "s",
     "ctx" => "i", "max_tokens" => "i", "streams" => "i", "threads" => "i", "team_dispatch" => "s",
     "affinity" => "i", "chunk" => "i", "chunk_idle" => "i", "page_rows" => "i", "prefix" => "i", "prefix_states" => "i", "prefix_state_mb" => "i", "flat" => "b",
-    "mtp" => "b", "mtp_calls_only" => "b", "mtp_accept" => "s", "draft_confidence" => "f", "mtp_depth" => "i", "rope_scaling" => "s", "rope_scale" => "f", "yarn_orig_ctx" => "i",
+    "mtp" => "b", "mtp_calls_only" => "b", "mtp_accept" => "s", "draft_confidence" => "f", "mtp_depth" => "i", "rope_scaling" => "s", "rope_scale" => "f", "yarn_orig_ctx" => "i", "ngram_table" => "s",
     "lcpp_bin" => "s", "models_dir" => "s", "image_mmproj" => "s", "audio_mmproj" => "s", "drafter" => "s", "models" => "a",
     "exchange_url" => "s", "exchange_accept" => "s", "exchange_submit" => "s", "host" => "s"
 }
@@ -8263,6 +8270,11 @@ def runtime_slot_opts(path : string; cpu_only : bool) : SlotOpts
 def slot_mtp_want(opts : SlotOpts; server_mtp : int) : int
     => opts.mtp >= 0 ? opts.mtp : server_mtp
 
+//! No head beside a block drafter, the slot's speculator: a head
+//! nothing drafts through holds its planes and K/V slot on the card.
+//! Non-private: a test gates it.
+def slot_takes_head(mtp : int; drafter : string) : bool => mtp != 0 && empty(drafter)
+
 //! Whether a slot speculates: asked on, or unset where
 //! `mtp_auto_arms` arms it over the slot's catalog platforms.
 //! Non-private: a test gates it.
@@ -8333,7 +8345,7 @@ def private init_one_scheduler(var s : ModelSlot) {
     let s_kv = slot_kv_dtype(s.opts)
     let want = slot_mtp_want(s.opts, g_sched_defaults.mtp)
     var spec = slot_mtp_arms(s.opts, g_sched_defaults.mtp, s_streams, slot_flavor(s) == "metal", s.backend_effective)
-    let drafted = want != 0 && slot_block_drafter(s)   //! a block drafter speculates at any stream count: its rounds join the streams and stand down where the plain batch outruns them
+    let drafted = slot_block_drafter(s)   // its own ask: whatever mtp says, at any stream count
     spec = spec || drafted
     if (spec && !drafted && s.model.config.n_layer_nextn <= 0l) {
         let side = attach_mtp_sidecar(s.model, s.path)

@@ -2972,12 +2972,11 @@
     homes stamp, the Metal gemma4uv encode on the shared chain, and `check_kernel_twin_bodies`' reach widened to a
     driver chain so a second copy reds.
 330. **The discrete templates the Vulkan home alone stamps wait on the CUDA home's hyper-connection family.**
-    `FaGatherT` (the indexer layer's gather attention), `QsaProjT`, `QsaStoreT`, `QsaPoolT`, `QsaQueryT`, `QsaScoreT`,
-    `QsaSelectT`, `QsaListT` and `QsaBiasT` (the QSA indexer), `HcNormFuseT`, `HcInjSumT`, `HcMixF16T` and
-    `HcScatNormT` (the window mixer's fused read), `MoeFold16T` (the window's routed fold off half-float rows) sit in
-    `dasllama_gpu_kernels_discrete.das` under `DISCRETE_ONE_HOME_STAMPS` (`REVIEW.das`). The CUDA home's chain sums a
-    routed layer's experts on the host and hands the indexer seat back (`rdec_no_qsa`), so an indexer layer there
-    attends to every key. Done = the CUDA home stamps each template its chain runs - the indexer's planes and
+    `FaGatherT` (the indexer layer's gather attention), `QsaBiasT` (the QSA indexer's bias), `HcNormFuseT`,
+    `HcInjSumT` and `HcScatNormT` (the window mixer's fused read), `MoeFold16T` (the window's routed fold off half-float rows) sit in
+    `dasllama_gpu_kernels_discrete.das` under `DISCRETE_ONE_HOME_STAMPS` (`REVIEW.das`). The CUDA home's indexer
+    seat (`cud_rdec_set_qsa`, under `DASLLAMA_CUDA_QSA`) stamps the indexer's other templates and the mixer's
+    `HcMixF16T`, and gathers on its own wide tile. Done = the CUDA home stamps each template its chain runs - the indexer's planes and
     dispatches behind `install_moe_gpu_resident_qsa`, the fused mixer and the fold in its window - and each name
     leaves the license as its stamp lands.
 331. **The hyper-connection test files' loads and compares sit outside the load-once form.**
@@ -2990,11 +2989,11 @@
     whose forms pin the host layers and the regions, the cross-form compares after the call; the Flash-Next block's
     CPU rows kept and compared after the call; and the form a cell asserts under pinned by the block's form where a
     box can hold it, a box fact otherwise.
-332. **A set confidence cut moves the block drafter's selection to the host on the CUDA and Metal homes.** Their
-    selectors land no confidence (`DflashDevSeams.select_conf`, the Vulkan walk's alone), so a round under a cut a
+332. **A set confidence cut moves the block drafter's selection to the host on the Metal home.** Its
+    selector lands no confidence (`DflashDevSeams.select_conf`, the discrete homes' walks' alone), so a round under a cut a
     caller or the environment set runs the host's walk over the landed lists there (`dflash_draft_pass`); a trunk's
-    own default stays off on those homes. Done = each home's walk lands its picks' confidences as the Vulkan stamp
-    does, the cut read on the device, and a round under a set cut held to the host's kept count on each.
+    own default stays off on that home. Done = Metal's walk lands its picks' confidences as the discrete stamps
+    do, the cut read on the device, and a round under a set cut held to the host's kept count.
 333. **Branches of the Flash-Next work no test fails without.** The confidence cut inside a round (the host walk's
     keep, the device's keep, the fall to the host's walk, `dflash_round_cut`'s landing word); the chain cut's 0.5
     default reaching a round (every micro cell pins it); the CPU indexer's own functions (`dasllama_qsa.das`: the
@@ -3057,11 +3056,13 @@
 341. **The token step's fused forms are stamped for some weight formats where the unfused path serves every one, on both
     discrete homes.** A model in a format a fused form lacks runs that part as its separate dispatches; NVFP4 routed
     experts are one such model on both homes.
-    - **Routed gate and up with the act.** Vulkan: `KqGemvLeafT.gu_shell`, stamped for k4, iq4xs, iq3s4, iq2s and mx4
-      (`GEMV_SHELL_SKIP` in `dasllama_vulkan_classes.das` names every other format's `/gu_cls`, `nv4/gu_cls` among
-      them), and taken only over a per-32 or q8 down stack (`L.egu` in `dasllama_vulkan_decode.das`: `!kq_sb(L.fe2)`),
-      so a Q4_K or Q6_K down stack runs three dispatches too. CUDA: `Mx4GemvGuT`, mx4 gate and up alone (`L.egu` in
-      `dasllama_cuda_decode.das`); every other format runs the gate GEMV, the up GEMV and the act (`crd_moe_tail`).
+    - **Routed gate and up with the act.** Vulkan: `KqGemvLeafT.gu_shell`, stamped for k4, k5, k6, iq4xs, iq3s4, iq2s,
+      nv4 and mx4 (`GEMV_SHELL_SKIP` in `dasllama_vulkan_classes.das` names every other format's `/gu_cls`), and taken
+      over a per-32 or q8 down stack, or a superblock one whose format stamps the `xb_cls` shell (`L.egu` in
+      `dasllama_vulkan_decode.das`). CUDA: the formats `cud_gemv_gu_fmt` answers for over a down stack
+      `cud_gemv_xb_fmt` answers for (`CUD_GU_SKIP_KQ`, `CUD_GU_SKIP_B32` and `CUD_XB_SKIP` in
+      `dasllama_cuda_classes.das` name the rest); every other format runs the gate GEMV, the up GEMV and the act
+      (`crd_moe_tail`).
     - **The shared expert's gate and up with the act.** q8 alone on both: `Q8GemvGuN1` on Vulkan, `L.gate_up_fused`
       (`cud_gu_n_enc`, `crd_ffn_hidden`) on CUDA.
     - **The product whose epilogue carries the residual add and the next norm.** q8 alone on both: `Q8GemvAr`
@@ -3080,9 +3081,19 @@
     Qwen3.6-35B-A3B token is about 620 dispatches. Done = the prologue and epilogue forms on the template every home
     stamps, the discrete homes' token command taking them on every model the chain's shape admits, and a hybrid
     routed model's dispatches a token read against the Metal chain's.
-344. **The CUDA home's mixer seats serve q8 planes alone.** The Vulkan and Metal homes read a hyper-connection mixer's
-    down and up planes in superblock formats (`install_moe_gpu_resident_hc_fmts`; `ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command`);
-    the CUDA home's seat takes none, so a model whose draft head stores its mixers as K-quant planes - every published
-    Qwen4-35B-A3B quant - declines there by name at load. No model cell loads a K-quant mixer on any home: the micro
-    carrier's low rank (96) is no whole superblock. Done = the CUDA home's mixer GEMVs and window tiles at the planes'
-    formats behind the same seat, and a micro carrier with a 256-wide low rank whose K-quant mixers each home's cell drafts over.
+344. **No cell loads a K-quant mixer on any home.** The Vulkan and Metal homes read a hyper-connection mixer's down and up
+    planes in superblock formats and the CUDA home in k4 and k5 (`install_moe_gpu_resident_hc_fmts`;
+    `ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command`), so a model whose draft head stores its mixers as K-quant planes -
+    every published Qwen4-35B-A3B quant - loads on each. No model cell loads one: the micro carrier's low rank (96) is no
+    whole superblock. Done = a micro carrier with a 256-wide low rank whose K-quant mixers each home's cell drafts over.
+345. **The reduced draft is the Vulkan home's alone, and under it the verify still scores the whole vocabulary.**
+    `DASLLAMA_VK_DRAFT_ROWS` cuts the classifier rows a speculative draft scores - the NextN head's draft and the block
+    drafter's selected pass - to the lowest N token ids; its default is the whole vocabulary, 98304 rows on an AMD device.
+    The verify's rows score every vocabulary row whatever the cut, a defect in the verifier, and the CUDA and the Metal
+    home have no cut at all. Done = the verify's rows score under the draft's cut, and the cut - the draft's and the
+    verify's - serves on the CUDA and the Metal home as on the Vulkan one.
+346. **The server's captured `/config` fixtures miss config keys the response carries.**
+    `utils/dasllama-server/tests/fixtures/config.json` and `config_tts.json` hold no `ngram_table`, `draft_confidence`,
+    `mtp_accept` or `kv_fixed`, each a key `GET /config` answers and `control.html`'s `FIELDS` table reads. Done =
+    both fixtures re-captured by the commands of `tests/fixtures/README.md`, and the folder's checklist saying that a
+    key a table of the page names counts as a read of that key.

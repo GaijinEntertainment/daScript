@@ -3209,6 +3209,7 @@ CPU large-language-model inference in pure daslang: load a GGUF model, tokenize,
 - `default_kv_dtype` - The codec `KVDtype.automatic` names on this machine - what a session, a pool, a chat and the GPU mirror take where none is asked: `f16`, or `q8_0` where the CPU converts half floats in software (WebAssembly, x86 without F16C), where an `f16` cache pays a convert on every read.
 - `detach_block_drafter` - Detach the process's block drafter, if one is attached; plain decode serves.
 - `detach_mtp_drafter` - Detach `model`'s assistant drafter, if one is attached; its rounds stop and plain decode serves.
+- `file_has_nextn_head` - Whether the GGUF at `path` has a NextN/MTP draft head a load could take or leave out: its own, or a split head found beside it.
 - `load_model` - Load a model AND its tokenizer from a GGUF file (architecture and tokenizer auto-selected); `mode` defaults to `q8`, what every home serves (`fp32` is the CPU's exact reference).
 - `load_model_on_cpu_home` - `load_model` on the CPU home, whatever GPU home the environment or the process asks: the CPU home's image, served on the host - a server's `cpu` slot beside its GPU slots.
 - `mtp_capable` - Whether `model` can run a speculative round: a NextN head of its own, or an assistant drafter attached - what a scheduler's `mtp` asks for.
@@ -3217,6 +3218,7 @@ CPU large-language-model inference in pure daslang: load a GGUF model, tokenize,
 - `nextn_head` - Whether a load takes a NextN/MTP draft head (`set_nextn_head`, else `DASLLAMA_NEXTN`, on by default).
 - `pack_block_drafter` - The block drafter a model's own checkpoint folder ships: its `dflash2` folder where `model_path` is a folder holding one, else "".
 - `release_kv_pages` - Return `session`'s KV pages to its pool (no-op on flat sessions).
+- `session_strip_buffers` - Move a finished session's numeric buffers out, emptied, for the next session to size inside (`create_device_session`'s `kept`); the session itself is deleted as before.
 - `set_block_drafter_confidence` - The block drafter's confidence cut, process-wide: a greedy round keeps its drafts while the running product of their selector probabilities stays at or above `cut`, a verify row a kept draft; 0 or under keeps every draft.
 - `set_nextn_head` - Pin, for the loads that follow in this process, whether they take a NextN/MTP draft head.
 - `setup_dasllama_jobque` - Configure the job queue for dasLLAMA's fork/join matmul dispatch: pooled fork contexts, batched dispatch, the worker spin-before-park window (`jobque_spin_us`; 0 disables).
@@ -3397,6 +3399,7 @@ CPU large-language-model inference in pure daslang: load a GGUF model, tokenize,
 - `gpu_device_kv_adopt` - Hand the first `npos` rows a kept `claim` holds to the fresh device-home `session`, whose `n_past` becomes `npos`.
 - `gpu_device_kv_park` - A FINISHED device-home session lets go of its K/V region and answers the claim its rows stay under (0 = none) - call it before every such session's `delete`.
 - `gpu_device_prefill_continues` - A device-home session of `model` prefills from a position past zero - a prompt in chunks, a turn over the turns before it.
+- `gpu_device_prefill_ride` - The positions past its window a device-home prefill call may carry as a tail riding the window's layers; 0 = none.
 - `gpu_device_prefill_segments` - A device-home scheduler's tick hands `model`'s prefilling streams to one segmented window (`eval_segments`): the armed driver has the form and the model's chain holds several sessions a window.
 - `gpu_device_prefill_window` - The positions the device prefills in one window - the shortest chunk worth handing a device-home session.
 - `gpu_device_session_ctx` - The positions one device-home session holds - the armed driver's per-region context.
@@ -3415,6 +3418,8 @@ CPU large-language-model inference in pure daslang: load a GGUF model, tokenize,
 - `set_gpu_kv_dtype` - Ask the whole-model GPU driver to hold its K/V mirror in codec `dt` for the models loaded next - the codec of their sessions (`gpu_device_session_dtype` reads what armed; `q8_0` is about half the `f16` mirror's bytes, `tq4` a quarter; `f32` reads as `f16`).
 - `set_gpu_resident_block_rounds` - Tell the whole-model GPU driver the models loaded next take a block drafter (`attach_block_drafter`): a model with its own NextN head then verifies the drafter's whole round on the device, for more device scratch - without the ask its round stops at the head's depth.
 - `set_gpu_resident_regions` - Ask the whole-model GPU driver for `n` K/V regions on the models loaded next, so `n` sessions keep their K/V on the device at once - a server's stream count.
+- `set_gpu_resident_speculation` - Tell the whole-model GPU driver what speculates on the models loaded next, so its memory plan holds that and no more: the block drafter file `drafter` where one is named (`attach_block_drafter` after the load) - the round's widest verify rows, and the drafter's own planes and context ring set aside on the card - else the model's own NextN head (`nextn`) at its depth, else nothing, which prepares no verify rows.
+- `set_ngram_table` - Name where a hyper-connection model's n-gram table sits for a GPU home's gather, ahead of the model's load: `host` (the host gathers each row and sends it), `card` (the table's bytes on the card, which hashes and gathers), `pinned` (page-locked host memory the card reads) or `auto` (the card where the table fits with room to spare, else pinned).
 
 ## dasllama_tts
 
@@ -4799,6 +4804,8 @@ The JOBQUE module provides low-level job queue and threading primitives. It incl
 - `set_jobque_threads_cap` - Caps the default worker count of job queues created afterwards: the effective default becomes the minimum of the stock rule and the cap.
 - `set_jobque_worker_limit` - Limits how many job queue workers may serve work: workers with an index at or above the limit park dormant and wake only when the limit is raised or the queue shuts down.
 - `set_jobque_worker_spin` - Set the idle-worker spin window in microseconds (0 = park on the condvar immediately, the default): a worker that runs out of jobs spin-polls the queue for this long before blocking, so a fork/join burst of back-to-back parallel_for dispatches never pays the OS thread-wake per job — a wake of a parked worker costs the dispatching thread several microseconds, serially, per job.
+- `team_parallel_for_indexed_begin_invoke` - Internal implementation of team_parallel_for_indexed_begin.
+- `team_parallel_for_indexed_end` - Ends a dispatch team_parallel_for_indexed_begin started: the caller serves the chunks still left, waits for the ones in flight, releases the team dispatch, and raises a chunk's panic as its own.
 - `team_parallel_for_indexed_invoke` - Internal implementation of team_parallel_for_indexed.
 - `team_parallel_for_invoke` - Internal implementation of team_parallel_for.
 - `team_parallel_stages_invoke` - Internal implementation of team_parallel_stages.
@@ -4828,6 +4835,7 @@ The JOBQUE module provides low-level job queue and threading primitives. It incl
 - `get` - Returns the current value of the atomic integer.
 - `inc` - Atomically increments the integer value and returns the result.
 - `set` - Sets the atomic integer to the specified value.
+- `spin_wait_word` - Waits on a 32-bit word another party writes: returns true once the word at word differs from was, false once limit_usec microseconds pass with it unchanged.
 - `with_atomic32` - Creates an `Atomic32` scoped to the given block and automatically destroys it afterward.
 - `with_atomic64` - Creates an `Atomic64` scoped to the given block and automatically destroys it afterward.
 
@@ -6235,6 +6243,7 @@ The JOBQUE_BOOST module provides high-level job queue abstractions built on the 
 - `TeamParallelForMacro` - Rewrites `team_parallel_for` into `team_parallel_for_invoke`, generating the same lambda cloning infrastructure as `new_job` (the per-worker cloning itself happens on the C++ side).
 - `ParallelMapJobMacro` - This macro handles `parallel_map`.
 - `TeamParallelForIndexedMacro` - Same lowering as `TeamParallelForMacro`; the C++ entry point invokes the lambda with the extra leading worker-slot argument.
+- `TeamParallelForIndexedBeginMacro` - Same lowering as `TeamParallelForMacro`; the C++ entry point publishes the chunks and returns the dispatch's handle.
 - `ParallelForEachJobMacro` - This macro handles `parallel_for_each`.
 - `NewJobMacro` - this macro handles `new_job` and `new_thread` calls.
 
@@ -6292,6 +6301,7 @@ The JOBQUE_BOOST module provides high-level job queue abstractions built on the 
 - `parallel_map` - Partitions array indices `[0..length(arr))` into `num_jobs` chunks.
 - `team_parallel_for` - Team-mode `parallel_for` (see `set_jobque_team_mode`): partitions `[range_begin..range_end)` into `num_jobs` chunks with the same split as `parallel_for`, but instead of one fifo job per chunk the lambda is cloned once per WORKER and the workers self-serve chunk indices off a single atomic — no fifo, no wait group; the caller participates and spin-joins.
 - `team_parallel_for_indexed` - `team_parallel_for` with the claiming worker's slot exposed: the lambda receives `(slot, job_begin, job_end)`.
+- `team_parallel_for_indexed_begin` - `team_parallel_for_indexed` split in two: the chunks are published and the WORKERS start on them, and the call returns at once, so the caller does something else meanwhile.
 - `team_parallel_stages` - Multi-stage team dispatch: one team rendezvous runs the `stages` in order, with a worker-side barrier between consecutive stages — stage `s+1` may read anything stage `s` wrote.
 
 ### LockBox operations

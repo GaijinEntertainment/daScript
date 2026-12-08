@@ -2125,6 +2125,7 @@ const FIELDS = [
     { k: "flat", t: "bool" }, { k: "mtp", t: "bool" },
     { k: "mtp_accept", t: "sel", o: ["rejection", "typical", "exact"] }, { k: "draft_confidence", t: "float" }, { k: "mtp_depth", t: "int" },
     { k: "rope_scaling", t: "sel", o: ["yarn", "linear", "none"] },
+    { k: "ngram_table", t: "sel", o: ["host", "card", "pinned", "auto"] },
     { k: "rope_scale", t: "float" }, { k: "yarn_orig_ctx", t: "int" },
     { k: "gpu", t: "sel", o: ["auto", "off", "metal", "metal-required", "vulkan", "cuda"] },
     { k: "gpu_layers", t: "int" }, { k: "gpu_stream", t: "int" },

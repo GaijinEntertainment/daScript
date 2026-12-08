@@ -46,7 +46,7 @@ struct public EngineEnv {
     @clarg_doc = "Pin prefill to one registered override by name (e.g. metal, vulkan); anything else declines before upload."
     pin_prefill : string = ""
 
-    @clarg_doc = "The block drafter's confidence cut (DFlash2): a greedy round keeps its drafts while the running product of their selector probabilities - a pick's share of its position's top-k scores' softmax - stays at or above this; the verify runs one row a kept draft, so a draft the drafter itself doubts costs no row. 0 (default) leaves a trunk its own default - 0.25 over a trunk of routed experts on a home that applies the cut on the device (Metal: the verify keeps its rows and the experts skip the ones past the kept depth), 0.5 over a hyper-connection trunk of routed experts elsewhere, none on any other trunk - and a negative value keeps every draft. The server's --draft-confidence and set_dflash_confidence set the same."
+    @clarg_doc = "The block drafter's confidence cut (DFlash2): a greedy round keeps its drafts while the running product of their selector probabilities - a pick's share of its position's top-k scores' softmax - stays at or above this; the verify runs one row a kept draft, so a draft the drafter itself doubts costs no row. 0 (default) leaves a trunk its own default - 0.25 over a trunk of routed experts on a home that applies the cut on the device (Metal: the verify keeps its rows and the experts skip the ones past the kept depth), 0.5 over routed experts elsewhere - a hyper-connection trunk on any home, any routed trunk on a Vulkan or CUDA home - none on any other trunk - and a negative value keeps every draft. The server's --draft-confidence and set_dflash_confidence set the same."
     dflash_confidence : float = 0.0
 
     @clarg_doc = "The draft head's chain cut (MTP / NextN): a round of several drafts stops drafting at the first draft the head holds under this probability - that draft still takes its verify row, the ones after it are never drafted. 0 (default) leaves a trunk its own default - 0.5 on a greedy round over a hyper-connection trunk of routed experts, none elsewhere - and a negative value drafts the round's whole depth on every trunk; set_mtp_chain_min_p overrides it."
@@ -80,8 +80,23 @@ struct public EngineEnv {
     @clarg_doc = "The one-pass rare rail runs an expert's rows through the batched expert cores (the plane read once a tile); 0 = the rows core a row (the A/B arm)."
     rare_batched : bool = true
 
+    @clarg_doc = "The one-pass rare rail hands the job queue a job a four-row tile of one expert: an expert's rows stay together, so they reach the tile, and a much-picked expert still spreads over the lanes; 0 = the (expert, row) pair list cut by rows, which splits an expert's rows over jobs under a tile."
+    rare_expert_jobs : bool = false
+
+    @clarg_doc = "The rows an expert's leftover - its rows past the last whole four-row tile - needs to ride one more four-row tile padded with spare rows, on the batched rare rail: 2 or 3. 0 = a leftover row runs the rows core, each row its own read of the plane."
+    rare_pad : int64 = 0l
+
     @clarg_doc = "The meet hands the host this many of a streamed layer's rarest experts before the device claims any (0 = none: the two sides claim at their own pace) - a measurement lever, so a carrier the device would take whole still runs the host rail."
     moe_host_first : int64 = 0l
+
+    @clarg_doc = "The jobs a worker lane one pass of the host's routed sum hands the job queue (the gate, up and down passes over the experts the device does not hold): 1 = a job a lane, so a pass ends with its slowest lane; more cuts the rows finer and lets the lanes claim them as they free."
+    moe_rail_jobs : int64 = 4l
+
+    @clarg_doc = "The host's routed sum over the experts the device does not hold runs its gate, up, activation with requant, and down as one staged dispatch a layer - the lanes' copies of the work are made once, where three dispatches make them three times; 0 = a dispatch a pass, the same-build A/B."
+    moe_rail_staged : int64 = 1l
+
+    @clarg_doc = "The host's routed sum of a decode step runs a job a pick: the pick's whole chain - gate, up, activation with requant, down - on one lane, so a step with p picks on the host keeps p lanes busy and its wall is one pick's chain. 0 = the passes cut by rows over every lane (DASLLAMA_MOE_RAIL_STAGED)."
+    moe_rail_expert_jobs : bool = false
 
     @clarg_doc = "How an IQ3_S weight is served: grid = the disk form (the 3.44-bit grid planes, decoded by a gather), lut = the iq3s4 form (a 4-bit codebook index a superblock, decoded by the LUT kernels - exact, 17% more bytes, the CPU decode several times faster), auto = lut on the CPU rails and the Vulkan tier, grid under the Metal tier (every home serves both forms at every site)."
     iq3s_serve : string = "auto"
@@ -171,8 +186,33 @@ struct public GpuTierEnv {
     gpu_ctx_strict : bool = false
 
     @clarg_default_doc = "0"
-    @clarg_doc = "The whole-model driver's prompt window in rows: the prefill panels' size, and the rows a hyper-connection model's host expert step and the hot pool's window chain take at once; a longer prompt runs as sequential windows, each paying every routed layer's expert pass again. 0 (the default) lets the driver pick: 4096 where its plan fits with the wider window's scratch, else 2048. Rounded down to a multiple of 128, never under 128; the plan charges the panels at this count, so a wider window shortens the K/V mirror or the pool. A window past 4096 rows is the knob's alone, never the driver's pick: it reads each routed expert fewer times a prompt and costs scratch by the row (Qwen3.8-Flash-Next on the Radeon 8060S: about 0.75 MB a row, and about 2 percent of a 32k prompt's prefill at 16384 rows). A recurrent model takes one on the Vulkan home where its scans run the 32-row form and keeps to 4096 elsewhere; an indexer model's first window keeps to 4096 rows."
+    @clarg_doc = "The whole-model driver's prompt window in rows: the prefill panels' size, and the rows a hyper-connection model's host expert step and the hot pool's window chain take at once; a longer prompt runs as sequential windows, each paying every routed layer's expert pass again. 0 (the default) lets the driver pick: on the CUDA home 8192 where the plan at that window still holds every routed layer's experts on the device and as many pool slots and checkpoint rows as the 4096-row plan, else 4096 where its plan fits with the wider window's scratch, else 2048. Rounded down to a multiple of 128, never under 128; the plan charges the panels at this count, so a wider window shortens the K/V mirror or the pool. A window past 8192 rows, and on any home but CUDA one past 4096, is the knob's alone, never the driver's pick: a wider window reads each routed expert fewer times a prompt and costs scratch by the row (Qwen3.8-Flash-Next on the Radeon 8060S: about 0.75 MB a row, and about 2 percent of a 32k prompt's prefill at 16384 rows). A recurrent model takes one on the Vulkan home where its scans run the 32-row form and on the CUDA home where they run the chunked form, and keeps to 4096 elsewhere; on the Vulkan home an indexer model's first window keeps to 4096 rows."
     gpu_pf_rows : int64 = 0l
+
+    @clarg_default_doc = "0"
+    @clarg_doc = "The rows from which a streamed routed layer's prompt window on the CUDA home runs every picked expert on the device: the layer's stack is copied whole onto a stream slot while the layer before it computes, the window's rows are read where they stand, the routed sums stay on the device, and the router's logits alone cross to the host. 0 (the default) is 1536 rows, a shorter window splitting its experts with the host (the meet); a count names the rows; -1 keeps the meet at every size, on the chain's ring of experts in place of the two whole-layer slots."
+    gpu_pf_device_rows : int64 = 0l
+
+    @clarg_doc = "A prefill call longer than the whole-model driver's prompt window runs its odd part as the first window and whole windows after it; unset, the whole windows run first and the odd part last. The short window costs the most a row, and first it runs where the fewest keys lie behind it. An odd part under 128 rows stays last."
+    gpu_pf_odd_first : bool = false
+
+    @clarg_doc = "A prefill call longer than the whole-model driver's prompt window walks its windows layer by layer on the CUDA home: every window runs a streamed layer before the next layer starts, its residual rows parked on the device between layers, so the layer's expert stack is copied to the card once a call and not once a window. The windows are cut evenly. Taken by a one-segment call with no head warm, on the plain window chain or the hyper-connection chain (whose windows keep their wide rows in a device plane each); any other call walks window by window. 1 = a call of any length the context holds; a count past 1 = a call of that many rows at the most - the plan sets aside the windows' planes for that many rows. 0 = window by window."
+    gpu_pf_layers : int64 = 0l
+
+    @clarg_doc = "A prefill call's short last window rides the layers the window before it brought up, on the CUDA home: the scheduler hands a device-home stream its prompt window and a remainder under the rows a streamed layer keeps on the device as ONE call, and the driver walks that window and the remainder as a pair, layer by layer - the remainder wholly on the device, on the stack the full window's pass copied up. A remainder under 128 rows takes rows off the full window's end. 0 = the remainder is a call of its own, its experts shared with the host."
+    gpu_pf_ride : int64 = 0l
+
+    @clarg_doc = "The segmented prefill window - several streams' prompt chunks as one window - also serves a model whose routed experts are shared with the host: the window's rows route as one, the card and the host meeting over all of them. Unset, such a model's streams prefill one call a stream. A hyper-connection model stays one stream a window."
+    gpu_pf_segs_host : bool = false
+
+    @clarg_doc = "A token step of several rows - the N-row token command's, a verify's - asks the cache ring on a layer whose decode experts live there: a pick whose expert the ring holds runs on the device's hit chain, the rest stay the host's, and the hottest missed experts are offered to the ring, as the one-row step does. Unset, such a step sums every pick of a ring layer on the host."
+    gpu_dec_rows_ring : bool = false
+
+    @clarg_doc = "The CUDA home steps several streams' rows in one token command on the hyper-connection chain with host-served experts: 1 = the N-row command runs the chain's segments over the rows, the n-gram side input taking each row as a token of its own region; 0 = such a model's batched step runs a row at a time."
+    gpu_dec_rows_hc : int64 = 0l
+
+    @clarg_doc = "A token step of several rows sums the picks the host keeps a row at a time on the one-row step's rail - every lane on a row's experts - where the step keeps this many picks or fewer; past it, and at 0, the rows' picks run an expert a lane. The rail wins while the kept picks are fewer than the lanes."
+    gpu_dec_rows_rail : int64 = 0l
 
     @clarg_default_doc = "32"
     @clarg_doc = "An integrated GPU's cap on a prompt window, in billions of rows x keys x key-row width: a window that attends a deep context comes down in 256-row steps until it is under the cap, since a layer's attention over a window is one job and the driver resets the device under a job that runs too long. 32 (the default) holds that job short on the Radeon 8060S with the slowest attention kernel; a larger value keeps a wide window whole where the model's attention is fast, 0 lifts the cap."
@@ -204,6 +244,54 @@ struct public GpuTierEnv {
     @clarg_doc = "A decode token's picks on a streamed layer take the prefill's route: the meet claims them as the GPU's per-expert DMAs from the busy end and the CPU's rail from the rare end, in place of the one-row host step. The experiment knob; the window floors lift under it."
     gpu_dec_meet : bool = false
 
+    @clarg_doc = "The widest prompt window, in rows, a cache-ring layer splits by residency: the experts the ring already holds run on the device where they stand, every other expert is the host's, and the window lands none - where the meet lands the device's share over the link. A ring that holds under half the window's picks leaves the window to the meet, which fills it. 0 = every window takes the meet."
+    gpu_pf_ring_rows : int64 = 0l
+
+    @clarg_doc = "DASLLAMA_GPU_PF_RING_ROWS: the share of a window's picks, in percent, the ring has to hold for the window to split by residency; under it the window takes the meet."
+    gpu_pf_ring_share : int64 = 50l
+
+    @clarg_doc = "DASLLAMA_GPU_PF_RING_ROWS: 1 = a split window balances the two sides - the experts the ring holds are the device's, then a share of the rest, the most picked first, and the host takes the others; the share moves a layer at a time by which side finished last. 2 = the share is computed a window from its own rows: the experts beyond the ring's are landed, the most picked first, while the device's time for them - a landing an expert, its kernels a row - stays under a margin of the host's time for what is left, at the host's measured time a row; a take-back lowers the margin, a run of windows with none raises it. 0 = the split by DASLLAMA_GPU_PF_RING_SHARE."
+    gpu_pf_balance : int64 = 0l
+
+    @clarg_doc = "DASLLAMA_GPU_PF_BALANCE: the share of a window's experts the ring does not hold that the device takes at the start, in percent."
+    gpu_pf_balance_start : int64 = 30l
+
+    @clarg_doc = "1 = a prompt window's meet on the CUDA home lets the host take back bundles the device has queued and not begun: when the host has summed its own end of the list it claims the device's bundles from the last one back, and a claimed bundle's kernels on the device run nothing. 0 = the host waits for the device's queue at the join."
+    gpu_pf_steal : int64 = 0l
+
+    @clarg_doc = "The bundles of a prompt window's expert chain the CUDA home keeps queued and unfinished before a push is declined, on a cache-ring layer (at most the chain's 16 entries). 0 = 4. A deeper queue hands the device more of a layer before the host's first batch; with DASLLAMA_GPU_PF_STEAL=1 the host takes back what the device does not reach."
+    gpu_xf_ahead : int64 = 0l
+
+    @clarg_doc = "1 = in a prompt window's meet on the CUDA home, under a device share (DASLLAMA_GPU_PF_BALANCE or the residency split), the host's whole end - every expert past the share - runs as one batch started on the job queue's lanes alone, and the calling thread chains the device's whole group meanwhile: its bundles of ring residents, then the ones that land experts, each waiting its own landings. The thread joins the batch after, and the host then takes back, several bundles a batch, what the device has not begun (DASLLAMA_GPU_PF_STEAL=1). 0 = the host's batches and the device's bundles alternate on the calling thread."
+    gpu_pf_onego : int64 = 0l
+
+    @clarg_doc = "The experts of the NEXT routed layer a prompt window's meet lands ahead on the CUDA home, once its own layer is chained (DASLLAMA_GPU_PF_ONEGO=1): the session's most picked experts of that layer the cache ring does not hold, queued behind the copies already in flight, so the link carries them while it would stand idle and the next layer finds them in the ring. 0 = a layer's experts land when its picks are known."
+    gpu_pf_ahead : int64 = 0l
+
+    @clarg_doc = "The rows a window is expected to give an expert - by the expert's share of its layer's picks so far - from which the expert lands ahead (DASLLAMA_GPU_PF_AHEAD): under it the expert is left to the host."
+    gpu_pf_ahead_rows : int64 = 6l
+
+    @clarg_doc = "The meet's two frontiers on the CUDA home (with DASLLAMA_GPU_PF_ONEGO and DASLLAMA_RARE_EXPERT_JOBS): the host's lanes write the region they have reached where the device reads it, and a bundle the device comes to within this many experts of it is left to the host; after its own end the host walks the device's bundles from the last back as one batch of expert jobs, each skipping where the device already took its bundle. 0 = the device takes every bundle no ask stands on, and the host takes bundles back four at a time."
+    gpu_pf_front : int64 = 0l
+
+    @clarg_doc = "The meet queues the read of the device's sums right behind its last bundle (with DASLLAMA_GPU_PF_ONEGO), ahead of the batch it lands for the next layer: the card carries its copies to and from the host in the order they were queued, so a read queued at the join waits behind that batch. 0 = the read is queued at the join."
+    gpu_pf_out_early : int64 = 0l
+
+    @clarg_doc = "Where a batch landed ahead (DASLLAMA_GPU_PF_AHEAD) is judged through or late: 0 = at its window's join, 1 = at the next window's opening."
+    gpu_pf_ahead_judge : int64 = 0l
+
+    @clarg_doc = "A second batch lands ahead (DASLLAMA_GPU_PF_AHEAD) for a layer once its window's rows and logits are queued for the host, while the device still computes them: the experts the first batch did not reach, as many as are through when the window opens (the batch sizes itself as the first one does). 0 = one batch a layer, during the layer before."
+    gpu_pf_ahead_more : int64 = 0l
+
+    @clarg_doc = "1 = a bundle of a prompt window's expert chain on the CUDA home combines in one kernel launch, a workgroup a window position over that position's rows of the bundle, where it made one launch an expert. The sum's order is the same. 0 = a launch an expert."
+    gpu_xf_combine : int64 = 0l
+
+    @clarg_doc = "1 = on the CUDA home, where a prompt's window planes ride the expert cache ring, they are laid for each prompt call's rows - the least of 128, 256, 512 ... rows that holds the call, up to the full window (DASLLAMA_GPU_PF_ROWS) - and the ring gives up only the bytes that layout takes, by every ring's own share; a short prompt then leaves the ring's experts where they are. 0 = the planes are laid once for the full window and a prompt takes the ring's window ends whole."
+    gpu_pf_fit : int64 = 0l
+
+    @clarg_doc = "1 = in a prompt window's meet on the CUDA home, the experts past the device's share (the host's, under DASLLAMA_GPU_PF_BALANCE or the residency split) are a tail both sides work: the host from the far end, the device from the near end once it has room, in bundles whose kernels read the experts off the host's pinned cache in place. Nothing is uploaded for a tail bundle, so the host takes one back for free (DASLLAMA_GPU_PF_STEAL=1, which the tail needs). The value is the bundles the device may have in flight and still be handed a tail bundle: 1 = only with nothing queued. 0 = the device runs nothing past its share."
+    gpu_pf_tail : int64 = 0l
+
     @clarg_doc = "The hot expert pool fills by DMA: a token's miss is copied off its pinned stack into the pool's coldest unpicked slot on the home's copy queue (the Vulkan tier's transfer queue, the CUDA home's copy stream), every miss a step and no host time, so the next token finds it; and a prompt's streamed window serves the pool's hits off their slots first and lands its busiest misses in the pool's free and coldest slots, so the decode behind the prompt starts warm. 0 keeps the host's gather-and-upload fill under its step budget and the window off the pool. The A/B knob."
     gpu_hot_dma : bool = true
 
@@ -217,6 +305,39 @@ struct public GpuTierEnv {
 
     @clarg_doc = "Report lifetime GPU queue submissions (real commands plus staging round-trips), and trace every routed row the host sums - the split token command's host segment and the CPU forward alike - as one moe_k line (the layer, the session, the first pick, the L1 of the feed row and of the routed sum). The tower chains' and the TTS seats' device time by profile role, a report a chain (`<home> tower <chain> gpu:`): the Vulkan tower's chains and every home's TTS seats - Vulkan, CUDA and Metal. Also the host spans of a millisecond or more: a Metal window's host marks, a Metal residency commit, a K/V mirror slice's regrow, a scheduler stream's reap."
     gpu_prof : bool = false
+
+    @clarg_doc = "Report the decode thread's time across the whole-model driver's token command on the CUDA home, split by what the thread was doing - the segments' launch calls, the waits for their ends, the routed layers' picks, the cache's split and offers, the hit chains' launch calls, the host's sum of the misses - as one `decode clock` line every 64 tokens (LOG_INFO): a token's parts in microseconds, which sum to its wall, and its segment, hit and miss counts. It traces nothing else, so the token's speed stands."
+    gpu_dec_clock : bool = false
+
+    @clarg_doc = "The job queue's per-lane trace of a few token commands of the whole-model driver, saved to this file (it opens in utils/jobque-timeline): a marker a token and a routed layer, the host's routed sum colored a pass - feed, gate, up, activation and requant, down, reduce. The trace starts at token command DASLLAMA_GPU_DEC_TRACE_AT since the load and runs DASLLAMA_GPU_DEC_TRACE_TOKENS of them. The marks compile in under JOBQUE_PROFILING=1 alone; without it the file holds the lanes' jobs with no color."
+    gpu_dec_trace : string = ""
+
+    @clarg_doc = "DASLLAMA_GPU_DEC_TRACE: the token command, counted since the load, the trace starts at."
+    gpu_dec_trace_at : int64 = 300l
+
+    @clarg_doc = "DASLLAMA_GPU_DEC_TRACE: the token commands the trace runs."
+    gpu_dec_trace_tokens : int64 = 4l
+
+    @clarg_doc = "The job queue's per-lane trace of one prompt of the whole-model driver, saved to this file (it opens in utils/jobque-timeline): a marker a routed layer's window, a host batch of the meet and the join. The trace covers prefill call DASLLAMA_GPU_PF_TRACE_AT, counted since the load over the calls of DASLLAMA_GPU_PF_TRACE_ROWS rows or more. The marks compile in under JOBQUE_PROFILING=1 alone."
+    gpu_pf_trace : string = ""
+
+    @clarg_doc = "DASLLAMA_GPU_PF_TRACE: the prefill call, counted since the load, the trace covers."
+    gpu_pf_trace_at : int64 = 3l
+
+    @clarg_doc = "DASLLAMA_GPU_PF_TRACE: a prefill call of fewer rows is not counted."
+    gpu_pf_trace_rows : int64 = 32l
+
+    @clarg_doc = "A ranked expert profile the CUDA home's cache ring is filled from, at the load and after every prompt: a file of (layer, expert) pairs, the most picked first ('STRP', version 1 - the layer count, the expert count, the pair count twice, then two 16-bit numbers a pair). The experts already in the ring that the profile ranks inside the ring's room stay, the rest leave, and the missing ones land in rank order. Unset: the ring fills from decode's misses alone."
+    gpu_ring_seed : string = ""
+
+    @clarg_doc = "With DASLLAMA_GPU_RING_SEED: every fill of the ring from the profile also sets each expert's pick heat from its rank, so the ring keeps a profiled expert against a miss until the picks of the running text outweigh the profile."
+    gpu_ring_seed_heat : bool = false
+
+    @clarg_doc = "The half-life, in decode tokens, of an expert's pick heat on a layer whose experts live in the CUDA home's cache ring: an expert its layer's token step did not pick cools every token, so the ring keeps what the running text picks. 0: the heat is a pick count that halves every 256 routed rows."
+    gpu_ring_cool : float = 8.0
+
+    @clarg_doc = "The misses a layer's token step offers the CUDA home's cache ring, the hottest first (1 to 8)."
+    gpu_ring_offers : int64 = 4l
 
     @clarg_doc = "Record the routed picks of every layer's host expert step under the whole-model driver - a layer, its rows, k expert ids and weights a row, in serving order - and write them to this file when the model drops: the hot expert pool's policy experiments replay the trace offline (harness/hot_pool_sim.das). Unset: no trace."
     moe_trace : string = ""
@@ -655,6 +776,30 @@ struct public VulkanEnv {
     @clarg_doc = "The rows from which the CUDA home's N-row step (a verify, a batched step) feeds a routed layer's MXFP4 or NVFP4 expert stacks through the window's FP4 chain - the activations quantized to e2m1, where the one-row step feeds Q8_0. -1 (the default) is the driver's rule over the experts the rows touch; 0 = never, the rows on the one-row step's feed. A test's `set_cuda_moe_fp4_rows` pins over it."
     cuda_moe_fp4_rows : int64 = -1l
 
+    @clarg_doc = "The form of the CUDA home's routed gate and up, a same-build A/B: 1 = the one-row step on the fused gate-up stamp - a routed layer's gate and up dots, the act and its Q8_0 requant in one dispatch, where the two stacks share a format with the stamp - and, on such a layer, a superblock down stack reading the hidden rows as Q8_0 blocks at every row count; 2 = one GEMV over the gate slots' rows then the up slots', at any row count, where the two stacks share a format, the act and the down stack as they are; 0 = the gate GEMV, the up GEMV and the act as three dispatches."
+    cuda_moe_gu : int64 = 1l
+
+    @clarg_doc = "The CUDA home's token command on a model whose routed experts the host sums, a same-build A/B: 1 = one captured graph a token - the device waits the host inside it on words of a page-locked block both sides see (a routed layer's hit records, then its routed sum), with no launch between, where every routed layer's pool keeps a fixed hit chain; 0 = a graph a segment, each launched by the host, and a graph a hit chain."
+    cuda_token_graph : int64 = 1l
+
+    @clarg_doc = "The CUDA home's token graph picks a routed layer's experts on the device, a same-build A/B: 1 = the router's top-k and the cache ring's lookup run in the graph - the hit chain starts off the device's own records, and the host reads the picks and sums the ones the ring does not hold; 0 = the host picks off the logits and posts the hit records."
+    cuda_dev_picks : int64 = 1l
+
+    @clarg_doc = "The CUDA home serves the QSA indexer of a model that has one: 1 = an indexer layer's keys ride the device - written by the token step and the prompt window, moved with a session's K/V rows - and a token step's rows attend over their picks; 2 = as 1 with a prompt window's projections on the plain kernel in place of the f16 matrix tile, a same-build A/B; 0 = the home has no indexer and its attention layers attend to every key, as the load's warning says."
+    cuda_qsa : int64 = 0l
+
+    @clarg_doc = "The keys a prompt window holds at which an indexer layer's attention on the CUDA home gathers: a block a window row and K/V head walks the cells of the row's listed blocks, so a row's cost is its picks' whatever the context holds - where under the count the masked wide tile walks every key once for all the rows of its tile. 0 = the home's own count; 1 = every window that picks gathers; a count past the context keeps the masked tile at every length (the A/B rail)."
+    cuda_qsa_knee : int64 = 0l
+
+    @clarg_doc = "The CUDA home's alternate kernel shapes, a bit a shape, each a same-build A/B against the shape it replaces: bit 0 = a hyper-connection site's scatter logits on the router GEMV's four-wide stamp (a lane steps a float4 of the row and of the streams' rows a load, a quarter of the one-float stamp's loads); bit 1 = a one-row Q8_0 GEMV over rows of 4096 or more on the stamp that gives a row a workgroup of 512 lanes (256 blocks a load wave, where a subgroup walks 16 a wave); bit 2 = the one-row fused Q8_0 gate-up GEMV (a shared expert's) on its 1024-lane stamp, a subgroup an output row where the 256-lane stamp's subgroup walks four rows in turn; bit 3 = a mixer site's grouped rms and its scatter logits in one dispatch, a workgroup of 1024 lanes a wide row, in place of the norm's dispatch and the logits' GEMV; bit 4 = the routed combine of a step whose experts all ride the device at 1024 lanes a position, four slots' loads in flight; bit 5 = the recurrent step holding a part's state rows in registers across the dots and the write, in place of reading them twice; bit 6 = the token step's indexer scores with a block's 128-wide pooled key loaded once as sixteen 16-byte words and every query head dotted off the registers, in place of an element a loop step a head; bit 7 = the prompt window's mixer sites on bit 3's fused norm and scatter logits, a workgroup a window row, in place of the norm's dispatch and the logits' GEMM; bit 8 = the prompt window's mixer read fused - a block's scatter, the norm, the scatter logits, the down GEMM's Q8 feed and the half-float streams in one pass over the wide rows; bit 9 = the prompt window's FP4 expert feed quantized once a position and gathered in that form, in place of a float gather a slot and its quantize; bit 10 = a fused mixer site's up GEMM stores its rows as half floats, the tail reading them so; bit 11 = the chunked deltanet scan's gates, lower matrix, its inverse and the query-key triangle made for every chunk of a window part at once ahead of the scan, which reads them"
+    cuda_alt : int64 = 0l
+
+    @clarg_doc = "Where the CUDA home's n-gram side input takes its table rows for a device-home prompt window: 0 = the host gathers the rows and sends them; 1 = the table's bytes on the card, the card hashes and gathers; 2 = the table in page-locked host memory the card's kernel reads through the mapped pointer; 3 = on the card where it fits with room to spare, else in page-locked host memory"
+    cuda_ngram : int64 = 0l
+
+    @clarg_doc = "A cache ring layer's hit chain on the CUDA home, a same-build A/B: 1 = where the layer's formats stamp the region-skipping GEMV the chain keeps one region count and marks the picks the ring does not hold, which is what the token graph runs; 0 = the chain is captured a hit count, the hits packed to its front, as on a layer whose formats have no such stamp."
+    cuda_ring_fixed : int64 = 1l
+
     @clarg_doc = "The CUDA home's prefill flash pass at a head of 512 or 256 on its wide tile - 48 query rows of a head a block at 512 and 96 at 256, the keys walked once for all of them, the K and V rows of a step staged in shared memory (gemma-4's global layers, the deltanet hybrids' attention). 0 = the narrower tiles every home shares."
     cuda_fa_wide : int64 = 1l
 
@@ -672,7 +817,7 @@ struct public VulkanEnv {
 
     @clarg_path
     @clarg_default_doc = ".cache/daslang/cuda under the working directory"
-    @clarg_doc = "The folder of the CUDA home's cubin cache: every kernel text NVRTC compiled, under a key of the toolkit, the driver, the options and the text, which a process's first kernel load prewarms on job workers and every load reads. The fleet's run fills it ahead of the suites (`harness/cuda_prewarm.das`)."
+    @clarg_doc = "The folder of the CUDA home's cubin cache: every kernel text NVRTC compiled, under a key of the toolkit, the driver, the options and the text, which a process's first kernel load prewarms on job workers and every load reads. The test runner fills it ahead of its first child where it holds nothing, and the fleet's run ahead of the suites (`harness/cuda_prewarm.das`)."
     cuda_cache_dir : string = ""
 
     @clarg_path
@@ -1201,6 +1346,7 @@ let public g_env_core = env_config(type<CoreEnv>)
 let public PF_WINDOW_MIN = 128l   //! the prompt window's floor and its rounding unit: the chain's tiles step rows by 128
 let public PF_ROWS_DEFAULT = 2_048l   //! the prompt window where neither a pin, the knob nor the driver's pick names one
 let public PF_ROWS_WIDE = 4_096l      //! the window the driver tries first: one expert sweep for a 3k prompt
+let public PF_ROWS_WIDEST = 8_192l    //! the window a home may ask the driver to try ahead of the wide one (`set_rdec_pf_rows_widest`): a prompt past 4k tokens in half the windows
 
 var private g_pf_rows_pin = 0l    //! the prompt window a program pinned in process (0 = the knob's)
 var private g_pf_rows_auto = 0l   //! the window the driver's plan picked where no pin and no knob named one (0 = none yet)

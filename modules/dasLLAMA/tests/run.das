@@ -2418,7 +2418,7 @@ def private run_files(var disk : RunCensus; cfg : RunArgs; files : array<string>
                 to_log(LOG_INFO, "CENSUS whole: the verdict asserts the census floor\n")
             }
             let skip = census_child ? "" : skip_flags(disk, cfg, models, stamp_envs, chunk)
-            let cmd = "{envs}\"{exe}\"{disabled} -jit -module-cache {MODULE_CACHE} dastest/dastest.das --{file_args} --timeout {tmo * n}{wall_flag}{cache_flag}{skip}{run_env}{census_env} > \"{log_path}\" 2>&1"
+            let cmd = "{envs}\"{exe}\"{disabled} -jit -module-cache {MODULE_CACHE} dastest/dastest.das --{file_args} --compile-threads {CHILD_COMPILE_THREADS} --timeout {tmo * n}{wall_flag}{cache_flag}{skip}{run_env}{census_env} > \"{log_path}\" 2>&1"
             to_log(LOG_INFO, "START {tag}{rep_tag}: {seat}: {cmd}\n")
             let t0 = ref_time_ticks()
             let mem0 = container_memory_events()
@@ -2635,6 +2635,87 @@ def private box_runtime_ready(cfg : RunArgs; envs : string) {
     }
 }
 
+//! the CUDA home's kernel prewarm: every kernel the engine links compiled in parallel into the cubin cache
+let CUDA_PREWARM_ROOT = "modules/dasLLAMA/harness/cuda_prewarm.das"
+let private CUDA_PREWARM_CACHE = ".cache/daslang/module_cache/cuda_prewarm.dascache"
+//! the cubin cache under the working directory, where DASLLAMA_CUDA_CACHE_DIR names no other
+let private CUBIN_DIR = ".cache/daslang/cuda"
+//! the note a prewarm that armed no card leaves in the cubin cache, so the next run asks no card again
+let CUDA_PREWARM_NONE = "prewarm.none"
+
+//! whether the runner warms the CUDA kernels ahead of its first child: a run on its own binary (no `--das` stand-in), a
+//! build with the CUDA module whose children keep it (`disabled`, DASLLAMA_DISABLE_MODULES), and a cubin cache holding
+//! nothing (`cached` its files, the no-card note among them). Non-private: test_run_suites.das pins each answer
+def cuda_prewarm_owed(das_standin : string; cuda_build : bool; disabled : string; cached : int) : bool
+    => empty(das_standin) && cuda_build && cached == 0 && !has_value(split_trimmed(disabled, ","), "dasCUDA")
+
+//! the prewarm program's own line in its output `out` (`PREWARM ...`), empty where it printed none
+def private prewarm_own_line(out : string) : string {
+    for (line in split(out, "\n")) {
+        let text = strip(line)
+        return text if (starts_with(text, "PREWARM "))
+    }
+    return ""
+}
+
+//! what the prewarm program's exit `rc` and output `out` make of the run, `secs` its seconds: `fail` where it exits nonzero
+//! or prints no line of its own - the run then starts no child - `none` where no card armed, and the line the run logs.
+//! Non-private: test_run_suites.das pins each
+def cuda_prewarm_line(rc : int; out : string; secs : double) : tuple<fail : bool; none : bool; text : string> {
+    let own = prewarm_own_line(out)
+    if (rc != 0 || empty(own)) {
+        return (fail = true, none = false,
+            text = "PREWARM failed (exit {rc}): the cubin cache is empty and the CUDA kernels did not warm - no child starts; run `bin/daslang -jit {CUDA_PREWARM_ROOT}` to read why\n{out}\n")
+    }
+    if (starts_with(own, "PREWARM none")) {
+        return (fail = false, none = true,
+            text = "{own} - noted in the cubin cache ({CUDA_PREWARM_NONE}): delete the note to ask again\n")
+    }
+    return (fail = false, none = false,
+        text = "{own} - the cubin cache was empty: warmed ahead of the first child, no wall ({secs}s)\n")
+}
+
+//! the files folder `folder` holds; 0 where it does not exist
+def private files_in(folder : string) : int {
+    var n = 0
+    dir(folder) $(name) {
+        n += name != "." && name != ".." ? 1 : 0
+    }
+    return n
+}
+
+//! the CUDA kernels warmed ahead of the first child, outside any wall, where the cubin cache holds nothing
+//! (`cuda_prewarm_owed`): the prewarm program (`CUDA_PREWARM_ROOT`) under the children's environment `envs`, its line
+//! logged (`cuda_prewarm_line`), a no-card answer noted in the cache; false where it failed, and the run starts no child
+def private cuda_prewarm_ready(cfg : RunArgs; envs : string) : bool {
+    let folder = empty(g_env_vulkan.cuda_cache_dir) ? CUBIN_DIR : g_env_vulkan.cuda_cache_dir
+    let cuda = typeinfo builtin_module_exists(cuda)
+    return true if (!cuda_prewarm_owed(cfg.das, cuda, child_disabled_modules(), files_in(folder)))
+    let tail = "-compile-threads {CHILD_COMPILE_THREADS} -jit -module-cache {CUDA_PREWARM_CACHE} {CUDA_PREWARM_ROOT} 2>&1"
+    let cmd = "{envs}\"{das_exe()}\"{child_disable_flags()} {tail}"
+    let t0 = ref_time_ticks()
+    let mem0 = container_memory_events()
+    var out = ""
+    let rc = unsafe(popen(cmd) $(f) {
+        out = fread(f)
+    })
+    let line = cuda_prewarm_line(rc, out, double(get_time_nsec(t0)) / 1000000000.0lf)
+    to_log(line.fail ? LOG_ERROR : LOG_INFO, line.text)
+    let mem = memory_step_line("the CUDA kernel prewarm", container_memory_limit(), mem0, container_memory_events())
+    if (!empty(mem.text)) {
+        to_log(mem.kill ? LOG_ERROR : LOG_INFO, mem.kill ? "MEMORY {mem.text}\n" : mem.text)
+    }
+    if (line.none) {
+        mkdir_rec(folder)
+        fopen(path_join(folder, CUDA_PREWARM_NONE), "wb") $(f) {
+            if (f != null) {
+                fwrite(f, line.text)
+            }
+        }
+    }
+    return !line.fail
+}
+
 //! the run's executor: the wasm suite's one release, else the dastest
 //! children `whole` whether the run covers every area whole
 //! (`census_whole`)
@@ -2669,6 +2750,12 @@ def private run_plan(var disk : RunCensus; cfg : RunArgs; files : array<string>;
     let win = get_platform_name() == "windows"
     let envs = child_envs_of(cfg, win, tune, media, g_env_test.scratch_dir, census)
     box_runtime_ready(cfg, envs)
+    if (!cuda_prewarm_ready(cfg, envs)) {
+        var tally : RunTally
+        tally.failures = 1
+        tally.failed_tags |> push("the CUDA kernel prewarm")
+        return <- tally
+    }
     let seat = (census = census, whole = whole)
     var tally <- run_files(disk, cfg, files, image_arms, area_run, envs, media, seat, tune)
     if (!empty(census)) {

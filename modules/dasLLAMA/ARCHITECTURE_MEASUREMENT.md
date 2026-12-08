@@ -211,7 +211,7 @@ Engine timing goes through the rails that aggregate and tag it: the `jobque_prof
 `prof_add` / `forward_profile_*` decode buckets (`dasllama_common.das`), the `asr_prof_add`
 encode buckets (`dasllama_audio.das`), and the Vulkan tier's `vk_prof()`-gated ledgers
 (`DASLLAMA_GPU_PROF=1`; per-dispatch and per-submit sums the tier prints at its own cadence -
-a report leg, never the served path) with the resident prefill's host-side report the same knob gates in `dasllama_gpu_resident.das`. A new clock read paired with a print of the elapsed
+a report leg, never the served path) with the resident prefill's host-side report the same knob gates in `dasllama_gpu_resident.das`, and the decode clock (`DecClock` / `dec_lap` in `dasllama_gpu_tier.das`, `DASLLAMA_GPU_DEC_CLOCK`: a token's time split by stage, printed a count of tokens). A new clock read paired with a print of the elapsed
 interval bypasses the aggregation - it measures one call site once, is not filterable, and rots
 where a rail entry would keep serving. Where a timed line IS the deliverable - `benchmarks/`,
 `performance/`, `harness/`, and cold one-shot load/mint progress logs (image bake/map, load

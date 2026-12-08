@@ -47,12 +47,15 @@ session holds is free (`gpu_free_regions()` or `gpu_free_regions_()` above zero)
 host-cached sessions when none is.** The driver panics on a device-home session that finds no region.
 
 **A diff that calls a listed setter calls it before the load it governs - the `set_gpu_*` and
-`reset_gpu_*` functions of `dasllama/dasllama_core.das`, `set_gpu_resident_block_rounds_`, `set_pf_window_rows_pin`,
+`reset_gpu_*` functions of `dasllama/dasllama_core.das`, `set_gpu_resident_block_rounds_`, `set_gpu_resident_speculation_`, `set_rdec_spec_plan`, `set_pf_window_rows_pin`,
 `set_expert_cache_mb`, `set_gpu_want_pf_stream`, `set_cuda_mmq_pin`, `set_resident_upload_fault`,
 `set_cuda_window_fault_`, `set_moe_gpu_streams`, `set_rdec_dn_snaps`, `set_vk_alt_stamps`, `vk_rdec_chain_mode_set`,
 `cud_rdec_chain_mode_set`, `install_moe_gpu_resident_site_feeds`,
 `install_moe_gpu_resident_kv_ring`,
-`install_moe_gpu_resident_kv_share`, `set_nextn_head`, `set_nextn_head_`, `with_nextn_head`, and the home's seat
+`install_moe_gpu_resident_kv_share`, `install_moe_gpu_resident_ngram_device`, `install_moe_gpu_resident_ring`,
+`install_moe_gpu_resident_ring_seed`, `install_moe_gpu_resident_dev_picks`, `install_rdec_prefill_hc_segs`,
+`install_rdec_qsa_block_codecs`, `set_ngram_table_`, `set_rdec_home_scratch_fn`, `set_rdec_pf_rows_widest`,
+`set_rdec_ring_lend_fn`, `set_rdec_drafter_landed`, `set_moe_gpu_stream_sweep`, `set_nextn_head`, `set_nextn_head_`, `with_nextn_head`, and the home's seat
 switchers `set_gpu_home_`, `reset_gpu_home_seats` and `reinstall_gpu_home_seats`; this list is the trigger.** The load reads these values once,
 to decide what the whole-model GPU driver holds on the device; a value set after the load never
 reaches that decision.

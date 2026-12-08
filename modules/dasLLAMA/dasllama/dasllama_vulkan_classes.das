@@ -10409,7 +10409,9 @@ class Mx4Batch : Blk32BatchT {
 
 //! bindings 10 and 11 sit at the hazard rail's cap (`SetBits` holds twelve): a thirteenth plane here is a rail change, not a line
 [vk_dispatch(name = "mx4_gemv_gu_cls", grid = "wgs", params = "wgs : int64")]
-class Mx4GemvGu : Mx4GemvGuT {
+class Mx4GemvGu : Blk32GemvGuT {
+    typedef FMT = KqTag_mx4
+
     [spirv_kernel(local_size_x = 256, name = "mx4_gemv_gu_cls_spv"), arch(at="../ARCHITECTURE_GPU_VULKAN_MOE.md#resident-moe-token")]
     def run {
         gu_body()
@@ -10541,13 +10543,14 @@ def kq_batch_cls_enc_for(fmt : int; q40cm : bool; raw : VkCommandBuffer; var h :
 // shares the 6-buffer shape (wq, ws, regions, xq, xs, y) and GemvArgs.
 
 //! the decode GEMV shells a format stamps, `kq_tile_stamp`'s tails: the plain rows, the summed routed down stacks (`sum_shell`),
-//! the fused routed gate and up (`gu_shell`)
-let GEMV_SHELLS = "cls sum_cls gu_cls"
+//! the fused routed gate and up (`gu_shell`), the superblock rows over a Q8_0 feed (`KqGemvShellT`'s `XB32`)
+let GEMV_SHELLS = "cls sum_cls gu_cls xb_cls"
 let GEMV_SHELL_PLAIN = 0
 let GEMV_SHELL_SUM = 1   //! the per-32 formats past q8
 let GEMV_SHELL_GU = 2    //! the kq formats the twins stamp, and mx4's biased twin
+let GEMV_SHELL_XB = 3    //! the superblock formats with a gu stamp: the down stack's read of the fused gate-up's Q8_0 hidden rows
 //! the (format, shell) pairs no stamp serves
-let GEMV_SHELL_SKIP = "q8/sum_cls k2/sum_cls tq2/sum_cls tq1/sum_cls k3/sum_cls k4/sum_cls k5/sum_cls k6/sum_cls q40/sum_cls iq4xs/sum_cls iq3s/sum_cls iq3xxs/sum_cls iq4nl/sum_cls iq2s/sum_cls iq2xs/sum_cls iq2xxs/sum_cls iq1s/sum_cls iq1m/sum_cls iq3s4/sum_cls nv4/sum_cls nv4/gu_cls q8/gu_cls q51/gu_cls iq4nl32/gu_cls q4032/gu_cls q5032/gu_cls q20/gu_cls q10/gu_cls k2/gu_cls tq2/gu_cls tq1/gu_cls k3/gu_cls k5/gu_cls k6/gu_cls q40/gu_cls iq3s/gu_cls iq3xxs/gu_cls iq4nl/gu_cls iq2xs/gu_cls iq2xxs/gu_cls iq1s/gu_cls iq1m/gu_cls"
+let GEMV_SHELL_SKIP = "q8/sum_cls k2/sum_cls tq2/sum_cls tq1/sum_cls k3/sum_cls k4/sum_cls k5/sum_cls k6/sum_cls q40/sum_cls iq4xs/sum_cls iq3s/sum_cls iq3xxs/sum_cls iq4nl/sum_cls iq2s/sum_cls iq2xs/sum_cls iq2xxs/sum_cls iq1s/sum_cls iq1m/sum_cls iq3s4/sum_cls nv4/sum_cls q8/gu_cls q51/gu_cls iq4nl32/gu_cls q4032/gu_cls q5032/gu_cls q20/gu_cls q10/gu_cls k2/gu_cls tq2/gu_cls tq1/gu_cls k3/gu_cls q40/gu_cls iq3s/gu_cls iq3xxs/gu_cls iq4nl/gu_cls iq2xs/gu_cls iq2xxs/gu_cls iq1s/gu_cls iq1m/gu_cls q8/xb_cls q40/xb_cls q51/xb_cls k3/xb_cls iq3s/xb_cls iq3xxs/xb_cls iq4nl/xb_cls k2/xb_cls iq2xs/xb_cls iq2xxs/xb_cls mx4/xb_cls iq4nl32/xb_cls q4032/xb_cls q5032/xb_cls q20/xb_cls q10/xb_cls iq1s/xb_cls iq1m/xb_cls tq2/xb_cls tq1/xb_cls"
 
 //! whether format `fmt` stamps decode GEMV shell `shell`: no pair of `GEMV_SHELL_SKIP` names it
 def gemv_shell_fmt(fmt, shell : int) : bool => kq_tile_stamped(fmt, GEMV_SHELL_SKIP, shell, GEMV_SHELLS)
@@ -10843,7 +10846,7 @@ class KqGemvK4N4 : K4GemvT {
     }
 }
 
-//! the routed experts' fused gate and up GEMVs (`gu_shell`) on the Q4_K stacks; the iq4xs, iq3s4 and iq2s twins share its set layout
+//! the routed experts' fused gate and up GEMVs (`gu_shell`) on the Q4_K stacks; the k5, k6, iq4xs, iq3s4, iq2s and nv4 twins share its set layout
 [vk_dispatch(name = "kq_gemv_k4_gu_cls", kernel = "run_gu", grid = "wgs", params = "wgs : int64")]
 class KqGemvK4Gu : K4GemvT {
     override GU = true
@@ -10851,6 +10854,18 @@ class KqGemvK4Gu : K4GemvT {
     [spirv_kernel(local_size_x = 256, name = "kq_gemv_k4_gu_cls_spv")]
     def run_gu {
         gu_shell()
+    }
+}
+
+//! the routed down stack's GEMV over the fused gate-up's hidden rows: the superblock leaf reading a Q8_0 feed, a scale a
+//! 32-block (`KqGemvShellT`'s `XB32`), on the plain leaf's family and set
+[vk_dispatch(name = "kq_gemv_k4_xb_cls", kernel = "run", family = "kq_gemv_cls", grid = "wgs", params = "wgs : int64")]
+class KqGemvK4Xb : K4GemvT {
+    override XB32 = true
+
+    [spirv_kernel(local_size_x = 64, name = "kq_gemv_k4_xb_cls_spv")]
+    def run {
+        leaf_body()
     }
 }
 
@@ -10975,6 +10990,27 @@ class KqGemvIq3s4Gu : Iq4xsGemvT {
     }
 }
 
+[vk_dispatch(name = "kq_gemv_iq4xs_xb_cls", kernel = "run", family = "kq_gemv_cls", grid = "wgs", params = "wgs : int64")]
+class KqGemvIq4xsXb : Iq4xsGemvT {
+    override XB32 = true
+
+    [spirv_kernel(local_size_x = 64, name = "kq_gemv_iq4xs_xb_cls_spv")]
+    def run {
+        leaf_body()
+    }
+}
+
+[vk_dispatch(name = "kq_gemv_iq3s4_xb_cls", kernel = "run", family = "kq_gemv_cls", grid = "wgs", params = "wgs : int64")]
+class KqGemvIq3s4Xb : Iq4xsGemvT {
+    override IQODD = true
+    override XB32 = true
+
+    [spirv_kernel(local_size_x = 64, name = "kq_gemv_iq3s4_xb_cls_spv")]
+    def run {
+        leaf_body()
+    }
+}
+
 [vk_dispatch(name = "kq_gemv_iq3s_cls", kernel = "run", family = "kq_gemv_cls", grid = "wgs", params = "wgs : int64")]
 class KqGemvIq3s : Iq3sGemvT {
     [spirv_kernel(local_size_x = 64)]
@@ -11075,6 +11111,26 @@ class KqGemvIq4nlN4 : Iq4nlGemvT {
 [vk_dispatch(name = "kq_gemv_nv4_cls", kernel = "run", family = "kq_gemv_cls", grid = "wgs", params = "wgs : int64")]
 class KqGemvNv4 : Nv4GemvT {
     [spirv_kernel(local_size_x = 64)]
+    def run {
+        leaf_body()
+    }
+}
+
+[vk_dispatch(name = "kq_gemv_nv4_gu_cls", kernel = "run_gu", family = "kq_gemv_k4_gu_cls", grid = "wgs", params = "wgs : int64")]
+class KqGemvNv4Gu : Nv4GemvT {
+    override GU = true
+
+    [spirv_kernel(local_size_x = 256, name = "kq_gemv_nv4_gu_cls_spv")]
+    def run_gu {
+        gu_shell()
+    }
+}
+
+[vk_dispatch(name = "kq_gemv_nv4_xb_cls", kernel = "run", family = "kq_gemv_cls", grid = "wgs", params = "wgs : int64")]
+class KqGemvNv4Xb : Nv4GemvT {
+    override XB32 = true
+
+    [spirv_kernel(local_size_x = 64, name = "kq_gemv_nv4_xb_cls_spv")]
     def run {
         leaf_body()
     }
@@ -11258,6 +11314,26 @@ class KqGemvK5 : K5GemvT {
     }
 }
 
+[vk_dispatch(name = "kq_gemv_k5_gu_cls", kernel = "run_gu", family = "kq_gemv_k4_gu_cls", grid = "wgs", params = "wgs : int64")]
+class KqGemvK5Gu : K5GemvT {
+    override GU = true
+
+    [spirv_kernel(local_size_x = 256, name = "kq_gemv_k5_gu_cls_spv")]
+    def run_gu {
+        gu_shell()
+    }
+}
+
+[vk_dispatch(name = "kq_gemv_k5_xb_cls", kernel = "run", family = "kq_gemv_cls", grid = "wgs", params = "wgs : int64")]
+class KqGemvK5Xb : K5GemvT {
+    override XB32 = true
+
+    [spirv_kernel(local_size_x = 64, name = "kq_gemv_k5_xb_cls_spv")]
+    def run {
+        leaf_body()
+    }
+}
+
 [vk_dispatch(name = "kq_gemv_k5_n_cls", kernel = "run", family = "kq_gemv_cls", grid = "wgs", params = "wgs : int64")]
 class KqGemvK5N : K5GemvT {
     override NCOL = true
@@ -11286,6 +11362,26 @@ class KqGemvK5N4 : K5GemvT {
 [vk_dispatch(name = "kq_gemv_k6_cls", kernel = "run", family = "kq_gemv_cls", grid = "wgs", params = "wgs : int64")]
 class KqGemvK6 : K6GemvT {
     [spirv_kernel(local_size_x = 64)]
+    def run {
+        leaf_body()
+    }
+}
+
+[vk_dispatch(name = "kq_gemv_k6_gu_cls", kernel = "run_gu", family = "kq_gemv_k4_gu_cls", grid = "wgs", params = "wgs : int64")]
+class KqGemvK6Gu : K6GemvT {
+    override GU = true
+
+    [spirv_kernel(local_size_x = 256, name = "kq_gemv_k6_gu_cls_spv")]
+    def run_gu {
+        gu_shell()
+    }
+}
+
+[vk_dispatch(name = "kq_gemv_k6_xb_cls", kernel = "run", family = "kq_gemv_cls", grid = "wgs", params = "wgs : int64")]
+class KqGemvK6Xb : K6GemvT {
+    override XB32 = true
+
+    [spirv_kernel(local_size_x = 64, name = "kq_gemv_k6_xb_cls_spv")]
     def run {
         leaf_body()
     }
@@ -11355,6 +11451,16 @@ class KqGemvIq2sGu : Iq2sGemvT {
     [spirv_kernel(local_size_x = 256, name = "kq_gemv_iq2s_gu_cls_spv")]
     def run_gu {
         gu_shell()
+    }
+}
+
+[vk_dispatch(name = "kq_gemv_iq2s_xb_cls", kernel = "run", family = "kq_gemv_cls", grid = "wgs", params = "wgs : int64")]
+class KqGemvIq2sXb : Iq2sGemvT {
+    override XB32 = true
+
+    [spirv_kernel(local_size_x = 64, name = "kq_gemv_iq2s_xb_cls_spv")]
+    def run {
+        leaf_body()
     }
 }
 

@@ -6,7 +6,7 @@ engine, image, GPU, Vulkan, Metal, measurement and media companions) - read the 
 are about to work in before writing code here. The rules binding a diff are `REVIEW*.md`;
 `ENVIRONMENT.md` lists every knob; `TEST_CATEGORIES.md` lists the model categories - the large models a run opens
 only when it names them, and the work each one covers; `followup_general.md` / `followup_metal.md` /
-`followup_vulkan.md` are the ledgers;
+`followup_vulkan.md` / `followup_cuda.md` are the ledgers;
 `PERF_LEDGER.md` is the measured record; `tests/CLAUDE.md` is the test discipline (run suites
 ONLY through `tests/run.das`).
 
@@ -50,9 +50,11 @@ not run - quote the line whole where a run is evidence.
 - On Linux a media run's children keep their heap; the runner sets it, nothing to do.
 
 **What the runner prepares ahead of its first child**, each said on one line, because no test's wall admits it: the
-test child's exe and the entry program's compile record (`CHILD`), and - on a Metal box, in a run that names no
+test child's exe and the entry program's compile record (`CHILD`), on a Metal box, in a run that names no
 `DAS_TUNE_MANIFEST`, where the per-box crown file does not match this tree's Metal kernel sources - the crown race
-(`BOXRACE`, once a change to those sources).
+(`BOXRACE`, once a change to those sources) -, and on a build with the CUDA module whose cubin cache (the
+folder `DASLLAMA_CUDA_CACHE_DIR` names, `.cache/daslang/cuda` where it names none) holds nothing - the CUDA kernel prewarm (`PREWARM`: every engine kernel compiled in parallel;
+a failed one stops the run with no child started, and a box with no NVIDIA card is asked once).
 
 **How a run is cut.** Ten files go to a child as one program - the whole suite on the model-free suite, sixteen files a child there on Windows - (`--batch N`;
 `--batch 1` is one child a file): the engine's parse and JIT are paid once a batch, each file in a context of its own.

@@ -36,6 +36,7 @@ require _resident_feed   // resident_trunk, load_resident_at: the discrete homes
 require _cpu_gpu_model   // with_cpu_and_gpu_model, the forms: the 27B trunk's block
 require _parity_cells   // the parity cells the block's parity knob reaches (`_::`): the 27B trunk's model_specs parity row on its block
 require dasllama/dasllama_gpu_resident   // moe_gpu_resident_verifies: the discrete walks' verifies on the resident driver
+require dasllama/dasllama_gpu_tier   // RdecSpec, rdec_spec_plan, rdec_drafter_need: what the speculation ask left the plan
 require ?vulkan dasllama/dasllama_vulkan_dflash   // nolint:STYLE030,LINT019 - the Vulkan arm registers at init
 require ?cuda dasllama/dasllama_cuda_dflash   // nolint:STYLE030,LINT019 - the CUDA arm registers at init
 require _kernel_census   // nolint:STYLE030,LINT019 - kernel_census_reset_metal, inside the das_metal halves
@@ -143,6 +144,21 @@ def test_dflash_metal_seat_rows(t : T?) {
     }
 }
 
+[test(description = "The drafts a block round asks with no depth set: the whole block over a dense trunk, five over a trunk of routed experts and the whole block there under a set confidence cut, three for a selector-less drafter whatever the trunk and the cut, and never more than the block holds")]
+def test_dflash_default_drafts(t : T?) {
+    var dr = DflashDrafter(v2 = true, nblock = 16l)
+    t |> equal(dflash_default_drafts(false, dr, false), 15l, "a dense trunk: the block's drafts")
+    t |> equal(dflash_default_drafts(true, dr, false), DFLASH_ROUTED_DRAFTS, "a routed trunk with no cut set: the routed cap")
+    t |> equal(dflash_default_drafts(true, dr, true), 15l, "a routed trunk under a set cut: the block's, the cut ending the round")
+    dr.nblock = 4l
+    t |> equal(dflash_default_drafts(true, dr, false), 3l, "a block under the routed cap: the block's")
+    dr.nblock = 16l
+    dr.v2 = false
+    t |> equal(dflash_default_drafts(false, dr, false), DFLASH_PLAIN_DRAFTS, "a selector-less drafter: its own cap")
+    t |> equal(dflash_default_drafts(true, dr, true), DFLASH_PLAIN_DRAFTS, "... over a routed trunk under a set cut too: no selector, no confidence to cut by")
+    delete dr
+}
+
 [test(description = "The block drafter's confidence cut: a pick's confidence is its share of its position's scored slots' softmax (an empty slot adds nothing), a round keeps the leading drafts whose confidences' running product stays at or above the cut, the setter clamps a negative cut to off, and unset a routed hyper-connection trunk runs its own default cut where every other trunk runs none; a landed round's drafts past a device cut's kept depth, landed as -1, are counted out of its drafted count")]
 def test_dflash_confidence_cut(t : T?) {
     t |> run("a pick's confidence is its softmax share of the scored slots") @(t : T?) {
@@ -194,16 +210,22 @@ def test_dflash_confidence_cut(t : T?) {
         plain.config.n_expert = 8l
         var dense <- Model()
         dense.config.hc_count = 4l
-        t |> equal(dflash_round_cut(hc), DFLASH_HC_CUT, "the routed hyper-connection trunk's own default")
+        t |> equal(dflash_round_cut(hc), DFLASH_ROUTED_CUT, "the routed hyper-connection trunk's own default")
         t |> equal(dflash_round_cut(plain), 0.0, "a routed trunk without hyper-connections keeps every draft")
         t |> equal(dflash_round_cut(dense), 0.0, "as does a hyper-connection trunk without routed experts")
+        t |> equal(dflash_trunk_cut(true, false, "cuda", true), DFLASH_ROUTED_CUT, "a routed trunk on the CUDA home: the default cut")
+        t |> equal(dflash_trunk_cut(true, false, "vulkan", true), DFLASH_ROUTED_CUT, "... and on the Vulkan home")
+        t |> equal(dflash_trunk_cut(true, false, "metal", true), 0.0, "a routed trunk off the discrete homes keeps every draft")
+        t |> equal(dflash_trunk_cut(true, true, "metal", true), DFLASH_ROUTED_CUT, "a hyper-connection routed trunk cuts on any home")
+        t |> equal(dflash_trunk_cut(false, false, "cuda", true), 0.0, "a dense trunk on a discrete home keeps every draft")
+        t |> equal(dflash_trunk_cut(true, true, "cuda", false), 0.0, "no cut where the selector's confidences do not reach the host")
         set_dflash_confidence(0.3)
         t |> equal(dflash_round_cut(hc), 0.3, "a set cut stands over the default")
         t |> equal(dflash_round_cut(plain), 0.3, "... and on a trunk with none")
         set_dflash_confidence(-1.0)
         t |> equal(dflash_round_cut(hc), 0.0, "a negative cut keeps every draft where the default would cut")
         unset_dflash_confidence()
-        t |> equal(dflash_round_cut(hc), DFLASH_HC_CUT, "unset again, the default is back")
+        t |> equal(dflash_round_cut(hc), DFLASH_ROUTED_CUT, "unset again, the default is back")
         delete hc
         delete plain
         delete dense
@@ -445,6 +467,37 @@ def test_dflash_image_lanes(t : T?) {
     for (lane in fixed_array(DFLASH_LANE_CPU, DFLASH_LANE_METAL, DFLASH_LANE_VULKAN, DFLASH_LANE_CUDA)) {
         remove(image_path_for(p, lane))
     }
+    remove(p)
+}
+
+[test(description = "A block drafter's device need, off a synthesized whole DFlash2 file on the CUDA lane: the planes-and-rows term holds more than the lane's planes, a session's ring is two planes of the layout's bytes, a hundred dense slots adding a hundred positions' bytes; and the speculation ask plans the head's rounds, nothing, or - a drafter named with no discrete home asked - the drafter's round with nothing sized")]
+def test_dflash_device_need(t : T?) {
+    return if (!arm_on(t, "dflash-image"))
+    let p = synth_dflash_file("need_dflash.gguf")
+    var mints = 0l
+    var dev <- mint_lane(p, DFLASH_LANE_CUDA, mints)
+    t |> success(dev.ok, "the whole drafter loads on the CUDA lane: '{dev.why}'")
+    if (dev.ok) {
+        dflash_ring_layout(dev, true)
+        let need = dflash_device_need(dev)
+        let planes = long_length(dev.dq) + long_length(dev.ds) + long_length(dev.book_q) + long_length(dev.book_s)
+        t |> success(planes > 0l && need.fixed > planes, "the planes-and-rows term holds the lane's planes and the pass's rows past them ({need.fixed} over {planes})")
+        t |> equal(need.ring_base, 2l * dflash_ring_bytes(dev, 0l, DFLASH_DEVICE_ROWS), "a session's ring with no dense slot: the K and the V plane")
+        t |> equal(need.ring_base + 100l * need.ring_pos, 2l * dflash_ring_bytes(dev, 100l, DFLASH_DEVICE_ROWS), "a hundred dense slots add a hundred positions' bytes")
+    }
+    delete dev
+    let spec0 = rdec_spec_plan()
+    let need0 = rdec_drafter_need()
+    set_gpu_resident_speculation_(true)
+    t |> equal(rdec_spec_plan(), RdecSpec.nextn, "no drafter named, the head taken: the head's rounds")
+    set_gpu_resident_speculation_(false)
+    t |> equal(rdec_spec_plan(), RdecSpec.none, "no drafter named, no head taken: nothing speculates")
+    if (!gpu_want_arms_tier()) {
+        set_gpu_resident_speculation_(false, p)
+        t |> success(rdec_spec_plan() == RdecSpec.drafter && rdec_drafter_need().fixed == 0l, "a drafter named with no discrete home asked: its round planned, nothing sized")
+    }
+    set_rdec_spec_plan(spec0, need0)
+    remove(image_path_for(p, DFLASH_LANE_CUDA))
     remove(p)
 }
 

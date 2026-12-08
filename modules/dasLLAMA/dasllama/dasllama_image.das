@@ -44,7 +44,7 @@ require dasllama/dasllama_tower   // own_home_refusal: an image another home hol
 // WhisperModel.enc) contribute their planes under dotted names ("enc.fblob"); string-array
 // fields ride the meta blob via serialize_strings — raw string pointers can't be planes.
 
-let IMAGE_VERSION = 206   // an image whose home reads an indexer model's projection halves (`qsa16blob`) holds them for every indexer layer, the draft head's last, and no f32 projection rows
+let IMAGE_VERSION = 208   // the n-gram table's scale (`ngram_scale`, an FP8 E4M3 table's one factor) rides the arch block behind its shard rows
 
 //! The metal (blob-only) flavor's identity tag: q8 planes ride the 34B block_q8_0 blob and the
 //! kq scale planes their GPU forms — flavors are per-config and
@@ -1280,6 +1280,7 @@ def serialize_image_meta(var arch : Archive; var t : Model) {
     arch |> serialize_raw(t.ngram_rows)
     arch |> serialize_raw(t.ngram_row_bytes)
     arch |> serialize_raw(t.ngram_shard_rows)
+    arch |> serialize_raw(t.ngram_scale)
     arch |> serialize_raw(t.ple_key_off)
     arch |> serialize_raw(t.ple_val_off)
     arch |> serialize_raw(t.ple_nkey_off)
@@ -1290,7 +1291,7 @@ def serialize_image_meta(var arch : Archive; var t : Model) {
 
 //! the 6 deliberate skips: blocks, image_map, image_bytes, ngram_map, ngram_map_bytes (the image holds the table itself),
 //! nextn_ask (the lane and the identity carry it); the plane table counts as ONE field.
-let IMAGE_META_FIELDS = 87 + 6
+let IMAGE_META_FIELDS = 88 + 6
 
 // the tokenizer's tripwires: the SentencePiece backend's six serialized meta fields + its three
 // derived tables (lookup, pair_merge, bkey_id); the BPE backend's eight (merge_rank rides as the

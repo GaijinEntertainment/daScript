@@ -642,6 +642,13 @@ def register_mtp_block_drafter(var seams : MtpBlockSeams) {
     g_mtp_block_gen++
 }
 
+//! the attached block drafter's drafts a round, where its own rule moved past the attach (a confidence cut set or unset)
+def mtp_block_drafts_set(drafts : int64) {
+    if (g_mtp_block_set) {
+        g_mtp_block.drafts = drafts
+    }
+}
+
 def unregister_mtp_block_drafter() {
     g_mtp_block_set = false
     delete g_mtp_block
@@ -2082,10 +2089,11 @@ struct Model {
     // block form and is gathered per token (ple_head_dim elements per row); the two projections
     // ride the q8 plane, the three grouped norms and the conv taps are fblob
     ngram_tab : array<uint8>        // per_layer_token_embd raw rows: ngram_rows x ngram_row_bytes
-    ngram_type : int = 0            // the table's GGML type (IQ4_NL / Q8_0 / F16 / BF16 / F32 decode)
+    ngram_type : int = 0            //! the table's GGML type (IQ4_NL / Q8_0 / F8_E4M3 / F16 / BF16 / F32 decode)
     ngram_rows : int64 = 0
     ngram_row_bytes : int64 = 0
     ngram_shard_rows : int64 = 0    //! an `GGML_TYPE_NGRAM_A4G32` table's rows a shard (each shard its codes, scales, biases)
+    ngram_scale : float = 1.0       //! an `GGML_TYPE_F8_E4M3` table's one scale (the file's `per_layer_token_embd.scale`), on every gathered row
     ngram_map : void?               //! the mapped file a snapshot's table views for the model's life; null where the table is owned or the image's
     ngram_map_bytes : uint64
     ple_mult : array<uint64>        // ple.layer_multipliers: one per n-gram position
@@ -2450,7 +2458,9 @@ def ple_kv_fmts(t : Model) : tuple<key : KqFmt; val : KqFmt> => (key = fmt_at(t.
 def hc_planes_unserved_by(t : Model; served : block<(f : KqFmt; kdim, rows : int64; mixer : bool) : bool>) : string {
     let c = t.config
     let hcd = hc_dim(c)
+    let head = hc_head_site(c)
     for (si, d, u in count(), t.hc_down_fmt, t.hc_up_fmt) {
+        continue if (int64(si) > head && c.n_layer_nextn == 0l)   // the draft head's own mixer: no home serves it where the head is left out of the load
         return "mixer site {si}'s down plane is {d}" if (!invoke(served, d, hcd, c.hc_low_rank, true))
         return "mixer site {si}'s up plane is {u}" if (!invoke(served, u, c.hc_low_rank, hcd, true))
     }
@@ -3610,6 +3620,9 @@ struct Session {
     @exact_size ple_ids : array<int64>   //! decode: the step's context, oldest first - the window as the step found it, then its token
     @exact_size ple_conv_hist : array<float>   // the conv's history ring: (taps-1)*dilation + 1 rows of hc x dim
     ple_ring_device : bool         //! the ring's current rows sit in the resident driver's device slot, not here (the driver syncs them up before a token and down before a pass)
+    ple_side_ctx : bool            //! a prefill call's side rows go to the driver as ctx words (`ple_ctx_b`), not gathered: a device-home session whose home gathers them (`rdec_ngram_device`)
+    ple_step_ctx : bool            //! ... and a decode step's: the pre-step left the token's ctx words in `ple_ctx_b`, `ple_emb` is not gathered
+    @scratch ple_ctx_b : array<uint>   //! ... the words, [npos x ngram_size]: a row's token, then its predecessors as the gather's rule leaves them
     ple_emb : array<float>         // decode: the gathered heads x head_dim row
     ple_key : array<float>         // hc x dim
     ple_val : array<float>         // dim
@@ -3663,12 +3676,12 @@ def kv_codec_geometry_why(c : Config; dt : KVDtype) : string {
 
 //! Why codec `dt` cannot serve `c`'s rows though their geometry may admit it ("" where it serves; f16 and f32 always do): a tq4
 //! K row under a Q/K/V bias (Qwen2) quantizes its block to zero around the bias's outliers, and a model with a QSA indexer
-//! serves no block codec - the indexer's device seats read an f16 mirror, and a session's codec is its mirror's
+//! serves a block codec only where the armed home's indexer seats read that mirror - a session's codec is its mirror's
 def kv_codec_serving_why(c : Config; dt : KVDtype) : string {
     let geo = kv_codec_geometry_why(c, dt)
     return geo if (!empty(geo))
     return "tq4 KV cache cannot serve an attention with a Q/K/V bias - its K bias outliers set every 4-bit block's scale" if (dt == KVDtype.tq4 && c.attn_qkv_bias)
-    return "a block-codec KV cache cannot serve a model with a QSA indexer - the indexer's device seats read an f16 mirror" if (kv_block_codec(dt) && c.indexer_ratio > 0l)
+    return "a block-codec KV cache cannot serve a model with a QSA indexer - the indexer's device seats read an f16 mirror" if (kv_block_codec(dt) && c.indexer_ratio > 0l && !rdec_qsa_block_codecs())
     return ""
 }
 
@@ -3777,13 +3790,83 @@ def private kv_slab_start(@exact_size var slab : array<uint8>; n : int64) {
     kv_bytes_start(slab, 0l, n)
 }
 
+//! a finished session's float, int8, int and int64 buffers, emptied, each list in the session's field order: the
+//! next session sizes inside them (`make_run_state`), so a request faults no fresh host pages for its state and row scratch
+struct SessionBuffers {
+    f : array<array<float>>
+    b : array<array<int8>>
+    i : array<array<int>>
+    l : array<array<int64>>
+    bytes : int64   //! the room the buffers hold
+}
+
+def private buffer_keep(var list : array<array<auto(TT)>>; var a : array<TT>) : int64 {
+    let bytes = long_capacity(a) * int64(typeinfo sizeof(type<TT>))
+    a |> clear()
+    list |> emplace(a)
+    return bytes
+}
+
+def private buffer_take(var list : array<array<auto(TT)>>; var at : int&; var a : array<TT>) {
+    if (at < length(list)) {
+        delete a
+        a <- list[at]
+    }
+    at ++
+}
+
+//! `s`'s buffers moved out for the next session: `s` keeps its state and is deleted as before
+def session_strip_buffers_(var s : Session) : SessionBuffers {
+    var kept : SessionBuffers
+    apply(s) $ [unused_argument(name)] (name : string; var field) {
+        static_if (typeinfo stripped_typename(field) == typeinfo stripped_typename(type<array<float>>)) {
+            kept.bytes += buffer_keep(kept.f, field)
+        } static_elif (typeinfo stripped_typename(field) == typeinfo stripped_typename(type<array<int8>>)) {
+            kept.bytes += buffer_keep(kept.b, field)
+        } static_elif (typeinfo stripped_typename(field) == typeinfo stripped_typename(type<array<int>>)) {
+            kept.bytes += buffer_keep(kept.i, field)
+        } static_elif (typeinfo stripped_typename(field) == typeinfo stripped_typename(type<array<int64>>)) {
+            kept.bytes += buffer_keep(kept.l, field)
+        }
+    }
+    return <- kept
+}
+
+//! a fresh `s` takes `kept`'s buffers, each field its own of the session before: every length is 0, as a fresh session's
+def private session_take_buffers(var s : Session; var kept : SessionBuffers) {
+    var nf = 0
+    var nb = 0
+    var ni = 0
+    var nl = 0
+    apply(s) $ [unused_argument(name)] (name : string; var field) {
+        static_if (typeinfo stripped_typename(field) == typeinfo stripped_typename(type<array<float>>)) {
+            buffer_take(kept.f, nf, field)
+        } static_elif (typeinfo stripped_typename(field) == typeinfo stripped_typename(type<array<int8>>)) {
+            buffer_take(kept.b, nb, field)
+        } static_elif (typeinfo stripped_typename(field) == typeinfo stripped_typename(type<array<int>>)) {
+            buffer_take(kept.i, ni, field)
+        } static_elif (typeinfo stripped_typename(field) == typeinfo stripped_typename(type<array<int64>>)) {
+            buffer_take(kept.l, nl, field)
+        }
+    }
+    kept.bytes = 0l
+}
+
 //! Allocate the run state sized to a model. `kdt`/`vdt` pick the KV-cache codec for THIS session
 //! (no process-global state — sessions with different codecs coexist, models run in parallel).
 //! `alloc_cache = false` skips the flat cache slabs (paged sessions and cache-less scratch).
-def make_run_state(c : Config; kdt : KVDtype = KVDtype.f32; vdt : KVDtype = KVDtype.f32; alloc_cache : bool = true) : Session {   // nolint:STYLE038 — a flat sizing run: one buffer per line, all against the same geometry
+def make_run_state(c : Config; kdt : KVDtype = KVDtype.f32; vdt : KVDtype = KVDtype.f32; alloc_cache : bool = true) : Session {
+    var none : SessionBuffers
+    return <- make_run_state(c, kdt, vdt, alloc_cache, none)
+}
+
+//! `make_run_state` inside `kept`, a finished session's buffers (`session_strip_buffers_`): what they hold is sized as on a
+//! fresh session, and only a buffer that grew past the one before it takes new room
+def make_run_state(c : Config; kdt, vdt : KVDtype; alloc_cache : bool; var kept : SessionBuffers) : Session {   // nolint:STYLE038 — a flat sizing run: one buffer per line, all against the same geometry
     guard_interp_inference("session creation")
     kv_validate_q8(c, kdt, vdt)
     var s : Session
+    session_take_buffers(s, kept)
     g_session_uid++
     s.uid = g_session_uid
     s.owner.uid = g_session_uid
@@ -4014,9 +4097,15 @@ def create_session_(model : Model; kdt : KVDtype = KVDtype.f32; vdt : KVDtype = 
 //! region, so nothing crosses the bus per token and nothing is allocated per request. The caller holds as many live
 //! ones as the driver has regions; the driver panics where it would hand such a session to the CPU rails.
 def create_device_session_(model : Model; kdt : KVDtype) : Session {
+    var none : SessionBuffers
+    return <- create_device_session_(model, kdt, none)
+}
+
+//! `create_device_session_` inside a finished session's buffers
+def create_device_session_(model : Model; kdt : KVDtype; var kept : SessionBuffers) : Session {
     let kdt_served = kv_codec_for(model.config, kdt)   // the serving rule, as create_session_ applies it
     session_admit(model, kdt_served, kdt_served)
-    var s <- make_run_state(model.config, kdt_served, kdt_served, false)
+    var s <- make_run_state(model.config, kdt_served, kdt_served, false, kept)
     s.device_kv = true
     return <- s
 }
@@ -5343,37 +5432,43 @@ def gate_batch(var g : array<float>; u : array<float>; act : FfnAct; hidden, npo
     }
 }
 
-// pointer-level core — the fused gate+up dispatch acts on the halves of one groupn output buffer
-def gate_batch(var gp0 : float?; up0 : float const?; act : FfnAct; hidden, npos : int64) {
+//! rows `rb .. re` of a gate batch on the calling thread, a row `hidden` wide: `gate_batch`'s row loop, which a dispatch stage
+//! calls where it runs; `vec` is the caller's read of the vectorized-activation switch
+def gate_rows(var gp : float?; up : float const?; act : FfnAct; vec : bool; hidden : int64; rb, re : int) {
     let is_gelu = act == FfnAct.gelu
     let is_oai = act == FfnAct.swiglu_oai
+    unsafe {
+        for (p in range(rb, re)) {
+            let off = int64(p) * hidden
+            if (vec) {
+                if (is_gelu) {
+                    geglu4(gp + off, up + off, hidden)
+                } elif (is_oai) {
+                    swiglu_oai4(gp + off, up + off, hidden)
+                } else {
+                    swiglu4(gp + off, up + off, hidden)
+                }
+            } else {
+                if (is_gelu) {
+                    geglu(gp + off, up + off, hidden)
+                } elif (is_oai) {
+                    swiglu_oai(gp + off, up + off, hidden)
+                } else {
+                    swiglu(gp + off, up + off, hidden)
+                }
+            }
+        }
+    }
+}
+
+// pointer-level core — the fused gate+up dispatch acts on the halves of one groupn output buffer
+def gate_batch(var gp0 : float?; up0 : float const?; act : FfnAct; hidden, npos : int64) {
     let vec = g_act_vec
     unsafe {
         var gp = gp0
         var up = up0
         maybe_parallel_for(hidden * npos >= g_act_par_threshold, 0, int(npos), get_dispatch_lanes()) $(rb, re) {
-            unsafe {
-                for (p in range(rb, re)) {
-                    let off = int64(p) * hidden
-                    if (vec) {
-                        if (is_gelu) {
-                            geglu4(gp + off, up + off, hidden)
-                        } elif (is_oai) {
-                            swiglu_oai4(gp + off, up + off, hidden)
-                        } else {
-                            swiglu4(gp + off, up + off, hidden)
-                        }
-                    } else {
-                        if (is_gelu) {
-                            geglu(gp + off, up + off, hidden)
-                        } elif (is_oai) {
-                            swiglu_oai(gp + off, up + off, hidden)
-                        } else {
-                            swiglu(gp + off, up + off, hidden)
-                        }
-                    }
-                }
-            }
+            gate_rows(gp, up, act, vec, hidden, rb, re)
         }
     }
 }
@@ -8394,6 +8489,7 @@ def private forward_prefill_head(t : Model; var s : Session; tokens : array<int6
         if (s.embed_gpu_pending) {
             embed_backfill_rows(t, s, npos)   // the streams are made from the rows, so the rows come first
         }
+        s.ple_side_ctx = s.device_kv && has_ple_ngram(c) && rdec_ngram_device()
         invoke(t.blocks.pre_stack_prefill, t, s, tokens, npos, start_pos)
     }
     if (has_ple(c)) {  // gemma-4 E-series: build each position's per-(layer) side input before the stack
@@ -8481,13 +8577,6 @@ def forward_prefill_alloc(t : Model; var s : Session; npos, start_pos : int64) {
     let maxn = max(max(xdim, hidden), max(hc_dim(c), ple_in_dim(c)))   // the hyper-connection mixer's down projection eats the whole wide row
     // no-init: every array here is stage output, fully overwritten before read — zero-fill was ~5ms waste
     s.x_b |> overwrite_resize(npos * dim)
-    s.xb_b |> overwrite_resize(npos * xdim)
-    s.xb2_b |> overwrite_resize(npos * dim)
-    s.q_b |> overwrite_resize(npos * qd)
-    s.k_b |> overwrite_resize(npos * kv_dim)
-    s.v_b |> overwrite_resize(npos * kv_dim)
-    s.hb_b |> overwrite_resize(npos * hidden)
-    s.hb2_b |> overwrite_resize(npos * hidden)
     s.xqb |> overwrite_resize(npos * maxn)
     s.xsb |> overwrite_resize(npos * maxn / 32l)
     if (t.kquant_native) {   // kq batch tile: per-16 sums beside the batch quants
@@ -8499,6 +8588,18 @@ def forward_prefill_alloc(t : Model; var s : Session; npos, start_pos : int64) {
         s.ple_proj |> grow_resize(npos * all)
         s.ple_gate |> grow_resize(npos * c.n_embd_per_layer)
     }
+    if (has_ple_ngram(c)) {
+        s.ple_emb_b |> grow_resize(npos * ple_in_dim(c))
+    }
+    // a device-home session's layers run on the card: the driver takes the rows above, and no host layer reads the rest
+    return if (s.device_kv)
+    s.xb_b |> overwrite_resize(npos * xdim)
+    s.xb2_b |> overwrite_resize(npos * dim)
+    s.q_b |> overwrite_resize(npos * qd)
+    s.k_b |> overwrite_resize(npos * kv_dim)
+    s.v_b |> overwrite_resize(npos * kv_dim)
+    s.hb_b |> overwrite_resize(npos * hidden)
+    s.hb2_b |> overwrite_resize(npos * hidden)
     if (c.hyper_conn) {   // the wide residual rows + the mixer's row scratch
         let hcd = hc_dim(c)
         s.hc_res_b |> overwrite_resize(npos * hcd)   // the pre-stack step writes every row
@@ -8507,8 +8608,7 @@ def forward_prefill_alloc(t : Model; var s : Session; npos, start_pos : int64) {
         s.hc_lo_b |> overwrite_resize(npos * c.hc_low_rank)
         s.hc_inject_b |> grow_resize(npos * c.hc_count)
     }
-    if (has_ple_ngram(c)) {   // the n-gram rows and the two projections, per position
-        s.ple_emb_b |> grow_resize(npos * ple_in_dim(c))
+    if (has_ple_ngram(c)) {
         s.ple_key_b |> overwrite_resize(npos * hc_dim(c))   // the projections' outputs, whole rows
         s.ple_val_b |> overwrite_resize(npos * dim)
     }
@@ -8641,6 +8741,7 @@ def forward_prefill_body(t : Model; var s : Session; npos, start_pos : int64; sk
         }
     }
     if (!stack_done) {
+        device_home_host_rows_panic(s, "prefill stack")
         hybrid_rows_alloc(c, s, npos)   // the CPU layers' row scratch: a window an override claims whole never reads it
         if (s.embed_gpu_pending) {
             embed_backfill_rows(t, s, npos)
@@ -8678,6 +8779,13 @@ def forward_prefill_body(t : Model; var s : Session; npos, start_pos : int64; sk
     // final rmsnorm + classifier on the LAST position only (that's what we sample next)
     return if (stack_done && g_prefill_logits_done)   // the override already produced s.logits
     prefill_cpu_logits(t, s, npos, start_pos, skip_logits)
+}
+
+//! a device-home session holds no host layer's row scratch (`forward_prefill_alloc`): a step that would read it stops here
+def private device_home_host_rows_panic(s : Session; what : string) {
+    if (s.device_kv) {
+        panic("dasLLAMA: the {what} of a device-home session reached the host - its rows live on the card and the host holds no row scratch for it")
+    }
 }
 
 //! The final norm and the classifier over the chunk's last row into `s.logits`, the MTP carry stashed; the CPU step an

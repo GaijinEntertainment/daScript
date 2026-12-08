@@ -26,6 +26,7 @@ struct CudGpu {
     rows_per_wg : int64      //! subgroups a workgroup at `CUD_WG_X` - the GEMV ladders' output rows a workgroup
     stream : void?
     copy : CudCopy           //! the copy stream: every pinned stack's DMA rides it, apart from the launches on `stream`
+    up : CudUp
     side : CudSide           //! the rail's side streams, a fork's branches (`rail_fork`)
     commit : void?           //! the recurrent commit's stream: a hybrid round's kept rows scan into their slots beside the drafter's pass
     nvrtc : int              //! the NVRTC version, read once at the arm: the prewarm's cache keys
@@ -36,6 +37,15 @@ struct CudGpu {
 
 struct CudCopy {
     stream : void?
+}
+
+//! the mapped host block the device stream's small uploads stage in: the word-copy kernel reads it at `dev`, the next stage
+//! lands at `at`, and the cursor starts over each time the stream drains (`cud_sync`)
+struct CudUp {
+    host : void?
+    dev : uint64
+    at : int64
+    on : bool   //! a swept window is running: the copy stream holds a layer's stack ahead of the device stream's small uploads
 }
 
 let CUD_SIDE_STREAMS = 2   //! a rail fork's branches beside the main stream
@@ -196,6 +206,8 @@ def cud_shutdown() {
     g_cud_off_rung |> clear()
     g_cud_epoch++
     g_cud_prewarm_rows = -1
+    cuda_mem_free_host(g_cud.up.host)
+    g_cud.up = CudUp()
     cuda_stream_destroy(g_cud.stream)
     g_cud.stream = null
     cuda_stream_destroy(g_cud.copy.stream)
@@ -221,7 +233,11 @@ def cud_context_release {
     cud_shutdown()
 }
 
-def cud_sync() : bool => g_cud.ready && cuda_stream_synchronize(g_cud.stream)
+def cud_sync() : bool {
+    return false if (!g_cud.ready || !cuda_stream_synchronize(g_cud.stream))
+    g_cud.up.at = 0l
+    return true
+}
 
 var private g_cud_modules : array<CudaModule?>   //! every kernel module loaded under the live device, released at shutdown
 var private g_cud_off_rung : table<string>   //! the kernels this card has no target for: FP4 rung texts below `FP4_RUNG_SM`
@@ -433,6 +449,10 @@ def cud_kernel_skip_set(frags : string) {
     to_log(LOG_WARNING, "dasLLAMA cuda tier: set_cuda_kernel_skip(\"{frags}\") - the launches of {length(g_cud_skip)} kernel name fragment(s) are dropped: timings only, the output is garbage\n")
 }
 
+[cold_path]
+def cud_time_key(name : string) : string
+    => empty(g_cud_time_site) ? name : "{g_cud_time_site} | {name}"
+
 //! one launch of the class's kernel `ord`: `bufs` the device addresses in binding order, `pc` the args struct, `groups` blocks
 def cud_launch(c : CudClass; ord : int; stream : void?; bufs : uint64 const[]; var pc : auto(PT)&; groups : uint) {
     if (!cud_fn_made(c, ord)) {
@@ -450,6 +470,13 @@ def cud_launch(c : CudClass; ord : int; stream : void?; bufs : uint64 const[]; v
     for (i in range(nb * 8 + pbytes, len)) {
         g_cud_blob[i] = 0u8
     }
+    let timed = g_cud_timing && g_cud_walk != CudWalk.dry
+    let tkey = timed ? cud_time_key(c.names[ord]) : ""
+    if (timed) {
+        let ta = ref_time_ticks()
+        cuda_stream_synchronize(stream)
+        g_cud_ahead[tkey] = (g_cud_ahead?[tkey] ?? 0l) + get_time_nsec(ta)   // nolint:PERF026 — the profile rail's key inserts at its first timed launch
+    }
     let t0 = g_cud_timing ? ref_time_ticks() : 0l
     g_cud_launch_serial++
     if (g_cud_walk == CudWalk.dry) {
@@ -464,10 +491,10 @@ def cud_launch(c : CudClass; ord : int; stream : void?; bufs : uint64 const[]; v
     } elif (!cuda_launch(c.fns[ord], uint3(groups, 1u, 1u), c.blocks[ord], c.smem[ord], stream, unsafe(addr<void?>(g_cud_blob[0])), uint64(len))) {
         panic("dasLLAMA cuda tier: {c.names[ord]} launch failed: {cuda_last_error()}")
     }
-    if (g_cud_timing && g_cud_walk != CudWalk.dry) {
+    if (timed) {
         cuda_stream_synchronize(stream)
-        g_cud_times[c.names[ord]] = (g_cud_times?[c.names[ord]] ?? 0l) + get_time_nsec(t0)   // nolint:PERF026 — the profile rail's key inserts at its first timed launch
-        g_cud_time_n[c.names[ord]] = (g_cud_time_n?[c.names[ord]] ?? 0l) + 1l   // nolint:PERF026 — the same
+        g_cud_times[tkey] = (g_cud_times?[tkey] ?? 0l) + get_time_nsec(t0)   // nolint:PERF026 — the profile rail's key inserts at its first timed launch
+        g_cud_time_n[tkey] = (g_cud_time_n?[tkey] ?? 0l) + 1l   // nolint:PERF026 — the same
     }
     return if (g_cud_walk == CudWalk.quiet)
     g_cud_census[c.names[ord]] = (g_cud_census?[c.names[ord]] ?? 0) + 1   // nolint:PERF026 — a kernel's key inserts at its first launch, a count after
@@ -480,8 +507,10 @@ def cud_launch_serial : int64 => g_cud_launch_serial
 
 var private g_cud_timing = false
 var private g_cud_times : table<string; int64>
+var private g_cud_ahead : table<string; int64>   //! the wait, a kernel, on what its stream held ahead of the launch: copies, another stream's event
 
-//! the profile rail: every launch waited on its stream and its wall time summed under its kernel's name; a driver that replays
+//! the profile rail: every launch waited on its stream and its wall time summed under its kernel's name, the stream drained ahead
+//! of it and that wait - the copies and the events queued since the launch before - summed apart; a driver that replays
 //! captured graphs runs its commands plainly while the rail is on (`cud_launch_timing_on`), since a capture launches nothing
 def cud_launch_timing(on : bool) {
     g_cud_timing = on
@@ -489,15 +518,28 @@ def cud_launch_timing(on : bool) {
 
 def cud_launch_timing_on : bool => g_cud_timing
 
+var private g_cud_time_site = ""
+
+//! the profile rail's site: the timed launches from here on sum under `<site> | <kernel>`, so one kernel's time splits by the
+//! chain step that launched it; "" sums under the kernel alone. A driver names its steps whether the rail is on or not
+def cud_time_site(site : string) {
+    g_cud_time_site = site
+}
+
 var private g_cud_time_n : table<string; int64>
 
 //! the wall time `kernel`'s timed launches took this process, in nanoseconds
 def cud_kernel_time_ns(kernel : string) : int64 => g_cud_times?[kernel] ?? 0l
 
-//! every kernel the profile rail timed since the last call: its milliseconds and launches, the widest first; the rail's sums start over
+//! every kernel the profile rail timed since the last call: its milliseconds and launches, and under `ahead of <kernel>` the wait
+//! on what its stream held ahead of those launches, the widest first; the rail's sums start over
 def cud_kernel_times_take : array<tuple<ms : double; n : int64; name : string>> {
     var rows <- [for (name, ns in keys(g_cud_times), values(g_cud_times)); (ms = double(ns) / 1.0e6lf, n = g_cud_time_n?[name] ?? 0l, name = name)]
+    for (name, ns in keys(g_cud_ahead), values(g_cud_ahead)) {
+        rows |> push((ms = double(ns) / 1.0e6lf, n = g_cud_time_n?[name] ?? 0l, name = "ahead of {name}"))
+    }
     sort(rows) <| cmp_by(-_.ms)
+    g_cud_ahead |> clear()
     g_cud_times |> clear()
     g_cud_time_n |> clear()
     return <- rows

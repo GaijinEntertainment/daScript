@@ -89,6 +89,38 @@ def sb_mmq_ref(fmt : int; wq, ws, xq : array<uint>; xs : array<float>; k, tok, r
     return acc
 }
 
+//! rows [0, nrows) of a superblock format's device plane as floats, `k` a row: the engine's own dequant of the device units
+def dev_rows_f32(f : KqFmt; wq_bytes, ws_bytes : array<uint8>; k, nrows : int) : array<float> {
+    var w : array<float>
+    w |> resize(k * nrows)
+    for (r in range(nrows)) {
+        kq_dev_row_f32(f, wq_bytes, ws_bytes, int64(k), int64(r), unsafe(addr(w[r * k])))
+    }
+    return <- w
+}
+
+//! one weight row of a superblock format's device plane against token `tok`'s Q8_0 row, the row dequantized for the call
+def dev_row_mmq_ref(f : KqFmt; wq_bytes, ws_bytes : array<uint8>; xq : array<uint>; xs : array<float>; k, tok, row : int) : float {
+    var inscope w : array<float>
+    w |> resize(k)
+    kq_dev_row_f32(f, wq_bytes, ws_bytes, int64(k), int64(row), unsafe(addr(w[0])))
+    return rows_mmq_ref(w, xq, xs, k, tok, 0)
+}
+
+//! weight row `row` of the dequantized rows `w` against token `tok`'s Q8_0 row: a 32-block's dot under its activation scale
+def rows_mmq_ref(w : array<float>; xq : array<uint>; xs : array<float>; k, tok, row : int) : float {
+    let nb = k / 32
+    var acc = 0.0
+    for (b in range(nb)) {
+        var dot = 0.0
+        for (i in range(32)) {
+            dot += w[row * k + b * 32 + i] * float(word_i8_at(xq, tok * k + b * 32 + i))
+        }
+        acc += dot * xs[tok * nb + b]
+    }
+    return acc
+}
+
 //! a per-32 leaf's reference: the block through the engine's own per-32 dequant, dotted with the activation's quants under its scale
 def b32_mmq_ref(f : KqFmt; wq_bytes, ws_bytes : array<uint8>; xq : array<uint>; xs : array<float>; k, tok, row : int) : float {
     let nb = k / 32
