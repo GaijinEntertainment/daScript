@@ -49,6 +49,8 @@ The `--root` flag sets the project root directory (default: current directory). 
 | `--force` | Force reinstall (overrides duplicate/version checks); also lets `install`, `update` and `upgrade` take a package whose manifest declares other platforms only |
 | `--global`, `-g` | Operate on global modules in `{das_root}/modules/` (see below) |
 | `--fat <class>` | `release` only: build a fat exe for the CPU class (`x86-avx2`, `arm-neon`, ...) - no mint, no sidecar; a kernel with no profile for its baseline clone refuses |
+| `--compile-threads <n\|auto>` | `release` only: threads each exe's das modules compile on, a count or `auto` (default: one) |
+| `--split` | `release` only: one codegen unit per das module, built in parallel - faster to build, no inlining across modules; a build check, not the exe to ship |
 | `--color` | Enable colored output |
 | `--no-color` | Disable colored output (useful for capturing output) |
 | `--verbose`, `-v` | Print detailed progress |

@@ -101,6 +101,50 @@ jobs:
     with:
       lane: extended_seed
 
+  # the slots dasllama_server_release.yml restores: that workflow never runs on master
+  dasllama_seed:
+    needs: pre_job
+    if: needs.pre_job.outputs.nightly == 'true' && github.event_name != 'pull_request'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 75
+    # actions: write for the slot prune
+    permissions:
+      contents: read
+      actions: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64
+            runner: ubuntu-22.04
+          - name: linux-arm64
+            runner: ubuntu-22.04-arm
+          - name: darwin-arm64
+            runner: macos-26
+    steps:
+      - name: SCM Checkout
+        uses: actions/checkout@v4
+
+      - name: Install CMake and Ninja
+        uses: lukka/get-cmake@latest
+
+      - name: Install required dev packages
+        run: bash ci/dasllama_tree.sh packages
+
+      - uses: ./.github/actions/sccache-slot
+        with:
+          mode: restore
+          key: sccache-dasllama-${{ matrix.name }}
+          sccache-size: 400M
+
+      - name: Configure and build daslang with the release modules
+        run: bash ci/dasllama_tree.sh build
+
+      - uses: ./.github/actions/sccache-slot
+        with:
+          mode: save
+          key: sccache-dasllama-${{ matrix.name }}
+
   daspkg_index:
     needs: pre_job
     if: needs.pre_job.outputs.nightly == 'true'
@@ -698,6 +742,7 @@ jobs:
       - build
       - extended_checks
       - extended_seed
+      - dasllama_seed
       - daspkg_index
       - imgui
       - playground
