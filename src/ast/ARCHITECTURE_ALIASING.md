@@ -44,8 +44,8 @@ literal.
 A second name is another variable that reaches the target's storage, and it is resolved to
 what it names. A loop variable that is a reference resolves to its loop source. A reference
 local resolves to its initializer. The loop source comes from the `for` the pass is walking,
-not from `Variable::loop_source`: an inline splice replaces the source's root node and leaves
-that weak pointer on the detached one. A second name is resolved once in an expression, so a
+not from `Variable::loop_source`: a direct write to `ExprFor::sources` leaves that weak pointer
+on the detached node. A second name is resolved once in an expression, so a
 chain of reference locals costs one walk a link.
 
 The pass traces the aliases safe code can make. A route that needs `unsafe` is outside it. A
