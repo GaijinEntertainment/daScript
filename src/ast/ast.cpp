@@ -2608,10 +2608,16 @@ namespace das {
             vis.preVisitFor(this, var, var==iteratorVariables.back());
             var = vis.visitFor(this, var, var==iteratorVariables.back());
         }
+        size_t i = 0;
         for ( auto & src : sources ) {
+            Expression * old = src;
             vis.preVisitForSource(this, src, src==sources.back());
             src = src->visit(vis);
             src = vis.visitForSource(this, src, src==sources.back());
+            if ( src != old && i < iteratorVariables.size() && iteratorVariables[i]->loop_source == old ) {
+                iteratorVariables[i]->loop_source = src;
+            }
+            i++;
         }
         vis.preVisitForStack(this);
         if ( body ) {
