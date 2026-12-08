@@ -10,6 +10,17 @@ and coverage; this ledger is the backlog for the perf pass that follows them. Ev
 what it costs today and what the fix would change.
 
 ## Entries
+- **MEASURED (2026-12-08) - the Qwen3-VL 4B exact tower's gray canvas against its mtmd dump sits at the summation order's floor,
+  and the floor follows the box (`TIER1_REL_DS_GRAY`, 2e-4 plus 1e-1 of token rms, `tests/test_qwen3v.das`; an
+  external-reference compare).** `test_qwen3v_4b`'s `image_f32` form, the gray 448x448 canvas against
+  `qwen3vl-vision-oracle/encode4b.gray448.log`, through dastest (`-jit`, `--test modules/dasLLAMA/tests/test_qwen3v.das
+  --test-names test_qwen3v_4b`, `DAS_LOG_LEVEL=info`, no other override set but the one named). The worst difference is at
+  token 144 on every box: 0.0164 on the M5 Max (its tuned kernels, at master f30e970d43), 0.0242 on rizen (Ryzen AI Max+ 395,
+  its tuned kernels) and 0.0314 there under `DAS_TUNE_POLICY=reference` - about 3.8e-2, 5.6e-2 and 7.3e-2 of that token's
+  rms. The three structured canvases read alike on the two boxes (0.0030 / 0.0027 / 0.0008 on the M5 Max, 0.0034 / 0.0028 /
+  0.0007 on rizen) and keep `TIER1_REL_DS`, 4e-2, which the gray canvas held before. Control: the `f32_z11` form, the tap-1
+  block zeroed, lands 7.16 past the gray bar on the same canvas on rizen, on its tuned kernels and under the reference
+  policy alike. Cost today: none - a test bar; the tower's bytes and kernels are unchanged.
 - **OPEN, MEASURED (2026-11-30) - the Flash-Next round's verify row 1 on the host form (Qwen3.8-Flash-Next UD-IQ4_XS,
   the reference box: Threadripper 3990X, RTX 5060 Ti 16 GB, Windows, Vulkan, the routed experts summed on the host).**
   In `test_gpu_resident_hc_forms` (`bin/Release/daslang.exe -jit modules/dasLLAMA/tests/run.das -- --category

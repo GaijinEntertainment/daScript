@@ -55,10 +55,14 @@ let private TIER1_ABS = 2e-4
 let private TIER1_REL = 1.5e-2
 
 // the deepstack leg runs FOUR GELU-LUT'd merger chains per wide row (main + three taps) where
-// the Omni runs one, and the q-probes read individual slice values - the compounded
-// summation-order floor measures 1.12e-2 on the low-rms gray fixture (a skipped-tap poison
-// lands at 6.9-9.7 on the same probes, 600x this bar)
+// the Omni runs one, and the q-probes read individual slice values (a skipped-tap poison
+// lands at 6.9-9.7 on the same probes)
 let private TIER1_REL_DS = 4e-2
+
+// the deepstack leg's low-rms gray fixture, whose summation-order floor follows the box's GEMM
+// order at one token (144): its bar, its floors a box and the zeroed-tap control's reading are the
+// `PERF_LEDGER.md` entry of this bar's name. The live zeroed-tap leg reds this bar on this fixture.
+let private TIER1_REL_DS_GRAY = 1e-1
 
 // x token rms - the q8 serving lane vs the f32 oracle, both q8 legs measured at the fp32 batch tile's
 // reference permutation (with_reference_f32_tile): the q8 requant turns any change in the fp32 GEMMs'
@@ -170,18 +174,35 @@ def private test_qwen3v_tier1(tt : T?; tw : Qwen3vTower) {
     }
 }
 
+//! an exact poison form's control: the poisoned tower `ptw` on the gray 448 x 448 canvas against the dump `logname` exceeds
+//! the bar `rel`, logged as `leg` and asserted as `what`, the exact CPU lane on the CPU home's own image; a skip without the dump
+def private exact_poison_reds(tt : T?; ptw : Qwen3vTower; logname : string; rel : float; leg, what : string) {
+    with_cpu_home_() {
+        let p = poison_excess(ptw, "gray", 448, 448, logname, rel)
+        if (p.found) {
+            to_log(LOG_INFO, "qwen3v {leg} -> excess {p.excess} over the bar\n")
+            tt |> success(p.excess > 0.0, "{what} (excess {p.excess})")
+        } else {
+            tt |> skip("oracle dump {logname} not present/parseable - mint via qwen3vl-vision-oracle/mint.sh (encode.*) / mint_4b.sh (encode4b.*)")
+        }
+    }
+}
+
 // The negative control for the exact bar, on the Omni file's `f32_z13` form: layer 13's GEMM region zeroed in the
 // staging plane that holds it must red the same
 // fixture on the same bar (the loosened-bar rule), on the tower the box serves.
 [cold_path]
 def private exact_poison_leg(tt : T?; ptw : Qwen3vTower) {
-    with_cpu_home_() {   // the exact CPU lane's bar, on the CPU home's own image
-        let p = poison_excess(ptw, "gray", 448, 448, "encode.gray448.log", TIER1_REL)
-        if (p.found) {
-            to_log(LOG_INFO, "qwen3v exact poison leg: zero layer 13 -> excess {p.excess} over the bar\n")
-            tt |> success(p.excess > 0.0, "a zeroed mid-layer f32 region reds the exact bar (excess {p.excess})")
-        }
-    }
+    exact_poison_reds(tt, ptw, "encode.gray448.log", TIER1_REL, "exact poison leg: zero layer 13",
+                      "a zeroed mid-layer f32 region reds the exact bar")
+}
+
+// The negative control for the deepstack gray bar, on the 4B file's `f32_z11` form: the same zero-layer knockout at tap
+// 1's block must red the gray fixture on its own bar.
+[cold_path]
+def private exact_deepstack_poison_leg(tt : T?; ptw : Qwen3vTower) {
+    exact_poison_reds(tt, ptw, "encode4b.gray448.log", TIER1_REL_DS_GRAY, "exact deepstack poison leg: zero the tap-1 block",
+                      "a zeroed tap block reds the deepstack gray bar")
 }
 
 // The negative control for the GPU bars, on the same form of a das_metal build: the same zero-layer-13 poison, GPU-served,
@@ -367,7 +388,7 @@ def private test_qwen3v_tier1_deepstack(tt : T?; tw : Qwen3vTower) {
         tt |> equal(int(tw.ds_l1), 11, "tap 1 block")
         tt |> equal(int(tw.ds_l2), 17, "tap 2 block")
         tt |> equal(int(qwen3v_row_width(tw)), 10240, "wide row = (1+3) x 2560")
-        tt |> gate_encode(tw, st, "gray", 448, 448, "encode4b.gray448.log", TIER1_REL_DS)
+        tt |> gate_encode(tw, st, "gray", 448, 448, "encode4b.gray448.log", TIER1_REL_DS_GRAY)
         tt |> gate_encode(tw, st, "cb", 448, 448, "encode4b.cb448.log", TIER1_REL_DS)
         tt |> gate_encode(tw, st, "cb", 640, 320, "encode4b.cb640x320.log", TIER1_REL_DS)   // non-square: merge-reorder + transposed-grid
         tt |> gate_encode(tw, st, "cb", 96, 96, "encode4b.cb96.log", TIER1_REL_DS)   // 9 tokens: the pos-table DOWNSCALE arm
@@ -578,7 +599,7 @@ def private qwen3vl_4b_decoder(t : T?; var emb : VisionEmbedder) {
 }
 
 // The Qwen3-VL 4B mmproj, one block.
-[test(description = "The Qwen3-VL 4B deepstack tower's mmproj loads once a form. On the exact CPU lane it loads three taps at blocks 5/11/17 with a 10240-wide row and matches the mtmd dumps on four canvases within 2e-4 abs plus 4e-2 of token rms. On the Metal tower it matches the dumps within 8e-2 of token rms with every gated encode and block counted, the q8 lane serves on its bar with a red zeroed-layer poison, every gated encode rides the f16-W route and, the half tensor GEMM read as absent, the halfword image's encode refuses by name with no device encode. A two-block cut of the q8 tower on the Metal tower, every tap past its blocks, reads zero in the tap slices of its wide rows. The q8 lane matches the dumps within 0.82 of token rms at the reference f32 tile, and zeroing the tap-1 block's qblob reds that bar. On the serving discrete home, the device chain holds to the CPU q8 and exact chains at 1, 2, 6 and 24 blocks on structured canvases, a one-block zeroed poison exceeds the bar, and the exact lane is device-served. Under the mmproj's image form the Qwen3-VL 4B decoder loads once: the deepstack turn carries 10240-wide rows (1+3 taps of 2560) into the chat and captions the cats, zeroing the deepstack slices moves the decoder's logits by over 1e-2, pre-encoded wide rows fed to a plain chat through `add_user_image_rows_` produce the embedder chat's greedy reply token for token, and narrow rows on a deepstack decoder or a second image before respond panic")]
+[test(description = "The Qwen3-VL 4B deepstack tower's mmproj loads once a form. On the exact CPU lane it loads three taps at blocks 5/11/17 with a 10240-wide row and matches the mtmd dumps within 2e-4 abs plus 4e-2 of token rms on three structured canvases and 1e-1 on the gray one, and zeroing the tap-1 block reds the gray bar. On the Metal tower it matches the dumps within 8e-2 of token rms with every gated encode and block counted, the q8 lane serves on its bar with a red zeroed-layer poison, every gated encode rides the f16-W route and, the half tensor GEMM read as absent, the halfword image's encode refuses by name with no device encode. A two-block cut of the q8 tower on the Metal tower, every tap past its blocks, reads zero in the tap slices of its wide rows. The q8 lane matches the dumps within 0.82 of token rms at the reference f32 tile, and zeroing the tap-1 block's qblob reds that bar. On the serving discrete home, the device chain holds to the CPU q8 and exact chains at 1, 2, 6 and 24 blocks on structured canvases, a one-block zeroed poison exceeds the bar, and the exact lane is device-served. Under the mmproj's image form the Qwen3-VL 4B decoder loads once: the deepstack turn carries 10240-wide rows (1+3 taps of 2560) into the chat and captions the cats, zeroing the deepstack slices moves the decoder's logits by over 1e-2, pre-encoded wide rows fed to a plain chat through `add_user_image_rows_` produce the embedder chat's greedy reply token for token, and narrow rows on a deepstack decoder or a second image before respond panic")]
 def test_qwen3v_4b(t : T?) {
     return if (!family_on(t, "qwen3v"))
     var inscope twin <- qwen3v_twin()
@@ -586,7 +607,7 @@ def test_qwen3v_4b(t : T?) {
     var inscope forms <- ["image"]
     add_served_forms(t, forms, MM_4B, ["q8@dev"], @@metal_or_twin_form_why)
     add_served_forms(t, forms, MM_4B, ["q8_z13@dev"], @@metal_form_why)
-    forms |> push_from(["image_f32", "image_q8", "q8_z11"])
+    forms |> push_from(["image_f32", "f32_z11", "image_q8", "q8_z11"])
     add_served_forms(t, forms, MM_4B, [for (f in TWIN_FORMS); f], @@twin_form_why)
     if (!twin_on) {
         add_served_forms(t, forms, MM_4B, ["q8_2L@dev"], @@metal_form_why)
@@ -605,6 +626,8 @@ def test_qwen3v_4b(t : T?) {
             qwen3vl_4b_decoder(t, e)
         } elif (form == "image_f32") {
             tower_cell(t, "tier-1 deepstack tower parity vs the mtmd encode dumps (Qwen3-VL 4B)", e.qwen3v, @@test_qwen3v_tier1_deepstack)
+        } elif (form == "f32_z11") {
+            tower_cell(t, "tier-1 deepstack tower vs the mtmd encode dumps: a zeroed tap block reds the gray bar", e.qwen3v, @@exact_deepstack_poison_leg)
         } elif (form == "image_q8") {
             tower_cell(t, "tier-1 deepstack on the q8 block-GEMM lane (Qwen3-VL 4B)", e.qwen3v, @@test_qwen3v_tier1_q8_deepstack)
         } elif (form == "q8_z11") {
