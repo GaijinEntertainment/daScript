@@ -1508,7 +1508,7 @@ def test_vkt_ctc_pick(t0 : T?) {
 
 //! The Bergamot step's three stamps (`NmtEmbedQ8`, `NmtSsru`, `NmtPick`) on the legs the Metal cells run (`test_metal_nmt_kernels`),
 //! against `_nmt_oracle.das`
-[test(description = "The Bergamot step's embed rows bit for bit, SSRU cell within 1e-6 relative with layer 0 kept, and greedy pick records exact at vocabularies 200, 1000 and 32000 match the `_nmt_oracle` references, each with a poisoned-input control")]
+[test(description = "The Bergamot step's embed rows within 1e-6 relative, SSRU cell within 1e-6 relative with layer 0 kept, and greedy pick records exact at vocabularies 200, 1000 and 32000 match the `_nmt_oracle` references, each with a poisoned-input control")]
 def test_vkt_nmt(t0 : T?) {
     t0 |> run("the Bergamot step's embed, SSRU cell and pick == their CPU references") <| @(t : T?) {
         static_if (typeinfo builtin_module_exists(vulkan)) {
@@ -1525,7 +1525,11 @@ def test_vkt_nmt(t0 : T?) {
     }
 }
 
-//! the q8 embed rows (`NmtEmbedQ8`, the `GkNmtEmbedQ8` stamp) bit for bit in both forms: the encoder's over four ids at positions 0..3 (a `NMT_NO_TOKEN`
+//! the embed rows' bar: a device's compiler may scale the quant by `sqrt(d)` ahead of its block scale (the AMD one does), which
+//! lands an element an ulp or two off the CPU's order
+let private NMT_EMBED_BAR = Bar(rel = 1e-6, abs_floor = 1e-6, poison_scaled = true)
+
+//! the q8 embed rows (`NmtEmbedQ8`, the `GkNmtEmbedQ8` stamp) at `NMT_EMBED_BAR` in both forms: the encoder's over four ids at positions 0..3 (a `NMT_NO_TOKEN`
 //! row among them) and the step's, one row whose token and position the state words name; the plane sized to the dispatch's
 //! 256-lane grid, its slack under the sentinel; the control a poisoned quant of a gathered row, through `check_exceeds`
 [unused_argument(t)]
@@ -1562,9 +1566,9 @@ def private vkt_nmt_embed(t : T?) {
                     var inscope fresh <- nmt_q8_fix()
                     var inscope want <- nmt_q8_embed_ref(fresh, want_ids, step ? 5 : 0, scale)
                     if (leg == 0) {
-                        check_exact(t, "{tag}: the rows", got, want)
+                        check_rows(t, "{tag}: the rows", got, want, NMT_EMBED_BAR, NMT_Q8_D)
                     } else {
-                        check_exceeds(t, "{tag}: the control - a poisoned quant of a gathered row moves the rows", got, want, BAR_EXACT)
+                        check_exceeds(t, "{tag}: the control - a poisoned quant of a gathered row moves the rows", got, want, NMT_EMBED_BAR)
                     }
                     var inscope whole <- cp |> plane_whole(xp)
                     nmt_check_slack(t, "{tag} leg {leg}", whole, n)
