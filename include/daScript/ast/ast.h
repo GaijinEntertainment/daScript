@@ -738,11 +738,11 @@ namespace das
         // or per-constant metadata is lost.
         ExpressionPtr clone ( ExpressionPtr expr ) const override;
         Type    baseType = Type::none;
-        vec4f   value = v_zero();
         bool    foldedNonConst = false;
         bool    promotedFromInt = false;
         bool    inexactFloatPromotion = false;
         bool    isConstLiteral = false;
+        vec4f   value = v_zero();
       };
 #ifdef _MSC_VER
 #pragma warning(pop)
