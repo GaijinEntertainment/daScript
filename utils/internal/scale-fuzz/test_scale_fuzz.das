@@ -13,11 +13,12 @@ def private das_exe() : string {
 let BIN = das_exe()
 let VICTIM = "utils/internal/scale-fuzz/selftest/victim.das"
 
-def private compile_scaled(factor : int; var log : string&; kinds : string = "") : JsonValue? {
+def private compile_scaled(factor : int; var log : string&; kinds : string = "";
+                           dump : bool = false) : JsonValue? {
     let result = "utils/internal/scale-fuzz/__selftest.json"
     remove(result)
     let env <- ["DAS_SCALE_FUZZ={factor}", "DAS_SCALE_FUZZ_FILE={VICTIM}", "DAS_LOG_LEVEL=info",
-        "DAS_SCALE_FUZZ_KINDS={kinds}"]
+        "DAS_SCALE_FUZZ_KINDS={kinds}", "DAS_SCALE_FUZZ_DUMP={dump ? "1" : ""}"]
     run_and_capture([BIN, "utils/internal/scale-fuzz/main.das", "--", "--compile", VICTIM,
         "--result", result], "", env, log, 120.0)
     var err = ""
@@ -35,6 +36,16 @@ def test_scaled_victim_compiles(t : T?) {
     var scaled = compile_scaled(5, log)
     t |> equal(scaled?.status ?? "", "ok", "scaled compile: {log}")
     t |> success(find(log, "SCALE-FUZZ: x5") >= 0, "the macro reports its copies: {log}")
+}
+
+[test(description = "statements and expressions together grow only the original statement's expression, so a lane copy keeps the plain one and the code stays linear", timeout = 600)]
+def test_lanes_copy_ungrown_expressions(t : T?) {
+    var log = ""
+    var scaled = compile_scaled(3, log, "stmts,exprs", true)
+    t |> equal(scaled?.status ?? "", "ok", "scaled compile: {log}")
+    t |> success(find(log, "let a_scale1:int const = (c + 1);") >= 0, "a lane is not grown: {log}")
+    t |> success(find(log, "let a:int const = (((c + 1) + (c + 1)) + (c + 1));") >= 0,
+        "the original is grown: {log}")
 }
 
 [test(description = "on Linux the child reports the peak memory its compile took above the memory it started with", timeout = 600)]
