@@ -100,14 +100,16 @@ def private mock_stream_tool_calls_body() : string {
 // A thinking model's stream under stream_options.include_usage: a role-only opening delta, a reasoning
 // delta, two content deltas, then the usage chunk (no choices) with the server's own timings; a request
 // whose model id carries "nodetails" gets a usage chunk without prompt_tokens_details, one carrying
-// "nousage" none at all. The request's stream_options and
-// chat_template_kwargs are echoed as content so a test can see what
-// reached the wire, a temperature of 0 among them.
+// "nousage" none at all, and one carrying "vllm" gets its reasoning
+// delta under vLLM's name for it, `reasoning`. The request's
+// stream_options and chat_template_kwargs are echoed as content so a
+// test can see what reached the wire, a temperature of 0 among them.
 def private mock_stream_usage_body(body : string; details, usage : bool) : string {
     let opening = ChatCompletionChunk(id = "chatcmpl-mock", _object = "chat.completion.chunk", created = 0, model = "mock-model",
         choices <- [ChunkChoice(index = 0, delta <- ChatMessageDelta(role = "assistant"))])
     let thought = ChatCompletionChunk(id = "chatcmpl-mock", _object = "chat.completion.chunk", created = 0, model = "mock-model",
-        choices <- [ChunkChoice(index = 0, delta <- ChatMessageDelta(reasoning_content = "hm"))])
+        choices <- [ChunkChoice(index = 0, delta <- (find(body, "vllm") >= 0
+            ? ChatMessageDelta(reasoning = "hm") : ChatMessageDelta(reasoning_content = "hm")))])
     let wire = "{find(body, "\"include_usage\":true") >= 0 ? "usage-asked" : "usage-unasked"} {find(body, "\"enable_thinking\":false") >= 0 ? "thinking-off" : "thinking-on"}"
     let asked = find(body, "\"temperature\":0") >= 0 ? "{wire} temperature-0" : wire
     var frames <- [sse_frame(sprint_json(opening, false)), sse_frame(sprint_json(thought, false)),
