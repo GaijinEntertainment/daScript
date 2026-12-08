@@ -1149,8 +1149,10 @@ def test_reach_for_path(t : T?) {
     for (example in ["test_interpreter.das", "test_parrot.das", "test_storyteller_restart.das", "test_storywish.das"]) {
         t |> success(find_index(rail.files, example) < 0 && find_index(tier.files, example) < 0, "a fixture's change plans no on-demand file: {example}")
     }
+    let gptoss <- reach_for_path("modules/dasLLAMA/dasllama/dasllama_arch_gptoss.das")
+    t |> success(!gptoss.core && empty(gptoss.areas) && find_index(gptoss.files, "test_gpu_resident_gptoss.das") >= 0, "a leaf module reaches its witness row, not the core")
     let qwen35 <- reach_for_path("modules/dasLLAMA/dasllama/dasllama_arch_qwen35.das")
-    t |> success(!qwen35.core && empty(qwen35.areas) && find_index(qwen35.files, "test_gpu_resident_hybrid.das") >= 0, "a leaf module reaches its witness row, not the core")
+    t |> success(find_index(qwen35.areas, "vision") >= 0 && find_index(qwen35.files, "test_arch_registry.das") >= 0, "the qwen35 arch reaches the vision area, whose micro-qwen4exp cell reads its configure, and the registry's walk test")
     for (arch, file in fixed_array("gemma3", "gemma3", "gemma4", "gemma4", "qwen2", "qwen3", "qwen3", "qwen3moe", "qwen3moe", "llama"),
             fixed_array("test_gemma3v.das", "test_vision_chat.das", "test_gemma4v.das", "test_audio.das", "test_qwen25v.das", "test_qwen3v.das",
                 "test_audio.das", "test_qwen3v.das", "test_whisper.das", "test_audio_embedder.das")) {

@@ -176,8 +176,8 @@ struct Config {
     // marks the mrope arch. Text rows carry equal positions in every section, which collapses to
     // plain NEOX — only image-span rows build their tables through build_rope_tabs_imrope.
     rope_sections : int4 = int4(0)
-    // qwen3vl's IMROPE interleaves the section walk (t,h,w repeating); qwen2vl's plain MROPE
-    // reads the sections as contiguous ranges — the arch configure picks the builder
+    // IMROPE interleaves the section walk (t,h,w repeating); plain MROPE reads the sections as
+    // contiguous ranges — each arch's configure sets which, and the flag picks the builder
     mrope_interleaved : bool = false
     // qwen3vl deepstack: image-quantum embd rows arrive (1+n)·dim wide; slice l+1 adds to the
     // hidden state after layer l < n (text rows carry zero slices, so text serving is untouched)

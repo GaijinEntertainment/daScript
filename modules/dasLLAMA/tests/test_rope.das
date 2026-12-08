@@ -217,6 +217,19 @@ def test_rope_gen_imrope_collapse(t : T?) {
     }
 }
 
+//! whether every half-dim of the one-row table `ct`/`st` built for `p` reads the axis `axis_of` assigns it
+def private row_reads_axes(ct, st : array<float>; p : int4; theta : float; head_size : int; axis_of : block<(j : int) : int>) : bool {
+    for (j in range(head_size / 2)) {
+        let axis = invoke(axis_of, j)
+        let freq = 1.0 / pow(theta, float(2 * j) / float(head_size))
+        let angle = float(p[axis]) * freq
+        // 1e-5, not bit-equal: under -jit the builder's cos and this recomputed one live in
+        // different compilation units and drift by ulps; a wrong AXIS moves angles by O(1)
+        return false if (!(abs(ct[j] - cos(angle)) < 1e-5 && abs(st[j] - sin(angle)) < 1e-5))
+    }
+    return true
+}
+
 [test(description = "On an image row with sections 24/20/20/0, every IMROPE half-dim reads the axis a per-element ggml-order sector walk assigns, within 1e-5, and the tail dims 61 and 62 are the identity")]
 def test_rope_gen_imrope_reference(t : T?) {
     let qsec = int4(24, 20, 20, 0)
@@ -228,17 +241,7 @@ def test_rope_gen_imrope_reference(t : T?) {
         var p4 <- [int4(100, 103, 117, 0)]
         var ct, st : array<float>
         build_rope_tabs_imrope(ct, st, 1000000.0, 1.0, 1.0, ff, false, p4, qsec, 1l, 128l)
-        var same = true
-        for (j in range(64)) {
-            let axis = imrope_axis_ref(j, 24, 20, 20, 0)
-            let pos = p4[0][axis]
-            let freq = 1.0 / pow(1000000.0, float(2 * j) / 128.0)
-            let angle = float(pos) * 1.0 * freq
-            // 1e-5, not bit-equal: under -jit the builder's cos and this recomputed one live in
-            // different compilation units and drift by ulps; a wrong AXIS moves angles by O(1)
-            same &&= abs(ct[j] - cos(angle)) < 1e-5 && abs(st[j] - sin(angle)) < 1e-5
-        }
-        t |> success(same, "every half-dim must read its IMROPE axis")
+        t |> success(row_reads_axes(ct, st, p4[0], 1000000.0, 128, $(j) => imrope_axis_ref(j, 24, 20, 20, 0)), "every half-dim must read its IMROPE axis")
         t |> equal(imrope_axis_ref(60, 24, 20, 20, 0), 0)
         t |> equal(imrope_axis_ref(61, 24, 20, 20, 0), 3)
         t |> equal(imrope_axis_ref(62, 24, 20, 20, 0), 3)
@@ -250,6 +253,31 @@ def test_rope_gen_imrope_reference(t : T?) {
         delete p4
         delete ct
         delete st
+    }
+}
+
+[test(description = "On an image row with qwen4exp's sections 11/11/10/0 over its 64 rotary dims at theta 1e7, the IMROPE table reads h on half-dims 1, 4 .. 31, w on 2, 5 .. 29 and t on the rest - the slices the original model lays over the temporal angles - within 1e-5, and the contiguous MROPE table of the same row does not")]
+def test_rope_gen_imrope_partial_rotary(t : T?) {
+    let qsec = int4(11, 11, 10, 0)
+    t |> run("the partial-rotary image row follows the original model's h and w slices") @(t : T?) {
+        var ff : array<float>
+        var p4 <- [int4(17, 24, 36, 0)]
+        var ct, st, cm, sm : array<float>
+        build_rope_tabs_imrope(ct, st, 10000000.0, 1.0, 1.0, ff, false, p4, qsec, 1l, 64l)
+        t |> success(row_reads_axes(ct, st, p4[0], 10000000.0, 64, $(j) => imrope_axis_ref(j, 11, 11, 10, 0)), "every half-dim must read its IMROPE axis")
+        var sliced = true
+        for (j in range(32)) {
+            let want = j % 3 == 1 ? 1 : (j % 3 == 2 && j < 30 ? 2 : 0)
+            sliced &&= imrope_axis_ref(j, 11, 11, 10, 0) == want
+        }
+        t |> success(sliced, "the sector walk is the original's slices: h = 1, 4 .. 31, w = 2, 5 .. 29, t the rest")
+        build_rope_tabs_mrope(cm, sm, 10000000.0, 1.0, 1.0, ff, false, p4, qsec, 1l, 64l)
+        t |> success(!row_reads_axes(cm, sm, p4[0], 10000000.0, 64, $(j) => imrope_axis_ref(j, 11, 11, 10, 0)), "control: the contiguous table of the same row does not read the interleaved axes")
+        delete p4
+        delete ct
+        delete st
+        delete cm
+        delete sm
     }
 }
 
@@ -317,16 +345,7 @@ def test_rope_gen_mrope_noninterleaved(t : T?) {
         var pi4 <- [int4(100, 103, 117, 0)]
         var ct, st : array<float>
         build_rope_tabs_mrope(ct, st, 1000000.0, 1.0, 1.0, ff, false, pi4, qsec, 1l, 128l)
-        var ref_ok = true
-        for (j in range(64)) {
-            let axis = mrope_axis_ref(j, 16, 24, 24)
-            let pos = pi4[0][axis]
-            let freq = 1.0 / pow(1000000.0, float(2 * j) / 128.0)
-            let angle = float(pos) * freq
-            // 1e-5, not bit-equal: cross-compilation-unit cos drifts by ulps under -jit
-            ref_ok &&= abs(ct[j] - cos(angle)) < 1e-5 && abs(st[j] - sin(angle)) < 1e-5
-        }
-        t |> success(ref_ok, "every half-dim must read its contiguous-section axis")
+        t |> success(row_reads_axes(ct, st, pi4[0], 1000000.0, 128, $(j) => mrope_axis_ref(j, 16, 24, 24)), "every half-dim must read its contiguous-section axis")
         // the two walks must genuinely differ on grid rows (same sections both ways)
         var ci, si : array<float>
         build_rope_tabs_imrope(ci, si, 1000000.0, 1.0, 1.0, ff, false, pi4, qsec, 1l, 128l)
