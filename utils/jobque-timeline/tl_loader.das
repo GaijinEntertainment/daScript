@@ -144,6 +144,57 @@ def private marker_kind_index(var doc : TraceDoc; name : string) : int {
     return length(doc.marker_kinds) - 1
 }
 
+let private LAP_PREFIX = "lap:"
+let private LAP_MAX_GAP_US = 20000.0lf
+
+[arch(at="README.md#lap-markers")]
+def private laps_to_spans(var doc : TraceDoc) {
+    var marks : array<tuple<lane : int; ts : double; name : string>>
+    var kept : array<MarkerKind>
+    for (mk in doc.marker_kinds) {
+        if (find(mk.name, LAP_PREFIX) == 0) {
+            let part = slice(mk.name, length(LAP_PREFIX))
+            marks |> reserve(length(marks) + length(mk.ts))
+            for (t, tid in mk.ts, mk.lane) {
+                marks |> push((lane = int(tid), ts = t, name = part))
+            }
+        } else {
+            kept |> emplace(mk)
+        }
+    }
+    doc.marker_kinds <- kept
+    return if (empty(marks))
+    marks |> sort() <| cmp_by(_.lane, _.ts)
+    let palette = fixed_array(0x7A9AAEu, 0x4FC3D0u, 0xD678B4u, 0x8385E8u, 0xD8626Au, 0x9BB556u,
+        0xB08968u, 0x5E96DEu, 0x43B08Au, 0xAC82E4u, 0xC39536u, 0xE08563u)
+    var cat_of : table<string; int>
+    for (i in range(length(marks))) {
+        let m = marks[i]
+        if (i == 0 || marks[i - 1].lane != m.lane) {
+            var fresh = Lane(name = "{doc.lanes[m.lane].name} laps")
+            doc.lanes |> emplace(fresh)
+            continue
+        }
+        var lane & = unsafe(doc.lanes[length(doc.lanes) - 1])
+        let dur = m.ts - marks[i - 1].ts
+        continue if (empty(m.name) || dur <= 0.0lf || dur > LAP_MAX_GAP_US)
+        var ci = cat_of?[m.name] ?? -1
+        if (ci < 0) {
+            ci = length(doc.cats)
+            let col = palette[length(cat_of) % length(palette)]
+            doc.cats |> push(Category(tag = -1, name = m.name, col = col))
+            cat_of[m.name] = ci
+        }
+        let kind = find(m.name, "wait") >= 0 ? EV_STAGE_WAIT : EV_CHUNK
+        lane.ev |> push(Ev(t0 = marks[i - 1].ts, dur = float(dur), meta = ev_meta(kind, 0, 1, ci),
+            arg = 0u, chain = 0u))
+        if (dur > lane.max_dur) {
+            lane.max_dur = dur
+        }
+        doc.total_events++
+    }
+}
+
 //! Load a traceSave JSON file into a TraceDoc. Synchronous (phases run back to back);
 //! returns false on read/parse failure. Old-format files (no jobqueProfile) get the
 //! legacy palette and an empty marker table.
@@ -288,6 +339,9 @@ def public load_trace(path : string; var doc : TraceDoc) : bool { // nolint:STYL
     }
     if (!ok) return false
     // resolve: stamp nstages/cat from each event's chain, sort lanes, compute max_dur
+    // a wake event is a parked lane: its length is sleep, not work
+    let parked_cat = length(doc.cats)
+    doc.cats |> push(Category(tag = -1, name = "lane parked", col = 0x4A4F57u))
     for (li in range(length(doc.lanes))) {
         var lane & = unsafe(doc.lanes[li])
         for (i in range(length(lane.ev))) {
@@ -299,6 +353,8 @@ def public load_trace(path : string; var doc : TraceDoc) : bool { // nolint:STYL
             var cat = CAT_STD
             if (kind == EV_PUBLISH || kind == EV_CHUNK || kind == EV_STAGE_WAIT) {
                 cat = tag != 0 ? cat_for_tag(doc, tag2cat, tag) : heuristic_cat(nstages)
+            } elif (kind == EV_WAKE) {
+                cat = parked_cat
             }
             e.meta = ev_meta(kind, ev_stage(e.meta), nstages, cat)
         }
@@ -311,6 +367,7 @@ def public load_trace(path : string; var doc : TraceDoc) : bool { // nolint:STYL
         }
         lane.max_dur = mx
     }
+    laps_to_spans(doc)
     build_mips(doc)
     doc.generation++
     return true

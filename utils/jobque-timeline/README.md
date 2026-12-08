@@ -29,6 +29,15 @@ daslang-live -project_root utils/jobque-timeline utils/jobque-timeline/main.das
 - Controls panel: share zoom / share timer (on by default), auto refresh, per-file reload,
   and the launch rail (browse for an app, args, launch, exit code + output tail)
 
+## Lap markers {#lap-markers}
+
+A thread marks its own stages with profile markers named `lap:<part>`, with no event kind of its own. The loader
+takes them out of the marker table and draws them as bars on an extra lane a marking thread, `<thread> laps`: a
+`lap:<part>` marker ends the part it names, which began at that thread's lap marker before it, and a bare `lap:` only
+starts a part. A part with `wait`
+in its name draws and counts as a wait, any other part as work. Two lap markers more than 20 ms apart are a break
+between runs, and no bar joins them.
+
 ## Live commands (`daslang-live`, port 9090)
 
 `timeline_files`, `timeline_open {path}`, `timeline_get_view {file}`,

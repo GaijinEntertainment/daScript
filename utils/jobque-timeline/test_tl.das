@@ -94,6 +94,53 @@ def new_format_trace() : string {
     return s
 }
 
+def lap_marker(name : string; tid, ts : int; last : bool = false) : string
+    => ("\{\"ph\":\"i\",\"s\":\"g\",\"pid\":0,\"tid\":{tid},\"ts\":{ts}.000,\"name\":\"{name}\"," +
+        "\"args\":\{\"arg\":0\}\}{last ? "" : ","}\n")
+
+def lap_thread(tid : int) : string
+    => ("\{\"ph\":\"M\",\"pid\":0,\"tid\":{tid},\"name\":\"thread_name\"," +
+        "\"args\":\{\"name\":\"caller {tid}\"\}\},\n")
+
+def lap_trace() : string {
+    // two threads mark laps, their markers interleaved in time. Thread 0:
+    // a start, a work part of 10 us, a wait part of 15 us, a part past
+    // the 20 ms gap (no bar). Thread 1: a start and a work part of 13 us
+    var s = "\{\"traceEvents\":[\n"
+    s += lap_thread(0)
+    s += lap_thread(1)
+    s += lap_marker("lap:", 0, 100)
+    s += lap_marker("lap:", 1, 105)
+    s += lap_marker("lap:gate", 0, 110)
+    s += lap_marker("lap:gate", 1, 118)
+    s += lap_marker("lap:host wait", 0, 125)
+    s += lap_marker("token", 0, 130)
+    s += lap_marker("lap:gate", 0, 60000, true)
+    s += "],\"jobqueProfile\":\{\"version\":1,\"lanes\":2,\"categories\":[],"
+    s += "\"markers\":[\{\"id\":0,\"name\":\"lap:\"\},\{\"id\":1,\"name\":\"lap:gate\"\},"
+    s += "\{\"id\":2,\"name\":\"lap:host wait\"\},\{\"id\":3,\"name\":\"token\"\}]\}\}\n"
+    return s
+}
+
+[test(description = "lap markers leave the marker table and draw as bars on a lap lane a marking thread: a part from that thread's lap marker before it to its own, no bar across a gap over 20 ms, and no bar between two threads' markers")]
+def test_loader_laps(t : T?) {
+    let path = write_temp(t, "tl_test_laps.json", lap_trace())
+    var doc : TraceDoc
+    t |> success(load_trace(path, doc), "load_trace succeeds")
+    t |> equal(1, length(doc.marker_kinds), "the lap markers left the marker table")
+    t |> equal("token", doc.marker_kinds[0].name)
+    t |> equal(4, length(doc.lanes), "the two threads' lanes and a lap lane each")
+    t |> equal("caller 0 laps", doc.lanes[2].name)
+    t |> equal("caller 1 laps", doc.lanes[3].name)
+    t |> equal(2, length(doc.lanes[2].ev), "two bars: the part past the gap draws none")
+    t |> equal(10.0, doc.lanes[2].ev[0].dur, "the work part runs from its thread's marker")
+    t |> equal(15.0, doc.lanes[2].ev[1].dur, "the wait part")
+    let kinds = (work = ev_kind(doc.lanes[2].ev[0].meta), wait = ev_kind(doc.lanes[2].ev[1].meta))
+    t |> success(kinds.work != kinds.wait, "a `wait` part is a wait, the other is work")
+    t |> equal(1, length(doc.lanes[3].ev), "the second thread's one bar")
+    t |> equal(13.0, doc.lanes[3].ev[0].dur, "... measured from its own thread's start")
+}
+
 [test(description = "a new-format trace loads with its header, markers and chains")]
 def test_loader_new_format(t : T?) {
     t |> run("new-format trace loads with header, markers, chains") @(t : T?) {
@@ -105,10 +152,12 @@ def test_loader_new_format(t : T?) {
         t |> success(doc.has_profile, "jobqueProfile parsed")
         t |> equal("worker 0", doc.lanes[0].name)
         t |> equal("caller 1", doc.lanes[1].name)
-        // header category "my op" (tag 7) appended after the 4 base classes
-        t |> equal(5, length(doc.cats))
+        // header category "my op" (tag 7) appended after the 4 base classes,
+        // then the loader's own category for a parked lane
+        t |> equal(6, length(doc.cats))
         t |> equal("my op", doc.cats[4].name)
         t |> equal(0x112233u, doc.cats[4].col)
+        t |> equal("lane parked", doc.cats[5].name)
         // markers
         t |> equal(1, length(doc.marker_kinds))
         t |> equal("token", doc.marker_kinds[0].name)
