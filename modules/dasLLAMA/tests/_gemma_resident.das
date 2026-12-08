@@ -159,18 +159,21 @@ def gemma_format_census(t : T?; tr : Model; file : string; mx4 : bool) {
     //! combine summing the slots
     let down_key = gpu_want_cuda() ? "mx4_gemv_cls_spv" : "mx4_gemv_sum_cls_spv"
     let down_name = "{gpu_want_cuda() ? "per-slot down" : "summed down"} ({cuda_knob()})"
-    let gu0 = census("mx4_gemv_gu_cls_spv")
+    let gu_split = home_routed_splits()
+    let gu_key = gu_split ? "mx4_gemv_cls_spv" : "mx4_gemv_gu_cls_spv"
+    let gu_name = gu_split ? "gate and up, a dispatch each (the device's `vk_egu_split`)" : "fused gate + up"
+    let gu0 = census(gu_key)
     let sum0 = census(down_key)
     var rows <- feed_logits(tr, sg, feed.prompt, feed.toks) $ {}
     t |> equal(gpu_resident_prefills_(), served0 + 1l, "{file}: the resident window chain served the prompt")
     served_every_call(t)
-    if (gu0 != NO_CENSUS) {   //! the fed steps' routed sites on the mx4 stamps: the fused gate + up and the down
-        let gu_n = census("mx4_gemv_gu_cls_spv") - gu0
+    if (gu0 != NO_CENSUS) {   //! the fed steps' routed sites on the mx4 stamps: the gate and up (`gu_name`) and the down
+        let gu_n = census(gu_key) - gu0
         let sum_n = census(down_key) - sum0
         if (mx4) {
-            t |> success(gu_n > 0l && sum_n > 0l, "{file}: the steps' routed gate + up ({gu_n}) and {down_name} ({sum_n}) on the mx4 stamps")
+            t |> success(gu_n > 0l && sum_n > 0l, "{file}: the steps' routed {gu_name} ({gu_n}) and {down_name} ({sum_n}) on the mx4 stamps")
         } else {   //! the control: a file with no MXFP4 stack dispatches neither stamp
-            t |> equal(gu_n + sum_n, 0l, "{file}: no mx4 stack, no mx4 stamp dispatched (gate + up {gu_n}, {down_name} {sum_n})")
+            t |> equal(gu_n + sum_n, 0l, "{file}: no mx4 stack, no mx4 stamp dispatched ({gu_name} {gu_n}, {down_name} {sum_n})")
         }
     }
     for (r, i in rows, count()) {
