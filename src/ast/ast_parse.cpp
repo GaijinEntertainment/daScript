@@ -1576,7 +1576,9 @@ namespace das {
             program->checkAliases(logs);
         }
         if ( !program->failed() ) {
+            uint64_t gcLastCount = gc_root::gc_get_active_root()->gc_count;
             while ( !program->failed() && program->patchInline() ) {
+                gcLastCount = gcCollectModuleRoot(program.get(), gcLastCount);
                 program->buildAccessFlags(logs);
             }
         }
