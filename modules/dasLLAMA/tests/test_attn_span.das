@@ -205,11 +205,23 @@ def private mrope_turn_logits(t : Model; embd : array<float>; fuse : bool; nx, n
     return <- lg
 }
 
+def private mrope_plane(t : Model; embd : array<float>; nx, ny : int64) : array<float> {
+    return <- plane_after(t, true) $(var s) {
+        eval_embd_span_mrope_(t, s, embd, NPOS, SPAN_LO, SPAN_HI, nx, ny)
+    }
+}
+
+def private causal_turn_logits(t : Model; embd : array<float>) : array<float> {
+    return <- turn_logits(t, true) $(var s) {
+        eval_embd_(t, s, embd, NPOS)
+    }
+}
+
 //! a control's bar: an element moved by more than 1e-4
 let private MOVED = Bar(kind = BarKind.rel_of_max, abs_floor = 1e-4)
 
-// The mrope quantum, on the `f32` form: fused == splice, the delta advances, the map reaches the math. The toy's config
-// is stamped as an mrope arch for the cell and put back after it.
+// The mrope quantum, on the `f32` form: fused == splice, the delta advances, the map reaches the math, the grid rows are
+// causal. The toy's config is stamped as an mrope arch for the cell and put back after it.
 [cold_path]
 def private test_mrope_span(tt : T?; var tr : Model) {
     let sections = tr.config.rope_sections
@@ -237,16 +249,28 @@ def private test_mrope_span(tt : T?; var tr : Model) {
             tt |> equal(int(long_length(s.mrope_pos)), 0, "the quantum map cleared after the call")
             tt |> equal(s.n_past, NPOS, "KV rows advanced by the ROW count, not the position advance")
             delete s
-            // the map must reach the rope math: grid positions differ from sequential ones
-            let lg_plain <- span_turn_logits(tr, embd_a, true)
+            // the map must reach the rope math: grid positions differ from sequential ones, the mask the same
+            let lg_plain <- causal_turn_logits(tr, embd_a)
             let dm = arr_maxdiff(lg_fused, lg_plain)
             log_argmax_sides("mrope_span mrope-vs-sequential", lg_fused, lg_plain)
             to_log(LOG_INFO, "mrope_span: mrope-vs-sequential decode-logits maxdiff = {dm}\n")
-            tt |> success(dm > 1e-4, "grid rope positions change the outcome ({dm})")
+            check_exceeds(tt, "grid rope positions change the outcome", lg_fused, lg_plain, MOVED)
             // a different grid SHAPE of the same span changes the outcome too (h/w axes live)
             let lg_tall <- mrope_turn_logits(tr, embd_a, true, 2l, 11l)
             let dg = arr_maxdiff(lg_fused, lg_tall)
             tt |> success(dg > 1e-4, "an 11x2 vs 2x11 grid differ ({dg})")
+            let embd_last <- make_embd_at(dim, SPAN_HI - 1l)
+            let plane_a <- mrope_plane(tr, embd_a, 11l, 2l)
+            let plane_last <- mrope_plane(tr, embd_last, 11l, 2l)
+            var ahead_diff = 0.0
+            for (row in range64(SPAN_HI - 1l)) {
+                ahead_diff = max(ahead_diff, row_maxdiff(plane_a, plane_last, row, dim))
+            }
+            to_log(LOG_INFO, "mrope_span: a perturbed last span row moves the rows ahead of it by {ahead_diff}\n")
+            tt |> equal(ahead_diff, 0.0, "no row ahead of the span's last row sees it: the grid rows are causal")
+            let last_off = (SPAN_HI - 1l) * dim
+            check_exceeds(tt, "control: the perturbed row itself moves", copy_span(plane_last, last_off, dim),
+                          copy_span(plane_a, last_off, dim), MOVED)
         }
     }
     set_prefill_attn_mode(attn_mode)
@@ -505,13 +529,13 @@ def private test_deepstack_rail(tt : T?; var tr : Model) {
 }
 
 // llama2.c's stories15M checkpoint, one block.
-[test(description = "stories15M.bin loads once a form. A causal prefill keeps row 0 bit-blind to a last-row perturbation while the non-causal span lets it see it on f32, flash agrees with classic within 1e-2, and a later causal prefill is bit-exact. The mrope span quantum gives bit-exact fused and spliced decode logits, sets rope_pos_delta to max grid minus span rows, and its grid positions and grid shape both change the logits. The fused mid-turn span eval leaves the same cache as the three-eval splice (bit-exact decode logits on classic, within 1e-2 on flash) and in one eval keeps head rows causal while span rows see each other. Inverted or foreign span bounds and a recurrent graph panic the prefill, a split-span override sees three calls and a fused one one, and an override without the mrope or deepstack seat is never asked. Deepstack wide rows with zero tails match the narrow eval bit-exact, nonzero tail slices move the logits at slice-dependent depths, and a following text eval sees no stale plane")]
+[test(description = "stories15M.bin loads once a form. A causal prefill keeps row 0 bit-blind to a last-row perturbation while the non-causal span lets it see it on f32, flash agrees with classic within 1e-2, and a later causal prefill is bit-exact. The mrope span quantum gives bit-exact fused and spliced decode logits, sets rope_pos_delta to max grid minus span rows, its grid positions change the logits against a causal prefill at sequential positions and an 11x2 grid against a 2x11 one, and no row ahead of the span's last row moves when that row is perturbed. The fused mid-turn span eval leaves the same cache as the three-eval splice (bit-exact decode logits on classic, within 1e-2 on flash) and in one eval keeps head rows causal while span rows see each other. Inverted or foreign span bounds and a recurrent graph panic the prefill, a split-span override sees three calls and a fused one one, and an override without the mrope or deepstack seat is never asked. Deepstack wide rows with zero tails match the narrow eval bit-exact, nonzero tail slices move the logits at slice-dependent depths, and a following text eval sees no stale plane")]
 def test_attn_span_stories15m(t : T?) {
     with_cpu_home_() {   //! the llama2.c oracle's cells read the CPU rails: the checkpoint loads on the CPU home, asked by name
         with_model_once_at(t, "vision", "stories15M.bin", ["f32"], llama2c_dir(), @@stories15m_form) $(var tr; form) {
             t |> equal(tr.quant, QuantMode.fp32, "stories15M.bin: the {form} form holds the weights it names")
             tower_cell(t, "the non-causal span: direction, propagation, mode agreement, flag reset", tr, @@test_attn_span)
-            tower_cell(t, "the mrope quantum: fused == splice, the delta advances, the map reaches the math", tr, @@test_mrope_span)
+            tower_cell(t, "the mrope quantum: fused == splice, the delta advances, the map reaches the math, the grid rows are causal", tr, @@test_mrope_span)
             tower_cell(t, "the fused mid-turn span: splice equivalence + per-query mask direction", tr, @@test_attn_span_fused)
             tower_cell(t, "the guards and the split-span capability seat", tr, @@test_attn_span_guards)
             tower_cell(t, "the deepstack wide-row seam: split, per-layer adds, clean reset", tr, @@test_deepstack_rail)

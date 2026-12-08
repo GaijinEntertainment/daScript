@@ -3153,8 +3153,8 @@ def media_body_rows_(t : Model; var s : Session; head : array<int64>; rows : arr
     }
 }
 
-//! Prefill ``npos`` rows whose [span_lo, span_hi) are a NON-CAUSAL span (span_hi <= span_lo = every row causal);
-//! a non-zero merged ``grid`` ropes the span on the image-grid walk.
+//! Prefill ``npos`` rows whose [span_lo, span_hi) are the media span (span_hi <= span_lo = none): a NON-CAUSAL span with
+//! no ``grid``, causal rows roped on the image-grid walk where a merged ``grid`` is given.
 def eval_embd_body_(t : Model; var s : Session; embd : array<float>; npos, span_lo, span_hi : int64; grid : int2) {
     if (span_hi > span_lo && grid.x > 0) {
         eval_embd_span_mrope_(t, s, embd, npos, span_lo, span_hi, int64(grid.x), int64(grid.y))
@@ -3244,9 +3244,9 @@ def private eval_embd_slice_(t : Model; var s : Session; embd : array<float>; lo
     s.n_past += n
 }
 
-//! `eval_embd_span_`'s qwen mrope twin: the span rows are an nx×ny image grid roping on the
-//! image-grid walk (t = pos0, per-row h/w, position advance max(nx, ny)); surrounding text
-//! ropes sequentially at delta'd positions. Same uniform-span mask; only the angles differ.
+//! `eval_embd_span_`'s qwen mrope twin: the span rows are an nx×ny image grid roping on the image-grid walk (t = pos0,
+//! per-row h/w, position advance max(nx, ny)); surrounding text ropes sequentially at delta'd positions. The rows are
+//! causal in reading order, as every other row is: the grid changes a row's angles, never what it attends.
 def eval_embd_span_mrope_(t : Model; var s : Session; embd : array<float>; npos, span_lo, span_hi, nx, ny : int64) {
     if (npos <= 0l) {
         return
@@ -3263,15 +3263,15 @@ def eval_embd_span_mrope_(t : Model; var s : Session; embd : array<float>; npos,
     let wide = embd_is_ds_wide(t, embd, npos)
     if (span_fusable()) {
         mrope_span_positions(s.mrope_pos, base, npos, span_lo, span_hi, nx, ny)
-        forward_prefill_embd(t, s, embd, npos, s.n_past, span_lo = span_lo, span_hi = span_hi, ds_wide = wide)
+        forward_prefill_embd(t, s, embd, npos, s.n_past, ds_wide = wide)
         s.n_past += npos
         s.mrope_pos |> clear()
     } else {
         var whole : array<int4>
         mrope_span_positions(whole, base, npos, span_lo, span_hi, nx, ny)
-        eval_embd_slice_mrope_(t, s, whole, embd, 0l, span_lo, false, false, wide)
-        eval_embd_slice_mrope_(t, s, whole, embd, span_lo, span_hi, true, span_hi >= npos, wide)
-        eval_embd_slice_mrope_(t, s, whole, embd, span_hi, npos, false, true, wide)
+        eval_embd_slice_mrope_(t, s, whole, embd, 0l, span_lo, false, wide)
+        eval_embd_slice_mrope_(t, s, whole, embd, span_lo, span_hi, span_hi >= npos, wide)
+        eval_embd_slice_mrope_(t, s, whole, embd, span_hi, npos, true, wide)
         delete whole
     }
     s.rope_pos_delta += max(nx, ny) - (span_hi - span_lo)
@@ -3279,7 +3279,7 @@ def eval_embd_span_mrope_(t : Model; var s : Session; embd : array<float>; npos,
 
 // a splice slice carries its own view of the quantum map (positions are quantum-absolute)
 def private eval_embd_slice_mrope_(t : Model; var s : Session; whole : array<int4>; embd : array<float>;
-                                   lo, hi : int64; non_causal, last : bool; ds_wide : bool = false) {
+                                   lo, hi : int64; last : bool; ds_wide : bool = false) {
     let n = hi - lo
     if (n <= 0l) {
         return
@@ -3288,7 +3288,7 @@ def private eval_embd_slice_mrope_(t : Model; var s : Session; whole : array<int
     for (i in range64(n)) {
         s.mrope_pos[i] = whole[lo + i]
     }
-    forward_prefill_embd(t, s, embd, n, s.n_past, non_causal, src_off = lo, skip_logits = !last, ds_wide = ds_wide)
+    forward_prefill_embd(t, s, embd, n, s.n_past, src_off = lo, skip_logits = !last, ds_wide = ds_wide)
     s.n_past += n
     s.mrope_pos |> clear()
 }

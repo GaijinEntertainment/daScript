@@ -778,7 +778,7 @@ def generate_(t : Model; var s : Session; prompt : array<int64>; params : Sampli
 
 //! generate_'s embedding-prefill twin: prefill `npos` pre-built rows, then stream-sample like
 //! generate_. Rows [span_lo, span_hi) prefill as a NON-CAUSAL image span (span_hi <= span_lo
-//! = plain causal); a non-zero merged `grid` routes the span through `eval_embd_span_mrope_`.
+//! = plain causal); a non-zero merged `grid` routes the span through `eval_embd_span_mrope_`, its rows causal.
 def generate_embd_(t : Model; var s : Session; embd : array<float>; npos : int64; params : SamplingParams;
                    max_tokens : int64; span_lo : int64 = 0l; span_hi : int64 = 0l; grid : int2 = int2(0);
                    blk : block<(id : int64; piece : string) : bool>) : int64 {

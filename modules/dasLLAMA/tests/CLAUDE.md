@@ -6592,7 +6592,10 @@ restores both knobs from their getters.
 true`): mask direction by perturbation (causal row 0 blind to the last row, span row 0 sees it),
 classic/flash agreement, and the flag-reset bit-exactness; plus the FUSED mid-turn span
 (`eval_embd_span_`): splice equivalence via a whole-cache decode-logits witness (classic
-bit-exact, flash tolerance) and the per-query mask direction inside one eval; plus the deepstack
+bit-exact, flash tolerance) and the per-query mask direction inside one eval; plus the mrope
+quantum (`eval_embd_span_mrope_`): fused == splice, the position delta, grid positions
+against a causal prefill at sequential positions, an 11x2 grid against a 2x11 one, and the grid
+rows causal - no row ahead of the span's last row moves when that row is perturbed; plus the deepstack
 wide-row rail (stamped `n_deepstack`): zero-tail wide == narrow bit-exact, nonzero tails move the
 logits, slice 0 vs slice 2 add at different depths, no stale plane after the quantum; stories15M
 fixture (`test_prefill.das`'s `test_flash_fp32` / `test_flash_q8`), skips without it. The checkpoint loads once a

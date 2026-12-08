@@ -248,8 +248,8 @@ def eval_embd(model : Model; var session : Session; embd : array<float>; npos : 
 }
 
 def eval_embd_body(model : Model; var session : Session; embd : array<float>; npos, span_lo, span_hi : int64; grid : int2) {
-    //! Prefill ``npos`` rows built by ``media_body_rows``: [span_lo, span_hi) a non-causal span (empty = every row
-    //! causal), roped on a merged image ``grid`` where one is given.
+    //! Prefill ``npos`` rows built by ``media_body_rows``: [span_lo, span_hi) the media span (empty = none) - a
+    //! non-causal span with no ``grid``, causal rows roped on the merged image ``grid`` where one is given.
     eval_embd_body_(model, session, embd, npos, span_lo, span_hi, grid)
 }
 
@@ -267,9 +267,9 @@ def eval_embd_span(model : Model; var session : Session; embd : array<float>; np
 }
 
 def eval_embd_span_mrope(model : Model; var session : Session; embd : array<float>; npos, span_lo, span_hi : int64; grid : int2) {
-    //! ``eval_embd_span``'s qwen mrope twin: the span rows rope as a ``grid``-shaped merged image
-    //! (position advance ``max(grid.x, grid.y)``, tracked on the session for every later eval);
-    //! same span mask, only the angles differ. Panics without ``rope.dimension_sections``.
+    //! ``eval_embd_span``'s qwen mrope twin: the span rows rope as a ``grid``-shaped merged image (position advance
+    //! ``max(grid.x, grid.y)``, tracked on the session for every later eval) and stay causal in reading order - the
+    //! grid changes their angles, not what they attend. Panics without ``rope.dimension_sections``.
     eval_embd_span_mrope_(model, session, embd, npos, span_lo, span_hi, int64(grid.x), int64(grid.y))
 }
 
