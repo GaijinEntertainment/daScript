@@ -21,6 +21,7 @@ require dasllama/dasllama_kv_codec   // fwht_signs_row/fwht_unsign_row — the H
 require dasllama/dasllama_env       // the g_env_* knob globals ([EnvConfig] declarations; ENVIRONMENT.md is generated from them)
 require dasllama/dasllama_math_gen
 require dasllama/dasllama_gemm_schema
+require daslib/array_boost   // nolint:STYLE030 — temp_array: a body's row ids as the pre-stack step's tokens
 require math
 
 // The std/dense/MoE transformer block kernels — attention and FFN, decode and prefill — plus the
@@ -3035,6 +3036,23 @@ def ffn_moe_prefill(t : Model; var s : Session; l : int64; npos : int64) {
     }
 }
 
+[hot_path, arch(at="../ARCHITECTURE_ENGINE_SERVING.md#scheduler-step")]
+def private embd_pre_stack(t : Model; var s : Session; src_off, npos, start_pos : int64; body_ids : bool) {
+    if (!body_ids) {
+        let row_tok = ple_embd_token(t.config)
+        s.embd_ids |> resize_no_init(npos)
+        for (p in range64(npos)) {
+            s.embd_ids[p] = row_tok
+        }
+    }
+    unsafe {
+        invoke(t.blocks.pre_stack_prefill, t, s, temp_array(addr(s.embd_ids[body_ids ? src_off : 0l]), npos, type<int64>), npos, start_pos)
+    }
+    if (!body_ids) {
+        s.embd_ids |> clear()
+    }
+}
+
 [arch(at="../ARCHITECTURE_GPU.md#gpu-backends"), arch(at="../ARCHITECTURE_RUNTIME_JOBQUE.md#hybrid-pool-policy")]
 def forward_prefill_embd(t : Model; var s : Session; embd : array<float>; npos, start_pos : int64;
                          non_causal : bool = false; src_off : int64 = 0l; skip_logits : bool = false;
@@ -3080,9 +3098,13 @@ def forward_prefill_embd(t : Model; var s : Session; embd : array<float>; npos, 
         }
     }
     prof_add("embed", ts_embed)
+    let body_ids = long_length(s.embd_ids) >= src_off + npos   // a media body: its text rows take their own tokens' side input
+    if (t.blocks.pre_stack_prefill != null) {
+        embd_pre_stack(t, s, src_off, npos, start_pos, body_ids)
+    }
     if (has_ple(t.config)) {  // gemma-4 E-series: PLE side input (padding-token gather for the media path)
         let ts_ple = prof_ticks()
-        if (long_length(s.embd_ids) >= src_off + npos) {   // a media body: its text rows take their own tokens' side input
+        if (body_ids) {
             ple_pre_prefill_gated(t, s, s.embd_ids, src_off, npos, start_pos)
         } else {
             ple_pre_prefill_pad_gated(t, s, npos, start_pos)
@@ -3125,7 +3147,7 @@ def embed_text_rows_strided(t : Model; tokens : array<int64>; var dst : array<fl
 
 //! One prefill body's rows at the decoder's row stride: ``head`` text, ``n_media`` media rows of width ``src_w``,
 //! ``tail`` text. A deepstack decoder's stride is (1+n)·dim - a text row and a dim-wide media row keep a zero tail.
-//! On a gemma-4 E-series decoder the session takes each row's token id for ``eval_embd_body_``, which spends them.
+//! On a decoder with a per-layer or an n-gram side input the session takes each row's token id for ``eval_embd_body_``, which spends them.
 def media_body_rows_(t : Model; var s : Session; head : array<int64>; rows : array<float>; n_media, src_w : int64;
                      tail : array<int64>; var embd : array<float>) {
     let rw = t.config.dim * (1l + t.config.n_deepstack)
@@ -3142,10 +3164,14 @@ def media_body_rows_(t : Model; var s : Session; head : array<int64>; rows : arr
     }
     embed_text_rows_strided(t, tail, embd, n_head + n_media, rw)
     s.embd_ids |> clear()
-    if (has_ple(t.config)) {
+    if (has_ple(t.config) || has_ple_ngram(t.config)) {
         s.embd_ids |> resize(npos)
         for (p in range64(n_head)) {
             s.embd_ids[p] = head[p]
+        }
+        let media_tok = ple_embd_token(t.config)
+        for (p in range64(n_media)) {
+            s.embd_ids[n_head + p] = media_tok
         }
         for (p in range64(long_length(tail))) {
             s.embd_ids[n_head + n_media + p] = tail[p]

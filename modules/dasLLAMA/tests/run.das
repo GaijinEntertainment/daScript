@@ -462,7 +462,7 @@ let MODULE_AREAS <- {
     "dasllama_arch_gemma2" => "llm", "dasllama_arch_gemma3" => "llm,vision", "dasllama_arch_gemma4" => "llm,vision,audio",
     "dasllama_arch_glm4moe" => "llm", "dasllama_arch_gptoss" => "llm", "dasllama_arch_llama" => "llm,audio",
     "dasllama_arch_mistral3" => "llm", "dasllama_arch_phi3" => "llm", "dasllama_arch_qwen2" => "llm,vision",
-    "dasllama_arch_qwen2moe" => "llm", "dasllama_arch_qwen3" => "llm,vision,audio", "dasllama_arch_qwen35" => "llm", "dasllama_arch_qwen4exp" => "llm",
+    "dasllama_arch_qwen2moe" => "llm", "dasllama_arch_qwen3" => "llm,vision,audio", "dasllama_arch_qwen35" => "llm", "dasllama_arch_qwen4exp" => "llm,vision",
     "dasllama_arch_qwen3moe" => "llm,vision,audio", "dasllama_attn_prefill" => "llm", "dasllama_batch" => "llm",
     "dasllama_bpe" => "llm", "dasllama_safetensors" => "llm", "dasllama_gpu_resident" => "llm,audio,vision", "dasllama_gpu_tier" => "llm",
     "dasllama_kv_dtype" => "llm", "dasllama_metal_decode" => "llm", "dasllama_metal_mtp_gemma" => "llm",

@@ -56,7 +56,10 @@ anchor.
   a chunk of the text either side of it rides that body (`prefill_media_body`) - a prefill call's cost is mostly
   fixed, so a turn's opening, its media and its closing text are one call where three would each pay the floor. On a
   gemma-4 E-series decoder the body carries each row's token id (`Session.embd_ids`, 0 for a media row): a text row
-  takes its own token's per-layer input and only the media rows the padding token's.
+  takes its own token's per-layer input and only the media rows the padding token's. A decoder with an n-gram side
+  input carries them too, a media row standing as the model's embedding-row token (`ple_embd_token`), and the embedding
+  prefill runs the arch's pre-stack step over them as the token prefill does (`embd_pre_stack`); a body with no ids reads
+  every row as an embedding row.
   A span attaches
   whole - a hit ending inside one counts as no hit - and a hit past a grid-roped span restores the span's
   rope advance on the session. A request may leave a span's rows out where it counts on the cache to hold
