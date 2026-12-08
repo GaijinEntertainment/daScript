@@ -290,6 +290,10 @@ namespace das {
             }
         }
         template <typename TT>
+        __forceinline void foreach_postponed ( TT && closure ) {
+            for ( auto & p : postponed ) closure(p.second);
+        }
+        template <typename TT>
         __forceinline void foreach ( TT && closure ) {
             if ( frozen ) {
                 for ( auto & obj : objectsInOrder ) closure(obj);

@@ -205,6 +205,7 @@ namespace das {
         bool finished() const;
         bool verbose = true;
         bool keepFoldedIfShape = false;
+        uint64_t *gcLastCount = nullptr;
 
     protected:
         Structure *currentStructure = nullptr;
@@ -1021,5 +1022,5 @@ namespace das {
 
     void inferTypes ( Program * program, TextWriter & logs, ModuleGroup & libGroup );
     void inferTypesDirty ( Program * program, TextWriter & logs, bool verbose, bool keepFoldedIfShape = false );
-    uint64_t gcCollectModuleRoot ( Program * program, uint64_t lastCount );
+    uint64_t gcCollectModuleRoot ( Program * program, uint64_t lastCount, const vector<FunctionPtr> * pendingFunctions = nullptr );
 }

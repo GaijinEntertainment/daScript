@@ -772,6 +772,9 @@ namespace das {
         return Visitor::visitGlobalLet(var);
     }
     bool InferTypes::canVisitFunction(Function *fun) {
+        if ( gcLastCount ) {
+            *gcLastCount = gcCollectModuleRoot(program, *gcLastCount, &extraFunctions);
+        }
         if ( fatalAliasLoop ) return false;
         if (fun->stub)
             return false;
@@ -6956,7 +6959,7 @@ namespace das {
         return failed;
     }
 
-    uint64_t gcCollectModuleRoot ( Program * program, uint64_t lastCount ) {
+    uint64_t gcCollectModuleRoot ( Program * program, uint64_t lastCount, const vector<FunctionPtr> * pendingFunctions ) {
         gc_root * cur = gc_root::gc_get_active_root();
         if ( !program->thisModule || cur != program->thisModule->module_gc_root.get() ) return lastCount;
         if ( !program->options.getBoolOption("gc_infer_collect", program->policies.gc_infer_collect) ) return lastCount;
@@ -6966,6 +6969,9 @@ namespace das {
         if ( grown < das::max(nodes, lastCount * pct / 100) ) return lastCount;
         auto fresh = make_unique<gc_root>();
         program->thisModule->gc_collect(cur, fresh.get());
+        if ( pendingFunctions ) {
+            for ( auto & fn : *pendingFunctions ) fn->gc_collect(fresh.get(), cur);
+        }
         gc_root * live = fresh.get();
         gc_root::gc_get_active_root() = live;
         program->thisModule->module_gc_root = das::move(fresh);
@@ -7003,6 +7009,7 @@ namespace das {
             program->failToCompile = false;
             program->errors.clear();
             InferTypes context(program, &logs);
+            context.gcLastCount = &gcLastCount;
             context.verbose = verbose || logInferPasses;
             context.keepFoldedIfShape = keepFoldedIfShape;
             program->visit(context);
