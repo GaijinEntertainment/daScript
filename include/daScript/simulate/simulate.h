@@ -1158,6 +1158,26 @@ __forceinline void profileNode ( SimNode * node ) {
         const char * errorMessage = "";
     };
 
+    inline bool SimNode::evalBool ( Context & context ) { return cast<bool>::to(eval(context)); }
+    inline float SimNode::evalFloat ( Context & context ) { return cast<float>::to(eval(context)); }
+    inline double SimNode::evalDouble ( Context & context ) { return cast<double>::to(eval(context)); }
+    inline int32_t SimNode::evalInt ( Context & context ) { return cast<int32_t>::to(eval(context)); }
+    inline uint32_t SimNode::evalUInt ( Context & context ) { return cast<uint32_t>::to(eval(context)); }
+    inline int64_t SimNode::evalInt64 ( Context & context ) { return cast<int64_t>::to(eval(context)); }
+    inline uint64_t SimNode::evalUInt64 ( Context & context ) { return cast<uint64_t>::to(eval(context)); }
+    inline char * SimNode::evalPtr ( Context & context ) { return cast<char *>::to(eval(context)); }
+    inline void SimNode::evalTo ( Context & context, char * ) {
+        context.throw_error_at(debugInfo, "internal error, this node has no wide vector value");
+    }
+
+    inline SimNode * SimNode_WithErrorMessage::copyNode ( Context & context, NodeAllocator * code ) {
+        SimNode_WithErrorMessage * that = (SimNode_WithErrorMessage *) SimNode::copyNode(context, code);
+        if ( errorMessage ) {
+            that->errorMessage = errorMessage[0]==0 ? "" : code->allocateName(errorMessage);
+        }
+        return that;
+    }
+
     // FUNCTION CALL
     struct DAS_API SimNode_CallBase : SimNode_WithErrorMessage {
         SimNode_CallBase ( const LineInfo & at, const char * msg ) : SimNode_WithErrorMessage(at,msg) {}

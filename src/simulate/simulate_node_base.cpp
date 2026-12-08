@@ -21,10 +21,6 @@ namespace das
         }
     }
 
-    // this is here to occasionally investigate untyped evaluation paths
-    #define WARN_SLOW_CAST(TYPE)
-    // #define WARN_SLOW_CAST(TYPE)    DAS_ASSERTF(0, "internal perofrmance issue, casting eval to eval##TYPE" );
-
     SimNode * SimNode::copyNode ( Context &, NodeAllocator * code ) {
         auto prefix = ((NodePrefix *)this) - 1;
 #ifndef DAS_NO_ASSERTIONS
@@ -40,58 +36,6 @@ namespace das
         }
         memcpy ( newNode, (char *)this, prefix->size );
         return (SimNode *) newNode;
-    }
-
-    bool SimNode::evalBool ( Context & context ) {
-        WARN_SLOW_CAST(Bool);
-        return cast<bool>::to(eval(context));
-    }
-
-    float SimNode::evalFloat ( Context & context ) {
-        WARN_SLOW_CAST(Float);
-        return cast<float>::to(eval(context));
-    }
-
-    double SimNode::evalDouble(Context & context) {
-        WARN_SLOW_CAST(Double);
-        return cast<double>::to(eval(context));
-    }
-
-    int32_t SimNode::evalInt ( Context & context ) {
-        WARN_SLOW_CAST(Int);
-        return cast<int32_t>::to(eval(context));
-    }
-
-    uint32_t SimNode::evalUInt ( Context & context ) {
-        WARN_SLOW_CAST(UInt);
-        return cast<uint32_t>::to(eval(context));
-    }
-
-    int64_t SimNode::evalInt64 ( Context & context ) {
-        WARN_SLOW_CAST(Int64);
-        return cast<int64_t>::to(eval(context));
-    }
-
-    uint64_t SimNode::evalUInt64 ( Context & context ) {
-        WARN_SLOW_CAST(UInt64);
-        return cast<uint64_t>::to(eval(context));
-    }
-
-    void SimNode::evalTo ( Context & context, char * ) {
-        context.throw_error_at(debugInfo, "internal error, this node has no wide vector value");
-    }
-
-    char * SimNode::evalPtr ( Context & context ) {
-        WARN_SLOW_CAST(Ptr);
-        return cast<char *>::to(eval(context));
-    }
-
-    SimNode * SimNode_WithErrorMessage::copyNode ( Context & context, NodeAllocator * code ) {
-        SimNode_WithErrorMessage * that = (SimNode_WithErrorMessage *) SimNode::copyNode(context, code);
-        if ( errorMessage ) {
-            that->errorMessage = errorMessage[0]==0 ? "" : code->allocateName(errorMessage);
-        }
-        return that;
     }
 
     SimNode * SimNode_CallBase::copyNode ( Context & context, NodeAllocator * code ) {
