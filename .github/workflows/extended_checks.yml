@@ -183,10 +183,9 @@ jobs:
         # SCCACHE_CACHE_SIZE bounds the slot: the default is 10G, so an unbounded
         # slot grows until it evicts other caches in the repository. A Release
         # build of daslang + daslang_static + the sequence smoke's module targets
-        # is ~800MB of objects; 1500M holds all of it. A windows /Z7 object is
-        # ~5x the size (debug info embedded in every .obj), hence its own bound.
+        # is ~800MB of objects; 1500M holds all of it. The same build on windows is ~1G.
         if [ '${{ matrix.target }}' = windows ]; then
-          echo "SCCACHE_CACHE_SIZE=6000M" >> $GITHUB_ENV
+          echo "SCCACHE_CACHE_SIZE=2000M" >> $GITHUB_ENV
         else
           echo "SCCACHE_CACHE_SIZE=1500M" >> $GITHUB_ENV
         fi
