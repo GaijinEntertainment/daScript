@@ -390,6 +390,7 @@ namespace das {
 
     vec4f FoldingVisitor::eval ( Expression * expr, bool & failed ) {
         ctx.restart();
+        if ( ctx.code && !ctx.getTotalFunctions() && !ctx.getTotalVariables() ) ctx.code->reset();
         ctx.thisProgram = program;
         auto node = simulateExpression(ctx, expr);
         ctx.restart();
