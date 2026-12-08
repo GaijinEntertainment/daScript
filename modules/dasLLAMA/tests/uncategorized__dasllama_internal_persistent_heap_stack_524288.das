@@ -542,17 +542,25 @@ def private vk_fails(cov : table<string; int64>; whole : bool) : int {
     }).x
 }
 
-//! the Vulkan verdict's failed asserts and skips on `cov`, a run that is not whole
-def private vk_probe(cov : table<string; int64>) : int2 {
+//! the Vulkan verdict's failed asserts and skips on `cov`
+def private vk_probe(cov : table<string; int64>; whole : bool) : int2 {
     return probe_counts($(p) {
-        vulkan_census_verdict(p, cov, false)
+        vulkan_census_verdict(p, cov, whole)
     })
 }
 
-[test(description = "The Vulkan census verdict on planted tables: a dispatched blind entry fails, a pick-conditional entry is held to a dispatch only where its pick's note holds (`@vk_int8_columns` read over every routed row, `@vk_khr_row_stride` over every DeltaNet row) and skips where its pick holds and a carrier row did not run - and the floor of 24 asserts only on a whole run and counts no note key")]
+[test(description = "The Vulkan census verdict on planted tables: a dispatched blind entry fails, a pick-conditional entry is held to a dispatch only where its pick's note holds (`@vk_int8_columns` read over every routed row, `@vk_khr_row_stride` over every DeltaNet row) and skips where its pick holds and a carrier row did not run, a device pick's entry fails dispatched without the pick's `@vk_device.` note and under it is held to a dispatch on a whole run and skips on any other - and the floor of 24 asserts only on a whole run and counts no note key")]
 def test_vulkan_census_verdict_branches(t : T?) {
     var inscope blinds <- vulkan_census_blind_entries()
     var inscope picks <- vulkan_census_pick_entries()
+    var inscope device_picks <- vulkan_census_device_picks()
+    var carrier_entries = 0
+    var first_pick_entries = 0
+    for (p in values(picks)) {
+        carrier_entries += find_index(device_picks, p) < 0 ? 1 : 0
+        first_pick_entries += p == device_picks[0] ? 1 : 0
+    }
+    t |> success(carrier_entries > 0 && first_pick_entries > 0, "the carrier picks and the first device pick each name an entry")
     var inscope floor <- planted(blinds, 24)
     t |> equal(vk_fails(floor, true), 0, "24 kernels on a whole run hold the floor")
     var inscope short <- planted(blinds, 23)
@@ -571,16 +579,50 @@ def test_vulkan_census_verdict_branches(t : T?) {
     served["@vk_routed"] = 4l
     served[NOTE_VK_DELTANET] = 2l
     t |> equal(vk_fails(served, false), length(picks), "no pick holds: every conditional entry dispatched fails")
+    for (pick in device_picks) {
+        served["{NOTE_VK_DEVICE}{pick}"] = pick == device_picks[0] ? 0l : 1l
+    }
+    t |> equal(vk_fails(served, true), carrier_entries + first_pick_entries, "a device pick with no note holds nothing: its dispatched entries fail ({device_picks[0]})")
+    served["{NOTE_VK_DEVICE}{device_picks[0]}"] = 1l
+    t |> equal(vk_fails(served, true), carrier_entries, "every device pick holds: its entries may dispatch, the carrier picks' still fail")
     served["@vk_int8_columns"] = 1l
-    t |> equal(vk_fails(served, false), 1, "the int8 columns hold: every conditional entry but the KHR row stride's may dispatch")
+    t |> equal(vk_fails(served, true), 1, "the int8 columns hold: every conditional entry but the KHR row stride's may dispatch")
     served[NOTE_VK_KHR_ROW_STRIDE] = 1l
-    t |> equal(vk_fails(served, false), 0, "both picks hold: every conditional entry may dispatch")
+    t |> equal(vk_fails(served, true), 0, "both picks hold: every conditional entry may dispatch")
+    let first_pick_entry = lone_entry(blinds) $(e) => (picks?[e] ?? "") == device_picks[0]
+    served[first_pick_entry] = 0l
+    t |> equal(vk_probe(served, true), int2(1, 0), "a device pick that holds asks a dispatch of its entry on a whole run: {first_pick_entry}")
+    t |> equal(vk_probe(served, false), int2(0, length(picks) - carrier_entries), "... and on a run that is not whole every device pick's entry skips")
+    served[first_pick_entry] = 1l
     let khr_entry = "tower_clamp_cvt_s_cls_spv"
     t |> equal(picks?[khr_entry] ?? "", "the KHR row stride", "{khr_entry} is conditional on the KHR row stride")
     served[khr_entry] = 0l
-    t |> equal(vk_fails(served, false), 1, "the KHR row stride holds over both DeltaNet rows and none dispatched its entry: it fails")
+    t |> equal(vk_fails(served, true), 1, "the KHR row stride holds over both DeltaNet rows and none dispatched its entry: it fails")
     served[NOTE_VK_DELTANET] = 1l
-    t |> equal(vk_probe(served), int2(0, 1), "a DeltaNet row did not run: the entry skips")
+    t |> equal(vk_probe(served, true), int2(0, 1), "a DeltaNet row did not run: the entry skips")
+}
+
+let private VENDOR_AMD = 0x1002u      //! `VkPhysicalDeviceProperties.vendorID` of an AMD device
+let private VENDOR_NVIDIA = 0x10DEu   //! ... and of an NVIDIA one
+
+[test(description = "The Vulkan census's device picks by a device's facts: an AMD device with KHR cooperative matrices alone at a 32-lane subgroup under a 32768 B shared-memory cap answers every pick and at a 64-lane subgroup every pick but the KHR mode's, an NVIDIA cm2 device at 49152 B none, an NVIDIA device with no cooperative matrices none, and an NVIDIA device with no cm2 at 36000 B - under the KHR flash tile's footprint, over the row slab's - the KHR-only pick and the flash tile's cap alone")]
+def test_vulkan_census_device_answers(t : T?) {
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        var inscope picks <- vulkan_census_device_picks()
+        var inscope amd <- vulkan_census_device_answers(true, false, 32l, VENDOR_AMD, 32768u)
+        t |> equal(length(amd), length(picks), "an AMD KHR-only device at 32768 B answers every device pick")
+        var inscope wave64 <- vulkan_census_device_answers(true, false, 64l, VENDOR_AMD, 32768u)
+        t |> success(length(wave64) == length(picks) - 1 && find_index(wave64, "a KHR-only device") < 0, "... and at a 64-lane subgroup every pick but the KHR mode's, which the driver leaves for the sdot4 tile")
+        var inscope cm2 <- vulkan_census_device_answers(true, true, 32l, VENDOR_NVIDIA, 49152u)
+        t |> equal(length(cm2), 0, "an NVIDIA cm2 device at 49152 B answers none")
+        var inscope khr <- vulkan_census_device_answers(true, false, 32l, VENDOR_NVIDIA, 36000u)
+        t |> equal(length(khr), 2, "a KHR-only device of another vendor at 36000 B answers two picks")
+        t |> success(length(khr) == 2 && khr[0] == "a KHR-only device" && khr[1] == "a shared-memory cap under the KHR flash tile's", "... its mode and the flash tile's cap")
+        var inscope plain <- vulkan_census_device_answers(false, false, 32l, VENDOR_NVIDIA, 49152u)
+        t |> equal(length(plain), 0, "a device with no cooperative matrices at 49152 B answers none: it is no KHR-only device")
+    } else {
+        t |> skip("dasVulkan is not built: no device pick to answer")
+    }
 }
 
 [test(description = "qwen3a_encode on a GPU-flavored tower asked on the CPU home refuses by name before it sizes the CPU chain's cblob requant image")]
