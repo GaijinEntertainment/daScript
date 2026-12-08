@@ -3094,7 +3094,8 @@
     verify's - serves on the CUDA and the Metal home as on the Vulkan one.
 346. **The server's captured `/config` fixtures miss config keys the response carries.**
     `utils/dasllama-server/tests/fixtures/config.json` and `config_tts.json` hold no `ngram_table`, `draft_confidence`,
-    `mtp_accept` or `kv_fixed`, each a key `GET /config` answers and `control.html`'s `FIELDS` table reads. Done =
+    `mtp_accept` or `kv_fixed`, each a key `GET /config` answers and `control.html`'s `FIELDS` table reads, and no
+    `prefill_decode_steps`, which `GET /config` answers. Done =
     both fixtures re-captured by the commands of `tests/fixtures/README.md`, and the folder's checklist saying that a
     key a table of the page names counts as a read of that key.
 347. **No bench cell spawns an image turn on a hyper-connection model.** `performance/gen_bench_records.das` runs an

@@ -254,7 +254,7 @@ def main() {   // nolint:STYLE038 — bench driver: three numbered arms sharing 
         print("\n== inter-token gap of a live stream while a {long_p}-token prompt prefills, per chunk K ==\n")
         for (k in chunks) {
             salt ++
-            var sch <- create_scheduler(m, 2l, 4l, k, 64l)
+            var sch <- create_scheduler(m, 2l, 4l, k, 64l, [prefill_decode_steps = 1l])
             var b_us = 0l
             var inscope itl <- interference_run(m, sch, long_p, salt, b_us)
             print("K={k}: {length(itl)} gaps | p50 {ms(pct(itl, 0.5))}ms | p95 {ms(pct(itl, 0.95))}ms | max {ms(pct(itl, 1.0))}ms | the prompt's first token after {ms(b_us)}ms\n")

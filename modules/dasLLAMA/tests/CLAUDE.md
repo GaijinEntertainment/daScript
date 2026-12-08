@@ -2434,8 +2434,8 @@ paged leg asks the grid request twice: the second attaches the span off the cach
 the span's rope advance (`rope_pos_delta`). `test_scheduler_idle_quantum` holds the prefill
 quantum's two sizes by the tokens one tick prefills: a lone stream's first tick takes the whole
 prompt under the idle quantum and one chunk with it off (`idle_chunk_tokens = 0`), the two streams
-token for token alike under classic prefill, both decoded in the log; a prompt admitted beside a
-decoding stream takes one chunk; an unset chunk and idle size are the serving backend's
+token for token alike under classic prefill, both decoded in the log; a prompt admitted beside a stream
+that decodes between its calls (`prefill_decode_steps` 1) takes one chunk; an unset chunk and idle size are the serving backend's
 (`chunk_defaults`), and `chunk_default` reads `CPU_CHUNK_TOKENS` on the CPU and
 `GPU_CHUNK_TOKENS` (4096) on a discrete GPU, `METAL_IDLE_CHUNK_TOKENS` on Metal. `test_scheduler_chunk_sizes` and `scheduler_mtp_cell` pin the idle
 quantum off, since a lone stream would otherwise prefill their prompts in one window. `test_scheduler_device_mode_switch` holds the device

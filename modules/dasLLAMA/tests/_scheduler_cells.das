@@ -494,10 +494,10 @@ def test_scheduler_chunk_sizes(t : T?; m : Model) {
     }
 }
 
-//! A lone stream prefills its whole prompt in the first tick under the idle quantum and emits the chunked run's stream, unset sizes resolve to the backend's defaults, and beside a decoding stream a tick prefills one chunk
+//! A lone stream prefills its whole prompt in the first tick under the idle quantum and emits the chunked run's stream, unset sizes resolve to the backend's defaults, and beside a stream that decodes between the calls (`prefill_decode_steps` 1) a tick prefills one chunk
 def test_scheduler_idle_quantum(t : T?; m : Model) {
     unsafe {
-        t |> run("a lone stream prefills in the idle quantum, a stream beside a decoding one in the chunk (needs SmolLM2-135M)") @capture(& m)(t : T ?) {
+        t |> run("a lone stream prefills in the idle quantum, a stream beside one that decodes between its calls in the chunk (needs SmolLM2-135M)") @capture(& m)(t : T ?) {
             let saved_mode = get_prefill_attn_mode()
             set_prefill_attn_mode(AttnPrefillMode.classic)   // bit-exact under any chunking: the two quanta must yield one stream
             var prompt <- encode(m, "The quick brown fox jumps over the lazy dog while the little robot watches from a small hill near the old village bakery and counts every bird that crosses the evening sky", true, false)
@@ -529,17 +529,21 @@ def test_scheduler_idle_quantum(t : T?; m : Model) {
             t |> equal(chunk_default(true), GPU_CHUNK_TOKENS, "where a GPU prefills an unset chunk is the wide window")
             t |> equal(chunk_default(false), CPU_CHUNK_TOKENS, "and the short one on the CPU")
             delete dsch
-            // a stream decoding: the next prompt's chunk is the stall bound again
-            var sch <- create_scheduler(m, 2l, 4l, K)
+            // a stream decoding between the calls: the next prompt's chunk is the stall bound again
+            var sch <- create_scheduler(m, 2l, 4l, K, [prefill_decode_steps = 1l])
             var events : array<SchedEvent>
             t |> success(submit(m, sch, make_req(2l, short, greedy, 64l, none)), "decoding stream queued")
             scheduler_step(m, sch, events)
             t |> equal(sch.prefill_tokens, long_length(short), "the short prompt prefilled in its first tick")
+            t |> equal(long_length(toks_of(events, 2l)), 1l, "and the stream started at its window's end")
             t |> success(submit(m, sch, make_req(3l, prompt, greedy, 6l, none)), "second stream queued beside it")
             let before = sch.prefill_tokens
-            scheduler_step(m, sch, events)   // decodes 2 - the chunk is owed to the next tick
-            scheduler_step(m, sch, events)
-            t |> equal(sch.prefill_tokens - before, K, "beside a decoding stream the owed tick prefilled one chunk ({sch.prefill_tokens - before} tokens)")
+            var ticks = 0
+            while (sch.prefill_tokens == before && ticks < 3) {   // a decode tick may come ahead of the call
+                scheduler_step(m, sch, events)
+                ticks++
+            }
+            t |> equal(sch.prefill_tokens - before, K, "beside a decoding stream a call prefilled one chunk ({sch.prefill_tokens - before} tokens)")
             drain(m, sch, events)
             set_prefill_attn_mode(saved_mode)
             delete events
@@ -553,94 +557,322 @@ def test_scheduler_idle_quantum(t : T?; m : Model) {
 
 // ===== the tick's order around a finishing stream, and admission behind a prefilling one =====
 
-//! A tick that finishes a stream at its length prefills and emits nothing for the waiting stream and keeps the finished one's slot, and the next tick reaps it into the poll surface and prefills one chunk
+let private PF_K = 8l   //! the two-prompt cells' chunk
+
+//! `body` over a short prompt and a long one, under the pins an exact stream compare needs: the std decode
+//! path, which the batch worker mirrors (test_batch_decode's contract), and classic prefill, bit-exact under any chunking
+def private two_prompt_rig(t : T?; m : Model; body : block<(short, prompt : array<int64>) : void>) {
+    let prev_fused = get_fused_decode()
+    set_fused_decode(false)
+    let prev_mode = get_prefill_attn_mode()
+    set_prefill_attn_mode(AttnPrefillMode.classic)
+    var short <- encode(m, "Once upon a time", true, false)
+    var prompt <- encode(m, "The quick brown fox jumps over the lazy dog while the little robot watches from a small hill near the old village bakery", true, false)
+    t |> success(long_length(short) <= PF_K && long_length(prompt) > 2l * PF_K, "the short prompt fits one chunk, the long one spans chunks ({length(short)} and {length(prompt)} tokens)")
+    invoke(body, short, prompt)
+    set_fused_decode(prev_fused)
+    set_prefill_attn_mode(prev_mode)
+    delete prompt
+    delete short
+}
+
+//! With decode steps and prefill calls alternating (`prefill_decode_steps` 1), a tick that finishes a stream at its length prefills and emits nothing for the waiting stream and keeps the finished one's slot, and the next tick reaps it into the poll surface and prefills one chunk
 def test_scheduler_finishing_tick(t : T?; m : Model) {
     unsafe {
         t |> run("a tick that finishes a stream ends before its prefill chunk and reaps the stream on the next tick (needs SmolLM2-135M)") @capture(& m)(t : T ?) {
-            var short <- encode(m, "Once upon a time", true, false)
-            var prompt <- encode(m, "The quick brown fox jumps over the lazy dog while the little robot watches from a small hill near the old village bakery", true, false)
-            let K = 8l
-            t |> success(long_length(short) <= K && long_length(prompt) > 2l * K, "the short prompt fits one chunk, the long one spans chunks ({length(short)} and {length(prompt)} tokens)")
-            var none : array<int64>
-            let greedy = SamplingParams()
-            var sch <- create_scheduler(m, 2l, 4l, K, [idle_chunk_tokens = 0l])
-            var events : array<SchedEvent>
-            t |> success(submit(m, sch, make_req(1l, short, greedy, 2l, none)), "a two-token stream queued")
-            scheduler_step(m, sch, events)   // admitted, prefilled whole, its first token sampled inline
-            t |> equal(sch.prefill_tokens, long_length(short), "the short prompt prefilled in its first tick")
-            t |> success(submit(m, sch, make_req(2l, prompt, greedy, 4l, none)), "a long prompt queued beside the decoding stream")
-            let before = sch.prefill_tokens
-            let more = scheduler_step(m, sch, events)   // admits 2, decodes 1 to its length - and ends there
-            t |> equal(finished_of(events, 1l).stream, 1l, "stream 1 finished on this tick")
-            t |> equal(finished_of(events, 1l).finish, "length", "at its length")
-            t |> equal(sch.prefill_tokens, before, "the finishing tick prefilled nothing for stream 2 ({sch.prefill_tokens - before} tokens)")
-            t |> success(empty(toks_of(events, 2l)), "and emitted nothing of stream 2")
-            t |> equal(sch.n_finished, 0l, "the finished stream is not reaped on the tick it finished")
-            t |> equal(n_active(sch), 2l, "it still holds its slot")
-            t |> success(more, "the step asks for another tick")
-            scheduler_step(m, sch, events)   // reaps 1, prefills one chunk of 2
-            t |> equal(sch.n_finished, 1l, "the next tick reaped it")
-            t |> equal(length(sch.recent_done), 1, "into the poll surface")
-            t |> equal(n_active(sch), 1l, "freeing its slot")
-            t |> equal(sch.prefill_tokens - before, window_take(long_length(prompt), K), "and prefilled stream 2's first window, its odd part ({sch.prefill_tokens - before} tokens)")
-            drain(m, sch, events)
-            t |> equal(finished_of(events, 2l).stream, 2l, "stream 2 ran to its end")
-            delete events
-            delete sch
-            delete prompt
-            delete short
+            two_prompt_rig(t, m) $(short, prompt) {
+                let K = PF_K
+                var none : array<int64>
+                let greedy = SamplingParams()
+                var sch <- create_scheduler(m, 2l, 4l, K, [idle_chunk_tokens = 0l, prefill_decode_steps = 1l])
+                var events : array<SchedEvent>
+                t |> success(submit(m, sch, make_req(1l, short, greedy, 2l, none)), "a two-token stream queued")
+                scheduler_step(m, sch, events)   // admitted, prefilled whole, its first token sampled inline
+                t |> equal(sch.prefill_tokens, long_length(short), "the short prompt prefilled in its first tick")
+                t |> success(submit(m, sch, make_req(2l, prompt, greedy, 4l, none)), "a long prompt queued beside the decoding stream")
+                let before = sch.prefill_tokens
+                let more = scheduler_step(m, sch, events)   // admits 2, decodes 1 to its length - and ends there
+                t |> equal(finished_of(events, 1l).stream, 1l, "stream 1 finished on this tick")
+                t |> equal(finished_of(events, 1l).finish, "length", "at its length")
+                t |> equal(sch.prefill_tokens, before, "the finishing tick prefilled nothing for stream 2 ({sch.prefill_tokens - before} tokens)")
+                t |> success(empty(toks_of(events, 2l)), "and emitted nothing of stream 2")
+                t |> equal(sch.n_finished, 0l, "the finished stream is not reaped on the tick it finished")
+                t |> equal(n_active(sch), 2l, "it still holds its slot")
+                t |> success(more, "the step asks for another tick")
+                scheduler_step(m, sch, events)   // reaps 1, prefills one chunk of 2
+                t |> equal(sch.n_finished, 1l, "the next tick reaped it")
+                t |> equal(length(sch.recent_done), 1, "into the poll surface")
+                t |> equal(n_active(sch), 1l, "freeing its slot")
+                t |> equal(sch.prefill_tokens - before, window_take(long_length(prompt), K), "and prefilled stream 2's first window, its odd part ({sch.prefill_tokens - before} tokens)")
+                drain(m, sch, events)
+                t |> equal(finished_of(events, 2l).stream, 2l, "stream 2 ran to its end")
+                delete events
+                delete sch
+            }
         }
     }
 }
 
-//! A tick whose decode step emitted a token runs no prefill chunk, the next tick runs exactly one chunk with no decode, the two alternate until the prompt is done, and then every tick decodes
+//! With decode steps and prefill calls alternating (`prefill_decode_steps` 1), a tick whose decode step emitted a token runs no prefill chunk, the next tick runs exactly one chunk with no decode, the two alternate until the prompt is done, and then every tick decodes
 def test_scheduler_decode_events_precede_chunk(t : T?; m : Model) {
     unsafe {
         t |> run("a tick whose decode step emitted a token ends before its prefill chunk; the next tick runs the chunk alone (needs SmolLM2-135M)") @capture(& m)(t : T ?) {
-            var short <- encode(m, "Once upon a time", true, false)
-            var prompt <- encode(m, "The quick brown fox jumps over the lazy dog while the little robot watches from a small hill near the old village bakery", true, false)
-            let K = 8l
-            t |> success(long_length(short) <= K && long_length(prompt) > 2l * K, "the short prompt fits one chunk, the long one spans chunks ({length(short)} and {length(prompt)} tokens)")
-            var none : array<int64>
-            let greedy = SamplingParams()
-            var sch <- create_scheduler(m, 2l, 4l, K, [idle_chunk_tokens = 0l])
-            var events : array<SchedEvent>
-            t |> success(submit(m, sch, make_req(1l, short, greedy, 8l, none)), "an eight-token stream queued")
-            scheduler_step(m, sch, events)   // admitted, prefilled whole, its first token sampled inline
-            t |> success(submit(m, sch, make_req(2l, prompt, greedy, 4l, none)), "a long prompt queued beside the decoding stream")
-            delete events
-            let before = sch.prefill_tokens
-            let steps = sch.decode_steps
-            scheduler_step(m, sch, events)   // admits stream 2, decodes stream 1 by one token - and ends there
-            t |> equal(long_length(toks_of(events, 1l)), 1l, "the tick emitted stream 1's token")
-            t |> equal(sch.decode_steps - steps, 1l, "one decode step ran")
-            t |> equal(sch.prefill_tokens, before, "the tick prefilled nothing for stream 2 ({sch.prefill_tokens - before} tokens)")
-            delete events
-            scheduler_step(m, sch, events)   // the owed chunk alone
-            let first = window_take(long_length(prompt), K)   //! a prompt's odd part goes first
-            t |> equal(sch.prefill_tokens - before, first, "the next tick prefilled stream 2's first window, its odd part ({sch.prefill_tokens - before} tokens)")
-            t |> equal(sch.decode_steps - steps, 1l, "and ran no decode step")
-            t |> success(empty(toks_of(events, 1l)), "so stream 1 emitted nothing on it")
-            delete events
-            scheduler_step(m, sch, events)   // decode again
-            t |> equal(long_length(toks_of(events, 1l)), 1l, "the tick after decodes stream 1 again")
-            t |> equal(sch.prefill_tokens - before, first, "and puts the next chunk off again")
-            var ticks = 0l
-            while (sch.prefill_tokens - before < long_length(prompt) && ticks < 64l) {   // the chunks and the decodes alternate until stream 2 is off its prompt
+            two_prompt_rig(t, m) $(short, prompt) {
+                let K = PF_K
+                var none : array<int64>
+                let greedy = SamplingParams()
+                var sch <- create_scheduler(m, 2l, 4l, K, [idle_chunk_tokens = 0l, prefill_decode_steps = 1l])
+                var events : array<SchedEvent>
+                t |> success(submit(m, sch, make_req(1l, short, greedy, 8l, none)), "an eight-token stream queued")
+                scheduler_step(m, sch, events)   // admitted, prefilled whole, its first token sampled inline
+                t |> success(submit(m, sch, make_req(2l, prompt, greedy, 4l, none)), "a long prompt queued beside the decoding stream")
+                delete events
+                let before = sch.prefill_tokens
+                let steps = sch.decode_steps
+                scheduler_step(m, sch, events)   // admits stream 2, decodes stream 1 by one token - and ends there
+                t |> equal(long_length(toks_of(events, 1l)), 1l, "the tick emitted stream 1's token")
+                t |> equal(sch.decode_steps - steps, 1l, "one decode step ran")
+                t |> equal(sch.prefill_tokens, before, "the tick prefilled nothing for stream 2 ({sch.prefill_tokens - before} tokens)")
+                delete events
+                scheduler_step(m, sch, events)   // the owed chunk alone
+                let first = window_take(long_length(prompt), K)   //! a prompt's odd part goes first
+                t |> equal(sch.prefill_tokens - before, first, "the next tick prefilled stream 2's first window, its odd part ({sch.prefill_tokens - before} tokens)")
+                t |> equal(sch.decode_steps - steps, 1l, "and ran no decode step")
+                t |> success(empty(toks_of(events, 1l)), "so stream 1 emitted nothing on it")
+                delete events
+                scheduler_step(m, sch, events)   // decode again
+                t |> equal(long_length(toks_of(events, 1l)), 1l, "the tick after decodes stream 1 again")
+                t |> equal(sch.prefill_tokens - before, first, "and puts the next chunk off again")
+                var ticks = 0l
+                while (sch.prefill_tokens - before < long_length(prompt) && ticks < 64l) {   // the chunks and the decodes alternate until stream 2 is off its prompt
+                    scheduler_step(m, sch, events)
+                    ticks++
+                }
+                t |> success(ticks < 64l, "stream 2 left its prompt within the ticks ({ticks})")
+                let both = sch.decode_steps
                 scheduler_step(m, sch, events)
-                ticks++
+                t |> equal(sch.decode_steps - both, 1l, "with no stream on its prompt a tick decodes - nothing is owed to the next one")
+                drain(m, sch, events)
+                t |> equal(finished_of(events, 1l).stream, 1l, "stream 1 ran to its end")
+                t |> equal(finished_of(events, 2l).stream, 2l, "stream 2 ran to its end")
+                delete events
+                delete sch
             }
-            t |> success(ticks < 64l, "stream 2 left its prompt within the ticks ({ticks})")
-            let both = sch.decode_steps
-            scheduler_step(m, sch, events)
-            t |> equal(sch.decode_steps - both, 1l, "with no stream on its prompt a tick decodes - nothing is owed to the next one")
-            drain(m, sch, events)
-            t |> equal(finished_of(events, 1l).stream, 1l, "stream 1 ran to its end")
-            t |> equal(finished_of(events, 2l).stream, 2l, "stream 2 ran to its end")
-            delete events
-            delete sch
-            delete prompt
-            delete short
+        }
+    }
+}
+
+//! Prefill first, the scheduler's own order: a stream starts on the tick after its window, no stream decodes or starts while a prompt is left, and two streams read their solo references
+def test_scheduler_prefill_first(t : T?; m : Model) {
+    unsafe {
+        t |> run("no stream decodes or starts while a prompt is left, and both streams read their solo references (needs SmolLM2-135M)") @capture(& m)(t : T ?) {
+            two_prompt_rig(t, m) $(short, prompt) {
+                let K = PF_K
+                let np = long_length(prompt)
+                var none : array<int64>
+                let greedy = SamplingParams()
+                var refs <- [ <- ref_generate(m, short, greedy, 8l, none), <- ref_generate(m, prompt, greedy, 4l, none)]
+                var events : array<SchedEvent>
+                var sch <- create_scheduler(m, 2l, 4l, K, [idle_chunk_tokens = 0l])
+                t |> equal(sch.prefill_decode_steps, 0l, "a scheduler prefills first unless told otherwise")
+                t |> success(submit(m, sch, make_req(1l, short, greedy, 8l, none)), "an eight-token stream queued")
+                scheduler_step(m, sch, events)
+                t |> equal(sch.prefill_tokens, long_length(short), "the short prompt prefilled in its first tick")
+                t |> success(empty(toks_of(events, 1l)), "and the stream did not start on it")
+                scheduler_step(m, sch, events)
+                t |> equal(long_length(toks_of(events, 1l)), 1l, "the next tick started it: its first token")
+                t |> equal(sch.decode_steps, 0l, "with no decode step")
+                t |> success(submit(m, sch, make_req(2l, prompt, greedy, 4l, none)), "a long prompt queued beside the decoding stream")
+                let before = sch.prefill_tokens
+                var calls = 0l
+                while (sch.prefill_tokens - before < np && calls < 64l) {
+                    scheduler_step(m, sch, events)
+                    calls++
+                }
+                t |> equal(calls, (np + K - 1l) / K, "every tick was one of the prompt's windows ({calls} for {np} tokens at K={K})")
+                t |> equal(sch.decode_steps, 0l, "and none decoded")
+                t |> equal(long_length(toks_of(events, 1l)), 1l, "so stream 1 emitted nothing under them")
+                t |> success(empty(toks_of(events, 2l)), "and stream 2 did not start at its last window")
+                scheduler_step(m, sch, events)
+                t |> equal(long_length(toks_of(events, 2l)), 1l, "the tick after the last window started stream 2")
+                t |> equal(sch.decode_steps, 0l, "and ended ahead of any decode step")
+                scheduler_step(m, sch, events)
+                t |> equal(sch.decode_steps, 1l, "from there a tick is one decode step")
+                t |> equal(long_length(toks_of(events, 1l)), 2l, "over stream 1")
+                t |> equal(long_length(toks_of(events, 2l)), 2l, "and stream 2 together")
+                drain(m, sch, events)
+                var g1 <- toks_of(events, 1l)
+                var g2 <- toks_of(events, 2l)
+                log_gen_texts(m, "prefill first A (solo, then scheduled)", refs[0].toks, g1)
+                log_gen_texts(m, "prefill first B (solo, then scheduled)", refs[1].toks, g2)
+                t |> success(ids_equal(g1, refs[0].toks), "stream 1 matches its solo reference")
+                t |> success(ids_equal(g2, refs[1].toks), "stream 2 matches its solo reference")
+                delete g1
+                delete g2
+                delete sch
+                delete refs
+                delete events
+            }
+        }
+    }
+}
+
+//! Under prefill first two streams whose prompts are in start on one tick, the tick after the last window, and a prompt's windows are the idle chunk beside a decoding stream
+def test_scheduler_prefill_first_held(t : T?; m : Model) {
+    unsafe {
+        t |> run("two held streams start on one tick, and a prompt beside a decoding stream prefills in the idle chunk (needs SmolLM2-135M)") @capture(& m)(t : T ?) {
+            two_prompt_rig(t, m) $(short, prompt) {
+                let K = PF_K
+                let np = long_length(prompt)
+                var none : array<int64>
+                let greedy = SamplingParams()
+                var events : array<SchedEvent>
+                var both <- create_scheduler(m, 2l, 4l, K, [idle_chunk_tokens = 0l])
+                t |> success(submit(m, both, make_req(7l, short, greedy, 4l, none)), "a short prompt queued")
+                t |> success(submit(m, both, make_req(8l, prompt, greedy, 4l, none)), "and a long one with it")
+                let whole = long_length(short) + np
+                var held_ticks = 0l
+                var early = 0l
+                while (both.prefill_tokens < whole && held_ticks < 64l) {
+                    scheduler_step(m, both, events)
+                    held_ticks++
+                    early += long_length(toks_of(events, 7l)) + long_length(toks_of(events, 8l))
+                }
+                t |> success(held_ticks > 1l, "the long prompt took windows past the short one's ({held_ticks} ticks)")
+                t |> equal(early, 0l, "the short prompt's stream did not start while the long prompt was left, nor the long one's at its last window")
+                scheduler_step(m, both, events)
+                t |> equal(long_length(toks_of(events, 7l)), 1l, "one tick started the held stream")
+                t |> equal(long_length(toks_of(events, 8l)), 1l, "and the other with it")
+                t |> equal(both.decode_steps, 0l, "ahead of any decode step")
+                drain(m, both, events)
+                delete both
+                var wide <- create_scheduler(m, 2l, 4l, K, [idle_chunk_tokens = 2l * K])
+                t |> success(submit(m, wide, make_req(5l, short, greedy, 8l, none)), "an eight-token stream queued where the idle chunk is two chunks")
+                scheduler_step(m, wide, events)
+                scheduler_step(m, wide, events)
+                t |> equal(long_length(toks_of(events, 5l)), 1l, "and started")
+                t |> success(submit(m, wide, make_req(6l, prompt, greedy, 4l, none)), "a long prompt queued beside the decoding stream")
+                let wide_before = wide.prefill_tokens
+                var wide_calls = 0l
+                while (wide.prefill_tokens - wide_before < np && wide_calls < 64l) {
+                    scheduler_step(m, wide, events)
+                    wide_calls++
+                }
+                t |> equal(wide_calls, (np + 2l * K - 1l) / (2l * K), "its windows are the idle chunk: no stream decodes between them ({wide_calls} for {np} tokens)")
+                drain(m, wide, events)
+                t |> equal(finished_of(events, 6l).stream, 6l, "stream 6 ran to its end")
+                delete wide
+                delete events
+            }
+        }
+    }
+}
+
+//! Under `prefill_decode_steps` 3 three decode ticks run between two prefill calls, round after round, each call at the chunk
+def test_scheduler_prefill_decode_steps(t : T?; m : Model) {
+    unsafe {
+        t |> run("prefill_decode_steps runs that many decode ticks between two prefill calls, round after round (needs SmolLM2-135M)") @capture(& m)(t : T ?) {
+            two_prompt_rig(t, m) $(short, prompt) {
+                let K = PF_K
+                let np = long_length(prompt)
+                var none : array<int64>
+                let greedy = SamplingParams()
+                var events : array<SchedEvent>
+                var under <- create_scheduler(m, 2l, 4l, K, [prefill_decode_steps = -1l])
+                t |> equal(under.prefill_decode_steps, 0l, "a number under 0 is prefill first")
+                delete under
+                var three <- create_scheduler(m, 2l, 4l, K, [idle_chunk_tokens = 2l * K, prefill_decode_steps = 3l])
+                t |> success(submit(m, three, make_req(3l, short, greedy, 32l, none)), "a long reply queued under three decode ticks a call")
+                scheduler_step(m, three, events)
+                t |> equal(long_length(toks_of(events, 3l)), 1l, "the stream started at its window's end")
+                t |> success(submit(m, three, make_req(4l, prompt, greedy, 4l, none)), "a long prompt queued beside it")
+                let filled = three.prefill_tokens
+                for (tick in range(3)) {
+                    scheduler_step(m, three, events)
+                    t |> equal(three.decode_steps, int64(tick + 1), "decode tick {tick + 1} of three")
+                    t |> equal(three.prefill_tokens, filled, "with the prefill call put off")
+                }
+                scheduler_step(m, three, events)
+                t |> equal(three.decode_steps, 3l, "the fourth tick decodes nothing")
+                t |> equal(three.prefill_tokens - filled, window_take(np, K), "and runs the prompt's first window at the chunk, a stream decoding between the calls ({three.prefill_tokens - filled} tokens)")
+                let second = three.prefill_tokens
+                for (tick in range(3)) {
+                    scheduler_step(m, three, events)
+                    t |> equal(three.decode_steps, int64(3 + tick + 1), "after the call the count starts over: decode tick {tick + 1} of three")
+                    t |> equal(three.prefill_tokens, second, "with the next call put off")
+                }
+                scheduler_step(m, three, events)
+                t |> equal(three.decode_steps, 6l, "and the eighth tick is the prompt's second window")
+                t |> success(three.prefill_tokens > second, "({three.prefill_tokens - second} tokens)")
+                drain(m, three, events)
+                t |> equal(finished_of(events, 3l).stream, 3l, "stream 3 ran to its end")
+                t |> equal(finished_of(events, 4l).stream, 4l, "stream 4 ran to its end")
+                delete events
+                delete three
+            }
+        }
+    }
+}
+
+//! Under `prefill_decode_steps` 3 a prefill call that follows a tick with no decode event starts the count over: the next prompt waits three decode steps again
+def test_scheduler_prefill_decode_steps_restart(t : T?; m : Model) {
+    unsafe {
+        t |> run("a prefill call behind a tick that decoded nothing starts the count of decode steps over (needs SmolLM2-135M)") @capture(& m)(t : T ?) {
+            two_prompt_rig(t, m) $(short, prompt) {
+                let np = long_length(prompt)
+                var none : array<int64>
+                let greedy = SamplingParams()
+                var events : array<SchedEvent>
+                var sch <- create_scheduler(m, 2l, 4l, PF_K, [idle_chunk_tokens = 0l, prefill_decode_steps = 3l])
+                t |> success(submit(m, sch, make_req(1l, short, greedy, 3l, none)), "a three-token stream queued")
+                scheduler_step(m, sch, events)
+                t |> success(submit(m, sch, make_req(2l, prompt, greedy, 16l, none)), "a long prompt queued beside it")
+                scheduler_step(m, sch, events)
+                scheduler_step(m, sch, events)
+                t |> equal(finished_of(events, 1l).stream, 1l, "stream 1 finished two decode steps into the count")
+                let before = sch.prefill_tokens
+                var ticks = 0l
+                while (sch.prefill_tokens - before < np && ticks < 64l) {   // nothing decodes: every tick is one of the prompt's windows
+                    scheduler_step(m, sch, events)
+                    ticks++
+                }
+                t |> equal(long_length(toks_of(events, 2l)), 1l, "stream 2 started at its window's end")
+                t |> success(submit(m, sch, make_req(3l, prompt, greedy, 4l, none)), "a second long prompt queued beside it")
+                let steps = sch.decode_steps
+                let filled = sch.prefill_tokens
+                for (tick in range(3)) {
+                    scheduler_step(m, sch, events)
+                    t |> equal(sch.decode_steps - steps, int64(tick + 1), "decode step {tick + 1} of three ahead of the new prompt's first call")
+                    t |> equal(sch.prefill_tokens, filled, "with that call put off")
+                }
+                scheduler_step(m, sch, events)
+                t |> success(sch.prefill_tokens > filled, "and the fourth tick runs it")
+                drain(m, sch, events)
+                t |> equal(finished_of(events, 3l).stream, 3l, "stream 3 ran to its end")
+                delete events
+                delete sch
+            }
+        }
+    }
+}
+
+//! Under prefill first a tick over a media span is one prefill call, as a tick over text is
+def test_scheduler_prefill_first_span(t : T?; m : Model) {
+    unsafe {
+        t |> run("a tick over a media span is one prefill call (needs SmolLM2-135M)") @capture(& m)(t : T ?) {
+            two_prompt_rig(t, m) $(_short, prompt) {
+                var events : array<SchedEvent>
+                var sch <- create_scheduler(m, 1l, 4l, PF_K, [idle_chunk_tokens = 0l])
+                var req <- media_req(m, 9l, prompt, 4l, 10l, false, SamplingParams(), 4l)
+                t |> success(submit(m, sch, req), "a media stream queued")
+                scheduler_step(m, sch, events)
+                t |> equal(sch.prefill_evals, 1l, "the span's tick ran one prefill call")
+                t |> success(sch.prefill_tokens < long_length(prompt), "with the prompt's tail still to go ({sch.prefill_tokens} tokens in)")
+                drain(m, sch, events)
+                t |> equal(finished_of(events, 9l).stream, 9l, "the stream ran to its end")
+                delete events
+                delete sch
+            }
         }
     }
 }

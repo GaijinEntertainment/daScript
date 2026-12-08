@@ -34,7 +34,7 @@ any sibling companion that sends a reader to it.
 - `ARCHITECTURE_ENGINE_MECHANISMS.md` - the RoPE scaling the loader folds into the `Model` once
   (`ARCHITECTURE_ENGINE_MECHANISMS.md#rope-scaling-bake`), and the decode pick tape a parity cell
   pins one arm's routing on another with (`ARCHITECTURE_ENGINE_MECHANISMS.md#moe-pick-tape`).
-- `ARCHITECTURE_ENGINE_SERVING.md` - the serving charter, the prefix cache's partial page
+- `ARCHITECTURE_ENGINE_SERVING.md` - the serving charter, the scheduler's order of prefill and decode (`ARCHITECTURE_ENGINE_SERVING.md#prefill-first`), the prefix cache's partial page
   (`ARCHITECTURE_ENGINE_SERVING.md#prefix-tail-page`), its checkpoints on a recurrent model, a cached
   context in a file (`ARCHITECTURE_ENGINE_SERVING.md#context-file`), the reasoning budget that closes a
   thinking span, the speculative rounds held to a tool call (`ARCHITECTURE_ENGINE_SERVING.md#mtp-calls-only`), and the host pool behind device-home streams (`ARCHITECTURE_ENGINE_SERVING.md#device-home-pool`).

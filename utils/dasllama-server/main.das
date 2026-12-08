@@ -137,11 +137,14 @@ struct ServerArgs {
     @clarg_doc = "Worker CPU affinity: -1 = platform default (QoS on darwin, off elsewhere), 0 = off, 1 = ideal-CPU hint, 2 = hard mask (DAS_JOBQUE_AFFINITY env overrides)"
     affinity : int = -1
 
-    @clarg_doc = "Prefill chunk in tokens while a stream is decoding: decode stalls at most this many per tick (default: the serving backend's - 64 on the CPU, a whole 4096-row window on a GPU)"
+    @clarg_doc = "Prefill chunk in tokens while a stream decodes between two prefill calls (--prefill-decode-steps above 0): decode stalls at most this many per call (default: the serving backend's - 64 on the CPU, a whole 4096-row window on a GPU)"
     chunk : int
 
     @clarg_doc = "Prefill chunk in tokens while no stream is decoding, never under --chunk (default: the serving backend's - on a GPU the wider of 2048 and the driver's prompt window, 512 on the CPU)"
     chunk_idle : int
+
+    @clarg_doc = "Decode steps the scheduler runs between two prefill calls while a stream is on its prompt. 0 (default) is prefill first: no stream decodes, and none starts, until every admitted prompt is in - a loaded server's order. 1 alternates a decode step and a prefill call, so a stream already replying keeps a token a call; N runs N decode steps a call. Process-wide"
+    prefill_decode_steps : int
 
     @clarg_doc = "KV page size in positions for paged serving (default 64)"
     page_rows : int
@@ -337,7 +340,7 @@ var private g_cfg_authoritative = false
 
 let CONFIG_KEYS = fixed_array("model", "port", "host", "quant", "kv_dtype", "metal", "gpu",
     "gpu_stream", "gpu_vram_mb", "asr", "mmproj", "image_mmproj", "audio_mmproj", "drafter", "asr_workers", "tts", "tts_lane", "tts_voices_dir",
-    "translate", "ctx", "max_tokens", "streams", "threads", "team_dispatch", "affinity", "chunk", "chunk_idle", "page_rows",
+    "translate", "ctx", "max_tokens", "streams", "threads", "team_dispatch", "affinity", "chunk", "chunk_idle", "prefill_decode_steps", "page_rows",
     "prefix", "prefix_states", "prefix_state_mb", "flat", "prewarm", "turn_close", "kv_fixed", "mtp", "mtp_calls_only", "mtp_accept", "draft_confidence", "mtp_depth", "rope_scaling", "rope_scale", "yarn_orig_ctx", "ngram_table", "lcpp_bin", "models_dir", "models")
 
 //! a policy that is on unless the command line or the config file set it: `value` where either named `key`, else on
@@ -594,6 +597,9 @@ def mark_cli_sources(cfg : ServerArgs) {   // nolint:STYLE037,STYLE038 — one f
     if (cfg.chunk_idle > 0) {
         g_cfg_sources["chunk_idle"] = "cli"
     }
+    if (cfg.prefill_decode_steps > 0 || cli_has_flag("--prefill-decode-steps")) {
+        g_cfg_sources["prefill_decode_steps"] = "cli"
+    }
     if (cfg.page_rows > 0) {
         g_cfg_sources["page_rows"] = "cli"
     }
@@ -679,6 +685,7 @@ def private apply_session_keys(root : JsonValue?; var cfg : ServerArgs; auth : b
     cfg_from_toml(root, "affinity", cfg.affinity, auth)
     cfg_from_toml(root, "chunk", cfg.chunk, auth)
     cfg_from_toml(root, "chunk_idle", cfg.chunk_idle, auth)
+    cfg_from_toml(root, "prefill_decode_steps", cfg.prefill_decode_steps, auth)
     cfg_from_toml(root, "page_rows", cfg.page_rows, auth)
     cfg_from_toml(root, "prefix", cfg.prefix, auth)
     cfg_from_toml(root, "prefix_states", cfg.prefix_states, auth)
@@ -1059,6 +1066,7 @@ def build_config_surface(cfg : ServerArgs; save_path : string) : string {
         affinity = cfg.affinity,
         chunk = cfg.chunk > 0 ? cfg.chunk : chunk_default_resolved(gpu, cfg.metal),
         chunk_idle = max(cfg.chunk_idle, 0),
+        prefill_decode_steps = max(cfg.prefill_decode_steps, 0),
         page_rows = cfg.page_rows > 0 ? cfg.page_rows : 64,
         prefix = cfg.prefix,
         prefix_states = cfg_sourced("prefix_states") && cfg.prefix_states >= 0 ? cfg.prefix_states : int(PREFIX_STATES_AUTO),
@@ -1518,7 +1526,9 @@ def init() {   // nolint:STYLE037,STYLE038 — boot sequence: the knobs are orde
     }
     set_bench_config(g_cfg.lcpp_bin, daslang_bin)
 
-    set_slot_policies(default_on("prewarm", g_cfg.prewarm), mtp_setting(cfg_sourced("turn_close"), g_cfg.turn_close), default_on("kv_fixed", g_cfg.kv_fixed), g_cfg.mtp_calls_only)
+    set_slot_policies(SlotPolicies(prewarm = default_on("prewarm", g_cfg.prewarm),
+        turn_close = mtp_setting(cfg_sourced("turn_close"), g_cfg.turn_close), kv_fixed = default_on("kv_fixed", g_cfg.kv_fixed),
+        mtp_calls_only = g_cfg.mtp_calls_only, prefill_decode_steps = max(g_cfg.prefill_decode_steps, 0)))
     g_server_ready = init_server(
         port, streams,
         [chunk_tokens = chunk, page_rows = page_rows, prefix_groups = prefix,

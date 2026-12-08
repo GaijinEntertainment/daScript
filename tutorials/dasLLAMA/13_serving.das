@@ -132,10 +132,14 @@ def render_request(m : Model; id : int64; question : string) : PendingReq {
 // ──────────────────────────────────────────────────────────────────────────
 //
 // dasllama_scheduler is the production shape of section 1: scheduler_step
-// admits queued requests, runs one batched decode step over every live stream,
-// then one bounded prefill call over every prefilling stream's next chunk (the
-// eval_segments of section 1) — a long prompt stalls the others by a chunk,
-// not by its whole length. Results come back as SchedEvents. The
+// admits queued requests, and a tick is then one bounded prefill call
+// over every prefilling stream's next chunk (the eval_segments of
+// section 1) while a prompt is left, and one batched decode step over
+// every live stream once none is: prompts go in back to back, replies
+// decode in one batch. create_scheduler's prefill_decode_steps above
+// 0 runs that many decode steps between two prefill calls instead,
+// so a long prompt stalls the others by a chunk, not by its whole
+// length. Results come back as SchedEvents. The
 // digit stream printed below is the stream id of each generated piece — the
 // interleaving IS continuous batching, visible.
 //
