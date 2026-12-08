@@ -60,6 +60,16 @@ def gen_8(arr : auto) => "*"
 def gen_8(arr : function<(arg : auto; arg2 : int) : auto?>) => "(*:int):?"
 def gen_8(arr : function<(arg : auto; arg2 : int) : auto>) => "(*:int):*"
 
+def pick_by_constness(var value : auto(TT)) => "var"
+def pick_by_constness(value : auto(TT)) => "const"
+
+def pick_for_const_struct(value : Foo) => pick_by_constness(value)
+
+[test(description = "a const struct takes the const overload of a generic that also has a var overload")]
+def test_const_struct_takes_the_const_generic(t : T?) {
+    t |> equal(pick_for_const_struct(Foo(a = 1)), "const")
+}
+
 [test(description = "overload resolution picks the most specialized generic: smallest cast distance, concrete over auto, derived over base, fixed dim, container, pointer, table, tuple and function subtypes")]
 def test_partial_specialization(t : T?) {
     t |> run("cast distance") @(t : T?) {

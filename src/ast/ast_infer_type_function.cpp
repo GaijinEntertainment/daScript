@@ -292,7 +292,7 @@ namespace das {
                 if (!TypeDecl::inferGenericType(argType, passType, true, true, options)) {
                     return false;
                 }
-                return !(!argType->constant && passType->constant && (argType->isRef() || passType->isPointer()));
+                return !(!argType->constant && passType->constant && (argType->isRef() || passType->isPointer() || passType->isRefType()));
             }
         }
         // match inferable block
