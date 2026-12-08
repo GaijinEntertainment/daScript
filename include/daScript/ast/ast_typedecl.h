@@ -267,6 +267,7 @@ namespace das {
         LineInfo getDeclarationLocation() const;
     public:
         Type                    baseType = Type::tVoid;
+        int32_t                 fixedDim = 0;
         Structure *             structType = nullptr;
         Enumeration *           enumType = nullptr;
         TypeAnnotation *        annotation = nullptr;
@@ -278,7 +279,6 @@ namespace das {
         // only on baseType==tFixedArray nodes (one size per node, element in firstType,
         // dimAuto/dimConst sentinels apply). typeMacroExpr carries the typeMacro/typeDecl/tag
         // payload (dimExpr's old duty).
-        int32_t                 fixedDim = 0;
         ExpressionPtr           fixedDimExpr = nullptr;
         thin_vector<ExpressionPtr> typeMacroExpr;
         vector<TypeDeclPtr> & argTypesVector() { return argTypes.get(); }
