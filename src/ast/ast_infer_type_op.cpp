@@ -923,7 +923,7 @@ namespace das {
             pBlock->list.push_back(pMove);
             return pBlock;
         }
-        expr->type = new TypeDecl(); // we return nothing
+        setPlainType(expr->type, Type::tVoid, LineInfo()); // we return nothing
         return Visitor::visit(expr);
     }
     string InferTypes::copyErrorInfo(ExprCopy *expr) const {
@@ -1054,7 +1054,7 @@ namespace das {
                 return new ExprMove(expr->at, expr->left->clone(), expr->right->clone(), expr->no_promotion);
             }
         }
-        expr->type = new TypeDecl(); // we return nothing
+        setPlainType(expr->type, Type::tVoid, LineInfo()); // we return nothing
         return Visitor::visit(expr);
     }
     void InferTypes::preVisit(ExprClone *expr) {
@@ -1191,7 +1191,7 @@ namespace das {
         } else {
             auto cloneType = expr->left->type;
             if (cloneType->isHandle()) {
-                expr->type = new TypeDecl(); // we return nothing
+                setPlainType(expr->type, Type::tVoid, LineInfo()); // we return nothing
                 return Visitor::visit(expr);
             } else if (cloneType->isString() && (expr->right->type->isTemp() || multiContext)) {
                 reportAstChanged();
