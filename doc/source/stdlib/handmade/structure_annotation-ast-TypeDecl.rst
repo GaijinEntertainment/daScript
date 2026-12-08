@@ -1,11 +1,11 @@
 Any type declaration.
 Basic declaration type
+Dimension of a fixed array type (Type::tFixedArray); dimAuto when inferred, dimConst while a constant expression is pending resolution
 Structure type if baseType is Type::tStructure
 Enumeration type if baseType is Type::tEnumeration
 Handled type if baseType is Type::tHandle
 First type for compound types (like array<firstType>, table<firstType, secondType>, or the element of a fixed array)
 Second type for compound types (like table<firstType, secondType>)
-Dimension of a fixed array type (Type::tFixedArray); dimAuto when inferred, dimConst while a constant expression is pending resolution
 Dimension expression for fixed array types, when dimension is specified by expression
 Type declaration flags
 Alias name for typedefs, i.e. 'int aka MyInt' or 'MyInt'
