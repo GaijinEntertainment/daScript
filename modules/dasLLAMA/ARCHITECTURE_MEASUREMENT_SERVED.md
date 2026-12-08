@@ -4,7 +4,7 @@ Companion to `ARCHITECTURE_MEASUREMENT.md`; a section is cited by its anchor. Th
 carries the client clock around a live chat server's turns and what its figures are
 (`#served-turn-instrument`), the third-party servers it reads under the same clock
 (`#served-third-party`), and the model bench, which reads a model's own rates through a server
-(`#model-bench`, `#model-bench-runner`). The benchmark rig, the tune gate and the instrumentation rails stay in
+(`#model-bench`, `#model-bench-runner`), and the load bench, a server's throughput under a standing load of agents (`#load-bench`). The benchmark rig, the tune gate and the instrumentation rails stay in
 `ARCHITECTURE_MEASUREMENT.md`.
 
 ### The served-turn instrument {#served-turn-instrument}
@@ -288,3 +288,13 @@ page is the wave's reply tokens over the wave's wall, from the send to the last 
 a server for answering one stream sooner. A streams prompt row's rate is the bench's own. The flags
 and the refused cells
 close the page. `--report` writes the pages of a folder and starts nothing.
+
+### The load bench {#load-bench}
+
+`harness/load_bench.das` reads how much a chat server gets through under a standing load: `--agents` conversations
+at once for `--minutes`, each a coding agent's script of tool steps the bench answers itself (`read_file`, `terminal`,
+`write_file`), its kind by the shares and its lengths log-uniform, drawn from the agent's seed. Its answer is totals, not times:
+`pp-total`, the prompt tokens the server prefilled (a turn's prompt less what its usage chunk reports cached),
+`tg-total`, the reply tokens, and the turns that ended inside the window (`totals_of`); a turn in flight at the window's
+end counts in part, by time from its first reply text, and a reply that began past the window not at all (`reply_share`).
+Every request is greedy and the counts are the server's own, so two servers of one model are asked for the same work.

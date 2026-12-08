@@ -5038,6 +5038,13 @@ an unfair wave, the shipped config), `test_model_bench_runner` (the command line
 folder's run files), `test_model_bench_runner_card` (a model run end to end against the fake as a child on port 18171:
 one card and the page beside it) and
 `test_model_bench_runner_failures` (the runs a model fails). The runner's fake child pauses 20 ms a word.
+`test_load_bench_draws` and `test_load_bench_rules`: the load bench's rules (`../harness/load_bench.das`) - a drawn length inside its range and
+log-uniform (a uniform draw the control), a step's kind by the shares; the window's totals (a turn in flight counted
+by the share of its reply inside the window, a reply with no text mark whole or not at all, a prompt less its cached
+tokens, a failed turn apart, every count) and the settings' refusals. `test_load_bench_against_a_fake_server`: a whole
+load run against the fake chat server - exit 0, the run file's totals, one raw line a turn, every turn off script
+where the server calls no tool - and the runs refused: a failed turn (no run file), failed calibration turns, settings
+that cannot run.
 `test_prompt_files_id_list`:
 `../harness/_prompt_files.das`'s `id_list` keeping a comma list's numbers in order (an empty part and a word dropped, every
 number kept unbounded - the control), dropping numbers below `lo` and past `hi` with both bounds kept, and an absent file's
