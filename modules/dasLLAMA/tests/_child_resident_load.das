@@ -17,8 +17,8 @@ require daslib/strings_convert
 // none) under the knobs the cell passes in its environment, then the driver's state on one line; with `lane` the load goes
 // through the image rail - the home's lane mapped, else minted off the gguf and mapped - and with `step` it also prefills a
 // short prompt and decodes one token through the armed driver, for a knob whose path runs past the load. Ahead of the load
-// it prints the plan room the tier reads (`RESIDENT_ROOM pin_mb=`, 0 with none pinned), and after a step the two picks
-// decoded (`RESIDENT_TEXT`).
+// it prints the plan room the tier reads (`RESIDENT_ROOM pin_mb=`, 0 with none pinned) and whether the asked home's device
+// armed at the process's start (`RESIDENT_HOME armed=`), and after a step the two picks decoded (`RESIDENT_TEXT`).
 
 let private STEP_PROMPT = 8l
 
@@ -48,6 +48,7 @@ def child_resident_load(args : array<string>) {
     }
     set_gpu_ctx_strict(ctx > 0l)
     print("RESIDENT_ROOM pin_mb={gpu_want_vram_mb()}\n")
+    print("RESIDENT_HOME armed={moe_gpu_tier_installed()}\n")
     with_dasllama_jobque_() {
         var m <- lane ? load_model_cached(path, QuantMode.q8) : load_model_(path, QuantMode.q8)
         print("RESIDENT_LOAD active={moe_gpu_resident_active()} host_layers={gpu_resident_host_layers()}\n")
