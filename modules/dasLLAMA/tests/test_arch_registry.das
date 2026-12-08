@@ -32,19 +32,20 @@ def test_arch_registry_populated(t : T?) {
     }
 }
 
-[test(description = "Resolving qwen3vl and qwen3vlmoe sets mrope_interleaved (the IMROPE walk) while qwen2vl keeps the contiguous MROPE walk")]
+[test(description = "Every registered arch is ruled on how an image row reads the rope sections: qwen3vl, qwen3vlmoe, qwen35, qwen35moe, qwen3next and qwen4exp resolve to mrope_interleaved (the IMROPE walk), every other arch to the contiguous MROPE walk, and an arch in neither list fails")]
 def test_mrope_walk_flags(t : T?) {
-    t |> run("the qwen3vl family ropes interleaved, qwen2vl contiguous - the flag decides the builder") @(t : T?) {
-        for (name in ["qwen3vl", "qwen3vlmoe"]) {
+    t |> run("each arch's image rows walk the rope sections as its reference decoder's do - the flag decides the builder") @(t : T?) {
+        let interleaved <- { "qwen3vl", "qwen3vlmoe", "qwen35", "qwen35moe", "qwen3next", "qwen4exp" }
+        let contiguous <- { "llama", "mistral3", "qwen2", "qwen2vl", "qwen3", "phi3", "gemma2", "gemma3", "gemma4", "qwen2moe", "qwen3moe", "glm4moe", "gpt-oss" }
+        for (name in arch_names()) {
+            let ruled = key_exists(interleaved, name) || key_exists(contiguous, name)
+            t |> success(ruled, "arch '{name}' has no rope-walk ruling: list it with the walk the reference build gives the arch's image rows (its interleaved multi-section rope type walks interleaved, every other type contiguous) and set Config.mrope_interleaved in its configure to match")
+            continue if (!ruled)
             var m = Model()
             resolve_arch(m, name)
-            t |> success(m.config.mrope_interleaved, "'{name}' sets mrope_interleaved (the IMROPE walk)")
+            t |> equal(m.config.mrope_interleaved, key_exists(interleaved, name), "'{name}' resolves to its ruled walk")
             delete m
         }
-        var m2 = Model()
-        resolve_arch(m2, "qwen2vl")
-        t |> success(!m2.config.mrope_interleaved, "'qwen2vl' keeps the contiguous MROPE walk")
-        delete m2
     }
 }
 

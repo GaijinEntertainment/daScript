@@ -80,9 +80,14 @@ measured on. This file's part of the pinned set, one entry a bullet, each with w
   float A operand (the activation input) to `tmm2d_q8u_f32` in a kernel that lacks `[metal_kernel(float_a_ok=true)]`,
   the error naming the FLOAT A operand, and the same kernel compiling under that annotation.
 - `test_rope.das` must hold `../dasllama/dasllama_rope.das`'s table builders (`build_rope_tabs` and its packed, rows,
-  imrope, mrope and vision forms) against their per-element references and against each other bit for bit,
-  `mrope_span_positions`' map and its refusal of a grid that does not match the span, `rope_factor_tensor`'s pick, and
-  `../dasllama/dasllama_math.das`'s `rope`, at the bar each cell sets.
+  imrope, mrope and vision forms) against their per-element references and against each other bit for bit, the
+  imrope form at sections 11/11/10 over 64 rotary dims on the slices the reference build gives that row (h on
+  half-dims 1, 4 .. 31, w on 2, 5 .. 29, t on the rest) and the mrope table of the same row not reading those axes,
+  `mrope_span_positions`' map and its refusal of a grid that does not match the span, `rope_factor_tensor`'s pick,
+  and `../dasllama/dasllama_math.das`'s `rope`, at the bar each cell sets.
+- `test_arch_registry.das`'s `test_mrope_walk_flags` cell must hold every registered arch to the walk the reference
+  build gives the arch's image rows over the rope sections - interleaved on each arch of the cell's interleaved list,
+  contiguous on each arch of its contiguous list - and fail a registered arch on neither list.
 - `test_rope_apply.das` must hold `../dasllama/dasllama_math.das`'s rope application (`rope_scaled_*`, `rope_apply`)
   and `yarn_rope_freqs` against their fp64 references, each tabled form against its un-tabled twin, and
   `build_rope_tabs` over 120000 rows and over none, at the bar each cell sets.

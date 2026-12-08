@@ -6617,7 +6617,8 @@ builds the hyper-connection residual and the n-gram rows over the body's row ids
 dropped the logits differ; rows with no ids prefill as that token's own prefill; `ple_embd_token`'s three
 arms (the file's image token, the EOS, 0); and the body with its media rows a 3x2 grid prefills on the
 recurrent layers, its splice within `HC_SPLICE_REL` of the fused form (the carrier's random experts flip
-near-ties when the batching changes) and a 2x3 grid apart.
+near-ties when the batching changes) and a 2x3 grid apart; the file's arch ropes the grid's rows on the
+interleaved walk, the contiguous walk apart.
 `test_cpu_prefill_tripwire.das` - the CPU-prefill guard: an undeclared prefill trips - span,
 causal, MROPE-quantum, and DEEPSTACK-quantum alike (the metal rail serves all four, so a
 CPU-served one is a silent fallback);

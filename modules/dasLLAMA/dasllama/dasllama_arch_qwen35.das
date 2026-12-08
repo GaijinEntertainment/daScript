@@ -27,6 +27,7 @@ def private configure_qwen35(var c : Config) {
     c.partial_rope = true
     c.hybrid_deltanet = true
     c.post_attn_is_ffn_norm = true
+    c.mrope_interleaved = true
 }
 
 // qwen35moe (Qwen3.6-35B-A3B, Qwen3.5-397B): hybrid attention + routed-experts FFN, softmax top-k

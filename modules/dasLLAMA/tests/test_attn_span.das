@@ -629,12 +629,18 @@ def private test_embd_prefill_hc(tt : T?; var tr : Model) {
         let lg_tall <- hc_body_logits(tr, toks, keep_row_ids = true, grid = int2(2, 3))
         log_logits_pair(tr, "embd_prefill_hc 3x2-vs-2x3", lg_grid, lg_tall, arr_maxdiff(lg_grid, lg_tall))
         check_exceeds(tt, "control: a 3x2 grid against a 2x3 one", lg_grid, lg_tall, MOVED)
+        tt |> success(c.mrope_interleaved, "the carrier's arch ropes a grid's rows on the interleaved walk")
+        tr.config.mrope_interleaved = false
+        let lg_contiguous <- hc_body_logits(tr, toks, keep_row_ids = true, grid = int2(3, 2))
+        tr.config.mrope_interleaved = c.mrope_interleaved
+        log_logits_pair(tr, "embd_prefill_hc interleaved-vs-contiguous", lg_grid, lg_contiguous, arr_maxdiff(lg_grid, lg_contiguous))
+        check_exceeds(tt, "control: the grid's rows on the contiguous walk", lg_grid, lg_contiguous, MOVED)
     }
     delete toks
 }
 
 // Lynxpda's micro-qwen4exp trunk, one block.
-[test(description = "On micro-qwen4exp's trunk on the CPU an embedding body - head tokens, media rows that are the embeddings of the model's embedding-row token, tail tokens - prefills to the token prefill's logits bit for bit, the hyper-connection residual and the n-gram side input built by the pre-stack step over the body's row ids; with the ids dropped the logits differ. Rows with no ids prefill as the embedding-row token's own prefill bit for bit, that token is the file's image token, the n-gram's EOS where none is named and 0 with no n-gram. With its media rows a 3x2 grid the body prefills on the model's recurrent layers, its three-call splice within 0.45 of the peak logit of the fused form, and a 2x3 grid reads differently.")]
+[test(description = "On micro-qwen4exp's trunk on the CPU an embedding body - head tokens, media rows that are the embeddings of the model's embedding-row token, tail tokens - prefills to the token prefill's logits bit for bit, the hyper-connection residual and the n-gram side input built by the pre-stack step over the body's row ids; with the ids dropped the logits differ. Rows with no ids prefill as the embedding-row token's own prefill bit for bit, that token is the file's image token, the n-gram's EOS where none is named and 0 with no n-gram. With its media rows a 3x2 grid the body prefills on the model's recurrent layers, its three-call splice within 0.45 of the peak logit of the fused form, and a 2x3 grid reads differently. The file's arch ropes the grid's rows on the interleaved walk, and the contiguous walk reads differently.")]
 def test_embd_prefill_hc_micro(t : T?) {
     return if (!family_on(t, "qwen4exp"))
     with_cpu_home_() {

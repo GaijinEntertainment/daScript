@@ -73,8 +73,9 @@ provenance (`ARCHITECTURE_MEDIA_VISION.md#vision-charters`).
   (`attention_bidir_windows` in the tower - no mask tensor exists), every `n_wa_pattern`-th
   block attends in full, and the merger un-sorts back to group-row-major. Its decoder is the
   `qwen2vl` arch whose plain MROPE reads the rope sections as contiguous ranges
-  (`Config.mrope_interleaved` false -> `build_rope_tabs_mrope`; the qwen3vl family sets the
-  flag and keeps the interleaved walk). This tower serves the file's planes ONLY - no q8
+  (`Config.mrope_interleaved` false -> `build_rope_tabs_mrope`; the qwen3vl family, the qwen35
+  family and qwen4exp set the flag and keep the interleaved walk, as their reference decoders
+  do). This tower serves the file's planes ONLY - no q8
   lane: its residual rows carry the Qwen2-VL-lineage outlier channels that per-32-block
   activation requant cannot represent (a q8q8 lane measures 2.0 x rms vs the oracle, where a
   DELETED layer measures less - the gate cannot discriminate; the weights themselves
