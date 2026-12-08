@@ -12,6 +12,9 @@ options persistent_heap   // a dastest root frees what it deletes only on this h
 // first test resets them to that state and the last test reinstalls the home's seats over the
 // doubles, the arm double reset to false at the end. Under the runner's DASLLAMA_GPU=1 a batch-mate's
 // entry arms the tier at [init], which no reset undoes, so run.das hands this file a child of its own.
+// A GPU home's cell skips on a build without that home's module; the unarmed-home Vulkan cell also
+// skips in an elevated Windows process (`process_elevated`) where the device armed with both
+// driver-file variables naming no driver - the loader reads neither there.
 
 require dastest/testing_boost public
 require daslib/fio
@@ -904,9 +907,24 @@ def private unarmed_home_child(gpu : string; cuda : bool) : string {
     return out
 }
 
+let private HOME_ARMED = "RESIDENT_HOME armed=true"   //! the resident-load verb's line where the asked home's device armed
+
+//! whether this process runs elevated on Windows - a High or System mandatory label among `whoami /groups` - where the Vulkan
+//! loader reads no driver-file variable; false on any other platform
+def private process_elevated : bool {
+    return false if (get_platform_name() != "windows")
+    var groups : string
+    return false if (run_and_capture(["whoami", "/groups"], groups, 30.0) != 0)
+    return find(groups, "S-1-16-12288") >= 0 || find(groups, "S-1-16-16384") >= 0
+}
+
 //! the asked home's load fails naming the home and `probe` (the device probe's reason); the same load with no home asked does not
 def private unarmed_home_cell(t : T?; cuda : bool; probe : string) {
     let asked = unarmed_home_child("1", cuda)
+    if (!cuda && find(asked, HOME_ARMED) >= 0 && process_elevated()) {
+        t |> skip("the Vulkan device armed with VK_DRIVER_FILES and VK_ICD_FILENAMES naming no driver - the loader reads neither in an elevated process; run this cell from a non-elevated one")
+        return
+    }
     t |> success(find(asked, UNARMED_HOME) >= 0 && find(asked, probe) >= 0 && find(asked, "ROOT_DONE") < 0, "the asked home's load fails naming it and the probe's reason:\n{asked}")
     let plain = unarmed_home_child("", cuda)
     t |> success(find(plain, UNARMED_HOME) < 0, "the control: no home asked, no such failure:\n{plain}")
