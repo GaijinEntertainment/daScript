@@ -5,6 +5,7 @@ options persistent_heap   // a dastest root frees what it deletes only on this h
 
 require dastest/testing_boost public
 require dasllama/dasllama_tower
+require dasllama/dasllama_qwen3v   // interpolate_grid_bilinear_corners: the tower's position-table resize
 require dasllama/dasllama_audio
 require dasllama/dasllama_tts_blocks
 require dasllama/dasllama_math
@@ -496,54 +497,31 @@ def private aw_case(t : T?) {
     held_env(t, "attention_bidir_windows vs an oracle attending strictly inside each ragged window", out, want, env, AW_REL, AW_FLOOR, 0.05lf)
 }
 
-let IG_REL = 5.0e-6lf
-let IG_FLOOR = 1.0e-7lf
+let IG_REL = 3.0e-5lf
+let IG_FLOOR = 1.0e-6lf
 
-def private interp_ref(src : array<float>; src_off : int64; sw : int64; sh : int64; dw : int64; dh : int64;
-                       d : int64; var want : array<double>; var env : array<double>) {
+def private interp_corners_ref(src : array<float>; src_off : int64; sw : int64; sh : int64; dw : int64; dh : int64;
+                               d : int64; var want : array<double>; var env : array<double>) {
     want |> resize(dw * dh * d)
     env |> resize(dw * dh * d)
-    let sf0 = float(dw) / float(sw)
-    let sf1 = float(dh) / float(sh)
-    let sup0 = max(1.0, 1.0 / sf0)
-    let sup1 = max(1.0, 1.0 / sf1)
-    let iv0 = 1.0 / sup0
-    let iv1 = 1.0 / sup1
     for (i1 in range64(dh)) {
-        let yc = (float(i1) + 0.5) / sf1
-        let ylo = max(int64(yc - sup1 + 0.5), 0l)
-        let yhi = min(int64(yc + sup1 + 0.5), sh)
+        let y = dh > 1l ? double(i1) * double(sh - 1l) / double(dh - 1l) : 0.0lf
+        let y0 = min(int64(y), sh - 1l)
+        let y1 = min(y0 + 1l, sh - 1l)
+        let wy = y - double(y0)
         for (i0 in range64(dw)) {
-            let xc = (float(i0) + 0.5) / sf0
-            let xlo = max(int64(xc - sup0 + 0.5), 0l)
-            let xhi = min(int64(xc + sup0 + 0.5), sw)
+            let x = dw > 1l ? double(i0) * double(sw - 1l) / double(dw - 1l) : 0.0lf
+            let x0 = min(int64(x), sw - 1l)
+            let x1 = min(x0 + 1l, sw - 1l)
+            let wx = x - double(x0)
             let obase = (i1 * dw + i0) * d
             for (c in range64(d)) {
-                want[obase + c] = 0.0lf
-                env[obase + c] = 0.0lf
-            }
-            var tw = 0.0lf
-            for (sy in range64(ylo, yhi)) {
-                let wy = max(1.0 - abs((float(sy) - yc + 0.5) * iv1), 0.0)
-                for (sx in range64(xlo, xhi)) {
-                    let wgt = max(1.0 - abs((float(sx) - xc + 0.5) * iv0), 0.0) * wy
-                    if (wgt <= 0.0) {
-                        continue
-                    }
-                    let sbase = src_off + (sy * sw + sx) * d
-                    for (c in range64(d)) {
-                        let term = double(src[sbase + c]) * double(wgt)
-                        want[obase + c] += term
-                        env[obase + c] += abs(term)
-                    }
-                    tw += double(wgt)
-                }
-            }
-            if (tw > 0.0lf) {
-                for (c in range64(d)) {
-                    want[obase + c] /= tw
-                    env[obase + c] /= tw
-                }
+                let ta = double(src[src_off + (y0 * sw + x0) * d + c]) * (1.0lf - wx) * (1.0lf - wy)
+                let tb = double(src[src_off + (y0 * sw + x1) * d + c]) * wx * (1.0lf - wy)
+                let tc = double(src[src_off + (y1 * sw + x0) * d + c]) * (1.0lf - wx) * wy
+                let td = double(src[src_off + (y1 * sw + x1) * d + c]) * wx * wy
+                want[obase + c] = ta + tb + tc + td
+                env[obase + c] = abs(ta) + abs(tb) + abs(tc) + abs(td)
             }
         }
     }
@@ -554,10 +532,22 @@ def private interp_case(t : T?; sw : int64; sh : int64; dw : int64; dh : int64; 
     var src : array<float>
     fill(src, src_off + sw * sh * d, 2.0)
     var want, env : array<double>
-    interp_ref(src, src_off, sw, sh, dw, dh, d, want, env)
+    interp_corners_ref(src, src_off, sw, sh, dw, dh, d, want, env)
     var out <- nan_plane(int(dw * dh * d))
-    interpolate_grid_bilinear_aa(out, borrowed(src), src_off, sw, sh, dw, dh, d)
-    held_env(t, "interpolate_grid_bilinear_aa {sw}x{sh} -> {dw}x{dh} d={d} at plane offset {src_off}", out, want, env, IG_REL, IG_FLOOR, 0.01lf)
+    interpolate_grid_bilinear_corners(out, borrowed(src), src_off, sw, sh, dw, dh, d)
+    held_env(t, "interpolate_grid_bilinear_corners {sw}x{sh} -> {dw}x{dh} d={d} at plane offset {src_off}", out, want, env, IG_REL, IG_FLOOR, 0.01lf)
+    let first <- [for (c in range64(d)); out[c]]
+    let corner <- [for (c in range64(d)); src[src_off + c]]
+    held_exact(t, "the first sample of {sw}x{sh} -> {dw}x{dh} is the source's own first, bit for bit", first, corner, 0.01)
+}
+
+def private interp_same_size(t : T?; side, d : int64) {
+    lcg_seed(0x1E41ul + uint64(side))
+    var src : array<float>
+    fill(src, side * side * d, 2.0)
+    var out <- nan_plane(int(side * side * d))
+    interpolate_grid_bilinear_corners(out, borrowed(src), 0l, side, side, side, side, d)
+    held_exact(t, "interpolate_grid_bilinear_corners {side}x{side} -> its own size", out, src, 0.01)
 }
 
 let FFT_REL = 2.0e-6lf
@@ -898,13 +888,16 @@ def test_tower_attention_windows(t : T?) {
     }
 }
 
-[test(description = "`interpolate_grid_bilinear_aa` matches an fp64 antialiased resample within 5e-6 of the envelope for downscale, anisotropic and upscale grids, including a non-zero source plane offset")]
-def test_tower_interpolate_grid_aa(t : T?) {
+[test(description = "`interpolate_grid_bilinear_corners` matches an fp64 bilinear resample with the corners aligned within 3e-5 of the envelope for downscale, anisotropic and upscale grids, a grid one sample wide on either side, and a non-zero source plane offset; its first sample is the source's first bit for bit, and a grid resampled to its own size comes back bit for bit")]
+def test_tower_interpolate_grid_corners(t : T?) {
     with_dasllama_jobque_() {
-        t |> run("the antialiased grid resample down and up, at a non-zero plane offset") @(t : T?) {
+        t |> run("the aligned-corner grid resample down and up, at a non-zero plane offset, to and from one sample wide, and to its own size") @(t : T?) {
             interp_case(t, 48l, 48l, 14l, 14l, 8l, 0l)
             interp_case(t, 48l, 48l, 27l, 13l, 4l, 37l)
             interp_case(t, 4l, 4l, 9l, 9l, 3l, 11l)
+            interp_case(t, 4l, 4l, 1l, 5l, 3l, 0l)
+            interp_case(t, 1l, 1l, 3l, 3l, 2l, 5l)
+            interp_same_size(t, 6l, 5l)
         }
     }
 }

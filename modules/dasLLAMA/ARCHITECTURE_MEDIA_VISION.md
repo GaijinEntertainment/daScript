@@ -45,7 +45,8 @@ provenance (`ARCHITECTURE_MEDIA_VISION.md#vision-charters`).
   = (W_0+W_1)*img) and the pre-LN forward - fused-qkv biased GEMMs, vision-mrope (h/w ladder
   tables from `build_rope_tabs_vision`, full-head NEOX apply), scaled bidirectional
   attention, GELU-tanh - after a spatial-merge REORDER of the patch stream with the 48x48
-  learned position table resized to the grid by an antialiased bilinear resample; then post-LN and
+  learned position table resized to the grid by a bilinear resample with its corners aligned
+  (`interpolate_grid_bilinear_corners`); then post-LN and
   the 2x2 merger MLP (the x4 reshape is free - merge partners are already adjacent). Dense
   carriers add DEEPSTACK taps (collected from the TENSOR list, never the metadata flags):
   after each tap block a LayerNorm->fc1->GELU->fc2 merger over the x4-merged rows emits one more
