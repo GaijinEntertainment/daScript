@@ -13,6 +13,9 @@ import json
 import sys
 
 CLANG = "-DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++"
+# Hosted x86 runners come on several CPU models, and a JIT DLL built for one never serves another:
+# one class every one of them runs keeps the slot's DLLs usable on the next runner
+JIT_X86_CLASS = " -DDAS_TEST_JIT_CPU_CLASS=x86-avx2"
 LINUX_ARM_EXTRA = CLANG + " -DDAS_GLFW_DISABLED=ON -DDAS_HV_DISABLED=OFF -DDAS_SQLITE_DISABLED=OFF"
 WINDOWS_EXTRA = ("-DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache"
                  " -DCMAKE_TOOLCHAIN_FILE=$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake")
@@ -43,7 +46,7 @@ def build_cells(nightly):
     cmake = dict(build_system="cmake", cmake_generator="Ninja")
     cells = []
     cells += _cells("linux", 64, ["Debug", "Release"], release_target="linux", release_arch="x86_64",
-                    runner="ubuntu-latest", archive_ext="tar.gz", cmake_extra=CLANG, **cmake)
+                    runner="ubuntu-latest", archive_ext="tar.gz", cmake_extra=CLANG + JIT_X86_CLASS, **cmake)
     cells += _cells("linux_arm", 64, ["Debug", "Release"], release_target="linux", release_arch="arm64",
                     runner="ubuntu-24.04-arm", archive_ext="tar.gz", cmake_extra=LINUX_ARM_EXTRA, **cmake)
     cells += _cells("darwin15", "arm64", ["Debug", "Release"], release_target="darwin15", release_arch="arm64",
@@ -71,14 +74,14 @@ def build_cells(nightly):
             for phase in SANITIZER_PHASES:
                 cells.append(dict(target="linux", architecture=64, cmake_preset="Release", sanitizers=san,
                                   runner="ubuntu-latest", build_name="linux_" + san, nightly_only="ON",
-                                  fast_math="OFF", phase=phase, cmake_extra=CLANG + SLOW_SWEEP_BUDGETS, **cmake))
+                                  fast_math="OFF", phase=phase, cmake_extra=CLANG + JIT_X86_CLASS + SLOW_SWEEP_BUDGETS, **cmake))
         # the tree built -ffast-math, the way an embedder that passes it does (dagor is one). It
         # runs the per-PR lane only (build_matrix.yml skips its Nightly Tests step): the cell is a
         # second full build of the tree, and the full AOT suite on top would double the job
         cells.append(dict(target="linux", architecture=64, cmake_preset="Release", sanitizers="none",
                           fast_math="ON", runner="ubuntu-latest", build_name="linux_fastmath",
                           nightly_only="ON", phase="all",
-                          cmake_extra="-DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++", **cmake))
+                          cmake_extra="-DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++" + JIT_X86_CLASS, **cmake))
         cells = [c for c in cells if c["cmake_preset"] == "Release" or c.get("nightly_only")]
     return cells
 

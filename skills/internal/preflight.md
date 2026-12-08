@@ -146,6 +146,12 @@ at 50000M (section `Self-hosted runners`). Which sweeps
 sweep targets live under `if(NOT DAS_LLVM_DISABLED)`) or on Debug; no interpreter sweep under a
 sanitizer.
 
+**The JIT sweeps of the linux x86_64 cells build for the `x86-avx2` class, not for the runner's own
+CPU** (`-DDAS_TEST_JIT_CPU_CLASS=x86-avx2`, set in `ci/ci_matrix.py`). Hosted runners come on several
+CPU models, and a DLL built for one model never serves another, so without it the slot's DLLs are
+rebuilt on most runs. To mirror a JIT failure of these cells, configure with the same option. JIT code
+for the host's own CPU is still swept by the nightly's `build_windows_release_llvm_nightly`.
+
 **A cell that runs the `Test` step deletes the JIT artifacts it did not use, after a green run.**
 The job sets `DAS_JIT_MANIFEST`, every JIT run of the job records the cached DLLs it loads or
 writes there, and the `Sweep the JIT cache` step runs `jit_cache_sweep` (`jit.exe --sweep`),
