@@ -90,7 +90,7 @@ static string moduleCacheFile = ""; // -module-cache <path>: both - read when pr
 static bool moduleCacheExplicit = false; // -module-cache given
 static bool noModuleCache = false;  // -no-module-cache: off, over -module-cache and the default alike
 static bool noOptimization = false; // -no-optimization: `options optimize = false` for the whole program
-static string hostBinary = "";      // argv[0]
+static string hostBinary = "";
 static string hostOptions = "";     // argv up to "--": the compile's own options key the default cache
 
 static bool noDynamicModules = false;
@@ -994,9 +994,7 @@ int das::daslang_main ( int argc, char * argv[], const DaslangMainOptions & opti
         return -1;
     }
     setCommandLineArguments(argc,argv);
-    hostBinary = options.requireStaticModules ? getExecutableFileName() : getModuleFileNameOf((const void *) &das::daslang_main);
-    if ( hostBinary.empty() ) hostBinary = getExecutableFileName();
-    if ( hostBinary.empty() ) hostBinary = argv[0];
+    hostBinary = getHostBinaryFileName(options.requireStaticModules ? (const void *) options.requireStaticModules : (const void *) &das::daslang_main);
     for ( int i=1; i < argc && strcmp(argv[i],"--")!=0; ++i ) {
         if ( int skip = das_dep_flag_argc(argv[i]) ) { i += skip - 1; continue; }
         hostOptions += argv[i];

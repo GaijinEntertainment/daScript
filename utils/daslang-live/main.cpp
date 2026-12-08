@@ -52,7 +52,7 @@ static string projectFile;
 static string project_root;
 static string moduleCacheFile;  // -module-cache <path>: AST module cache, read+refreshed per (re)compile
 static bool noModuleCache = false;  // -no-module-cache: off, over -module-cache and the default alike
-static string hostBinary;           // argv[0]
+static string hostBinary;
 static string hostOptions;          // argv up to "--": the compile's own options key the default cache
 static vector<string> load_modules;
 static bool version2syntax = true;
@@ -901,11 +901,7 @@ static int daslang_live_main ( int argc, char * argv[] ) {
     bool dumpLeaks = true;
 
     // Parse args
-#ifdef DAS_MAIN_LIBRARY
-    hostBinary = getModuleFileNameOf((const void *) &daslang_live_main);
-#endif
-    if ( hostBinary.empty() ) hostBinary = getExecutableFileName();
-    if ( hostBinary.empty() ) hostBinary = argv[0];
+    hostBinary = getHostBinaryFileName((const void *) &daslang_live_main);
     for (int i = 1; i < argc && strcmp(argv[i], "--") != 0; i++) {
         hostOptions += argv[i];
         hostOptions += '\n';

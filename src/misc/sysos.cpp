@@ -703,11 +703,18 @@ namespace das {
     string getModuleFileNameOf ( const void * address ) {
 #if !defined(DAS_NO_FILEIO) && !defined(_EMSCRIPTEN_VER) && (defined(__linux__) || defined(__APPLE__) || defined(__HAIKU__))
         Dl_info info;
-        if ( dladdr(address, &info) && info.dli_fname ) return info.dli_fname;
+        if ( !dladdr(address, &info) || !info.dli_fname ) return "";
+        if ( info.dli_fname[0] != '/' ) return getExecutableFileName();
+        return info.dli_fname;
 #endif
         return "";
     }
 #endif
+
+    string getHostBinaryFileName ( const void * entry ) {
+        string binary = getModuleFileNameOf(entry);
+        return binary.empty() ? getExecutableFileName() : binary;
+    }
 
     string getRuntimeLibraryFileName ( void ) {
         static const char insideRuntime = 0;
