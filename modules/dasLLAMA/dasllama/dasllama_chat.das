@@ -1177,7 +1177,7 @@ def render_assistant_(m : Model; var c : ChatSession; text : string; var out : a
     }
     note_opening(c, render_prompt(m, c, out, true, false).opening)
     render_think_replay(m, c, reasoning, out)
-    out |> push_from(encode_(m, replay_content_(c, text), false, false))
+    out |> push_from(encode_(m, chat_replay_content(c, text), false, false))
     consume_pending_(c)
     render_parts(m, c.close_parts, "", out)
     c.history |> push(Message(role = Role.assistant, content = text))
@@ -1209,7 +1209,7 @@ def private note_opening(var c : ChatSession; opening : int64) {
 }
 
 //! A replayed assistant turn's content as its template writes it: without its edge whitespace on a form that trims it
-def replay_content_(c : ChatSession; text : string) : string => c.tmpl.trim_replay ? strip(text) : text
+def chat_replay_content(c : ChatSession; text : string) : string => c.tmpl.trim_replay ? strip(text) : text
 
 // The think block a replayed assistant turn carries under preserve_thinking: the template's empty-block form with the
 // turn's reasoning between its markers - inside the text the form keeps there (ChatML's "\n\n" splits around it), bare
@@ -1404,7 +1404,7 @@ def render_assistant_calls_(m : Model; var c : ChatSession; text : string; calls
     }
     note_opening(c, render_prompt(m, c, out, true, false).opening)
     render_think_replay(m, c, reasoning, out)
-    let body = replay_content_(c, text)
+    let body = chat_replay_content(c, text)
     c.last_call_names |> clear()
     c.last_call_names |> reserve(length(calls))
     var tcs : array<ToolCall>
@@ -1493,7 +1493,7 @@ def add_assistant_(m : Model; var c : ChatSession; text : string) {
     var pre : array<int64>
     render_prompt(m, c, pre)   // user turn + the assistant-open generation prompt
     eval_(m, c.session, pre)
-    let body <- encode_(m, replay_content_(c, text), false, false)
+    let body <- encode_(m, chat_replay_content(c, text), false, false)
     eval_(m, c.session, body)
     consume_pending_(c)
     var inscope close : array<int64>
