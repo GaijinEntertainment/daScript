@@ -1402,6 +1402,11 @@ def private smollm2_scheduler_cells(t : T?; var m : Model) {
         test_scheduler_idle_quantum(t, m)
         test_scheduler_finishing_tick(t, m)
         test_scheduler_decode_events_precede_chunk(t, m)
+        test_scheduler_prefill_first(t, m)
+        test_scheduler_prefill_first_held(t, m)
+        test_scheduler_prefill_decode_steps(t, m)
+        test_scheduler_prefill_decode_steps_restart(t, m)
+        test_scheduler_prefill_first_span(t, m)
         test_scheduler_admission_beside_prefill(t, m)
         test_eval_segments_one_token_chunk(t, m)
         test_scheduler_batching(t, m)
@@ -1422,6 +1427,7 @@ def private smollm2_scheduler_cells(t : T?; var m : Model) {
 //! cells; the portable-pinned form's fused attention chain, deep-context witnesses and q8_0 K/V decode; on the q8 form the tied
 //! rows, the scheduler's, batched decode's, the K/V cache's and fused decode's cells, the render seam, and the mrope cell last
 //! (it stamps and restores the model's rope config)
+[cold_path]
 def private smollm2_rows(t : T?; var r : SmolRows; var m : Model; form : ModelForm) {
     return if (!form.alone)
     if (form.backend == "portable") {

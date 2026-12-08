@@ -35,8 +35,8 @@ require ../../modules/dasLLAMA/performance/box_ident.das   // probe_cpu_brand / 
 // facade verbs — no engine internals — which is the acceptance test for the API: if a full OpenAI
 // surface builds without reaching into the engine, the facade is complete.
 // Chat and completion requests batch continuously: handlers parse + render + register and return;
-// run_server's loop drives dasllama_scheduler (one eval_batch decode step over every live stream + one
-// bounded prefill chunk per tick) and routes SchedEvents back to each request's writer. Streaming
+// run_server's loop drives dasllama_scheduler (a tick is one bounded prefill chunk, or one eval_batch
+// decode step over every live stream) and routes SchedEvents back to each request's writer. Streaming
 // and buffered responses both ride the deferred writer ops, so N streams generate concurrently.
 // ASR uploads are queued to long-lived new_thread workers, each with its own model/session/context;
 // the small buffered holdouts (/v1/models, /v1/embeddings, /shutdown, /v1/stats) still complete
@@ -4870,7 +4870,7 @@ let private CONFIG_KEY_KINDS <- {
     "gpu" => "s", "gpu_stream" => "i", "gpu_vram_mb" => "i", "asr" => "s", "mmproj" => "s", "asr_workers" => "i",
     "tts" => "s", "tts_lane" => "s", "tts_voices_dir" => "s", "translate" => "s",
     "ctx" => "i", "max_tokens" => "i", "streams" => "i", "threads" => "i", "team_dispatch" => "s",
-    "affinity" => "i", "chunk" => "i", "chunk_idle" => "i", "page_rows" => "i", "prefix" => "i", "prefix_states" => "i", "prefix_state_mb" => "i", "flat" => "b",
+    "affinity" => "i", "chunk" => "i", "chunk_idle" => "i", "prefill_decode_steps" => "i", "page_rows" => "i", "prefix" => "i", "prefix_states" => "i", "prefix_state_mb" => "i", "flat" => "b",
     "mtp" => "b", "mtp_calls_only" => "b", "mtp_accept" => "s", "draft_confidence" => "f", "mtp_depth" => "i", "rope_scaling" => "s", "rope_scale" => "f", "yarn_orig_ctx" => "i", "ngram_table" => "s",
     "lcpp_bin" => "s", "models_dir" => "s", "image_mmproj" => "s", "audio_mmproj" => "s", "drafter" => "s", "models" => "a",
     "exchange_url" => "s", "exchange_accept" => "s", "exchange_submit" => "s", "host" => "s"
@@ -8190,8 +8190,9 @@ def private stop_speech_thread {
 //! externally-driven update calls; ``shutdown_server`` destroys it after every worker and owned
 //! queue object has stopped. Call after ``set_model``.
 //! ``max_streams`` concurrent generation streams, ``max_queue`` waiting requests (503 beyond),
-//! ``chunk_tokens`` the prefill quantum while a stream decodes (decode stalls at most this many
-//! tokens per tick) and ``idle_chunk_tokens`` its floor while none does; a ``chunk_tokens`` of 0 and
+//! ``chunk_tokens`` the prefill quantum while a stream decodes between two prefill calls (the
+//! alternating order; decode stalls at most this many tokens a call) and ``idle_chunk_tokens`` its
+//! floor where none does; a ``chunk_tokens`` of 0 and
 //! an ``idle_chunk_tokens`` of -1 take the serving backend's defaults (``chunk_defaults``).
 //! ``page_rows`` > 0 (the default) serves PAGED: KV memory tracks actual context and a prefix
 //! cache reuses completed streams' pages, so repeated prompts (system prompts, multi-turn chats)
@@ -8230,23 +8231,23 @@ struct private SchedDefaults {
 
 var private g_sched_defaults = SchedDefaults()
 
-var private g_slot_prewarm = true      //!< a Metal-served slot prewarms a window at its load (`--prewarm`)
-var private g_slot_turn_close = TURN_CLOSE_BY_KIND   //!< a slot's turn close: by its kind, or 0 / 1 where the config names it (`--turn-close`)
-var private g_slot_kv_fixed = true     //!< a slot states its context, sizing the device K/V once (`--kv-fixed`)
-var private g_slot_mtp_calls_only = false   //!< a speculating slot runs a stream's rounds only inside a tool call (`--mtp-calls-only`)
-
-//! The slot policies the config names, set ahead of `init_server`: the load-time prewarm, the finished turn's close,
-//! the device K/V sized once at the served context and the speculative rounds kept to tool calls.
-def set_slot_policies(prewarm : bool; turn_close : int; kv_fixed : bool; mtp_calls_only : bool = false) {
-    g_slot_prewarm = prewarm
-    g_slot_turn_close = turn_close
-    g_slot_kv_fixed = kv_fixed
-    g_slot_mtp_calls_only = mtp_calls_only
+//! The slot policies the config names.
+struct SlotPolicies {
+    prewarm : bool = true                    //!< a Metal-served slot prewarms a window at its load (`--prewarm`)
+    turn_close : int = TURN_CLOSE_BY_KIND    //!< a slot's turn close: by its kind, or 0 / 1 where the config names it (`--turn-close`)
+    kv_fixed : bool = true                   //!< a slot states its context, sizing the device K/V once (`--kv-fixed`)
+    mtp_calls_only : bool                    //!< a speculating slot runs a stream's rounds only inside a tool call (`--mtp-calls-only`)
+    prefill_decode_steps : int               //!< decode steps a slot runs between two prefill calls while a stream is on its prompt; 0 is prefill first (`--prefill-decode-steps`)
 }
 
-//! The slot policies in force: (prewarm, turn_close, kv_fixed, mtp_calls_only).
-def slot_policies() : tuple<prewarm : bool; turn_close : int; kv_fixed : bool; mtp_calls_only : bool>
-    => (prewarm = g_slot_prewarm, turn_close = g_slot_turn_close, kv_fixed = g_slot_kv_fixed, mtp_calls_only = g_slot_mtp_calls_only)
+var private g_slot = SlotPolicies()
+
+//! Set the slot policies, ahead of `init_server`.
+def set_slot_policies(policies : SlotPolicies) {
+    g_slot = policies
+}
+
+def slot_policies() : SlotPolicies => g_slot
 
 //! Whether an unset `mtp` arms a slot: one stream whose decode runs on a GPU - the Metal flavor, or the whole-model driver on a Vulkan device (`backend_effective` "gpu:resident"), its routed experts on the card or summed on the host alike (the round wins at the NextN depth on both) - and whose catalog row lists the platform. On the CPU and on a slot the device serves in part, the verify round costs more than the accepted drafts return. Non-private: test_openai_server_mtp.das gates it.
 def mtp_auto_arms(streams : int64; on_metal : bool; backend_effective : string; platforms : string = "") : bool
@@ -8364,10 +8365,13 @@ def private init_one_scheduler(var s : ModelSlot) {
         to_log(LOG_INFO, "dasllama-server: {s.name}: a recurrent model's checkpoints: up to {states} within {g_sched_defaults.prefix_state_bytes / 1048576l} MB\n")
     }
     s.sched <- create_scheduler(s.model, s_streams, g_sched_defaults.max_queue, s_chunk, s_pages, pfx, s_kv, spec, s_idle,
-                                states, g_sched_defaults.prefix_state_bytes, false,   //! the slot refusal names an unserved shape (`slot_card_refusal`)
-                                g_slot_kv_fixed, g_slot_turn_close, g_slot_mtp_calls_only)   //! the slot's context is the one it serves: the device K/V is sized once at it
+                                states, g_sched_defaults.prefix_state_bytes,
+                                [regions_checked = false,   //! the slot refusal names an unserved shape (`slot_card_refusal`)
+                                kv_fixed = g_slot.kv_fixed,   //! the slot's context is the one it serves: the device K/V is sized once at it
+                                turn_close = g_slot.turn_close, mtp_calls_only = g_slot.mtp_calls_only,
+                                prefill_decode_steps = int64(g_slot.prefill_decode_steps)])
     slot_default_chunk(s)
-    if (g_slot_prewarm) {
+    if (g_slot.prewarm) {
         slot_prewarm(s)
     }
 }

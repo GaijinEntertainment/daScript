@@ -253,7 +253,7 @@ def private batched_row_nextn_plain(t : T?; tr : Model) {   // nolint:LINT012,LI
             var req <- PendingReq(id = i + 1l, prompt <- bench_prompt(32l, i + 1l), max_new = 32l)
             verify(submit(tr, sch, req), "the queue holds the two streams")
         }
-        for (_i in range64(10l)) {   // two prefill quanta, then batched decode steps
+        for (_i in range64(10l)) {   // the prefill quanta, the tick that starts both streams, then batched decode steps
             scheduler_step(tr, sch, events)
             delete events
         }

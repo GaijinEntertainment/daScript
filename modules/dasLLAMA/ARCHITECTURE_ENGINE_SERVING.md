@@ -25,11 +25,9 @@ anchor.
   batched step only when every stream's rows rode it; in device mode every seat of the round - the
   draft, its verify, a rejected round's rollback, the continuation's seam row - runs on the device
   over the stream's region, so the server homes a speculating slot's streams there only where the
-  armed driver serves them all, `gpu_resident_mtp_device_home`), then - unless a stream is still on its prompt
-  and the decode phase emitted an event, a token or a finish, which ends the tick there (the caller
-  drains the event to the wire, and the chunk the tick owes runs first on the next tick, which
-  decodes nothing: a token a stream produced never waits out another stream's prefill window) - ONE
-  prefill call over every prefilling stream's next text chunk (`prefill_tick`: the segments of one
+  armed driver serves them all, `gpu_resident_mtp_device_home`), and ONE
+  prefill call over every prefilling stream's next text chunk, the two in the order `#prefill-first`
+  states (`prefill_tick`: the segments of one
   window through `eval_segments`, FCFS inside the quantum - the first stream's chunk whole, the next
   streams' rows while the quantum leaves room - so two prompts' tails cost about one window where
   the GPU serves segments (`ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-segments`) and run one after
@@ -38,9 +36,9 @@ anchor.
   declines (`gpu_device_prefill_segments`: a per-layer-embedding model whose side rows the device does
   not gather, a hyper-connection model, routed experts on the host, or a block-codec mirror - each stream's chunk would cost its own window
   and the tick would cut the next stream's prompt short for nothing), the tick is that stream's own
-  call, `prefill_one_chunk`) - the quantum `chunk_tokens` while
-  a stream decodes, since the call is the stall every decoding stream waits out, and at least `idle_chunk_tokens`
-  while none does, since a prefill window's cost is mostly fixed and nothing waits on it; `chunk_defaults` names
+  call, `prefill_one_chunk`) - the quantum `chunk_tokens` while a stream decodes between two calls (`prefill_decode_steps`
+  above 0), since the call is the stall every decoding stream waits out, and at least `idle_chunk_tokens`
+  where none does, since a prefill window's cost is mostly fixed and nothing waits on it; `chunk_defaults` names
   both sizes per serving backend (the chunk the whole 4096-row window where a GPU prefills - on Metal a 512-row window costs half as much again a row, and sixteen prompts together prefill at 5700 tok/s under it against 3400 - and 64 on the CPU, whose chunk costs its token count, so the stall follows it down; a prompt past one window sends its odd part first, `window_take`, so the short window runs where the fewest keys lie behind it; idle 512
   on the CPU and on a GPU the wider of 2048 and the driver's prompt window, `idle_chunk_default` - on Metal one 4096-row window a call
   (`METAL_IDLE_CHUNK_TOKENS`), and on Vulkan a window streams the routed layers' expert stacks through the device once, so a chunk
@@ -139,6 +137,25 @@ see an asymmetric bracket such as `<channel|>`. A stream with a forced close pen
 leaves the speculative round for a plain step, as a constrained stream does: the round's drafts
 would run past the close. A budget on a turn that does not think, or on a vocab without the
 markers, has empty marks and acts on nothing.
+
+### Prefill ahead of decode {#prefill-first}
+
+While a stream is on its prompt a tick is that prompt's prefill call and nothing else: no stream
+decodes, and a stream whose prompt is in does not start (`Stream.start_held`). The first tick with no
+prompt left starts every held stream - each samples its first token from its own window's logits,
+which its session holds - and ends there, so the first tokens reach the wire ahead of the first
+decode step; from then on a tick is one batched decode step. A stream is held to the next tick even
+where no other prompt is left at its window's end: a request that came in under the window is admitted
+at that tick's start, ahead of the start. The order is a loaded server's: a wave's prompts cost their
+windows back to back, and the decode that follows carries every stream of the wave in one batch from
+its first step. It costs the first token of a stream that was ready early, and the tokens of the
+streams already decoding when a prompt arrives, which wait out its prefill.
+
+`create_scheduler`'s `prefill_decode_steps` above 0 (the server's `prefill_decode_steps` key) is the
+other order: that many decode ticks run between two prefill calls while a stream is on its prompt
+(`Scheduler.steps_since_prefill`), a stream starts at its window's end, and a decode tick that emitted an
+event ends ahead of the call it owes (`chunk_owed`), so the caller drains a token to the wire before
+another stream's window. At 1 a decode tick and a prefill call alternate.
 
 ### Speculative rounds inside a tool call only {#mtp-calls-only}
 

@@ -130,6 +130,7 @@ struct Stream {
     round_skip : RoundSkip = RoundSkip.none //! a speculating tick's ruling on the stream, taken once at the tick's start (`round_skips`)
     think_open_at : int = 0                 //! how many tokens of the span's open sequence the reply has written in a row
     state : StreamState = StreamState.prefilling
+    start_held : bool                       //! the prompt is in and the first token waits for the next tick: prefill first starts no stream while another is on its prompt
     finish : string = ""
     constraint : TokenConstraintBox         //! owned here (freed with the stream); the session carries the pointer and never frees it
     n_cached : int64                        // prefix-cache hit length (set at admit; 0 in flat mode)
@@ -164,6 +165,9 @@ struct DoneStream {
     done_at : int64                         // ref_time_ticks at reap
 }
 
+//! prefill first (`#prefill-first`): no decode step runs between two prefill calls
+def private prefills_first(sch : Scheduler) : bool => sch.prefill_decode_steps == 0l
+
 //! true while a stream sits in `state`: decoding (the tick's prefill call is a stall every one of them waits out),
 //! prefilling, done (the tick ends before its prefill, so the finished event reaches the caller first)
 def private any_stream_in(sch : Scheduler; state : StreamState) : bool {
@@ -173,9 +177,10 @@ def private any_stream_in(sch : Scheduler; state : StreamState) : bool {
     return false
 }
 
-//! on a host-cached stream `chunk_tokens` while a stream decodes and at least `idle_chunk_tokens` while none does; on a device-home stream at least the device's window, and the whole head at once for a model whose device prefill cannot continue past zero (a recurrent hyper-connection model)
+//! on a host-cached stream `chunk_tokens` while a stream decodes between two calls (`prefill_decode_steps` above 0) and at least `idle_chunk_tokens` where none does; on a device-home stream at least the device's window, and the whole head at once for a model whose device prefill cannot continue past zero (a recurrent hyper-connection model)
 def private prefill_chunk(m : Model; sch : Scheduler; head_end : int64) : int64 {
-    let chunk = any_stream_in(sch, StreamState.decoding) ? sch.chunk_tokens : max(sch.chunk_tokens, sch.idle_chunk_tokens)
+    let stalls = !prefills_first(sch) && any_stream_in(sch, StreamState.decoding)
+    let chunk = stalls ? sch.chunk_tokens : max(sch.chunk_tokens, sch.idle_chunk_tokens)
     if (!sch.device_kv) {
         return chunk
     }
@@ -267,7 +272,9 @@ struct Scheduler {
     n_admitted : int64
     mrope_streams : int64                   // admitted streams whose media rode the mrope grid walk
     n_finished : int64                      // reaped streams (any finish, evictions included)
-    chunk_owed : bool                       //! the prefill call a tick that emitted events put off: the next tick runs it first and decodes nothing
+    chunk_owed : bool                       //! the prefill call the decode ticks put off: the next tick runs it first and decodes nothing
+    steps_since_prefill : int64             //! decode steps since the last prefill call, counted while a stream is on its prompt
+    prefill_decode_steps : int64            //! decode steps between two prefill calls while a stream is on its prompt; 0 is prefill first
     n_evicted : int64                       // evictions, active or still queued
     decode_steps : int64
     gen_tokens : int64
@@ -332,7 +339,8 @@ def create_scheduler(model : Model; max_streams : int64 = 4l; max_queue : int64 
                      mtp : bool = false; idle_chunk_tokens : int64 = -1l;
                      prefix_states : int64 = DEFAULT_PREFIX_STATES; prefix_state_bytes : int64 = 0l;
                      regions_checked : bool = true; kv_fixed : bool = false;
-                     turn_close : int = TURN_CLOSE_BY_KIND; mtp_calls_only : bool = false) : Scheduler {
+                     turn_close : int = TURN_CLOSE_BY_KIND; mtp_calls_only : bool = false;
+                     prefill_decode_steps : int64 = 0l) : Scheduler {
     if (regions_checked) {
         let why = scheduler_regions_why(model, max(1l, max_streams))
         if (!empty(why)) {
@@ -349,6 +357,7 @@ def create_scheduler(model : Model; max_streams : int64 = 4l; max_queue : int64 
                          kv_dtype = kv_dtype, mtp = mtp && mtp_capable_(model))
     sch.turn_close = turn_close
     sch.mtp_calls_only = mtp_calls_only
+    sch.prefill_decode_steps = max(prefill_decode_steps, 0l)
     gpu_dn_room(sch.max_streams)   //! every stream's recurrent state device-resident at once, before the first prefill
     if (kv_fixed) {   //! a server's stated context: every stream's device K/V sized once at it
         gpu_kv_fixed_room(sch.max_streams, model.config.seq_len)
@@ -1060,8 +1069,12 @@ def scheduler_step(m : Model; var sch : Scheduler; var events : array<SchedEvent
         sch.n_admitted ++
     }
     sch.peak_active = max(sch.peak_active, long_length(sch.streams))
-    if (sch.chunk_owed) {   //! the window the last tick put off: run it alone, the decode comes next tick
+    if (prefills_first(sch)) {
+        return true if (prefill_tick(m, sch, events) || start_held_streams(m, sch, events))
+    }
+    if (sch.chunk_owed) {
         sch.chunk_owed = false
+        sch.steps_since_prefill = 0l
         prefill_tick(m, sch, events)
         return !empty(sch.streams) || !empty(sch.queue)
     }
@@ -1163,14 +1176,16 @@ def scheduler_step(m : Model; var sch : Scheduler; var events : array<SchedEvent
     sch.batch_rows |> clear()
     sch.batch_toks |> clear()
     sch.batch_idx |> clear()
-    //! a decode phase that emitted events ends the tick: the caller drains them to the wire ahead of the chunk, which the
-    //! next tick runs first - the token a stream just produced never waits out another stream's prefill window
+    // a decode step that emitted events ends the tick here, so the caller drains them first; the prefill call is owed once
+    // `prefill_decode_steps` such steps ran
     let next = next_prefilling(sch)
     if (next >= 0l) {
         if (length(events) > n_events0) {
-            sch.chunk_owed = true
+            sch.steps_since_prefill ++
+            sch.chunk_owed = sch.steps_since_prefill >= sch.prefill_decode_steps
             return true
         }
+        sch.steps_since_prefill = 0l
         prefill_tick(m, sch, events)
     }
     return !empty(sch.streams) || !empty(sch.queue)
@@ -1179,9 +1194,22 @@ def scheduler_step(m : Model; var sch : Scheduler; var events : array<SchedEvent
 //! the first stream still on its prompt, -1 with none: the tick's window opens with its chunk (FCFS)
 def private next_prefilling(sch : Scheduler) : int64 {
     for (i in range64(long_length(sch.streams))) {
-        return i if (sch.streams[i].state == StreamState.prefilling)
+        return i if (sch.streams[i].state == StreamState.prefilling && !sch.streams[i].start_held)
     }
     return -1l
+}
+
+[arch(at="../ARCHITECTURE_ENGINE_SERVING.md#prefill-first")]
+def private start_held_streams(m : Model; var sch : Scheduler; var events : array<SchedEvent>) : bool {
+    var started = false
+    for (i in range64(long_length(sch.streams))) {
+        if (sch.streams[i].start_held) {
+            sch.streams[i].start_held = false
+            begin_decoding(m, sch, events, i)
+            started = true
+        }
+    }
+    return started
 }
 
 //! a prefilling stream with a SHARED checkpoint stop still ahead - the opening's head, the system opening, a stable opening
@@ -1278,13 +1306,14 @@ def private file_checkpoint(m : Model; var sch : Scheduler; i, at, cap : int64) 
     to_log(LOG_INFO, "[stream {st.id}] prefix checkpoint at {at} tok {site}: {tail ? "this conversation's next turn" : "the next prompt on this opening"} attaches here ({length(sch.prefix.states)} checkpoints, {sch.prefix.state_bytes / 1048576l} MB)\n")
 }
 
+//! false when no stream is on its prompt: no call ran
 [arch(at="../ARCHITECTURE_ENGINE_SERVING.md#scheduler-step")]
-def private prefill_tick(m : Model; var sch : Scheduler; var events : array<SchedEvent>) {
+def private prefill_tick(m : Model; var sch : Scheduler; var events : array<SchedEvent>) : bool {
     let first = next_prefilling(sch)
-    return if (first < 0l)
+    return false if (first < 0l)
     if (stream_has_span_ahead(sch.streams[first]) || (sch.device_kv && !gpu_device_prefill_segments(m))) {
         prefill_one_chunk(m, sch, events, first)
-        return
+        return true
     }
     let quantum = prefill_chunk(m, sch, 0l)
     var budget = quantum
@@ -1315,10 +1344,11 @@ def private prefill_tick(m : Model; var sch : Scheduler; var events : array<Sche
         note_prefilled(m, sch, events, sch.seg_stream_idx[k], long_length(sch.seg_toks[k]))
     }
     sch.seg_rows |> clear()
+    return true
 }
 
 //! `take` rows of stream `i`'s prompt stand after an eval: the counts move, a checkpoint the rows end at is inserted,
-//! and a wholly prefilled stream turns to decoding
+//! and a wholly prefilled stream is held or turns to decoding
 def private note_prefilled(m : Model; var sch : Scheduler; var events : array<SchedEvent>; i, take : int64) {
     sch.streams[i].n_prefilled += take
     sch.prefill_tokens += take
@@ -1328,13 +1358,22 @@ def private note_prefilled(m : Model; var sch : Scheduler; var events : array<Sc
     if (at_checkpoint(sch.streams[i])) {
         file_checkpoint(m, sch, i, sch.streams[i].n_prefilled, -1l)
     }
-    begin_decoding_if_prefilled(m, sch, events, i)
+    hold_or_begin_decoding(m, sch, events, i)
 }
 
-//! a stream whose prompt is wholly prefilled turns to decoding and samples its first token from the window's logits
-def private begin_decoding_if_prefilled(m : Model; var sch : Scheduler; var events : array<SchedEvent>; i : int64) {
+//! a stream whose prompt is wholly prefilled: held for the tick that starts it under prefill first, else decoding from here
+def private hold_or_begin_decoding(m : Model; var sch : Scheduler; var events : array<SchedEvent>; i : int64) {
+    return if (sch.streams[i].n_prefilled < long_length(sch.streams[i].prompt))
+    if (prefills_first(sch)) {
+        sch.streams[i].start_held = true
+        return
+    }
+    begin_decoding(m, sch, events, i)
+}
+
+//! stream `i` turns to decoding and samples its first token from its last window's logits
+def private begin_decoding(m : Model; var sch : Scheduler; var events : array<SchedEvent>; i : int64) {
     let np = long_length(sch.streams[i].prompt)
-    return if (sch.streams[i].n_prefilled < np)
     let pf_ms = int64(get_time_usec(sch.streams[i].t_admit)) / 1000l
     let pf_tok = np - sch.streams[i].n_cached
     let pf_rate = pf_ms > 0l ? 1000.0 * float(pf_tok) / float(pf_ms) : 0.0
@@ -1345,7 +1384,7 @@ def private begin_decoding_if_prefilled(m : Model; var sch : Scheduler; var even
     }
 }
 
-//! ONE prefill chunk of stream `i` - decode-priority with a bounded prefill quantum
+//! ONE prefill chunk of stream `i`, a bounded prefill quantum
 def private prefill_one_chunk(m : Model; var sch : Scheduler; var events : array<SchedEvent>; i : int64) {
     {
         let np = long_length(sch.streams[i].prompt)
@@ -1389,7 +1428,7 @@ def private prefill_one_chunk(m : Model; var sch : Scheduler; var events : array
             note_prefilled(m, sch, events, i, take)
             return
         }
-        begin_decoding_if_prefilled(m, sch, events, i)
+        hold_or_begin_decoding(m, sch, events, i)
     }
 }
 

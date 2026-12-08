@@ -980,9 +980,65 @@ def test_mtp_calls_only_marks(t : T?) {
     t |> success(absent.open == -1l && absent.close == -1l, "a marker that is no piece of the vocabulary leaves no marks")
     let was = slot_policies()
     t |> success(!was.mtp_calls_only, "control: a process that was given no flag keeps its rounds on every step")
-    set_slot_policies(was.prewarm, was.turn_close, was.kv_fixed, true)
+    var asked = was
+    asked.mtp_calls_only = true
+    set_slot_policies(asked)
     t |> success(slot_policies().mtp_calls_only, "the slot policy carries the flag")
-    set_slot_policies(was.prewarm, was.turn_close, was.kv_fixed, was.mtp_calls_only)
+    set_slot_policies(was)
+}
+
+[test(description = "`prefill_decode_steps` is a config key and a flag: unset it is 0, prefill first, with the default as its source; the TOML's value reads into the server's arguments and shows on the GET /config surface with the config as its source; the flag wins over a config that is not authoritative; a number under 0 shows as 0; and the slot policy carries the number")]
+def test_prefill_decode_steps_key(t : T?) {
+    let path = path_join(test_temp_dir(), "prefill_decode_steps.toml")
+    t |> success(fwrite(path, "port = 8099\n"), "wrote a config that does not name the key")
+    var bare = ServerArgs(config = path)
+    t |> success(apply_config(bare), "the bare config reads")
+    var err = ""
+    var bjs = read_json(build_config_surface(bare, ""), err)
+    t |> equal(bjs?["config"]?["prefill_decode_steps"] ?? -1, 0, "unset, the server prefills first")
+    t |> equal(bjs?["sources"]?["prefill_decode_steps"] ?? "", "default", "and the source is the default")
+    t |> success(fwrite(path, "prefill_decode_steps = 4\n"), "wrote the key")
+    var cfg = ServerArgs(config = path)
+    t |> success(apply_config(cfg), "the config reads")
+    t |> equal(cfg.prefill_decode_steps, 4, "the steps are the config's")
+    var js = read_json(build_config_surface(cfg, ""), err)
+    t |> equal(js?["config"]?["prefill_decode_steps"] ?? -1, 4, "the steps are on the surface")
+    t |> equal(js?["sources"]?["prefill_decode_steps"] ?? "", "toml", "their source is the config")
+    let r <- parse_args(type<ServerArgs>, ["--config", path, "--prefill-decode-steps", "1"])
+    t |> success(r |> is_ok, "the flag parses")
+    if (r |> is_ok) {
+        var flagged = r |> unwrap
+        mark_cli_sources(flagged)
+        t |> success(apply_config(flagged), "the config reads beside the flag")
+        t |> equal(flagged.prefill_decode_steps, 1, "the steps are the flag's")
+        var fjs = read_json(build_config_surface(flagged, ""), err)
+        t |> equal(fjs?["sources"]?["prefill_decode_steps"] ?? "", "cli", "their source is the command line")
+        unsafe {
+            delete fjs
+        }
+        set_cli_source("prefill_decode_steps", false)
+    }
+    unsafe {
+        delete js
+        delete bjs
+    }
+    t |> success(fwrite(path, "prefill_decode_steps = -2\n"), "wrote a number under 0")
+    var under = ServerArgs(config = path)
+    t |> success(apply_config(under), "it reads")
+    var ujs = read_json(build_config_surface(under, ""), err)
+    t |> equal(ujs?["config"]?["prefill_decode_steps"] ?? -1, 0, "a number under 0 shows as 0, prefill first")
+    unsafe {
+        delete ujs
+    }
+    let was = slot_policies()
+    t |> equal(was.prefill_decode_steps, 0, "control: a process that was given no number prefills first")
+    var asked = was
+    asked.prefill_decode_steps = 4
+    set_slot_policies(asked)
+    t |> equal(slot_policies().prefill_decode_steps, 4, "the slot policy carries the number")
+    set_slot_policies(was)
+    set_cli_source("port", false)
+    remove(path)
 }
 
 [test(description = "A speculation flag on the command line wins over the same key of a config file that is not authoritative, and the surface says its source is the command line")]

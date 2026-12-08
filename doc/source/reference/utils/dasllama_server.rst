@@ -289,11 +289,15 @@ no default stands in for it. An argument no flag claims - a flag and its value p
    * - ``--chunk``
      -
      - *backend*
-     - Prefill quantum in tokens while a stream is decoding: decode stalls at most this many per tick. Default: a whole 4096-row window on Metal (a window's cost is mostly fixed, so a 512-row one costs half as much again a row; sixteen prompts together prefill at 5700 tok/s with it and 3400 at 512, a decoding stream pausing 0.7 s a window against 0.2), the same 4096 on a discrete GPU (a window that streams a routed model's expert stacks through the card pays that sweep whole), 64 on the CPU (a chunk costs its token count, so a short one keeps the stall short at 13 - 29% of the prompt's rate)
+     - Prefill quantum in tokens while a stream decodes between two prefill calls (``--prefill-decode-steps`` above 0): decode stalls at most this many per call; under the default order a prompt prefills in ``--chunk-idle`` slices. Default: a whole 4096-row window on Metal (a window's cost is mostly fixed, so a 512-row one costs half as much again a row; sixteen prompts together prefill at 5700 tok/s with it and 3400 at 512, a decoding stream pausing 0.7 s a window against 0.2), the same 4096 on a discrete GPU (a window that streams a routed model's expert stacks through the card pays that sweep whole), 64 on the CPU (a chunk costs its token count, so a short one keeps the stall short at 13 - 29% of the prompt's rate)
    * - ``--chunk-idle``
      -
      - *backend*
      - Prefill quantum in tokens while no stream is decoding (never under ``--chunk``): nothing waits on the tick, so the window can be wide. Default: 4096 on Metal, on a discrete GPU the wider of 2048 and the driver's prompt window, 512 on the CPU
+   * - ``--prefill-decode-steps``
+     -
+     - ``0``
+     - Decode steps the scheduler runs between two prefill calls while a stream is on its prompt. 0 is prefill first: no stream decodes, and none starts, until every admitted prompt is in --- a loaded server's order, the prompts back to back and the replies in one batch. 1 alternates a decode step and a prefill call, so a stream already replying keeps a token a call; N runs N decode steps a call. Process-wide
    * - ``--page-rows``
      -
      - ``64``
@@ -497,9 +501,11 @@ no chat entry the server serves ``/v1/embeddings`` alone.
 
 Chat and completion requests batch continuously (``dasllama/dasllama_scheduler.das``):
 up to ``--streams`` generations run concurrently through one ``eval_batch``
-decode step per tick, with long prompts prefilled in ``--chunk``-token slices,
-so a new arrival never stalls the running streams for more than one chunk
-(with no stream running, the slices are ``--chunk-idle`` tokens).
+decode step per tick. A prompt prefills ahead of decode, in
+``--chunk-idle``-token slices: while a request is on its prompt the running
+streams wait, and its reply then decodes in one batch with theirs.
+``--prefill-decode-steps N`` gives the running streams N decode steps between
+two slices instead, a slice then ``--chunk`` tokens while a stream is running.
 Requests beyond ``--streams`` queue (up to 32; then 503). KV is paged by
 default - cache memory tracks each stream's actual context, and finished
 streams donate their pages to a prefix cache, so a repeated prompt prefix (a

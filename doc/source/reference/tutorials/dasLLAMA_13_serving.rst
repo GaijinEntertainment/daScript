@@ -81,11 +81,13 @@ reply matcher splits, one after content ends the stream:
    req.nothink <- make_nothink_guard(chat)
 
 ``create_scheduler`` sizes the machine; ``submit`` queues requests;
-``scheduler_step`` admits, runs one batched decode step over every live
-stream, then one bounded prefill call over every prefilling stream's next
-chunk (the ``eval_segments`` of the raw mechanism) — a long prompt stalls the
-others by a chunk, not by its whole length. Results come back as
-``SchedEvent`` values:
+``scheduler_step`` admits, and a tick is then one bounded prefill call over
+every prefilling stream's next chunk (the ``eval_segments`` of the raw
+mechanism) while a prompt is left, and one batched decode step over every live
+stream once none is: prompts go in back to back, replies decode in one batch.
+``create_scheduler``'s ``prefill_decode_steps`` above 0 runs that many decode
+steps between two prefill calls instead, so a long prompt stalls the others by
+a chunk, not by its whole length. Results come back as ``SchedEvent`` values:
 
 .. das-doc: given let path = "gemma-4-26B-A4B-it-Q4_K_M.gguf"
 .. code-block:: das
