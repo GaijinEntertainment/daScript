@@ -1138,13 +1138,14 @@ def test_q10_gen_slots(t : T?) {
     lowbit_gen_slots(t, KqTag_q10())
 }
 
-//! a per-32 member's rows core on the box's gen backend - the fused chains' seat: rows [8, 24) of a plane in the backend's
-//! active layout against the scalar row dots of the disk-order plane
+//! a per-32 member's rows core on the box's gen backend - the fused chains' seat: the second and third row groups of a plane
+//! in the backend's active layout (rows [8, 24) at a group of eight rows or fewer, [16, 48) at sixteen - the core takes whole
+//! groups) against the scalar row dots of the disk-order plane
 def private p32_rows_gate(t : T?; f : auto(TT)) {
     let kf = p32_fmt(f)
     let n = p32_n(f)
-    let d = 24l
-    let rb = 8l
+    let rb = max(active_b32_layout_mr(kf), 8l)
+    let d = 3l * rb
     t |> success(kernel_backend_has_b32_rows(kf), "the gen backend carries a {kf} rows core, the fused chains' seat")
     return if (!kernel_backend_has_b32_rows(kf))
     var inscope kq, ks : array<uint8>
