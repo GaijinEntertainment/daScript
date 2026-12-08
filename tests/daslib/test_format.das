@@ -147,6 +147,14 @@ def test_adjacent_unary_signs_stay_apart(t : T?) {
     }
 }
 
+[test(description = "delete *p stays glued and delete * p is glued back, never read as a product")]
+def test_dereference_after_delete_stays_glued(t : T?) {
+    let source = "options gen2\n\ndef f(var p : Foo?) \{\n    delete *p\n    let q = *p\n\}\n"
+    t |> equal(format_source_string(source), source)
+    let spaced = replace(source, "delete *p", "delete * p")
+    t |> equal(format_source_string(spaced), source)
+}
+
 [test(description = "the formatter leaves a member of a type expression glued to it, and still spaces a cast from its operand")]
 def test_member_of_a_type_expression_stays_glued(t : T?) {
     let source = ("options gen2\n\ndef f(v : float) : int \{\n"
