@@ -623,6 +623,7 @@ def tower_fc_blocks(var rl : auto(R); fc : TowerFc; offs : array<CanaryLayerOffs
     var pc_ln = gk_ln_args(uint(d), uint(npos), fc.eps, 0u, 0u)
     var pc_post = GkPostAddLnArgs(d = uint(d), rows = uint(npos), woff = 0u, boff = 0u, eps = fc.eps, ln_on = 1u, lnoff = 0u, lnboff = 0u, ascale = 1.0, xboff = 0u)
     for (l in range64(fc.n_layer)) {
+        _::rail_block_cut(rl) if (l > 0l)
         let lo = offs[l]
         let rb = l * FC_GEMM_RECORDS
         pc_ln.lnoff = uint(lo.nf1_w - nb)

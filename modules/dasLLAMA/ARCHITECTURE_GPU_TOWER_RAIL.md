@@ -233,7 +233,7 @@ site over the table's own feed (`rel_tabh`, or `rel_tabq` / `rel_tabs` on the mu
 `front1` to `front3` over `feat16`, its schedule the seat's own plane seated as `meta`.
 
 The seats keep their planes. The Vulkan home seats the resident's planes on the rail (`vt_fc_rail_seats`,
-`vt_cn_front_seats`, `vt_ga_front_seats`, the decoders' `rv_rail_seats`), each chain one command buffer; the front reads its
+`vt_cn_front_seats`, `vt_ga_front_seats`, the decoders' `rv_rail_seats`), each chain one command buffer, the block loop cut between blocks on an integrated GPU (`rail_block_cut`); the front reads its
 rows back and the blocks upload them. The CUDA home (`dasllama_cuda_tower_fc`, `dasllama_cuda_asr_dec_fc`) keeps the shared
 `CutResident` with the family's own planes - the rel tables, the taps, the fronts' stages - in a `CutRolePlanes` by role
 beside it, the kq member pairs and the front's schedule apart (`CufResident`); the transducer's `CurResident` holds its
