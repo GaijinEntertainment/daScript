@@ -18,6 +18,7 @@ require daslib/fio
 require strings
 require daslib/strings_boost   // join
 require dasllama/dasllama_gpu_tier   // kernel_coverage_report: the verdicts' report
+require dasllama/dasllama_gpu_knee   // nolint:STYLE030,LINT019 - the alternates' vendor rules, read where dasVulkan is built
 
 //! A census table's note keys start with this: a value a cell writes
 //! beside the dispatch counts. A merge of several processes' tables
@@ -36,6 +37,8 @@ let NOTE_VK_INT8_COLUMNS = "@vk_int8_columns"
 let NOTE_VK_DELTANET = "@vk_deltanet"   //! sum: DeltaNet hybrid rows that ran
 //! flag: a DeltaNet row's device pads the recurrent GEMMs' f16 feeds to the KHR tile's row stride (`khr_row_stride`), as the row read it after its form's load
 let NOTE_VK_KHR_ROW_STRIDE = "@vk_khr_row_stride"
+//! flag prefix: one key a device pick (`vulkan_census_device_picks`) the process's Vulkan device answers, in every census file it writes
+let NOTE_VK_DEVICE = "@vk_device."
 //! flag prefix: one key a tensor crown the box profile put on the
 //! Metal home, as a zoo cell read it after its form's load
 let NOTE_METAL_CROWN = "@metal_crown."
@@ -138,6 +141,37 @@ def kernel_census_reset_vulkan_in(folder : string) {
     }
 }
 
+//! the device picks (`VK_DEVICE_PICKS`) a Vulkan device of these facts answers, each through the function the driver picks by; none without dasVulkan; non-private: a test names a device
+def vulkan_census_device_answers(has_coopmat, has_coopmat2 : bool; subgroup_size : int64; vendor, wg_cap : uint) : array<string> {
+    var out : array<string>
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        var inscope holds <- {
+            VK_PICK_KHR_ONLY => coopmat_device_mode(has_coopmat, has_coopmat2, subgroup_size) == COOPMAT_MM,
+            VK_PICK_INT8_RULE => vk_alt_mmq_by_vendor(vendor) != 0l,
+            VK_PICK_TILE_FIRST => vk_alt_fa_by_vendor(vendor),
+            VK_PICK_N_ROT => vk_alt_nrot_by_vendor(vendor),
+            VK_PICK_FA_CAP => wg_cap < FA_KHR_WG_BYTES,
+            VK_PICK_SLAB_CAP => row_slab_dim(wg_cap) != RDEC_AR_MAX_DIM
+        }
+        out <- [for (pick in VK_DEVICE_PICKS); pick; where holds?[pick] ?? false]
+    }
+    return <- out
+}
+
+//! this process's Vulkan device's picks as note flags
+//! (`NOTE_VK_DEVICE`); none where no device is up
+def private vk_device_notes : table<string; int64> {
+    var out : table<string; int64>
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        if (g_gpu != null) {
+            var inscope picks <- vulkan_census_device_answers(g_gpu.has_coopmat, g_gpu.has_coopmat2,
+                int64(vk_subgroup_width(g_gpu.phys).width), g_gpu.vendor, g_gpu.max_wg_bytes)
+            out <- {for (pick in picks); "{NOTE_VK_DEVICE}{pick}" => 1l}
+        }
+    }
+    return <- out
+}
+
 //! the census file of `home` this process writes in `folder`
 def private census_file(folder, home : string) : string {
     if (g_census_stamp == 0l) {
@@ -146,9 +180,7 @@ def private census_file(folder, home : string) : string {
     return path_join(folder, "{home}_{g_census_stamp}.json")
 }
 
-//! where DASLLAMA_KERNEL_CENSUS_DIR names a folder, this process's
-//! census of every home the build carries - its sum and the table
-//! since the last reset - written over its file there
+//! where DASLLAMA_KERNEL_CENSUS_DIR names a folder, this process's census of every home the build carries - its sum, the table since the last reset and the Vulkan device's picks - written over its file there
 def kernel_census_write() {
     kernel_census_write_in(g_env_test.kernel_census_dir)
 }
@@ -162,6 +194,10 @@ def kernel_census_write_in(folder : string) {
         var inscope cov <- engine_census(home)
         continue if (empty(cov))
         census_add(cov, g_census_notes)
+        if (home == CENSUS_VULKAN) {
+            var inscope device_notes <- vk_device_notes()
+            census_add(cov, device_notes)
+        }
         g_census_sums |> get(home) $(sum) {
             census_add(cov, sum)
         }
@@ -857,7 +893,10 @@ let private CENSUS_CROWN_CONDITIONAL : table<string; string> <- {
 // (`<vk_dispatch name>_spv`): kernel classes no cell of a whole run
 // dispatches, each with the reason and the kernel-unit cell that does.
 // An entry some rows dispatch on one kind of device and no row
-// reaches on another has a line in `VK_CENSUS_PICK_CONDITIONAL` too.
+// reaches on another has a line in `VK_CENSUS_PICK_CONDITIONAL` too,
+// and so has an entry the stocked files dispatch on a device of one
+// kind alone - a device pick's (`VK_DEVICE_PICKS`), held to a
+// dispatch on a whole run.
 let private VK_CENSUS_NEVER_DISPATCHED <- [
     // the strided clamp conversion, which lands the DeltaNet rows'
     // f16 feeds at the KHR tile's padded row stride
@@ -979,11 +1018,15 @@ let private VK_CENSUS_NEVER_DISPATCHED <- [
     // `vk_alt_mmq_by_vendor`, no other device's). There the census's
     // four routed rows (the Qwen1.5-MoE and Qwen3-30B cuts) dispatch
     // the k4, k6, q5032 and q8 stamps their planes and that rule's
-    // columns reach, with the feeds, the row map and the check: those
-    // ten are conditional (`VK_CENSUS_PICK_CONDITIONAL`). The other
-    // six no row reaches on any device - no routed row holds a k5 or
-    // q51 expert plane, and the rule leaves the down's m pieces on
-    // the f16 tile. Their coverage is test_vkd_mmq_tiles,
+    // columns reach, with the feeds and the row map: those nine are
+    // conditional (`VK_CENSUS_PICK_CONDITIONAL`). The device check
+    // (`vk_mmq_device_ok`) is asked once a process under that rule,
+    // whatever model loads: conditional on the int8 tiles' device
+    // rule. The other six no census row dispatches - no routed row
+    // holds a k5 or q51 expert plane, and on those rows the rule
+    // leaves the down's m pieces on the f16 tile - and under that
+    // rule stocked files outside the census do: conditional on the
+    // device rule too. Their coverage is test_vkd_mmq_tiles,
     // test_vkd_mmq_feed, test_vkd_mmq_inv and
     // test_vkd_mmq_device_check in test_vulkan_kernels_gemm.das
     "kq_batch_k4_mmq_cls_spv", "kq_batch_k4_mmqs_cls_spv", "kq_batch_k5_mmq_cls_spv",
@@ -1182,6 +1225,9 @@ def vulkan_census_blind_entries : array<string> => <- clone_to_move(VK_CENSUS_NE
 //! the verdict's branch tests plant a table naming them
 def vulkan_census_pick_entries : table<string; string> => <- clone_to_move(VK_CENSUS_PICK_CONDITIONAL)
 
+//! the Vulkan census's device picks (`VK_DEVICE_PICKS`), a copy, each noted as `NOTE_VK_DEVICE` and its name; non-private: the branch tests plant the notes
+def vulkan_census_device_picks : array<string> => <- [for (pick in VK_DEVICE_PICKS); pick]
+
 //! the census table's dispatch counts alone, its notes left out
 def private census_dispatches(cov : table<string; int64>) : table<string; int64> {
     var out <- {for (k, n in keys(cov), values(cov)); k => n; where !starts_with(k, CENSUS_NOTE)}
@@ -1300,6 +1346,34 @@ let private VK_PICK_INT8_COLUMNS = "the int8 columns"
 //! the KHR tile's row stride
 let private VK_PICK_KHR_ROW_STRIDE = "the KHR row stride"
 
+//! `coopmat_device_mode`: a device with KHR cooperative matrices at a
+//! 32-lane subgroup and no cm2 - its own coopmat mode is the KHR one,
+//! so its files' KHR-arm sites dispatch
+let private VK_PICK_KHR_ONLY = "a KHR-only device"
+
+//! `vk_alt_mmq_by_vendor`: the device's rule puts a routed block's
+//! columns on the int8 tiles in every file that holds their planes
+let private VK_PICK_INT8_RULE = "the int8 tiles' device rule"
+
+//! `vk_alt_fa_by_vendor`: a KHR flash slot serves its tile-first
+//! alternate
+let private VK_PICK_TILE_FIRST = "the tile-first flash rule"
+
+//! `vk_alt_nrot_by_vendor`: the N-column GEMV leaves take their
+//! rotated twins over a plane whose quant rows collide
+let private VK_PICK_N_ROT = "the rotated GEMV twins' rule"
+
+//! a shared-memory cap under `FA_KHR_WG_BYTES`: the KHR flash tile's
+//! decode form serves its small-tile twins
+let private VK_PICK_FA_CAP = "a shared-memory cap under the KHR flash tile's"
+
+//! a shared-memory cap under `ROW_SLAB_WG_BYTES`: the row-slab stamps
+//! serve their small-slab twins
+let private VK_PICK_SLAB_CAP = "a shared-memory cap under the row slab's"
+
+//! the device picks, each a fact of the device itself that every census file of a process with a device up flags (`vk_device_notes`)
+let private VK_DEVICE_PICKS = fixed_array(VK_PICK_KHR_ONLY, VK_PICK_INT8_RULE, VK_PICK_TILE_FIRST,
+    VK_PICK_N_ROT, VK_PICK_FA_CAP, VK_PICK_SLAB_CAP)
 
 //! Blind entries some census rows dispatch on one kind of device and
 //! no row reaches on another, and the driver pick that tells the two
@@ -1314,8 +1388,31 @@ let private VK_CENSUS_PICK_CONDITIONAL : table<string; string> <- {
     "q5032_batch_mmqs_cls_spv" => VK_PICK_INT8_COLUMNS,
     "q8_batch_mmq_cls_spv" => VK_PICK_INT8_COLUMNS, "q8_batch_mmqs_cls_spv" => VK_PICK_INT8_COLUMNS,
     "mmq_feed_cls_spv" => VK_PICK_INT8_COLUMNS, "mmq_feed16_cls_spv" => VK_PICK_INT8_COLUMNS,
-    "mmq_inv_cls_spv" => VK_PICK_INT8_COLUMNS, "mmq_probe_cls_spv" => VK_PICK_INT8_COLUMNS,
-    "tower_clamp_cvt_s_cls_spv" => VK_PICK_KHR_ROW_STRIDE
+    "mmq_inv_cls_spv" => VK_PICK_INT8_COLUMNS, "mmq_probe_cls_spv" => VK_PICK_INT8_RULE,
+    "tower_clamp_cvt_s_cls_spv" => VK_PICK_KHR_ROW_STRIDE,
+    "kq_batch_nv4_khr_cls_spv" => VK_PICK_KHR_ONLY, "q51_batch_khr_cls_spv" => VK_PICK_KHR_ONLY,
+    "mx4_batch_khr_cls_spv" => VK_PICK_KHR_ONLY, "iq4nl32_batch_khr_cls_spv" => VK_PICK_KHR_ONLY,
+    "f16_gemm_khr_cls_spv" => VK_PICK_KHR_ONLY,
+    "q20_batch_mmq_cls_spv" => VK_PICK_INT8_RULE, "q20_batch_mmqs_cls_spv" => VK_PICK_INT8_RULE,
+    "q10_batch_mmq_cls_spv" => VK_PICK_INT8_RULE, "q10_batch_mmqs_cls_spv" => VK_PICK_INT8_RULE,
+    "kq_batch_k5_mmq_cls_spv" => VK_PICK_INT8_RULE, "kq_batch_k5_mmqs_cls_spv" => VK_PICK_INT8_RULE,
+    "kq_batch_k6_mmq_cls_spv" => VK_PICK_INT8_RULE, "q51_batch_mmq_cls_spv" => VK_PICK_INT8_RULE,
+    "q51_batch_mmqs_cls_spv" => VK_PICK_INT8_RULE, "q5032_batch_mmq_cls_spv" => VK_PICK_INT8_RULE,
+    "fa_khr_h256_tf_cls_spv" => VK_PICK_TILE_FIRST, "fa_khr_h256_f16_tf_cls_spv" => VK_PICK_TILE_FIRST,
+    "fa_khr_h256_cap_tf_cls_spv" => VK_PICK_TILE_FIRST, "fa_khr_h256_cap_f16_tf_cls_spv" => VK_PICK_TILE_FIRST,
+    "fa_khr_h512_tf_cls_spv" => VK_PICK_TILE_FIRST, "fa_khr_h512_f16_tf_cls_spv" => VK_PICK_TILE_FIRST,
+    "fa_khr_h64_sink_f16_tf_cls_spv" => VK_PICK_TILE_FIRST, "fa_khr_h64_bidir_tf_cls_spv" => VK_PICK_TILE_FIRST,
+    "fa_khr_h128_bidir_tf_cls_spv" => VK_PICK_TILE_FIRST,
+    "cls_ar_comb_g4_s_spv" => VK_PICK_SLAB_CAP, "cls_ar_comb_g4_f16_b_s_spv" => VK_PICK_SLAB_CAP,
+    "cls_ar_comb_g4_rq_s_spv" => VK_PICK_SLAB_CAP,
+    "fa_khr_dec_h512_cls_s_spv" => VK_PICK_FA_CAP, "fa_khr_dec_h256_cls_s_spv" => VK_PICK_FA_CAP,
+    "fa_khr_dec_h128_cls_s_spv" => VK_PICK_FA_CAP,
+    "q8_gemv_n2r_cls_spv" => VK_PICK_N_ROT, "q8_gemv_n4r_cls_spv" => VK_PICK_N_ROT,
+    "q8_gemv_n8r_cls_spv" => VK_PICK_N_ROT, "q8_gemv_n2o_cls_spv" => VK_PICK_N_ROT,
+    "q8_gemv_n4o_cls_spv" => VK_PICK_N_ROT, "q8_gemv_n8o_cls_spv" => VK_PICK_N_ROT,
+    "kq_gemv_k4_nr_cls_spv" => VK_PICK_N_ROT, "kq_gemv_k4_n4r_cls_spv" => VK_PICK_N_ROT,
+    "kq_gemv_iq4xs_nr_cls_spv" => VK_PICK_N_ROT, "kq_gemv_iq4xs_n4r_cls_spv" => VK_PICK_N_ROT,
+    "kq_gemv_iq3s4_n4r_cls_spv" => VK_PICK_N_ROT, "kq_gemv_iq4nl_n4r_cls_spv" => VK_PICK_N_ROT
 }
 
 //! the census's routed rows (`coverage_vk_routed`): the carriers of
@@ -1326,27 +1423,43 @@ let private VK_ROUTED_ROWS = 4
 //! stride's entry
 let private VK_DELTANET_ROWS = 2
 
+//! a whole run (`DASLLAMA_KERNEL_CENSUS_WHOLE`): the carrier of a
+//! device pick's entries, which the stocked suite's own files
+//! dispatch - the resident, drafter, tower and TTS files, no census row
+let private VK_WHOLE_RUNS = 1
+
 //! what a run's carrier rows read: the routed rows that ran, whether
 //! the served set put a column of the routed block on the int8 tiles,
 //! the DeltaNet rows that ran, and whether their device padded the
-//! feeds to the KHR row stride
+//! feeds to the KHR row stride; the device picks the run's files
+//! flagged, a bit each in `VK_DEVICE_PICKS`' order; and whether the
+//! run was whole
 struct private VkCarrierRows {
     routed : int
     int8_columns : bool
     deltanet : int
     khr_row_stride : bool
+    device_pick_bits : uint
+    whole_runs : int
 }
 
-//! the carrier rows' notes in a census table
-def private vk_carrier_rows(cov : table<string; int64>) : VkCarrierRows {
+//! the carrier rows' notes in a census table, on a run that is `whole` or not
+def private vk_carrier_rows(cov : table<string; int64>; whole : bool) : VkCarrierRows {
+    var pick_bits = 0u
+    for (pick, bit in VK_DEVICE_PICKS, count()) {
+        if ((cov?["{NOTE_VK_DEVICE}{pick}"] ?? 0l) > 0l) {
+            pick_bits |= 1u << uint(bit)
+        }
+    }
     return VkCarrierRows(routed = int(cov?[NOTE_VK_ROUTED] ?? 0l),
         int8_columns = (cov?[NOTE_VK_INT8_COLUMNS] ?? 0l) > 0l,
         deltanet = int(cov?[NOTE_VK_DELTANET] ?? 0l),
-        khr_row_stride = (cov?[NOTE_VK_KHR_ROW_STRIDE] ?? 0l) > 0l)
+        khr_row_stride = (cov?[NOTE_VK_KHR_ROW_STRIDE] ?? 0l) > 0l,
+        device_pick_bits = pick_bits, whole_runs = whole ? VK_WHOLE_RUNS : 0)
 }
 
 //! a driver pick as one run reads it: whether it holds, and how many
-//! of the rows that dispatch its entries ran
+//! of the carriers that dispatch its entries ran
 struct private VkPickState {
     holds : bool
     ran : int
@@ -1356,8 +1469,15 @@ struct private VkPickState {
 
 //! the driver pick `pick` on this run, by the answer the driver
 //! itself acts on: the served set's int8 columns, or the KHR row
-//! stride, as the device stood
+//! stride, as the device stood, or a device pick's flag, whose
+//! carrier is a whole run
 def private vk_census_pick(pick : string; rows : VkCarrierRows) : VkPickState {
+    for (device_pick, bit in VK_DEVICE_PICKS, count()) {
+        if (pick == device_pick) {
+            return VkPickState(holds = ((rows.device_pick_bits >> uint(bit)) & 1u) != 0u, ran = rows.whole_runs,
+                rows = VK_WHOLE_RUNS, carriers = "whole runs of the stocked files")
+        }
+    }
     if (pick == VK_PICK_INT8_COLUMNS) {
         return VkPickState(holds = rows.int8_columns, ran = rows.routed, rows = VK_ROUTED_ROWS,
             carriers = "routed rows")
@@ -1382,10 +1502,10 @@ def private vk_census_count(cov : table<string; int64>; kernel : string) : int64
 //! kernel - `cov` carries every seeded kernel at zero, so an entry
 //! matching none names nothing and would sit green forever - and
 //! counts no dispatch. A conditional entry whose pick holds is the
-//! other case: its carrier rows dispatch it here, and once every one
-//! of them ran it is held to a counted dispatch; with a carrier row
-//! filtered out or its file absent it skips, since its carrier may be
-//! the row that did not run.
+//! other case: its carriers dispatch it here, and once every one of
+//! them ran it is held to a counted dispatch; with a carrier row
+//! filtered out or its file absent, or a device pick's run not whole,
+//! it skips, since its carrier may be the one that did not run.
 def private vk_census_blind_drain(t : T?; cov : table<string; int64>; rows : VkCarrierRows) {
     var conditional = 0
     for (blind in VK_CENSUS_NEVER_DISPATCHED) {
@@ -1410,7 +1530,7 @@ def private vk_census_blind_drain(t : T?; cov : table<string; int64>; rows : VkC
         } elif (state.ran == state.rows) {
             t |> success(hits > 0l,
                 ("{blind} is conditional on {pick}, which holds on this device, and with every " +
-                "one of the {state.carriers} run no row dispatched it: the entry is blind here " +
+                "one of the {state.carriers} run none dispatched it: the entry is blind here " +
                 "too - drop its conditional line"))
             to_log(LOG_INFO, ("vulkan kernel coverage: {blind} is blind off {pick} alone - the " +
                 "{state.carriers} dispatch it on this device ({hits})\n"))
@@ -1432,7 +1552,7 @@ def vulkan_census_verdict(t : T?; cov : table<string; int64>; whole : bool) {
     var inscope disp <- census_dispatches(cov)
     kernel_coverage_report("vulkan", "seeded kernels", disp)
     let served = census_served(disp)
-    vk_census_blind_drain(t, disp, vk_carrier_rows(cov))
+    vk_census_blind_drain(t, disp, vk_carrier_rows(cov, whole))
     if (whole) {
         // floor calibration: 25 measured on the default 5-model zoo
         // (MoE rows skip without PARITY_FULL; coopmat-mode variants

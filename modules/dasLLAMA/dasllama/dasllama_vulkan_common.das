@@ -973,12 +973,18 @@ def release_host_buf(var hb : HostBuf&) {
 //! a raw buffer handle as a boost `Buffer` the finalizer leaves alone (the handle stays the tier's)
 def nonowning_buf(h : uint64) : Buffer => vk_value_to_boost(unsafe(reinterpret<VkBuffer>(h)))
 
+//! the mode a device's own facts pick, ahead of the knob and a forced mode: the sdot4 tile off a 32-lane subgroup, else cm2 over the KHR arm over sdot4
+def coopmat_device_mode(has_cm, has_cm2 : bool; subgroup_size : int64) : int {
+    return COOPMAT_SDOT4 if (subgroup_size != 32l)
+    return has_cm2 ? COOPMAT_CM2 : (has_cm ? COOPMAT_MM : COOPMAT_SDOT4)
+}
+
 [arch(at="../ARCHITECTURE_GPU_VULKAN_GEMM.md#cm2-tile-pick-and-default")]
 def resolve_coopmat_mode(has_cm, has_cm2 : bool; subgroup_size : int64) : int {
     if (subgroup_size != 32l) {
         return COOPMAT_SDOT4
     }
-    var cmode = has_cm2 ? 4 : (has_cm ? 3 : 0)
+    var cmode = coopmat_device_mode(has_cm, has_cm2, subgroup_size)
     if (has_cm) {
         let mode = g_env_vulkan.coopmat
         if (mode == "sdot4") {

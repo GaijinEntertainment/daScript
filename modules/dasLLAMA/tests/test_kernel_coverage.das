@@ -40,7 +40,7 @@ def test_metal_kernel_coverage(tst : T?) {
     }
 }
 
-[test(description = "The Vulkan serving census verdict over a run's merged census files dispatches at least 24 distinct kernels on a whole run; every declared blind spot names a seeded kernel with zero dispatches, and a conditional one counts a dispatch where its driver pick holds and every carrier row of it ran", standalone = "the census verdict: tests/run.das runs it last, a child of its own, over the merged census files every other process of the run wrote")]
+[test(description = "The Vulkan serving census verdict over a run's merged census files dispatches at least 24 distinct kernels on a whole run; every declared blind spot names a seeded kernel with zero dispatches, and a conditional one counts a dispatch where its driver pick holds and every carrier of it ran - its census rows, or for a device pick the whole run", standalone = "the census verdict: tests/run.das runs it last, a child of its own, over the merged census files every other process of the run wrote")]
 def test_vulkan_kernel_coverage_serving(tst : T?) {
     tst |> run("Vulkan serving census: every process's census merged") <| @(t : T?) {
         static_if (typeinfo builtin_module_exists(vulkan)) {

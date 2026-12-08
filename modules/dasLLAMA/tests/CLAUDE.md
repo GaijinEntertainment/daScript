@@ -1062,7 +1062,11 @@ that tells the two apart - the int8 columns (`vk_mmq_any`), whose carriers are t
 (`khr_row_stride`: a KHR-mode device pads the DeltaNet rows' f16 feeds, which `tower_clamp_cvt_s_cls` lands), whose carriers
 are the two DeltaNet rows (C60, C61) - a cm2-mode device's mode sweep runs no DeltaNet vehicle in the KHR mode: where the pick does not hold the entry counts no dispatch, where it holds and every
 carrier row ran it counts one, and where it holds and a carrier row did not run (a family filter, a category run, an
-absent file) it skips by name; the
+absent file) it skips by name; an entry no census row dispatches, and the stocked files dispatch on one kind of device alone,
+has a `VK_CENSUS_PICK_CONDITIONAL` line naming a device pick - a fact of the device itself (its coopmat mode, a vendor rule, a
+shared-memory cap; `VK_DEVICE_PICKS` lists them), which every Vulkan census file of a process with a device up flags under
+`@vk_device.`: where the pick does not hold the entry counts no dispatch, and where it holds a whole run holds the entry to a
+counted dispatch and any other run skips it by name, its carriers being the stocked files; the
 TTS classes are dispatched by `cov_tower_styletts2` and `cov_tower_pocket` on their carriers, the Zapformer's front, gate and
 shifted Swish classes and gigaam's tap-major depthwise conv by `coverage_tower_gigaam_zap_vulkan` on the Multilingual-v2 e2e
 transducer's Vulkan q8 image, their
