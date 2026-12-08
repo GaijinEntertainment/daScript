@@ -6956,6 +6956,23 @@ namespace das {
         return failed;
     }
 
+    uint64_t gcCollectModuleRoot ( Program * program, uint64_t lastCount ) {
+        gc_root * cur = gc_root::gc_get_active_root();
+        if ( !program->thisModule || cur != program->thisModule->module_gc_root.get() ) return lastCount;
+        if ( !program->options.getBoolOption("gc_infer_collect", program->policies.gc_infer_collect) ) return lastCount;
+        uint64_t nodes = uint64_t(program->options.getIntOption("gc_infer_collect_nodes", program->policies.gc_infer_collect_nodes));
+        uint64_t pct = uint64_t(program->options.getIntOption("gc_infer_collect_pct", program->policies.gc_infer_collect_pct));
+        uint64_t grown = cur->gc_count >= lastCount ? cur->gc_count - lastCount : 0;
+        if ( grown < das::max(nodes, lastCount * pct / 100) ) return lastCount;
+        auto fresh = make_unique<gc_root>();
+        program->thisModule->gc_collect(cur, fresh.get());
+        gc_root * live = fresh.get();
+        gc_root::gc_get_active_root() = live;
+        program->thisModule->module_gc_root = das::move(fresh);
+        program->functionLookups.clear();
+        return live->gc_count;
+    }
+
     void inferTypesDirty(Program * program, TextWriter &logs, bool verbose, bool keepFoldedIfShape) {
         program->astChanged();
         int pass = 0;
@@ -6965,42 +6982,20 @@ namespace das {
             logs << "INITIAL CODE:\n"
                  << *program;
         }
-        // Per-pass collect+swap fires when growth since the last collect crosses a fraction of
-        // the live set, with a node floor (~2 MB) for small modules: a collect walks the whole
-        // live set, so it must reclaim a matching share.
-        bool gcInferCollect = program->options.getBoolOption("gc_infer_collect", program->policies.gc_infer_collect);
-        int32_t gcInferNodes = program->options.getIntOption("gc_infer_collect_nodes", program->policies.gc_infer_collect_nodes);
-        int32_t gcInferPct = program->options.getIntOption("gc_infer_collect_pct", program->policies.gc_infer_collect_pct);
         bool gcInferLog = program->options.getBoolOption("log_gc_infer_collect", false);
         uint64_t gcLastCount = gc_root::gc_get_active_root()->gc_count;
-        // Collect the module's working root into a fresh root and swap it in (O(1)); the old
-        // root's dtor sweeps the garbage. Returns the live count. No-op outside the normal
-        // compile flow (the active root must BE the module's root) so tool/macro re-infer is safe.
-        auto gcCollectAndSwap = [&]() -> uint64_t {
-            gc_root * cur = gc_root::gc_get_active_root();
-            if ( cur != program->thisModule->module_gc_root.get() ) return gcLastCount;
-            auto fresh = make_unique<gc_root>();
-            program->thisModule->gc_collect(cur, fresh.get());        // live cur -> fresh (fresh target: full walk, no early-out)
-            gc_root * live = fresh.get();
-            gc_root::gc_get_active_root() = live;
-            program->thisModule->module_gc_root = das::move(fresh);   // deletes cur -> sweeps the garbage
-            program->functionLookups.clear();
-            return live->gc_count;
-        };
         for (pass = 0; pass < maxInferPasses; ++pass) {
-            if ( gcInferCollect && pass > 0 ) {
+            if ( pass > 0 ) {
                 uint64_t curCount = gc_root::gc_get_active_root()->gc_count;
-                uint64_t grown = curCount >= gcLastCount ? curCount - gcLastCount : 0;
-                uint64_t threshold = das::max(uint64_t(gcInferNodes), gcLastCount * uint64_t(gcInferPct) / 100);
-                bool fire = grown >= threshold;
+                uint64_t prevCount = gcLastCount;
+                gcLastCount = gcCollectModuleRoot(program, prevCount);
                 if ( gcInferLog ) {
+                    uint64_t grown = curCount >= prevCount ? curCount - prevCount : 0;
                     logs << "[gc-infer] " << program->thisModule->name << " pass " << pass
                          << " live=" << curCount << " grown=" << grown
-                         << " (" << (gcLastCount ? grown * 100 / gcLastCount : 0) << "%)"
-                         << (fire ? " -> COLLECT" : "") << "\n";
+                         << " (" << (prevCount ? grown * 100 / prevCount : 0) << "%)"
+                         << (gcLastCount != prevCount ? " -> COLLECT" : "") << "\n";
                 }
-                if ( fire )
-                    gcLastCount = gcCollectAndSwap();
             }
             if (program->macroException)
                 break;
@@ -7064,7 +7059,6 @@ namespace das {
         // End-of-leg collect: sweep this leg's accumulated garbage so the next inferTypes
         // leg (macro restart / restartInfer) inherits only live nodes, not a compounding
         // garbage pile. This is the lever that pulls the peak below one leg's worth.
-        if ( gcInferCollect )
-            gcCollectAndSwap();
+        gcCollectModuleRoot(program, 0);
     }
 }
