@@ -193,10 +193,9 @@ jobs:
         # SCCACHE_CACHE_SIZE bounds the slot: the default is 10G, and a slot grows to its bound
         # with objects of commits long gone. Unbounded slots fill the repository's cache quota,
         # and the slots the nightly cells save once a day are the ones evicted, before the next
-        # nightly reads them. A windows /Z7 object is ~5x a posix one (debug info embedded in
-        # every .obj), hence its own bound.
-        if [ "$RUNNER_OS" = "Windows" ]; then
-          echo "SCCACHE_CACHE_SIZE=5000M" >> $GITHUB_ENV
+        # nightly reads them. One full windows Release build is ~1G of objects, a Debug one up to ~2G.
+        if [ '${{ matrix.target }}-${{ matrix.cmake_preset }}' = windows-Debug ]; then
+          echo "SCCACHE_CACHE_SIZE=3000M" >> $GITHUB_ENV
         else
           echo "SCCACHE_CACHE_SIZE=2000M" >> $GITHUB_ENV
         fi
