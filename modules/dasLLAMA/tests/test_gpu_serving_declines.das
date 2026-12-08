@@ -2277,6 +2277,18 @@ def test_vk_draft_rows(t : T?) {
     t |> equal(vk_draft_rows_of(-1l, VK_DRAFT_ROWS_AMD, 30_000l), 30_000l, "the device's rows past a small vocabulary are every row")
 }
 
+[test(description = "The mirror poison's V word: the largest finite half (0x7BFF twice) where a KHR flash tile reads an f16 mirror's V rows, and all-ones - NaN - where no KHR tile reads them or the mirror is not f16")]
+def test_vk_poison_v_word(t : T?) {
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        t |> equal(rdec_poison_v_word(true, true), 0x7BFF7BFFu, "a KHR tile over an f16 mirror: its zero probability times the largest finite half stays zero")
+        t |> equal(rdec_poison_v_word(false, true), 0xFFFFFFFFu, "control: an f16 mirror no KHR tile reads keeps NaN")
+        t |> equal(rdec_poison_v_word(true, false), 0xFFFFFFFFu, "... as a block codec's or an f32 mirror under a KHR tile, which reads the shadows")
+        t |> equal(rdec_poison_v_word(false, false), 0xFFFFFFFFu, "... and one with neither")
+    } else {
+        t |> skip("dasVulkan is not built: no mirror to poison")
+    }
+}
+
 //! the int8 columns' device rule: an AMD device takes the gate and up pieces and the down's s pieces, any other vendor none
 [test(description = "`vk_alt_mmq_by_vendor` answers the gate / up m and s bits and the down's s bit for AMD's vendor id, the down's m bit never, and no bit for NVIDIA's, Intel's and an unset one")]
 def test_vk_alt_mmq_by_vendor(t : T?) {

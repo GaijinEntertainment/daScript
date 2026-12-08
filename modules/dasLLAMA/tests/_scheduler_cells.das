@@ -1261,14 +1261,54 @@ def scheduler_evict_and_context_length_cell(t : T?; var m : Model) {
 }
 
 
-//! the Vulkan driver's K/V mirror poisoned before a speculative stream, so a head or trunk row nothing wrote reads NaN and the
-//! stream's tokens and accepts part from the plain scheduler's; where no Vulkan driver is up the stream starts as it is
-def private poison_mirror() {
+//! the Vulkan driver's K/V mirror poisoned (`vk_rdec_poison_mirror`), so a head or trunk key row nothing wrote reads NaN and the
+//! stream's tokens and accepts part from the plain scheduler's; false where no Vulkan driver is up, the stream starting as it is
+def private poison_mirror() : bool {
     static_if (typeinfo builtin_module_exists(vulkan)) {
         if (moe_gpu_resident_active() && vk_rdec_poison_mirror()) {
-            to_log(LOG_INFO, "the Vulkan mirror poisoned before the speculative stream\n")
+            to_log(LOG_INFO, "the Vulkan mirror poisoned\n")
+            return true
         }
     }
+    return false
+}
+
+//! whether a Vulkan mirror stands to poison: the resident driver serving on a dasVulkan build, its mirrors up
+def private mirror_poisonable() : bool {
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        return moe_gpu_resident_active() && vk_rdec_mirror_up()
+    }
+    return false
+}
+
+let private POISON_CTRL_HEAD = 4   //! the tokens the control's stream lands, at the least, before its mirror is poisoned
+
+//! a speculative greedy stream whose mirror is poisoned under it, `POISON_CTRL_HEAD` tokens in or more, parts from the plain
+//! scheduler's `ref_toks` - the poison reaches the rows a stream attends; no leg where no Vulkan driver is up
+def private poison_control_leg(t : T?; m : Model; prompt, ref_toks : array<int64>; id : int64) {
+    return if (!mirror_poisonable())
+    var sch <- create_scheduler(m, 1l, 4l, 8l, 16l, 0l, KVDtype.f16, true, 0l)
+    var events : array<SchedEvent>
+    var none : array<int64>
+    t |> success(submit(m, sch, make_req(id, prompt, SamplingParams(), long_length(ref_toks), none)), "the poison control's stream queued")
+    var landed = 0
+    var more = true
+    while (more && landed < POISON_CTRL_HEAD) {
+        more = scheduler_step(m, sch, events)
+        landed = 0
+        for (e in events) {
+            landed += e.stream == id && e.kind == SchedEventKind.piece ? 1 : 0
+        }
+    }
+    t |> success(more && landed < length(ref_toks), "the control's stream still runs when its mirror is poisoned ({landed} of {length(ref_toks)} tokens landed)")
+    t |> success(poison_mirror(), "the Vulkan mirror poisoned under the running stream")
+    drain(m, sch, events)
+    var got <- toks_of(events, id)
+    log_gen_texts(m, "poison control (CPU = plain, GPU = poisoned mid-stream)", ref_toks, got)
+    t |> success(!ids_equal(got, ref_toks), "a stream whose mirror is poisoned under it parts from the plain scheduler's")
+    delete got
+    delete events
+    delete sch
 }
 
 // ===== scheduler mtp: greedy self-spec ticks are output-invariant vs the plain scheduler =====
@@ -1341,6 +1381,9 @@ def scheduler_mtp_cell(t : T?; var m : Model) {   // nolint:STYLE038 — one cel
                 log_gen_texts(m, "penalized greedy (CPU = plain, GPU = spec)", ref_p, got_p)
                 t |> success(ids_equal(got_p, ref_p), "penalized-greedy spec stream tokens == plain scheduler (penalty 1.3, temp 0)")
                 t |> success(sch4.mtp_drafted > 0l, "the penalized-greedy tick drafted ({sch4.mtp_drafted} drafts)")
+                set_mtp_spec(true)
+                poison_control_leg(t, m, prompt, ref_toks, 7l)
+                set_mtp_spec(prev_spec)
                 delete got_p
                 delete ref_p
                 delete events4
