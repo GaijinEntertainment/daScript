@@ -8,6 +8,8 @@ require dasllama/dasllama_transformer   // umbrella fires each arch [init] regis
 require _model_tier
 require _model_once   // with_model_once_at: the checkpoint's one block in the area
 require _f32_tile_pin
+require _cpu_gpu_model   // with_cpu_and_gpu_model: the micro-qwen4exp trunk's one block in the area
+require _model_form   // cpu_cells_form, tower_cell
 
 [init]
 def private allow_cpu_prefill_intent() {
@@ -25,7 +27,8 @@ require dasllama/dasllama_load   // load_checkpoint: the f32 form
 // attention position 0's residual cannot depend on later rows; under the span it must.
 // Needs llama2.c's stories15M.bin (test_prefill's fixture); skips cleanly when absent. The checkpoint loads once a form, in
 // its one `with_model_once_at` block (`stories15m_form`): the float weights; a cell that stamps the toy's config puts it
-// back.
+// back. The embedding-prefill cell needs micro-qwen4exp-realqsa.gguf and skips without it, without the qwen4exp family
+// armed, or interpreted.
 
 //! One form of llama2.c's stories15M checkpoint, its block's form loader: `f32` the float weights as `load_checkpoint`
 //! reads them.
@@ -526,6 +529,119 @@ def private test_deepstack_rail(tt : T?; var tr : Model) {
         delete s2
     }
     tr.config.n_deepstack = n_deepstack
+}
+
+let private HC_HEAD = 5l
+let private HC_MEDIA = 6l
+let private HC_TAIL = 4l
+let private HC_CTX = 64l
+let private HC_SPLICE_REL = 0.45   //! of the peak |logit|: the carrier's random experts flip near-ties when a prefill's batching changes (`test_gpu_resident_hc_micro.das`'s `FORMS_BAR_REL`) - 0.07 here, where slices reading their row ids at the wrong offset land at 0.92
+
+def private hc_token_logits(t : Model; toks : array<int64>) : array<float> {
+    return <- turn_logits(t, false) $(var s) {
+        forward_prefill(t, s, toks, long_length(toks), 0l)
+    }
+}
+
+def private hc_rows_logits(t : Model; toks : array<int64>) : array<float> {
+    let n = long_length(toks)
+    var rows : array<float>
+    rows |> resize(n * t.config.dim)
+    embed_text_rows_strided(t, toks, rows, 0l, t.config.dim)
+    var lg <- turn_logits(t, false) $(var s) {
+        eval_embd_(t, s, rows, n)
+    }
+    delete rows
+    return <- lg
+}
+
+//! the body's logits; with a `grid` its media rows are the span roped on it, fused or as the three-call splice, and one
+//! decode step follows
+def private hc_body_logits(t : Model; toks : array<int64>; keep_row_ids : bool; grid : int2 = int2(0, 0); fuse : bool = true) : array<float> {
+    let dim = t.config.dim
+    let roped = grid.x != 0
+    var head <- [for (i in range64(HC_HEAD)); toks[i]]
+    var media <- [for (i in range64(HC_MEDIA)); toks[HC_HEAD + i]]
+    var tail <- [for (i in range64(HC_TAIL)); toks[HC_HEAD + HC_MEDIA + i]]
+    var rows : array<float>
+    rows |> resize(HC_MEDIA * dim)
+    embed_text_rows_strided(t, media, rows, 0l, dim)
+    set_span_fuse(fuse)
+    var lg <- turn_logits(t, roped) $(var s) {
+        var body : array<float>
+        media_body_rows_(t, s, head, rows, HC_MEDIA, dim, tail, body)
+        if (!keep_row_ids) {
+            s.embd_ids |> clear()
+        }
+        eval_embd_body_(t, s, body, long_length(toks), roped ? HC_HEAD : 0l, roped ? HC_HEAD + HC_MEDIA : 0l, grid)
+        delete body
+    }
+    set_span_fuse(true)
+    delete rows
+    delete head
+    delete media
+    delete tail
+    return <- lg
+}
+
+[cold_path]
+def private test_embd_prefill_hc(tt : T?; var tr : Model) {
+    let c = tr.config
+    tt |> success(tr.blocks.pre_stack_prefill != null && has_ple_ngram(c), "the carrier has a pre-stack step and an n-gram side input")
+    let media_tok = ple_embd_token(c)
+    tt |> success(c.ple_image_token > 0l && c.ple_image_token != c.ple_eos_token, "the carrier's file names an image token apart from its EOS ({c.ple_image_token}, {c.ple_eos_token})")
+    tt |> equal(media_tok, c.ple_image_token, "an embedding row stands as the file's image token")
+    tr.config.ple_image_token = 0l
+    tt |> equal(ple_embd_token(tr.config), c.ple_eos_token, "with no image token named it stands as the n-gram's EOS")
+    tr.config.ple_image_token = c.ple_image_token
+    tr.config.ple_layer = -1l
+    tt |> equal(ple_embd_token(tr.config), 0l, "with no n-gram side input it is the padding token 0")
+    tr.config.ple_layer = c.ple_layer
+    var toks <- [for (i in range64(HC_HEAD + HC_MEDIA + HC_TAIL));
+        i < HC_HEAD ? 11l + 3l * i : (i < HC_HEAD + HC_MEDIA ? media_tok : 40l + 7l * i)]
+    with_dasllama_jobque_() {
+        let lg_tokens <- hc_token_logits(tr, toks)
+        let lg_body <- hc_body_logits(tr, toks, keep_row_ids = true)
+        let d = arr_maxdiff(lg_tokens, lg_body)
+        log_logits_pair(tr, "embd_prefill_hc body-vs-tokens", lg_body, lg_tokens, d)
+        tt |> equal(d, 0.0, "the embedding body reads the token prefill's logits: the wide residual and the n-gram rows are its own")
+        let lg_blind <- hc_body_logits(tr, toks, keep_row_ids = false)
+        log_logits_pair(tr, "embd_prefill_hc ids-dropped-vs-tokens", lg_blind, lg_tokens, arr_maxdiff(lg_tokens, lg_blind))
+        check_exceeds(tt, "control: with the body's row ids dropped the n-gram reads other rows", lg_blind, lg_tokens, MOVED)
+        var all_media : array<int64>
+        all_media |> resize_and_init(HC_MEDIA, media_tok)
+        let lg_media <- hc_token_logits(tr, all_media)
+        let lg_rows <- hc_rows_logits(tr, all_media)
+        let dr = arr_maxdiff(lg_media, lg_rows)
+        log_logits_pair(tr, "embd_prefill_hc rows-with-no-ids-vs-tokens", lg_rows, lg_media, dr)
+        tt |> equal(dr, 0.0, "rows with no ids prefill as the embedding-row token's own prefill")
+        delete all_media
+        // the media rows as a 3x2 grid: the roped span on a model with recurrent layers, the splice's slices at their own row ids
+        let lg_grid <- hc_body_logits(tr, toks, keep_row_ids = true, grid = int2(3, 2))
+        let lg_grid_split <- hc_body_logits(tr, toks, keep_row_ids = true, grid = int2(3, 2), fuse = false)
+        let dgs = arr_maxdiff(lg_grid, lg_grid_split)
+        var peak = 0.0
+        for (v in lg_grid) {
+            peak = max(peak, abs(v))
+        }
+        log_logits_pair(tr, "embd_prefill_hc grid fused-vs-splice, peak {peak}", lg_grid, lg_grid_split, dgs)
+        tt |> success(dgs <= HC_SPLICE_REL * peak, "a grid-roped body's three-call splice lands by the fused form ({dgs} of a {peak} peak)")
+        let lg_tall <- hc_body_logits(tr, toks, keep_row_ids = true, grid = int2(2, 3))
+        log_logits_pair(tr, "embd_prefill_hc 3x2-vs-2x3", lg_grid, lg_tall, arr_maxdiff(lg_grid, lg_tall))
+        check_exceeds(tt, "control: a 3x2 grid against a 2x3 one", lg_grid, lg_tall, MOVED)
+    }
+    delete toks
+}
+
+// Lynxpda's micro-qwen4exp trunk, one block.
+[test(description = "On micro-qwen4exp's trunk on the CPU an embedding body - head tokens, media rows that are the embeddings of the model's embedding-row token, tail tokens - prefills to the token prefill's logits bit for bit, the hyper-connection residual and the n-gram side input built by the pre-stack step over the body's row ids; with the ids dropped the logits differ. Rows with no ids prefill as the embedding-row token's own prefill bit for bit, that token is the file's image token, the n-gram's EOS where none is named and 0 with no n-gram. With its media rows a 3x2 grid the body prefills on the model's recurrent layers, its three-call splice within 0.45 of the peak logit of the fused form, and a 2x3 grid reads differently.")]
+def test_embd_prefill_hc_micro(t : T?) {
+    return if (!family_on(t, "qwen4exp"))
+    with_cpu_home_() {
+        with_cpu_and_gpu_model(t, "vision", "micro-qwen4exp/micro-qwen4exp-realqsa.gguf", HC_CTX, [cpu_cells_form(QuantMode.q8)]) $(var m; _form) {
+            tower_cell(t, "the embedding prefill on a hyper-connection model: the pre-stack step over the body's row ids", m, @@test_embd_prefill_hc)
+        }
+    }
 }
 
 // llama2.c's stories15M checkpoint, one block.

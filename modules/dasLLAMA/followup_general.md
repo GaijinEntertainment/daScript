@@ -3097,3 +3097,8 @@
     `mtp_accept` or `kv_fixed`, each a key `GET /config` answers and `control.html`'s `FIELDS` table reads. Done =
     both fixtures re-captured by the commands of `tests/fixtures/README.md`, and the folder's checklist saying that a
     key a table of the page names counts as a read of that key.
+347. **No bench cell spawns an image turn on a hyper-connection model.** `performance/gen_bench_records.das` runs an
+    image-chat cell on a model whose spec names an mmproj companion, and no hyper-connection model's spec does: an
+    image turn on Qwen4-35B-A3B reaches the embedding prefill's pre-stack step (`embd_pre_stack`,
+    `ARCHITECTURE_ENGINE_SERVING.md#scheduler-step`), which no spawned or manual cell's input reaches. Done = the
+    Qwen4-35B-A3B spec with its mmproj companion and an image-chat cell on it, its rows owed by the release re-mint.

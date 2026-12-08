@@ -6598,9 +6598,18 @@ against a causal prefill at sequential positions, an 11x2 grid against a 2x11 on
 rows causal - no row ahead of the span's last row moves when that row is perturbed; plus the deepstack
 wide-row rail (stamped `n_deepstack`): zero-tail wide == narrow bit-exact, nonzero tails move the
 logits, slice 0 vs slice 2 add at different depths, no stale plane after the quantum; stories15M
-fixture (`test_prefill.das`'s `test_flash_fp32` / `test_flash_q8`), skips without it. The checkpoint loads once a
-form in the file's one block (`test_attn_span_stories15m`, `with_model_once_at` under the llama2.c folder): the float
-weights carry every cell, and a cell that stamps the toy's config puts it back.
+fixture (`test_prefill.das`'s `test_flash_fp32` / `test_flash_q8`), those cells skip without it. The
+checkpoint loads once a form in its block (`test_attn_span_stories15m`, `with_model_once_at` under the
+llama2.c folder): the float weights carry each of that block's cells, and a cell that stamps the toy's
+config puts it back. `test_embd_prefill_hc_micro` is the micro-qwen4exp trunk's block in the area
+(`with_cpu_and_gpu_model`, the q8 CPU form; it skips without `micro-qwen4exp-realqsa.gguf`, without the
+qwen4exp family armed, or interpreted): an embedding body whose media rows are the embeddings of the
+model's embedding-row token prefills to the token prefill's logits bit for bit - the pre-stack step
+builds the hyper-connection residual and the n-gram rows over the body's row ids - and with the ids
+dropped the logits differ; rows with no ids prefill as that token's own prefill; `ple_embd_token`'s three
+arms (the file's image token, the EOS, 0); and the body with its media rows a 3x2 grid prefills on the
+recurrent layers, its splice within `HC_SPLICE_REL` of the fused form (the carrier's random experts flip
+near-ties when the batching changes) and a 2x3 grid apart.
 `test_cpu_prefill_tripwire.das` - the CPU-prefill guard: an undeclared prefill trips - span,
 causal, MROPE-quantum, and DEEPSTACK-quantum alike (the metal rail serves all four, so a
 CPU-served one is a silent fallback);

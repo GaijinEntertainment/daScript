@@ -3550,7 +3550,7 @@ struct Session {
     @scratch ple_proj : array<float>     // model-proj scratch for the pre-step (npos x n_layers x ple)
     @scratch ple_gate : array<float>     // per-(position) gate vector for the layer block (npos x ple)
     @scratch ple_gpu_tokens : array<int64>  // stashed token rows for a driver-owned pre-step (see register_ple_gpu_gate)
-    @scratch embd_ids : array<int64>        //!< the token id of each row of the embedding body about to prefill, 0 for a media row; empty = every row the padding token's
+    @scratch embd_ids : array<int64>        //!< the token id of each row of the embedding body about to prefill, `ple_embd_token` for a media row; empty = every row that token's
     ple_gpu_pending : bool      // forward_prefill skipped the CPU pre-step — the engaged driver builds it
     @scratch embed_gpu_tokens : array<int64>
     embed_gpu_pending : bool
@@ -6139,6 +6139,11 @@ def hc_dim(c : Config) : int64 => c.hyper_conn ? c.hc_count * c.dim : 0l
 
 //! the n-gram PLE side input is on: one layer's block is preceded by the hashed rows
 def has_ple_ngram(c : Config) : bool => c.ple_layer >= 0l
+
+//! the token id an embedding-fed row stands as in a side input: an n-gram model's image token, its EOS where the file names
+//! none, and the padding token 0 on every other model
+def ple_embd_token(c : Config) : int64
+    => !has_ple_ngram(c) ? 0l : (c.ple_image_token != 0l ? c.ple_image_token : c.ple_eos_token)
 
 //! a session of `c` keeps nothing past the rows it holds - no recurrent state, NextN head row or n-gram ring - so a forward from
 //! position 0 rewrites everything the next one reads: the embed pool reuses such sessions, the scratch window shares one region
