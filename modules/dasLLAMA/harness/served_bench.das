@@ -284,7 +284,7 @@ def private client_of(url : string) : OpenAIClient {
 //! `messages` as one streamed chat turn under the client clock; `started`, when given, reads 1 from the first reply text on
 def run_messages(plan : Plan; var messages : array<ChatMessage>; budget : int; started : Atomic32? = null) : Turn {
     var turn = Turn(cached_tokens = -1l)
-    var req <- ChatCompletionRequest(model = plan.model, max_tokens = budget, temperature = 0.0, messages <- messages,
+    var req <- ChatCompletionRequest(model = plan.model, max_tokens = budget, greedy = true, messages <- messages,
                                      stream_options = StreamOptions(include_usage = true),
                                      chat_template_kwargs = "\{\"enable_thinking\":{plan.think}}")
     var got <- stream_marked(plan.url, req, TURN_TIMEOUT_S, started)

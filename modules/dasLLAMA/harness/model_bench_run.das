@@ -23,7 +23,7 @@ options _dasllama_internal = true
 // row the folder holds for the model, ours and the reference's side by side. `--report` writes the pages from the files a
 // folder already holds and starts nothing.
 // `--llama-server` runs the reference in ours' place: llama.cpp's server on the same file, every layer on the GPU, the
-// slots and the context a slot of the config, greedy (`--temp 0`: the bench's client cannot send a zero temperature).
+// slots and the context a slot of the config, greedy (`--temp 0`: the bench's requests name no temperature).
 // Its files carry `.ref` in their names and its card is an engine `llama.cpp` run, so the two cards of a model sit
 // side by side. `--server-arg` runs any other server: its command line an argument a flag, `{gguf}`, `{port}`,
 // `{ctx}` and `{streams}` filled in; an arm's flags are the config's `das` side.

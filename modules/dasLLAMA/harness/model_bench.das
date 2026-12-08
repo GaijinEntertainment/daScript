@@ -9,12 +9,14 @@ options indenting = 4
 //       [--streams N] [--wide] [--arm <name>] [--out <tests.json>] [--raw <requests.jsonl>] [--label <label>]
 //       [--ultralong <ctx>] [--behind <ctx>] [--slot-tag <tag>] [--only <kinds>] [--lengths <n,n,...>]
 //
-// A cell is one prompt length: `reps` streamed chat turns, greedy, thinking off, each a prompt no server has seen (a
+// A cell is one prompt length: `reps` streamed chat turns, thinking off, each a prompt no server has seen (a
 // nonce opens it, and `cache_prompt: false` asks a llama.cpp-family server to keep it out of its cache), answered in
 // `reply_tokens` tokens. ONE request gives both rates: prefill = the prompt tokens over the time to the first reply
 // text, decode = the reply's tokens after the first over the time after it - the decode rate AT that context length.
 // The prompt is Python sources (`benchmarks/data/python_context.txt`) cut to the length, then a code-writing task; the
-// shortest cell is the task alone. Token counts are the server's own, off the closing usage chunk: one untimed turn a
+// shortest cell is the task alone. A request names no temperature: a turn samples as its server does by default - greedy
+// on dasllama-server, and on a reference the runner starts at a zero temperature - so a third-party server started by
+// hand writes its own default's text. Token counts are the server's own, off the closing usage chunk: one untimed turn a
 // cell reads the tokens its cut makes and the cut is scaled to the length (the cell's warm-up too).
 // The ladder climbs the config's lengths and stops at the first cell its own measured rates predict past
 // `cell_seconds`; a turn that outlasts three times its prediction is cut off and its cell refused. A cell is refused,
