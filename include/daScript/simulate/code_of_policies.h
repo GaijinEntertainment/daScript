@@ -7,7 +7,7 @@ namespace das {
 
     // bump when CodeOfPolicies changes layout or meaning without changing size — a field
     // reorder/repurpose, or an insert that lands in a padding pocket (sizeof can't see those)
-    #define DAS_POLICIES_VERSION    9
+    #define DAS_POLICIES_VERSION    10
 
     // per-binary linkage for the ABI-stamp functions: at -O0 gcc/clang emit them as weak
     // default-visibility symbols, and the dynamic linker would bind every binary to the FIRST
@@ -166,7 +166,9 @@ namespace das {
         bool jit_exe_mode = false;                // Create executable
         bool jit_emit_object = false;            // Offline AOT: emit a .o (this module only) + a load ctor registering its functions into the AOT library, for static linking into a host
         bool jit_emit_prologue = false;          // Emit prologue for all functions and blocks
-        string jit_output_path;                  // Folder to store compiled dll's. By default it'll be .cache/daslang/<namespace> under the working directory
+        bool jit_keep_objects = false;           // In-memory JIT: keep each module's machine code; a later compile links it again when the module did not change
+        string cache_dir;                        // Root folder of the disk caches (module cache, JIT objects). Empty: .cache/daslang under the working directory
+        string jit_output_path;                  // Folder to store compiled dll's. By default it'll be <cache root>/<namespace>
         int32_t jit_opt_level = 3u;              // Opt level for LLVM to codegen and IR optimizations
         int32_t jit_size_level = 0u;             // Opt level for LLVM for binary size
         string jit_path_to_shared_lib;           // Path to libDaScript. Optional, we'll try to find it in _das_root_/lib/ if not provided.
@@ -201,4 +203,5 @@ namespace das {
     DAS_CC_API void verifyCodeOfPoliciesStamp ( const CodeOfPolicies & policies );
 
     DAS_CC_API bool setCodeOfPolicy ( CodeOfPolicies & policies, const string & policy, string & error );
+    inline string cacheRoot ( const CodeOfPolicies & policies ) { return policies.cache_dir.empty() ? ".cache/daslang" : policies.cache_dir; }
 }

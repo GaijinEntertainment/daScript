@@ -366,7 +366,7 @@ namespace das {
         AstSerializer & serializeModule ( Module & module, bool already_exists );
 
         static constexpr uint32_t getVersion () {
-            return 315;   // 315: Expression drops printFlags
+            return 316;   // 316: jit_keep_objects policy
         }
 
         void serializeProgram ( ProgramPtr program, ModuleGroup & libGroup ) noexcept;
@@ -543,7 +543,7 @@ namespace das {
         void install ( const string & readFrom, const string & writeTo, bool quiet = false );
         ModuleCacheStream stream () const { return ModuleCacheStream { reader.get(), writer.get() }; }
         Result finish ();
-        static string defaultPath ( const string & scriptPath, const string & hostBinary, const string & hostOptions );
+        static string defaultPath ( const string & scriptPath, const string & hostBinary, const string & hostOptions, const string & cacheRoot );
         static string embeddedHostOptions ( const CodeOfPolicies & policies, bool hostScripts = true );   // hostOptions for a script's compile_file: argv up to `--` (less its .das names when !hostScripts) + policies hash
         static string embeddedPath ( const string & scriptPath, const CodeOfPolicies & policies, bool hostScripts = true );
         SerializationStorageVector  readStorage, writeStorage;

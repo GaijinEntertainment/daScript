@@ -605,7 +605,7 @@ int compile_and_run ( const string & fn, const string & mainFnName, bool outputP
     bool cacheQuiet = false;
     if ( !moduleCacheExplicit && !noModuleCache && serFile.empty() && deserFile.empty()
         && jitEnabled != JitMode::Executable && !compileOnly && !buildingDocumentation && !debuggerRequired && !useAot ) {
-        cacheReadPath = cacheWritePath = ModuleFileCache::defaultPath(fn, hostBinary, hostOptions);
+        cacheReadPath = cacheWritePath = ModuleFileCache::defaultPath(fn, hostBinary, hostOptions, cacheRoot(policies));
         cacheQuiet = true;
     }
     moduleCache.install(cacheReadPath, cacheWritePath, cacheQuiet);

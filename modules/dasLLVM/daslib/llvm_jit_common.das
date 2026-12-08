@@ -638,6 +638,9 @@ def public declare_extern_fn(name : string; typ : LLVMTypeRef) : LLVMOpaqueValue
 
 def public jit_map_symbol(f : LLVMOpaqueValue?; address : void?) {
     g_engine.map_symbol(LLVMGetValueName(f), address)
+    if (g_jit_keep_objects) {
+        jit_kept_symbol(LLVMGetValueName(f), address)
+    }
 }
 
 def public jit_add_extern(name : string; typ : LLVMTypeRef; fnAddr : void?) {
@@ -679,6 +682,9 @@ var public g_emit_aot_object_globals = false
 //! a shipped artifact (-exe or -lib) is being emitted:
 //! $::is_standalone_exe folds to true, no accessor slot is exported
 var public g_jit_exe_mode = false
+
+//! the in-memory JIT keeps each partition's object (jit_keep_objects)
+var public g_jit_keep_objects = false
 
 // --jit-split-modules is active: per-das-module partitions, one .o each, one linked DLL. Flips
 // function impls to external-hidden (cross-partition calls) and shared-name globs to linkonce_odr.

@@ -109,6 +109,8 @@ JIT dll mode - if enabled, JIT will generate DLL's into JIT output folder and lo
 JIT exe mode - if enabled, JIT will generate standalone executable.
 JIT offline AOT object mode - emit a native .o (this module only) with a load constructor registering its functions into the AOT library, for static linking into a host binary.
 JIT will always emit function prologues, which allows call-stack in debuggers.
+In-memory JIT keeps the machine code of each module; a later compile of a module that did not change links it again, with no codegen.
+Root folder of the disk caches (the module cache and the JIT objects); empty means .cache/daslang under the working directory.
 JIT output folder (where JIT compiled code will be stored).
 JIT optimization level for compiled code (0-3).
 JIT size optimization level for compiled code (0-3).

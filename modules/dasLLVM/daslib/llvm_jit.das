@@ -135,7 +135,8 @@ def get_file_info_global(_g_builder : LLVMOpaqueBuilder?; types : PrimitiveTypes
  * @names for all names will be create FileInfo ptr with correct filename
  */
 [macro_function]
-def generate_fileinfo_ctor_dtor(types : PrimitiveTypes; names : table<string>; jit_mode : bool) {
+def generate_fileinfo_ctor_dtor(types : PrimitiveTypes; names : table<string>; jit_mode : bool;
+                                suffix : string) {
     var ctor_builder = LLVMCreateBuilderInContext(g_ctx)
     var dtor_builder = LLVMCreateBuilderInContext(g_ctx)
     defer() {
@@ -145,8 +146,8 @@ def generate_fileinfo_ctor_dtor(types : PrimitiveTypes; names : table<string>; j
 
     let functionType = jit_fn_type($() : void {})
 
-    let constructor = LLVMAddFunctionWithType(g_mod, "fileinfo_constructor", functionType)
-    let destructor = LLVMAddFunctionWithType(g_mod, "fileinfo_destructor", functionType)
+    let constructor = LLVMAddFunctionWithType(g_mod, "fileinfo_constructor{suffix}", functionType)
+    let destructor = LLVMAddFunctionWithType(g_mod, "fileinfo_destructor{suffix}", functionType)
 
     if (!jit_mode) {
         set_private_linkage(constructor)
@@ -8749,7 +8750,8 @@ def public generate_llvm_code(var dll : DLLHandle?; fmna : DllName; dll_enabled 
 [macro_function]
 def public generate_global_ctors_dtors(target : JitTarget; types : PrimitiveTypes?; jit_mode : bool;
                                        aot_ctor : LLVMOpaqueValue? = null;
-                                       aot_dtor : LLVMOpaqueValue? = null) {
+                                       aot_dtor : LLVMOpaqueValue? = null;
+                                       fileinfo_suffix : string = "") {
     // nolint:STYLE014 - the failure is silent at both ends; both halves of the WHY must survive
     // Mach-O codegen lowers llvm.global_dtors into __cxa_atexit(.., extern_weak @__dso_handle)
     // registrations, and an in-memory image can satisfy neither end: RuntimeDyld's failed
@@ -8762,13 +8764,36 @@ def public generate_global_ctors_dtors(target : JitTarget; types : PrimitiveType
     let in_memory_darwin = jit_mode && get_platform_name() == "darwin"
     var ctor_dtor <- [
         // FileInfo
-        generate_fileinfo_ctor_dtor(*types, active_filenames, jit_mode)
+        generate_fileinfo_ctor_dtor(*types, active_filenames, jit_mode, fileinfo_suffix)
     ]
     if (aot_ctor != null) {
         ctor_dtor |> push((aot_ctor, aot_dtor))
     }
     add_ctor_dtor_function(target, ctor_dtor, types, in_memory_darwin)
     reset_codegen_accumulators()
+}
+
+//! the fileinfo ctor and dtor that the context state calls;
+//! they call the ones of every kept partition
+[macro_function]
+def public generate_fileinfo_calls(suffixes : array<string>) {
+    let fn_type = jit_fn_type($() : void {})
+    var builder = LLVMCreateBuilderInContext(g_ctx)
+    for (what in fixed_array("constructor", "destructor")) {
+        let fn = LLVMAddFunctionWithType(g_mod, "fileinfo_{what}", fn_type)
+        set_public_linkage(fn)
+        LLVMPositionBuilderAtEnd(builder, LLVMAppendBasicBlockInContext(g_ctx, fn, "entry"))
+        for (suffix in suffixes) {
+            let name = "fileinfo_{what}{suffix}"
+            var callee = LLVMGetNamedFunction(g_mod, name)
+            if (callee == null) {
+                callee = LLVMAddFunctionWithType(g_mod, name, fn_type)
+            }
+            LLVMBuildCall2(builder, fn_type, callee, "")
+        }
+        LLVMBuildRetVoid(builder)
+    }
+    LLVMDisposeBuilder(builder)
 }
 
 // Clears the per-codegen-run accumulators (filenames). Drained at the tail of

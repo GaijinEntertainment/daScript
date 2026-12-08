@@ -14,6 +14,8 @@ require jit
 class public JitEngine {
     def abstract map_symbol(name : string; address : void?) : void
     def abstract load(tm : LLVMTargetMachineRef; mod : LLVMOpaqueModule?) : void
+    //! takes the buffer; every symbol is mapped before the first load
+    def abstract load_object(obj : LLVMOpaqueMemoryBuffer?) : void
     def abstract lookup(name : string) : void?
     //! the engine handle for the context state, which frees it
     //! (module_jit.cpp)
@@ -51,6 +53,17 @@ class public OrcEngine : JitEngine {
             LLVMDisposeMessage(error)
             panic("LLVM JIT: {msg}")
         }
+        load_object(obj)
+    }
+
+    def override load_object(obj : LLVMOpaqueMemoryBuffer?) : void {
+        if (jit == null) {
+            start()
+        }
+        orc_check(LLVMOrcLLJITAddObjectFile(jit, LLVMOrcLLJITGetMainJITDylib(jit), obj))
+    }
+
+    def private start {
         let builder = unsafe(reinterpret<LLVMOrcOpaqueLLJITBuilder?>(jit_seh_lljit_builder()))
         orc_check(LLVMOrcCreateLLJIT(unsafe(addr(jit)), builder))
         let jd = LLVMOrcLLJITGetMainJITDylib(jit)
@@ -64,7 +77,6 @@ class public OrcEngine : JitEngine {
             let mu = LLVMOrcAbsoluteSymbols(pairs, uint64(long_length(syms)))
             orc_check(LLVMOrcJITDylibDefine(jd, mu))
         }
-        orc_check(LLVMOrcLLJITAddObjectFile(jit, jd, obj))
     }
 
     def override lookup(name : string) : void? {
@@ -89,3 +101,4 @@ class public OrcEngine : JitEngine {
         delete symbols
     }
 }
+

@@ -38,6 +38,9 @@
 #include "jit_runtime.h"
 
 #include <stdlib.h>
+#include <mutex>
+#include <unordered_map>
+#include <unordered_set>
 #include <stdio.h>
 #include <inttypes.h>
 #include <cstdlib>
@@ -587,7 +590,113 @@ namespace das {
         void *shared_lib = nullptr;
         void *llvm_ee = nullptr;
         void *llvm_context = nullptr;
+        void *kept = nullptr;
     };
+
+    // jit_keep_objects: the registry holds weak refs, so an object lives while a context runs its code
+    struct JitKeptObject {
+        vector<char> bytes;
+    };
+
+    struct JitKeptSet {
+        vector<shared_ptr<JitKeptObject>> objects;
+    };
+
+    static std::mutex g_kept_mutex;
+    static std::unordered_map<uint64_t, weak_ptr<JitKeptObject>> g_kept_objects;
+    static vector<std::pair<string, void *>> g_kept_symbols;
+    static std::unordered_set<string> g_kept_symbol_names;
+
+    void * jit_kept_set_new () {
+        return new JitKeptSet();
+    }
+
+    void jit_kept_set_delete ( void * set ) {
+        delete static_cast<JitKeptSet *>(set);
+    }
+
+    void * jit_kept_object_find ( void * set, uint64_t key ) {
+        std::lock_guard<std::mutex> guard(g_kept_mutex);
+        auto it = g_kept_objects.find(key);
+        if ( it == g_kept_objects.end() ) return nullptr;
+        auto obj = it->second.lock();
+        if ( !obj || obj->bytes.empty() ) return nullptr;
+        static_cast<JitKeptSet *>(set)->objects.push_back(obj);
+        return obj.get();
+    }
+
+    void * jit_kept_object_add ( void * set, uint64_t key ) {
+        auto obj = make_shared<JitKeptObject>();
+        std::lock_guard<std::mutex> guard(g_kept_mutex);
+        g_kept_objects[key] = obj;
+        static_cast<JitKeptSet *>(set)->objects.push_back(obj);
+        return obj.get();
+    }
+
+    void jit_kept_object_store ( void * obj, const void * data, uint64_t size ) {
+        auto bytes = static_cast<const char *>(data);
+        static_cast<JitKeptObject *>(obj)->bytes.assign(bytes, bytes + size);
+    }
+
+    void * jit_kept_object_data ( void * obj ) {
+        return static_cast<JitKeptObject *>(obj)->bytes.data();
+    }
+
+    uint64_t jit_kept_object_size ( void * obj ) {
+        return static_cast<JitKeptObject *>(obj)->bytes.size();
+    }
+
+    bool jit_kept_object_save ( void * obj, const char * path ) {
+        auto & bytes = static_cast<JitKeptObject *>(obj)->bytes;
+        FILE * file = das_fopen_utf8(path ? path : "", "wb");
+        if ( !file ) return false;
+        bool ok = fwrite(bytes.data(), 1, bytes.size(), file) == bytes.size();
+        return (fclose(file) == 0) && ok;
+    }
+
+    bool jit_kept_object_load ( void * obj, const char * path ) {
+        FILE * file = das_fopen_utf8(path ? path : "", "rb");
+        if ( !file ) return false;
+        vector<char> bytes;
+        char buf[65536];
+        while ( size_t n = fread(buf, 1, sizeof(buf), file) ) {
+            bytes.insert(bytes.end(), buf, buf + n);
+        }
+        bool ok = !ferror(file) && !bytes.empty();
+        fclose(file);
+        if ( ok ) static_cast<JitKeptObject *>(obj)->bytes = std::move(bytes);
+        return ok;
+    }
+
+    int32_t jit_kept_object_count () {
+        std::lock_guard<std::mutex> guard(g_kept_mutex);
+        for ( auto it = g_kept_objects.begin(); it != g_kept_objects.end(); ) {
+            if ( it->second.expired() ) it = g_kept_objects.erase(it); else ++it;
+        }
+        return int32_t(g_kept_objects.size());
+    }
+
+    // a kept object is linked again without its codegen, which mapped the host functions it calls
+    void jit_kept_symbol ( const char * name, void * address ) {
+        std::lock_guard<std::mutex> guard(g_kept_mutex);
+        if ( g_kept_symbol_names.insert(name ? name : "").second ) {
+            g_kept_symbols.emplace_back(name ? name : "", address);
+        }
+    }
+
+    void jit_kept_symbols ( const TBlock<void,const char *,void *> & block, Context * context, LineInfoArg * at ) {
+        vector<std::pair<string, void *>> symbols;
+        {
+            std::lock_guard<std::mutex> guard(g_kept_mutex);
+            symbols = g_kept_symbols;
+        }
+        for ( auto & sym : symbols ) {
+            vec4f args[2];
+            args[0] = cast<const char *>::from(sym.first.c_str());
+            args[1] = cast<void *>::from(sym.second);
+            context->invoke(block, args, nullptr, at);
+        }
+    }
 
     void jit_get_jit_state(const TBlock<void,const void*, const void*, const void*> &block, Context * context, LineInfoArg * at) {
         JitState none;
@@ -634,6 +743,7 @@ namespace das {
         } else {
             jit_free_engine(state->llvm_ee, state->llvm_context);
         }
+        jit_kept_set_delete(state->kept);
         delete state;
     }
 
@@ -647,6 +757,16 @@ namespace das {
         held = shared_ptr<void>(new JitState{shared_lib, llvm_ee, llvm_context}, [](void * p) {
             jit_release_state(static_cast<JitState *>(p));
         });
+    }
+
+    void jit_set_kept_objects ( Context & context, void * set ) {
+        auto state = static_cast<JitState *>(context.code->jitState.get());
+        if ( !state ) {
+            jit_kept_set_delete(set);
+            return;
+        }
+        jit_kept_set_delete(state->kept);
+        state->kept = set;
     }
 
     void jit_release_jit_state ( Context * context ) {
@@ -851,6 +971,43 @@ namespace das {
             addExternInline<DAS_BIND_FUN(jit_free_engine)>(*this, lib, "free_jit_engine",
                 SideEffects::worstDefault, "jit_free_engine")
                     ->args({"llvm_ee","llvm_ctx"});
+            addExternInline<DAS_BIND_FUN(jit_kept_set_new)>(*this, lib, "jit_kept_set_new",
+                SideEffects::modifyExternal, "jit_kept_set_new");
+            addExternInline<DAS_BIND_FUN(jit_kept_set_delete)>(*this, lib, "jit_kept_set_delete",
+                SideEffects::modifyExternal, "jit_kept_set_delete")
+                    ->args({"set"});
+            addExternInline<DAS_BIND_FUN(jit_kept_object_find)>(*this, lib, "jit_kept_object_find",
+                SideEffects::modifyExternal, "jit_kept_object_find")
+                    ->args({"set","key"});
+            addExternInline<DAS_BIND_FUN(jit_kept_object_add)>(*this, lib, "jit_kept_object_add",
+                SideEffects::modifyExternal, "jit_kept_object_add")
+                    ->args({"set","key"});
+            addExternInline<DAS_BIND_FUN(jit_kept_object_store)>(*this, lib, "jit_kept_object_store",
+                SideEffects::modifyExternal, "jit_kept_object_store")
+                    ->args({"obj","data","size"});
+            addExternInline<DAS_BIND_FUN(jit_kept_object_data)>(*this, lib, "jit_kept_object_data",
+                SideEffects::accessExternal, "jit_kept_object_data")
+                    ->args({"obj"});
+            addExternInline<DAS_BIND_FUN(jit_kept_object_size)>(*this, lib, "jit_kept_object_size",
+                SideEffects::accessExternal, "jit_kept_object_size")
+                    ->args({"obj"});
+            addExternInline<DAS_BIND_FUN(jit_kept_object_save)>(*this, lib, "jit_kept_object_save",
+                SideEffects::modifyExternal, "jit_kept_object_save")
+                    ->args({"obj","path"});
+            addExternInline<DAS_BIND_FUN(jit_kept_object_load)>(*this, lib, "jit_kept_object_load",
+                SideEffects::modifyExternal, "jit_kept_object_load")
+                    ->args({"obj","path"});
+            addExternInline<DAS_BIND_FUN(jit_kept_object_count)>(*this, lib, "jit_kept_object_count",
+                SideEffects::accessExternal, "jit_kept_object_count");
+            addExternInline<DAS_BIND_FUN(jit_kept_symbol)>(*this, lib, "jit_kept_symbol",
+                SideEffects::modifyExternal, "jit_kept_symbol")
+                    ->args({"name","address"});
+            addExternInline<DAS_BIND_FUN(jit_kept_symbols)>(*this, lib, "jit_kept_symbols",
+                SideEffects::accessExternal, "jit_kept_symbols")
+                    ->args({"block","context","at"});
+            addExternInline<DAS_BIND_FUN(jit_set_kept_objects)>(*this, lib, "set_jit_kept_objects",
+                SideEffects::worstDefault, "jit_set_kept_objects")
+                    ->args({"context","set"});
             addConstant<uint32_t>(*this, "SIZE_OF_PROLOGUE", uint32_t(sizeof(Prologue)));
             addConstant<uint32_t>(*this, "SIZE_OF_SIMNODE_INTEROP", uint32_t(sizeof(SimNode_AotInteropBase)));
             addConstant<uint32_t>(*this, "CONTEXT_OFFSET_OF_EVAL_TOP", uint32_t(uint32_t(offsetof(Context, stack) + offsetof(StackAllocator, evalTop))));
