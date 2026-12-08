@@ -15,6 +15,8 @@ require ../harness/_served_turn.das   // reply_rate
 require ../harness/served_bench.das
 require ../harness/model_bench.das   // the model bench's turn, cell and wave
 require ../harness/model_bench_run.das   // its runner: the command lines, the run files, a model's starts
+require ../harness/load_bench.das   // the load bench's rules: the draws, the window's totals, the settings check
+require daslib/random   // random_seed: the draws' seed
 require daslib/command_line   // get_das_exe: the fake's child runs on this process's binary
 require ../harness/_model_bench.das   // its settings
 require ../harness/_model_bench_report.das   // its page
@@ -695,6 +697,149 @@ def test_model_bench_against_a_fake_server(t : T?) {
             let down = run_wave_cell(BenchArgs(url = base_url, model_id = "fail"), "tg3@2", "ctx", "run", 0, 2, 1, 3, 30, 2.0)
             t |> success(find(down.why, "the warm-up turn") >= 0, "a server that fails every turn refuses the wave at its warm-up: {down.why}")
         }
+    }
+}
+
+[test(description = "The load bench draws a length inside its range, log-uniform where a uniform draw is not, and a step's kind by the shares with its lengths in the kind's range")]
+def test_load_bench_draws(t : T?) {
+    t |> run("a drawn length stays in its range, half of the draws under the range's geometric middle") @(t : T?) {
+        var seed = random_seed(7)
+        var under = 0
+        var outside = 0
+        for (_i in range(4000)) {
+            let n = drawn_log_uniform(seed, 100, 10000)
+            outside += n < 100 || n > 10000 ? 1 : 0
+            under += n < 1000 ? 1 : 0
+        }
+        t |> equal(outside, 0, "no draw leaves 100..10000")
+        t |> success(under > 1800 && under < 2200, "log-uniform: {under} of 4000 under 1000, the range's geometric middle")
+        var even = 0
+        for (_i in range(4000)) {
+            even += drawn_uniform(seed, 100, 10000) < 1000 ? 1 : 0
+        }
+        t |> success(even < 1800, "control: a uniform draw puts {even} of 4000 under 1000, outside that band")
+        t |> equal(drawn_log_uniform(seed, 50, 50), 50, "a range of one length is that length")
+    }
+    t |> run("a step's kind follows the shares, its lengths the kind's range") @(t : T?) {
+        var seed = random_seed(3)
+        var job = AgentJob(chunk_min = 400, chunk_max = 12000, terminal_min = 40, terminal_max = 2500, reply_min = 300,
+            reply_max = 4000, note_min = 60, note_max = 1500, terminal_share = 1)
+        var off = 0
+        for (_i in range(200)) {
+            let step = drawn_step(seed, job)
+            off += step.kind != StepKind.terminal || step.result_tokens < 40 || step.result_tokens > 2500 ? 1 : 0
+            off += step.note_tokens < 60 || step.note_tokens > 1500 ? 1 : 0
+        }
+        t |> equal(off, 0, "a terminal share alone draws terminal steps inside the terminal and note ranges")
+        job.terminal_share = 0
+        job.read_share = 1
+        let read = drawn_step(seed, job)
+        t |> success(read.kind == StepKind.read && read.result_tokens >= 400 && read.result_tokens <= 12000,
+            "a read share alone draws a read answered inside the chunk range ({read.result_tokens} tokens)")
+        job.read_share = 0
+        job.write_share = 1
+        let wrote = drawn_step(seed, job)
+        t |> success(wrote.kind == StepKind.write && wrote.lines >= 300 / TOKENS_A_LINE && wrote.result_tokens == 0,
+            "a write share alone draws a write: a file of lines, no result text ({wrote.lines} lines)")
+    }
+}
+
+[test(description = "The load bench counts a turn in flight at the window's end by the share of its reply inside the window, a reply with no text mark whole or not at all, a turn's prompt less its cached tokens and a failed turn apart, with every count of the totals, and refuses settings that cannot run: a context the first two steps pass, no agents, a range from 0, no reply cap, no share above 0")]
+def test_load_bench_rules(t : T?) {
+    t |> run("the window's totals: a turn inside it whole, one in flight in part, one that began past it and a failed one not at all") @(t : T?) {
+        let window = 1000000l
+        var turns <- [
+            LoadTurn(kind = StepKind.read, called = "read_file", end_us = 400000l, ttft_us = 100000l, prompt_tokens = 1000l,
+                cached_tokens = 600l, completion_tokens = 50l, cut = true, reasoning_chars = 12),
+            LoadTurn(kind = StepKind.terminal, step = 1, start_us = 500000l, end_us = 1500000l, ttft_us = 250000l,
+                prompt_tokens = 2000l, cached_tokens = -1l, completion_tokens = 300l),
+            LoadTurn(kind = StepKind.write, step = 2, start_us = 900000l, end_us = 1900000l, ttft_us = 200000l,
+                prompt_tokens = 5000l, completion_tokens = 80l),
+            LoadTurn(kind = StepKind.read, step = 3, error = "HTTP 500"),
+            LoadTurn(kind = StepKind.terminal, called = "terminal", step = 1, start_us = 450000l, end_us = 600000l,
+                ttft_us = 100000l, prompt_tokens = 300l, cached_tokens = -1l, completion_tokens = 20l),
+            LoadTurn(kind = StepKind.write, called = "write_file", step = 2, start_us = 700000l, end_us = 900000l,
+                ttft_us = 50000l, prompt_tokens = 400l, cached_tokens = 100l, completion_tokens = 30l)]
+        t |> equal(reply_share(turns[0], window), 1.0, "a turn that ended inside the window counts whole")
+        t |> success(abs(reply_share(turns[1], window) - 1.0 / 3.0) < 1.0e-6, "first text at 0.75 s, end at 1.5 s: a third of the reply is inside 1 s")
+        t |> equal(reply_share(turns[2], window), 0.0, "a reply that began past the window counts nothing")
+        let call_only = LoadTurn(kind = StepKind.read, called = "read_file", end_us = 300000l, ttft_us = -1l, completion_tokens = 9l)
+        t |> equal(reply_share(call_only, window), 1.0, "a reply of a tool call alone, no text to mark, counts whole inside the window")
+        let call_late = LoadTurn(kind = StepKind.read, called = "read_file", end_us = 1300000l, ttft_us = -1l, completion_tokens = 9l)
+        t |> equal(reply_share(call_late, window), 0.0, "and not at all past it")
+        let got = totals_of(turns, window)
+        t |> equal(got.turns, 3, "three turns ended inside the window")
+        t |> equal(got.late, 1 + 1, "two were in flight at its end")
+        t |> equal(got.failed, 1, "the failed turn is counted apart")
+        t |> equal(got.prefilled, 400l + 2000l + 300l + 300l, "pp-total: each prompt less its cached tokens, a usage that names no cache counting whole")
+        t |> equal(got.cached, 600l + 100l)
+        t |> equal(got.generated, 50l + 100l + 20l + 30l, "tg-total: the whole replies and a third of the in-flight one")
+        t |> equal(got.late_prefilled, 2000l)
+        t |> equal(got.late_generated, 100l)
+        t |> equal(got.conversations, 1, "the counted turn opened its conversation")
+        t |> success(got.reads == 1 && got.terminals == 1 && got.writes == 1, "the counted turns by kind ({got.reads}, {got.terminals}, {got.writes})")
+        t |> equal(got.cuts, 1, "one counted reply ended at its cap")
+        t |> success(got.thought == 1 && got.reasoning_chars == 12l, "one carried reasoning, 12 characters of it")
+        t |> equal(got.uncounted_cache, 1, "one counted usage named no cache; the in-flight one is not counted here")
+        t |> equal(got.off_script, 0, "its reply called the step's tool")
+        turns[0].called = ""
+        t |> equal(totals_of(turns, window).off_script, 1, "a counted reply that calls no tool is off script")
+        delete turns
+    }
+    t |> run("the settings check") @(t : T?) {
+        var args = LoadArgs()
+        t |> equal(unfit_why(args), "", "the defaults run")
+        args.context = 8000
+        t |> success(find(unfit_why(args), "past --context 8000") > 0, "a context the first two steps pass is refused: {unfit_why(args)}")
+        args.context = 32768
+        args.agents = 0
+        t |> success(!empty(unfit_why(args)), "no agents, no run")
+        var ranged = LoadArgs()
+        ranged.chunk_min = 0
+        t |> success(find(unfit_why(ranged), "--chunk-min") >= 0, "a range from 0 is refused: {unfit_why(ranged)}")
+        var stepped = LoadArgs()
+        stepped.step_tokens = 0
+        t |> success(find(unfit_why(stepped), "--step-tokens") == 0, "no reply cap is refused: {unfit_why(stepped)}")
+        var shareless = LoadArgs()
+        shareless.read_share = 0
+        shareless.terminal_share = 0
+        shareless.write_share = 0
+        t |> success(find(unfit_why(shareless), "--read-share") == 0, "no share above 0 is refused: {unfit_why(shareless)}")
+    }
+}
+
+[test(description = "Against a fake chat server a load run exits 0, counts its turns and both totals in its run file, writes one raw line a turn, and reads every counted turn off script where the server calls no tool; a server that fails a turn is REFUSED with exit 1 and no run file; a server whose calibration turns fail and settings that cannot run are refused ahead of the load", timeout = 1200)]
+def test_load_bench_against_a_fake_server(t : T?) {
+    with_test_server(type<FakeChatServer>) $(url) {
+        let out = path_join(test_temp_dir(), "load_bench_run.json")
+        let raw = path_join(test_temp_dir(), "load_bench_turns.jsonl")
+        remove(out)
+        remove(raw)
+        var args = LoadArgs(url = url, model_id = "fakesized", minutes = 0.03, agents = 2, out = out, raw = raw)
+        t |> equal(run_load(args), 0, "a load over a server that answers exits 0")
+        var err = ""
+        var js = read_json(fread(out), err)
+        t |> success(js != null, "the run file is JSON ({err})")
+        let turns = js?["totals"]?["turns"] ?? 0
+        let late = js?["totals"]?["late"] ?? 0
+        t |> success(turns > 0, "turns ended inside the window ({turns})")
+        t |> success((js?["totals"]?["prefilled"] ?? 0) > 0, "with prompt tokens prefilled")
+        t |> success((js?["totals"]?["generated"] ?? 0) > 0, "and reply tokens generated")
+        t |> equal(js?["totals"]?["off_script"] ?? -1, turns, "the fake calls no tool: every counted turn is off script")
+        t |> equal(js?["agents"] ?? 0, 2, "the run file names its agents")
+        t |> equal(count(fread(raw), "\n"), turns + late, "the raw file holds one line a turn, the in-flight ones with them")
+        unsafe {
+            delete js
+        }
+        remove(out)
+        args.model_id = "fakesized fakefailkept"
+        t |> equal(run_load(args), 1, "a server that fails a turn of a conversation refuses the run")
+        t |> equal(fread(out), "", "and writes no run file")
+        args.model_id = "fail"
+        t |> equal(run_load(args), 1, "a server whose calibration turns fail is refused ahead of the load")
+        let unfit = LoadArgs(url = url, model_id = "fakesized", agents = 0)
+        t |> equal(run_load(unfit), 1, "and so are settings that cannot run")
+        remove(raw)
     }
 }
 
