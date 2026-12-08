@@ -66,9 +66,10 @@ jobs:
   ###########################################################
     needs: pre_job
     if: needs.pre_job.outputs.should_skip != 'true'
-    # the same pinned image as release.yml's linux x86_64 cell, which reads this job's
-    # sccache slot: objects from another image's compiler never hit
-    runs-on: ubuntu-24.04
+    # the hosted image is the pinned one of release.yml's linux x86_64 cell, which reads this job's
+    # sccache slot: objects from another image's compiler never hit. Only a pull request leaves
+    # it for the self-hosted runner; a master push stays, and saves that slot.
+    runs-on: ${{ (github.event_name == 'pull_request' && vars.DASCI_RUNNERS == 'on' && github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","dasci"]') || 'ubuntu-24.04' }}
     # a cold sccache (the C++ base moved under the branch) builds the whole tree before
     # the smoke runs and finishes past 45 minutes; the budget holds that run with room
     timeout-minutes: 75
@@ -112,10 +113,16 @@ jobs:
         echo "SCCACHE_DIR=${{ runner.temp }}/sccache" >> $GITHUB_ENV
         echo "SCCACHE_GHA_ENABLED=false" >> $GITHUB_ENV
         echo "SCCACHE_CACHE_SIZE=2000M" >> $GITHUB_ENV
+        # DASCI_CACHE is the self-hosted runner's own disk; the repository's cache quota does not bound it.
+        if [ -n "${DASCI_CACHE:-}" ]; then
+          echo "SCCACHE_DIR=$DASCI_CACHE/sccache/bundle-linux-64-Release" >> $GITHUB_ENV
+          echo "SCCACHE_CACHE_SIZE=20000M" >> $GITHUB_ENV
+        fi
         echo "CMAKE_C_COMPILER_LAUNCHER=sccache" >> $GITHUB_ENV
         echo "CMAKE_CXX_COMPILER_LAUNCHER=sccache" >> $GITHUB_ENV
     # PRs restore read-only; the cron saves (the seeder), a master push saves too.
     - name: "Restore sccache objects"
+      if: runner.environment != 'self-hosted'
       uses: actions/cache/restore@v4
       with:
         path: ${{ runner.temp }}/sccache
@@ -132,14 +139,14 @@ jobs:
         cmake --build ./build --config Release --parallel
 
     - name: "Save sccache objects"
-      if: github.ref == 'refs/heads/master'
+      if: github.ref == 'refs/heads/master' && runner.environment != 'self-hosted'
       uses: actions/cache/save@v4
       with:
         path: ${{ runner.temp }}/sccache
         key: sccache-bundle-linux-64-Release@${{ github.run_id }}
 
     - name: "Prune older sccache slots"
-      if: github.ref == 'refs/heads/master'
+      if: github.ref == 'refs/heads/master' && runner.environment != 'self-hosted'
       env:
         GH_TOKEN: ${{ github.token }}
         SCKEY: sccache-bundle-linux-64-Release@
@@ -173,7 +180,8 @@ jobs:
   ###########################################################
     needs: pre_job
     if: needs.pre_job.outputs.should_skip != 'true'
-    runs-on: ubuntu-latest
+    # a master push stays hosted: it saves the slot a fork's pull request restores
+    runs-on: ${{ (github.event_name == 'pull_request' && vars.DASCI_RUNNERS == 'on' && github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","dasci"]') || 'ubuntu-latest' }}
     timeout-minutes: 90
     # actions: write needed for `gh cache delete` in the sccache refresh step.
     permissions:

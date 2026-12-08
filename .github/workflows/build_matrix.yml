@@ -31,7 +31,8 @@ jobs:
   build:
     needs: matrix
     name: "build (${{ matrix.target }}, ${{ matrix.architecture }}, ${{ matrix.cmake_preset }}, ${{ matrix.sanitizers }}${{ matrix.fast_math == 'ON' && ', fastmath' || '' }}${{ matrix.phase != 'all' && format(', {0}', matrix.phase) || '' }})"
-    runs-on: ${{ (matrix.self_hosted_label && vars.DASCI_RUNNERS == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(format('["self-hosted","{0}"]', matrix.self_hosted_label)) || matrix.runner }}
+    # a self_hosted_pr_only cell stays hosted on a master push, which saves the slot hosted runs restore
+    runs-on: ${{ (matrix.self_hosted_label && (matrix.self_hosted_pr_only != 'ON' || github.event_name == 'pull_request') && vars.DASCI_RUNNERS == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(format('["self-hosted","{0}"]', matrix.self_hosted_label)) || matrix.runner }}
     timeout-minutes: 270
     # actions: write needed for `gh cache delete` in the sccache refresh step.
     permissions:

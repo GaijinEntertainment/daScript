@@ -25,6 +25,11 @@ runs:
           echo "SCCACHE_DIR=${{ runner.temp }}/sccache" >> $GITHUB_ENV
           echo "SCCACHE_GHA_ENABLED=false" >> $GITHUB_ENV
           echo "SCCACHE_CACHE_SIZE=${{ inputs.sccache-size }}" >> $GITHUB_ENV
+          # DASCI_CACHE is the self-hosted runner's own disk; the repository's cache quota does not bound it.
+          if [ -n "${DASCI_CACHE:-}" ]; then
+            echo "SCCACHE_DIR=$DASCI_CACHE/sccache/${{ inputs.key }}" >> $GITHUB_ENV
+            echo "SCCACHE_CACHE_SIZE=20000M" >> $GITHUB_ENV
+          fi
           echo "CMAKE_C_COMPILER_LAUNCHER=sccache" >> $GITHUB_ENV
           echo "CMAKE_CXX_COMPILER_LAUNCHER=sccache" >> $GITHUB_ENV
         fi
@@ -34,7 +39,7 @@ runs:
           echo "CCACHE_COMPILERCHECK=content" >> $GITHUB_ENV
           echo "EM_COMPILER_WRAPPER=ccache" >> $GITHUB_ENV
         fi
-    - if: inputs.mode == 'restore'
+    - if: inputs.mode == 'restore' && runner.environment != 'self-hosted'
       uses: actions/cache/restore@v4
       with:
         path: |
@@ -42,14 +47,14 @@ runs:
           ${{ runner.temp }}/ccache
         key: ${{ inputs.key }}@${{ github.run_id }}
         restore-keys: ${{ inputs.key }}@
-    - if: inputs.mode == 'save' && github.ref == 'refs/heads/master'
+    - if: inputs.mode == 'save' && github.ref == 'refs/heads/master' && runner.environment != 'self-hosted'
       uses: actions/cache/save@v4
       with:
         path: |
           ${{ runner.temp }}/sccache
           ${{ runner.temp }}/ccache
         key: ${{ inputs.key }}@${{ github.run_id }}
-    - if: inputs.mode == 'save' && github.ref == 'refs/heads/master'
+    - if: inputs.mode == 'save' && github.ref == 'refs/heads/master' && runner.environment != 'self-hosted'
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}

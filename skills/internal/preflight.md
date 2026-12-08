@@ -93,6 +93,12 @@ cell's `runner` otherwise, so setting the variable to anything else moves every 
 runners without a code change. `ci/test_ci_matrix.py` asserts the fork check and the
 `DASCI_RUNNERS` test in each routed workflow's `runs-on`.
 
+Three jobs of `build.yml` run on `dasci` for this repository's own pull requests only: the linux 64
+Release cell, `bundle_smoke` and `build_linux_gcc`. On a master push they stay hosted, because that run
+saves the GitHub cache entries that forks, releases and the other hosted runs restore. `bundle_smoke`
+there runs on the runner's Ubuntu 26.04, not on the 24.04 image `release.yml` uses; the master push
+covers 24.04.
+
 Two nightly jobs run there too, on the cron and on a manual dispatch: extended checks linux `all` on
 `dasci`, and `build_windows_release_llvm_nightly (exceptions ON)` on `dasci-win`, whose label is in
 `nightly.yml`'s own matrix. A nightly that a pull request armed runs every job on hosted runners, so
