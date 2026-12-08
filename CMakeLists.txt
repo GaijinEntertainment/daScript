@@ -1244,6 +1244,7 @@ include/daScript/daScript.h
 include/daScript/daScriptC.h
 include/daScript/daScriptModule.h
 include/daScript/das_config.h
+include/daScript/daslang_driver.h
 include/daScript/das_project_specific.h
 )
 SOURCE_GROUP_FILES("main" MAIN_SRC)
@@ -1344,6 +1345,7 @@ SET(LIBDASCRIPT_COMPILER_SRC
     src/ast/ast_lint.cpp
     src/ast/dyn_modules.cpp
     src/misc/daScriptC.cpp
+    src/misc/daslang_driver.cpp
     src/builtin/modules.cpp
     src/ast/ast_infer_type.cpp
     src/ast/ast_infer_type_report.cpp
@@ -1518,6 +1520,9 @@ SET(DAS_DASCRIPT_MAIN_SRC
     ${DAS_MODULES_PULL_INC}
     CACHE INTERNAL "DAS_DASCRIPT_MAIN_SRC"
 )
+SET(DAS_DASCRIPT_HOST_LIBRARY_SRC
+    ${PROJECT_SOURCE_DIR}/utils/daslang/host_library.cpp
+)
 
 # Tests
 if (NOT ${DAS_TESTS_DISABLED})
@@ -1593,7 +1598,6 @@ if (NOT ${DAS_TOOLS_DISABLED})
     # src/misc/ARCHITECTURE_DAS_ROOT.md#root-sidecar
     MACRO(SETUP_HOST_LIBRARY lib_name sources)
         SETUP_DAS_SHARED_LIBRARY(${lib_name} ${${sources}} src/misc/alloc_tracker_overrides.cpp)
-        TARGET_COMPILE_DEFINITIONS(${lib_name} PRIVATE DAS_MAIN_LIBRARY=1)
         TARGET_LINK_LIBRARIES(${lib_name} libDaScriptDyn ${SRC_LIBRARIES})
         ADD_DEPENDENCIES(${lib_name} libDaScriptDyn ${DAS_DYN_MODULES_LIBS})
         target_include_directories(${lib_name} PRIVATE ${NEED_MODULES_PATH})
@@ -1641,7 +1645,7 @@ if (NOT ${DAS_TOOLS_DISABLED})
         SETUP_LTO(${target_name})
     ENDMACRO()
 
-    SETUP_HOST_LIBRARY(daslang_main DAS_DASCRIPT_MAIN_SRC)
+    SETUP_HOST_LIBRARY(daslang_main DAS_DASCRIPT_HOST_LIBRARY_SRC)
     SETUP_STUB_BINARY(daslang daslang_main)
     # Export daslang target, so it can be found
     # as a target (for example in aot).
@@ -1726,6 +1730,7 @@ if (NOT ${DAS_TOOLS_DISABLED})
         ${DAS_MODULES_NEED_INC}
     )
     SETUP_HOST_LIBRARY(daslang_live_main DAS_LIVE_MAIN_SRC)
+    TARGET_COMPILE_DEFINITIONS(daslang_live_main PRIVATE DAS_MAIN_LIBRARY=1)
     if(APPLE)
         # Foundation: NSProcessInfo, used to disable App Nap at startup (dasImgui #190).
         TARGET_LINK_LIBRARIES(daslang_live_main "-framework Foundation")
@@ -1837,6 +1842,7 @@ SET(DAS_RELEASE_INCLUDE
     include/daScript/daScriptBind.h
     include/daScript/daScriptModule.h
     include/daScript/das_config.h
+    include/daScript/daslang_driver.h
     include/daScript/das_project_specific.h
 )
 

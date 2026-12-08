@@ -20,6 +20,10 @@
 - `alloc_tracker.cpp` - the RelWithDebInfo C++ heap leak tracker: the live-allocation map, the
   exit-time report, and the per-frame symbolizer. `alloc_tracker_overrides.cpp` beside it carries
   the global `operator new`/`delete` that feed it, compiled into every binary and shared module.
+- `daslang_driver.cpp` - the daslang command line: `das::daslang_main` parses the arguments,
+  compiles and runs the scripts or AOT-compiles them. A host calls it from its own `main`; the
+  modules the host links statically come in through `DaslangMainOptions::requireStaticModules`,
+  because only the executable knows which modules it was linked with.
 - `memory_model.cpp` - the context heaps' size-class and bump allocators (`MemoryModel`,
   `LinearChunkAllocator`); `include/daScript/misc/memory_model.h` carries the decks and chunks
   they split.

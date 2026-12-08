@@ -221,7 +221,7 @@ def expect_cache_records(t : T?; daslang, own : string; totalAfter : int; why : 
     t |> equal(cache_records(own), totalAfter, why)
 }
 
-[test(description = "the default module cache keys on each library a relocated daslang loads and not on its stub: a library whose mtime changed compiles the script into a record of its own", timeout = 1200)]
+[test(description = "the default module cache keys on the compiler and runtime libraries, not on the stub or the host library", timeout = 1200)]
 def test_cache_keys_on_host_libraries(t : T?) {
     if (!das_is_dll_build()) {
         t |> skip("a static daslang loads no library")
@@ -246,9 +246,15 @@ def test_cache_keys_on_host_libraries(t : T?) {
     for (i, library in count(), libraries) {
         let set = set_mtime(library, mktime(2020 + i, 1, 1, 0, 0, 0), err)
         t |> success(set, "set_mtime {library}: {err}")
-        total++
-        expect_cache_records(t, daslang, own, total,
-            "{base_name(library)} with another mtime keys a record of its own")
+        let name = base_name(library)
+        if (starts_with(name, "libdaslang_main") || starts_with(name, "daslang_main")) {
+            expect_cache_records(t, daslang, own, total,
+                "the host library only forwards to das::daslang_main, so its mtime keys nothing")
+        } else {
+            total++
+            expect_cache_records(t, daslang, own, total,
+                "{name} with another mtime keys a record of its own")
+        }
     }
     let set = set_mtime(daslang, mktime(2019, 1, 1, 0, 0, 0), err)
     t |> success(set, "set_mtime {daslang}: {err}")
