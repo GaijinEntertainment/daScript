@@ -536,7 +536,7 @@ def private uninstall_slot_marks() {
 // only called between scheduler steps.
 var private g_gpu_ask_streams = 0l
 var private g_gpu_ask_ctx = 0l
-var private g_gpu_ask_kv = KVDtype.f16
+var private g_gpu_ask_kv = KVDtype.automatic
 var private g_gpu_ask_nextn = true
 var private g_gpu_ask_drafter = ""
 
@@ -544,7 +544,7 @@ var private g_gpu_ask_drafter = ""
 //! to the card's room), held in the streams' codec `kv`, and what speculates on the slot, which the driver's plan holds room
 //! for and no more - the block drafter file `drafter` where the slot names one, else the model's NextN head where its load
 //! takes it (`nextn`, `slot_takes_head`), else nothing
-def gpu_residency_ask(streams, ctx : int64; kv : KVDtype = KVDtype.f16; nextn : bool = true; drafter : string = "") {
+def gpu_residency_ask(streams, ctx : int64; kv : KVDtype = KVDtype.automatic; nextn : bool = true; drafter : string = "") {
     g_gpu_ask_streams = streams
     g_gpu_ask_ctx = ctx
     g_gpu_ask_kv = kv
@@ -4871,7 +4871,7 @@ let private CONFIG_KEY_KINDS <- {
     "tts" => "s", "tts_lane" => "s", "tts_voices_dir" => "s", "translate" => "s",
     "ctx" => "i", "max_tokens" => "i", "streams" => "i", "threads" => "i", "team_dispatch" => "s",
     "affinity" => "i", "chunk" => "i", "chunk_idle" => "i", "prefill_decode_steps" => "i", "page_rows" => "i", "prefix" => "i", "prefix_states" => "i", "prefix_state_mb" => "i", "flat" => "b",
-    "mtp" => "b", "mtp_calls_only" => "b", "mtp_accept" => "s", "draft_confidence" => "f", "mtp_depth" => "i", "rope_scaling" => "s", "rope_scale" => "f", "yarn_orig_ctx" => "i", "ngram_table" => "s",
+    "mtp" => "b", "mtp_calls_only" => "b", "mtp_accept" => "s", "draft_confidence" => "f", "mtp_depth" => "i", "rope_scaling" => "s", "rope_scale" => "f", "yarn_orig_ctx" => "i", "ngram_table" => "s", "recurrent_state" => "s",
     "lcpp_bin" => "s", "models_dir" => "s", "image_mmproj" => "s", "audio_mmproj" => "s", "drafter" => "s", "models" => "a",
     "exchange_url" => "s", "exchange_accept" => "s", "exchange_submit" => "s", "host" => "s"
 }
@@ -8545,7 +8545,8 @@ def init_server(port : int; max_streams : int64 = 4l; max_queue : int64 = 32l; c
     g_tickprof = env_noisy_diag()
     compose_hardware_line()
     var names <- [for (s in g_slots); s.is_default && length(g_slots) > 1 ? "{s.name}*" : s.name]
-    let kv_mode = page_rows > 0l ? "{kv_dtype} paged P={page_rows}" : "{kv_dtype} flat"
+    let kv_name = kv_dtype == KVDtype.automatic ? "auto" : "{kv_dtype}"
+    let kv_mode = page_rows > 0l ? "{kv_name} paged P={page_rows}" : "{kv_name} flat"
     let chunk_note = empty(g_slots) ? "none" : "{g_slots[g_active].sched.chunk_tokens}, {g_slots[g_active].sched.idle_chunk_tokens} idle"
     to_log(LOG_INFO, "dasllama-server listening on http://127.0.0.1:{port}/v1  (models: {join(names, ", ")}; streams: {max_streams}, prefill chunk: {chunk_note}, kv: {kv_mode})\n")
     delete names

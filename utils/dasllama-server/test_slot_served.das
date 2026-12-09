@@ -126,7 +126,7 @@ def test_slot_wants_device_kv(t : T?) {
         gpu_residency_ask(4l, 131072l)
         t |> equal(gpu_ctx_pins().ctx_max, 131072l, "the context asked")
         t |> success(gpu_ctx_pins().strict, "asked whole")
-        t |> success(gpu_kv_dtype_pin().pinned && gpu_kv_dtype_pin().dt == KVDtype.f16, "no codec named: the streams' default, f16, is the mirror asked")
+        t |> success(gpu_kv_dtype_pin().pinned && gpu_kv_dtype_pin().dt == KVDtype.automatic, "no codec named: the mirror is asked at auto, as the streams are, so a model's own default serves both")
         gpu_residency_ask(1l, 0l, KVDtype.q8_0)
         t |> equal(gpu_ctx_pins().ctx_max, 0l, "no context asked: no pin")
         t |> success(!gpu_ctx_pins().strict, "nothing to hold whole")
@@ -139,11 +139,11 @@ def test_slot_wants_device_kv(t : T?) {
             reset_gpu_kv_dtype()
         }
     }
-    t |> run("a --kv-dtype spelling picks the streams' codec, none or auto picks the machine's default") @(t : T?) {
+    t |> run("a --kv-dtype spelling picks the streams' codec, none or auto asks `auto`, which each model resolves") @(t : T?) {
         t |> equal(pick_kv_dtype("tq4"), KVDtype.tq4, "tq4")
         t |> equal(pick_kv_dtype("Q8_0"), KVDtype.q8_0, "any case")
-        t |> equal(pick_kv_dtype(""), default_kv_dtype(), "no flag: the machine's default")
-        t |> equal(pick_kv_dtype("auto"), default_kv_dtype(), "auto: the machine's default")
+        t |> equal(pick_kv_dtype(""), KVDtype.automatic, "no flag: auto, which each model resolves")
+        t |> equal(pick_kv_dtype("auto"), KVDtype.automatic, "auto by name: the same")
     }
 }
 

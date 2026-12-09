@@ -2115,7 +2115,7 @@ $("b-speak").addEventListener("click", () => {
 const FIELDS = [
     { k: "port", t: "int", primary: true },
     { k: "quant", t: "sel", o: ["q8", "fp32", "q4", "q8_0", "q4_0", "q4_k", "q5_k", "q6_k", "mxfp4", "f16", "bf16"] },
-    { k: "kv_dtype", t: "sel", o: ["auto", "f16", "f32", "q8_0", "tq4"] },
+    { k: "kv_dtype", t: "sel", o: ["auto", "f16", "f32", "q8_0", "tq4", "nvfp4"] },
     { k: "ctx", t: "int" }, { k: "max_tokens", t: "int" },
     { k: "streams", t: "int" },
     { k: "threads", t: "int" }, { k: "team_dispatch", t: "sel", o: ["hybrid", "team", "inline"] },
@@ -2126,6 +2126,7 @@ const FIELDS = [
     { k: "mtp_accept", t: "sel", o: ["rejection", "typical", "exact"] }, { k: "draft_confidence", t: "float" }, { k: "mtp_depth", t: "int" },
     { k: "rope_scaling", t: "sel", o: ["yarn", "linear", "none"] },
     { k: "ngram_table", t: "sel", o: ["host", "card", "pinned", "auto"] },
+    { k: "recurrent_state", t: "sel", o: ["f32", "f16"] },
     { k: "rope_scale", t: "float" }, { k: "yarn_orig_ctx", t: "int" },
     { k: "gpu", t: "sel", o: ["auto", "off", "metal", "metal-required", "vulkan", "cuda"] },
     { k: "gpu_layers", t: "int" }, { k: "gpu_stream", t: "int" },
@@ -2321,7 +2322,7 @@ function renderGpu(status) {
 // Each row is one served model. Blank cells = the ModelEntry inherit sentinels, OMITTED on save
 // so the TOML stays name+path per model unless something is genuinely overridden.
 const QUANT_OPTS = ["", "q8", "fp32", "q4", "q8_0", "q4_0", "q4_k", "q5_k", "q6_k", "mxfp4", "f16", "bf16"];
-const KV_OPTS = ["", "auto", "f16", "f32", "q8_0", "tq4"];
+const KV_OPTS = ["", "auto", "f16", "f32", "q8_0", "tq4", "nvfp4"];
 let roster = [];         // {name, path, backend, ctx, quant, kv_dtype, streams, chunk, page_rows, prefix, mtp, rope_scaling, rope_scale, yarn_orig_ctx, image_mmproj, audio_mmproj, drafter, def, adv}
 const ROPE_OPTS = ["", "yarn", "linear", "none"];
 let gpuStatus = null;    // /config status.gpu — decline reason for the effective badge hover

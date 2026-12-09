@@ -44,10 +44,11 @@ def quant_spelling_known(s : string) : bool {
 
 //! The known spellings of each serving flag, as a refusal names them.
 let QUANT_SPELLINGS = "fp32 | q8 | q8_0 | q4_0 | q4_k | q5_k | q6_k | mxfp4 | f16 | bf16"
-let KV_DTYPE_SPELLINGS = "auto | f32 | f16 | q8_0 | tq4"
+let KV_DTYPE_SPELLINGS = "auto | f32 | f16 | q8_0 | tq4 | nvfp4"
 let METAL_SPELLINGS = "off | required"
 let TTS_LANE_SPELLINGS = "default | q8 | f32"
 let GPU_SPELLINGS = "auto | off | metal | metal-required | vulkan | cuda"
+let RECURRENT_STATE_SPELLINGS = "f32 | f16"
 
 def private spelling_refusal(flag, s, valid : string) : string => "unknown {flag} '{s}' (valid: {valid})"
 
@@ -58,6 +59,15 @@ def quant_refusal(s : string) : string
 //! "" when `s` is empty or a `--kv-dtype` spelling, else the refusal naming the flag, the value and the known spellings.
 def kv_dtype_refusal(s : string) : string
     => empty(s) || kv_dtype_named(s).known ? "" : spelling_refusal("--kv-dtype", s, KV_DTYPE_SPELLINGS)
+
+//! "" when `s` is empty or `f32`; `f16` is refused by name, as no home keeps the recurrent state as half floats; any other
+//! word is the refusal naming the flag, the value and the known spellings.
+def recurrent_state_refusal(s : string) : string {
+    let l = to_lower(s)
+    return "" if (empty(l) || l == "f32")
+    return "recurrent_state = \"f16\": no GPU home keeps the recurrent state as half floats - its recurrent kernels read and write f32; name f32 or leave the key out" if (l == "f16")
+    return spelling_refusal("--recurrent-state", s, RECURRENT_STATE_SPELLINGS)
+}
 
 //! The serving modes are QuantMode fp32/q8, CLI spellings "fp32" | "q8" - fp32 is the exactness
 //! instrument: the CPU home, weights widened to f32 at each load, no image. The FILE formats the gguf loader
@@ -73,14 +83,14 @@ def pick_quant(s : string; tool : string = "dasllama-server") : QuantMode {
     return QuantMode.q8
 }
 
-//! The KV codec a `--kv-dtype` spelling names; empty and ``auto`` are the machine's default, an unknown spelling panics.
+//! The KV codec a `--kv-dtype` spelling names; empty and ``auto`` are `automatic`, which each model resolves, an unknown spelling panics.
 def pick_kv_dtype(s : string; tool : string = "dasllama-server") : KVDtype {
     let refusal = kv_dtype_refusal(s)
     if (!empty(refusal)) {
         panic("{tool}: {refusal}")
     }
     let named = kv_dtype_named(s)
-    return empty(s) || named.dt == KVDtype.automatic ? default_kv_dtype() : named.dt
+    return empty(s) ? KVDtype.automatic : named.dt
 }
 
 //! The Metal mode a `--metal` spelling names; `known` is false on a spelling that names none, and the mode is then off.

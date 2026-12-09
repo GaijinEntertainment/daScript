@@ -918,6 +918,41 @@ def test_gpu_spelling_refused(t : T?) {
     }
 }
 
+[test(description = "`recurrent_state` is a config key: it reads off the TOML into the server's arguments and shows on the GET /config surface with the config as its source, a config that names none shows `f32` from the default, `--recurrent-state` is the server's own flag, and the boot's check passes none and `f32`, refuses `f16` naming the half floats no home's recurrent kernels serve, and refuses an unknown word naming both precisions.")]
+def test_recurrent_state_config_key(t : T?) {
+    let path = path_join(test_temp_dir(), "recurrent_state_key.toml")
+    t |> success(fwrite(path, "recurrent_state = \"f32\"\n"), "wrote the config")
+    var cfg = ServerArgs(config = path)
+    t |> success(apply_config(cfg), "the config reads")
+    t |> equal(cfg.recurrent_state, "f32", "the state's precision is the config's")
+    var err = ""
+    var js = read_json(build_config_surface(cfg, ""), err)
+    t |> equal(js?["config"]?["recurrent_state"] ?? "", "f32", "the precision is on the surface")
+    t |> equal(js?["sources"]?["recurrent_state"] ?? "", "toml", "its source is the config")
+    unsafe {
+        delete js
+    }
+    t |> success(fwrite(path, "port = 8099\n"), "wrote a config that names no precision")
+    set_cli_source("recurrent_state", false)   // the sources are a process's own: the next config is another life's
+    var bare = ServerArgs(config = path)
+    t |> success(apply_config(bare), "the bare config reads")
+    t |> success(empty(bare.recurrent_state), "control: no config names the precision")
+    var bjs = read_json(build_config_surface(bare, ""), err)
+    t |> equal(bjs?["config"]?["recurrent_state"] ?? "", "f32", "the surface shows `f32` where no config names one")
+    t |> equal(bjs?["sources"]?["recurrent_state"] ?? "", "default", "unnamed, its source is the default")
+    unsafe {
+        delete bjs
+    }
+    t |> equal(server_unknown_argument(["-m", "x.gguf", "--recurrent-state", "f32"]), "", "the flag is the server's own")
+    t |> equal(recurrent_state_refusal(""), "", "no word passes the boot's check")
+    t |> equal(recurrent_state_refusal("f32"), "", "... and so does f32")
+    let half = recurrent_state_refusal("f16")
+    t |> success(find(half, "half floats") >= 0 && find(half, "f32") >= 0, "f16 is refused naming the half floats and the precision that serves: {half}")
+    let odd = recurrent_state_refusal("bf16")
+    t |> success(find(odd, "bf16") >= 0 && find(odd, RECURRENT_STATE_SPELLINGS) >= 0 && odd != half, "an unknown word is refused naming both precisions: {odd}")
+    remove(path)
+}
+
 [test(description = "The speculation knobs and the n-gram table's home are config keys: `mtp_accept`, `draft_confidence`, `mtp_depth`, `mtp_calls_only` and `ngram_table` read off the TOML into the server's arguments, show on the GET /config surface with the config as their source, and a config that names none leaves them at their defaults with no source - the surface showing `host` for the table")]
 def test_speculation_config_keys(t : T?) {
     let path = path_join(test_temp_dir(), "speculation_keys.toml")
