@@ -113,14 +113,19 @@ that folder, inside the model's. The lanes are family tags, config-free - nothin
 lane serves the CPU home alone.
 
 Each lane's planes are written once at mint, from the source's tensors. A tensor the source stores as floats (F32, F16,
-BF16 - a checkpoint folder's every plane) is a Q8_0 tensor to every lane: the mint quantizes it to the 34-byte blocks a
-Q8_0 file holds (`dflash_q8_blocks`: a block's scale its largest magnitude over 127, stored as a half), codebooks included.
+BF16 - a checkpoint folder's every plane) is quantized by the mint, in the format its lane names (`dflash_float_fmt`,
+recorded in the image as `float_fmt`; a mapped image of another answer is minted again). The Metal lane names Q4_K,
+whose K4 planes the Metal drafter's kernels read. A matrix whose rows are whole 256-element superblocks is encoded into
+the lane's Q4_K planes, codebooks included (`dflash_kq_quantize` over `quantize_kq_plane`). Every other lane names
+Q8_0, and so does the Metal lane for a row off a superblock: the 34-byte blocks a Q8_0 file holds
+(`dflash_q8_blocks`: a block's scale its largest magnitude over 127, stored as a half).
 
 
 - `dflash-cpu`: the Q8_0 GEMV planes' 34-byte blocks verbatim in `blob`, the superblock ones transcoded into `kq` in
   disk order - the forms the CPU pass's GEMVs read.
-- `dflash-metal`: the CPU lane's planes with each `kq` scale plane in the Metal form (`metal_kq_scale_form`). The Metal
-  arm wraps the mapped planes as buffers with no copy.
+- `dflash-metal`: the CPU lane's layout - Q8_0 blocks in `blob`, superblock planes in `kq` - with a float source's
+  whole-superblock matrices in Q4_K where the CPU lane holds Q8_0, and each `kq` scale plane in the Metal form
+  (`metal_kq_scale_form`). The Metal arm wraps the mapped planes as buffers with no copy.
 - `dflash-vulkan` / `dflash-cuda`: the device form, one writer for both (`dflash_dev_w`) - a Q8_0 tensor split off its
   blocks into `dq` (32 quant bytes a block) and `ds` (an f16 scale a block), a superblock tensor transcoded alone and
   gathered row-major in disk order into its format's `kq` planes; a site's `off` is its first device block. No `blob`

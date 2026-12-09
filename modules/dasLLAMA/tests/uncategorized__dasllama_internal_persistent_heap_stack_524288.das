@@ -36,7 +36,10 @@ require dasllama/dasllama_kqformat   // KqFmt: the folder's planes' format
 require daslib/f16_cvt   // f16_to_f32, f32_to_f16: a Q8_0 block's half scale
 require _gguf_writer   // write_safetensors, half_bytes: the drafter's checkpoint folder
 require _scratch_dir   // scratch_path: the folder and its GGUF twin
-require _dflash_fixture   // synth_dflash_head, mint_lane, f32_bits: the drafter fixture's header, a lane's mint, a plane's bits
+require _dflash_fixture   // synth_dflash_head, synth_dflash_file, synth_float, mint_lane, f32_bits: the drafter fixtures' header and whole file, a lane's mint, a plane's bits
+require _dflash_oracle   // df_book_row: a codebook row off the book planes
+require dasllama/dasllama_convert   // quantize_kq_plane: a float tensor's Q4_K planes encoded in the test
+require dasllama/dasllama_layout   // metal_kq_scale_form: the Metal form of a scale plane
 
 // The SPIR-V dump differ (harness/vk_spv_diff.das) - the identity gate every kernel fold's
 // "byte-identical" claim rests on: its four bins over two in-memory dumps, and the verdict's refusal
@@ -984,4 +987,88 @@ def test_dflash_folder_source(t : T?) {
     delete warm
     delete moved
     delete odd
+}
+
+//! the largest distance of codebook `w`'s first four rows in `dr`'s book planes from the float drafter's matrix `ti`
+def private book_float_gap(dr : DflashDrafter; w : DflashW; ti : int) : float {
+    var worst = 0.0
+    for (row in range(4)) {
+        var inscope got <- df_book_row(dr, w, 256, row)
+        for (i in range(256)) {
+            worst = max(worst, nan_wide_diff(got[i], synth_float(ti, int64(row * 256 + i))))
+        }
+    }
+    return worst
+}
+
+//! the float fc projection's Q4_K planes as the test encodes them: its quants, its scale rows in the engine's form
+def private fc_k4_planes() : tuple<q : array<uint8>; s : array<uint8>> {
+    let n = 256l * 256l
+    var inscope vals <- [for (e in range64(n)); synth_float(SYNTH_FC, e)]
+    let nsb = n / KQ_SB_ELEMS
+    var q, s : array<uint8>
+    q |> resize(nsb * kq_qsb(KqFmt.k4))
+    s |> resize(nsb * kq_ssb(KqFmt.k4))
+    quantize_kq_plane(KqFmt.k4, vals, n, q, s, 0l)
+    return (q <- q, s <- s)
+}
+
+[test(description = "A drafter file whose matrices are floats mints them as Q4_K on the Metal lane and as Q8_0 on the CPU lane: each lane's tags; the Metal lane's fc quants the floats' Q4_K encode and its scale rows that encode's Metal form, not the engine's (control); the Metal lane's codebook rows within a 4-bit step of the floats where the CPU lane's sit within an 8-bit one, both outside their step against another tensor's floats (control); the Metal image mapping back with no second mint; and a float FFN 288 wide - a down projection off whole superblocks - minting that projection as Q8_0 on the Metal lane beside Q4_K planes")]
+def test_dflash_float_lanes(t : T?) {
+    let p = synth_dflash_file("float_lanes_dflash.gguf", false, true)
+    var mints = 0l
+    var cpu <- mint_lane(p, DFLASH_LANE_CPU, mints)
+    t |> success(cpu.ok, "the float drafter loads on the CPU lane: '{cpu.why}'")
+    var metal <- mint_lane(p, DFLASH_LANE_METAL, mints)
+    t |> success(metal.ok, "... and on the Metal lane: '{metal.why}'")
+    if (cpu.ok && metal.ok) {
+        t |> success(cpu.float_fmt == KqFmt.q8 && cpu.fc.fmt == KqFmt.q8 && cpu.sel_prev.fmt == KqFmt.q8 && cpu.wq[0].fmt == KqFmt.q8 && cpu.w1[0].fmt == KqFmt.q8,
+            "the CPU lane's float matrices are Q8_0")
+        t |> success((metal.float_fmt == KqFmt.k4 && metal.fc.fmt == KqFmt.k4 && metal.sel_h.fmt == KqFmt.k4 && metal.sel_prev.fmt == KqFmt.k4
+            && metal.sel_next.fmt == KqFmt.k4 && metal.wq[0].fmt == KqFmt.k4 && metal.w1[0].fmt == KqFmt.k4 && metal.w2[0].fmt == KqFmt.k4), "the Metal lane's are Q4_K")
+        t |> success(!empty(metal.kq[int(KqFmt.k4)].q) && empty(metal.blob), "its GEMV planes ride the Q4_K planes, none the Q8_0 blob")
+        var inscope enc <- fc_k4_planes()
+        var inscope form := enc.s
+        metal_kq_scale_form(KqFmt.k4, form)
+        let sb0 = int(metal.fc.off / KQ_SB_ELEMS)
+        let kq & = metal.kq[int(KqFmt.k4)]
+        let q0 = sb0 * int(kq_qsb(KqFmt.k4))
+        let s0 = sb0 * int(KQ_STRIP_BYTES)
+        let s0_engine = sb0 * int(kq_ssb(KqFmt.k4))
+        t |> success(q0 + length(enc.q) <= length(kq.q) && mismatch_exact(kq.q, enc.q, q0, 0, length(enc.q)) == 0, "the fc quants are the floats' Q4_K encode")
+        let in_form = s0 + length(form) <= length(kq.s) ? mismatch_exact(kq.s, form, s0, 0, length(form)) : -1
+        t |> equal(in_form, 0, "the fc scale rows are that encode's Metal form ({length(form)} bytes at {s0})")
+        let in_engine = s0_engine + length(enc.s) <= length(kq.s) ? mismatch_exact(kq.s, enc.s, s0_engine, 0, length(enc.s)) : length(enc.s)
+        t |> success(in_engine != 0, "control - the plane does not hold the engine's form of the rows ({in_engine} bytes differ)")
+        let gap4 = book_float_gap(metal, metal.sel_prev, SYNTH_PREDECESSOR)
+        let gap8 = book_float_gap(cpu, cpu.sel_prev, SYNTH_PREDECESSOR)
+        t |> success(gap4 <= 0.1, "the Metal lane's codebook rows sit within a 4-bit step of the floats ({gap4})")
+        t |> success(gap8 <= 0.006, "the CPU lane's within an 8-bit step ({gap8})")
+        t |> success(gap4 > 4.0 * gap8, "the control - the 4-bit rows sit farther off the floats than the 8-bit ones ({gap4} against {gap8})")
+        let off4 = book_float_gap(metal, metal.sel_prev, SYNTH_PREDECESSOR + 1)
+        let off8 = book_float_gap(cpu, cpu.sel_prev, SYNTH_PREDECESSOR + 1)
+        t |> success(off4 > 0.1 && off8 > 0.006, "the control - against the successor codebook's floats both lanes miss their step ({off4}, {off8})")
+        let img = image_path_for(p, DFLASH_LANE_METAL)
+        let m0 = dflash_mints()
+        var warm <- load_dflash_drafter(img, DFLASH_LANE_METAL)
+        t |> equal(dflash_mints() - m0, 0l, "the Metal image maps back with no mint")
+        t |> success(warm.float_fmt == KqFmt.k4 && mismatch_exact(warm.book_q, metal.book_q) == 0, "... with the mint's format and planes")
+        delete warm
+    }
+    delete cpu
+    delete metal
+    let pr = synth_dflash_file("float_ffn288_dflash.gguf", false, true, 288ul)
+    var ragged <- mint_lane(pr, DFLASH_LANE_METAL, mints)
+    t |> success(ragged.ok, "the float drafter with an FFN 288 wide loads on the Metal lane: '{ragged.why}'")
+    if (ragged.ok) {
+        t |> success(ragged.w2[0].fmt == KqFmt.q8 && !empty(ragged.blob), "its down projection, rows of 288, mints as Q8_0 into the blob")
+        t |> success(ragged.w1[0].fmt == KqFmt.k4 && ragged.fc.fmt == KqFmt.k4, "the control - its rows of 256 mint as Q4_K")
+    }
+    delete ragged
+    for (src in [p, pr]) {
+        for (lane in fixed_array(DFLASH_LANE_CPU, DFLASH_LANE_METAL)) {
+            remove(image_path_for(src, lane))
+        }
+        remove(src)
+    }
 }

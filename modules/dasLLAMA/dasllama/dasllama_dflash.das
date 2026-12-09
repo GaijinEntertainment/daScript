@@ -84,6 +84,7 @@ struct DflashDrafter {
     dense : array<bool>       //! a layer the file's sliding_window_pattern leaves unwindowed
     ring : DflashRingLayout   //! the attach's ring reading (`dflash_ring_layout`), outside the image
     lane : string             //! the image lane the planes are laid for
+    float_fmt : KqFmt         //! the format a tensor the source stores as floats mints as on that lane (`dflash_float_fmt`)
     eps : float
     theta : float
     inv_freq : array<float>   //! [hs/2] the rope's inverse frequencies, YaRN's per-pair divisors folded in
@@ -165,7 +166,7 @@ def finalize(var dr : DflashDrafter) {
 
 //! the meta fields `serialize_image_meta` lists, and the four it skips: `kq` rides sections, `ring` is the attach's,
 //! `image_map` / `image_bytes` the backing's
-let private DFLASH_META_FIELDS = 29 + 4
+let private DFLASH_META_FIELDS = 30 + 4
 
 def private serialize_image_meta(var arch : Archive; var dr : DflashDrafter) {
     verify(count_meta_fields(dr) == DFLASH_META_FIELDS)
@@ -187,6 +188,7 @@ def private serialize_image_meta(var arch : Archive; var dr : DflashDrafter) {
     arch |> serialize_raw(dr.window)
     arch |> serialize_raw(dr.causal)
     arch |> serialize(dr.lane)
+    arch |> serialize_raw(dr.float_fmt)
     arch |> serialize_raw(dr.eps)
     arch |> serialize_raw(dr.theta)
     arch |> serialize_raw(dr.attn_scale)
@@ -828,6 +830,24 @@ def private dflash_fmt_index(gt : int) : int {
     return -1
 }
 
+//! the format a tensor the source stores as floats mints as on `lane`: Q4_K on the Metal lane, whose drafter kernels read K4
+//! planes, Q8_0 on every other
+[arch(at="../ARCHITECTURE_IMAGE_GPU_PLANES.md#dflash-drafter-image")]
+def dflash_float_fmt(lane : string) : KqFmt => lane == DFLASH_LANE_METAL ? KqFmt.k4 : KqFmt.q8
+
+//! tensor `name`'s `n` floats encoded as whole superblocks of `fmt` into the planes `q` and `s`, which hold them from element
+//! `eloff`
+[mint_only(description = "this converts a drafter tensor a file stores as floats into K-quant superblocks")]
+def private dflash_kq_quantize(m : GGUFMeta; bytes : array<uint8> | #; name : string; fmt : KqFmt; n : int64; var q : array<uint8>;
+                               var s : array<uint8>; eloff : int64) {
+    var @exact_size vals : array<float>
+    vals |> reserve(n)
+    vals |> resize_no_init(n)
+    gguf_read_tensor_f32(m, bytes, name, vals, 0l, n)
+    quantize_kq_plane(fmt, vals, n, q, s, eloff)
+    delete vals
+}
+
 //! tensor `name`'s floats quantized a block of 32 into `quants` and `scales`: the scale the block's largest magnitude over 127,
 //! each quant the value over that scale, rounded
 [mint_only(description = "this converts a drafter tensor a file stores as floats into Q8_0 quants and their scales")]
@@ -914,7 +934,7 @@ struct private DflashSizing {
 //! counts the sites before it, the ones the real pass writes before it refuses at the same site
 def private dflash_sizing(m : GGUFMeta; bytes : array<uint8> | #; lane : string) : DflashSizing {
     var sz = DflashSizing(on = true)
-    var probe <- DflashDrafter(ok = true, lane = lane)
+    var probe <- DflashDrafter(ok = true, lane = lane, float_fmt = dflash_float_fmt(lane))
     if (read_meta(probe, m, bytes)) {
         plan_planes(probe, sz, m, bytes)
     }
@@ -947,6 +967,26 @@ def private append_kq(var p : KqPlanes; m : GGUFMeta; bytes : array<uint8> | #; 
     let sb0 = even_sb(long_length(p.q) / kq_qsb(fmt))
     let nsb = n / kq_elems(fmt)
     p.q |> resize((sb0 + nsb) * kq_qsb(fmt))
+    if (ggml_float_type(m.tensors[gguf_find_tensor(m, name)].ggml_type)) {   //! floats: encoded here, where a K-quant file's blocks are transcoded
+        if (!metal || metal_kq_scale_form_of(fmt) == KqScaleForm.kept) {
+            p.s |> resize((sb0 + nsb) * kq_ssb(fmt))
+            dflash_kq_quantize(m, bytes, name, fmt, n, p.q, p.s, sb0 * kq_elems(fmt))
+            return sb0 * kq_elems(fmt)
+        }
+        var @exact_size q, rows : array<uint8>   //! the encoder writes both planes at one offset: the moving scale rows land from their own
+        q |> reserve(nsb * kq_qsb(fmt))
+        q |> resize_no_init(nsb * kq_qsb(fmt))
+        rows |> reserve(nsb * kq_ssb(fmt))
+        rows |> resize_no_init(nsb * kq_ssb(fmt))
+        dflash_kq_quantize(m, bytes, name, fmt, n, q, rows, 0l)
+        unsafe {
+            memcpy(addr<void?>(p.q[sb0 * kq_qsb(fmt)]), addr<void?>(q[0]), nsb * kq_qsb(fmt))
+        }
+        metal_kq_scale_land(fmt, unsafe(addr<uint8 const?>(rows[0])), nsb, sb0, p.s)
+        delete q
+        delete rows
+        return sb0 * kq_elems(fmt)
+    }
     if (metal && metal_kq_scale_form_of(fmt) != KqScaleForm.kept) {
         var @exact_size rows : array<uint8>
         rows |> reserve_resize(nsb * kq_ssb(fmt))
@@ -976,7 +1016,8 @@ def private plan_w(var dr : DflashDrafter; var sz : DflashSizing; m : GGUFMeta; 
         refuse(dr, dflash_fmt_refusal(name, gt))
         return DflashW(off = -1l)
     }
-    let fmt = DFLASH_FMTS[fi]
+    //! floats mint as the lane's float format where the rows are whole blocks of it, as Q8_0 otherwise
+    let fmt = ggml_float_type(gt) && kq_rows_ok(k, dr.float_fmt) ? dr.float_fmt : DFLASH_FMTS[fi]
     if (m.tensors[ti].n_elem != k * rows) {
         refuse(dr, "'{name}' holds {m.tensors[ti].n_elem} elements, expected {k * rows}")
         return DflashW(off = -1l)
@@ -1024,6 +1065,7 @@ def private plan_w(var dr : DflashDrafter; var sz : DflashSizing; m : GGUFMeta; 
 //! A codebook tensor `name` of `n` elements in format `fmt` appended to the book planes in the walk's form: Q8_0 blocks verbatim
 //! into `book_q` (their byte offset back), a superblock format's quants into `book_q` and its scale rows into `book_s` at the
 //! first superblock both planes reach (its element offset back)
+[mint_only(root = true, description = "this mints a drafter's codebook tensor into the book planes, a float one encoded as its lane's format")]
 def private dflash_book_w(var dr : DflashDrafter; m : GGUFMeta; bytes : array<uint8> | #; name : string; fmt : KqFmt; n : int64) : int64 {
     if (fmt == KqFmt.q8) {
         let off = long_length(dr.book_q)
@@ -1039,7 +1081,11 @@ def private dflash_book_w(var dr : DflashDrafter; m : GGUFMeta; bytes : array<ui
     let sb1 = sb0 + n / kq_elems(fmt)
     dr.book_q |> resize(sb1 * qsb)
     dr.book_s |> resize(sb1 * ssb)
-    gguf_transcode_kq(m, bytes, name, fmt, dr.book_q, dr.book_s, sb0 * kq_elems(fmt), n)
+    if (ggml_float_type(m.tensors[gguf_find_tensor(m, name)].ggml_type)) {
+        dflash_kq_quantize(m, bytes, name, fmt, n, dr.book_q, dr.book_s, sb0 * kq_elems(fmt))
+    } else {
+        gguf_transcode_kq(m, bytes, name, fmt, dr.book_q, dr.book_s, sb0 * kq_elems(fmt), n)
+    }
     return sb0 * kq_elems(fmt)
 }
 
@@ -1359,7 +1405,7 @@ def private mint_from_meta(var dr : DflashDrafter; m : GGUFMeta; bytes : array<u
 //! planes; `ok` false names why it refused
 def private mint_dflash_drafter(path, lane : string) : DflashDrafter {
     g_dflash_mints++
-    var dr <- DflashDrafter(ok = true, lane = lane)
+    var dr <- DflashDrafter(ok = true, lane = lane, float_fmt = dflash_float_fmt(lane))
     var read = false
     if (hf_snapshot(path)) {
         try {
@@ -1392,7 +1438,7 @@ def load_dflash_drafter(path : string; lane : string = DFLASH_LANE_CPU) : Dflash
             return false
         }
         return cache_via_image(dr, out, img, lane)
-    }, $(t : DflashDrafter) => t.lane == lane, $ [unused_argument(t, src)] (t : DflashDrafter; src : string) {})
+    }, $(t : DflashDrafter) => t.lane == lane && t.float_fmt == dflash_float_fmt(lane), $ [unused_argument(t, src)] (t : DflashDrafter; src : string) {})
 }
 
 //! why drafter `dr` cannot draft for `t` ("" = it can): the trunk's width, vocabulary and depth, and the classifier the
