@@ -129,6 +129,14 @@ namespace das {
         return d.hasUnifiedMemory;
     }
 
+    uint64_t metal_device_recommended_max_working_set_size ( MetalDevice * dev, Context * ctx, LineInfoArg * at ) {
+        if ( !dev ) ctx->throw_error_at(at, "metal_device_recommended_max_working_set_size: null device");
+        @autoreleasepool {
+            id<MTLDevice> d = (__bridge id<MTLDevice>)(void *) dev;
+            return d.recommendedMaxWorkingSetSize;
+        }
+    }
+
     // ===== compile =====
 
     MetalCommandQueue * metal_new_command_queue ( MetalDevice * dev, Context * ctx, LineInfoArg * at ) {
@@ -738,6 +746,10 @@ namespace das {
                     ->args({"device", "context", "at"});
             addExtern<DAS_BIND_FUN(metal_device_has_unified_memory)>(*this, lib, "metal_device_has_unified_memory",
                 SideEffects::modifyExternal, "metal_device_has_unified_memory")
+                    ->args({"device", "context", "at"});
+
+            addExtern<DAS_BIND_FUN(metal_device_recommended_max_working_set_size)>(*this, lib, "metal_device_recommended_max_working_set_size",
+                SideEffects::accessExternal, "metal_device_recommended_max_working_set_size")
                     ->args({"device", "context", "at"});
 
             addExtern<DAS_BIND_FUN(metal_new_command_queue)>(*this, lib, "metal_new_command_queue",

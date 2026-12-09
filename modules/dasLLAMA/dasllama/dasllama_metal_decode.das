@@ -1775,8 +1775,14 @@ def private hc_draft_prelude(t : Model; var r : StepRes; enc : MetalComputeEncod
     }
 }
 
+//! The device gather binds the n-gram table whole, so the image - the table among its planes - then stands on the device entire:
+//! it serves where an image of `image_bytes` leaves a quarter of the device's working set of `working_set` bytes for what a
+//! serving model binds past its image - the K/V mirror, a prefill window's scratch, a drafter
+[arch(at="../ARCHITECTURE_GPU_MTP_ROUND.md#ngram-device-gather")]
+def metal_ngram_dev_fits(image_bytes, working_set : uint64) : bool => image_bytes <= working_set / 4ul * 3ul
+
 //! the n-gram heads gather on the device: the table a plane of the mapped image - wrapped in place, where a table the model owns
-//! would be copied - in a form the kernel decodes, a head's row whole 32-groups
+//! would be copied - in a form the kernel decodes, a head's row whole 32-groups, the image inside the device's working set
 def private ngram_dev_why(t : Model) : string {
     return "DASLLAMA_METAL_NGRAM_DEV=0" if (!g_env_metal.ngram_dev)
     return "the gather kernel did not compile" if (g_pso_ngram_gather == null)
@@ -1785,7 +1791,14 @@ def private ngram_dev_why(t : Model) : string {
     return "a head's row of {t.config.ple_head_dim} is not whole 32-groups" if (t.config.ple_head_dim % 32l != 0l)
     return "the table is no plane of a mapped image" if (t.image_map == null || empty(t.ngram_tab))
     return "the table's plane starts off a page" if ((intptr(unsafe(addr(t.ngram_tab[0]))) & 16383ul) != 0ul)
-    return ""
+    return metal_ngram_dev_ws_why(t.image_bytes, metal_device_recommended_max_working_set_size(g_dev))
+}
+
+//! "" where an image of `image_bytes` fits the device gather on a working set of `working_set` bytes
+//! (`metal_ngram_dev_fits`), else why it does not
+def metal_ngram_dev_ws_why(image_bytes, working_set : uint64) : string {
+    return "" if (metal_ngram_dev_fits(image_bytes, working_set))
+    return "the image's {int64(image_bytes >> 20ul)} MB with the table bound pass three quarters of the device's working set of {int64(working_set >> 20ul)} MB, and DASLLAMA_METAL_NGRAM_DEV does not force it past"
 }
 
 def private ngram_dev_ok(t : Model) : bool {

@@ -24,6 +24,7 @@ namespace das {
     DAS_MOD_API MetalDevice * metal_create_system_default_device ();
     DAS_MOD_API char * metal_device_name ( MetalDevice * dev, Context * ctx, LineInfoArg * at );
     DAS_MOD_API bool metal_device_has_unified_memory ( MetalDevice * dev, Context * ctx, LineInfoArg * at );
+    DAS_MOD_API uint64_t metal_device_recommended_max_working_set_size ( MetalDevice * dev, Context * ctx, LineInfoArg * at );
 
     DAS_MOD_API MetalCommandQueue * metal_new_command_queue ( MetalDevice * dev, Context * ctx, LineInfoArg * at );
     DAS_MOD_API MetalLibrary * metal_new_library_from_source ( MetalDevice * dev, const char * src, bool fastmath,
