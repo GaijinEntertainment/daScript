@@ -43,6 +43,8 @@ struct Args {
     ctas : string = "0"
     @clarg_doc = "The rows from which the chain's down product takes the rows tensor leaf"
     leaf_from : int = 5
+    @clarg_doc = "Beside each one-launch figure, the kernel with its passes knocked out: the zeroing and the meets alone, then with pass 1"
+    knock : bool
     @clarg_doc = "Sites a timed round"
     reps : int = 20
     @clarg_doc = "Copies of the weight planes a round walks in turn"
@@ -183,9 +185,9 @@ def main : int {   // nolint:STYLE037,STYLE038 - one linear measurement sweep, a
             var pcm = GkHcMixArgs(dim = uint(dim), hc = uint(hc), rows = uint(nr))
             enc_hc_mix_cls(s, fixed_array(dxn, dgate, xbc[oi]), pcm, int64((dim * nr + 255) / 256))
         }
-        let one = $(ri, oi, kb, ctas : int) {
+        let one = $(ri, oi, kb, ctas, stop : int) {
             var pco = HcMixOneArgs(dim = uint(dim), hc = uint(hc), lr = uint(lr), rows = uint(nr), nctas = uint(ctas), woff = 0u, ioff = 0u,
-                inj_on = 1u, dblk = 0u, ublk = 0u, kb = uint(kb), eps = 1.0e-6, inv_hc = 1.0 / float(hc))
+                inj_on = 1u, dblk = 0u, ublk = 0u, kb = uint(kb), eps = 1.0e-6, inv_hc = 1.0 / float(hc), stop = uint(stop))
             enc_lab_hc_mix_one(s, fixed_array(dres, dgam, dwinj, rdq[ri], rds[ri], ruq[ri], rus[ri], dacc, dcnt, injo[oi], xbo[oi]), pco, int64(ctas))
         }
         invoke(chain, 0, 0)
@@ -201,7 +203,7 @@ def main : int {   // nolint:STYLE037,STYLE038 - one linear measurement sweep, a
                 let kb = int(kb64)
                 let ctas = ct64 == 0l ? sms : int(ct64)
                 cuda_memset_d8(dcnt, 0u8, 16ul, s)
-                invoke(one, 0, 0, kb, ctas)
+                invoke(one, 0, 0, kb, ctas, 0)
                 cuda_memcpy_dtoh(unsafe(addr<void?>(hcnt[0])), dcnt, 16ul, s)
                 cuda_memcpy_dtoh(unsafe(addr<void?>(hx2[0])), xbo[0], uint64(nr * dim * 4), s)
                 cuda_memcpy_dtoh(unsafe(addr<void?>(hi2[0])), injo[0], uint64(nr * hc * 4), s)
@@ -217,9 +219,21 @@ def main : int {   // nolint:STYLE037,STYLE038 - one linear measurement sweep, a
                     continue
                 }
                 let t_one <- cuda_race_arms(10, 2, a.reps, 1) $(_arm, i) {
-                    invoke(one, i % nring, i & 1, kb, ctas)
+                    invoke(one, i % nring, i & 1, kb, ctas, 0)
                 }
                 print("rows {nr}: one launch (kb {kb}, grid {ctas}) {t_one[0].event:.1f} us events, {t_one[0].wall:.1f} us wall = {t_one[0].event / t_chain[0].event:.2f} of the chain; rows {dx * 100.0:.4f}%, logits {di * 100.0:.4f}% off the chain's\n")
+                if (a.knock) {   // the kernel's knockouts: its rows are not the site's
+                    let t_k1 <- cuda_race_arms(10, 2, a.reps, 1) $(_arm, i) {
+                        invoke(one, i % nring, i & 1, kb, ctas, 1)
+                    }
+                    let t_k2 <- cuda_race_arms(10, 2, a.reps, 1) $(_arm, i) {
+                        invoke(one, i % nring, i & 1, kb, ctas, 2)
+                    }
+                    let t_k3 <- cuda_race_arms(10, 2, a.reps, 1) $(_arm, i) {
+                        invoke(one, i % nring, i & 1, kb, ctas, 3)
+                    }
+                    print("rows {nr}: knockouts (kb {kb}, grid {ctas}) the zeroing and the meets {t_k1[0].event:.1f} us, with pass 1 {t_k2[0].event:.1f} us, with pass 2's staged rows {t_k3[0].event:.1f} us\n")
+                }
             }
         }
     }

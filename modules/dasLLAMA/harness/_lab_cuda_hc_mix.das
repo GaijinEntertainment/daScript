@@ -36,6 +36,7 @@ struct HcMixOneArgs {
     kb : uint        //! the 32-blocks of K a down tile walks: 1, 2, 4 or 8, a divisor of a stream's blocks
     eps : float
     inv_hc : float
+    stop : uint      //! the lab's knockout: 1 = the zeroing and the meets alone, 2 = with pass 1, 3 = with pass 2's staged rows, 0 = the whole site
 }
 
 let HMO_ROWS = 16u             //! the rows a product holds
@@ -125,7 +126,7 @@ class CuLabHcMixOne {
         let nro = (nrg + 7u) / 8u
         let nta = (nbk / pa.kb) * nro
         var tile = pid
-        while (tile < nta) {
+        while (tile < nta && pa.stop != 1u) {
             let kc = tile / nro
             let ro = tile % nro
             let b0 = kc * pa.kb
@@ -153,26 +154,27 @@ class CuLabHcMixOne {
                         v = res[uint(r) * hcd + e]
                     }
                     let x = v * gm
-                    if (ro == 0u) {
+                    if (ro == 0u && uint(r) < pa.rows) {
+                        // a row's five sums go out on two lanes, so no lane chains more than three adds
                         let ss = gk_subgroup_add(v * v)
                         let p0 = gk_subgroup_add(x * wj0)
                         let p1 = gk_subgroup_add(x * wj1)
                         let p2 = gk_subgroup_add(x * wj2)
                         let p3 = gk_subgroup_add(x * wj3)
-                        if (lane == 0u && uint(r) < pa.rows) {
+                        let ib = inj_base + uint(r) * pa.hc * pa.hc + c
+                        if (lane == uint(r)) {
                             atomicAdd(acc[ss_base + uint(r) * pa.hc + c], ss)
-                            if (pa.inj_on != 0u) {
-                                let ib = inj_base + uint(r) * pa.hc * pa.hc + c
-                                atomicAdd(acc[ib], p0)
-                                if (pa.hc > 1u) {
-                                    atomicAdd(acc[ib + pa.hc], p1)
-                                }
-                                if (pa.hc > 2u) {
-                                    atomicAdd(acc[ib + 2u * pa.hc], p2)
-                                }
-                                if (pa.hc > 3u) {
-                                    atomicAdd(acc[ib + 3u * pa.hc], p3)
-                                }
+                            if (pa.inj_on != 0u && pa.hc > 1u) {
+                                atomicAdd(acc[ib + pa.hc], p1)
+                            }
+                            if (pa.inj_on != 0u && pa.hc > 3u) {
+                                atomicAdd(acc[ib + 3u * pa.hc], p3)
+                            }
+                        }
+                        if (lane == uint(16 + r) && pa.inj_on != 0u) {
+                            atomicAdd(acc[ib], p0)
+                            if (pa.hc > 2u) {
+                                atomicAdd(acc[ib + 2u * pa.hc], p2)
                             }
                         }
                     }
@@ -203,24 +205,36 @@ class CuLabHcMixOne {
                 var f : coopmatAcc_f32_16x16
                 var bb = 0u
                 while (bb < pa.kb) {
-                    let blk = b0 + bb
-                    var a : coopmatA_s8_16x32
-                    mma_frag_set(a, 0, wdq4[(wa0 + blk) * 2u][t])
-                    mma_frag_set(a, 1, wdq4[(wb0 + blk) * 2u][t])
-                    mma_frag_set(a, 2, wdq4[(wa0 + blk) * 2u + 1u][t])
-                    mma_frag_set(a, 3, wdq4[(wb0 + blk) * 2u + 1u][t])
-                    var bx : coopmatB_s8_32x16
-                    let fb = bb * 128u + lane * 4u
-                    mma_frag_set(bx, 0, stq[fb])
-                    mma_frag_set(bx, 1, stq[fb + 1u])
-                    mma_frag_set(bx, 2, stq[fb + 2u])
-                    mma_frag_set(bx, 3, stq[fb + 3u])
-                    let sb = bb * 16u + t * 2u
-                    let cs = float4(sts[sb], sts[sb + 1u], sts[sb + 8u], sts[sb + 9u])
-                    var sd : coopmatAcc_s32_16x16
-                    sd = coopmatMulAdd(a, bx, sd)   // nolint:STYLE011 - MulAdd seeds from its own zero-filled tile
-                    mma_scale_acc(f, sd, float2(float(wdsh[wa0 + blk]), float(wdsh[wb0 + blk])), cs)
-                    bb += 1u
+                    // four blocks a turn, their loads issued together ahead of the products
+                    var qa, qb : uint2[4]
+                    var sc : float2[4]
+                    for [unroll] (u in range(4)) {
+                        let blk = b0 + min(bb + uint(u), pa.kb - 1u)
+                        qa[u] = uint2(wdq4[(wa0 + blk) * 2u][t], wdq4[(wa0 + blk) * 2u + 1u][t])
+                        qb[u] = uint2(wdq4[(wb0 + blk) * 2u][t], wdq4[(wb0 + blk) * 2u + 1u][t])
+                        sc[u] = float2(float(wdsh[wa0 + blk]), float(wdsh[wb0 + blk]))
+                    }
+                    for [unroll] (u in range(4)) {
+                        if (bb + uint(u) < pa.kb) {
+                            var a : coopmatA_s8_16x32
+                            mma_frag_set(a, 0, qa[u].x)
+                            mma_frag_set(a, 1, qb[u].x)
+                            mma_frag_set(a, 2, qa[u].y)
+                            mma_frag_set(a, 3, qb[u].y)
+                            var bx : coopmatB_s8_32x16
+                            let fb = (bb + uint(u)) * 128u + lane * 4u
+                            mma_frag_set(bx, 0, stq[fb])
+                            mma_frag_set(bx, 1, stq[fb + 1u])
+                            mma_frag_set(bx, 2, stq[fb + 2u])
+                            mma_frag_set(bx, 3, stq[fb + 3u])
+                            let sb = (bb + uint(u)) * 16u + t * 2u
+                            let cs = float4(sts[sb], sts[sb + 1u], sts[sb + 8u], sts[sb + 9u])
+                            var sd : coopmatAcc_s32_16x16
+                            sd = coopmatMulAdd(a, bx, sd)   // nolint:STYLE011 - MulAdd seeds from its own zero-filled tile
+                            mma_scale_acc(f, sd, sc[u], cs)
+                        }
+                    }
+                    bb += 4u
                 }
                 for [unroll] (k in range(8)) {
                     let wr = m0 + mma_acc_row(lane, k)
@@ -240,7 +254,7 @@ class CuLabHcMixOne {
         barrier()
         let nbl = pa.lr / 32u
         var bq = warp
-        while (bq < nbl) {
+        while (bq < nbl && (pa.stop == 0u || pa.stop == 3u)) {
             let el = bq * 32u + lane
             var pk0 = 0u
             var pk1 = 0u
@@ -249,7 +263,7 @@ class CuLabHcMixOne {
             for [unroll] (r in range(16)) {
                 var lo = 0.0
                 for [unroll] (cc in range(4)) {
-                    if (uint(cc) < pa.hc) {
+                    if (uint(cc) < pa.hc && uint(r) < pa.rows) {
                         lo += sinv[uint(r) * pa.hc + uint(cc)] * acc[(uint(r) * pa.hc + uint(cc)) * pa.lr + el]
                     }
                 }
@@ -288,7 +302,7 @@ class CuLabHcMixOne {
         let njg = (pa.dim + 15u) / 16u
         let ntb = (njg + 1u) / 2u
         tile = pid
-        while (tile < ntb) {
+        while (tile < ntb && pa.stop == 0u) {
             let jg = tile * 2u + (warp >> 2u)
             let c = warp & 3u
             if (jg < njg && c < pa.hc) {
@@ -298,23 +312,35 @@ class CuLabHcMixOne {
                 var f : coopmatAcc_f32_16x16
                 var blk = 0u
                 while (blk < nbl) {
-                    var a : coopmatA_s8_16x32
-                    mma_frag_set(a, 0, wuq4[(wa0 + blk) * 2u][t])
-                    mma_frag_set(a, 1, wuq4[(wb0 + blk) * 2u][t])
-                    mma_frag_set(a, 2, wuq4[(wa0 + blk) * 2u + 1u][t])
-                    mma_frag_set(a, 3, wuq4[(wb0 + blk) * 2u + 1u][t])
-                    var bx : coopmatB_s8_32x16
-                    let fb = blk * 128u + lane * 4u
-                    mma_frag_set(bx, 0, stq[fb])
-                    mma_frag_set(bx, 1, stq[fb + 1u])
-                    mma_frag_set(bx, 2, stq[fb + 2u])
-                    mma_frag_set(bx, 3, stq[fb + 3u])
-                    let sb = blk * 16u + t * 2u
-                    let cs = float4(sts[sb], sts[sb + 1u], sts[sb + 8u], sts[sb + 9u])
-                    var sd : coopmatAcc_s32_16x16
-                    sd = coopmatMulAdd(a, bx, sd)   // nolint:STYLE011 - MulAdd seeds from its own zero-filled tile
-                    mma_scale_acc(f, sd, float2(float(wush[wa0 + blk]), float(wush[wb0 + blk])), cs)
-                    blk += 1u
+                    var qa, qb : uint2[4]
+                    var sc : float2[4]
+                    for [unroll] (u in range(4)) {
+                        let bl = min(blk + uint(u), nbl - 1u)
+                        qa[u] = uint2(wuq4[(wa0 + bl) * 2u][t], wuq4[(wa0 + bl) * 2u + 1u][t])
+                        qb[u] = uint2(wuq4[(wb0 + bl) * 2u][t], wuq4[(wb0 + bl) * 2u + 1u][t])
+                        sc[u] = float2(float(wush[wa0 + bl]), float(wush[wb0 + bl]))
+                    }
+                    for [unroll] (u in range(4)) {
+                        if (blk + uint(u) < nbl) {
+                            var a : coopmatA_s8_16x32
+                            mma_frag_set(a, 0, qa[u].x)
+                            mma_frag_set(a, 1, qb[u].x)
+                            mma_frag_set(a, 2, qa[u].y)
+                            mma_frag_set(a, 3, qb[u].y)
+                            var bx : coopmatB_s8_32x16
+                            let fb = (blk + uint(u)) * 128u + lane * 4u
+                            mma_frag_set(bx, 0, stq[fb])
+                            mma_frag_set(bx, 1, stq[fb + 1u])
+                            mma_frag_set(bx, 2, stq[fb + 2u])
+                            mma_frag_set(bx, 3, stq[fb + 3u])
+                            let sb = (blk + uint(u)) * 16u + t * 2u
+                            let cs = float4(sts[sb], sts[sb + 1u], sts[sb + 8u], sts[sb + 9u])
+                            var sd : coopmatAcc_s32_16x16
+                            sd = coopmatMulAdd(a, bx, sd)   // nolint:STYLE011 - MulAdd seeds from its own zero-filled tile
+                            mma_scale_acc(f, sd, sc[u], cs)
+                        }
+                    }
+                    blk += 4u
                 }
                 for [unroll] (k in range(8)) {
                     let j = jg * 16u + mma_acc_row(lane, k)
