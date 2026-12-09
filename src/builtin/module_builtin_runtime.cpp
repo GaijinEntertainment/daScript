@@ -1982,11 +1982,8 @@ namespace das
 // emscripten browser-loop for eval_main_loop: drives a daslang block once per
 // requestAnimationFrame instead of a blocking while loop. Enables standalone
 // cross-compiled graphics apps (glfw/opengl) to run in the browser.
-#define TRY_MAIN_LOOP   1
-
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
-#if TRY_MAIN_LOOP
     // Heap-allocated and the block copied BY VALUE so both survive the
     // emscripten_set_main_loop_arg(..., simulate_infinite_loop=true) stack
     // unwind: that flag throws to unwind the C++ stack (so builtin_main_loop
@@ -2008,7 +2005,6 @@ namespace das
         }
     }
 #endif
-#endif
 
     void builtin_main_loop ( const TBlock<bool> & block, Context * context, LineInfoArg * at ) {
 #ifndef __EMSCRIPTEN__
@@ -2019,14 +2015,12 @@ namespace das
             if ( !cast<bool>::to(res) ) break;
         }
 #else
-#if TRY_MAIN_LOOP
         // simulate_infinite_loop=true → never returns, so the standalone-exe
         // entry's jit_shutdown() after the daslang main is never reached and the
         // runtime/context stay alive for the rAF callbacks. arg leaks by design
         // (lives for the whole program). 0 = browser rAF cadence.
         auto * arg = new MainLoopArg{ context, at, block };
         emscripten_set_main_loop_arg(main_loop_arg, arg, 0, true);
-#endif
 #endif
     }
 
