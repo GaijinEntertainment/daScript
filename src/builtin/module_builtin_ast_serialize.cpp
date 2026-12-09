@@ -3118,10 +3118,12 @@ namespace das {
         const bool selfBuiltIn = builtIn;
         const bool selfPromoted = promoted;
         const bool selfFromModuleCache = fromModuleCache;
+        const bool selfFromBinary = fromBinary;
         if ( ser.writing ) {
             builtIn = false;
             promoted = false;
             fromModuleCache = false;
+            fromBinary = false;
         }
         ser << name << nameHash << moduleFlags << inlineTempIndex;
         serializeFileName(ser, fileName);
@@ -3129,6 +3131,7 @@ namespace das {
         builtIn = selfBuiltIn;
         promoted = selfPromoted;
         fromModuleCache = ser.writing ? selfFromModuleCache : true;
+        fromBinary = ser.writing ? selfFromBinary : ser.fromBinary;
         ser << annotationData << requireModule;
         // das-declared distinct types round-trip with the module (C++-module annotations
         // re-register on load, parser-created ones don't). they stream BEFORE aliasTypes and
