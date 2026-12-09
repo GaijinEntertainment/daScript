@@ -155,7 +155,7 @@ def test_spin_wait_word(t : T?) {
             with_job_status(1) $(done) {
                 new_thread() <| @capture(= pword, = done) {
                     sleep(20u)
-                    *pword = 1u
+                    unsafe(store_word(pword, 1u))
                     done |> notify_and_release()
                 }
                 t |> success(unsafe(spin_wait_word(pword, 0u, 10_000_000)))

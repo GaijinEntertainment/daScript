@@ -473,6 +473,7 @@ namespace das {
     }
 
     DAS_API bool spinWaitWord ( const void * word, uint32_t was, int32_t limitUs, Context * context, LineInfoArg * at );
+    DAS_API void storeWord ( void * word, uint32_t value, Context * context, LineInfoArg * at );
 
     // bounded drain + teardown of the global job que; false = jobs did not drain, the que stays
     // alive and the caller must LEAK the context (freeing it under running jobs is heap corruption)

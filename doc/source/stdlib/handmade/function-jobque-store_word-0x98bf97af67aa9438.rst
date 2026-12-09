@@ -1,0 +1,1 @@
+Stores value into the 32-bit word at word with an atomic release store: the writer side of spin_wait_word when the writer is a daslang thread. A plain store against spin_wait_word's atomic loads is a data race, which ThreadSanitizer reports.
