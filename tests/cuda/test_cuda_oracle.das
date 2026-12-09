@@ -1061,9 +1061,28 @@ def private fp4_cvt_inputs() : array<float> {
     return <- xin
 }
 
-[test(description = "The FP4 tensor rung block-scaled e2m1 product through cp.async and ldmatrix equals the CPU sum, and its conversions equal their CPU bodies.")]
+//! the FP4 fixture's conversion codes `cvt_out` against the intrinsics' CPU bodies over the inputs `xin`
+def private fp4_cvt_cells(t : T?; cvt_out : array<uint>; xin : array<float>) {
+    var badc = 0
+    for (l in range(32)) {
+        badc += cvt_out[l] == cvt_e2m1x2(xin[2 * l], xin[2 * l + 1]) ? 0 : 1
+        badc += cvt_out[32 + l] == cvt_e2m1x2(xin[64 + 2 * l], xin[64 + 2 * l + 1]) ? 0 : 1
+        badc += cvt_out[int(FP4_CV_UE4M3) + l] == cvt_ue4m3(xin[int(FP4_XIN_UE4M3) + l]) ? 0 : 1
+        badc += cvt_out[int(FP4_CV_UE4M3) + 32 + l] == cvt_ue4m3(xin[int(FP4_XIN_UE4M3) + 32 + l]) ? 0 : 1
+    }
+    t |> equal(badc, 0, "cvt_e2m1x2 and cvt_ue4m3 match their CPU bodies over the sweep (ties to even, saturation, the subnormals)")
+    var badh = 0
+    for (b in range(256)) {
+        badh += cvt_out[int(FP4_CV_F16X2) + b] == cvt_e2m1x2_f16x2(uint(b)) ? 0 : 1
+    }
+    t |> equal(badh, 0, "cvt_e2m1x2_f16x2 matches its CPU body at every byte value: both nibbles' halves, the signed zeros kept")
+    t |> equal(cvt_e2m1x2_f16x2(0x77u), 0x46004600u, "the body's own values: nibble 7 is 6.0 as a half, in both halves")
+    t |> equal(cvt_e2m1x2_f16x2(0x91u), 0xB8003800u, "... nibble 1 is 0.5 in the low half, nibble 9 is -0.5 in the high")
+}
+
+[test(description = "The FP4 tensor rung block-scaled e2m1 product through cp.async and ldmatrix equals the CPU sum, the same product off fragments set word by word equals it bit for bit, and its conversions equal their CPU bodies.")]
 def test_intrin_fp4_gpu(t : T?) {
-    t |> run("the FP4 tensor rung: the block-scaled e2m1 product through cp.async + ldmatrix == the CPU sum, the conversions == their CPU bodies") <| @(t : T?) {
+    t |> run("the FP4 tensor rung: the block-scaled e2m1 product through cp.async + ldmatrix == the CPU sum, the same product off fragments set word by word, the conversions == their CPU bodies") <| @(t : T?) {
         with_cuda_context() $(cc : CudaContext?) {
             return if (!gpu_text_ready(cc, "intrin_fp4"))
             var a8, b8 : array<uint8>
@@ -1091,12 +1110,13 @@ def test_intrin_fp4_gpu(t : T?) {
             var inscope xin <- fp4_cvt_inputs()
             var err : string
             var p = IntrinFp4Params(a4 = buf_upload(a8), b4 = buf_upload(b8), a_scale_words = buf_upload(a_scale_words), b_scale_words = buf_upload(b_scale_words),
-                o = buf_fill(256, 0.0), xin = buf_upload(xin), cvt_out = buf_fill(128, 0u), o_mx = buf_fill(256, 0.0))
+                o = buf_fill(512, 0.0), xin = buf_upload(xin), cvt_out = buf_fill(384, 0u), o_mx = buf_fill(256, 0.0))
             t |> success(launch(cc, intrin_fp4_cuda, "intrin_fp4", intrin_fp4_cuda_entry, p, 32u, err, intrin_fp4_cuda_smem, 32u), "intrin_fp4 launch: {err}")
-            let go <- buf_download(p.o, 256, type<float>)
+            let go <- buf_download(p.o, 512, type<float>)
             let gmx <- buf_download(p.o_mx, 256, type<float>)
-            let gcv <- buf_download(p.cvt_out, 128, type<uint>)
+            let cvt_out <- buf_download(p.cvt_out, 384, type<uint>)
             var bad = 0
+            var badset = 0
             var badmx = 0
             var worst = 0.0
             var worstmx = 0.0
@@ -1118,21 +1138,16 @@ def test_intrin_fp4_gpu(t : T?) {
                     let d = abs(go[r * 16 + n] - s)
                     worst = max(worst, d)
                     bad += d <= 1.0e-4 * max(1.0, abs(s)) ? 0 : 1
+                    badset += go[256 + r * 16 + n] == go[r * 16 + n] ? 0 : 1
                     let dmx = abs(gmx[r * 16 + n] - smx)
                     worstmx = max(worstmx, dmx)
                     badmx += dmx <= 1.0e-4 * max(1.0, abs(smx)) ? 0 : 1
                 }
             }
             t |> equal(bad, 0, "the block-scaled e2m1 product under its column factors matches the CPU sum (worst difference {worst})")
+            t |> equal(badset, 0, "the product off fragments set word by word (mma_frag_set) is the ldmatrix product bit for bit")
             t |> equal(badmx, 0, "the UE8M0 form (kind::mxf4, a scale a k32 block) matches the CPU sum (worst difference {worstmx})")
-            var badc = 0
-            for (l in range(32)) {
-                badc += gcv[l] == cvt_e2m1x2(xin[2 * l], xin[2 * l + 1]) ? 0 : 1
-                badc += gcv[32 + l] == cvt_e2m1x2(xin[64 + 2 * l], xin[64 + 2 * l + 1]) ? 0 : 1
-                badc += gcv[int(FP4_CV_UE4M3) + l] == cvt_ue4m3(xin[int(FP4_XIN_UE4M3) + l]) ? 0 : 1
-                badc += gcv[int(FP4_CV_UE4M3) + 32 + l] == cvt_ue4m3(xin[int(FP4_XIN_UE4M3) + 32 + l]) ? 0 : 1
-            }
-            t |> equal(badc, 0, "cvt_e2m1x2 and cvt_ue4m3 match their CPU bodies over the sweep (ties to even, saturation, the subnormals)")
+            fp4_cvt_cells(t, cvt_out, xin)
             for (q in [p.a4, p.b4, p.a_scale_words, p.b_scale_words, p.o, p.xin, p.cvt_out, p.o_mx]) {
                 cuda_mem_free(q)
             }
