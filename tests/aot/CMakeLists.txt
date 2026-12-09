@@ -419,9 +419,9 @@ SET(AOT_SUBSET_DASLIB_MODULE_FILES
     daslib/fio.das
     daslib/command_line.das
 )
-# A fast-math build's subset also runs tests/math, which needs these two daslib modules.
+# A fast-math build's subset also runs tests/math, which needs these daslib modules.
 if(DAS_FAST_MATH)
-    list(APPEND AOT_SUBSET_DASLIB_MODULE_FILES daslib/math_boost.das daslib/color_mapping.das)
+    list(APPEND AOT_SUBSET_DASLIB_MODULE_FILES daslib/math_boost.das daslib/color_mapping.das daslib/fp4_cvt.das)
 endif()
 
 # Language test module files (libraries required by tests)
