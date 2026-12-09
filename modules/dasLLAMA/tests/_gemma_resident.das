@@ -577,6 +577,7 @@ def ppl_compare(t : T?; n, steps : int64; gf : GemmaFile; hits_slack : int64 = 3
         var c : ForcedNll
         with_cpu_home_() {
             var cpu <- load_model_(path_join(models_dir(), gf.file), QuantMode.q8)
+            cpu.config.seq_len = min(cpu.config.seq_len, GEMMA_RIG_CTX)   //! the rig's context, as the resident arm's: the session's K/V cache sizes by it
             t |> success(!cpu.planes_trimmed && !moe_gpu_resident_active(), "the CPU reference is the CPU home's load, holding its planes on the host")
             with_dasllama_jobque_() {
                 var sc <- create_session(cpu, kv)

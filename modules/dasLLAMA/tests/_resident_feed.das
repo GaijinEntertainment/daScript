@@ -1214,6 +1214,7 @@ def resident_then_cpu_feed(t : T?; tr : Model; path : string; prompt, toks : arr
     moe_gpu_drop_model()
     with_cpu_home_() {
         var cpu <- load_model_(path, QuantMode.q8)
+        cpu.config.seq_len = min(cpu.config.seq_len, tr.config.seq_len)   //! the resident arm's context: the session's K/V cache sizes by it
         pair.cpu <- feed_alone(cpu, kv, prompt, toks)
         delete cpu
     }
