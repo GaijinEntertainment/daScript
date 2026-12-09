@@ -34,6 +34,7 @@ namespace das {
         program->totalFunctions = 0;
         program->globalStringHeapSize = 0;
         CountConstStrings strings;
+        bool countStrings = !program->isCompilingMacros;
         auto log = program->options.getBoolOption("log_stack");
         if ( log ) {
             logs << "INIT STACK SIZE:\t" << program->globalInitStackSize << "\n";
@@ -46,7 +47,7 @@ namespace das {
                     auto index = program->totalFunctions++;
                     program->setIndex(func, index);
                     linkedFunctions.push_back(func);
-                    if ( func->body ) func->body->visit(strings);
+                    if ( countStrings && func->body ) func->body->visit(strings);
                     if ( log ) {
                         logs << "\t" << index << "\t" << func->totalStackSize << "\t" << func->getMangledName();
                         if ( func->init ) {
@@ -77,7 +78,7 @@ namespace das {
                 if (program->isUsed(var)) {
                     auto index = program->totalVariables++;
                     program->setIndex(var, index);
-                    if ( var->init ) var->init->visit(strings);
+                    if ( countStrings && var->init ) var->init->visit(strings);
                     if ( log ) {
                         logs << "\t" << index << "\t"  << var->stackTop << "\t"
                             << var->type->getSizeOf() << "\t" << var->getMangledName() << "\n";

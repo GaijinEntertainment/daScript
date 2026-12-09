@@ -4163,7 +4163,7 @@ namespace das
             DAS_ASSERTF(context.code->depth()<=1, "code must come in one page");
         }
 #endif
-        DAS_ASSERTF(context.constStringHeap->depth()<=1, "strings must come in one page");
+        DAS_ASSERTF(isCompilingMacros || context.constStringHeap->depth()<=1, "strings must come in one page");
         context.stringHeap->setIntern(options.getBoolOption("intern_strings", policies.intern_strings));
         context.stringHeap->setReclaimDisabled(options.getBoolOption("disable_temp_string_reclaim", policies.disable_temp_string_reclaim));
         // log all functions
