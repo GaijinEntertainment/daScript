@@ -18,7 +18,7 @@ namespace das {
     };
 
     // src/ast/ARCHITECTURE.md#program-scoped-symbol-state
-    void linkProgram ( Program * program, TextWriter & logs ) {
+    void linkProgram ( Program * program, TextWriter & logs, vector<Function *> & linkedFunctions ) {
         auto & library = program->library;
         auto thisModule = program->thisModule.get();
         library.foreach([&](Module * pm) -> bool {
@@ -44,6 +44,7 @@ namespace das {
                 if ( program->isUsed(func) && !func->builtIn && !func->isTemplate ) {
                     auto index = program->totalFunctions++;
                     program->setIndex(func, index);
+                    linkedFunctions.push_back(func);
                     if ( func->body ) func->body->visit(strings);
                     if ( log ) {
                         logs << "\t" << index << "\t" << func->totalStackSize << "\t" << func->getMangledName();

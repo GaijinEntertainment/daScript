@@ -1796,7 +1796,7 @@ namespace das
         __forceinline void setJitSelected ( const Function * fn, bool selected ) { if ( selected || stateOf(fn) ) functionStates[fn].jitSelected = selected; }
         void clearJitSelection ();
         void clearIndices ();
-        void hashFunctions ( Context & context, const das_hash_map<int,Function *> & byIndex );
+        void hashFunctions ( Context & context, const vector<Function *> & byIndex );
         das_hash_map<const Function *, AstFuncLookup> functionLookups;
         AstFuncLookup & functionLookup ( const Function * fn );
         int                         newLambdaIndex = 1;
