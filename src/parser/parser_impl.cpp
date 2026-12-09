@@ -1271,12 +1271,7 @@ namespace das {
 
     // src/ast/ARCHITECTURE_MODULE_SCAN.md#module-scan-manifest
     static bool ast_requireGuardAvailable ( yyscan_t scanner, const string & guard ) {
-        if ( guard.empty() ) return true;
-        if ( guard.find('/') != string::npos ) {
-            auto ginfo = yyextra->g_Access->getModuleInfo(guard, yyextra->g_FileAccessStack.back()->name);
-            return !ginfo.fileName.empty() && yyextra->g_Access->getFileInfo(ginfo.fileName) != nullptr;
-        }
-        return guardModuleAvailable(guard);
+        return requireGuardAvailable(yyextra->g_Access, yyextra->g_FileAccessStack.back()->name, guard);
     }
 
     static bool ast_requireGuardAvailable ( yyscan_t scanner, string * guard ) {
