@@ -126,29 +126,51 @@ namespace das {
         return false;
     }
 
+    namespace {
+        struct FusionOpName {
+            char        buf[256];
+            uint32_t    n = 0;
+            FusionOpName & operator << ( const char * str ) {
+                size_t l = strlen(str);
+                DAS_ASSERT(n + l < sizeof(buf));
+                memcpy(buf + n, str, l + 1);
+                n += uint32_t(l);
+                return *this;
+            }
+        };
+    }
+
+    static const string & fusionTypeName ( Type baseType ) {
+        static const vector<string> names = [] {
+            vector<string> table(256);
+            for ( int i=0; i!=256; ++i ) table[i] = das_to_string(Type(i));
+            return table;
+        }();
+        return uint32_t(baseType) < names.size() ? names[baseType] : names[Type::none];
+    }
+
+    static void visitFusionOp ( SimVisitor & vis, const char * name, Type baseType, bool typed ) {
+        if ( typed ) {
+            vis.op(name, getTypeBaseSize(baseType), fusionTypeName(baseType));
+        } else {
+            vis.op(name);
+        }
+    }
+
     SimNode * SimNode_Op1Fusion::visit(SimVisitor & vis) {
         V_BEGIN();
-        string name = op;
-        name += getSimSourceName(subexpr.type);
-        if ( baseType!=Type::none && baseType!=Type::anyArgument ) {
-            vis.op(name.c_str(), getTypeBaseSize(baseType), das_to_string(baseType));
-        } else {
-            vis.op(name.c_str());
-        }
+        FusionOpName name;
+        name << op << getSimSourceName(subexpr.type);
+        visitFusionOp(vis, name.buf, baseType, baseType!=Type::none && baseType!=Type::anyArgument);
         subexpr.visit(vis);
         V_END();
     }
 
     SimNode * SimNode_Op2Fusion::visit(SimVisitor & vis) {
         V_BEGIN();
-        string name = op;
-        name += getSimSourceName(l.type);
-        name += getSimSourceName(r.type);
-        if ( baseType!=Type::none && baseType!=Type::anyArgument ) {
-            vis.op(name.c_str(), getTypeBaseSize(baseType), das_to_string(baseType));
-        } else {
-            vis.op(name.c_str());
-        }
+        FusionOpName name;
+        name << op << getSimSourceName(l.type) << getSimSourceName(r.type);
+        visitFusionOp(vis, name.buf, baseType, baseType!=Type::none && baseType!=Type::anyArgument);
         l.visit(vis);
         r.visit(vis);
         V_END();
@@ -157,16 +179,9 @@ namespace das {
     SimNode * SimNode_Op2Fusion::visitIf ( SimVisitor & vis, SimNode * & if_true,
                                            SimNode * & if_false ) {
         V_BEGIN_CR();
-        string name = "If";
-        name += op;
-        name += if_false ? "ThenElse" : "Then";
-        name += getSimSourceName(l.type);
-        name += getSimSourceName(r.type);
-        if ( baseType!=Type::none && baseType!=Type::anyArgument ) {
-            vis.op(name.c_str(), getTypeBaseSize(baseType), das_to_string(baseType));
-        } else {
-            vis.op(name.c_str());
-        }
+        FusionOpName name;
+        name << "If" << op << (if_false ? "ThenElse" : "Then") << getSimSourceName(l.type) << getSimSourceName(r.type);
+        visitFusionOp(vis, name.buf, baseType, baseType!=Type::none && baseType!=Type::anyArgument);
         l.visit(vis);
         r.visit(vis);
         V_SUB(if_true);
@@ -178,14 +193,9 @@ namespace das {
 
     SimNode * SimNode_Op2Index::visit(SimVisitor & vis) {
         V_BEGIN();
-        string name = op;
-        name += getSimSourceName(l.type);
-        name += getSimSourceName(r.type);
-        if ( baseType!=Type::none ) {
-            vis.op(name.c_str(), getTypeBaseSize(baseType), das_to_string(baseType));
-        } else {
-            vis.op(name.c_str());
-        }
+        FusionOpName name;
+        name << op << getSimSourceName(l.type) << getSimSourceName(r.type);
+        visitFusionOp(vis, name.buf, baseType, baseType!=Type::none);
         l.visit(vis);
         r.visit(vis);
         V_ARG(stride);
