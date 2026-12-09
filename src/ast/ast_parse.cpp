@@ -2836,12 +2836,11 @@ namespace das {
             if ( stream.read && !policies.serialize_main_module ) stream.read->seenNewModule = true;
             auto res = parseDaScriptEx(fileName, modName, access, logs, libGroup, exportAll, false, policies, true, stream);
             compile_gc_collect.prog = res.get();
-            // writeback all parsed modules from serializer_write - but never from a FAILED
-            // compile: a syntax error must not overwrite a good cache with a broken graph.
+            // writeback all parsed modules from serializer_write.
             // Fires when the stream went stale (failed), or when a resumed record failed
             // the THROWING way (resumedCorrupt) - that stream is damaged and self-heals
             // here; drift-flavored resumes (dasbind) deliberately do not rewrite
-            if ( stream.write != nullptr && !res->failed()
+            if ( stream.write != nullptr
                 && (!stream.read || stream.read->failed || stream.read->resumedCorrupt != 0) ) {
                 writebackModules(libGroup, stream.write);
             }
