@@ -205,6 +205,7 @@ namespace das {
         das_hash_map<const void *, uint32_t>        writeIds;
         vector<uint8_t>                             writtenIds;     // indexed by SerializeNodeId::index
         vector<void *>                              readNodes;      // indexed by SerializeNodeId::index
+        uint32_t                                    writeNodeCount = 0;
         vector<pair<void *, SerializeNodeId>>       pendingRefs;    // storage of a TT * slot, and the number it waits for
         // fieldRefs tuple contains: fieldptr, module, structname, fieldname
         vector<tuple<Structure::FieldDeclarationRef*, Module *, string, string>>       fieldRefs;
@@ -368,7 +369,7 @@ namespace das {
         AstSerializer & serializeModule ( Module & module, bool already_exists );
 
         static constexpr uint32_t getVersion () {
-            return 317;   // 317: 64-bit varints
+            return 318;   // 318: relative node numbers
         }
 
         void serializeProgram ( ProgramPtr program, ModuleGroup & libGroup ) noexcept;

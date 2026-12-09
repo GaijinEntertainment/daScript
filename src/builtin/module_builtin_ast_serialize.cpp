@@ -122,6 +122,7 @@ namespace das {
     void AstSerializer::clearNodeIds () {
         writeIds.clear();
         writtenIds.clear();
+        writeNodeCount = 0;
         readNodes.clear();
         pendingRefs.clear();
         writeMangledNames.clear();
@@ -480,17 +481,20 @@ namespace das {
     AstSerializer & AstSerializer::operator << ( SerializeNodeId & value ) {
         dtag(HASH_TAG("SerializeNodeId"));
         DAS_SER_PROFILE(*this, "NodeId");
-        serializeAdaptiveSize32(value.index);
-        if ( !writing ) {
-            // numbers arrive in first-mention order, so a first sight is exactly the next
-            // slot; anything past it is a corrupt stream, not a resize
+        if ( writing ) {
+            uint32_t next = writeNodeCount + 1;
+            SERIALIZER_VERIFYF(value.index <= next, "node #%u streamed before #%u", value.index, next);
+            uint32_t code = value.index ? next - value.index + 1 : 0;
+            if ( value.index == next ) writeNodeCount ++;
+            serializeAdaptiveSize32(code);
+        } else {
+            uint32_t code = 0;
+            serializeAdaptiveSize32(code);
             if ( readNodes.empty() ) readNodes.push_back(nullptr);
-            if ( value.index == readNodes.size() ) {
-                readNodes.push_back(nullptr);
-            } else {
-                SERIALIZER_VERIFYF(value.index < readNodes.size(), "corrupt stream: node #%u past the %u numbered so far",
-                    value.index, unsigned(readNodes.size()));
-            }
+            uint32_t next = uint32_t(readNodes.size());
+            SERIALIZER_VERIFYF(code <= next, "corrupt stream: node reference %u back past the %u numbered so far", code - 1, next);
+            value.index = code ? next - code + 1 : 0;
+            if ( code == 1 ) readNodes.push_back(nullptr);
         }
         return *this;
     }

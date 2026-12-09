@@ -22,6 +22,11 @@ only a debug build streams. Reading takes the bytes straight off the vector
 storage while five are in reach and falls back to a checked byte-at-a-time read at the end of the
 buffer. A field group encodes into one local buffer and writes once.
 
+**Nodes.** Nodes are numbered in the order the record first mentions them, so a new node always
+takes the next free number. A node number streams as its distance back from that next free number,
+plus one: 0 is null, 1 is a new node, 2 the newest node so far, 3 the one before it. A reference to
+a recent node takes one byte.
+
 **Strings.** A string streams as its number in a per-record table, numbered from 0 in
 first-mention order; a first mention is that number followed by the bytes. The table holds pointers to strings
 that live in process memory for the record - the AST's own fields, which nothing changes while a
