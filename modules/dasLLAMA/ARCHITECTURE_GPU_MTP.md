@@ -20,7 +20,7 @@ sections build on, the assistant-drafter driver's role row included, stays in
 seats.** The round drafts its k tokens through the draft seat (`metal_mtp_draft_seat`: the single-row draft forward,
 `metal_mtp_draft_forward`, the mirror held at the round's base), verifies them as k+1 same-slab rows through the verify
 seat (`metal_mtp_verify_seat`: one group over the session's slab, `encode_verify_step`), walks and commits on the host as
-every home does, and rejects through the rollback seat (`metal_mtp_rollback_seat`, `#mtp-dn-shadow-replay`). The cold seat
+every home does, and rejects through the rollback seat (`metal_mtp_rollback_seat`, `#mtp-dn-shadow-replay`, `ARCHITECTURE_GPU_MTP_ROUND.md#mtp-dn-fold`). The cold seat
 (`metal_mtp_cold_why`) names why a round steps plain before any seat is reached - the verify's shape gate, the recurrent
 mirror's position, the slab's rows - since a blob model has no CPU rails for a declined seat to fall to. The
 verify seat lands every row's pick (`mtp_picks`, the device argmax), post-norm hidden (`mtp_hrows`) and logits - none under
@@ -61,7 +61,7 @@ the count n of the leading rows whose pick equals the id the next row verified, 
 word buffer, and row n's logits in a row buffer, selected on the device by n. The host waits the verify alone and reads those
 words and the one row (`s.logits`), never the rows' logits; the round's land (`MtpBlockSeams.land`) reads the picks into
 `s.mtp_vbatch`, the host walk takes its count off the same picks and must equal the seat's (`mtp_seat_accept_landed`). The host
-then encodes what needs the count: the recurrent replay over rows 0..n on a reject (`encode_dn_replay`, its own waited command
+then encodes what needs the count: the recurrent replay over rows 0..n on a reject - where the verify's kept rows do not fold, `ARCHITECTURE_GPU_MTP_ROUND.md#mtp-dn-fold` - (`encode_dn_replay`, its own waited command
 buffer: the scan stages take their row count as encode-time state) and the drafter's commit of those rows, staged at the head
 of the next pass - the drafter's ring slot and context position are host arithmetic, so the next pass is encoded after the
 words land, unless the round committed it behind the verify (`ARCHITECTURE_GPU_MTP_ROUND.md#pass-ahead`). A round the host must see first - a selection ask listing the drafts, an n-gram side input, hyper-connection carries
@@ -194,7 +194,7 @@ head's block opens on a wide residual of its own; the head mixer's own weights
 
 ### A recurrent verify writes a shadow region and replays into it {#mtp-dn-shadow-replay}
 
-**Recurrent layers under a verify never touch their live state, so a partial accept costs one replay instead of a re-forward.** When
+**Recurrent layers under a verify never touch their live state, so a partial accept costs one replay instead of a re-forward - where the verify's kept rows do not fold (`ARCHITECTURE_GPU_MTP_ROUND.md#mtp-dn-fold`): the joint verify, an n-gram trunk's, the fold's lever off, a step the fused rows step does not serve (`dn_fold_serves`).** When
 `r.dn_split` is set, every deltanet store of the verify - the conv-history store and the scan's final state - lands in the
 DnMirror's alias (shadow) region (`dn_state_alt` / `dn_conv_alt`, the kernels' `split = 1`), and the live region keeps the
 pre-verify state. The same pass tapes each recurrent layer's scan inputs into `btape` as `[cv rows | qkv rows | beta rows | alpha

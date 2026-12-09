@@ -3479,6 +3479,8 @@ struct DnArgs {
     bstr : uint     //! the scan's beta and alpha row stride: nvh, or 2 nvh where one GEMV wrote [beta; alpha] a row
     goff : uint     //! the alpha rows' first float in their plane: 0, or nvh past beta in the [beta; alpha] rows
     zsig : uint     //! the fused step's gate: sigmoid(z) (qwen4exp), else silu(z)
+    tprev : uint    //! the fold stamp's: the layer's slot of the previous verify's tape, floats
+    tnew : uint     //! ... and of this verify's
 }
 
 // The fused q8 QKV-GEMV + rope + KV-store twins share one kargs — f16 and f32 mirrors differ
@@ -5778,6 +5780,9 @@ def private metal_decode_env_announce {
     if (g_env_metal.rowgrid_rows != 2) {
         to_log(LOG_WARNING, "dasLLAMA metal decode: DASLLAMA_METAL_ROWGRID_ROWS={g_env_metal.rowgrid_rows} - a deltanet layer's projections outside the fused chain share one row-grid dispatch at that many rows or fewer, 0 never (numerics move with the form)\n")
     }
+    if (!g_env_metal.dn_fold) {
+        to_log(LOG_INFO, "dasLLAMA metal decode: DASLLAMA_METAL_DN_FOLD=0 - a speculative round's recurrent verify stores a shadow state and a reject replays it\n")
+    }
     if (!g_env_metal.dn_rows_fused) {
         to_log(LOG_INFO, "dasLLAMA metal decode: DASLLAMA_METAL_DN_ROWS_FUSED=0 - a verify's deltanet rows keep the conv, the scan and the gate a dispatch each (bit for bit the fused step)\n")
     }
@@ -6106,6 +6111,7 @@ def metal_decode_init : bool {   // nolint:STYLE038 — a flat compile_pso per k
     g_pso_dn_scan = compile_stamp(MetalDnScan_metal_dn_scan_msl, ok)
     g_pso_dn_step_fused = compile_stamp(MetalDnStepFused_metal_dn_step_fused_msl, ok)
     g_pso_dn_rows_fused = compile_stamp(MetalDnRowsFused_metal_dn_rows_fused_msl, ok)
+    g_pso_dn_rows_fold = compile_stamp(MetalDnRowsFold_metal_dn_rows_fold_msl, ok)
     g_pso_dn_scan_h = compile_stamp(MetalDnScanH_metal_dn_scan_msl, ok)
     g_pso_dn_prep = compile_stamp(metal_dn_prep_msl, ok)
     g_pso_st2_im2col = compile_stamp(metal_st2_im2col_msl, ok)
@@ -8904,7 +8910,7 @@ def metal_kernels_release {   // nolint:STYLE038 - flat one-release-per-PSO list
     release_handles(g_pso_swiglu_oai, g_pso_moe_gemv_mx4, g_pso_moe_gemv_q51, g_pso_moe_gemv_iq4nl32, g_pso_dn_conv, g_pso_dn_conv_hx, g_pso_dn_conv_n, g_pso_dn_conv_n4, g_pso_dn_hist, g_pso_dn_l2, g_pso_dn_l2_hx)
     release_handles(g_pso_moe_kq_iq4nl, g_pso_moe_kq_k2, g_pso_kq_q51, g_pso_kq_iq4nl32, g_pso_kq_mm_b51, g_pso_kq_mm_b4n32)
     metal_b32_release()
-    release_handles(g_pso_dn_scan, g_pso_dn_step_fused, g_pso_dn_rows_fused, g_pso_dn_gate, g_pso_dn_gate_hx, g_pso_dn_deint, g_pso_sigmul, g_pso_sigmul_hx, g_mx4_vtab)
+    release_handles(g_pso_dn_scan, g_pso_dn_step_fused, g_pso_dn_rows_fused, g_pso_dn_rows_fold, g_pso_dn_gate, g_pso_dn_gate_hx, g_pso_dn_deint, g_pso_sigmul, g_pso_sigmul_hx, g_mx4_vtab)
     release_handles(g_pso_dn_scan_h, g_pso_dn_prep)
     release_handles(g_pso_dn_gate_sig, g_pso_hc_norm, g_pso_hc_lo, g_pso_hc_init, g_pso_cat2, g_pso_hc_mix, g_pso_hc_combine, g_pso_ple_gate, g_pso_ple_conv, g_pso_ngram_gather)
     release_handles(g_pso_hc_stream_mean, g_pso_hc_mix_h)
@@ -22247,7 +22253,7 @@ class template MetalDnScanT {
             for [unroll_full] (pb in range(8)) {
                 var acc = 0.0
                 for [unroll_full] (c in range(4)) {
-                    ls[pb * 4 + c] += float(unsafe(kp[pb * 4 + c])) * d   // nolint:PERF020 — same widening
+                    ls[pb * 4 + c] = mad(float(unsafe(kp[pb * 4 + c])), d, ls[pb * 4 + c])   // nolint:PERF020 — same widening
                     acc += float(unsafe(qp[pb * 4 + c])) * ls[pb * 4 + c]   // nolint:PERF020 — same widening
                 }
                 part[pb] = acc
@@ -22383,17 +22389,21 @@ class template MetalDnStepT {
     @ssbo @binding = 13 z : array<float>      //! [rows x di] the gate rows
     @ssbo @binding = 14 @role = "weight" wn : array<float>   //! [ds] the out-norm weight row
     @ssbo @binding = 15 @role = "write" @template_gate = ROWS cv : array<float>   //! [rows x cd] the conv rows, normed: the tape's
+    @ssbo @binding = 16 @role = "read" @template_gate = FOLD tp : array<float>    //! the previous verify's tape: a group's share of a layer's slot is [x rows x cd | k rows x kd | d rows x di | decay rows x nvh]
+    @ssbo @binding = 17 @role = "write" @template_gate = FOLD tn : array<float>   //! this verify's
+    @ssbo @binding = 18 @template_gate = FOLD pend : array<uint>   //! four words a group: the kept rows owed, its share's base in the previous slot, the rows that share is laid out for, its share's base in this slot
     @workgroup qs : float[128]
     @workgroup ks : float[128]
     @workgroup vs : float[128]
     @workgroup oh : float[128]
     @workgroup part : float[16]
     @template_constant ROWS : bool = false
+    @template_constant FOLD : bool = false   //! the head folds the previous verify's kept rows off its tape and stores; the rows store no state
 
     //! row `p`'s conv + SiLU + L2 of channel `ch` (lane `lid`'s: block `b` of the head's q, k, v slices, element `e`) into the
-    //! stash; under `ROWS` tap j reads the group's row p - taps + j, the history where that is before its first, and a `store`
-    //! lane lands the normed value in the conv rows
-    def conv_into_stash(p, lid, b, e, ch : uint; live, store : bool) {
+    //! stash; under `ROWS` tap j reads the group's row p - taps + j from `row0`, the history before its first - the folded
+    //! window `hw` under `FOLD`; a `store` lane lands the normed value in the conv rows, or the input and key rows on the tape at `nb`
+    def conv_into_stash(p, lid, b, e, ch, row0, nb : uint; live, store : bool; hw : float[8]) {
         let taps = ka.dconv - 1u
         let ge = gl_WorkGroupID.y * 8u
         let hb = grp[ge + 4u] + ka.cslice
@@ -22402,13 +22412,17 @@ class template MetalDnStepT {
         while (j < taps) {
             static_if (ROWS) {
                 let sp = int(p) + int(j) - int(taps)
-                acc += w[ch * ka.dconv + j] * (sp >= 0 ? x[(grp[ge] + uint(max(sp, 0))) * ka.cd + ch] : hist[hb + ch * taps + uint(max(sp + int(taps), 0))])
+                static_if (FOLD) {
+                    acc += w[ch * ka.dconv + j] * (sp >= 0 ? x[(row0 + uint(max(sp, 0))) * ka.cd + ch] : hw[uint(max(sp + int(taps), 0))])
+                } else {
+                    acc += w[ch * ka.dconv + j] * (sp >= 0 ? x[(row0 + uint(max(sp, 0))) * ka.cd + ch] : hist[hb + ch * taps + uint(max(sp + int(taps), 0))])
+                }
             } else {
                 acc += w[ch * ka.dconv + j] * hist[hb + ch * taps + j]
             }
             j++
         }
-        acc += w[ch * ka.dconv + taps] * x[(grp[ge] + p) * ka.cd + ch]
+        acc += w[ch * ka.dconv + taps] * x[(row0 + p) * ka.cd + ch]
         let y = silu_f32(acc)
         let normed = live && b < 2u
         var v = normed ? y * y : 0.0
@@ -22446,9 +22460,18 @@ class template MetalDnStepT {
             } else {
                 vs[e] = yv
             }
-            static_if (ROWS) {
+            static_if (FOLD) {
                 if (store) {
-                    cv[(grp[ge] + p) * ka.cd + ch] = yv
+                    tn[nb + p * ka.cd + ch] = x[(row0 + p) * ka.cd + ch]
+                    if (b == 1u) {
+                        tn[nb + grp[ge + 1u] * ka.cd + p * ka.kd + ch - ka.kd] = yv
+                    }
+                }
+            } else {
+                static_if (ROWS) {
+                    if (store) {
+                        cv[(row0 + p) * ka.cd + ch] = yv
+                    }
                 }
             }
         }
@@ -22503,9 +22526,16 @@ class template MetalDnStepT {
                 ls[i] = st[sb + s0 + uint(i) * ds]
             }
         }
+        var hw : float[8]
+        var nb = 0u   //! the group's share of this verify's tape slot
+        static_if (FOLD) {
+            fold_pending(ls, hw, h, kh, j, r, ch, npos, sb, smb, s0, live, store)
+            nb = ka.tnew + pend[gl_WorkGroupID.y * 4u + 3u]
+        }
+        let ncap = grp[ge + 6u]
         var p = 0u
         while (p < npos) {
-            conv_into_stash(p, lid, b, e, ch, live, store)
+            conv_into_stash(p, lid, b, e, ch, row0, nb, live, store, hw)
             static_if (!ROWS) {
                 for [unroll_full] (i in range(32)) {
                     ls[i] = st[sb + s0 + uint(i) * ds]
@@ -22528,10 +22558,18 @@ class template MetalDnStepT {
             sk += simd_shuffle_xor(sk, 1u)
             sk += simd_shuffle_xor(sk, 2u)
             let d = (vs[j] - sk) * beta
+            static_if (FOLD) {
+                if (r == 0u) {
+                    tn[nb + npos * (ka.cd + ka.kd) + (p * ka.nvh + h) * ds + j] = d
+                }
+                if (lid == 0u) {
+                    tn[nb + npos * (ka.cd + ka.kd + ka.di) + p * ka.nvh + h] = dec
+                }
+            }
             for [unroll_full] (pb in range(8)) {
                 var acc = 0.0
                 for [unroll_full] (c in range(4)) {
-                    ls[pb * 4 + c] += unsafe(kp[pb * 4 + c]) * d
+                    ls[pb * 4 + c] = mad(unsafe(kp[pb * 4 + c]), d, ls[pb * 4 + c])
                     acc += unsafe(qp[pb * 4 + c]) * ls[pb * 4 + c]
                 }
                 part8[pb] = acc
@@ -22550,7 +22588,7 @@ class template MetalDnStepT {
                 }
             }
             var ci = 0u
-            while (ci < grp[ge + 6u]) {
+            while (ci < ncap) {
                 let cw = grp[ge + 7u] + ci * 3u
                 if (grp[cw] == p + 1u) {
                     let capbase = grp[cw + 1u] + ka.sslice + s0
@@ -22572,8 +22610,56 @@ class template MetalDnStepT {
             }
             p++
         }
-        static_if (ROWS) {
+        static_if (ROWS && !FOLD) {
             state_store(sb, smb, s0, ls)
+        }
+    }
+
+    //! the previous verify's kept rows into the lane's state rows and its channel's history window, each a row of the tape: the
+    //! state takes st dec + k d in the rows step's own rounding, the window shifts the row's input in; both stored where a row
+    //! is owed - the second region under `split`, else in place (the flush, which runs no row of its own)
+    def fold_pending(var ls : float[32]; var hw : float[8]; h, kh, j, r, ch, npos, sb, smb, s0 : uint; live, store : bool) {
+        static_if (FOLD) {
+            let ge = gl_WorkGroupID.y * 8u
+            let pe = gl_WorkGroupID.y * 4u
+            let npend = pend[pe]
+            let pb = ka.tprev + pend[pe + 1u]
+            let prow = pend[pe + 2u]
+            let taps = ka.dconv - 1u
+            let hb = grp[ge + 4u] + ka.cslice
+            let windowed = live && (store || npos > 0u)   //! a q or k slice's second value head reads the window for its rows alone
+            var k = 0u
+            while (k < taps) {
+                hw[k] = windowed ? hist[hb + ch * taps + k] : 0.0
+                k++
+            }
+            var t = 0u
+            while (t < npend) {
+                let dec = tp[pb + prow * (ka.cd + ka.kd + ka.di) + t * ka.nvh + h]
+                let d = tp[pb + prow * (ka.cd + ka.kd) + (t * ka.nvh + h) * ka.ds + j]
+                let kp = unsafe(addr(tp[pb + prow * ka.cd + t * ka.kd + kh * ka.ds + r * 32u]))
+                for [unroll_full] (i in range(32)) {
+                    ls[i] = mad(unsafe(kp[i]), d, ls[i] * dec)
+                }
+                k = 0u
+                while (k + 1u < taps) {
+                    hw[k] = hw[k + 1u]
+                    k++
+                }
+                hw[taps - 1u] = windowed ? tp[pb + t * ka.cd + ch] : 0.0
+                t++
+            }
+            if (npend > 0u) {
+                state_store(sb, smb, s0, ls)
+                if (live && store) {
+                    let wb = ka.split != 0u ? grp[ge + 5u] + ka.cslice : hb
+                    k = 0u
+                    while (k < taps) {
+                        stm[wb + ch * taps + k] = hw[k]
+                        k++
+                    }
+                }
+            }
         }
     }
 
@@ -22613,6 +22699,21 @@ class MetalDnRowsFused : MetalDnStepT {
     }
 }
 
+//! a group's rows with the previous verify's kept rows folded at the head: the verify that stores no shadow state and tapes
+//! what the next fold reads; a group of no rows is the fold alone
+[metal_dispatch(name = "enc_dn_rows_fold_c", pso = "g_pso_dn_rows_fold", tgmem = "MetalDnRowsFold_metal_dn_rows_fold_msl_tgmem", tg = "ds*4", grid = "nvh, ng",
+    params = "ds : int64, nvh : int64, ng : int64", requires = "ds % 32"),
+    arch(at="../ARCHITECTURE_GPU_MTP_ROUND.md#mtp-dn-fold")]
+class MetalDnRowsFold : MetalDnStepT {
+    override ROWS = true
+    override FOLD = true
+
+    [metal_kernel(max_threads=512)]
+    def metal_dn_rows_fold {
+        dn_step_body()
+    }
+}
+
 //! the most rows of a group the fused rows step serves: a verify's rows
 let DN_ROWS_FUSED_MAX = 16l
 
@@ -22622,9 +22723,20 @@ def dn_rows_fused_serves(c : Config; d : DnStages) : bool
     => (g_pso_dn_rows_fused != null && d.z != null && d.cvh == null && d.cv != null && c.ssm_d_state <= 128l && c.ssm_d_state % 32l == 0l
         && d.npmax <= DN_ROWS_FUSED_MAX && d.qkv_off == 0ul && d.cv_off == 0ul && d.b_off == 0ul && d.g_off == 0ul)
 
+//! what the fold stamp binds beside the rows' stages: the previous verify's tape and this one's, each whole with the layer's
+//! slot in floats, and the groups' owed table
+struct DnFoldBind {
+    tp : MetalBuffer?
+    tn : MetalBuffer?
+    pend : MetalBuffer?
+    tprev : uint
+    tnew : uint
+}
+
 //! a group's conv, delta rule and gate as the one fused dispatch a value head, the history advance beside it: every group's rows
-//! with the conv rows left in `d.cv` for the tape (`rows`), or the single row's step
-def private enc_dn_fused(enc : MetalComputeEncoder?; t : Model; l, dnli : int64; d : DnStages; rows : bool) {
+//! with the conv rows left in `d.cv` for the tape (`rows`), or the single row's step; under a fold bind the rows run the fold
+//! stamp, which advances the history itself
+def private enc_dn_fused(enc : MetalComputeEncoder?; t : Model; l, dnli : int64; d : DnStages; rows : bool; f : DnFoldBind = DnFoldBind()) {
     let c = t.config
     let cd = dn_conv_dim(c)
     let nvh = c.ssm_dt_rank
@@ -22638,7 +22750,12 @@ def private enc_dn_fused(enc : MetalComputeEncoder?; t : Model; l, dnli : int64;
         var baa = upload_region(addr < void? >(t.fblob[t.dn_a_off + l * nvh]), uint64(nvh * 4l))
         var bdt = upload_region(addr < void? >(t.fblob[t.dn_dt_off + l * nvh]), uint64(nvh * 4l))
         var bwn = upload_region(addr < void? >(t.fblob[t.dn_norm_off + l * ds]), uint64(ds * 4l))
-        if (rows) {
+        if (f.tn != null) {
+            ka.tprev = f.tprev
+            ka.tnew = f.tnew
+            enc_dn_rows_fold_c(enc, d.qkv, pool, bw_cv, pool, d.b, d.g, baa, bdt, d.o, pool, d.grp, ka, capb, d.z, bwn, d.cv, f.tp, f.tn, f.pend, ds, nvh, d.ng)
+            return
+        } elif (rows) {
             enc_dn_rows_fused_c(enc, d.qkv, pool, bw_cv, pool, d.b, d.g, baa, bdt, d.o, pool, d.grp, ka, capb, d.z, bwn, d.cv, ds, nvh, d.ng)
         } else {
             enc_dn_step_fused_c(enc, d.qkv, pool, bw_cv, pool, d.b, d.g, baa, bdt, d.o, pool, d.grp, ka, capb, d.z, bwn, ds, nvh, d.ng)
@@ -22649,6 +22766,21 @@ def private enc_dn_fused(enc : MetalComputeEncoder?; t : Model; l, dnli : int64;
 
 def enc_dn_rows_fused(enc : MetalComputeEncoder?; t : Model; l, dnli : int64; d : DnStages) {
     enc_dn_fused(enc, t, l, dnli, d, true)
+}
+
+//! a group's rows through the fold stamp (`MetalDnRowsFold`): the previous verify's kept rows folded at the head, the rows from
+//! the lanes' registers, this verify's tape written; no history advance and no tape copy follow it
+[arch(at="../ARCHITECTURE_GPU_MTP_ROUND.md#mtp-dn-fold")]
+def enc_dn_rows_fold(enc : MetalComputeEncoder?; t : Model; l, dnli : int64; d : DnStages; f : DnFoldBind) {
+    enc_dn_fused(enc, t, l, dnli, d, true, f)
+}
+
+//! the fold alone over the one group `grp` names with no rows, the layer and its tape slot in `ka`: every plane the rows would
+//! read is the pool, which no lane reads
+def enc_dn_fold_alone(enc : MetalComputeEncoder?; ka : DnArgs; grp : MetalBuffer?; f : DnFoldBind) {
+    let pool = dn_pool_buffer()
+    var kf = ka
+    enc_dn_rows_fold_c(enc, pool, pool, pool, pool, pool, pool, pool, pool, pool, pool, grp, kf, pool, pool, pool, pool, f.tp, f.tn, f.pend, int64(kf.ds), int64(kf.nvh), 1l)
 }
 
 //! the single row's deltanet step: one row a group, no shadow row, a head of 128 states or fewer

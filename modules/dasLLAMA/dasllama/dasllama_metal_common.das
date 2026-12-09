@@ -523,6 +523,7 @@ var g_pso_dn_l2_hx : MetalComputePipeline?     //! the same storing the normed r
 var g_pso_dn_scan : MetalComputePipeline?      // the fused sequential delta rule
 var g_pso_dn_step_fused : MetalComputePipeline?   //! the single row's conv + scan + gate in one dispatch (the fat chain)
 var g_pso_dn_rows_fused : MetalComputePipeline?   //! a group's rows through conv + scan + gate in one dispatch (the verify)
+var g_pso_dn_rows_fold : MetalComputePipeline?    //! ... with the previous verify's kept rows folded at its head
 var g_pso_dn_scan_h : MetalComputePipeline?    // its stamp over half rows and prepared gates
 var g_pso_dn_prep : MetalComputePipeline?      // the gates' prepare pass
 var g_pso_dn_gate : MetalComputePipeline?      // z-gated out-norm
@@ -1666,7 +1667,7 @@ def b32_planes_of(dev : MetalDevice?; t : Model; fmt : KqFmt; off : int64) : B32
     return qp
 }
 
-//! A 4-byte buffer holding one scalar - the caller says where the bytes come from.
+//! A buffer holding one value of any type, sized by the caller - the caller says where the bytes come from.
 def scalar_buffer(var buf : MetalBuffer?; v : auto(TT)) : MetalBuffer? {
     unsafe {
         var p = reinterpret<TT -const?>(metal_buffer_contents(buf))
@@ -2645,6 +2646,37 @@ let DN_REGIONS = 3l
 //! the region a step reading `region` writes
 def dn_region_next(region : int64) : int64 => (region + 1l) % DN_REGIONS
 
+var private g_dn_owed = false                    //! a landed verify owes a mirror its kept rows' fold
+var private g_dn_owed_settle : function<void>
+
+//! Subscribe the decode driver's settle of the fold a mirror is owed (`dn_mirror_owes`).
+def register_dn_owed_settle(f : function<void>) {
+    g_dn_owed_settle = f
+}
+
+//! A mirror's stored state stands short of its position by rows a verify's tape holds (true), or none does: while one does,
+//! every reader of a mirror region settles the fold first.
+[arch(at="../ARCHITECTURE_GPU_MTP_ROUND.md#mtp-dn-fold")]
+def dn_mirror_owes(on : bool) {
+    g_dn_owed = on
+}
+
+def private dn_owed_settle {
+    if (g_dn_owed) {
+        invoke(g_dn_owed_settle)
+    }
+}
+
+//! `uid`'s mirror is resident at `pos` with both regions - asked without settling a fold it is owed
+def dn_mirror_resident_at(uid : uint64; pos : int64) : bool {
+    return false if (!key_exists(g_dn_mirrors, uid))
+    let mr = g_dn_mirrors[uid]
+    return mr.pos == pos && mr.regions == DN_REGIONS
+}
+
+//! the live region of `uid`'s resident mirror - asked without settling a fold it is owed
+def dn_mirror_cur(uid : uint64) : int64 => g_dn_mirrors[uid].cur
+
 //! the region `uid`'s mirror holds live, and its state and history bases in the pool for region `region`
 def dn_mirror_region_offs(uid : uint64; region : int64) : tuple<state_off : uint64; conv_off : uint64> {
     let mr = g_dn_mirrors[uid]
@@ -2660,9 +2692,8 @@ def dn_mirror_ple_off(uid : uint64) : uint64 {
 
 //! `uid`'s live region, while its mirror is resident at `pos` with both regions; -1 otherwise
 def dn_mirror_cur_at(uid : uint64; pos : int64) : int64 {
-    return -1l if (!key_exists(g_dn_mirrors, uid))
-    let mr = g_dn_mirrors[uid]
-    return mr.pos == pos && mr.regions == DN_REGIONS ? mr.cur : -1l
+    dn_owed_settle()
+    return dn_mirror_resident_at(uid, pos) ? dn_mirror_cur(uid) : -1l
 }
 
 //! the step that wrote region `region` landed: the region is live, the mirror at `pos`
@@ -2789,6 +2820,7 @@ def dn_mirror_at(uid : uint64; pos : int64) : bool => (key_exists(g_dn_mirrors, 
 
 //! `uid`'s live state base in the pool while its mirror stands resident at `pos`, else ~0
 def dn_mirror_live_off(uid : uint64; pos : int64) : uint64 {
+    dn_owed_settle()
     return ~0ul if (!key_exists(g_dn_mirrors, uid) || g_dn_mirrors[uid].pos != pos)
     let mr = g_dn_mirrors[uid]
     return dn_slot_base(mr) + uint64(mr.cur) * mr.region_bytes
@@ -2796,6 +2828,7 @@ def dn_mirror_live_off(uid : uint64; pos : int64) : uint64 {
 
 //! Test seam: `uid`'s mirror evicts as the LRU would evict it.
 def dn_mirror_evict_now(uid : uint64) {
+    dn_owed_settle()
     if (key_exists(g_dn_mirrors, uid)) {
         dn_mirror_quiesce()
         dn_mirror_evict(uid)
@@ -2836,6 +2869,7 @@ def private dn_mirror_copy(var s : Session; mr : DnMirror; region : int64; to_ho
 //! the recurrent mirror because it is the same kind of state (forward-only, per session, synced from the CPU
 //! prefix), but the verify's shadow flip must never retire it: its rows land only for committed positions
 def dn_mirror_prepare(var s : Session; pos : int64) : tuple<ok : bool; buf : MetalBuffer?; state_off : uint64; conv_off : uint64; state_alt : uint64; conv_alt : uint64; ple_off : uint64> {
+    dn_owed_settle()
     let regions = DN_REGIONS
     let sbytes = uint64(long_length(s.dn_state)) * 4ul
     let cbytes = uint64(long_length(s.dn_conv_state)) * 4ul
@@ -2912,6 +2946,7 @@ def dn_mirror_prepare(var s : Session; pos : int64) : tuple<ok : bool; buf : Met
 //! copy is what a snapshot reads, and the Metal drivers leave it where the session started; an
 //! evicted session's stash lands there the same way
 def private dn_mirror_to_host(var s : Session) {
+    dn_owed_settle()
     if (!key_exists(g_dn_mirrors, s.uid)) {
         if (key_exists(g_dn_stash, s.uid) && g_dn_stash[s.uid].pos != s.dn_pos) {
             let sbytes = long_length(s.dn_state) * 4l

@@ -731,12 +731,15 @@ def private metal_lossless_legs(t : T?; var m : Model; drafter : string; fmts, t
                                 tag : string; rows8 : bool) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
         let knobs0 = metal_dflash_knobs()
+        let fold0 = get_metal_dn_fold()
         var knobs = MetalDflashKnobs(record = true, select = true, accept = true, tape = true, unwaited = true, pass_ahead = true)
         set_metal_dflash_knobs(knobs)
+        set_metal_dn_fold(false)   //! these legs count the reject's replays: the shadow region's round
         //! the device selector draws over the draft cut's rows, the host's selector over the vocabulary: uncut, one distribution
         with_metal_draft_rows(0l) {
             metal_lossless_trunk_legs(t, m, drafter, fmts, trunk_fmts, tag, rows8)
         }
+        set_metal_dn_fold(fold0)
         set_metal_dflash_knobs(knobs0)
     }
 }
@@ -748,10 +751,14 @@ def private metal_lossless_trunk_legs(t : T?; var m : Model; drafter : string; f
         on_metal_trunk() {
             let rp0 = metal_verify_replays()
             let tape0 = metal_verify_replays_in_place()
+            let fold0 = metal_verify_folds()
             let dev = metal_lossless_walk(t, m, drafter, true, "{tag} device arm", tape = true)
             var inscope dev_drafts <- dflash_recorded_drafts()
             let rp1 = metal_verify_replays()
             let tape1 = metal_verify_replays_in_place()
+            let fold1 = metal_verify_folds()
+            t |> success(fold1.alone == fold0.alone && fold1.adopted == fold0.adopted,
+                "{tag}: the fold off, no verify folds its kept rows ({fold1.alone - fold0.alone} alone, {fold1.adopted - fold0.adopted} at a verify's head)")
             t |> success(rp1.total > rp0.total && rp1.unwaited - rp0.unwaited == rp1.total - rp0.total,
                 "{tag}: every rejected round's recurrent replay committed unwaited ({rp1.unwaited - rp0.unwaited} of {rp1.total - rp0.total})")
             t |> equal(tape1 - tape0, rp1.total - rp0.total, "{tag}: every replay read the verify's tape in place")
@@ -793,6 +800,7 @@ def private metal_lossless_trunk_legs(t : T?; var m : Model; drafter : string; f
             t |> equal(host_sel, dev, "{tag}: the host's selector over the device pass accepts the device selector's count")
             same_drafts(t, m, dev_drafts, host_drafts, "{tag}: the device selector's drafts are the host selector's")
             metal_pass_ahead_legs(t, m, drafter, dev, dev_drafts, tag)
+            metal_dn_fold_legs(t, m, drafter, dev, dev_drafts, tag)
             depth_walk(t, m, drafter, SHALLOW_DEPTH, "{tag} device arm at depth {SHALLOW_DEPTH}")
             depth_walk(t, m, drafter, 0l, "{tag} device arm, no depth set")
         }
@@ -815,6 +823,44 @@ def private metal_pass_ahead_legs(t : T?; var m : Model; drafter : string; dev :
         set_dflash_record(false)
         t |> equal(waited, dev, "{tag}: the pass encoded after the verify accepts the count of the pass committed behind it")
         same_drafts(t, m, dev_drafts, waited_drafts, "{tag}: the pass committed behind the verify drafts the waited round's ids")
+    }
+}
+
+//! the device arm's walk again with the recurrent verify's kept rows folded, drafting `dev_drafts` and accepting `dev`: alone
+//! where no pass stands behind the verify, then at the next verify's head behind a pass committed ahead; the fold runs the
+//! rows stamp's arithmetic in the same order, held bit for bit by `dn_fold_gate` (`test_metal_prefill_kernels.das`), so the
+//! folded walks' logits are the replayed walk's bit for bit
+def private metal_dn_fold_legs(t : T?; var m : Model; drafter : string; dev : int64; dev_drafts : array<int64>; tag : string) {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        let fold0 = get_metal_dn_fold()
+        let pa0 = get_metal_pass_ahead()
+        set_metal_dn_fold(true)
+        set_metal_pass_ahead(false)
+        set_dflash_record(true)
+        let f0 = metal_verify_folds()
+        let alone = metal_lossless_walk(t, m, drafter, true, "{tag} device arm, the kept rows folded, the pass after the verify")
+        var inscope alone_drafts <- dflash_recorded_drafts()
+        let f1 = metal_verify_folds()
+        t |> success(f1.alone > f0.alone,
+            "{tag}: no pass behind the verify, {f1.alone - f0.alone} rejects folded alone ({f1.adopted - f0.adopted} full accepts at the next verify's head)")
+        detach_dflash_drafter()
+        t |> equal(alone, dev, "{tag}: the folded round accepts the replayed round's count")
+        same_drafts(t, m, dev_drafts, alone_drafts, "{tag}: the folded round drafts the replayed round's ids")
+        set_metal_pass_ahead(true)
+        set_dflash_record(true)
+        let head = metal_lossless_walk(t, m, drafter, true, "{tag} device arm, the kept rows folded, the pass behind the verify")
+        var inscope head_drafts <- dflash_recorded_drafts()
+        let f2 = metal_verify_folds()
+        let pa = metal_pass_ahead_rounds()
+        t |> success(f2.adopted - f1.adopted > f1.adopted - f0.adopted && pa.taken > 0l && pa.lost == 0l,
+            "{tag}: behind {pa.taken} passes committed ahead, {f2.adopted - f1.adopted} verifies folded at their heads ({f2.alone - f1.alone} folds alone)")
+        t |> success(f2.alone - f1.alone < f1.alone - f0.alone, "{tag}: a reject behind whose verify a pass stands folds at the next verify's head, not alone")
+        detach_dflash_drafter()
+        set_metal_dn_fold(fold0)
+        set_metal_pass_ahead(pa0)
+        set_dflash_record(false)
+        t |> equal(head, dev, "{tag}: the round folding at the verify's head accepts the replayed round's count")
+        same_drafts(t, m, dev_drafts, head_drafts, "{tag}: the round folding at the verify's head drafts the replayed round's ids")
     }
 }
 

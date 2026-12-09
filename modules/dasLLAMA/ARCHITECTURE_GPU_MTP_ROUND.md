@@ -4,6 +4,7 @@ Companion to `ARCHITECTURE_GPU_MTP.md`; a section is cited by its anchor. This d
 keeps the host off the device's critical path: the verify encoded while the pass runs, the next round's pass committed behind
 the verify, and the n-gram model's commit stage folded into the buffers it follows; how the NextN round of an n-gram model does the same with its draft; and the n-gram
 heads' gather on the device, which takes the host out from between a pick and the step that reads it.
+A single stream's recurrent verify stores no state: its kept rows fold (`#mtp-dn-fold`).
 The round itself, its two command buffers and the device accept are
 `ARCHITECTURE_GPU_MTP.md#mtp-round-one-join`; the replay's own form is `ARCHITECTURE_GPU_MTP_DECODE.md#mtp-replay-form`.
 
@@ -62,6 +63,8 @@ the count match the pass's), and the next round's select takes the pass as its h
 - the anchor, the position, the rows, the drafts, the span and the cut (`df_next_adopt`). Any other ask waits the pass and
 drops it (`df_next_settle`), as does every seam that pokes the drafter's buffers or moves a ring: a waited pass, a joint
 round, a ring's growth, a session's drop. A commit that does not match starts the stream's context over past its rows.
+With the pass behind the verify the device has no idle window after it, so a reject's fold is left to the next verify's
+head (`#mtp-dn-fold`).
 
 ### The n-gram model's commit stage rides the buffers it follows {#commit-one}
 
@@ -112,3 +115,26 @@ page-aligned plane of a mapped image or is in another form, a head's row that is
 the image then stands on the device entire; a quarter of the working set is what a serving model binds past its image -
 the K/V mirror, a prefill window's scratch, a drafter - and a table the device cannot hold beside them fails a later
 command buffer, where the host's gather binds none of it.
+
+### A single stream's recurrent verify stores no state: its kept rows fold {#mtp-dn-fold}
+
+**Where one stream's verify runs the fused rows step over a trunk with no n-gram side input, the verify writes no shadow
+region and a reject replays nothing (`DASLLAMA_METAL_DN_FOLD`, `set_metal_dn_fold`; the shadow region's round,
+`ARCHITECTURE_GPU_MTP.md#mtp-dn-shadow-replay`, serves every other verify).** The fold stamp of the fused step
+(`MetalDnRowsFold`, `enc_dn_rows_fold`) runs the group's rows from its lanes' registers and tapes, a recurrent layer a slot,
+what a later fold reads: each row's input row, its key row, its delta row and its decay. The landed verify's tape leaves the
+step as the fold the session's mirror is owed (`DnOwed`): the mirror's position moves past the verify's rows while its stored
+state stays at the verify's first row, and the walk's reject shortens the owed rows to the ones it kept
+(`metal_mtp_rollback_seat`). The owed rows reach the state one of three ways. A reject commits the fold alone, in place and
+with no host wait where replays run unwaited (`dn_fold_alone_commit`, `DASLLAMA_METAL_REPLAY_UNWAITED`): the device runs it while the host walks and encodes the next pass, the same
+window the replay ran in. A round whose every row was accepted calls no rollback, so the session's next verify takes the fold
+at its own head: the stamp folds the kept rows into the state and the history window, stores both in the mirror's second
+region, which the seat flips live, and runs its rows on. Any other reader of a mirror - a plain step, a prefill, a snapshot, an
+eviction, a quiesce - settles the fold first (`dn_fold_settle` through `dn_mirror_owes`: the fold alone, waited). A fold is one
+fused multiply-add a state element a row, `st dec + k d` with the taped delta, and the rows step's update is written as the
+same fused multiply-add in every recurrent stamp (`MetalDnStepT`, `MetalDnScanT`), so the folded state is the stepped state bit
+for bit: a taped delta is a rounded value, and a step left to fast math does not round it. The fold alone runs no row, so a
+key head's second value head reads no history window and the in-place store races nothing.
+A reject behind whose verify the next pass already stands (`#pass-ahead`) has no idle window, so it leaves its fold to the next
+verify's head as a full accept does.
+

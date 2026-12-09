@@ -403,6 +403,10 @@ struct private StepRes {
     dn_npmax : int64
     bdn_o : MetalBuffer?       // [di] delta-rule output (gated in place)
     dn_split : bool
+    dn_fold : bool             //! the verify's recurrent rows run the fold stamp: no shadow store, no tape copy
+    fold_tp : MetalBuffer?     //! the previous verify's tape, whose kept rows this verify folds; null where none is owed
+    fold_pslot : uint64        //! a layer's slot of it, bytes
+    bfold_pend : MetalBuffer?  //! the groups' owed table
     dn_rd : int64              //! the single row's mirror region its recurrent stages read
     dn_wr : int64              //! the single row's mirror region its recurrent stores land in, live once the step lands
     dn_epoch : int64           //! the pool generation the single row's group table was built over
@@ -3088,12 +3092,15 @@ def private recurrent_verify(var e : VerifyLayerEnc; t : Model; enc : MetalCompu
     d.mid = !r.dn_split
     enc_dn_proj_rows(r, t, enc, l)
     let fused = g_env_metal.dn_rows_fused && dn_rows_fused_serves(c, d)   //! the conv, the delta rule and the gate one dispatch; the tape reads the conv rows it stores
-    if (fused) {
+    if (r.dn_fold) {
+        enc_dn_rows_fold(enc, t, l, dnli, d, DnFoldBind(tp = r.fold_tp != null ? r.fold_tp : r.bdn_qkv, tn = r.btape, pend = r.bfold_pend,
+            tprev = uint(r.fold_pslot * uint64(dnli) / 4ul), tnew = uint(r.tape_slot * uint64(dnli) / 4ul)))
+    } elif (fused) {
         enc_dn_rows_fused(enc, t, l, dnli, d)
     } else {
         enc_dn_front(enc, t, l, dnli, d)
     }
-    if (r.dn_split) {
+    if (r.dn_split && !r.dn_fold) {
         //! every group's operands in one dispatch: the groups hold the same rows, group g's from row g n, its slot g slots on
         let ng = long_length(g_v_groups)
         let n = g_v_groups[0].nr
@@ -3102,7 +3109,7 @@ def private recurrent_verify(var e : VerifyLayerEnc; t : Model; enc : MetalCompu
         enc_dn_tape(enc, r.bdn_cv, r.bdn_qkv, r.bdn_b, r.dn_ba_rows ? r.bdn_b : r.bdn_g, r.btape, r.tape_slot * uint64(dnli), ka,
             ng * n * max(cd, nvh))
     }
-    if (!fused) {
+    if (!fused && !r.dn_fold) {
         enc_dn_back(enc, t, l, dnli, d)
     }
     enc_dn_out_rows(r, t, enc, l)
@@ -3658,6 +3665,142 @@ var private g_v_replays_tape = 0l
 var private g_v_commit_one = g_env_metal.commit_one   //! an n-gram model's ring save and rows ride the verify's buffer, its restore the replay's
 var private g_v_commit_one_rounds = 0l
 
+//! The fold a landed verify owes its session's recurrent mirror: the verify's tape and the rows of it the walk kept. The
+//! mirror's stored state stands at `pos`, its position at `pos + pend`.
+struct DnOwed {
+    tape : MetalBuffer?
+    bytes : uint64     //! the tape's pool size
+    slot : uint64      //! a layer's slot of it, bytes
+    rows : int64       //! the rows a slot is laid out for
+    pend : int64
+    uid : uint64
+    pos : int64
+    layers : int64
+    ka : DnArgs        //! the trunk's recurrent geometry
+    cb : MetalCommandBuffer?   //! the fold running alone, committed and not yet waited; null = not begun
+    bgrp : MetalBuffer?        //! ... its group table
+    bpend : MetalBuffer?       //! ... and its owed table
+}
+
+var private g_v_owed : DnOwed
+var private g_v_dn_fold = g_env_metal.dn_fold
+
+//! a single stream's recurrent verify stores no shadow state and its kept rows fold (default), or it stores the shadow region
+//! and a reject replays (the A/B rail); a fold already owed is settled first
+[arch(at="../ARCHITECTURE_GPU_MTP_ROUND.md#mtp-dn-fold")]
+def public set_metal_dn_fold(on : bool) {
+    dn_fold_settle()
+    g_v_dn_fold = on
+}
+
+//! the knob `set_metal_dn_fold` last wrote
+def public get_metal_dn_fold : bool => g_v_dn_fold
+var private g_v_folds = 0l
+var private g_v_fold_alone = 0l
+
+//! the verifies that folded the previous round's kept rows at their head, and the folds that ran alone, since the process began
+def public metal_verify_folds : tuple<adopted : int64; alone : int64> => (adopted = g_v_folds, alone = g_v_fold_alone)
+
+def private dn_owed_release(var o : DnOwed&) {
+    return if (o.tape == null)
+    pool_release(g_pool, o.tape, o.bytes)
+    o.tape = null
+}
+
+//! a verify of `n` rows over the trunk `c` runs the fold stamp
+def private dn_fold_serves(c : Config; n : int64) : bool
+    => (g_v_dn_fold && g_env_metal.dn_rows_fused && g_pso_dn_rows_fold != null && c.recr_mask != 0ul && !has_ple_ngram(c)
+        && c.ssm_d_state <= 128l && c.ssm_d_state % 32l == 0l && n <= DN_ROWS_FUSED_MAX)
+
+//! the verify step `r` runs the fold stamp: the fold serves the trunk (`serves`, `dn_fold_serves`) and the step's stages are the fused rows'
+def private dn_fold_step(c : Config; var r : StepRes; serves : bool) : bool => serves && dn_rows_fused_serves(c, dn_stages_of(r, true))
+
+//! the owed fold leaves for the verify of `uid` at `pos` that folds it at its head (`fold`: the verify runs the fold stamp);
+//! none where it is not that verify's to take
+def private dn_fold_take(fold : bool; uid : uint64; pos : int64) : DnOwed {
+    return DnOwed() if (!fold || !dn_fold_adoptable(uid, pos))
+    var carry = g_v_owed
+    g_v_owed = DnOwed()
+    dn_mirror_owes(false)
+    return carry
+}
+
+//! the finished verify's head folded the rows of `carry` into the mirror's second region: it is `uid`'s state at `pos`
+def private dn_fold_taken(var carry : DnOwed&; uid : uint64; pos : int64) {
+    return if (carry.tape == null)
+    dn_mirror_flip(uid, pos)
+    dn_owed_release(carry)
+    g_v_folds++
+}
+
+//! the owed fold is `uid`'s, up to `pos`, not begun alone, over a mirror resident there: a verify of `uid` at `pos` folds it at its head
+def private dn_fold_adoptable(uid : uint64; pos : int64) : bool
+    => g_v_owed.tape != null && g_v_owed.cb == null && g_v_owed.uid == uid && g_v_owed.pos + g_v_owed.pend == pos && dn_mirror_resident_at(uid, pos)
+
+//! the landed verify `r`'s tape leaves the step: its `n` rows are owed to `uid`'s mirror, whose stored state stands at `pos`
+def private dn_fold_owe(c : Config; var r : StepRes; uid : uint64; pos, n : int64) {
+    g_v_owed = DnOwed(tape = r.btape, bytes = r.tape_slot * uint64(r.n_dn_taped), slot = r.tape_slot, rows = n, pend = n, uid = uid,
+        pos = pos, layers = r.n_dn_taped, ka = dn_args(c, 0l, false))
+    r.btape = null
+    dn_mirror_owes(true)
+}
+
+//! The fold `o` begun alone: its kept rows into the mirror's live region in place, one buffer committed with no wait. A mirror
+//! no longer resident at the owed position takes nothing.
+[arch(at="../ARCHITECTURE_GPU_MTP_ROUND.md#mtp-dn-fold")]
+def private dn_fold_alone_commit(var o : DnOwed&) {
+    return if (o.cb != null || o.pend <= 0l || !dn_mirror_resident_at(o.uid, o.pos + o.pend))
+    let offs = dn_mirror_region_offs(o.uid, dn_mirror_cur(o.uid))
+    let sw = uint(offs.state_off / 4ul)
+    let cw = uint(offs.conv_off / 4ul)
+    o.bgrp = scalar_buffer(pool_acquire_untracked(g_upool, g_dev, 32ul), fixed_array(0u, 0u, sw, sw, cw, cw, 0u, 0u))
+    o.bpend = scalar_buffer(pool_acquire_untracked(g_upool, g_dev, 16ul), uint4(uint(o.pend), 0u, uint(o.rows), 0u))
+    o.cb = metal_new_command_buffer_unretained(g_queue)
+    var enc = metal_new_compute_encoder(o.cb)
+    for (dnli in range64(o.layers)) {
+        var ka = o.ka
+        ka.sslice = uint(dnli) * ka.nvh * ka.ds * ka.ds
+        ka.cslice = uint(dnli) * (ka.dconv - 1u) * ka.cd
+        ka.tprev = uint(o.slot * uint64(dnli) / 4ul)
+        enc_dn_fold_alone(enc, ka, o.bgrp, DnFoldBind(tp = o.tape, tn = o.tape, pend = o.bpend))
+    }
+    metal_end_encoding(enc)
+    metal_release(enc)
+    metal_commit(o.cb)
+    g_v_fold_alone++
+}
+
+//! the fold begun alone waited and its tables handed back; a failed one drops the session's recurrent mirror
+def private dn_fold_alone_retire(var o : DnOwed&) {
+    return if (o.cb == null)
+    dn_cb_retire(o.cb, o.uid, "MTP: the recurrent fold")
+    pool_release(g_upool, o.bgrp, 32ul)
+    pool_release(g_upool, o.bpend, 16ul)
+}
+
+//! The owed fold settled - run alone where it was not begun, waited - and its tape handed back: what any reader of the mirror
+//! takes but the session's next verify, which folds a fold not yet begun at its own head.
+[hot_path, arch(at="../ARCHITECTURE_GPU_MTP_ROUND.md#mtp-dn-fold")]
+def private dn_fold_settle {
+    return if (g_v_owed.tape == null)
+    var o = g_v_owed
+    g_v_owed = DnOwed()
+    dn_mirror_owes(false)
+    dn_fold_alone_commit(o)
+    dn_fold_alone_retire(o)
+    dn_owed_release(o)
+}
+
+//! a verify seat that took the owed fold as `carry` declines: the fold goes back and runs alone
+def private dn_fold_decline(var carry : DnOwed&) {
+    if (carry.tape != null) {
+        g_v_owed = carry
+        carry.tape = null
+        dn_mirror_owes(true)
+    }
+    dn_fold_settle()
+}
+
 //! an n-gram model's commit stage folded into the buffers it follows (on), or its ring copies in buffers of their own, each
 //! waited (default off: the A/B rail)
 [arch(at="../ARCHITECTURE_GPU_MTP_ROUND.md#commit-one")]
@@ -3701,13 +3844,21 @@ def public get_metal_replay_unwaited : bool => g_v_replay_unwaited
 //! the recurrent replays the rollback seat encoded, and of them those committed unwaited, since the process began
 def public metal_verify_replays : tuple<total : int64; unwaited : int64> => (total = g_v_replays, unwaited = g_v_replays_unwaited)
 
-//! a completed replay's failure, if it failed: logged and the parked session's recurrent mirror dropped
+//! the failed recurrent buffer `cb` logged as `what` and `uid`'s recurrent mirror dropped
 [cold_path]
-def private replay_failed_drop(cb : MetalCommandBuffer?) {
-    let err = metal_command_buffer_error(cb)
-    return if (empty(err))
-    to_log(LOG_ERROR, "dasLLAMA metal MTP rollback: the recurrent replay failed ({err}) - the session's recurrent mirror drops\n")
-    dn_mirror_drop(g_v_park_uid)
+def private dn_cb_failed_drop(cb : MetalCommandBuffer?; uid : uint64; what : string) {
+    to_log(LOG_ERROR, "dasLLAMA metal {what} failed ({cb_error_text(cb)}) - the session's recurrent mirror drops\n")
+    dn_mirror_drop(uid)
+}
+
+//! the recurrent buffer `cb` waited and released; a failed one logged as `what` and `uid`'s recurrent mirror dropped
+def private dn_cb_retire(var cb : MetalCommandBuffer?&; uid : uint64; what : string) {
+    metal_wait_until_completed(cb)
+    if (metal_command_buffer_failed(cb)) {
+        dn_cb_failed_drop(cb, uid, what)
+    }
+    metal_release(cb)
+    cb = null
 }
 
 //! the unwaited replay waited and its table handed back; a failed one drops the session's recurrent mirror, which is then
@@ -3715,15 +3866,17 @@ def private replay_failed_drop(cb : MetalCommandBuffer?) {
 [arch(at="../ARCHITECTURE_GPU_MTP_DECODE.md#mtp-replay-form")]
 def private replay_retire {
     return if (g_v_replay_cb == null)
-    metal_wait_until_completed(g_v_replay_cb)
-    replay_failed_drop(g_v_replay_cb)
-    metal_release(g_v_replay_cb)
-    g_v_replay_cb = null
+    dn_cb_retire(g_v_replay_cb, g_v_park_uid, "MTP rollback: the recurrent replay")
     pool_release(g_upool, g_v_replay_tab.buf, g_v_replay_tab.bytes)
     g_v_replay_tab = (buf = null, bytes = 0ul)
 }
 
-def private mtp_verify_unpark() {
+//! `settle` false leaves the owed fold standing: the seat that parks nothing more - a verify about to fold it, the rollback
+//! that sized it
+def private mtp_verify_unpark(settle : bool = true) {
+    if (settle) {
+        dn_fold_settle()
+    }
     return if (!g_v_parked)
     replay_retire()
     release_step(g_v_rd)
@@ -3738,6 +3891,12 @@ def private mtp_verify_unpark() {
 //! last live group
 [cold_path]   // a session's release
 def private mtp_verify_released(uid : uint64) {
+    if (g_v_owed.uid == uid) {   //! no reader comes for the session's state: a fold not begun is dropped, not run
+        dn_fold_alone_retire(g_v_owed)
+        dn_owed_release(g_v_owed)
+        g_v_owed = DnOwed()
+        dn_mirror_owes(false)
+    }
     return if (!g_v_parked)
     var live = 0
     for (g in g_v_groups) {
@@ -3837,6 +3996,7 @@ struct MetalVerifyNext {
 }
 var private g_v_next : MetalVerifyNext
 var private g_v_next_set = false
+var private g_v_next_ran = false   //! the last verify seat committed a pass behind its verify: the device idles for no host step after it
 
 //! the attached block drafter's pass ahead, until `metal_verify_next_unregister`
 [arch(at="../ARCHITECTURE_GPU_MTP_ROUND.md#pass-ahead")]
@@ -3853,6 +4013,7 @@ def private verify_next_prepare(t : Model; var s : Session; r : StepRes; dev, la
 
 //! the verify is committed, with a pass to follow it where `next`
 def private verify_next_committed(next : bool) {
+    g_v_next_ran = next
     if (next) {
         invoke(g_v_next.committed)
     }
@@ -4139,17 +4300,20 @@ def private metal_mtp_verify_seat(t : Model; var s : Session; toks : array<int64
     g_v_dev_late = false
     g_v_split = MetalVerifySplit(rows = n, to_seat_us = dev_rows != null ? int64(get_time_usec(g_v_dev_rows_t0)) : 0l)
     let head = !mtp_block_attached(t)   //! the NextN head's rows serve the head's next draft alone: a block drafter's round runs none
-    mtp_verify_unpark()
+    let fold_serves = dn_fold_serves(c, n)
+    mtp_verify_unpark(!(dn_fold_adoptable(s.uid, pos) && fold_serves))   //! a fold this verify takes at its head stays owed
     msel_install()
     finish_pending_step()
     discard_batch_pre()   // the round advances the rows a pre-encoded batch step was built for
     g_v_split.retire_us = int64(get_time_usec(ts_seat))
     if (n < 2l || n > MTP_MAX_ROWS || !key_exists(g_mirrors, s.uid)) {
         chain_draft_drop()
+        dn_fold_settle()
         return false
     }
     if (!verify_room_chain(t, s, n, pos)) {
         chain_draft_drop()
+        dn_fold_settle()
         return false
     }
     let held = g_v_chain_on && g_v_chain_held
@@ -4169,8 +4333,11 @@ def private metal_mtp_verify_seat(t : Model; var s : Session; toks : array<int64
     if (!refused) {
         r.bvarg = pool_acquire(g_pool, g_dev, uint64(max(n, 16l) * 4l))
     }
+    var carry : DnOwed   //! the fold this verify takes at its head
     if (!refused && r.dn) {
-        let group_tape = verify_dn_tape(c, r, n, 1l)
+        let fold = dn_fold_step(c, r, fold_serves)
+        carry = dn_fold_take(fold, s.uid, pos)
+        let group_tape = verify_dn_tape(c, r, n, 1l, fold)
         let ts_dn = ref_time_ticks()
         dn_mirror_room(1l)
         let dm = dn_mirror_prepare(s, pos)
@@ -4179,9 +4346,15 @@ def private metal_mtp_verify_seat(t : Model; var s : Session; toks : array<int64
         if (!refused) {
             verify_dn_group(0l, n, dm, group_tape)
             dn_grp_take(r, 1l, n)
+            if (fold) {
+                r.fold_tp = carry.tape
+                r.fold_pslot = carry.slot
+                r.bfold_pend = scalar_buffer(pool_acquire_untracked(g_upool, g_dev, 16ul), uint4(uint(carry.pend), 0u, uint(carry.rows), 0u))
+            }
         }
     }
     if (refused) {
+        dn_fold_decline(carry)
         release_step(r)
         chain_draft_drop()
         g_v_groups |> clear()
@@ -4234,6 +4407,7 @@ def private metal_mtp_verify_seat(t : Model; var s : Session; toks : array<int64
     g_v_split.gpu_start = metal_command_buffer_gpu_start_time(r.cb)
     g_v_split.gpu_end = metal_command_buffer_gpu_end_time(r.cb)
     if (!finished) {
+        dn_owed_release(carry)
         release_step(r)
         ple_ring_release()
         chain_draft_drop()
@@ -4243,6 +4417,7 @@ def private metal_mtp_verify_seat(t : Model; var s : Session; toks : array<int64
         g_v_groups |> clear()
         return false
     }
+    dn_fold_taken(carry, s.uid, pos)
     let ts_land_us = ref_time_ticks()
     chain_draft_land(t, s)
     metal_verify_land(t, s, r, n, pos, pick_only, dev_accept, ple_tail)
@@ -4262,16 +4437,20 @@ def private verify_land_group(t : Model; var s : Session; r : StepRes; g : MtpVe
 
 //! the recurrent tape of a verify `r` over `ng` groups of `n` rows - a layer's slot one share a group, the copies a group at a
 //! time - and the group list emptied; returns a group's share of a layer's slot
-def private verify_dn_tape(c : Config; var r : StepRes; n, ng : int64) : uint64 {
+def private verify_dn_tape(c : Config; var r : StepRes; n, ng : int64; fold : bool = false) : uint64 {
     let cd = dn_conv_dim(c)
     let nvh = c.ssm_dt_rank
     r.n_dn_taped = recurrent_layer_count(c)
-    let group_tape = uint64(2l * n * cd * 4l + 2l * n * nvh * 4l)
+    //! the fold's tape holds what the next fold reads - a row's input row, key row, delta row and decay - the replay's the scan's operands
+    let group_tape = uint64(fold ? n * (cd + dn_key_dim(c) + c.ssm_d_inner + nvh) * 4l : 2l * n * cd * 4l + 2l * n * nvh * 4l)
     r.dn_split = true
+    r.dn_fold = fold
     r.tape_slot = group_tape * uint64(ng)
     r.btape = pool_acquire(g_pool, g_dev, r.tape_slot * uint64(r.n_dn_taped))
-    r.u_tcd = uniform_u32(uint(n * cd))
-    r.u_tnvh = uniform_u32(uint(n * nvh))
+    if (!fold) {
+        r.u_tcd = uniform_u32(uint(n * cd))
+        r.u_tnvh = uniform_u32(uint(n * nvh))
+    }
     dn_grp_clear()
     return group_tape
 }
@@ -4312,7 +4491,9 @@ def private verify_land_rows(t : Model; var s : Session; r : StepRes; row0, n, p
     if (logits) {
         copy_floats(s.mtp_logits_b, (n - 1l) * c.vocab_size, s.logits, 0l, c.vocab_size)
     }
-    if (r.dn) {
+    if (r.dn_fold) {
+        dn_mirror_set_pos(s.uid, pos + n)   //! the rows stored no state: the mirror's position runs ahead of it by the fold it is owed
+    } elif (r.dn) {
         dn_mirror_flip(s.uid, pos + n)
     }
 }
@@ -4572,6 +4753,9 @@ def private metal_verify_land(t : Model; var s : Session; var r : StepRes; n, po
         mtp_ple_window_commit(t, s, n, pos)
     }
     g_mirrors[s.uid].watermark = pos + n
+    if (r.dn_fold) {
+        dn_fold_owe(c, r, s.uid, pos, n)
+    }
     g_v_rd = r
     g_v_parked = true
     g_v_park_multi = false
@@ -4620,8 +4804,19 @@ def private ple_ring_copy(save : bool; gi : int64 = 0l) {
 def private metal_mtp_rollback_seat(t : Model; var s : Session; pos, a : int64) : bool {
     return false if (!g_v_parked || g_v_park_uid != s.uid || g_v_park_pos != pos)
     let ple_tail = g_v_rd.png && g_v_rd.dn && g_v_commit_one && long_length(g_v_groups) == 1   //! the ring's restore and rows ride the replay's buffer
-    let unwaited = g_v_rd.dn && (!g_v_rd.png || ple_tail) && g_v_replay_unwaited   //! the replay reads the parked step's tape: the park outlives it
-    if (g_v_rd.dn) {
+    let fold = g_v_rd.dn_fold
+    let unwaited = g_v_rd.dn && !fold && (!g_v_rd.png || ple_tail) && g_v_replay_unwaited   //! the replay reads the parked step's tape: the park outlives it
+    if (fold) {
+        //! a fold run whole ahead of the reject holds every row: nothing puts the state back, and the seat declines
+        return false if (g_v_owed.tape == null || g_v_owed.uid != s.uid || g_v_owed.pos != pos || a + 1l > g_v_owed.pend)
+        g_v_owed.pend = a + 1l
+        dn_mirror_set_pos(s.uid, pos + a + 1l)
+        //! the fold runs while the host walks and encodes the next pass, so the verify behind it stores no state; with that pass
+        //! already behind the verify the device has no such window, and the next verify's head folds it
+        if (g_v_replay_unwaited && !g_v_next_ran) {
+            dn_fold_alone_commit(g_v_owed)
+        }
+    } elif (g_v_rd.dn) {
         encode_dn_replay(t, g_v_rd, 0l, a + 1l, unwaited, ple_tail)
         dn_mirror_set_pos(s.uid, pos + a + 1l)
     }
@@ -4639,7 +4834,7 @@ def private metal_mtp_rollback_seat(t : Model; var s : Session; pos, a : int64) 
     if (unwaited) {
         g_v_park_pos = -1l   //! spent: the next seat, step or quiesce unparks it, waiting the replay first
     } else {
-        mtp_verify_unpark()
+        mtp_verify_unpark(!fold)
     }
     return true
 }
@@ -4834,9 +5029,16 @@ def private release_step(var r : StepRes) {   // nolint:STYLE037,STYLE038 — fl
     }
     if (r.btape != null) {
         pool_release(g_pool, r.btape, r.tape_slot * uint64(r.n_dn_taped))
+        r.btape = null
+    }
+    if (r.u_tcd != null) {
         pool_release(g_pool, r.u_tcd, 4ul)
         pool_release(g_pool, r.u_tnvh, 4ul)
-        r.btape = null
+        r.u_tcd = null
+    }
+    if (r.bfold_pend != null) {
+        pool_release(g_upool, r.bfold_pend, 16ul)
+        r.bfold_pend = null
     }
     if (r.spec || (r.draft && r.btok != null)) {
         pool_release(g_pool, r.btok, 64ul)
@@ -6871,6 +7073,7 @@ def dasllama_metal_decode_register() {
     register_reload_prep(@@model_verdicts_forget)
     register_reload_prep(@@discard_pre_encoded_steps)   // a reload orphans the pre-encoded steps — retire them before the regions drop
     register_mirror_quiesce(@@discard_pre_encoded_steps)
+    register_dn_owed_settle(@@dn_fold_settle)
     register_mtp_draft_override("metal", @@metal_mtp_draft_seat)
     register_mtp_verify_override("metal", @@metal_mtp_verify_seat)
     register_mtp_verify_rows_override("metal", @@metal_mtp_verify_rows_cap)
