@@ -153,3 +153,12 @@ The shared source does not make the OpenGL and Vulkan presentation targets equiv
   stamp of the same class template, the kernel left off. A module whose own kernel classes run
   on the CPU, a test fixture that declares the classes it checks, says
   `options _keep_kernel_classes = true`, which keeps every class the module declares.
+
+## fp4_cvt
+
+- **PTX mirror pair**: `f32_to_e2m1`, `e2m1_to_f16` and `f32_to_ue4m3` <-> the instructions
+  `modules/dasCUDA/cuda/cuda_emit.das` writes for `cvt_e2m1x2` (`cvt.rn.satfinite.e2m1x2.f32`),
+  `cvt_e2m1x2_f16x2` (`cvt.rn.f16x2.e2m1x2`) and `cvt_ue4m3` (`cvt.rn.satfinite.e4m3x2.f32` over
+  max(x, 0)), whose CPU forms in `modules/dasCUDA/cuda/cuda_intrinsics.das` are these bodies. Only
+  `test_intrin_fp4_gpu` (`tests/cuda/test_cuda_oracle.das`) compares the two sides, and it skips
+  without an sm_120a device.

@@ -39,6 +39,7 @@ IF(DAS_LLAMA_INCLUDED AND NOT ${DAS_AOT_EXAMPLES_DISABLED} AND NOT (WIN32 AND CM
         daslib/aarch64_neon.das
         daslib/x64_avx.das
         daslib/f16_cvt.das
+        daslib/fp4_cvt.das
         daslib/jobque_boost.das
         daslib/jobque_profile.das
         daslib/fio.das
