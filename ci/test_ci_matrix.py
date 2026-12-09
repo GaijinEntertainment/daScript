@@ -409,7 +409,7 @@ class WorkflowShapes(unittest.TestCase):
         with open(os.path.join(os.path.dirname(HERE), "tests", "aot", "CMakeLists.txt"), encoding="utf-8") as f:
             aot_cmake = f.read()
         self.assertIn("if(DAS_FAST_MATH)\n    list(APPEND AOT_SUBSET_DASLIB_MODULE_FILES"
-                      " daslib/math_boost.das daslib/color_mapping.das daslib/fp4_cvt.das)\n", aot_cmake)
+                      " daslib/math_boost.das daslib/color_mapping.das)\n", aot_cmake)
         self.assertIn("if(DAS_FAST_MATH)\n    target_sources(test_aot_subset PRIVATE"
                       " ${MATH_AOT_GENERATED_SRC} ${MATH_MODULES_AOT_GENERATED_SRC})\n"
                       "    add_dependencies(test_aot_subset test_aot_math test_aot_math_modules)\n", aot_cmake)
