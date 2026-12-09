@@ -602,13 +602,20 @@ def test_standalone_emit(t : T?) {   // nolint:STYLE038 - flat list of emit subc
     }
 
     t |> run("DEFAULT_MODULE_ORDER mirrors register_builtin_modules_impl") @(t : T?) {
-        var registrar : array<string>
+        var registrar, lazy : array<string>
         fopen(path_join(get_das_root(), "src/builtin/modules.cpp"), "rb") $(fr) {
             if (fr != null) {
                 for (line in split(fread(fr), "\n")) {
                     let at = find(line, "NEED_MODULE(")
                     if (at >= 0) {
                         registrar |> push(slice(line, at + length("NEED_MODULE("), find(line, ")")))
+                    }
+                    let lazyAt = find(line, "&::register_")
+                    if (lazyAt >= 0) {
+                        lazy |> push(slice(line, lazyAt + length("&::register_"), find(line, " }")))
+                    }
+                    if (find(line, "lazyBuiltinModules = ") >= 0) {
+                        registrar |> push_from(lazy)
                     }
                 }
             }

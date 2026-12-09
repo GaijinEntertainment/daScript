@@ -1,6 +1,19 @@
 #include "daScript/ast/ast.h"
+#include "daScript/ast/ast_handle.h"
 #include "daScript/daScriptModule.h"
 #include "daScript/misc/platform.h"   // DAS_CC_API
+
+static const das::LazyBuiltinModule g_lazyBuiltinModules[] = {
+    { "rtti_core",      &::register_Module_Rtti },
+    { "ast_core",       &::register_Module_Ast },
+    { "jit",            &::register_Module_Jit },
+    { "debugapi",       &::register_Module_Debugger },
+    { "network_core",   &::register_Module_Network },
+    { "uriparser",      &::register_Module_UriParser },
+    { "jobque",         &::register_Module_JobQue },
+    { "fio_core",       &::register_Module_FIO },
+    { nullptr,          nullptr },
+};
 
 static void register_builtin_modules_impl() {
     using das::Module;
@@ -14,30 +27,7 @@ static void register_builtin_modules_impl() {
     if (!Module::require("strings")) {
         NEED_MODULE(Module_Strings);
     }
-    if (!Module::require("rtti_core")) {
-        NEED_MODULE(Module_Rtti);
-    }
-    if (!Module::require("ast_core")) {
-        NEED_MODULE(Module_Ast);
-    }
-    if (!Module::require("jit")) {
-        NEED_MODULE(Module_Jit);
-    }
-    if (!Module::require("debugapi")) {
-        NEED_MODULE(Module_Debugger);
-    }
-    if (!Module::require("network_core")) {
-        NEED_MODULE(Module_Network);
-    }
-    if (!Module::require("uriparser")) {
-        NEED_MODULE(Module_UriParser);
-    }
-    if (!Module::require("jobque")) {
-        NEED_MODULE(Module_JobQue);
-    }
-    if (!Module::require("fio_core")) {
-        NEED_MODULE(Module_FIO);
-    }
+    das::daScriptEnvironment::getBound()->lazyBuiltinModules = g_lazyBuiltinModules;
     if (!Module::require("dasbind")) {
         NEED_MODULE(Module_DASBIND);
     }

@@ -1146,6 +1146,10 @@ namespace das
     DAS_API DeferredModuleLoader getDeferredModuleLoader ();
     DAS_API bool guardModuleAvailable ( const string & name );
     DAS_API bool requireGuardAvailable ( const FileAccessPtr & access, const string & baseFile, const string & guard );
+    struct LazyBuiltinModule {
+        const char *    name;
+        Module *        (*make) ();
+    };
     struct ModuleGroupMember {
         string member;      // the require path
         string guard;       // `require ?guard member` when set - a module name, or a path when it holds a '/'
@@ -1971,6 +1975,7 @@ namespace das
         vector<DynamicModuleInfo> *g_dyn_modules_resolve = nullptr;
         uint64_t        dataWalkerStringLimit = 0;
         bool            g_modulesInitialized = false;
+        const LazyBuiltinModule * lazyBuiltinModules = nullptr;
 
         void join ( const daScriptEnvironment & other );
 

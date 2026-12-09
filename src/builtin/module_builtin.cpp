@@ -292,6 +292,9 @@ namespace das
         addRuntimeSort(lib);
         // TIME
         addTime(lib);
+        makeType<vector<string>>(lib);
+        makeType<vector<uint8_t>>(lib);
+        makeType<vector<pair<uint32_t,uint32_t>>>(lib);
         // lets verify all names
         uint32_t verifyFlags = uint32_t(VerifyBuiltinFlags::verifyAll);
         verifyFlags &= ~VerifyBuiltinFlags::verifyGlobals;      // we skip globals due to INT_MAX etc
