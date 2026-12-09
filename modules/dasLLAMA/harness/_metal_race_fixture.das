@@ -79,3 +79,21 @@ def rel_of(want : array<float>; by : MetalBuffer?) : float {
     let h = held(buf_download(by, length(want), type<float>), want, 1.0)
     return h.diff / max(h.bound, 1e-30)
 }
+
+//! each arm's us a site over its timed rounds: the arms in turn, a round of each and then the next, the first `clk.burn`
+//! rounds of each dropped; a round whose chain failed is -1
+def rounds_in_turn(queue : MetalCommandQueue?; clk : RaceClock; narms : int; step : block<(enc : MetalComputeEncoder?; arm, i : int) : void>) : array<array<double>> {
+    var us : array<array<double>>
+    us |> resize(narms)
+    for (round in range(clk.burn + clk.rounds)) {
+        for (arm in range(narms)) {
+            let ms = chain_ms(queue, clk.sites) $(enc; i) {
+                invoke(step, enc, arm, i)
+            }
+            if (round >= clk.burn) {
+                us[arm] |> push(ms < 0.0lf ? -1.0lf : ms * 1000.0lf / double(clk.sites))
+            }
+        }
+    }
+    return <- us
+}
