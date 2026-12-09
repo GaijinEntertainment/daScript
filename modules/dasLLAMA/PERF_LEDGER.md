@@ -12135,3 +12135,302 @@ alone; no other home allocates it.
   trunk's 30 recurrent layers at 8 rows, 15,517,440 at 9 (`MTP_MAX_ROWS`). The replay's tape the shadow region's
   verify keeps, `n x (2 dn_conv_dim + 2 ssm_dt_rank) x 4` a layer, is 15,790,080 and 17,763,840 at the same rows. The
   peak footprint and wall-clock before and after were not measured.
+
+### The nvfp4 K/V mirror on the CUDA home: the decode attention's stamps, the raced key split, the served rows (2026-12-08, zen2: RTX 5060 Ti 16 GB - 36 SMs, CUDA; clocks locked at 2392 MHz core, 13801 MHz memory; `direction-grade`)
+
+**The decode attention's stamps by codec and key split** (`harness/cuda_attn_kv_lab.das`: one query row over a
+synthetic mirror, every arm checked against the CPU attention over the rows the CPU codec reads back before its figure;
+the best of 10 rounds of 20 launches after 2 dropped, device event microseconds a launch). The nvfp4 column is the
+stamp before this record's change - a q8_0 query and a packed integer dot, as tq4's.
+
+| row | pieces | f16 | q8_0 | tq4 | nvfp4 |
+|---|---|---|---|---|---|
+| 16 heads over 2 of 256, an indexer's 2,048 picked cells of 131,072 | 1 | 116.2 | 166.6 | 138.5 | 168.4 |
+| | 5 | 35.4 | 43.2 | 37.8 | 45.2 |
+| | 8 | 25.5 | 31.0 | 28.2 | 31.1 |
+| | 16 | 36.5 | 29.2 | 26.7 | 30.2 |
+| 16 heads over 2 of 256, 8,192 keys | 1 | 370.2 | 620.3 | 469.9 | 620.7 |
+| | 5 | 88.1 | 136.8 | 105.7 | 137.2 |
+| | 8 | 58.5 | 88.5 | 69.7 | 88.2 |
+| | 16 | 63.8 | 81.7 | 55.1 | 68.0 |
+| 32 heads over 8 of 64, 16,384 keys | 4 | 85.9 | 112.8 | 92.3 | 112.0 |
+| | 9 | 90.4 | 82.6 | 62.1 | 74.0 |
+| | 16 | 94.7 | 89.5 | 68.8 | 82.2 |
+
+Five pieces is what the rule over the SM count gave the first two rows, and three the last. The best count follows the
+codec and the head shape, not the SM count: a float mirror is fastest near 32 workgroups a row, a block codec near 64
+to 72.
+
+**The wave race** (`cud_attn_wave_race`, three runs): 32 workgroups for a float mirror, 72 for a block codec.
+Served through `harness/model_bench_run.das` (one stream, `--only tg`), one build, the box's tune file against its
+copy carrying the two raced waves, tokens a second at tg128 and after 2,048 / 4,096 / 8,192 / 16,384 prompt tokens:
+
+| model, mirror | pieces | SM rule | raced wave |
+|---|---|---|---|
+| Llama-3.2-1B Q8_0, f16 | 3 -> 4 | 276.9 / 261.2 / 244.5 / 219.7 / 182.2 | 277.1 / 261.2 / 245.4 / 220.6 / 182.8 |
+| Llama-3.2-1B Q8_0, q8_0 | 3 -> 9 | 273.1 / 246.6 / 226.9 / 195.5 / 151.7 | 274.5 / 255.6 / 244.0 / 222.6 / 190.3 |
+| Llama-3.2-1B Q8_0, nvfp4 | 3 -> 9 | 274.5 / 247.0 / 227.9 / 196.4 / 153.9 | 274.0 / 258.2 / 248.6 / 233.1 / 205.1 |
+
+The f16 rows do not move because a dense model's far step leaves the row walk for the decode tile form. On
+Qwen4-35B-A3B UD-IQ1_M, whose indexer layers take the row walk, nvfp4 at 5 -> 16 pieces reads 1.4 to 2.1% up and f16
+at 5 -> 8 pieces 1.0 to 1.9% up, against about 1% between two starts of one arm.
+
+**The nvfp4 stamp with a float query** (`ARCHITECTURE_GPU_SHARED_KV_NVFP4.md#kv-nvfp4-kernels`), the same lab, microseconds a
+launch: the integer dot above, a byte decoded by the card's `cvt.rn.f16x2.e2m1x2`, and the same arm decoding in
+arithmetic.
+
+| row | pieces | integer dot | float, the convert | float, arithmetic |
+|---|---|---|---|---|
+| 2,048 picked cells of 131,072 | 5 | 45.2 | 41.3 | 50.1 |
+| | 8 | 31.2 | 29.1 | 33.4 |
+| | 16 | 30.5 | 27.4 | 32.9 |
+| 16 over 2 of 256, 8,192 keys | 8 | 88.3 | 75.9 | 99.0 |
+| | 16 | 68.0 | 59.5 | 79.3 |
+| 32 over 8 of 64, 16,384 keys | 4 | 112.0 | 102.3 | 121.4 |
+| | 9 | 74.0 | 69.3 | 84.5 |
+| | 16 | 82.2 | 76.4 | 92.6 |
+
+Served under the raced waves, the float stamp with the convert against the integer one: Llama-3.2-1B nvfp4
+274.0 / 258.2 / 248.6 / 233.1 / 205.1 before, 274.7 / 258.5 / 249.1 / 235.1 / 208.8 and
+275.9 / 261.3 / 252.5 / 235.9 / 209.1 after; Qwen4-35B-A3B nvfp4 105.9 / 99.1 / 99.3 / 99.1 / 98.9 before,
+108.2 / 101.3 / 101.1 / 101.1 / 100.9 after (one run); the q8_0 control, whose code did not change,
+274.5 / 255.6 / 244.0 / 222.6 / 190.3 and 275.1 / 256.3 / 245.0 / 223.1 / 190.0.
+
+**What the bytes buy at a long context** (the server, Qwen4-35B-A3B UD-IQ1_M at a 131,072-position context, clocks not
+locked): an f16 mirror takes 2,560 MB and the model serves hybrid, its experts on the host; an nvfp4 mirror takes 720
+MB and the model serves resident.
+
+| row | f16, hybrid | nvfp4, resident | tq4, resident |
+|---|---|---|---|
+| pp65536, tokens a second | 2602.8 | 2936.7 | 2916.0 |
+| tg after it | 83.6 | 96.2 | 96.8 |
+| pp130560 | 2588.0 | 2792.8 | 2772.3 |
+| tg after it | 74.4 | 83.9 | 84.2 |
+
+tq4 holds the same bytes and reads the same, so the gain is the mirror's size. At a 32,768-position context, where
+every codec serves resident, the four read within 1.5% of each other (tg128 115.7 / 114.6 / 115.0 / 115.2 for f16 /
+q8_0 / tq4 / nvfp4; mirrors of 704 / 374 / 198 / 198 MB).
+
+**The distance form on a model not trained under nvfp4** (`test_gpu_resident_llama_1b`, Llama-3.2-1B Q8_0, a
+40-token prompt and eight fed steps, summed max |logit| differences): the device 8.41 from the f16 chain, the CPU
+chain on nvfp4 sessions 9.15 from it, the two 8.03 apart; one step off, 43.7 and 42.3. A row sits 0.65 to 1.9 off the
+f16 row; the CPU nvfp4 chain's argmax differs from f16's on two of the nine rows, the device's on one.
+
+**The codecs' perplexity cost on Qwen4-35B-A3B** (`harness/kv_ppl.das -- -m <gguf> --text wiki.test.raw`, the UD-IQ1_M
+file - the one the 5060 Ti holds resident -, wikitext-2's test text, 80 windows of a 512-token prompt and 512
+teacher-forced decode steps, 40,960 tokens scored off decode steps, one load a codec):
+
+| mirror | ppl | argmax hits | nll delta from f16, nats | ppl ratio | argmax differs from f16 at |
+|---|---|---|---|---|---|
+| f16 | 6.4334 | 23,600 | - | - | - |
+| q8_0 | 6.4362 | 23,600 | +0.00042 +/- 0.00072 | 1.0004 | 1,765 tokens |
+| nvfp4 | 6.4473 | 23,575 | +0.00216 +/- 0.00088 | 1.0022 | 2,152 tokens |
+
+The 1-bit weights leave many near ties: q8_0, whose delta is inside its error, moves the argmax at 4.3% of the tokens,
+nvfp4 at 5.3%. Not measured: the file's NVFP4 weights (no card of this box holds them).
+
+With the product stamps in - the decode rows' and the two window tiles' - the same 80 windows read nvfp4 at 6.4472 with
+23,591 hits, +0.00214 +/- 0.00092 nats from f16's 6.4334, the argmax off f16 at 2,222 tokens. Past one window - 10
+windows of a 24,000-token prompt, whose prefill runs the masked wide tile and the gather tile, and 1,024 decode steps,
+10,240 tokens scored: f16 6.3294 (5,942 hits), nvfp4 6.3556 (5,931), +0.00412 +/- 0.00176 nats. The product's own share
+there is nvfp4 under the float query against nvfp4 under the product, two arms of one process behind a switch the
+instrument does not carry: 6.3401 (5,958 hits) against 6.3556 over those 10,240 tokens, +0.00244 +/- 0.00174 nats; and
+over 4,096 decode steps a window, 40,960 tokens, 5.7842 (24,243 hits) against 5.7900 (24,242), +0.00100 +/- 0.00087
+nats, the argmax apart at 2,215 tokens.
+
+**The K score through the block-scaled e2m1 product** (`ARCHITECTURE_GPU_SHARED_KV_NVFP4.md#kv-nvfp4-kernels`), the same lab,
+microseconds a launch, the float-query stamp against the product stamp - the query quantized by the cache's codec - and
+tq4's stamp in the same runs (it repeats within 0.5% across them):
+
+| row | pieces | tq4 | nvfp4, float query | nvfp4, the product |
+|---|---|---|---|---|
+| 16 over 2 of 256, 8,192 keys | 8 | 69.9 | 76.6 | 65.2 |
+| | 16 | 55.4 | 60.0 | 49.8 |
+| 32 over 8 of 64, 16,384 keys | 9 | 62.1 | 69.6 | 55.8 |
+| | 16 | 68.8 | 76.5 | 63.0 |
+| 2,048 picked cells of 131,072 | 8 | 28.3 | 29.1 | 27.2 |
+| | 16 | 27.0 | 27.8 | 26.9 |
+
+One stamp carrying both scores behind a flag read 64.6 (float path) and 51.6 (product) at 8,192 keys in 16 pieces, and
+69.3 and 57.3 at 16,384 keys in 9: the forms are stamps of their own. The product over a mirror row laid out as its
+quants then its scales read 48.1 against 49.6 at 8,192 keys, 54.5 against 55.7 at 16,384, and the float score over
+such a row 61.5 against 59.8.
+
+The quantized query's cost in perplexity (`harness/kv_ppl.das`, Qwen4-35B-A3B UD-IQ1_M, the 40,960 tokens above, the
+float stamp scoring a query rounded through the codec): 6.4467 against the float query's 6.4473, the paired difference
+-0.00009 +/- 0.00085 nats, the argmax off f16 at 2,127 tokens against 2,152. On Llama-3.2-1B, not trained under the
+cache, the same query moves the device's rows from 8.41 to 10.18 off the f16 chain over the distance form's nine rows
+(argmax off f16 on three rows against one), and the served counting reply repeats a number. Served, the product on
+Qwen4-35B-A3B (two runs, tg128 and after 2,048 / 4,096 / 8,192 / 16,384 prompt tokens): 106.4 / 99.5 / 98.4 / 98.7 / 99.5
+and 104.7 / 98.6 / 99.1 / 99.4 / 99.1 - its decode attention is the pick-list row, where the two stamps read alike.
+
+**The nvfp4 row as 36-byte groups** (`ARCHITECTURE_GPU_SHARED_KV_NVFP4.md#kv-nvfp4-bytes`: 64 elements as 32 bytes of quants then
+four scale bytes, where a unit was two scale bytes then 16 bytes of quants a 32 elements). The same lab, microseconds a
+launch at each row's best split, tq4's stamp within 0.5% across the runs:
+
+| row | float query, units | float query, groups | the product, units | the product, groups |
+|---|---|---|---|---|
+| 16 over 2 of 256, 8,192 keys, 16 pieces | 60.0 | 58.5 | 49.8 | 47.2 |
+| 32 over 8 of 64, 16,384 keys, 9 pieces | 69.6 | 67.9 | 55.8 | 53.9 |
+| 2,048 picked cells of 131,072, 16 pieces | 27.8 | 27.3 | 26.9 | 26.3 |
+
+The layout was raced under a prompt window's tile, which is where it decides: the indexer layers' gather tile at
+Qwen4-35B-A3B's shape (16 heads over 2 of 256 under the gate, the f16 out; a 512-row window at the end of a 65,536
+context, 1,024 workgroups) with its K scores through the e2m1 product over the tile's quantized query rows, the K rows
+read off the mirror, V off the f16 shadow as before. A model-free copy of the tile, milliseconds a launch, every product
+arm equal bit for bit to the f16 tile fed the same quantized query:
+
+| arm | 2,048 cells a row | 8,192 cells a row |
+|---|---|---|
+| the engine's tile, f16 scores over the shadow | 4.41 | 16.5 |
+| ... with no K stage and no score product | 2.23 | 8.3 |
+| ... with no V stage and no P x V product | 2.29 | 8.4 |
+| ... with neither | 1.08 | 4.1 |
+| the product over 18-byte units, a key repacked through registers | 4.18 | 15.2 |
+| the product over rows of all their quants then all their scales, staged by cp.async | 2.89 | 10.6 |
+| the product over 36-byte groups, a head's run staged whole by cp.async | - | 10.9 |
+
+A served launch of the tile reads 15.9 ms (3,966 ms in 250 launches of the 65,000-token prefill below), the 8,192-cell
+column's shape. The groups keep a head's run one run of bytes, which the row of quants then scales does not.
+
+The product pair in the engine's gather tile, the same 65,000-token prefill of Qwen4-35B-A3B UD-IQ1_M
+(`harness/cuda_pf_probe.das`, runs hours apart on one build line, the card warm in both): the gather tile 3,966 ms ->
+2,751 ms over its 250 launches (15.9 -> 11.0 ms a launch), the prefill 23,818 ms -> 22,850 ms, 2,729 -> 2,845 tokens a
+second; the last row's three best logits keep their ids (23.49 / 11.62 / 11.47 before, 23.54 / 11.35 / 11.32 after -
+the window's scores now read a quantized query). The shadow pass (505 ms) and the masked wide tile (502 ms) read as
+before.
+
+The gather tile's V side, raced in the same lab at 8,192 cells a row (ms a launch, the product stamp at 10.9): with no V
+stage and no P x V product 7.9, the V stage alone 10.8, the product alone over zero rows 8.8 - the f16 rows' read is the
+cost, not the product. V decoded in the tile off the mirror's groups read 12.7 through a float round trip a pair
+(`unpackHalf2x16`, a multiply, `packHalf2x16`) and 9.96 through the card's half-pair multiply (`mul.rn.f16x2`), both
+equal to the shadow's rows bit for bit. In the engine the stamp reads 9.9 ms in the lab beside the f16 stamp's 16.5, and
+the same 65,000-token prefill: the gather tile 2,751 ms -> 2,480 ms, the shadow pass (505 ms) under the report's
+half-percent floor - a gathering window runs none -, the prefill 22,850 ms -> 22,014 ms, 2,845 -> 2,953 tokens a second,
+the last row's three best logits the earlier run's to the digit.
+
+The masked wide tile an indexer layer takes under the gather's knee, in a lab of its own shape (16 heads over 2 of 256
+under the gate and the rows' masks, the f16 out; a 512-row window at the end of a 16,384 context, 96 workgroups; ms a
+launch, model-free copies of the tile, none in the engine):
+
+| arm | ms |
+|---|---|
+| the engine's f16 stamp over the shadows | 4.74 |
+| ... with no K stage and no score product | 2.66 |
+| ... with no V stage and no P x V product | 3.80 |
+| ... with no softmax round | 3.78 |
+| ... with none of the three | 0.31 |
+| K through the e2m1 product off the mirror, V off the shadow | 4.37 |
+| both mirrors, V decoded by the block's first 64 threads | 5.10 |
+| the f16 stamp, the mask's block index a shift where it is a divide by the ratio | 4.61 |
+| K through the product, V off the shadow, the block index a shift | 4.30 |
+
+Every product arm equals the f16 stamp under the quantized query bit for bit. The tile's keys are one stream every
+head's block shares, so the f16 rows' read costs little there: the product saves a sixth of the K side where it saved
+two thirds of the gather's, and a V decode that 64 of 384 threads run costs more than the shadow's rows.
+
+More arms of that lab, each equal to the f16 stamp under the quantized query bit for bit: V decoded by eight threads a
+key 5.77, a decode run once a block where the shadow's runs once for every block of a K/V head; the K run staged by two
+threads a key spread over the block's subgroups, V off the shadow, 5.00, and by eight a key 4.79 - against 4.37 with the
+block's first two subgroups issuing every copy. The same generic staging and decode in the gather tile read 12.8 ms
+against the engine's 9.7. The engine's masked pair is the 4.37 form (4.37 in the lab beside the f16 stamp's 4.74).
+
+Served on Qwen4-35B-A3B UD-IQ1_M with the masked pair in (`harness/cuda_pf_probe.das`): 16,000 tokens, the masked wide
+tile 654 ms -> 581 ms over its 70 launches, the shadow pass 36 ms, the prefill 5,182 ms -> 5,130 ms, 3,088 -> 3,119
+tokens a second, the last row's three best logits keeping their ids and order (26.52 / 15.94 / 15.73 before, 26.56 /
+15.56 / 15.51 after); 65,000 tokens, the masked wide tile 506 ms -> 466 ms over 60 launches, the gather tile 2,480 ms,
+the prefill 22,014 ms -> 21,754 ms, 2,953 -> 2,988 tokens a second, the best logit keeping its id (23.54 -> 23.36) and
+the next two, 0.03 apart before, trading places (11.35 / 11.32 -> 11.14 / 11.22).
+
+**Where a prompt's time goes under an nvfp4 mirror** (`harness/cuda_pf_probe.das`, every launch waited): Llama-3.2-1B
+Q8_0, 16,000 tokens, 940 ms - the flash tiles 386 ms (385 under an f16 mirror), the shadow pass 18.5 ms. Qwen4-35B-A3B
+UD-IQ1_M, 16,000 tokens, 5,272 ms - the masked wide tile 654 ms, the shadow under 1%; 65,000 tokens, 23,818 ms (2,729
+tokens a second) - the indexer layers' gather tile 3,966 ms in 250 launches, the masked wide tile 503 ms, the shadow
+pass 507 ms.
+
+Runs: the lab `DASLLAMA_GPU=1 DASLLAMA_CUDA=1 bin/Release/daslang.exe -jit --disable-module dasVulkan
+modules/dasLLAMA/harness/cuda_attn_kv_lab.das -- --ctx 131072 --nsplit 1,0,8,16` (`--dense --ctx 8192`;
+`--dense --ctx 16384 --heads 32 --kv-heads 8 --hs 64 --nsplit 4,9,16`; `--wave-race`); the served rows
+`bin/Release/daslang.exe modules/dasLLAMA/harness/model_bench_run.das -- --model <entry> --gpu cuda --only tg` with a
+one-stream config naming the mirror and `DAS_TUNE_FORCE` naming the tune file; the tuned kernels of the box's profile,
+`DASLLAMA_CUDA_QSA=1`. The rows compare work-in-progress commits of one branch, one run a cell unless a second is
+shown, so they tell a direction. Not recorded: the driver version.
+
+### The 35B NVFP4 on an RTX PRO 6000: the compiler, the expert tile's store, the nvfp4 mirror, the Q8_0 leaf's split, the startup races (2026-12-08, pod: RTX PRO 6000 Blackwell 96 GB - 188 SMs, EPYC 9655, CUDA, driver 595.112.07, the NVRTC named a row; direction-grade)
+
+Qwen4-35B-A3B NVFP4, resident, `DASLLAMA_CUDA_QSA=1 DASLLAMA_CUDA_ALT=4095 DASLLAMA_CUDA_NGRAM=1`, the server through
+`harness/model_bench_run.das`; a prompt's kernels through `harness/cuda_pf_probe.das`, every launch waited.
+
+**The compiler decides a stamp's standing.** One kernel text, five NVRTC builds, a 16,000-token prefill under an nvfp4
+mirror (timed launches, ms): 12.8 991, 13.0 884, 13.2 861, 13.4 863, 13.5 864. The masked wide tile's product stamp 258
+/ 118 / 120 / 121 / 118 against the f16 stamp's 111; the FP4 expert tile 89 / 122 / 108 / 109 / 109; the gather tile's
+product stamp in the attention lab 4.11 / 1.91 / 1.94 / 1.90 / 1.90 ms against the f16 stamp's 4.38. Under 12.8 the
+product attention stamps lose on any card; under 13.x the expert tile's staged store spilled to the stack.
+
+**The FP4 expert tile stores its accumulators straight to y** (the m stamp, us a launch, staged -> direct, bit for bit):
+NVRTC 13.4 282 -> 237, 322 -> 288, 403 -> 278, 466 -> 378; 12.8 244 -> 235, 292 -> 288, 307 -> 276, 426 -> 377; the s
+stamp within 7% either way. The RTX 5060 Ti: 1,139 -> 806, 1,180 -> 992, 1,861 -> 1,004, 1,908 -> 1,387.
+
+**The masked wide tile's form is the card's** (`cud_fa_masked_race`, us a launch): this card f16 355, product 401; the
+RTX 5060 Ti f16 424, product 392.
+
+**nvfp4 against f16, like for like** (NVRTC 13.4, the direct store; f16 / nvfp4): tg128 180.5 / 177.4, tg512 178.0 /
+174.5; pp2048 17,398 / 17,116, pp4096 19,634 / 19,340, pp8192 18,852 / 18,735, pp16384 19,711 / 19,574; tg128 behind
+2,048 to 16,384 tokens 171.4-170.4 / 169.2-168.3; the draft rows 237.5 and 215.4 / 236.7 and 220.3; tg128 at 4, 8 and 16
+streams 464.5, 779.3, 1,155.7 / 460.6, 770.1, 1,133.2; pp4096 at them 19,998, 20,096, 20,129 / 19,684, 20,046, 19,916;
+a cold prompt of 30,416, 60,684 and 116,626 tokens 16,374, 15,559, 15,240 / 18,375, 18,295, 17,877; 4,096 tokens behind
+each 13,424, 13,266, 12,578 / 15,866, 15,698, 14,737; tg128 behind them 167.5, 166.2, 161.3 / 165.5, 163.9, 159.3. No
+cell refused, no slow step.
+
+**Where a prompt's time goes by length** (nvfp4, 13.4, timed launches, ms): 300 tokens 60.2, 1,000 78.3, 2,045 118.8,
+4,078 205.3, 8,191 396.5, 8,192 398.7, 8,319 454.6, 16,382 836.5 - about 26 ms a window and 45 us a token from 2,045 up,
+a window of 127 rows 56 ms. Flat a window whatever its rows: the two mixers' down GEMM 10.2 ms (`q8_mmq`, 8,192 wide,
+130 us a launch), the expert s stamp 8.3, the deltanet GEMM's 4.3, the expert m stamp's 4.2, the expert-side dense
+GEMM's 2.9. The masked wide tile 9.6 / 31.1 / 110.2 ms at 4,078 / 8,191 / 16,382.
+
+**The Q8_0 MMQ leaf's split** (`q8_mmq_sk`; the grid raced, `cud_mmq_split_race`, us a launch at K 2,048, whole / in 2
+/ 4 / 8): 8 tiles 33.2 / 19.7 / 12.2 / 9.3; 16 tiles 33.2 / 20.1 / 13.6 / 13.0; 32 tiles 33.5 / 21.5 / 17.9 / 22.6; 64
+tiles 34.1 / 25.5 / 30.1 / 33.8; 128 tiles 37.8 / 47.5 / 46.2 / 64.6 - the knob 128; the RTX 5060 Ti's 32. A mixer's
+down GEMM 130 -> 26 us a launch. A prompt's timed launches, whole -> under the raced grid: 300 tokens 60.2 -> 51.4,
+1,000 78.3 -> 71.6, 2,045 118.9 -> 113.6, 4,078 206.0 -> 204.7. Served: pp2048 17,116 -> 18,333, pp4096 19,340 ->
+19,950, pp8192 18,735 -> 19,290, pp16384 19,574 -> 19,614; pp4096 at 4, 8 and 16 streams 19,684, 20,046, 19,916 ->
+20,217, 20,362, 20,499; 4,096 tokens behind 30,416, 60,684 and 116,626 cached 15,866, 15,698, 14,737 -> 16,190, 15,832,
+14,879; tg128 177.8, at 16 streams 1,137.9, the cold prompts 18,367, 18,353, 17,881: decode and the long cold prompts
+level. Llama-3.2-1B Q8_0 on the RTX 5060 Ti, 300 tokens: the 96 GEMMs 14.5 ms whole, 14.9 split under a grid of 256.
+
+**The raced decode waves and short-window knee change nothing here**: under the minted knees (the knee 256, both waves
+128 workgroups - the 16 key pieces the SM rule gives) the bench reads tg128 177.7, pp 17,295 / 19,619 / 18,864 / 19,640,
+tg128 at 16 streams 1,128.5 against 177.4, 17,116 / 19,340 / 18,735 / 19,574 and 1,133.2 without them.
+
+**The N-row step's routed sites, four forms** (`harness/batch_streams_sweep.das`, total tokens a second at 2 / 4 / 8 /
+16 streams): a GEMV a pick 269.7 / 465.0 / 770.4 / 1,128.7; the window's FP4 expert chain 228.7 / 418.3 / 695.5 /
+1,058.2; the f16-fed tiles 154.7 / 288.5 / 503.3 / 790.0; an expert's rows as one region of the N-column GEMV 264.5 /
+451.4 / 745.8 / 1,106.2 (token for token the picks'); as one region of the int8 rows leaf 237.7 / 410.6 / 645.6 / 902.8,
+and 1,032.3 at 16 with four warps a tile on gate and up and two on down. The 16-row step by kernel, each launch waited
+(ms a step over 2,040 launches, about 7.5 us of each the wait): the expert GEMVs 5.8 over 120, the dense rows leaf 5.5
+over 324, the dense N-column GEMV 3.0 over 242, the feed's re-lay 2.0 over 203, the deltanet step 1.3 over 30.
+
+**The startup races' own time** (all four CUDA races, seconds): 1.82 here and 4.26 on a 16-core box with a ring of
+hashed weight copies a width; 0.65 and 1.5 with the ring one hashed plane and its device copies - the short-window knee
+0.34 / 0.70, the waves 0.03 / 0.04, the masked tile's form 0.02 / 0.03, the leaf's split 0.28 / 0.73.
+
+**Sixteen agents on the server** (`harness/load_bench.das --agents 16 --minutes 3`, 16 streams of 32,768, drafting
+off, an nvfp4 mirror; before the leaf's split -> under it and the minted knees): 348 -> 328 turns, 155,678 -> 152,726
+tokens generated (864.9 -> 848.5 a second), 363,029 -> 339,055 prefilled; first text at the median 91 -> 84 ms, by a
+turn's fresh tokens under 256 / to 1,024 / to 4,096 77, 87, 128 -> 69, 80, 121 ms; a stream's own rate past first text
+54.0 -> 55.8 tokens a second. No failed turn, no slow step. The window is the 16-row decode step's: a prompt's share of
+its wall is a tenth.
+
+**A call past one window cut into even windows** (a probe build, plain prefill ms, whole windows and an odd part ->
+even windows): this card, an 8,192-row window - 8,319 tokens 490.6 -> 479.6, 9,000 522.2 -> 522.8, 12,288 710.4 -> 721.9,
+16,511 979.1 -> 961.8, 20,000 1,165.4 -> 1,170.3. The RTX 5060 Ti on Qwen4-35B-A3B UD-IQ1_M, a 2,048-row window, the
+experts on the card - 2,175 tokens 773.1 -> 737.6, 3,072 951.4 -> 958.8, 4,223 1,338.4 -> 1,345.4, 6,271 1,953.3 ->
+1,969.2; every routed layer's experts on the host - 840.4 -> 824.3, 1,176.3 -> 1,170.4, 1,859.6 -> 1,593.1 (the timed
+launches 1,771.8 -> 1,786.6: the host's wall moved, not the cut's), 2,382.2 -> 2,341.0.
+
+**Qwen4-35B-A3B UD-IQ1_M on the RTX 5060 Ti** (one stream of 32,768, the box's tune file, the model's default mirror):
+tg128 107.4, tg512 105.6; pp2048 3,136, pp4096 3,165, pp8192 3,027, pp16384 2,968; tg128 behind 2,046 to 16,382 tokens
+100.6 / 100.6 / 100.6 / 100.4, tg512 behind 4,080 100.7; the draft head tg512 119.4 (872 of 1,533 drafted tokens
+accepted), behind 4,080 tokens 114.0 (862 of 1,506). No cell refused.
+
+One run a cell unless a range is shown; work-in-progress commits of one branch, so the rows tell a direction.

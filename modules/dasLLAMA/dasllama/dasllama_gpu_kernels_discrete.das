@@ -13,6 +13,7 @@ module dasllama_gpu_kernels_discrete shared public
 require dasllama/dasllama_lint public
 require dasllama/dasllama_kqformat public
 require dasllama/dasllama_gpu_math public
+require daslib/fp4_cvt public   // f32_to_ue4m3, f32_to_e2m1: the nvfp4 K/V store's encoders
 require dasllama/dasllama_gpu_kernels_common public
 require dasllama/dasllama_gpu_tier   // moe_gpu_ffn_form: the routed form the act push both discrete homes build reads
 require daslib/templates
@@ -2319,6 +2320,67 @@ class template KvQ8StoreT {
     }
 }
 
+//! the largest of a lane's sixteen-lane group, by xor shuffles that stay inside the group
+def kv_amax16(m0 : float) : float {
+    var m = m0
+    m = max(m, subgroupShuffleXor(m, 1u))
+    m = max(m, subgroupShuffleXor(m, 2u))
+    m = max(m, subgroupShuffleXor(m, 4u))
+    m = max(m, subgroupShuffleXor(m, 8u))
+    return m
+}
+
+//! The nvfp4 K/V store: a lane an element, sixteen lanes a sub-block; the CPU store's bytes, a row whole 64-element groups.
+[ |> template_struct_instance]
+class template KvNv4StoreT {
+    @ssbo @binding = 0 kst : array<float>       //! the staged K rows [rows x kvd]
+    @ssbo @binding = 1 vst : array<float>
+    @ssbo @binding = 2 kq : array<int8>         //! the K mirror's bytes
+    @ssbo @binding = 3 vq : array<int8>
+    @ssbo @binding = 4 @template_gate = TOKROW tok : array<TokMeta>
+    @push_constant pa : KvQStoreArgs
+    @template_constant TOKROW : bool = true     //!< each staged row lands at the mirror position its token block names (its region in blocks); off, row `r` lands at position `pos0 + r`
+
+    [arch(at="../ARCHITECTURE_GPU_SHARED_KV_NVFP4.md#kv-nvfp4-bytes")]
+    def sub_scale_byte(v : float) : uint => nvfp4kv_scale_code(kv_amax16(abs(v)))
+
+    def nibble_pair(lo, hi, inv : float) : int8 => int8(int(f32_to_e2m1(lo * inv) | (f32_to_e2m1(hi * inv) << 4u)))
+
+    [spirv_inline, arch(at="../ARCHITECTURE_GPU_SHARED_KV_NVFP4.md#kv-nvfp4-kernels")]
+    def store_body {
+        let gid = gl_GlobalInvocationID.x
+        let nblk = max(1u, pa.kvd / KQ_B32_ELEMS_U)
+        if (gid < nblk * pa.rows * KQ_B32_ELEMS_U) {   // whole 32-lane groups stand together: the grid is whole blocks
+            let e = gid % KQ_B32_ELEMS_U
+            let b = gid / KQ_B32_ELEMS_U
+            let row = b / nblk
+            let blk = b % nblk
+            let src = row * pa.kvd + blk * KQ_B32_ELEMS_U + e
+            let kv0 = kst[src]
+            let vv0 = vst[src]
+            let ksb = sub_scale_byte(kv0)
+            let vsb = sub_scale_byte(vv0)
+            var row_blk0 = pa.layerbase
+            static_if (TOKROW) {
+                row_blk0 += tok[row].mirbase + kv_ring_row(tok[row].pos, pa.ring) * nblk
+            } else {
+                row_blk0 += kv_ring_row(pa.pos0 + row, pa.ring) * nblk
+            }
+            let gb = row_blk0 * KV_NVFP4_BLOCK_BYTES + (blk >> 1u) * KV_NVFP4_GROUP_BYTES   // the element's group
+            let ge = (blk & 1u) * KQ_B32_ELEMS_U + e
+            if ((e & 15u) == 0u) {
+                kq[gb + 32u + ge / 16u] = int8(int(ksb))
+                vq[gb + 32u + ge / 16u] = int8(int(vsb))
+            }
+            if ((e & 1u) == 0u) {
+                let at = gb + ge / 2u
+                kq[at] = nibble_pair(kv0, kst[src + 1u], nvfp4kv_scale_inv(ksb))
+                vq[at] = nibble_pair(vv0, vst[src + 1u], nvfp4kv_scale_inv(vsb))
+            }
+        }
+    }
+}
+
 struct KvTqStoreArgs {
     kvd : uint        //! a K/V row's elements
     hs : uint         //! the head: a power of two, 32 or more
@@ -2490,48 +2552,76 @@ class template KvShadowT {
     @ssbo @binding = 3 vsh : array<float16>
     @push_constant pa : KvQShadowArgs
     @template_constant TQ4 : bool = false       //!< the tq4 stamp: 18-byte blocks of four-bit quants
+    @template_constant NV4 : bool = false       //!< the nvfp4 stamp: 36-byte groups, 32 bytes of e2m1 quants then four E4M3 scale bytes, decoded a half-group at a time
 
     def shadow_half(quant, scale : float) : float16 => half_sat(quant * scale)
+
+    [arch(at="../ARCHITECTURE_GPU_SHARED_KV_NVFP4.md#kv-nvfp4-kernels")]
+    def nv4_shadow_block(rb, blk, dst : uint) {
+        let gb = rb + (blk >> 1u) * KV_NVFP4_GROUP_BYTES
+        let ksw = kmir[(gb + 32u) >> 2u] >> ((blk & 1u) * 16u)
+        let vsw = vmir[(gb + 32u) >> 2u] >> ((blk & 1u) * 16u)
+        let wq = (gb + (blk & 1u) * 16u) >> 2u
+        for [unroll] (wi in range(4)) {
+            let kw = kmir[wq + uint(wi)]
+            let vw = vmir[wq + uint(wi)]
+            let kd = nvfp4kv_scale_half((ksw >> uint((wi / 2) * 8)) & 255u)
+            let vd = nvfp4kv_scale_half((vsw >> uint((wi / 2) * 8)) & 255u)
+            for [unroll] (bk in range(4)) {
+                let kby = (kw >> uint(bk * 8)) & 255u
+                let vby = (vw >> uint(bk * 8)) & 255u
+                let at = dst + uint(wi * 8 + bk * 2)
+                ksh[at] = shadow_half(nvfp4kv_quant2(kby & 15u), kd)
+                ksh[at + 1u] = shadow_half(nvfp4kv_quant2(kby >> 4u), kd)
+                vsh[at] = shadow_half(nvfp4kv_quant2(vby & 15u), vd)
+                vsh[at + 1u] = shadow_half(nvfp4kv_quant2(vby >> 4u), vd)
+            }
+        }
+    }
 
     [spirv_inline, arch(at="../ARCHITECTURE_GPU_SHARED_ATTN.md#vk-kv-block-codecs")]
     def shadow_body {
         let gid = gl_GlobalInvocationID.x
-        let nblk = pa.kvd / KQ_B32_ELEMS_U
+        let nblk = max(1u, pa.kvd / KQ_B32_ELEMS_U)
         if (gid < nblk * pa.rows) {
             let pos = pa.pos0 + gid / nblk
             let blk = gid % nblk
-            var bb = pa.layerbase + kv_ring_row(pos, pa.ring) * nblk + blk
-            static_if (TQ4) {
-                bb *= KV_TQ4_BLOCK_BYTES
+            static_if (NV4) {
+                nv4_shadow_block((pa.layerbase + kv_ring_row(pos, pa.ring) * nblk) * KV_NVFP4_BLOCK_BYTES, blk, pos * pa.kvd + blk * KQ_B32_ELEMS_U)
             } else {
-                bb *= KV_Q8_BLOCK_BYTES
-            }
-            let kd = kv_blk_scale(kmir[bb >> 2u], bb)
-            let vd = kv_blk_scale(vmir[bb >> 2u], bb)
-            let wq = (bb + 2u) >> 2u
-            let dst = pos * pa.kvd + blk * KQ_B32_ELEMS_U
-            var klo = kmir[wq]
-            var vlo = vmir[wq]
-            for [unroll] (wi in range(TQ4 ? 4 : 8)) {
-                let khi = kmir[wq + uint(wi) + 1u]
-                let vhi = vmir[wq + uint(wi) + 1u]
-                let kw = kv_skew_word(klo, khi, bb + 2u)
-                let vw = kv_skew_word(vlo, vhi, bb + 2u)
-                klo = khi
-                vlo = vhi
-                for [unroll] (bk in range(4)) {
-                    static_if (TQ4) {
-                        let kby = (kw >> uint(bk * 8)) & 255u
-                        let vby = (vw >> uint(bk * 8)) & 255u
-                        let at = dst + uint(wi * 8 + bk * 2)
-                        ksh[at] = shadow_half(kv_tq4_quant_lo(kby), kd)
-                        ksh[at + 1u] = shadow_half(kv_tq4_quant_hi(kby), kd)
-                        vsh[at] = shadow_half(kv_tq4_quant_lo(vby), vd)
-                        vsh[at + 1u] = shadow_half(kv_tq4_quant_hi(vby), vd)
-                    } else {
-                        let at = dst + uint(wi * 4 + bk)
-                        ksh[at] = shadow_half(kv_q8_quant(kw, bk), kd)
-                        vsh[at] = shadow_half(kv_q8_quant(vw, bk), vd)
+                var bb = pa.layerbase + kv_ring_row(pos, pa.ring) * nblk + blk
+                static_if (TQ4) {
+                    bb *= KV_TQ4_BLOCK_BYTES
+                } else {
+                    bb *= KV_Q8_BLOCK_BYTES
+                }
+                let kd = kv_blk_scale(kmir[bb >> 2u], bb)
+                let vd = kv_blk_scale(vmir[bb >> 2u], bb)
+                let wq = (bb + 2u) >> 2u
+                let dst = pos * pa.kvd + blk * KQ_B32_ELEMS_U
+                var klo = kmir[wq]
+                var vlo = vmir[wq]
+                for [unroll] (wi in range(TQ4 ? 4 : 8)) {
+                    let khi = kmir[wq + uint(wi) + 1u]
+                    let vhi = vmir[wq + uint(wi) + 1u]
+                    let kw = kv_skew_word(klo, khi, bb + 2u)
+                    let vw = kv_skew_word(vlo, vhi, bb + 2u)
+                    klo = khi
+                    vlo = vhi
+                    for [unroll] (bk in range(4)) {
+                        static_if (TQ4) {
+                            let kby = (kw >> uint(bk * 8)) & 255u
+                            let vby = (vw >> uint(bk * 8)) & 255u
+                            let at = dst + uint(wi * 8 + bk * 2)
+                            ksh[at] = shadow_half(kv_tq4_quant_lo(kby), kd)
+                            ksh[at + 1u] = shadow_half(kv_tq4_quant_hi(kby), kd)
+                            vsh[at] = shadow_half(kv_tq4_quant_lo(vby), vd)
+                            vsh[at + 1u] = shadow_half(kv_tq4_quant_hi(vby), vd)
+                        } else {
+                            let at = dst + uint(wi * 4 + bk)
+                            ksh[at] = shadow_half(kv_q8_quant(kw, bk), kd)
+                            vsh[at] = shadow_half(kv_q8_quant(vw, bk), vd)
+                        }
                     }
                 }
             }
@@ -3291,7 +3381,9 @@ class template DaAttnT {
     @template_constant KV16 : bool = false   //!< the f16-mirror stamp: a lane's eight halves of a K row load as one 16-byte word
     @template_constant KVQ8 : bool = false   //!< the q8_0-mirror stamp: the mirrors are 34-byte blocks read as words, `kbase` / `vbase` and the token's region in blocks
     @template_constant KVTQ4 : bool = false  //!< the tq4-mirror stamp: 18-byte blocks of 4-bit quants in the rotated basis - the query arrives rotated, the rows leave rotated
-    @template_constant KVBLK : bool = false  //!< a block-codec stamp (q8_0 or tq4): the slab's query rows quantize to q8_0 blocks in the workgroup and every K score is the packed integer dot
+    @template_constant KVBLK : bool = false  //!< a block-codec stamp with a quantized query (q8_0, tq4): the slab's query rows quantize to q8_0 blocks in the workgroup and every K score is the packed integer dot
+    @template_constant KVNV4 : bool = false  //!< the nvfp4-mirror stamp: 36-byte groups of e2m1 quants and their scale bytes, one a sixteen elements, every row and head on a word; a lane decodes a byte's two quants (`nv4_pair`), and the query stays float where `KVNV4M` is off
+    @template_constant KVNV4M : bool = false //!< an nvfp4 stamp scoring through a home's block-scaled e2m1 product, for a head of whole 64-element chunks: the slab's query rows quantize by the cache's codec in the workgroup and the leaf scores a chunk's keys through the product (`nv4m_scores`)
     @template_constant SINK : bool = false   //! the sink stamps (gpt-oss): the head's sink logit joins the softmax's max and denominator at the unsplit store; a split piece leaves it to the combine
     @template_constant G : int = 4           //!< the slab's q heads, DA_G or two (`da_slab_heads`): every score and V loop unrolls over them; the workgroup arrays hold four, so no stamp goes wider
     @template_constant QSA : bool = false    //!< an indexer layer's stamp: the row walks its listed cells - the blocks its picks keep and the one it has not finished - where another stamp walks every cell
@@ -3324,6 +3416,8 @@ class template DaAttnT {
     @workgroup @template_gate = KVBLK qq : uint[512]   //! the slab's query rows as packed int8 words, DA_G x (hs / 4); under tq4 the even elements' words then the odd's, DA_G x (hs / 8) each
     @workgroup @template_gate = KVBLK qsc : float[64]  //! ... and their q8_0 block scales, DA_G x (hs / 32)
     @workgroup @template_gate = KVTQ4 qsum : float[64] //! tq4: a block's sum of the query's quants, the nibble offset's term, DA_G x (hs / 32)
+    @workgroup @template_gate = KVNV4M qq4 : uint[256]   //! the slab's query rows as e2m1 nibble words, DA_G x (hs / 8): word `c * 8 + t` holds elements [8t, 8t + 8) of the head's 64-element chunk `c`
+    @workgroup @template_gate = KVNV4M qsw : uint[32]    //! ... and their scale words, DA_G x (hs / 64): byte `i` the scale of the chunk's sixteen elements `i`
     @workgroup sc : float[1024]    //! the slab's chunk scores, DA_G x 256
     @workgroup sgp : float[128]    //! per-subgroup partials, DA_G x 32: a chunk's maxes in a head's lower half, its sums in the upper
     @workgroup ml : float[16]      //! a head's [running max, running softmax denom, -, -], DA_G quads
@@ -3335,6 +3429,32 @@ class template DaAttnT {
             return qlst[row * pa.qsa_lw + 1u + c / pa.qsa_ratio] * pa.qsa_ratio + c % pa.qsa_ratio
         } else {
             return c
+        }
+    }
+
+    //! a byte's two e2m1 quants as floats, the low nibble's in x; a home with a convert instruction overrides it
+    def nv4_pair(by : uint) : float2 => float2(nvfp4kv_quant2(by & 15u), nvfp4kv_quant2(by >> 4u)) * 0.5
+
+    //! the scores of the chunk of `clen` cells from `c0` into `sc`, through the home's e2m1 product; a `KVNV4M` leaf's
+    [unused_argument(row, c0, clen, kbase, kvh)]
+    def nv4m_scores(row, c0, clen, kbase, kvh : uint) {}
+
+    //! word `wi` of head `kvh`'s K quants (its elements [8 wi, 8 wi + 8)) in the nvfp4 row at unit `ru`: word `wi % 8` of the
+    //! head's group `wi / 8`
+    def nv4_k_quants(ru, kvh, wi : uint) : uint {
+        static_if (KVNV4) {
+            return kmir[(((ru + kvh * (pa.hs / KQ_B32_ELEMS_U)) * KV_NVFP4_BLOCK_BYTES) >> 2u) + (wi >> 3u) * 9u + (wi & 7u)]
+        } else {
+            return 0u
+        }
+    }
+
+    //! the four scale bytes of 64-element chunk `c` of head `kvh` in the nvfp4 K row at unit `ru`: its group's last word
+    def nv4_k_scales(ru, kvh, c : uint) : uint {
+        static_if (KVNV4) {
+            return kmir[(((ru + kvh * (pa.hs / KQ_B32_ELEMS_U)) * KV_NVFP4_BLOCK_BYTES) >> 2u) + c * 9u + 8u]
+        } else {
+            return 0u
         }
     }
 
@@ -3588,6 +3708,33 @@ class template DaAttnT {
             ml[tid * 4u + 1u] = 0.0
         }
         barrier()
+        static_if (KVNV4M) {
+            let hj = tid / 8u   // a thread a (head, 64-element chunk)
+            let c = tid % 8u
+            if (hj < uint(G) && c < hs / 64u) {
+                var sw = 0u
+                for [unroll] (st in range(4)) {
+                    let qo = hj * 512u + c * 64u + uint(st * 16)
+                    var amax = 0.0
+                    for [unroll] (e in range(16)) {
+                        amax = max(amax, abs(qrow[qo + uint(e)]))
+                    }
+                    let code = nvfp4kv_scale_code(amax)
+                    let inv = nvfp4kv_scale_inv(code)
+                    sw = sw | (code << uint(st * 8))
+                    for [unroll] (wi in range(2)) {
+                        var word = 0u
+                        for [unroll] (bk in range(4)) {
+                            let e = qo + uint(wi * 8 + bk * 2)
+                            word = word | ((f32_to_e2m1(qrow[e] * inv) | (f32_to_e2m1(qrow[e + 1u] * inv) << 4u)) << uint(bk * 8))
+                        }
+                        qq4[hj * 64u + c * 8u + uint(st * 2 + wi)] = word
+                    }
+                }
+                qsw[hj * 8u + c] = sw
+            }
+            barrier()
+        }
         static_if (KVBLK) {
             let hj = tid / 16u   // slots 16 apart: the 512 head's block count, the arrays' stride
             let b = tid % 16u
@@ -3659,6 +3806,9 @@ class template DaAttnT {
                 }
             }
             let on = tid < clen
+            static_if (KVNV4M) {
+                nv4m_scores(row, c0, clen, kbase, kvh)
+            }
             if (tid < clen) {
                 var pv : float[4]
                 for [unroll] (j in range(G)) {
@@ -3683,6 +3833,35 @@ class template DaAttnT {
                             }
                             wi += 8u
                         }
+                    }
+                }
+                static_if (KVNV4 && !KVNV4M) {
+                    let khw = ((kbase + kv_ring_row(mykey, pa.ring) * (pa.kvd / KQ_B32_ELEMS_U) + kvh * (hs / KQ_B32_ELEMS_U)) * KV_NVFP4_BLOCK_BYTES) >> 2u   // the head's run in words: nine a group
+                    var bi = 0u
+                    while (bi < hs / KQ_B32_ELEMS_U) {   // a half of a group: four words of quants, a pair of the scale word's bytes
+                        let gw = khw + (bi >> 1u) * 9u
+                        let sw = kmir[gw + 8u] >> ((bi & 1u) * 16u)
+                        let wq = gw + (bi & 1u) * 4u
+                        var fs : float[8]   // [sub-block * 4 + head]
+                        for [unroll] (j in range(8)) {
+                            fs[j] = 0.0
+                        }
+                        for [unroll] (wi in range(4)) {
+                            let word = kmir[wq + uint(wi)]
+                            for [unroll] (bk in range(4)) {
+                                let pr = nv4_pair((word >> uint(bk * 8)) & 255u)
+                                let qo = bi * 32u + uint(wi * 8 + bk * 2)
+                                for [unroll] (j in range(G)) {
+                                    fs[(wi / 2) * 4 + j] += qrow[uint(j) * 512u + qo] * pr.x + qrow[uint(j) * 512u + qo + 1u] * pr.y
+                                }
+                            }
+                        }
+                        let kd0 = nvfp4kv_scale(sw & 255u)
+                        let kd1 = nvfp4kv_scale((sw >> 8u) & 255u)
+                        for [unroll] (j in range(G)) {
+                            pv[j] += fs[j] * kd0 + fs[4 + j] * kd1
+                        }
+                        bi++
                     }
                 }
                 static_if (KVQ8 || KVTQ4) {
@@ -3724,7 +3903,7 @@ class template DaAttnT {
                         bi++
                     }
                 } else {
-                    if (!vec) {
+                    if (!vec && !KVNV4) {
                         var di = 0u
                         while (di < hs) {
                             let kv0 = float(kmir[krow + di])   // nolint:PERF020,LINT019 -- KT convert-on-load; a no-op only in the f32 stamp, which fires in the stamping module's compile alone
@@ -3735,8 +3914,10 @@ class template DaAttnT {
                         }
                     }
                 }
-                for [unroll] (j in range(G)) {
-                    sc[uint(j) * 256u + tid] = attn_softcap(pv[j] * pa.scale, pa.cap)
+                static_if (!KVNV4M) {
+                    for [unroll] (j in range(G)) {
+                        sc[uint(j) * 256u + tid] = attn_softcap(pv[j] * pa.scale, pa.cap)
+                    }
                 }
             }
             barrier()
@@ -3816,6 +3997,19 @@ class template DaAttnT {
                         }
                     }
                 }
+                static_if (KVNV4) {   // word `w` of the head's V quants: word `w % 8` of its group `w / 8`, under byte `w / 2 % 4` of the group's scale word
+                    let vgw = (((vbase + kv_ring_row(cell_key(row, c0 + jj), pa.ring) * (pa.kvd / KQ_B32_ELEMS_U) + kvh * (hs / KQ_B32_ELEMS_U)) * KV_NVFP4_BLOCK_BYTES) >> 2u) + (w >> 3u) * 9u
+                    let vd = nvfp4kv_scale((vmir[vgw + 8u] >> (((w >> 1u) & 3u) * 8u)) & 255u)
+                    let vword = vmir[vgw + (w & 7u)]
+                    for [unroll] (bk in range(4)) {
+                        let pr = nv4_pair((vword >> uint(bk * 8)) & 255u)
+                        for [unroll] (j in range(G)) {
+                            let sj = sc[uint(j) * 256u + jj] * vd
+                            acc[j * 8 + bk * 2] += sj * pr.x
+                            acc[j * 8 + bk * 2 + 1] += sj * pr.y
+                        }
+                    }
+                }
                 static_if (KVQ8 || KVTQ4) {
                     let vbb = (vbase + kv_ring_row(cell_key(row, c0 + jj), pa.ring) * (pa.kvd / KQ_B32_ELEMS_U) + kvh * (hs / KQ_B32_ELEMS_U) + w / 4u) * (KVQ8 ? KV_Q8_BLOCK_BYTES : KV_TQ4_BLOCK_BYTES)
                     let vd = kv_blk_scale(vmir[vbb >> 2u], vbb)
@@ -3845,7 +4039,7 @@ class template DaAttnT {
                         }
                     }
                 } else {
-                    if (!vec) {
+                    if (!vec && !KVNV4) {
                         let vrow = vb + kv_ring_row(cell_key(row, c0 + jj), pa.ring) * pa.kvd
                         for [unroll] (e in range(8)) {
                             let v = vld(vrow + uint(e))

@@ -37,6 +37,9 @@ def row_fill(n : int; mul, add : int; scale, off : float; modulus : int = 97) : 
     return <- a
 }
 
+//! `n` floats amp x sin(i x w + ph) - the codec cells' rows
+def sin_row(n : int64; amp, w, ph : float) : array<float> => <- [for (i in range64(n)); amp * sin(float(i) * w + ph)]
+
 //! a weight in [-scale, scale) off an integer hash of index `i` and `salt`, snapped down to the 1/`lattice` grid where `lattice`
 //! is set - the synthetic oracles' weights
 def hash_weight(i, salt : int; scale : float; lattice : float = 0.0) : float {

@@ -8,6 +8,7 @@ module dasllama_gpu_math shared public
 require dasllama/dasllama_lint public
 require math
 require daslib/math_bits
+require daslib/fp4_cvt   // f32_to_ue4m3: the nvfp4 K/V scale byte's convert
 require daslib/shader_lingua_franca   // unpackHalf2x16: a stored block's scale half
 require dasllama/dasllama_kqformat   // tq1_pow3, iq1m_d_bits, iq1m_half_scale: the host's own decode of the same bytes
 
@@ -550,6 +551,32 @@ def f8_e4m3_f32(b : uint) : float {
     let m = a & 7u
     let mag = e == 0u ? float(m) * 0.001953125 : uint_bits_to_float(((e + 120u) << 23u) | (m << 20u))
     return (b & 0x80u) != 0u ? -mag : mag
+}
+
+let NVFP4KV_SIXTH = 1.0 / 6.0             //! an nvfp4 K/V sub-block's scale is its largest magnitude over 6, e2m1's largest
+let NVFP4KV_SCALE_FLOOR = 0.001953125     //! 2^-9, E4M3's smallest value: an all-zero sub-block keeps a scale to divide by
+let NVFP4KV_SCALE_NAN = 0x7Fu             //! E4M3's NaN code under the sign bit: no store writes it, a poisoned row carries it
+
+//! an nvfp4 K/V sub-block's scale byte off its largest magnitude: a sixth of it, floored, as E4M3
+def nvfp4kv_scale_code(amax : float) : uint => f32_to_ue4m3(max(amax * NVFP4KV_SIXTH, NVFP4KV_SCALE_FLOOR))
+
+//! an nvfp4 K/V scale byte at HALF its value, `nvfp4kv_quant2`'s pair; the NaN code reads NaN off its bits (no NaN literal)
+def nvfp4kv_scale_half(b : uint) : float {
+    return uint_bits_to_float(0x7F800000u | b) if ((b & NVFP4KV_SCALE_NAN) == NVFP4KV_SCALE_NAN)
+    return ue4m3_half_f32(b & NVFP4KV_SCALE_NAN)
+}
+
+//! scale byte `b`'s value, the NaN code a NaN
+def nvfp4kv_scale(b : uint) : float => 2.0 * nvfp4kv_scale_half(b)
+
+//! the reciprocal an nvfp4 K/V sub-block's elements multiply by under scale byte `b`: one f32 divide, as the CPU store takes it
+def nvfp4kv_scale_inv(b : uint) : float => 1.0 / (2.0 * ue4m3_half_f32(b))
+
+//! an e2m1 nibble's DOUBLED value ({0, 1, 2, 3, 4, 6, 8, 12}, signed), `nvfp4kv_scale_half`'s pair; a signed zero reads +0
+def nvfp4kv_quant2(nib : uint) : float {
+    let c = nib & 7u
+    let mag = int(c + (c > 4u ? 1u : 0u) + (c > 5u ? 1u : 0u) + (c > 6u ? 3u : 0u))
+    return float((nib & 8u) != 0u ? -mag : mag)
 }
 
 //! `v` stored as a half, saturated at the half's largest finite magnitude instead of overflowing to infinity

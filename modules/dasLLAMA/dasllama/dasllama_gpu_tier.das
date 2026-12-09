@@ -1679,6 +1679,25 @@ def public install_rdec_qsa_block_codecs(on : bool) {
 
 def public rdec_qsa_block_codecs() : bool => g_rdec_qsa_block_codecs
 
+var private g_rdec_nvfp4_kv = false
+
+[arch(at="../ARCHITECTURE_GPU_SHARED_KV_NVFP4.md#kv-nvfp4-serving")]
+def public install_rdec_nvfp4_kv(on : bool) {
+    g_rdec_nvfp4_kv = on
+}
+
+def public rdec_nvfp4_kv() : bool => g_rdec_nvfp4_kv
+
+var private g_rdec_nv4_fp4_query = false
+
+//! The model about to arm was trained under the nvfp4 cache (`Config.kv_trained_nvfp4`); the driver reads it where it prepares.
+[arch(at="../ARCHITECTURE_GPU_SHARED_KV_NVFP4.md#kv-nvfp4-kernels")]
+def public set_rdec_nv4_fp4_query(on : bool) {
+    g_rdec_nv4_fp4_query = on
+}
+
+def public rdec_nv4_fp4_query() : bool => g_rdec_nv4_fp4_query
+
 //! the same-slab verify's plain form: the driver steps the rows with no head row - a block drafter's round, whose drafts are not
 //! the head's - when the verify is handed no head rope rows (`RdecVerifyFn`'s `hcos` empty)
 var g_rdec_verify_plain = false
@@ -3518,6 +3537,7 @@ def private gpu_home_reset_flags {
     g_rdec_hc_whole = false
     g_rdec_qsa_installed = false
     g_rdec_qsa_block_codecs = false
+    g_rdec_nvfp4_kv = false
     g_rdec_hot_installed = false
     g_moe_gpu_streams = false
     g_rdec_regions_installed = false

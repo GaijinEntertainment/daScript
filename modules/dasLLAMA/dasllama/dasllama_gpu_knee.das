@@ -53,6 +53,7 @@ def knee_way_index(nsk : int64) : int => nsk == 2l ? 0 : (nsk == 4l ? 1 : 2)
 //! and the weight copies a rung walks - past the card's last-level cache, so a rung reads its weights as a window does (the
 //! Metal race keeps its own `KNEE_RING_BYTES` and 32-row site in `dasllama_metal_kernels`)
 let KNEE_S_ROWS = 31l
+let KNEE_MMQ_ROWS = 128l   //! the CUDA MMQ split race's window: one token tile, the leaf's emptiest grid a width
 let KNEE_STEPS = 24
 let KNEE_ROUNDS = 7
 let KNEE_DISCRETE_RING_BYTES = 192l << 20l
@@ -342,13 +343,78 @@ def set_vk_alt_stamps(v : int64) {
 
 def vk_alt_stamps : int64 => g_vk_alt_stamps
 
+let private CUD_SPLIT_K_TGS_UNRACED = 64l   //! the knee an unraced box keeps
+
+//! The NVRTC the box's CUDA picks were raced under, as the driver reads its version (13040 is 13.4); 0 = none on record.
+var private g_cud_raced_nvrtc = 0l
+var private g_cud_live_nvrtc = 0l   //! the NVRTC this process compiles with; 0 until the CUDA home's device is up
+
+def set_cud_raced_nvrtc(v : int64) {
+    set_raced_knob(g_cud_raced_nvrtc, v, 0l, "set_cud_raced_nvrtc")
+}
+
+def cud_raced_nvrtc : int64 => g_cud_raced_nvrtc
+
+//! the CUDA home names the NVRTC it compiles with, once its device is up
+def set_cud_live_nvrtc(v : int64) {
+    g_cud_live_nvrtc = v
+}
+
+def cud_live_nvrtc : int64 => g_cud_live_nvrtc
+
+//! the box's CUDA picks are this compiler's: no NVRTC recorded, no device up yet, or the recorded NVRTC is the live one
+[arch(at="../ARCHITECTURE_GPU_CUDA_ATTN_WAVE.md#cuda-attn-wave")]
+def cud_picks_hold : bool => g_cud_raced_nvrtc == 0l || g_cud_live_nvrtc == 0l || g_cud_raced_nvrtc == g_cud_live_nvrtc
+
 //! The CUDA short window's split-K knee, the Vulkan knob's twin over the CUDA home's own stamps: a window the s column serves
 //! whose tile grid is at most half this many blocks splits its K; 0 leaves those windows whole. Raced by the mint
 //! (`cud_split_knee_race`); read at every pick. The default is the race's pick on the RTX PRO 4500 and the RTX 5060 Ti alike.
-var private g_cud_split_k_tgs = 64l
+var private g_cud_split_k_tgs = CUD_SPLIT_K_TGS_UNRACED
 
 def set_cud_split_k_tgs(v : int64) {
     set_raced_knob(g_cud_split_k_tgs, v, 0l, "set_cud_split_k_tgs")
 }
 
-def cud_split_k_tgs : int64 => g_cud_split_k_tgs
+def cud_split_k_tgs : int64 => cud_picks_hold() ? g_cud_split_k_tgs : CUD_SPLIT_K_TGS_UNRACED
+
+//! The CUDA decode attention's wave over a float mirror (f16, f32), in workgroups a row; 0 = unraced.
+var private g_cud_attn_wave = 0l
+
+def set_cud_attn_wave(v : int64) {
+    set_raced_knob(g_cud_attn_wave, v, 0l, "set_cud_attn_wave")
+}
+
+def cud_attn_wave : int64 => cud_picks_hold() ? g_cud_attn_wave : 0l
+
+//! ... and over a block-codec mirror (q8_0, tq4, nvfp4), whose stamps carry more work a workgroup
+var private g_cud_attn_wave_blk = 0l
+
+def set_cud_attn_wave_blk(v : int64) {
+    set_raced_knob(g_cud_attn_wave_blk, v, 0l, "set_cud_attn_wave_blk")
+}
+
+def cud_attn_wave_blk : int64 => cud_picks_hold() ? g_cud_attn_wave_blk : 0l
+
+let CUD_FA_MASKED_F16 = 1l       //! `cud_fa_masked_fp4`: the f16 stamp over the shadow won this card's race
+let CUD_FA_MASKED_PRODUCT = 2l   //! ... the e2m1 product stamp over the K mirror did
+
+//! The masked wide tile's form over an nvfp4 mirror on this card, a `CUD_FA_MASKED_*` value; 0 = unraced, the f16 stamp.
+var private g_cud_fa_masked_fp4 = 0l
+
+def set_cud_fa_masked_fp4(v : int64) {
+    set_raced_knob(g_cud_fa_masked_fp4, v, 0l, "set_cud_fa_masked_fp4")
+}
+
+def cud_fa_masked_fp4 : int64 => cud_picks_hold() ? g_cud_fa_masked_fp4 : 0l
+
+//! The Q8_0 MMQ leaf's split grid in blocks (`crd_mmq_split`); 0 = unraced, and every site walks its width whole.
+var private g_cud_mmq_split_tgs = 0l
+
+def set_cud_mmq_split_tgs(v : int64) {
+    set_raced_knob(g_cud_mmq_split_tgs, v, 0l, "set_cud_mmq_split_tgs")
+}
+
+def cud_mmq_split_tgs : int64 => cud_picks_hold() ? g_cud_mmq_split_tgs : 0l
+
+//! the key pieces a row of `row_wgs` workgroups takes under `wave`: the most whose workgroups stay inside it, `cap` at most
+def attn_wave_nsplit(wave, row_wgs, cap : int64) : int64 => clamp(wave / max(row_wgs, 1l), 1l, cap)

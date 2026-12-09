@@ -2635,7 +2635,13 @@ reading f16 (`kv_dtype_named`), and its ordinal across the tier's seam with a ba
 name (`kv_dtype_of`). `test_kv_codec_serving_rule` holds the serving rule itself on shells (`kv_codec_served` /
 `kv_codec_serving_why`): a 32-wide head without a bias serves tq4 as asked, a Q/K/V bias steps tq4 down to q8_0 naming
 the bias while q8_0 and f16 serve it, a 96-wide head steps tq4 down to q8_0 naming the rotation, a 48-wide head lands
-both block codecs at f16. `test_mtp_seat_owner` holds the
+q8_0 and tq4 at f16, as does a model with a QSA indexer; nvfp4 serves a 64-wide head where the armed home installed it
+(`install_rdec_nvfp4_kv`, put back as found) and steps down by name everywhere else - to q8_0 naming the home, or a 32-wide
+head's 64-element group, to f16 on a 48-wide head - and is the automatic ask's pick for a model trained under it
+(`Config.kv_trained_nvfp4`), the box's default for one that is not and where no home serves it.
+`test_kv_trained_nvfp4_name` holds the mark's name read (`kv_trained_nvfp4_name`): a name starting `Qwen4`, by a dash or a
+space, carries it; the architecture's name inside another model's name, an earlier generation's name and an empty one do
+not. `test_mtp_seat_owner` holds the
 speculative round's seat ownership on a Model shell under two fake decode overrides: with the
 owner refusing the model, and with seats registered under no owner, `mtp_spec_eval` and
 `mtp_spec_round` open the CPU round (its opening refuses the session's parked token, the witness)
@@ -3089,7 +3095,10 @@ every call served - two rows at two regions (the q8 two-column stamp launched, t
 `with_rows_leaf(false)`) and twelve at twelve regions (one command of twelve rows a step on the rows tensor leaf - a leaf
 stamp launched, the eight- and four-column stamps none - then with the knees at 0 a tile of eight columns and one of four,
 the q8 eight- and four-column stamps launched and no leaf stamp); the q8_0 K/V mirror's forced feed at one window and two
-(the codec rig's form, a 10% bar - both chains quantize each query, each its own); and the window chain's planes taken at the arm - on the window-fault form
+(the codec rig's form, a 10% bar - both chains quantize each query, each its own); on a card at the FP4 rung (compute
+capability 120, `fp4_rung_why`; a held skip naming the card elsewhere) the nvfp4 mirror's distance form at 40 tokens and two
+windows - the device's distance from the f16 chain no further than the CPU chain's on nvfp4 sessions by the distance form's
+bounds; and the window chain's planes taken at the arm - on the window-fault form
 (`device_form(regions = 1l, cuda_window_fault = true)`: `ModelForm.cuda_window_fault` pins the seat
 `set_cuda_window_fault_` around the form's load alone, put back whatever the load did, a panic in the load a failure) the
 driver arms without them (`cuda_window_planes_held` false) and a prompt window refuses by name; on the one-region form
@@ -3143,7 +3152,7 @@ greedy continuations logged (`log_gen_texts`). On the Vulkan home each 1B mint's
 coopmat mode sweep (`sweep_forms`: the default form, KHR and sdot4). `test_gpu_resident_smollm2`
 and `test_gpu_resident_tinyllama` are CPU-only blocks, on every box, of cells the topic files' fixture modules hold (their
 entries name the cells): SmolLM2-135M at 512 positions - on its q8 form the scheduler's cells, `batch_decode_codec_cells`,
-`batch_decode_row_refuses_cell`, `kv_q8_prefill_vs_decode_cell`, `kv_paged_q8_cell`, `fused_attn_chain_cell` where the
+`batch_decode_row_refuses_cell`, `kv_q8_prefill_vs_decode_cell`, `kv_nvfp4_prefill_vs_decode_cell`, `kv_paged_q8_cell`, `fused_attn_chain_cell` where the
 auto backend has a rows core, `chat_smollm2_render_seam` and, last, `scheduler_mrope_cell` (it stamps and restores the
 model's rope config); on its uncached form `chat_smollm2_cells`; on its portable-pinned form `fused_attn_chain_cell`, the
 deep-context witness cells and `kv_q8_decode_cell`; its fp32 and q8 forms' tied rows compared after the block
@@ -3213,8 +3222,9 @@ encoder does not tile past eight columns lands the 9- and 16-row tails 32 and 47
 beside them, `test_cuda_kernels.das` (`gpu-kernels` - no model; a CUDA device with NVRTC, else every cell but the leak gate skips;
 the per-format cells - the kq cm2 tiles, the kq and per-32 GEMVs, the token-table gathers, the Q8_K feeds -, the biased
 act twins, the deltanet family and the mx4 and nv4 FP4 leaves over the expert schedule also skip without dasVulkan, and the
-routing cell's bucket-schedule arms register a skip of their own there; the FP4 leaves also skip on a card below the FP4 rung,
-and the deltanet family's chunked form where its stamp does not compile, which the compile gate reds): a zeroed device
+routing cell's bucket-schedule arms register a skip of their own there; the FP4 leaves and the nvfp4 K/V cells - the
+store, the shadow, the decode attention's stamps and the window tiles' product stamps, whose texts are FP4-rung ones -
+also skip on a card below the FP4 rung (`FP4_RUNG_SM`: the card compiles no kernel for such a text), and the deltanet family's chunked form where its stamp does not compile, which the compile gate reds): a zeroed device
 allocation past any card's memory returning no plane and counting one failure (`test_cud_dev_zeroed_counts_a_failure`), the q8 GEMV and its rate, the MMQ int8 GEMM's leaves against their references - the Q8_0 one and
 the superblock ones without a min term (IQ4_XS and IQ4_NL through the codebook, Q4_0's nibbles less eight) per element
 against the block-scaled fold, the Q4_K one (its min terms f16-staged and folded sixteen blocks at a time over four
@@ -3297,7 +3307,17 @@ block codecs - the q8_0 store at token rows and window rows against the CPU cach
 rotation and the cache's bytes bit for bit, the q8_0 and tq4 shadows against the CPU dequant as halves bit for bit,
 the tq4 un-rotation bit for bit and under the head gate, the decode attention's q8_0 and tq4 stamps on both slabs
 against the CPU attention over the dequantized rows (the oracles and staged fixtures the Vulkan codec cells share
-through `_kv_codec_oracles.das`). The token rows' forms: `test_cud_gemv_n_cols` holds the N-column GEMV of Q8_0, Q4_K, Q5_K,
+through `_kv_codec_oracles.das`); the nvfp4 codec's cells - the store at token rows and window rows against the CPU cache's
+bytes (a sub-block past the scale range saturated at 0x7E, an all-zero one at the scale floor, no byte the rows store
+equal to the fill), the shadow as halves bit for bit (every value exact in a half), the decode attention's stamps within
+1e-4 of the CPU attention over the dequantized rows (the float-query ones on both slabs, the eight-piece split, the sink
+stamp and a head of 128; the product stamp in one piece and eight at heads of 64 and 256; `test_cud_nv4_da_attn`) and the
+pick-list stamps of an indexer layer, float-query and product, in one piece and eight over a row's listed cells in order
+(`test_cud_nv4_da_attn_qsa`: every whole block of four but one of three, then the unfinished one, past one 256-key chunk),
+each off the unquantized rows, the pick-list ones off the first keys in order, and off the other stamp's query - and the
+gather and masked tiles' e2m1 product stamps over three window rows' listed cells (`test_cud_fa_gather_fp4`,
+`test_cud_fa_masked_fp4`) against the CPU attention under the quantized query within the bar their f16 steps derive and
+against the f16 stamps over the shadows, every out word past the rows at its fill, off the query as it arrives. The token rows' forms: `test_cud_gemv_n_cols` holds the N-column GEMV of Q8_0, Q4_K, Q5_K,
 Q6_K, NVFP4 and IQ4_XS planes to the one-column GEMV a token row at a time at 2 to 11 token rows (the
 four-column stamps, the eight-column ones, a second column tile) over regions of 21, 7 and 1 weight rows - short row
 groups - at widths of 512, 2048 and 5120, within one FMA contraction a term (`gemv_fma_bar`: NVRTC compiles the two forms
@@ -5343,23 +5363,35 @@ and the `kq_tile_stamp` ladder's refusals on fixture arms (`test_kq_tile_stamp_r
 and an armed (member, tail) pair run their arm, a slot the skip words drop panics naming the slot, a pair they drop
 panics naming the tail and the member).
 `test_kv_codec.das` - stocked suite; the K/V codec's layout invariants and kernel units on synthetic Configs
-(model-free); `test_kv_stories_cells` - stories15M on one load, its weights quantized: the f16 cache's 24-step greedy
+(model-free; the nvfp4 codec's are `test_kv_codec_nvfp4.das`'s); `test_kv_stories_cells` - stories15M on one load, its weights quantized: the f16 cache's 24-step greedy
 decode emitting the f32 cache's ids (final logits within 1.0, fused and standard decode under f16 bit for bit), its
-16-token classic prefill bit-identical to per-token decode, and, on the context cut to 8 and put back after, the capacity
+16-token classic prefill bit-identical to per-token decode (`prefill_vs_decode_cell`), and, on the context cut to 8 and put back after, the capacity
 tripwire (a 16-token prefill and a decode step at position 8 each panic before any store, an 8-token eval at capacity
 runs); its model-free cell `test_kv_codec_side_stamp` holds the
 `kv_codec_side` macro (`dasllama/dasllama_kv_dtype`): each codec's arm sees its own cache-pointer
-type and, nested once per side, the sixteen K x V pairs each carry the same address. The SmolLM2 q8_0 cache cells and the
+type and, nested once per side, the twenty-five K x V pairs each carry the same address, the pairs counted. The SmolLM2 q8_0 cache cells and the
 step-down cells are `_kv_codec_cpu_cells.das`'s, on their models' blocks.
 `_kv_codec_cpu_cells.das` - the K/V codec's CPU cells on a loaded model: `prefill_vs_decode_cell` (a codec's classic
-prefill against per-token decode, the shared body), `kv_q8_decode_cell` (SmolLM2-135M loaded under
+prefill against per-token decode, the shared body: both sides' argmax pieces and their largest difference logged, and the
+decode with its last token moved across the vocabulary landing off the prefill's logits and cache rows, the control), `kv_q8_decode_cell` (SmolLM2-135M loaded under
 the portable pin, the context cut to 128: teacher-forced logits over q8_0 and q8_0-K/f16-V caches within 4.0 of the f16
 cache's, and fused and standard decode under q8_0 bit for bit) on SmolLM2's portable-pinned CPU form; `kv_q8_prefill_vs_decode_cell` (the context cut to 64: a 16-token classic prefill over a q8_0
-cache leaving the logits and both cache planes bit-identical to decoding the same tokens one at a time) on SmolLM2's q8 CPU
-form (both `test_gpu_resident_smollm2`, `test_gpu_resident_llama.das`); `kv_codec_step_down_cell` - a tq4 ask on
+cache leaving the logits and both cache planes bit-identical to decoding the same tokens one at a time) and
+`kv_nvfp4_prefill_vs_decode_cell` (the same over an nvfp4 cache, the CPU chains on the codec's reference bodies) on SmolLM2's
+q8 CPU form (both `test_gpu_resident_smollm2`, `test_gpu_resident_llama.das`); `kv_codec_step_down_cell` - a tq4 ask on
 Qwen2.5-0.5B (a Q/K/V-biased attention) serving at q8_0 in a session, a pool and a chat, q8_0 asked staying q8_0 - on
 the uncached CPU form of `test_gpu_resident_qwen2`, and its control `kv_codec_keeps_tq4_cell` - bias-free Qwen3-0.6B
 keeping tq4 - on the uncached CPU form of `test_gpu_resident_qwen3`.
+`test_kv_codec_nvfp4.das` - model-free, never skips: the nvfp4 K/V codec's CPU units - `f32_to_ue4m3` and `f32_to_e2m1`
+against search references at every code, midpoint and a hair to each side, with their saturation and the negative zero;
+`quantize_nvfp4kv_row` writing the reference's bytes over four sub-blocks at different magnitudes, every element read back
+within one scale of its source and as the layout's value (a source element's sign flipped and a poisoned code byte the
+controls), each sub-block's largest on code 7, re-quantizing its dequant byte-identical; the edges (an all-zero sub-block
+at scale byte 1, one past the range at 0x7E, a poisoned group reading NaN); `dot_nvfp4kv` within 1e-4 relative of the
+layout's value sum, `axpy_nvfp4kv` within 1e-5 an element, `kv_load` each element at a byte offset (the row with a scale
+byte poisoned landing outside each, the controls); `kv_store_row` and `kv_load_row` landing a head slot at its group
+offset with every other byte at its fill (a code byte poisoned reading other values, the control); and the codec's sizes,
+ordinal and spelling.
 `test_kv_paged.das` - stocked suite; the paged K/V pool on synthetic Configs (model-free: the E-series shared-KV pool's
 blobs and row bytes, the LIFO free list growing 4, 8, 16, `kv_ensure`'s block table, paged `kv_runs` and `kv_phys_row`, the
 pool's bytes against the flat slabs, a `kv_store_row` through the paged base), then paged against flat bit for bit:

@@ -27,7 +27,7 @@ require _segment_cells   // dense_segments_cells, SEG_WINDOW: the segment forms'
 require _chat_cells   // the SmolLM2, tinyllama and Llama-3.2-1B chat cells on their CPU forms
 require _scheduler_cells   // the SmolLM2 scheduler cells
 require _batch_decode_cells   // the SmolLM2 batched-decode codec cells and the per-row refusal
-require _kv_codec_cpu_cells   // kv_q8_prefill_vs_decode_cell, kv_q8_decode_cell
+require _kv_codec_cpu_cells   // kv_q8_prefill_vs_decode_cell, kv_nvfp4_prefill_vs_decode_cell, kv_q8_decode_cell
 require _kquant_cells   // the fused qkv slices and LongRoPE factors cells: Phi-3.5-mini Q4_K_M's K-quant-native portable form
 require _kv_paged_cells   // kv_paged_q8_cell
 require _fused_decode_cells   // fused_attn_chain_cell, the deep-context witness cells
@@ -66,7 +66,7 @@ require ?vulkan dasllama/dasllama_vulkan_common   // nolint:STYLE030,LINT019 - C
 //   (`greedy_chain_rows`) on the Q8_0 file, on both homes; the Q5_1 mint's q51 tag on every dense plane on the Vulkan home.
 // - Llama-3.2-1B Q8_0: on the Vulkan home the batched bench row at two regions; on the CUDA home the N-row command's
 //   batched rows at two regions and at twelve (on the rows tensor leaf and with its knee off), the q8_0 K/V mirror's forced
-//   feeds at one window and two, and the window
+//   feeds at one window and two, on a card at the FP4 rung the nvfp4 mirror's distance form, and the window
 //   chain's planes taken at the arm (a load under the window-fault seat refusing a prompt window by name, then the
 //   one-region form, the seat lifted, holding the planes before any prompt). The kernel
 //   skip (`kernel_skip_rows`) runs on both homes on the default form, after its feeds. On the CUDA home two lifecycle cells
@@ -119,7 +119,8 @@ require ?vulkan dasllama/dasllama_vulkan_common   // nolint:STYLE030,LINT019 - C
 // skipped cell where the box compiles no Metal-4 tensor twin.
 // Every test skips off the JIT, without DASLLAMA_GPU=1 on a device the driver serves, without its file under models_dir(),
 // or where a form's plan does not fit the card; a codec form is a held skip where DASLLAMA_VK_KV32=1 arms an f32 mirror,
-// a two-window feed where the prompt window is not PF_WINDOW_ROWS rows. Under DASLLAMA_CUDA=1 the Vulkan home's cells -
+// a two-window feed where the prompt window is not PF_WINDOW_ROWS rows; the nvfp4 mirror's distance form a held skip on a
+// card below the FP4 rung (`fp4_rung_why`). Under DASLLAMA_CUDA=1 the Vulkan home's cells -
 // the arm and spin witnesses, the q51 tags, the bench row, the 8B, the IQ4_XS codec cells - give way, each named in a
 // skipped cell, and without it the CUDA home's cells do the same. The segmented window's capture cell skips under
 // DASLLAMA_GPU_DN_SNAPS=1: a region then keeps one checkpoint row, and the cell plants two.
@@ -183,19 +184,47 @@ def private llama_feed_rows(var c : DenseFeeds; m : Model; form : ModelForm) {
     }
 }
 
-//! the codec cells of a carrier: the q8_0 mirror's forced feeds (a prompt each of `prompts`) and the tq4 mirror's distance form
-//! at 40 tokens - the device form's rows, the CPU form's on the codec, and for the distance form at f16; each `_ran` says its
-//! device form collected, `h` the codecs the environment keeps off
+//! a 4-bit mirror's distance form at 40 tokens: the device form's rows, the CPU form's on the codec and at f16; `ran` says the
+//! device form collected
+struct CodecDistance {
+    dev : array<array<float>>
+    ran : bool
+    cpu : FeedRows
+    f16 : FeedRows
+}
+
+//! the codec cells of a carrier: the q8_0 mirror's forced feeds (a prompt each of `prompts`) - the device form's rows and the
+//! CPU form's on the codec, `q8_ran` saying the device form collected - and the tq4 and the nvfp4 mirror's distance forms;
+//! `h` the codecs the environment or the card keeps off
 struct LlamaCodec {
     prompts : array<int64>
     q8 : array<FeedRows>
     q8_ran : bool
     q8_cpu : array<FeedRows>
-    tq4 : array<array<float>>
-    tq4_ran : bool
-    tq4_cpu : FeedRows
-    tq4_f16 : FeedRows
+    tq4 : CodecDistance
+    nv4 : CodecDistance
     h : Held
+}
+
+//! the distance form's CPU half on the CPU form answering codec `form.kv`: the chain on the codec, and at f16
+def private distance_cpu_rows(var d : CodecDistance; m : Model; form : ModelForm) {
+    d.cpu <- resident_feed_rows(m, form, 40l, CODEC_FED_STEPS)
+    var f16 = form
+    f16.kv = KVDtype.f16
+    d.f16 <- resident_feed_rows(m, f16, 40l, CODEC_FED_STEPS)
+}
+
+//! the distance form's compare as its own cell `title`, `kv` naming the codec in its rows
+def private distance_within(t : T?; title : string; kv : KVDtype; d : CodecDistance) {
+    unsafe {
+        t |> run(title) @capture(& d)(t : T ?) {
+            return if (!twin_collected(t, 0, empty(d.cpu.rows) ? 0 : 1, "{kv}, 40 tokens: "))
+            codec_distances_within(t, "{kv}, 40 tokens", d.dev, d.cpu.rows, d.f16.rows, 0, CODEC_DIST_REL,
+                    CODEC_PAIR_REL) $(id) {
+                return feed_piece(d.cpu, d.f16, id)
+            }
+        }
+    }
 }
 
 //! one form's share of the codec cells: the device rows on the forms asking a codec, the CPU form's rows on the codec it answers
@@ -207,37 +236,37 @@ def private llama_codec_rows(t : T?; var c : LlamaCodec; m : Model; form : Model
         }
         c.q8_ran = true
     } elif (form.on_gpu && form.kv_asked && form.kv == KVDtype.tq4) {
-        c.tq4 <- codec_device_rows(t, m, 40l, KVDtype.tq4)
-        c.tq4_ran = true
+        c.tq4.dev <- codec_device_rows(t, m, 40l, KVDtype.tq4)
+        c.tq4.ran = true
+    } elif (form.on_gpu && form.kv_asked && form.kv == KVDtype.nvfp4) {
+        c.nv4.dev <- codec_device_rows(t, m, 40l, KVDtype.nvfp4)
+        c.nv4.ran = true
     } elif (!form.on_gpu && form.kv == KVDtype.q8_0 && c.q8_ran) {
         c.q8_cpu |> reserve(length(c.prompts))
         for (n in c.prompts) {
             c.q8_cpu |> emplace <| resident_feed_rows(m, form, n, CODEC_FED_STEPS)
         }
-    } elif (!form.on_gpu && form.kv == KVDtype.tq4 && c.tq4_ran) {
-        c.tq4_cpu <- resident_feed_rows(m, form, 40l, CODEC_FED_STEPS)
-        var f16 = form
-        f16.kv = KVDtype.f16
-        c.tq4_f16 <- resident_feed_rows(m, f16, 40l, CODEC_FED_STEPS)
+    } elif (!form.on_gpu && form.kv == KVDtype.tq4 && c.tq4.ran) {
+        distance_cpu_rows(c.tq4, m, form)
+    } elif (!form.on_gpu && form.kv == KVDtype.nvfp4 && c.nv4.ran) {
+        let was_installed = rdec_nvfp4_kv()   // no CPU session serves nvfp4 by the rule
+        install_rdec_nvfp4_kv(true)
+        distance_cpu_rows(c.nv4, m, form)
+        install_rdec_nvfp4_kv(was_installed)
     }
 }
 
 //! the codec cells' compares after the block: each q8_0 feed against the CPU chain on q8_0 sessions, then the tq4 distance form
-//! as its own cell `tq4_title`
+//! as its own cell `tq4_title` and the nvfp4 one as its own
 def private llama_codec_within(t : T?; file, tq4_title : string; c : LlamaCodec) {
     held_within(t, c.h, "{file}: ", false)
     with_dasllama_jobque_() {
         feeds_within(t, "{file} q8_0 mirror, ", c.q8, c.q8_cpu, CODEC_Q8KV_BAR_REL)
-        if (c.tq4_ran) {
-            unsafe {
-                t |> run(tq4_title) @capture(& c)(t : T ?) {
-                    return if (!twin_collected(t, 0, empty(c.tq4_cpu.rows) ? 0 : 1, "tq4, 40 tokens: "))
-                    codec_distances_within(t, "tq4, 40 tokens", c.tq4, c.tq4_cpu.rows, c.tq4_f16.rows, 0, CODEC_DIST_REL,
-                            CODEC_PAIR_REL) $(id) {
-                        return feed_piece(c.tq4_cpu, c.tq4_f16, id)
-                    }
-                }
-            }
+        if (c.tq4.ran) {
+            distance_within(t, tq4_title, KVDtype.tq4, c.tq4)
+        }
+        if (c.nv4.ran) {
+            distance_within(t, "{file}: the nvfp4 K/V mirror - resident prefill + decode against the CPU chain's nvfp4 and f16 rows", KVDtype.nvfp4, c.nv4)
         }
     }
 }
@@ -664,7 +693,7 @@ def private llama_1b_mlx8_block(t : T?; twin : MlxPairSide) {
 
 //! the Q8_0 file's forms: the default (the feeds), one region (the greedy chain, the peel), two regions (the bench row on the
 //! Vulkan home, the N-row command's two rows on the CUDA home), the segment form; on the CUDA home the window-fault form at one region ahead of
-//! the one-region form, twelve regions (the N-row command's twelve rows) and the q8_0 mirror
+//! the one-region form, twelve regions (the N-row command's twelve rows), the q8_0 mirror and on a Blackwell card the nvfp4 one
 //! (a codec the environment keeps off held as a skip); on every box the q8 uncached CPU form whose chat cells stand alone
 def private llama_1b_forms(t : T?; var r : Llama1bRows) : array<ModelForm> {
     if (!r.feeds.cuda) {
@@ -677,7 +706,15 @@ def private llama_1b_forms(t : T?; var r : Llama1bRows) : array<ModelForm> {
         device_form(regions = 2l, ctx = BATCH_RIG_CTX), segment_form()]
     forms |> push(device_form(regions = 12l, ctx = BATCH_RIG_CTX))
     r.codec.prompts <- [40l, TWO_WINDOWS]
-    codec_forms(forms, r.codec.h, [KVDtype.q8_0], device_form()) $(kv) => "{FILE_1B}: the {kv} mirror's feeds on the CUDA driver"
+    var kvs <- [KVDtype.q8_0]
+    let nv4_why = fp4_rung_why()
+    if (empty(nv4_why)) {
+        kvs |> push(KVDtype.nvfp4)
+    } else {
+        r.codec.h |> held_skip("{FILE_1B}: the nvfp4 mirror's distance form on the CUDA driver: {nv4_why}")
+    }
+    codec_forms(forms, r.codec.h, kvs, device_form()) $(kv) => "{FILE_1B}: the {kv} mirror's cells on the CUDA driver"
+    delete kvs
     forms |> push(cpu_cells_form(uncached = true))
     forms |> push(metal_form(ctx = LLAMA_1B_METAL_CTX))
     llama_1b_metal_forms(t, forms)
@@ -738,7 +775,7 @@ def private llama_1b_rows(t : T?; var r : Llama1bRows; var m : Model; form : Mod
     }
 }
 
-[test(description = "On Llama-3.2-1B Q8_0 the resident chain holds the CPU chain's logits within 6 percent of the max over one and two windows plus eight steps, on the Vulkan home with the GPU spin window in force while armed, on the CUDA driver with every position served and the captured graph replayed, and a step with the far count pinned to the first key attending on the decode tile form at head 64 within the split bar of the row form; at one region a short tail of 1, 2, 5 and 8 rows peels within the split bar of the row-at-a-time tail, one row more or the lever off taking the window chain, and the greedy chain's steps reproduce the plain steps bit for bit; on the Vulkan home bench_tg_batched_rep refuses by name past the homed streams and serves a row it homes; on the CUDA home two and twelve sessions batched through the N-row command land every row within the split bar of each alone, on the rows tensor leaf and with its knee off, a q8_0 K/V mirror holds the CPU chain on q8_0 sessions within 10 percent over one and two windows, and under the window-fault seat the driver arms without its window chain's planes and a prompt window refuses by name while the next load, the seat lifted, holds the planes before any prompt and serves the window and its steps; on the segment form two sessions' tails as one segmented window, within and across windows, hold the split bar of their solo windows, ownership binds owners first and the decline arms fall back unsegmented; on the default form the home's kernel-skip setter (`set_vulkan_kernel_skip`, under the CUDA ask `set_cuda_kernel_skip`) drops the recorded step: under a skip naming the decode attention the next step dispatches none of it and the q8 GEMV anew, and cleared the attention dispatches again, the unskipped step counting both alike, and a 512-token prefill with the last layer's FFN sliced yields the whole window's logits bit for bit, split-k pinned off for both arms; on the q8 uncached CPU form, on every box, the Llama-3 header prefill and the template's dated system header with and without a tool render, and the Llama-3.2-1B MLX 8-bit snapshot loads NEOX-roped with the file's config and mlx8 planes everywhere, its teacher-forced logits within 8 percent of the file's range and within 0.4 of the snapshot runtime's top-1 logits; on the parity row's CPU form, on every box, the file's frozen greedy ids token for token; on the Metal home's blob twin, one load on a das_metal build: on Llama-3.2-1B Q8 with no whole-model driver homing a stream, the batched bench row serves four host-cached streams at a rate, every timed step a Metal batched-driver device step, none on the CPU stack; on Llama-3.2-1B Q8, the Metal batched step gathers every row of three sessions off its token id on the device, its logits bit for bit those with the gather off, where the host embeds every row; on Llama-3.2-1B Q8, four greedy streams emit the same tokens with batched steps pre-encoded under the step before (16 or more taken) as encoded at call, and retiring a parked step leaks no Metal object; on Llama-3.2-1B Q8, two streams stepped through the Metal batched driver emit the same tokens with the pre-encode rail on and with the pipelined landing on as with each step built at its call, across a move of both sessions (the step encoded ahead commits through the sessions' new addresses) and the release of one (which leaves no landing naming a session, and lands the step in flight); on Llama-3.2-1B Q8, two sampled streams through two-row ticks the batched driver declines step one row at a time, landing every selection, and emit what each samples right after its own forward; on Llama-3.2-1B Q8, two schedulers stating their contexts (one stream at 2048 rows, two at 512) hold, in either order, every stated stream at the widest context, the long stream's prompt passing the short context with no mirror slice rebuilt, and each scheduler's delete withdraws its room; on the Metal home, a das_metal build, on blob twins of the f16 and f32 weight scales the support matrix's weights x KV-dtype cells engage the Metal prefill, decode and batch paths, a planar model declines the Metal prefill by name and the MetalMode knob behaves, the coverage census's zoo rows dispatch their stamps, the batched and resident decode legs emit the portable CPU controls' tokens and their one-step gates hold, and on the f16 twin the forced tensor crowns serve a tmm2d twin whose generate matches the CPU truth token for token and the prefill parity cells hold the CPU controls; on the served image the same-slab verify rows hold the dff and vff control carrier within 0.5: then the Llama-3.2-1B MLX 8-bit snapshot's own block: on the Metal home its window and 16 greedy steps ride the affine GEMV and embed stamps and emit the CPU rails' ids, two to twelve per-32 streams batch token for token the single-row step's, and its prefill window, uncrowned and with the kq_mulmm twins crowned, lands within 4.0 of the CPU rails' while the one-token-short control lands outside; each form loads once")]
+[test(description = "On Llama-3.2-1B Q8_0 the resident chain holds the CPU chain's logits within 6 percent of the max over one and two windows plus eight steps, on the Vulkan home with the GPU spin window in force while armed, on the CUDA driver with every position served and the captured graph replayed, and a step with the far count pinned to the first key attending on the decode tile form at head 64 within the split bar of the row form; at one region a short tail of 1, 2, 5 and 8 rows peels within the split bar of the row-at-a-time tail, one row more or the lever off taking the window chain, and the greedy chain's steps reproduce the plain steps bit for bit; on the Vulkan home bench_tg_batched_rep refuses by name past the homed streams and serves a row it homes; on the CUDA home two and twelve sessions batched through the N-row command land every row within the split bar of each alone, on the rows tensor leaf and with its knee off, a q8_0 K/V mirror holds the CPU chain on q8_0 sessions within 10 percent over one and two windows, an nvfp4 mirror on a Blackwell card sits no further from the f16 chain than the CPU chain on nvfp4 sessions by the distance form's bounds, and under the window-fault seat the driver arms without its window chain's planes and a prompt window refuses by name while the next load, the seat lifted, holds the planes before any prompt and serves the window and its steps; on the segment form two sessions' tails as one segmented window, within and across windows, hold the split bar of their solo windows, ownership binds owners first and the decline arms fall back unsegmented; on the default form the home's kernel-skip setter (`set_vulkan_kernel_skip`, under the CUDA ask `set_cuda_kernel_skip`) drops the recorded step: under a skip naming the decode attention the next step dispatches none of it and the q8 GEMV anew, and cleared the attention dispatches again, the unskipped step counting both alike, and a 512-token prefill with the last layer's FFN sliced yields the whole window's logits bit for bit, split-k pinned off for both arms; on the q8 uncached CPU form, on every box, the Llama-3 header prefill and the template's dated system header with and without a tool render, and the Llama-3.2-1B MLX 8-bit snapshot loads NEOX-roped with the file's config and mlx8 planes everywhere, its teacher-forced logits within 8 percent of the file's range and within 0.4 of the snapshot runtime's top-1 logits; on the parity row's CPU form, on every box, the file's frozen greedy ids token for token; on the Metal home's blob twin, one load on a das_metal build: on Llama-3.2-1B Q8 with no whole-model driver homing a stream, the batched bench row serves four host-cached streams at a rate, every timed step a Metal batched-driver device step, none on the CPU stack; on Llama-3.2-1B Q8, the Metal batched step gathers every row of three sessions off its token id on the device, its logits bit for bit those with the gather off, where the host embeds every row; on Llama-3.2-1B Q8, four greedy streams emit the same tokens with batched steps pre-encoded under the step before (16 or more taken) as encoded at call, and retiring a parked step leaks no Metal object; on Llama-3.2-1B Q8, two streams stepped through the Metal batched driver emit the same tokens with the pre-encode rail on and with the pipelined landing on as with each step built at its call, across a move of both sessions (the step encoded ahead commits through the sessions' new addresses) and the release of one (which leaves no landing naming a session, and lands the step in flight); on Llama-3.2-1B Q8, two sampled streams through two-row ticks the batched driver declines step one row at a time, landing every selection, and emit what each samples right after its own forward; on Llama-3.2-1B Q8, two schedulers stating their contexts (one stream at 2048 rows, two at 512) hold, in either order, every stated stream at the widest context, the long stream's prompt passing the short context with no mirror slice rebuilt, and each scheduler's delete withdraws its room; on the Metal home, a das_metal build, on blob twins of the f16 and f32 weight scales the support matrix's weights x KV-dtype cells engage the Metal prefill, decode and batch paths, a planar model declines the Metal prefill by name and the MetalMode knob behaves, the coverage census's zoo rows dispatch their stamps, the batched and resident decode legs emit the portable CPU controls' tokens and their one-step gates hold, and on the f16 twin the forced tensor crowns serve a tmm2d twin whose generate matches the CPU truth token for token and the prefill parity cells hold the CPU controls; on the served image the same-slab verify rows hold the dff and vff control carrier within 0.5: then the Llama-3.2-1B MLX 8-bit snapshot's own block: on the Metal home its window and 16 greedy steps ride the affine GEMV and embed stamps and emit the CPU rails' ids, two to twelve per-32 streams batch token for token the single-row step's, and its prefill window, uncrowned and with the kq_mulmm twins crowned, lands within 4.0 of the CPU rails' while the one-token-short control lands outside; each form loads once")]
 def test_gpu_resident_llama_1b(t : T?) {
     return if (!family_on(t, "llama"))
     var r : Llama1bRows
@@ -747,7 +784,7 @@ def test_gpu_resident_llama_1b(t : T?) {
     if (r.feeds.cuda) {
         skip_cell(t, "{FILE_1B}: bench_tg_batched_rep's refusal and served rep: {vulkan_home_why("the batched bench row is the Vulkan home's cell")}")
     } else {
-        skip_cell(t, "{FILE_1B}: the N-row command's batched rows and the q8_0 mirror's feeds: {cuda_home_why()}")
+        skip_cell(t, "{FILE_1B}: the N-row command's batched rows, the q8_0 mirror's feeds and the nvfp4 mirror's distance form: {cuda_home_why()}")
     }
     tensor_carrier_held(t, FILE_1B)
     let ran = with_cpu_and_gpu_model(t, "llm", "Llama-3.2-1B-Instruct-Q8_0.gguf", REGIONS_RIG_CTX, forms, parity = true) $(var m, form) {
@@ -1452,6 +1489,7 @@ def private smollm2_rows(t : T?; var r : SmolRows; var m : Model; form : ModelFo
     batch_decode_codec_cells(t, m)
     batch_decode_row_refuses_cell(t, m)
     kv_q8_prefill_vs_decode_cell(t, m)
+    kv_nvfp4_prefill_vs_decode_cell(t, m)
     kv_paged_q8_cell(t, m)
     if (kernel_backend_has_rows()) {
         fused_attn_chain_cell(t, m, "fused attention chain bit-exact on SmolLM2-135M, the auto backend's rows core (needs the gguf)")
@@ -1460,7 +1498,7 @@ def private smollm2_rows(t : T?; var r : SmolRows; var m : Model; form : ModelFo
     scheduler_mrope_cell(t, m)
 }
 
-[test(description = "SmolLM2-135M on its CPU forms, on every box: on the q8 form the scheduler's cells capped at 128 positions (generate parity, stop ids and strings, the reasoning budget, chunking and the tick order, admission, eval_segments, batching, the prefix cache, paged sampling, media splices and spans, the session-kind switch and submit's refusals), eviction mid-run and the context-length finish, the q8_0 and tq4 batched-decode codec cells and the bench row's per-row refusal, a q8_0 cache's classic prefill bit-identical to per-token decode, paged q8_0 sessions bit-identical to flat ones, fused decode bit-exact on the auto backend's rows core, the render seam, and the media_grid mrope walk; on the portable-pinned form fused decode bit-exact on the portable pin, past 256 positions the flash-sliced attention passing its in-chain witness within 1e-4 at every sliced layer under f32 and q8_0 K/V with teacher-forced logits within 4 of the per-op path, and teacher-forced logits over q8_0 and q8_0-K/f16-V caches within 4.0 of the f16 cache's with fused and standard decode under q8_0 bit for bit; on the q8 uncached form the consumed pending text cleared and the spans a marker-less template refuses; the tied q8 load's embedding rows bit-identical to the fp32 form's table; each form loads once")]
+[test(description = "SmolLM2-135M on its CPU forms, on every box: on the q8 form the scheduler's cells capped at 128 positions (generate parity, stop ids and strings, the reasoning budget, chunking and the tick order, admission, eval_segments, batching, the prefix cache, paged sampling, media splices and spans, the session-kind switch and submit's refusals), eviction mid-run and the context-length finish, the q8_0 and tq4 batched-decode codec cells and the bench row's per-row refusal, a q8_0 and an nvfp4 cache's classic prefill bit-identical to per-token decode, paged q8_0 sessions bit-identical to flat ones, fused decode bit-exact on the auto backend's rows core, the render seam, and the media_grid mrope walk; on the portable-pinned form fused decode bit-exact on the portable pin, past 256 positions the flash-sliced attention passing its in-chain witness within 1e-4 at every sliced layer under f32 and q8_0 K/V with teacher-forced logits within 4 of the per-op path, and teacher-forced logits over q8_0 and q8_0-K/f16-V caches within 4.0 of the f16 cache's with fused and standard decode under q8_0 bit for bit; on the q8 uncached form the consumed pending text cleared and the spans a marker-less template refuses; the tied q8 load's embedding rows bit-identical to the fp32 form's table; each form loads once")]
 def test_gpu_resident_smollm2(t : T?) {
     return if (!family_on(t, "llama"))
     var r : SmolRows

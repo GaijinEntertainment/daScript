@@ -92,7 +92,7 @@ drop one from it.
 ### A mint of the GPU knees alone {#gpu-knees-mint}
 
 The runtime section's raced GPU knobs - every home's knees: the Metal split-K, dev-W and attention threadgroup counts,
-the Vulkan short window's knee and alternate stamps, the CUDA knee - race on synthetic planes in a minute or two, where
+the Vulkan short window's knee and alternate stamps, the CUDA knee, attention waves, masked tile form and MMQ split - race on synthetic planes in a minute or two, where
 a full mint races every CPU kernel family for twenty. So the knees are a `--tune-only` family of their own, `gpu_knees`
 (`DAS_TUNE_ONLY=gpu_knees` on `dasllama_tuner`; `GPU_KNEES_FAMILY` in `harness/tune_kernels.das`): the kernel half runs
 `dasllama_knee_races` - the four races, and the runtime keys of the ones that ran - and merges those keys into the

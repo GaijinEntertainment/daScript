@@ -117,7 +117,9 @@ def private cud_classes_ok(fmt : KqFmt; dt : KVDtype) : bool {
         attn = ensure_da_attn_f16_cls() && ensure_da_attn_f16_g2_cls()
     } elif (dt == KVDtype.tq4) {
         attn = ensure_da_attn_tq4_cls() && ensure_da_attn_tq4_g2_cls()
-    } elif (kv_block_codec(dt)) {
+    } elif (dt == KVDtype.nvfp4) {
+        attn = ensure_da_attn_nv4_cls() && ensure_da_attn_nv4_g2_cls()
+    } elif (dt == KVDtype.q8_0) {
         attn = ensure_da_attn_q8_cls() && ensure_da_attn_q8_g2_cls()
     } else {
         attn = ensure_da_attn_cls() && ensure_da_attn_g2_cls()
@@ -273,7 +275,13 @@ def private attn_site(g : GemmaDrafterCud; dr : GemmaDrafter; var s : void?; l, 
         } else {
             enc_da_attn_tq4_cls(s, abufs, pca, rowwg)
         }
-    } elif (kv_block_codec(dt)) {
+    } elif (dt == KVDtype.nvfp4) {
+        if (g2) {
+            enc_da_attn_nv4_g2_cls(s, abufs, pca, rowwg)
+        } else {
+            enc_da_attn_nv4_cls(s, abufs, pca, rowwg)
+        }
+    } elif (dt == KVDtype.q8_0) {
         if (g2) {
             enc_da_attn_q8_g2_cls(s, abufs, pca, rowwg)
         } else {

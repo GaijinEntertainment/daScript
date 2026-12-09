@@ -161,13 +161,13 @@ is off the tile's 16-byte words, keep the KHR arm or the cm2 tile. The cells are
 
 ### The K/V mirror's block codecs: q8_0 and tq4 {#vk-kv-block-codecs}
 
-**The mirror holds the CPU cache's own bytes, in one of four codecs.** A session is served only on
+**The mirror holds the CPU cache's own bytes, in one of five codecs.** A session is served only on
 the armed mirror's codec, and a pass to the CPU rails copies its rows down byte for byte, so a
 device row is the cache's row: f16 or f32 elements, q8_0's 34-byte blocks of 32 elements (an f16
 scale, 32 int8 quants) or tq4's 18-byte blocks (an f16 scale, 32 four-bit quants;
-`dasllama_kv_codec.das` is the truth for both). `resident_mirror_dtype` reads the codec asked -
+`dasllama_kv_codec.das` is the truth for both; nvfp4 is `ARCHITECTURE_GPU_SHARED_KV_NVFP4.md`). `resident_mirror_dtype` reads the codec asked -
 `set_gpu_kv_dtype` (`reset_gpu_kv_dtype` lifts it), the server's `--kv-dtype`, `DASLLAMA_GPU_KV`,
-f16 with none - and `resident_mirror_dtype_of` arms the codec the model serves (`kv_codec_served`):
+the box's default with none - and `resident_mirror_dtype_of` arms the codec the model serves (`kv_codec_served`):
 tq4 steps down to q8_0 on a head that is not a power of two - the NextN head's among them - or on
 an attention with a Q/K/V bias, whose K bias outliers would set every 4-bit block's scale; either
 block codec steps down to f16 on a head or a K/V row that is not whole 32-element blocks

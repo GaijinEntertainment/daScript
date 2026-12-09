@@ -71,3 +71,104 @@
     `HcScatNormT`. Done = each pair folded onto one body, or ruled per home in its section with the reading.
 16. **`mma_k16_acc` has no oracle case.** `tests/cuda/test_cuda_oracle.das` holds no case for the two m16n8k16
     products of one k half. Done = a case with its own computed reference, run on a CUDA box.
+17. **The nvfp4 store encodes in arithmetic on a card that has the converts.** `KvNv4StoreT` writes its scale byte
+    and nibbles through `f32_to_ue4m3` and `f32_to_e2m1`, the bodies dasCUDA's oracle holds equal to the card's
+    `cvt.rn.satfinite` converts (`cvt_ue4m3`, `cvt_e2m1x2`). Done = the store raced with the converts in its CUDA
+    leaves, the store cell still holding the device's bytes to the CPU cache's.
+18. **A trained model's indexer windows read an nvfp4 mirror themselves, and no other window tile does.** The
+    gathering window scores K through the product and decodes V in the tile, with no shadow pass; the masked wide
+    tile under the gather's knee scores K through the product where the card's race picked it and reads V off the
+    shadow (`ARCHITECTURE_GPU_SHARED_KV_NVFP4.md#kv-nvfp4-kernels`), behind a shadow pass that still decodes the K rows no
+    tile of that window reads. The gather tile's form is not raced, and on an RTX PRO 6000 Blackwell (188 SMs) its
+    product stamp reads 6% ahead of the f16 stamp under NVRTC 12.8 where it reads 2.3 times ahead under 13
+    (`PERF_LEDGER.md`, the 2026-12-08 pod entry on the 35B NVFP4). The flash stamps of a dense model, the chunked tiles
+    and an untrained model's masked and gathering windows multiply f16 fragments off the shadow, where the gather's V
+    decode alone would serve an untrained model's V side. The wide tile's block index is a divide by the ratio a key,
+    2-3% of the tile in the lab on an RTX 5060 Ti (`PERF_LEDGER.md`, the 2026-12-08 zen2 entry on the nvfp4 K/V
+    mirror). Done = the shadow pass decoding only the side a window's tile reads, the flash and chunked
+    tiles raced reading the mirror, an untrained gather raced with V decoded in the tile, and the block index raced
+    with one divide a lane.
+19. **The product stamps are the four-head slab's alone, and V is a decoded pair.** A two-head slab and a sink row of a
+    trained model take the float stamps (`crd_nv4_product`), and every stamp accumulates V through `nv4_pair`.
+    Done = a product stamp for each of those rows where a trained model has them,
+    and V summed through a tensor product over quants decoded in the lane, raced against the pair.
+20. **The decode attention's wave is raced at one head shape and for the row walk alone.** `cud_attn_wave_race`
+    times 32 heads over 8 of 64 at 4,096 keys, a figure a mirror class; the f16 far row's decode tile form
+    (`crd_tile_stamps`) keeps the rule over the SM count. The block-codec pick, raced on the q8_0 row stamp alone, also
+    sets the pieces of the tq4 stamps and of nvfp4's two-head-slab and sink stamps (`crd_attn_nsplit`), and no served
+    rows measure them under it: `PERF_LEDGER.md` (the 2026-12-08 zen2 entry on the nvfp4 K/V mirror) serves q8_0 and
+    nvfp4's four-head slab alone. Done = the race at the armed model's head shape or a reading that one shape's pick
+    holds across them, the tile form's piece count raced with it, an arm or a served row for each stamp class the pick
+    drives, and a second card's picks on record (`ARCHITECTURE_GPU_CUDA_ATTN_WAVE.md#cuda-attn-wave`).
+21. **The nvfp4 training mark is a name prefix.** A hyper-connection file whose `general.name` starts with `Qwen4`,
+    or whose first base model's name does, takes nvfp4 under `auto` (`kv_trained_nvfp4_name`). Done = the mark read
+    from a metadata key that states the cache the model was trained under, where a file carries one.
+22. **The split of a small grid's reduction is the Q8_0 MMQ leaf's alone.** The FP4 expert tile (`MmqFp4T`'s m and s
+    stamps), the K-quant int8 leaves, `q8_mmq_y16` and the window's half router GEMM walk their whole width a block
+    whatever the grid: of a 300-token window's 60 ms on an RTX PRO 6000 the expert s stamp is 9.9, the m stamp 3.7 and
+    the router GEMM 3.3 (`PERF_LEDGER.md`, the 2026-12-08 pod entry). Done = a split stamp and a raced grid for each
+    leaf class a window dispatches, the expert tiles first (`ARCHITECTURE_GPU_CUDA_ATTN_WAVE.md#cuda-mmq-split`).
+23. **The N-row step's routed sites are a GEMV a pick, and no tensor form of them wins.** The GEMV is bound by its
+    dots; the window's FP4 expert chain, the f16-fed tiles, and an expert's rows as one region of the N-column GEMV or
+    of the int8 rows leaf each read under it at every row count (`PERF_LEDGER.md`, the same entry: the int8 leaf pays a
+    float scale-and-add over every product twice a block, the FP4 tile its serial steps). Done = an expert tile for the
+    step's buckets that decodes the stack's weights to halves under their scales in the registers and multiplies an
+    f16 feed - no scaling after the product - an expert's rows one region, raced against the picks.
+24. **The hyper-connection chain's N-row routed block takes no expert chain.** `crd_hc_routed` runs the picks at every
+    row count, so `set_cuda_moe_fp4_rows` and `set_cuda_moe_tile_rows` move nothing on a hyper-connection model. Done =
+    the block takes the form the command asks (`crd_moe_form`), the combine reading a slot's bucket row, with a cell.
+25. **The recurrent state is f32 on the device.** An N-row step reads and writes every row's state, 2.1 MB a row a
+    layer on the 35B, at about the card's memory speed: 42 us a launch at sixteen rows on an RTX PRO 6000 Blackwell
+    (188 SMs; `PERF_LEDGER.md`, the 2026-12-08 pod entry, the 16-row step by kernel). Done = the state as half
+    floats where no head's decay passes 1 (`CudRdec.dn_decay_grows` is the range's guard), every reader and writer of
+    `CudDnSlot.state_dev` on it, perplexity and the draft rounds' acceptance holding.
+26. **A window of a few rows costs most of a whole one.** A call past one window runs whole windows and then its odd
+    part (`rdec_pf_window_take`): 127 rows behind 8,192 take 56 ms on an RTX PRO 6000 Blackwell (188 SMs). Even
+    windows gain 2 to 5% just past a window's multiple and lose up to 2% between two, on that card and on an RTX 5060
+    Ti (`PERF_LEDGER.md`, the 2026-12-08 pod entry on the 35B NVFP4, which holds both cards' rows). Done = the last two windows sharing
+    their rows where the odd part is small, measured on a resident and a host-experts plan.
+27. **A decode step is 2,040 launches at sixteen rows.** A hyper-connection mixer is six of them a site (the norm and
+    inject, the feed's re-lay, the down leaf, the low-rank requant, the up GEMV, the mix), eighty sites a
+    step, on an RTX PRO 6000 Blackwell (188 SMs; `PERF_LEDGER.md`, the 2026-12-08 pod entry, the 16-row step by
+    kernel). Done = the mixer's down, activation, up and gated mean as one kernel, and a count of the dense sites that
+    merge.
+28. **The attention races time a mirror the card's cache holds.** The decode attention's wave race
+    (`cud_attn_wave_of`) and the masked wide tile's form race (`cud_fa_masked_race`) read one mirror of 4,096 keys, 1
+    to 4 MB, inside the card's last-level cache, where the knee and the MMQ split races stream a ring of copies
+    (`knee_q8_ring`). The masked race prints both arms on one line, and neither race's header states the warmup rounds
+    it drops. Done = both races over a ring of mirrors past the cache, or one mirror sized past it, one output line an
+    arm, the dropped warmup rounds stated, and the picks read again on an RTX 5060 Ti and an RTX PRO 6000.
+29. **Raced candidates whose figures stand in `PERF_LEDGER.md` cannot be run from the tree.** The FP4 expert tile's
+    staged store, the nvfp4 decode stamp that scores through a packed integer dot over q8_0 query blocks, the mirror
+    row as 18-byte units, and the gather and masked tile labs' arms ("model-free copies ... none in the engine") are
+    gone, and the two 2026-12-08 entries name work-in-progress commits with no hash. Done = each candidate an arm a
+    flag or a race script in the tree selects (the tile labs under `harness/`), and its figures run again from it with
+    each build's commit named.
+30. **The MMQ split race's arms write one output plane every step.** `mmq_knee_times` lands every step of both arms
+    in the site's one `y` plane, so a step's write waits on the one before it. Done = the arms alternating two
+    output planes, as `cud_attn_wave_race` does, and the pick read again on an RTX 5060 Ti and an RTX PRO 6000.
+31. **No record holds what a Qwen4 session under `auto` holds on the host.** Under `auto` a Qwen4 model on a card
+    at `FP4_RUNG_SM` makes its sessions and its mirror in nvfp4 (`default_kv_dtype_for`); `PERF_LEDGER.md` records the
+    device mirror's megabytes alone. Done = a `PERF_LEDGER.md` row with the peak host footprint and the resident
+    memory after the load, under f16 and under nvfp4.
+32. **Two default routes have no spawned performance cell.** A Qwen4 model under `auto` serves an nvfp4 mirror on a
+    CUDA Blackwell card, and a box that raced a grid splits its Q8_0 MMQ sites (`crd_mmq_split`); no cell
+    `performance/gen_bench_records.das` spawns reaches either, and `performance/model_specs.das` stocks no model whose
+    `general.name` starts with `Qwen4`. Done = a spawned cell a route - a Qwen4 spec served under `auto` on a CUDA
+    Blackwell box, a window whose Q8_0 site splits - with its rows owed by the release re-mint.
+33. **The nvfp4 kernels and the box races repeat blocks a helper would hold once.** The race loop (warmups, rounds,
+    each arm's best time a launch) is written in `cud_attn_wave_of`, in `cud_fa_masked_race` and in the harness's
+    `cuda_race_arms`; the sixteen-element quantize (largest magnitude, scale code, reciprocal, nibbles) in the store,
+    the CPU codec and both query quantizes, its pair pack inline where `cvt_e2m1x2`'s CPU body has it;
+    `nvfp4kv_quant2` decodes what `mx4_word` decodes; a head's word address is spelled four times in `DaAttnT`;
+    `kv_amax16` is a third xor-shuffle beside `q8_amax3` and `q8k_amax5`; `fp4_amax4` is inline in the masked tile;
+    the two knee sites free their rings and time their rungs in bodies that differ on the stamp launched. Done = one
+    function each, the kernel cells bit-identical before and after.
+34. **No test reaches the driver's nvfp4 branches a trained model alone takes.** The product stamps in decode
+    (`crd_nv4_product`), the gather and masked windows' product arms and the shadow pass's skip
+    (`crd_window_nv4_gathers`) run on a hyper-connection file named `Qwen4`, which no test loads; the Llama-3.2-1B
+    nvfp4 cell stays green with the product stamps forced, so it does not tell the two stamp kinds apart. The split
+    leaf's sizing (`crd_mmq_split`) and the key split's wave arm (`crd_attn_nsplit`) run under a raced knob no test
+    serves a window with, and the nvfp4 two-head, sink and pick-list stamp choices under shapes Llama-3.2-1B lacks.
+    Done = a pin of the query form and a count of the stamp dispatched on a stocked model, a window served under
+    each knob, and the Qwen4 file's cells in its category.

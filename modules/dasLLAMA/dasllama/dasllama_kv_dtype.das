@@ -15,13 +15,15 @@ require strings
 //! KV-cache storage codec, chosen per session at create time; K and V carry independent
 //! dtypes. f16 = half the KV bytes, near-lossless; f32 = bit-exact reference;
 //! q8_0 = block codec (34B/32 elements, needs kv_dim/head_size % 32); tq4 = rotated 4-bit (18B/32, needs head_size a power of two);
-//! automatic = an ask, never a stored codec: f16, or q8_0 where the CPU converts halves in software (`default_kv_dtype_`).
+//! automatic = an ask, never a stored codec: f16, or q8_0 where the CPU converts halves in software (`default_kv_dtype_`);
+//! nvfp4 = FP4 e2m1 quants under an E4M3 scale a 16 elements (36B/64, needs kv_dim/head_size % 64), served where a home installs it (`rdec_nvfp4_kv`).
 enum KVDtype {
     f32
     f16
     q8_0
     tq4
     automatic
+    nvfp4
 }
 
 //! tq4 cache-pointer dispatch tag: the read seam overloads on the cache pointer's element type, and
@@ -29,23 +31,29 @@ enum KVDtype {
 //! identity at zero runtime cost (byte-strided arithmetic, ABI identical to uint8).
 typedef distinct TQ4B = uint8
 
+//! nvfp4 cache-pointer dispatch tag, a distinct newtype over uint8 as `TQ4B` is.
+typedef distinct NVFP4B = uint8
+
 //! Bytes per stored element (scalar codecs only; block codecs size via kv_row_bytes directly).
 def kv_elem_bytes(dt : KVDtype) : int64 => dt == KVDtype.f16 ? 2l : 4l
 
 //! A block codec stores whole 32-element blocks and addresses in bytes; the scalar codecs address in elements.
-def kv_block_codec(dt : KVDtype) : bool => dt == KVDtype.q8_0 || dt == KVDtype.tq4
+def kv_block_codec(dt : KVDtype) : bool => dt == KVDtype.q8_0 || dt == KVDtype.tq4 || dt == KVDtype.nvfp4
 
-//! Head-slot offset in the side's own units (elements for scalar codecs, bytes for block codecs) — THE
-//! layout seam: q8_0 32-blocks of {f16 d; int8 qs[32]} = 34 B, tq4 32-blocks of {f16 d; uint8 qs[16]} =
-//! 18 B (elems % 32 == 0 by create). The _d wrappers prescale with it so the workers' walks stay unit-correct.
+//! Head-slot offset in the side's own units (elements for scalar codecs, bytes for block codecs) — THE layout seam: q8_0
+//! 32-blocks of {f16 d; int8 qs[32]} = 34 B, tq4's of {f16 d; uint8 qs[16]} = 18 B, nvfp4's 64-groups of {uint8 qs[32]; uint8
+//! scale[4]} = 36 B (elems whole blocks or groups by create). The _d wrappers prescale with it so the workers' walks stay unit-correct.
 def kv_side_off(dt : KVDtype; elems : int64) : int64 {
     if (dt == KVDtype.q8_0) return elems / 32l * int64(KV_Q8_BLOCK_BYTES)
     if (dt == KVDtype.tq4) return elems / 32l * int64(KV_TQ4_BLOCK_BYTES)
+    if (dt == KVDtype.nvfp4) return elems / 32l * int64(KV_NVFP4_BLOCK_BYTES)
     return elems
 }
 
 let KV_Q8_BLOCK_BYTES = 34u    //! a q8_0 K/V block in bytes: its f16 scale, then 32 quant bytes
 let KV_TQ4_BLOCK_BYTES = 18u   //! a tq4 K/V block in bytes: its f16 scale, then 16 bytes of two 4-bit quants each
+let KV_NVFP4_BLOCK_BYTES = 18u //! an nvfp4 K/V row's bytes a 32 elements: half a group, the unit its mirror is sized and addressed in
+let KV_NVFP4_GROUP_BYTES = 36u //! an nvfp4 K/V group in bytes: 64 elements as 32 bytes of two e2m1 quants each, then four E4M3 scales, one a 16 elements
 
 //! Byte stride of one position row of width kv_dim under codec dt: the side offset of the whole
 //! row, in bytes for a block codec already, scaled by the element size for a scalar one.
@@ -66,7 +74,7 @@ def kv_dtype_of(ordinal : int) : KVDtype {
 }
 
 def kv_dtype_named(name : string) : tuple<dt : KVDtype; known : bool> {
-    //! The codec a user's spelling names - `f32`, `f16`, `q8_0`, `tq4`, `auto` (or `automatic`), any case; `known` false (and f16)
+    //! The codec a user's spelling names - `f32`, `f16`, `q8_0`, `tq4`, `nvfp4`, `auto` (or `automatic`), any case; `known` false (and f16)
     //! for any other text.
     let want = to_lower(name)
     return (dt = KVDtype.automatic, known = true) if (want == "auto")
@@ -79,8 +87,8 @@ def kv_dtype_named(name : string) : tuple<dt : KVDtype; known : bool> {
 [call_macro(name = "kv_codec_side")]
 class KvCodecSide : AstCallMacro {
     //! ``kv_codec_side(dt, p) <| $(tp) { ... }`` stamps the block once per ``KVDtype`` member behind a
-    //! ladder on ``dt``, ``tp`` bound to the byte pointer ``p`` read as that codec's element type (q8_0
-    //! ``uint8``, tq4 ``TQ4B``, f16 ``uint16``, f32 ``float``); nested once per side it is the K x V matrix.
+    //! ladder on ``dt``, ``tp`` bound to the byte pointer ``p`` read as that codec's element type (q8_0 ``uint8``, tq4 ``TQ4B``,
+    //! nvfp4 ``NVFP4B``, f16 ``uint16``, f32 ``float``); nested once per side it is the K x V matrix; no stored codec panics.
     def override visit(prog : ProgramPtr; mod : Module?; var expr : ExprCallMacro?) : ExpressionPtr {
         macro_verify(length(expr.arguments) == 3 && expr.arguments[2] is ExprMakeBlock, prog, expr.at,
             "expecting kv_codec_side(dtype, ptr) followed by a block")
@@ -96,6 +104,7 @@ class KvCodecSide : AstCallMacro {
         var p = expr.arguments[1]
         var arm_q8 = bind_block_argument(blk, tp, qmacro($e(p)), expr.at)
         var arm_tq4 = bind_block_argument(blk, tp, qmacro(unsafe(reinterpret<TQ4B const?>($e(p)))), expr.at)
+        var arm_nvfp4 = bind_block_argument(blk, tp, qmacro(unsafe(reinterpret<NVFP4B const?>($e(p)))), expr.at)
         var arm_f16 = bind_block_argument(blk, tp, qmacro(unsafe(reinterpret<uint16 const?>($e(p)))), expr.at)
         var arm_f32 = bind_block_argument(blk, tp, qmacro(unsafe(reinterpret<float const?>($e(p)))), expr.at)
         return qmacro_block() {
@@ -103,10 +112,14 @@ class KvCodecSide : AstCallMacro {
                 $e(arm_q8)
             } elif ($e(dt) == KVDtype.tq4) {
                 $e(arm_tq4)
+            } elif ($e(dt) == KVDtype.nvfp4) {
+                $e(arm_nvfp4)
             } elif ($e(dt) == KVDtype.f16) {
                 $e(arm_f16)
-            } else {
+            } elif ($e(dt) == KVDtype.f32) {
                 $e(arm_f32)
+            } else {
+                panic("kv_codec_side: the dtype is no stored K/V codec")
             }
         }
     }

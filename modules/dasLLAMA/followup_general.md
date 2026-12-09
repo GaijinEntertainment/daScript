@@ -3094,8 +3094,10 @@
     verify's - serves on the CUDA and the Metal home as on the Vulkan one.
 346. **The server's captured `/config` fixtures miss config keys the response carries.**
     `utils/dasllama-server/tests/fixtures/config.json` and `config_tts.json` hold no `ngram_table`, `draft_confidence`,
-    `mtp_accept` or `kv_fixed`, each a key `GET /config` answers and `control.html`'s `FIELDS` table reads, and no
-    `prefill_decode_steps`, which `GET /config` answers. Done =
+    `mtp_accept`, `kv_fixed` or `recurrent_state`, each a key `GET /config` answers and `control.html`'s `FIELDS` table
+    reads, and no `prefill_decode_steps`, which `GET /config` answers; they record `kv_dtype` `f16` at source `default`
+    where the server now answers `auto`. Both were captured on a Mac, and a capture from another home moves every
+    box fact in them. Done =
     both fixtures re-captured by the commands of `tests/fixtures/README.md`, and the folder's checklist saying that a
     key a table of the page names counts as a read of that key.
 347. **No bench cell spawns an image turn on a hyper-connection model.** `performance/gen_bench_records.das` runs an
@@ -3116,3 +3118,14 @@
     (`ARCHITECTURE_GPU_MTP_ROUND.md#walk-split`); and their lanes mint a drafter's float tensors as Q8_0 where the Metal
     lane mints Q4_K (`dflash_float_fmt`). Done = each discrete home carries the three, or a reading on that home that
     rules one out, recorded in `ARCHITECTURE_GPU_ASYMMETRIES.md#gpu-asymmetries`.
+350. **The nvfp4 K/V store is a discrete template the CUDA home alone stamps.** `KvNv4StoreT` sits in
+    `dasllama_gpu_kernels_discrete.das` under `DISCRETE_ONE_HOME_STAMPS` (`REVIEW.das`), beside `KvShadowT`'s `NV4`
+    arm and `DaAttnT`'s `KVNV4` arm, which no Vulkan class stamps either. Done = the Vulkan home stamps the store
+    with its kernel cell (row 351) and the name leaves the license.
+351. **The Vulkan home serves no nvfp4 K/V mirror.** An nvfp4 ask steps down to q8_0 there
+    (`ARCHITECTURE_GPU_SHARED_KV_NVFP4.md#kv-nvfp4-serving`): the home stamps none of `KvNv4StoreT`, `KvShadowT`'s `NV4` arm
+    or `DaAttnT`'s `KVNV4` arm, templates the CUDA home stamps, and does not call `install_rdec_nvfp4_kv`. The shared
+    arm's portable decode (`nv4_pair` in arithmetic) read slower on an RTX 5060 Ti than a packed integer dot over q8_0
+    query blocks (`PERF_LEDGER.md`, the 2026-12-08 zen2 entry on the nvfp4 K/V mirror), and SPIR-V has no e2m1
+    convert. Done = the Vulkan stamps of the three with their kernel cells, the float arm raced against an integer-dot
+    arm on an NVIDIA and an AMD device, and the home installing the codec where its stamp wins over q8_0's bytes.

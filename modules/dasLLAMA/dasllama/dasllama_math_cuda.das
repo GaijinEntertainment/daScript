@@ -42,6 +42,7 @@ def cuda_moe_gpu_arm : bool {
         install_cud_stream_seats()
     }
     cud_mint_dry_adopt()
+    install_rdec_nvfp4_kv(g_cud.sm >= FP4_RUNG_SM)
     arm_say(g_cud_arm_said, 1, "GPU tier armed - cuda ({g_cud.name}), the whole-model driver")
     return true
 }

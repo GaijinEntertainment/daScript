@@ -75,18 +75,25 @@ def test_the_snapshot_needs_no_job_queue(t : T?) {
     }
 }
 
-//! every knob a first-start or box race writes - the crown list, the Metal knees, the Vulkan and CUDA short-window knees -
-//! as a cell found them
+//! every knob a first-start or box race writes, as a cell found them, and the NVRTC this process compiles with
 struct private RacedKnobs {
     crowns : string
-    q8, kq, rows, q8b, kqb, hmm, devw, vk, cud, attn_tile, attn_pk, attn_all : int64
+    q8, kq, rows, q8b, kqb, hmm, devw, vk, cud, attn_tile, attn_pk, attn_all, cud_wave, cud_wave_blk, cud_masked, cud_mmq, cud_nvrtc, cud_live_nvrtc : int64
 }
 
-def private raced_knobs() : RacedKnobs
-    => RacedKnobs(crowns = get_metal_tensor_crowns(), q8 = metal_split_k_tgs(), kq = metal_split_k_tgs_kq(),
+//! the knobs as stored: the live and the raced NVRTC read first, then pinned to none, so the CUDA picks hold until `put_back`
+def private raced_knobs() : RacedKnobs {
+    let live = cud_live_nvrtc()
+    let raced = cud_raced_nvrtc()
+    set_cud_live_nvrtc(0l)
+    set_cud_raced_nvrtc(0l)
+    return RacedKnobs(crowns = get_metal_tensor_crowns(), q8 = metal_split_k_tgs(), kq = metal_split_k_tgs_kq(),
         rows = metal_q8_n32_rows(), q8b = metal_split_k_tgs_base(), kqb = metal_split_k_tgs_kq_base(),
         hmm = metal_split_k_tgs_hmm(), devw = metal_devw_min_tgs(), vk = vk_split_k_tgs(), cud = cud_split_k_tgs(),
-        attn_tile = metal_attn_tile_tgs(), attn_pk = metal_attn_tilepk_tgs(), attn_all = metal_attn_all_tgs())
+        attn_tile = metal_attn_tile_tgs(), attn_pk = metal_attn_tilepk_tgs(), attn_all = metal_attn_all_tgs(),
+        cud_wave = cud_attn_wave(), cud_wave_blk = cud_attn_wave_blk(), cud_masked = cud_fa_masked_fp4(), cud_mmq = cud_mmq_split_tgs(),
+        cud_nvrtc = raced, cud_live_nvrtc = live)
+}
 
 def private put_back(knobs : RacedKnobs) {
     set_metal_tensor_crowns(knobs.crowns)
@@ -102,6 +109,13 @@ def private put_back(knobs : RacedKnobs) {
     set_metal_attn_all_tgs(knobs.attn_all)
     set_vk_split_k_tgs(knobs.vk)
     set_cud_split_k_tgs(knobs.cud)
+    set_cud_attn_wave(knobs.cud_wave)
+    set_cud_attn_wave_blk(knobs.cud_wave_blk)
+    set_cud_fa_masked_fp4(knobs.cud_masked)
+    set_cud_mmq_split_tgs(knobs.cud_mmq)
+    set_cud_raced_nvrtc(knobs.cud_nvrtc)
+    let named = cud_live_nvrtc()   // nonzero only where a device that came up inside the cell named its compiler over the pin
+    set_cud_live_nvrtc(named != 0l ? named : knobs.cud_live_nvrtc)
 }
 
 //! the redirected sidecar at `path` after `wrote` reported a write of the runtime section: the file, its section's crown
@@ -301,34 +315,52 @@ def test_the_dn_token_bit_moves_the_scan(t : T?) {
     set_vk_alt_stamps(saved)
 }
 
-//! The CUDA short window's knee race (`dasllama_cuda_knee_race`, the Vulkan race's twin on the shared rung loop): under the CUDA
-//! home's ask on a device with the q8 s column the knee lands on a rung of its race, or 0, goes live in the knob the snapshot
-//! records, and a second race allocates nothing the first left - every width's planes came back through the rung loop's close;
-//! with the home unasked or no device, the knob stands. Which rung wins is the race's verdict, not this cell's.
-[test(description = "Under the CUDA home the knee race lands the knob on a rung of its race or 0, recorded in the snapshot, and a second race leaves device bytes allocated unchanged; with no CUDA device a marker knob stands")]
-def test_the_cuda_knee_race_sets_the_knee(t : T?) {
-    let saved = cud_split_k_tgs()
+[test(description = "Under the CUDA home the box race sets each pick it writes - the short window's knee on a rung of its race or 0, both decode attention waves on counts of the wave race's row, the masked wide tile's form, the MMQ leaf's split grid on a rung of its race or 0, and the NVRTC it raced under - each recorded in the snapshot, and a second race leaves device bytes allocated unchanged; with no CUDA device every pick stands")]
+def test_the_cuda_box_race_sets_its_picks(t : T?) {
+    let before = raced_knobs()
     let marker = 77l   // a knob no rung offers: the race either overwrites it or leaves it standing
     set_cud_split_k_tgs(marker)
+    set_cud_mmq_split_tgs(marker)
+    set_cud_attn_wave(marker)
+    set_cud_attn_wave_blk(marker)
+    set_cud_fa_masked_fp4(marker)
     let ran = dasllama_cuda_knee_race()
     if (!ran) {
         t |> equal(cud_split_k_tgs(), marker, "the CUDA home unasked or no device: the knee stands")
-        set_cud_split_k_tgs(saved)
-        t |> skip("no CUDA device under an asked CUDA home (DASLLAMA_GPU=1 DASLLAMA_CUDA=1) - the knee race ran nothing")
+        t |> success(cud_attn_wave() == marker && cud_attn_wave_blk() == marker, "... and so do the decode attention waves")
+        t |> equal(cud_fa_masked_fp4(), marker, "... and the masked wide tile's form")
+        t |> equal(cud_mmq_split_tgs(), marker, "... and the MMQ leaf's split grid")
+        t |> equal(cud_raced_nvrtc(), 0l, "... and the compiler on record, pinned to none")
+        put_back(before)
+        t |> skip("no CUDA device under an asked CUDA home (DASLLAMA_GPU=1 DASLLAMA_CUDA=1) - the box race ran nothing")
         return
     }
-    static_if (typeinfo builtin_module_exists(cuda)) {   // the knee race ran: a CUDA device answered
+    static_if (typeinfo builtin_module_exists(cuda)) {   // the race ran: a CUDA device answered
         var inscope rungs <- knee_candidates(KNEE_Q8_WIDTHS) $(d) => (d + 127l) / 128l
         let knee = cud_split_k_tgs()
         t |> success(knee == 0l || has_value(rungs, knee), "the raced knee is a rung of its race, or 0 ({knee})")
         var js = dasllama_runtime_snapshot("")
         t |> equal(read_json_field(js, "cud_split_k_tgs", -1l), knee, "the snapshot records the raced knee")
+        for (wave, key in fixed_array(cud_attn_wave(), cud_attn_wave_blk()), fixed_array("cud_attn_wave", "cud_attn_wave_blk")) {
+            t |> success(wave != marker && wave >= 16l && wave <= 128l && wave % 8l == 0l, "{key}: the raced wave is a count of the race's eight-workgroup row, 16 to 128 ({wave})")
+            t |> equal(read_json_field(js, key, -1l), wave, "the snapshot records {key}")
+        }
+        let masked = cud_fa_masked_fp4()
+        t |> success(masked == marker || masked == CUD_FA_MASKED_F16 || masked == CUD_FA_MASKED_PRODUCT,
+            "cud_fa_masked_fp4: the f16 stamp or the product where both stamps arm, the knob standing where one does not ({masked})")
+        t |> equal(read_json_field(js, "cud_fa_masked_fp4", -1l), masked, "the snapshot records cud_fa_masked_fp4")
+        var inscope mmq_rungs <- knee_candidates(KNEE_Q8_WIDTHS) $(d) => (d / 128l) * (KNEE_MMQ_ROWS / 128l)
+        let mmq = cud_mmq_split_tgs()
+        t |> success(mmq == 0l || has_value(mmq_rungs, mmq), "cud_mmq_split_tgs: the raced grid is a rung of its race, or 0 ({mmq})")
+        t |> equal(read_json_field(js, "cud_mmq_split_tgs", -1l), mmq, "the snapshot records cud_mmq_split_tgs")
+        t |> success(cud_raced_nvrtc() >= 12000l && cud_picks_hold(), "the race records the NVRTC it ran under, and its picks hold ({cud_raced_nvrtc()})")
+        t |> equal(read_json_field(js, "cud_raced_nvrtc", -1l), cud_raced_nvrtc(), "the snapshot records cud_raced_nvrtc")
         delete_json(js)
         let held = cuda_device_bytes_allocated()
         t |> success(dasllama_cuda_knee_race(), "the race runs again on the same device")
         t |> equal(cuda_device_bytes_allocated(), held, "... and holds no device bytes the first race left: every width's planes came back")
     }
-    set_cud_split_k_tgs(saved)
+    put_back(before)
 }
 
 // the fake race the hook-wiring cell installs: it mints one knob and counts its firings

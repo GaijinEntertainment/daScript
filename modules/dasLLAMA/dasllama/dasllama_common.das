@@ -214,6 +214,7 @@ struct Config {
     indexer_head_size : int64 = 0      // indexer key width (128)
     indexer_top_k : int64 = 0          // the attended-token budget (2048); dense attention below it
     indexer_ratio : int64 = 0          // the keys one indexer block stands for (4): {arch}.attention.compress_ratios' one value; 0 = attention stays dense
+    kv_trained_nvfp4 : bool = false
 }
 
 // Swappable block kernels — one per (attention|ffn) x (decode|prefill). Decode is the fused
@@ -2802,6 +2803,11 @@ def apply_box_profile_runtime_at(ppath : string) {   // nolint:STYLE038 — a fl
     apply_i64_knob(rt, "vk_split_k_tgs") $(v) { set_vk_split_k_tgs(v) }
     apply_i64_knob(rt, "vk_alt_stamps") $(v) { set_vk_alt_stamps(v) }
     apply_i64_knob(rt, "cud_split_k_tgs") $(v) { set_cud_split_k_tgs(v) }
+    apply_i64_knob(rt, "cud_attn_wave") $(v) { set_cud_attn_wave(v) }
+    apply_i64_knob(rt, "cud_attn_wave_blk") $(v) { set_cud_attn_wave_blk(v) }
+    apply_i64_knob(rt, "cud_fa_masked_fp4") $(v) { set_cud_fa_masked_fp4(v) }
+    apply_i64_knob(rt, "cud_mmq_split_tgs") $(v) { set_cud_mmq_split_tgs(v) }
+    apply_i64_knob(rt, "cud_raced_nvrtc") $(v) { set_cud_raced_nvrtc(v) }
     apply_i64_knob(rt, "metal_split_k_tgs_kq_base") $(v) { set_metal_split_k_tgs_kq_base(v) }
     apply_i64_knob(rt, "mtp_depth_nextn") $(v) { set_mtp_depth_nextn(v) }
     apply_i64_knob(rt, "mtp_depth_assistant") $(v) { set_mtp_depth_assistant(v) }
@@ -3657,8 +3663,8 @@ struct Session {
 }
 
 //! Why a K/V cache in codec `dt` cannot hold the model's rows ("" where it can, a scalar codec always): a block codec is sliced
-//! in whole 32-blocks by row (kv_dim) and by head (head_size), and tq4 rotates whole heads, a power of two wide. Real GGUF
-//! targets pass (64/128/256); llama2.c stories15M (48) is rejected by design.
+//! in whole 32-blocks by row (kv_dim) and by head (head_size) - nvfp4 in whole 64-element groups -, and tq4 rotates whole
+//! heads, a power of two wide. Real GGUF targets pass (64/128/256); llama2.c stories15M (48) is rejected by design.
 def kv_codec_geometry_why(c : Config; dt : KVDtype) : string {
     return "" if (!kv_block_codec(dt))
     for (l in range64(c.n_layers + c.n_layer_nextn)) {   // + the MTP/NextN block's KV slab
@@ -3666,6 +3672,9 @@ def kv_codec_geometry_why(c : Config; dt : KVDtype) : string {
         let hs = layer_head_size(c, l)
         if (kvd % 32l != 0l || hs % 32l != 0l) {
             return "block-codec KV cache needs layer kv_dim and head_size to be multiples of 32 - layer {l} has kv_dim={kvd}, head_size={hs}"
+        }
+        if (dt == KVDtype.nvfp4 && (kvd % 64l != 0l || hs % 64l != 0l)) {
+            return "nvfp4 KV cache needs layer kv_dim and head_size to be multiples of 64, its group - layer {l} has kv_dim={kvd}, head_size={hs}"
         }
         if (dt == KVDtype.tq4 && (hs & (hs - 1l)) != 0l) {
             return "tq4 KV cache needs a power-of-two head_size for the FWHT - layer {l} has head_size={hs}"
@@ -3681,6 +3690,7 @@ def kv_codec_serving_why(c : Config; dt : KVDtype) : string {
     let geo = kv_codec_geometry_why(c, dt)
     return geo if (!empty(geo))
     return "tq4 KV cache cannot serve an attention with a Q/K/V bias - its K bias outliers set every 4-bit block's scale" if (dt == KVDtype.tq4 && c.attn_qkv_bias)
+    return "an nvfp4 KV cache is served by a home whose kernels read it, the CUDA home on a Blackwell card - none is armed" if (dt == KVDtype.nvfp4 && !rdec_nvfp4_kv())
     return "a block-codec KV cache cannot serve a model with a QSA indexer - the indexer's device seats read an f16 mirror" if (kv_block_codec(dt) && c.indexer_ratio > 0l && !rdec_qsa_block_codecs())
     return ""
 }
@@ -3688,14 +3698,23 @@ def kv_codec_serving_why(c : Config; dt : KVDtype) : string {
 [arch(at="../ARCHITECTURE_CPU_KERNELS_TILES.md#half-rows-by-target")]
 def default_kv_dtype_() : KVDtype => active_rows_f32() ? KVDtype.q8_0 : KVDtype.f16
 
+//! whether a name a hyper-connection file carries - its `general.name`, or its first base model's - names a Qwen4 model, whose K/V rows were trained under the nvfp4 cache
+def kv_trained_nvfp4_name(name : string) : bool => starts_with(name, "Qwen4")
+
+[arch(at="../ARCHITECTURE_GPU_SHARED_KV_NVFP4.md#kv-nvfp4-serving")]
+def default_kv_dtype_for(c : Config) : KVDtype {
+    return KVDtype.nvfp4 if (c.kv_trained_nvfp4 && empty(kv_codec_serving_why(c, KVDtype.nvfp4)))
+    let want = default_kv_dtype_()
+    return empty(kv_codec_serving_why(c, want)) ? want : KVDtype.f16
+}
+
 //! The codec a request for `dt` is served at on `c`: `dt` where it serves, else q8_0 where that serves, else f16; `why` names
 //! the step down ("" = served as asked, and for `auto`, which asks for whatever serves). The session, pool and device-session
 //! constructors and the GPU drivers' mirrors all resolve a codec through this, so a request and the mirror it meets agree
 def kv_codec_served(c : Config; dt : KVDtype; var why : string&) : KVDtype {
     if (dt == KVDtype.automatic) {
         why = ""
-        let want = default_kv_dtype_()
-        return empty(kv_codec_serving_why(c, want)) ? want : KVDtype.f16
+        return default_kv_dtype_for(c)
     }
     why = kv_codec_serving_why(c, dt)
     return dt if (empty(why))
@@ -5077,6 +5096,8 @@ def kv_store_row(var dst0 : uint8?; dt : KVDtype; kv_dim, row, sub, n : int64; s
     } elif (dt == KVDtype.tq4) {
         // src rows are already in the rotated basis — the drivers rotate at the RoPE seam
         quantize_tq4kv_row(unsafe(dst0 + (row * kv_dim + sub) / 32l * 18l), src, n)
+    } elif (dt == KVDtype.nvfp4) {
+        quantize_nvfp4kv_row(unsafe(dst0 + (row * kv_dim + sub) / 32l * 18l), src, n)
     } else {
         panic("KV cache codec not yet implemented")
     }
@@ -5100,6 +5121,8 @@ def kv_load_row(src0 : uint8 const?; dt : KVDtype; kv_dim, row, sub, n : int64; 
         cvt_q8kv_to_f32(dst, unsafe(src0 + (row * kv_dim + sub) / 32l * 34l), n)
     } elif (dt == KVDtype.tq4) {
         cvt_tq4kv_to_f32(dst, unsafe(src0 + (row * kv_dim + sub) / 32l * 18l), n)
+    } elif (dt == KVDtype.nvfp4) {
+        cvt_nvfp4kv_to_f32(dst, unsafe(src0 + (row * kv_dim + sub) / 32l * 18l), n)
     } else {
         panic("KV cache codec not yet implemented")
     }

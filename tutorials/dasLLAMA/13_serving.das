@@ -280,9 +280,10 @@ def section_gpu_slots(m : Model) {
 // puts them where it found them. set_gpu_kv_dtype picks the
 // codec the driver holds that
 // cache in, which is the codec its sessions are made in:
-// default_kv_dtype() where none is asked (f16 on a CPU with hardware
-// half floats), q8_0
-// about half those bytes and tq4 about a quarter, room a longer context takes.
+// auto where none is asked (f16, or q8_0 on a CPU with no hardware
+// half-float convert, or nvfp4 for a Qwen4 model where it is served),
+// q8_0 about half the f16 bytes and tq4 about a quarter, room a
+// longer context takes.
 // gpu_kv_dtype_pin reads back what was asked and whether anyone asked at all;
 // reset_gpu_kv_dtype takes the ask away, and the environment decides again.
 // set_gpu_host_layers(n) serves the first n routed layers' experts of

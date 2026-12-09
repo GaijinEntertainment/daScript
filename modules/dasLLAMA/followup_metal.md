@@ -1316,3 +1316,11 @@ gather also takes no head check of its own: its stamps take a head of 128 or 256
 which the window checks (`pf_qsa_dense_why`) and `qsa_step_bufs` does not. Done = one line at the first session the
 home declines, as the discrete homes' rail says (`resident_upload_qsa`), and the step falling to every key on a head
 its gather has no stamp for, as the window does.
+
+## 84. The Metal home serves no nvfp4 K/V mirror
+
+An nvfp4 ask steps down to q8_0 on this home (`ARCHITECTURE_GPU_SHARED_KV_NVFP4.md#kv-nvfp4-serving`): no Metal kernel stores,
+shadows or attends over the 36-byte nvfp4 group, and the home does not call `install_rdec_nvfp4_kv`. The codec holds
+tq4's bytes a row and needs no rotation pass. Done = a ruling on whether an Apple device serves it - a Qwen4 model
+trained under nvfp4 reads its own cache's rounding there - and, if it does, the store, the shadow and the attention
+stamp with their cells, the home installing the codec.

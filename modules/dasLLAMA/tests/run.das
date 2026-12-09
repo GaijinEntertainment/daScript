@@ -178,6 +178,7 @@ def suite_files(name : string) : array<string> {   // nolint:STYLE038 - a flat s
                     "modules/dasLLAMA/tests/test_groupn.das",
                     "modules/dasLLAMA/tests/test_kernel_backend.das",
                     "modules/dasLLAMA/tests/test_kqformat.das",
+                    "modules/dasLLAMA/tests/test_kv_codec_nvfp4.das",
                     "modules/dasLLAMA/tests/test_math_activations.das",
                     "modules/dasLLAMA/tests/test_math_elementwise.das",
                     "modules/dasLLAMA/tests/test_matmul_batch.das",
@@ -378,7 +379,7 @@ def area_tests(area : string) : array<string> {
                     "test_forward.das", "test_gguf_quant.das", "test_gguf_shards.das", "test_mlx_snapshot.das", "test_mlx_qwen4exp.das",
                     "test_gpu_home.das", "test_gpu_model_swap.das", "test_gpu_resident_gemma2_3.das", "test_gpu_resident_gemma4_dense.das", "test_gpu_resident_gemma4_moe.das", "test_gpu_resident_gemma4_26b_host.das", "test_gpu_resident_gemma4_e2b.das", "test_gpu_resident_gptoss.das", "test_gpu_resident_hc.das", "test_gpu_resident_hc_micro.das", "test_gpu_resident_hybrid.das", "test_gpu_resident_llama.das", "test_gpu_resident_qwen_moe.das", "test_gpu_resident_moe_formats.das", "test_gpu_resident_format_census.das", "test_gpu_resident_qwen2.das", "test_gpu_resident_regions_hybrid_formats.das", "test_gpu_resident_qwen3.das", "test_gpu_serving_declines.das", "test_gpu_tier.das", "test_groupn.das",
                     "test_embeddings.das", "test_jobque_tripwire.das", "test_kernel_backend.das", "test_kqformat.das", "test_kquant.das",
-                    "test_kv_codec.das", "test_kv_paged.das", "test_kv_prefix.das", "test_math_activations.das",
+                    "test_kv_codec.das", "test_kv_codec_nvfp4.das", "test_kv_paged.das", "test_kv_prefix.das", "test_math_activations.das",
                     "test_math_elementwise.das", "test_matmul_batch.das", "test_f32_batch_tile_perms.das",
                     "test_mtp_gemma_drafter.das", "test_dflash_drafter.das", "test_mtp_sampled_walk.das", "test_mtp_snapshot.das", "test_mtp_accept_walks.das", "test_model_forms.das",
                     "test_model_image.das", "test_model_image_vulkan.das", "test_mxfp4.das",
@@ -499,7 +500,7 @@ let LLM_CORE_WITNESSES <- [
     "test_kv_codec.das", "test_prefill.das" ]
 
 let CUDA_WITNESSES = "test_cuda_kernels.das,test_gpu_resident_llama.das,test_gpu_resident_hybrid.das,test_gpu_resident_qwen3.das,test_gpu_resident_qwen2.das,test_gpu_resident_qwen_moe.das,test_mtp_gemma_drafter.das,test_cuda_mint.das,test_gpu_resident_gptoss.das,test_gpu_resident_gemma4_dense.das,test_gpu_resident_gemma4_moe.das"
-let KV_CODEC_WITNESSES = "test_kv_codec.das,test_vulkan_kv_codec_kernels.das,test_gpu_resident_llama.das,test_gpu_resident_qwen3.das,test_gpu_resident_qwen2.das"
+let KV_CODEC_WITNESSES = "test_kv_codec.das,test_kv_codec_nvfp4.das,test_vulkan_kv_codec_kernels.das,test_gpu_resident_llama.das,test_gpu_resident_qwen3.das,test_gpu_resident_qwen2.das"
 let TOKENIZER_WITNESSES = ("test_tokenizer.das,test_tts_textnorm.das,test_chat.das,test_tok_seed.das," +
     "uncategorized__dasllama_internal_persistent_heap_stack_524288.das")
 //! the Metal drivers' witnesses: every llm file that requires a
