@@ -14,7 +14,6 @@ templates, quoting, and macro infrastructure.
    generated/ast_boost.rst
    generated/templates.rst
    generated/templates_boost.rst
-   generated/quote.rst
    generated/macro_boost.rst
    generated/cross_context.rst
    generated/module_group.rst

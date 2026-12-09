@@ -149,7 +149,7 @@ namespace das {
         debugInferFlag = prog->options.getBoolOption("debug_infer_flag", prog->policies.debug_infer_flag);
         enableInferTimeFolding = prog->options.getBoolOption("infer_time_folding", !prog->policies.no_infer_time_folding);
         demandFoldConstInit = !enableInferTimeFolding;
-        disableAot = prog->options.getBoolOption("no_aot", false);
+        disableAot = prog->options.getBoolOption("no_aot", false) && !prog->policies.aot_macros;
         noHeapArrayLiterals = prog->options.getBoolOption("no_heap_array_literals", false);
         multiContext = prog->options.getBoolOption("multiple_contexts", prog->policies.multiple_contexts);
         standaloneContext = prog->options.getBoolOption("standalone_context", prog->policies.standalone_context);

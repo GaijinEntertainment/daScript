@@ -3787,14 +3787,6 @@ namespace das
     void Program::makeMacroModule ( TextWriter & logs ) {
         isCompilingMacros = true;
         int macroStackSize = getContextStackSize();
-        if ( policies.aot_macros || options.getBoolOption("aot_macros", false) ) {
-            // quote lowering (daslib/quote) is active (same triggers as its QuotePass gate,
-            // including the per-module option): a lowered quote evaluates one large
-            // construction frame per quote, and macro-called functions evaluate theirs on
-            // THIS context's stack at macro-apply time. Size only the macro context — a
-            // global policies.stack bump would leak into produced exe/wasm runtime stacks.
-            macroStackSize = das::max(macroStackSize, 1 * 1024 * 1024);
-        }
         thisModule->macroContext = get_context(macroStackSize);
         thisModule->macroContext->category = das::Bitfield(uint32_t(das::ContextCategory::macro_context));
         thisModule->macroContext->contextMutex = new recursive_mutex;    // invoke_in_context locks its target (src/ast/ARCHITECTURE.md#require-after-walk)

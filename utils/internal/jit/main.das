@@ -40,6 +40,10 @@ struct JitToolArgs {
     @clarg_doc = "Batch --jit-lib: export every public function whose signature C can spell, instead of only the [export_c] ones"
     lib_export_all : bool
 
+    @clarg_name = "aot-macros"
+    @clarg_doc = "Compile the inputs with aot_macros and rtti on, as a macro context compiles them: the macro code of a module is emitted too, for a compiler binary that runs with aot_macros"
+    aot_macros : bool
+
     @clarg_name = "aot-object-prefix"
     @clarg_doc = "Batch --aot-object: derive each input's object as <dir>/_llvm_aot_generated/<prefix>_<name>.o, so one process emits many objects (amortizes the ~52-file dasLLVM compile-time load). Per-input; overrides --output."
     aot_object_prefix : string
@@ -279,6 +283,8 @@ def private jit_setup_cop(var cop : CodeOfPolicies; input : string; tool : JitTo
         cop.version_2_syntax = true
         cop.aot_module = true
         cop.threadlock_context = true
+        cop.rtti = tool.aot_macros
+        cop.aot_macros = tool.aot_macros
         if (jit.lib |> unwrap_or(false)) {
             cop.jit_dll_mode = false
             cop.export_public_functions = tool.lib_export_all

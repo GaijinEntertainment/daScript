@@ -53,7 +53,6 @@ Reflection and AST
 * :doc:`ast_cursor <generated/ast_cursor>` — AST cursor navigation for walking expression trees
 * :doc:`ast_used <generated/ast_used>` — collect all types used by a set of functions (for code generation)
 * :doc:`ast_match <generated/ast_match>` — AST pattern matching via reverse reification: match expressions against structural patterns
-* :doc:`quote <generated/quote>` — AST quasiquotation for constructing syntax trees from inline code
 * :doc:`type_traits <generated/type_traits>` — compile-time type introspection and manipulation macros
 * :doc:`typemacro_boost <generated/typemacro_boost>` — type macro and template structure support infrastructure
 * :doc:`dynamic_cast_rtti <generated/dynamic_cast_rtti>` — runtime dynamic casting between class hierarchies

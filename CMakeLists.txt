@@ -229,8 +229,7 @@ MACRO(DAS_AOT_EXT input_files genList mainTarget dasAotTool dasAotToolArg)
         list(APPEND all_outputs ${out_src})
         list(APPEND ${genList} ${out_src})
 
-        # The compile-time file path reaches generated code (quote-lowered
-        # functions embed it in hashed constants), so the input must be
+        # The compile-time file path reaches generated code, so the input must be
         # spelled EXACTLY as the dastest suite spells it when running from
         # the source root — source-root-relative. An absolute input here
         # desyncs the AOT hash against `test_aot -use-aot --test tests`

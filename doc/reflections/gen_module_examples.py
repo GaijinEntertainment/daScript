@@ -1154,14 +1154,6 @@ See also :doc:`profiler` for the core profiling infrastructure.""",
     "require daslib/profiler_boost",
 )
 
-reg("quote",
-    """The QUOTE module provides quasiquotation support for AST construction.
-It allows building AST nodes using daslang syntax with ``$``-prefixed
-splice points for inserting computed values, making macro writing more
-readable and less error-prone than manual AST construction.""",
-    "require daslib/quote",
-)
-
 reg("refactor",
     """The REFACTOR module implements automated code refactoring transformations.
 It provides tools for renaming symbols, extracting functions, and other
