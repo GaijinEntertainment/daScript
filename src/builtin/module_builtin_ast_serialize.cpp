@@ -2751,7 +2751,6 @@ namespace das {
         program->isCompiling = false;
         program->markMacroSymbolUse();
         // program->deriveAliases(ignore_logs); // this info should already be there
-        program->allocateStack(ignore_logs,true,false);
         program->makeMacroModule(ignore_logs);
     // unbind the module from the program
         return program->thisModule.release();
