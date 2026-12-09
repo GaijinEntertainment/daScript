@@ -1280,6 +1280,7 @@ namespace das {
     }
 
     void rtti_builtin_program_for_each_registered_module ( const TBlock<void,Module *> & block, Context * context, LineInfoArg * at ) {
+        for ( auto lm = daScriptEnvironment::getBound()->lazyBuiltinModules; lm && lm->name; ++lm ) Module::require(lm->name);
         Module::foreach([&](Module * pm) -> bool {
             vec4f args[1] = { cast<Module *>::from(pm) };
             context->invoke(block, args, nullptr, at);
@@ -1876,6 +1877,7 @@ namespace das {
             addAnnotation(new LineInfoAnnotation(lib));
                 addCtor<LineInfo>(*this,lib,"LineInfo","LineInfo");
                 addCtor<LineInfo,FileInfo *,int,int,int,int>(*this,lib,"LineInfo","LineInfo");
+                makeType<vector<LineInfo>>(lib);
             addAnnotation(new DummyTypeAnnotation("recursive_mutex","recursive_mutex",sizeof(recursive_mutex),alignof(recursive_mutex)));
             addUsing<recursive_mutex>(*this, lib, "das::recursive_mutex");
             // name lookup builder for the standalone emitters

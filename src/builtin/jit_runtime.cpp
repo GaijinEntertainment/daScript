@@ -601,6 +601,7 @@ extern "C" {
                                             const char * funcMangledName,
                                             void ** dllGlobal ) {
         if ( !moduleName ) moduleName = "";
+        Module::require(moduleName);
         bool found = false;
         Module::foreach([&](Module * module) -> bool {
             if ( module->name != moduleName ) return true;
@@ -639,6 +640,7 @@ extern "C" {
 
     DAS_API Annotation *jit_get_annotation ( const char * moduleName,
                                                  const char * annName ) {
+        Module::require(moduleName);
         Annotation *result = nullptr;
         Module::foreach([&](Module * module) -> bool {
             if ( module->name != moduleName ) return true;
@@ -681,6 +683,7 @@ extern "C" {
     DAS_API uint32_t jit_get_handled_field_offset ( const char * moduleName,
                                                     const char * typeName,
                                                     const char * fieldName ) {
+        Module::require(moduleName);
         uint32_t offset = (uint32_t)-1;
         Module::foreach([&](Module * module) -> bool {
             if ( module->name != moduleName ) return true;
@@ -733,6 +736,7 @@ extern "C" {
     static thread_local JitAbiCheckReport g_abiCheck;
 
     static TypeAnnotation * jit_find_handled_annotation ( const char * moduleName, const char * typeName ) {
+        Module::require(moduleName);
         TypeAnnotation * found = nullptr;
         Module::foreach([&](Module * module) -> bool {
             if ( module->name != moduleName ) return true;

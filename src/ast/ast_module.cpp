@@ -252,6 +252,21 @@ namespace das {
         });
     }
 
+    static void collectModuleTypes ( Module * m, gc_root * from ) {
+        TypeDeclRemap remap;
+        m->module_gc_root->typeRemap = &remap;
+        m->gc_collect(from);
+        m->module_gc_root->typeRemap = nullptr;
+    }
+
+    static void initializeLazyModule ( Module * m, gc_root * from ) {
+        if ( !m->initDependencies() ) {
+            DAS_FATAL_ERROR("Unable to initialize module %s\n", m->name.c_str());
+        }
+        collectModuleTypes(m, from);
+        m->freeze();
+    }
+
     void Module::Initialize() {
         daScriptEnvironment::ensure();
         static bool atexit_registered = (atexit(daslang_atexit_audit), true);
@@ -273,10 +288,7 @@ namespace das {
         // Collect reachable TypeDecl from thread root into module roots, sweep the rest.
         auto & threadRoot = gc_root::gc_get_thread_root();
         for ( auto m = daScriptEnvironment::getBound()->modules; m ; m = m->next ) {
-            TypeDeclRemap remap;
-            m->module_gc_root->typeRemap = &remap;
-            m->gc_collect(&threadRoot);
-            m->module_gc_root->typeRemap = nullptr;
+            collectModuleTypes(m, &threadRoot);
         }
         threadRoot.gc_sweep();
         for ( auto m = daScriptEnvironment::getBound()->modules; m ; m = m->next ) {
@@ -369,14 +381,34 @@ namespace das {
         modules = other.modules;
     }
 
+    static Module * findBoundModule ( const string & name ) {
+        Module * found = nullptr;
+        Module::foreach([&](Module * m) {
+            if ( m->name == name ) found = m;
+            return found == nullptr;
+        });
+        return found;
+    }
+
+    static Module * constructLazyBuiltinModule ( const string & name ) {
+        auto env = daScriptEnvironment::getBound();
+        auto lm = env->lazyBuiltinModules;
+        while ( lm && lm->name && name != lm->name ) ++lm;
+        if ( !lm || !lm->name ) return nullptr;
+        if ( !env->g_modulesInitialized ) {
+            gc_active_scope scope(&gc_root::gc_get_thread_root());
+            return lm->make();
+        }
+        gc_guard scope;
+        auto m = lm->make();
+        initializeLazyModule(m, &scope.guard_root);
+        return m;
+    }
+
     Module * Module::require ( const string & name ) {
         if ( !daScriptEnvironment::getBound() ) return nullptr;
-        for ( auto m = daScriptEnvironment::getBound()->modules; m != nullptr; m = m->next ) {
-            if ( m->name == name ) {
-                return m;
-            }
-        }
-        return nullptr;
+        if ( auto m = findBoundModule(name) ) return m;
+        return constructLazyBuiltinModule(name);
     }
 
     Module * Module::requireEx ( const string & name, bool allowPromoted, const string & requireName, const string & expectedFileName ) {
@@ -408,7 +440,7 @@ namespace das {
                 }
             }
         }
-        return nullptr;
+        return constructLazyBuiltinModule(name);
     }
 
     Type Module::getOptionType ( const string & optName ) const {
@@ -1397,6 +1429,7 @@ namespace das {
         vector<AnnotationPtr> ptr;
         string moduleName, annName;
         splitTypeName(name, moduleName, annName);
+        if ( !moduleName.empty() ) Module::require(moduleName);
         Module::foreach([&](Module * pm) -> bool {
             if ( auto pp = pm->findAnnotation(annName) )
                 ptr.push_back(pp);
