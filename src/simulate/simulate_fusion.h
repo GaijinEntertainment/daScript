@@ -67,13 +67,63 @@ namespace das {
         }
     }
 
-    struct SimNodeInfo {
-        string  name;
-        string  typeName;
-        size_t  typeSize;
+    struct SimNodeName {
+        uint32_t    name;
+        uint32_t    typeName;
+        uint32_t    hash;
     };
 
-    typedef das_hash_map<SimNode *,SimNodeInfo> SimNodeInfoLookup;
+    struct SimNodeInfo {
+        SimNode *   node;
+        uint32_t    id;
+    };
+
+    struct SimNodeInfoLookup {
+        vector<SimNodeInfo> collected;
+        vector<SimNodeInfo> slots;
+        vector<SimNodeName> names;
+        vector<uint32_t>    nameSlots;
+        vector<char>        text;
+        uint32_t            textSize = 0;
+        uint32_t            shift = 64;
+        mutable SimNode *               lastNode[2] = {};
+        mutable const SimNodeName *     lastName[2] = {};
+        struct RecentName { const char * name; uint32_t id; uint32_t typeLength; };
+        RecentName          recent[256] = {};
+        SimNodeInfoLookup ();
+        uint32_t intern ( const char * name, const char * typeName, size_t typeLength );
+        uint32_t internRecent ( const char * name, const char * typeName, size_t typeLength ) {
+            auto & rn = recent[((uintptr_t(name) >> 3) ^ (typeLength * 37) ^ (typeLength ? uint8_t(typeName[0]) : 0)) & 255];
+            if ( rn.name==name && rn.typeLength==typeLength ) {
+                const auto & nm = names[rn.id];
+                if ( strcmp(str(nm.name), name)==0 && memcmp(str(nm.typeName), typeName, typeLength)==0 ) return rn.id;
+            }
+            rn = { name, intern(name, typeName, typeLength), uint32_t(typeLength) };
+            return rn.id;
+        }
+        void build ();
+        const SimNodeName * find ( SimNode * node ) const {
+            if ( lastNode[0]==node ) return lastName[0];
+            if ( lastNode[1]==node ) return lastName[1];
+            const SimNodeName * found = nullptr;
+            if ( shift!=64 ) {
+                size_t mask = slots.size() - 1;
+                for ( size_t slot = (uint64_t(intptr_t(node)) * 0x9E3779B97F4A7C15ull) >> shift; slots[slot].node; slot = (slot + 1) & mask ) {
+                    if ( slots[slot].node==node ) { found = &names[slots[slot].id]; break; }
+                }
+            }
+            lastNode[1] = lastNode[0]; lastName[1] = lastName[0];
+            lastNode[0] = node; lastName[0] = found;
+            return found;
+        }
+        static bool same ( const char * a, const char * b ) {
+            while ( *a && *a==*b ) { ++a; ++b; }
+            return *a==*b;
+        }
+        const char * str ( uint32_t offset ) const { return text.data() + offset; }
+    private:
+        uint32_t addText ( const char * str, size_t length );
+    };
 
     struct FusionPoint {
         virtual SimNode * fuse ( const SimNodeInfoLookup &, SimNode * node, Context * ) const { return node; }
