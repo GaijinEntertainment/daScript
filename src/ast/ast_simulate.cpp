@@ -3995,16 +3995,6 @@ namespace das
                     if ( folding ) {
                         gfun.debugInfo->flags &= ~ (FuncInfo::flag_init | FuncInfo::flag_shutdown);
                     }
-                    if ( debuggerOrGC ) {
-                        // number the body BEFORE building sim nodes and locals info: the
-                        // positions stamp each expression's sim node as it is built (see
-                        // SimulateVisitor::setE), and the intervals feed the locals gate
-                        // (see LocalVariableInfo::openPos)
-                        gfun.debugInfo->spaceId = frameSpaceId(index);
-                        helper.stampFramePositions(pfun->body, gfun.debugInfo->spaceId);
-                        helper.appendLocalVariables(gfun.debugInfo, pfun->body);
-                        helper.appendGlobalVariables(gfun.debugInfo, pfun);
-                    }
                     gfun.stackSize = pfun->totalStackSize;
                     gfun.mangledNameHash = MNH;
                     gfun.aotFunction = nullptr;
@@ -4019,13 +4009,32 @@ namespace das
                     if ( pfun->module->builtIn && !pfun->module->promoted ) {
                         gfun.builtin = true;
                     }
-                    gfun.code = pfun->simulate(context);
                     if ( pfun->pinvoke ) {
                         anyPInvoke = true;
                         gfun.pinvoke = true;
                     }
                     lookupFunctionTable.push_back(pfun);
                 });
+            }
+        }
+        buildMNLookup(context, lookupFunctionTable, logs);
+        buildGMNLookup(context, logs);
+        buildADLookup(context, logs);
+        if ( totalFunctions ) {
+            for ( auto pfun : lookupFunctionTable ) {
+                auto index = indexOf(pfun);
+                auto & gfun = context.functions[index];
+                if ( debuggerOrGC ) {
+                    // number the body BEFORE building sim nodes and locals info: the
+                    // positions stamp each expression's sim node as it is built (see
+                    // SimulateVisitor::setE), and the intervals feed the locals gate
+                    // (see LocalVariableInfo::openPos)
+                    gfun.debugInfo->spaceId = frameSpaceId(index);
+                    helper.stampFramePositions(pfun->body, gfun.debugInfo->spaceId);
+                    helper.appendLocalVariables(gfun.debugInfo, pfun->body);
+                    helper.appendGlobalVariables(gfun.debugInfo, pfun);
+                }
+                gfun.code = pfun->simulate(context);
             }
             // global inits and annotation simulate build nodes outside any position space
             helper.exprFramePos.clear();
@@ -4070,9 +4079,6 @@ namespace das
         }
         //
         context.globalInitStackSize = globalInitStackSize;
-        buildMNLookup(context, lookupFunctionTable, logs);
-        buildGMNLookup(context, logs);
-        buildADLookup(context, logs);
         context.simEnd();
         // if RTTI is enabled
         if (errors.size()) {
