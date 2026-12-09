@@ -1,9 +1,10 @@
 # dasLLAMA Architecture - the speculative round's host seams
 
 Companion to `ARCHITECTURE_GPU_MTP.md`; a section is cited by its anchor. This document carries how the Metal DFlash2 round
-keeps the host off the device's critical path: the verify encoded while the pass runs, and the n-gram model's commit stage
-folded into the buffers it follows; how the NextN round of an n-gram model does the same with its draft; and the n-gram
-heads' gather on the device, which takes the host out from between a pick and the step that reads it. The round itself, its two command buffers and the device accept are
+keeps the host off the device's critical path: the verify encoded while the pass runs, the next round's pass committed behind
+the verify, and the n-gram model's commit stage folded into the buffers it follows; how the NextN round of an n-gram model does the same with its draft; and the n-gram
+heads' gather on the device, which takes the host out from between a pick and the step that reads it.
+The round itself, its two command buffers and the device accept are
 `ARCHITECTURE_GPU_MTP.md#mtp-round-one-join`; the replay's own form is `ARCHITECTURE_GPU_MTP_DECODE.md#mtp-replay-form`.
 
 ### The verify is encoded while the pass runs {#verify-ahead}
@@ -29,6 +30,38 @@ held so the round's land still lands what it owes), pokes the rows' contexts off
 gather input (`verify_ple_rows_poke`; the gathered side rows themselves where the host gathers), and only then commits. The poke is a shared buffer's contents written before its command
 buffer is committed, so the device reads the rows the ids name; the seam left is the commit-to-start of one buffer instead
 of the encode of ~1600 dispatches.
+
+### The next round's pass is committed behind the verify {#pass-ahead}
+
+**A greedy held round commits the next round's pass before it waits its verify, because a pass encoded after the verify lands
+leaves the device idle through the host's wake, walk and encode** (`DASLLAMA_METAL_PASS_AHEAD`, `set_metal_pass_ahead`; a
+single stream's round over a model whose verify takes its rows off the device, `metal_verify_takes_device_rows`). What the
+next pass needs from the round is its accepted count n: the commit stores rows 0..n, and the block stands at `pos + n + 1`
+off row n's pick. The count is the device's (`MetalDflashNext`, the verify's tail after its rows' picks): the leading run of
+picks that equal the id the next row verified, under the round's live rows, cut past the first accepted draft among the
+stream's stop ids - the host walk's count (`mtp_accept_walk`), which the round's commit must repeat for the pass to stand.
+
+**The pass is encoded once and its count-dependent arguments are chosen on the device.** Before the verify is encoded
+(`MetalVerifyNext.prepare`, `df_next_prepare`) the drafter encodes the pass into a command buffer of its own with every kargs
+struct bound from a device block in place of inline bytes (`kargs_block_begin`), and records one block of those structs a
+count the round can land: the real encode at the full count, and a dry encode a count that issues nothing and sums the
+encode's shape - its pipelines, bound buffers and offsets, grids - from the split-K scratch turn the real encode started at
+(`pf_split_k_turn`), since a site takes the two scratch planes in turn. A count whose shape differs from the real encode's (the
+matrix attention's pieces crossing a step, a ring run that wraps) builds no pass that round, and the round after encodes its
+own. The verify's tail copies the landed count's block into the bound one, writes row n's pick as the pass's anchor
+(`btok[0]`: the pass's embed and its walk read it there), and lays the verify's capture image out as the commit's rows
+(`MetalDflashCapRows`), so the commit reads no host copy. The commit computes every verified row and stores the first n + 1:
+the ring store's element count is a kargs field apart from its grid (`tw_half`'s `grid_n`), and a slot past the count
+keeps the row a windowed layer still attends.
+
+**The round's order.** The verify is committed; the held pass is waited and its picks read off the device
+(`df_next_committed`: the pass behind the verify writes the same lists, so the round's land takes them from the host copy);
+the next pass is committed; the verify is waited. The device then runs the next pass as the verify ends, and the host walks,
+commits and encodes the next verify under it. The round's commit seam finds its rows stored (`df_commit`: the position and
+the count match the pass's), and the next round's select takes the pass as its held pass where the ask is the one it encoded
+- the anchor, the position, the rows, the drafts, the span and the cut (`df_next_adopt`). Any other ask waits the pass and
+drops it (`df_next_settle`), as does every seam that pokes the drafter's buffers or moves a ring: a waited pass, a joint
+round, a ring's growth, a session's drop. A commit that does not match starts the stream's context over past its rows.
 
 ### The n-gram model's commit stage rides the buffers it follows {#commit-one}
 

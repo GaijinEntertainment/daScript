@@ -1894,9 +1894,12 @@ def private dflash_commit(var s : Session; pos0, rows : int64) {
 
 //! the ring positions a block of `rows` at `pos0` attends in a ring of `w` slots: from the oldest position its last row still
 //! sees (or the oldest the ring holds valid) up to the context's end
-def private ring_span(q : DflashSeq; pos0, rows, w : int64) : tuple<lo : int64; nctx : int64> {
-    let lo = max(q.valid_lo, max(0l, pos0 + rows - 1l - (w - 1l)))
-    return (lo = lo, nctx = max(0l, q.ctx - lo))
+def private ring_span(q : DflashSeq; pos0, rows, w : int64) : tuple<lo : int64; nctx : int64> => dflash_span(q.valid_lo, q.ctx, pos0, rows, w)
+
+//! ... of a context valid from `valid_lo` and committed to `ctx`
+def dflash_span(valid_lo, ctx, pos0, rows, w : int64) : tuple<lo : int64; nctx : int64> {
+    let lo = max(valid_lo, max(0l, pos0 + rows - 1l - (w - 1l)))
+    return (lo = lo, nctx = max(0l, ctx - lo))
 }
 
 //! the slots of layer `l` in a ring whose dense layers hold `cap`: its window, or `cap`

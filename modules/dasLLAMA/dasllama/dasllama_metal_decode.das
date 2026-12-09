@@ -3170,8 +3170,19 @@ def mtp_round_trace(tag : string; s : Session; pos, k, nr, a, vocab : int64) {
     to_log(LOG_INFO, "{line}\n")
 }
 
+//! the block drafter's stages after the verify's picks: its device accept, and the count for the pass committed behind the verify
+def private enc_verify_drafter_tail(enc : MetalComputeEncoder?; r : StepRes; dev_rows : MetalBuffer?; dev_accept, next : bool) {
+    if (dev_accept) {
+        invoke(g_v_accept.encode, enc, r.blog, r.bvarg, dev_rows, r.nrows)
+    }
+    if (next) {
+        invoke(g_v_next.tail, enc, r.bvarg, dev_rows, r.bcap, r.nrows)
+    }
+}
+
 [arch(at="../ARCHITECTURE_GPU_MTP.md#mtp-verify-draft-warm"), arch(at="../ARCHITECTURE_GPU_MTP.md#verify-serial-encoder"), arch(at="../ARCHITECTURE_GPU_MTP.md#mtp-nextn-chain")]
-def private encode_verify_step(t : Model; var r : StepRes; dev_rows : MetalBuffer?; head, dev_accept : bool; commit : bool = true; ple_tail : bool = false) {
+def private encode_verify_step(t : Model; var r : StepRes; dev_rows : MetalBuffer?; head, dev_accept : bool; commit : bool = true; ple_tail : bool = false;
+                               next : bool = false) {
     let c = t.config
     let dim = c.dim
     let nr = r.nrows   //! every group's rows together
@@ -3221,9 +3232,7 @@ def private encode_verify_step(t : Model; var r : StepRes; dev_rows : MetalBuffe
     enc_cls_tail_rows(t, r, enc, t.rms_final_off, r.blog, nr)
     if (r.bvarg != null) {
         enc_argmax_two_pass(enc, r.blog, r.bvarg, r.u_vocab, nr)
-        if (dev_accept) {
-            invoke(g_v_accept.encode, enc, r.blog, r.bvarg, dev_rows, nr)
-        }
+        enc_verify_drafter_tail(enc, r, dev_rows, dev_accept, next)
     }
     enc_sel_tail(t, r, enc, r.blog, nr)
     if (r.hc) {
@@ -3818,6 +3827,42 @@ def metal_verify_accept_register(var acc : MetalVerifyAccept) {
     g_v_accept_set = true
 }
 
+//! A block drafter's pass ahead of the verify's wait: `prepare` builds the next round's pass before the verify of `n` rows at
+//! `pos` is encoded (false = not this round), `tail` encodes the round's count and the captures' hand-over after the rows' picks
+//! (`ids` the rows' device ids, `bcap` the capture image of `nr` rows), `committed` follows the verify's commit
+struct MetalVerifyNext {
+    prepare : function<(t : Model; var s : Session; pos, n : int64) : bool>
+    tail : function<(enc : MetalComputeEncoder?; picks, ids, bcap : MetalBuffer?; nr : int64) : void>
+    committed : function<() : void>
+}
+var private g_v_next : MetalVerifyNext
+var private g_v_next_set = false
+
+//! the attached block drafter's pass ahead, until `metal_verify_next_unregister`
+[arch(at="../ARCHITECTURE_GPU_MTP_ROUND.md#pass-ahead")]
+def metal_verify_next_register(var nxt : MetalVerifyNext) {
+    g_v_next <- nxt
+    g_v_next_set = true
+}
+
+//! a greedy single-stream round off device rows (`dev`), its verify committed as it is encoded (neither `late` nor behind a
+//! `held` draft), hands its count to the pass committed behind the verify `r` of `n` rows at `pos`: the drafter built that pass, true
+def private verify_next_prepare(t : Model; var s : Session; r : StepRes; dev, late, held : bool; pos, n : int64) : bool
+    => (g_v_next_set && dev && !late && !held && r.bvarg != null && r.bcap != null && !r.png && !r.hc && mtp_seat_accept_walk_asked()
+        && invoke(g_v_next.prepare, t, s, pos, n))
+
+//! the verify is committed, with a pass to follow it where `next`
+def private verify_next_committed(next : bool) {
+    if (next) {
+        invoke(g_v_next.committed)
+    }
+}
+
+def metal_verify_next_unregister() {
+    g_v_next_set = false
+    g_v_next = MetalVerifyNext()
+}
+
 def metal_verify_accept_unregister() {
     g_v_accept_set = false
     g_v_accept = MetalVerifyAccept()
@@ -4166,7 +4211,9 @@ def private metal_mtp_verify_seat(t : Model; var s : Session; toks : array<int64
     let ts_enc_us = ref_time_ticks()
     let ple_tail = ple_tail_armed(s, r)
     r.blive = dev_rows != null ? dev_live : null   //! the experts read the round's kept depth: the rows past it take none
-    encode_verify_step(t, r, dev_rows, head, dev_accept, !late && (!held || held_dev), ple_tail)
+    let next = verify_next_prepare(t, s, r, dev_rows != null, late, held, pos, n)
+    encode_verify_step(t, r, dev_rows, head, dev_accept, !late && (!held || held_dev), ple_tail, next)
+    verify_next_committed(next)
     if (late) {
         verify_late_commit(t, s, r, n, pos)
     } elif (held && !held_dev) {

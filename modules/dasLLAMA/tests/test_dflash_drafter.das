@@ -693,6 +693,7 @@ struct private MetalDflashKnobs {
     accept : bool
     tape : bool
     unwaited : bool
+    pass_ahead : bool
 }
 
 //! every knob as its getter reads it (the Metal ones false off the Metal build)
@@ -703,6 +704,7 @@ def private metal_dflash_knobs() : MetalDflashKnobs {
         k.accept = get_metal_dflash_accept()
         k.tape = get_metal_replay_tape()
         k.unwaited = get_metal_replay_unwaited()
+        k.pass_ahead = get_metal_pass_ahead()
     }
     return k
 }
@@ -715,6 +717,7 @@ def private set_metal_dflash_knobs(k : MetalDflashKnobs) {
         set_metal_dflash_accept(k.accept)
         set_metal_replay_tape(k.tape)
         set_metal_replay_unwaited(k.unwaited)
+        set_metal_pass_ahead(k.pass_ahead)
     }
 }
 
@@ -728,7 +731,8 @@ def private metal_lossless_legs(t : T?; var m : Model; drafter : string; fmts, t
                                 tag : string; rows8 : bool) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
         let knobs0 = metal_dflash_knobs()
-        set_metal_dflash_knobs(MetalDflashKnobs(record = true, select = true, accept = true, tape = true, unwaited = true))
+        var knobs = MetalDflashKnobs(record = true, select = true, accept = true, tape = true, unwaited = true, pass_ahead = true)
+        set_metal_dflash_knobs(knobs)
         //! the device selector draws over the draft cut's rows, the host's selector over the vocabulary: uncut, one distribution
         with_metal_draft_rows(0l) {
             metal_lossless_trunk_legs(t, m, drafter, fmts, trunk_fmts, tag, rows8)
@@ -755,6 +759,9 @@ def private metal_lossless_trunk_legs(t : T?; var m : Model; drafter : string; f
             t |> success(sel.held > 0l && sel.held == sel.selected, "{tag}: the device selector ended {sel.selected} passes, {sel.held} of them held for the verify unwaited")
             t |> equal(metal_dflash_accepted(), sel.held, "{tag}: every held pass's verify landed its accept on the device")
             site_witnesses(t, fmts, trunk_fmts, tag, rows8)
+            let pa = metal_pass_ahead_rounds()
+            t |> success(pa.taken > 0l && pa.lost == 0l,
+                "{tag}: the rounds took {pa.taken} passes committed behind their verifies and dropped {pa.lost} ({pa.declined} rounds built none)")
             detach_dflash_drafter()
             set_metal_dflash_accept(false)
             set_metal_replay_unwaited(false)
@@ -785,9 +792,29 @@ def private metal_lossless_trunk_legs(t : T?; var m : Model; drafter : string; f
             set_dflash_record(false)
             t |> equal(host_sel, dev, "{tag}: the host's selector over the device pass accepts the device selector's count")
             same_drafts(t, m, dev_drafts, host_drafts, "{tag}: the device selector's drafts are the host selector's")
+            metal_pass_ahead_legs(t, m, drafter, dev, dev_drafts, tag)
             depth_walk(t, m, drafter, SHALLOW_DEPTH, "{tag} device arm at depth {SHALLOW_DEPTH}")
             depth_walk(t, m, drafter, 0l, "{tag} device arm, no depth set")
         }
+    }
+}
+
+//! the device arm's walk again with the pass encoded after its verify lands (no pass taken), drafting `dev_drafts` and
+//! accepting `dev`: the pass-ahead knob moves only where the next pass's command buffer is committed, so both walks' logits are
+//! bit-identical
+def private metal_pass_ahead_legs(t : T?; var m : Model; drafter : string; dev : int64; dev_drafts : array<int64>; tag : string) {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        let pa0 = get_metal_pass_ahead()
+        set_metal_pass_ahead(false)
+        set_dflash_record(true)
+        let waited = metal_lossless_walk(t, m, drafter, true, "{tag} device arm, the pass encoded after the verify")
+        var inscope waited_drafts <- dflash_recorded_drafts()
+        t |> equal(metal_pass_ahead_rounds().taken, 0l, "{tag}: the knob off, no pass is committed behind a verify")
+        detach_dflash_drafter()
+        set_metal_pass_ahead(pa0)
+        set_dflash_record(false)
+        t |> equal(waited, dev, "{tag}: the pass encoded after the verify accepts the count of the pass committed behind it")
+        same_drafts(t, m, dev_drafts, waited_drafts, "{tag}: the pass committed behind the verify drafts the waited round's ids")
     }
 }
 

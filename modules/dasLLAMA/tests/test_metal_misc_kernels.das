@@ -158,15 +158,26 @@ def private cls_select_gate(t : T?; var dev, queue; vocab : int) {
     sel_gate_compare(t, tag, got, want, int64(vocab))
 }
 
-//! `n` written elements of plane `p` read back, and the count of the 8 past them that left the sentinel (`sentinel`, or NaN)
-def private df_plane_and_past(mc : MetalCell; p, n : int; sentinel : auto(TT)) : tuple<run : array<TT -const>; moved : int> {
-    var inscope whole <- mc |> plane_as(p, sentinel, n + 8)
+//! the count of `a`'s elements in [`lo`, `hi`) that left the sentinel (`sentinel`, or NaN), logged with the first such index
+//! under `what`
+def private sentinel_scan(what : string; a : array<auto(TT)>; lo, hi : int; sentinel : TT) : int {
     var moved = 0
-    for (i in range(n, n + 8)) {
-        if (!(whole[i] == sentinel || (sentinel != sentinel && whole[i] != whole[i]))) {
+    var first = -1
+    for (i in range(lo, hi)) {
+        if (!(a[i] == sentinel || (sentinel != sentinel && a[i] != a[i]))) {
             moved++
+            first = first < 0 ? i : first
         }
     }
+    to_log(LOG_INFO, "{what}: {moved} of {hi - lo} slots left the sentinel, the first at {first}\n")
+    return moved
+}
+
+//! `n` written elements of plane `p` read back, and the count of the 8 past them that left the sentinel (`sentinel`, or NaN),
+//! the scan logged under `what`
+def private df_plane_and_past(mc : MetalCell; what : string; p, n : int; sentinel : auto(TT)) : tuple<run : array<TT -const>; moved : int> {
+    var inscope whole <- mc |> plane_as(p, sentinel, n + 8)
+    let moved = sentinel_scan("{what}: past the run", whole, n, n + 8, sentinel)
     return (run <- [for (i in range(n)); whole[i]], moved = moved)
 }
 
@@ -219,12 +230,12 @@ def private df_topk_gate(t : T?; var dev, queue; leg : DfTopkLeg) {
             invoke(km.enc, enc, pso_m, mc.buf[ppv], mc.buf[ppid], mc.buf[pid], mc.buf[pv], mka, int64(rows))
         }
         return if (!ran)
-        var inscope pids <- df_plane_and_past(mc, ppid, np, DF_OUT_SENTINEL)
-        var inscope pvals <- df_plane_and_past(mc, ppv, np, NAN_SENTINEL)
+        var inscope pids <- df_plane_and_past(mc, "{tag} ppid", ppid, np, DF_OUT_SENTINEL)
+        var inscope pvals <- df_plane_and_past(mc, "{tag} ppv", ppv, np, NAN_SENTINEL)
         df_check_lists(t, "{tag}: the {nsl} slices' ids", pids.run, part_ids, part_live, k)
         df_check_lists(t, "{tag}: the {nsl} slices' logits", pvals.run, part_vals, part_live, k)
-        var inscope ids <- df_plane_and_past(mc, pid, rows * k, DF_OUT_SENTINEL)
-        var inscope vals <- df_plane_and_past(mc, pv, rows * k, NAN_SENTINEL)
+        var inscope ids <- df_plane_and_past(mc, "{tag} pid", pid, rows * k, DF_OUT_SENTINEL)
+        var inscope vals <- df_plane_and_past(mc, "{tag} pv", pv, rows * k, NAN_SENTINEL)
         df_check_lists(t, "{tag}: ids", ids.run, want.ids, row_live, k)
         df_check_lists(t, "{tag}: logits", vals.run, want.vals, row_live, k)
         t |> equal(pids.moved + pvals.moved + ids.moved + vals.moved, 0, "{tag}: the slots past every run keep their sentinel")
@@ -484,8 +495,8 @@ def private df_accept_gate(t : T?; var dev, queue; nr, vocab, m : int; none : bo
             invoke(kc.enc, enc, pso_c, mc.buf[plg], mc.buf[ppick], mc.buf[pids], mc.buf[prow], mc.buf[pw], ka, mc.buf[plive], int64(vocab))
         }
         return if (!ran)
-        var inscope words <- df_plane_and_past(mc, pw, nr + 2, DF_OUT_SENTINEL)
-        var inscope row <- df_plane_and_past(mc, prow, vocab, NAN_SENTINEL)
+        var inscope words <- df_plane_and_past(mc, "{tag} pw", pw, nr + 2, DF_OUT_SENTINEL)
+        var inscope row <- df_plane_and_past(mc, "{tag} prow", prow, vocab, NAN_SENTINEL)
         check_exact(t, "{tag}: the count, the next anchor and every row's pick", words.run, want.words)
         check_exact(t, "{tag}: the committed row's logits", row.run, want.row)
         t |> equal(words.moved + row.moved, 0, "{tag}: the slots past the landing and the row keep their sentinel")
@@ -493,6 +504,177 @@ def private df_accept_gate(t : T?; var dev, queue; nr, vocab, m : int; none : bo
             var inscope next_row <- [for (i in range(vocab)); lg[(m + 1) * vocab + i]]
             t |> success(mismatch_exact(row.run, next_row) > 0, "{tag}: the control - row {m + 1}'s logits differ from the landed row")
         }
+    }
+}
+
+//! the pass ahead's count over `nr` verify rows whose drafts match the rows' picks for the first `m` and, past a mismatched
+//! draft, again, under `live` rows (0 = every row) and `nstop` stop ids of which draft `stop_at` is one (0 = none is): the
+//! count, the block of its candidate, the anchor and the landed words bit for bit the CPU walk's, the slots past each at
+//! their sentinel; the controls are a stop that cuts the run short and the neighbor counts' blocks, which differ
+def private df_next_gate(t : T?; var dev, queue; nr, m, live, nstop, stop_at : int) {
+    let tag = "dflash next nr={nr} m={m} live={live} stops={nstop} stop_at={stop_at}"
+    let stride = 1024
+    let blk = 512
+    var inscope picks <- [for (r in range(nr)); uint(100 + df_hash(r + 3) % 5000)]
+    var inscope ids <- [for (r in range(nr)); r == 0 ? 17u : r - 1 == m ? picks[r - 1] + 1u : picks[r - 1]]
+    var inscope stops <- [for (i in range(max(nstop, 1))); uint(900000 + i)]
+    if (stop_at > 0) {
+        stops[nstop / 2] = ids[stop_at]
+    }
+    let rows_live = live > 0 ? min(live, nr) : nr
+    var run = 0
+    while (run + 1 < rows_live && picks[run] == ids[run + 1]) {
+        run++
+    }
+    var n = run
+    for (j in range(run)) {
+        if (nstop > 0 && find_index(stops, ids[j + 1]) >= 0) {
+            n = j + 1
+            break
+        }
+    }
+    if (stop_at > 0 && stop_at < run) {
+        t |> success(n == stop_at && n < run, "{tag}: the control - the stop cuts the run of {run} at {n}")
+    }
+    var inscope cand <- [for (i in range(nr * stride)); uint(df_hash(i + 11))]
+    var inscope want <- [for (i in range(blk)); cand[n * stride + i]]
+    with_metal_cell(dev, queue) $(var mc : MetalCell) {
+        var err : string
+        let kc = kernel_of(@@enc_dflash_next)
+        var pso = mc |> keep_stamp(kc, err)
+        return if (!pso_ok(t, tag, pso, err))
+        let ppick = mc |> in_plain(picks)
+        let pids = mc |> in_plain(ids)
+        let plive = mc |> in_plain([uint(rows_live)])
+        let pstops = mc |> in_plain(stops)
+        let pcand = mc |> in_plain(cand)
+        let pargs = mc |> out_words(blk + 8, DF_OUT_SENTINEL)
+        let ptok = mc |> out_words(1 + 8, DF_OUT_SENTINEL)
+        let pw = mc |> out_words(2 + 8, DF_OUT_SENTINEL)
+        var ka = DflashNextArgs(nr = uint(nr), blk = uint(blk), stride = uint(stride), nstop = uint(nstop))
+        let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
+            invoke(kc.enc, enc, pso, mc.buf[ppick], mc.buf[pids], mc.buf[plive], mc.buf[pstops], mc.buf[pcand], mc.buf[pargs], mc.buf[ptok], mc.buf[pw], ka,
+                int64(blk))
+        }
+        return if (!ran)
+        var inscope args <- df_plane_and_past(mc, "{tag} pargs", pargs, blk, DF_OUT_SENTINEL)
+        var inscope tok <- df_plane_and_past(mc, "{tag} ptok", ptok, 1, DF_OUT_SENTINEL)
+        var inscope words <- df_plane_and_past(mc, "{tag} pw", pw, 2, DF_OUT_SENTINEL)
+        check_exact(t, "{tag}: the count and the next anchor", words.run, [uint(n), picks[n]])
+        check_exact(t, "{tag}: the anchor in the pass's token rows", tok.run, [picks[n]])
+        check_exact(t, "{tag}: the count's kargs block", args.run, want)
+        t |> equal(args.moved + tok.moved + words.moved, 0, "{tag}: the slots past the block, the anchor and the words keep their sentinel")
+        let other = n + 1 < nr ? n + 1 : n - 1
+        if (other >= 0) {
+            var inscope near <- [for (i in range(blk)); cand[other * stride + i]]
+            t |> success(mismatch_exact(args.run, near) > 0, "{tag}: the control - count {other}'s block differs from the landed one")
+        }
+    }
+}
+
+//! a step's capture image of `rows` rows a slot laid out as the commit's first `nr` rows, a row's slots together: bit for bit
+//! the image's elements, the slots past the rows taken at their sentinel; the control is the image read a row a slot, which
+//! differs
+def private df_cap_rows_gate(t : T?; var dev, queue; rows, slots, dim, nr : int) {
+    let tag = "dflash cap rows rows={rows} slots={slots} dim={dim} nr={nr}"
+    var inscope img <- [for (i in range(slots * rows * dim)); float(df_hash(i + 29) % 4096) * 0.125 - 256.0]
+    var inscope want : array<float>
+    want |> reserve(nr * slots * dim)
+    for (r in range(nr)) {
+        for (sl in range(slots)) {
+            for (i in range(dim)) {
+                want |> push(img[(sl * rows + r) * dim + i])
+            }
+        }
+    }
+    with_metal_cell(dev, queue) $(var mc : MetalCell) {
+        var err : string
+        let kc = kernel_of(@@enc_dflash_cap_rows)
+        var pso = mc |> keep_stamp(kc, err)
+        return if (!pso_ok(t, tag, pso, err))
+        let pimg = mc |> in_(img)
+        let pdst = mc |> out_(nr * slots * dim, 0, 8)
+        var ka = DflashCapArgs(rows = uint(rows), slots = uint(slots), dim = uint(dim), nr = uint(nr))
+        let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
+            invoke(kc.enc, enc, pso, mc.buf[pimg], mc.buf[pdst], ka, int64(nr * slots * dim))
+        }
+        return if (!ran)
+        var inscope got <- df_plane_and_past(mc, "{tag} pdst", pdst, nr * slots * dim, NAN_SENTINEL)
+        check_exact(t, "{tag}: the commit's rows", got.run, want)
+        t |> equal(got.moved, 0, "{tag}: the slots past the rows taken keep their sentinel")
+        var inscope as_laid <- [for (i in range(nr * slots * dim)); img[i]]
+        t |> success(mismatch_exact(got.run, as_laid) > 0, "{tag}: the control - the image as it lies differs from the commit's rows")
+    }
+}
+
+//! a kargs block's encode on the capture-rows stamp: the dispatch whose kargs bind from a device block writes what the inline
+//! dispatch writes, its struct recorded at the block's first stride; a dry encode under other kargs issues no dispatch,
+//! records them and sums the real encode's shape, where one over another grid sums another; a block of the struct's own
+//! bytes fits it and one a byte short does not
+def private kargs_block_gate(t : T?; var dev, queue) {
+    let tag = "kargs block"
+    let rows = 4
+    let slots = 3
+    let dim = 64
+    let n = 3 * slots * dim
+    var inscope img <- [for (i in range(slots * rows * dim)); float(df_hash(i + 41) % 4096) * 0.125 - 256.0]
+    with_metal_cell(dev, queue) $(var mc : MetalCell) {
+        var err : string
+        let kc = kernel_of(@@enc_dflash_cap_rows)
+        var pso = mc |> keep_stamp(kc, err)
+        return if (!pso_ok(t, tag, pso, err))
+        let pimg = mc |> in_(img)
+        let pinl = mc |> out_(n, 0, 8)
+        let pblk = mc |> out_(n, 0, 8)
+        let pdry = mc |> out_(n, 0, 8)
+        let pka = mc |> out_words(16, 0u)
+        var rec : uint[16]
+        var ka = DflashCapArgs(rows = uint(rows), slots = uint(slots), dim = uint(dim), nr = 3u)
+        var kb = DflashCapArgs(rows = uint(rows), slots = uint(slots), dim = uint(dim), nr = 2u)
+        var real, dry, other, exact, small : tuple<bytes : uint64; sum : uint64; fits : bool>
+        var dispatched = 0l
+        var issued = 0l
+        let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
+            let c0 = metal_dispatch_calls()
+            invoke(kc.enc, enc, pso, mc.buf[pimg], mc.buf[pinl], ka, int64(n))
+            kargs_block_begin(mc.buf[pka], unsafe(addr<void?>(rec[0])), 32ul, false)
+            invoke(kc.enc, enc, pso, mc.buf[pimg], mc.buf[pblk], ka, int64(n))
+            real = kargs_block_end()
+            unsafe {
+                memcpy(metal_buffer_contents(mc.buf[pka]), addr<void?>(rec[0]), real.bytes)
+            }
+            let c1 = metal_dispatch_calls()
+            dispatched = c1 - c0
+            kargs_block_begin(null, unsafe(addr<void?>(rec[8])), 32ul, true)
+            invoke(kc.enc, enc, pso, mc.buf[pimg], mc.buf[pblk], kb, int64(n))
+            dry = kargs_block_end()
+            kargs_block_begin(null, unsafe(addr<void?>(rec[8])), 32ul, true)
+            invoke(kc.enc, enc, pso, mc.buf[pimg], mc.buf[pdry], kb, int64(n / 2))
+            other = kargs_block_end()
+            kargs_block_begin(null, unsafe(addr<void?>(rec[8])), 16ul, true)
+            invoke(kc.enc, enc, pso, mc.buf[pimg], mc.buf[pblk], kb, int64(n))
+            exact = kargs_block_end()
+            kargs_block_begin(null, unsafe(addr<void?>(rec[8])), 15ul, true)
+            invoke(kc.enc, enc, pso, mc.buf[pimg], mc.buf[pblk], kb, int64(n))
+            small = kargs_block_end()
+            issued = metal_dispatch_calls() - c1
+        }
+        return if (!ran)
+        var inscope inl <- df_plane_and_past(mc, "{tag} pinl", pinl, n, NAN_SENTINEL)
+        var inscope blk <- df_plane_and_past(mc, "{tag} pblk", pblk, n, NAN_SENTINEL)
+        var inscope dried <- df_plane_and_past(mc, "{tag} pdry", pdry, 8, NAN_SENTINEL)
+        t |> equal(dispatched, 2l, "{tag}: the inline and the block encodes each issued one dispatch")
+        t |> equal(issued, 0l, "{tag}: the four dry encodes issued no dispatch")
+        check_exact(t, "{tag}: the dispatch bound from the block writes the inline dispatch's rows", blk.run, inl.run)
+        t |> equal(inl.moved + blk.moved, 0, "{tag}: the slots past both runs keep their sentinel")
+        t |> success(real.fits && real.bytes == 16ul, "{tag}: the struct took one stride of the block ({real.bytes} bytes)")
+        t |> success(rec[0] == uint(rows) && rec[1] == uint(slots) && rec[2] == uint(dim) && rec[3] == 3u, "{tag}: the real encode's kargs are recorded")
+        t |> success(rec[8] == uint(rows) && rec[11] == 2u, "{tag}: the dry encode's kargs are recorded")
+        t |> success(dry.fits && dry.bytes == real.bytes && dry.sum == real.sum, "{tag}: an encode that differs in its kargs alone sums the real encode's shape")
+        t |> success(other.sum != real.sum, "{tag}: the control - an encode over another buffer and grid sums another shape")
+        t |> success(exact.fits && exact.bytes == 16ul, "{tag}: a block of the struct's sixteen bytes fits it")
+        t |> success(!small.fits, "{tag}: the control - a block a byte short does not fit the struct")
+        t |> equal(sentinel_scan("{tag}: the dry plane", dried.run, 0, 8, NAN_SENTINEL), 0, "{tag}: a dry encode issues nothing - its plane keeps the sentinel")
     }
 }
 
@@ -3495,13 +3677,13 @@ def private df_attn_gate(t : T?; var dev, queue; hs, nheads, grp, rows, w, pos0,
         }
         return if (!ran)
         let lead = rbase * qd
-        var inscope o_all <- df_plane_and_past(mc, po, lead + rows * qd, NAN_SENTINEL)
+        var inscope o_all <- df_plane_and_past(mc, "{tag} po", po, lead + rows * qd, NAN_SENTINEL)
         var inscope o_run <- [for (i in range(rows * qd)); o_all.run[lead + i]]
         var ahead_moved = 0
         for (i in range(lead)) {
             ahead_moved += o_all.run[i] == o_all.run[i] ? 1 : 0
         }
-        var inscope tp_all <- df_plane_and_past(mc, ptp, partials, NAN_SENTINEL)
+        var inscope tp_all <- df_plane_and_past(mc, "{tag} ptp", ptp, partials, NAN_SENTINEL)
         check_rows(t, "{tag} vs the in-test softmax", o_run, o_ref, BAR_APPROX, qd, hs)
         t |> equal(o_all.moved + ahead_moved, 0, "{tag}: the rows ahead of the block and the slots past it keep their sentinel")
         t |> equal(tp_all.moved, 0, "{tag}: no workgroup lands past the partials")
@@ -3761,6 +3943,18 @@ def test_metal_misc_kernels(t : T?) {
                 df_accept_gate(t, dev, queue, 8, 300, 2, false, 6)    //! ... and past the mismatch: the count is the drafts'
                 df_depth_gate(t, dev, queue, KqFmt.q8, KqFmt.q8, 64, 300, 16, [0.0, 1.0e-6, 0.05, 0.25, 0.5, 0.9, 0.999])
                 df_depth_gate(t, dev, queue, KqFmt.k4, KqFmt.k6, 256, 300, 16, [0.0, 0.01, 0.1, 0.25, 0.5, 0.75, 0.95])
+                df_next_gate(t, dev, queue, 8, 7, 0, 0, 0)     //! every draft accepted: the full count's block
+                df_next_gate(t, dev, queue, 8, 3, 0, 0, 0)
+                df_next_gate(t, dev, queue, 8, 0, 0, 3, 0)     //! the first draft rejected: count 0, stop ids that match nothing
+                df_next_gate(t, dev, queue, 8, 5, 4, 0, 0)     //! the kept depth ends inside the matching run
+                df_next_gate(t, dev, queue, 8, 6, 0, 5, 2)     //! a stop among the accepted drafts: the round commits through it
+                df_next_gate(t, dev, queue, 8, 2, 0, 5, 4)     //! ... past the run: it cuts nothing
+                df_next_gate(t, dev, queue, 6, 5, 0, 32, 5)    //! the run's last draft the stop, the stop list full
+                df_cap_rows_gate(t, dev, queue, 8, 8, 2048, 8)   //! the 35B round's captures: eight layers of eight rows
+                df_cap_rows_gate(t, dev, queue, 8, 5, 96, 6)     //! rows taken short of the image's, a width off the threadgroup's
+                df_cap_rows_gate(t, dev, queue, 2, 3, 64, 2)
+                df_cap_rows_gate(t, dev, queue, 4, 3, 64, 3)     //! the kargs block gate's shape
+                kargs_block_gate(t, dev, queue)
                 sel_draw_gate(t, dev, queue, 1000)
                 sel_draw_gate(t, dev, queue, 248320)
                 embed_q8_gate(t, dev, queue, 512, 3, 2)
