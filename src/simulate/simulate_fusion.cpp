@@ -13,24 +13,146 @@
 
 namespace das {
 
+    class SimNodeInfoLookup {
+        struct Name {
+            string      name;
+            string      typeName;
+            uint32_t            hash;
+            mutable uint32_t    candidates;
+        };
+        struct NodeEntry {
+            SimNode *   node;
+            uint32_t    nameId;
+        };
+        struct RecentName {
+            const char *    name;
+            uint32_t        nameId;
+            uint32_t        typeLength;
+        };
+        struct LastFind {
+            SimNode *       node;
+            const Name *    name;
+        };
+        struct Collector : SimVisitor {
+            Collector ( SimNodeInfoLookup & ni ) : info(ni) {}
+            virtual void preVisit ( SimNode * node ) override {
+                thisNode = node;
+            }
+            virtual void op ( const char * name, uint32_t, const string & typeName ) override {
+                info.collected.push_back({thisNode, info.internRecent(name, typeName.c_str(), typeName.size())});
+            }
+            SimNodeInfoLookup & info;
+            SimNode * thisNode = nullptr;
+        };
+        vector<Name>                    names;
+        vector<uint32_t>                nameSlots = vector<uint32_t>(64, 0);
+        vector<NodeEntry>               collected;
+        vector<NodeEntry>               slots;
+        uint32_t                        shift = 0;
+        vector<const FusionEntry *>     candidateList = vector<const FusionEntry *>(1, nullptr);
+        // caches below only make lookups faster
+        mutable LastFind                lastFind[2] = {};
+        RecentName                      recent[256] = {};
+        uint32_t intern ( const char * name, const char * typeName, size_t typeLength ) {
+            uint32_t hash = 2166136261u;
+            const char * ch = name;
+            for ( ; *ch; ++ch ) hash = (hash ^ uint8_t(*ch)) * 16777619u;
+            size_t nameLength = size_t(ch - name);
+            hash = (hash ^ uint8_t('<')) * 16777619u;
+            for ( size_t i=0; i!=typeLength; ++i ) hash = (hash ^ uint8_t(typeName[i])) * 16777619u;
+            size_t mask = nameSlots.size() - 1;
+            size_t slot = hash & mask;
+            for ( ; nameSlots[slot]; slot = (slot + 1) & mask ) {
+                const auto & nm = names[nameSlots[slot] - 1];
+                if ( nm.hash==hash && nm.name==name && nm.typeName==typeName ) return nameSlots[slot] - 1;
+            }
+            uint32_t id = uint32_t(names.size());
+            names.push_back({string(name, nameLength), string(typeName, typeLength), hash, ~0u});
+            nameSlots[slot] = id + 1;
+            if ( names.size() * 2 > nameSlots.size() ) {
+                nameSlots.assign(nameSlots.size() * 2, 0);
+                mask = nameSlots.size() - 1;
+                for ( uint32_t i=0, is=uint32_t(names.size()); i!=is; ++i ) {
+                    size_t at = names[i].hash & mask;
+                    while ( nameSlots[at] ) at = (at + 1) & mask;
+                    nameSlots[at] = i + 1;
+                }
+            }
+            return id;
+        }
+        uint32_t internRecent ( const char * name, const char * typeName, size_t typeLength ) {
+            auto & rn = recent[((uintptr_t(name) >> 3) ^ (typeLength * 37) ^ (typeLength ? uint8_t(typeName[0]) : 0)) & 255];
+            if ( rn.name==name && rn.typeLength==typeLength ) {
+                const auto & nm = names[rn.nameId];
+                if ( nm.name==name && memcmp(nm.typeName.c_str(), typeName, typeLength)==0 ) return rn.nameId;
+            }
+            rn = { name, intern(name, typeName, typeLength), uint32_t(typeLength) };
+            return rn.nameId;
+        }
+        void insert ( const NodeEntry & ne ) {
+            size_t slot = (uint64_t(intptr_t(ne.node)) * 0x9E3779B97F4A7C15ull) >> shift;
+            while ( slots[slot].node && slots[slot].node!=ne.node ) slot = (slot + 1) & (slots.size() - 1);
+            slots[slot] = ne;
+        }
+        void build () {
+            size_t size = 8;
+            shift = 61;
+            while ( size < collected.size() * 2 ) { size <<= 1; shift--; }
+            slots.assign(size, NodeEntry{nullptr, 0});
+            lastFind[0] = lastFind[1] = {};
+            for ( const auto & ne : collected ) insert(ne);
+        }
+        const Name * find ( SimNode * node ) const {
+            if ( lastFind[0].node==node ) return lastFind[0].name;
+            if ( lastFind[1].node==node ) return lastFind[1].name;
+            const Name * found = nullptr;
+            size_t mask = slots.size() - 1;
+            for ( size_t slot = (uint64_t(intptr_t(node)) * 0x9E3779B97F4A7C15ull) >> shift; slots[slot].node; slot = (slot + 1) & mask ) {
+                if ( slots[slot].node==node ) { found = &names[slots[slot].nameId]; break; }
+            }
+            lastFind[1] = lastFind[0];
+            lastFind[0] = { node, found };
+            return found;
+        }
+#if DAS_FUSION
+        ___noinline void addCandidates ( const Name & nm );
+#endif
+    public:
+        void collectRoot ( SimNode * root ) {
+            collected.clear();
+            Collector collector(*this);
+            root->visit(collector);
+            build();
+        }
+        bool find ( SimNode * node, const char * & name, const char * & typeName ) const {
+            auto nm = find(node);
+            if ( !nm ) return false;
+            name = nm->name.c_str();
+            typeName = nm->typeName.c_str();
+            return true;
+        }
+#if DAS_FUSION
+        const FusionEntry * const * candidates ( SimNode * node ) {
+            auto nm = find(node);
+            if ( !nm ) return candidateList.data();
+            if ( nm->candidates==~0u ) addCandidates(*nm);
+            return candidateList.data() + nm->candidates;
+        }
+#endif
+    };
+
     bool FusionPoint::is ( const SimNodeInfoLookup & info, SimNode * node, const char * name ) {
-        auto it = info.find(node);
-        if ( it==info.end() ) return false;
-        return it->second.name == name;
+        const char * nodeName, * nodeType;
+        return info.find(node, nodeName, nodeType) && strcmp(nodeName, name)==0;
     }
 
     bool FusionPoint::is2 ( const SimNodeInfoLookup & info, SimNode * lnode, SimNode * rnode, const char * lname, const char * rname ) {
-        auto itl = info.find(lnode);
-        if ( itl==info.end() || itl->second.name!=lname ) return false;
-        auto itr = info.find(rnode);
-        if ( itr==info.end() || itr->second.name!=rname ) return false;
-        return true;
+        return is(info, lnode, lname) && is(info, rnode, rname);
     }
 
     bool FusionPoint::is ( const SimNodeInfoLookup & info, SimNode * node, const char * name, const char * typeName ) {
-        auto it = info.find(node);
-        if ( it==info.end() ) return false;
-        return (it->second.name == name) && (it->second.typeName==typeName);
+        const char * nodeName, * nodeType;
+        return info.find(node, nodeName, nodeType) && strcmp(nodeName, name)==0 && strcmp(nodeType, typeName)==0;
     }
 
     static const char * const g_unknownSimSourceName = "???";
@@ -48,17 +170,16 @@ namespace das {
     }
 
     bool FusionPoint::isFusedOp2 ( const SimNodeInfoLookup & info, SimNode * node, const char * op, const char * typeName ) {
-        auto it = info.find(node);
-        if ( it==info.end() || it->second.typeName!=typeName ) return false;
+        const char * nodeName, * nodeType;
+        if ( !info.find(node, nodeName, nodeType) || strcmp(nodeType, typeName)!=0 ) return false;
         return isFusedOp2(info, node, op);
     }
 
     bool FusionPoint::isFusedOp2 ( const SimNodeInfoLookup & info, SimNode * node,
                                    const char * op ) {
-        auto it = info.find(node);
-        if ( it==info.end() ) return false;
+        const char * name, * nodeType;
+        if ( !info.find(node, name, nodeType) ) return false;
         size_t opLength = strlen(op);
-        const char * name = it->second.name.c_str();
         if ( strncmp(name, op, opLength)!=0 ) return false;
         const char * sources = name + opLength;
         for ( int index=0; const char * left = simSourceNameAt(index); ++index ) {
@@ -259,23 +380,29 @@ namespace das {
     };
 #endif
 
-    struct SimNodeCollector : SimVisitor {
-        virtual void preVisit ( SimNode * node ) override {
-            SimVisitor::preVisit(node);
-            thisNode = node;
+#if DAS_FUSION
+    static constexpr int g_fusionTableCount = int(sizeof(g_fusionTables) / sizeof(g_fusionTables[0]));
+    static_assert(g_fusionTableCount <= 32, "fusion table mask is 32 bits");
+    static uint32_t g_fusionTablesByBit[1024];
+
+    void SimNodeInfoLookup::addCandidates ( const Name & nm ) {
+        nm.candidates = uint32_t(candidateList.size());
+        uint32_t tables = g_fusionTablesByBit[fusionFilterBit(nm.hash)];
+        while ( tables ) {
+            auto table = g_fusionTables[das_ctz(tables)];
+            tables &= tables - 1;
+            for ( uint32_t slot = nm.hash & table->mask; table->slots[slot].entry; slot = (slot + 1) & table->mask ) {
+                if ( table->slots[slot].hash != nm.hash ) continue;
+                const FusionEntry & fe = table->entries[table->slots[slot].entry - 1];
+                if ( nm.name==fe.name && nm.typeName==fe.typeName ) candidateList.push_back(&fe);
+            }
         }
-        virtual void op ( const char * name, uint32_t typeSize, const string & typeName ) override {
-            auto & ni = info[thisNode];
-            ni.name = name;
-            ni.typeName = typeName;
-            ni.typeSize = typeSize;
-        }
-        das_hash_map<SimNode *,SimNodeInfo>  info;
-        SimNode * thisNode = nullptr;
-    };
+        candidateList.push_back(nullptr);
+    }
+#endif
 
     struct SimFusion : SimVisitor {
-        SimFusion ( Context * ctx, TextWriter & wr,  das_hash_map<SimNode *,SimNodeInfo> && ni )
+        SimFusion ( Context * ctx, TextWriter & wr, SimNodeInfoLookup & ni )
             : context(ctx), ss(wr), info(ni) {
         }
         void fuse() {
@@ -283,21 +410,11 @@ namespace das {
         }
         virtual SimNode * visit ( SimNode * node ) override {
 #if DAS_FUSION
-            auto & ni = info[node];
-            uint32_t hash = fusionHash(ni.name.c_str(), ni.typeName.c_str());
-            uint32_t bit = fusionFilterBit(hash);
-            for ( auto table : g_fusionTables ) {
-                if ( !(table->filter[bit >> 6] & (uint64_t(1) << (bit & 63))) ) continue;
-                for ( uint32_t slot = hash & table->mask; table->slots[slot].entry; slot = (slot + 1) & table->mask ) {
-                    if ( table->slots[slot].hash != hash ) continue;
-                    const FusionEntry & entry = table->entries[table->slots[slot].entry - 1];
-                    if ( strcmp(ni.name.c_str(), entry.name)==0 && strcmp(ni.typeName.c_str(), entry.typeName)==0 ) {
-                        auto newNode = entry.point->fuse(info, node, context);
-                        if ( newNode != node ) {
-                            fuse();
-                            return newNode;
-                        }
-                    }
+            for ( auto c = info.candidates(node); *c; ++c ) {
+                auto newNode = (*c)->point->fuse(info, node, context);
+                if ( newNode != node ) {
+                    fuse();
+                    return newNode;
                 }
             }
 #endif
@@ -306,7 +423,7 @@ namespace das {
         Context * context = nullptr;
         TextWriter & ss;
         bool fused = false;
-        das_hash_map<SimNode *,SimNodeInfo> & info;
+        SimNodeInfoLookup & info;
     };
 
     void fusionContext ( Context & context, TextWriter & logs, bool enableFusion ) {
@@ -320,12 +437,12 @@ namespace das {
         for ( int i=0, is=context.totalFunctions; i!=is; ++i ) {
             pending.push_back(&context.getFunction(i)->code);
         }
+        SimNodeInfoLookup info;
         while ( !pending.empty() ) {
             size_t kept = 0;
             for ( auto root : pending ) {
-                SimNodeCollector collector;
-                (*root)->visit(collector);
-                SimFusion fuse(&context, logs, das::move(collector.info));
+                info.collectRoot(*root);
+                SimFusion fuse(&context, logs, info);
                 *root = (*root)->visit(fuse);
                 if ( fuse.fused ) pending[kept++] = root;
             }
@@ -337,6 +454,15 @@ namespace das {
 DAS_CC_API void register_fusion () {
     static std::once_flag fusionHooksOnce;
     std::call_once(fusionHooksOnce, [] {
+#if DAS_FUSION
+        for ( int t=0; t!=das::g_fusionTableCount; ++t ) {
+            for ( int bit=0; bit!=1024; ++bit ) {
+                if ( das::g_fusionTables[t]->filter[bit >> 6] & (uint64_t(1) << (bit & 63)) ) {
+                    das::g_fusionTablesByBit[bit] |= 1u << t;
+                }
+            }
+        }
+#endif
         das::g_fusionContextFn = &das::fusionContext;
     });
 }
