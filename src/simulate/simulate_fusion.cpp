@@ -369,8 +369,8 @@ namespace das {
 #endif
 
     struct SimFusion : SimVisitor {
-        SimFusion ( Context * ctx, TextWriter & wr, SimNodeInfoLookup & ni, vector<uint32_t> & cs, vector<const FusionEntry *> & cl )
-            : context(ctx), ss(wr), info(ni), candidateStart(cs), candidateList(cl) {
+        SimFusion ( Context * ctx, SimNodeInfoLookup & ni, vector<uint32_t> & cs, vector<const FusionEntry *> & cl )
+            : context(ctx), info(ni), candidateStart(cs), candidateList(cl) {
         }
 #if DAS_FUSION
         uint32_t candidates ( uint32_t id ) {
@@ -413,13 +413,12 @@ namespace das {
             return node;
         }
         Context * context = nullptr;
-        TextWriter & ss;
         SimNodeInfoLookup & info;
         vector<uint32_t> & candidateStart;
         vector<const FusionEntry *> & candidateList;
     };
 
-    void fusionContext ( Context & context, TextWriter & logs, bool enableFusion ) {
+    void fusionContext ( Context & context, TextWriter &, bool enableFusion ) {
         if ( !enableFusion ) return;
         SimNodeInfoLookup info;
         vector<uint32_t> candidateStart;
@@ -429,7 +428,7 @@ namespace das {
             SimNodeCollector collector(info);
             root->visit(collector);
             info.build();
-            SimFusion fuse(&context, logs, info, candidateStart, candidateList);
+            SimFusion fuse(&context, info, candidateStart, candidateList);
             root = root->visit(fuse);
         };
         for ( int g=0, gs=context.totalVariables; g!=gs; ++g ) {
