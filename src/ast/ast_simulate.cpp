@@ -4160,10 +4160,8 @@ namespace das
             context.relocateCode(true);
         }
 #endif
-        if ( !folding && !owned ) {
-            if ( !aot_hint ) {
-                context.relocateCode();
-            }
+        if ( !folding && !owned && !isCompilingMacros && !aot_hint ) {
+            context.relocateCode();
         }
         context.restart();
         // now call annotation simulate
@@ -4180,7 +4178,7 @@ namespace das
         }
         // verify code and string heaps
 #if DAS_FUSION
-        if ( !folding && !owned ) {
+        if ( !folding && !owned && !isCompilingMacros ) {
             // note: this only matters if code has significant jumping around
             // which is always introduced by fusion
             DAS_ASSERTF(context.code->depth()<=1, "code must come in one page");
