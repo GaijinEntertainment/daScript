@@ -27,6 +27,8 @@
 - `memory_model.cpp` - the context heaps' size-class and bump allocators (`MemoryModel`,
   `LinearChunkAllocator`); `include/daScript/misc/memory_model.h` carries the decks and chunks
   they split.
+- `gc_node.cpp` - the gc roots every AST node links into, and the pool those nodes are allocated
+  from (`ARCHITECTURE_GC_NODE_POOL.md#gc-node-pool`).
 
 The knobs are bound to daslang in `src/builtin/module_builtin_jobque.cpp`; each knob's caller
 contract is stated on its declaration in `include/daScript/misc/job_que.h`.

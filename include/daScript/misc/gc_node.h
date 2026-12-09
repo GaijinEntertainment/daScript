@@ -54,6 +54,8 @@ namespace das {
         gc_node & operator = ( const gc_node & ) = delete;
         gc_node & operator = ( gc_node && src );
         virtual ~gc_node();                     // unlinks from current root
+        static void * operator new ( size_t size );
+        static void operator delete ( void * ptr, size_t size );
 
         void gc_unlink();                       // remove from current root (sets gc_owner=nullptr)
         void gc_link ( gc_root * root );        // add to root's list
