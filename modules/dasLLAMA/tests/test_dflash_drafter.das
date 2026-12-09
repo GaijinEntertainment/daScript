@@ -686,7 +686,7 @@ def private site_witnesses(t : T?; fmts, trunk_fmts : array<KqFmt>; tag : string
     }
 }
 
-//! the drafter's record knob and the Metal drafter's select, accept and replay knobs
+//! the drafter's record knob and the Metal drafter's select, accept, replay, pass-ahead and walk-split knobs
 struct private MetalDflashKnobs {
     record : bool
     select : bool
@@ -694,6 +694,7 @@ struct private MetalDflashKnobs {
     tape : bool
     unwaited : bool
     pass_ahead : bool
+    walk_split : bool
 }
 
 //! every knob as its getter reads it (the Metal ones false off the Metal build)
@@ -705,6 +706,7 @@ def private metal_dflash_knobs() : MetalDflashKnobs {
         k.tape = get_metal_replay_tape()
         k.unwaited = get_metal_replay_unwaited()
         k.pass_ahead = get_metal_pass_ahead()
+        k.walk_split = get_metal_dflash_walk_split()
     }
     return k
 }
@@ -718,6 +720,7 @@ def private set_metal_dflash_knobs(k : MetalDflashKnobs) {
         set_metal_replay_tape(k.tape)
         set_metal_replay_unwaited(k.unwaited)
         set_metal_pass_ahead(k.pass_ahead)
+        set_metal_dflash_walk_split(k.walk_split)
     }
 }
 
@@ -733,6 +736,7 @@ def private metal_lossless_legs(t : T?; var m : Model; drafter : string; fmts, t
         let knobs0 = metal_dflash_knobs()
         let fold0 = get_metal_dn_fold()
         var knobs = MetalDflashKnobs(record = true, select = true, accept = true, tape = true, unwaited = true, pass_ahead = true)
+        knobs.walk_split = knobs0.walk_split
         set_metal_dflash_knobs(knobs)
         set_metal_dn_fold(false)   //! these legs count the reject's replays: the shadow region's round
         //! the device selector draws over the draft cut's rows, the host's selector over the vocabulary: uncut, one distribution

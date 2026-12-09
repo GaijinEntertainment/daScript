@@ -128,7 +128,7 @@ confidences reach the host - the host's own selector, or a device selector that 
 
 **On Metal a held greedy round applies the cut on the device, so a cut round holds its pass like any other**
 (`DflashDeviceSeams.select_depth`, `MetalDflashWalkConf`, `MetalDflashDepth`, `df_encode_select_held`). The walk's
-`CONF` stamp lands each pick's confidence past the picks, and a pass of one thread writes the round's live rows -
+`CONF` stamp - the chase of a split walk, `MetalDflashChase` - lands each pick's confidence past the picks, and a pass of one thread writes the round's live rows -
 the anchor and the leading drafts whose confidences' running product stays at or above the cut, the first draft
 always - into one word. The verify is encoded ahead at the block's whole rows and reads that word on the device:
 the routed block's tile list takes the live rows' picks alone (`#moe-row-tiles` of

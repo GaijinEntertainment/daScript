@@ -317,6 +317,70 @@ def private df_walk_gate(t : T?; var dev, queue; pf, nf : KqFmt; rank, vocab, k 
     }
 }
 
+//! the greedy walk's split form over the walk gate's fixture, with and without the confidences: the score stamp over every
+//! (position, predecessor slot) then the chase, the picks the oracle's (`df_walk_oracle`) id for id - the engine's host walk
+//! held to it too - and each pick's confidence the host's within 1e-5, the slots past the landing at their sentinel - and, the confidences not asked, the words they would
+//! take left alone; the controls are the last-best rule and the logit-alone walk, each of which picks other ids
+def private df_walk_split_gate(t : T?; var dev, queue; pf, nf : KqFmt; rank, vocab, k : int) {
+    let tag = "dflash split walk {pf}/{nf} rank={rank} vocab={vocab} k={k}"
+    let nd = DF_WALK_ND
+    let tok = DF_WALK_TOK
+    var inscope fx <- df_walk_fixture(pf, nf, rank, vocab, k)
+    var inscope picks : array<int64>
+    picks |> resize(nd + 1)
+    picks[0] = int64(tok)
+    dflash_walk(fx.dr, int64(tok), int64(nd), fx.cids, fx.top.vals, fx.hsel, picks)
+    var inscope want <- [for (v in picks); v < 0l ? DF_NONE : uint(v)]
+    var inscope oracle <- df_walk_oracle(fx.dr, tok, nd, k, rank, fx.top.ids, fx.top.vals, fx.hsel, false, false)
+    check_exact(t, "{tag}: the engine's host walk", want, oracle)
+    var inscope conf : array<float>
+    dflash_walk_conf(fx.dr, int64(tok), int64(nd), fx.cids, fx.top.vals, fx.hsel, conf)
+    with_metal_cell(dev, queue) $(var mc : MetalCell) {
+        var err : string
+        let ks = kernel_of(@@enc_dflash_walk_split)
+        let kc = kernel_of(@@enc_dflash_chase)
+        var pso_s = mc |> keep_stamp(ks, err)
+        var pso_c = mc |> keep_stamp(kc, err)
+        return if (!pso_ok(t, "{tag} scores", pso_s, err) || !pso_ok(t, "{tag} chase", pso_c, err))
+        var inscope b <- df_walk_binds(mc, fx.dr, tok, fx.hsel, fx.top.ids, fx.top.vals)
+        let pbst = mc |> out_words(nd * k + 4, DF_OUT_SENTINEL)
+        let pcnf = mc |> out_(nd * k, 0, 4)
+        let pid = mc |> out_words(2 * nd + 1 + 4, DF_OUT_SENTINEL)
+        let pid_plain = mc |> out_words(2 * nd + 1 + 4, DF_OUT_SENTINEL)
+        var ka = GkDflashWalkArgs(rank = uint(rank), k = uint(k), nd = uint(nd), pfmt = uint(dflash_walk_fmt_code(pf)), nfmt = uint(dflash_walk_fmt_code(nf)),
+            pq0 = b.q0[0], nq0 = b.q0[1], cbase = uint(nd + 1))
+        var ca = DflashChaseArgs(nd = uint(nd), k = uint(k), cbase = uint(nd + 1), conf = 1u)
+        var cp = DflashChaseArgs(nd = uint(nd), k = uint(k), cbase = uint(nd + 1))
+        let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
+            invoke(ks.enc, enc, pso_s, mc.buf[b.tok], mc.buf[b.hsel], mc.buf[b.cid], mc.buf[b.cval], mc.buf[b.books[0]], mc.buf[b.books[0]],
+                mc.buf[b.books[1]], mc.buf[b.books[1]], mc.buf[b.books[2]], mc.buf[b.books[2]], mc.buf[b.books[3]], mc.buf[b.books[3]],
+                mc.buf[pbst], mc.buf[pcnf], ka, int64(k), int64(nd))
+            invoke(kc.enc, enc, pso_c, mc.buf[b.tok], mc.buf[b.cid], mc.buf[pbst], mc.buf[pcnf], mc.buf[pid], ca)
+            invoke(kc.enc, enc, pso_c, mc.buf[b.tok], mc.buf[b.cid], mc.buf[pbst], mc.buf[pcnf], mc.buf[pid_plain], cp)
+        }
+        return if (!ran)
+        var inscope ids <- mc |> plane_as(pid, type<uint>, 2 * nd + 1 + 4)
+        var inscope got <- [for (i in range(nd + 1)); ids[i]]
+        check_exact(t, "{tag}: picks", got, oracle)
+        var inscope got_conf <- [for (r in range(nd)); unsafe(reinterpret<float>(ids[nd + 1 + r]))]
+        var inscope want_conf <- [for (r in range(nd)); conf[r]]
+        check(t, "{tag}: each pick's confidence is the host's", got_conf, want_conf, Bar(abs_floor = 1.0e-5), Shape(row_width = nd))
+        t |> equal(sentinel_scan("{tag}: past the confidences", ids, 2 * nd + 1, 2 * nd + 5, DF_OUT_SENTINEL), 0, "{tag}: the slots past the confidences keep their sentinel")
+        var inscope plain <- mc |> plane_as(pid_plain, type<uint>, 2 * nd + 1 + 4)
+        var inscope got_plain <- [for (i in range(nd + 1)); plain[i]]
+        check_exact(t, "{tag}: picks, no confidence asked", got_plain, oracle)
+        t |> equal(sentinel_scan("{tag}: no confidence asked, past the picks", plain, nd + 1, 2 * nd + 5, DF_OUT_SENTINEL), 0, "{tag}: no confidence asked, the words past the picks keep their sentinel")
+        var inscope bst <- mc |> plane_as(pbst, type<uint>, nd * k + 4)
+        t |> equal(sentinel_scan("{tag}: past the best slots", bst, nd * k, nd * k + 4, DF_OUT_SENTINEL), 0, "{tag}: the slots past the best slots keep their sentinel")
+        if (vocab > 5) {
+            var inscope last <- df_walk_oracle(fx.dr, tok, nd, k, rank, fx.top.ids, fx.top.vals, fx.hsel, true, false)
+            t |> success(mismatch_exact(got, last) > 0, "{tag}: the control - the last-best rule picks another id at the tied position")
+            var inscope unary <- df_walk_oracle(fx.dr, tok, nd, k, rank, fx.top.ids, fx.top.vals, fx.hsel, false, true)
+            t |> success(mismatch_exact(got, unary) > 0, "{tag}: the control - the logit alone picks other ids, so the codebook term moves the walk")
+        }
+    }
+}
+
 let private DF_SOFT_STATES = 2000   //! the sampled walk gate's LCG states, one dispatch each
 let private DF_SOFT_BAR = 0.05      //! a draw frequency's bar against its q: four standard deviations at DF_SOFT_STATES draws
 let private DF_SOFT_Q_BAR = 1.0e-6  //! a q entry's bar against the host's: the device's exp and the host's part by an ulp or two
@@ -3931,6 +3995,12 @@ def test_metal_misc_kernels(t : T?) {
                 df_walk_gate(t, dev, queue, KqFmt.q8, KqFmt.k4, 256, 10, 16)   //! a candidate list past the row's ids: empty slots skipped
                 df_walk_gate(t, dev, queue, KqFmt.nv4, KqFmt.nv4, 256, 300, 16)
                 df_walk_gate(t, dev, queue, KqFmt.k4, KqFmt.nv4, 512, 200, 7)
+                df_walk_split_gate(t, dev, queue, KqFmt.q8, KqFmt.q8, 64, 300, 16)
+                df_walk_split_gate(t, dev, queue, KqFmt.q8, KqFmt.q8, 256, 300, 16)   //! the served drafters' rank: every lane a product row
+                df_walk_split_gate(t, dev, queue, KqFmt.k4, KqFmt.k6, 256, 300, 16)
+                df_walk_split_gate(t, dev, queue, KqFmt.k5, KqFmt.k4, 512, 200, 7)
+                df_walk_split_gate(t, dev, queue, KqFmt.q8, KqFmt.k4, 256, 10, 16)    //! a candidate list past the row's ids: empty slots are no predecessor and no candidate
+                df_walk_split_gate(t, dev, queue, KqFmt.nv4, KqFmt.nv4, 256, 300, 16)
                 df_walk_soft_gate(t, dev, queue, KqFmt.q8, KqFmt.q8, 64, 300, 16, 1.0)
                 df_walk_soft_gate(t, dev, queue, KqFmt.k4, KqFmt.k6, 256, 300, 16, 0.7)   //! the drafter's planes, the stream's temperature
                 df_walk_soft_gate(t, dev, queue, KqFmt.q8, KqFmt.k4, 256, 10, 16, 1.0)    //! empty slots: no mass, never drawn

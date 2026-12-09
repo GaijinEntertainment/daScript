@@ -483,6 +483,9 @@ struct public MetalEnv {
     @clarg_doc = "The DFlash2 greedy round's next pass committed behind its verify: before the verify is waited the next round's pass is built with its kargs bound from a device block, the verify's tail lands the round's accepted count and copies that count's kargs into the block, and the pass - the commit of the accepted rows off the verify's captures, then the block from the next anchor - runs as the verify ends, with no wait for the host. A single stream's held greedy round over a model whose verify takes its rows off the device; 0 encodes the pass after the verify lands (the A/B rail)."
     pass_ahead : bool = true
 
+    @clarg_doc = "The DFlash2 selector's greedy walk as its split form: a threadgroup a (position, predecessor slot) scores the position's candidates under every predecessor it can have - the anchor at position 0, the position before's candidates past it - and lands each pair's first best slot and its confidence, so the positions run side by side and the walk itself is a load a position; 0 steps the positions in series in one threadgroup, each waiting the pick before it (the A/B rail, and the form a sampled walk keeps)."
+    dflash_walk_split : bool = true
+
     @clarg_doc = "An n-gram side-input model's speculative commit stage as two buffers instead of five waited ones: the conv ring's save and the verify's rows into the ring encoded at the verify's tail, and a rejected round's ring restore and committed rows encoded after the recurrent replay in its buffer, which then commits unwaited like any model's replay; 0 runs the five waited buffers (the A/B rail)."
     commit_one : bool = true
 
