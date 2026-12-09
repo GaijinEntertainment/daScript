@@ -428,8 +428,8 @@ namespace das {
 #endif
 
     struct SimFusion : SimVisitor {
-        SimFusion ( Context * ctx, TextWriter & wr, SimNodeInfoLookup & ni )
-            : context(ctx), ss(wr), info(ni) {
+        SimFusion ( Context * ctx, SimNodeInfoLookup & ni )
+            : context(ctx), info(ni) {
         }
         virtual SimNode * visit ( SimNode * node ) override {
 #if DAS_FUSION
@@ -446,16 +446,15 @@ namespace das {
             return node;
         }
         Context * context = nullptr;
-        TextWriter & ss;
         SimNodeInfoLookup & info;
     };
 
-    void fusionContext ( Context & context, TextWriter & logs, bool enableFusion ) {
+    void fusionContext ( Context & context, TextWriter &, bool enableFusion ) {
         if ( !enableFusion ) return;
         SimNodeInfoLookup info;
         auto fuseRoot = [&]( SimNode *& root ) {
             info.collectRoot(root);
-            SimFusion fuse(&context, logs, info);
+            SimFusion fuse(&context, info);
             root = root->visit(fuse);
         };
         for ( int g=0, gs=context.totalVariables; g!=gs; ++g ) {
