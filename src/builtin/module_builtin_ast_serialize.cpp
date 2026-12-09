@@ -1141,6 +1141,24 @@ namespace das {
         return *this;
     }
 
+    static constexpr char UnderDasRoot = '\x01';
+
+    static bool isUnderDasRoot ( const string & name, const string & root ) {
+        return !root.empty() && name.size() > root.size() + 1 && name.compare(0, root.size(), root) == 0
+            && (name[root.size()] == '/' || name[root.size()] == '\\');
+    }
+
+    static void serializeFileName ( AstSerializer & ser, string & name ) {
+        const string & root = getDasRoot();
+        if ( ser.writing ) {
+            string stored = isUnderDasRoot(name, root) ? UnderDasRoot + name.substr(root.size()) : name;
+            ser.serializeTemp(stored);
+        } else {
+            ser.serializeTemp(name);
+            if ( !name.empty() && name[0] == UnderDasRoot ) name = root + name.substr(1);
+        }
+    }
+
     // src/builtin/ARCHITECTURE_MODULE_CACHE.md#module-cache-record-bytes
     AstSerializer & AstSerializer::operator << ( FileInfo * & info ) {
         dtag(HASH_TAG("FileInfo *"));
@@ -1160,7 +1178,8 @@ namespace das {
                 DAS_SER_PROFILE(*this, "FileInfo.payload");
                 number = uint32_t(writeFileInfos.size());
                 serializeAdaptiveSize32(number);
-                *this << info->name << info->tabSize;
+                serializeFileName(*this, info->name);
+                *this << info->tabSize;
             } else {
                 serializeAdaptiveSize32(number);
             }
@@ -1180,7 +1199,8 @@ namespace das {
             SERIALIZER_VERIFYF(number == readFileInfos.size() + 1, "corrupt stream: file info #%u past the %u numbered so far",
                 number, unsigned(readFileInfos.size()));
             info = new FileInfo;
-            *this << info->name << info->tabSize;
+            serializeFileName(*this, info->name);
+            *this << info->tabSize;
             deleteUponFinish.push_back(info);
             if ( fileAccess && !info->name.empty() && !isCppBindingAt(LineInfo(info, 0, 0, 0, 0)) ) {
                 if ( FileInfo * live = fileAccess->getFileInfo(info->name) ) {
@@ -2952,7 +2972,7 @@ namespace das {
             fromModuleCache = false;
         }
         ser << name << nameHash << moduleFlags << inlineTempIndex;
-        ser.serializeTemp(fileName);
+        serializeFileName(ser, fileName);
         ser.serializeTemp(promotedRequire);
         builtIn = selfBuiltIn;
         promoted = selfPromoted;
