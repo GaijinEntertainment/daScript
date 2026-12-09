@@ -139,6 +139,7 @@ namespace das {
         lineBase = LineInfo();
         writeTypeNodes.clear();
         readTypes.clear();
+        typeShapes.clear();
         writeExprClasses.clear();
         readExprClasses.clear();
         writeModules.clear();
@@ -939,9 +940,36 @@ namespace das {
         return *this;
     }
 
-    enum TypeRef : uint32_t { TypeRefNull = 0, TypeRefPayload = 1, TypeRefFirstNode = 2 };
+    enum TypeRef : uint32_t { TypeRefNull = 0, TypeRefPayload = 1, TypeRefShape = 2, TypeRefFirstNode = 3 };
 
-    // src/builtin/ARCHITECTURE_MODULE_CACHE.md#module-cache-record-bytes
+    static bool canShareShape ( const TypeDecl * type ) {
+        return !type->firstType && !type->secondType && type->argTypes.empty()
+            && !type->fixedDimExpr && type->typeMacroExpr.empty();
+    }
+
+    size_t AstSerializer::TypeShapes::Hash::operator () ( const TypeDecl * type ) const {
+        uint64_t h = uint64_t(type->baseType) * 0x100000001b3ull;
+        h = (h ^ uint64_t(type->flags & ~TypeDecl::aliasCacheFlags())) * 0x100000001b3ull;
+        h = (h ^ uint64_t(intptr_t(type->structType))) * 0x100000001b3ull;
+        h = (h ^ uint64_t(intptr_t(type->enumType))) * 0x100000001b3ull;
+        h = (h ^ uint64_t(intptr_t(type->annotation))) * 0x100000001b3ull;
+        h = (h ^ uint64_t(intptr_t(type->module))) * 0x100000001b3ull;
+        h = (h ^ hash64z(type->alias.c_str())) * 0x100000001b3ull;
+        for ( auto & name : type->argNames ) h = (h ^ hash64z(name.c_str())) * 0x100000001b3ull;
+        return size_t(h);
+    }
+
+    bool AstSerializer::TypeShapes::Same::operator () ( const TypeDecl * a, const TypeDecl * b ) const {
+        return a->baseType == b->baseType
+            && (a->flags & ~TypeDecl::aliasCacheFlags()) == (b->flags & ~TypeDecl::aliasCacheFlags())
+            && a->structType == b->structType
+            && a->enumType == b->enumType
+            && a->annotation == b->annotation
+            && a->module == b->module
+            && a->alias == b->alias
+            && a->argNames == b->argNames;
+    }
+
     AstSerializer & AstSerializer::operator << ( TypeDeclPtr & type ) {
         dtag(HASH_TAG("TypeDeclPtr"));
         DAS_SER_PROFILE(*this, "TypeDeclPtr");
@@ -954,9 +982,22 @@ namespace das {
                 serializeAdaptiveSize32(ref);
             } else {
                 writeTypeNodes.emplace(type, uint32_t(writeTypeNodes.size()));
-                uint32_t ref = TypeRefPayload;
-                serializeAdaptiveSize32(ref);
-                type->serialize(*this);
+                bool shareable = canShareShape(type);
+                auto & lastIndex = typeShapes.lastIndex;
+                auto same = shareable ? lastIndex.find(type) : lastIndex.end();
+                if ( same != lastIndex.end() ) {
+                    uint32_t ref = TypeRefShape;
+                    serializeAdaptiveSize32(ref);
+                    uint32_t distance = typeShapes.typesWritten - same->second;
+                    serializeAdaptiveSize32(distance);
+                    *this << type->at;
+                } else {
+                    uint32_t ref = TypeRefPayload;
+                    serializeAdaptiveSize32(ref);
+                    type->serialize(*this);
+                }
+                uint32_t index = typeShapes.typesWritten ++;
+                if ( shareable ) lastIndex[type] = index;
             }
         } else {
             uint32_t number = 0;
@@ -967,6 +1008,17 @@ namespace das {
                 type = new TypeDecl();
                 readTypes.push_back(type);
                 type->serialize(*this);
+                typeShapes.typesRead.push_back(type);
+            } else if ( number == TypeRefShape ) {
+                uint32_t distance = 0;
+                serializeAdaptiveSize32(distance);
+                auto & read = typeShapes.typesRead;
+                SERIALIZER_VERIFYF(distance >= 1 && distance <= read.size(),
+                    "corrupt stream: type shape %u back of the %u streamed so far", distance, unsigned(read.size()));
+                type = new TypeDecl(*read[read.size() - distance]);
+                readTypes.push_back(type);
+                *this << type->at;
+                read.push_back(type);
             } else {
                 uint32_t index = number - TypeRefFirstNode;
                 SERIALIZER_VERIFYF(index < readTypes.size(), "corrupt stream: type node #%u past the %u numbered so far",
@@ -1534,6 +1586,7 @@ namespace das {
         thisModule = &module;
         writeTypeNodes.clear();
         readTypes.clear();
+        typeShapes.clear();
         if ( writing ) {
             module.serialize(*this, already_exists);
             return *this;
