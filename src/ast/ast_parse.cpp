@@ -249,6 +249,12 @@ namespace das {
                                 while ( src < src_end && (src[0]==' ' || src[0]=='\t') ) {
                                     src ++;
                                 }
+                                if ( src < src_end && src[0]=='!' ) {
+                                    reqGuard += *src ++;
+                                    while ( src < src_end && (src[0]==' ' || src[0]=='\t') ) {
+                                        src ++;
+                                    }
+                                }
                                 while ( src < src_end && (isalnumE(src[0]) || src[0]=='_' || src[0]=='/' || src[0]=='.' || src[0]=='%') ) {
                                     reqGuard += *src ++;
                                 }
@@ -259,17 +265,8 @@ namespace das {
                                     continue;
                                 }
                             }
-                            // src/ast/ARCHITECTURE_MODULE_SCAN.md#module-scan-manifest
-                            auto guardAvailable = [&](const string & guard) {
-                                if ( guard.empty() ) return true;
-                                if ( guard.find('/')!=string::npos ) {
-                                    auto ginfo = access->getModuleInfo(guard, fi->name);
-                                    return !ginfo.fileName.empty() && access->getFileInfo(ginfo.fileName) != nullptr;
-                                }
-                                return guardModuleAvailable(guard);
-                            };
                             auto guardTaken = [&]() {
-                                return !hasReqGuard || guardAvailable(reqGuard);
+                                return !hasReqGuard || requireGuardAvailable(access, fi->name, reqGuard);
                             };
                             auto publicFollows = [&]() {
                                 while ( src < src_end && isspaceE(src[0]) ) {    // the parser reads tokens: any whitespace before `public`
@@ -294,7 +291,7 @@ namespace das {
                                     src ++;
                                     bool isPublic = publicFollows();
                                     for ( const auto & member : getModuleGroupMembers(group) ) {
-                                        if ( !guardAvailable(member.guard) ) continue;
+                                        if ( !requireGuardAvailable(access, fi->name, member.guard) ) continue;
                                         req.push_back({member.member, line, chain, isPublic});
                                     }
                                 }

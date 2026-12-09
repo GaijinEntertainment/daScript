@@ -1140,6 +1140,7 @@ namespace das
     DAS_API void setDeferredModuleLoader ( DeferredModuleLoader loader );
     DAS_API DeferredModuleLoader getDeferredModuleLoader ();
     DAS_API bool guardModuleAvailable ( const string & name );
+    DAS_API bool requireGuardAvailable ( const FileAccessPtr & access, const string & baseFile, const string & guard );
     struct ModuleGroupMember {
         string member;      // the require path
         string guard;       // `require ?guard member` when set - a module name, or a path when it holds a '/'

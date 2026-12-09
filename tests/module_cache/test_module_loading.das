@@ -19,7 +19,12 @@ let DESCRIPTOR_DELTA = "options gen2\nrequire daslib/fio\n\n[export]\ndef initia
 let DESCRIPTOR_BETA = "options gen2\nrequire daslib/fio\n\n[export]\ndef initialize(project_path : string) \{\n    register_native_path(\"grp_beta\", \"beta\", \"\{project_path\}/beta.das\")\n    register_module_group(\"probe_group\", \"grp_beta/beta\")\n    register_module_group(\"path_group\", \"grp_beta/beta\", \"grp_nowhere/none\")\n\}\n"
 let DESCRIPTOR_EMPTY = "options gen2\nrequire daslib/fio\n\n[export]\ndef initialize(project_path : string) \{\n    register_module_group(\"probe_group\", \"\")\n\}\n"
 let DESCRIPTOR_BETA_OUTSIDE = "options gen2\nrequire daslib/fio\n\n[export]\ndef initialize(project_path : string) \{\n    register_native_path(\"grp_beta\", \"beta\", \"\{project_path\}/beta.das\")\n\}\n"
-let DESCRIPTOR_GAMMA = "options gen2\nrequire daslib/fio\n\n[export]\ndef initialize(project_path : string) \{\n    register_module_group(\"broken_group\", \"grp_gamma/missing\")\n\}\n"
+let DESCRIPTOR_GAMMA = ("options gen2\nrequire daslib/fio\n\n[export]\n" +
+    "def initialize(project_path : string) \{\n" +
+    "    register_module_group(\"broken_group\", \"grp_gamma/missing\")\n" +
+    "    register_module_group(\"neg_group\", \"grp_alpha/alpha\", \"!math\")\n" +
+    "    register_module_group(\"neg_group\", \"grp_beta/beta\", \"!zz_absent_guard\")\n" +
+    "\}\n")
 
 let ALPHA = "options gen2\nmodule alpha\ndef alpha_value() : int \{\n    return 1\n\}\ndef probe_entry(k : int) \{\n    print(\"ENTRY alpha \{k\}\\n\")\n\}\n"
 let BETA = "options gen2\nmodule beta\ndef beta_value() : int \{\n    return 10\n\}\ndef probe_entry(k : int) \{\n    print(\"ENTRY beta \{k\}\\n\")\n\}\n"
@@ -156,6 +161,19 @@ def arms_expand(t : T?; fx : GroupsFixture) {
         t |> success(rc != 0 && find(out, "alpha_value") >= 0, "with the group dropped nothing declares alpha_value: rc={rc}\n{out}")
         let taken = write_driver(fx, "use_guard_present.das", "require ?math [probe_group]", "alpha_value() + beta_value()")
         t |> success(run_driver_reported(t, "guard taken", fx, taken, out, "PROBE 11"), "the guarded group expands")
+    }
+    t |> run("a member row's negated guard joins when the build lacks the guard and is dropped " +
+        "when the build has it") @(t : T?) {
+        var out : string
+        let taken = write_driver(fx, "use_neg_group.das", "require [neg_group]", "beta_value()")
+        t |> success(run_driver_reported(t, "negated guard taken", fx, taken, out, "PROBE 10"),
+            "beta's row, guarded on the absence of a module the build lacks, joins")
+        let dropped = write_driver(fx, "use_neg_group_dropped.das", "require [neg_group]",
+            "alpha_value()")
+        let rc = run_driver(fx, dropped, out)
+        t |> success(rc != 0 && find(out, "alpha_value") >= 0,
+            "alpha's row, guarded on the absence of a module the build has, is dropped: " +
+            "rc={rc}\n{out}")
     }
     t |> run("a group nothing registered adds nothing") @(t : T?) {
         var out : string

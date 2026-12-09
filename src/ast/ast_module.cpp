@@ -204,6 +204,16 @@ namespace das {
         return loader && loader(name) && Module::requireEx(name, false);
     }
 
+    // src/ast/ARCHITECTURE_MODULE_SCAN.md#module-scan-manifest
+    bool requireGuardAvailable ( const FileAccessPtr & access, const string & baseFile, const string & guard ) {
+        if ( guard.empty() ) return true;
+        if ( guard[0]=='!' ) return !requireGuardAvailable(access, baseFile, guard.substr(1));
+        if ( guard.find('/')==string::npos ) return guardModuleAvailable(guard);
+        if ( !access ) return false;
+        auto ginfo = access->getModuleInfo(guard, baseFile);
+        return !ginfo.fileName.empty() && access->getFileInfo(ginfo.fileName) != nullptr;
+    }
+
     // src/ast/ARCHITECTURE_MODULE_SCAN.md#module-scan-manifest - process-wide, like the native paths: a descriptor registers once per process
     static das_map<string, vector<ModuleGroupMember>> g_moduleGroups;
     static mutex g_moduleGroupsMutex;

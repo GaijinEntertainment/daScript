@@ -1258,14 +1258,9 @@ namespace das {
 
     // a member's guard answers as the require's would (src/ast/ARCHITECTURE_MODULE_SCAN.md#module-scan-manifest)
     static bool moduleGroupMemberAvailable ( const ModuleGroupMember & m ) {
-        if ( m.guard.empty() ) return true;
-        if ( m.guard.find('/') == string::npos ) return guardModuleAvailable(m.guard);
-        auto env = daScriptEnvironment::getBound();
-        auto program = env->g_Program;
-        if ( !program || !program->access ) return false;
+        auto program = daScriptEnvironment::getBound()->g_Program;
         // the base the collector and the parser resolve a relative guard against: the file being compiled
-        auto ginfo = program->access->getModuleInfo(m.guard, program->thisModule->fileName);
-        return !ginfo.fileName.empty() && program->access->getFileInfo(ginfo.fileName) != nullptr;
+        return requireGuardAvailable(program ? program->access : FileAccessPtr(), program ? program->thisModule->fileName : string(), m.guard);
     }
 
     void rtti_module_group_for_each_member ( const char * group, const TBlock<void,const char *> & block, Context * context, LineInfoArg * at ) {
