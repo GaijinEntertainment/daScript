@@ -189,9 +189,8 @@ namespace das {
                 wb = true;
                 continue;
             } else if ( src[0]=='/' && src[1]=='/' ) {
-                while ( src < src_end && !(src[0]=='\n') ) {
-                    src ++;
-                }
+                auto eol = (const char *) memchr(src, '\n', size_t(src_end - src));
+                src = eol ? eol : src_end;
                 if ( src < src_end && src[0]=='\n' )
                     line ++;
                 src ++;
@@ -393,6 +392,16 @@ namespace das {
             wb = src[0]!='_' && (wb ? !isalnumE(src[0]) : !isalphaE(src[0]));
             if ( !isspaceE(src[0]) ) lastSig = src[0];
             src ++;
+            if ( !wb ) {
+                while ( src < src_end && (src[0]=='_' || isalphaE(src[0])) ) {
+                    lastSig = src[0];
+                    src ++;
+                }
+            } else {
+                while ( src < src_end && (src[0]==' ' || src[0]=='\t') ) {
+                    src ++;
+                }
+            }
         }
     }
 
