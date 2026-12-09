@@ -361,8 +361,8 @@ namespace das {
             DAS_ASSERTF(elemType->firstType, "tFixedArray/tDistinct chain without an element");
             elemType = elemType->firstType;
         }
+        string mangledName = type->getMangledName();
         if ( info==nullptr ) {
-            string mangledName = type->getMangledName();
             auto it = tmn2t.find(mangledName);
             if ( it!=tmn2t.end() ) return it->second;
             info = debugInfo->makeNode<TypeInfo>();
@@ -456,7 +456,6 @@ namespace das {
                 info->argNames[i] = debugInfo->allocateCachedName(elemType->argNames[i]);
             }
         }
-        auto mangledName = type->getMangledName();
         uint64_t sizeOf64 = type->isAutoOrAlias() ? 0 : type->getSizeOf64();
         info->size = uint32_t(sizeOf64 <= 0x7fffffff ? sizeOf64 : 0x7fffffff);
         info->hash = hash_blockz64((uint8_t *)mangledName.c_str());
