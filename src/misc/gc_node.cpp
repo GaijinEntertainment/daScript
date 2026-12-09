@@ -160,6 +160,9 @@ namespace das {
                 if ( r > raw ) munmap(raw, size_t(r - raw));
                 char * tail = r + regionSize;
                 if ( raw + regionSize * 2 > tail ) munmap(tail, size_t(raw + regionSize * 2 - tail));
+#if defined(MADV_HUGEPAGE)
+                if ( hugepage_hint() ) madvise(r, regionSize, MADV_HUGEPAGE);
+#endif
                 return r;
 #endif
             }
