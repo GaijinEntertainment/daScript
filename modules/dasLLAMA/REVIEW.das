@@ -1462,7 +1462,7 @@ let private TTS_BLOCKS_FILE = "modules/dasLLAMA/dasllama/dasllama_tts_blocks.das
 // lines, hashed in file order. A closure change with IMAGE_VERSION unmoved is red; the finding prints the
 // value to re-stamp with.
 let private IMAGE_LAYOUT_STAMP_VERSION = 209
-let private IMAGE_LAYOUT_STAMP_HASH = 0xa3cf57e67229eef7ul
+let private IMAGE_LAYOUT_STAMP_HASH = 0x8379cf7afde10887ul
 
 // The helpers that decide WHERE bytes land: the page pad, the plane and total sizing, the
 // writer's append / zero-fill / header patch, the header's scalar stores, the lattice

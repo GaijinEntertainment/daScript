@@ -24,12 +24,12 @@ require dasllama/dasllama_env   // nolint:STYLE030,LINT019 - g_env_metal.rows_mt
 require daslib/fio
 require strings   // find: the refusal text's words
 require _gguf_writer   // gguf_header, gguf_tensor_info, gguf_pad_data: the synthesized drafter header
-require _dflash_fixture   // synth_dflash_head, mint_lane, f32_bits: the synthesized drafter's header, a lane's mint, a plane's bits
+require _dflash_fixture   // synth_dflash_head, synth_dflash_file, mint_lane, f32_bits: the synthesized drafter's header and whole file, a lane's mint, a plane's bits
 require _model_tier   // _model_tier::models_dir() + model_available() presence/size-tier gate
 require _scratch_dir   // scratch_path / scratch_file: the refusal fixtures' files
 require _dflash_cells   // the walks every trunk runs: lossless, sampled, the planes' tags, the discrete legs
 require _mtp_cpu_cells   // invariance_ok, forced_invariance_ok, MTP_PROMPT: the NextN head's invariance pair on the large -MTP- carriers
-require _compares   // first_mismatch: the facade streams' ids; nan_wide_diff: the quants' distance
+require _compares   // first_mismatch: the facade streams' ids
 require _metal_blob_twin   // metal_kernel_count: the tile attention's dispatches
 require _scheduler_rig   // make_req, drain, toks_of
 require _resident_feed   // resident_trunk, load_resident_at: the discrete homes' trunk
@@ -326,50 +326,6 @@ def test_dflash_refusals(t : T?) {
             delete dr
             }
     }
-}
-
-//! a whole one-layer DFlash2 drafter of `vocab` 4 and width 256: the selector projection, predecessor codebook and the
-//! attention and FFN planes across Q4_K / Q5_K / Q6_K, the successor codebook and the rest Q8_0, the norms and conv bases f32,
-//! every data byte hashed; `causal` writes the file's `attention.causal` key
-def private synth_dflash_full(causal : bool = false) : array<uint8> {
-    let d = 256ul
-    let f32 = GGML_TYPE_F32
-    let q8 = GGML_TYPE_Q8_0
-    let ts <- [(name = "fc.weight", k = d, rows = d, gt = q8), (name = "selector_hidden.weight", k = d, rows = d, gt = GGML_TYPE_Q4_K),
-        (name = "selector_predecessor.weight", k = d, rows = 4ul, gt = GGML_TYPE_Q4_K), (name = "selector_successor.weight", k = d, rows = 4ul, gt = q8),
-        (name = "enc.output_norm.weight", k = d, rows = 1ul, gt = f32), (name = "output_norm.weight", k = d, rows = 1ul, gt = f32),
-        (name = "blk.0.attn_q.weight", k = d, rows = d, gt = GGML_TYPE_Q4_K), (name = "blk.0.attn_k.weight", k = d, rows = 128ul, gt = GGML_TYPE_Q6_K),
-        (name = "blk.0.attn_v.weight", k = d, rows = 128ul, gt = q8), (name = "blk.0.attn_output.weight", k = d, rows = d, gt = GGML_TYPE_Q5_K),
-        (name = "blk.0.ffn_gate.weight", k = d, rows = d, gt = GGML_TYPE_Q4_K), (name = "blk.0.ffn_up.weight", k = d, rows = d, gt = q8),
-        (name = "blk.0.ffn_down.weight", k = d, rows = d, gt = GGML_TYPE_Q6_K), (name = "blk.0.attn_conv_proj.weight", k = d, rows = 16ul, gt = q8),
-        (name = "blk.0.ffn_conv_proj.weight", k = d, rows = 16ul, gt = q8), (name = "blk.0.attn_conv_base", k = 4ul * d, rows = 1ul, gt = f32),
-        (name = "blk.0.ffn_conv_base", k = 4ul * d, rows = 1ul, gt = f32), (name = "blk.0.attn_norm.weight", k = d, rows = 1ul, gt = f32),
-        (name = "blk.0.ffn_norm.weight", k = d, rows = 1ul, gt = f32), (name = "blk.0.attn_q_norm.weight", k = 128ul, rows = 1ul, gt = f32),
-        (name = "blk.0.attn_k_norm.weight", k = 128ul, rows = 1ul, gt = f32)]
-    var b : array<uint8>
-    synth_dflash_head(b, uint64(long_length(ts)), causal)
-    var off = 0l
-    for (te in ts) {
-        gguf_tensor_info(b, te.name, te.rows == 1ul ? [te.k] : [te.k, te.rows], te.gt, uint64(off))
-        off += (ggml_type_bytes(te.gt, int64(te.k * te.rows)) + 31l) & ~31l
-    }
-    gguf_pad_data(b)
-    let data0 = long_length(b)
-    b |> resize(data0 + off)
-    for (i in range64(off)) {
-        b[data0 + i] = uint8(((uint(i) + 7u) * 2654435761u) >> 24u)
-    }
-    return <- b
-}
-
-//! the synthesized whole drafter written to `name` in the scratch folder; its path back
-def private synth_dflash_file(name : string; causal : bool = false) : string {
-    var inscope bytes <- synth_dflash_full(causal)
-    let p = path_join(scratch_path("."), name)
-    fopen(p, "wb") $(f) {
-        fwrite(f, bytes)
-    }
-    return p
 }
 
 //! the device form the attach-time route built off the CPU lane's planes for `site` (`q8_repack` of the blob, the engine's
