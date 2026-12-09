@@ -383,34 +383,10 @@ namespace das {
         return a;
     }
 
-    template <typename WTO, typename WFROM, vec4f (*fn)(vec4f,Context &,LineInfo *)>
-    __forceinline WTO wide_policy1 ( WFROM a, Context * context, LineInfoArg * at ) {
-        WTO r{};
-        for ( size_t q=0; q!=wide_quarters<WTO>(); ++q ) wide_set_quarter(r, q, fn(wide_quarter(a,q), *context, at));
-        return r;
-    }
-
-    template <typename WT, vec4f (*fn)(vec4f,vec4f,Context &,LineInfo *)>
-    __forceinline WT wide_policy2 ( WT a, WT b, Context * context, LineInfoArg * at ) {
+    template <typename WT, vec4f (*fn)(vec4f,typename wide_lane<WT>::type,vec4f)>
+    __forceinline WT wide_map_scalar_b ( WT a, typename wide_lane<WT>::type b, WT c ) {
         for ( size_t q=0; q!=wide_quarters<WT>(); ++q ) {
-            wide_set_quarter(a, q, fn(wide_quarter(a,q), wide_quarter(b,q), *context, at));
-        }
-        return a;
-    }
-
-    template <typename WT, vec4f (*fn)(vec4f,vec4f,vec4f,Context &,LineInfo *)>
-    __forceinline WT wide_policy3 ( WT a, WT b, WT c, Context * context, LineInfoArg * at ) {
-        for ( size_t q=0; q!=wide_quarters<WT>(); ++q ) {
-            wide_set_quarter(a, q, fn(wide_quarter(a,q), wide_quarter(b,q), wide_quarter(c,q), *context, at));
-        }
-        return a;
-    }
-
-    template <typename WT, vec4f (*fn)(vec4f,vec4f,vec4f,Context &,LineInfo *)>
-    __forceinline WT wide_policy_scalar_b ( WT a, typename wide_lane<WT>::type b, WT c, Context * context, LineInfoArg * at ) {
-        vec4f bq = cast<typename wide_lane<WT>::type>::from(b);
-        for ( size_t q=0; q!=wide_quarters<WT>(); ++q ) {
-            wide_set_quarter(a, q, fn(wide_quarter(a,q), bq, wide_quarter(c,q), *context, at));
+            wide_set_quarter(a, q, fn(wide_quarter(a,q), b, wide_quarter(c,q)));
         }
         return a;
     }

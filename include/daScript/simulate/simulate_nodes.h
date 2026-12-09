@@ -5416,8 +5416,6 @@ SIM_NODE_AT_WIDE(Float, float)
     DEFINE_POLICY(GtEqu);
     DEFINE_POLICY(Less);
     DEFINE_POLICY(Gt);
-    DEFINE_POLICY(Min);
-    DEFINE_POLICY(Max);
     // binary and, or, xor
     DEFINE_POLICY(BinAnd);
     DEFINE_POLICY(BinOr);

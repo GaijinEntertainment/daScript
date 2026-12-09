@@ -133,13 +133,13 @@ namespace  das {
 
     template <typename TT>
     struct SimPolicy_MathTT {
-        static __forceinline TT Min   ( TT a, TT b, Context &, LineInfo * ) { return a < b ? a : b; }
-        static __forceinline TT Max   ( TT a, TT b, Context &, LineInfo * ) { return a > b ? a : b; }
+        static __forceinline TT Min   ( TT a, TT b ) { return a < b ? a : b; }
+        static __forceinline TT Max   ( TT a, TT b ) { return a > b ? a : b; }
         static __forceinline TT Sat   ( TT a, Context &, LineInfo * )    { return a > 0 ? (a < 1 ? a : 1) : 0; }
-        static __forceinline TT Clamp ( TT t, TT a, TT b, Context &, LineInfo * ) { return t>a ? (t<b ? t : b) : a; }
-        static __forceinline TT Sign  ( TT a, Context &, LineInfo * )    { return a == 0 ? 0 : (a > 0 ? 1 : -1); }
-        static __forceinline TT Abs   ( TT a, Context &, LineInfo * )    { return a >= 0 ? a : -a; }
-        static __forceinline TT Mad   ( TT a, TT b, TT c, Context &, LineInfo * ) { return a*b + c; }
+        static __forceinline TT Clamp ( TT t, TT a, TT b ) { return t>a ? (t<b ? t : b) : a; }
+        static __forceinline TT Sign  ( TT a )    { return a == 0 ? 0 : (a > 0 ? 1 : -1); }
+        static __forceinline TT Abs   ( TT a )    { return a >= 0 ? a : -a; }
+        static __forceinline TT Mad   ( TT a, TT b, TT c ) { return a*b + c; }
     };
 
 #if DAS_FAST_INTEGER_MOD
@@ -184,35 +184,35 @@ namespace  das {
     };
 
     struct SimPolicy_Double : SimPolicy_Type<double>, SimPolicy_MathTT<double> {
-        static __forceinline double Abs ( double a, Context &, LineInfo * ) { return fabs(a); }
+        static __forceinline double Abs ( double a ) { return fabs(a); }
         static __forceinline double Div ( double a, double b, Context &, LineInfo * ) { return a / b; }
         static __forceinline void SetDiv  ( double & a, double b, Context &, LineInfo * ) { a /= b; }
         static __forceinline double Mod ( double a, double b, Context &, LineInfo * ) { return fmod(a,b); }
         static __forceinline void SetMod ( double & a, double b, Context &, LineInfo * ) { a = fmod(a,b); }
-        static __forceinline double Floor    ( double a, Context &, LineInfo * )          { return ::floor(a); }
-        static __forceinline double Ceil     ( double a, Context &, LineInfo * )          { return ::ceil(a); }
-        static __forceinline double Round    ( double a, Context &, LineInfo * )          { return ::round(a); }
-        static __forceinline double Fract    ( double a, Context &, LineInfo * )          { return a - ::floor(a); }
-        static __forceinline double Sat      ( double a, Context &, LineInfo * )          { return a > 0 ? (a < 1.0 ? a : 1.0) : 0.0; }
-        static __forceinline int Trunci ( double a, Context &, LineInfo * )          { return int(trunc(a)); }
-        static __forceinline int Roundi ( double a, Context &, LineInfo * )          { return int(round(a)); }
-        static __forceinline int Floori ( double a, Context &, LineInfo * )          { return int(floor(a)); }
-        static __forceinline int Ceili  ( double a, Context &, LineInfo * )          { return int(ceil(a)); }
-        static __forceinline double Lerp ( double a, double b, double t, Context &, LineInfo * ) { return (b-a)*t +a; }
+        static __forceinline double Floor    ( double a )          { return ::floor(a); }
+        static __forceinline double Ceil     ( double a )          { return ::ceil(a); }
+        static __forceinline double Round    ( double a )          { return ::round(a); }
+        static __forceinline double Fract    ( double a )          { return a - ::floor(a); }
+        static __forceinline double Sat      ( double a )          { return a > 0 ? (a < 1.0 ? a : 1.0) : 0.0; }
+        static __forceinline int Trunci ( double a )          { return int(trunc(a)); }
+        static __forceinline int Roundi ( double a )          { return int(round(a)); }
+        static __forceinline int Floori ( double a )          { return int(floor(a)); }
+        static __forceinline int Ceili  ( double a )          { return int(ceil(a)); }
+        static __forceinline double Lerp ( double a, double b, double t ) { return (b-a)*t +a; }
     };
 
     struct SimPolicy_Pointer : SimPolicy_CoreType<void *> {
     };
 
     struct SimPolicy_MathVecI {
-        static __forceinline vec4f Min   ( vec4f a, vec4f b, Context &, LineInfo * ) { return v_cast_vec4f(v_mini(v_cast_vec4i(a),v_cast_vec4i(b))); }
-        static __forceinline vec4f Max   ( vec4f a, vec4f b, Context &, LineInfo * ) { return v_cast_vec4f(v_maxi(v_cast_vec4i(a),v_cast_vec4i(b))); }
+        static __forceinline vec4f Min   ( vec4f a, vec4f b ) { return v_cast_vec4f(v_mini(v_cast_vec4i(a),v_cast_vec4i(b))); }
+        static __forceinline vec4f Max   ( vec4f a, vec4f b ) { return v_cast_vec4f(v_maxi(v_cast_vec4i(a),v_cast_vec4i(b))); }
         static __forceinline vec4f Sat   ( vec4f a, Context &, LineInfo * ) {
             return v_cast_vec4f(v_mini(v_maxi(v_cast_vec4i(a),v_cast_vec4i(v_zero())),v_splatsi(1)));
         }
-        static __forceinline vec4f Clamp ( vec4f t, vec4f a, vec4f b, Context & ctx, LineInfo * at ) { return Max(a, Min(t, b, ctx, at), ctx, at); }
-        static __forceinline vec4f Abs   ( vec4f a, Context &, LineInfo * ) { return v_cast_vec4f(v_absi(v_cast_vec4i(a))); }
-        static __forceinline vec4f Sign  ( vec4f a, Context &, LineInfo * ) {
+        static __forceinline vec4f Clamp ( vec4f t, vec4f a, vec4f b ) { return Max(a, Min(t, b)); }
+        static __forceinline vec4f Abs   ( vec4f a ) { return v_cast_vec4f(v_absi(v_cast_vec4i(a))); }
+        static __forceinline vec4f Sign  ( vec4f a ) {
             vec4i positive = v_andi(v_splatsi(1), v_cmp_gti(v_cast_vec4i(a), v_zeroi()));
             vec4i negative = v_andi(v_splatsi(-1), v_cmp_lti(v_cast_vec4i(a), v_zeroi()));
             return v_cast_vec4f(v_ori(positive, negative));
@@ -220,14 +220,14 @@ namespace  das {
     };
 
     struct SimPolicy_MathVecU {
-        static __forceinline vec4f Min   ( vec4f a, vec4f b, Context &, LineInfo * ) { return v_cast_vec4f(v_minu(v_cast_vec4i(a),v_cast_vec4i(b))); }
-        static __forceinline vec4f Max   ( vec4f a, vec4f b, Context &, LineInfo * ) { return v_cast_vec4f(v_maxu(v_cast_vec4i(a),v_cast_vec4i(b))); }
+        static __forceinline vec4f Min   ( vec4f a, vec4f b ) { return v_cast_vec4f(v_minu(v_cast_vec4i(a),v_cast_vec4i(b))); }
+        static __forceinline vec4f Max   ( vec4f a, vec4f b ) { return v_cast_vec4f(v_maxu(v_cast_vec4i(a),v_cast_vec4i(b))); }
         static __forceinline vec4f Sat   ( vec4f a, Context &, LineInfo * ) {
             return v_cast_vec4f(v_minu(v_cast_vec4i(a),v_splatsi(1)));
         }
-        static __forceinline vec4f Clamp ( vec4f t, vec4f a, vec4f b, Context & ctx, LineInfo * at ) { return Max(a, Min(t, b, ctx, at), ctx, at); }
-        static __forceinline vec4f Abs   ( vec4f a, Context &, LineInfo * ) { return a; }
-        static __forceinline vec4f Sign  ( vec4f t, Context &, LineInfo * ) {
+        static __forceinline vec4f Clamp ( vec4f t, vec4f a, vec4f b ) { return Max(a, Min(t, b)); }
+        static __forceinline vec4f Abs   ( vec4f a ) { return a; }
+        static __forceinline vec4f Sign  ( vec4f t ) {
             auto a = v_cast_vec4i(t);
             auto res = v_cmp_eqi(a, v_zeroi());
             auto invbits = v_andi(v_splatsi(1), res);
@@ -242,46 +242,46 @@ namespace  das {
     }
 
     struct SimPolicy_MathFloat {
-        static __forceinline float Sign     ( float a, Context &, LineInfo * )          { return a == 0.0f ? 0.0f : (a > 0.0f) ? 1.0f : -1.0f; }
-        static __forceinline float Abs      ( float a, Context &, LineInfo * )          { return fabsf(a); }
-        static __forceinline float Floor    ( float a, Context &, LineInfo * )          { return v_extract_x(v_floor(v_set_x(a))); }
-        static __forceinline float Ceil     ( float a, Context &, LineInfo * )          { return v_extract_x(v_ceil(v_set_x(a))); }
-        static __forceinline float Round    ( float a, Context &, LineInfo * )          { return v_extract_x(v_round(v_set_x(a))); }
-        static __forceinline float Fract    ( float a, Context &, LineInfo * )          { return a - v_extract_x(v_floor(v_set_x(a))); }
-        static __forceinline float Sqrt     ( float a, Context &, LineInfo * )          { return v_extract_x(v_sqrt_x(v_set_x(a))); }
-        static __forceinline float RSqrt    ( float a, Context &, LineInfo * )          { return v_extract_x(v_rsqrt_x(v_set_x(a))); }
-        static __forceinline float RSqrtEst ( float a, Context &, LineInfo * )          { return v_extract_x(v_rsqrt_est_x(v_set_x(a))); }
-        static __forceinline float Min      ( float a, float b, Context &, LineInfo * ) { return a < b ? a : b; }
-        static __forceinline float Max      ( float a, float b, Context &, LineInfo * ) { return a > b ? a : b; }
-        static __forceinline float Sat      ( float a, Context &, LineInfo * )          { return a > 0 ? (a < 1.0f ? a : 1.0f) : 0.0f; }
-        static __forceinline float Mad      ( float a, float b, float c, Context &, LineInfo * ) { return a*b + c; }
-        static __forceinline float Lerp     ( float a, float b, float t, Context &, LineInfo * ) { return (b-a)*t +a; }
-        static __forceinline float Clamp    ( float t, float a, float b, Context &, LineInfo * ) { return t>a ? (t<b ? t : b) : a; }
+        static __forceinline float Sign     ( float a )          { return a == 0.0f ? 0.0f : (a > 0.0f) ? 1.0f : -1.0f; }
+        static __forceinline float Abs      ( float a )          { return fabsf(a); }
+        static __forceinline float Floor    ( float a )          { return v_extract_x(v_floor(v_set_x(a))); }
+        static __forceinline float Ceil     ( float a )          { return v_extract_x(v_ceil(v_set_x(a))); }
+        static __forceinline float Round    ( float a )          { return v_extract_x(v_round(v_set_x(a))); }
+        static __forceinline float Fract    ( float a )          { return a - v_extract_x(v_floor(v_set_x(a))); }
+        static __forceinline float Sqrt     ( float a )          { return v_extract_x(v_sqrt_x(v_set_x(a))); }
+        static __forceinline float RSqrt    ( float a )          { return v_extract_x(v_rsqrt_x(v_set_x(a))); }
+        static __forceinline float RSqrtEst ( float a )          { return v_extract_x(v_rsqrt_est_x(v_set_x(a))); }
+        static __forceinline float Min      ( float a, float b ) { return a < b ? a : b; }
+        static __forceinline float Max      ( float a, float b ) { return a > b ? a : b; }
+        static __forceinline float Sat      ( float a )          { return a > 0 ? (a < 1.0f ? a : 1.0f) : 0.0f; }
+        static __forceinline float Mad      ( float a, float b, float c ) { return a*b + c; }
+        static __forceinline float Lerp     ( float a, float b, float t ) { return (b-a)*t +a; }
+        static __forceinline float Clamp    ( float t, float a, float b ) { return t>a ? (t<b ? t : b) : a; }
 
-        static __forceinline int Trunci ( float a, Context &, LineInfo * )          { return v_extract_xi(v_cvt_vec4i(v_set_x(a))); }
-        static __forceinline int Roundi ( float a, Context &, LineInfo * )          { return v_extract_xi(v_cvt_roundi(v_set_x(a))); }
-        static __forceinline int Floori ( float a, Context &, LineInfo * )          { return v_extract_xi(v_cvt_floori(v_set_x(a))); }
-        static __forceinline int Ceili  ( float a, Context &, LineInfo * )          { return v_extract_xi(v_cvt_ceili(v_set_x(a))); }
+        static __forceinline int Trunci ( float a )          { return v_extract_xi(v_cvt_vec4i(v_set_x(a))); }
+        static __forceinline int Roundi ( float a )          { return v_extract_xi(v_cvt_roundi(v_set_x(a))); }
+        static __forceinline int Floori ( float a )          { return v_extract_xi(v_cvt_floori(v_set_x(a))); }
+        static __forceinline int Ceili  ( float a )          { return v_extract_xi(v_cvt_ceili(v_set_x(a))); }
 
 #if defined(_MSC_VER) && defined(_M_IX86)
         // constraint: MSVC x86 fails with C1001 when the CRT expf intrinsic is inlined next to vecmath code
-        static __forceinline float Exp   ( float a, Context &, LineInfo * )          { return v_extract_x(v_exp(v_set_x(a))); }
-        static __forceinline float Exp2  ( float a, Context &, LineInfo * )          { return v_extract_x(v_exp2(v_set_x(a))); }
-        static __forceinline float Log2  ( float a, Context &, LineInfo * )          { return v_extract_x(v_log2_est_p5(v_set_x(a))); }
-        static __forceinline float Pow   ( float a, float b, Context &, LineInfo * ) { return v_extract_x(v_pow(v_set_x(a), v_set_x(b))); }
+        static __forceinline float Exp   ( float a )          { return v_extract_x(v_exp(v_set_x(a))); }
+        static __forceinline float Exp2  ( float a )          { return v_extract_x(v_exp2(v_set_x(a))); }
+        static __forceinline float Log2  ( float a )          { return v_extract_x(v_log2_est_p5(v_set_x(a))); }
+        static __forceinline float Pow   ( float a, float b ) { return v_extract_x(v_pow(v_set_x(a), v_set_x(b))); }
 #else
-        static __forceinline float Exp   ( float a, Context &, LineInfo * )          { return expf(a); }
-        static __forceinline float Exp2  ( float a, Context &, LineInfo * )          { return exp2f(a); }
-        static __forceinline float Log2  ( float a, Context &, LineInfo * )          { return log2f(a); }
-        static __forceinline float Pow   ( float a, float b, Context &, LineInfo * ) { return powf(a, b); }
+        static __forceinline float Exp   ( float a )          { return expf(a); }
+        static __forceinline float Exp2  ( float a )          { return exp2f(a); }
+        static __forceinline float Log2  ( float a )          { return log2f(a); }
+        static __forceinline float Pow   ( float a, float b ) { return powf(a, b); }
 #endif
-        static __forceinline float Log   ( float a, Context &, LineInfo * )          { return v_extract_x(v_log(v_set_x(a))); }
-        static __forceinline float Rcp   ( float a, Context &, LineInfo * )          { return v_extract_x(v_rcp_x(v_set_x(a))); }
-        static __forceinline float RcpEst( float a, Context &, LineInfo * )          { return v_extract_x(v_rcp_est_x(v_set_x(a))); }
+        static __forceinline float Log   ( float a )          { return v_extract_x(v_log(v_set_x(a))); }
+        static __forceinline float Rcp   ( float a )          { return v_extract_x(v_rcp_x(v_set_x(a))); }
+        static __forceinline float RcpEst( float a )          { return v_extract_x(v_rcp_est_x(v_set_x(a))); }
 
-        static __forceinline float Sin   ( float a, Context &, LineInfo * )          { return v_extract_x(v_sin_x(v_set_x(a))); }
-        static __forceinline float Cos   ( float a, Context &, LineInfo * )          { return v_extract_x(v_cos_x(v_set_x(a))); }
-        static __forceinline float Tan   ( float a, Context &, LineInfo * )          { return v_extract_x(v_tan_x(v_set_x(a))); }
+        static __forceinline float Sin   ( float a )          { return v_extract_x(v_sin_x(v_set_x(a))); }
+        static __forceinline float Cos   ( float a )          { return v_extract_x(v_cos_x(v_set_x(a))); }
+        static __forceinline float Tan   ( float a )          { return v_extract_x(v_tan_x(v_set_x(a))); }
         static __forceinline float ATan   ( float a, Context &, LineInfo * )         { return v_extract_x(v_atan_x(v_set_x(a))); }
         static __forceinline float ATan_est ( float a, Context &, LineInfo * )       { return v_extract_x(v_atan_est_x(v_set_x(a))); }
         static __forceinline float ASin   ( float a, Context &, LineInfo * )         { return v_extract_x(v_asin_x(v_set_x(a))); }
@@ -291,46 +291,46 @@ namespace  das {
     };
 
     struct SimPolicy_F2IVec {
-        static __forceinline vec4f Trunci ( vec4f a, Context &, LineInfo * )          { return v_cast_vec4f(v_cvt_vec4i(a)); }
-        static __forceinline vec4f Roundi ( vec4f a, Context &, LineInfo * )          { return v_cast_vec4f(v_cvt_roundi(a)); }
-        static __forceinline vec4f Floori ( vec4f a, Context &, LineInfo * )          { return v_cast_vec4f(v_cvt_floori(a)); }
-        static __forceinline vec4f Ceili  ( vec4f a, Context &, LineInfo * )          { return v_cast_vec4f(v_cvt_ceili(a)); }
+        static __forceinline vec4f Trunci ( vec4f a )          { return v_cast_vec4f(v_cvt_vec4i(a)); }
+        static __forceinline vec4f Roundi ( vec4f a )          { return v_cast_vec4f(v_cvt_roundi(a)); }
+        static __forceinline vec4f Floori ( vec4f a )          { return v_cast_vec4f(v_cvt_floori(a)); }
+        static __forceinline vec4f Ceili  ( vec4f a )          { return v_cast_vec4f(v_cvt_ceili(a)); }
     };
 
     struct SimPolicy_MathVec {
 
-        static __forceinline vec4f Sign     ( vec4f a, Context &, LineInfo * ) {
+        static __forceinline vec4f Sign     ( vec4f a ) {
             return v_or(v_and(v_splats(1.0f), v_cmp_gt(a, v_zero())), v_and(v_splats(-1.0f), v_cmp_lt(a, v_zero())));
         }
 
-        static __forceinline vec4f Abs      ( vec4f a, Context &, LineInfo * )          { return v_andnot(v_msbit(), a); }
-        static __forceinline vec4f Floor    ( vec4f a, Context &, LineInfo * )          { return v_floor(a); }
-        static __forceinline vec4f Ceil     ( vec4f a, Context &, LineInfo * )          { return v_ceil(a); }
-        static __forceinline vec4f Fract    ( vec4f a, Context &, LineInfo * )          { return v_sub(a, v_floor(a)); }
-        static __forceinline vec4f Round    ( vec4f a, Context &, LineInfo * )          { return v_round(a); }
-        static __forceinline vec4f Sqrt     ( vec4f a, Context &, LineInfo * )          { return v_sqrt(a); }
-        static __forceinline vec4f RSqrt    ( vec4f a, Context &, LineInfo * )          { return v_rsqrt(a); }
-        static __forceinline vec4f RSqrtEst ( vec4f a, Context &, LineInfo * )          { return v_rsqrt_est(a); }
-        static __forceinline vec4f Min      ( vec4f a, vec4f b, Context &, LineInfo * ) { return v_min(a,b); }
-        static __forceinline vec4f Max      ( vec4f a, vec4f b, Context &, LineInfo * ) { return v_max(a,b); }
-        static __forceinline vec4f Sat      ( vec4f a, Context &, LineInfo * )          { return v_saturate(a); }
-        static __forceinline vec4f Clamp    ( vec4f a, vec4f r0, vec4f r1, Context &, LineInfo * ) { return v_clamp(a,r0,r1); }
-        static __forceinline vec4f Mad      ( vec4f a, vec4f b, vec4f c, Context &, LineInfo * ) { return v_madd(a,b,c); }
-        static __forceinline vec4f MadS     ( vec4f a, vec4f b, vec4f c, Context &, LineInfo * ) { return v_madd(a,v_perm_xxxx(b),c); }
-        static __forceinline vec4f Lerp     ( vec4f a, vec4f b, vec4f t, Context &, LineInfo * ) { return v_lerp_vec4f(t,a,b); }
+        static __forceinline vec4f Abs      ( vec4f a )          { return v_andnot(v_msbit(), a); }
+        static __forceinline vec4f Floor    ( vec4f a )          { return v_floor(a); }
+        static __forceinline vec4f Ceil     ( vec4f a )          { return v_ceil(a); }
+        static __forceinline vec4f Fract    ( vec4f a )          { return v_sub(a, v_floor(a)); }
+        static __forceinline vec4f Round    ( vec4f a )          { return v_round(a); }
+        static __forceinline vec4f Sqrt     ( vec4f a )          { return v_sqrt(a); }
+        static __forceinline vec4f RSqrt    ( vec4f a )          { return v_rsqrt(a); }
+        static __forceinline vec4f RSqrtEst ( vec4f a )          { return v_rsqrt_est(a); }
+        static __forceinline vec4f Min      ( vec4f a, vec4f b ) { return v_min(a,b); }
+        static __forceinline vec4f Max      ( vec4f a, vec4f b ) { return v_max(a,b); }
+        static __forceinline vec4f Sat      ( vec4f a )          { return v_saturate(a); }
+        static __forceinline vec4f Clamp    ( vec4f a, vec4f r0, vec4f r1 ) { return v_clamp(a,r0,r1); }
+        static __forceinline vec4f Mad      ( vec4f a, vec4f b, vec4f c ) { return v_madd(a,b,c); }
+        static __forceinline vec4f MadS     ( vec4f a, float b, vec4f c ) { return v_madd(a,v_splats(b),c); }
+        static __forceinline vec4f Lerp     ( vec4f a, vec4f b, vec4f t ) { return v_lerp_vec4f(t,a,b); }
 
-        static __forceinline vec4f Exp   ( vec4f a, Context &, LineInfo * )          { return v_exp(a); }
-        static __forceinline vec4f Log   ( vec4f a, Context &, LineInfo * )          { return v_log(a); }
-        static __forceinline vec4f Exp2  ( vec4f a, Context &, LineInfo * )          { return v_exp2(a); }
-        static __forceinline vec4f Log2  ( vec4f a, Context &, LineInfo * )          { return v_log2_est_p5(a); }
-        static __forceinline vec4f Pow   ( vec4f a, vec4f b, Context &, LineInfo * ) { return v_pow_signed(a, b); }
-        static __forceinline vec4f PowEst( vec4f a, vec4f b, Context &, LineInfo * ) { return v_pow(a, b); }
-        static __forceinline vec4f Rcp   ( vec4f a, Context &, LineInfo * )          { return v_rcp(a); }
-        static __forceinline vec4f RcpEst( vec4f a, Context &, LineInfo * )          { return v_rcp_est(a); }
+        static __forceinline vec4f Exp   ( vec4f a )          { return v_exp(a); }
+        static __forceinline vec4f Log   ( vec4f a )          { return v_log(a); }
+        static __forceinline vec4f Exp2  ( vec4f a )          { return v_exp2(a); }
+        static __forceinline vec4f Log2  ( vec4f a )          { return v_log2_est_p5(a); }
+        static __forceinline vec4f Pow   ( vec4f a, vec4f b ) { return v_pow_signed(a, b); }
+        static __forceinline vec4f PowEst( vec4f a, vec4f b ) { return v_pow(a, b); }
+        static __forceinline vec4f Rcp   ( vec4f a )          { return v_rcp(a); }
+        static __forceinline vec4f RcpEst( vec4f a )          { return v_rcp_est(a); }
 
-        static __forceinline vec4f Sin ( vec4f a, Context &, LineInfo * ) { return v_sin(a); }
-        static __forceinline vec4f Cos ( vec4f a, Context &, LineInfo * ) { return v_cos(a); }
-        static __forceinline vec4f Tan ( vec4f a, Context &, LineInfo * ) { return v_tan(a); }
+        static __forceinline vec4f Sin ( vec4f a ) { return v_sin(a); }
+        static __forceinline vec4f Cos ( vec4f a ) { return v_cos(a); }
+        static __forceinline vec4f Tan ( vec4f a ) { return v_tan(a); }
         static __forceinline vec4f ATan( vec4f a, Context &, LineInfo * ) { return v_atan(a); }
         static __forceinline vec4f ATan_est( vec4f a, Context &, LineInfo * ) { return v_atan_est(a); }
         static __forceinline vec4f ASin( vec4f a, Context &, LineInfo * ) { return v_asin(a); }
@@ -495,11 +495,11 @@ namespace  das {
             else    if ( mask==3 )  return v_cast_vec4f(v_modi2(v_cast_vec4i(a),v_cast_vec4i(b)));
             else                    return v_cast_vec4f(v_modi4(v_cast_vec4i(a),v_cast_vec4i(b)));
         }
-        static __forceinline vec4f Mad      ( vec4f a, vec4f b, vec4f c, Context &, LineInfo * ) {
+        static __forceinline vec4f Mad      ( vec4f a, vec4f b, vec4f c ) {
             return v_cast_vec4f(v_addi(v_muli(v_cast_vec4i(a),v_cast_vec4i(b)),v_cast_vec4i(c)));
         }
-        static __forceinline vec4f MadS     ( vec4f a, vec4f b, vec4f c, Context &, LineInfo * ) {
-            return v_cast_vec4f(v_addi(v_muli(v_cast_vec4i(a),v_cast_vec4i(v_perm_xxxx(b))),v_cast_vec4i(c)));
+        static __forceinline vec4f MadS     ( vec4f a, int32_t b, vec4f c ) {
+            return v_cast_vec4f(v_addi(v_muli(v_cast_vec4i(a),v_splatsi(b)),v_cast_vec4i(c)));
         }
         static __forceinline vec4f Mul ( vec4f a, vec4f b, Context &, LineInfo * ) {
             return v_cast_vec4f(v_muli(v_cast_vec4i(a),v_cast_vec4i(b)));
@@ -633,11 +633,11 @@ namespace  das {
         static __forceinline vec4f splats ( int32_t  x ) { return v_cast_vec4f(v_splatsi(x)); }
         static __forceinline vec4f splats ( uint32_t x ) { return v_cast_vec4f(v_splatsi(x)); }
         // swapping some numeric operations
-        static __forceinline vec4f Mad      ( vec4f a, vec4f b, vec4f c, Context &, LineInfo * ) {
+        static __forceinline vec4f Mad      ( vec4f a, vec4f b, vec4f c ) {
             return v_cast_vec4f(v_addi(v_mulu(v_cast_vec4i(a),v_cast_vec4i(b)),v_cast_vec4i(c)));
         }
-        static __forceinline vec4f MadS     ( vec4f a, vec4f b, vec4f c, Context &, LineInfo * ) {
-            return v_cast_vec4f(v_addi(v_mulu(v_cast_vec4i(a),v_cast_vec4i(v_perm_xxxx(b))),v_cast_vec4i(c)));
+        static __forceinline vec4f MadS     ( vec4f a, uint32_t b, vec4f c ) {
+            return v_cast_vec4f(v_addi(v_mulu(v_cast_vec4i(a),v_splatsi(int32_t(b))),v_cast_vec4i(c)));
         }
         static __forceinline vec4f Mul ( vec4f a, vec4f b, Context &, LineInfo * ) {
             return v_cast_vec4f(v_mulu(v_cast_vec4i(a), v_cast_vec4i(b)));

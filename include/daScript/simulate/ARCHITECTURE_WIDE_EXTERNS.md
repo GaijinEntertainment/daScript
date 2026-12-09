@@ -30,12 +30,12 @@ nodes (`ARCHITECTURE_WIDE_VECTORS.md#wide-operations`). Every other builtin over
 is one C++ template, bound once per wide type:
 
 - **Lane-by-lane math** (`aot_builtin_math.h`) runs the 4-lane function on each 16-byte
-  quarter: `wide_map1` .. `wide_map3` over a plain `vec4f` function, `wide_policy1` ..
-  `wide_policy3` over a member of `SimPolicy<float4>`, `SimPolicy<int4>` or
-  `SimPolicy<uint4>`. A wide lane is therefore the lane `float4` gives for the same input.
-  `wide_policy_scalar_b` and `wide_lerp_scalar` are the forms with one scalar argument. The
-  one-argument forms name their result type apart from their argument type, so `floori` and
-  its three siblings are `wide_policy1` from a float wide type to an int one.
+  quarter: `wide_map1` .. `wide_map3` over a `vec4f` function, which is a free function or a
+  member of `SimPolicy<float4>`, `SimPolicy<int4>` or `SimPolicy<uint4>`. A wide lane is
+  therefore the lane `float4` gives for the same input. `wide_map_scalar_b` and
+  `wide_lerp_scalar` are the forms with one scalar argument. The one-argument form names its
+  result type apart from its argument type, so `floori` and its three siblings are `wide_map1`
+  from a float wide type to an int one.
 - **Reductions** fold every quarter into one scalar: `wide_dot_x` is the sum `dot` and the
   length family stand on, and `wide_distance_sq_x` is that sum over the difference. The two
   normalizes divide every lane by the folded length, and `wide_normalize` returns zero for a

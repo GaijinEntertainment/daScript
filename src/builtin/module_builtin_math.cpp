@@ -13,220 +13,51 @@
 #include "daScript/misc/performance_time.h"
 
 namespace das {
-#define MATH_FUN_OP1(fun)\
-      DEFINE_POLICY(fun);\
-      IMPLEMENT_OP1_FUNCTION_POLICY(fun,Float,float);  \
-      IMPLEMENT_OP1_EVAL_FUNCTION_POLICY(fun, float2); \
-      IMPLEMENT_OP1_EVAL_FUNCTION_POLICY(fun, float3); \
-      IMPLEMENT_OP1_EVAL_FUNCTION_POLICY(fun, float4);
+#define ADD_MATH_EX(SIG, TT, FN, NAME, ...) \
+            addExternInlineEx<SIG,DAS_BIND_FUN(SimPolicy<TT>::FN)>(*this, lib, NAME, \
+                SideEffects::none, "SimPolicy<" #TT ">::" #FN)->args({__VA_ARGS__});
+#define ADD_MATH_FN1(TT, FN, NAME) ADD_MATH_EX(TT(TT), TT, FN, NAME, "x")
+#define ADD_MATH_FN2(TT, FN, NAME) ADD_MATH_EX(TT(TT,TT), TT, FN, NAME, "x", "y")
+#define ADD_MATH_FN3(TT, FN, NAME, A, B, C) ADD_MATH_EX(TT(TT,TT,TT), TT, FN, NAME, A, B, C)
+#define ADD_MATH_TRIG(TT) \
+            ADD_MATH_FN1(TT, Sin, "sin") \
+            ADD_MATH_FN1(TT, Cos, "cos") \
+            ADD_MATH_FN1(TT, Tan, "tan")
+#define ADD_MATH_POW(TT) \
+            ADD_MATH_FN1(TT, Exp, "exp") \
+            ADD_MATH_FN1(TT, Log, "log") \
+            ADD_MATH_FN1(TT, Exp2, "exp2") \
+            ADD_MATH_FN1(TT, Log2, "log2") \
+            ADD_MATH_FN1(TT, Rcp, "rcp") \
+            ADD_MATH_FN1(TT, RcpEst, "rcp_est") \
+            ADD_MATH_FN2(TT, Pow, "pow")
+#define ADD_MATH_ROUNDING(TT) \
+            ADD_MATH_FN1(TT, Floor, "floor") \
+            ADD_MATH_FN1(TT, Ceil, "ceil") \
+            ADD_MATH_FN1(TT, Fract, "fract") \
+            ADD_MATH_FN1(TT, Round, "round") \
+            ADD_MATH_FN1(TT, Sat, "saturate")
+#define ADD_MATH_COMMON(TT) \
+            ADD_MATH_ROUNDING(TT) \
+            ADD_MATH_FN1(TT, Sqrt, "sqrt") \
+            ADD_MATH_FN1(TT, RSqrt, "rsqrt") \
+            ADD_MATH_FN1(TT, RSqrtEst, "rsqrt_est")
 
-#define MATH_FUN_OP1_INT(fun)\
-      DEFINE_POLICY(fun);\
-      IMPLEMENT_OP1_FUNCTION_POLICY_EX(fun,Int,int32_t,Float,float);\
-      IMPLEMENT_OP1_EVAL_FUNCTION_POLICY(fun, float2); \
-      IMPLEMENT_OP1_EVAL_FUNCTION_POLICY(fun, float3); \
-      IMPLEMENT_OP1_EVAL_FUNCTION_POLICY(fun, float4);
-
-#define MATH_FUN_OP2(fun)\
-      DEFINE_POLICY(fun);\
-      IMPLEMENT_OP2_FUNCTION_POLICY(fun,Float,float);  \
-      IMPLEMENT_OP2_EVAL_FUNCTION_POLICY(fun, float2); \
-      IMPLEMENT_OP2_EVAL_FUNCTION_POLICY(fun, float3); \
-      IMPLEMENT_OP2_EVAL_FUNCTION_POLICY(fun, float4);
-
-#define MATH_FUN_OP1I(fun)\
-      DEFINE_POLICY(fun);\
-      IMPLEMENT_OP1_FUNCTION_POLICY(fun,Int,int32_t); \
-      IMPLEMENT_OP1_EVAL_FUNCTION_POLICY(fun, int2);  \
-      IMPLEMENT_OP1_EVAL_FUNCTION_POLICY(fun, int3);  \
-      IMPLEMENT_OP1_EVAL_FUNCTION_POLICY(fun, int4);  \
-      IMPLEMENT_OP1_EVAL_FUNCTION_POLICY(fun, uint2); \
-      IMPLEMENT_OP1_EVAL_FUNCTION_POLICY(fun, uint3); \
-      IMPLEMENT_OP1_EVAL_FUNCTION_POLICY(fun, uint4);
-
-#define MATH_FUN_OP2I(fun)\
-      IMPLEMENT_OP2_FUNCTION_POLICY(fun,Int,int32_t); \
-      IMPLEMENT_OP2_EVAL_FUNCTION_POLICY(fun, int2);  \
-      IMPLEMENT_OP2_EVAL_FUNCTION_POLICY(fun, int3);  \
-      IMPLEMENT_OP2_EVAL_FUNCTION_POLICY(fun, int4);  \
-      IMPLEMENT_OP2_EVAL_FUNCTION_POLICY(fun, uint2); \
-      IMPLEMENT_OP2_EVAL_FUNCTION_POLICY(fun, uint3); \
-      IMPLEMENT_OP2_EVAL_FUNCTION_POLICY(fun, uint4);
-
-#define MATH_FUN_OP3I(fun)\
-      IMPLEMENT_OP3_FUNCTION_POLICY(fun,Int,int32_t); \
-      IMPLEMENT_OP3_EVAL_FUNCTION_POLICY(fun, int2);  \
-      IMPLEMENT_OP3_EVAL_FUNCTION_POLICY(fun, int3);  \
-      IMPLEMENT_OP3_EVAL_FUNCTION_POLICY(fun, int4);  \
-      IMPLEMENT_OP3_EVAL_FUNCTION_POLICY(fun, uint2); \
-      IMPLEMENT_OP3_EVAL_FUNCTION_POLICY(fun, uint3); \
-      IMPLEMENT_OP3_EVAL_FUNCTION_POLICY(fun, uint4);
-
-#define MATH_FUN_OP3(fun)\
-      DEFINE_POLICY(fun);\
-      IMPLEMENT_OP3_FUNCTION_POLICY(fun,Float,float);  \
-      IMPLEMENT_OP3_EVAL_FUNCTION_POLICY(fun, float2); \
-      IMPLEMENT_OP3_EVAL_FUNCTION_POLICY(fun, float3); \
-      IMPLEMENT_OP3_EVAL_FUNCTION_POLICY(fun, float4);
-
-#define MATH_FUN_OP1A(fun)                               \
-    DEFINE_POLICY(fun);                                  \
-    MATH_FUN_OP1(fun);                                   \
-    MATH_FUN_OP1I(fun);                                  \
-    IMPLEMENT_OP1_FUNCTION_POLICY(fun,UInt,uint32_t);    \
-    IMPLEMENT_OP1_FUNCTION_POLICY(fun,Int64,int64_t);    \
-    IMPLEMENT_OP1_FUNCTION_POLICY(fun,UInt64,uint64_t);  \
-    IMPLEMENT_OP1_FUNCTION_POLICY(fun,Double,double);
-
-
-#define MATH_FUN_OP2A(fun)                              \
-    MATH_FUN_OP2(fun);                                  \
-    MATH_FUN_OP2I(fun);                                 \
-    IMPLEMENT_OP2_FUNCTION_POLICY(fun,UInt,uint32_t);   \
-    IMPLEMENT_OP2_FUNCTION_POLICY(fun,Int64,int64_t);   \
-    IMPLEMENT_OP2_FUNCTION_POLICY(fun,UInt64,uint64_t); \
-    IMPLEMENT_OP2_FUNCTION_POLICY(fun,Double,double);
-
-#define MATH_FUN_OP3A(fun)                              \
-    MATH_FUN_OP3(fun);                                  \
-    MATH_FUN_OP3I(fun);                                 \
-    IMPLEMENT_OP3_FUNCTION_POLICY(fun,UInt,uint32_t);   \
-    IMPLEMENT_OP3_FUNCTION_POLICY(fun,Int64,int64_t);   \
-    IMPLEMENT_OP3_FUNCTION_POLICY(fun,UInt64,uint64_t); \
-    IMPLEMENT_OP3_FUNCTION_POLICY(fun,Double,double);
-
-    // everything
-    MATH_FUN_OP2A(Min)
-    MATH_FUN_OP2A(Max)
-    MATH_FUN_OP3A(Clamp)
-    MATH_FUN_OP1A(Sign)
-    MATH_FUN_OP1A(Abs)
-
-    //common
-    MATH_FUN_OP1(Floor)
-    MATH_FUN_OP1(Ceil)
-    MATH_FUN_OP1(Fract)
-    MATH_FUN_OP1(Round)
-    MATH_FUN_OP1(Sqrt)
-    MATH_FUN_OP1(RSqrt)
-    MATH_FUN_OP1(RSqrtEst)
-    MATH_FUN_OP1(Sat)
-    MATH_FUN_OP3(Lerp)
-    IMPLEMENT_OP3_FUNCTION_POLICY(Lerp,Double,double);
-    //common - double
-    IMPLEMENT_OP1_FUNCTION_POLICY(Floor,Double,double);
-    IMPLEMENT_OP1_FUNCTION_POLICY(Ceil,Double,double);
-    IMPLEMENT_OP1_FUNCTION_POLICY(Fract,Double,double);
-    IMPLEMENT_OP1_FUNCTION_POLICY(Round,Double,double);
-    IMPLEMENT_OP1_FUNCTION_POLICY(Sat,Double,double);
-
-    // mad
-    MATH_FUN_OP3A(Mad)
-
-    MATH_FUN_OP1_INT(Trunci)
-    MATH_FUN_OP1_INT(Floori)
-    MATH_FUN_OP1_INT(Ceili)
-    MATH_FUN_OP1_INT(Roundi)
-
-    IMPLEMENT_OP1_FUNCTION_POLICY_EX(Trunci,Int,int32_t,Double,double);
-    IMPLEMENT_OP1_FUNCTION_POLICY_EX(Floori,Int,int32_t,Double,double);
-    IMPLEMENT_OP1_FUNCTION_POLICY_EX(Ceili,Int,int32_t,Double,double);
-    IMPLEMENT_OP1_FUNCTION_POLICY_EX(Roundi,Int,int32_t,Double,double);
-
-    DEFINE_POLICY(PowEst);
-    IMPLEMENT_OP2_EVAL_FUNCTION_POLICY(PowEst, float2);
-    IMPLEMENT_OP2_EVAL_FUNCTION_POLICY(PowEst, float3);
-    IMPLEMENT_OP2_EVAL_FUNCTION_POLICY(PowEst, float4);
-
-    //exp
-    MATH_FUN_OP1(Exp)
-    MATH_FUN_OP1(Log)
-    MATH_FUN_OP1(Exp2)
-    MATH_FUN_OP1(Log2)
-    MATH_FUN_OP2(Pow)
-    MATH_FUN_OP1(Rcp)
-    MATH_FUN_OP1(RcpEst)
-
-    //trig
-    MATH_FUN_OP1(Sin)
-    MATH_FUN_OP1(Cos)
-    MATH_FUN_OP1(Tan)
-
-    DEFINE_POLICY(MadS)     // vector_a*scalar_b + vector_c
-    IMPLEMENT_OP3_EVAL_FUNCTION_POLICY(MadS,float2);
-    IMPLEMENT_OP3_EVAL_FUNCTION_POLICY(MadS,float3);
-    IMPLEMENT_OP3_EVAL_FUNCTION_POLICY(MadS,float4);
-    IMPLEMENT_OP3_EVAL_FUNCTION_POLICY(MadS,int2);
-    IMPLEMENT_OP3_EVAL_FUNCTION_POLICY(MadS,int3);
-    IMPLEMENT_OP3_EVAL_FUNCTION_POLICY(MadS,int4);
-    IMPLEMENT_OP3_EVAL_FUNCTION_POLICY(MadS,uint2);
-    IMPLEMENT_OP3_EVAL_FUNCTION_POLICY(MadS,uint3);
-    IMPLEMENT_OP3_EVAL_FUNCTION_POLICY(MadS,uint4);
-
-    // trig types
-    template <typename TT>
-    void addFunctionTrig(Module & mod, const ModuleLibrary & lib) {
-        //                                    policy              ret   arg1 arg2     name
-        mod.addFunction( (new BuiltInFn<Sim_Sin<TT>,        TT,   TT>("sin",       lib, "Sin"))->arg("x") );
-        mod.addFunction( (new BuiltInFn<Sim_Cos<TT>,        TT,   TT>("cos",       lib, "Cos"))->arg("x") );
-        mod.addFunction( (new BuiltInFn<Sim_Tan<TT>,        TT,   TT>("tan",       lib, "Tan"))->arg("x") );
-    }
-
-    template <typename TT>
-    void addFunctionCommonTyped(Module & mod, const ModuleLibrary & lib) {
-        //                                    policy              ret   arg1 arg2   name
-        mod.addFunction( (new BuiltInFn<Sim_Min <TT>, TT,   TT,   TT>("min",   lib, "Min"))->args({"x","y"}) );
-        mod.addFunction( (new BuiltInFn<Sim_Max <TT>, TT,   TT,   TT>("max",   lib, "Max"))->args({"x","y"}) );
-        mod.addFunction( (new BuiltInFn<Sim_Clamp<TT>,TT,   TT,   TT,  TT>("clamp", lib, "Clamp"))->args({"t","a","b"}) );
-        mod.addFunction( (new BuiltInFn<Sim_Abs<TT>,  TT,   TT>("abs",   lib, "Abs"))->arg("x") );
-        mod.addFunction( (new BuiltInFn<Sim_Sign<TT>, TT,   TT>("sign",  lib, "Sign"))->arg("x") );
-    }
-
-    template <typename TT>
-    void addFunctionCommon(Module & mod, const ModuleLibrary & lib) {
-        //                                    policy            ret   arg1     name
-        mod.addFunction( (new BuiltInFn<Sim_Floor<TT>,    TT,   TT>("floor",       lib, "Floor"))->arg("x") );
-        mod.addFunction( (new BuiltInFn<Sim_Ceil<TT>,     TT,   TT>("ceil",        lib, "Ceil"))->arg("x") );
-        mod.addFunction( (new BuiltInFn<Sim_Fract<TT>,    TT,   TT>("fract",       lib, "Fract"))->arg("x") );
-        mod.addFunction( (new BuiltInFn<Sim_Round<TT>,    TT,   TT>("round",       lib, "Round"))->arg("x") );
-        mod.addFunction( (new BuiltInFn<Sim_Sqrt<TT>,     TT,   TT>("sqrt",        lib, "Sqrt"))->arg("x") );
-        mod.addFunction( (new BuiltInFn<Sim_RSqrt<TT>,    TT,   TT>("rsqrt",       lib, "RSqrt"))->arg("x") );
-        mod.addFunction( (new BuiltInFn<Sim_RSqrtEst<TT>, TT,   TT>("rsqrt_est",   lib, "RSqrtEst"))->arg("x") );
-        mod.addFunction( (new BuiltInFn<Sim_Sat<TT>,      TT,   TT>("saturate",    lib, "Sat"))->arg("x") );
-    }
-    template <typename Ret, typename TT>
-    void addFunctionCommonConversion(Module & mod, const ModuleLibrary & lib) {
-        //                                    policy          ret    arg1     name
-        mod.addFunction( (new BuiltInFn<Sim_Floori<TT>, Ret,   TT>("floori",  lib, "Floori"))->arg("x") );
-        mod.addFunction( (new BuiltInFn<Sim_Ceili <TT>, Ret,   TT>("ceili",   lib, "Ceili"))->arg("x") );
-        mod.addFunction( (new BuiltInFn<Sim_Roundi<TT>, Ret,   TT>("roundi",  lib, "Roundi"))->arg("x") );
-        mod.addFunction( (new BuiltInFn<Sim_Trunci<TT>, Ret,   TT>("trunci",  lib, "Trunci"))->arg("x") );
-    }
-
-    template <typename TT>
-    void addFunctionPow(Module & mod, const ModuleLibrary & lib) {
-        //                                    policy           ret   arg1   name
-        mod.addFunction( (new BuiltInFn<Sim_Exp<TT>,     TT,   TT>("exp",      lib, "Exp"))->arg("x") );
-        mod.addFunction( (new BuiltInFn<Sim_Log<TT>,     TT,   TT>("log",      lib, "Log"))->arg("x") );
-        mod.addFunction( (new BuiltInFn<Sim_Exp2<TT>,    TT,   TT>("exp2",     lib, "Exp2"))->arg("x") );
-        mod.addFunction( (new BuiltInFn<Sim_Log2<TT>,    TT,   TT>("log2",     lib, "Log2"))->arg("x") );
-        mod.addFunction( (new BuiltInFn<Sim_Rcp<TT>,     TT,   TT>("rcp",      lib, "Rcp"))->arg("x") );
-        mod.addFunction( (new BuiltInFn<Sim_RcpEst<TT>,  TT,   TT>("rcp_est",  lib, "RcpEst"))->arg("x") );
-        mod.addFunction( (new BuiltInFn<Sim_Pow<TT>,  TT,   TT,   TT>("pow",   lib, "Pow"))->args({"x","y"}) );
-    }
-
-    template <typename TT>
-    void addFunctionOp3i(Module & mod, const ModuleLibrary & lib) {
-        //                                    policy         ret arg1 arg2 arg3   name
-        mod.addFunction( (new BuiltInFn<Sim_Mad<TT>,   TT, TT,  TT,  TT>("mad",   lib, "Mad"))->args({"a","b","c"}) );
-    }
-
-    template <typename TT>
-    void addFunctionOp3(Module & mod, const ModuleLibrary & lib) {
-        addFunctionOp3i<TT>(mod, lib);
-        //                                    policy         ret arg1 arg2 arg3   name
-        mod.addFunction( (new BuiltInFn<Sim_Lerp<TT>,  TT, TT,  TT,  TT>("lerp",  lib, "Lerp"))->args({"a","b","t"}) );
-    }
+#define ADD_MATH_TYPED(TT) \
+            ADD_MATH_FN2(TT, Min, "min") \
+            ADD_MATH_FN2(TT, Max, "max") \
+            ADD_MATH_FN3(TT, Clamp, "clamp", "t", "a", "b") \
+            ADD_MATH_FN1(TT, Abs, "abs") \
+            ADD_MATH_FN1(TT, Sign, "sign")
+#define ADD_MATH_MAD(TT) \
+            ADD_MATH_FN3(TT, Mad, "mad", "a", "b", "c")
+#define ADD_MATH_MAD_SCALAR(TT, ST) ADD_MATH_EX(TT(TT,ST,TT), TT, MadS, "mad", "a", "b", "c")
+#define ADD_MATH_TO_INT_FN(RT, TT, FN, NAME) ADD_MATH_EX(RT(TT), TT, FN, NAME, "x")
+#define ADD_MATH_TO_INT(RT, TT) \
+            ADD_MATH_TO_INT_FN(RT, TT, Floori, "floori") \
+            ADD_MATH_TO_INT_FN(RT, TT, Ceili, "ceili") \
+            ADD_MATH_TO_INT_FN(RT, TT, Roundi, "roundi") \
+            ADD_MATH_TO_INT_FN(RT, TT, Trunci, "trunci")
 
     template <typename VecT, int RowC>
     class MatrixAnnotation : public ManagedStructureAnnotation<Matrix<VecT,RowC>> {
@@ -596,70 +427,71 @@ namespace das {
             addConstant(*this,"FLT_EPSILON",FLT_EPSILON);
             addConstant(*this,"DBL_EPSILON",DBL_EPSILON);
             // trigonometry functions
-            addFunctionTrig<float>(*this, lib);
-            addFunctionTrig<float2>(*this,lib);
-            addFunctionTrig<float3>(*this,lib);
-            addFunctionTrig<float4>(*this,lib);
+            ADD_MATH_TRIG(float)
+            ADD_MATH_TRIG(float2)
+            ADD_MATH_TRIG(float3)
+            ADD_MATH_TRIG(float4)
             // exp functions
-            addFunctionPow<float>(*this, lib);
-            addFunctionPow<float2>(*this,lib);
-            addFunctionPow<float3>(*this,lib);
-            addFunctionPow<float4>(*this,lib);
+            ADD_MATH_POW(float)
+            ADD_MATH_POW(float2)
+            ADD_MATH_POW(float3)
+            ADD_MATH_POW(float4)
             // op3
-            addFunctionOp3<float >(*this,lib);
-            addFunctionOp3<float2>(*this,lib);
-            addFunctionOp3<float3>(*this,lib);
-            addFunctionOp3<float4>(*this,lib);
-            addFunction( (new BuiltInFn<Sim_PowEst<float2>, float2, float2, float2>("pow_est", lib, "PowEst"))->args({"x","y"}) );
-            addFunction( (new BuiltInFn<Sim_PowEst<float3>, float3, float3, float3>("pow_est", lib, "PowEst"))->args({"x","y"}) );
-            addFunction( (new BuiltInFn<Sim_PowEst<float4>, float4, float4, float4>("pow_est", lib, "PowEst"))->args({"x","y"}) );
-            addFunction( (new BuiltInFn<Sim_MadS<float2>,   float2, float2,  float,  float2>("mad", lib, "MadS"))->args({"a","b","c"}) );
-            addFunction( (new BuiltInFn<Sim_MadS<float3>,   float3, float3,  float,  float3>("mad", lib, "MadS"))->args({"a","b","c"}) );
-            addFunction( (new BuiltInFn<Sim_MadS<float4>,   float4, float4,  float,  float4>("mad", lib, "MadS"))->args({"a","b","c"}) );
+            ADD_MATH_MAD(float)
+            ADD_MATH_FN3(float, Lerp, "lerp", "a", "b", "t")
+            ADD_MATH_MAD(float2)
+            ADD_MATH_FN3(float2, Lerp, "lerp", "a", "b", "t")
+            ADD_MATH_MAD(float3)
+            ADD_MATH_FN3(float3, Lerp, "lerp", "a", "b", "t")
+            ADD_MATH_MAD(float4)
+            ADD_MATH_FN3(float4, Lerp, "lerp", "a", "b", "t")
+            ADD_MATH_FN2(float2, PowEst, "pow_est")
+            ADD_MATH_FN2(float3, PowEst, "pow_est")
+            ADD_MATH_FN2(float4, PowEst, "pow_est")
+            ADD_MATH_MAD_SCALAR(float2, float)
+            ADD_MATH_MAD_SCALAR(float3, float)
+            ADD_MATH_MAD_SCALAR(float4, float)
             // op3i - int
-            addFunctionOp3i<int32_t >(*this,lib);
-            addFunctionOp3i<int2>(*this,lib);
-            addFunctionOp3i<int3>(*this,lib);
-            addFunctionOp3i<int4>(*this,lib);
-            addFunction( (new BuiltInFn<Sim_MadS<int2>,   int2, int2,  int,  int2>("mad", lib, "MadS"))->args({"a","b","c"}) );
-            addFunction( (new BuiltInFn<Sim_MadS<int3>,   int3, int3,  int,  int3>("mad", lib, "MadS"))->args({"a","b","c"}) );
-            addFunction( (new BuiltInFn<Sim_MadS<int4>,   int4, int4,  int,  int4>("mad", lib, "MadS"))->args({"a","b","c"}) );
+            ADD_MATH_MAD(int32_t)
+            ADD_MATH_MAD(int2)
+            ADD_MATH_MAD(int3)
+            ADD_MATH_MAD(int4)
+            ADD_MATH_MAD_SCALAR(int2, int)
+            ADD_MATH_MAD_SCALAR(int3, int)
+            ADD_MATH_MAD_SCALAR(int4, int)
             // op3i - uint
-            addFunctionOp3i<uint32_t>(*this,lib);
-            addFunctionOp3i<uint2>(*this,lib);
-            addFunctionOp3i<uint3>(*this,lib);
-            addFunctionOp3i<uint4>(*this,lib);
-            addFunction( (new BuiltInFn<Sim_MadS<uint2>,   uint2, uint2,  uint32_t,  uint2>("mad", lib, "MadS"))->args({"a","b","c"}) );
-            addFunction( (new BuiltInFn<Sim_MadS<uint3>,   uint3, uint3,  uint32_t,  uint3>("mad", lib, "MadS"))->args({"a","b","c"}) );
-            addFunction( (new BuiltInFn<Sim_MadS<uint4>,   uint4, uint4,  uint32_t,  uint4>("mad", lib, "MadS"))->args({"a","b","c"}) );
+            ADD_MATH_MAD(uint32_t)
+            ADD_MATH_MAD(uint2)
+            ADD_MATH_MAD(uint3)
+            ADD_MATH_MAD(uint4)
+            ADD_MATH_MAD_SCALAR(uint2, uint32_t)
+            ADD_MATH_MAD_SCALAR(uint3, uint32_t)
+            ADD_MATH_MAD_SCALAR(uint4, uint32_t)
             // and double
-            addFunctionOp3<double>(*this,lib);
+            ADD_MATH_MAD(double)
+            ADD_MATH_FN3(double, Lerp, "lerp", "a", "b", "t")
             // double common (sqrt/rsqrt/rcp already registered as externs below)
-            addFunction( (new BuiltInFn<Sim_Floor<double>,    double,   double>("floor",       lib, "Floor"))->arg("x") );
-            addFunction( (new BuiltInFn<Sim_Ceil<double>,     double,   double>("ceil",        lib, "Ceil"))->arg("x") );
-            addFunction( (new BuiltInFn<Sim_Fract<double>,    double,   double>("fract",       lib, "Fract"))->arg("x") );
-            addFunction( (new BuiltInFn<Sim_Round<double>,    double,   double>("round",       lib, "Round"))->arg("x") );
-            addFunction( (new BuiltInFn<Sim_Sat<double>,      double,   double>("saturate",    lib, "Sat"))->arg("x") );
+            ADD_MATH_ROUNDING(double)
             //common
-            addFunctionCommon<float>(*this, lib);
-            addFunctionCommon<float2>(*this,lib);
-            addFunctionCommon<float3>(*this,lib);
-            addFunctionCommon<float4>(*this,lib);
-            addFunctionCommonTyped<int32_t>(*this, lib);
-            addFunctionCommonTyped<int2>(*this, lib);
-            addFunctionCommonTyped<int3>(*this, lib);
-            addFunctionCommonTyped<int4>(*this, lib);
-            addFunctionCommonTyped<uint32_t>(*this, lib);
-            addFunctionCommonTyped<uint2>(*this, lib);
-            addFunctionCommonTyped<uint3>(*this, lib);
-            addFunctionCommonTyped<uint4>(*this, lib);
-            addFunctionCommonTyped<float>(*this, lib);
-            addFunctionCommonTyped<float2>(*this, lib);
-            addFunctionCommonTyped<float3>(*this, lib);
-            addFunctionCommonTyped<float4>(*this, lib);
-            addFunctionCommonTyped<double>(*this, lib);
-            addFunctionCommonTyped<int64_t>(*this, lib);
-            addFunctionCommonTyped<uint64_t>(*this, lib);
+            ADD_MATH_COMMON(float)
+            ADD_MATH_COMMON(float2)
+            ADD_MATH_COMMON(float3)
+            ADD_MATH_COMMON(float4)
+            ADD_MATH_TYPED(int32_t)
+            ADD_MATH_TYPED(int2)
+            ADD_MATH_TYPED(int3)
+            ADD_MATH_TYPED(int4)
+            ADD_MATH_TYPED(uint32_t)
+            ADD_MATH_TYPED(uint2)
+            ADD_MATH_TYPED(uint3)
+            ADD_MATH_TYPED(uint4)
+            ADD_MATH_TYPED(float)
+            ADD_MATH_TYPED(float2)
+            ADD_MATH_TYPED(float3)
+            ADD_MATH_TYPED(float4)
+            ADD_MATH_TYPED(double)
+            ADD_MATH_TYPED(int64_t)
+            ADD_MATH_TYPED(uint64_t)
             addExternInline<DAS_BIND_FUN(uint32_hash)>(*this, lib, "uint32_hash", SideEffects::none, "uint32_hash")->arg("seed");
             addExternInline<DAS_BIND_FUN(uint_noise1D)>(*this, lib, "uint_noise_1D", SideEffects::none, "uint_noise1D")->args({"position","seed"});
             addExternInline<DAS_BIND_FUN(uint_noise2D_int2)>(*this, lib, "uint_noise_2D", SideEffects::none, "uint_noise2D_int2")->args({"position","seed"});
@@ -866,35 +698,35 @@ namespace das {
             addExternInline<decltype(&FN<WT>), FN<WT>>(*this, lib, NAME, SideEffects::none, \
                 #FN "<" #WT ">")->args({__VA_ARGS__});
 #define ADD_WIDE_COMMON(WT, QT) \
-            ADD_WIDE_FN(WT, wide_policy2, SimPolicy<QT>::Min,   "min",   "x", "y", "context", "at") \
-            ADD_WIDE_FN(WT, wide_policy2, SimPolicy<QT>::Max,   "max",   "x", "y", "context", "at") \
-            ADD_WIDE_FN(WT, wide_policy3, SimPolicy<QT>::Clamp, "clamp", "t", "a", "b", "context", "at") \
-            ADD_WIDE_FN1(WT, WT, wide_policy1, SimPolicy<QT>::Abs,   "abs",   "x", "context", "at") \
-            ADD_WIDE_FN1(WT, WT, wide_policy1, SimPolicy<QT>::Sign,  "sign",  "x", "context", "at") \
-            ADD_WIDE_FN(WT, wide_policy3, SimPolicy<QT>::Mad,   "mad",   "a", "b", "c", "context", "at") \
-            ADD_WIDE_FN(WT, wide_policy_scalar_b, SimPolicy<QT>::MadS, "mad", "a", "b", "c", "context", "at")
+            ADD_WIDE_FN(WT, wide_map2, SimPolicy<QT>::Min,   "min",   "x", "y") \
+            ADD_WIDE_FN(WT, wide_map2, SimPolicy<QT>::Max,   "max",   "x", "y") \
+            ADD_WIDE_FN(WT, wide_map3, SimPolicy<QT>::Clamp, "clamp", "t", "a", "b") \
+            ADD_WIDE_FN1(WT, WT, wide_map1, SimPolicy<QT>::Abs,   "abs",   "x") \
+            ADD_WIDE_FN1(WT, WT, wide_map1, SimPolicy<QT>::Sign,  "sign",  "x") \
+            ADD_WIDE_FN(WT, wide_map3, SimPolicy<QT>::Mad,   "mad",   "a", "b", "c") \
+            ADD_WIDE_FN(WT, wide_map_scalar_b, SimPolicy<QT>::MadS, "mad", "a", "b", "c")
 #define ADD_WIDE_FLOAT(WT) \
             ADD_WIDE_COMMON(WT, float4) \
-            ADD_WIDE_FN1(WT, WT, wide_policy1, SimPolicy<float4>::Sin,      "sin",       "x", "context", "at") \
-            ADD_WIDE_FN1(WT, WT, wide_policy1, SimPolicy<float4>::Cos,      "cos",       "x", "context", "at") \
-            ADD_WIDE_FN1(WT, WT, wide_policy1, SimPolicy<float4>::Tan,      "tan",       "x", "context", "at") \
-            ADD_WIDE_FN1(WT, WT, wide_policy1, SimPolicy<float4>::Exp,      "exp",       "x", "context", "at") \
-            ADD_WIDE_FN1(WT, WT, wide_policy1, SimPolicy<float4>::Log,      "log",       "x", "context", "at") \
-            ADD_WIDE_FN1(WT, WT, wide_policy1, SimPolicy<float4>::Exp2,     "exp2",      "x", "context", "at") \
-            ADD_WIDE_FN1(WT, WT, wide_policy1, SimPolicy<float4>::Log2,     "log2",      "x", "context", "at") \
-            ADD_WIDE_FN1(WT, WT, wide_policy1, SimPolicy<float4>::Rcp,      "rcp",       "x", "context", "at") \
-            ADD_WIDE_FN1(WT, WT, wide_policy1, SimPolicy<float4>::RcpEst,   "rcp_est",   "x", "context", "at") \
-            ADD_WIDE_FN(WT, wide_policy2, SimPolicy<float4>::Pow,      "pow",       "x", "y", "context", "at") \
-            ADD_WIDE_FN(WT, wide_policy2, SimPolicy<float4>::PowEst,   "pow_est",   "x", "y", "context", "at") \
-            ADD_WIDE_FN(WT, wide_policy3, SimPolicy<float4>::Lerp,     "lerp",      "a", "b", "t", "context", "at") \
-            ADD_WIDE_FN1(WT, WT, wide_policy1, SimPolicy<float4>::Floor,    "floor",     "x", "context", "at") \
-            ADD_WIDE_FN1(WT, WT, wide_policy1, SimPolicy<float4>::Ceil,     "ceil",      "x", "context", "at") \
-            ADD_WIDE_FN1(WT, WT, wide_policy1, SimPolicy<float4>::Fract,    "fract",     "x", "context", "at") \
-            ADD_WIDE_FN1(WT, WT, wide_policy1, SimPolicy<float4>::Round,    "round",     "x", "context", "at") \
-            ADD_WIDE_FN1(WT, WT, wide_policy1, SimPolicy<float4>::Sqrt,     "sqrt",      "x", "context", "at") \
-            ADD_WIDE_FN1(WT, WT, wide_policy1, SimPolicy<float4>::RSqrt,    "rsqrt",     "x", "context", "at") \
-            ADD_WIDE_FN1(WT, WT, wide_policy1, SimPolicy<float4>::RSqrtEst, "rsqrt_est", "x", "context", "at") \
-            ADD_WIDE_FN1(WT, WT, wide_policy1, SimPolicy<float4>::Sat,      "saturate",  "x", "context", "at") \
+            ADD_WIDE_FN1(WT, WT, wide_map1, SimPolicy<float4>::Sin,      "sin",       "x") \
+            ADD_WIDE_FN1(WT, WT, wide_map1, SimPolicy<float4>::Cos,      "cos",       "x") \
+            ADD_WIDE_FN1(WT, WT, wide_map1, SimPolicy<float4>::Tan,      "tan",       "x") \
+            ADD_WIDE_FN1(WT, WT, wide_map1, SimPolicy<float4>::Exp,      "exp",       "x") \
+            ADD_WIDE_FN1(WT, WT, wide_map1, SimPolicy<float4>::Log,      "log",       "x") \
+            ADD_WIDE_FN1(WT, WT, wide_map1, SimPolicy<float4>::Exp2,     "exp2",      "x") \
+            ADD_WIDE_FN1(WT, WT, wide_map1, SimPolicy<float4>::Log2,     "log2",      "x") \
+            ADD_WIDE_FN1(WT, WT, wide_map1, SimPolicy<float4>::Rcp,      "rcp",       "x") \
+            ADD_WIDE_FN1(WT, WT, wide_map1, SimPolicy<float4>::RcpEst,   "rcp_est",   "x") \
+            ADD_WIDE_FN(WT, wide_map2, SimPolicy<float4>::Pow,      "pow",       "x", "y") \
+            ADD_WIDE_FN(WT, wide_map2, SimPolicy<float4>::PowEst,   "pow_est",   "x", "y") \
+            ADD_WIDE_FN(WT, wide_map3, SimPolicy<float4>::Lerp,     "lerp",      "a", "b", "t") \
+            ADD_WIDE_FN1(WT, WT, wide_map1, SimPolicy<float4>::Floor,    "floor",     "x") \
+            ADD_WIDE_FN1(WT, WT, wide_map1, SimPolicy<float4>::Ceil,     "ceil",      "x") \
+            ADD_WIDE_FN1(WT, WT, wide_map1, SimPolicy<float4>::Fract,    "fract",     "x") \
+            ADD_WIDE_FN1(WT, WT, wide_map1, SimPolicy<float4>::Round,    "round",     "x") \
+            ADD_WIDE_FN1(WT, WT, wide_map1, SimPolicy<float4>::Sqrt,     "sqrt",      "x") \
+            ADD_WIDE_FN1(WT, WT, wide_map1, SimPolicy<float4>::RSqrt,    "rsqrt",     "x") \
+            ADD_WIDE_FN1(WT, WT, wide_map1, SimPolicy<float4>::RSqrtEst, "rsqrt_est", "x") \
+            ADD_WIDE_FN1(WT, WT, wide_map1, SimPolicy<float4>::Sat,      "saturate",  "x") \
             ADD_WIDE_FN(WT, wide_map2, step_vec,       "step",       "edge", "x") \
             ADD_WIDE_FN(WT, wide_map3, smoothstep_vec, "smoothstep", "edge0", "edge1", "x") \
             ADD_WIDE_FN1(WT, WT, wide_map1, radians_vec,    "radians",    "deg") \
@@ -939,10 +771,10 @@ namespace das {
             ADD_WIDE_FLOAT(vfloat8)
             ADD_WIDE_FLOAT(vfloat16)
 #define ADD_WIDE_ROUNDING(WTO, WFROM) \
-            ADD_WIDE_FN1(WTO, WFROM, wide_policy1, SimPolicy<float4>::Floori, "floori", "x", "context", "at") \
-            ADD_WIDE_FN1(WTO, WFROM, wide_policy1, SimPolicy<float4>::Ceili,  "ceili",  "x", "context", "at") \
-            ADD_WIDE_FN1(WTO, WFROM, wide_policy1, SimPolicy<float4>::Roundi, "roundi", "x", "context", "at") \
-            ADD_WIDE_FN1(WTO, WFROM, wide_policy1, SimPolicy<float4>::Trunci, "trunci", "x", "context", "at")
+            ADD_WIDE_FN1(WTO, WFROM, wide_map1, SimPolicy<float4>::Floori, "floori", "x") \
+            ADD_WIDE_FN1(WTO, WFROM, wide_map1, SimPolicy<float4>::Ceili,  "ceili",  "x") \
+            ADD_WIDE_FN1(WTO, WFROM, wide_map1, SimPolicy<float4>::Roundi, "roundi", "x") \
+            ADD_WIDE_FN1(WTO, WFROM, wide_map1, SimPolicy<float4>::Trunci, "trunci", "x")
             ADD_WIDE_ROUNDING(vint8, vfloat8)
             ADD_WIDE_ROUNDING(vint16, vfloat16)
 #undef ADD_WIDE_ROUNDING
@@ -964,11 +796,11 @@ namespace das {
                 SideEffects::none, "refract")->args({"v","n","nint"});
             addExternInlineEx<float2(float2,float2,float),DAS_BIND_FUN(refract2)>(*this, lib, "refract",
                 SideEffects::none, "refract2")->args({"v","n","nint"});
-            addFunctionCommonConversion<int, float>  (*this, lib);
-            addFunctionCommonConversion<int, double>  (*this, lib);
-            addFunctionCommonConversion<int2, float2>(*this,lib);
-            addFunctionCommonConversion<int3, float3>(*this,lib);
-            addFunctionCommonConversion<int4, float4>(*this,lib);
+            ADD_MATH_TO_INT(int, float)
+            ADD_MATH_TO_INT(int, double)
+            ADD_MATH_TO_INT(int2, float2)
+            ADD_MATH_TO_INT(int3, float3)
+            ADD_MATH_TO_INT(int4, float4)
             // structure annotations
             addAnnotation(new float4x4_ann(lib));
             addAnnotation(new float3x4_ann(lib));
