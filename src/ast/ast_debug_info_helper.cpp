@@ -232,7 +232,10 @@ namespace das {
     }
 
     FuncInfo * DebugInfoHelper::makeFunctionDebugInfo ( const Function & fn, bool unique ) {
-        string mangledName = fn.getMangledName();
+        return makeFunctionDebugInfo(fn, fn.getMangledName(), unique);
+    }
+
+    FuncInfo * DebugInfoHelper::makeFunctionDebugInfo ( const Function & fn, const string & mangledName, bool unique ) {
         if ( !unique ) {
             auto it = fmn2f.find(mangledName);
             if ( it!=fmn2f.end() ) return it->second;

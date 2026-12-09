@@ -1575,6 +1575,7 @@ namespace das
         // unique=true builds a fresh, uncached info - block frames under gc/debugger carry
         // per-instance locals and intervals, so same-typed blocks must not share one
         FuncInfo * makeFunctionDebugInfo ( const Function & fn, bool unique = false );
+        FuncInfo * makeFunctionDebugInfo ( const Function & fn, const string & mangledName, bool unique );
         EnumInfo * makeEnumDebugInfo ( const Enumeration & en );
         FuncInfo * makeInvokeableTypeDebugInfo ( const TypeDeclPtr & blk, const LineInfo & at, bool unique = false );
         AnnotationArgumentInfo * makeAnnotationArguments ( const AnnotationArgumentList & list, uint32_t & count );
