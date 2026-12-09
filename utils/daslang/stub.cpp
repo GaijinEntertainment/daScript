@@ -81,7 +81,8 @@ struct HostLibrary {
 };
 
 static HostLibrary host_library_of ( const string & exe ) {
-    string name = dasBinaryStem(exe)=="daslang-live" ? "daslang_live_main" : "daslang_main";
+    string stem = dasBinaryStem(exe);
+    string name = stem=="daslang-live" ? "daslang_live_main" : stem=="daslang-aot" ? "daslang_aot_main" : "daslang_main";
 #if defined(_WIN32)
     return { name + ".dll", name };
 #elif defined(__APPLE__)
