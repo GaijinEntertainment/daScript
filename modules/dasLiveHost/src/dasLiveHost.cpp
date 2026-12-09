@@ -121,10 +121,7 @@ extern "C" {
             // Function not found — script may not require live_commands
             return;
         }
-        for (auto fn : fns) {
-            g_state.dispatch_fn = fn;
-            break;
-        }
+        g_state.dispatch_fn = fns.front();
     }
 }
 
