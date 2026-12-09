@@ -158,8 +158,7 @@ the module root; before that collect the root still holds the garbage inference
 left behind, so every node there reads as unreachable.
 
 Enable it with `options _ast_verify_gc_root = true`. It stays off because
-`gc_collect` deliberately keeps nodes no `Visitor` walks - `daslib/quote.das`
-carries a field blacklist naming three (`Function.inferStack`,
+`gc_collect` deliberately keeps nodes no `Visitor` walks (`Function.inferStack`,
 `ExprReturn._block`, `ExprVar.pBlock`) - so gc-reachable and visitor-reachable
 are not yet the same set, and real files still report a handful of nodes.
 

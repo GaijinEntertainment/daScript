@@ -253,17 +253,6 @@ SET(AOT_MATH_MODULE_FILES
 
 FILE(GLOB AOT_STRINGS_FILES RELATIVE ${PROJECT_SOURCE_DIR} CONFIGURE_DEPENDS "tests/strings/*.das")
 
-FILE(GLOB AOT_QUOTE_FILES RELATIVE ${PROJECT_SOURCE_DIR} CONFIGURE_DEPENDS "tests/quote/*.das")
-# Exclude fixture modules (compiled via DAS_AOT_LIB below)
-das_drop_underscore_prefixed(AOT_QUOTE_FILES)
-
-# Quote test module files (A/B fixtures required by the quote tests)
-SET(AOT_QUOTE_MODULE_FILES
-    tests/quote/_quote_entities.das
-    tests/quote/_quote_shapes.das
-    tests/quote/_quote_shapes_lowered.das
-)
-
 FILE(GLOB AOT_STBIMAGE_FILES RELATIVE ${PROJECT_SOURCE_DIR} CONFIGURE_DEPENDS "tests/stbimage/*.das")
 # Exclude gen_test_images (utility script, not a test)
 list(FILTER AOT_STBIMAGE_FILES EXCLUDE REGEX "gen_test_images")

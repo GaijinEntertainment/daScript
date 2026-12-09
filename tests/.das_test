@@ -107,8 +107,7 @@ def can_visit_folder(folder_name : string; var result : bool?) {
         }
     }
     // A meta-test that requires the compiler frontend at runtime (e.g. daslib/flatten ->
-    // macro_boost) can't AOT-link in the full-tree batch. Under -jit it runs fine: quote( )
-    // nodes are lowered by daslib/quote when jit_enabled is set.
+    // macro_boost) can't AOT-link in the full-tree batch.
     if (folder_name == "no_aot" || folder_name == "ast_match" || folder_name == "ast") {
         let args <- get_command_line_arguments()
         for (arg in args) {

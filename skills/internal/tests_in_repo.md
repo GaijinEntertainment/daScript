@@ -45,8 +45,7 @@ availability (`dasHV`, `dasSQLITE`, ...) and on sweep mode by scanning argv - `-
 skips `ast`, `ast_match`, `no_aot`, `jit_tests`, `.cache` and `strudel_device`;
 `-jit` skips only `gc` (heap_collect can't see heap
 pointers whose only reference is a local in a jitted frame - native-stack locals are
-invisible to the collector, so GC-semantics tests are interp-only; the other former `-jit`
-skips were lifted once `jit_enabled` started triggering daslib/quote lowering). Two traps:
+invisible to the collector, so GC-semantics tests are interp-only). Two traps:
 a whole-folder JIT/AOT failure usually means a missing entry here, NOT a per-file fix; and
 the `jit_cache_all_tests` prewarm target (utils/CMakeLists.txt - local-use only since CI's
 isolated-parallel JIT sweep mints the dll cache itself) does NOT consult it - its

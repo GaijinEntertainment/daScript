@@ -140,8 +140,6 @@ static CodeOfPolicies getPolicies() {
     policies.tune_frozen = true;    // -aot output is a cross-box artifact — no per-box [tune] stamps
     if (aotMacros) {
         policies.aot_macros = true;
-        policies.export_all = true; // need it for aot to export macros
-        policies.stack = 1 * 1024 * 1024; // For now, we need huge stack to aot macros
     }
     policies.fail_on_lack_of_aot_export = true;
     policies.version_2_syntax = version2syntax;
@@ -556,10 +554,7 @@ static int compile_and_run ( const string & fn, const string & mainFnName, bool 
         policies.tune_frozen = true;
     }
     policies.fail_on_lack_of_aot_export = false;
-    policies.aot_macros = aotMacros;    // -aot-macros: force quote lowering (daslib/quote) in a normal run
-    if ( aotMacros ) {
-        policies.stack = 1 * 1024 * 1024;   // a lowered quote evaluates one large construction frame
-    }
+    policies.aot_macros = aotMacros;
     policies.version_2_syntax = version2syntax;
     policies.gen2_make_syntax = gen2MakeSyntax;
     policies.scoped_stack_allocator = scopedStackAllocator;
@@ -945,6 +940,7 @@ static ToolCommandLine tool_command_line ( int argc, char * argv[] ) {
 int das::daslang_main ( int argc, char * argv[], const DaslangMainOptions & options ) {
     version2syntax = options.version2syntax;
     gen2MakeSyntax = options.gen2MakeSyntax;
+    aotMacros = options.aotMacros;
 #if defined(_WIN32) && defined(_DEBUG)
     // Suppress all CRT assertion/error dialogs — print to stderr instead
     _CrtSetReportMode(_CRT_ASSERT, _CRTDBG_MODE_FILE);
@@ -1082,7 +1078,7 @@ int das::daslang_main ( int argc, char * argv[], const DaslangMainOptions & opti
             } else if ( cmd=="use-aot") {
                 useAot = true;
             } else if ( cmd=="aot-macros") {
-                aotMacros = true;   // force quote lowering (daslib/quote) in a normal run
+                aotMacros = true;
             } else if ( cmd=="output") {
                 if ( i+1 >= argc ) {
                     printf("output requires argument\n");

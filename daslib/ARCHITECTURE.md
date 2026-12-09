@@ -50,16 +50,6 @@ Companion documents carry separate concerns.
   `ExprMakeVariant` field `value` - infer's `visitMakeVariantField` (`ast_infer_type_make.cpp`)
   rejects a missing value for a case with a type; a case declared without one carries none.
 
-## 9. quote
-
-- **A lowered quote is a generated leaf function, not an inline expression** - one frame
-  per quote instead of inflating every caller's; the result type clones the quote's static
-  type because `autoinfer` would leak the concrete node type and break `Expression?`
-  identity consumers.
-- **`blacklist` entries naming back-references break reconstruction cycles - removing one
-  hangs the walk** (`Function.classParent`, `ExprReturn._block`, `ExprVar.pBlock`,
-  `EnumEntry.value`); the rest are post-infer bookkeeping absent from quoted trees.
-
 ## 10. templates_boost
 
 - **A `Template`'s substitution tables are freed once, by whichever mechanism the local

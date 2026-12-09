@@ -130,7 +130,7 @@ struct DastestArgs {
     @clarg_doc = "Compile and run tests using AOT (ahead-of-time) compilation, failing if AOT is unavailable"
     use_aot : bool
 
-    @clarg_doc = "Force quote()/qmacro lowering (daslib/quote QuotePass) when compiling test files"
+    @clarg_doc = "Compile test files with aot_macros on: macro code is compiled ahead of time with the rest"
     aot_macros : bool
 
     @clarg_doc = "Enable benchmark execution (all of them)"

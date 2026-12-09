@@ -155,11 +155,13 @@ namespace das {
             }
         }
         void markModuleUsedFunctions( ModuleLibrary &, Module * inWhichModule ) {
+            bool macroRoots = program->policies.aot_macros;
             for ( auto & fn : inWhichModule->functions.each() ) {
                 if ( fn->isTemplate ) continue;
-                if ( fn->builtIn || fn->macroInit || fn->macroFunction  ) continue;
+                if ( fn->builtIn ) continue;
+                if ( (fn->macroInit || fn->macroFunction) && !macroRoots ) continue;
                 if ( fn->privateFunction && fn->generated && fn->fromGeneric ) continue;    // instances of templates are never roots
-                if ( fn->isClassMethod && fn->classParent->macroInterface ) continue;       // methods of macro interfaces
+                if ( fn->isClassMethod && fn->classParent->macroInterface && !macroRoots ) continue;       // methods of macro interfaces
                 propagateFunctionUse(fn);
             }
         }

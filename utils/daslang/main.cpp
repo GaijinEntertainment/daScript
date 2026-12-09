@@ -12,6 +12,9 @@ static void require_static_modules() {
 static int daslang_entry ( int argc, char * argv[] ) {
     das::DaslangMainOptions options;
     options.requireStaticModules = &require_static_modules;
+#ifdef DAS_AOT_MACRO_HOST
+    options.aotMacros = true;
+#endif
     return das::daslang_main(argc, argv, options);
 }
 

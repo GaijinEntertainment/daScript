@@ -110,7 +110,6 @@ require daslib/sha_256
 // require daslib/lint_everything               // global_lint_macro causes lint errors in other modules
 require daslib/profiler
 require daslib/profiler_boost
-require daslib/quote
 require daslib/refactor
 require daslib/remove_call_args
 // require daslib/spoof                           // depends on peg module
@@ -1580,15 +1579,6 @@ def document_module_coverage(_root : string) {
     document("Code coverage instrumentation", mod, "coverage.rst", groups)
 }
 
-def document_module_quote(_root : string) {
-    var mod = find_module("quote")
-    var groups <- array<DocGroup>(
-        group_by_regex("Clone operations", mod, %regex~(clone|clone_line_info|clone_file_info|resolve_file_info)$%%),
-        group_by_regex("Conversion", mod, %regex~(cvt_to_mks|make_alias_type_decl)$%%)
-    )
-    document("AST quasiquoting infrastructure", mod, "quote.rst", groups)
-}
-
 def document_module_refactor(_root : string) {
     var mod = find_module("refactor")
     var groups <- array<DocGroup>(
@@ -2187,7 +2177,6 @@ def main {  // nolint:STYLE038 — flat one-call-per-documented-module dispatch 
     document_module_profiler(root)
     document_module_profiler_boost(root)
     document_module_PUGIXML_boost(root)
-    document_module_quote(root)
     document_module_random(root)
     document_module_refactor(root)
     document_module_regex_boost(root)

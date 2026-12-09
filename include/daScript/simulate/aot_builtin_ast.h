@@ -12,6 +12,7 @@ namespace das {
     DAS_CC_API char * ast_describe_typedecl ( TypeDecl * t, bool d_extra, bool d_contracts, bool d_module, Context * context, LineInfoArg * at );
     DAS_CC_API char * ast_describe_typedecl_cpp ( TypeDecl * t, bool d_substitureRef, bool d_skipRef, bool d_skipConst, bool d_redundantConst, bool d_ChooseSmartPtr, Context * context, LineInfoArg * at );
     DAS_CC_API char * ast_describe_expression ( Expression * t, Context * context, LineInfoArg * at );
+    DAS_CC_API Expression * ast_add_ptr_ref_expression ( Expression * src );
     DAS_CC_API char * ast_describe_function ( Function * t, Context * context, LineInfoArg * at );
     DAS_CC_API char * ast_das_to_string ( Type bt, Context * context, LineInfoArg * at );
     DAS_CC_API char * ast_find_bitfield_name ( TypeDecl * bft, Bitfield value, Context * context, LineInfoArg * at );

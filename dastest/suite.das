@@ -200,11 +200,6 @@ def private test_policies(ctx : SuiteCtx; var cop : CodeOfPolicies; var access :
     cop.aot = ctx.use_aot
     cop.fail_on_no_aot = ctx.use_aot
     cop.aot_macros = ctx.aot_macros
-    if (ctx.aot_macros) {
-        // a lowered quote evaluates one large make-struct construction frame
-        // (same bump the `daslang -aot -aot-macros` flow applies)
-        cop.stack = 1024u * 1024u
-    }
     cop.threadlock_context = true
     cop.compile_threads = ctx.compile_threads
     cop.jit_enabled = tests_jit_enabled()

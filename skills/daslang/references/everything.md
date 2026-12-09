@@ -99,7 +99,6 @@ One section per module: what the module is for, then its public symbols grouped 
 - [profiler](#profiler) - The PROFILER module provides CPU profiling infrastructure for measuring function execution times.
 - [profiler_boost](#profiler_boost) - The PROFILER_BOOST module extends profiling with high-level macros for scoped timing (`profile_block`), function-level profiling annotations, and formatted output of profiling results.
 - [pugixml](#pugixml) - The PUGIXML module provides XML parsing, navigation, manipulation, and XPath query support built on top of the `pugixml`_ C++ library.
-- [quote](#quote) - The QUOTE module provides quasiquotation support for AST construction.
 - [random](#random) - The RANDOM module implements pseudo-random number generation using a linear congruential generator with vectorized state (`int4`).
 - [raster](#raster) - SIMD-accelerated pixel operations — gather, scatter, copy, channel conversion, and BPC conversion.
 - [refactor](#refactor) - The REFACTOR module implements automated code refactoring transformations.
@@ -2390,17 +2389,17 @@ Module strudel_synth
 
 ### Drum renderers
 
-- `render_bd`
-- `render_cowbell`
-- `render_cp`
-- `render_crash`
-- `render_hh`
-- `render_oh`
-- `render_ride`
-- `render_rimshot`
-- `render_sd`
-- `render_tambourine`
-- `render_tom`
+- `render_bd` - Render an 808-style kick drum as a mono buffer at SAMPLE_RATE.
+- `render_cowbell` - Render a cowbell: two detuned square-wave tones through a narrow bandpass, with a second quieter strike 8 ms later.
+- `render_cp` - Render a hand-clap: a sharp bandpassed noise burst (~1.1 kHz) with a metallic bright edge and a long room tail.
+- `render_crash` - Render a crash cymbal: lower-pitched bell partials plus a broadband metallic wash with a medium-fast decay.
+- `render_hh` - Render a closed hi-hat: metallic oscillator bank layered with a short tonal bell (~180 Hz), plus room.
+- `render_oh` - Render an open hi-hat: the same metallic oscillator bank as hh but with a much slower decay.
+- `render_ride` - Render a ride cymbal: two bell partials (~340/387 Hz) plus a metallic shimmer, with a long sustain.
+- `render_rimshot` - Render a rimshot/side-stick: a short woody body (~200 Hz) plus a bandpassed noise snap and a high transient click.
+- `render_sd` - Render a snare drum as a mono buffer: tonal body (~220/330 Hz) plus high-passed noise for the wires, with a short room tail.
+- `render_tambourine` - Render a tambourine: high-passed noise with two narrow bandpass jingle peaks (~3.8 kHz and ~8.8 kHz) and a delayed second hit.
+- `render_tom` - Render a tom drum at `base_freq` with a BD-style body + beater click + impulse + resonant-head overtones and a short room.
 
 ### Oscillator type
 
@@ -4509,6 +4508,7 @@ The AST module provides access to the abstract syntax tree representation of das
 - `get_handled_type_field_type` - Returns the runtime type information for a field within a handled (C++-bound) type annotation.
 - `get_handled_type_field_type_declaration` - Returns the type declaration for a field within a handled (C++-bound) type annotation, optionally as const.
 - `get_handled_type_index_type_declaration` - Returns the type declaration of the index operator for a handled type.
+- `get_quote_key`
 - `get_struct_aot_prefix` - Returns the AOT prefix string for the specified structure.
 - `get_structure_alias` - Finds and returns a structure alias type by its alias name.
 - `get_underlying_value_type` - Returns the daslang type aliased by a ManagedValue handled type.
@@ -4575,6 +4575,11 @@ The AST module provides access to the abstract syntax tree representation of das
 - `delete_type` - Frees a single orphaned AST TypeDecl node mid-compile (sibling of delete_expression); only the node itself is freed, not its sub-types or the shared structType/enumType it points at.
 - `verify_expression_gc` - Asserts that the given Expression gc_node is alive (not swept, not deleted), fatal-erroring with the node's gc_id when called on a stale pointer.
 - `verify_typedecl_gc` - Asserts that the given TypeDecl gc_node is alive (not swept, not deleted), fatal-erroring with the node's gc_id when called on a stale pointer.
+
+### Uncategorized
+
+- `module_cache_record`
+- `function_has_ast_constants`
 
 ## strings
 
@@ -7319,31 +7324,6 @@ The PUGIXML_BOOST module provides high-level daScript helpers on top of the low-
 - `operator is string` - Returns `true` if the attribute exists.
 - `operator is uint` - Returns `true` if the attribute exists.
 - `xml_node[]` - Returns the attribute named *attr_name*.
-
-## quote
-
-The QUOTE module provides quasiquotation support for AST construction. It allows building AST nodes using daslang syntax with `$`-prefixed splice points for inserting computed values, making macro writing more readable and less error-prone than manual AST construction.
-
-
-### Structures
-
-- `CaptureEntryInitData` - Initialization data for a captured variable entry.
-- `LineInfoInitData` - Initialization data for source line info reconstruction.
-- `EnumEntryInitData` - Initialization data for a quoted enum entry.
-- `AnnotationArgumentInitData` - Initialization data for a quoted annotation argument.
-- `FileInfoInitData` - Initialization data for reconstructing file info.
-
-### Clone operations
-
-- `clone` - Clones an array of AnnotationArgumentInitData into an AnnotationArgumentList.
-- `clone_file_info` - Creates a FileInfo from a FileInfoInitData struct.
-- `clone_line_info` - Creates a LineInfo from a LineInfoInitData struct.
-- `resolve_file_info` - Stable FileInfo for reconstructed LineInfos: one interned dummy per (file name, tab size) (per context), instead of a fresh allocation per evaluation.
-
-### Conversion
-
-- `cvt_to_mks` - Converts an array of arguments into a MakeStruct pointer.
-- `make_alias_type_decl` - Reconstruction helper: a by-name alias TypeDecl, resolved by re-infer at the splice site.
 
 ## random
 

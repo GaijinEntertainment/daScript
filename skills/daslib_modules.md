@@ -10,8 +10,7 @@ Many modules come in pairs: `daslib/foo.das` (runtime functions, iterators, the 
 `daslib/foo_boost.das` (macro sugar, compile-time rewrites). Most boost modules re-export their base
 with `require daslib/foo public`, so requiring the boost alone suffices - but **check the boost
 module's own require line before assuming it**: `profiler_boost` requires `daslib/profiler`
-*non*-publicly, and `templates_boost` has no `daslib/templates` at all (it re-exports
-`daslib/quote`). Several `*_boost` modules have no base sibling either - some extend a builtin
+*non*-publicly, and `templates_boost` has no `daslib/templates` at all. Several `*_boost` modules have no base sibling either - some extend a builtin
 (`strings_boost` -> `strings`, `jobque_boost` -> `jobque`, `math_boost` -> `math`), others stand alone
 (`array_boost`, `class_boost`, `sort_boost`, `with_boost`, ...).
 
