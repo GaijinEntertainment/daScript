@@ -5,8 +5,8 @@
 
 **Every change under this folder applies `modules/REVIEW_SHADER_EMITTERS.md` too.**
 
-**A CPU-oracle or host-side test file answers to `tests/metal/REVIEW.md` (repo root), wherever
-the diff puts it.**
+**A CPU-oracle test of a `[metal_kernel]` - one computing its expected values on the CPU from the
+kernel's own code - answers to `tests/metal/REVIEW.md` (repo root), wherever the diff puts it.**
 
 **An emitted-text or fail-closed fixture answers to `tests/msl/REVIEW.md` (repo root), wherever
 the diff puts it.**
@@ -37,15 +37,16 @@ construct.
 
 **A kernel behavioral change ships a CPU-oracle test under `tests/metal/` (repo root).** A
 kernel behavioral change is a diff that changes the values any dispatch of an existing kernel
-writes, or which dispatch sizes it accepts; a CPU-oracle test compares the GPU result against
-a CPU-computed expectation.
+writes, or which dispatch sizes it accepts; a CPU-oracle test runs the kernel's own code on
+the CPU and compares the GPU result against it.
 
 **Never commit a `.msl` file and never hand-write MSL outside `metal/msl_emit.das`'s emitted
 text - emit it from a `[metal_kernel]` body instead.**
 
 **A new or changed host extern - a function `src/dasMetal.mm` binds into daslang - or a new or
 changed public function in `metal/das_metal_boost.das` ships a host-side test under
-`tests/metal/` (repo root) in the same change.**
+`tests/metal/` (repo root) in the same change.** A host-side test is a `[test]` that calls the
+extern or function and asserts its return value or, when it returns nothing, the state it changes.
 
 **Weakening `REVIEW.das`'s descriptor check is a defect.** That check requires every
 `matmul2d_descriptor` written in `metal/msl_emit.das` to set `relaxed_precision = true`.

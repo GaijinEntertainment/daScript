@@ -169,17 +169,36 @@ def test_residency_heartbeat(t : T?) {
     }
 }
 
-// the pool_release null guard panics in a CHILD (dastest has no panic assert): the guard is
-// pure daslang - no device probe, so the fixture asserts on every Apple build
-def private pool_null_fixture() : string {
+//! `src` run as a child program of this daslang binary: its exit
+//! code and output, or a failed assert and rc 0 where the temp folder
+//! cannot be made - a panic is seen only from a CHILD
+def private child_run(t : T?; tag, src : string) : tuple<rc : int; out : string> {
+    let dir_r = create_temp_directory_result(tag)
+    if (!(dir_r is value)) {
+        t |> success(false, "{tag}: temp dir failed")
+        return (rc = 0, out = "")
+    }
+    let dir = unsafe(dir_r.value)
+    let path = path_join(dir, "prog.das")
+    t |> success(fwrite(path, src), "{tag}: fixture written")
+    let argv <- get_command_line_arguments()
+    let bare = find(to_generic_path(argv[0]), "/") < 0
+    let self = bare ? argv[0] : get_full_file_name(normalize(argv[0]))
+    var out : string
+    let rc = run_and_capture([self, path], out, 120.0)
+    rmdir_rec_result(dir)
+    return (rc = rc, out = out)
+}
+
+//! a child program requiring the boost layer whose `main` runs
+//! `body`, then prints UNREACHED
+def private panic_fixture(body : string) : string {
     return build_string() $(var w) {
         w |> write("options gen2\n")
         w |> write("require metal/das_metal_boost\n")
         w |> write("[export]\n")
         w |> write("def main \{\n")
-        w |> write("    var pool : MetalBufferPool\n")
-        w |> write("    var nb : MetalBuffer?\n")
-        w |> write("    pool_release(pool, nb, 16ul)\n")
+        w |> write(body)
         w |> write("    print(\"UNREACHED\\n\")\n")
         w |> write("\}\n")
     }
@@ -189,24 +208,47 @@ def private pool_null_fixture() : string {
 def test_pool_release_null_guard(t : T?) {
     t |> run("pool_release refuses a null buffer (a null in a free list surfaces later as an unrelated bind)") @(t : T?) {
         static_if (typeinfo builtin_module_exists(das_metal)) {
-            let dir_r = create_temp_directory_result("metal_pool_null")
-            if (!(dir_r is value)) {
-                t |> success(false, "temp dir failed")
-                return
-            }
-            let dir = unsafe(dir_r.value)
-            let path = path_join(dir, "prog.das")
-            t |> success(fwrite(path, pool_null_fixture()), "fixture written")
-            let argv <- get_command_line_arguments()
-            let self = find(to_generic_path(argv[0]), "/") < 0 ? argv[0] : get_full_file_name(normalize(argv[0]))
-            var out : string
-            let rc = run_and_capture([self, path], out, 120.0)
-            rmdir_rec_result(dir)
-            t |> success(rc != 0, "the null release must panic the child (rc={rc})")
-            t |> success(find(out, "pool_release") >= 0, "the panic names the guard: {slice(out, 0, 300)}")
-            t |> success(find(out, "UNREACHED") < 0, "the child never survives the release")
+            let decl = "    var pool : MetalBufferPool\n    var nb : MetalBuffer?\n"
+            let body = "{decl}    pool_release(pool, nb, 16ul)\n"
+            let r = child_run(t, "metal_pool_null", panic_fixture(body))
+            t |> success(r.rc != 0, "the null release must panic the child (rc={r.rc})")
+            let said = slice(r.out, 0, 300)
+            t |> success(find(r.out, "pool_release") >= 0, "the panic names the guard: {said}")
+            t |> success(find(r.out, "UNREACHED") < 0, "the child never survives the release")
         } else {
             feint("das_metal is not built on this platform; nothing to check\n")
+        }
+    }
+}
+
+[test(description = "The device's recommended working set reads positive, and a null device panics.")]
+def test_working_set_size(t : T?) {
+    t |> run("the system device's recommended working set") @(t : T?) {
+        static_if (typeinfo builtin_module_exists(das_metal)) {
+            with_metal_device() $(dev : MetalDevice?) {
+                if (dev == null) {
+                    t |> skip("no Metal device on this box")
+                    return
+                }
+                let ws = metal_device_recommended_max_working_set_size(dev)
+                t |> success(ws > 0ul, "the working set is positive ({ws} bytes)")
+            }
+            t |> equal(metal_live_object_count(), 0l)
+        } else {
+            t |> skip("das_metal is not built on this platform")
+        }
+    }
+    t |> run("a null device is refused by panic") @(t : T?) {
+        static_if (typeinfo builtin_module_exists(das_metal)) {
+            let read = "    let ws = metal_device_recommended_max_working_set_size(nd)\n"
+            let body = "    var nd : MetalDevice?\n{read}    print(\"ws=\{ws\}\\n\")\n"
+            let r = child_run(t, "metal_ws_null", panic_fixture(body))
+            t |> success(r.rc != 0, "the null device must panic the child (rc={r.rc})")
+            let said = slice(r.out, 0, 300)
+            t |> success(find(r.out, "null device") >= 0, "the panic names the null device: {said}")
+            t |> success(find(r.out, "UNREACHED") < 0, "the child never survives the read")
+        } else {
+            t |> skip("das_metal is not built on this platform")
         }
     }
 }

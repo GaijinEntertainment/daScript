@@ -74,4 +74,8 @@ the host has not seen. A verify's context poke first takes the round's window sn
 the host's gather does: a rejected round restores the window from it. The host gathers instead, said once a model with
 its reason (`ngram_dev_why`): a table that is no
 page-aligned plane of a mapped image or is in another form, a head's row that is not whole 32-groups,
-`DASLLAMA_METAL_NGRAM_DEV=0`.
+`DASLLAMA_METAL_NGRAM_DEV=0`, or an image past three quarters of the device's working set
+(`metal_ngram_dev_fits`, `metal_device_recommended_max_working_set_size`). The device's gather binds the table whole, so
+the image then stands on the device entire; a quarter of the working set is what a serving model binds past its image -
+the K/V mirror, a prefill window's scratch, a drafter - and a table the device cannot hold beside them fails a later
+command buffer, where the host's gather binds none of it.

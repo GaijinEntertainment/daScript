@@ -15,7 +15,9 @@ require dasllama/dasllama_load   // touch_ngram_span, stream_ngram_groups, merge
 require dasllama/dasllama_gguf   // GGUFMeta, GGUFTensorInfo: a tensor list built in memory
 require daslib/jobque_boost   // with_job_que - the threaded leg
 require math
+require strings   // nolint:STYLE030,LINT019 - find: the fit rule's reason words, inside the das_metal half
 require _compares
+require ?das_metal dasllama/dasllama_metal_decode   // nolint:STYLE030,LINT019 - metal_ngram_dev_fits, metal_ngram_dev_ws_why: the device gather's fit rule, inside the das_metal half
 
 // Model-free gates for the qwen4exp mechanisms: the hyper-connection mixer and scatter against a
 // scalar reference on a synthetic fp32 model, and the n-gram hash gather (the hash, the EOS cut,
@@ -666,4 +668,19 @@ def test_ngram_stream_groups(t : T?) {
         delete none
     }
     delete buf
+}
+
+[test(description = "The Metal device n-gram gather's fit rule: an image at three quarters of the device's working set fits with no reason and a byte past it does not, its reason naming the image's and the working set's megabytes; a skip on a build without das_metal")]
+def test_ngram_dev_fits(t : T?) {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        let gb = 1073741824ul
+        t |> success(metal_ngram_dev_fits(96ul * gb, 128ul * gb), "an image at three quarters of the working set fits")
+        t |> success(!metal_ngram_dev_fits(96ul * gb + 1ul, 128ul * gb), "a byte past three quarters does not")
+        t |> equal(metal_ngram_dev_ws_why(96ul * gb, 128ul * gb), "", "a fitting image gives no reason")
+        let why = metal_ngram_dev_ws_why(96ul * gb + 1ul, 128ul * gb)
+        t |> success(find(why, "98304 MB") >= 0 && find(why, "131072 MB") >= 0 && find(why, "three quarters") >= 0,
+            "an image past three quarters gives the reason the host gathers: '{why}'")
+    } else {
+        t |> skip("das_metal is not built on this platform")
+    }
 }
