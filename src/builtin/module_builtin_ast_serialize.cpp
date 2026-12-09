@@ -1704,7 +1704,7 @@ namespace das {
 
     void Enumeration::serialize ( AstSerializer & ser ) {
         DAS_SER_PROFILE(ser, "Enumeration");
-        ser.tag(HASH_TAG("Enumeration"));
+        ser.dtag(HASH_TAG("Enumeration"));
         ser << name     << cppName  << at << list << module
             << external << baseType << isPrivate;
         serializeAnnotationList(ser, annotations);
@@ -1712,7 +1712,7 @@ namespace das {
 
     void Structure::serialize ( AstSerializer & ser ) {
         DAS_SER_PROFILE(ser, "Structure");
-        ser.tag(HASH_TAG("Structure"));
+        ser.dtag(HASH_TAG("Structure"));
         ser << name;
         ser << at     << module;
         {
@@ -1741,7 +1741,7 @@ namespace das {
 
     void Variable::serialize ( AstSerializer & ser ) {
         DAS_SER_PROFILE(ser, "Variable");
-        ser.tag(HASH_TAG("Variable"));
+        ser.dtag(HASH_TAG("Variable"));
         ser << name << aka << type << init << source << at << stackTop
             << extraLocalOffset << module
             << initStackSize << flags << access_flags << access_info << annotation;
@@ -1749,7 +1749,7 @@ namespace das {
 
     void Function::AliasInfo::serialize ( AstSerializer & ser ) {
         DAS_SER_PROFILE(ser, "AliasInfo");
-        ser.tag(HASH_TAG("AliasInfo"));
+        ser.dtag(HASH_TAG("AliasInfo"));
         // var is often a global owned by ANOTHER module (deriveAliasing pulls
         // useGlobalVariables transitively across modules). The owning module's content is
         // NOT in this stream, so the inline operator<<(VariablePtr&) would serialize a
@@ -1766,7 +1766,7 @@ namespace das {
     }
 
     void InferHistory::serialize ( AstSerializer & ser ) {
-        ser.tag(HASH_TAG("InferHistory"));
+        ser.dtag(HASH_TAG("InferHistory"));
         ser << at;
         ser.serializePointer(func);
     }
@@ -1788,7 +1788,7 @@ namespace das {
 
     void Function::serialize ( AstSerializer & ser ) {
         DAS_SER_PROFILE(ser, "Function");
-        ser.tag(HASH_TAG("Function"));
+        ser.dtag(HASH_TAG("Function"));
         ser << name;
         // Note: important fields are placed separately for easier debugging
         serializeAnnotationList(ser, annotations);
@@ -2567,7 +2567,7 @@ namespace das {
 
     void serializeUseFunctions ( AstSerializer & ser, const FunctionPtr & f ) {
         DAS_SER_PROFILE(ser, "UseFunctions");
-        ser.tag(HASH_TAG("serializeUseFunctions"));
+        ser.dtag(HASH_TAG("serializeUseFunctions"));
         if ( ser.writing ) {
             ser << f->name;
             uint64_t sz = f->useFunctions.size();
@@ -2619,7 +2619,7 @@ namespace das {
 
     void serializeUseFunctions ( AstSerializer & ser, const VariablePtr & f ) {
         DAS_SER_PROFILE(ser, "UseFunctions");
-        ser.tag(HASH_TAG("serializeUseFunctions"));
+        ser.dtag(HASH_TAG("serializeUseFunctions"));
         if ( ser.writing ) {
             ser << f->name;
             uint64_t sz = f->useFunctions.size();
@@ -2671,7 +2671,7 @@ namespace das {
 
     void serializeUseVariables ( AstSerializer & ser, const FunctionPtr & f ) {
         DAS_SER_PROFILE(ser, "UseVariables");
-        ser.tag(HASH_TAG("serializeUseVariables"));
+        ser.dtag(HASH_TAG("serializeUseVariables"));
         if ( ser.writing ) {
             ser << f->name;
             uint64_t sz = f->useGlobalVariables.size();
@@ -2726,7 +2726,7 @@ namespace das {
 
     void serializeUseVariables ( AstSerializer & ser, const VariablePtr & f ) {
         DAS_SER_PROFILE(ser, "UseVariables");
-        ser.tag(HASH_TAG("serializeUseVariables"));
+        ser.dtag(HASH_TAG("serializeUseVariables"));
         if ( ser.writing ) {
             ser << f->name;
             uint64_t sz = f->useGlobalVariables.size();
@@ -2881,7 +2881,7 @@ namespace das {
 
     void Module::serialize ( AstSerializer & ser, bool already_exists ) {
         DAS_SER_PROFILE(ser, "Module");
-        ser.tag(HASH_TAG("Module"));
+        ser.dtag(HASH_TAG("Module"));
         // builtIn / promoted say whether this module is linked into daScriptEnvironment::modules,
         // which is a fact about the running process, not about the stream. Restoring them hands
         // back a module that claims to be a promoted builtin without ever having been linked, and

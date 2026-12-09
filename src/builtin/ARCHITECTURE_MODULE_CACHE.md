@@ -13,8 +13,9 @@ null; the type table's entries start at 3, after its three tags.
 high bit saying another byte follows, so one byte below 128, two below 16384, at most five
 (`encodeAdaptiveSize32`, `serializeAdaptiveSize32`). Flags, offsets, indices, counts and table
 numbers are all small, so a `uint32_t` and a zigzagged `int32_t` both stream that way; a 32-bit
-hash keeps a raw four-byte write, since a hash has no small end - the `tag()` field and an
-expression class's first mention are the two. Reading takes the bytes straight off the vector
+hash keeps a raw four-byte write, since a hash has no small end - an expression class's first
+mention is the one. A record holds no `tag()` fields: the serializer's tags are `dtag`, which
+only a debug build streams. Reading takes the bytes straight off the vector
 storage while five are in reach and falls back to a checked byte-at-a-time read at the end of the
 buffer. A field group encodes into one local buffer and writes once.
 
