@@ -234,15 +234,6 @@ namespace das {
         return srr.alwaysAliases;
     }
 
-    bool appendSources ( const ProgramPtr & prog, const LoopSources & loops, Expression * expr, ExpressionSources & src, bool allReads, bool anyG ) {
-        SourceCollector srr(prog, loops, allReads, anyG);
-        expr->visit(srr);
-        for ( auto s : srr.sources ) {
-            src.insert(s);
-        }
-        return srr.alwaysAliases;
-    }
-
     Variable * intersectSources ( ExpressionSources & a, ExpressionSources & b ) {
         if ( a.size() < b.size() ) {
             for ( auto va : a ) {

@@ -150,11 +150,6 @@ namespace das {
                     return h*31 + das::hash<int64_t>()(u.hi);
                 }
             };
-            bool operator < ( const UB & o ) const {
-                if ( idx != o.idx ) return idx < o.idx;
-                if ( lenOf != o.lenOf ) return lenOf < o.lenOf;
-                return hi < o.hi;
-            }
             bool operator == ( const UB & o ) const {
                 return idx==o.idx && lenOf==o.lenOf && hi==o.hi;
             }

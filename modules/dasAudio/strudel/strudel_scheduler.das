@@ -1385,13 +1385,3 @@ def finalize(var sched : Scheduler) {
         sched.mixer_ready = false
     }
 }
-
-// Set tempo in BPM (assumes 4 beats per cycle).
-def private set_bpm(var sched : Scheduler; bpm : double) {
-    sched.cps = bpm / 240.0lf
-}
-
-// Set cycles per second directly.
-def private setcps(var sched : Scheduler; cps : double) {
-    sched.cps = cps
-}

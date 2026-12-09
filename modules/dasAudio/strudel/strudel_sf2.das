@@ -264,12 +264,6 @@ def private read_u16_le(data : array<uint8>; var cursor : int&) : int {
     return v
 }
 
-def private read_i16_le(data : array<uint8>; var cursor : int&) : int {
-    let v = read_u16_le(data, cursor)
-    if (v >= int(0x8000)) return v - int(0x10000)
-    return v
-}
-
 def private read_u32_le(data : array<uint8>; var cursor : int&) : uint {
     if (cursor + 3 >= length(data)) {
         cursor = length(data)

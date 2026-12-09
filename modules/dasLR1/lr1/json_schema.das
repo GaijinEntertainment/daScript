@@ -1284,8 +1284,6 @@ def private visit_pattern(var c : Conv; pattern : string; name : string) : strin
 
 // ----- the schema visitor -----
 
-def private type_is(t : SRef; what : string) : bool => t != null && t.kind == SKind.s_string && t.str == what
-
 // the schema's `type` as a string ("" = none), `type_override` standing in for a listed type
 def private type_name(schema_type : SRef; type_override : string) : string {
     if (!empty(type_override)) {

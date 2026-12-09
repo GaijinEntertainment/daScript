@@ -89,28 +89,6 @@ def load_sound(path : string; name : string; var bank : SampleBank) {
     delete files
 }
 
-// Load a Dirt-Samples style directory structure.
-def private load_sample_dir(root : string; var bank : SampleBank) {
-    dir(root) $(entry) {
-        if (entry == "." || entry == "..") return
-        let subdir = "{root}/{entry}"
-        var variations : array<Sample>
-        dir(subdir) $(file) {
-            if (file == "." || file == "..") return
-            if (is_audio_file(file)) {
-                var sample <- load_audio_file("{subdir}/{file}")
-                if (!empty(sample.data)) {
-                    variations |> emplace <| sample
-                }
-            }
-        }
-        if (!empty(variations)) {
-            let soundName = to_lower(entry)
-            bank.sounds[soundName] <- variations
-        }
-    }
-}
-
 def load_audio_memory(data : array<uint8>) : Sample {
     //! Decode audio bytes (WAV/MP3/FLAC/OGG) from memory into a Sample.
     //! Uses miniaudio's memory decoder with explicit error checking; returns an empty Sample on failure.
