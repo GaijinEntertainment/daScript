@@ -52,7 +52,7 @@ def test_chat_xml_function(t : T?) {
     }
 }
 
-[test(description = "A ChatML template that states the reasoning level sniffs to the Qwen4 chat form, a template without the line does not, the level `off` ends thinking on that form alone, and a replayed assistant turn's content is trimmed on that form alone")]
+[test(description = "A ChatML template that states the reasoning level sniffs to the Qwen4 chat form, a template without the line or one naming a level in whole sentences does not, the level `off` ends thinking on that form alone, and a replayed assistant turn's content is trimmed on that form alone")]
 def test_chat_qwen4_form(t : T?) {
     t |> run("a template with the reasoning-level line installs the Qwen4 form (model-free)") @(t : T?) {
         var m = Model()
@@ -74,6 +74,12 @@ def test_chat_qwen4_form(t : T?) {
         t |> equal("", ct2.effort_lead, "a ChatML template without the line keeps the plain opening")
         t |> success(empty(ct2.tool_result.parts) && !ct2.call_tight && !ct2.think_block_always && !ct2.preserve_default, "and none of the form's rules")
         t |> success(!ct2.trim_replay, "nor the trimmed replay")
+        var m3 = Model()
+        m3.chat_template_str = "xx <|im_start|> role xx <|im_end|> xx set reasoning_instructions = 'Reasoning effort is set to xhigh. Please think carefully' xx <parameter= xx"
+        let ct3 <- chat_template(m3)
+        t |> equal("", ct3.effort_lead, "a template that names a level in whole sentences, while it thinks alone, keeps the plain opening")
+        t |> success(ct3.tool_mode == ToolMode.xml_function && !ct3.call_tight && !ct3.think_block_always && !ct3.preserve_default && !ct3.trim_replay,
+            "and the Qwen3.6 form's rules, none of the Qwen4 form's")
     }
     t |> run("a replayed assistant turn's content is trimmed on the Qwen4 form alone (model-free)") @(t : T?) {
         var c = ChatSession()

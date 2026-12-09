@@ -249,7 +249,7 @@ def chat_template(m : Model) : ChatTemplate {
         if (kind == "llama") {
             llama_system_header(m.chat_template_str, ct)
         }
-        if (kind == "qwen2" && contains(m.chat_template_str, QWEN4_EFFORT_LEAD)) {
+        if (kind == "qwen2" && contains(m.chat_template_str, QWEN4_LEVEL_LINE)) {
             qwen4_chat(ct)
         } elif (kind == "qwen2") {
             ct.default_system = chatml_default_system(m.chat_template_str)
