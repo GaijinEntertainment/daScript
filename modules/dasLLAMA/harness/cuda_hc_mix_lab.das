@@ -1,0 +1,227 @@
+options gen2
+options stack = 524288
+options persistent_heap
+options _dasllama_internal = true
+
+// The hyper-connection mixer site on the CUDA home, model-free, at the Qwen4-35B's shape (4 streams of 2048, low rank
+// 256, Q8_0 down and up planes): today's chain of launches (the fused norm and scatter logits, the feed's requant, the
+// down product, the low-rank requant, the up product, the gated mean) against the one-launch kernel
+// (`_lab_cuda_hc_mix.das`), at each row count of --rows. The one-launch kernel's rows and logits are checked against the
+// chain's before a figure prints; an arm's figure is its best round, microseconds a site on the host wall and between
+// CUDA events, a round's sites walking a ring of the planes' copies and alternating two outputs.
+//
+//   DASLLAMA_GPU=1 DASLLAMA_CUDA=1 bin/daslang -jit modules/dasLLAMA/harness/cuda_hc_mix_lab.das -- [--rows 1,4,8,16] [--kb 8,4,2] [--ctas 0]
+
+require dasllama/dasllama_lint public
+require dasllama/dasllama_cuda_common
+require dasllama/dasllama_cuda_classes
+require dasllama/dasllama_cuda_classes_rows
+require dasllama/dasllama_gpu_kernels_common
+require dasllama/dasllama_gpu_kernels_discrete
+require dasllama/dasllama_kqformat
+require dasllama/dasllama_math   // reserve_resize
+require daslib/f16_cvt
+require daslib/clargs
+require _cuda_time
+require _prompt_files   // id_list
+require _lab_cuda_hc_mix
+require math
+
+[CommandLineArgs]
+struct Args {
+    @clarg_doc = "A stream's width"
+    dim : int = 2048
+    @clarg_doc = "The streams"
+    hc : int = 4
+    @clarg_doc = "The low rank"
+    lr : int = 256
+    @clarg_doc = "Row counts, comma-separated, 1 to 16"
+    rows : string = "1,4,8,16"
+    @clarg_doc = "The one-launch kernel's K tiles, 32-blocks a tile, comma-separated: 1, 2, 4 or 8"
+    kb : string = "8,4,2"
+    @clarg_doc = "The one-launch kernel's grids, comma-separated; 0 = a block an SM"
+    ctas : string = "0"
+    @clarg_doc = "The rows from which the chain's down product takes the rows tensor leaf"
+    leaf_from : int = 5
+    @clarg_doc = "Sites a timed round"
+    reps : int = 20
+    @clarg_doc = "Copies of the weight planes a round walks in turn"
+    ring : int = 10
+    @clarg_short = "h"
+    @clarg_doc = "Show this help and exit"
+    help : bool
+}
+
+//! a Q8_0 plane of `d` rows by `n`: its quants as words and its f16 block scales two a word, both a function of `seed`
+def q8_plane(d, n : int; seed : uint; var wq, ws : array<uint>) {
+    let blocks = int64(d) * int64(n / 32)
+    wq |> reserve_resize(blocks * 8l)
+    for (i in range64(long_length(wq))) {
+        wq[i] = hash32(uint(i) + seed)
+    }
+    ws |> reserve_resize((blocks + 1l) / 2l)
+    for (r in range64(long_length(ws))) {
+        let h = hash32(uint(r) + seed + 0x51u)
+        ws[r] = f32_to_f16(0.002 + float(h & 255u) * 0.00002) | (f32_to_f16(0.002 + float((h >> 8u) & 255u) * 0.00002) << 16u)
+    }
+}
+
+//! the widest difference of `a` and `b` over `n` elements, as a share of `a`'s largest magnitude
+def widest(a, b : array<float>; n : int) : float {
+    var mag = 0.0
+    var dmax = 0.0
+    for (i in range(n)) {
+        mag = max(mag, abs(a[i]))
+        dmax = max(dmax, abs(a[i] - b[i]))
+    }
+    return dmax / max(mag, 1.0e-30)
+}
+
+[export, cold_path]
+def main : int {   // nolint:STYLE037,STYLE038 - one linear measurement sweep, a leg a row count
+    var parsed <- parse_args(type<Args>)
+    if (parsed |> is_err) {
+        print("error: {parsed |> unwrap_err}\n")
+        return 2
+    }
+    let a <- parsed |> move_unwrap
+    if (a.help) {
+        print_help(get_command_info(type<Args>), "cuda_hc_mix_lab")
+        return 0
+    }
+    if (!cud_init()) {
+        print("no CUDA device\n")
+        return 1
+    }
+    var failed <- cud_ensure_all()
+    if (!empty(failed) || !ensure_lab_hc_mix_one()) {
+        print("kernels refused: {failed}\n")
+        return 1
+    }
+    delete failed
+    let dim = a.dim
+    let hc = a.hc
+    let lr = a.lr
+    let hcd = hc * dim
+    let maxr = 16
+    let fmt = int(KqFmt.q8)
+    var dq, ds, uq, us : array<uint>
+    q8_plane(lr, hcd, 0x1000u, dq, ds)
+    q8_plane(hcd, lr, 0x2000u, uq, us)
+    var resf, gam, winjf : array<float>
+    resf |> reserve_resize(int64(maxr * hcd))
+    for (i in range64(long_length(resf))) {
+        resf[i] = hashed(uint(i) + 0xA5A5u, 0.5 + float(hash32(uint(i / 256l) + 0x77u) & 255u) * 0.01)
+    }
+    gam |> reserve_resize(int64(hcd))
+    for (i in range64(long_length(gam))) {
+        gam[i] = 1.0 + hashed(uint(i) + 0x33u, 0.25)
+    }
+    winjf |> reserve_resize(int64(hc * hcd))
+    for (i in range64(long_length(winjf))) {
+        winjf[i] = hashed(uint(i) + 0x99u, 0.02)
+    }
+    var s = g_cud.stream
+    let nring = max(a.ring, 1)
+    var rdq <- [for (_c in range(nring)); buf_upload(dq, s)]
+    var rds <- [for (_c in range(nring)); buf_upload(ds, s)]
+    var ruq <- [for (_c in range(nring)); buf_upload(uq, s)]
+    var rus <- [for (_c in range(nring)); buf_upload(us, s)]
+    let dres = buf_upload(resf, s)
+    let dgam = buf_upload(gam, s)
+    let dwinj = buf_upload(winjf, s)
+    let dregs = buf_upload([0u, 0u], s)
+    let nsb = (hcd + 255) / 256
+    let lsb = (lr + 255) / 256
+    let dxn = cuda_mem_alloc(uint64(maxr * hcd * 4))
+    let dxq = cuda_mem_alloc(uint64(maxr * hcd))
+    let dxs = cuda_mem_alloc(uint64(maxr * nsb * 8 * 4))
+    let fq = cuda_mem_alloc(uint64(maxr * hcd))
+    let fs = cuda_mem_alloc(uint64(nsb * 8 * 16 * 4))
+    let fm = cuda_mem_alloc(uint64(nsb * 8 * 16 * 4))
+    let dlo = cuda_mem_alloc(uint64(maxr * lr * 4))
+    let dloq = cuda_mem_alloc(uint64(maxr * lr))
+    let dlos = cuda_mem_alloc(uint64(maxr * lsb * 8 * 4))
+    let dgate = cuda_mem_alloc(uint64(maxr * hcd * 4))
+    let nacc = 16 * (hc * lr + hc + hc * hc)
+    let dacc = cuda_mem_alloc(uint64(nacc * 4))
+    let dcnt = buf_upload([0u, 0u, 0u, 0u], s)
+    // two outputs an arm, alternated between a round's sites
+    var xbc <- [for (_c in range(2)); cuda_mem_alloc(uint64(maxr * dim * 4))]
+    var injc <- [for (_c in range(2)); cuda_mem_alloc(uint64(maxr * hc * 4))]
+    var xbo <- [for (_c in range(2)); cuda_mem_alloc(uint64(maxr * dim * 4))]
+    var injo <- [for (_c in range(2)); cuda_mem_alloc(uint64(maxr * hc * 4))]
+    var hx1, hx2, hi1, hi2 : array<float>
+    hx1 |> reserve_resize(int64(maxr * dim))
+    hx2 |> reserve_resize(int64(maxr * dim))
+    hi1 |> reserve_resize(int64(maxr * hc))
+    hi2 |> reserve_resize(int64(maxr * hc))
+    var hcnt : array<uint>
+    hcnt |> reserve_resize(4l)
+    let sms = g_cud.sm_count
+    print("mixer site [hc {hc} x dim {dim}, low rank {lr}], Q8_0 planes {double(long_length(dq) + long_length(uq)) * 4.0lf / 1048576.0lf:.1f} MB a site, ring of {nring}, {sms} SMs\n")
+    for (nr64 in id_list(a.rows, 1l, int64(maxr))) {
+        let nr = int(nr64)
+        let leaf = nr >= a.leaf_from
+        let chain = $(ri, oi : int) {
+            var pcf = HcNormInjArgs(dim = uint(dim), hc = uint(hc), woff = 0u, ioff = 0u, row0 = 0u, eps = 1.0e-6)
+            enc_hc_norm_inj_cls(s, fixed_array(dres, dxn, dgam, dwinj, injc[oi]), pcf, int64(nr))
+            var pcq = RqArgs(inbase = 0u, nblk = uint(nr * hcd / 32), lo = 0.0, hi = 0.0)
+            var pcd = GemvArgs(n = uint(hcd), d = uint(lr), nreg = 1u, ybase = 0u, ncols = uint(nr), ystride = uint(lr))
+            if (leaf) {
+                pcq.feed_units = uint(hcd / 32)
+                enc_cls_dn_rq_feed(s, fixed_array(dxn, dxq, dxs, fq, fs, fm), pcq, rq_wgs(false, int64(nr * hcd)))
+                cud_rows_mma_enc(fmt, s, fixed_array(rdq[ri], rds[ri], dregs, fq, fs, dlo, fm), pcd, rows_mma_wgs(int64(lr)))
+            } else {
+                enc_cls_dn_rq(s, fixed_array(dxn, dxq, dxs), pcq, rq_wgs(false, int64(nr * hcd)))
+                cud_gemv_enc(fmt, s, fixed_array(rdq[ri], rds[ri], dregs, dxq, dxs, dlo), pcd, int64(lr))
+            }
+            var pcl = HcLoArgs(nblk = uint(lr * nr / 32), inv_hc = 1.0 / float(hc))
+            enc_hc_lo_rq_cls(s, fixed_array(dlo, dloq, dlos), pcl, rq_wgs(false, int64(lr * nr)))
+            var pcu = GemvArgs(n = uint(lr), d = uint(hcd), nreg = 1u, ybase = 0u, ncols = uint(nr), ystride = uint(hcd))
+            cud_gemv_enc(fmt, s, fixed_array(ruq[ri], rus[ri], dregs, dloq, dlos, dgate), pcu, int64(hcd))
+            var pcm = GkHcMixArgs(dim = uint(dim), hc = uint(hc), rows = uint(nr))
+            enc_hc_mix_cls(s, fixed_array(dxn, dgate, xbc[oi]), pcm, int64((dim * nr + 255) / 256))
+        }
+        let one = $(ri, oi, kb, ctas : int) {
+            var pco = HcMixOneArgs(dim = uint(dim), hc = uint(hc), lr = uint(lr), rows = uint(nr), nctas = uint(ctas), woff = 0u, ioff = 0u,
+                inj_on = 1u, dblk = 0u, ublk = 0u, kb = uint(kb), eps = 1.0e-6, inv_hc = 1.0 / float(hc))
+            enc_lab_hc_mix_one(s, fixed_array(dres, dgam, dwinj, rdq[ri], rds[ri], ruq[ri], rus[ri], dacc, dcnt, injo[oi], xbo[oi]), pco, int64(ctas))
+        }
+        invoke(chain, 0, 0)
+        cuda_memcpy_dtoh(unsafe(addr<void?>(hx1[0])), xbc[0], uint64(nr * dim * 4), s)
+        cuda_memcpy_dtoh(unsafe(addr<void?>(hi1[0])), injc[0], uint64(nr * hc * 4), s)
+        cud_sync()
+        let t_chain <- cuda_race_arms(10, 2, a.reps, 1) $(_arm, i) {
+            invoke(chain, i % nring, i & 1)
+        }
+        print("rows {nr}: chain ({leaf ? "rows leaf" : "gemv"} down) {t_chain[0].event:.1f} us events, {t_chain[0].wall:.1f} us wall\n")
+        for (kb64 in id_list(a.kb, 1l, 8l)) {
+            for (ct64 in id_list(a.ctas, 0l, 4096l)) {
+                let kb = int(kb64)
+                let ctas = ct64 == 0l ? sms : int(ct64)
+                cuda_memset_d8(dcnt, 0u8, 16ul, s)
+                invoke(one, 0, 0, kb, ctas)
+                cuda_memcpy_dtoh(unsafe(addr<void?>(hcnt[0])), dcnt, 16ul, s)
+                cuda_memcpy_dtoh(unsafe(addr<void?>(hx2[0])), xbo[0], uint64(nr * dim * 4), s)
+                cuda_memcpy_dtoh(unsafe(addr<void?>(hi2[0])), injo[0], uint64(nr * hc * 4), s)
+                cud_sync()
+                if (hcnt[3] != 0u) {
+                    print("rows {nr}: one launch (kb {kb}, grid {ctas}) REFUSED - the grid's blocks are not all resident at once\n")
+                    continue
+                }
+                let dx = widest(hx1, hx2, nr * dim)
+                let di = widest(hi1, hi2, nr * hc)
+                if (dx > 2.0e-3 || di > 2.0e-3) {
+                    print("rows {nr}: one launch (kb {kb}, grid {ctas}) REFUSED - rows {dx * 100.0:.4f}%, logits {di * 100.0:.4f}% off the chain's\n")
+                    continue
+                }
+                let t_one <- cuda_race_arms(10, 2, a.reps, 1) $(_arm, i) {
+                    invoke(one, i % nring, i & 1, kb, ctas)
+                }
+                print("rows {nr}: one launch (kb {kb}, grid {ctas}) {t_one[0].event:.1f} us events, {t_one[0].wall:.1f} us wall = {t_one[0].event / t_chain[0].event:.2f} of the chain; rows {dx * 100.0:.4f}%, logits {di * 100.0:.4f}% off the chain's\n")
+            }
+        }
+    }
+    return 0
+}
