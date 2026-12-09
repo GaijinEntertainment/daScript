@@ -371,7 +371,7 @@ namespace das {
         AstSerializer & serializeModule ( Module & module, bool already_exists );
 
         static constexpr uint32_t getVersion () {
-            return 319;   // 319: externals identified once, functions by hash
+            return 320;   // 320: root-relative file names
         }
 
         void serializeProgram ( ProgramPtr program, ModuleGroup & libGroup ) noexcept;

@@ -44,7 +44,10 @@ its payload: an inline same-module structure can hold that very node. A module t
 carries `fromModuleCache`, and `daslib/ast_verify` skips it, since its types are shared.
 
 **Files and lines.** A `FileInfo` streams as its per-record number, the first mention carrying
-the payload after the number; a record names its own few files, so the number is one byte. A
+the payload after the number; a record names its own few files, so the number is one byte. A file name under the
+das root - a file info's and a module's own - streams as a 0x01 byte and the rest of the path from
+the separator after the root: `/home/me/daslang/daslib/json.das` streams as `\x01/daslib/json.das`, and the reader puts
+its own das root back in front. A record then names the same files wherever the root is. A
 one-entry cache sits in front of the writer's map, because `LineInfo`s come in runs from one
 file. A `LineInfo` is coded against the previous one of the record: a shape byte (`LineShape`) -
 bit 7 the file is the previous one's, else its number follows; bit 6 `last_line` equals `line`,
