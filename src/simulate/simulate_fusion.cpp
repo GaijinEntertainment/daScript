@@ -312,30 +312,26 @@ namespace das {
     };
 
     void fusionContext ( Context & context, TextWriter & logs, bool enableFusion ) {
-        // log all functions
-        if ( enableFusion ) {
-            bool anyFusion = true;
-            while ( anyFusion) {
-                anyFusion = false;
-                for ( int g=0, gs=context.totalVariables; g!=gs; ++g ) {
-                    GlobalVariable * var = context.globalVariables + g;
-                    if ( var->init ) {
-                        SimNodeCollector collector;
-                        var->init->visit(collector);
-                        SimFusion fuse(&context, logs, das::move(collector.info));
-                        var->init = var->init->visit(fuse);
-                        anyFusion |= fuse.fused;
-                    }
-                }
-                for ( int i=0, is=context.totalFunctions; i!=is; ++i ) {
-                    SimFunction * fn = context.getFunction(i);
-                    SimNodeCollector collector;
-                    fn->code->visit(collector);
-                    SimFusion fuse(&context, logs, das::move(collector.info));
-                    fn->code = fn->code->visit(fuse);
-                    anyFusion |= fuse.fused;
-                }
+        if ( !enableFusion ) return;
+        vector<SimNode **> pending;
+        pending.reserve(context.totalVariables + context.totalFunctions);
+        for ( int g=0, gs=context.totalVariables; g!=gs; ++g ) {
+            GlobalVariable * var = context.globalVariables + g;
+            if ( var->init ) pending.push_back(&var->init);
+        }
+        for ( int i=0, is=context.totalFunctions; i!=is; ++i ) {
+            pending.push_back(&context.getFunction(i)->code);
+        }
+        while ( !pending.empty() ) {
+            size_t kept = 0;
+            for ( auto root : pending ) {
+                SimNodeCollector collector;
+                (*root)->visit(collector);
+                SimFusion fuse(&context, logs, das::move(collector.info));
+                *root = (*root)->visit(fuse);
+                if ( fuse.fused ) pending[kept++] = root;
             }
+            pending.resize(kept);
         }
     }
 }
