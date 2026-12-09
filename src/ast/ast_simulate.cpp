@@ -3869,6 +3869,14 @@ namespace das
     void linkProgram ( Program * program, TextWriter & logs );
 
     // ARCHITECTURE_LIBRARIES.md#simulate-compiler-lib
+    namespace {
+        struct MacroDebugInfo : ModuleGroupUserData {
+            static constexpr const char * dataName = "$macro_debug_info";
+            MacroDebugInfo () : ModuleGroupUserData(dataName) {}
+            DebugInfoHelper helper;
+        };
+    }
+
     bool Program::simulate ( Context & context, TextWriter & logs, StackAllocator * sharedStack ) {
         CompilationCallbackGuard callbackGuard("", thisModule->fileName, "simulation");
         auto time0 = ref_time_ticks();
@@ -3924,7 +3932,18 @@ namespace das
         if ( globalStringHeapSize ) {
             context.constStringHeap->setInitialSize(globalStringHeapSize);
         }
-        DebugInfoHelper helper(context.debugInfo);
+        DebugInfoHelper * macroHelper = nullptr;
+        if ( isCompilingMacros && !folding && thisModuleGroup && !context.debugger && !context.gcEnabled ) {
+            auto shared = (MacroDebugInfo *) thisModuleGroup->getUserData(MacroDebugInfo::dataName);
+            if ( !shared ) {
+                shared = new MacroDebugInfo();
+                thisModuleGroup->setUserData(shared);
+            }
+            context.debugInfo = shared->helper.debugInfo;
+            macroHelper = &shared->helper;
+        }
+        DebugInfoHelper ownHelper(context.debugInfo);
+        DebugInfoHelper & helper = macroHelper ? *macroHelper : ownHelper;
         helper.collectTypeDecls = false;    // nothing reads a simulate's type map (ast.h DebugInfoHelper)
         context.thisHelper = &helper;
         context.globalVariables = (GlobalVariable *) context.code->allocate( totalVariables*sizeof(GlobalVariable) );
