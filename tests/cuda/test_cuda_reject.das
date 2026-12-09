@@ -440,7 +440,7 @@ def test_cuda_reject_methods(t : T?) {
                 "",
                 "    @ssbo @binding = 0 q4 : array<uint4>\n    @ssbo @binding = 1 o : array<float>",
                 "        var fb : coopmatB_f16_16x16\n        ldmatrix_trans(fb, unsafe(addr(q4[0])))\n        o[0] = 1.0"),
-            member_arm("_reject_mma_frag_set_f16", "mma_frag_set(s8 A or B fragment, word 0..3, value)",
+            member_arm("_reject_mma_frag_set_f16", "mma_frag_set(s8 or e2m1 A or B fragment, word 0..3, value)",
                 "def mma_frag_set(var m : coopmatA_f16_16x16; i : int; w : uint) \{\n    let z = i\n\}",
                 "    @ssbo @binding = 0 o : array<float>",
                 "        var fa : coopmatA_f16_16x16\n        mma_frag_set(fa, 0, 1u)\n        o[0] = 1.0"),
@@ -509,6 +509,9 @@ def test_cuda_reject_khr_tiles(t : T?) {
             tile_arm("_reject_cvt_e2m1x2_arity", "cvt_e2m1x2(lo, hi)",
                 "def cvt_e2m1x2(lo : float) : uint => 0u",
                 "        o[0] = float(cvt_e2m1x2(1.0))"),
+            tile_arm("_reject_cvt_e2m1x2_f16x2_arity", "cvt_e2m1x2_f16x2(byte)",
+                "def cvt_e2m1x2_f16x2(a, b : uint) : uint => 0u",
+                "        o[0] = float(cvt_e2m1x2_f16x2(1u, 2u))"),
             tile_arm("_reject_cvt_ue4m3_arity", "cvt_ue4m3(x)",
                 "def cvt_ue4m3(x, y : float) : uint => 0u",
                 "        o[0] = float(cvt_ue4m3(1.0, 2.0))")

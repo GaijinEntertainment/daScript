@@ -1330,23 +1330,24 @@ class IntrinK16 {
     }
 }
 
-//! the `IntrinFp4` fixture's section offsets: `xin` holds 128 e2m1 inputs, 64 UE4M3 inputs, then the product's sixteen column factors; `cvt_out` 64 e2m1 pair bytes, then 64 UE4M3 codes
+//! the `IntrinFp4` fixture's section offsets: `xin` holds 128 e2m1 inputs, 64 UE4M3 inputs, then the product's sixteen column factors; `cvt_out` 64 e2m1 pair bytes, 64 UE4M3 codes, then the 256 words of the e2m1 pair's halves
 let FP4_XIN_UE4M3 = 128u
 let FP4_XIN_COL_FACTORS = 192u
 let FP4_CV_UE4M3 = 64u
+let FP4_CV_F16X2 = 128u   //! the e2m1 pair's halves, a word a byte value: all 256 of them, eight a lane
 let FP4_MX_WORDS = 16u   //! the scale-word planes' second region: a row's or column's UE8M0 pair for the k64, byte i the k32 block i
 
 //! the FP4 tensor rung over one warp: a 16x64 e2m1 A tile and a [n][k] 16x64 e2m1 B tile through cp.async and ldmatrix, the
-//! block-scaled product under a UE4M3 scale word a row and a column (the k16 strips' four codes), and the two conversions
-//! over a sweep the CPU bodies answer
+//! block-scaled product under a UE4M3 scale word a row and a column (the k16 strips' four codes), the same product off
+//! fragments set word by word through mma_frag_set, and the two conversions over a sweep the CPU bodies answer
 class IntrinFp4 {
     @ssbo @binding = 0 a4 : array<uint4>      //! A 16x64 e2m1 row-major: row r at uint4 2r, 2r + 1, nibble k of the row's 32 bytes element k
     @ssbo @binding = 1 b4 : array<uint4>      //! B as [n][k]: column n at uint4 2n, 2n + 1
     @ssbo @binding = 2 a_scale_words : array<uint>   //! a row's four UE4M3 scale codes, byte i the k16 strip i
     @ssbo @binding = 3 b_scale_words : array<uint>   //! a column's
-    @ssbo @binding = 4 o : array<float>       //! the 16x16 product
+    @ssbo @binding = 4 o : array<float>       //! two 16x16 landings: the product through ldmatrix, then through mma_frag_set
     @ssbo @binding = 5 xin : array<float>     //! the conversion sweep's inputs and the column factors, at the `FP4_XIN_*` offsets
-    @ssbo @binding = 6 cvt_out : array<uint>  //! the conversions' codes, the UE4M3 ones from `FP4_CV_UE4M3`
+    @ssbo @binding = 6 cvt_out : array<uint>  //! the conversions' codes, the UE4M3 ones from `FP4_CV_UE4M3`, the pair's halves from `FP4_CV_F16X2`
     @ssbo @binding = 7 o_mx : array<float>    //! the 16x16 product under the UE8M0 form: the scale words past `FP4_MX_WORDS` hold a row's two k32 codes
     @workgroup sa : uint4[32]
     @workgroup sb : uint4[32]
@@ -1369,8 +1370,32 @@ class IntrinFp4 {
         var f : coopmatAcc_f32_16x16
         mma_block_scaled(f, fa, fb, a_scale_words[g + 8u * (lane & 1u)], b_scale_words[g], b_scale_words[8u + g])
         let t = lane & 3u
-        mma_scale_cols(f, float4(xin[FP4_XIN_COL_FACTORS + 2u * t], xin[FP4_XIN_COL_FACTORS + 1u + 2u * t], xin[FP4_XIN_COL_FACTORS + 8u + 2u * t], xin[FP4_XIN_COL_FACTORS + 9u + 2u * t]))
+        let cols = float4(xin[FP4_XIN_COL_FACTORS + 2u * t], xin[FP4_XIN_COL_FACTORS + 1u + 2u * t], xin[FP4_XIN_COL_FACTORS + 8u + 2u * t], xin[FP4_XIN_COL_FACTORS + 9u + 2u * t])
+        mma_scale_cols(f, cols)
         coopmatStore(f, o, 0, 16, 0)
+        let ti = int(t)
+        let rlo = sa[2u * g]          // A row g at k lo; its word t holds elements 8t..8t+7
+        let rlo_hi = sa[2u * g + 1u]
+        let rhi = sa[2u * g + 16u]    // A row g + 8
+        let rhi_hi = sa[2u * g + 17u]
+        let clo = sb[2u * g]          // B column g at k lo, [n][k] as A's rows
+        let clo_hi = sb[2u * g + 1u]
+        let chi = sb[2u * g + 16u]
+        let chi_hi = sb[2u * g + 17u]
+        var ga : coopmatA_e2m1_16x64
+        mma_frag_set(ga, 0, rlo[ti])
+        mma_frag_set(ga, 1, rhi[ti])
+        mma_frag_set(ga, 2, rlo_hi[ti])
+        mma_frag_set(ga, 3, rhi_hi[ti])
+        var gb : coopmatB_e2m1_64x16
+        mma_frag_set(gb, 0, clo[ti])
+        mma_frag_set(gb, 1, clo_hi[ti])
+        mma_frag_set(gb, 2, chi[ti])
+        mma_frag_set(gb, 3, chi_hi[ti])
+        var gf : coopmatAcc_f32_16x16
+        mma_block_scaled(gf, ga, gb, a_scale_words[g + 8u * (lane & 1u)], b_scale_words[g], b_scale_words[8u + g])
+        mma_scale_cols(gf, cols)
+        coopmatStore(gf, o, 256, 16, 0)
         var fm : coopmatAcc_f32_16x16
         mma_block_scaled_mx(fm, fa, fb, a_scale_words[FP4_MX_WORDS + g + 8u * (lane & 1u)], b_scale_words[FP4_MX_WORDS + g], b_scale_words[FP4_MX_WORDS + 8u + g])
         coopmatStore(fm, o_mx, 0, 16, 0)
@@ -1378,6 +1403,9 @@ class IntrinFp4 {
         cvt_out[32u + lane] = cvt_e2m1x2(xin[64u + 2u * lane], xin[64u + 2u * lane + 1u])
         cvt_out[FP4_CV_UE4M3 + lane] = cvt_ue4m3(xin[FP4_XIN_UE4M3 + lane])
         cvt_out[FP4_CV_UE4M3 + 32u + lane] = cvt_ue4m3(xin[FP4_XIN_UE4M3 + 32u + lane])
+        for [unroll] (k in range(8)) {
+            cvt_out[FP4_CV_F16X2 + lane * 8u + uint(k)] = cvt_e2m1x2_f16x2(lane * 8u + uint(k))
+        }
     }
 }
 
@@ -1542,8 +1570,10 @@ def public declared_cuda_census : table<string> {   // nolint:STYLE038 - one fla
         "call.cuda_asm_value.2",
         "call.ldmatrix.A.s8",
         "call.ldmatrix.B.s8",
-        "call.mma_frag_set.A",
-        "call.mma_frag_set.B",
+        "call.mma_frag_set.A.s8",
+        "call.mma_frag_set.B.s8",
+        "call.mma_frag_set.A.e2m1",
+        "call.mma_frag_set.B.e2m1",
         "call.ldmatrix.A.f16",
         "call.ldmatrix.B.f16",
         "call.ldmatrix_trans.A.f16",
@@ -1562,6 +1592,7 @@ def public declared_cuda_census : table<string> {   // nolint:STYLE038 - one fla
         "call.mma_block_scaled_mx",
         "call.mma_scale_cols",
         "call.cvt_e2m1x2",
+        "call.cvt_e2m1x2_f16x2",
         "call.cvt_ue4m3",
         "expr.addr.global",
         "expr.addr.shared",
