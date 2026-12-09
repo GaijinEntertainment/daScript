@@ -1,0 +1,127 @@
+options gen2
+options indenting = 4
+
+module jit_x64_link shared private
+
+require asm/asm_x64
+require asm/jit_x64
+require daslib/ast_boost
+require daslib/clargs
+require daslib/rtti
+require strings
+
+//! the hook of the x86-64 JIT: when a program is simulated with JIT
+//! on, every function it uses is offered to the compiler, and the
+//! ones that compile run native code. A function that does not
+//! compile stays with the interpreter, and native code that calls it
+//! goes through the interpreter for that call
+[CommandLineArgs]
+struct JitX64CliOptions {
+    @clarg_name = "jit-dump"
+    @clarg_doc = "x64 JIT: write each program's native code and a map of it under .cache/daslang/jit_x64 (utils/jit_list.das lists them), and name the code for perf"
+    dump : bool
+}
+
+[_macro, macro_function]
+def private init_jit_x64_options() {
+    if (is_compiling_macros_in_module("jit_x64_link")) {
+        this_module() |> add_module_option("jit_dump", Type.tBool)
+    }
+}
+
+[simulate_macro(name = "jit_x64")]
+class JitX64 : AstSimulateMacro {
+    def override simulate(prog : Program?; var ctx : Context?) : bool {
+        return true if (is_in_completion() || is_compiling_macros() || is_folding()
+                        || !prog.policies.jit_enabled || !host_is_x64())
+        jit_program(prog, *ctx)
+        return true
+    }
+}
+
+//! true when the program stays interpreted: a heap collection walks
+//! the frames of the functions that can reach it, and a native frame
+//! is not one it can walk. A function that can reach a collection and
+//! holds something the collector must see leaves the whole program to
+//! the interpreter
+def private walked_by_collector(var candidates : array<Function?>) : bool {
+    var reasons = 0
+    var first = ""
+    for (fun in candidates) {
+        let why = collect_carrier_violation(fun)
+        continue if (empty(why))
+        if (reasons == 0) {
+            first = "function '{fun.name}' can reach heap_collect, and {why}"
+        }
+        reasons ++
+    }
+    return false if (reasons == 0)
+    let others = reasons > 1 ? ", and {reasons - 1} more like it" : ""
+    to_log(LOG_WARNING, "jit_x64: the program stays interpreted: {first}{others}; mark such a " +
+        "function [no_jit] or [unsafe_heap_collect]\n")
+    return true
+}
+
+def private jit_program(prog : Program?; var ctx : Context) {
+    let started = ref_time_ticks()
+    let everything = prog.policies.jit_jit_all_functions
+    var jit = JitProgram()
+    let cli <- parse_args(type<JitX64CliOptions>, get_program_args())
+    jit.dump = ((cli |> is_ok() && (cli |> unwrap).dump)
+        || ((prog._options |> find_arg("jit_dump")) ?as tBool ?? false))
+    jit.program = unsafe(reinterpret<Program?>(prog))
+    jit.fast_cap = uint((prog._options |> find_arg("max_fast_call_depth")) ?as tInt
+        ?? int(prog.policies.max_fast_call_depth))
+    jit.framed_cap = uint((prog._options |> find_arg("max_framed_call_depth")) ?as tInt
+        ?? int(prog.policies.max_framed_call_depth))
+    jit_globals(jit, ctx)
+    var compiled = 0
+    var kept : array<string>
+    var candidates, wanted : array<Function?>
+    var source = ""
+    prog |> for_each_module() $(mod) {
+        if (mod.name == prog.thisModuleName) {
+            source = string(mod.fileName)
+        }
+        mod |> for_each_function("") $(fun) {
+            return if (fun.flags.builtIn || !is_used(prog, fun) || fun.moreFlags.requestNoJit
+                       || !(everything || fun.moreFlags.requestJit) || fun.moreFlags.macroFunction
+                || fun.moreFlags.pinvoke)
+            let known = get_function_by_mangled_name_hash(hash(get_mangled_name(fun)), ctx)
+            return if (unsafe(reinterpret<void?>(known)) == null)
+            wanted |> push(fun)
+            candidates |> push(fun)
+        }
+    }
+    return if (walked_by_collector(wanted))
+    for (fun in candidates) {
+        let why = jit_function(jit, fun)
+        if (empty(why)) {
+            compiled ++
+            to_log(LOG_DEBUG, "jit_x64: native {fun.name}\n")
+        } else {
+            if (why |> starts_with("the emitter panicked")
+                || why |> starts_with("internal error")) {
+                to_log(LOG_ERROR, "jit_x64: {fun.name}: {why}\n")
+            }
+            kept |> push("{fun.name}: {why}")
+        }
+    }
+    let emitted = get_time_usec(started)
+    let code = jit_install(jit, ctx)
+    if (jit.dump && code.size != 0) {
+        let map <- jit_map(jit, code, source)
+        let prefix = dump_prefix(map.source)
+        if (write_dump(map, jit.a.code, prefix)) {
+            to_log(LOG_WARNING, "jit_x64: dumped {prefix}.bin and .map\n")
+        } else {
+            to_log(LOG_ERROR, "jit_x64: could not write {prefix}.bin and .map\n")
+        }
+        append_perf_map(map)
+    }
+    to_log(LOG_INFO, "jit_x64: {compiled} functions native, {length(kept)} interpreted, " +
+        "{code.size} bytes, emit {emitted} usec, install {get_time_usec(started) - emitted} usec\n")
+    for (line in kept) {
+        to_log(LOG_INFO, "jit_x64: interpreted {line}\n")
+    }
+}
