@@ -18,6 +18,7 @@ require dasllama/dasllama_math              // with_dasllama_jobque
 require dasllama/dasllama_dflash            // set_gpu_resident_speculation_: the plan holds no verify rows
 require dasllama/dasllama_gpu_resident      // gpu_resident_host_layers
 require dasllama/dasllama_cuda_common       // cud_launch_timing, cud_sync
+require dasllama/dasllama_gpu_knee          // set_cud_mmq_split_tgs
 require _cuda_time                          // cuda_times_drop, cuda_times_report
 require daslib/clargs
 require daslib/fio                          // base_name
@@ -34,6 +35,8 @@ struct Args {
     ctx : int = 32768
     @clarg_doc = "kernels under this share of the timed sum, in percent, are left out of the report"
     floor : float = 0.5
+    @clarg_doc = "the Q8_0 MMQ leaf's split grid (`cud_mmq_split_tgs`) in place of the box's raced one: 0 = no site splits"
+    mmq_split : int = -1
     @clarg_doc = "print this help"
     help : bool
 }
@@ -58,7 +61,8 @@ def private prompt_of(m : Model; n : int64) : array<int64> {
 var private g_top = ""   //! the last prefill's three best logits, id and value: two runs of the probe agree where this line does
 
 def private prefill_ms(m : Model; ids : array<int64>) : double {
-    var s <- make_run_state(m.config, KVDtype.f16, KVDtype.f16)
+    let kv = gpu_device_session_dtype()   // the armed mirror's codec: the driver serves no other session
+    var s <- make_run_state(m.config, kv, kv)
     let t0 = ref_time_ticks()
     eval_(m, s, ids)
     cud_sync()
@@ -91,6 +95,9 @@ def main : int {
     }
     set_metal_mode(MetalMode.off)
     set_gpu_resident_regions(1l)
+    if (a.mmq_split >= 0) {
+        set_cud_mmq_split_tgs(int64(a.mmq_split))
+    }
     set_gpu_ctx_max(int64(a.ctx))
     set_gpu_ctx_strict(true)
     set_gpu_resident_speculation_(false)

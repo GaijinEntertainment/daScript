@@ -10,6 +10,20 @@ module _cuda_time shared public
 require math
 require dasllama/dasllama_cuda_common
 
+//! a 32-bit mix of `i`: the harness tools' synthetic planes are a function of the index alone
+def hash32(i : uint) : uint {
+    var x = i * 0x9E3779B9u + 0x7F4A7C15u
+    x ^= x >> 16u
+    x *= 0x85EBCA6Bu
+    x ^= x >> 13u
+    x *= 0xC2B2AE35u
+    x ^= x >> 16u
+    return x
+}
+
+//! `hash32(i)`'s low 16 bits as a float in [-amp, amp)
+def hashed(i : uint; amp : float) : float => (float(hash32(i) & 0xFFFFu) / 32768.0 - 1.0) * amp
+
 //! `dispatches` launches closed by a sync, in microseconds a launch on the host wall; `launch` takes its index within the round
 def cuda_time_wall(dispatches : int; launch : block<(i : int) : void>) : double {
     let t0 = ref_time_ticks()
@@ -30,6 +44,22 @@ def cuda_time_chain(dispatches : int; launch : block<(i : int) : void>) : tuple<
         }
     }
     return (wall = wall, event = double(ms) * 1000.0lf / double(dispatches))
+}
+
+//! `arms` CUDA arms raced an arm in turn a round, `warmups` rounds dropped: each arm's best round, host wall and events
+def cuda_race_arms(rounds, warmups, dispatches, arms : int; launch : block<(arm, i : int) : void>) : array<tuple<wall : double; event : double>> {
+    var best <- [for (_a in range(arms)); (wall = 1.0e30lf, event = 1.0e30lf)]
+    for (r in range(warmups + rounds)) {
+        for (b, arm in best, count()) {
+            let t = cuda_time_chain(dispatches) $(i) {
+                invoke(launch, arm, i)
+            }
+            continue if (r < warmups)
+            b.wall = min(b.wall, t.wall)
+            b.event = min(b.event, t.event)
+        }
+    }
+    return <- best
 }
 
 //! `cuda_time_wall` over `reps` dispatches, the best of five chains after a warm one

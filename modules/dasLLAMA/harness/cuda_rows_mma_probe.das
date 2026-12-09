@@ -45,16 +45,6 @@ struct Args {
     help : bool
 }
 
-def private hash32(i : uint) : uint {
-    var x = i * 0x9E3779B9u + 0x7F4A7C15u
-    x ^= x >> 16u
-    x *= 0x85EBCA6Bu
-    x ^= x >> 13u
-    x *= 0xC2B2AE35u
-    x ^= x >> 16u
-    return x
-}
-
 [export, cold_path]
 def main : int {   // nolint:STYLE037,STYLE038 — one linear measurement sweep, a leg a column count
     var parsed <- parse_args(type<Args>)
