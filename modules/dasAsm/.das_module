@@ -1,0 +1,15 @@
+options gen2
+require daslib/fio
+
+[export]
+def initialize(project_path : string) {
+    for (path in ["asm_x64", "jit_x64_map", "jit_x64_unwind", "jit_x64_frame", "jit_x64_intrin", "jit_x64", "jit_x64_link"]) {
+        register_native_path("asm", "{path}", "{project_path}/asm/{path}.das")
+    }
+    // -jit falls back to this JIT only where the LLVM one cannot run: an x86-64 host with no
+    // LLVM library. daslib/just_in_time reads the row below as that offer
+    let offer = "jit_fallback"
+    if (get_architecture_name() == "x86_64" && !stat("{get_das_root()}/lib/LLVM.dll").is_valid) {
+        register_native_path("asm", offer, "{project_path}/asm/jit_x64_link.das")
+    }
+}

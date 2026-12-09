@@ -1,0 +1,1778 @@
+options gen2
+options indenting = 4
+
+module jit_x64_frame shared public
+
+require asm/asm_x64
+require asm/jit_x64_map public
+require asm/jit_x64_unwind public
+require daslib/ast_boost
+require daslib/rtti
+require jit
+require math
+
+//! where a value lives between the node that makes it and the node
+//! that consumes it
+enum LocKind {
+    none
+    reg
+    mem
+    imm
+    flags
+    //! in memory behind a pointer: the pointer is in `reg`, or stored at
+    //! `mem` when `reg` is none
+    ind
+    //! something kept in the blob at the label `then_id`: the address of
+    //! a source place or of a string's
+    place
+            //! bytes, or with `fp` set the 16 bytes of a vector constant
+}
+
+struct Loc {
+    kind : LocKind = LocKind.none
+    reg : Reg = Reg.none
+    mem : Mem = Mem()
+    imm : int64 = 0l
+    cond : Cond = Cond.e
+    //! width of the value in memory; a general register holds it at 32
+    //! bits or more
+    bits : int = 0
+    //! a float or a double: its register is an xmm one, and as `imm` it
+    //! is the bit pattern
+    fp : bool = false
+    //! 2 for a float2, whose 8 bytes move the way a double does; 0 for a
+    //! scalar
+    lanes : int = 0
+    //! flags of a float `==` or `!=`, where parity says the operands did
+    //! not compare
+    unordered : bool = false
+    //! a label to bind once the branch on this condition is emitted:
+    //! where `||` goes when true
+    then_id : int = -1
+    slot : int = -1     //! the frame slot this value owns, freed when the value is consumed
+    offset : int = 0    //! of `ind`: how far past the pointer the value sits
+}
+
+struct IfLabels {
+    otherwise : Label = Label()
+    done : Label = Label()
+    has_else : bool = false
+    //! where both arms of a ternary leave the result: a pinned pool
+    //! register,
+    reg : Reg = Reg.none
+    slot : int = -1         //! or a frame slot when the pool had none
+}
+
+//! where a condition that feeds a branch sends each outcome; without
+//! `has_true` a true one falls through
+struct Targets {
+    on_false : Label = Label()
+    on_true : Label = Label()
+    has_true : bool = false
+}
+
+//! one `&&` or `||`: only one side may run, so it is a fork inside an
+//! expression
+struct Logic {
+    is_or : bool = false
+    value : bool = false        //! not under a branch: the answer becomes 0 or 1 in a register
+    //! an `||` nobody gave a true target makes its own, bound by the
+    //! consumer's branch
+    made_true : bool = false
+    targets : Targets = Targets()
+    right : Label = Label()     //! where the right side of an `||` starts
+    on_true : Label = Label()
+}
+
+struct Loop {
+    top : Label = Label()
+    test : Label = Label()
+    next : Label = Label()      //! where `continue` goes
+    done : Label = Label()      //! where `break` goes
+    //! a `for` runs over `count` sources, kept from `first` in the
+    //! frame's `loop_sources`
+    first : int
+    count : int
+    //! some source is an iterator or a string: every source is then
+    //! stepped and tested
+    ordered : bool
+                                //! in its turn, since stepping one has effects the next must not
+                                //! run ahead of
+}
+
+enum SourceKind {
+    //! a range, or the elements of an array: a counter in the loop
+    //! variable against a limit
+    counter
+    sequence    //! an iterator: the runtime's first and next write the loop variable
+    text        //! the characters of a string, up to its zero
+}
+
+//! what the runtime's table code is asked to do with a key
+enum TableCall {
+    fetch   //! the slot of the key, made when the table does not hold it
+    find    //! the slot of the key, or -1
+    erase   //! drop the key; the answer is whether it was there
+}
+
+//! one source of a `for`: its loop variable counts from the source's
+//! start to its end
+struct LoopSource {
+    kind : SourceKind = SourceKind.counter
+    //! the slot holding an iterator's address, or the address of a
+    //! string's next character
+    held : int = -1
+    counter : Mem = Mem()
+    //! what the counter starts at, kept aside until every source of the
+    //! loop was evaluated
+    start : Loc = Loc()
+    limit : Loc = Loc()
+    step : int = 1
+    //! 64 for a 64-bit range, and when the counter is the address of an
+    //! array element
+    bits : int = 32
+    //! an unsigned range or an address: the test at the bottom compares
+    //! as unsigned
+    is_unsigned : bool = false
+    unlock : int = -1           //! the slot holding the address of a dynamic array this loop locked
+    at : Label = Label()        //! the loop's source place, for the lock and unlock calls
+}
+
+//! what a function sets aside while one of its block bodies compiles
+//! an inner block with a finally section, while it is open. Every way
+//! out of the block runs the section: the way out stores which it is
+//! in `selector` and jumps to `entry`, and the code after the section
+//! goes on from there
+struct FinalBlock {
+    entry : Label = Label()
+    //! a slot: 0 the block ran to its end, 1 a return, 2 a break, 3 a
+    //! continue
+    selector : int = -1
+    loop_depth : int        //! how many loops were open when the block was: those are around it
+    //! which ways out some code took, so only those are told apart after
+    //! the section
+    returns : bool
+    breaks : bool
+    continues : bool
+}
+
+//! the labels a block declares, while the block is open: `count` of
+//! them from `first` in the visitor's two lists, with how many loops
+//! and inner finally sections were open around the block
+struct LabelScope {
+    body : uint64
+    first : int
+    count : int
+    loop_depth : int
+    final_depth : int
+}
+
+struct Activation {
+    block_result : int = -1
+    spliced : array<Label>
+    spliced_finals : array<int>
+    label_scopes : array<LabelScope>
+    owner : uint64[32]
+    slots : array<bool>
+    loop_stack : array<uint64>
+    final_stack : array<FinalBlock>
+    result_parked : Mem = Mem()
+    max_args : int
+    frame_at : int
+    epilogue : Label = Label()
+    statement : uint64
+    handled : uint64
+    this_block : uint64
+    checks_from : int
+}
+
+//! a block literal: the label of its body's code, the label after it,
+//! and its block in the frame
+struct BlockInfo {
+    //! where the function's frame keeps the address of this block's
+    //! arguments while it runs
+    args_home : Mem = Mem()
+    before : int = -1           //! the body's slot holding what was there before
+    //! names the data a block annotation left for the block, 0 when there
+    //! is none
+    data_id : uint64
+    body : Label = Label()
+    over : Label = Label()
+    home : Mem = Mem()
+}
+
+//! a source place kept in the blob, for a runtime call that reports
+//! where it was made
+struct Place {
+    target : Label = Label()
+    at : int        //! offset of the LineInfo bytes in `places`
+}
+
+//! a runtime check that failed jumps to `target`, where the function
+//! raises `text` at the source place `at`
+struct Check {
+    target : Label = Label()
+    text : string
+    at : int        //! offset of the place's LineInfo bytes in `places`
+}
+
+//! a das function that compiled code calls: its name, and the hash
+//! the context knows it by
+struct Callee {
+    name : string
+    mnh : uint64
+    by_value : bool     //! its result is built at an address the caller passes
+    wide : bool         //! its result is a wide vector, written through that address
+}
+
+//! a string constant with a zero byte inside it: its bytes are kept
+//! as they are, each such constant its own
+struct TextBytes {
+    target : Label = Label()
+    bytes : array<uint8>
+}
+
+//! a 16-byte constant kept in the blob, for a vector too wide to be
+//! an immediate
+struct WideConst {
+    target : Label = Label()
+    lanes : uint[4]
+}
+
+//! where a global variable lives: its offset in the context's block
+//! of globals, or in the block of shared ones addresses the code
+//! reads as one table: `count` of them from `first` in the program's
+//! `pointers`
+struct PointerTable {
+    target : Label = Label()
+    first : int
+    count : int
+}
+
+struct GlobalSlot {
+    offset : int = -1
+    is_shared : bool = false
+}
+
+//! every function of one program in one blob, a label per function
+struct JitProgram {
+    a : Asm
+    entries : table<uint64; Label>
+    texts : table<string; Label>
+    called : table<uint64; Callee>      //! every das function some compiled function calls
+    wide : array<WideConst>
+    text_bytes : array<TextBytes>
+    tables : array<PointerTable>
+    pointers : array<uint64>
+    //! the labels bound when the program is installed: entries, texts,
+    //! constants
+    late : table<int>
+    //! the context the program is compiled for; jit_globals sets it
+    ctx : Context?
+    //! the program being compiled, when the JIT runs as its simulate step
+    program : Program?
+    //! how deep calls of functions without a frame may nest, 0 when
+    //! nothing counts them
+    fast_cap : uint
+    framed_cap : uint                   //! the same for calls of functions with a frame
+    compiled : array<Function?>
+    //! a float3 in memory loads as 16 unaligned bytes instead of 8 + 4:
+    //! it reads 4 bytes past the value.
+    vec3_ldu : bool = false
+                                        //! The default of every function; hint(vec3_ldu) on a
+                                        //! function sets its own
+    //! every global of the context by the hash of its mangled name;
+    //! jit_globals fills it
+    globals : table<uint64; GlobalSlot>
+    global_of : table<uint64; GlobalSlot>   //! the globals already looked up, by variable
+    //! the C convention the code is compiled for: Windows', else System V
+    win64 : bool = host_is_win64()
+    //! under Windows, every frame laid down and every stretch of code by
+    //! its frame
+    unwind_frames : array<UnwindFrame>
+    unwind_ranges : array<UnwindRange>
+    dump : bool = false                 //! keep a row in `map` for everything laid down in the blob
+    map : array<MapRow>
+    //! with `dump`, the name of every runtime address the code loads
+    externs : table<uint64; string>
+}
+
+//! the runtime address `address` as the code loads it; the map
+//! remembers it as `name`
+def runtime(var prog : JitProgram; address : void?; name : string) : uint64 {
+    if (prog.dump) {
+        prog.externs |> insert(intptr(address), name)
+    }
+    return intptr(address)
+}
+
+//! the register the integer argument `i` of a C call travels in, or
+//! none when it goes on the stack
+def c_reg(prog : JitProgram; i : int; bits : int = 64) : Reg {
+    if (prog.win64) {
+        return i < length(WIN64_ARGS) ? gp(bits, WIN64_ARGS[i]) : Reg.none
+    }
+    return i < length(SYSV_ARGS) ? gp(bits, SYSV_ARGS[i]) : Reg.none
+}
+
+//! where the argument `i` of a C call goes when it travels on the
+//! stack
+def c_stack(prog : JitProgram; i : int) : Mem =>
+    (prog.win64 ? mem(Reg.rsp, WIN64_SHADOW + 8 * (i - length(WIN64_ARGS)))
+        : mem(Reg.rsp, 8 * (i - length(SYSV_ARGS))))
+
+//! where the arguments of a das call start, from rsp: above what a C
+//! callee may write and the stack arguments
+def out_base(prog : JitProgram) : int => prog.win64 ? WIN64_SHADOW + 8 * WIN64_STACK_ARGS : 0
+
+//! bytes of saved registers between rbp and the locals: rbx, r12,
+//! r13, r14, and under Windows rsi and rdi, which a callee keeps
+//! there
+def saved_bytes(prog : JitProgram) : int => prog.win64 ? 48 : 32
+
+//! a label that is bound when the program is installed, not by the
+//! function that first names it
+def late_label(var prog : JitProgram) : Label {
+    let l = new_label(prog.a)
+    prog.late |> insert(l.id)
+    return l
+}
+
+//! a row of the map for what the next byte of the blob starts
+def note(var prog : JitProgram; kind : MapKind; name : string; at : string = "") {
+    return if (!prog.dump)
+    prog.map |> push(MapRow(offset = length(prog.a.code), kind = kind, name = name, at = at))
+}
+
+//! a copy or a zeroing of this many bytes or more is a loop instead
+//! of one instruction pair a 16 bytes
+let LOOP_BYTES = 256
+
+//! general registers a value may live in: caller-saved, so a call
+//! spills them and the prologue saves none
+let POOL = fixed_array(8, 9, 10, 6, 7)
+
+//! xmm registers a float may live in; xmm0 and xmm1 are scratch, and
+//! every one of them is caller-saved
+let XPOOL = range(2, 16)
+
+//! where a pointer is loaded for the one instruction that reaches
+//! through it; never holds a value
+let ADDR = Reg.r11
+
+//! the header of a dynamic array: the data pointer, then the 64-bit
+//! size
+let ARRAY_DATA = 0
+let ARRAY_SIZE = 8
+
+let ARGS = Reg.rbx
+let CTX = Reg.r12
+//! the base of the slots: under the locals in a function, the top of
+//! its own frame in a block body
+let SLOTS = Reg.r13
+//! the arguments of the block whose body is running
+let BLOCK_ARGS = Reg.r14
+//! the registers the first integer arguments of a C call travel in,
+//! under System V and under Windows
+let SYSV_ARGS = fixed_array(7, 6, 2, 1, 8, 9)
+let WIN64_ARGS = fixed_array(1, 2, 8, 9)
+//! under Windows a caller leaves 32 bytes at the bottom of its frame
+//! for the callee, and the arguments past the fourth follow them. The
+//! frame keeps room for eight of those
+let WIN64_SHADOW = 32
+let WIN64_STACK_ARGS = 8
+
+//! the runtime's block with the node storage it places after it, then
+//! the two words this JIT adds: the frame pointer and the arguments
+//! pointer of the function that made the block
+let JITBLOCK_BYTES = 208
+let BLOCK_FUNCTION_ARGUMENTS = 32
+
+//! `owner` marks below this are not values: a register just
+//! allocated, or one pinned as a ternary's result
+let TAKEN = 1ul
+let PINNED = 2ul
+let FIRST_VALUE = 16ul
+
+def key(e : Expression const?) : uint64 => intptr(e)
+
+//! the base type a value has in a register or a slot. A type the
+//! runtime binds by value crosses every call as the number or the
+//! vector it wraps, and is that number or that vector here too
+def value_base(t : TypeDeclPtr) : Type {
+    return t.baseType if (t.baseType != Type.tHandle || t.isRefType)
+    let wraps = get_underlying_value_type(t)
+    return wraps != null ? wraps.baseType : t.baseType
+}
+
+//! the bits of a half float or of a vector of small lanes - 16-bit
+//! floats, 16-bit and 8-bit integers - that this JIT moves as one
+//! value: 2, 4 and 8 bytes as an integer of that size, 16 bytes as a
+//! vector register. 0 for any other type, and for the vectors of
+//! three small lanes, which are 3 and 6 bytes
+def small_bits(b : Type) : int {
+    return 16 if (b == Type.tFloat16 || b == Type.tByte2 || b == Type.tUByte2)
+    return 32 if (b == Type.tHalf2 || b == Type.tShort2 || b == Type.tUShort2 || b == Type.tByte4
+                  || b == Type.tUByte4)
+    return 64 if (b == Type.tHalf4 || b == Type.tShort4 || b == Type.tUShort4 || b == Type.tByte8
+                  || b == Type.tUByte8)
+    return 128 if (b == Type.tHalf8 || b == Type.tShort8 || b == Type.tUShort8 || b == Type.tByte16
+                   || b == Type.tUByte16)
+    return 0
+}
+
+//! a half float or a vector of small lanes. Its bits only move here:
+//! every operation on one is the runtime's, and it crosses the
+//! runtime's functions in a vector register whatever its size
+def is_small(t : TypeDeclPtr) : bool =>
+    !t.isArray && (small_bits(value_base(t)) != 0 || is_small3(t))
+
+//! a vector of three small lanes: 3 bytes of 8-bit lanes, 6 bytes of
+//! 16-bit ones. No register form fits it, so it lives in memory as a
+//! struct does and is copied by its bytes; across a call it is a
+//! value, the 16 bytes of a slot or of a vector register with its
+//! bytes at the bottom
+def is_small3(t : TypeDeclPtr) : bool {
+    return false if (t.isArray)
+    let b = value_base(t)
+    return (b == Type.tByte3 || b == Type.tUByte3 || b == Type.tHalf3 || b == Type.tShort3
+        || b == Type.tUShort3)
+}
+
+def scalar_bits(t : TypeDeclPtr) : int {
+    return 0 if (t.isArray)
+    let b = value_base(t)
+    let small = small_bits(b)
+    return small if (small != 0)
+    return 32 if (b == Type.tInt || b == Type.tUInt || b == Type.tFloat || b == Type.tBitfield
+                  || b == Type.tEnumeration)
+    return 96 if (b == Type.tFloat3 || b == Type.tInt3 || b == Type.tUInt3)
+    return 128 if (b == Type.tFloat4 || b == Type.tInt4 || b == Type.tUInt4 || b == Type.tRange64
+                   || b == Type.tURange64)
+    return 64 if (b == Type.tInt2 || b == Type.tUInt2 || b == Type.tRange || b == Type.tURange
+                  || b == Type.tInt64 || b == Type.tUInt64 || b == Type.tDouble || b == Type.tFloat2
+        || b == Type.tPointer || b == Type.tString || b == Type.tBitfield64
+        || b == Type.tEnumeration64 || b == Type.tLambda || b == Type.tFunction)
+    return 8 if (b == Type.tBool || b == Type.tInt8 || b == Type.tUInt8 || b == Type.tBitfield8
+                 || b == Type.tEnumeration8)
+    return 16 if (b == Type.tInt16 || b == Type.tUInt16 || b == Type.tBitfield16
+                  || b == Type.tEnumeration16)
+    return 0
+}
+
+//! the integer type whose values `t` holds: an enumeration's is the
+//! type it was declared over
+def integer_base(t : TypeDeclPtr) : Type =>
+    t.isEnum && t.enumType != null ? t.enumType.baseType : value_base(t)
+
+def is_fp(t : TypeDeclPtr) : bool =>
+    value_base(t) == Type.tFloat || value_base(t) == Type.tDouble || lanes_of(t) != 0
+
+//! how many 32-bit lanes a vector has; 0 for anything else. A vector
+//! of floats and a vector of integers both live in an xmm register
+//! and move the same way: only the operators tell them apart
+def lanes_of(t : TypeDeclPtr) : int {
+    let b = value_base(t)
+    return 2 if (b == Type.tFloat2 || b == Type.tInt2 || b == Type.tUInt2 || b == Type.tRange
+                 || b == Type.tURange)
+    return 3 if (b == Type.tFloat3 || b == Type.tInt3 || b == Type.tUInt3)
+    return 4 if (b == Type.tFloat4 || b == Type.tInt4 || b == Type.tUInt4 || b == Type.tRange64
+                 || b == Type.tURange64 || small_bits(b) == 128)
+    return 0
+}
+
+//! a range of 64-bit ends: 16 bytes that move as four lanes do, and
+//! read as two 64-bit integers
+def is_range64(t : TypeDeclPtr) : bool =>
+    t.baseType == Type.tRange64 || t.baseType == Type.tURange64
+
+def is_int_vector(t : TypeDeclPtr) : bool {
+    let b = value_base(t)
+    return (b == Type.tInt2 || b == Type.tInt3 || b == Type.tInt4 || b == Type.tUInt2
+            || b == Type.tUInt3 || b == Type.tUInt4
+        || b == Type.tRange || b == Type.tURange)
+}
+
+//! true for a vector whose lanes are signed integers
+def signed_lanes(t : TypeDeclPtr) : bool {
+    let b = value_base(t)
+    return b == Type.tInt2 || b == Type.tInt3 || b == Type.tInt4 || b == Type.tRange
+}
+
+//! the width a value has once it leaves its variable: a float3 or a
+//! float4 is a whole xmm register, 16 bytes in a slot
+def value_width(bits : int; lanes : int) : int => lanes >= 3 ? 128 : bits
+
+//! the packed form of a scalar float row: the same opcode with no
+//! prefix
+def packed(op : Sse) : Sse => unsafe(reinterpret<Sse>(uint(op) & 0xffff00ffu))
+
+//! a struct or a fixed array of plain data: it lives only in memory
+//! and is copied byte by byte
+def is_block_of_bytes(t : TypeDeclPtr) : bool =>
+    (t.baseType == Type.tStructure || t.isArray) && t.isPod
+
+//! how many elements the first dimension of a fixed array has
+def array_count(t : TypeDeclPtr) : int => t.stride != 0 ? t.sizeOf / t.stride : t.countOf
+
+//! a type whose value is only ever reached by address: every type the
+//! language passes by reference
+def is_addressed(t : TypeDeclPtr) : bool => t.isRefType || t.isWideVectorType || is_small3(t)
+
+//! a vector of 8 or 16 lanes held by value: it lives in memory, 32 or
+//! 64 bytes of it, and is worked on 16 bytes at a time
+def wide_floats(t : TypeDeclPtr) : bool =>
+    t.baseType == Type.tVFloat8 || t.baseType == Type.tVFloat16
+
+def wide_signed(t : TypeDeclPtr) : bool => t.baseType == Type.tVInt8 || t.baseType == Type.tVInt16
+
+//! notes in `slots` the slot of every argument that is not at its own
+//! index: those after a wide vector passed by value, which takes two
+//! or four slots
+def lay_arguments(var slots : table<uint64; int>; arguments) {
+    var slot = 0
+    for (arg, index in arguments, count()) {
+        if (slot != index) {
+            slots |> insert(intptr(arg), slot)
+        }
+        slot += arg._type.argumentSlots
+    }
+}
+
+//! a value is passed by its address when it is a reference or lives
+//! only in memory
+def by_address(t : TypeDeclPtr) : bool => t.flags.ref || (scalar_bits(t) == 0 && is_addressed(t))
+
+//! true for a value that is somewhere in memory: at an address in a
+//! register or a slot, or at a fixed place
+def is_place(l : Loc) : bool => l.kind == LocKind.ind || l.kind == LocKind.mem
+
+//! `l` read as a value of type `t`: its width, whether it is a float,
+//! and how many lanes it has
+def typed(l : Loc; t : TypeDeclPtr) : Loc {
+    var res = l
+    res.bits = scalar_bits(t)
+    res.fp = is_fp(t)
+    res.lanes = lanes_of(t)
+    return res
+}
+
+//! the index of a register in `owner`: general registers first, xmm
+//! after them
+def owner_of(r : Reg) : int => is_xmm(r) ? 16 + (int(r) & 15) : int(r) & 15
+
+//! the double form of a scalar float row: the same opcode behind the
+//! other prefix
+def sized_sse(op : Sse; bits : int) : Sse {
+    return op if (bits != 64)
+    return Sse.ucomisd if (op == Sse.ucomiss)
+    return unsafe(reinterpret<Sse>((uint(op) & 0xffff00ffu) | 0xf200u))
+}
+
+def value_bits(t : TypeDeclPtr) : int => t.flags.ref ? 0 : scalar_bits(t)
+
+def is_signed(t : TypeDeclPtr) : bool {
+    let b = integer_base(t)
+    return b == Type.tInt || b == Type.tInt64 || b == Type.tInt8 || b == Type.tInt16
+}
+
+def wide(bits : int) : int => max(bits, 32)
+
+//! the label kept in `tab` for `k`, made on the first ask and bound
+//! when the program is installed
+def private late_of(var prog : JitProgram; var tab : table<auto(KT); Label>; k : KT) : Label {
+    var res = Label()
+    var found = false
+    tab |> get(k) $(l) {
+        res = l
+        found = true
+    }
+    if (!found) {
+        res = late_label(prog)
+        tab |> insert(k, res)
+    }
+    return res
+}
+
+def entry_of(var prog : JitProgram; fun : uint64) : Label => late_of(prog, prog.entries, fun)
+
+def text_of(var prog : JitProgram; text : string) : Label => late_of(prog, prog.texts, text)
+
+//! one function being compiled: where its values live, which
+//! registers and slots are taken, its labels
+class JitFrame : AstConstVisitor {
+    @do_not_delete prog : JitProgram?
+    failed : string
+    entered : Expression const?     //! the node the visit went into last
+    //! how many errors the program being compiled had when this function
+    //! began
+    errors_seen : int
+    blamed : Expression const?      //! the node whose handler panicked
+    locs : table<uint64; Loc>
+    owner : uint64[32]
+    slots : array<bool>
+    branch_conds : table<uint64; Targets>
+    logics : table<uint64; Logic>
+    range_calls : table<uint64>
+    ifs : table<uint64; IfLabels>
+    loops : table<uint64; Loop>
+    loop_sources : array<LoopSource>
+    loop_stack : array<uint64>
+    making : table<uint64; Loc>     //! where each struct literal being built puts its fields
+    //! by the left side of a copy: the right side, already evaluated, to
+    //! read before it
+    read_before : table<uint64; Expression const?>
+    //! the calls whose string dies in the call that consumes it, and
+    //! whether the buffer stays busy
+    temp_sites : table<uint64; bool>
+    asserts : table<uint64; Label>      //! where each assert goes when its condition is false
+    checks : array<Check>
+    //! the first check of the frame being compiled: the ones before it
+    //! are an outer frame's
+    checks_from : int
+    placed : array<Place>
+    places : array<uint8>
+    statement : uint64      //! the block statement being visited: its value is not wanted
+    //! the last statement a handler lowered; any other statement fails
+    //! the function
+    handled : uint64
+    //! the function carries hint(unsafe_range_check): an index is not
+    //! compared with the array's size
+    unchecked_index : bool
+    vec3_ldu : bool         //! the program's setting, or the function's own hint(vec3_ldu)
+    //! the function carries [unsafe_deref]: a pointer is not compared
+    //! with null before it is used
+    unchecked_deref : bool
+    locals : int
+    extra : int             //! bytes of the frame handed out by frame_bytes
+    slots_at : int
+    this_block : uint64     //! the body of the block being compiled, 0 in the function itself
+    //! where a function that returns by value keeps the address its
+    //! caller gave it
+    result_home : Mem = Mem()
+    by_value : bool         //! this function's result is built at that address
+    outer : array<Activation>
+    blocks : table<uint64; BlockInfo>
+    //! each block argument, and the body of the block it belongs to
+    block_vars : table<uint64; uint64>
+    //! the first slot of each argument that is not at its own index: a
+    //! wide
+    arg_slots : table<uint64; int>
+                                        //! vector passed by value takes two or four slots, and
+                                        //! moves those after it
+    //! by block body, where the function's frame keeps the address of
+    //! that block's arguments
+    block_args : table<uint64; Mem>
+    top_block : uint64                  //! the function's own body
+    //! by block, the slot its result waits in while its finally section
+    //! runs
+    finals : table<uint64; int>
+    //! the inner blocks with a finally section that are open, innermost
+    //! last
+    final_stack : array<FinalBlock>
+    label_scopes : array<LabelScope>    //! the open blocks that declare labels, innermost last
+    //! in a block body whose result lives in memory: the slot holding the
+    //! address its caller passed for it
+    block_result : int = -1
+    //! the ends of the open blocks a macro spliced in as they were
+    //! written: a return in one leaves that block
+    spliced : array<Label>
+    spliced_finals : array<int>         //! how many inner finally sections were open around each
+    label_ids : array<int>              //! the numbers of those labels, a block's side by side
+    label_targets : array<Label>        //! and where each is in the code
+    //! where a returned value waits while inner finally sections run; no
+    //! base until one needs it
+    result_parked : Mem = Mem()
+    //! by dynamic array literal, the slot holding the address of its
+    //! elements
+    heap_arrays : table<uint64; int>
+    unwind_stack : array<int>
+    probes : array<int>
+    //! the two arms of every try being compiled, by their blocks: each is
+    //! a block body
+    arms : table<uint64; BlockInfo>
+    max_args : int
+    frame_at : int
+    epilogue : Label = Label()
+
+    def fail(why : string; at : LineInfo) {
+        if (empty(failed)) {
+            failed = "{why} at {describe(at)}"
+        }
+    }
+
+    def set_loc(e : Expression const?; l : Loc) {
+        if (l.reg != Reg.none) {
+            owner[owner_of(l.reg)] = key(e)
+        }
+        locs |> insert(key(e), l)
+    }
+
+    //! removes and returns where `e` is, an `ind` left as it is: for a
+    //! consumer that writes it or needs its address
+    def take_ref(e : Expression const?) : Loc {
+        var res = Loc()
+        locs |> get(key(e)) $(l) {
+            res = l
+        }
+        if (res.kind == LocKind.none) {
+            fail("no value for {e.__rtti}", e.at)
+            //! the handler that asked goes on to its end: a zero, or some memory,
+            //! of the node's own shape keeps what it emits well-formed until the
+            //! function is dropped
+            let bits = scalar_bits(e._type)
+            res = Loc(kind = bits != 0 ? LocKind.imm : LocKind.mem, mem = mem(Reg.rsp), bits = bits,
+                      fp = is_fp(e._type), lanes = lanes_of(e._type))
+        }
+        locs |> erase(key(e))
+        return res
+    }
+
+    //! removes and returns the value of `e`; the caller releases it once
+    //! the value is used. A scalar or a vector behind a pointer is loaded
+    //! here, so no consumer of a value sees an `ind`
+    def take(e : Expression const?) : Loc {
+        let res = take_ref(e)
+        return res.kind == LocKind.ind && res.bits != 0 ? valued(res) : res
+    }
+
+    //! the memory an `ind` names, the pointer loaded into ADDR when no
+    //! register holds it
+    def direct(l : Loc) : Loc {
+        return l if (l.kind != LocKind.ind)
+        var res = l
+        res.kind = LocKind.mem
+        res.offset = 0
+        if (l.reg != Reg.none) {
+            res.mem = mem(l.reg, l.offset)
+        } else {
+            prog.a |> mov(ADDR, l.mem)
+            res.mem = mem(ADDR, l.offset)
+        }
+        return res
+    }
+
+    //! the place `by` bytes into the place `l`
+    def shifted(l : Loc; by : int) : Loc {
+        var res = l
+        if (l.kind == LocKind.ind) {
+            res.offset += by
+        } else {
+            res.mem.disp += by
+        }
+        return res
+    }
+
+    //! true when `a` and `b` are one place in memory
+    def same_place(a, b : Loc) : bool =>
+        (a.kind == b.kind && a.reg == b.reg && a.offset == b.offset && a.mem.base == b.mem.base
+            && a.mem.index == b.mem.index && a.mem.disp == b.mem.disp)
+
+    def valued(l : Loc) : Loc {
+        let m = direct(l)
+        let r = alloc(m.bits, m.fp)
+        load(r, m)
+        release(m)
+        return into_slot(r, m.bits, m.lanes) if (index_of(r) == 0)
+        return Loc(kind = LocKind.reg, reg = r, bits = value_width(m.bits, m.lanes), fp = m.fp,
+                   lanes = m.lanes)
+    }
+
+    //! the bytes of a vector of three small lanes at `from`, as the 16
+    //! bytes of a slot with the rest zero
+    def small3_vector(from : Loc; size : int) : Loc {
+        let s = alloc_slot()
+        prog.a |> sse(Sse.xorps, Reg.xmm0, Reg.xmm0)
+        prog.a |> sse_store(Sse.movups, slot_mem(s), Reg.xmm0)
+        copy_bytes(Loc(kind = LocKind.mem, mem = slot_mem(s)), from, size)
+        release(from)
+        return Loc(kind = LocKind.mem, mem = slot_mem(s), bits = 128, fp = true, lanes = 4,
+                   slot = s)
+    }
+
+    //! the vector of three small lanes that came back in xmm0 becomes the
+    //! value of `expr`: a place, in bytes of the frame kept for it
+    def small3_place(expr : Expression const?) {
+        let home = frame_bytes(16)
+        prog.a |> sse_store(Sse.movups, home, Reg.xmm0)
+        set_loc(expr, Loc(kind = LocKind.mem, mem = home))
+    }
+
+    //! where a wide vector an expression produces is written: the memory
+    //! its consumer named, or bytes of the function's frame kept for it
+    def wide_home(expr : Expression const?) : Loc {
+        var home = making?[key(expr)] ?? Loc()
+        making |> erase(key(expr))
+        if (home.kind == LocKind.none) {
+            home = Loc(kind = LocKind.mem, mem = frame_bytes(expr._type.sizeOf))
+        }
+        return home
+    }
+
+    //! the address of `l` into the 64-bit register `r`
+    def address(r : Reg; l : Loc) {
+        if (l.kind != LocKind.ind) {
+            prog.a |> lea(r, l.mem)
+            return
+        }
+        if (l.reg == Reg.none) {
+            prog.a |> mov(r, l.mem)
+        } elif (l.reg != r) {
+            prog.a |> mov(r, l.reg)
+        }
+        if (l.offset != 0) {
+            prog.a |> lea(r, mem(r, l.offset))
+        }
+    }
+
+    //! writes `total` bytes at `dst` through ADDR, 16 at a time and then
+    //! the tail: copied from `src` through rax, or zeros when `src` is
+    //! nowhere. From LOOP_BYTES up the 16-byte steps are a loop counted
+    //! in ecx, which leaves the addresses at the tail
+    def fill_bytes(dst, src : Loc; total : int) {
+        let copy = src.kind != LocKind.none
+        if (copy) {
+            address(Reg.rax, src)
+        }
+        address(ADDR, dst)
+        if (!copy) {
+            prog.a |> sse(Sse.xorps, Reg.xmm0, Reg.xmm0)
+        }
+        var size = total
+        if (total >= LOOP_BYTES) {
+            let top = new_label(prog.a)
+            prog.a |> mov(Reg.ecx, total / 16)
+            prog.a |> bind(top)
+            if (copy) {
+                prog.a |> sse(Sse.movups, Reg.xmm0, mem(Reg.rax))
+                prog.a |> alu(Alu.add, Reg.rax, 16)
+            }
+            prog.a |> sse_store(Sse.movups, mem(ADDR), Reg.xmm0)
+            prog.a |> alu(Alu.add, ADDR, 16)
+            prog.a |> alu(Alu.sub, Reg.ecx, 1)
+            prog.a |> jcc(Cond.ne, top)
+            size = total % 16
+        }
+        var at = 0
+        while (size - at >= 16) {
+            if (copy) {
+                prog.a |> sse(Sse.movups, Reg.xmm0, mem(Reg.rax, at))
+            }
+            prog.a |> sse_store(Sse.movups, mem(ADDR, at), Reg.xmm0)
+            at += 16
+        }
+        for (bits in fixed_array(64, 32, 16, 8)) {
+            continue if (size - at < bits / 8)
+            if (copy) {
+                prog.a |> mov(gp(bits, 1), mem(Reg.rax, at))
+                prog.a |> mov(mem(ADDR, at), gp(bits, 1))
+            } else {
+                prog.a |> mov(sized(mem(ADDR, at), bits), 0)
+            }
+            at += bits / 8
+        }
+    }
+
+    def copy_bytes(dst, src : Loc; total : int) {
+        fill_bytes(dst, src, total)
+    }
+
+    def zero_bytes(dst : Loc; total : int) {
+        fill_bytes(dst, Loc(), total)
+    }
+
+    def release(l : Loc) {
+        if (l.reg != Reg.none) {
+            owner[owner_of(l.reg)] = 0ul
+        }
+        if (l.slot >= 0) {
+            slots[l.slot] = false
+        }
+    }
+
+    def done(e : Expression const?) {
+        handled = key(e)
+    }
+
+    def alloc_gp(bits : int) : Reg {
+        for (i in POOL) {
+            if (owner[i] == 0ul) {
+                owner[i] = TAKEN
+                return gp(wide(bits), i)
+            }
+        }
+        return Reg.none
+    }
+
+    def alloc_xmm() : Reg {
+        for (i in XPOOL) {
+            //! xmm6 and up are the caller's to keep under Windows, so a float
+            //! lives only below them there
+            break if (prog.win64 && i >= 6)
+            if (owner[16 + i] == 0ul) {
+                owner[16 + i] = TAKEN
+                return xmm(i)
+            }
+        }
+        return Reg.none
+    }
+
+    //! a free register of the class. When the pool is empty the values
+    //! waiting in it move to slots and the pool is asked again - Windows
+    //! leaves a float only four registers; the class's first scratch
+    //! register is the answer only when the code being emitted holds the
+    //! whole pool itself
+    def alloc(bits : int; fp : bool) : Reg {
+        var r = fp ? alloc_xmm() : alloc_gp(bits)
+        return r if (r != Reg.none)
+        spill_pool()
+        r = fp ? alloc_xmm() : alloc_gp(bits)
+        return r if (r != Reg.none)
+        return scratch(bits, fp, 0)
+    }
+
+    def scratch(bits : int; fp : bool; index : int) : Reg => fp ? xmm(index) : gp(wide(bits), index)
+
+    //! an instruction that writes only lane 0 waits for whatever wrote
+    //! the rest of its destination; zeroing the register first cuts that
+    //! wait, which otherwise chains one loop iteration to the next
+    def fresh(d : Reg) {
+        if (is_xmm(d)) {
+            prog.a |> sse(Sse.xorps, d, d)
+        }
+    }
+
+    def alloc_slot() : int {
+        for (i in range(length(slots))) {
+            if (!slots[i]) {
+                slots[i] = true
+                return i
+            }
+        }
+        slots |> push(true)
+        return length(slots) - 1
+    }
+
+    def slot_mem(i : int) : Mem => mem(SLOTS, -16 * (i + 1))
+
+    //! bytes of the function's frame for the length of the function,
+    //! under its locals
+    def frame_bytes(size : int) : Mem {
+        extra += (size + 15) & ~15
+        return mem(Reg.rbp, -saved_bytes(*prog) - locals - extra)
+    }
+
+    def local_mem(stack_top : uint) : Mem =>
+        mem(Reg.rbp, -saved_bytes(*prog) - locals + int(stack_top))
+
+    //! the arguments of a C call, each by where the host's convention
+    //! wants it: a register, or the stack by way of rax. So the value of
+    //! a later argument must not wait in rax
+    def ca(i : int) : Reg => c_reg(*prog, i)
+
+    def arg_reg(i : int; r : Reg) {
+        let d = ca(i)
+        if (d == Reg.none) {
+            prog.a |> mov(c_stack(*prog, i), r)
+        } elif (d != r) {
+            prog.a |> mov(d, r)
+        }
+    }
+
+    //! the register argument `i` is made in: its own, or rax when it
+    //! travels on the stack
+    def arg_target(i : int) : Reg {
+        let d = ca(i)
+        return d == Reg.none ? Reg.rax : d
+    }
+
+    //! rax to the stack when that is where argument `i` travels
+    def arg_settle(i : int) {
+        if (ca(i) == Reg.none) {
+            prog.a |> mov(c_stack(*prog, i), Reg.rax)
+        }
+    }
+
+    def arg_mem(i : int; m : Mem) {
+        prog.a |> mov(arg_target(i), m)
+        arg_settle(i)
+    }
+
+    def arg_int(i : int; value : int) {
+        let d = c_reg(*prog, i, 32)
+        if (d == Reg.none) {
+            prog.a |> mov(qword_ptr(c_stack(*prog, i)), value)
+        } else {
+            prog.a |> mov(d, value)
+        }
+    }
+
+    def arg_zero(i : int) {
+        let d = c_reg(*prog, i, 32)
+        if (d == Reg.none) {
+            prog.a |> mov(qword_ptr(c_stack(*prog, i)), 0)
+        } else {
+            prog.a |> alu(Alu.xor, d, d)
+        }
+    }
+
+    //! the address of `target`, or of `m`, as argument `i`
+    def arg_label(i : int; target : Label) {
+        prog.a |> lea(arg_target(i), target)
+        arg_settle(i)
+    }
+
+    def arg_lea(i : int; m : Mem) {
+        prog.a |> lea(arg_target(i), m)
+        arg_settle(i)
+    }
+
+    //! where argument `index` of a das call, an invoke or a string
+    //! builder waits: 16 bytes each
+    def out_arg(index : int) : Mem => mem(Reg.rsp, out_base(*prog) + 16 * index)
+
+    //! the address of those arguments as argument `i` of a C call
+    def arg_out(i : int) {
+        if (out_base(*prog) == 0) {
+            arg_reg(i, Reg.rsp)
+        } else {
+            arg_lea(i, mem(Reg.rsp, out_base(*prog)))
+        }
+    }
+
+    //! register to memory at the value's width
+    def put(m : Mem; r : Reg; bits : int) {
+        if (!is_xmm(r)) {
+            prog.a |> mov(m, gp(bits, index_of(r)))
+        } elif (bits == 128) {
+            prog.a |> sse_store(Sse.movups, m, r)
+        } elif (bits == 96) {
+            let third = index_of(r) == 1 ? Reg.xmm0 : Reg.xmm1
+            var z = m
+            z.disp += 8
+            prog.a |> sse_store(Sse.movsd, m, r)
+            prog.a |> sse(Sse.movaps, third, r)
+            prog.a |> shufps(third, third, 170)
+            prog.a |> sse_store(Sse.movss, z, third)
+        } else {
+            prog.a |> sse_store(sized_sse(Sse.movss, bits), m, r)
+        }
+    }
+
+    //! a general register takes the value, or the bit pattern of a float
+    //! that is not in a register
+    def load_gp(r : Reg; l : Loc) {
+        if (l.kind == LocKind.reg) {
+            if (is_xmm(l.reg)) {
+                prog.a |> movd(r, l.reg)
+            } elif (l.reg != r) {
+                prog.a |> mov(r, l.reg)
+            }
+        } elif (l.kind == LocKind.mem) {
+            if (l.bits == 8) {
+                prog.a |> movzx(r, byte_ptr(l.mem))
+            } elif (l.bits == 16) {
+                prog.a |> movzx(r, word_ptr(l.mem))
+            } else {
+                prog.a |> mov(r, l.mem)
+            }
+        } elif (l.kind == LocKind.place) {
+            prog.a |> lea(r, Label(id = l.then_id))
+        } else {
+            prog.a |> mov(r, l.imm)
+        }
+    }
+
+    def load(r : Reg; l : Loc) {
+        if (!is_xmm(r)) {
+            load_gp(r, l)
+        } elif (l.kind == LocKind.reg) {
+            if (l.reg != r) {
+                prog.a |> sse(Sse.movaps, r, l.reg)
+            }
+        } elif (l.kind == LocKind.place) {
+            prog.a |> sse(Sse.movups, r, Label(id = l.then_id))
+        } elif (l.kind == LocKind.mem && (l.bits == 128 || (l.bits == 96 && vec3_ldu))) {
+            prog.a |> sse(Sse.movups, r, l.mem)
+        } elif (l.kind == LocKind.mem && l.bits == 96) {
+            var z = l.mem
+            z.disp += 8
+            prog.a |> sse(Sse.movss, r, z)
+            prog.a |> shufps(r, r, 64)
+            prog.a |> sse(Sse.movlps, r, l.mem)
+        } elif (l.kind == LocKind.mem) {
+            prog.a |> sse(sized_sse(Sse.movss, l.bits), r, l.mem)
+        } elif (l.imm == 0l) {
+            prog.a |> sse(Sse.xorps, r, r)
+        } else {
+            let bits = gp(l.bits, 2)
+            prog.a |> mov(bits, l.imm)
+            prog.a |> movd(r, bits)
+        }
+    }
+
+    //! writes `l` to memory `to_bits` wide; the width is the value's own
+    //! unless the destination says otherwise
+    def store(m : Mem; l : Loc; to_bits : int = 0) {
+        let bits = to_bits != 0 ? to_bits : l.bits
+        if (l.kind == LocKind.reg) {
+            put(m, l.reg, bits)
+        } elif (bits > 64) {
+            load(Reg.xmm0, l)
+            put(m, Reg.xmm0, bits)
+        } elif (l.kind == LocKind.imm && fits32(l.imm)) {
+            prog.a |> mov(sized(m, bits), int(l.imm))
+        } else {
+            load_gp(gp(wide(bits), 0), l)
+            prog.a |> mov(m, gp(bits, 0))
+        }
+    }
+
+    //! a writable register holding `l`: its own register when it has one,
+    //! else a pool register, else scratch `l` into eax or rax, a narrow
+    //! signed value sign-extended to 32 bits
+    def load_integer(l : Loc; sx : bool) {
+        load(gp(wide(l.bits), 0), l)
+        if (l.bits < 32 && sx) {
+            prog.a |> movsx(Reg.eax, gp(l.bits, 0))
+        }
+    }
+
+    //! a free pool register for an address; none with the function failed
+    //! with `why` when the pool is empty
+    def gp_or_fail(why : string; at : LineInfo) : Reg {
+        let p = alloc_gp(64)
+        if (p == Reg.none) {
+            fail(why, at)
+        }
+        return p
+    }
+
+    //! `d *= r`; a constant no instruction form takes goes through the
+    //! scratch register 1
+    def imul_loc(d : Reg; r : Loc) {
+        if (r.kind == LocKind.reg) {
+            prog.a |> imul(d, r.reg)
+        } elif (r.kind == LocKind.mem) {
+            prog.a |> imul(d, r.mem)
+        } elif (fits32(r.imm)) {
+            prog.a |> imul(d, d, int(r.imm))
+        } else {
+            let s = gp(bits_of(d), 1)
+            load(s, r)
+            prog.a |> imul(d, s)
+        }
+    }
+
+    //! a shift count that is not a constant goes to cl, ahead of the
+    //! value it shifts
+    def shift_count(r : Loc) {
+        if (r.kind != LocKind.imm) {
+            load(gp(wide(r.bits), 1), r)
+        }
+    }
+
+    //! `d` shifted by the constant `r`, taken modulo the `bits` of `d`,
+    //! or by cl
+    def shift_by(op : Shift; d : Reg; r : Loc; bits : int) {
+        if (r.kind == LocKind.imm) {
+            prog.a |> shift(op, d, int(r.imm) & (bits - 1))
+        } else {
+            prog.a |> shift(op, d, Reg.cl)
+        }
+    }
+
+    //! into rax: the pointer `l` holds when `through`, else the address
+    //! of the place `l` is
+    def pointer_or_address(l : Loc; through : bool) {
+        if (through) {
+            load(Reg.rax, l)
+        } else {
+            address(Reg.rax, l)
+        }
+        release(l)
+    }
+
+    //! the bits of `l` at the bottom of xmm0: a `whole` vector or float
+    //! as it is, anything else by way of eax or rax
+    def in_xmm0(l : Loc; whole : bool) {
+        if (whole) {
+            load(Reg.xmm0, l)
+        } else {
+            load_integer(l, false)
+            prog.a |> movd(Reg.xmm0, l.bits == 64 ? Reg.rax : Reg.eax)
+        }
+    }
+
+    //! a null pointer `p` raises the interpreter's panic, unless the
+    //! function is [unsafe_deref]
+    def null_check(p : Loc; at : LineInfo) {
+        return if (unchecked_deref)
+        if (p.kind == LocKind.reg) {
+            prog.a |> test(p.reg, p.reg)
+        } else {
+            prog.a |> alu(Alu.cmp, qword_ptr(p.mem), 0)
+        }
+        prog.a |> jcc(Cond.e, check("dereferencing null pointer", at))
+    }
+
+    //! the integer `l` in every lane of `x`, by way of eax
+    def broadcast(x : Reg; l : Loc) {
+        load_integer(l, false)
+        prog.a |> movd(x, Reg.eax)
+        prog.a |> pshufd(x, x, 0)
+    }
+
+    //! an end of a range in a slot of its own, where it stays while the
+    //! loop runs; a constant as it is
+    def held_aside(l : Loc; bits : int) : Loc {
+        return l if (l.kind == LocKind.imm || l.slot >= 0)
+        let s = alloc_slot()
+        prog.a |> mov(slot_mem(s), read_reg(l, 0))
+        release(l)
+        return Loc(kind = LocKind.mem, mem = slot_mem(s), bits = bits, slot = s)
+    }
+
+    //! `p` moved to element `index` of `stride` bytes. The index is
+    //! compared with `bound` elements, with the size in the header of the
+    //! dynamic array `p` points at for 0, and with nothing for -1; a
+    //! dynamic array's `p` moves to its data
+    def index_into(p : Reg; index : Loc; stride, bound : int; at : LineInfo) {
+        load(gp(index.bits, 0), index)
+        release(index)
+        if (bound >= 0 && !unchecked_index) {
+            if (bound > 0) {
+                prog.a |> alu(Alu.cmp, gp(index.bits, 0), bound)
+            } else {
+                prog.a |> alu(Alu.cmp, Reg.rax, mem(p, ARRAY_SIZE))
+            }
+            prog.a |> jcc(Cond.ae, check("index out of range", at))
+        } elif (index.bits == 32) {
+            prog.a |> movsxd(Reg.rax, Reg.eax)
+        }
+        if (bound == 0) {
+            prog.a |> mov(p, mem(p, ARRAY_DATA))
+        }
+        prog.a |> imul(Reg.rax, Reg.rax, stride)
+        prog.a |> alu(Alu.add, p, Reg.rax)
+    }
+
+    //! `size` bytes from `src` to `dst` unless they are one place; a
+    //! `moved` source is left zeroed
+    def place_copy(dst, src : Loc; size : int; moved : bool) {
+        return if (same_place(src, dst))
+        copy_bytes(dst, src, size)
+        if (moved) {
+            zero_bytes(src, size)
+        }
+    }
+
+    //! where `e` is, for a consumer that needs a place in memory; the
+    //! function fails with `why` when it is not one
+    def place_ref(e : Expression const?; why : string; at : LineInfo) : Loc {
+        let l = take_ref(e)
+        if (!is_place(l)) {
+            fail(why, at)
+        }
+        return l
+    }
+
+    //! the place the pointer `p` points at; none for a constant pointer
+    def pointed_place(p : Loc) : Loc {
+        return Loc(kind = LocKind.ind, reg = p.reg) if (p.kind == LocKind.reg)
+        return Loc(kind = LocKind.ind, mem = p.mem, slot = p.slot) if (p.kind == LocKind.mem)
+        return Loc()
+    }
+
+    //! the memory the consumer of `expr` named for it to be built in;
+    //! none when it named none
+    def made(expr : Expression const?) : Loc => making?[key(expr)] ?? Loc()
+
+    //! `made(expr)`, taken out of `making`
+    def take_made(expr : Expression const?) : Loc {
+        let home = made(expr)
+        making |> erase(key(expr))
+        return home
+    }
+
+    //! compares the counter of `src` with its limit; the answer is the
+    //! condition of a counter at its end
+    def counter_test(src : LoopSource) : Cond {
+        let counter = gp(src.bits, 0)
+        prog.a |> mov(counter, src.counter)
+        alu_loc(Alu.cmp, counter, src.limit)
+        return src.is_unsigned ? Cond.ae : Cond.ge
+    }
+
+    def own_reg(l : Loc) : Reg {
+        return l.reg if (l.kind == LocKind.reg)
+        let r = alloc(l.bits, l.fp)
+        load(r, l)
+        release(l)
+        return r
+    }
+
+    //! a register to read `l` from, loaded into the scratch register
+    //! `index` when it lives elsewhere; the value stays `l`'s
+    def read_reg(l : Loc; index : int) : Reg {
+        return l.reg if (l.kind == LocKind.reg)
+        let r = scratch(l.bits, l.fp, index)
+        load(r, l)
+        return r
+    }
+
+    //! moves the value in `r` to a fresh slot and answers where it is now
+    def into_slot(r : Reg; width : int; lanes : int = 0) : Loc {
+        let bits = value_width(width, lanes)
+        let s = alloc_slot()
+        if (is_xmm(r)) {
+            put(slot_mem(s), r, bits)
+        } else {
+            prog.a |> mov(slot_mem(s), r)
+        }
+        return Loc(kind = LocKind.mem, mem = slot_mem(s), bits = bits, fp = is_xmm(r),
+                   lanes = lanes, slot = s)
+    }
+
+    def to_slot(e : Expression const?; r : Reg; width : int; lanes : int = 0) {
+        set_loc(e, into_slot(r, width, lanes))
+    }
+
+    //! records `r` as the value of `e`; a value computed in a scratch
+    //! register moves to a fresh slot
+    def finish(e : Expression const?; r : Reg; bits : int; lanes : int = 0) {
+        if (index_of(r) == 0) {
+            to_slot(e, r, bits, lanes)
+        } else {
+            set_loc(e,
+                    Loc(kind = LocKind.reg, reg = r, bits = value_width(bits, lanes),
+                        fp = is_xmm(r), lanes = lanes))
+        }
+    }
+
+    //! records the value an instruction left in the scratch register `r`
+    //! as the value of `e`
+    def result(e : Expression const?; r : Reg; bits : int; lanes : int = 0) {
+        let d = is_xmm(r) ? alloc_xmm() : alloc_gp(bits)
+        if (d == Reg.none) {
+            to_slot(e, r, bits, lanes)
+        } else {
+            load(d, Loc(kind = LocKind.reg, reg = r))
+            set_loc(e,
+                    Loc(kind = LocKind.reg, reg = d, bits = value_width(bits, lanes),
+                        fp = is_xmm(r), lanes = lanes))
+        }
+    }
+
+    //! `op dst, r`; an operand no instruction form takes directly goes
+    //! through rcx
+    def alu_loc(op : Alu; dst : Reg; r : Loc) {
+        if (r.kind == LocKind.reg) {
+            prog.a |> alu(op, dst, r.reg)
+        } elif (r.kind == LocKind.mem && r.bits >= 32) {
+            prog.a |> alu(op, dst, r.mem)
+        } elif (r.kind == LocKind.imm && fits32(r.imm)) {
+            prog.a |> alu(op, dst, int(r.imm))
+        } else {
+            let s = gp(bits_of(dst), 1)
+            load(s, r)
+            prog.a |> alu(op, dst, s)
+        }
+    }
+
+    //! `op dst, r` for a packed row: its memory form wants 16 aligned
+    //! bytes, so anything not in a register goes through xmm1
+    def vec_loc(op : Sse; dst : Reg; r : Loc) {
+        prog.a |> sse(op, dst, read_reg(r, 1))
+    }
+
+    //! the float row `op` applied to `d` and `r`, packed for a vector and
+    //! sized for a scalar
+    def float_op(op : Sse; d : Reg; r : Loc) {
+        if (r.lanes != 0) {
+            vec_loc(packed(op), d, r)
+        } else {
+            sse_loc(sized_sse(op, r.bits), d, r)
+        }
+    }
+
+    //! `op dst, r` for a float row; a constant goes through xmm1
+    def sse_loc(op : Sse; dst : Reg; r : Loc) {
+        if (r.kind == LocKind.reg) {
+            prog.a |> sse(op, dst, r.reg)
+        } elif (r.kind == LocKind.mem) {
+            prog.a |> sse(op, dst, r.mem)
+        } else {
+            load(Reg.xmm1, r)
+            prog.a |> sse(op, dst, Reg.xmm1)
+        }
+    }
+
+    def spill(i : int) {
+        let k = owner[i]
+        if (k >= FIRST_VALUE && locs |> key_exists(k)) {
+            var l = Loc()
+            locs |> get(k) $(v) {
+                l = v
+            }
+            let s = alloc_slot()
+            if (l.kind == LocKind.ind) {
+                prog.a |> mov(slot_mem(s), l.reg)
+                l.reg = Reg.none
+                l.mem = slot_mem(s)
+                l.slot = s
+                locs |> insert(k, l)
+            } else {
+                if (l.fp) {
+                    put(slot_mem(s), l.reg, l.bits)
+                } else {
+                    prog.a |> mov(slot_mem(s), l.reg)
+                }
+                locs |> insert(k,
+                               Loc(kind = LocKind.mem, mem = slot_mem(s), bits = l.bits, fp = l.fp,
+                                   lanes = l.lanes, slot = s, then_id = l.then_id))
+            }
+            owner[i] = 0ul
+        }
+    }
+
+    //! moves every value living in a pool register to a slot, where it
+    //! stays
+    def spill_pool() {
+        for (i in POOL) {
+            spill(i)
+        }
+        for (i in XPOOL) {
+            spill(16 + i)
+        }
+    }
+
+    //! one call of a function of the runtime, its arguments already where
+    //! the host's convention wants them
+    def call_runtime(target : void?; name : string) {
+        prog.a |> mov(Reg.rax, *prog |> runtime(target, name))
+        prog.a |> call(Reg.rax)
+    }
+
+    //! keeps the bytes of a source place and answers where they are in
+    //! `places`
+    def remember(at : LineInfo) : int {
+        let offset = length(places)
+        unsafe {
+            let bytes = addr<uint8?>(at)
+            for (i in range(typeinfo sizeof(at))) {
+                places |> push(bytes[i])
+            }
+        }
+        return offset
+    }
+
+    //! a label of the source place `at`, laid down after the function's
+    //! code
+    def place(at : LineInfo) : Label {
+        let l = new_label(prog.a)
+        placed |> push(Place(target = l, at = remember(at)))
+        return l
+    }
+
+    //! calls the runtime's array lock or unlock for the array whose
+    //! address is in slot `held`. The runtime keeps the lock count and
+    //! its magic mark together, so the JIT does not touch them itself
+    def lock_call(held : int; at : Label; unlock : bool) {
+        arg_reg(0, CTX)
+        arg_mem(1, slot_mem(held))
+        arg_label(2, at)
+        prog.a |> mov(Reg.rax,
+                      unlock ? *prog |> runtime(get_jit_array_unlock(),
+                                                "jit_array_unlock") : *prog |> runtime(
+            get_jit_array_lock(), "jit_array_lock"))
+        prog.a |> call(Reg.rax)
+    }
+
+    //! a label the code jumps to when a runtime check fails
+    def check(text : string; at : LineInfo) : Label {
+        let l = new_label(prog.a)
+        checks |> push(Check(target = l, text = text, at = remember(at)))
+        return l
+    }
+
+    //! the frames open right now, innermost last, and for each where its
+    //! stack probe would go `unwind_stack` and `probes` are only kept
+    //! under Windows
+    def begin_frame() {
+        return if (!prog.win64)
+        let now = length(prog.a.code)
+        if (!empty(prog.unwind_ranges) && !empty(unwind_stack)) {
+            prog.unwind_ranges[length(prog.unwind_ranges) - 1].end = now
+        }
+        unwind_stack |> push(length(prog.unwind_frames))
+        prog.unwind_ranges |> push(
+                                   UnwindRange(begin = now, frame = length(prog.unwind_frames),
+                                               entry = true))
+        prog.unwind_frames |> push(UnwindFrame(begin = now))
+    }
+
+    //! a push of the prologue, which the frame's record names
+    def pushed(r : Reg) {
+        prog.a |> push(r)
+        return if (!prog.win64)
+        var frame & = unsafe(prog.unwind_frames[unwind_stack[length(unwind_stack) - 1]])
+        frame.push_at[frame.pushes] = length(prog.a.code) - frame.begin
+        frame.push_reg[frame.pushes] = index_of(r)
+        frame.pushes ++
+    }
+
+    //! right after `sub rsp`: the prologue ends here. Five bytes that do
+    //! nothing follow it; a frame that turns out to span a page of stack
+    //! or more gets a jump there, to code that touches every page in turn
+    def frame_taken() {
+        return if (!prog.win64)
+        var frame & = unsafe(prog.unwind_frames[unwind_stack[length(unwind_stack) - 1]])
+        frame.alloc_at = length(prog.a.code) - frame.begin
+        probes |> push(length(prog.a.code))
+        for (b in fixed_array(0x0f, 0x1f, 0x44, 0x00, 0x00)) {
+            prog.a |> db(b)
+        }
+    }
+
+    //! Windows grows the stack a page at a time, as each page is first
+    //! touched in order. A frame of `taken` bytes from `top` down that
+    //! covers a page or more touches each of its pages before anything
+    //! else runs
+    def probe(taken : int; top : Reg) {
+        return if (!prog.win64)
+        let at = probes[length(probes) - 1]
+        probes |> pop()
+        return if (taken < 4000)
+        let stub = length(prog.a.code)
+        let again = new_label(prog.a)
+        let back = new_label(prog.a)
+        prog.a |> bind_to(back, at + 5)
+        prog.a |> mov(Reg.rax, top)
+        prog.a |> bind(again)
+        prog.a |> alu(Alu.sub, Reg.rax, 4096)
+        prog.a |> alu(Alu.cmp, Reg.rax, Reg.rsp)
+        prog.a |> jcc(Cond.b, back)
+        prog.a |> alu(Alu.cmp, dword_ptr(mem(Reg.rax)), 0)
+        prog.a |> jmp(again)
+        prog.a.code[at] = 0xe9u8
+        prog.a |> patch32(at + 1, stub - (at + 5))
+    }
+
+    //! the frame's code ends here and its size is known; the code that
+    //! follows runs in the frame around it
+    def end_frame(taken : int) {
+        return if (!prog.win64)
+        let now = length(prog.a.code)
+        prog.unwind_frames[unwind_stack[length(unwind_stack) - 1]].alloc = taken
+        prog.unwind_ranges[length(prog.unwind_ranges) - 1].end = now
+        unwind_stack |> pop()
+        if (!empty(unwind_stack)) {
+            prog.unwind_ranges |> push(
+                                       UnwindRange(begin = now,
+                                                   frame = unwind_stack[length(unwind_stack) - 1],
+                entry = false))
+        }
+    }
+
+    def open(fun : Function?) {
+        vec3_ldu = prog.vec3_ldu
+        lay_arguments(arg_slots, fun.arguments)
+        for (ann in fun.annotations) {
+            if (ann.annotation.name == "unsafe_deref") {
+                unchecked_deref = true
+            }
+            if (ann.annotation.name == "hint") {
+                for (arg in ann.arguments) {
+                    if (arg.name == "unsafe_range_check") {
+                        unchecked_index = true
+                    } elif (arg.name == "vec3_ldu") {
+                        vec3_ldu = arg.bValue
+                    }
+                }
+            }
+        }
+        locals = (int(fun.totalStackSize) + 15) & ~15
+        epilogue = new_label(prog.a)
+        errors_seen = prog.program != null ? length(prog.program.errors) : 0
+        top_block = intptr(fun.body)
+        if (prog.dump) {
+            let from = fun._module == null || empty(fun._module.name) ? "" : "{fun._module.name}::"
+            let at = fun.at.fileInfo == null ? "" : "{fun.at.fileInfo.name}:{int(fun.at.line)}"
+            *prog |> note(MapKind.func, "{from}{fun.name}", at)
+        }
+        begin_frame()
+        pushed(Reg.rbp)
+        prog.a |> mov(Reg.rbp, Reg.rsp)
+        push_saved()
+        frame_at = prog.a |> alu_wide(Alu.sub, Reg.rsp, 0)
+        frame_taken()
+        prog.a |> mov(CTX, ca(0))
+        prog.a |> mov(ARGS, ca(1))
+        prog.a |> mov(SLOTS, Reg.rbp)
+        slots_at = prog.a |> alu_wide(Alu.sub, SLOTS, 0)
+        by_value = fun.flags.copyOnReturn || fun.flags.moveOnReturn || isWideValue(fun.result)
+        if (by_value) {
+            result_home = frame_bytes(16)
+            prog.a |> mov(result_home, ca(2))
+        }
+    }
+
+    //! the registers a function and a block body keep for their caller,
+    //! after rbp
+    def push_saved() {
+        pushed(ARGS)
+        pushed(CTX)
+        pushed(SLOTS)
+        pushed(BLOCK_ARGS)
+        if (prog.win64) {
+            pushed(Reg.rsi)
+            pushed(Reg.rdi)
+        }
+    }
+
+    //! the same registers back, rbp after them, and the return
+    def pop_saved() {
+        if (prog.win64) {
+            prog.a |> pop(Reg.rdi)
+            prog.a |> pop(Reg.rsi)
+        }
+        prog.a |> pop(BLOCK_ARGS)
+        prog.a |> pop(SLOTS)
+        prog.a |> pop(CTX)
+        prog.a |> pop(ARGS)
+        prog.a |> pop(Reg.rbp)
+        prog.a |> ret()
+    }
+
+    //! the bytes of the source place kept at `at` in `places`, laid at
+    //! `target`
+    def lay_place(target : Label; at : int) {
+        *prog |> note(MapKind.place, "")
+        prog.a |> bind(target)
+        for (b in range(typeinfo sizeof(type<LineInfo>))) {
+            prog.a |> db(uint(places[at + b]))
+        }
+    }
+
+    //! the entry of a block body: its own saved registers and slots, the
+    //! frame and the arguments of the function that made the block taken
+    //! from the two words after the block, its own arguments in r14
+    def open_block() {
+        epilogue = new_label(prog.a)
+        *prog |> note(MapKind.body, "")
+        begin_frame()
+        pushed(Reg.rbp)
+        push_saved()
+        prog.a |> mov(SLOTS, Reg.rsp)
+        frame_at = prog.a |> alu_wide(Alu.sub, Reg.rsp, 0)
+        frame_taken()
+        prog.a |> mov(CTX, ca(0))
+        prog.a |> mov(BLOCK_ARGS, ca(1))
+        prog.a |> mov(Reg.rbp, mem(ca(3)))
+        prog.a |> mov(ARGS, mem(ca(3), 8))
+    }
+
+    //! the end of a block body: the function's frame gets back the
+    //! address of the arguments of whichever run of this block was under
+    //! way before this one
+    def close_block(args_home : Mem; before : int) {
+        prog.a |> bind(epilogue)
+        if (before >= 0) {
+            prog.a |> mov(Reg.rax, slot_mem(before))
+            prog.a |> mov(args_home, Reg.rax)
+        }
+        prog.a |> mov(Reg.rsp, SLOTS)
+        pop_saved()
+        let taken = 16 * length(slots) + 16 * max_args + out_base(*prog)
+        prog.a |> patch32(frame_at, taken)
+        probe(taken, SLOTS)
+        lay_checks()
+        end_frame(taken)
+        *prog |> note(MapKind.resume, "")
+    }
+
+    //! a block body compiles in the middle of its function: the
+    //! function's registers, slots and loops are set aside while it does,
+    //! and come back after
+    def enter_block(body : uint64) {
+        var act = Activation(max_args = max_args, frame_at = frame_at, epilogue = epilogue,
+                             statement = statement, handled = handled, this_block = this_block,
+            checks_from = checks_from)
+        act.owner = owner
+        act.slots <- slots
+        act.loop_stack <- loop_stack
+        act.final_stack <- final_stack
+        act.label_scopes <- label_scopes
+        act.block_result = block_result
+        block_result = -1
+        act.spliced <- spliced
+        act.spliced_finals <- spliced_finals
+        act.result_parked = result_parked
+        result_parked = Mem()
+        outer |> emplace(act)
+        for (o in owner) {
+            o = 0ul
+        }
+        max_args = 0
+        this_block = body
+        checks_from = length(checks)
+    }
+
+    def leave_block() {
+        let last = length(outer) - 1
+        owner = outer[last].owner
+        slots <- outer[last].slots
+        loop_stack <- outer[last].loop_stack
+        final_stack <- outer[last].final_stack
+        label_scopes <- outer[last].label_scopes
+        block_result = outer[last].block_result
+        spliced <- outer[last].spliced
+        spliced_finals <- outer[last].spliced_finals
+        result_parked = outer[last].result_parked
+        max_args = outer[last].max_args
+        frame_at = outer[last].frame_at
+        epilogue = outer[last].epilogue
+        statement = outer[last].statement
+        handled = outer[last].handled
+        this_block = outer[last].this_block
+        checks_from = outer[last].checks_from
+        outer |> pop()
+    }
+
+    //! the code the failed checks of the frame being closed jump to: each
+    //! raises the interpreter's panic. It sits right after its own
+    //! frame's code - a block body's after the block body - because it
+    //! runs in that frame, and Windows walks the stack by which stretch
+    //! of code the call came from
+    def lay_checks() {
+        for (i in range(checks_from, length(checks))) {
+            let c & = unsafe(checks[i])
+            let at = new_label(prog.a)
+            *prog |> note(MapKind.stub, c.text)
+            prog.a |> bind(c.target)
+            arg_label(0, text_of(*prog, c.text))
+            arg_reg(1, CTX)
+            arg_label(2, at)
+            call_runtime(get_jit_exception(), "jit_exception")
+            prog.a |> int3()
+            lay_place(at, c.at)
+        }
+        checks |> resize(checks_from)
+    }
+
+    def close() {
+        prog.a |> bind(epilogue)
+        prog.a |> lea(Reg.rsp, mem(Reg.rbp, -saved_bytes(*prog)))
+        pop_saved()
+        let taken = locals + extra + 16 * length(slots) + 16 * max_args + out_base(*prog)
+        prog.a |> patch32(frame_at, taken)
+        prog.a |> patch32(slots_at, saved_bytes(*prog) + locals + extra)
+        probe(taken, Reg.rbp)
+        lay_checks()
+        for (p in placed) {
+            lay_place(p.target, p.at)
+        }
+        end_frame(taken)
+    }
+}

@@ -1,0 +1,185 @@
+options gen2
+options indenting = 4
+
+require dastest/testing_boost public
+require asm/asm_x64
+require _sweep_x64
+require jit
+require daslib/rtti
+require strings
+
+var g_x = 40
+var g_y = 2
+var g_fx = 1.5
+var g_fy = 2.25
+
+//! the register a function's arguments arrive in: the second argument
+//! of the host's C convention
+let ARGUMENTS = host_is_win64() ? Reg.rdx : Reg.rsi
+
+//! the three stubs below get their bodies from the tests. A JIT
+//! leaves them alone, so a call of one always goes through the
+//! function's record, where the test installs the code
+[export, sideeffects, no_jit, unused_argument(a, b)]
+def native_add(a, b : int) : int => 0
+
+[export, sideeffects, no_jit, unused_argument(n)]
+def native_sum_below(n : int) : int => 0
+
+[export, sideeffects, no_jit, unused_argument(a, b)]
+def native_fadd(a, b : float) : float => 0.
+
+[test(description = "an assembled function installed as a das function's body returns the sum of its two int arguments")]
+def test_native_add(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    var a : Asm
+    a |> mov(Reg.eax, mem(ARGUMENTS))
+    a |> alu(Alu.add, Reg.eax, mem(ARGUMENTS, 16))
+    a |> movd(Reg.xmm0, Reg.eax)
+    a |> ret()
+    var code = make_native(a)
+    unsafe(instrument_jit(code.code, @@native_add, get_line_info(), this_context()))
+    t |> equal(native_add(g_x, g_y), 42)
+    t |> equal(native_add(-7, g_y), -5)
+    unsafe(remove_jit(@@native_add))
+    t |> equal(native_add(g_x, g_y), 0)
+    release(code)
+}
+
+[test(description = "a loop built of labels, a backward jump and a forward conditional jump sums the integers below n")]
+def test_native_loop(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    var a : Asm
+    let top = new_label(a)
+    let done = new_label(a)
+    a |> mov(Reg.ecx, mem(ARGUMENTS))
+    a |> alu(Alu.xor, Reg.eax, Reg.eax)
+    a |> alu(Alu.xor, Reg.edx, Reg.edx)
+    a |> bind(top)
+    a |> alu(Alu.cmp, Reg.edx, Reg.ecx)
+    a |> jcc(Cond.ge, done)
+    a |> alu(Alu.add, Reg.eax, Reg.edx)
+    a |> unary(Unary.inc, Reg.edx)
+    a |> jmp(top)
+    a |> bind(done)
+    a |> movd(Reg.xmm0, Reg.eax)
+    a |> ret()
+    var code = make_native(a)
+    unsafe(instrument_jit(code.code, @@native_sum_below, get_line_info(), this_context()))
+    t |> equal(native_sum_below(g_x), 780)
+    t |> equal(native_sum_below(0), 0)
+    unsafe(remove_jit(@@native_sum_below))
+    release(code)
+}
+
+[test(description = "an assembled scalar SSE function returns the sum of its two float arguments")]
+def test_native_fadd(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    var a : Asm
+    a |> sse(Sse.movss, Reg.xmm0, mem(ARGUMENTS))
+    a |> sse(Sse.addss, Reg.xmm0, mem(ARGUMENTS, 16))
+    a |> ret()
+    var code = make_native(a)
+    unsafe(instrument_jit(code.code, @@native_fadd, get_line_info(), this_context()))
+    t |> equal(native_fadd(g_fx, g_fy), 3.75)
+    unsafe(remove_jit(@@native_fadd))
+    release(code)
+}
+
+[test(description = "jumps take the short form back to a bound label in reach and rel32 everywhere else, and lea of a label is rip-relative")]
+def test_jump_forms(t : T?) {
+    var a : Asm
+    let self = new_label(a)
+    a |> bind(self)
+    a |> jmp(self)
+    t |> equal(hex(a), "ebfe")
+    var b : Asm
+    let fwd = new_label(b)
+    b |> jcc(Cond.e, fwd)
+    b |> jmp(fwd)
+    b |> call(fwd)
+    b |> bind(fwd)
+    b |> jcc(Cond.ne, fwd)
+    t |> equal(hex(b), "0f840a000000e905000000e80000000075fe")
+    var c : Asm
+    let far = new_label(c)
+    c |> bind(far)
+    for (_i in range(200)) {
+        c |> nop()
+    }
+    c |> jmp(far)
+    c |> jcc(Cond.l, far)
+    t |> equal(slice(hex(c), 400), "e933ffffff0f8c2dffffff")
+    var d : Asm
+    let data = new_label(d)
+    d |> lea(Reg.rdi, data)
+    d |> lea(Reg.r9, data)
+    t |> success(!is_bound(d, data))
+    d |> bind(data)
+    t |> success(is_bound(d, data))
+    t |> equal(hex(d), "488d3d070000004c8d0d00000000")
+    var v : Asm
+    let constant = new_label(v)
+    v |> sse(Sse.movups, Reg.xmm2, constant)
+    v |> sse(Sse.addss, Reg.xmm9, constant)
+    v |> bind(constant)
+    t |> equal(hex(v), "0f101509000000f3440f580d00000000",
+               "an sse operand at a label is rip-relative")
+    var e : Asm
+    let earlier = new_label(e)
+    e |> nop()
+    e |> call(earlier)
+    e |> bind_to(earlier, 0)
+    t |> equal(hex(e), "90e8faffffff", "a label bound to an offset behind the code that named it")
+}
+
+[test(description = "every label-free form assembles to the bytes llvm-mc gives for the same text: the pinned hash is of a sweep compared against llvm-mc")]
+def test_sweep_matches_llvm_mc(t : T?) {
+    var h = 14695981039346656037ul
+    var count = 0
+    sweep_x64() $(text, code) {
+        h = (h ^ hash(text) ^ (hash(code) << 1ul)) * 1099511628211ul
+        count ++
+    }
+    t |> equal(count, 209470)
+    t |> equal(h, 0xe5538d675c1c56bbul)
+}
+
+[test(description = "the old floating point stack's remainder loop and the packed comparison assemble to their bytes")]
+def test_x87_and_cmpps(t : T?) {
+    var a : Asm
+    a |> fld(dword_ptr(mem(Reg.rsp, 8)))
+    a |> fld(qword_ptr(mem(Reg.rbp, -16)))
+    a |> fprem()
+    a |> fnstsw_ax()
+    a |> fstp_st1()
+    a |> fstp(dword_ptr(mem(Reg.rsp, 8)))
+    a |> fstp(qword_ptr(mem(Reg.r13, -32)))
+    t |> equal(hex(a), "d9442408dd45f0d9f8dfe0ddd9d95c240841dd5de0")
+    var b : Asm
+    b |> cmpps(Reg.xmm2, Reg.xmm9, 0)
+    t |> equal(hex(b), "410fc2d100")
+}
+
+[test(description = "a request for no executable memory answers null, and code with nothing in it is refused")]
+def test_no_executable_memory(t : T?) {
+    t |> success(alloc_jit_code(0ul) == null)
+    var a : Asm
+    var refused = false
+    try {
+        var code = make_native(a)
+        release(code)
+    } recover {
+        refused = true
+    }
+    t |> success(refused)
+}
