@@ -75,6 +75,7 @@ typedef Z3_created_eh = void?
 typedef Z3_decide_eh = void?
 typedef Z3_on_binding_eh = void?
 typedef Z3_on_clause_eh = void?
+typedef Z3_proof_check_eh = void?
 typedef Z3_fixedpoint_reduce_assign_callback_fptr = void?
 typedef Z3_fixedpoint_reduce_app_callback_fptr = void?
 typedef Z3_fixedpoint_new_lemma_eh = void ??

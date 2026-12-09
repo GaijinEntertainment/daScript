@@ -23,6 +23,8 @@ def Z3_mk_context(c : _Z3_config? implicit) : _Z3_context? {}
 def Z3_mk_context_rc(c : _Z3_config? implicit) : _Z3_context? {}
 [extern(cdecl, name="Z3_del_context", lib=z3)]
 def Z3_del_context(c : _Z3_context? implicit) : void {}
+[extern(cdecl, name="Z3_set_proof_check_callback", lib=z3)]
+def Z3_set_proof_check_callback(c : _Z3_context? implicit; user_context : void? implicit; callback : void?) : void {}
 [extern(cdecl, name="Z3_inc_ref", lib=z3)]
 def Z3_inc_ref(c : _Z3_context? implicit; a : _Z3_ast? implicit) : void {}
 [extern(cdecl, name="Z3_dec_ref", lib=z3)]
@@ -81,10 +83,30 @@ def Z3_mk_bool_sort(c : _Z3_context? implicit) : _Z3_sort? {}
 def Z3_mk_int_sort(c : _Z3_context? implicit) : _Z3_sort? {}
 [extern(cdecl, name="Z3_mk_real_sort", lib=z3)]
 def Z3_mk_real_sort(c : _Z3_context? implicit) : _Z3_sort? {}
+[extern(cdecl, name="Z3_mk_complex_sort", lib=z3)]
+def Z3_mk_complex_sort(c : _Z3_context? implicit) : _Z3_sort? {}
+[extern(cdecl, name="Z3_mk_complex", lib=z3)]
+def Z3_mk_complex(c : _Z3_context? implicit; re : _Z3_ast? implicit; im : _Z3_ast? implicit) : _Z3_ast? {}
+[extern(cdecl, name="Z3_mk_real_part", lib=z3)]
+def Z3_mk_real_part(c : _Z3_context? implicit; z : _Z3_ast? implicit) : _Z3_ast? {}
+[extern(cdecl, name="Z3_mk_imag_part", lib=z3)]
+def Z3_mk_imag_part(c : _Z3_context? implicit; z : _Z3_ast? implicit) : _Z3_ast? {}
 [extern(cdecl, name="Z3_mk_bv_sort", lib=z3)]
 def Z3_mk_bv_sort(c : _Z3_context? implicit; sz : uint) : _Z3_sort? {}
 [extern(cdecl, name="Z3_mk_finite_domain_sort", lib=z3)]
 def Z3_mk_finite_domain_sort(c : _Z3_context? implicit; name : _Z3_symbol? implicit; size : uint64) : _Z3_sort? {}
+[extern(cdecl, name="Z3_mk_finite_field_sort", lib=z3)]
+def Z3_mk_finite_field_sort(c : _Z3_context? implicit; prime : string implicit) : _Z3_sort? {}
+[extern(cdecl, name="Z3_get_finite_field_sort_size", lib=z3)]
+def Z3_get_finite_field_sort_size(c : _Z3_context? implicit; s : _Z3_sort? implicit) : string {}
+[extern(cdecl, name="Z3_mk_ff_add", lib=z3)]
+def Z3_mk_ff_add(c : _Z3_context? implicit; n : uint; args : void? const) : _Z3_ast? {}
+[extern(cdecl, name="Z3_mk_ff_mul", lib=z3)]
+def Z3_mk_ff_mul(c : _Z3_context? implicit; n : uint; args : void? const) : _Z3_ast? {}
+[extern(cdecl, name="Z3_mk_ff_neg", lib=z3)]
+def Z3_mk_ff_neg(c : _Z3_context? implicit; a : _Z3_ast? implicit) : _Z3_ast? {}
+[extern(cdecl, name="Z3_mk_ff_bitsum", lib=z3)]
+def Z3_mk_ff_bitsum(c : _Z3_context? implicit; n : uint; args : void? const) : _Z3_ast? {}
 [extern(cdecl, name="Z3_mk_array_sort", lib=z3)]
 def Z3_mk_array_sort(c : _Z3_context? implicit; domain : _Z3_sort? implicit; _range : _Z3_sort? implicit) : _Z3_sort? {}
 [extern(cdecl, name="Z3_mk_array_sort_n", lib=z3)]
@@ -299,8 +321,6 @@ def Z3_mk_map(c : _Z3_context? implicit; f : _Z3_func_decl? implicit; n : uint; 
 def Z3_mk_array_default(c : _Z3_context? implicit; _array : _Z3_ast? implicit) : _Z3_ast? {}
 [extern(cdecl, name="Z3_mk_as_array", lib=z3)]
 def Z3_mk_as_array(c : _Z3_context? implicit; f : _Z3_func_decl? implicit) : _Z3_ast? {}
-[extern(cdecl, name="Z3_mk_set_has_size", lib=z3)]
-def Z3_mk_set_has_size(c : _Z3_context? implicit; set : _Z3_ast? implicit; k : _Z3_ast? implicit) : _Z3_ast? {}
 [extern(cdecl, name="Z3_mk_set_sort", lib=z3)]
 def Z3_mk_set_sort(c : _Z3_context? implicit; ty : _Z3_sort? implicit) : _Z3_sort? {}
 [extern(cdecl, name="Z3_mk_empty_set", lib=z3)]
@@ -325,6 +345,34 @@ def Z3_mk_set_member(c : _Z3_context? implicit; elem : _Z3_ast? implicit; set : 
 def Z3_mk_set_subset(c : _Z3_context? implicit; arg1 : _Z3_ast? implicit; arg2 : _Z3_ast? implicit) : _Z3_ast? {}
 [extern(cdecl, name="Z3_mk_array_ext", lib=z3)]
 def Z3_mk_array_ext(c : _Z3_context? implicit; arg1 : _Z3_ast? implicit; arg2 : _Z3_ast? implicit) : _Z3_ast? {}
+[extern(cdecl, name="Z3_mk_finite_set_sort", lib=z3)]
+def Z3_mk_finite_set_sort(c : _Z3_context? implicit; elem_sort : _Z3_sort? implicit) : _Z3_sort? {}
+[extern(cdecl, name="Z3_is_finite_set_sort", lib=z3)]
+def Z3_is_finite_set_sort(c : _Z3_context? implicit; s : _Z3_sort? implicit) : bool {}
+[extern(cdecl, name="Z3_get_finite_set_sort_basis", lib=z3)]
+def Z3_get_finite_set_sort_basis(c : _Z3_context? implicit; s : _Z3_sort? implicit) : _Z3_sort? {}
+[extern(cdecl, name="Z3_mk_finite_set_empty", lib=z3)]
+def Z3_mk_finite_set_empty(c : _Z3_context? implicit; set_sort : _Z3_sort? implicit) : _Z3_ast? {}
+[extern(cdecl, name="Z3_mk_finite_set_singleton", lib=z3)]
+def Z3_mk_finite_set_singleton(c : _Z3_context? implicit; elem : _Z3_ast? implicit) : _Z3_ast? {}
+[extern(cdecl, name="Z3_mk_finite_set_union", lib=z3)]
+def Z3_mk_finite_set_union(c : _Z3_context? implicit; s1 : _Z3_ast? implicit; s2 : _Z3_ast? implicit) : _Z3_ast? {}
+[extern(cdecl, name="Z3_mk_finite_set_intersect", lib=z3)]
+def Z3_mk_finite_set_intersect(c : _Z3_context? implicit; s1 : _Z3_ast? implicit; s2 : _Z3_ast? implicit) : _Z3_ast? {}
+[extern(cdecl, name="Z3_mk_finite_set_difference", lib=z3)]
+def Z3_mk_finite_set_difference(c : _Z3_context? implicit; s1 : _Z3_ast? implicit; s2 : _Z3_ast? implicit) : _Z3_ast? {}
+[extern(cdecl, name="Z3_mk_finite_set_member", lib=z3)]
+def Z3_mk_finite_set_member(c : _Z3_context? implicit; elem : _Z3_ast? implicit; set : _Z3_ast? implicit) : _Z3_ast? {}
+[extern(cdecl, name="Z3_mk_finite_set_size", lib=z3)]
+def Z3_mk_finite_set_size(c : _Z3_context? implicit; set : _Z3_ast? implicit) : _Z3_ast? {}
+[extern(cdecl, name="Z3_mk_finite_set_subset", lib=z3)]
+def Z3_mk_finite_set_subset(c : _Z3_context? implicit; s1 : _Z3_ast? implicit; s2 : _Z3_ast? implicit) : _Z3_ast? {}
+[extern(cdecl, name="Z3_mk_finite_set_map", lib=z3)]
+def Z3_mk_finite_set_map(c : _Z3_context? implicit; f : _Z3_ast? implicit; set : _Z3_ast? implicit) : _Z3_ast? {}
+[extern(cdecl, name="Z3_mk_finite_set_filter", lib=z3)]
+def Z3_mk_finite_set_filter(c : _Z3_context? implicit; f : _Z3_ast? implicit; set : _Z3_ast? implicit) : _Z3_ast? {}
+[extern(cdecl, name="Z3_mk_finite_set_range", lib=z3)]
+def Z3_mk_finite_set_range(c : _Z3_context? implicit; low : _Z3_ast? implicit; high : _Z3_ast? implicit) : _Z3_ast? {}
 [extern(cdecl, name="Z3_mk_numeral", lib=z3)]
 def Z3_mk_numeral(c : _Z3_context? implicit; numeral : string implicit; ty : _Z3_sort? implicit) : _Z3_ast? {}
 [extern(cdecl, name="Z3_mk_real", lib=z3)]
@@ -397,10 +445,18 @@ def Z3_mk_str_le(c : _Z3_context? implicit; prefix : _Z3_ast? implicit; s : _Z3_
 def Z3_mk_seq_extract(c : _Z3_context? implicit; s : _Z3_ast? implicit; offset : _Z3_ast? implicit; length : _Z3_ast? implicit) : _Z3_ast? {}
 [extern(cdecl, name="Z3_mk_seq_replace", lib=z3)]
 def Z3_mk_seq_replace(c : _Z3_context? implicit; s : _Z3_ast? implicit; src : _Z3_ast? implicit; dst : _Z3_ast? implicit) : _Z3_ast? {}
+[extern(cdecl, name="Z3_mk_seq_replace_all", lib=z3)]
+def Z3_mk_seq_replace_all(c : _Z3_context? implicit; s : _Z3_ast? implicit; src : _Z3_ast? implicit; dst : _Z3_ast? implicit) : _Z3_ast? {}
+[extern(cdecl, name="Z3_mk_seq_replace_re", lib=z3)]
+def Z3_mk_seq_replace_re(c : _Z3_context? implicit; s : _Z3_ast? implicit; re : _Z3_ast? implicit; dst : _Z3_ast? implicit) : _Z3_ast? {}
+[extern(cdecl, name="Z3_mk_seq_replace_re_all", lib=z3)]
+def Z3_mk_seq_replace_re_all(c : _Z3_context? implicit; s : _Z3_ast? implicit; re : _Z3_ast? implicit; dst : _Z3_ast? implicit) : _Z3_ast? {}
 [extern(cdecl, name="Z3_mk_seq_at", lib=z3)]
 def Z3_mk_seq_at(c : _Z3_context? implicit; s : _Z3_ast? implicit; index : _Z3_ast? implicit) : _Z3_ast? {}
 [extern(cdecl, name="Z3_mk_seq_nth", lib=z3)]
 def Z3_mk_seq_nth(c : _Z3_context? implicit; s : _Z3_ast? implicit; index : _Z3_ast? implicit) : _Z3_ast? {}
+[extern(cdecl, name="Z3_mk_seq_power", lib=z3)]
+def Z3_mk_seq_power(c : _Z3_context? implicit; s : _Z3_ast? implicit; n : _Z3_ast? implicit) : _Z3_ast? {}
 [extern(cdecl, name="Z3_mk_seq_length", lib=z3)]
 def Z3_mk_seq_length(c : _Z3_context? implicit; s : _Z3_ast? implicit) : _Z3_ast? {}
 [extern(cdecl, name="Z3_mk_seq_index", lib=z3)]
@@ -1244,7 +1300,7 @@ def Z3_rcf_num_coefficients(c : _Z3_context? implicit; a : _Z3_rcf_num? implicit
 [extern(cdecl, name="Z3_rcf_coefficient", lib=z3)]
 def Z3_rcf_coefficient(c : _Z3_context? implicit; a : _Z3_rcf_num? implicit; i : uint) : _Z3_rcf_num? {}
 [extern(cdecl, name="Z3_rcf_interval", lib=z3)]
-def Z3_rcf_interval(c : _Z3_context? implicit; a : _Z3_rcf_num? implicit; lower_is_inf : int? implicit; lower_is_open : int? implicit; lower : _Z3_rcf_num ?? implicit; upper_is_inf : int? implicit; upper_is_open : int? implicit; upper : _Z3_rcf_num ?? implicit) : int {}
+def Z3_rcf_interval(c : _Z3_context? implicit; a : _Z3_rcf_num? implicit; lower_is_inf : bool? implicit; lower_is_open : bool? implicit; lower : _Z3_rcf_num ?? implicit; upper_is_inf : bool? implicit; upper_is_open : bool? implicit; upper : _Z3_rcf_num ?? implicit) : int {}
 [extern(cdecl, name="Z3_rcf_num_sign_conditions", lib=z3)]
 def Z3_rcf_num_sign_conditions(c : _Z3_context? implicit; a : _Z3_rcf_num? implicit) : uint {}
 [extern(cdecl, name="Z3_rcf_sign_condition_sign", lib=z3)]
@@ -1369,6 +1425,8 @@ def Z3_optimize_get_assertions(c : _Z3_context? implicit; o : _Z3_optimize? impl
 def Z3_optimize_get_objectives(c : _Z3_context? implicit; o : _Z3_optimize? implicit) : _Z3_ast_vector? {}
 [extern(cdecl, name="Z3_optimize_register_model_eh", lib=z3)]
 def Z3_optimize_register_model_eh(c : _Z3_context? implicit; o : _Z3_optimize? implicit; m : _Z3_model? implicit; ctx : void? implicit; model_eh : void?) : void {}
+[extern(cdecl, name="Z3_optimize_translate", lib=z3)]
+def Z3_optimize_translate(c : _Z3_context? implicit; o : _Z3_optimize? implicit; target : _Z3_context? implicit) : _Z3_optimize? {}
 [extern(cdecl, name="Z3_mk_fpa_rounding_mode_sort", lib=z3)]
 def Z3_mk_fpa_rounding_mode_sort(c : _Z3_context? implicit) : _Z3_sort? {}
 [extern(cdecl, name="Z3_mk_fpa_round_nearest_ties_to_even", lib=z3)]
@@ -1495,6 +1553,8 @@ def Z3_mk_fpa_to_real(c : _Z3_context? implicit; t : _Z3_ast? implicit) : _Z3_as
 def Z3_fpa_get_ebits(c : _Z3_context? implicit; s : _Z3_sort? implicit) : uint {}
 [extern(cdecl, name="Z3_fpa_get_sbits", lib=z3)]
 def Z3_fpa_get_sbits(c : _Z3_context? implicit; s : _Z3_sort? implicit) : uint {}
+[extern(cdecl, name="Z3_fpa_is_numeral", lib=z3)]
+def Z3_fpa_is_numeral(c : _Z3_context? implicit; t : _Z3_ast? implicit) : bool {}
 [extern(cdecl, name="Z3_fpa_is_numeral_nan", lib=z3)]
 def Z3_fpa_is_numeral_nan(c : _Z3_context? implicit; t : _Z3_ast? implicit) : bool {}
 [extern(cdecl, name="Z3_fpa_is_numeral_inf", lib=z3)]
@@ -1514,7 +1574,7 @@ def Z3_fpa_get_numeral_sign_bv(c : _Z3_context? implicit; t : _Z3_ast? implicit)
 [extern(cdecl, name="Z3_fpa_get_numeral_significand_bv", lib=z3)]
 def Z3_fpa_get_numeral_significand_bv(c : _Z3_context? implicit; t : _Z3_ast? implicit) : _Z3_ast? {}
 [extern(cdecl, name="Z3_fpa_get_numeral_sign", lib=z3)]
-def Z3_fpa_get_numeral_sign(c : _Z3_context? implicit; t : _Z3_ast? implicit; sgn : int? implicit) : bool {}
+def Z3_fpa_get_numeral_sign(c : _Z3_context? implicit; t : _Z3_ast? implicit; sgn : bool? implicit) : bool {}
 [extern(cdecl, name="Z3_fpa_get_numeral_significand_string", lib=z3)]
 def Z3_fpa_get_numeral_significand_string(c : _Z3_context? implicit; t : _Z3_ast? implicit) : string {}
 [extern(cdecl, name="Z3_fpa_get_numeral_significand_uint64", lib=z3)]
