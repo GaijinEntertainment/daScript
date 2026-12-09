@@ -38,18 +38,6 @@ struct Args {
 let private HS = 512
 let private SLACK_ROWS = 64
 
-def private hash32(i : uint) : uint {
-    var x = i * 0x9E3779B9u + 0x7F4A7C15u
-    x ^= x >> 16u
-    x *= 0x85EBCA6Bu
-    x ^= x >> 13u
-    x *= 0xC2B2AE35u
-    x ^= x >> 16u
-    return x
-}
-
-def private hashed(i : uint; amp : float) : float => (float(hash32(i) & 0xFFFFu) / 32768.0 - 1.0) * amp
-
 [export, cold_path]
 def main : int {
     var parsed <- parse_args(type<Args>)
