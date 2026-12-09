@@ -7,6 +7,8 @@
 #include "daScript/simulate/debug_agent.h"
 
 namespace das {
+    extern "C" DAS_API void * jit_ast_quote ( uint64_t key, Context * context, LineInfoArg * at );
+    extern "C" DAS_API void * jit_ast_typedecl ( uint64_t hash, Context * context, LineInfoArg * at );
     DAS_CC_API char * ast_describe_typedecl ( TypeDecl * t, bool d_extra, bool d_contracts, bool d_module, Context * context, LineInfoArg * at );
     DAS_CC_API char * ast_describe_typedecl_cpp ( TypeDecl * t, bool d_substitureRef, bool d_skipRef, bool d_skipConst, bool d_redundantConst, bool d_ChooseSmartPtr, Context * context, LineInfoArg * at );
     DAS_CC_API char * ast_describe_expression ( Expression * t, Context * context, LineInfoArg * at );

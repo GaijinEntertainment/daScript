@@ -1023,6 +1023,8 @@ namespace das
     DAS_API uint64_t getFunctionHash ( Function * fun, SimNode * node, Context * context );
 
     DAS_CC_API uint64_t getFunctionAotHash ( Program * program, const Function * fun );
+    DAS_CC_API uint64_t getQuoteKey ( Function * fun, const Expression * quote );
+    DAS_CC_API bool functionHasAstConstants ( Function * fun );
     DAS_CC_API string getAotHashComment ( const Program * program, const Function * fun );
     uint64_t getVariableListAotHash ( const Program * program, const vector<const Variable *> & globs, uint64_t initHash );
 

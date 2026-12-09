@@ -54,6 +54,7 @@ namespace das {
     void * das_get_jit_half_to_float ();
     void * das_get_jit_float_to_half ();
     void * das_get_jit_ast_typedecl ();
+    void * das_get_jit_ast_quote ();
     void * das_get_jit_make_block ();
     void * das_get_jit_das_to_env ();
     void * das_get_jit_try_recover ();

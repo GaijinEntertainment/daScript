@@ -108,6 +108,7 @@ def private emit_aot_register_ctor_dtor(types : PrimitiveTypes?; funcs : array<F
     if (!empty(record_stream)) {
         byNameFn = declare_extern_fn("das_aot_register_by_name", regType)
     }
+    var astConstantsFn : LLVMOpaqueValue?
     let functionType = LLVMFunctionType(types.t_void, null, 0u, 0)
     // Private: each object defines it, so public linkage would clash when many link together.
     let reg_ctor = LLVMAddFunctionWithType(g_mod, "das_aot_register_constructor", functionType)
@@ -131,6 +132,14 @@ def private emit_aot_register_ctor_dtor(types : PrimitiveTypes?; funcs : array<F
             let by_name_key = types.ConstI64(hash(get_mangled_name(fun)))
             var by_name_args = array<LLVMValueRef>(by_name_key, publ_ptr)
             LLVMBuildCall2(ctor_builder, regType, byNameFn, by_name_args, "")
+        }
+        if (function_has_ast_constants(fun)) {
+            if (astConstantsFn == null) {
+                astConstantsFn = declare_extern_fn("das_aot_register_ast_constants", regType)
+            }
+            let constants_key = types.ConstI64(hash(get_mangled_name(fun)))
+            var ast_constants_args = array<LLVMValueRef>(constants_key, publ_ptr)
+            LLVMBuildCall2(ctor_builder, regType, astConstantsFn, ast_constants_args, "")
         }
     }
     if (!empty(declined)) {
