@@ -86,6 +86,8 @@ its name, or its name's hash - only at the record's first mention of it. A later
 the node number, and the reader reuses what it found the first time (`readExternals`). A function
 is found by the hash of its mangled name. A module parsed nameless renames itself on read, which
 changes its mangled names, so its functions stream the full name instead.
+A module's own function tables stream no keys: the reader computes each function's mangled
+name from the function it has just read, again except in a module parsed nameless.
 
 **The storage.** The vector storage (`SerializationStorageVector`, `ast_serializer.h`) backs
 every in-process stream. Writing grows the vector by doubling and counts the bytes in `writePos`,
