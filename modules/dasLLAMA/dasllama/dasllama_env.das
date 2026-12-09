@@ -477,6 +477,9 @@ struct public MetalEnv {
     @clarg_doc = "The DFlash2 round's verify encoded while its pass runs. 2 (default): a round whose verify reads no drafted id on the host before its join holds its pass unwaited under every acceptance, not only the greedy one - a sampled round's verify (the selection landing asking no penalty window over the drafts) is encoded and committed behind the pass, embedding its rows off the selector's picks, and the picks, with a drawing pass's candidates, q and stepped rng, land after the verify - and a hyper-connection or n-gram side-input model's round has its verify encoded while the pass runs, then the pass waited, the picks landed, the side rows gathered and poked, and the verify committed; 1 leaves the side-input model's verify encoded after its pass; 0 holds the greedy round of a model with neither alone (the A/B rails)."
     verify_ahead : int = 2
 
+    @clarg_doc = "The DFlash2 greedy round's next pass committed behind its verify: before the verify is waited the next round's pass is built with its kargs bound from a device block, the verify's tail lands the round's accepted count and copies that count's kargs into the block, and the pass - the commit of the accepted rows off the verify's captures, then the block from the next anchor - runs as the verify ends, with no wait for the host. A single stream's held greedy round over a model whose verify takes its rows off the device; 0 encodes the pass after the verify lands (the A/B rail)."
+    pass_ahead : bool = true
+
     @clarg_doc = "An n-gram side-input model's speculative commit stage as two buffers instead of five waited ones: the conv ring's save and the verify's rows into the ring encoded at the verify's tail, and a rejected round's ring restore and committed rows encoded after the recurrent replay in its buffer, which then commits unwaited like any model's replay; 0 runs the five waited buffers (the A/B rail)."
     commit_one : bool = true
 

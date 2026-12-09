@@ -3030,6 +3030,14 @@ var g_hz_undeclared = 0l            // conservative fallbacks taken (0 once migr
 var g_hz_cover_warned = false
 var g_hz_g0 = 0l                    // g_hz_gated at the last hz_arm — per-encoder dispatch index
 
+var private g_ka_block : MetalBuffer?   //! the device block an encode's kargs bind from (`kargs_block_begin`); null = inline bytes
+var private g_ka_rec : uint8?           //! the host block the same kargs' bytes are recorded into
+var private g_ka_cap = 0ul
+var private g_ka_off = 0ul
+var private g_ka_dry = false            //! the encode issues nothing: its kargs are recorded and its shape is summed
+var private g_ka_sum = 0ul              //! the encode's shape: its pipelines, bound buffers with their offsets, kargs sizes and grids
+var private g_ka_fits = true
+
 def hz_read(b : MetalBuffer?; off, len : uint64) {
     if ((g_hz_on || g_gr_on) && b != null) {
         g_hz_stage |> push(MemRange(buf = intptr(b), p0 = off, p1 = off + len, dst = false))
@@ -3062,7 +3070,9 @@ def hz_gate(enc : MetalComputeEncoder?) {
     if (g_gr_on || !g_hz_on) {
         return
     }
-    g_hz_gated++
+    if (!g_ka_dry) {
+        g_hz_gated++
+    }
     if (empty(g_hz_stage)) {
         // undeclared dispatch: serial semantics — barrier before it, and dirty forces one after
         if (g_hz_strict) {
@@ -3070,8 +3080,10 @@ def hz_gate(enc : MetalComputeEncoder?) {
         }
         g_hz_undeclared++
         if (g_hz_dirty || !empty(g_hz_pend)) {
-            metal_memory_barrier(enc)
-            g_hz_barriers++
+            if (!g_ka_dry) {
+                metal_memory_barrier(enc)
+                g_hz_barriers++
+            }
             g_hz_pend |> clear()
         }
         g_hz_dirty = true
@@ -3090,8 +3102,10 @@ def hz_gate(enc : MetalComputeEncoder?) {
         }
     }
     if (bar) {
-        metal_memory_barrier(enc)
-        g_hz_barriers++
+        if (!g_ka_dry) {
+            metal_memory_barrier(enc)
+            g_hz_barriers++
+        }
         g_hz_pend |> clear()
     }
     g_hz_dirty = false
@@ -3203,6 +3217,32 @@ def public metal_kernel_coverage_report {
 
 var private g_kskip_hit = false   //! the pipeline last set is one DASLLAMA_METAL_KERNEL_SKIP names: its dispatch is not issued
 
+let KARGS_BLOCK_ALIGN = 16ul   //! a kargs struct's stride in a block
+
+//! The encode from here to `kargs_block_end` binds every kargs struct from `blk` at a running offset in place of inline bytes
+//! and records the struct's bytes at the same offset of `rec` (`cap` bytes each); `dry` records and sums the shape with nothing
+//! issued, `enc` unread
+[arch(at="../ARCHITECTURE_GPU_MTP_ROUND.md#pass-ahead")]
+def kargs_block_begin(var blk : MetalBuffer?; var rec : void?; cap : uint64; dry : bool) {
+    g_ka_block = blk
+    g_ka_rec = unsafe(reinterpret<uint8?>(rec))
+    g_ka_cap = cap
+    g_ka_off = 0ul
+    g_ka_dry = dry
+    g_ka_sum = 0ul
+    g_ka_fits = true
+}
+
+//! the block encode ends: the bytes its kargs took, its shape's sum, and whether they fit the block (an encode that did not
+//! bound the overflowing structs inline)
+def kargs_block_end : tuple<bytes : uint64; sum : uint64; fits : bool> {
+    let res = (bytes = g_ka_off, sum = g_ka_sum, fits = g_ka_fits)
+    g_ka_block = null
+    g_ka_rec = null
+    g_ka_dry = false
+    return res
+}
+
 var private g_kskip : array<string>   //! DASLLAMA_METAL_KERNEL_SKIP's fragments, split once at the driver's init (`kskip_arm`)
 
 //! Split the kernel knockout knob into its fragments: the dispatch rail then matches a census name against them with no
@@ -3228,6 +3268,10 @@ def rows8_rows(nrows : int64; most : int64 = 8l) : bool => nrows >= int64(g_env_
 
 def kn_pipeline(enc : MetalComputeEncoder?; pso : MetalComputePipeline?) {
     if (!g_gr_on) {
+        if (g_ka_rec != null) {
+            g_ka_sum = hash_combine64(g_ka_sum, intptr(pso))
+            return if (g_ka_dry)
+        }
         g_kskip_hit = kskip_of(pso)
         g_kcov[intptr(pso)]++
         metal_set_pipeline(enc, pso)
@@ -3245,6 +3289,12 @@ def kn_buffer(enc : MetalComputeEncoder?; b : MetalBuffer?; off : uint64; slot :
         panic("kn_buffer: null buffer at slot {slot} (offset {off})")
     }
     if (!g_gr_on) {
+        if (g_ka_rec != null) {
+            g_ka_sum = hash_combine64(g_ka_sum, intptr(b))
+            g_ka_sum = hash_combine64(g_ka_sum, off)
+            g_ka_sum = hash_combine64(g_ka_sum, uint64(slot))
+            return if (g_ka_dry)
+        }
         metal_set_buffer(enc, b, off, slot)
         return
     }
@@ -3256,6 +3306,23 @@ def kn_buffer(enc : MetalComputeEncoder?; b : MetalBuffer?; off : uint64; slot :
 //! kargs is a stack local, long gone by the time graph_flush replays.
 def kn_bytes(enc : MetalComputeEncoder?; data : void?; len : uint64; slot : int) {
     if (!g_gr_on) {
+        if (g_ka_rec != null) {
+            let at = g_ka_off
+            g_ka_sum = hash_combine64(g_ka_sum, len)
+            g_ka_sum = hash_combine64(g_ka_sum, uint64(slot))
+            g_ka_off += (len + KARGS_BLOCK_ALIGN - 1ul) & ~(KARGS_BLOCK_ALIGN - 1ul)
+            if (g_ka_off <= g_ka_cap) {
+                unsafe {
+                    memcpy(reinterpret<void?>(g_ka_rec + at), data, len)
+                }
+                if (!g_ka_dry) {
+                    metal_set_buffer(enc, g_ka_block, at, slot)
+                }
+                return
+            }
+            g_ka_fits = false
+            return if (g_ka_dry)
+        }
         metal_set_bytes(enc, data, len, slot)
         return
     }
@@ -3274,6 +3341,7 @@ def kn_kargs(enc : MetalComputeEncoder?; var ka : auto(KA); slot : int) {
 
 def kn_tgmem(enc : MetalComputeEncoder?; bytes : uint64; idx : int) {
     if (!g_gr_on) {
+        return if (g_ka_dry)
         metal_set_threadgroup_memory_length(enc, bytes, idx)
         return
     }
@@ -3282,6 +3350,11 @@ def kn_tgmem(enc : MetalComputeEncoder?; bytes : uint64; idx : int) {
 
 def kn_dispatch(enc : MetalComputeEncoder?; grid, tg : uint3) {
     if (!g_gr_on) {
+        if (g_ka_rec != null) {
+            g_ka_sum = hash_combine64(g_ka_sum, uint64(grid.x) | (uint64(grid.y) << 32ul))
+            g_ka_sum = hash_combine64(g_ka_sum, uint64(grid.z) | (uint64(tg.x) << 32ul))
+            return if (g_ka_dry)
+        }
         if (!g_kskip_hit) {
             metal_dispatch_threadgroups(enc, grid, tg)
         }

@@ -286,6 +286,8 @@ def private walk_one(a : Args; m : Model; prompt : array<int64>) : int {
         if (a.metal) {
             let sel = metal_dflash_selected()
             print("device passes: {sel.selected} selected, {sel.held} held ({metal_verify_ahead_rounds()} sampled), {metal_dflash_accepted()} accepted on the device\n")
+            let pa = metal_pass_ahead_rounds()
+            print("passes committed behind a verify: {pa.taken} taken, {pa.lost} dropped, {pa.declined} rounds built none\n")
         }
     }
     print("plain: {decode(m, p.plain)}\n")

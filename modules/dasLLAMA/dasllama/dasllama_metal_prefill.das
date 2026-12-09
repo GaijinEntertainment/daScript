@@ -257,12 +257,13 @@ class MetalHalfRows : GkClampRows {
 }
 
 //! `n` f32 elements of `bx` from element `xoff` as halves at element `hoff` of `bxh`, scaled by `scale`; `hbase` binds `bxh`
-//! at that byte offset, `hoff` counted from it - a destination past a 32-bit element offset of the buffer's start
+//! at that byte offset, `hoff` counted from it - a destination past a 32-bit element offset of the buffer's start. The grid
+//! covers `grid_n` elements (-1: `n`), so an encode whose count varies can keep one shape
 def tw_half(enc : MetalComputeEncoder?; bx, bxh : MetalBuffer?; n : int64; scale : float = 1.0; hoff : uint64 = 0ul; xoff : uint64 = 0ul;
-            hbase : uint64 = 0ul) {
+            hbase : uint64 = 0ul; grid_n : int64 = -1l) {
     var a = gk_f16_rows_args(uint(n), scale, uint(hoff))
     a.xoff = uint(xoff)
-    enc_half_rows(enc, bx, bxh, hbase, a, (n + 3l) / 4l)
+    enc_half_rows(enc, bx, bxh, hbase, a, ((grid_n < 0l ? n : grid_n) + 3l) / 4l)
 }
 
 //! The window's `rows` roped K and V rows from row `src_row` of the layer's panels into a mirror slab of codec `dt` at byte
@@ -10280,6 +10281,14 @@ def private pf_split_k_part(bytes : uint64) : MetalBuffer? {
     }
     g_pf_sk_flip = !g_pf_sk_flip
     return g_pf_sk_flip ? g_pf_sk_part2 : g_pf_sk_part
+}
+
+//! which of the two scratch planes the next split-K site takes, and that turn set: an encode repeated for its kargs alone
+//! (`kargs_block_begin`'s dry form) starts where the real one did
+def pf_split_k_turn() : bool => g_pf_sk_flip
+
+def pf_split_k_turn_set(turn : bool) {
+    g_pf_sk_flip = turn
 }
 
 //! whether a window of `live` rows takes the 16-row split stamp `pso`: one 32-row tile holds it and it fits 16 rows - the tensor op

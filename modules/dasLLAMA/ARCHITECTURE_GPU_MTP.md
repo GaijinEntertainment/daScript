@@ -64,7 +64,7 @@ words and the one row (`s.logits`), never the rows' logits; the round's land (`M
 then encodes what needs the count: the recurrent replay over rows 0..n on a reject (`encode_dn_replay`, its own waited command
 buffer: the scan stages take their row count as encode-time state) and the drafter's commit of those rows, staged at the head
 of the next pass - the drafter's ring slot and context position are host arithmetic, so the next pass is encoded after the
-words land. A round the host must see first - a selection ask listing the drafts, an n-gram side input, hyper-connection carries
+words land, unless the round committed it behind the verify (`ARCHITECTURE_GPU_MTP_ROUND.md#pass-ahead`). A round the host must see first - a selection ask listing the drafts, an n-gram side input, hyper-connection carries
 (`metal_verify_takes_device_rows`) - waits the pass and lands the picks before the verify, unless the verify is encoded ahead
 (`ARCHITECTURE_GPU_MTP_ROUND.md#verify-ahead`); a sampled round lands every row's
 logits, and one drafting above the drafter's temperature 0 ends its pass in the selector's sampled walk, whose candidates and q
