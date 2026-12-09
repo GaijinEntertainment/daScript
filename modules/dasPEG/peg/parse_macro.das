@@ -25,7 +25,6 @@ options stack = 10000000
 options _cyclomatic_complexity = 0
 options _function_length = 0
 
-var times_invoked : uint64 = 0 |> uint64()
 
 struct MacroRule {
     @do_not_delete rule : ExprLet?// from let rule: type
@@ -356,7 +355,8 @@ class ParseMacro : AstCallMacro {
 
         var gram : array<Definition>
 
-        var gen <- ParserGenerator(id = times_invoked++, at = expr.at)
+        let id_key = "{expr.at.line}:{expr.at.column}:{expr.at.last_line}:{expr.at.last_column}"
+        var gen <- ParserGenerator(id = hash(id_key), at = expr.at)
 
         gram |> reserve(length(rules_))
         for (mrule in rules_) {
