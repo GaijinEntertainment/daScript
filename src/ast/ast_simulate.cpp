@@ -4010,7 +4010,7 @@ namespace das
                     auto & gfun = context.functions[index];
                     gfun.name = context.code->allocateName(pfun->name);
                     gfun.mangledName = context.code->allocateName(mangledName);
-                    gfun.debugInfo = helper.makeFunctionDebugInfo(*pfun);
+                    gfun.debugInfo = helper.makeFunctionDebugInfo(*pfun, mangledName, false);
                     if ( folding ) {
                         gfun.debugInfo->flags &= ~ (FuncInfo::flag_init | FuncInfo::flag_shutdown);
                     }
