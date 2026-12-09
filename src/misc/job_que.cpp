@@ -69,6 +69,11 @@ namespace das {
 
     constexpr uint32_t SPIN_WAIT_WORD_FREE_PASSES = 4096u;
     constexpr uint32_t SPIN_WAIT_WORD_CLOCK_STRIDE = 64u;
+    static_assert(sizeof(std::atomic<uint32_t>) == sizeof(uint32_t)
+        && alignof(std::atomic<uint32_t>) == alignof(uint32_t),
+        "spin_wait_word and store_word access a raw uint32_t as std::atomic<uint32_t>");
+    static_assert(std::atomic<uint32_t>::is_always_lock_free,
+        "spin_wait_word and store_word need a lock-free std::atomic<uint32_t>");
 
     // src/builtin/ARCHITECTURE_JOBQUE.md#spin-wait-word
     bool spinWaitWord ( const void * word, uint32_t was, int32_t limitUs, Context * context, LineInfoArg * at ) {
@@ -88,6 +93,12 @@ namespace das {
             }
             if ( deadline.expired(false) ) return false;
         }
+    }
+
+    // src/builtin/ARCHITECTURE_JOBQUE.md#spin-wait-word
+    void storeWord ( void * word, uint32_t value, Context * context, LineInfoArg * at ) {
+        if ( !word ) context->throw_error_at(at, "store_word: the word is null");
+        static_cast<std::atomic<uint32_t> *>(word)->store(value, std::memory_order_release);
     }
 }
 

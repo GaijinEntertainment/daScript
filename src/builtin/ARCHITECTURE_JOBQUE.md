@@ -149,7 +149,14 @@ that ends inside it, the common one, costs no clock read. The second reads the c
 every `SPIN_WAIT_WORD_CLOCK_STRIDE` passes and returns false at `limit_usec`, counted from the
 second spin's start; a limit of zero or less ends the wait after the first. The caller owns
 what a false means - its own blocking wait, or an error. The function never parks the thread,
-so it belongs where the answer is microseconds away.
+so it belongs where the answer is microseconds away. A daslang thread that writes the word
+stores it with `store_word(word, value)`, an atomic release store: a plain store against the
+atomic loads is a data race, which ThreadSanitizer reports. Both functions access the raw word
+as `std::atomic<uint32_t>`. The C++17 object model does not define that access - the defined
+form is C++20's `std::atomic_ref` - so it is an implementation constraint, not portable C++17:
+`static_assert`s in `src/misc/job_que.cpp` hold the type to the size and alignment of
+`uint32_t` and to lock-free, which makes a toolchain where the access would not be a plain word
+access fail to build.
 
 ### Idle channel consumers {#channel-idle-wait}
 

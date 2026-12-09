@@ -4837,6 +4837,7 @@ The JOBQUE module provides low-level job queue and threading primitives. It incl
 - `inc` - Atomically increments the integer value and returns the result.
 - `set` - Sets the atomic integer to the specified value.
 - `spin_wait_word` - Waits on a 32-bit word another party writes: returns true once the word at word differs from was, false once limit_usec microseconds pass with it unchanged.
+- `store_word` - Stores value into the 32-bit word at word with an atomic release store: the writer side of spin_wait_word when the writer is a daslang thread.
 - `with_atomic32` - Creates an `Atomic32` scoped to the given block and automatically destroys it afterward.
 - `with_atomic64` - Creates an `Atomic64` scoped to the given block and automatically destroys it afterward.
 

@@ -2061,6 +2061,9 @@ namespace das {
             addExtern<DAS_BIND_FUN(spinWaitWord)>(*this, lib, "spin_wait_word",
                 SideEffects::accessExternal, "spinWaitWord")
                     ->args({ "word", "was", "limit_usec", "context","line" })->unsafeOperation = true;
+            addExtern<DAS_BIND_FUN(storeWord)>(*this, lib, "store_word",
+                SideEffects::modifyExternal, "storeWord")
+                    ->args({ "word", "value", "context","line" })->unsafeOperation = true;
             // lock box
             addExtern<DAS_BIND_FUN(lockBoxCreate)>(*this, lib, "lock_box_create",
                 SideEffects::invoke, "lockBoxCreate")
