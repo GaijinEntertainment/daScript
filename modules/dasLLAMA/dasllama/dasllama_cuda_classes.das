@@ -46,6 +46,7 @@ let CUD_ALT_PF_HC_FUSED = 256l   //! `cuda_alt` bit 8: the prompt window's mixer
 let CUD_ALT_PF_MOE_FEED = 512l   //! `cuda_alt` bit 9: the prompt window's FP4 expert feed quantized a position, gathered as it stands (`CuMoeGatherFp4`)
 let CUD_ALT_PF_HC_UP16 = 1024l   //! `cuda_alt` bit 10: a fused mixer site's up GEMM stores half floats (`CuQ8MmqY16`), the tail reads them (`CuHcMixG16`)
 let CUD_ALT_PF_DN_PRE = 2048l   //! `cuda_alt` bit 11: the chunked scan reads each chunk's gates, inverse and query-key triangle off `CuDnChunkIntra`'s records
+let CUD_ALT_HC_MIX_ONE = 4096l   //! `cuda_alt` bit 12: a token step's mixer site over Q8_0 planes in one launch (`CuHcMixOneQ8`)
 
 //! whether the alternate shape `bit` of `cuda_alt` is asked
 def cud_alt(bit : int64) : bool => (g_env_vulkan.cuda_alt & bit) != 0l

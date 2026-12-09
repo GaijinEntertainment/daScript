@@ -6,11 +6,12 @@ options _dasllama_internal = true
 // The hyper-connection mixer site on the CUDA home, model-free, at the Qwen4-35B's shape (4 streams of 2048, low rank
 // 256, Q8_0 down and up planes): today's chain of launches (the fused norm and scatter logits, the feed's requant, the
 // down product, the low-rank requant, the up product, the gated mean) against the one-launch kernel
-// (`_lab_cuda_hc_mix.das`), at each row count of --rows. The one-launch kernel's rows and logits are checked against the
-// chain's before a figure prints; an arm's figure is its best round, microseconds a site on the host wall and between
-// CUDA events, a round's sites walking a ring of the planes' copies and alternating two outputs.
+// (`CuHcMixOneQ8`), at each row count of --rows. The one-launch kernel's rows and logits are checked against the
+// chain's before a figure prints; an arm's figure is its best round, microseconds a site between CUDA events, its sites
+// replayed as one captured graph - the served shape, a token step being one graph - and launched one by one, a round's
+// sites walking a ring of the planes' copies and alternating two outputs.
 //
-//   DASLLAMA_GPU=1 DASLLAMA_CUDA=1 bin/daslang -jit modules/dasLLAMA/harness/cuda_hc_mix_lab.das -- [--rows 1,4,8,16] [--ctas 0,72] [--knock]
+//   DASLLAMA_GPU=1 DASLLAMA_CUDA=1 bin/daslang -jit modules/dasLLAMA/harness/cuda_hc_mix_lab.das -- [--rows 1,4,8,16] [--ctas 0,36]
 
 require dasllama/dasllama_lint public
 require dasllama/dasllama_cuda_common
@@ -24,7 +25,6 @@ require daslib/f16_cvt
 require daslib/clargs
 require _cuda_time
 require _prompt_files   // id_list
-require _lab_cuda_hc_mix
 require math
 
 [CommandLineArgs]
@@ -37,12 +37,10 @@ struct Args {
     lr : int = 256
     @clarg_doc = "Row counts, comma-separated, 1 to 16"
     rows : string = "1,4,8,16"
-    @clarg_doc = "The one-launch kernel's grids, comma-separated; 0 = a block an SM"
+    @clarg_doc = "The one-launch kernel's grids, comma-separated; 0 = the driver's: its tiles, under the blocks the card holds at once"
     ctas : string = "0"
     @clarg_doc = "The rows from which the chain's down product takes the rows tensor leaf"
     leaf_from : int = 5
-    @clarg_doc = "Beside each one-launch figure, the kernel cut after its first pass, its second and its third"
-    knock : bool
     @clarg_doc = "Sites a timed round"
     reps : int = 20
     @clarg_doc = "Copies of the weight planes a round walks in turn"
@@ -94,7 +92,7 @@ def main : int {   // nolint:STYLE037,STYLE038 - one linear measurement sweep, a
         return 1
     }
     var failed <- cud_ensure_all()
-    if (!empty(failed) || !ensure_lab_hc_mix_one()) {
+    if (!empty(failed) || !ensure_hc_mix_one_q8()) {
         print("kernels refused: {failed}\n")
         return 1
     }
@@ -123,10 +121,10 @@ def main : int {   // nolint:STYLE037,STYLE038 - one linear measurement sweep, a
     }
     var s = g_cud.stream
     let nring = max(a.ring, 1)
-    var rdq <- [for (_c in range(nring)); buf_upload(dq, s)]
-    var rds <- [for (_c in range(nring)); buf_upload(ds, s)]
-    var ruq <- [for (_c in range(nring)); buf_upload(uq, s)]
-    var rus <- [for (_c in range(nring)); buf_upload(us, s)]
+    let rdq <- [for (_c in range(nring)); buf_upload(dq, s)]
+    let rds <- [for (_c in range(nring)); buf_upload(ds, s)]
+    let ruq <- [for (_c in range(nring)); buf_upload(uq, s)]
+    let rus <- [for (_c in range(nring)); buf_upload(us, s)]
     let dres = buf_upload(resf, s)
     let dgam = buf_upload(gam, s)
     let dwinj = buf_upload(winjf, s)
@@ -147,10 +145,10 @@ def main : int {   // nolint:STYLE037,STYLE038 - one linear measurement sweep, a
     let dsf = cuda_mem_alloc(uint64(hc_mix_one_floats(int64(dim), int64(hc), int64(lr)) * 4l))
     let dcnt = buf_upload([0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u], s)
     // two outputs an arm, alternated between a round's sites
-    var xbc <- [for (_c in range(2)); cuda_mem_alloc(uint64(maxr * dim * 4))]
-    var injc <- [for (_c in range(2)); cuda_mem_alloc(uint64(maxr * hc * 4))]
-    var xbo <- [for (_c in range(2)); cuda_mem_alloc(uint64(maxr * dim * 4))]
-    var injo <- [for (_c in range(2)); cuda_mem_alloc(uint64(maxr * hc * 4))]
+    let xbc <- [for (_c in range(2)); cuda_mem_alloc(uint64(maxr * dim * 4))]
+    let injc <- [for (_c in range(2)); cuda_mem_alloc(uint64(maxr * hc * 4))]
+    let xbo <- [for (_c in range(2)); cuda_mem_alloc(uint64(maxr * dim * 4))]
+    let injo <- [for (_c in range(2)); cuda_mem_alloc(uint64(maxr * hc * 4))]
     var hx1, hx2, hi1, hi2 : array<float>
     hx1 |> reserve_resize(int64(maxr * dim))
     hx2 |> reserve_resize(int64(maxr * dim))
@@ -159,7 +157,9 @@ def main : int {   // nolint:STYLE037,STYLE038 - one linear measurement sweep, a
     var hcnt : array<uint>
     hcnt |> reserve_resize(8l)
     let sms = g_cud.sm_count
-    print("mixer site [hc {hc} x dim {dim}, low rank {lr}], Q8_0 planes {double(long_length(dq) + long_length(uq)) * 4.0lf / 1048576.0lf:.1f} MB a site, ring of {nring}, {sms} SMs\n")
+    let cap = cud_kernel_grid_cap("hc_mix_one_q8_cuda")
+    let own = int(min(cap, hc_mix_one_tiles(int64(dim), int64(hc), int64(lr))))
+    print("mixer site [hc {hc} x dim {dim}, low rank {lr}], Q8_0 planes {double(long_length(dq) + long_length(uq)) * 4.0lf / 1048576.0lf:.1f} MB a site, ring of {nring}, {sms} SMs, the one-launch kernel holds {cap} blocks at once\n")
     for (nr64 in id_list(a.rows, 1l, int64(maxr))) {
         let nr = int(nr64)
         let leaf = nr >= a.leaf_from
@@ -183,29 +183,40 @@ def main : int {   // nolint:STYLE037,STYLE038 - one linear measurement sweep, a
             var pcm = GkHcMixArgs(dim = uint(dim), hc = uint(hc), rows = uint(nr))
             enc_hc_mix_cls(s, fixed_array(dxn, dgate, xbc[oi]), pcm, int64((dim * nr + 255) / 256))
         }
-        let one = $(ri, oi, ctas, stop : int) {
+        let one = $(ri, oi, ctas : int) {
             var pco = HcMixOneArgs(dim = uint(dim), hc = uint(hc), lr = uint(lr), rows = uint(nr), nctas = uint(ctas), woff = 0u, ioff = 0u,
-                inj_on = 1u, dblk = 0u, ublk = 0u, eps = 1.0e-6, inv_hc = 1.0 / float(hc), stop = uint(stop))
-            enc_lab_hc_mix_one(s, fixed_array(dres, dgam, dwinj, rdq[ri], rds[ri], ruq[ri], rus[ri], dsq, dsf, dcnt, injo[oi], xbo[oi]), pco, int64(ctas))
+                inj_on = 1u, dblk = 0u, ublk = 0u, eps = 1.0e-6)
+            enc_hc_mix_one_q8(s, fixed_array(dres, dgam, dwinj, rdq[ri], rds[ri], ruq[ri], rus[ri], dsq, dsf, dcnt, injo[oi], xbo[oi]), pco, int64(ctas))
         }
         invoke(chain, 0, 0)
         cuda_memcpy_dtoh(unsafe(addr<void?>(hx1[0])), xbc[0], uint64(nr * dim * 4), s)
         cuda_memcpy_dtoh(unsafe(addr<void?>(hi1[0])), injc[0], uint64(nr * hc * 4), s)
         cud_sync()
-        let t_chain <- cuda_race_arms(10, 2, a.reps, 1) $(_arm, i) {
+        var inscope t_chain <- cuda_race_arms(10, 2, a.reps, 1) $(_arm, i) {
             invoke(chain, i % nring, i & 1)
         }
-        print("rows {nr}: chain ({leaf ? "rows leaf" : "gemv"} down) {t_chain[0].event:.1f} us events, {t_chain[0].wall:.1f} us wall\n")
+        // the served shape: a token step replays its sites as one captured graph, where a launch costs no call of its own
+        var g_chain = cuda_graph_capture(s) {
+            for (i in range(a.reps)) {
+                invoke(chain, i % nring, i & 1)
+            }
+        }
+        var inscope tg_chain <- cuda_race_arms(10, 2, 8, 1) $(_arm, _i) {
+            cuda_graph_launch(g_chain, s)
+        }
+        cuda_graph_destroy(g_chain)
+        let gus_chain = tg_chain[0].event / double(a.reps)
+        print("rows {nr}: chain ({leaf ? "rows leaf" : "gemv"} down) {gus_chain:.1f} us a site in a captured graph; launched one by one {t_chain[0].event:.1f} us events, {t_chain[0].wall:.1f} us wall\n")
         {
             for (ct64 in id_list(a.ctas, 0l, 4096l)) {
-                let ctas = ct64 == 0l ? sms : int(ct64)
+                let ctas = ct64 == 0l ? own : int(ct64)
                 cuda_memset_d8(dcnt, 0u8, 32ul, s)
-                invoke(one, 0, 0, ctas, 0)
+                invoke(one, 0, 0, ctas)
                 cuda_memcpy_dtoh(unsafe(addr<void?>(hcnt[0])), dcnt, 32ul, s)
                 cuda_memcpy_dtoh(unsafe(addr<void?>(hx2[0])), xbo[0], uint64(nr * dim * 4), s)
                 cuda_memcpy_dtoh(unsafe(addr<void?>(hi2[0])), injo[0], uint64(nr * hc * 4), s)
                 cud_sync()
-                if (hcnt[4] != 0u) {
+                if (hcnt[HC_MIX_ONE_STALL] != 0u) {
                     print("rows {nr}: one launch (grid {ctas}) REFUSED - the grid's blocks are not all resident at once\n")
                     continue
                 }
@@ -215,28 +226,20 @@ def main : int {   // nolint:STYLE037,STYLE038 - one linear measurement sweep, a
                     print("rows {nr}: one launch (grid {ctas}) REFUSED - rows {dx * 100.0:.4f}%, logits {di * 100.0:.4f}% off the chain's\n")
                     continue
                 }
-                let t_one <- cuda_race_arms(10, 2, a.reps, 1) $(_arm, i) {
-                    invoke(one, i % nring, i & 1, ctas, 0)
+                var inscope t_one <- cuda_race_arms(10, 2, a.reps, 1) $(_arm, i) {
+                    invoke(one, i % nring, i & 1, ctas)
                 }
-                print("rows {nr}: one launch (grid {ctas}) {t_one[0].event:.1f} us events, {t_one[0].wall:.1f} us wall = {t_one[0].event / t_chain[0].event:.2f} of the chain; rows {dx * 100.0:.4f}%, logits {di * 100.0:.4f}% off the chain's\n")
-                if (a.knock) {   // the kernel's knockouts: its rows are not the site's
-                    let t_k1 <- cuda_race_arms(10, 2, a.reps, 1) $(_arm, i) {
-                        invoke(one, i % nring, i & 1, ctas, 1)
+                var g_one = cuda_graph_capture(s) {
+                    for (i in range(a.reps)) {
+                        invoke(one, i % nring, i & 1, ctas)
                     }
-                    let t_k2 <- cuda_race_arms(10, 2, a.reps, 1) $(_arm, i) {
-                        invoke(one, i % nring, i & 1, ctas, 2)
-                    }
-                    let t_k3 <- cuda_race_arms(10, 2, a.reps, 1) $(_arm, i) {
-                        invoke(one, i % nring, i & 1, ctas, 3)
-                    }
-                    let t_k9 <- cuda_race_arms(10, 2, a.reps, 1) $(_arm, i) {
-                        invoke(one, i % nring, i & 1, ctas, 9)
-                    }
-                    let t_k4 <- cuda_race_arms(10, 2, a.reps, 1) $(_arm, i) {
-                        invoke(one, i % nring, i & 1, ctas, 4)
-                    }
-                    print("rows {nr}: cut (grid {ctas}) the meets alone {t_k9[0].event:.1f} us, after pass A {t_k1[0].event:.1f} us, after B {t_k2[0].event:.1f} us, after C {t_k3[0].event:.1f} us, whole less pass D's products {t_k4[0].event:.1f} us\n")
                 }
+                var inscope tg_one <- cuda_race_arms(10, 2, 8, 1) $(_arm, _i) {
+                    cuda_graph_launch(g_one, s)
+                }
+                cuda_graph_destroy(g_one)
+                let gus_one = tg_one[0].event / double(a.reps)
+                print("rows {nr}: one launch (grid {ctas}) {gus_one:.1f} us a site in a captured graph = {gus_one / gus_chain:.2f} of the chain; launched one by one {t_one[0].event:.1f} us events, {t_one[0].wall:.1f} us wall; rows {dx * 100.0:.4f}%, logits {di * 100.0:.4f}% off the chain's\n")
             }
         }
     }

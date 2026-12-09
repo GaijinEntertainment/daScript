@@ -742,3 +742,484 @@ class CuQ8kActRqFeed : ActRqT {
         rq_body()
     }
 }
+
+struct HcMixOneArgs {
+    dim : uint       //! a stream's width, whole 32-blocks
+    hc : uint        //! the residual streams, four at most
+    lr : uint        //! the low rank, whole 32-blocks
+    rows : uint      //! the live rows, sixteen at most
+    nctas : uint     //! the grid: every block resident at once (`cud_kernel_grid_cap`)
+    woff : uint      //! the site's gamma rows in wn
+    ioff : uint      //! the site's scatter rows in winj; a site with no logits passes rows inside the plane
+    inj_on : uint    //! the site has scatter logits (a head mixer has none)
+    dblk : uint      //! the down plane's first unit
+    ublk : uint      //! the up plane's first unit
+    eps : float
+}
+
+let HC_MIX_ONE_ROWS = 16l       //! the rows a product holds
+let HC_MIX_ONE_ROWS_U = 16u     //! ... as the kernel reads it
+let HC_MIX_ONE_COUNTERS = 8l    //! the counter words a site's launches share: three meets, the exit, a stalled meet's mark
+let HC_MIX_ONE_STALL = 4        //! ... the mark's word
+let private HC_MIX_ONE_SPIN = 2000000u   //! the passes a meet takes before it gives up and sets the mark
+
+//! whether `HcMixOneT` serves a mixer site of `hc` streams of `dim` at low rank `lr`: whole 32-blocks, four streams at most
+def hc_mix_one_fits(dim, hc, lr : int64) : bool => hc >= 1l && hc <= 4l && dim % 32l == 0l && lr % 32l == 0l && lr >= 32l
+
+//! the scratch words a site takes: the down product's feed and the up product's, 128 a 32-block
+def hc_mix_one_words(dim, hc, lr : int64) : int64 => (hc * dim / 32l + lr / 32l) * 128l
+
+//! ... and its scratch floats: both feeds' scales, the up feed's block sums, the streams' squares, the scatter dots, the
+//! low-rank sums a stream
+def hc_mix_one_floats(dim, hc, lr : int64) : int64 => (hc * dim / 32l + 2l * (lr / 32l)) * 16l + HC_MIX_ONE_ROWS * (hc + hc * hc + hc * lr)
+
+//! the most tiles a pass of `HcMixOneT` walks: a grid past it only idles blocks at the meets
+def hc_mix_one_tiles(dim, hc, lr : int64) : int64 => max(max(hc * (lr / 16l), (dim / 16l + 1l) / 2l), HC_MIX_ONE_ROWS * hc)
+
+//! A hyper-connection mixer site over up to sixteen rows in ONE launch, the body every pair of plane formats stamps: the
+//! grid is `nctas` blocks, all resident at once, that meet three times on counters in device memory; every tile stores
+//! outputs no other tile writes, so no sum crosses blocks. The feeds are Q8_0 blocks in the rows tensor leaf's lane order.
+//! Pass A, a tile a (row, stream): the stream under its gammas quantized into the down product's feed, its sum of squares
+//! and its scatter dots. Pass B, a tile a (stream, sixteen down rows): the int8 tensor product over the stream's K, eight
+//! warps a K split. Pass C, a tile a row: silu(lo / hc) under the inverse norms into the up product's feed, and the row's
+//! scatter logits. Pass D, a tile two groups of sixteen outputs by the streams: a warp multiplies its sixteen up rows by
+//! the low-rank rows and gates its stream's normed elements, and the tile's first two warps store the streams' mean.
+//! The up plane's member comes through the `u_` hooks: a format with a min term takes it off the up feed's block sums.
+//! Single-shape on the down side: its plane is Q8_0's, so a superblock down member widens the `d_` hooks the same way
+[ |> template_struct_instance]
+class template HcMixOneT : GkWgReduce {
+    @ssbo @binding = 0 @readonly res : array<float>                     //! the wide rows, [rows x hc x dim]
+    @ssbo @binding = 1 @readonly @role = "weight" wn : array<float>     //! the gamma rows
+    @ssbo @binding = 2 @readonly @role = "weight" winj : array<float>   //! the scatter rows
+    @ssbo @binding = 7 sq : array<uint>      //! the feeds, 128 words a 32-block: the down product's, then the up product's
+    @ssbo @binding = 7 sq4 : array<uint4>
+    @ssbo @binding = 8 sf : array<float>     //! the feeds' scales and the up feed's block sums (sixteen a block, in feed slots), squares [16 x hc], scatter dots [16 x hc x hc], lo [16 x hc x lr]
+    @ssbo @binding = 8 sf4 : array<float4>
+    @ssbo @binding = 9 cnt : array<uint>     //! the meets' counters, the exit's, and a stalled meet's mark
+    @ssbo @binding = 10 inj : array<float>   //! the scatter logits, [rows x hc]
+    @ssbo @binding = 11 xb : array<float>    //! the block input rows, [rows x dim]
+    @kargs pa : HcMixOneArgs
+    @workgroup red : float[2048]    //! a tile's accumulators or gated elements, [warp][lane][element]
+    @workgroup sinv : float[64]     //! the streams' inverse norms, [16 x hc]
+
+    def abstract d_quants(wrow, blk, t : uint) : uint2   //! the lane's words of block `blk` of the down row at `wrow`: its k 4t.., its k 16 + 4t..
+    def abstract d_scale(wrow, blk : uint) : float       //! ... the block's scale
+    def abstract u_row_units : uint                                   //! the plane units an up row spans
+    def u_raw(wrow, blk, t : uint) : uint4 => uint4(0u)               //! the scale words a block's reads share, loaded once (the default loads none)
+    def abstract u_scale_min(raw : uint4; wrow, blk : uint) : float2  //! the up block's scale and its min term's factor
+    def abstract u_quants(raw : uint4; wrow, blk, t : uint) : uint2   //! the lane's words of the up block: its k 4t.., its k 16 + 4t..
+    def abstract u_mins : bool                                        //! the up format carries a min term
+
+    //! every block of the grid has stored its pass before any goes on
+    def grid_sync(i : uint) {
+        barrier()
+        if (gl_LocalInvocationID.x == 0u) {
+            atomicAdd(cnt[i], 1u)
+            var n = 0u
+            while (volatile_load(cnt[i]) < pa.nctas && n < HC_MIX_ONE_SPIN) {
+                n += 1u
+            }
+            if (n >= HC_MIX_ONE_SPIN) {
+                cnt[HC_MIX_ONE_STALL] = 1u
+            }
+        }
+        barrier()
+    }
+
+    //! the lane's Q8_0 quant `q` of `x` in its 32-lane block, the block's scale `d`
+    def quant_lane(x : float; var q : uint&; var d : float&) {
+        d = q8k_amax5(abs(x)) / 127.0
+        let id = d != 0.0 ? 1.0 / d : 0.0
+        q = uint(int(round(x * id))) & 255u
+    }
+
+    //! the lanes' quants `q` of row `col` of 32-block `blk` into the feed at `base`, the block's scale `d` into its slot at `sbase`
+    def feed_store(base, sbase, blk, col, lane, q : uint; d : float) {
+        let w = q | (gk_subgroup_xor_u(q, 1u) << 8u) | (gk_subgroup_xor_u(q, 2u) << 16u) | (gk_subgroup_xor_u(q, 3u) << 24u)
+        if ((lane & 3u) == 0u) {
+            sq[base + blk * 128u + (4u * (col % 8u) + (lane % 16u) / 4u) * 4u + (col / 8u) * 2u + lane / 16u] = w
+        }
+        if (lane == 0u) {
+            sf[sbase + blk * 16u + gk_feed_slot(col)] = d
+        }
+    }
+
+    [spirv_inline, arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#cuda-hc-mix-one")]
+    def hc_mix_one_body {   // nolint:STYLE037,STYLE038 - one kernel: its passes share the feeds and the sums
+        let pid = gl_WorkGroupID.x
+        let tid = gl_LocalInvocationID.x
+        let warp = tid >> 5u
+        let lane = tid & 31u
+        let g = lane >> 2u
+        let t = lane & 3u
+        let hcd = pa.hc * pa.dim
+        let nbk = hcd / 32u          // K's 32-blocks
+        let nbs = pa.dim / 32u       // a stream's
+        let nbl = pa.lr / 32u        // the low rank's
+        let fu = nbk * 128u          // the up feed's first word
+        let su = nbk * 16u           // ... its scales' first float
+        let sm = su + nbl * 16u      // ... its block sums'
+        let ss_base = sm + nbl * 16u
+        let inj_base = ss_base + HC_MIX_ONE_ROWS_U * pa.hc
+        let lo_base = inj_base + HC_MIX_ONE_ROWS_U * pa.hc * pa.hc
+        let h1 = min(1u, pa.hc - 1u)   // a stream past the model's redoes the last one, never stored
+        let h2 = min(2u, pa.hc - 1u)
+        let h3 = min(3u, pa.hc - 1u)
+        let inv_hc = 1.0 / float(pa.hc)
+        // pass A
+        var tile = pid
+        while (tile < pa.rows * pa.hc) {
+            let row = tile / pa.hc
+            let c = tile % pa.hc
+            var ssq = 0.0
+            var a0 = 0.0
+            var a1 = 0.0
+            var a2 = 0.0
+            var a3 = 0.0
+            var sb = warp
+            while (sb < nbs) {
+                // eight of the warp's blocks a turn, their loads issued together
+                var v, gm, w0, w1, w2, w3 : float[8]
+                for [unroll] (u in range(8)) {
+                    let e = (c * nbs + min(sb + uint(u) * 8u, nbs - 1u)) * 32u + lane
+                    v[u] = res[row * hcd + e]
+                    gm[u] = wn[pa.woff + e]
+                    w0[u] = winj[pa.ioff + e]
+                    w1[u] = winj[pa.ioff + h1 * hcd + e]
+                    w2[u] = winj[pa.ioff + h2 * hcd + e]
+                    w3[u] = winj[pa.ioff + h3 * hcd + e]
+                }
+                for [unroll] (u in range(8)) {
+                    if (sb + uint(u) * 8u < nbs) {
+                        let x = v[u] * gm[u]
+                        ssq += v[u] * v[u]
+                        a0 += x * w0[u]
+                        a1 += x * w1[u]
+                        a2 += x * w2[u]
+                        a3 += x * w3[u]
+                        var q = 0u
+                        var d = 0.0
+                        quant_lane(x, q, d)
+                        feed_store(0u, 0u, c * nbs + sb + uint(u) * 8u, row, lane, q, d)
+                    }
+                }
+                sb += 64u
+            }
+            ssq = gk_subgroup_add(ssq)
+            a0 = gk_subgroup_add(a0)
+            a1 = gk_subgroup_add(a1)
+            a2 = gk_subgroup_add(a2)
+            a3 = gk_subgroup_add(a3)
+            if (lane == 0u) {
+                part[warp * 8u] = ssq
+                part[warp * 8u + 1u] = a0
+                part[warp * 8u + 2u] = a1
+                part[warp * 8u + 3u] = a2
+                part[warp * 8u + 4u] = a3
+            }
+            barrier()
+            if (tid < 5u) {   // thread q sums partial q of the eight warps
+                var s = 0.0
+                for [unroll] (w in range(8)) {
+                    s += part[uint(w) * 8u + tid]
+                }
+                if (tid == 0u) {
+                    sf[ss_base + row * pa.hc + c] = s
+                } elif (tid - 1u < pa.hc) {
+                    sf[inj_base + (row * pa.hc + (tid - 1u)) * pa.hc + c] = s
+                }
+            }
+            barrier()
+            tile += pa.nctas
+        }
+        grid_sync(0u)
+        // pass B
+        let nrg = (pa.lr + 15u) / 16u
+        tile = pid
+        while (tile < pa.hc * nrg) {
+            let c = tile / nrg
+            let m0 = (tile % nrg) * 16u
+            let wa0 = pa.dblk + min(m0 + g, pa.lr - 1u) * nbk + c * nbs
+            let wb0 = pa.dblk + min(m0 + g + 8u, pa.lr - 1u) * nbk + c * nbs
+            var f : coopmatAcc_f32_16x16
+            var sb = warp
+            while (sb < nbs) {
+                var qa, qb : uint2[4]
+                var sc : float2[4]
+                var xv : uint4[4]
+                var cs : float4[4]
+                for [unroll] (u in range(4)) {
+                    let bl = min(sb + uint(u) * 8u, nbs - 1u)
+                    qa[u] = d_quants(wa0, bl, t)
+                    qb[u] = d_quants(wb0, bl, t)
+                    sc[u] = float2(d_scale(wa0, bl), d_scale(wb0, bl))
+                    xv[u] = sq4[(c * nbs + bl) * 32u + lane]
+                    cs[u] = sf4[(c * nbs + bl) * 4u + t]
+                }
+                for [unroll] (u in range(4)) {
+                    if (sb + uint(u) * 8u < nbs) {
+                        var a : coopmatA_s8_16x32
+                        mma_frag_set(a, 0, qa[u].x)
+                        mma_frag_set(a, 1, qb[u].x)
+                        mma_frag_set(a, 2, qa[u].y)
+                        mma_frag_set(a, 3, qb[u].y)
+                        var bx : coopmatB_s8_32x16
+                        mma_frag_set(bx, 0, xv[u].x)
+                        mma_frag_set(bx, 1, xv[u].y)
+                        mma_frag_set(bx, 2, xv[u].z)
+                        mma_frag_set(bx, 3, xv[u].w)
+                        var sd : coopmatAcc_s32_16x16
+                        sd = coopmatMulAdd(a, bx, sd)   // nolint:STYLE011 - MulAdd seeds from its own zero-filled tile
+                        mma_scale_acc(f, sd, sc[u], cs[u])
+                    }
+                }
+                sb += 32u
+            }
+            for [unroll] (k in range(8)) {
+                red[tid * 8u + uint(k)] = mma_acc_get(f, k)
+            }
+            barrier()
+            if (warp == 0u) {
+                for [unroll] (k in range(8)) {
+                    var s = 0.0
+                    for [unroll] (w in range(8)) {
+                        s += red[(uint(w) * 32u + lane) * 8u + uint(k)]
+                    }
+                    let wr = m0 + mma_acc_row(lane, k)
+                    let col = mma_acc_col(lane, k)
+                    if (wr < pa.lr && col < pa.rows) {
+                        sf[lo_base + (col * pa.hc + c) * pa.lr + wr] = s
+                    }
+                }
+            }
+            barrier()
+            tile += pa.nctas
+        }
+        grid_sync(1u)
+        // pass C
+        tile = pid
+        while (tile < pa.rows) {
+            let col = tile
+            let i0 = rms_inv(sf[ss_base + col * pa.hc] / float(pa.dim) + pa.eps, RSQRT)
+            let i1 = pa.hc > 1u ? rms_inv(sf[ss_base + col * pa.hc + h1] / float(pa.dim) + pa.eps, RSQRT) : 0.0
+            let i2 = pa.hc > 2u ? rms_inv(sf[ss_base + col * pa.hc + h2] / float(pa.dim) + pa.eps, RSQRT) : 0.0
+            let i3 = pa.hc > 3u ? rms_inv(sf[ss_base + col * pa.hc + h3] / float(pa.dim) + pa.eps, RSQRT) : 0.0
+            var bq = warp
+            while (bq < nbl) {
+                let el = lo_base + col * pa.hc * pa.lr + bq * 32u + lane
+                let lo = i0 * sf[el] + i1 * sf[el + h1 * pa.lr] + i2 * sf[el + h2 * pa.lr] + i3 * sf[el + h3 * pa.lr]
+                var q = 0u
+                var d = 0.0
+                quant_lane(silu_f32(lo * inv_hc), q, d)
+                feed_store(fu, su, bq, col, lane, q, d)
+                if (u_mins()) {
+                    let bsum = gk_subgroup_add(float(int(q << 24u) >> 24))
+                    if (lane == 0u) {
+                        sf[sm + bq * 16u + gk_feed_slot(col)] = d * bsum
+                    }
+                }
+                bq += 8u
+            }
+            if (pa.inj_on != 0u && tid < pa.hc) {
+                let ib = inj_base + (col * pa.hc + tid) * pa.hc
+                inj[col * pa.hc + tid] = i0 * sf[ib] + i1 * sf[ib + h1] + i2 * sf[ib + h2] + i3 * sf[ib + h3]
+            }
+            tile += pa.nctas
+        }
+        grid_sync(2u)
+        // pass D
+        if (tid < HC_MIX_ONE_ROWS_U * pa.hc) {
+            sinv[tid] = rms_inv(sf[ss_base + tid] / float(pa.dim) + pa.eps, RSQRT)
+        }
+        barrier()
+        let njg = (pa.dim + 15u) / 16u
+        tile = pid
+        while (tile < (njg + 1u) / 2u) {
+            let jg = tile * 2u + (warp >> 2u)
+            let c = warp & 3u
+            if (jg < njg && c < pa.hc) {
+                let m0 = c * pa.dim + jg * 16u
+                let wa0 = pa.ublk + min(m0 + g, hcd - 1u) * u_row_units()
+                let wb0 = pa.ublk + min(m0 + g + 8u, hcd - 1u) * u_row_units()
+                // the gate's operands ride the first turn's loads
+                var xn : float[8]
+                for [unroll] (k in range(8)) {
+                    let j = jg * 16u + mma_acc_row(lane, k)
+                    let col = mma_acc_col(lane, k)
+                    xn[k] = 0.0
+                    if (col < pa.rows && j < pa.dim) {
+                        xn[k] = (res[col * hcd + c * pa.dim + j] * sinv[col * pa.hc + c]) * wn[pa.woff + c * pa.dim + j]
+                    }
+                }
+                var f : coopmatAcc_f32_16x16
+                var blk = 0u
+                while (blk < nbl) {
+                    var qa, qb : uint2[4]
+                    var sma, smb : float2[4]
+                    var xv : uint4[4]
+                    var cs, xm : float4[4]
+                    for [unroll] (u in range(4)) {
+                        let bl = min(blk + uint(u), nbl - 1u)
+                        let ra = u_raw(wa0, bl, t)
+                        let rb = u_raw(wb0, bl, t)
+                        qa[u] = u_quants(ra, wa0, bl, t)
+                        qb[u] = u_quants(rb, wb0, bl, t)
+                        sma[u] = u_scale_min(ra, wa0, bl)
+                        smb[u] = u_scale_min(rb, wb0, bl)
+                        xv[u] = sq4[fu / 4u + bl * 32u + lane]
+                        cs[u] = sf4[su / 4u + bl * 4u + t]
+                        if (u_mins()) {
+                            xm[u] = sf4[sm / 4u + bl * 4u + t]
+                        }
+                    }
+                    for [unroll] (u in range(4)) {
+                        if (blk + uint(u) < nbl) {
+                            var a : coopmatA_s8_16x32
+                            mma_frag_set(a, 0, qa[u].x)
+                            mma_frag_set(a, 1, qb[u].x)
+                            mma_frag_set(a, 2, qa[u].y)
+                            mma_frag_set(a, 3, qb[u].y)
+                            var bx : coopmatB_s8_32x16
+                            mma_frag_set(bx, 0, xv[u].x)
+                            mma_frag_set(bx, 1, xv[u].y)
+                            mma_frag_set(bx, 2, xv[u].z)
+                            mma_frag_set(bx, 3, xv[u].w)
+                            var sd : coopmatAcc_s32_16x16
+                            sd = coopmatMulAdd(a, bx, sd)   // nolint:STYLE011 - MulAdd seeds from its own zero-filled tile
+                            mma_scale_acc(f, sd, float2(sma[u].x, smb[u].x), cs[u])
+                            if (u_mins()) {
+                                mma_acc_set(f, 0, mma_acc_get(f, 0) - sma[u].y * xm[u].x)
+                                mma_acc_set(f, 1, mma_acc_get(f, 1) - sma[u].y * xm[u].y)
+                                mma_acc_set(f, 2, mma_acc_get(f, 2) - smb[u].y * xm[u].x)
+                                mma_acc_set(f, 3, mma_acc_get(f, 3) - smb[u].y * xm[u].y)
+                                mma_acc_set(f, 4, mma_acc_get(f, 4) - sma[u].y * xm[u].z)
+                                mma_acc_set(f, 5, mma_acc_get(f, 5) - sma[u].y * xm[u].w)
+                                mma_acc_set(f, 6, mma_acc_get(f, 6) - smb[u].y * xm[u].z)
+                                mma_acc_set(f, 7, mma_acc_get(f, 7) - smb[u].y * xm[u].w)
+                            }
+                        }
+                    }
+                    blk += 4u
+                }
+                for [unroll] (k in range(8)) {
+                    red[tid * 8u + uint(k)] = xn[k] * sigmoid_f32(mma_acc_get(f, k))
+                }
+            } else {
+                for [unroll] (k in range(8)) {
+                    red[tid * 8u + uint(k)] = 0.0
+                }
+            }
+            barrier()
+            if (warp < 2u) {
+                let jg2 = tile * 2u + warp
+                for [unroll] (k in range(8)) {
+                    var v = 0.0
+                    for [unroll] (cc in range(4)) {
+                        v += red[((warp * 4u + uint(cc)) * 32u + lane) * 8u + uint(k)]
+                    }
+                    let j = jg2 * 16u + mma_acc_row(lane, k)
+                    let col = mma_acc_col(lane, k)
+                    if (jg2 < njg && col < pa.rows && j < pa.dim) {
+                        xb[col * pa.dim + j] = v * inv_hc
+                    }
+                }
+            }
+            barrier()
+            tile += pa.nctas
+        }
+        if (tid == 0u) {   // the last block out clears the counters for the next launch
+            let ticket = atomicAdd(cnt[3], 1u)
+            if (ticket == pa.nctas - 1u) {
+                cnt[0] = 0u
+                cnt[1] = 0u
+                cnt[2] = 0u
+                cnt[3] = 0u
+            }
+        }
+    }
+}
+
+//! `HcMixOneT` over a Q8_0 down plane: a block's 32 quants two 16-byte words, its f16 scale
+[ |> template_struct_instance]
+class template Q8DownHcMixOneT : HcMixOneT {
+    @ssbo @binding = 3 @readonly @role = "weight" wdq4 : array<uint4>     //! the down plane's Q8_0 blocks as 16-byte words: block wb's at (wb * 2, wb * 2 + 1)
+    @ssbo @binding = 4 @readonly @role = "weight" wdsh : array<float16>   //! ... its block scales
+
+    def override d_quants(wrow, blk, t : uint) : uint2 => uint2(wdq4[(wrow + blk) * 2u][t], wdq4[(wrow + blk) * 2u + 1u][t])
+
+    def override d_scale(wrow, blk : uint) : float => float(wdsh[wrow + blk])
+}
+
+//! ... and a Q8_0 up plane
+[ |> template_struct_instance]
+class template Q8HcMixOneT : Q8DownHcMixOneT {
+    @ssbo @binding = 5 @readonly @role = "weight" wuq4 : array<uint4>
+    @ssbo @binding = 6 @readonly @role = "weight" wush : array<float16>
+
+    def override u_row_units : uint => pa.lr / 32u
+
+    def override u_scale_min(raw : uint4; wrow, blk : uint) : float2 => float2(float(wush[wrow + blk]), 0.0)
+
+    def override u_quants(raw : uint4; wrow, blk, t : uint) : uint2 => uint2(wuq4[(wrow + blk) * 2u][t], wuq4[(wrow + blk) * 2u + 1u][t])
+
+    def override u_mins : bool => false
+}
+
+//! ... and a Q4_K up plane, the rows tensor leaf's reads of it (`KmRowsMmaT`, `K4RowsMmaT`): the superblocks' nibbles as
+//! 16-byte words, a scale row of five words a superblock (d | dmin, the sc bytes, the mn bytes), a row whole superblocks
+[ |> template_struct_instance]
+class template Q8K4HcMixOneT : Q8DownHcMixOneT {
+    @ssbo @binding = 5 @readonly @role = "weight" wuq4 : array<uint4>
+    @ssbo @binding = 6 @readonly @role = "weight" wusu : array<uint>
+
+    def override u_row_units : uint => pa.lr / 256u
+
+    def override u_raw(wrow, blk, t : uint) : uint4 {
+        let h = (wrow + blk / 8u) * 5u
+        let q = (blk & 7u) / 4u
+        return uint4(wusu[h], wusu[h + 1u + q], wusu[h + 3u + q], 0u)
+    }
+
+    def override u_scale_min(raw : uint4; wrow, blk : uint) : float2 => k4_scale_min(unpackHalf2x16(raw.x), raw.y, raw.z, blk & 7u)
+
+    def override u_quants(raw : uint4; wrow, blk, t : uint) : uint2 {
+        let w = wuq4[(wrow + blk / 8u) * 8u + (blk & 7u)][t]
+        return uint2(nib_word(w, 0u), nib_word(w, 4u))
+    }
+
+    def override u_mins : bool => true
+}
+
+[cuda_dispatch(name = "hc_mix_one_q8", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class CuHcMixOneQ8 : Q8HcMixOneT {
+    [cuda_kernel(local_size_x = 256, name = "hc_mix_one_q8_cuda")]
+    def run {
+        hc_mix_one_body()
+    }
+}
+
+[cuda_dispatch(name = "hc_mix_one_q8_k4", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class CuHcMixOneQ8K4 : Q8K4HcMixOneT {
+    [cuda_kernel(local_size_x = 256, name = "hc_mix_one_q8_k4_cuda")]
+    def run {
+        hc_mix_one_body()
+    }
+}
+
+//! whether `HcMixOneT` has a stamp for a site whose down plane is in format slot `fdown` and its up plane in `fup`
+def hc_mix_one_stamped(fdown, fup : int) : bool => fdown == int(KqFmt.q8) && (fup == int(KqFmt.q8) || fup == int(KqFmt.k4))
+
+//! the stamps of a site's formats made ready, and the narrowest grid cap among them; 0 where one did not build
+def hc_mix_one_grid_cap : int64 {
+    return 0l if (!ensure_hc_mix_one_q8() || !ensure_hc_mix_one_q8_k4())
+    return min(cud_kernel_grid_cap("hc_mix_one_q8_cuda"), cud_kernel_grid_cap("hc_mix_one_q8_k4_cuda"))
+}
+
+//! the site's launch over its twelve planes, on the stamp of its up plane's format `fup`
+def hc_mix_one_enc(fup : int; var s : void?; bufs : uint64 const[12]; var pc : HcMixOneArgs; grid : int64) {
+    if (fup == int(KqFmt.k4)) {
+        enc_hc_mix_one_q8_k4(s, bufs, pc, grid)
+    } else {
+        enc_hc_mix_one_q8(s, bufs, pc, grid)
+    }
+}

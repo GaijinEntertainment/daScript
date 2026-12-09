@@ -329,6 +329,7 @@ def cud_l1_scoped(class_module : string; smem : uint64) : bool {
 var private g_cud_l1_full = false   //! the scoped kernels (`cud_l1_scoped`) take the full carveout too (`set_cuda_tower_carveout_full`)
 var private g_cud_l1_fns : array<void?>   //! the loaded kernels the scoped policy leaves to the driver, this epoch's
 var private g_cud_l1_epoch = -1
+var private g_cud_blocks_sm : table<string; int>   //! a loaded kernel's resident blocks an SM, by kernel name (`cud_kernel_grid_cap`)
 
 //! the carveout a scoped kernel asks under the policy: the whole of it, or the driver's split (-1, the driver default)
 def private cud_l1_carveout : int => g_cud_l1_full ? 100 : -1
@@ -399,9 +400,15 @@ def cud_class_fn(var c : CudClass; ord : int; text, entry : string; smem : uint6
     if (full_carveout) {
         cuda_function_set_shared_carveout(fn, 100)
     }
-    to_log(LOG_INFO, "dasLLAMA cuda tier: {kernel} ({class_module}): {cuda_function_regs(fn)} registers a thread, {smem} bytes of dynamic shared memory, {cuda_function_blocks_per_sm(fn, threads, smem)} blocks of {threads} threads an SM, the carveout {full_carveout ? "full" : "the driver's"}\n")
+    let per_sm = cuda_function_blocks_per_sm(fn, threads, smem)
+    g_cud_blocks_sm |> insert(kernel, per_sm)
+    to_log(LOG_INFO, "dasLLAMA cuda tier: {kernel} ({class_module}): {cuda_function_regs(fn)} registers a thread, {smem} bytes of dynamic shared memory, {per_sm} blocks of {threads} threads an SM, the carveout {full_carveout ? "full" : "the driver's"}\n")
     return true
 }
+
+//! the widest grid of loaded kernel `kernel` whose blocks are all resident at once: its blocks an SM by the card's SMs; 0
+//! where the kernel is not loaded. A kernel whose blocks wait on each other inside one launch never takes a wider grid
+def cud_kernel_grid_cap(kernel : string) : int64 => int64(g_cud_blocks_sm?[kernel] ?? 0) * int64(g_cud.sm_count)
 
 var private @scratch g_cud_blob : array<uint8>   //! the launch's parameter blob, rebuilt a launch; the driver copies it at the launch call
 

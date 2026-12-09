@@ -526,6 +526,8 @@ struct CudRdec {
     hcres, hcxn, hcxnq, hcxns, hclo, hcloq, hclos, hcgate, hcinj : uint64   //! [nb x hc x dim] streams, their normed rows and Q8_0, the low-rank rows and Q8_0, the up rows, the scatter logits [nb x hc]
     hcn, hcinjw : uint64         //! the sites' and the head mixer's norm rows [hc x dim] a site; the inject rows [hc x hc dim] a site
     hc_sites : array<CudHcSite>
+    hcmo_q, hcmo_f, hcmo_cnt : uint64   //! the one-launch mixer's feeds, its scales and sums, its counters (`HcMixOneT`)
+    hcmo_grid : int64                   //! ... its grid; 0 = the chain of launches serves every site
     hc_nextn : bool              //! the NextN head rides the chain (`#hc-draft-head`): its head mixer's site and the carry's norm row past the trunk's
     hc_mtp_site, hc_hnorm_row : int64
     hid_w : int64                //! the landed carry's floats a row: dim, or the wide residual's hc x dim on the chain
@@ -605,7 +607,7 @@ def private crd_free_buffers(var r : CudRdec) {   // nolint:STYLE037 - a flat re
             crd_free_dev(r, b)
         }
     }
-    for (b in [r.hcres, r.hcxn, r.hcxnq, r.hcxns, r.hclo, r.hcloq, r.hclos, r.hcgate, r.hcinj, r.hcn, r.hcinjw,
+    for (b in [r.hcres, r.hcxn, r.hcxnq, r.hcxns, r.hclo, r.hcloq, r.hclos, r.hcgate, r.hcinj, r.hcn, r.hcinjw, r.hcmo_q, r.hcmo_f, r.hcmo_cnt,
                 r.pleq, r.ples, r.plekey, r.pleval, r.plegated, r.plepanel, r.plehist, r.plew, r.ngram_regs_key, r.ngram_regs_val,
                 r.pf_hcres, r.pf_hcxn, r.pf_hcxf, r.pf_hcxq, r.pf_hcxs, r.pf_hclo, r.pf_hclof, r.pf_hcloq, r.pf_hclos, r.pf_hcup, r.pf_hcinj, r.pf_hctok, r.pf_hcctx,
                 r.pf_hcemb, r.pf_hcembf, r.pf_hcembq, r.pf_hcembs, r.pf_plekey, r.pf_pleval, r.pf_plegated, r.pf_hpanel, r.hcatq, r.hcats, r.ring_tok]) {
@@ -3480,6 +3482,14 @@ def private crd_hc_mix(r : CudRdec; var s : void?; site, nrows : int64; head : b
     let lr = r.hc_lr
     let nr = uint(nrows)
     let S & = unsafe(r.hc_sites[site])
+    if (r.hcmo_grid > 0l && nrows <= HC_MIX_ONE_ROWS && hc_mix_one_stamped(S.fdown, S.fup)) {
+        let ad = g_cud_arenas[S.fdown]
+        let au = g_cud_arenas[S.fup]
+        var pco = HcMixOneArgs(dim = uint(dim), hc = uint(hc), lr = uint(lr), rows = nr, nctas = uint(r.hcmo_grid), woff = uint(site * hcd),
+            ioff = head ? 0u : uint(site * hc * hcd), inj_on = head ? 0u : 1u, dblk = uint(S.bdown), ublk = uint(S.bup), eps = r.eps)
+        hc_mix_one_enc(S.fup, s, fixed_array(r.hcres, r.hcn, r.hcinjw, ad.wq, ad.ws, au.wq, au.ws, r.hcmo_q, r.hcmo_f, r.hcmo_cnt, r.hcinj, r.xb), pco, r.hcmo_grid)
+        return
+    }
     var pcn = GkHcNormArgs(dim = uint(dim), hc = uint(hc), woff = uint(site * hcd), row0 = 0u, eps = r.eps)
     let fused = !head && cud_alt(CUD_ALT_HC_NORM_INJ) && hc_norm_inj_fits(dim, hc, site * hcd, site * hc * hcd)
     if (fused) {
@@ -5414,6 +5424,29 @@ def cud_rdec_set_hc_fmts(down_fmts : array<int>; up_fmts : array<int>) {
     g_cud_hc_fup := up_fmts
 }
 
+//! the one-launch mixer's scratch and its grid, where the knob asks it, the chain's shape fits and its stamps built: the
+//! widest pass's tiles under the blocks the card holds at once
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#cuda-hc-mix-one")]
+def private crd_hc_mix_one_planes(var r : CudRdec; hc, lr : int64) {
+    r.hcmo_grid = 0l
+    let cap = cud_alt(CUD_ALT_HC_MIX_ONE) && hc_mix_one_fits(r.dim, hc, lr) ? hc_mix_one_grid_cap() : 0l
+    return if (cap <= 0l)
+    r.hcmo_q = cud_dev_zeroed(hc_mix_one_words(r.dim, hc, lr) * 4l)
+    r.hcmo_f = cud_dev_zeroed(hc_mix_one_floats(r.dim, hc, lr) * 4l)
+    r.hcmo_cnt = cud_dev_zeroed(HC_MIX_ONE_COUNTERS * 4l)
+    r.hcmo_grid = min(cap, hc_mix_one_tiles(r.dim, hc, lr))
+}
+
+//! the load's line on the one-launch mixer: the sites whose planes its stamps take
+def private crd_hc_mix_one_say(r : CudRdec) {
+    return if (r.hcmo_grid <= 0l)
+    var sites = 0l
+    for (S in r.hc_sites) {
+        sites += hc_mix_one_stamped(S.fdown, S.fup) ? 1l : 0l
+    }
+    to_log(LOG_INFO, "dasLLAMA cuda resident: DASLLAMA_CUDA_ALT bit 12 - {sites} of {long_length(r.hc_sites)} mixer sites are one launch a token step, on a grid of {r.hcmo_grid} blocks; the rest keep their chain of launches\n")
+}
+
 //! The hyper-connection mixers' planes (`RdecSetHcFn`): the wide residual and every site's device state
 [arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command")]
 def cud_rdec_set_hc(hc, lr, n_sites : int64; norm_rows : array<float>; inject_rows : array<float>; down_blks, up_blks : array<int64>; head_norm : array<float>; head_down, head_up : int64;
@@ -5447,6 +5480,7 @@ def cud_rdec_set_hc(hc, lr, n_sites : int64; norm_rows : array<float>; inject_ro
     r.hclos = cud_dev_zeroed((lr / Q8_BLOCK_ELEMS) * 4l * nb)
     r.hcgate = cud_dev_zeroed(hcd * 4l * nb)
     r.hcinj = cud_dev_zeroed(hc * 4l * nb)
+    crd_hc_mix_one_planes(r, hc, lr)
     var inscope norms <- [for (v in norm_rows); v]
     norms |> push_from(head_norm)
     r.hc_final_site = n_sites
@@ -5471,6 +5505,7 @@ def cud_rdec_set_hc(hc, lr, n_sites : int64; norm_rows : array<float>; inject_ro
         S.regs_down = cud_regions([uint(S.bdown), 0u])
         S.regs_up = cud_regions([uint(S.bup), 0u])
     }
+    crd_hc_mix_one_say(r)
     if (!crd_step_blocks(r, hcd)) {
         panic("dasLLAMA cuda resident: the step's mapped host blocks at the wide carry's rows did not allocate ({cuda_last_error()}) - the model does not load on the CUDA home")
     }
