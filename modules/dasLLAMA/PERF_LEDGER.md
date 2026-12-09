@@ -12110,3 +12110,28 @@ A v3 model holds none of these: its Zapformer record has no stack and its sessio
 front conv weights reach a GPU image as halves (the carrier stores them f32, each value an f16's exactly - the mint
 checks every one) and stay f32 on the CPU image, as stored. A discrete home uploads its planes off the image's device
 block, which stays mapped, as v3's seat does. The peak footprint of a load was not measured.
+
+### What the Metal DFlash2 round's pass behind the verify, split walk and recurrent fold hold (2026-12-08, Apple M5 Max; the sizes are arithmetic, no run)
+
+Shapes: the Qwen3.6-35B-A3B DFlash2 drafter's `config.json` (`block_size` 8 = `nblock`, 8 `target_layer_ids` = `ncap`,
+`hidden_size` 2048 = `dim`, `selector_top_k` 16 = `topk`), the Qwen4-35B-A3B drafter's (5 target layers, the rest the
+same), and the Qwen3.6-35B-A3B trunk (40 layers, 30 recurrent; 16 key heads and 32 value heads of 128, so `dn_key_dim`
+2048, `ssm_d_inner` 4096, `ssm_dt_rank` 32 and `dn_conv_dim` 8192). Every buffer below is read by the Metal driver
+alone; no other home allocates it.
+
+- **The pass ahead's buffers** (`df_ready_next`, a drafter's life once its pass ahead is ready; `DF_NEXT_BLOCK` 65,536,
+  `DF_NEXT_STOPS` 32). `bnx_cand`, read by `MetalDflashNext`, which copies the landed count's block into `bnx_args`:
+  `nblock x 65,536` bytes - 524,288 at a block of 8, 1,048,576 at 16. `bnx_args`, bound by the pass's kernels as their
+  kargs: 65,536. `bnx_words`, written by `MetalDflashNext` and read by the host's land: 16. `bnx_stops`, read by
+  `MetalDflashNext`: 128. `bnx_caps`, written by `MetalDflashCapRows` and read by the pass's commit
+  (`df_encode_commit`): `nblock x ncap x dim x 4` - 524,288 on the Qwen3.6-35B-A3B drafter, 327,680 on the
+  Qwen4-35B-A3B one. Total 1,114,256 bytes on the Qwen3.6-35B-A3B drafter.
+- **The split walk's buffers** (`df_ready_select`, a DFlash2 drafter's life). `bbst` and `bcnf`, written by
+  `MetalDflashWalkSplit` and read by `MetalDflashChase`: `nd x topk x 4` bytes each, `nd = max(nblock, DF_JOINT_ROWS)`
+  and `DF_JOINT_ROWS` 32 - 2,048 each at a top-k of 16, 1,024 at 8.
+- **The recurrent fold's tape** (`verify_dn_tape` with `fold`, from the verify's pool; held past the round in `g_v_owed`
+  until the next verify, a reject's fold or a mirror's settle folds it), read by `MetalDnRowsFold`: `n x (dn_conv_dim +
+  dn_key_dim + ssm_d_inner + ssm_dt_rank) x 4` bytes a recurrent layer at `n` verify rows - 13,793,280 bytes over the
+  trunk's 30 recurrent layers at 8 rows, 15,517,440 at 9 (`MTP_MAX_ROWS`). The replay's tape the shadow region's
+  verify keeps, `n x (2 dn_conv_dim + 2 ssm_dt_rank) x 4` a layer, is 15,790,080 and 17,763,840 at the same rows. The
+  peak footprint and wall-clock before and after were not measured.
