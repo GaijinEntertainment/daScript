@@ -67,13 +67,7 @@ namespace das {
         }
     }
 
-    struct SimNodeInfo {
-        string  name;
-        string  typeName;
-        size_t  typeSize;
-    };
-
-    typedef das_hash_map<SimNode *,SimNodeInfo> SimNodeInfoLookup;
+    class SimNodeInfoLookup;
 
     struct FusionPoint {
         virtual SimNode * fuse ( const SimNodeInfoLookup &, SimNode * node, Context * ) const { return node; }
