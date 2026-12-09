@@ -4135,7 +4135,7 @@ namespace das
             if ( isCompilingMacros ) fusion = options.getBoolOption("fusion", false);
             else if ( policies.jit_enabled && !policies.jit_emit_object ) fusion = false;
             g_fusionContextFn(context, logs, fusion);
-            if ( fusion || aot_hint ) context.relocateCode(true);
+            if ( aot_hint ) context.relocateCode(true);
         }
 #else
         if ( !folding ) {
