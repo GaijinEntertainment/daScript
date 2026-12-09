@@ -13,6 +13,7 @@
 #include "daScript/simulate/aot_builtin_dasbind.h"
 #include "daScript/simulate/aot_builtin_jobque.h"
 #include "daScript/simulate/aot_builtin.h"
+#include "daScript/simulate/aot_builtin_ast.h"
 #include "daScript/simulate/aot_builtin_rtti.h"
 #include "daScript/simulate/aot_library.h"
 #include "daScript/simulate/debug_info.h"
@@ -129,12 +130,28 @@ namespace das {
         fn = nullptr;
         todo(&ctx);
     }
+    static vector<pair<uint64_t,void *>> & llvmAotByName() {
+        static vector<pair<uint64_t,void *>> byName;
+        return byName;
+    }
+
+    static vector<uint64_t> & llvmAotAstConstants() {
+        static vector<uint64_t> registered;
+        return registered;
+    }
+
     static void registerLlvmAotFunctions ( AotLibrary & lib ) {
         for ( auto & [hash, factory] : llvmAotEntries() ) {
             auto [it, inserted] = lib.emplace(hash, factory);
             if ( !inserted && it->second.declineReason && !factory.declineReason ) {
                 it->second = factory;
             }
+        }
+        for ( auto & [mangledNameHash, publ] : llvmAotByName() ) {
+            lib.byName.emplace(mangledNameHash, publ);
+        }
+        for ( auto mangledNameHash : llvmAotAstConstants() ) {
+            lib.astConstants.insert(mangledNameHash);
         }
     }
     static AotListBase g_llvmAotList(registerLlvmAotFunctions);
@@ -144,31 +161,22 @@ namespace das {
         llvmAotPendingPubl().push_back(publ);
     }
 
-    static das_hash_map<uint64_t,void *> & llvmAotByName() {
-        static das_hash_map<uint64_t,void *> byName;
-        return byName;
-    }
-
     extern "C" DAS_API void das_aot_register_by_name ( uint64_t mangledNameHash, void * publ ) {
-        llvmAotByName().emplace(mangledNameHash, publ);
+        llvmAotByName().emplace_back(mangledNameHash, publ);
     }
 
     void * findPrebuiltFunction ( uint64_t mangledNameHash ) {
-        auto it = llvmAotByName().find(mangledNameHash);
-        return it != llvmAotByName().end() ? it->second : nullptr;
-    }
-
-    static das_hash_map<uint64_t,bool> & llvmAotAstConstants() {
-        static das_hash_map<uint64_t,bool> registered;
-        return registered;
+        auto & byName = getGlobalAotLibrary().byName;
+        auto it = byName.find(mangledNameHash);
+        return it != byName.end() ? it->second : nullptr;
     }
 
     extern "C" DAS_API void das_aot_register_ast_constants ( uint64_t mangledNameHash, void * ) {
-        llvmAotAstConstants()[mangledNameHash] = true;
+        llvmAotAstConstants().push_back(mangledNameHash);
     }
 
     bool prebuiltHasAstConstants ( uint64_t mangledNameHash ) {
-        return llvmAotAstConstants().find(mangledNameHash) != llvmAotAstConstants().end();
+        return getGlobalAotLibrary().astConstants.count(mangledNameHash) != 0;
     }
 
     extern "C" DAS_API void das_aot_register_declined ( uint64_t aotHash, const char * reason ) {
@@ -1041,29 +1049,6 @@ extern "C" {
     DAS_API void jit_free_fileinfo ( void * dummy ) {
         reinterpret_cast<FileInfo*>(dummy)->~FileInfo();
     }
-
-    DAS_API void * jit_ast_typedecl ( uint64_t hash, Context * context, LineInfoArg * at ) {
-        if ( context->astConstants ) {
-            auto it = context->astConstants->find(hash);
-            if ( it != context->astConstants->end() ) return (void *) new TypeDecl(*(TypeDecl *) it->second);
-        }
-        if ( !context->thisProgram ) context->throw_error_at(at, "can't get ast_typeinfo, no program. is 'options rtti' missing?");
-        auto ti = context->thisProgram->astTypeInfo.find(hash);
-        if ( ti==context->thisProgram->astTypeInfo.end() ) {
-            context->throw_error_at(at, "can't find ast_typeinfo for hash %" PRIx64, hash);
-        }
-        auto info = ti->second;
-        return (void*) new TypeDecl(*info);
-    }
-
-    DAS_API void * jit_ast_quote ( uint64_t key, Context * context, LineInfoArg * at ) {
-        if ( context->astConstants ) {
-            auto it = context->astConstants->find(key);
-            if ( it != context->astConstants->end() ) return (void *) ((Expression *) it->second)->clone();
-        }
-        context->throw_error_at(at, "quote( ) is not linked in this context, key %" PRIx64, key);
-        return nullptr;
-    }
 }
 
     void *das_get_jit_exception() { return (void *)&jit_exception; }
@@ -1108,8 +1093,8 @@ extern "C" {
     void *das_get_jit_debug_line() { return (void *)&jit_debug_line; }
     void *das_get_jit_initialize_fileinfo () { return (void*)&jit_initialize_fileinfo; }
     void *das_get_jit_free_fileinfo () { return (void*)&jit_free_fileinfo; }
-    void *das_get_jit_ast_typedecl () { return (void*)&jit_ast_typedecl; }
-    void *das_get_jit_ast_quote () { return (void*)&jit_ast_quote; }
+    void *das_get_jit_ast_typedecl () { return (void*)&das_ast_typedecl; }
+    void *das_get_jit_ast_quote () { return (void*)&das_ast_quote; }
 
 #if DAS_JIT_WIN64
     struct JitSehMemory {

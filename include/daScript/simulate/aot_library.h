@@ -22,7 +22,10 @@ namespace das {
 
         SimNode * operator ()(Context &ctx) const;
     };
-    typedef unordered_map<uint64_t,AotFactory> AotLibrary;  // unordered map for thread safety
+    struct AotLibrary : unordered_map<uint64_t,AotFactory> {
+        das_hash_map<uint64_t,void *> byName;
+        das_hash_set<uint64_t> astConstants;
+    };
 
     typedef void ( * RegisterAotFunctions ) ( AotLibrary & );
 

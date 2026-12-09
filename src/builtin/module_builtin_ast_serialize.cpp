@@ -3282,7 +3282,7 @@ namespace das {
         builtIn = selfBuiltIn;
         promoted = selfPromoted;
         fromModuleCache = ser.writing ? selfFromModuleCache : true;
-        fromBinary = ser.writing ? selfFromBinary : ser.fromBinary;
+        fromBinary = selfFromBinary;
         ser << annotationData << requireModule;
         // das-declared distinct types round-trip with the module (C++-module annotations
         // re-register on load, parser-created ones don't). they stream BEFORE aliasTypes and
