@@ -209,7 +209,7 @@ no default stands in for it. An argument no flag claims - a flag and its value p
    * - ``--kv-dtype``
      -
      - ``auto``
-     - KV-cache codec: ``auto`` | ``f32`` | ``f16`` | ``q8_0`` | ``tq4`` (rotated 4-bit; needs a power-of-two head size); ``auto`` is ``f16``, or ``q8_0`` on a CPU with no hardware half-float convert. Under ``--gpu vulkan`` the whole-model driver holds its cache in the same codec for ``f16``, ``q8_0`` and ``tq4``: ``q8_0`` is about half the ``f16`` cache's VRAM and ``tq4`` about a quarter, which a longer ``--ctx`` or more resident layers take
+     - KV-cache codec: ``auto`` | ``f32`` | ``f16`` | ``q8_0`` | ``tq4`` (rotated 4-bit; needs a power-of-two head size) | ``nvfp4`` (FP4 under a scale a 16 elements; needs a head size of whole 64-element groups; the CUDA home on a Blackwell card serves it, any other steps down to ``q8_0``); ``auto`` is ``f16``, or ``q8_0`` on a CPU with no hardware half-float convert, or ``nvfp4`` for a Qwen4 model where it is served. Under ``--gpu vulkan`` the whole-model driver holds its cache in the same codec for ``f16``, ``q8_0`` and ``tq4``: ``q8_0`` is about half the ``f16`` cache's VRAM and ``tq4`` about a quarter, which a longer ``--ctx`` or more resident layers take
    * - ``--gpu``
      -
      - ``auto``
@@ -367,6 +367,10 @@ no default stands in for it. An argument no flag claims - a flag and its value p
      -
      - ``host``
      - Where a hyper-connection model's n-gram table sits for the CUDA home's gather (config key ``ngram_table``; the one home that reads it, the others gather on the host). Unset, it is ``host`` unless the engine's ``DASLLAMA_CUDA_NGRAM`` names another home, and ``/config`` shows the key's own value: ``host`` (the host gathers each row and sends it), ``card`` (the table's bytes on the card, which hashes and gathers), ``pinned`` (page-locked host memory the card reads) or ``auto`` (the card where the table fits with room to spare, else pinned).
+   * - ``--recurrent-state``
+     -
+     - ``f32``
+     - The precision a GPU home keeps a hybrid model's recurrent state in, process-wide (config key ``recurrent_state``): ``f32`` | ``f16``. The homes' recurrent kernels serve ``f32`` alone, so the boot refuses ``f16`` by name.
    * - ``--mtp-depth``
      -
      - *0*

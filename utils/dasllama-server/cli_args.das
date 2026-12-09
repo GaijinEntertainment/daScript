@@ -71,7 +71,7 @@ struct CommonArgs {
     @clarg_doc = "DFlash / DFlash2 block drafter - its GGUF or its checkpoint folder: a path, or a name under --models-dir. The model speculates through it on the Metal home - the drafter proposes a block of tokens, the model's own verify accepts a run of them. Unset, a model loaded from a checkpoint folder takes the `dflash2` folder inside it; `none` turns that off"
     drafter : string
 
-    @clarg_doc = "KV cache codec: auto | f32 | f16 | q8_0 | tq4 (rotated 4-bit; needs pow2 head_size) (default auto: f16, or q8_0 on a CPU with no hardware half-float convert); under --gpu vulkan the whole-model driver holds its cache in the same codec for f16, q8_0 and tq4"
+    @clarg_doc = "KV cache codec: auto | f32 | f16 | q8_0 | tq4 (rotated 4-bit; needs pow2 head_size) | nvfp4 (FP4 under a scale a 16 elements; needs a head_size of whole 64-element groups; the CUDA home on a Blackwell card serves it, any other steps down to q8_0) (default auto: f16, or q8_0 on a CPU with no hardware half-float convert, or nvfp4 for a Qwen4 model where it is served); under --gpu vulkan the whole-model driver holds its cache in the same codec for f16, q8_0 and tq4"
     kv_dtype : string
 
     @clarg_doc = "GPU backend: auto (default: metal, else the home DASLLAMA_CUDA spells, else vulkan when a Vulkan device answers, else cuda when the CUDA home answers, else CPU) | off | metal | metal-required | vulkan | cuda"

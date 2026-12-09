@@ -67,7 +67,7 @@ struct ServerArgs {
     @clarg_doc = "Weight serving mode: fp32 | q8 (default); file-format spellings q8_0 | q4_0 | q4_k | q5_k | q6_k | mxfp4 | f16 | bf16 select q8, where those planes serve natively; fp32 = the exactness instrument: CPU home, weights widened at each load, no image"
     quant : string
 
-    @clarg_doc = "KV cache codec: auto | f32 | f16 | q8_0 | tq4 (rotated 4-bit; needs pow2 head_size) (default auto: f16, or q8_0 on a CPU with no hardware half-float convert); under --gpu vulkan the whole-model driver holds its cache in the same codec for f16, q8_0 and tq4"
+    @clarg_doc = "KV cache codec: auto | f32 | f16 | q8_0 | tq4 (rotated 4-bit; needs pow2 head_size) | nvfp4 (FP4 under a scale a 16 elements; needs a head_size of whole 64-element groups; the CUDA home on a Blackwell card serves it, any other steps down to q8_0) (default auto: f16, or q8_0 on a CPU with no hardware half-float convert, or nvfp4 for a Qwen4 model where it is served); under --gpu vulkan the whole-model driver holds its cache in the same codec for f16, q8_0 and tq4"
     kv_dtype : string
 
     @clarg_doc = "Metal (GPU) serving mode: off | required (default off). required = the Metal home serves: a model it cannot take fails the load, a call it cannot serve is a hard failure"
@@ -197,6 +197,10 @@ struct ServerArgs {
     @clarg_name = "ngram-table"
     @clarg_doc = "Where a hyper-connection model's n-gram table sits for the CUDA home's gather (the one home that reads it; the others gather on the host): host (the host gathers each row and sends it) | card (the table's bytes on the card, which hashes and gathers) | pinned (page-locked host memory the card reads) | auto (the card where the table fits with room to spare, else pinned). Unset: host, unless the engine's DASLLAMA_CUDA_NGRAM names another"
     ngram_table : string
+
+    @clarg_name = "recurrent-state"
+    @clarg_doc = "The precision a GPU home keeps a hybrid model's recurrent state in, process-wide: f32 (the default), or f16 - half the bytes a decode step reads and writes a stream, for a model whose decays keep the state inside a half float's range. The homes' recurrent kernels serve f32 alone today: f16 is refused at the boot, by name."
+    recurrent_state : string
 
     @clarg_doc = "RoPE scaling factor for the override (default: the file's; yarn needs one)"
     rope_scale : float
@@ -341,7 +345,7 @@ var private g_cfg_authoritative = false
 let CONFIG_KEYS = fixed_array("model", "port", "host", "quant", "kv_dtype", "metal", "gpu",
     "gpu_stream", "gpu_vram_mb", "asr", "mmproj", "image_mmproj", "audio_mmproj", "drafter", "asr_workers", "tts", "tts_lane", "tts_voices_dir",
     "translate", "ctx", "max_tokens", "streams", "threads", "team_dispatch", "affinity", "chunk", "chunk_idle", "prefill_decode_steps", "page_rows",
-    "prefix", "prefix_states", "prefix_state_mb", "flat", "prewarm", "turn_close", "kv_fixed", "mtp", "mtp_calls_only", "mtp_accept", "draft_confidence", "mtp_depth", "rope_scaling", "rope_scale", "yarn_orig_ctx", "ngram_table", "lcpp_bin", "models_dir", "models")
+    "prefix", "prefix_states", "prefix_state_mb", "flat", "prewarm", "turn_close", "kv_fixed", "mtp", "mtp_calls_only", "mtp_accept", "draft_confidence", "mtp_depth", "rope_scaling", "rope_scale", "yarn_orig_ctx", "ngram_table", "recurrent_state", "lcpp_bin", "models_dir", "models")
 
 //! a policy that is on unless the command line or the config file set it: `value` where either named `key`, else on
 def private default_on(key : string; value : bool) : bool => cfg_sourced(key) ? value : true
@@ -645,6 +649,9 @@ def mark_cli_sources(cfg : ServerArgs) {   // nolint:STYLE037,STYLE038 — one f
     if (!empty(cfg.ngram_table)) {
         g_cfg_sources["ngram_table"] = "cli"
     }
+    if (!empty(cfg.recurrent_state)) {
+        g_cfg_sources["recurrent_state"] = "cli"
+    }
     if (cfg.rope_scale > 0.0) {
         g_cfg_sources["rope_scale"] = "cli"
     }
@@ -701,6 +708,7 @@ def private apply_session_keys(root : JsonValue?; var cfg : ServerArgs; auth : b
     cfg_from_toml(root, "mtp_depth", cfg.mtp_depth, auth)
     cfg_from_toml(root, "rope_scaling", cfg.rope_scaling, auth)
     cfg_from_toml(root, "ngram_table", cfg.ngram_table, auth)
+    cfg_from_toml(root, "recurrent_state", cfg.recurrent_state, auth)
     cfg_from_toml(root, "rope_scale", cfg.rope_scale, auth)
     cfg_from_toml(root, "yarn_orig_ctx", cfg.yarn_orig_ctx, auth)
 }
@@ -893,10 +901,12 @@ def private apply_models_roster(root : JsonValue?) {
 }
 
 //! The boot's refusal of a spelling it does not know, before any model opens: the five serving flags (or their config
-//! keys), then each [[models]] entry's quant, kv_dtype and backend, then each TTS entry's lane; "" when all are known.
+//! keys) and the recurrent state's precision, then each [[models]] entry's quant, kv_dtype and backend, then each TTS entry's lane; "" when all are known.
 def boot_spellings_refusal(cfg : ServerArgs) : string {
     let flat = serving_spellings_refusal(cfg.quant, cfg.kv_dtype, cfg.metal, cfg.gpu, cfg.tts_lane)
     return flat if (!empty(flat))
+    let state = recurrent_state_refusal(cfg.recurrent_state)
+    return state if (!empty(state))
     for (ent in g_models) {
         let entry = serving_spellings_refusal(ent.quant, ent.kv_dtype, "", "", "")
         return "[[models]] '{base_name(ent.path)}': {entry}" if (!empty(entry))
@@ -1043,7 +1053,7 @@ def build_config_surface(cfg : ServerArgs; save_path : string) : string {
         port = cfg.port > 0 ? cfg.port : 8080,
         host = bind_host(cfg.host),
         quant = empty(cfg.quant) ? "q8" : cfg.quant,
-        kv_dtype = empty(cfg.kv_dtype) ? "{default_kv_dtype()}" : cfg.kv_dtype,
+        kv_dtype = empty(cfg.kv_dtype) ? "auto" : cfg.kv_dtype,
         metal = empty(cfg.metal) ? "off" : cfg.metal,
         gpu = cfg.gpu,
         gpu_stream = gpu_is_discrete(gpu) ? int(gpu_detail_stream(cfg)) : cfg.gpu_stream,
@@ -1082,6 +1092,7 @@ def build_config_surface(cfg : ServerArgs; save_path : string) : string {
         mtp_depth = cfg.mtp_depth,
         rope_scaling = cfg.rope_scaling,
         ngram_table = empty(cfg.ngram_table) ? "host" : cfg.ngram_table,
+        recurrent_state = empty(cfg.recurrent_state) ? "f32" : cfg.recurrent_state,
         rope_scale = double(cfg.rope_scale),
         yarn_orig_ctx = cfg.yarn_orig_ctx,
         lcpp_bin = cfg.lcpp_bin,
