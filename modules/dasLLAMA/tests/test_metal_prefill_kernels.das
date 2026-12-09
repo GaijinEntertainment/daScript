@@ -3287,6 +3287,21 @@ def test_metal_prefill_kernels(t : T?) {
                 dn_fused_gate(t, dev, queue, 2, 4, 2, true, true, false)    //! the two-row verify: the shadow one row short
                 dn_fused_gate(t, dev, queue, 1, 3, 3, false, false, true)   //! three rows, the state landing in the second plane
                 dn_fused_gate(t, dev, queue, 2, 4, 5, true, true, false)    //! five rows: every tap off the group's own rows
+                //! the fold gate's reference shapes: the rows stamp held to the staged chain, the chain to the oracle
+                dn_chain_gate(t, dev, queue, 2, 4, 4, 3, 4)
+                dn_chain_gate(t, dev, queue, 2, 4, 4, 4, 4)
+                dn_chain_gate(t, dev, queue, 1, 3, 4, 1, 4)
+                dn_chain_gate(t, dev, queue, 1, 3, 4, 2, 4)
+                dn_chain_gate(t, dev, queue, 1, 3, 4, 6, 4)
+                dn_fused_gate(t, dev, queue, 2, 4, 3, false, false, false)
+                dn_fused_gate(t, dev, queue, 2, 4, 4, false, false, false)
+                dn_fused_gate(t, dev, queue, 2, 4, 5, false, false, false)
+                dn_fused_gate(t, dev, queue, 1, 3, 1, true, false, false, true)
+                dn_fused_gate(t, dev, queue, 1, 3, 2, true, false, false)
+                dn_fused_gate(t, dev, queue, 1, 3, 6, true, false, false)
+                dn_fold_gate(t, dev, queue, 2, 4, 5, 3, 4, false)   //! three of five rows kept, folded under a four-row verify
+                dn_fold_gate(t, dev, queue, 1, 3, 6, 1, 2, true)    //! one row kept: the window keeps two taps of the old history
+                dn_fold_gate(t, dev, queue, 2, 4, 4, 4, 5, false)   //! every row kept
                 dn_deint_sigmul_gate(t, dev, queue, 3, 64, 2)
                 combine_sh_gate(t, dev, queue, 1, 96, 8, 257, 256)   // the decode shape: the gate logit the router's row ne
                 combine_sh_gate(t, dev, queue, 5, 64, 4, 1, 0)       // ... and the window's: a gate logit a position
@@ -5708,15 +5723,16 @@ def private dn_rule_oracle(cv, braw, graw, aa, dtb, st0 : array<float>; nkh, nvh
 //! a group's rows through the fused deltanet step (`MetalDnStepT`: conv + SiLU + L2, the delta rule, the gated out-norm, one
 //! dispatch a head; the single row's stamp at one row, the rows stamp past it) against the three dispatches it fuses over the
 //! same planes, bit for bit: every o row and the state under either gate activation, and on the rows stamp the conv rows and,
-//! under `mid`, the shadow plane's state one row short; `split` lands the state in the second plane and leaves the first as it was
-def private dn_fused_gate(t : T?; var dev, queue; nkh, nvh, npos : int; zsig, mid, split : bool) {
+//! under `mid`, the shadow plane's state one row short; `split` lands the state in the second plane and leaves the first as it was;
+//! `rows1` runs the rows stamp at one row
+def private dn_fused_gate(t : T?; var dev, queue; nkh, nvh, npos : int; zsig, mid, split : bool; rows1 : bool = false) {
     let ds = 128
     let kd = nkh * ds
     let di = nvh * ds
     let cd = 2 * kd + di
     let dconv = 4
-    let rows = npos > 1
-    let tag = "dn fused nkh={nkh} nvh={nvh} rows={npos}{zsig ? " sigmoid" : ""}{mid ? " mid" : ""}{split ? " split" : ""}"
+    let rows = npos > 1 || rows1
+    let tag = "dn fused nkh={nkh} nvh={nvh} rows={npos}{zsig ? " sigmoid" : ""}{mid ? " mid" : ""}{split ? " split" : ""}{rows1 ? " rows stamp" : ""}"
     with_metal_cell(dev, queue) $(var mc : MetalCell) {
         var err : string
         let sconv = rows ? stamp_of(@@enc_dn_conv_n4) : stamp_of(@@enc_dn_conv_n)
@@ -5801,7 +5817,7 @@ def private dn_fused_gate(t : T?; var dev, queue; nkh, nvh, npos : int; zsig, mi
             for (k in range(di)) {
                 differ += o_ref[k] != o_ref[(npos - 1) * di + k] ? 1 : 0
             }
-            t |> success(differ * 2 > di, "{tag}: the first and last rows' o differ on most elements ({differ} of {di}) - a row read as another shows")
+            t |> success(npos == 1 || differ * 2 > di, "{tag}: the first and last rows' o differ on most elements ({differ} of {di}) - a row read as another shows")
         }
         if (split) {
             check_buf_exact(t, "{tag} state in the second plane", mc.buf[bstm2], mc |> plane_run(bstm))
@@ -5812,6 +5828,177 @@ def private dn_fused_gate(t : T?; var dev, queue; nkh, nvh, npos : int; zsig, mi
             if (mid) {
                 check_buf_exact(t, "{tag} shadow state one row short", mc.buf[bstm2], mc |> plane_run(bstm))
             }
+        }
+    }
+}
+
+//! floats [at, at + n) of `a`
+def private span_of(a : array<float>; at, n : int) : array<float> => <- [for (i in range(n)); a[at + i]]
+
+//! the fold stamp of the fused deltanet step (`MetalDnRowsFold`) against the rows stamp over the rows a walk keeps, bit for
+//! bit. The reference steps `keep` rows from the start, advances the history past them and runs a second verify's rows, and
+//! apart steps all `n` rows. The fold runs the first verify's `n` rows with nothing owed (every o row the reference's, the
+//! pool as it was), then the second verify with the kept rows owed (the folded state and history in the second region the
+//! reference's, its o rows the reference's second verify's, the first region as it was), then the fold alone in place (the
+//! first region the reference's). Each verify's tape sits at a layer's slot past a lead (`tprev` / `tnew`, as serving lays
+//! a layer's slot), the leads at their sentinel
+def private dn_fold_gate(t : T?; var dev, queue; nkh, nvh, n, keep, n2 : int; zsig : bool) {
+    let ds = 128
+    let kd = nkh * ds
+    let di = nvh * ds
+    let cd = 2 * kd + di
+    let dconv = 4
+    let sf = nvh * ds * ds
+    let hf = cd * (dconv - 1)
+    let tag = "dn fold nkh={nkh} nvh={nvh} rows={n} keep={keep} then {n2}{zsig ? " sigmoid" : ""}"
+    with_metal_cell(dev, queue) $(var mc : MetalCell) {
+        var err : string
+        let srows = stamp_of(@@enc_dn_rows_fused_c)
+        let shist = stamp_of(@@enc_dn_conv_hist)
+        let sfold = stamp_of(@@enc_dn_rows_fold_c)
+        var prows = mc |> keep_stamp(srows, err)
+        return if (!pso_ok(t, "{tag} rows", prows, err))
+        var phist = mc |> keep_stamp(shist, err)
+        return if (!pso_ok(t, "{tag} history", phist, err))
+        var pfold = mc |> keep_stamp(sfold, err)
+        return if (!pso_ok(t, "{tag} fold", pfold, err))
+        var inscope x1 <- [for (k in range(n * cd)); float((k * 7 + 3 + 11 * (k / cd)) % 29 - 14) / 64.0]
+        var inscope x2 <- [for (k in range(n2 * cd)); float((k * 5 + 9 + 13 * (k / cd)) % 31 - 15) / 64.0]
+        var inscope hist0 <- [for (k in range(hf)); float((k * 5 + 1) % 23 - 11) / 64.0]
+        var inscope wtaps <- [for (k in range(cd * dconv)); 0.05 * float(k % 9) - 0.2]
+        var inscope zr <- [for (k in range(max(n, n2) * di)); 0.3 * float((k + 5 * (k / di)) % 17) - 2.4]
+        var inscope wn <- [for (k in range(ds)); 0.5 + 0.03 * float(k % 13)]
+        var inscope braw <- [for (k in range(max(n, n2) * nvh)); 0.3 * float((k + 3 * (k / nvh)) % 11) - 1.5]
+        var inscope graw <- [for (k in range(max(n, n2) * nvh)); 0.2 * float((k + 2 * (k / nvh)) % 13) - 1.0]
+        var inscope aa <- [for (k in range(nvh)); -(0.4 + 0.15 * float(k))]
+        var inscope dtb <- [for (k in range(nvh)); 0.1 * float(k) - 0.2]
+        var inscope st0 <- [for (k in range(sf)); 0.01 * float(k % 37) - 0.18]
+        //! the fold's pool as the engine lays a mirror slot: [state A | state B | history A | history B], B unwritten
+        var inscope pool0 <- [for (k in range(2 * (sf + hf))); k < sf ? st0[k] : (k >= 2 * sf && k < 2 * sf + hf ? hist0[k - 2 * sf] : NAN_SENTINEL)]
+        var ka = DnArgs(cd = uint(cd), dconv = uint(dconv), kd = uint(kd), ds = uint(ds), nvh = uint(nvh), nkh = uint(nkh), di = uint(di),
+            eps = EPS, qscale = 0.5, bstr = uint(nvh), zsig = zsig ? 1u : 0u)
+        var inscope gk <- [0u, uint(keep), 0u, 0u, 0u, 0u, 0u, 0u]
+        var inscope g2 <- [0u, uint(n2), 0u, 0u, 0u, 0u, 0u, 0u]
+        var inscope gp1 <- [0u, uint(n), 0u, uint(sf), uint(2 * sf), uint(2 * sf + hf), 0u, 0u]
+        var inscope gp2 <- [0u, uint(n2), 0u, uint(sf), uint(2 * sf), uint(2 * sf + hf), 0u, 0u]
+        var inscope gp0 <- [0u, 0u, 0u, uint(sf), uint(2 * sf), uint(2 * sf + hf), 0u, 0u]
+        var inscope owed0 <- [0u, 0u, uint(n), 0u]
+        var inscope owed <- [uint(keep), 0u, uint(n), 0u]
+        let bgk = mc |> in_plain(gk)
+        let bg2 = mc |> in_plain(g2)
+        let bgp1 = mc |> in_plain(gp1)
+        let bgp2 = mc |> in_plain(gp2)
+        let bgp0 = mc |> in_plain(gp0)
+        let bowed0 = mc |> in_plain(owed0)
+        let bowed = mc |> in_plain(owed)
+        let bx1 = mc |> in_(x1)
+        let bx2 = mc |> in_(x2)
+        let bw = mc |> in_(wtaps)
+        let bz = mc |> in_(zr)
+        let bwn = mc |> in_(wn)
+        let bbr = mc |> in_(braw)
+        let bgr = mc |> in_(graw)
+        let baa = mc |> in_(aa)
+        let bdt = mc |> in_(dtb)
+        let bst = mc |> io_(st0)
+        let bhist = mc |> io_(hist0)
+        let bcv = mc |> out_(max(n, n2) * cd)
+        let bo = mc |> out_(keep * di)
+        let bo2 = mc |> out_(n2 * di)
+        let bpool = mc |> io_(pool0)
+        let slot = cd + kd + di + nvh
+        let lead1 = 2 * n * slot   //! the third layer's slot of a verify of `n` rows
+        let lead2 = n2 * slot
+        let lead3 = 3 * slot
+        let btape1 = mc |> out_(n * slot, lead1)
+        let btape2 = mc |> out_(n2 * slot, lead2)
+        let btape3 = mc |> out_(slot, lead3)
+        let bfo = mc |> out_(n * di)
+        let bfo2 = mc |> out_(n2 * di)
+        let bst_all = mc |> io_(st0)
+        let bhist_all = mc |> io_(hist0)
+        let bo_all = mc |> out_(n * di)
+        var inscope gn <- [0u, uint(n), 0u, 0u, 0u, 0u, 0u, 0u]
+        let bgn = mc |> in_plain(gn)
+        let ran = mc |> cell_record(t, "{tag} reference: the kept rows") $(enc : MetalComputeEncoder?) {
+            stamp_run(srows, prows) {
+                invoke(srows.enc, enc, mc.buf[bx1], mc.buf[bhist], mc.buf[bw], mc.buf[bst], mc.buf[bbr], mc.buf[bgr], mc.buf[baa], mc.buf[bdt], mc.buf[bo], mc.buf[bst], mc.buf[bgk], ka,
+                    mc.buf[bst], mc.buf[bz], mc.buf[bwn], mc.buf[bcv], int64(ds), int64(nvh), 1l)
+            }
+        }
+        return if (!ran)
+        let ran_h = mc |> cell_record(t, "{tag} reference: the history past the kept rows") $(enc : MetalComputeEncoder?) {
+            stamp_run(shist, phist) {
+                invoke(shist.enc, enc, mc.buf[bx1], 0ul, mc.buf[bhist], mc.buf[bhist], mc.buf[bgk], ka, mc.buf[bhist], int64(cd), 1l)
+            }
+        }
+        return if (!ran_h)
+        var inscope s_ref <- mc |> plane_run(bst)
+        var inscope h_ref <- mc |> plane_run(bhist)
+        t |> success(moved_off(s_ref, st0, 0, BAR_EXACT), "{tag}: the reference state moved off its input")
+        let ran_2 = mc |> cell_record(t, "{tag} reference: the second verify") $(enc : MetalComputeEncoder?) {
+            stamp_run(srows, prows) {
+                invoke(srows.enc, enc, mc.buf[bx2], mc.buf[bhist], mc.buf[bw], mc.buf[bst], mc.buf[bbr], mc.buf[bgr], mc.buf[baa], mc.buf[bdt], mc.buf[bo2], mc.buf[bst], mc.buf[bg2], ka,
+                    mc.buf[bst], mc.buf[bz], mc.buf[bwn], mc.buf[bcv], int64(ds), int64(nvh), 1l)
+            }
+        }
+        return if (!ran_2)
+        let ran_all = mc |> cell_record(t, "{tag} reference: every row of the first verify") $(enc : MetalComputeEncoder?) {
+            stamp_run(srows, prows) {
+                invoke(srows.enc, enc, mc.buf[bx1], mc.buf[bhist_all], mc.buf[bw], mc.buf[bst_all], mc.buf[bbr], mc.buf[bgr], mc.buf[baa], mc.buf[bdt], mc.buf[bo_all], mc.buf[bst_all], mc.buf[bgn], ka,
+                    mc.buf[bst_all], mc.buf[bz], mc.buf[bwn], mc.buf[bcv], int64(ds), int64(nvh), 1l)
+            }
+        }
+        return if (!ran_all)
+        var kf = ka
+        kf.split = 1u
+        kf.tprev = uint(lead3)   //! nothing owed: no tape row read
+        kf.tnew = uint(lead1)
+        let ran_f1 = mc |> cell_record(t, "{tag} fold: the first verify, nothing owed") $(enc : MetalComputeEncoder?) {
+            stamp_run(sfold, pfold) {
+                invoke(sfold.enc, enc, mc.buf[bx1], mc.buf[bpool], mc.buf[bw], mc.buf[bpool], mc.buf[bbr], mc.buf[bgr], mc.buf[baa], mc.buf[bdt], mc.buf[bfo], mc.buf[bpool], mc.buf[bgp1], kf,
+                    mc.buf[bpool], mc.buf[bz], mc.buf[bwn], mc.buf[bcv], mc.buf[bx1], mc.buf[btape1], mc.buf[bowed0], int64(ds), int64(nvh), 1l)
+            }
+        }
+        return if (!ran_f1)
+        kf.tprev = uint(lead1)
+        kf.tnew = uint(lead2)
+        var inscope fo1 <- mc |> plane_run(bfo)
+        check_exact(t, "{tag} every o row", fo1, mc |> plane_run(bo_all))
+        check_exact(t, "{tag} the reference's kept rows' o", span_of(mc |> plane_run(bo_all), 0, keep * di), mc |> plane_run(bo))
+        var inscope pool1 <- mc |> plane_run(bpool)
+        check_exact(t, "{tag} nothing owed: the state as it was", span_of(pool1, 0, sf), st0)
+        check_exact(t, "{tag} nothing owed: the history as it was", span_of(pool1, 2 * sf, hf), hist0)
+        let ran_f2 = mc |> cell_record(t, "{tag} fold: the second verify, the kept rows owed") $(enc : MetalComputeEncoder?) {
+            stamp_run(sfold, pfold) {
+                invoke(sfold.enc, enc, mc.buf[bx2], mc.buf[bpool], mc.buf[bw], mc.buf[bpool], mc.buf[bbr], mc.buf[bgr], mc.buf[baa], mc.buf[bdt], mc.buf[bfo2], mc.buf[bpool], mc.buf[bgp2], kf,
+                    mc.buf[bpool], mc.buf[bz], mc.buf[bwn], mc.buf[bcv], mc.buf[btape1], mc.buf[btape2], mc.buf[bowed], int64(ds), int64(nvh), 1l)
+            }
+        }
+        return if (!ran_f2)
+        var inscope pool2 <- mc |> plane_run(bpool)
+        check_exact(t, "{tag} the folded state in the second region", span_of(pool2, sf, sf), s_ref)
+        check_exact(t, "{tag} the folded history in the second region", span_of(pool2, 2 * sf + hf, hf), h_ref)
+        check_exact(t, "{tag} the first region's state as it was", span_of(pool2, 0, sf), st0)
+        check_buf_exact(t, "{tag} the second verify's o rows", mc.buf[bfo2], mc |> plane_run(bo2))
+        kf.split = 0u
+        kf.tnew = uint(lead3)
+        let ran_f3 = mc |> cell_record(t, "{tag} fold: the kept rows alone, in place") $(enc : MetalComputeEncoder?) {
+            stamp_run(sfold, pfold) {
+                invoke(sfold.enc, enc, mc.buf[bpool], mc.buf[bpool], mc.buf[bpool], mc.buf[bpool], mc.buf[bpool], mc.buf[bpool], mc.buf[bpool], mc.buf[bpool], mc.buf[bpool], mc.buf[bpool], mc.buf[bgp0], kf,
+                    mc.buf[bpool], mc.buf[bpool], mc.buf[bpool], mc.buf[bcv], mc.buf[btape1], mc.buf[btape3], mc.buf[bowed], int64(ds), int64(nvh), 1l)
+            }
+        }
+        return if (!ran_f3)
+        var inscope pool3 <- mc |> plane_run(bpool)
+        check_exact(t, "{tag} the fold alone: the state in place", span_of(pool3, 0, sf), s_ref)
+        check_exact(t, "{tag} the fold alone: the history in place", span_of(pool3, 2 * sf, hf), h_ref)
+        for (lt in [(p = btape1, lead = lead1), (p = btape2, lead = lead2), (p = btape3, lead = lead3)]) {
+            var inscope whole <- mc |> plane_whole(lt.p)
+            var inscope at_lead <- span_of(whole, 0, lt.lead)
+            let off = sentinel_off(at_lead)
+            to_log(LOG_INFO, "{tag}: {off} of the tape's lead of {lt.lead} off the sentinel, the first at {first_sentinel_off(at_lead)}\n")
+            t |> equal(off, 0, "{tag}: the tape's lead of {lt.lead} keeps its sentinel")
         }
     }
 }

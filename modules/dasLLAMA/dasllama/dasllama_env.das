@@ -432,6 +432,9 @@ struct public MetalEnv {
     @clarg_doc = "A verify's deltanet layers run each group's rows through one dispatch a value head - the conv, the delta rule on the state the lanes carry from row to row, the gated out-norm - where the rows chain ran the conv, the scan and the gate as a dispatch each, on a head of 128 states or fewer; its values are the chain's bit for bit. 0 keeps the three dispatches (the A/B rail)."
     dn_rows_fused : bool = true
 
+    @clarg_doc = "A single stream's speculative round over a recurrent trunk stores no shadow state and replays nothing: the verify's fused rows step tapes each row's input row, key row, delta row and decay, and the next verify folds the rows the walk kept into the state and the history at its head - one state store a round - with a fold of its own only where something else reads the state first. It takes the fused rows step (`DASLLAMA_METAL_DN_ROWS_FUSED`) and a trunk with no n-gram side input; 0 keeps the shadow region and the replay (the A/B rail)."
+    dn_fold : bool = true
+
     @clarg_doc = "The most rows a hyper-connection mixer site carries on the fused down - the down projection under the grouped norm with the inject rows, one dispatch over a grid of the rows; a site of more rows takes the eight-row form or the staged chain. 1 keeps the fused forms to the single row (the A/B rail)."
     hc_fused_rows : int = 2
 
