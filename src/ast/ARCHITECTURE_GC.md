@@ -16,7 +16,7 @@ the finalize sweeps. Otherwise the type is collected and joins the table. A type
 through a plain `TypeDecl::gc_collect` joins the table too, but its holder keeps its own node.
 
 A module read from the module cache comes back already shared
-(`src/builtin/ARCHITECTURE.md#module-cache-record-bytes`) and its decode leaves no garbage, so its
+(`src/builtin/ARCHITECTURE_MODULE_CACHE.md#module-cache-record-bytes`) and its decode leaves no garbage, so its
 finalize skips the collect and only clears the lookup caches.
 
 Two types are equal when every field matches - base type, flags, fixed dim, structure,

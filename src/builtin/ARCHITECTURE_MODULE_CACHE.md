@@ -1,0 +1,59 @@
+# Module-cache records
+
+## What a module-cache record's bytes are {#module-cache-record-bytes}
+
+`module_builtin_ast_serialize.cpp` writes and reads one record per module. Every table below is
+per record: it clears in `AstSerializer::clearNodeIds` at the end of each program, so no record
+points into another and a reader that skipped one can still read the next. The file, module and
+expression-class tables number from 1 and keep 0 for null, a fresh entry taking its number from
+the table's size after its own insert; the string table numbers from 0, since a string is never
+null; the type table's entries start at 3, after its three tags.
+
+**Sizes.** A 32-bit value streams as an adaptive size - seven bits a byte, low bits first, the
+high bit saying another byte follows, so one byte below 128, two below 16384, at most five
+(`encodeAdaptiveSize32`, `serializeAdaptiveSize32`). Flags, offsets, indices, counts and table
+numbers are all small, so a `uint32_t` and a zigzagged `int32_t` both stream that way; a 32-bit
+hash keeps a raw four-byte write, since a hash has no small end - the `tag()` field and an
+expression class's first mention are the two. Reading takes the bytes straight off the vector
+storage while five are in reach and falls back to a checked byte-at-a-time read at the end of the
+buffer. A field group encodes into one local buffer and writes once.
+
+**Strings.** A string streams as its number in a per-record table, numbered from 0 in
+first-mention order; a first mention is that number followed by the bytes. The table holds pointers to strings
+that live in process memory for the record - the AST's own fields, which nothing changes while a
+record is written or read - so neither side copies them and neither side looks into the storage.
+A string with no home past the call goes through `serializeTemp`, which parks one copy in the
+record's arena for the table to point at; the same name on any other type is the ordinary
+operator, so a container element or a field of a local record streams through `serializeTemp`
+whatever its type. The empty string is most of the occurrences, every unaliased `TypeDecl`
+carrying one, so it answers from its own slot without hashing.
+
+**Types.** A `TypeDecl` reference streams as 0 null, 1 a payload, or 2 and up a node the record
+already streamed, which the reader answers with the same pointer - a record reads back with the
+sharing its writer had (`src/ast/ARCHITECTURE_GC.md#type-remap`). A node takes its number before
+its payload: an inline same-module structure can hold that very node. A module the reader builds
+carries `fromModuleCache`, and `daslib/ast_verify` skips it, since its types are shared.
+
+**Files and lines.** A `FileInfo` streams as its per-record number, the first mention carrying
+the payload after the number; a record names its own few files, so the number is one byte. A
+one-entry cache sits in front of the writer's map, because `LineInfo`s come in runs from one
+file. A `LineInfo` is coded against the previous one of the record: a shape byte (`LineShape`) -
+bit 7 the file is the previous one's, else its number follows; bit 6 `last_line` equals `line`,
+else the difference follows; the low six bits the line's delta from the previous line, -31..31,
+or 63 when a zigzag delta follows - then the column and the zigzag span to `last_column`.
+
+**Modules, expression classes, functions.** A `Module` and an expression class each stream as a
+per-record number, the first mention carrying the module's name hash or the class's rtti hash and
+every later one a byte; the reader keeps the hash beside the module it resolved, so a later
+mention of a module the library lacks names it. Under `ignoreEmptyExternal` a module the library lacks reads as null;
+outside that context a module the library cannot resolve fails the record. A cross-module
+function's mangled name is computed once per record and kept in a table keyed by the function,
+since the same function is named at every call site of a module.
+
+**The storage.** The vector storage (`SerializationStorageVector`, `ast_serializer.h`) backs
+every in-process stream. Writing grows the vector by doubling and counts the bytes in `writePos`,
+so a field write is a bounds check and a store rather than a resize, and the serializer writes
+and reads through it directly when the storage is that one. `flush()` trims the vector to the
+bytes written and `serializeProgram` calls it at the end of every program, so `buffer` is exactly
+the stream at a quiescent point; a storage that buffers ahead settles what it holds in its own
+`flush()`.
