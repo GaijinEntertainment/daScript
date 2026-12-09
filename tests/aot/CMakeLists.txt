@@ -400,6 +400,7 @@ list(APPEND AOT_LANGUAGE_FILES ${AOT_JIT_BENCH_FILES})
 SET(AOT_SUBSET_DASLIB_MODULE_FILES
     daslib/sha_256.das
     daslib/math_bits.das
+    daslib/fp4_cvt.das
     daslib/random.das
     daslib/defer.das
     daslib/strings_boost.das
