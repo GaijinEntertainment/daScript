@@ -1652,145 +1652,175 @@ def private mix_planes(fmt : KqFmt; n, rows : int; salt : uint; scale : float) :
 //! at a rounding tie a feed quant lands a step off the chain's and moves that row's outputs; the other rows hold 1e-4
 let private HC_MIX_BAR = Bar(kind = BarKind.rel_of_max, rel = 1e-2, abs_floor = 1e-2, poison_of_max = true, poison = 2.0, poison_abs = 1.0)
 
+//! a mixer cell's site: its shape, its planes' first units past a lead of other weight rows, and its device planes
+struct private HcMixSite {
+    dim, hc, lr, nr : int
+    head : bool
+    up_fmt : KqFmt
+    dblk, ublk : int
+    dres, dgam, dwij, ddq, dds, duq, dus : uint64
+}
+
+//! the site's planes onto the device: the streams, two sites' gamma and scatter rows with the first NaN (the site reads its
+//! own), a Q8_0 down plane and the up plane in `up_fmt`, each behind three other weight rows
+def private hc_mix_site(var s : void?; dim, hc, lr, nr : int; head : bool; up_fmt : KqFmt) : HcMixSite {
+    let hcd = hc * dim
+    let lead = 3
+    let upk = up_fmt != KqFmt.q8
+    var inscope dn <- mix_planes(KqFmt.q8, hcd, lead + lr, 4111u, 0.0005)
+    var inscope up <- mix_planes(up_fmt, lr, lead + hcd, 4222u, (upk ? 0.001 : 0.003) * (256.0 / float(lr)))
+    var inscope res <- row_fill(16 * hcd, 31, 7, 0.004, 1.9, 977)
+    var inscope gam <- [for (i in range(2 * hcd)); i < hcd ? NAN_SENTINEL : 0.75 + float(i % 53) * 0.01]
+    var inscope wij <- [for (i in range(2 * hc * hcd)); i < hc * hcd ? NAN_SENTINEL : (float((i * 7) % 41) - 20.0) * 0.001]
+    return HcMixSite(dim = dim, hc = hc, lr = lr, nr = nr, head = head, up_fmt = up_fmt, dblk = lead * (hcd / 32), ublk = lead * (lr / (upk ? 256 : 32)),
+        dres = buf_upload(res, s), dgam = buf_upload(gam, s), dwij = buf_upload(wij, s),
+        ddq = buf_upload(dn.wq, s), dds = buf_upload(dn.ws, s), duq = buf_upload(up.wq, s), dus = buf_upload(up.ws, s))
+}
+
+//! the chain of launches over the site: the grouped norm, the scatter logits, the Q8_0 requant, the down GEMV, the low-rank
+//! activation's requant, the up GEMV - under a Q4_K up plane that format's GEMV over the same Q8_0 feed, a row a launch -
+//! and the gated mean. Its block input rows and logits, the gates held off the sigmoid's flats
+def private hc_mix_chain_rows(t : T?; var s : void?; c : HcMixSite; tag : string) : tuple<xb : array<float>; inj : array<float>> {
+    let hcd = c.hc * c.dim
+    let nr = c.nr
+    let q8 = int(KqFmt.q8)
+    let dregs_d = buf_upload([uint(c.dblk), 0u], s)
+    let dxn = buf_fill(nr * hcd, Y_SENTINEL, s)
+    let dxq = buf_fill(nr * hcd / 4, I8_SENTINEL_BITS, s)
+    let dxs = buf_fill(nr * hcd / 32, NAN_SENTINEL, s)
+    let dlo = buf_fill(nr * c.lr, Y_SENTINEL, s)
+    let dloq = buf_fill(nr * c.lr / 4, I8_SENTINEL_BITS, s)
+    let dlos = buf_fill(nr * c.lr / 32, NAN_SENTINEL, s)
+    let dgate = buf_fill(nr * hcd, Y_SENTINEL, s)
+    let xb_c = buf_fill(nr * c.dim, Y_SENTINEL, s)
+    let inj_c = buf_fill(nr * c.hc, Y_SENTINEL, s)
+    var pcn = GkHcNormArgs(dim = uint(c.dim), hc = uint(c.hc), woff = uint(hcd), row0 = 0u, eps = 1.0e-6)
+    enc_hc_norm_cls(s, fixed_array(c.dres, dxn, c.dgam), pcn, int64(c.hc * nr))
+    if (!c.head) {
+        var pci = GkRouterArgs(ne = uint(c.hc), dim = uint(hcd), woff = uint(c.hc * hcd), obase = 0u, norm_on = 0u, nwoff = 0u, eps = 1.0e-6, ncols = uint(nr))
+        cud_router_enc_cols(false, s, fixed_array(c.dwij, dxn, inj_c, c.dgam), pci, int64(c.hc))
+    }
+    var pcq = RqArgs(inbase = 0u, nblk = uint(nr * hcd / 32), lo = 0.0, hi = 0.0)
+    enc_cls_dn_rq(s, fixed_array(dxn, dxq, dxs), pcq, rq_wgs(false, int64(nr * hcd)))
+    var pcd = GemvArgs(n = uint(hcd), d = uint(c.lr), nreg = 1u, ybase = 0u, ncols = uint(nr), ystride = uint(c.lr))
+    cud_gemv_enc(q8, s, fixed_array(c.ddq, c.dds, dregs_d, dxq, dxs, dlo), pcd, int64(c.lr))
+    var pcl = HcLoArgs(nblk = uint(c.lr * nr / 32), inv_hc = 1.0 / float(c.hc))
+    enc_hc_lo_rq_cls(s, fixed_array(dlo, dloq, dlos), pcl, rq_wgs(false, int64(c.lr * nr)))
+    var inscope up_regs <- hc_mix_chain_up(s, c, dloq, dlos, dgate)
+    var pcm = GkHcMixArgs(dim = uint(c.dim), hc = uint(c.hc), rows = uint(nr))
+    enc_hc_mix_cls(s, fixed_array(dxn, dgate, xb_c), pcm, int64((c.dim * nr + 255) / 256))
+    t |> success(cud_sync(), "{tag}: the chain's launches complete ({cuda_last_error()})")
+    var xc <- buf_download(xb_c, nr * c.dim, type<float>)
+    var ic <- buf_download(inj_c, nr * c.hc, type<float>)
+    var inscope gate <- buf_download(dgate, nr * hcd, type<float>)
+    var open_gates = 0
+    for (v in gate) {
+        open_gates += abs(v) < 4.0 ? 1 : 0
+    }
+    t |> success(open_gates * 2 > nr * hcd, "{tag}: over half of the chain's gates sit off the sigmoid's flats ({open_gates} of {nr * hcd}), so the up product shows in the rows")
+    for (b in up_regs) {
+        cuda_mem_free(b)
+    }
+    for (b in [dregs_d, dxn, dxq, dxs, dlo, dloq, dlos, dgate, xb_c, inj_c]) {
+        cuda_mem_free(b)
+    }
+    return (xb <- xc, inj <- ic)
+}
+
+//! the chain's up product into `dgate`: the N-column Q8_0 GEMV, or a superblock plane's GEMV over the Q8_0 feed a row a
+//! launch (the feed form the one launch multiplies; a row's feed starts at its first superblock). The region records it made
+def private hc_mix_chain_up(var s : void?; c : HcMixSite; dloq, dlos, dgate : uint64) : array<uint64> {
+    let hcd = c.hc * c.dim
+    var regs : array<uint64>
+    if (c.up_fmt == KqFmt.q8) {
+        regs |> push(buf_upload([uint(c.ublk), 0u], s))
+        var pcu = GemvArgs(n = uint(c.lr), d = uint(hcd), nreg = 1u, ybase = 0u, ncols = uint(c.nr), ystride = uint(hcd))
+        cud_gemv_enc(int(KqFmt.q8), s, fixed_array(c.duq, c.dus, regs[0], dloq, dlos, dgate), pcu, int64(hcd))
+        return <- regs
+    }
+    verify(cud_gemv_xb_ensure(int(c.up_fmt)), "a superblock format's Q8_0-feed GEMV must compile on a device that compiled the home's")
+    regs |> reserve(c.nr)
+    for (r in range(c.nr)) {
+        regs |> push(buf_upload([uint(c.ublk), uint(r * (c.lr / 256))], s))
+        var pc1 = GemvArgs(n = uint(c.lr), d = uint(hcd), nreg = 1u, ybase = uint(r * hcd), ncols = 1u, ystride = 0u)
+        cud_gemv_xb_enc(int(c.up_fmt), s, fixed_array(c.duq, c.dus, regs[r], dloq, dlos, dgate), pc1, int64(hcd))
+    }
+    return <- regs
+}
+
+//! the one launch over the site on a grid of `grid` blocks, after a sixteen-row launch over the same scratch (`dsq`, `dsf`,
+//! `dcnt`: the feeds then hold rows past the count), held to the chain's rows `xc` and logits `ic`
+def private hc_mix_one_grid(t : T?; var s : void?; c : HcMixSite; grid : int64; dsq, dsf, dcnt : uint64; xc, ic : array<float>; tag : string) {
+    let hcd = c.hc * c.dim
+    let nr = c.nr
+    let gtag = "{tag}, a grid of {grid}"
+    let xb_w = buf_fill(16 * c.dim, Y_SENTINEL, s)
+    let inj_w = buf_fill(16 * c.hc, Y_SENTINEL, s)
+    let xb_o = buf_fill((nr + 1) * c.dim, Y_SENTINEL, s)
+    let inj_o = buf_fill((nr + 1) * c.hc, Y_SENTINEL, s)
+    var pco = HcMixOneArgs(dim = uint(c.dim), hc = uint(c.hc), lr = uint(c.lr), rows = 16u, nctas = uint(grid), woff = uint(hcd),
+        ioff = c.head ? 0u : uint(c.hc * hcd), inj_on = c.head ? 0u : 1u, dblk = uint(c.dblk), ublk = uint(c.ublk), eps = 1.0e-6)
+    hc_mix_one_enc(int(c.up_fmt), s, fixed_array(c.dres, c.dgam, c.dwij, c.ddq, c.dds, c.duq, c.dus, dsq, dsf, dcnt, inj_w, xb_w), pco, grid)
+    pco.rows = uint(nr)
+    hc_mix_one_enc(int(c.up_fmt), s, fixed_array(c.dres, c.dgam, c.dwij, c.ddq, c.dds, c.duq, c.dus, dsq, dsf, dcnt, inj_o, xb_o), pco, grid)
+    t |> success(cud_sync(), "{gtag}: the launches complete ({cuda_last_error()})")
+    var inscope xo <- buf_download(xb_o, (nr + 1) * c.dim, type<float>)
+    var inscope io <- buf_download(inj_o, (nr + 1) * c.hc, type<float>)
+    var inscope cnt <- buf_download(dcnt, int(HC_MIX_ONE_COUNTERS), type<uint>)
+    var counted = 0u
+    for (w in cnt) {
+        counted |= w
+    }
+    t |> equal(counted, 0u, "{gtag}: the meets' counters read zero after the launches and no meet stalled")
+    var inscope xl <- [for (i in range(nr * c.dim)); xo[i]]
+    check_rows(t, "{gtag}: the rows against the chain's", xl, xc, HC_MIX_BAR, c.dim)
+    var inscope shifted <- [for (i in range(nr * c.dim)); xc[(i + c.dim / 2) % (nr * c.dim)]]
+    check_exceeds(t, "{gtag}: the rows against the chain's half a row on (the control)", xl, shifted, HC_MIX_BAR)
+    var exact_rows = 0
+    for (r in range(nr)) {
+        var dmax = 0.0
+        for (i in range(c.dim)) {
+            dmax = max(dmax, abs(xl[r * c.dim + i] - xc[r * c.dim + i]))
+        }
+        exact_rows += dmax < 1.0e-4 ? 1 : 0
+    }
+    t |> success(exact_rows * 2 >= nr, "{gtag}: at least half of the rows are the chain's within 1e-4 ({exact_rows} of {nr}): a row off them holds a feed quant a step off at a rounding tie")
+    var past = 0
+    for (i in range(nr * c.dim, (nr + 1) * c.dim)) {
+        past += xo[i] != Y_SENTINEL ? 1 : 0
+    }
+    t |> equal(past, 0, "{gtag}: the row past the count keeps its sentinel")
+    var stored = 0
+    for (i in range(c.head ? 0 : nr * c.hc, (nr + 1) * c.hc)) {
+        stored += io[i] != Y_SENTINEL ? 1 : 0
+    }
+    t |> equal(stored, 0, "{gtag}: the logits past the count, and every logit of a head site, keep their sentinel")
+    if (!c.head) {
+        var inscope il <- [for (i in range(nr * c.hc)); io[i]]
+        check_rows(t, "{gtag}: the scatter logits against the chain's", il, ic, HC_MIX_BAR, c.hc)
+    }
+    for (b in [xb_w, inj_w, xb_o, inj_o]) {
+        cuda_mem_free(b)
+    }
+}
+
 //! The one-launch mixer site against the chain of launches it replaces: `nr` rows of `hc` streams of `dim` at low rank `lr`,
-//! on the driver's grid and on a grid of five blocks (several tiles a block), each after a sixteen-row launch over the same
-//! scratch (the feeds then hold rows past `nr`). The site's planes start past a lead of other weight rows, its gamma and
-//! scatter rows past a NaN site; a head site reads no scatter rows of its own and stores no logits. Under a Q4_K up plane
-//! the chain's up product is that format's GEMV over the same Q8_0 feed, a row a launch
+//! on the driver's grid and on a grid of five blocks (several tiles a block). A head site reads no scatter rows of its own
+//! and stores no logits
 def private hc_mix_one_case(t : T?; var s : void?; dim, hc, lr, nr : int; head : bool; up_fmt : KqFmt = KqFmt.q8) {
     static_if (typeinfo builtin_module_exists(vulkan)) {
-        let hcd = hc * dim
-        let lead = 3
-        let q8 = int(KqFmt.q8)
-        let upk = up_fmt != KqFmt.q8
         let tag = "the one-launch mixer, {nr} rows of {hc} x {dim} at low rank {lr}, a {up_fmt} up plane{head ? ", a head site" : ""}"
-        var inscope dn <- mix_planes(KqFmt.q8, hcd, lead + lr, 4111u, 0.0005)
-        var inscope up <- mix_planes(up_fmt, lr, lead + hcd, 4222u, (upk ? 0.001 : 0.003) * (256.0 / float(lr)))
-        let dblk = lead * (hcd / 32)
-        let uunit = upk ? 256 : 32
-        let ublk = lead * (lr / uunit)
-        var inscope res <- row_fill(16 * hcd, 31, 7, 0.004, 1.9, 977)
-        var inscope gam <- [for (i in range(2 * hcd)); i < hcd ? NAN_SENTINEL : 0.75 + float(i % 53) * 0.01]
-        var inscope wij <- [for (i in range(2 * hc * hcd)); i < hc * hcd ? NAN_SENTINEL : (float((i * 7) % 41) - 20.0) * 0.001]
-        let dres = buf_upload(res, s)
-        let dgam = buf_upload(gam, s)
-        let dwij = buf_upload(wij, s)
-        let ddq = buf_upload(dn.wq, s)
-        let dds = buf_upload(dn.ws, s)
-        let duq = buf_upload(up.wq, s)
-        let dus = buf_upload(up.ws, s)
-        let dregs_d = buf_upload([uint(dblk), 0u], s)
-        let dregs_u = buf_upload([uint(ublk), 0u], s)
-        let dxn = buf_fill(nr * hcd, Y_SENTINEL, s)
-        let dxq = buf_fill(nr * hcd / 4, I8_SENTINEL_BITS, s)
-        let dxs = buf_fill(nr * hcd / 32, NAN_SENTINEL, s)
-        let dlo = buf_fill(nr * lr, Y_SENTINEL, s)
-        let dloq = buf_fill(nr * lr / 4, I8_SENTINEL_BITS, s)
-        let dlos = buf_fill(nr * lr / 32, NAN_SENTINEL, s)
-        let dgate = buf_fill(nr * hcd, Y_SENTINEL, s)
-        let xb_c = buf_fill(nr * dim, Y_SENTINEL, s)
-        let inj_c = buf_fill(nr * hc, Y_SENTINEL, s)
-        var pcn = GkHcNormArgs(dim = uint(dim), hc = uint(hc), woff = uint(hcd), row0 = 0u, eps = 1.0e-6)
-        enc_hc_norm_cls(s, fixed_array(dres, dxn, dgam), pcn, int64(hc * nr))
-        if (!head) {
-            var pci = GkRouterArgs(ne = uint(hc), dim = uint(hcd), woff = uint(hc * hcd), obase = 0u, norm_on = 0u, nwoff = 0u, eps = 1.0e-6, ncols = uint(nr))
-            cud_router_enc_cols(false, s, fixed_array(dwij, dxn, inj_c, dgam), pci, int64(hc))
-        }
-        var pcq = RqArgs(inbase = 0u, nblk = uint(nr * hcd / 32), lo = 0.0, hi = 0.0)
-        enc_cls_dn_rq(s, fixed_array(dxn, dxq, dxs), pcq, rq_wgs(false, int64(nr * hcd)))
-        var pcd = GemvArgs(n = uint(hcd), d = uint(lr), nreg = 1u, ybase = 0u, ncols = uint(nr), ystride = uint(lr))
-        cud_gemv_enc(q8, s, fixed_array(ddq, dds, dregs_d, dxq, dxs, dlo), pcd, int64(lr))
-        var pcl = HcLoArgs(nblk = uint(lr * nr / 32), inv_hc = 1.0 / float(hc))
-        enc_hc_lo_rq_cls(s, fixed_array(dlo, dloq, dlos), pcl, rq_wgs(false, int64(lr * nr)))
-        var row_regs : array<uint64>
-        if (upk) {   // the superblock GEMV over the Q8_0 feed, a row a launch: the feed form the one launch multiplies
-            verify(cud_gemv_xb_ensure(int(up_fmt)), "a superblock format's Q8_0-feed GEMV must compile on a device that compiled the home's")
-            for (c in range(nr)) {
-                row_regs |> push(buf_upload([uint(ublk), uint(c * (lr / 256))], s))   // the feed row's first superblock
-                var pc1 = GemvArgs(n = uint(lr), d = uint(hcd), nreg = 1u, ybase = uint(c * hcd), ncols = 1u, ystride = 0u)
-                cud_gemv_xb_enc(int(up_fmt), s, fixed_array(duq, dus, row_regs[c], dloq, dlos, dgate), pc1, int64(hcd))
-            }
-        } else {
-            var pcu = GemvArgs(n = uint(lr), d = uint(hcd), nreg = 1u, ybase = 0u, ncols = uint(nr), ystride = uint(hcd))
-            cud_gemv_enc(q8, s, fixed_array(duq, dus, dregs_u, dloq, dlos, dgate), pcu, int64(hcd))
-        }
-        var pcm = GkHcMixArgs(dim = uint(dim), hc = uint(hc), rows = uint(nr))
-        enc_hc_mix_cls(s, fixed_array(dxn, dgate, xb_c), pcm, int64((dim * nr + 255) / 256))
-        t |> success(cud_sync(), "{tag}: the chain's launches complete ({cuda_last_error()})")
-        var inscope xc <- buf_download(xb_c, nr * dim, type<float>)
-        var inscope ic <- buf_download(inj_c, nr * hc, type<float>)
-        var inscope gate <- buf_download(dgate, nr * hcd, type<float>)
-        var open_gates = 0
-        for (v in gate) {
-            open_gates += abs(v) < 4.0 ? 1 : 0
-        }
-        t |> success(open_gates * 2 > nr * hcd, "{tag}: over half of the chain's gates sit off the sigmoid's flats ({open_gates} of {nr * hcd}), so the up product shows in the rows")
+        let c = hc_mix_site(s, dim, hc, lr, nr, head, up_fmt)
+        var inscope chain <- hc_mix_chain_rows(t, s, c, tag)
         let dsq = buf_fill(int(hc_mix_one_words(int64(dim), int64(hc), int64(lr))), 0u, s)
         let dsf = buf_fill(int(hc_mix_one_floats(int64(dim), int64(hc), int64(lr))), 0.0, s)
         let dcnt = buf_fill(int(HC_MIX_ONE_COUNTERS), 0u, s)
-        let xb_w = buf_fill(16 * dim, Y_SENTINEL, s)
-        let inj_w = buf_fill(16 * hc, Y_SENTINEL, s)
         let own = min(hc_mix_one_grid_cap(), hc_mix_one_tiles(int64(dim), int64(hc), int64(lr)))
-        t |> success(own > 0l && hc_mix_one_stamped(q8, int(up_fmt)), "{tag}: the site's formats have a stamp, its grid cap read off the loaded functions")
+        t |> success(own > 0l && hc_mix_one_stamped(int(KqFmt.q8), int(up_fmt)), "{tag}: the site's formats have a stamp, its grid cap read off the loaded functions")
         for (grid in fixed_array(own, 5l)) {
-            let gtag = "{tag}, a grid of {grid}"
-            let xb_o = buf_fill((nr + 1) * dim, Y_SENTINEL, s)
-            let inj_o = buf_fill((nr + 1) * hc, Y_SENTINEL, s)
-            var pco = HcMixOneArgs(dim = uint(dim), hc = uint(hc), lr = uint(lr), rows = 16u, nctas = uint(grid), woff = uint(hcd),
-                ioff = head ? 0u : uint(hc * hcd), inj_on = head ? 0u : 1u, dblk = uint(dblk), ublk = uint(ublk), eps = 1.0e-6)
-            hc_mix_one_enc(int(up_fmt), s, fixed_array(dres, dgam, dwij, ddq, dds, duq, dus, dsq, dsf, dcnt, inj_w, xb_w), pco, grid)
-            pco.rows = uint(nr)
-            hc_mix_one_enc(int(up_fmt), s, fixed_array(dres, dgam, dwij, ddq, dds, duq, dus, dsq, dsf, dcnt, inj_o, xb_o), pco, grid)
-            t |> success(cud_sync(), "{gtag}: the launches complete ({cuda_last_error()})")
-            var inscope xo <- buf_download(xb_o, (nr + 1) * dim, type<float>)
-            var inscope io <- buf_download(inj_o, (nr + 1) * hc, type<float>)
-            var inscope cnt <- buf_download(dcnt, int(HC_MIX_ONE_COUNTERS), type<uint>)
-            var counted = 0u
-            for (c in cnt) {
-                counted |= c
-            }
-            t |> equal(counted, 0u, "{gtag}: the meets' counters read zero after the launches and no meet stalled")
-            var inscope xl <- [for (i in range(nr * dim)); xo[i]]
-            check_rows(t, "{gtag}: the rows against the chain's", xl, xc, HC_MIX_BAR, dim)
-            var inscope shifted <- [for (i in range(nr * dim)); xc[(i + dim / 2) % (nr * dim)]]
-            check_exceeds(t, "{gtag}: the rows against the chain's half a row on (the control)", xl, shifted, HC_MIX_BAR)
-            var exact_rows = 0
-            for (r in range(nr)) {
-                var dmax = 0.0
-                for (i in range(dim)) {
-                    dmax = max(dmax, abs(xl[r * dim + i] - xc[r * dim + i]))
-                }
-                exact_rows += dmax < 1.0e-4 ? 1 : 0
-            }
-            t |> success(exact_rows * 2 >= nr, "{gtag}: at least half of the rows are the chain's within 1e-4 ({exact_rows} of {nr}): a row off them holds a feed quant a step off at a rounding tie")
-            var past = 0
-            for (i in range(nr * dim, (nr + 1) * dim)) {
-                past += xo[i] != Y_SENTINEL ? 1 : 0
-            }
-            t |> equal(past, 0, "{gtag}: the row past the count keeps its sentinel")
-            var inscope il <- [for (i in range(nr * hc)); io[i]]
-            if (head) {
-                var stored = 0
-                for (v in io) {
-                    stored += v != Y_SENTINEL ? 1 : 0
-                }
-                t |> equal(stored, 0, "{gtag}: a head site stores no scatter logit")
-            } else {
-                check_rows(t, "{gtag}: the scatter logits against the chain's", il, ic, HC_MIX_BAR, hc)
-                var ipast = 0
-                for (i in range(nr * hc, (nr + 1) * hc)) {
-                    ipast += io[i] != Y_SENTINEL ? 1 : 0
-                }
-                t |> equal(ipast, 0, "{gtag}: the logits past the count keep their sentinel")
-            }
-            cuda_mem_free(xb_o)
-            cuda_mem_free(inj_o)
+            hc_mix_one_grid(t, s, c, grid, dsq, dsf, dcnt, chain.xb, chain.inj, tag)
         }
-        for (b in row_regs) {
-            cuda_mem_free(b)
-        }
-        delete row_regs
-        for (b in [dres, dgam, dwij, ddq, dds, duq, dus, dregs_d, dregs_u, dxn, dxq, dxs, dlo, dloq, dlos, dgate, xb_c, inj_c, dsq, dsf, dcnt, xb_w, inj_w]) {
+        for (b in [c.dres, c.dgam, c.dwij, c.ddq, c.dds, c.duq, c.dus, dsq, dsf, dcnt]) {
             cuda_mem_free(b)
         }
     }

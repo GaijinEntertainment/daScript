@@ -34,6 +34,7 @@ require daslib/strings_boost
 // home uses, so the format ladders read alike in both homes. The shared bodies' warp folds resolve
 // to the discrete file's gk_subgroup_* shims.
 
+//! `cuda_alt`'s bits: a shape that replaced an older one, on unless the mask clears its bit
 let CUD_ALT_HC_INJ_V4 = 1l     //! `cuda_alt` bit 0: a hyper-connection site's scatter logits on the four-wide router stamp
 let CUD_ALT_Q8_GEMV_ROW = 2l   //! `cuda_alt` bit 1: a one-row Q8_0 GEMV over long rows a workgroup a row
 let CUD_ALT_Q8_GU_WIDE = 4l    //! `cuda_alt` bit 2: the one-row fused Q8_0 gate-up GEMV a subgroup an output row

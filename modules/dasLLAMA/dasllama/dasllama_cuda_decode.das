@@ -902,8 +902,8 @@ def cud_rdec_place(wq : array<uint8>; ws : array<uint8>; n, rows : int64; fmt : 
 [cold_path]
 def private crd_env_knobs_say {
     let e & = g_env_vulkan
-    if (e.cuda_alt != 0l) {
-        to_log(LOG_INFO, "dasLLAMA cuda resident: DASLLAMA_CUDA_ALT={e.cuda_alt} - each set bit's alternate kernel shape replaces the shape it stands in for\n")
+    if (e.cuda_alt != -1l) {
+        to_log(LOG_INFO, "dasLLAMA cuda resident: DASLLAMA_CUDA_ALT={e.cuda_alt} - each cleared bit puts back the kernel shape its default replaced (unset, or -1, keeps every default)\n")
     }
     if (e.cuda_token_graph == 0l) {
         to_log(LOG_INFO, "dasLLAMA cuda resident: DASLLAMA_CUDA_TOKEN_GRAPH=0 - the token command runs a graph a segment, each launched by the host, and a graph a hit chain\n")
@@ -5444,7 +5444,7 @@ def private crd_hc_mix_one_say(r : CudRdec) {
     for (S in r.hc_sites) {
         sites += hc_mix_one_stamped(S.fdown, S.fup) ? 1l : 0l
     }
-    to_log(LOG_INFO, "dasLLAMA cuda resident: DASLLAMA_CUDA_ALT bit 12 - {sites} of {long_length(r.hc_sites)} mixer sites are one launch a token step, on a grid of {r.hcmo_grid} blocks; the rest keep their chain of launches\n")
+    to_log(LOG_INFO, "dasLLAMA cuda resident: {sites} of {long_length(r.hc_sites)} mixer sites are one launch a token step, on a grid of {r.hcmo_grid} blocks; the rest keep their chain of launches (DASLLAMA_CUDA_ALT with bit 12 cleared keeps every chain)\n")
 }
 
 //! The hyper-connection mixers' planes (`RdecSetHcFn`): the wide residual and every site's device state

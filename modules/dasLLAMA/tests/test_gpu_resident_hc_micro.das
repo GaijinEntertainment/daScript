@@ -13,7 +13,7 @@ require dasllama/dasllama_gpu_tier
 require dasllama/dasllama_gpu_resident
 require dasllama/dasllama_gguf
 require dasllama/dasllama_sampling
-require dasllama/dasllama_env   // pf_window_rows, PF_ROWS_WIDE: the window the plan picks with no pin
+require dasllama/dasllama_env   // pf_window_rows, PF_ROWS_WIDE: the window the plan picks with no pin, beside the home's `rdec_pf_rows_widest`
 require dasllama/dasllama_scheduler   // chunk_defaults, GPU_IDLE_CHUNK_TOKENS: the idle chunk follows the driver's window
 require dasllama/dasllama_moe   // moe_pick_tape: the CPU arm routes as the device arm did
 require dasllama/dasllama_qsa   // qsa_host_rows_out / qsa_host_rows_in: the device's head keys carried to the CPU arm
@@ -116,7 +116,8 @@ def test_gpu_resident_hc_micro_round_depth(t : T?) {
         t |> success(moe_gpu_resident_active(), "the whole-model driver armed on the trunk and its head (the load log names any decline)")
         t |> equal(rdec_verify_rows(), DEPTH + 1l, "the driver prepared the depth-3 round's four verify rows, and the hyper-connection rail admits them")
         if (pf_window_rows_pin() <= 0l) {
-            t |> equal(pf_window_rows(), PF_ROWS_WIDE, "with no window pinned the plan picks the wide window: the micro model fits it with its scratch (DASLLAMA_GPU_PF_ROWS unset)")
+            let first = max(PF_ROWS_WIDE, rdec_pf_rows_widest())
+            t |> equal(pf_window_rows(), first, "with no window pinned the plan picks the window its home tries first ({first} rows): the micro model fits it with its scratch (DASLLAMA_GPU_PF_ROWS unset)")
         }
         let defaults = chunk_defaults(tr)
         t |> equal(defaults.idle, max(GPU_IDLE_CHUNK_TOKENS, gpu_device_prefill_window()), "the idle chunk is the wider of the GPU floor and the driver's prompt window ({gpu_device_prefill_window()})")
@@ -1224,12 +1225,16 @@ def test_gpu_resident_hc_micro_feed(t : T?) {
     }
 }
 
-//! the trunk alone at q8 under `fault` on the CUDA home's pool seat: the panic's words, empty where the load armed (the model dropped either way)
+//! the trunk alone at q8 under `fault` on the CUDA home's pool seat, its first routed layer's experts asked onto the host - the
+//! card holds the micro trunk whole, and a layer whose experts ride the device has no pool: the panic's words, empty where the
+//! load armed (the model dropped either way)
 def private pool_fault_load(path : string; fault : bool) : tuple<why : string; slots : int64> {
     var why = ""
     var slots = 0l
     static_if (typeinfo builtin_module_exists(cuda)) {
         let was = set_cuda_hot_fault_(fault)
+        let hosts = gpu_host_layers_pin()
+        set_gpu_host_layers(1l)
         try {
             var tr <- with_mtp_head_path("") {
                 return <- load_model_(path, QuantMode.q8)
@@ -1239,13 +1244,14 @@ def private pool_fault_load(path : string; fault : bool) : tuple<why : string; s
         } recover {
             why = this_context().last_exception
         }
+        set_gpu_host_layers(hosts)
         set_cuda_hot_fault_(was)
         moe_gpu_drop_model()
     }
     return (why = why, slots = slots)
 }
 
-[test(description = "On micro-qwen4exp's trunk on the CUDA home a routed layer's hot pool that finds no room fails the load naming the pool and the plan that charged it, and with the seat back the same load arms the pool")]
+[test(description = "On micro-qwen4exp's trunk on the CUDA home, its first routed layer's experts asked onto the host, that layer's hot pool finding no room fails the load naming the pool and the plan that charged it, and with the seat back the same load arms the pool")]
 def test_gpu_resident_hc_micro_pool_room_fails(t : T?) {
     own_load("loads the trunk twice, the first under the pool's no-room seat where the load fails, each dropped in turn")
     t |> run("micro-qwen4exp's trunk on the CUDA home: a hot pool with no room fails the load by name, the seat back arms it") @(t : T?) {
