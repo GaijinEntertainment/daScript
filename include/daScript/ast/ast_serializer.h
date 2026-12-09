@@ -288,6 +288,8 @@ namespace das {
         }
         void serialize ( void * data, size_t size );
         void serializeAdaptiveSize64 ( uint64_t & size );
+        void serializeAdaptiveUInt64 ( uint64_t & value );
+        void serializeAdaptiveInt64 ( int64_t & value );
         void serializeAdaptiveSize32 ( uint32_t & size );
         //! encodes into a caller's buffer of at least 5 bytes and answers the bytes used
         static __forceinline uint32_t zigzag32 ( int32_t v ) { return (uint32_t(v) << 1) ^ uint32_t(v >> 31); }
@@ -325,12 +327,12 @@ namespace das {
             }
             return *this;
         }
-        AstSerializer & operator << ( int64_t & value ) { serialize(value); return *this; }
+        AstSerializer & operator << ( int64_t & value ) { serializeAdaptiveInt64(value); return *this; }
         AstSerializer & operator << ( uint16_t & value ) { serialize(value); return *this; }
         AstSerializer & operator << ( uint32_t & value ) { serializeAdaptiveSize32(value); return *this; }
-        AstSerializer & operator << ( uint64_t & value ) { serialize(value); return *this; }
-        AstSerializer & operator << ( pair<uint32_t,uint32_t> & value ) { serialize(value); return *this; }
-        AstSerializer & operator << ( pair<uint64_t,uint64_t> & value ) { serialize(value); return *this; }
+        AstSerializer & operator << ( uint64_t & value ) { serializeAdaptiveUInt64(value); return *this; }
+        AstSerializer & operator << ( pair<uint32_t,uint32_t> & value ) { serializeAdaptiveSize32(value.first); serializeAdaptiveSize32(value.second); return *this; }
+        AstSerializer & operator << ( pair<uint64_t,uint64_t> & value ) { serializeAdaptiveUInt64(value.first); serializeAdaptiveUInt64(value.second); return *this; }
         AstSerializer & operator << ( pair<string,bool> & value ) { *this << value.first << value.second; return *this; }
         AstSerializer & operator << ( tuple<Module *, string, string, bool, LineInfo> & value );
         AstSerializer & operator << ( CodeOfPolicies & ser );
@@ -366,7 +368,7 @@ namespace das {
         AstSerializer & serializeModule ( Module & module, bool already_exists );
 
         static constexpr uint32_t getVersion () {
-            return 316;   // 316: records carry no tag() fields
+            return 317;   // 317: 64-bit varints
         }
 
         void serializeProgram ( ProgramPtr program, ModuleGroup & libGroup ) noexcept;

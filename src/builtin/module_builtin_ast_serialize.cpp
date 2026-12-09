@@ -446,6 +446,37 @@ namespace das {
         }
     }
 
+    // src/builtin/ARCHITECTURE_MODULE_CACHE.md#module-cache-record-bytes
+    void AstSerializer::serializeAdaptiveUInt64 ( uint64_t & value ) {
+        if ( writing ) {
+            uint8_t enc[10];
+            size_t n = 0;
+            uint64_t v = value;
+            do {
+                uint8_t b = uint8_t(v & 0x7f);
+                v >>= 7;
+                enc[n++] = v ? uint8_t(b | 0x80) : b;
+            } while ( v );
+            write(enc, n);
+        } else {
+            uint64_t v = 0;
+            for ( uint32_t shift = 0; ; shift += 7 ) {
+                SERIALIZER_VERIFYF(shift < 64, "corrupt stream: 64-bit varint runs past ten bytes");
+                uint8_t b = 0;
+                read(&b, 1);
+                v |= uint64_t(b & 0x7f) << shift;
+                if ( !(b & 0x80) ) break;
+            }
+            value = v;
+        }
+    }
+
+    void AstSerializer::serializeAdaptiveInt64 ( int64_t & value ) {
+        uint64_t z = writing ? ((uint64_t(value) << 1) ^ uint64_t(value >> 63)) : 0;
+        serializeAdaptiveUInt64(z);
+        if ( !writing ) value = int64_t(z >> 1) ^ -int64_t(z & 1);
+    }
+
     AstSerializer & AstSerializer::operator << ( SerializeNodeId & value ) {
         dtag(HASH_TAG("SerializeNodeId"));
         DAS_SER_PROFILE(*this, "NodeId");

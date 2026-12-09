@@ -48,8 +48,14 @@ TEST_CASE("a whole-program stream is not read back once a builtin module it name
     CHECK(readProgram(written));
     uint64_t builtinHash = Module::require("$")->getOwnSemanticHash();
     int patched = 0;
-    for ( size_t i = 0; i + sizeof(builtinHash) <= written.buffer.size(); ++i ) {
-        if ( memcmp(written.buffer.data() + i, &builtinHash, sizeof(builtinHash)) == 0 ) {
+    SerializationStorageVector encoded;
+    {
+        AstSerializer encoder(&encoded, true);
+        encoder << builtinHash;
+    }
+    encoded.flush();
+    for ( size_t i = 0; i + encoded.buffer.size() <= written.buffer.size(); ++i ) {
+        if ( memcmp(written.buffer.data() + i, encoded.buffer.data(), encoded.buffer.size()) == 0 ) {
             written.buffer[i] ^= 1;
             patched ++;
         }
