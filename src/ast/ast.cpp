@@ -676,11 +676,6 @@ namespace das {
         return mn + " " + type->getMangledName();
     }
 
-    uint64_t Variable::getMangledNameHash() const {
-        auto mangledName = getMangledName();
-        return getMNHash(mangledName);
-    }
-
     uint64_t Variable::getMNHash(const string &mangledName) {
         return mangledNameHashOf(mangledName);
     }
