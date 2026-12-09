@@ -262,15 +262,6 @@ def public finalize(var ctx : ShadowContext) {
 
 // ===== pipeline builders =====
 
-//! Vertex input: one binding (binding 0, stride 24 = 6 floats) -- two attributes (pos at +0,
-//! normal at +12), both float3. Shared between the shadow and main passes since the same buffers
-//! are bound to both.
-def private vertex_input() : VkPipelineVertexInputStateCreateInfo {
-    let v = VkPipelineVertexInputStateCreateInfo()
-    // bindings + attributes filled by the caller (need stable lifetime across vkCreate*Pipeline)
-    return v
-}
-
 //! Inline shadow pipeline: vertex-only, no color attachments, depth bias enabled. Renders into the
 //! SHADOW_FMT depth attachment alone.
 def private build_shadow_pipeline(device : Device; layout : PipelineLayout;   // nolint:STYLE038 - flat one-call-per-item Vulkan setup run

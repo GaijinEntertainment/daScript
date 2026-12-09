@@ -127,16 +127,6 @@ def private collect_files(input_paths : array<string>; var files : array<string>
 }
 
 
-def private get_float_arg(args : array<string>; name : string; def_val : float) : float {
-    let idx = find_index(args, name)
-    return idx >= 0 && idx + 1 < length(args) ? float(args[idx + 1]) : def_val
-}
-
-def private get_int_arg(args : array<string>; name : string; def_val : int) : int {
-    let idx = find_index(args, name)
-    return idx >= 0 && idx + 1 < length(args) ? int(args[idx + 1]) : def_val
-}
-
 // One unit of work pulled by a worker thread: a batch of test files
 // run by a single subprocess. uris/singleCmds are parallel arrays
 // (one per file, in run order); batchCmd runs all files at once. The
