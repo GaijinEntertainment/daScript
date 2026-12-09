@@ -605,6 +605,11 @@ namespace das {
             const TBlock<void,TTemporary<TArray<uint8_t> const>> & block,
             Context * context, LineInfoArg * at );
 
+    bool extractModuleCacheRecord ( const string & streamPath, const string & fileName, vector<uint8_t> & out );
+    bool ast_module_cache_record ( const char * streamPath, const char * fileName,
+            const TBlock<void,TTemporary<TArray<uint8_t> const>> & block,
+            Context * context, LineInfoArg * at );
+
     //! microseconds this state's reads spent inside finalizeModule, over every program it read
     int64_t ast_serializer_finalize_usec ( AstSerializerState * state );
     //! microseconds this state's reads spent in the setup Program::serialize runs after the stream

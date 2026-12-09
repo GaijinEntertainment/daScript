@@ -8,10 +8,12 @@ require llvm/daslib/llvm_jit
 require llvm/daslib/llvm_jit_common
 require llvm/daslib/llvm_exe
 require llvm/daslib/llvm_dll_utils
+require llvm/daslib/ir_dsl
 require daslib/ast_boost
 require daslib/rtti
 require daslib/safe_addr
 require strings
+require daslib/fio
 
 //! LLVM-AOT registration pass. After the JIT visitor has generated + optimized the module (as for a
 //! normal exe), this adds the offline-AOT-object registration layer so a statically-linked .o binds
@@ -21,13 +23,84 @@ require strings
 
 typedef AotCtorDtor = tuple<LLVMOpaqueValue?, LLVMOpaqueValue?>
 
+def private embed_module_record(ctor_builder : LLVMOpaqueBuilder?; types : PrimitiveTypes?;
+                                file_name, record_stream : string) : bool {
+    var found = false
+    module_cache_record(record_stream, file_name) $(data) {
+        found = true
+        let size = uint64(long_length(data))
+        let record_type = LLVMArrayType2(types.t_int8, size)
+        var record = LLVMAddGlobal(g_mod, record_type, "das_aot_module_record")
+        let bytes = unsafe(reinterpret<string>(addr(data[0])))
+        LLVMSetInitializer(record, LLVMConstStringInContext2(g_ctx, bytes, size, 1))
+        LLVMSetGlobalConstant(record, 1)
+        LLVMSetLinkage(record, LLVMLinkage.LLVMPrivateLinkage)
+        LLVMSetAlignment(record, 1u)
+        let regType = LLVMFunctionType(types.t_void,
+            fixed_array<LLVMTypeRef>(types.LLVMVoidPtrType(), types.LLVMVoidPtrType(),
+                                     types.t_int64))
+        let regFn = declare_extern_fn("das_aot_register_module_record", regType)
+        ir_at(ctor_builder, null, null) {
+            call(regFn, [text(file_name), ir(record), ir(types.ConstI64(size))])
+        }
+    }
+    return found
+}
+
+def private emitter_inputs : table<string> {
+    var inputs : table<string>
+    var after = false
+    for (arg in get_command_line_arguments()) {
+        if (arg == "--") {
+            after = true
+        } elif (after && arg |> ends_with(".das")) {
+            inputs |> insert(get_full_file_name(arg))
+        }
+    }
+    return <- inputs
+}
+
+def private emit_module_record_registration(ctor_builder : LLVMOpaqueBuilder?;
+                                            types : PrimitiveTypes?;
+                                            prog : Program?; record_stream : string) {
+    let self = prog.getThisModule
+    let file_name = get_full_file_name(string(self.fileName))
+    if (!embed_module_record(ctor_builder, types, file_name, record_stream)) {
+        let missing = "no module-cache record for '{file_name}' in '{record_stream}'"
+        to_log(LOG_WARNING, "llvm aot: {missing}; the object carries none\n")
+        return
+    }
+    let inputs <- emitter_inputs()
+    var seen : table<Module?>
+    var work : array<Module?>
+    module_for_each_dependency(self) $(dep, _publ) {
+        work |> push(dep)
+    }
+    while (!empty(work)) {
+        var m = work |> back()
+        work |> pop()
+        if (m == null || m == self || seen |> key_exists(m)) continue
+        seen |> insert(m)
+        let dep_file = string(m.fileName)
+        if (empty(dep_file)) continue
+        let dep_full = get_full_file_name(dep_file)
+        if (!inputs |> key_exists(dep_full)) {
+            embed_module_record(ctor_builder, types, dep_full, record_stream)
+        }
+        module_for_each_dependency(m) $(dep, _publ) {
+            work |> push(dep)
+        }
+    }
+}
+
 // The das_aot_register ctor: each emitted function self-registers at
 // load; a declined one registers its reason, so the link names it
 // instead of calling the artifact stale.
 def private emit_aot_register_ctor_dtor(types : PrimitiveTypes?; funcs : array<FunctionPtr>;
                                         declined : array<tuple<FunctionPtr; string>>;
                                         uids : UidNodes?; prog : Program?;
-                                        glob_ctor : LLVMOpaqueValue?) : AotCtorDtor {
+                                        glob_ctor : LLVMOpaqueValue?;
+                                        record_stream : string) : AotCtorDtor {
     let regType = LLVMFunctionType(types.t_void,
         fixed_array<LLVMTypeRef>(types.t_int64, types.LLVMVoidPtrType()))
     var regFn = declare_extern_fn("das_aot_register", regType)  // linker binds it to daScript core
@@ -60,6 +133,9 @@ def private emit_aot_register_ctor_dtor(types : PrimitiveTypes?; funcs : array<F
             var declined_args = array<LLVMValueRef>(types.ConstI64(aot_hash), reason_ptr)
             LLVMBuildCall2(ctor_builder, regType, declined_reg_fn, declined_args, "")
         }
+    }
+    if (!empty(record_stream)) {
+        emit_module_record_registration(ctor_builder, types, prog, record_stream)
     }
     // Record the glob re-resolution callback; the runtime runs it lazily at the first AotLibrary drain (not static-init).
     if (glob_ctor != null) {
@@ -115,9 +191,10 @@ def public emit_aot_object_globinit(target : JitTarget; ctx : LLVMContextRef;
 def public build_llvm_aot_ctors(target : JitTarget; ctx : LLVMContextRef; mod : LLVMOpaqueModule?;
                                 var types : PrimitiveTypes?; var funcs : array<FunctionPtr>;
                                 declined : array<tuple<FunctionPtr; string>>;
-                                var uids : UidNodes?; prog : Program?) : AotCtorDtor {
+                                var uids : UidNodes?; prog : Program?;
+                                record_stream : string = "") : AotCtorDtor {
     let glob_ctor = emit_aot_object_globinit(target, ctx, mod, types, funcs, uids, prog)
-    return emit_aot_register_ctor_dtor(types, funcs, declined, uids, prog, glob_ctor)
+    return emit_aot_register_ctor_dtor(types, funcs, declined, uids, prog, glob_ctor, record_stream)
 }
 
 //! jam links an AOT object in only through the aot_<obj>_pull symbol its pull list names.

@@ -794,6 +794,58 @@ namespace das {
             parsedRequireDecls(program)});
     }
 
+    struct ModuleRecordHeader {
+        uint64_t saved_hash = 0;
+        int64_t saved_size = -1;
+        string saved_filename{};
+        uint8_t saved_flags = 0;
+        uint64_t payload_size = 0;
+        uint32_t depCount = 0;
+        decltype(Program::moduleCacheDependencies) savedDeps;
+        uint32_t reqCount = 0;
+        vector<string> savedReq;
+        uint32_t declCount = 0;
+        vector<RequireDecl> savedDecls;
+    };
+
+    static bool readModuleRecordHeader ( AstSerializer & reader, ModuleRecordHeader & header ) {
+        return reader.trySerialize([&](AstSerializer & serializer) {
+            serializer << header.saved_hash;
+            serializer << header.saved_size;
+            serializer.serializeTemp(header.saved_filename);
+            serializer << header.saved_flags;
+            // dependencies (Program::moduleCacheDependencies) ride the
+            // record header, not the payload: they must be validated BEFORE
+            // the payload is trusted
+            serializer << header.depCount;
+            if ( header.depCount <= SER_MAX_MACRO_DEPS ) {
+                header.savedDeps.resize(header.depCount);
+                for ( auto & dep : header.savedDeps ) {
+                    serializer.serializeTemp(get<0>(dep));
+                    serializer << get<1>(dep);
+                    serializer << get<2>(dep);
+                    serializer << get<3>(dep);
+                }
+            }
+            serializer << header.reqCount;
+            if ( header.depCount <= SER_MAX_MACRO_DEPS && header.reqCount <= SER_MAX_MACRO_DEPS ) {
+                header.savedReq.resize(header.reqCount);
+                for ( auto & req : header.savedReq ) {
+                    serializer.serializeTemp(req);
+                }
+                serializer << header.declCount;
+                if ( header.declCount <= SER_MAX_MACRO_DEPS ) {
+                    header.savedDecls.resize(header.declCount);
+                    for ( auto & decl : header.savedDecls ) {
+                        serializer.serializeTemp(decl.name);
+                        serializer << decl.isPublic;
+                    }
+                }
+            }
+            serializer.serialize(header.payload_size);
+        }) && header.depCount <= SER_MAX_MACRO_DEPS && header.reqCount <= SER_MAX_MACRO_DEPS && header.declCount <= SER_MAX_MACRO_DEPS;
+    }
+
     bool trySerializeProgramModule (
             ProgramPtr          & program,
             const FileAccessPtr & access,
@@ -834,52 +886,19 @@ namespace das {
         int64_t file_size = -1;
         uint64_t file_hash = 0;
         stampModuleSource(access, fileName, file_size, file_hash);
-        uint64_t saved_hash = 0;
-        int64_t saved_size = -1;
-        string saved_filename{};
-        uint8_t saved_flags = 0;
-        uint64_t payload_size = 0;
-        uint32_t depCount = 0;
-        decltype(program->moduleCacheDependencies) savedDeps;
-        uint32_t reqCount = 0;
-        vector<string> savedReq;
-        uint32_t declCount = 0;
-        vector<RequireDecl> savedDecls;
-        if ( !serializer_read->trySerialize([&](AstSerializer & serializer) {
-            serializer << saved_hash;
-            serializer << saved_size;
-            serializer.serializeTemp(saved_filename);
-            serializer << saved_flags;
-            // dependencies (Program::moduleCacheDependencies) ride the
-            // record header, not the payload: they must be validated BEFORE
-            // the payload is trusted
-            serializer << depCount;
-            if ( depCount <= SER_MAX_MACRO_DEPS ) {
-                savedDeps.resize(depCount);
-                for ( auto & dep : savedDeps ) {
-                    serializer.serializeTemp(get<0>(dep));
-                    serializer << get<1>(dep);
-                    serializer << get<2>(dep);
-                    serializer << get<3>(dep);
-                }
-            }
-            serializer << reqCount;
-            if ( depCount <= SER_MAX_MACRO_DEPS && reqCount <= SER_MAX_MACRO_DEPS ) {
-                savedReq.resize(reqCount);
-                for ( auto & req : savedReq ) {
-                    serializer.serializeTemp(req);
-                }
-                serializer << declCount;
-                if ( declCount <= SER_MAX_MACRO_DEPS ) {
-                    savedDecls.resize(declCount);
-                    for ( auto & decl : savedDecls ) {
-                        serializer.serializeTemp(decl.name);
-                        serializer << decl.isPublic;
-                    }
-                }
-            }
-            serializer.serialize(payload_size);
-        }) || depCount > SER_MAX_MACRO_DEPS || reqCount > SER_MAX_MACRO_DEPS || declCount > SER_MAX_MACRO_DEPS ) {
+        ModuleRecordHeader header;
+        auto & saved_hash = header.saved_hash;
+        auto & saved_size = header.saved_size;
+        auto & saved_filename = header.saved_filename;
+        auto & saved_flags = header.saved_flags;
+        auto & payload_size = header.payload_size;
+        auto & depCount = header.depCount;
+        auto & savedDeps = header.savedDeps;
+        auto & reqCount = header.reqCount;
+        auto & savedReq = header.savedReq;
+        auto & declCount = header.declCount;
+        auto & savedDecls = header.savedDecls;
+        if ( !readModuleRecordHeader(*serializer_read, header) ) {
             serializer_read->seenNewModule = true;
             serializer_read->failed = depCount > SER_MAX_MACRO_DEPS || reqCount > SER_MAX_MACRO_DEPS || declCount > SER_MAX_MACRO_DEPS;
             if ( !serializer_read->quietCache ) logs << "ser: read failed '" << fileName << "'\n";
@@ -1051,6 +1070,211 @@ namespace das {
         serializer_read->seenNewModule = true;
         serializer_read->failed = true;
         return false;
+    }
+
+    struct EmbeddedModuleRecord {
+        const uint8_t * data = nullptr;
+        uint64_t        size = 0;
+        bool            stamped = false;
+        bool            stampOk = false;
+        int64_t         srcSize = -1;
+        uint64_t        srcHash = 0;
+    };
+
+    static mutex & embeddedRecordsMutex() {
+        static mutex m;
+        return m;
+    }
+
+    static das_hash_map<string, EmbeddedModuleRecord> & embeddedRecords() {
+        static das_hash_map<string, EmbeddedModuleRecord> records;
+        return records;
+    }
+
+    static vector<unique_ptr<AstSerializer>> & embeddedReaders() {
+        static auto * readers = new vector<unique_ptr<AstSerializer>>();
+        return *readers;
+    }
+
+    static unique_ptr<AstSerializer> makeEmbeddedReader ( const EmbeddedModuleRecord & rec, size_t prefix,
+            unique_ptr<SerializationStorageVector> & storage ) {
+        storage = make_unique<SerializationStorageVector>();
+        size_t take = prefix ? min(size_t(rec.size), prefix) : size_t(rec.size);
+        storage->buffer.assign(rec.data, rec.data + take);
+        return make_unique<AstSerializer>(storage.get(), false);
+    }
+
+    static bool embeddedRecordStamp ( EmbeddedModuleRecord & rec, int64_t & size, uint64_t & hash ) {
+        if ( !rec.stamped ) {
+            rec.stamped = true;
+            unique_ptr<SerializationStorageVector> storage;
+            auto reader = makeEmbeddedReader(rec, 64, storage);
+            uint32_t magic = 0, version = 0;
+            rec.stampOk = reader->trySerialize([&](AstSerializer & serializer) {
+                serializer << magic;
+                serializer << version;
+                serializer << rec.srcHash;
+                serializer << rec.srcSize;
+            }) && magic == SER_MODULE_STREAM_MAGIC && version == AstSerializer::getVersion();
+        }
+        size = rec.srcSize;
+        hash = rec.srcHash;
+        return rec.stampOk;
+    }
+
+    static bool embeddedDependenciesMatch ( const ProgramPtr & program, const FileAccessPtr & access, string & stale ) {
+        das_set<Module *> seen;
+        vector<Module *> work;
+        Module * self = program->thisModule.get();
+        for ( auto & kv : self->requireModule ) work.push_back(kv.first);
+        while ( !work.empty() ) {
+            Module * m = work.back();
+            work.pop_back();
+            if ( !m || m == self || !seen.insert(m).second ) continue;
+            if ( (m->builtIn && !m->promoted) || m->fileName.empty() ) continue;
+            int64_t recSize = -1, curSize = -1;
+            uint64_t recHash = 0, curHash = 0;
+            bool known = false;
+            {
+                lock_guard<mutex> guard(embeddedRecordsMutex());
+                auto & records = embeddedRecords();
+                auto it = records.find(m->fileName);
+                known = it != records.end() && embeddedRecordStamp(it->second, recSize, recHash);
+            }
+            if ( !known ) {
+                stale = m->fileName;
+                return false;
+            }
+            stampModuleSource(access, m->fileName, curSize, curHash);
+            if ( curSize != recSize || curHash != recHash ) {
+                stale = m->fileName;
+                return false;
+            }
+            for ( auto & kv : m->requireModule ) work.push_back(kv.first);
+        }
+        return true;
+    }
+
+    static bool tryEmbeddedModuleRecord (
+            ProgramPtr          & program,
+            const FileAccessPtr & access,
+            const string        & fileName,
+            ModuleGroup         & libGroup,
+            TextWriter & logs,
+            const ModuleCacheStream & stream,
+            AstSerializer * & served ) {
+        bool commentReader = false;
+        Module::foreach([&](Module * mod) -> bool {
+            commentReader = commentReader || mod->commentReader;
+            return !commentReader;
+        });
+        libGroup.foreach([&](Module * mod) {
+            commentReader = commentReader || mod->commentReader;
+            return !commentReader;
+        }, "*");
+        if ( commentReader ) return false;
+        EmbeddedModuleRecord rec;
+        {
+            lock_guard<mutex> guard(embeddedRecordsMutex());
+            auto & records = embeddedRecords();
+            auto it = records.find(fileName);
+            if ( it == records.end() ) return false;
+            int64_t recSize = -1;
+            uint64_t recHash = 0;
+            if ( !embeddedRecordStamp(it->second, recSize, recHash) ) return false;
+            rec = it->second;
+        }
+        int64_t curSize = -1;
+        uint64_t curHash = 0;
+        stampModuleSource(access, fileName, curSize, curHash);
+        if ( curSize < 0 || curSize != rec.srcSize || curHash != rec.srcHash ) return false;
+        const CodeOfPolicies policies = program->policies;
+        auto writeMark = stream.write ? stream.write->parsedModules.size() : 0;
+        unique_ptr<AstSerializer> reader;
+        bool ok = false;
+        for ( int attempt = 0; attempt != 2 && !ok; ++attempt ) {
+            if ( attempt && !reader->resumedCorrupt ) break;
+            auto storage = make_unique<SerializationStorageVector>();
+            storage->buffer.assign(rec.data, rec.data + rec.size);
+            reader = make_unique<AstSerializer>(storage.get(), false);
+            reader->quietCache = true;
+            program->policies = policies;
+            program->policies.module_cache = true;
+            if ( attempt ) program->policies.threadlock_context = !policies.threadlock_context;
+            ok = trySerializeProgramModule(program, access, fileName, libGroup, logs, ModuleCacheStream{reader.get(), stream.write});
+            reader->moduleLibrary = nullptr;
+            reader->buffer = nullptr;
+        }
+        string stale;
+        if ( ok && !embeddedDependenciesMatch(program, access, stale) ) {
+            if ( stream.write ) stream.write->parsedModules.resize(writeMark);
+            replaceProgramKeepGcRootValid(program);
+            ok = false;
+        }
+        program->policies.module_cache = policies.module_cache;
+        program->policies.threadlock_context = policies.threadlock_context;
+        if ( ok ) {
+            served = reader.get();
+            lock_guard<mutex> guard(embeddedRecordsMutex());
+            embeddedReaders().push_back(das::move(reader));
+        }
+        return ok;
+    }
+
+    bool extractModuleCacheRecord ( const string & streamPath, const string & fileName, vector<uint8_t> & out ) {
+        out.clear();
+        auto storage = make_unique<SerializationStorageVector>();
+#if !defined(DAS_NO_FILEIO)
+        FILE * f = das_fopen_utf8(streamPath.c_str(), "rb");
+        if ( !f ) return false;
+        fseek(f, 0, SEEK_END);
+        long fsize = ftell(f);
+        fseek(f, 0, SEEK_SET);
+        bool readOk = fsize > 0;
+        if ( readOk ) {
+            storage->buffer.resize(size_t(fsize));
+            readOk = fread(storage->buffer.data(), 1, size_t(fsize), f) == size_t(fsize);
+        }
+        fclose(f);
+        if ( !readOk ) return false;
+#else
+        return false;
+#endif
+        AstSerializer reader(storage.get(), false);
+        uint32_t magic = 0, version = 0;
+        if ( !reader.trySerialize([&](AstSerializer & serializer) {
+            serializer << magic;
+            serializer << version;
+        }) || magic != SER_MODULE_STREAM_MAGIC || version != AstSerializer::getVersion() ) return false;
+        size_t prefix = reader.buffer->bufferPos;
+        const auto & bytes = storage->buffer;
+        while ( reader.buffer->bufferPos < bytes.size() ) {
+            size_t recordStart = reader.buffer->bufferPos;
+            ModuleRecordHeader header;
+            if ( !readModuleRecordHeader(reader, header) ) return false;
+            size_t payloadStart = reader.buffer->bufferPos;
+            if ( header.payload_size == 0 || header.payload_size > uint64_t(bytes.size() - payloadStart) ) return false;
+            size_t recordEnd = payloadStart + size_t(header.payload_size);
+            if ( header.saved_filename == fileName ) {
+                out.reserve(prefix + recordEnd - recordStart);
+                out.insert(out.end(), bytes.begin(), bytes.begin() + prefix);
+                out.insert(out.end(), bytes.begin() + recordStart, bytes.begin() + recordEnd);
+                return true;
+            }
+            reader.buffer->bufferPos = recordEnd;
+            reader.fieldRefs.clear();
+            reader.clearNodeIds();
+        }
+        return false;
+    }
+
+    extern "C" DAS_CC_API void das_aot_register_module_record ( const char * fileName, const void * data, uint64_t size ) {
+        if ( !fileName || !data || !size ) return;
+        lock_guard<mutex> guard(embeddedRecordsMutex());
+        auto & rec = embeddedRecords()[fileName];
+        rec = EmbeddedModuleRecord();
+        rec.data = (const uint8_t *) data;
+        rec.size = size;
     }
 
     bool detectGen2Syntax ( const char * text, uint32_t length, bool& value ) {
@@ -1377,7 +1601,14 @@ namespace das {
         auto serializer_read = stream.read;
         uint64_t macroSim0 = serializer_read ? serializer_read->totMacroTime : 0;
         uint64_t finalize0 = serializer_read ? serializer_read->totFinalizeTime : 0;
-        if ( trySerializeProgramModule(program, access, fileName, libGroup, logs, stream) ) {
+        AstSerializer * servedFrom = serializer_read;
+        if ( trySerializeProgramModule(program, access, fileName, libGroup, logs, stream)
+                || tryEmbeddedModuleRecord(program, access, fileName, libGroup, logs, stream, servedFrom) ) {
+            if ( servedFrom != serializer_read ) {
+                macroSim0 = 0;
+                finalize0 = 0;
+            }
+            serializer_read = servedFrom;
             program->access = access;   // the read replaced the program object
             auto readT = get_time_usec(times.startTicks);
             auto macroSimT = int64_t(serializer_read->totMacroTime - macroSim0);
