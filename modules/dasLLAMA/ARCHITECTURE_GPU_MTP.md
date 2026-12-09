@@ -51,7 +51,7 @@ draft (`mtp_seam_declines` counts them).
 **The DFlash2 drafter's round on Metal is two command buffers behind one host wait, which lands a count and one row.** The pass's command buffer
 (`dasllama_metal_dflash`'s `df_select`) ends in the device selector: the top-k of every draft row's logits in two stages
 (`MetalDflashTopkSlices`, a threadgroup a 4096-logit slice, then `MetalDflashTopkMerge`, a threadgroup a row over the slices'
-lists - a total order, (logit desc, id asc), so any split yields the same list) and the selector's walk (`MetalDflashWalk`, one
+lists - a total order, (logit desc, id asc), so any split yields the same list) and the selector's walk (`MetalDflashWalk`, or a greedy pass's split form, `ARCHITECTURE_GPU_MTP_ROUND.md#walk-split`; one
 threadgroup staging every candidate's products, the codebook rows dequantized in the host's per-block arithmetic and summed in its
 order, so the picks are `dflash_walk`'s id for id) into a device id list, the anchor at 0. It is committed with no wait, and the verify's
 command buffer, committed after it on the same queue, embeds its rows off that list (`metal_verify_rows_on_device`); queue order

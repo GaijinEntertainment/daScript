@@ -333,6 +333,153 @@ class MetalDflashWalkConf : GkDflashWalk {
     }
 }
 
+//! The greedy walk's scores under every predecessor a position can have: a threadgroup a (predecessor slot, position) runs the
+//! walk's position body - the predecessor's row, the staged products, a lane a candidate summing them in element order - and
+//! lands the first best slot and its confidence at [position][predecessor slot] of `bst` and `cnf`
+[metal_dispatch(name = "enc_dflash_walk_split", pso = "g_df_pso_walk_split", tgmem = "metal_dflash_walk_split_msl_tgmem", tg = 256, grid = "k, nd",
+    params = "k : int64, nd : int64", requires = "ka.pq0 % 2, ka.nq0 % 2"), arch(at="../ARCHITECTURE_GPU_MTP_ROUND.md#walk-split")]
+class MetalDflashWalkSplit {
+    @ssbo @binding = 0 @role = "read" tok : array<uint>       //! the anchor at `tbase`
+    @ssbo @binding = 1 @role = "read" hsel : array<float>     //! [nd][rank]
+    @ssbo @binding = 2 @role = "read" cid : array<uint>       //! [nd][k]
+    @ssbo @binding = 3 @role = "read" cval : array<float>
+    @ssbo @binding = 4 @role = "weight" pq : array<int8>      //! the codebooks' planes, as `GkDflashWalk` binds them
+    @ssbo @binding = 5 @role = "weight" pqh : array<float16>
+    @ssbo @binding = 6 @role = "weight" ps : array<int8>
+    @ssbo @binding = 7 @role = "weight" psh : array<float16>
+    @ssbo @binding = 8 @role = "weight" nq : array<int8>
+    @ssbo @binding = 9 @role = "weight" nqh : array<float16>
+    @ssbo @binding = 10 @role = "weight" ns : array<int8>
+    @ssbo @binding = 11 @role = "weight" nsh : array<float16>
+    @ssbo @binding = 12 @role = "write" bst : array<uint>     //! [nd][k] the first best slot under a predecessor slot
+    @ssbo @binding = 13 @role = "write" cnf : array<float>    //! ... and that pick's confidence
+    @kargs ka : GkDflashWalkArgs
+    @workgroup arow : float[1024]
+    @workgroup prod : float[4096]
+    @workgroup scs : float[32]
+
+    [metal_kernel(name = "metal_dflash_walk_split_msl")]
+    def metal_dflash_walk_split {
+        let lid = gl_LocalInvocationID.x
+        let p = gl_WorkGroupID.x
+        let r = gl_WorkGroupID.y
+        let row = (ka.rbase + r) * ka.k
+        var pred = tok[ka.tbase]
+        var live = p == 0u   //! position 0 has one predecessor, the anchor
+        if (r > 0u) {
+            pred = cid[row - ka.k + p]
+            live = pred != 0xFFFFFFFFu
+        }
+        if (live) {
+            var i = lid
+            while (i < ka.rank) {
+                let pa = gk_dflash_cb_at(ka.pfmt, ka.rank, ka.pq0, pred, i)
+                let ph = gk_dflash_cb_at_h(ka.pfmt, ka.rank, ka.pq0, pred, i)
+                arow[i] = gk_dflash_cb_val(ka.pfmt, ka.rank, pred, i,
+                    uint4(uint(int(pq[pa.x])) & 255u, uint(int(pq[pa.y])) & 255u, uint(int(ps[pa.z])) & 255u, uint(int(ps[pa.w])) & 255u),
+                    uint(int(ps[ph.x])) & 255u, float4(0.0, float(pqh[ph.y]), float(psh[ph.z]), float(psh[ph.w])))
+                i += 256u
+            }
+        }
+        barrier()
+        if (live) {
+            var x = lid
+            while (x < ka.k * ka.rank) {
+                let j = x / max(1u, ka.rank)
+                let e = x % max(1u, ka.rank)
+                let cand = cid[row + j]
+                if (cand != 0xFFFFFFFFu) {
+                    let na = gk_dflash_cb_at(ka.nfmt, ka.rank, ka.nq0, cand, e)
+                    let nh = gk_dflash_cb_at_h(ka.nfmt, ka.rank, ka.nq0, cand, e)
+                    let b = gk_dflash_cb_val(ka.nfmt, ka.rank, cand, e,
+                        uint4(uint(int(nq[na.x])) & 255u, uint(int(nq[na.y])) & 255u, uint(int(ns[na.z])) & 255u, uint(int(ns[na.w])) & 255u),
+                        uint(int(ns[nh.x])) & 255u, float4(0.0, float(nqh[nh.y]), float(nsh[nh.z]), float(nsh[nh.w])))
+                    let ah = arow[e] * hsel[(ka.rbase + r) * ka.rank + e]
+                    prod[x] = ah * b
+                }
+                x += 256u
+            }
+        }
+        barrier()
+        if (lid < ka.k) {
+            var s = -3.4e38
+            if (live && cid[row + lid] != 0xFFFFFFFFu) {
+                s = cval[row + lid]
+                var e = 0u
+                while (e < ka.rank) {
+                    s = s + prod[lid * ka.rank + e]
+                    e++
+                }
+            }
+            scs[lid] = s
+        }
+        barrier()
+        if (lid == 0u) {
+            var best = 0u
+            var bests = -3.0e38
+            var j = 0u
+            while (j < ka.k) {
+                if (cid[row + j] != 0xFFFFFFFFu && scs[j] > bests) {
+                    bests = scs[j]
+                    best = j
+                }
+                j++
+            }
+            var z = 0.0
+            var jc = 0u
+            while (jc < ka.k) {
+                if (cid[row + jc] != 0xFFFFFFFFu) {
+                    z += exp(max(scs[jc] - scs[best], -80.0))
+                }
+                jc++
+            }
+            bst[row + p] = best
+            cnf[row + p] = z > 0.0 ? 1.0 / z : 0.0
+        }
+    }
+}
+
+struct public DflashChaseArgs {
+    nd : uint
+    k : uint
+    tbase : uint   //! the anchor's index in `tok`
+    rbase : uint   //! the walk's first row of `cid`, `bst` and `cnf`
+    cbase : uint   //! the word of `ids` position 0's confidence lands at
+    conf : uint    //! 1: the confidences land too
+}
+
+//! The greedy walk over what `MetalDflashWalkSplit` landed: from the anchor, a position's pick is the best slot under the slot
+//! picked before it; the anchor and the picks into `ids` as `GkDflashWalk` lays them, the picks' confidences past them under `conf`
+[metal_dispatch(name = "enc_dflash_chase", pso = "g_df_pso_chase", tg = 32, grid = "1"), arch(at="../ARCHITECTURE_GPU_MTP_ROUND.md#walk-split")]
+class MetalDflashChase {
+    @ssbo @binding = 0 @role = "read" tok : array<uint>
+    @ssbo @binding = 1 @role = "read" cid : array<uint>
+    @ssbo @binding = 2 @role = "read" bst : array<uint>
+    @ssbo @binding = 3 @role = "read" cnf : array<float>
+    @ssbo @binding = 4 @role = "write" ids : array<uint>
+    @uniform @binding = 5 ka : DflashChaseArgs
+
+    [metal_kernel(name = "metal_dflash_chase_msl")]
+    def metal_dflash_chase {
+        if (gl_LocalInvocationID.x == 0u) {
+            let at = ka.rbase + ka.rbase / max(1u, ka.nd)
+            ids[at] = tok[ka.tbase]
+            var p = 0u
+            var r = 0u
+            while (r < ka.nd) {
+                let row = (ka.rbase + r) * ka.k
+                let best = bst[row + p]
+                if (ka.conf != 0u) {
+                    ids[ka.cbase + r] = float_bits_to_uint(cnf[row + p])
+                }
+                ids[at + r + 1u] = cid[row + best]
+                p = best
+                r++
+            }
+        }
+    }
+}
+
 //! the depth rule's arguments: the round's drafts, the confidences' first word of the ids, the cut (0 = every draft)
 struct public DflashDepthArgs {
     nd : uint
@@ -506,6 +653,7 @@ var private g_df_pso_walk_soft : MetalComputePipeline?
 var private g_df_pso_accept : MetalComputePipeline?
 var private g_df_pso_walk_conf, g_df_pso_depth : MetalComputePipeline?   //! the depth rule's pair: the walk landing confidences, the kept depth
 var private g_df_pso_next, g_df_pso_cap_rows : MetalComputePipeline?     //! the pass ahead's pair: the round's count, the captures' rows
+var private g_df_pso_walk_split, g_df_pso_chase : MetalComputePipeline?  //! the greedy walk's split form: every predecessor's scores, the walk over them
 var private g_df_cut = 0.0   //! the next held greedy round's cut (`df_depth_cut`)
 var private g_df_tried = false
 var private g_df_select = g_env_metal.dflash_select   //! the device selector serves where the drafter's shapes let it
@@ -513,6 +661,7 @@ var private g_df_soft = g_env_metal.dflash_soft_pick   //! ... and draws a sampl
 var private g_df_accept = g_env_metal.dflash_accept   //! a held pass's verify lands the accept on the device
 var private g_df_ahead = g_env_metal.verify_ahead     //! 1: a sampled round whose verify reads no drafted id on the host holds too; 2: a late verify's model too
 var private g_df_pass_ahead = g_env_metal.pass_ahead  //! a greedy held round commits the next round's pass behind its verify
+var private g_df_walk_split = g_env_metal.dflash_walk_split   //! the greedy walk scores every predecessor side by side
 
 //! a session's context ring on the device: a layer's K and V rows a slot as halves, the engine's layout (`dflash_ring_off`)
 struct private DflashRing {
@@ -569,6 +718,8 @@ struct private DflashGpu {
     bpval : MetalBuffer?
     sel_nsl : int64         //! the slices a draft row's logits split into
     bids : MetalBuffer?     //! [nblock] the walk's rows: the anchor, then the picks
+    bbst : MetalBuffer?     //! [nblock - 1][topk] the split walk's first best slot under each predecessor slot
+    bcnf : MetalBuffer?     //! ... and that pick's confidence
     bsq : MetalBuffer?      //! [nblock - 1][topk] the sampled walk's q a position
     brng : MetalBuffer?     //! [4] the stream's LCG state the sampled walk steps
     sel_pq : MetalBuffer?   //! the predecessor codebook's quant bytes (`bbook_q`)
@@ -756,6 +907,9 @@ def private df_env_announce {
     if (g_env_metal.verify_ahead != 2) {
         to_log(LOG_WARNING, "dasLLAMA metal dflash: DASLLAMA_METAL_VERIFY_AHEAD={g_env_metal.verify_ahead} - {df_ahead_words(g_env_metal.verify_ahead)}\n")
     }
+    if (!g_env_metal.dflash_walk_split) {
+        to_log(LOG_WARNING, "dasLLAMA metal dflash: DASLLAMA_METAL_DFLASH_WALK_SPLIT=0 - the selector's greedy walk steps its positions in one threadgroup\n")
+    }
     if (!g_env_metal.pass_ahead) {
         to_log(LOG_WARNING, "dasLLAMA metal dflash: DASLLAMA_METAL_PASS_AHEAD=0 - a round's pass is encoded after the verify before it lands\n")
     }
@@ -785,6 +939,9 @@ def private df_init : bool {
         var depth_ok = true
         g_df_pso_walk_conf = compile_stamp(metal_dflash_walk_conf_msl, depth_ok)
         g_df_pso_depth = compile_stamp(metal_dflash_depth_msl, depth_ok)
+        var split_ok = true
+        g_df_pso_walk_split = compile_stamp(metal_dflash_walk_split_msl, split_ok)
+        g_df_pso_chase = compile_stamp(metal_dflash_chase_msl, split_ok)
         var next_ok = true
         g_df_pso_next = compile_stamp(metal_dflash_next_msl, next_ok)
         g_df_pso_cap_rows = compile_stamp(metal_dflash_cap_rows_msl, next_ok)
@@ -876,7 +1033,7 @@ def private df_release(var g : DflashGpu) {
         pd.cap = 0l
     }
     release_handles(g.bcid, g.bcval, g.bpid, g.bpval, g.bids, g.sel_ps, g.sel_ns)
-    release_handles(g.bsq, g.brng)
+    release_handles(g.bsq, g.brng, g.bbst, g.bcnf)
     g.sel_pq = null
     g.sel_nq = null
     g.sel_ok = false
@@ -1097,6 +1254,8 @@ def private df_ready_select(dr : DflashDrafter; var g : DflashGpu) : bool {
     g.sel_nsl = gk_dflash_topk_slices(g.cls)
     g.bcid = metal_new_buffer(g_dev, uint64(nd * dr.topk * 4l))
     g.bcval = metal_new_buffer(g_dev, uint64(nd * dr.topk * 4l))
+    g.bbst = metal_new_buffer(g_dev, uint64(nd * dr.topk * 4l))
+    g.bcnf = metal_new_buffer(g_dev, uint64(nd * dr.topk * 4l))
     g.bpid = metal_new_buffer(g_dev, uint64(nd * g.sel_nsl * dr.topk * 4l))
     g.bpval = metal_new_buffer(g_dev, uint64(nd * g.sel_nsl * dr.topk * 4l))
     g.bids = metal_new_buffer(g_dev, uint64(2l * nd * 4l))   //! a stream's anchor and picks, then - under the depth rule - its picks' confidences
@@ -1169,6 +1328,7 @@ def public metal_dflash_shutdown {
     release_handles(g_df_pso_conv, g_df_pso_qkn, g_df_pso_attn_tile, g_df_pso_attn_merge, g_df_pso_flash)
     release_handles(g_df_pso_topk_slices, g_df_pso_topk_merge, g_df_pso_walk, g_df_pso_walk_soft, g_df_pso_accept)
     release_handles(g_df_pso_walk_conf, g_df_pso_depth, g_df_pso_next, g_df_pso_cap_rows)
+    release_handles(g_df_pso_walk_split, g_df_pso_chase)
     g_df_tried = false
 }
 
@@ -1890,7 +2050,11 @@ def private df_encode_select_held(enc : MetalComputeEncoder?; g : DflashGpu; nd 
         wka.cbase = uint(nd + 1l)
         let ps = g.sel_ps != null ? g.sel_ps : g.sel_pq
         let ns = g.sel_ns != null ? g.sel_ns : g.sel_nq
-        enc_dflash_walk_conf(enc, g.btok, g.bhsel, g.bcid, g.bcval, g.sel_pq, g.sel_pq, ps, ps, g.sel_nq, g.sel_nq, ns, ns, g.bids, wka)
+        if (df_walk_splits(g)) {
+            df_encode_walk_split(enc, g, wka, true)
+        } else {
+            enc_dflash_walk_conf(enc, g.btok, g.bhsel, g.bcid, g.bcval, g.sel_pq, g.sel_pq, ps, ps, g.sel_nq, g.sel_nq, ns, ns, g.bids, wka)
+        }
     }
     if (g.blive != null && g_df_pso_depth != null) {
         enc_dflash_depth(enc, g.bids, g.blive, DflashDepthArgs(nd = uint(nd), cbase = uint(nd + 1l), cut = cut))
@@ -1915,10 +2079,40 @@ def private df_encode_walk(enc : MetalComputeEncoder?; g : DflashGpu; nd : int64
     let ns = g.sel_ns != null ? g.sel_ns : g.sel_nq
     if (temp > 0.0) {
         enc_dflash_walk_soft(enc, g.btok, g.bhsel, g.bcid, g.bcval, g.sel_pq, g.sel_pq, ps, ps, g.sel_nq, g.sel_nq, ns, ns, g.bids, g.bsq, g.brng, wka)
+    } elif (df_walk_splits(g)) {
+        df_encode_walk_split(enc, g, wka, false)
     } else {
         enc_dflash_walk(enc, g.btok, g.bhsel, g.bcid, g.bcval, g.sel_pq, g.sel_pq, ps, ps, g.sel_nq, g.sel_nq, ns, ns, g.bids, wka)
     }
 }
+
+//! the greedy walk takes its split form: the lever, the pair built, its landing made
+def private df_walk_splits(g : DflashGpu) : bool => g_df_walk_split && g_df_pso_walk_split != null && g_df_pso_chase != null && g.bbst != null && g.bcnf != null
+
+//! the greedy walk of `wka` as its split form: every (position, predecessor slot)'s best slot and confidence side by side, then
+//! the walk over them into `bids`, the confidences past the picks under `conf`
+[arch(at="../ARCHITECTURE_GPU_MTP_ROUND.md#walk-split")]
+def private df_encode_walk_split(enc : MetalComputeEncoder?; g : DflashGpu; var wka : GkDflashWalkArgs; conf : bool) {
+    g_df_walk_split_encodes++
+    let ps = g.sel_ps != null ? g.sel_ps : g.sel_pq
+    let ns = g.sel_ns != null ? g.sel_ns : g.sel_nq
+    enc_dflash_walk_split(enc, g.btok, g.bhsel, g.bcid, g.bcval, g.sel_pq, g.sel_pq, ps, ps, g.sel_nq, g.sel_nq, ns, ns, g.bbst, g.bcnf, wka,
+        int64(wka.k), int64(wka.nd))
+    var ca = DflashChaseArgs(nd = wka.nd, k = wka.k, tbase = wka.tbase, rbase = wka.rbase, cbase = wka.cbase, conf = conf ? 1u : 0u)
+    enc_dflash_chase(enc, g.btok, g.bcid, g.bbst, g.bcnf, g.bids, ca)
+}
+
+var private g_df_walk_split_encodes = 0l
+
+//! the split walk's encodes since the process began, a pass-ahead round's dry encodes among them
+def public metal_dflash_walk_split_encodes : int64 => g_df_walk_split_encodes
+
+//! the greedy walk's split form (default), or the one threadgroup stepping the positions in series (the A/B rail)
+def public set_metal_dflash_walk_split(on : bool) {
+    g_df_walk_split = on
+}
+
+def public get_metal_dflash_walk_split : bool => g_df_walk_split
 
 //! a sampled walk's landing: every position's candidates into cids[r * topk ..] (an empty slot as -1), their q into
 //! qs[r * topk ..], and the LCG state the walk stepped back into `rng`

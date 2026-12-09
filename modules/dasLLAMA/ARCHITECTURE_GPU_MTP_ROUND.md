@@ -4,6 +4,7 @@ Companion to `ARCHITECTURE_GPU_MTP.md`; a section is cited by its anchor. This d
 keeps the host off the device's critical path: the verify encoded while the pass runs, the next round's pass committed behind
 the verify, and the n-gram model's commit stage folded into the buffers it follows; how the NextN round of an n-gram model does the same with its draft; and the n-gram
 heads' gather on the device, which takes the host out from between a pick and the step that reads it.
+The selector's greedy walk scores every predecessor side by side (`#walk-split`).
 A single stream's recurrent verify stores no state: its kept rows fold (`#mtp-dn-fold`).
 The round itself, its two command buffers and the device accept are
 `ARCHITECTURE_GPU_MTP.md#mtp-round-one-join`; the replay's own form is `ARCHITECTURE_GPU_MTP_DECODE.md#mtp-replay-form`.
@@ -65,6 +66,20 @@ drops it (`df_next_settle`), as does every seam that pokes the drafter's buffers
 round, a ring's growth, a session's drop. A commit that does not match starts the stream's context over past its rows.
 With the pass behind the verify the device has no idle window after it, so a reject's fold is left to the next verify's
 head (`#mtp-dn-fold`).
+
+### The selector's greedy walk scores every predecessor side by side {#walk-split}
+
+**The greedy walk's positions run side by side, because a position's scores wait on nothing but which candidate the position
+before it picked, and that is one of its `k` candidates** (`DASLLAMA_METAL_DFLASH_WALK_SPLIT`, `set_metal_dflash_walk_split`).
+The walk every home stamps (`GkDflashWalk`) is one threadgroup stepping the positions in series: the predecessor's codebook
+row, the candidates' products, their sums, the pick, then the next position. The split form (`MetalDflashWalkSplit`) runs
+that position body in a threadgroup a (position, predecessor slot) - the anchor the one predecessor of position 0, the
+position before's candidates the predecessors past it - with the same staged products summed in element order, and lands
+each pair's first best slot and that pick's confidence (`bst`, `cnf`). The walk itself (`MetalDflashChase`) is then a load a
+position: from the anchor, the best slot under the slot picked before, the picks and - where the round cuts on confidence -
+their confidences into the id list as `GkDflashWalk` lays them, so the depth rule and the verify read them unchanged. An
+empty candidate slot is no predecessor: its threadgroup stages nothing, and no pick reaches it. A sampled walk keeps the
+series form, since its draw steps the stream's rng a position at a time.
 
 ### The n-gram model's commit stage rides the buffers it follows {#commit-one}
 
