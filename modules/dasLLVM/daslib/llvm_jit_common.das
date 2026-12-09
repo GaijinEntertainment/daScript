@@ -21,6 +21,7 @@ require llvm/daslib/llvm_env
 require llvm/daslib/llvm_cpu_class
 require daslib/ast_boost
 require daslib/strings
+require daslib/safe_addr
 require daslib/strings_boost
 require daslib/defer
 require daslib/enum_trait
@@ -1194,12 +1195,15 @@ def public emit_object_only(target : JitTarget; mod : LLVMOpaqueModule?; out_pat
         LLVMSetTarget(mod, mod_triple)
         LLVMDisposeMessage(mod_triple)
         LLVMDisposeTargetData(dl)
-        let error : string?
+        var emit_msg : string
         let file = get_platform_name() == "windows" ? "{out_path}.obj" : artifact_path(out_path, JitArtifact.object)
         let filetype = LLVMCodeGenFileType.LLVMObjectFile
-        let failed = LLVMTargetMachineEmitToFile(targetMachine, mod, file, filetype, error)
+        let failed = LLVMTargetMachineEmitToFile(targetMachine, mod, file, filetype,
+                                                 safe_addr(emit_msg))
         if (failed != 0) {
-            to_log(LOG_ERROR, "emit_object_only: LLVMTargetMachineEmitToFile failed for {file}\n")
+            let why = "LLVMTargetMachineEmitToFile failed for {file}: {emit_msg}"
+            to_log(LOG_ERROR, "emit_object_only: {why}\n")
+            LLVMDisposeMessage(emit_msg)
             ok = false
         }
     }
