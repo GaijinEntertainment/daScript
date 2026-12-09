@@ -33,6 +33,12 @@
 #include <cstring>
 
 #if defined(_WIN32) && defined(_M_X64) && !defined(_GAMING_XBOX) && !defined(_DURANGO)
+    #define DAS_JIT_WIN64 1
+#else
+    #define DAS_JIT_WIN64 0
+#endif
+
+#if DAS_JIT_WIN64
     #ifndef WIN32_LEAN_AND_MEAN
         #define WIN32_LEAN_AND_MEAN
     #endif
@@ -44,6 +50,10 @@
 
 #if !DAS_NO_FILEIO
 #include <filesystem>
+#endif
+
+#if defined(__linux__) || defined(__APPLE__)
+#include <sys/mman.h>
 #endif
 
 namespace das {
@@ -200,6 +210,54 @@ namespace das {
         vec4f (*fun)(Context *, vec4f *, void *) = (vec4f(*)(Context *, vec4f *, void *)) pfun;
         vec4f res = fun ( context, arguments, cmres );
         return res;
+    }
+
+    void * das_alloc_jit_code ( uint64_t size ) {
+    #if DAS_JIT_WIN64
+        return VirtualAlloc(nullptr, size_t(size), MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    #elif defined(__linux__) || defined(__APPLE__)
+        void * code = mmap(nullptr, size_t(size), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        return code == MAP_FAILED ? nullptr : code;
+    #else
+        return nullptr;
+    #endif
+    }
+
+    bool das_protect_jit_code ( void * code, uint64_t size ) {
+    #if DAS_JIT_WIN64
+        DWORD was = 0;
+        if ( !VirtualProtect(code, size_t(size), PAGE_EXECUTE_READ, &was) ) return false;
+        return FlushInstructionCache(GetCurrentProcess(), code, size_t(size)) != 0;
+    #elif defined(__linux__) || defined(__APPLE__)
+        return mprotect(code, size_t(size), PROT_READ | PROT_EXEC) == 0;
+    #else
+        return false;
+    #endif
+    }
+
+    void das_free_jit_code ( void * code, uint64_t size ) {
+    #if DAS_JIT_WIN64
+        VirtualFree(code, 0, MEM_RELEASE);
+    #elif defined(__linux__) || defined(__APPLE__)
+        munmap(code, size_t(size));
+    #endif
+    }
+
+    bool das_add_jit_unwind ( void * code, void * table, uint32_t count ) {
+    #if DAS_JIT_WIN64
+        return RtlAddFunctionTable((RUNTIME_FUNCTION *)table, count, DWORD64(code)) != 0;
+    #else
+        (void)code; (void)table; (void)count;
+        return true;
+    #endif
+    }
+
+    void das_remove_jit_unwind ( void * table ) {
+    #if DAS_JIT_WIN64
+        RtlDeleteFunctionTable((RUNTIME_FUNCTION *)table);
+    #else
+        (void)table;
+    #endif
     }
 
     bool das_remove_jit ( const Func func ) {
@@ -731,6 +789,56 @@ extern "C" {
         builtin_array_resize(arr, newSize, stride, context, at);
     }
 
+    DAS_API int32_t jit_str_cmp ( const char * sA, const char * sB ) {
+        return strcmp(sA ? sA : "", sB ? sB : "");
+    }
+
+    // a half float and the vectors of half floats have no instruction of their own on a plain x86-64:
+    // compiled code asks the interpreter's own policy, a lane count and an operator at a time
+    extern "C++" {
+    template <int lanes>
+    static vec4f jit_half_binary ( vec4f a, vec4f b, int32_t op, Context & context ) {
+        typedef SimPolicy_HalfVec<lanes> P;
+        switch ( op ) {
+        case 0:     return P::Add(a, b, context, nullptr);
+        case 1:     return P::Sub(a, b, context, nullptr);
+        case 2:     return P::Mul(a, b, context, nullptr);
+        case 3:     return P::Div(a, b, context, nullptr);
+        case 4:     return P::Mod(a, b, context, nullptr);
+        case 5:     return P::MulVecScal(a, b, context, nullptr);
+        case 6:     return P::DivVecScal(a, b, context, nullptr);
+        case 7:     return P::MulScalVec(a, b, context, nullptr);
+        case 8:     return P::DivScalVec(a, b, context, nullptr);
+        case 9:     return P::Unm(a, context, nullptr);
+        case 10:    return P::Unp(a, context, nullptr);
+        case 11:    return v_cast_vec4f(v_splatsi(P::Less(a, b, context, nullptr)));
+        case 12:    return v_cast_vec4f(v_splatsi(P::LessEqu(a, b, context, nullptr)));
+        case 13:    return v_cast_vec4f(v_splatsi(P::Gt(a, b, context, nullptr)));
+        case 14:    return v_cast_vec4f(v_splatsi(P::GtEqu(a, b, context, nullptr)));
+        default:    context.throw_error("jit_half_op: unknown operator"); return v_zero();
+        }
+    }
+    }
+
+    DAS_API vec4f jit_half_op ( vec4f a, vec4f b, int32_t op, int32_t lanes, Context * context ) {
+        switch ( lanes ) {
+        case 1:     return jit_half_binary<1>(a, b, op, *context);
+        case 2:     return jit_half_binary<2>(a, b, op, *context);
+        case 3:     return jit_half_binary<3>(a, b, op, *context);
+        case 4:     return jit_half_binary<4>(a, b, op, *context);
+        case 8:     return jit_half_binary<8>(a, b, op, *context);
+        default:    context->throw_error("jit_half_op: unknown lane count"); return v_zero();
+        }
+    }
+
+    DAS_API float jit_half_to_float ( uint32_t bits ) {
+        return das_float16_to_float(uint16_t(bits));
+    }
+
+    DAS_API uint32_t jit_float_to_half ( float value ) {
+        return das_float_to_float16(value);
+    }
+
     DAS_API char * jit_str_cat ( const char * sA, const char * sB, Context * context, LineInfoArg * at ) {
         sA = sA ? sA : "";
         sB = sB ? sB : "";
@@ -933,6 +1041,8 @@ extern "C" {
     void *das_get_jit_free_heap() { return (void *)&jit_free_heap; }
     void *das_get_jit_free_persistent() { return (void *)&jit_free_persistent; }
     void *das_get_jit_array_resize() { return (void *)&builtin_array_resize; }
+    void *das_get_jit_array_lock() { return (void *)&array_lock; }
+    void *das_get_jit_array_unlock() { return (void *)&array_unlock; }
     void *das_get_jit_make_block() { return (void *)&jit_make_block; }
     void *das_get_jit_das_to_env() { return (void *)&jit_das_to_env; }
     void *das_get_jit_try_recover() { return (void *)&jit_try_recover; }
@@ -944,6 +1054,10 @@ extern "C" {
     void *das_get_jit_iterator_first() { return (void *)&builtin_iterator_first; }
     void *das_get_jit_iterator_next() { return (void *)&builtin_iterator_next; }
     void *das_get_jit_str_cat() { return (void *)&jit_str_cat; }
+    void *das_get_jit_str_cmp() { return (void *)&jit_str_cmp; }
+    void *das_get_jit_half_op() { return (void *)&jit_half_op; }
+    void *das_get_jit_half_to_float() { return (void *)&jit_half_to_float; }
+    void *das_get_jit_float_to_half() { return (void *)&jit_float_to_half; }
     void *das_get_jit_debug_enter() { return (void *)&jit_debug_enter; }
     void *das_get_jit_debug_exit() { return (void *)&jit_debug_exit; }
     void *das_get_jit_debug_line() { return (void *)&jit_debug_line; }
@@ -951,7 +1065,7 @@ extern "C" {
     void *das_get_jit_free_fileinfo () { return (void*)&jit_free_fileinfo; }
     void *das_get_jit_ast_typedecl () { return (void*)&jit_ast_typedecl; }
 
-#if defined(_WIN32) && defined(_M_X64) && !defined(_GAMING_XBOX) && !defined(_DURANGO)
+#if DAS_JIT_WIN64
     struct JitSehMemory {
         uint8_t * base = nullptr;
         size_t used = 0;
@@ -987,24 +1101,22 @@ extern "C" {
         auto mm = (JitSehMemory *)opaque;
         bool ok = true;
         for ( auto & c : mm->code ) {
-            DWORD old;
-            ok = VirtualProtect(c.at, c.size ? c.size : 1, PAGE_EXECUTE_READ, &old) && ok;
+            ok = das_protect_jit_code(c.at, c.size ? c.size : 1) && ok;
         }
         mm->code.clear();
         for ( auto & t : mm->pdata ) {
             auto table = (RUNTIME_FUNCTION *)t.at;
             DWORD count = 0;
             while ( (count + 1) * sizeof(RUNTIME_FUNCTION) <= t.size && table[count].EndAddress != 0 ) count++;
-            if ( count && RtlAddFunctionTable(table, count, DWORD64(mm->base)) ) mm->tables.push_back(table);
+            if ( count && das_add_jit_unwind(mm->base, table, count) ) mm->tables.push_back(table);
         }
         mm->pdata.clear();
-        FlushInstructionCache(GetCurrentProcess(), mm->base, mm->used);
         return ok ? 0 : 1;
     }
     static void jit_seh_destroy ( void * opaque ) {
         auto mm = (JitSehMemory *)opaque;
-        for ( auto table : mm->tables ) RtlDeleteFunctionTable(table);
-        VirtualFree(mm->base, 0, MEM_RELEASE);
+        for ( auto table : mm->tables ) das_remove_jit_unwind(table);
+        das_free_jit_code(mm->base, 0);
         delete mm;
     }
 
