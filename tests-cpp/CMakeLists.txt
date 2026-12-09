@@ -69,6 +69,14 @@ add_test(NAME cmake_cxx_flags_once
     COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_SOURCE_DIR}/small/cxx_flags_once.cmake)
 set_tests_properties(cmake_cxx_flags_once PROPERTIES LABELS "small")
 
+if(TARGET daslang_static-aot)
+    add_test(NAME daslang_aot_prebuilt
+        COMMAND ${CMAKE_COMMAND} -DAOT_COMPILER=${EXECUTABLE_OUTPUT_PATH}daslang_static-aot${CMAKE_EXECUTABLE_SUFFIX}
+            -DRECORDS_ROOT=${CMAKE_BINARY_DIR}/daslang_static-aot_records.das -DDAS_ROOT=${PROJECT_SOURCE_DIR}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/small/daslang_aot_prebuilt.cmake)
+    set_tests_properties(daslang_aot_prebuilt PROPERTIES LABELS "small" SKIP_REGULAR_EXPRESSION "SKIP: ")
+endif()
+
 # ── Aggregate run targets (defined BEFORE big-test subdirs so they can register deps) ─
 # `ninja test` (or `ctest`) runs everything by default. These two run subsets.
 # --build-config $<CONFIG> is required for multi-config generators (MSVC, Xcode);
