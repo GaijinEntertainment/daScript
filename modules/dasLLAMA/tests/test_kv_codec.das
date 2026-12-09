@@ -7,6 +7,7 @@ require dastest/testing_boost public
 require dasllama/dasllama_transformer   // umbrella fires each arch [init] registration
 require _model_tier
 require _kv_codec_cpu_cells   // prefill_vs_decode_cell: the f16 cache's classic prefill against per-token decode
+require _compares   // sin_row
 require dasllama/dasllama_math   // with_dasllama_jobque_ + fused knob
 require dasllama/dasllama_kv_codec   // the codec kernel families under unit test
 require dasllama/dasllama_core   // load_model_ / create_session / create_kv_pool: the codec a carrier's session and pool serve
@@ -281,13 +282,6 @@ def test_kv_store_row_f16(t : T?) {
 
 def private blk_scale(b : array<uint8>; off : int64) : float => f16_to_f32(uint(b[off]) | (uint(b[off + 1l]) << 8u))
 
-def private fill_sin(var a : array<float>; n : int64; amp, w, ph : float) {
-    a |> resize(n)
-    for (i in range(length(a))) {
-        a[i] = amp * sin(float(i) * w + ph)
-    }
-}
-
 // deterministic full-range int8 quants + fixed per-32 scales — a hand-built Q8 query
 def private fill_q8_query(var q : array<int8>; var qs : array<float>; n : int64; step : int) {
     q |> resize(n)
@@ -328,9 +322,8 @@ def test_kv_codec_fwht(t : T?) {
         let hs = 64l
         var signs : array<float>
         tq4_fill_signs(signs, hs)
-        var x, y : array<float>
-        fill_sin(x, hs, 1.0, 0.7, 0.3)
-        fill_sin(y, hs, 1.0, 0.41, 1.57)
+        var x <- sin_row(hs, 1.0, 0.7, 0.3)
+        var y <- sin_row(hs, 1.0, 0.41, 1.57)
         var xr := x
         var yr := y
         unsafe {
@@ -364,8 +357,7 @@ def test_kv_codec_fwht(t : T?) {
 def test_kv_codec_tq4_roundtrip(t : T?) {
     t |> run("tq4 quantize/dequant: round-trip within one step, idempotent re-quantize") @(t : T?) {
         let n = 64l
-        var src : array<float>
-        fill_sin(src, n, 1.75, 0.53, 0.07)
+        var src <- sin_row(n, 1.75, 0.53, 0.07)
         var blk : array<uint8>
         blk |> resize(int(n / 32l * 18l))
         var dq : array<float>
@@ -403,10 +395,8 @@ def test_kv_codec_tq4_roundtrip(t : T?) {
 def test_kv_codec_q8_dots(t : T?) {
     t |> run("q8_0 dots agree with the scalar block reference") @(t : T?) {
         let n = 64l
-        var src : array<float>
-        fill_sin(src, n, 2.5, 0.61, 0.23)
-        var a : array<float>
-        fill_sin(a, n, 1.0, 0.13, 1.97)
+        var src <- sin_row(n, 2.5, 0.61, 0.23)
+        var a <- sin_row(n, 1.0, 0.13, 1.97)
         var q : array<int8>
         var qs : array<float>
         fill_q8_query(q, qs, n, 37)
@@ -450,8 +440,7 @@ def test_kv_codec_q8_dots(t : T?) {
 def test_kv_codec_q8_axpy(t : T?) {
     t |> run("axpy_q8kv: one mad per element - bit-exact on any perm") @(t : T?) {
         let n = 64l
-        var src : array<float>
-        fill_sin(src, n, 2.5, 0.61, 0.23)
+        var src <- sin_row(n, 2.5, 0.61, 0.23)
         var row : array<uint8>
         row |> resize(int(n / 32l * 34l))
         var dst, dref : array<float>
@@ -487,8 +476,7 @@ def test_kv_codec_q8_axpy(t : T?) {
 def test_kv_codec_tq4_dot(t : T?) {
     t |> run("dot_q8tq4kv: integer inner sum - bit-exact vs the block reference") @(t : T?) {
         let n = 64l
-        var src : array<float>
-        fill_sin(src, n, 1.4, 0.83, 0.51)
+        var src <- sin_row(n, 1.4, 0.83, 0.51)
         var q : array<int8>
         var qs : array<float>
         fill_q8_query(q, qs, n, 53)
@@ -520,8 +508,7 @@ def test_kv_codec_tq4_dot(t : T?) {
 def test_kv_codec_tq4_axpy(t : T?) {
     t |> run("axpy_tq4kv: one mad per nibble element - bit-exact on any perm") @(t : T?) {
         let n = 64l
-        var src : array<float>
-        fill_sin(src, n, 1.4, 0.83, 0.51)
+        var src <- sin_row(n, 1.4, 0.83, 0.51)
         var blk : array<uint8>
         blk |> resize(int(n / 32l * 18l))
         var dst, dref : array<float>
@@ -559,10 +546,8 @@ def test_kv_codec_tq4_axpy(t : T?) {
 def test_kv_codec_f16(t : T?) {
     t |> run("f16 dot/axpy + convert's f16 row pair") @(t : T?) {
         let n = 48l
-        var a : array<float>
-        fill_sin(a, n, 1.0, 0.9, 0.1)
-        var s : array<float>
-        fill_sin(s, n, 2.0, 0.77, 1.57)
+        var a <- sin_row(n, 1.0, 0.9, 0.1)
+        var s <- sin_row(n, 2.0, 0.77, 1.57)
         s[3] = 1.0e6   // pins the store clamp
         var h : array<uint16>
         h |> resize(int(n))
@@ -773,7 +758,7 @@ def private codec_pair_types(kdt, vdt : KVDtype; kp, vp : uint8 const?) : string
     return r
 }
 
-[test(description = "The `kv_codec_side` macro binds each of the four codecs to its own cache-pointer type at the same address, and nested once per side yields all sixteen K x V type pairs")]
+[test(description = "The `kv_codec_side` macro binds each of the five codecs to its own cache-pointer type at the same address, and nested once per side yields all twenty-five K x V type pairs")]
 def test_kv_codec_side_stamp(t : T?) {
     t |> run("kv_codec_side binds each codec's cache-pointer type; nested once per side it is the K x V matrix") @(t : T?) {
         var bytes : array<uint8>
@@ -781,17 +766,23 @@ def test_kv_codec_side_stamp(t : T?) {
         let p = unsafe(addr<uint8 const?>(bytes[0]))
         let names <- { KVDtype.q8_0 => typeinfo typename(type<uint8 const?>),
                        KVDtype.tq4 => typeinfo typename(type<TQ4B const?>),
+                       KVDtype.nvfp4 => typeinfo typename(type<NVFP4B const?>),
                        KVDtype.f16 => typeinfo typename(type<uint16 const?>),
                        KVDtype.f32 => typeinfo typename(type<float const?>) }
-        for (dt in [KVDtype.f32, KVDtype.f16, KVDtype.q8_0, KVDtype.tq4]) {
+        var pairs : table<string>
+        for (dt in [KVDtype.f32, KVDtype.f16, KVDtype.q8_0, KVDtype.tq4, KVDtype.nvfp4]) {
             let kname = names?[dt] ?? ""
             t |> equal(kname, codec_side_type(dt, p) |> replace(" const? const", " const?"), "{dt}")
-            for (vdt in [KVDtype.f32, KVDtype.f16, KVDtype.q8_0, KVDtype.tq4]) {
+            for (vdt in [KVDtype.f32, KVDtype.f16, KVDtype.q8_0, KVDtype.tq4, KVDtype.nvfp4]) {
                 let pair = codec_pair_types(dt, vdt, p, p) |> replace(" const? const", " const?")
                 t |> equal("{kname}|{names?[vdt] ?? ""}", pair, "{dt} x {vdt}")
+                pairs |> insert(pair)
             }
         }
+        t |> equal(length(names), 5, "five codecs")
+        t |> equal(length(pairs), 25, "twenty-five distinct K x V type pairs")
         delete bytes
+        delete pairs
     }
 }
 

@@ -2161,3 +2161,9 @@ module) is independent and can land any time - it is pure structure.
     (`cud_rdec_ngram_table`, the `NgramGatherCuT` stamps), and the Metal home has its own device gather. Done = the
     gather kernel stamped for the Vulkan home behind the tier's `install_moe_gpu_resident_ngram_device` seat, with its
     kernel cell, and `ARCHITECTURE_GPU_ASYMMETRIES.md#gpu-asymmetries`' n-gram entry naming no home without one.
+180. **The Vulkan decode attention splits a row's keys by a rule over the device's size.** `da_nsplit` takes the
+    row's workgroup count there; on the CUDA home a raced wave replaced that rule
+    (`ARCHITECTURE_GPU_CUDA_ATTN_WAVE.md#cuda-attn-wave`), and Llama-3.2-1B's far steps under a block codec read 25 to
+    33% faster at 16k positions on an RTX 5060 Ti (`PERF_LEDGER.md`, the 2026-12-08 zen2 entry on the nvfp4 K/V
+    mirror). Done =
+    the wave raced on this home beside its knees, on an NVIDIA and an AMD device.

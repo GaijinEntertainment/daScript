@@ -54,7 +54,8 @@ host-cached sessions when none is.** The driver panics on a device-home session 
 `install_moe_gpu_resident_kv_ring`,
 `install_moe_gpu_resident_kv_share`, `install_moe_gpu_resident_ngram_device`, `install_moe_gpu_resident_ring`,
 `install_moe_gpu_resident_ring_seed`, `install_moe_gpu_resident_dev_picks`, `install_rdec_prefill_hc_segs`,
-`install_rdec_qsa_block_codecs`, `set_ngram_table_`, `set_rdec_home_scratch_fn`, `set_rdec_pf_rows_widest`,
+`install_rdec_qsa_block_codecs`, `install_rdec_nvfp4_kv`, `set_rdec_nv4_fp4_query`, `set_cud_attn_wave`,
+`set_cud_attn_wave_blk`, `set_ngram_table_`, `set_rdec_home_scratch_fn`, `set_rdec_pf_rows_widest`,
 `set_rdec_ring_lend_fn`, `set_rdec_drafter_landed`, `set_moe_gpu_stream_sweep`, `set_nextn_head`, `set_nextn_head_`, `with_nextn_head`, and the home's seat
 switchers `set_gpu_home_`, `reset_gpu_home_seats` and `reinstall_gpu_home_seats`; this list is the trigger.** The load reads these values once,
 to decide what the whole-model GPU driver holds on the device; a value set after the load never
@@ -105,7 +106,7 @@ twice or overwrites its rows.
 **A diff that adds or changes a resident override - a decode/prefill hook
 `dasllama/dasllama_gpu_resident.das` registers in `dasllama/dasllama_common.das`'s override
 registries - makes it check that the session's K/V rows use the codec the mirror is armed with (the
-row encoding - f16, q8_0, tq4 or f32 - the mirror was built in) before it touches the mirror (the
+row encoding - f16, q8_0, tq4, nvfp4 or f32 - the mirror was built in) before it touches the mirror (the
 device copy of the K/V cache a GPU decode reads), and moves bytes only between session
 rows and mirror rows of one codec.** A cross-codec copy corrupts the host's authoritative cache.
 

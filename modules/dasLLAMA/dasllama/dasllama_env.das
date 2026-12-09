@@ -232,7 +232,7 @@ struct public GpuTierEnv {
     @clarg_doc = "Serve at least this many routed layers' experts on the host - the first in layer order - on the whole-model driver of any MoE that routes no more picks a row than the split command serves, the gemma-4 MoE with its parallel dense expert included, whatever the card holds (set_gpu_host_layers in process): the host-layers form, with its split token command and cut window chain, reached on any card. A hyper-connection model serves every routed layer on the host regardless."
     gpu_host_layers : int64 = 0l
 
-    @clarg_doc = "The K/V codec the whole-model driver's mirror is asked to arm at, where no caller set one in process (set_gpu_kv_dtype): auto (the default: f16, or q8_0 on a CPU with no hardware half-float convert), f16, q8_0 (half the f16 mirror's bytes) or tq4 (a quarter). Sessions of the armed codec are served; any other spelling reads as f16."
+    @clarg_doc = "The K/V codec the whole-model driver's mirror is asked to arm at, where no caller set one in process (set_gpu_kv_dtype): auto (the default: f16, or q8_0 on a CPU with no hardware half-float convert, or nvfp4 for a Qwen4 model on a home that serves it), f16, q8_0 (half the f16 mirror's bytes), tq4 (a quarter) or nvfp4 (a quarter; the CUDA home on a Blackwell card, q8_0 on any other). Sessions of the armed codec are served; any other spelling reads as f16."
     gpu_kv : string = ""
 
     @clarg_doc = "A sliding-window layer's K/V mirror rows on a GPU home hold its window plus the rows one command writes, a position's row at its slot of that ring; 0 keeps every position's row (the flat slab, the A/B lever). A ringed history serves a continuation that starts no more than that slack under the rows it holds; one further back prefills again."

@@ -18,6 +18,10 @@ require math
 let MIRROR_FILL = 0xA5A5A5A5u
 let MIRROR_FILL_BYTE = 0xA5u8
 let ODD_LAYERBASE = 7     //! blocks before a layer's rows: odd, so its blocks start two bytes off a word
+let NV4_LAYERBASE = 6     //! ... before an nvfp4 layer's: whole 64-element groups, as its driver holds every base, and off a 16-byte quad
+
+//! the blocks before a layer's rows in a cell's mirror of `kv`
+def layer_base(kv : KVDtype) : int => kv == KVDtype.nvfp4 ? NV4_LAYERBASE : ODD_LAYERBASE
 let SLACK_BLOCKS = 1
 let HALF_MAX = uint16(0x7BFF)   //! 65504, the largest finite half: where an f16 store clamps
 let HALF_NAN = uint16(0x7E00)
@@ -107,6 +111,21 @@ def codec_mirror_of_stored(kv : KVDtype; stored : array<float>; n, kvd, base_uni
         kv_load_row(at, kv, int64(kvd), int64(r), 0l, int64(kvd), unsafe(addr<float?>(deq[r * kvd])))
     }
     return <- (bytes <- bytes, deq <- deq)
+}
+
+//! the query as an nvfp4 decode stamp scores it: through the codec under `product` at whole 64-element heads, else as it arrives
+def nv4_query_roundtrip(q : array<float>; hs : int; product : bool) : array<float> {
+    var out := q
+    return <- out if (!product || hs % 64 != 0)
+    let n = long_length(q)
+    var bytes : array<uint8>
+    bytes |> resize(kv_row_bytes(KVDtype.nvfp4, n) + 4l)
+    unsafe {
+        kv_store_row(addr(bytes[0]), KVDtype.nvfp4, n, 0l, 0l, n, addr<float const?>(q[0]))
+        kv_load_row(addr<uint8 const?>(bytes[0]), KVDtype.nvfp4, n, 0l, 0l, n, addr(out[0]))
+    }
+    delete bytes
+    return <- out
 }
 
 //! the stamps and the CPU's `dot_q8q8kv` agree to this quantization of the query, not bit for bit to f32

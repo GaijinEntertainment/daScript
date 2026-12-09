@@ -284,6 +284,7 @@ struct CudRdec {
     pf_dnpre : uint64   //! ... and the chunked scan's records a (chunk, head) of a window part (`CuDnChunkIntra`), `DNC_REC_Q` quads each
     eps, scale : float
     kv_dt : KVDtype
+    nv4_fp4_query : bool
     unit_bytes : int64   //! a mirror unit's bytes: the element's under a scalar codec
     mir_units : int64    //! a region's units a slab, the slack included
     regions : int64
@@ -920,6 +921,16 @@ def private crd_env_knobs_say {
     }
 }
 
+[arch(at="../ARCHITECTURE_GPU_CUDA_ATTN_WAVE.md#cuda-attn-wave")]
+def private crd_attn_nsplit(n_heads, kv_dim, head_size : int64; dt : KVDtype) : int64 {
+    let wave = kv_block_codec(dt) ? cud_attn_wave_blk() : cud_attn_wave()
+    let row_wgs = da_attn_row_wgs(n_heads, n_heads / (kv_dim / head_size), 1l)
+    let nsplit = wave > 0l ? attn_wave_nsplit(wave, row_wgs, DA_NSPLIT_MAX) : da_nsplit(n_heads, int64(g_cud.sm_count))
+    let wave_note = wave > 0l ? "the raced wave of {wave} workgroups" : "no raced wave: the SM rule"
+    to_log(LOG_INFO, "dasLLAMA cuda resident: a row's keys split into {nsplit} pieces past {RD_UNSPLIT_POS} positions ({row_wgs} workgroups a row unsplit, {wave_note})\n")
+    return nsplit
+}
+
 [unused_argument(rot), arch(at="../ARCHITECTURE_GPU_SHARED_KERNELS.md#dn-discrete-kernels")]   //! the seat's signature; the layers carry their own rotation width
 def cud_rdec_prepare(n_layers, n_attn, dim, qd, kv_dim, head_size, n_heads, hidden, vocab, seq_cap : int64;
                      neox : bool; eps, scale : float; qk_norm : bool; kv_dtype : int; q_gated : bool; rot : int64; dn : RdecDnGeom;
@@ -940,11 +951,14 @@ def cud_rdec_prepare(n_layers, n_attn, dim, qd, kv_dim, head_size, n_heads, hidd
     if (cud_kq_grid() == 0ul) return cud_decline("the codebook grid did not upload: {cuda_last_error()}")   // a capture allocates nothing: the kq leaves' seventh plane lands before the first chain
     crd_drop()
     g_crd = new CudRdec(n_layers = n_layers, dim = dim, qd = qd, kv_dim = kv_dim, n_heads = n_heads, hidden = hidden, vocab = vocab,
-        neox = neox, qk_norm = qk_norm, q_gated = q_gated, head_size = head_size, eps = eps, scale = scale, kv_dt = dt, regions = regions, cos_elems = cos_elems,
+        neox = neox, qk_norm = qk_norm, q_gated = q_gated, head_size = head_size, eps = eps, scale = scale, kv_dt = dt, nv4_fp4_query = rdec_nv4_fp4_query(), regions = regions, cos_elems = cos_elems,
         head_planned = head, carry = carry, verify_rows = verify_rows, roll_region = -1l)
     var r & = unsafe(*g_crd)
     r.unit_bytes = kv_unit_bytes(dt)
     r.mir_units = mir_units + kv_row_units(dt, RDEC_MIR_SLACK)
+    if (dt == KVDtype.nvfp4 && (r.mir_units & 1l) != 0l) {
+        panic("cud decode: an nvfp4 mirror's region is whole 64-element groups, whose words its stamps read - {r.mir_units} units is half a group off")
+    }
     r.nb = CRD_NB
     let nb = r.nb
     let wide = max(max(max(qd, hidden), dim), head ? 2l * dim : 0l)   // the head's eh_proj reads the [enorm ; hnorm] pair through the feed planes
@@ -976,7 +990,7 @@ def cud_rdec_prepare(n_layers, n_attn, dim, qd, kv_dim, head_size, n_heads, hidd
         r.pf_dn_cur |> resize(regions)
     }
     r.attn = cud_dev_zeroed(qd * 4l * nb)
-    r.attn_nsplit = da_nsplit(n_heads, int64(g_cud.sm_count))
+    r.attn_nsplit = crd_attn_nsplit(n_heads, kv_dim, head_size, dt)
     r.unsplit_on = r.attn_nsplit > 1l
     r.attn_cnt_off = n_heads * max(r.attn_nsplit, CRD_TILE_SPLIT_MAX) * (head_size + 2l) * nb   // the pieces of every row; a counter a (row, kv head, slab) group past them
     r.attn_part = cud_dev_zeroed((r.attn_cnt_off + n_heads * nb) * 4l)
@@ -1085,6 +1099,8 @@ def cud_rdec_upload_sinks(rows : array<float>) : bool {
         da_ok = ensure_da_attn_q8_sink_cls()
     } elif (r.kv_dt == KVDtype.tq4) {
         da_ok = ensure_da_attn_tq4_sink_cls()
+    } elif (r.kv_dt == KVDtype.nvfp4) {
+        da_ok = ensure_da_attn_nv4_sink_cls()
     } else {
         da_ok = ensure_da_attn_sink_cls()
     }
@@ -1126,6 +1142,9 @@ def private crd_layer_set(var r : CudRdec; var L : CudLayer; bq, bk, bv, bo, b1,
     L.pre_post = g.pre_post; L.gelu = g.gelu; L.vfk = g.vfk; L.vnorm = g.vnorm; L.kv_shared = g.kv_shared
     L.out_scale = g.out_scale; L.attn_cap = g.attn_cap
     L.window = g.window; L.ring = g.ring; L.mir_base = g.mir_base; L.mir_slab = g.mir_slab; L.cbase = g.cbase; L.boff = g.boff
+    if (r.kv_dt == KVDtype.nvfp4 && ((L.mir_base & 1l) != 0l || L.kvd % 64l != 0l || L.hs % 64l != 0l)) {
+        panic("cud decode: an nvfp4 layer's base, rows and heads are whole 64-element groups, whose words its stamps read - base {L.mir_base} units, kv_dim {L.kvd}, head {L.hs}")
+    }
     L.bq = bq; L.bk = bk; L.bv = bv; L.bo = bo; L.b1 = b1; L.b3 = b3; L.b2 = b2
     L.fq = fq; L.fk = fk; L.fv = fv; L.fo = fo; L.f1 = f1; L.f3 = f3; L.f2 = f2
     verify(cud_serves_fmt(fq) && cud_serves_fmt(fk) && (L.vfk || cud_serves_fmt(fv)) && cud_serves_fmt(fo) && cud_serves_fmt(f1) && cud_serves_fmt(f3) && cud_serves_fmt(f2),
@@ -1391,7 +1410,8 @@ def cud_rdec_set_qsa(layers : array<int64>; nh, hs, ratio, top_k, half, seq : in
 def private crd_qsa_attn_ensure(dt : KVDtype) : bool {
     return ensure_da_attn_f16_qsa_cls() if (dt == KVDtype.f16)
     return ensure_da_attn_tq4_qsa_cls() if (dt == KVDtype.tq4)
-    return ensure_da_attn_q8_qsa_cls() if (kv_block_codec(dt))
+    return ensure_da_attn_nv4_qsa_cls() if (dt == KVDtype.nvfp4)
+    return ensure_da_attn_q8_qsa_cls() if (dt == KVDtype.q8_0)
     return ensure_da_attn_qsa_cls()
 }
 
@@ -3003,7 +3023,11 @@ def private crd_token_kv(r : CudRdec; var s : void?; l : int64; L : CudLayer; km
         enc_kv_tq4_store_cls(s, fixed_array(qplane, r.kst, r.vst, kmir, vmir, r.tq4_signs, tok), pct, nrows * (nqh + 2l * nkh))
     } elif (kvq && !L.kv_shared) {
         var pcs = KvQStoreArgs(kvd = uint(kvd), rows = uint(nrows), layerbase = uint(L.mir_base), pos0 = 0u, ring = uint(L.ring))
-        enc_kv_q8_store_cls(s, fixed_array(r.kst, r.vst, kmir, vmir, tok), pcs, kv_store_wgs(kvd * nrows))
+        if (r.kv_dt == KVDtype.nvfp4) {
+            enc_kv_nv4_store_cls(s, fixed_array(r.kst, r.vst, kmir, vmir, tok), pcs, kv_store_wgs(kvd * nrows))
+        } else {
+            enc_kv_q8_store_cls(s, fixed_array(r.kst, r.vst, kmir, vmir, tok), pcs, kv_store_wgs(kvd * nrows))
+        }
     }
 }
 
@@ -3053,6 +3077,10 @@ def private crd_tile_pieces(far : CrdFar; sms, groups, window : int64) : int64 {
     return fa_dec_pieces(sms / 2l, groups, CRD_TILE_SPLIT_MAX, window)
 }
 
+[arch(at="../ARCHITECTURE_GPU_SHARED_KV_NVFP4.md#kv-nvfp4-kernels")]
+def private crd_nv4_product(r : CudRdec; L : CudLayer) : bool
+    => r.nv4_fp4_query && L.hs % 64l == 0l && !da_slab_is_g2(L.kv_mul) && !r.has_sinks
+
 //! a layer's attention over the mirror into the wo feed, `nrows` rows a row a workgroup: each row's quants, or its floats where the
 //! fold cannot block them (the fold it took, `DA_RQ_*`, returned); the keys in one piece a group under `unsplit` (the Vulkan
 //! home's unsplit twin), else in the device's split, the last-arriving piece combining
@@ -3100,7 +3128,13 @@ def private crd_token_attn(r : CudRdec; var s : void?; l : int64; L : CudLayer; 
         } elif (r.kv_dt == KVDtype.tq4) {
             enc_da_attn_tq4_qsa_cls(s, qbufs, pca, awgs)
             crd_tq4_unrot(r, s, r.attn, crd_q_plane(r), L.hs, nrows, L.qd, qrow, crd_q_head_stride(r, L))
-        } elif (kv_block_codec(r.kv_dt)) {
+        } elif (r.kv_dt == KVDtype.nvfp4) {
+            if (crd_nv4_product(r, L)) {
+                enc_da_attn_nv4m_qsa_cls(s, qbufs, pca, awgs)
+            } else {
+                enc_da_attn_nv4_qsa_cls(s, qbufs, pca, awgs)
+            }
+        } elif (r.kv_dt == KVDtype.q8_0) {
             enc_da_attn_q8_qsa_cls(s, qbufs, pca, awgs)
         } else {
             enc_da_attn_qsa_cls(s, qbufs, pca, awgs)
@@ -3114,7 +3148,9 @@ def private crd_token_attn(r : CudRdec; var s : void?; l : int64; L : CudLayer; 
         } elif (r.kv_dt == KVDtype.tq4) {
             enc_da_attn_tq4_sink_cls(s, sbufs, pca, awgs)
             crd_tq4_unrot(r, s, r.attn, crd_q_plane(r), L.hs, nrows, L.qd, qrow, crd_q_head_stride(r, L))
-        } elif (kv_block_codec(r.kv_dt)) {
+        } elif (r.kv_dt == KVDtype.nvfp4) {
+            enc_da_attn_nv4_sink_cls(s, sbufs, pca, awgs)
+        } elif (r.kv_dt == KVDtype.q8_0) {
             enc_da_attn_q8_sink_cls(s, sbufs, pca, awgs)
         } else {
             enc_da_attn_sink_cls(s, sbufs, pca, awgs)
@@ -3134,7 +3170,15 @@ def private crd_token_attn(r : CudRdec; var s : void?; l : int64; L : CudLayer; 
             enc_da_attn_tq4_cls(s, abufs, pca, awgs)
         }
         crd_tq4_unrot(r, s, r.attn, crd_q_plane(r), L.hs, nrows, L.qd, qrow, crd_q_head_stride(r, L))
-    } elif (kv_block_codec(r.kv_dt)) {
+    } elif (r.kv_dt == KVDtype.nvfp4) {
+        if (g2) {
+            enc_da_attn_nv4_g2_cls(s, abufs, pca, awgs)
+        } elif (crd_nv4_product(r, L)) {
+            enc_da_attn_nv4m_cls(s, abufs, pca, awgs)
+        } else {
+            enc_da_attn_nv4_cls(s, abufs, pca, awgs)
+        }
+    } elif (r.kv_dt == KVDtype.q8_0) {
         if (g2) {
             enc_da_attn_q8_g2_cls(s, abufs, pca, awgs)
         } else {
@@ -5973,11 +6017,30 @@ def private crd_x_norm(r : CudRdec; var s : void?; aa : uint64; pc : GkAddRmsArg
     }
 }
 
+let private CRD_MMQ_PIECE_K = 256l   //! a split piece's reduction is whole 256-wide steps of the leaf
+
+[arch(at="../ARCHITECTURE_GPU_CUDA_ATTN_WAVE.md#cuda-mmq-split")]
+def private crd_mmq_split(tiles, n, d, rows : int64) : int64 {
+    var pieces = split_k_count(tiles, n, SplitKnee(tgs = cud_mmq_split_tgs(), min_k = CRD_MMQ_PIECE_K, align = CRD_MMQ_PIECE_K, exact = false))
+    while (pieces > 1l && (n % (pieces * CRD_MMQ_PIECE_K) != 0l || pieces * rows * d * 4l > g_crd.pf_splitk_bytes)) {
+        pieces /= 2l
+    }
+    return pieces
+}
+
 //! one window GEMM on an MMQ leaf (`wblk` in its format's block unit); the rows pad to the tile, the pad rows reading stale feed rows into y past the window, where nothing reads
 def private crd_mmq(fmt : int; wblk : int64; a : CudArena; xq, xs, xsum, y : uint64; n, d, rows : int64) {
     let rp = (rows + 127l) / 128l * 128l
     var pc = MmqArgs(n = uint(n), d = uint(d), rows = uint(rp), wblk = uint(wblk))
     let wgs = mmq_wgs(d, rp)
+    let split = fmt == int(KqFmt.q8) && cud_mmq_split_tgs() > 0l ? crd_mmq_split(wgs, n, d, rp) : 1l
+    if (split > 1l) {
+        pc.ksplit = uint(n / split)
+        enc_q8_mmq_sk(g_cud.stream, fixed_array(a.wq, a.ws, xq, xs, g_crd.pf_splitk), pc, wgs * split)
+        var pr = SkRedArgs(nelem = uint(rp * d), k = uint(split), ybase = 0u)
+        enc_splitk_reduce_cls(g_cud.stream, fixed_array(g_crd.pf_splitk, y), pr, splitk_reduce_wgs(rp * d))
+        return
+    }
     var bufs = fixed_array(a.wq, a.ws, xq, xs, y, xsum)
     cud_mmq_enc(fmt, g_cud.stream, bufs, pc, wgs)
 }
@@ -6369,6 +6432,21 @@ def private crd_pf_planes(var r : CudRdec) {   // nolint:STYLE037 - one window's
     }
 }
 
+[arch(at="../ARCHITECTURE_GPU_SHARED_KV_NVFP4.md#kv-nvfp4-kernels")]
+def private crd_window_nv4_product(r : CudRdec; L : CudLayer; base : int64) : bool
+    => (r.kv_dt == KVDtype.nvfp4 && r.nv4_fp4_query && r.pf_qsa_pick && crd_attn_gated(r) && L.ring == 0l && L.window == 0l
+        && L.hs == 256l && L.attn_cap == 0.0 && L.kvd % 256l == 0l && (base & 7l) == 0l)
+
+//! a gathering window reads the nvfp4 mirror alone: every segment's mirror base takes the product stamps, so no f16 shadow is written for it
+[arch(at="../ARCHITECTURE_GPU_SHARED_KV_NVFP4.md#kv-nvfp4-kernels")]
+def private crd_window_nv4_gathers(r : CudRdec; L : CudLayer; wsegs : array<RdecPfSeg>) : bool {
+    return false if (!r.pf_qsa_gather)
+    for (sg in wsegs) {
+        return false if (!crd_window_nv4_product(r, L, crd_seg_mir_base(r, L, sg)))
+    }
+    return true
+}
+
 //! under `rot` the rows land rotated, and the un-rotation runs before the convert or the requant
 def private crd_window_attn(r : CudRdec; l : int64; L : CudLayer; kmir, vmir : uint64; wsegs : array<RdecPfSeg>; wlen : int64; shadow, rot : bool) {   // nolint:STYLE037 - one window's attention: the stamp ladder (flash, indexer mask or gather, chunked) shares each part's push and planes
     var s = g_cud.stream
@@ -6385,6 +6463,7 @@ def private crd_window_attn(r : CudRdec; l : int64; L : CudLayer; kmir, vmir : u
     let convert = !o_mmq && !(fa && f16out)
     let qrow = crd_pf_q_row_stride(r, L)
     let qstride = crd_q_head_stride(r, L)
+    let gather_product = shadow && crd_window_nv4_gathers(r, L, wsegs)
     for (sg in wsegs) {
         let mir_base = shadow ? 0u : uint(crd_seg_mir_base(r, L, sg))
         if (fa) {
@@ -6400,7 +6479,15 @@ def private crd_window_attn(r : CudRdec; l : int64; L : CudLayer; kmir, vmir : u
                     pcf.qsa_mw = uint(r.qsa_lw)
                     let gbufs = fixed_array(fbufs[0], fbufs[1], fbufs[2], fbufs[3], r.pf_qsa_list)
                     let gwgs = sg.npos * (int64(kvd) / hs)
-                    if (crd_attn_gated(r)) {
+                    if (gather_product) {
+                        pcf.kvbase = uint(crd_seg_mir_base(r, L, sg)) * KV_NVFP4_BLOCK_BYTES
+                        let pbufs = fixed_array(fbufs[0], r.k_slabs[L.mir_slab], r.v_slabs[L.mir_slab], fbufs[3], r.pf_qsa_list)
+                        if (f16out) {
+                            enc_fa_gather_h256_g_f16_fp4_cls(s, pbufs, pcf, gwgs)
+                        } else {
+                            enc_fa_gather_h256_g_fp4_cls(s, pbufs, pcf, gwgs)
+                        }
+                    } elif (crd_attn_gated(r)) {
                         if (f16out) {
                             enc_fa_gather_h256_g_f16_cls(s, gbufs, pcf, gwgs)
                         } else {
@@ -6415,7 +6502,16 @@ def private crd_window_attn(r : CudRdec; l : int64; L : CudLayer; kmir, vmir : u
                 }
                 pcf.qsa_mw = uint(r.pf_qsa_mw)
                 let mbufs = fixed_array(fbufs[0], fbufs[1], fbufs[2], fbufs[3], r.pf_qsa_mask)
-                if (crd_attn_gated(r)) {
+                let mbase = crd_seg_mir_base(r, L, sg)
+                if (shadow && cud_fa_masked_fp4() == CUD_FA_MASKED_PRODUCT && crd_window_nv4_product(r, L, mbase)) {
+                    pcf.kvbase = uint(mbase) * KV_NVFP4_BLOCK_BYTES
+                    let pbufs = fixed_array(fbufs[0], r.k_slabs[L.mir_slab], fbufs[2], fbufs[3], r.pf_qsa_mask)
+                    if (f16out) {
+                        enc_fa_mma_h256_g_f16_qsa_fp4_cls(s, pbufs, pcf, cud_fa_wide_wgs(pcf, 256l))
+                    } else {
+                        enc_fa_mma_h256_g_qsa_fp4_cls(s, pbufs, pcf, cud_fa_wide_wgs(pcf, 256l))
+                    }
+                } elif (crd_attn_gated(r)) {
                     if (f16out) {
                         enc_fa_mma_h256_g_f16_qsa_cls(s, mbufs, pcf, cud_fa_wide_wgs(pcf, 256l))
                     } else {
@@ -6529,7 +6625,8 @@ def private crd_window_qkn_rope(r : CudRdec; l : int64; L : CudLayer; kmir, vmir
     }
 }
 
-//! a block codec's window after the rope staged the floats: the store quantizes them into the mirror, the shadow pass dequantizes what the tiles read
+//! a block codec's window after the rope staged the floats: the store quantizes them into the mirror, the shadow pass dequantizes what the tiles read off the shadow
+[arch(at="../ARCHITECTURE_GPU_SHARED_KV_NVFP4.md#kv-nvfp4-kernels")]
 def private crd_window_kv_codec(r : CudRdec; L : CudLayer; kmir, vmir : uint64; wsegs : array<RdecPfSeg>; wlen : int64) {
     var s = g_cud.stream
     let kvd = L.kvd
@@ -6544,14 +6641,21 @@ def private crd_window_kv_codec(r : CudRdec; L : CudLayer; kmir, vmir : uint64; 
         enc_kv_tq4_store_b_cls(s, fixed_array(r.pf_q, r.pf_kst, r.pf_vst, kmir, vmir, r.tq4_signs), pct, wlen * (r.n_heads + 2l * nkh))
     } elif (!L.kv_shared) {
         var pcs = KvQStoreArgs(kvd = uint(kvd), rows = uint(wlen), layerbase = mir_base, pos0 = uint(pos0w), ring = uint(L.ring))
-        enc_kv_q8_store_b_cls(s, fixed_array(r.pf_kst, r.pf_vst, kmir, vmir), pcs, kv_store_wgs(wlen * kvd))
+        if (r.kv_dt == KVDtype.nvfp4) {
+            enc_kv_nv4_store_b_cls(s, fixed_array(r.pf_kst, r.pf_vst, kmir, vmir), pcs, kv_store_wgs(wlen * kvd))
+        } else {
+            enc_kv_q8_store_b_cls(s, fixed_array(r.pf_kst, r.pf_vst, kmir, vmir), pcs, kv_store_wgs(wlen * kvd))
+        }
     }
+    return if (crd_window_nv4_gathers(r, L, wsegs))
     let kvlen = pos0w + wlen
     let shadow_pos0 = kv_shadow_pos0(L.window, pos0w)
     var pch = KvQShadowArgs(kvd = uint(kvd), pos0 = uint(shadow_pos0), rows = uint(kvlen - shadow_pos0), layerbase = mir_base, ring = uint(L.ring))
     let shwgs = (kv_row_units(g_crd.kv_dt, kvd) * (kvlen - shadow_pos0) + 255l) / 256l
     if (tq4) {
         enc_kv_tq4_shadow_cls(s, fixed_array(kmir, vmir, r.ksh, r.vsh), pch, shwgs)
+    } elif (r.kv_dt == KVDtype.nvfp4) {
+        enc_kv_nv4_shadow_cls(s, fixed_array(kmir, vmir, r.ksh, r.vsh), pch, shwgs)
     } else {
         enc_kv_q8_shadow_cls(s, fixed_array(kmir, vmir, r.ksh, r.vsh), pch, shwgs)
     }

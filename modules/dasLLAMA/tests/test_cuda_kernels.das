@@ -10,9 +10,11 @@ options stack = 524288
 // per-format cells (the kq cm2 tiles, the kq and per-32 GEMVs, the token-table gathers, the Q8_K
 // feeds), the biased act twins, the deltanet family and the mx4 and nv4 FP4 leaves over the expert
 // schedule also skip without the dasVulkan module, whose cells carry their oracles - the routing
-// cell's bucket-schedule arms register a skip of their own there; the FP4 leaves also skip on a card
-// below compute capability 120 (`FP4_RUNG_SM`), and the deltanet family's chunked form where its
-// stamp does not compile (the compile gate reds that). The leak gate never skips.
+// cell's bucket-schedule arms register a skip of their own there; the FP4 leaves, and the nvfp4 K/V
+// cells (the store, the shadow, the decode attention's stamps, the window tiles' product stamps)
+// whose stamp's text is an FP4-rung one, also skip on a card below compute capability 120
+// (`FP4_RUNG_SM`), which compiles no kernel for such a text; and the deltanet family's chunked form
+// where its stamp does not compile (the compile gate reds that). The leak gate never skips.
 
 require dastest/testing_boost public
 require math
@@ -406,7 +408,83 @@ def test_cud_q8_cm2l_batch(t0 : T?) {
     }
 }
 
-//! the reference: each block's exact int32 dot scaled by its weight and activation scales, summed in f32
+//! the q8 MMQ leaf whole or split in `pieces` and reduced, against the scaled int32-dot reference; a split's first plane misses it
+def private q8_mmq_cell(t : T?; k, d, rows, pieces : int) {
+    let nb = k / 32
+    var wq, ws : array<uint>
+    q8_plane(d * nb, 1u, 17u, 1u, 991u, wq, ws)
+    var xq <- hashed_words(rows * k / 4, 7u, 3u)
+    var xs <- row_fill(rows * nb, 1, 0, 0.125, 0.25, 5)
+    let s = g_cud.stream
+    var pc = MmqArgs(n = uint(k), d = uint(d), rows = uint(rows))
+    var bufs = fixed_array(buf_upload(wq, s), buf_upload(ws, s), buf_upload(xq, s), buf_upload(xs, s), buf_fill(pieces * rows * d, Y_SENTINEL, s))
+    let yb = pieces > 1 ? buf_fill(rows * d, Y_SENTINEL, s) : bufs[4]   // a split's reduce lands apart from its partial planes
+    if (pieces > 1) {
+        pc.ksplit = uint(k / pieces)
+        enc_q8_mmq_sk(g_cud.stream, bufs, pc, mmq_wgs(int64(d), int64(rows)) * int64(pieces))
+        var pr = SkRedArgs(nelem = uint(rows * d), k = uint(pieces), ybase = 0u)
+        enc_splitk_reduce_cls(g_cud.stream, fixed_array(bufs[4], yb), pr, splitk_reduce_wgs(int64(rows * d)))
+    } else {
+        enc_q8_mmq(g_cud.stream, bufs, pc, mmq_wgs(int64(d), int64(rows)))
+    }
+    t |> success(cud_sync(), "mmq in {pieces} piece(s): the launches complete ({cuda_last_error()})")
+    var y <- buf_download(yb, rows * d, type<float>)
+    var part0 <- buf_download(bufs[4], rows * d, type<float>)   // the first piece's plane (the whole product where nothing splits)
+    cuda_mem_free(bufs)
+    if (pieces > 1) {
+        cuda_mem_free(yb)
+    }
+    var want : array<float>
+    want |> resize(rows * d)
+    for (tok in range(rows)) {
+        for (row in range(d)) {
+            var acc = 0.0
+            for (blk in range(nb)) {
+                var dot = 0
+                for (i in range(32)) {
+                    let wi = (row * nb + blk) * 32 + i
+                    let xi = tok * k + blk * 32 + i
+                    let wb = int((wq[wi / 4] >> uint((wi % 4) * 8)) & 255u)
+                    let xb = int((xq[xi / 4] >> uint((xi % 4) * 8)) & 255u)
+                    dot += (wb >= 128 ? wb - 256 : wb) * (xb >= 128 ? xb - 256 : xb)
+                }
+                let wsi = row * nb + blk
+                let v = unpackHalf2x16(ws[wsi / 2])
+                acc += float(dot) * ((wsi & 1) == 0 ? v.x : v.y) * xs[tok * nb + blk]
+            }
+            want[tok * d + row] = acc
+        }
+    }
+    check_rows(t, pieces > 1 ? "q8 MMQ at K {k} split in {pieces}, reduced, vs the block-scaled reference" : "q8 MMQ vs the block-scaled reference", y, want, Q8_GEMV_BAR, d)
+    if (pieces > 1) {
+        var far = 0
+        var top = 0.0
+        for (w in want) {
+            top = max(top, abs(w))
+        }
+        var worst = 0.0
+        var worst_at = 0
+        for (i in range(rows * d)) {
+            let diff = abs(part0[i] - want[i])
+            far += diff > Q8_GEMV_BAR.rel * top ? 1 : 0
+            if (diff > worst) {
+                worst = diff
+                worst_at = i
+            }
+        }
+        let worst_elem = element_at(worst_at, Shape(row_width = d))
+        to_log(LOG_INFO, "q8 MMQ at K {k} in {pieces}: the first piece's plane alone, {far} of {rows * d} elements past the bar, the largest difference {worst} at {worst_elem}\n")
+        t |> success(far > rows * d / 2, "control: the first piece's plane alone is not the product ({far} of {rows * d} elements past the bar, the largest difference {worst} at {worst_elem})")
+    }
+    delete y
+    delete part0
+    delete want
+    delete wq
+    delete ws
+    delete xq
+    delete xs
+}
+
 [test(description = "The MMQ-shaped q8 int8 GEMM at K 768 over 256 weight rows and 256 tokens matches the block-scaled CPU reference (each block's exact int32 dot times its two scales) within 1e-3 of the larger magnitude.")]
 def test_cud_q8_mmq(t0 : T?) {
     t0 |> run("CUDA MMQ-shaped q8 GEMM == the block-scaled CPU reference") <| @(t : T?) {
@@ -414,43 +492,32 @@ def test_cud_q8_mmq(t0 : T?) {
             t |> skip("no CUDA device with NVRTC")
             return
         }
-        let k = 768   // twelve 64-wide steps, three scale groups of four: the two-deep ring wraps five times
-        let d = 256
-        let rows = 256
-        let nb = k / 32
-        var wq, ws : array<uint>
-        q8_plane(d * nb, 1u, 17u, 1u, 991u, wq, ws)
-        var xq <- hashed_words(rows * k / 4, 7u, 3u)
-        var xs <- row_fill(rows * nb, 1, 0, 0.125, 0.25, 5)
-        let s = g_cud.stream
-        var bufs = fixed_array(buf_upload(wq, s), buf_upload(ws, s), buf_upload(xq, s), buf_upload(xs, s), buf_fill(rows * d, Y_SENTINEL, s))
-        var pc = MmqArgs(n = uint(k), d = uint(d), rows = uint(rows))
-        enc_q8_mmq(g_cud.stream, bufs, pc, mmq_wgs(int64(d), int64(rows)))
-        t |> success(cud_sync(), "mmq: the launch completes ({cuda_last_error()})")
-        let y <- buf_download(bufs[4], rows * d, type<float>)
-        cuda_mem_free(bufs)
-        var want : array<float>
-        want |> resize(rows * d)
-        for (tok in range(rows)) {
-            for (row in range(d)) {
-                var acc = 0.0
-                for (blk in range(nb)) {
-                    var dot = 0
-                    for (i in range(32)) {
-                        let wi = (row * nb + blk) * 32 + i
-                        let xi = tok * k + blk * 32 + i
-                        let wb = int((wq[wi / 4] >> uint((wi % 4) * 8)) & 255u)
-                        let xb = int((xq[xi / 4] >> uint((xi % 4) * 8)) & 255u)
-                        dot += (wb >= 128 ? wb - 256 : wb) * (xb >= 128 ? xb - 256 : xb)
-                    }
-                    let wsi = row * nb + blk
-                    let v = unpackHalf2x16(ws[wsi / 2])
-                    acc += float(dot) * ((wsi & 1) == 0 ? v.x : v.y) * xs[tok * nb + blk]
-                }
-                want[tok * d + row] = acc
-            }
+        q8_mmq_cell(t, 768, 256, 256, 1)   // twelve 64-wide steps, three scale groups of four: the two-deep ring wraps five times
+    }
+}
+
+[test(description = "Once the CUDA home's device is up, the knee module holds the NVRTC this process compiles with - the version the box's raced picks are checked against")]
+def test_cud_live_nvrtc_is_recorded(t : T?) {
+    if (!ensure_q8_mmq()) {
+        t |> skip("no CUDA device with NVRTC")
+        return
+    }
+    t |> success(cud_live_nvrtc() != 0l, "the device's NVRTC is on record: {cud_live_nvrtc()}")
+}
+
+[test(description = "The q8 MMQ leaf with its reduction split among partial planes and reduced matches the block-scaled CPU reference at the leaf's bar: K 2048 in two pieces and in four, and K 1536 in two pieces of 768 (a piece an odd count of the 256-wide pairs of steps one load of a row's weight scales serves), each over 256 weight rows and 256 tokens; the first piece's plane alone is past the bar on most elements.")]
+def test_cud_q8_mmq_split(t0 : T?) {
+    t0 |> run("CUDA q8 MMQ leaf split in k pieces + the reduce == the block-scaled CPU reference") <| @(t : T?) {
+        if (!ensure_q8_mmq_sk() || !ensure_splitk_reduce_cls()) {
+            t |> skip("no CUDA device with NVRTC")
+            return
         }
-        check_rows(t, "q8 MMQ vs the block-scaled reference", y, want, Q8_GEMV_BAR, d)
+        q8_mmq_cell(t, 2048, 256, 256, 2)
+        q8_mmq_cell(t, 2048, 256, 256, 4)
+        let odd_k = 1536
+        t |> equal(odd_k / 2 % 256, 0, "K {odd_k} in two: a piece of whole 256-wide pairs of steps")
+        t |> equal(odd_k / 2 / 256 % 2, 1, "... an odd count of them ({odd_k / 2 / 256})")
+        q8_mmq_cell(t, odd_k, 256, 256, 2)
     }
 }
 
@@ -2461,24 +2528,109 @@ def test_cud_fa_h64(t0 : T?) {
     }
 }
 
-//! one q8_0 store arm: the token stamp (rows at their token blocks' positions, two regions) or the window stamp (rows from
-//! `pos0`), the mirror bytes against the CPU cache's own codec, every byte outside the stored rows left at its fill
-def private cud_q8_store_arm(t : T?; window : bool) {
-    var st <- ks_staged()
-    let wgs = kv_store_wgs(int64(KS_ROW_BLOCKS * KS_ROWS * 32))
-    let pos0 = 4
+//! a block-codec store cell's rows: each side's staged rows, a token block a row, and the mirror block each row lands at
+struct private StoreRows {
+    k, v : array<float>
+    toks : array<TokMeta>
+    blocks : array<int>
+}
+
+//! the store cells' three rows of `kvd` (whole blocks of `kv`) staged as `st`: the token stamp's at their token blocks'
+//! positions over two regions, the window stamp's from `pos0`
+def private store_rows(kv : KVDtype; kvd : int; var st : tuple<k : array<float>; v : array<float>>; window : bool; pos0 : int) : StoreRows {
+    let row_blocks = kvd / 32
     var toks : array<TokMeta>
     toks |> resize(KS_ROWS)
     toks[0].pos = 5u
     toks[1].pos = 2u
-    toks[1].mirbase = uint(KS_REGION_BLOCKS)
+    toks[1].mirbase = uint(KS_POS_PER_REGION * row_blocks)
     toks[2].pos = 9u
-    var blocks <- [for (r in range(KS_ROWS)); ODD_LAYERBASE + (window ? (pos0 + r) * KS_ROW_BLOCKS : int(toks[r].mirbase) + int(toks[r].pos) * KS_ROW_BLOCKS)]
-    let tag = window ? "kv_q8_store_b rows from pos0" : "kv_q8_store rows at their token positions"
-    let mir_bytes = mirror_bytes(KVDtype.q8_0, 2 * KS_REGION_BLOCKS)
+    var blocks <- [for (r in range(KS_ROWS)); layer_base(kv) + (window ? (pos0 + r) * row_blocks : int(toks[r].mirbase) + int(toks[r].pos) * row_blocks)]
+    return <- StoreRows(k <- st.k, v <- st.v, toks <- toks, blocks <- blocks)
+}
+
+let private NV4_KS_KVD = 128   //! the nvfp4 store cell's row: two 64-element groups
+
+//! the nvfp4 store cell's staged rows: each sub-block's largest magnitude on another element; V's row-1 second sub-block
+//! zero; K's row-2 last sub-block past the scale range; K's first sub-block under a negative maximum
+def private nv4_ks_staged() : tuple<k : array<float>; v : array<float>> {
+    var k <- row_fill(KS_ROWS * NV4_KS_KVD, 37, 11, 0.071, 3.3)
+    var v <- row_fill(KS_ROWS * NV4_KS_KVD, 29, 5, 0.043, 2.0, 89)
+    for (i in range(16)) {
+        v[NV4_KS_KVD + 16 + i] = 0.0
+        k[2 * NV4_KS_KVD + 112 + i] *= PAST_HALF_RANGE
+    }
+    k[5] = -9.25
+    return <- (k <- k, v <- v)
+}
+
+//! the bytes of `want`'s rows - `row_bytes` from each of `blocks` - that are the mirror's fill byte
+def private fill_bytes_stored(want : array<uint8>; blocks : array<int>; row_bytes : int) : int {
+    var n = 0
+    for (b in blocks) {
+        for (i in range(row_bytes)) {
+            n += want[b * block_bytes(KVDtype.nvfp4) + i] == MIRROR_FILL_BYTE ? 1 : 0
+        }
+    }
+    return n
+}
+
+//! the nvfp4 store's stamps: the token stamp or the window stamp, the mirror bytes against the CPU cache's own codec, every
+//! byte outside the stored rows left at its fill
+def private cud_nv4_store_arm(t : T?; window : bool) {
+    let kv = KVDtype.nvfp4
+    let pos0 = 4
+    var st <- nv4_ks_staged()
+    var sr <- store_rows(kv, NV4_KS_KVD, st, window, pos0)
+    let tag = "kv_nv4_store{window ? "_b rows from pos0" : " rows at their token positions"}"
+    let mir_bytes = mirror_bytes(kv, 2 * KS_POS_PER_REGION * NV4_KS_KVD / 32)
     var fill <- [for (_i in range(mir_bytes / 4)); MIRROR_FILL]
     var s = g_cud.stream
-    let bufs = fixed_array(buf_upload(st.k, s), buf_upload(st.v, s), buf_upload(fill, s), buf_upload(fill, s), buf_upload(toks, s))
+    let bufs = fixed_array(buf_upload(sr.k, s), buf_upload(sr.v, s), buf_upload(fill, s), buf_upload(fill, s), buf_upload(sr.toks, s))
+    var pa = KvQStoreArgs(kvd = uint(NV4_KS_KVD), rows = uint(KS_ROWS), layerbase = uint(layer_base(kv)), pos0 = uint(pos0))
+    let wgs = kv_store_wgs(int64(NV4_KS_KVD * KS_ROWS))
+    if (window) {
+        enc_kv_nv4_store_b_cls(s, fixed_array(bufs[0], bufs[1], bufs[2], bufs[3]), pa, wgs)
+    } else {
+        enc_kv_nv4_store_cls(s, bufs, pa, wgs)
+    }
+    t |> success(cud_sync(), "{tag}: the launch completes ({cuda_last_error()})")
+    var want_k <- codec_want(kv, sr.k, sr.blocks, mir_bytes, NV4_KS_KVD)
+    var want_v <- codec_want(kv, sr.v, sr.blocks, mir_bytes, NV4_KS_KVD)
+    let row_bytes = int(kv_row_bytes(kv, int64(NV4_KS_KVD)))
+    t |> equal(fill_bytes_stored(want_k, sr.blocks, row_bytes) + fill_bytes_stored(want_v, sr.blocks, row_bytes), 0,
+        "{tag}: no byte the rows store is the fill's, so a byte the stamp skips keeps a value the rows never hold")
+    var got_k <- buf_download(bufs[2], mir_bytes, type<uint8>)
+    var got_v <- buf_download(bufs[3], mir_bytes, type<uint8>)
+    check_exact(t, "{tag}, K vs the CPU cache's bytes", got_k, want_k)
+    check_exact(t, "{tag}, V vs the CPU cache's bytes", got_v, want_v)
+    let past = sr.blocks[2] * block_bytes(kv) + 36 + 32 + 3   // row 2's second group, its last sub-block's scale byte
+    t |> equal(int(got_k[past]), 126, "{tag}: the K sub-block past the scale range saturates its scale byte at 0x7E")
+    let zero = sr.blocks[1] * block_bytes(kv)   // row 1's first group
+    t |> success(got_v[zero + 32 + 1] == 1u8 && got_v[zero + 8] == 0u8, "{tag}: V's all-zero sub-block stores the scale floor and zero nibbles")
+    t |> equal(int(got_k[sr.blocks[0] * block_bytes(kv) + 2]) >> 4, 15, "{tag}: the sub-block's negative maximum is nibble -6")
+    cuda_mem_free(bufs)
+    delete want_k
+    delete want_v
+    delete got_k
+    delete got_v
+    delete fill
+    delete sr
+}
+
+//! one q8_0 store arm: the token stamp (rows at their token blocks' positions, two regions) or the window stamp (rows from
+//! `pos0`), the mirror bytes against the CPU cache's own codec, every byte outside the stored rows left at its fill
+def private cud_q8_store_arm(t : T?; window : bool) {
+    let kv = KVDtype.q8_0
+    let pos0 = 4
+    var st <- ks_staged()
+    var sr <- store_rows(kv, KS_KVD, st, window, pos0)
+    let wgs = kv_store_wgs(int64(KS_ROW_BLOCKS * KS_ROWS * 32))
+    let tag = window ? "kv_q8_store_b rows from pos0" : "kv_q8_store rows at their token positions"
+    let mir_bytes = mirror_bytes(kv, 2 * KS_REGION_BLOCKS)
+    var fill <- [for (_i in range(mir_bytes / 4)); MIRROR_FILL]
+    var s = g_cud.stream
+    let bufs = fixed_array(buf_upload(sr.k, s), buf_upload(sr.v, s), buf_upload(fill, s), buf_upload(fill, s), buf_upload(sr.toks, s))
     var pa = KvQStoreArgs(kvd = uint(KS_KVD), rows = uint(KS_ROWS), layerbase = uint(ODD_LAYERBASE), pos0 = uint(pos0))
     if (window) {
         enc_kv_q8_store_b_cls(s, fixed_array(bufs[0], bufs[1], bufs[2], bufs[3]), pa, wgs)
@@ -2486,24 +2638,22 @@ def private cud_q8_store_arm(t : T?; window : bool) {
         enc_kv_q8_store_cls(s, bufs, pa, wgs)
     }
     t |> success(cud_sync(), "{tag}: the launch completes ({cuda_last_error()})")
-    var want_k <- codec_want(KVDtype.q8_0, st.k, blocks, mir_bytes, KS_KVD)
-    var want_v <- codec_want(KVDtype.q8_0, st.v, blocks, mir_bytes, KS_KVD)
-    t |> equal(clamp_inf_scales(want_k, KVDtype.q8_0), 1, "{tag}: the K fixture's one block past the half range reaches the scale clamp")
-    t |> equal(clamp_inf_scales(want_v, KVDtype.q8_0), 1, "{tag}: the V fixture's one block past the half range reaches the scale clamp")
+    var want_k <- codec_want(kv, sr.k, sr.blocks, mir_bytes, KS_KVD)
+    var want_v <- codec_want(kv, sr.v, sr.blocks, mir_bytes, KS_KVD)
+    t |> equal(clamp_inf_scales(want_k, kv), 1, "{tag}: the K fixture's one block past the half range reaches the scale clamp")
+    t |> equal(clamp_inf_scales(want_v, kv), 1, "{tag}: the V fixture's one block past the half range reaches the scale clamp")
     var got_k <- buf_download(bufs[2], mir_bytes, type<uint8>)
     var got_v <- buf_download(bufs[3], mir_bytes, type<uint8>)
     check_exact(t, "{tag}, K vs the CPU cache's bytes (a scale past the half range clamped)", got_k, want_k)
     check_exact(t, "{tag}, V vs the CPU cache's bytes (a scale past the half range clamped)", got_v, want_v)
-    t |> equal(int(int8(got_k[blocks[0] * block_bytes(KVDtype.q8_0) + 2 + 5])), -127, "{tag}: the block's negative maximum quantizes to -127")
+    t |> equal(int(int8(got_k[sr.blocks[0] * block_bytes(kv) + 2 + 5])), -127, "{tag}: the block's negative maximum quantizes to -127")
     cuda_mem_free(bufs)
     delete want_k
     delete want_v
     delete got_k
     delete got_v
     delete fill
-    delete toks
-    delete blocks
-    delete st
+    delete sr
 }
 
 [test(description = "The q8_0 K/V store at token rows and at window rows writes the CPU cache codec's mirror bytes bit for bit, a block scale past the half range clamped and every byte outside the stored rows left at its fill.")]
@@ -2518,26 +2668,41 @@ def test_cud_q8_kv_store(t0 : T?) {
     }
 }
 
+[test(description = "The nvfp4 K/V store at token rows and at window rows writes the CPU cache codec's mirror bytes bit for bit - a sub-block past the scale range saturated at 0x7E, an all-zero sub-block at the scale floor - and every byte outside the stored rows left at its fill.")]
+def test_cud_nv4_kv_store(t0 : T?) {
+    t0 |> run("CUDA nvfp4 K/V store == the CPU cache's bytes, at token rows and at window rows") <| @(t : T?) {
+        if (!ensure_kv_nv4_store_cls() || !ensure_kv_nv4_store_b_cls()) {
+            t |> skip("no CUDA device with NVRTC and the e2m1 converts")
+            return
+        }
+        cud_nv4_store_arm(t, false)
+        cud_nv4_store_arm(t, true)
+    }
+}
+
 //! one shadow arm: `SH_MIRROR_POS` positions of `kvd` in the mirror from block `ODD_LAYERBASE`, the pass over positions
 //! [SH_POS0, SH_POS0 + SH_ROWS) against the CPU dequant rounded to half and clamped, the rows outside the pass left at their NaN fill
 def private cud_shadow_arm(t : T?; kv : KVDtype; kvd : int) {
     let tq4 = kv == KVDtype.tq4
-    let tag = tq4 ? "kv_tq4_shadow" : "kv_q8_shadow"
+    let nv4 = kv == KVDtype.nvfp4
+    let tag = tq4 ? "kv_tq4_shadow" : (nv4 ? "kv_nv4_shadow" : "kv_q8_shadow")
     var kf <- row_fill(SH_MIRROR_POS * kvd, 37, 11, 0.071, 3.3)
     var vf <- row_fill(SH_MIRROR_POS * kvd, 29, 5, 0.043, 2.0, 89)
     for (i in range(32)) {
         kf[SH_POS0 * kvd + i] *= PAST_HALF_VALUES
     }
-    var km <- codec_mirror_of_stored(kv, kf, SH_MIRROR_POS, kvd, ODD_LAYERBASE)
-    var vm <- codec_mirror_of_stored(kv, vf, SH_MIRROR_POS, kvd, ODD_LAYERBASE)
+    var km <- codec_mirror_of_stored(kv, kf, SH_MIRROR_POS, kvd, layer_base(kv))
+    var vm <- codec_mirror_of_stored(kv, vf, SH_MIRROR_POS, kvd, layer_base(kv))
     let halves = SH_MIRROR_POS * kvd
     var nanfill <- [for (_i in range(halves / 2)); HALF_NAN_PAIR]
     var s = g_cud.stream
     let bufs = fixed_array(buf_upload(km.bytes, s), buf_upload(vm.bytes, s), buf_upload(nanfill, s), buf_upload(nanfill, s))
-    var pa = KvQShadowArgs(kvd = uint(kvd), pos0 = uint(SH_POS0), rows = uint(SH_ROWS), layerbase = uint(ODD_LAYERBASE))
+    var pa = KvQShadowArgs(kvd = uint(kvd), pos0 = uint(SH_POS0), rows = uint(SH_ROWS), layerbase = uint(layer_base(kv)))
     let wgs = int64((kvd / 32 * SH_ROWS + 255) / 256)
     if (tq4) {
         enc_kv_tq4_shadow_cls(s, bufs, pa, wgs)
+    } elif (nv4) {
+        enc_kv_nv4_shadow_cls(s, bufs, pa, wgs)
     } else {
         enc_kv_q8_shadow_cls(s, bufs, pa, wgs)
     }
@@ -2555,7 +2720,11 @@ def private cud_shadow_arm(t : T?; kv : KVDtype; kvd : int) {
         want_v[i] = uint16(f32_to_f16(clamp(vm.deq[i], -65504.0, 65504.0)))
         clamped += (uint(want_k[i]) & 0x7FFFu) == uint(HALF_MAX) ? 1 : 0
     }
-    t |> success(clamped > 0, "{tag}: the fixture's block past the half range reaches the clamp ({clamped} halves at 65504)")
+    if (nv4) {
+        t |> equal(clamped, 0, "{tag}: an nvfp4 value is 6 x 448 at most, inside the half range - no half reads the clamp")
+    } else {
+        t |> success(clamped > 0, "{tag}: the fixture's block past the half range reaches the clamp ({clamped} halves at 65504)")
+    }
     check_exact(t, "{tag} K rows vs the CPU dequant as halves, clamped to the half range", got_k, want_k)
     check_exact(t, "{tag} V rows vs the CPU dequant as halves", got_v, want_v)
     cuda_mem_free(bufs)
@@ -2582,38 +2751,128 @@ def test_cud_kv_shadow(t0 : T?) {
     }
 }
 
-//! the oracle reads the rows back through the CPU codec; the control is the attention over the rows before their quantization
-def private cud_q8_attn_arm(t : T?; nheads, kv_mul : int; sink : bool = false; nsplit : int = 1) {
-    let hs = 64
+[test(description = "The nvfp4 mirror's f16 shadow pass writes the CPU dequant as halves bit for bit over its rows - every value exact in a half - the rows outside the pass left at their NaN fill.")]
+def test_cud_nv4_kv_shadow(t0 : T?) {
+    t0 |> run("CUDA nvfp4 mirror's f16 shadow == the CPU dequant as halves, bit for bit, the rows outside the pass left alone") <| @(t : T?) {
+        if (!ensure_kv_nv4_shadow_cls()) {
+            t |> skip("no CUDA device with NVRTC and the e2m1 converts")
+            return
+        }
+        cud_shadow_arm(t, KVDtype.nvfp4, 192)
+        cud_shadow_arm(t, KVDtype.nvfp4, 128)
+    }
+}
+
+//! the block-codec row stamp of `kv` over `bufs`: the sink stamp under `sinks`, nvfp4's pick-list stamp over the list plane
+//! `qlst` where one is bound, the two-head slab under `g2`, nvfp4's product stamp under `product`
+def private cud_blk_attn_launch(t : T?; tag : string; kv : KVDtype; g2, product : bool; sinks : array<float>; qlst : uint64; bufs : uint64[8]; pa : DaAttnArgs; rowwg : int64) {
+    var s = g_cud.stream
+    var pc = pa
+    if (!empty(sinks)) {
+        let psink = buf_upload(sinks, s)
+        let sbufs = fixed_array(bufs[0], bufs[1], bufs[2], bufs[3], bufs[4], bufs[5], bufs[6], bufs[7], psink)
+        if (kv == KVDtype.nvfp4) {
+            enc_da_attn_nv4_sink_cls(s, sbufs, pc, rowwg)
+        } else {
+            enc_da_attn_q8_sink_cls(s, sbufs, pc, rowwg)
+        }
+        t |> success(cud_sync(), "{tag}: the launch lands before the sink plane goes ({cuda_last_error()})")
+        cuda_mem_free(psink)
+    } elif (qlst != 0ul) {
+        let qbufs = fixed_array(bufs[0], bufs[1], bufs[2], bufs[3], bufs[4], bufs[5], bufs[6], bufs[7], qlst)
+        if (product) {
+            enc_da_attn_nv4m_qsa_cls(s, qbufs, pc, rowwg)
+        } else {
+            enc_da_attn_nv4_qsa_cls(s, qbufs, pc, rowwg)
+        }
+    } elif (kv == KVDtype.nvfp4 && g2) {
+        enc_da_attn_nv4_g2_cls(s, bufs, pc, rowwg)
+    } elif (product) {
+        enc_da_attn_nv4m_cls(s, bufs, pc, rowwg)
+    } elif (kv == KVDtype.nvfp4) {
+        enc_da_attn_nv4_cls(s, bufs, pc, rowwg)
+    } elif (g2) {
+        enc_da_attn_q8_g2_cls(s, bufs, pc, rowwg)
+    } else {
+        enc_da_attn_q8_cls(s, bufs, pc, rowwg)
+    }
+    t |> success(cud_sync(), "{tag}: the launch completes ({cuda_last_error()})")
+}
+
+let private DA_QSA_RATIO = 4   //! the pick-list arms' cells an indexer block
+
+//! the row's list plane over `keys` cells - its entry count, then every whole block but one of three, then the unfinished
+//! block, `qsa_lw` words as the decode driver sizes them - and the cells the pick-list stamp walks in order, the unfinished
+//! block's cells past the row's own position dropped; with no `qsa`, no plane and every cell
+def private da_walk(keys : int; qsa : bool) : tuple<words : array<uint>; cells : array<int>> {
+    var words : array<uint>
+    if (!qsa) {
+        return <- (words <- words, cells <- [for (c in range(keys)); c])
+    }
+    var cells : array<int>
+    words |> resize((keys / DA_QSA_RATIO + 2 + 15) / 16 * 16)
+    var n = 0
+    for (b in range((keys + DA_QSA_RATIO - 1) / DA_QSA_RATIO)) {
+        if (b % 3 != 1 || (b + 1) * DA_QSA_RATIO > keys) {
+            words[1 + n] = uint(b)
+            n++
+            cells |> push_from([for (c in range(b * DA_QSA_RATIO, min((b + 1) * DA_QSA_RATIO, keys))); c])
+        }
+    }
+    words[0] = uint(n)
+    return <- (words <- words, cells <- cells)
+}
+
+//! rows `cells` of `rows`, `kvd` floats each, in order
+def private rows_at(rows : array<float>; cells : array<int>; kvd : int) : array<float> => <- [for (i in range(length(cells) * kvd)); rows[cells[i / kvd] * kvd + i % kvd]]
+
+//! every head's CPU attention row of `q` over the first `keys` rows of `kk` and `vv`, under `sinks` where it holds a logit a head
+def private heads_oracle(q, kk, vv : array<float>; nheads, kv_mul, hs, keys : int; scale : float; sinks : array<float>) : array<float> {
+    let kvd = nheads / kv_mul * hs
+    var y : array<float>
+    y |> resize(nheads * hs)
+    for (hh in range(nheads)) {
+        attn_row_oracle(q, hh * hs, kk, 0, vv, 0, kvd, hh, hs, kv_mul, keys, scale, y, hh * hs, 0, 0.0, !empty(sinks), empty(sinks) ? 0.0 : sinks[hh])
+    }
+    return <- y
+}
+
+//! the block-codec decode attention of one row over `kv`'s mirror against the CPU attention over the rows the CPU codec reads
+//! back - a pick-list arm (`qsa`) the listed cells alone, in order -, off the controls: the rows before their quantization (the
+//! same rows with no sink under `sink`), under `qsa` the first keys in order, and on nvfp4 the query in the other stamp's form;
+//! `product` asks nvfp4's product stamp where the slab has one
+def private cud_blk_attn_arm(t : T?; nheads, kv_mul : int; sink : bool = false; nsplit : int = 1; kv : KVDtype = KVDtype.q8_0; hs : int = 64;
+                             product : bool = true; qsa : bool = false) {
+    let g2 = !sink && da_slab_is_g2(int64(kv_mul))   // the sink stamp is the four-head slab's
+    let nv4m = product && kv == KVDtype.nvfp4 && !sink && !g2
     let kvd = nheads / kv_mul * hs
     let qd = nheads * hs
-    let keys = 300   // past the 256-key chunk, so the running max rescales; under eight pieces of 64 the last three pieces are empty
-    let base = ODD_LAYERBASE
-    let g2 = !sink && da_slab_is_g2(int64(kv_mul))   // the sink stamp is the four-head slab's
+    let keys = qsa ? 450 : 300   // past the 256-key chunk, so the running max rescales; under eight pieces of 64 the last pieces are empty
+    let base = layer_base(kv)
     let pieces = nsplit > 1 ? " in {nsplit} pieces" : ""
-    let tag = "da_attn_q8{sink ? "_sink" : (g2 ? "_g2" : "")} {nheads} heads over {nheads / kv_mul}, {keys} keys{pieces}"
+    let tag = "da_attn_{kv == KVDtype.nvfp4 ? (nv4m ? "nv4m" : "nv4") : "q8"}{sink ? "_sink" : (g2 ? "_g2" : "")}{qsa ? "_qsa" : ""} {nheads} heads over {nheads / kv_mul} of {hs}, {keys} keys{pieces}"
     var q <- row_fill(qd, 41, 3, 0.05, 1.8, 73)
     for (i in range(qd)) {   // an irregular factor an element: the query's q8_0 quant off a regular ramp is a coin flip between two f32 orders
         q[i] *= 1.0 + 0.011 * float((i * 7919) % 97) / 97.0
     }
     var kf <- row_fill(keys * kvd, 17, 5, 0.03, 1.4)
     var vf <- row_fill(keys * kvd, 53, 7, 0.04, 1.7, 89)
-    var km <- codec_mirror_of_stored(KVDtype.q8_0, kf, keys, kvd, base)
-    var vm <- codec_mirror_of_stored(KVDtype.q8_0, vf, keys, kvd, base)
-    var qrt <- q8_query_roundtrip(q)
-    let scale = 1.0 / sqrt(float(hs))
-    var sinks <- sink ? sink_logits(qrt, km.deq, nheads, hs, kv_mul, keys, kvd, scale) : array<float>()
-    var y_ref, y_ctrl : array<float>
-    y_ref |> resize(qd)
-    y_ctrl |> resize(qd)
-    for (hh in range(nheads)) {
-        attn_row_oracle(qrt, hh * hs, km.deq, 0, vm.deq, 0, kvd, hh, hs, kv_mul, keys, scale, y_ref, hh * hs, 0, 0.0, sink, sink ? sinks[hh] : 0.0)
-        if (sink) {
-            attn_row_oracle(qrt, hh * hs, km.deq, 0, vm.deq, 0, kvd, hh, hs, kv_mul, keys, scale, y_ctrl, hh * hs)
-        } else {
-            attn_row_oracle(qrt, hh * hs, kf, 0, vf, 0, kvd, hh, hs, kv_mul, keys, scale, y_ctrl, hh * hs)
-        }
+    var km <- codec_mirror_of_stored(kv, kf, keys, kvd, base)
+    var vm <- codec_mirror_of_stored(kv, vf, keys, kvd, base)
+    var walk <- da_walk(keys, qsa)
+    let walked = length(walk.cells)
+    if (qsa) {
+        t |> success(walked > 256 && walked < keys, "{tag}: the list walks {walked} cells, past one 256-key chunk and short of every cell")
     }
+    var inscope kq <- rows_at(km.deq, walk.cells, kvd)
+    var inscope vq <- rows_at(vm.deq, walk.cells, kvd)
+    var qrt <- kv == KVDtype.nvfp4 ? nv4_query_roundtrip(q, hs, nv4m) : q8_query_roundtrip(q)
+    let scale = 1.0 / sqrt(float(hs))
+    var sinks <- sink ? sink_logits(qrt, kq, nheads, hs, kv_mul, walked, kvd, scale) : array<float>()
+    var y_ref <- heads_oracle(qrt, kq, vq, nheads, kv_mul, hs, walked, scale, sinks)
+    var inscope kfq <- rows_at(kf, walk.cells, kvd)
+    var inscope vfq <- rows_at(vf, walk.cells, kvd)
+    var y_ctrl <- sink ? heads_oracle(qrt, kq, vq, nheads, kv_mul, hs, walked, scale, array<float>()) : heads_oracle(qrt, kfq, vfq, nheads, kv_mul, hs, walked, scale, array<float>())
     var toks : array<TokMeta>
     toks |> resize(1)
     toks[0].pos = uint(keys - 1)
@@ -2623,31 +2882,39 @@ def private cud_q8_attn_arm(t : T?; nheads, kv_mul : int; sink : bool = false; n
     var pa = DaAttnArgs(kvd = uint(kvd), hs = uint(hs), kv_mul = uint(kv_mul), kbase = uint(base), vbase = uint(base), scale = scale,
         qstride = uint(hs), gated = 0u, window = 0u, cap = 0.0, nsplit = uint(nsplit), rqk = DA_RQ_NONE, sinkoff = 0u, rowwg = uint(rowwg),
         qrow = uint(qd), cntoff = uint(cntoff), ring = 0u)
+    if (qsa) {
+        pa.qsa_ratio = uint(DA_QSA_RATIO)
+        pa.qsa_lw = uint(length(walk.words))
+    }
     var s = g_cud.stream
     let bufs = fixed_array(buf_upload(q, s), buf_upload(km.bytes, s), buf_upload(vm.bytes, s), buf_fill(qd, Y_SENTINEL, s), buf_upload(toks, s),
         buf_fill(cntoff + 64, 0.0, s), buf_fill(64, 0.0, s), buf_fill(64, 0.0, s))
-    if (sink) {
-        let psink = buf_upload(sinks, s)
-        enc_da_attn_q8_sink_cls(s, fixed_array(bufs[0], bufs[1], bufs[2], bufs[3], bufs[4], bufs[5], bufs[6], bufs[7], psink), pa, rowwg)
-        t |> success(cud_sync(), "{tag}: the launch lands before the sink plane goes ({cuda_last_error()})")
-        cuda_mem_free(psink)
-    } elif (g2) {
-        enc_da_attn_q8_g2_cls(s, bufs, pa, rowwg)
-    } else {
-        enc_da_attn_q8_cls(s, bufs, pa, rowwg)
-    }
-    t |> success(cud_sync(), "{tag}: the launch completes ({cuda_last_error()})")
+    let qlst = qsa ? buf_upload(walk.words, s) : 0ul
+    cud_blk_attn_launch(t, tag, kv, g2, nv4m, sinks, qlst, bufs, pa, rowwg)
     var y <- buf_download(bufs[3], qd, type<float>)
     let bar = Bar(rel = 1e-4, poison_of_max = true, poison_abs = 0.5)
     check_rows(t, "{tag} vs the CPU attention over the dequantized rows", y, y_ref, bar, qd)
     check_exceeds(t, "{tag} control: the attention over the {sink ? "same rows with no sink" : "rows before their quantization"}", y, y_ctrl, bar)
+    if (qsa) {
+        var inscope y_first <- heads_oracle(qrt, km.deq, vm.deq, nheads, kv_mul, hs, walked, scale, array<float>())
+        check_exceeds(t, "{tag} control: the attention over the first {walked} keys in order", y, y_first, bar)
+    }
+    if (kv == KVDtype.nvfp4 && !sink) {
+        var inscope q_other <- nv4_query_roundtrip(q, 64, !nv4m)
+        var inscope y_other <- heads_oracle(q_other, kq, vq, nheads, kv_mul, hs, walked, scale, array<float>())
+        check_exceeds(t, "{tag} control: the attention under the query's other form", y, y_other, bar)
+    }
     cuda_mem_free(bufs)
+    if (qsa) {
+        cuda_mem_free(qlst)
+    }
     delete sinks
     delete y
     delete y_ref
     delete y_ctrl
     delete toks
     delete qrt
+    delete walk
     delete km
     delete vm
     delete kf
@@ -2662,11 +2929,281 @@ def test_cud_q8_da_attn(t0 : T?) {
             t |> skip("no CUDA device with NVRTC")
             return
         }
-        cud_q8_attn_arm(t, 8, 4)
-        cud_q8_attn_arm(t, 4, 2)
-        cud_q8_attn_arm(t, 8, 4, false, 8)   // the split form: eight pieces, the last-arriving one combining
-        cud_q8_attn_arm(t, 8, 8, true)
-        cud_q8_attn_arm(t, 8, 8, true, 8)   // ... and the sink seeded at the combine
+        cud_blk_attn_arm(t, nheads = 8, kv_mul = 4)
+        cud_blk_attn_arm(t, nheads = 4, kv_mul = 2)
+        cud_blk_attn_arm(t, nheads = 8, kv_mul = 4, nsplit = 8)   // the split form: eight pieces, the last-arriving one combining
+        cud_blk_attn_arm(t, nheads = 8, kv_mul = 8, sink = true)
+        cud_blk_attn_arm(t, nheads = 8, kv_mul = 8, sink = true, nsplit = 8)   // ... and the sink seeded at the combine
+    }
+}
+
+[test(description = "The nvfp4 decode attention stamps match the CPU attention over the dequantized mirror rows at 300 keys within 1e-4: the float-query stamps (four- and two-head slabs, the eight-piece split form, the sink stamp, a head of 128) under the query as it arrives, the product stamp (one piece and eight, heads of 64 and of 256 over an eight-head group) under the query rounded through the cache's codec - each off the unquantized or sink-free control and off the other stamp's query.")]
+def test_cud_nv4_da_attn(t0 : T?) {
+    t0 |> run("CUDA decode attention's nvfp4 stamps (float-query and product) == the CPU attention over the dequantized mirror rows") <| @(t : T?) {
+        if (!(ensure_da_attn_nv4_cls() && ensure_da_attn_nv4_g2_cls() && ensure_da_attn_nv4_sink_cls() && ensure_da_attn_nv4m_cls())) {
+            t |> skip("no CUDA device with NVRTC and the e2m1 converts")
+            return
+        }
+        let nv4 = KVDtype.nvfp4
+        cud_blk_attn_arm(t, nheads = 8, kv_mul = 4, kv = nv4, product = false)
+        cud_blk_attn_arm(t, nheads = 4, kv_mul = 2, kv = nv4, product = false)
+        cud_blk_attn_arm(t, nheads = 8, kv_mul = 4, nsplit = 8, kv = nv4, product = false)
+        cud_blk_attn_arm(t, nheads = 8, kv_mul = 8, sink = true, kv = nv4, product = false)
+        cud_blk_attn_arm(t, nheads = 8, kv_mul = 8, sink = true, nsplit = 8, kv = nv4, product = false)
+        cud_blk_attn_arm(t, nheads = 8, kv_mul = 4, kv = nv4, hs = 128, product = false)
+        cud_blk_attn_arm(t, nheads = 8, kv_mul = 4, kv = nv4)
+        cud_blk_attn_arm(t, nheads = 8, kv_mul = 4, nsplit = 8, kv = nv4)
+        cud_blk_attn_arm(t, nheads = 16, kv_mul = 8, nsplit = 8, kv = nv4, hs = 256)
+    }
+}
+
+[test(description = "The nvfp4 decode attention's pick-list stamps of an indexer layer - the float-query stamp and the product stamp, each in one piece and in eight - match the CPU attention over the row's listed cells in order at 450 keys within 1e-4: every whole block of four but one of three, then the unfinished block, whose cells past the row's position the walk drops - each off the attention over the unquantized cells, over the first keys in order, and under the other stamp's query.")]
+def test_cud_nv4_da_attn_qsa(t0 : T?) {
+    t0 |> run("CUDA decode attention's nvfp4 pick-list stamps (float-query and product) == the CPU attention over the listed cells") <| @(t : T?) {
+        if (!(ensure_da_attn_nv4_qsa_cls() && ensure_da_attn_nv4m_qsa_cls())) {
+            t |> skip("no CUDA device with NVRTC and the e2m1 converts")
+            return
+        }
+        let nv4 = KVDtype.nvfp4
+        cud_blk_attn_arm(t, nheads = 8, kv_mul = 4, kv = nv4, product = false, qsa = true)
+        cud_blk_attn_arm(t, nheads = 8, kv_mul = 4, nsplit = 8, kv = nv4, product = false, qsa = true)
+        cud_blk_attn_arm(t, nheads = 8, kv_mul = 4, kv = nv4, qsa = true)
+        cud_blk_attn_arm(t, nheads = 8, kv_mul = 4, nsplit = 8, kv = nv4, qsa = true)
+    }
+}
+
+let private GF_HEADS = 8
+let private GF_KV_MUL = 4
+let private GF_HS = 256
+let private GF_ROWS = 3
+let private GF_W0 = 150      //! the window's first position: its rows attend a hundred-odd cells, four of the tile's steps
+let private GF_RATIO = 4
+let private GF_BASE = 8      //! units before the layer's rows in the mirror: a head's run on a 16-byte word
+let private GF_SCALE = 0.0625
+
+//! the window cells' rows: the gated query panel ([q | gate] a head) and the same panel with each head's q half as the
+//! product stamps score it - rounded through the nvfp4 codec at the tile's scale; the pick lists (a row's entry count, then
+//! its listed blocks ascending - two blocks of three, and its own unfinished one) and their row width; the same blocks as
+//! the masked tile reads them, a bit a block, and a row's mask words
+struct private GatherRows {
+    q, q4 : array<float>
+    lst, mask : array<uint>
+    lw, mw : int
+}
+
+def private gather_rows() : GatherRows {
+    let qd = GF_HEADS * GF_HS
+    var g : GatherRows
+    g.q <- row_fill(GF_ROWS * 2 * qd, 41, 3, 0.05, 1.8, 73)
+    g.q4 := g.q
+    var head : array<float>
+    head |> resize(GF_HS)
+    for (r in range(GF_ROWS)) {
+        for (h in range(GF_HEADS)) {
+            let at = r * 2 * qd + h * 2 * GF_HS
+            for (e in range(GF_HS)) {
+                head[e] = g.q[at + e] * GF_SCALE
+            }
+            var back <- nv4_query_roundtrip(head, GF_HS, true)
+            for (e in range(GF_HS)) {
+                g.q4[at + e] = back[e] / GF_SCALE
+            }
+            delete back
+        }
+    }
+    delete head
+    g.lw = ((GF_W0 + GF_ROWS) / GF_RATIO + 2 + 15) / 16 * 16
+    g.mw = ((GF_W0 + GF_ROWS) / GF_RATIO + 1 + 31) / 32
+    g.lst |> resize(GF_ROWS * g.lw)
+    g.mask |> resize(GF_ROWS * g.mw)
+    for (r in range(GF_ROWS)) {
+        let own = (GF_W0 + r) / GF_RATIO
+        var n = 0
+        for (b in range(own + 1)) {
+            if (b % 3 != 1 || b == own) {
+                g.lst[r * g.lw + 1 + n] = uint(b)
+                g.mask[r * g.mw + (b >> 5)] |= 1u << uint(b & 31)
+                n++
+            }
+        }
+        g.lst[r * g.lw] = uint(n)
+    }
+    return <- g
+}
+
+//! the CPU attention of window row `r` over its listed cells at and before its own position - `q`'s head rows over the
+//! dequantized K and V rows - under the heads' gates, into `out` at the row
+def private gather_row_oracle(g : GatherRows; q, kdeq, vdeq : array<float>; r : int; var out : array<float>) {
+    let qd = GF_HEADS * GF_HS
+    let kvd = GF_HEADS / GF_KV_MUL * GF_HS
+    var kk, vv : array<float>
+    kk |> reserve(int(g.lst[r * g.lw]) * GF_RATIO * kvd)
+    vv |> reserve(int(g.lst[r * g.lw]) * GF_RATIO * kvd)
+    for (i in range(int(g.lst[r * g.lw]))) {
+        for (j in range(GF_RATIO)) {
+            let cell = int(g.lst[r * g.lw + 1 + i]) * GF_RATIO + j
+            if (cell <= GF_W0 + r) {
+                for (e in range(kvd)) {
+                    kk |> push(kdeq[cell * kvd + e])
+                    vv |> push(vdeq[cell * kvd + e])
+                }
+            }
+        }
+    }
+    for (hh in range(GF_HEADS)) {
+        let qat = r * 2 * qd + hh * 2 * GF_HS
+        attn_row_oracle(q, qat, kk, 0, vv, 0, kvd, hh, GF_HS, GF_KV_MUL, length(kk) / kvd, GF_SCALE, out, r * qd + hh * GF_HS)
+        for (e in range(GF_HS)) {
+            out[r * qd + hh * GF_HS + e] *= 1.0 / (1.0 + exp(-q[qat + GF_HS + e]))
+        }
+    }
+    delete kk
+    delete vv
+}
+
+//! the window cells' bar against the CPU attention, an element of `want` at a time. Every operand is the oracle's exactly
+//! (e2m1 x UE4M3 values, exact as halves and their products in f32), so a tile's error is its rounding steps': P rounded to
+//! half, 2^-11 of the weighted |v|, and each of the `steps` - 1 rescales of the accumulator by a half alpha the same; the f16
+//! out, 2^-11 of |y|; and each side's f32 score sums in its own order, 256 terms within 256 x 2^-24 of `qk` (the largest sum of
+//! |q k| a score adds), which move y by twice that times `vmax` (the largest |v|); the head's gate, at most 1, only shrinks it
+def private fp4_window_env(want : array<float>; vmax, qk : float; steps : int; f16out : bool) : array<float> {
+    let half_ulp = 1.0 / 2048.0
+    let scores = 2.0 * (2.0 * 256.0 * qk / 16777216.0) * vmax
+    return <- [for (w in want); half_ulp * (float(steps) * vmax + (f16out ? abs(w) : 0.0)) + scores]
+}
+
+//! the largest sum of |q k| a window score adds: `GF_SCALE` x the largest head's sum of |q| x the largest |k|
+def private fp4_window_qk(q, kdeq : array<float>) : float {
+    var kmax = 0.0
+    for (k in kdeq) {
+        kmax = max(kmax, abs(k))
+    }
+    var qsum = 0.0
+    for (r in range(GF_ROWS)) {
+        for (h in range(GF_HEADS)) {
+            let at = r * 2 * GF_HEADS * GF_HS + h * 2 * GF_HS
+            var sum = 0.0
+            for (e in range(GF_HS)) {
+                sum += abs(q[at + e])
+            }
+            qsum = max(qsum, sum)
+        }
+    }
+    return GF_SCALE * qsum * kmax
+}
+
+//! a window stamp's out plane `buf`: the rows as floats, and the out words past them that left their fill `fill`
+def private window_out(buf : uint64; n, ywords : int; f16out : bool; fill : uint) : tuple<y : array<float>; past : int> {
+    var y <- cud_mirror_floats(buf, n, f16out)
+    var inscope words <- buf_download(buf, ywords + 16, type<uint>)
+    var past = 0
+    for (i in range(ywords, ywords + 16)) {
+        past += words[i] == fill ? 0 : 1
+    }
+    return <- (y <- y, past = past)
+}
+
+//! an indexer tile's nvfp4 product stamp (gather, or `masked`) and its f16 stamp over the shadows fed the quantized query, each
+//! against the CPU attention under the quantized query, every out word past the rows at its fill; the product stamp off the
+//! attention under the query as it arrives
+def private cud_fa_window_fp4_arm(t : T?; masked, f16out : bool) {
+    let tag = "{masked ? "fa_mma_h256_g" : "fa_gather_h256_g"}{f16out ? "_f16" : ""}{masked ? "_qsa" : ""}_fp4"
+    let qd = GF_HEADS * GF_HS
+    let kvd = GF_HEADS / GF_KV_MUL * GF_HS
+    let ctx = GF_W0 + GF_ROWS
+    var g <- gather_rows()
+    var kf <- row_fill(ctx * kvd, 17, 5, 0.03, 1.4)
+    var vf <- row_fill(ctx * kvd, 53, 7, 0.04, 1.7, 89)
+    var km <- codec_mirror_of_stored(KVDtype.nvfp4, kf, ctx, kvd, GF_BASE)
+    var vm <- codec_mirror_of_stored(KVDtype.nvfp4, vf, ctx, kvd, GF_BASE)
+    var ksh <- [for (x in km.deq); uint16(f32_to_f16(x))]
+    var vsh <- [for (x in vm.deq); uint16(f32_to_f16(x))]
+    var want, ctrl : array<float>
+    want |> resize(GF_ROWS * qd)
+    ctrl |> resize(GF_ROWS * qd)
+    for (r in range(GF_ROWS)) {
+        gather_row_oracle(g, g.q4, km.deq, vm.deq, r, want)
+        gather_row_oracle(g, g.q, km.deq, vm.deq, r, ctrl)
+    }
+    var vmax = 0.0
+    for (v in vm.deq) {
+        vmax = max(vmax, abs(v))
+    }
+    var inscope env <- fp4_window_env(want, vmax, fp4_window_qk(g.q4, km.deq), masked ? 5 : 4, f16out)
+    var s = g_cud.stream
+    let n = GF_ROWS * qd
+    let ywords = f16out ? n / 2 : n
+    let fill = f16out ? HALF_NAN_PAIR : NAN_SENTINEL_BITS
+    let ys = fixed_array(buf_fill(ywords + 16, fill, s), buf_fill(ywords + 16, fill, s))
+    let dl = masked ? buf_upload(g.mask, s) : buf_upload(g.lst, s)
+    let fbufs = fixed_array(buf_upload(g.q4, s), buf_upload(ksh, s), buf_upload(vsh, s), ys[1], dl)
+    let pbufs = fixed_array(buf_upload(g.q, s), buf_upload(km.bytes, s), masked ? fbufs[2] : buf_upload(vm.bytes, s), ys[0], dl)
+    var pc = FaArgs(rows = uint(GF_ROWS), w0 = uint(GF_W0), qd = uint(qd), kvd = uint(kvd), kv_mul = uint(GF_KV_MUL),
+        kvbase = uint(GF_BASE) * KV_NVFP4_BLOCK_BYTES, scale = GF_SCALE, qstride = uint(2 * qd), qhs = uint(2 * GF_HS), row0 = 0u,
+        qsa_ratio = uint(GF_RATIO), qsa_mw = uint(masked ? g.mw : g.lw))
+    var pf = pc
+    pf.kvbase = 0u
+    let wgs = masked ? cud_fa_wide_wgs(pc, 256l) : int64(GF_ROWS * GF_HEADS / GF_KV_MUL)
+    if (masked && f16out) {
+        enc_fa_mma_h256_g_f16_qsa_fp4_cls(s, pbufs, pc, wgs)
+        enc_fa_mma_h256_g_f16_qsa_cls(s, fbufs, pf, wgs)
+    } elif (masked) {
+        enc_fa_mma_h256_g_qsa_fp4_cls(s, pbufs, pc, wgs)
+        enc_fa_mma_h256_g_qsa_cls(s, fbufs, pf, wgs)
+    } elif (f16out) {
+        enc_fa_gather_h256_g_f16_fp4_cls(s, pbufs, pc, wgs)
+        enc_fa_gather_h256_g_f16_cls(s, fbufs, pf, wgs)
+    } else {
+        enc_fa_gather_h256_g_fp4_cls(s, pbufs, pc, wgs)
+        enc_fa_gather_h256_g_cls(s, fbufs, pf, wgs)
+    }
+    t |> success(cud_sync(), "{tag}: the launches complete ({cuda_last_error()})")
+    var prod <- window_out(ys[0], n, ywords, f16out, fill)
+    var half <- window_out(ys[1], n, ywords, f16out, fill)
+    t |> equal(prod.past + half.past, 0, "{tag}: every out word past the rows keeps its fill, on both stamps")
+    let bar = Bar(kind = BarKind.per_element, poison_of_max = true, poison_abs = 0.5)
+    check(t, "{tag} vs the CPU attention over each row's listed cells under the quantized query", prod.y, want, bar, Shape(row_width = qd), env)
+    check(t, "{tag}: the f16 stamp over the shadows fed the quantized query vs the same CPU attention", half.y, want, bar, Shape(row_width = qd), env)
+    check_exceeds(t, "{tag} control: the attention under the query as it arrives", prod.y, ctrl, bar, env)
+    cuda_mem_free(fixed_array(pbufs[0], pbufs[1], ys[0], dl))
+    cuda_mem_free(fixed_array(fbufs[0], fbufs[1], fbufs[2], ys[1]))
+    if (!masked) {
+        cuda_mem_free(pbufs[2])
+    }
+    delete prod
+    delete half
+    delete want
+    delete ctrl
+    delete ksh
+    delete vsh
+    delete km
+    delete vm
+    delete kf
+    delete vf
+    delete g
+}
+
+[test(description = "The gather tile's product stamps over an nvfp4 K and V mirror pair (the f32 and the f16 out), both read past eight units of other rows, match the CPU attention over each window row's listed cells under the query rounded through the cache's codec within the bar their f16 steps derive - three rows of eight heads over two of 256 at position 150, four steps of keys, the unfinished block's cells past a row dropped - off the attention under the query as it arrives, and so do the f16 stamps over the mirrors' shadows fed the quantized query, every out word past the rows left at its fill.")]
+def test_cud_fa_gather_fp4(t0 : T?) {
+    t0 |> run("CUDA gather tile's e2m1-product stamps and the f16 stamps under the quantized query == the CPU attention over the listed cells") <| @(t : T?) {
+        if (!(ensure_fa_gather_h256_g_cls() && ensure_fa_gather_h256_g_f16_cls() && ensure_fa_gather_h256_g_fp4_cls() && ensure_fa_gather_h256_g_f16_fp4_cls())) {
+            t |> skip("no CUDA device with NVRTC and the e2m1 product")
+            return
+        }
+        cud_fa_window_fp4_arm(t, false, false)
+        cud_fa_window_fp4_arm(t, false, true)
+    }
+}
+
+[test(description = "The masked wide tile's product stamps over an nvfp4 K mirror read past eight units of other rows and the V mirror's shadow (the f32 and the f16 out) match the CPU attention over each window row's kept cells under the query rounded through the cache's codec within the bar their f16 steps derive - three rows of eight heads over two of 256 at position 150, five steps of keys, two finished blocks of three kept by the rows' masks and the unfinished block's cells past a row dropped - off the attention under the query as it arrives, and so do the f16 masked stamps over the shadows fed the quantized query, every out word past the rows left at its fill.")]
+def test_cud_fa_masked_fp4(t0 : T?) {
+    t0 |> run("CUDA masked wide tile's e2m1-product stamps and the f16 stamps under the quantized query == the CPU attention over the kept cells") <| @(t : T?) {
+        if (!(ensure_fa_mma_h256_g_qsa_cls() && ensure_fa_mma_h256_g_f16_qsa_cls() && ensure_fa_mma_h256_g_qsa_fp4_cls() && ensure_fa_mma_h256_g_f16_qsa_fp4_cls())) {
+            t |> skip("no CUDA device with NVRTC and the e2m1 product")
+            return
+        }
+        cud_fa_window_fp4_arm(t, true, false)
+        cud_fa_window_fp4_arm(t, true, true)
     }
 }
 

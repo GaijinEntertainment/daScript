@@ -222,84 +222,193 @@ def test_vk_alt_stamps_apply(t : T?) {
     remove(path)
 }
 
+//! runs `blk` with the live and the raced NVRTC pinned to none, so every CUDA pick reads as stored, then puts both back as
+//! their getters read them
+def private with_cud_picks_held(blk : block<void>) {
+    let live = cud_live_nvrtc()
+    let raced = cud_raced_nvrtc()
+    set_cud_live_nvrtc(0l)
+    set_cud_raced_nvrtc(0l)
+    invoke(blk)
+    set_cud_raced_nvrtc(raced)
+    set_cud_live_nvrtc(live)
+}
+
+[test(description = "The CUDA decode attention waves in a runtime section apply as written and each setter refuses a negative")]
+def test_cuda_attn_wave_knobs_apply(t : T?) {
+    var terr = ""
+    let path = path_join(temp_directory(terr), "dasllama_test_box_profile_wave.json")
+    with_cud_picks_held() {
+        let prior_wave = cud_attn_wave()
+        let prior_wave_blk = cud_attn_wave_blk()
+        t |> success(fwrite(path, "\{\"runtime\":\{\"cud_attn_wave\":40,\"cud_attn_wave_blk\":80\}\}"), "wave profile written")
+        apply_box_profile_runtime(path)
+        t |> equal(cud_attn_wave(), 40l, "cud_attn_wave applied")
+        t |> equal(cud_attn_wave_blk(), 80l, "cud_attn_wave_blk applied")
+        set_cud_attn_wave(-1l)
+        set_cud_attn_wave_blk(-1l)
+        t |> success(cud_attn_wave() == 40l && cud_attn_wave_blk() == 80l, "a negative attention wave is refused by either setter")
+        set_cud_attn_wave(prior_wave)
+        set_cud_attn_wave_blk(prior_wave_blk)
+    }
+    remove(path)
+}
+
+[test(description = "The key pieces a CUDA decode attention wave gives a row are the most whose workgroups stay inside the wave, one at least and the cap at most")]
+def test_attn_wave_nsplit(t : T?) {
+    t |> equal(attn_wave_nsplit(40l, 8l, 16l), 5l, "a wave of 40 over a row of 8 workgroups: five pieces, the most that stay inside it")
+    t |> equal(attn_wave_nsplit(80l, 4l, 16l), 16l, "a wave past the cap's reach takes the cap")
+    t |> equal(attn_wave_nsplit(40l, 64l, 16l), 1l, "a row wider than the wave stays whole")
+}
+
+[test(description = "The CUDA MMQ leaf's split grid in a runtime section applies as written, a grid of 0 turns the split off, the setter refuses a negative, and under a compiler other than the one on record the grid reads unraced.")]
+def test_cuda_mmq_split_knob_applies(t : T?) {
+    var terr = ""
+    let path = path_join(temp_directory(terr), "dasllama_test_box_profile_mmq_split.json")
+    with_cud_picks_held() {
+        let prior = cud_mmq_split_tgs()
+        t |> success(fwrite(path, "\{\"runtime\":\{\"cud_mmq_split_tgs\":256,\"cud_raced_nvrtc\":13040\}\}"), "a split grid profile written")
+        apply_box_profile_runtime(path)
+        t |> equal(cud_mmq_split_tgs(), 256l, "the grid applied")
+        set_cud_mmq_split_tgs(-1l)
+        t |> equal(cud_mmq_split_tgs(), 256l, "a negative grid is refused")
+        set_cud_live_nvrtc(12080l)
+        t |> equal(cud_mmq_split_tgs(), 0l, "under another compiler the grid reads unraced: no site splits")
+        set_cud_live_nvrtc(0l)
+        t |> success(fwrite(path, "\{\"runtime\":\{\"cud_mmq_split_tgs\":0\}\}"), "... and a grid of 0 written over it")
+        apply_box_profile_runtime(path)
+        t |> equal(cud_mmq_split_tgs(), 0l, "a grid of 0 applied: the split off")
+        set_cud_mmq_split_tgs(prior)
+    }
+    remove(path)
+}
+
+[test(description = "The CUDA masked wide tile's form in a runtime section applies as written - the product, then the f16 stamp - and the setter refuses a negative.")]
+def test_cuda_masked_form_knob_applies(t : T?) {
+    var terr = ""
+    let path = path_join(temp_directory(terr), "dasllama_test_box_profile_masked.json")
+    with_cud_picks_held() {
+        let prior = cud_fa_masked_fp4()
+        t |> success(fwrite(path, "\{\"runtime\":\{\"cud_fa_masked_fp4\":2\}\}"), "masked form profile written")
+        apply_box_profile_runtime(path)
+        t |> equal(cud_fa_masked_fp4(), CUD_FA_MASKED_PRODUCT, "the product form applied")
+        t |> success(fwrite(path, "\{\"runtime\":\{\"cud_fa_masked_fp4\":1\}\}"), "... and the f16 form written over it")
+        apply_box_profile_runtime(path)
+        t |> equal(cud_fa_masked_fp4(), CUD_FA_MASKED_F16, "the f16 form applied")
+        set_cud_fa_masked_fp4(-1l)
+        t |> equal(cud_fa_masked_fp4(), CUD_FA_MASKED_F16, "a negative form is refused")
+        set_cud_fa_masked_fp4(prior)
+    }
+    remove(path)
+}
+
+[test(description = "The box's CUDA picks hold for the NVRTC they were raced under: with a section raced under 12.8 on record, a process compiling with 13.4 reads the waves, the knee and the masked tile's form unraced, one compiling with 12.8 reads them as written, and so does a process whose device is not up or a section with no compiler on record.")]
+def test_cuda_picks_hold_for_their_compiler(t : T?) {
+    var terr = ""
+    let path = path_join(temp_directory(terr), "dasllama_test_box_profile_nvrtc.json")
+    with_cud_picks_held() {
+        let prior = (wave = cud_attn_wave(), blk = cud_attn_wave_blk(), knee = cud_split_k_tgs(), masked = cud_fa_masked_fp4())
+        t |> success(fwrite(path, "\{\"runtime\":\{\"cud_attn_wave\":40,\"cud_attn_wave_blk\":80,\"cud_split_k_tgs\":16,\"cud_fa_masked_fp4\":2,\"cud_raced_nvrtc\":12080\}\}"), "a section raced under NVRTC 12.8 written")
+        apply_box_profile_runtime(path)
+        t |> success(cud_picks_hold() && cud_attn_wave() == 40l && cud_fa_masked_fp4() == CUD_FA_MASKED_PRODUCT, "no device up: the picks read as written")
+        set_cud_live_nvrtc(13040l)
+        t |> success(!cud_picks_hold(), "a process compiling with 13.4: the picks do not hold")
+        t |> success(cud_attn_wave() == 0l && cud_attn_wave_blk() == 0l && cud_fa_masked_fp4() == 0l, "... the waves and the masked tile's form read unraced")
+        t |> equal(cud_split_k_tgs(), 64l, "... and the knee reads its unraced value")
+        set_cud_live_nvrtc(12080l)
+        t |> success(cud_picks_hold() && cud_attn_wave() == 40l && cud_attn_wave_blk() == 80l && cud_split_k_tgs() == 16l
+            && cud_fa_masked_fp4() == CUD_FA_MASKED_PRODUCT, "a process compiling with 12.8: every pick as written")
+        set_cud_raced_nvrtc(0l)
+        set_cud_live_nvrtc(13040l)
+        t |> success(cud_picks_hold() && cud_attn_wave() == 40l, "no compiler on record: the picks hold under any")
+        set_cud_live_nvrtc(0l)
+        set_cud_attn_wave(prior.wave)
+        set_cud_attn_wave_blk(prior.blk)
+        set_cud_split_k_tgs(prior.knee)
+        set_cud_fa_masked_fp4(prior.masked)
+    }
+    remove(path)
+}
+
 [test(description = "The Metal, Vulkan and CUDA prefill knobs in a runtime section apply as written, a zero floor, panel or cvt row count is refused while a zero knee applies, and each setter refuses a negative knee")]
 def test_metal_prefill_knobs_apply(t : T?) {
     var terr = ""
     let dir = temp_directory(terr)
     let path = path_join(dir, "dasllama_test_box_profile_metal.json")
-    let prior_gemv_max = metal_moe_gemv_max()
-    let prior_split = metal_split_k_tgs()
-    let prior_split_kq = metal_split_k_tgs_kq()
-    let prior_n32 = metal_q8_n32_rows()
-    let prior_base = metal_split_k_tgs_base()
-    let prior_base_kq = metal_split_k_tgs_kq_base()
-    let prior_devw = metal_devw_min_tgs()
-    let prior_hmm = metal_split_k_tgs_hmm()
-    let prior_vk = vk_split_k_tgs()
-    let prior_cud = cud_split_k_tgs()
-    t |> success(fwrite(path, ("\{\"runtime\":\{\"metal_tall_floor\":96,"
-        + "\"metal_devw_small_panel_mb\":24,\"metal_cvt_min_rows\":320,\"metal_moe_gemv_max\":24,\"metal_split_k_tgs\":384,"
-        + "\"metal_split_k_tgs_kq\":512,\"metal_q8_n32_rows\":96,\"metal_split_k_tgs_base\":128,"
-        + "\"metal_split_k_tgs_kq_base\":1024,\"metal_devw_min_tgs\":48,\"metal_split_k_tgs_hmm\":96,\"vk_split_k_tgs\":192,\"cud_split_k_tgs\":160\}\}")),
-        "metal-knob profile written")
-    apply_box_profile_runtime(path)
-    t |> equal(metal_tall_floor(), 96l, "metal_tall_floor applied")
-    t |> equal(metal_devw_small_panel_mb(), 24l, "metal_devw_small_panel_mb applied")
-    t |> equal(metal_cvt_min_rows(), 320l, "metal_cvt_min_rows applied")
-    t |> equal(metal_moe_gemv_max(), 24l, "metal_moe_gemv_max applied")
-    t |> equal(metal_split_k_tgs(), 384l, "metal_split_k_tgs applied")
-    t |> equal(metal_split_k_tgs_kq(), 512l, "metal_split_k_tgs_kq applied")
-    t |> equal(metal_q8_n32_rows(), 96l, "metal_q8_n32_rows applied")
-    t |> equal(metal_split_k_tgs_base(), 128l, "metal_split_k_tgs_base applied")
-    t |> equal(metal_split_k_tgs_kq_base(), 1024l, "metal_split_k_tgs_kq_base applied")
-    t |> equal(metal_devw_min_tgs(), 48l, "metal_devw_min_tgs applied")
-    t |> equal(metal_split_k_tgs_hmm(), 96l, "metal_split_k_tgs_hmm applied")
-    t |> equal(vk_split_k_tgs(), 192l, "vk_split_k_tgs applied")
-    t |> equal(cud_split_k_tgs(), 160l, "cud_split_k_tgs applied")
+    with_cud_picks_held() {
+        let prior_gemv_max = metal_moe_gemv_max()
+        let prior_split = metal_split_k_tgs()
+        let prior_split_kq = metal_split_k_tgs_kq()
+        let prior_n32 = metal_q8_n32_rows()
+        let prior_base = metal_split_k_tgs_base()
+        let prior_base_kq = metal_split_k_tgs_kq_base()
+        let prior_devw = metal_devw_min_tgs()
+        let prior_hmm = metal_split_k_tgs_hmm()
+        let prior_vk = vk_split_k_tgs()
+        let prior_cud = cud_split_k_tgs()
+        t |> success(fwrite(path, ("\{\"runtime\":\{\"metal_tall_floor\":96,"
+            + "\"metal_devw_small_panel_mb\":24,\"metal_cvt_min_rows\":320,\"metal_moe_gemv_max\":24,\"metal_split_k_tgs\":384,"
+            + "\"metal_split_k_tgs_kq\":512,\"metal_q8_n32_rows\":96,\"metal_split_k_tgs_base\":128,"
+            + "\"metal_split_k_tgs_kq_base\":1024,\"metal_devw_min_tgs\":48,\"metal_split_k_tgs_hmm\":96,\"vk_split_k_tgs\":192,\"cud_split_k_tgs\":160\}\}")),
+            "metal-knob profile written")
+        apply_box_profile_runtime(path)
+        t |> equal(metal_tall_floor(), 96l, "metal_tall_floor applied")
+        t |> equal(metal_devw_small_panel_mb(), 24l, "metal_devw_small_panel_mb applied")
+        t |> equal(metal_cvt_min_rows(), 320l, "metal_cvt_min_rows applied")
+        t |> equal(metal_moe_gemv_max(), 24l, "metal_moe_gemv_max applied")
+        t |> equal(metal_split_k_tgs(), 384l, "metal_split_k_tgs applied")
+        t |> equal(metal_split_k_tgs_kq(), 512l, "metal_split_k_tgs_kq applied")
+        t |> equal(metal_q8_n32_rows(), 96l, "metal_q8_n32_rows applied")
+        t |> equal(metal_split_k_tgs_base(), 128l, "metal_split_k_tgs_base applied")
+        t |> equal(metal_split_k_tgs_kq_base(), 1024l, "metal_split_k_tgs_kq_base applied")
+        t |> equal(metal_devw_min_tgs(), 48l, "metal_devw_min_tgs applied")
+        t |> equal(metal_split_k_tgs_hmm(), 96l, "metal_split_k_tgs_hmm applied")
+        t |> equal(vk_split_k_tgs(), 192l, "vk_split_k_tgs applied")
+        t |> equal(cud_split_k_tgs(), 160l, "cud_split_k_tgs applied")
 
-    // out-of-range values are refused with a warning — the stored value stands; a knee of 0 is a value (the route off)
-    t |> success(fwrite(path, ("\{\"runtime\":\{\"metal_tall_floor\":0,"
-        + "\"metal_devw_small_panel_mb\":0,\"metal_cvt_min_rows\":0,\"metal_moe_gemv_max\":0,\"metal_split_k_tgs\":0\}\}")), "zero-knob profile written")
-    apply_box_profile_runtime(path)
-    t |> equal(metal_tall_floor(), 96l, "tall_floor 0 refused (the measured-bad unfloored config)")
-    t |> equal(metal_devw_small_panel_mb(), 24l, "devw panel 0 refused")
-    t |> equal(metal_cvt_min_rows(), 320l, "cvt_min_rows 0 refused (a numerics form flip from JSON)")
-    t |> equal(metal_moe_gemv_max(), 0l, "metal_moe_gemv_max 0 applied (the gathered route off)")
-    t |> equal(metal_split_k_tgs(), 0l, "metal_split_k_tgs 0 applied (every tile whole)")
-    set_metal_split_k_tgs(-1l)
-    t |> equal(metal_split_k_tgs(), 0l, "a negative split-K knee is refused by the setter")
-    set_metal_split_k_tgs(prior_split)
-    set_metal_split_k_tgs_kq(-1l)
-    t |> equal(metal_split_k_tgs_kq(), 512l, "a negative K-quant knee is refused by the setter")
-    set_metal_q8_n32_rows(-1l)
-    t |> equal(metal_q8_n32_rows(), 96l, "negative one-way rows are refused by the setter")
-    set_metal_split_k_tgs_base(-1l)
-    t |> equal(metal_split_k_tgs_base(), 128l, "a negative q8 base knee is refused by the setter")
-    set_metal_split_k_tgs_kq_base(-1l)
-    t |> equal(metal_split_k_tgs_kq_base(), 1024l, "a negative K-quant base knee is refused by the setter")
-    set_metal_split_k_tgs_kq(prior_split_kq)
-    set_metal_q8_n32_rows(prior_n32)
-    set_metal_devw_min_tgs(-1l)
-    t |> equal(metal_devw_min_tgs(), 48l, "a negative dev-W grid floor is refused by the setter")
-    set_metal_split_k_tgs_hmm(-1l)
-    t |> equal(metal_split_k_tgs_hmm(), 96l, "a negative dev-W split knee is refused by the setter")
-    set_vk_split_k_tgs(-1l)
-    t |> equal(vk_split_k_tgs(), 192l, "a negative Vulkan short-window knee is refused by the setter")
-    set_cud_split_k_tgs(-1l)
-    t |> equal(cud_split_k_tgs(), 160l, "a negative CUDA short-window knee is refused by the setter")
-    set_metal_split_k_tgs_base(prior_base)
-    set_metal_split_k_tgs_kq_base(prior_base_kq)
-    set_metal_devw_min_tgs(prior_devw)
-    set_metal_split_k_tgs_hmm(prior_hmm)
-    set_vk_split_k_tgs(prior_vk)
-    set_cud_split_k_tgs(prior_cud)
-    set_metal_moe_gemv_max(-2l)
-    t |> equal(metal_moe_gemv_max(), 0l, "a knee under -1 is refused by the setter")
-    set_metal_moe_gemv_max(prior_gemv_max)
-
-    set_metal_tall_floor(64l)
-    set_metal_devw_small_panel_mb(32l)
-    set_metal_cvt_min_rows(256l)
+        // out-of-range values are refused with a warning — the stored value stands; a knee of 0 is a value (the route off)
+        t |> success(fwrite(path, ("\{\"runtime\":\{\"metal_tall_floor\":0,"
+            + "\"metal_devw_small_panel_mb\":0,\"metal_cvt_min_rows\":0,\"metal_moe_gemv_max\":0,\"metal_split_k_tgs\":0\}\}")), "zero-knob profile written")
+        apply_box_profile_runtime(path)
+        t |> equal(metal_tall_floor(), 96l, "tall_floor 0 refused (the measured-bad unfloored config)")
+        t |> equal(metal_devw_small_panel_mb(), 24l, "devw panel 0 refused")
+        t |> equal(metal_cvt_min_rows(), 320l, "cvt_min_rows 0 refused (a numerics form flip from JSON)")
+        t |> equal(metal_moe_gemv_max(), 0l, "metal_moe_gemv_max 0 applied (the gathered route off)")
+        t |> equal(metal_split_k_tgs(), 0l, "metal_split_k_tgs 0 applied (every tile whole)")
+        set_metal_split_k_tgs(-1l)
+        t |> equal(metal_split_k_tgs(), 0l, "a negative split-K knee is refused by the setter")
+        set_metal_split_k_tgs(prior_split)
+        set_metal_split_k_tgs_kq(-1l)
+        t |> equal(metal_split_k_tgs_kq(), 512l, "a negative K-quant knee is refused by the setter")
+        set_metal_q8_n32_rows(-1l)
+        t |> equal(metal_q8_n32_rows(), 96l, "negative one-way rows are refused by the setter")
+        set_metal_split_k_tgs_base(-1l)
+        t |> equal(metal_split_k_tgs_base(), 128l, "a negative q8 base knee is refused by the setter")
+        set_metal_split_k_tgs_kq_base(-1l)
+        t |> equal(metal_split_k_tgs_kq_base(), 1024l, "a negative K-quant base knee is refused by the setter")
+        set_metal_split_k_tgs_kq(prior_split_kq)
+        set_metal_q8_n32_rows(prior_n32)
+        set_metal_devw_min_tgs(-1l)
+        t |> equal(metal_devw_min_tgs(), 48l, "a negative dev-W grid floor is refused by the setter")
+        set_metal_split_k_tgs_hmm(-1l)
+        t |> equal(metal_split_k_tgs_hmm(), 96l, "a negative dev-W split knee is refused by the setter")
+        set_vk_split_k_tgs(-1l)
+        t |> equal(vk_split_k_tgs(), 192l, "a negative Vulkan short-window knee is refused by the setter")
+        set_cud_split_k_tgs(-1l)
+        t |> equal(cud_split_k_tgs(), 160l, "a negative CUDA short-window knee is refused by the setter")
+        set_metal_split_k_tgs_base(prior_base)
+        set_metal_split_k_tgs_kq_base(prior_base_kq)
+        set_metal_devw_min_tgs(prior_devw)
+        set_metal_split_k_tgs_hmm(prior_hmm)
+        set_vk_split_k_tgs(prior_vk)
+        set_cud_split_k_tgs(prior_cud)
+        set_metal_moe_gemv_max(-2l)
+        t |> equal(metal_moe_gemv_max(), 0l, "a knee under -1 is refused by the setter")
+        set_metal_moe_gemv_max(prior_gemv_max)
+        set_metal_tall_floor(64l)
+        set_metal_devw_small_panel_mb(32l)
+        set_metal_cvt_min_rows(256l)
+    }
     remove(path)
 }
 

@@ -1604,20 +1604,21 @@ def private resident_plan_trace(p : ResidentPlan; seq_cap : int64) {
     to_log(LOG_INFO, "resident plan at ctx {seq_cap}: budget {p.budget_bytes >> 20l} MB after the stream carve of {moe_gpu_weight_carve_() >> 20l} MB ({carve}; a layer's stack is {moe_gpu_stream_need() >> 20l} MB), usable {p.usable_bytes >> 20l}, weights {p.weight_bytes >> 20l}, kv {p.kv_bytes >> 20l}, scratch {p.scratch_bytes >> 20l} (a block drafter's {p.drafter_bytes >> 20l} in it), pool {p.hot_slots} slots {p.hot_bytes >> 20l} MB, host layers {p.host_layers}, {verdict}\n")
 }
 
-//! the mirror codec asked, the knob that asked it by the spelling a user sets, and why an ask the mirror cannot arm became f16
-def private resident_mirror_ask() : tuple<dt : KVDtype; knob : string; fold_why : string> {
-    return (dt = KVDtype.f32, knob = "DASLLAMA_VK_KV32", fold_why = "") if (g_env_vulkan.vk_kv32 != 0l)
+//! the mirror codec asked, the knob that asked it by the spelling a user sets, why an ask the mirror cannot arm became f16, and
+//! `unnamed` where nothing named a codec: `dt` is then the box's default, and a model's own default stands in its place
+def private resident_mirror_ask() : tuple<dt : KVDtype; knob : string; fold_why : string; unnamed : bool> {
+    return (dt = KVDtype.f32, knob = "DASLLAMA_VK_KV32", fold_why = "", unnamed = false) if (g_env_vulkan.vk_kv32 != 0l)
     let want = gpu_kv_want_pin()
     let knob = want.pinned ? "set_gpu_kv_dtype in process" : "DASLLAMA_GPU_KV"
     var named = (dt = want.value, known = true)
     if (!want.pinned) {
-        return (dt = default_kv_dtype_(), knob = "", fold_why = "") if (empty(g_env_gpu.gpu_kv))
+        return (dt = default_kv_dtype_(), knob = "", fold_why = "", unnamed = true) if (empty(g_env_gpu.gpu_kv))
         named = kv_dtype_named(g_env_gpu.gpu_kv)
     }
-    return (dt = default_kv_dtype_(), knob = knob, fold_why = "") if (named.known && named.dt == KVDtype.automatic)
-    return (dt = KVDtype.f16, knob = knob, fold_why = "{knob} asked '{g_env_gpu.gpu_kv}', which names no K/V codec (auto | f16 | q8_0 | tq4)") if (!named.known)
-    return (dt = KVDtype.f16, knob = knob, fold_why = "{knob} asked f32, which the mirror arms under DASLLAMA_VK_KV32=1 alone - an f32 session's calls pass the driver and fail on a model that holds no host plane") if (named.dt == KVDtype.f32)
-    return (dt = named.dt, knob = knob, fold_why = "")
+    return (dt = default_kv_dtype_(), knob = knob, fold_why = "", unnamed = true) if (named.known && named.dt == KVDtype.automatic)
+    return (dt = KVDtype.f16, knob = knob, fold_why = "{knob} asked '{g_env_gpu.gpu_kv}', which names no K/V codec (auto | f16 | q8_0 | tq4 | nvfp4)", unnamed = false) if (!named.known)
+    return (dt = KVDtype.f16, knob = knob, fold_why = "{knob} asked f32, which the mirror arms under DASLLAMA_VK_KV32=1 alone - an f32 session's calls pass the driver and fail on a model that holds no host plane", unnamed = false) if (named.dt == KVDtype.f32)
+    return (dt = named.dt, knob = knob, fold_why = "", unnamed = false)
 }
 
 [arch(at="../ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#resident-plan"), arch(at="../ARCHITECTURE_GPU_SHARED_ATTN.md#vk-kv-block-codecs")]
@@ -1628,7 +1629,7 @@ def resident_mirror_dtype() : KVDtype => resident_mirror_ask().dt
 def resident_mirror_dtype_of(t : Model; announce : bool = false) : KVDtype {
     let ask = resident_mirror_ask()
     var served_why = ""
-    let served = kv_codec_served(t.config, ask.dt, served_why)   //! the codec a session asked at `ask.dt` lands at, so the mirror and the sessions agree
+    let served = kv_codec_served(t.config, ask.unnamed ? KVDtype.automatic : ask.dt, served_why)
     if (announce && !empty(ask.fold_why)) {
         to_log(LOG_WARNING, "dasLLAMA: resident driver - the K/V mirror arms f16: {ask.fold_why}\n")
     }
@@ -3231,6 +3232,7 @@ def resident_upload(t : Model; seq_cap : int64; rkdt : KVDtype; plan : ResidentP
     delete need
     if (!reserve_ok) return rdec_decline("an arena reserve failed (the formats above)")
     let rot = resident_rot(c)
+    set_rdec_nv4_fp4_query(c.kv_trained_nvfp4)
     if (!rdec_prepare(c.n_layers, c.n_layers - n_recurrent, dim, qd, kvd, hs, c.n_heads, resident_hidden(t), c.vocab_size, seq_cap, neox,
                       c.norm_eps, c.attn_scale > 0.0 ? c.attn_scale : 1.0 / sqrt(float(hs)), c.qk_norm,
                       int(rkdt), c.q_gated, rot, dng, slabs.units, slabs.n_slabs, cos_elems, g_rdec_regions_want, rdec_carry_planned(c), head, rdec_verify_rows_want(t))) {
@@ -3477,7 +3479,8 @@ def resident_upload(t : Model; seq_cap : int64; rkdt : KVDtype; plan : ResidentP
     g_rdec_cap = seq_cap
     g_rdec_cos_elems = cos_elems
     g_rdec_kvdt = rkdt
-    let kvname = rkdt == KVDtype.f16 ? "{rkdt}" : "{rkdt} ({resident_mirror_ask().knob})"
+    let kvknob = resident_mirror_ask().knob
+    let kvname = rkdt == KVDtype.f16 ? "{rkdt}" : "{rkdt} ({empty(kvknob) ? "the model's default" : kvknob})"
     // prefill + decode select together — the device prefill fills the mirror the decode reads
     select_prefill_override("vulkan")
     select_decode_override("vulkan")

@@ -59,7 +59,7 @@ any sibling companion that sends a reader to it.
 - `ARCHITECTURE_GPU_ASYMMETRIES.md` - the closed list of the allowed asymmetries between the
   GPU backends - Metal, Vulkan and CUDA (`ARCHITECTURE_GPU_ASYMMETRIES.md#gpu-asymmetries`).
 - `ARCHITECTURE_GPU_ASYMMETRIES_CUDA.md` - the entries of that list that are the CUDA home's alone: the int8 MMQ prefill,
-  the FP4 expert rung, the nv4 nibble decode, the MMQ pin and the N-row form knees (`ARCHITECTURE_GPU_ASYMMETRIES_CUDA.md#cuda-asymmetries`);
+  the FP4 expert rung, the nv4 nibble decode, the MMQ pin and the N-row form knees, the nvfp4 K/V cache (`ARCHITECTURE_GPU_ASYMMETRIES_CUDA.md#cuda-asymmetries`);
   the home's cm2 column pick (`#cuda-cm2-column`), its tower chains' graphs (`#cuda-chain-graphs`), its shared-memory carveout
   (`#cuda-carveout`), rows tensor leaf (`#cuda-rows-leaf`), block drafter's round (`#cuda-dflash-pass`) and context binding (`#cuda-thread-binding`).
 - `ARCHITECTURE_GPU_SHARED_KERNELS.md` - the kernels more than one GPU home stamps: the shared templates' mechanism
@@ -139,7 +139,6 @@ Each companion's sections are anchored by topic; a citation spells `<doc>.md#<an
   rail, its tensor-twin scaffold and the split-format expert twins, the K-quant twins' crowns and
   the knee that picks them, and the short window's gathered expert route; the gemma-4 MoE tail as one step
   (`ARCHITECTURE_GPU_PREFILL_MOE.md#metal-g4-moe-step`).
-
 - `ARCHITECTURE_GPU_PREFILL_WINDOW.md` - the Metal prefill driver's device attention pair (the
   K/V twins, the device-direct QK and AV with the tail stamp of a head off the 64 lattice, the row
   softmax written in place), the mirror-fed window and mirror adoption
@@ -191,7 +190,6 @@ Each companion's sections are anchored by topic; a citation spells `<doc>.md#<an
   window a declined verify seat's CPU verify fails in, and the speculative knob's per-step
   gate on the carry; the assistant drafter beside a head-less trunk
   (`ARCHITECTURE_GPU_VULKAN_MTP.md#resident-assistant-drafter`), and the seams a block drafter rides it through (`#resident-block-caps`).
-
 - `ARCHITECTURE_GPU_VULKAN_NROW.md` - the N-row token command a batched step's rows go through,
   the N-column leaf every format has, the column tiles a dispatch past eight columns runs in,
   its same-slab form the speculative verify steps one stream's rows through, and the residual
@@ -221,6 +219,8 @@ Each companion's sections are anchored by topic; a citation spells `<doc>.md#<an
 - `ARCHITECTURE_GPU_MTP_ACCEPT.md` - what a sampled stream's round does with its drafts on both homes: the three acceptances (`#mtp-accept-modes`), the sampler's seams, the drafter distribution a rejection round records, the DFlash2 drafter's drafts under each (`ARCHITECTURE_GPU_MTP_ACCEPT.md#dflash-sampled-drafts`), its rounds over a tick's streams (`#dflash-tick-rounds`), the drafter's draw temperature (`#nextn-draft-temp`), the hyper-connection stream-mean capture (`#dflash-hc-capture`), and the chain cut.
 - `ARCHITECTURE_GPU_KV_RING.md` - both homes' sliding-layer K/V ring: a sliding layer's mirror rows as a ring of its
   window and one command's rows (`ARCHITECTURE_GPU_KV_RING.md#kv-sliding-ring`).
+- `ARCHITECTURE_GPU_SHARED_KV_NVFP4.md` - the nvfp4 K/V cache codec: its bytes and the one encode the CPU and the device share (`ARCHITECTURE_GPU_SHARED_KV_NVFP4.md#kv-nvfp4-bytes`), the device's store, shadow arm and attention stamps (`#kv-nvfp4-kernels`), and the home that serves it with the Qwen4 default (`#kv-nvfp4-serving`).
+- `ARCHITECTURE_GPU_CUDA_ATTN_WAVE.md` - the CUDA home's raced splits: the decode attention's key pieces a wave (`ARCHITECTURE_GPU_CUDA_ATTN_WAVE.md#cuda-attn-wave`) and the MMQ leaf's split of a small grid's reduction (`#cuda-mmq-split`).
 - `ARCHITECTURE_GPU_MTP_ASSISTANT.md` - the gemma-4 assistant drafter on both GPU homes: one
   drafter step, the sidecar and the attach, and the rounds of a scheduler tick.
 - `ARCHITECTURE_GPU_MTP_DECODE.md` - the kernel argument-alignment contract enforced at every dispatch (`#metal-dispatch-requires`), the row-buffer pad a multi-row verify dispatches under (`#verify-row-pad`), the batch pre-encode (`#batch-pre-encode`), the decode layer encoder (`#metal-layer-enc`), the fat chain (`#metal-fat-chain`), the MoE union (`#moe-union`), the replay form (`#mtp-replay-form`) and the RoPE store rotation (`#metal-rope-store-rot`).

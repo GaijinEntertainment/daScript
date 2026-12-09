@@ -55,7 +55,8 @@ def public dasllama_runtime_snapshot(metal_crowns : string) : JsonValue? {
         metal_split_k_tgs_kq_base = metal_split_k_tgs_kq_base(), metal_devw_min_tgs = metal_devw_min_tgs(),
         metal_split_k_tgs_hmm = metal_split_k_tgs_hmm(), metal_attn_tile_tgs = metal_attn_tile_tgs(), metal_attn_tilepk_tgs = metal_attn_tilepk_tgs(),
         metal_attn_all_tgs = metal_attn_all_tgs(), vk_split_k_tgs = vk_split_k_tgs(), cud_split_k_tgs = cud_split_k_tgs(),
-        vk_alt_stamps = vk_alt_stamps()))
+        vk_alt_stamps = vk_alt_stamps(), cud_attn_wave = cud_attn_wave(), cud_attn_wave_blk = cud_attn_wave_blk(),
+        cud_fa_masked_fp4 = cud_fa_masked_fp4(), cud_mmq_split_tgs = cud_mmq_split_tgs(), cud_raced_nvrtc = cud_raced_nvrtc()))
 }
 
 // one METAL_TWIN race row: log it and bank the family when the tensor twin won. Untyped `r` on
@@ -156,8 +157,15 @@ def public dasllama_vulkan_alt_race() : bool {
 def public dasllama_cuda_knee_race() : bool {
     static_if (typeinfo builtin_module_exists(cuda)) {
         return false if (!gpu_want_arms_tier() || !gpu_want_cuda() || !cud_init())
+        set_cud_raced_nvrtc(int64(cuda_nvrtc_version()))
         let tgs = cud_split_knee_race()
         to_log(LOG_INFO, "dasLLAMA cuda: short-window knee cud_split_k_tgs={tgs}\n")
+        cud_attn_wave_race()
+        to_log(LOG_INFO, "dasLLAMA cuda: decode attention waves cud_attn_wave={cud_attn_wave()} cud_attn_wave_blk={cud_attn_wave_blk()}\n")
+        cud_fa_masked_race()
+        to_log(LOG_INFO, "dasLLAMA cuda: masked wide tile form cud_fa_masked_fp4={cud_fa_masked_fp4()}\n")
+        let mmq_tgs = cud_mmq_split_race()
+        to_log(LOG_INFO, "dasLLAMA cuda: the MMQ leaf's split grid cud_mmq_split_tgs={mmq_tgs}\n")
         return true
     } else {
         return false
@@ -190,6 +198,11 @@ def public dasllama_knee_races() : table<string; JsonValue?> {
     }
     if (dasllama_cuda_knee_race()) {
         keys |> insert("cud_split_k_tgs", JV(cud_split_k_tgs()))
+        keys |> insert("cud_attn_wave", JV(cud_attn_wave()))
+        keys |> insert("cud_attn_wave_blk", JV(cud_attn_wave_blk()))
+        keys |> insert("cud_fa_masked_fp4", JV(cud_fa_masked_fp4()))
+        keys |> insert("cud_mmq_split_tgs", JV(cud_mmq_split_tgs()))
+        keys |> insert("cud_raced_nvrtc", JV(cud_raced_nvrtc()))
     }
     return <- keys
 }

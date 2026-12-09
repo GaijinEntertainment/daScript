@@ -81,8 +81,20 @@ def kv_q8_decode_cell(t : T?; var tr : Model) {
     }
 }
 
+//! a `kdt` session on `tr` that decoded `prompt` one token at a time
+def private decoded_state(tr : Model; prompt : array<int64>; kdt : KVDtype) : Session {
+    var sd <- make_run_state(tr.config, kdt, kdt)
+    var pos = 0l
+    for (tok in prompt) {
+        forward(tr, sd, tok, pos)
+        pos++
+    }
+    return <- sd
+}
+
 //! the run `title`: with a `kdt` KV cache, a 16-token classic prefill on `tr` leaves the logits and both cache planes
-//! bit-identical to decoding the same tokens one at a time, dispatch forced threaded
+//! bit-identical to decoding the same tokens one at a time, dispatch forced threaded; the decode with its last token changed
+//! lands off both, the control
 def prefill_vs_decode_cell(t : T?; tr : Model; title : string; kdt : KVDtype) {
     unsafe {
         t |> run(title) @capture(& tr)(t : T ?) {
@@ -94,23 +106,31 @@ def prefill_vs_decode_cell(t : T?; tr : Model; title : string; kdt : KVDtype) {
                 let n = long_length(prompt)
                 var sp <- make_run_state(c, kdt, kdt)
                 forward_batch(tr, sp, prompt, n, 0l)
-                var sd <- make_run_state(c, kdt, kdt)
-                var pos = 0l
-                for (tok in prompt) {
-                    forward(tr, sd, tok, pos)
-                    pos++
-                }
+                var sd <- decoded_state(tr, prompt, kdt)
+                var lp <- logits_of(sp, c.vocab_size)
+                var ld <- logits_of(sd, c.vocab_size)
+                log_logits_pair(tr, "{title}: the prefill against the decode", lp, ld, logits_maxdiff(lp, ld))
                 var lg_bad = 0
-                for (i in range64(c.vocab_size)) {
-                    if (sp.logits[i] != sd.logits[i]) {
-                        lg_bad++
-                    }
+                for (x, y in lp, ld) {
+                    lg_bad += x == y ? 0 : 1
                 }
-                t |> equal(0, lg_bad)
+                t |> equal(0, lg_bad, "the prefill's logits are the decode's bit for bit")
                 let kv_bad = kv_rows_differ(sp, sd, c, n)
                 t |> equal(kv_bad.k + kv_bad.v, 0l, "both cache planes bit-exact over the {n} rows written")
+                prompt[n - 1l] = (prompt[n - 1l] + c.vocab_size / 2l) % c.vocab_size   // across the vocabulary: a rare id's quantized embedding row can be its neighbour's
+                var sc <- decoded_state(tr, prompt, kdt)
+                var lc <- logits_of(sc, c.vocab_size)
+                let cdiff = logits_maxdiff(lp, lc)
+                log_logits_pair(tr, "{title}: control, the prefill against the decode with its last token changed", lp, lc, cdiff)
+                t |> success(cdiff > 0.0, "control: the decode with its last token changed lands off the prefill's logits (maxdiff {cdiff})")
+                let kv_ctrl = kv_rows_differ(sp, sc, c, n)
+                t |> success(kv_ctrl.k + kv_ctrl.v > 0l, "control: ... and off its cache rows ({kv_ctrl.k} K, {kv_ctrl.v} V elements)")
                 delete sp
                 delete sd
+                delete sc
+                delete lp
+                delete ld
+                delete lc
                 delete prompt
             }
             set_prefill_attn_mode(prev_mode)
@@ -122,6 +142,13 @@ def prefill_vs_decode_cell(t : T?; tr : Model; title : string; kdt : KVDtype) {
 def kv_q8_prefill_vs_decode_cell(t : T?; var tr : Model) {
     with_ctx_cut(tr, 64l) {
         prefill_vs_decode_cell(t, tr, "q8_0 KV: classic prefill == per-token decode, logits + cache bit-exact (needs SmolLM2-135M)", KVDtype.q8_0)
+    }
+}
+
+//! On SmolLM2-135M `tr`, its context cut to 64: the prefill-vs-decode cell under an nvfp4 KV cache, the CPU chains on the codec's reference bodies
+def kv_nvfp4_prefill_vs_decode_cell(t : T?; var tr : Model) {
+    with_ctx_cut(tr, 64l) {
+        prefill_vs_decode_cell(t, tr, "nvfp4 KV: classic prefill == per-token decode, logits + cache bit-exact (needs SmolLM2-135M)", KVDtype.nvfp4)
     }
 }
 

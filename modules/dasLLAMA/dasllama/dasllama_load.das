@@ -2706,6 +2706,8 @@ def private load_gguf_parsed(var t : Model; m : GGUFMeta; bytes : array<uint8> |
         // Config travels by value) and the QSA indexer geometry
         if (t.config.hyper_conn) {
             t.config.hc_count = gguf_int(m, bytes, "{arch}.hyper_connection.count")
+            t.config.kv_trained_nvfp4 = (kv_trained_nvfp4_name(gguf_str_or(m, bytes, "general.name", ""))
+                || kv_trained_nvfp4_name(gguf_str_or(m, bytes, "general.base_model.0.name", "")))
             t.config.hc_low_rank = gguf_int(m, bytes, "{arch}.hyper_connection.low_rank")
             if (t.config.hc_count < 2l || t.config.hc_low_rank <= 0l || t.config.hc_low_rank % 32l != 0l) {
                 panic("dasLLAMA: unsupported hyper-connection geometry (count {t.config.hc_count}, low_rank {t.config.hc_low_rank} - the low rank rides the q8 GEMV, a multiple of 32)")

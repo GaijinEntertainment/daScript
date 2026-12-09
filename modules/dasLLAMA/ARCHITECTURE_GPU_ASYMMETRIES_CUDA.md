@@ -2,7 +2,7 @@
 
 Companion to `ARCHITECTURE_GPU_ASYMMETRIES.md`; a section is cited by its anchor. This document
 carries the entries of the closed asymmetry list that are the CUDA home's alone - the int8 MMQ
-prefill, the MXFP4 expert pieces on the FP4 tensor rung, the nv4 nibble decode, the MMQ pin and the N-row form knees
+prefill, the MXFP4 expert pieces on the FP4 tensor rung, the nv4 nibble decode, the MMQ pin and the N-row form knees, the nvfp4 K/V cache
 (`#cuda-asymmetries`) - and the home's own cm2 column pick (`#cuda-cm2-column`), its tower chains' graphs
 (`#cuda-chain-graphs`), its shared-memory carveout (`#cuda-carveout`), the rows tensor leaf (`#cuda-rows-leaf`) and its block drafter's round (`#cuda-dflash-pass`). The list's rule and the Metal and Vulkan entries stay in
 `ARCHITECTURE_GPU_ASYMMETRIES.md#gpu-asymmetries`.
@@ -81,7 +81,7 @@ prefill, the MXFP4 expert pieces on the FP4 tensor rung, the nv4 nibble decode, 
   weight quads a step), and the store guards its token rows by the record's count as well as its columns by `d`, since a
   packed bucket's last tile reaches into the next bucket's rows (or the plane's read slack past the last). The workgroup's
   record names the expert plane's block base, the bucket's row base and count and the tile in place of the grid's; a plane
-  off the 128 lattice (gpt-oss's 2880) stores its last column tile through the staged guard, and a reduction off the 128
+  off the 128 lattice (gpt-oss's 2880) stores its last column tile under the same guards, and a reduction off the 128
   lattice runs a k tail (the last step's second k64 under a zero scale on both sides: the weight stage zero codes, the feed
   stage the next row's real codes, which the zero scale annuls - the dense FP4 site keeps the 256 lattice). The s column is
   what keeps a 256-expert window off eight times its work: at pp512 a bucket holds about 16 rows, and a 128-row tile a bucket
@@ -149,7 +149,7 @@ prefill, the MXFP4 expert pieces on the FP4 tensor rung, the nv4 nibble decode, 
 - **The residual step runs a row on 1024 lanes** (`LANES` on the `GkAddRmsRows` stamps, `TG` on gemma's combine): a
   256-thread block walks a 5120-wide row twenty columns a lane, and a token step launches the step some 130 times, each a
   block's whole latency; 1024 lanes walk the row five columns a lane.
-
+- **The nvfp4 K/V cache is the CUDA home's alone** (`install_rdec_nvfp4_kv`, which only `dasllama_math_cuda`'s installer calls, on a card at `FP4_RUNG_SM`; `ARCHITECTURE_GPU_SHARED_KV_NVFP4.md#kv-nvfp4-serving`): the home stores, shadows and attends over the 36-byte e2m1 groups, and a trained model's decode rows and indexer windows score K through the block-scaled e2m1 product (`ARCHITECTURE_GPU_SHARED_KV_NVFP4.md#kv-nvfp4-kernels`), a step precision no other home has. Neither SPIR-V nor the Metal shading language has an e2m1 convert or a block-scaled product: the Vulkan home stamps none of the codec's templates (`followup_general.md` row 351) and the Metal home has no kernel over the group (`followup_metal.md` row 84), so on both an nvfp4 ask steps down by name and `auto` keeps the box's default for a Qwen4 model.
 - **The cache ring's, the copy stream's and the token graph's levers are CUDA-only** (`DASLLAMA_GPU_PF_LAYERS`, `DASLLAMA_GPU_PF_RIDE`, `DASLLAMA_GPU_PF_STEAL`, `DASLLAMA_GPU_XF_COMBINE`, `DASLLAMA_GPU_RING_SEED`, `DASLLAMA_CUDA_DEV_PICKS`, `DASLLAMA_CUDA_QSA_KNEE`): a long prompt's walk layer by layer and its short last window riding the layers the window before brought up (`ARCHITECTURE_GPU_VULKAN_HC_WINDOW.md#cuda-layers-first`), the host taking back bundles the device has queued and not begun (`ARCHITECTURE_GPU_CUDA_RING.md#cuda-bundle-claim`), a bundle's combine in one launch, the ring's fill from a ranked expert profile, the token graph's own expert picks (`ARCHITECTURE_GPU_VULKAN_HC.md#cuda-token-graph`) and the key count from which an indexer layer's window gathers (`ARCHITECTURE_GPU_SHARED_ATTN.md#cuda-fa-wide`). Each moves work the home's cache ring, copy stream or captured graph carries; the Vulkan home's streamed slot and command buffers have no such stage to move.
 
 ### The CUDA home picks its cm2 column by its own wave model {#cuda-cm2-column}

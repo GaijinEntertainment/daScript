@@ -42,8 +42,10 @@ def mb(bytes : int64) : int => int(bytes / 1000000l)
 // The KV cache is sized to config.seq_len AT create_session TIME. It stores
 // codec-encoded bytes, not floats: f16 is 2 bytes per value,
 // KVDtype.q8_0 halves that, tq4 goes further. The default is
-// KVDtype.automatic, and default_kv_dtype() says what it names here:
-// f16, or q8_0 on a CPU that converts half floats in software. Models
+// KVDtype.automatic: f16, or q8_0 on a CPU that converts half
+// floats in software - default_kv_dtype() says which here - and
+// nvfp4 for a Qwen4 model, trained under that cache, where it is
+// served. Models
 // ship with big native contexts (Llama-3's
 // native seq_len is 131072 => gigabytes of KV per session), so cap seq_len to the
 // context you actually need BEFORE creating sessions.

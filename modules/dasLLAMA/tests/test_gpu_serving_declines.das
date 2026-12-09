@@ -2349,7 +2349,7 @@ def test_expert_heat_profile(t : T?) {
     remove(path)
 }
 
-[test(description = "`kv_codec_served` serves tq4 as asked on a plain 32-wide head, steps it to q8_0 naming a qkv bias or a non-power-of-two head, and lands tq4 and q8_0 at f16 on a 48-wide head and on a model with a QSA indexer")]
+[test(description = "`kv_codec_served` serves tq4 as asked on a plain 32-wide head, steps it to q8_0 naming a qkv bias or a non-power-of-two head, and lands tq4 and q8_0 at f16 on a 48-wide head and on a model with a QSA indexer; nvfp4 serves a 64-wide head where a home installs it, lands at q8_0 naming the home or its 64-element group, and is the automatic ask's pick for a model trained under it")]
 def test_kv_codec_serving_rule(t : T?) {
     t |> run("the serving rule: tq4 steps down to q8_0 on a Q/K/V-biased attention and on a head it cannot rotate, to f16 where q8_0 holds no block either") @(t : T?) {
         var m <- shell(2l, 0ul)
@@ -2377,6 +2377,41 @@ def test_kv_codec_serving_rule(t : T?) {
         t |> success(empty(kv_codec_serving_why(m.config, KVDtype.f16)), "f16 serves it")
         delete m
     }
+    t |> run("the serving rule: nvfp4 serves where the armed home installs it, and steps down by name everywhere else") @(t : T?) {
+        var m <- shell(2l, 0ul)
+        m.config.head_size = 64l   // an nvfp4 group's elements
+        var why = ""
+        let was_installed = rdec_nvfp4_kv()
+        install_rdec_nvfp4_kv(false)
+        t |> equal(kv_codec_served(m.config, KVDtype.nvfp4, why), KVDtype.q8_0, "with no home installing it, nvfp4 lands at q8_0")
+        t |> success(find(why, "nvfp4") >= 0 && find(why, "Blackwell") >= 0, "naming the codec and the home that serves it ({why})")
+        install_rdec_nvfp4_kv(true)
+        t |> equal(kv_codec_served(m.config, KVDtype.nvfp4, why), KVDtype.nvfp4, "installed, a 64-wide head serves nvfp4 as asked")
+        t |> success(empty(why), "and names no step down")
+        m.config.head_size = 32l
+        t |> equal(kv_codec_served(m.config, KVDtype.nvfp4, why), KVDtype.q8_0, "a 32-wide head holds no 64-element group: nvfp4 lands at q8_0")
+        t |> success(find(why, "multiples of 64") >= 0, "naming the group ({why})")
+        m.config.head_size = 48l
+        t |> equal(kv_codec_served(m.config, KVDtype.nvfp4, why), KVDtype.f16, "a 48-wide head holds no 32-element block either: nvfp4 lands at f16")
+        t |> success(find(why, "multiples of 32") >= 0, "naming the geometry ({why})")
+        m.config.head_size = 64l
+        t |> equal(kv_codec_served(m.config, KVDtype.automatic, why), default_kv_dtype_(), "installed, a model with no nvfp4 mark keeps the box's default under auto")
+        m.config.kv_trained_nvfp4 = true
+        t |> equal(kv_codec_served(m.config, KVDtype.automatic, why), KVDtype.nvfp4, "a model trained under nvfp4 takes it under auto")
+        t |> success(empty(why), "naming no step down")
+        install_rdec_nvfp4_kv(false)
+        t |> equal(kv_codec_served(m.config, KVDtype.automatic, why), default_kv_dtype_(), "and the box's default where no home serves nvfp4")
+        install_rdec_nvfp4_kv(was_installed)
+        delete m
+    }
+}
+
+[test(description = "A model's name carries the nvfp4-trained mark where it starts with `Qwen4`, spelled with a dash or a space; the architecture's name inside another model's name, an earlier generation's name and an empty name do not")]
+def test_kv_trained_nvfp4_name(t : T?) {
+    t |> success(kv_trained_nvfp4_name("Qwen4-35B-A3B"), "a Qwen4 file's name carries the mark")
+    t |> success(kv_trained_nvfp4_name("Qwen4 35B A3B"), "and so does a base model's name, as a converter spells it")
+    t |> success(!kv_trained_nvfp4_name("micro-qwen4exp-realqsa"), "the architecture's name inside another model's name does not")
+    t |> success(!kv_trained_nvfp4_name("Qwen3-30B-A3B") && !kv_trained_nvfp4_name(""), "nor an earlier generation's name, nor a file with none")
 }
 
 [test(description = "`KVDtype.automatic` is f16 where half rows are served as halves and q8_0 where they are served as floats (the rows pin stands in for a CPU with no hardware convert); a 48-wide head keeps f16 with no step-down reason; a default session and pool land on the resolved codec, and the mirror's unpinned ask is the same codec")]

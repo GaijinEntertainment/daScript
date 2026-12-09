@@ -10,6 +10,8 @@ require math
 require daslib/f16_cvt  // per-element f16 scale reads/writes inside the hot loops
 require dasllama/dasllama_math  // dot/axpy/copy_floats — the f32 arms of the dispatch below
 require dasllama/dasllama_convert  // cvt_f16_to_f32 — the bulk f16 row dequant
+require dasllama/dasllama_gpu_math  // nvfp4kv_scale_inv / nvfp4kv_scale_half - the nvfp4 bytes' scale reads, shared with the kernel homes
+require daslib/fp4_cvt  // f32_to_ue4m3 / f32_to_e2m1 - the nvfp4 bytes' encoders, the kernel homes' own
 require dasllama/dasllama_tune  // [tuned]: reconstitute kernels from templates with per-box loop hints
 require dasllama/dasllama_tune_scope  // nolint:STYLE030 — the dasllama [tune_scope] must be on the AST before this module's [tuned] kernels pick their perms
 
@@ -333,6 +335,92 @@ def template quantize_tq4kv_row_template(var dst : uint8 ?; src : float const ?;
 [hint(unsafe_range_check, noalias = dst, noalias = src), tuned(fallback = "plain")]
 def quantize_tq4kv_row(var dst : uint8?; src : float const?; n : int64) {}
 
+// ===== nvfp4 codec: FP4 e2m1 quants under one E4M3 scale a 16-element sub-block =====
+
+//! Quantize n f32s (whole 64-element groups) into nvfp4 groups at dst - the codec store.
+[hint(unsafe_range_check, noalias = dst, noalias = src), arch(at="../ARCHITECTURE_GPU_SHARED_KV_NVFP4.md#kv-nvfp4-bytes")]
+def quantize_nvfp4kv_row(var dst : uint8?; src : float const?; n : int64) {
+    unsafe {
+        for (sb in range64(n / 16l)) {
+            let gb = sb / 4l * 36l
+            let base = sb * 16l
+            var amax = 0.0
+            for (i in range64(16l)) {
+                amax = max(amax, abs(src[base + i]))
+            }
+            let code = nvfp4kv_scale_code(amax)
+            dst[gb + 32l + (sb & 3l)] = uint8(code)
+            let inv = nvfp4kv_scale_inv(code)
+            let qb = gb + (sb & 3l) * 8l
+            for (k in range64(8l)) {
+                let lo = f32_to_e2m1(src[base + 2l * k] * inv)
+                let hi = f32_to_e2m1(src[base + 2l * k + 1l] * inv)
+                dst[qb + k] = uint8(lo | (hi << 4u))
+            }
+        }
+    }
+}
+
+//! nvfp4 -> f32 row convert: d[j] = e2m1(nibble) * scale, exact in f32 and in f16.
+[hint(unsafe_range_check, noalias = d, noalias = s)]
+def cvt_nvfp4kv_to_f32(var d : float?; s : uint8 const?; n : int64) {
+    let lut = mx4_lut()
+    unsafe {
+        for (sb in range64(n / 16l)) {
+            let gb = sb / 4l * 36l
+            let base = sb * 16l
+            let h = nvfp4kv_scale_half(uint(s[gb + 32l + (sb & 3l)]))
+            let qb = gb + (sb & 3l) * 8l
+            for (k in range64(8l)) {
+                let by = int(s[qb + k])
+                d[base + 2l * k] = float(lut[by & 15]) * h
+                d[base + 2l * k + 1l] = float(lut[by >> 4]) * h
+            }
+        }
+    }
+}
+
+//! Dot of an f32 query row against an nvfp4 cache row: the sub-block scale factors out of its 16 products.
+[hint(unsafe_range_check, noalias = a, noalias = b)]
+def dot_nvfp4kv(a : float const?; b : uint8 const?; n : int64) : float {
+    let lut = mx4_lut()
+    var acc = 0.0
+    unsafe {
+        for (sb in range64(n / 16l)) {
+            let gb = sb / 4l * 36l
+            let base = sb * 16l
+            let qb = gb + (sb & 3l) * 8l
+            var facc = 0.0
+            for (k in range64(8l)) {
+                let by = int(b[qb + k])
+                facc = mad(a[base + 2l * k], float(lut[by & 15]), facc)
+                facc = mad(a[base + 2l * k + 1l], float(lut[by >> 4]), facc)
+            }
+            acc = mad(facc, nvfp4kv_scale_half(uint(b[gb + 32l + (sb & 3l)])), acc)
+        }
+    }
+    return acc
+}
+
+//! AXPY from an nvfp4 cache row: d[j] += scale * e2m1(nibble) * sub-block scale - the V-accumulate under the nvfp4 codec.
+[hint(unsafe_range_check, noalias = d, noalias = s)]
+def axpy_nvfp4kv(var d : float?; s : uint8 const?; scale : float; n : int64) {
+    let lut = mx4_lut()
+    unsafe {
+        for (sb in range64(n / 16l)) {
+            let gb = sb / 4l * 36l
+            let base = sb * 16l
+            let c = scale * nvfp4kv_scale_half(uint(s[gb + 32l + (sb & 3l)]))
+            let qb = gb + (sb & 3l) * 8l
+            for (k in range64(8l)) {
+                let by = int(s[qb + k])
+                d[base + 2l * k] = mad(c, float(lut[by & 15]), d[base + 2l * k])
+                d[base + 2l * k + 1l] = mad(c, float(lut[by >> 4]), d[base + 2l * k + 1l])
+            }
+        }
+    }
+}
+
 // ===== per-dtype dispatch over the codec kernels above =====
 
 // Read-side glue: overload per cache element type, resolved inside the monomorphized workers.
@@ -375,6 +463,20 @@ def kv_load(p : TQ4B const?; base, i : int64) : float {
         return float(q - 8) * f16_to_f32(uint(b16[0]))
     }
 }
+// nvfp4: the NVFP4B tag as tq4 rides TQ4B; a float query scores it, so the score is the reference attention's own.
+def private kv_dot(a : float const?; b : NVFP4B const?; n : int64) : float => dot_nvfp4kv(a, unsafe(reinterpret<uint8 const?>(b)), n)
+def kv_axpy(var d : float?; s : NVFP4B const?; scale : float; n : int64) {
+    axpy_nvfp4kv(d, unsafe(reinterpret<uint8 const?>(s)), scale, n)
+}
+def kv_load(p : NVFP4B const?; base, i : int64) : float {
+    unsafe {
+        let grp = reinterpret<uint8 const?>(p) + base + i / 64l * 36l
+        let e = i % 64l
+        let by = int(grp[e / 2l])
+        let q = (e & 1l) == 0l ? (by & 15) : (by >> 4)
+        return float(mx4_lut()[q]) * nvfp4kv_scale_half(uint(grp[32l + e / 16l]))
+    }
+}
 // kv_side_off's pointer-typed twin for code that is generic over the cache element type (the
 // flash-decode witness): element offset -> the side's own addressing units
 [unused_argument(p)]
@@ -385,6 +487,8 @@ def kv_head_off(p : uint16 const?; elems : int64) : int64 => kv_side_off(KVDtype
 def kv_head_off(p : uint8 const?; elems : int64) : int64 => kv_side_off(KVDtype.q8_0, elems)
 [unused_argument(p)]
 def kv_head_off(p : TQ4B const?; elems : int64) : int64 => kv_side_off(KVDtype.tq4, elems)
+[unused_argument(p)]
+def kv_head_off(p : NVFP4B const?; elems : int64) : int64 => kv_side_off(KVDtype.nvfp4, elems)
 
 // Bulk one-row dequant into f32 scratch — the flash pack's per-row primitive (and any future
 // codec's bulk-dequant seam: q8_0 adds a cvt overload here, never a new pack shape).
@@ -400,6 +504,11 @@ def kv_row_to_f32(var d : float?; p : uint8 const?; base, n : int64) {
 def kv_row_to_f32(var d : float?; p : TQ4B const?; base, n : int64) {
     unsafe {
         cvt_tq4kv_to_f32(d, reinterpret<uint8 const?>(p) + base, n)
+    }
+}
+def kv_row_to_f32(var d : float?; p : NVFP4B const?; base, n : int64) {
+    unsafe {
+        cvt_nvfp4kv_to_f32(d, reinterpret<uint8 const?>(p) + base, n)
     }
 }
 
@@ -418,6 +527,10 @@ def kv_score(qp : float const?; qq : int8 const?; qs : float const?; kcp : uint1
 def kv_score(qp : float const?; qq : int8 const?; qs : float const?; kcp : uint8 const?;
              koff, qoff, head_size : int64) : float =>
                  dot_q8q8kv(unsafe(qq + qoff), unsafe(qs + qoff / 32l), unsafe(kcp + koff), head_size)
+[unused_argument(qq, qs)]
+def kv_score(qp : float const?; qq : int8 const?; qs : float const?; kcp : NVFP4B const?;
+             koff, qoff, head_size : int64) : float =>
+                 kv_dot(unsafe(qp + qoff), unsafe(kcp + koff), head_size)
 // tq4 K: same pre-quantized-query planes as q8_0 — the drivers fill them from the ROTATED query,
 // so the int8×int4 dot runs entirely in the rotated basis
 [unused_argument(qp)]
