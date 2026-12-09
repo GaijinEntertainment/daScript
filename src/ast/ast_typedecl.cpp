@@ -3802,12 +3802,6 @@ namespace das
         argTypes.push_back(tt);
     }
 
-    string TypeDecl::getMangledName ( bool fullName ) const {
-        TextWriter ss;
-        getMangledName(ss, fullName);
-        return ss.str();
-    }
-
     // src/ast/ARCHITECTURE_INFER.md#mangled-key-refresh
     static uint64_t expressionTextHash ( const vector<ExpressionPtr> & exprs, size_t first ) {
         TextWriter tw;
@@ -3818,112 +3812,139 @@ namespace das
         return hash64z(tw.str().c_str());
     }
 
-    void TypeDecl::getMangledName ( TextWriter & ss, bool fullName ) const {
-        if ( constant )     ss << "C";
-        if ( ref )          ss << "&";
-        if ( temporary )    ss << "#";
-        if ( implicit )     ss << "I";
-        if ( explicitConst )ss << "=";
-        if ( explicitRef )  ss << "R";
-        if ( isExplicit )   ss << "X";
-        if ( aotAlias )     ss << "F";
-        if ( baseType==Type::tFixedArray ) {
+    namespace {
+    struct MangledNameOut {
+        char        buf[256];
+        uint32_t    n = 0;
+        string      big;
+        __forceinline void put ( const char * v, size_t l ) {
+            if ( big.empty() ) {
+                if ( n + l <= sizeof(buf) ) {
+                    memcpy(buf + n, v, l);
+                    n += uint32_t(l);
+                    return;
+                }
+                big.reserve(sizeof(buf) * 4);
+                big.assign(buf, n);
+            }
+            big.append(v, l);
+        }
+        string str () { return big.empty() ? string(buf, n) : std::move(big); }
+        template <size_t N>
+        __forceinline MangledNameOut & operator << ( const char (&v)[N] ) { put(v, N - 1); return *this; }
+        MangledNameOut & operator << ( const string & v ) { put(v.data(), v.size()); return *this; }
+        MangledNameOut & operator << ( int32_t v ) { auto t = std::to_string(v); put(t.data(), t.size()); return *this; }
+        MangledNameOut & operator << ( uint64_t v ) { auto t = std::to_string(v); put(t.data(), t.size()); return *this; }
+    };
+    }
+
+    template <typename W>
+    static void mangleTypeDecl ( const TypeDecl * td, W & ss, bool fullName ) {
+        if ( td->constant )     ss << "C";
+        if ( td->ref )          ss << "&";
+        if ( td->temporary )    ss << "#";
+        if ( td->implicit )     ss << "I";
+        if ( td->explicitConst )ss << "=";
+        if ( td->explicitRef )  ss << "R";
+        if ( td->isExplicit )   ss << "X";
+        if ( td->aotAlias )     ss << "F";
+        if ( td->baseType==Type::tFixedArray ) {
             // natural recursion: this node's [d] + alias, then the element directly (no 1<>
             // wrapper) — resolved unaliased chains stay byte-identical to the old dim-vector text
-            ss << "[" << fixedDim << "]";
-            if ( fixedDim==TypeDecl::dimConst && fixedDimExpr ) {
-                ss << "<" << expressionTextHash({fixedDimExpr}, 0) << ">";
+            ss << "[" << td->fixedDim << "]";
+            if ( td->fixedDim==TypeDecl::dimConst && td->fixedDimExpr ) {
+                ss << "<" << expressionTextHash({td->fixedDimExpr}, 0) << ">";
             }
             if ( fullName ) {
-                if ( removeDim )        ss << "-[]";
-                if ( removeConstant )   ss << "-C";
-                if ( removeRef )        ss << "-&";
-                if ( removeTemporary )  ss << "-#";
+                if ( td->removeDim )        ss << "-[]";
+                if ( td->removeConstant )   ss << "-C";
+                if ( td->removeRef )        ss << "-&";
+                if ( td->removeTemporary )  ss << "-#";
             }
-            if ( !alias.empty() ) {
-                ss << "Y<" << alias << ">";
+            if ( !td->alias.empty() ) {
+                ss << "Y<" << td->alias << ">";
             }
-            if ( firstType ) {
-                firstType->getMangledName(ss, fullName);
+            if ( td->firstType ) {
+                mangleTypeDecl(td->firstType, ss, fullName);
             }
             return;
         }
         if ( fullName ) {
-            if ( removeDim )        ss << "-[]";
-            if ( removeConstant )   ss << "-C";
-            if ( removeRef )        ss << "-&";
-            if ( removeTemporary )  ss << "-#";
+            if ( td->removeDim )        ss << "-[]";
+            if ( td->removeConstant )   ss << "-C";
+            if ( td->removeRef )        ss << "-&";
+            if ( td->removeTemporary )  ss << "-#";
         }
-        if ( !alias.empty() ) {
-            ss << "Y<" << alias << ">";
+        if ( !td->alias.empty() ) {
+            ss << "Y<" << td->alias << ">";
         }
-        if ( argNames.size() ) {
+        if ( td->argNames.size() ) {
             ss << "N<";
             bool first = true;
-            for ( auto & arg : argNames ) {
+            for ( auto & arg : td->argNames ) {
                 if ( first ) first = false; else ss << ";";
                 ss << arg;
             }
             ss << ">";
         }
-        if ( argTypes.size() ) {
+        if ( td->argTypes.size() ) {
             ss << "0<";
             bool first = true;
-            for ( auto & arg : argTypes ) {
+            for ( auto & arg : td->argTypes ) {
                 if ( first ) first = false; else ss << ";";
-                arg->getMangledName(ss, fullName);
+                mangleTypeDecl(arg, ss, fullName);
             }
             ss << ">";
         }
-        if ( firstType ) {
+        if ( td->firstType ) {
             ss << "1<";
-            firstType->getMangledName(ss, fullName);
+            mangleTypeDecl(td->firstType, ss, fullName);
             ss << ">";
         }
-        if ( secondType ) {
+        if ( td->secondType ) {
             ss << "2<";
-            secondType->getMangledName(ss, fullName);
+            mangleTypeDecl(td->secondType, ss, fullName);
             ss << ">";
         }
-        if ( baseType==Type::tHandle ) {
+        if ( td->baseType==Type::tHandle ) {
             ss << "H<";
-            if ( !annotation->module->name.empty() ) {
-                ss << annotation->module->name << "::";
+            if ( !td->annotation->module->name.empty() ) {
+                ss << td->annotation->module->name << "::";
              }
-             ss << annotation->name << ">";
-        } else if ( baseType==Type::tDistinct ) {
+             ss << td->annotation->name << ">";
+        } else if ( td->baseType==Type::tDistinct ) {
             ss << "Q<";
-            if ( annotation->module && !annotation->module->name.empty() ) {
-                ss << annotation->module->name << "::";
+            if ( td->annotation->module && !td->annotation->module->name.empty() ) {
+                ss << td->annotation->module->name << "::";
             }
-            ss << annotation->name << ">";
-        } else if ( baseType==Type::tStructure ) {
+            ss << td->annotation->name << ">";
+        } else if ( td->baseType==Type::tStructure ) {
             ss << "S<";
-            if ( structType->module && !structType->module->name.empty() ) {
-                ss << structType->module->name << "::";
+            if ( td->structType->module && !td->structType->module->name.empty() ) {
+                ss << td->structType->module->name << "::";
             }
-            ss << structType->name << ">";
-        } else if ( baseType==Type::tEnumeration || baseType==Type::tEnumeration8 || baseType==Type::tEnumeration16 || baseType==Type::tEnumeration64 ) {
+            ss << td->structType->name << ">";
+        } else if ( td->baseType==Type::tEnumeration || td->baseType==Type::tEnumeration8 || td->baseType==Type::tEnumeration16 || td->baseType==Type::tEnumeration64 ) {
             ss << "E";
-            if ( baseType==Type::tEnumeration8 ) ss << "8";
-            else if ( baseType==Type::tEnumeration16 ) ss << "16";
-            else if ( baseType==Type::tEnumeration64 ) ss << "64";
+            if ( td->baseType==Type::tEnumeration8 ) ss << "8";
+            else if ( td->baseType==Type::tEnumeration16 ) ss << "16";
+            else if ( td->baseType==Type::tEnumeration64 ) ss << "64";
             // EnumStub binding marker + signedness — distinguishes enum8u_to_int(EnumStub8u) from
             // enum8_to_int(EnumStub8) at function-mangling time so both bindings coexist in the same module.
-            if ( enumStubBinding )    ss << "b";
-            if ( enumStubIsUnsigned ) ss << "u";
-            if ( enumType ) {
-                ss << "<" << enumType->getMangledName() << ">";
+            if ( td->enumStubBinding )    ss << "b";
+            if ( td->enumStubIsUnsigned ) ss << "u";
+            if ( td->enumType ) {
+                ss << "<" << td->enumType->getMangledName() << ">";
             }
-        } else if ( baseType==Type::tPointer ) {
+        } else if ( td->baseType==Type::tPointer ) {
             ss << "?";
-            if ( smartPtr ) {
-                ss << (smartPtrNative ? "W" : "M");
+            if ( td->smartPtr ) {
+                if ( td->smartPtrNative ) ss << "W"; else ss << "M";
             }
-        } else if ( baseType==Type::typeMacro ) {
-            ss << "^<" << typeMacroName() << ";" << expressionTextHash(typeMacroExpr, 1) << ">";
+        } else if ( td->baseType==Type::typeMacro ) {
+            ss << "^<" << td->typeMacroName() << ";" << expressionTextHash(td->typeMacroExpr, 1) << ">";
         } else {
-            switch ( baseType ) {
+            switch ( td->baseType ) {
                 case Type::anyArgument:     ss << "*"; break;
                 case Type::fakeContext:     ss << "_c"; break;
                 case Type::fakeLineInfo:    ss << "_l"; break;
@@ -3931,8 +3952,8 @@ namespace das
                 case Type::option:          ss << "|"; break;
                 case Type::typeDecl:
                     ss << "D";
-                    if ( typeMacroExpr.size()==1 && typeMacroExpr[0] ) {
-                        ss << "<" << expressionTextHash(typeMacroExpr, 0) << ">";
+                    if ( td->typeMacroExpr.size()==1 && td->typeMacroExpr[0] ) {
+                        ss << "<" << expressionTextHash(td->typeMacroExpr, 0) << ">";
                     }
                     break;
                 case Type::alias:           ss << "L"; break;
@@ -4006,7 +4027,7 @@ namespace das
                 case Type::tVoid:           ss << "v"; break;
                 case Type::tBool:           ss << "b"; break;
                 case Type::none:
-                    if ( isTag ) {
+                    if ( td->isTag ) {
                         ss << "``TAG``";
                     } else {
                         LOG(LogLevel::error) << "unexpected type none in mangled name\n";
@@ -4014,11 +4035,21 @@ namespace das
                     }
                     break;
                 default:
-                    LOG(LogLevel::error) << das_to_string(baseType) << "\n";
+                    LOG(LogLevel::error) << das_to_string(td->baseType) << "\n";
                     DAS_ASSERT(0 && "we should not be here");
                     break;
             }
         }
+    }
+
+    void TypeDecl::getMangledName ( TextWriter & ss, bool fullName ) const {
+        mangleTypeDecl(this, ss, fullName);
+    }
+
+    string TypeDecl::getMangledName ( bool fullName ) const {
+        MangledNameOut out;
+        mangleTypeDecl(this, out, fullName);
+        return out.str();
     }
 
     void append ( TypeAliasMap & aliases, const TypeDeclPtr & td, bool viaPointer ) {
