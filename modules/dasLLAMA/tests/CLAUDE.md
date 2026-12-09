@@ -513,8 +513,9 @@ loads off the image rail - `load_model_`, the Metal arms' blob form converted in
 its block's Metal form (`metal_form(required = true)`, the blob twin) - every `dflash-27b-*` arm carries
 the family tag `qwen35`, every lossless walk's control is its speculative ids against the plain walk's one step on, which
 must miss, every pair of recorded drafts it compares is logged decoded, a side a record, and every cell sets each knob its
-asserts read - `set_dflash_record`, `set_dflash_device_selector` and the Metal select, accept and replay
-knobs - before its first walk and puts each back at the value its getter read before it), its arms:
+asserts read - `set_dflash_record`, `set_dflash_device_selector` and the Metal select, accept, replay, pass-ahead
+(`set_metal_pass_ahead`) and recurrent fold (`set_metal_dn_fold`) knobs, the walk-split knob written back unchanged - before
+its first walk and puts each back at the value its getter read before it), its arms:
 - `dflash-refuse` - model-free: the loader's no-panic refusal contract (a missing path, a file with no GGUF magic), and
   synthesized one-layer `dflash` headers: an IQ4_XS fc.weight refused naming the tensor, the disk type and the `KqFmt`
   member; three of the four DFlash2 keys refused naming the count; a `.scale` beside a Q4_K fc.weight refused naming the
@@ -524,9 +525,11 @@ knobs - before its first walk and puts each back at the value its getter read be
 - `dflash-image` - model-free: the drafter's lane images off a synthesized whole DFlash2 file - the CPU lane mints once and
   maps back with no mint (`dflash_mints`), the Metal lane's scale planes in the Metal form, the Vulkan and CUDA lanes' GEMV
   sites byte for byte the attach-time route's - and, on a Metal build, an attach the Metal arm declines failing by name (the
-  checkpoint-folder source's cell is model-free, `test_dflash_folder_source` in
-  `uncategorized__dasllama_internal_persistent_heap_stack_524288.das`; the synthesized drafter's header, a lane's mint and
-  a float plane's bits are `_dflash_fixture.das`'s, which both files require);
+  checkpoint-folder source's cell and the float drafter's lanes - a drafter file of float matrices minted as Q4_K on the Metal
+  lane, its scale planes in the Metal form, and as Q8_0 on the CPU lane, a float matrix whose rows are not whole superblocks Q8_0 on the Metal lane -
+  are model-free, `test_dflash_folder_source` and `test_dflash_float_lanes` in
+  `uncategorized__dasllama_internal_persistent_heap_stack_524288.das`; the synthesized drafter's header and whole file, a
+  lane's mint and a float plane's bits are `_dflash_fixture.das`'s, which both files require);
 - `dflash-27b-cpu` - the lossless gate on the CPU arm: the planar Qwen3.8-27B Q4_K_M (the `qwen35-27b` category) with
   its DFlash2 Q8_0 drafter under `drafters/`, a 24-token greedy speculative walk equal to the plain walk token for token with
   drafts accepted, both walks decoded in the log; under it, on the trunk's block, the trunk's model_specs parity row's CPU form (`parity_spec_form`: the row's load mode under `DASLLAMA_PIN_BACKEND`'s pin) runs the row's frozen greedy ids on every box (`parity_spec_cell`, `_parity_cells.das`), a skipped form where the box cannot take the pin;
@@ -537,13 +540,17 @@ knobs - before its first walk and puts each back at the value its getter read be
   answer), its sites on it, each counted
   format among them (`metal_dflash_rows8_sites`, `metal_dflash_rows8_sites_of`), every pass's selector on the device and
   held for the verify unwaited (`metal_dflash_selected`) and every held verify's accept on the device
-  (`metal_dflash_accepted`); then the same walk with `set_metal_dflash_accept(false)` - every row's logits landed for the
+  (`metal_dflash_accepted`), passes committed behind their verifies and none dropped (`metal_pass_ahead_rounds`) and, the
+  recurrent fold off, no verify folding (`metal_verify_folds`); then the same walk with `set_metal_dflash_accept(false)` - every row's logits landed for the
   host's accept, no accept on the device - drafting the same ids round for round and accepting the same count; then the same
   walk with `set_metal_dflash_select(false)` - the
   host's walk over the device pass's landed logits, no pass on the device selector - drafting the same ids round for round
   (`set_dflash_record` / `dflash_recorded_drafts`) and accepting the same count; the first walk taped
   (`set_dflash_tape`), and in the CPU form's turn the CPU arm over that tape's captures accepting the device's count round
-  for round, zeroed captures accepting fewer (`cpu_arm_on_device_tape`); then the device arm's walk round by round at
+  for round, zeroed captures accepting fewer (`cpu_arm_on_device_tape`); then the same walk with the pass encoded after its
+  verify (`set_metal_pass_ahead(false)`, no pass taken), and with the recurrent fold on (`set_metal_dn_fold(true)`) - the
+  pass-ahead knob off, rejects folded alone, then on, more verifies folded at their heads and fewer folds alone - each
+  drafting the same ids round for round and accepting the same count; then the device arm's walk round by round at
   `set_mtp_depth(3)`, every
   drafting round drafting three and verifying four rows (`metal_verify_split().rows`), and with no depth set, every round
   drafting past three and verifying one row more (the control), every round counting each of its rows' drafts with the

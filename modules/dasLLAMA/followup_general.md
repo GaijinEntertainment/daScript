@@ -3103,3 +3103,16 @@
     image turn on Qwen4-35B-A3B reaches the embedding prefill's pre-stack step (`embd_pre_stack`,
     `ARCHITECTURE_ENGINE_SERVING.md#scheduler-step`), which no spawned or manual cell's input reaches. Done = the
     Qwen4-35B-A3B spec with its mmproj companion and an image-chat cell on it, its rows owed by the release re-mint.
+348. **No benchmark-rig cell reaches the Metal DFlash2 round.** `performance/gen_bench_records.das` spawns no block-drafter
+    cell and `PROFILE.md` lists none, so no rig row times the round's Metal forms: the next pass committed behind the
+    verify (`ARCHITECTURE_GPU_MTP_ROUND.md#pass-ahead`), a single stream's recurrent fold
+    (`ARCHITECTURE_GPU_MTP_ROUND.md#mtp-dn-fold`), the selector's split walk (`ARCHITECTURE_GPU_MTP_ROUND.md#walk-split`)
+    and the drafter's Q4_K planes off a float source (`ARCHITECTURE_IMAGE_GPU_PLANES.md#dflash-drafter-image`). Done = the
+    release re-mint adds a spawned cell whose input runs a DFlash2 round on a Metal box, takes its rows, and takes the
+    `sanity:` and `tune gate:` lines for the changed Metal kernel library (`dasllama/dasllama_metal_kernels.das`).
+349. **The DFlash2 round's pass behind the verify, split walk and Q4_K float mint are the Metal home's alone.** The
+    Vulkan and CUDA homes walk a round's accept on the host, so no accepted count lands on the device for a next pass to
+    read (`ARCHITECTURE_GPU_MTP_ROUND.md#pass-ahead`); they stamp the series walk `GkDflashWalk` and no split form
+    (`ARCHITECTURE_GPU_MTP_ROUND.md#walk-split`); and their lanes mint a drafter's float tensors as Q8_0 where the Metal
+    lane mints Q4_K (`dflash_float_fmt`). Done = each discrete home carries the three, or a reading on that home that
+    rules one out, recorded in `ARCHITECTURE_GPU_ASYMMETRIES.md#gpu-asymmetries`.
