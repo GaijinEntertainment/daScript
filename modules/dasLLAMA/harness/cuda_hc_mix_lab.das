@@ -10,7 +10,7 @@ options _dasllama_internal = true
 // chain's before a figure prints; an arm's figure is its best round, microseconds a site on the host wall and between
 // CUDA events, a round's sites walking a ring of the planes' copies and alternating two outputs.
 //
-//   DASLLAMA_GPU=1 DASLLAMA_CUDA=1 bin/daslang -jit modules/dasLLAMA/harness/cuda_hc_mix_lab.das -- [--rows 1,4,8,16] [--kb 8,4,2] [--ctas 0]
+//   DASLLAMA_GPU=1 DASLLAMA_CUDA=1 bin/daslang -jit modules/dasLLAMA/harness/cuda_hc_mix_lab.das -- [--rows 1,4,8,16] [--ctas 0,72] [--knock]
 
 require dasllama/dasllama_lint public
 require dasllama/dasllama_cuda_common
@@ -37,13 +37,11 @@ struct Args {
     lr : int = 256
     @clarg_doc = "Row counts, comma-separated, 1 to 16"
     rows : string = "1,4,8,16"
-    @clarg_doc = "The one-launch kernel's K tiles, 32-blocks a tile, comma-separated: 1, 2, 4 or 8"
-    kb : string = "8,4,2"
     @clarg_doc = "The one-launch kernel's grids, comma-separated; 0 = a block an SM"
     ctas : string = "0"
     @clarg_doc = "The rows from which the chain's down product takes the rows tensor leaf"
     leaf_from : int = 5
-    @clarg_doc = "Beside each one-launch figure, the kernel with its passes knocked out: the zeroing and the meets alone, then with pass 1"
+    @clarg_doc = "Beside each one-launch figure, the kernel cut after its first pass, its second and its third"
     knock : bool
     @clarg_doc = "Sites a timed round"
     reps : int = 20
@@ -145,9 +143,9 @@ def main : int {   // nolint:STYLE037,STYLE038 - one linear measurement sweep, a
     let dloq = cuda_mem_alloc(uint64(maxr * lr))
     let dlos = cuda_mem_alloc(uint64(maxr * lsb * 8 * 4))
     let dgate = cuda_mem_alloc(uint64(maxr * hcd * 4))
-    let nacc = 16 * (hc * lr + hc + hc * hc)
-    let dacc = cuda_mem_alloc(uint64(nacc * 4))
-    let dcnt = buf_upload([0u, 0u, 0u, 0u], s)
+    let dsq = cuda_mem_alloc(uint64(hc_mix_one_words(int64(dim), int64(hc), int64(lr)) * 4l))
+    let dsf = cuda_mem_alloc(uint64(hc_mix_one_floats(int64(dim), int64(hc), int64(lr)) * 4l))
+    let dcnt = buf_upload([0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u], s)
     // two outputs an arm, alternated between a round's sites
     var xbc <- [for (_c in range(2)); cuda_mem_alloc(uint64(maxr * dim * 4))]
     var injc <- [for (_c in range(2)); cuda_mem_alloc(uint64(maxr * hc * 4))]
@@ -159,7 +157,7 @@ def main : int {   // nolint:STYLE037,STYLE038 - one linear measurement sweep, a
     hi1 |> reserve_resize(int64(maxr * hc))
     hi2 |> reserve_resize(int64(maxr * hc))
     var hcnt : array<uint>
-    hcnt |> reserve_resize(4l)
+    hcnt |> reserve_resize(8l)
     let sms = g_cud.sm_count
     print("mixer site [hc {hc} x dim {dim}, low rank {lr}], Q8_0 planes {double(long_length(dq) + long_length(uq)) * 4.0lf / 1048576.0lf:.1f} MB a site, ring of {nring}, {sms} SMs\n")
     for (nr64 in id_list(a.rows, 1l, int64(maxr))) {
@@ -185,10 +183,10 @@ def main : int {   // nolint:STYLE037,STYLE038 - one linear measurement sweep, a
             var pcm = GkHcMixArgs(dim = uint(dim), hc = uint(hc), rows = uint(nr))
             enc_hc_mix_cls(s, fixed_array(dxn, dgate, xbc[oi]), pcm, int64((dim * nr + 255) / 256))
         }
-        let one = $(ri, oi, kb, ctas, stop : int) {
+        let one = $(ri, oi, ctas, stop : int) {
             var pco = HcMixOneArgs(dim = uint(dim), hc = uint(hc), lr = uint(lr), rows = uint(nr), nctas = uint(ctas), woff = 0u, ioff = 0u,
-                inj_on = 1u, dblk = 0u, ublk = 0u, kb = uint(kb), eps = 1.0e-6, inv_hc = 1.0 / float(hc), stop = uint(stop))
-            enc_lab_hc_mix_one(s, fixed_array(dres, dgam, dwinj, rdq[ri], rds[ri], ruq[ri], rus[ri], dacc, dcnt, injo[oi], xbo[oi]), pco, int64(ctas))
+                inj_on = 1u, dblk = 0u, ublk = 0u, eps = 1.0e-6, inv_hc = 1.0 / float(hc), stop = uint(stop))
+            enc_lab_hc_mix_one(s, fixed_array(dres, dgam, dwinj, rdq[ri], rds[ri], ruq[ri], rus[ri], dsq, dsf, dcnt, injo[oi], xbo[oi]), pco, int64(ctas))
         }
         invoke(chain, 0, 0)
         cuda_memcpy_dtoh(unsafe(addr<void?>(hx1[0])), xbc[0], uint64(nr * dim * 4), s)
@@ -198,41 +196,46 @@ def main : int {   // nolint:STYLE037,STYLE038 - one linear measurement sweep, a
             invoke(chain, i % nring, i & 1)
         }
         print("rows {nr}: chain ({leaf ? "rows leaf" : "gemv"} down) {t_chain[0].event:.1f} us events, {t_chain[0].wall:.1f} us wall\n")
-        for (kb64 in id_list(a.kb, 1l, 8l)) {
+        {
             for (ct64 in id_list(a.ctas, 0l, 4096l)) {
-                let kb = int(kb64)
                 let ctas = ct64 == 0l ? sms : int(ct64)
-                cuda_memset_d8(dcnt, 0u8, 16ul, s)
-                invoke(one, 0, 0, kb, ctas, 0)
-                cuda_memcpy_dtoh(unsafe(addr<void?>(hcnt[0])), dcnt, 16ul, s)
+                cuda_memset_d8(dcnt, 0u8, 32ul, s)
+                invoke(one, 0, 0, ctas, 0)
+                cuda_memcpy_dtoh(unsafe(addr<void?>(hcnt[0])), dcnt, 32ul, s)
                 cuda_memcpy_dtoh(unsafe(addr<void?>(hx2[0])), xbo[0], uint64(nr * dim * 4), s)
                 cuda_memcpy_dtoh(unsafe(addr<void?>(hi2[0])), injo[0], uint64(nr * hc * 4), s)
                 cud_sync()
-                if (hcnt[3] != 0u) {
-                    print("rows {nr}: one launch (kb {kb}, grid {ctas}) REFUSED - the grid's blocks are not all resident at once\n")
+                if (hcnt[4] != 0u) {
+                    print("rows {nr}: one launch (grid {ctas}) REFUSED - the grid's blocks are not all resident at once\n")
                     continue
                 }
                 let dx = widest(hx1, hx2, nr * dim)
                 let di = widest(hi1, hi2, nr * hc)
                 if (dx > 2.0e-3 || di > 2.0e-3) {
-                    print("rows {nr}: one launch (kb {kb}, grid {ctas}) REFUSED - rows {dx * 100.0:.4f}%, logits {di * 100.0:.4f}% off the chain's\n")
+                    print("rows {nr}: one launch (grid {ctas}) REFUSED - rows {dx * 100.0:.4f}%, logits {di * 100.0:.4f}% off the chain's\n")
                     continue
                 }
                 let t_one <- cuda_race_arms(10, 2, a.reps, 1) $(_arm, i) {
-                    invoke(one, i % nring, i & 1, kb, ctas, 0)
+                    invoke(one, i % nring, i & 1, ctas, 0)
                 }
-                print("rows {nr}: one launch (kb {kb}, grid {ctas}) {t_one[0].event:.1f} us events, {t_one[0].wall:.1f} us wall = {t_one[0].event / t_chain[0].event:.2f} of the chain; rows {dx * 100.0:.4f}%, logits {di * 100.0:.4f}% off the chain's\n")
+                print("rows {nr}: one launch (grid {ctas}) {t_one[0].event:.1f} us events, {t_one[0].wall:.1f} us wall = {t_one[0].event / t_chain[0].event:.2f} of the chain; rows {dx * 100.0:.4f}%, logits {di * 100.0:.4f}% off the chain's\n")
                 if (a.knock) {   // the kernel's knockouts: its rows are not the site's
                     let t_k1 <- cuda_race_arms(10, 2, a.reps, 1) $(_arm, i) {
-                        invoke(one, i % nring, i & 1, kb, ctas, 1)
+                        invoke(one, i % nring, i & 1, ctas, 1)
                     }
                     let t_k2 <- cuda_race_arms(10, 2, a.reps, 1) $(_arm, i) {
-                        invoke(one, i % nring, i & 1, kb, ctas, 2)
+                        invoke(one, i % nring, i & 1, ctas, 2)
                     }
                     let t_k3 <- cuda_race_arms(10, 2, a.reps, 1) $(_arm, i) {
-                        invoke(one, i % nring, i & 1, kb, ctas, 3)
+                        invoke(one, i % nring, i & 1, ctas, 3)
                     }
-                    print("rows {nr}: knockouts (kb {kb}, grid {ctas}) the zeroing and the meets {t_k1[0].event:.1f} us, with pass 1 {t_k2[0].event:.1f} us, with pass 2's staged rows {t_k3[0].event:.1f} us\n")
+                    let t_k9 <- cuda_race_arms(10, 2, a.reps, 1) $(_arm, i) {
+                        invoke(one, i % nring, i & 1, ctas, 9)
+                    }
+                    let t_k4 <- cuda_race_arms(10, 2, a.reps, 1) $(_arm, i) {
+                        invoke(one, i % nring, i & 1, ctas, 4)
+                    }
+                    print("rows {nr}: cut (grid {ctas}) the meets alone {t_k9[0].event:.1f} us, after pass A {t_k1[0].event:.1f} us, after B {t_k2[0].event:.1f} us, after C {t_k3[0].event:.1f} us, whole less pass D's products {t_k4[0].event:.1f} us\n")
                 }
             }
         }
