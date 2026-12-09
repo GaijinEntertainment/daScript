@@ -104,9 +104,11 @@ namespace das {
                 cast<void *>::from(lambda.capture)
             };
             auto flags = context.stopFlags; // need to save stop flags, we can be in the middle of some return or something
+            auto result = context.result;
             context.call(finFunc, argValues, 0);
             context.freeIterator((char *)this, debugInfo);
             context.stopFlags = flags;
+            context.result = result;
         }
         virtual void walk ( DataWalker & walker ) override {
             walker.beforeLambda(&lambda, lambda.getTypeInfo());
