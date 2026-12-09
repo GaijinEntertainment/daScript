@@ -8167,6 +8167,9 @@ def gemma_chat(var ct : ChatTemplate) {
 
 let private HERMES_TOOLS_PRELUDE = "# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>"   //! opens the tool block of the Hermes and the Qwen4 forms
 let QWEN4_EFFORT_LEAD = "Reasoning effort is set to "   //! the line a Qwen4 template opens every conversation with, ahead of the level
+//! ... as a Qwen4 template spells it: the lead joined to the level, a system turn at every level. A template that carries the
+//! lead inside whole sentences alone states a level only while it thinks, and is no Qwen4 template
+let QWEN4_LEVEL_LINE = "'{QWEN4_EFFORT_LEAD}' + effort"
 
 //! Install the Hermes-style tool-calling format (the Qwen2.5/Qwen3 chat template's tool block):
 //! ``<tools>`` JSON definitions in the system turn, ``<tool_call>`` JSON calls in assistant
