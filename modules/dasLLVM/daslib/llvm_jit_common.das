@@ -79,8 +79,8 @@ let public FN_JIT_ITERATOR_NEXT     = "jit_iterator_next"
 let public FN_JIT_DEBUG_ENTER       = "jit_debug_enter"
 let public FN_JIT_DEBUG_EXIT        = "jit_debug_exit"
 let public FN_JIT_DEBUG_LINE        = "jit_debug_line"
-let public FN_JIT_AST_TYPEDECL      = "jit_ast_typedecl"
-let public FN_JIT_AST_QUOTE         = "jit_ast_quote"
+let public FN_JIT_AST_TYPEDECL      = "das_ast_typedecl"
+let public FN_JIT_AST_QUOTE         = "das_ast_quote"
 let public FN_JIT_INIT_EXTERN       = "jit_init_extern_function"
 
 var public g_ctx : LLVMContextRef

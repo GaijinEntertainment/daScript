@@ -153,7 +153,6 @@ namespace das {
         uint64_t            resumedModules = 0;     // records skipped + reparsed in place
         uint64_t            resumedCorrupt = 0;     // of those, failures a rewrite REPAIRS
         bool                quietCache = false;
-        bool                fromBinary = false;
         int32_t             recordDepth = 0;
         uint64_t            servedModules = 0;
         int                 readingRecord = 0;      // >0 while a record's payload deserializes (a late require nested in it cannot read)

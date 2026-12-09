@@ -1273,7 +1273,7 @@ class JitVisitor : JitFrame {
                           hash(get_mangled_name(unsafe(reinterpret<TypeDecl?>(expr.typeexpr)))))
             arg_reg(1, CTX)
             arg_label(2, place(expr.at))
-            call_runtime(get_jit_ast_typedecl(), "jit_ast_typedecl")
+            call_runtime(get_jit_ast_typedecl(), "das_ast_typedecl")
             result(expr, Reg.rax, 64)
             return
         }

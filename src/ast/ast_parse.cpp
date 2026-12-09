@@ -896,17 +896,8 @@ namespace das {
         uint64_t file_hash = 0;
         stampModuleSource(access, fileName, file_size, file_hash);
         ModuleRecordHeader header;
-        auto & saved_hash = header.saved_hash;
-        auto & saved_size = header.saved_size;
-        auto & saved_filename = header.saved_filename;
-        auto & saved_flags = header.saved_flags;
-        auto & payload_size = header.payload_size;
-        auto & depCount = header.depCount;
-        auto & savedDeps = header.savedDeps;
-        auto & reqCount = header.reqCount;
-        auto & savedReq = header.savedReq;
-        auto & declCount = header.declCount;
-        auto & savedDecls = header.savedDecls;
+        auto & [saved_hash, saved_size, saved_filename, saved_flags, payload_size, depCount, savedDeps,
+            reqCount, savedReq, declCount, savedDecls] = header;
         if ( !readModuleRecordHeader(*serializer_read, header) ) {
             serializer_read->seenNewModule = true;
             serializer_read->failed = depCount > SER_MAX_MACRO_DEPS || reqCount > SER_MAX_MACRO_DEPS || declCount > SER_MAX_MACRO_DEPS;
@@ -1080,85 +1071,27 @@ namespace das {
         return false;
     }
 
-    struct EmbeddedModuleRecord {
-        const uint8_t * data = nullptr;
-        uint64_t        size = 0;
-        bool            stamped = false;
-        bool            stampOk = false;
-        int64_t         srcSize = -1;
-        uint64_t        srcHash = 0;
-    };
-
-    static mutex & embeddedRecordsMutex() {
+    static pair<const uint8_t *, uint64_t> embeddedRecord ( const string & fileName, const uint8_t * data = nullptr, uint64_t size = 0 ) {
         static mutex m;
-        return m;
+        static das_hash_map<string, pair<const uint8_t *, uint64_t>> records;
+        lock_guard<mutex> guard(m);
+        if ( data ) records[fileName] = make_pair(data, size);
+        auto it = records.find(fileName);
+        return it != records.end() ? it->second : pair<const uint8_t *, uint64_t>(nullptr, 0);
     }
 
-    static das_hash_map<string, EmbeddedModuleRecord> & embeddedRecords() {
-        static das_hash_map<string, EmbeddedModuleRecord> records;
-        return records;
-    }
-
-    static vector<unique_ptr<AstSerializer>> & embeddedReaders() {
+    static void keepEmbeddedReader ( unique_ptr<AstSerializer> reader ) {
+        static mutex m;
         static auto * readers = new vector<unique_ptr<AstSerializer>>();
-        return *readers;
+        lock_guard<mutex> guard(m);
+        readers->push_back(das::move(reader));
     }
 
-    static unique_ptr<AstSerializer> makeEmbeddedReader ( const EmbeddedModuleRecord & rec, size_t prefix,
-            unique_ptr<SerializationStorageVector> & storage ) {
-        storage = make_unique<SerializationStorageVector>();
-        size_t take = prefix ? min(size_t(rec.size), prefix) : size_t(rec.size);
-        storage->buffer.assign(rec.data, rec.data + take);
-        return make_unique<AstSerializer>(storage.get(), false);
-    }
-
-    static bool embeddedRecordStamp ( EmbeddedModuleRecord & rec, int64_t & size, uint64_t & hash ) {
-        if ( !rec.stamped ) {
-            rec.stamped = true;
-            unique_ptr<SerializationStorageVector> storage;
-            auto reader = makeEmbeddedReader(rec, 64, storage);
-            uint32_t magic = 0, version = 0;
-            rec.stampOk = reader->trySerialize([&](AstSerializer & serializer) {
-                serializer << magic;
-                serializer << version;
-                serializer << rec.srcHash;
-                serializer << rec.srcSize;
-            }) && magic == SER_MODULE_STREAM_MAGIC && version == AstSerializer::getVersion();
-        }
-        size = rec.srcSize;
-        hash = rec.srcHash;
-        return rec.stampOk;
-    }
-
-    static bool embeddedDependenciesMatch ( const ProgramPtr & program, const FileAccessPtr & access, string & stale ) {
-        das_set<Module *> seen;
-        vector<Module *> work;
-        Module * self = program->thisModule.get();
-        for ( auto & kv : self->requireModule ) work.push_back(kv.first);
-        while ( !work.empty() ) {
-            Module * m = work.back();
-            work.pop_back();
-            if ( !m || m == self || !seen.insert(m).second ) continue;
-            if ( (m->builtIn && !m->promoted) || m->fileName.empty() ) continue;
-            int64_t recSize = -1, curSize = -1;
-            uint64_t recHash = 0, curHash = 0;
-            bool known = false;
-            {
-                lock_guard<mutex> guard(embeddedRecordsMutex());
-                auto & records = embeddedRecords();
-                auto it = records.find(m->fileName);
-                known = it != records.end() && embeddedRecordStamp(it->second, recSize, recHash);
-            }
-            if ( !known ) {
-                stale = m->fileName;
-                return false;
-            }
-            stampModuleSource(access, m->fileName, curSize, curHash);
-            if ( curSize != recSize || curHash != recHash ) {
-                stale = m->fileName;
-                return false;
-            }
-            for ( auto & kv : m->requireModule ) work.push_back(kv.first);
+    static bool requiresServedFromBinary ( Module * self ) {
+        for ( auto & kv : self->requireModule ) {
+            Module * m = kv.first;
+            if ( !m || m == self || (m->builtIn && !m->promoted) || m->fileName.empty() ) continue;
+            if ( !m->fromBinary ) return false;
         }
         return true;
     }
@@ -1181,21 +1114,8 @@ namespace das {
             return !commentReader;
         }, "*");
         if ( commentReader ) return false;
-        EmbeddedModuleRecord rec;
-        {
-            lock_guard<mutex> guard(embeddedRecordsMutex());
-            auto & records = embeddedRecords();
-            auto it = records.find(fileName);
-            if ( it == records.end() ) return false;
-            int64_t recSize = -1;
-            uint64_t recHash = 0;
-            if ( !embeddedRecordStamp(it->second, recSize, recHash) ) return false;
-            rec = it->second;
-        }
-        int64_t curSize = -1;
-        uint64_t curHash = 0;
-        stampModuleSource(access, fileName, curSize, curHash);
-        if ( curSize < 0 || curSize != rec.srcSize || curHash != rec.srcHash ) return false;
+        auto rec = embeddedRecord(fileName);
+        if ( !rec.first ) return false;
         const CodeOfPolicies policies = program->policies;
         auto writeMark = stream.write ? stream.write->parsedModules.size() : 0;
         unique_ptr<AstSerializer> reader;
@@ -1203,10 +1123,9 @@ namespace das {
         for ( int attempt = 0; attempt != 2 && !ok; ++attempt ) {
             if ( attempt && !reader->resumedCorrupt ) break;
             auto storage = make_unique<SerializationStorageVector>();
-            storage->buffer.assign(rec.data, rec.data + rec.size);
+            storage->buffer.assign(rec.first, rec.first + rec.second);
             reader = make_unique<AstSerializer>(storage.get(), false);
             reader->quietCache = true;
-            reader->fromBinary = true;
             program->policies = policies;
             program->policies.module_cache = true;
             if ( attempt ) program->policies.threadlock_context = !policies.threadlock_context;
@@ -1214,8 +1133,7 @@ namespace das {
             reader->moduleLibrary = nullptr;
             reader->buffer = nullptr;
         }
-        string stale;
-        if ( ok && !embeddedDependenciesMatch(program, access, stale) ) {
+        if ( ok && !requiresServedFromBinary(program->thisModule.get()) ) {
             if ( stream.write ) stream.write->parsedModules.resize(writeMark);
             replaceProgramKeepGcRootValid(program);
             ok = false;
@@ -1223,9 +1141,9 @@ namespace das {
         program->policies.module_cache = policies.module_cache;
         program->policies.threadlock_context = policies.threadlock_context;
         if ( ok ) {
+            program->thisModule->fromBinary = true;
             served = reader.get();
-            lock_guard<mutex> guard(embeddedRecordsMutex());
-            embeddedReaders().push_back(das::move(reader));
+            keepEmbeddedReader(das::move(reader));
         }
         return ok;
     }
@@ -1278,11 +1196,7 @@ namespace das {
 
     extern "C" DAS_CC_API void das_aot_register_module_record ( const char * fileName, const void * data, uint64_t size ) {
         if ( !fileName || !data || !size ) return;
-        lock_guard<mutex> guard(embeddedRecordsMutex());
-        auto & rec = embeddedRecords()[fileName];
-        rec = EmbeddedModuleRecord();
-        rec.data = (const uint8_t *) data;
-        rec.size = size;
+        embeddedRecord(fileName, (const uint8_t *) data, size);
     }
 
     bool detectGen2Syntax ( const char * text, uint32_t length, bool& value ) {

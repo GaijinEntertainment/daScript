@@ -71,7 +71,7 @@ is refuted.
   write to a variable in a register is an insert into that register.
 
 - **A quote is not compiled.** `quote(...)` hands out a copy of an expression the program
-  holds. The runtime's `jit_ast_quote` finds that expression by key in the context's table,
+  holds. The runtime's `das_ast_quote` finds that expression by key in the context's table,
   and the compiler fills the table only for a function linked ahead of time
   (`linkAstConstants`, `src/ast/ast_simulate.cpp`, repo root), so a function with a quote
   stays with the interpreter - under the LLVM JIT too. The change: the table is filled for a

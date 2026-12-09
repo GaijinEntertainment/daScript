@@ -258,7 +258,7 @@ namespace das {
         }
         virtual void aotPrefix ( TextWriter & ss, ExpressionPtr expr ) override {
             auto tName = static_cast<ExprTypeInfo *>(expr)->typeexpr->getMangledName();
-            ss << "(TypeDecl *)das::jit_ast_typedecl(0x" << HEX << hash_blockz64((uint8_t *)tName.c_str()) << DEC
+            ss << "(TypeDecl *)das::das_ast_typedecl(0x" << HEX << hash_blockz64((uint8_t *)tName.c_str()) << DEC
                 << "ul,__context__,(LineInfoArg *)(&LineInfo::g_LineInfoNULL))";
         }
         virtual bool noAot ( ExpressionPtr ) const override {

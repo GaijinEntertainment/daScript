@@ -1,8 +1,11 @@
 #include "daScript/misc/platform.h"
 
 #include "daScript/ast/ast.h"
+#include "daScript/simulate/aot_builtin_ast.h"
 #include "daScript/ast/ast_visitor.h"
 #include "daScript/simulate/standalone_ctx_utils.h"
+
+#include <inttypes.h>
 
 namespace das {
 
@@ -3132,4 +3135,26 @@ namespace das {
         return result.second ? result.first : 0;
     }
 
+    void * das_ast_typedecl ( uint64_t hash, Context * context, LineInfoArg * at ) {
+        if ( context->astConstants ) {
+            auto it = context->astConstants->find(hash);
+            if ( it != context->astConstants->end() ) return (void *) new TypeDecl(*(TypeDecl *) it->second);
+        }
+        if ( !context->thisProgram ) context->throw_error_at(at, "can't get ast_typeinfo, no program. is 'options rtti' missing?");
+        auto ti = context->thisProgram->astTypeInfo.find(hash);
+        if ( ti==context->thisProgram->astTypeInfo.end() ) {
+            context->throw_error_at(at, "can't find ast_typeinfo for hash %" PRIx64, hash);
+        }
+        auto info = ti->second;
+        return (void*) new TypeDecl(*info);
+    }
+
+    void * das_ast_quote ( uint64_t key, Context * context, LineInfoArg * at ) {
+        if ( context->astConstants ) {
+            auto it = context->astConstants->find(key);
+            if ( it != context->astConstants->end() ) return (void *) ((Expression *) it->second)->clone();
+        }
+        context->throw_error_at(at, "quote( ) is not linked in this context, key %" PRIx64, key);
+        return nullptr;
+    }
 }

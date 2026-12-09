@@ -1957,7 +1957,7 @@ class public CppAot : AstVisitor {
     def override visitExprQuote(var that : ExprQuote?) : ExpressionPtr {
         let qtype = describeCppType(that._type, DescribeConfig(cross_platform = cross_platform))
         let qkey = fmt(":x", get_quote_key(bodyFunction, that))
-        write(*ss, "(({qtype})das::jit_ast_quote(0x{qkey}ul,__context__,{AOT_FAKE_LINE_INFO}))")
+        write(*ss, "(({qtype})das::das_ast_quote(0x{qkey}ul,__context__,{AOT_FAKE_LINE_INFO}))")
         return that;
     }
     def outPolicy(decl : TypeDeclPtr) {
