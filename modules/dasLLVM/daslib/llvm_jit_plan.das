@@ -1372,14 +1372,21 @@ struct public JitPlan {
 def public report_collect_errors(var plan : JitPlan) : bool {
     //! Logs every function the JIT would compile that reaches a heap collection without proof; true when the program must not be jitted.
     if (plan.gen_exe || plan.gen_lib) return false
+    var proven : array<FunctionPtr>
     var failed = false
     for (fun in plan.candidates) {
         let why = collect_carrier_violation(fun)
-        if (!empty(why)) {
-            to_log(LOG_ERROR, "LLVM JIT: {describe(fun.at)}: function '{fun.name}' can reach heap_collect, and {why}; mark it [no_jit] to keep it interpreted\n")
-            failed = true
+        if (empty(why)) {
+            proven |> push(fun)
+        } else {
+            let level = plan.emit_aot_object ? LOG_WARNING : LOG_ERROR
+            let what = "function '{fun.name}' can reach heap_collect, and {why}"
+            let hint = "mark it [no_jit] to keep it interpreted"
+            to_log(level, "LLVM JIT: {describe(fun.at)}: {what}; {hint}\n")
+            failed = !plan.emit_aot_object
         }
     }
+    plan.candidates <- proven
     return failed
 }
 
