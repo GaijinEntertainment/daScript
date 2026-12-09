@@ -265,12 +265,10 @@ namespace das {
             thisNode = node;
         }
         virtual void op ( const char * name, uint32_t typeSize, const string & typeName ) override {
-            SimNodeInfo ni;
+            auto & ni = info[thisNode];
             ni.name = name;
             ni.typeName = typeName;
             ni.typeSize = typeSize;
-            info[thisNode] = ni;
-
         }
         das_hash_map<SimNode *,SimNodeInfo>  info;
         SimNode * thisNode = nullptr;
