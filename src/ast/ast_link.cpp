@@ -41,7 +41,8 @@ namespace das {
         }
         library.foreach([&](Module * pm) -> bool {
             for ( auto & func : pm->functions.each() ) {
-                if ( program->isUsed(func) && !func->builtIn && !func->isTemplate ) {
+                if ( func->builtIn ) continue;
+                if ( program->isUsed(func) && !func->isTemplate ) {
                     auto index = program->totalFunctions++;
                     program->setIndex(func, index);
                     linkedFunctions.push_back(func);
@@ -62,7 +63,7 @@ namespace das {
                         logs << "\n";
                     }
                 }
-                else if ( !func->builtIn ) {
+                else {
                     program->setIndex(func, -2);
                 }
             }
