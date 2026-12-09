@@ -6,9 +6,9 @@ covers the fusion engine, the `simulate_fusion*` files.
 
 A fused node is one interpreter node that replaces a node and the simple children it reads
 through: a local, an argument, a global, a constant. `fusionContext` (`simulate_fusion.cpp`)
-walks every function a round at a time, children before their parent, until a round fuses
-nothing. A node fused in one round is seen by its parent in the next round under its fused
-name: the op name followed by the source name of each operand, `PtrAtR2VGlobAny` for one.
+walks every function once, children before their parent. A fused node is named and offered
+for fusion again at once, so its parent sees it under its fused name: the op name followed
+by the source name of each operand, `PtrAtR2VGlobAny` for one.
 
 The semantic hash of a function is taken from its fused tree. A new fused node therefore
 changes the hash of every function that gets it, and AOT output is tied to the fusion level

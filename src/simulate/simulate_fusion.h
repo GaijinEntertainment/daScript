@@ -102,6 +102,7 @@ namespace das {
             return rn.id;
         }
         void build ();
+        void collect ( SimNode * node );
         const SimNodeName * find ( SimNode * node ) const {
             if ( lastNode[0]==node ) return lastName[0];
             if ( lastNode[1]==node ) return lastName[1];

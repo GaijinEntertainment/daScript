@@ -339,6 +339,29 @@ namespace das {
         SimNode * thisNode = nullptr;
     };
 
+    struct SimNodeNameCollector : SimNodeCollector {
+        SimNodeNameCollector ( SimNodeInfoLookup & ni ) : SimNodeCollector(ni) {}
+        virtual void sub ( SimNode **, uint32_t, const char * ) override {}
+        virtual SimNode * sub ( SimNode * node, const char * ) override { return node; }
+    };
+
+    void SimNodeInfoLookup::collect ( SimNode * node ) {
+        size_t first = collected.size();
+        SimNodeNameCollector collector(*this);
+        node->visit(collector);
+        lastNode[0] = lastNode[1] = nullptr;
+        if ( collected.size() * 2 > slots.size() ) {
+            build();
+            return;
+        }
+        for ( size_t i=first, is=collected.size(); i!=is; ++i ) {
+            const auto & ni = collected[i];
+            size_t slot = (uint64_t(intptr_t(ni.node)) * 0x9E3779B97F4A7C15ull) >> shift;
+            while ( slots[slot].node && slots[slot].node!=ni.node ) slot = (slot + 1) & (slots.size() - 1);
+            slots[slot] = ni;
+        }
+    }
+
 #if DAS_FUSION
     static constexpr int g_fusionTableCount = int(sizeof(g_fusionTables) / sizeof(g_fusionTables[0]));
     static_assert(g_fusionTableCount <= 32, "fusion table mask is 32 bits");
@@ -346,11 +369,8 @@ namespace das {
 #endif
 
     struct SimFusion : SimVisitor {
-        SimFusion ( Context * ctx, TextWriter & wr, const SimNodeInfoLookup & ni, vector<uint32_t> & cs, vector<const FusionEntry *> & cl )
+        SimFusion ( Context * ctx, TextWriter & wr, SimNodeInfoLookup & ni, vector<uint32_t> & cs, vector<const FusionEntry *> & cl )
             : context(ctx), ss(wr), info(ni), candidateStart(cs), candidateList(cl) {
-        }
-        void fuse() {
-            fused = true;
         }
 #if DAS_FUSION
         uint32_t candidates ( uint32_t id ) {
@@ -379,51 +399,45 @@ namespace das {
 #endif
         virtual SimNode * visit ( SimNode * node ) override {
 #if DAS_FUSION
-            auto ni = info.find(node);
-            for ( uint32_t c = candidates(ni ? uint32_t(ni - info.names.data()) : 0); candidateList[c]; ++c ) {
-                auto newNode = candidateList[c]->point->fuse(info, node, context);
-                if ( newNode != node ) {
-                    fuse();
-                    return newNode;
+            for ( ;; ) {
+                auto ni = info.find(node);
+                SimNode * newNode = node;
+                for ( uint32_t c = candidates(ni ? uint32_t(ni - info.names.data()) : 0); candidateList[c] && newNode==node; ++c ) {
+                    newNode = candidateList[c]->point->fuse(info, node, context);
                 }
+                if ( newNode==node ) break;
+                node = newNode;
+                info.collect(node);
             }
 #endif
-            return SimVisitor::visit(node);
+            return node;
         }
         Context * context = nullptr;
         TextWriter & ss;
-        bool fused = false;
-        const SimNodeInfoLookup & info;
+        SimNodeInfoLookup & info;
         vector<uint32_t> & candidateStart;
         vector<const FusionEntry *> & candidateList;
     };
 
     void fusionContext ( Context & context, TextWriter & logs, bool enableFusion ) {
         if ( !enableFusion ) return;
-        vector<SimNode **> pending;
-        pending.reserve(context.totalVariables + context.totalFunctions);
-        for ( int g=0, gs=context.totalVariables; g!=gs; ++g ) {
-            GlobalVariable * var = context.globalVariables + g;
-            if ( var->init ) pending.push_back(&var->init);
-        }
-        for ( int i=0, is=context.totalFunctions; i!=is; ++i ) {
-            pending.push_back(&context.getFunction(i)->code);
-        }
         SimNodeInfoLookup info;
         vector<uint32_t> candidateStart;
         vector<const FusionEntry *> candidateList;
-        while ( !pending.empty() ) {
-            size_t kept = 0;
-            for ( auto root : pending ) {
-                info.collected.clear();
-                SimNodeCollector collector(info);
-                (*root)->visit(collector);
-                info.build();
-                SimFusion fuse(&context, logs, info, candidateStart, candidateList);
-                *root = (*root)->visit(fuse);
-                if ( fuse.fused ) pending[kept++] = root;
-            }
-            pending.resize(kept);
+        auto fuseRoot = [&]( SimNode *& root ) {
+            info.collected.clear();
+            SimNodeCollector collector(info);
+            root->visit(collector);
+            info.build();
+            SimFusion fuse(&context, logs, info, candidateStart, candidateList);
+            root = root->visit(fuse);
+        };
+        for ( int g=0, gs=context.totalVariables; g!=gs; ++g ) {
+            GlobalVariable * var = context.globalVariables + g;
+            if ( var->init ) fuseRoot(var->init);
+        }
+        for ( int i=0, is=context.totalFunctions; i!=is; ++i ) {
+            fuseRoot(context.getFunction(i)->code);
         }
     }
 }
