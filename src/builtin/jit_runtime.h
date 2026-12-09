@@ -36,6 +36,8 @@ namespace das {
     void * das_get_jit_free_heap ();
     void * das_get_jit_free_persistent ();
     void * das_get_jit_array_resize ();
+    void * das_get_jit_array_lock ();
+    void * das_get_jit_array_unlock ();
     void * das_get_jit_table_at ( int32_t baseType, Context * context, LineInfoArg * at );
     void * das_get_jit_table_erase ( int32_t baseType, Context * context, LineInfoArg * at );
     void * das_get_jit_table_find ( int32_t baseType, Context * context, LineInfoArg * at );
@@ -47,6 +49,10 @@ namespace das {
     const char * das_get_jit_string_table_at_with_hash_link_name ();
     const char * das_get_jit_string_table_at_after_packed_miss_link_name ();
     void * das_get_jit_str_cat ();
+    void * das_get_jit_str_cmp ();
+    void * das_get_jit_half_op ();
+    void * das_get_jit_half_to_float ();
+    void * das_get_jit_float_to_half ();
     void * das_get_jit_ast_typedecl ();
     void * das_get_jit_make_block ();
     void * das_get_jit_das_to_env ();

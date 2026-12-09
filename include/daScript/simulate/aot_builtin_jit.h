@@ -17,6 +17,11 @@ namespace das {
     typedef TypeDecl * TypeDeclPtr;
 
     float4 das_invoke_code ( void * pfun, vec4f anything, void * cmres, Context * context );
+    void * das_alloc_jit_code ( uint64_t size );
+    bool das_protect_jit_code ( void * code, uint64_t size );
+    void das_free_jit_code ( void * code, uint64_t size );
+    bool das_add_jit_unwind ( void * code, void * table, uint32_t count );
+    void das_remove_jit_unwind ( void * table );
     bool das_is_jit_function ( const Func func );
     bool das_is_aot_function ( const Func func );
     bool das_has_jit_fastpath ( const Func func );

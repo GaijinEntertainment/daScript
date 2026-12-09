@@ -650,12 +650,27 @@ namespace das {
             addExternInline<DAS_BIND_FUN(das_invoke_code)>(*this, lib, "invoke_code",
                 SideEffects::worstDefault, "das_invoke_code")
                     ->args({"code","arguments","cmres","context"})->unsafeOperation = true;
+            addExternInline<DAS_BIND_FUN(das_alloc_jit_code)>(*this, lib, "alloc_jit_code",
+                SideEffects::worstDefault, "das_alloc_jit_code")
+                    ->args({"size"});
+            addExternInline<DAS_BIND_FUN(das_protect_jit_code)>(*this, lib, "protect_jit_code",
+                SideEffects::worstDefault, "das_protect_jit_code")
+                    ->args({"code","size"})->unsafeOperation = true;
+            addExternInline<DAS_BIND_FUN(das_free_jit_code)>(*this, lib, "free_jit_code",
+                SideEffects::worstDefault, "das_free_jit_code")
+                    ->args({"code","size"})->unsafeOperation = true;
+            addExternInline<DAS_BIND_FUN(das_add_jit_unwind)>(*this, lib, "add_jit_unwind",
+                SideEffects::worstDefault, "das_add_jit_unwind")
+                    ->args({"code","table","count"})->unsafeOperation = true;
+            addExternInline<DAS_BIND_FUN(das_remove_jit_unwind)>(*this, lib, "remove_jit_unwind",
+                SideEffects::worstDefault, "das_remove_jit_unwind")
+                    ->args({"table"})->unsafeOperation = true;
             addExternInline<DAS_BIND_FUN(das_instrument_jit)>(*this, lib, "instrument_jit",
                 SideEffects::worstDefault, "das_instrument_jit")
                     ->args({"code","function","at", "context"})->unsafeOperation = true;
             addExternInline<DAS_BIND_FUN(das_remove_jit)>(*this, lib, "remove_jit",
                 SideEffects::worstDefault, "das_remove_jit")
-                    ->args({"function"})->unsafeOperation = true;
+                    ->takesWideInvokeSignature()->args({"function"})->unsafeOperation = true;
             addExternInline<DAS_BIND_FUN(das_has_jit_fastpath)>(*this, lib, "has_jit_fastpath",
                 SideEffects::none, "das_has_jit_fastpath")
                     ->args({"function"});
@@ -708,6 +723,10 @@ namespace das {
                 SideEffects::none, "das_get_jit_free_persistent");
             addExternInline<DAS_BIND_FUN(das_get_jit_array_resize)>(*this, lib, "get_jit_array_resize",
                 SideEffects::none, "das_get_jit_array_resize");
+            addExternInline<DAS_BIND_FUN(das_get_jit_array_lock)>(*this, lib, "get_jit_array_lock",
+                SideEffects::none, "das_get_jit_array_lock");
+            addExternInline<DAS_BIND_FUN(das_get_jit_array_unlock)>(*this, lib, "get_jit_array_unlock",
+                SideEffects::none, "das_get_jit_array_unlock");
             addExternInline<DAS_BIND_FUN(das_get_jit_table_at)>(*this, lib, "get_jit_table_at",
                 SideEffects::none, "das_get_jit_table_at");
             addExternInline<DAS_BIND_FUN(das_get_jit_table_erase)>(*this, lib, "get_jit_table_erase",
@@ -748,6 +767,14 @@ namespace das {
                 SideEffects::none, "das_get_context_shared_size");
             addExternInline<DAS_BIND_FUN(das_get_jit_str_cat)>(*this, lib, "get_jit_str_cat",
                 SideEffects::none, "das_get_jit_str_cat");
+            addExternInline<DAS_BIND_FUN(das_get_jit_str_cmp)>(*this, lib, "get_jit_str_cmp",
+                SideEffects::none, "das_get_jit_str_cmp");
+            addExternInline<DAS_BIND_FUN(das_get_jit_half_op)>(*this, lib, "get_jit_half_op",
+                SideEffects::none, "das_get_jit_half_op");
+            addExternInline<DAS_BIND_FUN(das_get_jit_half_to_float)>(*this, lib, "get_jit_half_to_float",
+                SideEffects::none, "das_get_jit_half_to_float");
+            addExternInline<DAS_BIND_FUN(das_get_jit_float_to_half)>(*this, lib, "get_jit_float_to_half",
+                SideEffects::none, "das_get_jit_float_to_half");
             addExternInline<DAS_BIND_FUN(das_get_jit_make_block)>(*this, lib, "get_jit_make_block",
                 SideEffects::none, "das_get_jit_make_block");
             addExternInline<DAS_BIND_FUN(das_get_jit_das_to_env)>(*this, lib, "get_jit_das_to_env",
@@ -853,6 +880,7 @@ namespace das {
             static_assert(offsetof(Context, tempStringBusy)==offsetof(Context, tempStringWanted)+1, "the JIT arms both with one store");
             addConstant<uint32_t>(*this, "CONTEXT_OFFSET_OF_TEMP_STRING_WANTED", uint32_t(uint32_t(offsetof(Context, tempStringWanted))));
             addConstant<uint32_t>(*this, "CONTEXT_OFFSET_OF_FAST_CALL_DEPTH", uint32_t(offsetof(Context, fastCallDepth)));
+            addConstant<uint32_t>(*this, "CONTEXT_OFFSET_OF_FRAMED_CALL_DEPTH", uint32_t(offsetof(Context, framedCallDepth)));
             // lets make sure its all aot ready
             verifyAotReady();
         }
