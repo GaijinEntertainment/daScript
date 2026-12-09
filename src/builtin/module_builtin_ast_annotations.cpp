@@ -257,8 +257,14 @@ namespace das {
             char * descr = context->code->allocateName(exprTypeInfo->typeexpr->getMangledName());
             return context->code->makeNode<SimNode_AstGetTypeDecl>(expr->at, exprTypeInfo->typeexpr, descr);
         }
+        virtual void aotPrefix ( TextWriter & ss, ExpressionPtr expr ) override {
+            auto tName = static_cast<ExprTypeInfo *>(expr)->typeexpr->getMangledName();
+            ss << "(TypeDecl *)das::jit_ast_typedecl(0x" << HEX << hash_blockz64((uint8_t *)tName.c_str()) << DEC
+                << "ul,__context__,(LineInfoArg *)(&LineInfo::g_LineInfoNULL))";
+        }
         virtual bool noAot ( ExpressionPtr ) const override {
-            return true;
+            auto env = daScriptEnvironment::getBound();
+            return !(env && env->g_Program && env->g_Program->policies.aot_macros);
         }
     };
 

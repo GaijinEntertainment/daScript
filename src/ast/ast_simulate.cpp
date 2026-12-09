@@ -4020,6 +4020,7 @@ namespace das
         buildMNLookup(context, lookupFunctionTable, logs);
         buildGMNLookup(context, logs);
         buildADLookup(context, logs);
+        context.astConstants.reset();
         if ( totalFunctions ) {
             for ( auto pfun : lookupFunctionTable ) {
                 auto index = indexOf(pfun);
@@ -4380,6 +4381,68 @@ namespace das
         }
     }
 
+    struct AstConstantWalk : Visitor {
+        vector<ExprQuote *> quotes;
+        vector<ExprTypeInfo *> typeDecls;
+        virtual void preVisit ( ExprQuote * expr ) override {
+            Visitor::preVisit(expr);
+            quotes.push_back(expr);
+        }
+        virtual void preVisit ( ExprTypeInfo * expr ) override {
+            Visitor::preVisit(expr);
+            if ( expr->trait=="ast_typedecl" && expr->typeexpr ) typeDecls.push_back(expr);
+        }
+    };
+
+    template <typename TT>
+    static void forEachQuoteKey ( Function * fun, const vector<ExprQuote *> & quotes, TT && cb ) {
+        uint64_t mnh = fun->getMangledNameHash();
+        for ( size_t i=0, is=quotes.size(); i!=is; ++i ) {
+            const auto & at = quotes[i]->at;
+            uint64_t ordinal = 0;
+            for ( size_t j=0; j!=i; ++j ) {
+                const auto & bt = quotes[j]->at;
+                if ( bt.line==at.line && bt.column==at.column && bt.last_line==at.last_line && bt.last_column==at.last_column ) ordinal++;
+            }
+            uint64_t key = mnh;
+            for ( uint64_t v : { uint64_t(at.line), uint64_t(at.column), uint64_t(at.last_line), uint64_t(at.last_column), ordinal } ) {
+                key = (key ^ v) * 0x100000001b3ull;
+            }
+            cb(quotes[i], key);
+        }
+    }
+
+    uint64_t getQuoteKey ( Function * fun, const Expression * quote ) {
+        AstConstantWalk walk;
+        fun->visit(walk);
+        uint64_t res = 0;
+        forEachQuoteKey(fun, walk.quotes, [&]( ExprQuote * q, uint64_t key ) {
+            if ( q==quote ) res = key;
+        });
+        return res;
+    }
+
+    bool functionHasAstConstants ( Function * fun ) {
+        AstConstantWalk walk;
+        fun->visit(walk);
+        return !walk.quotes.empty() || !walk.typeDecls.empty();
+    }
+
+    static void linkAstConstants ( Context & context, Function * fun ) {
+        AstConstantWalk walk;
+        fun->visit(walk);
+        if ( walk.quotes.empty() && walk.typeDecls.empty() ) return;
+        if ( !context.astConstants ) context.astConstants = make_shared<das_hash_map<uint64_t,void *>>();
+        auto & table = *context.astConstants;
+        forEachQuoteKey(fun, walk.quotes, [&]( ExprQuote * q, uint64_t key ) {
+            table[key] = q->arguments[0];
+        });
+        for ( auto ti : walk.typeDecls ) {
+            auto tName = ti->typeexpr->getMangledName();
+            table[hash_blockz64((uint8_t *)tName.c_str())] = ti->typeexpr;
+        }
+    }
+
     bool Program::linkPrebuilt ( Context & context, Function * fn, SimFunction & gfun ) {
         if ( !isCompilingMacros || folding || !fn->module->fromBinary ) return false;
         void * publ = fn->noAot ? nullptr : findPrebuiltFunction(gfun.mangledNameHash);
@@ -4390,6 +4453,7 @@ namespace das
         gfun.code = AotFactory(publ)(context);
         gfun.jit = true;
         gfun.jitFunction = gfun.code->rtti_node_jitFunction();
+        if ( prebuiltHasAstConstants(gfun.mangledNameHash) ) linkAstConstants(context, fn);
         return true;
     }
 
@@ -4430,6 +4494,7 @@ namespace das
                         fn.aotFunction = fcb->aotFunction;
                     }
                     linkedPerModule[fnn[fni]->module] += 1;
+                    if ( policies.aot_macros && (!isLlvmAot || prebuiltHasAstConstants(fn.mangledNameHash)) ) linkAstConstants(context, fnn[fni]);
                     if ( logIt ) logs << fn.mangledName << " AOT=0x" << HEX << semHash << DEC << "\n";
                 } else {
                     if ( logIt ) logs << "NOT FOUND " << fn.mangledName << " AOT=0x" << HEX << semHash << DEC << "\n";

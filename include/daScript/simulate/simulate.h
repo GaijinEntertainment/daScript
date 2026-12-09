@@ -979,6 +979,7 @@ namespace das
         shared_ptr<NameLookup> functionLookup;
         shared_ptr<NameLookup> variableLookup;
         shared_ptr<das_hash_map<uint64_t,uint64_t>> tabAdLookup;
+        shared_ptr<das_hash_map<uint64_t,void *>> astConstants;
     public:
         class Program * thisProgram = nullptr;
         class DebugInfoHelper * thisHelper = nullptr;

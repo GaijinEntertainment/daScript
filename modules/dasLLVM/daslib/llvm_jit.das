@@ -4265,8 +4265,16 @@ class public LlvmJitVisitor : AstVisitor {
     }
 
 // ExprQuote
-    def override preVisitExprQuote(expr : ExprQuote?) : void {
-        unsupported(expr, "raw quote( ) is not jit-able - daslib/quote lowering (the aot_macros gate) did not run for this module")
+    def override visitExprQuote(expr : ExprQuote?) : ExpressionPtr {
+        var params = fixed_array(
+            types.ConstI64(get_quote_key(thisFunc, expr)),
+            get_context_param(),
+            get_line_info_ptr(expr.at)
+        )
+        var typ = g_fn_types[FN_JIT_AST_QUOTE]
+        let quote_fn = LLVMGetNamedFunction(g_mod, FN_JIT_AST_QUOTE)
+        setE(expr, LLVMBuildCall2(g_builder, typ, quote_fn, params, ""))
+        return expr
     }
 
 // ExprIfThenElse
@@ -9051,8 +9059,9 @@ class public DisableJitVisitor : AstVisitor {
     }
 
     def override preVisitExprQuote(expr : ExprQuote?) : void {
-        decline("raw quote( ) - daslib/quote lowering (the aot_macros gate) did not run " +
-            "for this module at {describe(expr.at)}")
+        if (!g_emit_aot_object_globals) {
+            decline("quote( ) at {describe(expr.at)}")
+        }
     }
 
     def override preVisitExprForBody(expr : ExprFor?) : void {

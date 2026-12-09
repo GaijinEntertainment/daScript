@@ -158,6 +158,19 @@ namespace das {
         return it != llvmAotByName().end() ? it->second : nullptr;
     }
 
+    static das_hash_map<uint64_t,bool> & llvmAotAstConstants() {
+        static das_hash_map<uint64_t,bool> registered;
+        return registered;
+    }
+
+    extern "C" DAS_API void das_aot_register_ast_constants ( uint64_t mangledNameHash, void * ) {
+        llvmAotAstConstants()[mangledNameHash] = true;
+    }
+
+    bool prebuiltHasAstConstants ( uint64_t mangledNameHash ) {
+        return llvmAotAstConstants().find(mangledNameHash) != llvmAotAstConstants().end();
+    }
+
     extern "C" DAS_API void das_aot_register_declined ( uint64_t aotHash, const char * reason ) {
         llvmAotEntries().emplace_back(aotHash, AotFactory::declined(reason));
     }
@@ -1025,6 +1038,10 @@ extern "C" {
     }
 
     DAS_API void * jit_ast_typedecl ( uint64_t hash, Context * context, LineInfoArg * at ) {
+        if ( context->astConstants ) {
+            auto it = context->astConstants->find(hash);
+            if ( it != context->astConstants->end() ) return (void *) new TypeDecl(*(TypeDecl *) it->second);
+        }
         if ( !context->thisProgram ) context->throw_error_at(at, "can't get ast_typeinfo, no program. is 'options rtti' missing?");
         auto ti = context->thisProgram->astTypeInfo.find(hash);
         if ( ti==context->thisProgram->astTypeInfo.end() ) {
@@ -1032,6 +1049,15 @@ extern "C" {
         }
         auto info = ti->second;
         return (void*) new TypeDecl(*info);
+    }
+
+    DAS_API void * jit_ast_quote ( uint64_t key, Context * context, LineInfoArg * at ) {
+        if ( context->astConstants ) {
+            auto it = context->astConstants->find(key);
+            if ( it != context->astConstants->end() ) return (void *) ((Expression *) it->second)->clone();
+        }
+        context->throw_error_at(at, "quote( ) is not linked in this context, key %" PRIx64, key);
+        return nullptr;
     }
 }
 
@@ -1078,6 +1104,7 @@ extern "C" {
     void *das_get_jit_initialize_fileinfo () { return (void*)&jit_initialize_fileinfo; }
     void *das_get_jit_free_fileinfo () { return (void*)&jit_free_fileinfo; }
     void *das_get_jit_ast_typedecl () { return (void*)&jit_ast_typedecl; }
+    void *das_get_jit_ast_quote () { return (void*)&jit_ast_quote; }
 
 #if DAS_JIT_WIN64
     struct JitSehMemory {

@@ -80,6 +80,7 @@ let public FN_JIT_DEBUG_ENTER       = "jit_debug_enter"
 let public FN_JIT_DEBUG_EXIT        = "jit_debug_exit"
 let public FN_JIT_DEBUG_LINE        = "jit_debug_line"
 let public FN_JIT_AST_TYPEDECL      = "jit_ast_typedecl"
+let public FN_JIT_AST_QUOTE         = "jit_ast_quote"
 let public FN_JIT_INIT_EXTERN       = "jit_init_extern_function"
 
 var public g_ctx : LLVMContextRef
@@ -1005,6 +1006,8 @@ def public init_jit_state(target : JitTarget;  // nolint:STYLE038 - order-couple
         get_jit_debug_line(), fixed_array(nounwind, willreturn), (nocapture, [0, 1, 2]))
     jit_add_extern(FN_JIT_AST_TYPEDECL, jit_fn_type($(hash : int64; ctx, at : void?) : void? {}),
         get_jit_ast_typedecl(), fixed_array(nounwind, willreturn), (nocapture, [1, 2]))
+    jit_add_extern(FN_JIT_AST_QUOTE, jit_fn_type($(key : int64; ctx, at : void?) : void? {}),
+        get_jit_ast_quote(), fixed_array(nounwind, willreturn), (nocapture, [1, 2]))
     jit_add_extern(FN_JIT_INIT_EXTERN, jit_fn_type($(moduleName, funcMangledName, dllGlobal : void?) : void {}),
         get_jit_init_extern_function(), fixed_array(nounwind, willreturn), (nocapture, [0, 1, 2]))
 }

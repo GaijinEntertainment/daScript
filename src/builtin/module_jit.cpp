@@ -799,6 +799,8 @@ namespace das {
                 SideEffects::none, "das_get_jit_iterator_close");
             addExternInline<DAS_BIND_FUN(das_get_jit_ast_typedecl)>(*this, lib, "get_jit_ast_typedecl",
                 SideEffects::none, "das_get_jit_ast_typedecl");
+            addExternInline<DAS_BIND_FUN(das_get_jit_ast_quote)>(*this, lib, "get_jit_ast_quote",
+                SideEffects::none, "das_get_jit_ast_quote");
             addExternInline<DAS_BIND_FUN(das_get_jit_new)>(*this, lib,  "get_jit_new",
                 SideEffects::none, "das_get_jit_new")->args({"ann"});
             addExternInline<DAS_BIND_FUN(das_get_jit_delete)>(*this, lib,  "get_jit_delete",

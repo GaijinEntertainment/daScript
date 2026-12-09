@@ -538,12 +538,6 @@ class public NoAotMarker : AstVisitor {
             }
         }
     }
-    def override preVisitExprQuote(expr : ExprQuote?) {
-        if (func != null && !func.flags.noAot) {
-            func.flags.noAot = true
-            to_log(LOG_ERROR, "{describe(expr.at)}: quote( ) survived to AOT with aot_macros enabled - daslib/quote lowering did not run; require daslib/templates_boost (or daslib/quote) in the module containing the quote. Function '{func.name}' excluded from AOT.\n")
-        }
-    }
 };
 
 def public report_unproven_collect_carriers(program : ProgramPtr; all_modules : bool) {
@@ -1961,7 +1955,9 @@ class public CppAot : AstVisitor {
         return that;
     }
     def override visitExprQuote(var that : ExprQuote?) : ExpressionPtr {
-        write(*ss, "\n#error quote( ) was not lowered (daslib/quote) at {describe(that.at)}\n")
+        let qtype = describeCppType(that._type, DescribeConfig(cross_platform = cross_platform))
+        let qkey = fmt(":x", get_quote_key(bodyFunction, that))
+        write(*ss, "(({qtype})das::jit_ast_quote(0x{qkey}ul,__context__,{AOT_FAKE_LINE_INFO}))")
         return that;
     }
     def outPolicy(decl : TypeDeclPtr) {
