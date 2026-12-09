@@ -862,3 +862,16 @@ def test_range_limits(t : T?) {
     t |> equal(6, range_count_jit(-3, 3))
     t |> equal(0, range_count_jit(3, -3))
 }
+
+[no_jit]
+def first_above_ten_interpreted() : int {
+    for (x in gen_range(100)) {
+        return x if (x > 10)
+    }
+    return -1
+}
+
+[test(description = "an interpreted function that returns from inside a loop over a generator returns that value when the generator's finalizer is JIT-compiled")]
+def test_return_from_generator_loop_interpreted(t : T?) {
+    t |> equal(11, first_above_ten_interpreted())
+}
