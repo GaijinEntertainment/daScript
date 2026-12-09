@@ -4201,6 +4201,18 @@ namespace das {
         return state ? int64_t(state->serializer->totSetupTime) : 0;
     }
 
+    bool ast_module_cache_record ( const char * streamPath, const char * fileName,
+            const TBlock<void,TTemporary<TArray<uint8_t> const>> & block,
+            Context * context, LineInfoArg * at ) {
+        vector<uint8_t> bytes;
+        if ( !extractModuleCacheRecord(streamPath ? streamPath : "", fileName ? fileName : "", bytes) ) return false;
+        Array arr;
+        array_mark_locked(arr, bytes.data(), uint64_t(bytes.size()), uint64_t(bytes.size()));
+        vec4f args[1] = { cast<Array *>::from(&arr) };
+        context->invoke(block, args, nullptr, at);
+        return true;
+    }
+
     void ast_serializer_get_data (
             AstSerializerState * state,
             const TBlock<void,TTemporary<TArray<uint8_t> const>> & block,

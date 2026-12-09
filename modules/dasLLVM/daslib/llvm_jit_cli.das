@@ -117,6 +117,10 @@ struct public JitCliOptions {
     @clarg_doc = "JIT (-lib): export every function the program already marks [export], not only the [export_c] ones. Selection only - unlike -lib-export-all it marks nothing itself, so a non-representable signature is still a hard error. Script-level pin: options jit_lib_export_marked = true"
     lib_export_marked : Option<bool>
 
+    @clarg_name = "jit-embed-module-cache"
+    @clarg_doc = "JIT (AOT object): copy the program's own module record out of this module-cache stream into the object; its load ctor registers it, and a host compile serves that module from it while the module's source and the sources it uses match the ones the stream was written from"
+    embed_module_cache : Option<string>
+
     @clarg_name = "jit-static"
     @clarg_doc = "JIT (-lib, -exe): -lib writes an archive, -exe links the runtime in"
     lib_static : Option<bool>

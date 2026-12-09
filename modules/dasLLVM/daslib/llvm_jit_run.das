@@ -1102,7 +1102,8 @@ def public run_jit(prog : Program?; var ctx : Context?; cli_opts : JitCliOptions
             var aot_dtor : LLVMOpaqueValue? = null
             if (emit_aot_object) {
                 var pair = build_llvm_aot_ctors(jit_target, g_ctx, g_mod, g_prim_t, funcs, declined,
-                                                uids, prog)
+                                                uids, prog,
+                                                cli_opts.embed_module_cache |> unwrap_or(""))
                 aot_ctor = pair._0
                 aot_dtor = pair._1
                 emit_aot_pull_anchor(g_mod, g_prim_t, base_name(output_path))

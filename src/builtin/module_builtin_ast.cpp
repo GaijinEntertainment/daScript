@@ -1866,6 +1866,9 @@ namespace das {
         addExtern<DAS_BIND_FUN(ast_serializer_get_data)>(*this, lib, "ast_serializer_get_data",
             SideEffects::modifyExternal, "ast_serializer_get_data")
                 ->args({"serializer","block","context","line"});
+        addExtern<DAS_BIND_FUN(ast_module_cache_record)>(*this, lib, "module_cache_record",
+            SideEffects::modifyExternal, "ast_module_cache_record")
+                ->args({"stream_path","file_name","block","context","line"});
         addExtern<DAS_BIND_FUN(ast_serializer_finalize_usec)>(*this, lib, "ast_serializer_finalize_usec",
             SideEffects::none, "ast_serializer_finalize_usec")
                 ->args({"serializer"});
