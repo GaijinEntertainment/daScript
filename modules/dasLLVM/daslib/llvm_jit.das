@@ -717,7 +717,7 @@ class public LlvmJitVisitor : AstVisitor {
             if (a._type.isRef) {
                 LLVMSetParamAlignment(param, uint(a._type.alignOf))
                 LLVMAddAttributeToFunctionArgument(fn, ai, attributes.nonnull)
-                if (!a._type.isGoodBlockType) {
+                if (!a._type.isGoodBlockType && a._type.sizeOf > 0) {
                     LLVMAddAttributeToFunctionArgument(fn, ai, LLVMCreateEnumAttribute(g_ctx,
                         LLVMGetEnumAttributeKindForName("dereferenceable"), uint64(a._type.sizeOf)))
                 }
