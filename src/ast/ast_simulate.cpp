@@ -369,13 +369,6 @@ namespace das
         return sv.sv_simulateLetInit(var, local);
     }
 
-    vector<SimNode *> simulateLetInits ( Context & context, const ExprLet * pLet ) {
-        SimulateVisitor sv(context);
-        for ( auto & var : pLet->variables ) {
-            if ( var->init ) sv.simulateExpression(var->init);
-        }
-        return sv.sv_simulateLetInits(pLet);
-    }
     // common for move and copy
 
     SimNode_CallBase * getCallBase ( SimNode * node ) {

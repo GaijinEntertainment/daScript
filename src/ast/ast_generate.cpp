@@ -49,12 +49,6 @@ namespace das {
     }
 
 
-    ExpressionPtr genComment ( const string & comment ) {
-        auto call = new ExprCall(LineInfo(), "print");
-        call->arguments.push_back(new ExprConstString(comment));
-        return call;
-    }
-
     struct CheckFullyInferred : Visitor {
         TypeDecl * unInferredType = nullptr;
         virtual void preVisit ( TypeDecl * td ) {
@@ -604,7 +598,6 @@ namespace das {
         pFunc->name = lfn;
         auto fb = new ExprBlock();
         fb->at = block->at;
-        // fb->list.push_back(genComment("delete this lambda\n"));
         if ( block->finalList.size() ) {
             auto with = new ExprWith(block->at);
             auto THISVAR = new ExprVar(block->at, "__this");
@@ -1100,11 +1093,6 @@ namespace das {
 
     void replaceBreakAndContinue ( Expression * expr, int32_t bg, int32_t cg ) {
         BreakAndContinueVisitor rbnc(bg, cg);
-        expr->visit(rbnc);
-    }
-
-    void replaceBreakAndContinueWithFlag ( Expression * expr, int32_t bg, int32_t cg, const string & breakFlag ) {
-        BreakAndContinueVisitor rbnc(bg, cg, breakFlag);
         expr->visit(rbnc);
     }
 

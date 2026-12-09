@@ -622,17 +622,6 @@ def stage_whisper_model(path : string; enc_q8, dec_q8, enc_f16 : bool) : Whisper
 def private wjob_quantizable(j : WFillJob) : bool => j.gemm_n != 0l && j.gemm_n % 32l == 0l
 
 
-// quantizable-GEMM element total of a job list — the dense q-plane length
-def private wq_total(jobs : array<WFillJob>) : int64 {
-    var n = 0l
-    for (j in jobs) {
-        if (wjob_quantizable(j)) {
-            n += j.n
-        }
-    }
-    return n
-}
-
 //! the bytes job `j` appends to a streamed plane of `kind` (0 = fp32, 1 = q8 quants, 2 = q8 scales), 0 where the plane skips it:
 //! under `q8` the fp32 plane keeps the non-GEMM jobs, and the q kinds take the quantizable GEMM jobs alone
 def private wjob_emits(j : WFillJob; kind : int; q8 : bool) : int64 {

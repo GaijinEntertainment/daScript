@@ -277,10 +277,6 @@ def private append_string_bytes(var bytes : array<uint8>; text : string) {
     }
 }
 
-def private push_ascii(var bytes : array<uint8>; value : int) {
-    bytes |> push(uint8(value & 255))
-}
-
 def private bytes_slice_string(bytes : array<uint8> const; first, past_last : int) : string {
     if (past_last <= first) return ""
     var inscope slice : array<uint8>
