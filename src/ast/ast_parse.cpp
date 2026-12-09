@@ -1198,6 +1198,7 @@ namespace das {
             storage->buffer.assign(rec.data, rec.data + rec.size);
             reader = make_unique<AstSerializer>(storage.get(), false);
             reader->quietCache = true;
+            reader->fromBinary = true;
             program->policies = policies;
             program->policies.module_cache = true;
             if ( attempt ) program->policies.threadlock_context = !policies.threadlock_context;

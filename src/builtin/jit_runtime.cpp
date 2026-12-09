@@ -144,6 +144,20 @@ namespace das {
         llvmAotPendingPubl().push_back(publ);
     }
 
+    static das_hash_map<uint64_t,void *> & llvmAotByName() {
+        static das_hash_map<uint64_t,void *> byName;
+        return byName;
+    }
+
+    extern "C" DAS_API void das_aot_register_by_name ( uint64_t mangledNameHash, void * publ ) {
+        llvmAotByName().emplace(mangledNameHash, publ);
+    }
+
+    void * findPrebuiltFunction ( uint64_t mangledNameHash ) {
+        auto it = llvmAotByName().find(mangledNameHash);
+        return it != llvmAotByName().end() ? it->second : nullptr;
+    }
+
     extern "C" DAS_API void das_aot_register_declined ( uint64_t aotHash, const char * reason ) {
         llvmAotEntries().emplace_back(aotHash, AotFactory::declined(reason));
     }

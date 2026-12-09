@@ -1302,6 +1302,7 @@ namespace das
                 bool    allowPodInscope : 1;
                 bool    neverInline : 1;    // `options never_inline` (ast_inline.cpp)
                 bool    fromModuleCache : 1;
+                bool    fromBinary : 1;
                 bool    aliasingAllowed : 1;
             };
             uint32_t        moduleFlags = 0;
@@ -1740,6 +1741,7 @@ namespace das
         // this is no longer the way to link AOT
         //  set CodeOfPolicies::aot instead
         void linkCppAot ( Context & context, AotLibrary & aotLib, TextWriter & logs );
+        bool linkPrebuilt ( Context & context, Function * fn, SimFunction & gfun );
         void linkError ( const string & str, const string & extra );
     public:
         template <typename TT>

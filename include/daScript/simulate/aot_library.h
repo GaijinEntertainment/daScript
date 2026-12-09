@@ -38,6 +38,7 @@ namespace das {
     DAS_API void aotLibraryEmplace ( AotLibrary & lib, uint64_t hash, const AotFactory & factory );
 
     DAS_API AotLibrary & getGlobalAotLibrary();
+    DAS_API void * findPrebuiltFunction ( uint64_t mangledNameHash );
     DAS_API void clearGlobalAotLibrary();
 
     // makeAotJitNode builds a SimNode_Jit (defined in jit_runtime.cpp, where it is visible);

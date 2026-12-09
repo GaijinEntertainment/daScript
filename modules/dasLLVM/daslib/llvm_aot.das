@@ -104,6 +104,10 @@ def private emit_aot_register_ctor_dtor(types : PrimitiveTypes?; funcs : array<F
     let regType = LLVMFunctionType(types.t_void,
         fixed_array<LLVMTypeRef>(types.t_int64, types.LLVMVoidPtrType()))
     var regFn = declare_extern_fn("das_aot_register", regType)  // linker binds it to daScript core
+    var byNameFn : LLVMOpaqueValue?
+    if (!empty(record_stream)) {
+        byNameFn = declare_extern_fn("das_aot_register_by_name", regType)
+    }
     let functionType = LLVMFunctionType(types.t_void, null, 0u, 0)
     // Private: each object defines it, so public linkage would clash when many link together.
     let reg_ctor = LLVMAddFunctionWithType(g_mod, "das_aot_register_constructor", functionType)
@@ -123,6 +127,11 @@ def private emit_aot_register_ctor_dtor(types : PrimitiveTypes?; funcs : array<F
         var publ_ptr = LLVMBuildPointerCast(ctor_builder, publ, types.LLVMVoidPtrType(), "")
         var reg_args = array<LLVMValueRef>(types.ConstI64(aot_hash), publ_ptr)
         LLVMBuildCall2(ctor_builder, regType, regFn, reg_args, "")
+        if (byNameFn != null) {
+            let by_name_key = types.ConstI64(hash(get_mangled_name(fun)))
+            var by_name_args = array<LLVMValueRef>(by_name_key, publ_ptr)
+            LLVMBuildCall2(ctor_builder, regType, byNameFn, by_name_args, "")
+        }
     }
     if (!empty(declined)) {
         var declined_reg_fn = declare_extern_fn("das_aot_register_declined", regType)

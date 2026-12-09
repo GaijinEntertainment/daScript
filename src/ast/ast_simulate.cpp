@@ -4034,6 +4034,7 @@ namespace das
                     helper.appendLocalVariables(gfun.debugInfo, pfun->body);
                     helper.appendGlobalVariables(gfun.debugInfo, pfun);
                 }
+                if ( linkPrebuilt(context, pfun, gfun) ) continue;
                 gfun.code = pfun->simulate(context);
             }
             // global inits and annotation simulate build nodes outside any position space
@@ -4377,6 +4378,19 @@ namespace das
         for ( auto & [index, func] : byIndex ) {
             setHash(func, getFunctionHash(func, context.functions[index].code, &context));
         }
+    }
+
+    bool Program::linkPrebuilt ( Context & context, Function * fn, SimFunction & gfun ) {
+        if ( !isCompilingMacros || folding || !fn->module->fromBinary ) return false;
+        void * publ = fn->noAot ? nullptr : findPrebuiltFunction(gfun.mangledNameHash);
+        if ( !publ ) {
+            LOG(LogLevel::warning) << "'" << gfun.mangledName << "' is served from the binary, but has no prebuilt code; it interprets\n";
+            return false;
+        }
+        gfun.code = AotFactory(publ)(context);
+        gfun.jit = true;
+        gfun.jitFunction = gfun.code->rtti_node_jitFunction();
+        return true;
     }
 
     void Program::linkCppAot ( Context & context, AotLibrary & aotLib, TextWriter & logs ) {
