@@ -37,10 +37,20 @@ operator, so a container element or a field of a local record streams through `s
 whatever its type. The empty string is most of the occurrences, every unaliased `TypeDecl`
 carrying one, so it answers from its own slot without hashing.
 
-**Types.** A `TypeDecl` reference streams as 0 null, 1 a payload, or 2 and up a node the record
-already streamed, which the reader answers with the same pointer - a record reads back with the
+**Types.** A `TypeDecl` reference streams as 0 null, 1 a payload, 2 a shape reference, or 3 and up
+a node the record already streamed, which the reader answers with the same pointer - a record reads back with the
 sharing its writer had (`src/ast/ARCHITECTURE_GC.md#type-remap`). A node takes its number before
-its payload: an inline same-module structure can hold that very node. A module the reader builds
+its payload: an inline same-module structure can hold that very node. Many types in
+a record are copies of each other that differ only in where they were written - every `int`
+argument, every `Foo` local. Two such types have the same shape: everything the
+`TypeDecl` copy constructor copies except the line infos. A type
+whose shape the record already wrote streams as 2, then how many types back the last one of that
+shape is (counting every type written as 1 or 2, each after its own children), then its own line
+infos. The reader copies that earlier type and sets the line infos
+(`typeShapes`). Only a type with no child types and no expression in it streams as 2: the copy
+of a child would be a new node, and a child its writer shared with another place would lose
+that sharing on read, which a JIT library built from the parsed program depends on. A module
+the reader builds
 carries `fromModuleCache`, and `daslib/ast_verify` skips it, since its types are shared.
 
 **Files and lines.** A `FileInfo` streams as its per-record number, the first mention carrying

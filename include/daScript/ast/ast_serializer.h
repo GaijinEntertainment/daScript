@@ -167,6 +167,18 @@ namespace das {
         LineInfo            lineBase;
         das_hash_map<const TypeDecl *, uint32_t>    writeTypeNodes;
         vector<TypeDecl *>                          readTypes;
+        struct TypeShapes {
+            struct Hash { size_t operator () ( const TypeDecl * type ) const; };
+            struct Same { bool operator () ( const TypeDecl * a, const TypeDecl * b ) const; };
+            das_hash_map<const TypeDecl *, uint32_t, Hash, Same>    lastIndex;
+            uint32_t                                                typesWritten = 0;
+            vector<TypeDeclPtr>                                     typesRead;
+            void clear () {
+                lastIndex.clear();
+                typesWritten = 0;
+                typesRead.clear();
+            }
+        } typeShapes;
         das_hash_map<uint32_t, uint32_t>            writeExprClasses;
         vector<Annotation *>                        readExprClasses;
         das_hash_map<Module *, uint32_t>            writeModules;
@@ -370,7 +382,7 @@ namespace das {
         AstSerializer & serializeModule ( Module & module, bool already_exists );
 
         static constexpr uint32_t getVersion () {
-            return 321;   // 321: line infos and constants as bit packets
+            return 322;   // 322: type shapes
         }
 
         void serializeProgram ( ProgramPtr program, ModuleGroup & libGroup ) noexcept;
