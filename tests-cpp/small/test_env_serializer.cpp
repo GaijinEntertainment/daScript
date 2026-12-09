@@ -160,8 +160,14 @@ TEST_CASE("env serializer: a changed builtin module is not served from the cache
     }
     uint64_t builtinHash = Module::require("$")->getOwnSemanticHash();
     int patched = 0;
-    for ( size_t i = 0; i + sizeof(builtinHash) <= storage.buffer.size(); ++i ) {
-        if ( memcmp(storage.buffer.data() + i, &builtinHash, sizeof(builtinHash)) == 0 ) {
+    SerializationStorageVector encoded;
+    {
+        AstSerializer encoder(&encoded, true);
+        encoder << builtinHash;
+    }
+    encoded.flush();
+    for ( size_t i = 0; i + encoded.buffer.size() <= storage.buffer.size(); ++i ) {
+        if ( memcmp(storage.buffer.data() + i, encoded.buffer.data(), encoded.buffer.size()) == 0 ) {
             storage.buffer[i] ^= 1;
             patched ++;
         }

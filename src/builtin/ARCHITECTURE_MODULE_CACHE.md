@@ -12,7 +12,10 @@ null; the type table's entries start at 3, after its three tags.
 **Sizes.** A 32-bit value streams as an adaptive size - seven bits a byte, low bits first, the
 high bit saying another byte follows, so one byte below 128, two below 16384, at most five
 (`encodeAdaptiveSize32`, `serializeAdaptiveSize32`). Flags, offsets, indices, counts and table
-numbers are all small, so a `uint32_t` and a zigzagged `int32_t` both stream that way; a 32-bit
+numbers are all small, so a `uint32_t` and a zigzagged `int32_t` both stream that way, and a
+64-bit value and a pair's halves stream as varints of the same kind, at most ten bytes
+(`serializeAdaptiveUInt64`); only a record header's payload size keeps eight raw bytes, since the
+writer backpatches it; a 32-bit
 hash keeps a raw four-byte write, since a hash has no small end - an expression class's first
 mention is the one. A record holds no `tag()` fields: the serializer's tags are `dtag`, which
 only a debug build streams. Reading takes the bytes straight off the vector

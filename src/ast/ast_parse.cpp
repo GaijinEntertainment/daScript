@@ -881,7 +881,7 @@ namespace das {
                     }
                 }
             }
-            serializer << payload_size;
+            serializer.serialize(payload_size);
         }) || depCount > SER_MAX_MACRO_DEPS || reqCount > SER_MAX_MACRO_DEPS || declCount > SER_MAX_MACRO_DEPS ) {
             serializer_read->seenNewModule = true;
             serializer_read->failed = depCount > SER_MAX_MACRO_DEPS || reqCount > SER_MAX_MACRO_DEPS || declCount > SER_MAX_MACRO_DEPS;
@@ -2025,7 +2025,7 @@ namespace das {
             // Fixed-width u64 on purpose - an adaptive size could not be patched in place.
             uint64_t payload_size = 0;
             size_t len_at = serializer_write->buffer->writingSize();
-            *serializer_write << payload_size;
+            serializer_write->serialize(payload_size);
             size_t payload_start = serializer_write->buffer->writingSize();
 #if DAS_SERIALIZE_PROFILE
             AstSerializer::ProfRecord profRecord;
