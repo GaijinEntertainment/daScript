@@ -124,6 +124,8 @@ namespace das {
         writtenIds.clear();
         writeNodeCount = 0;
         readNodes.clear();
+        writeExternals.clear();
+        readExternals.clear();
         pendingRefs.clear();
         writeMangledNames.clear();
         writeStrings.clear();
@@ -718,7 +720,9 @@ namespace das {
         if ( name.empty() ) name = func->getMangledName();
         Module * module = func->module;
         *this << module;
-        serializeTemp(name);
+        uint64_t nameHash = (module && module->wasParsedNameless) ? 0 : hash64z(name.c_str());
+        *this << nameHash;
+        if ( !nameHash ) serializeTemp(name);
     }
 
     void AstSerializer::writeIdentifications ( Enumeration * & ptr ) {
@@ -761,10 +765,23 @@ namespace das {
     }
 
     void AstSerializer::findExternal ( Function * & func ) {
-        auto [funcModule, mangledName] = readModuleAndName();
+        Module * funcModule = nullptr;
+        uint64_t nameHash = 0;
+        *this << funcModule << nameHash;
+        string mangledName;
+        if ( !nameHash ) serializeTemp(mangledName);
         if ( !funcModule ) {
           func = nullptr;
           return;
+        }
+        if ( nameHash ) {
+            func = funcModule->findFunctionByMangledNameHash(nameHash);
+            if ( !func ) func = funcModule->generics.find(nameHash);
+            if ( !func ) {
+                failed = true;
+                SERIALIZER_VERIFYF(false, "function #%llx not found in module '%s'", (unsigned long long)nameHash, funcModule->name.c_str());
+            }
+            return;
         }
         auto f = funcModule->findFunction(mangledName);
         if ( f ) {
@@ -838,15 +855,20 @@ namespace das {
         if ( writing ) {
             bool inThisModule = isInThisModule(ptr);
             *this << inThisModule;
-            if ( !inThisModule )
+            if ( !inThisModule && writeExternals.emplace(fid.index, true).second ) {
                 writeIdentifications(ptr);
+            }
         } else {
             bool inThisModule = false;
             *this << inThisModule;
-            if ( inThisModule )
+            if ( inThisModule ) {
                 fillOrPatchLater(ptr, fid);
-            else
+            } else if ( auto it = readExternals.find(fid.index); it != readExternals.end() ) {
+                ptr = (TT *) it->second;
+            } else {
                 findExternal(ptr);
+                readExternals[fid.index] = (void *) ptr;
+            }
         }
         return *this;
     }

@@ -55,9 +55,12 @@ or 63 when a zigzag delta follows - then the column and the zigzag span to `last
 per-record number, the first mention carrying the module's name hash or the class's rtti hash and
 every later one a byte; the reader keeps the hash beside the module it resolved, so a later
 mention of a module the library lacks names it. Under `ignoreEmptyExternal` a module the library lacks reads as null;
-outside that context a module the library cannot resolve fails the record. A cross-module
-function's mangled name is computed once per record and kept in a table keyed by the function,
-since the same function is named at every call site of a module.
+outside that context a module the library cannot resolve fails the record. A reference to another
+module's function, structure, enumeration or variable carries the way to find it - its module and
+its name, or its name's hash - only at the record's first mention of it. A later mention is just
+the node number, and the reader reuses what it found the first time (`readExternals`). A function
+is found by the hash of its mangled name. A module parsed nameless renames itself on read, which
+changes its mangled names, so its functions stream the full name instead.
 
 **The storage.** The vector storage (`SerializationStorageVector`, `ast_serializer.h`) backs
 every in-process stream. Writing grows the vector by doubling and counts the bytes in `writePos`,
