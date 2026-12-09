@@ -49,10 +49,22 @@ das root - a file info's and a module's own - streams as a 0x01 byte and the res
 the separator after the root: `/home/me/daslang/daslib/json.das` streams as `\x01/daslib/json.das`, and the reader puts
 its own das root back in front. A record then names the same files wherever the root is. A
 one-entry cache sits in front of the writer's map, because `LineInfo`s come in runs from one
-file. A `LineInfo` is coded against the previous one of the record: a shape byte (`LineShape`) -
-bit 7 the file is the previous one's, else its number follows; bit 6 `last_line` equals `line`,
-else the difference follows; the low six bits the line's delta from the previous line, -31..31,
-or 63 when a zigzag delta follows - then the column and the zigzag span to `last_column`.
+file. A `LineInfo` streams as a few bit fields packed into whole bytes (`SerializeBits` in
+`ast_serialize_bits.h`), written against the previous line info of the record. The first two bits
+say how it relates to the previous one:
+
+- 0, the same line info again - nothing follows;
+- 1, the same line, and the span stays on it - the column's change and the span
+  (`last_column - column`) follow;
+- 2, the same file - the line's change, a flag for a one-line span (else the extra line count),
+  the column and the span follow;
+- 3, another file - a flag for an empty line info, else the same fields as 2, and the file's
+  number after the packet.
+
+Numbers in the packet are variable-length: a small number takes a few bits, a big one more groups
+of bits. A constant's value streams the same way, as the smallest of six shapes that hold its 16
+bytes exactly - zero, one 32-bit lane, one lane repeated four times, the low 64 bits, one 64-bit
+half repeated twice, or all four lanes - beside its four flags.
 
 **Modules, expression classes, functions.** A `Module` and an expression class each stream as a
 per-record number, the first mention carrying the module's name hash or the class's rtti hash and

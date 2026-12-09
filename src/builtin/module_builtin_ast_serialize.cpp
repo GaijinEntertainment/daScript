@@ -6,6 +6,7 @@
 
 #include "daScript/ast/ast_serialize_macro.h"
 #include "daScript/ast/ast_serializer.h"
+#include "ast_serialize_bits.h"
 #include "daScript/ast/dyn_modules.h"
 #include "daScript/ast/ast_handle.h"
 #include "daScript/ast/ast.h"
@@ -135,8 +136,7 @@ namespace das {
         writeFileInfos.clear();
         readFileInfos.clear();
         lastWriteFileInfo = nullptr;
-        lineBaseFile = nullptr;
-        lineBaseLine = 0;
+        lineBase = LineInfo();
         writeTypeNodes.clear();
         readTypes.clear();
         writeExprClasses.clear();
@@ -1087,57 +1087,103 @@ namespace das {
     }
 
 
-    enum LineShape : uint8_t { LineSameFile = 0x80, LineOneLine = 0x40, LineDeltaMask = 0x3f, LineDeltaBias = 31, LineDeltaEscape = 63 };
+    enum LineKind : uint32_t { LineRepeat, LineSameLine, LineSameFile, LineOtherFile };
+
+    static bool sameLineInfo ( const LineInfo & a, const LineInfo & b ) {
+        return a.fileInfo == b.fileInfo && a.line == b.line && a.column == b.column
+            && a.last_line == b.last_line && a.last_column == b.last_column;
+    }
+
+    static bool emptyLineInfo ( const LineInfo & at ) {
+        return !at.fileInfo && !at.line && !at.column && !at.last_line && !at.last_column;
+    }
+
+    static void writeLineInfo ( AstSerializer & ser, const LineInfo & at ) {
+        const LineInfo & base = ser.lineBase;
+        SerializeBits bits(ser);
+        uint32_t kind = LineSameFile;
+        if ( sameLineInfo(at, base) ) kind = LineRepeat;
+        else if ( at.fileInfo != base.fileInfo ) kind = LineOtherFile;
+        else if ( at.line == base.line && at.last_line == at.line ) kind = LineSameLine;
+        bits.fixed(kind, 2);
+        if ( kind == LineRepeat ) return;
+        if ( kind == LineOtherFile ) {
+            bool empty = emptyLineInfo(at);
+            bits.flag(empty);
+            if ( empty ) return;
+        }
+        if ( kind == LineSameLine ) {
+            int32_t column = int32_t(at.column) - int32_t(base.column);
+            bits.svbr(column, 4);
+        } else {
+            int32_t lineDelta = int32_t(at.line) - int32_t(base.line);
+            uint32_t lines = at.last_line - at.line;
+            bool oneLine = lines == 0;
+            int32_t column = int32_t(at.column);
+            bits.svbr(lineDelta, 4);
+            bits.flag(oneLine);
+            if ( !oneLine ) bits.vbr(lines, 3);
+            bits.vbr(column, 6);
+        }
+        int32_t span = int32_t(at.last_column) - int32_t(at.column);
+        bits.svbr(span, 5);
+        bits.finish();
+        if ( kind == LineOtherFile ) {
+            FileInfo * file = at.fileInfo;
+            ser << file;
+        }
+    }
+
+    static void readLineInfo ( AstSerializer & ser, LineInfo & at ) {
+        const LineInfo base = ser.lineBase;
+        SerializeBits bits(ser);
+        uint32_t kind = 0;
+        bits.fixed(kind, 2);
+        if ( kind == LineRepeat ) {
+            at = base;
+            return;
+        }
+        if ( kind == LineOtherFile ) {
+            bool empty = false;
+            bits.flag(empty);
+            if ( empty ) {
+                at = LineInfo();
+                return;
+            }
+        }
+        int32_t lineDelta = 0, column = 0, span = 0;
+        uint32_t lines = 0;
+        if ( kind == LineSameLine ) {
+            bits.svbr(column, 4);
+            column += int32_t(base.column);
+        } else {
+            bool oneLine = false;
+            bits.svbr(lineDelta, 4);
+            bits.flag(oneLine);
+            if ( !oneLine ) bits.vbr(lines, 3);
+            bits.vbr(column, 6);
+        }
+        bits.svbr(span, 5);
+        bits.finish();
+        FileInfo * file = base.fileInfo;
+        if ( kind == LineOtherFile ) ser << file;
+        at.fileInfo = file;
+        at.line = uint32_t(int32_t(base.line) + lineDelta);
+        at.last_line = at.line + lines;
+        at.column = uint32_t(column);
+        at.last_column = uint32_t(column + span);
+    }
 
     // src/builtin/ARCHITECTURE_MODULE_CACHE.md#module-cache-record-bytes
     AstSerializer & AstSerializer::operator << ( LineInfo & at ) {
         dtag(HASH_TAG("LineInfo"));
         DAS_SER_PROFILE(*this, "LineInfo");
         if ( writing ) {
-            int32_t lineDelta = int32_t(at.line) - int32_t(lineBaseLine);
-            bool sameFile = at.fileInfo == lineBaseFile;
-            bool oneLine = at.last_line == at.line;
-            bool smallDelta = lineDelta >= -LineDeltaBias && lineDelta <= LineDeltaBias;
-            uint8_t shape = uint8_t(smallDelta ? lineDelta + LineDeltaBias : LineDeltaEscape);
-            if ( oneLine ) shape |= LineOneLine;
-            if ( sameFile ) shape |= LineSameFile;
-            write(&shape, 1);
-            if ( !sameFile ) *this << at.fileInfo;
-            uint8_t enc[20];
-            size_t n = 0;
-            if ( !smallDelta ) n += encodeAdaptiveSize32(enc + n, AstSerializer::zigzag32(lineDelta));
-            if ( !oneLine ) n += encodeAdaptiveSize32(enc + n, at.last_line - at.line);
-            n += encodeAdaptiveSize32(enc + n, at.column);
-            n += encodeAdaptiveSize32(enc + n, AstSerializer::zigzag32(int32_t(at.last_column) - int32_t(at.column)));
-            write(enc, n);
+            writeLineInfo(*this, at);
         } else {
-            uint8_t shape = 0;
-            read(&shape, 1);
-            if ( shape & LineSameFile ) {
-                at.fileInfo = lineBaseFile;
-            } else {
-                *this << at.fileInfo;
-            }
-            int32_t lineDelta;
-            if ( (shape & LineDeltaMask) == LineDeltaEscape ) {
-                uint32_t z; serializeAdaptiveSize32(z);
-                lineDelta = AstSerializer::unzigzag32(z);
-            } else {
-                lineDelta = int32_t(shape & LineDeltaMask) - LineDeltaBias;
-            }
-            at.line = uint32_t(int32_t(lineBaseLine) + lineDelta);
-            if ( shape & LineOneLine ) {
-                at.last_line = at.line;
-            } else {
-                uint32_t diff; serializeAdaptiveSize32(diff);
-                at.last_line = at.line + diff;
-            }
-            serializeAdaptiveSize32(at.column);
-            uint32_t span; serializeAdaptiveSize32(span);
-            at.last_column = uint32_t(int32_t(at.column) + AstSerializer::unzigzag32(span));
+            readLineInfo(*this, at);
         }
-        lineBaseFile = at.fileInfo;
-        lineBaseLine = at.line;
+        lineBase = at;
         return *this;
     }
 
@@ -2028,9 +2074,59 @@ namespace das {
         ser << expr->right;
     }
 
+    enum ConstValueShape : uint32_t {
+        ConstZero, ConstLane, ConstSplat32, ConstLow64, ConstSplat64, ConstRaw,
+    };
+
+    static uint32_t constValueShape ( const uint32_t lanes[4] ) {
+        if ( !(lanes[0] | lanes[1] | lanes[2] | lanes[3]) ) return ConstZero;
+        if ( !(lanes[1] | lanes[2] | lanes[3]) ) return ConstLane;
+        if ( lanes[1] == lanes[0] && lanes[2] == lanes[0] && lanes[3] == lanes[0] ) return ConstSplat32;
+        if ( !(lanes[2] | lanes[3]) ) return ConstLow64;
+        if ( lanes[2] == lanes[0] && lanes[3] == lanes[1] ) return ConstSplat64;
+        return ConstRaw;
+    }
+
     void SerializeVisitor::serializeConst ( ExprConst * expr ) {
         serializeBase(expr);
-        ser << expr->baseType << expr->value << expr->foldedNonConst << expr->promotedFromInt << expr->inexactFloatPromotion << expr->isConstLiteral;
+        ser << expr->baseType;
+        SerializeBits bits(ser);
+        if ( ser.writing ) {
+            uint32_t lanes[4];
+            memcpy(lanes, &expr->value, sizeof(lanes));
+            uint32_t shape = constValueShape(lanes);
+            bool flags[4] = { expr->foldedNonConst, expr->promotedFromInt, expr->inexactFloatPromotion, expr->isConstLiteral };
+            bits.fixed(shape, 3);
+            for ( auto & flag : flags ) bits.flag(flag);
+            if ( shape == ConstLane || shape == ConstSplat32 ) {
+                bits.vbr(lanes[0], 8);
+            } else if ( shape == ConstLow64 || shape == ConstSplat64 ) {
+                bits.vbr(lanes[0], 8);
+                bits.vbr(lanes[1], 8);
+            } else if ( shape == ConstRaw ) {
+                for ( auto & lane : lanes ) bits.fixed(lane, 32);
+            }
+        } else {
+            uint32_t shape = 0;
+            bool flags[4] = { false, false, false, false };
+            uint32_t lanes[4] = { 0, 0, 0, 0 };
+            bits.fixed(shape, 3);
+            for ( auto & flag : flags ) bits.flag(flag);
+            switch ( shape ) {
+                case ConstZero:     break;
+                case ConstLane:     bits.vbr(lanes[0], 8); break;
+                case ConstSplat32:  bits.vbr(lanes[0], 8); lanes[1] = lanes[2] = lanes[3] = lanes[0]; break;
+                case ConstLow64:    bits.vbr(lanes[0], 8); bits.vbr(lanes[1], 8); break;
+                case ConstSplat64:  bits.vbr(lanes[0], 8); bits.vbr(lanes[1], 8); lanes[2] = lanes[0]; lanes[3] = lanes[1]; break;
+                case ConstRaw:      for ( auto & lane : lanes ) bits.fixed(lane, 32); break;
+                default:            SERIALIZER_VERIFYF(false, "corrupt stream: constant shape %u", unsigned(shape));
+            }
+            memcpy(&expr->value, lanes, sizeof(lanes));
+            expr->foldedNonConst = flags[0];
+            expr->promotedFromInt = flags[1];
+            expr->inexactFloatPromotion = flags[2];
+            expr->isConstLiteral = flags[3];
+        }
     }
 
     void SerializeVisitor::serializeMakeLocal ( ExprMakeLocal * expr ) {

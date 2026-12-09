@@ -164,8 +164,7 @@ namespace das {
         vector<FileInfo *>                          readFileInfos;
         FileInfo *          lastWriteFileInfo = nullptr;
         uint32_t            lastWriteFileInfoNumber = 0;
-        FileInfo *          lineBaseFile = nullptr;
-        uint32_t            lineBaseLine = 0;
+        LineInfo            lineBase;
         das_hash_map<const TypeDecl *, uint32_t>    writeTypeNodes;
         vector<TypeDecl *>                          readTypes;
         das_hash_map<uint32_t, uint32_t>            writeExprClasses;
@@ -371,7 +370,7 @@ namespace das {
         AstSerializer & serializeModule ( Module & module, bool already_exists );
 
         static constexpr uint32_t getVersion () {
-            return 320;   // 320: root-relative file names
+            return 321;   // 321: line infos and constants as bit packets
         }
 
         void serializeProgram ( ProgramPtr program, ModuleGroup & libGroup ) noexcept;
