@@ -45,3 +45,12 @@ def test_mad_vec(t : T?) {
     let r4 = mad(float4(1.0, 2.0, 3.0, 4.0), 1.5f, float4(0.5, 0.5, 0.5, 0.5))
     t |> success(abs(r4.x - 2.0f) < 1.0e-5f && abs(r4.y - 3.5f) < 1.0e-5f && abs(r4.z - 5.0f) < 1.0e-5f && abs(r4.w - 6.5f) < 1.0e-5f, "mad(float4) lanes")
 }
+
+[test(description = "mad on int and uint vectors with a scalar multiplier works per lane")]
+def test_mad_int_vec_scalar(t : T?) {
+    t |> equal(mad(int4(1, 2, 3, 4), 3, int4(1)), int4(4, 7, 10, 13))
+    t |> equal(mad(int3(1, 2, 3), -2, int3(5)), int3(3, 1, -1))
+    t |> equal(mad(int2(7, 8), 2, int2(1, 2)), int2(15, 18))
+    t |> equal(mad(uint4(1u, 2u, 3u, 4u), 3u, uint4(1u)), uint4(4u, 7u, 10u, 13u))
+    t |> equal(mad(uint2(0x80000000u, 2u), 2u, uint2(1u, 1u)), uint2(1u, 5u))
+}
