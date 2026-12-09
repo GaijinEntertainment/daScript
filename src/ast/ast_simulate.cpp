@@ -4334,7 +4334,9 @@ namespace das
         }
 
         context.thisHelper = &helper;   // note - we may need helper for the 'complete'
+        bool anySimulateMacro = false;
         eachSimulateMacro([&]( Module * pm, SimulateMacro * sm ) {
+            anySimulateMacro = true;
             return sm->preSimulate(this, &context) || macroFailed(pm, sm, "preSimulate");
         });
         for ( int i=0, is=context.totalFunctions; i!=is; ++i ) {
@@ -4350,7 +4352,9 @@ namespace das
         // linker - which only ever ask about a user program's functions; a macro context is
         // never asked, and a function it shares with the user program gets hashed by that
         // program's own simulate
-        if ( !isCompilingMacros ) {
+        bool rtti = options.getBoolOption("rtti",policies.rtti);
+        bool freeTables = !rtti && !policies.keep_symbol_tables && !folding && !isCompilingMacros && !is_in_aot() && !policies.jit_enabled;
+        if ( !isCompilingMacros && (anySimulateMacro || !freeTables) ) {
             hashFunctions(context, indexToFunction, owned);
         }
         for (auto pm : library.modules) {
@@ -4373,11 +4377,11 @@ namespace das
         if ( options.getBoolOption("log_debug_mem",false) ) {
             helper.logMemInfo(logs);
         }
-        if ( !options.getBoolOption("rtti",policies.rtti) ) {
+        if ( !rtti ) {
             context.thisProgram = nullptr;
             // a host may keep the program, so free its tables after the main simulate; the folder and the macro
             // module simulate it mid-compile, AOT and JIT emitters read the tables later, hosts read usedVariables
-            if ( !policies.keep_symbol_tables && !folding && !isCompilingMacros && !is_in_aot() && !policies.jit_enabled ) {
+            if ( freeTables ) {
                 functionStates = {};
                 for ( auto & it : variableStates ) it.second.index = -1;
             }
