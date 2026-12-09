@@ -4110,15 +4110,13 @@ namespace das
         bool aot_hint = policies.aot && !folding && !thisModule->isModule;
 #if DAS_FUSION
         if ( !folding ) {               // note: only run fusion when not folding
-            // under the jit the interpreter's nodes are the fallback, not the product, so a
-            // user context never fuses and a macro context fuses only when its module asks
-            // (options fusion = true); without the jit the option keeps its meaning.
             // jit_emit_object must fuse exactly as the aot run that binds its object, or error[50101]
             DAS_ASSERTF(g_fusionContextFn, "fusion library not loaded, add call to NEED_FUSION macro.");
             bool fusion = options.getBoolOption("fusion", policies.fusion);
-            if ( policies.jit_enabled && !policies.jit_emit_object ) fusion = isCompilingMacros && options.getBoolOption("fusion", false);
+            if ( isCompilingMacros ) fusion = options.getBoolOption("fusion", false);
+            else if ( policies.jit_enabled && !policies.jit_emit_object ) fusion = false;
             g_fusionContextFn(context, logs, fusion);
-            context.relocateCode(true); // this to get better estimate on relocated size. its fust enough
+            if ( fusion || aot_hint ) context.relocateCode(true);
         }
 #else
         if ( !folding ) {
