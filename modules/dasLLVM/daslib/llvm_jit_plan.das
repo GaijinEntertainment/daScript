@@ -1688,12 +1688,12 @@ def public make_jit_plan(prog : Program?; var ctx : Context?; announce : bool; c
         (plan.emit_aot_object ? true : (!plan.gen_exe || plan.exe_host_cpu)))
     plan.log_jit_time = prog._options |> find_arg("log_compile_time") ?as tBool ?? prog.policies.log_compile_time
 
+    let this_module = prog.getThisModule
     prog |> for_each_module() $(mod) {
         mod |> for_each_function("") $(fun) {
-            // In object mode emit the whole used, non-noAot set (all modules +
-            // per-program generic instantiations), mirroring C++ AOT whole-program
-            // coverage; noAot functions interpret as Program::linkCppAot skips them.
-            if (is_used(prog, fun) && (!plan.emit_aot_object || !fun.flags.noAot)
+            let own = fun._module == this_module
+            let in_object = !fun.flags.noAot && (!prog.policies.aot_macros || own)
+            if (is_used(prog, fun) && (!plan.emit_aot_object || in_object)
                     && get_function_by_mangled_name_hash(hash(get_mangled_name(fun)), *ctx) != null
                     && jit_selects(fun, fun.moreFlags.requestJit, plan.aot_host, plan.jit_all_functions, ctx)) {
                 if (!fun.moreFlags.requestNoJit) {
