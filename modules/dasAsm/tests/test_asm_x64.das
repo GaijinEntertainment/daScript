@@ -184,6 +184,37 @@ def test_no_executable_memory(t : T?) {
     t |> success(refused)
 }
 
+[test(description = "drop_jump takes back a jump that is the last thing in the code and leaves its label to be bound later; it leaves a jump with a byte after it, one with a label bound after it and one to a label already bound; align pads code that is never reached with int3")]
+def test_drop_jump(t : T?) {
+    var a = Asm()
+    a |> int3()
+    let ahead = new_label(a)
+    a |> jmp(ahead)
+    t |> equal(length(a.code), 6)
+    t |> success(a |> drop_jump(ahead), "the last thing in the code")
+    t |> equal(length(a.code), 1)
+    a |> jmp(ahead)
+    a |> int3()
+    t |> success(!(a |> drop_jump(ahead)), "a byte follows the jump")
+    a |> bind(ahead)
+    t |> equal(length(a.code), 7, "the label still binds")
+    var b = Asm()
+    let far = new_label(b)
+    let here = new_label(b)
+    b |> jmp(far)
+    b |> bind(here)
+    t |> success(!(b |> drop_jump(far)), "a label is bound after the jump")
+    var c = Asm()
+    let back = new_label(c)
+    c |> bind(back)
+    c |> int3()
+    c |> jmp(back)
+    t |> success(!(c |> drop_jump(back)), "the label is bound already")
+    c |> align(8, false)
+    t |> equal(length(c.code), 8)
+    t |> success(c.code[3] == 0xccu8 && c.code[7] == 0xccu8, "padding that never runs is int3")
+}
+
 [test(description = "align pads the code to a multiple of a power of two with the longest instructions that do nothing, and adds nothing to code already there")]
 def test_align(t : T?) {
     var a = Asm()

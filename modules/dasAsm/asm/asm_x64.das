@@ -234,6 +234,7 @@ struct Asm {
     //! where each displacement off `Reg.frame` is in `code`, for the
     //! owner of the frame to complete and clear
     frame_disps : array<int>
+    bound_last : int    //! the furthest offset a label was bound to
 }
 
 //! executable memory holding finished code
@@ -784,10 +785,17 @@ let private NOPS = fixed_array(
     fixed_array(0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00, 0),
     fixed_array(0x66, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00))
 
-//! pads the code with instructions that do nothing until its length
-//! is a multiple of `to`, a power of two
-def align(var a : Asm; to : int) {
+//! pads the code until its length is a multiple of `to`, a power of
+//! two: with instructions that do nothing, or with `int3` where the
+//! padding is never `reached`
+def align(var a : Asm; to : int; reached : bool = true) {
     var left = (to - (length(a.code) & (to - 1))) & (to - 1)
+    if (!reached) {
+        for (_ in range(left)) {
+            int3(a)
+        }
+        return
+    }
     while (left > 0) {
         let n = left < 9 ? left : 9
         for (i in range(n)) {
@@ -831,6 +839,22 @@ def bind_to(var a : Asm; l : Label; at : int) {
         fix = next
     }
     a.labels[l.id] = at
+    if (at > a.bound_last) {
+        a.bound_last = at
+    }
+}
+
+//! takes back a near jump to `target` when it is the last thing in
+//! the code, `target` is not bound yet and no label is bound after
+//! the jump; true when it did
+def drop_jump(var a : Asm; target : Label) : bool {
+    let state = a.labels[target.id]
+    let field = length(a.code) - 4
+    return false if (state >= 0 || field < 1 || -state - 2 != field || a.code[field - 1] != 0xe9u8
+                     || a.bound_last > field - 1)
+    a.labels[target.id] = -read32(a, field) - 2
+    a.code |> resize(field - 1)
+    return true
 }
 
 //! the offset a bound label sits at
