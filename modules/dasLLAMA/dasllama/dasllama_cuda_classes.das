@@ -845,26 +845,41 @@ class template CuDaAttnNv4MT : CuDaAttnNv4T {
             var f : coopmatAcc_f32_16x16
             var c = 0u
             while (c < chunks) {
-                var a : coopmatA_e2m1_16x64
-                mma_frag_set(a, 0, nv4_k_quants(r0, kvh, c * 8u + t4))
-                mma_frag_set(a, 1, nv4_k_quants(r1, kvh, c * 8u + t4))
-                mma_frag_set(a, 2, nv4_k_quants(r0, kvh, c * 8u + 4u + t4))
-                mma_frag_set(a, 3, nv4_k_quants(r1, kvh, c * 8u + 4u + t4))
-                var qlo = 0u
-                var qhi = 0u
-                var qs = 0u
-                if (g < uint(G)) {
-                    qlo = qq4[g * 64u + c * 8u + t4]
-                    qhi = qq4[g * 64u + c * 8u + 4u + t4]
-                    qs = qsw[g * 8u + c]
+                var kq : uint[16]   //! four chunks' quant words and scale words, loaded ahead of the products that read them
+                var ks : uint[4]
+                for [unroll] (cc in range(4)) {
+                    let ci = min(c + uint(cc), chunks - 1u)
+                    kq[cc * 4] = nv4_k_quants(r0, kvh, ci * 8u + t4)
+                    kq[cc * 4 + 1] = nv4_k_quants(r1, kvh, ci * 8u + t4)
+                    kq[cc * 4 + 2] = nv4_k_quants(r0, kvh, ci * 8u + 4u + t4)
+                    kq[cc * 4 + 3] = nv4_k_quants(r1, kvh, ci * 8u + 4u + t4)
+                    ks[cc] = nv4_k_scales(rs, kvh, ci)
                 }
-                var b : coopmatB_e2m1_64x16
-                mma_frag_set(b, 0, qlo)
-                mma_frag_set(b, 1, qhi)
-                mma_frag_set(b, 2, 0u)
-                mma_frag_set(b, 3, 0u)
-                mma_block_scaled(f, a, b, nv4_k_scales(rs, kvh, c), qs, 0u)
-                c++
+                for [unroll] (cc in range(4)) {
+                    let ci = c + uint(cc)
+                    if (ci < chunks) {
+                        var a : coopmatA_e2m1_16x64
+                        mma_frag_set(a, 0, kq[cc * 4])
+                        mma_frag_set(a, 1, kq[cc * 4 + 1])
+                        mma_frag_set(a, 2, kq[cc * 4 + 2])
+                        mma_frag_set(a, 3, kq[cc * 4 + 3])
+                        var qlo = 0u
+                        var qhi = 0u
+                        var qs = 0u
+                        if (g < uint(G)) {
+                            qlo = qq4[g * 64u + ci * 8u + t4]
+                            qhi = qq4[g * 64u + ci * 8u + 4u + t4]
+                            qs = qsw[g * 8u + ci]
+                        }
+                        var b : coopmatB_e2m1_64x16
+                        mma_frag_set(b, 0, qlo)
+                        mma_frag_set(b, 1, qhi)
+                        mma_frag_set(b, 2, 0u)
+                        mma_frag_set(b, 3, 0u)
+                        mma_block_scaled(f, a, b, ks[cc], qs, 0u)
+                    }
+                }
+                c += 4u
             }
             for [unroll] (e in range(4)) {
                 let col = mma_acc_col(lane, e)

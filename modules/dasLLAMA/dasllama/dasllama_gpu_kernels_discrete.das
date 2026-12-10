@@ -3998,15 +3998,25 @@ class template DaAttnT {
                     }
                 }
                 static_if (KVNV4) {   // word `w` of the head's V quants: word `w % 8` of its group `w / 8`, under byte `w / 2 % 4` of the group's scale word
-                    let vgw = (((vbase + kv_ring_row(cell_key(row, c0 + jj), pa.ring) * (pa.kvd / KQ_B32_ELEMS_U) + kvh * (hs / KQ_B32_ELEMS_U)) * KV_NVFP4_BLOCK_BYTES) >> 2u) + (w >> 3u) * 9u
-                    let vd = nvfp4kv_scale((vmir[vgw + 8u] >> (((w >> 1u) & 3u) * 8u)) & 255u)
-                    let vword = vmir[vgw + (w & 7u)]
-                    for [unroll] (bk in range(4)) {
-                        let pr = nv4_pair((vword >> uint(bk * 8)) & 255u)
-                        for [unroll] (j in range(G)) {
-                            let sj = sc[uint(j) * 256u + jj] * vd
-                            acc[j * 8 + bk * 2] += sj * pr.x
-                            acc[j * 8 + bk * 2 + 1] += sj * pr.y
+                    var vsw : uint[8]   //! eight keys' scale and quant words, loaded ahead of the sums that read them
+                    var vqw : uint[8]
+                    for [unroll] (b in range(8)) {
+                        let vgw = (((vbase + kv_ring_row(cell_key(row, c0 + min(jj + uint(b) * kgroups, clen - 1u)), pa.ring) * (pa.kvd / KQ_B32_ELEMS_U) + kvh * (hs / KQ_B32_ELEMS_U)) * KV_NVFP4_BLOCK_BYTES) >> 2u) + (w >> 3u) * 9u
+                        vsw[b] = vmir[vgw + 8u]
+                        vqw[b] = vmir[vgw + (w & 7u)]
+                    }
+                    for [unroll] (b in range(8)) {
+                        let kb = jj + uint(b) * kgroups
+                        if (kb < clen) {
+                            let vd = nvfp4kv_scale((vsw[b] >> (((w >> 1u) & 3u) * 8u)) & 255u)
+                            for [unroll] (bk in range(4)) {
+                                let pr = nv4_pair((vqw[b] >> uint(bk * 8)) & 255u)
+                                for [unroll] (j in range(G)) {
+                                    let sj = sc[uint(j) * 256u + kb] * vd
+                                    acc[j * 8 + bk * 2] += sj * pr.x
+                                    acc[j * 8 + bk * 2 + 1] += sj * pr.y
+                                }
+                            }
                         }
                     }
                 }
@@ -4049,7 +4059,7 @@ class template DaAttnT {
                         }
                     }
                 }
-                jj += vec ? 8u * kgroups : kgroups
+                jj += (vec || KVNV4) ? 8u * kgroups : kgroups
             }
             barrier()   // sc/sgp/ml settle before the next chunk overwrites them
             c0 += 256u
