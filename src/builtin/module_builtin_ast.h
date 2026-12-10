@@ -138,7 +138,7 @@ MAKE_EXTERNAL_TYPE_FACTORY(ExprUnsafe,das::ExprUnsafe);
 
 DAS_BASE_BIND_ENUM(das::SideEffects, SideEffects,
     none, unsafe, userScenario, modifyExternal, accessExternal, modifyArgument,
-    modifyArgumentAndExternal, worstDefault, accessGlobal, invoke, inferredSideEffects, mayRaise)
+    modifyArgumentAndExternal, worstDefault, accessGlobal, invoke, inferredSideEffects, mayRaise, mayNotEnd)
 
 DAS_BASE_BIND_ENUM(das::CaptureMode, CaptureMode,
     capture_any, capture_by_copy, capture_by_reference, capture_by_clone, capture_by_move)

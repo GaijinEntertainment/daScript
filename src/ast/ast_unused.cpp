@@ -258,6 +258,7 @@ namespace das {
         virtual void preVisitExpression ( Expression * expr ) override {
             Visitor::preVisitExpression(expr);
             if ( nodeRaises(expr) ) markRaise();
+            if ( func && nodeMayNotEnd(expr) ) func->sideEffectFlags |= uint32_t(SideEffects::mayNotEnd);
         }
     // access_info is informational only (lint/refactor consumers) — reset here, not in
     // TrackVariableFlags, so the phase-2 access_flags rebuild can't interleave with it
@@ -298,7 +299,7 @@ namespace das {
             for ( auto & fn : mod.functions.each() ) {
                 if (!fn->isTemplate && !fn->builtIn) {
                     fn->knownSideEffects = false;
-                    fn->sideEffectFlags &= ~(uint32_t(SideEffects::inferredSideEffects) | uint32_t(SideEffects::mayRaise));
+                    fn->sideEffectFlags &= ~(uint32_t(SideEffects::inferredSideEffects) | uint32_t(SideEffects::mayRaise) | uint32_t(SideEffects::mayNotEnd));
                 }
             }
             for ( auto & fn : mod.functions.each() ) {

@@ -75,6 +75,23 @@ a null pointer is undefined behavior, not a raise); `ExprAsVariant`, `ExprAssert
 an evaluation asks, and only through `droppable`, which wants `noSideEffects` and no `mayRaise` together. CSE does not: it reuses the first
 evaluation, which still raises.
 
+## Loops that may not end {#loops-that-may-not-end}
+
+A loop that never ends runs forever, whether or not its body has a side effect: the interpreter
+runs it, and the JIT puts no `mustprogress` on a loop, so LLVM may not assume it ends. A function
+under `[hint(mustprogress)]` is the author's own promise that its loops end.
+
+`SideEffects::mayNotEnd` marks a function that holds a loop nobody counted: a `while`, a `goto`,
+or a `for` with a source that is not a range, an array, a fixed array or the `keys` or `values`
+of a table (`nodeMayNotEnd`, `ast_effects.cpp`). `getSideEffects` sets it from the function's own
+nodes and takes it from every callee, as it does `mayRaise`, and clears it at the start of every
+walk, so a loop the optimizer removed leaves no mark. The bit is outside the observable-effects
+mask, so such a function still folds and still rewrites. `NoSideEffectVisitor` sets
+`Expression::mayRaise` on a call to it (`callCompletes`), so `droppable` refuses the call:
+deleting it would let the program run past a loop that does not end. The JIT gives a call
+`willreturn` only when the callee's `sideEffectFlags` are all clear, so the bit takes that away
+too.
+
 ## Which variables have their address used (`TrackVariableFlags`, `ast_unused.cpp`) {#variable-address-uses}
 
 `Variable::access_addr` is set when some use of the variable needs it to be in memory. A use

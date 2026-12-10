@@ -966,6 +966,10 @@ namespace das {
         return (sideEffectFlags & uint32_t(SideEffects::mayRaise))!=0;
     }
 
+    bool Function::mayNotEnd() const {
+        return (sideEffectFlags & uint32_t(SideEffects::mayNotEnd))!=0;
+    }
+
     FunctionPtr Function::setMayRaise() {
         sideEffectFlags |= uint32_t(SideEffects::mayRaise);
         return this;

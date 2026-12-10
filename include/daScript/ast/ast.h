@@ -781,6 +781,7 @@ namespace das
     ,   invoke =            (1<<5)
     ,   captureString =     (1<<6)
     ,   mayRaise =          (1<<7)
+    ,   mayNotEnd =         (1<<8)
     ,   modifyArgumentAndExternal   = modifyArgument | modifyExternal
     ,   modifyArgumentAndAccessExternal = modifyArgument | accessExternal
 
@@ -833,6 +834,7 @@ namespace das
         uint32_t observableEffects() const;
         bool hasObservableEffects() const;
         bool mayRaise() const;
+        bool mayNotEnd() const;
         FunctionPtr setMayRaise();
         bool isGeneric() const;
         FunctionPtr clone() const;

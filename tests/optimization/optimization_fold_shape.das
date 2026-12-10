@@ -367,3 +367,100 @@ def test_address_cast_is_not_folded(t : T?) {
     t |> success(body_of(t, "target_pointer_cast_caller") |> find("target_pointer_cast") >= 0,
         "the pointer's address stays a call")
 }
+
+def walk_down(n : int) {
+    var i = n
+    while (i > 0) {
+        i--
+    }
+}
+
+def sum_up(n : int) {
+    var s = 0
+    for (i in range(n)) {
+        s += i
+    }
+}
+
+[export]
+def target_unended_call(n : int) {
+    walk_down(n)
+    sum_up(n)
+}
+
+[test(description = "an unused call to a function with a while loop is kept, and one to a function with a for over a range is dropped")]
+def test_unused_call_that_may_not_end(t : T?) {
+    ast_gc_guard() {
+        let b = body_of(t, "target_unended_call")
+        t |> success(has(b, "walk_down"), "the while call survives: {b}")
+        t |> success(!has(b, "sum_up"), "the range for call is dropped: {b}")
+    }
+}
+
+[export]
+def target_goto_walk(n : int) : int {
+    var i = n
+    label 0:
+    if (i > 0) {
+        i--
+        goto label 0
+    }
+    return i
+}
+
+[export]
+def target_table_walk(t : table<int; int>) : int {
+    var total = 0
+    for (k, v in keys(t), values(t)) {
+        total += k + v
+    }
+    return total
+}
+
+[export]
+def target_iterator_walk(var it : iterator<int>) : int {
+    var total = 0
+    for (x in it) {
+        total += x
+    }
+    return total
+}
+
+[export]
+def target_array_walk(a : array<int>; b : int[4]) : int {
+    var total = 0
+    for (x, y in a, b) {
+        total += x + y
+    }
+    return total
+}
+
+[export]
+def target_removed_while(n : int) : int {
+    var i = n
+    while (false) {
+        i++
+    }
+    return i
+}
+
+def may_not_end(nm : string) : bool {
+    var res = false
+    compiling_module() |> for_each_function(nm) $(func) {
+        res = func.sideEffectFlags.mayNotEnd
+    }
+    return res
+}
+
+[test(description = "a function is marked as one that may not end by a while, a goto or a for over an iterator, and not by a for over a range, an array, a fixed array or the keys and values of a table, nor by a while the optimizer removed")]
+def test_may_not_end_mark(t : T?) {
+    ast_gc_guard() {
+        t |> success(may_not_end("walk_down"), "a while")
+        t |> success(may_not_end("target_goto_walk"), "a goto")
+        t |> success(may_not_end("target_iterator_walk"), "a for over an iterator")
+        t |> success(!may_not_end("sum_up"), "a for over a range")
+        t |> success(!may_not_end("target_array_walk"), "a for over an array and a fixed array")
+        t |> success(!may_not_end("target_table_walk"), "a for over keys and values")
+        t |> success(!may_not_end("target_removed_while"), "a while the optimizer removed")
+    }
+}
