@@ -5,9 +5,39 @@ module _optimized_body_helper public
 require daslib/ast
 require daslib/rtti
 require daslib/ast_boost
+require daslib/templates_boost
 require dastest/testing_boost
 require strings
 require daslib/strings_boost
+
+var private g_generated_hits = 0
+
+def public generated_hits() : int => g_generated_hits
+
+def public count_generated_hit() {
+    g_generated_hits ++
+}
+
+[function_macro(name = "counted")]
+class CountedMacro : AstFunctionAnnotation {
+    //! puts a generated statement ahead of the body, as coverage does
+    def override apply(var func : FunctionPtr; var group : ModuleGroup;
+                       args : AnnotationArgumentList; var errors : das_string) : bool {
+        var blk = func.body as ExprBlock
+        var prev : array<ExpressionPtr>
+        for (ex in blk.list) {
+            prev |> emplace(ex)
+        }
+        blk.list |> clear()
+        var hit <- qmacro(_::count_generated_hit())
+        hit.genFlags.generated = true
+        blk.list |> emplace_new <| hit
+        for (el in prev) {
+            blk.list |> emplace <| el
+        }
+        return true
+    }
+}
 
 def public body_of(t : T?; nm : string) : string {
     //! the optimized body of the compiling module's function `nm` as describe() prints it, without the
@@ -92,4 +122,24 @@ def public compiled_body_of(t : T?; name, src, fn : string) : string {
     }
     t |> success(!empty(body), "function {fn} of {name} found")
     return body
+}
+
+struct public ForwardCell {
+    tag : int
+    value : int64
+}
+
+[inline]
+def public cell_value(var c : ForwardCell) : int64& {
+    //! forwards its parameter; spliced into the module requiring it
+    unsafe {
+        return *addr<int64?>(c.value)
+    }
+}
+
+def public plain_cell_value(var c : ForwardCell) : int64& {
+    //! no [inline]: a call from another module stays a call
+    unsafe {
+        return *addr<int64?>(c.value)
+    }
 }

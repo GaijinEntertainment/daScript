@@ -90,7 +90,9 @@ written by hand.
 ## An `unsafe` body grafted as an expression {#inline-unsafe-expression-graft}
 
 A callee body that is one `return <expr>` grafts into the caller as that expression;
-`soleReturn` finds the `return` through an `unsafe { }` wrapper and the plain blocks around it.
+`soleReturn` finds the `return` through an `unsafe { }` wrapper and the plain blocks around it,
+and past a `static_assert` whose condition folded to true: inference checked it in the callee,
+and it builds no node.
 When the callee uses `unsafe`, the grafted expression sits under a generated `ExprUnsafe`, the
 same wrapper a statement splice puts around its block (`underCalleeUnsafe` builds both).
 
@@ -109,9 +111,10 @@ a round changes nothing and reports nothing, every `[inline]` call still in a bo
 pass skipped without a reason. `reportUnsplicedCalls` turns each into a compile error, which is
 the contract of the annotation: a call splices, or the compile says why not.
 
-Three things are left alone, because their calls stay calls by rule: a caller or a callee in an
-`options never_inline` module, a build with `options disable_inline`, and an initializer of a
-global variable or a structure field, which the lint pass reports on its own.
+Four things are left alone, because their calls stay calls by rule: a caller or a callee in an
+`options never_inline` module, a build with `options disable_inline`, an initializer of a
+global variable or a structure field, which the lint pass reports on its own, and a call of a
+forwarding function a pass instrumented (`ARCHITECTURE_INLINE.md#inline-forwarding-body`).
 
 ## An argument read after a later argument's effect {#inline-argument-after-sibling}
 
@@ -214,6 +217,40 @@ The loop variable is typed against the parameter, so it is constant when the par
 literal is not, and no inference runs after a splice: `InlineBodyRewriter` gives the variable
 the constness of the literal. AOT writes the variable's type out, and a mismatch there does not
 compile.
+
+## A body that forwards a parameter {#inline-forwarding-body}
+
+A function whose body is one `return`, with every node from the returned expression down having
+exactly one operand until it reaches a parameter, computes nothing of its own: a field of its
+argument, a cast of it, the address under a dereference. `forwardsParameter` finds the shape
+with `firstEvaluatedVariable`, the walk `ARCHITECTURE_INLINE.md#inline-parameter-read-first`
+uses. A union accessor a macro generates is one:
+`def .\`i(var s : Val) : int64& { unsafe { return *addr<int64?>(s._storage) } }`.
+
+Such a function may return a reference, under `[inline]` and in the heuristic tier alike. The
+parameter is the first thing the body reads, and the only read of it, so the argument
+substitutes: a variable, and also a place reached through one - a field, an element, a
+dereference - which any other body binds to a reference local, because it may read the
+parameter twice. The place is evaluated once, where the call evaluated it. The call grafts as
+the returned expression with the argument in the parameter's place - an expression of the same
+reference type the call had.
+
+A site that needs statements has no local a reference result could live in: a later argument
+with an effect makes the place bind a local, and so does a second parameter whose argument
+binds one. Such a site of an `[inline]` function is a compile error, and in the heuristic tier
+the call stays a call. Every other function that returns a reference is refused `[inline]` at
+its declaration.
+
+A pass that instruments a function - coverage is one - puts statements of its own ahead of the
+`return`, each flagged `generated`. The function still forwards: the check at the declaration
+looks past them. A call cannot graft such a body without dropping those statements, and a
+reference result has no statement form, so the call stays a call: `keptCalls` holds it, and
+`reportUnsplicedCalls` leaves it alone.
+
+The heuristic tier takes such a function from its own module only, like any other. A function
+of another module is spliced when its author marks it `[inline]`: a backend may give a library
+function's call a meaning of its own - a shader emitter lowers `float_bits_to_uint` to a
+bitcast - and would not know the body grafted in its place.
 
 ## A body that ends in its `return` {#inline-trailing-return}
 

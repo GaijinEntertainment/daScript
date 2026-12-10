@@ -383,7 +383,7 @@ namespace das {
         AstSerializer & serializeModule ( Module & module, bool already_exists );
 
         static constexpr uint32_t getVersion () {
-            return 325;   // 325: Variable access flags carry access_addr
+            return 326;   // 326: a function that forwards a parameter splices with a reference result
         }
 
         void serializeProgram ( ProgramPtr program, ModuleGroup & libGroup ) noexcept;

@@ -481,6 +481,152 @@ def test_annotated_block_declines_inline(t : T?) {
     }
 }
 
+struct LocalCell {
+    tag : int
+    value : int64
+}
+
+def local_value(var c : LocalCell) : int64& {
+    unsafe {
+        return *addr<int64?>(c.value)
+    }
+}
+
+def picked_value(var c : LocalCell; _bump : int) : int64& {
+    unsafe {
+        return *addr<int64?>(c.value)
+    }
+}
+
+def asserted_value(var c : LocalCell) : int64& {
+    static_assert(typeinfo sizeof(type<LocalCell>) >= 8, "the cell holds an int64")
+    unsafe {
+        return *addr<int64?>(c.value)
+    }
+}
+
+[inline, counted]
+def counted_value(var c : LocalCell) : int64& {
+    unsafe {
+        return *addr<int64?>(c.value)
+    }
+}
+
+[never_inline]
+def bump_counter(var n : int&) : int {
+    n++
+    return n
+}
+
+[export]
+def target_forward_local(var c : LocalCell; k : int64) : int64 {
+    local_value(c) = k
+    local_value(c) += 2l
+    return local_value(c)
+}
+
+struct CellHolder {
+    tag : int
+    cell : LocalCell
+}
+
+[export]
+def target_forward_field(var h : CellHolder; var cells : array<LocalCell>; k : int64) : int64 {
+    local_value(h.cell) = k
+    local_value(h.cell) += 2l
+    local_value(cells[1]) = local_value(h.cell) + 1l
+    return local_value(h.cell) + local_value(cells[1])
+}
+
+[export]
+def target_forward_module(var c : ForwardCell; k : int64) : int64 {
+    cell_value(c) = k
+    cell_value(c) += 2l
+    return cell_value(c)
+}
+
+[export]
+def target_forward_plain_module(var c : ForwardCell; k : int64) : int64 {
+    plain_cell_value(c) = k
+    return plain_cell_value(c)
+}
+
+[export]
+def target_forward_asserted(var c : LocalCell; k : int64) : int64 {
+    asserted_value(c) = k
+    return asserted_value(c)
+}
+
+[export]
+def target_forward_counted(var c : LocalCell; k : int64) : int64 {
+    counted_value(c) = k
+    return counted_value(c)
+}
+
+[export]
+def target_forward_declined(var c : LocalCell; var n : int&) : int64 {
+    picked_value(c, bump_counter(n)) = 9l
+    return c.value
+}
+
+[test(description = "a function whose body only forwards a parameter splices as an expression with a reference result: in its own module on its own, with a field or an element as its argument, and from another module when it is [inline]; without [inline] a call from another module stays a call, and so does a site where another argument needs a local")]
+def test_forwarding_body_splices(t : T?) {
+    ast_gc_guard() {
+        t |> run("a reference result grafts in the same module") @(t : T?) {
+            let b = body_of(t, "target_forward_local")
+            t |> success(!has(b, "local_value("), "calls are gone: {b}")
+            var c : LocalCell
+            t |> equal(target_forward_local(c, 5l), 7l)
+            t |> equal(c.value, 7l)
+        }
+        t |> run("an argument that is a field or an element substitutes") @(t : T?) {
+            let b = body_of(t, "target_forward_field")
+            t |> success(!has(b, "local_value("), "calls are gone: {b}")
+            var h : CellHolder
+            var cells : array<LocalCell>
+            cells |> resize(3)
+            t |> equal(target_forward_field(h, cells, 5l), 15l)
+            t |> equal(h.cell.value, 7l)
+            t |> equal(cells[1].value, 8l)
+        }
+        t |> run("an [inline] callee of another module grafts") @(t : T?) {
+            let b = body_of(t, "target_forward_module")
+            t |> success(!has(b, "cell_value("), "calls are gone: {b}")
+            var c : ForwardCell
+            t |> equal(target_forward_module(c, 5l), 7l)
+            t |> equal(c.value, 7l)
+        }
+        t |> run("a callee of another module without [inline] stays a call") @(t : T?) {
+            let b = body_of(t, "target_forward_plain_module")
+            t |> success(has(b, "plain_cell_value("), "the calls stay: {b}")
+            var c : ForwardCell
+            t |> equal(target_forward_plain_module(c, 5l), 5l)
+        }
+        t |> run("a static_assert that held ahead of the return is passed") @(t : T?) {
+            let b = body_of(t, "target_forward_asserted")
+            t |> success(!has(b, "asserted_value("), "calls are gone: {b}")
+            var c : LocalCell
+            t |> equal(target_forward_asserted(c, 5l), 5l)
+        }
+        t |> run("a body a pass put a generated statement in stays a call") @(t : T?) {
+            let b = body_of(t, "target_forward_counted")
+            t |> success(has(b, "counted_value("), "the calls stay: {b}")
+            var c : LocalCell
+            let before = generated_hits()
+            t |> equal(target_forward_counted(c, 5l), 5l)
+            t |> equal(generated_hits() - before, 2, "the generated statement ran at each call")
+        }
+        t |> run("an argument that binds a local keeps the call") @(t : T?) {
+            let b = body_of(t, "target_forward_declined")
+            t |> success(has(b, "picked_value("), "the call stays: {b}")
+            var c : LocalCell
+            var n = 0
+            t |> equal(target_forward_declined(c, n), 9l)
+            t |> equal(n, 1)
+        }
+    }
+}
+
 def private block_literal_sites_source(sites : int) : string {
     return build_string() $(w) {
         w |> write("options gen2\ndef heavy(n : int; blk : block<(v : int) : int>) : int \{\n")
