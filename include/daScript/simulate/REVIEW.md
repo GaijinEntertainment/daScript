@@ -13,11 +13,11 @@ member of a C++ type das binds through an annotation applies `src/builtin/REVIEW
 a diff to a template in `aot_builtin_jobque.h` that calls daslang code. Checklist discovery walks
 changed paths only, so it never opens either checklist on its own.
 
-**A diff that makes a layout change to a struct or class a header under this folder declares -
-a data member added, removed, reordered, renamed or retyped, a virtual function added, removed
-or reordered, or a base changed - applies `skills/internal/abi_break_sweep.md` too.** Every
-header here ships with the SDK, `DAS_API` or not, so an out-of-tree module compiled against the
-old layout reads the new one wrong.
+**A diff that makes a layout change to a struct or class a header under this folder declares - a
+data member added, removed, reordered, renamed or retyped, a virtual function that overrides no base
+virtual added, removed or reordered, or a base changed - applies
+`skills/internal/abi_break_sweep.md` too.** Every header here ships with the SDK, `DAS_API` or not,
+so an out-of-tree module compiled against the old layout reads the new one wrong.
 
 **A diff that adds a virtual function overriding no base virtual, removes or reorders a virtual
 function, or changes a virtual function's signature, in any class declared under this folder,

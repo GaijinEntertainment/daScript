@@ -46,8 +46,8 @@ folder holds, or holds tests that carry `standalone` (`ARCHITECTURE.md#file-shap
 tests there on one topic, moves those tests into a category file, new or existing, in the same
 change.**
 
-**A `[test]` description that says the function's name in other words, or names what is under
-test without saying what holds, is a defect - write the claim the test proves
+**A `[test]` description that does not state what the test's assertions prove, claims anything they
+do not prove, or says the function's name in other words is a defect
 (`ARCHITECTURE.md#test-description`).**
 
 **A `[test(standalone = "...")]` reason names one of three things: a declaration of this test

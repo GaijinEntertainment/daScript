@@ -1,7 +1,7 @@
-# Lint tests review checklist
+# Lint Tests Code Review Checklist
 
 **Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture
-doc: `../README.md`.
+doc: `../ARCHITECTURE.md`.
 
 **Changes to `test_nolint_suppression.das` and `test_stale_nolint.das` retain assertions that
 string literals, URLs and mid-comment `nolint:` do not suppress warnings, first-token
