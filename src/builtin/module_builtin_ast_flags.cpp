@@ -235,7 +235,7 @@ namespace das {
         auto ft = new TypeDecl(Type::tBitfield, cppBindingLineInfo());
         ft->alias = "VariableAccessFlags";
         ft->argNames = { "access_extern", "access_get", "access_ref",
-            "access_init", "access_pass", "access_fold" };
+            "access_init", "access_pass", "access_fold", "access_addr" };
         return ft;
     }
 
