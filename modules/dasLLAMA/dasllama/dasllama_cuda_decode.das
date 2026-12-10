@@ -2563,6 +2563,26 @@ def private crd_g4_feed(r : CudRdec; var s : void?; L : CudLayer; x, ffnout, xb 
     enc_cls_ar(s, fixed_array(x, ffnout, r.norms, xb), pcn, nrows)
 }
 
+//! marks stream `s` where a fork opens: the side stream's launches wait on what `s` held up to here, and on nothing `s`
+//! is given after
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#cuda-shared-side")]
+def private crd_side_mark(var s : void?) {
+    cuda_event_record(g_cud.side.fork, s)
+}
+
+//! the side stream of the fork last marked: the launches a caller encodes on it run beside the marked stream's
+def private crd_side_open : void? {
+    var side = g_cud.side.streams[0]
+    cuda_stream_wait_event(side, g_cud.side.fork)
+    return side
+}
+
+//! closes the fork: `s` goes on once the side stream's launches are done
+def private crd_side_join(var s : void?) {
+    cuda_event_record(g_cud.side.joins[0], g_cud.side.streams[0])
+    cuda_stream_wait_event(s, g_cud.side.joins[0])
+}
+
 def private crd_shared_tail(r : CudRdec; var s : void?; L : CudLayer; nrows : int64) {
     return if (L.b1 < 0l)
     crd_ffn_hidden(r, s, L, nrows)
@@ -2896,9 +2916,8 @@ def private crd_hc_routed(r : CudRdec; var s : void?; L : CudLayer; nrows : int6
     }
     let beside = L.b1 >= 0l && !crd_gu_mixed(L) && cud_alt(CUD_ALT_SHARED_SIDE)
     if (beside) {
-        var side = g_cud.side.streams[0]
-        cuda_event_record(g_cud.side.fork, s)
-        cuda_stream_wait_event(side, g_cud.side.fork)
+        crd_side_mark(s)
+        var side = crd_side_open()
         crd_shared_tail(r, side, L, nrows)
     }
     let feed = crd_moe_picks(r, s, L, nrows)
@@ -2910,8 +2929,7 @@ def private crd_hc_routed(r : CudRdec; var s : void?; L : CudLayer; nrows : int6
         enc_combine_cls(s, fixed_array(r.hacc_dev, r.moe_ident, r.moe_w, r.edown), pcc, nrows)
     }
     if (beside) {
-        cuda_event_record(g_cud.side.joins[0], g_cud.side.streams[0])
-        cuda_stream_wait_event(s, g_cud.side.joins[0])
+        crd_side_join(s)
     } else {
         crd_shared_tail(r, s, L, nrows)
     }
@@ -3251,6 +3269,11 @@ def private crd_dn_head(r : CudRdec; var s : void?; L : CudLayer; nrows : int64)
     let nr = uint(nrows)
     let st0 & = unsafe(L.dn[0])
     var feed_fmt = L.fqkv   // a site of the other class requants the stored row first
+    let beside = (cud_alt(CUD_ALT_HEAD_SIDE) && L.dnqkvz_merged && !r.dn_ba_f32 && kq_sb(L.fbeta) == kq_sb(L.fqkv)
+        && kq_sb(L.falpha) == kq_sb(L.fbeta))   // beta and alpha read the feed the merged projection reads and requant nothing
+    if (beside) {
+        crd_side_mark(s)
+    }
     if (L.dnqkvz_merged) {
         crd_gemv(s, L.fqkv, L.regs_dnqkvz, r.xq, r.xs, r.dn_proj, dim, di, 0u, L.nreg_dnqkvz, nr, uint(cd + di))
     } else {
@@ -3261,7 +3284,13 @@ def private crd_dn_head(r : CudRdec; var s : void?; L : CudLayer; nrows : int64)
         }
         crd_gemv(s, L.fz, L.regs_dnz, r.xq, r.xs, r.dn_proj, dim, di, uint(cd), 1l, nr, uint(cd + di))
     }
-    crd_dn_ba(r, s, L, nrows, feed_fmt)
+    if (beside) {
+        var side = crd_side_open()
+        crd_dn_ba(r, side, L, nrows, feed_fmt)
+        crd_side_join(s)
+    } else {
+        crd_dn_ba(r, s, L, nrows, feed_fmt)
+    }
     var pcd = DnStepArgs(cd = uint(cd), kd = uint(r.dn_kd), nkh = uint(r.dn_nkh), ds = uint(r.dn_ds), dconv = uint(r.dn_dconv),
         beta_off = uint(DN_SM_BETA), g_off = uint(dn_sm_g(r.dn_w)), taps_off = uint(dn_sm_taps(r.dn_w)), wnorm_off = uint(dn_sm_wnorm(r.dn_w)),
         a_off = uint(dn_sm_a(r.dn_w)), dt_off = uint(dn_sm_dt(r.dn_w)), hist_off = uint(dn_sm_hist(r.dn_w)), eps = r.eps, qscale = 1.0 / sqrt(float(r.dn_ds)),
@@ -3373,6 +3402,11 @@ def private crd_attn_layer(r : CudRdec; var s : void?; l : int64; L : CudLayer; 
     let qd = L.qd
     let kvd = L.kvd
     let kvrow = qd + 2l * kvd
+    let qslot = crd_qsa_slot(r, l)
+    let qsa_beside = qslot >= 0l && !kv_only && cud_alt(CUD_ALT_HEAD_SIDE)   // the key chain reads the mixed rows alone
+    if (qsa_beside) {
+        crd_side_mark(s)
+    }
     if (L.qkv_merged) {
         crd_gemv(s, L.fq, L.regs_qkv, r.xq, r.xs, r.proj, dim, kvd, 0u, L.nreg_qkv, nr, uint(kvrow))
     } else {
@@ -3395,10 +3429,15 @@ def private crd_attn_layer(r : CudRdec; var s : void?; l : int64; L : CudLayer; 
     let kmir = r.k_slabs[L.mir_slab]
     let vmir = r.v_slabs[L.mir_slab]
     crd_token_kv(r, s, l, L, kmir, vmir, kvrow, nrows, tok, kv_only)
-    let qslot = crd_qsa_slot(r, l)
     if (qslot >= 0l) {
         verify(r.hc && (hc_out || kv_only), "cud decode: the QSA indexer's keys read the hyper-connection chain's mixed rows - an indexer layer off that chain has no form here")
-        crd_qsa_token(r, s, qslot, nrows, tok, kv_only || r.qsa_dense)
+        if (qsa_beside) {
+            var side = crd_side_open()
+            crd_qsa_token(r, side, qslot, nrows, tok, r.qsa_dense)
+            crd_side_join(s)
+        } else {
+            crd_qsa_token(r, s, qslot, nrows, tok, kv_only || r.qsa_dense)
+        }
     }
     return if (kv_only)
     let rqk = crd_token_attn(r, s, l, L, kmir, vmir, nrows, unsplit, tok, tile_rows)

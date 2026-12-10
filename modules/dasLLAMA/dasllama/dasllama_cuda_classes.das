@@ -49,6 +49,7 @@ let CUD_ALT_PF_HC_UP16 = 1024l   //! `cuda_alt` bit 10: a fused mixer site's up 
 let CUD_ALT_PF_DN_PRE = 2048l   //! `cuda_alt` bit 11: the chunked scan reads each chunk's gates, inverse and query-key triangle off `CuDnChunkIntra`'s records
 let CUD_ALT_HC_MIX_ONE = 4096l   //! `cuda_alt` bit 12: a token step's mixer site over Q8_0 planes in one launch (`CuHcMixOneQ8`)
 let CUD_ALT_SHARED_SIDE = 8192l  //! `cuda_alt` bit 13: a routed layer's shared expert on a side stream beside the picks (`crd_hc_routed`)
+let CUD_ALT_HEAD_SIDE = 32768l   //! `cuda_alt` bit 15: a head's launches that wait on nothing of each other run on a side stream - the recurrent head's beta and alpha beside its merged projection, an indexer layer's key chain beside its q, k and v
 let CUD_ALT_QSA_DENSE_ROWS = 16384l   //! `cuda_alt` bit 14: a token step whose rows sit within the indexer's dense rows stores its keys and attends on the plain stamp (`crd_launch`)
 
 //! whether the alternate shape `bit` of `cuda_alt` is asked
