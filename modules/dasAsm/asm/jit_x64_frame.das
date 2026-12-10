@@ -50,6 +50,11 @@ struct Loc {
     //! where `||` goes when true
     then_id : int = -1
     slot : int = -1     //! the frame slot this value owns, freed when the value is consumed
+    //! the register is a variable's home: no consumer takes it for its
+    //! own. With `stores` the use writes the variable; without, it is a
+    //! read that has not happened yet
+    homed : bool = false
+    stores : bool = false
     offset : int = 0    //! of `ind`: how far past the pointer the value sits
 }
 
@@ -96,6 +101,10 @@ struct Loop {
     //! some source is an iterator or a string: every source is then
     //! stepped and tested
     ordered : bool
+    //! the one source is a range whose variable the body never reads:
+    //! its register holds the rounds left, and the bottom of the loop
+    //! takes one off and goes round until none is left
+    counts_down : bool
                                 //! in its turn, since stepping one has effects the next must not
                                 //! run ahead of
 }
@@ -135,6 +144,11 @@ struct LoopSource {
     //! as unsigned
     is_unsigned : bool = false
     unlock : int = -1           //! the slot holding the address of a dynamic array this loop locked
+    //! the register the counter lives in, when the plan gave the loop
+    //! variable one; `counter` is its memory otherwise
+    reg : Reg = Reg.none
+    call_free : bool = false    //! that register is one a call changes
+    only_counts : bool = false  //! the body never reads the loop variable
     at : Label = Label()        //! the loop's source place, for the lock and unlock calls
 }
 
@@ -167,7 +181,27 @@ struct LabelScope {
     final_depth : int
 }
 
+//! a variable that lives in a register, and the body that gave it
+//! the register
+struct Home {
+    reg : Reg = Reg.none
+    body : uint64
+    call_free : bool    //! a pool register, which a call changes
+    //! the variable of a `for` over a range that the body never reads
+    only_counts : bool
+}
+
+//! a value on its way to a register of a call: where it is now, and
+//! whether the register gets the value or its address
+struct Staged {
+    l : Loc = Loc()
+    by_address : bool
+    dest : Reg = Reg.none
+}
+
 struct Activation {
+    saves : array<Reg>
+    call_free_live : int
     block_result : int = -1
     spliced : array<Label>
     spliced_finals : array<int>
@@ -201,6 +235,20 @@ struct BlockInfo {
     home : Mem = Mem()
 }
 
+//! how a `return`, a `break` or a `continue` inside an arm of a try
+//! leaves it. The arm is a block the runtime calls, with no loop or
+//! function of its own to leave: it writes which of the three into
+//! `flag` - 1, 2, 3 - and ends, and the code after the try takes the
+//! exit from where the loop and the function are. A returned value
+//! waits in `value`
+struct ArmExit {
+    flag : Mem = Mem()
+    value : Mem = Mem()
+    has_return : bool
+    has_break : bool
+    has_continue : bool
+}
+
 //! a source place kept in the blob, for a runtime call that reports
 //! where it was made
 struct Place {
@@ -223,6 +271,10 @@ struct Callee {
     mnh : uint64
     by_value : bool     //! its result is built at an address the caller passes
     wide : bool         //! its result is a wide vector, written through that address
+    //! how many parameters its native entry takes in registers, -1 when
+    //! it has the interpreter's entry alone
+    native_args : int = -1
+    in_rax : bool       //! its native entry hands the result back in rax
 }
 
 //! a string constant with a zero byte inside it: its bytes are kept
@@ -258,6 +310,10 @@ struct GlobalSlot {
 struct JitProgram {
     a : Asm
     entries : table<uint64; Label>
+    //! by function, its native entry: the one that takes its parameters
+    //! in registers. `entries` then holds the wrapper beside it, which
+    //! the interpreter calls
+    natives : table<uint64; Label>
     texts : table<string; Label>
     called : table<uint64; Callee>      //! every das function some compiled function calls
     wide : array<WideConst>
@@ -278,6 +334,9 @@ struct JitProgram {
     compiled : array<Function?>
     //! a float3 in memory loads as 16 unaligned bytes instead of 8 + 4:
     //! it reads 4 bytes past the value.
+    //! the SIMD level whose order of additions the lane sums follow: the
+    //! runtime's own, so that they give its bits; a test sets another
+    vecmath_sse : int = DAS_VECMATH_SSE
     vec3_ldu : bool = false
                                         //! The default of every function; hint(vec3_ldu) on a
                                         //! function sets its own
@@ -287,11 +346,16 @@ struct JitProgram {
     global_of : table<uint64; GlobalSlot>   //! the globals already looked up, by variable
     //! the C convention the code is compiled for: Windows', else System V
     win64 : bool = host_is_win64()
+    plan_usec : int     //! how long planning the functions took
+    replanned : int     //! functions planned a second time
     //! under Windows, every frame laid down and every stretch of code by
     //! its frame
     unwind_frames : array<UnwindFrame>
     unwind_ranges : array<UnwindRange>
     dump : bool = false                 //! keep a row in `map` for everything laid down in the blob
+    //! the head of a loop and a label a goto jumps to start at a multiple
+    //! of this many bytes; 1 leaves them where they fall
+    align : int = DEFAULT_ALIGN
     map : array<MapRow>
     //! with `dump`, the name of every runtime address the code loads
     externs : table<uint64; string>
@@ -324,11 +388,6 @@ def c_stack(prog : JitProgram; i : int) : Mem =>
 //! where the arguments of a das call start, from rsp: above what a C
 //! callee may write and the stack arguments
 def out_base(prog : JitProgram) : int => prog.win64 ? WIN64_SHADOW + 8 * WIN64_STACK_ARGS : 0
-
-//! bytes of saved registers between rbp and the locals: rbx, r12,
-//! r13, r14, and under Windows rsi and rdi, which a callee keeps
-//! there
-def saved_bytes(prog : JitProgram) : int => prog.win64 ? 48 : 32
 
 //! a label that is bound when the program is installed, not by the
 //! function that first names it
@@ -372,6 +431,97 @@ let CTX = Reg.r12
 let SLOTS = Reg.r13
 //! the arguments of the block whose body is running
 let BLOCK_ARGS = Reg.r14
+//! the registers a variable may live in for its whole scope. The
+//! first KEPT_HOMES every callee keeps, so a call leaves them alone,
+//! and a body saves the ones its variables use. A block body has its
+//! arguments in r14, the arguments of its function in rbx and its own
+//! slots off r13, so it has r15 alone; a function has rbx when its
+//! own arguments are in its frame, which is when it has a native
+//! entry. The rest are pool registers: only a variable with no call
+//! in its scope takes one, and the pool goes without it for that body
+let HOMES = fixed_array(14, 3, 13, 15, 6, 7)
+let KEPT_HOMES = 4
+
+//! where the head of a loop and a goto's label are put unless the
+//! program or the loop says otherwise. Sixteen bytes is what the
+//! measurements picked: the interpreter loop of the Lua port runs 4
+//! to 10% faster than unaligned, and at 64 the padding costs it all
+//! back
+let DEFAULT_ALIGN = 16
+
+//! a range loop whose variable the body never reads counts its rounds
+//! down to zero in one register; false keeps the counter that steps
+//! up to the limit
+let COUNT_DOWN_LOOPS = true
+
+//! why a function is planned again without the pool registers of
+//! HOMES: the emitter met a call the plan had not counted
+let CALL_NOT_PLANNED = "a call where the plan saw none"
+
+//! true for a type whose values live in an xmm register: a float, a
+//! double, and a vector of two to four 32-bit lanes
+def lives_in_xmm(t : TypeDeclPtr) : bool {
+    let b = t.baseType
+    return (b == Type.tFloat || b == Type.tDouble
+        || (getVectorElementCount(b) != 0 && !is_range(t)))
+}
+
+//! true for one of the four range types
+def is_range(t : TypeDeclPtr) : bool {
+    let b = t.baseType
+    return b == Type.tRange || b == Type.tURange || b == Type.tRange64 || b == Type.tURange64
+}
+
+//! true for a whole number of 32 or 64 bits
+def is_whole(t : TypeDeclPtr) : bool {
+    let b = t.baseType
+    return b == Type.tInt || b == Type.tUInt || b == Type.tInt64 || b == Type.tUInt64
+}
+
+//! a range a builtin makes from whole numbers gives a loop its ends
+//! directly: no range value is built
+def range_ends_direct(source : Expression const?) : bool {
+    return false if (!(source is ExprCall) || !is_range(source._type))
+    let c = source as ExprCall
+    return false if (c.func == null || !c.func.flags.builtIn)
+    for (arg in c.arguments) {
+        return false if (scalar_bits(arg._type) == 0 || is_fp(arg._type))
+    }
+    return true
+}
+
+//! true for a number of bytes code can be aligned to: a power of two
+//! up to 4096, the rule the LLVM JIT holds a loop's hint to
+def is_alignment(n : int) : bool => n >= 1 && n <= 4096 && (n & (n - 1)) == 0
+
+//! the number an integer constant of `bits` bits stands for
+def constant_value(imm : int64; bits : int; sx : bool) : int64 {
+    return imm if (bits == 64)
+    return (sx ? int64(int(imm)) : int64(uint(imm))) if (bits == 32)
+    let cut = 64 - bits
+    return sx ? (imm << int64(cut)) >> int64(cut) : imm
+}
+
+//! true for a variable that can live in a register: a whole number of
+//! 32 or 64 bits, a pointer, or a value of an xmm register, that
+//! every use reads or stores in place
+def wants_home(arg : Variable const?) : bool {
+    let t = arg._type
+    let pointer = t.baseType == Type.tPointer && !t.flags.smartPtr
+    return ((is_whole(t) || pointer || lives_in_xmm(t)) && scalar_bits(t) >= 32 && !t.flags.ref
+        && !arg.access_flags.access_addr && !arg.flags.aliasCMRES && !arg.flags.init_via_move)
+}
+
+//! the xmm registers a variable may live in, from xmm15 down: how
+//! many there are, and the bit of one in a body's mask of pool
+//! registers. No xmm register outlives a call of compiled code, so
+//! only a variable with no call in its scope takes one. Under Windows
+//! they are the caller's to keep: a function saves the ones its
+//! variables live in and gives them back, and a block body, whose
+//! frame has no room laid out for that, takes none
+let XMM_HOMES = 8
+
+def xmm_home_bit(index : int) : int => 1 << (8 + index)
 //! the registers the first integer arguments of a C call travel in,
 //! under System V and under Windows
 let SYSV_ARGS = fixed_array(7, 6, 2, 1, 8, 9)
@@ -389,9 +539,11 @@ let JITBLOCK_BYTES = 208
 let BLOCK_FUNCTION_ARGUMENTS = 32
 
 //! `owner` marks below this are not values: a register just
-//! allocated, or one pinned as a ternary's result
+//! allocated, one pinned as a ternary's result, or one a variable
+//! lives in for the body being compiled
 let TAKEN = 1ul
 let PINNED = 2ul
+let HOME = 3ul
 let FIRST_VALUE = 16ul
 
 def key(e : Expression const?) : uint64 => intptr(e)
@@ -399,7 +551,9 @@ def key(e : Expression const?) : uint64 => intptr(e)
 //! the base type a value has in a register or a slot. A type the
 //! runtime binds by value crosses every call as the number or the
 //! vector it wraps, and is that number or that vector here too
-def value_base(t : TypeDeclPtr) : Type {
+def value_base(given : TypeDeclPtr) : Type {
+    //! a distinct type is its underlying type under another name
+    let t = peel_distinct(given)
     return t.baseType if (t.baseType != Type.tHandle || t.isRefType)
     let wraps = get_underlying_value_type(t)
     return wraps != null ? wraps.baseType : t.baseType
@@ -596,6 +750,79 @@ def private late_of(var prog : JitProgram; var tab : table<auto(KT); Label>; k :
 
 def entry_of(var prog : JitProgram; fun : uint64) : Label => late_of(prog, prog.entries, fun)
 
+def native_of(var prog : JitProgram; fun : uint64) : Label => late_of(prog, prog.natives, fun)
+
+//! true for a function whose result is built at an address its caller
+//! passes
+def built_by_address(fun : Function const?) : bool =>
+    fun.flags.copyOnReturn || fun.flags.moveOnReturn || isWideValue(fun.result)
+
+//! how many parameters the native entry of `fun` takes, -1 when it
+//! has none. The context comes in the host's first integer argument
+//! register, then the address of a result that is built in memory,
+//! then each parameter as the 8 bytes its slot of the argument array
+//! holds, in the next register. A function with a parameter of more
+//! than 8 bytes, or with more parameters than registers, has the
+//! interpreter's entry alone
+def native_arguments(prog : JitProgram; fun : Function const?) : int {
+    let count = length(fun.arguments)
+    return -1 if (native_place(prog, fun, count - 1) == Reg.none)
+    for (arg in fun.arguments) {
+        let t = arg._type
+        let bits = scalar_bits(t)
+        return -1 if (t.argumentSlots != 1 || (is_small3(t) && !t.flags.ref)
+                      || !(by_address(t) || (bits != 0 && bits <= 64)))
+    }
+    return count
+}
+
+//! the register parameter `index` of `fun` arrives in at its native
+//! entry
+def native_place(prog : JitProgram; fun : Function const?; index : int) : Reg =>
+    native_place(prog, built_by_address(fun), index)
+
+//! the same register, from whether the result is built at an address
+//! the caller passes: that address takes the register ahead of them
+def native_place(prog : JitProgram; with_result : bool; index : int) : Reg =>
+    c_reg(prog, (with_result ? 2 : 1) + index)
+
+//! how wide a parameter of type `t` travels in its register: a value
+//! of 32 bits or fewer leaves the top half of the register zero
+def native_width(t : TypeDeclPtr) : int => by_address(t) || scalar_bits(t) > 32 ? 64 : 32
+
+//! `m` moved by `by` bytes
+def shifted(m : Mem; by : int) : Mem {
+    var res = m
+    res.disp += by
+    return res
+}
+
+//! true when the native entry of a function with the result `t` hands
+//! it back in rax: a whole number, a pointer, a reference. A float or
+//! a vector comes back in xmm0, as it does from the interpreter's
+//! entry
+def native_in_rax(t : TypeDeclPtr) : bool =>
+    !t.isVoid && (t.flags.ref || (!is_small3(t) && scalar_bits(t) != 0 && !is_fp(t)))
+
+//! the start of code whose whole frame is `room` bytes of stack,
+//! taken in one step, and its end, which returns
+def open_small_frame(var prog : JitProgram; room : int) {
+    let begin = length(prog.a.code)
+    prog.a |> alu(Alu.sub, Reg.rsp, room)
+    return if (!prog.win64)
+    prog.unwind_ranges |> push(UnwindRange(begin = begin, frame = length(prog.unwind_frames),
+                                           entry = true))
+    prog.unwind_frames |> push(UnwindFrame(begin = begin, alloc_at = length(prog.a.code) - begin,
+                                           alloc = room))
+}
+
+def close_small_frame(var prog : JitProgram; room : int) {
+    prog.a |> alu(Alu.add, Reg.rsp, room)
+    prog.a |> ret()
+    return if (!prog.win64)
+    prog.unwind_ranges[length(prog.unwind_ranges) - 1].end = length(prog.a.code)
+}
+
 def text_of(var prog : JitProgram; text : string) : Label => late_of(prog, prog.texts, text)
 
 //! one function being compiled: where its values live, which
@@ -619,6 +846,9 @@ class JitFrame : AstConstVisitor {
     loop_sources : array<LoopSource>
     loop_stack : array<uint64>
     making : table<uint64; Loc>     //! where each struct literal being built puts its fields
+    //! the literals whose memory the runtime constructed, a `new` of a
+    //! type it binds: their fields are stored into it as it is
+    constructed : table<uint64>
     //! by the left side of a copy: the right side, already evaluated, to
     //! read before it
     read_before : table<uint64; Expression const?>
@@ -645,7 +875,6 @@ class JitFrame : AstConstVisitor {
     unchecked_deref : bool
     locals : int
     extra : int             //! bytes of the frame handed out by frame_bytes
-    slots_at : int
     this_block : uint64     //! the body of the block being compiled, 0 in the function itself
     //! where a function that returns by value keeps the address its
     //! caller gave it
@@ -691,9 +920,63 @@ class JitFrame : AstConstVisitor {
     //! the two arms of every try being compiled, by their blocks: each is
     //! a block body
     arms : table<uint64; BlockInfo>
+    arm_exits : table<uint64; ArmExit>     //! by either arm of a try whose arms leave it
     max_args : int
     frame_at : int
     epilogue : Label = Label()
+    //! the plan made before the function is emitted: by variable, the
+    //! register it lives in; and by body, the function's own as 0, the
+    //! registers of the first KEPT_HOMES its variables live in, a bit
+    //! each at the register's number
+    reg_homes : table<uint64; Home>
+    kept_bodies : table<uint64; int>
+    //! by body, which pool registers of HOMES hold a variable there: a
+    //! bit each, at the register's place in HOMES
+    pool_bodies : table<uint64; int>
+    call_free_live : int        //! live variables that sit in a register a call changes
+    //! by statement, how many of them are needed no longer once it ends
+    home_ends : table<uint64; int>
+    scope_marks : array<int>    //! by open block, `call_free_live` when it opened
+    //! the registers the frame being compiled pushes after rbp, in order
+    saves : array<Reg>
+    pushed_bytes : int      //! the bytes the function's own pushes take
+    //! under Windows, the xmm registers the function saved for its caller
+    //! and where each is kept
+    kept_xmm : array<Reg>
+    kept_xmm_at : array<Mem>
+    //! the arguments of the native call being made, in order, and the
+    //! moves that put them and the rest of the call in its registers
+    staged : array<Staged>
+    moves : array<Staged>
+    //! the argument array of a function with a native entry: it is in the
+    //! function's own frame, and every body reaches it through rbp
+    own_args : Mem = Mem()
+    //! how many parameters the function's native entry takes, -1 when it
+    //! has none, and whether its result leaves in rax
+    native_args : int = -1
+    rax_result : bool
+    //! where the function's frame begins under rbp: the bytes its
+    //! prologue pushes, rounded up to 16
+    saved : int
+
+    //! what follows is jumped to again and again: it starts at a multiple
+    //! of `to` bytes
+    def align_target(to : int) {
+        if (to > 1) {
+            prog.a |> align(to)
+        }
+    }
+
+    //! where the head of a loop starts: at the bytes its own `align`
+    //! hint names, as in `for [align = 64] (x in xs)`, or else at the
+    //! program's; a value code cannot be aligned to is no hint
+    def loop_align(hints : AnnotationArgumentList) : int {
+        for (a in hints) {
+            return a.iValue if (a.name == "align" && a.basicType == Type.tInt
+                                && is_alignment(a.iValue))
+        }
+        return prog.align
+    }
 
     def fail(why : string; at : LineInfo) {
         if (empty(failed)) {
@@ -701,16 +984,48 @@ class JitFrame : AstConstVisitor {
         }
     }
 
+    //! a place reached through a pointer that lives in a register names
+    //! that register and does not own it: the register stays the home of
+    //! its variable
     def set_loc(e : Expression const?; l : Loc) {
-        if (l.reg != Reg.none) {
+        if (l.reg != Reg.none && !l.homed && owner[owner_of(l.reg)] != HOME) {
             owner[owner_of(l.reg)] = key(e)
         }
         locs |> insert(key(e), l)
     }
 
     //! removes and returns where `e` is, an `ind` left as it is: for a
-    //! consumer that writes it or needs its address
+    //! consumer that writes it or needs its address. A variable read
+    //! from its register is copied out of it now, so the consumer owns
+    //! what it gets
     def take_ref(e : Expression const?) : Loc {
+        let res = take_loc(e)
+        return res.homed && !res.stores ? valued(res) : res
+    }
+
+    //! true when a return hands its value back in rax: the function has
+    //! a native entry that does, and the code is not a block body
+    def result_in_rax() : bool => rax_result && this_block == 0ul
+
+    //! the new value of a variable a compound assignment changed, from
+    //! `r` back to where the variable lives
+    def store_back(l : Loc; r : Reg) {
+        if (!l.homed) {
+            put(l.mem, r, l.bits)
+        } elif (l.reg != r) {
+            prog.a |> sse(Sse.movaps, l.reg, r)
+        }
+    }
+
+    //! the value of `e` for a consumer that only reads it: a variable
+    //! that lives in a register is read where it is
+    def take_operand(e : Expression const?) : Loc {
+        let res = take_loc(e)
+        return res.kind == LocKind.ind && res.bits != 0 ? valued(res) : res
+    }
+
+    //! removes and returns where `e` is, as it was recorded
+    def take_loc(e : Expression const?) : Loc {
         var res = Loc()
         locs |> get(key(e)) $(l) {
             res = l
@@ -811,6 +1126,10 @@ class JitFrame : AstConstVisitor {
 
     //! the address of `l` into the 64-bit register `r`
     def address(r : Reg; l : Loc) {
+        if (l.homed) {
+            fail("the address of a variable that lives in a register", LineInfo())
+            return
+        }
         if (l.kind != LocKind.ind) {
             prog.a |> lea(r, l.mem)
             return
@@ -882,7 +1201,7 @@ class JitFrame : AstConstVisitor {
     }
 
     def release(l : Loc) {
-        if (l.reg != Reg.none) {
+        if (l.reg != Reg.none && !l.homed && owner[owner_of(l.reg)] != HOME) {
             owner[owner_of(l.reg)] = 0ul
         }
         if (l.slot >= 0) {
@@ -953,17 +1272,22 @@ class JitFrame : AstConstVisitor {
         return length(slots) - 1
     }
 
-    def slot_mem(i : int) : Mem => mem(SLOTS, -16 * (i + 1))
+    //! slot `i`: right under the function's locals, or in a block body
+    //! under the top of its own frame, which r13 holds
+    def slot_mem(i : int) : Mem =>
+        this_block == 0ul ? mem(Reg.rbp, -saved - locals - 16 * (i + 1)) : mem(SLOTS, -16 * (i + 1))
 
     //! bytes of the function's frame for the length of the function,
-    //! under its locals
+    //! under its slots. How many slots there are is known when the
+    //! function ends, so the address is off `Reg.frame`: `close` moves it
+    //! down by them
     def frame_bytes(size : int) : Mem {
         extra += (size + 15) & ~15
-        return mem(Reg.rbp, -saved_bytes(*prog) - locals - extra)
+        return mem(Reg.frame, -saved - locals - extra)
     }
 
     def local_mem(stack_top : uint) : Mem =>
-        mem(Reg.rbp, -saved_bytes(*prog) - locals + int(stack_top))
+        mem(Reg.rbp, -saved - locals + int(stack_top))
 
     //! the arguments of a C call, each by where the host's convention
     //! wants it: a register, or the stack by way of rax. So the value of
@@ -1138,10 +1462,55 @@ class JitFrame : AstConstVisitor {
         }
     }
 
+    //! a free pool register for an address: when the pool is full the
+    //! values waiting in it move to slots first. None when the code being
+    //! emitted holds the whole pool itself
+    def alloc_address() : Reg {
+        let p = alloc_gp(64)
+        return p if (p != Reg.none)
+        spill_pool()
+        return alloc_gp(64)
+    }
+
+    //! how many pool registers are free: general ones, or xmm ones
+    def spare(fp : bool) : int {
+        var n = 0
+        if (fp) {
+            for (i in XPOOL) {
+                break if (prog.win64 && i >= 6)
+                n += owner[16 + i] == 0ul ? 1 : 0
+            }
+        } else {
+            for (i in POOL) {
+                n += owner[i] == 0ul ? 1 : 0
+            }
+        }
+        return n
+    }
+
+    //! the value of the arm of a fork that ran first waits in `d` while
+    //! the other arm is emitted. It stays there, pinned, when the pool
+    //! still has three registers for that arm - an element reached by a
+    //! computed index takes that many; otherwise it moves to a slot, so
+    //! a chain of forks never pins the whole pool. The answer
+    //! is the slot, or -1 for the pinned register
+    def hold_arm(d : Reg; width : int) : int {
+        if (index_of(d) != 0 && spare(is_xmm(d)) >= 3) {
+            owner[owner_of(d)] = PINNED
+            return -1
+        }
+        let s = alloc_slot()
+        put(slot_mem(s), d, width)
+        if (index_of(d) != 0) {
+            owner[owner_of(d)] = 0ul
+        }
+        return s
+    }
+
     //! a free pool register for an address; none with the function failed
     //! with `why` when the pool is empty
     def gp_or_fail(why : string; at : LineInfo) : Reg {
-        let p = alloc_gp(64)
+        let p = alloc_address()
         if (p == Reg.none) {
             fail(why, at)
         }
@@ -1253,8 +1622,13 @@ class JitFrame : AstConstVisitor {
         if (bound == 0) {
             prog.a |> mov(p, mem(p, ARRAY_DATA))
         }
-        prog.a |> imul(Reg.rax, Reg.rax, stride)
-        prog.a |> alu(Alu.add, p, Reg.rax)
+        if (stride == 1 || stride == 2 || stride == 4 || stride == 8) {
+            //! the addressing mode scales the index by itself
+            prog.a |> lea(p, Mem(base = p, index = Reg.rax, scale = stride))
+        } else {
+            prog.a |> imul(Reg.rax, Reg.rax, stride)
+            prog.a |> alu(Alu.add, p, Reg.rax)
+        }
     }
 
     //! `size` bytes from `src` to `dst` unless they are one place; a
@@ -1298,14 +1672,70 @@ class JitFrame : AstConstVisitor {
     //! compares the counter of `src` with its limit; the answer is the
     //! condition of a counter at its end
     def counter_test(src : LoopSource) : Cond {
-        let counter = gp(src.bits, 0)
-        prog.a |> mov(counter, src.counter)
+        var counter = src.reg
+        if (counter == Reg.none) {
+            counter = gp(src.bits, 0)
+            prog.a |> mov(counter, src.counter)
+        }
         alu_loc(Alu.cmp, counter, src.limit)
         return src.is_unsigned ? Cond.ae : Cond.ge
     }
 
+    //! the counter of `src` moves on by its step
+    def counter_step(src : LoopSource) {
+        if (src.reg != Reg.none) {
+            prog.a |> alu(Alu.add, src.reg, src.step)
+        } else {
+            prog.a |> alu(Alu.add, sized(src.counter, src.bits), src.step)
+        }
+    }
+
+    //! the rounds a range loop makes, into the 64-bit register of
+    //! `src`: its limit less its start, each widened by its own sign so
+    //! the difference cannot wrap; a range with nothing in it leaves for
+    //! `done`
+    def rounds_left(src : LoopSource; done : Label) {
+        let rounds = gp(64, index_of(src.reg))
+        if (src.start.kind == LocKind.imm && src.limit.kind == LocKind.imm) {
+            //! a 32-bit constant is kept as its bit pattern sign-extended: each
+            //! end is widened by the sign of the range first
+            let count = (constant_value(src.limit.imm, src.bits, !src.is_unsigned)
+                - constant_value(src.start.imm, src.bits, !src.is_unsigned))
+            let wide_unsigned = src.is_unsigned && src.bits == 64
+            let none = (wide_unsigned ? uint64(src.limit.imm) <= uint64(src.start.imm)
+                : count <= 0l)
+            if (none) {
+                prog.a |> jmp(done)
+            } else {
+                prog.a |> mov(rounds, count)
+            }
+            return
+        }
+        widened(Reg.rax, src.limit, src)
+        widened(Reg.rcx, src.start, src)
+        prog.a |> alu(Alu.cmp, Reg.rax, Reg.rcx)
+        prog.a |> jcc(src.is_unsigned && src.bits == 64 ? Cond.be : Cond.le, done)
+        prog.a |> alu(Alu.sub, Reg.rax, Reg.rcx)
+        prog.a |> mov(rounds, Reg.rax)
+    }
+
+    //! an end of the range of `src` in the 64-bit register `r`, widened
+    //! the same way
+    def widened(r : Reg; l : Loc; src : LoopSource) {
+        if (src.bits == 64) {
+            load(r, l)
+        } elif (l.kind == LocKind.imm) {
+            prog.a |> mov(r, constant_value(l.imm, src.bits, !src.is_unsigned))
+        } else {
+            load(gp(32, index_of(r)), l)
+            if (!src.is_unsigned) {
+                prog.a |> movsxd(r, gp(32, index_of(r)))
+            }
+        }
+    }
+
     def own_reg(l : Loc) : Reg {
-        return l.reg if (l.kind == LocKind.reg)
+        return l.reg if (l.kind == LocKind.reg && !l.homed)
         let r = alloc(l.bits, l.fp)
         load(r, l)
         release(l)
@@ -1447,9 +1877,66 @@ class JitFrame : AstConstVisitor {
         }
     }
 
+    //! the register the plan gave `arg`, none when it lives in memory
+    def give_home(arg : Variable const?) : Reg {
+        let h = reg_homes?[intptr(arg)] ?? Home()
+        call_free_live += h.call_free ? 1 : 0
+        return h.reg
+    }
+
+    //! the pool registers the plan gave variables of `body` leave the
+    //! pool while that body is compiled
+    def take_pool_homes(body : uint64) {
+        let mask = pool_bodies?[body] ?? 0
+        for (h in range(KEPT_HOMES, length(HOMES))) {
+            if ((mask & (1 << h)) != 0) {
+                owner[HOMES[h]] = HOME
+            }
+        }
+        for (x in range(16)) {
+            if ((mask & xmm_home_bit(x)) != 0) {
+                owner[16 + x] = HOME
+            }
+        }
+    }
+
+    def open_scope() {
+        scope_marks |> push(call_free_live)
+    }
+
+    //! the variables the closing block declared are no longer live
+    def close_scope() {
+        call_free_live = scope_marks[length(scope_marks) - 1]
+        scope_marks |> pop()
+    }
+
+    //! a call is next. With a variable live in a register a call
+    //! changes, the plan missed this call: the function fails, and is
+    //! planned again without those registers
+    def about_to_call(what : string) {
+        if (call_free_live != 0) {
+            fail("{CALL_NOT_PLANNED}: {what}", LineInfo())
+        }
+    }
+
+    //! a use of a variable that lives in a register is that register: a
+    //! store writes it, a read waits there for its consumer
+    def home_use(expr : ExprVar const?) {
+        let h = reg_homes?[intptr(expr.variable)] ?? Home()
+        if (h.body != this_block) {
+            fail("variable {expr.name} lives in a register of another body", expr.at)
+        } else {
+            var l = typed(Loc(kind = LocKind.reg, reg = h.reg, homed = true,
+                              stores = expr.varFlags.write), expr.variable._type)
+            l.bits = value_width(l.bits, l.lanes)
+            set_loc(expr, l)
+        }
+    }
+
     //! one call of a function of the runtime, its arguments already where
     //! the host's convention wants them
     def call_runtime(target : void?; name : string) {
+        about_to_call(name)
         prog.a |> mov(Reg.rax, *prog |> runtime(target, name))
         prog.a |> call(Reg.rax)
     }
@@ -1479,6 +1966,7 @@ class JitFrame : AstConstVisitor {
     //! address is in slot `held`. The runtime keeps the lock count and
     //! its magic mark together, so the JIT does not touch them itself
     def lock_call(held : int; at : Label; unlock : bool) {
+        about_to_call(unlock ? "array unlock" : "array lock")
         arg_reg(0, CTX)
         arg_mem(1, slot_mem(held))
         arg_label(2, at)
@@ -1601,46 +2089,125 @@ class JitFrame : AstConstVisitor {
             let at = fun.at.fileInfo == null ? "" : "{fun.at.fileInfo.name}:{int(fun.at.line)}"
             *prog |> note(MapKind.func, "{from}{fun.name}", at)
         }
+        //! the function saves the context's register, and the others only
+        //! when a variable lives there or rbx holds the argument array
+        let kept = ((kept_bodies?[0ul] ?? 0)
+            | (native_arguments(*prog, fun) < 0 ? 1 << index_of(ARGS) : 0))
+        saves <- frame_saves([CTX], kept, [ARGS, SLOTS, BLOCK_ARGS, Reg.r15], 1)
+        pushed_bytes = 8 * length(saves)
+        saved = (pushed_bytes + 15) & ~15
+        prog.a.frame_disps |> clear()
+        take_pool_homes(0ul)
         begin_frame()
         pushed(Reg.rbp)
         prog.a |> mov(Reg.rbp, Reg.rsp)
         push_saved()
         frame_at = prog.a |> alu_wide(Alu.sub, Reg.rsp, 0)
         frame_taken()
+        keep_xmm()
+        by_value = built_by_address(fun)
+        native_args = native_arguments(*prog, fun)
+        rax_result = native_args >= 0 && native_in_rax(fun.result)
         prog.a |> mov(CTX, ca(0))
-        prog.a |> mov(ARGS, ca(1))
-        prog.a |> mov(SLOTS, Reg.rbp)
-        slots_at = prog.a |> alu_wide(Alu.sub, SLOTS, 0)
-        by_value = fun.flags.copyOnReturn || fun.flags.moveOnReturn || isWideValue(fun.result)
         if (by_value) {
             result_home = frame_bytes(16)
-            prog.a |> mov(result_home, ca(2))
+            prog.a |> mov(result_home, ca(native_args >= 0 ? 1 : 2))
+        }
+        if (native_args >= 0) {
+            take_parameters(fun)
+        } else {
+            prog.a |> mov(ARGS, ca(1))
         }
     }
 
-    //! the registers a function and a block body keep for their caller,
+    //! under Windows, the end of the prologue saves each xmm register a
+    //! variable of the function's own body lives in, and the frame's
+    //! record names the saves
+    def keep_xmm() {
+        kept_xmm |> clear()
+        kept_xmm_at |> clear()
+        return if (!prog.win64)
+        let mask = pool_bodies?[0ul] ?? 0
+        var frame & = unsafe(prog.unwind_frames[unwind_stack[length(unwind_stack) - 1]])
+        for (x in range(16)) {
+            continue if ((mask & xmm_home_bit(x)) == 0)
+            let at = frame_bytes(16)
+            prog.a |> sse_store(Sse.movups, at, xmm(x))
+            frame.xmm_reg[frame.xmm_saves] = x
+            frame.xmm_at[frame.xmm_saves] = length(prog.a.code) - frame.begin
+            frame.xmm_saves ++
+            kept_xmm |> push(xmm(x))
+            kept_xmm_at |> push(at)
+        }
+    }
+
+    //! the registers a frame pushes after rbp: `fixed`, then each of
+    //! `maybe` that has its bit in `kept`, `times` over, and under
+    //! Windows rsi and rdi, which a callee keeps there
+    def frame_saves(fixed : array<Reg>; kept : int; maybe : array<Reg>; times : int) : array<Reg> {
+        var res := fixed
+        res |> reserve(length(fixed) + times * length(maybe) + 2)
+        for (r in maybe) {
+            if ((kept & (1 << index_of(r))) != 0) {
+                for (_ in range(times)) {
+                    res |> push(r)
+                }
+            }
+        }
+        if (prog.win64) {
+            res |> push_from(fixed_array(Reg.rsi, Reg.rdi))
+        }
+        return <- res
+    }
+
+    //! the parameters of a native entry go from their registers to where
+    //! the body reads them: the register the plan gave, or an argument
+    //! array of the function's own, in its frame
+    def take_parameters(fun : Function?) {
+        let home = frame_bytes(16 * max(native_args, 1))
+        var lives : array<Reg>
+        lives |> reserve(length(fun.arguments))
+        var busy = 0
+        for (arg, i in fun.arguments, count()) {
+            let r = give_home(arg)
+            lives |> push(r)
+            if (r == Reg.none) {
+                prog.a |> mov(shifted(home, 16 * i), native_place(*prog, fun, i))
+            } elif (is_xmm(r)) {
+                //! a float arrives as its bits in a general register
+                let from = native_place(*prog, fun, i)
+                prog.a |> movd(r, gp(native_width(arg._type), index_of(from)))
+            } else {
+                busy |= 1 << index_of(r)
+            }
+        }
+        own_args = home
+        //! one that arrives in a register another parameter lives in moves
+        //! out first
+        for (first in fixed_array(true, false)) {
+            for (r, i in lives, count()) {
+                let from = native_place(*prog, fun, i)
+                let leaves = (busy & (1 << index_of(from))) != 0
+                continue if (r == Reg.none || is_xmm(r) || leaves != first
+                             || index_of(r) == index_of(from))
+                prog.a |> mov(r, gp(bits_of(r), index_of(from)))
+            }
+        }
+    }
+
+    //! the registers a function or a block body keeps for its caller,
     //! after rbp
     def push_saved() {
-        pushed(ARGS)
-        pushed(CTX)
-        pushed(SLOTS)
-        pushed(BLOCK_ARGS)
-        if (prog.win64) {
-            pushed(Reg.rsi)
-            pushed(Reg.rdi)
+        for (r in saves) {
+            pushed(r)
         }
     }
 
     //! the same registers back, rbp after them, and the return
     def pop_saved() {
-        if (prog.win64) {
-            prog.a |> pop(Reg.rdi)
-            prog.a |> pop(Reg.rsi)
+        for (i in range(length(saves))) {
+            prog.a |> pop(saves[length(saves) - 1 - i])
         }
-        prog.a |> pop(BLOCK_ARGS)
-        prog.a |> pop(SLOTS)
-        prog.a |> pop(CTX)
-        prog.a |> pop(ARGS)
         prog.a |> pop(Reg.rbp)
         prog.a |> ret()
     }
@@ -1700,6 +2267,13 @@ class JitFrame : AstConstVisitor {
                              statement = statement, handled = handled, this_block = this_block,
             checks_from = checks_from)
         act.owner = owner
+        //! a block body keeps the registers of its fixed roles, and r15 when
+        //! a variable of its own lives there: twice, so that the stack stays
+        //! a multiple of 16
+        act.saves <- saves
+        saves <- frame_saves([ARGS, CTX, SLOTS, BLOCK_ARGS], kept_bodies?[body] ?? 0, [Reg.r15], 2)
+        act.call_free_live = call_free_live
+        call_free_live = 0
         act.slots <- slots
         act.loop_stack <- loop_stack
         act.final_stack <- final_stack
@@ -1714,6 +2288,7 @@ class JitFrame : AstConstVisitor {
         for (o in owner) {
             o = 0ul
         }
+        take_pool_homes(body)
         max_args = 0
         this_block = body
         checks_from = length(checks)
@@ -1722,6 +2297,8 @@ class JitFrame : AstConstVisitor {
     def leave_block() {
         let last = length(outer) - 1
         owner = outer[last].owner
+        saves <- outer[last].saves
+        call_free_live = outer[last].call_free_live
         slots <- outer[last].slots
         loop_stack <- outer[last].loop_stack
         final_stack <- outer[last].final_stack
@@ -1754,7 +2331,10 @@ class JitFrame : AstConstVisitor {
             arg_label(0, text_of(*prog, c.text))
             arg_reg(1, CTX)
             arg_label(2, at)
-            call_runtime(get_jit_exception(), "jit_exception")
+            //! a panic does not come back, so no register has to outlive it: this
+            //! is not a call the plan counts
+            prog.a |> mov(Reg.rax, *prog |> runtime(get_jit_exception(), "jit_exception"))
+            prog.a |> call(Reg.rax)
             prog.a |> int3()
             lay_place(at, c.at)
         }
@@ -1763,11 +2343,28 @@ class JitFrame : AstConstVisitor {
 
     def close() {
         prog.a |> bind(epilogue)
-        prog.a |> lea(Reg.rsp, mem(Reg.rbp, -saved_bytes(*prog)))
+        for (r, at in kept_xmm, kept_xmm_at) {
+            prog.a |> sse(Sse.movups, r, at)
+        }
+        prog.a |> lea(Reg.rsp, mem(Reg.rbp, -pushed_bytes))
         pop_saved()
-        let taken = locals + extra + 16 * length(slots) + 16 * max_args + out_base(*prog)
+        //! an odd count of pushes leaves 8 bytes between them and the frame
+        let taken = (saved - pushed_bytes + locals + extra + 16 * length(slots) + 16 * max_args
+            + out_base(*prog))
         prog.a |> patch32(frame_at, taken)
-        prog.a |> patch32(slots_at, saved_bytes(*prog) + locals + extra)
+        if (!empty(kept_xmm)) {
+            //! each save as the record wants it: how far above rsp, which the
+            //! frame's size now tells
+            var frame & = unsafe(prog.unwind_frames[unwind_stack[length(unwind_stack) - 1]])
+            for (at, k in kept_xmm_at, count()) {
+                frame.xmm_off[k] = at.disp - 16 * length(slots) + pushed_bytes + taken
+            }
+        }
+        //! what `frame_bytes` handed out sits under the slots
+        for (at in prog.a.frame_disps) {
+            prog.a |> shift32(at, -16 * length(slots))
+        }
+        prog.a.frame_disps |> clear()
         probe(taken, Reg.rbp)
         lay_checks()
         for (p in placed) {

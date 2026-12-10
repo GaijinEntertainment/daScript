@@ -3,7 +3,7 @@ require daslib/fio
 
 [export]
 def initialize(project_path : string) {
-    for (path in ["asm_x64", "jit_x64_map", "jit_x64_unwind", "jit_x64_frame", "jit_x64_intrin", "jit_x64", "jit_x64_link"]) {
+    for (path in ["asm_x64", "jit_x64_map", "jit_x64_unwind", "jit_x64_frame", "jit_x64_intrin", "jit_x64_plan", "jit_x64", "jit_x64_link"]) {
         register_native_path("asm", "{path}", "{project_path}/asm/{path}.das")
     }
     // -jit falls back to this JIT only where the LLVM one cannot run: an x86-64 host with no
