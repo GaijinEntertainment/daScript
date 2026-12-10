@@ -307,6 +307,235 @@ def nb_energy(var bodies : Body[5]) : float {
     return e
 }
 
+struct Weighed {
+    a : int
+    b : float
+}
+
+[export, sideeffects]
+def pairs_weighed(var pairs : array<Weighed>; bias : int) : float {
+    var total = 0.
+    for (p in pairs) {
+        var q & = unsafe(p)
+        q.a += bias
+        total += float(p.a) * q.b
+    }
+    var first & = unsafe(pairs[0])
+    first.b += total
+    return total + first.b
+}
+
+[export, sideeffects]
+def fixed_scaled(var cells : int[6]; by : int) : int {
+    var total = 0
+    for (c in cells) {
+        c *= by
+        total += spent(c, 3)
+    }
+    return total
+}
+
+[export, sideeffects]
+def pair_twice(var p : Weighed; other : Weighed) : float {
+    p.a += other.a
+    p.b += other.b
+    p = p
+    return float(p.a) + p.b + float(spent(p.a, 2))
+}
+
+[export, sideeffects]
+def bumps_through_ref(var v : array<float>; k : int) : float {
+    var r & = unsafe(v[k])
+    r += 1.5
+    return r * 2.0 + v[k]
+}
+
+[export, sideeffects]
+def copies_onto_itself(var p : TwoVectors) {
+    p = p
+}
+
+[export, sideeffects]
+def times_constants(n : int; m : int64; u : uint) : int64 =>
+    (int64(n * 2 + n * 3 + n * 8 + n * 9 + n * 20 + n * 24 + n * 7 + n * 72 + n * -4 + n * 1)
+        + m * 5l + m * 96l + m * 1000003l + int64(u * 12u) + int64(u * 0x80000000u))
+
+struct Wide24 {
+    a : int64
+    b : int
+    c : float
+    d : int
+}
+
+[export, sideeffects]
+def strides_summed(var rows : array<Wide24>; cells : int[40]; i : int) : int64 {
+    var total = int64(cells[i] + cells[i + 7])
+    for (k in range(length(rows))) {
+        rows[k].b += k
+        total += rows[k].a + int64(rows[k].b + rows[k].d)
+    }
+    return total + rows[i].a
+}
+
+[export, sideeffects]
+def fork_or(a, b, n : int) : int => (a > 3 || b < 2) ? n : spent(n * 7, 3)
+
+[export, sideeffects]
+def fork_and(a, b, n : int) : int => (a > 3 && b < 2) ? 11 : spent(n * 7, 3)
+
+[export, sideeffects]
+def fork_not(flag : bool; n : int) : int => !flag ? n : spent(n, 2) + 1
+
+[export, sideeffects]
+def fork_float(a : float; n : int) : float => a < 0.5 ? a : float(spent(n, 2)) * 0.25
+
+[export, sideeffects]
+def fork_early(a, n : int) : int {
+    if (a > 5) {
+        return a < 9 ? n : spent(n, 2)
+    }
+    return n == 0 ? a : spent(a * n, 3)
+}
+
+[export, sideeffects]
+def forks_total(a, b, n : int) : float {
+    let whole = (fork_or(a, b, n) + 3 * fork_and(a, b, n) + 5 * fork_not(a > b, n)
+        + 7 * fork_early(a, n) + 11 * fork_early(a + 6, n) + 13 * fork_early(a, 0))
+    return float(whole) + fork_float(float(a) * 0.125, n) + fork_float(float(b), n)
+}
+
+var g_fork_final = 0
+var g_tail = 0
+
+[export, sideeffects]
+def fork_with_finally(k : int) : int {
+    return k > 5 ? k : k * 3
+} finally {
+    g_fork_final += k
+}
+
+[export, sideeffects]
+def fork_call_first(a, n : int) : int => a > 3 ? spent(n, 2) : n
+
+[export, sideeffects]
+def first_big(var a : array<int>; v : int) : int {
+    for (x in a) {
+        if (x >= v) {
+            return x > 100 ? x : -x
+        }
+    }
+    return 0
+}
+
+[export, sideeffects]
+def fork_in_block(n : int) : int {
+    return apply_to(n) $(x) {
+        return x > 1 ? x : x * 7 + 1
+    }
+}
+
+[export, sideeffects]
+def pick4(c : bool; a, b : float4) : float4 => c ? a : b
+
+[export, sideeffects]
+def tail_return(n : int) {
+    g_tail = n
+    if (n > 3) {
+        g_tail = n * 100
+        return
+    }
+}
+
+[export, sideeffects]
+def pushes_while_locked(var a : array<int>) : int {
+    var refused = 0
+    var total = 0
+    for (x in a) {
+        for (y in a) {
+            total += x * y
+        }
+        try {
+            a |> push(x)   // nolint:PERF006 the push the lock refuses is the case under test
+        } recover {
+            refused ++
+        }
+    }
+    a |> push(100)
+    return refused * 1000000 + total * 100 + length(a)
+}
+
+[export, sideeffects]
+def sums_array(a : array<float>; scale : float) : float {
+    var total = 0.
+    var weight = scale
+    for (x in a) {
+        total += x * weight
+        weight += 0.5
+    }
+    return total
+}
+
+var g_lock_rounds = 0
+
+//! the mark, the lock count and the flags of a dynamic array, as
+//! three whole numbers
+def private lock_words(var a : array<int>) : uint? {
+    unsafe {
+        return reinterpret<uint?>(addr<uint8?>(a) + 24)
+    }
+}
+
+[export, sideeffects]
+def lock_seen(var a : array<int>; wreck : bool) : uint {
+    var seen = 0u
+    for (x in a) {
+        g_lock_rounds += x
+        unsafe {
+            var words = lock_words(a)
+            seen = words[1]
+            if (wreck) {
+                words[0] = 0u
+            }
+        }
+    }
+    return seen
+}
+
+struct TwoVectors {
+    a : float4
+    b : float4
+}
+
+[export, sideeffects]
+def copies_body(var into : Body; from : Body) {
+    into = from
+}
+
+[export, sideeffects]
+def copies_two_vectors(var into : TwoVectors; from : TwoVectors) {
+    into = from
+}
+
+struct Nested {
+    head : float4
+    body : Body
+}
+
+struct Wide3 {
+    v : float3
+    cells : int[62]
+}
+
+[export, sideeffects]
+def copies_nested(var into : Nested; from : Nested) {
+    into = from
+}
+
+[export, sideeffects]
+def copies_wide3(var rows : array<Wide3>; from : Wide3) {
+    rows[0] = from
+}
+
 [export, sideeffects]
 def nb_scale(scale : float; var bodies : Body[5]) {
     for (b in bodies) {
@@ -1324,12 +1553,18 @@ def private jit_these(t : T?; names : array<string>; vec3_ldu : bool = false;
         prog.align = align
     }
     jit_globals(prog, this_context())
+    jit_into(t, prog, names)
+    return jit_install(prog, this_context())
+}
+
+//! compiles the named functions of this module into `prog`; each is
+//! expected to compile
+def private jit_into(t : T?; var prog : JitProgram; names) {
     for (name in names) {
         this_module() |> for_each_function(name) $(fun) {
             t |> equal(jit_function(prog, fun), "", name)
         }
     }
-    return jit_install(prog, this_context())
 }
 
 [test(description = "the recursive fibonacci kernel compiled by the JIT returns what the interpreter returns")]
@@ -1861,6 +2096,8 @@ def test_struct_literal_and_fallback(t : T?) {
     let want = make_particle(g_v3a, g_v3b, g_fa)
     let want_calls = calls_interpreted(g_seven)
     var prog = JitProgram()
+    //! a function that fails gives back the padding ahead of it too
+    prog.function_align = 64
     jit_globals(prog, this_context())
     var size_before = 0
     var size_after = 0
@@ -2090,11 +2327,7 @@ def test_map(t : T?) {
     var prog = JitProgram()
     prog.dump = true
     jit_globals(prog, this_context())
-    for (name in ["fibR", "use_apply", "pick_name", "checked_half"]) {
-        this_module() |> for_each_function(name) $(fun) {
-            t |> equal(jit_function(prog, fun), "", name)
-        }
-    }
+    jit_into(t, prog, ["fibR", "use_apply", "pick_name", "checked_half"])
     var code = jit_install(prog, this_context())
     var map <- jit_map(prog, code, "tests/test_jit_x64.das")
     t |> equal(map.rows[0].offset, 0)
@@ -2540,7 +2773,45 @@ def test_left_read_first(t : T?) {
     release(code)
 }
 
-[test(description = "every kernel of this file also compiles for the Windows calling convention: the code is not run here, the emitter must only get through it")]
+//! how many xmm registers the frames of `prog` save, each checked to
+//! be one a callee keeps under Windows, saved in order, inside its
+//! frame
+def private xmm_saves_of(t : T?; prog : JitProgram) : int {
+    var xmm_saves = 0
+    for (frame in prog.unwind_frames) {
+        xmm_saves += frame.xmm_saves
+        var after = frame.alloc_at
+        for (k in range(frame.xmm_saves)) {
+            t |> success(frame.xmm_reg[k] >= 6 && frame.xmm_reg[k] <= 15,
+                         "xmm{frame.xmm_reg[k]} is one a callee keeps")
+            t |> success(frame.xmm_at[k] > after, "each save comes after the step before it")
+            after = frame.xmm_at[k]
+            t |> success(frame.xmm_off[k] >= 32 && (frame.xmm_off[k] & 15) == 0
+                && frame.xmm_off[k] + 16 <= frame.alloc,
+                         "a save sits in the frame, {frame.xmm_off[k]} of {frame.alloc} bytes " +
+                "above rsp, at a multiple of 16")
+        }
+    }
+    return xmm_saves
+}
+
+//! how many frames of `prog` are an entry the interpreter calls for a
+//! native one: each pushes r12, rsi and rdi and takes the 32 bytes a
+//! callee may write, every step where its record says it is
+def private wrappers_of(t : T?; prog : JitProgram) : int {
+    var wrappers = 0
+    for (frame in prog.unwind_frames) {
+        continue if (frame.pushes == 0 || frame.push_reg[0] != 12)
+        wrappers ++
+        t |> success(frame.pushes == 3 && frame.push_reg[1] == 6 && frame.push_reg[2] == 7
+            && frame.push_at[0] == 2 && frame.push_at[1] == 3 && frame.push_at[2] == 4
+            && frame.alloc_at == 8 && frame.alloc == 32,
+                     "an entry the interpreter calls pushes r12, rsi and rdi, then takes 32 bytes")
+    }
+    return wrappers
+}
+
+[test(description = "the kernels named here also compile for the Windows calling convention: the code is not run here, the emitter must only get through it. Every stretch of code names a frame that keeps the stack a multiple of 16 and the 32 bytes a callee may write; an entry C++ calls saves r12, rsi and rdi and a native entry none of them")]
 def test_compiles_for_windows(t : T?) {
     var prog = JitProgram()
     prog.win64 = true
@@ -2581,22 +2852,9 @@ def test_compiles_for_windows(t : T?) {
     t |> equal(compiled, length(names))
     var last_end = 0
     var entries = 0
-    var xmm_saves = 0
-    for (frame in prog.unwind_frames) {
-        xmm_saves += frame.xmm_saves
-        var after = frame.alloc_at
-        for (k in range(frame.xmm_saves)) {
-            t |> success(frame.xmm_reg[k] >= 6 && frame.xmm_reg[k] <= 15,
-                         "xmm{frame.xmm_reg[k]} is one a callee keeps")
-            t |> success(frame.xmm_at[k] > after, "each save comes after the step before it")
-            after = frame.xmm_at[k]
-            t |> success(frame.xmm_off[k] >= 32 && (frame.xmm_off[k] & 15) == 0
-                && frame.xmm_off[k] + 16 <= frame.alloc,
-                         "a save sits in the frame, {frame.xmm_off[k]} of {frame.alloc} bytes " +
-                "above rsp, at a multiple of 16")
-        }
-    }
-    t |> success(xmm_saves > 0, "a function with a float in a register saves that register")
+    var natives = 0
+    t |> success(xmm_saves_of(t, prog) > 0,
+                 "a function with a float in a register saves that register")
     for (r in prog.unwind_ranges) {
         t |> success(r.begin >= last_end && r.end >= r.begin,
             "the stretches of code follow one another: {r.begin}..{r.end} after {last_end}")
@@ -2606,13 +2864,371 @@ def test_compiles_for_windows(t : T?) {
         t |> success(((8 * frame.pushes + frame.alloc) & 15) == 8,
                      "the pushes and the frame of {frame.pushes} pushes and {frame.alloc} bytes " +
             "leave the stack a multiple of 16")
-        t |> success(frame.pushes == 0 || (frame.pushes >= 4 && frame.alloc >= 32),
-                     "a function or a block body saves rbp, r12, rsi and rdi at least, and keeps " +
-            "the 32 bytes a callee may write")
+        continue if (frame.pushes == 0)
+        t |> success(frame.alloc >= 32, "a frame keeps the 32 bytes a callee may write")
+        var from_host = false
+        var kept_for_host = 0
+        for (k in range(frame.pushes)) {
+            from_host ||= frame.push_reg[k] == 12
+            kept_for_host += frame.push_reg[k] == 6 || frame.push_reg[k] == 7 ? 1 : 0
+        }
+        t |> equal(kept_for_host, from_host ? 2 : 0,
+                   "an entry C++ calls saves r12, rsi and rdi; a native entry none of the three")
+        natives += from_host ? 0 : 1
     }
     t |> equal(entries, length(prog.unwind_frames),
                "every frame has one stretch that starts with its prologue")
     t |> success(length(prog.unwind_frames) > compiled, "block bodies have frames of their own")
+    let wrappers = wrappers_of(t, prog)
+    t |> success(wrappers > 0 && natives >= wrappers,
+                 "a function with a native entry has the interpreter's entry too")
+}
+
+//! how many loads of 16 unaligned bytes the code `name` compiles to
+//! holds
+def private wide_loads_of(t : T?; name : string) : int {
+    var prog = JitProgram()
+    jit_globals(prog, this_context())
+    var loads = 0
+    jit_into(t, prog, [name])
+    for (i in range(2, length(prog.a.code) - 1)) {
+        //! movups xmm, m is 0f 10 with no f2, f3 or 66 ahead of it or
+        //! of its rex byte
+        let rex = (uint(prog.a.code[i - 1]) & 0xf0u) == 0x40u
+        let ahead = uint(prog.a.code[rex ? i - 2 : i - 1])
+        loads += (prog.a.code[i] == 0x0fu8 && prog.a.code[i + 1] == 0x10u8 && ahead != 0xf2u
+            && ahead != 0xf3u && ahead != 0x66u) ? 1 : 0
+    }
+    return loads
+}
+
+[test(description = "a multiply by a constant gives the interpreter's value whether it compiles to a shift, to lea and a shift or to a multiply: 2, 3, 8, 9, 20, 24, 72 and the ones no short form fits, of 32 and 64 bits, with operands that wrap; an element of a 24-byte struct and of a 4-byte whole number is found at its index")]
+def test_times_a_constant(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let ns = fixed_array(0, 1, -1, 7, 123456789, -2147483647, 2147483647)
+    var wants : array<int64>
+    wants |> reserve(length(ns))
+    for (n in ns) {
+        wants |> push(times_constants(n, int64(n) * 3000000007l, uint(n)))
+    }
+    var cells : int[40]
+    for (c, i in cells, count()) {
+        c = i * i - 9
+    }
+    var rows <- [for (i in range(9)); Wide24(a = int64(i) * 1000l, b = i, c = 0.5, d = -i)]
+    let want_strides = strides_summed(rows, cells, 5)
+    t |> equal(want_strides, 41187l)
+    var code = jit_these(t, ["times_constants", "strides_summed"])
+    t |> equal(times_constants(g_seven, int64(g_seven) * 3000000007l, uint(g_seven)),
+               21002186196489822l, "the products of seven")
+    for (n, want in ns, wants) {
+        t |> equal(times_constants(n, int64(n) * 3000000007l, uint(n)), want, "n {n}")
+    }
+    var again <- [for (i in range(9)); Wide24(a = int64(i) * 1000l, b = i, c = 0.5, d = -i)]
+    t |> equal(strides_summed(again, cells, 5), want_strides)
+    unsafe {
+        remove_jit(@@times_constants)
+        remove_jit(@@strides_summed)
+    }
+    release(code)
+}
+
+[test(description = "a variable that holds an address lives in a register: the element a loop over a dynamic or a fixed array is at, with a call in the loop and without, a reference local, and a parameter passed by its address, each read through that register and written through it, a float behind a reference among them; a struct copied onto itself through its parameter is not copied")]
+def test_addresses_in_registers(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    var first <- [Weighed(a = 1, b = 0.5), Weighed(a = 4, b = 2.), Weighed(a = -3, b = 1.25)]
+    let want = pairs_weighed(first, 7)
+    t |> equal(want, 62.5)
+    var cells = fixed_array(3, 5, 8, 13, 21, 34)
+    let want_fixed = fixed_scaled(cells, 3)
+    t |> equal(want_fixed, 84)
+    var one = Weighed(a = 5, b = 1.5)
+    let want_twice = pair_twice(one, Weighed(a = 4, b = 0.25))
+    t |> equal(want_twice, 15.75)
+    t |> equal(wide_loads_of(t, "copies_onto_itself"), 0,
+               "a struct copied onto itself is not copied")
+    var prog = JitProgram()
+    jit_globals(prog, this_context())
+    for (name in ["pairs_weighed", "fixed_scaled", "pair_twice", "bumps_through_ref", "spent"]) {
+        this_module() |> for_each_function(name) $(fun) {
+            let before = prog.address_reads
+            t |> equal(jit_function(prog, fun), "", name)
+            t |> success(name == "spent" || prog.address_reads > before,
+                         "{name} reads an address from a register")
+        }
+    }
+    var code = jit_install(prog, this_context())
+    var second <- [Weighed(a = 1, b = 0.5), Weighed(a = 4, b = 2.), Weighed(a = -3, b = 1.25)]
+    t |> equal(pairs_weighed(second, 7), want)
+    t |> success(second[0].a == first[0].a && second[0].b == first[0].b
+        && second[2].a == first[2].a, "the array was written through the registers")
+    var again = fixed_array(3, 5, 8, 13, 21, 34)
+    t |> equal(fixed_scaled(again, 3), want_fixed)
+    t |> equal(again[5], cells[5])
+    var two = Weighed(a = 5, b = 1.5)
+    t |> equal(pair_twice(two, Weighed(a = 4, b = 0.25)), want_twice)
+    t |> success(two.a == 9 && two.b == 1.75, "the struct was written through its register")
+    var floats <- [1., 2., 3.]
+    t |> equal(bumps_through_ref(floats, 1), 10.5)
+    t |> equal(floats[1], 3.5)
+    unsafe {
+        remove_jit(@@bumps_through_ref)
+        remove_jit(@@pairs_weighed)
+        remove_jit(@@fixed_scaled)
+        remove_jit(@@pair_twice)
+        remove_jit(@@spent)
+    }
+    release(code)
+}
+
+[test(description = "every function starts at a multiple of the program's function alignment, whatever the length of the one before it; at 1 the second one starts where the first ends")]
+def test_function_alignment(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    for (to in [64, 16, 1]) {
+        var prog = JitProgram()
+        prog.function_align = to
+        jit_globals(prog, this_context())
+        var unaligned = 0
+        var apart = 0
+        var ends_aligned = 0
+        for (name in ["fork_or", "spent", "fork_float", "fibR"]) {
+            this_module() |> for_each_function(name) $(fun) {
+                let before = length(prog.a.code)
+                t |> equal(jit_function(prog, fun), "", name)
+                let at = label_offset(prog.a, native_of(prog, intptr(fun)))
+                unaligned += (at & (to - 1)) != 0 ? 1 : 0
+                apart += to == 1 && at != before ? 1 : 0
+                ends_aligned += (length(prog.a.code) & 15) == 0 ? 1 : 0
+            }
+        }
+        t |> equal(unaligned, 0, "four functions, each at a multiple of {to}")
+        t |> equal(apart, 0, "left where they fall, each starts where the code before it ends")
+        t |> success(ends_aligned < 4,
+                     "the functions do not all end at a multiple of 16 by themselves")
+    }
+}
+
+[test(description = "`return c ? x : y` with x a variable, a parameter or a constant leaves by the branch on c, the value returned by code after the function: c an `||` that turns true on its first side or its second, an `&&`, a negation, a float result, and a `?:` whose arms are each a `?:`, each with the value written here; a first arm that is a call, a fork returned from a block body, from inside a loop over an array, which is then unlocked, of a vector, and from a function with a finally section, which runs on both ways out; a function that ends in a return has no jump to its own epilogue")]
+def test_return_of_a_fork(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    var wants <- [for (i in range(20)); forks_total(1 + i / 4, i % 4, (1 + i / 4) * 9 + i % 4)]
+    let names = ["fork_or", "fork_and", "fork_not", "fork_float", "fork_early", "forks_total",
+                 "spent", "fork_with_finally", "fork_call_first", "first_big", "fork_in_block",
+                 "pick4", "tail_return"]
+    var prog = JitProgram()
+    jit_globals(prog, this_context())
+    jit_into(t, prog, names)
+    t |> equal(prog.forked_returns, 7, "each of the seven returns of a fork left by its one branch")
+    var code = jit_install(prog, this_context())
+    for (want, i in wants, count()) {
+        t |> equal(forks_total(1 + i / 4, i % 4, (1 + i / 4) * 9 + i % 4), want, "case {i}")
+    }
+    forks_by_value(t)
+    var alone = JitProgram()
+    jit_globals(alone, this_context())
+    jit_into(t, alone, ["fibR"])
+    var to_next = 0
+    for (i in range(length(alone.a.code) - 4)) {
+        to_next += (alone.a.code[i] == 0xe9u8 && alone.a.code[i + 1] == 0u8
+            && alone.a.code[i + 2] == 0u8 && alone.a.code[i + 3] == 0u8
+            && alone.a.code[i + 4] == 0u8) ? 1 : 0
+    }
+    t |> equal(to_next, 0, "no jump to the instruction after it")
+    unsafe {
+        remove_jit(@@fork_with_finally)
+        remove_jit(@@fork_call_first)
+        remove_jit(@@first_big)
+        remove_jit(@@fork_in_block)
+        remove_jit(@@pick4)
+        remove_jit(@@tail_return)
+        remove_jit(@@fork_or)
+        remove_jit(@@fork_and)
+        remove_jit(@@fork_not)
+        remove_jit(@@fork_float)
+        remove_jit(@@fork_early)
+        remove_jit(@@forks_total)
+        remove_jit(@@spent)
+    }
+    release(code)
+}
+
+//! the forks of `test_return_of_a_fork`, each against the value it
+//! has
+def private forks_by_value(t : T?) {
+    t |> equal(fork_or(5, 9, 4), 4)
+    t |> equal(fork_or(1, 9, 4), 10)
+    t |> equal(fork_or(1, 1, 4), 4)
+    t |> equal(fork_and(5, 1, 3), 11)
+    t |> equal(fork_and(5, 4, 3), 7)
+    t |> equal(fork_not(false, 6), 6)
+    t |> equal(fork_not(true, 6), 4)
+    t |> equal(fork_float(0.25, 8), 0.25)
+    t |> equal(fork_float(0.75, 8), 1.0)
+    t |> equal(fork_early(7, 4), 4)
+    t |> equal(fork_early(10, 4), 2)
+    t |> equal(fork_early(2, 0), 2)
+    t |> equal(fork_early(2, 5), 4)
+    g_fork_final = 0
+    t |> equal(fork_with_finally(7), 7)
+    t |> equal(fork_with_finally(2), 6)
+    t |> equal(g_fork_final, 9, "the finally section ran on both ways out")
+    t |> equal(fork_call_first(5, 8), 4)
+    t |> equal(fork_call_first(1, 8), 8)
+    var big <- [1, 5, 200]
+    t |> equal(first_big(big, 4), -5)
+    t |> equal(first_big(big, 150), 200)
+    big |> push(3)
+    t |> equal(length(big), 4, "the array is unlocked after a fork returned from its loop")
+    t |> equal(fork_in_block(4), 14)
+    let low = float4(1., 2., 3., 4.)
+    let high = float4(5., 6., 7., 8.)
+    t |> success(pick4(true, low, high) == low && pick4(false, low, high) == high,
+                 "a fork of vectors picks its arm")
+    tail_return(2)
+    t |> equal(g_tail, 2)
+    tail_return(5)
+    t |> equal(g_tail, 500)
+}
+
+[test(description = "a loop over a dynamic array locks it in place: a push inside the loop is refused, a loop inside a loop over the same array counts the lock twice, and the array is free once the loops end; the loop is no call, so under Windows a float summed over an array lives in an xmm register, which the function saves")]
+def test_array_lock_in_place(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    var first <- [3, 4, 5]
+    let want = pushes_while_locked(first)
+    t |> equal(want, 3 * 1000000 + 144 * 100 + 4, "three pushes refused, one taken after the loop")
+    let floats <- [1.5, 2.5, 4.]
+    let want_sum = sums_array(floats, 2.)
+    t |> equal(want_sum, 21.25)
+    var code = jit_these(t, ["pushes_while_locked", "sums_array"])
+    var second <- [3, 4, 5]
+    t |> equal(pushes_while_locked(second), want)
+    t |> equal(sums_array(floats, 2.), want_sum)
+    unsafe {
+        remove_jit(@@pushes_while_locked)
+        remove_jit(@@sums_array)
+    }
+    release(code)
+    var prog = JitProgram()
+    prog.win64 = true
+    jit_globals(prog, this_context())
+    this_module() |> for_each_function("sums_array") $(fun) {
+        t |> equal(jit_function(prog, fun), "", "sums_array")
+    }
+    var saves = 0
+    for (frame in prog.unwind_frames) {
+        saves += frame.xmm_saves
+    }
+    t |> success(saves >= 2, "the sum and the weight live in xmm registers across the loop")
+}
+
+[test(description = "a lock that finds a mark with no count, a lock whose count has no room left and an unlock that finds no mark each raise the runtime's panic from compiled code, the two locks before the loop runs a round; an array exempt from locking is not counted")]
+def test_array_lock_refused(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    var code = jit_these(t, ["lock_seen"])
+    var a <- [1, 2, 3]
+    var words = lock_words(a)
+    var seen = lock_seen(a, false)
+    t |> equal(seen, 1u, "locked once inside the loop")
+    var caught = 0
+    g_lock_rounds = 0
+    unsafe(words[0]) = 1u
+    try {
+        seen = lock_seen(a, false)
+    } recover {
+        caught ++
+    }
+    unsafe {
+        words[0] = 0xa11b3da7u
+        words[1] = 0xffffffffu
+    }
+    try {
+        seen = lock_seen(a, false)
+    } recover {
+        caught ++
+    }
+    t |> equal(caught, 2, "a mark with no count and a count with no room were refused")
+    t |> equal(g_lock_rounds, 0, "and neither loop ran a round")
+    unsafe {
+        words[0] = 0u
+        words[1] = 0u
+    }
+    try {
+        seen = lock_seen(a, true)
+    } recover {
+        caught ++
+    }
+    t |> equal(caught, 3, "the unlock that found no mark was refused")
+    unsafe {
+        words[1] = 0u
+        words[2] |= 2u
+    }
+    seen = lock_seen(a, false)
+    t |> equal(seen, 0u, "an array exempt from locking is not counted")
+    unsafe {
+        words[2] &= ~2u
+        remove_jit(@@lock_seen)
+    }
+    release(code)
+}
+
+[test(description = "the copy of a struct holds no 16-byte load over a 12-byte vector field, at the top of the struct or in a struct nested in it, and still takes whole 16-byte vectors 16 bytes at a time; each copy leaves the fields of its source, and one of 256 bytes or more stops at the end of the value")]
+def test_struct_copy_by_pieces(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    t |> equal(wide_loads_of(t, "copies_body"), 0, "no 16-byte load in the copy of a Body")
+    t |> equal(wide_loads_of(t, "copies_two_vectors"), 2,
+               "two 16-byte loads in the copy of two float4")
+    t |> equal(wide_loads_of(t, "copies_nested"), 1, "one 16-byte load ahead of a nested Body")
+    let from = Body(x = g_v3a, pad = 7., v = g_v3b, mass = 3.5)
+    var code = jit_these(t, ["copies_body", "copies_two_vectors", "copies_nested", "copies_wide3"])
+    var into = Body()
+    copies_body(into, from)
+    t |> success(into.x == from.x && into.pad == from.pad && into.v == from.v
+        && into.mass == from.mass, "every field arrived")
+    let two = TwoVectors(a = float4(1., 2., 3., 4.), b = float4(5., 6., 7., 8.))
+    var twin = TwoVectors()
+    copies_two_vectors(twin, two)
+    t |> success(twin.a == two.a && twin.b == two.b, "both vectors arrived")
+    let nest = Nested(head = float4(9., 8., 7., 6.), body = from)
+    var nested = Nested()
+    copies_nested(nested, nest)
+    t |> success(nested.head == nest.head && nested.body.x == from.x && nested.body.pad == 7.
+        && nested.body.v == from.v && nested.body.mass == 3.5, "the nested struct arrived")
+    var rows : array<Wide3>
+    rows |> resize(2)
+    rows[1].v = float3(7., 8., 9.)
+    var wide = Wide3(v = float3(1., 2., 3.))
+    wide.cells[61] = 5
+    copies_wide3(rows, wide)
+    t |> success(rows[0].v == wide.v && rows[0].cells[61] == 5, "the wide struct arrived")
+    t |> success(rows[1].v == float3(7., 8., 9.), "and the copy stopped at its end")
+    unsafe {
+        remove_jit(@@copies_body)
+        remove_jit(@@copies_two_vectors)
+        remove_jit(@@copies_nested)
+        remove_jit(@@copies_wide3)
+    }
+    release(code)
 }
 
 [test(description = "the record Windows walks a frame by names the prologue's steps last first, and for code past a block inside the function names them all at offset 0")]
@@ -3937,11 +4553,7 @@ def test_write_dump(t : T?) {
     var prog = JitProgram()
     prog.dump = true
     jit_globals(prog, this_context())
-    for (name in ["fibR", "use_apply"]) {
-        this_module() |> for_each_function(name) $(fun) {
-            t |> equal(jit_function(prog, fun), "", name)
-        }
-    }
+    jit_into(t, prog, ["fibR", "use_apply"])
     var code = jit_install(prog, this_context())
     var map <- jit_map(prog, code, "tests/test_jit_x64.das")
     var error = ""
@@ -4391,6 +5003,33 @@ def six_weighed(a, b, c, d, e, f : int) : int {
 def six_computed(n : int) : int => six_weighed(n, n + 1, n * 2, n - 3, n + 4, n * 5)
 
 [export, sideeffects]
+def seven_weighed(a, b, c, d, e, f, g : int) : int {
+    var total = 0
+    for (round in range(2)) {
+        total += a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f + 7 * g + round
+    }
+    return total
+}
+
+[export, sideeffects]
+def seven_computed(n : int) : int =>
+    seven_weighed(n, n + 1, n * 2, n - 3, n + 4, n * 5, n + 6)
+
+[export, sideeffects]
+def chained(a, b, c : int) : int => (a + b) * (a - c) + (a ^ c) * b + a * c
+
+[export, sideeffects]
+def traded(a, b : int) : int {
+    var first = b
+    var second = a
+    for (round in range(3)) {
+        first += second + round
+        second -= round
+    }
+    return first * 100 + second + a * 7 - b
+}
+
+[export, sideeffects]
 def kinds_weighed(k : int; f : float; p : int?; s : string; d : double) : double {
     var total = 0.lf
     for (round in range(2)) {
@@ -4450,20 +5089,22 @@ def natives_total(n : int) : double {
     for (i in range(8)) {
         cells[i] = i * n + 1
     }
-    let whole = (five_computed(n) + six_computed(n) + spent(n * 10, 3) + (flag_of(n, 5) ? 1 : 0)
-        + (flag_of(1, n) ? 10 : 0))
+    let whole = (five_computed(n) + six_computed(n) + seven_computed(n) + traded(n, n * 3)
+        + chained(n, n * 11, n + 2)
+        + spent(n * 10, 3) + (flag_of(n, 5) ? 1 : 0) + (flag_of(1, n) ? 10 : 0))
     var p = unsafe(addr(cells[0]))
     return double(whole + sum_cells(p, 8) + *cell_at(p, n % 8)) + kinds_computed(n)
 }
 
-[test(description = "a call between compiled functions passes its arguments in registers: five computed ones that wait on each other for a register, six that do not fit and go through the argument array, a float, a double, a string and a pointer beside whole numbers, a parameter written in its register, a pointer walked in its register, and results that are a pointer and a boolean; a caller compiled alone reaches its interpreted callees and gives the same")]
+[test(description = "a call between compiled functions passes its arguments in registers: five computed ones that wait on each other for a register, six that fill the registers and seven that go through the argument array, two that are read through the function, three of which one must leave its register before another enters it, a float, a double, a string and a pointer beside whole numbers, a parameter written in its register, a pointer walked in its register, and results that are a pointer and a boolean; a caller compiled alone reaches its interpreted callees and gives the same")]
 def test_native_calls(t : T?) {
     if (!host_is_x64()) {
         t |> skip("needs an x86-64 host")
         return
     }
     let want = natives_total(g_seven)
-    let callees = ["five_weighed", "five_computed", "six_weighed", "six_computed", "kinds_weighed",
+    let callees = ["five_weighed", "five_computed", "six_weighed", "six_computed", "seven_weighed",
+                   "seven_computed", "traded", "chained", "kinds_weighed",
                    "kinds_computed", "spent", "sum_cells", "cell_at", "flag_of"]
     for (alone in [false, true]) {
         var inscope names = ["natives_total"]
@@ -4472,6 +5113,10 @@ def test_native_calls(t : T?) {
         }
         var code = jit_these(t, names)
         t |> equal(natives_total(g_seven), want, "with {names} native")
+        t |> equal(seven_computed(g_seven), 875, "seven parameters, the last through the array")
+        t |> equal(traded(g_seven, g_seven * 3), 4432, "two parameters in each other's place")
+        t |> equal(chained(g_seven, g_seven * 11, g_seven + 2), 973,
+                   "each of three parameters reached its own register")
         unsafe {
             remove_jit(@@natives_total)
             if (!alone) {
@@ -4479,6 +5124,10 @@ def test_native_calls(t : T?) {
                 remove_jit(@@five_computed)
                 remove_jit(@@six_weighed)
                 remove_jit(@@six_computed)
+                remove_jit(@@seven_weighed)
+                remove_jit(@@seven_computed)
+                remove_jit(@@traded)
+                remove_jit(@@chained)
                 remove_jit(@@kinds_weighed)
                 remove_jit(@@kinds_computed)
                 remove_jit(@@spent)
@@ -4964,11 +5613,7 @@ def test_plan_counts_calls(t : T?) {
     t |> equal(want, 52)
     var prog = JitProgram()
     jit_globals(prog, this_context())
-    for (name in ["spans_calls", "one_more"]) {
-        this_module() |> for_each_function(name) $(fun) {
-            t |> equal(jit_function(prog, fun), "", name)
-        }
-    }
+    jit_into(t, prog, ["spans_calls", "one_more"])
     t |> equal(prog.replanned, 0, "each function was planned once")
     var code = jit_install(prog, this_context())
     t |> equal(spans_calls(tab, 4), want)
@@ -5326,9 +5971,7 @@ def private aligned_size(t : T?; name : string; align : int; var code : NativeCo
     var prog = JitProgram()
     prog.align = align
     jit_globals(prog, this_context())
-    this_module() |> for_each_function(name) $(fun) {
-        t |> equal(jit_function(prog, fun), "", name)
-    }
+    jit_into(t, prog, [name])
     let size = length(prog.a.code)
     code = jit_install(prog, this_context())
     return size

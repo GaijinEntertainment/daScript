@@ -172,8 +172,10 @@ class private JitPlanner : AstConstVisitor {
 
     def override preVisitExprForSource(expr : ExprFor const?; source : Expression const?;
                                        last : bool) : void {
-        if (!is_range(source._type) && !source._type.isArray) {
-            //! a dynamic array is locked, an iterator is stepped by the runtime
+        if (!is_range(source._type) && !source._type.isArray
+            && source._type.baseType != Type.tArray) {
+            //! an iterator is stepped by the runtime; a dynamic array is locked
+            //! in place
             calls ++
         } elif (range_ends_direct(source)) {
             range_sources |> insert(intptr(source))
@@ -260,8 +262,8 @@ class private JitPlanner : AstConstVisitor {
         candidates |> push(Candidate(variable = intptr(arg),
                                      body = empty(bodies) ? 0ul : bodies[length(bodies) - 1],
                                      from = clock, weight = use_weight(),
-                                     bits = scalar_bits(arg._type), depth = length(marks),
-                                     fp = lives_in_xmm(arg._type)))
+                                     bits = home_bits(arg, false), depth = length(marks),
+                                     fp = !arg._type.flags.ref && lives_in_xmm(arg._type)))
     }
 
     //! the calls of a variable's own initializer come before it is live
@@ -278,10 +280,11 @@ class private JitPlanner : AstConstVisitor {
     //! uses count
     def parameters(fun : Function?) {
         for (arg in fun.arguments) {
-            continue if (!wants_home(arg))
+            continue if (!wants_home(arg, true))
             slot_of |> insert(intptr(arg), length(candidates))
-            candidates |> push(Candidate(variable = intptr(arg), bits = scalar_bits(arg._type),
-                                         depth = 1, fp = lives_in_xmm(arg._type)))
+            candidates |> push(Candidate(variable = intptr(arg), bits = home_bits(arg, true),
+                                         depth = 1,
+                                         fp = !holds_address(arg, true) && lives_in_xmm(arg._type)))
         }
     }
 
@@ -291,7 +294,10 @@ class private JitPlanner : AstConstVisitor {
         if (at >= 0) {
             candidates[at].weight += use_weight()
             candidates[at].reads ++
-            candidates[at].barred ||= in_final != 0
+            //! a block body and an arm of a try reach a variable of the code
+            //! around them through the frame
+            let here = empty(bodies) ? 0ul : bodies[length(bodies) - 1]
+            candidates[at].barred ||= in_final != 0 || candidates[at].body != here
             touched |> push(at)
         }
     }
@@ -301,9 +307,10 @@ class private JitPlanner : AstConstVisitor {
         for_marks |> push(length(candidates))
     }
 
-    //! the variable of a range source is a candidate from the loop's
-    //! start to its end. Each round steps it and tests it, which weighs
-    //! as two uses at the loop's depth
+    //! the variable of a range source, and the address of the current
+    //! element that the variable of an array source holds, is a candidate
+    //! from the loop's start to its end. Each round steps it and tests
+    //! it, which weighs as two uses at the loop's depth
     def override preVisitExprForVariable(expr : ExprFor const?; svar : Variable const?;
                                          last : bool) : void {
         var source = -1
@@ -312,15 +319,18 @@ class private JitPlanner : AstConstVisitor {
                 source = i
             }
         }
-        return if (source < 0 || source >= length(expr.sources) || !wants_home(svar)
-                   || !is_range(expr.sources[source]._type))
+        return if (source < 0 || source >= length(expr.sources) || !wants_home(svar))
+        let over = expr.sources[source]._type
+        let counts = is_range(over)
+        let steps = (over.isArray || over.baseType == Type.tArray) && svar._type.flags.ref
+        return if (counts ? svar._type.flags.ref : !steps)
         clock ++
         slot_of |> insert(intptr(svar), length(candidates))
         candidates |> push(Candidate(variable = intptr(svar),
                                      body = empty(bodies) ? 0ul : bodies[length(bodies) - 1],
                                      from = clock, weight = 2l * use_weight(),
-                                     bits = scalar_bits(svar._type), calls_at = calls,
-                                     counts = true))
+                                     bits = home_bits(svar, false), calls_at = calls,
+                                     counts = counts))
     }
 
     def override visitExprFor(expr : ExprFor const?) : void {

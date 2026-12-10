@@ -18,13 +18,11 @@ is refuted.
   overriding it in c2das's runtime. It adds a virtual to `FunctionAnnotation`, so a C++ module
   built against the earlier header is rebuilt.
 
-- **Every function loads the context into a register of its own, and under Windows saves
-  rsi and rdi.** A native entry takes the context in the first argument register and moves it
-  to r12, which it saves and restores, and a caller moves it back before each call (`open`,
-  `fill_registers`); under Windows rsi and rdi are pushed by every function because any body
-  may take them as temporaries. The change: a convention of the native entries' own in which
-  the context arrives in a register every callee leaves alone, so neither side moves it, and a
-  prologue that saves rsi and rdi only where the body used them.
+- **The context's register is never a variable's.** r12 holds the context through all
+  compiled code, so a function that runs out of the registers a call leaves alone spills
+  though it may never read the context between two calls (`CTX`, `asm/jit_x64_frame.das`). The
+  change: the plan gives r12 to a variable of such a function, which then keeps the context
+  in its frame and loads it back before each call and each check.
 
 - **A variable in a pool register takes the register from the pool for its whole body.**
   `take_pool_homes` marks rsi and rdi for a body when any of its variables lives there, though
@@ -34,16 +32,23 @@ is refuted.
   its declaration to its last statement, and the pool's outside that.
 
 - **A function with more parameters than argument registers has only the interpreter's
-  entry.** Five parameters fit under System V and three under Windows; past that, or with a
-  parameter wider than 8 bytes, a compiled caller stores every argument to the outgoing array
-  and the callee loads each back (`native_arguments`, `asm/jit_x64_frame.das`). The change: the
-  parameters past the registers travel on the stack of the native entry, and a vector
-  parameter in an xmm register.
+  entry.** Six parameters fit, one fewer beside a result built in memory; past that, or with
+  a parameter wider than 8 bytes, a compiled caller stores every argument to the outgoing
+  array and the callee loads each back (`native_arguments`, `asm/jit_x64_frame.das`). The
+  change: the parameters past the registers travel on the stack of the native entry, and a
+  vector parameter in an xmm register.
 
 - **A read of a pointer that lives in a register is copied before it is followed.** `p.field`
   and `*p` on a variable in a register move it to a pool register first and address through
-  the copy (`take_ref`, `asm/jit_x64_frame.das`). The change: the place behind such a pointer
-  is addressed through the variable's own register.
+  the copy (`take_ref`, `asm/jit_x64_frame.das`), and so does every read of a reference, of a
+  parameter passed by its address and of the variable of a loop over an array (`home_use`).
+  The change: the place behind such a pointer is addressed through the variable's own
+  register.
+
+- **The end of a loop over an array is kept in the frame.** The address one past the last
+  element is computed once and compared from a slot each round (`array_source`,
+  `asm/jit_x64.das`). The change: a register for it when one is free for the length of the
+  loop.
 
 - **A call is a call: nothing in a register a C function may change outlives one.** The plan
   treats a call of a compiled daslang function the same as a call of the runtime, so a
@@ -79,8 +84,3 @@ is refuted.
 - **A `goto` out of a block with a `finally` section, and a set literal of bound keys, are
   not compiled.** Each declines its function by name (`asm/jit_x64.das`).
 
-- **Two routines move a set of registers into place.** `fill_registers` loads the registers
-  of a native call and breaks a ring of values that wait on each other; `take_parameters`
-  moves a native entry's parameters to their homes in two passes, enough for the one
-  register an argument and a home share (`asm/jit_x64.das`, `asm/jit_x64_frame.das`). The
-  change: one resolver over pairs of source and destination, used by both.
