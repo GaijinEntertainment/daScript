@@ -291,7 +291,7 @@ failed assert still FAILS the test (dastest: `failed` beats `skipped`), so filte
 never mask a red.
 
 Arm names - decode parity: `arm1-basic arm2-hybrid arm3-step arm4-paged arm5-rewind
-arm6-churn arm6b-capfit arm6c-capfit-refuse arm7-q8kv arm7b-tq4kv arm9-reload arm10-kq arm11-depth arm12-dim
+arm6-churn arm6b-capfit arm6c-capfit-refuse arm7-q8kv arm7b-tq4kv arm7c-nv4kv arm9-reload arm10-kq arm11-depth arm12-dim
 arm13-conc arm14-poison arm15-spec-hint arm16-sel-ask` (arm16 = twelve single-row steps sampled at temp 0.5, top-k off and
 top-p 0.9 under a presence penalty, the decode chain pinned off, its own `[test]` block: every landed step - at least eight,
 the single row's landing slot alternating between them - holds its denominator within 1e-3 of the host's at temp 0.5, the
@@ -417,9 +417,11 @@ rows, a carrier with a rows site - attention, dense or shared-expert FFN, deltan
 plane the box leaves on the small-batch forms counting its nine-row sites on one small-batch dispatch each
 (`metal_kq_mvb_wide_count` above zero) and a carrier with none (a Q8_0 one, or one whose formats the box's `kq_rows_<fmt>`
 crowns keep on single passes) none;
-`mtp-codec-<tag>` = the depth-2 counting walk on q8_0, tq4 and f32 sessions, the verify's rows storing and reading
+`mtp-codec-<tag>` = the depth-2 counting walk on q8_0, tq4, nvfp4 and f32 sessions, the verify's rows storing and reading
 the session's codec (the codec's fused-attention stamps counted), speculative == plain token for token and drafts
-accepted; every arm fails, never skips, on a carrier the box holds that the Metal load or a driver declines;
+accepted; then, where the f16 walk's verify takes the all-queries form on the carrier and the box, the same walk on each
+block codec with the form pinned on from two rows at every depth - its verify on the codec's own all-queries stamp, the
+form pinned off dispatching none (`all_codec_cell`); every arm fails, never skips, on a carrier the box holds that the Metal load or a driver declines;
 `mtp-sampled-<tag>` = the sampled accept walk - speculative free-run == plain SAMPLED free-run,
 seeded, at depth 1 and 2, temp 0.7 / top-k 1 / penalty 1.1 so every draw is the penalized argmax
 and the stream stays deterministic; on a verify tag it rides the assistant round inside the
@@ -500,7 +502,8 @@ arm's gates and the served arms' GPU home: the file's entry below), its arms:
   whose forced close lands at the budget on the speculating stream;
 - `mtp-gdraft-joint` (served) - three streams on three regions at depths 1 and 2, a tick's verify carrying all three, the
   joint verifies counted; the control is one stream at depth 1 counting none;
-- `mtp-gdraft-codec` (served) - the depth-2 walk on q8_0 and tq4 sessions, the rounds on the device;
+- `mtp-gdraft-codec` (served) - the depth-2 walk on q8_0 and tq4 sessions, and on nvfp4 ones on the Metal home, the rounds on
+  the device;
 - `mtp-gdraft-iq3` (served) - the UD-IQ3_XXS trunk, whose Q6_K token table the seed embed gathers, at depth 2.
 
 Every served walk logs both streams decoded. On the Metal home the served arms are cells of the Metal form of their
@@ -714,8 +717,8 @@ within the carrier's bar of the CPU chain's largest, the route's window counter 
 counter by two on the route and on the tiles leg, the same windows with the knee at 0 (the tiles) logged
 beside them and the counter unmoved, the control a window whose last token differs landing outside the bar,
 the arms' argmax pieces decoded in the log; a window the device declines skips loudly;
-mirror-codec = a q8_0, tq4 and f32 session's two windows (300 and 20 rows, Llama-3.2-1B Q8) feeding the mirror through
-the codec's store stamp - both windows counted on `metal_prefill_mirror_panel_served`, the q8_0 / tq4 store stamps counted,
+mirror-codec = a q8_0, tq4, nvfp4 and f32 session's two windows (300 and 20 rows, Llama-3.2-1B Q8) feeding the mirror through
+the codec's store stamp - both windows counted on `metal_prefill_mirror_panel_served`, the q8_0 / tq4 / nvfp4 store stamps counted,
 the twelve decode steps after them uploading no row (`metal_mirror_uploaded_rows`) and every one a device decode, greedy
 token for token the CPU chain on the same codec; the mirror knob off the control (no window fed, every prompt row uploaded
 by the first step, the same tokens); mirror-cap = a slice past the mirror cap serving: under a 64 MiB cap an f32 session of
@@ -748,8 +751,8 @@ one-row remainder peels at every site and the two-row one at none; counters only
 equality is not a valid instrument on a 135M); span = the non-causal media eval shape,
 head + embd span, per codec; span-fused = the image turn's ONE-eval shape - causal head + media rows + causal
 tail through the per-query mask, one GPU prefill, with a same-backend fused-vs-splice logits
-witness on poison-calibrated per-codec bars (a poison is a value added to the expected result
-that must red the bar); span-mrope = the qwen grid-roped turn - one GPU
+witness within 1e-4 on every codec - a block codec's window attends its own rows as the mirror stores them, so one
+window and its splice land the same row; a poisoned mask moves it by 5 -; span-mrope = the qwen grid-roped turn - one GPU
 prefill via the per-row-table capability, token-exact vs the all-CPU control, plus a
 same-backend grid-vs-sequential prefill-logits witness; span-ds = the deepstack turn - one
 GPU prefill via the slice-add capability, token parity plus the add-CONTRIBUTION witness:
@@ -816,7 +819,18 @@ both
 qwen35 rows open on the format census of their blob twin, every site the file carries in its own format; fam-qwen4exp
 is the Flash-Next UD-IQ4_XS served image alone - the planar file and the image do not fit the box together - its Metal
 prefill and decode token for token the file's frozen counting fixture, the drivers' counters rising and no decline,
-PARITY_FULL-gated). The E2B Q4_0 file has its own row, `fam-gemma4e-q40`; `--arm fam-gemma4e` selects it with the others.
+PARITY_FULL-gated; its block opens on `qsa-codec` (`qsa_codec_metal`, on the form loaded at 4096 positions): a 3691-token window
+past the indexer's dense rows and eight steps on f16, q8_0 and tq4 sessions fed one id stream (this carrier is checked under tq4;
+nvfp4's cells are Qwen4-35B-A3B's) - each codec's walk
+dispatching its own pick-list stamp and no other's, the seat off (`set_metal_qsa`) none; every walk's rows picking the token
+the f16 rows that attend every key pick and within 0.3 of them, a share of the row's largest logit, on all but one row, that
+reference a step off outside it; a block codec's window taking the masked flash for the segments the f16 window does,
+and the tq4 window with the mask seat off (`set_metal_qsa_mask`) counting none and landing the masked window's picks within the
+bar on all but one row; two tq4 streams past the dense rows in one
+batched step, each row its single-row step's pick and within the bar of it, the batched step and the tq4 pick-list stamp
+counted; then `mtp_deep_codec_metal`, the depth-2 counting walk behind the same prompt on tq4 - speculative == plain
+token for token with drafts accepted, the rounds' rows on the tq4 pick-list stamp; `test_metal_qwen4_35b_kv_codecs` runs the
+walks on all four codecs and both legs on nvfp4 on Qwen4-35B-A3B's served image, where an unnamed codec resolves to nvfp4). The E2B Q4_0 file has its own row, `fam-gemma4e-q40`; `--arm fam-gemma4e` selects it with the others.
 
 Metal format census (`_metal_format_census_cells.das`, entry below): `census-iq4xs census-tied
 census-f16 census-iq3s4 census-iq3s4-moe census-nv4 census-nv4-table census-nv4-hybrid census-moe-nv4` (the nv4 mints:
@@ -1136,7 +1150,7 @@ no `tg=`, the twin with both compiling) and `test_lens_call_macro_gates` spawn t
 single-pass cells (`sq_d_gate`) run the part and combine stamps against the CPU attention row at
 heads of 128, 64 and 96 (three fixture rows read as one of four heads of 96), on the WIDE stamps at a head of 256 (one head over rows twice as wide, the
 combine reading two heads of 128) and 512 (four times as wide, four heads of 128), each on the
-float and the block-codec (q8_0, tq4) stamps, with the route table bound past foreign rows whose key
+float and the block-codec (q8_0, tq4, and nvfp4 at the heads its 64-element group divides) stamps, with the route table bound past foreign rows whose key
 count is 1 - the offset a kernel reading the table from its start would miss the bar on - and
 under a sliding window (inside one slice, cutting a slice, wider than every stream), a sink
 logit that differs head to head and the logit cap, on the float, quantized and wide stamps; under `xtab` the combine's

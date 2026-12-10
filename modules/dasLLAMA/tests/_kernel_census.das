@@ -18,6 +18,7 @@ require daslib/fio
 require strings
 require daslib/strings_boost   // join
 require dasllama/dasllama_gpu_tier   // kernel_coverage_report: the verdicts' report
+require dasllama/dasllama_kv_dtype   // KVDtype: a K/V stamp's census name by mirror codec
 require dasllama/dasllama_gpu_knee   // nolint:STYLE030,LINT019 - the alternates' vendor rules, read where dasVulkan is built
 
 //! A census table's note keys start with this: a value a cell writes
@@ -96,6 +97,12 @@ def kernel_census_table(home : string) : table<string; int64> {
     census_add(out, g_census_notes)
     return <- out
 }
+
+//! the suffix a Metal K/V stamp's census name carries for mirror codec `kdt`: "_q8", "_tq4", "_nv4", none on a float mirror
+def metal_kv_stamp_suffix(kdt : KVDtype) : string => kdt == KVDtype.q8_0 ? "_q8" : (kdt == KVDtype.tq4 ? "_tq4" : (kdt == KVDtype.nvfp4 ? "_nv4" : ""))
+
+//! the indexer's pick-list stamp of mirror codec `kdt` at a head of `hs`, as the kernel census names it
+def metal_qsa_gather_kernel(kdt : KVDtype; hs : int64) : string => "metal_sq_attn_gather{hs == 128l ? "128" : ""}{metal_kv_stamp_suffix(kdt)}"
 
 //! this process's Metal census table (`kernel_census_table`)
 def kernel_census_table_metal : table<string; int64> => <- kernel_census_table(CENSUS_METAL)

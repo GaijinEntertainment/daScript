@@ -274,7 +274,7 @@ def private gemma_rope_rows(t : Model; var g : GemmaDrafterGpu; si, anchor : int
 //! into the stored rows' basis and its output rotates back)
 def private gemma_kv_ok(s : Session) : bool {
     let k = s.kv_dtype_k
-    return k == s.kv_dtype_v && (k == KVDtype.f16 || k == KVDtype.f32 || k == KVDtype.q8_0 || k == KVDtype.tq4)
+    return k == s.kv_dtype_v && metal_kv_served(k)
 }
 
 [arch(at="../ARCHITECTURE_GPU_MTP_ASSISTANT.md#assistant-drafter-step")]

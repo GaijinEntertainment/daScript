@@ -579,7 +579,7 @@ struct MatrixLlama1bKept {
 def private llama_scale_cells(t : T?; m : Model) {
     let s = scale_tag(m)
     if (!m.wscale_f16 && arm_on(t, "cells-q8")) {
-        for (kdt in [KVDtype.f16, KVDtype.f32, KVDtype.q8_0, KVDtype.tq4]) {
+        for (kdt in [KVDtype.f16, KVDtype.f32, KVDtype.q8_0, KVDtype.tq4, KVDtype.nvfp4]) {
             matrix_cell(t, m, kdt, "q8/{s}/{kdt}")
         }
     } elif (m.wscale_f16 && arm_on(t, "cells-s16")) {
@@ -1659,8 +1659,8 @@ struct MatrixHybridKept {
     cont : MatrixContKept
 }
 
-//! the hybrid rows' KV codecs: the f16 mirror and both block codecs
-def private hybrid_codecs() : array<KVDtype> => <- [KVDtype.f16, KVDtype.q8_0, KVDtype.tq4]
+//! the hybrid rows' KV codecs: the f16 mirror and every block codec
+def private hybrid_codecs() : array<KVDtype> => <- [KVDtype.f16, KVDtype.q8_0, KVDtype.tq4, KVDtype.nvfp4]
 
 //! The batched step (the recurrent rows form, each row's scan against
 //! its own state) on `kdt` against two single-row GPU steps on twin
@@ -2985,6 +2985,215 @@ def matrix_qwen4exp_metal(t : T?; var m : Model; form : ModelForm) {   // nolint
                 }
             }
             set_mtp_spec(spec0)
+        }
+    }
+}
+
+let QSA_CODEC_CTX = 4096l   //! the indexer cell's context, which its block's Metal form loads at: a window past the dense rows and its steps
+let private QSA_CODEC_STEPS = 8
+let private QSA_CODEC_BAR = 0.3     //! a block codec's row against the reference row, a share of the reference row's largest logit
+
+//! `prompt` as one window on a session of codec `kdt`, then `ids` fed a step each: the window's last row and every step's
+//! row; `gathers` the pick-list dispatches of each mirror codec the walk made, in `codecs`' order
+def private qsa_codec_walk(t : T?; m : Model; kdt : KVDtype; prompt, ids : array<int64>;
+                           codecs : array<KVDtype>) : tuple<rows : array<array<float>>; gathers : array<int64>> {   // nolint:LINT012,LINT019
+    var rows : array<array<float>>
+    var gathers : array<int64>
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        let c = m.config
+        rows |> reserve(length(ids) + 1)
+        kernel_census_reset_metal()
+        var s = make_run_state(c, kdt, kdt)
+        eval_(m, s, prompt)
+        t |> success(mirror_holds_qsa(m, s) == get_metal_qsa(), "{kdt}: the stream's slice holds the indexer's planes exactly where the seat is on")
+        rows |> push_clone(s.logits)
+        for (id in ids) {
+            var one <- [id]
+            eval_(m, s, one)
+            delete one
+            rows |> push_clone(s.logits)
+        }
+        delete s
+        gathers |> reserve(length(codecs))
+        for (k in codecs) {
+            gathers |> push(metal_kernel_count(metal_qsa_gather_kernel(k, c.head_size)))
+        }
+    }
+    return (rows <- rows, gathers <- gathers)
+}
+
+//! `rows` against `base` row for row, each gap a share of the reference row's largest logit: `outside` the rows past
+//! `QSA_CODEC_BAR`, `picks` the rows whose argmax is the reference's, `off` the nearest a row comes to the reference row a
+//! step earlier
+def private qsa_codec_gaps(rows, base : array<array<float>>) : tuple<per_row : array<float>; outside : int; picks : int; off : float> {
+    var per_row : array<float>
+    per_row |> reserve(length(rows))
+    var outside = 0
+    var picks = 0
+    var off = INFINITE_DIFF
+    for (r in range(length(rows))) {
+        per_row |> push(span_maxdiff(rows[r], base[r], 0, 0, length(base[r])).diff / logits_maxabs(base[r]))
+        outside += per_row[r] > QSA_CODEC_BAR ? 1 : 0
+        picks += argmax_of(rows[r]) == argmax_of(base[r]) ? 1 : 0
+        if (r > 0) {
+            off = min(off, span_maxdiff(rows[r], base[r - 1], 0, 0, length(base[r])).diff / logits_maxabs(base[r - 1]))
+        }
+    }
+    return (per_row <- per_row, outside = outside, picks = picks, off = off)
+}
+
+//! Two streams of codec `kdt` past the dense rows in one batched step against the same streams stepped a row at a time: the
+//! batched step served, its rows on the codec's pick-list stamp, each row the single-row step's pick and within
+//! `QSA_CODEC_BAR` of it
+def private qsa_codec_batch(t : T?; m : Model; tag : string; kdt : KVDtype) {   // nolint:LINT012,LINT019
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        let c = m.config
+        var inscope pa <- encode(m, counting_prompt(1, 760), true, false)
+        var inscope pb <- encode(m, counting_prompt(3, 762), true, false)
+        var sa = make_run_state(c, kdt, kdt)
+        var sb = make_run_state(c, kdt, kdt)
+        var sa1 = make_run_state(c, kdt, kdt)
+        var sb1 = make_run_state(c, kdt, kdt)
+        eval_(m, sa, pa)
+        eval_(m, sb, pb)
+        eval_(m, sa1, pa)
+        eval_(m, sb1, pb)
+        var cur <- [argmax_of(sa.logits), argmax_of(sb.logits)]
+        var onea <- [cur[0]]
+        var oneb <- [cur[1]]
+        eval_(m, sa1, onea)
+        eval_(m, sb1, oneb)
+        delete onea
+        delete oneb
+        var ws <- create_batch_workspace_(m)
+        var sess : array<Session?>
+        unsafe {
+            sess |> push(addr(sa))
+            sess |> push(addr(sb))
+        }
+        kernel_census_reset_metal()
+        let ba0 = metal_batch_step_count()
+        eval_batch_(m, ws, sess, cur)
+        t |> equal(metal_batch_step_count() - ba0, 1l, "{tag}: two {kdt} streams past the dense rows take the batched step")
+        let gathers = metal_kernel_count(metal_qsa_gather_kernel(kdt, c.head_size))
+        t |> success(gathers > 0l, "{tag}: the batched rows attend over their picks on the {kdt} stamp ({gathers} dispatches)")
+        for (row, name in [0, 1], ["A", "B"]) {
+            let got & = unsafe(row == 0 ? sa.logits : sb.logits)
+            let want & = unsafe(row == 0 ? sa1.logits : sb1.logits)
+            let gap = span_maxdiff(got, want, 0, 0, length(want)).diff / logits_maxabs(want)
+            to_log(LOG_INFO, "{tag} batched {kdt} row {name} against its single-row step: {gap} of the row's largest logit, pick '{eyeball_text(m, [argmax_of(got)])}' against '{eyeball_text(m, [argmax_of(want)])}'\n")
+            t |> equal(argmax_of(got), argmax_of(want), "{tag}: batched row {name} picks the single-row step's token")
+            t |> success(gap <= QSA_CODEC_BAR, "{tag}: batched row {name} within {QSA_CODEC_BAR} of the single-row step's ({gap})")
+        }
+        sess |> clear()   //! borrowed handles: delete of array<T?> cascades to the pointees
+        unsafe {
+            delete ws
+            delete sess
+        }
+        delete cur
+        delete sa
+        delete sb
+        delete sa1
+        delete sb1
+    }
+}
+
+//! The window's masked flash against its gather on codec `kdt`: the walk again with the mask seat off counts no masked
+//! segment, and `masked` - the seat-on walk's rows - pick its tokens and sit within `QSA_CODEC_BAR` of it on all but one
+//! row, the gather's row a step off outside it
+def private qsa_mask_control(t : T?; m : Model; tag : string; kdt : KVDtype; prompt, ids : array<int64>; codecs : array<KVDtype>;
+                             masked : array<array<float>>) {   // nolint:LINT012,LINT019
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        let seat = get_metal_qsa_mask()
+        set_metal_qsa_mask(false)
+        let served0 = metal_qsa_mask_served()
+        var inscope w <- qsa_codec_walk(t, m, kdt, prompt, ids, codecs)
+        set_metal_qsa_mask(seat)
+        t |> equal(metal_qsa_mask_served() - served0, 0l, "{tag} {kdt}: the mask seat off, the window's picked rows take the gather (the count's control)")
+        var inscope gaps <- qsa_codec_gaps(masked, w.rows)
+        to_log(LOG_INFO, "{tag} {kdt}, the window's masked flash against its gather: {gaps.per_row}; the nearest row a step off {gaps.off}\n")
+        t |> equal(gaps.picks, length(w.rows), "{tag} {kdt}: the masked window's rows pick the gathered window's tokens")
+        t |> success(gaps.outside <= 1, "{tag} {kdt}: all but one row at most within {QSA_CODEC_BAR} of the gathered window's ({gaps.outside} outside)")
+        t |> success(gaps.off > QSA_CODEC_BAR, "{tag} {kdt}: the gathered window's row a step off lands outside the bar ({gaps.off}), the control")
+    }
+}
+
+//! An indexer model's window and steps past the dense rows on the mirror codecs `codecs` (f16 first), on a form loaded at
+//! `QSA_CODEC_CTX`, the seat-off control and the batched leg on `focus` - the block codec the carrier is served under: each
+//! codec's walk dispatches its own pick-list stamp and no other codec's, and the seat off dispatches none; every walk's
+//! rows pick the token the f16 rows that attend every key pick (the seat off), fed the same ids, and sit within
+//! `QSA_CODEC_BAR` of them on all but one row - a routed model's walks part by one discrete step on a sensitive row -,
+//! that reference a step off outside it on every row, the control. A block codec's window takes the masked flash for as
+//! many segments as the f16 window's, and `focus`'s holds its rows against its gather (`qsa_mask_control`)
+[cold_path]
+def qsa_codec_metal(t : T?; var m : Model; tag : string; codecs : array<KVDtype>; focus : KVDtype) {   // nolint:LINT012,LINT019
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        return if (!arm_on(t, "qsa-codec"))
+        let c = m.config
+        if (c.seq_len < QSA_CODEC_CTX) {
+            t |> failure("{tag}: the cell runs on a form loaded at {QSA_CODEC_CTX} positions or more (`metal_form(ctx = QSA_CODEC_CTX)`), this one holds {c.seq_len}")
+            return
+        }
+        var inscope prompt <- encode(m, counting_prompt(1, 760), true, false)
+        let dense = qsa_dense_rows(c)
+        t |> success(long_length(prompt) > dense + 64l && long_length(prompt) + int64(QSA_CODEC_STEPS) < QSA_CODEC_CTX,
+            "{tag}: the window ends past the indexer's dense rows ({long_length(prompt)} tokens, dense under {dense})")
+        let seat = get_metal_qsa()
+        with_dasllama_jobque() {
+            with_metal_rails(MetalRails()) {
+                //! the reference: an f16 session attending every key, its own greedy ids the ids every walk is fed
+                set_metal_qsa(false)
+                var inscope ids : array<int64>
+                var s = make_run_state(c, KVDtype.f16, KVDtype.f16)
+                eval_(m, s, prompt)
+                for (_ in range(QSA_CODEC_STEPS)) {
+                    ids |> push(argmax_of(s.logits))
+                    var one <- [ids[length(ids) - 1]]
+                    eval_(m, s, one)
+                    delete one
+                }
+                delete s
+                var inscope ref <- qsa_codec_walk(t, m, KVDtype.f16, prompt, ids, codecs)
+                var inscope off4 <- qsa_codec_walk(t, m, focus, prompt, ids, codecs)
+                set_metal_qsa(seat)
+                for (g, gi in ref.gathers, count()) {
+                    t |> equal(g + off4.gathers[gi], 0l, "{tag}: the seat off, no walk dispatches the {codecs[gi]} pick-list stamp (the seat's control)")
+                }
+                var masked_f16 = 0l
+                var inscope focus_rows : array<array<float>>
+                for (kdt, ki in codecs, count()) {
+                    let served0 = metal_qsa_mask_served()
+                    var inscope w <- qsa_codec_walk(t, m, kdt, prompt, ids, codecs)
+                    let masked = metal_qsa_mask_served() - served0
+                    if (ki == 0) {
+                        masked_f16 = masked
+                        to_log(masked > 0l ? LOG_INFO : LOG_WARNING, "{tag}: the f16 window's picked rows take the masked flash for {masked} segments\n")
+                    } else {
+                        t |> equal(masked, masked_f16, "{tag} {kdt}: the window takes the masked flash for the segments the f16 window does")
+                    }
+                    if (kdt == focus) {
+                        focus_rows := w.rows
+                    }
+                    for (g, gi in w.gathers, count()) {
+                        if (gi == ki) {
+                            t |> success(g > 0l, "{tag} {kdt}: the walk attends over its picks on the codec's own stamp ({g} dispatches)")
+                        } else {
+                            t |> equal(g, 0l, "{tag} {kdt}: no dispatch of the {codecs[gi]} stamp (the count's control)")
+                        }
+                    }
+                    var inscope gaps <- qsa_codec_gaps(w.rows, ref.rows)
+                    to_log(LOG_INFO, ("{tag} {kdt}, the seat on, against the f16 rows that attend every key: {gaps.per_row}; the nearest row a step " +
+                        "off {gaps.off}; last pick '{eyeball_text(m, [argmax_of(w.rows[length(w.rows) - 1])])}' against " +
+                        "'{eyeball_text(m, [argmax_of(ref.rows[length(ref.rows) - 1])])}'\n"))
+                    t |> equal(gaps.picks, length(w.rows), "{tag} {kdt}: every row picks the reference's token")
+                    t |> success(gaps.outside <= 1, "{tag} {kdt}: all but one row at most within {QSA_CODEC_BAR} of the reference's ({gaps.outside} outside)")
+                    t |> success(gaps.off > QSA_CODEC_BAR, "{tag} {kdt}: the reference row a step off lands outside the bar ({gaps.off}), the control")
+                }
+                if (masked_f16 > 0l) {
+                    qsa_mask_control(t, m, tag, focus, prompt, ids, codecs, focus_rows)
+                }
+                qsa_codec_batch(t, m, tag, focus)
+            }
         }
     }
 }

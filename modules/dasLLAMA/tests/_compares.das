@@ -17,7 +17,7 @@ require daslib/rtti   // LineInfo: the probe handle's log hook
 require dasllama/dasllama_math   // parallel_argmax
 require dasllama/dasllama_common   // Session: logits_of copies its row
 require dasllama/dasllama_convert   // cvt_f32_to_f16_sat_array: check_halves' expectation
-require dasllama/dasllama_kv_codec   // cvt_q8kv_to_f32, cvt_tq4kv_to_f32: a K/V row decoded
+require dasllama/dasllama_kv_dtype   // KVDtype, kv_block_codec: a K/V row's codec
 require daslib/f16_cvt   // f16_to_f32: an f16 K/V row decoded
 require daslib/fio
 require daslib/command_line
@@ -217,7 +217,7 @@ def logits_maxdiff(a, b : array<float>) : float {
 }
 
 //! max |d| between the `kv_dim`-wide K/V rows of `a` and `b` at
-//! byte `off`, decoded per the f16 / q8_0 / tq4 / f32 codec `dt`
+//! byte `off`, decoded per the f16 / q8_0 / tq4 / nvfp4 / f32 codec `dt`
 //! (tq4 in the rotated basis both share); a NaN reads infinite
 def kv_row_max_diff(a, b : array<uint8>; off : int64; dt : KVDtype; kv_dim : int64) : float {
     var maxd = 0.0
@@ -230,17 +230,12 @@ def kv_row_max_diff(a, b : array<uint8>; off : int64; dt : KVDtype; kv_dim : int
             for (e in range64(kv_dim)) {
                 maxd = max(maxd, nan_wide_diff(f16_to_f32(uint(ha[e])), f16_to_f32(uint(hb[e]))))
             }
-        } elif (dt == KVDtype.q8_0 || dt == KVDtype.tq4) {
+        } elif (kv_block_codec(dt)) {
             var da, db : array<float>
             da |> resize(kv_dim)
             db |> resize(kv_dim)
-            if (dt == KVDtype.q8_0) {
-                cvt_q8kv_to_f32(addr(da[0]), pa, kv_dim)
-                cvt_q8kv_to_f32(addr(db[0]), pb, kv_dim)
-            } else {
-                cvt_tq4kv_to_f32(addr(da[0]), pa, kv_dim)
-                cvt_tq4kv_to_f32(addr(db[0]), pb, kv_dim)
-            }
+            kv_load_row(pa, dt, kv_dim, 0l, 0l, kv_dim, addr(da[0]))
+            kv_load_row(pb, dt, kv_dim, 0l, 0l, kv_dim, addr(db[0]))
             for (e in range64(kv_dim)) {
                 maxd = max(maxd, nan_wide_diff(da[e], db[e]))
             }

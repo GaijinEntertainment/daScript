@@ -97,7 +97,8 @@ over a shorter panel would read and write past it.
 
 **A mirror-fed segment whose layer has a head of 256 and plain causal rows - no window, soft cap, sinks, uniform span or
 ring - runs its attention as one dispatch with no score slab** (`MetalAttnFlash`, `pf_attn_flash_serves`,
-`DASLLAMA_METAL_PF_ATTN_FLASH`). A threadgroup is four simdgroups: two pairs, a pair a tile of sixteen rows of one query
+`DASLLAMA_METAL_PF_ATTN_FLASH`). A panel-fed segment takes the form's masked stamp alone, over its panels' twins, where an
+indexer's picks mask its rows (`ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa-mask`). A threadgroup is four simdgroups: two pairs, a pair a tile of sixteen rows of one query
 head, each simdgroup one half of the head's 256 dims. A lane keeps its part of Q in the score product's left operand for
 the whole walk and 64 floats of O in registers; a step is sixteen keys, read straight off the mirror's K and V halves by
 each pair. The pair's two partial score tiles meet in threadgroup memory, each simdgroup runs the row softmax across its
@@ -156,14 +157,18 @@ window's end; a window that fails leaves it at zero, since the panel wrote every
 the first decode step after a window uploads the whole context's rows into the mirror, a cost
 that grows with the context and that the client reads as a slow second token.
 
-**A q8_0, tq4 or f32 session's window feeds its mirror through the codec's store.** The window's
+**A q8_0, tq4, nvfp4 or f32 session's window feeds its mirror through the codec's store.** The window's
 attention reads the f32 panels as it does for any codec; after each layer's rope its own rows - not
 the gathered ones, which the mirror already holds byte for byte - go from the panel into the mirror's
 slab at the window's first row, prepared there (`mirror_prepare_rows` at the window's position): a
 q8_0 slab through `MetalKvRowsQ8`, a simdgroup a 32-block and a lane an element on the decode's q8 store shell
 (`quantize_q8kv_row`'s scale and rounding), a tq4 slab through `MetalKvRowsTq4`, a threadgroup a
 (head, row) rotating the head by the signed transform and quantizing it on the decode's tq4 shell, an
-f32 slab a row copy (`pf_enc_kv_feed`). The rows are the bytes the CPU codec store writes, so the host
+nvfp4 slab through `MetalKvRowsNv4` on the q8 feed's grid (`quantize_nvfp4kv_row`'s bytes), an
+f32 slab a row copy (`pf_enc_kv_feed`). Under a block codec the window then decodes those rows back into the panels
+(`pf_enc_kv_load`: `MetalKvLoadQ8`, `MetalKvLoadTq4` - which rotates a head back out of the store's basis -,
+`MetalKvLoadNv4`), so its attention reads its own rows as the mirror stores them, as the CPU chain's and every later
+step's does: one window over a prompt and the same prompt in several land the same row. The rows are the bytes the CPU codec store writes, so the host
 store takes them from the mirror byte for byte, the watermark moves to the window's end, and a window
 that fails leaves it at the window's first row. A tq4 head is a power of two of 32 to 512 elements -
 the rotation's span inside one threadgroup (`pf_kv_feed_codec_ok`).

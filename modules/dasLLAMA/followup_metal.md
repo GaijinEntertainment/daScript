@@ -758,16 +758,17 @@ its deletion with its kernel cell, its `[metal_dispatch]` builder and its census
 
 `ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-mirror`: every other window keeps the f32 K/V
 panels and gathers the cached rows on the host each continuation (about 3.7 us a cached row on
-Llama-3.2-3B, M5 Max); the panel forms feed the mirror at every codec (f16 halves, the q8_0 and tq4
+Llama-3.2-3B, M5 Max); the panel forms feed the mirror at every codec (f16 halves, the q8_0, tq4 and nvfp4
 store stamps, an f32 copy), so the gather is what the mirror-fed form spares. Three shapes stay there:
 
 - **A box without the `attn_dev` crown.** The crown races the device pair against the staged trio
   at one shape, the pair paying its whole-panel twin pass; the mirror-fed form has no such pass, so
   the race does not price it. The work: a race arm for the mirror-fed form (a continuation of a
   few dozen rows over a deep context), and the form's gate reading its own verdict.
-- **A q8_0 or tq4 KV session.** The mirror holds codec blocks, the device pair reads halves. The
-  work: the pair's K and V operands dequantized from the mirror's blocks, or a twin of the mirror
-  kept beside it.
+- **A block-codec KV session.** The mirror holds codec blocks, the device pair reads halves. The window's own
+  rows come back from the mirror decoded (`pf_enc_kv_load`); its cached rows are still the host's gather. The
+  work: the cached rows decoded off the mirror into the panels by the same stamps, or the pair's K and V
+  operands dequantized from the mirror's blocks.
 - **A mirror that grows past its row capacity** re-uploads every row (`mirror_prepare_rows`
   releases the slice and takes a larger one). The work: the old slice's rows copied device-side
   into the new one.
@@ -924,6 +925,8 @@ then the rider is a one-row segment of a window that is no stall.
 shape; the figures in `PERF_LEDGER.md`'s 2026-10-19 long-prompt entry), and neither a 16-bit word view of the quants nor a
 lane-eight mapping with shuffle reductions beat it - both read slower, the hardware reduction being the cheap part. Done =
 a block-codec stamp within 1.15x of f16 a key on the race at 2048 and 8192, or the lever named that keeps it where it is.
+The nvfp4 stamp sits furthest from f16: an element costs a nibble's table read and its sub-block's E4M3 scale where tq4's
+costs a subtraction and a stored half, and the race's nvfp4 arm reads about 1.5x tq4's time a key.
 
 ## 57. A CPU cell on the M5 Max reads the scheduler's core-tier placement, not only the kernels
 
@@ -1305,22 +1308,34 @@ The Metal blob holds a routed layer's router rows as halves and every Metal read
 
 Rows 31, 32, 61, 70 and 83 are a hyper-connection model's other open items here.
 
-## 83. An indexer model's decode step attends to every key off the f16 mirror, with no line
+## 83. Where an indexer model attends to every key on the Metal home, with no line
 
-The Metal home serves the QSA indexer over an f16 mirror (`ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa`). A session whose
-mirror is another codec (q8_0, tq4), a model whose indexer key is not whole 32-lanes, or a box whose select or gather
-pipeline did not build holds no indexer planes (`metal_qsa_on`), and its indexer layers attend to every key past the
-dense rows (`qsa_dense_rows`), where the CPU chain and the Vulkan tier pick (`ARCHITECTURE_ENGINE.md#qsa`). The window's
-line (`pf_qsa_dense_say`) speaks only for a slice that holds the planes, and the decode step says nothing. The step's
-gather also takes no head check of its own: its stamps take a head of 128 or 256 and sixteen q heads a K/V head at most,
-which the window checks (`pf_qsa_dense_why`) and `qsa_step_bufs` does not. Done = one line at the first session the
-home declines, as the discrete homes' rail says (`resident_upload_qsa`), and the step falling to every key on a head
-its gather has no stamp for, as the window does.
+The Metal home serves the QSA indexer over an f16 mirror and each block codec's (`ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa`).
+An f32 session, a model whose indexer key is not whole 32-lanes, or a box whose select or gather pipeline did not build
+holds no indexer planes (`metal_qsa_on`), and its indexer layers attend to every key past the dense rows
+(`qsa_dense_rows`), where the CPU chain and the Vulkan tier pick (`ARCHITECTURE_ENGINE.md#qsa`). The window's line
+(`pf_qsa_dense_say`) speaks only for a slice that holds the planes, and the decode step says nothing. The step's gather
+also takes no head check of its own: its stamps take a head of 128 or 256 and sixteen q heads a K/V head at most, which
+the window checks (`pf_qsa_dense_why`) and `qsa_step_bufs` does not. Done = one line at the first session the home
+declines, as the discrete homes' rail says (`resident_upload_qsa`), and the step falling to every key on a head its
+gather has no stamp for, as the window does.
 
-## 84. The Metal home serves no nvfp4 K/V mirror
+## 85. The Metal home refuses the small indexer model, so its indexer cells need a large file
 
-An nvfp4 ask steps down to q8_0 on this home (`ARCHITECTURE_GPU_SHARED_KV_NVFP4.md#kv-nvfp4-serving`): no Metal kernel stores,
-shadows or attends over the 36-byte nvfp4 group, and the home does not call `install_rdec_nvfp4_kv`. The codec holds
-tq4's bytes a row and needs no rotation pass. Done = a ruling on whether an Apple device serves it - a Qwen4 model
-trained under nvfp4 reads its own cache's rounding there - and, if it does, the store, the shadow and the attention
-stamp with their cells, the home installing the codec.
+`micro-qwen4exp-realqsa` (`tests/test_gpu_resident_hc_micro.das`) is the one small model with the QSA indexer, and the
+Vulkan and CUDA homes hold their indexer and hyper-connection cells on it. The Metal load refuses it by `graph` on two
+shapes: its recurrent state is 64 wide where `dn_metal_ok` takes 128 alone, and `moe_metal_ok` refuses its routed block.
+The Metal indexer's cells are therefore kernel cells and the `flash-next` category's two large files. Done = the
+recurrent step's stamps at a state of 64, the routed block's refused clause named and served, and the micro model's
+Metal cells on the file's block.
+
+## 86. On Flash-Next the first step after a window splits the indexer's walks in two, with no cause named
+
+On Qwen3.8-Flash-Next's served image with its split head pinned, behind a 3691-token window, the first decode step lands
+in one of two places 0.37 to 0.47 of the row's largest logit apart: the f16 session that attends every key
+(`set_metal_qsa(false)`) and the q8_0 and tq4 sessions whose windows take the masked flash in one, the f16 session on its
+picks and the tq4 session whose window takes the gather (`set_metal_qsa_mask(false)`) in the other. Every other row of
+every walk sits within 0.2 of the reference, every walk picks the same token on every row (`qsa_codec_metal`, which
+admits one such row a walk), and a session moves between the two with a change of its window's rounding.
+Qwen4-35B-A3B's walks hold the cell's bar on every row, their widest row 0.28 at a later step. Done = the row's cause
+named - a routed pick at a near-tie, or the picks of a window's first step - and, if it is the second, fixed.

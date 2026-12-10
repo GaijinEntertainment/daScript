@@ -76,9 +76,7 @@ def public metal_decode_shutdown {
 [unused_argument(pos)]   // depth retired (M2.4) — pos stays in the gate signature for future clauses
 def private decode_decline(t : Model; s : Session; pos : int64) : MetalDecodeDecline {
     // mirror + writeback move raw row bytes, so the session codec must equal the mirror dtype; depth is capacity-bounded by the mirror arena, not gated here
-    if (s.kv_dtype_k != s.kv_dtype_v ||
-            (s.kv_dtype_k != KVDtype.f16 && s.kv_dtype_k != KVDtype.f32 &&
-             s.kv_dtype_k != KVDtype.q8_0 && s.kv_dtype_k != KVDtype.tq4)) {
+    if (s.kv_dtype_k != s.kv_dtype_v || !metal_kv_served(s.kv_dtype_k)) {
         return MetalDecodeDecline.kv_dtype
     }
     if (s.uid == 0ul) {
@@ -728,7 +726,7 @@ def private acquire_step(t : Model; s : Session; pos : int64; koff, voff : uint6
     r.k_npall = uint((qd + kv_dim) / 2l)
     // attn_scale overrides the 1/sqrt(hs) score scale (gemma4: 1.0 — QK-norm replaces it)
     r.u_scale = uniform_f32(c.attn_scale > 0.0 ? c.attn_scale : 1.0 / sqrt(float(head_size)))
-    let blockc0 = r.kdt == KVDtype.q8_0 || r.kdt == KVDtype.tq4
+    let blockc0 = kv_block_codec(r.kdt)
     r.k_hs = uint(head_size)
     r.k_kstride = uint(blockc0 ? kv_dim / 32l : kv_dim)
     r.k_kvm = uint(n_heads / c.n_kv_heads)
@@ -771,7 +769,7 @@ def private acquire_step(t : Model; s : Session; pos : int64; koff, voff : uint6
         r.u_chlo = uniform_u32(chlo)
         r.k_chlo = chlo
     }
-    if (r.kdt == KVDtype.q8_0 || r.kdt == KVDtype.tq4) {
+    if (kv_block_codec(r.kdt)) {
         r.k_nblk = uint(kv_dim / 32l)
         if (hetero) {
             r.k_nblk_sw = uint(kvd_sw / 32l)
@@ -1320,7 +1318,7 @@ def private qkn_fused(c : Config; kdt : KVDtype) : bool => c.qk_norm && (kdt == 
 
 //! whether a gated layer's q stays in its [q | gate] rows (`bdn_qg`, a head 2 hs apart): the rope and the attention read it there
 //! and the attention's store (tq4: the un-rotation) gates; a codec past the fused and the block-codec ropes keeps the deinterleave
-def private qg_direct(c : Config; kdt : KVDtype) : bool => c.q_gated && (kdt == KVDtype.q8_0 || kdt == KVDtype.tq4 || qkn_fused(c, kdt))
+def private qg_direct(c : Config; kdt : KVDtype) : bool => c.q_gated && (kv_block_codec(kdt) || qkn_fused(c, kdt))
 
 //! the fused pass's args for layer l: its rows `qkvd` apart in the [q | k | v] buffer, the cos and sin rows `cosrow` apart, `lay`
 //! the per-layer stride the route table's layer index steps; the V row the k row's under v-norm with no v plane, else its own
@@ -1360,10 +1358,10 @@ def private rope_store_single(var e : SingleLayerEnc; t : Model; enc : MetalComp
     let bq = gd ? r.bdn_qg : null
     let qhs = gd ? 2u * k_hs_l : 0u
     unsafe {
-        if (r.kdt == KVDtype.q8_0) {
+        if (r.kdt == KVDtype.q8_0 || r.kdt == KVDtype.nvfp4) {
             var qka = RopeStoreQ8Args(qd = k_qd_l, head_size = k_hs_l, npairs_q = k_npq_l,
                 nblk = k_nblk_l, neox = r.k_neox, has_bias = r.k_hasb, rot = rs_rot, qhs = qhs)
-            enc_rope_store_q8(enc, r.bqkv, uint64((qd + kv_dim) * 4l), g_arena, g_arena,
+            enc_rope_store_lanes(enc, r.kdt, r.bqkv, uint64((qd + kv_dim) * 4l), g_arena, g_arena,
                 lkoff + uint64(mirror_row_at(t, r.kdt, l, pos)), lvoff + uint64(mirror_row_at(t, r.kdt, l, pos)),
                 bcos_l, bsin_l, bbias, qka,
                 kvsh ? qd / 2l : q8_store_threads(qd, kv_dim), bq)
@@ -1458,7 +1456,7 @@ def private attn_tile_keys(t : Model; kdt : KVDtype; keys, nrows : int64; pack :
 def private attn_all_keys(t : Model; kdt : KVDtype; keys, nrows, streams : int64) : int64 {
     let c = t.config
     let rows_min = g_attn_all_rows >= 0l ? g_attn_all_rows : int64(g_env_metal.attn_all)
-    let model = attn_tile_model_ok(kdt == KVDtype.f16, c.attn_sinks, c.attn_logit_softcap != 0.0, c.q_gated, qg_direct(c, kdt), true)
+    let model = attn_tile_model_ok(attn_all_codec_ok(kdt), c.attn_sinks, c.attn_logit_softcap != 0.0, c.q_gated, qg_direct(c, kdt), true)
     return (g_attn_all_ok && model && rows_min > 0l && nrows >= rows_min && streams == 1l
         && g_attn_tile_far >= 0l && keys >= g_attn_tile_far) ? keys : 0l
 }
@@ -1477,7 +1475,7 @@ def private attn_d_tile_pieces(r : StepRes; all, pack : bool; tkeys, kvh, kv_mul
 def private encode_attn_d(t : Model; r : StepRes; enc : MetalComputeEncoder?; l, head_size, n_heads : int64;
                           window : uint; bsnk : MetalBuffer?; rtoff : uint64 = 0ul; route_per_layer : bool = false;
                           bct : MetalBuffer? = null; bcs : MetalBuffer? = null) {
-    let blockc = r.kdt == KVDtype.q8_0 || r.kdt == KVDtype.tq4
+    let blockc = kv_block_codec(r.kdt)
     let c = t.config
     let kvd = uint(layer_kv_dim(c, l))
     let lays = route_per_layer ? uint2(0u, 0u) : mirror_route_lay(t, r.kdt, l)
@@ -1497,19 +1495,19 @@ def private encode_attn_d(t : Model; r : StepRes; enc : MetalComputeEncoder?; l,
     let gather = r.qsa_picked && layer_is_qsa(c, l)   //! an indexer layer past the dense rows: the rows' picks alone
     let entries = gather ? r.q_np : all || tile || pack ? attn_d_tile_pieces(r, all, pack, tkeys, kvh, int64(dka.kv_mul), n_heads) : r.d_nsgs
     if (gather) {
-        var ga = SqAttnTileArgs(lay = lays.x, layr = lays.y, kstride = kvd, nheads = uint(n_heads), kv_mul = dka.kv_mul, hs = uint(head_size),
+        var ga = SqAttnTileArgs(lay = lays.x, layr = lays.y, kstride = dka.kstride, nheads = uint(n_heads), kv_mul = dka.kv_mul, hs = uint(head_size),
             scale = dka.scale, qstride = dka.qstride, qhs = dka.qhs, gated = dka.gated, np = uint(r.q_np), lw = uint(r.q_lw),
             ratio = uint(c.indexer_ratio))
-        metal_qsa_enc_gather(enc, gd ? r.bdn_qg : r.bqkv, 0ul, r.bqh, r.bpart, r.brt, rtoff, ga, r.bqlst, r.q_np, n_heads, kvh, r.nrows)
+        metal_qsa_enc_gather(enc, r.kdt, gd ? r.bdn_qg : r.bqkv, 0ul, r.bqh, r.bpart, r.brt, rtoff, ga, r.bqlst, r.q_np, n_heads, kvh, r.nrows)
     } elif (all || tile || pack) {
-        var tka = SqAttnTileArgs(lay = lays.x, layr = lays.y, kstride = kvd, nheads = uint(n_heads), kv_mul = dka.kv_mul, hs = uint(head_size),
+        var tka = SqAttnTileArgs(lay = lays.x, layr = lays.y, kstride = dka.kstride, nheads = uint(n_heads), kv_mul = dka.kv_mul, hs = uint(head_size),
             scale = dka.scale, qstride = dka.qstride, keys = uint(tkeys), rows = uint(r.nrows), qhs = dka.qhs, gated = dka.gated,
             np = uint(entries))
         if (all) {
             let bq = gd ? r.bdn_qg : r.bqkv
             let rgroups = attn_all_rgroups(r.nrows, int64(dka.kv_mul))
             enc_attn_all_q_c(enc, bq, 0ul, r.bqh, tka, n_heads, rgroups * attn_all_rows_tg(int64(dka.kv_mul)))
-            enc_attn_all16_c(enc, g_arena, g_arena, bq, r.bpart, r.brt, rtoff, tka, r.bqh, entries, kvh, rgroups)
+            enc_attn_all(enc, r.kdt, bq, r.bpart, r.brt, rtoff, tka, r.bqh, entries, kvh, rgroups)
         } elif (pack) {
             enc_attn_tilepk16_c(enc, g_arena, g_arena, gd ? r.bdn_qg : r.bqkv, r.bpart, r.brt, rtoff, tka, entries,
                 kvh * attn_tile_pack_chunks(r.nrows, int64(dka.kv_mul)))
@@ -2727,8 +2725,7 @@ def metal_mtp_seat_shape_ok(t : Model; s : Session) : bool => metal_mtp_verify_o
 //! or without the shared expert), no epilogue exotics; a missing attn_v and the moe_with_dense / mx4 MoE forms have no verify arm
 def private metal_mtp_verify_ok(t : Model; s : Session) : bool {
     let c = t.config
-    if (s.kv_dtype_k != s.kv_dtype_v || (s.kv_dtype_k != KVDtype.f16 && s.kv_dtype_k != KVDtype.f32 &&
-            s.kv_dtype_k != KVDtype.q8_0 && s.kv_dtype_k != KVDtype.tq4) ||
+    if (s.kv_dtype_k != s.kv_dtype_v || !metal_kv_served(s.kv_dtype_k) ||
             has_dual_rope(c) || c.attn_sinks || c.v_norm || c.pre_post_norm || c.layer_out_scale ||
             c.final_logit_softcap > 0.0 || !empty(t.suppress) ||
             (!t.blocks.ffn_is_dense && (c.moe_dense_shexp || t.experts_mx4)) ||
@@ -2907,10 +2904,10 @@ def private rope_store_verify(var e : VerifyLayerEnc; t : Model; enc : MetalComp
         var tka = RopeStoreBTq4Args(lay = 0u, qd = uint(qd), head_size = uint(head_size), nheads = uint(n_heads), kv_mul = r.k_kvm,
             qstride = qkvd, neox = r.k_neox, has_bias = r.k_hasb, rot = uint(vrot), qhs = qhs, qrow = qrow, ring = uint(mirror_ring(t, l)))
         enc_rope_store_b_tq4(enc, r.bqkv, bcos_l, bsin_l, r.brt, bbias, tka, n_heads + 2l * (kv_dim / head_size), r.nrows, head_size, rtoff, bq)
-    } elif (r.kdt == KVDtype.q8_0) {
+    } elif (kv_block_codec(r.kdt)) {
         var qka = RopeStoreBQ8Args(lay = 0u, nblk = uint(kv_dim / 32l), qd = uint(qd), head_size = uint(head_size), npairs_q = uint(qd / 2l),
             qstride = qkvd, neox = r.k_neox, has_bias = r.k_hasb, rot = uint(vrot), qhs = qhs, qrow = qrow, ring = uint(mirror_ring(t, l)))
-        enc_rope_store_b_q8(enc, r.bqkv, bcos_l, bsin_l, r.brt, bbias, qka, q8_store_threads(qd, kv_dim), r.nrows, rtoff, bq)
+        enc_rope_store_b_lanes(enc, r.kdt, r.bqkv, bcos_l, bsin_l, r.brt, bbias, qka, q8_store_threads(qd, kv_dim), r.nrows, rtoff, bq)
     } elif (qkn_fused(t.config, r.kdt)) {
         var nka = qkn_args(t, l, qd, kv_dim, head_size, vrot, r.k_neox != 0u, r.k_hasb != 0u, r.k_eps, int64(qkvd), vrot / 2l, 0l)
         nka.ring = uint(mirror_ring(t, l))
@@ -2935,7 +2932,7 @@ def private attention_verify(var e : VerifyLayerEnc; t : Model; enc : MetalCompu
     let c = t.config
     let r & = unsafe(*e.r)
     let kv_dim = uint(c.n_kv_heads * head_size)
-    let kstride = r.kdt == KVDtype.q8_0 || r.kdt == KVDtype.tq4 ? kv_dim / 32u : kv_dim
+    let kstride = kv_block_codec(r.kdt) ? kv_dim / 32u : kv_dim
     let qkvd = uint(n_heads * head_size) + 2u * kv_dim
     let rtoff = uint64(l * 16l * r.nrows)
     let vscale = c.attn_scale > 0.0 ? c.attn_scale : 1.0 / sqrt(float(head_size))
@@ -5645,9 +5642,7 @@ def private batch_decode_decline(t : Model; ws : BatchWorkspace; sessions : arra
     }
     let c = t.config
     let kdt = ws.scr.kv_dtype_k
-    if (ws.scr.kv_dtype_v != kdt ||
-            (kdt != KVDtype.f16 && kdt != KVDtype.f32 &&
-             kdt != KVDtype.q8_0 && kdt != KVDtype.tq4)) {
+    if (ws.scr.kv_dtype_v != kdt || !metal_kv_served(kdt)) {
         return MetalDecodeDecline.kv_dtype
     }
     for (i in range64(nrows)) {
@@ -5768,7 +5763,7 @@ def private w13_fused_batch(var e : BatchLayerEnc; t : Model; enc : MetalCompute
 def private rope_store_batch(var e : BatchLayerEnc; t : Model; enc : MetalComputeEncoder?; l : int64; het, kvsh : bool;
                              bbias, bcos_l, bsin_l : MetalBuffer?; lkoff, lvoff : uint64; rowb, qd, kv_dim, head_size, n_heads : int64) {
     var r & = unsafe(*e.r)
-    let blockc = r.kdt == KVDtype.q8_0 || r.kdt == KVDtype.tq4
+    let blockc = kv_block_codec(r.kdt)
     let lays = mirror_route_lay(t, r.kdt, l)
     let lay_l = lays.x
     let ring_l = uint(mirror_ring(t, l))
@@ -5791,7 +5786,7 @@ def private rope_store_batch(var e : BatchLayerEnc; t : Model; enc : MetalComput
         var qka = RopeStoreBQ8Args(lay = lay_l, nblk = uint(kv_dim / 32l), qd = uint(qd),
             head_size = uint(head_size), npairs_q = uint(qd / 2l), qstride = qkvd,
             neox = r.k_neox, has_bias = r.k_hasb, rot = rot_l, qhs = qhs, qrow = qrow, layr = lays.y, ring = ring_l)
-        enc_rope_store_b_q8(enc, r.bqkv, bcos_l, bsin_l, r.brt, bbias, qka,
+        enc_rope_store_b_lanes(enc, r.kdt, r.bqkv, bcos_l, bsin_l, r.brt, bbias, qka,
             kvsh ? qd / 2l : q8_store_threads(qd, kv_dim), r.nrows, 0ul, bq)
     } elif (qkn_fused(t.config, r.kdt)) {
         var nka = qkn_args(t, l, qd, kv_dim, head_size, int64(rot_l), r.k_neox != 0u, r.k_hasb != 0u, r.k_eps, int64(qkvd), int64(rot_l) / 2l, int64(lay_l))
@@ -5820,7 +5815,7 @@ def private attention_batch(var e : BatchLayerEnc; t : Model; enc : MetalCompute
                             bsnk : MetalBuffer?; lkoff, lvoff : uint64; nchunks, head_size, n_heads : int64) {
     let c = t.config
     var r & = unsafe(*e.r)
-    let blockc = r.kdt == KVDtype.q8_0 || r.kdt == KVDtype.tq4
+    let blockc = kv_block_codec(r.kdt)
     let kvd = uint(layer_kv_dim(c, l))
     let qkvd = uint(n_heads * head_size) + 2u * kvd
     let lays = mirror_route_lay(t, r.kdt, l)
@@ -6263,8 +6258,8 @@ def batch_step_build(t : Model; ws : BatchWorkspace; var sessions : array<Sessio
     let half_sw = hs_sw / 2l
     let s16 = t.wscale_f16
     let kdt = ws.scr.kv_dtype_k
-    let tq4 = kdt == KVDtype.tq4
-    let blockc = kdt == KVDtype.q8_0 || tq4  // block codec: byte-offset row table + codec kernel twins
+    let _tq4 = kdt == KVDtype.tq4
+    let blockc = kv_block_codec(kdt)  // block codec: byte-offset row table + codec kernel twins
     let dn = c.recr_mask != 0ul
     let same = batch_same_slab()
     if (g_bgemm_min < 0l) {

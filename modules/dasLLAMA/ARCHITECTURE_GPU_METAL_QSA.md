@@ -7,10 +7,11 @@ and the attention over a row's pick list.
 
 ### The indexer's planes and a step's dispatches {#metal-qsa}
 
-**The Metal home serves an indexer model over an f16 mirror** (`metal_qsa_on`: the indexer kernels built, the
+**The Metal home serves an indexer model over an f16 mirror and over each block codec's** (`metal_qsa_on`: the indexer
+kernels built, the pick-list stamps of the session's codec built - `qsa_gather_codec_ok`; an f32 mirror has none -, the
 projection rows in the blob as halves - `Model.qsa16blob`, the plane the Vulkan image holds - and a key of whole
 32-lanes). Elsewhere an indexer layer attends to every key, and so does every layer under the seat off (`set_metal_qsa`),
-its slices then holding no indexer planes.
+its slices then holding no indexer planes. The indexer's own planes are halves under every K/V codec.
 
 **A stream's mirror slice holds the indexer's two planes behind its V plane** (`KVMirror.qoff`, `qpool`;
 `mirror_slice_shape`): the raw key of every position and the pooled key of every block, a slot an indexer layer,
@@ -47,15 +48,20 @@ dispatch and attends to every key on every stream. The draft head's layer is an 
 draft step, its rows of a verify round and its prompt warm, which writes keys alone. Past the dense rows the layer's
 attention is the gather (`metal_qsa_enc_gather`): the queries staged as halves (`MetalSqAttnGatherQ`), then the
 all-queries template under `QSA` at a head of 128 or 256, one row a group, walking the cells of the row's pick list in
-pieces of 64 keys (`metal_qsa_gather_pieces`), its records joined as the tile form's.
+pieces of 64 keys (`metal_qsa_gather_pieces`), its records joined as the tile form's. Over a block codec's mirror the
+stamp is that codec's (`enc_attn_gather`), which decodes a picked cell's elements at its staging
+(`ARCHITECTURE_GPU_BATCH.md#metal-attn-all`).
 
 **A window's rows past the dense rows take their picks a chunk at a time** (`PfQsaPick`, `pf_qsa_pick_acquire`): a
 chunk's rows are what a 16 MiB score plane holds at the deepest segment, 256 at most, and the gather splits a row's walk
 into eight pieces at most, the chunk's rows filling the grid. A segment's keys are written ahead of its attention
 (`pf_enc_qsa_keys`). The window attends to every key past the dense rows, said once, where the mirror does not hold
-its keys as halves ahead of its attention - the mirror-fed form and a panel-fed window of an f16 session both do
-(`ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-mirror`) -, the attention head is not 128 or 256, or a K/V head carries more
-than sixteen q heads (`pf_qsa_dense_why`).
+its keys ahead of its attention in a codec the pick-list stamps read - the mirror-fed form and a panel-fed window of an
+f16 or block-codec session all do (`ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-mirror`) -, the attention head is not
+128 or 256, or a K/V head carries more than sixteen q heads (`pf_qsa_dense_why`). A picked row of a block-codec window
+so attends its keys as the mirror stores them. A tq4 mirror's rows are rotated and the window's queries are not, so a
+tq4 window rotates a chunk's queries into a scratch plane ahead of the gather (`MetalFwhtSign`) and rotates the chunk's
+sums back after the combine (`MetalFwhtUnsign` at the rows' offset).
 
 **The projection has two forms, and both write the rows the key, query and score kernels read** (window row r at
 `r (hs + nh hs)`). Decode steps, verify rounds and a short window run the stamp (`MetalQsaProj`) over the f32 block
@@ -101,6 +107,13 @@ mask words ride the flash's uniform with `AttnArgs`' fields (`AttnFlashMaskArgs`
 flash serves the layer, its stamps built, the one-pass probe passed and a block a power of two of at least four keys - a
 lane's four keys then span two blocks at most - and where the seat is on (`set_metal_qsa_mask`,
 `DASLLAMA_METAL_QSA_MASK`). The queries enter as halves, as the flash's dense rows' do, where the gather reads f32 queries.
+
+**The masked form reads K and V halves: the mirror's rows on a mirror-fed window, the panels' twins on a panel-fed one.** A
+block codec's window is panel-fed: its panels hold the cached rows and its own rows as the mirror stores them
+(`ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-mirror`), and the device pair's twin pass (`enc_kv_twin`) has their halves
+with the softmax scale on K, where a mirror-fed window's Q carries it. So a block codec's picked rows take the masked flash
+for the segments an f16 window's do, with no stamp of their own and no rotation under tq4, and a panel-fed segment with no
+row to mask keeps the device pair.
 
 **No step of the masked flash is skipped for the tile's rows' picks.** On Flash-Next's own picks a 32-row tile's 16-key
 steps that no row of the tile keeps are 1% of the steps at 4K keys, 7% at 8K and 15 to 20% at 16K, under the knee.

@@ -417,7 +417,7 @@ def private hc_short_window_cell(t : T?; tr : Model) {
 
 //! the trunk's context: the sessions' and the mirror's
 let private HC_CTX = 2048l
-//! the served image's context: the n-gram capture cell's one window
+//! the served image's cells' context past the indexer's: the n-gram capture cell's one window
 let private HC_METAL_CTX = 1024l
 
 //! On the head-pinned served image, speculation off: four stops in one
@@ -499,13 +499,23 @@ def private hc_capture_stops_legs(t : T?; m : Model) {   // nolint:LINT012,LINT0
     }
 }
 
-//! the head-pinned served image's cells: the support matrix's row and
-//! the n-gram capture, then the MTP rail's arms, whose half-crown cell
-//! shuts the drivers down
+//! the head-pinned served image's cells: the indexer's codec walks at
+//! the form's context, then at the capture cell's the support matrix's
+//! row and the n-gram capture, then the MTP rail's arms, whose
+//! half-crown cell shuts the drivers down
 def private hc_metal_cells(t : T?; var m : Model; form : ModelForm) {
-    matrix_qwen4exp_metal(t, m, form)
-    hc_capture_stops_cell(t, m)
-    mtp_parity_metal(t, m, form, mtp_parity_qwen38_flash_next())
+    var why = ""
+    t |> equal(kv_codec_served(m.config, KVDtype.automatic, why), default_kv_dtype_(), "Flash-Next: an unnamed codec keeps the box's default on the Metal home - the model was not trained under nvfp4")
+    with_ctx_cut(m, QSA_CODEC_CTX) {
+        //! tq4 is the block codec this carrier is checked under: it was not trained for nvfp4
+        qsa_codec_metal(t, m, "Flash-Next", [KVDtype.f16, KVDtype.q8_0, KVDtype.tq4], KVDtype.tq4)
+        mtp_deep_codec_metal(t, m, "Flash-Next", 760, KVDtype.tq4)
+    }
+    with_ctx_cut(m, HC_METAL_CTX) {
+        matrix_qwen4exp_metal(t, m, form)
+        hc_capture_stops_cell(t, m)
+        mtp_parity_metal(t, m, form, mtp_parity_qwen38_flash_next())
+    }
 }
 
 // A prompt continued on the whole-model driver: its second half as a continuation window from the first half's position, and
@@ -804,12 +814,29 @@ def private hc_cpu_cells(t : T?; var m : Model; form : ModelForm; d : HcDeviceHa
     }
 }
 
+[test(description = "On Qwen4-35B-A3B's served Metal image loaded at 4096 positions, behind a 3691-token window past the indexer's dense rows: an unnamed codec resolves to nvfp4 and a tq4 ask is served, every mirror codec's walk dispatches its own pick-list stamp and holds the f16 rows that attend every key, two nvfp4 streams in one batched step read their single-row steps' rows, and the depth-2 NextN walk on nvfp4 emits the plain walk's tokens with drafts accepted")]
+def test_metal_qwen4_35b_kv_codecs(t : T?) {
+    return if (!family_on(t, "qwen35"))
+    var forms <- [metal_form(image = true, ctx = QSA_CODEC_CTX)]
+    with_cpu_and_gpu_model(t, "llm", "Qwen4-35B-A3B-GGUF/UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf", QSA_CODEC_CTX, forms, false) $(var m, form) {
+        if (form.on_metal) {
+            var why = ""
+            t |> equal(kv_codec_served(m.config, KVDtype.automatic, why), KVDtype.nvfp4, "Qwen4-35B: an unnamed codec resolves to nvfp4 on the Metal home, the cache the model was trained under")
+            let asked = kv_codec_served(m.config, KVDtype.tq4, why)
+            t |> equal(asked, KVDtype.tq4, "Qwen4-35B: an indexer model serves a block codec as asked on the Metal home ({why})")
+            qsa_codec_metal(t, m, "Qwen4-35B", [KVDtype.f16, KVDtype.q8_0, KVDtype.tq4, KVDtype.nvfp4], KVDtype.nvfp4)
+            mtp_deep_codec_metal(t, m, "Qwen4-35B", 760, KVDtype.nvfp4)
+        }
+    }
+    delete forms
+}
+
 [test(description = "On Qwen3.8-Flash-Next with its split head the trunk loads once on the device and once on the CPU, and every cell's device half hands its CPU half its rows and the expert picks to replay - the host's own tape where the host selects, the picks the device's log landed where the card holds the experts. The window chain and the token command hold every row within the routed bar of the CPU chain under those picks; one speculative round accepts exactly where row 0's argmax is the draft, its two verify rows and wide carry rows within the wide bars of the CPU's one-row steps on the round's pick lanes and, where the host selects, within the split bars of the split command's; one NextN draft through the resident head matches the CPU forward_mtp on the same token, carry and select over the rows the draft scored, its device pick the argmax, the draft one row back the control; a two-token prompt takes the window chain; continuations in place and from an adopted checkpoint stay within the wide routed bar of the whole prompt, and the n-gram conv ring after them matches the CPU chain's with a zeroed ring the control; the file's model_specs parity row, the head's self-speculation invariance on the CPU, and the Metal form's cells")]
 def test_gpu_resident_hc_forms(t : T?) {
     return if (!family_on(t, "qwen35") || !model_available(t, path_join(models_dir(), FN_HEAD)))
     var d : HcDeviceHalf
     // where the host sums the experts the prompt's window is the host's too: a streamed window runs no host select for the tape
-    var forms <- [device_form(regions = 1l, pf_stream = false, mtp_head = FN_HEAD), cpu_cells_form(mtp_head = FN_HEAD), metal_form(image = true, ctx = HC_METAL_CTX, mtp_head = FN_HEAD)]
+    var forms <- [device_form(regions = 1l, pf_stream = false, mtp_head = FN_HEAD), cpu_cells_form(mtp_head = FN_HEAD), metal_form(image = true, ctx = QSA_CODEC_CTX, mtp_head = FN_HEAD)]
     with_pick_log() {
         with_cpu_and_gpu_model(t, "llm", "Qwen3.8-Flash-Next-GGUF/UD-IQ4_XS/Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf", HC_CTX, forms, false, parity = true) $(var m, form) {
             if (form.on_metal) {

@@ -70,6 +70,17 @@ with the convert that sum is faster than the packed integer dot the q8_0 and tq4
 arithmetic it is slower. The two forms are stamps of their own: on that card one stamp carrying both scores its float
 path slower at a head of 256.
 
+**The Metal home keeps the query float on every row and reads the group as stored.** An Apple device has no e2m1
+product. Its stores are the q8_0 store's shell over one nvfp4 lane (`MetalRopeStoreNv4Base`: the one-row and batched rope
+stores, and the prefill window's feed `MetalKvRowsNv4`), and their bytes are `quantize_nvfp4kv_row`'s. The stream-decode
+stamps (`MetalSqAttnNv4`, its split-K and batched twins) score a key as the float sum of query times doubled quant a
+sub-block, times half the scale byte's value (`nvfp4kv_quant2`, `nvfp4kv_scale_half`). The pair is spelled for a per-key
+loop - the doubled magnitudes a nibble each of one constant, the scale's float built from the byte's own bits with no
+branch - because the decode is the instruction count of a block-codec stamp. The fused single-pass trio
+(`MetalSqAttnDNv4`, heads to 128, of 256 and of 512) reads the mirror as halfwords: a lane's four elements are one
+halfword's nibbles and a block's two scale bytes one halfword, and that view type names the codec to the stages the three
+block codecs share.
+
 **The V accumulate multiplies the probability, the scale and the decoded pair in both forms.** A V row's scales run a key
 and sixteen elements, and a block-scaled product's scale strips run along its reduction - the keys - so no such product
 sums V rows. The rows stay in the model's basis: the gated stamp and the folded requant serve as they do under q8_0, and
@@ -109,9 +120,11 @@ stamps, the chunked tiles, an untrained model's masked and gathering windows - m
 
 ### An nvfp4 cache is served where a home installs it {#kv-nvfp4-serving}
 
-**`kv_codec_serving_why` declines nvfp4 unless the armed home installed it (`install_rdec_nvfp4_kv`).** The CUDA home
-installs it when it arms on a card of compute capability 120 or more (`FP4_RUNG_SM`, the first with the FP4 instructions).
-Everywhere else - another home, an older card, a process with no GPU home - an nvfp4 ask steps down by name as any codec
+**`kv_codec_serving_why` declines nvfp4 unless a home whose kernels read it is armed.** The CUDA home
+installs its seat (`install_rdec_nvfp4_kv`) when it arms on a card of compute capability 120 or more (`FP4_RUNG_SM`, the first with the FP4 instructions),
+and the Metal home answers where it serves - its mode required, or its decode the one selected (`metal_home_serves`): a
+home switch resets the discrete homes' seats (`set_gpu_home`), and the Metal home's answer sits in none of them.
+Everywhere else - the Vulkan home, an older card, a process with no GPU home - an nvfp4 ask steps down by name as any codec
 a model cannot serve does: to q8_0 where that serves, else f16. A plain CPU session steps down with them, so no user
 serves on the reference bodies.
 
@@ -119,4 +132,7 @@ serves on the reference bodies.
 model's K/V rows were trained under this cache; the loader marks one by its arch and a name that starts with `Qwen4` -
 the file's `general.name`, or its first base model's, which is where a converted file keeps it
 (`Config.kv_trained_nvfp4`) -, which leaves the arch's other models - Qwen3.8-Flash-Next - on the box's default. A
-session, a pool and the mirror resolve `auto` through the one function, so they agree.
+session, a pool and the mirror resolve `auto` through the one function, so they agree. A Qwen4 model is an indexer
+model, so the codec serves it only on a home whose indexer seats read a block codec's mirror
+(`install_rdec_qsa_block_codecs` on the CUDA home, the mode on the Metal home, `kv_qsa_block_codec_home`), and on both
+`auto` is nvfp4 for it.
