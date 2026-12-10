@@ -2376,6 +2376,7 @@ namespace das {
         }
     };
 
+    DAS_SIMNODE_CLASSES_BEGIN
     struct SimNode_Aot : SimNode_CallBase {
         vec4f(*wrapAotFunction)(Context*);
         __forceinline SimNode_Aot ( void* fn, vec4f(*wrappedFn)(Context*) ) : SimNode_CallBase(LineInfo(),"") {
@@ -2631,6 +2632,7 @@ namespace das {
         }
         BlockFn blockFunction;
     };
+    DAS_SIMNODE_CLASSES_END
 
 #ifdef _MSC_VER
 #pragma warning(pop)

@@ -400,6 +400,7 @@ static char * ptr_slots_at ( void * pSlots, char * key, Context *, LineInfoArg *
 }
 
 struct PtrSlotsAnnotation final : ManagedStructureAnnotation<PtrSlots,false> {
+    DAS_SIMNODE_CLASSES_BEGIN
     struct SimNode_PtrSlotsAt : SimNode_At {
         DAS_PTR_NODE;
         SimNode_PtrSlotsAt ( const LineInfo & at, SimNode * rv, SimNode * idx, uint32_t ofs )
@@ -756,6 +757,7 @@ struct SimNode_WideBumpNoIntrinsic : SimNode_CallBase {
         for ( int i=0; i!=8; ++i ) ((int32_t *) dst)[i] ++;
     }
 };
+DAS_SIMNODE_CLASSES_END
 
 Module_UnitTest::Module_UnitTest() : Module("UnitTest") {
     ModuleLibrary lib(this);

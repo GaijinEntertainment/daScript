@@ -67,6 +67,7 @@ namespace das {
 
     // JitFunction typedef lives in arraytype.h (the SimFunction::jitFunction mirror shares it)
 
+    DAS_SIMNODE_CLASSES_BEGIN
     struct SimNode_Jit : SimNode {
         SimNode_Jit ( const LineInfo & at, JitFunction eval )
             : SimNode(at), func(eval) {}
@@ -189,6 +190,7 @@ namespace das {
         JitBlockFunction func = nullptr;
         Block * blockPtr = nullptr;
     };
+    DAS_SIMNODE_CLASSES_END
     static_assert(sizeof(SimNode_JitBlock)<=sizeof(JitBlock().node),"jit block node must fit under node size");
 
 
@@ -399,7 +401,7 @@ extern "C" {
     }
 
     DAS_API void jit_free_simnode_interop(SimNode_AotInteropBase *ptr) {
-        ptr->~SimNode_AotInteropBase();
+        ptr->SimNode_AotInteropBase::~SimNode_AotInteropBase();
     }
 
     DAS_API void *das_get_jit_simnode_interop() {

@@ -13,6 +13,7 @@
 
 namespace das {
 
+    DAS_SIMNODE_CLASSES_BEGIN
     IMPLEMENT_SETOP_WORKHORSE(Set);
 
     IMPLEMENT_SETOP_NUMERIC(SetAdd);
@@ -28,6 +29,7 @@ namespace das {
     IMPLEMENT_SETOP_INTEGER(SetBinShr);
     IMPLEMENT_SETOP_INTEGER(SetBinRotl);
     IMPLEMENT_SETOP_INTEGER(SetBinRotr);
+    DAS_SIMNODE_CLASSES_END
 
     static constexpr FusionEntry fusionEntries_op2_set[] = {
         REGISTER_SETOP_WORKHORSE(Set)

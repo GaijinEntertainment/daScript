@@ -10,6 +10,7 @@
 
 namespace das
 {
+    DAS_SIMNODE_CLASSES_BEGIN
     DEFINE_VECTOR_POLICY(float2);
     DEFINE_VECTOR_POLICY(float3);
     DEFINE_VECTOR_POLICY(float4);
@@ -139,6 +140,7 @@ namespace das
             return (lv==rv)==EQUAL;
         }
     };
+    DAS_SIMNODE_CLASSES_END
 
     template <typename VT, typename ET>
     void addFunctionWide ( Module & mod, const ModuleLibrary & lib ) {

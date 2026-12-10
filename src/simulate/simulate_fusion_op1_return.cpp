@@ -37,6 +37,7 @@ namespace das {
 #include "simulate_fusion_op1_impl.h"
 #include "simulate_fusion_op1_perm.h"
 
+DAS_SIMNODE_CLASSES_BEGIN
 IMPLEMENT_ANY_OP1_FUSION_POINT(__forceinline,Return,,vec4f,vec4f)
 
 /* Return Scalar */
@@ -83,6 +84,7 @@ IMPLEMENT_ANY_OP1_FUSION_POINT(__forceinline,Return,,vec4f,vec4f)
 #include "simulate_fusion_op1_perm.h"
 
     IMPLEMENT_OP1_NUMERIC_VEC(Return);
+    DAS_SIMNODE_CLASSES_END
 
 #undef REGISTER_OP1_FUSION_POINT
 #define REGISTER_OP1_FUSION_POINT(OPNAME,TYPE,CTYPE) \

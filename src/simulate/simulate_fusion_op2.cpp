@@ -13,11 +13,13 @@
 
 namespace das {
 
+    DAS_SIMNODE_CLASSES_BEGIN
     IMPLEMENT_OP2_NUMERIC(Add);
     IMPLEMENT_OP2_NUMERIC(Sub);
     IMPLEMENT_OP2_NUMERIC(Div);
     IMPLEMENT_OP2_NUMERIC(Mod);
     IMPLEMENT_OP2_NUMERIC(Mul);
+    DAS_SIMNODE_CLASSES_END
 
     static constexpr FusionEntry fusionEntries_op2[] = {
         REGISTER_OP2_NUMERIC(Add)

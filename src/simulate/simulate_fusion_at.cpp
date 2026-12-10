@@ -15,6 +15,7 @@
 
 namespace das {
 
+    DAS_SIMNODE_CLASSES_BEGIN
     struct SimNode_Op2At : SimNode_Op2Fusion {
         virtual SimNode * visit(SimVisitor & vis) override {
             V_BEGIN();
@@ -444,6 +445,7 @@ namespace das {
 
     IMPLEMENT_ANY_SETOP(__forceinline, At_U64, Ptr, StringPtr, StringPtr);
     IMPLEMENT_ANY_SETOP(__forceinline, At_U64, Ptr, VoidPtr, StringPtr);
+    DAS_SIMNODE_CLASSES_END
 
     static constexpr FusionEntry fusionEntries_at[] = {
         REGISTER_SETOP_SCALAR(AtR2V)

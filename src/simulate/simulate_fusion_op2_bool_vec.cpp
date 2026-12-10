@@ -24,8 +24,10 @@
 
 namespace das {
 
+    DAS_SIMNODE_CLASSES_BEGIN
     IMPLEMENT_OP2_NUMERIC_VEC(Equ);
     IMPLEMENT_OP2_NUMERIC_VEC(NotEqu);
+    DAS_SIMNODE_CLASSES_END
 
     static constexpr FusionEntry fusionEntries_op2_bool_vec[] = {
         REGISTER_OP2_NUMERIC_VEC(Equ)

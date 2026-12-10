@@ -200,6 +200,7 @@ namespace das {
         }
     };
 
+    DAS_SIMNODE_CLASSES_BEGIN
     template <int argCount>
     struct SimNode_BlockNFT : SimNode_BlockNF {
         SimNode_BlockNFT ( const LineInfo & at ) : SimNode_BlockNF(at) {}
@@ -4935,6 +4936,7 @@ SIM_NODE_AT_WIDE(Float, float)
         SimNode *   subexpr;
         int32_t     variant;
     };
+    DAS_SIMNODE_CLASSES_END
 
 #define DEFINE_POLICY(CALL) template <typename SimPolicy> struct Sim_##CALL;
 

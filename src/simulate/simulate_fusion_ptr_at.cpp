@@ -13,6 +13,7 @@
 
 namespace das {
 
+    DAS_SIMNODE_CLASSES_BEGIN
     // src/simulate/ARCHITECTURE.md#pointer-index-family
     struct SimNode_PtrAtFusion : SimNode_Op2Index {
         SimNode_PtrAtFusion() : SimNode_Op2Index("") {}
@@ -173,6 +174,7 @@ namespace das {
             return v_zero();
         }
     };
+    DAS_SIMNODE_CLASSES_END
 
     template <typename CTYPE>
     struct PtrAtLoadOf {

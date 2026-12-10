@@ -14,6 +14,7 @@
 
 namespace das {
 
+    DAS_SIMNODE_CLASSES_BEGIN
     struct SimNode_Op1PtrFdr : SimNode_Op1Fusion {
         virtual SimNode * visit(SimVisitor & vis) override {
             V_BEGIN();
@@ -177,6 +178,7 @@ namespace das {
 #include "simulate_fusion_op1_perm.h"
 
     IMPLEMENT_OP1_NUMERIC_VEC(FieldDerefR2V);
+    DAS_SIMNODE_CLASSES_END
 
 #include "simulate_fusion_op1_reg.h"
 

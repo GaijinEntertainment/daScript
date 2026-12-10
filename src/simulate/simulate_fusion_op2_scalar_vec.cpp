@@ -24,6 +24,7 @@ namespace das {
 #undef FUSION_OP2_RVALUE_RIGHT
 #define FUSION_OP2_RVALUE_RIGHT(CTYPE,expr)     (v_ldu_x((const float *)(expr)))
 
+    DAS_SIMNODE_CLASSES_BEGIN
     IMPLEMENT_OP2_NUMERIC_VEC(MulVecScal);
     IMPLEMENT_OP2_NUMERIC_VEC(DivVecScal);
 
@@ -35,6 +36,7 @@ namespace das {
 
     IMPLEMENT_OP2_NUMERIC_VEC(MulScalVec);
     IMPLEMENT_OP2_NUMERIC_VEC(DivScalVec);
+    DAS_SIMNODE_CLASSES_END
 
     static constexpr FusionEntry fusionEntries_op2_scalar_vec[] = {
         REGISTER_OP2_NUMERIC_VEC(MulVecScal)

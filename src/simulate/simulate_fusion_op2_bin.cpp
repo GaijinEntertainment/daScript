@@ -13,6 +13,7 @@
 
 namespace das {
 
+    DAS_SIMNODE_CLASSES_BEGIN
     IMPLEMENT_OP2_INTEGER(BinAnd);
     IMPLEMENT_OP2_INTEGER(BinOr);
     IMPLEMENT_OP2_INTEGER(BinXor);
@@ -20,6 +21,7 @@ namespace das {
     IMPLEMENT_OP2_INTEGER(BinShr);
     IMPLEMENT_OP2_INTEGER(BinRotl);
     IMPLEMENT_OP2_INTEGER(BinRotr);
+    DAS_SIMNODE_CLASSES_END
 
     static constexpr FusionEntry fusionEntries_op2_bin[] = {
         REGISTER_OP2_INTEGER(BinAnd)

@@ -15,6 +15,7 @@
 
 namespace das {
 
+    DAS_SIMNODE_CLASSES_BEGIN
     struct SimNode_Op1Call1 : SimNode_Op1Fusion {
         virtual SimNode * visit(SimVisitor & vis) override {
             V_BEGIN();
@@ -196,6 +197,7 @@ __forceinline SimNode * safeArg1 ( SimNode * node, int index ) {
 #include "simulate_fusion_op1_perm.h"
 
     IMPLEMENT_ANY_OP1_FUSION_POINT(__forceinline,CallChecked,,vec4f,vec4f)
+    DAS_SIMNODE_CLASSES_END
 
     static constexpr FusionEntry fusionEntries_call1[] = {
         FUSION_ENTRY("FastCall","",Op1FusionPoint_FastCall_vec4f)

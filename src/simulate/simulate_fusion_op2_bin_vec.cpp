@@ -22,11 +22,13 @@
 
 namespace das {
 
+    DAS_SIMNODE_CLASSES_BEGIN
     IMPLEMENT_OP2_INTEGER_VEC(BinAnd);
     IMPLEMENT_OP2_INTEGER_VEC(BinOr);
     IMPLEMENT_OP2_INTEGER_VEC(BinXor);
     IMPLEMENT_OP2_INTEGER_VEC(BinShl);
     IMPLEMENT_OP2_INTEGER_VEC(BinShr);
+    DAS_SIMNODE_CLASSES_END
 
     static constexpr FusionEntry fusionEntries_op2_bin_vec[] = {
         REGISTER_OP2_INTEGER_VEC(BinAnd)

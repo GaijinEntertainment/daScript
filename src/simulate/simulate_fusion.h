@@ -82,6 +82,7 @@ namespace das {
 
     const char * getSimSourceName(SimSourceType st);
 
+    DAS_SIMNODE_CLASSES_BEGIN
     struct SimNode_Op1Fusion : SimNode_WithErrorMessage {
         SimNode_Op1Fusion(const char * msg = nullptr) : SimNode_WithErrorMessage(LineInfo(),msg) {}
         void set(const char * opn, Type bt, const LineInfo & at) {
@@ -115,6 +116,7 @@ namespace das {
         virtual SimNode * visit(SimVisitor & vis) override;
         uint32_t  stride, offset;
     };
+    DAS_SIMNODE_CLASSES_END
 
     struct FusionPointOp1 : FusionPoint {
         virtual SimNode * match(const SimNodeInfoLookup &, SimNode *, SimNode *, Context *) const = 0;

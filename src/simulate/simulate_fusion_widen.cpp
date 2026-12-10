@@ -13,6 +13,7 @@
 
 namespace das {
 
+    DAS_SIMNODE_CLASSES_BEGIN
     struct SimNode_WideRead : SimNode_Op1Fusion {
         SimNode_WideRead() : SimNode_Op1Fusion("") {}
         virtual SimNode * visit ( SimVisitor & vis ) override {
@@ -44,6 +45,7 @@ namespace das {
         }
         DAS_FUSION_WIDE_NODE;
     };
+    DAS_SIMNODE_CLASSES_END
 
     // src/simulate/ARCHITECTURE.md#fused-small-int-reads
     static const char * const g_fusedSmallIntReads[] = {

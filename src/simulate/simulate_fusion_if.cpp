@@ -14,6 +14,7 @@
 
 namespace das {
 
+    DAS_SIMNODE_CLASSES_BEGIN
     struct SimNode_Op1If : SimNode_Op1Fusion {
         virtual SimNode * visit(SimVisitor & vis) override {
             V_BEGIN_CR();
@@ -147,6 +148,7 @@ namespace das {
 #include "simulate_fusion_op1_perm.h"
 
     IMPLEMENT_OP1_WORKHORSE_FUSION_POINT(IfNotZeroThen);
+    DAS_SIMNODE_CLASSES_END
 
     // src/simulate/ARCHITECTURE.md#if-over-compare
     struct FusionPoint_IfCmp final : FusionPoint {

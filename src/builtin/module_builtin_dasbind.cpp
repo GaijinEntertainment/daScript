@@ -80,6 +80,7 @@ namespace das {
         vector<string> searchPaths;
     };
 
+    DAS_SIMNODE_CLASSES_BEGIN
 #if DAS_BIND_EXTERNAL
 
 #ifdef _WIN32
@@ -865,6 +866,7 @@ FastCallWrapper getExtraWrapper ( int nargs, int res, int perm ) {
         }
 #endif
     };
+    DAS_SIMNODE_CLASSES_END
 
     char * safe_pass_string ( const char * str ) {
         return (char *)(str ? str : "");
