@@ -2603,7 +2603,7 @@ SIM_NODE_AT_WIDE(Float, float)
     };
 
     struct SimNode_GetArgumentRef : SimNode_GetArgument {
-        DAS_PTR_NODE;
+        DAS_ADDRESS_NODE;
         SimNode_GetArgumentRef(const LineInfo & at, int32_t i)
             : SimNode_GetArgument(at,i) {
             subexpr.setArgumentRef(i);
@@ -2633,7 +2633,7 @@ SIM_NODE_AT_WIDE(Float, float)
     };
 
     struct SimNode_GetArgumentRefOff : SimNode_GetArgument {
-        DAS_PTR_NODE;
+        DAS_ADDRESS_NODE;
         SimNode_GetArgumentRefOff(const LineInfo & at, int32_t i, uint32_t o)
             : SimNode_GetArgument(at,i) {
             subexpr.setArgumentRefOff(i, o);
@@ -2685,7 +2685,7 @@ SIM_NODE_AT_WIDE(Float, float)
     };
 
     struct SimNode_GetBlockArgumentRef : SimNode_GetBlockArgument {
-        DAS_PTR_NODE;
+        DAS_ADDRESS_NODE;
         SimNode_GetBlockArgumentRef(const LineInfo & at, int32_t i, uint32_t sp)
             : SimNode_GetBlockArgument(at,i,sp) {}
         virtual SimNode * visit ( SimVisitor & vis ) override;
@@ -2737,7 +2737,7 @@ SIM_NODE_AT_WIDE(Float, float)
     };
 
     struct SimNode_GetThisBlockArgumentRef : SimNode_GetThisBlockArgument {
-        DAS_PTR_NODE;
+        DAS_ADDRESS_NODE;
         SimNode_GetThisBlockArgumentRef(const LineInfo & at, int32_t i)
             : SimNode_GetThisBlockArgument(at,i) {}
         virtual SimNode * visit ( SimVisitor & vis ) override;
