@@ -4568,7 +4568,7 @@ namespace das
         fn.code = code;
         if ( code->rtti_node_isJit() ) {
             fn.jit = true;
-            fn.jitFunction = code->rtti_node_jitFunction();
+            fn.jitFunction = get_jit_function(code);
         } else {
             fn.aot = true;
             fn.aotFunction = ((SimNode_CallBase *) code)->aotFunction;
