@@ -4718,14 +4718,11 @@ namespace das {
             return Visitor::visit(expr);
         }
         // assume (that on the stack)
-        for (auto it = assume.rbegin(), its = assume.rend(); it != its; ++it) {
-            auto & ita = *it;
-            if (ita.expr->alias == expr->name) {
-                reportAstChanged();
-                auto csub = ita.expr->subexpr->clone();
-                forceAt(csub, expr->at);
-                return csub;
-            }
+        if (auto ita = assume.findLast(expr->name)) {
+            reportAstChanged();
+            auto csub = ita->expr->subexpr->clone();
+            forceAt(csub, expr->at);
+            return csub;
         }
         // local (that on the stack)
         if (auto var = local.findLast(expr->name)) {
@@ -5207,12 +5204,10 @@ namespace das {
         const auto &name = expr->alias;
         // assume
         if (expr->subexpr) {
-            for (const auto &aa : assume) {
-                if (aa.expr->alias == name) {
-                    error("can't assume " + name + ", alias already taken by another assume expression at " + aa.expr->at.describe(), "", "",
-                          expr->at, CompilationError::already_declared_assume_alias);
-                    return;
-                }
+            if (auto aa = assume.findFirst(name)) {
+                error("can't assume " + name + ", alias already taken by another assume expression at " + aa->expr->at.describe(), "", "",
+                      expr->at, CompilationError::already_declared_assume_alias);
+                return;
             }
             // local variable
             if (auto lv = local.findFirst(name)) {
@@ -5315,16 +5310,14 @@ namespace das {
                 auto cur = move(worklist.back());
                 worklist.pop_back();
                 if (cur == expr->alias) { hasCycle = true; break; }
-                for (const auto & ae : assume) {
-                    if (ae.expr->alias == cur) {
-                        for (const auto & v : ae.vars) {
-                            if (cameFrom.find(v) == cameFrom.end()) {
-                                cameFrom[v] = cur;
-                                worklist.push_back(v);
-                            }
+                assume.forEachNamed(cur, [&](const AssumeEntry & ae) {
+                    for (const auto & v : ae.vars) {
+                        if (cameFrom.find(v) == cameFrom.end()) {
+                            cameFrom[v] = cur;
+                            worklist.push_back(v);
                         }
                     }
-                }
+                });
             }
             if (hasCycle) {
                 string extra;
@@ -5615,12 +5608,10 @@ namespace das {
             pVar->type->temporary |= src->type->isTemp();
             pVar->loop_source = src;
             pVar->can_shadow = expr->canShadow;
-            for (auto &al : assume) {
-                if (al.expr->alias == pVar->name) {
-                    error("can't make loop variable `" + pVar->name + "`, name already taken by alias", "", "",
-                          pVar->at, CompilationError::already_declared_variable);
-                }
-            }
+            assume.forEachNamed(pVar->name, [&](const AssumeEntry &) {
+                error("can't make loop variable `" + pVar->name + "`, name already taken by alias", "", "",
+                      pVar->at, CompilationError::already_declared_variable);
+            });
             if (!pVar->can_shadow && !program->policies.allow_local_variable_shadowing) {
                 if (func) {
                     for (auto &fna : func->arguments) {
@@ -5803,12 +5794,10 @@ namespace das {
             error("local variable type can't be inferred, it needs an initializer", "", "",
                   var->at, CompilationError::missing_local_init);
         }
-        for (auto &al : assume) {
-            if (al.expr->alias == var->name) {
-                error("can't make local variable `" + var->name + "`, name already taken by alias", "", "",
-                      var->at, CompilationError::already_declared_local_variable);
-            }
-        }
+        assume.forEachNamed(var->name, [&](const AssumeEntry &) {
+            error("can't make local variable `" + var->name + "`, name already taken by alias", "", "",
+                  var->at, CompilationError::already_declared_local_variable);
+        });
         if (!var->can_shadow && !program->policies.allow_local_variable_shadowing) {
             if (func) {
                 for (auto &fna : func->arguments) {

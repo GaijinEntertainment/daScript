@@ -1607,12 +1607,9 @@ namespace das {
         }
         for (auto &part : parts) {
             if (part == "_") continue;
-            for (auto &al : assume) {
-                if (al.expr->alias == part) {
-                    error("can't destructure into " + part + ", name already taken by alias", "", "",
-                          varAt, shadowError);
-                    break;
-                }
+            if (assume.findFirst(part)) {
+                error("can't destructure into " + part + ", name already taken by alias", "", "",
+                      varAt, shadowError);
             }
         }
         if (!canShadow && !program->policies.allow_local_variable_shadowing) {
