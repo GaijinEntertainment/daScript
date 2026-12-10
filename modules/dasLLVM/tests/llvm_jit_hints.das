@@ -1,6 +1,7 @@
 options gen2
 require dastest/testing_boost public
 require strings
+require daslib/strings_boost
 require daslib/rtti
 require daslib/ast
 require llvm/daslib/llvm_jit_plan
@@ -156,6 +157,28 @@ def test_vec3_ldu_reads_four_lanes(t : T?) {
     let kept = function_ir(jit_dump(t, VEC3_LDU_ROOT, x86_avx2_compile_only()), wide_read)
     t |> success(find(kept, "load <4 x float>") >= 0,
         "an x86-avx2 compile keeps the four-lane load:\n{kept}")
+}
+
+[test(description = "under [hint(vec3_ldu)] a float3 the function keeps in its own frame, or in a field of a struct there, is never read four lanes wide, so a loop that sums an array carries three lanes", timeout = 1200)]
+def test_vec3_ldu_leaves_frame_slots_alone(t : T?) {
+    let emitted = jit_dump(t, VEC3_LDU_ROOT, ["--jit-opt-level=0"])
+    t |> success(find(emitted, "SUM 5,7,9") >= 0, "the sum is right: {tail(emitted)}")
+    let wide_sum = "`wide_sum C1`Lt`f3`Gt`A implementation"
+    let sum = function_ir(emitted, wide_sum)
+    t |> success(!empty(sum), "the dump carries wide_sum: {tail(emitted)}")
+    t |> success(find(sum, "load <4 x float>") >= 0,
+        "the array element is still one four-lane load:\n{sum}")
+    t |> equal(-1, find(sum, "load <4 x float>, ptr %variable_acc"),
+        "the accumulator is not read four lanes wide:\n{sum}")
+    t |> success(find(emitted, "FIELDS 5,7,9") >= 0, "the field sum is right: {tail(emitted)}")
+    let fields = function_ir(emitted, "`wide_local_fields C1`Lt`f3`Gt`A implementation")
+    t |> success(!empty(fields), "the dump carries wide_local_fields: {tail(emitted)}")
+    t |> equal(2, count(fields, "load <4 x float>"),
+        "only the two array elements are read four lanes wide, no field of the local:\n{fields}")
+    let carried = function_ir(jit_dump(t, VEC3_LDU_ROOT, x86_avx2_compile_only()), wide_sum)
+    t |> success(!empty(carried), "the x86-avx2 dump carries wide_sum")
+    t |> equal(-1, find(carried, "phi <4 x float>"),
+        "the loop carries three lanes:\n{carried}")
 }
 
 [test(description = "for [align = 64] puts llvm.loop.align of 64 bytes on the loop", timeout = 1200)]

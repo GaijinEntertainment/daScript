@@ -134,3 +134,19 @@ carries the value packed, which is slower there than the same chain written on t
 `float3` and `float4`, the integer pairs, comparisons, `min` / `max` / `abs` and the functions
 of the polynomial rail (`#vector-poly-rail`) are emitted packed. A packed user among them keeps
 a carried `float2` packed, which is the code this section replaces, never a slower one.
+
+## A float3 read four lanes wide {#vec3-wide-read}
+
+A `float3` is 12 bytes. Under `[hint(vec3_ldu)]` or `options jit_vec3_ldu` its read is one
+four-lane load with the last lane dropped (`LLVMBuildLoadVector3Wide`, `llvm_boost.das`), which
+reads 4 bytes past the vector; without them it is three scalar loads. `LLVMBuildLoadData2Aligned`
+(`llvm_jit_common.das`) takes the wide form for memory behind a pointer - an array element, a
+field - and never for a slot of the function's own frame or a field or element of one
+(`is_frame_slot`). A local read four lanes wide and written three lanes wide makes LLVM carry
+four lanes and blend the fourth back after every write; in a loop that blend sits on the chain
+the next pass waits for, and the hinted loop runs slower than the plain one. The wide read of a
+local would also read past a 12-byte stack slot.
+
+What the optimizer does with the wide load is its choice for the target: an x86-avx2 compile
+keeps it, an arm64 compile narrows a read whose fourth lane nothing uses. `tests/llvm_jit_hints.das`
+asserts the emitted loads on the host and the kept load on an x86-avx2 compile.
