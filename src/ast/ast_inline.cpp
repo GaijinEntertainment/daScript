@@ -782,6 +782,19 @@ namespace das {
             return it->second.empty();
         }
 
+        Variable * firstEvaluatedVariable ( ExprBlock * body, bool pastGenerated = false );
+
+        // src/ast/ARCHITECTURE_INLINE.md#inline-forwarding-body
+        bool forwardsParameter ( Function * fn ) {
+            if ( !fn->body || !fn->body->rtti_isBlock() ) return false;
+            auto var = firstEvaluatedVariable(static_cast<ExprBlock *>(fn->body), true);
+            if ( !var ) return false;
+            for ( auto & arg : fn->arguments ) {
+                if ( arg==var ) return true;
+            }
+            return false;
+        }
+
         bool autoCandidateFn ( Function * fn, const AutoInlineCfg & cfg ) {
             if ( !fn || fn->mustInline || fn->builtIn ) return false;
             if ( !fn->body || fn->isTemplate ) return false;
@@ -1349,11 +1362,26 @@ namespace das {
             }
         }
 
+        static bool isPassedStaticAssert ( Expression * expr ) {
+            if ( strcmp(expr->__rtti, "ExprStaticAssert")!=0 ) return false;
+            auto & args = static_cast<ExprLooksLikeCall *>(expr)->arguments;
+            return !args.empty() && args[0]->rtti_isConstant()
+                && args[0]->type && args[0]->type->baseType==Type::tBool
+                && static_cast<ExprConstBool *>(args[0])->getValue();
+        }
+
         // src/ast/ARCHITECTURE_INLINE.md#inline-unsafe-expression-graft
-        ExprReturn * soleReturn ( ExprBlock * body ) {
+        ExprReturn * soleReturn ( ExprBlock * body, bool pastGenerated = false ) {
             for ( ;; ) {
-                if ( body->list.size()!=1 || !body->finalList.empty() ) return nullptr;
-                Expression * only = body->list.back();
+                if ( !body->finalList.empty() ) return nullptr;
+                Expression * only = nullptr;
+                for ( auto & stmt : body->list ) {
+                    if ( isPassedStaticAssert(stmt) ) continue;
+                    if ( pastGenerated && stmt->generated ) continue;
+                    if ( only ) return nullptr;
+                    only = stmt;
+                }
+                if ( !only ) return nullptr;
                 if ( only->rtti_isReturn() ) return static_cast<ExprReturn *>(only);
                 if ( only->rtti_isUnsafe() ) only = static_cast<ExprUnsafe *>(only)->body;
                 if ( !only || !only->rtti_isBlock() ) return nullptr;
@@ -1363,8 +1391,8 @@ namespace das {
         }
 
         // src/ast/ARCHITECTURE_INLINE.md#inline-parameter-read-first
-        Variable * firstEvaluatedVariable ( ExprBlock * body ) {
-            auto ret = soleReturn(body);
+        Variable * firstEvaluatedVariable ( ExprBlock * body, bool pastGenerated ) {
+            auto ret = soleReturn(body, pastGenerated);
             if ( !ret || !ret->subexpr ) return nullptr;
             Expression * e = ret->subexpr;
             vector<pair<Expression *,EvalKind>> kids;
@@ -1867,7 +1895,11 @@ namespace das {
         if ( fn->lambda ) { err = "[inline] does not support lambdas"; return false; }
         if ( fn->isCustomProperty || fn->propertyFunction ) { err = "[inline] does not support property functions"; return false; }
         if ( fn->result && !fn->result->isVoid() ) {
-            if ( fn->result->ref ) { err = "[inline] result must be by-value (or void)"; return false; }
+            // src/ast/ARCHITECTURE_INLINE.md#inline-forwarding-body
+            if ( fn->result->ref && !forwardsParameter(fn) ) {
+                err = "[inline] result must be by-value (or void), unless the body only forwards a parameter";
+                return false;
+            }
             // the splice dissolves the call boundary a `#` result's lifetime is fenced to (30915)
             if ( fn->result->temporary ) { err = "[inline] does not support a temporary (#) result"; return false; }
             // the result temp is manufactured uninitialized (zeroed) - a required C++ ctor would never run
@@ -2068,6 +2100,7 @@ namespace das {
             TempPolicies tempPolicies;
             Function * notFn = nullptr;
             das_hash_set<Function *> splicedCallers;
+            das_hash_set<Expression *> keptCalls;   // src/ast/ARCHITECTURE_INLINE.md#inline-forwarding-body
             TextWriter * logs = nullptr;
             bool logOpt = false;
             bool mustEnabled = true;
@@ -2414,7 +2447,7 @@ namespace das {
             InlineCollect collect(callerCfg);
             caller->body->visit(collect);
             for ( auto & site : collect.sites ) {
-                if ( site.kind!=SiteKind::MustCall ) continue;
+                if ( site.kind!=SiteKind::MustCall || keptCalls.count(site.callLike) ) continue;
                 string name = "the callee";
                 if ( auto callee = callLikeFunc(site.callLike) ) name = callee->name;
                 error("can't inline " + name + ": the call was left in place and no reason was reported"
@@ -2683,6 +2716,9 @@ namespace das {
                             *logs << "LOOP-SOURCE-LITERAL " << subjName << " argument " << param->name
                                   << " at " << callLike->at.describe() << "\n";
                         }
+                    } else if ( stats.readFirst==param && sameConstView && !needScope && !effectsAfter[ai]
+                            && arg->type && (arg->type->ref || rootsInVar(argLeaf)) ) {
+                        sub.substitute = arg;               // src/ast/ARCHITECTURE_INLINE.md#inline-forwarding-body
                     } else if ( arg->type && (arg->type->ref || rootsInVar(argLeaf)) ) {  // lvalue chain: bind a reference once, like the call did
                         auto init = cloneTyped(arg);
                         init->alwaysSafe = true;            // generated binding to real storage
@@ -3283,6 +3319,16 @@ namespace das {
             bool needStatements = !plan.temps.empty() || !exprBody;
             if ( !needStatements ) {
                 graftExpressionBody(caller, site, subj, in, plan, state, anchorIndex);
+                return;
+            }
+            if ( calleeFn && in.result && in.result->ref ) {    // src/ast/ARCHITECTURE_INLINE.md#inline-forwarding-body
+                auto past = onlyReturn ? nullptr : soleReturn(in.body, true);
+                if ( past && !past->moveSemantics && !in.needScope && !storesInPlace && plan.temps.empty() ) {
+                    keptCalls.insert(callLike);
+                    return;
+                }
+                siteFail(site, "can't inline " + subj.name + " here: its reference result splices only as an expression,"
+                    " and this call needs a local for an argument", callLike->at);
                 return;
             }
             if ( tryLowerCallPosition(site, subj, state, anchorIndex) ) return;
