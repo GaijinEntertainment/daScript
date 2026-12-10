@@ -27,6 +27,25 @@ struct LabReadArgs {
     wpe : uint     //! the 16-byte words an expert's stack holds
 }
 
+//! A recurrent step's state traffic stood in for: `nexp` blocks each write 256 x `per` 16-byte words, nothing read
+[cuda_dispatch(name = "lab_moe_write", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class CuLabMoeWrite {
+    @ssbo @binding = 0 outq4 : array<uint4>
+    @kargs pa : LabReadArgs
+
+    [cuda_kernel(local_size_x = 256, name = "lab_moe_write_cuda")]
+    def run {
+        let b = gl_WorkGroupID.x
+        let t = gl_LocalInvocationID.x
+        let base = (b * 256u + t) * pa.per
+        var i = 0u
+        while (i < pa.per) {
+            outq4[base + i] = uint4(base + i, t, b, i)
+            i++
+        }
+    }
+}
+
 //! The memory floor of an expert launch: every byte of `nexp` experts' stacks read once and folded, nothing computed. A
 //! block reads one contiguous piece of one expert, a thread `per` 16-byte words in a row; the fold stores only on a
 //! pattern no hashed plane holds, so the reads stand and nothing is written

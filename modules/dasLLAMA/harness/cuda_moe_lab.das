@@ -43,6 +43,10 @@ struct Args {
     distinct : string = "8,40,70,128"
     @clarg_doc = "Layers a timed round"
     reps : int = 20
+    @clarg_doc = "MiB a stand-in for a recurrent step writes ahead of the picks; 0 skips the arm"
+    state_mb : int = 64
+    @clarg_doc = "Launches of the graph whose launch call is timed on the host; 0 skips the arm"
+    graph_nodes : int = 1149
     @clarg_doc = "Copies of the three stacks a round walks in turn"
     ring : int = 4
     @clarg_short = "h"
@@ -99,7 +103,7 @@ def main : int {   // nolint:STYLE037,STYLE038 - one linear measurement sweep, a
         return 1
     }
     var failed <- cud_ensure_all()
-    if (!empty(failed) || !ensure_lab_moe_read()) {
+    if (!empty(failed) || !ensure_lab_moe_read() || !ensure_lab_moe_write()) {
         print("kernels refused: {failed}\n")
         return 1
     }
@@ -249,6 +253,35 @@ def main : int {   // nolint:STYLE037,STYLE038 - one linear measurement sweep, a
             cuda_graph_destroy(g)
             us |> push(tg[0].event / double(a.reps))
         }
+        if (a.state_mb > 0) {   // a write of the recurrent state's size ahead of the picks: what it costs alone, and what the picks cost behind it
+            let wblocks = int64(a.state_mb) * 1048576l / (256l * 4l * 16l)
+            var inscope dstate <- [for (_c in range(2)); cuda_mem_alloc(uint64(a.state_mb) * 1048576ul)]
+            var wr : array<double>
+            wr |> reserve(2)
+            for (arm in range(2)) {
+                var g = cuda_graph_capture(s) {
+                    for (i in range(a.reps)) {
+                        var pcw = LabReadArgs(nexp = uint(wblocks), bpe = 1u, per = 4u, wpe = 0u)
+                        enc_lab_moe_write(s, fixed_array(dstate[i & 1]), pcw, wblocks)
+                        if (arm == 1) {
+                            let ri = i % nring
+                            invoke(gate, ri)
+                            invoke(up, ri)
+                            invoke(act)
+                            invoke(down, ri)
+                        }
+                    }
+                }
+                var inscope tg <- cuda_race_arms(10, 2, 8, 1) $(_arm, _i) {
+                    cuda_graph_launch(g, s)
+                }
+                cuda_graph_destroy(g)
+                wr |> push(tg[0].event / double(a.reps))
+            }
+            print("distinct {d}: a {a.state_mb} MiB write alone {wr[0]:.1f} us; the write then the picks {wr[1]:.1f}; the picks alone {us[0]:.1f} = {wr[1] - wr[0] - us[0]:.1f} us the picks pay behind the write\n")
+            cuda_mem_free(fixed_array(dstate[0], dstate[1]))
+            delete wr
+        }
         let mb = double(d) * exp_kb / 1024.0lf
         // the shared expert beside the picks: one stream, the shared expert then the picks; and the shared expert on a
         // side stream while the picks run, joined at the layer's end
@@ -316,6 +349,26 @@ def main : int {   // nolint:STYLE037,STYLE038 - one linear measurement sweep, a
         print("distinct {d} ({mb:.1f} MB a stack off the card's memory): layer {us[0]:.1f} us; alone - gate {us[1]:.1f} ({mb / us[1] * 1.0e3lf:.0f} GB/s), up {us[2]:.1f}, act {us[3]:.1f}, down {us[4]:.1f} ({mb / us[4] * 1.0e3lf:.0f} GB/s)\n")
         cuda_mem_free(fixed_array(dm1, dm2))
         delete us
+    }
+    if (a.graph_nodes > 0) {   // a step-sized graph of the smallest launch: the host's time inside the launch call, the card idle
+        var g = cuda_graph_capture(s) {
+            for (_i in range(a.graph_nodes)) {
+                var pca = ActArgs(nelem = 32u, act = act_code(false, false), nblk = 1u)
+                cud_actrq_enc(s, fixed_array(egate, eup, ehq, ehs), false, pca, 32l)
+            }
+        }
+        var call_us = 1.0e30lf
+        var whole_us = 1.0e30lf
+        for (_r in range(12)) {
+            let t0 = ref_time_ticks()
+            cuda_graph_launch(g, s)
+            let tc = double(get_time_usec(t0))
+            cud_sync()
+            call_us = min(call_us, tc)
+            whole_us = min(whole_us, double(get_time_usec(t0)))
+        }
+        cuda_graph_destroy(g)
+        print("a graph of {a.graph_nodes} one-block launches: the launch call holds the host {call_us:.0f} us, the launch to its end {whole_us:.0f} us\n")
     }
     return 0
 }
