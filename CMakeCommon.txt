@@ -232,8 +232,16 @@ MACRO(SETUP_COMPILER)
 		SET(CMAKE_CXX_FLAGS_RELWITHDEBINFO "-O2 -fno-rtti -fno-stack-protector -DNDEBUG=1")
 		IF(DAS_PACK_RELATIVE_RELOCS)
 			include(CheckLinkerFlag)
+			include(CheckCXXSourceCompiles)
 			check_linker_flag(CXX "-Wl,-z,pack-relative-relocs" DAS_LINKER_PACK_RELATIVE_RELOCS)
-			IF(DAS_LINKER_PACK_RELATIVE_RELOCS)
+			check_cxx_source_compiles("
+#include <features.h>
+#if !defined(__GLIBC__) || __GLIBC__ < 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ < 36)
+#error the target libc cannot load DT_RELR
+#endif
+int main() { return 0; }
+" DAS_LIBC_LOADS_DT_RELR)
+			IF(DAS_LINKER_PACK_RELATIVE_RELOCS AND DAS_LIBC_LOADS_DT_RELR)
 				SET(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} -Wl,-z,pack-relative-relocs")
 				SET(CMAKE_MODULE_LINKER_FLAGS "${CMAKE_MODULE_LINKER_FLAGS} -Wl,-z,pack-relative-relocs")
 				SET(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,-z,pack-relative-relocs")
