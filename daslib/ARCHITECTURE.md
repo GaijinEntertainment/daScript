@@ -79,10 +79,10 @@ Companion documents carry separate concerns.
 
 ## only_nttp
 
-- **C++ mirror pair**: `only_nttp`'s `moreFlags2.nttp` read <-> `ExternalFnInline`'s
-  `this->nttp = true` (`include/daScript/ast/ast_interop.h`), plus the positional
-  `MoreFunctionFlags2` argNames list (`src/builtin/module_builtin_ast_flags.cpp`) that
-  gives the bit its daslang name. Nothing fails when one side moves alone.
+- **C++ mirror pair**: `only_nttp`'s `moreFlags2.nttp` read <-> the `isNttp` argument of
+  `addExternFnTo` from its NTTP callers (`include/daScript/ast/ast_interop.h`), plus the
+  positional `MoreFunctionFlags2` argNames list (`src/builtin/module_builtin_ast_flags.cpp`)
+  that gives the bit its daslang name. Nothing fails when one side moves alone.
 
 ## interfaces
 

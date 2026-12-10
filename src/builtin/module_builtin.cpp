@@ -68,21 +68,21 @@ namespace das
     IMPLEMENT_OP2_POLICY(BoolXor, Bool, bool);
 
 #define ADD_NUMERIC_CASTS(TYPE,CTYPE)                                                                               \
-    addFunction ( (new BuiltInFn<SimNode_Zero,CTYPE>(#TYPE,lib,#CTYPE,false)) );                             \
-    addFunction ( (new BuiltInFn<SimNode_Cast<CTYPE,float>,CTYPE,float>(#TYPE,lib,#CTYPE,false)) );          \
-    addFunction ( (new BuiltInFn<SimNode_Cast<CTYPE,double>,CTYPE,double>(#TYPE,lib,#CTYPE,false)) );        \
-    addFunction ( (new BuiltInFn<SimNode_Cast<CTYPE,int32_t>,CTYPE,int32_t>(#TYPE,lib,#CTYPE,false)) );      \
-    addFunction ( (new BuiltInFn<SimNode_Cast<CTYPE,uint32_t>,CTYPE,uint32_t>(#TYPE,lib,#CTYPE,false)) );    \
-    addFunction ( (new BuiltInFn<SimNode_Cast<CTYPE,Bitfield>,CTYPE,Bitfield>(#TYPE,lib,#CTYPE,false)) );    \
-    addFunction ( (new BuiltInFn<SimNode_Cast<CTYPE,Bitfield8>,CTYPE,Bitfield8>(#TYPE,lib,#CTYPE,false)) );    \
-    addFunction ( (new BuiltInFn<SimNode_Cast<CTYPE,Bitfield16>,CTYPE,Bitfield16>(#TYPE,lib,#CTYPE,false)) );    \
-    addFunction ( (new BuiltInFn<SimNode_Cast<CTYPE,Bitfield64>,CTYPE,Bitfield64>(#TYPE,lib,#CTYPE,false)) );    \
-    addFunction ( (new BuiltInFn<SimNode_Cast<CTYPE,int8_t>,CTYPE,int8_t>(#TYPE,lib,#CTYPE,false)) );        \
-    addFunction ( (new BuiltInFn<SimNode_Cast<CTYPE,uint8_t>,CTYPE,uint8_t>(#TYPE,lib,#CTYPE,false)) );      \
-    addFunction ( (new BuiltInFn<SimNode_Cast<CTYPE,int16_t>,CTYPE,int16_t>(#TYPE,lib,#CTYPE,false)) );      \
-    addFunction ( (new BuiltInFn<SimNode_Cast<CTYPE,uint16_t>,CTYPE,uint16_t>(#TYPE,lib,#CTYPE,false)) );    \
-    addFunction ( (new BuiltInFn<SimNode_Cast<CTYPE,int64_t>,CTYPE,int64_t>(#TYPE,lib,#CTYPE,false)) );      \
-    addFunction ( (new BuiltInFn<SimNode_Cast<CTYPE,uint64_t>,CTYPE,uint64_t>(#TYPE,lib,#CTYPE,false)) );
+    addFunction ( (makeBuiltInFn<SimNode_Zero,CTYPE>(#TYPE,lib,#CTYPE,false)) );                             \
+    addFunction ( (makeBuiltInFn<SimNode_Cast<CTYPE,float>,CTYPE,float>(#TYPE,lib,#CTYPE,false)) );          \
+    addFunction ( (makeBuiltInFn<SimNode_Cast<CTYPE,double>,CTYPE,double>(#TYPE,lib,#CTYPE,false)) );        \
+    addFunction ( (makeBuiltInFn<SimNode_Cast<CTYPE,int32_t>,CTYPE,int32_t>(#TYPE,lib,#CTYPE,false)) );      \
+    addFunction ( (makeBuiltInFn<SimNode_Cast<CTYPE,uint32_t>,CTYPE,uint32_t>(#TYPE,lib,#CTYPE,false)) );    \
+    addFunction ( (makeBuiltInFn<SimNode_Cast<CTYPE,Bitfield>,CTYPE,Bitfield>(#TYPE,lib,#CTYPE,false)) );    \
+    addFunction ( (makeBuiltInFn<SimNode_Cast<CTYPE,Bitfield8>,CTYPE,Bitfield8>(#TYPE,lib,#CTYPE,false)) );    \
+    addFunction ( (makeBuiltInFn<SimNode_Cast<CTYPE,Bitfield16>,CTYPE,Bitfield16>(#TYPE,lib,#CTYPE,false)) );    \
+    addFunction ( (makeBuiltInFn<SimNode_Cast<CTYPE,Bitfield64>,CTYPE,Bitfield64>(#TYPE,lib,#CTYPE,false)) );    \
+    addFunction ( (makeBuiltInFn<SimNode_Cast<CTYPE,int8_t>,CTYPE,int8_t>(#TYPE,lib,#CTYPE,false)) );        \
+    addFunction ( (makeBuiltInFn<SimNode_Cast<CTYPE,uint8_t>,CTYPE,uint8_t>(#TYPE,lib,#CTYPE,false)) );      \
+    addFunction ( (makeBuiltInFn<SimNode_Cast<CTYPE,int16_t>,CTYPE,int16_t>(#TYPE,lib,#CTYPE,false)) );      \
+    addFunction ( (makeBuiltInFn<SimNode_Cast<CTYPE,uint16_t>,CTYPE,uint16_t>(#TYPE,lib,#CTYPE,false)) );    \
+    addFunction ( (makeBuiltInFn<SimNode_Cast<CTYPE,int64_t>,CTYPE,int64_t>(#TYPE,lib,#CTYPE,false)) );      \
+    addFunction ( (makeBuiltInFn<SimNode_Cast<CTYPE,uint64_t>,CTYPE,uint64_t>(#TYPE,lib,#CTYPE,false)) );
 
 
 #define ADD_NUMERIC_LIMITS(TYPENAME,CTYPE)  \
@@ -122,8 +122,8 @@ namespace das
         ADD_NUMERIC_CASTS(int16, int16_t);
         // scalar float16 <-> float converts — the floor for literals, printers, and JIT
         // const lowering; the full numeric cast matrix lands with the fp16 operator wave
-        addFunction ( (new BuiltInFn<SimNode_Cast<float16_t,float>,float16_t,float>("float16",lib,"float16_t",false)) );
-        addFunction ( (new BuiltInFn<SimNode_Cast<float,float16_t>,float,float16_t>("float",lib,"float",false)) );
+        addFunction ( (makeBuiltInFn<SimNode_Cast<float16_t,float>,float16_t,float>("float16",lib,"float16_t",false)) );
+        addFunction ( (makeBuiltInFn<SimNode_Cast<float,float16_t>,float,float16_t>("float",lib,"float",false)) );
         ADD_NUMERIC_CASTS(uint8, uint8_t);
         ADD_NUMERIC_CASTS(uint16, uint16_t);
         // int32

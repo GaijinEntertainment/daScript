@@ -64,21 +64,21 @@ namespace das
     template <typename TT>
     void addFunctionVecBit(Module & mod, const ModuleLibrary & lib) {
         //                                     policy              ret   arg1 arg2    name
-     // mod.addFunction( (new BuiltInFn<Sim_BinNot<TT>,     TT,   TT>("~",      lib)) );
-        mod.addFunction( (new BuiltInFn<Sim_BinAnd<TT>,     TT,   TT,  TT>("&",      lib, "BinAnd")) );
-        mod.addFunction( (new BuiltInFn<Sim_BinOr<TT>,      TT,   TT,  TT>("|",      lib, "BinOr")) );
-        mod.addFunction( (new BuiltInFn<Sim_BinXor<TT>,     TT,   TT,  TT>("^",      lib, "BinXor")) );
-        mod.addFunction( (new BuiltInFn<Sim_BinShl<TT>,     TT,   TT,  int32_t>("<<",     lib, "BinShl")) );
-        mod.addFunction( (new BuiltInFn<Sim_BinShr<TT>,     TT,   TT,  int32_t>(">>",     lib, "BinShr")) );
-        mod.addFunction( (new BuiltInFn<Sim_SetBinAnd<TT>,  void, TT&, TT>("&=",     lib, "SetBinAnd"))
+     // mod.addFunction( (makeBuiltInFn<Sim_BinNot<TT>,     TT,   TT>("~",      lib)) );
+        mod.addFunction( (makeBuiltInFn<Sim_BinAnd<TT>,     TT,   TT,  TT>("&",      lib, "BinAnd")) );
+        mod.addFunction( (makeBuiltInFn<Sim_BinOr<TT>,      TT,   TT,  TT>("|",      lib, "BinOr")) );
+        mod.addFunction( (makeBuiltInFn<Sim_BinXor<TT>,     TT,   TT,  TT>("^",      lib, "BinXor")) );
+        mod.addFunction( (makeBuiltInFn<Sim_BinShl<TT>,     TT,   TT,  int32_t>("<<",     lib, "BinShl")) );
+        mod.addFunction( (makeBuiltInFn<Sim_BinShr<TT>,     TT,   TT,  int32_t>(">>",     lib, "BinShr")) );
+        mod.addFunction( (makeBuiltInFn<Sim_SetBinAnd<TT>,  void, TT&, TT>("&=",     lib, "SetBinAnd"))
                         ->setSideEffects(SideEffects::modifyArgument) );
-        mod.addFunction( (new BuiltInFn<Sim_SetBinOr<TT>,   void, TT&, TT>("|=",     lib, "SetBinOr"))
+        mod.addFunction( (makeBuiltInFn<Sim_SetBinOr<TT>,   void, TT&, TT>("|=",     lib, "SetBinOr"))
                         ->setSideEffects(SideEffects::modifyArgument) );
-        mod.addFunction( (new BuiltInFn<Sim_SetBinXor<TT>,  void, TT&, TT>("^=",     lib, "SetBinXor"))
+        mod.addFunction( (makeBuiltInFn<Sim_SetBinXor<TT>,  void, TT&, TT>("^=",     lib, "SetBinXor"))
                         ->setSideEffects(SideEffects::modifyArgument) );
-        mod.addFunction( (new BuiltInFn<Sim_SetBinShl<TT>,  void, TT&, int32_t>("<<=",    lib, "SetBinShl"))
+        mod.addFunction( (makeBuiltInFn<Sim_SetBinShl<TT>,  void, TT&, int32_t>("<<=",    lib, "SetBinShl"))
                         ->setSideEffects(SideEffects::modifyArgument) );
-        mod.addFunction( (new BuiltInFn<Sim_SetBinShr<TT>,  void, TT&, int32_t>(">>=",    lib, "SetBinShr"))
+        mod.addFunction( (makeBuiltInFn<Sim_SetBinShr<TT>,  void, TT&, int32_t>(">>=",    lib, "SetBinShr"))
                         ->setSideEffects(SideEffects::modifyArgument) );
     }
 
@@ -142,13 +142,13 @@ namespace das
 
     template <typename VT, typename ET>
     void addFunctionWide ( Module & mod, const ModuleLibrary & lib ) {
-        mod.addFunction( (new BuiltInFn<SimNode_WideEqu<VT,true>,  bool, const VT, const VT>("==", lib, "Equ")) );
-        mod.addFunction( (new BuiltInFn<SimNode_WideEqu<VT,false>, bool, const VT, const VT>("!=", lib, "NotEqu")) );
-        mod.addFunction( (new BuiltInFn<SimNode_WideAdd<VT,ET>, VT, VT, VT>("+", lib, "Add")) );
-        mod.addFunction( (new BuiltInFn<SimNode_WideSub<VT,ET>, VT, VT, VT>("-", lib, "Sub")) );
-        mod.addFunction( (new BuiltInFn<SimNode_WideMul<VT,ET>, VT, VT, VT>("*", lib, "Mul")) );
-        mod.addFunction( divisionMayRaise<VT>(new BuiltInFn<SimNode_WideDiv<VT,ET>, VT, VT, VT>("/", lib, "Div")) );
-        mod.addFunction( (new BuiltInFn<SimNode_WideUnm<VT,ET>, VT, VT>("-", lib, "Unm")) );
+        mod.addFunction( (makeBuiltInFn<SimNode_WideEqu<VT,true>,  bool, const VT, const VT>("==", lib, "Equ")) );
+        mod.addFunction( (makeBuiltInFn<SimNode_WideEqu<VT,false>, bool, const VT, const VT>("!=", lib, "NotEqu")) );
+        mod.addFunction( (makeBuiltInFn<SimNode_WideAdd<VT,ET>, VT, VT, VT>("+", lib, "Add")) );
+        mod.addFunction( (makeBuiltInFn<SimNode_WideSub<VT,ET>, VT, VT, VT>("-", lib, "Sub")) );
+        mod.addFunction( (makeBuiltInFn<SimNode_WideMul<VT,ET>, VT, VT, VT>("*", lib, "Mul")) );
+        mod.addFunction( divisionMayRaise<VT>(makeBuiltInFn<SimNode_WideDiv<VT,ET>, VT, VT, VT>("/", lib, "Div")) );
+        mod.addFunction( (makeBuiltInFn<SimNode_WideUnm<VT,ET>, VT, VT>("-", lib, "Unm")) );
     }
 
     void Module_BuiltIn::addVectorTypes(ModuleLibrary & lib) {

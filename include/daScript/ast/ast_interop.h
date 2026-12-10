@@ -20,36 +20,41 @@ namespace das
     template<typename R, typename ...Args> struct makeFuncArgs<R (*)(Args...)> : makeFuncArgs<R (Args...)> {};
     template<typename R, typename ...Args>
     struct makeFuncArgs<R (Args...)> {
-        static __forceinline vector<TypeDeclPtr> make ( const ModuleLibrary & lib ) {
-            return makeBuiltinArgs<R,Args...>(lib);
-        }
+        static constexpr BuiltinArgMaker maker = &makeBuiltinArgs<R,Args...>;
     };
 
-    template  <typename FuncT, typename SimNodeT, typename FuncArgT>
-    class ExternalFn : public ExternalFnBase {
+    typedef void (*ExternFnAddress)();
+    typedef SimNode * (*ExternFnNodeMaker) ( Context & context, const LineInfo & at, const char * fnName, ExternFnAddress fn );
+
+    template <typename SimNodeT, typename FuncT>
+    SimNode * makeExternFnNode ( Context & context, const LineInfo & at, const char * fnName, ExternFnAddress fn ) {
         static_assert ( is_base_of<SimNode_CallBase, SimNodeT>::value, "only call-based nodes allowed" );
+        return context.code->makeNode<SimNodeT>(at, fnName, reinterpret_cast<FuncT>(fn));
+    }
+
+    template <typename SimNodeT>
+    SimNode * makeExternNttpNode ( Context & context, const LineInfo & at, const char * fnName, ExternFnAddress ) {
+        static_assert ( is_base_of<SimNode_CallBase, SimNodeT>::value, "only call-based nodes allowed" );
+        return context.code->makeNode<SimNodeT>(at, fnName);
+    }
+
+    class DAS_API ExternalFn : public ExternalFnBase {
     public:
-        FuncT fn;
+        ExternFnNodeMaker nodeMaker;
+        ExternFnAddress fn;
         void * builtinAddress = nullptr;
-        // out-of-line on purpose: the construction body is per-signature COMDAT,
-        // so each bind site costs a call, not an inlined copy of constructExternal
-        ___noinline ExternalFn(FuncT fnp, JitTarget jit, const char * name, const ModuleLibrary & lib, const char * cppName = nullptr)
-        : ExternalFnBase(name,cppName), fn(fnp), builtinAddress(jit.address) {
-            builtinLinkName = jit.linkName;
-            constructExternal(makeFuncArgs<FuncArgT>::make(lib));
-        }
-        ___noinline ExternalFn(FuncT fnp, JitTarget jit, const char * name, const char * cppName = nullptr)
-        : ExternalFnBase(name,cppName), fn(fnp), builtinAddress(jit.address) {
-            builtinLinkName = jit.linkName;
-        }
-        virtual SimNode * makeSimNode ( Context & context, const vector<ExpressionPtr> & ) override {
-            const char * fnName = context.code->allocateName(this->name);
-            return context.code->makeNode<SimNodeT>(at, fnName, fn);
-        }
-        virtual void * getBuiltinAddress() const override {
-            return builtinAddress;
-        }
+        ExternalFn(ExternFnNodeMaker maker, ExternFnAddress fnp, JitTarget jit, const char * name,
+            BuiltinArgMaker argMaker, const ModuleLibrary & lib, const char * cppName, bool isNttp = false);
+        ExternalFn(ExternFnNodeMaker maker, ExternFnAddress fnp, JitTarget jit, const char * name, const char * cppName);
+        virtual SimNode * makeSimNode ( Context & context, const vector<ExpressionPtr> & ) override;
+        virtual void * getBuiltinAddress() const override;
     };
+
+    template <typename SimNodeT, typename FuncT, typename FuncArgT>
+    __forceinline ExternalFn * makeExternalFn ( FuncT fn, JitTarget jit, const char * name, const ModuleLibrary & lib, const char * cppName ) {
+        return new ExternalFn(&makeExternFnNode<SimNodeT,FuncT>, reinterpret_cast<ExternFnAddress>(fn), jit, name,
+            makeFuncArgs<FuncArgT>::maker, lib, cppName);
+    }
 
     // the JIT-callable address for a bind and its symbol: the raw fn for plain-ABI binds, an
     // ImplWrapCall wrapper (per-function code) only for cmres and vector-ABI binds
@@ -58,26 +63,6 @@ namespace das
         using W = ImplWrapCall<SimNodeType::IS_CMRES || NeedVectorWrap<FuncT>::wideResult, NeedVectorWrap<FuncT>::value, FuncT, fn>;
         return { W::get_builtin_address(), W::get_builtin_link_name() };
     }
-
-    template  <typename FuncT, FuncT fn, typename SimNodeT, typename FuncArgT>
-    class ExternalFnInline : public ExternalFnBase {
-        static_assert ( is_base_of<SimNode_CallBase, SimNodeT>::value, "only call-based nodes allowed" );
-    public:
-        void * builtinAddress = nullptr;
-        ___noinline ExternalFnInline(JitTarget jit, const char * name, const ModuleLibrary & lib, const char * cppName = nullptr)
-        : ExternalFnBase(name,cppName), builtinAddress(jit.address) {
-            builtinLinkName = jit.linkName;
-            this->nttp = true;
-            constructExternal(makeFuncArgs<FuncArgT>::make(lib));
-        }
-        virtual SimNode * makeSimNode ( Context & context, const vector<ExpressionPtr> & ) override {
-            const char * fnName = context.code->allocateName(this->name);
-            return context.code->makeNode<SimNodeT>(at, fnName);
-        }
-        virtual void * getBuiltinAddress() const override {
-            return builtinAddress;
-        }
-    };
 
     template  <InteropFunction func, typename RetT, typename ...Args>
     class InteropFn : public BuiltInFunction {
@@ -251,12 +236,15 @@ namespace das
 #endif
 
     DAS_API void addExternFunc(Module& mod, const FunctionPtr & fx, bool isCmres, SideEffects seFlags);
+    DAS_API ExternalFn * addExternFnTo ( Module & mod, ExternFnNodeMaker maker, ExternFnAddress fnp, JitTarget jit, const char * name,
+        BuiltinArgMaker argMaker, const ModuleLibrary & lib, const char * cppName, bool isNttp, const callable<void(Function *)> & tempFn,
+        bool isCmres, SideEffects seFlags );
 
     template <typename FuncT, FuncT fn, template <typename FuncTT> class SimNodeT = SimNode_ExtFuncCall>
     inline auto addExternProperty ( Module & mod, const ModuleLibrary & lib, const char * name, const char * cppName = nullptr,
                                     bool explicitConst=false, SideEffects sideEffects = SideEffects::none ) {
         using SimNodeType = SimNodeT<FuncT>;
-        auto fnX = new ExternalFn<FuncT, SimNodeType, FuncT>(fn, makeJitTarget<SimNodeType,FuncT,fn>(), name, lib, cppName);
+        auto fnX = makeExternalFn<SimNodeType,FuncT,FuncT>(fn, makeJitTarget<SimNodeType,FuncT,fn>(), name, lib, cppName);
         defaultTempFn tempFn;
         tempFn(fnX);
         fnX->arguments[0]->type->explicitConst = explicitConst;
@@ -274,7 +262,7 @@ namespace das
     inline auto addExternPropertyForType ( Module & mod, const ModuleLibrary & lib, const char * name, const char * cppName = nullptr,
                                     bool explicitConst=false, SideEffects sideEffects = SideEffects::none) {
         using SimNodeType = SimNodeT<FuncT>;
-        auto fnX = new ExternalFn<FuncT, SimNodeType, FuncT>(fn, makeJitTarget<SimNodeType,FuncT,fn>(), name, cppName);
+        auto fnX = new ExternalFn(&makeExternFnNode<SimNodeType,FuncT>, reinterpret_cast<ExternFnAddress>(fn), makeJitTarget<SimNodeType,FuncT,fn>(), name, cppName);
         vector<TypeDeclPtr> types(2);
         types[0] = makeType<RetType>(lib);
         types[1] = makeType<ArgType>(lib);
@@ -298,10 +286,8 @@ namespace das
     template <typename SimNodeType, typename FuncT, FuncT fn, typename QQ = defaultTempFn>
     inline auto addExternInlineNode ( Module & mod, const ModuleLibrary & lib, const char * name, SideEffects seFlags,
                                       const char * cppName = nullptr, QQ && tempFn = QQ() ) {
-        auto fnX = new ExternalFnInline<FuncT, fn, SimNodeType, FuncT>(makeJitTarget<SimNodeType,FuncT,fn>(), name, lib, cppName);
-        tempFn(fnX);
-        addExternFunc(mod, fnX, SimNodeType::IS_CMRES, seFlags);
-        return fnX;
+        return addExternFnTo(mod, &makeExternNttpNode<SimNodeType>, nullptr, makeJitTarget<SimNodeType,FuncT,fn>(), name,
+            makeFuncArgs<FuncT>::maker, lib, cppName, true, tempFn, SimNodeType::IS_CMRES, seFlags);
     }
 
     template <typename FuncT, FuncT fn, typename QQ = defaultTempFn>
@@ -316,22 +302,19 @@ namespace das
     inline auto addExternInlineEx ( Module & mod, const ModuleLibrary & lib, const char * name, SideEffects seFlags,
                                     const char * cppName = nullptr, QQ && tempFn = QQ() ) {
         using SimNodeType = SimNode_ExtFuncCallInline<FuncT, fn>;
-        auto fnX = new ExternalFnInline<FuncT, fn, SimNodeType, FuncArgT>(makeJitTarget<SimNodeType,FuncT,fn>(), name, lib, cppName);
-        tempFn(fnX);
-        addExternFunc(mod, fnX, SimNodeType::IS_CMRES, seFlags);
-        return fnX;
+        return addExternFnTo(mod, &makeExternNttpNode<SimNodeType>, nullptr, makeJitTarget<SimNodeType,FuncT,fn>(), name,
+            makeFuncArgs<FuncArgT>::maker, lib, cppName, true, tempFn, SimNodeType::IS_CMRES, seFlags);
     }
 
     template <typename FuncT, FuncT fn, template <typename FuncTT> class SimNodeT = SimNode_ExtFuncCall, typename QQ = defaultTempFn>
     inline auto addExtern ( Module & mod, const ModuleLibrary & lib, const char * name, SideEffects seFlags,
                                   const char * cppName = nullptr, QQ && tempFn = QQ() ) {
         using SimNodeType = SimNodeT<FuncT>;
-        auto fnX = new ExternalFn<FuncT, SimNodeType, FuncT>(fn, makeJitTarget<SimNodeType,FuncT,fn>(), name, lib, cppName);
-        tempFn(fnX);
+        auto fnX = addExternFnTo(mod, &makeExternFnNode<SimNodeType,FuncT>, reinterpret_cast<ExternFnAddress>(fn), makeJitTarget<SimNodeType,FuncT,fn>(),
+            name, makeFuncArgs<FuncT>::maker, lib, cppName, false, tempFn, SimNodeType::IS_CMRES, seFlags);
 #if VERIFY_JIT_ARGUMENTS
         VerifyFn<FuncT, fn>::verify(fnX);
 #endif
-        addExternFunc(mod, fnX, SimNodeType::IS_CMRES, seFlags);
         return fnX;
     }
 
@@ -339,7 +322,7 @@ namespace das
     inline auto makeExtern ( const ModuleLibrary & lib, const char * name,
                                 const char * cppName = nullptr, QQ && tempFn = QQ() ) {
         using SimNodeType = SimNodeT<FuncT>;
-        auto fnX = new ExternalFn<FuncT, SimNodeType, FuncT>(fn, makeJitTarget<SimNodeType,FuncT,fn>(), name, lib, cppName);
+        auto fnX = makeExternalFn<SimNodeType,FuncT,FuncT>(fn, makeJitTarget<SimNodeType,FuncT,fn>(), name, lib, cppName);
         tempFn(fnX);
 
         if (!SimNodeType::IS_CMRES) {
@@ -361,12 +344,11 @@ namespace das
     inline auto addExternEx ( Module & mod, const ModuleLibrary & lib, const char * name, SideEffects seFlags,
                                   const char * cppName = nullptr, QQ && tempFn = QQ() ) {
         using SimNodeType = SimNodeT<FuncT>;
-        auto fnX = new ExternalFn<FuncT, SimNodeType, FuncArgT>(fn, makeJitTarget<SimNodeType,FuncT,fn>(), name, lib, cppName);
-        tempFn(fnX);
+        auto fnX = addExternFnTo(mod, &makeExternFnNode<SimNodeType,FuncT>, reinterpret_cast<ExternFnAddress>(fn), makeJitTarget<SimNodeType,FuncT,fn>(),
+            name, makeFuncArgs<FuncArgT>::maker, lib, cppName, false, tempFn, SimNodeType::IS_CMRES, seFlags);
 #if VERIFY_JIT_ARGUMENTS
         VerifyFn<FuncT, fn>::verify(fnX);
 #endif
-        addExternFunc(mod, fnX, SimNodeType::IS_CMRES, seFlags);
         return fnX;
     }
 
@@ -375,7 +357,7 @@ namespace das
         const char * cppName = nullptr, QQ && tempFn = QQ() )
     {
         using SimNodeType = SimNodeT<FuncT>;
-        auto fnX = new ExternalFn<FuncT, SimNodeType, FuncT>(fn, makeJitTarget<SimNodeType,FuncT,fn>(), name, lib, cppName);
+        auto fnX = makeExternalFn<SimNodeType,FuncT,FuncT>(fn, makeJitTarget<SimNodeType,FuncT,fn>(), name, lib, cppName);
         tempFn(fnX);
         fnX->result->temporary = true;
 #if VERIFY_JIT_ARGUMENTS
