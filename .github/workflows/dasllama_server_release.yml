@@ -15,16 +15,16 @@ name: dasllama-server release
 #     A daslang tag (v*) runs nothing here.
 #   * workflow_dispatch - full matrix build + smoke; uploads to the rolling release only when
 #     the `publish` input is set. A dispatch without it is a build check, nothing moves.
-#   * push on a branch of this file or of what the bundle carries (the server, the watchdog,
+#   * a pull request editing this file or what the bundle carries (the server, the watchdog,
 #     daspkg, dasHV, the benchmark companion's script and the rows it drives, the class
 #     profiles a fat build clones its kernels from) - the same build check, as workflow
 #     artifacts, so an edit proves itself before it reaches master (a dispatch needs the file
-#     on master). The engine itself is not on the list: every dasLLAMA push rebuilding four
+#     on master). The engine itself is not on the list: every dasLLAMA pull request rebuilding four
 #     fat bundles is the price a release cut pays once. Its exes are split (`daspkg release
 #     --split`) and its Windows tree links without LTO, which builds faster; a release and a
 #     dispatch build the form that ships: one-unit exes, LTO on.
 # No other job compiles these trees with the same compiler, modules and flags, so the nightly's
-# `dasllama_seed` job compiles them as a push does and saves the sccache slots a push restores.
+# `dasllama_seed` job compiles them as a pull request does and saves the sccache slots a pull request restores.
 # Off Windows a release restores them too; the Windows release tree has the objects of the
 # nightly's LLVM job.
 #
@@ -35,8 +35,7 @@ name: dasllama-server release
 # it, and 22.04's (glibc 2.35) admits Debian 12 and every later Ubuntu, where 24.04's (2.39)
 # refused Debian 12 with `GLIBC_2.38 not found`.
 on:
-  push:
-    branches-ignore: [master]
+  pull_request:
     paths:
       - '.github/workflows/dasllama_server_release.yml'
       - 'utils/dasllama-server/**'
@@ -67,7 +66,7 @@ defaults:
 permissions:
   contents: write
 
-# a push burst on one branch keeps only the newest build; a release run is never cancelled
+# a push burst on one pull request keeps only the newest build; a release run is never cancelled
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'release' && github.event.release.tag_name || github.ref }}
   cancel-in-progress: ${{ github.event_name != 'release' }}
@@ -134,7 +133,7 @@ jobs:
           echo "VCPKG_ROOT=$(pwd)/vcpkg" >> $GITHUB_ENV
           rm -rf vcpkg/buildtrees vcpkg/downloads vcpkg/packages
 
-      - if: runner.os != 'Windows' || github.event_name == 'push'
+      - if: runner.os != 'Windows' || github.event_name == 'pull_request'
         uses: ./.github/actions/sccache-slot
         with:
           mode: restore
@@ -142,17 +141,17 @@ jobs:
           sccache-size: ${{ runner.os == 'Windows' && '1000M' || '400M' }}
 
       # a Windows release compiles with LTO, as the nightly's LLVM job does, and reads its slot
-      - if: runner.os == 'Windows' && github.event_name != 'push'
+      - if: runner.os == 'Windows' && github.event_name != 'pull_request'
         uses: mozilla-actions/sccache-action@v0.0.10
 
       - name: Configure sccache (Windows release)
-        if: runner.os == 'Windows' && github.event_name != 'push'
+        if: runner.os == 'Windows' && github.event_name != 'pull_request'
         run: |
           echo "SCCACHE_DIR=${{ runner.temp }}/sccache" >> $GITHUB_ENV
           echo "SCCACHE_CACHE_SIZE=2000M" >> $GITHUB_ENV
 
       - name: Restore sccache objects (Windows release)
-        if: runner.os == 'Windows' && github.event_name != 'push'
+        if: runner.os == 'Windows' && github.event_name != 'pull_request'
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/sccache
@@ -160,7 +159,7 @@ jobs:
           restore-keys: sccache-windows-64-Release-llvm@
 
       - name: Configure and build daslang with the release modules
-        run: bash ci/dasllama_tree.sh ${{ github.event_name == 'push' && 'build-check' || 'build' }}
+        run: bash ci/dasllama_tree.sh ${{ github.event_name == 'pull_request' && 'build-check' || 'build' }}
 
       - name: Compiler cache hits
         run: sccache --show-stats
@@ -171,7 +170,7 @@ jobs:
           if [[ "${{ runner.os }}" == "Windows" ]]; then DASLANG=bin/daslang.exe; else DASLANG=bin/daslang; fi
           test -x "$DASLANG"
           "$DASLANG" utils/daspkg/main.das -- release --fat ${{ matrix.fat_class }} --compile-threads auto \
-            ${{ github.event_name == 'push' && '--split' || '' }} --root utils/dasllama-server --out dist
+            ${{ github.event_name == 'pull_request' && '--split' || '' }} --root utils/dasllama-server --out dist
 
       - name: Smoke-test the bundle
         # the server has no --help (its flag is --show-help, and an unknown flag is ignored), so the
