@@ -743,19 +743,19 @@ def from_XML(node : xml_node; anything : auto(TT)) {  // nolint:STYLE038 - stati
         return <- ret
     } static_elif (typeinfo is_struct(anything)) {
         var ret <- default<TT -const>
-        apply(ret) $(name : string; var field; annotations) {
-            static_let("{typeinfo typename(type<TT-const-&>)}`{name}") {
-                var fieldState : JsonFieldState
-                var fieldStateParsed : bool = false
-            }
-            if (!fieldStateParsed) {
-                fieldState <- parse_json_annotation(name, annotations)
-                fieldStateParsed = true
-            }
-            let ch = child(node, fieldState.argName)
+        static_let("{typeinfo typename(type<TT-const-&>)}") {
+            var fieldStates : array<JsonFieldState>
+        }
+        if (empty(fieldStates)) {
+            fieldStates <- json_field_states(ret)
+        }
+        var fieldIndex = 0
+        apply(ret) $(_name : string; var field) {
+            let ch = child(node, fieldStates[fieldIndex].argName)
             if (ch.ok) {
                 move_to_ref(field, _::from_XML(ch, decltype_noref(field)))
             }
+            fieldIndex++
         }
         return <- ret
     } static_elif (typeinfo is_tuple(anything)) {
@@ -891,33 +891,25 @@ def XML(var node : xml_node; value : auto(TT)) {  // nolint:STYLE038 - static_if
             _::XML(ch, item)
         }
     } static_elif (typeinfo is_struct(value)) {
-        apply(value) $(name : string; field; annotations) {
+        static_let("{typeinfo typename(type<TT-const-&>)}") {
+            var fieldStates : array<JsonFieldState>
+        }
+        if (empty(fieldStates)) {
+            fieldStates <- json_field_states(value)
+        }
+        var fieldIndex = 0
+        apply(value) $(_name : string; field) {
             static_if (typeinfo is_function(field)) {
                 pass
             } static_elif (typeinfo is_void_pointer(field)) {
                 pass
             } static_elif (typeinfo is_pointer(field)) {
                 if (field != null) {
-                    static_let("{typeinfo typename(type<TT-const-&>)}`{name}") {
-                        var fieldState : JsonFieldState
-                        var fieldStateParsed : bool = false
-                    }
-                    if (!fieldStateParsed) {
-                        fieldState <- parse_json_annotation(name, annotations)
-                        fieldStateParsed = true
-                    }
-                    var ch = append_child(node, fieldState.argName)
+                    var ch = append_child(node, fieldStates[fieldIndex].argName)
                     _::XML(ch, field)
                 }
             } else {
-                static_let("{typeinfo typename(type<TT-const-&>)}`{name}") {
-                    var fieldState : JsonFieldState
-                    var fieldStateParsed : bool = false
-                }
-                if (!fieldStateParsed) {
-                    fieldState <- parse_json_annotation(name, annotations)
-                    fieldStateParsed = true
-                }
+                let fieldState & = unsafe(fieldStates[fieldIndex])
                 // No `return` to replace a field: a `return` routes the whole apply walk to the slow
                 // per-field invoke fallback (PR #3008). Pivot on a static type guard with an explicit
                 // default `else` so the block stays return-free and inlines.
@@ -942,6 +934,7 @@ def XML(var node : xml_node; value : auto(TT)) {  // nolint:STYLE038 - static_if
                     _::XML(ch, field)
                 }
             }
+            fieldIndex++
         }
     } static_elif (typeinfo is_tuple(value)) {
         apply(value) $(name : string; field) {

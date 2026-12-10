@@ -443,6 +443,15 @@ def public parse_json_annotation(name : string; annotation : array<tuple<name : 
     return <- fieldState
 }
 
+def public json_field_states(value : auto(TT)) : array<JsonFieldState> {
+    //! Parses the JSON annotations of each field, in field order.
+    var states : array<JsonFieldState>
+    apply(value) $(name : string; _field; annotations) {
+        states |> emplace <| parse_json_annotation(name, annotations)
+    }
+    return <- states
+}
+
 [unused_argument(anything)]
 def from_JV(v : JsonValue const explicit?; anything : auto(TT)) {
     //! Parse a JSON value and return the corresponding value of any type.
@@ -468,18 +477,18 @@ def from_JV(v : JsonValue const explicit?; anything : auto(TT)) {
     } static_elif (typeinfo is_struct(anything)) {
         var ret <- default<TT -const>
         if (v == null || !(v.value is _object)) return <- ret
-        apply(ret) $(name : string; var field; annotations) {
-            static_let("{typeinfo typename(type<TT-const-&>)}`{name}") {
-                var fieldState : JsonFieldState
-                var fieldStateParsed : bool = false
-            }
-            if (!fieldStateParsed) {
-                fieldState <- parse_json_annotation(name, annotations)
-                fieldStateParsed = true
-            }
-            (v as _object) |> get(fieldState.argName) $(val) {
+        static_let("{typeinfo typename(type<TT-const-&>)}") {
+            var fieldStates : array<JsonFieldState>
+        }
+        if (empty(fieldStates)) {
+            fieldStates <- json_field_states(ret)
+        }
+        var fieldIndex = 0
+        apply(ret) $(_name : string; var field) {
+            (v as _object) |> get(fieldStates[fieldIndex].argName) $(val) {
                 move_to_ref(field, _::from_JV(val, decltype_noref(field)))
             }
+            fieldIndex++
         }
         return <- ret
     } static_elif (typeinfo is_tuple(anything)) {
@@ -553,32 +562,24 @@ def JV(value : auto(TT)) : JsonValue? { // nolint:STYLE038 — flat static_if di
         return _::JV(value)
     } static_elif (typeinfo is_struct(value)) {
         var map : table<string; JsonValue?>
-        apply(value) $(name : string; field; annotations) {
+        static_let("{typeinfo typename(type<TT-const-&>)}") {
+            var fieldStates : array<JsonFieldState>
+        }
+        if (empty(fieldStates)) {
+            fieldStates <- json_field_states(value)
+        }
+        var fieldIndex = 0
+        apply(value) $(_name : string; field) {
             static_if (typeinfo is_function(field)) {
                 pass
             } static_elif (typeinfo is_void_pointer(field)) {
                 pass
             } static_elif (typeinfo is_pointer(field)) {
                 if (field != null) {
-                    static_let("{typeinfo typename(type<TT-const-&>)}`{name}") {
-                        var fieldState : JsonFieldState
-                        var fieldStateParsed : bool = false
-                    }
-                    if (!fieldStateParsed) {
-                        fieldState <- parse_json_annotation(name, annotations)
-                        fieldStateParsed = true
-                    }
-                    map |> insert(fieldState.argName, _::JV(field))
+                    map |> insert(fieldStates[fieldIndex].argName, _::JV(field))
                 }
             } else {
-                static_let("{typeinfo typename(type<TT-const-&>)}`{name}") {
-                    var fieldState : JsonFieldState
-                    var fieldStateParsed : bool = false
-                }
-                if (!fieldStateParsed) {
-                    fieldState <- parse_json_annotation(name, annotations)
-                    fieldStateParsed = true
-                }
+                let fieldState & = unsafe(fieldStates[fieldIndex])
                 var skip = false   // nolint:LINT003,LINT019 — written only in static_if branches; some instantiations write, some don't
                 if (fieldState.optional) {
                     static_if (typeinfo is_string(field)) {
@@ -630,6 +631,7 @@ def JV(value : auto(TT)) : JsonValue? { // nolint:STYLE038 — flat static_if di
                     }
                 }
             }
+            fieldIndex++
         }
         return _::JV(map)
     } static_elif (typeinfo is_tuple(value)) {

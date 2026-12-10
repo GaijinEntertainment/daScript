@@ -635,7 +635,7 @@ def document_module_json_boost(_root : string) {
         group_by_regex("Element access operators", mod, %regex~(\[\]|\?\[\]|\?\.|\.|key_exists)$%%),
         group_by_regex("Null coalescing operators", mod, %regex~(\?\?)$%%),
         group_by_regex("Value extraction", mod, %regex~(\?\.)?`value$%%),
-        group_by_regex("Annotation parsing", mod, %regex~(parse_json_annotation)$%%)
+        group_by_regex("Annotation parsing", mod, %regex~(parse_json_annotation|json_field_states)$%%)
     )
     document("Boost package for JSON", mod, "json_boost.rst", groups)
 }
