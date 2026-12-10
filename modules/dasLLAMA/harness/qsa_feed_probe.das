@@ -9,6 +9,7 @@ options _dasllama_internal = true
 // record is its argmax and its logits at `SAMPLE` token ids spread over the vocabulary.
 //
 //   daslang -jit modules/dasLLAMA/harness/qsa_feed_probe.das -- <gguf> --side cpu|metal --out <file> [--prompt N] [--steps N]
+//       [--greedy] [--census] [--quiet-ms N]
 //   daslang -jit modules/dasLLAMA/harness/qsa_feed_probe.das -- <gguf> --cmp <cpu file>,<metal file>
 //   daslang -jit modules/dasLLAMA/harness/qsa_feed_probe.das -- <gguf> --side planes --prompt N --steps S
 //   daslang -jit modules/dasLLAMA/harness/qsa_feed_probe.das -- <gguf> --side gen --lengths 2100,4200 --steps 200
@@ -20,6 +21,10 @@ options _dasllama_internal = true
 // with the plain one-stream walk of its prompt and arm: the first id they part at and the plain walk's top-two logit gap
 // there. After a walk every stream's indexer planes are checked: the device's raw and pooled keys against the host's, the
 // host's pooled keys against a pooling of its own raw keys.
+//
+// The metal side's "ms a step" is a decode's only under --greedy: the engine chains the next step off its own pick, and a
+// step fed another id discards the chained one and runs again. --census prints the timed steps' kernels by dispatches a
+// step; --quiet-ms N sleeps ahead of the first timed step, so a GPU recording's last burst of activity is the timed steps.
 
 require dasllama/dasllama_transformer
 require dasllama/dasllama_load
@@ -40,6 +45,7 @@ require dasllama/dasllama_gpu_tier   // gpu_kv_fixed_room_: the gen side's state
 require ?das_metal dasllama/dasllama_metal_dflash   // nolint:STYLE030,LINT019 - the drafter's device pass registers at init
 require daslib/jobque_boost
 require daslib/clargs
+require daslib/cmp   // cmp_by: the census rows, most dispatched first
 require daslib/fio
 require daslib/strings_boost   // split: the compare's two files
 require math
@@ -89,6 +95,16 @@ struct Args {
     @clarg_name = "pick-trace"
     @clarg_doc = "The metal side records the first window's pick lists at the first, middle and last indexer layer and reports the picked blocks' ages and the share of a 32-row tile's 16-key steps no row of it picks, at depths 4K, 8K, 16K and 32K"
     pick_trace : bool
+
+    @clarg_doc = "The metal side prints every kernel the timed steps dispatched with its dispatches a step, most first"
+    census : bool
+
+    @clarg_doc = "The steps feed each row's own argmax, not the fixed stream: the timing a greedy decode's, whose chained next step a forced id would discard"
+    greedy : bool
+
+    @clarg_name = "quiet-ms"
+    @clarg_doc = "Milliseconds the run sleeps ahead of its first timed step: a GPU recording's timed steps are then the activity after its last silence"
+    quiet_ms : int = 0
 
     @clarg_doc = "Tokens fed as one window ahead of the steps (0: none)"
     prompt : int = 0
@@ -317,6 +333,38 @@ def pick_trace_window(cfg : Args; c : Config; on : bool) {
     }
 }
 
+//! the steps past the windows: `nsteps` ids fed one a step - the stream's, or under `--greedy` each row's own pick - their rows
+//! recorded, and the steps past the first `STEPS_WARM` timed and, on the metal side under `--census`, counted by kernel
+def feed_steps(cfg : Args; tr : Model; var s : Session; ids : array<int64>; np, nsteps : int64; metal : bool; var rows : array<float>) {
+    let vocab = tr.config.vocab_size
+    var step_usec = 0l
+    for (st in range64(nsteps)) {
+        var inscope one <- [cfg.greedy && (np > 0l || st > 0l) ? top_two(s.logits, vocab).top : ids[np + st]]
+        static_if (typeinfo builtin_module_exists(das_metal)) {
+            if (metal && st == STEPS_WARM) {
+                metal_kernel_coverage_reset()
+            }
+        }
+        if (st == STEPS_WARM && cfg.quiet_ms > 0) {
+            sleep(uint(cfg.quiet_ms))
+        }
+        let t0 = ref_time_ticks()
+        eval_(tr, s, one)
+        if (st >= STEPS_WARM) {
+            step_usec += int64(get_time_usec(t0))
+        }
+        put_row(rows, np + st, s.logits, vocab)
+    }
+    return if (nsteps <= STEPS_WARM)
+    let timed = nsteps - STEPS_WARM
+    print("PROBE steps: {timed} steps past the first {STEPS_WARM}, {double(step_usec) / 1000.0lf / double(timed)} ms a step\n")
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        if (metal && cfg.census) {
+            print_step_census(timed)
+        }
+    }
+}
+
 def run_side(cfg : Args) : int {
     let np1 = int64(cfg.prompt)
     let np2 = int64(cfg.prompt2)
@@ -350,29 +398,20 @@ def run_side(cfg : Args) : int {
         if (np1 > 0l) {
             pick_trace_window(cfg, c, true)
             var inscope win <- [for (i in range64(np1)); ids[i]]
+            let t0 = ref_time_ticks()
             eval_(tr, s, win)
+            print("PROBE window: {np1} tokens in {double(get_time_usec(t0)) / 1000.0lf} ms\n")
             put_row(rows, np1 - 1l, s.logits, vocab)
             pick_trace_window(cfg, c, false)
         }
         if (np2 > 0l) {
             var inscope win2 <- [for (i in range64(np1, np)); ids[i]]
+            let t0 = ref_time_ticks()
             eval_(tr, s, win2)
+            print("PROBE window: {np2} tokens behind {np1} in {double(get_time_usec(t0)) / 1000.0lf} ms\n")
             put_row(rows, np - 1l, s.logits, vocab)
         }
-        var step_usec = 0l
-        for (st in range64(nsteps)) {
-            var inscope one <- [ids[np + st]]
-            let t0 = ref_time_ticks()
-            eval_(tr, s, one)
-            if (st >= STEPS_WARM) {
-                step_usec += int64(get_time_usec(t0))
-            }
-            put_row(rows, np + st, s.logits, vocab)
-        }
-        if (nsteps > STEPS_WARM) {
-            let timed = nsteps - STEPS_WARM
-            print("PROBE steps: {timed} steps past the first {STEPS_WARM}, {double(step_usec) / 1000.0lf / double(timed)} ms a step\n")
-        }
+        feed_steps(cfg, tr, s, ids, np, nsteps, metal, rows)
         static_if (typeinfo builtin_module_exists(das_metal)) {
             if (metal) {
                 print("PROBE score: {metal_qsa_score_mt_served()} score dispatches on the matrix-unit form\n")
@@ -513,6 +552,17 @@ def walk_plain(tr : Model; var s : Session; prompt : array<int64>; steps : int64
         }
     }
     return <- w
+}
+
+//! every kernel dispatched since the census reset with its dispatches a step over `timed` steps, most first
+def print_step_census(timed : int64) {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        var inscope rows <- metal_kernel_coverage_served()
+        sort(rows) <| cmp_by(-_.n, _.name)
+        for (r in rows) {
+            print("PROBE census: {double(r.n) / double(timed)} a step {r.name}\n")
+        }
+    }
 }
 
 //! the speculative greedy walk: the prompt prefilled with the head's warm, then a round (`mtp_spec_round`) after every id -
