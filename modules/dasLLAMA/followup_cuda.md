@@ -189,3 +189,12 @@
     entry). The hyper-connection chain never asks the by-expert chain (`crd_moe_wide`), so one stream's verify rows
     and a wave of alike prompts decode an expert a pick. Done = a down form at the read rate at ninety distinct
     experts, and the by-expert chain raced on the hyper-connection chain where a step touches few experts.
+37. **A turn's prompt window costs 31 ms before its first row, and sixteen decoding streams wait it out.** Under the
+    sixteen-agent server test a turn opens with a window of 70 to 1,755 rows about twice a second, ahead of the next
+    decode step (`ARCHITECTURE_ENGINE_SERVING.md#prefill-first`): 15% of the run. 17 ms of a window's fixed part is
+    the weights read once - the expert schedule's short column reads every expert's tile from 70 rows on - and 10 ms
+    is not: the attention over the stream's history at 6.8 ms (the gather, the tile, and the nvfp4 mirror decoded to
+    f16 shadows), the router GEMM at 65 us a launch whatever the rows, 1.4 ms idle at the logits read, 292
+    `SplitKReduce` launches (`PERF_LEDGER.md`, the 2026-12-10 server test entry). Done = a window of a few hundred
+    rows reading the mirror as the decode attention does, a router launch sized by its rows, no idle at the window's
+    end, and the server test's prompt share re-measured.

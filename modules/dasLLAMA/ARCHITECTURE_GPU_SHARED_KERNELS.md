@@ -265,8 +265,8 @@ leading rows off the entry image), the f32 beta/alpha tile `DnBaGemmT` (a workgr
 stamp's element type `XT`: the Vulkan window's f32 normed rows, the CUDA window's f16 feed), and the router GEMV `RouterGemvT` over the common
 `GkRouterGemv` (the f32 arm's beta and alpha rows in one dispatch: `ne` 2 nvh split at nvh between the beta base and the g base). A home's leaf calls
 the body under its own kernel annotation and dispatch line (`dn_step_body`, `dn_scan_body`, `dn_scan_chunk_body`, `dn_conv_body`, `dn_gate_body`,
-`tail_ring_body`, `dn_ba_body`, `router_body`); the Vulkan home's capture tail `DnCapTail` stays its own leaf over `DnTailT`, since the CUDA home
-installs no snapshot seats.
+`tail_ring_body`, `dn_ba_body`, `router_body`); the capture tail `DnCapTailT` over `DnTailT` (`cap_tail_body`: a capture's window tail into the
+checkpoint rows) is stamped by both homes, each for its own snapshot seats.
 
 **The smalls plane is one layout on both homes** (`DN_SM_*`, `DN_WINDOW`, `DN_MAX_*`, the per-step scratch sizes
 `DND_*`): the beta and g rows a window deep at `DN_SM_BETA` / `DN_SM_G`, the conv taps at `DN_SM_TAPS`, the out-norm

@@ -12611,3 +12611,62 @@ pp4096 at 4 / 8 / 16 streams 20,287 / 20,456 / 20,392 -> 20,391 / 20,467 / 20,49
 6.7763 (1,803); the seat on, nvfp4 6.8384 (1,787), +0.0091 +- 0.0058 nats against f16 paired.
 
 One run a cell unless a count of runs is given.
+
+### Three servers on the server test, and where its time goes (2026-12-10, pod: RTX PRO 6000 Blackwell 96 GB - 188 SMs, NVRTC 13.4, knees minted; CUDA; `direction-grade`)
+
+Qwen4-35B-A3B NVFP4, `harness/load_bench.das --agents 16 --minutes 3`, 16 streams of 32,768, drafting off, every server
+greedy. Ours at commit `8c4978f8ae` - the indexer's seat on, an nvfp4 K/V mirror, the float query - and llama.cpp
+(`40bf364`, `-np 16 -c 524288 --temp 0`) load one GGUF, routed experts in NVFP4 and dense planes in Q8_0; SGLang
+(`1aa4540dc6`) loads the safetensors checkpoint that GGUF's layout comes from, the same expert planes and dense planes
+in BF16.
+
+| Server | Seed | Turns | Generated tok/s | Prefilled tok/s | Off script | Cut | Plain-text conversations (turns) | Turns to the cap |
+|---|---|---|---|---|---|---|---|---|
+| ours | 1 | 355 | 1,077.3 | 2,074 | 14 | 7 | 2 (5) | 12 |
+| ours, profiling build | 1 | 356 | 1,077.6 | 2,074 | 14 | 7 | 2 (5) | 12 |
+| SGLang | 1 | 397 | 1,099.5 | 4,114 | 8 | 7 | 1 (2) | 11 |
+| SGLang | 2 | 409 | 1,133.1 | 4,942 | 3 | 3 | 0 | 3 |
+| SGLang | 3 | 357 | 1,160.0 | 4,496 | 7 | 7 | 0 | 8 |
+| llama.cpp | 1 | 231 | 534.3 | 1,562 | 2 | 1 | 0 | 2 |
+| llama.cpp, 6 minutes | 1 | 429 | 554.4 | 1,256 | 6 | 6 | 0 | 7 |
+
+A plain-text conversation is one whose reply ends with no tool call and whose later replies follow it; a turn to the cap
+is a reply that runs to its token limit with no call; both are counted over every turn the run recorded, the ones
+past the window too. SGLang's seed 1 ran beside a build on the host.
+
+**The same run under NVRTC 13.0** (a toolkit install had put it ahead of 13.4 in the loader's order; the knees stay
+raced under 13.4): 382 turns, 1,020.6 tokens a second, 7 off script, 5 cut, no plain-text conversation - the engine
+5% slower, and the conversations that slip not the ones that slip under 13.4. Under it too, an f16 mirror at seeds 2
+and 3: 351 turns, 1,003.9, 6 and 3, two plain-text conversations of one turn each; 375 turns, 978.0, 19 and 2, two
+conversations of 16 turns and one. The float query at seeds 2 and 3 (seed 2 under 13.4 beside the install, seed 3
+under 13.0): 393 turns, 1,030.2, 7 and 6, none; 367 turns, 1,013.7, 5 and 5, none.
+
+**Tokens a second by 15-second slice of the run**, the twelve whole slices: ours 936 / 1,194 / 1,137 / 1,102 / 1,042 /
+1,066 / 1,110 / 1,058 / 1,028 / 1,035 / 1,082 / 1,131; SGLang seed 1 722 / 888 / 973 / 1,125 / 1,143 / 1,172 / 1,197 /
+1,215 / 1,214 / 1,160 / 1,153 / 1,227, seed 2 1,022 / 1,168 / 1,140 / 1,188 / 1,160 / 1,112 / 1,016 / 1,072 / 1,085 /
+1,180 / 1,178 / 1,270, seed 3 992 / 1,130 / 1,147 / 1,095 / 1,114 / 1,159 / 1,174 / 1,172 / 1,227 / 1,250 / 1,201 /
+1,254.
+
+**Where our run's time goes** (the profiling build, 35 five-second windows; every tick carries 15 or 16 rows): the
+decode batch is 11.35 ms a tick, from the run's first window to its last - context depth adds nothing - against the
+model bench's 10.2 ms a step, whose sixteen streams decode one prompt and so pick few distinct experts a layer. The
+step's time outside the decode batch is 14.9% of the wall and fits 38.2 ms a prompt window plus 0.0471 ms a token
+(21,242 tokens a second), about half each; a prompt window runs ahead of the next decode step, so every decoding
+stream waits it out. The engine's own host sections are under 1%.
+
+**The decode step under this load** (Nsight, 1,316 steps folded by end deltas, 1,147 launches, 12.16 ms traced): the
+routed experts 5.12 ms (`KqGemvNv4` 80 x 38.9 us, `KqGemvNv4Xb` 40 x 50.2 us), the dense rows `Q8RowsMmaN` 2.17 ms over
+243 launches, the mixers `HcMixOneQ8` 1.18 ms over 81, the recurrent step `DnStepSigHold` 1.09 ms over 30, the
+attention `DaAttnNv4Qsa` 0.78 ms over 10 with the indexer's select, projection, rotate and score 0.49 ms, `Q8GemvN8`
+0.31 ms, `TopKN` 0.20 ms, and about 480 launches of 3 us or less. The step reads about 10.4 GB of weights, 7.3 ms at
+the card's 1.43 TB/s.
+
+**A prompt window's fixed cost** (the same capture, 31 windows of 70 to 1,755 rows, a line a kernel over the row
+count): 31.1 ms fixed and 56.9 ms a 1,000 rows, traced. The fixed part: the expert schedule's short column
+`Nv4Fp4MmqMoeS` 11.19 ms - every expert's tile, so every expert's weights once; the dense planes once, 6.0 ms
+(`Q8MmqSk` 3.42, `F16GemmCm2` 1.07, `Q8Cm2S` 0.82, `Q8Gemv` 0.36, `Q8MmqY16` 0.35); the attention over the stream's
+history 6.8 ms (`FaGatherH256G` 2.56, `FaMmaH256GQsa` 2.14, `KvNv4Shadow` 2.08 - the mirror decoded to f16 shadows),
+which follows the depth and not the window; `RouterGemmHalf` 2.79 ms at 65 us a launch whatever the rows; 1.44 ms idle
+at the logits read; `SplitKReduce` 0.89 ms over 292 launches.
+
+One run a cell.
