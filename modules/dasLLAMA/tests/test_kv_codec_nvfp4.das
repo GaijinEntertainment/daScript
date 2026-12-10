@@ -8,6 +8,9 @@ require dasllama/dasllama_common   // kv_store_row / kv_load_row: the CPU cache'
 require dasllama/dasllama_kv_codec   // the nvfp4 codec's kernels under unit test
 require dasllama/dasllama_kv_dtype
 require daslib/fp4_cvt   // f32_to_ue4m3 / f32_to_e2m1: the nvfp4 encoders the codec and the kernel homes share
+require daslib/math_bits   // float_bits_to_uint: a decoded scale compared by its bits
+require dasllama/dasllama_gpu_math   // nvfp4kv_quant2, nvfp4kv_scale_half: the decode pair every home's kernels read
+require dasllama/dasllama_kqformat   // mx4_lut: the CPU codec's table of doubled e2m1 values
 require _compares   // sin_row
 require math
 
@@ -402,4 +405,26 @@ def test_kv_dtype_nvfp4(t : T?) {
     t |> equal(kv_dtype_of(int(KVDtype.nvfp4)), KVDtype.nvfp4, "its ordinal names it")
     let named = kv_dtype_named("NVFP4")
     t |> success(named.known && named.dt == KVDtype.nvfp4, "the spelling, any case")
+}
+
+[test(description = "The nvfp4 decode pair every home's kernels read, over every input: `nvfp4kv_quant2` reads each of the 16 e2m1 nibbles as the CPU codec's table entry, bits above the nibble ignored, and `nvfp4kv_scale_half` reads each scale byte as half the E4M3 value of its low seven bits bit for bit - the subnormal bytes among them - and both NaN codes as NaN")]
+def test_kv_codec_nvfp4_decode_pair(t : T?) {
+    let lut = mx4_lut()
+    for (n in urange(16u)) {
+        t |> equal(nvfp4kv_quant2(n), float(lut[n]), "nibble {n} reads the table's doubled value")
+        t |> equal(nvfp4kv_quant2(n | 0xA5F0u), float(lut[n]), "nibble {n} under higher bits reads the same value")
+    }
+    var subnormal = 0
+    var nans = 0
+    for (b in urange(256u)) {
+        let got = float_bits_to_uint(nvfp4kv_scale_half(b))
+        if ((b & 0x7Fu) == 0x7Fu) {
+            nans += (got & 0x7F800000u) == 0x7F800000u && (got & 0x7FFFFFu) != 0u ? 1 : 0
+            continue
+        }
+        t |> equal(got, float_bits_to_uint(0.5 * f8_e4m3_f32(b & 0x7Fu)), "scale byte {b} reads half its E4M3 value bit for bit")
+        subnormal += (b & 0x7Fu) < 8u ? 1 : 0
+    }
+    t |> equal(subnormal, 16, "the bytes swept hold every subnormal scale, under both sign bits")
+    t |> equal(nans, 2, "both NaN codes read NaN")
 }

@@ -5384,7 +5384,9 @@ the uncached CPU form of `test_gpu_resident_qwen2`, and its control `kv_codec_ke
 keeping tq4 - on the uncached CPU form of `test_gpu_resident_qwen3`.
 `test_kv_codec_nvfp4.das` - model-free, never skips: the nvfp4 K/V codec's CPU units - `f32_to_ue4m3` and `f32_to_e2m1`
 against search references at every code, midpoint and a hair to each side, with their saturation and the negative zero;
-`quantize_nvfp4kv_row` writing the reference's bytes over four sub-blocks at different magnitudes, every element read back
+the decode pair every home's kernels read, over every input (`test_kv_codec_nvfp4_decode_pair`: `nvfp4kv_quant2` against the
+CPU codec's table on the 16 nibbles, `nvfp4kv_scale_half` against half the E4M3 value on every scale byte bit for bit, both
+NaN codes NaN); `quantize_nvfp4kv_row` writing the reference's bytes over four sub-blocks at different magnitudes, every element read back
 within one scale of its source and as the layout's value (a source element's sign flipped and a poisoned code byte the
 controls), each sub-block's largest on code 7, re-quantizing its dequant byte-identical; the edges (an all-zero sub-block
 at scale byte 1, one past the range at 0x7E, a poisoned group reading NaN); `dot_nvfp4kv` within 1e-4 relative of the
