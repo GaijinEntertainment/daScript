@@ -181,6 +181,11 @@ namespace das {
 
     using AssumeScope = NamedStack<AssumeEntry, AssumeKeys>;
 
+    struct BlockLets {
+        size_t                                      size = 0;
+        das_hash_map<string, vector<Variable *>>    byName;
+    };
+
     class OverloadIndex {
     public:
         static constexpr size_t minIndexed = 16;
@@ -294,6 +299,7 @@ namespace das {
         bool canFoldResult = true;
         das_hash_set<int32_t> labels;
         das_hash_map<ExprBlock *, das_hash_set<int32_t>> blockLabels;
+        das_hash_map<ExprBlock *, BlockLets> blockLets;
         size_t fieldOffset = 0;
         int32_t fieldIndex = 0;
         bool cppLayout = false;
@@ -389,6 +395,7 @@ namespace das {
     public:
         vector<FunctionPtr> extraFunctions;
         bool genericArgumentsFolded = false;
+        void markScopeLetsUsed(const string &name);
 
     protected:
         string generateNewLambdaName(const LineInfo &at);
