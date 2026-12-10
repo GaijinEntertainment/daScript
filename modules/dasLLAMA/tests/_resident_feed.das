@@ -21,7 +21,7 @@ require ?vulkan dasllama/dasllama_vulkan_common   // the resolved coopmat mode, 
 require ?vulkan dasllama/dasllama_vulkan_decode   // the greedy chain's mode pin and its hits and misses
 require ?cuda dasllama/dasllama_cuda_decode   // ... the CUDA home's
 require ?cuda dasllama/dasllama_kqformat   // KQ_FMT_COUNT: the rows leaf's knee a format
-require strings   // ends_with, slice: a Vulkan stamp name respelled as the CUDA home's census name
+require strings   // ends_with, slice, replace: a Vulkan stamp name respelled as the CUDA home's census name, and as its half-state twin's
 require dasllama/dasllama_math   // with_dasllama_jobque_
 require dasllama/dasllama_sampling   // sample_, set_seed_: the sampled speculative stream
 require dasllama/dasllama_blocks   // set_moe_host_first / moe_host_first_pin: the stream twin's claim order
@@ -436,6 +436,14 @@ def census(kernel : string) : int64 {
         return served == kernel ? own : own + vk_kernel_coverage_of(served)
     }
     return NO_CENSUS
+}
+
+//! `census` of a recurrent kernel that reads or writes the state, whichever element type the load keeps it in: the float
+//! stamp's count and, on the CUDA home, its half-state twin's (`_st16`)
+def dn_state_census(kernel : string) : int64 {
+    let floats = census(kernel)
+    return floats if (floats == NO_CENSUS || !gpu_want_cuda())
+    return floats + census(replace(kernel, "_cls_spv", "_st16_cls_spv"))
 }
 
 //! the census count `now` reads past `c0`, the count before the run; NO_CENSUS where `c0` stood down

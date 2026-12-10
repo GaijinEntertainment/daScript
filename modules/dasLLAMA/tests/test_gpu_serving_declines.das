@@ -170,7 +170,7 @@ def test_dn_plane_format_declines(t : T?) {
     }
 }
 
-[test(description = "`resident_recurrent_state_decline` passes a hybrid shell at f32; under f16 it names a home whose recurrent kernels keep floats alone, passes a home that serves halves while every recurrent head's `a` is negative, names the layer and head of a positive `a`, ignores a positive value in an attention layer's row of the plane, and passes a model with no recurrent layer on a home that keeps floats")]
+[test(description = "The recurrent state's precision, decided a load on a hybrid shell: `auto` keeps halves on a home that serves them while every recurrent head's `a` is negative, and floats - with no decline - on a home that keeps floats, under a positive `a`, and over `a` rows the host does not hold; `f32` keeps floats on a home that serves halves; `f16` keeps halves where they serve, and `resident_recurrent_state_decline` names the home that keeps floats alone and the layer and head of a positive `a`, ignoring a positive value in an attention layer's row; a model with no recurrent layer keeps no state and draws no decline")]
 def test_recurrent_state_decline(t : T?) {
     var m <- dn_shell()
     m.config.ssm_dt_rank = 2l
@@ -181,20 +181,32 @@ def test_recurrent_state_decline(t : T?) {
         set_recurrent_state_("")
         reinstall_gpu_home_seats()
     }) {
+        set_recurrent_state_("auto")
         install_rdec_dn_state_f16(false)
-        t |> equal(resident_recurrent_state_decline(m), "", "floats asked: no decline")
-        set_recurrent_state_("f16")
-        let unserved = resident_recurrent_state_decline(m)
-        t |> success(contains(unserved, "recurrent_state f16") && contains(unserved, "f32 alone"), "halves asked of a home that keeps floats: the decline names the setting and the home's precision: '{unserved}'")
-        t |> equal(resident_recurrent_state_decline(dense), "", "a model with no recurrent layer has no state to keep: no decline on that home")
+        t |> success(!resident_dn_state_f16(m) && empty(resident_recurrent_state_decline(m)), "auto on a home that keeps floats: floats, no decline")
         install_rdec_dn_state_f16(true)
-        t |> equal(resident_recurrent_state_decline(m), "", "halves asked of a home that serves them, every `a` negative: served")
+        t |> success(resident_dn_state_f16(m) && empty(resident_recurrent_state_decline(m)), "auto on a home that serves halves, every `a` negative: halves")
+        t |> success(!resident_dn_state_f16(dense), "a model with no recurrent layer keeps no state")
+        m.fblob[1 * 2 + 1] = 0.25
+        t |> success(!resident_dn_state_f16(m) && empty(resident_recurrent_state_decline(m)), "auto under a positive `a`: floats, no decline")
+        m.fblob[1 * 2 + 1] = -0.5
+        m.dn_a_off = 2l
+        t |> success(!resident_dn_state_f16(m) && empty(resident_recurrent_state_decline(m)), "auto over `a` rows that end past the host's plane: floats, no decline")
+        m.dn_a_off = 0l
+        set_recurrent_state_("f32")
+        t |> success(!resident_dn_state_f16(m) && empty(resident_recurrent_state_decline(m)), "f32 on a home that serves halves: floats, no decline")
+        set_recurrent_state_("f16")
+        t |> success(resident_dn_state_f16(m) && empty(resident_recurrent_state_decline(m)), "f16 on a home that serves halves, every `a` negative: halves")
         m.fblob[1 * 2 + 1] = 0.25
         let grows = resident_recurrent_state_decline(m)
-        t |> success(contains(grows, "layer 1's head 1") && contains(grows, "decays past 1"), "a positive `a` on the recurrent layer is named by layer and head: '{grows}'")
+        t |> success(contains(grows, "layer 1's head 1") && contains(grows, "decays past 1"), "f16 under a positive `a`: the decline names the layer and the head: '{grows}'")
         m.fblob[1 * 2 + 1] = -0.5
         m.fblob[0] = 0.25
         t |> equal(resident_recurrent_state_decline(m), "", "control: a positive value in an attention layer's row of the plane moves nothing")
+        install_rdec_dn_state_f16(false)
+        let unserved = resident_recurrent_state_decline(m)
+        t |> success(contains(unserved, "recurrent_state f16") && contains(unserved, "f32 alone"), "f16 on a home that keeps floats: the decline names the setting and the home's precision: '{unserved}'")
+        t |> equal(resident_recurrent_state_decline(dense), "", "a model with no recurrent layer has no state to keep: no decline on that home")
     }
     delete dense
     delete m

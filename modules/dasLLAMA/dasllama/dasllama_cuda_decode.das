@@ -276,7 +276,7 @@ struct CudRdec {
     dn_ba_f32, dn_zsig : bool
     dn_w : int64                         //! the rows the recurrent layers' smalls planes lay their beta and g rows out for: the prompt window, DN_WINDOW at least
     dn_decay_grows : bool                //! some recurrent head's `a` is positive: its decay passes 1, its state grows past the chunked scan's f16 pairs
-    dn_state_f16 : bool                  //! the slots' state and a checkpoint row's state part are half floats (`rdec_dn_state_elem_bytes` at the prepare)
+    dn_state_f16 : bool                  //! the slots' state and a checkpoint row's state part are half floats (`RdecDnGeom.state_f16` at the prepare)
     @exact_size dn_half_stage : array<uint16>   //! one slot's state as halves, between the device and a session's f32 host rows
     q : uint64                           //! the gated query plane: [q | gate] rows, 2 qd a row
     dn_proj, dn_oq, dn_os, dn_of : uint64   //! the recurrent head's projection row ([qkv | z]), the step's Q8_0 o row (or its f32 row under a superblock out plane)
@@ -937,10 +937,10 @@ def private crd_attn_nsplit(n_heads, kv_dim, head_size : int64; dt : KVDtype) : 
     return nsplit
 }
 
-//! the recurrent state's element type for the driver being prepared - halves where the load asks them of this home
-//! (`rdec_dn_state_elem_bytes`) - with the staging row a half state's host transfers pass through; the geometry is set
-def private crd_dn_state_type(var r : CudRdec) {
-    r.dn_state_f16 = rdec_dn_state_elem_bytes() == 2l
+//! the recurrent state's element type for the driver being prepared - halves where the load keeps them (`half`,
+//! `RdecDnGeom.state_f16`) - with the staging row a half state's host transfers pass through; the geometry is set
+def private crd_dn_state_type(var r : CudRdec; half : bool) {
+    r.dn_state_f16 = half
     return if (!r.dn_state_f16)
     let elems = r.dn_nvh * r.dn_ds * r.dn_ds
     r.dn_half_stage |> reserve_resize(elems)
@@ -998,7 +998,7 @@ def cud_rdec_prepare(n_layers, n_attn, dim, qd, kv_dim, head_size, n_heads, hidd
         r.dn_w = max(DN_WINDOW, pf_window_rows())
         r.dn_ba_f32 = dn.ba_f32
         r.dn_zsig = dn.zsig
-        crd_dn_state_type(r)
+        crd_dn_state_type(r, dn.state_f16)
         r.dn_proj = cud_dev_zeroed((dn.cd + dn.di) * 4l * nb)
         r.dn_oq = cud_dev_zeroed(DND_OQ_BYTES * nb)
         r.dn_os = cud_dev_zeroed(DND_OS_BYTES * nb)
@@ -2217,7 +2217,7 @@ def cud_rdec_set_dn_layer(l, bqkv, bz, bout, bbeta, balpha, b1, b3, b2, ba_off :
         r.dn_decay_grows ||= unsafe(ap[h]) > 0.0
     }
     if (r.dn_state_f16 && r.dn_decay_grows) {
-        panic("cud decode: a recurrent state of half floats under a head whose decay passes 1 (layer {l}, a positive `a`) - its state outgrows a half float's range, and a load refuses the pair by name ahead of this seat")
+        panic("cud decode: a recurrent state of half floats under a head whose decay passes 1 (layer {l}, a positive `a`) - its state outgrows a half float's range, and a load keeps such a model at f32 or refuses it by name ahead of this seat")
     }
     let nslot = r.regions
     let state_bytes = r.dn_nvh * r.dn_ds * r.dn_ds * crd_dn_state_elem_bytes(r)
@@ -7746,7 +7746,7 @@ def cud_rdec_home_scratch(ask : RdecHomeScratchAsk) : int64 {
         let cd = ask.dng.cd
         let di = ask.dng.di
         bytes += np * cd * 8l + np * di * 8l + np * ask.dng.nvh * 4l + (np + TILE_READ_SLACK) * di * 2l + np * di + np * (di / Q8_BLOCK_ELEMS) * 4l + PF_CAP_WORDS * 4l
-        let state = ask.dng.nvh * ask.dng.ds * ask.dng.ds * rdec_dn_state_elem_bytes() * ask.regions
+        let state = ask.dng.nvh * ask.dng.ds * ask.dng.ds * rdec_dn_state_elem_bytes(ask.dng) * ask.regions
         let smalls = (dn_sm_hist(max(DN_WINDOW, np)) + ask.regions * 2l * cd * (ask.dng.dconv - 1l) + DN_SM_SLACK) * 4l
         bytes += ask.n_recurrent * (state + smalls)
     }

@@ -86,7 +86,7 @@ def private text_of(pieces : array<string>) : string {
 //! stream's call fails by name and the step's census count stays
 def private dn_step_dropped_control(t : T?; var m : Model; prompt : array<int64>) {
     moe_gpu_drop_model()
-    let flat0 = census("dn_step_cls_spv")
+    let flat0 = dn_state_census("dn_step_cls_spv")
     var none : array<int64>
     var sch <- create_scheduler(m, 1l, 2l, 64l)
     var events : array<SchedEvent>
@@ -95,7 +95,7 @@ def private dn_step_dropped_control(t : T?; var m : Model; prompt : array<int64>
         drain(m, sch, events)
     }
     t |> success(fails_by_name(why), "control: dropped from the tier, the stream fails by name: '{why}'")
-    t |> success(census("dn_step_cls_spv") == flat0, "control: dropped from the tier, no fused deltanet step recorded")
+    t |> success(dn_state_census("dn_step_cls_spv") == flat0, "control: dropped from the tier, no fused deltanet step recorded")
     delete events
     delete sch
 }
@@ -112,7 +112,7 @@ def scheduler_batching_deltanet_gpu_cell(t : T?; var m : Model) {
                     return
                 }
                 let nrec = recurrent_layer_count(m.config)
-                let step0 = census("dn_step_cls_spv")   //! the device's fused deltanet step: recorded per layer by the driver's token commands
+                let step0 = dn_state_census("dn_step_cls_spv")   //! the device's fused deltanet step: recorded per layer by the driver's token commands
                 let passes0 = pass_total()
                 let greedy = SamplingParams()
                 var none : array<int64>
@@ -155,7 +155,7 @@ def scheduler_batching_deltanet_gpu_cell(t : T?; var m : Model) {
                 t |> success(ids_equal(gb, refs[1].toks), "stream B, decoded turn about with A, matches its solo reference ({gb} vs {refs[1].toks})")
                 t |> success(sch.sum_batch >= 2l * 2l, "the two streams shared decode steps (sum batch {sch.sum_batch})")
                 if (step0 != NO_CENSUS) {
-                    let stepped = census("dn_step_cls_spv") - step0
+                    let stepped = dn_state_census("dn_step_cls_spv") - step0
                     t |> success(stepped >= nrec, "the streams' deltanet steps ran on the device: {stepped} fused-step dispatches recorded over {nrec} recurrent layers")
                 }
                 t |> equal(pass_total() - passes0, 0l, "no call passed off the device")

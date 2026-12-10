@@ -50,6 +50,7 @@ struct RdecDnGeom {
     cd, kd, di, nvh, nkh, ds, dconv : int64
     ba_f32 : bool
     zsig : bool    //! the out-gate is sigmoid(z) (qwen4exp) instead of silu(z): the step and scan kernels' `ZSIG` stamps serve
+    state_f16 : bool   //! the load keeps the state on the device as half floats: the plan charges and the driver stamps an element of two bytes
 }
 let public RDEC_NROW_MAX = 16l   //! the rows the N-row token command steps at once, the per-row planes' height: two of the N-column GEMV leaves' eight-column tiles, the depth-8 verify's nine rows and the short window's peel
 let public RDEC_CODEC_BYTE_SPAN = 4_294_967_296l   //! one side of a block-codec K/V mirror, at most: its kernels address a block by a 32-bit byte offset
@@ -504,17 +505,23 @@ def set_qsa_indexer_(seat : string) : bool {
 //! the plain kernel)
 def public qsa_indexer_seat() : int64 => g_qsa_indexer_named >= 0l ? g_qsa_indexer_named : g_env_vulkan.cuda_qsa
 
-var private g_recurrent_state_f16 = false   //! the precision a caller named for the recurrent state a GPU home keeps (`set_recurrent_state_`)
+let RECURRENT_STATE_AUTO = 0l   //! the recurrent state's precision on a GPU home: half floats wherever a load can be served them, f32 elsewhere
+let RECURRENT_STATE_F32 = 1l    //! ... f32 on every home
+let RECURRENT_STATE_F16 = 2l    //! ... half floats, a load that cannot be served them failing by name
 
-//! Name the precision a GPU home keeps a hybrid model's recurrent state in for the loads that follow - `f32`, `f16`, or an
-//! empty word for f32. False for any other word, the choice left as it stood. The driver reads it where it prepares
+var private g_recurrent_state = RECURRENT_STATE_AUTO   //! the precision a caller named (`set_recurrent_state_`)
+
+//! Name the precision a GPU home keeps a hybrid model's recurrent state in for the loads that follow - `auto`, `f32` or
+//! `f16` - an empty word being `auto`. False for any other word, the choice left as it stood. A load reads it once
 def set_recurrent_state_(precision : string) : bool {
-    return false if (!empty(precision) && precision != "f32" && precision != "f16")
-    g_recurrent_state_f16 = precision == "f16"
+    let named = (empty(precision) || precision == "auto" ? RECURRENT_STATE_AUTO
+        : (precision == "f32" ? RECURRENT_STATE_F32 : (precision == "f16" ? RECURRENT_STATE_F16 : -1l)))
+    return false if (named < 0l)
+    g_recurrent_state = named
     return true
 }
 
-def public recurrent_state_f16_asked() : bool => g_recurrent_state_f16
+def public recurrent_state_asked() : int64 => g_recurrent_state
 
 //! Whether the home's mixer seats serve a plane of format `fmt` beside q8 (`kdim` its K, `rows` its rows)
 typedef RdecHcFmtOkFn = function<(fmt : int; kdim : int64; rows : int64) : bool>
@@ -1745,7 +1752,7 @@ def public rdec_nvfp4_kv() : bool => g_rdec_nvfp4_kv
 
 var private g_rdec_dn_state_f16 = false
 
-//! Declare that the home's recurrent kernels read and write a state kept as half floats (`recurrent_state_f16_asked`)
+//! Declare that the home's recurrent kernels read and write a state kept as half floats (`recurrent_state_asked`)
 [arch(at="../ARCHITECTURE_GPU_SHARED_KERNELS.md#dn-discrete-kernels")]
 def public install_rdec_dn_state_f16(on : bool) {
     g_rdec_dn_state_f16 = on
@@ -1753,8 +1760,8 @@ def public install_rdec_dn_state_f16(on : bool) {
 
 def public rdec_dn_state_f16_served() : bool => g_rdec_dn_state_f16
 
-//! a recurrent state element's bytes on the armed home: a half float's where a caller asked for halves and the home serves them
-def public rdec_dn_state_elem_bytes() : int64 => recurrent_state_f16_asked() && g_rdec_dn_state_f16 ? 2l : 4l
+//! a recurrent state element's bytes on the device under the geometry `dn`
+def public rdec_dn_state_elem_bytes(dn : RdecDnGeom) : int64 => dn.state_f16 ? 2l : 4l
 
 var private g_rdec_nv4_fp4_query = false
 

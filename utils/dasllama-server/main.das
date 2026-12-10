@@ -202,7 +202,7 @@ struct ServerArgs {
     qsa_indexer : string
 
     @clarg_name = "recurrent-state"
-    @clarg_doc = "The precision a GPU home keeps a hybrid model's recurrent state in, process-wide (config key recurrent_state): f32 (the default), or f16 - half the bytes a decode step reads and writes a stream. The CUDA home serves f16, on a model none of whose recurrent heads decays past 1; under f16 a hybrid model's load on any other home, or of a model with such a head, fails by name."
+    @clarg_doc = "The precision a GPU home keeps a hybrid model's recurrent state in, process-wide (config key recurrent_state): auto (the default), f32, or f16 - half the bytes a decode step reads and writes a stream. The CUDA home serves f16, on a model none of whose recurrent heads decays past 1. auto keeps the state as f16 wherever a load is served it and as f32 everywhere else, and fails no load; under f16 a hybrid model's load on any other home, or of a model with such a head, fails by name."
     recurrent_state : string
 
     @clarg_doc = "RoPE scaling factor for the override (default: the file's; yarn needs one)"
@@ -1100,7 +1100,7 @@ def build_config_surface(cfg : ServerArgs; save_path : string) : string {
         rope_scaling = cfg.rope_scaling,
         ngram_table = empty(cfg.ngram_table) ? "auto" : cfg.ngram_table,
         qsa_indexer = empty(cfg.qsa_indexer) ? "off" : cfg.qsa_indexer,
-        recurrent_state = empty(cfg.recurrent_state) ? "f32" : cfg.recurrent_state,
+        recurrent_state = empty(cfg.recurrent_state) ? "auto" : cfg.recurrent_state,
         rope_scale = double(cfg.rope_scale),
         yarn_orig_ctx = cfg.yarn_orig_ctx,
         lcpp_bin = cfg.lcpp_bin,
@@ -1425,7 +1425,7 @@ def init() {   // nolint:STYLE037,STYLE038 — boot sequence: the knobs are orde
             panic("dasllama-server: qsa_indexer = \"{g_cfg.qsa_indexer}\" names no seat of the QSA indexer - off or on")
         }
         if (!empty(g_cfg.recurrent_state) && !set_recurrent_state(to_lower(g_cfg.recurrent_state))) {
-            panic("dasllama-server: recurrent_state = \"{g_cfg.recurrent_state}\" names no precision of the recurrent state - f32 or f16")
+            panic("dasllama-server: recurrent_state = \"{g_cfg.recurrent_state}\" names no precision of the recurrent state - auto, f32 or f16")
         }
         for (i in range(length(g_models))) {
             var ent & = unsafe(g_models[i])

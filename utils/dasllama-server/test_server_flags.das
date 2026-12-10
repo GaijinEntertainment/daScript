@@ -918,7 +918,7 @@ def test_gpu_spelling_refused(t : T?) {
     }
 }
 
-[test(description = "`recurrent_state` is a config key: `f16` reads off the TOML into the server's arguments and shows on the GET /config surface with the config as its source, a config that names none shows `f32` from the default, `--recurrent-state` is the server's own flag, the boot's check passes none, `f32` and `f16` in either case - whether a home and a model serve `f16` is the load's answer - and refuses an unknown word naming the flag, the word and both precisions.")]
+[test(description = "`recurrent_state` is a config key: `f16` reads off the TOML into the server's arguments and shows on the GET /config surface with the config as its source, a config that names none shows `auto` from the default, `--recurrent-state` is the server's own flag, the boot's check passes none, `auto`, `f32` and `f16` in either case - whether a home and a model serve an `f16` asked by name is the load's answer - and refuses an unknown word naming the flag, the word and the three spellings.")]
 def test_recurrent_state_config_key(t : T?) {
     let path = path_join(test_temp_dir(), "recurrent_state_key.toml")
     t |> success(fwrite(path, "recurrent_state = \"f16\"\n"), "wrote the config")
@@ -938,18 +938,19 @@ def test_recurrent_state_config_key(t : T?) {
     t |> success(apply_config(bare), "the bare config reads")
     t |> success(empty(bare.recurrent_state), "control: no config names the precision")
     var bjs = read_json(build_config_surface(bare, ""), err)
-    t |> equal(bjs?["config"]?["recurrent_state"] ?? "", "f32", "the surface shows `f32` where no config names one")
+    t |> equal(bjs?["config"]?["recurrent_state"] ?? "", "auto", "the surface shows `auto` where no config names one")
     t |> equal(bjs?["sources"]?["recurrent_state"] ?? "", "default", "unnamed, its source is the default")
     unsafe {
         delete bjs
     }
     t |> equal(server_unknown_argument(["-m", "x.gguf", "--recurrent-state", "f32"]), "", "the flag is the server's own")
     t |> equal(recurrent_state_refusal(""), "", "no word passes the boot's check")
-    t |> equal(recurrent_state_refusal("f32"), "", "... and so does f32")
+    t |> equal(recurrent_state_refusal("auto"), "", "... and so does auto")
+    t |> equal(recurrent_state_refusal("f32"), "", "... and f32")
     t |> equal(recurrent_state_refusal("f16"), "", "... and f16")
     t |> equal(recurrent_state_refusal("F16"), "", "... in upper case too")
     let odd = recurrent_state_refusal("bf16")
-    t |> success(find(odd, "bf16") >= 0 && find(odd, "--recurrent-state") >= 0 && find(odd, RECURRENT_STATE_SPELLINGS) >= 0, "an unknown word is refused naming the flag, the word and both precisions: {odd}")
+    t |> success(find(odd, "bf16") >= 0 && find(odd, "--recurrent-state") >= 0 && find(odd, RECURRENT_STATE_SPELLINGS) >= 0, "an unknown word is refused naming the flag, the word and the three spellings: {odd}")
     remove(path)
 }
 

@@ -48,7 +48,7 @@ let KV_DTYPE_SPELLINGS = "auto | f32 | f16 | q8_0 | tq4 | nvfp4"
 let METAL_SPELLINGS = "off | required"
 let TTS_LANE_SPELLINGS = "default | q8 | f32"
 let GPU_SPELLINGS = "auto | off | metal | metal-required | vulkan | cuda"
-let RECURRENT_STATE_SPELLINGS = "f32 | f16"
+let RECURRENT_STATE_SPELLINGS = "auto | f32 | f16"
 
 def private spelling_refusal(flag, s, valid : string) : string => "unknown {flag} '{s}' (valid: {valid})"
 
@@ -60,11 +60,11 @@ def quant_refusal(s : string) : string
 def kv_dtype_refusal(s : string) : string
     => empty(s) || kv_dtype_named(s).known ? "" : spelling_refusal("--kv-dtype", s, KV_DTYPE_SPELLINGS)
 
-//! "" when `s` is empty, `f32` or `f16` (any case), else the refusal naming the flag, the value and the known spellings. Whether
-//! the home and the model serve `f16` is the load's to answer: it fails by name where they do not.
+//! "" when `s` is empty, `auto`, `f32` or `f16` (any case), else the refusal naming the flag, the value and the known spellings.
+//! Whether the home and the model serve an `f16` asked by name is the load's to answer: it fails by name where they do not.
 def recurrent_state_refusal(s : string) : string {
     let l = to_lower(s)
-    return empty(l) || l == "f32" || l == "f16" ? "" : spelling_refusal("--recurrent-state", s, RECURRENT_STATE_SPELLINGS)
+    return empty(l) || l == "auto" || l == "f32" || l == "f16" ? "" : spelling_refusal("--recurrent-state", s, RECURRENT_STATE_SPELLINGS)
 }
 
 //! The serving modes are QuantMode fp32/q8, CLI spellings "fp32" | "q8" - fp32 is the exactness

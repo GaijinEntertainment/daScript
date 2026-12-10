@@ -987,21 +987,19 @@ def test_qsa_indexer_words(t : T?) {
     t |> success(reinstall_gpu_home_seats(), "the home's seats are put back")
 }
 
-[test(description = "`set_recurrent_state_` names the precision a GPU home keeps the recurrent state in by word - f32, f16 - takes an empty word as f32, and refuses any other word with the choice left as it stood; a state element is two bytes only where halves are asked of a home whose recurrent kernels serve them, four where either is missing")]
+[test(description = "`set_recurrent_state_` names the precision a GPU home keeps the recurrent state in by word - auto, f32, f16 - takes an empty word as auto, the choice where none is named, and refuses any other word with the choice left as it stood; a state element is two bytes under a geometry that keeps halves and four under one that keeps floats")]
 def test_recurrent_state_words(t : T?) {
-    t |> success(set_recurrent_state_("f16"), "`f16` names a precision")
-    t |> success(recurrent_state_f16_asked(), "halves are asked")
-    t |> success(!set_recurrent_state_("bf16"), "a word that names no precision is refused")
-    t |> success(recurrent_state_f16_asked(), "the refused word left the choice as it stood")
-    install_rdec_dn_state_f16(false)
-    t |> equal(rdec_dn_state_elem_bytes(), 4l, "halves asked of a home that keeps floats: four bytes an element")
-    install_rdec_dn_state_f16(true)
-    t |> equal(rdec_dn_state_elem_bytes(), 2l, "halves asked of a home that serves them: two bytes an element")
-    t |> success(set_recurrent_state_("f32"), "`f32` names a precision")
-    t |> success(!recurrent_state_f16_asked(), "floats are asked")
-    t |> equal(rdec_dn_state_elem_bytes(), 4l, "control: floats asked of a home that serves halves: four bytes an element")
-    t |> success(set_recurrent_state_("f16") && set_recurrent_state_("") && !recurrent_state_f16_asked(), "an empty word is f32")
-    t |> success(reinstall_gpu_home_seats(), "the home's seats are put back")
+    t |> equal(recurrent_state_asked(), RECURRENT_STATE_AUTO, "nothing named: auto")
+    for (word, asked in fixed_array("f16", "f32", "auto"), fixed_array(RECURRENT_STATE_F16, RECURRENT_STATE_F32, RECURRENT_STATE_AUTO)) {
+        t |> success(set_recurrent_state_(word), "`{word}` names a precision")
+        t |> equal(recurrent_state_asked(), asked, "`{word}` is the precision asked")
+    }
+    t |> success(set_recurrent_state_("f16") && !set_recurrent_state_("bf16"), "a word that names no precision is refused")
+    t |> equal(recurrent_state_asked(), RECURRENT_STATE_F16, "the refused word left the choice as it stood")
+    t |> success(set_recurrent_state_(""), "an empty word is taken")
+    t |> equal(recurrent_state_asked(), RECURRENT_STATE_AUTO, "an empty word is auto")
+    t |> equal(rdec_dn_state_elem_bytes(RdecDnGeom(state_f16 = true)), 2l, "a geometry that keeps halves: two bytes an element")
+    t |> equal(rdec_dn_state_elem_bytes(RdecDnGeom()), 4l, "control: a geometry that keeps floats: four bytes an element")
 }
 
 //! the prompt window's rows: a pin or the knob rounded down to the chain's 128-row unit, never under it

@@ -331,9 +331,17 @@ struct private MoeCensusAt {
     unsplit : int64
 }
 
-//! the chunked deltanet scan's stamp; `census` reads the CUDA home's
-//! twin under its own name
+//! the chunked deltanet scan's stamp; `dn_state_census` reads the CUDA home's
+//! twins under their own names, the float stamp's and the half-state one's
 let private DN_CHUNK_KEY = "dn_scan_chunk_cls_spv"
+
+//! the chunked deltanet scan's dispatches so far: its stamp's and, on the CUDA home, the stamp's that scans over the chunks'
+//! records made ahead (`dn_scan_chunk_pre_cls`, the form `DASLLAMA_CUDA_ALT` picks), each in either state element type
+def private dn_chunk_census() : int64 {
+    let chunked = dn_state_census(DN_CHUNK_KEY)
+    return chunked if (chunked == NO_CENSUS || !gpu_want_cuda())
+    return chunked + dn_state_census("dn_scan_chunk_pre_cls_spv")
+}
 
 //! the bucket schedule's dispatches under `key` and under its slot-row-order twin, the stamp a layer with int8 expert
 //! tiles takes (`moe_sched_enc`'s `ordered`); the plain count alone on a home with no such twin
@@ -356,7 +364,7 @@ def private moe_census_at(tr : Model; host_layers : int64) : MoeCensusAt {
     at.topk = census(at.topk_key)
     at.pieces = column_census(ecol.col)
     at.fp4 = fp4_census()
-    at.chunk = census(DN_CHUNK_KEY)
+    at.chunk = dn_chunk_census()
     at.unsplit = unsplit_tokens()
     return at
 }
@@ -409,9 +417,9 @@ def private moe_census_rows(var h : Held; at : MoeCensusAt; fx : MoeFixture; n, 
             "a floor of {ewant}): the stacks on the tensor rung, not the cm2 tiles")
     }
     if (fx.dn_chunk && dn_chunk_served()) {
-        let cdelta = census(DN_CHUNK_KEY) - at.chunk
+        let cdelta = dn_chunk_census() - at.chunk
         h |> held_fact(cdelta >= windows,
-            "the chunked deltanet scan ({DN_CHUNK_KEY}) served the recurrent layers of every " +
+            "the chunked deltanet scan ({DN_CHUNK_KEY}, or the home's twin of it) served the recurrent layers of every " +
             "window ({cdelta} dispatches over {windows} window(s))")
     }
     h |> held_fact(edelta >= ewant,
