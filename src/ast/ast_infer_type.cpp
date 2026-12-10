@@ -1000,6 +1000,7 @@ namespace das {
         DAS_ASSERT(with.size() == 0);
         labels.clear();
         blockLabels.clear();
+        blockLets.clear();
         oneReturn = nullptr;
         returnCount = 0;
         func = nullptr;
@@ -4078,6 +4079,7 @@ namespace das {
         popVarStack();
         scopes.pop_back();
         blockLabels.erase(block);
+        blockLets.erase(block);
         inFinally.pop_back();
         if (block->isClosure && block->returnType) {
             blocks.pop_back();
@@ -5051,24 +5053,36 @@ namespace das {
         markEarlyOut();
         return Visitor::visit(expr);
     }
+    void InferTypes::markScopeLetsUsed(const string &name) {
+        for (auto block : scopes) {
+            auto &lets = blockLets[block];
+            if (lets.size != block->list.size()) {
+                lets.byName.clear();
+                lets.size = block->list.size();
+                for (auto stmt : block->list) {
+                    if (!stmt->rtti_isLet()) continue;
+                    for (auto & var : static_cast<ExprLet *>(stmt)->variables) {
+                        lets.byName[var->name].push_back(var);
+                    }
+                }
+            }
+            auto it = lets.byName.find(name);
+            if (it != lets.byName.end()) {
+                for (auto var : it->second) var->marked_used = true;
+            }
+        }
+    }
     struct MarkNamedVariablesUsed : Visitor {
         Function * func = nullptr;
         const LocalScope * local = nullptr;
-        vector<ExprBlock *> * scopes = nullptr;
+        InferTypes * infer = nullptr;
         virtual void preVisit(ExprVar * expr) override {
             Visitor::preVisit(expr);
             for (auto & arg : func->arguments) {
                 if (arg->name == expr->name) arg->marked_used = true;
             }
             local->forEachNamed(expr->name, [](Variable * var) { var->marked_used = true; });
-            for (auto block : *scopes) {
-                for (auto stmt : block->list) {
-                    if (!stmt->rtti_isLet()) continue;
-                    for (auto & var : static_cast<ExprLet *>(stmt)->variables) {
-                        if (var->name == expr->name) var->marked_used = true;
-                    }
-                }
-            }
+            infer->markScopeLetsUsed(expr->name);
         }
     };
     bool InferTypes::canVisitIfSubexpr(ExprIfThenElse *expr) {
@@ -5134,7 +5148,7 @@ namespace das {
                         MarkNamedVariablesUsed mark;
                         mark.func = func;
                         mark.local = &local;
-                        mark.scopes = &scopes;
+                        mark.infer = this;
                         dropped->visit(mark);
                     }
                 }
