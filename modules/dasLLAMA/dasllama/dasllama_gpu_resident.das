@@ -3232,7 +3232,7 @@ def resident_upload(t : Model; seq_cap : int64; rkdt : KVDtype; plan : ResidentP
     delete need
     if (!reserve_ok) return rdec_decline("an arena reserve failed (the formats above)")
     let rot = resident_rot(c)
-    set_rdec_nv4_fp4_query(c.kv_trained_nvfp4)
+    set_rdec_nv4_fp4_query(false)
     if (!rdec_prepare(c.n_layers, c.n_layers - n_recurrent, dim, qd, kvd, hs, c.n_heads, resident_hidden(t), c.vocab_size, seq_cap, neox,
                       c.norm_eps, c.attn_scale > 0.0 ? c.attn_scale : 1.0 / sqrt(float(hs)), c.qk_norm,
                       int(rkdt), c.q_gated, rot, dng, slabs.units, slabs.n_slabs, cos_elems, g_rdec_regions_want, rdec_carry_planned(c), head, rdec_verify_rows_want(t))) {

@@ -1718,7 +1718,7 @@ def public rdec_nvfp4_kv() : bool => g_rdec_nvfp4_kv
 
 var private g_rdec_nv4_fp4_query = false
 
-//! The model about to arm was trained under the nvfp4 cache (`Config.kv_trained_nvfp4`); the driver reads it where it prepares.
+//! Pin the nvfp4 attention's query form for the model about to arm: its e2m1 product stamps, or the float query every load asks; the driver reads it where it prepares.
 [arch(at="../ARCHITECTURE_GPU_SHARED_KV_NVFP4.md#kv-nvfp4-kernels")]
 def public set_rdec_nv4_fp4_query(on : bool) {
     g_rdec_nv4_fp4_query = on

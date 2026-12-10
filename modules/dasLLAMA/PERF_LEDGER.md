@@ -12565,3 +12565,49 @@ With both in the tree, the nvfp4 decode attention on zen2 (`harness/cuda_attn_kv
 launch, the f16 stamp beside it as the control): a pick list of 2,048 cells 36.78 -> 35.25 (f16 35.24 and 35.30), under
 `--float-query` 41.26 -> 39.19; every key of 8,192 positions 95.83 -> 90.50 (f16 88.35 and 88.10), under
 `--float-query` 117.09 -> 111.06. One run a cell.
+
+### The server test against the bench, and the nvfp4 attention's query form (2026-12-09/10, pod: RTX PRO 6000 Blackwell 96 GB - 188 SMs, NVRTC 13.4, knees minted; CUDA; `direction-grade`)
+
+Qwen4-35B-A3B NVFP4, the indexer's seat on, an nvfp4 K/V mirror unless said, commit `4b0132a084`. The server test is
+`harness/load_bench.das --agents 16 --minutes 3` at seed 1 over 16 streams of 32,768, drafting off; both servers
+decode greedily on it, and a setup's turns repeat a run: the same conversations slip at the same steps.
+
+**The model bench** (`harness/model_bench_run.das`, tokens a second; SGLang's rows are its 2026-12-07 card): tg128 205.5
+against 169.2; behind 2,045 / 4,078 / 8,319 / 16,382 prompt tokens 190.4 / 189.9 / 189.7 / 189.5 against 166.7 / 167.0 /
+167.4 / 168.7; pp2048 / pp4096 / pp8192 / pp16384 18,290 / 19,938 / 19,472 / 19,672 against 23,421 / 25,325 / 23,903 /
+25,163; tg128 at 4 / 8 / 16 streams 624.3 / 995.3 / 1,475.2 against 528.3 / 909.0 / 1,465; pp4096 at 4 / 8 / 16 streams
+20,287 / 20,456 / 20,392 against 26,183 / 26,308 / 26,344; tg128 behind 4,080 tokens at 4 / 8 / 16 streams 607.6 / 955.4 /
+1,378.3 against 335.1 / 445.3 / 542.4.
+
+**The server test**: 392 turns, 194,833 tokens generated (1,082.4 a second), 381,044 prefilled (2,117 a second), 31 turns
+off script and 5 cut, against SGLang's 440 turns, 1,071.1, 4,322, 6 and 6 (its 2026-12-08 run). The server's own count
+of a stream's decoding rate is 71.0 tokens a second, sixteen of which are 1,136: the bench reads 95% of it, the rest
+turns in their prompts or queued. Untraced, a five-second window of the engine's sections holds 4,307 ms waiting on the
+card and under 40 ms of its own work (the rows' prep 11.3, the sampler 5.4), and the HTTP side of a tick is 0.2 to
+0.3 ms.
+
+**A turn off script is a reply with no tool call**, and it comes two ways: a reply that runs to its token cap, 9 to 12
+turns a run under every setup, and a reply in plain text that ends, which is a conversation's own - once one of its
+replies carries no call the next ones follow it. Conversations with such a reply, and their turns:
+
+| Setup | Conversations | Turns |
+|---|---|---|
+| the seat off, an f16 mirror (eight runs) | 3 | 3 to 4 |
+| the seat on, an f16 mirror | 0 | 0 |
+| the seat on, nvfp4, the float query (two runs) | 2 | 5 |
+| the seat on, nvfp4, the e2m1 product query (four runs) | 3 | 24 to 25, 22 of them one conversation from its step 12 on |
+
+The same test with the float query: 354 and 356 turns, 1,073.2 and 1,077.6 tokens a second, 14 off script and 7 cut both
+runs; with an f16 mirror 388 turns, 1,055.2, 5 and 5.
+
+**The float query on the model bench** (the product query -> the float query): tg128 205.5 -> 205.6; behind 2,045 to 16,382
+tokens 190.4 / 189.9 / 189.7 / 189.5 -> 191.6 / 191.0 / 191.1 / 190.5; tg128 at 4 / 8 / 16 streams 624.3 / 995.3 / 1,475.2 ->
+626.9 / 998.6 / 1,484.4; behind 4,080 tokens 607.6 / 955.4 / 1,378.3 -> 606.6 / 956.5 / 1,375.6; pp2048 / pp4096 / pp8192 /
+pp16384 18,290 / 19,938 / 19,472 / 19,672 -> 18,084 / 19,701 / 19,378 / 19,616 (two float rows at a 6% to 7% spread);
+pp4096 at 4 / 8 / 16 streams 20,287 / 20,456 / 20,392 -> 20,391 / 20,467 / 20,496.
+
+**Perplexity past the indexer's dense rows** (`harness/kv_ppl.das`, wikitext-2 test, 12 windows of 6,000 prompt tokens and
+256 scored decode steps, the product query): the seat off on f16 6.8363 (1,784 of 3,072 argmax hits); the seat on, f16
+6.7763 (1,803); the seat on, nvfp4 6.8384 (1,787), +0.0091 +- 0.0058 nats against f16 paired.
+
+One run a cell unless a count of runs is given.
