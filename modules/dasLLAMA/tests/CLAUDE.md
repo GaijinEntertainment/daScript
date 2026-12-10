@@ -719,9 +719,14 @@ beside them and the counter unmoved, the control a window whose last token diffe
 the arms' argmax pieces decoded in the log; a window the device declines skips loudly;
 mirror-codec = a q8_0, tq4, nvfp4 and f32 session's two windows (300 and 20 rows, Llama-3.2-1B Q8) feeding the mirror through
 the codec's store stamp - both windows counted on `metal_prefill_mirror_panel_served`, the q8_0 / tq4 / nvfp4 store stamps counted,
+a block codec's continuation taking its cached rows off the mirror on the device, a row a layer
+(`metal_prefill_dev_cached_rows`), and none off the host cache (`metal_prefill_host_gathered_rows`), an f32 session's the
+host cache's, a decoy session's window run between each leg's two so the continuation's pooled panels hold another
+prompt's rows, and two block-codec sessions' tails as one window behind a decoy pair's - both segments' cached rows off
+the device, each session's eight greedy steps its own two windows' -,
 the twelve decode steps after them uploading no row (`metal_mirror_uploaded_rows`) and every one a device decode, greedy
-token for token the CPU chain on the same codec; the mirror knob off the control (no window fed, every prompt row uploaded
-by the first step, the same tokens); mirror-cap = a slice past the mirror cap serving: under a 64 MiB cap an f32 session of
+token for token the CPU chain on the same codec; the mirror knob off the control (no window fed, the continuation's cached rows the
+host cache's and none the device's, every prompt row uploaded by the first step, the same tokens); mirror-cap = a slice past the mirror cap serving: under a 64 MiB cap an f32 session of
 1100-odd rows (a 128 MiB slice) prefills and steps on the device token for token the CPU chain, its slice resident past
 the cap, then at the default cap Llama-3.2-3B Q8_0 at f16 over a counting prompt of 43000-odd rows (its K/V past
 4096 MiB, asserted) in 1024-row calls under the `attn_dev` crown - every call a device prefill, six device steps, the
@@ -782,7 +787,9 @@ the same cell closes every ENGAGE row of a head-96 carrier (`fam-phi3`), its cen
 fam-gemma3 (gemma-3-1b) and fam-gemma4e (E2B) carry the Metal ring row (`ring_cells`, `_metal_matrix_cells.das`): a counting prompt past the window
 prefilled in 256-row windows and 24 greedy steps on the blob twin with the ring pinned on, then off, token for token, every
 window and step on the device, the ringed layout holding rings that wrap under the prompt and the flat one none, and the
-ringed mirror feeding every window the flat one feeds (`metal_prefill_mirror_served`);
+ringed mirror feeding every window the flat one feeds (`metal_prefill_mirror_served`); then the same walk on q8_0
+sessions, whose windows are panel-fed - a ringed layer's cached rows the host cache's and a flat layer's off the mirror on
+the device, a row a layer a continuation, the ring pinned off every layer's off the device, the two walks token for token;
 `fam-gemma4e-release` (E2B Q8_0) is the release row (`test_gpu_resident_gemma4_e2b_release`, `test_gpu_resident_gemma4_e2b.das`): three load-serve-delete cycles of the blob twin,
 each closed at both drivers' shutdown, every cycle's four steps served on the device, the process footprint once the
 device's deferred frees land (`metal_footprint_settled`) at the second and third close within 512 MB of the first and the
@@ -826,11 +833,18 @@ dispatching its own pick-list stamp and no other's, the seat off (`set_metal_qsa
 the f16 rows that attend every key pick and within 0.3 of them, a share of the row's largest logit, on all but one row, that
 reference a step off outside it; a block codec's window taking the masked flash for the segments the f16 window does,
 and the tq4 window with the mask seat off (`set_metal_qsa_mask`) counting none and landing the masked window's picks within the
-bar on all but one row; two tq4 streams past the dense rows in one
+bar on all but one row; the tq4 prompt as two windows at three cuts - half the dense rows then 64 rows that attend to every
+key, 64 rows from the prompt's end, whose rows all attend over their picks, and 512 rows from its end, which ride the masked
+flash over the panel's twins -, a decoy session's window between them: the continuation one device prefill taking its cached
+rows off the mirror on the device, a row a layer that owns rows, at the first and third cuts and bringing none at the second,
+none off the host cache at any, its last row within 0.0001 of the same windows' with the
+cached-rows seat off (`set_metal_prefill_cached_dev`: the host cache's rows, the draft head's layer among them, under the
+same mirror feed; reads 0) and the mirror knob off outside that bar (the control), each leg's last row the same tokens'
+pick as one window within the cell's bar and the decoy's last row outside it; two tq4 streams past the dense rows in one
 batched step, each row its single-row step's pick and within the bar of it, the batched step and the tq4 pick-list stamp
 counted; then `mtp_deep_codec_metal`, the depth-2 counting walk behind the same prompt on tq4 - speculative == plain
 token for token with drafts accepted, the rounds' rows on the tq4 pick-list stamp; `test_metal_qwen4_35b_kv_codecs` runs the
-walks on all four codecs and both legs on nvfp4 on Qwen4-35B-A3B's served image, where an unnamed codec resolves to nvfp4). The E2B Q4_0 file has its own row, `fam-gemma4e-q40`; `--arm fam-gemma4e` selects it with the others.
+walks on all four codecs and the legs on nvfp4 on Qwen4-35B-A3B's served image, where an unnamed codec resolves to nvfp4). The E2B Q4_0 file has its own row, `fam-gemma4e-q40`; `--arm fam-gemma4e` selects it with the others.
 
 Metal format census (`_metal_format_census_cells.das`, entry below): `census-iq4xs census-tied
 census-f16 census-iq3s4 census-iq3s4-moe census-nv4 census-nv4-table census-nv4-hybrid census-moe-nv4` (the nv4 mints:

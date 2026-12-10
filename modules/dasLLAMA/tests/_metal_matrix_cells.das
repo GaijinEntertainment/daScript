@@ -1173,18 +1173,39 @@ struct private RingLegs {
     ids : array<array<int64>>
     rings : array<int64>
     fed : array<int64>   //!< each leg's windows on the mirror-fed form
+    ringed : array<int64>   //!< each leg's ringed layers
+    dev : array<int64>   //!< each leg's cached rows off the mirror on the device, a row a layer
+    host : array<int64>   //!< ... and off the host cache
 }
 
-//! one leg of the ring row under the ring pinned to `ringed`
-def private ring_leg(t : T?; m : Model; tag : string; prompt : array<int64>; ringed : int;
+//! the layers that own K/V rows: neither recurrent nor aliasing another layer's
+def private kv_own_layers(m : Model) : int64 {
+    var n = 0l
+    for (l in range64(m.config.n_layers)) {
+        n += layer_kv_dim(m.config, l) > 0l && !kv_shared_layer(m, l) ? 1l : 0l
+    }
+    return n
+}
+
+//! one leg of the ring row under the ring pinned to `ringed`, on a `kdt` session
+def private ring_leg(t : T?; m : Model; tag : string; prompt : array<int64>; ringed : int; kdt : KVDtype;
                      var legs : RingLegs) {   // nolint:LINT012,LINT019
     static_if (typeinfo builtin_module_exists(das_metal)) {
         with_gpu_kv_ring(ringed) {
             let de0 = metal_decode_count()
             let pf0 = metal_prefill_count()
             let mf0 = metal_prefill_mirror_served()
-            var s = make_run_state(m.config, KVDtype.f16, KVDtype.f16)
+            let dev0 = metal_prefill_dev_cached_rows()
+            let host0 = metal_prefill_host_gathered_rows()
+            var s = make_run_state(m.config, kdt, kdt)
             var got <- ring_row_walk(m, s, prompt, 256l, 24)
+            legs.dev |> push(metal_prefill_dev_cached_rows() - dev0)
+            legs.host |> push(metal_prefill_host_gathered_rows() - host0)
+            var nring = 0l   //! among the layers that own rows
+            for (l in range64(m.config.n_layers)) {
+                nring += layer_kv_dim(m.config, l) > 0l && !kv_shared_layer(m, l) && mirror_ring(m, l) > 0l ? 1l : 0l
+            }
+            legs.ringed |> push(nring)
             legs.fed |> push(metal_prefill_mirror_served() - mf0)
             legs.rings |> push(mirror_rings(m))
             if (ringed == 1) {
@@ -1198,6 +1219,33 @@ def private ring_leg(t : T?; m : Model; tag : string; prompt : array<int64>; rin
             legs.ids |> emplace(got)
             delete s
         }
+    }
+}
+
+//! The ring row on q8_0 sessions, whose windows are panel-fed: a
+//! ringed layer's cached rows are the host cache's and a flat layer's
+//! come off the mirror on the device, a row a layer a continuation;
+//! the ring pinned off, every layer's come off the device; the two
+//! walks token for token
+def private ring_codec_legs(t : T?; m : Model; tag : string; prompt : array<int64>) {   // nolint:LINT012,LINT019
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        var inscope q8 : RingLegs
+        for (ringed in fixed_array(1, 0)) {
+            ring_leg(t, m, "{tag} q8_0", prompt, ringed, KVDtype.q8_0, q8)
+        }
+        var starts = 0l   //! the continuation windows' first rows, summed: the cached rows a layer brings in over the walk
+        for (at in range64(1l, (long_length(prompt) + 255l) / 256l)) {
+            starts += at * 256l
+        }
+        let own = kv_own_layers(m)
+        t |> success(q8.ringed[0] > 0l && q8.ringed[0] < own && q8.ringed[1] == 0l,
+            "{tag} q8_0/ring: the ringed layout rings {q8.ringed[0]} of {own} layers, the flat one none")
+        t |> equal(q8.host[0], starts * q8.ringed[0], "{tag} q8_0/ring: the ringed layers' cached rows are the host cache's")
+        t |> equal(q8.dev[0], starts * (own - q8.ringed[0]), "{tag} q8_0/ring: the flat layers' cached rows come off the mirror on the device")
+        t |> equal(q8.host[1], 0l, "{tag} q8_0/ring: the ring pinned off, no cached row is the host cache's")
+        t |> equal(q8.dev[1], starts * own, "{tag} q8_0/ring: the ring pinned off, every layer's cached rows come off the device")
+        log_gen_texts(m, "{tag} q8_0/ring", q8.ids[1], q8.ids[0])
+        t |> success(ids_equal(q8.ids[0], q8.ids[1]), "{tag} q8_0/ring: the ringed mirror generates the flat mirror's tokens")
     }
 }
 
@@ -1216,8 +1264,9 @@ def private ring_cells(t : T?; m : Model; tag : string) {
     with_dasllama_jobque() {
         with_metal_rails(MetalRails()) {
             for (ringed in fixed_array(1, 0)) {
-                ring_leg(t, m, tag, prompt, ringed, legs)
+                ring_leg(t, m, tag, prompt, ringed, KVDtype.f16, legs)
             }
+            ring_codec_legs(t, m, tag, prompt)
         }
     }
     t |> success(legs.rings[0] > 0l && legs.rings[1] == 0l,
@@ -3118,13 +3167,127 @@ def private qsa_mask_control(t : T?; m : Model; tag : string; kdt : KVDtype; pro
     }
 }
 
+let private QSA_CONT_ROWS = 64l   //! the cached-rows leg's short continuation: under the one-pass form's row floor
+let private QSA_MASK_ROWS = 512l   //! ... and its long one: rows the one-pass form takes, past the dense line on its masked stamp
+
+//! what a continuation's rows read of the panel's keys in `qsa_cached_rows`
+enum private QsaKeys {
+    none     //!< every row attends over its picks, off the mirror
+    dense    //!< rows under the dense line attend to every key
+    masked   //!< rows past the dense line ride the masked flash over the panel's twins
+}
+let private QSA_CACHED_BAR = 0.0001   //! the device's cached rows against the host gather's under the same mirror feed, a share of the row's largest logit; reads 0
+
+//! one leg of `qsa_cached_rows`: what the continuation read and where its cached rows came from
+struct private QsaCachedLeg {
+    row : array<float>
+    dev : int64
+    host : int64
+    prefills : int64
+    masked : int64   //!< the segments the continuation's masked flash served
+}
+
+//! `head` then `tail` as two windows on a `kdt` session under the mirror knob `mirror` and the cached-rows seat `seat`, a
+//! decoy session's window between them (`decoy_window`); `decoy_gap` takes the decoy's last row against `one_window`
+def private qsa_cached_leg(m : Model; kdt : KVDtype; head, tail : array<int64>; one_window : array<float>; mirror, seat : bool; var decoy_gap : float&) : QsaCachedLeg {   // nolint:LINT012,LINT019
+    var leg : QsaCachedLeg
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        set_metal_prefill_mirror(mirror)
+        set_metal_prefill_cached_dev(seat)
+        var s = make_run_state(m.config, kdt, kdt)
+        eval_(m, s, head)
+        var inscope decoy <- decoy_window(m, kdt, head, tail)
+        decoy_gap = span_maxdiff(decoy, one_window, 0, 0, length(one_window)).diff / logits_maxabs(one_window)
+        let dev0 = metal_prefill_dev_cached_rows()
+        let host0 = metal_prefill_host_gathered_rows()
+        let pf0 = metal_prefill_stats().prefills
+        let mk0 = metal_qsa_mask_served()
+        eval_(m, s, tail)
+        leg.masked = metal_qsa_mask_served() - mk0
+        leg.dev = metal_prefill_dev_cached_rows() - dev0
+        leg.host = metal_prefill_host_gathered_rows() - host0
+        leg.prefills = metal_prefill_stats().prefills - pf0
+        leg.row := s.logits
+        delete s
+    }
+    return <- leg
+}
+
+//! a leg's continuation is one device prefill whose last row is the pick of the same tokens as one window within `QSA_CODEC_BAR`
+def private qsa_cached_leg_holds(t : T?; m : Model; name : string; leg : QsaCachedLeg; one_window : array<float>) {
+    let gap = span_maxdiff(leg.row, one_window, 0, 0, length(one_window)).diff / logits_maxabs(one_window)
+    to_log(LOG_INFO, ("{name}: cached rows {leg.dev} off the device, {leg.host} off the host cache; the last row {gap} from the one " +
+        "window's, pick '{eyeball_text(m, [argmax_of(leg.row)])}' against '{eyeball_text(m, [argmax_of(one_window)])}'\n"))
+    t |> equal(leg.prefills, 1l, "{name}: the continuation is one device prefill")
+    t |> equal(argmax_of(leg.row), argmax_of(one_window), "{name}: the two windows' last row picks the one window's token")
+    t |> success(gap <= QSA_CODEC_BAR, "{name}: the two windows' last row within {QSA_CODEC_BAR} of the one window's ({gap})")
+}
+
+//! `prompt`'s first `cut` tokens, then `rows` more, as two windows on a `kdt` session, a decoy session's window between
+//! them. `keys` says what the continuation's rows read of the panel's keys: rows under the indexer's dense line attend
+//! to every key; rows past it attend over their picks off the mirror where they are fewer than the one-pass form takes,
+//! and ride its masked stamp over the panel's twins where it takes them.
+//! The continuation is one device prefill that takes its cached rows off the mirror on the device, a row a layer that
+//! owns rows, where its rows read them, and none where they do not; none off the host cache either way; its last row
+//! sits within `QSA_CACHED_BAR` of the same windows' with the seat off - the host cache's rows, every layer's, under the
+//! same mirror feed -, the mirror knob off outside it (the bar's control); each leg's last row is the pick of the same
+//! tokens as one window within `QSA_CODEC_BAR`, the decoy's outside
+def private qsa_cached_rows(t : T?; m : Model; tag0 : string; kdt : KVDtype; prompt : array<int64>; cut, rows : int64; keys : QsaKeys) {   // nolint:LINT012,LINT019
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        let c = m.config
+        let tag = "{tag0}, {rows} rows behind {cut}"
+        var inscope head <- [for (i in range64(cut)); prompt[i]]
+        var inscope tail <- [for (i in range64(cut, cut + rows)); prompt[i]]
+        var inscope whole <- [for (i in range64(cut + rows)); prompt[i]]
+        var r = make_run_state(c, kdt, kdt)
+        eval_(m, r, whole)
+        var inscope one_window := r.logits
+        delete r
+        let prev = get_metal_prefill_mirror()
+        let prev_seat = get_metal_prefill_cached_dev()
+        var decoy_gap = 0.0
+        var inscope host <- qsa_cached_leg(m, kdt, head, tail, one_window, true, false, decoy_gap)
+        var inscope dev <- qsa_cached_leg(m, kdt, head, tail, one_window, true, true, decoy_gap)
+        var inscope off <- qsa_cached_leg(m, kdt, head, tail, one_window, false, true, decoy_gap)
+        set_metal_prefill_mirror(prev)
+        set_metal_prefill_cached_dev(prev_seat)
+        let own = kv_own_layers(m)
+        if (keys == QsaKeys.masked) {
+            t |> success(dev.masked > 0l || !metal_prefill_attn_flash_on(), "{tag} {kdt}: the continuation's rows ride the masked flash where the box serves the one-pass form ({dev.masked} segments)")
+        } else {
+            t |> equal(dev.masked, 0l, "{tag} {kdt}: no row of the continuation rides the masked flash")
+        }
+        let keys_read = keys == QsaKeys.dense || dev.masked > 0l
+        t |> equal(dev.dev, keys_read ? cut * own : 0l, (keys_read ? "{tag} {kdt}: the continuation takes its cached rows off the mirror on the device, a row a layer that owns rows"
+            : "{tag} {kdt}: a continuation whose rows all attend over their picks brings no cached row into its panels"))
+        t |> equal(dev.host, 0l, "{tag} {kdt}: and reads none off the host cache")
+        t |> equal(host.dev, 0l, "{tag} {kdt}, the seat off: no cached row comes off the device")
+        t |> equal(host.host, cut * (own + c.n_layer_nextn), "{tag} {kdt}, the seat off: the host cache gives the continuation its cached rows, the draft head's layer among them")
+        t |> equal(off.dev, 0l, "{tag} {kdt}, the mirror knob off: no cached row comes off the device")
+        t |> equal(off.host, cut * (own + c.n_layer_nextn), "{tag} {kdt}, the mirror knob off: the host cache gives the continuation its cached rows")
+        let peak = logits_maxabs(host.row)
+        let dev_host = span_maxdiff(dev.row, host.row, 0, 0, length(host.row)).diff / peak
+        let off_host = span_maxdiff(off.row, host.row, 0, 0, length(host.row)).diff / peak
+        to_log(LOG_INFO, ("{tag} {kdt}: the device's cached rows against the host gather's {dev_host}, the mirror knob " +
+            "off against it {off_host}; the decoy's last row {decoy_gap} from the one window's\n"))
+        t |> success(dev_host <= QSA_CACHED_BAR, "{tag} {kdt}: the last row over the device's cached rows within {QSA_CACHED_BAR} of the row over the host gather's ({dev_host})")
+        t |> success(off_host > QSA_CACHED_BAR, "{tag} {kdt}: the mirror knob off lands outside that bar ({off_host}), the control")
+        t |> success(decoy_gap > QSA_CODEC_BAR, "{tag} {kdt}: the decoy's last row lands outside {QSA_CODEC_BAR} of the one window's ({decoy_gap}), the control")
+        qsa_cached_leg_holds(t, m, "{tag} {kdt}, the seat off", host, one_window)
+        qsa_cached_leg_holds(t, m, "{tag} {kdt}, the seat on", dev, one_window)
+        qsa_cached_leg_holds(t, m, "{tag} {kdt}, the mirror knob off", off, one_window)
+    }
+}
+
 //! An indexer model's window and steps past the dense rows on the mirror codecs `codecs` (f16 first), on a form loaded at
 //! `QSA_CODEC_CTX`, the seat-off control and the batched leg on `focus` - the block codec the carrier is served under: each
 //! codec's walk dispatches its own pick-list stamp and no other codec's, and the seat off dispatches none; every walk's
 //! rows pick the token the f16 rows that attend every key pick (the seat off), fed the same ids, and sit within
 //! `QSA_CODEC_BAR` of them on all but one row - a routed model's walks part by one discrete step on a sensitive row -,
 //! that reference a step off outside it on every row, the control. A block codec's window takes the masked flash for as
-//! many segments as the f16 window's, and `focus`'s holds its rows against its gather (`qsa_mask_control`)
+//! many segments as the f16 window's, and `focus`'s holds its rows against its gather (`qsa_mask_control`); `focus`'s
+//! prompt in two windows - cut under the dense line, 64 rows from its end, and 512 rows from its end - takes the
+//! continuation's cached rows off the device where its rows read them and brings none where they do not (`qsa_cached_rows`)
 [cold_path]
 def qsa_codec_metal(t : T?; var m : Model; tag : string; codecs : array<KVDtype>; focus : KVDtype) {   // nolint:LINT012,LINT019
     static_if (typeinfo builtin_module_exists(das_metal)) {
@@ -3192,6 +3355,9 @@ def qsa_codec_metal(t : T?; var m : Model; tag : string; codecs : array<KVDtype>
                 if (masked_f16 > 0l) {
                     qsa_mask_control(t, m, tag, focus, prompt, ids, codecs, focus_rows)
                 }
+                qsa_cached_rows(t, m, tag, focus, prompt, dense / 2l, QSA_CONT_ROWS, QsaKeys.dense)
+                qsa_cached_rows(t, m, tag, focus, prompt, long_length(prompt) - QSA_CONT_ROWS, QSA_CONT_ROWS, QsaKeys.none)
+                qsa_cached_rows(t, m, tag, focus, prompt, long_length(prompt) - QSA_MASK_ROWS, QSA_MASK_ROWS, QsaKeys.masked)
                 qsa_codec_batch(t, m, tag, focus)
             }
         }

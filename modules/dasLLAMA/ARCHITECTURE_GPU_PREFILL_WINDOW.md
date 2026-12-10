@@ -64,7 +64,8 @@ lattice and no row floor, since its keys are the mirror's.
 Five dispatches a layer replace the trio's three:
 
 - **The K/V twin passes** (`enc_kv_twin`, `MetalHalfRows` twice) convert the layer's K and V
-  panels to halves over all `nk64` rows, the softmax scale folded into K. The twins are one
+  panels to halves over all `nk64` rows, the softmax scale folded into K, for a segment with a row
+  that reads them (`#prefill-kv-mirror`). The twins are one
   scratch pair every layer rewrites: the K/V panels are themselves rebuilt each window, so no
   twin outlives its layer.
 - **QK** (`MetalAttnQKDev`) multiplies the Q twin by the K twin into the score slab, a tile of
@@ -158,8 +159,18 @@ the first decode step after a window uploads the whole context's rows into the m
 that grows with the context and that the client reads as a slow second token.
 
 **A q8_0, tq4, nvfp4 or f32 session's window feeds its mirror through the codec's store.** The window's
-attention reads the f32 panels as it does for any codec; after each layer's rope its own rows - not
-the gathered ones, which the mirror already holds byte for byte - go from the panel into the mirror's
+attention reads the f32 panels as it does for any codec. Under a block codec a continuation's cached rows come into
+the panels off the mirror, on the device, through the codec's load stamp (`pf_cached_on_device`, decided once a layer
+a window; `set_metal_prefill_cached_dev(false)` keeps the host's gather, the same row to the bit), so the window reads
+no row of the host cache. The load runs where a row of the segment reads the panel's keys - a row that attends to
+every key, or one the masked flash serves: a segment whose rows all attend over their picks, which read the mirror,
+brings no cached row in and converts no twin, and the draft head's layer, which attends in no window, none either. An
+f32 session's rows, and a ringed layer's, whose slots are not their positions, are the
+host's gather (`pf_gather_cached_host`, which counts every row it reads: `REVIEW.das`'s
+`check_metal_host_kv_codec` fails a Metal driver function that decodes host K/V rows and counts none; it licenses no
+name).
+After each layer's rope its own rows - not
+the cached ones, which the mirror already holds byte for byte - go from the panel into the mirror's
 slab at the window's first row, prepared there (`mirror_prepare_rows` at the window's position): a
 q8_0 slab through `MetalKvRowsQ8`, a simdgroup a 32-block and a lane an element on the decode's q8 store shell
 (`quantize_q8kv_row`'s scale and rounding), a tq4 slab through `MetalKvRowsTq4`, a threadgroup a
@@ -261,7 +272,8 @@ at a time inside the layer:
 - **K/V.** The window's K/V panel takes every chunk's rows at the window rows. The mirror-fed form
   converts each segment's rows into that session's own mirror slab at the chunk's position. The
   panel form over several segments keeps a gathered panel a segment, filled with its cached rows
-  from the host, and copies the chunk's roped rows into it behind the rope (`enc_copy_row`), so
+  as a window of one session fills its panel (`#prefill-kv-mirror`: off the mirror under a block codec, from the host
+  otherwise), and copies the chunk's roped rows into it behind the rope (`enc_copy_row`), so
   one segment's gathered panel is the window's panel, as a window of one session has it.
   The host store reads each segment's slab or panel into its own cache.
 - **Mirrors.** Every segment's slice is reserved before any is prepared and the uids are pinned

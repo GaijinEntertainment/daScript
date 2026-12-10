@@ -349,6 +349,26 @@ def test_locked_queue_gate(t : T?) {
     }
 }
 
+let private HOST_KV_CLEAN = "def gather(var rows : int64&) \{\n    g_pf_host_gathered_rows += rows\n    kv_load_row{OPEN}k, dt, kvd, 0l, 0l, n, dst)\n    tq4_sides{OPEN}ss, k, v, n, kvd, hs, true)\n\}\n\ndef window() \{\n    // kv_load_row{OPEN}k, dt, kvd, 0l, 0l, n, dst) in a comment is not a call\n    gather(n)\n\}\n"
+let private HOST_KV_LOAD = "{HOST_KV_CLEAN}\ndef other() \{\n    kv_load_row{OPEN}k, dt, kvd, 0l, 0l, n, dst)\n\}\n"
+[test(description = "The REVIEW.das host K/V gate passes a Metal driver file whose host decode sits in a function that counts its rows (a commented call ignored), fails with one finding each on a kv_load_row and a tq4_sides in a function that counts none, and passes the same uncounted call in a file that is no Metal driver", timeout = 1200)]
+def test_metal_host_kv_gate(t : T?) {
+    t |> run("a host decode in a function that counts its rows passes") @(t : T?) {
+        let run = run_gate("--host-kv", fixture("dasllama_metal_counted.das", HOST_KV_CLEAN))
+        t |> equal(run.rc, 0, "the gate's exit code\n{run.output}")
+    }
+    t |> run("a kv_load_row in a function that counts none is a finding") @(t : T?) {
+        red_on(t, "dasllama_metal_load.das", HOST_KV_LOAD, "does not count them", "--host-kv")
+    }
+    t |> run("a tq4_sides in a function that counts none is a finding") @(t : T?) {
+        red_on(t, "dasllama_metal_sides.das", "{HOST_KV_CLEAN}\ndef other() \{\n    tq4_sides{OPEN}ss, k, v, n, kvd, hs, true)\n\}\n", "does not count them", "--host-kv")
+    }
+    t |> run("the same uncounted call in a file that is no Metal driver passes") @(t : T?) {
+        let run = run_gate("--host-kv", fixture("dasllama_cpu_load.das", HOST_KV_LOAD))
+        t |> equal(run.rc, 0, "the gate's exit code\n{run.output}")
+    }
+}
+
 //! the gate over several named files on one rail
 def private run_gate_files(rail : string; files : array<string>) : GateRun {
     var inscope tail <- [rail]
