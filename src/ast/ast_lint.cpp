@@ -408,6 +408,54 @@ namespace das {
         return false;
     }
 
+    class GlobalLoopScan {
+    public:
+        bool inLoop ( const Variable * var ) {
+            if ( index.find(var)==index.end() ) connect(var, nullptr);
+            return looped.find(var)!=looped.end();
+        }
+    protected:
+        das_hash_map<const void *, int> index, low;
+        vector<const void *> stack;
+        das_hash_set<const void *> onStack;
+        das_hash_set<const Variable *> looped;
+        int counter = 0;
+        void connect ( const Variable * var, const Function * func ) {
+            const void * node = var ? (const void *) var : (const void *) func;
+            index[node] = low[node] = counter++;
+            stack.push_back(node);
+            onStack.insert(node);
+            bool selfUse = false;
+            auto & useVars = var ? var->useGlobalVariables : func->useGlobalVariables;
+            auto & useFuncs = var ? var->useFunctions : func->useFunctions;
+            for ( auto use : useVars ) {
+                if ( use==var ) selfUse = true;
+                edge(node, use, use, nullptr);
+            }
+            for ( auto use : useFuncs ) edge(node, use, nullptr, use);
+            if ( low[node]!=index[node] ) return;
+            vector<const void *> component;
+            const void * top;
+            do {
+                top = stack.back();
+                stack.pop_back();
+                onStack.erase(top);
+                component.push_back(top);
+            } while ( top!=node );
+            if ( component.size()>1 || selfUse ) {
+                for ( auto it : component ) looped.insert((const Variable *) it);
+            }
+        }
+        void edge ( const void * from, const void * to, const Variable * var, const Function * func ) {
+            if ( index.find(to)==index.end() ) {
+                connect(var, func);
+                low[from] = das::min(low[from], low[to]);
+            } else if ( onStack.find(to)!=onStack.end() ) {
+                low[from] = das::min(low[from], index[to]);
+            }
+        }
+    };
+
     // [inline] calls (and operator sites) are spliced by the patch pass, which only
     // reaches function bodies. global-variable and structure-field initializers evaluate
     // outside any patched body, so a call there would silently stay a call - the
@@ -604,6 +652,7 @@ namespace das {
             }
         }
         das_hash_set<const Variable *> initializedGlobals;
+        GlobalLoopScan globalLoops;
         virtual void preVisitGlobalLetInit ( const VariablePtr & var, Expression * that ) override {
             Visitor::preVisitGlobalLetInit(var,that);
             globalVar = var;
@@ -611,7 +660,7 @@ namespace das {
             das_hash_set<const Function*> visitedFunc;
             vector<PathToLoop> path;
             path.push_back(PathToLoop{var, nullptr});
-            if ( detectLoop(path, var, visitedVar, visitedFunc) ) {
+            if ( globalLoops.inLoop(var) && detectLoop(path, var, visitedVar, visitedFunc) ) {
                 TextWriter ss;
                 for ( auto & step : path ) {
                     if ( step.var ) {
