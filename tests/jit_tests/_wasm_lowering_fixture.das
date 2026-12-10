@@ -2,8 +2,9 @@
 // and the host, test_half_widen_without_f16c for the x86-base
 // class, each dumping the IR: a hinted loop that rounds each float
 // to a byte, one that widens halves to floats, a function under a
-// function hint and two loop hints, and a loop of float4 math
-// entries.
+// function hint and two loop hints, a loop of float4 math
+// entries, and a `new` of a fixed array, whose fill loop the
+// emitter builds itself.
 options gen2
 
 require math
@@ -46,6 +47,10 @@ def plain_sum(src : float const?; n : int) : float {
     return s
 }
 
+struct Cell {
+    weight : float
+}
+
 [export]
 def main() {
     let args <- get_command_line_arguments()
@@ -75,6 +80,8 @@ def main() {
         widen_rows(addr(wide[0]), addr<uint16 const?>(halves[0]), n)
         total = plain_sum(addr<float const?>(src[0]), n)
     }
+    var cells = new <Cell[64]>
+    total += cells[63].weight
     print("QUANT=[{int(bytes[0])} {int(bytes[n - 1])}] WIDE=[{wide[0]} {wide[n - 1]}]\n")
     print("SUM=[{total}] WAVE=[{wout[n - 1]}]\n")
 }
