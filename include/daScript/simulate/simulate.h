@@ -129,16 +129,28 @@ namespace das
         virtual uint64_t    evalUInt64 ( Context & context );
         virtual void        evalTo ( Context & context, char * dst );
         LineInfo debugInfo;
-        virtual bool rtti_node_isSourceBase() const { return false;  }
-        virtual bool rtti_node_isBlock() const { return false; }
-        virtual bool rtti_node_isIf() const { return false; }
-        virtual bool rtti_node_isInstrument() const { return false; }
-        virtual bool rtti_node_isInstrumentFunction() const { return false; }
-        virtual bool rtti_node_isJit() const { return false; }
+        enum : uint32_t {
+            rtti_SourceBase         = 1u<<0,
+            rtti_Block              = 1u<<1,
+            rtti_If                 = 1u<<2,
+            rtti_Instrument         = 1u<<3,
+            rtti_InstrumentFunction = 1u<<4,
+            rtti_Jit                = 1u<<5,
+            rtti_KeepAlive          = 1u<<6,
+            rtti_CallBase           = 1u<<7,
+            rtti_ErrorMessage       = 1u<<8,
+        };
+        virtual uint32_t rtti_node_flags() const { return 0; }
+        bool rtti_node_isSourceBase() const { return rtti_node_flags() & rtti_SourceBase; }
+        bool rtti_node_isBlock() const { return rtti_node_flags() & rtti_Block; }
+        bool rtti_node_isIf() const { return rtti_node_flags() & rtti_If; }
+        bool rtti_node_isInstrument() const { return rtti_node_flags() & rtti_Instrument; }
+        bool rtti_node_isInstrumentFunction() const { return rtti_node_flags() & rtti_InstrumentFunction; }
+        bool rtti_node_isJit() const { return rtti_node_flags() & rtti_Jit; }
         virtual void * rtti_node_jitFunction() const { return nullptr; }
-        virtual bool rtti_node_isKeepAlive() const { return false; }
-        virtual bool rtti_node_isCallBase() const { return false; }
-        virtual bool rtti_node_isErrorMessage() const { return false; }
+        bool rtti_node_isKeepAlive() const { return rtti_node_flags() & rtti_KeepAlive; }
+        bool rtti_node_isCallBase() const { return rtti_node_flags() & rtti_CallBase; }
+        bool rtti_node_isErrorMessage() const { return rtti_node_flags() & rtti_ErrorMessage; }
     protected:
         virtual ~SimNode() {}
     };
@@ -1164,7 +1176,7 @@ __forceinline void profileNode ( SimNode * node ) {
 
     struct DAS_CC_API SimNode_KeepAlive : SimNode {
         SimNode_KeepAlive ( const LineInfo & at, SimNode * res ) : SimNode(at), value(res) {}
-        virtual bool rtti_node_isKeepAlive() const override { return true; }
+        virtual uint32_t rtti_node_flags() const override { return SimNode::rtti_node_flags() | rtti_KeepAlive; }
         virtual SimNode * visit ( SimVisitor & vis ) override;
 #define EVAL_NODE(TYPE,CTYPE)\
         virtual CTYPE eval##TYPE ( Context & context ) override {   \
@@ -1190,7 +1202,7 @@ __forceinline void profileNode ( SimNode * node ) {
     struct DAS_API SimNode_WithErrorMessage : SimNode {
         SimNode_WithErrorMessage ( const LineInfo & at, const char * em )
             : SimNode(at), errorMessage(em) {}
-        virtual bool rtti_node_isErrorMessage() const override { return true; }
+        virtual uint32_t rtti_node_flags() const override { return SimNode::rtti_node_flags() | rtti_ErrorMessage; }
         virtual SimNode * copyNode ( Context & context, NodeAllocator * code ) override;
         const char * errorMessage = "";
     };
@@ -1218,7 +1230,7 @@ __forceinline void profileNode ( SimNode * node ) {
     // FUNCTION CALL
     struct DAS_API SimNode_CallBase : SimNode_WithErrorMessage {
         SimNode_CallBase ( const LineInfo & at, const char * msg ) : SimNode_WithErrorMessage(at,msg) {}
-        virtual bool rtti_node_isCallBase() const override { return true; }
+        virtual uint32_t rtti_node_flags() const override { return SimNode_WithErrorMessage::rtti_node_flags() | rtti_CallBase; }
         virtual SimNode * copyNode ( Context & context, NodeAllocator * code ) override;
         void visitCall ( SimVisitor & vis );
         __forceinline void evalArgs ( Context & context, vec4f * argValues ) {
@@ -1283,7 +1295,7 @@ __forceinline void profileNode ( SimNode * node ) {
 
     struct DAS_API SimNode_Block : SimNode_Final {
         SimNode_Block ( const LineInfo & at ) : SimNode_Final(at) {}
-        virtual bool rtti_node_isBlock() const override { return true; }
+        virtual uint32_t rtti_node_flags() const override { return SimNode_Final::rtti_node_flags() | rtti_Block; }
         virtual SimNode * copyNode ( Context & context, NodeAllocator * code ) override;
         void visitBlock ( SimVisitor & vis );
         void visitLabels ( SimVisitor & vis );

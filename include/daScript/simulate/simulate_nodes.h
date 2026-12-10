@@ -491,7 +491,7 @@ namespace das {
 
     struct SimNode_SourceBase : SimNode {
         SimNode_SourceBase ( const LineInfo & at ) : SimNode(at) {}
-        virtual bool rtti_node_isSourceBase() const override { return true;  }
+        virtual uint32_t rtti_node_flags() const override { return SimNode::rtti_node_flags() | rtti_SourceBase; }
         SimSource   subexpr;
     };
 
@@ -3970,7 +3970,7 @@ SIM_NODE_AT_WIDE(Float, float)
         SimNode_IfTheElseAny ( const LineInfo & at, SimNode * c, SimNode * t, SimNode * f )
             : SimNode(at), cond(c), if_true(t), if_false(f) {}
         SimNode * cond, * if_true, * if_false;
-        virtual bool rtti_node_isIf() const override { return true; }
+        virtual uint32_t rtti_node_flags() const override { return SimNode::rtti_node_flags() | rtti_If; }
     };
 
     // IF-THEN-ELSE (also Cond)
@@ -4006,7 +4006,7 @@ SIM_NODE_AT_WIDE(Float, float)
     struct SimNodeDebug_Instrument : SimNode {
         SimNodeDebug_Instrument ( const LineInfo & at, SimNode * se )
             : SimNode(at), subexpr(se) {}
-        virtual bool rtti_node_isInstrument() const override { return true; }
+        virtual uint32_t rtti_node_flags() const override { return SimNode::rtti_node_flags() | rtti_Instrument; }
         virtual SimNode * visit ( SimVisitor & vis ) override;
         virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
             DAS_PROFILE_NODE
@@ -4032,7 +4032,7 @@ SIM_NODE_AT_WIDE(Float, float)
     struct SimNodeDebug_InstrumentFunction : SimNode {
         SimNodeDebug_InstrumentFunction ( const LineInfo & at, SimFunction * simF, int64_t mnh, SimNode * se, uint64_t ud )
             : SimNode(at), func(simF), fnMnh(mnh), subexpr(se), userData(ud) {}
-        virtual bool rtti_node_isInstrumentFunction() const override { return true; }
+        virtual uint32_t rtti_node_flags() const override { return SimNode::rtti_node_flags() | rtti_InstrumentFunction; }
         virtual SimNode * visit ( SimVisitor & vis ) override;
         virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
             DAS_PROFILE_NODE

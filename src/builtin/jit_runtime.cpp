@@ -74,7 +74,7 @@ namespace das {
         virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override;
         // include/daScript/simulate/ARCHITECTURE_WIDE_VECTORS.md#wide-jit
         virtual void evalTo ( Context & context, char * dst ) override;
-        virtual bool rtti_node_isJit() const override { return true; }
+        virtual uint32_t rtti_node_flags() const override { return SimNode::rtti_node_flags() | rtti_Jit; }
         virtual void * rtti_node_jitFunction() const override { return (void *) func; }
         JitFunction func = nullptr;
         // saved original node
