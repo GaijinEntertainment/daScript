@@ -138,6 +138,7 @@ namespace das {
         int getSizeOf() const;
         uint64_t getSizeOf64() const;
         uint64_t getSizeOf64(bool & failed) const;
+        uint64_t getSizeOf64(das_hash_map<Structure *,uint64_t> & structSizes) const;
         int getCountOf() const;
         uint64_t getCountOf64() const;
         int getAlignOf() const;

@@ -3722,6 +3722,15 @@ namespace das
         return getBaseSizeOf64() * getCountOf64();
     }
 
+    uint64_t TypeDecl::getSizeOf64(das_hash_map<Structure *,uint64_t> & structSizes) const {
+        const TypeDecl * base = this;
+        while ( base && (base->baseType==Type::tFixedArray || base->baseType==Type::tDistinct) ) base = base->firstType;
+        if ( !base || base->baseType!=Type::tStructure || !base->structType ) return getSizeOf64();
+        auto it = structSizes.find(base->structType);
+        if ( it==structSizes.end() ) it = structSizes.emplace(base->structType, base->getBaseSizeOf64()).first;
+        return it->second * getCountOf64();
+    }
+
     uint64_t TypeDecl::getSizeOf64(bool & failed) const {
         for ( const TypeDecl * t = this; t && t->baseType==Type::tFixedArray; t = t->firstType ) {
             if ( t->fixedDim==TypeDecl::dimAuto || t->fixedDim==TypeDecl::dimConst ) {
