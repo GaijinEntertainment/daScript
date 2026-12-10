@@ -147,7 +147,6 @@ namespace das
         bool rtti_node_isInstrument() const { return rtti_node_flags() & rtti_Instrument; }
         bool rtti_node_isInstrumentFunction() const { return rtti_node_flags() & rtti_InstrumentFunction; }
         bool rtti_node_isJit() const { return rtti_node_flags() & rtti_Jit; }
-        virtual void * rtti_node_jitFunction() const { return nullptr; }
         bool rtti_node_isKeepAlive() const { return rtti_node_flags() & rtti_KeepAlive; }
         bool rtti_node_isCallBase() const { return rtti_node_flags() & rtti_CallBase; }
         bool rtti_node_isErrorMessage() const { return rtti_node_flags() & rtti_ErrorMessage; }

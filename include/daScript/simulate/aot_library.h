@@ -46,6 +46,7 @@ namespace das {
 
     // makeAotJitNode builds a SimNode_Jit (defined in jit_runtime.cpp, where it is visible);
     SimNode * makeAotJitNode ( Context & ctx, void * publ );
+    DAS_API void * get_jit_function ( const SimNode * node );
 
 }
 

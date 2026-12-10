@@ -75,7 +75,6 @@ namespace das {
         // include/daScript/simulate/ARCHITECTURE_WIDE_VECTORS.md#wide-jit
         virtual void evalTo ( Context & context, char * dst ) override;
         virtual uint32_t rtti_node_flags() const override { return SimNode::rtti_node_flags() | rtti_Jit; }
-        virtual void * rtti_node_jitFunction() const override { return (void *) func; }
         JitFunction func = nullptr;
         // saved original node
         SimNode * saved_code = nullptr;
@@ -84,6 +83,10 @@ namespace das {
         JitFunction saved_func = nullptr;
         LineInfo saved_debugInfo;
     };
+
+    void * get_jit_function ( const SimNode * node ) {
+        return (void *) static_cast<const SimNode_Jit *>(node)->func;
+    }
 
     static void runLlvmAotGlobInitOf ( Context & ctx, void * publ );
 
