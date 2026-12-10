@@ -562,8 +562,9 @@ def nvfp4kv_scale_code(amax : float) : uint => f32_to_ue4m3(max(amax * NVFP4KV_S
 
 //! an nvfp4 K/V scale byte at HALF its value, `nvfp4kv_quant2`'s pair; the NaN code reads NaN off its bits (no NaN literal)
 def nvfp4kv_scale_half(b : uint) : float {
-    return uint_bits_to_float(0x7F800000u | b) if ((b & NVFP4KV_SCALE_NAN) == NVFP4KV_SCALE_NAN)
-    return ue4m3_half_f32(b & NVFP4KV_SCALE_NAN)
+    let a = b & NVFP4KV_SCALE_NAN
+    let v = a < 8u ? float(a) * 0.0009765625 : uint_bits_to_float((a << 20u) + 0x3B800000u)
+    return a == NVFP4KV_SCALE_NAN ? uint_bits_to_float(0x7F800000u | b) : v
 }
 
 //! scale byte `b`'s value, the NaN code a NaN
@@ -574,8 +575,7 @@ def nvfp4kv_scale_inv(b : uint) : float => 1.0 / (2.0 * ue4m3_half_f32(b))
 
 //! an e2m1 nibble's DOUBLED value ({0, 1, 2, 3, 4, 6, 8, 12}, signed), `nvfp4kv_scale_half`'s pair; a signed zero reads +0
 def nvfp4kv_quant2(nib : uint) : float {
-    let c = nib & 7u
-    let mag = int(c + (c > 4u ? 1u : 0u) + (c > 5u ? 1u : 0u) + (c > 6u ? 3u : 0u))
+    let mag = int((0xC8643210u >> ((nib & 7u) << 2u)) & 15u)
     return float((nib & 8u) != 0u ? -mag : mag)
 }
 
