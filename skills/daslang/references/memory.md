@@ -124,6 +124,18 @@ deletable - structs with finalizers, plain `array`/`table` locals, heap pointers
 plain `var arr : array<T>` does **not** free itself: declare it `var inscope`, `delete` it, or move
 it out with `<-`.
 
+A container a call returns is under the same rule and has no name to put `inscope` on. Passed
+straight into another call, or left as a statement, it stays on the heap until the context's heap
+is reset or collected (section 5). Name it to free it:
+
+```das
+let n = count_rows(load_rows())         // the array load_rows() returned is never freed
+load_rows()                             // nor is this one
+
+var inscope rows <- load_rows()         // freed at scope exit
+let m = count_rows(rows)
+```
+
 `daslib/defer` runs statements at scope exit in LIFO order:
 
 ```das

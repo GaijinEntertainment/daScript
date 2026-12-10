@@ -219,7 +219,9 @@ tests it, and `as`, `?as` and field reads do not compile on it.
 
 Locals and structs live on the stack; `new`, arrays and tables use the current context's
 heap. Cleanup is deterministic and explicit - `delete`, `var inscope`, or moving ownership
-out with `<-`; a plain local `var arr : array<int>` is NOT finalized at scope exit. Each
+out with `<-`; a plain local `var arr : array<int>` is NOT finalized at scope exit, and
+neither is a container a call returns straight into another call (`g(f())`) or as a statement -
+name it `var inscope` to free it. Each
 context (thread) owns its heap and cannot retain pointers into another's - clone what
 crosses. `delete` on a container of pointers finalizes AND FREES every pointee; `clear()`
 first when the pointers are non-owning.
