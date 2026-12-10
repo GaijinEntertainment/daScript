@@ -471,34 +471,11 @@ namespace das {
     public:
         NodeAllocator() {}
 
-        /*
-        * GCC really likes the version with separate if. CLANG \ MSVC strongly prefer the one bellow with __forceinline.
-        * This saves ~1.6mb of code on MSVC\CLANG as of 11/23/2020.
-        */
-#if defined(__GNUC__) && !defined(__clang__)
-        template<typename TT, typename... Params>
-        TT * makeNode(Params... args) {
-            totalNodesAllocated ++;
-            if ( prefixWithHeader ) {
-                char * data = allocate(sizeof(TT) + sizeof(NodePrefix));
-                new ((void *)data) NodePrefix(sizeof(TT));
-                return new ((void *)(data + sizeof(NodePrefix))) TT(args...);
-            } else {
-                return new ((void *)allocate(sizeof(TT))) TT(args...);
-            }
-        }
-#else
+        DAS_API char * allocateNode ( size_t size );
         template<typename TT, typename... Params>
         __forceinline TT * makeNode(Params... args) {
-            totalNodesAllocated++;
-            char * data = allocate(prefixWithHeader ? (sizeof(TT)+sizeof(NodePrefix)) : sizeof(TT));
-            if ( prefixWithHeader ) {
-                new ((void *)data) NodePrefix(sizeof(TT));
-                data += sizeof(NodePrefix);
-            }
-            return new ((void *)data) TT(args...);
+            return new ((void *)allocateNode(sizeof(TT))) TT(args...);
         }
-#endif
 
         template < template <typename TT> class NodeType, typename... Params>
         SimNode * makeNumericValueNode(Type baseType, Params... args) {

@@ -6,6 +6,16 @@
 
 namespace das {
 
+    char * NodeAllocator::allocateNode ( size_t size ) {
+        totalNodesAllocated++;
+        char * data = allocate(prefixWithHeader ? (size+sizeof(NodePrefix)) : size);
+        if ( prefixWithHeader ) {
+            new ((void *)data) NodePrefix(size);
+            data += sizeof(NodePrefix);
+        }
+        return data;
+    }
+
 #if DAS_TRACK_ALLOCATIONS
     uint64_t    g_tracker_string = 0;
     uint64_t    g_breakpoint_string = -1ul;
