@@ -1514,8 +1514,7 @@ class public LlvmJitVisitor : AstVisitor {
             invoke(blk, LLVMBuildLoad2(g_builder, types.t_int32, loop, ""))
             LLVMBuildStore(g_builder, LLVMBuildAdd(g_builder, LLVMBuildLoad2(g_builder, types.t_int32, loop, ""), types.ConstI32(1ul), ""), loop)
             var loop_cond = LLVMBuildICmp(g_builder, LLVMIntPredicate.LLVMIntULT, LLVMBuildLoad2(g_builder, types.t_int32, loop, ""), types.ConstI32(uint64(count)), "")
-            let backedge = LLVMBuildCondBr(g_builder, loop_cond, loop_bb, loop_end_bb)
-            attach_loop_mustprogress(backedge)
+            LLVMBuildCondBr(g_builder, loop_cond, loop_bb, loop_end_bb)
             LLVMPositionBuilderAtEnd(g_builder, loop_end_bb)
         }
     }
@@ -7387,12 +7386,8 @@ class public LlvmJitVisitor : AstVisitor {
         // Attach loop metadata only to a branch that lands directly on the header. for-loops carry it
         // on the continue latch's br to loop_start; while-loops have no continue latch, so this branch IS
         // the backedge — parent_while is stashed on the LoopBlock to read its per-loop annotations here.
-        if (target == lblk.loop_start) {
-            if (lblk.parent_while != null) {
-                attach_loop_metadata(br, lblk.parent_while.annotations)
-            } else {
-                attach_loop_mustprogress(br)
-            }
+        if (target == lblk.loop_start && lblk.parent_while != null) {
+            attach_loop_metadata(br, lblk.parent_while.annotations)
         }
     }
 
@@ -8325,33 +8320,12 @@ class public LlvmJitVisitor : AstVisitor {
         } else failed("unknown loop hint '{a.name}'")
     }
 
-    // nolint:STYLE014
-    // Attach `!llvm.loop !N` with `!N = distinct !{!N, !{!"llvm.loop.mustprogress"}, <user-mds...>}`
-    // to the given backedge branch. Self-reference is required by LangRef and is
-    // what gives the loop its pointer-identity for opt's loop-info bookkeeping.
-    //
-    // `mustprogress` is always attached: it tells opt the loop must make forward
-    // progress (side-effect-free infinite loops are UB and can be deleted) —
-    // matches daslang semantics and unblocks transformations that bail on
-    // potentially-non-progressing loops.
-    //
-    // Per-loop hints (LangRef !llvm.loop.*) come from the AnnotationArgumentList
-    // stored on the ExprFor / ExprWhile node. See append_loop_hint_operand for
-    // the recognized vocabulary.
     def attach_loop_metadata(branch_inst : LLVMValueRef; args : AnnotationArgumentList) {
         var operands : array<LLVMOpaqueMetadata?>
-        operands |> push(make_loop_md_flag("llvm.loop.mustprogress"))
         for (a in args) {
             append_loop_hint_operand(operands, a)
         }
         attach_loop_ops(g_ctx, branch_inst, operands)
-    }
-
-    // Thin wrapper for callsites without a source AST node (build_fixed_loop / ExprNew array init):
-    // mustprogress only. Inlined rather than reusing attach_loop_metadata because handled types like
-    // AnnotationArgumentList aren't safely default-constructible from das (no empty to pass).
-    def attach_loop_mustprogress(branch_inst : LLVMValueRef) {
-        attach_loop_flags(g_ctx, branch_inst, ["llvm.loop.mustprogress"])
     }
 
     def at_function_entry(blk : block) {

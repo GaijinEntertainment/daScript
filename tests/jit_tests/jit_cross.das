@@ -155,7 +155,7 @@ def private object_target_features(path : string) : string {
 let WASM_INLINED_MATH_CALLS = fixed_array("@llvm.sin.v4f32", "@llvm.cos.v4f32",
     "@llvm.exp.v4f32", "@llvm.exp2.v4f32", "@llvm.tanh.v4f32")
 
-[test(description = "a wasm64 compile rounds through trunc, widens halves with no half type, both vectorized, takes float4 sin, cos, exp, exp2 and tanh as inline polynomials, and carries the user's hints", timeout = 1200)]
+[test(description = "a wasm64 compile rounds through trunc, widens halves with no half type, both vectorized, takes float4 sin, cos, exp, exp2 and tanh as inline polynomials, and carries the user's hints, while a host compile marks no loop as one that must end", timeout = 1200)]
 def test_wasm_lowerings(t : T?) {
     if (!jit_enabled()) {
         t |> success(true)
@@ -198,6 +198,7 @@ def test_wasm_lowerings(t : T?) {
         t |> success(count_with(ln, "@llvm.round.") >= 1, "the host rounds through llvm.round")
         t |> success(count_with(ln, "@llvm.sin.v4f32") == 0, "the host takes sin inline too")
         t |> success(count_with(ln, "@llvm.exp.v4f32") == 0, "the host takes exp inline too")
+        t |> success(count_with(ln, "llvm.loop.mustprogress") == 0, "no loop is promised to end")
     }
     remove("{dump}.wasm", terr)
     remove("{dump}.host", terr)
