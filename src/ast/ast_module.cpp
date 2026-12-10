@@ -538,6 +538,35 @@ namespace das {
         }
     }
 
+    int Module::ClearSharedModules ( const das_set<string> & changedFiles ) {
+        das_hash_set<Module *> evict;
+        das_hash_map<Module *, vector<Module *>> requiredBy;
+        vector<Module *> work;
+        Module::foreach([&](Module * mod){
+            if ( !mod->promoted ) return true;
+            if ( !mod->fileName.empty() && changedFiles.count(mod->fileName) && evict.insert(mod).second ) {
+                work.push_back(mod);
+            }
+            for ( auto & dep : mod->requireModule ) {
+                if ( dep.first ) requiredBy[dep.first].push_back(mod);
+            }
+            return true;
+        });
+        while ( !work.empty() ) {
+            auto mod = work.back();
+            work.pop_back();
+            auto it = requiredBy.find(mod);
+            if ( it == requiredBy.end() ) continue;
+            for ( auto dependent : it->second ) {
+                if ( evict.insert(dependent).second ) work.push_back(dependent);
+            }
+        }
+        for ( auto mod : evict ) {
+            delete mod;
+        }
+        return int(evict.size());
+    }
+
     bool Module::addAlias ( const TypeDeclPtr & at, bool canFail ) {
         if ( at->alias.empty() ) return false;
         if ( aliasTypes.insert(at->alias, at) ) {

@@ -1211,6 +1211,7 @@ namespace das
         static uint64_t CountHandleLeaks();
         static void Reset(bool debAg);
         static void ClearSharedModules();
+        static int ClearSharedModules ( const das_set<string> & changedFiles );
         static void CollectSharedModules();
         static TypeAnnotation * resolveAnnotation ( const TypeInfo * info );
         static Annotation * resolveAnnotation ( const AnnotationInfo * info );
