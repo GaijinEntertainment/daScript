@@ -1932,3 +1932,74 @@ def test_unchecked_field_operand(t : T?) {
     t |> equal(first.i, 15)
     t |> equal(unchecked_sum_local(p), 65)
 }
+
+struct AddressPair {
+    x : uint64
+    y : uint64
+}
+
+[never_inline]
+def argument_address(a : uint64) : int64 {
+    unsafe {
+        return int64(reinterpret<uint64>(addr(a)))
+    }
+}
+
+[never_inline]
+def argument_address_intptr(a : uint64) : int64 {
+    unsafe {
+        return int64(intptr(addr(a)))
+    }
+}
+
+[never_inline]
+def argument_address_widths(a : uint64) : int {
+    unsafe {
+        let whole = reinterpret<uint64>(addr(a))
+        let low = uint(whole & 0xfffffffful)
+        let as_int64 = reinterpret<int64>(addr(a))
+        let as_uint = reinterpret<uint>(addr(a))
+        let as_int = reinterpret<int>(addr(a))
+        let as_float = reinterpret<float>(addr(a))
+        let as_double = reinterpret<double>(addr(a))
+        var agree = 0
+        agree += uint64(as_int64) == whole ? 1 : 0
+        agree += as_uint == low ? 2 : 0
+        agree += uint(as_int) == low ? 4 : 0
+        agree += reinterpret<uint>(as_float) == low ? 8 : 0
+        agree += reinterpret<uint64>(as_double) == whole ? 16 : 0
+        return agree
+    }
+}
+
+[never_inline]
+def argument_field_gap(s : AddressPair) : int64 {
+    unsafe {
+        return int64(reinterpret<uint64>(addr(s.y))) - int64(reinterpret<uint64>(addr(s.x)))
+    }
+}
+
+[never_inline]
+def invoke_with_value(blk : block<(a : uint64) : int64>) : int64 => invoke(blk, 0x1111ul)
+
+[test(description = "an integer cast of the address of an argument, of a field of a struct argument, and of a block argument is the address, not the value stored there, and a reinterpret of it to a narrower integer, a float or a double holds the address's bits")]
+def test_argument_address_cast(t : T?) {
+    t |> success(argument_address(0x1111ul) != 4369l)
+    t |> success(argument_address_intptr(0x1111ul) != 4369l)
+    t |> equal(argument_address_widths(0x1111ul), 31)
+    t |> equal(argument_field_gap(AddressPair(x = 1ul, y = 2ul)), 8l)
+    let own = invoke_with_value() $(a : uint64) : int64 {
+        unsafe {
+            return int64(reinterpret<uint64>(addr(a)))
+        }
+    }
+    t |> success(own != 4369l)
+    let outer = invoke_with_value() $(a : uint64) : int64 {
+        return invoke_with_value() $(_b : uint64) : int64 {
+            unsafe {
+                return int64(reinterpret<uint64>(addr(a)))
+            }
+        }
+    }
+    t |> success(outer != 4369l)
+}

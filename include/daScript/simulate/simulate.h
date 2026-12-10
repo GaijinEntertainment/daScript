@@ -1078,6 +1078,27 @@ __forceinline void profileNode ( SimNode * node ) {
     }
 
 #define DAS_PTR_NODE    DAS_NODE(Ptr,char *)
+
+    template <typename TT>
+    __forceinline TT addressBits ( char * address ) {
+        TT bits = TT();
+        memcpy(&bits, &address, sizeof(TT)<sizeof(address) ? sizeof(TT) : sizeof(address));
+        return bits;
+    }
+
+#define DAS_ADDRESS_NODE_EVAL(TYPE,CTYPE)                                \
+    virtual CTYPE eval##TYPE ( das::Context & context ) override {       \
+        return das::addressBits<CTYPE>(compute(context));                \
+    }
+
+#define DAS_ADDRESS_NODE                        \
+    DAS_PTR_NODE                                \
+    DAS_ADDRESS_NODE_EVAL(Int,int32_t)          \
+    DAS_ADDRESS_NODE_EVAL(UInt,uint32_t)        \
+    DAS_ADDRESS_NODE_EVAL(Int64,int64_t)        \
+    DAS_ADDRESS_NODE_EVAL(UInt64,uint64_t)      \
+    DAS_ADDRESS_NODE_EVAL(Float,float)          \
+    DAS_ADDRESS_NODE_EVAL(Double,double)
 #define DAS_BOOL_NODE   DAS_NODE(Bool,bool)
 #define DAS_INT_NODE    DAS_NODE(Int,int32_t)
 #define DAS_FLOAT_NODE  DAS_NODE(Float,float)
