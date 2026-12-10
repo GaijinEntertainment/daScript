@@ -6,11 +6,19 @@
 namespace das {
 
     struct AstContextVisitor : Visitor {
-        AstContextVisitor ( Expression * expr )
-            : refExpr(expr) { }
+        AstContextVisitor ( Expression * expr, bool enclosingRound )
+            : refExpr(expr), enclosingRound(enclosingRound) { }
         AstContext astc, astr;
         Expression * refExpr = nullptr;
         int32_t count = 0;
+        bool enclosingRound = false;
+        bool encloses ( Function * f ) const {
+            return refExpr->at.fileInfo && refExpr->at.inside(f->atDecl);
+        }
+        virtual bool canVisitStructure ( Structure * ) override { return !enclosingRound; }
+        virtual bool canVisitGlobalVariable ( Variable * ) override { return !enclosingRound; }
+        virtual bool canVisitEnumeration ( Enumeration * ) override { return !enclosingRound; }
+        virtual bool canVisitFunction ( Function * f ) override { return encloses(f)==enclosingRound; }
     // expression
         virtual void preVisitExpression ( Expression * expr ) override {
             Visitor::preVisitExpression(expr);
@@ -81,8 +89,12 @@ namespace das {
     };
 
     AstContext generateAstContext( const ProgramPtr & prog, Expression * expr ) {
-        AstContextVisitor acv(expr);
-        prog->visit(acv);
-        return acv.count==1 ? acv.astr : AstContext();
+        AstContextVisitor enclosing(expr, true);
+        prog->visit(enclosing);
+        if ( enclosing.count==1 ) return enclosing.astr;
+        if ( enclosing.count>1 ) return AstContext();
+        AstContextVisitor rest(expr, false);
+        prog->visit(rest);
+        return rest.count==1 ? rest.astr : AstContext();
     }
 }
