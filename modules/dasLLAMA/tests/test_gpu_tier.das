@@ -960,6 +960,33 @@ def test_ngram_table_words(t : T?) {
     t |> equal(ngram_table_home(), g_env_vulkan.cuda_ngram, "the choice is the environment's again")
 }
 
+[unused_argument(layers, nh, hs, ratio, top_k, half, seq, proj16, gains, freq, eps, mscale)]
+def qsa_seat_double(layers : array<int64>; nh, hs, ratio, top_k, half, seq : int64; proj16 : array<uint16>; gains, freq : array<float>; eps, mscale : float) : bool => true
+
+[test(description = "`set_qsa_indexer_` names the QSA indexer's seat by word - off, on - refuses any other word with the choice left as it stood, and hands the choice back to the environment on an empty word; a seat its home installed under the setting reads as installed, with its block codecs, only while the setting asks it, the word named after the install, and a seat installed without the setting ignores the word")]
+def test_qsa_indexer_words(t : T?) {
+    for (word, seat in fixed_array("off", "on"), fixed_array(QSA_INDEXER_OFF, QSA_INDEXER_ON)) {
+        t |> success(set_qsa_indexer_(word), "`{word}` names a seat")
+        t |> equal(qsa_indexer_seat(), seat, "`{word}` is the seat in force")
+    }
+    t |> success(!set_qsa_indexer_("auto"), "a word that names no seat is refused")
+    t |> equal(qsa_indexer_seat(), QSA_INDEXER_ON, "the refused word left the choice as it stood")
+    t |> success(set_qsa_indexer_(""), "an empty word is taken")
+    t |> equal(qsa_indexer_seat(), g_env_vulkan.cuda_qsa, "the choice is the environment's again")
+    install_moe_gpu_resident_qsa(@@qsa_seat_double, @@rdec_no_qsa_rows)
+    install_rdec_qsa_block_codecs(true)
+    install_rdec_qsa_by_setting(true)
+    set_qsa_indexer_("off")
+    t |> success(!rdec_qsa_installed() && !rdec_qsa_block_codecs(), "off: the installed seat and its block codecs read as absent")
+    set_qsa_indexer_("on")
+    t |> success(rdec_qsa_installed() && rdec_qsa_block_codecs(), "on, named after the install: the seat and its block codecs are there")
+    install_rdec_qsa_by_setting(false)
+    set_qsa_indexer_("off")
+    t |> success(rdec_qsa_installed() && rdec_qsa_block_codecs(), "control: a seat installed without the setting serves under `off`")
+    set_qsa_indexer_("")
+    t |> success(reinstall_gpu_home_seats(), "the home's seats are put back")
+}
+
 //! the prompt window's rows: a pin or the knob rounded down to the chain's 128-row unit, never under it
 [test(description = "`pf_window_rows` rounds a pin or the knob down to a 128-row multiple with a 128 floor, and with neither set serves the driver's pick, the narrow default before one, a pin outranking it")]
 def test_pf_window_rows_rounding(t : T?) {

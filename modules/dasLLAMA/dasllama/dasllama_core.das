@@ -113,6 +113,15 @@ def session_strip_buffers(var s : Session) : SessionBuffers {
     return <- session_strip_buffers_(s)
 }
 
+def set_qsa_indexer(seat : string) : bool {
+    //!@nolint
+    //! Name whether a GPU home with a choice serves a model's QSA indexer, ahead of the model's load: ``off`` (its attention
+    //! layers attend to every key) or ``on`` (an indexer layer's keys ride the device and its rows attend over the blocks the
+    //! indexer picks). The CUDA home is the one with a choice. An empty word hands the choice back to the environment. False
+    //! for any other word.
+    return set_qsa_indexer_(seat)
+}
+
 def set_ngram_table(home : string) : bool {
     //!@nolint
     //! Name where a hyper-connection model's n-gram table sits for a GPU home's gather, ahead of the model's load: ``host`` (the

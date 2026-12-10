@@ -12434,3 +12434,69 @@ tg128 107.4, tg512 105.6; pp2048 3,136, pp4096 3,165, pp8192 3,027, pp16384 2,96
 accepted), behind 4,080 tokens 114.0 (862 of 1,506). No cell refused.
 
 One run a cell unless a range is shown; work-in-progress commits of one branch, so the rows tell a direction.
+
+### The CUDA home's kernel shapes one at a time, the mixer site as one launch, the n-gram table's home and the indexer's seat (2026-12-09, zen2: RTX 5060 Ti 16 GB - 36 SMs, clocks locked at 2392 MHz core, 13801 MHz memory; pod: RTX PRO 6000 Blackwell 96 GB - 188 SMs, NVRTC 13.4, knees minted; CUDA; `direction-grade`)
+
+Commit `d118a2c28b`, one build a card. The model bench's plain rows through the server (`harness/model_bench_run.das`,
+`--only pp,tg`, and `--only width` on the pod), a run a `DASLLAMA_CUDA_ALT` mask. zen2: Qwen4-35B-A3B UD-IQ1_M, one
+stream of 32,768, the box's tune file, the indexer's seat on. Pod: Qwen4-35B-A3B NVFP4, the indexer's seat on, the
+n-gram table on the card. Tokens a second; a server start to start moves a row by 2% on zen2 and by 0.7% on the pod
+(two all-on runs a card).
+
+**Every shape off against every shape on** (mask 0 -> 8191). zen2: tg128 107.2 -> 124.2 and 124.8; behind 2,044 /
+4,081 / 8,319 / 16,383 prompt tokens 100.5 / 100.0 / 100.3 / 99.7 -> 120.6 / 120.3 / 120.2 / 121.0; pp2048 3,078.3 ->
+3,306.8, pp4096 3,133.1 -> 3,431.6, pp8192 3,012.2 -> 3,295.9, pp16384 2,964.7 -> 3,223.9. Pod, one stream: tg128 128.4
+-> 188.4 and 187.0; behind 4,078 tokens 119.0 -> 178.6; pp2048 13,894 -> 18,242, pp4096 14,822 -> 19,845, pp16384 15,237
+-> 19,638; at 4 / 8 / 16 streams tg128 348.9 / 545.1 / 736.2 -> 516.6 / 868.5 / 1,297.5, behind 4,080 tokens at 16
+streams 715.2 -> 1,247.0, pp4096 at 16 streams 15,247 -> 20,449.
+
+**One shape off against every shape on** (percent of the all-on row; a negative figure is what the shape adds). A bit
+whose sites a later bit serves reads level: bits 0, 1 and 3 under bit 12, bit 7 under bit 8.
+
+| Bit | Shape | zen2 decode rows | zen2 prompt rows | Pod one-stream decode | Pod 4 / 8 / 16 streams | Pod prompt rows |
+|---|---|---|---|---|---|---|
+| 0 | a mixer site's scatter logits four wide | +0.3 to +1.2 | -0.1 to +1.5 | -0.2 to +0.1 | -0.4 to +0.3 | -0.7 to -0.1 |
+| 1 | a one-row Q8_0 GEMV a block a row | -0.5 to +1.0 | +0.3 | -0.2 to +0.1 | -0.3 to +0.2 | -0.1 to +0.3 |
+| 2 | the shared expert's one-row gate-up, wide | -0.1 to +1.7 | +0.2 to +0.8 | -6.4 to -5.8 | -0.3 to +0.3 | +0.1 to +0.4 |
+| 3 | a mixer site's norm and scatter logits fused | +0.7 to +2.3 | +0.7 to +1.6 | -0.3 to +0.1 | -0.5 to +0.9 | -0.2 to +0.3 |
+| 4 | the routed combine, wide | -1.4 to -0.2 | -0.1 to +1.6 | -2.5 to -2.2 | -1.8 to -1.0 | not run |
+| 5 | the recurrent step holding its state rows | -0.8 to +0.7 | -0.6 to +0.8 | -2.0 to -1.5 | -0.9 to +0.4 | not run |
+| 6 | the indexer's scores off registers | -5.5 to -0.1 | +0.5 to +1.7 | -8.3 to -3.2 | -7.9 to -1.4 | not run |
+| 7 | the prompt window's mixer norm and logits fused | +0.4 to +2.2 | +0.7 to +2.4 | not run | not run | -0.7 to +0.5 |
+| 8 | the prompt window's mixer read in one pass | +0.5 to +1.5 | -6.4 to -5.9 | not run | not run | -13.2 to -8.2 |
+| 9 | the prompt window's FP4 expert feed a position | -0.2 to +1.7 | +0.2 to +1.9 | not run | not run | -7.0 to -4.0 |
+| 10 | a fused mixer site's up rows as half floats | -0.5 to +0.8 | -1.2 to +0.5 | not run | not run | -3.0 to -0.8 |
+| 11 | the chunked scan's pre-pass | +0.6 to +1.2 | -1.0 to -0.1 | not run | not run | -3.0 to -2.1 |
+| 12 | a token step's mixer site as one launch | -2.4 to -1.4 | +0.6 to +2.4 | -7.0 to -6.0 | -12.1 to -11.2 | -0.2 to +0.4 |
+
+No shape costs a card more than its start-to-start spread. The UD-IQ1_M file carries no FP4 expert plane, so bit 9
+serves nothing on zen2.
+
+**The mixer site as one launch** (`CuHcMixOneQ8`, `CuHcMixOneQ8K4`; mask 4095 -> 8191, the same build). Pod: tg128 175.3
+-> 188.4, behind 2,045 to 16,382 tokens 167.4 to 167.9 -> 178.2 to 178.9; at 4 / 8 / 16 streams 456.3 / 765.0 / 1,139.9 ->
+516.6 / 868.5 / 1,297.5, behind 4,080 tokens 452.3 / 758.3 / 1,106.1 -> 513.2 / 853.6 / 1,247.0; all 84 sites take it. zen2,
+two runs a mask: tg128 121.0 and 121.0 -> 124.9 and 125.7, behind 16,383 tokens 117.1 and 117.5 -> 121.1 and 122.0; 81 of
+84 sites take it (the file's mixer up planes are Q4_K). The site alone (`harness/cuda_hc_mix_lab.das`, zen2, Q8_0
+planes at 4 streams of 2,048 and low rank 256, a ring of ten plane copies, microseconds a site replayed as one captured
+graph, the chain of launches -> the one launch): 26.1 -> 19.1 at one row, 33.4 -> 20.5 at four, 46.8 -> 20.6 at eight,
+70.5 -> 21.8 at sixteen; the same sites launched one by one read 47.3 -> 21.6 and 82.9 -> 24.1 at one and sixteen rows,
+a launch's own call inside each figure. The one launch's rows are the chain's within 1e-4 but for a row whose feed
+holds a quant one step off (`tests/test_cuda_kernels.das`, `test_cud_hc_mix_one`).
+
+**The n-gram table's home** (every shape on). Pod, the host -> the card: tg128 188.1 -> 188.4; pp2048 17,985 -> 18,242,
+pp4096 19,510 -> 19,845, pp8192 19,108 -> 19,501, pp16384 19,228 -> 19,638; tg128 at 16 streams 1,286.1 -> 1,297.5; pp4096
+at 4 / 8 / 16 streams 19,889 / 20,153 / 20,000 -> 20,442 / 20,456 / 20,449. Under `auto` the pod puts its 19,531 MB table
+on the card in 0.76 s and reads the card's rows (tg128 188.2, pp4096 19,913). zen2, the host -> `auto`, which puts its
+10,986 MB table in page-locked host memory in 1.5 s: tg128 124.2 and 124.8 -> 126.5; pp2048 3,306.8 and 3,317.4 ->
+3,396.9; pp4096 3,431.6 and 3,431.5 -> 3,444.1; pp8192 3,295.9 and 3,291.6 -> 3,326.9; pp16384 3,223.9 and 3,218.8 ->
+3,234.5; behind 16,383 tokens 121.0 and 120.7 -> 121.1.
+
+**The indexer's seat** (pod, every shape on, the seat on -> off, where an indexer layer attends to every key): tg128
+188.4 -> 199.8; behind 2,045 / 4,078 / 8,319 / 16,382 tokens 178.9 / 178.6 / 178.6 / 178.2 -> 200.4 / 198.8 / 194.4 /
+190.3; at 4 / 8 / 16 streams 516.6 / 868.5 / 1,297.5 -> 540.9 / 906.8 / 1,359.6; pp2048 18,242 -> 18,616, pp4096 19,845 ->
+20,665, pp16384 19,638 -> 20,834. zen2, the next commit, the seat through the server's `qsa_indexer`, on -> off: tg128
+125.8 -> 131.2; behind 2,044 / 4,081 / 8,319 / 16,383 tokens 121.6 / 121.7 / 120.9 / 120.9 -> 129.6 / 127.5 / 123.9 /
+117.2; pp2048 3,330.5 -> 3,424.8, pp4096 3,432.6 -> 3,517.4, pp8192 3,294.3 -> 3,420.3, pp16384 3,218.3 -> 3,380.6. The
+two seats' answers are not compared here.
+
+One run a cell unless two figures are shown.

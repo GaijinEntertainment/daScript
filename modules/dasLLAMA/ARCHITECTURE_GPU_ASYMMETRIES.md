@@ -38,7 +38,7 @@ asymmetries a stamp family ledgers - stays in `ARCHITECTURE_GPU.md#gpu-backends`
   and the Vulkan chain under a host-layers ask or on a card too small, cuts its command at every routed block and the
   host sums the experts between the segments (`vk_rdec_token_split`). Metal serves the same model whole from unified
   memory and its drivers split nothing.
-- **The QSA indexer's device seat on the CUDA home is installed under a knob** (`ARCHITECTURE_GPU_VULKAN_HC_QSA.md#hc-qsa`): the Vulkan seat serves the trunk's slots and the draft head's; the CUDA home's seat (`cud_rdec_set_qsa`, installed under `DASLLAMA_CUDA_QSA`, off by default - without it the registration
+- **The QSA indexer's device seat on the CUDA home is installed under a knob** (`ARCHITECTURE_GPU_VULKAN_HC_QSA.md#hc-qsa`): the Vulkan seat serves the trunk's slots and the draft head's; the CUDA home's seat (`cud_rdec_set_qsa`, installed under the setting a load reads - `set_qsa_indexer`, the server's `qsa_indexer`, else `DASLLAMA_CUDA_QSA` - and off by default - without it the registration
   hands the seat back and an indexer layer of its chain attends to every key, said once at the load, `resident_upload_qsa`) serves the same slots; the Metal home serves both over an f16 mirror on stamps of its own (`ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa`). The fused mixer's and the routed fold's templates sit in the discrete
   file under a one-home license until the CUDA home's family stamps them (`followup_general.md`). The mixer seats take superblock-format planes on the Vulkan and Metal homes, k4 and k5 ones on the CUDA home.
 - **The window's f32 per-layer-embedding gate and projection run through an f16 stage on Vulkan alone**

@@ -52,13 +52,15 @@
 11. **The sweep's row threshold stands between two readings.** A window sweeps a streamed layer whole from 1,536
     rows (`resident_sweep_want`); the readings behind it are at 1,024 and 2,048. Done = the threshold raced at
     1,536 and at its neighbours.
-12. **Alternate kernel bodies and rail partitionings stand unmeasured in the tree.** `DASLLAMA_CUDA_ALT`'s second
-    bodies (`Q8GemvRowCuT`, `QsaScoreWideCuT`, `MoeCombineWideCuT`, `MoeGatherFp4CuT`) and the host rail's three
-    partitionings (`rail_staged`, `rail_expert_jobs`, the pass pair) are A/B arms. Done = each raced on a record in
-    `PERF_LEDGER.md`, the winner the default, the loser deleted.
-13. **Three defaults wait on those races.** `DASLLAMA_CUDA_ALT` is 0, the n-gram table sits on the host
-    (`ngram_table`), and the indexer's seat is off (`DASLLAMA_CUDA_QSA`), so an indexer model attends to every key
-    on this home. Done = each default set from its race, `auto` for the table where it wins.
+12. **The kernel shapes a default replaced stay in the tree, and the host rail's partitionings stand unmeasured.**
+    Each bit `DASLLAMA_CUDA_ALT` clears puts an older shape back (`CUD_ALT_*`); no shape loses on either card
+    (`PERF_LEDGER.md`, the 2026-12-09 entry). The host rail's three partitionings (`rail_staged`, `rail_expert_jobs`,
+    the pass pair) are A/B arms with no record. Done = the replaced shapes and their bits deleted, and each rail
+    partitioning raced on a record, the winner the default, the loser deleted.
+13. **The indexer's seat is off on this home with no answer compare behind it.** `qsa_indexer` (`set_qsa_indexer`)
+    is `off`, so an indexer model attends to every key here; the seat on reads 4% to 11% slower a decode row on the
+    pod (`PERF_LEDGER.md`, the 2026-12-09 entry). Done = the two seats' answers compared over long prompts, and the
+    default set from that compare.
 14. **The cache ring's simulator retypes the ring's placement.** `harness/hot_pool_sim.das` copies `cring_fits`,
     `cring_would_fit`, `cring_front_single`, `cring_room`, `cring_window`, `cring_layer`, `cring_land_at` and the
     run queue by hand, so it measures a copy of the shipped policy. Done = one device-free placement module both
@@ -127,11 +129,12 @@
     windows gain 2 to 5% just past a window's multiple and lose up to 2% between two, on that card and on an RTX 5060
     Ti (`PERF_LEDGER.md`, the 2026-12-08 pod entry on the 35B NVFP4, which holds both cards' rows). Done = the last two windows sharing
     their rows where the odd part is small, measured on a resident and a host-experts plan.
-27. **A decode step is 2,040 launches at sixteen rows.** A hyper-connection mixer is six of them a site (the norm and
-    inject, the feed's re-lay, the down leaf, the low-rank requant, the up GEMV, the mix), eighty sites a
-    step, on an RTX PRO 6000 Blackwell (188 SMs; `PERF_LEDGER.md`, the 2026-12-08 pod entry, the 16-row step by
-    kernel). Done = the mixer's down, activation, up and gated mean as one kernel, and a count of the dense sites that
-    merge.
+27. **A decode step's dense sites are a launch each, and a mixer site outside two format pairs is six.** A
+    hyper-connection mixer site is one launch where its down plane is Q8_0 and its up plane Q8_0 or Q4_K
+    (`ARCHITECTURE_GPU_VULKAN_HC.md#cuda-hc-mix-one`); any other pair keeps the chain of six, as do a step's rows
+    past `HC_MIX_ONE_ROWS`. The scatter ahead of a site and the requant behind it are launches of their own. Done = a
+    stamp for each plane pair a served file carries, the scatter and the requant folded into the site, and a count
+    of the dense sites that merge.
 28. **The attention races time a mirror the card's cache holds.** The decode attention's wave race
     (`cud_attn_wave_of`) and the masked wide tile's form race (`cud_fa_masked_race`) read one mirror of 4,096 keys, 1
     to 4 MB, inside the card's last-level cache, where the knee and the MMQ split races stream a ring of copies

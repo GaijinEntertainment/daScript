@@ -1404,7 +1404,7 @@ def cud_rdec_set_qsa(layers : array<int64>; nh, hs, ratio, top_k, half, seq : in
     }
     r.qsa = true
     crd_graphs_drop(r)
-    to_log(LOG_INFO, "dasLLAMA cuda resident: the QSA indexer rides the device (DASLLAMA_CUDA_QSA={g_env_vulkan.cuda_qsa}) - {slots} layers, a region's keys {(raw_bytes + pool_bytes) / r.regions >> 20l} MB, {cap} score blocks a row\n")
+    to_log(LOG_INFO, "dasLLAMA cuda resident: the QSA indexer rides the device (set_qsa_indexer, the server's qsa_indexer, or DASLLAMA_CUDA_QSA; seat {qsa_indexer_seat()}) - {slots} layers, a region's keys {(raw_bytes + pool_bytes) / r.regions >> 20l} MB, {cap} score blocks a row\n")
     return true
 }
 
@@ -1416,9 +1416,6 @@ def private crd_qsa_attn_ensure(dt : KVDtype) : bool {
     return ensure_da_attn_q8_qsa_cls() if (dt == KVDtype.q8_0)
     return ensure_da_attn_qsa_cls()
 }
-
-//! DASLLAMA_CUDA_QSA: the home installs its indexer seat
-def cud_rdec_qsa_wanted : bool => g_env_vulkan.cuda_qsa != 0l
 
 //! layer `l`'s indexer slot, the draft head's at the layer count; -1 where it has none (a recurrent layer, a model without an indexer)
 def private crd_qsa_slot(r : CudRdec; l : int64) : int64 => (r.qsa && l < long_length(r.qsa_slot_of)) ? r.qsa_slot_of[l] : -1l
@@ -7599,7 +7596,7 @@ def private crd_window_swept(r : CudRdec; wlen : int64) : bool {
 def cud_rdec_home_scratch(ask : RdecHomeScratchAsk) : int64 {
     let np = ask.rows
     var bytes = 0l
-    if (ask.qsa_slots > 0l && g_env_vulkan.cuda_qsa != 0l) {   // the indexer's planes (`cud_rdec_set_qsa`)
+    if (ask.qsa_slots > 0l && qsa_indexer_seat() != 0l) {   // the indexer's planes (`cud_rdec_set_qsa`)
         let prow = ask.qsa_hs * (1l + ask.qsa_nh)
         let cap = qsa_score_cap(ask.seq_cap, ask.qsa_ratio)
         bytes += ask.regions * ask.qsa_slots * (ask.seq_cap + ask.seq_cap / ask.qsa_ratio + 1l) * ask.qsa_hs * 2l + QSA_POOL_SLACK * ask.qsa_hs * 2l
@@ -8179,7 +8176,7 @@ def private crd_pf_hc_setup(var r : CudRdec) {
         r.pf_qsa_fa = (crd_attn_gated(r) ? ensure_fa_mma_h256_g_qsa_cls() && ensure_fa_mma_h256_g_f16_qsa_cls()
             : ensure_fa_mma_h256_qsa_cls() && ensure_fa_mma_h256_f16_qsa_cls())
         let prow = r.qsa_hs + r.qsa_nh * r.qsa_hs
-        r.pf_qsa_gemm = (g_env_vulkan.cuda_qsa != 2l && prow % 128l == 0l && r.dim % int64(F16G_BK) == 0l
+        r.pf_qsa_gemm = (qsa_indexer_seat() != 2l && prow % 128l == 0l && r.dim % int64(F16G_BK) == 0l
             && ensure_f16_gemm_cm2_cls() && ensure_tower_clamp_cvt_cls())
         r.pf_qsa_ga = (ensure_qsa_list_cls() && (crd_attn_gated(r) ? ensure_fa_gather_h256_g_cls() && ensure_fa_gather_h256_g_f16_cls()
             : ensure_fa_gather_h256_cls() && ensure_fa_gather_h256_f16_cls()))

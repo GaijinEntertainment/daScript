@@ -392,7 +392,17 @@ def public install_moe_gpu_resident_qsa(set_qsa : RdecSetQsaFn; rows : RdecQsaRo
 [cold_path]   //! a session's rows between its host and its region: the K/V rows' moves
 def public rdec_qsa_rows(row0, nrows : int64; var keys : uint16?; up : bool) : bool => invoke(g_rdec_qsa_rows, row0, nrows, keys, up)
 
-def public rdec_qsa_installed() : bool => g_rdec_qsa_installed
+var private g_rdec_qsa_by_setting = false   //! the installed seat serves only a load the setting asks it for (`qsa_indexer_seat`)
+
+//! Mark the home's indexer seat as one the setting switches: a load reads the setting, so a word named after the home's
+//! entry ran still reaches it
+def public install_rdec_qsa_by_setting(on : bool) {
+    g_rdec_qsa_by_setting = on
+}
+
+def private rdec_qsa_seat_asked() : bool => !g_rdec_qsa_by_setting || qsa_indexer_seat() != QSA_INDEXER_OFF
+
+def public rdec_qsa_installed() : bool => g_rdec_qsa_installed && rdec_qsa_seat_asked()
 def public rdec_set_qsa(layers : array<int64>; nh, hs, ratio, top_k, half, seq : int64; proj16 : array<uint16>; gains, freq : array<float>; eps, mscale : float) : bool
     => invoke(g_rdec_set_qsa, layers, nh, hs, ratio, top_k, half, seq, proj16, gains, freq, eps, mscale)
 
@@ -475,6 +485,24 @@ def set_ngram_table_(home : string) : bool {
 }
 
 def public ngram_table_home() : int64 => g_ngram_table_named >= 0l ? g_ngram_table_named : g_env_vulkan.cuda_ngram
+
+let QSA_INDEXER_OFF = 0l   //! the QSA indexer's seat on a home with a choice: off, its attention layers attend to every key
+let QSA_INDEXER_ON = 1l    //! ... on: an indexer layer's keys ride the device and its rows attend over the blocks it picks
+
+var private g_qsa_indexer_named = -1l   //! the seat a caller named (`set_qsa_indexer_`), else -1: the environment's (`cuda_qsa`)
+
+//! Name the QSA indexer's seat for the loads that follow - `off` or `on` - or hand the choice back to the environment with an
+//! empty word. False for any other word, the choice left as it stood
+def set_qsa_indexer_(seat : string) : bool {
+    let named = empty(seat) ? -1l : (seat == "off" ? QSA_INDEXER_OFF : (seat == "on" ? QSA_INDEXER_ON : -2l))
+    return false if (named == -2l)
+    g_qsa_indexer_named = named
+    return true
+}
+
+//! the indexer's seat asked: the caller's, else the environment's `cuda_qsa` (its 2 = on, a prompt window's projections on
+//! the plain kernel)
+def public qsa_indexer_seat() : int64 => g_qsa_indexer_named >= 0l ? g_qsa_indexer_named : g_env_vulkan.cuda_qsa
 
 //! Whether the home's mixer seats serve a plane of format `fmt` beside q8 (`kdim` its K, `rows` its rows)
 typedef RdecHcFmtOkFn = function<(fmt : int; kdim : int64; rows : int64) : bool>
@@ -1677,7 +1705,7 @@ def public install_rdec_qsa_block_codecs(on : bool) {
     g_rdec_qsa_block_codecs = on
 }
 
-def public rdec_qsa_block_codecs() : bool => g_rdec_qsa_block_codecs
+def public rdec_qsa_block_codecs() : bool => g_rdec_qsa_block_codecs && rdec_qsa_seat_asked()
 
 var private g_rdec_nvfp4_kv = false
 
@@ -3536,6 +3564,7 @@ def private gpu_home_reset_flags {
     g_rdec_set_hc_fmts = @@rdec_no_hc_fmts
     g_rdec_hc_whole = false
     g_rdec_qsa_installed = false
+    g_rdec_qsa_by_setting = false
     g_rdec_qsa_block_codecs = false
     g_rdec_nvfp4_kv = false
     g_rdec_hot_installed = false
