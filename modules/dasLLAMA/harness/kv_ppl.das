@@ -8,7 +8,8 @@ options _dasllama_internal = true
 // step - whose attention reads every earlier row through the codec, where a prefill window attends its own rows before
 // they are stored. Each arm's perplexity, and its paired difference from the first codec's with the standard error: the
 // codec's own cost, the weights and the tokens held equal. A codec the home steps down from (nvfp4 off a Blackwell card)
-// is named and not scored. Needs DASLLAMA_GPU=1 and a model the whole-model driver serves.
+// is named and not scored. `--states` scores every codec once a recurrent-state precision, paired against the first arm
+// the same way. Needs DASLLAMA_GPU=1 and a model the whole-model driver serves.
 //   DASLLAMA_GPU=1 DASLLAMA_CUDA=1 daslang -jit modules/dasLLAMA/harness/kv_ppl.das -- -m <model.gguf> --text wiki.test.raw
 
 require dasllama/dasllama_transformer   // the umbrella's [init] registrations arm the archs and the GPU home
@@ -38,6 +39,9 @@ struct Args {
     @clarg_doc = "The mirror codecs scored, a comma list; the first is the reference the others are paired against"
     codecs : string = "f16,q8_0,nvfp4"
 
+    @clarg_doc = "The recurrent state's precisions scored, a comma list of f32 and f16: every codec is scored once a precision"
+    states : string = "f32"
+
     @clarg_doc = "Windows scored, window w starting at token w x (prefill + steps)"
     windows : int = 80
 
@@ -62,6 +66,7 @@ struct Walk {
 
 struct ArmScore {
     kv : KVDtype
+    state : string       //! the recurrent state's precision the arm loaded under
     armed : KVDtype      //! the codec the mirror armed at; the arm is scored where it is `kv`
     nll : array<float>   //! a scored token's negative log-likelihood, window by window
     picks : array<int64> //! the argmax at each scored token
@@ -69,8 +74,8 @@ struct ArmScore {
 }
 
 //! every window's decode steps scored on the model `tr`, armed at `kv`
-def arm_score(tr : Model; ids : array<int64>; kv : KVDtype; walk : Walk) : ArmScore {
-    var sc = ArmScore(kv = kv, armed = kv)
+def arm_score(tr : Model; ids : array<int64>; kv : KVDtype; state : string; walk : Walk) : ArmScore {
+    var sc = ArmScore(kv = kv, state = state, armed = kv)
     sc.nll |> reserve(walk.windows * walk.steps)
     sc.picks |> reserve(walk.windows * walk.steps)
     let served0 = cuda_positions_served()
@@ -132,9 +137,9 @@ def codecs_of(list : string) : array<KVDtype> {
 //! an arm's own line, printed as the arm ends
 def arm_line(a : ArmScore) {
     if (a.armed != a.kv) {
-        print("  {a.kv}: not scored - the mirror armed at {a.armed}\n")
+        print("  {a.kv}, state {a.state}: not scored - the mirror armed at {a.armed}\n")
     } else {
-        print("  {a.kv}: ppl {exp(mean_of(a.nll))}  argmax hits {a.hits} of {length(a.nll)}\n")
+        print("  {a.kv}, state {a.state}: ppl {exp(mean_of(a.nll))}  argmax hits {a.hits} of {length(a.nll)}\n")
     }
 }
 
@@ -144,7 +149,7 @@ def paired_lines(arms : array<ArmScore>) {
     for (i in range(1, length(arms))) {
         continue if (arms[i].armed != arms[i].kv)
         let d = paired_delta(arms[i].nll, arms[0].nll)
-        print("  {arms[i].kv} against {arms[0].kv}: paired nll delta {d.mean} +- {d.se} = a ppl ratio of {exp(d.mean)}; the argmax differs at {picks_apart(arms[i], arms[0])} of {length(arms[0].nll)} tokens\n")
+        print("  {arms[i].kv}, state {arms[i].state} against {arms[0].kv}, state {arms[0].state}: paired nll delta {d.mean} +- {d.se} = a ppl ratio of {exp(d.mean)}; the argmax differs at {picks_apart(arms[i], arms[0])} of {length(arms[0].nll)} tokens\n")
     }
 }
 
@@ -167,38 +172,46 @@ def main() : int {
     }
     var codecs <- codecs_of(cfg.codecs)
     return 1 if (empty(codecs))
+    var states <- [for (w in split(cfg.states, ",")); strip(w)]
     let walk = Walk(windows = int64(cfg.windows), prefill = int64(cfg.prefill), steps = int64(cfg.steps))
     let need = walk.windows * (walk.prefill + walk.steps) + 1l
     var ids : array<int64>
     var arms : array<ArmScore>
-    arms |> reserve(length(codecs))
+    arms |> reserve(length(codecs) * length(states))
     print("K/V codecs on {cfg.model}: {walk.windows} windows, {walk.prefill} prompt tokens and {walk.steps} teacher-forced decode steps each, {walk.windows * walk.steps} tokens scored\n")
     for (kv in codecs) {
-        var tr <- load_resident_at(cfg.model, kv, 1l, walk.prefill + walk.steps + 8l)   // the context capped at a window: a session's K/V at the file's full context is gigabytes a window
-        if (!moe_gpu_resident_active()) {
-            print("the whole-model driver declined {cfg.model} (the load log names why)\n")
-            return 1
-        }
-        if (empty(ids)) {
-            delete ids
-            ids <- text_file_ids(tr, cfg.text)
-            if (long_length(ids) < need) {
-                panic("{cfg.text} tokenizes to {long_length(ids)} ids, under the {need} the windows need")
+        for (state in states) {
+            if (!set_recurrent_state(state)) {
+                print("error: '{state}' names no recurrent-state precision (f32, f16)\n")
+                return 1
             }
+            var tr <- load_resident_at(cfg.model, kv, 1l, walk.prefill + walk.steps + 8l)   // the context capped at a window: a session's K/V at the file's full context is gigabytes a window
+            if (!moe_gpu_resident_active()) {
+                print("the whole-model driver declined {cfg.model} (the load log names why)\n")
+                return 1
+            }
+            if (empty(ids)) {
+                delete ids
+                ids <- text_file_ids(tr, cfg.text)
+                if (long_length(ids) < need) {
+                    panic("{cfg.text} tokenizes to {long_length(ids)} ids, under the {need} the windows need")
+                }
+            }
+            let armed = mirror_kv_dtype()
+            if (armed == kv) {
+                arms |> emplace <| arm_score(tr, ids, kv, state, walk)
+            } else {
+                arms |> emplace <| ArmScore(kv = kv, state = state, armed = armed)
+            }
+            arm_line(arms[length(arms) - 1])
+            delete tr
+            moe_gpu_drop_model()
         }
-        let armed = mirror_kv_dtype()
-        if (armed == kv) {
-            arms |> emplace <| arm_score(tr, ids, kv, walk)
-        } else {
-            arms |> emplace <| ArmScore(kv = kv, armed = armed)
-        }
-        arm_line(arms[length(arms) - 1])
-        delete tr
-        moe_gpu_drop_model()
     }
     paired_lines(arms)
     delete arms
     delete ids
     delete codecs
+    delete states
     return 0
 }
