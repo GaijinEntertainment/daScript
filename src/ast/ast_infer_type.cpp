@@ -999,6 +999,7 @@ namespace das {
         DAS_ASSERT(local.size() == 0);
         DAS_ASSERT(with.size() == 0);
         labels.clear();
+        blockLabels.clear();
         oneReturn = nullptr;
         returnCount = 0;
         func = nullptr;
@@ -1154,20 +1155,23 @@ namespace das {
             expr->type = new TypeDecl(*expr->body->type);
         return Visitor::visit(expr);
     }
-    Expression *InferTypes::findLabel(int32_t label) const {
+    const das_hash_set<int32_t> &InferTypes::labelsOf(ExprBlock *blk) {
+        auto it = blockLabels.find(blk);
+        if (it == blockLabels.end()) {
+            it = blockLabels.emplace(blk, das_hash_set<int32_t>()).first;
+            for (const auto &ex : blk->list) {
+                if (ex->rtti_isLabel()) it->second.insert(static_cast<ExprLabel*>(ex)->label);
+            }
+        }
+        return it->second;
+    }
+    bool InferTypes::findLabel(int32_t label) {
         for (auto it = scopes.rbegin(), its = scopes.rend(); it != its; ++it) {
             auto blk = *it;
-            for (const auto &ex : blk->list) {
-                if (ex->rtti_isLabel()) {
-                    auto lab = static_cast<ExprLabel*>(ex);
-                    if (lab->label == label) {
-                        return lab;
-                    }
-                }
-            }
+            if (labelsOf(blk).count(label)) return true;
             if (blk->isClosure) break;
         }
-        return nullptr;
+        return false;
     }
     ExpressionPtr InferTypes::visit(ExprGoto *expr) {
         if (expr->subexpr) {
@@ -1193,14 +1197,8 @@ namespace das {
             }
         }
         scopes.back()->hasExitByLabel = true;
-        for (const auto &scp : scopes.back()->list) {
-            if (scp->rtti_isLabel()) {
-                auto lab = static_cast<ExprLabel*>(scp);
-                if (lab->label == expr->label) {
-                    scopes.back()->hasExitByLabel = false;
-                    break;
-                }
-            }
+        if (labelsOf(scopes.back()).count(expr->label)) {
+            scopes.back()->hasExitByLabel = false;
         }
         if (!expr->subexpr && !findLabel(expr->label)) {
             error("can't find label " + to_string(expr->label), "", "",
@@ -4079,6 +4077,7 @@ namespace das {
         block->insideErrorCount = program->errors.size() - block->insideErrorCount;
         popVarStack();
         scopes.pop_back();
+        blockLabels.erase(block);
         inFinally.pop_back();
         if (block->isClosure && block->returnType) {
             blocks.pop_back();
