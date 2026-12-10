@@ -135,7 +135,6 @@ namespace das {
         ModuleGroup *       thisModuleGroup = nullptr;
         FileAccess *        fileAccess = nullptr;
         Module *            thisModule = nullptr;
-        Module *            astModule = nullptr;
         bool                writing = false;
         bool                failed = false;
         SerializationStorage * buffer = nullptr;
@@ -155,8 +154,6 @@ namespace das {
         bool                policyMismatch = false;
         bool                readJitEnabled = false; // the compile's jit_enabled, for the macro program a served record reinstantiates (the cold path's program carries it)
         AnnotationArgumentList readOptions;         // the served module's own `options`, for the same macro program (its fusion opt-in reads them)
-    // expression lookup
-        das_hash_map<uint32_t, Annotation *> rttiHash2Annotation;
     // file info clean up
         vector<FileInfo*>         deleteUponFinish; // these pointers are for builtins (which we don't serialize) and need to be cleaned manually
         das_hash_set<FileInfo*>   doNotDelete;
@@ -181,7 +178,7 @@ namespace das {
             }
         } typeShapes;
         das_hash_map<uint32_t, uint32_t>            writeExprClasses;
-        vector<Annotation *>                        readExprClasses;
+        vector<Expression * (*)()>                  readExprClasses;
         das_hash_map<Module *, uint32_t>            writeModules;
         vector<pair<Module *, uint64_t>>            readModules;
         das_hash_map<Function *, string>            writeMangledNames;

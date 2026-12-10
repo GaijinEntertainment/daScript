@@ -40,13 +40,6 @@
 namespace das {
 
     AstSerializer::AstSerializer ( SerializationStorage * storage, bool isWriting ) {
-        astModule = Module::require("ast_core");
-        for ( auto & [key, annotation] : astModule->handleTypes ) {
-            if ( starts_with(annotation->name,"Expr") ) {
-                uint32_t hash = hash_tag(annotation->name.c_str());
-                rttiHash2Annotation[hash] = annotation;
-            }
-        }
         writing = isWriting;
         buffer = storage;
         bufferAsVector = storage->asVector();
@@ -2630,6 +2623,39 @@ namespace das {
         ser << expr->typeexpr;
     }
 
+    template <typename EXPR>
+    static Expression * makeSerializedExpr () {
+        return new EXPR();
+    }
+
+    template <typename EXPR>
+    static constexpr Expression * (*serializedExprFactory ())() {
+        if constexpr ( !std::is_abstract<EXPR>::value && std::is_default_constructible<EXPR>::value ) return &makeSerializedExpr<EXPR>;
+        else return nullptr;
+    }
+
+    struct SerializedExprFactory {
+        uint32_t        rtti;
+        Expression *    (*make) ();
+    };
+
+    static constexpr SerializedExprFactory g_serializedExprFactories[] = {
+#define DAS_SERIALIZED_EXPR_FACTORY(EXPR) { hash_tag(#EXPR), serializedExprFactory<EXPR>() },
+        DAS_CONST_VISIT_EXPR_LIST(DAS_SERIALIZED_EXPR_FACTORY)
+        DAS_SERIALIZED_EXPR_FACTORY(ExprStringBuilder)
+        DAS_SERIALIZED_EXPR_FACTORY(ExprCallFunc)
+        DAS_SERIALIZED_EXPR_FACTORY(ExprOp)
+        DAS_SERIALIZED_EXPR_FACTORY(ExprMakeLocal)
+#undef DAS_SERIALIZED_EXPR_FACTORY
+    };
+
+    static Expression * (*findExprFactory ( uint32_t rtti ))() {
+        for ( auto & f : g_serializedExprFactories ) {
+            if ( f.rtti == rtti ) return f.make;
+        }
+        return nullptr;
+    }
+
     // src/builtin/ARCHITECTURE_MODULE_CACHE.md#module-cache-record-bytes
     AstSerializer & AstSerializer::operator << ( ExpressionPtr & expr ) {
         dtag(HASH_TAG("ExpressionPtr"));
@@ -2660,20 +2686,16 @@ namespace das {
                 expr = nullptr;
                 return *this;
             }
-            Annotation * annotation;
-            if ( number <= readExprClasses.size() ) {
-                annotation = readExprClasses[number - 1];
-            } else {
+            if ( number > readExprClasses.size() ) {
                 SERIALIZER_VERIFYF(number == readExprClasses.size() + 1, "corrupt stream: expression class #%u past the %u numbered so far",
                     number, unsigned(readExprClasses.size()));
                 uint32_t rtti = 0; serialize(rtti);
-                auto itA = rttiHash2Annotation.find(rtti);
-                SERIALIZER_VERIFYF(itA != rttiHash2Annotation.end(), "annotation '%u' is not found", rtti);
-                annotation = itA->second;
-                readExprClasses.push_back(annotation);
+                auto make = findExprFactory(rtti);
+                SERIALIZER_VERIFYF(make != nullptr, "expression class '%u' is not found", rtti);
+                readExprClasses.push_back(make);
             }
-            expr = (Expression *) static_cast<TypeAnnotation*>(annotation)->factory();
-            DAS_SER_PROFILE(*this, annotation->name.c_str());
+            expr = readExprClasses[number - 1]();
+            DAS_SER_PROFILE(*this, expr->__rtti);
             expr->dispatch(sv);
         }
         dtag(HASH_TAG("/ExpressionPtr"));
