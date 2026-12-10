@@ -498,8 +498,6 @@ struct CudRdec {
     qsa_eps, qsa_mscale : float
     qsa_slot_of : array<int64>
     qsa_w, qsa_gain, qsa_freq, qsa_proj, qsa_raw, qsa_pool, qsa_score, qsa_mask, qsa_list : uint64
-    qsa_xf : uint64              //! a token step's mixed rows as halves, the projection tile's feed
-    qsa_gemm : bool              //! a token step's projections run on the f16 matrix tile
     pf_qsa_proj : uint64         //! the prompt window's projected indexer rows, [np][hs + nh * hs]
     pf_qsa_score, pf_qsa_mask : uint64   //! ... a chunk of its rows' scores, and its rows' masks, `pf_qsa_mw` words a row
     pf_qsa_xf : uint64           //! the window's mixed rows as halves, the projection tile's feed
@@ -583,7 +581,7 @@ def private crd_free_dev(r : CudRdec; b : uint64) {
 }
 
 def private crd_free_buffers(var r : CudRdec) {   // nolint:STYLE037 - a flat release list of the home's device and host buffers, one guard a buffer
-    for (b in [r.qsa_w, r.qsa_gain, r.qsa_freq, r.qsa_proj, r.qsa_raw, r.qsa_pool, r.qsa_score, r.qsa_mask, r.qsa_list, r.qsa_xf]) {
+    for (b in [r.qsa_w, r.qsa_gain, r.qsa_freq, r.qsa_proj, r.qsa_raw, r.qsa_pool, r.qsa_score, r.qsa_mask, r.qsa_list]) {
         crd_free_dev(r, b)
     }
     for (b in [r.mmf_q, r.mmf_s, r.mmf_m]) {
@@ -1402,11 +1400,6 @@ def cud_rdec_set_qsa(layers : array<int64>; nh, hs, ratio, top_k, half, seq : in
     r.qsa_gain = buf_upload(gains, g_cud.stream)
     r.qsa_freq = buf_upload(freq, g_cud.stream)
     r.qsa_proj = cud_dev_zeroed(prow * 4l * nb)
-    r.qsa_gemm = (cud_alt(CUD_ALT_QSA_PROJ_GEMM) && qsa_indexer_seat() != 2l && prow % 128l == 0l && hs % 128l == 0l && r.dim % int64(F16G_BK) == 0l
-        && ensure_f16_gemm_cm2_cls() && ensure_tower_clamp_cvt_cls())
-    if (r.qsa_gemm) {
-        r.qsa_xf = cud_dev_zeroed((nb + TILE_READ_SLACK) * r.dim * 2l)
-    }
     r.qsa_raw = cud_dev_zeroed(raw_bytes)
     r.qsa_pool = cud_dev_zeroed(pool_bytes)
     r.qsa_score = cud_dev_zeroed(cap * 4l * nb)
@@ -1456,20 +1449,6 @@ def private crd_qsa_args(r : CudRdec; slot, nrows : int64; treg : bool; pos0 : i
         pos0 = uint(pos0), half = uint(r.qsa_half), eps = r.qsa_eps, wscale = 1.0 / sqrt(float(hs)), mscale = r.qsa_mscale, lw = uint(r.qsa_lw))
 }
 
-//! `nrows` rows' first `d` projections of slot `slot` into the projected rows, `d` apart: the f16 matrix tile over the rows as
-//! halves where the load armed it, else an output of a row a workgroup
-def private crd_qsa_proj(r : CudRdec; var s : void?; slot, nrows, d : int64; var pa : GkQsaArgs) {
-    if (r.qsa_gemm) {
-        var pcc = gk_f16_rows_args(uint(nrows * r.dim))
-        enc_tower_clamp_cvt_cls(s, fixed_array(r.xb, r.qsa_xf), pcc, rq_wgs(false, nrows * r.dim))
-        var pg = F16GemmArgs(n = uint(r.dim), d = uint(d), rows = uint(nrows), ystride = uint(d))
-        let wrows = r.qsa_w + uint64(slot * (r.qsa_hs + r.qsa_nh * r.qsa_hs) * r.dim * 2l)
-        enc_f16_gemm_cm2_cls(s, fixed_array(wrows, r.qsa_xf, r.qsa_proj), pg, f16_gemm_cm2_wgs(nrows, d))
-    } else {
-        enc_qsa_proj_cls(s, fixed_array(r.xb, r.qsa_w, r.qsa_proj), pa, nrows * d)
-    }
-}
-
 [arch(at="../ARCHITECTURE_GPU_VULKAN_HC_QSA.md#hc-qsa")]
 def private crd_qsa_token(r : CudRdec; var s : void?; slot, nrows : int64; tok : uint64; keys_only : bool = false) {
     let hs = r.qsa_hs
@@ -1479,12 +1458,12 @@ def private crd_qsa_token(r : CudRdec; var s : void?; slot, nrows : int64; tok :
     if (keys_only) {   // a row's key leads its projected row: the key's outputs alone, the rows packed a key apart
         var pk = pa
         pk.prow = uint(hs)
-        crd_qsa_proj(r, s, slot, nrows, hs, pk)
+        enc_qsa_proj_cls(s, fixed_array(r.xb, r.qsa_w, r.qsa_proj), pk, nrows * hs)
         enc_qsa_store_cls(s, fixed_array(r.qsa_proj, tok, r.qsa_raw), pk, (nrows * hs + 255l) / 256l)
         enc_qsa_pool_cls(s, fixed_array(r.qsa_raw, tok, r.qsa_gain, r.qsa_freq, r.qsa_pool), pa, nrows)
         return
     }
-    crd_qsa_proj(r, s, slot, nrows, prow, pa)
+    enc_qsa_proj_cls(s, fixed_array(r.xb, r.qsa_w, r.qsa_proj), pa, nrows * prow)
     enc_qsa_store_cls(s, fixed_array(r.qsa_proj, tok, r.qsa_raw), pa, (nrows * hs + 255l) / 256l)
     enc_qsa_pool_cls(s, fixed_array(r.qsa_raw, tok, r.qsa_gain, r.qsa_freq, r.qsa_pool), pa, nrows)
     enc_qsa_query_cls(s, fixed_array(r.qsa_proj, tok, r.qsa_gain, r.qsa_freq), pa, nrows * nh)
