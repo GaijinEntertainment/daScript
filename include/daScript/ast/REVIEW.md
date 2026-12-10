@@ -1,10 +1,10 @@
 # AST Headers Code Review Checklist
 
 **Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture
-docs: `ARCHITECTURE.md`, `src/ast/ARCHITECTURE.md` (repo root).
+docs: `ARCHITECTURE.md` (this folder), `src/ast/ARCHITECTURE.md` (repo root).
 
-**A diff that changes a node field or a flag bit declared under this folder applies
-`src/REVIEW.md` (repo root) too.**
+**A diff that adds, removes or changes a node field, a `: 1` bitfield member, or an enumerator of a
+bit-mask enum declared under this folder applies `src/REVIEW.md` (repo root) too.**
 
 **A diff to `ast_handle.h` that changes the home module or the das-visible name the header itself
 gives an already-bound C++ type or function - in `typeName<vector<TT>>::name`, `vectorHomeModule`,
