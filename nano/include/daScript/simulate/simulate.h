@@ -659,6 +659,18 @@ namespace das
 #define DAS_FLOAT_NODE  DAS_NODE(Float,float)
 #define DAS_DOUBLE_NODE DAS_NODE(Double,double)
 
+    template <typename Base, bool PROFILE = false>
+    struct SimNode_ReadThrough : Base {
+        using Base::Base;
+#define EVAL_NODE(TYPE,CTYPE)                                       \
+        virtual CTYPE eval##TYPE ( Context & context ) override {   \
+            if constexpr ( PROFILE ) { DAS_PROFILE_NODE }           \
+            return *(CTYPE *)this->compute(context);                \
+        }
+        DAS_EVAL_NODE
+#undef EVAL_NODE
+    };
+
 #define DAS_SINGLE_STEP(context,at,forceStep)
 
     // include/daScript/simulate/ARCHITECTURE_WIDE_SERVICES.md#wide-invoke-by-name

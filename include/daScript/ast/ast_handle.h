@@ -454,10 +454,10 @@ namespace das
             }
         };
         template <typename OOT>
-        struct SimNode_AtStdVectorR2V : SimNode_AtStdVector {
+        struct SimNode_AtStdVectorR2V : SimNode_ReadThrough<SimNode_AtStdVector> {
             using TT = OOT;
             SimNode_AtStdVectorR2V ( const LineInfo & at, SimNode * rv, SimNode * idx, uint32_t ofs )
-                : SimNode_AtStdVector(at, rv, idx, ofs) {}
+                : SimNode_ReadThrough<SimNode_AtStdVector>(at, rv, idx, ofs) {}
             virtual SimNode * visit ( SimVisitor & vis ) override {
                 V_BEGIN();
                 V_OP_TT(AtStdVectorR2V);
@@ -473,12 +473,6 @@ namespace das
                 DAS_ASSERT(pR);
                 return cast<OOT>::from(*pR);
             }
-#define EVAL_NODE(TYPE,CTYPE)                                           \
-            virtual CTYPE eval##TYPE ( Context & context ) override {   \
-                return *(CTYPE *) SimNode_AtStdVector::compute(context);    \
-            }
-            DAS_EVAL_NODE
-#undef EVAL_NODE
         };
         ManagedVectorAnnotation(const string & n, ModuleLibrary & lib)
             : TypeAnnotation(n) {

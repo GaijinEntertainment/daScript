@@ -33,9 +33,9 @@ namespace das
     };
 
     template <typename TT, bool CHECKED>
-    struct SimNode_ArrayAtR2VT : SimNode_ArrayAtT<CHECKED> {
+    struct SimNode_ArrayAtR2VT : SimNode_ReadThrough<SimNode_ArrayAtT<CHECKED>, true> {
         SimNode_ArrayAtR2VT ( const LineInfo & at, SimNode * rv, SimNode * idx, uint32_t strd, uint32_t o )
-            : SimNode_ArrayAtT<CHECKED>(at,rv,idx,strd,o) {}
+            : SimNode_ReadThrough<SimNode_ArrayAtT<CHECKED>, true>(at,rv,idx,strd,o) {}
         SimNode * visit ( SimVisitor & vis ) override {
             V_BEGIN();
             if constexpr ( CHECKED ) { V_OP_TT(ArrayAtR2V); } else { V_OP_TT(ArrayAtR2VU); }
@@ -50,13 +50,6 @@ namespace das
             TT * pR = (TT *) this->compute(context);
             return cast<TT>::from(*pR);
         }
-#define EVAL_NODE(TYPE,CTYPE)                                       \
-        virtual CTYPE eval##TYPE ( Context & context ) override {   \
-            DAS_PROFILE_NODE \
-            return *(CTYPE *)this->compute(context);                \
-        }
-        DAS_EVAL_NODE
-#undef EVAL_NODE
     };
 
     template <typename TT>
@@ -83,9 +76,9 @@ namespace das
     };
 
     template <typename TT>
-    struct SimNode_ArrayAtR2V_I64 : SimNode_ArrayAt_I64 {
+    struct SimNode_ArrayAtR2V_I64 : SimNode_ReadThrough<SimNode_ArrayAt_I64, true> {
         SimNode_ArrayAtR2V_I64 ( const LineInfo & at, SimNode * rv, SimNode * idx, uint32_t strd, uint32_t o )
-            : SimNode_ArrayAt_I64(at,rv,idx,strd,o) {}
+            : SimNode_ReadThrough<SimNode_ArrayAt_I64, true>(at,rv,idx,strd,o) {}
         SimNode * visit ( SimVisitor & vis ) override {
             V_BEGIN();
             V_OP_TT(ArrayAtR2V_I64);
@@ -100,13 +93,6 @@ namespace das
             TT * pR = (TT *) compute(context);
             return cast<TT>::from(*pR);
         }
-#define EVAL_NODE(TYPE,CTYPE)                                       \
-        virtual CTYPE eval##TYPE ( Context & context ) override {   \
-            DAS_PROFILE_NODE \
-            return *(CTYPE *)compute(context);                      \
-        }
-        DAS_EVAL_NODE
-#undef EVAL_NODE
     };
 
     // AT (INDEX) - uint64 index
@@ -127,9 +113,9 @@ namespace das
     };
 
     template <typename TT>
-    struct SimNode_ArrayAtR2V_U64 : SimNode_ArrayAt_U64 {
+    struct SimNode_ArrayAtR2V_U64 : SimNode_ReadThrough<SimNode_ArrayAt_U64, true> {
         SimNode_ArrayAtR2V_U64 ( const LineInfo & at, SimNode * rv, SimNode * idx, uint32_t strd, uint32_t o )
-            : SimNode_ArrayAt_U64(at,rv,idx,strd,o) {}
+            : SimNode_ReadThrough<SimNode_ArrayAt_U64, true>(at,rv,idx,strd,o) {}
         SimNode * visit ( SimVisitor & vis ) override {
             V_BEGIN();
             V_OP_TT(ArrayAtR2V_U64);
@@ -144,13 +130,6 @@ namespace das
             TT * pR = (TT *) compute(context);
             return cast<TT>::from(*pR);
         }
-#define EVAL_NODE(TYPE,CTYPE)                                       \
-        virtual CTYPE eval##TYPE ( Context & context ) override {   \
-            DAS_PROFILE_NODE \
-            return *(CTYPE *)compute(context);                      \
-        }
-        DAS_EVAL_NODE
-#undef EVAL_NODE
     };
 
     // AT (INDEX) - unchecked, no bounds check (index proven in range)
