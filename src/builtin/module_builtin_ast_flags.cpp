@@ -215,7 +215,7 @@ namespace das {
         auto ft = new TypeDecl(Type::tBitfield, cppBindingLineInfo());
         ft->alias = "FunctionSideEffectFlags";
         ft->argNames = { "_unsafe", "userScenario","modifyExternal",
-            "modifyArgument","accessGlobal","invoke","captureString","mayRaise"
+            "modifyArgument","accessGlobal","invoke","captureString","mayRaise","mayNotEnd"
         };
         return ft;
     }

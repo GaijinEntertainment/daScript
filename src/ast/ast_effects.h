@@ -5,6 +5,8 @@
 namespace das {
     bool nodeRaises ( Expression * expr );
     bool callRaises ( Function * fn );
+    bool nodeMayNotEnd ( Expression * expr );
+    bool callCompletes ( Function * fn );
     bool droppable ( Expression * expr );
     const Annotation * macroAnnotation ( const Function * fn );
     bool hasMacroOwnedShape ( const Function * fn );

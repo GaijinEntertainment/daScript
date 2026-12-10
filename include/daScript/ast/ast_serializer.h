@@ -383,7 +383,7 @@ namespace das {
         AstSerializer & serializeModule ( Module & module, bool already_exists );
 
         static constexpr uint32_t getVersion () {
-            return 326;   // 326: a function that forwards a parameter splices with a reference result
+            return 327;   // 327: SideEffects::mayNotEnd in a function's sideEffectFlags
         }
 
         void serializeProgram ( ProgramPtr program, ModuleGroup & libGroup ) noexcept;

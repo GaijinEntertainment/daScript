@@ -91,6 +91,9 @@ for (x in arr) { ... }              // arrays, tables, iterators
 while (running) { ... }
 ```
 
+- A loop that never ends runs forever under the interpreter and the JIT, with or without side
+  effects in its body: the compiler neither deletes it nor assumes the code after it is
+  unreachable.
 - Conditions must be `bool` - no truthiness: `if (ptr != null)`. `if` / `for` / `while` /
   `static_if` all require the parentheses.
 - Postfix conditionals: `return x if (cond)`, likewise `break` / `continue`.

@@ -94,7 +94,7 @@ namespace das {
         Program * program = nullptr;
         vector<bool> raises;
         void markCallRaise ( Function * fn ) {
-            if ( callRaises(fn) ) raises.back() = true;
+            if ( !callCompletes(fn) ) raises.back() = true;
         }
         virtual void preVisitExpression ( Expression * expr ) override {
             Visitor::preVisitExpression(expr);

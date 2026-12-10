@@ -25,6 +25,28 @@ namespace das {
         return fn && (fn->mayRaise() || (!fn->builtIn && !fn->knownSideEffects));
     }
 
+    static bool walksTable ( Expression * src ) {
+        if ( !src->rtti_isCall() ) return false;
+        auto fn = static_cast<ExprCall *>(src)->func;
+        return fn && (fn->isBuiltinGenericInstance("keys") || fn->isBuiltinGenericInstance("values"));
+    }
+
+    // src/ast/ARCHITECTURE_EFFECTS.md#loops-that-may-not-end
+    bool nodeMayNotEnd ( Expression * expr ) {
+        if ( expr->rtti_isWhile() || expr->rtti_isGoto() ) return true;
+        if ( !expr->rtti_isFor() ) return false;
+        for ( auto & src : static_cast<ExprFor *>(expr)->sources ) {
+            if ( !src->type ) return true;
+            bool counted = src->type->isRange() || src->type->isGoodArrayType() || src->type->isArray() || walksTable(src);
+            if ( !counted ) return true;
+        }
+        return false;
+    }
+
+    bool callCompletes ( Function * fn ) {
+        return !fn || (!callRaises(fn) && !fn->mayNotEnd());
+    }
+
     bool droppable ( Expression * expr ) {
         return expr && expr->noSideEffects && !expr->mayRaise;
     }
