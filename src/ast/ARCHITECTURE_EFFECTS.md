@@ -92,6 +92,19 @@ deleting it would let the program run past a loop that does not end. The JIT giv
 `willreturn` only when the callee's `sideEffectFlags` are all clear, so the bit takes that away
 too.
 
+## The folding loop budget {#folding-loop-budget}
+
+A fold runs its callee to the end, so a callee that does not end would hang the compiler. The
+folding simulate wraps every `goto`, and the condition of every `while`, in a
+`SimNode_FoldingTick` (`sv_foldingTick`, `ast_simulate.cpp`), which takes one unit from a
+per-thread budget each time it runs. `FoldingVisitor::eval` arms the budget with `FOLDING_LOOP_BUDGET` before each
+evaluation. A fold that has spent it raises on every later tick, so a callee that catches the
+raise cannot loop on; the fold fails like any raise, and the call is left for run time. The
+budget counts passes, not time, so the folded program does not depend on the machine. A `for`
+gets no tick: one over a range, an array or a fixed array ends, and one over an iterator is not
+folded, since making the iterator is an observable effect. No node outside the folding simulate
+changes, so a run pays nothing.
+
 ## Which variables have their address used (`TrackVariableFlags`, `ast_unused.cpp`) {#variable-address-uses}
 
 `Variable::access_addr` is set when some use of the variable needs it to be in memory. A use

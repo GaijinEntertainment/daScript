@@ -464,3 +464,68 @@ def test_may_not_end_mark(t : T?) {
         t |> success(!may_not_end("target_removed_while"), "a while the optimizer removed")
     }
 }
+
+def stuck_unless_zero(n : int) : int {
+    var i = n
+    while (i != 0) {
+        i = i | 1
+    }
+    return i
+}
+
+def goto_unless_zero(n : int) : int {
+    var i = n
+    label 0:
+    if (i != 0) {
+        i = i | 1
+        goto label 0
+    }
+    return i
+}
+
+def count_to(n : int) : int {
+    var total = 0
+    for (i in count()) {
+        if (i >= n) {
+            break
+        }
+        total += i
+    }
+    return total
+}
+
+var g_never = 0
+
+[export]
+def target_unfinished_fold() : int => g_never != 0 ? stuck_unless_zero(1) : stuck_unless_zero(0) + 7
+
+[export]
+def target_goto_fold() : int => g_never != 0 ? goto_unless_zero(1) : goto_unless_zero(0) + 7
+
+[export]
+def target_iterator_fold() : int => count_to(3)
+
+[test(description = "a fold that does not end is left for run time whether its loop is a while or a goto, a fold that ends still folds, and a for over an iterator is never folded")]
+def test_fold_loop_budget(t : T?) {
+    ast_gc_guard() {
+        t |> run("a while past the loop budget keeps its call, one that ends folds") @(t : T?) {
+            g_never = 0
+            let b = body_of(t, "target_unfinished_fold")
+            t |> success(has(b, "stuck_unless_zero(1)"), "the endless call survives: {b}")
+            t |> success(!has(b, "stuck_unless_zero(0)"), "the ending call folded: {b}")
+            t |> equal(target_unfinished_fold(), 7)
+        }
+        t |> run("a goto past the loop budget keeps its call, one that ends folds") @(t : T?) {
+            g_never = 0
+            let b = body_of(t, "target_goto_fold")
+            t |> success(has(b, "goto_unless_zero(1)"), "the endless call survives: {b}")
+            t |> success(!has(b, "goto_unless_zero(0)"), "the ending call folded: {b}")
+            t |> equal(target_goto_fold(), 7)
+        }
+        t |> run("a for over an iterator is left for run time") @(t : T?) {
+            let b = body_of(t, "target_iterator_fold")
+            t |> success(has(b, "count_to(3)"), "the call survives: {b}")
+            t |> equal(target_iterator_fold(), 3)
+        }
+    }
+}

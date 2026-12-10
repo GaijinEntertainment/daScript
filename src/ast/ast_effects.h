@@ -7,6 +7,8 @@ namespace das {
     bool callRaises ( Function * fn );
     bool nodeMayNotEnd ( Expression * expr );
     bool callCompletes ( Function * fn );
+    void armFoldingLoopBudget ();
+    void spendFoldingLoopBudget ( Context & context );
     bool droppable ( Expression * expr );
     const Annotation * macroAnnotation ( const Function * fn );
     bool hasMacroOwnedShape ( const Function * fn );

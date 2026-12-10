@@ -2,6 +2,7 @@
 
 #include "daScript/ast/ast.h"
 #include "ast_match.h"
+#include "ast_effects.h"
 #include "daScript/ast/ast_expressions.h"
 #include "daScript/ast/ast_visitor.h"
 #include "daScript/ast/ast_simulate.h"
@@ -232,6 +233,7 @@ namespace das
         vector<SimNode *> sv_collectExpressions(const vector<ExpressionPtr> & lis, das_map<int32_t,uint32_t> * ofsmap = nullptr);
         SimNode * sv_discardWide ( const Expression * expr, SimNode * node );
         SimNode * sv_keepAlive(const LineInfo & at, SimNode * result);
+        SimNode * sv_foldingTick(const LineInfo & at, SimNode * result);
 
         // All ExprConstXxx types simulate identically: ConstValue(at, value)
 #define SV_CONST_VISIT(ExprType) \
@@ -1234,7 +1236,7 @@ namespace das
             result = context.code->makeNode<SimNode_KeepAlive>(at, result);
         }
 #endif
-        setE(expr, result);
+        setE(expr, sv_foldingTick(at, result));
     }
 
     // r2v
@@ -3200,18 +3202,19 @@ namespace das
     void SimulateVisitor::visit(const ExprWhile * expr) {
         const auto &at = expr->at;
         SimNode_Block * whileNode = nullptr;
+        SimNode * cond = sv_foldingTick(at, getE(expr->cond));
 #if DAS_DEBUGGER
         if ( context.debugger ) {
-            whileNode = context.code->makeNode<SimNodeDebug_While>(at, getE(expr->cond));
+            whileNode = context.code->makeNode<SimNodeDebug_While>(at, cond);
         } else
 #endif
 #if DAS_ENABLE_KEEPALIVE
         if ( context.thisProgram->policies.keep_alive ) {
-            whileNode = context.code->makeNode<SimNodeKeepAlive_While>(at, getE(expr->cond));
+            whileNode = context.code->makeNode<SimNodeKeepAlive_While>(at, cond);
         } else
 #endif
         {
-            whileNode = context.code->makeNode<SimNode_While>(at, getE(expr->cond));
+            whileNode = context.code->makeNode<SimNode_While>(at, cond);
         }
         sv_whileSimulateFinal(expr->body, whileNode);
         setE(expr, whileNode);
@@ -3595,6 +3598,30 @@ namespace das
         letInitVec[expr] = simList;
         copy(simList.data(), simList.data() + simList.size(), let->list);
         setE(expr, let);
+    }
+
+    // src/ast/ARCHITECTURE_EFFECTS.md#folding-loop-budget
+    struct SimNode_FoldingTick : SimNode {
+        SimNode_FoldingTick ( const LineInfo & at, SimNode * res ) : SimNode(at), value(res) {}
+        virtual SimNode * visit ( SimVisitor & vis ) override {
+            V_BEGIN();
+            V_OP(FoldingTick);
+            V_SUB(value);
+            V_END();
+        }
+        virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
+            spendFoldingLoopBudget(context);
+            return value->eval(context);
+        }
+        virtual bool evalBool ( Context & context ) override {
+            spendFoldingLoopBudget(context);
+            return value->evalBool(context);
+        }
+        SimNode * value = nullptr;
+    };
+
+    SimNode * SimulateVisitor::sv_foldingTick ( const LineInfo & at, SimNode * result ) {
+        return context.thisProgram->folding ? context.code->makeNode<SimNode_FoldingTick>(at, result) : result;
     }
 
     SimNode * SimulateVisitor::sv_keepAlive ( const LineInfo & at, SimNode * result ) {
