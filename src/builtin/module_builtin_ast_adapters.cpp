@@ -18,6 +18,9 @@ namespace das {
 
     #include "ast_gen.inc"
 
+    static void runVisitMacro ( Context * context, const char * message, Func fn, void * classPtr, const void * that );
+    static Expression * runVisitMacroExpr ( Context * context, const char * message, Func fn, void * classPtr, void * that );
+
     class VisitorAdapter : public Visitor, AstVisitor_Adapter {
     public:
         VisitorAdapter ( char * pClass, const StructInfo * info, Context * ctx );
@@ -222,18 +225,13 @@ namespace das {
        virtual void preVisit ( ExprType * that ) override { \
             preVisitExpression(that); \
             if ( auto fnPreVisit = get_preVisit##ExprType(classPtr) ) { \
-                runMacroFunction(context, "preVisit", [&]() { \
-                    invoke_preVisit##ExprType(context,fnPreVisit,classPtr,that); \
-                }); \
+                runVisitMacro(context, "preVisit", fnPreVisit, classPtr, that); \
             } \
         } \
         virtual ExpressionPtr visit ( ExprType * that ) override { \
             visitExpression(that); \
             if ( auto fnVisit = get_visit##ExprType(classPtr) ) { \
-                ExpressionPtr result = nullptr; \
-                runMacroFunction(context, "visit", [&]() { \
-                    result = invoke_visit##ExprType(context,fnVisit,classPtr,that); \
-                }); \
+                ExpressionPtr result = runVisitMacroExpr(context, "visit", fnVisit, classPtr, that); \
                 return result ? result : that; \
             } else { \
                 return that; \
@@ -373,6 +371,20 @@ namespace das {
         if (timed && bound->g_Program && bound->g_Program->thisModuleGroup) {
             bound->g_Program->thisModuleGroup->compileTimes.macroTicks += ref_time_ticks() - timeM;
         }
+    }
+
+    static void runVisitMacro ( Context * context, const char * message, Func fn, void * classPtr, const void * that ) {
+        runMacroFunction(context, message, [&]() {
+            das_invoke_function<void>::invoke<void *,const void *>(context,nullptr,fn,classPtr,that);
+        });
+    }
+
+    static Expression * runVisitMacroExpr ( Context * context, const char * message, Func fn, void * classPtr, void * that ) {
+        Expression * result = nullptr;
+        runMacroFunction(context, message, [&]() {
+            result = das_invoke_function<Expression *>::invoke<void *,void *>(context,nullptr,fn,classPtr,that);
+        });
+        return result;
     }
 
     VisitorAdapter::VisitorAdapter(char *pClass, const StructInfo *info, Context *ctx)
@@ -3102,17 +3114,13 @@ namespace das {
         virtual void preVisit ( const ExprType * that ) override { \
             preVisitExpression(that); \
             if ( auto fn = get_preVisit##ExprType(classPtr) ) { \
-                runMacroFunction(context, "preVisit", [&]() { \
-                    invoke_preVisit##ExprType(context,fn,classPtr,that); \
-                }); \
+                runVisitMacro(context, "preVisit", fn, classPtr, that); \
             } \
         } \
         virtual void visit ( const ExprType * that ) override { \
             visitExpression(that); \
             if ( auto fn = get_visit##ExprType(classPtr) ) { \
-                runMacroFunction(context, "visit", [&]() { \
-                    invoke_visit##ExprType(context,fn,classPtr,that); \
-                }); \
+                runVisitMacro(context, "visit", fn, classPtr, that); \
             } \
         }
         DAS_CONST_ADAPT_EXPR(ExprStringBuilder)
