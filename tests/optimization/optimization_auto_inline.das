@@ -445,6 +445,23 @@ def target_never_inline_block() : int {
     }
 }
 
+[export, sideeffects]
+def target_swap_library(var a, b : int) : int {
+    swap(a, b)
+    return a * 10 + b
+}
+
+[test(description = "the library's swap is spliced where it is called: the call is gone from the caller's body, and the two values change places")]
+def test_library_swap_splices(t : T?) {
+    ast_gc_guard() {
+        t |> run("swap of two whole numbers") @(t : T?) {
+            let b = body_of(t, "target_swap_library")
+            t |> success(!has(b, "`swap`"), "the call is gone: {b}")
+            t |> equal(target_swap_library(3, 4), 43)
+        }
+    }
+}
+
 [test(description = "a [never_inline] block literal keeps its invoke even though the block-taking callee still inlines")]
 def test_never_inline_block(t : T?) {
     ast_gc_guard() {

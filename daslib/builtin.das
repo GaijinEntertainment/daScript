@@ -2652,6 +2652,7 @@ def map_to_ro_array(data : void?; len : int; blk : block<(arg : array<auto(TT)>#
     unsafe(_builtin_temp_array(data, num_elem, blk))
 }
 
+[inline]
 def swap(var a, b : auto(TT)&) {
     static_if (typeinfo is_pod(type<TT>) && typeinfo can_copy(type<TT>)) {
         var t = a  // nolint:LINT003 - a let of a pointer cannot be stored back
