@@ -504,6 +504,18 @@ def set_qsa_indexer_(seat : string) : bool {
 //! the plain kernel)
 def public qsa_indexer_seat() : int64 => g_qsa_indexer_named >= 0l ? g_qsa_indexer_named : g_env_vulkan.cuda_qsa
 
+var private g_recurrent_state_f16 = false   //! the precision a caller named for the recurrent state a GPU home keeps (`set_recurrent_state_`)
+
+//! Name the precision a GPU home keeps a hybrid model's recurrent state in for the loads that follow - `f32`, `f16`, or an
+//! empty word for f32. False for any other word, the choice left as it stood. The driver reads it where it prepares
+def set_recurrent_state_(precision : string) : bool {
+    return false if (!empty(precision) && precision != "f32" && precision != "f16")
+    g_recurrent_state_f16 = precision == "f16"
+    return true
+}
+
+def public recurrent_state_f16_asked() : bool => g_recurrent_state_f16
+
 //! Whether the home's mixer seats serve a plane of format `fmt` beside q8 (`kdim` its K, `rows` its rows)
 typedef RdecHcFmtOkFn = function<(fmt : int; kdim : int64; rows : int64) : bool>
 //! The mixer planes' formats ahead of `rdec_set_hc`: a site after a site as its blocks arrive, then the head mixer's, then the NextN
@@ -1715,6 +1727,19 @@ def public install_rdec_nvfp4_kv(on : bool) {
 }
 
 def public rdec_nvfp4_kv() : bool => g_rdec_nvfp4_kv
+
+var private g_rdec_dn_state_f16 = false
+
+//! Declare that the home's recurrent kernels read and write a state kept as half floats (`recurrent_state_f16_asked`)
+[arch(at="../ARCHITECTURE_GPU_SHARED_KERNELS.md#dn-discrete-kernels")]
+def public install_rdec_dn_state_f16(on : bool) {
+    g_rdec_dn_state_f16 = on
+}
+
+def public rdec_dn_state_f16_served() : bool => g_rdec_dn_state_f16
+
+//! a recurrent state element's bytes on the armed home: a half float's where a caller asked for halves and the home serves them
+def public rdec_dn_state_elem_bytes() : int64 => recurrent_state_f16_asked() && g_rdec_dn_state_f16 ? 2l : 4l
 
 var private g_rdec_nv4_fp4_query = false
 
@@ -3567,6 +3592,7 @@ def private gpu_home_reset_flags {
     g_rdec_qsa_by_setting = false
     g_rdec_qsa_block_codecs = false
     g_rdec_nvfp4_kv = false
+    g_rdec_dn_state_f16 = false
     g_rdec_hot_installed = false
     g_moe_gpu_streams = false
     g_rdec_regions_installed = false

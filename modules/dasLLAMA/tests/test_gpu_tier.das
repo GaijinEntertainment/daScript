@@ -987,6 +987,23 @@ def test_qsa_indexer_words(t : T?) {
     t |> success(reinstall_gpu_home_seats(), "the home's seats are put back")
 }
 
+[test(description = "`set_recurrent_state_` names the precision a GPU home keeps the recurrent state in by word - f32, f16 - takes an empty word as f32, and refuses any other word with the choice left as it stood; a state element is two bytes only where halves are asked of a home whose recurrent kernels serve them, four where either is missing")]
+def test_recurrent_state_words(t : T?) {
+    t |> success(set_recurrent_state_("f16"), "`f16` names a precision")
+    t |> success(recurrent_state_f16_asked(), "halves are asked")
+    t |> success(!set_recurrent_state_("bf16"), "a word that names no precision is refused")
+    t |> success(recurrent_state_f16_asked(), "the refused word left the choice as it stood")
+    install_rdec_dn_state_f16(false)
+    t |> equal(rdec_dn_state_elem_bytes(), 4l, "halves asked of a home that keeps floats: four bytes an element")
+    install_rdec_dn_state_f16(true)
+    t |> equal(rdec_dn_state_elem_bytes(), 2l, "halves asked of a home that serves them: two bytes an element")
+    t |> success(set_recurrent_state_("f32"), "`f32` names a precision")
+    t |> success(!recurrent_state_f16_asked(), "floats are asked")
+    t |> equal(rdec_dn_state_elem_bytes(), 4l, "control: floats asked of a home that serves halves: four bytes an element")
+    t |> success(set_recurrent_state_("f16") && set_recurrent_state_("") && !recurrent_state_f16_asked(), "an empty word is f32")
+    t |> success(reinstall_gpu_home_seats(), "the home's seats are put back")
+}
+
 //! the prompt window's rows: a pin or the knob rounded down to the chain's 128-row unit, never under it
 [test(description = "`pf_window_rows` rounds a pin or the knob down to a 128-row multiple with a 128 floor, and with neither set serves the driver's pick, the narrow default before one, a pin outranking it")]
 def test_pf_window_rows_rounding(t : T?) {

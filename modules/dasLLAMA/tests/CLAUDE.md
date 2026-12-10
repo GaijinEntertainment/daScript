@@ -3243,11 +3243,11 @@ plain and gated, the gated rows under the sigmoid of the q panel's gate half, th
 control; `test_cud_fa_h256_softcap`: gemma-2's cap of 50 on the f32 and f16 cap stamps against the capped oracle, the
 uncapped one the control) and 512 on the KHR arm (`test_cud_fa_h512`, gemma-4's global layers) with their f16-out twins, through the driver's own ladder (`cud_fa_enc`), against `fa_oracle` of `_attn_oracle.das`
 (the Vulkan flash cells' oracle too), whole and under a 40-key window, the deltanet family (`test_cud_dn_family`, at heads
-of 32, 64 and 128: the conv, the fused step on its Q8_0, f32 and sigmoid-gated o rows - the state and the ring advanced in place
-and asserted moved off their inputs, the sigmoid stamp off the silu oracle as its control -, the chunked scan
-(`dn_scan_chunk_cls`: 70 rows = four whole chunks and a six-row tail, under the silu out-norm against the same oracle and bar),
-each silu-out scan - the chunked and the two-phase - also under `no_state` (a verify's rows: the raw o rows the writing scan's
-bit for bit, the state left as found),
+of 32, 64 and 128: the conv, the fused step on its Q8_0, f32 and sigmoid-gated o rows and on the sigmoid stamp that holds a part's state rows (`dn_step_sig_hold_cls`) - the state and the ring advanced in place
+and asserted moved off their inputs, each sigmoid stamp off the silu oracle as its control -, the chunked scan
+(`dn_scan_chunk_cls`: 70 rows = four whole chunks and a six-row tail, under the silu out-norm against the same oracle and bar) and the chunked scan over records made ahead (`dn_chunk_intra_cls`, then `dn_scan_chunk_pre_cls`),
+each silu-out scan - the chunked two and the two-phase - also under `no_state` (a verify's rows: the raw o rows the writing scan's
+bit for bit, the state left as found), each of the three scans with one capture after row 37 - its checkpoint at a row base of 6 floats plus 4 state elements holding the state after that row, the elements ahead of it at their sentinel, not the whole run's state -, and every step and scan stamp again on its half-state twin (the `_st16` stamps: the fixture's state on the half grid, so one oracle and the same bars serve both element types, a half-state capture landing twice the row base in),
 the two-phase scan with the
 silu and sigmoid out-norm (`dn_gate_ref` of `_kernel_oracles.das`, the Vulkan cell's oracle) and its state moved off its
 input, and the ring tail at 5 and 2 rows bit for bit the per-channel CPU form), the fused q/k norm + rope + K/V store on the f32 and the f16 mirror stamps against the

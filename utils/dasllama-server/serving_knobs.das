@@ -60,13 +60,11 @@ def quant_refusal(s : string) : string
 def kv_dtype_refusal(s : string) : string
     => empty(s) || kv_dtype_named(s).known ? "" : spelling_refusal("--kv-dtype", s, KV_DTYPE_SPELLINGS)
 
-//! "" when `s` is empty or `f32`; `f16` is refused by name, as no home keeps the recurrent state as half floats; any other
-//! word is the refusal naming the flag, the value and the known spellings.
+//! "" when `s` is empty, `f32` or `f16` (any case), else the refusal naming the flag, the value and the known spellings. Whether
+//! the home and the model serve `f16` is the load's to answer: it fails by name where they do not.
 def recurrent_state_refusal(s : string) : string {
     let l = to_lower(s)
-    return "" if (empty(l) || l == "f32")
-    return "recurrent_state = \"f16\": no GPU home keeps the recurrent state as half floats - its recurrent kernels read and write f32; name f32 or leave the key out" if (l == "f16")
-    return spelling_refusal("--recurrent-state", s, RECURRENT_STATE_SPELLINGS)
+    return empty(l) || l == "f32" || l == "f16" ? "" : spelling_refusal("--recurrent-state", s, RECURRENT_STATE_SPELLINGS)
 }
 
 //! The serving modes are QuantMode fp32/q8, CLI spellings "fp32" | "q8" - fp32 is the exactness

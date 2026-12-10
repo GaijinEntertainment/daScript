@@ -170,6 +170,36 @@ def test_dn_plane_format_declines(t : T?) {
     }
 }
 
+[test(description = "`resident_recurrent_state_decline` passes a hybrid shell at f32; under f16 it names a home whose recurrent kernels keep floats alone, passes a home that serves halves while every recurrent head's `a` is negative, names the layer and head of a positive `a`, ignores a positive value in an attention layer's row of the plane, and passes a model with no recurrent layer on a home that keeps floats")]
+def test_recurrent_state_decline(t : T?) {
+    var m <- dn_shell()
+    m.config.ssm_dt_rank = 2l
+    m.dn_a_off = 0l
+    m.fblob <- [for (_i in range(3 * 2)); -0.5]
+    var dense <- shell(3l, 0ul)
+    with_put_back($ {
+        set_recurrent_state_("")
+        reinstall_gpu_home_seats()
+    }) {
+        install_rdec_dn_state_f16(false)
+        t |> equal(resident_recurrent_state_decline(m), "", "floats asked: no decline")
+        set_recurrent_state_("f16")
+        let unserved = resident_recurrent_state_decline(m)
+        t |> success(contains(unserved, "recurrent_state f16") && contains(unserved, "f32 alone"), "halves asked of a home that keeps floats: the decline names the setting and the home's precision: '{unserved}'")
+        t |> equal(resident_recurrent_state_decline(dense), "", "a model with no recurrent layer has no state to keep: no decline on that home")
+        install_rdec_dn_state_f16(true)
+        t |> equal(resident_recurrent_state_decline(m), "", "halves asked of a home that serves them, every `a` negative: served")
+        m.fblob[1 * 2 + 1] = 0.25
+        let grows = resident_recurrent_state_decline(m)
+        t |> success(contains(grows, "layer 1's head 1") && contains(grows, "decays past 1"), "a positive `a` on the recurrent layer is named by layer and head: '{grows}'")
+        m.fblob[1 * 2 + 1] = -0.5
+        m.fblob[0] = 0.25
+        t |> equal(resident_recurrent_state_decline(m), "", "control: a positive value in an attention layer's row of the plane moves nothing")
+    }
+    delete dense
+    delete m
+}
+
 //! the tied classifier on a table no device plane carries: an fp32 table (no q8 plane, no K-quant plane) is named, where the
 //! resident plan would seat a q8 plane at an offset that holds no bytes; a q8, a K-quant and an untied table pass
 [test(description = "`resident_cls_decline` names a tied classifier over a float token table with no classifier plane, and passes a model with no output layer, a tied q8 table, a tied K-quant table and an untied classifier")]

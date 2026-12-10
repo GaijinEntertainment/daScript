@@ -16,6 +16,7 @@ require dasllama/dasllama_kqformat
 require dasllama/dasllama_gemm_schema
 require dasllama/dasllama_kv_dtype
 require dasllama/dasllama_kv_codec
+require dasllama/dasllama_convert   // cvt_f32_to_f16, cvt_f16_to_f32: a half-float recurrent state's host transfers
 require dasllama/dasllama_gpu_math
 require dasllama/dasllama_gpu_knee   // the short window's split rule both homes serve, the CUDA knee, the race's pricing
 require dasllama/dasllama_gpu_kernels_common
@@ -275,6 +276,8 @@ struct CudRdec {
     dn_ba_f32, dn_zsig : bool
     dn_w : int64                         //! the rows the recurrent layers' smalls planes lay their beta and g rows out for: the prompt window, DN_WINDOW at least
     dn_decay_grows : bool                //! some recurrent head's `a` is positive: its decay passes 1, its state grows past the chunked scan's f16 pairs
+    dn_state_f16 : bool                  //! the slots' state and a checkpoint row's state part are half floats (`rdec_dn_state_elem_bytes` at the prepare)
+    @exact_size dn_half_stage : array<uint16>   //! one slot's state as halves, between the device and a session's f32 host rows
     q : uint64                           //! the gated query plane: [q | gate] rows, 2 qd a row
     dn_proj, dn_oq, dn_os, dn_of : uint64   //! the recurrent head's projection row ([qkv | z]), the step's Q8_0 o row (or its f32 row under a superblock out plane)
     dn_ba : uint64                       //! the f32 arm: every recurrent layer's [beta ; alpha] rows, the file's f32
@@ -934,6 +937,16 @@ def private crd_attn_nsplit(n_heads, kv_dim, head_size : int64; dt : KVDtype) : 
     return nsplit
 }
 
+//! the recurrent state's element type for the driver being prepared - halves where the load asks them of this home
+//! (`rdec_dn_state_elem_bytes`) - with the staging row a half state's host transfers pass through; the geometry is set
+def private crd_dn_state_type(var r : CudRdec) {
+    r.dn_state_f16 = rdec_dn_state_elem_bytes() == 2l
+    return if (!r.dn_state_f16)
+    let elems = r.dn_nvh * r.dn_ds * r.dn_ds
+    r.dn_half_stage |> reserve_resize(elems)
+    to_log(LOG_INFO, "dasLLAMA cuda resident: the recurrent state is half floats on the device (set_recurrent_state, the server's recurrent_state) - {(elems * 2l) >> 10l} KB a layer a region\n")
+}
+
 [unused_argument(rot), arch(at="../ARCHITECTURE_GPU_SHARED_KERNELS.md#dn-discrete-kernels")]   //! the seat's signature; the layers carry their own rotation width
 def cud_rdec_prepare(n_layers, n_attn, dim, qd, kv_dim, head_size, n_heads, hidden, vocab, seq_cap : int64;
                      neox : bool; eps, scale : float; qk_norm : bool; kv_dtype : int; q_gated : bool; rot : int64; dn : RdecDnGeom;
@@ -985,6 +998,7 @@ def cud_rdec_prepare(n_layers, n_attn, dim, qd, kv_dim, head_size, n_heads, hidd
         r.dn_w = max(DN_WINDOW, pf_window_rows())
         r.dn_ba_f32 = dn.ba_f32
         r.dn_zsig = dn.zsig
+        crd_dn_state_type(r)
         r.dn_proj = cud_dev_zeroed((dn.cd + dn.di) * 4l * nb)
         r.dn_oq = cud_dev_zeroed(DND_OQ_BYTES * nb)
         r.dn_os = cud_dev_zeroed(DND_OS_BYTES * nb)
@@ -2124,6 +2138,38 @@ def private crd_dn_smalls_put(smalls : uint64; float_off : int64; src : float co
     cuda_memcpy_htod(smalls + uint64(float_off * 4l), unsafe(reinterpret<void?>(src)), uint64(n * 4l), g_cud.stream)
 }
 
+//! a recurrent state element's bytes on the device: the slots' and a checkpoint row's state part's
+def private crd_dn_state_elem_bytes(r : CudRdec) : int64 => r.dn_state_f16 ? 2l : 4l
+
+//! slot `st`'s first state element in its layer's buffer, the unit the scans' `region_state_base` counts in
+def private crd_dn_state_base(r : CudRdec; st : CudDnSlot) : uint => uint(st.state_byte_off / crd_dn_state_elem_bytes(r))
+
+//! `bytes` of device state at `dev` - a slot's, or a checkpoint row's copy of one - into the host floats at `dst`; halves
+//! land in the staging row and widen once the copy lands, so the read is synchronous under them
+def private crd_dn_state_down(var r : CudRdec; var dst : void?; dev : uint64; bytes : int64) {
+    if (!r.dn_state_f16) {
+        cuda_memcpy_dtoh(dst, dev, uint64(bytes), g_cud.stream)
+        return
+    }
+    cuda_memcpy_dtoh(unsafe(addr<void?>(r.dn_half_stage[0])), dev, uint64(bytes), g_cud.stream)
+    verify(cud_sync(), "cud decode: a half-float state read did not land - its halves widen into the host rows as soon as it returns")
+    unsafe {
+        cvt_f16_to_f32(reinterpret<float?>(dst), addr(r.dn_half_stage[0]), bytes / 2l)
+    }
+}
+
+//! the host floats at `src` into `bytes` of a slot's device state at `dev`; halves narrow through the staging row, which the
+//! next upload reuses, so the write is synchronous under them
+def private crd_dn_state_up(var r : CudRdec; dev : uint64; src : float const?; bytes : int64) {
+    if (!r.dn_state_f16) {
+        cuda_memcpy_htod(dev, unsafe(reinterpret<void?>(src)), uint64(bytes), g_cud.stream)
+        return
+    }
+    cvt_f32_to_f16(unsafe(addr(r.dn_half_stage[0])), src, bytes / 2l)
+    cuda_memcpy_htod(dev, unsafe(addr<void?>(r.dn_half_stage[0])), uint64(bytes), g_cud.stream)
+    verify(cud_sync(), "cud decode: a half-float state upload did not land - the staging row it reads is the next upload's")
+}
+
 //! a recurrent (deltanet) layer: the beta/alpha planes, or under the f32 arm its rows at `ba_off` of `cud_rdec_upload_dn_ba`'s; a session's state arrives through `cud_rdec_dn_own`
 [arch(at="../ARCHITECTURE_GPU.md#gpu-backends")]
 def cud_rdec_set_dn_layer(l, bqkv, bz, bout, bbeta, balpha, b1, b3, b2, ba_off : int64; fqkv, fz, fout, fbeta, falpha, f1, f3, f2 : int;
@@ -2167,8 +2213,14 @@ def cud_rdec_set_dn_layer(l, bqkv, bz, bout, bbeta, balpha, b1, b3, b2, ba_off :
         L.regs_dnalpha = cud_regions([uint(balpha), 0u])
     }
     crd_ffn_regs(L)
+    for (h in range64(r.dn_nvh)) {
+        r.dn_decay_grows ||= unsafe(ap[h]) > 0.0
+    }
+    if (r.dn_state_f16 && r.dn_decay_grows) {
+        panic("cud decode: a recurrent state of half floats under a head whose decay passes 1 (layer {l}, a positive `a`) - its state outgrows a half float's range, and a load refuses the pair by name ahead of this seat")
+    }
     let nslot = r.regions
-    let state_bytes = r.dn_nvh * r.dn_ds * r.dn_ds * 4l
+    let state_bytes = r.dn_nvh * r.dn_ds * r.dn_ds * crd_dn_state_elem_bytes(r)
     let ring_elems = r.dn_cd * (r.dn_dconv - 1l)
     let smalls_bytes = (dn_sm_hist(r.dn_w) + nslot * 2l * ring_elems + DN_SM_SLACK) * 4l
     let state_dev = cud_dev_zeroed(state_bytes * nslot)
@@ -2186,9 +2238,6 @@ def cud_rdec_set_dn_layer(l, bqkv, bz, bout, bbeta, balpha, b1, b3, b2, ba_off :
     crd_dn_smalls_put(smalls_dev, dn_sm_wnorm(r.dn_w), wnormp, r.dn_ds)
     crd_dn_smalls_put(smalls_dev, dn_sm_a(r.dn_w), ap, r.dn_nvh)
     crd_dn_smalls_put(smalls_dev, dn_sm_dt(r.dn_w), dtp, r.dn_nvh)
-    for (h in range64(r.dn_nvh)) {
-        r.dn_decay_grows ||= unsafe(ap[h]) > 0.0
-    }
     crd_graphs_drop(r)
 }
 
@@ -2202,7 +2251,7 @@ def cud_rdec_upload_dn_ba(rows : array<float>) {
 
 def private crd_dn_flush_down(st : CudDnSlot) {
     unsafe {
-        cuda_memcpy_dtoh(reinterpret<void?>(st.own.state_addr), st.state_dev + uint64(st.state_byte_off), uint64(st.slot_state_bytes), g_cud.stream)
+        crd_dn_state_down(*g_crd, reinterpret<void?>(st.own.state_addr), st.state_dev + uint64(st.state_byte_off), st.slot_state_bytes)
         cuda_memcpy_dtoh(reinterpret<void?>(st.own.hist_addr), st.smalls_dev + uint64(st.hist_float_off * 4l + int64(st.own.parity) * st.ring_image_bytes),
             uint64(st.ring_image_bytes), g_cud.stream)
     }
@@ -2221,11 +2270,9 @@ def private crd_dn_send_home(var st : CudDnSlot) {
 }
 
 def private crd_dn_state_upload(var st : CudDnSlot; stp : float const?; histp : float const?; cur_par : int) {
-    unsafe {
-        cuda_memcpy_htod(st.state_dev + uint64(st.state_byte_off), reinterpret<void?>(stp), uint64(st.slot_state_bytes), g_cud.stream)
-        cuda_memcpy_htod(st.smalls_dev + uint64(st.hist_float_off * 4l + int64(cur_par) * st.ring_image_bytes), reinterpret<void?>(histp),
-            uint64(st.ring_image_bytes), g_cud.stream)
-    }
+    crd_dn_state_up(*g_crd, st.state_dev + uint64(st.state_byte_off), stp, st.slot_state_bytes)
+    cuda_memcpy_htod(st.smalls_dev + uint64(st.hist_float_off * 4l + int64(cur_par) * st.ring_image_bytes), unsafe(reinterpret<void?>(histp)),
+        uint64(st.ring_image_bytes), g_cud.stream)
     dn_slot_bind(st.own, stp, histp, cur_par, false)
 }
 
@@ -3258,6 +3305,31 @@ def private crd_dn_ba(r : CudRdec; var s : void?; L : CudLayer; nrows : int64; f
     crd_gemv(s, L.falpha, L.regs_dnalpha, r.xq, r.xs, st0.smalls_dev, dim, nvh, uint(dn_sm_g(r.dn_w)), 1l, nr, uint(nvh))
 }
 
+//! the fused step over a state kept as halves: `crd_dn_head`'s pick among the half-state stamps, by the out-gate and the hold form
+def private crd_enc_dn_step_st16(r : CudRdec; var s : void?; bufs : uint64 const[7]; var pcd : DnStepArgs; wgs : int64) {
+    if (r.dn_zsig && cud_alt(CUD_ALT_DN_STEP_HOLD)) {
+        enc_dn_step_sig_hold_st16_cls(s, bufs, pcd, wgs)
+    } elif (r.dn_zsig) {
+        enc_dn_step_sig_st16_cls(s, bufs, pcd, wgs)
+    } else {
+        enc_dn_step_st16_cls(s, bufs, pcd, wgs)
+    }
+}
+
+//! the window's scan over `bufs` on the stamp of the state's element type: the chunked form where `chunk`, else the per-token one
+def private crd_enc_dn_scan(r : CudRdec; var s : void?; bufs : uint64 const[6]; var pcs : DnScanArgs; chunk : bool) {
+    let wgs = chunk ? dn_scan_chunk_wgs(r.dn_nvh, r.dn_ds, DNC_V) : dn_scan_wgs(r.dn_nvh, r.dn_ds)
+    if (chunk && r.dn_state_f16) {
+        enc_dn_scan_chunk_st16_cls(s, bufs, pcs, wgs)
+    } elif (chunk) {
+        enc_dn_scan_chunk_cls(s, bufs, pcs, wgs)
+    } elif (r.dn_state_f16) {
+        enc_dn_scan_st16_cls(s, bufs, pcs, wgs)
+    } else {
+        enc_dn_scan_cls(s, bufs, pcs, wgs)
+    }
+}
+
 //! a recurrent layer's head over `nrows` rows, a row a slot: the qkv and z GEMVs into one projection row a row, the beta and
 //! alpha rows, the fused step a row a workgroup set, the out GEMV
 [arch(at="../ARCHITECTURE_GPU_VULKAN_DECODE.md#hybrid-token-command")]
@@ -3296,7 +3368,9 @@ def private crd_dn_head(r : CudRdec; var s : void?; L : CudLayer; nrows : int64)
         a_off = uint(dn_sm_a(r.dn_w)), dt_off = uint(dn_sm_dt(r.dn_w)), hist_off = uint(dn_sm_hist(r.dn_w)), eps = r.eps, qscale = 1.0 / sqrt(float(r.dn_ds)),
         out_f32 = kq_sb(L.fout) ? 1u : 0u, beta_row_stride = uint(nvh), row0 = 0u)
     var step_bufs = fixed_array(r.dn_proj, st0.state_dev, st0.smalls_dev, r.dn_os, r.dn_oq, r.tok, r.dn_of)
-    if (r.dn_zsig && cud_alt(CUD_ALT_DN_STEP_HOLD)) {
+    if (r.dn_state_f16) {
+        crd_enc_dn_step_st16(r, s, step_bufs, pcd, nvh * nrows)
+    } elif (r.dn_zsig && cud_alt(CUD_ALT_DN_STEP_HOLD)) {
         enc_dn_step_sig_hold_cls(s, step_bufs, pcd, nvh * nrows)
     } elif (r.dn_zsig) {
         enc_dn_step_sig_cls(s, step_bufs, pcd, nvh * nrows)
@@ -3314,13 +3388,8 @@ def private crd_dn_head(r : CudRdec; var s : void?; L : CudLayer; nrows : int64)
 def private crd_dn_scan_rows(r : CudRdec; var s : void?; L : CudLayer; st : CudDnSlot; conv : uint64; nrows : int64; no_state : bool) {
     var pcs = DnScanArgs(npos = uint(nrows), cd = uint(r.dn_cd), kd = uint(r.dn_kd), nvh = uint(r.dn_nvh), nkh = uint(r.dn_nkh), ds = uint(r.dn_ds),
         beta_off = uint(DN_SM_BETA), g_off = uint(dn_sm_g(r.dn_w)), a_off = uint(dn_sm_a(r.dn_w)), dt_off = uint(dn_sm_dt(r.dn_w)),
-        o_off = uint(DN_O_OFF), di = uint(r.dn_di), region_state_base = uint(st.state_byte_off / 4l), row0 = 0u, no_state = no_state ? 1u : 0u)
-    var bufs = fixed_array(conv, st.state_dev, L.dn[0].smalls_dev, r.dnv_o, r.dummy, r.dummy)
-    if (crd_dn_chunk_on(r)) {
-        enc_dn_scan_chunk_cls(s, bufs, pcs, dn_scan_chunk_wgs(r.dn_nvh, r.dn_ds, DNC_V))
-    } else {
-        enc_dn_scan_cls(s, bufs, pcs, dn_scan_wgs(r.dn_nvh, r.dn_ds))
-    }
+        o_off = uint(DN_O_OFF), di = uint(r.dn_di), region_state_base = crd_dn_state_base(r, st), row0 = 0u, no_state = no_state ? 1u : 0u)
+    crd_enc_dn_scan(r, s, fixed_array(conv, st.state_dev, L.dn[0].smalls_dev, r.dnv_o, r.dummy, r.dummy), pcs, crd_dn_chunk_on(r))
 }
 
 //! a recurrent layer's head over `nrows` rows of ONE slot (the same-slab verify), on the window's recurrent kernels: the qkv
@@ -4768,7 +4837,7 @@ def cud_rdec_dn_snap_load(slot : int64) : bool {
 def cud_rdec_dn_peek(slot : int64; dsts : array<RdecDnDst>) : bool {
     crd_state_settle()
     return false if (g_crd == null || !g_crd.ready || !g_crd.hybrid || empty(dsts) || slot >= int64(rdec_dn_snaps()) || (slot >= 0l && g_crd.snap_dev == 0ul))
-    let r & = unsafe(*g_crd)
+    var r & = unsafe(*g_crd)
     let reg = r.region
     let row = reg * int64(rdec_dn_snaps()) + slot
     for (d in dsts) {
@@ -4779,11 +4848,11 @@ def cud_rdec_dn_peek(slot : int64; dsts : array<RdecDnDst>) : bool {
         let st & = unsafe(L.dn[reg])
         unsafe {
             if (slot < 0l) {
-                cuda_memcpy_dtoh(reinterpret<void?>(d.stp), st.state_dev + uint64(st.state_byte_off), uint64(st.slot_state_bytes), g_cud.stream)
+                crd_dn_state_down(r, reinterpret<void?>(d.stp), st.state_dev + uint64(st.state_byte_off), st.slot_state_bytes)
                 cuda_memcpy_dtoh(reinterpret<void?>(d.histp), st.smalls_dev + uint64(st.hist_float_off * 4l + int64(st.own.parity) * st.ring_image_bytes), uint64(st.ring_image_bytes), g_cud.stream)
             } else {
                 let src = r.snap_dev + uint64(row * r.snap_row_bytes + L.snap_off)
-                cuda_memcpy_dtoh(reinterpret<void?>(d.stp), src, uint64(st.slot_state_bytes), g_cud.stream)
+                crd_dn_state_down(r, reinterpret<void?>(d.stp), src, st.slot_state_bytes)
                 cuda_memcpy_dtoh(reinterpret<void?>(d.histp), src + uint64(st.slot_state_bytes + int64(r.snap_par[row]) * st.ring_image_bytes), uint64(st.ring_image_bytes), g_cud.stream)
             }
         }
@@ -5975,10 +6044,13 @@ var private g_dn_chunk_announced = false
 //! the chunked scan serves the window's recurrent layers: the knob on, every head's decay at most 1 (its f16 pairs hold a bounded
 //! state) and the class compiled; the form announced once, with why not
 def private crd_dn_chunk_on(r : CudRdec) : bool {
-    let on = g_env_vulkan.dn_chunk != 0l && !r.dn_decay_grows && ensure_dn_scan_chunk_cls()
+    let on = g_env_vulkan.dn_chunk != 0l && !r.dn_decay_grows && (r.dn_state_f16 ? ensure_dn_scan_chunk_st16_cls() : ensure_dn_scan_chunk_cls())
     announce_dn_chunk(r, on) if (!g_dn_chunk_announced)
     return on
 }
+
+//! the chunked scan's record-reading stamp of the state's element type compiled (`CuDnScanChunkPre`, or its half-state twin)
+def private crd_dn_chunk_pre_compiled(r : CudRdec) : bool => r.dn_state_f16 ? ensure_dn_scan_chunk_pre_st16_cls() : ensure_dn_scan_chunk_pre_cls()
 
 [cold_path]
 def private announce_dn_chunk(r : CudRdec; on : bool) {
@@ -7551,20 +7623,22 @@ def private crd_window_dn(r : CudRdec; var L : CudLayer; wlen : int64; wsegs : a
         let wc = crd_part_caps(int64(wi))
         var pcs = DnScanArgs(npos = uint(ws.npos), cd = uint(cd), kd = uint(r.dn_kd), nvh = uint(nvh), nkh = uint(r.dn_nkh), ds = uint(ds),
             beta_off = uint(DN_SM_BETA), g_off = uint(dn_sm_g(r.dn_w)), a_off = uint(dn_sm_a(r.dn_w)), dt_off = uint(dn_sm_dt(r.dn_w)),
-            o_off = uint(DN_O_OFF), di = uint(di), region_state_base = uint(st.state_byte_off / 4l), row0 = uint(ws.row0),
-            cap_n = uint(wc.n), cap_rec = uint(wc.rec), cap_state_off = uint(L.snap_off / 4l))
+            o_off = uint(DN_O_OFF), di = uint(di), region_state_base = crd_dn_state_base(r, st), row0 = uint(ws.row0),
+            cap_n = uint(wc.n), cap_rec = uint(wc.rec), cap_state_off = uint(L.snap_off / crd_dn_state_elem_bytes(r)))
         let caps = wc.n > 0l ? r.pf_cap_dev : r.dummy
         let capst = wc.n > 0l ? r.snap_dev : r.dummy
-        var scan_bufs = fixed_array(r.pf_dnconv, st.state_dev, smalls, r.pf_dnws, caps, capst)
-        if (crd_dn_chunk_on(r) && cud_alt(CUD_ALT_PF_DN_PRE) && r.pf_dnpre != 0ul && ensure_dn_chunk_intra_cls() && ensure_dn_scan_chunk_pre_cls()) {
+        let chunk = crd_dn_chunk_on(r)
+        if (chunk && cud_alt(CUD_ALT_PF_DN_PRE) && r.pf_dnpre != 0ul && ensure_dn_chunk_intra_cls() && crd_dn_chunk_pre_compiled(r)) {
             // the chunks' state-free work goes ahead of the scan, every chunk of the part at once
             var pre_bufs = fixed_array(r.pf_dnconv, st.state_dev, smalls, r.pf_dnws, caps, capst, r.pf_dnpre)
             enc_dn_chunk_intra_cls(s, pre_bufs, pcs, crd_dn_part_chunks(ws.npos, wc) * nvh)
-            enc_dn_scan_chunk_pre_cls(s, pre_bufs, pcs, dn_scan_chunk_wgs(nvh, ds, DNC_V))
-        } elif (crd_dn_chunk_on(r)) {
-            enc_dn_scan_chunk_cls(s, scan_bufs, pcs, dn_scan_chunk_wgs(nvh, ds, DNC_V))
+            if (r.dn_state_f16) {
+                enc_dn_scan_chunk_pre_st16_cls(s, pre_bufs, pcs, dn_scan_chunk_wgs(nvh, ds, DNC_V))
+            } else {
+                enc_dn_scan_chunk_pre_cls(s, pre_bufs, pcs, dn_scan_chunk_wgs(nvh, ds, DNC_V))
+            }
         } else {
-            enc_dn_scan_cls(s, scan_bufs, pcs, dn_scan_wgs(nvh, ds))
+            crd_enc_dn_scan(r, s, fixed_array(r.pf_dnconv, st.state_dev, smalls, r.pf_dnws, caps, capst), pcs, chunk)
         }
         if (wc.n > 0l) {   // the capture's conv history: the taps rows before its row, the rows before the part off the entry image
             let cur = uint(r.pf_dn_cur[ws.region])
@@ -7672,7 +7746,7 @@ def cud_rdec_home_scratch(ask : RdecHomeScratchAsk) : int64 {
         let cd = ask.dng.cd
         let di = ask.dng.di
         bytes += np * cd * 8l + np * di * 8l + np * ask.dng.nvh * 4l + (np + TILE_READ_SLACK) * di * 2l + np * di + np * (di / Q8_BLOCK_ELEMS) * 4l + PF_CAP_WORDS * 4l
-        let state = ask.dng.nvh * ask.dng.ds * ask.dng.ds * 4l * ask.regions
+        let state = ask.dng.nvh * ask.dng.ds * ask.dng.ds * rdec_dn_state_elem_bytes() * ask.regions
         let smalls = (dn_sm_hist(max(DN_WINDOW, np)) + ask.regions * 2l * cd * (ask.dng.dconv - 1l) + DN_SM_SLACK) * 4l
         bytes += ask.n_recurrent * (state + smalls)
     }

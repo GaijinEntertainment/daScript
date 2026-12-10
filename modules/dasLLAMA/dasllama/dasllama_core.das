@@ -122,6 +122,15 @@ def set_qsa_indexer(seat : string) : bool {
     return set_qsa_indexer_(seat)
 }
 
+def set_recurrent_state(precision : string) : bool {
+    //!@nolint
+    //! Name the precision a GPU home keeps a hybrid model's recurrent state in, ahead of the model's load: ``f32``, or ``f16``
+    //! (half the bytes a decode step reads and writes a stream). The CUDA home serves ``f16``, on a model none of whose recurrent
+    //! heads decays past 1; a hybrid model's load on any other home, or of a model with such a head, fails by name under
+    //! ``f16``. An empty word is ``f32``. False for any other word.
+    return set_recurrent_state_(precision)
+}
+
 def set_ngram_table(home : string) : bool {
     //!@nolint
     //! Name where a hyper-connection model's n-gram table sits for a GPU home's gather, ahead of the model's load: ``host`` (the

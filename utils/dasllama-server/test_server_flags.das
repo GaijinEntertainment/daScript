@@ -918,16 +918,16 @@ def test_gpu_spelling_refused(t : T?) {
     }
 }
 
-[test(description = "`recurrent_state` is a config key: it reads off the TOML into the server's arguments and shows on the GET /config surface with the config as its source, a config that names none shows `f32` from the default, `--recurrent-state` is the server's own flag, and the boot's check passes none and `f32`, refuses `f16` naming the half floats no home's recurrent kernels serve, and refuses an unknown word naming both precisions.")]
+[test(description = "`recurrent_state` is a config key: `f16` reads off the TOML into the server's arguments and shows on the GET /config surface with the config as its source, a config that names none shows `f32` from the default, `--recurrent-state` is the server's own flag, the boot's check passes none, `f32` and `f16` in either case - whether a home and a model serve `f16` is the load's answer - and refuses an unknown word naming the flag, the word and both precisions.")]
 def test_recurrent_state_config_key(t : T?) {
     let path = path_join(test_temp_dir(), "recurrent_state_key.toml")
-    t |> success(fwrite(path, "recurrent_state = \"f32\"\n"), "wrote the config")
+    t |> success(fwrite(path, "recurrent_state = \"f16\"\n"), "wrote the config")
     var cfg = ServerArgs(config = path)
     t |> success(apply_config(cfg), "the config reads")
-    t |> equal(cfg.recurrent_state, "f32", "the state's precision is the config's")
+    t |> equal(cfg.recurrent_state, "f16", "the state's precision is the config's")
     var err = ""
     var js = read_json(build_config_surface(cfg, ""), err)
-    t |> equal(js?["config"]?["recurrent_state"] ?? "", "f32", "the precision is on the surface")
+    t |> equal(js?["config"]?["recurrent_state"] ?? "", "f16", "the precision is on the surface")
     t |> equal(js?["sources"]?["recurrent_state"] ?? "", "toml", "its source is the config")
     unsafe {
         delete js
@@ -946,10 +946,10 @@ def test_recurrent_state_config_key(t : T?) {
     t |> equal(server_unknown_argument(["-m", "x.gguf", "--recurrent-state", "f32"]), "", "the flag is the server's own")
     t |> equal(recurrent_state_refusal(""), "", "no word passes the boot's check")
     t |> equal(recurrent_state_refusal("f32"), "", "... and so does f32")
-    let half = recurrent_state_refusal("f16")
-    t |> success(find(half, "half floats") >= 0 && find(half, "f32") >= 0, "f16 is refused naming the half floats and the precision that serves: {half}")
+    t |> equal(recurrent_state_refusal("f16"), "", "... and f16")
+    t |> equal(recurrent_state_refusal("F16"), "", "... in upper case too")
     let odd = recurrent_state_refusal("bf16")
-    t |> success(find(odd, "bf16") >= 0 && find(odd, RECURRENT_STATE_SPELLINGS) >= 0 && odd != half, "an unknown word is refused naming both precisions: {odd}")
+    t |> success(find(odd, "bf16") >= 0 && find(odd, "--recurrent-state") >= 0 && find(odd, RECURRENT_STATE_SPELLINGS) >= 0, "an unknown word is refused naming the flag, the word and both precisions: {odd}")
     remove(path)
 }
 

@@ -300,6 +300,10 @@ def moe_renorm_sum(ws : float) : float => max(ws, 6.103515625e-5)
 //! the deltanet out-gate of `z`: sigmoid(z) where `sig` (qwen4exp), else silu(z) (qwen35)
 def dn_zgate(z : float; sig : bool) : float => sig ? sigmoid_f32(z) : silu_f32(z)
 
+//! a checkpoint row's base in the recurrent state's elements off its base in floats (a capture record's second word): twice it
+//! where the state is halves (`half`), a row's every part starting on a float
+def dn_cap_row_base(float_base : uint; half : bool) : uint => half ? 2u * float_base : float_base
+
 //! the dot of two quads summed left to right, each step a `mad`
 def dot4_seq(a, b : float4) : float => mad(a.w, b.w, mad(a.z, b.z, mad(a.y, b.y, a.x * b.x)))
 

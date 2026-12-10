@@ -1560,6 +1560,7 @@ class DnTail : DnTailRingT {
 //! the fused deltanet decode step (`DnStepFusedT`, the template both discrete homes stamp), the silu out-gate
 [vk_dispatch(name = "dn_step_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
 class DnStepFused : DnStepFusedT {
+    typedef StateT = float
     override REREAD = true
 
     [spirv_kernel(local_size_x = 256), arch(at="../ARCHITECTURE_GPU_VULKAN_DECODE.md#hybrid-token-command")]
@@ -1571,6 +1572,7 @@ class DnStepFused : DnStepFusedT {
 //! the fused decode step's sigmoid out-gate stamp (`DnStepFusedT`)
 [vk_dispatch(name = "dn_step_sig_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
 class DnStepFusedSig : DnStepFusedT {
+    typedef StateT = float
     override ZSIG = true
     override REREAD = true
 
@@ -1585,6 +1587,8 @@ class DnStepFusedSig : DnStepFusedT {
 //! the window's scan (`DnScanT`, the template both discrete homes stamp)
 [vk_dispatch(name = "dn_scan_cls", grid = "wgs", params = "wgs : int64")]
 class DnScan : DnScanT {
+    typedef StateT = float
+
     [spirv_kernel(local_size_x = 128, name = "dn_scan_cls_spv"), arch(at="../ARCHITECTURE_GPU_VULKAN_WINDOW.md#vk-prefill-dn-block")]
     def run {
         dn_scan_body()
@@ -1594,6 +1598,7 @@ class DnScan : DnScanT {
 //! the window's scan with 32 state rows of two columns a lane (`dn_scan32_body`)
 [vk_dispatch(name = "dn_scan32_cls", grid = "wgs", params = "wgs : int64")]
 class DnScan32 : DnScanT {
+    typedef StateT = float
     override ROWS32 = true
 
     [spirv_kernel(local_size_x = 128, name = "dn_scan32_cls_spv", precise = true), arch(at="../ARCHITECTURE_GPU_VULKAN_WINDOW.md#vk-prefill-dn-block")]

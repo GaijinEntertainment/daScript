@@ -90,6 +90,7 @@ var private FACADE_DEFS_WITHOUT_TUTORIAL <- {
     "gpu_resident_mtp_device_home", "gpu_device_prefill_segments",   //! the scheduler's device-mode and segmented-window decisions; a user's program asks the scheduler
     "gpu_device_prefill_ride", "session_strip_buffers",   //! the scheduler's: whether a prompt's short part rides its last window, and a finished session's buffers handed to the next
     "file_has_nextn_head", "set_gpu_resident_speculation", "set_ngram_table",   //! a server slot's load asks them ahead of the model: the head a file carries, what speculates, where the n-gram table sits
+    "set_qsa_indexer", "set_recurrent_state",   //! ... whether the CUDA home serves the QSA indexer, and the precision a GPU home keeps the recurrent state in
     "gpu_device_kv_claim", "gpu_device_kv_victim_claims", "gpu_device_kv_parked_pos",   //! the scheduler's region bookkeeping behind park and adopt
     "gpu_device_kv_checkpoint", "gpu_device_kv_checkpoints", "gpu_device_kv_checkpoint_rows",   //! the scheduler's recurrent checkpoints on a parked region, and how many a region keeps
     "gpu_device_kv_export", "gpu_device_kv_import",   //! the scheduler's moves between a region and its paged prefix pool
