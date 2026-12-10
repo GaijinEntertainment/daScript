@@ -224,7 +224,9 @@ namespace das {
         }
         auto one = new ExprConstInt(expr->at, 1);
         one->isConstLiteral = true;
-        return new ExprOp2(expr->at, expr->op[0] == '+' ? "+=" : "-=", expr->subexpr, one);
+        auto lowered = new ExprOp2(expr->at, expr->op[0] == '+' ? "+=" : "-=", expr->subexpr, one);
+        lowered->generated = true;
+        return lowered;
     }
     ExpressionPtr InferTypes::visit(ExprOp1 *expr) {
         if (auto nExpr = promoteIncDecToProperty(expr)) {

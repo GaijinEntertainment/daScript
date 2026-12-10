@@ -84,7 +84,8 @@ statement-position `++` or `--` from turning into a getter call when a property 
 exists. `promoteIncDecToProperty` rewrites once the object is typed and the operand is not,
 which is a field or a variable that does not exist. A getter and a setter cannot produce the
 value of the expression, so in any other position the operand becomes the getter call and the
-error names the statement to write.
+error names the statement to write. The `+=` or `-=` it builds is marked `generated`: nobody
+wrote it, and a lint that reports a written `+= 1` skips it.
 
 A compound assignment through a getter and a setter types the stored value in a second pass.
 `promoteOp2ToProperty` first looks for the setter with the right operand's type, which is the

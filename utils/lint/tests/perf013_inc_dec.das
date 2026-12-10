@@ -124,3 +124,24 @@ def good_step_other() : int {
     a -= 5
     return a
 }
+
+struct Counter {
+    raw : int
+}
+
+def operator .count(var c : Counter) : int& {
+    unsafe {
+        return c.raw
+    }
+}
+
+def operator .count(c : Counter) : int {
+    return c.raw
+}
+
+def good_property_postfix() : int {
+    var c = Counter(raw = 0)
+    c.count++                                  // the compiler lowers this to += 1 — no warning
+    c.count--
+    return c.count
+}
