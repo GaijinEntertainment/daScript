@@ -26,29 +26,80 @@ namespace das {
         return false;
     }
 
+    template <typename T, typename Keys>
+    class NamedStack {
+    public:
+        size_t size() const { return entries.size(); }
+        auto begin() const { return entries.begin(); }
+        auto end() const { return entries.end(); }
+        const T & operator [] ( size_t at ) const { return entries[at]; }
+        const T & back() const { return entries.back(); }
+        void push_back ( T entry ) {
+            auto at = uint32_t(entries.size());
+            Keys::forEach(entry, [&]( const string & key ) { byKey[key].push_back(at); });
+            entries.push_back(das::move(entry));
+        }
+        void pop_back() {
+            auto at = uint32_t(entries.size() - 1);
+            Keys::forEach(entries.back(), [&]( const string & key ) {
+                auto it = byKey.find(key);
+                if ( it==byKey.end() || it->second.back()!=at ) return;
+                it->second.pop_back();
+                if ( it->second.empty() ) byKey.erase(it);
+            });
+            entries.pop_back();
+        }
+        void resize ( size_t n ) {
+            while ( entries.size()>n ) pop_back();
+        }
+        const vector<uint32_t> * positions ( const string & key ) const {
+            auto it = byKey.find(key);
+            return it!=byKey.end() ? &it->second : nullptr;
+        }
+        const T * findFirst ( const string & key ) const {
+            auto at = positions(key);
+            return at ? &entries[at->front()] : nullptr;
+        }
+        const T * findLast ( const string & key ) const {
+            auto at = positions(key);
+            return at ? &entries[at->back()] : nullptr;
+        }
+        template <typename TT>
+        void forEachNamed ( const string & key, TT && fn ) const {
+            if ( auto at = positions(key) ) {
+                for ( auto i : *at ) fn(entries[i]);
+            }
+        }
+    protected:
+        vector<T>                                   entries;
+        das_hash_map<string, vector<uint32_t>>      byKey;
+    };
+
+    struct VariableKeys {
+        template <typename TT>
+        static void forEach ( const VariablePtr & var, TT && fn ) {
+            fn(var->name);
+            if ( !var->aka.empty() && var->aka!=var->name ) fn(var->aka);
+        }
+    };
+
     class LocalScope {
     public:
         size_t size() const { return vars.size(); }
         auto begin() const { return vars.begin(); }
         auto end() const { return vars.end(); }
         void push_back ( const VariablePtr & var ) {
-            auto at = uint32_t(vars.size());
             vars.push_back(var);
-            byName[var->name].push_back(at);
-            if ( !var->aka.empty() && var->aka!=var->name ) byName[var->aka].push_back(at);
-            indexAliases(at);
+            indexAliases(uint32_t(vars.size() - 1));
         }
         void typed ( Variable * var ) {
-            auto it = byName.find(var->name);
-            if ( it!=byName.end() && vars[it->second.back()]==var ) indexAliases(it->second.back());
+            auto at = vars.positions(var->name);
+            if ( at && vars[at->back()]==var ) indexAliases(at->back());
         }
         void resize ( size_t n ) {
             while ( vars.size()>n ) {
-                auto var = vars.back();
                 auto at = uint32_t(vars.size() - 1);
-                removeAt(byName, var->name, at);
-                if ( !var->aka.empty() && var->aka!=var->name ) removeAt(byName, var->aka, at);
-                forEachAlias(var->type, [&]( const string & name ) { removeAt(byAlias, name, at); });
+                forEachAlias(vars.back()->type, [&]( const string & name ) { removeAt(byAlias, name, at); });
                 vars.pop_back();
             }
         }
@@ -63,32 +114,30 @@ namespace das {
             return nullptr;
         }
         Variable * findLast ( const string & name ) const {
-            auto it = byName.find(name);
-            return it!=byName.end() ? vars[it->second.back()] : nullptr;
+            auto var = vars.findLast(name);
+            return var ? *var : nullptr;
         }
         Variable * findFirst ( const string & name ) const {
-            auto it = byName.find(name);
-            return it!=byName.end() ? vars[it->second.front()] : nullptr;
+            auto var = vars.findFirst(name);
+            return var ? *var : nullptr;
         }
         Variable * findFirstNamed ( const string & name ) const {
-            auto it = byName.find(name);
-            if ( it==byName.end() ) return nullptr;
-            for ( auto at : it->second ) {
-                if ( vars[at]->name==name ) return vars[at];
+            if ( auto at = vars.positions(name) ) {
+                for ( auto i : *at ) {
+                    if ( vars[i]->name==name ) return vars[i];
+                }
             }
             return nullptr;
         }
         template <typename TT>
         void forEachNamed ( const string & name, TT && fn ) const {
-            auto it = byName.find(name);
-            if ( it==byName.end() ) return;
-            for ( auto at : it->second ) {
-                if ( vars[at]->name==name ) fn(vars[at]);
-            }
+            vars.forEachNamed(name, [&]( const VariablePtr & var ) {
+                if ( var->name==name ) fn(var);
+            });
         }
         bool contains ( Variable * var ) const {
-            auto it = byName.find(var->name);
-            return it!=byName.end() && any_of(it->second.begin(), it->second.end(), [&]( uint32_t at ) { return vars[at]==var; });
+            auto at = vars.positions(var->name);
+            return at && any_of(at->begin(), at->end(), [&]( uint32_t i ) { return vars[i]==var; });
         }
     protected:
         static void removeAt ( das_hash_map<string, vector<uint32_t>> & index, const string & key, uint32_t at ) {
@@ -99,8 +148,7 @@ namespace das {
             it->second.erase(pos);
             if ( it->second.empty() ) index.erase(it);
         }
-        vector<VariablePtr>                         vars;
-        das_hash_map<string, vector<uint32_t>>      byName;
+        NamedStack<VariablePtr, VariableKeys>       vars;
         das_hash_map<string, vector<uint32_t>>      byAlias;
         template <typename TT>
         static void forEachAlias ( const TypeDecl * type, TT && fn ) {
@@ -120,6 +168,18 @@ namespace das {
             });
         }
     };
+
+    struct AssumeEntry {
+        ExprAssume *            expr;
+        das_hash_set<string>    vars;   // ExprVar names referenced in subexpr
+    };
+
+    struct AssumeKeys {
+        template <typename TT>
+        static void forEach ( const AssumeEntry & entry, TT && fn ) { fn(entry.expr->alias); }
+    };
+
+    using AssumeScope = NamedStack<AssumeEntry, AssumeKeys>;
 
     class OverloadIndex {
     public:
@@ -222,11 +282,7 @@ namespace das {
         vector<ExprBlock *> scopes;
         vector<ExprWith *> with;
         vector<Module *> moduleScope;   // `with (module foo)` resolution override; top wins, nullptr = unresolved (poisoned)
-        struct AssumeEntry {
-            ExprAssume *   expr;
-            das_hash_set<string>    vars;   // ExprVar names referenced in subexpr
-        };
-        vector<AssumeEntry> assume;
+        AssumeScope assume;
         vector<ExprAssume *> assumeType;
         vector<size_t> varStack;
         vector<size_t> assumeStack;
