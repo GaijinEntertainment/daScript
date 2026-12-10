@@ -310,6 +310,13 @@ def private pf_kv_load_ok(dt : KVDtype) : bool {
     return false
 }
 
+//! whether layer `l`'s cached rows of a panel-fed window come off the mirror on the device and not the host cache,
+//! decoded by the codec's load stamp where a row of the window reads the panel's keys: a block codec's mirror, the
+//! layer a row a position
+[arch(at = "../ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-mirror")]
+def private pf_cached_on_device(t : Model; l : int64; dt : KVDtype; mirw : bool) : bool
+    => mirw && g_pf_cached_dev_seat && mirror_ring(t, l) == 0l && pf_kv_load_ok(dt)
+
 //! A window session's K/V codec its mirror feed serves: the f16 halves, or a block or f32 codec on both sides whose rows the
 //! store stamps quantize (a tq4 head is the rotation's power of two inside the threadgroup)
 def private pf_kv_feed_codec_ok(t : Model; s : Session) : bool {
@@ -8702,6 +8709,16 @@ def public set_metal_prefill_mirror(v : bool) {
     g_pf_env_mirror = v
 }
 
+var private g_pf_cached_dev_seat = true
+
+//! A/B seat: a block codec's continuation takes its cached rows off the mirror on the device, vs the host cache's gather
+//! under the same mirror feed. Default on.
+def public set_metal_prefill_cached_dev(v : bool) {
+    g_pf_cached_dev_seat = v
+}
+
+def public get_metal_prefill_cached_dev() : bool => g_pf_cached_dev_seat
+
 var private g_pf_env_attn_flash = true
 
 //! A/B seat: the one-pass window attention against the three-pass device pair - `DASLLAMA_METAL_PF_ATTN_FLASH`'s setter twin
@@ -8816,6 +8833,16 @@ var private g_pf_mirror_served = 0l
 
 //! Lifetime prefill windows served on the mirror-fed form - the form's witness.
 def public metal_prefill_mirror_served : int64 => g_pf_mirror_served
+
+var private g_pf_host_gathered_rows = 0l   //! cached rows a window read off the host cache into its panels, a row a layer
+var private g_pf_dev_cached_rows = 0l      //! ... and off the mirror on the device
+
+//! the cached rows the windows gathered off the host cache since load, a row a layer: an f16 or f32 panel-fed window's, a
+//! ringed layer's, a window with no mirror
+def public metal_prefill_host_gathered_rows : int64 => g_pf_host_gathered_rows
+
+//! the cached rows the windows took off the mirror on the device since load, a row a layer
+def public metal_prefill_dev_cached_rows : int64 => g_pf_dev_cached_rows
 
 var private g_pf_mirror_panel_served = 0l
 
@@ -14201,6 +14228,38 @@ def private pf_seg_panels(seg_panels : bool; i, nl_kv, l : int64; sbks, sbvs, bk
     return (k = seg_panels ? sbks[at] : bks[l], v = seg_panels ? sbvs[at] : bvs[l])
 }
 
+//! Segment `i`'s cached rows of every layer the device load leaves (`on_device`, a flag a layer), read off the host cache into
+//! the window's f32 panels and counted a row a layer: a tq4 row dequantized rotated, then un-rotated per head - the
+//! device attention runs in the raw basis; K rows are stored roped, so none is roped again
+[arch(at = "../ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-mirror")]
+def private pf_gather_cached_host(t : Model; var sg : PfSeg; i, nl_kv : int64; seg_panels : bool; sbks, sbvs, bks, bvs : array<MetalBuffer?>;
+                                  on_device : array<bool>) {
+    return if (sg.start_pos <= 0l)
+    let c = t.config
+    unsafe {
+        var ss & = *sg.s
+        let gather_nrun = kv_runs(ss, 0l, sg.start_pos, ss.kv_runs)
+        let runsg = addr < KVRun const? >(ss.kv_runs[0])
+        for (l in range64(nl_kv)) {
+            continue if (bks[l] == null || kv_shared_layer(t, l) || on_device[l])
+            g_pf_host_gathered_rows += sg.start_pos
+            let pan = pf_seg_panels(seg_panels, i, nl_kv, l, sbks, sbvs, bks, bvs)
+            var kdst = reinterpret<float?>(metal_buffer_contents(pan.k))
+            var vdst = reinterpret<float?>(metal_buffer_contents(pan.v))
+            let kcp = kv_layer_kbase(ss, l, c.seq_len)
+            let vcp = kv_layer_vbase(ss, l, c.seq_len)
+            let kvd_l = layer_kv_dim(c, l)
+            for (r in range64(gather_nrun)) {
+                let rowbase = runsg[r].row0 - runsg[r].j0
+                let cnt = (runsg[r].j1 - runsg[r].j0) * kvd_l
+                kv_load_row(kcp, ss.kv_dtype_k, kvd_l, rowbase + runsg[r].j0, 0l, cnt, kdst + runsg[r].j0 * kvd_l)
+                kv_load_row(vcp, ss.kv_dtype_v, kvd_l, rowbase + runsg[r].j0, 0l, cnt, vdst + runsg[r].j0 * kvd_l)
+            }
+            tq4_sides(ss, kdst, vdst, sg.start_pos, kvd_l, layer_head_size(c, l), true)
+        }
+    }
+}
+
 //! a buffer's contents at a byte offset
 def private contents_at(buf : MetalBuffer?; off : uint64) : void? {
     unsafe {
@@ -14240,6 +14299,8 @@ def private pf_kv_panels_release(t : Model; rows, base, nl_kv : int64; var ks, v
 
 var private @scratch g_pf_segs : array<PfSeg>              //!< the one-segment window's record, reused
 var private @scratch g_pf_sbks : array<MetalBuffer?>       //!< the panel form's per-segment K panels, [segment][layer]
+var private @scratch g_pf_cached_dev : array<bool>         //!< the layers whose cached rows the device load takes (`pf_cached_on_device`)
+var private @scratch g_pf_cached_loaded : array<bool>      //!< the panels the window's device load filled, [segment][owning layer]
 var private @scratch g_pf_sbvs : array<MetalBuffer?>
 
 [hot_path]
@@ -14687,31 +14748,20 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
             }
         }
     }
-    //! tq4 rows dequant ROTATED and un-rotate per head - GPU attention runs in the raw basis; K rows are stored ROPED, so no re-rope
+    //! the layers whose cached rows the device load takes, decided once for the host gather and the layer loop
+    var cached_dev & = unsafe(g_pf_cached_dev)
+    cached_dev |> resize(nl_kv)
+    for (l in range64(nl_kv)) {
+        cached_dev[l] = pf_cached_on_device(t, l, kvdt, mirw)
+    }
+    var cached_loaded & = unsafe(g_pf_cached_loaded)
+    cached_loaded |> resize(nseg * nl_kv)
+    for (f in cached_loaded) {
+        f = false
+    }
     if (!mirk) {
         for (sg, i in segs, count()) {
-            continue if (sg.start_pos <= 0l)
-            unsafe {
-                var ss & = *sg.s
-                let gather_nrun = kv_runs(ss, 0l, sg.start_pos, ss.kv_runs)
-                let runsg = addr < KVRun const? >(ss.kv_runs[0])
-                for (l in range64(nl_kv)) {
-                    continue if (bks[l] == null || kv_shared_layer(t, l))
-                    let pan = pf_seg_panels(seg_panels, int64(i), nl_kv, l, sbks, sbvs, bks, bvs)
-                    var kdst = reinterpret<float?>(metal_buffer_contents(pan.k))
-                    var vdst = reinterpret<float?>(metal_buffer_contents(pan.v))
-                    let kcp = kv_layer_kbase(ss, l, c.seq_len)
-                    let vcp = kv_layer_vbase(ss, l, c.seq_len)
-                    let kvd_l = layer_kv_dim(c, l)
-                    for (r in range64(gather_nrun)) {
-                        let rowbase = runsg[r].row0 - runsg[r].j0
-                        let cnt = (runsg[r].j1 - runsg[r].j0) * kvd_l
-                        kv_load_row(kcp, ss.kv_dtype_k, kvd_l, rowbase + runsg[r].j0, 0l, cnt, kdst + runsg[r].j0 * kvd_l)
-                        kv_load_row(vcp, ss.kv_dtype_v, kvd_l, rowbase + runsg[r].j0, 0l, cnt, vdst + runsg[r].j0 * kvd_l)
-                    }
-                    tq4_sides(ss, kdst, vdst, sg.start_pos, kvd_l, layer_head_size(c, l), true)
-                }
-            }
+            pf_gather_cached_host(t, sg, int64(i), nl_kv, seg_panels, sbks, sbvs, bks, bvs, cached_dev)
         }
     }
     //! layer-invariant uniforms (weight offsets ride the region cache, so nothing varies per layer)
@@ -15249,9 +15299,6 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
                         let lb = mirk ? uint64(mirror_lbase(t, KVDtype.f16, sg.mir_cap, l)) : 0ul
                         let mir_kb = mirk ? sg.mir_koff + lb : 0ul
                         let mir_vb = mirk ? sg.mir_voff + lb : 0ul
-                        if (dev && !mirk) {
-                            enc_kv_twin(enc, kpan, vpan, bkh, bvh, atka.scale, sg.nk64 * kvd_l)
-                        }
                         //! an indexer layer's rows from `pk0` on attend over their picks; the dispatches below take the tiles and slab
                         //! pieces that hold the rows before it, each as it would over the whole segment
                         let pk0 = pf_qsa_first_picked(t, qpick, sg, l)
@@ -15263,6 +15310,21 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
                         //! panel-fed one, whose twins hold the same halves, for a segment with rows to mask
                         let flash = dev && pf_attn_flash_serves(fka) && g_pf_skip != "attn_qk" && g_pf_skip != "attn_sm" && g_pf_skip != "attn_av"
                         let pkn = flash && pk0 < sg.npos && qpick.bmask != null ? pf_qsa_mask_end(c, sg, pk0) : pk0
+                        //! the rows to `pkn` read the panel's keys - the rows that attend to every key and the masked ones; the rows
+                        //! past it read the mirror over their picks, so a segment with none brings no cached row into the panel
+                        if (pkn > 0l && !mirk) {
+                            let own = kvsh ? t.kv_src[l] : l   //! a layer that aliases another's rows reads that layer's panel
+                            let at = int64(i) * nl_kv + own
+                            if (sg.start_pos > 0l && cached_dev[own] && !cached_loaded[at]) {
+                                let clb = uint64(mirror_lbase(t, kvdt, sg.mir_cap, own))
+                                pf_enc_kv_load(enc, kvdt, kpan, vpan, 0l, sg.start_pos, kvd_l, hs_l, sg.mir_koff + clb, sg.mir_voff + clb)
+                                g_pf_dev_cached_rows += sg.start_pos
+                                cached_loaded[at] = true
+                            }
+                            if (dev) {
+                                enc_kv_twin(enc, kpan, vpan, bkh, bvh, atka.scale, sg.nk64 * kvd_l)
+                            }
+                        }
                         if (flash && (mirk || pkn > pk0)) {
                             if (pkn > pk0) {
                                 pf_enc_qsa_mask(t, enc, qpick, sg, l, pk0, pkn, bqh_l, uint64(sg.row0 * qd_l * 2l), mirk ? g_arena : bkh, mir_kb,

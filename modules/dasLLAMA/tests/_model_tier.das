@@ -353,6 +353,26 @@ def two_window_greedy(tr : Model; w1, w2 : array<int64>; n : int64) : TwoWindowR
     return <- r
 }
 
+//! `p` with its first id kept and the rest reversed: another prompt of the same length
+def decoy_ids(p : array<int64>) : array<int64> {
+    let n = long_length(p)
+    return <- [for (i in range64(n)); i == 0l ? p[0] : p[n - i]]
+}
+
+//! A decoy session of codec `kdt`: `decoy_ids` of `w1` then `w2` as ONE window, which writes its own rows over panels
+//! as long as a continuation of `w2` behind `w1` takes - so the panels that continuation gets off the buffer pool hold
+//! another prompt's rows wherever it does not write them; returns the decoy's last row
+def decoy_window(tr : Model; kdt : KVDtype; w1, w2 : array<int64>) : array<float> {
+    var inscope whole := w1
+    whole |> push_from(w2)
+    var inscope d <- decoy_ids(whole)
+    var s = make_run_state(tr.config, kdt, kdt)
+    eval_(tr, s, d)
+    var row := s.logits
+    delete s
+    return <- row
+}
+
 //! `n` greedy steps through `s` from position `pos`, each pick the argmax of the logits the step before left
 def greedy_from(tr : Model; var s : Session; pos, n : int64) : array<int64> {
     var ids : array<int64>

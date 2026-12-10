@@ -2546,6 +2546,38 @@ def private check_locked_queue_calls {
     delete files
 }
 
+let private HOST_KV_CALLS = ["kv_load_row(", "tq4_sides("]
+let private HOST_KV_COUNTER = "g_pf_host_gathered_rows +="
+
+//! a Metal driver (a `dasllama_metal_*.das` file) decodes K/V rows off the host cache only in a function that counts them
+//! on the host-gather counter, which the window cells read (ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-mirror); it
+//! licenses no name - a function passes by counting
+def private check_metal_host_kv_codec(files : array<string>) {
+    for (p in files) {
+        continue if (!starts_with(base_name(p), "dasllama_metal_"))
+        var inscope fns <- function_bodies(p) $(_header) {
+            return true
+        }
+        for (fn in fns) {
+            continue if (find(fn.body, HOST_KV_COUNTER) >= 0)
+            for (line, li in split(fn.body, "\n"), count()) {
+                for (call in HOST_KV_CALLS) {
+                    if (find(line, call) >= 0) {
+                        gate_finding(p, fn.line + li, "a Metal driver decodes K/V rows off the host cache in a function that does not count them - take the rows off the mirror on the device (pf_enc_kv_load), or count every row read on g_pf_host_gathered_rows in the same function, so a cell holding metal_prefill_host_gathered_rows at zero sees it (ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-mirror)")
+                        break
+                    }
+                }
+            }
+        }
+    }
+}
+
+def private check_metal_host_kv_codec {
+    var inscope files : array<string>
+    collect_das_files("modules/dasLLAMA/dasllama", files)
+    check_metal_host_kv_codec(files)
+}
+
 let private PSO_SECTION = "ARCHITECTURE_GPU_METAL_LIFECYCLE.md#metal-family-lifecycle"
 let private PSO_RELEASE_CALLS = ["release_handles(", "release_handle(", "metal_release("]
 
@@ -4209,6 +4241,11 @@ def private fixture_rail_verdict : int {
         check_locked_queue_calls(queue_fixtures)
         return gate_verdict("dasllama --queue-calls")
     }
+    let host_kv_fixtures <- gate_flag_args("--host-kv")
+    if (!empty(host_kv_fixtures)) {
+        check_metal_host_kv_codec(host_kv_fixtures)
+        return gate_verdict("dasllama --host-kv")
+    }
     let rr_fixtures <- gate_flag_args("--ncol-rr")
     if (length(rr_fixtures) >= 2) {
         check_ncol_rr_literal(rr_fixtures[0], [for (f, i in rr_fixtures, count()); f; where i > 0])
@@ -4264,6 +4301,7 @@ def main() : int {
     check_discrete_seat_parity()
     check_no_hand_pipelines()
     check_locked_queue_calls()
+    check_metal_host_kv_codec()
     check_pso_release()
     check_verify_decline_before_state_move()
     check_vk_scratch_cap_order()

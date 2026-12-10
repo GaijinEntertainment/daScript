@@ -757,18 +757,23 @@ its deletion with its kernel cell, its `[metal_dispatch]` builder and its census
 ## 36. The mirror-fed prefill window serves only an f16 KV session on a box crowned `attn_dev`
 
 `ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-mirror`: every other window keeps the f32 K/V
-panels and gathers the cached rows on the host each continuation (about 3.7 us a cached row on
-Llama-3.2-3B, M5 Max); the panel forms feed the mirror at every codec (f16 halves, the q8_0, tq4 and nvfp4
-store stamps, an f32 copy), so the gather is what the mirror-fed form spares. Three shapes stay there:
+panels; the panel forms feed the mirror at every codec (f16 halves, the q8_0, tq4 and nvfp4
+store stamps, an f32 copy). A block-codec window takes its cached rows off the mirror on the device; an f16 or f32
+panel-fed window, a ringed layer and a window with no mirror gather them on the host each continuation (about 3.7 us
+a cached row on Llama-3.2-3B, M5 Max - `PERF_LEDGER.md`, "a prefill window's K/V rows live in the KV mirror";
+`metal_prefill_host_gathered_rows` counts them). Five shapes stay there:
 
 - **A box without the `attn_dev` crown.** The crown races the device pair against the staged trio
   at one shape, the pair paying its whole-panel twin pass; the mirror-fed form has no such pass, so
   the race does not price it. The work: a race arm for the mirror-fed form (a continuation of a
   few dozen rows over a deep context), and the form's gate reading its own verdict.
-- **A block-codec KV session.** The mirror holds codec blocks, the device pair reads halves. The window's own
-  rows come back from the mirror decoded (`pf_enc_kv_load`); its cached rows are still the host's gather. The
-  work: the cached rows decoded off the mirror into the panels by the same stamps, or the pair's K and V
-  operands dequantized from the mirror's blocks.
+- **A block-codec KV session.** The mirror holds codec blocks, the device pair reads halves, so the window decodes
+  every key a row reads - cached and its own - off the mirror into f32 panels each window (`pf_enc_kv_load`). The
+  work: the pair's K and V operands dequantized from the mirror's blocks, no panel.
+- **A ringed layer's cached rows** under a panel form are the host's gather: a ring's slot is not its position. The
+  work: the device load over the ring's runs (`mirror_ring_pieces`).
+- **An f32 KV session's cached rows** are the host's gather. The work: a row copy off the mirror, its element count a
+  uniform a layer class.
 - **A mirror that grows past its row capacity** re-uploads every row (`mirror_prepare_rows`
   releases the slice and takes a larger one). The work: the old slice's rows copied device-side
   into the new one.
@@ -1339,3 +1344,12 @@ every walk sits within 0.2 of the reference, every walk picks the same token on 
 admits one such row a walk), and a session moves between the two with a change of its window's rounding.
 Qwen4-35B-A3B's walks hold the cell's bar on every row, their widest row 0.28 at a later step. Done = the row's cause
 named - a routed pick at a near-tie, or the picks of a window's first step - and, if it is the second, fixed.
+
+## 87. The host gather fills panels no row of the window reads
+
+`ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-mirror`: the device load brings a segment's cached rows into a layer's
+panel only where a row reads the panel's keys. The host gather (`pf_gather_cached_host`: an f16 or f32 panel form, a
+ringed layer, a window with no mirror) runs ahead of the layer loop and fills every layer's panel - the draft head's
+layer, which attends in no window, and an indexer layer whose rows all attend over their picks among them. Only an
+f16 panel form needs them all, feeding the mirror its whole panel. Done = the host gather left out for a layer and
+segment no row reads and no mirror feed takes, the indexer codec cell's counts (`qsa_cached_rows`) the witness.

@@ -271,13 +271,19 @@ def private two_window_logits(trp : Model; w1, w2 : array<int64>;
     return <- out
 }
 
-//! two windows then `n` greedy steps on one session of codec `kdt`
+//! two windows then `n` greedy steps on one session of codec `kdt`;
+//! under `decoy` a decoy session's window runs between them
+//! (`decoy_window`), so the second window's pooled panels hold
+//! another prompt's rows where the window does not write them
 def private codec_two_window_greedy(trp : Model; w1, w2 : array<int64>; kdt : KVDtype;
-                                    n : int) : array<int64> {
+                                    n : int; decoy : bool = false) : array<int64> {
     var ids : array<int64>
     with_dasllama_jobque() {
         var s = make_run_state(trp.config, kdt, kdt)
         eval_(trp, s, w1)
+        if (decoy) {
+            var inscope decoy_row <- decoy_window(trp, kdt, w1, w2)
+        }
         eval_(trp, s, w2)
         ids <- greedy_eval_steps(trp, s, n) // nolint:PERF030 - fresh; the block runs once
         delete s
@@ -1224,10 +1230,15 @@ struct private CodecFeed {
     stores : int64
     fed_off : int64
     up_off : int64
+    dev_rows : int64       //!< cached rows the continuation window took off the mirror on the device, a row a layer
+    host_rows : int64      //!< ... and off the host cache
+    host_rows_off : int64  //!< the knob off: the host cache's
+    dev_rows_off : int64   //!< the knob off: the device's
 }
 
-//! one codec's mirror feed, knob on then off, on the seated rails;
-//! both legs' tokens kept
+//! one codec's mirror feed, knob on then off, on the seated rails,
+//! a decoy session's window between each leg's two; both legs'
+//! tokens kept
 [unused_argument(m, cell, w1, w2)]
 def private codec_feed(m : Model; var cell : PrefillCell;
                        w1, w2 : array<int64>) : CodecFeed {
@@ -1239,15 +1250,23 @@ def private codec_feed(m : Model; var cell : PrefillCell;
         let fed0 = metal_prefill_mirror_panel_served()
         let up0 = metal_mirror_uploaded_rows()
         let dec0 = metal_decode_stats().decodes
-        var inscope gpu <- codec_two_window_greedy(m, w1, w2, kdt, CODEC_FEED_STEPS)
-        f.fed = metal_prefill_mirror_panel_served() - fed0
+        let dev0 = metal_prefill_dev_cached_rows()
+        let host0 = metal_prefill_host_gathered_rows()
+        var inscope gpu <- codec_two_window_greedy(m, w1, w2, kdt, CODEC_FEED_STEPS, true)
+        f.dev_rows = metal_prefill_dev_cached_rows() - dev0
+        f.host_rows = metal_prefill_host_gathered_rows() - host0
+        f.fed = metal_prefill_mirror_panel_served() - fed0 - 1l   //! less the decoy's one window
         f.up = metal_mirror_uploaded_rows() - up0
         f.dec = metal_decode_stats().decodes - dec0
         f.stores = metal_kernel_count("metal_kv_rows_q8") + metal_kernel_count("metal_kv_rows_tq4") + metal_kernel_count("metal_kv_rows_nv4")
         set_metal_prefill_mirror(false)
         let fed1 = metal_prefill_mirror_panel_served()
         let up1 = metal_mirror_uploaded_rows()
-        var inscope gpu_off <- codec_two_window_greedy(m, w1, w2, kdt, CODEC_FEED_STEPS)
+        let host1 = metal_prefill_host_gathered_rows()
+        let dev1 = metal_prefill_dev_cached_rows()
+        var inscope gpu_off <- codec_two_window_greedy(m, w1, w2, kdt, CODEC_FEED_STEPS, true)
+        f.host_rows_off = metal_prefill_host_gathered_rows() - host1
+        f.dev_rows_off = metal_prefill_dev_cached_rows() - dev1
         f.fed_off = metal_prefill_mirror_panel_served() - fed1
         f.up_off = metal_mirror_uploaded_rows() - up1
         ids_leg(cell, "{kdt}: the device's greedy tokens are the CPU chain's on the same codec",
@@ -1257,9 +1276,58 @@ def private codec_feed(m : Model; var cell : PrefillCell;
     return f
 }
 
-//! the mirror-codec arm: a q8_0, tq4 and f32 session's windows feed
-//! the mirror through the codec's store, the steps after them upload
-//! no row; the knob off the control
+//! two `kdt` sessions' tails as ONE window behind their own first
+//! windows, a decoy pair's same windows just before: every cached row
+//! of both segments comes off the device and none off the host cache,
+//! and each session's greedy steps are its own two windows'
+def private codec_segments_leg(t : T?; m : Model; kdt : KVDtype; a1, a2, longp : array<int64>) {   // nolint:LINT012,LINT019 - das_metal half
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        var inscope b1 <- slice_ids(longp, 0l, 200l)
+        var inscope b2 <- slice_ids(longp, 200l, 230l)
+        var inscope da <- decoy_ids(a1)
+        var inscope db <- decoy_ids(b1)
+        var inscope ga, gb : array<int64>
+        var dev = 0l
+        var host = 0l
+        set_metal_prefill_mirror(true)   //! the knob-off control ran last; the arm puts the knob back
+        with_dasllama_jobque() {
+            var sa = make_run_state(m.config, kdt, kdt)
+            var sb = make_run_state(m.config, kdt, kdt)
+            eval_(m, sa, a1)
+            eval_(m, sb, b1)
+            var dsa = make_run_state(m.config, kdt, kdt)
+            var dsb = make_run_state(m.config, kdt, kdt)
+            eval_(m, dsa, da)
+            eval_(m, dsb, db)
+            segments_window(t, m, dsa, dsb, b2, a2, "{kdt} segments, the decoy pair")
+            delete dsa
+            delete dsb
+            let dev0 = metal_prefill_dev_cached_rows()
+            let host0 = metal_prefill_host_gathered_rows()
+            segments_window(t, m, sa, sb, a2, b2, "{kdt} segments")
+            dev = metal_prefill_dev_cached_rows() - dev0
+            host = metal_prefill_host_gathered_rows() - host0
+            ga <- greedy_eval_steps(m, sa, 8)   // nolint:PERF030 - fresh; the block runs once
+            gb <- greedy_eval_steps(m, sb, 8)   // nolint:PERF030 - fresh; the block runs once
+            delete sa
+            delete sb
+        }
+        t |> equal(dev, (long_length(a1) + long_length(b1)) * m.config.n_layers, "{kdt} segments: both segments' cached rows off the mirror on the device")
+        t |> equal(host, 0l, "{kdt} segments: none off the host cache")
+        var inscope ra <- codec_two_window_greedy(m, a1, a2, kdt, 8, true)
+        var inscope rb <- codec_two_window_greedy(m, b1, b2, kdt, 8, true)
+        log_gen_texts(m, "{kdt} segments first", ra, ga)
+        log_gen_texts(m, "{kdt} segments second", rb, gb)
+        t |> success(ids_equal(ra, ga), "{kdt} segments: eight greedy steps off the first segment are its own two windows'")
+        t |> success(ids_equal(rb, gb), "{kdt} segments: eight greedy steps off the second segment are its own two windows'")
+    }
+}
+
+//! the mirror-codec arm: a q8_0, tq4, nvfp4 and f32 session's windows
+//! feed the mirror through the codec's store, a block codec's
+//! continuation takes its cached rows off the mirror on the device -
+//! one session's, and two sessions' as one window -, the steps after
+//! them upload no row; the knob off the control
 [unused_argument(m, kept)]
 def private mirror_codec_metal(t : T?; m : Model;
                                var kept : PrefillKept) {
@@ -1284,6 +1352,15 @@ def private mirror_codec_metal(t : T?; m : Model;
                 } else {
                     t |> success(f.stores > 0l,
                         "{kdt}: the quantizing store stamp ran ({f.stores} dispatches)")
+                }
+                let cached = int64(ATTN_DEV_W1) * m.config.n_layers   //! the first window's rows, a row a layer
+                let on_dev = kv_block_codec(kdt)   //! an f32 mirror's cached rows are the host cache's
+                t |> equal(f.dev_rows, on_dev ? cached : 0l, "{kdt}: the continuation's cached rows off the mirror on the device")
+                t |> equal(f.host_rows, on_dev ? 0l : cached, "{kdt}: the continuation's cached rows off the host cache")
+                t |> equal(f.host_rows_off, cached, "{kdt} control: the knob off, the host cache gives the continuation its cached rows")
+                t |> equal(f.dev_rows_off, 0l, "{kdt} control: the knob off, no cached row comes off the device")
+                if (on_dev) {
+                    codec_segments_leg(t, m, kdt, chunks[0], chunks[1], longp)
                 }
                 t |> equal(f.fed_off, 0l,
                     "{kdt} control: the knob off feeds no window into the mirror")
