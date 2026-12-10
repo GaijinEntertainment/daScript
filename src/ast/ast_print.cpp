@@ -298,6 +298,7 @@ namespace das {
             if ( printVarAccess && var->access_pass ) ss << "/*pass*/";
             if ( printVarAccess && var->access_get ) ss << "/*get*/";
             if ( printVarAccess && var->access_info_pass_mutable ) ss << "/*pass_mut*/";
+            if ( printVarAccess && var->access_addr ) ss << "/*addr*/";
             ss << var->name << " : " << var->type->describe();
         }
         virtual void visitGlobalLet ( const Variable * var ) override {
@@ -429,6 +430,7 @@ namespace das {
             if ( printVarAccess && arg->access_pass ) ss << "/*pass*/";
             if ( printVarAccess && arg->access_get ) ss << "/*get*/";
             if ( printVarAccess && arg->access_info_pass_mutable ) ss << "/*pass_mut*/";
+            if ( printVarAccess && arg->access_addr ) ss << "/*addr*/";
             ss << arg->name;
             if ( !arg->aka.empty() ) ss << " aka " << arg->aka;
             ss << ":" << arg->type->describe();
@@ -630,6 +632,7 @@ namespace das {
             if ( printVarAccess && var->access_pass ) ss << "/*pass*/";
             if ( printVarAccess && var->access_get ) ss << "/*get*/";
             if ( printVarAccess && var->access_info_pass_mutable ) ss << "/*pass_mut*/";
+            if ( printVarAccess && var->access_addr ) ss << "/*addr*/";
             outputVariableAnnotation(var->annotation);
             ss << var->name;
             if ( !var->aka.empty() ) ss << " aka " << var->aka;

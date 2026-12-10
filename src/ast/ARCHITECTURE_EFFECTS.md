@@ -75,6 +75,25 @@ a null pointer is undefined behavior, not a raise); `ExprAsVariant`, `ExprAssert
 an evaluation asks, and only through `droppable`, which wants `noSideEffects` and no `mayRaise` together. CSE does not: it reuses the first
 evaluation, which still raises.
 
+## Which variables have their address used (`TrackVariableFlags`, `ast_unused.cpp`) {#variable-address-uses}
+
+`Variable::access_addr` is set when some use of the variable needs it to be in memory. A use
+needs no memory when it is in place: a value read (`r2v` on the `ExprVar`, or an `ExprRef2Value`
+over it), either side of an `ExprCopy`, the left side of an `ExprMove`, the initializer of a
+variable that is neither a reference nor initialized by move, or the operand a policy-based
+`ExprOp1` or the left operand a policy-based `ExprOp2` works on (`++`, `+=` and the like on a
+base type), or the pointer a pointer-arithmetic builtin moves (`p += n`, `p++`, which are calls
+of `i_das_ptr_set_add`, `i_das_ptr_inc` and their kin), or the vector of an `ExprSwizzle` that
+is only read (`v.x`, `v.zyx` as values; `v.x = 1` writes through the swizzle and is not).
+Every other use sets the flag - an argument a function takes by reference, the initializer of a
+reference variable, `addr`, a field or an element of it, the right side of a move - and so does any use
+inside a block, or a `try` or `recover` section, the variable was not declared in: a block
+reaches it through the frame, and a panic restores the registers a `try` began with. A use
+counts as in place only when it is an operand its own parent named: the visitor pushes those
+operands when it enters the parent and pops them on the way out, so the answer does not depend on
+the order the parent visits its operands in. A variable whose flag is clear can live in a
+register for its whole scope; the flag says nothing about its type.
+
 ## Sinking a pure local into the branch that reads it {#sink-pure-let}
 
 `optimizationSink` (`ast_sink.cpp`) moves a `let` of one variable into the `if` right after it, when

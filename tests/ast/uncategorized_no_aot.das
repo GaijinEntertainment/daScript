@@ -354,3 +354,71 @@ def test_log_inscope_pod(t : T?) {
         }
     }
 }
+
+class private AddrFlags : AstVisitor {
+    seen : table<string; bool>
+
+    def note(variable : VariablePtr) {
+        seen |> insert(string(variable.name), variable.access_flags.access_addr)
+    }
+
+    def override preVisitExprLetVariable(let_var : ExprLet?; var variable : VariablePtr;
+                                         last : bool) {
+        note(variable)
+    }
+
+    def override preVisitExprForVariable(expr : ExprFor?; variable : VariablePtr; last : bool) {
+        note(variable)
+    }
+
+    def override preVisitExprBlockArgument(blk : ExprBlock?; variable : VariablePtr;
+                                           lastArg : bool) {
+        note(variable)
+    }
+
+    def override preVisitFunctionArgument(fn : FunctionPtr; variable : VariablePtr;
+                                          lastArg : bool) {
+        note(variable)
+    }
+}
+
+[test(description = "access_addr marks a variable some use needs in memory, no other", timeout = 1200)]
+def test_access_addr_flag(t : T?) {
+    t |> run("each kind of use sets or leaves access_addr") @(t : T?) {
+        let fixture = "{get_das_root()}/tests/ast/_fixture_access_addr.das"
+        var flags = new AddrFlags()
+        var inscope access <- make_file_access("")
+        using() $(var mg : ModuleGroup) {
+            using() $(var cop : CodeOfPolicies) {
+                cop.export_all = true
+                compile_file(fixture, access, unsafe(addr(mg)), cop) $(ok; program; issues) {
+                    if (!ok) {
+                        t |> failure("fixture failed to compile: {issues}")
+                        return
+                    }
+                    for_each_function(get_this_module(program), "addr_probe") $(func) {
+                        make_visitor(*flags) $(adapter) {
+                            visit(func, adapter)
+                        }
+                    }
+                }
+            }
+        }
+        let in_memory <- ["by_mut", "by_const", "aliased", "addressed", "fielded", "in_block",
+                          "in_try", "lane_written", "move_src", "init_src"]
+        let in_place <- ["plain", "total", "i", "n", "m", "v", "block_local", "try_local", "moved",
+                         "lanes_read", "lane_sum", "move_dst", "init_dst"]
+        for (name in in_memory) {
+            t |> success(flags.seen?[name] ?? false,
+                         "{name} needs memory: access_addr is clear, or the variable is gone")
+        }
+        for (name in in_place) {
+            t |> success(flags.seen |> key_exists(name), "{name} is gone from the fixture")
+            t |> success(!(flags.seen?[name] ?? true),
+                         "{name} is only read and stored in place: access_addr is set")
+        }
+        unsafe {
+            delete flags
+        }
+    }
+}

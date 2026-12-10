@@ -8,6 +8,39 @@
 namespace das {
 
     class TrackVariableFlags : public Visitor {
+        vector<const Expression *>                  inPlace;
+        vector<bool>                                inPlaceReads;
+        das_hash_map<const Variable *, uint32_t>    blockDepthOf;
+        uint32_t                                    blockDepth = 0;
+        // src/ast/ARCHITECTURE_EFFECTS.md#variable-address-uses
+        bool usedInPlace ( const ExprVar * expr ) const {
+            if ( blockDepth ) {
+                auto it = blockDepthOf.find(expr->variable);
+                if ( it==blockDepthOf.end() || it->second!=blockDepth ) return false;
+            }
+            auto n = inPlace.size();
+            return expr->r2v || ( n && ( inPlace[n-1]==expr || inPlace[n-2]==expr ) );
+        }
+        void enter ( const Expression * a, const Expression * b = nullptr, bool reads = false ) {
+            inPlace.push_back(a);
+            inPlace.push_back(b);
+            inPlaceReads.push_back(reads);
+        }
+        void leave () {
+            inPlace.pop_back();
+            inPlace.pop_back();
+            inPlaceReads.pop_back();
+        }
+        // a swizzle no one writes through: a value by type, or one a parent reads
+        bool onlyRead ( const ExprSwizzle * expr ) const {
+            if ( expr->write ) return false;
+            if ( expr->r2v || !expr->type || !expr->type->ref ) return true;
+            auto n = inPlace.size();
+            return n && inPlaceReads.back() && inPlace[n-2]==expr;
+        }
+        void declared ( const VariablePtr & var ) {
+            if ( blockDepth ) blockDepthOf[var] = blockDepth;
+        }
     protected:
         virtual bool canVisitFunction ( Function * fun ) override {
             return !fun->stub && !fun->isTemplate;    // we don't do a thing with templates
@@ -20,6 +53,7 @@ namespace das {
             var->access_get = false;
             var->access_ref = false;
             var->access_pass = false;
+            var->access_addr = false;
         }
         virtual void preVisitGlobalLetInit ( const VariablePtr & var, Expression * init ) override {
             Visitor::preVisitGlobalLetInit(var, init);
@@ -28,15 +62,22 @@ namespace das {
         // let
         virtual void preVisitLet ( ExprLet * let, const VariablePtr & var, bool last ) override {
             Visitor::preVisitLet(let, var, last);
+            declared(var);
             var->access_extern = false;
             var->access_init = false;
             var->access_get = false;
             var->access_ref = false;
             var->access_pass = false;
+            var->access_addr = false;
         }
         virtual void preVisitLetInit ( ExprLet * let, const VariablePtr & var, Expression * init ) override {
             Visitor::preVisitLetInit(let, var, init);
             var->access_init = true;
+            enter(var->type->ref || var->init_via_move ? nullptr : init);
+        }
+        virtual ExpressionPtr visitLetInit ( ExprLet * let, const VariablePtr & var, Expression * init ) override {
+            leave();
+            return Visitor::visitLetInit(let, var, init);
         }
         // function arguments
         virtual void preVisitArgument ( Function * fn, const VariablePtr & var, bool lastArg ) override {
@@ -46,6 +87,7 @@ namespace das {
             var->access_get = false;
             var->access_ref = false;
             var->access_pass = false;
+            var->access_addr = false;
         }
         virtual void preVisitArgumentInit ( Function * fn, const VariablePtr & var, Expression * init ) override {
             Visitor::preVisitArgumentInit(fn, var, init);
@@ -54,20 +96,98 @@ namespace das {
         // block
         virtual void preVisitBlockArgument ( ExprBlock * block, const VariablePtr & var, bool lastArg ) override {
             Visitor::preVisitBlockArgument(block, var, lastArg);
+            declared(var);
             var->access_extern = true;
             var->access_init = false;
             var->access_get = false;
             var->access_ref = false;
             var->access_pass = false;
+            var->access_addr = false;
         }
         // for loop sources
         virtual void preVisitFor ( ExprFor *, const VariablePtr & var, bool ) override {
+            declared(var);
             var->access_init = true;
+            var->access_addr = false;
+        }
+        virtual void preVisit ( ExprMakeBlock * expr ) override {
+            Visitor::preVisit(expr);
+            blockDepth ++;
+        }
+        virtual ExpressionPtr visit ( ExprMakeBlock * expr ) override {
+            blockDepth --;
+            return Visitor::visit(expr);
+        }
+        virtual void preVisit ( ExprTryCatch * expr ) override {
+            Visitor::preVisit(expr);
+            blockDepth ++;
+        }
+        virtual ExpressionPtr visit ( ExprTryCatch * expr ) override {
+            blockDepth --;
+            return Visitor::visit(expr);
+        }
+        virtual void preVisit ( ExprCall * expr ) override {
+            Visitor::preVisit(expr);
+            auto inPlaceCall = expr->func && expr->func->builtIn && expr->func->noPointerCast && !expr->arguments.empty();
+            enter(inPlaceCall ? expr->arguments[0] : nullptr);
+        }
+        virtual ExpressionPtr visit ( ExprCall * expr ) override {
+            leave();
+            return Visitor::visit(expr);
+        }
+        virtual void preVisit ( ExprRef2Value * expr ) override {
+            Visitor::preVisit(expr);
+            enter(expr->subexpr, nullptr, true);
+        }
+        virtual void preVisit ( ExprSwizzle * expr ) override {
+            Visitor::preVisit(expr);
+            enter(onlyRead(expr) ? expr->value : nullptr);
+        }
+        virtual ExpressionPtr visit ( ExprSwizzle * expr ) override {
+            leave();
+            return Visitor::visit(expr);
+        }
+        virtual ExpressionPtr visit ( ExprRef2Value * expr ) override {
+            leave();
+            return Visitor::visit(expr);
+        }
+        virtual void preVisit ( ExprCopy * expr ) override {
+            Visitor::preVisit(expr);
+            enter(expr->left, expr->right);
+        }
+        virtual ExpressionPtr visit ( ExprCopy * expr ) override {
+            leave();
+            return Visitor::visit(expr);
+        }
+        virtual void preVisit ( ExprMove * expr ) override {
+            Visitor::preVisit(expr);
+            enter(expr->left);
+        }
+        virtual ExpressionPtr visit ( ExprMove * expr ) override {
+            leave();
+            return Visitor::visit(expr);
+        }
+        virtual void preVisit ( ExprOp1 * expr ) override {
+            Visitor::preVisit(expr);
+            enter(expr->func && expr->func->policyBased ? expr->subexpr : nullptr);
+        }
+        virtual ExpressionPtr visit ( ExprOp1 * expr ) override {
+            leave();
+            return Visitor::visit(expr);
+        }
+        virtual void preVisit ( ExprOp2 * expr ) override {
+            Visitor::preVisit(expr);
+            enter(expr->func && expr->func->policyBased ? expr->left : nullptr);
+        }
+        virtual ExpressionPtr visit ( ExprOp2 * expr ) override {
+            leave();
+            return Visitor::visit(expr);
         }
         // var
         virtual void preVisit ( ExprVar * expr ) override {
             Visitor::preVisit(expr);
             if ( isFrozenGlobal(expr->variable) ) return;
+            if ( !usedInPlace(expr) ) expr->variable->access_addr = true;
             if ( expr->write ) {
                 expr->variable->access_ref = true;
             } else {
