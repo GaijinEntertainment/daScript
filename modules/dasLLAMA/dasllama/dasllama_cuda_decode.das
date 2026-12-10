@@ -498,6 +498,7 @@ struct CudRdec {
     qsa_eps, qsa_mscale : float
     qsa_slot_of : array<int64>
     qsa_w, qsa_gain, qsa_freq, qsa_proj, qsa_raw, qsa_pool, qsa_score, qsa_mask, qsa_list : uint64
+    qsa_proj_warp : bool         //! a token step's projections run an output of a row a subgroup
     pf_qsa_proj : uint64         //! the prompt window's projected indexer rows, [np][hs + nh * hs]
     pf_qsa_score, pf_qsa_mask : uint64   //! ... a chunk of its rows' scores, and its rows' masks, `pf_qsa_mw` words a row
     pf_qsa_xf : uint64           //! the window's mixed rows as halves, the projection tile's feed
@@ -1400,6 +1401,7 @@ def cud_rdec_set_qsa(layers : array<int64>; nh, hs, ratio, top_k, half, seq : in
     r.qsa_gain = buf_upload(gains, g_cud.stream)
     r.qsa_freq = buf_upload(freq, g_cud.stream)
     r.qsa_proj = cud_dev_zeroed(prow * 4l * nb)
+    r.qsa_proj_warp = cud_alt(CUD_ALT_QSA_PROJ_WARP) && ensure_qsa_proj_warp_cls()
     r.qsa_raw = cud_dev_zeroed(raw_bytes)
     r.qsa_pool = cud_dev_zeroed(pool_bytes)
     r.qsa_score = cud_dev_zeroed(cap * 4l * nb)
@@ -1449,6 +1451,15 @@ def private crd_qsa_args(r : CudRdec; slot, nrows : int64; treg : bool; pos0 : i
         pos0 = uint(pos0), half = uint(r.qsa_half), eps = r.qsa_eps, wscale = 1.0 / sqrt(float(hs)), mscale = r.qsa_mscale, lw = uint(r.qsa_lw))
 }
 
+//! `nrows` rows' first `d` projections into the projected rows, `d` apart
+def private crd_qsa_proj(r : CudRdec; var s : void?; nrows, d : int64; var pa : GkQsaArgs) {
+    if (r.qsa_proj_warp) {
+        enc_qsa_proj_warp_cls(s, fixed_array(r.xb, r.qsa_w, r.qsa_proj), pa, (nrows * d + 7l) / 8l)
+    } else {
+        enc_qsa_proj_cls(s, fixed_array(r.xb, r.qsa_w, r.qsa_proj), pa, nrows * d)
+    }
+}
+
 [arch(at="../ARCHITECTURE_GPU_VULKAN_HC_QSA.md#hc-qsa")]
 def private crd_qsa_token(r : CudRdec; var s : void?; slot, nrows : int64; tok : uint64; keys_only : bool = false) {
     let hs = r.qsa_hs
@@ -1458,12 +1469,12 @@ def private crd_qsa_token(r : CudRdec; var s : void?; slot, nrows : int64; tok :
     if (keys_only) {   // a row's key leads its projected row: the key's outputs alone, the rows packed a key apart
         var pk = pa
         pk.prow = uint(hs)
-        enc_qsa_proj_cls(s, fixed_array(r.xb, r.qsa_w, r.qsa_proj), pk, nrows * hs)
+        crd_qsa_proj(r, s, nrows, hs, pk)
         enc_qsa_store_cls(s, fixed_array(r.qsa_proj, tok, r.qsa_raw), pk, (nrows * hs + 255l) / 256l)
         enc_qsa_pool_cls(s, fixed_array(r.qsa_raw, tok, r.qsa_gain, r.qsa_freq, r.qsa_pool), pa, nrows)
         return
     }
-    enc_qsa_proj_cls(s, fixed_array(r.xb, r.qsa_w, r.qsa_proj), pa, nrows * prow)
+    crd_qsa_proj(r, s, nrows, prow, pa)
     enc_qsa_store_cls(s, fixed_array(r.qsa_proj, tok, r.qsa_raw), pa, (nrows * hs + 255l) / 256l)
     enc_qsa_pool_cls(s, fixed_array(r.qsa_raw, tok, r.qsa_gain, r.qsa_freq, r.qsa_pool), pa, nrows)
     enc_qsa_query_cls(s, fixed_array(r.qsa_proj, tok, r.qsa_gain, r.qsa_freq), pa, nrows * nh)

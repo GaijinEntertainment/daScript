@@ -52,6 +52,7 @@ let CUD_ALT_SHARED_SIDE = 8192l  //! `cuda_alt` bit 13: a routed layer's shared 
 let CUD_ALT_QSA_SIDE = 65536l    //! `cuda_alt` bit 16: an indexer layer's key chain on a side stream beside its q, k and v (`crd_attn_layer`)
 let CUD_ALT_HEAD_SIDE = 32768l   //! `cuda_alt` bit 15: a head's launches that wait on nothing of each other run on a side stream - the recurrent head's beta and alpha beside its merged projection, an indexer layer's key chain beside its q, k and v
 let CUD_ALT_QSA_DENSE_ROWS = 16384l   //! `cuda_alt` bit 14: a token step whose rows sit within the indexer's dense rows stores its keys and attends on the plain stamp (`crd_launch`)
+let CUD_ALT_QSA_PROJ_WARP = 131072l   //! `cuda_alt` bit 17: a token step's indexer projections an output of a row a subgroup (`CuQsaProjWarp`)
 
 //! whether the alternate shape `bit` of `cuda_alt` is asked
 def cud_alt(bit : int64) : bool => (g_env_vulkan.cuda_alt & bit) != 0l
@@ -454,6 +455,47 @@ class CuQsaProj : QsaProjT {
     [cuda_kernel(local_size_x = 256, name = "qsa_proj_cls_cuda")]
     def run {
         qsa_proj_body()
+    }
+}
+
+//! the indexer's projections an output of a row a subgroup, eight a workgroup: a lane sums its stride of the input, eight
+//! loads ahead of their sums, and the subgroup's sum is the output
+[cuda_dispatch(name = "qsa_proj_warp_cls", grid = "wgs", params = "wgs : int64")]
+class CuQsaProjWarp : QsaProjT {
+    [cuda_kernel(local_size_x = 256, name = "qsa_proj_warp_cls_cuda")]
+    def run {
+        let e = gl_WorkGroupID.x * 8u + gl_SubgroupID
+        let lane = gl_SubgroupInvocationID
+        let row = e / pa.prow
+        let o = e - row * pa.prow
+        let live = row < pa.rows
+        var acc : float[4]
+        for [unroll] (k in range(4)) {
+            acc[k] = 0.0
+        }
+        if (live) {
+            let wb = pa.wbase + o * pa.dim
+            let xb = row * pa.dim
+            var i = lane
+            while (i < pa.dim) {
+                var wv, xv : float[8]
+                for [unroll] (k in range(8)) {
+                    let ik = min(i + uint(k) * 32u, pa.dim - 1u)
+                    wv[k] = float(w[wb + ik])
+                    xv[k] = x[xb + ik]
+                }
+                for [unroll] (k in range(8)) {
+                    if (i + uint(k) * 32u < pa.dim) {
+                        acc[k & 3] = mad(wv[k], xv[k], acc[k & 3])
+                    }
+                }
+                i += 256u
+            }
+        }
+        let tot = subgroupAdd((acc[0] + acc[1]) + (acc[2] + acc[3]))
+        if (live && lane == 0u) {
+            y[row * pa.prow + o] = tot
+        }
     }
 }
 
