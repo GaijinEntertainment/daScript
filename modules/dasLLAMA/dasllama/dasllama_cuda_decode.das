@@ -3577,7 +3577,7 @@ def private crd_hc_side(r : CudRdec; var s : void?; nrows : int64; each : bool =
         crd_ngram_gather(r, s, r.side_ctx_dev, r.side_gat, nrows)
         side = r.side_gat
     }
-    crd_rq_rows(s, r.ngram_fkey, side, r.pleq, r.ples, ind * nrows)
+    crd_rq_rows(s, r.ngram_fkey, side, r.pleq, r.ples, ind * nrows, nrows)
     crd_gemv(s, r.ngram_fkey, r.ngram_regs_key, r.pleq, r.ples, r.plekey, ind, hcd, 0u, 1l, nr, uint(hcd))
     crd_gemv(s, r.ngram_fval, r.ngram_regs_val, r.pleq, r.ples, r.pleval, ind, dim, 0u, 1l, nr, uint(dim))
     var pcg = GkPleGateArgs(dim = uint(dim), hc = uint(hc), nrows = uint(r.ngram_nrows), rows = win ? nr : 0u, pos0 = win ? PLE_POS_TOK : 0u,
@@ -3702,7 +3702,7 @@ def private crd_hc_chain(var r : CudRdec; seg, nrows : int64; logits_on, unsplit
             crd_hc_side(r, s, nrows, !vrows && nrows > 1l)
         }
         crd_hc_mix(r, s, 2l * l, nrows, false)
-        crd_rq_rows(s, crd_head_feed_fmt(L), r.xb, r.xq, r.xs, dim * nrows)
+        crd_rq_rows(s, crd_head_feed_fmt(L), r.xb, r.xq, r.xs, dim * nrows, nrows)
         if (L.recurrent && vrows) {
             crd_dn_head_rows(r, s, L, nrows)
         } elif (L.recurrent) {
@@ -3713,7 +3713,7 @@ def private crd_hc_chain(var r : CudRdec; seg, nrows : int64; logits_on, unsplit
         crd_hc_scatter(r, s, L, false, nrows)
         crd_hc_mix(r, s, 2l * l + 1l, nrows, false)
         if (L.b1 >= 0l) {
-            crd_rq_rows(s, L.f1, r.xb, r.xq, r.xs, dim * nrows)
+            crd_rq_rows(s, L.f1, r.xb, r.xq, r.xs, dim * nrows, nrows)
         }
         if (L.moe && L.experts_host) {
             crd_host_cut(r, s, L, nrows)
@@ -3728,7 +3728,7 @@ def private crd_hc_chain(var r : CudRdec; seg, nrows : int64; logits_on, unsplit
     }
     return if (seg_host_layer >= 0l)
     crd_hc_mix(r, s, r.hc_final_site, nrows, true)
-    crd_rq_rows(s, r.cls_fmt, r.xb, r.xq, r.xs, dim * nrows)
+    crd_rq_rows(s, r.cls_fmt, r.xb, r.xq, r.xs, dim * nrows, nrows)
     crd_cls_tail(r, s, nrows, logits_on)
     crd_land_hid(r, s, nrows)
     if (vrows) {
