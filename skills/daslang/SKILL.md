@@ -93,7 +93,8 @@ while (running) { ... }
 
 - A loop that never ends runs forever under the interpreter and the JIT, with or without side
   effects in its body: the compiler neither deletes it nor assumes the code after it is
-  unreachable.
+  unreachable. Ahead-of-time C++ follows the C++ compiler, which may assume a loop with no side
+  effects ends; a host that wants such a loop kept passes clang or GCC `-fno-finite-loops`.
 - Conditions must be `bool` - no truthiness: `if (ptr != null)`. `if` / `for` / `while` /
   `static_if` all require the parentheses.
 - Postfix conditionals: `return x if (cond)`, likewise `break` / `continue`.
