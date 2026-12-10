@@ -14,6 +14,7 @@
 
 namespace das {
 
+    DAS_SIMNODE_CLASSES_BEGIN
     struct SimNode_OpTableIndex : SimNode_Op2Fusion {
         virtual SimNode * visit(SimVisitor & vis) override {
             V_BEGIN();
@@ -84,6 +85,7 @@ namespace das {
         REGISTER_SETOP_NUMERIC(TableIndex)
         REGISTER_SETOP(TableIndex,Ptr,StringPtr)
     };
+    DAS_SIMNODE_CLASSES_END
 
     FUSION_TABLE(fusionTable_tableindex, fusionEntries_tableindex)
 }

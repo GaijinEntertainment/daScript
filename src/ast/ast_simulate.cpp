@@ -172,6 +172,7 @@ namespace das
         return run >= 4 ? run : 0;
     }
 
+    DAS_SIMNODE_CLASSES_BEGIN
     struct SimNode_ConstBlob : SimNode_ConstValue {
         SimNode_ConstBlob ( const LineInfo & at, char * blob, uint32_t bytes )
             : SimNode_ConstValue(at, cast<char *>::from(blob)), size(bytes),
@@ -186,6 +187,7 @@ namespace das
         uint32_t size;
         uint64_t contentHash;
     };
+    DAS_SIMNODE_CLASSES_END
 
     using ExprSimMap = daslang_dense_map<const Expression *, SimNode *>;
 
@@ -1417,6 +1419,7 @@ namespace das
             context.constStringHeap->impl_allocateString(message)));
     }
 
+    DAS_SIMNODE_CLASSES_BEGIN
     struct SimNode_AstGetExpression : SimNode_CallBase {
         DAS_PTR_NODE;
         SimNode_AstGetExpression ( const LineInfo & at, ExpressionPtr e, char * d )
@@ -1442,6 +1445,7 @@ namespace das
         Expression *  expr;   // requires RTTI
         char *        descr;
     };
+    DAS_SIMNODE_CLASSES_END
 
     void SimulateVisitor::visit(const ExprQuote * expr) {
         const auto &at = expr->at;
@@ -3683,6 +3687,7 @@ namespace das
         setE(expr, let);
     }
 
+    DAS_SIMNODE_CLASSES_BEGIN
     // src/ast/ARCHITECTURE_EFFECTS.md#folding-loop-budget
     struct SimNode_FoldingTick : SimNode {
         SimNode_FoldingTick ( const LineInfo & at, SimNode * res ) : SimNode(at), value(res) {}
@@ -3702,6 +3707,7 @@ namespace das
         }
         SimNode * value = nullptr;
     };
+    DAS_SIMNODE_CLASSES_END
 
     SimNode * SimulateVisitor::sv_foldingTick ( const LineInfo & at, SimNode * result ) {
         return context.thisProgram->folding ? context.code->makeNode<SimNode_FoldingTick>(at, result) : result;

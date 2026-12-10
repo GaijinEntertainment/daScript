@@ -15,6 +15,7 @@
 
 namespace das
 {
+    DAS_SIMNODE_CLASSES_BEGIN
     // unary
     DEFINE_OP1_NUMERIC(Unp);
     DEFINE_OP1_NUMERIC(Unm);
@@ -66,6 +67,7 @@ namespace das
     IMPLEMENT_OP2_SET_POLICY(SetBoolXor, Bool, bool);
     DEFINE_POLICY(BoolXor);
     IMPLEMENT_OP2_POLICY(BoolXor, Bool, bool);
+    DAS_SIMNODE_CLASSES_END
 
 #define ADD_NUMERIC_CASTS(TYPE,CTYPE)                                                                               \
     addFunction ( (makeBuiltInFn<SimNode_Zero,CTYPE>(#TYPE,lib,#CTYPE,false)) );                             \

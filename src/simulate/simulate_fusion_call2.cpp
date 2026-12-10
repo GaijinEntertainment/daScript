@@ -14,6 +14,7 @@
 
 namespace das {
 
+    DAS_SIMNODE_CLASSES_BEGIN
     struct SimNode_Op2Call2 : SimNode_Op2Fusion {
         virtual SimNode * visit(SimVisitor & vis) override {
             V_BEGIN();
@@ -421,6 +422,7 @@ IMPLEMENT_ANY_OP2(__forceinline, FastCallChecked, Ptr, StringPtr)
 #include "simulate_fusion_op2_impl.h"
 
 IMPLEMENT_ANY_OP2(__forceinline, CallChecked, Ptr, StringPtr)
+DAS_SIMNODE_CLASSES_END
 
     static constexpr FusionEntry fusionEntries_call2[] = {
         FUSION_ENTRY("Call","",FusionPoint_Call_StringPtr)

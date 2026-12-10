@@ -204,6 +204,7 @@ namespace das {
         }
     };
 
+    DAS_SIMNODE_CLASSES_BEGIN
     struct SimNode_AstGetTypeDecl : SimNode_CallBase {
         DAS_PTR_NODE;
         SimNode_AstGetTypeDecl ( const LineInfo & at, TypeDeclPtr d, char * dE )
@@ -292,6 +293,7 @@ namespace das {
         Function *  func;   // requires RTTI
         char *      descr;
     };
+    DAS_SIMNODE_CLASSES_END
 
 
     struct AstFunctionMacro : TypeInfoMacro {

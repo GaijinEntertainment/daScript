@@ -22,6 +22,7 @@ namespace das {
 
     /* TableIndexWithHash (insert/index, ptr, offset) */
 
+    DAS_SIMNODE_CLASSES_BEGIN
     struct SimNode_Op1TableIndexWithHash : SimNode_Op1Fusion {
         virtual SimNode * visit(SimVisitor & vis) override {
             V_BEGIN();
@@ -114,6 +115,7 @@ namespace das {
 #define FUSION_OP1_SUBEXPR(CTYPE,node)      ((static_cast<SimNode_SafeTableIndex_WithHash*>(node))->tabExpr)
 
     IMPLEMENT_SET_OP1_FUSION_POINT(__forceinline, SafeTableIndexWithHash, Ptr, VoidPtr, VoidPtr);
+    DAS_SIMNODE_CLASSES_END
 
     static constexpr FusionEntry fusionEntries_tablewithhash[] = {
         FUSION_ENTRY("TableIndexWithHash","",Op1FusionPoint_TableIndexWithHash_VoidPtr)

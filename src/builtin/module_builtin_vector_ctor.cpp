@@ -10,6 +10,7 @@
 
 namespace das
 {
+    DAS_SIMNODE_CLASSES_BEGIN
     // VECTOR C-TOR
     template <typename TT, typename Policy, int vecS>
     struct SimNode_VecCtor;
@@ -400,6 +401,7 @@ ADD_SVEC_SPLAT(VTYPE,ETYPE,uint32_t) ADD_SVEC_CTOR_##N(VTYPE,ETYPE,uint32_t)
             }
         }
     };
+    DAS_SIMNODE_CLASSES_END
 
 #define ADD_WVEC_FAMILY_8(VTYPE,ETYPE) \
 addFunction ( (makeBuiltInFn<SimNode_WVecSplat<VTYPE,ETYPE>,const VTYPE,ETYPE>(#VTYPE,lib,#VTYPE,false)) ); \

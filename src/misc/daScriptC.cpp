@@ -16,6 +16,7 @@
 using namespace das;
 
 namespace das {
+    DAS_SIMNODE_CLASSES_BEGIN
     struct SimNode_CFuncCall : SimNode_ExtFuncCallBase {
         SimNode_CFuncCall ( const LineInfo & at, const char * fnName, das_interop_function * FN )
             : SimNode_ExtFuncCallBase(at,fnName) { fn = FN; }
@@ -118,6 +119,7 @@ namespace das {
         das_interop_function_unaligned * fn;
         bool isWideArgument[DAS_MAX_FUNCTION_ARGUMENTS] = {};
     };
+    DAS_SIMNODE_CLASSES_END
 
     class CFunction_Unaligned : public BuiltInFunction {
     public:

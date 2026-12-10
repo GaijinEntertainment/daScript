@@ -21,11 +21,13 @@
 
 namespace das {
 
+    DAS_SIMNODE_CLASSES_BEGIN
     IMPLEMENT_OP2_NUMERIC_VEC(Add);
     IMPLEMENT_OP2_NUMERIC_VEC(Sub);
     IMPLEMENT_OP2_NUMERIC_VEC(Div);
     IMPLEMENT_OP2_NUMERIC_VEC(Mod);
     IMPLEMENT_OP2_NUMERIC_VEC(Mul);
+    DAS_SIMNODE_CLASSES_END
 
     static constexpr FusionEntry fusionEntries_op2_vec[] = {
         REGISTER_OP2_NUMERIC_VEC(Add)

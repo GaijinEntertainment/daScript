@@ -13,6 +13,7 @@ namespace das
         char * str;
     };
 
+    DAS_SIMNODE_CLASSES_BEGIN
     struct SimNode_StringIterator : SimNode {
         SimNode_StringIterator ( const LineInfo & at, SimNode * s )
             : SimNode(at), source(s) { }
@@ -20,6 +21,7 @@ namespace das
         virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override;
         SimNode *   source;
     };
+    DAS_SIMNODE_CLASSES_END
 }
 
 #include "daScript/simulate/simulate_visit_op_undef.h"

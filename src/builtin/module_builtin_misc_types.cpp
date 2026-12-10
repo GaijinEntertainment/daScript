@@ -12,6 +12,7 @@
 
 namespace das
 {
+    DAS_SIMNODE_CLASSES_BEGIN
     struct SimNode_TempSiteArgument : SimNode {
         SimNode_TempSiteArgument ( const LineInfo & at, int32_t i ) : SimNode(at), index(i) {}
         virtual SimNode * visit ( SimVisitor & vis ) override {
@@ -189,6 +190,7 @@ namespace das
             return rv || lv.capture;
         }
     };
+    DAS_SIMNODE_CLASSES_END
 
     void Module_BuiltIn::addMiscTypes(ModuleLibrary & lib) {
         // enum

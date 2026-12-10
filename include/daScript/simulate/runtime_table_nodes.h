@@ -9,6 +9,7 @@
 
 namespace das
 {
+    DAS_SIMNODE_CLASSES_BEGIN
     struct SimNode_CastToWorkhorse : SimNode {
         SimNode_CastToWorkhorse(const LineInfo & at, SimNode * k)
             : SimNode(at), keyExpr(k) {}
@@ -298,6 +299,7 @@ namespace das
         virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override;
         uint32_t vts_add_kts;
     };
+    DAS_SIMNODE_CLASSES_END
 }
 
 #include "daScript/simulate/simulate_visit_op_undef.h"

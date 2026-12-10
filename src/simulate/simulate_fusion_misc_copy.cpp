@@ -23,6 +23,7 @@ namespace das {
     // copy reference
     //  &a = b
     struct FusionPoint_MiscCopyReference final : FusionPointOp2 {
+        DAS_SIMNODE_CLASSES_BEGIN
         struct SimNode_CopyReferenceLocAny : SimNode_Op2Fusion {
             virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
                 DAS_PROFILE_NODE
@@ -127,6 +128,7 @@ namespace das {
         IMPLEMENT_OP2_COPYREF_NODE(ArgumentRef, Argument);
         IMPLEMENT_OP2_COPYREF_NODE(ArgumentRef, AnyPtr);
         IMPLEMENT_OP2_COPYREF_NODE(AnyPtr, ArgumentRef);
+        DAS_SIMNODE_CLASSES_END
         virtual SimNode * match(const SimNodeInfoLookup & info, SimNode * node, SimNode * node_l, SimNode * node_r, Context * context, bool & anyLeft, bool & anyRight) const override {
             auto crnode = static_cast<SimNode_CopyRefValue *> (node);
             uint32_t size = crnode->size;

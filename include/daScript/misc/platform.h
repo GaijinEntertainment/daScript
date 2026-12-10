@@ -133,6 +133,17 @@
     #endif
 #endif
 
+#if defined(__clang__)
+    #define DAS_SIMNODE_CLASSES_BEGIN _Pragma("clang diagnostic push") _Pragma("clang diagnostic ignored \"-Wnon-virtual-dtor\"")
+    #define DAS_SIMNODE_CLASSES_END _Pragma("clang diagnostic pop")
+#elif defined(__GNUC__)
+    #define DAS_SIMNODE_CLASSES_BEGIN _Pragma("GCC diagnostic push") _Pragma("GCC diagnostic ignored \"-Wnon-virtual-dtor\"")
+    #define DAS_SIMNODE_CLASSES_END _Pragma("GCC diagnostic pop")
+#else
+    #define DAS_SIMNODE_CLASSES_BEGIN
+    #define DAS_SIMNODE_CLASSES_END
+#endif
+
 #if defined(__has_feature)
     #if __has_feature(undefined_behavior_sanitizer)
         #define DAS_SUPPRESS_UB  __attribute__((no_sanitize("undefined")))

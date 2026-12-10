@@ -8,6 +8,7 @@
 
 namespace das
 {
+    DAS_SIMNODE_CLASSES_BEGIN
     // AT (INDEX) - CHECKED bounds-checks; unchecked variant skips the check (index proven in range)
     template <bool CHECKED>
     struct SimNode_ArrayAtT : SimNode {
@@ -1525,6 +1526,7 @@ namespace das
     };
 
 #endif
+    DAS_SIMNODE_CLASSES_END
 
 }
 

@@ -14,6 +14,7 @@
 
 namespace das {
 
+    DAS_SIMNODE_CLASSES_BEGIN
     IMPLEMENT_SETOP_NUMERIC_VEC(Set);
 
     IMPLEMENT_SETOP_NUMERIC_VEC(SetAdd);
@@ -33,6 +34,7 @@ namespace das {
 
     IMPLEMENT_SETOP_NUMERIC_VEC(SetDivScal);
     IMPLEMENT_SETOP_NUMERIC_VEC(SetMulScal);
+    DAS_SIMNODE_CLASSES_END
 
     static constexpr FusionEntry fusionEntries_op2_set_vec[] = {
         REGISTER_SETOP_NUMERIC_VEC(Set)

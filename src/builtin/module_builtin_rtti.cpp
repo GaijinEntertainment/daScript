@@ -679,6 +679,7 @@ namespace das {
         }
     };
 
+    DAS_SIMNODE_CLASSES_BEGIN
     template <typename ST>
     struct SimNode_DebugInfoAtField : SimNode_At {
         using TT = ST;
@@ -1571,6 +1572,7 @@ namespace das {
         }
         TypeDecl *  typeExpr;   // requires RTTI
     };
+    DAS_SIMNODE_CLASSES_END
 
     struct RttiTypeInfoMacro : TypeInfoMacro {
         RttiTypeInfoMacro() : TypeInfoMacro("rtti_typeinfo") {}

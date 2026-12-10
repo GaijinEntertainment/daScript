@@ -128,6 +128,7 @@ namespace das {
     typedef MatrixAnnotation<float3,3> float3x3_ann;
 
 
+    DAS_SIMNODE_CLASSES_BEGIN
     template <typename MatT>
     struct SimNode_MatrixCtor : SimNode_CallBase {
         SimNode_MatrixCtor(const LineInfo & at) : SimNode_CallBase(at,"") {}
@@ -143,6 +144,7 @@ namespace das {
             return cast<void *>::from(cmres);
         }
     };
+    DAS_SIMNODE_CLASSES_END
 
     template <int r, int c>
     __forceinline void matrix_identity ( float * mat ) {

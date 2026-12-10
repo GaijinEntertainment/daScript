@@ -160,6 +160,7 @@ namespace das
 #pragma diag_default 826,3327
 #endif
 
+    DAS_SIMNODE_CLASSES_BEGIN
     struct SimNode_ExtFuncCallBase : SimNode_CallBase {
         const char* extFnName = nullptr;
         SimNode_ExtFuncCallBase(const LineInfo& at, const char* fnName)
@@ -598,6 +599,7 @@ namespace das
             return fn(context,this,args);
         }
     };
+    DAS_SIMNODE_CLASSES_END
 }
 
 #include "daScript/simulate/simulate_visit_op_undef.h"

@@ -24,6 +24,7 @@ namespace das {
 #define DAS_ARRAYAT_CHECK_ON(rr)  if ( rr<0 || uint64_t(rr) >= pl->size ) context.throw_error_at(debugInfo,"array index out of range, %d of %llu", rr, (unsigned long long)pl->size)
 #define DAS_ARRAYAT_CHECK_OFF(rr)
 
+    DAS_SIMNODE_CLASSES_BEGIN
     // int64-indexed parallel base for fused arr[i64] access
     struct SimNode_Op2ArrayAt_I64 : SimNode_Op2ArrayAt {};
 
@@ -413,6 +414,7 @@ namespace das {
 #include "simulate_fusion_op2_set_perm.h"
 
     IMPLEMENT_ANY_SETOP(__forceinline, ArrayAt_U64, Ptr, StringPtr, StringPtr);
+    DAS_SIMNODE_CLASSES_END
 
     static constexpr FusionEntry fusionEntries_at_array[] = {
         REGISTER_SETOP_SCALAR(ArrayAtR2V)

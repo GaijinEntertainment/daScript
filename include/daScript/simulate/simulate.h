@@ -150,8 +150,9 @@ namespace das
         bool rtti_node_isKeepAlive() const { return rtti_node_flags() & rtti_KeepAlive; }
         bool rtti_node_isCallBase() const { return rtti_node_flags() & rtti_CallBase; }
         bool rtti_node_isErrorMessage() const { return rtti_node_flags() & rtti_ErrorMessage; }
+        void operator delete ( void * ) = delete;
     protected:
-        virtual ~SimNode() {}
+        ~SimNode() {}
     };
 
     template <typename TT> struct evalNode;
@@ -312,6 +313,7 @@ namespace das
     struct CodeOfPolicies;
     struct AnnotationArgumentList;
 
+    DAS_SIMNODE_CLASSES_BEGIN
     class DAS_API Context : public ptr_ref_count, public enable_shared_from_this<Context> {
         template <typename TT> friend struct SimNode_GetGlobalR2V;
         friend struct SimNode_GetGlobal;
@@ -1403,6 +1405,7 @@ __forceinline void profileNode ( SimNode * node ) {
         virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override;
     };
 #endif
+    DAS_SIMNODE_CLASSES_END
 
 #ifdef _MSC_VER
 #pragma warning(push)

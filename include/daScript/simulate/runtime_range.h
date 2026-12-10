@@ -30,6 +30,7 @@ namespace das
         baseType range_to;
     };
 
+    DAS_SIMNODE_CLASSES_BEGIN
     template <typename TRange>
     struct SimNode_RangeIterator : SimNode {
         SimNode_RangeIterator ( const LineInfo & at, SimNode * rng )
@@ -158,6 +159,7 @@ namespace das
     };
 
 #endif
+    DAS_SIMNODE_CLASSES_END
 
     ////////////
     // FOR RANGE

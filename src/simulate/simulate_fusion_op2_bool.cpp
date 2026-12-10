@@ -29,6 +29,7 @@
 
 namespace das {
 
+    DAS_SIMNODE_CLASSES_BEGIN
     IMPLEMENT_OP2_WORKHORSE(Equ);
     IMPLEMENT_OP2_WORKHORSE(NotEqu);
 
@@ -39,6 +40,7 @@ namespace das {
     IMPLEMENT_OP2_NUMERIC(GtEqu);
     IMPLEMENT_OP2_NUMERIC(Gt);
     IMPLEMENT_OP2_NUMERIC(Less);
+    DAS_SIMNODE_CLASSES_END
 
     static constexpr FusionEntry fusionEntries_op2_bool[] = {
         REGISTER_OP2_WORKHORSE(Equ)

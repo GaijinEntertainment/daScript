@@ -2,6 +2,7 @@
 
 namespace das {
 
+    DAS_SIMNODE_CLASSES_BEGIN
     // src/simulate/ARCHITECTURE.md#if-over-compare
     template <typename Cmp>
     struct SimNode_IfCmp : Cmp {
@@ -49,6 +50,7 @@ namespace das {
             return cast<bool>::to(eval(context));
         }
     };
+    DAS_SIMNODE_CLASSES_END
 
     template <typename Cmp>
     SimNode * makeIfCmp ( Context * context, Cmp * cmp, SimNode_IfTheElseAny * ifNode ) {

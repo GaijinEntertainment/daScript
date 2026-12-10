@@ -426,6 +426,7 @@ namespace das
     template <typename VectorType>
     struct ManagedVectorAnnotation : TypeAnnotation {
         using OT = typename VectorType::value_type;
+        DAS_SIMNODE_CLASSES_BEGIN
         struct SimNode_AtStdVector : SimNode_At {
             using TT = OT;
             DAS_PTR_NODE;
@@ -474,6 +475,7 @@ namespace das
                 return cast<OOT>::from(*pR);
             }
         };
+        DAS_SIMNODE_CLASSES_END
         ManagedVectorAnnotation(const string & n, ModuleLibrary & lib)
             : TypeAnnotation(n) {
                 vecType = makeType<OT>(lib);
