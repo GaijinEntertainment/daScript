@@ -90,10 +90,9 @@
     mirror). Done = the shadow pass decoding only the side a window's tile reads, the flash and chunked
     tiles raced reading the mirror, an untrained gather raced with V decoded in the tile, and the block index raced
     with one divide a lane.
-19. **The e2m1 product stamps are in the tree and no load takes them, and V is a decoded pair.** The query is float on
-    every load (`ARCHITECTURE_GPU_SHARED_KV_NVFP4.md#kv-nvfp4-kernels`); the product stamps of the decode attention
-    and of the prompt window's tiles (`crd_nv4_product`, `crd_window_nv4_product`) answer a pin alone, and every stamp
-    accumulates V through `nv4_pair`. Done = the product stamps, their pin and their cells deleted or kept by a ruling,
+19. **The product stamps are the four-head slab's alone, and V is a decoded pair.** A two-head slab and a sink row of a
+    trained model take the float stamps (`crd_nv4_product`), and every stamp accumulates V through `nv4_pair`.
+    Done = a product stamp for each of those rows where a trained model has them,
     and V summed through a tensor product over quants decoded in the lane, raced against the pair.
 20. **The decode attention's wave is raced at one head shape and for the row walk alone.** `cud_attn_wave_race`
     times 32 heads over 8 of 64 at 4,096 keys, a figure a mirror class; the f16 far row's decode tile form

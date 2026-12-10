@@ -49,21 +49,19 @@ its scale byte past its group's quants; each even lane writes the byte of its ow
 **The shadow pass (`KvShadowT` under `NV4`) decodes a half of a group to its 32 halves**, word `wi` of the half's quants
 under its sub-block `wi / 2`'s scale.
 
-**A load keeps the query float; the card's e2m1 product is a pin's form (`set_rdec_nv4_fp4_query`).** Under the pin
-(`rdec_nv4_fp4_query`), at a head of whole 64-element chunks on the four-head slab, the driver takes the product
+**The decode attention scores a trained model's K rows through the card's e2m1 product.** For a model trained under the
+cache (`rdec_nv4_fp4_query`), at a head of whole 64-element chunks on the four-head slab, the driver takes the product
 stamps (`crd_nv4_product`: `DaAttnT` under `KVNV4M`, the row walk and its pick-list twin). They quantize the slab's
 query rows in the workgroup by the cache's own codec - a scale byte a sixteen elements over e2m1 quants - and a subgroup
 scores two tiles of sixteen keys of a 256-key chunk through the block-scaled product (`mma_block_scaled`): a key is a
 row of the product, a lane holding rows g and g + 8, and the slab's heads are its first columns. A lane's fragment words
 are the K row's quant words as stored (`nv4_k_quants`) and its scale word the chunk's group's last word
 (`nv4_k_scales`), so a score decodes no quant. The product scores a key in a fraction of the float sum's instructions,
-and a Qwen4 model reads the same perplexity under either query; no load takes it, because under it one of sixteen
-agents' conversations stops calling its tools for good where the float query's all go on, at no gain a served row
-shows (`PERF_LEDGER.md`).
+and a Qwen4 model reads the same perplexity under either query (`PERF_LEDGER.md`).
 
-**Under the pin every other row still keeps the query float: a head off the 64 lattice, the two-head slab, the sink
-row, a home with no such product.** A quantized query adds the codec's noise to every score a second time: Llama-3.2-1B,
-served under nvfp4 by an explicit ask, miscounts under it. In the float
+**Every other row keeps the query float: a model not trained under the cache, a head off the 64 lattice, the two-head
+slab, the sink row, a home with no such product.** A quantized query adds the codec's noise to every score a second
+time: a Qwen4 model reads no change, and Llama-3.2-1B, served under nvfp4 by an explicit ask, miscounts. In the float
 stamps (`DaAttnT` under `KVNV4` alone) a byte's two nibbles become two floats (`nv4_pair`), which the CUDA leaves
 override with the card's e2m1-to-half convert (`cvt_e2m1x2_f16x2`), one convert a byte; a K score is the float sum
 of query times quant, kept a sub-block, since each has a scale of its own, and both scales multiply in once a unit. On
