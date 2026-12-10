@@ -729,16 +729,17 @@ namespace das {
             int     statements = 0;
         };
 
-        BodyCost bodyCost ( Expression * body ) {
+        BodyCost bodyCost ( Expression * body, bool withStack = false ) {
             BodyCost bc;
+            das_hash_map<Structure *, uint64_t> structSizes;
             lookupExpressions(body, [&](const Expression * e) {
                 bc.nodes ++;
                 if ( e->rtti_isFor() || e->rtti_isWhile() ) bc.hasLoop = true;
                 if ( e->rtti_isBlock() ) bc.statements += int(static_cast<const ExprBlock *>(e)->list.size());
-                if ( e->rtti_isLet() ) {
+                if ( withStack && e->rtti_isLet() ) {
                     auto let = static_cast<const ExprLet *>(e);
                     for ( auto & v : let->variables ) {
-                        if ( v->type && !v->type->isAutoOrAlias() ) bc.stackBytes += v->type->getSizeOf64();
+                        if ( v->type && !v->type->isAutoOrAlias() ) bc.stackBytes += v->type->getSizeOf64(structSizes);
                     }
                 }
             });
@@ -763,7 +764,7 @@ namespace das {
 
         // src/ast/ARCHITECTURE_INLINE.md#over-budget-log
         string overBudgetReason ( Function * fn, const AutoInlineCfg & cfg ) {
-            BodyCost bc = bodyCost(fn->body);
+            BodyCost bc = bodyCost(fn->body, true);
             if ( bc.hasLoop ) return "has a loop";      // a loop's runtime dwarfs the call overhead
             if ( bc.nodes > cfg.budget ) {
                 return to_string(bc.nodes) + " nodes, budget " + to_string(cfg.budget) + " (auto_inline_cost)";
@@ -2336,7 +2337,7 @@ namespace das {
         }
 
         bool InlinePatch::callerTooHeavy ( Function * caller ) {
-            return bodyCost(caller->body).stackBytes > AUTO_INLINE_CALLER_FRAME_BYTES
+            return bodyCost(caller->body, true).stackBytes > AUTO_INLINE_CALLER_FRAME_BYTES
                 || callerOnCallCycle(caller);               // recursive or recursive-ish
         }
 

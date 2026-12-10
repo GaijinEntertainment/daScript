@@ -591,7 +591,7 @@ namespace das {
                         var->init->at, CompilationError::cant_global);
                 }
             }
-            if ( sizeOf(var->type)>0x7fffffff ) {
+            if ( var->type->getSizeOf64(structSizes)>0x7fffffff ) {
                 program->error("global variable '" + var->name + "' is too big", "", "",
                     var->at,CompilationError::exceeds_global);
             }
@@ -671,7 +671,7 @@ namespace das {
                             var->init->at, CompilationError::cant_local);
                     }
                 }
-                if ( sizeOf(var->type)>0x7fffffff ) {
+                if ( var->type->getSizeOf64(structSizes)>0x7fffffff ) {
                     program->error("local variable " + var->name + " is too big", "", "",
                         var->at,CompilationError::exceeds_local);
                 }
@@ -992,7 +992,7 @@ namespace das {
         }
         virtual void preVisit ( ExprAscend * expr ) override {
             Visitor::preVisit(expr);
-            auto size = sizeOf(expr->subexpr->type);
+            auto size = expr->subexpr->type->getSizeOf64(structSizes);
             if ( size>0x7fffffff ) {
                 program->error("can't ascend type which is too big", "", "",
                     expr->at, CompilationError::exceeds_type);
@@ -1004,7 +1004,7 @@ namespace das {
         }
         virtual void preVisit ( ExprNew * expr ) override {
             Visitor::preVisit(expr);
-            auto size = sizeOf(expr->typeexpr);
+            auto size = expr->typeexpr->getSizeOf64(structSizes);
             if ( size>0x7fffffff ) {
                 program->error("can't new to a type that is too big", "", "",
                     expr->at, CompilationError::exceeds_type);
@@ -1141,14 +1141,6 @@ namespace das {
             return Visitor::visit(fn);
         }
         das_hash_map<Structure *, uint64_t> structSizes;
-        uint64_t sizeOf ( const TypeDecl * type ) {
-            const TypeDecl * base = type;
-            while ( base && (base->baseType==Type::tFixedArray || base->baseType==Type::tDistinct) ) base = base->firstType;
-            if ( !base || base->baseType!=Type::tStructure || !base->structType ) return type->getSizeOf64();
-            auto it = structSizes.find(base->structType);
-            if ( it==structSizes.end() ) it = structSizes.emplace(base->structType, base->getBaseSizeOf64()).first;
-            return it->second * type->getCountOf64();
-        }
         virtual void preVisitArgument ( Function * fn, const VariablePtr & var, bool lastArg ) override {
             Visitor::preVisitArgument(fn, var, lastArg);
             if ( checkUnusedArgument ) {
@@ -1158,7 +1150,7 @@ namespace das {
                         var->at, CompilationError::invalid_function_argument);
                 }
             }
-            if ( sizeOf(var->type)>0x7fffffff ) {
+            if ( var->type->getSizeOf64(structSizes)>0x7fffffff ) {
                 program->error("argument variable " + var->name + " is too big", "", "",
                     var->at,CompilationError::exceeds_argument);
             }
@@ -1187,14 +1179,14 @@ namespace das {
                         var->at, CompilationError::invalid_block_argument);
                 }
             }
-            if ( sizeOf(var->type)>0x7fffffff ) {
+            if ( var->type->getSizeOf64(structSizes)>0x7fffffff ) {
                 program->error("block argument variable " + var->name + " is too big", "", "",
                     var->at,CompilationError::exceeds_argument);
             }
         }
         virtual void preVisit ( ExprMakeStruct * mks ) override {
             Visitor::preVisit(mks);
-            if ( mks->makeType && sizeOf(mks->makeType)>0x7fffffff ) {
+            if ( mks->makeType && mks->makeType->getSizeOf64(structSizes)>0x7fffffff ) {
                 program->error("can't make a value of a type that is too big", "", "",
                     mks->at, CompilationError::exceeds_type);
             }
