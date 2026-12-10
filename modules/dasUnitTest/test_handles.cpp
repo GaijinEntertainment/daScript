@@ -792,7 +792,7 @@ Module_UnitTest::Module_UnitTest() : Module("UnitTest") {
     addAlias(typeFactory<Point3>::make(lib));
     addVectorAnnotation<Point3Array>(this,lib,new Point3ArrayAnnotation(lib));
     addCtorAndUsing<Point3Array>(*this, lib, "Point3Array", "Point3Array");
-    addFunction( new BuiltInFn<SimNode_WideBumpNoIntrinsic, vint8, vint8>("wide_bump_no_intrinsic", lib, "wide_bump_no_intrinsic") );
+    addFunction( makeBuiltInFn<SimNode_WideBumpNoIntrinsic, vint8, vint8>("wide_bump_no_intrinsic", lib, "wide_bump_no_intrinsic") );
     addExtern<DAS_BIND_FUN(testWideScale)>(*this, lib, "test_wide_scale",
         SideEffects::none, "testWideScale")->args({"v","k"});
     addExtern<DAS_BIND_FUN(testWideSum)>(*this, lib, "test_wide_sum",

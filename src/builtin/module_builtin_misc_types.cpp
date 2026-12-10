@@ -265,11 +265,11 @@ namespace das
         addExternInline<DAS_BIND_FUN(enum64u_to_uint64)>(*this, lib, "uint64", SideEffects::none, "uint64_t")->arg("src");
         // function
         addFunctionBasic<Func>(*this,lib);
-        addFunction( (new BuiltInFn<Sim_EqFunPtr, bool,const Func,const void *>("==",lib,"==",false)) );
-        addFunction( (new BuiltInFn<Sim_NEqFunPtr,bool,const Func,const void *>("!=",lib,"!=",false)) );
+        addFunction( (makeBuiltInFn<Sim_EqFunPtr, bool,const Func,const void *>("==",lib,"==",false)) );
+        addFunction( (makeBuiltInFn<Sim_NEqFunPtr,bool,const Func,const void *>("!=",lib,"!=",false)) );
         // lambda
-        addFunction( (new BuiltInFn<Sim_EqLambdaPtr, bool,const Lambda,const void *>("==",lib,"==",false)) );
-        addFunction( (new BuiltInFn<Sim_NEqLambdaPtr,bool,const Lambda,const void *>("!=",lib,"!=",false)) );
+        addFunction( (makeBuiltInFn<Sim_EqLambdaPtr, bool,const Lambda,const void *>("==",lib,"==",false)) );
+        addFunction( (makeBuiltInFn<Sim_NEqLambdaPtr,bool,const Lambda,const void *>("!=",lib,"!=",false)) );
         // string
         addFunctionBasic<char *>(*this,lib);
         addFunctionOrdered<char *>(*this,lib);

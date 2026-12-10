@@ -1048,20 +1048,8 @@ namespace das
         virtual string getAotBasicName() const override {
             return cppName.empty() ? name : cppName;
         }
-        FunctionPtr arg ( const char * argName ) {
-            DAS_VERIFYF(arguments.size() == 1, "during a processing of the '%s' function\n", cppName.c_str());
-            arguments[0]->name = argName;
-            return this;
-        }
-        FunctionPtr args ( std::initializer_list<const char *> argList ) {
-            if ( argList.size()==0 ) return this;
-            DAS_VERIFYF(argList.size() == arguments.size(), "during a processing of the '%s' function\n", cppName.c_str());
-            int argIndex = 0;
-            for ( const char * arg : argList ) {
-                arguments[argIndex++]->name = arg;
-            }
-            return this;
-        }
+        FunctionPtr arg ( const char * argName );
+        FunctionPtr args ( std::initializer_list<const char *> argList );
         virtual void * getBuiltinAddress() const { return nullptr; }
         const char * builtinLinkName = nullptr;     // the symbol of getBuiltinAddress, when the bind knows it
     public:
@@ -1071,6 +1059,8 @@ namespace das
     public:
         string cppName;
     };
+
+    typedef vector<TypeDeclPtr> (*BuiltinArgMaker) ( const ModuleLibrary & lib );
 
     template <typename RetT, typename ...Args>
     ___noinline vector<TypeDeclPtr> makeBuiltinArgs ( const ModuleLibrary & lib ) {

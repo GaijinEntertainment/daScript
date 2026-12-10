@@ -1114,6 +1114,22 @@ namespace das {
         }
     }
 
+    FunctionPtr BuiltInFunction::arg ( const char * argName ) {
+        DAS_VERIFYF(arguments.size() == 1, "during a processing of the '%s' function\n", cppName.c_str());
+        arguments[0]->name = argName;
+        return this;
+    }
+
+    FunctionPtr BuiltInFunction::args ( std::initializer_list<const char *> argList ) {
+        if ( argList.size()==0 ) return this;
+        DAS_VERIFYF(argList.size() == arguments.size(), "during a processing of the '%s' function\n", cppName.c_str());
+        int argIndex = 0;
+        for ( const char * arg : argList ) {
+            arguments[argIndex++]->name = arg;
+        }
+        return this;
+    }
+
     void BuiltInFunction::constructExternal (const vector<TypeDeclPtr> & args ) {
         this->totalStackSize = sizeof(Prologue);
         for ( size_t argi=1; argi != args.size(); ++argi ) {
