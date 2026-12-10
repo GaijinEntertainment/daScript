@@ -645,6 +645,11 @@ namespace das {
             ModuleLibrary lib(this);
             lib.addBuiltInModule();
             addConstant<bool>(*this, "DAS_FAST_INTEGER_MOD", DAS_FAST_INTEGER_MOD != 0);
+#if defined(_TARGET_SIMD_SSE)
+            addConstant<int>(*this, "DAS_VECMATH_SSE", _TARGET_SIMD_SSE);
+#else
+            addConstant<int>(*this, "DAS_VECMATH_SSE", 0);
+#endif
             addBuiltinDependency(lib, Module::require("rtti_core"));
             addBuiltinDependency(lib, Module::require("ast_core"));
             addExternInline<DAS_BIND_FUN(das_invoke_code)>(*this, lib, "invoke_code",
