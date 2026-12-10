@@ -140,6 +140,19 @@ def renameCall(var self : Template; name : string; newName : das_string) {
     self.call2name |> insert(name, string(newName))
 }
 
+def private renamed(tab : table<string; string>; name : das_string; var res : string&) : bool {
+    var found = false
+    if (!empty(tab)) {
+        peek(name) $(n) {
+            tab |> get(n) $(v) {
+                res = v
+                found = true
+            }
+        }
+    }
+    return found
+}
+
 class private TemplateVisitor : AstVisitor {
     //! AST visitor that applies template substitutions.
     @do_not_delete rules : Template?
@@ -164,54 +177,54 @@ class private TemplateVisitor : AstVisitor {
     }
     def override preVisitExprMakeStructField(expr : ExprMakeStruct?; index : int; var decl : MakeFieldDeclPtr; last : bool) : void {
         //! Visits structure field declaration and applies field renaming rules.
-        let fname = string(decl.name)
-        if (rules.field2name |> key_exists(fname)) {
-            decl.name := rules.field2name |> get_value(fname)
+        var fname : string
+        if (renamed(rules.field2name, decl.name, fname)) {
+            decl.name := fname
         }
     }
     def override visitExprIsVariant(var expr : ExprIsVariant?) : Expression? {
         //! Visits is-variant expression and applies field renaming rules.
-        let fname = string(expr.name)
-        if (rules.field2name |> key_exists(fname)) {
-            expr.name := rules.field2name |> get_value(fname)
+        var fname : string
+        if (renamed(rules.field2name, expr.name, fname)) {
+            expr.name := fname
         }
         return expr
     }
     def override visitExprAsVariant(var expr : ExprAsVariant?) : Expression? {
         //! Visits as-variant expression and applies field renaming rules.
-        let fname = string(expr.name)
-        if (rules.field2name |> key_exists(fname)) {
-            expr.name := rules.field2name |> get_value(fname)
+        var fname : string
+        if (renamed(rules.field2name, expr.name, fname)) {
+            expr.name := fname
         }
         return expr
     }
     def override visitExprSafeAsVariant(var expr : ExprSafeAsVariant?) : Expression? {
         //! Visits safe-as-variant expression and applies field renaming rules.
-        let fname = string(expr.name)
-        if (rules.field2name |> key_exists(fname)) {
-            expr.name := rules.field2name |> get_value(fname)
+        var fname : string
+        if (renamed(rules.field2name, expr.name, fname)) {
+            expr.name := fname
         }
         return expr
     }
     def override visitExprSafeField(var expr : ExprSafeField?) : Expression? {
         //! Visits safe-field expression and applies field renaming rules.
-        let fname = string(expr.name)
-        if (rules.field2name |> key_exists(fname)) {
-            expr.name := rules.field2name |> get_value(fname)
+        var fname : string
+        if (renamed(rules.field2name, expr.name, fname)) {
+            expr.name := fname
         }
         return expr
     }
     def override visitExprField(var expr : ExprField?) : Expression? {
         //! Visits field expression and applies field renaming rules.
-        let fname = string(expr.name)
-        if (rules.field2name |> key_exists(fname)) {
-            expr.name := rules.field2name |> get_value(fname)
+        var fname : string
+        if (renamed(rules.field2name, expr.name, fname)) {
+            expr.name := fname
         }
         var ev = expr.value ?as ExprVar
         if (ev == null) {
             ev = (expr.value ?as ExprRef2Value) ?as ExprVar
         }
-        if (ev != null) {
+        if (ev != null && !empty(rules.kaboomVar)) {
             let kv = string(ev.name)
             if (rules.kaboomVar |> key_exists(kv)) {
                 let ps = rules.kaboomVar[kv]
@@ -222,18 +235,18 @@ class private TemplateVisitor : AstVisitor {
     }
     def override visitExprAddr(var expr : ExprAddr?) : Expression? {
         //! Visits address-of expression and applies variable renaming rules.
-        let vn = string(expr.target)
-        if (key_exists(rules.var2name, vn)) {
-            expr.target := rules.var2name |> get_value(vn)
+        var vn : string
+        if (renamed(rules.var2name, expr.target, vn)) {
+            expr.target := vn
         }
         return expr
     }
     def override visitExprLet(var expr : ExprLet?) : Expression? {
         //! Visits let expression and applies variable renaming rules.
         for (v in expr.variables) {
-            let vn = string(v.name)
-            if (key_exists(rules.var2name, vn)) {
-                v.name := rules.var2name |> get_value(vn)
+            var vn : string
+            if (renamed(rules.var2name, v.name, vn)) {
+                v.name := vn
             }
         }
         return expr
@@ -247,15 +260,18 @@ class private TemplateVisitor : AstVisitor {
     }
     def override visitExprVar(var expr : ExprVar?) : Expression? {
         //! Variable rename + bare-var substitution. When the direct parent is an ``ExprRef2Value`` wrapping THIS ExprVar, defer to ``visitExprRef2Value`` (which strips the wrapper as part of the substitution); otherwise the bare-var rule fires first and leaves an orphan wrapper around the replacement.
-        let vn = string(expr.name)
-        if (key_exists(rules.var2name, vn)) {
-            expr.name := rules.var2name |> get_value(vn)
+        if (in_r2v_direct_var == 0 && !empty(rules.var2expr)) {
+            let vn = string(expr.name)
+            if (key_exists(rules.var2expr, vn)) {
+                var rexpr = clone_expression(unsafe(rules.var2expr[vn]))
+                stamp_missing_at(rexpr, expr.at)
+                rexpr.at = expr.at
+                return rexpr
+            }
         }
-        if (in_r2v_direct_var == 0 && key_exists(rules.var2expr, vn)) {
-            var rexpr = clone_expression(unsafe(rules.var2expr[vn]))
-            stamp_missing_at(rexpr, expr.at)
-            rexpr.at = expr.at
-            return rexpr
+        var nn : string
+        if (renamed(rules.var2name, expr.name, nn)) {
+            expr.name := nn
         }
         return expr
     }
@@ -263,6 +279,9 @@ class private TemplateVisitor : AstVisitor {
         //! Peel-and-substitute: when the wrapped ``ExprVar`` matches a ``var2expr`` rule, return the replacement directly — stripping the typer-inserted wrapper that would otherwise be left orphaned around a non-reference value (which trips ``can only dereference a reference``).
         if (expr.subexpr is ExprVar) {
             in_r2v_direct_var--
+            if (empty(rules.var2expr)) {
+                return expr
+            }
             let vvar = expr.subexpr as ExprVar
             let vn = string(vvar.name)
             if (key_exists(rules.var2expr, vn)) {
@@ -307,6 +326,9 @@ class private TemplateVisitor : AstVisitor {
     }
     def override visitTypeDecl(var typ : TypeDeclPtr) : TypeDeclPtr {
         //! Visits type declaration and applies type replacement rules.
+        if (empty(rules.type2etype) && empty(rules.type2type) && empty(rules.struct2etype)) {
+            return <- typ
+        }
         var tyyp = clone_type(typ)
         replaceAlias(tyyp)
         return <- tyyp
@@ -314,9 +336,9 @@ class private TemplateVisitor : AstVisitor {
     def override preVisitExprFor(var expr : ExprFor?) : void {
         //! Visits for-loop expression and applies variable renaming rules.
         for (it in expr.iterators) {
-            let itn = string(it)
-            if (key_exists(rules.var2name, itn)) {
-                it := rules.var2name |> get_value(itn)
+            var itn : string
+            if (renamed(rules.var2name, it, itn)) {
+                it := itn
             }
         }
     }
