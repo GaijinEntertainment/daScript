@@ -2886,6 +2886,13 @@ def private crd_hc_routed(r : CudRdec; var s : void?; L : CudLayer; nrows : int6
     if (L.b1 < 0l) {   // no shared expert fed the stored normed row: the experts' feed is the first
         crd_rq_rows(s, L.fe1, r.xb, r.xq, r.xs, r.dim * nrows)
     }
+    let beside = L.b1 >= 0l && !crd_gu_mixed(L) && cud_alt(CUD_ALT_SHARED_SIDE)   // a mixed pair rewrites the feed the picks read
+    if (beside) {
+        var side = g_cud.side.streams[0]
+        cuda_event_record(g_cud.side.fork, s)
+        cuda_stream_wait_event(side, g_cud.side.fork)
+        crd_shared_tail(r, side, L, nrows)
+    }
     let feed = crd_moe_picks(r, s, L, nrows)
     crd_moe_slot_rows(r, s, L, nrows, feed.xq, feed.xs)
     var pcc = GkMoeCombArgs(n = uint(r.dim), k = uint(r.k), r0 = 0u, r1 = uint(nrows * r.k))
@@ -2894,7 +2901,12 @@ def private crd_hc_routed(r : CudRdec; var s : void?; L : CudLayer; nrows : int6
     } else {
         enc_combine_cls(s, fixed_array(r.hacc_dev, r.moe_ident, r.moe_w, r.edown), pcc, nrows)
     }
-    crd_shared_tail(r, s, L, nrows)
+    if (beside) {
+        cuda_event_record(g_cud.side.joins[0], g_cud.side.streams[0])
+        cuda_stream_wait_event(s, g_cud.side.joins[0])
+    } else {
+        crd_shared_tail(r, s, L, nrows)
+    }
 }
 
 //! a layer's dense gate, up and act over `nrows` rows into the hidden feed (hq, hs): the FFN's front, and the shared expert's
