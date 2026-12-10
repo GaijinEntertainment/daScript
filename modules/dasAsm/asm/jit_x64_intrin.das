@@ -169,21 +169,156 @@ def private make_vector(var f : JitFrame; expr : ExprCall const?) : bool {
     return true
 }
 
-//! the interpreter's order: square both lanes, add lane 1 to lane 0,
-//! take the root
-def private vector_length(var f : JitFrame; expr : ExprCall const?) : bool {
-    return false if (expr.arguments[0]._type.baseType != Type.tFloat2)
+//! the sum of the lanes of xmm0, left in lane 0 of xmm1. Float
+//! addition keeps the order, and the runtime has its own for each
+//! sum: of three lanes it adds x and y first, or with `z_first` x and
+//! z; of four it adds x + y and z + w and then the two, or with
+//! `crossed` x + z and y + w
+def private sum_lanes(var f : JitFrame; lanes : int; z_first, crossed : bool) {
+    assume a = f.prog.a
+    a |> sse(Sse.movaps, Reg.xmm1, Reg.xmm0)
+    if (lanes == 4) {
+        a |> shufps(Reg.xmm1, Reg.xmm1, crossed ? 78 : 245)
+        a |> sse(Sse.addps, Reg.xmm1, Reg.xmm0)
+        a |> sse(Sse.movaps, Reg.xmm0, Reg.xmm1)
+        a |> shufps(Reg.xmm0, Reg.xmm0, crossed ? 85 : 170)
+        a |> sse(Sse.addss, Reg.xmm1, Reg.xmm0)
+        return
+    }
+    //! two lanes have no z to add first
+    a |> shufps(Reg.xmm1, Reg.xmm1, z_first && lanes == 3 ? 170 : 85)
+    a |> sse(Sse.addss, Reg.xmm1, Reg.xmm0)
+    if (lanes == 3) {
+        a |> shufps(Reg.xmm0, Reg.xmm0, z_first ? 85 : 170)
+        a |> sse(Sse.addss, Reg.xmm1, Reg.xmm0)
+    }
+}
+
+//! how many lanes a float vector has; 0 for any other type
+def private float_lanes(t : TypeDeclPtr) : int =>
+    getVectorElementType(t.baseType) == Type.tFloat ? getVectorElementCount(t.baseType) : 0
+
+//! the family of the dot product: `dot(a, b)`, `length_sq(a)`,
+//! `length(a)`, `inv_length(a)`, and `distance`, `distance_sq`,
+//! `inv_distance` and `inv_distance_sq` of two points, which are the
+//! same of their difference. The lanes are multiplied and summed as
+//! the host's build of the runtime sums a dot product - of three
+//! lanes an SSE4 build adds x and z first - then the root is taken,
+//! and one is divided by the answer, as the name says
+def private vector_dot(var f : JitFrame; expr : ExprCall const?) : bool {
+    let lanes = float_lanes(expr.arguments[0]._type)
+    return false if (lanes == 0)
+    assume name = expr.func.name
+    let two = length(expr.arguments) == 2
+    //! the runtime's inv_distance_sq of two lanes sums three
+    return false if ((two && float_lanes(expr.arguments[1]._type) != lanes)
+                     || (name == "inv_distance_sq" && lanes == 2))
+    var b = Loc()
+    if (two) {
+        b = f->take(expr.arguments[1])
+    }
     let l = f->take(expr.arguments[0])
     let d = f->alloc(32, true)
     f->load(Reg.xmm0, l)
-    f.prog.a |> sse(Sse.mulps, Reg.xmm0, Reg.xmm0)
-    f.prog.a |> sse(Sse.movaps, Reg.xmm1, Reg.xmm0)
-    f.prog.a |> shufps(Reg.xmm1, Reg.xmm1, 85)
-    f.prog.a |> sse(Sse.addss, Reg.xmm0, Reg.xmm1)
-    f->fresh(d)
-    f.prog.a |> sse(Sse.sqrtss, d, Reg.xmm0)
+    if (two) {
+        f->load(Reg.xmm1, b)
+        f.prog.a |> sse(name == "dot" ? Sse.mulps : Sse.subps, Reg.xmm0, Reg.xmm1)
+    }
+    if (name != "dot") {
+        f.prog.a |> sse(Sse.mulps, Reg.xmm0, Reg.xmm0)
+    }
+    sum_lanes(f, lanes, f.prog.vecmath_sse >= 4, false)
+    if (name == "length" || name == "inv_length" || name == "distance"
+        || name == "inv_distance") {
+        f.prog.a |> sse(Sse.sqrtss, Reg.xmm1, Reg.xmm1)
+    }
+    if (name == "inv_length" || name == "inv_distance" || name == "inv_distance_sq") {
+        f->load(Reg.xmm0, Loc(kind = LocKind.imm, imm = 1065353216l, bits = 32, fp = true))
+        f.prog.a |> sse(Sse.divss, Reg.xmm0, Reg.xmm1)
+        f.prog.a |> sse(Sse.movaps, d, Reg.xmm0)
+    } else {
+        f.prog.a |> sse(Sse.movaps, d, Reg.xmm1)
+    }
     f->release(l)
+    f->release(b)
     f->finish(expr, d, 32)
+    return true
+}
+
+//! `hadd`, `hmin` and `hmax`: the lanes of a float vector added, or
+//! the least or the greatest of them, in the order the runtime takes
+//! them. Its sum of four lanes pairs x with y in an SSE4 build and x
+//! with z in an SSE2 one; its least of three is min(x, min(y, z)), of
+//! four min(min(x, y), min(z, w)), and min(a, b) is a where a < b and
+//! b otherwise, a NaN among them too
+def private vector_reduce(var f : JitFrame; expr : ExprCall const?) : bool {
+    let lanes = float_lanes(expr.arguments[0]._type)
+    return false if (lanes == 0)
+    assume a = f.prog.a
+    let d = f->alloc(32, true)
+    if (index_of(d) < 2) {
+        //! three registers are at work below: the answer needs one of its own
+        f->release(Loc(kind = LocKind.reg, reg = d, bits = 32, fp = true))
+        return false
+    }
+    let l = f->take(expr.arguments[0])
+    f->load(Reg.xmm0, l)
+    f->release(l)
+    if (expr.func.name == "hadd") {
+        sum_lanes(f, lanes, false, f.prog.vecmath_sse < 4)
+        a |> sse(Sse.movaps, d, Reg.xmm1)
+        f->finish(expr, d, 32)
+        return true
+    }
+    let least = expr.func.name == "hmin"
+    let one = least ? Sse.minss : Sse.maxss
+    a |> sse(Sse.movaps, Reg.xmm1, Reg.xmm0)
+    if (lanes == 3) {
+        a |> sse(Sse.movaps, d, Reg.xmm0)
+        a |> shufps(d, d, 170)
+        a |> shufps(Reg.xmm1, Reg.xmm1, 85)
+        a |> sse(one, Reg.xmm1, d)
+        a |> sse(one, Reg.xmm0, Reg.xmm1)
+    } else {
+        a |> shufps(Reg.xmm1, Reg.xmm1, 57)
+        if (lanes == 4) {
+            a |> sse(least ? Sse.minps : Sse.maxps, Reg.xmm0, Reg.xmm1)
+            a |> sse(Sse.movaps, Reg.xmm1, Reg.xmm0)
+            a |> shufps(Reg.xmm1, Reg.xmm1, 78)
+        }
+        a |> sse(one, Reg.xmm0, Reg.xmm1)
+    }
+    a |> sse(Sse.movaps, d, Reg.xmm0)
+    f->finish(expr, d, 32)
+    return true
+}
+
+//! `cross(a, b)` of two float3: a.yzx * b.zxy - a.zxy * b.yzx, each
+//! product rounded on its own as the runtime rounds it
+def private vector_cross(var f : JitFrame; expr : ExprCall const?) : bool {
+    return false if (float_lanes(expr.arguments[0]._type) != 3
+                     || float_lanes(expr.arguments[1]._type) != 3)
+    assume a = f.prog.a
+    let d = f->alloc(128, true)
+    if (index_of(d) < 2) {
+        f->release(Loc(kind = LocKind.reg, reg = d, bits = 128, fp = true))
+        return false
+    }
+    let r = f->take(expr.arguments[1])
+    let l = f->take(expr.arguments[0])
+    f->load(Reg.xmm0, l)
+    f->load(Reg.xmm1, r)
+    f->release(l)
+    f->release(r)
+    a |> sse(Sse.movaps, d, Reg.xmm0)
+    a |> shufps(d, d, 201)
+    a |> shufps(Reg.xmm1, Reg.xmm1, 210)
+    a |> sse(Sse.mulps, d, Reg.xmm1)
+    a |> shufps(Reg.xmm0, Reg.xmm0, 210)
+    a |> shufps(Reg.xmm1, Reg.xmm1, 210)
+    a |> sse(Sse.mulps, Reg.xmm0, Reg.xmm1)
+    a |> sse(Sse.subps, d, Reg.xmm0)
+    f->finish(expr, d, 96, 3)
     return true
 }
 
@@ -196,17 +331,9 @@ def private is_integer(t : TypeDeclPtr) : bool {
         || b == Type.tInt8 || b == Type.tUInt8 || b == Type.tInt16 || b == Type.tUInt16)
 }
 
-//! the number an integer constant of `bits` bits stands for, and the
-//! form a constant of `bits` bits is kept in: a value narrower than
-//! 32 bits is kept zero-extended, a 32-bit one as its bit pattern
+//! the form a constant of `bits` bits is kept in: a value narrower
+//! than 32 bits zero-extended, a 32-bit one as its bit pattern
 //! sign-extended
-def private constant_value(imm : int64; bits : int; sx : bool) : int64 {
-    return imm if (bits == 64)
-    return (sx ? int64(int(imm)) : int64(uint(imm))) if (bits == 32)
-    let cut = 64 - bits
-    return sx ? (imm << int64(cut)) >> int64(cut) : imm
-}
-
 def private constant_form(value : int64; bits : int) : int64 {
     return value if (bits == 64)
     return int64(int(value)) if (bits == 32)
@@ -362,6 +489,142 @@ def private square_root(var f : JitFrame; expr : ExprCall const?) : bool {
     return true
 }
 
+//! `value * stride` into rcx, as the runtime's function computes it:
+//! a product in the width of `value`, then widened by the sign of its
+//! type
+def private pointer_bytes(var f : JitFrame; value, stride : Expression const?) {
+    let v = f->take(value)
+    let s = f->take(stride)
+    let count = gp(v.bits, 1)
+    f->load(count, v)
+    if (v.bits == 64 && s.kind != LocKind.imm) {
+        f->load(Reg.edx, s)
+        f.prog.a |> movsxd(Reg.rdx, Reg.edx)
+        f.prog.a |> imul(Reg.rcx, Reg.rdx)
+    } elif (s.kind != LocKind.imm || s.imm != 1l) {
+        f->imul_loc(count, s)
+    }
+    if (v.bits == 32 && is_signed(value._type)) {
+        f.prog.a |> movsxd(Reg.rcx, Reg.ecx)
+    }
+    f->release(v)
+    f->release(s)
+}
+
+//! the place of the pointer a builtin changes: the register it lives
+//! in, or memory; none with the function failed when it has no such
+//! place
+def private pointer_target(var f : JitFrame; expr : ExprCall const?) : Loc {
+    let held = f->take_loc(expr.arguments[0])
+    return held if (held.homed)
+    let target = f->direct(held)
+    if (target.kind != LocKind.mem) {
+        f->fail("{expr.name} of a pointer with no place in memory", expr.at)
+        return Loc()
+    }
+    return target
+}
+
+//! `p + n` and `p - n`: the pointer moved by `n` elements of `stride`
+//! bytes
+def private pointer_step(var f : JitFrame; expr : ExprCall const?) : bool {
+    return false if (length(expr.arguments) != 3 || !is_whole(expr.arguments[1]._type)
+                     || scalar_bits(expr.arguments[2]._type) != 32)
+    let d = f->own_reg(f->take(expr.arguments[0]))
+    pointer_bytes(f, expr.arguments[1], expr.arguments[2])
+    f.prog.a |> alu(expr.func.name == "i_das_ptr_sub" ? Alu.sub : Alu.add, d, Reg.rcx)
+    f->finish(expr, d, 64)
+    return true
+}
+
+//! `p += n` and `p -= n`: the pointer in memory moves by `n`
+//! elements. The bytes are computed first: reaching the pointer may
+//! go through ADDR, which the next value read would take
+def private pointer_move(var f : JitFrame; expr : ExprCall const?) : bool {
+    return false if (length(expr.arguments) != 3 || !is_whole(expr.arguments[1]._type)
+                     || scalar_bits(expr.arguments[2]._type) != 32)
+    pointer_bytes(f, expr.arguments[1], expr.arguments[2])
+    let target = pointer_target(f, expr)
+    return true if (target.kind == LocKind.none)
+    move_pointer(f, target, expr.func.name == "i_das_ptr_set_sub" ? Alu.sub : Alu.add,
+                 Loc(kind = LocKind.reg, reg = Reg.rcx, bits = 64))
+    f->done(expr)
+    return true
+}
+
+//! the pointer at `target` moves by `by`: a constant number of bytes,
+//! or the bytes in rcx
+def private move_pointer(var f : JitFrame; target : Loc; op : Alu; by : Loc) {
+    let fixed = by.kind == LocKind.imm
+    if (target.homed && fixed) {
+        f.prog.a |> alu(op, target.reg, int(by.imm))
+    } elif (target.homed) {
+        f.prog.a |> alu(op, target.reg, Reg.rcx)
+    } elif (fixed) {
+        f.prog.a |> alu(op, sized(target.mem, 64), int(by.imm))
+    } else {
+        f.prog.a |> alu(op, target.mem, Reg.rcx)
+    }
+    f->release(target)
+}
+
+//! `p++` and `p--`: the pointer in memory moves by `stride` bytes
+def private pointer_bump(var f : JitFrame; expr : ExprCall const?) : bool {
+    return false if (length(expr.arguments) != 2 || scalar_bits(expr.arguments[1]._type) != 32)
+    let s = f->take(expr.arguments[1])
+    if (s.kind != LocKind.imm) {
+        f->load(Reg.ecx, s)
+        f.prog.a |> movsxd(Reg.rcx, Reg.ecx)
+    }
+    f->release(s)
+    let target = pointer_target(f, expr)
+    return true if (target.kind == LocKind.none)
+    move_pointer(f, target, expr.func.name == "i_das_ptr_dec" ? Alu.sub : Alu.add, s)
+    f->done(expr)
+    return true
+}
+
+//! `ctz` and `clz` of a 32- or 64-bit number: the bit scans the
+//! runtime's functions are. They leave zero undefined, and so does
+//! this
+def private bit_scan(var f : JitFrame; expr : ExprCall const?) : bool {
+    return false if (length(expr.arguments) != 1)
+    let bits = scalar_bits(expr.arguments[0]._type)
+    return false if (bits != 32 && bits != 64)
+    let d = f->own_reg(f->take(expr.arguments[0]))
+    let r = gp(bits, index_of(d))
+    if (expr.func.name == "ctz") {
+        f.prog.a |> bsf(r, r)
+    } else {
+        f.prog.a |> bsr(r, r)
+        f.prog.a |> alu(Alu.xor, r, bits - 1)
+    }
+    f->finish(expr, d, bits)
+    return true
+}
+
+//! `p - q`: the bytes between two pointers divided by `stride`, a
+//! signed division as the runtime's function does it
+def private pointer_distance(var f : JitFrame; expr : ExprCall const?) : bool {
+    return false if (length(expr.arguments) != 3 || scalar_bits(expr.arguments[2]._type) != 32)
+    let a = f->take(expr.arguments[0])
+    let b = f->take(expr.arguments[1])
+    let s = f->take(expr.arguments[2])
+    f->load(Reg.rax, a)
+    f->alu_loc(Alu.sub, Reg.rax, b)
+    if (s.kind != LocKind.imm || s.imm != 1l) {
+        f->load(Reg.ecx, s)
+        f.prog.a |> movsxd(Reg.rcx, Reg.ecx)
+        f.prog.a |> cqo()
+        f.prog.a |> unary(Unary.idiv, Reg.rcx)
+    }
+    f->release(a)
+    f->release(b)
+    f->release(s)
+    f->result(expr, Reg.rax, 64)
+    return true
+}
+
 //! `length` of a dynamic array: the size field of its header
 def private array_length(var f : JitFrame; expr : ExprCall const?) : bool {
     return false if (length(expr.arguments) != 1 || expr.arguments[0]._type.baseType != Type.tArray)
@@ -476,6 +739,7 @@ let private INTRINSICS <- {
     intrinsic_key("$", "urange") => @@make_range,
     intrinsic_key("$", "range64") => @@make_range,
     intrinsic_key("$", "urange64") => @@make_range,
+    intrinsic_key("$", "interval") => @@make_range,
     intrinsic_key("$", "vfloat8") => @@make_wide,
     intrinsic_key("$", "vfloat16") => @@make_wide,
     intrinsic_key("$", "vint8") => @@make_wide,
@@ -506,10 +770,35 @@ let private INTRINSICS <- {
     intrinsic_key("$", "uint3") => @@make_vector,
     intrinsic_key("$", "uint4") => @@make_vector,
     intrinsic_key("$", "length") => @@array_length,
+    intrinsic_key("$", "ctz") => @@bit_scan,
+    intrinsic_key("$", "clz") => @@bit_scan,
+    intrinsic_key("$", "i_das_ptr_add") => @@pointer_step,
+    intrinsic_key("$", "i_das_ptr_sub") => @@pointer_step,
+    intrinsic_key("$", "i_das_ptr_set_add") => @@pointer_move,
+    intrinsic_key("$", "i_das_ptr_set_sub") => @@pointer_move,
+    intrinsic_key("$", "i_das_ptr_inc") => @@pointer_bump,
+    intrinsic_key("$", "i_das_ptr_dec") => @@pointer_bump,
+    intrinsic_key("$", "i_das_ptr_diff") => @@pointer_distance,
     intrinsic_key("math", "sqrt") => @@square_root,
     intrinsic_key("math", "rcp_est") => @@rcp_est,
-    intrinsic_key("math", "length") => @@vector_length
+    intrinsic_key("math", "length") => @@vector_dot,
+    intrinsic_key("math", "length_sq") => @@vector_dot,
+    intrinsic_key("math", "dot") => @@vector_dot,
+    intrinsic_key("math", "inv_length") => @@vector_dot,
+    intrinsic_key("math", "distance") => @@vector_dot,
+    intrinsic_key("math", "distance_sq") => @@vector_dot,
+    intrinsic_key("math", "inv_distance") => @@vector_dot,
+    intrinsic_key("math", "inv_distance_sq") => @@vector_dot,
+    intrinsic_key("math", "hadd") => @@vector_reduce,
+    intrinsic_key("math", "hmin") => @@vector_reduce,
+    intrinsic_key("math", "hmax") => @@vector_reduce,
+    intrinsic_key("math", "cross") => @@vector_cross
 }
+
+//! true for a builtin that has a handler: a call of it compiles to
+//! code of its own, with no call in it
+def is_jit_intrinsic(func : Function const?) : bool =>
+    INTRINSICS |> key_exists(intrinsic_key(string(func._module.name), string(func.name)))
 
 //! lowers a call of a builtin that has a handler; the answer is
 //! whether one took it

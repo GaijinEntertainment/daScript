@@ -13,13 +13,20 @@ module jit_x64_unwind shared public
 //! registers pushed, then one `sub rsp`
 struct UnwindFrame {
     begin : int         //! where the frame's code starts in the blob
-    push_at : int[8]    //! the offset from `begin` after each push
-    push_reg : int[8]   //! the register each push saved, by its number
+    push_at : int[10]   //! the offset from `begin` after each push
+    push_reg : int[10]  //! the register each push saved, by its number
     pushes : int
     //! the offset from `begin` after `sub rsp`: the length of the
     //! prologue
     alloc_at : int
     alloc : int         //! the bytes `sub rsp` takes
+    //! the xmm registers saved in the frame after that: each one's
+    //! number, the offset from `begin` after its save, and where it is
+    //! kept, in bytes above rsp
+    xmm_reg : int[10]
+    xmm_at : int[10]
+    xmm_off : int[10]
+    xmm_saves : int
 }
 
 //! a stretch of code and the frame it runs in; `entry` when the
@@ -39,6 +46,13 @@ struct UnwindRange {
 def unwind_info(frame : UnwindFrame; entry : bool) : array<uint8> {
     var slots : array<uint>
     slots |> reserve(frame.pushes + 3)
+    for (i in range(frame.xmm_saves)) {
+        //! UWOP_SAVE_XMM128: the register, then its place in 16-byte units
+        let k = frame.xmm_saves - 1 - i
+        slots |> push((entry ? uint(frame.xmm_at[k]) : 0u)
+            | ((8u | (uint(frame.xmm_reg[k]) << 4u)) << 8u))
+        slots |> push(uint(frame.xmm_off[k] / 16))
+    }
     let after_alloc = entry ? uint(frame.alloc_at) : 0u
     if (frame.alloc > 0 && frame.alloc <= 128) {
         slots |> push(after_alloc | ((2u | (uint(frame.alloc / 8 - 1) << 4u)) << 8u))
@@ -57,7 +71,8 @@ def unwind_info(frame : UnwindFrame; entry : bool) : array<uint8> {
     var res : array<uint8>
     res |> reserve(8 + 2 * length(slots))
     res |> push(1u8)
-    res |> push(uint8(entry ? frame.alloc_at : 0))
+    let prologue = frame.xmm_saves != 0 ? frame.xmm_at[frame.xmm_saves - 1] : frame.alloc_at
+    res |> push(uint8(entry ? prologue : 0))
     res |> push(uint8(length(slots)))
     res |> push(0u8)
     for (slot in slots) {

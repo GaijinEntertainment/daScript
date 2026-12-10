@@ -1,0 +1,86 @@
+# dasAsm Ledger
+
+**Living document.** Planned work on the x86-64 JIT of dasAsm and on what the compiler hands
+it: what each entry costs today and what the change would do. An entry leaves when it lands or
+is refuted.
+
+## Entries
+
+- **A macro annotation cannot say it leaves a function's shape alone.** The heuristic tier of
+  the inliner is off inside every caller that carries a macro annotation, and the annotations
+  that do not count are a fixed list of names (`leavesShapeAlone`, `src/ast/ast_effects.cpp`,
+  repo root; `src/ast/ARCHITECTURE_EFFECTS.md#macro-owned-shape`). A translator that marks every
+  function it emits - c2das puts `[c_function]` on each, an annotation that only acts when the
+  function is declared - therefore gets no automatic inlining between its own small functions,
+  and each such call reaches the JIT as a call. The change: a call on the annotation that
+  answers whether it leaves the shape alone, false unless overridden, in place of the name
+  list; the daslang adapter of a function annotation regenerated with it; `[c_function]`
+  overriding it in c2das's runtime. It adds a virtual to `FunctionAnnotation`, so a C++ module
+  built against the earlier header is rebuilt.
+
+- **Every function loads the context into a register of its own, and under Windows saves
+  rsi and rdi.** A native entry takes the context in the first argument register and moves it
+  to r12, which it saves and restores, and a caller moves it back before each call (`open`,
+  `fill_registers`); under Windows rsi and rdi are pushed by every function because any body
+  may take them as temporaries. The change: a convention of the native entries' own in which
+  the context arrives in a register every callee leaves alone, so neither side moves it, and a
+  prologue that saves rsi and rdi only where the body used them.
+
+- **A variable in a pool register takes the register from the pool for its whole body.**
+  `take_pool_homes` marks rsi and rdi for a body when any of its variables lives there, though
+  the variable may be in scope for a few statements; expressions elsewhere in the body then
+  have three or four registers and spill sooner (`asm/jit_x64_frame.das`). With such variables
+  switched off Lua's fib kernel runs 4% faster. The change: the register is the variable's from
+  its declaration to its last statement, and the pool's outside that.
+
+- **A function with more parameters than argument registers has only the interpreter's
+  entry.** Five parameters fit under System V and three under Windows; past that, or with a
+  parameter wider than 8 bytes, a compiled caller stores every argument to the outgoing array
+  and the callee loads each back (`native_arguments`, `asm/jit_x64_frame.das`). The change: the
+  parameters past the registers travel on the stack of the native entry, and a vector
+  parameter in an xmm register.
+
+- **A read of a pointer that lives in a register is copied before it is followed.** `p.field`
+  and `*p` on a variable in a register move it to a pool register first and address through
+  the copy (`take_ref`, `asm/jit_x64_frame.das`). The change: the place behind such a pointer
+  is addressed through the variable's own register.
+
+- **A call is a call: nothing in a register a C function may change outlives one.** The plan
+  treats a call of a compiled daslang function the same as a call of the runtime, so a
+  variable with any call in its scope has the four registers every callee keeps and no xmm
+  register at all (`asm/jit_x64_plan.das`). The change: two kinds of call. One that stays
+  inside compiled daslang code - the callee and everything it calls - changes only the
+  registers that code uses, which the JIT knows or can lay down as its own convention, so a
+  caller keeps its values in the others, xmm registers among them; one that reaches C++,
+  directly or through a callee, keeps the C rules.
+
+- **Under Windows a block body has no xmm register for a variable.** A function saves the
+  xmm registers its variables live in and names each save in its unwind record; a block body
+  or an arm of a `try`, whose frame is laid out from the top down with no room set aside,
+  takes none (`keep_xmm`, `asm/jit_x64_frame.das`). The change: the same saves in a block
+  body's frame.
+
+- **A write to one lane of a vector keeps the vector in memory.** `v.x = a` goes through the
+  place of the lane, so the variable's address is in use and it is no candidate for a register
+  (`src/ast/ARCHITECTURE_EFFECTS.md#variable-address-uses`, repo root). The change: a lane
+  write to a variable in a register is an insert into that register.
+
+- **A quote is not compiled.** `quote(...)` hands out a copy of an expression the program
+  holds. The runtime's `jit_ast_quote` finds that expression by key in the context's table,
+  and the compiler fills the table only for a function linked ahead of time
+  (`linkAstConstants`, `src/ast/ast_simulate.cpp`, repo root), so a function with a quote
+  stays with the interpreter - under the LLVM JIT too. The change: the table is filled for a
+  function this JIT compiles, and the quote is one call of the runtime.
+
+- **`new` of three shapes stays with the interpreter.** `new <T[N]>`, which makes N objects
+  and hands back a fixed array of their pointers; `new` of an array literal; and `new` of a
+  bound type that names no function to make one (`bound_new`, `asm/jit_x64.das`).
+
+- **A `goto` out of a block with a `finally` section, and a set literal of bound keys, are
+  not compiled.** Each declines its function by name (`asm/jit_x64.das`).
+
+- **Two routines move a set of registers into place.** `fill_registers` loads the registers
+  of a native call and breaks a ring of values that wait on each other; `take_parameters`
+  moves a native entry's parameters to their homes in two passes, enough for the one
+  register an argument and a home share (`asm/jit_x64.das`, `asm/jit_x64_frame.das`). The
+  change: one resolver over pairs of source and destination, used by both.

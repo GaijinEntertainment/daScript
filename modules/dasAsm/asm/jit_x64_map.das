@@ -21,10 +21,13 @@ enum MapKind {
     place       //! the bytes of a source place
     text        //! the bytes of a string
     wide        //! a 16-byte vector constant
+    //! the entry the interpreter calls for a function whose own entry
+    //! takes its parameters in registers
+    wrapper
 }
 
 let private KIND_NAMES = fixed_array("function", "block", "resume", "check", "thunk", "line",
-                                     "text", "const")
+                                     "text", "const", "wrapper")
 
 struct MapRow {
     offset : int
@@ -52,7 +55,8 @@ def is_data(kind : MapKind) : bool =>
     kind == MapKind.place || kind == MapKind.text || kind == MapKind.wide
 
 def stands_alone(kind : MapKind) : bool =>
-    kind == MapKind.func || kind == MapKind.thunk || kind == MapKind.text || kind == MapKind.wide
+    (kind == MapKind.func || kind == MapKind.thunk || kind == MapKind.text || kind == MapKind.wide
+        || kind == MapKind.wrapper)
 
 //! where the row `index` stops being code or data of its own: the
 //! offset of the row after it
@@ -187,7 +191,8 @@ def append_perf_map(map : JitMap) {
     fopen("/tmp/perf-{pid}.map", "ab") $(f) {
         if (f != null) {
             for (row in map.rows) {
-                if (row.kind == MapKind.func || row.kind == MapKind.thunk) {
+                if (row.kind == MapKind.func || row.kind == MapKind.thunk
+                    || row.kind == MapKind.wrapper) {
                     f |> fprint("{map.base + uint64(row.offset):x} {row.size:x} {row.name}\n")
                 }
             }

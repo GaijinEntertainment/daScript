@@ -148,6 +148,7 @@ def main : int {
             print("\n{kind_name(row.kind)} {row.name}    +0x{row.offset:x}, {row.size} bytes\n")
         }
         continue if (row.kind != MapKind.func && row.kind != MapKind.thunk
+                     && row.kind != MapKind.wrapper
                      || (wanted >= 0 ? i != wanted : !empty(cfg.only)
                          && find(row.name, cfg.only) < 0))
         list_function(cfg, map, bin, i, mark)

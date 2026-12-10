@@ -1311,9 +1311,18 @@ def last_of_cloned(n : int) : int {
 
 //! compiles the named functions of this module into one blob and
 //! installs them
-def private jit_these(t : T?; names : array<string>; vec3_ldu : bool = false) : NativeCode {
+def private jit_these(t : T?; names : array<string>; vec3_ldu : bool = false;
+                      align : int = 0; vecmath_sse : int = 0) : NativeCode {
     var prog = JitProgram()
     prog.vec3_ldu = vec3_ldu
+    if (vecmath_sse != 0) {
+        prog.vecmath_sse = vecmath_sse
+    }
+    //! a test that compares the sizes of two compilations asks for no
+    //! padding, which would hide a difference of a few bytes
+    if (align != 0) {
+        prog.align = align
+    }
     jit_globals(prog, this_context())
     for (name in names) {
         this_module() |> for_each_function(name) $(fun) {
@@ -1543,7 +1552,10 @@ def test_float3(t : T?) {
     var sizes : array<int>
     sizes |> reserve(2)
     for (wide_load in fixed_array(false, true)) {
-        var code = jit_these(t, ["v3mix", "v3pass", "v3calls"], wide_load)
+        //! `sim` reads its float3 values through memory, where the load the
+        //! option picks is still emitted; the locals of the others live in
+        //! registers
+        var code = jit_these(t, ["v3mix", "v3pass", "v3calls", "sim"], wide_load, 1)
         sizes |> push(code.size)
         t |> success(has_jit_fastpath(@@v3mix) && has_jit_fastpath(@@v3calls),
                      "the float3 kernels run native code")
@@ -1552,6 +1564,7 @@ def test_float3(t : T?) {
         unsafe(remove_jit(@@v3mix))
         unsafe(remove_jit(@@v3pass))
         unsafe(remove_jit(@@v3calls))
+        unsafe(remove_jit(@@sim))
         release(code)
     }
     t |> success(sizes[0] > sizes[1],
@@ -1616,12 +1629,14 @@ def test_vec3_ldu_hint(t : T?) {
         return
     }
     let want = v3mix(g_v3a, g_v3b, g_fa)
-    var plain = jit_these(t, ["v3mix"])
-    var hinted = jit_these(t, ["v3mix_ldu"])
+    var plain = jit_these(t, ["v3mix", "sim"], false, 1)
+    var hinted = jit_these(t, ["v3mix_ldu", "sim_ldu"], false, 1)
     t |> equal(v3mix(g_v3a, g_v3b, g_fa), want)
     t |> equal(v3mix_ldu(g_v3a, g_v3b, g_fa), want)
     t |> success(hinted.size < plain.size, "the hinted function is the shorter code")
     unsafe(remove_jit(@@v3mix))
+    unsafe(remove_jit(@@sim))
+    unsafe(remove_jit(@@sim_ldu))
     unsafe(remove_jit(@@v3mix_ldu))
     release(plain)
     release(hinted)
@@ -2087,7 +2102,7 @@ def test_map(t : T?) {
                  "the first row is the first function compiled")
     t |> success(map.rows[0].at |> find("test_jit_x64.das:") >= 0,
                  "a function row carries its file and line")
-    var counts : int[8]
+    var counts : int[9]
     var covered = 0
     for (row in map.rows) {
         counts[int(row.kind)] ++
@@ -2099,6 +2114,8 @@ def test_map(t : T?) {
     t |> equal(counts[int(MapKind.resume)], 1)
     t |> equal(counts[int(MapKind.thunk)], 1,
                "apply_to did not compile here, so its call goes through a thunk")
+    t |> equal(counts[int(MapKind.wrapper)], 4,
+               "each function has the entry the interpreter calls beside its own")
     t |> success(counts[int(MapKind.stub)] >= 2 && counts[int(MapKind.text)] >= 2,
                  "checks and texts have rows")
     let body = find_index_if(map.rows) $(row) => row.kind == MapKind.body
@@ -2564,14 +2581,34 @@ def test_compiles_for_windows(t : T?) {
     t |> equal(compiled, length(names))
     var last_end = 0
     var entries = 0
+    var xmm_saves = 0
+    for (frame in prog.unwind_frames) {
+        xmm_saves += frame.xmm_saves
+        var after = frame.alloc_at
+        for (k in range(frame.xmm_saves)) {
+            t |> success(frame.xmm_reg[k] >= 6 && frame.xmm_reg[k] <= 15,
+                         "xmm{frame.xmm_reg[k]} is one a callee keeps")
+            t |> success(frame.xmm_at[k] > after, "each save comes after the step before it")
+            after = frame.xmm_at[k]
+            t |> success(frame.xmm_off[k] >= 32 && (frame.xmm_off[k] & 15) == 0
+                && frame.xmm_off[k] + 16 <= frame.alloc,
+                         "a save sits in the frame, {frame.xmm_off[k]} of {frame.alloc} bytes " +
+                "above rsp, at a multiple of 16")
+        }
+    }
+    t |> success(xmm_saves > 0, "a function with a float in a register saves that register")
     for (r in prog.unwind_ranges) {
         t |> success(r.begin >= last_end && r.end >= r.begin,
             "the stretches of code follow one another: {r.begin}..{r.end} after {last_end}")
         last_end = r.end
         entries += r.entry ? 1 : 0
         let frame = prog.unwind_frames[r.frame]
-        t |> success(frame.pushes == 7 && frame.alloc >= 96 && (frame.alloc & 15) == 0,
-                     "a frame saves seven registers and takes a multiple of 16 bytes")
+        t |> success(((8 * frame.pushes + frame.alloc) & 15) == 8,
+                     "the pushes and the frame of {frame.pushes} pushes and {frame.alloc} bytes " +
+            "leave the stack a multiple of 16")
+        t |> success(frame.pushes == 0 || (frame.pushes >= 4 && frame.alloc >= 32),
+                     "a function or a block body saves rbp, r12, rsi and rdi at least, and keeps " +
+            "the 32 bytes a callee may write")
     }
     t |> equal(entries, length(prog.unwind_frames),
                "every frame has one stretch that starts with its prologue")
@@ -2581,8 +2618,8 @@ def test_compiles_for_windows(t : T?) {
 [test(description = "the record Windows walks a frame by names the prologue's steps last first, and for code past a block inside the function names them all at offset 0")]
 def test_unwind_record(t : T?) {
     var frame = UnwindFrame(pushes = 7, alloc_at = 20, alloc = 144)
-    frame.push_at = fixed_array(1, 5, 7, 9, 11, 12, 13, 0)
-    frame.push_reg = fixed_array(5, 3, 12, 13, 14, 6, 7, 0)
+    frame.push_at = fixed_array(1, 5, 7, 9, 11, 12, 13, 0, 0, 0)
+    frame.push_reg = fixed_array(5, 3, 12, 13, 14, 6, 7, 0, 0, 0)
     let entry <- unwind_info(frame, true)
     t |> equal(entry,
                [0x01u8, 0x14u8, 0x09u8, 0x00u8, 0x14u8, 0x01u8, 0x12u8, 0x00u8, 0x0du8, 0x70u8,
@@ -2604,6 +2641,19 @@ def test_unwind_record(t : T?) {
     t |> success(huge[2] == 0x0au8 && huge[5] == 0x11u8 && huge[6] == 0x00u8 && huge[7] == 0x00u8
                  && huge[8] == 0x10u8 && huge[9] == 0x00u8,
         "a frame of 512K or more spells its size in two slots: {huge}")
+    //! a frame that saves xmm15 64 bytes above rsp: the save is the last
+    //! step of the prologue, so the record names it first, in two slots
+    var saver = UnwindFrame(pushes = 7, alloc_at = 20, alloc = 144, xmm_saves = 1)
+    saver.push_at = fixed_array(1, 5, 7, 9, 11, 12, 13, 0, 0, 0)
+    saver.push_reg = fixed_array(5, 3, 12, 13, 14, 6, 7, 0, 0, 0)
+    saver.xmm_reg[0] = 15
+    saver.xmm_at[0] = 30
+    saver.xmm_off[0] = 64
+    let saving <- unwind_info(saver, true)
+    t |> equal(saving,
+               [0x01u8, 0x1eu8, 0x0bu8, 0x00u8, 0x1eu8, 0xf8u8, 0x04u8, 0x00u8, 0x14u8, 0x01u8,
+                0x12u8, 0x00u8, 0x0du8, 0x70u8, 0x0cu8, 0x60u8, 0x0bu8, 0xe0u8, 0x09u8, 0xd0u8,
+                0x07u8, 0xc0u8, 0x05u8, 0x30u8, 0x01u8, 0x50u8, 0x00u8, 0x00u8])
 }
 
 [test(description = "the remainder of anything by -1 is 0 and the quotient of the smallest integer by -1 raises the interpreter's panic, at both widths")]
@@ -3926,6 +3976,1472 @@ def test_write_dump(t : T?) {
     unsafe {
         remove_jit(@@fibR)
         remove_jit(@@use_apply)
+    }
+    release(code)
+}
+
+[export, sideeffects]
+def homes_arith(a, b : int; x : int64) : int64 {
+    var p = a
+    var q = b
+    var third = a + b
+    p += q + third
+    p -= 3
+    p *= q
+    q <<= 2
+    q >>= 1
+    p /= 7
+    p %= 1000
+    p ^= q
+    p |= 1
+    p &= 0x7fff
+    let pre = ++q
+    let post = q++
+    q--
+    --q
+    third = p + q
+    p = third
+    return int64(p) * 1000l + int64(pre + post + q + third) + x
+}
+
+[export, sideeffects]
+def homes_wide(x : int64; u : uint) : int64 {
+    var l = x
+    var v = u
+    l *= 3l
+    l /= 7l
+    l <<= 3
+    v /= 3u
+    v >>= 1
+    v += 5u
+    l += int64(v)
+    return l
+}
+
+[export, sideeffects]
+def homes_scopes(n : int) : int {
+    var total = 0
+    for (i in range(n)) {
+        var inner = i
+        inner += total
+        let both = inner + (inner++)
+        total += both - inner
+        if ((i & 1) != 0) {
+            let deeper = inner * 2
+            total += deeper
+        }
+    }
+    var after = total
+    after++
+    var moved = 0
+    var from = n
+    moved <- from
+    return after + moved + from
+}
+
+[export, sideeffects]
+def homes_call(blk : block<(v : int) : void>) {
+    invoke(blk, 11)
+}
+
+[export, sideeffects]
+def homes_bodies(n : int) : int {
+    var kept = n
+    var plain = n * 3
+    try {
+        var local = kept
+        local *= 2
+        kept = local
+    } recover {
+        kept = -1
+    }
+    plain += kept
+    var seen = 0
+    homes_call() $(v) {
+        var mine = v
+        mine += 5
+        seen = mine
+    }
+    var held = n
+    {
+        var counted = n
+        counted++
+        held += counted
+    } finally {
+        held += 100
+    }
+    return plain + seen + held
+}
+
+var g_homes_seen = -1
+
+[export, sideeffects]
+def homes_final(early : bool) {
+    if (early) {
+        return
+    }
+    var late = 12345
+    late++
+} finally {
+    g_homes_seen = late
+}
+
+[test(description = "whole-number locals that live in registers compute what the interpreter computes: every store, both widths, a register reused by a later scope, a read ahead of a write in one expression, and the locals a try, a block or a finally section keeps in memory")]
+def test_register_homes(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let arith = homes_arith(41, 6, 9l)
+    let wide = homes_wide(123456789012l, 4000000000u)
+    let scopes = homes_scopes(9)
+    let bodies = homes_bodies(5)
+    homes_final(true)
+    let early_seen = g_homes_seen
+    homes_final(false)
+    let late_seen = g_homes_seen
+    var code = jit_these(t, ["homes_arith", "homes_wide", "homes_scopes", "homes_call",
+                             "homes_bodies", "homes_final"])
+    t |> equal(homes_arith(41, 6, 9l), arith)
+    t |> equal(homes_wide(123456789012l, 4000000000u), wide)
+    t |> equal(homes_scopes(9), scopes)
+    t |> equal(homes_bodies(5), bodies)
+    homes_final(true)
+    t |> equal(g_homes_seen, early_seen, "a finally section reads a local no path initialized")
+    homes_final(false)
+    t |> equal(g_homes_seen, late_seen)
+    unsafe {
+        remove_jit(@@homes_arith)
+        remove_jit(@@homes_wide)
+        remove_jit(@@homes_scopes)
+        remove_jit(@@homes_call)
+        remove_jit(@@homes_bodies)
+        remove_jit(@@homes_final)
+    }
+    release(code)
+}
+
+[export, sideeffects]
+def fork_chain(n : int) : int =>
+    (n == 0 ? 10 : n == 1 ? 11 : n == 2 ? 12 : n == 3 ? 13 : n == 4 ? 14 : n == 5 ? 15
+        : n == 6 ? 16 : 17)
+
+[export, sideeffects]
+def fork_chain_float(n : int) : float =>
+    (n == 0 ? 1.5 : n == 1 ? 2.5 : n == 2 ? 3.5 : n == 3 ? 4.5 : n == 4 ? 5.5 : n == 5 ? 6.5
+        : n == 6 ? 7.5 : 8.5)
+
+[export, sideeffects]
+def seven_refs(var a, b, c, d, e, f, g : int&) : int {
+    a++
+    return a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f + 7 * g
+}
+
+[export, sideeffects]
+def seven_elements(n : int) : int {
+    var cells : int[8]
+    for (i in range(8)) {
+        cells[i] = n + i
+    }
+    return seven_refs(cells[n], cells[n + 1], cells[n + 2], cells[n + 3], cells[n + 4],
+                      cells[n + 5], cells[n + 6])
+}
+
+[export, sideeffects]
+def constant_pointer(n : int) : int {
+    unsafe {
+        return n + int(*reinterpret<uint8?>(";"))
+    }
+}
+
+[test(description = "an expression that needs more registers than the pool has still compiles: a chain of eight ?: arms of whole numbers and of floats, seven element addresses passed to one call, and a dereference of a string constant's address")]
+def test_pool_runs_out(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    var forks : array<int>
+    var float_forks : array<float>
+    forks |> reserve(9)
+    float_forks |> reserve(9)
+    for (n in range(9)) {
+        forks |> push(fork_chain(n))
+        float_forks |> push(fork_chain_float(n))
+    }
+    let elements = seven_elements(1)
+    let pointed = constant_pointer(5)
+    var code = jit_these(t, ["fork_chain", "fork_chain_float", "seven_refs", "seven_elements",
+                             "constant_pointer"])
+    for (n in range(9)) {
+        t |> equal(fork_chain(n), forks[n])
+        t |> equal(fork_chain_float(n), float_forks[n])
+    }
+    t |> equal(seven_elements(1), elements)
+    t |> equal(constant_pointer(5), pointed)
+    unsafe {
+        remove_jit(@@fork_chain)
+        remove_jit(@@fork_chain_float)
+        remove_jit(@@seven_refs)
+        remove_jit(@@seven_elements)
+        remove_jit(@@constant_pointer)
+    }
+    release(code)
+}
+
+[export, sideeffects]
+def pointer_walk(n : int; wide : int64) : int64 {
+    var cells : int[32]
+    for (i in range(32)) {
+        cells[i] = i * 3 + n
+    }
+    unsafe {
+        var p = addr(cells[8])
+        let q = p + 5
+        let r = q - 2
+        p += 3
+        p++
+        p--
+        p -= 1
+        let by_uint = p + 2u
+        let by_int64 = p + wide
+        let by_uint64 = p + 4ul
+        let by_variable = p + n
+        let backwards = q + (-n)
+        p += n
+        p -= wide
+        let apart = q - p
+        let behind = p - q
+        return (int64(*p + *q * 2 + *r * 3 + *by_uint + *by_int64 + *by_uint64 + *by_variable
+            + *backwards) * 1000l + apart * 10l + behind)
+    }
+}
+
+[test(description = "pointer arithmetic compiles in place and gives what the runtime's functions give: a step and a move by int, uint, int64 and uint64 counts, forward and back, ++ and --, and the distance between two pointers")]
+def test_pointer_arithmetic(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let expected = pointer_walk(2, 3l)
+    var code = jit_these(t, ["pointer_walk"])
+    t |> equal(pointer_walk(2, 3l), expected)
+    unsafe {
+        remove_jit(@@pointer_walk)
+    }
+    release(code)
+}
+
+[export, sideeffects]
+def rounds_of(a, b : int) : int {
+    var n = 0
+    for (_ in range(a, b)) {
+        n++
+    }
+    return n
+}
+
+[export, sideeffects]
+def rounds_of_unsigned(a, b : uint) : int {
+    var n = 0
+    for (_ in urange(a, b)) {
+        n++
+    }
+    return n
+}
+
+[export, sideeffects]
+def rounds_of_wide(a, b : int64; ua, ub : uint64) : int {
+    var n = 0
+    for (_ in range64(a, b)) {
+        n++
+    }
+    for (_ in urange64(ua, ub)) {
+        n += 100
+    }
+    return n
+}
+
+[export, sideeffects]
+def rounds_until_break(a, b : int; stop : int) : int {
+    var n = 0
+    for (_ in range(a, b)) {
+        n++
+        break if (n == stop)
+    }
+    return n
+}
+
+[export, sideeffects]
+def rounds_of_constants() : int {
+    var n = 0
+    for (_ in urange(5u, 0x80000005u)) {
+        n++
+        break if (n >= 4)
+    }
+    for (_ in urange(0x80000005u, 5u)) {
+        n += 100
+    }
+    for (_ in range(-2, 3)) {
+        n += 1000
+    }
+    return n
+}
+
+[export, sideeffects]
+def rounds_with_continue(total : int) : int {
+    var n = 0
+    var odd = 0
+    for (_ in range(total)) {
+        n++
+        continue if ((n & 1) == 0)
+        odd++
+    }
+    for (_ in range(7)) {
+        odd += 1000
+    }
+    for (_ in range(5, 5)) {
+        odd += 1000000
+    }
+    return odd
+}
+
+[export, sideeffects]
+def counter_in_register(n : int; wide : int64) : int64 {
+    var sum = 0l
+    for (i in range(n)) {
+        for (j in range(i, n)) {
+            sum += int64(i * 3 + j)
+        }
+    }
+    for (u in urange(3u, uint(n))) {
+        sum += int64(u)
+    }
+    for (l in range64(wide, wide + 4l)) {
+        sum += l
+    }
+    var cells : int[4]
+    for (i, c in range(n), cells) {
+        c = i
+        sum += int64(c)
+    }
+    for (_, c in range(n), cells) {
+        sum += int64(c) * 2l
+    }
+    return sum
+}
+
+[test(description = "a range loop whose variable lives in a register, and one whose unread variable only counts the rounds down, make the rounds the interpreter makes: signed, unsigned and 64-bit ranges, constant ones above INT_MAX, an empty and a reversed one, a span wider than 32 bits left by break, continue, nested loops and a loop over two sources")]
+def test_loop_counters(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let plain = rounds_of(-3, 4) * 100 + rounds_of(5, 5) * 10 + rounds_of(9, 2)
+    let unsigned = rounds_of_unsigned(2u, 9u) * 10 + rounds_of_unsigned(9u, 2u)
+    let wide = rounds_of_wide(-2l, 3l, 1ul, 4ul) + rounds_of_wide(3l, -2l, 4ul, 1ul)
+    let broken = rounds_until_break(INT_MIN, INT_MAX, 3) * 10 + rounds_until_break(0, 2, 5)
+    let constants = rounds_of_constants()
+    let skipped = rounds_with_continue(9)
+    let counted = counter_in_register(4, 10000000000l)
+    var code = jit_these(t, ["rounds_of", "rounds_of_unsigned", "rounds_of_wide",
+                             "rounds_until_break", "rounds_with_continue", "counter_in_register",
+                             "rounds_of_constants"])
+    t |> equal(rounds_of(-3, 4) * 100 + rounds_of(5, 5) * 10 + rounds_of(9, 2), plain)
+    t |> equal(rounds_of_unsigned(2u, 9u) * 10 + rounds_of_unsigned(9u, 2u), unsigned)
+    t |> equal(rounds_of_wide(-2l, 3l, 1ul, 4ul) + rounds_of_wide(3l, -2l, 4ul, 1ul), wide)
+    t |> equal(rounds_until_break(INT_MIN, INT_MAX, 3) * 10 + rounds_until_break(0, 2, 5), broken)
+    t |> equal(rounds_of_constants(), constants)
+    t |> equal(rounds_with_continue(9), skipped)
+    t |> equal(counter_in_register(4, 10000000000l), counted)
+    unsafe {
+        remove_jit(@@rounds_of)
+        remove_jit(@@rounds_of_unsigned)
+        remove_jit(@@rounds_of_wide)
+        remove_jit(@@rounds_until_break)
+        remove_jit(@@rounds_with_continue)
+        remove_jit(@@rounds_of_constants)
+        remove_jit(@@counter_in_register)
+    }
+    release(code)
+}
+
+[export, sideeffects]
+def five_weighed(a, b, c, d, e : int) : int {
+    var total = 0
+    for (round in range(2)) {
+        total += a + 2 * b + 3 * c + 4 * d + 5 * e + round
+    }
+    return total
+}
+
+[export, sideeffects]
+def five_computed(n : int) : int =>
+    five_weighed(n + 1, n * 2, n - 3, n + 4, n * 5) + five_weighed(n, n, 3, n + 1, 5)
+
+[export, sideeffects]
+def six_weighed(a, b, c, d, e, f : int) : int {
+    var total = 0
+    for (round in range(2)) {
+        total += a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f + round
+    }
+    return total
+}
+
+[export, sideeffects]
+def six_computed(n : int) : int => six_weighed(n, n + 1, n * 2, n - 3, n + 4, n * 5)
+
+[export, sideeffects]
+def kinds_weighed(k : int; f : float; p : int?; s : string; d : double) : double {
+    var total = 0.lf
+    for (round in range(2)) {
+        total += double(k + round) + double(f) + double(*p) + double(length(s)) + d
+    }
+    return total
+}
+
+[export, sideeffects]
+def kinds_computed(n : int) : double {
+    var cell = n * 2
+    return kinds_weighed(n + 1, float(n) * 0.5, unsafe(addr(cell)), "four", double(n) * 0.25lf)
+}
+
+[export, sideeffects]
+def spent(var left : int; step : int) : int {
+    var rounds = 0
+    while (left > 0) {
+        left -= step
+        rounds ++
+    }
+    return rounds
+}
+
+[export, sideeffects]
+def sum_cells(p : int?; n : int) : int {
+    var q = p
+    var total = 0
+    for (_ in range(n)) {
+        total += *q
+        q = unsafe(q + 1)
+    }
+    return total
+}
+
+[export, sideeffects]
+def cell_at(var p : int?; i : int) : int? {
+    var q = p
+    for (_ in range(i)) {
+        q = unsafe(q + 1)
+    }
+    return q
+}
+
+[export, sideeffects]
+def flag_of(a, b : int) : bool {
+    var left = a
+    for (round in range(2)) {
+        left += round
+    }
+    return left * 3 > b + 1
+}
+
+[export, sideeffects]
+def natives_total(n : int) : double {
+    var cells : int[8]
+    for (i in range(8)) {
+        cells[i] = i * n + 1
+    }
+    let whole = (five_computed(n) + six_computed(n) + spent(n * 10, 3) + (flag_of(n, 5) ? 1 : 0)
+        + (flag_of(1, n) ? 10 : 0))
+    var p = unsafe(addr(cells[0]))
+    return double(whole + sum_cells(p, 8) + *cell_at(p, n % 8)) + kinds_computed(n)
+}
+
+[test(description = "a call between compiled functions passes its arguments in registers: five computed ones that wait on each other for a register, six that do not fit and go through the argument array, a float, a double, a string and a pointer beside whole numbers, a parameter written in its register, a pointer walked in its register, and results that are a pointer and a boolean; a caller compiled alone reaches its interpreted callees and gives the same")]
+def test_native_calls(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let want = natives_total(g_seven)
+    let callees = ["five_weighed", "five_computed", "six_weighed", "six_computed", "kinds_weighed",
+                   "kinds_computed", "spent", "sum_cells", "cell_at", "flag_of"]
+    for (alone in [false, true]) {
+        var inscope names = ["natives_total"]
+        if (!alone) {
+            names |> push_from(callees)
+        }
+        var code = jit_these(t, names)
+        t |> equal(natives_total(g_seven), want, "with {names} native")
+        unsafe {
+            remove_jit(@@natives_total)
+            if (!alone) {
+                remove_jit(@@five_weighed)
+                remove_jit(@@five_computed)
+                remove_jit(@@six_weighed)
+                remove_jit(@@six_computed)
+                remove_jit(@@kinds_weighed)
+                remove_jit(@@kinds_computed)
+                remove_jit(@@spent)
+                remove_jit(@@sum_cells)
+                remove_jit(@@cell_at)
+                remove_jit(@@flag_of)
+            }
+        }
+        release(code)
+    }
+}
+
+[export, sideeffects]
+def remainders(a, b : int; ua, ub : uint) : int64 {
+    var m = a
+    m %= b
+    var um = ua
+    um %= ub
+    return int64(a % b) * 1000003l + int64(m) + int64(ua % ub) * 7l + int64(um)
+}
+
+[test(description = "the remainder of 32-bit whole numbers by a variable is what the interpreter gives: operands of either sign, unsigned ones past the signed range, the largest and the smallest int by each other, and the smallest int by -1, which is zero and does not fault")]
+def test_remainder_by_variable(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    var code = jit_these(t, ["remainders"])
+    t |> equal(remainders(7, 3, 7u, 3u), 1000012l)
+    t |> equal(remainders(-7, 3, 4000000000u, 3000000007u), 7998999940l)
+    t |> equal(remainders(7, -3, 0xffffffffu, 0x80000001u), 17180869172l)
+    t |> equal(remainders(-7, -3, 5u, 0xffffffffu), -999964l)
+    t |> equal(remainders(INT_MIN, -1, 0x80000000u, 0xffffffffu), 17179869184l)
+    t |> equal(remainders(INT_MIN, 1, 0xffffffffu, 1u), 0l)
+    t |> equal(remainders(INT_MAX, INT_MIN, 0xfffffffeu, 0xffffffffu), 2147526596672940l)
+    t |> equal(remainders(INT_MIN, INT_MAX, 0x80000000u, 0x7fffffffu), -999996l)
+    unsafe(remove_jit(@@remainders))
+    release(code)
+}
+
+[export, sideeffects]
+def checked_cell(cells : int[4]; i : int) : int => cells[i] + i
+
+[test(description = "the code a failed check jumps to raises a panic and is not a call the plan counts: a function with a parameter in a register a call changes and an index check compiles once")]
+def test_check_is_not_a_call(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    var prog = JitProgram()
+    jit_globals(prog, this_context())
+    this_module() |> for_each_function("checked_cell") $(fun) {
+        t |> equal(jit_function(prog, fun), "", "checked_cell")
+    }
+    t |> equal(prog.replanned, 0, "the function was planned once")
+    var code = jit_install(prog, this_context())
+    let cells = fixed_array(3, 5, 7, 11)
+    t |> equal(checked_cell(cells, 2), 9)
+    unsafe(remove_jit(@@checked_cell))
+    release(code)
+}
+
+[export, sideeffects]
+def read_after_goto(n : int) : int {
+    var total = n
+    var round = 0
+    let step = n * 3
+    label 0:
+    total += step + step + step + step + step + step
+    let o1 = total + 1
+    let o2 = total + 2
+    let o3 = total + 3
+    let o4 = total + 4
+    let o5 = total + 5
+    total = (o1 + o1 + o1 + o1 + o1 + o1 + o2 + o2 + o2 + o2 + o2 + o2 + o3 + o3 + o3 + o3 + o3 + o3
+        + o4 + o4 + o4 + o4 + o4 + o4 + o5 + o5 + o5 + o5 + o5 + o5) % 1000003
+    round ++
+    if (round < 3) {
+        goto label 0
+    }
+    return total
+}
+
+[test(description = "a variable keeps its register to the end of a block that has a label: a goto back to the label reads it again after the last statement that names it, with enough later variables to take every register it could have given up")]
+def test_register_kept_past_goto(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    var code = jit_these(t, ["read_after_goto"])
+    t |> equal(read_after_goto(g_seven), 791961)
+    unsafe(remove_jit(@@read_after_goto))
+    release(code)
+}
+
+struct Span {
+    pad : int
+    cells : array<int>
+    within : range
+}
+
+[export, sideeffects]
+def sum_span(var span : Span?; shift : int) : int {
+    var total = 0
+    for (at in span.within) {
+        total += span.cells[shift + at - span.within.x]
+    }
+    return total
+}
+
+[test(description = "a pointer that lives in a register a call changes keeps that register while the places behind it are read: a loop takes its range and its elements through the pointer, round after round")]
+def test_pointer_home_is_kept(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    var inscope span = Span(within = range(3, 7))
+    span.cells <- [1, 10, 200, 3000, 40000]
+    var code = jit_these(t, ["sum_span"])
+    t |> equal(sum_span(unsafe(addr(span)), 1), 43210)
+    unsafe(remove_jit(@@sum_span))
+    release(code)
+}
+
+[export, sideeffects]
+def bit_scans(a : uint; b : uint64) : uint64 =>
+    uint64(ctz(a)) + uint64(clz(a)) * 100ul + ctz(b) * 10000ul + clz(b) * 1000000ul
+
+[test(description = "ctz and clz of 32- and 64-bit numbers compile in place and give what the runtime's functions give: the lowest bit alone, the highest bit alone, and a run of bits in the middle")]
+def test_bit_scans(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    var code = jit_these(t, ["bit_scans"])
+    t |> equal(bit_scans(1u, 1ul), 0x3c159dcul)
+    t |> equal(bit_scans(0x80000000u, 0x8000000000000000ul), 0x99d0ful)
+    t |> equal(bit_scans(0x00f0u, 0x0000ff0000000000ul), 0xfa47e4ul)
+    unsafe(remove_jit(@@bit_scans))
+    release(code)
+}
+
+[export, sideeffects]
+def bound_objects(value : int) : int {
+    let made = new ExprConstInt(at = LineInfo(line = uint(value)), value = value)
+    var bare = new ExprConstInt
+    bare.value = made.value + 1
+    var named = new Variable(name := "seven")
+    var other = new Variable
+    other.name := named.name
+    return (int(made.at.line) * 100000 + made.value * 1000 + bare.value * 10
+        + (other.name == "seven" ? 5 : 0))
+}
+
+[test(description = "new of a type the runtime binds is made by the type's own function, with and without field values, a literal of a bound struct fills its fields in place, and a clone of a bound string runs the type's clone")]
+def test_bound_objects(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    ast_gc_guard() {
+        let want = bound_objects(7)
+        t |> equal(want, 707085)
+        var code = jit_these(t, ["bound_objects"])
+        t |> success(has_jit_fastpath(@@bound_objects), "bound_objects runs native code")
+        t |> equal(bound_objects(7), want)
+        t |> equal(bound_objects(31), 3131325)
+        unsafe(remove_jit(@@bound_objects))
+        release(code)
+    }
+}
+
+[export, sideeffects]
+def small_lanes(a : ushort4; b : byte4; at : int) : int {
+    let back = a.wzyx
+    let pair = a.yz
+    let low = b.x
+    let pick = b[at]
+    let fixed = b[2]
+    let none = default<ushort4>
+    return (int(back.x) + int(back.w) * 10 + int(pair.x) * 100 + int(pair.y) * 1000
+        + int(low) * 10000 + int(pick) * 100000 + int(fixed) * 1000000 + int(none.z)
+        + (2..9).y * 10000000)
+}
+
+[export, sideeffects]
+def lane_past_the_end(v : float2) : float => v[3]
+
+[test(description = "lanes of a vector of 8- and 16-bit lanes read by swizzle, in order and permuted, and by a constant and a variable index; a constructor of no scalars is zero; a constant index past the last lane panics when it runs")]
+def test_small_lanes(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let a = ushort4(257u, 2u, 3u, 1000u)
+    let b = byte4(5, 6, 7, 8)
+    let want = small_lanes(a, b, 3)
+    t |> equal(want, 97856770)
+    var code = jit_these(t, ["small_lanes", "lane_past_the_end"])
+    t |> equal(small_lanes(a, b, 3), want)
+    t |> equal(small_lanes(a, b, 1), 97656770)
+    var caught = false
+    try {
+        lane_past_the_end(float2(1., 2.))
+    } recover {
+        caught = true
+    }
+    t |> success(caught, "the index past the last lane panics")
+    unsafe(remove_jit(@@small_lanes))
+    unsafe(remove_jit(@@lane_past_the_end))
+    release(code)
+}
+
+[export, sideeffects]
+def odd_keys(n : int) : int {
+    var by_float : table<float; int>
+    var by_pair : table<int2; int>
+    var by_byte : table<int8; int>
+    var by_three : table<float3; int>
+    for (i in range(n)) {
+        by_float[float(i) * 0.5] = i
+        by_pair[int2(i, -i)] = i * 2
+        by_byte[int8(i)] = i * 3
+        by_three[float3(float(i), 1., 2.)] = i * 4
+    }
+    var total = 0
+    for (i in range(n)) {
+        total += (by_float?[float(i) * 0.5] ?? -1000) + (by_pair?[int2(i, -i)] ?? -1000)
+        total += (by_byte?[int8(i)] ?? -1000) + (by_three?[float3(float(i), 1., 2.)] ?? -1000)
+    }
+    //! the builtins themselves: the library functions around them are
+    //! functions of their own, which this test does not compile
+    total += __builtin_table_erase(by_pair, int2(1, -1)) ? 10000000 : 0
+    total += __builtin_table_erase(by_pair, int2(1, -1)) ? 20000000 : 0
+    total += __builtin_table_key_exists(by_pair, int2(1, -1)) ? 100000 : 0
+    total += __builtin_table_key_exists(by_float, 1.5) ? 1000000 : 0
+    total += length(by_pair)
+    delete by_float
+    delete by_pair
+    delete by_byte
+    delete by_three
+    return total
+}
+
+[test(description = "tables keyed by a float, a vector of two ints, an 8-bit int and a float3 insert, find and erase their keys in native code")]
+def test_table_keys_of_any_type(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let want = odd_keys(20)
+    t |> equal(want, 11001919)
+    var code = jit_these(t, ["odd_keys"])
+    t |> success(has_jit_fastpath(@@odd_keys), "odd_keys runs native code")
+    t |> equal(odd_keys(20), want)
+    unsafe(remove_jit(@@odd_keys))
+    release(code)
+}
+
+[export, sideeffects]
+def assign_through_or(var p : int?) : int {
+    var spare = 1
+    p ?? spare = 7
+    return spare
+}
+
+[test(description = "an assignment through `??` writes the pointee when the pointer is set and the default variable when it is null")]
+def test_assign_through_null_coalescing(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    var code = jit_these(t, ["assign_through_or"])
+    var x = 3
+    t |> equal(assign_through_or(unsafe(addr(x))), 1)
+    t |> equal(x, 7)
+    t |> equal(assign_through_or(null), 7)
+    unsafe(remove_jit(@@assign_through_or))
+    release(code)
+}
+
+[export, sideeffects]
+def interval_ends(a, b : int) : int {
+    let r = interval(a, b)
+    var total = 0
+    for (i in r) {
+        total += i
+    }
+    return total + r.x * 1000 + r.y * 100000
+}
+
+[test(description = "interval builds the range of its two ends in place, as the range constructor does")]
+def test_interval(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    var code = jit_these(t, ["interval_ends"])
+    t |> success(has_jit_fastpath(@@interval_ends), "interval_ends runs native code")
+    t |> equal(interval_ends(3, 7), 703018)
+    unsafe(remove_jit(@@interval_ends))
+    release(code)
+}
+
+typedef distinct Miles = float
+
+[export, sideeffects]
+def miles_sum(a, b : float) : float {
+    concept_assert(typeinfo sizeof(type<Miles>) == 4, "a distinct float is a float")
+    let x = Miles(a)
+    var y = Miles(b)
+    *y = *y * 2.
+    return *x + *y
+}
+
+[test(description = "a value of a distinct type lives where a value of its underlying type lives, and `*` of it reads and writes that value")]
+def test_distinct_values(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    var code = jit_these(t, ["miles_sum"])
+    t |> success(has_jit_fastpath(@@miles_sum), "miles_sum runs native code")
+    t |> equal(miles_sum(1.5, 2.25), 6.)
+    unsafe(remove_jit(@@miles_sum))
+    release(code)
+}
+
+[export, sideeffects]
+def arm_exits(n : int) : int {
+    var total = 0
+    for (i in range(10)) {
+        try {
+            continue if (i == 1)
+            break if (i == n - 12)
+            return 1000 + total if (i == n)
+            panic("odd") if (i == 2)
+            total ++
+        } recover {
+            total += 100
+            return -total if (n < 0)
+        }
+        total += 10
+    }
+    return total
+}
+
+struct ArmPair {
+    a : int
+    b : int
+}
+
+[export, sideeffects]
+def arm_exit_by_value(n : int) : ArmPair {
+    try {
+        return ArmPair(a = n, b = n * 2) if (n > 0)
+        try {
+            return ArmPair(a = 7, b = n) if (n < -5)
+        } recover {
+        }
+    } recover {
+    }
+    return ArmPair(a = -1, b = -1)
+}
+
+[test(description = "a return, a break and a continue inside an arm of a try leave the function or the loop around the try, from the first arm, from the recover arm and from a try nested in an arm; a result built in memory is returned the same way")]
+def test_exits_out_of_try_arms(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    var code = jit_these(t, ["arm_exits", "arm_exit_by_value"])
+    t |> success(has_jit_fastpath(@@arm_exits), "arm_exits runs native code")
+    t |> equal(arm_exits(5), 1143)
+    t |> equal(arm_exits(20), 176)
+    t |> equal(arm_exits(30), 198)
+    t |> equal(arm_exits(-1), -111)
+    let set = arm_exit_by_value(4)
+    t |> equal(set.a * 100 + set.b, 408)
+    let nested = arm_exit_by_value(-9)
+    t |> equal(nested.a * 100 + nested.b, 691)
+    let neither = arm_exit_by_value(0)
+    t |> equal(neither.a * 100 + neither.b, -101)
+    unsafe(remove_jit(@@arm_exits))
+    unsafe(remove_jit(@@arm_exit_by_value))
+    release(code)
+}
+
+struct LitPoint {
+    x : int
+    y : int
+}
+
+variant LitChoice {
+    count : int
+    ratio : float
+}
+
+[export, sideeffects]
+def several_records(n : int) : int {
+    var points <- array struct<LitPoint>((x = n, y = 2), (x = 3, y = n * 2))
+    var choices <- [LitChoice(count = n), LitChoice(ratio = 0.5), LitChoice(count = 7)]
+    var pair = new <tuple<int; float>>
+    pair._0 = n
+    pair._1 = 1.5
+    let both = pair._0 + int(pair._1 * 2.)
+    let total = (points[0].x + points[1].y * 10 + (choices[0] as count) * 100
+        + (choices[1] is ratio ? 1000 : 0) + (choices[2] as count) * 10000 + both * 100000)
+    unsafe {
+        delete pair
+    }
+    delete points
+    delete choices
+    return total
+}
+
+[test(description = "a struct literal and a variant literal of several values fill the elements of an array one after another, and new of a tuple is zeroed memory")]
+def test_literals_of_several_records(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let want = several_records(4)
+    t |> equal(want, 771484)
+    var code = jit_these(t, ["several_records"])
+    t |> success(has_jit_fastpath(@@several_records), "several_records runs native code")
+    t |> equal(several_records(4), want)
+    unsafe(remove_jit(@@several_records))
+    release(code)
+}
+
+bitfield Flags8 : uint8 {
+    first
+    second
+    third
+}
+
+[export, sideeffects]
+def flags8(x : Flags8) : int {
+    var f = x | Flags8.third
+    f = f ^ Flags8.first
+    f = f & (Flags8.first | Flags8.third)
+    return int(f)
+}
+
+[test(description = "or, xor and and of an 8-bit bitfield compile as they do for the wider ones")]
+def test_bitfield8_operators(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    var code = jit_these(t, ["flags8"])
+    t |> success(has_jit_fastpath(@@flags8), "flags8 runs native code")
+    t |> equal(flags8(Flags8.first | Flags8.second), 4)
+    t |> equal(flags8(Flags8.second), 5)
+    unsafe(remove_jit(@@flags8))
+    release(code)
+}
+
+[export, sideeffects, never_inline]
+def one_more(v : int) : int => v + 1
+
+[export, sideeffects]
+def spans_calls(tab : table<int; int>; n : int) : int {
+    var seen = n * 3
+    if (key_exists(tab, n)) {
+        seen += 5
+    }
+    var a = n * 3
+    a += n
+    let b = a + 1
+    return seen + b + one_more(b)
+}
+
+[test(description = "the plan counts a builtin call and a call of a function inside a variable's scope, and a variable last used ahead of a call gives its register up there: the function is planned once")]
+def test_plan_counts_calls(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    var inscope tab <- { 4 => 1 }
+    let want = spans_calls(tab, 4)
+    t |> equal(want, 52)
+    var prog = JitProgram()
+    jit_globals(prog, this_context())
+    for (name in ["spans_calls", "one_more"]) {
+        this_module() |> for_each_function(name) $(fun) {
+            t |> equal(jit_function(prog, fun), "", name)
+        }
+    }
+    t |> equal(prog.replanned, 0, "each function was planned once")
+    var code = jit_install(prog, this_context())
+    t |> equal(spans_calls(tab, 4), want)
+    t |> equal(spans_calls(tab, 5), 58)
+    unsafe {
+        remove_jit(@@spans_calls)
+        remove_jit(@@one_more)
+    }
+    release(code)
+}
+
+[export, sideeffects]
+def nested_arm_return(n : int) : int {
+    try {
+        try {
+            return n * 3 if (n > 0)
+        } recover {
+        }
+    } recover {
+    }
+    return -1
+}
+
+[export, sideeffects]
+def return_then_panic(n : int) : int {
+    try {
+        if (n >= 0) {
+            return n
+        } finally {
+            panic("late") if (n > 0)
+        }
+    } recover {
+    }
+    return -7
+}
+
+[test(description = "a whole number returned from a try nested in an arm reaches the caller, and a return whose finally section panics is dropped: the recover arm runs and the function goes on")]
+def test_nested_and_dropped_arm_exits(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let dropped = return_then_panic(5)
+    t |> equal(dropped, -7)
+    var code = jit_these(t, ["nested_arm_return", "return_then_panic"])
+    t |> equal(nested_arm_return(4), 12)
+    t |> equal(nested_arm_return(0), -1)
+    t |> equal(return_then_panic(5), dropped)
+    t |> equal(return_then_panic(0), 0)
+    t |> equal(return_then_panic(-3), -7)
+    unsafe {
+        remove_jit(@@nested_arm_return)
+        remove_jit(@@return_then_panic)
+    }
+    release(code)
+}
+
+[export, sideeffects]
+def find_through(p : table<float; int>?; k : float) : int => p?[k] ?? -1
+
+[test(description = "a find through a pointer to a table keyed by a float finds a key, misses one, and misses in a null pointer")]
+def test_table_find_through_a_pointer(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    var inscope tab <- { 1.5 => 7, 2.5 => 9 }
+    var code = jit_these(t, ["find_through"])
+    t |> equal(find_through(unsafe(addr(tab)), 1.5), 7)
+    t |> equal(find_through(unsafe(addr(tab)), 3.5), -1)
+    t |> equal(find_through(null, 1.5), -1)
+    unsafe(remove_jit(@@find_through))
+    release(code)
+}
+
+[export, sideeffects, never_inline]
+def four_shorts(a : ushort4) : ushort4 => a
+
+[export, sideeffects]
+def swizzle_of_a_value(a : ushort4) : int {
+    let back = four_shorts(a).wzyx
+    let one = four_shorts(a).y
+    return (int(back.x) + int(back.y) * 10 + int(back.z) * 100 + int(back.w) * 1000
+        + int(one) * 10000)
+}
+
+[export, sideeffects]
+def new_choice(n : int) : int {
+    var c = new <LitChoice>
+    let zero = (*c) is count ? 1 : 0
+    unsafe {
+        delete c
+    }
+    var p = LitPoint(x = n, y = 2)
+    with (p) {
+        x += y
+    }
+    return zero * 100 + p.x
+}
+
+[test(description = "lanes of a small-lane vector that a call returned are read by swizzle; new of a variant is zeroed memory; a with block reads and writes its struct")]
+def test_swizzle_of_a_value_and_new_variant(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    var code = jit_these(t, ["four_shorts", "swizzle_of_a_value", "new_choice"])
+    t |> equal(swizzle_of_a_value(ushort4(1u, 2u, 3u, 4u)), 21234)
+    t |> equal(new_choice(5), 107)
+    unsafe {
+        remove_jit(@@four_shorts)
+        remove_jit(@@swizzle_of_a_value)
+        remove_jit(@@new_choice)
+    }
+    release(code)
+}
+
+[export, sideeffects, never_inline]
+def point_of(a, b : int) : LitPoint => LitPoint(x = a, y = b)
+
+[export, sideeffects]
+def uses_point(n : int) : int {
+    let p = point_of(n, n * 2)
+    return p.x + p.y * 10
+}
+
+[test(description = "a native caller of a function that builds its result in memory passes the result's address ahead of the arguments, to the callee's native entry and through the thunk of an interpreted callee")]
+def test_native_call_with_a_result_in_memory(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    for (alone in [false, true]) {
+        var inscope names = ["uses_point"]
+        if (!alone) {
+            names |> push("point_of")
+        }
+        var code = jit_these(t, names)
+        t |> equal(uses_point(3), 63, "with {names} native")
+        unsafe {
+            remove_jit(@@uses_point)
+            if (!alone) {
+                remove_jit(@@point_of)
+            }
+        }
+        release(code)
+    }
+}
+
+[export, sideeffects]
+def loops_by_goto(n : int) : int {
+    var i = 0
+    var total = 0
+    label 0:
+    total += i
+    i ++
+    if (i < n) {
+        goto label 0
+    }
+    return total
+}
+
+[test(description = "a label a goto jumps back to starts at a multiple of the bytes the program asks for")]
+def test_label_alignment(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    var code = NativeCode()
+    let plain = aligned_size(t, "loops_by_goto", 1, code)
+    t |> equal(loops_by_goto(10), 45)
+    unsafe(remove_jit(@@loops_by_goto))
+    release(code)
+    let wide = aligned_size(t, "loops_by_goto", 4096, code)
+    t |> equal(loops_by_goto(10), 45)
+    t |> success(plain < 4096 && wide > 4096, "the label moved: {plain} and {wide} bytes")
+    unsafe(remove_jit(@@loops_by_goto))
+    release(code)
+}
+
+[export, sideeffects]
+def picks(a, b : int; fa, fb : float) : int64 {
+    let bits = ((a > b ? 0ul : 1ul) << 3ul) | (a == b ? 7ul : 0x100000000ul)
+    let small = a < b ? -1 : 5
+    let both = (a > 0 && b > 0) ? 20 : 30
+    let flag = a >= b ? true : false
+    let floats = fa > fb ? 400 : 500
+    let same = fa == fb ? 6000 : 7000
+    return (int64(bits) + int64(small) + int64(both) + (flag ? 100l : 200l) + int64(floats)
+        + int64(same))
+}
+
+[test(description = "a ?: between two constants is picked with no jump and gives what the interpreter gives: 64-bit and negative constants, booleans, a condition joined by &&, and float conditions with a NaN on either side")]
+def test_picks_constant(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    var code = jit_these(t, ["picks"])
+    t |> equal(picks(3, 2, 1., 2.), 4294974921l)
+    t |> equal(picks(2, 3, 2., 1.), 4294974923l)
+    t |> equal(picks(-4, -4, 1.5, 1.5), 6650l)
+    t |> equal(picks(5, 5, g_nan, 1.), 7640l)
+    t |> equal(picks(0, 9, 1., g_nan), 4294975033l)
+    unsafe(remove_jit(@@picks))
+    release(code)
+}
+
+[export, sideeffects]
+def dots(a, b : float3; c, d : float4; e, g : float2) : float =>
+    dot(a, b) + dot(c, d) * 2. + dot(e, g) * 4.
+
+[export, sideeffects]
+def lengths(a : float3; c : float4; e : float2) : float =>
+    (length_sq(a) + length_sq(c) * 2. + length_sq(e) * 4. + length(a) * 8. + length(c) * 16.
+        + length(e) * 32.)
+
+[export, sideeffects]
+def dot_of_three(a, b : float3) : float => dot(a, b)
+
+[export, sideeffects]
+def lane_sums(a : float3; c : float4; e : float2) : float =>
+    hadd(a) + hadd(c) * 2. + hadd(e) * 4.
+
+[test(description = "the lane sums of two, three and four lanes pick the right lanes in the order of an SSE2 build of the runtime and of an SSE4 one: sums of whole numbers, which no order rounds, equal the interpreter's at either level")]
+def test_lane_sums_at_either_level(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let a = float3(1., 2., 3.)
+    let b = float3(4., 5., 6.)
+    let c = float4(1., 2., 3., 4.)
+    let d = float4(5., 6., 7., 8.)
+    let e = float2(3., 4.)
+    let g = float2(5., 6.)
+    let dotted = dots(a, b, c, d, e, g)
+    let squared = lengths(float3(2., 3., 6.), float4(1., 2., 2., 4.), e)
+    let summed = lane_sums(a, c, e)
+    t |> equal(summed, 54.)
+    for (level in [2, 4]) {
+        var code = jit_these(t, ["dots", "lengths", "lane_sums"], false, 0, level)
+        t |> equal(dots(a, b, c, d, e, g), dotted, "dots at level {level}")
+        t |> equal(lengths(float3(2., 3., 6.), float4(1., 2., 2., 4.), e), squared,
+                   "lengths at level {level}")
+        t |> equal(lane_sums(a, c, e), summed, "lane sums at level {level}")
+        unsafe {
+            remove_jit(@@dots)
+            remove_jit(@@lengths)
+            remove_jit(@@lane_sums)
+        }
+        release(code)
+    }
+}
+
+[test(description = "dot, length_sq and length of float vectors of two, three and four lanes compile in place and give what the runtime gives, to the bit: three products whose sum depends on the order they are added in come out as the host's build of the runtime adds them")]
+def test_vector_dots(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    //! the interpreter's answer is the runtime's: it says which build
+    //! this is, and the compiled code gives the same bits
+    let three = dot_of_three(float3(4096., 1., 2.), float3(4096., 1., 1.))
+    t |> equal(three, DAS_VECMATH_SSE >= 4 ? 16777220. : 16777218.)
+    var code = jit_these(t, ["dots", "lengths", "dot_of_three"])
+    t |> equal(dots(float3(1., 2., 3.), float3(4., 5., 6.), float4(1., 2., 3., 4.),
+                    float4(5., 6., 7., 8.), float2(3., 4.), float2(5., 6.)), 328.)
+    t |> equal(lengths(float3(2., 3., 6.), float4(1., 2., 2., 4.), float2(3., 4.)), 495.)
+    //! 2^24 + 1 + 2: adding the 1 first loses it, adding the 2 first
+    //! rounds up
+    t |> equal(dot_of_three(float3(4096., 1., 2.), float3(4096., 1., 1.)), three)
+    unsafe {
+        remove_jit(@@dots)
+        remove_jit(@@lengths)
+        remove_jit(@@dot_of_three)
+    }
+    release(code)
+}
+
+[export, sideeffects]
+def float_registers(n : int; scale : float; bias : double) : double {
+    var acc = 0.
+    var wide = bias
+    var v = float3(1., 2., 3.)
+    var iv = int3(1, 2, 3)
+    var step = scale
+    for (i in range(n)) {
+        acc += float(i) * step
+        acc *= 0.5
+        acc -= 0.25
+        step ++
+        wide += double(acc) / 3.lf
+        wide *= 1.5lf
+        v += float3(step, acc, 1.)
+        v *= 0.5
+        iv += int3(i, 1, 2)
+        iv -= int3(1, 1, 1)
+    }
+    return (double(acc) + wide + double(v.x + v.y * 2. + v.z * 4.)
+        + double(iv.x + iv.y * 10 + iv.z * 100) + double(length_sq(v)))
+}
+
+[test(description = "a float, a double and vectors of floats and of whole numbers live in registers where their scope has no call, and every way of changing one there - assignment, += and *= by a value and by a number, ++ - gives what the interpreter gives; a float parameter gets there from the register it arrives in; the function is planned once")]
+def test_float_registers(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    var prog = JitProgram()
+    jit_globals(prog, this_context())
+    this_module() |> for_each_function("float_registers") $(fun) {
+        t |> equal(jit_function(prog, fun), "", "float_registers")
+    }
+    t |> equal(prog.replanned, 0, "the function was planned once")
+    var code = jit_install(prog, this_context())
+    t |> equal(float_registers(9, 0.75, 2.5lf), 3711.77978515625lf)
+    t |> equal(float_registers(0, 1., 1.lf), 353.lf)
+    unsafe(remove_jit(@@float_registers))
+    release(code)
+}
+
+[export, sideeffects]
+def loops_plain(n : int) : int {
+    var total = 0
+    for (i in range(n)) {
+        total += i * 3
+    }
+    var k = n
+    while (k > 0) {
+        total += k
+        k -= 2
+    }
+    return total
+}
+
+[export, sideeffects]
+def loops_hinted(n : int) : int {
+    var total = 0
+    for [align = 4096] (i in range(n)) {
+        total += i * 3
+    }
+    var k = n
+    while (k > 0) {
+        total += k
+        k -= 2
+    }
+    return total
+}
+
+//! the bytes one function compiles to in a program of its own with
+//! the heads of its loops at multiples of `align`; the function is
+//! left installed
+def private aligned_size(t : T?; name : string; align : int; var code : NativeCode&) : int {
+    var prog = JitProgram()
+    prog.align = align
+    jit_globals(prog, this_context())
+    this_module() |> for_each_function(name) $(fun) {
+        t |> equal(jit_function(prog, fun), "", name)
+    }
+    let size = length(prog.a.code)
+    code = jit_install(prog, this_context())
+    return size
+}
+
+[test(description = "the head of a loop starts at a multiple of the bytes the program asks for, or of its own [align = N] hint: a loop hinted to 4096 is pushed past the first 4096 bytes while its twin without the hint is not, a program-wide 4096 pushes an unhinted loop there too, and both run to the same answer")]
+def test_loop_alignment(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let want = loops_plain(g_seven * 3)
+    var code = NativeCode()
+    let plain = aligned_size(t, "loops_plain", 1, code)
+    t |> equal(loops_plain(g_seven * 3), want)
+    t |> success(plain < 4096, "left where they fall, the loops take {plain} bytes")
+    unsafe(remove_jit(@@loops_plain))
+    release(code)
+    let wide = aligned_size(t, "loops_plain", 4096, code)
+    t |> equal(loops_plain(g_seven * 3), want)
+    t |> success(wide > 4096, "a program-wide 4096 moved a loop head: {wide} bytes")
+    unsafe(remove_jit(@@loops_plain))
+    release(code)
+    let hinted = aligned_size(t, "loops_hinted", 1, code)
+    t |> equal(loops_hinted(g_seven * 3), want)
+    t |> success(hinted > 4096, "the hint moved its loop head: {hinted} bytes")
+    unsafe(remove_jit(@@loops_hinted))
+    release(code)
+}
+
+[export, sideeffects]
+def float_then_cell(cells : int[4]; i : int; scale : float) : float {
+    var acc = scale
+    acc *= 2.
+    acc += float(cells[i])
+    return acc
+}
+
+[test(description = "a panic raised in a function that keeps floats in registers unwinds through its frame: under Windows the frame saved those registers for its caller and its record names the saves, so the walk out of it has to read them")]
+def test_panic_past_float_registers(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    var prog = JitProgram()
+    jit_globals(prog, this_context())
+    this_module() |> for_each_function("float_then_cell") $(fun) {
+        t |> equal(jit_function(prog, fun), "", "float_then_cell")
+    }
+    t |> equal(prog.replanned, 0, "its floats stayed in registers: the function was planned once")
+    var code = jit_install(prog, this_context())
+    let cells = fixed_array(3, 5, 7, 11)
+    t |> equal(float_then_cell(cells, 2, 1.5), 10.)
+    var caught = false
+    try {
+        float_then_cell(cells, g_seven, 1.5)
+    } recover {
+        caught = true
+    }
+    t |> success(caught, "the index check raised its panic and the panic was caught outside")
+    t |> equal(float_then_cell(cells, 3, 0.25), 11.5, "and the function runs again after it")
+    unsafe(remove_jit(@@float_then_cell))
+    release(code)
+}
+
+[export, sideeffects]
+def reduces(a : float2; b : float3; c : float4) : float =>
+    (hadd(a) + hadd(b) * 2. + hadd(c) * 4. + hmin(a) * 8. + hmin(b) * 16. + hmin(c) * 32.
+        + hmax(a) * 64. + hmax(b) * 128. + hmax(c) * 256.)
+
+[export, sideeffects]
+def hadd_of_four(c : float4) : float => hadd(c)
+
+[export, sideeffects]
+def hadd_of_three(b : float3) : float => hadd(b)
+
+[export, sideeffects]
+def crossed(a, b : float3) : float3 => cross(a, b)
+
+[export, sideeffects]
+def distances(a, b : float3; c, d : float4; e, g : float2) : float =>
+    (distance(a, b) + distance_sq(a, b) * 2. + inv_distance(a, b) * 4. + inv_distance_sq(a, b) * 8.
+        + distance(c, d) * 16. + distance_sq(c, d) * 32. + inv_distance(c, d) * 64.
+        + inv_distance_sq(c, d) * 128. + distance(e, g) * 256. + distance_sq(e, g) * 512.
+        + inv_distance(e, g) * 1024. + inv_length(a - b) * 2048. + inv_length(c - d) * 4096.
+        + inv_length(e - g) * 8192.)
+
+[test(description = "the sums, least and greatest of a float vector's lanes, the cross product, and the distance and inverse-length family compile in place and give what the runtime gives, to the bit: four lanes whose sum depends on how they are paired come out as the host's build pairs them, and three as it always adds them")]
+def test_vector_reductions(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    var code = jit_these(t, ["reduces", "hadd_of_four", "hadd_of_three", "crossed", "distances"])
+    t |> equal(reduces(float2(3., -1.), float3(2., 7., -5.), float4(1., 9., -3., 4.)), 3262.)
+    //! 2^24 + 1 - 2^24 + 1: paired x + y and z + w the two ones are lost
+    //! to rounding apart and the answer is 1; paired x + z and y + w it
+    //! is 2
+    t |> equal(hadd_of_four(float4(16777216., 1., -16777216., 1.)),
+               DAS_VECMATH_SSE >= 4 ? 1. : 2.)
+    t |> equal(hadd_of_three(float3(16777216., 1., -16777216.)), 0.)
+    t |> equal(crossed(float3(1., 2., 3.), float3(-4., 5., 0.5)), float3(-14., -12.5, 13.))
+    //! every distance here is 5, so each term is exact
+    t |> equal(distances(float3(1., 2., 3.), float3(4., 6., 3.), float4(1., 2., 3., 4.),
+                         float4(1., 2., 6., 8.), float2(0., 0.), float2(3., 4.)),
+               5. + 50. + 0.8 + 0.32 + 80. + 800. + 12.8 + 5.12 + 1280. + 12800. + 204.8 + 409.6
+        + 819.2 + 1638.4)
+    unsafe {
+        remove_jit(@@reduces)
+        remove_jit(@@hadd_of_four)
+        remove_jit(@@hadd_of_three)
+        remove_jit(@@crossed)
+        remove_jit(@@distances)
     }
     release(code)
 }
