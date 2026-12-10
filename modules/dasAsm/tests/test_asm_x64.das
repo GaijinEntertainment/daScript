@@ -183,3 +183,25 @@ def test_no_executable_memory(t : T?) {
     }
     t |> success(refused)
 }
+
+[test(description = "align pads the code to a multiple of a power of two with the longest instructions that do nothing, and adds nothing to code already there")]
+def test_align(t : T?) {
+    var a = Asm()
+    for (_ in range(3)) {
+        a |> db(0xcc)
+    }
+    a |> align(16)
+    let padded <- [for (b in a.code); uint(b)]
+    t |> equal(length(padded), 16)
+    let want = [0xcc, 0xcc, 0xcc, 0x66, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0f, 0x1f,
+                0x40, 0x00]
+    for (got, expected, at in padded, want, count()) {
+        t |> equal(got, expected, "byte {at}")
+    }
+    a |> align(16)
+    t |> equal(length(a.code), 16, "sixteen bytes are a multiple of sixteen already")
+    a |> db(0xcc)
+    a |> align(2)
+    t |> equal(length(a.code), 18)
+    t |> equal(uint(a.code[17]), 0x90, "one byte of padding is the one-byte instruction")
+}

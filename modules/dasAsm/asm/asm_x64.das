@@ -88,6 +88,10 @@ enum Reg : uint8 {
     xmm13 = 0x8d
     xmm14 = 0x8e
     xmm15 = 0x8f
+    //! not a register. As the base of an address it is rbp with a 32-bit
+    //! displacement whose place in the code is noted, for the owner of
+    //! the frame to add to once the frame is laid out
+    frame = 0xa5
     none = 0xff
 }
 
@@ -227,6 +231,9 @@ struct Label {
 struct Asm {
     code : array<uint8>
     labels : array<int>
+    //! where each displacement off `Reg.frame` is in `code`, for the
+    //! owner of the frame to complete and clear
+    frame_disps : array<int>
 }
 
 //! executable memory holding finished code
@@ -392,7 +399,8 @@ def private modrm_reg(var a : Asm; reg, rm : uint) {
 def private modrm_mem(var a : Asm; reg : uint; m : Mem) {
     let has_base = m.base != Reg.none
     let has_index = m.index != Reg.none
-    if ((has_base && cls_of(m.base) != 3u) || (has_index && cls_of(m.index) != 3u)) {
+    let late = m.base == Reg.frame
+    if ((has_base && !late && cls_of(m.base) != 3u) || (has_index && cls_of(m.index) != 3u)) {
         panic("asm_x64: an address is built of 64-bit registers")
     }
     if (has_index && idx_of(m.index) == 4u) {
@@ -407,7 +415,7 @@ def private modrm_mem(var a : Asm; reg : uint; m : Mem) {
         return
     }
     let base = uint(m.base) & 7u
-    let mod = (m.disp == 0 && base != 5u) ? 0u : (fits8(m.disp) ? 1u : 2u)
+    let mod = late ? 2u : ((m.disp == 0 && base != 5u) ? 0u : (fits8(m.disp) ? 1u : 2u))
     if (has_index || base == 4u) {
         db(a, (mod << 6u) | reg_bits | 4u)
         db(a, (scale_bits(m.scale) << 6u) | (sib_index << 3u) | base)
@@ -417,6 +425,9 @@ def private modrm_mem(var a : Asm; reg : uint; m : Mem) {
     if (mod == 1u) {
         db(a, uint(m.disp))
     } elif (mod == 2u) {
+        if (late) {
+            a.frame_disps |> push(length(a.code))
+        }
         dd(a, uint(m.disp))
     }
 }
@@ -583,6 +594,18 @@ def imul(var a : Asm; dst : Reg; src : Mem) {
     gp_mem(a, 1u, 0xaf, gp_class(dst), idx_of(dst), src)
 }
 
+//! the index of the lowest set bit of `src` into `dst`, and of the
+//! highest; of zero the answer is undefined
+def bsf(var a : Asm; dst, src : Reg) {
+    let c = pair_class(dst, src)
+    gp_reg(a, 1u, 0xbc, c, idx_of(dst), src)
+}
+
+def bsr(var a : Asm; dst, src : Reg) {
+    let c = pair_class(dst, src)
+    gp_reg(a, 1u, 0xbd, c, idx_of(dst), src)
+}
+
 //! three-operand signed multiply, `dst = src * imm`
 def imul(var a : Asm; dst, src : Reg; imm : int) {
     let c = pair_class(dst, src)
@@ -747,6 +770,37 @@ def new_label(var a : Asm) : Label {
 def private read32(a : Asm; at : int) : int =>
     int(uint(a.code[at]) | (uint(a.code[at + 1]) << 8u) | (uint(a.code[at + 2]) << 16u)
         | (uint(a.code[at + 3]) << 24u))
+
+//! the instructions that do nothing, by length: one of each is how
+//! the processor's makers pad code
+let private NOPS = fixed_array(
+    fixed_array(0x90, 0, 0, 0, 0, 0, 0, 0, 0),
+    fixed_array(0x66, 0x90, 0, 0, 0, 0, 0, 0, 0),
+    fixed_array(0x0f, 0x1f, 0x00, 0, 0, 0, 0, 0, 0),
+    fixed_array(0x0f, 0x1f, 0x40, 0x00, 0, 0, 0, 0, 0),
+    fixed_array(0x0f, 0x1f, 0x44, 0x00, 0x00, 0, 0, 0, 0),
+    fixed_array(0x66, 0x0f, 0x1f, 0x44, 0x00, 0x00, 0, 0, 0),
+    fixed_array(0x0f, 0x1f, 0x80, 0x00, 0x00, 0x00, 0x00, 0, 0),
+    fixed_array(0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00, 0),
+    fixed_array(0x66, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00))
+
+//! pads the code with instructions that do nothing until its length
+//! is a multiple of `to`, a power of two
+def align(var a : Asm; to : int) {
+    var left = (to - (length(a.code) & (to - 1))) & (to - 1)
+    while (left > 0) {
+        let n = left < 9 ? left : 9
+        for (i in range(n)) {
+            db(a, NOPS[n - 1][i])
+        }
+        left -= n
+    }
+}
+
+//! adds `by` to the 32-bit value at `at`
+def shift32(var a : Asm; at : int; by : int) {
+    patch32(a, at, read32(a, at) + by)
+}
 
 //! overwrites the 32-bit value at offset `at`
 def patch32(var a : Asm; at : int; v : int) {
