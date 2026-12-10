@@ -71,6 +71,9 @@ struct ArmScore {
     nll : array<float>   //! a scored token's negative log-likelihood, window by window
     picks : array<int64> //! the argmax at each scored token
     hits : int64         //! the scored tokens the argmax named
+    load_s : double      //! the wall of the arm's load, its prompts and its scored steps, in seconds
+    prompt_s : double
+    step_s : double
 }
 
 //! every window's decode steps scored on the model `tr`, armed at `kv`
@@ -84,7 +87,10 @@ def arm_score(tr : Model; ids : array<int64>; kv : KVDtype; state : string; walk
             let start = w * (walk.prefill + walk.steps)
             var prompt <- [for (i in range64(start, start + walk.prefill)); ids[i]]
             var s <- create_session(tr, kv)
+            let t0 = ref_time_ticks()
             forward_prefill(tr, s, prompt, walk.prefill, 0l)
+            sc.prompt_s += double(get_time_usec(t0)) / 1.0e6lf
+            let t1 = ref_time_ticks()
             for (p in range64(walk.prefill, walk.prefill + walk.steps)) {
                 forward(tr, s, ids[start + p], p)
                 let target = ids[start + p + 1l]
@@ -95,6 +101,7 @@ def arm_score(tr : Model; ids : array<int64>; kv : KVDtype; state : string; walk
                     sc.hits++
                 }
             }
+            sc.step_s += double(get_time_usec(t1)) / 1.0e6lf
             delete s
             delete prompt
         }
@@ -139,7 +146,7 @@ def arm_line(a : ArmScore) {
     if (a.armed != a.kv) {
         print("  {a.kv}, state {a.state}: not scored - the mirror armed at {a.armed}\n")
     } else {
-        print("  {a.kv}, state {a.state}: ppl {exp(mean_of(a.nll))}  argmax hits {a.hits} of {length(a.nll)}\n")
+        print("  {a.kv}, state {a.state}: ppl {exp(mean_of(a.nll))}  argmax hits {a.hits} of {length(a.nll)}; the load {a.load_s} s, the prompts {a.prompt_s} s, the scored steps {a.step_s} s\n")
     }
 }
 
@@ -185,7 +192,9 @@ def main() : int {
                 print("error: '{state}' names no recurrent-state precision (f32, f16)\n")
                 return 1
             }
+            let t_load = ref_time_ticks()
             var tr <- load_resident_at(cfg.model, kv, 1l, walk.prefill + walk.steps + 8l)   // the context capped at a window: a session's K/V at the file's full context is gigabytes a window
+            let load_s = double(get_time_usec(t_load)) / 1.0e6lf
             if (!moe_gpu_resident_active()) {
                 print("the whole-model driver declined {cfg.model} (the load log names why)\n")
                 return 1
@@ -200,6 +209,7 @@ def main() : int {
             let armed = mirror_kv_dtype()
             if (armed == kv) {
                 arms |> emplace <| arm_score(tr, ids, kv, state, walk)
+                arms[length(arms) - 1].load_s = load_s
             } else {
                 arms |> emplace <| ArmScore(kv = kv, state = state, armed = armed)
             }
