@@ -113,6 +113,25 @@ def session_strip_buffers(var s : Session) : SessionBuffers {
     return <- session_strip_buffers_(s)
 }
 
+def set_qsa_indexer(seat : string) : bool {
+    //!@nolint
+    //! Name whether a GPU home with a choice serves a model's QSA indexer, ahead of the model's load: ``off`` (its attention
+    //! layers attend to every key) or ``on`` (an indexer layer's keys ride the device and its rows attend over the blocks the
+    //! indexer picks). The CUDA home is the one with a choice. An empty word hands the choice back to the environment. False
+    //! for any other word.
+    return set_qsa_indexer_(seat)
+}
+
+def set_recurrent_state(precision : string) : bool {
+    //!@nolint
+    //! Name the precision a GPU home keeps a hybrid model's recurrent state in, ahead of the model's load: ``auto``, ``f32`` or
+    //! ``f16`` (half the bytes a decode step reads and writes a stream). The CUDA home serves ``f16``, on a model none of whose
+    //! recurrent heads decays past 1. ``auto``, the choice where none is named, keeps the state as ``f16`` wherever a load is
+    //! served it and as ``f32`` everywhere else, and fails no load; under ``f16`` a hybrid model's load on any other home, or of
+    //! a model with such a head, fails by name. An empty word is ``auto``. False for any other word.
+    return set_recurrent_state_(precision)
+}
+
 def set_ngram_table(home : string) : bool {
     //!@nolint
     //! Name where a hyper-connection model's n-gram table sits for a GPU home's gather, ahead of the model's load: ``host`` (the

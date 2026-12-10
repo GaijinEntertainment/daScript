@@ -300,6 +300,10 @@ def moe_renorm_sum(ws : float) : float => max(ws, 6.103515625e-5)
 //! the deltanet out-gate of `z`: sigmoid(z) where `sig` (qwen4exp), else silu(z) (qwen35)
 def dn_zgate(z : float; sig : bool) : float => sig ? sigmoid_f32(z) : silu_f32(z)
 
+//! a checkpoint row's base in the recurrent state's elements off its base in floats (a capture record's second word): twice it
+//! where the state is halves (`half`), a row's every part starting on a float
+def dn_cap_row_base(float_base : uint; half : bool) : uint => half ? 2u * float_base : float_base
+
 //! the dot of two quads summed left to right, each step a `mad`
 def dot4_seq(a, b : float4) : float => mad(a.w, b.w, mad(a.z, b.z, mad(a.y, b.y, a.x * b.x)))
 
@@ -530,17 +534,13 @@ def tts_div(a, b : float) : float {
 //! the f32 bits, the denormal pair e < 2 included; the CPU `e8m0_half`'s value
 def e8m0_half_f32(ex : uint) : float => uint_bits_to_float(ex < 2u ? (0x00200000u << ex) : ((ex - 1u) << 23u))
 
-//! an NVFP4 UE4M3 scale byte at HALF its value (`mx4_lut`'s magnitudes are doubled): e = 0 is the subnormal, m x 2^-10 at half, the 0x7F nan code reads as zero
+//! a UE4M3 byte's seven magnitude bits `a` at HALF their value: e = 0 is the subnormal, m x 2^-10 at half; the nan code 0x7F is the caller's to read
+def ue4m3_mag_half(a : uint) : float => a < 8u ? float(a) * 0.0009765625 : uint_bits_to_float((a << 20u) + 0x3B800000u)
+
+//! an NVFP4 UE4M3 scale byte at HALF its value (`mx4_lut`'s magnitudes are doubled); the 0x7F nan code reads as zero
 def ue4m3_half_f32(b : uint) : float {
-    let e = (b >> 3u) & 15u
-    let m = b & 7u
-    if (b == 0x7Fu) {
-        return 0.0
-    }
-    if (e == 0u) {
-        return float(m) * 0.0009765625
-    }
-    return uint_bits_to_float(((e + 119u) << 23u) | (m << 20u))
+    let v = ue4m3_mag_half(b & 0x7Fu)
+    return b == 0x7Fu ? 0.0 : v
 }
 
 //! an FP8 E4M3 byte's value (a sign, four exponent bits at bias 7, three mantissa bits): e = 0 is the subnormal, m x 2^-9; the nan codes 0x7F and 0xFF read as zero
@@ -563,7 +563,7 @@ def nvfp4kv_scale_code(amax : float) : uint => f32_to_ue4m3(max(amax * NVFP4KV_S
 //! an nvfp4 K/V scale byte at HALF its value, `nvfp4kv_quant2`'s pair; the NaN code reads NaN off its bits (no NaN literal)
 def nvfp4kv_scale_half(b : uint) : float {
     let a = b & NVFP4KV_SCALE_NAN
-    let v = a < 8u ? float(a) * 0.0009765625 : uint_bits_to_float((a << 20u) + 0x3B800000u)
+    let v = ue4m3_mag_half(a)
     return a == NVFP4KV_SCALE_NAN ? uint_bits_to_float(0x7F800000u | b) : v
 }
 

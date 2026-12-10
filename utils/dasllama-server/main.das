@@ -195,11 +195,14 @@ struct ServerArgs {
     rope_scaling : string
 
     @clarg_name = "ngram-table"
-    @clarg_doc = "Where a hyper-connection model's n-gram table sits for the CUDA home's gather (the one home that reads it; the others gather on the host): host (the host gathers each row and sends it) | card (the table's bytes on the card, which hashes and gathers) | pinned (page-locked host memory the card reads) | auto (the card where the table fits with room to spare, else pinned). Unset: host, unless the engine's DASLLAMA_CUDA_NGRAM names another"
+    @clarg_doc = "Where a hyper-connection model's n-gram table sits for the CUDA home's gather (the one home that reads it; the others gather on the host): host (the host gathers each row and sends it) | card (the table's bytes on the card, which hashes and gathers) | pinned (page-locked host memory the card reads) | auto (the card where the table fits with room to spare, else pinned). Unset: auto, unless the engine's DASLLAMA_CUDA_NGRAM names another"
     ngram_table : string
+    @clarg_name = "qsa-indexer"
+    @clarg_doc = "Whether the CUDA home serves a model's QSA indexer (the one home with a choice; config key qsa_indexer): off (its attention layers attend to every key) or on (an indexer layer's keys ride the card and its rows attend over the blocks the indexer picks). Unset, it is off unless the engine's DASLLAMA_CUDA_QSA names the seat."
+    qsa_indexer : string
 
     @clarg_name = "recurrent-state"
-    @clarg_doc = "The precision a GPU home keeps a hybrid model's recurrent state in, process-wide: f32 (the default), or f16 - half the bytes a decode step reads and writes a stream, for a model whose decays keep the state inside a half float's range. The homes' recurrent kernels serve f32 alone today: f16 is refused at the boot, by name."
+    @clarg_doc = "The precision a GPU home keeps a hybrid model's recurrent state in, process-wide (config key recurrent_state): auto (the default), f32, or f16 - half the bytes a decode step reads and writes a stream. The CUDA home serves f16, on a model none of whose recurrent heads decays past 1. auto keeps the state as f16 wherever a load is served it and as f32 everywhere else, and fails no load; under f16 a hybrid model's load on any other home, or of a model with such a head, fails by name."
     recurrent_state : string
 
     @clarg_doc = "RoPE scaling factor for the override (default: the file's; yarn needs one)"
@@ -345,7 +348,7 @@ var private g_cfg_authoritative = false
 let CONFIG_KEYS = fixed_array("model", "port", "host", "quant", "kv_dtype", "metal", "gpu",
     "gpu_stream", "gpu_vram_mb", "asr", "mmproj", "image_mmproj", "audio_mmproj", "drafter", "asr_workers", "tts", "tts_lane", "tts_voices_dir",
     "translate", "ctx", "max_tokens", "streams", "threads", "team_dispatch", "affinity", "chunk", "chunk_idle", "prefill_decode_steps", "page_rows",
-    "prefix", "prefix_states", "prefix_state_mb", "flat", "prewarm", "turn_close", "kv_fixed", "mtp", "mtp_calls_only", "mtp_accept", "draft_confidence", "mtp_depth", "rope_scaling", "rope_scale", "yarn_orig_ctx", "ngram_table", "recurrent_state", "lcpp_bin", "models_dir", "models")
+    "prefix", "prefix_states", "prefix_state_mb", "flat", "prewarm", "turn_close", "kv_fixed", "mtp", "mtp_calls_only", "mtp_accept", "draft_confidence", "mtp_depth", "rope_scaling", "rope_scale", "yarn_orig_ctx", "ngram_table", "qsa_indexer", "recurrent_state", "lcpp_bin", "models_dir", "models")
 
 //! a policy that is on unless the command line or the config file set it: `value` where either named `key`, else on
 def private default_on(key : string; value : bool) : bool => cfg_sourced(key) ? value : true
@@ -649,6 +652,9 @@ def mark_cli_sources(cfg : ServerArgs) {   // nolint:STYLE037,STYLE038 — one f
     if (!empty(cfg.ngram_table)) {
         g_cfg_sources["ngram_table"] = "cli"
     }
+    if (!empty(cfg.qsa_indexer)) {
+        g_cfg_sources["qsa_indexer"] = "cli"
+    }
     if (!empty(cfg.recurrent_state)) {
         g_cfg_sources["recurrent_state"] = "cli"
     }
@@ -708,6 +714,7 @@ def private apply_session_keys(root : JsonValue?; var cfg : ServerArgs; auth : b
     cfg_from_toml(root, "mtp_depth", cfg.mtp_depth, auth)
     cfg_from_toml(root, "rope_scaling", cfg.rope_scaling, auth)
     cfg_from_toml(root, "ngram_table", cfg.ngram_table, auth)
+    cfg_from_toml(root, "qsa_indexer", cfg.qsa_indexer, auth)
     cfg_from_toml(root, "recurrent_state", cfg.recurrent_state, auth)
     cfg_from_toml(root, "rope_scale", cfg.rope_scale, auth)
     cfg_from_toml(root, "yarn_orig_ctx", cfg.yarn_orig_ctx, auth)
@@ -901,12 +908,14 @@ def private apply_models_roster(root : JsonValue?) {
 }
 
 //! The boot's refusal of a spelling it does not know, before any model opens: the five serving flags (or their config
-//! keys) and the recurrent state's precision, then each [[models]] entry's quant, kv_dtype and backend, then each TTS entry's lane; "" when all are known.
+//! keys), the recurrent state's precision and the QSA indexer's seat, then each [[models]] entry's quant, kv_dtype and backend, then each TTS entry's lane; "" when all are known.
 def boot_spellings_refusal(cfg : ServerArgs) : string {
     let flat = serving_spellings_refusal(cfg.quant, cfg.kv_dtype, cfg.metal, cfg.gpu, cfg.tts_lane)
     return flat if (!empty(flat))
     let state = recurrent_state_refusal(cfg.recurrent_state)
     return state if (!empty(state))
+    let seat = qsa_indexer_refusal(cfg.qsa_indexer)
+    return seat if (!empty(seat))
     for (ent in g_models) {
         let entry = serving_spellings_refusal(ent.quant, ent.kv_dtype, "", "", "")
         return "[[models]] '{base_name(ent.path)}': {entry}" if (!empty(entry))
@@ -1091,8 +1100,9 @@ def build_config_surface(cfg : ServerArgs; save_path : string) : string {
         draft_confidence = double(cfg.draft_confidence),
         mtp_depth = cfg.mtp_depth,
         rope_scaling = cfg.rope_scaling,
-        ngram_table = empty(cfg.ngram_table) ? "host" : cfg.ngram_table,
-        recurrent_state = empty(cfg.recurrent_state) ? "f32" : cfg.recurrent_state,
+        ngram_table = empty(cfg.ngram_table) ? "auto" : cfg.ngram_table,
+        qsa_indexer = empty(cfg.qsa_indexer) ? "off" : cfg.qsa_indexer,
+        recurrent_state = empty(cfg.recurrent_state) ? "auto" : cfg.recurrent_state,
         rope_scale = double(cfg.rope_scale),
         yarn_orig_ctx = cfg.yarn_orig_ctx,
         lcpp_bin = cfg.lcpp_bin,
@@ -1412,6 +1422,12 @@ def init() {   // nolint:STYLE037,STYLE038 — boot sequence: the knobs are orde
         }
         if (!empty(g_cfg.ngram_table) && !set_ngram_table(g_cfg.ngram_table)) {
             panic("dasllama-server: ngram_table = \"{g_cfg.ngram_table}\" names no home of the n-gram table - host, card, pinned or auto")
+        }
+        if (!empty(g_cfg.qsa_indexer) && !set_qsa_indexer(to_lower(g_cfg.qsa_indexer))) {
+            panic("dasllama-server: qsa_indexer = \"{g_cfg.qsa_indexer}\" names no seat of the QSA indexer - off or on")
+        }
+        if (!empty(g_cfg.recurrent_state) && !set_recurrent_state(to_lower(g_cfg.recurrent_state))) {
+            panic("dasllama-server: recurrent_state = \"{g_cfg.recurrent_state}\" names no precision of the recurrent state - auto, f32 or f16")
         }
         for (i in range(length(g_models))) {
             var ent & = unsafe(g_models[i])

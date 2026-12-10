@@ -2389,17 +2389,17 @@ Module strudel_synth
 
 ### Drum renderers
 
-- `render_bd` - Render an 808-style kick drum as a mono buffer at SAMPLE_RATE.
-- `render_cowbell` - Render a cowbell: two detuned square-wave tones through a narrow bandpass, with a second quieter strike 8 ms later.
-- `render_cp` - Render a hand-clap: a sharp bandpassed noise burst (~1.1 kHz) with a metallic bright edge and a long room tail.
-- `render_crash` - Render a crash cymbal: lower-pitched bell partials plus a broadband metallic wash with a medium-fast decay.
-- `render_hh` - Render a closed hi-hat: metallic oscillator bank layered with a short tonal bell (~180 Hz), plus room.
-- `render_oh` - Render an open hi-hat: the same metallic oscillator bank as hh but with a much slower decay.
-- `render_ride` - Render a ride cymbal: two bell partials (~340/387 Hz) plus a metallic shimmer, with a long sustain.
-- `render_rimshot` - Render a rimshot/side-stick: a short woody body (~200 Hz) plus a bandpassed noise snap and a high transient click.
-- `render_sd` - Render a snare drum as a mono buffer: tonal body (~220/330 Hz) plus high-passed noise for the wires, with a short room tail.
-- `render_tambourine` - Render a tambourine: high-passed noise with two narrow bandpass jingle peaks (~3.8 kHz and ~8.8 kHz) and a delayed second hit.
-- `render_tom` - Render a tom drum at `base_freq` with a BD-style body + beater click + impulse + resonant-head overtones and a short room.
+- `render_bd`
+- `render_cowbell`
+- `render_cp`
+- `render_crash`
+- `render_hh`
+- `render_oh`
+- `render_ride`
+- `render_rimshot`
+- `render_sd`
+- `render_tambourine`
+- `render_tom`
 
 ### Oscillator type
 
@@ -3420,6 +3420,8 @@ CPU large-language-model inference in pure daslang: load a GGUF model, tokenize,
 - `set_gpu_resident_regions` - Ask the whole-model GPU driver for `n` K/V regions on the models loaded next, so `n` sessions keep their K/V on the device at once - a server's stream count.
 - `set_gpu_resident_speculation` - Tell the whole-model GPU driver what speculates on the models loaded next, so its memory plan holds that and no more: the block drafter file `drafter` where one is named (`attach_block_drafter` after the load) - the round's widest verify rows, and the drafter's own planes and context ring set aside on the card - else the model's own NextN head (`nextn`) at its depth, else nothing, which prepares no verify rows.
 - `set_ngram_table` - Name where a hyper-connection model's n-gram table sits for a GPU home's gather, ahead of the model's load: `host` (the host gathers each row and sends it), `card` (the table's bytes on the card, which hashes and gathers), `pinned` (page-locked host memory the card reads) or `auto` (the card where the table fits with room to spare, else pinned).
+- `set_qsa_indexer` - Name whether a GPU home with a choice serves a model's QSA indexer, ahead of the model's load: `off` (its attention layers attend to every key) or `on` (an indexer layer's keys ride the device and its rows attend over the blocks the indexer picks).
+- `set_recurrent_state` - Name the precision a GPU home keeps a hybrid model's recurrent state in, ahead of the model's load: `auto`, `f32` or `f16` (half the bytes a decode step reads and writes a stream).
 
 ## dasllama_tts
 
@@ -4010,6 +4012,12 @@ The AST module provides access to the abstract syntax tree representation of das
 - `ExprCast` - Any cast expression (`cast<int>(a)`, `upcast<Foo>(b)` or `reinterpret<Bar?>(c)`)
 - `ExprTag` - Compilation time only tag expression, used for reification.
 - `ExprStaticAssert` - Static assert expression (`static_assert(x<13)` or `static_assert(x<13, "x is too big")`)
+- `TypeDecl implicit ==const.argTypes` - Argument types of a function, block or lambda type, and the element types of a tuple or variant type.
+- `TypeDecl const implicit ==const.argTypes` - Argument types of a function, block or lambda type, and the element types of a tuple or variant type.
+- `TypeDecl implicit ==const.argNames` - Argument names of a function, block or lambda type, and the field names of a tuple, variant or bitfield type.
+- `TypeDecl const implicit ==const.argNames` - Argument names of a function, block or lambda type, and the field names of a tuple, variant or bitfield type.
+- `TypeDecl implicit ==const.typeMacroExpr` - Argument expressions of a type macro (Type::typeMacro).
+- `TypeDecl const implicit ==const.typeMacroExpr` - Argument expressions of a type macro (Type::typeMacro).
 - `TypeDecl.canAot` - Returns whether the given type can be ahead-of-time compiled.
 - `TypeDecl.isExprType` - Returns whether the type hierarchy contains an expression type.
 - `TypeDecl.isSimpleType` - Returns whether the given type is a simple non-void type that does not require resolution at inference time.
@@ -4222,6 +4230,7 @@ The AST module provides access to the abstract syntax tree representation of das
 - `compile_file` - Compiles a file through `FileAccess` and invokes the block with a success flag, program and diagnostics.
 - `make_file_access` - Creates and returns a new `FileAccessPtr` (`smart_ptr<FileAccess>`) initialized as a default file-system-backed project.
 - `module_cache_path` - Returns the default AST module-cache path for a file and compile policies.
+- `module_cache_record` - Calls `block` with the bytes of the record of the module in `file_name` from the module cache stream `stream_path`.
 - `module_cache_verdict` - Returns the cache read verdict of the last `compile_file` that used this module group with an explicit module-cache path: `none`, `clean`, `partial` or `fallback`.
 - `parse_file` - Parses a daslang file and stops there — no type inference, no optimization, no simulation.
 - `parse_file_no_prerequisites` - Parses one file alone and stops there: no prerequisite walk, no type inference, no macro run, and the host's module-cache stream is hidden for the duration.
@@ -4508,7 +4517,7 @@ The AST module provides access to the abstract syntax tree representation of das
 - `get_handled_type_field_type` - Returns the runtime type information for a field within a handled (C++-bound) type annotation.
 - `get_handled_type_field_type_declaration` - Returns the type declaration for a field within a handled (C++-bound) type annotation, optionally as const.
 - `get_handled_type_index_type_declaration` - Returns the type declaration of the index operator for a handled type.
-- `get_quote_key`
+- `get_quote_key` - The key of `quote` in the table of AST constants of a context: the mangled-name hash of `function` folded with the source location of `quote` and its number among the quotes of `function` at that location.
 - `get_struct_aot_prefix` - Returns the AOT prefix string for the specified structure.
 - `get_structure_alias` - Finds and returns a structure alias type by its alias name.
 - `get_underlying_value_type` - Returns the daslang type aliased by a ManagedValue handled type.
@@ -4555,6 +4564,7 @@ The AST module provides access to the abstract syntax tree representation of das
 - `aot_require` - Writes data to the require section of an AOT module.
 - `aot_type_ann_get_field_ptr` - Returns the access symbol string for a field, such as `->` for pointer types or `.` for value types.
 - `aot_visit_get_field` - Performs the visit step for field access during AOT code generation.
+- `function_has_ast_constants` - True when the body of `function` holds a `quote( )` or a `typeinfo ast_typedecl`: compiled ahead of time, such a function needs the link to fill the table of AST constants of its context.
 - `getInitSemanticHashWithDep` - Returns the initialization semantic hash including dependencies for the entire program.
 - `macro_aot_infix` - Returns true if the macro requires an AOT infix operator for the specified handled type.
 - `write_aot_body` - Writes the AOT (ahead-of-time compilation) body section for the given structure annotation, outputting generated C++ code to the string builder writer.
@@ -4575,11 +4585,6 @@ The AST module provides access to the abstract syntax tree representation of das
 - `delete_type` - Frees a single orphaned AST TypeDecl node mid-compile (sibling of delete_expression); only the node itself is freed, not its sub-types or the shared structType/enumType it points at.
 - `verify_expression_gc` - Asserts that the given Expression gc_node is alive (not swept, not deleted), fatal-erroring with the node's gc_id when called on a stale pointer.
 - `verify_typedecl_gc` - Asserts that the given TypeDecl gc_node is alive (not swept, not deleted), fatal-erroring with the node's gc_id when called on a stale pointer.
-
-### Uncategorized
-
-- `module_cache_record`
-- `function_has_ast_constants`
 
 ## strings
 

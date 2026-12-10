@@ -149,6 +149,15 @@ def private dn_shell() : Model {
     return <- m
 }
 
+//! `dn_shell` with two value heads a layer, its `a` rows held on the host and every one negative
+def private dn_state_shell() : Model {
+    var m <- dn_shell()
+    m.config.ssm_dt_rank = 2l
+    m.dn_a_off = 0l
+    m.fblob <- [for (_i in range(3 * 2)); -0.5]
+    return <- m
+}
+
 [test(description = "On a deltanet shell the whole-model driver accepts q8, K-quant and per-32 recurrent planes (q20 and q10 among them) by tag and names an mx4 plane")]
 def test_dn_plane_format_declines(t : T?) {
     t |> run("the whole-model driver reads q8, superblock and per-32 beta/alpha planes by tag and names an mx4 one") @(t : T?) {
@@ -168,6 +177,108 @@ def test_dn_plane_format_declines(t : T?) {
         t |> success(contains(resident_layer_decline(m, 1l), "layer 1's beta/alpha planes carry a format"), "an mx4 beta plane is named: no resident GEMV or tile reads it (the control)")
         delete m
     }
+}
+
+[test(description = "The recurrent state's precision, decided a load on a hybrid shell: `auto` keeps halves on a home that serves them while every recurrent head's `a` is negative, and floats - with no decline - on a home that keeps floats, under a positive `a`, and over `a` rows the host does not hold; `f32` keeps floats on a home that serves halves; `f16` keeps halves where they serve, and `resident_recurrent_state_decline` names the home that keeps floats alone and the layer and head of a positive `a`, ignoring a positive value in an attention layer's row; a model with no recurrent layer keeps no state and draws no decline")]
+def test_recurrent_state_decline(t : T?) {
+    var m <- dn_state_shell()
+    var dense <- shell(3l, 0ul)
+    let named_was = recurrent_state_named()
+    let served_was = rdec_dn_state_f16_served()
+    with_put_back($ {
+        set_recurrent_state_(named_was)
+        install_rdec_dn_state_f16(served_was)
+    }) {
+        set_recurrent_state_("auto")
+        install_rdec_dn_state_f16(false)
+        t |> success(!resident_dn_state_f16(m) && empty(resident_recurrent_state_decline(m)), "auto on a home that keeps floats: floats, no decline")
+        install_rdec_dn_state_f16(true)
+        t |> success(resident_dn_state_f16(m) && empty(resident_recurrent_state_decline(m)), "auto on a home that serves halves, every `a` negative: halves")
+        t |> success(!resident_dn_state_f16(dense), "a model with no recurrent layer keeps no state")
+        m.fblob[1 * 2 + 1] = 0.25
+        t |> success(!resident_dn_state_f16(m) && empty(resident_recurrent_state_decline(m)), "auto under a positive `a`: floats, no decline")
+        m.fblob[1 * 2 + 1] = -0.5
+        m.dn_a_off = 2l
+        t |> success(!resident_dn_state_f16(m) && empty(resident_recurrent_state_decline(m)), "auto over `a` rows that end past the host's plane: floats, no decline")
+        m.dn_a_off = 0l
+        set_recurrent_state_("f32")
+        t |> success(!resident_dn_state_f16(m) && empty(resident_recurrent_state_decline(m)), "f32 on a home that serves halves: floats, no decline")
+        set_recurrent_state_("f16")
+        t |> success(resident_dn_state_f16(m) && empty(resident_recurrent_state_decline(m)), "f16 on a home that serves halves, every `a` negative: halves")
+        m.fblob[1 * 2 + 1] = 0.25
+        let grows = resident_recurrent_state_decline(m)
+        t |> success(contains(grows, "layer 1's head 1") && contains(grows, "decays past 1"), "f16 under a positive `a`: the decline names the layer and the head: '{grows}'")
+        m.fblob[1 * 2 + 1] = -0.5
+        m.fblob[0] = 0.25
+        t |> equal(resident_recurrent_state_decline(m), "", "control: a positive value in an attention layer's row of the plane moves nothing")
+        install_rdec_dn_state_f16(false)
+        let unserved = resident_recurrent_state_decline(m)
+        t |> success(contains(unserved, "recurrent_state f16") && contains(unserved, "f32 alone"), "f16 on a home that keeps floats: the decline names the setting and the home's precision: '{unserved}'")
+        t |> equal(resident_recurrent_state_decline(dense), "", "a model with no recurrent layer has no state to keep: no decline on that home")
+    }
+    delete dense
+    delete m
+}
+
+[test(description = "`resident_decline_reason` declines a hybrid shell that passes its earlier checks with the recurrent state's own text - `f16` asked on a home that serves halves, under a head whose `a` is positive - and names no precision for the same shell under `auto`")]
+def test_recurrent_state_declines_the_driver(t : T?) {
+    var m <- dn_state_shell()
+    m.quant = QuantMode.q8
+    m.fblob[1 * 2 + 1] = 0.25
+    let named_was = recurrent_state_named()
+    let served_was = rdec_dn_state_f16_served()
+    let installed_was = g_rdec_installed
+    let override_was = active_prefill_override()
+    with_put_back($ {
+        set_recurrent_state_(named_was)
+        install_rdec_dn_state_f16(served_was)
+        g_rdec_installed = installed_was
+        select_prefill_override(override_was)
+    }) {
+        g_rdec_installed = true
+        select_prefill_override("")
+        install_rdec_dn_state_f16(true)
+        set_recurrent_state_("f16")
+        let state_why = resident_recurrent_state_decline(m)
+        t |> success(contains(state_why, "layer 1's head 1"), "f16 under a positive `a` has its decline: '{state_why}'")
+        t |> equal(resident_decline_reason(m), state_why, "the whole-model driver declines the shell with that text")
+        set_recurrent_state_("auto")
+        let auto_why = resident_decline_reason(m)
+        t |> success(!contains(auto_why, "recurrent_state"), "control: under auto the same shell draws no precision decline: '{auto_why}'")
+    }
+    delete m
+}
+
+[test(description = "A hybrid shell's checkpoint rows and its chain snapshot charge a recurrent state element two bytes where the load keeps halves and four where it keeps floats, a checkpoint row's conv ring staying floats under both")]
+def test_recurrent_state_byte_charges(t : T?) {
+    var m <- dn_state_shell()
+    m.config.ssm_d_state = 16l
+    m.config.ssm_n_group = 2l
+    m.config.ssm_d_conv = 4l
+    let state_elems = m.config.ssm_dt_rank * m.config.ssm_d_state * m.config.ssm_d_state   // the shell's one recurrent layer
+    let ring_bytes = 2l * dn_conv_dim(m.config) * (m.config.ssm_d_conv - 1l) * 4l
+    let rows = gpu_resident_regions_want() * int64(rdec_dn_snaps())
+    let named_was = recurrent_state_named()
+    let served_was = rdec_dn_state_f16_served()
+    let snaps_was = g_rdec_dn_snaps_installed
+    let charged_was = rdec_chain_charged()
+    with_put_back($ {
+        set_recurrent_state_(named_was)
+        install_rdec_dn_state_f16(served_was)
+        g_rdec_dn_snaps_installed = snaps_was
+        set_rdec_chain_charged(charged_was)
+    }) {
+        install_rdec_dn_state_f16(true)
+        g_rdec_dn_snaps_installed = true
+        set_rdec_chain_charged(true)
+        set_recurrent_state_("f16")
+        t |> equal(rdec_dn_snap_bytes(m), rows * (state_elems * 2l + ring_bytes), "halves: a checkpoint row's state at two bytes an element, its ring at four")
+        t |> equal(rdec_chain_snap_bytes(m), state_elems * 2l, "halves: the chain's snapshot at two bytes an element")
+        set_recurrent_state_("f32")
+        t |> equal(rdec_dn_snap_bytes(m), rows * (state_elems * 4l + ring_bytes), "control: floats, the state part twice the halves', the ring as it was")
+        t |> equal(rdec_chain_snap_bytes(m), state_elems * 4l, "control: floats, the chain's snapshot twice the halves'")
+    }
+    delete m
 }
 
 //! the tied classifier on a table no device plane carries: an fp32 table (no q8 plane, no K-quant plane) is named, where the
@@ -1028,26 +1139,38 @@ def test_resident_mirror_codec_ask(t : T?) {
     }
 }
 
+//! `blk` on the default home scratch seam - no scratch of the home's own, its pool on a batch chain, the reserve whole - the
+//! seam it found put back however `blk` leaves
+def private with_default_home_scratch(blk : block<() : void>) {
+    let seat = rdec_home_scratch_pin()
+    set_rdec_home_scratch_fn(@@rdec_home_scratch_none, true, false)
+    with_put_back($ {
+        restore_rdec_home_scratch(seat)
+    }, blk)
+}
+
 [test(description = "`plan_room` gives the tier cap less WDDM's 27 percent or the 2 GiB floor with no OS answer, the OS budget less other processes and a 1 GiB reserve when it answers, and a pinned cap whole")]
 def test_plan_room(t : T?) {
-    t |> run("the plan's room: the tier cap less headroom, capped by the OS's room when it answers") @(t : T?) {
-        let gib = 1_073_741_824l
-        let silent = (budget = 0l, usage = 0l, adapter_dedicated = 0l, adapter_shared = 0l)
-        t |> equal(16l * gib * 27l / 100l, plan_headroom(16l * gib, true), "no OS answer on WDDM: 27% of a 16 GiB cap, past the 2 GiB floor, is the headroom")
-        t |> equal(2l * gib, plan_headroom(4l * gib, true), "no OS answer on WDDM: the 2 GiB floor wins on a small cap")
-        t |> equal(2l * gib, plan_headroom(16l * gib, false), "no OS answer off WDDM: the 2 GiB floor alone - the driver refuses an over-commit out loud, nothing demotes")
-        let no_os = plan_room(16l * gib, false, silent)
-        t |> equal(plan_headroom(16l * gib, get_platform_name() == "windows"), no_os.headroom, "no OS answer: the plan takes this platform's headroom")
-        t |> equal(16l * gib - no_os.headroom, no_os.usable, "no OS answer: the cap less the headroom")
-        t |> equal(0l, no_os.others, "no OS answer: nobody else is counted")
-        let os = (budget = 14l * gib, usage = 1l * gib, adapter_dedicated = 5l * gib, adapter_shared = 0l)
-        let answered = plan_room(16l * gib, false, os)
-        t |> equal(0l, answered.headroom, "an OS answer takes no headroom")
-        t |> equal(4l * gib, answered.others, "the other processes hold the adapter's dedicated usage less ours")
-        t |> equal(14l * gib - 4l * gib - 1l * gib, answered.usable, "the OS budget less the others and the 1 GiB reserve")
-        let pinned = plan_room(8l * gib, true, os)
-        t |> equal(8l * gib, pinned.usable, "a pinned cap fills itself and reads no room")
-        t |> equal(0l, pinned.others, "a pinned cap counts nobody else")
+    with_default_home_scratch() {
+        t |> run("the plan's room: the tier cap less headroom, capped by the OS's room when it answers") @(t : T?) {
+            let gib = 1_073_741_824l
+            let silent = (budget = 0l, usage = 0l, adapter_dedicated = 0l, adapter_shared = 0l)
+            t |> equal(16l * gib * 27l / 100l, plan_headroom(16l * gib, true), "no OS answer on WDDM: 27% of a 16 GiB cap, past the 2 GiB floor, is the headroom")
+            t |> equal(2l * gib, plan_headroom(4l * gib, true), "no OS answer on WDDM: the 2 GiB floor wins on a small cap")
+            t |> equal(2l * gib, plan_headroom(16l * gib, false), "no OS answer off WDDM: the 2 GiB floor alone - the driver refuses an over-commit out loud, nothing demotes")
+            let no_os = plan_room(16l * gib, false, silent)
+            t |> equal(plan_headroom(16l * gib, get_platform_name() == "windows"), no_os.headroom, "no OS answer: the plan takes this platform's headroom")
+            t |> equal(16l * gib - no_os.headroom, no_os.usable, "no OS answer: the cap less the headroom")
+            t |> equal(0l, no_os.others, "no OS answer: nobody else is counted")
+            let os = (budget = 14l * gib, usage = 1l * gib, adapter_dedicated = 5l * gib, adapter_shared = 0l)
+            let answered = plan_room(16l * gib, false, os)
+            t |> equal(0l, answered.headroom, "an OS answer takes no headroom")
+            t |> equal(4l * gib, answered.others, "the other processes hold the adapter's dedicated usage less ours")
+            t |> equal(14l * gib - 4l * gib - 1l * gib, answered.usable, "the OS budget less the others and the 1 GiB reserve")
+            let pinned = plan_room(8l * gib, true, os)
+            t |> equal(8l * gib, pinned.usable, "a pinned cap fills itself and reads no room")
+            t |> equal(0l, pinned.others, "a pinned cap counts nobody else")
+        }
     }
 }
 
@@ -1120,41 +1243,43 @@ def test_heap_room(t : T?) {
 
 [test(description = "`resident_hot_slots` and `resident_hot_fit` size the hot expert pool to the slots beside the mirror up to 32 taken from its context, an ask from the floor's room, none under four, charging the chain scratch only with a pool")]
 def test_resident_hot_slots(t : T?) {
-    t |> run("the hot expert pool's slots: every slot that fits beside the whole mirror, up to 32 out of the mirror's context, a count asked from the floor's room, none under four") @(t : T?) {
-        let mib = 1_048_576l
-        let column = 125l * mib
-        t |> equal(72l, resident_hot_slots(-1l, 9000l * mib, 12000l * mib, column, 512l), "unasked, 72 slots fit beside the whole mirror: the pool takes every one and the mirror keeps its context")
-        t |> equal(40l, resident_hot_slots(-1l, 5000l * mib, 12000l * mib, column, 512l), "unasked, 40 fit beside the mirror: past 32, the mirror yields nothing")
-        t |> equal(32l, resident_hot_slots(-1l, 681l * mib, 5600l * mib, column, 512l), "unasked, five fit beside the mirror: the mirror's context yields the room of 32")
-        t |> equal(20l, resident_hot_slots(-1l, 681l * mib, 2500l * mib, column, 512l), "... and no more than the floor's room holds")
-        t |> equal(31l, resident_hot_slots(-1l, 31l * column, -500l * mib, column, 512l), "unasked, 31 fit beside the mirror and the floor's room is past the plan: the yield never takes the slots beside the mirror away")
-        t |> equal(44l, resident_hot_slots(48l, 681l * mib, 5600l * mib, column, 512l), "a count asked is served from the floor's room")
-        t |> equal(16l, resident_hot_slots(16l, 9000l * mib, 12000l * mib, column, 512l), "a count asked under the room stands")
-        t |> equal(0l, resident_hot_slots(0l, 9000l * mib, 12000l * mib, column, 512l), "0 asks no pool")
-        t |> equal(0l, resident_hot_slots(-1l, 0l, 3l * column, column, 512l), "three slots do not pay for their submit: no pool")
-        t |> equal(0l, resident_hot_slots(-1l, -500l * mib, -100l * mib, column, 512l), "a plan already past its room takes none")
-        t |> equal(8l, resident_hot_slots(-1l, 9000l * mib, 12000l * mib, column, 8l), "a layer's experts cap its slots")
-    }
-    t |> run("the pool's share of the plan: the chain's scratch is charged with a pool and never without one, and the slots are sized past it") @(t : T?) {
-        let mib = 1_048_576l
-        let column = 125l * mib
-        let chain = RDEC_HOT_CHAIN_BYTES
-        let none = resident_hot_fit(0l, HOT_SLOTS_AUTO, 9000l * mib, 12000l * mib, column, 512l)
-        t |> equal(0l, none.slots, "no pool asked: no slots")
-        t |> equal(0l, none.chain_bytes, "no pool asked: the chain's scratch is not charged")
-        t |> equal(0l, none.hot_bytes, "no pool asked: no pool bytes")
-        let tight = resident_hot_fit(HOT_SLOTS_AUTO, HOT_SLOTS_AUTO, 0l, 3l * column + chain, column, 512l)
-        t |> equal(0l, tight.slots, "three slots past the chain's scratch: no pool")
-        t |> equal(0l, tight.chain_bytes, "... and nothing charged for the chain the pool would have ridden")
-        let some = resident_hot_fit(HOT_SLOTS_AUTO, HOT_SLOTS_AUTO, 64l * column + chain, 12000l * mib, column, 512l)
-        t |> equal(64l, some.slots, "64 slots fit beside the mirror once the chain's scratch is taken off the room")
-        t |> equal(chain, some.chain_bytes, "a pool charges the chain's scratch")
-        t |> equal(64l * column, some.hot_bytes, "the pool's bytes are its slots'")
-        let short = resident_hot_fit(HOT_SLOTS_AUTO, HOT_SLOTS_AUTO, 64l * column, 12000l * mib, column, 512l)
-        t |> equal(61l, short.slots, "the chain's scratch comes out of the same room: 320 MB is two and a half slots of 125 MB, so 61 fit where 64 did")
-        let capped = resident_hot_fit(HOT_SLOTS_AUTO, 16l, 9000l * mib, 12000l * mib, column, 512l)
-        t |> equal(16l, capped.slots, "a cap a first plan settled holds the count")
-        t |> equal(chain, capped.chain_bytes, "... with the chain still charged")
+    with_default_home_scratch() {
+        t |> run("the hot expert pool's slots: every slot that fits beside the whole mirror, up to 32 out of the mirror's context, a count asked from the floor's room, none under four") @(t : T?) {
+            let mib = 1_048_576l
+            let column = 125l * mib
+            t |> equal(72l, resident_hot_slots(-1l, 9000l * mib, 12000l * mib, column, 512l), "unasked, 72 slots fit beside the whole mirror: the pool takes every one and the mirror keeps its context")
+            t |> equal(40l, resident_hot_slots(-1l, 5000l * mib, 12000l * mib, column, 512l), "unasked, 40 fit beside the mirror: past 32, the mirror yields nothing")
+            t |> equal(32l, resident_hot_slots(-1l, 681l * mib, 5600l * mib, column, 512l), "unasked, five fit beside the mirror: the mirror's context yields the room of 32")
+            t |> equal(20l, resident_hot_slots(-1l, 681l * mib, 2500l * mib, column, 512l), "... and no more than the floor's room holds")
+            t |> equal(31l, resident_hot_slots(-1l, 31l * column, -500l * mib, column, 512l), "unasked, 31 fit beside the mirror and the floor's room is past the plan: the yield never takes the slots beside the mirror away")
+            t |> equal(44l, resident_hot_slots(48l, 681l * mib, 5600l * mib, column, 512l), "a count asked is served from the floor's room")
+            t |> equal(16l, resident_hot_slots(16l, 9000l * mib, 12000l * mib, column, 512l), "a count asked under the room stands")
+            t |> equal(0l, resident_hot_slots(0l, 9000l * mib, 12000l * mib, column, 512l), "0 asks no pool")
+            t |> equal(0l, resident_hot_slots(-1l, 0l, 3l * column, column, 512l), "three slots do not pay for their submit: no pool")
+            t |> equal(0l, resident_hot_slots(-1l, -500l * mib, -100l * mib, column, 512l), "a plan already past its room takes none")
+            t |> equal(8l, resident_hot_slots(-1l, 9000l * mib, 12000l * mib, column, 8l), "a layer's experts cap its slots")
+        }
+        t |> run("the pool's share of the plan: the chain's scratch is charged with a pool and never without one, and the slots are sized past it") @(t : T?) {
+            let mib = 1_048_576l
+            let column = 125l * mib
+            let chain = RDEC_HOT_CHAIN_BYTES
+            let none = resident_hot_fit(0l, HOT_SLOTS_AUTO, 9000l * mib, 12000l * mib, column, 512l)
+            t |> equal(0l, none.slots, "no pool asked: no slots")
+            t |> equal(0l, none.chain_bytes, "no pool asked: the chain's scratch is not charged")
+            t |> equal(0l, none.hot_bytes, "no pool asked: no pool bytes")
+            let tight = resident_hot_fit(HOT_SLOTS_AUTO, HOT_SLOTS_AUTO, 0l, 3l * column + chain, column, 512l)
+            t |> equal(0l, tight.slots, "three slots past the chain's scratch: no pool")
+            t |> equal(0l, tight.chain_bytes, "... and nothing charged for the chain the pool would have ridden")
+            let some = resident_hot_fit(HOT_SLOTS_AUTO, HOT_SLOTS_AUTO, 64l * column + chain, 12000l * mib, column, 512l)
+            t |> equal(64l, some.slots, "64 slots fit beside the mirror once the chain's scratch is taken off the room")
+            t |> equal(chain, some.chain_bytes, "a pool charges the chain's scratch")
+            t |> equal(64l * column, some.hot_bytes, "the pool's bytes are its slots'")
+            let short = resident_hot_fit(HOT_SLOTS_AUTO, HOT_SLOTS_AUTO, 64l * column, 12000l * mib, column, 512l)
+            t |> equal(61l, short.slots, "the chain's scratch comes out of the same room: 320 MB is two and a half slots of 125 MB, so 61 fit where 64 did")
+            let capped = resident_hot_fit(HOT_SLOTS_AUTO, 16l, 9000l * mib, 12000l * mib, column, 512l)
+            t |> equal(16l, capped.slots, "a cap a first plan settled holds the count")
+            t |> equal(chain, capped.chain_bytes, "... with the chain still charged")
+        }
     }
 }
 
@@ -2725,20 +2850,22 @@ def test_host_layers_walk(t : T?) {
 
 [test(description = "The resident plan sets the token table's room aside before it sizes the hot pool: on a card where a pool sized over the table's room would leave the table no room, the table stays on the card and the pool takes the slots the rest holds; with no table the pool takes that room, and with no pool the table rides alone")]
 def test_resident_pool_after_table(t : T?) {
-    let gib = 1l << 30l
-    let base = ResidentPlan(usable_bytes = 20l * gib, weight_bytes = 10l * gib, scratch_bytes = gib, kv_bytes = 2l * gib)
-    var p = base
-    let room = resident_pool_and_table(p, true, gib, 2l * gib, HOT_SLOTS_AUTO, HOT_SLOTS_AUTO, gib, 512l)
-    t |> equal(room, 8l * gib, "the pool's room leaves the table's bytes out")
-    t |> equal(p.emb_bytes, gib, "the table stays on the card")
-    t |> equal(p.hot_slots, 5l, "the pool takes the slots the room past the table and the mirror holds")
-    t |> success(p.weight_bytes + p.kv_bytes + p.scratch_bytes + p.hot_bytes + p.emb_bytes <= p.usable_bytes, "and the whole plan fits the card ({p})")
-    var tied = base
-    resident_pool_and_table(tied, true, 0l, 2l * gib, HOT_SLOTS_AUTO, HOT_SLOTS_AUTO, gib, 512l)
-    t |> success(tied.hot_slots == 6l && tied.emb_bytes == 0l, "control: with no table to set aside the pool takes its room ({tied.hot_slots} slots)")
-    var no_pool = base
-    resident_pool_and_table(no_pool, false, gib, 0l, HOT_SLOTS_NONE, HOT_SLOTS_AUTO, 0l, 512l)
-    t |> success(no_pool.hot_slots == 0l && no_pool.hot_bytes == 0l && no_pool.emb_bytes == gib, "with no pool the table rides alone ({no_pool})")
+    with_default_home_scratch() {
+        let gib = 1l << 30l
+        let base = ResidentPlan(usable_bytes = 20l * gib, weight_bytes = 10l * gib, scratch_bytes = gib, kv_bytes = 2l * gib)
+        var p = base
+        let room = resident_pool_and_table(p, true, gib, 2l * gib, HOT_SLOTS_AUTO, HOT_SLOTS_AUTO, gib, 512l)
+        t |> equal(room, 8l * gib, "the pool's room leaves the table's bytes out")
+        t |> equal(p.emb_bytes, gib, "the table stays on the card")
+        t |> equal(p.hot_slots, 5l, "the pool takes the slots the room past the table and the mirror holds")
+        t |> success(p.weight_bytes + p.kv_bytes + p.scratch_bytes + p.hot_bytes + p.emb_bytes <= p.usable_bytes, "and the whole plan fits the card ({p})")
+        var tied = base
+        resident_pool_and_table(tied, true, 0l, 2l * gib, HOT_SLOTS_AUTO, HOT_SLOTS_AUTO, gib, 512l)
+        t |> success(tied.hot_slots == 6l && tied.emb_bytes == 0l, "control: with no table to set aside the pool takes its room ({tied.hot_slots} slots)")
+        var no_pool = base
+        resident_pool_and_table(no_pool, false, gib, 0l, HOT_SLOTS_NONE, HOT_SLOTS_AUTO, 0l, 512l)
+        t |> success(no_pool.hot_slots == 0l && no_pool.hot_bytes == 0l && no_pool.emb_bytes == gib, "with no pool the table rides alone ({no_pool})")
+    }
 }
 
 [test(description = "The plan's speculation ask sizes a load: no verify rows under no speculation, the head's depth plus one under the head, the round's widest under a block drafter and on a head-less trunk with no ask; a sized drafter's planes, rows and every region's ring are set aside under the drafter ask alone, a position of context adding its ring's bytes a region, and the block-rounds ask is the drafter ask unsized")]

@@ -18,6 +18,7 @@ require daslib/defer            // defer() { delete js } — free the parsed req
 require model_catalog           // the curated list + the /catalog download rail
 require serving_knobs public    // the serving spellings shared with dasllama-cli (quant / kv / metal / tts lane + file set / the --gpu pick)
 require daslib/jobque_boost
+require daslib/jobque_profile   // JOBQUE_PROFILING_ENABLED: the tick window prints the engine's sections where the marker rail is compiled in
 require daslib/rtti             // this_context().last_exception inside ASR worker recovery
 require daslib/strings_boost    // join()
 require daslib/linq   // sum: the ASR worker counts on the stats surface
@@ -4871,7 +4872,7 @@ let private CONFIG_KEY_KINDS <- {
     "tts" => "s", "tts_lane" => "s", "tts_voices_dir" => "s", "translate" => "s",
     "ctx" => "i", "max_tokens" => "i", "streams" => "i", "threads" => "i", "team_dispatch" => "s",
     "affinity" => "i", "chunk" => "i", "chunk_idle" => "i", "prefill_decode_steps" => "i", "page_rows" => "i", "prefix" => "i", "prefix_states" => "i", "prefix_state_mb" => "i", "flat" => "b",
-    "mtp" => "b", "mtp_calls_only" => "b", "mtp_accept" => "s", "draft_confidence" => "f", "mtp_depth" => "i", "rope_scaling" => "s", "rope_scale" => "f", "yarn_orig_ctx" => "i", "ngram_table" => "s", "recurrent_state" => "s",
+    "mtp" => "b", "mtp_calls_only" => "b", "mtp_accept" => "s", "draft_confidence" => "f", "mtp_depth" => "i", "rope_scaling" => "s", "rope_scale" => "f", "yarn_orig_ctx" => "i", "ngram_table" => "s", "qsa_indexer" => "s", "recurrent_state" => "s",
     "lcpp_bin" => "s", "models_dir" => "s", "image_mmproj" => "s", "audio_mmproj" => "s", "drafter" => "s", "models" => "a",
     "exchange_url" => "s", "exchange_accept" => "s", "exchange_submit" => "s", "host" => "s"
 }
@@ -8661,6 +8662,9 @@ def private prof_window_reset() {
     g_prof_reap_us = 0l
     g_prof_step_us = 0l
     g_prof_flush_us = 0l
+    static_if (JOBQUE_PROFILING_ENABLED) {
+        forward_profile_reset()
+    }
 }
 
 def private prof_window_report() {
@@ -8674,6 +8678,9 @@ def private prof_window_report() {
     let n = g_prof_ticks
     if (g_prof_busy > 0l && n > 0l) {
         to_log(LOG_INFO, "dasllama-server: [tickprof] {n} ticks ({g_prof_busy} busy) in {win_us / 1000l}ms | per-tick us: pump={g_prof_pump_us / n} drain={g_prof_drain_us / n} reap={g_prof_reap_us / n} step={g_prof_step_us / n} flush={g_prof_flush_us / n} | sandwich total {(g_prof_pump_us + g_prof_drain_us + g_prof_reap_us + g_prof_flush_us) / 1000l}ms vs step {g_prof_step_us / 1000l}ms\n")
+    }
+    static_if (JOBQUE_PROFILING_ENABLED) {
+        forward_profile_report()   // the engine's sections over the same window: the scheduler's eval and sample, the driver's prep, launch and land
     }
     prof_window_reset()
 }

@@ -2167,3 +2167,10 @@ module) is independent and can land any time - it is pure structure.
     33% faster at 16k positions on an RTX 5060 Ti (`PERF_LEDGER.md`, the 2026-12-08 zen2 entry on the nvfp4 K/V
     mirror). Done =
     the wave raced on this home beside its knees, on an NVIDIA and an AMD device.
+181. **The Vulkan home keeps the recurrent state as floats.** The CUDA home keeps a hybrid model's recurrent state
+    as half floats by default: its stamps of the shared deltanet templates over a half `StateT`
+    (`ARCHITECTURE_GPU_SHARED_KERNELS.md#dn-discrete-kernels`, `ARCHITECTURE_GPU_ASYMMETRIES_CUDA.md#cuda-asymmetries`),
+    a load deciding by `resident_dn_state_f16`. This home stamps the same templates at float alone, so `auto` keeps
+    floats here and a load that asks `f16` by name fails. Done = the Vulkan stamps over a half `StateT`, the
+    driver's slots, checkpoint rows and host transfers on halves, `auto` serving halves where no head's decay
+    grows, the kernel cells' half arms on this home, and the asymmetry entry narrowed to Metal or deleted.

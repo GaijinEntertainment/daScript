@@ -50,6 +50,7 @@ struct RdecDnGeom {
     cd, kd, di, nvh, nkh, ds, dconv : int64
     ba_f32 : bool
     zsig : bool    //! the out-gate is sigmoid(z) (qwen4exp) instead of silu(z): the step and scan kernels' `ZSIG` stamps serve
+    state_f16 : bool   //! the load keeps the state on the device as half floats: the plan charges and the driver stamps an element of two bytes
 }
 let public RDEC_NROW_MAX = 16l   //! the rows the N-row token command steps at once, the per-row planes' height: two of the N-column GEMV leaves' eight-column tiles, the depth-8 verify's nine rows and the short window's peel
 let public RDEC_CODEC_BYTE_SPAN = 4_294_967_296l   //! one side of a block-codec K/V mirror, at most: its kernels address a block by a 32-bit byte offset
@@ -392,7 +393,18 @@ def public install_moe_gpu_resident_qsa(set_qsa : RdecSetQsaFn; rows : RdecQsaRo
 [cold_path]   //! a session's rows between its host and its region: the K/V rows' moves
 def public rdec_qsa_rows(row0, nrows : int64; var keys : uint16?; up : bool) : bool => invoke(g_rdec_qsa_rows, row0, nrows, keys, up)
 
-def public rdec_qsa_installed() : bool => g_rdec_qsa_installed
+var private g_rdec_qsa_by_setting = false   //! the installed seat serves only a load the setting asks it for (`qsa_indexer_seat`)
+
+//! Under `on` the home's indexer seat serves a load only when the setting asks for it; a load reads the setting, so a `set_qsa_indexer_` made after the home installs still applies
+def public install_rdec_qsa_by_setting(on : bool) {
+    g_rdec_qsa_by_setting = on
+}
+
+def public rdec_qsa_by_setting() : bool => g_rdec_qsa_by_setting
+
+def private rdec_qsa_seat_asked() : bool => !g_rdec_qsa_by_setting || qsa_indexer_seat() != QSA_INDEXER_OFF
+
+def public rdec_qsa_installed() : bool => g_rdec_qsa_installed && rdec_qsa_seat_asked()
 def public rdec_set_qsa(layers : array<int64>; nh, hs, ratio, top_k, half, seq : int64; proj16 : array<uint16>; gains, freq : array<float>; eps, mscale : float) : bool
     => invoke(g_rdec_set_qsa, layers, nh, hs, ratio, top_k, half, seq, proj16, gains, freq, eps, mscale)
 
@@ -457,24 +469,80 @@ def public rdec_ngram_table(tab : uint8 const?; rows, row_bytes : int64; ggml_ty
 def public rdec_ngram_ctx(ctx : array<uint>; rows : int64) { invoke(g_rdec_ngram_ctx, ctx, rows) }
 def public rdec_ngram_device() : bool => g_rdec_ngram_device
 
+let private WORD_UNNAMED = -1l   //! `named_word`'s answer for an empty word: the caller names nothing
+let private WORD_REFUSED = -2l   //! ... and for a word its list does not hold
+
+//! the place of `word` in `words`: a setting's value, its constants counting its words in order
+def private named_word(word : string; words : string[]) : int64 {
+    return WORD_UNNAMED if (empty(word))
+    let at = find_index(words, word)
+    return at >= 0 ? int64(at) : WORD_REFUSED
+}
+
+//! the value a caller named, else `unnamed`
+def private named_or(named, unnamed : int64) : int64 => named >= 0l ? named : unnamed
+
 let NGRAM_TABLE_HOST = 0l     //! the n-gram table's home: the host gathers each row and sends it
 let NGRAM_TABLE_CARD = 1l     //! ... the table's bytes on the card, which hashes and gathers
 let NGRAM_TABLE_PINNED = 2l   //! ... page-locked host memory the card's kernel reads
 let NGRAM_TABLE_AUTO = 3l     //! ... the card where the table fits with room to spare, else page-locked host memory
+let private NGRAM_TABLE_WORDS = fixed_array("host", "card", "pinned", "auto")   //! the homes' words, in the constants' order
 
-var private g_ngram_table_named = -1l   //! the home a caller named (`set_ngram_table_`), else -1: the environment's (`cuda_ngram`)
+var private g_ngram_table_named = WORD_UNNAMED   //! the home a caller named (`set_ngram_table_`), else the environment's (`cuda_ngram`)
 
 //! Name the n-gram table's home for the loads that follow - `host`, `card`, `pinned` or `auto` - or hand the choice back to
 //! the environment with an empty word. False for any other word, the choice left as it stood
 def set_ngram_table_(home : string) : bool {
-    let named = (empty(home) ? -1l : (home == "host" ? NGRAM_TABLE_HOST : (home == "card" ? NGRAM_TABLE_CARD
-        : (home == "pinned" ? NGRAM_TABLE_PINNED : (home == "auto" ? NGRAM_TABLE_AUTO : -2l)))))
-    return false if (named == -2l)
+    let named = named_word(home, NGRAM_TABLE_WORDS)
+    return false if (named == WORD_REFUSED)
     g_ngram_table_named = named
     return true
 }
 
-def public ngram_table_home() : int64 => g_ngram_table_named >= 0l ? g_ngram_table_named : g_env_vulkan.cuda_ngram
+def public ngram_table_home() : int64 => named_or(g_ngram_table_named, g_env_vulkan.cuda_ngram)
+
+let QSA_INDEXER_OFF = 0l   //! the QSA indexer's seat on a home with a choice: off, its attention layers attend to every key
+let QSA_INDEXER_ON = 1l    //! ... on: an indexer layer's keys ride the device and its rows attend over the blocks it picks
+let private QSA_INDEXER_WORDS = fixed_array("off", "on")   //! the seats' words, in the constants' order
+
+var private g_qsa_indexer_named = WORD_UNNAMED   //! the seat a caller named (`set_qsa_indexer_`), else the environment's (`cuda_qsa`)
+
+//! Name the QSA indexer's seat for the loads that follow - `off` or `on` - or hand the choice back to the environment with an
+//! empty word. False for any other word, the choice left as it stood
+def set_qsa_indexer_(seat : string) : bool {
+    let named = named_word(seat, QSA_INDEXER_WORDS)
+    return false if (named == WORD_REFUSED)
+    g_qsa_indexer_named = named
+    return true
+}
+
+//! the indexer's seat asked: the caller's, else the environment's `cuda_qsa` (its 2 = on, a prompt window's projections on
+//! the plain kernel)
+def public qsa_indexer_seat() : int64 => named_or(g_qsa_indexer_named, g_env_vulkan.cuda_qsa)
+
+//! the word `set_qsa_indexer_` takes back for the seat a caller named, "" where none is named
+def public qsa_indexer_named() : string => g_qsa_indexer_named >= 0l ? QSA_INDEXER_WORDS[g_qsa_indexer_named] : ""
+
+let RECURRENT_STATE_AUTO = 0l   //! the recurrent state's precision on a GPU home: half floats wherever a load can be served them, f32 elsewhere
+let RECURRENT_STATE_F32 = 1l    //! ... f32 on every home
+let RECURRENT_STATE_F16 = 2l    //! ... half floats, a load that cannot be served them failing by name
+let private RECURRENT_STATE_WORDS = fixed_array("auto", "f32", "f16")   //! the precisions' words, in the constants' order
+
+var private g_recurrent_state = RECURRENT_STATE_AUTO   //! the precision a caller named (`set_recurrent_state_`)
+
+//! Name the precision a GPU home keeps a hybrid model's recurrent state in for the loads that follow - `auto`, `f32` or
+//! `f16` - an empty word being `auto`. False for any other word, the choice left as it stood. A load reads it once
+def set_recurrent_state_(precision : string) : bool {
+    let named = named_word(precision, RECURRENT_STATE_WORDS)
+    return false if (named == WORD_REFUSED)
+    g_recurrent_state = named_or(named, RECURRENT_STATE_AUTO)
+    return true
+}
+
+def public recurrent_state_asked() : int64 => g_recurrent_state
+
+//! the word `set_recurrent_state_` takes back for the precision asked
+def public recurrent_state_named() : string => RECURRENT_STATE_WORDS[g_recurrent_state]
 
 //! Whether the home's mixer seats serve a plane of format `fmt` beside q8 (`kdim` its K, `rows` its rows)
 typedef RdecHcFmtOkFn = function<(fmt : int; kdim : int64; rows : int64) : bool>
@@ -714,6 +782,21 @@ def public set_rdec_home_scratch_fn(scratch : RdecHomeScratchFn; hot_chain, coun
     g_rdec_hot_chain_on = hot_chain
     g_rdec_home_counted = counted
     g_rdec_pf_rows_widest = 0l
+}
+
+//! the home's scratch seam as installed: a cell that installs its own puts it back through [[restore_rdec_home_scratch]]
+struct RdecHomeScratchPin {
+    scratch : RdecHomeScratchFn
+    hot_chain : bool
+    counted : bool
+    pf_rows_widest : int64
+}
+
+def public rdec_home_scratch_pin() : RdecHomeScratchPin => RdecHomeScratchPin(scratch = g_rdec_home_scratch, hot_chain = g_rdec_hot_chain_on, counted = g_rdec_home_counted, pf_rows_widest = g_rdec_pf_rows_widest)
+
+def public restore_rdec_home_scratch(pin : RdecHomeScratchPin) {
+    set_rdec_home_scratch_fn(pin.scratch, pin.hot_chain, pin.counted)
+    g_rdec_pf_rows_widest = pin.pf_rows_widest
 }
 
 //! the prompt window the home's plan tries ahead of `PF_ROWS_WIDE`, named after `set_rdec_home_scratch_fn`, which clears it
@@ -1677,7 +1760,10 @@ def public install_rdec_qsa_block_codecs(on : bool) {
     g_rdec_qsa_block_codecs = on
 }
 
-def public rdec_qsa_block_codecs() : bool => g_rdec_qsa_block_codecs
+def public rdec_qsa_block_codecs() : bool => g_rdec_qsa_block_codecs && rdec_qsa_seat_asked()
+
+//! what `install_rdec_qsa_block_codecs` last took, whatever the setting asks
+def public rdec_qsa_block_codecs_installed() : bool => g_rdec_qsa_block_codecs
 
 var private g_rdec_nvfp4_kv = false
 
@@ -1687,6 +1773,19 @@ def public install_rdec_nvfp4_kv(on : bool) {
 }
 
 def public rdec_nvfp4_kv() : bool => g_rdec_nvfp4_kv
+
+var private g_rdec_dn_state_f16 = false
+
+//! Declare that the home's recurrent kernels read and write a state kept as half floats (`recurrent_state_asked`)
+[arch(at="../ARCHITECTURE_GPU_SHARED_KERNELS.md#dn-discrete-kernels")]
+def public install_rdec_dn_state_f16(on : bool) {
+    g_rdec_dn_state_f16 = on
+}
+
+def public rdec_dn_state_f16_served() : bool => g_rdec_dn_state_f16
+
+//! a recurrent state element's bytes on the device - the slots' and a checkpoint row's state part's - kept as halves (`RdecDnGeom.state_f16`) or as floats
+def public rdec_dn_state_elem_bytes(state_f16 : bool) : int64 => state_f16 ? 2l : 4l
 
 var private g_rdec_nv4_fp4_query = false
 
@@ -3536,8 +3635,10 @@ def private gpu_home_reset_flags {
     g_rdec_set_hc_fmts = @@rdec_no_hc_fmts
     g_rdec_hc_whole = false
     g_rdec_qsa_installed = false
+    g_rdec_qsa_by_setting = false
     g_rdec_qsa_block_codecs = false
     g_rdec_nvfp4_kv = false
+    g_rdec_dn_state_f16 = false
     g_rdec_hot_installed = false
     g_moe_gpu_streams = false
     g_rdec_regions_installed = false

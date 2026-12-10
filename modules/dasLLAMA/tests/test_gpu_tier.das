@@ -960,6 +960,58 @@ def test_ngram_table_words(t : T?) {
     t |> equal(ngram_table_home(), g_env_vulkan.cuda_ngram, "the choice is the environment's again")
 }
 
+[unused_argument(layers, nh, hs, ratio, top_k, half, seq, proj16, gains, freq, eps, mscale)]
+def qsa_seat_double(layers : array<int64>; nh, hs, ratio, top_k, half, seq : int64; proj16 : array<uint16>; gains, freq : array<float>; eps, mscale : float) : bool => true
+
+[test(description = "`set_qsa_indexer_` names the QSA indexer's seat by word - off, on - refuses any other word with the choice left as it stood, and hands the choice back to the environment on an empty word; a seat its home installed under the setting reads as installed, with its block codecs, only while the setting asks it, the word named after the install, and a seat installed without the setting ignores the word")]
+def test_qsa_indexer_words(t : T?) {
+    let named_was = qsa_indexer_named()
+    let seat_was = (set_qsa = g_rdec_set_qsa, rows = g_rdec_qsa_rows, codecs = rdec_qsa_block_codecs_installed(), by_setting = rdec_qsa_by_setting())
+    for (word, seat in fixed_array("off", "on"), fixed_array(QSA_INDEXER_OFF, QSA_INDEXER_ON)) {
+        t |> success(set_qsa_indexer_(word), "`{word}` names a seat")
+        t |> equal(qsa_indexer_seat(), seat, "`{word}` is the seat in force")
+        t |> equal(qsa_indexer_named(), word, "`{word}` is the word named")
+    }
+    t |> success(!set_qsa_indexer_("auto"), "a word that names no seat is refused")
+    t |> equal(qsa_indexer_seat(), QSA_INDEXER_ON, "the refused word left the choice as it stood")
+    t |> success(set_qsa_indexer_(""), "an empty word is taken")
+    t |> equal(qsa_indexer_seat(), g_env_vulkan.cuda_qsa, "the choice is the environment's again")
+    t |> equal(qsa_indexer_named(), "", "no word is named")
+    install_moe_gpu_resident_qsa(@@qsa_seat_double, @@rdec_no_qsa_rows)
+    install_rdec_qsa_block_codecs(true)
+    install_rdec_qsa_by_setting(true)
+    set_qsa_indexer_("off")
+    t |> success(!rdec_qsa_installed() && !rdec_qsa_block_codecs(), "off: the installed seat and its block codecs read as absent")
+    t |> success(rdec_qsa_block_codecs_installed() && rdec_qsa_by_setting(), "off: what the home installed reads as installed whatever the word")
+    set_qsa_indexer_("on")
+    t |> success(rdec_qsa_installed() && rdec_qsa_block_codecs(), "on, named after the install: the seat and its block codecs are there")
+    install_rdec_qsa_by_setting(false)
+    set_qsa_indexer_("off")
+    t |> success(rdec_qsa_installed() && rdec_qsa_block_codecs(), "control: a seat installed without the setting serves under `off`")
+    install_moe_gpu_resident_qsa(seat_was.set_qsa, seat_was.rows)
+    install_rdec_qsa_block_codecs(seat_was.codecs)
+    install_rdec_qsa_by_setting(seat_was.by_setting)
+    set_qsa_indexer_(named_was)
+}
+
+[test(description = "`set_recurrent_state_` names the precision a GPU home keeps the recurrent state in by word - auto, f32, f16 - takes an empty word as auto, the choice where none is named, and refuses any other word with the choice left as it stood; a state element is two bytes kept as halves and four kept as floats")]
+def test_recurrent_state_words(t : T?) {
+    let named_was = recurrent_state_named()
+    t |> equal(recurrent_state_asked(), RECURRENT_STATE_AUTO, "nothing named: auto")
+    for (word, asked in fixed_array("f16", "f32", "auto"), fixed_array(RECURRENT_STATE_F16, RECURRENT_STATE_F32, RECURRENT_STATE_AUTO)) {
+        t |> success(set_recurrent_state_(word), "`{word}` names a precision")
+        t |> equal(recurrent_state_asked(), asked, "`{word}` is the precision asked")
+        t |> equal(recurrent_state_named(), word, "`{word}` is the word named")
+    }
+    t |> success(set_recurrent_state_("f16") && !set_recurrent_state_("bf16"), "a word that names no precision is refused")
+    t |> equal(recurrent_state_asked(), RECURRENT_STATE_F16, "the refused word left the choice as it stood")
+    t |> success(set_recurrent_state_(""), "an empty word is taken")
+    t |> equal(recurrent_state_asked(), RECURRENT_STATE_AUTO, "an empty word is auto")
+    t |> equal(rdec_dn_state_elem_bytes(true), 2l, "a state kept as halves: two bytes an element")
+    t |> equal(rdec_dn_state_elem_bytes(false), 4l, "control: a state kept as floats: four bytes an element")
+    set_recurrent_state_(named_was)
+}
+
 //! the prompt window's rows: a pin or the knob rounded down to the chain's 128-row unit, never under it
 [test(description = "`pf_window_rows` rounds a pin or the knob down to a 128-row multiple with a 128 floor, and with neither set serves the driver's pick, the narrow default before one, a pin outranking it")]
 def test_pf_window_rows_rounding(t : T?) {

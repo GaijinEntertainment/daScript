@@ -8,13 +8,16 @@ options stack = 524288
 // [cuda_kernel] / [cuda_dispatch] against the same CPU oracles the Vulkan cells hold them to.
 // Model-free; every cell but the closing leak gate skips without a CUDA device and NVRTC, and the
 // per-format cells (the kq cm2 tiles, the kq and per-32 GEMVs, the token-table gathers, the Q8_K
-// feeds), the biased act twins, the deltanet family and the mx4 and nv4 FP4 leaves over the expert
-// schedule also skip without the dasVulkan module, whose cells carry their oracles - the routing
-// cell's bucket-schedule arms register a skip of their own there; the FP4 leaves, and the nvfp4 K/V
-// cells (the store, the shadow, the decode attention's stamps, the window tiles' product stamps)
-// whose stamp's text is an FP4-rung one, also skip on a card below compute capability 120
-// (`FP4_RUNG_SM`), which compiles no kernel for such a text; and the deltanet family's chunked form
-// where its stamp does not compile (the compile gate reds that). The leak gate never skips.
+// feeds), the biased act twins, the deltanet family, the rows tensor leaf, the one-launch mixer and
+// the mx4 and nv4 FP4 leaves over the expert schedule also skip without the dasVulkan module, whose
+// cells carry their oracles and fixtures - the routing cell's bucket-schedule arms register a skip
+// of their own there; the rows tensor leaf and the one-launch mixer also skip on a device whose
+// tensor rung's stamps do not build (`ensure_q8_rows_mma`, `hc_mix_one_grid_cap`); the FP4 leaves,
+// and the nvfp4 K/V cells (the store, the shadow, the decode attention's stamps, the window tiles'
+// product stamps) whose stamp's text is an FP4-rung one, also skip on a card below compute
+// capability 120 (`FP4_RUNG_SM`), which compiles no kernel for such a text; and the deltanet
+// family's chunked form where its stamp does not compile (the compile gate reds that). The leak
+// gate never skips.
 
 require dastest/testing_boost public
 require math
@@ -1626,6 +1629,354 @@ def test_cud_rows_mma(t0 : T?) {
             act_feed_case(t, s, 2048, 8)
             act_feed_case(t, s, 2048, 13)
             act_feed_case(t, s, 2112, 13, true)   // gemma-4-26B's dense hidden: sixty-six Q8_0 blocks a row
+        } else {
+            t |> skip("dasVulkan not present: the cell's fixtures are the Vulkan cells'")
+        }
+    }
+}
+
+//! a mixer plane of the cell: `leaf_weight_planes`' quants under block scales near `scale`, small enough that the low-rank
+//! rows and the gates sit off their activations' flats; a Q4_K plane's dmin at 7.5 d, which centres its weights on zero
+def private mix_planes(fmt : KqFmt; n, rows : int; salt : uint; scale : float) : tuple<wq : array<uint>; ws : array<uint>> {
+    var wp <- leaf_weight_planes(fmt, n, rows, salt)
+    if (fmt == KqFmt.q8) {
+        for (w, i in wp.ws, count()) {
+            w = f32_to_f16(scale * (1.0 + float(i % 7) * 0.05)) | (f32_to_f16(scale * (1.0 + float(i % 5) * 0.07)) << 16u)
+        }
+    } else {
+        for (sb in range(length(wp.ws) / 5)) {
+            wp.ws[sb * 5] = f32_to_f16(scale * (1.0 + float(sb % 7) * 0.05)) | (f32_to_f16(scale * 7.5) << 16u)
+        }
+    }
+    return <- wp
+}
+
+//! the mixer forms' bar, of the rows' largest: 1e-2. The one launch quantizes a stream ahead of its norm and the CPU oracle
+//! norms and sums in double, so at a rounding tie a feed quant of either lands a step off the chain's and moves that row's
+//! outputs; a row with no such quant holds `HC_MIX_TIE_FREE`
+let private HC_MIX_BAR = Bar(kind = BarKind.rel_of_max, rel = 1e-2, abs_floor = 1e-2, poison_of_max = true, poison = 2.0, poison_abs = 1.0)
+let private HC_MIX_TIE_FREE = 1.0e-4
+let private HC_MIX_EPS = 1.0e-6   //! the mixer cells' norm floor
+
+//! a mixer cell's site: its shape, its planes' first units past a lead of other weight rows, its device planes and the host
+//! planes they hold - the oracle's operands
+struct private HcMixSite {
+    dim, hc, lr, nr : int
+    head : bool
+    up_fmt : KqFmt
+    dblk, ublk : int
+    dres, dgam, dwij, ddq, dds, duq, dus : uint64
+    res, gam, wij : array<float>
+    dn_wq, dn_ws, up_wq, up_ws : array<uint>
+}
+
+//! the site's planes onto the device: the streams, two sites' gamma and scatter rows with the first NaN (the site reads its
+//! own), a Q8_0 down plane and the up plane in `up_fmt`, each behind three other weight rows
+def private hc_mix_site(var s : void?; dim, hc, lr, nr : int; head : bool; up_fmt : KqFmt) : HcMixSite {
+    let hcd = hc * dim
+    let lead = 3
+    let upk = up_fmt != KqFmt.q8
+    var dn <- mix_planes(KqFmt.q8, hcd, lead + lr, 4111u, 0.0005)
+    var up <- mix_planes(up_fmt, lr, lead + hcd, 4222u, (upk ? 0.001 : 0.003) * (256.0 / float(lr)))
+    var res <- row_fill(16 * hcd, 31, 7, 0.004, 1.9, 977)
+    var gam <- [for (i in range(2 * hcd)); i < hcd ? NAN_SENTINEL : 0.75 + float(i % 53) * 0.01]
+    var wij <- [for (i in range(2 * hc * hcd)); i < hc * hcd ? NAN_SENTINEL : (float((i * 7) % 41) - 20.0) * 0.001]
+    let dev = fixed_array(buf_upload(res, s), buf_upload(gam, s), buf_upload(wij, s), buf_upload(dn.wq, s), buf_upload(dn.ws, s), buf_upload(up.wq, s), buf_upload(up.ws, s))
+    return <- HcMixSite(dim = dim, hc = hc, lr = lr, nr = nr, head = head, up_fmt = up_fmt, dblk = lead * (hcd / 32), ublk = lead * (lr / (upk ? 256 : 32)),
+        dres = dev[0], dgam = dev[1], dwij = dev[2], ddq = dev[3], dds = dev[4], duq = dev[5], dus = dev[6],
+        res <- res, gam <- gam, wij <- wij, dn_wq <- dn.wq, dn_ws <- dn.ws, up_wq <- up.wq, up_ws <- up.ws)
+}
+
+//! `n` float weights of a mixer plane from its unit `unit0`, its rows end to end: a Q8_0 block's quants under its f16 scale, a
+//! Q4_K superblock's d sc q - dmin mn off its scale row (d | dmin, the sc bytes, the mn bytes), a block's low nibbles its first
+//! sixteen quants
+def private mix_plane_weights(fmt : KqFmt; wq, ws : array<uint>; unit0, n : int) : array<float> {
+    var w : array<float>
+    w |> reserve(n)
+    w |> resize(n)
+    if (fmt == KqFmt.q8) {
+        for (v, i in w, count()) {
+            let blk = unit0 + i / 32
+            v = float(byte_s8(wq, blk * 32 + i % 32)) * half_at(ws, blk)
+        }
+        return <- w
+    }
+    for (v, i in w, count()) {
+        let sb = unit0 + i / 256
+        let e = i % 256
+        let g = e / 32
+        let dm = unpackHalf2x16(ws[sb * 5])
+        let sh = uint((g % 4) * 8)
+        let q = (byte_u8(wq, sb * 128 + g * 16 + e % 16) >> (((e % 32) / 16) * 4)) & 0xF
+        v = dm.x * float((ws[sb * 5 + 1 + g / 4] >> sh) & 0xFFu) * float(q) - dm.y * float((ws[sb * 5 + 3 + g / 4] >> sh) & 0xFFu)
+    }
+    return <- w
+}
+
+//! the dot of `n` elements of `a` from `a0` and of `b` from `b0`, in double
+def private dot_d(a : array<float>; a0 : int; b : array<float>; b0, n : int) : double {
+    var acc = 0.0lf
+    for (i in range(n)) {
+        acc += double(a[a0 + i]) * double(b[b0 + i])
+    }
+    return acc
+}
+
+//! silu(`lo` / `hc`) of a low-rank sum, in double
+def private hc_mix_act(lo : double; hc : int) : float {
+    let v = lo / double(hc)
+    return float(v * sigmoid_d(v))
+}
+
+//! row `r` of the site's streams, each under its rms norm and its gammas in the CPU `rmsnorm`'s (x . inv) . w order
+def private hc_mix_normed(c : HcMixSite; r : int) : array<float> {
+    let hcd = c.hc * c.dim
+    var xn : array<float>
+    xn |> resize(hcd)
+    for (st in range(c.hc)) {
+        let at = r * hcd + st * c.dim
+        let inv = float(1.0lf / sqrt(dot_d(c.res, at, c.res, at, c.dim) / double(c.dim) + double(HC_MIX_EPS)))
+        for (j in range(c.dim)) {
+            xn[st * c.dim + j] = (c.res[at + j] * inv) * c.gam[hcd + st * c.dim + j]
+        }
+    }
+    return <- xn
+}
+
+//! A mixer site's CPU oracle in the chain's order, its sums in double: each row's normed streams (`hc_mix_normed`), the scatter
+//! dots over them, the normed row on its Q8_0 steps through the down plane, silu(lo / hc) on its Q8_0 steps through the up
+//! plane, the streams' mean under the sigmoid of those gates. The block input rows and the logits (none at a head site)
+def private hc_mix_oracle(c : HcMixSite) : tuple<xb : array<float>; inj : array<float>> {
+    let hcd = c.hc * c.dim
+    var inscope wd <- mix_plane_weights(KqFmt.q8, c.dn_wq, c.dn_ws, c.dblk, c.lr * hcd)
+    var inscope wu <- mix_plane_weights(c.up_fmt, c.up_wq, c.up_ws, c.ublk, hcd * c.lr)
+    var xb, inj : array<float>
+    xb |> reserve(c.nr * c.dim)
+    inj |> reserve(c.head ? 0 : c.nr * c.hc)
+    for (r in range(c.nr)) {
+        var inscope xn <- hc_mix_normed(c, r)
+        for (k in range(c.head ? 0 : c.hc)) {
+            inj |> push(float(dot_d(c.wij, (c.hc + k) * hcd, xn, 0, hcd)))
+        }
+        var inscope xq <- q8_query_roundtrip(xn)
+        var inscope lo <- [for (wr in range(c.lr)); hc_mix_act(dot_d(wd, wr * hcd, xq, 0, hcd), c.hc)]
+        var inscope loq <- q8_query_roundtrip(lo)
+        for (j in range(c.dim)) {
+            var mean = 0.0lf
+            for (st in range(c.hc)) {
+                let e = st * c.dim + j
+                mean += double(xn[e]) * sigmoid_d(dot_d(wu, e * c.lr, loq, 0, c.lr))
+            }
+            xb |> push(float(mean / double(c.hc)))
+        }
+    }
+    return (xb <- xb, inj <- inj)
+}
+
+//! the chain's rows `xb` and scatter logits `inj` held to the site's CPU oracle: the rows at the mixer forms' bar, the oracle's
+//! half a row on outside it; the logits - an f32 sum of hc x dim terms against the sum in double - at the approximate bar
+def private hc_mix_chain_held(t : T?; c : HcMixSite; xb, inj : array<float>; tag : string) {
+    var inscope want <- hc_mix_oracle(c)
+    check_rows(t, "{tag}: the chain's rows against the CPU oracle", xb, want.xb, HC_MIX_BAR, c.dim)
+    var inscope off_rows <- [for (i in range(c.nr * c.dim)); want.xb[(i + c.dim / 2) % (c.nr * c.dim)]]
+    check_exceeds(t, "{tag}: the chain's rows against the oracle's half a row on (the control)", xb, off_rows, HC_MIX_BAR)
+    if (!c.head) {
+        check_rows(t, "{tag}: the chain's scatter logits against the CPU oracle", inj, want.inj, BAR_APPROX_CTRL, c.hc)
+    }
+}
+
+//! the chain of launches over the site: the grouped norm, the scatter logits, the Q8_0 requant, the down GEMV, the low-rank
+//! activation's requant, the up GEMV - under a Q4_K up plane that format's GEMV over the same Q8_0 feed, a row a launch -
+//! and the gated mean. Its block input rows and logits, the gates held off the sigmoid's flats
+def private hc_mix_chain_rows(t : T?; var s : void?; c : HcMixSite; tag : string) : tuple<xb : array<float>; inj : array<float>> {
+    let hcd = c.hc * c.dim
+    let nr = c.nr
+    let q8 = int(KqFmt.q8)
+    let dregs_d = buf_upload([uint(c.dblk), 0u], s)
+    let dxn = buf_fill(nr * hcd, Y_SENTINEL, s)
+    let dxq = buf_fill(nr * hcd / 4, I8_SENTINEL_BITS, s)
+    let dxs = buf_fill(nr * hcd / 32, NAN_SENTINEL, s)
+    let dlo = buf_fill(nr * c.lr, Y_SENTINEL, s)
+    let dloq = buf_fill(nr * c.lr / 4, I8_SENTINEL_BITS, s)
+    let dlos = buf_fill(nr * c.lr / 32, NAN_SENTINEL, s)
+    let dgate = buf_fill(nr * hcd, Y_SENTINEL, s)
+    let xb_c = buf_fill(nr * c.dim, Y_SENTINEL, s)
+    let inj_c = buf_fill(nr * c.hc, Y_SENTINEL, s)
+    var pcn = GkHcNormArgs(dim = uint(c.dim), hc = uint(c.hc), woff = uint(hcd), row0 = 0u, eps = HC_MIX_EPS)
+    enc_hc_norm_cls(s, fixed_array(c.dres, dxn, c.dgam), pcn, int64(c.hc * nr))
+    if (!c.head) {
+        var pci = GkRouterArgs(ne = uint(c.hc), dim = uint(hcd), woff = uint(c.hc * hcd), obase = 0u, norm_on = 0u, nwoff = 0u, eps = HC_MIX_EPS, ncols = uint(nr))
+        cud_router_enc_cols(false, s, fixed_array(c.dwij, dxn, inj_c, c.dgam), pci, int64(c.hc))
+    }
+    var pcq = RqArgs(inbase = 0u, nblk = uint(nr * hcd / 32), lo = 0.0, hi = 0.0)
+    enc_cls_dn_rq(s, fixed_array(dxn, dxq, dxs), pcq, rq_wgs(false, int64(nr * hcd)))
+    var pcd = GemvArgs(n = uint(hcd), d = uint(c.lr), nreg = 1u, ybase = 0u, ncols = uint(nr), ystride = uint(c.lr))
+    cud_gemv_enc(q8, s, fixed_array(c.ddq, c.dds, dregs_d, dxq, dxs, dlo), pcd, int64(c.lr))
+    var pcl = HcLoArgs(nblk = uint(c.lr * nr / 32), inv_hc = 1.0 / float(c.hc))
+    enc_hc_lo_rq_cls(s, fixed_array(dlo, dloq, dlos), pcl, rq_wgs(false, int64(c.lr * nr)))
+    var inscope up_regs <- hc_mix_chain_up(s, c, dloq, dlos, dgate)
+    var pcm = GkHcMixArgs(dim = uint(c.dim), hc = uint(c.hc), rows = uint(nr))
+    enc_hc_mix_cls(s, fixed_array(dxn, dgate, xb_c), pcm, int64((c.dim * nr + 255) / 256))
+    t |> success(cud_sync(), "{tag}: the chain's launches complete ({cuda_last_error()})")
+    var xc <- buf_download(xb_c, nr * c.dim, type<float>)
+    var ic <- buf_download(inj_c, nr * c.hc, type<float>)
+    var inscope gate <- buf_download(dgate, nr * hcd, type<float>)
+    var open_gates = 0
+    for (v in gate) {
+        open_gates += abs(v) < 4.0 ? 1 : 0
+    }
+    t |> success(open_gates * 2 > nr * hcd, "{tag}: over half of the chain's gates sit off the sigmoid's flats ({open_gates} of {nr * hcd}), so the up product shows in the rows")
+    for (b in up_regs) {
+        cuda_mem_free(b)
+    }
+    for (b in [dregs_d, dxn, dxq, dxs, dlo, dloq, dlos, dgate, xb_c, inj_c]) {
+        cuda_mem_free(b)
+    }
+    return (xb <- xc, inj <- ic)
+}
+
+//! the chain's up product into `dgate`: the N-column Q8_0 GEMV, or a superblock plane's GEMV over the Q8_0 feed a row a
+//! launch (the feed form the one launch multiplies; a row's feed starts at its first superblock). The region records it made
+def private hc_mix_chain_up(var s : void?; c : HcMixSite; dloq, dlos, dgate : uint64) : array<uint64> {
+    let hcd = c.hc * c.dim
+    var regs : array<uint64>
+    if (c.up_fmt == KqFmt.q8) {
+        regs |> push(buf_upload([uint(c.ublk), 0u], s))
+        var pcu = GemvArgs(n = uint(c.lr), d = uint(hcd), nreg = 1u, ybase = 0u, ncols = uint(c.nr), ystride = uint(hcd))
+        cud_gemv_enc(int(KqFmt.q8), s, fixed_array(c.duq, c.dus, regs[0], dloq, dlos, dgate), pcu, int64(hcd))
+        return <- regs
+    }
+    verify(cud_gemv_xb_ensure(int(c.up_fmt)), "a superblock format's Q8_0-feed GEMV must compile on a device that compiled the home's")
+    regs |> reserve(c.nr)
+    for (r in range(c.nr)) {
+        regs |> push(buf_upload([uint(c.ublk), uint(r * (c.lr / 256))], s))
+        var pc1 = GemvArgs(n = uint(c.lr), d = uint(hcd), nreg = 1u, ybase = uint(r * hcd), ncols = 1u, ystride = 0u)
+        cud_gemv_xb_enc(int(c.up_fmt), s, fixed_array(c.duq, c.dus, regs[r], dloq, dlos, dgate), pc1, int64(hcd))
+    }
+    return <- regs
+}
+
+//! the rows of `got`, `width` wide, wholly within `tol` of `want`'s - a NaN on either side is outside - and the largest
+//! difference of any row with its element
+def private rows_within(got, want : array<float>; width : int; tol : float) : tuple<rows : int; worst : float; at : int> {
+    var rows = 0
+    var worst = 0.0
+    var at = 0
+    for (r in range(length(got) / width)) {
+        let d = span_maxdiff(got, want, r * width, r * width, width)
+        rows += d.diff <= tol ? 1 : 0
+        if (d.diff > worst) {
+            worst = d.diff
+            at = r * width + d.at
+        }
+    }
+    return (rows = rows, worst = worst, at = at)
+}
+
+//! the one launch's rows `xl` held to the chain's `xc`: every row at the mixer forms' bar, the chain's half a row on outside
+//! it, and at least half of the rows tie-free - none of them against the chain's half a row on
+def private hc_mix_one_rows_held(t : T?; gtag : string; xl, xc : array<float>; dim : int) {
+    let nr = length(xc) / dim
+    check_rows(t, "{gtag}: the rows against the chain's", xl, xc, HC_MIX_BAR, dim)
+    var inscope shifted <- [for (i in range(nr * dim)); xc[(i + dim / 2) % (nr * dim)]]
+    check_exceeds(t, "{gtag}: the rows against the chain's half a row on (the control)", xl, shifted, HC_MIX_BAR)
+    let near = rows_within(xl, xc, dim, HC_MIX_TIE_FREE)
+    let worst = "the largest difference {near.worst} at row {near.at / dim} col {near.at % dim}"
+    to_log(LOG_INFO, "{gtag}: {near.rows} of {nr} rows within {HC_MIX_TIE_FREE} of the chain's, {worst}\n")
+    t |> success(near.rows * 2 >= nr, "{gtag}: at least half of the rows are the chain's within 1e-4 ({near.rows} of {nr}, {worst}): a row off them holds a feed quant a step off at a rounding tie")
+    let far = rows_within(xl, shifted, dim, HC_MIX_TIE_FREE)
+    t |> equal(far.rows, 0, "{gtag}: no row is within 1e-4 of the chain's half a row on (the control, its values held finite above)")
+}
+
+//! the one launch over the site on a grid of `grid` blocks, held to the chain's rows `xc` and logits `ic`. Its feed scratch
+//! starts at its sentinel, so a feed a pass did not write - and every feed of the rows past the count - reads -128 quants under
+//! a NaN scale; its counters `dcnt` are as the launch before left them
+def private hc_mix_one_grid(t : T?; var s : void?; c : HcMixSite; grid : int64; dcnt : uint64; xc, ic : array<float>; tag : string) {
+    let hcd = c.hc * c.dim
+    let nr = c.nr
+    let gtag = "{tag}, a grid of {grid}"
+    let dsq = buf_fill(int(hc_mix_one_words(int64(c.dim), int64(c.hc), int64(c.lr))), I8_SENTINEL_BITS, s)
+    let dsf = buf_fill(int(hc_mix_one_floats(int64(c.dim), int64(c.hc), int64(c.lr))), NAN_SENTINEL, s)
+    let xb_o = buf_fill((nr + 1) * c.dim, Y_SENTINEL, s)
+    let inj_o = buf_fill((nr + 1) * c.hc, Y_SENTINEL, s)
+    var pco = HcMixOneArgs(dim = uint(c.dim), hc = uint(c.hc), lr = uint(c.lr), rows = uint(nr), nctas = uint(grid), woff = uint(hcd),
+        ioff = c.head ? 0u : uint(c.hc * hcd), inj_on = c.head ? 0u : 1u, dblk = uint(c.dblk), ublk = uint(c.ublk), eps = HC_MIX_EPS)
+    hc_mix_one_enc(int(c.up_fmt), s, fixed_array(c.dres, c.dgam, c.dwij, c.ddq, c.dds, c.duq, c.dus, dsq, dsf, dcnt, inj_o, xb_o), pco, grid)
+    t |> success(cud_sync(), "{gtag}: the launch completes ({cuda_last_error()})")
+    var inscope xo <- buf_download(xb_o, (nr + 1) * c.dim, type<float>)
+    var inscope io <- buf_download(inj_o, (nr + 1) * c.hc, type<float>)
+    var inscope cnt <- buf_download(dcnt, int(HC_MIX_ONE_COUNTERS), type<uint>)
+    var counted = 0u
+    for (w in cnt) {
+        counted |= w
+    }
+    t |> equal(counted, 0u, "{gtag}: the meets' counters read zero after the launch and no meet stalled")
+    var inscope xl <- [for (i in range(nr * c.dim)); xo[i]]
+    hc_mix_one_rows_held(t, gtag, xl, xc, c.dim)
+    var past = 0
+    for (i in range(nr * c.dim, (nr + 1) * c.dim)) {
+        past += xo[i] != Y_SENTINEL ? 1 : 0
+    }
+    t |> equal(past, 0, "{gtag}: the row past the count keeps its sentinel")
+    var stored = 0
+    for (i in range(c.head ? 0 : nr * c.hc, (nr + 1) * c.hc)) {
+        stored += io[i] != Y_SENTINEL ? 1 : 0
+    }
+    t |> equal(stored, 0, "{gtag}: the logits past the count, and every logit of a head site, keep their sentinel")
+    if (!c.head) {
+        var inscope il <- [for (i in range(nr * c.hc)); io[i]]
+        check_rows(t, "{gtag}: the scatter logits against the chain's", il, ic, HC_MIX_BAR, c.hc)
+    }
+    for (b in [dsq, dsf, xb_o, inj_o]) {
+        cuda_mem_free(b)
+    }
+}
+
+//! The one-launch mixer site against the chain of launches it replaces, the chain held to the site's CPU oracle: `nr` rows of
+//! `hc` streams of `dim` at low rank `lr`, on the driver's grid and then on a grid of five blocks (several tiles a block) over
+//! the counters the first launch cleared. A head site reads no scatter rows of its own and stores no logits
+def private hc_mix_one_case(t : T?; var s : void?; dim, hc, lr, nr : int; head : bool; up_fmt : KqFmt = KqFmt.q8) {
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        let tag = "the one-launch mixer, {nr} rows of {hc} x {dim} at low rank {lr}, a {up_fmt} up plane{head ? ", a head site" : ""}"
+        var inscope c <- hc_mix_site(s, dim, hc, lr, nr, head, up_fmt)
+        var inscope chain <- hc_mix_chain_rows(t, s, c, tag)
+        hc_mix_chain_held(t, c, chain.xb, chain.inj, tag)
+        let dcnt = buf_fill(int(HC_MIX_ONE_COUNTERS), 0u, s)
+        let own = min(hc_mix_one_grid_cap(), hc_mix_one_tiles(int64(dim), int64(hc), int64(lr)))
+        t |> success(own > 0l && hc_mix_one_stamped(int(KqFmt.q8), int(up_fmt)), "{tag}: the site's formats have a stamp, its grid cap read off the loaded functions")
+        for (grid in fixed_array(own, 5l)) {
+            hc_mix_one_grid(t, s, c, grid, dcnt, chain.xb, chain.inj, tag)
+        }
+        for (b in [c.dres, c.dgam, c.dwij, c.ddq, c.dds, c.duq, c.dus, dcnt]) {
+            cuda_mem_free(b)
+        }
+    }
+}
+
+[test(description = "The one-launch mixer site (CuHcMixOneQ8) reads the chain of launches it replaces - the grouped norm, the scatter logits, the Q8_0 requant, the down GEMV, the low-rank activation's requant, the up GEMV and the gated mean - within 1e-2 of the rows' largest, at least half of the rows within 1e-4 (a row off them holds a feed quant a step off at a rounding tie) and none within 1e-4 of the chain's half a row on, the chain's rows held to the site's CPU oracle within the same 1e-2 (the oracle's half a row on outside it) and its scatter logits within 2e-3: at 1, 5 and 16 rows of 4 streams of 2048 at low rank 256, at 9 rows of 4 streams of 2560 at low rank 320 (a stream of eighty blocks, a low rank of ten), at 2 rows of 3 streams of 256 at low rank 64, at 16 rows of one stream, and on a head site, which stores no logits; and over a Q4_K up plane, whose min term rides the up feed's block sums, at 1, 7 and 16 rows of the same site, on a head site and at a low rank of 512, against that format's GEMV over the same Q8_0 feed. Each on the driver's grid and then on a grid of five blocks over the counters the first launch cleared, each launch's feed scratch at its sentinel (-128 quants under NaN scales, the feeds of the rows past the count among them), the planes behind a lead of other weight rows and a NaN site ahead of the gamma and scatter rows; the row past the count keeps its sentinel, the counters read zero after each launch, and the chain's rows half a row on are outside the bar as the control.")]
+def test_cud_hc_mix_one(t0 : T?) {
+    t0 |> run("CUDA one-launch mixer site == the chain of launches it replaces") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            if (hc_mix_one_grid_cap() <= 0l) {
+                t |> skip("no CUDA device with the tensor rung's NVRTC stamps")
+                return
+            }
+            var failed <- cud_ensure_all()   // the chain's N-column GEMV stamps have no ensure of their own
+            t |> success(empty(failed), "every stamp of the home compiles ({failed})")
+            delete failed
+            var s = g_cud.stream
+            for (nr in fixed_array(1, 5, 16)) {
+                hc_mix_one_case(t, s, 2048, 4, 256, nr, false)
+            }
+            hc_mix_one_case(t, s, 2048, 4, 256, 4, true)
+            hc_mix_one_case(t, s, 2560, 4, 320, 9, false)   // Flash-Next's site: a warp's blocks past one turn in every pass
+            hc_mix_one_case(t, s, 256, 3, 64, 2, false)     // three streams: the fourth's loads redo the third's
+            hc_mix_one_case(t, s, 512, 1, 256, 16, false)
+            for (nr in fixed_array(1, 7, 16)) {
+                hc_mix_one_case(t, s, 2048, 4, 256, nr, false, KqFmt.k4)   // the Qwen4-35B K-quant files' site
+            }
+            hc_mix_one_case(t, s, 2048, 4, 256, 2, true, KqFmt.k4)
+            hc_mix_one_case(t, s, 2560, 4, 512, 5, false, KqFmt.k4)   // a low rank of two superblocks
         } else {
             t |> skip("dasVulkan not present: the cell's fixtures are the Vulkan cells'")
         }
@@ -3693,10 +4044,342 @@ enum private DnStepArm {
     q8_out
     f32_out
     sig_f32_out
+    sig_hold_f32_out
 }
 
-[test(description = "The deltanet kernels at heads 32, 64 and 128 match their CPU oracles: conv and fused step (Q8_0, f32, sigmoid o rows) at 2e-3, the per-token and chunked scans under the silu and sigmoid out-norm at 1e-2, the ring tail bit for bit.")]
-def test_cud_dn_family(t0 : T?) {   // nolint:STYLE038 — the family's four cells over two head sizes, the Vulkan cell's shape
+let private CELL_DN_NKH = 2          //! the deltanet cells' key heads
+let private CELL_DN_NVH = 4          //! ... their value heads
+let private CELL_DN_DCONV = 4        //! ... the conv's depth: its taps and the fresh row
+let private CELL_DN_EPS = 0.00001    //! ... the norm floor
+let private CELL_DN_QSCALE = 1.25    //! ... the q scale
+let private CELL_DN_CAP_ROW = 37     //! the capture cells' row: a cut inside the third chunk
+let private CELL_DN_CAP_BASE = 6     //! ... their checkpoint row's base, in floats (a capture record's second word)
+let private CELL_DN_CAP_OFF = 4      //! ... and the layer's offset in that row, in state elements
+
+//! `a` rounded onto the half grid in place, and its halves: a state the f32 and the half-state stamps read alike, so one
+//! oracle serves both element types
+def private onto_half_grid(var a : array<float>) : array<uint16> {
+    var halves <- cvt_f32_to_f16_sat_array(a)
+    for (v, h in a, halves) {
+        v = f16_to_f32(uint(h))
+    }
+    return <- halves
+}
+
+//! the state `sth` on the device in the element type `half` names, `halves` its halves
+def private cud_dn_state_buf(sth : array<float>; halves : array<uint16>; half : bool; s : void?) : uint64
+    => half ? buf_upload(halves, s) : buf_upload(sth, s)
+
+//! the fused step's launch on the stamp of `arm`'s out-gate and form and of the state's element type
+def private cud_dn_step_enc(arm : DnStepArm; half : bool; var s : void?; bufs : uint64 const[7]; var pc : DnStepArgs; wgs : int64) {
+    if (arm == DnStepArm.sig_hold_f32_out) {
+        if (half) {
+            enc_dn_step_sig_hold_st16_cls(s, bufs, pc, wgs)
+        } else {
+            enc_dn_step_sig_hold_cls(s, bufs, pc, wgs)
+        }
+    } elif (arm == DnStepArm.sig_f32_out) {
+        if (half) {
+            enc_dn_step_sig_st16_cls(s, bufs, pc, wgs)
+        } else {
+            enc_dn_step_sig_cls(s, bufs, pc, wgs)
+        }
+    } elif (half) {
+        enc_dn_step_st16_cls(s, bufs, pc, wgs)
+    } else {
+        enc_dn_step_cls(s, bufs, pc, wgs)
+    }
+}
+
+enum private DnScanForm {
+    token       //! the per-token scan (`dn_scan_cls`)
+    chunk       //! the chunked tensor-core scan (`dn_scan_chunk_cls`)
+    chunk_pre   //! the chunks' state-free work ahead (`dn_chunk_intra_cls`), then the scan that reads its records (`dn_scan_chunk_pre_cls`)
+}
+
+def private dn_scan_form_name(form : DnScanForm; half : bool) : string {
+    let stem = form == DnScanForm.token ? "dn_scan" : (form == DnScanForm.chunk ? "dn_scan_chunk" : "dn_chunk_intra + dn_scan_chunk_pre")
+    return half ? "{stem} over a half state" : stem
+}
+
+//! the stamps `form` launches over a state of `half`'s element type compiled on this device
+def private cud_dn_scan_compiled(form : DnScanForm; half : bool) : bool {
+    if (form == DnScanForm.token) return half ? ensure_dn_scan_st16_cls() : ensure_dn_scan_cls()
+    if (form == DnScanForm.chunk) return half ? ensure_dn_scan_chunk_st16_cls() : ensure_dn_scan_chunk_cls()
+    return ensure_dn_chunk_intra_cls() && (half ? ensure_dn_scan_chunk_pre_st16_cls() : ensure_dn_scan_chunk_pre_cls())
+}
+
+//! the chunks the chunked scan cuts `npos` rows into: sixteen rows a chunk from the part's start and from the capture row `cap_row` (0 = no capture)
+def private dn_cell_chunks(npos, cap_row : int) : int {
+    let per = int(DN_CHUNK_C)
+    return cap_row > 0 ? (cap_row + per - 1) / per + (npos - cap_row + per - 1) / per : (npos + per - 1) / per
+}
+
+//! the record plane `chunks` chunks of every value head fill (`DNC_REC_Q` quads a record), every word a NaN until the intra kernel writes it
+def private cud_dn_pre_buf(chunks : int; s : void?) : uint64 => buf_fill(chunks * CELL_DN_NVH * int(DNC_REC_Q) * 4, NAN_SENTINEL, s)
+
+//! `form`'s launches over the scan's seven planes - conv, state, smalls, o rows, capture records, checkpoint rows, chunk records -
+//! on the stamps of the state's element type; the forms with no chunk records leave the seventh unbound
+def private cud_dn_scan_enc(form : DnScanForm; half : bool; var s : void?; bufs : uint64 const[7]; var pcs : DnScanArgs; ds, chunks : int) {
+    let six = fixed_array(bufs[0], bufs[1], bufs[2], bufs[3], bufs[4], bufs[5])
+    let chunk_wgs = dn_scan_chunk_wgs(int64(CELL_DN_NVH), int64(ds), DNC_V)
+    if (form == DnScanForm.token) {
+        if (half) {
+            enc_dn_scan_st16_cls(s, six, pcs, dn_scan_wgs(int64(CELL_DN_NVH), int64(ds)))
+        } else {
+            enc_dn_scan_cls(s, six, pcs, dn_scan_wgs(int64(CELL_DN_NVH), int64(ds)))
+        }
+    } elif (form == DnScanForm.chunk) {
+        if (half) {
+            enc_dn_scan_chunk_st16_cls(s, six, pcs, chunk_wgs)
+        } else {
+            enc_dn_scan_chunk_cls(s, six, pcs, chunk_wgs)
+        }
+    } else {
+        enc_dn_chunk_intra_cls(s, bufs, pcs, int64(chunks * CELL_DN_NVH))
+        if (half) {
+            enc_dn_scan_chunk_pre_st16_cls(s, bufs, pcs, chunk_wgs)
+        } else {
+            enc_dn_scan_chunk_pre_cls(s, bufs, pcs, chunk_wgs)
+        }
+    }
+}
+
+//! the scans' fixture at head `ds`: 70 conv rows (four whole chunks and a six-row tail), the z rows, the state on the half grid
+//! with its halves, the smalls with every `a` negative, and the oracle's raw o rows with the end state after them
+struct private DnScanFix {
+    npos, di, beta_off, g_off, a_off, dt_off, wnorm_off, sm_n : int
+    convh, zh, sth, smh, o_raw : array<float>
+    sth16 : array<uint16>
+}
+
+def private dn_scan_fix(ds : int) : DnScanFix {
+    let nvh = CELL_DN_NVH
+    let cd = 2 * CELL_DN_NKH * ds + nvh * ds
+    let npos = 70
+    let beta_off = 16
+    let g_off = beta_off + npos * nvh
+    let a_off = g_off + npos * nvh
+    let dt_off = a_off + nvh
+    let wnorm_off = dt_off + nvh
+    var fx = DnScanFix(npos = npos, di = nvh * ds, beta_off = beta_off, g_off = g_off, a_off = a_off, dt_off = dt_off, wnorm_off = wnorm_off, sm_n = wnorm_off + ds)
+    fx.convh |> resize(fx.npos * cd)
+    for (i in range(fx.npos * cd)) {   // unit-scale q/k rows, the conv stage's L2-normed shape: on unnormed rows the delta rule's recurrence overflows float range within the window at ds 128
+        fx.convh[i] = (float((i * 19) % 79) * 0.025 - 0.9) * 0.15
+    }
+    fx.zh <- row_fill(fx.npos * fx.di, 29, 0, 0.05, 1.5, 61)
+    fx.sth <- row_fill(nvh * ds * ds, 13, 0, 0.02, 0.5, 53)
+    fx.sth16 <- onto_half_grid(fx.sth)
+    fx.smh <- row_fill(fx.sm_n, 17, 0, 0.03, 0.6, 43)
+    fx.smh[0] = CELL_DN_EPS
+    for (i in range(nvh)) {
+        fx.smh[fx.a_off + i] = -0.4 - float(i) * 0.1
+    }
+    for (i in range(ds)) {
+        fx.smh[fx.wnorm_off + i] = 0.8 + float(i % 9) * 0.04
+    }
+    fx.o_raw <- dn_delta_ref(fx.convh, fx.sth, fx.smh, fx.npos, CELL_DN_NKH, nvh, ds, fx.beta_off, fx.g_off, fx.a_off, fx.dt_off)
+    return <- fx
+}
+
+def private dn_scan_fix_args(fx : DnScanFix; ds : int) : DnScanArgs
+    => DnScanArgs(npos = uint(fx.npos), cd = uint(2 * CELL_DN_NKH * ds + fx.di), kd = uint(CELL_DN_NKH * ds), nvh = uint(CELL_DN_NVH), nkh = uint(CELL_DN_NKH), ds = uint(ds),
+        beta_off = uint(fx.beta_off), g_off = uint(fx.g_off), a_off = uint(fx.a_off), dt_off = uint(fx.dt_off), o_off = 0u, di = uint(fx.di))
+
+//! the scans' bar: 1e-2 of the larger magnitude floored at 1, or 1e-2 of the silu-gated o rows' largest magnitude, its poisoned
+//! expectation one plus twice the largest magnitude off
+def private dn_scan_bar(fx : DnScanFix; ds : int) : Bar {
+    var inscope o_ref <- dn_gate_ref(fx.o_raw, fx.zh, fx.smh, fx.npos, CELL_DN_NVH, ds, fx.wnorm_off, CELL_DN_EPS, false)
+    return Bar(rel = 1e-2, abs_floor = 1e-2 * logits_maxabs(o_ref), poison_of_max = true, poison = 2.0, poison_abs = 1.0)
+}
+
+//! `form` under `no_state` (a verify's rows) beside the same scan writing its state: the raw o rows the writing scan's bit for
+//! bit, the state as it found it
+def private cud_dn_scan_no_state(t : T?; fx : DnScanFix; ds : int; form : DnScanForm; half : bool) {
+    var s = g_cud.stream
+    let name = dn_scan_form_name(form, half)
+    let st_n = CELL_DN_NVH * ds * ds
+    let chunks = dn_cell_chunks(fx.npos, 0)
+    var inscope nocap <- [0u, 0u]
+    let nb = fixed_array(buf_upload(fx.convh, s), cud_dn_state_buf(fx.sth, fx.sth16, half, s), buf_upload(fx.smh, s), buf_fill(fx.npos * fx.di, Y_SENTINEL, s), buf_upload(nocap, s), buf_fill(16, 0.0, s), cud_dn_pre_buf(chunks, s))
+    let wb = fixed_array(buf_upload(fx.convh, s), cud_dn_state_buf(fx.sth, fx.sth16, half, s), buf_upload(fx.smh, s), buf_fill(fx.npos * fx.di, Y_SENTINEL, s), buf_upload(nocap, s), buf_fill(16, 0.0, s), cud_dn_pre_buf(chunks, s))
+    var pcw = dn_scan_fix_args(fx, ds)
+    var pcn = pcw
+    pcn.no_state = 1u
+    cud_dn_scan_enc(form, half, s, nb, pcn, ds, chunks)
+    cud_dn_scan_enc(form, half, s, wb, pcw, ds, chunks)
+    t |> success(cud_sync(), "{name} under no_state at ds {ds}: the launches complete ({cuda_last_error()})")
+    var inscope st_kept <- cud_mirror_floats(nb[1], st_n, half)
+    var inscope o_n <- buf_download(nb[3], fx.npos * fx.di, type<float>)
+    var inscope o_raw_w <- buf_download(wb[3], fx.npos * fx.di, type<float>)
+    check_rows(t, "{name} under no_state at ds {ds}: the state, left as found", st_kept, fx.sth, BAR_EXACT, ds)
+    check_rows(t, "{name} under no_state at ds {ds}: the raw o rows the writing scan's", o_n, o_raw_w, BAR_EXACT, ds)
+    cuda_mem_free(nb)
+    cuda_mem_free(wb)
+}
+
+//! the scan forms over one fixture at head `ds`, the state in `half`'s element type: the per-token scan under the silu out-norm
+//! and under the sigmoid one, the chunked scan and the chunked scan over the records made ahead under the silu one, each against
+//! the CPU oracle and, the sigmoid arm aside, under `no_state`. A half state's store rounds 2^-11 of a value, inside `dn_scan_bar`
+def private cud_dn_scan_forms(t : T?; ds : int; half : bool) {
+    var s = g_cud.stream
+    let nvh = CELL_DN_NVH
+    var inscope fx <- dn_scan_fix(ds)
+    let npos = fx.npos
+    let di = fx.di
+    let st_n = nvh * ds * ds
+    var inscope o_ref <- dn_gate_ref(fx.o_raw, fx.zh, fx.smh, npos, nvh, ds, fx.wnorm_off, CELL_DN_EPS, false)
+    var inscope o_ref_sig <- dn_gate_ref(fx.o_raw, fx.zh, fx.smh, npos, nvh, ds, fx.wnorm_off, CELL_DN_EPS, true)   // the sigmoid out-gate's rows (the `dn_scan_p3_sig_cls` stamp's), the state part alike
+    var inscope st_ref <- copy_span(fx.o_raw, npos * di, st_n)
+    let st_at = maxdiff_at(st_ref, fx.sth)   // where the oracle moved the state furthest: a scan that never wrote its state leaves it there
+    let scan_bar = dn_scan_bar(fx, ds)
+    var inscope nocap <- [0u, 0u]
+    var pcs = dn_scan_fix_args(fx, ds)
+    var pc3 = GkDnGateArgs(nvh = uint(nvh), di = uint(di), ds = uint(ds), o_off = 0u, wnorm_off = uint(fx.wnorm_off), eps = CELL_DN_EPS)
+    let chunks = dn_cell_chunks(npos, 0)
+    for (form, sig in fixed_array(DnScanForm.token, DnScanForm.token, DnScanForm.chunk, DnScanForm.chunk_pre), fixed_array(false, true, false, false)) {
+        let name = "{dn_scan_form_name(form, half)}{sig ? " + sig" : ""}"
+        if (!cud_dn_scan_compiled(form, half)) {
+            t |> skip("{name}: its stamp did not compile on this device ({cuda_last_error()})")
+            continue
+        }
+        let bufs = fixed_array(buf_upload(fx.convh, s), cud_dn_state_buf(fx.sth, fx.sth16, half, s), buf_upload(fx.smh, s), buf_fill(npos * di, Y_SENTINEL, s), buf_upload(nocap, s), buf_fill(16, 0.0, s), cud_dn_pre_buf(chunks, s), buf_upload(fx.zh, s))
+        cud_dn_scan_enc(form, half, s, fixed_array(bufs[0], bufs[1], bufs[2], bufs[3], bufs[4], bufs[5], bufs[6]), pcs, ds, chunks)
+        if (sig) {
+            enc_dn_scan_p3_sig_cls(s, fixed_array(bufs[7], bufs[3], bufs[2]), pc3, int64(npos))
+        } else {
+            enc_dn_scan_p3_cls(s, fixed_array(bufs[7], bufs[3], bufs[2]), pc3, int64(npos))
+        }
+        t |> success(cud_sync(), "{name} at ds {ds}: the launches complete ({cuda_last_error()})")
+        var inscope o <- buf_download(bufs[3], npos * di, type<float>)
+        var inscope st_got <- cud_mirror_floats(bufs[1], st_n, half)
+        cuda_mem_free(bufs)
+        t |> success(moved_off(st_got, fx.sth, st_at, scan_bar), "{name} at ds {ds}: the state, written in place, moved off its input at element {st_at}")
+        o |> push_from(st_got)
+        let want & = sig ? o_ref_sig : o_ref
+        check_rows(t, "{name} + the {sig ? "sigmoid" : "silu"} out-norm at ds {ds} against the CPU oracle ({npos * di + st_n} elements: the o rows, then the states)", o, want, scan_bar, ds)
+        if (sig) {
+            check_exceeds(t, "{name} at ds {ds} lands off the silu oracle (the two out-norm stamps differ)", o, o_ref, Bar(rel = 1e-2, abs_floor = scan_bar.abs_floor))
+        } else {
+            var inscope poison := o   // the bar's control: one normed o value pushed past both bars must red
+            poison[0] += 1.0 + 2.0 * logits_maxabs(o_ref)
+            check_exceeds(t, "{name} + out-norm at ds {ds}: the bar against a poisoned value", poison, o_ref, Bar(rel = 1e-2, abs_floor = scan_bar.abs_floor))
+            cud_dn_scan_no_state(t, fx, ds, form, half)
+        }
+    }
+}
+
+//! the chunked scan at a row base past zero (a segmented window's part), the state in `half`'s element type: its raw o rows and
+//! state against the oracle's, the rows ahead of the base kept
+def private cud_dn_scan_row_base(t : T?; ds : int; half : bool) {
+    return if (!cud_dn_scan_compiled(DnScanForm.chunk, half))
+    var s = g_cud.stream
+    let name = dn_scan_form_name(DnScanForm.chunk, half)
+    let nvh = CELL_DN_NVH
+    var inscope fx <- dn_scan_fix(ds)
+    let npos = fx.npos
+    let di = fx.di
+    let st_n = nvh * ds * ds
+    let cd = 2 * CELL_DN_NKH * ds + di
+    let lead = 5
+    var inscope conv2 : array<float>
+    conv2 |> resize((npos + lead) * cd)
+    for (i in range(npos * cd)) {
+        conv2[lead * cd + i] = fx.convh[i]
+    }
+    let beta2 = 16
+    let g2 = beta2 + (npos + lead) * nvh
+    let a2 = g2 + (npos + lead) * nvh
+    let dt2 = a2 + nvh
+    var inscope smh2 : array<float>
+    smh2 |> resize(dt2 + nvh)
+    for (i in range(npos * nvh)) {
+        smh2[beta2 + lead * nvh + i] = fx.smh[fx.beta_off + i]
+        smh2[g2 + lead * nvh + i] = fx.smh[fx.g_off + i]
+    }
+    for (i in range(nvh)) {
+        smh2[a2 + i] = fx.smh[fx.a_off + i]
+        smh2[dt2 + i] = fx.smh[fx.dt_off + i]
+    }
+    var pcs2 = dn_scan_fix_args(fx, ds)
+    pcs2.beta_off = uint(beta2)
+    pcs2.g_off = uint(g2)
+    pcs2.a_off = uint(a2)
+    pcs2.dt_off = uint(dt2)
+    pcs2.row0 = uint(lead)
+    var inscope nocap <- [0u, 0u]
+    let bufs = fixed_array(buf_upload(conv2, s), cud_dn_state_buf(fx.sth, fx.sth16, half, s), buf_upload(smh2, s), buf_fill((npos + lead) * di, Y_SENTINEL, s), buf_upload(nocap, s), buf_fill(16, 0.0, s), cud_dn_pre_buf(1, s))
+    cud_dn_scan_enc(DnScanForm.chunk, half, s, bufs, pcs2, ds, 0)
+    t |> success(cud_sync(), "{name} at row base {lead}, ds {ds}: the launch completes ({cuda_last_error()})")
+    var inscope o2 <- buf_download(bufs[3], (npos + lead) * di, type<float>)
+    var inscope st2 <- cud_mirror_floats(bufs[1], st_n, half)
+    cuda_mem_free(bufs)
+    var lead_kept = 0
+    for (i in range(lead * di)) {
+        lead_kept += o2[i] == Y_SENTINEL ? 1 : 0
+    }
+    t |> equal(lead_kept, lead * di, "{name} at row base {lead}, ds {ds}: the o rows ahead of the base keep their sentinel")
+    var inscope got2 <- [for (i in range(npos * di)); o2[lead * di + i]]
+    got2 |> push_from(st2)
+    let scan_bar = dn_scan_bar(fx, ds)
+    check_rows(t, "{name} at row base {lead} against the CPU oracle at ds {ds} (the raw o rows, then the state)", got2, fx.o_raw, scan_bar, ds)
+    var inscope st_ref <- copy_span(fx.o_raw, npos * di, st_n)
+    let st_at = maxdiff_at(st_ref, fx.sth)
+    t |> success(moved_off(st2, fx.sth, st_at, scan_bar), "{name} at row base {lead}, ds {ds}: the state, written in place, moved off its input at element {st_at}")
+}
+
+//! a checkpoint plane of `n` state elements in `half`'s element type, every element a sentinel: NaN halves, or `Y_SENTINEL` floats
+def private cud_dn_cap_fill(n : int; half : bool; s : void?) : uint64 {
+    return buf_fill(n, Y_SENTINEL, s) if (!half)
+    var inscope nanfill <- [for (_i in range(n / 2)); HALF_NAN_PAIR]
+    return buf_upload(nanfill, s)
+}
+
+//! each scan form with one capture after row `CELL_DN_CAP_ROW`, the state in `half`'s element type: the checkpoint row holds the
+//! state after that row at `CELL_DN_CAP_BASE` floats plus `CELL_DN_CAP_OFF` state elements, the elements ahead of it keep their
+//! sentinel, and the rows and the end state are the whole run's
+def private cud_dn_scan_capture(t : T?; ds : int; half : bool) {
+    var s = g_cud.stream
+    let nvh = CELL_DN_NVH
+    var inscope fx <- dn_scan_fix(ds)
+    let st_n = nvh * ds * ds
+    let cr = CELL_DN_CAP_ROW
+    let lead = CELL_DN_CAP_BASE * (half ? 2 : 1) + CELL_DN_CAP_OFF
+    var inscope caps <- [uint(cr), uint(CELL_DN_CAP_BASE)]
+    var pcs = dn_scan_fix_args(fx, ds)
+    pcs.cap_n = 1u
+    pcs.cap_rec = 0u
+    pcs.cap_state_off = uint(CELL_DN_CAP_OFF)
+    let scan_bar = dn_scan_bar(fx, ds)
+    var inscope st_ref <- copy_span(fx.o_raw, fx.npos * fx.di, st_n)
+    var inscope o_cap <- dn_delta_ref(fx.convh, fx.sth, fx.smh, cr, CELL_DN_NKH, nvh, ds, fx.beta_off, fx.g_off, fx.a_off, fx.dt_off)
+    var inscope st_cap <- copy_span(o_cap, cr * fx.di, st_n)
+    let chunks = dn_cell_chunks(fx.npos, cr)
+    for (form in fixed_array(DnScanForm.token, DnScanForm.chunk, DnScanForm.chunk_pre)) {
+        continue if (!cud_dn_scan_compiled(form, half))
+        let name = dn_scan_form_name(form, half)
+        let bufs = fixed_array(buf_upload(fx.convh, s), cud_dn_state_buf(fx.sth, fx.sth16, half, s), buf_upload(fx.smh, s), buf_fill(fx.npos * fx.di, Y_SENTINEL, s), buf_upload(caps, s), cud_dn_cap_fill(lead + st_n, half, s), cud_dn_pre_buf(chunks, s))
+        cud_dn_scan_enc(form, half, s, bufs, pcs, ds, chunks)
+        t |> success(cud_sync(), "{name} with a capture at row {cr}, ds {ds}: the launches complete ({cuda_last_error()})")
+        var inscope o3 <- buf_download(bufs[3], fx.npos * fx.di, type<float>)
+        var inscope st3 <- cud_mirror_floats(bufs[1], st_n, half)
+        var inscope cap_all <- cud_mirror_floats(bufs[5], lead + st_n, half)
+        cuda_mem_free(bufs)
+        o3 |> push_from(st3)
+        check_rows(t, "{name} with a capture at row {cr} against the CPU oracle at ds {ds} (the raw o rows, then the end state)", o3, fx.o_raw, scan_bar, ds)
+        var lead_kept = 0
+        for (i in range(lead)) {
+            lead_kept += (half ? is_nan(cap_all[i]) : cap_all[i] == Y_SENTINEL) ? 1 : 0
+        }
+        t |> equal(lead_kept, lead, "{name} at ds {ds}: the {lead} elements ahead of the checkpoint ({CELL_DN_CAP_BASE} floats and {CELL_DN_CAP_OFF} state elements) keep their sentinel")
+        var inscope cap3 <- copy_span(cap_all, lead, st_n)
+        check_rows(t, "{name}'s checkpoint after row {cr} against the CPU oracle over {cr} rows at ds {ds}", cap3, st_cap, scan_bar, ds)
+        t |> success(all_finite(cap3) && mismatch_exact(cap3, st_ref) > 0, "{name}'s checkpoint at ds {ds} is not the whole run's state (every value finite)")
+    }
+}
+
+[test(description = "The deltanet kernels at heads 32, 64 and 128 match their CPU oracles: conv and fused step (Q8_0, f32, sigmoid o rows, and the sigmoid stamp that holds a part's state rows) at 2e-3, the per-token and chunked scans under the silu and sigmoid out-norm at 1e-2 with the chunked scan over records made ahead beside them, a capture's checkpoint landing at its row base plus the layer's offset, the ring tail bit for bit. Every step and scan stamp runs over a state kept as floats and as halves: the fixture's state sits on the half grid, so one oracle serves both, and a stamp computes in float registers and rounds only the state it stores - 2^-11 of a value where it is halves, a quarter of the 2e-3 bar - so the half-state stamps hold the f32 stamps' bars.")]
+def test_cud_dn_family(t0 : T?) {   // nolint:STYLE038 — the family's cells over three head sizes, the Vulkan cell's shape
     t0 |> run("CUDA deltanet kernels == the CPU oracles (conv, fused step, scan + gate, ring tail)") <| @(t : T?) {
         static_if (typeinfo builtin_module_exists(vulkan)) {
             if (!ensure_dn_step_cls()) {
@@ -3705,16 +4388,20 @@ def test_cud_dn_family(t0 : T?) {   // nolint:STYLE038 — the family's four cel
             }
             verify(ensure_dn_conv_cls() && ensure_dn_scan_cls() && ensure_dn_scan_p3_cls() && ensure_dn_scan_p3_sig_cls() && ensure_dn_step_sig_cls() && ensure_dn_tail_cls(),
                 "the dn stamps must compile on a device that compiled the fused step")
+            if (!(ensure_dn_step_sig_hold_cls() && ensure_dn_step_st16_cls() && ensure_dn_step_sig_st16_cls() && ensure_dn_step_sig_hold_st16_cls() && ensure_dn_scan_st16_cls())) {
+                t |> failure("the fused step's hold stamp and the half-state step and scan stamps must compile on a device that compiled the fused step ({cuda_last_error()})")
+                return
+            }
             var s = g_cud.stream
             for (ds in fixed_array(32, 64, 128)) {   // ds 32 the narrowest head the geometry admits, ds 64 keeps a state column in one row part of the fused step; 128, the served hybrids' head size, splits it in two and takes the scan's eight-lane clusters
-                let nkh = 2
-                let nvh = 4
+                let nkh = CELL_DN_NKH
+                let nvh = CELL_DN_NVH
                 let kd = nkh * ds
                 let cd = 2 * kd + nvh * ds
-                let dconv = 4
+                let dconv = CELL_DN_DCONV
                 let taps = dconv - 1
-                let eps = 0.00001
-                let qscale = 1.25
+                let eps = CELL_DN_EPS
+                let qscale = CELL_DN_QSCALE
                 {
                     let npos = 37   // a second position block primed from window rows
                     let taps_off = 16
@@ -3747,6 +4434,7 @@ def test_cud_dn_family(t0 : T?) {   // nolint:STYLE038 — the family's four cel
                     let nblk = nvh * ds / 32
                     var inscope projh <- row_fill(cd + nvh * ds, 23, 0, 0.03, 1.0, 71)
                     var inscope sth <- row_fill(nvh * ds * ds, 13, 0, 0.02, 0.5, 53)
+                    var inscope sth16 <- onto_half_grid(sth)
                     var inscope smh <- row_fill(sm_n, 17, 0, 0.02, 0.4, 43)
                     smh[0] = eps
                     smh[1] = qscale
@@ -3758,26 +4446,25 @@ def test_cud_dn_family(t0 : T?) {   // nolint:STYLE038 — the family's four cel
                     var inscope s_ref : array<float>
                     requant_oracle(ref.out, 0, nvh * ds, false, q_ref, s_ref)
                     var inscope tok <- [TokMeta(parity = uint(par), dnslot = 0u)]
-                    for (arm in fixed_array(DnStepArm.q8_out, DnStepArm.f32_out, DnStepArm.sig_f32_out)) {
-                        let bufs = fixed_array(buf_upload(projh, s), buf_upload(sth, s), buf_upload(smh, s), buf_fill(nblk, NAN_SENTINEL, s), buf_fill(nblk * 8, I8_SENTINEL_BITS, s), buf_upload(tok, s), buf_fill(nvh * ds, Y_SENTINEL, s))
+                    for (arm, half in fixed_array(DnStepArm.q8_out, DnStepArm.f32_out, DnStepArm.sig_f32_out, DnStepArm.sig_hold_f32_out, DnStepArm.q8_out, DnStepArm.f32_out, DnStepArm.sig_f32_out, DnStepArm.sig_hold_f32_out),
+                            fixed_array(false, false, false, false, true, true, true, true)) {
+                        let sig = arm == DnStepArm.sig_f32_out || arm == DnStepArm.sig_hold_f32_out
+                        let name = "dn_step arm {arm}{half ? " over a half state" : ""}"
+                        let bufs = fixed_array(buf_upload(projh, s), cud_dn_state_buf(sth, sth16, half, s), buf_upload(smh, s), buf_fill(nblk, NAN_SENTINEL, s), buf_fill(nblk * 8, I8_SENTINEL_BITS, s), buf_upload(tok, s), buf_fill(nvh * ds, Y_SENTINEL, s))
                         var pc = DnStepArgs(cd = uint(cd), kd = uint(kd), nkh = uint(nkh), ds = uint(ds), dconv = uint(dconv),
                             beta_off = uint(beta_off), g_off = uint(g_off), taps_off = uint(taps_off), wnorm_off = uint(wnorm_off),
                             a_off = uint(a_off), dt_off = uint(dt_off), hist_off = uint(hist_off), eps = eps, qscale = qscale,
                             out_f32 = arm != DnStepArm.q8_out ? 1u : 0u, beta_row_stride = 0u, row0 = 0u)
-                        if (arm == DnStepArm.sig_f32_out) {
-                            enc_dn_step_sig_cls(s, bufs, pc, int64(nvh))
-                        } else {
-                            enc_dn_step_cls(s, bufs, pc, int64(nvh))
-                        }
-                        t |> success(cud_sync(), "dn_step arm {arm} at ds {ds}: the launch completes ({cuda_last_error()})")
-                        var inscope state <- buf_download(bufs[1], nvh * ds * ds, type<float>)
+                        cud_dn_step_enc(arm, half, s, bufs, pc, int64(nvh))
+                        t |> success(cud_sync(), "{name} at ds {ds}: the launch completes ({cuda_last_error()})")
+                        var inscope state <- cud_mirror_floats(bufs[1], nvh * ds * ds, half)
                         var inscope smalls <- buf_download(bufs[2], sm_n, type<float>)
-                        check_rows(t, "dn_step arm {arm} at ds {ds}: the state, advanced in place, against the CPU oracle", state, ref.state, BAR_APPROX_CTRL, ds)
-                        check_rows(t, "dn_step arm {arm} at ds {ds}: the smalls plane (the conv ring advanced in place) against the CPU oracle", smalls, ref.smalls, BAR_APPROX_CTRL, FLAT_ROWS)
+                        check_rows(t, "{name} at ds {ds}: the state, advanced in place, against the CPU oracle", state, ref.state, BAR_APPROX_CTRL, ds)
+                        check_rows(t, "{name} at ds {ds}: the smalls plane (the conv ring advanced in place) against the CPU oracle", smalls, ref.smalls, BAR_APPROX_CTRL, FLAT_ROWS)
                         let st_at = maxdiff_at(ref.state, sth)   // where the oracle moved the state furthest: an in-place step that never ran leaves it there
-                        t |> success(moved_off(state, sth, st_at, BAR_APPROX), "dn_step arm {arm} at ds {ds}: the state moved off its input at element {st_at}")
+                        t |> success(moved_off(state, sth, st_at, BAR_APPROX), "{name} at ds {ds}: the state moved off its input at element {st_at}")
                         let sm_at = maxdiff_at(ref.smalls, smh)
-                        t |> success(moved_off(smalls, smh, sm_at, BAR_APPROX), "dn_step arm {arm} at ds {ds}: the ring moved off its input at element {sm_at}")
+                        t |> success(moved_off(smalls, smh, sm_at, BAR_APPROX), "{name} at ds {ds}: the ring moved off its input at element {sm_at}")
                         if (arm == DnStepArm.q8_out) {
                             var inscope oscales <- buf_download(bufs[3], nblk, type<float>)
                             var inscope oquants <- buf_download(bufs[4], nblk * 8, type<uint>)
@@ -3785,170 +4472,19 @@ def test_cud_dn_family(t0 : T?) {   // nolint:STYLE038 — the family's four cel
                             check_rows(t, "dn_step's Q8_0 o row's quants at ds {ds} against the CPU oracle, a byte within one step (a row a block)", qbyte_values(oquants), qbyte_values(q_ref), QBYTE_BAR, 32)
                         } else {
                             var inscope of32 <- buf_download(bufs[6], nvh * ds, type<float>)
-                            let want & = arm == DnStepArm.f32_out ? ref.out : ref.out_sig
-                            check_rows(t, "dn_step arm {arm}'s o row at ds {ds} against the {arm == DnStepArm.sig_f32_out ? "sigmoid-gated" : "pre-quant"} oracle", of32, want, BAR_APPROX_CTRL, ds)
-                            if (arm == DnStepArm.sig_f32_out) {
-                                check_exceeds(t, "dn_step_sig at ds {ds} lands off the silu oracle (the two stamps differ)", of32, ref.out, BAR_APPROX)
+                            let want & = sig ? ref.out_sig : ref.out
+                            check_rows(t, "{name}'s o row at ds {ds} against the {sig ? "sigmoid-gated" : "pre-quant"} oracle", of32, want, BAR_APPROX_CTRL, ds)
+                            if (sig) {
+                                check_exceeds(t, "{name} at ds {ds} lands off the silu oracle (the out-gate stamps differ)", of32, ref.out, BAR_APPROX)
                             }
                         }
                         cuda_mem_free(bufs)
                     }
                 }
-                {
-                    let npos = 70
-                    let di = nvh * ds
-                    let beta_off = 16
-                    let g_off = beta_off + npos * nvh
-                    let a_off = g_off + npos * nvh
-                    let dt_off = a_off + nvh
-                    let wnorm_off = dt_off + nvh
-                    let sm_n = wnorm_off + ds
-                    var inscope convh : array<float>
-                    convh |> resize(npos * cd)
-                    for (i in range(npos * cd)) {   // unit-scale q/k rows, the conv stage's L2-normed shape: on unnormed rows the delta rule's recurrence overflows float range within the window at ds 128
-                        convh[i] = (float((i * 19) % 79) * 0.025 - 0.9) * 0.15
-                    }
-                    var inscope zh <- row_fill(npos * di, 29, 0, 0.05, 1.5, 61)
-                    var inscope sth <- row_fill(nvh * ds * ds, 13, 0, 0.02, 0.5, 53)
-                    var inscope smh <- row_fill(sm_n, 17, 0, 0.03, 0.6, 43)
-                    smh[0] = eps
-                    for (i in range(nvh)) {
-                        smh[a_off + i] = -0.4 - float(i) * 0.1
-                    }
-                    for (i in range(ds)) {
-                        smh[wnorm_off + i] = 0.8 + float(i % 9) * 0.04
-                    }
-                    let cmp_n = npos * di + nvh * ds * ds
-                    var inscope o_raw <- dn_delta_ref(convh, sth, smh, npos, nkh, nvh, ds, beta_off, g_off, a_off, dt_off)
-                    var inscope o_ref <- dn_gate_ref(o_raw, zh, smh, npos, nvh, ds, wnorm_off, eps, false)
-                    var inscope o_ref_sig <- dn_gate_ref(o_raw, zh, smh, npos, nvh, ds, wnorm_off, eps, true)   // the sigmoid out-gate's rows (the `dn_scan_p3_sig_cls` stamp's), the state part alike
-                    var inscope st_ref <- copy_span(o_raw, npos * di, nvh * ds * ds)
-                    let st_at = maxdiff_at(st_ref, sth)   // where the oracle moved the state furthest: a scan that never wrote its state leaves it there
-                    let floor = 1e-2 * logits_maxabs(o_ref)
-                    let scan_bar = Bar(rel = 1e-2, abs_floor = floor, poison_of_max = true, poison = 2.0, poison_abs = 1.0)
-                    var inscope nocap <- [0u, 0u]
-                    var pcs = DnScanArgs(npos = uint(npos), cd = uint(cd), kd = uint(kd), nvh = uint(nvh), nkh = uint(nkh), ds = uint(ds),
-                        beta_off = uint(beta_off), g_off = uint(g_off), a_off = uint(a_off), dt_off = uint(dt_off), o_off = 0u, di = uint(di))
-                    var pc3 = GkDnGateArgs(nvh = uint(nvh), di = uint(di), ds = uint(ds), o_off = 0u, wnorm_off = uint(wnorm_off), eps = eps)
-                    //! the three forms over one fixture: the per-token scan under the silu out-norm, under the sigmoid one, and the chunked
-                    //! tensor-core scan (`dn_scan_chunk_cls`: 70 rows = four whole chunks and a six-row tail) under the silu one
-                    for (form in range(3)) {
-                        let sig = form == 1
-                        let chunk = form == 2
-                        if (chunk && !ensure_dn_scan_chunk_cls()) {
-                            t |> skip("the chunked scan's stamp did not compile on this device ({cuda_last_error()})")
-                            continue
-                        }
-                        let name = chunk ? "dn_scan_chunk" : (sig ? "dn_scan + sig" : "dn_scan")
-                        let bufs = fixed_array(buf_upload(convh, s), buf_upload(sth, s), buf_upload(smh, s), buf_fill(npos * di, Y_SENTINEL, s), buf_upload(nocap, s), buf_fill(16, 0.0, s), buf_upload(zh, s))
-                        if (chunk) {
-                            enc_dn_scan_chunk_cls(s, fixed_array(bufs[0], bufs[1], bufs[2], bufs[3], bufs[4], bufs[5]), pcs, dn_scan_chunk_wgs(int64(nvh), int64(ds), DNC_V))
-                        } else {
-                            enc_dn_scan_cls(s, fixed_array(bufs[0], bufs[1], bufs[2], bufs[3], bufs[4], bufs[5]), pcs, dn_scan_wgs(int64(nvh), int64(ds)))
-                        }
-                        if (sig) {
-                            enc_dn_scan_p3_sig_cls(s, fixed_array(bufs[6], bufs[3], bufs[2]), pc3, int64(npos))
-                        } else {
-                            enc_dn_scan_p3_cls(s, fixed_array(bufs[6], bufs[3], bufs[2]), pc3, int64(npos))
-                        }
-                        t |> success(cud_sync(), "{name} at ds {ds}: the launches complete ({cuda_last_error()})")
-                        var inscope o <- buf_download(bufs[3], npos * di, type<float>)
-                        var inscope st_got <- buf_download(bufs[1], nvh * ds * ds, type<float>)
-                        t |> success(moved_off(st_got, sth, st_at, scan_bar), "{name} at ds {ds}: the state, written in place, moved off its input at element {st_at}")
-                        o |> push_from(st_got)
-                        let want & = sig ? o_ref_sig : o_ref
-                        check_rows(t, "{name} + the {sig ? "sigmoid" : "silu"} out-norm at ds {ds} against the CPU oracle ({cmp_n} elements: the o rows, then the states)", o, want, scan_bar, ds)
-                        if (sig) {
-                            check_exceeds(t, "dn_scan_p3_sig at ds {ds} lands off the silu oracle (the two stamps differ)", o, o_ref, Bar(rel = 1e-2, abs_floor = floor))
-                        } else {
-                            var inscope poison := o   // the bar's control: one normed o value pushed past both bars must red
-                            poison[0] += 1.0 + 2.0 * logits_maxabs(o_ref)
-                            check_exceeds(t, "{name} + out-norm at ds {ds}: the bar against a poisoned value", poison, o_ref, Bar(rel = 1e-2, abs_floor = floor))
-                        }
-                        if (!sig) {   // the same scan under `no_state` (a verify's rows): the raw o rows the writing scan's, the state as it found it
-                            var inscope o_w <- buf_download(bufs[3], npos * di, type<float>)   // gated in place above: the raw rows are scanned again below
-                            let nb = fixed_array(buf_upload(convh, s), buf_upload(sth, s), buf_upload(smh, s), buf_fill(npos * di, Y_SENTINEL, s), buf_upload(nocap, s), buf_fill(16, 0.0, s))
-                            let wb = fixed_array(buf_upload(convh, s), buf_upload(sth, s), buf_upload(smh, s), buf_fill(npos * di, Y_SENTINEL, s), buf_upload(nocap, s), buf_fill(16, 0.0, s))
-                            var pcn = pcs
-                            pcn.no_state = 1u
-                            if (chunk) {
-                                enc_dn_scan_chunk_cls(s, nb, pcn, dn_scan_chunk_wgs(int64(nvh), int64(ds), DNC_V))
-                                enc_dn_scan_chunk_cls(s, wb, pcs, dn_scan_chunk_wgs(int64(nvh), int64(ds), DNC_V))
-                            } else {
-                                enc_dn_scan_cls(s, nb, pcn, dn_scan_wgs(int64(nvh), int64(ds)))
-                                enc_dn_scan_cls(s, wb, pcs, dn_scan_wgs(int64(nvh), int64(ds)))
-                            }
-                            t |> success(cud_sync(), "{name} under no_state at ds {ds}: the launches complete ({cuda_last_error()})")
-                            var inscope st_kept <- buf_download(nb[1], nvh * ds * ds, type<float>)
-                            var inscope o_n <- buf_download(nb[3], npos * di, type<float>)
-                            var inscope o_raw_w <- buf_download(wb[3], npos * di, type<float>)
-                            check_rows(t, "{name} under no_state at ds {ds}: the state, left as found", st_kept, sth, BAR_EXACT, ds)
-                            check_rows(t, "{name} under no_state at ds {ds}: the raw o rows the writing scan's", o_n, o_raw_w, BAR_EXACT, ds)
-                            cuda_mem_free(nb)
-                            cuda_mem_free(wb)
-                        }
-                        cuda_mem_free(bufs)
-                    }
-                    if (ensure_dn_scan_chunk_cls()) {   //! the chunked scan at a row base past zero (a segmented window's part): its raw o rows and state against the oracle's, the rows ahead of the base kept
-                        let lead = 5
-                        var inscope conv2 : array<float>
-                        conv2 |> resize((npos + lead) * cd)
-                        for (i in range(npos * cd)) {
-                            conv2[lead * cd + i] = convh[i]
-                        }
-                        let beta2 = 16
-                        let g2 = beta2 + (npos + lead) * nvh
-                        let a2 = g2 + (npos + lead) * nvh
-                        let dt2 = a2 + nvh
-                        var inscope smh2 : array<float>
-                        smh2 |> resize(dt2 + nvh)
-                        for (i in range(npos * nvh)) {
-                            smh2[beta2 + lead * nvh + i] = smh[beta_off + i]
-                            smh2[g2 + lead * nvh + i] = smh[g_off + i]
-                        }
-                        for (i in range(nvh)) {
-                            smh2[a2 + i] = smh[a_off + i]
-                            smh2[dt2 + i] = smh[dt_off + i]
-                        }
-                        var pcs2 = DnScanArgs(npos = uint(npos), cd = uint(cd), kd = uint(kd), nvh = uint(nvh), nkh = uint(nkh), ds = uint(ds),
-                            beta_off = uint(beta2), g_off = uint(g2), a_off = uint(a2), dt_off = uint(dt2), o_off = 0u, di = uint(di), row0 = uint(lead))
-                        let bufs = fixed_array(buf_upload(conv2, s), buf_upload(sth, s), buf_upload(smh2, s), buf_fill((npos + lead) * di, Y_SENTINEL, s), buf_upload(nocap, s), buf_fill(16, 0.0, s))
-                        enc_dn_scan_chunk_cls(s, bufs, pcs2, dn_scan_chunk_wgs(int64(nvh), int64(ds), DNC_V))
-                        t |> success(cud_sync(), "dn_scan_chunk at row base {lead}, ds {ds}: the launch completes ({cuda_last_error()})")
-                        var inscope o2 <- buf_download(bufs[3], (npos + lead) * di, type<float>)
-                        var inscope st2 <- buf_download(bufs[1], nvh * ds * ds, type<float>)
-                        var lead_kept = 0
-                        for (i in range(lead * di)) {
-                            lead_kept += o2[i] == Y_SENTINEL ? 1 : 0
-                        }
-                        t |> equal(lead_kept, lead * di, "dn_scan_chunk at row base {lead}, ds {ds}: the o rows ahead of the base keep their sentinel")
-                        var inscope got2 <- [for (i in range(npos * di)); o2[lead * di + i]]
-                        got2 |> push_from(st2)
-                        check_rows(t, "dn_scan_chunk at row base {lead} against the CPU oracle at ds {ds} (the raw o rows, then the state)", got2, o_raw, scan_bar, ds)
-                        t |> success(moved_off(st2, sth, st_at, scan_bar), "dn_scan_chunk at row base {lead}, ds {ds}: the state, written in place, moved off its input at element {st_at}")
-                        cuda_mem_free(bufs)
-                    }
-                    if (ensure_dn_scan_chunk_cls()) {   //! the chunked scan with one capture whose row cuts its third chunk: the checkpoint holds the state after that row, the rows and the end state the whole run's
-                        let cr = 37
-                        var inscope caps <- [uint(cr), 0u]
-                        var pcs3 = pcs
-                        pcs3.cap_n = 1u
-                        pcs3.cap_rec = 0u
-                        pcs3.cap_state_off = 0u
-                        let bufs = fixed_array(buf_upload(convh, s), buf_upload(sth, s), buf_upload(smh, s), buf_fill(npos * di, Y_SENTINEL, s), buf_upload(caps, s), buf_fill(nvh * ds * ds, Y_SENTINEL, s))
-                        enc_dn_scan_chunk_cls(s, bufs, pcs3, dn_scan_chunk_wgs(int64(nvh), int64(ds), DNC_V))
-                        t |> success(cud_sync(), "dn_scan_chunk with a capture at row {cr}, ds {ds}: the launch completes ({cuda_last_error()})")
-                        var inscope o3 <- buf_download(bufs[3], npos * di, type<float>)
-                        var inscope st3 <- buf_download(bufs[1], nvh * ds * ds, type<float>)
-                        var inscope cap3 <- buf_download(bufs[5], nvh * ds * ds, type<float>)
-                        cuda_mem_free(bufs)
-                        o3 |> push_from(st3)
-                        check_rows(t, "dn_scan_chunk with a capture at row {cr} against the CPU oracle at ds {ds} (the raw o rows, then the end state)", o3, o_raw, scan_bar, ds)
-                        var inscope o_cap <- dn_delta_ref(convh, sth, smh, cr, nkh, nvh, ds, beta_off, g_off, a_off, dt_off)
-                        var inscope st_cap <- copy_span(o_cap, cr * di, nvh * ds * ds)
-                        check_rows(t, "dn_scan_chunk's checkpoint after row {cr} against the CPU oracle over {cr} rows at ds {ds}", cap3, st_cap, scan_bar, ds)
-                        t |> success(all_finite(cap3) && mismatch_exact(cap3, st_ref) > 0, "dn_scan_chunk's checkpoint at ds {ds} is not the whole run's state (every value finite)")
-                    }
+                for (half in fixed_array(false, true)) {
+                    cud_dn_scan_forms(t, ds, half)
+                    cud_dn_scan_row_base(t, ds, half)
+                    cud_dn_scan_capture(t, ds, half)
                 }
                 {
                     let hist_off = 16
