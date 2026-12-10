@@ -532,15 +532,9 @@ def e8m0_half_f32(ex : uint) : float => uint_bits_to_float(ex < 2u ? (0x00200000
 
 //! an NVFP4 UE4M3 scale byte at HALF its value (`mx4_lut`'s magnitudes are doubled): e = 0 is the subnormal, m x 2^-10 at half, the 0x7F nan code reads as zero
 def ue4m3_half_f32(b : uint) : float {
-    let e = (b >> 3u) & 15u
-    let m = b & 7u
-    if (b == 0x7Fu) {
-        return 0.0
-    }
-    if (e == 0u) {
-        return float(m) * 0.0009765625
-    }
-    return uint_bits_to_float(((e + 119u) << 23u) | (m << 20u))
+    let a = b & 0x7Fu
+    let v = a < 8u ? float(a) * 0.0009765625 : uint_bits_to_float((a << 20u) + 0x3B800000u)
+    return b == 0x7Fu ? 0.0 : v
 }
 
 //! an FP8 E4M3 byte's value (a sign, four exponent bits at bias 7, three mantissa bits): e = 0 is the subnormal, m x 2^-9; the nan codes 0x7F and 0xFF read as zero
