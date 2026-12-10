@@ -119,11 +119,11 @@
 24. **The hyper-connection chain's N-row routed block takes no expert chain.** `crd_hc_routed` runs the picks at every
     row count, so `set_cuda_moe_fp4_rows` and `set_cuda_moe_tile_rows` move nothing on a hyper-connection model. Done =
     the block takes the form the command asks (`crd_moe_form`), the combine reading a slot's bucket row, with a cell.
-25. **The recurrent state is f32 on the device.** An N-row step reads and writes every row's state, 2.1 MB a row a
-    layer on the 35B, at about the card's memory speed: 42 us a launch at sixteen rows on an RTX PRO 6000 Blackwell
-    (188 SMs; `PERF_LEDGER.md`, the 2026-12-08 pod entry, the 16-row step by kernel). Done = the state as half
-    floats where no head's decay passes 1 (`CudRdec.dn_decay_grows` is the range's guard), every reader and writer of
-    `CudDnSlot.state_dev` on it, perplexity and the draft rounds' acceptance holding.
+25. **The half recurrent state's draft rounds are unmeasured.** The CUDA home keeps the recurrent state as half
+    floats where the load's `recurrent_state` is unset and no head's decay grows (`resident_dn_state_f16`): the
+    sixteen-row step's state kernel takes 26.6 us a launch against 36.5 on floats, the paired perplexity ratio over
+    6,000-token prompts is 1.007 +- 0.006 (`PERF_LEDGER.md`, the 2026-12-10 entry on the step against SGLang). No run
+    has drafted under it. Done = the draft rounds' acceptance on the 35B under halves against floats.
 26. **A window of a few rows costs most of a whole one.** A call past one window runs whole windows and then its odd
     part (`rdec_pf_window_take`): 127 rows behind 8,192 take 56 ms on an RTX PRO 6000 Blackwell (188 SMs). Even
     windows gain 2 to 5% just past a window's multiple and lose up to 2% between two, on that card and on an RTX 5060
@@ -188,12 +188,32 @@
     entry). The hyper-connection chain never asks the by-expert chain (`crd_moe_wide`), so one stream's verify rows
     and a wave of alike prompts decode an expert a pick. Done = a down form at the read rate at ninety distinct
     experts, and the by-expert chain raced on the hyper-connection chain where a step touches few experts.
-37. **A turn's prompt window costs 31 ms before its first row, and sixteen decoding streams wait it out.** Under the
-    sixteen-agent server test a turn opens with a window of 70 to 1,755 rows about twice a second, ahead of the next
-    decode step (`ARCHITECTURE_ENGINE_SERVING.md#prefill-first`): 15% of the run. 17 ms of a window's fixed part is
-    the weights read once - the expert schedule's short column reads every expert's tile from 70 rows on - and 10 ms
-    is not: the attention over the stream's history at 6.8 ms (the gather, the tile, and the nvfp4 mirror decoded to
-    f16 shadows), the router GEMM at 65 us a launch whatever the rows, 1.4 ms idle at the logits read, 292
-    `SplitKReduce` launches (`PERF_LEDGER.md`, the 2026-12-10 server test entry). Done = a window of a few hundred
-    rows reading the mirror as the decode attention does, a router launch sized by its rows, no idle at the window's
-    end, and the server test's prompt share re-measured.
+37. **A turn's prompt window costs 29 ms before its first row, and sixteen decoding streams wait it out.** Under the
+    sixteen-agent server test a turn opens with a window of 110 to 2,400 rows two to three times a second, ahead of
+    the next decode step (`ARCHITECTURE_ENGINE_SERVING.md#prefill-first`); with the decode step's card time level
+    with SGLang's, this is what the test still loses to it, most on the seeds whose turns come fastest. A window is
+    29.2 ms fixed and 48.3 ms a thousand rows. The fixed part by kernel: the expert schedule's short column
+    `Nv4Fp4MmqMoeS` 12.8 ms over 125 launches - every expert's tile once, at a third of the card's read rate, where
+    the bytes are worth 4.5 ms -, `Q8MmqSk` 3.3, the router GEMM 3.0 at 71 us a launch whatever the rows (one
+    workgroup a tile walks the whole row width in 32 stages, its sums in the scalar loop's order), the history
+    attention's tile 2.0, 1.4 idle at the logits read, `F16GemmCm2` 1.1, 278 `SplitKReduce` launches 0.9
+    (`PERF_LEDGER.md`, the 2026-12-10 entry on the step against SGLang). Done = the short column at the read rate, a
+    router launch sized by its rows, no idle at the window's end, and the server test's seeds re-measured.
+38. **The decode attention waits on the indexer's chain.** On an indexer layer of a sixteen-row step the attention
+    starts as the pick list lands, 27 to 33 us after the main chain's K/V store ends (`crd_attn_layer`'s side
+    stream). After the projection the chain is the key store, pool and query at 4 us, `QsaScoreWide` at 24 - near
+    the read rate for a row's pooled keys as half floats -, `QsaSelect` at 21 - 32 workgroup reductions in a row, a
+    bit of the bar a pass - and the list at 3.5. Two projection forms are measured dead ends at sixteen rows: the
+    prompt window's f16 matrix tile (83.6 us a launch, the chain doubled) and an output of a row a subgroup (no
+    change on the bench's rows; the projection's span is its wait for the mixed rows). Done = the bar found several
+    bits a pass with the masks unchanged, and the pooled keys' read raced against a narrower key.
+39. **A token command past sixteen rows buys nothing.** With `RDEC_NROW_MAX` at 32 the driver arms, serves and steps
+    32 rows in one command, and 32 streams total what 16 do (1,553 against 1,519 to 1,557 tokens a second on the
+    bench's wide pass): the step's cost is per row past sixteen. Done = a per-kernel capture of a 32-row step over
+    different prompts naming the launches that stop sharing, before the per-row planes are widened.
+40. **No model test arms this home's indexer seat, and a fresh program's first prompt window takes seconds.**
+    `tests/test_gpu_resident_hc_micro.das` skips the indexer's device seat under the CUDA ask, so the seat's token
+    step and window run in no test but the server's. And the first 6,000-token window of a process whose program
+    or tune file just changed took 23 to 27 s on one host core with the card idle, twice, then 0.4 s on every
+    rerun; the server's opening turns once waited 11 s for a first token where 3.5 is usual. Done = a cell that
+    serves a micro model under the seat on this home, and the cold first window attributed.

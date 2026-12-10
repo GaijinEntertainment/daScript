@@ -12670,3 +12670,95 @@ which follows the depth and not the window; `RouterGemmHalf` 2.79 ms at 65 us a 
 at the logits read; `SplitKReduce` 0.89 ms over 292 launches.
 
 One run a cell.
+
+### The 16-row decode step against SGLang, the half recurrent state and the attention's loads (2026-12-10, pod: RTX PRO 6000 Blackwell 96 GB - 188 SMs, NVRTC 13.4, knees minted; zen2: RTX 5060 Ti - 36 SMs; CUDA; `direction-grade`)
+
+Qwen4-35B-A3B NVFP4, `harness/load_bench.das --agents 16 --minutes 3`, 16 streams of 32,768, drafting off, greedy, the
+indexer's seat on, an nvfp4 K/V mirror; SGLang at `1aa4540dc6`. A second pod of the same card: its numbers do not
+compare with the entries above (ours reads about 4% lower on it). Clean runs, nothing traced, one run a cell:
+
+| Server, commit | Seed | Turns | Generated tok/s | Prefilled tok/s | A stream's own tok/s | First token, median ms | Off script | Cut |
+|---|---|---|---|---|---|---|---|---|
+| ours `07df3e59fd`, float query, state f32 | 1 | 342 | 1,036.8 | 1,978 | 68.9 | 84.6 | 13 | 7 |
+| | 2 | 388 | 1,014.8 | 2,386 | 66.4 | 87.3 | 7 | 6 |
+| | 3 | 343 | 1,027.6 | 2,372 | 66.8 | 87.6 | 6 | 6 |
+| SGLang | 1 | 454 | 1,142.1 | 4,626 | 73.9 | 109.1 | 3 | 2 |
+| | 2 | 358 | 1,168.2 | 4,345 | 76.6 | 116.7 | 9 | 8 |
+| | 3 | 372 | 1,156.4 | 4,633 | 75.1 | 116.1 | 33 | 4 |
+| ours `f1bbeed7d4`, product query, state f32 | 1 | 378 | 1,033.2 | 2,055 | 69.6 | 80.6 | 29 | 4 |
+| | 2 | 353 | 1,044.8 | 2,326 | 68.7 | 86.8 | 25 | 6 |
+| | 3 | 344 | 1,048.1 | 2,365 | 68.6 | 83.7 | 11 | 5 |
+| ours `f1bbeed7d4`, product query, state f16 | 1 | 333 | 1,151.5 | 1,937 | 75.2 | 77.4 | 11 | 8 |
+| | 2 | 391 | 1,075.9 | 2,496 | 70.1 | 83.2 | 4 | 3 |
+| | 3 | 370 | 1,078.2 | 2,608 | 70.7 | 82.9 | 5 | 4 |
+| ours `3159f67f71`, state f16, the attention's loads batched | 1 | 338 | 1,160.0 | 1,947 | 75.6 | 77.9 | 11 | 8 |
+| | 2 | 369 | 1,035.5 | 2,382 | 68.9 | 84.2 | 4 | 3 |
+| | 3 | 373 | 1,089.4 | 2,620 | 71.2 | 82.4 | 5 | 4 |
+
+A stream's own rate is its generated tokens over the time from its first token to its last. One seed's run moves by 4%
+between runs of one commit (seed 2 at state f16: 1,075.9, 1,077.0 and 1,035.5), so a change under 5% is read off the
+bench and the kernel tables below, not off this table. SGLang's 33 off-script turns at seed 3 are one conversation
+answering with no call 26 times. A follow-up turn of ours prefills nothing past its new text (0 of 332 and of 359
+turns); SGLang's prefills 9.1% and 7.7% more than its new text.
+
+**The two servers under Nsight, 20 s of the test at seed 1** (kernel nodes traced; SGLang 415 turns, 1,070.7 tok/s):
+
+| | SGLang | Ours, `8c4978f8ae` | Ours, `903a35597a` |
+|---|---|---|---|
+| Decode steps | 1,379 | 1,347 | 1,352 |
+| Rows a step | 15.5 | 15.5 | 16.0 |
+| A step's card time, ms | 11.23 | 12.16 | 11.27 |
+| Card idle between two steps, ms | 0.04 | 0.89 | - |
+| Prompt work, share of wall | 22.3% (51 times, mean 87.6 ms) | 11.0% (31, mean 70.8) | 14.2% (45, mean 63.4) |
+
+SGLang's step is one graph of 1,189 kernels on two streams - the dense path on one, the routed experts (`Marlin`, 4.79
+ms) and the indexer on the other, busy together for 0.84 ms a step - and it launches the next step while the host
+reads this one's tokens. Node tracing inflates our graph launch: `cuGraphLaunch` is 608 us under it and 72 us with
+graphs traced whole, where our step is 12.44 ms of period = the launch 0.07, the card 12.05, the host 0.30. The server
+test under CPU kernels on their fallback stamps and under the shipped profile reads the same (1,075.9 and 1,077.0
+tok/s, seed 2), and a 32-row command totals what two 16-row ones do (1,553 against 1,575 tok/s, 32 streams of 8,192):
+the time between two steps is not per-command host work.
+
+**The recurrent state as half floats** (`recurrent_state` unset; commit `d49fdd9c2a`, the bench's width rows, 3 reps):
+
+| Row | State f32 | State f16 |
+|---|---|---|
+| tg128@4 / @8 / @16 | 610.5 / 980.9 / 1,421.2 | 628.4 / 1,020.3 / 1,538.0 |
+| tg128+4096@4 / @8 / @16 | 581.5 / 907.8 / 1,332.1 | 594.3 / 952.4 / 1,407.2 |
+| pp4096@4 / @8 / @16 | 19,955.5 / 20,206.0 / 20,271.8 | 20,493.9 / 20,435.4 / 20,492.0 |
+
+The step's state kernel under the load: `DnStepSigHold` 36.5 us a launch, `DnStepSigHoldSt16` 26.6. Perplexity,
+`harness/kv_ppl.das --codecs nvfp4 --states f32,f16 --windows 12 --prefill 6000 --steps 256` on wikitext-2's test text:
+6.8384 (1,787 argmax hits of 3,072) and 6.8875 (1,769), the paired difference 0.0072 +- 0.0062 in log-likelihood, a ratio
+of 1.0072, the argmax apart at 228 tokens. On zen2 with Qwen3.5-0.8B-MTP Q8_0 over an f16 mirror, 3 windows of 3,000 +
+256: 16.1905 and 16.1868, the argmax apart at 17 of 768.
+
+**The nvfp4 decode attention's loads** (commit `3de7b92488`: the V walk loads eight keys' scale and quant words ahead of
+the sums, the product score a key pair's four chunks ahead of the products, the sums in their order). zen2,
+`harness/cuda_attn_kv_lab.das --ctx 32768 --cells 2048`, one row, us a launch at the key splits 5 / 8 / 16: the product
+stamp 35.2 / 26.8 / 25.6 -> 26.9 / 21.0 / 23.5, the float-query stamp 39.2 / 27.3 / 26.4 -> 31.0 / 22.7 / 24.9, the
+widest difference from the CPU attention the same digits before and after. The pod under the load: `DaAttnNv4MQsa` 72.1
+-> 58.8 us a launch. A step by kernel at `903a35597a`, ms: `KqGemvNv4` 2.86 and `KqGemvNv4Xb` 1.90, `Q8RowsMmaN` 2.17,
+`HcMixOneQ8` 1.18, `DnStepSigHoldSt16` 0.80, `DaAttnNv4MQsa` 0.59, `Q8GemvN8` 0.31, `QsaSelect` 0.24, `TopKN` 0.21.
+
+**The indexer's chain is the attention's wait.** The attention starts 0.1 us after `QsaListTok` ends and 27.2 us after
+`KvNv4Store` ends (33.1 in a second capture). Two projection forms measured and dropped: the window's f16 matrix tile
+at sixteen rows (`F16GemmCm2` 83.6 us a launch, the run 1,002.8 tok/s against 1,126.6) and an output of a row a
+subgroup (tg128+4096@16 1,418.8 with it, 1,411.6 without; @8 977.6 and 955.0; @4 597.8 and 607.8; tg128@16 1,511.5
+and 1,542.3).
+
+**Past 16 streams** (a server of 32 streams of 8,192, the bench's wide pass): tg128@8 / @16 / @32 1,029.7 / 1,557.2 /
+1,575.1 tok/s, tg128+4096 973.4 / 1,401.7 / 1,437.9, pp4096 20,479 / 20,554 / 20,524 with the last first text after
+1.59 / 3.18 / 6.36 s. With `RDEC_NROW_MAX` at 32 (a pod-local edit; 32.0 rows a step read off the server's counters):
+tg128@16 1,518.6 and 1,527.4, @32 1,553.1 and 1,552.9.
+
+**A prompt window at `903a35597a`**, 45 windows of 112 to 2,431 rows: 29.15 ms fixed and 48.27 ms a thousand rows. Fixed,
+ms: `Nv4Fp4MmqMoeS` 12.76 over 125 launches, `Q8MmqSk` 3.29, `RouterGemmHalf` 2.98 over 42 launches, `FaMmaH256GQsa` 2.01,
+idle 1.42, `F16GemmCm2` 1.13, `SplitKReduce` 0.89 over 278, `Q8Cm2S` 0.87, `Nv4Fp4MmqMoe` 0.86. By the thousand rows:
+`Nv4Fp4MmqMoe` 6.60, `DnScanChunkPreSt16` 4.91, `HcScatNormQ` 4.56, `Q8MmqY16` 1.67, `DnConv` 1.63. Seed 2's slow slices
+(781 to 993 tok/s) start 44 to 49 turns in 15 s, where its fast ones start 19 to 26.
+
+**A named tune file with no kernel entries stamps every CPU kernel's fallback.** `DAS_TUNE_MANIFEST` at a file holding
+the minted knees alone turns the policy rail off; the load says `reads untuned`. Every pod run of ours from 2026-12-09
+on passed such a file; with the shipped `x86-vnni512` profile's kernel entries merged in the server test does not move
+(above), since a device-home stream runs no CPU kernel that shows.
