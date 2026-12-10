@@ -12550,3 +12550,18 @@ behind 2,044 / 4,081 / 8,319 / 16,383 prompt tokens 132.8 / 128.7 / 131.9, 130.2
 second over four traced runs of one seed), so the step's fold carries the served figure.
 
 One run a cell unless a list is shown.
+
+### The nvfp4 K/V bytes' decode: a packed table for the code, no branch for the scale (2026-12-09, zen2: RTX 5060 Ti - 36 SMs, clocks locked, and its CPU; pod: RTX PRO 6000 Blackwell - 188 SMs; `direction-grade`)
+
+`nvfp4kv_quant2` by three compares against a shift of the packed magnitudes `0xC8643210`, and `nvfp4kv_scale_half` by
+early returns against both values built and selected; each new form's value is the old one's bit for bit over every
+input (16 codes, 256 bytes). One decode loop of the mirror's shadow pass's shape, the data in the card's cache
+(`harness/cuda_nv4_decode_lab.das`; the old pair -> the code's table alone, the scale's select alone, both; every sum
+checked equal): zen2 4,079.6 -> 4,082.8, 3,573.5, 3,330.1 us a launch of 1,074 M codes; the pod 4,877.7 -> 4,885.9,
+4,273.2, 3,963.6 us of 4,295 M. The same loop on the CPU under the JIT, 105 M codes: 196.2 -> 79.8, 173.1, 108.1 ms; the
+scale bytes alone 99.4 -> 80.9 ms. The CPU codec reads its codes off `mx4_lut` and calls the scale alone.
+
+With both in the tree, the nvfp4 decode attention on zen2 (`harness/cuda_attn_kv_lab.das --nsplit 0`, microseconds a
+launch, the f16 stamp beside it as the control): a pick list of 2,048 cells 36.78 -> 35.25 (f16 35.24 and 35.30), under
+`--float-query` 41.26 -> 39.19; every key of 8,192 positions 95.83 -> 90.50 (f16 88.35 and 88.10), under
+`--float-query` 117.09 -> 111.06. One run a cell.
