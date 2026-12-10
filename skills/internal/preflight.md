@@ -75,7 +75,7 @@ working-tree copy.
 | `doc.yml` | only if `doc/**`, `daslib/**`, `src/builtin/**`, `modules/dasImgui/**`, `modules/dasVulkan/**`, or `modules/dasLLAMA/dasllama/**` changed; `release: prereleased` of a daslang tag (a `dasllama-*` tag runs nothing) | the doc gates |
 | `playground-e2e.yml` | `pull_request` and a non-`master` branch push, each touching `site/**`, `web/examples/ui/**`, `utils/internal/bench-stand/site/**`, or the workflow file itself; `workflow_dispatch` | `playwright`: the `site/tests/playground` suite except the specs tagged `@wasm` (`nightly_playground.yml` runs those), against a staged `_site` - section below |
 | `dasweb-verify-browser.yml` | `pull_request` touching `utils/internal/dasweb-verify/browser/**`, `web/examples/ui/samples/data.json`, or the workflow file itself; `workflow_dispatch` | `node_test`: `node --test` in `utils/internal/dasweb-verify/browser` - section below |
-| `dasllama_server_release.yml` | `release: prereleased` of a `dasllama-v*` tag (a daslang tag runs nothing), `workflow_dispatch` (`publish` input), and a branch push editing a non-`.md` file the workflow's `paths:` filter names (the workflow itself, what the bundle carries - the server, the watchdog, daspkg, dasHV, the benchmark companion's script and rows, and the class profiles under `modules/dasLLAMA/performance/defaults/` a fat build clones its kernels from - `ci/packaging/**` and `ci/dasllama_tree.sh`) | four cells (linux x86_64 on ubuntu-22.04, linux arm64 on ubuntu-22.04-arm, darwin arm64, windows x64): daslang with the release modules, `daspkg release --fat x86-avx2 \| arm-neon` of `utils/dasllama-server`, the smoke run from a copy with a fresh HOME (write-protected off Windows), the `dasllama` archive, `.deb` + `.rpm` (linux) and pip wheel with their smokes; a release or a `publish` dispatch uploads the archives to the rolling `dasllama-server` release, and a release also uploads every asset to the dasllama release being cut; then, on a release event only, `pypi_route` + `publish_pypi` by tag shape (`dasllama-vX.Y.Z` to PyPI, any other to TestPyPI), and `publish_manifests` - section below |
+| `dasllama_server_release.yml` | `release: prereleased` of a `dasllama-v*` tag (a daslang tag runs nothing), `workflow_dispatch` (`publish` input), and a pull request editing a non-`.md` file the workflow's `paths:` filter names (the workflow itself, what the bundle carries - the server, the watchdog, daspkg, dasHV, the benchmark companion's script and rows, and the class profiles under `modules/dasLLAMA/performance/defaults/` a fat build clones its kernels from - `ci/packaging/**` and `ci/dasllama_tree.sh`) | four cells (linux x86_64 on ubuntu-22.04, linux arm64 on ubuntu-22.04-arm, darwin arm64, windows x64): daslang with the release modules, `daspkg release --fat x86-avx2 \| arm-neon` of `utils/dasllama-server`, the smoke run from a copy with a fresh HOME (write-protected off Windows), the `dasllama` archive, `.deb` + `.rpm` (linux) and pip wheel with their smokes; a release or a `publish` dispatch uploads the archives to the rolling `dasllama-server` release, and a release also uploads every asset to the dasllama release being cut; then, on a release event only, `pypi_route` + `publish_pypi` by tag shape (`dasllama-vX.Y.Z` to PyPI, any other to TestPyPI), and `publish_manifests` - section below |
 | `release.yml` | `release: prereleased` of a daslang tag (`v*`; a `dasllama-*` tag runs nothing) and `workflow_dispatch` (build + smoke; publishes nothing) | four cells (linux x86_64 on ubuntu-24.04, linux arm64 on ubuntu-24.04-arm, darwin26 arm64, windows x86_64): build, the `run_build` lane target, bundle + smoke, `.deb` / `.rpm` / pip wheel, sha256 per asset, the `.rpm` and wheel smokes, upload; then `pypi_route` + `publish_pypi` by tag shape - section below |
 | `cpp_mcp_release.yml` | `pull_request` touching `utils/mcp/**`, `utils/common/**`, `ci/make_cpp_mcp_bundle.sh`, `ci/smoke_test_cpp_mcp.sh`, the workflow file or `CMakeLists.txt`, and a `master` push touching the same paths (linux cell only; the push seeds the cell's sccache slot); `workflow_dispatch` (all four cells, no upload); `release: prereleased` of a daslang tag (a `dasllama-*` tag runs nothing) | per cell: a lean build of `cpp-mcp` with every external module off, the bundle assembly + smoke, the archive; a release uploads it to the daslang release being cut - section below |
 | `llvm_release.yml` | `workflow_dispatch` only (input `llvm_version`, default 22.1.5) | `build`, four cells (linux_64 on ubuntu-22.04, linux_arm64 on ubuntu-22.04-arm, mac_arm64 on macos-26, win64 on windows-2022): the LLVM C-API build the dasLLVM module links, one `<name>_llvm.tar.gz` plus its sha256 per cell; then `release` publishes every archive to the `llvm-v<llvm_version>` prerelease - a dispatch is never a dry run - section below |
@@ -242,8 +242,8 @@ through it. That needs Windows to mirror; on Linux and mac the unwinder finds JI
 
 ## nightly.yml - dasllama_seed
 
-Compiles the four trees of `dasllama_server_release.yml` as a branch push does and saves their
-sccache slots; runs on the cron and on a dispatch, never for a pull request. Its mirror is that
+Compiles the four trees of `dasllama_server_release.yml` as a pull request does and saves their
+sccache slots; runs on the cron and on a dispatch only. Its mirror is that
 workflow's build: `RUNNER_OS=<Linux, macOS or Windows> bash ci/dasllama_tree.sh build-check`, with
 `sccache` on PATH, and on Windows `VCPKG_ROOT` set in an MSVC environment.
 
@@ -546,7 +546,7 @@ smokes every cell and publishes nothing - or with the next RC cut.
 `nightly.yml`'s `dasllama_seed`, so the job that saves a compiler cache slot compiles with the
 flags of the jobs that restore it. Every cell restores the slot `dasllama_seed` saves, except the
 Windows cell of a release or a dispatch, which restores the nightly's `windows-64-Release-llvm` one.
-Every cell passes `--compile-threads auto`. A branch push also passes `--split`, and its Windows
+Every cell passes `--compile-threads auto`. A pull request also passes `--split`, and its Windows
 tree is built without LTO (`build-check`), so it is not the form a release ships - a dispatch
 builds that form.
 
@@ -573,7 +573,7 @@ manifest - all three on release events only, the last with `PACKAGING_TOKEN`.
 | Compiler cache hits, Upload to the dasllama release being cut, Publish to the rolling dasllama-server release, `pypi_route`, `publish_pypi` | none - runner-side plumbing |
 | `publish_manifests` | `bash ci/packaging/publish_manifests.sh dasllama <tag>` (dry run: the diff, no push); the render: `check_manifest_render` |
 
-A branch push that touches the carried paths runs every cell but the upload to the dasllama
+A pull request that touches the carried paths runs every cell but the upload to the dasllama
 release being cut, the rolling `dasllama-server` publish and the three publish jobs; a `publish`
 dispatch adds the rolling publish, and nothing else.
 

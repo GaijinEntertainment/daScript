@@ -2,7 +2,7 @@
 # The daslang tree the dasllama bundles are built from (.github/workflows/dasllama_server_release.yml):
 #   dasllama_tree.sh packages   the system packages the build needs
 #   dasllama_tree.sh build      configure with the release modules and build into ./build
-#   dasllama_tree.sh build-check  the same for a branch push: Windows links without LTO, which
+#   dasllama_tree.sh build-check  the same for a pull request: Windows links without LTO, which
 #                               saves minutes of linking; a release ships the `build` form
 # One script, because the job that saves a compiler cache slot and the jobs that restore it have
 # to compile with the same flags: an object compiled with another flag never hits.
