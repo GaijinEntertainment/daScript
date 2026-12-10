@@ -13,6 +13,7 @@
 #include "daScript/simulate/fs_file_info.h"
 #include "daScript/ast/dyn_modules.h"
 #include "daScript/ast/ast_serializer.h"
+#include "daScript/ast/ast_hot_reload.h"
 #include "daScript/misc/crash_handler.h"
 #include "daScript/misc/job_que.h"
 #include <sys/stat.h>
@@ -191,7 +192,7 @@ struct CompileResult {
     string errors;  // non-empty if compile/simulate failed
 };
 
-static CompileResult compile_script(const string & fn) {
+static CompileResult compile_script(const string & fn, HotReload & hotReload) {
     CompileResult result;
     result.moduleGroup = make_unique<ModuleGroup>();
     result.access = get_file_access((char*)(projectFile.empty() ? nullptr : projectFile.c_str()));
@@ -203,7 +204,6 @@ static CompileResult compile_script(const string & fn) {
     // Live host policies
     policies.persistent_heap = true;
     policies.threadlock_context = true;
-    policies.ignore_shared_modules = true;
     policies.rtti = true;
     policies.track_allocations = trackAllocations;
     string policyError;
@@ -213,8 +213,7 @@ static CompileResult compile_script(const string & fn) {
     }
 
     double t_compile = get_time_sec();
-    // AST module cache: live recompiles the whole graph on every reload (shared modules are
-    // not promoted - ignore_shared_modules above), so the cache pays per reload, not just
+    // AST module cache: the cache pays per reload, not just
     // on the cold start. Same file is read and refreshed: a clean or resumed-only read
     // writes nothing, an edit rewrites the stream from the changed module's cutoff. The
     // cache lives in CompileResult - it owns deserialized FileInfos past this return.
@@ -227,6 +226,7 @@ static CompileResult compile_script(const string & fn) {
     result.moduleCache.install(cachePath, cachePath, cacheQuiet);
     policies.module_cache = result.moduleCache.requested;
     result.program = compileDaScript(fn, result.access, tout, *result.moduleGroup, policies, result.moduleCache.stream());
+    hotReload.add(fn, *result.moduleGroup, result.access);
     auto finishModuleCache = [&]() {
         auto cres = result.moduleCache.finish();
         if (!cacheQuiet) {
@@ -351,17 +351,13 @@ static bool call_annotated_list(Context * ctx, const vector<SimFunction *> & fns
 
 // --- Set watched files ---
 
-static void set_watched_files(Context * ctx) {
+static void set_watched_files(const HotReload & hotReload) {
     if (!dll_set_watched_files) return;
-    auto allFiles = ctx->getAllFiles();
     vector<string> names;
-    names.reserve(allFiles.size());
-    for (auto * fi : allFiles) {
-        if (fi && !fi->name.empty()) {
-            struct stat st;
-            if (stat(fi->name.c_str(), &st) == 0) {
-                names.push_back(fi->name);
-            }
+    for (auto & name : hotReload.files()) {
+        struct stat st;
+        if (stat(name.c_str(), &st) == 0) {
+            names.push_back(name);
         }
     }
     vector<const char *> ptrs;
@@ -378,7 +374,8 @@ static void set_watched_files(Context * ctx) {
 
 static int run_lifecycle(const string & fn) {
     double t_launch = get_time_sec();
-    auto cr = compile_script(fn);
+    HotReload hotReload;
+    auto cr = compile_script(fn, hotReload);
 
     Context * ctx = cr.ctx ? cr.ctx.get() : nullptr;
     SimFunction * fnInit = nullptr;
@@ -430,7 +427,7 @@ static int run_lifecycle(const string & fn) {
 
         if (dll_set_is_reload) dll_set_is_reload(false);
         if (dll_set_dispatch_context) dll_set_dispatch_context(ctx);
-        set_watched_files(ctx);
+        set_watched_files(hotReload);
         g_annotated.build(ctx);
         ctx->restart();
 
@@ -585,7 +582,14 @@ static int run_lifecycle(const string & fn) {
                 ctx = cr.ctx.get();
             } else {
                 // Recompile
-                auto newCr = compile_script(fn);
+                cr.program = nullptr;
+                cr.moduleGroup.reset();
+                if (dll_full_reload && dll_full_reload()) {
+                    hotReload.reload(cr.access, hotReload.files());
+                } else {
+                    hotReload.reload(cr.access);
+                }
+                auto newCr = compile_script(fn, hotReload);
                 if (!newCr.ctx) {
                     tout << "daslang-live: reload FAILED, keeping old context (paused)\n";
                     if (dll_set_last_error) dll_set_last_error(newCr.errors.c_str());
@@ -638,7 +642,7 @@ static int run_lifecycle(const string & fn) {
             // Reset state
             bool isFullReload = dll_full_reload && dll_full_reload();
             if (dll_set_dispatch_context) dll_set_dispatch_context(ctx);
-            set_watched_files(ctx);
+            set_watched_files(hotReload);
             g_annotated.build(ctx);
             if (dll_set_is_reload) dll_set_is_reload(true);
             if (dll_set_paused) dll_set_paused(false);
