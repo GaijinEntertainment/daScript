@@ -1007,6 +1007,7 @@ src/ast/ast_interop.cpp
 src/ast/ast_tls.cpp
 src/ast/ast_typedecl.cpp
 src/ast/ast_module.cpp
+src/ast/ast_hot_reload.cpp
 src/ast/ast_print.cpp
 src/ast/ast_program.cpp
 src/ast/ast_gc_collect.cpp
@@ -1017,6 +1018,7 @@ include/daScript/ast/compilation_errors.h
 include/daScript/ast/ast_typedecl.h
 include/daScript/ast/ast_typefactory.h
 include/daScript/ast/ast.h
+include/daScript/ast/ast_hot_reload.h
 include/daScript/ast/ast_expressions.h
 include/daScript/ast/ast_file_access.h
 include/daScript/ast/ast_visitor.h
