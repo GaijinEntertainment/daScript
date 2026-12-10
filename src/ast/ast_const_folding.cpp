@@ -388,6 +388,20 @@ namespace das {
         }
     };
 
+    // src/ast/ARCHITECTURE_EFFECTS.md#folding-loop-budget
+    static const uint64_t FOLDING_LOOP_BUDGET = 10000000ull;
+    static DAS_THREAD_LOCAL(uint64_t) g_foldingLoopBudget;
+
+    void armFoldingLoopBudget () {
+        *g_foldingLoopBudget = FOLDING_LOOP_BUDGET;
+    }
+
+    void spendFoldingLoopBudget ( Context & context ) {
+        auto & budget = *g_foldingLoopBudget;
+        if ( budget==0 ) context.throw_error("constant folding ran out of loop budget");
+        budget --;
+    }
+
     vec4f FoldingVisitor::eval ( Expression * expr, bool & failed ) {
         ctx.restart();
         if ( ctx.code && !ctx.getTotalFunctions() && !ctx.getTotalVariables() ) ctx.code->reset();
@@ -395,6 +409,7 @@ namespace das {
         auto node = simulateExpression(ctx, expr);
         ctx.restart();
         auto fb = program->folding;
+        armFoldingLoopBudget();
         vec4f result = ctx.evalWithCatch(node);
         program->folding = fb;
         if ( ctx.getException() ) {
