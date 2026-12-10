@@ -566,11 +566,13 @@ def test_cross_default_machine_is_the_targets(t : T?) {
     LLVMDisposeTargetMachine(tm)
 }
 
-[test(description = "the add of a float2 carried through a loop with mixed lane math is two scalar adds and the chain gives the scalar formula's bits, while a loop over float2 arrays keeps its packed add", timeout = 1200)]
+[test(description = "the chain of a float2 carried through a loop gives the scalar formula's bits under the JIT, and an x86-avx2 compile leaves the add of that float2 as two scalar adds while a loop over float2 arrays keeps its packed add", timeout = 1200)]
 def test_float2_is_emitted_lane_by_lane(t : T?) {
-    let out = jit_dump(t, "modules/dasLLVM/tests/_float2_lanes_root.das", [])
-    t |> success(find(out, "LANES chain_matches_scalar=true sum=6.75") >= 0,
-        "the chain equals the scalar formula and the array sum is right: {tail(out)}")
+    let root = "modules/dasLLVM/tests/_float2_lanes_root.das"
+    let ran = jit_dump(t, root, [])
+    t |> success(find(ran, "LANES chain_matches_scalar=true sum=6.75") >= 0,
+        "the chain equals the scalar formula and the array sum is right: {tail(ran)}")
+    let out = jit_dump(t, root, x86_avx2_compile_only())
     let chain = function_ir(out, "`carried_chain Cf Cf Ci implementation")
     t |> success(!empty(chain), "the dump carries carried_chain: {tail(out)}")
     let steps = named_block_ir(chain, "for_start")

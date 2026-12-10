@@ -126,6 +126,11 @@ packed two-lane operations as before. Both halves are needed: with a packed `len
 lane-wise operators, or the reverse, the carried value stays packed.
 `benchmarks/core/math/float2_arrays.das` holds both kinds of loop.
 
+Whether the carried value ends up in scalar registers is the optimizer's choice for the target.
+An x86-avx2 compile leaves it scalar; an arm64 compile packs the lane operations again and
+carries the value packed, which is slower there than the same chain written on two floats.
+`tests/uncategorized.das` asserts the scalar shape on an x86-avx2 compile, on every host.
+
 `float3` and `float4`, the integer pairs, comparisons, `min` / `max` / `abs` and the functions
 of the polynomial rail (`#vector-poly-rail`) are emitted packed. A packed user among them keeps
 a carried `float2` packed, which is the code this section replaces, never a slower one.
