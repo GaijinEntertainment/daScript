@@ -3403,7 +3403,7 @@ def private crd_attn_layer(r : CudRdec; var s : void?; l : int64; L : CudLayer; 
     let kvd = L.kvd
     let kvrow = qd + 2l * kvd
     let qslot = crd_qsa_slot(r, l)
-    let qsa_beside = qslot >= 0l && !kv_only && cud_alt(CUD_ALT_HEAD_SIDE)   // the key chain reads the mixed rows alone
+    let qsa_beside = qslot >= 0l && !kv_only && cud_alt(CUD_ALT_QSA_SIDE)   // the key chain reads the mixed rows alone
     if (qsa_beside) {
         crd_side_mark(s)
     }
