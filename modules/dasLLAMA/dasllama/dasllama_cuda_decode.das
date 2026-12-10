@@ -385,6 +385,7 @@ struct CudRdec {
     share_host : void?         //! the last wide step's expert sharing as the device counted it (`MoeShareT`): [0] the distinct experts of the probe layer's picks, [1] their slots
     share_dev : uint64
     wide_fp4, wide_tile : bool   //! the form the command being recorded or replayed gives its routed sites: an FP4 layer's / a tile layer's expert chain in place of a GEMV a pick
+    qsa_dense : bool             //! ... and its indexer layers: every row sits within the dense rows, so a layer stores its keys and attends on the mirror's plain stamp
     moe_w, moe_eidx, moe_dlog : uint64         //! the routing weights and experts a slot; the logits rows [nb x ner]
     moe_xq, moe_xs : uint64                    //! the experts' own feed where their class differs from the shared expert's
     egate, eup, ehq, ehs, edown : uint64        //! the k slot rows: the gate and up GEMVs' outputs, the act's requant, the down GEMV's rows
@@ -1440,10 +1441,17 @@ def private crd_qsa_token(r : CudRdec; var s : void?; slot, nrows : int64; tok :
     let nh = r.qsa_nh
     let prow = hs + nh * hs
     var pa = crd_qsa_args(r, slot, nrows, true)
+    if (keys_only) {   // a row's key leads its projected row: the key's outputs alone, the rows packed a key apart
+        var pk = pa
+        pk.prow = uint(hs)
+        enc_qsa_proj_cls(s, fixed_array(r.xb, r.qsa_w, r.qsa_proj), pk, nrows * hs)
+        enc_qsa_store_cls(s, fixed_array(r.qsa_proj, tok, r.qsa_raw), pk, (nrows * hs + 255l) / 256l)
+        enc_qsa_pool_cls(s, fixed_array(r.qsa_raw, tok, r.qsa_gain, r.qsa_freq, r.qsa_pool), pa, nrows)
+        return
+    }
     enc_qsa_proj_cls(s, fixed_array(r.xb, r.qsa_w, r.qsa_proj), pa, nrows * prow)
     enc_qsa_store_cls(s, fixed_array(r.qsa_proj, tok, r.qsa_raw), pa, (nrows * hs + 255l) / 256l)
     enc_qsa_pool_cls(s, fixed_array(r.qsa_raw, tok, r.qsa_gain, r.qsa_freq, r.qsa_pool), pa, nrows)
-    return if (keys_only)
     enc_qsa_query_cls(s, fixed_array(r.qsa_proj, tok, r.qsa_gain, r.qsa_freq), pa, nrows * nh)
     if (cud_alt(CUD_ALT_QSA_SCORE_WIDE) && qsa_score_wide_fits(hs, prow)) {
         enc_qsa_score_wide_cls(s, fixed_array(r.qsa_proj, tok, r.qsa_pool, r.qsa_score), pa, (nrows * r.qsa_cap + 255l) / 256l)
@@ -3109,7 +3117,7 @@ def private crd_token_attn(r : CudRdec; var s : void?; l : int64; L : CudLayer; 
     var abufs = fixed_array(crd_q_plane(r), kmir, vmir, r.attn, tok, r.attn_part, r.aq, r.as_)
     let g2 = da_slab_is_g2(L.kv_mul)
     let awgs = rowwgs * nrows
-    let qsa = crd_qsa_slot(r, l) >= 0l   // an indexer layer's rows attend over their pick lists: the tile walks every key
+    let qsa = crd_qsa_slot(r, l) >= 0l && !r.qsa_dense   // an indexer layer's rows attend over their pick lists: the tile walks every key
     if (!qsa && tile_rows && crd_attn_tile_ok(r, L, nrows)) {   // the rows of one session: the tile's pieces, then the combine
         let groups = fa_dec_groups(L.kvd / L.hs, nrows, L.kv_mul)
         let pieces = crd_tile_pieces(r.attn_far, int64(g_cud.sm_count), groups, L.window)
@@ -3390,7 +3398,7 @@ def private crd_attn_layer(r : CudRdec; var s : void?; l : int64; L : CudLayer; 
     let qslot = crd_qsa_slot(r, l)
     if (qslot >= 0l) {
         verify(r.hc && (hc_out || kv_only), "cud decode: the QSA indexer's keys read the hyper-connection chain's mixed rows - an indexer layer off that chain has no form here")
-        crd_qsa_token(r, s, qslot, nrows, tok, kv_only)
+        crd_qsa_token(r, s, qslot, nrows, tok, kv_only || r.qsa_dense)
     }
     return if (kv_only)
     let rqk = crd_token_attn(r, s, l, L, kmir, vmir, nrows, unsplit, tok, tile_rows)
@@ -3906,7 +3914,8 @@ def private crd_run_cmd(var r : CudRdec; cmd : CrdCmd; seg, nrows : int64; logit
 def private crd_ensure_graph(var r : CudRdec; cmd : CrdCmd; seg, nrows : int64; logits_on, gathered, unsplit : bool) : int64 {
     let slab = (cmd == CrdCmd.verify || cmd == CrdCmd.verify_plain) && r.hybrid   //! a hybrid's verify bakes its region's slot and the ring image its conv reads
     let key = (crd_graph_key(cmd, seg, nrows, slab ? r.region : 0l, logits_on, gathered, unsplit, r.attn_far)
-        | int64((slab ? r.dn_parity[r.region] << 3 : 0) | (r.wide_fp4 ? CRD_KEY_WIDE_FP4 : 0) | (r.wide_tile ? CRD_KEY_WIDE_TILE : 0)))   // the routed sites' form is the command's text
+        | int64((slab ? r.dn_parity[r.region] << 3 : 0) | (r.wide_fp4 ? CRD_KEY_WIDE_FP4 : 0) | (r.wide_tile ? CRD_KEY_WIDE_TILE : 0))   // the routed sites' form is the command's text
+        | (r.qsa_dense ? CRD_KEY_QSA_DENSE : 0l))
     return key if (key_exists(r.graphs, key))
     let g = cuda_graph_capture(g_cud.stream) {
         crd_run_cmd(r, cmd, seg, nrows, logits_on, gathered, unsplit)
@@ -4008,6 +4017,7 @@ def private crd_tg_record(var r : CudRdec; nrows : int64; logits_on, gathered, u
     r.cut_mark_val = 1u
 }
 
+let private CRD_KEY_QSA_DENSE = 1l << 41l   //! the command's indexer layers on the plain stamp, their keys stored alone
 let private CRD_KEY_DEV_PICKS = 1l << 40l   //! the token graph's form with the picks on the device
 
 //! whether the token's one graph makes a routed layer's picks on the device: every host layer's cache is the ring on a fixed
@@ -4024,7 +4034,8 @@ def private crd_tg_dev(r : CudRdec) : bool {
 //! the token's one graph, captured on its key's first replay
 def private crd_tg_ensure_graph(var r : CudRdec; nrows : int64; logits_on, gathered, unsplit : bool) : int64 {
     let key = (crd_graph_key(CrdCmd.token, CRD_TG_SEG, nrows, 0l, logits_on, gathered, unsplit, r.attn_far)
-        | int64((r.wide_fp4 ? CRD_KEY_WIDE_FP4 : 0) | (r.wide_tile ? CRD_KEY_WIDE_TILE : 0)) | (r.tg_dev ? CRD_KEY_DEV_PICKS : 0l))
+        | int64((r.wide_fp4 ? CRD_KEY_WIDE_FP4 : 0) | (r.wide_tile ? CRD_KEY_WIDE_TILE : 0)) | (r.tg_dev ? CRD_KEY_DEV_PICKS : 0l)
+        | (r.qsa_dense ? CRD_KEY_QSA_DENSE : 0l))
     return key if (key_exists(r.graphs, key))
     for (seg in range64(r.nseg - 1l)) {   // the hit chains' classes load ahead of the capture: a module load inside a capture invalidates it
         let l = r.seg_layer[seg]
@@ -4155,6 +4166,7 @@ def private crd_launch(var r : CudRdec; cmd : CrdCmd; nrows : int64; logits_on, 
     }
     let nseg = cmd == CrdCmd.draft ? ((r.hc && r.head.experts_host) ? 2l : 1l) : r.nseg   // the chain's draft cuts once, at the head's routed layer, where the host sums its experts
     crd_moe_form(r, cmd == CrdCmd.draft ? 1l : nrows)
+    r.qsa_dense = r.qsa && cmd == CrdCmd.token && maxcnt <= r.qsa_keep * r.qsa_ratio + r.qsa_ratio - 1l && cud_alt(CUD_ALT_QSA_DENSE_ROWS)
     let selected = r.sel_ask && r.sel_ask_rows == nrows   // the selection stands in for the rows' logits: the command lands the picks alone
     r.ch.landed = 0
     dec_clock_open(g_env_gpu.gpu_dec_clock)
