@@ -756,6 +756,21 @@ def public set_rdec_home_scratch_fn(scratch : RdecHomeScratchFn; hot_chain, coun
     g_rdec_pf_rows_widest = 0l
 }
 
+//! the home's scratch seam as installed: a cell that installs its own puts it back through [[restore_rdec_home_scratch]]
+struct RdecHomeScratchPin {
+    scratch : RdecHomeScratchFn
+    hot_chain : bool
+    counted : bool
+    pf_rows_widest : int64
+}
+
+def public rdec_home_scratch_pin() : RdecHomeScratchPin => RdecHomeScratchPin(scratch = g_rdec_home_scratch, hot_chain = g_rdec_hot_chain_on, counted = g_rdec_home_counted, pf_rows_widest = g_rdec_pf_rows_widest)
+
+def public restore_rdec_home_scratch(pin : RdecHomeScratchPin) {
+    set_rdec_home_scratch_fn(pin.scratch, pin.hot_chain, pin.counted)
+    g_rdec_pf_rows_widest = pin.pf_rows_widest
+}
+
 //! the prompt window the home's plan tries ahead of `PF_ROWS_WIDE`, named after `set_rdec_home_scratch_fn`, which clears it
 def public set_rdec_pf_rows_widest(rows : int64) {
     g_rdec_pf_rows_widest = rows

@@ -2610,7 +2610,10 @@ context where they do not, the mirror's yield never past the room a mirror at it
 slots that fit beside the mirror (31 fit beside it with the floor's room past the plan: 31), a count asked served from
 that room, no pool under four slots or on a plan whose whole mirror is already past its room; its second subtest holds the pool's
 share of the plan (`resident_hot_fit`): the chain's scratch is taken off the room before the slots are
-counted and charged only with a pool, a first plan's cap holds the count. `test_resident_arm_floor` is the
+counted and charged only with a pool, a first plan's cap holds the count. `test_plan_room`, `test_resident_hot_slots` and
+`test_resident_pool_after_table` run on the default home scratch seam (`with_default_home_scratch`: no home scratch, the pool's batch chain charged, the
+1 GiB reserve), whatever home the run armed, and put back the seam they found (`rdec_home_scratch_pin`,
+`restore_rdec_home_scratch`). `test_resident_arm_floor` is the
 arming floor (`resident_arm_floor`): the built-in 4096, the env floor, a pin under either as the floor, and a
 pin asked whole (`strict`) as the floor whatever its size; its host-layers subtest holds the count a plain MoE's
 plan moves to the host (`resident_host_layers_fit`: the fewest first layers whose expert stacks leave for the

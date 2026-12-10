@@ -55,7 +55,7 @@ host-cached sessions when none is.** The driver panics on a device-home session 
 `install_moe_gpu_resident_kv_share`, `install_moe_gpu_resident_ngram_device`, `install_moe_gpu_resident_ring`,
 `install_moe_gpu_resident_ring_seed`, `install_moe_gpu_resident_dev_picks`, `install_rdec_prefill_hc_segs`,
 `install_rdec_qsa_block_codecs`, `install_rdec_qsa_by_setting`, `install_rdec_nvfp4_kv`, `set_rdec_nv4_fp4_query`, `set_cud_attn_wave`,
-`set_cud_attn_wave_blk`, `set_ngram_table_`, `set_qsa_indexer_`, `set_recurrent_state_`, `set_rdec_home_scratch_fn`, `set_rdec_pf_rows_widest`,
+`set_cud_attn_wave_blk`, `set_ngram_table_`, `set_qsa_indexer_`, `set_recurrent_state_`, `set_rdec_home_scratch_fn`, `restore_rdec_home_scratch`, `set_rdec_pf_rows_widest`,
 `set_rdec_ring_lend_fn`, `set_rdec_drafter_landed`, `set_moe_gpu_stream_sweep`, `set_nextn_head`, `set_nextn_head_`, `with_nextn_head`, and the home's seat
 switchers `set_gpu_home_`, `reset_gpu_home_seats` and `reinstall_gpu_home_seats`; this list is the trigger.** The load reads these values once,
 to decide what the whole-model GPU driver holds on the device; a value set after the load never
