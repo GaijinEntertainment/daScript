@@ -2,7 +2,7 @@
 
 **Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture
 doc: `../ARCHITECTURE_MEASUREMENT.md`. Planned work: `../followup_general.md`,
-`../followup_metal.md`, `../followup_vulkan.md`.
+`../followup_metal.md`, `../followup_vulkan.md`, `../followup_cuda.md`.
 
 **A change to `tts_model_card.md` applies `../REVIEW_TTS.md` too.**
 

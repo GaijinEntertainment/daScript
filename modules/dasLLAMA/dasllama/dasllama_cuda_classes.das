@@ -46,6 +46,11 @@ let CUD_ALT_PF_HC_FUSED = 256l   //! `cuda_alt` bit 8: the prompt window's mixer
 let CUD_ALT_PF_MOE_FEED = 512l   //! `cuda_alt` bit 9: the prompt window's FP4 expert feed quantized a position, gathered as it stands (`CuMoeGatherFp4`)
 let CUD_ALT_PF_HC_UP16 = 1024l   //! `cuda_alt` bit 10: a fused mixer site's up GEMM stores half floats (`CuQ8MmqY16`), the tail reads them (`CuHcMixG16`)
 let CUD_ALT_PF_DN_PRE = 2048l   //! `cuda_alt` bit 11: the chunked scan reads each chunk's gates, inverse and query-key triangle off `CuDnChunkIntra`'s records
+let CUD_ALT_HC_MIX_ONE = 4096l   //! `cuda_alt` bit 12: a token step's mixer site over Q8_0 planes in one launch (`CuHcMixOneQ8`)
+let CUD_ALT_SHARED_SIDE = 8192l  //! `cuda_alt` bit 13: a routed layer's shared expert on a side stream beside the picks (`crd_hc_routed`)
+let CUD_ALT_QSA_DENSE_ROWS = 16384l   //! `cuda_alt` bit 14: a token step whose rows sit within the indexer's dense rows stores its keys and attends on the plain stamp (`crd_launch`)
+let CUD_ALT_HEAD_SIDE = 32768l   //! `cuda_alt` bit 15: the recurrent head's beta and alpha on a side stream beside its merged projection (`crd_dn_head`)
+let CUD_ALT_QSA_SIDE = 65536l    //! `cuda_alt` bit 16: an indexer layer's key chain on a side stream beside its q, k and v (`crd_attn_layer`)
 
 //! whether the alternate shape `bit` of `cuda_alt` is asked
 def cud_alt(bit : int64) : bool => (g_env_vulkan.cuda_alt & bit) != 0l
@@ -839,26 +844,41 @@ class template CuDaAttnNv4MT : CuDaAttnNv4T {
             var f : coopmatAcc_f32_16x16
             var c = 0u
             while (c < chunks) {
-                var a : coopmatA_e2m1_16x64
-                mma_frag_set(a, 0, nv4_k_quants(r0, kvh, c * 8u + t4))
-                mma_frag_set(a, 1, nv4_k_quants(r1, kvh, c * 8u + t4))
-                mma_frag_set(a, 2, nv4_k_quants(r0, kvh, c * 8u + 4u + t4))
-                mma_frag_set(a, 3, nv4_k_quants(r1, kvh, c * 8u + 4u + t4))
-                var qlo = 0u
-                var qhi = 0u
-                var qs = 0u
-                if (g < uint(G)) {
-                    qlo = qq4[g * 64u + c * 8u + t4]
-                    qhi = qq4[g * 64u + c * 8u + 4u + t4]
-                    qs = qsw[g * 8u + c]
+                var kq : uint[16]   // four chunks' quant words and scale words, loaded ahead of the products that read them
+                var ks : uint[4]
+                for [unroll] (cc in range(4)) {
+                    let ci = min(c + uint(cc), chunks - 1u)
+                    kq[cc * 4] = nv4_k_quants(r0, kvh, ci * 8u + t4)
+                    kq[cc * 4 + 1] = nv4_k_quants(r1, kvh, ci * 8u + t4)
+                    kq[cc * 4 + 2] = nv4_k_quants(r0, kvh, ci * 8u + 4u + t4)
+                    kq[cc * 4 + 3] = nv4_k_quants(r1, kvh, ci * 8u + 4u + t4)
+                    ks[cc] = nv4_k_scales(rs, kvh, ci)
                 }
-                var b : coopmatB_e2m1_64x16
-                mma_frag_set(b, 0, qlo)
-                mma_frag_set(b, 1, qhi)
-                mma_frag_set(b, 2, 0u)
-                mma_frag_set(b, 3, 0u)
-                mma_block_scaled(f, a, b, nv4_k_scales(rs, kvh, c), qs, 0u)
-                c++
+                for [unroll] (cc in range(4)) {
+                    let ci = c + uint(cc)
+                    if (ci < chunks) {
+                        var a : coopmatA_e2m1_16x64
+                        mma_frag_set(a, 0, kq[cc * 4])
+                        mma_frag_set(a, 1, kq[cc * 4 + 1])
+                        mma_frag_set(a, 2, kq[cc * 4 + 2])
+                        mma_frag_set(a, 3, kq[cc * 4 + 3])
+                        var qlo = 0u
+                        var qhi = 0u
+                        var qs = 0u
+                        if (g < uint(G)) {
+                            qlo = qq4[g * 64u + ci * 8u + t4]
+                            qhi = qq4[g * 64u + ci * 8u + 4u + t4]
+                            qs = qsw[g * 8u + ci]
+                        }
+                        var b : coopmatB_e2m1_64x16
+                        mma_frag_set(b, 0, qlo)
+                        mma_frag_set(b, 1, qhi)
+                        mma_frag_set(b, 2, 0u)
+                        mma_frag_set(b, 3, 0u)
+                        mma_block_scaled(f, a, b, ks[cc], qs, 0u)
+                    }
+                }
+                c += 4u
             }
             for [unroll] (e in range(4)) {
                 let col = mma_acc_col(lane, e)
@@ -7694,7 +7714,20 @@ class CuDnConv : DnConvT {
 //! the window's scan (`DnScanT`)
 [cuda_dispatch(name = "dn_scan_cls", grid = "wgs", params = "wgs : int64")]
 class CuDnScan : DnScanT {
+    typedef StateT = float
+
     [cuda_kernel(local_size_x = 128, name = "dn_scan_cls_cuda")]
+    def run {
+        dn_scan_body()
+    }
+}
+
+//! the window's scan (`DnScanT`) over a state kept as halves
+[cuda_dispatch(name = "dn_scan_st16_cls", grid = "wgs", params = "wgs : int64")]
+class CuDnScanSt16 : DnScanT {
+    typedef StateT = float16
+
+    [cuda_kernel(local_size_x = 128, name = "dn_scan_st16_cls_cuda")]
     def run {
         dn_scan_body()
     }
@@ -7712,11 +7745,11 @@ let DNC_REC_Q = 4u * DNC_REC_T + 3u * DN_CHUNK_C / 4u   //! ... and its quads in
 class template DnScanChunkCuT {
     @ssbo @binding = 0 @readonly conv : array<float>     //! the conv output rows (position-major: q | k | v)
     @ssbo @binding = 0 @readonly @role = "alias" conv4 : array<float4>
-    @ssbo @binding = 1 state : array<float>              //! the persistent per-head f32 state [nvh][ds][ds]
+    @ssbo @binding = 1 state : array<StateT>             //! the persistent per-head state [nvh][ds][ds], in the stamp's element type
     @ssbo @binding = 2 @readonly smalls : array<float>   //! raw beta/g rows, a/dt per head (push offsets)
     @ssbo @binding = 3 orows : array<float>              //! the raw o rows at o_off
     @ssbo @binding = 4 @readonly caps : array<uint>      //! the window's capture records
-    @ssbo @binding = 5 capst : array<float>              //! the checkpoint rows (`snap_dev`): a capture's state lands at its row's base plus the layer's
+    @ssbo @binding = 5 capst : array<StateT>             //! the checkpoint rows (`snap_dev`): a capture's state lands at its row's base plus the layer's
     @template_constant PRE : bool = false   //!< the chunks' state-free work is made ahead for the whole part (`dn_chunk_intra_body`, a workgroup a (chunk, head)) and the scan reads it: no gate, Gram or solve inside the chain
     @ssbo @binding = 6 @template_gate = PRE pre4 : array<uint4>   //! a record a (chunk, head): `DNC_REC_Q` quads
     @ssbo @binding = 6 @role = "alias" @template_gate = PRE pref : array<float>
@@ -8011,10 +8044,10 @@ class template DnScanChunkCuT {
             let v = vh * 16u + mma_acc_row(lane, e)
             let d = db0 * 16u + mma_acc_col(lane, e)
             if (has0) {
-                mma_acc_set(st0, e, state[sbase + d * ds + v])
+                mma_acc_set(st0, e, float(state[sbase + d * ds + v]))   // nolint:PERF020,LINT019 - StateT widens on load; a no-op on the f32 stamps alone
             }
             if (has1) {
-                mma_acc_set(st1, e, state[sbase + (d + DNC_DB1 * 16u) * ds + v])
+                mma_acc_set(st1, e, float(state[sbase + (d + DNC_DB1 * 16u) * ds + v]))   // nolint:PERF020,LINT019 - StateT widens on load; a no-op on the f32 stamps alone
             }
         }
         var pq, pk : float4[2]
@@ -8299,15 +8332,15 @@ class template DnScanChunkCuT {
             while (ci < pa.cap_n) {   // the checkpoint after this chunk's last row, in the state's own [d][v] layout
                 let rec = pa.cap_rec + ci * 2u
                 if (caps[rec] == c0 + valid) {
-                    let cb = caps[rec + 1u] + pa.cap_state_off + h * ds * ds + v0
+                    let cb = dn_cap_row_base(caps[rec + 1u], typeinfo sizeof(type<StateT>) == 2) + pa.cap_state_off + h * ds * ds + v0
                     for [unroll] (e in range(8)) {
                         let v = vh * 16u + mma_acc_row(lane, e)
                         let d = db0 * 16u + mma_acc_col(lane, e)
                         if (has0) {
-                            capst[cb + d * ds + v] = mma_acc_get(st0, e)
+                            capst[cb + d * ds + v] = StateT(mma_acc_get(st0, e))   // nolint:PERF020,LINT019 - StateT narrows on store; the identity on the f32 stamps alone
                         }
                         if (has1) {
-                            capst[cb + (d + DNC_DB1 * 16u) * ds + v] = mma_acc_get(st1, e)
+                            capst[cb + (d + DNC_DB1 * 16u) * ds + v] = StateT(mma_acc_get(st1, e))   // nolint:PERF020,LINT019 - StateT narrows on store; the identity on the f32 stamps alone
                         }
                     }
                 }
@@ -8320,18 +8353,20 @@ class template DnScanChunkCuT {
             let v = vh * 16u + mma_acc_row(lane, e)
             let d = db0 * 16u + mma_acc_col(lane, e)
             if (has0 && pa.no_state == 0u) {
-                state[sbase + d * ds + v] = mma_acc_get(st0, e)
+                state[sbase + d * ds + v] = StateT(mma_acc_get(st0, e))   // nolint:PERF020,LINT019 - StateT narrows on store; the identity on the f32 stamps alone
             }
             if (has1 && pa.no_state == 0u) {
-                state[sbase + (d + DNC_DB1 * 16u) * ds + v] = mma_acc_get(st1, e)
+                state[sbase + (d + DNC_DB1 * 16u) * ds + v] = StateT(mma_acc_get(st1, e))   // nolint:PERF020,LINT019 - StateT narrows on store; the identity on the f32 stamps alone
             }
         }
     }
 }
 
-//! the chunks' state-free work of a window part, a workgroup a (chunk, head) (`DnScanChunkCuT` under `PRE`, `dn_chunk_intra_body`)
+//! the chunks' state-free work of a window part, a workgroup a (chunk, head) (`DnScanChunkCuT` under `PRE`, `dn_chunk_intra_body`);
+//! it reads no state, so the one stamp serves a state of either element type
 [cuda_dispatch(name = "dn_chunk_intra_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
 class CuDnChunkIntra : DnScanChunkCuT {
+    typedef StateT = float
     override PRE = true
 
     [cuda_kernel(local_size_x = 256, name = "dn_chunk_intra_cls_cuda")]
@@ -8343,6 +8378,7 @@ class CuDnChunkIntra : DnScanChunkCuT {
 //! ... and the scan that reads its records: no gate, Gram or solve inside the chain
 [cuda_dispatch(name = "dn_scan_chunk_pre_cls", grid = "wgs", params = "wgs : int64")]
 class CuDnScanChunkPre : DnScanChunkCuT {
+    typedef StateT = float
     override PRE = true
 
     [cuda_kernel(local_size_x = 256, min_blocks = 2, name = "dn_scan_chunk_pre_cls_cuda")]
@@ -8351,10 +8387,35 @@ class CuDnScanChunkPre : DnScanChunkCuT {
     }
 }
 
+//! `CuDnScanChunkPre` over a state kept as halves (`DnScanChunkCuT`, `StateT` float16)
+[cuda_dispatch(name = "dn_scan_chunk_pre_st16_cls", grid = "wgs", params = "wgs : int64")]
+class CuDnScanChunkPreSt16 : DnScanChunkCuT {
+    typedef StateT = float16
+    override PRE = true
+
+    [cuda_kernel(local_size_x = 256, min_blocks = 2, name = "dn_scan_chunk_pre_st16_cls_cuda")]
+    def run {
+        dn_scan_chunk_cu_body()
+    }
+}
+
 //! the window's chunked scan on the tensor cores (`DnScanChunkCuT`, this home's intrinsics form of the shared `DnScanChunkT`)
 [cuda_dispatch(name = "dn_scan_chunk_cls", grid = "wgs", params = "wgs : int64")]
 class CuDnScanChunk : DnScanChunkCuT {
+    typedef StateT = float
+
     [cuda_kernel(local_size_x = 256, min_blocks = 2, name = "dn_scan_chunk_cls_cuda")]
+    def run {
+        dn_scan_chunk_cu_body()
+    }
+}
+
+//! `CuDnScanChunk` over a state kept as halves (`DnScanChunkCuT`, `StateT` float16)
+[cuda_dispatch(name = "dn_scan_chunk_st16_cls", grid = "wgs", params = "wgs : int64")]
+class CuDnScanChunkSt16 : DnScanChunkCuT {
+    typedef StateT = float16
+
+    [cuda_kernel(local_size_x = 256, min_blocks = 2, name = "dn_scan_chunk_st16_cls_cuda")]
     def run {
         dn_scan_chunk_cu_body()
     }
@@ -8870,6 +8931,7 @@ class CuDnBaGemm : DnBaGemmT {
 //! the fused deltanet decode step (`DnStepFusedT`), silu and sigmoid out-gates
 [cuda_dispatch(name = "dn_step_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
 class CuDnStep : DnStepFusedT {
+    typedef StateT = float
     override REREAD = true
 
     [cuda_kernel(local_size_x = 256, name = "dn_step_cls_cuda")]
@@ -8881,6 +8943,7 @@ class CuDnStep : DnStepFusedT {
 //! the fused decode step's sigmoid out-gate stamp (`DnStepFusedT`)
 [cuda_dispatch(name = "dn_step_sig_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
 class CuDnStepSig : DnStepFusedT {
+    typedef StateT = float
     override ZSIG = true
     override REREAD = true
 
@@ -8893,9 +8956,47 @@ class CuDnStepSig : DnStepFusedT {
 //! the fused decode step's sigmoid out-gate stamp with a part's state rows held in registers (`DnStepFusedT` off `REREAD`)
 [cuda_dispatch(name = "dn_step_sig_hold_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
 class CuDnStepSigHold : DnStepFusedT {
+    typedef StateT = float
     override ZSIG = true
 
     [cuda_kernel(local_size_x = 256, name = "dn_step_sig_hold_cls_cuda")]
+    def run {
+        dn_step_body()
+    }
+}
+
+//! the fused decode step (`DnStepFusedT`) over a state kept as halves, the silu out-gate
+[cuda_dispatch(name = "dn_step_st16_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class CuDnStepSt16 : DnStepFusedT {
+    typedef StateT = float16
+    override REREAD = true
+
+    [cuda_kernel(local_size_x = 256, name = "dn_step_st16_cls_cuda")]
+    def run {
+        dn_step_body()
+    }
+}
+
+//! ... its sigmoid out-gate stamp (`DnStepFusedT`)
+[cuda_dispatch(name = "dn_step_sig_st16_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class CuDnStepSigSt16 : DnStepFusedT {
+    typedef StateT = float16
+    override ZSIG = true
+    override REREAD = true
+
+    [cuda_kernel(local_size_x = 256, name = "dn_step_sig_st16_cls_cuda")]
+    def run {
+        dn_step_body()
+    }
+}
+
+//! ... and the sigmoid stamp with a part's state rows held in registers (`DnStepFusedT` off `REREAD`)
+[cuda_dispatch(name = "dn_step_sig_hold_st16_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class CuDnStepSigHoldSt16 : DnStepFusedT {
+    typedef StateT = float16
+    override ZSIG = true
+
+    [cuda_kernel(local_size_x = 256, name = "dn_step_sig_hold_st16_cls_cuda")]
     def run {
         dn_step_body()
     }

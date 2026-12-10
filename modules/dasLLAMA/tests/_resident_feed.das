@@ -20,8 +20,9 @@ require dasllama/dasllama_kv_dtype   // kv_row_bytes / kv_layer_kbase: the head'
 require ?vulkan dasllama/dasllama_vulkan_common   // the resolved coopmat mode, where the module exists
 require ?vulkan dasllama/dasllama_vulkan_decode   // the greedy chain's mode pin and its hits and misses
 require ?cuda dasllama/dasllama_cuda_decode   // ... the CUDA home's
+require ?cuda dasllama/dasllama_cuda_classes_rows   // hc_mix_one_stamped, hc_mix_one_fits, hc_mix_one_grid_cap: the sites the one-launch mixer takes
 require ?cuda dasllama/dasllama_kqformat   // KQ_FMT_COUNT: the rows leaf's knee a format
-require strings   // ends_with, slice: a Vulkan stamp name respelled as the CUDA home's census name
+require strings   // ends_with, slice, replace: a Vulkan stamp name respelled as the CUDA home's census name, and as its half-state twin's
 require dasllama/dasllama_math   // with_dasllama_jobque_
 require dasllama/dasllama_sampling   // sample_, set_seed_: the sampled speculative stream
 require dasllama/dasllama_blocks   // set_moe_host_first / moe_host_first_pin: the stream twin's claim order
@@ -436,6 +437,92 @@ def census(kernel : string) : int64 {
         return served == kernel ? own : own + vk_kernel_coverage_of(served)
     }
     return NO_CENSUS
+}
+
+//! `census` of `kernel` plus its twin's - the stamp named with `suffix` in place of `_cls_spv` - where the armed home has the
+//! twin (`twinned`) and counts it; else the kernel's count alone
+def census_with_twin(kernel, suffix : string; twinned : bool = true) : int64 {
+    let own = census(kernel)
+    return own if (own == NO_CENSUS || !twinned)
+    let twin = census(replace(kernel, "_cls_spv", suffix))
+    return twin == NO_CENSUS ? own : own + twin
+}
+
+let private DN_HALF_STATE_SUFFIX = "_st16_cls_spv"   //! a recurrent stamp's half-state twin, the CUDA home's
+
+//! `census` of a recurrent kernel that reads or writes the state, whichever element type the load keeps it in: the float
+//! stamp's count and, on the CUDA home, its half-state twin's
+def dn_state_census(kernel : string) : int64 => census_with_twin(kernel, DN_HALF_STATE_SUFFIX, gpu_want_cuda())
+
+//! the half-state twin's count alone of recurrent kernel `kernel`: what a load keeping its state as halves moves, the float
+//! stamp's (`census`) standing; NO_CENSUS off the CUDA home
+def dn_half_state_census(kernel : string) : int64
+    => gpu_want_cuda() ? census(replace(kernel, "_cls_spv", DN_HALF_STATE_SUFFIX)) : NO_CENSUS
+
+let private DN_STEP_KEYS = fixed_array("dn_step_cls_spv", "dn_step_sig_cls_spv", "dn_step_sig_hold_cls_spv")   //! the fused recurrent step's stamps: the silu out-gate's, the sigmoid one's, its state-holding form's
+
+//! The CUDA home's token-step forms a hyper-connection hybrid's cell reads off the kernel census: the one-launch mixer's
+//! launches recorded (both up formats' stamps), and the fused recurrent step's on its float-state stamps and on their
+//! half-state twins. Every count NO_CENSUS off that home
+struct CudaStepCensus {
+    mix_one : int64 = NO_CENSUS
+    dn_floats : int64 = NO_CENSUS
+    dn_halves : int64 = NO_CENSUS
+}
+
+def cuda_step_census() : CudaStepCensus {
+    var c = CudaStepCensus()
+    static_if (typeinfo builtin_module_exists(cuda)) {
+        if (gpu_want_cuda()) {
+            c = CudaStepCensus(mix_one = cud_kernel_census_of("hc_mix_one_q8_cuda") + cud_kernel_census_of("hc_mix_one_q8_k4_cuda"), dn_floats = 0l, dn_halves = 0l)
+            for (k in DN_STEP_KEYS) {
+                c.dn_floats += census(k)
+                c.dn_halves += dn_half_state_census(k)
+            }
+        }
+    }
+    return c
+}
+
+//! the mixer sites of hyper-connection model `tr` whose planes have a one-launch stamp on the CUDA home
+//! (`../ARCHITECTURE_GPU_VULKAN_HC.md#cuda-hc-mix-one`); 0 where `DASLLAMA_CUDA_ALT` clears bit 12, the chain's shape does not
+//! fit or the stamps did not build, and off that home
+def hc_mix_one_sites(tr : Model) : int64 {
+    var sites = 0l
+    return sites if (!tr.config.hyper_conn || !gpu_want_cuda())
+    static_if (typeinfo builtin_module_exists(cuda)) {
+        let c = tr.config
+        return sites if (!cud_alt(CUD_ALT_HC_MIX_ONE) || !hc_mix_one_fits(c.dim, c.hc_count, c.hc_low_rank) || hc_mix_one_grid_cap() <= 0l)
+        for (site in range64(hc_head_site(c) + (c.n_layer_nextn > 0l ? 2l : 1l))) {
+            let f = hc_site_fmts(tr, site)
+            sites += hc_mix_one_stamped(int(f.down), int(f.up)) ? 1l : 0l
+        }
+    }
+    return sites
+}
+
+//! Holds, on the CUDA home, the forms hyper-connection hybrid `tr`'s token steps took, off the census read at `at` (before
+//! the prompt) and `window` (after its window): the window records no one-launch mixer site and no fused recurrent step; the
+//! steps record the one launch where a site's planes have a stamp (`hc_mix_one_sites`), none where no site has, and their
+//! recurrent steps on the stamps of the one element type the load keeps its state in. Off that home nothing is asserted
+def cuda_step_forms_held(t : T?; tr : Model; at, window : CudaStepCensus) {
+    return if (at.mix_one == NO_CENSUS)
+    let now = cuda_step_census()
+    let sites = hc_mix_one_sites(tr)
+    let knobs = "{cuda_knob()}, DASLLAMA_CUDA_ALT={g_env_vulkan.cuda_alt}"
+    t |> equal(window.mix_one, at.mix_one, "control: the prompt window records no one-launch mixer site, its rows on the window chain's own sites ({knobs})")
+    if (sites > 0l) {
+        t |> success(now.mix_one > window.mix_one, "the token steps' mixer sites took the one launch: {now.mix_one - window.mix_one} recorded, {sites} sites' planes with a stamp ({knobs})")
+    } else {
+        t |> equal(now.mix_one, window.mix_one, "no mixer site takes the one launch - the knob's bit 12, the shape or the planes' formats keep every chain of launches ({knobs})")
+    }
+    return if (tr.config.recr_mask == 0ul)
+    t |> success(window.dn_floats == at.dn_floats && window.dn_halves == at.dn_halves, "control: the prompt window records no fused recurrent step - its recurrent layers scan")
+    let halves = resident_dn_state_f16(tr)
+    let floats_ran = now.dn_floats - window.dn_floats
+    let halves_ran = now.dn_halves - window.dn_halves
+    t |> success((halves ? halves_ran : floats_ran) > 0l && (halves ? floats_ran : halves_ran) == 0l,
+        "the fused recurrent steps ran on their {halves ? "half-state" : "float-state"} stamps alone, the element type the load keeps its state in: {floats_ran} float-state and {halves_ran} half-state recorded (recurrent_state {recurrent_state_asked()}, {cuda_knob()})")
 }
 
 //! the census count `now` reads past `c0`, the count before the run; NO_CENSUS where `c0` stood down

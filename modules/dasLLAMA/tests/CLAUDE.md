@@ -2638,7 +2638,10 @@ context where they do not, the mirror's yield never past the room a mirror at it
 slots that fit beside the mirror (31 fit beside it with the floor's room past the plan: 31), a count asked served from
 that room, no pool under four slots or on a plan whose whole mirror is already past its room; its second subtest holds the pool's
 share of the plan (`resident_hot_fit`): the chain's scratch is taken off the room before the slots are
-counted and charged only with a pool, a first plan's cap holds the count. `test_resident_arm_floor` is the
+counted and charged only with a pool, a first plan's cap holds the count. `test_plan_room`, `test_resident_hot_slots` and
+`test_resident_pool_after_table` run on the default home scratch seam (`with_default_home_scratch`: no home scratch, the pool's batch chain charged, the
+1 GiB reserve), whatever home the run armed, and put back the seam they found (`rdec_home_scratch_pin`,
+`restore_rdec_home_scratch`). `test_resident_arm_floor` is the
 arming floor (`resident_arm_floor`): the built-in 4096, the env floor, a pin under either as the floor, and a
 pin asked whole (`strict`) as the floor whatever its size; its host-layers subtest holds the count a plain MoE's
 plan moves to the host (`resident_host_layers_fit`: the fewest first layers whose expert stacks leave for the
@@ -3001,7 +3004,8 @@ weights, hc 4, the PLE 3-gram side input, 8 experts top-2, a NextN head; the tru
 hyper-connection head, copied off the shard's own `output_hc_*` - is minted by `harness/micro_qwen4exp_hcmixer.py`).
 Random weights say nothing about text, so the round cells read counters and the n-gram conv
 ring: at depth 3 (`set_mtp_depth`, the head path and the depth put back through their pins) the hc verify rail serves four
-rows on the device with no verify passed to the CPU, the plan picks the wide prompt window with no pin (`PF_ROWS_WIDE`) and
+rows on the device with no verify passed to the CPU, with no pin the plan picks the window its home tries first (the wider
+of `PF_ROWS_WIDE` and the home's `rdec_pf_rows_widest`, the assert naming the home by its `DASLLAMA_CUDA` value) and
 `chunk_defaults` reads its idle chunk as the wider of the GPU floor and that window,
 and a round forced to reject at row 0 rolls the ring back - the three rejected rows' slots hold their
 pre-round bytes bit for bit (2.27 off without the restore), the committed row's slot its row (a plain step after it moves
@@ -3014,8 +3018,17 @@ random weights hold every draft's probability under the floor; and a child under
 loads, prefills and steps the host-experts form on the compute timeline alone - the timelines stand without a
 transfer family (`ARCHITECTURE_GPU_VULKAN_LANDING.md#logits-transfer-queue`). Two cells load the trunk alone on the asked
 home (`DASLLAMA_CUDA=1` for CUDA): the feed cell holds the window chain and the split token command against the CPU chain on
-the taped picks at a 40% routed bar (both homes compound the same rounding over twelve layers into flat random rows); the
-capture cell holds the n-gram ring a stop inside the window checkpoints against the ring a window ending there leaves. The
+the taped picks at a 40% routed bar (both homes compound the same rounding over twelve layers into flat random rows), and on
+the CUDA home reads the token steps' forms off the kernel census (`cuda_step_forms_held`, `_resident_feed.das`): the prompt
+window records no one-launch mixer site and no fused recurrent step (the controls), the steps record the one launch where a
+site's planes have a stamp (`hc_mix_one_sites`: `DASLLAMA_CUDA_ALT` bit 12, the shape and the planes' formats, the knob's
+value in the assert) and none where no site has, and their recurrent steps on the stamps of the one element type the load
+keeps its state in (`resident_dn_state_f16`; the half-state twins' count is `dn_half_state_census`); the
+capture cell holds the n-gram ring a stop inside the window checkpoints against the ring a window ending there leaves. A
+third, the CUDA home's alone (`_pool_room_fails`, skipping off it), loads the trunk with a routed layer's experts asked onto
+the host - the ask keeps the chain's host form, every routed layer's experts there, asserted - under the pool's no-room seat
+(`set_cuda_hot_fault_`), where the load fails naming the pool and the plan that charged it, and with the seat back, where it
+arms the pool. The
 carrier's `ssm_a` holds positive values (a decay past 1), so the window runs the per-token deltanet scan. Six cells are
 the Vulkan tier's, each skipping off the Vulkan home (`vulkan_home_asked`) and in a build without dasVulkan, and each
 compares the device's logits, not counters: the draft cut (`test_gpu_resident_hc_micro_draft_rows`: pinned at 4096 rows
@@ -3249,8 +3262,10 @@ tails of 2, 9 and 16 rows after a 40-row opening, one peel counted each, the las
 encoder does not tile past eight columns lands the 9- and 16-row tails 32 and 47 logits off); the same skips. The CUDA kernel cells
 beside them, `test_cuda_kernels.das` (`gpu-kernels` - no model; a CUDA device with NVRTC, else every cell but the leak gate skips;
 the per-format cells - the kq cm2 tiles, the kq and per-32 GEMVs, the token-table gathers, the Q8_K feeds -, the biased
-act twins, the deltanet family and the mx4 and nv4 FP4 leaves over the expert schedule also skip without dasVulkan, and the
-routing cell's bucket-schedule arms register a skip of their own there; the FP4 leaves and the nvfp4 K/V cells - the
+act twins, the deltanet family, the rows tensor leaf, the one-launch mixer and the mx4 and nv4 FP4 leaves over the expert
+schedule also skip without dasVulkan, and the routing cell's bucket-schedule arms register a skip of their own there; the
+rows tensor leaf and the one-launch mixer also skip on a device whose tensor rung's stamps do not build
+(`ensure_q8_rows_mma`, `hc_mix_one_grid_cap`); the FP4 leaves and the nvfp4 K/V cells - the
 store, the shadow, the decode attention's stamps and the window tiles' product stamps, whose texts are FP4-rung ones -
 also skip on a card below the FP4 rung (`FP4_RUNG_SM`: the card compiles no kernel for such a text), and the deltanet family's chunked form where its stamp does not compile, which the compile gate reds): a zeroed device
 allocation past any card's memory returning no plane and counting one failure (`test_cud_dev_zeroed_counts_a_failure`), the q8 GEMV and its rate, the MMQ int8 GEMM's leaves against their references - the Q8_0 one and
@@ -3271,11 +3286,11 @@ plain and gated, the gated rows under the sigmoid of the q panel's gate half, th
 control; `test_cud_fa_h256_softcap`: gemma-2's cap of 50 on the f32 and f16 cap stamps against the capped oracle, the
 uncapped one the control) and 512 on the KHR arm (`test_cud_fa_h512`, gemma-4's global layers) with their f16-out twins, through the driver's own ladder (`cud_fa_enc`), against `fa_oracle` of `_attn_oracle.das`
 (the Vulkan flash cells' oracle too), whole and under a 40-key window, the deltanet family (`test_cud_dn_family`, at heads
-of 32, 64 and 128: the conv, the fused step on its Q8_0, f32 and sigmoid-gated o rows - the state and the ring advanced in place
-and asserted moved off their inputs, the sigmoid stamp off the silu oracle as its control -, the chunked scan
-(`dn_scan_chunk_cls`: 70 rows = four whole chunks and a six-row tail, under the silu out-norm against the same oracle and bar),
-each silu-out scan - the chunked and the two-phase - also under `no_state` (a verify's rows: the raw o rows the writing scan's
-bit for bit, the state left as found),
+of 32, 64 and 128: the conv, the fused step on its Q8_0, f32 and sigmoid-gated o rows and on the sigmoid stamp that holds a part's state rows (`dn_step_sig_hold_cls`) - the state and the ring advanced in place
+and asserted moved off their inputs, each sigmoid stamp off the silu oracle as its control -, the chunked scan
+(`dn_scan_chunk_cls`: 70 rows = four whole chunks and a six-row tail, under the silu out-norm against the same oracle and bar) and the chunked scan over records made ahead (`dn_chunk_intra_cls`, then `dn_scan_chunk_pre_cls`),
+each silu-out scan - the chunked two and the two-phase - also under `no_state` (a verify's rows: the raw o rows the writing scan's
+bit for bit, the state left as found), each of the three scans with one capture after row 37 - its checkpoint at a row base of 6 floats plus 4 state elements holding the state after that row, the elements ahead of it at their sentinel, not the whole run's state -, and every step and scan stamp again on its half-state twin (the `_st16` stamps: the fixture's state on the half grid, so one oracle and the same bars serve both element types, a half-state capture landing twice the row base in),
 the two-phase scan with the
 silu and sigmoid out-norm (`dn_gate_ref` of `_kernel_oracles.das`, the Vulkan cell's oracle) and its state moved off its
 input, and the ring tail at 5 and 2 rows bit for bit the per-channel CPU form), the fused q/k norm + rope + K/V store on the f32 and the f16 mirror stamps against the
@@ -3355,7 +3370,17 @@ outside the bar as the control; `test_cud_rows_mma` the rows tensor leaf to that
 same oracle, the feed-writing requants' rows against the CPU oracle at each case's shape (`requant_oracle`, `actrq_oracle`:
 the float rows' Q8_K quants exact, the others a quant within one step), their rows and feed planes under their sentinels
 where they write; `test_cud_moe_share` the routed step's sharing count to the distinct experts among its
-slots, one slot on a fresh expert counting one more.
+slots, one slot on a fresh expert counting one more; `test_cud_hc_mix_one` the one-launch mixer site (`CuHcMixOneQ8`,
+`CuHcMixOneQ8K4`) to the chain of launches it replaces - the grouped norm, the scatter logits, the Q8_0 requant, the down
+GEMV, the low-rank activation's requant, the up GEMV (a Q4_K up plane's over the same Q8_0 feed) and the gated mean - and
+that chain to the site's CPU oracle (`hc_mix_oracle`: the chain's order, its sums in double, each feed on its Q8_0 steps,
+the Q4_K weights d sc q - dmin mn off the plane): at 1 to 16 rows of 1, 3 and 4 streams at low ranks of 64 to 512, on a
+head site, the planes behind a lead of three weight rows and a NaN site ahead of the gamma and scatter rows; the rows of
+each compare within 1e-2 of the rows' largest (a feed quant a step off at a rounding tie) with the other side half a row
+on outside it, at least half of the one launch's rows within 1e-4 of the chain's and none within it of the chain's half a
+row on, the chain's scatter logits within 2e-3 of the oracle's; each launch on the driver's grid and then on five blocks
+over the counters the first cleared, its feed scratch at its sentinel (-128 quants under NaN scales), the row past the
+count at its sentinel and the counters at zero after it.
 `test_cuda_tower_front.das`, `test_cuda_tower_blocks.das`, `test_cuda_tower_asr.das` - model-free (a CUDA device with
 NVRTC, else every cell but the closing leak gate, the blocks file's two device-free cells and the front file's three skips; a stamp NVRTC refuses on a box with a device reds its cell): the CUDA
 home's tower stamps (`dasllama_cuda_classes_front`, `_blocks`, `_asr`, and the clamped Q8_0 feed, the shifted Swish and the `rsqrt` norm stamps of `dasllama_cuda_classes`)

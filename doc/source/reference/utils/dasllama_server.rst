@@ -365,12 +365,16 @@ no default stands in for it. An argument no flag claims - a flag and its value p
      - The block drafter's confidence cut, process-wide (``--drafter``, DFlash2; config key ``draft_confidence``): a greedy round keeps its drafts while the running product of their selector probabilities stays at or above this, and its verify runs one row a kept draft; 0 takes ``DASLLAMA_DFLASH_CONFIDENCE``, else the trunk's own default (0.25 over any routed trunk where the drafter's seat applies the cut on the device, the Metal home's; else 0.5 over routed experts --- a hyper-connection trunk on any home, any routed trunk on a Vulkan or CUDA home --- and none elsewhere); a negative value keeps every draft.
    * - ``--ngram-table``
      -
-     - ``host``
-     - Where a hyper-connection model's n-gram table sits for the CUDA home's gather (config key ``ngram_table``; the one home that reads it, the others gather on the host). Unset, it is ``host`` unless the engine's ``DASLLAMA_CUDA_NGRAM`` names another home, and ``/config`` shows the key's own value: ``host`` (the host gathers each row and sends it), ``card`` (the table's bytes on the card, which hashes and gathers), ``pinned`` (page-locked host memory the card reads) or ``auto`` (the card where the table fits with room to spare, else pinned).
+     - ``auto``
+     - Where a hyper-connection model's n-gram table sits for the CUDA home's gather (config key ``ngram_table``; the one home that reads it, the others gather on the host). Unset, it is ``auto`` unless the engine's ``DASLLAMA_CUDA_NGRAM`` names another home, and ``/config`` shows the key's own value: ``host`` (the host gathers each row and sends it), ``card`` (the table's bytes on the card, which hashes and gathers), ``pinned`` (page-locked host memory the card reads) or ``auto`` (the card where the table fits with room to spare, else pinned).
+   * - ``--qsa-indexer``
+     -
+     - ``off``
+     - Whether the CUDA home serves a model's QSA indexer (config key ``qsa_indexer``; the one home with a choice): ``off`` (its attention layers attend to every key) | ``on`` (an indexer layer's keys ride the card and its rows attend over the blocks the indexer picks). Unset, it is ``off`` unless the engine's ``DASLLAMA_CUDA_QSA`` names the seat, and ``/config`` shows the key's own value.
    * - ``--recurrent-state``
      -
-     - ``f32``
-     - The precision a GPU home keeps a hybrid model's recurrent state in, process-wide (config key ``recurrent_state``): ``f32`` | ``f16``. The homes' recurrent kernels serve ``f32`` alone, so the boot refuses ``f16`` by name.
+     - ``auto``
+     - The precision a GPU home keeps a hybrid model's recurrent state in, process-wide (config key ``recurrent_state``): ``auto`` | ``f32`` | ``f16``. ``f16`` halves the bytes a decode step reads and writes a stream. The CUDA home serves ``f16``, on a model none of whose recurrent heads decays past 1 (a state inside a half float's range). ``auto`` keeps the state as ``f16`` wherever a load is served it and as ``f32`` everywhere else --- another home, a model with such a head --- and fails no load; under ``f16`` a hybrid model's load on any other home, or of a model with such a head, fails by name. A model with no recurrent layer loads alike under all three.
    * - ``--mtp-depth``
      -
      - *0*

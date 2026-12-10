@@ -13,7 +13,7 @@ require dasllama/dasllama_gpu_tier
 require dasllama/dasllama_gpu_resident
 require dasllama/dasllama_gguf
 require dasllama/dasllama_sampling
-require dasllama/dasllama_env   // pf_window_rows, PF_ROWS_WIDE: the window the plan picks with no pin
+require dasllama/dasllama_env   // pf_window_rows, PF_ROWS_WIDE: the window the plan picks with no pin, beside the home's `rdec_pf_rows_widest`
 require dasllama/dasllama_scheduler   // chunk_defaults, GPU_IDLE_CHUNK_TOKENS: the idle chunk follows the driver's window
 require dasllama/dasllama_moe   // moe_pick_tape: the CPU arm routes as the device arm did
 require dasllama/dasllama_qsa   // qsa_host_rows_out / qsa_host_rows_in: the device's head keys carried to the CPU arm
@@ -116,7 +116,8 @@ def test_gpu_resident_hc_micro_round_depth(t : T?) {
         t |> success(moe_gpu_resident_active(), "the whole-model driver armed on the trunk and its head (the load log names any decline)")
         t |> equal(rdec_verify_rows(), DEPTH + 1l, "the driver prepared the depth-3 round's four verify rows, and the hyper-connection rail admits them")
         if (pf_window_rows_pin() <= 0l) {
-            t |> equal(pf_window_rows(), PF_ROWS_WIDE, "with no window pinned the plan picks the wide window: the micro model fits it with its scratch (DASLLAMA_GPU_PF_ROWS unset)")
+            let first = max(PF_ROWS_WIDE, rdec_pf_rows_widest())
+            t |> equal(pf_window_rows(), first, "with no window pinned the plan picks the window its home tries first ({first} rows, {cuda_knob()}): the micro model fits it with its scratch (DASLLAMA_GPU_PF_ROWS unset)")
         }
         let defaults = chunk_defaults(tr)
         t |> equal(defaults.idle, max(GPU_IDLE_CHUNK_TOKENS, gpu_device_prefill_window()), "the idle chunk is the wider of the GPU floor and the driver's prompt window ({gpu_device_prefill_window()})")
@@ -1169,7 +1170,7 @@ def test_gpu_resident_hc_micro_single_queue(t : T?) {
     }
 }
 
-[test(description = "On micro-qwen4exp's trunk the window chain and the split token command on the asked home, the CPU chain replaying the device's taped expert picks, hold the prompt's row and every fed step's within the routed bar of the CPU chain, the one-step-off control past it, every position served by the driver")]
+[test(description = "On micro-qwen4exp's trunk the window chain and the split token command on the asked home, the CPU chain replaying the device's taped expert picks, hold the prompt's row and every fed step's within the routed bar of the CPU chain, the one-step-off control past it, every position served by the driver; on the CUDA home the prompt window records no one-launch mixer site and no fused recurrent step, and the token steps record the one launch where a site's planes have a stamp and their recurrent steps on the stamps of the one element type the load keeps its state in")]
 def test_gpu_resident_hc_micro_feed(t : T?) {
     own_load("drops the model mid-cell: the device arm's taped expert picks replayed on the CPU chain of a CPU-home load of the same file in its own turn")
     t |> run("micro-qwen4exp's trunk: the hyper-connection window chain and split token command (the mixers, the n-gram side input, the sigmoid out-gate on the device, the routed experts on the host) against the CPU chain") @(t : T?) {
@@ -1189,12 +1190,17 @@ def test_gpu_resident_hc_micro_feed(t : T?) {
             var toks <- resident_feed(MICRO_FEED_STEPS)
             let served0 = gpu_resident_prefills_()
             let c0 = cuda_positions_served()
+            let forms0 = cuda_step_census()
+            var forms_window = forms0
             var sg <- create_session(tr, mirror_kv_dtype())
             moe_pick_tape(MoePickTape.record)
-            var gpu <- feed_logits(tr, sg, prompt, toks)
+            var gpu <- feed_logits(tr, sg, prompt, toks) $ {
+                forms_window = cuda_step_census()
+            }
             moe_pick_tape(MoePickTape.off)
             t |> equal(gpu_resident_prefills_(), served0 + 1l, "the window chain served the prompt (its hyper-connection form)")
             cuda_served_since(t, c0, MICRO_PROMPT + MICRO_FEED_STEPS, "the micro feed")
+            cuda_step_forms_held(t, tr, forms0, forms_window)
             served_every_call(t)
             delete sg
             moe_gpu_drop_model()
@@ -1224,28 +1230,39 @@ def test_gpu_resident_hc_micro_feed(t : T?) {
     }
 }
 
-//! the trunk alone at q8 under `fault` on the CUDA home's pool seat: the panic's words, empty where the load armed (the model dropped either way)
-def private pool_fault_load(path : string; fault : bool) : tuple<why : string; slots : int64> {
+//! the trunk alone at q8 under `fault` on the CUDA home's pool seat, a routed layer's experts asked onto the host - the card
+//! holds the micro trunk whole, and a layer whose experts ride the device has no pool: the panic's words, empty where the load
+//! armed, then the pool's slots and the plan's host layers of the model's `routed` layers (the model dropped either way)
+def private pool_fault_load(path : string; fault : bool) : tuple<why : string; slots : int64; hosted : int64; routed : int64> {
     var why = ""
     var slots = 0l
+    var hosted = 0l
+    var routed = 0l
     static_if (typeinfo builtin_module_exists(cuda)) {
         let was = set_cuda_hot_fault_(fault)
+        let hosts = gpu_host_layers_pin()
+        set_gpu_host_layers(1l)
         try {
             var tr <- with_mtp_head_path("") {
                 return <- load_model_(path, QuantMode.q8)
             }
             slots = gpu_resident_hot_slots()
+            hosted = gpu_resident_host_layers()
+            for (l in range64(tr.config.n_layers)) {
+                routed += layer_is_moe(tr, l) ? 1l : 0l
+            }
             delete tr
         } recover {
             why = this_context().last_exception
         }
+        set_gpu_host_layers(hosts)
         set_cuda_hot_fault_(was)
         moe_gpu_drop_model()
     }
-    return (why = why, slots = slots)
+    return (why = why, slots = slots, hosted = hosted, routed = routed)
 }
 
-[test(description = "On micro-qwen4exp's trunk on the CUDA home a routed layer's hot pool that finds no room fails the load naming the pool and the plan that charged it, and with the seat back the same load arms the pool")]
+[test(description = "On micro-qwen4exp's trunk on the CUDA home, a routed layer's experts asked onto the host - the ask that keeps the chain's host form, every routed layer's experts there - a hot pool finding no room fails the load naming the pool and the plan that charged it, and with the seat back the same load arms the pool")]
 def test_gpu_resident_hc_micro_pool_room_fails(t : T?) {
     own_load("loads the trunk twice, the first under the pool's no-room seat where the load fails, each dropped in turn")
     t |> run("micro-qwen4exp's trunk on the CUDA home: a hot pool with no room fails the load by name, the seat back arms it") @(t : T?) {
@@ -1257,6 +1274,8 @@ def test_gpu_resident_hc_micro_pool_room_fails(t : T?) {
         let plain = pool_fault_load(path, false)
         t |> equal(plain.why, "", "control: with the seat back the load arms")
         t |> success(plain.slots >= 4l, "control: ... and its hot pool holds slots on the routed layers ({plain.slots})")
+        t |> success(plain.routed > 0l && plain.hosted == plain.routed,
+            "control: ... the host-layers ask keeping the chain's host form: all {plain.routed} routed layers' experts on the host ({plain.hosted}), the split at every routed block whatever count is asked")
     }
 }
 

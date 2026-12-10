@@ -3998,15 +3998,25 @@ class template DaAttnT {
                     }
                 }
                 static_if (KVNV4) {   // word `w` of the head's V quants: word `w % 8` of its group `w / 8`, under byte `w / 2 % 4` of the group's scale word
-                    let vgw = (((vbase + kv_ring_row(cell_key(row, c0 + jj), pa.ring) * (pa.kvd / KQ_B32_ELEMS_U) + kvh * (hs / KQ_B32_ELEMS_U)) * KV_NVFP4_BLOCK_BYTES) >> 2u) + (w >> 3u) * 9u
-                    let vd = nvfp4kv_scale((vmir[vgw + 8u] >> (((w >> 1u) & 3u) * 8u)) & 255u)
-                    let vword = vmir[vgw + (w & 7u)]
-                    for [unroll] (bk in range(4)) {
-                        let pr = nv4_pair((vword >> uint(bk * 8)) & 255u)
-                        for [unroll] (j in range(G)) {
-                            let sj = sc[uint(j) * 256u + jj] * vd
-                            acc[j * 8 + bk * 2] += sj * pr.x
-                            acc[j * 8 + bk * 2 + 1] += sj * pr.y
+                    var vsw : uint[8]   // eight keys' scale and quant words, loaded ahead of the sums that read them
+                    var vqw : uint[8]
+                    for [unroll] (b in range(8)) {
+                        let vgw = (((vbase + kv_ring_row(cell_key(row, c0 + min(jj + uint(b) * kgroups, clen - 1u)), pa.ring) * (pa.kvd / KQ_B32_ELEMS_U) + kvh * (hs / KQ_B32_ELEMS_U)) * KV_NVFP4_BLOCK_BYTES) >> 2u) + (w >> 3u) * 9u
+                        vsw[b] = vmir[vgw + 8u]
+                        vqw[b] = vmir[vgw + (w & 7u)]
+                    }
+                    for [unroll] (b in range(8)) {
+                        let kb = jj + uint(b) * kgroups
+                        if (kb < clen) {
+                            let vd = nvfp4kv_scale((vsw[b] >> (((w >> 1u) & 3u) * 8u)) & 255u)
+                            for [unroll] (bk in range(4)) {
+                                let pr = nv4_pair((vqw[b] >> uint(bk * 8)) & 255u)
+                                for [unroll] (j in range(G)) {
+                                    let sj = sc[uint(j) * 256u + kb] * vd
+                                    acc[j * 8 + bk * 2] += sj * pr.x
+                                    acc[j * 8 + bk * 2 + 1] += sj * pr.y
+                                }
+                            }
                         }
                     }
                 }
@@ -4049,7 +4059,7 @@ class template DaAttnT {
                         }
                     }
                 }
-                jj += vec ? 8u * kgroups : kgroups
+                jj += (vec || KVNV4) ? 8u * kgroups : kgroups
             }
             barrier()   // sc/sgp/ml settle before the next chunk overwrites them
             c0 += 256u
@@ -8787,13 +8797,14 @@ struct DnStepArgs {
     row0 : uint   //! the dispatch's first row: the same-slab verify steps one stream's rows one dispatch a row in one slot, each reading the state the row before it wrote
 }
 
-//! the fused deltanet decode step; its stamps differ on the out-gate alone (`ZSIG`)
+//! the fused deltanet decode step; its stamps differ on the out-gate (`ZSIG`), the state's reads (`REREAD`) and the state's
+//! element type (`StateT`: float, or float16 on a home that keeps the recurrent state as halves)
 [ |> template_struct_instance]
 class template DnStepFusedT : WgReduceBase {
     @template_constant ZSIG : bool = false   //!< the out-gate is sigmoid(z) (qwen4exp's `Config.dn_z_sigmoid`) instead of silu(z)
     @template_constant REREAD : bool = false   //!< the state read twice, sixteen rows a wave - for the dots, then for the write - where the default holds a part's 64 rows in registers across both: a thread's registers bound the groups in flight
     @ssbo @binding = 0 proj : array<float>     // the fresh projection row (+ z rows at cd)
-    @ssbo @binding = 1 state : array<float>    // the persistent per-head f32 state (in place)
+    @ssbo @binding = 1 state : array<StateT>   // the persistent per-head state (in place)
     @ssbo @binding = 2 smalls : array<float>   // beta/g/taps/wnorm/a/dt + the conv HISTORY ring (rw)
     @ssbo @binding = 3 outs : array<float>     // the head's Q8_0 scales
     @ssbo @binding = 4 outq : array<uint>      // ... and quant words
@@ -8916,7 +8927,7 @@ class template DnStepFusedT : WgReduceBase {
                 for [unroll] (w in range(4)) {
                     var s16 : float[16]
                     for [unroll] (j in range(16)) {
-                        s16[j] = state[sbase + (r0 + min(uint(w * 16 + j), rows_per_part - 1u)) * ds + c]
+                        s16[j] = float(state[sbase + (r0 + min(uint(w * 16 + j), rows_per_part - 1u)) * ds + c])   // nolint:PERF020,LINT019 - StateT widens on load; a no-op on the f32 stamps alone
                     }
                     for [unroll] (j in range(16)) {
                         if (uint(w * 16 + j) < rows_per_part) {
@@ -8928,7 +8939,7 @@ class template DnStepFusedT : WgReduceBase {
             } else {
                 // the loads first, straight-line (a short part re-reads its last row), so all 64 issue before a sum waits on one
                 for [unroll] (j in range(64)) {
-                    sreg[j] = state[sbase + (r0 + min(uint(j), rows_per_part - 1u)) * ds + c]
+                    sreg[j] = float(state[sbase + (r0 + min(uint(j), rows_per_part - 1u)) * ds + c])   // nolint:PERF020,LINT019 - StateT widens on load; a no-op on the f32 stamps alone
                 }
                 for [unroll] (j in range(64)) {
                     if (uint(j) < rows_per_part) {
@@ -8963,18 +8974,18 @@ class template DnStepFusedT : WgReduceBase {
                 for [unroll] (w in range(4)) {
                     var s16 : float[16]
                     for [unroll] (j in range(16)) {
-                        s16[j] = state[sbase + (r0 + min(uint(w * 16 + j), rows_per_part - 1u)) * ds + c]
+                        s16[j] = float(state[sbase + (r0 + min(uint(w * 16 + j), rows_per_part - 1u)) * ds + c])   // nolint:PERF020,LINT019 - StateT widens on load; a no-op on the f32 stamps alone
                     }
                     for [unroll] (j in range(16)) {
                         if (uint(w * 16 + j) < rows_per_part) {
-                            state[sbase + (r0 + uint(w * 16 + j)) * ds + c] = s16[j] * eg + (sk * dk[r0 + uint(w * 16 + j)]) * vnc
+                            state[sbase + (r0 + uint(w * 16 + j)) * ds + c] = StateT(s16[j] * eg + (sk * dk[r0 + uint(w * 16 + j)]) * vnc)   // nolint:PERF020,LINT019 - StateT narrows on store; the identity on the f32 stamps alone
                         }
                     }
                 }
             } else {
                 for [unroll] (j in range(64)) {
                     if (uint(j) < rows_per_part) {
-                        state[sbase + (r0 + uint(j)) * ds + c] = sreg[j] * eg + (sk * dk[r0 + uint(j)]) * vnc
+                        state[sbase + (r0 + uint(j)) * ds + c] = StateT(sreg[j] * eg + (sk * dk[r0 + uint(j)]) * vnc)   // nolint:PERF020,LINT019 - StateT narrows on store; the identity on the f32 stamps alone
                     }
                 }
             }
@@ -9035,26 +9046,27 @@ struct DnScanArgs {
     dt_off : uint
     o_off : uint      // the raw o rows' base in orows (position-major, di wide)
     di : uint
-    region_state_base : uint
+    region_state_base : uint   //! the slot's first state element
     row0 : uint       //! the dispatch's first row in the conv rows, the beta / g rows and the o rows: a segmented window scans a segment's rows over its own region's state
     cap_n : uint      //! the part's captures: records of two words (the row the state stands after, the checkpoint row's float base) at `cap_rec` of `caps`
     cap_rec : uint
-    cap_state_off : uint   //! the layer's state floats into a checkpoint row (`RLayer.snap_off / 4`)
+    cap_state_off : uint   //! the layer's state into a checkpoint row, in the state's elements (`RLayer.snap_off` over an element's bytes)
     no_state : uint   //! the scan leaves the slot's state as it found it: a same-slab verify's rows, whose kept run a second scan writes
 }
 
 //! the plain per-token delta rule over the window's conv rows: one column of a head's state per lane cluster, 16 state rows a lane in
-//! registers, the next token's k and q read ahead of the current token's recurrence
+//! registers, the next token's k and q read ahead of the current token's recurrence; the state and a checkpoint row's state part in
+//! the stamp's element type (`StateT`), which `dn_scan32_body` reads as float alone
 [ |> template_struct_instance]
 class template DnScanT {
     @ssbo @binding = 0 @readonly conv : array<float>     //! the conv output rows (position-major: q | k | v)
     @template_constant ROWS32 : bool = false             //!< the stamp of `dn_scan32_body`: the conv rows also read as 16-byte words
     @ssbo @binding = 0 @role = "alias" @template_gate = ROWS32 @readonly conv4 : array<float4>
-    @ssbo @binding = 1 state : array<float>              // the persistent per-head f32 state [nvh][ds][ds]
+    @ssbo @binding = 1 state : array<StateT>             // the persistent per-head state [nvh][ds][ds]
     @ssbo @binding = 2 @readonly smalls : array<float>   // raw beta/g rows, a/dt per head (push offsets)
     @ssbo @binding = 3 orows : array<float>              // the raw o rows at o_off
     @ssbo @binding = 4 @readonly caps : array<uint>      //! the window's capture records
-    @ssbo @binding = 5 capst : array<float>              //! the checkpoint rows (`snap_dev`): a capture's state lands at its row's base plus the layer's
+    @ssbo @binding = 5 capst : array<StateT>             //! the checkpoint rows (`snap_dev`): a capture's state lands at its row's base plus the layer's
     @push_constant pa : DnScanArgs
     @workgroup @template_gate = "!ROWS32" egs : float[int(DN_WINDOW)]   //! the head's decay per token, exp(a * softplus(g + dt)), staged once per workgroup
     @workgroup @template_gate = "!ROWS32" bts : float[int(DN_WINDOW)]   //! the head's sigmoid(beta) per token, the same way
@@ -9107,7 +9119,7 @@ class template DnScanT {
             let row_stride = lanes_per_col * ds
             var s : float[16]
             for [unroll_full] (i in range(16)) {
-                s[i] = state[sb + uint(i) * row_stride]
+                s[i] = float(state[sb + uint(i) * row_stride])   // nolint:PERF020,LINT019 - StateT widens on load; a no-op on the f32 stamps alone
             }
             var k_next, q_next : float[16]
             var v_next = conv[voff]
@@ -9160,9 +9172,9 @@ class template DnScanT {
                 while (ci < pa.cap_n) {
                     let rec = pa.cap_rec + ci * 2u
                     if (caps[rec] == t + 1u && live) {
-                        let cb = caps[rec + 1u] + pa.cap_state_off + h * ds * ds + col + lane * ds
+                        let cb = dn_cap_row_base(caps[rec + 1u], typeinfo sizeof(type<StateT>) == 2) + pa.cap_state_off + h * ds * ds + col + lane * ds
                         for [unroll_full] (i in range(16)) {
-                            capst[cb + uint(i) * row_stride] = s[i]
+                            capst[cb + uint(i) * row_stride] = StateT(s[i])   // nolint:PERF020,LINT019 - StateT narrows on store; the identity on the f32 stamps alone
                         }
                     }
                     ci++
@@ -9171,7 +9183,7 @@ class template DnScanT {
             }
             if (live && pa.no_state == 0u) {
                 for [unroll_full] (i in range(16)) {
-                    state[sb + uint(i) * row_stride] = s[i]
+                    state[sb + uint(i) * row_stride] = StateT(s[i])   // nolint:PERF020,LINT019 - StateT narrows on store; the identity on the f32 stamps alone
                 }
             }
         }

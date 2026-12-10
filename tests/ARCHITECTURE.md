@@ -151,6 +151,13 @@ run starts no validator for it. Two runs that record the same pass write the sam
 The record is the subject of that write, so it stays; the cache's own test points it at
 `test_temp_dir()`.
 
+Ledgered: a cubin a CUDA kernel cell compiles. `cubin_cached` (`modules/dasCUDA`) keeps it under
+`.cache/daslang/cuda/` in the working directory, named by a hash of the NVRTC and driver versions,
+the options and the kernel text, so two runs that compile the same kernel write the same file. The
+dasLLAMA runner's prewarm fills that folder ahead of its first child so that no cell's wall pays a
+compile, which a cache folder a run would defeat; a test whose subject is the cache itself names
+its own folder under `test_temp_dir()`.
+
 ## What `test_aot` compiles and runs {#test-aot}
 
 `test_aot` compiles every file, neither marked `options no_aot` nor named `failed_*`, `cant_*`

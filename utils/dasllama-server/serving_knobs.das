@@ -11,6 +11,7 @@ require dasllama/dasllama       // QuantMode / KVDtype / MetalMode / GpuTierWant
 require model_catalog           // gpu_env_master_off — the env rail's GPU master switch
 require daslib/fio
 require strings
+require daslib/strings_boost   // split: a spelling list's words
 require math   // min: the K/V region clamp
 
 //! The rope-scaling override both programs spell alike: an empty kind and zero numbers leave the env-seeded
@@ -48,9 +49,20 @@ let KV_DTYPE_SPELLINGS = "auto | f32 | f16 | q8_0 | tq4 | nvfp4"
 let METAL_SPELLINGS = "off | required"
 let TTS_LANE_SPELLINGS = "default | q8 | f32"
 let GPU_SPELLINGS = "auto | off | metal | metal-required | vulkan | cuda"
-let RECURRENT_STATE_SPELLINGS = "f32 | f16"
+let RECURRENT_STATE_SPELLINGS = "auto | f32 | f16"
+let QSA_INDEXER_SPELLINGS = "off | on"
 
 def private spelling_refusal(flag, s, valid : string) : string => "unknown {flag} '{s}' (valid: {valid})"
+
+//! "" when `s` is empty or one of the words `spellings` lists (any case), else the refusal naming the flag, the value and the spellings.
+def private word_set_refusal(flag, s, spellings : string) : string {
+    let l = to_lower(s)
+    return "" if (empty(l))
+    for (word in split(spellings, " | ")) {
+        return "" if (l == word)
+    }
+    return spelling_refusal(flag, s, spellings)
+}
 
 //! "" when `s` is empty or a `--quant` spelling, else the refusal naming the flag, the value and the known spellings.
 def quant_refusal(s : string) : string
@@ -60,14 +72,12 @@ def quant_refusal(s : string) : string
 def kv_dtype_refusal(s : string) : string
     => empty(s) || kv_dtype_named(s).known ? "" : spelling_refusal("--kv-dtype", s, KV_DTYPE_SPELLINGS)
 
-//! "" when `s` is empty or `f32`; `f16` is refused by name, as no home keeps the recurrent state as half floats; any other
-//! word is the refusal naming the flag, the value and the known spellings.
-def recurrent_state_refusal(s : string) : string {
-    let l = to_lower(s)
-    return "" if (empty(l) || l == "f32")
-    return "recurrent_state = \"f16\": no GPU home keeps the recurrent state as half floats - its recurrent kernels read and write f32; name f32 or leave the key out" if (l == "f16")
-    return spelling_refusal("--recurrent-state", s, RECURRENT_STATE_SPELLINGS)
-}
+//! "" when `s` is empty, `auto`, `f32` or `f16` (any case), else the refusal naming the flag, the value and the known spellings.
+//! Whether the home and the model serve an `f16` asked by name is the load's to answer: it fails by name where they do not.
+def recurrent_state_refusal(s : string) : string => word_set_refusal("--recurrent-state", s, RECURRENT_STATE_SPELLINGS)
+
+//! "" when `s` is empty, `off` or `on` (any case), else the refusal naming the flag, the value and the known spellings.
+def qsa_indexer_refusal(s : string) : string => word_set_refusal("--qsa-indexer", s, QSA_INDEXER_SPELLINGS)
 
 //! The serving modes are QuantMode fp32/q8, CLI spellings "fp32" | "q8" - fp32 is the exactness
 //! instrument: the CPU home, weights widened to f32 at each load, no image. The FILE formats the gguf loader

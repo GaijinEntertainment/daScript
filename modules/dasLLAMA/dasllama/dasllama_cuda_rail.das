@@ -225,7 +225,7 @@ def rail_fork(var rl : CutRail) {
     rl.main = rl.stream
     rl.branched = 0u
     return if (!g_cud_rail_fork_on || cud_walk_mark(CUD_WALK_FORK))
-    cuda_event_record(g_cud.side.fork, rl.main)
+    cud_fork_mark(rl.main)
 }
 
 //! the open fork's launches from here on branch `b`: 0 the stream the fork left, 1 and up a side stream (the one stream with forks off)
@@ -236,12 +236,11 @@ def rail_branch(var rl : CutRail; b : int) {
         cud_walk_mark(CUD_WALK_BRANCH)
         return
     }
-    let side = g_cud.side.streams[b - 1]
-    rl.stream = side
+    rl.stream = g_cud.side.streams[b - 1]
     let bit = 1u << uint(b - 1)
     return if (cud_walk_mark(CUD_WALK_BRANCH + uint64(b)) || (rl.branched & bit) != 0u)
     rl.branched |= bit
-    cuda_stream_wait_event(side, g_cud.side.fork)
+    cud_fork_branch(b - 1)
 }
 
 //! the fork's join: the stream it left waits on every branch's launches, and launches on from here
@@ -250,8 +249,7 @@ def rail_join(var rl : CutRail) {
     return if (!g_cud_rail_fork_on || cud_walk_mark(CUD_WALK_JOIN))
     for (i in range(CUD_SIDE_STREAMS)) {
         continue if ((rl.branched & (1u << uint(i))) == 0u)
-        cuda_event_record(g_cud.side.joins[i], g_cud.side.streams[i])
-        cuda_stream_wait_event(rl.main, g_cud.side.joins[i])
+        cud_fork_join(rl.main, i)
     }
     rl.branched = 0u
 }

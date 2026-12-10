@@ -918,16 +918,16 @@ def test_gpu_spelling_refused(t : T?) {
     }
 }
 
-[test(description = "`recurrent_state` is a config key: it reads off the TOML into the server's arguments and shows on the GET /config surface with the config as its source, a config that names none shows `f32` from the default, `--recurrent-state` is the server's own flag, and the boot's check passes none and `f32`, refuses `f16` naming the half floats no home's recurrent kernels serve, and refuses an unknown word naming both precisions.")]
+[test(description = "`recurrent_state` is a config key: `f16` reads off the TOML into the server's arguments and shows on the GET /config surface with the config as its source, a config that names none shows `auto` from the default, `--recurrent-state` is the server's own flag, the boot's check passes none, `auto`, `f32` and `f16` in either case - whether a home and a model serve an `f16` asked by name is the load's answer - and refuses an unknown word naming the flag, the word and the three spellings.")]
 def test_recurrent_state_config_key(t : T?) {
     let path = path_join(test_temp_dir(), "recurrent_state_key.toml")
-    t |> success(fwrite(path, "recurrent_state = \"f32\"\n"), "wrote the config")
+    t |> success(fwrite(path, "recurrent_state = \"f16\"\n"), "wrote the config")
     var cfg = ServerArgs(config = path)
     t |> success(apply_config(cfg), "the config reads")
-    t |> equal(cfg.recurrent_state, "f32", "the state's precision is the config's")
+    t |> equal(cfg.recurrent_state, "f16", "the state's precision is the config's")
     var err = ""
     var js = read_json(build_config_surface(cfg, ""), err)
-    t |> equal(js?["config"]?["recurrent_state"] ?? "", "f32", "the precision is on the surface")
+    t |> equal(js?["config"]?["recurrent_state"] ?? "", "f16", "the precision is on the surface")
     t |> equal(js?["sources"]?["recurrent_state"] ?? "", "toml", "its source is the config")
     unsafe {
         delete js
@@ -938,25 +938,41 @@ def test_recurrent_state_config_key(t : T?) {
     t |> success(apply_config(bare), "the bare config reads")
     t |> success(empty(bare.recurrent_state), "control: no config names the precision")
     var bjs = read_json(build_config_surface(bare, ""), err)
-    t |> equal(bjs?["config"]?["recurrent_state"] ?? "", "f32", "the surface shows `f32` where no config names one")
+    t |> equal(bjs?["config"]?["recurrent_state"] ?? "", "auto", "the surface shows `auto` where no config names one")
     t |> equal(bjs?["sources"]?["recurrent_state"] ?? "", "default", "unnamed, its source is the default")
     unsafe {
         delete bjs
     }
     t |> equal(server_unknown_argument(["-m", "x.gguf", "--recurrent-state", "f32"]), "", "the flag is the server's own")
     t |> equal(recurrent_state_refusal(""), "", "no word passes the boot's check")
-    t |> equal(recurrent_state_refusal("f32"), "", "... and so does f32")
-    let half = recurrent_state_refusal("f16")
-    t |> success(find(half, "half floats") >= 0 && find(half, "f32") >= 0, "f16 is refused naming the half floats and the precision that serves: {half}")
+    t |> equal(recurrent_state_refusal("auto"), "", "... and so does auto")
+    t |> equal(recurrent_state_refusal("f32"), "", "... and f32")
+    t |> equal(recurrent_state_refusal("f16"), "", "... and f16")
+    t |> equal(recurrent_state_refusal("F16"), "", "... in upper case too")
     let odd = recurrent_state_refusal("bf16")
-    t |> success(find(odd, "bf16") >= 0 && find(odd, RECURRENT_STATE_SPELLINGS) >= 0 && odd != half, "an unknown word is refused naming both precisions: {odd}")
+    t |> success(find(odd, "bf16") >= 0 && find(odd, "--recurrent-state") >= 0 && find(odd, RECURRENT_STATE_SPELLINGS) >= 0, "an unknown word is refused naming the flag, the word and the three spellings: {odd}")
     remove(path)
 }
 
-[test(description = "The speculation knobs and the n-gram table's home are config keys: `mtp_accept`, `draft_confidence`, `mtp_depth`, `mtp_calls_only` and `ngram_table` read off the TOML into the server's arguments, show on the GET /config surface with the config as their source, and a config that names none leaves them at their defaults with no source - the surface showing `host` for the table")]
+[test(description = "an unknown --qsa-indexer fails the boot naming the flag, the word and the two seats, flag or config key, and `off` and `on` pass in any case")]
+def test_qsa_indexer_spelling_refused(t : T?) {
+    t |> run("the boot refuses it, a known seat parses") @(t : T?) {
+        boot_refuses_spelling(t, "qsa-indexer", "qsa_indexer", "maybe", "on")
+    }
+    t |> run("the check passes no word and both seats in either case, and names the seats on a refusal") @(t : T?) {
+        for (word in fixed_array("", "off", "on", "Off", "ON")) {
+            t |> equal(qsa_indexer_refusal(word), "", "'{word}' passes the boot's check")
+        }
+        let odd = qsa_indexer_refusal("auto")
+        t |> success(find(odd, "--qsa-indexer") >= 0 && find(odd, "'auto'") >= 0 && find(odd, QSA_INDEXER_SPELLINGS) >= 0,
+            "an unknown word is refused naming the flag, the word and the two seats: {odd}")
+    }
+}
+
+[test(description = "The speculation knobs, the n-gram table's home and the QSA indexer's seat are config keys: `mtp_accept`, `draft_confidence`, `mtp_depth`, `mtp_calls_only`, `ngram_table` and `qsa_indexer` read off the TOML into the server's arguments, show on the GET /config surface with the config as their source, and a config that names none leaves them at their defaults with no source - the surface showing `auto` for the table and `off` for the seat")]
 def test_speculation_config_keys(t : T?) {
     let path = path_join(test_temp_dir(), "speculation_keys.toml")
-    t |> success(fwrite(path, "mtp_accept = \"exact\"\ndraft_confidence = 0.5\nmtp_depth = 4\nmtp_calls_only = true\nngram_table = \"card\"\n"), "wrote the config")
+    t |> success(fwrite(path, "mtp_accept = \"exact\"\ndraft_confidence = 0.5\nmtp_depth = 4\nmtp_calls_only = true\nngram_table = \"card\"\nqsa_indexer = \"on\"\n"), "wrote the config")
     var cfg = ServerArgs(config = path)
     t |> success(apply_config(cfg), "the config reads")
     t |> success(cfg.mtp_calls_only, "the rounds are kept to tool calls by the config")
@@ -964,6 +980,7 @@ def test_speculation_config_keys(t : T?) {
     t |> equal(cfg.draft_confidence, 0.5, "the confidence cut is the config's")
     t |> equal(cfg.mtp_depth, 4, "the depth is the config's")
     t |> equal(cfg.ngram_table, "card", "the n-gram table's home is the config's")
+    t |> equal(cfg.qsa_indexer, "on", "the indexer's seat is the config's")
     var err = ""
     var js = read_json(build_config_surface(cfg, ""), err)
     t |> equal(js?["config"]?["mtp_accept"] ?? "", "exact", "the acceptance is on the surface")
@@ -971,14 +988,15 @@ def test_speculation_config_keys(t : T?) {
     t |> equal(js?["config"]?["mtp_depth"] ?? 0, 4, "the depth is on the surface")
     t |> equal(js?["config"]?["mtp_calls_only"] ?? false, true, "the tool-call policy is on the surface")
     t |> equal(js?["config"]?["ngram_table"] ?? "", "card", "the table's home is on the surface")
-    for (key in fixed_array("mtp_accept", "draft_confidence", "mtp_depth", "mtp_calls_only", "ngram_table")) {
+    t |> equal(js?["config"]?["qsa_indexer"] ?? "", "on", "the indexer's seat is on the surface")
+    for (key in fixed_array("mtp_accept", "draft_confidence", "mtp_depth", "mtp_calls_only", "ngram_table", "qsa_indexer")) {
         t |> equal(js?["sources"]?[key] ?? "", "toml", "{key}: its source is the config")
     }
     unsafe {
         delete js
     }
     t |> success(fwrite(path, "port = 8099\n"), "wrote a config that names none of them")
-    for (key in fixed_array("mtp_accept", "draft_confidence", "mtp_depth", "mtp_calls_only", "ngram_table")) {
+    for (key in fixed_array("mtp_accept", "draft_confidence", "mtp_depth", "mtp_calls_only", "ngram_table", "qsa_indexer")) {
         set_cli_source(key, false)   // the sources are a process's own: the next config is another life's
     }
     var bare = ServerArgs(config = path)
@@ -986,7 +1004,10 @@ def test_speculation_config_keys(t : T?) {
     t |> success(empty(bare.mtp_accept) && bare.draft_confidence == 0.0 && bare.mtp_depth == 0 && !bare.mtp_calls_only, "control: the knobs stay at their defaults")
     t |> success(empty(bare.ngram_table), "control: no config names the table's home")
     var bjs = read_json(build_config_surface(bare, ""), err)
-    t |> equal(bjs?["config"]?["ngram_table"] ?? "", "host", "the surface shows `host` where no config names a home")
+    t |> equal(bjs?["config"]?["ngram_table"] ?? "", "auto", "the surface shows `auto` where no config names a home")
+    t |> success(empty(bare.qsa_indexer), "control: no config names the indexer's seat")
+    t |> equal(bjs?["config"]?["qsa_indexer"] ?? "", "off", "the surface shows `off` where no config names a seat")
+    t |> equal(server_unknown_argument(["-m", "x.gguf", "--qsa-indexer", "on"]), "", "the seat's flag is the server's own")
     t |> equal(server_unknown_argument(["-m", "x.gguf", "--ngram-table", "pinned"]), "", "the flag is the server's own")
     for (key in fixed_array("mtp_accept", "draft_confidence", "mtp_depth", "mtp_calls_only")) {
         t |> equal(bjs?["sources"]?[key] ?? "", "default", "{key}: unnamed, its source is the default")

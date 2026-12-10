@@ -3,7 +3,7 @@
 Companion to `ARCHITECTURE_MEASUREMENT.md`; a section is cited by its anchor. This document
 carries the llama.cpp rows a board's records read against on a GPU home: the Vulkan board's
 (`#vulkan-reference-rows`) and the CUDA build's, with its kernel-by-kernel trace and the discrete homes'
-batched and speculative rows (`#cuda-reference-rows`). The CPU rows' `--ref` recipe, the host-experts row and the rest of the
+batched and speculative rows (`#cuda-reference-rows`), and the server test's SGLang and llama.cpp servers (`#server-test-third-party`). The CPU rows' `--ref` recipe, the host-experts row and the rest of the
 rig stay in `ARCHITECTURE_MEASUREMENT.md`.
 
 ### The Vulkan board's reference rows {#vulkan-reference-rows}
@@ -57,3 +57,16 @@ on a dasCUDA build, alone in its run as the vulkan leg is, paired with `--ref-cu
 stamps `backend` with the armed home's name (`lcpp_bench` reads `moe_gpu_backend_name`), so a cuda cell whose row came back
 `vulkan` or `cpu` fails as a vulkan cell's would, and the oracle treats the home's rows as it treats the vulkan home's -
 no rig leg re-measures them.
+
+### The server test's third-party servers {#server-test-third-party}
+
+The server test (`harness/load_bench.das -- --url <server> --agents 16 --minutes 3 --seed <n>`) times two more
+servers on Qwen4-35B-A3B NVFP4, each greedy and at sixteen streams of 32,768. SGLang serves the safetensors
+checkpoint the GGUF's layout comes from, under the GGUF's name, on the CUDA 13.0 toolkit: `python -m
+sglang.launch_server --model-path <RadixArk-Qwen4-35B-A3B-NVFP4> --served-model-name Qwen4-35B-A3B-NVFP4.gguf
+--trust-remote-code --tp 1 --qsa-indexer-dtype fp8_e4m3 --linear-attn-prefill-backend flashinfer
+--linear-attn-decode-backend flashinfer --mamba-ssm-dtype bfloat16 --no-ple-offload-embedding
+--mem-fraction-static 0.85 --chunked-prefill-size 8192 --reasoning-parser auto --tool-call-parser auto --host
+127.0.0.1 --port <port>`, greedy by the checkpoint's `generation_config.json`. llama.cpp serves the GGUF:
+`llama-server -m Qwen4-35B-A3B-NVFP4.gguf --host 127.0.0.1 --port <port> -ngl 99 -np 16 -c 524288 --temp 0`. The
+entry names each server's commit.

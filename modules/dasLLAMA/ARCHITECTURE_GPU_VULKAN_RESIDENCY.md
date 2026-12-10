@@ -157,9 +157,9 @@ and the token command reads the row the host's pre-step embedded, in place (`EMB
 region carries up to `RDEC_DN_SNAPS` (4) checkpoint rows beside its state slots - the plan's pick, the most it holds whole down
 to one (`resident_snaps_pick` over `rdec_dn_snaps_pick`, which gives rows up before it gives up the wide prompt window; `DASLLAMA_GPU_DN_SNAPS` names a
 count) - each in the rollback row's shape - every recurrent
-layer's slot state (`nvh x ds x ds` floats) and its ring pair (`2 x cd x (dconv - 1)` floats) - with the region's ring parity
+layer's slot state (`nvh x ds x ds` elements of the live state's type - floats, or halves where the CUDA home keeps the state so, `ARCHITECTURE_GPU_SHARED_KERNELS.md#dn-discrete-kernels`) and its ring pair (`2 x cd x (dconv - 1)` floats) - with the region's ring parity
 (`RDec.snap_dev`, made at the first save or the first capture). The plan charges them (`rdec_dn_snap_bytes`): on the 35B (30 recurrent layers, 32
-value heads of 128, a 8192-channel conv of 3 taps) a row is 2.19 MiB a layer, 65.6 MiB in all, 262 MiB a region at four; on the Qwen3.8-27B (48 recurrent layers, 48 value heads
+value heads of 128, a 8192-channel conv of 3 taps) a row is 2.19 MiB a layer, 65.6 MiB in all, 262 MiB a region at four (1.19, 35.6 and 142 MiB under a half state); on the Qwen3.8-27B (48 recurrent layers, 48 value heads
 of 128) a row is 158 MiB, 632 MiB a region at four. The scheduler's
 device mode plans a recurrent stream's stops at the request's openings and its last message's start and end
 (`device_checkpoints_plan` over `checkpoint_stops_plan`, the markers the host prefix cache keeps checkpoints at), as many as the region keeps rows
@@ -173,7 +173,7 @@ state is the parked claim's own (`RdecRegion.dn_pos`). An adopter of a parked cl
 (`parked_state_at`): the end state stands in the slots, a checkpoint row loads into them (`rdec_dn_snap_load`), and the rows
 the claim held past it are rewritten by the adopter's prefill. The checkpoints at or under the adopted position stay the new
 claim's - the same tokens put them there - so a third request on the same opening adopts them off the second's claim. Nothing
-crosses the bus: a save and a load are device copies. On a hyper-connection model a row carries the region's n-gram conv ring past
+crosses the bus: a save and a load are device copies, byte for byte - a row's state part is in the live state's element type, and every part of a row starts on a float. On a hyper-connection model a row carries the region's n-gram conv ring past
 the state (`RDec.snap_ring_off`), saved, loaded and peeked with it (`vk_rdec_dn_snap_ring` into `DnSnapshot.ple_hist`), and the pre-step's id window (`Session.ple_prev`), which no row holds, the scheduler seeds from the tokens (`ple_window_seed`) at adoption and when it files a snapshot.
 
 ### The token rows gather on the device off the table's own plane {#vk-token-gather}

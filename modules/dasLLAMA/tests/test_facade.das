@@ -262,7 +262,7 @@ def test_load_model_default_is_q8(t : T?) {
         //! those seats, leaves them standing
         var inscope qc := g.config
         qc.indexer_ratio = 4l   //! the same geometry as an indexer model's
-        let seats = (nv4 = rdec_nvfp4_kv(), qsa = rdec_qsa_block_codecs())
+        let seats = (nv4 = rdec_nvfp4_kv(), qsa = rdec_qsa_block_codecs_installed())
         install_rdec_nvfp4_kv(false)
         install_rdec_qsa_block_codecs(false)
         t |> equal(kv_codec_serving_why(g.config, KVDtype.nvfp4), "", "the required Metal mode serves an nvfp4 K/V cache with no discrete seat installed")

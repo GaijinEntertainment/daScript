@@ -52,13 +52,6 @@
 11. **The sweep's row threshold stands between two readings.** A window sweeps a streamed layer whole from 1,536
     rows (`resident_sweep_want`); the readings behind it are at 1,024 and 2,048. Done = the threshold raced at
     1,536 and at its neighbours.
-12. **Alternate kernel bodies and rail partitionings stand unmeasured in the tree.** `DASLLAMA_CUDA_ALT`'s second
-    bodies (`Q8GemvRowCuT`, `QsaScoreWideCuT`, `MoeCombineWideCuT`, `MoeGatherFp4CuT`) and the host rail's three
-    partitionings (`rail_staged`, `rail_expert_jobs`, the pass pair) are A/B arms. Done = each raced on a record in
-    `PERF_LEDGER.md`, the winner the default, the loser deleted.
-13. **Three defaults wait on those races.** `DASLLAMA_CUDA_ALT` is 0, the n-gram table sits on the host
-    (`ngram_table`), and the indexer's seat is off (`DASLLAMA_CUDA_QSA`), so an indexer model attends to every key
-    on this home. Done = each default set from its race, `auto` for the table where it wins.
 14. **The cache ring's simulator retypes the ring's placement.** `harness/hot_pool_sim.das` copies `cring_fits`,
     `cring_would_fit`, `cring_front_single`, `cring_room`, `cring_window`, `cring_layer`, `cring_land_at` and the
     run queue by hand, so it measures a copy of the shipped policy. Done = one device-free placement module both
@@ -117,21 +110,11 @@
 24. **The hyper-connection chain's N-row routed block takes no expert chain.** `crd_hc_routed` runs the picks at every
     row count, so `set_cuda_moe_fp4_rows` and `set_cuda_moe_tile_rows` move nothing on a hyper-connection model. Done =
     the block takes the form the command asks (`crd_moe_form`), the combine reading a slot's bucket row, with a cell.
-25. **The recurrent state is f32 on the device.** An N-row step reads and writes every row's state, 2.1 MB a row a
-    layer on the 35B, at about the card's memory speed: 42 us a launch at sixteen rows on an RTX PRO 6000 Blackwell
-    (188 SMs; `PERF_LEDGER.md`, the 2026-12-08 pod entry, the 16-row step by kernel). Done = the state as half
-    floats where no head's decay passes 1 (`CudRdec.dn_decay_grows` is the range's guard), every reader and writer of
-    `CudDnSlot.state_dev` on it, perplexity and the draft rounds' acceptance holding.
 26. **A window of a few rows costs most of a whole one.** A call past one window runs whole windows and then its odd
     part (`rdec_pf_window_take`): 127 rows behind 8,192 take 56 ms on an RTX PRO 6000 Blackwell (188 SMs). Even
     windows gain 2 to 5% just past a window's multiple and lose up to 2% between two, on that card and on an RTX 5060
     Ti (`PERF_LEDGER.md`, the 2026-12-08 pod entry on the 35B NVFP4, which holds both cards' rows). Done = the last two windows sharing
     their rows where the odd part is small, measured on a resident and a host-experts plan.
-27. **A decode step is 2,040 launches at sixteen rows.** A hyper-connection mixer is six of them a site (the norm and
-    inject, the feed's re-lay, the down leaf, the low-rank requant, the up GEMV, the mix), eighty sites a
-    step, on an RTX PRO 6000 Blackwell (188 SMs; `PERF_LEDGER.md`, the 2026-12-08 pod entry, the 16-row step by
-    kernel). Done = the mixer's down, activation, up and gated mean as one kernel, and a count of the dense sites that
-    merge.
 28. **The attention races time a mirror the card's cache holds.** The decode attention's wave race
     (`cud_attn_wave_of`) and the masked wide tile's form race (`cud_fa_masked_race`) read one mirror of 4,096 keys, 1
     to 4 MB, inside the card's last-level cache, where the knee and the MMQ split races stream a ring of copies
@@ -172,3 +155,85 @@
     serves a window with, and the nvfp4 two-head, sink and pick-list stamp choices under shapes Llama-3.2-1B lacks.
     Done = a pin of the query form and a count of the stamp dispatched on a stocked model, a window served under
     each knob, and the Qwen4 file's cells in its category.
+35. **The side-stream fork serves three sites, and no cell pins one.** On the hyper-connection chain a routed
+    layer's shared expert runs beside the picks (`ARCHITECTURE_GPU_VULKAN_HC.md#cuda-shared-side`), a recurrent
+    head's beta and alpha beside its merged projection (`crd_dn_head`) and an indexer layer's key chain beside its
+    q, k and v (`crd_attn_layer`); the plain routed tail (`crd_moe_tail`) keeps one stream, and so does an
+    attention head's k and v beside its q. Done = each remaining site measured beside and after on
+    `harness/cuda_moe_lab.das`'s pattern, the winner the default, and a cell that holds a step's rows equal under
+    `DASLLAMA_CUDA_ALT` with bits 13, 15 and 16 set and cleared.
+36. **The routed down launch runs under the card's read rate, and few-expert steps take a launch a pick.** At
+    ninety distinct experts a step the down GEMV moves its bytes at 82% of a pure read where gate and up reach 96%,
+    and under eight it is arithmetic-bound at twenty times the read (`PERF_LEDGER.md`, the 2026-12-09 expert
+    entry). The hyper-connection chain never asks the by-expert chain (`crd_moe_wide`), so one stream's verify rows
+    and a wave of alike prompts decode an expert a pick. Done = a down form at the read rate at ninety distinct
+    experts, and the by-expert chain raced on the hyper-connection chain where a step touches few experts.
+37. **A turn's prompt window costs 29 ms before its first row, and sixteen decoding streams wait it out.** Under the
+    sixteen-agent server test a turn opens with a window of 110 to 2,400 rows two to three times a second, ahead of
+    the next decode step (`ARCHITECTURE_ENGINE_SERVING.md#prefill-first`); with the decode step's card time level
+    with SGLang's, this is what the test still loses to it, most on the seeds whose turns come fastest. A window is
+    29.2 ms fixed and 48.3 ms a thousand rows on an RTX PRO 6000 Blackwell (188 SMs). The fixed part by kernel: the expert schedule's short column
+    `Nv4Fp4MmqMoeS` 12.8 ms over 125 launches - every expert's tile once, at a third of the card's read rate, where
+    the bytes are worth 4.5 ms -, `Q8MmqSk` 3.3, the router GEMM 3.0 at 71 us a launch whatever the rows (one
+    workgroup a tile walks the whole row width in 32 stages, its sums in the scalar loop's order), the history
+    attention's tile 2.0, 1.4 idle at the logits read, `F16GemmCm2` 1.1, 278 `SplitKReduce` launches 0.9
+    (`PERF_LEDGER.md`, the 2026-12-10 entry on the step against SGLang). Done = the short column at the read rate, a
+    router launch sized by its rows, no idle at the window's end, and the server test's seeds re-measured.
+38. **The decode attention waits on the indexer's chain.** On an indexer layer of a sixteen-row step the attention
+    starts as the pick list lands, 27 to 33 us after the main chain's K/V store ends (`crd_attn_layer`'s side
+    stream). After the projection the chain is the key store, pool and query at 4 us, `QsaScoreWide` at 24 - near
+    the read rate for a row's pooled keys as half floats -, `QsaSelect` at 21 - 32 workgroup reductions in a row, a
+    bit of the bar a pass - and the list at 3.5. Two projection forms are measured dead ends at sixteen rows: the
+    prompt window's f16 matrix tile (83.6 us a launch, the chain doubled) and an output of a row a subgroup (no
+    change on the bench's rows; the projection's span is its wait for the mixed rows). The figures are an RTX PRO 6000 Blackwell (188 SMs)'s
+    (`PERF_LEDGER.md`, the 2026-12-10 entry on the step against SGLang). Done = the bar found several
+    bits a pass with the masks unchanged, and the pooled keys' read raced against a narrower key.
+39. **A token command past sixteen rows buys nothing.** With `RDEC_NROW_MAX` at 32 the driver arms, serves and steps
+    32 rows in one command, and 32 streams total what 16 do (1,553 against 1,519 to 1,557 tokens a second on the
+    bench's wide pass, on an RTX PRO 6000 Blackwell (188 SMs); `PERF_LEDGER.md`, the 2026-12-10 entry on the step against SGLang): the step's cost is
+    per row past sixteen. Done = a per-kernel capture of a 32-row step over
+    different prompts naming the launches that stop sharing, before the per-row planes are widened.
+40. **No model test arms this home's indexer seat, and a fresh program's first prompt window takes seconds.**
+    `tests/test_gpu_resident_hc_micro.das` skips the indexer's device seat under the CUDA ask, so the seat's token
+    step and window run in no test but the server's. And the first long prompt window of a process whose program
+    or tune file just changed runs on one host core with the card idle before the card starts, where a rerun starts
+    at once; the server's opening turns have waited the same way. Done = a cell that
+    serves a micro model under the seat on this home, and the cold first window attributed.
+41. **The kernel shapes a default replaced stay in the tree, and the host rail's partitionings stand unmeasured.**
+    Each bit `DASLLAMA_CUDA_ALT` clears puts an older shape back (`CUD_ALT_*`); no shape loses on either card
+    (`PERF_LEDGER.md`, the 2026-12-09 entry). The host rail's three partitionings (`rail_staged`, `rail_expert_jobs`,
+    the pass pair) are A/B arms with no record. Done = the replaced shapes and their bits deleted, and each rail
+    partitioning raced on a record, the winner the default, the loser deleted.
+42. **The indexer's seat is off on this home with no answer compare behind it.** `qsa_indexer` (`set_qsa_indexer`)
+    is `off`, so an indexer model attends to every key here; the seat on reads 4% to 11% slower a decode row on the
+    pod (`PERF_LEDGER.md`, the 2026-12-09 entry). Done = the two seats' answers compared over long prompts, and the
+    default set from that compare.
+43. **The half recurrent state's draft rounds are unmeasured.** The CUDA home keeps the recurrent state as half
+    floats where the load's `recurrent_state` is unset and no head's decay grows (`resident_dn_state_f16`): the
+    sixteen-row step's state kernel takes 26.6 us a launch against 36.5 on floats on an RTX PRO 6000 Blackwell (188 SMs), the paired
+    perplexity ratio over
+    6,000-token prompts is 1.007 +- 0.006 (`PERF_LEDGER.md`, the 2026-12-10 entry on the step against SGLang). No run
+    has drafted under it. Done = the draft rounds' acceptance on the 35B under halves against floats.
+44. **A decode step's dense sites are a launch each, and a mixer site outside two format pairs is six.** A
+    hyper-connection mixer site is one launch where its down plane is Q8_0 and its up plane Q8_0 or Q4_K
+    (`ARCHITECTURE_GPU_VULKAN_HC.md#cuda-hc-mix-one`); any other pair keeps the chain of six, as do a step's rows
+    past `HC_MIX_ONE_ROWS`. The scatter ahead of a site and the requant behind it are launches of their own. Done = a
+    stamp for each plane pair a served file carries, the scatter and the requant folded into the site, and a count
+    of the dense sites that merge.
+45. **The CUDA home's defaults were picked from served runs, not from a one-process race.** `DASLLAMA_CUDA_ALT` at
+    -1, the n-gram table's `auto` and the half recurrent state rest on a server run a mask or a setting on
+    an RTX PRO 6000 Blackwell (188 SMs) and an RTX 5060 Ti (36 SMs) (`PERF_LEDGER.md`, the 2026-12-09 entry on the
+    kernel shapes and the 2026-12-10 entry on the step against SGLang); bits 14, 15 and 16 were timed together and
+    never one at a time. Done = each shape raced against the one it replaced in one process, a line a candidate
+    (`REVIEW_RACE_PICKS.md`).
+46. **Two settings of this home answer raw numbers.** `qsa_indexer_seat` answers 0, 1 or an unnamed 2 and its
+    setter adds two negative sentinels; the recurrent state's precision is three `RECURRENT_STATE_*` constants and a
+    sentinel; "seat" names both the home's installed hook and the on/off setting, and the load log prints the
+    number. A state-precision flag is a bool named `half` beside fields named `state_f16`. Done = an enum a
+    setting with a member for unset, the setting read through `qsa_indexer_asked`, the log printing the word, and
+    the flag named `state_f16`.
+47. **The nvfp4 K/V decode's replaced forms are in no lab.** `harness/cuda_nv4_decode_lab.das` times the shipped
+    packed-table code and no-branch scale alone (`nvfp4kv_quant2`, `nvfp4kv_scale_half`); the arithmetic code decode and
+    the branching scale they replaced, whose figures stand in `PERF_LEDGER.md` (the 2026-12-09 entry on the nvfp4 K/V
+    bytes' decode), are in git alone. Done = the replaced forms as arms of that lab, the entry's figures run again
+    from it.

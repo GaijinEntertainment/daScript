@@ -117,6 +117,61 @@ device stream.
 again. A wait that runs its pass limit (`CUD_WAIT_PASSES`) short of the value writes the value into an error word, and
 a set error word ends every later wait at once.
 
+### On the CUDA home a mixer site is one launch {#cuda-hc-mix-one}
+
+**A token step's mixer site, at up to sixteen rows, is one launch whose blocks meet on counters in device
+memory** (`HcMixOneT`, `crd_hc_mix`; `DASLLAMA_CUDA_ALT` with bit 12 cleared puts the chain of launches back) where
+its planes have a stamp
+(`hc_mix_one_stamped`: a Q8_0 down plane under a Q8_0 or a Q4_K up plane); a site with none keeps its chain of
+launches, and the load says how many sites take the one launch. A meet is a barrier, one
+thread's add to the meet's counter, that thread reading the counter through `volatile_load` until it holds the
+grid's block count, and a second barrier: every block has stored its pass before any block reads it. The last
+block out clears the counters, so a captured graph replays the launch. The grid is the widest pass's tile count
+(`hc_mix_one_tiles`) under the blocks the card holds resident at once (`cud_kernel_grid_cap`, the kernel's
+blocks an SM by the card's SMs): a block that waits for one the card has not started never ends. A meet that
+runs its pass limit sets a mark word (`HC_MIX_ONE_STALL`) and goes on; the driver lands that word with the step's
+results and the host's read of them fails by name on it (`crd_land_stall`, `crd_stall_check`). The kernel takes the stream count, the
+stream width and the low rank as run-time arguments (`HcMixOneArgs`) and has no specialization path: one stamp
+a plane pair serves every model.
+
+**Every tile stores outputs no other tile writes, so no sum crosses blocks and no accumulator is zeroed.**
+Pass A's tile is a (row, stream): the stream under its gammas into the down product's feed, its sum of squares,
+its scatter dots. Pass B's is a (stream, sixteen down rows): the int8 tensor product over the stream's K, the
+low-rank sums kept a stream. Pass C's is a row: `silu(lo / hc)` into the up product's feed, and the scatter
+logits. Pass D's is two groups of sixteen outputs by the streams: the up product, the sigmoid gate on the
+normed elements, the streams' mean. A pass issues its loads as one wave: the site's cost is its chained memory
+round trips and its meets, not its products, so a form that sums across blocks with atomic adds, or that
+quantizes the low-rank rows again in every block, is slower at every row count.
+
+**The grouped norm's inverse is a scalar a stream, so it multiplies the sums afterwards.** Pass A quantizes a
+stream under its gammas ahead of the norm - a Q8_0 block's codes do not change under a positive scale - and
+passes C and D apply the inverse norms to the low-rank sums, the scatter dots and the gated elements. The down
+product does not wait for the norm. The two orders round apart at a tie, so a feed quant of a row can sit one
+step off the chain's: that row's outputs then differ from the chain's by up to a hundredth of the rows'
+largest, where a row with no such quant holds 1e-4.
+
+**An up plane with a min term takes it off the up feed's block sums.** Pass C stores, beside a block's scale,
+its scale times the sum of its quants, and pass D subtracts the plane's min factor times that sum from the
+block's product - the rows tensor leaf's read of a Q4_K plane over a Q8_0 feed.
+
+**The feeds are the driver's own device scratch** (`CudRdec.hcmo_q`, `hcmo_f`), Q8_0 blocks in the rows tensor
+leaf's lane order, zeroed when the driver arms. A row past the step's count keeps the feed an earlier step
+wrote: the products multiply it into columns no pass stores.
+
+### On the CUDA home a routed layer's shared expert runs beside the picks {#cuda-shared-side}
+
+**A routed layer's picked experts wait on the card's memory, so the layer's shared expert runs on a side stream
+while they do** (`crd_hc_routed`; `DASLLAMA_CUDA_ALT` with bit 13 cleared runs it after the picks on the one
+stream). A step's picks read every byte of the distinct experts they touch - three stacks an expert - and from a
+few dozen distinct experts up the gate and up launches move those bytes at the rate a kernel that only reads them
+reaches (`harness/cuda_moe_lab.das`), with most of the card's arithmetic idle. The shared expert's dense tail
+(`crd_shared_tail`) reads the same feed and writes rows no pick's launch touches, so it is encoded first on the
+home's first side stream, behind the fork event the main stream records, and the main stream waits on the side
+stream's join event after the picks' combine: inside a captured token graph the two streams are two branches of
+the one graph. A layer whose shared gate and up stacks are of two feed classes keeps the one stream, since its
+tail rewrites the feed the picks read (`crd_gu_mixed`). The join sits ahead of the next mixer site, whose one
+launch needs every one of its blocks resident at once (`#cuda-hc-mix-one`).
+
 ### Several streams' rows in one command {#hc-rows-each}
 
 Where no layer's experts are the host's, a batched step of several streams is one N-row command

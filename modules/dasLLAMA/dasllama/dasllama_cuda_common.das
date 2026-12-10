@@ -78,6 +78,22 @@ def cud_init() : bool {
     return cud_init_first()
 }
 
+//! a fork recorded on stream `s`: a side stream branched off it (`cud_fork_branch`) waits on what `s` held up to here and on nothing `s` is given after
+def cud_fork_mark(var s : void?) {
+    cuda_event_record(g_cud.side.fork, s)
+}
+
+//! side stream `i` branched off the fork last recorded: the launches encoded on it from here run beside the forked stream's
+def cud_fork_branch(i : int) {
+    cuda_stream_wait_event(g_cud.side.streams[i], g_cud.side.fork)
+}
+
+//! side stream `i` joined: `s` goes on once that stream's launches are done
+def cud_fork_join(var s : void?; i : int) {
+    cuda_event_record(g_cud.side.joins[i], g_cud.side.streams[i])
+    cuda_stream_wait_event(s, g_cud.side.joins[i])
+}
+
 //! one [cuda_dispatch] kernel's text, seeded at program start
 struct CudKernelText {
     name : string
@@ -329,6 +345,7 @@ def cud_l1_scoped(class_module : string; smem : uint64) : bool {
 var private g_cud_l1_full = false   //! the scoped kernels (`cud_l1_scoped`) take the full carveout too (`set_cuda_tower_carveout_full`)
 var private g_cud_l1_fns : array<void?>   //! the loaded kernels the scoped policy leaves to the driver, this epoch's
 var private g_cud_l1_epoch = -1
+var private g_cud_blocks_sm : table<string; int>   //! a loaded kernel's resident blocks an SM, by kernel name (`cud_kernel_grid_cap`)
 
 //! the carveout a scoped kernel asks under the policy: the whole of it, or the driver's split (-1, the driver default)
 def private cud_l1_carveout : int => g_cud_l1_full ? 100 : -1
@@ -399,9 +416,15 @@ def cud_class_fn(var c : CudClass; ord : int; text, entry : string; smem : uint6
     if (full_carveout) {
         cuda_function_set_shared_carveout(fn, 100)
     }
-    to_log(LOG_INFO, "dasLLAMA cuda tier: {kernel} ({class_module}): {cuda_function_regs(fn)} registers a thread, {smem} bytes of dynamic shared memory, {cuda_function_blocks_per_sm(fn, threads, smem)} blocks of {threads} threads an SM, the carveout {full_carveout ? "full" : "the driver's"}\n")
+    let per_sm = cuda_function_blocks_per_sm(fn, threads, smem)
+    g_cud_blocks_sm |> insert(kernel, per_sm)
+    to_log(LOG_INFO, "dasLLAMA cuda tier: {kernel} ({class_module}): {cuda_function_regs(fn)} registers a thread, {smem} bytes of dynamic shared memory, {per_sm} blocks of {threads} threads an SM, the carveout {full_carveout ? "full" : "the driver's"}\n")
     return true
 }
+
+//! the widest grid of loaded kernel `kernel` whose blocks are all resident at once: its blocks an SM by the card's SMs; 0
+//! where the kernel is not loaded. A kernel whose blocks wait on each other inside one launch never takes a wider grid
+def cud_kernel_grid_cap(kernel : string) : int64 => int64(g_cud_blocks_sm?[kernel] ?? 0) * int64(g_cud.sm_count)
 
 var private @scratch g_cud_blob : array<uint8>   //! the launch's parameter blob, rebuilt a launch; the driver copies it at the launch call
 
