@@ -24,6 +24,10 @@ struct JitX64CliOptions {
     @clarg_name = "jit-align"
     @clarg_doc = "x64 JIT: start the head of every loop and every label a goto jumps to at a multiple of this many bytes, a power of two; 1 leaves them where they fall"
     align : int = -1
+
+    @clarg_name = "jit-function-align"
+    @clarg_doc = "x64 JIT: start every function at a multiple of this many bytes, a power of two; 1 leaves it right after the one before"
+    function_align : int = -1
 }
 
 [_macro, macro_function]
@@ -31,6 +35,7 @@ def private init_jit_x64_options() {
     if (is_compiling_macros_in_module("jit_x64_link")) {
         this_module() |> add_module_option("jit_dump", Type.tBool)
         this_module() |> add_module_option("jit_align", Type.tInt)
+        this_module() |> add_module_option("jit_function_align", Type.tInt)
     }
 }
 
@@ -67,6 +72,11 @@ def private walked_by_collector(var candidates : array<Function?>) : bool {
     return true
 }
 
+//! the whole number the command line gave, `from_cli`, or when it
+//! gave none the one the program's option `name` holds; 0 for neither
+def private asked(prog : Program?; from_cli : int; name : string) : int =>
+    from_cli > 0 ? from_cli : ((prog._options |> find_arg(name)) ?as tInt ?? 0)
+
 def private jit_program(prog : Program?; var ctx : Context) {
     let started = ref_time_ticks()
     let everything = prog.policies.jit_jit_all_functions
@@ -74,10 +84,14 @@ def private jit_program(prog : Program?; var ctx : Context) {
     let cli <- parse_args(type<JitX64CliOptions>, get_program_args())
     jit.dump = ((cli |> is_ok() && (cli |> unwrap).dump)
         || ((prog._options |> find_arg("jit_dump")) ?as tBool ?? false))
-    let align = (cli |> is_ok() && (cli |> unwrap).align > 0 ? (cli |> unwrap).align
-        : ((prog._options |> find_arg("jit_align")) ?as tInt ?? 0))
+    let align = asked(prog, cli |> is_ok() ? (cli |> unwrap).align : 0, "jit_align")
     if (is_alignment(align)) {
         jit.align = align
+    }
+    let function_align = asked(prog, cli |> is_ok() ? (cli |> unwrap).function_align : 0,
+                               "jit_function_align")
+    if (is_alignment(function_align)) {
+        jit.function_align = function_align
     }
     jit.program = unsafe(reinterpret<Program?>(prog))
     jit.fast_cap = uint((prog._options |> find_arg("max_fast_call_depth")) ?as tInt
