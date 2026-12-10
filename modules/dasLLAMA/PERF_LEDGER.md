@@ -12434,3 +12434,23 @@ tg128 107.4, tg512 105.6; pp2048 3,136, pp4096 3,165, pp8192 3,027, pp16384 2,96
 accepted), behind 4,080 tokens 114.0 (862 of 1,506). No cell refused.
 
 One run a cell unless a range is shown; work-in-progress commits of one branch, so the rows tell a direction.
+
+### The nvfp4 K/V mirror on the Metal home: its perplexity cost on Qwen4-35B-A3B (2026-12-09, Apple M5 Max)
+
+`harness/kv_ppl.das -- --metal -m <gguf> --text wiki.test.raw --codecs f16,nvfp4`, the UD-Q4_K_M file's Metal image, one
+load and a session a codec, wikitext-2's test text, every scored token read off a decode step. The Metal stamps keep the
+query float (`ARCHITECTURE_GPU_SHARED_KV_NVFP4.md#kv-nvfp4-kernels`), and a block codec's window attends its own rows as
+the mirror stores them (`ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-mirror`).
+
+| windows | mirror | ppl | argmax hits | nll delta from f16, nats | ppl ratio | argmax differs from f16 at |
+|---|---|---|---|---|---|---|
+| 80 of a 512-token prompt and 512 steps, 40,960 tokens | f16 | 6.6698 | 23,743 | - | - | - |
+| | nvfp4 | 6.6984 | 23,723 | +0.00428 +/- 0.00141 | 1.0043 | 2,630 tokens |
+| 10 of a 24,000-token prompt and 1,024 steps, 10,240 tokens | f16 | 6.4456 | 5,952 | - | - | - |
+| | nvfp4 | 6.4706 | 5,943 | +0.00387 +/- 0.00248 | 1.0039 | 613 tokens |
+
+Behind the 24,000-token prompts a window's indexer rows take the masked flash up to its knee of keys and the pick-list
+stamps past it, on both mirrors, and every decode step the pick-list stamps; the cost is the short windows' within its
+error. Not measured here: q8_0 and tq4 on this file, and the CUDA record's UD-IQ1_M
+file, so the two homes' figures are not one file's.
+
