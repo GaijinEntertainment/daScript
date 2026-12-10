@@ -11,16 +11,14 @@ module _lab_cuda_moe shared public
 
 require dasllama/dasllama_lint public
 require cuda/cuda_kernel public
-require cuda/cuda_intrinsics
+require daslib/shader_lingua_franca
 require spirv/spirv_markers
 require dasllama/dasllama_cuda_common public
 require dasllama/dasllama_cuda_dispatch
-require dasllama/dasllama_gpu_math
 require dasllama/dasllama_gpu_kernels_common public
 require dasllama/dasllama_gpu_kernels_discrete public
 require daslib/templates
 require daslib/typemacro_boost
-require math
 
 struct LabReadArgs {
     nexp : uint    //! the experts read

@@ -2880,13 +2880,13 @@ def private crd_moe_slot_rows(r : CudRdec; var s : void?; L : CudLayer; nrows : 
 //! a device routed layer's block on the hyper-connection chain (the Vulkan home's `rd_encode_hc_routed`), over the FFN-mixed
 //! rows: the picks and the picked experts' rows on the device, every row's k slot rows under their weights into the routed sum's
 //! rows - the rows a host layer's sum lands in, which the FFN seam's scatter reads - then the shared expert's dense tail into ffnout
-[arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command")]
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#cuda-shared-side")]
 def private crd_hc_routed(r : CudRdec; var s : void?; L : CudLayer; nrows : int64) {
     verify(!L.moe_g4 && nrows * r.k <= RDEC_ROUTED_SLOTS, "cud decode: the hyper-connection chain's device routed block serves a plain routed layer's rows within the routed slots")
     if (L.b1 < 0l) {   // no shared expert fed the stored normed row: the experts' feed is the first
         crd_rq_rows(s, L.fe1, r.xb, r.xq, r.xs, r.dim * nrows)
     }
-    let beside = L.b1 >= 0l && !crd_gu_mixed(L) && cud_alt(CUD_ALT_SHARED_SIDE)   // a mixed pair rewrites the feed the picks read
+    let beside = L.b1 >= 0l && !crd_gu_mixed(L) && cud_alt(CUD_ALT_SHARED_SIDE)
     if (beside) {
         var side = g_cud.side.streams[0]
         cuda_event_record(g_cud.side.fork, s)

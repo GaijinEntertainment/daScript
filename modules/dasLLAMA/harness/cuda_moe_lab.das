@@ -16,7 +16,6 @@ require dasllama/dasllama_lint public
 require dasllama/dasllama_cuda_common
 require dasllama/dasllama_cuda_classes
 require dasllama/dasllama_cuda_classes_rows
-require dasllama/dasllama_gpu_kernels_common
 require dasllama/dasllama_gpu_kernels_discrete
 require dasllama/dasllama_gpu_math   // act_code
 require dasllama/dasllama_gemm_schema   // kq_dev_qsb, kq_dev_ssb_i
@@ -80,9 +79,8 @@ def q8_plane(d, n : int; seed : uint; var wq, ws : array<uint>) {
 
 //! the step's slots over `d` distinct experts of `ne`: row `r`'s pick `j` is the set's member (r x k + j) mod d, the set a
 //! stride through the experts - a row's picks distinct while d holds a row's picks
-def slot_experts(rows, k, d, ne : int) : array<int> {
-    return <- [for (s in range(rows * k)); ((s % d) * 37 + 5) % ne]
-}
+def slot_experts(rows, k, d, ne : int) : array<int> =>
+    <- [for (s in range(rows * k)); ((s % d) * 37 + 5) % ne]
 
 [export, cold_path]
 def main : int {   // nolint:STYLE037,STYLE038 - one linear measurement sweep, a leg a count of distinct experts
@@ -190,7 +188,7 @@ def main : int {   // nolint:STYLE037,STYLE038 - one linear measurement sweep, a
     for (d64 in id_list(a.distinct, int64(a.k), int64(a.ne))) {
         let d = int(d64)
         var inscope ex <- slot_experts(a.rows, a.k, d, a.ne)
-        var m1, m2 : array<uint>
+        var inscope m1, m2 : array<uint>
         m1 |> reserve_resize(int64(nslots * 2))
         m2 |> reserve_resize(int64(nslots * 2))
         for (sl in range(nslots)) {
@@ -209,7 +207,7 @@ def main : int {   // nolint:STYLE037,STYLE038 - one linear measurement sweep, a
             var pc = GemvArgs(n = uint(dim), d = uint(nfe), nreg = uint(nslots), ybase = 0u)
             cud_gemv_enc(fmt, s, fixed_array(ru[ri], dws, dm1, dxq, dxs, eup), pc, int64(nslots * nfe))
         }
-        let act = $() {
+        let act = $ {
             var pca = ActArgs(nelem = uint(nslots * nfe), act = act_code(false, false), nblk = uint(nslots * nfe / 32))
             cud_actrq_enc(s, fixed_array(egate, eup, ehq, ehs), false, pca, int64(nslots * nfe))
         }
@@ -226,6 +224,7 @@ def main : int {   // nolint:STYLE037,STYLE038 - one linear measurement sweep, a
             return 1
         }
         var us : array<double>
+        us |> reserve(5)
         for (arm in range(5)) {   // the layer, then each launch alone
             var g = cuda_graph_capture(s) {
                 for (i in range(a.reps)) {
@@ -296,12 +295,13 @@ def main : int {   // nolint:STYLE037,STYLE038 - one linear measurement sweep, a
         var inscope dreg <- [for (e in range(d)); uint(int64((e * 37 + 5) % a.ne) * eunits * kq_dev_qsb(KqFmt.nv4) / 16l)]
         let ddreg = buf_upload(dreg, s)
         var floors : array<double>
+        floors |> reserve(3)
         for (per in fixed_array(16u, 4u, 1u)) {
             let bpe = (wpe + 256u * per - 1u) / (256u * per)
             var g = cuda_graph_capture(s) {
                 for (i in range(a.reps)) {
                     var pcr = LabReadArgs(nexp = uint(d), bpe = bpe, per = per, wpe = wpe)
-                    enc_lab_moe_read(s, fixed_array(rg[i % nring], ddreg, dsink), pcr, int64(uint(d) * bpe))
+                    enc_lab_moe_read(s, fixed_array(rg[i % nring], ddreg, dsink), pcr, int64(uint(d)) * int64(bpe))
                 }
             }
             var inscope tg <- cuda_race_arms(10, 2, 8, 1) $(_arm, _i) {

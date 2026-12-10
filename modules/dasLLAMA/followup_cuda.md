@@ -175,3 +175,16 @@
     serves a window with, and the nvfp4 two-head, sink and pick-list stamp choices under shapes Llama-3.2-1B lacks.
     Done = a pin of the query form and a count of the stamp dispatched on a stocked model, a window served under
     each knob, and the Qwen4 file's cells in its category.
+35. **The side-stream fork serves one site.** A routed layer's shared expert runs beside the picks on the
+    hyper-connection chain alone (`ARCHITECTURE_GPU_VULKAN_HC.md#cuda-shared-side`); the plain routed tail
+    (`crd_moe_tail`) keeps one stream, and so do the launches that share a feed and wait on nothing between them -
+    a recurrent head's beta and alpha beside its merged projection, an attention head's k and v beside its q. No
+    test pins the fork's rows against the one-stream order. Done = each of those sites measured beside and after on
+    `harness/cuda_moe_lab.das`'s pattern, the winner the default, and a cell that holds a step's rows equal under
+    `DASLLAMA_CUDA_ALT` with bit 13 set and cleared.
+36. **The routed down launch runs under the card's read rate, and few-expert steps take a launch a pick.** At
+    ninety distinct experts a step the down GEMV moves its bytes at 82% of a pure read where gate and up reach 96%,
+    and under eight it is arithmetic-bound at twenty times the read (`PERF_LEDGER.md`, the 2026-12-09 expert
+    entry). The hyper-connection chain never asks the by-expert chain (`crd_moe_wide`), so one stream's verify rows
+    and a wave of alike prompts decode an expert a pick. Done = a down form at the read rate at ninety distinct
+    experts, and the by-expert chain raced on the hyper-connection chain where a step touches few experts.

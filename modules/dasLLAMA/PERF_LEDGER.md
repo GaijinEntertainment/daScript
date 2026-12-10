@@ -12500,3 +12500,53 @@ on the card in 0.76 s and reads the card's rows (tg128 188.2, pp4096 19,913). ze
 two seats' answers are not compared here.
 
 One run a cell unless two figures are shown.
+
+### A 16-row decode step under load, its routed experts against the card's memory, and the shared expert beside the picks (2026-12-09, pod: RTX PRO 6000 Blackwell 96 GB - 188 SMs, NVRTC 13.4, knees minted; zen2: RTX 5060 Ti 16 GB - 36 SMs, clocks locked; CUDA; `direction-grade`)
+
+Qwen4-35B-A3B NVFP4 on the pod, 16 streams of 32,768, drafting off, the tree's defaults (the indexer's seat off, an f16
+mirror) unless said. Kernel times are an Nsight capture's end-to-end deltas (a launch's end less the end before it), a
+decode step the launches between two `PleCommit`.
+
+**The step, a wave against a load** (commit `c4ef83908f`). A wave of sixteen copies of one short prompt
+(`model_bench`'s width row, 1,359.6 tokens a second): 1,149 launches, 11.04 ms of card time and 1.0 ms idle a step -
+`Q8RowsMmaN` 243 x 10.8 us, `KqGemvNv4` 80 x 24.7, `KqGemvNv4Xb` 40 x 41.7, `DnStepSigHold` 30 x 42.2, `HcMixOneQ8` 81 x
+15.4, `RouterGemvHalf` 80 x 8.7, `RowsMmaRelayQ8` 122 x 2.8, `Q8GemvN8` 80 x 3.7, `DaAttnF16` 10 x 16.2. Sixteen agents
+(`harness/load_bench.das --agents 16 --minutes 3`): 894.0 tokens a second generated, 1,926 prefilled, 317 turns, none
+failed; every decode step sixteen rows (the scheduler's mean 15.94); of a 20 s capture the decode steps' card time is
+82.7%, the prompt windows' 10.9% (32 calls, 50 ms at the median, 1,940 launches), idle 5.8%. A loaded step is 15.30 ms of
+card time: `DaAttnF16` 10 x 361 us (every key of a 4k to 27k context), `KqGemvNv4` 80 x 36.0, `KqGemvNv4Xb` 40 x 52.2,
+`Q8RowsMmaN` 243 x 9.7, the rest as the wave's. With the indexer's seat on (an nvfp4 mirror): 1,229 launches, 13.36 ms -
+`DaAttnNv4MQsa` 10 x 72.7, `QsaScoreWide` 10 x 24.0, `QsaSelect` 10 x 20.4, `QsaProj` 10 x 18.2, `KqGemvNv4` 80 x 37.7,
+`KqGemvNv4Xb` 40 x 54.5 - and the load reads 908.0 tokens a second against 876.7 (both traced), 26 turns off script and
+2 cut against 5 and 0.
+
+**The routed experts by the distinct experts a step touches** (`harness/cuda_moe_lab.das`, model-free: 256 experts of
+512 x 2048, 16 rows of 8 picks, a ring of 8 stack copies on the pod and 4 on zen2; microseconds a launch replayed in a
+captured graph; "read" is a kernel that reads one stack's distinct bytes and computes nothing):
+
+| Distinct experts | Pod read | Pod gate | Pod down | Pod layer | zen2 read | zen2 gate | zen2 down |
+|---|---|---|---|---|---|---|---|
+| 8 | 1.9 | 22.2 | 38.6 | 85.3 | 3.9 | 95.3 | 118.8 |
+| 40 | 14.3 | 23.2 | 40.5 | 86.4 | | | |
+| 70 | 27.3 | 29.3 | 40.4 | 102.6 | 98.4 | 105.0 | 156.2 |
+| 90 | 35.7 | 37.0 | 43.3 | 121.1 | 126.2 | 129.2 | 171.0 |
+| 128 | 50.3 | 51.6 | 54.7 | 162.9 | 179.2 | 181.7 | 211.4 |
+
+The up launch reads as the gate's. The read moves 1.42 to 1.44 TB/s on the pod past 40 experts and 400 GB/s on zen2.
+The loaded server's gate (36.0 to 37.7 us) is the lab's at about 90 distinct experts: there gate and up sit at 96% of
+the read and the down at 82%, and three reads of a layer's 152 MB are 107 us against the layer's 121.
+
+**The shared expert beside the picks** (the same lab: the shared expert's feed requant, gate and up on the rows leaf,
+activation and down GEMV, after the picks' launches on one stream against on a side stream forked ahead of them and
+joined after; microseconds a layer). Pod, 8 / 40 / 70 / 90 / 128 distinct: after 111.9 / 120.9 / 128.9 / 145.6 / 181.5,
+beside 96.1 / 101.8 / 115.5 / 132.0 / 170.3, the picks alone 92.1 / 95.6 / 109.0 / 125.9 / 162.8, the shared expert alone
+15.7 to 16.5. zen2, 8 and 90 distinct: after 342.5 and 461.8, beside 324.8 and 430.7, the picks alone 315.5 and 431.2.
+
+**Served** (commit `329acb2a2d`, `DASLLAMA_CUDA_ALT` 8191 -> -1 on one build). Pod, the loaded step less its attention
+(whose keys differ a capture): 11.66 -> 11.01 ms (14.86 -> 14.68 with `DaAttnF16` at 10 x 319.6 and 10 x 367.4 us); idle
+1.33 and 1.34 ms a step. zen2, Qwen4-35B-A3B UD-IQ1_M, one stream, runs on / off / on: tg128 135.0 / 130.9 / 134.8;
+behind 2,044 / 4,081 / 8,319 / 16,383 prompt tokens 132.8 / 128.7 / 131.9, 130.2 / 125.8 / 130.2, 126.8 / 123.3 / 127.9,
+119.1 / 115.2 / 119.6. The load's own totals move more between two runs than the change (814.9 to 899.7 tokens a
+second over four traced runs of one seed), so the step's fold carries the served figure.
+
+One run a cell unless a list is shown.

@@ -155,6 +155,20 @@ block's product - the rows tensor leaf's read of a Q4_K plane over a Q8_0 feed.
 leaf's lane order, zeroed when the driver arms. A row past the step's count keeps the feed an earlier step
 wrote: the products multiply it into columns no pass stores.
 
+### On the CUDA home a routed layer's shared expert runs beside the picks {#cuda-shared-side}
+
+**A routed layer's picked experts wait on the card's memory, so the layer's shared expert runs on a side stream
+while they do** (`crd_hc_routed`; `DASLLAMA_CUDA_ALT` with bit 13 cleared runs it after the picks on the one
+stream). A step's picks read every byte of the distinct experts they touch - three stacks an expert - and from a
+few dozen distinct experts up the gate and up launches move those bytes at the rate a kernel that only reads them
+reaches (`harness/cuda_moe_lab.das`), with most of the card's arithmetic idle. The shared expert's dense tail
+(`crd_shared_tail`) reads the same feed and writes rows no pick's launch touches, so it is encoded first on the
+home's first side stream, behind the fork event the main stream records, and the main stream waits on the side
+stream's join event after the picks' combine: inside a captured token graph the two streams are two branches of
+the one graph. A layer whose shared gate and up stacks are of two feed classes keeps the one stream, since its
+tail rewrites the feed the picks read (`crd_gu_mixed`). The join sits ahead of the next mixer site, whose one
+launch needs every one of its blocks resident at once (`#cuda-hc-mix-one`).
+
 ### Several streams' rows in one command {#hc-rows-each}
 
 Where no layer's experts are the host's, a batched step of several streams is one N-row command
