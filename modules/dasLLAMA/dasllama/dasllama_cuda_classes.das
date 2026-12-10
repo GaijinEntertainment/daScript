@@ -4975,6 +4975,7 @@ class template MmqFp4T {
         let lane = tid & 31u
         let wm = warp / WN
         let wn = warp % WN
+        let hi_tokens = t0 + wn * 32u + 16u < tend   //! the warp's tokens 16..31 hold a row: a tile whose rows end under them skips their products
         let g = lane >> 2u
         let t = lane & 3u
         let mt = lane >> 3u
@@ -5110,7 +5111,9 @@ class template MmqFp4T {
                 ldmatrix(a1, unsafe(addr(sa[abase + 16u * RS])))
                 var b0, b1 : coopmatB_e2m1_64x16
                 ldmatrix(b0, unsafe(addr(sb[bbase])))
-                ldmatrix(b1, unsafe(addr(sb[bbase + 16u * RS])))
+                if (hi_tokens) {
+                    ldmatrix(b1, unsafe(addr(sb[bbase + 16u * RS])))
+                }
                 let sw = st * SWAS + (wm * 32u + g + 8u * (lane & 1u)) * SW + k64hu   // the lane's A rows' words: row g from lane % 4 == 0, row g + 8 from lane % 4 == 1
                 let sx = st * SWBS + (wn * 32u + g) * SW + k64hu                   // column g of each n-half, from lane % 4 == 0
                 var sa0 = 0u
@@ -5128,14 +5131,18 @@ class template MmqFp4T {
                 let sb11 = swb[sx + 24u * SW]
                 static_if (MX) {
                     mma_block_scaled_mx(f00, a0, b0, sa0, sb00, sb01)
-                    mma_block_scaled_mx(f01, a0, b1, sa0, sb10, sb11)
                     mma_block_scaled_mx(f10, a1, b0, sa1, sb00, sb01)
-                    mma_block_scaled_mx(f11, a1, b1, sa1, sb10, sb11)
+                    if (hi_tokens) {
+                        mma_block_scaled_mx(f01, a0, b1, sa0, sb10, sb11)
+                        mma_block_scaled_mx(f11, a1, b1, sa1, sb10, sb11)
+                    }
                 } else {
                     mma_block_scaled(f00, a0, b0, sa0, sb00, sb01)
-                    mma_block_scaled(f01, a0, b1, sa0, sb10, sb11)
                     mma_block_scaled(f10, a1, b0, sa1, sb00, sb01)
-                    mma_block_scaled(f11, a1, b1, sa1, sb10, sb11)
+                    if (hi_tokens) {
+                        mma_block_scaled(f01, a0, b1, sa0, sb10, sb11)
+                        mma_block_scaled(f11, a1, b1, sa1, sb10, sb11)
+                    }
                 }
             }
             kb++
