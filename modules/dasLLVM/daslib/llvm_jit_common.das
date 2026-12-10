@@ -1681,9 +1681,19 @@ def public build_broadcast_vector(builder : LLVMOpaqueBuilder?; opType : TypeDec
     }
 }
 
+//! `ptr` is a slot of the function's own frame, or part of one
+def private is_frame_slot(ptr : LLVMOpaqueValue?) : bool {
+    var base = ptr
+    while (LLVMIsAGetElementPtrInst(base) != null) {
+        base = LLVMGetOperand(base, 0u)
+    }
+    return LLVMIsAAllocaInst(base) != null
+}
+
+[arch(at = "../ARCHITECTURE_VECTOR_MATH.md#vec3-wide-read")]
 def public LLVMBuildLoadData2Aligned(builder : LLVMOpaqueBuilder?; var typ : LLVMOpaqueType?; ptr : LLVMOpaqueValue?; alignment : int; name : string) {
     if (alignment != 16 && LLVMIsVector3(typ)) {
-        return (LLVM_JIT_ALLOW_UNALIGNED_VECTOR_READ_OUT_OF_BOUNDS
+        return (LLVM_JIT_ALLOW_UNALIGNED_VECTOR_READ_OUT_OF_BOUNDS && !is_frame_slot(ptr)
             ? LLVMBuildLoadVector3Wide(builder, g_prim_t, typ, ptr, uint(alignment), name)
             : LLVMBuildLoadVector3(builder, g_prim_t, typ, ptr, name))
     }
