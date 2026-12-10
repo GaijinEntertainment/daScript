@@ -137,18 +137,25 @@ def test_never_fast_math_implies_never_inline(t : T?) {
     }
 }
 
-[test(description = "under [hint(vec3_ldu)] a float3 read from an array is one four-lane load, and without the hint no four-lane load is emitted", timeout = 1200)]
+let VEC3_LDU_ROOT = "modules/dasLLVM/tests/_vec3_ldu_root.das"
+
+[test(description = "under [hint(vec3_ldu)] a float3 read from an array leaves the emitter as one four-lane load and an x86-avx2 compile keeps it, and without the hint no four-lane load is emitted", timeout = 1200)]
 def test_vec3_ldu_reads_four_lanes(t : T?) {
-    let out = jit_dump(t, "modules/dasLLVM/tests/_vec3_ldu_root.das", [])
-    t |> success(find(out, "READS 1,2,3 1,2,3") >= 0, "both reads return the vector: {tail(out)}")
-    let wide = function_ir(out, "`wide_read C1`Lt`f3`Gt`A Ci implementation")
-    t |> success(!empty(wide), "the dump carries wide_read: {tail(out)}")
+    let emitted = jit_dump(t, VEC3_LDU_ROOT, ["--jit-opt-level=0"])
+    t |> success(find(emitted, "READS 1,2,3 1,2,3") >= 0,
+        "both reads return the vector: {tail(emitted)}")
+    let wide_read = "`wide_read C1`Lt`f3`Gt`A Ci implementation"
+    let wide = function_ir(emitted, wide_read)
+    t |> success(!empty(wide), "the dump carries wide_read: {tail(emitted)}")
     t |> success(find(wide, "load <4 x float>") >= 0,
         "the hinted read is one four-lane load:\n{wide}")
-    let exact = function_ir(out, "`exact_read C1`Lt`f3`Gt`A Ci implementation")
-    t |> success(!empty(exact), "the dump carries exact_read: {tail(out)}")
+    let exact = function_ir(emitted, "`exact_read C1`Lt`f3`Gt`A Ci implementation")
+    t |> success(!empty(exact), "the dump carries exact_read: {tail(emitted)}")
     t |> equal(-1, find(exact, "load <4 x float>"),
         "the read without the hint stays inside the vector:\n{exact}")
+    let kept = function_ir(jit_dump(t, VEC3_LDU_ROOT, x86_avx2_compile_only()), wide_read)
+    t |> success(find(kept, "load <4 x float>") >= 0,
+        "an x86-avx2 compile keeps the four-lane load:\n{kept}")
 }
 
 [test(description = "for [align = 64] puts llvm.loop.align of 64 bytes on the loop", timeout = 1200)]

@@ -90,6 +90,13 @@ def jit_dump(t : T?; root : string; extra : array<string>) : string {
     return out
 }
 
+//! the flags of a compile for the x86-avx2 class: what the
+//! optimizer keeps there is the same on every host
+def x86_avx2_compile_only() : array<string> {
+    return <- ["--jit-target=x86_64-unknown-linux-gnu", "--jit-target-arch=x86-avx2",
+        "--jit-compile-only"]
+}
+
 def run_capture(cmd : string; var out : string&; timeout = 300.0) : int {
     return unsafe(popen_timeout(cmd, timeout, $(f) {
         if (f != null) {
