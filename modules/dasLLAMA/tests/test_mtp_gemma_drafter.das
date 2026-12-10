@@ -1788,10 +1788,10 @@ def private g26_metal_cells(t : T?; var m : Model) {
                 }
             }
         }
-        t |> run("the drafter's rounds read a q8_0 and a tq4 mirror: speculating sessions walk the count as plain ones on the same codec") @capture(& m)(t : T ?) {
+        t |> run("the drafter's rounds read a q8_0, a tq4 and an nvfp4 mirror: speculating sessions walk the count as plain ones on the same codec") @capture(& m)(t : T ?) {
             return if (!arm_on(t, "mtp-gdraft-codec"))
             with_ctx_cut(m, 512l) {
-                for (kv in [KVDtype.q8_0, KVDtype.tq4]) {
+                for (kv in [KVDtype.q8_0, KVDtype.tq4, KVDtype.nvfp4]) {
                     gdraft_attached(t, m, TARGET_FILE) $(trg) {
                         gdraft_codec_cell(t, trg, kv)
                     }

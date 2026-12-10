@@ -241,7 +241,7 @@ def private self_daslang() : string {
     return find(to_generic_path(argv[0]), "/") < 0 ? argv[0] : get_full_file_name(normalize(argv[0]))
 }
 
-[test(description = "The facade load with no mode loads SmolLM2 in q8, the mode every home serves: on the CPU home, and under a required Metal mode as the served Metal image")]
+[test(description = "The facade load with no mode loads SmolLM2 in q8, the mode every home serves: on the CPU home, and under a required Metal mode as the served Metal image; with no discrete home's seat installed the required Metal mode serves an nvfp4 K/V cache, and a block codec on an indexer model's geometry, the mode off serves neither, and the mode off with the Metal decode selected serves nvfp4")]
 def test_load_model_default_is_q8(t : T?) {
     own_load("the default-mode facade load is the assertion")
     let path = path_join(models_dir(), "SmolLM2-135M-Instruct-Q8_0.gguf")
@@ -258,6 +258,24 @@ def test_load_model_default_is_q8(t : T?) {
         set_metal_mode(MetalMode.required)
         var g <- load_model(path)
         t |> success(g.quant == QuantMode.q8 && g.metal_blob, "under a required Metal mode the default-mode load serves the Metal image")
+        //! the Metal home's codec answers are its mode's: no discrete home's seat holds them, so a home switch, which resets
+        //! those seats, leaves them standing
+        var inscope qc := g.config
+        qc.indexer_ratio = 4l   //! the same geometry as an indexer model's
+        let seats = (nv4 = rdec_nvfp4_kv(), qsa = rdec_qsa_block_codecs())
+        install_rdec_nvfp4_kv(false)
+        install_rdec_qsa_block_codecs(false)
+        t |> equal(kv_codec_serving_why(g.config, KVDtype.nvfp4), "", "the required Metal mode serves an nvfp4 K/V cache with no discrete seat installed")
+        t |> equal(kv_codec_serving_why(qc, KVDtype.q8_0), "", "... and a block codec on an indexer model")
+        set_metal_mode(MetalMode.off)
+        t |> success(find(kv_codec_serving_why(g.config, KVDtype.nvfp4), "none is armed") >= 0, "the mode off, no home serves nvfp4 (the control)")
+        t |> success(find(kv_codec_serving_why(qc, KVDtype.q8_0), "QSA indexer") >= 0, "... nor a block codec on an indexer model (the control)")
+        let decode0 = active_decode_override()
+        select_decode_override("metal")   //! a served twin under pinned overrides: the mode off, the Metal decode selected
+        t |> equal(kv_codec_serving_why(g.config, KVDtype.nvfp4), "", "the Metal decode selected with the mode off serves nvfp4 too")
+        select_decode_override(decode0)
+        install_rdec_nvfp4_kv(seats.nv4)
+        install_rdec_qsa_block_codecs(seats.qsa)
         delete g
         set_metal_mode(prior)
     }

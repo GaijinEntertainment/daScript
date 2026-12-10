@@ -447,7 +447,7 @@ def private walk_attn_asserts(t : T?; m : Model; tag, kind : string; count : arr
     let fused_shape = fused_attn_shape(c)
     //! the mirror codec's stamps
     let cs = (kdt == KVDtype.q8_0 ? "Q8"
-        : (kdt == KVDtype.tq4 ? "Tq4" : (kdt == KVDtype.f32 ? "F32" : "F16")))
+        : (kdt == KVDtype.tq4 ? "Tq4" : (kdt == KVDtype.nvfp4 ? "Nv4" : (kdt == KVDtype.f32 ? "F32" : "F16"))))
     let chunked = metal_kernel_count("MetalSqAttnPartB{cs}_metal_sq_attn_part_b")
     let fused = (metal_kernel_count("MetalSqAttnD{cs}_metal_sq_attn_d")
         + metal_kernel_count("MetalSqAttnDW{cs}_metal_sq_attn_d")
@@ -1045,6 +1045,37 @@ def private tile_pack_cell(t : T?; m : Model; tag : string; count : array<int64>
     }
 }
 
+//! The all-queries form over each block codec's mirror under the depth-2 counting walk, the form pinned on from two rows
+//! at every depth: where the f16 walk's verify takes the form on this carrier and box, each codec's verify takes its own
+//! stamp and the walk still emits the plain walk's tokens; pinned off - the control - a codec's walk dispatches none
+def private all_codec_cell(t : T?; m : Model; tag : string; count : array<int64>) {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        with_metal_attn_tile_far(0l) {
+            with_metal_attn_all_rows(2l) {
+                count_cell(t, m, "{tag} all f16", count, 2l, false, KVDtype.f16, COUNT_STEPS, false)
+            }
+            if (metal_kernel_count("metal_sq_attn_all") == 0l) {
+                to_log(LOG_INFO, "{tag}: the all-queries form serves no layer of this carrier on this box - its codec stamps have no walk here\n")
+                return
+            }
+            for (kdt in [KVDtype.q8_0, KVDtype.tq4, KVDtype.nvfp4]) {
+                let stamp = "metal_sq_attn_all{metal_kv_stamp_suffix(kdt)}"
+                for (on in [true, false]) {
+                    with_metal_attn_all_rows(on ? 2l : 0l) {
+                        count_cell(t, m, "{tag} all {on ? "on" : "off"} {kdt}", count, 2l, false, kdt, COUNT_STEPS, false)
+                    }
+                    let served = metal_kernel_count(stamp)
+                    if (on) {
+                        t |> success(served > 0l, "{tag} {kdt}: the verify's rows took the all-queries form over the codec's mirror ({served} dispatches)")
+                    } else {
+                        t |> equal(served, 0l, "{tag} {kdt} control: the form pinned off dispatches none")
+                    }
+                }
+            }
+        }
+    }
+}
+
 //! the Metal home's opening of a sampled stream: the prompt through
 //! the Metal prefill and one eval - the mirror-building step a round
 //! needs live
@@ -1344,11 +1375,12 @@ def private walk_arms(t : T?; m : Model; p : MtpParityRow;
             count_cell(t, m, p.tag, count, 4l)
         }
         if (fixture_arm(t, "mtp-codec", p)) {
-            for (kdt in [KVDtype.q8_0, KVDtype.tq4, KVDtype.f32]) {
+            for (kdt in [KVDtype.q8_0, KVDtype.tq4, KVDtype.nvfp4, KVDtype.f32]) {
                 let drafted = count_cell(t, m, "{p.tag} {kdt}", count, 2l, false, kdt)
                 t |> success(drafted > 0l && g_last_accepted > 0l, ("{p.tag} {kdt}: the verify " +
                     "accepted drafts on the codec's mirror ({g_last_accepted} of {drafted})"))
             }
+            all_codec_cell(t, m, p.tag, count)
         }
         if (fixture_arm(t, "mtp-count8", p)) {
             count_cell(t, m, p.tag, count, 8l)
@@ -1416,6 +1448,25 @@ def private parity_arms(t : T?; m : Model;
         ff_arms(t, m, p, prose_a, prose_b)
         walk_arms(t, m, p, count)
         set_mtp_spec(spec0)
+    }
+}
+
+//! The NextN rounds past an indexer's dense rows on a block codec `kdt`'s mirror, on a form loaded past the prompt: the
+//! depth-2 counting walk behind `numbers` counted numbers, speculative == plain token for token, rounds drafted and the
+//! verify's rows attending over their picks on the codec's stamp, drafts accepted
+[cold_path]
+def mtp_deep_codec_metal(t : T?; var m : Model; tag : string; numbers : int; kdt : KVDtype) {   // nolint:LINT012,LINT019 - das_metal half
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        return if (!arm_on(t, "qsa-codec"))
+        var inscope count <- encode(m, counting_prompt(1, numbers), true, false)
+        let spec0 = get_mtp_spec()
+        set_mtp_spec(true)   //! the head's prompt warm runs in a window under the speculation knob alone
+        let drafted = count_cell(t, m, "{tag} deep {kdt}", count, 2l, false, kdt, COUNT_STEPS, false)
+        set_mtp_spec(spec0)
+        to_log(LOG_INFO, "{tag} deep {kdt}: the verify accepted {g_last_accepted} of {drafted} drafts past the dense rows\n")
+        t |> success(drafted > 0l && g_last_accepted > 0l, "{tag} deep {kdt}: the verify accepted drafts past the dense rows ({g_last_accepted} of {drafted})")
+        let gathers = metal_kernel_count(metal_qsa_gather_kernel(kdt, m.config.head_size))
+        t |> success(gathers > 0l, "{tag} deep {kdt}: the rounds' rows attend over their picks on the codec's stamp ({gathers} dispatches)")
     }
 }
 

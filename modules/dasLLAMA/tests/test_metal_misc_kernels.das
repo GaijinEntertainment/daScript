@@ -3503,6 +3503,59 @@ def private dispatch_align_gate(t : T?; var dev, queue) {
                 want |> want_trips(ring32, "ka.ring % 32")
             }
         }
+        //! the nvfp4 stamps' (ring, head, K/V row blocks): the aligned control, a ring off both lattices, a head and a row off the 64-element group
+        for (s in fixed_array((0u, 64u, 2u), (48u, 64u, 2u), (0u, 96u, 3u))) {
+            var sk = SqAttnArgs(hs = s._1)
+            var pk = SqAttnPartArgs(ring = s._0, hs = s._1)
+            var bk = SqAttnBArgs(hs = s._1)
+            var pb = SqAttnPartBArgs(ring = s._0, hs = s._1)
+            var dk = SqAttnDArgs(ring = s._0, hs = s._1)
+            var rk = RopeStoreQ8Args(head_size = s._1)
+            var rb = RopeStoreBQ8Args(head_size = s._1)
+            var fk = KvRowsArgs(nblk = s._2)
+            enc_attn_nv4_c(null, b, 0ul, b, b, 0ul, b, b, b, sk, b, 1l, 32l)
+            enc_attnp_nv4_c(null, b, 0ul, b, b, 0ul, b, b, b, pk, 1l, 32l)
+            enc_attnb_nv4_c(null, b, b, b, b, b, b, b, 0ul, bk, b, 1l, 32l)
+            enc_attnpb_nv4_c(null, b, b, b, b, b, b, b, 0ul, pb, 1l, 32l)
+            enc_attnd_nv4_c(null, b, b, b, b, b, b, b, 0ul, dk, 1l, 4l, 1l)
+            enc_attndw_nv4_c(null, b, b, b, b, b, b, b, 0ul, dk, 1l, 4l, 1l)
+            enc_attndx_nv4_c(null, b, b, b, b, b, b, b, 0ul, dk, 1l, 4l, 1l)
+            enc_rpst_nv4_c(null, b, b, 0ul, b, 0ul, b, 0ul, b, b, b, rk, b, 64l)
+            enc_rpstb_nv4_c(null, b, b, b, b, b, b, 0ul, b, rb, b, 64l, 1l)
+            enc_kv_rows_nv4(null, b, 0ul, b, 0ul, b, 0ul, b, 0ul, fk, 64l)
+            enc_kv_load_nv4(null, b, 0ul, b, 0ul, b, 0ul, b, 0ul, fk, 64l)
+            if (s._0 % 64u != 0u) {
+                want |> want_trips(["enc_attnp_nv4_c", "enc_attnpb_nv4_c"], "ka.ring % 64")
+                want |> want_trips(["enc_attnd_nv4_c", "enc_attndw_nv4_c", "enc_attndx_nv4_c"], "ka.ring % 32")
+            }
+            if (s._1 % 64u != 0u) {
+                want |> want_trips(["enc_attn_nv4_c", "enc_attnp_nv4_c", "enc_attnb_nv4_c", "enc_attnpb_nv4_c", "enc_attnd_nv4_c"], "ka.hs % 64")
+                want |> want_trips(["enc_rpst_nv4_c", "enc_rpstb_nv4_c"], "ka.head_size % 64")
+            }
+            if (s._2 % 2u != 0u) {
+                want |> want_trips(["enc_kv_rows_nv4", "enc_kv_load_nv4"], "ka.nblk % 2")
+            }
+        }
+        //! the all-queries and pick-list stamps over a block codec's mirror: a head of 256 trips none, 128 the 256-wide six, 192 all nine
+        for (hsv in fixed_array(256u, 128u, 192u)) {
+            var tk = SqAttnTileArgs(hs = hsv)
+            enc_attn_all_q8_c(null, b, b, b, b, b, 0ul, tk, b, b, b, 1l, 1l, 1l)
+            enc_attn_all_tq4_c(null, b, b, b, b, b, 0ul, tk, b, b, b, 1l, 1l, 1l)
+            enc_attn_all_nv4_c(null, b, b, b, b, b, 0ul, tk, b, b, b, 1l, 1l, 1l)
+            enc_attn_gather_q8_c(null, b, b, b, b, b, 0ul, tk, b, b, b, b, 1l, 1l, 1l)
+            enc_attn_gather_tq4_c(null, b, b, b, b, b, 0ul, tk, b, b, b, b, 1l, 1l, 1l)
+            enc_attn_gather_nv4_c(null, b, b, b, b, b, 0ul, tk, b, b, b, b, 1l, 1l, 1l)
+            enc_attn_gather128_q8_c(null, b, b, b, b, b, 0ul, tk, b, b, b, b, 1l, 1l, 1l)
+            enc_attn_gather128_tq4_c(null, b, b, b, b, b, 0ul, tk, b, b, b, b, 1l, 1l, 1l)
+            enc_attn_gather128_nv4_c(null, b, b, b, b, b, 0ul, tk, b, b, b, b, 1l, 1l, 1l)
+            if (hsv % 256u != 0u) {
+                want |> want_trips(["enc_attn_all_q8_c", "enc_attn_all_tq4_c", "enc_attn_all_nv4_c", "enc_attn_gather_q8_c", "enc_attn_gather_tq4_c",
+                    "enc_attn_gather_nv4_c"], "ka.hs % 256")
+            }
+            if (hsv % 128u != 0u) {
+                want |> want_trips(["enc_attn_gather128_q8_c", "enc_attn_gather128_tq4_c", "enc_attn_gather128_nv4_c"], "ka.hs % 128")
+            }
+        }
         //! (dim, woff, xs): the aligned control, an even dim and woff off the float4 lattice, an odd pair, an xs off the lattice
         for (s in fixed_array((8l, 4u, 0u), (6l, 2u, 0u), (5l, 1u, 0u), (8l, 0u, 6u))) {
             var pa = moe_router_args(4l, s._0, 1l, int64(s._2))
@@ -3555,7 +3608,7 @@ def private dispatch_align_gate(t : T?; var dev, queue) {
         }
         gr_arm(false)
         restore_metal_requires_hook(saved_hook)
-        t |> equal(length(want), 60, "dispatch_align: the misaligned rings, router shapes, gather widths and walk offsets owe sixty trips")
+        t |> equal(length(want), 89, "dispatch_align: the misaligned rings, nvfp4 groups, block-codec heads, router shapes, gather widths and walk offsets owe 89 trips")
         t |> equal(join(g_align_trips, "\n"), join(want, "\n"), "dispatch_align: each builder trips on exactly the items its value breaks")
         delete g_align_trips
     }

@@ -678,8 +678,8 @@ def private codec_arm_metal(t : T?; m : Model; var kept : PrefillKept; prompt : 
     static_if (typeinfo builtin_module_exists(das_metal)) {
         let nfull = long_length(prompt)
         var inscope chunks <- cut_chunks(prompt, [nfull * 3l / 5l, nfull])
-        kept.cells |> reserve(length(kept.cells) + 3)
-        for (kdt in [KVDtype.f16, KVDtype.q8_0, KVDtype.tq4]) {
+        kept.cells |> reserve(length(kept.cells) + 4)
+        for (kdt in [KVDtype.f16, KVDtype.q8_0, KVDtype.tq4, KVDtype.nvfp4]) {
             var cell <- new_cell(m, a.replay, kdt, 24)
             cell.chunks := chunks
             let pf0 = metal_prefill_stats().prefills
@@ -753,10 +753,10 @@ def private fused_metal(t : T?; m : Model; var kept : PrefillKept;
         t |> success(ntarget % 64l == 32l && ntarget >= 96l,
             "fused-turn shape pins the ceil32 tail block (npos = {ntarget})")
         var inscope chunks <- cut_chunks(prompt, [ntarget * 2l / 5l, ntarget * 4l / 5l, ntarget])
-        //! clean f16 = 0, q8 0.073, tq4 0.708; a poisoned mask ~5.1
-        var inscope fbars <- { KVDtype.f16 => 1e-4, KVDtype.q8_0 => 0.5, KVDtype.tq4 => 2.0 }
-        kept.cells |> reserve(length(kept.cells) + 3)
-        for (kdt in [KVDtype.f16, KVDtype.q8_0, KVDtype.tq4]) {
+        //! clean = 0 on every codec, the window attending its rows as the mirror stores them; a poisoned mask ~5.1
+        let fbar = 1e-4
+        kept.cells |> reserve(length(kept.cells) + 4)
+        for (kdt in [KVDtype.f16, KVDtype.q8_0, KVDtype.tq4, KVDtype.nvfp4]) {
             var cell <- new_cell(m, PrefillReplay.fused, kdt, 24)
             cell.chunks := chunks
             with_metal_rails(MetalRails(decode = false)) {
@@ -765,7 +765,7 @@ def private fused_metal(t : T?; m : Model; var kept : PrefillKept;
                     "span-fused/{kdt}")
                 t |> success(metal_prefill_stats().prefills - pff0 == 1l,
                     "{kdt} fused turn served as ONE GPU prefill")
-                fused_splice(t, m, cell, fbars?[kdt] ?? 0.0)
+                fused_splice(t, m, cell, fbar)
             }
             kept.cells |> emplace(cell)
         }
@@ -836,13 +836,13 @@ def private media_arm_metal(t : T?; var m : Model; var kept : PrefillKept; promp
     }
 }
 
-//! the qkv arm: device prefill and decode on q8_0 and tq4 sessions
+//! the qkv arm: device prefill and decode on q8_0, tq4 and nvfp4 sessions
 def private qkv_metal(t : T?; m : Model; var kept : PrefillKept;
                       prompt : array<int64>) {   // nolint:LINT012,LINT019 - das_metal half
     return if (!arm_on(t, "qkv"))
     static_if (typeinfo builtin_module_exists(das_metal)) {
-        kept.cells |> reserve(length(kept.cells) + 2)
-        for (kdt in [KVDtype.q8_0, KVDtype.tq4]) {
+        kept.cells |> reserve(length(kept.cells) + 3)
+        for (kdt in [KVDtype.q8_0, KVDtype.tq4, KVDtype.nvfp4]) {
             var cell <- new_cell(m, PrefillReplay.generate, kdt, 24)
             cell.chunks |> push_clone(prompt)
             var gpuq : array<int64>
@@ -1243,7 +1243,7 @@ def private codec_feed(m : Model; var cell : PrefillCell;
         f.fed = metal_prefill_mirror_panel_served() - fed0
         f.up = metal_mirror_uploaded_rows() - up0
         f.dec = metal_decode_stats().decodes - dec0
-        f.stores = metal_kernel_count("metal_kv_rows_q8") + metal_kernel_count("metal_kv_rows_tq4")
+        f.stores = metal_kernel_count("metal_kv_rows_q8") + metal_kernel_count("metal_kv_rows_tq4") + metal_kernel_count("metal_kv_rows_nv4")
         set_metal_prefill_mirror(false)
         let fed1 = metal_prefill_mirror_panel_served()
         let up1 = metal_mirror_uploaded_rows()
@@ -1269,9 +1269,9 @@ def private mirror_codec_metal(t : T?; m : Model;
         let w1e = int64(ATTN_DEV_W1)
         var inscope chunks <- cut_chunks(longp, [w1e, w1e + 20l])
         let prev_mirror = get_metal_prefill_mirror()
-        kept.cells |> reserve(length(kept.cells) + 3)
+        kept.cells |> reserve(length(kept.cells) + 4)
         with_metal_rails(MetalRails()) {
-            for (kdt in [KVDtype.q8_0, KVDtype.tq4, KVDtype.f32]) {
+            for (kdt in [KVDtype.q8_0, KVDtype.tq4, KVDtype.nvfp4, KVDtype.f32]) {
                 var cell <- new_cell(m, PrefillReplay.codec_windows, kdt, CODEC_FEED_STEPS)
                 cell.chunks := chunks
                 let f = codec_feed(m, cell, chunks[0], chunks[1])

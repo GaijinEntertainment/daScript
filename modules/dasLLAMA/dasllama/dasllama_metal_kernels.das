@@ -16,6 +16,7 @@ require dasllama/dasllama_common
 require dasllama/dasllama_math
 require dasllama/dasllama_kqformat
 require dasllama/dasllama_gpu_math
+require daslib/fp4_cvt   // f32_to_e2m1: the nvfp4 K/V store's encoder
 require dasllama/dasllama_gpu_knee   // the knee races' rung loop and pricing (`knee_rungs`, `knee_pick`)
 require dasllama/dasllama_gpu_kernels_common public
 require dasllama/dasllama_metal_common
@@ -442,6 +443,78 @@ def private sq_vacc_tq4(vsh : array<float16>; vqb : array<uint8>; scores : auto(
     return acc0
 }
 
+//! the byte offset of the nvfp4 group holding 32-element unit `blk` of a slab bound at byte `b0b`: a group is two units
+def private nv4_group_at(b0b, blk : uint) : uint => b0b + (blk >> 1u) * KV_NVFP4_GROUP_BYTES
+
+//! a pair of e2m1 nibbles of one byte against the two query elements they score, in the doubled codebook
+def private nv4_pair_dot(by : uint; q0, q1 : float) : float => q0 * nvfp4kv_quant2(by & 15u) + q1 * nvfp4kv_quant2(by >> 4u)
+
+[unused_argument(ksh, kb0h), arch(at="../ARCHITECTURE_GPU_SHARED_KV_NVFP4.md#kv-nvfp4-kernels")]
+def private sq_fill_scores_nv4(ksh : array<float16>; kqb : array<uint8>; q : array<float>; var scores : auto(SS);
+                               kb0h, kb0b, row0, n, nblk, khblk, qoff, hs : uint; scale, softcap : float) {
+    let sg = gl_SubgroupID
+    let sl = gl_SubgroupInvocationID
+    let epl = hs / 32u
+    let qb = qoff + sl * epl
+    let q0 = q[qb]
+    let q1 = q[qb + 1u]
+    let q2 = epl > 2u ? q[qb + 2u] : 0.0
+    let q3 = epl > 2u ? q[qb + 3u] : 0.0
+    let q4 = epl > 4u ? q[qb + 4u] : 0.0
+    let q5 = epl > 4u ? q[qb + 5u] : 0.0
+    let q6 = epl > 4u ? q[qb + 6u] : 0.0
+    let q7 = epl > 4u ? q[qb + 7u] : 0.0
+    let q8 = epl > 8u ? q[qb + 8u] : 0.0
+    let q9 = epl > 8u ? q[qb + 9u] : 0.0
+    let q10 = epl > 8u ? q[qb + 10u] : 0.0
+    let q11 = epl > 8u ? q[qb + 11u] : 0.0
+    let q12 = epl > 8u ? q[qb + 12u] : 0.0
+    let q13 = epl > 8u ? q[qb + 13u] : 0.0
+    let q14 = epl > 8u ? q[qb + 14u] : 0.0
+    let q15 = epl > 8u ? q[qb + 15u] : 0.0
+    let hb = (sl * epl) / 32u
+    let ge0 = (sl * epl) % 32u
+    var j = sg
+    while (j < n) {
+        let blk = (row0 + j) * nblk + khblk + hb
+        let gb = nv4_group_at(kb0b, blk)
+        let ge = (blk & 1u) * 32u + ge0
+        let kb = gb + ge / 2u
+        var s = nv4_pair_dot(uint(kqb[kb]), q0, q1)
+        if (epl > 2u) {
+            s += nv4_pair_dot(uint(kqb[kb + 1u]), q2, q3)
+        }
+        if (epl > 4u) {
+            s += nv4_pair_dot(uint(kqb[kb + 2u]), q4, q5)
+            s += nv4_pair_dot(uint(kqb[kb + 3u]), q6, q7)
+        }
+        if (epl > 8u) {
+            s += nv4_pair_dot(uint(kqb[kb + 4u]), q8, q9)
+            s += nv4_pair_dot(uint(kqb[kb + 5u]), q10, q11)
+            s += nv4_pair_dot(uint(kqb[kb + 6u]), q12, q13)
+            s += nv4_pair_dot(uint(kqb[kb + 7u]), q14, q15)
+        }
+        s = simd_sum(s * nvfp4kv_scale_half(uint(kqb[gb + 32u + ge / 16u])))
+        if (sl == 0u) {
+            scores[j] = sq_score_entry(s, scale, softcap)
+        }
+        j += gl_NumSubgroups
+    }
+}
+
+[unused_argument(vsh, vb0h), arch(at="../ARCHITECTURE_GPU_SHARED_KV_NVFP4.md#kv-nvfp4-kernels")]
+def private sq_vacc_nv4(vsh : array<float16>; vqb : array<uint8>; scores : auto(SS);
+                        vb0h, vb0b, row0, n, nblk, khblk, lid : uint) : float {
+    let e0 = (khblk + lid / 32u) * 32u + lid % 32u
+    var acc0 = 0.0
+    var j = 0u
+    while (j < n) {
+        acc0 += scores[j] * kv_load_nv4_elem(vqb, vb0b, (row0 + j) * nblk * 32u + e0)
+        j++
+    }
+    return acc0
+}
+
 // ===== the new kernels =====
 
 // The single-query attention family binds its uniforms as ONE kargs value. `kstride` is the
@@ -678,6 +751,15 @@ class MetalSqAttnTq4 : MetalSqAttnQuantT {
     override sq_vacc_q = @@sq_vacc_tq4
 }
 
+//! the nvfp4 instance: 36-byte groups, a lane's elements inside one sixteen-element sub-block; the query stays float
+[metal_dispatch(name = "enc_attn_nv4_c", pso = "g_pso_attn_nv4", tgmem = "MetalSqAttnNv4_metal_sq_attn_msl_tgmem", tg = "head_size", grid = "nheads", params = "nheads : int64, head_size : int64",
+    requires = "ka.hs % 64")]
+class MetalSqAttnNv4 : MetalSqAttnQuantT {
+    typedef QB = uint8
+    override sq_fill_scores_q = @@sq_fill_scores_nv4
+    override sq_vacc_q = @@sq_vacc_nv4
+}
+
 // Chunked split-K twin for deeper contexts (cnt > ATTN_CHUNK_ROWS): each threadgroup owns one
 // 128-row chunk, writes an unnormalized partial (acc[hs] + chunk max + expsum); a comb kernel
 // rescales across chunks. The single-tg form is latency-bound (measured 7.5ms/token at depth 512).
@@ -820,6 +902,15 @@ class MetalSqAttnPartTq4 : MetalSqAttnPartQuantT {
     typedef QB = uint8
     override sq_fill_scores_q = @@sq_fill_scores_tq4
     override sq_vacc_q = @@sq_vacc_tq4
+}
+
+//! the nvfp4 instance of the split-K part
+[metal_dispatch(name = "enc_attnp_nv4_c", pso = "g_pso_attnp_nv4", tgmem = "MetalSqAttnPartNv4_metal_sq_attn_part_msl_tgmem", tg = "head_size", grid = "ntg", params = "ntg : int64, head_size : int64",
+    requires = "ka.ring % 64, ka.hs % 64")]
+class MetalSqAttnPartNv4 : MetalSqAttnPartQuantT {
+    typedef QB = uint8
+    override sq_fill_scores_q = @@sq_fill_scores_nv4
+    override sq_vacc_q = @@sq_vacc_nv4
 }
 
 // Cross-chunk combine: one threadgroup per (stream, head), hs threads — rescale each chunk's
@@ -2282,6 +2373,22 @@ class MetalRopeStoreQ8Base {
         isV = e >= kvd
         ge = isV ? e - kvd : e
     }
+
+    //! a rope-store lane: a q pair roped in place at row offset `qrow0`, or - `stores` - element `ge` of the K row (`isV`: the
+    //! V row) as `v`, K roped off `kbase` and V raw off `vbase`; a codec's store lane takes it from there
+    def rpst_lane(var qr : array<float>; qk, vs, tc, ts, bs : array<float>; qd, head_size, npairs_q, kvd, qhs, neox, has_bias, rot,
+                  qrow0, kbase, vbase, tb, gid : uint; var stores : bool&; var isV : bool&; var ge : uint&; var v : float&) {
+        let half = head_size / 2u
+        stores = false
+        if (gid < npairs_q) {
+            q8_rope_q(qr, tc, ts, bs, gid, half, head_size, qhs, neox, has_bias, rot, qrow0, tb)
+        } else {
+            q8_kv_lane(gid, npairs_q, kvd, stores, isV, ge)   // whole simdgroups: a block's 32 lanes store or return together
+            if (stores) {
+                q8_kv_elem(qk, vs, tc, ts, bs, kbase, vbase, tb, ge, head_size, half, qd, kvd, neox, has_bias, rot, isV, v)
+            }
+        }
+    }
 }
 
 // q8_0-mirror rope + KV-row store: q pairs rope in place; K/V rows quantize per 32-block, a simdgroup a block (a lane an
@@ -2303,33 +2410,78 @@ class MetalRopeStoreQ8 : MetalRopeStoreQ8Base {
 
     [metal_kernel(name="metal_rope_store_q8_msl")]
     def metal_rope_store_q8 {
-        let qd = ka.qd
-        let head_size = ka.head_size
-        let npairs_q = ka.npairs_q
-        let nblk = ka.nblk
-        let neox = ka.neox
-        let has_bias = ka.has_bias
-        let rot = ka.rot
-        let gid = gl_GlobalInvocationID.x
-        let half = head_size / 2u
-        if (gid < npairs_q) {
-            q8_rope_q(qr, tcos, tsin, bias, gid, half, head_size, sq_qhs(ka.qhs, head_size), neox, has_bias, rot, 0u, 0u)
-            return
-        }
-        let kvd = nblk * 32u
-        var inside = false
+        let kvd = ka.nblk * 32u
+        var stores = false
         var isV = false
         var ge = 0u
-        q8_kv_lane(gid, npairs_q, kvd, inside, isV, ge)
-        if (!inside) {   // whole simdgroups: a block's 32 lanes return together
+        var v = 0.0
+        rpst_lane(qr, qk, vs, tcos, tsin, bias, ka.qd, ka.head_size, ka.npairs_q, kvd, sq_qhs(ka.qhs, ka.head_size), ka.neox, ka.has_bias,
+            ka.rot, 0u, ka.qd, 0u, 0u, gl_GlobalInvocationID.x, stores, isV, ge, v)
+        if (!stores) {
             return
         }
-        var v = 0.0
-        q8_kv_elem(qk, vs, tcos, tsin, bias, qd, 0u, 0u, ge, head_size, half, qd, kvd, neox, has_bias, rot, isV, v)
         if (isV) {
             q8_store_lane(vsh, vqb, v, 0u, 0u, ge / 32u, ge % 32u)
         } else {
             q8_store_lane(ksh, kqb, v, 0u, 0u, ge / 32u, ge % 32u)
+        }
+    }
+}
+
+//! The nvfp4 stores' lane on the q8_0 store's shell: a simdgroup a 32-element half of a group, a lane an element, sixteen
+//! lanes a sub-block whose largest magnitude sets its scale byte - `quantize_nvfp4kv_row`'s bytes, the row at byte `b0b`
+[arch(at="../ARCHITECTURE_GPU_SHARED_KV_NVFP4.md#kv-nvfp4-bytes")]
+class MetalRopeStoreNv4Base : MetalRopeStoreQ8Base {
+    def nv4_store_lane(var qb : array<uint8>; v : float; b0b, blk, lane : uint) {
+        var amax = abs(v)
+        amax = max(amax, simd_shuffle_xor(amax, 1u))
+        amax = max(amax, simd_shuffle_xor(amax, 2u))
+        amax = max(amax, simd_shuffle_xor(amax, 4u))
+        amax = max(amax, simd_shuffle_xor(amax, 8u))
+        let code = nvfp4kv_scale_code(amax)
+        let gb = nv4_group_at(b0b, blk)
+        let ge = (blk & 1u) * 32u + lane
+        let mine = int(f32_to_e2m1(v * nvfp4kv_scale_inv(code)))
+        let other = simd_shuffle_xor(mine, 1u)
+        if ((lane & 15u) == 0u) {
+            qb[gb + 32u + ge / 16u] = uint8(code)
+        }
+        if ((lane & 1u) == 0u) {
+            qb[gb + ge / 2u] = uint8(uint(mine) | (uint(other) << 4u))
+        }
+    }
+}
+
+//! The nvfp4-mirror rope + KV-row store, one row
+[metal_dispatch(name = "enc_rpst_nv4_c", pso = "g_pso_rpst_nv4", tg = 64, grid = "nthreads/64", params = "nthreads : int64",
+    requires = "ka.head_size % 64")]
+class MetalRopeStoreNv4 : MetalRopeStoreNv4Base {
+    @ssbo @binding = 0 @role = "read" qk : array<float>    //! k at [qd, qd + kvd) of the projection row (q ropes in `qr`)
+    @ssbo @binding = 1 @role = "alias" @off = "vsoff" vs : array<float>
+    @ssbo @binding = 2 @role = "write" @off = "koff" kqb : array<uint8>   //! the mirror K row's bytes, bound at the (layer, pos) row offset
+    @ssbo @binding = 3 @role = "write" @off = "voff" vqb : array<uint8>
+    @ssbo @binding = 4 @role = "weight" tcos : array<float>
+    @ssbo @binding = 5 @role = "weight" tsin : array<float>
+    @ssbo @binding = 6 @role = "weight" bias : array<float>
+    @uniform @binding = 7 ka : RopeStoreQ8Args
+    @ssbo @binding = 8 @role = "write" qr : array<float>   //! the q rows roped in place: `qk` itself, or a gated model's [q | gate] heads
+
+    [metal_kernel(name="metal_rope_store_nv4_msl")]
+    def metal_rope_store_nv4 {
+        let kvd = ka.nblk * 32u
+        var stores = false
+        var isV = false
+        var ge = 0u
+        var v = 0.0
+        rpst_lane(qr, qk, vs, tcos, tsin, bias, ka.qd, ka.head_size, ka.npairs_q, kvd, sq_qhs(ka.qhs, ka.head_size), ka.neox, ka.has_bias,
+            ka.rot, 0u, ka.qd, 0u, 0u, gl_GlobalInvocationID.x, stores, isV, ge, v)
+        if (!stores) {
+            return
+        }
+        if (isV) {
+            nv4_store_lane(vqb, v, 0u, ge / 32u, ge % 32u)
+        } else {
+            nv4_store_lane(kqb, v, 0u, ge / 32u, ge % 32u)
         }
     }
 }
@@ -2364,6 +2516,14 @@ class template MetalRopeStoreTq4Base : GkTq4Wht {
         barrier()
         wht(hs)
         v = buf[lid] * (1.0 / sqrt(float(hs)))
+    }
+
+    //! `fwht_unsign_row` for this lane of a head: the butterfly over the head's values, 1/sqrt(n), then the lane's sign
+    def tq4_fwht_unsign_row(var v : float&; sg : array<float>; lid, hs : uint) {
+        buf[lid] = v
+        barrier()
+        wht(hs)
+        v = buf[lid] * (1.0 / sqrt(float(hs))) * sg[lid]
     }
 
     def tq4_quant(v : float; var d : float&; var qv : int&; var qother : int&; sl : uint) {
@@ -2457,7 +2617,7 @@ class MetalRopeStoreTq4 : MetalRopeStoreTq4Base {
 // the single-stream path dispatches one row.
 [metal_dispatch(name = "enc_unsign_c", pso = "g_pso_unsign", tgmem = "metal_fwht_unsign_msl_tgmem", tg = "head_size", grid = "nheads, nrows", params = "nheads : int64, nrows : int64, head_size : int64")]
 class MetalFwhtUnsign : MetalRopeStoreTq4Base {
-    @ssbo @binding = 0 yo : array<float>    // [rows x qstride] attention out, un-rotated in place
+    @ssbo @binding = 0 @off = "yoff" yo : array<float>    // [rows x qstride] attention out, un-rotated in place
     @ssbo @binding = 1 @role = "weight" signs : array<float>
     @uniform @binding = 2 head_size : uint
     @uniform @binding = 3 qstride : uint
@@ -2469,11 +2629,29 @@ class MetalFwhtUnsign : MetalRopeStoreTq4Base {
         let lid = gl_LocalInvocationID.x
         let hs = head_size
         let base = gl_WorkGroupID.y * qstride + gl_WorkGroupID.x * hs
-        buf[lid] = yo[base + lid]
-        barrier()
-        wht(hs)
-        let o = buf[lid] * (1.0 / sqrt(float(hs))) * signs[lid]
+        var o = yo[base + lid]
+        tq4_fwht_unsign_row(o, signs, lid, hs)
         yo[base + lid] = sq_gated(o, qg, gl_WorkGroupID.y * gstride + gl_WorkGroupID.x * 2u * hs + lid, hs, gstride)
+    }
+}
+
+//! The tq4 rotation of query rows, a threadgroup a (head, row): `fwht_signs_row` over each head of `src` from its offset
+//! into `dst` - the queries a window's pick-list attention over a tq4 mirror reads, whose rows no tq4 store roped
+[metal_dispatch(name = "enc_fwht_sign_c", pso = "g_pso_fwht_sign", tgmem = "metal_fwht_sign_msl_tgmem", tg = "head_size", grid = "nheads, nrows", params = "nheads : int64, nrows : int64, head_size : int64")]
+class MetalFwhtSign : MetalRopeStoreTq4Base {
+    @ssbo @binding = 0 @role = "read" @off = "soff" src : array<float>
+    @ssbo @binding = 1 @role = "write" dst : array<float>
+    @ssbo @binding = 2 @role = "weight" signs : array<float>
+    @uniform @binding = 3 head_size : uint
+    @uniform @binding = 4 qstride : uint
+
+    [metal_kernel(name="metal_fwht_sign_msl")]
+    def metal_fwht_sign {
+        let lid = gl_LocalInvocationID.x
+        let base = gl_WorkGroupID.y * qstride + gl_WorkGroupID.x * head_size
+        var v = src[base + lid]
+        tq4_fwht_signs_row(v, signs, lid, head_size)
+        dst[base + lid] = v
     }
 }
 
@@ -3158,6 +3336,13 @@ class MetalSqAttnBTq4 : MetalSqAttnBQuantT {
     override sq_vacc_q = @@sq_vacc_tq4
 }
 
+[metal_dispatch(name = "enc_attnb_nv4_c", pso = "g_pso_attnb_nv4", tgmem = "MetalSqAttnBNv4_metal_sq_attn_b_msl_tgmem", tg = "head_size", grid = "wgs", params = "wgs : int64, head_size : int64", requires = "ka.hs % 64")]
+class MetalSqAttnBNv4 : MetalSqAttnBQuantT {
+    typedef QB = uint8
+    override sq_fill_scores_q = @@sq_fill_scores_nv4
+    override sq_vacc_q = @@sq_vacc_nv4
+}
+
 // Batched chunked split-K float pair — grid (nheads x nchmax x B), ragged depths share one
 // dispatch via per-row chunk counts; partials stay f32 for MetalSqAttnCombB.
 [ |> template_struct_instance]
@@ -3321,6 +3506,13 @@ class MetalSqAttnPartBTq4 : MetalSqAttnPartBQuantT {
     typedef QB = uint8
     override sq_fill_scores_q = @@sq_fill_scores_tq4
     override sq_vacc_q = @@sq_vacc_tq4
+}
+
+[metal_dispatch(name = "enc_attnpb_nv4_c", pso = "g_pso_attnpb_nv4", tgmem = "MetalSqAttnPartBNv4_metal_sq_attn_part_b_msl_tgmem", tg = "head_size", grid = "wgs", params = "wgs : int64, head_size : int64", requires = "ka.ring % 64, ka.hs % 64")]
+class MetalSqAttnPartBNv4 : MetalSqAttnPartBQuantT {
+    typedef QB = uint8
+    override sq_fill_scores_q = @@sq_fill_scores_nv4
+    override sq_vacc_q = @@sq_vacc_nv4
 }
 
 // Batched cross-chunk combine: MetalSqAttnCombT's BATCHED stamp, grid flattened (nheads x B) —
@@ -3565,13 +3757,28 @@ def private sqd_quants(qb : array<uint8>; b0b, blk, inb : uint) : float4 {
         float(int(by1 & 15u) - 8), float(int(by1 >> 4u) - 8))
 }
 
+//! nvfp4's view is halfwords (a 36-byte group is whole halfwords): the lane's 4 elements are one halfword's nibbles, doubled
+[arch(at="../ARCHITECTURE_GPU_SHARED_KV_NVFP4.md#kv-nvfp4-kernels")]
+def private sqd_quants(qb : array<uint16>; b0b, blk, inb : uint) : float4 {
+    let w = uint(qb[nv4_group_at(b0b, blk) / 2u + (blk & 1u) * 8u + inb / 2u])
+    return float4(nvfp4kv_quant2(w), nvfp4kv_quant2(w >> 4u), nvfp4kv_quant2(w >> 8u), nvfp4kv_quant2(w >> 12u))
+}
+
+
 // the scale plane strides with the block size: 17 f16 per q8_0 block, 9 per tq4. `qb` names the
 // codec (it is the overload discriminator), not data.
-[unused_argument(qb)]
-def private sqd_dscale(qb : array<int8>; sh : array<float16>; b0h, blk : uint) : float => float(sh[b0h + blk * 17u])
+[unused_argument(qb, inb)]
+def private sqd_dscale(qb : array<int8>; sh : array<float16>; b0h, blk, inb : uint) : float => float(sh[b0h + blk * 17u])
 
-[unused_argument(qb)]
-def private sqd_dscale(qb : array<uint8>; sh : array<float16>; b0h, blk : uint) : float => float(sh[b0h + blk * 9u])
+[unused_argument(qb, inb)]
+def private sqd_dscale(qb : array<uint8>; sh : array<float16>; b0h, blk, inb : uint) : float => float(sh[b0h + blk * 9u])
+
+//! nvfp4's scale is a byte a sixteen elements, so the lane's byte offset picks it: a block's two bytes are one halfword
+[unused_argument(sh), arch(at="../ARCHITECTURE_GPU_SHARED_KV_NVFP4.md#kv-nvfp4-kernels")]
+def private sqd_dscale(qb : array<uint16>; sh : array<float16>; b0h, blk, inb : uint) : float {
+    let w = uint(qb[b0h + nv4_group_at(0u, blk) / 2u + 16u + (blk & 1u)])
+    return nvfp4kv_scale_half((w >> ((inb / 8u) * 8u)) & 255u)
+}
 
 def private sqd_score_blk_q(qb : array<auto(QT)>; sh : array<float16>; q4 : float4; keep0 : float;
                             c0, nrows, nblk, blkoff, b0b, b0h, inb, sl : uint) : float {
@@ -3580,7 +3787,7 @@ def private sqd_score_blk_q(qb : array<auto(QT)>; sh : array<float16>; q4 : floa
         for [unroll_full] (i in range(32)) {
             let blk = (c0 + uint(i)) * nblk + blkoff
             let p = q4 * sqd_quants(qb, b0b, blk, inb)
-            let sc = simd_sum((p.x + p.y + p.z + p.w) * sqd_dscale(qb, sh, b0h, blk))
+            let sc = simd_sum((p.x + p.y + p.z + p.w) * sqd_dscale(qb, sh, b0h, blk, inb))
             keep = uint(i) == sl ? sc : keep
         }
     } else {
@@ -3588,7 +3795,7 @@ def private sqd_score_blk_q(qb : array<auto(QT)>; sh : array<float16>; q4 : floa
         while (j < nrows) {
             let blk = (c0 + j) * nblk + blkoff
             let p = q4 * sqd_quants(qb, b0b, blk, inb)
-            let sc = simd_sum((p.x + p.y + p.z + p.w) * sqd_dscale(qb, sh, b0h, blk))
+            let sc = simd_sum((p.x + p.y + p.z + p.w) * sqd_dscale(qb, sh, b0h, blk, inb))
             keep = j == sl ? sc : keep
             j++
         }
@@ -3602,13 +3809,13 @@ def private sqd_vacc_blk_q(qb : array<auto(QT)>; sh : array<float16>; w : float;
     if (nrows == 32u) {
         for [unroll_full] (i in range(32)) {
             let blk = (c0 + uint(i)) * nblk + blkoff
-            bacc += (simd_shuffle(w, uint(i)) * sqd_dscale(qb, sh, b0h, blk)) * sqd_quants(qb, b0b, blk, inb)
+            bacc += (simd_shuffle(w, uint(i)) * sqd_dscale(qb, sh, b0h, blk, inb)) * sqd_quants(qb, b0b, blk, inb)
         }
     } else {
         var j = 0u
         while (j < nrows) {
             let blk = (c0 + j) * nblk + blkoff
-            bacc += (simd_shuffle(w, j) * sqd_dscale(qb, sh, b0h, blk)) * sqd_quants(qb, b0b, blk, inb)
+            bacc += (simd_shuffle(w, j) * sqd_dscale(qb, sh, b0h, blk, inb)) * sqd_quants(qb, b0b, blk, inb)
             j++
         }
     }
@@ -4227,6 +4434,41 @@ class MetalSqAttnGatherQ : MetalSqAttnAllQT {
     }
 }
 
+//! Eight elements from element `e0` of the K/V row at byte `rb` of a q8_0 mirror, decoded to halves at `kvt[dst ..]`: the
+//! all-queries form's staging under a block codec (`MetalSqAttnAllT` under `BLK`); zeros where the key is not `live`
+def private all_stage8_q8(var kvt : auto(TG); dst : uint; sh : array<float16>; qb : array<uint8>; rb, e0 : uint; live : bool) {
+    let blk = rb + (e0 / 32u) * KV_Q8_BLOCK_BYTES
+    let d = live ? float(sh[blk / 2u]) : 0.0
+    for [unroll_full] (j in range(8)) {
+        let b = live ? uint(qb[blk + 2u + e0 % 32u + uint(j)]) : 0u
+        kvt[dst + uint(j)] = float16(d * float(int(b ^ 128u) - 128))
+    }
+}
+
+//! ... of a tq4 mirror: a byte's two nibbles, the rows in the rotated basis the store left them in
+def private all_stage8_tq4(var kvt : auto(TG); dst : uint; sh : array<float16>; qb : array<uint8>; rb, e0 : uint; live : bool) {
+    let blk = rb + (e0 / 32u) * KV_TQ4_BLOCK_BYTES
+    let d = live ? float(sh[blk / 2u]) : 0.0
+    for [unroll_full] (j in range(4)) {
+        let b = live ? uint(qb[blk + 2u + (e0 % 32u) / 2u + uint(j)]) : 136u
+        kvt[dst + uint(2 * j)] = float16(d * float(int(b & 15u) - 8))
+        kvt[dst + uint(2 * j + 1)] = float16(d * float(int(b >> 4u) - 8))
+    }
+}
+
+//! ... of an nvfp4 mirror: the eight elements sit in one sub-block, under its scale byte, and a value is exact in a half
+[unused_argument(sh), arch(at="../ARCHITECTURE_GPU_SHARED_KV_NVFP4.md#kv-nvfp4-kernels")]
+def private all_stage8_nv4(var kvt : auto(TG); dst : uint; sh : array<float16>; qb : array<uint8>; rb, e0 : uint; live : bool) {
+    let gb = nv4_group_at(rb, e0 / 32u)
+    let ge = e0 % 64u
+    let sc = live ? nvfp4kv_scale_half(uint(qb[gb + 32u + ge / 16u])) : 0.0
+    for [unroll_full] (j in range(4)) {
+        let b = live ? uint(qb[gb + ge / 2u + uint(j)]) : 0u
+        kvt[dst + uint(2 * j)] = float16(sc * nvfp4kv_quant2(b & 15u))
+        kvt[dst + uint(2 * j + 1)] = float16(sc * nvfp4kv_quant2(b >> 4u))
+    }
+}
+
 //! The all-queries form at a head of `HS`: a threadgroup a key piece of a K/V head, a row group's queries against a 32-key K/V
 //! tile staged once, a simdgroup pair a tile of sixteen queries, each half the head; under `QSA` a group is one row and its keys
 //! the cells its pick list walks (`MetalQsaPickT`'s list). A piece's record is the tile form's (`MetalSqAttnCombDT` joins them)
@@ -4234,7 +4476,9 @@ class MetalSqAttnGatherQ : MetalSqAttnAllQT {
 class template MetalSqAttnAllT {
     @template_constant QSA : bool = false
     @template_constant HS : uint = 256u
-    @ssbo @binding = 0 @role = "read" kc : array<float16>
+    @template_constant BLK : bool = false     //! a block codec's mirror: the tiles staged by a decode (`all_stage8`), bases and strides in bytes
+    @template_constant BLKB : uint = 34u      //! ... its bytes a 32-element block
+    @ssbo @binding = 0 @role = "read" kc : array<float16>   //! under `BLK` the K arena's halfword view: a q8_0 or tq4 block's scale
     @ssbo @binding = 1 @role = "read" vc : array<float16>
     @ssbo @binding = 2 @role = "read" q : array<float>         //! the gate's plane, read where `ka.gated`
     @ssbo @binding = 3 @role = "write" part : array<float>
@@ -4242,6 +4486,9 @@ class template MetalSqAttnAllT {
     @uniform @binding = 5 ka : SqAttnTileArgs
     @ssbo @binding = 6 @role = "read" qh : array<float16>      //! `MetalSqAttnAllQT`'s table
     @ssbo @binding = 7 @role = "read" @template_gate = QSA lst : array<uint>   //! the rows' pick lists, `lw` words a row
+    @ssbo @binding = 8 @role = "read" @template_gate = BLK kqb : array<uint8>   //! the K arena's bytes
+    @ssbo @binding = 9 @role = "read" @template_gate = BLK vqb : array<uint8>
+    @template_call all_stage8 = @@all_stage8_q8
     @workgroup kvt : float16[int(HS) * 64]   //! the K tile, then the V tile: 32 keys of `HS` halves each
     @workgroup cellk : uint[32]              //! under `QSA`, the step's 32 keys' cells
 
@@ -4289,11 +4536,15 @@ class template MetalSqAttnAllT {
             }
         }
         let r0 = rt[QSA ? rg : 0u]
-        let kvd = ka.kstride
+        let kvd = BLK ? ka.kstride * BLKB : ka.kstride   //! a row's stride: elements, or bytes under a block codec (`kstride` its blocks)
         arena_step(kc, r0.x)
-        let kb0 = sq_route_base(ka.lay, ka.layr, r0.z) + kvh * HS
+        let kb0 = sq_route_base(ka.lay, ka.layr, r0.z) + (BLK ? 0u : kvh * HS)
         arena_step(vc, r0.y)
-        let vb0 = sq_route_base(ka.lay, ka.layr, r0.z) + kvh * HS
+        let vb0 = sq_route_base(ka.lay, ka.layr, r0.z) + (BLK ? 0u : kvh * HS)
+        static_if (BLK) {
+            arena_step(kqb, r0.x)
+            arena_step(vqb, r0.y)
+        }
         let h0 = kvh * ka.kv_mul
         let qt0 = (((rg * (ka.nheads / m) + kvh) * 4u + pi) * 16u) * HS
         var sacc : float[512]
@@ -4330,8 +4581,13 @@ class template MetalSqAttnAllT {
                 let key = k0 + w / rw
                 let col = (w % rw) * 8u
                 let c = QSA ? cellk[w / rw] : key
-                tg_copy_half8(kvt, (w / rw) * HS + col, unsafe(addr(kc[kb0 + c * kvd + col])), key < cntmax)
-                tg_copy_half8(kvt, (32u + w / rw) * HS + col, unsafe(addr(vc[vb0 + c * kvd + col])), key < cntmax)
+                static_if (BLK) {
+                    all_stage8(kvt, (w / rw) * HS + col, kc, kqb, kb0 + c * kvd, kvh * HS + col, key < cntmax)
+                    all_stage8(kvt, (32u + w / rw) * HS + col, vc, vqb, vb0 + c * kvd, kvh * HS + col, key < cntmax)
+                } else {
+                    tg_copy_half8(kvt, (w / rw) * HS + col, unsafe(addr(kc[kb0 + c * kvd + col])), key < cntmax)
+                    tg_copy_half8(kvt, (32u + w / rw) * HS + col, unsafe(addr(vc[vb0 + c * kvd + col])), key < cntmax)
+                }
                 w += 256u
             }
             barrier()
@@ -4459,6 +4715,129 @@ class MetalSqAttnGather128F16 : MetalSqAttnAllT {
 
     [metal_kernel(name = "metal_sq_attn_gather128_msl")]
     def metal_sq_attn_gather128 {
+        all_body()
+    }
+}
+
+//! the all-queries form over a q8_0 mirror, and its `QSA` stamps at a head of 256 and of 128
+[metal_dispatch(name = "enc_attn_all_q8_c", pso = "g_pso_attn_all_q8", tgmem = "metal_sq_attn_all_q8_msl_tgmem", tg = 256,
+    grid = "pieces, kvheads, rgroups", params = "pieces : int64, kvheads : int64, rgroups : int64", requires = "ka.hs % 256")]
+class MetalSqAttnAllQ8 : MetalSqAttnAllT {
+    override BLK = true
+
+    [metal_kernel(name = "metal_sq_attn_all_q8_msl")]
+    def metal_sq_attn_all_q8 {
+        all_body()
+    }
+}
+
+[metal_dispatch(name = "enc_attn_gather_q8_c", pso = "g_pso_attn_gather_q8", tgmem = "metal_sq_attn_gather_q8_msl_tgmem", tg = 256,
+    grid = "pieces, kvheads, nrows", params = "pieces : int64, kvheads : int64, nrows : int64", requires = "ka.hs % 256")]
+class MetalSqAttnGatherQ8 : MetalSqAttnAllT {
+    override QSA = true
+    override BLK = true
+
+    [metal_kernel(name = "metal_sq_attn_gather_q8_msl")]
+    def metal_sq_attn_gather_q8 {
+        all_body()
+    }
+}
+
+[metal_dispatch(name = "enc_attn_gather128_q8_c", pso = "g_pso_attn_gather128_q8", tgmem = "metal_sq_attn_gather128_q8_msl_tgmem", tg = 256,
+    grid = "pieces, kvheads, nrows", params = "pieces : int64, kvheads : int64, nrows : int64", requires = "ka.hs % 128")]
+class MetalSqAttnGather128Q8 : MetalSqAttnAllT {
+    override QSA = true
+    override HS = 128u
+    override BLK = true
+
+    [metal_kernel(name = "metal_sq_attn_gather128_q8_msl")]
+    def metal_sq_attn_gather128_q8 {
+        all_body()
+    }
+}
+
+//! the all-queries form over a tq4 mirror, and its `QSA` stamps at a head of 256 and of 128
+[metal_dispatch(name = "enc_attn_all_tq4_c", pso = "g_pso_attn_all_tq4", tgmem = "metal_sq_attn_all_tq4_msl_tgmem", tg = 256,
+    grid = "pieces, kvheads, rgroups", params = "pieces : int64, kvheads : int64, rgroups : int64", requires = "ka.hs % 256")]
+class MetalSqAttnAllTq4 : MetalSqAttnAllT {
+    override BLK = true
+    override BLKB = 18u
+    override all_stage8 = @@all_stage8_tq4
+
+    [metal_kernel(name = "metal_sq_attn_all_tq4_msl")]
+    def metal_sq_attn_all_tq4 {
+        all_body()
+    }
+}
+
+[metal_dispatch(name = "enc_attn_gather_tq4_c", pso = "g_pso_attn_gather_tq4", tgmem = "metal_sq_attn_gather_tq4_msl_tgmem", tg = 256,
+    grid = "pieces, kvheads, nrows", params = "pieces : int64, kvheads : int64, nrows : int64", requires = "ka.hs % 256")]
+class MetalSqAttnGatherTq4 : MetalSqAttnAllT {
+    override QSA = true
+    override BLK = true
+    override BLKB = 18u
+    override all_stage8 = @@all_stage8_tq4
+
+    [metal_kernel(name = "metal_sq_attn_gather_tq4_msl")]
+    def metal_sq_attn_gather_tq4 {
+        all_body()
+    }
+}
+
+[metal_dispatch(name = "enc_attn_gather128_tq4_c", pso = "g_pso_attn_gather128_tq4", tgmem = "metal_sq_attn_gather128_tq4_msl_tgmem", tg = 256,
+    grid = "pieces, kvheads, nrows", params = "pieces : int64, kvheads : int64, nrows : int64", requires = "ka.hs % 128")]
+class MetalSqAttnGather128Tq4 : MetalSqAttnAllT {
+    override QSA = true
+    override HS = 128u
+    override BLK = true
+    override BLKB = 18u
+    override all_stage8 = @@all_stage8_tq4
+
+    [metal_kernel(name = "metal_sq_attn_gather128_tq4_msl")]
+    def metal_sq_attn_gather128_tq4 {
+        all_body()
+    }
+}
+
+//! the all-queries form over a nvfp4 mirror, and its `QSA` stamps at a head of 256 and of 128
+[metal_dispatch(name = "enc_attn_all_nv4_c", pso = "g_pso_attn_all_nv4", tgmem = "metal_sq_attn_all_nv4_msl_tgmem", tg = 256,
+    grid = "pieces, kvheads, rgroups", params = "pieces : int64, kvheads : int64, rgroups : int64", requires = "ka.hs % 256")]
+class MetalSqAttnAllNv4 : MetalSqAttnAllT {
+    override BLK = true
+    override BLKB = 18u
+    override all_stage8 = @@all_stage8_nv4
+
+    [metal_kernel(name = "metal_sq_attn_all_nv4_msl")]
+    def metal_sq_attn_all_nv4 {
+        all_body()
+    }
+}
+
+[metal_dispatch(name = "enc_attn_gather_nv4_c", pso = "g_pso_attn_gather_nv4", tgmem = "metal_sq_attn_gather_nv4_msl_tgmem", tg = 256,
+    grid = "pieces, kvheads, nrows", params = "pieces : int64, kvheads : int64, nrows : int64", requires = "ka.hs % 256")]
+class MetalSqAttnGatherNv4 : MetalSqAttnAllT {
+    override QSA = true
+    override BLK = true
+    override BLKB = 18u
+    override all_stage8 = @@all_stage8_nv4
+
+    [metal_kernel(name = "metal_sq_attn_gather_nv4_msl")]
+    def metal_sq_attn_gather_nv4 {
+        all_body()
+    }
+}
+
+[metal_dispatch(name = "enc_attn_gather128_nv4_c", pso = "g_pso_attn_gather128_nv4", tgmem = "metal_sq_attn_gather128_nv4_msl_tgmem", tg = 256,
+    grid = "pieces, kvheads, nrows", params = "pieces : int64, kvheads : int64, nrows : int64", requires = "ka.hs % 128")]
+class MetalSqAttnGather128Nv4 : MetalSqAttnAllT {
+    override QSA = true
+    override HS = 128u
+    override BLK = true
+    override BLKB = 18u
+    override all_stage8 = @@all_stage8_nv4
+
+    [metal_kernel(name = "metal_sq_attn_gather128_nv4_msl")]
+    def metal_sq_attn_gather128_nv4 {
         all_body()
     }
 }
@@ -5505,6 +5884,29 @@ class MetalSqAttnDXTq4 : MetalSqAttnDQuantT {
     override PARTS = 4u
 }
 
+//! the nvfp4 trio: the halfword view names the codec, a lane's 4 elements two bytes
+[metal_dispatch(name = "enc_attnd_nv4_c", pso = "g_pso_attnd_nv4", tgmem = "MetalSqAttnDNv4_metal_sq_attn_d_msl_tgmem", tg = 128, grid = "nheads, nsgs/4, nrows", params = "nheads : int64, nsgs : int64, nrows : int64", requires = "ka.ring % 32, ka.hs % 64")]
+class MetalSqAttnDNv4 : MetalSqAttnDQuantT {
+    typedef QB = uint16
+    override LANE_BYTES = 2u
+}
+
+[metal_dispatch(name = "enc_attndw_nv4_c", pso = "g_pso_attndw_nv4", tgmem = "MetalSqAttnDWNv4_metal_sq_attn_d_msl_tgmem", tg = 64, grid = "nheads, nsgs, nrows", params = "nheads : int64, nsgs : int64, nrows : int64", requires = "ka.ring % 32")]
+class MetalSqAttnDWNv4 : MetalSqAttnDQuantT {
+    typedef QB = uint16
+    override LANE_BYTES = 2u
+    override WIDE = true
+    override PARTS = 2u
+}
+
+[metal_dispatch(name = "enc_attndx_nv4_c", pso = "g_pso_attndx_nv4", tgmem = "MetalSqAttnDXNv4_metal_sq_attn_d_msl_tgmem", tg = 128, grid = "nheads, nsgs, nrows", params = "nheads : int64, nsgs : int64, nrows : int64", requires = "ka.ring % 32")]
+class MetalSqAttnDXNv4 : MetalSqAttnDQuantT {
+    typedef QB = uint16
+    override LANE_BYTES = 2u
+    override WIDE = true
+    override PARTS = 4u
+}
+
 // q8_0-mirror batched rope + KV-row store: the RopeStoreQ8 shape (a simdgroup a block) with the byte-offset row table
 // (grid y = batch row; the new KV row lands at cnt-1). Same quantize_q8kv_row semantics.
 [metal_dispatch(name = "enc_rpstb_q8_c", pso = "g_pso_rpstb_q8", tg = 64, grid = "nthreads/64, nrows", params = "nthreads : int64, nrows : int64")]
@@ -5523,38 +5925,22 @@ class MetalRopeStoreBQ8 : MetalRopeStoreQ8Base {
 
     [metal_kernel(name="metal_rope_store_b_q8_msl")]
     def metal_rope_store_b_q8 {
-        let lay = ka.lay
-        let nblk = ka.nblk
-        let qd = ka.qd
-        let head_size = ka.head_size
-        let npairs_q = ka.npairs_q
-        let qstride = ka.qstride
-        let neox = ka.neox
-        let has_bias = ka.has_bias
-        let rot = ka.rot
-        let gid = gl_GlobalInvocationID.x
+        let kvd = ka.nblk * 32u
         let bb = gl_WorkGroupID.y
         let rrow = rt[bb]
-        let qbase = bb * qstride
-        let half = head_size / 2u
-        let tcb = bb * ((rot != 0u && rot != head_size) ? rot / 2u : half)
-        if (gid < npairs_q) {
-            q8_rope_q(qr, tcos, tsin, bias, gid, half, head_size, sq_qhs(ka.qhs, head_size), neox, has_bias, rot, bb * (ka.qrow == 0u ? qstride : ka.qrow), tcb)
-            return
-        }
-        let rowb = nblk * 34u
-        let kvd = nblk * 32u
-        var inside = false
+        let qbase = bb * ka.qstride
+        let tcb = bb * ((ka.rot != 0u && ka.rot != ka.head_size) ? ka.rot / 2u : ka.head_size / 2u)
+        var stores = false
         var isV = false
         var ge = 0u
-        q8_kv_lane(gid, npairs_q, kvd, inside, isV, ge)
-        if (!inside) {   // whole simdgroups: a block's 32 lanes return together
+        var v = 0.0
+        rpst_lane(qr, qk, qk, tcos, tsin, bias, ka.qd, ka.head_size, ka.npairs_q, kvd, sq_qhs(ka.qhs, ka.head_size), ka.neox, ka.has_bias,
+            ka.rot, bb * (ka.qrow == 0u ? ka.qstride : ka.qrow), qbase + ka.qd, qbase + ka.qd + kvd, tcb, gl_GlobalInvocationID.x, stores, isV, ge, v)
+        if (!stores) {
             return
         }
-        let kqoff = qbase + qd              // the fused row's k region (v = its third region)
-        let vqoff = qbase + qd + kvd
-        var v = 0.0
-        q8_kv_elem(qk, qk, tcos, tsin, bias, kqoff, vqoff, tcb, ge, head_size, half, qd, kvd, neox, has_bias, rot, isV, v)
+        let lay = ka.lay
+        let rowb = ka.nblk * 34u
         if (isV) {
             arena_step(vsh, rrow.y)
             arena_step(vqb, rrow.y)
@@ -5565,6 +5951,47 @@ class MetalRopeStoreBQ8 : MetalRopeStoreQ8Base {
             arena_step(kqb, rrow.x)
             let kb0b = sq_route_base(lay, ka.layr, rrow.z) + kv_ring_row(rrow.w - 1u, ka.ring) * rowb
             q8_store_lane(ksh, kqb, v, kb0b / 2u, kb0b, ge / 32u, ge % 32u)
+        }
+    }
+}
+
+//! nvfp4-mirror batched rope + KV-row store: the q8_0 batched store's grid and row table over the nvfp4 lane
+[metal_dispatch(name = "enc_rpstb_nv4_c", pso = "g_pso_rpstb_nv4", tg = 64, grid = "nthreads/64, nrows", params = "nthreads : int64, nrows : int64",
+    requires = "ka.head_size % 64")]
+class MetalRopeStoreBNv4 : MetalRopeStoreNv4Base {
+    @ssbo @binding = 0 @role = "read" qk : array<float>
+    @ssbo @binding = 1 @role = "write" kqb : array<uint8>
+    @ssbo @binding = 2 @role = "write" vqb : array<uint8>
+    @ssbo @binding = 3 @role = "weight" tcos : array<float>
+    @ssbo @binding = 4 @role = "weight" tsin : array<float>
+    @ssbo @binding = 5 @role = "read" @off = "rtoff" rt : array<uint4>
+    @ssbo @binding = 6 @role = "weight" bias : array<float>
+    @uniform @binding = 7 ka : RopeStoreBQ8Args
+    @ssbo @binding = 8 @role = "write" qr : array<float>
+
+    [metal_kernel(name="metal_rope_store_b_nv4_msl")]
+    def metal_rope_store_b_nv4 {
+        let kvd = ka.nblk * 32u
+        let bb = gl_WorkGroupID.y
+        let rrow = rt[bb]
+        let qbase = bb * ka.qstride
+        let tcb = bb * ((ka.rot != 0u && ka.rot != ka.head_size) ? ka.rot / 2u : ka.head_size / 2u)
+        var stores = false
+        var isV = false
+        var ge = 0u
+        var v = 0.0
+        rpst_lane(qr, qk, qk, tcos, tsin, bias, ka.qd, ka.head_size, ka.npairs_q, kvd, sq_qhs(ka.qhs, ka.head_size), ka.neox, ka.has_bias,
+            ka.rot, bb * (ka.qrow == 0u ? ka.qstride : ka.qrow), qbase + ka.qd, qbase + ka.qd + kvd, tcb, gl_GlobalInvocationID.x, stores, isV, ge, v)
+        if (!stores) {
+            return
+        }
+        let row = sq_route_base(ka.lay, ka.layr, rrow.z) + kv_ring_row(rrow.w - 1u, ka.ring) * ka.nblk * KV_NVFP4_BLOCK_BYTES
+        if (isV) {
+            arena_step(vqb, rrow.y)
+            nv4_store_lane(vqb, v, row, ge / 32u, ge % 32u)
+        } else {
+            arena_step(kqb, rrow.x)
+            nv4_store_lane(kqb, v, row, ge / 32u, ge % 32u)
         }
     }
 }
@@ -5687,6 +6114,35 @@ class MetalKvRowsQ8 : MetalRopeStoreQ8Base {
     }
 }
 
+//! A prefill window's roped K and V panel rows into an nvfp4 mirror slab, the q8_0 feed's grid over the nvfp4 lane
+[metal_dispatch(name = "enc_kv_rows_nv4", pso = "g_pso_kv_rows_nv4", tg = 64, grid = "nthreads/64", params = "nthreads : int64", requires = "ka.nblk % 2")]
+class MetalKvRowsNv4 : MetalRopeStoreNv4Base {
+    @ssbo @binding = 0 @role = "read" @off = "koff" ks : array<float>
+    @ssbo @binding = 1 @role = "read" @off = "voff" vs : array<float>
+    @ssbo @binding = 2 @role = "write" @off = "mkoff" kqb : array<uint8>
+    @ssbo @binding = 3 @role = "write" @off = "mvoff" vqb : array<uint8>
+    @uniform @binding = 4 ka : KvRowsArgs
+
+    [metal_kernel(name = "metal_kv_rows_nv4_msl"), arch(at = "../ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-mirror")]
+    def metal_kv_rows_nv4 {
+        let nblk = ka.nblk
+        let total = ka.rows * nblk * 32u
+        let gid = gl_GlobalInvocationID.x
+        if (gid >= 2u * total) {
+            return
+        }
+        let isV = gid >= total
+        let e = isV ? gid - total : gid
+        let bi = e / 32u
+        let row = (bi / nblk) * nblk * KV_NVFP4_BLOCK_BYTES
+        if (isV) {
+            nv4_store_lane(vqb, vs[e], row, bi % nblk, e % 32u)
+        } else {
+            nv4_store_lane(kqb, ks[e], row, bi % nblk, e % 32u)
+        }
+    }
+}
+
 //! A prefill window's roped K and V panel rows into a tq4 mirror slab, a threadgroup a (head, row): the head rotated by the
 //! signed FWHT, then quantized - `fwht_signs_row` and `quantize_tq4kv_row` through the store shell the rope-store stamps share
 [metal_dispatch(name = "enc_kv_rows_tq4", pso = "g_pso_kv_rows_tq4", tgmem = "metal_kv_rows_tq4_msl_tgmem", tg = "head_size", grid = "ntg, rows", params = "ntg : int64, rows : int64, head_size : int64")]
@@ -5724,6 +6180,111 @@ class MetalKvRowsTq4 : MetalRopeStoreTq4Base {
             tq4_store(vsh, vqb, d, qv, qother, b0b, blk, lid, sl)
         } else {
             tq4_store(ksh, kqb, d, qv, qother, b0b, blk, lid, sl)
+        }
+    }
+}
+
+//! element `e` of the nvfp4 rows at byte `b0b`
+def private kv_load_nv4_elem(qb : array<uint8>; b0b, e : uint) : float {
+    let gb = nv4_group_at(b0b, e / 32u)
+    let ge = e % 64u
+    let by = uint(qb[gb + ge / 2u])
+    return nvfp4kv_quant2((ge & 1u) != 0u ? by >> 4u : by & 15u) * nvfp4kv_scale_half(uint(qb[gb + 32u + ge / 16u]))
+}
+
+//! element `e` of the tq4 row at byte `b0b`, in the store's rotated basis
+def private kv_load_tq4_elem(sh : array<float16>; qb : array<uint8>; b0b, e : uint) : float {
+    let blk = b0b + (e / 32u) * KV_TQ4_BLOCK_BYTES
+    let by = uint(qb[blk + 2u + (e % 32u) / 2u])
+    return float(sh[blk / 2u]) * float(int((e & 1u) != 0u ? by >> 4u : by & 15u) - 8)
+}
+
+//! A q8_0 mirror slab's rows decoded back into the window's K and V panels, a lane an element: the rows a block-codec
+//! window's attention reads are the rows its mirror stores (`cvt_q8kv_to_f32`)
+[metal_dispatch(name = "enc_kv_load_q8", pso = "g_pso_kv_load_q8", tg = 64, grid = "nthreads/64", params = "nthreads : int64")]
+class MetalKvLoadQ8 {
+    @ssbo @binding = 0 @role = "write" @off = "koff" ks : array<float>
+    @ssbo @binding = 1 @role = "write" @off = "voff" vs : array<float>
+    @ssbo @binding = 2 @role = "read" @off = "mkoff" ksh : array<float16>
+    @ssbo @binding = 3 @role = "read" @off = "mkoff" kqb : array<int8>
+    @ssbo @binding = 4 @role = "read" @off = "mvoff" vsh : array<float16>
+    @ssbo @binding = 5 @role = "read" @off = "mvoff" vqb : array<int8>
+    @uniform @binding = 6 ka : KvRowsArgs
+
+    [metal_kernel(name = "metal_kv_load_q8_msl"), arch(at = "../ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-mirror")]
+    def metal_kv_load_q8 {
+        let total = ka.rows * ka.nblk * 32u   // the K elements; the V elements follow
+        let gid = gl_GlobalInvocationID.x
+        if (gid >= 2u * total) {
+            return
+        }
+        let isV = gid >= total
+        let e = isV ? gid - total : gid
+        let blk = e / 32u
+        if (isV) {
+            vs[e] = float(vsh[blk * 17u]) * float(vqb[blk * 34u + 2u + e % 32u])
+        } else {
+            ks[e] = float(ksh[blk * 17u]) * float(kqb[blk * 34u + 2u + e % 32u])
+        }
+    }
+}
+
+//! ... an nvfp4 slab's (`cvt_nvfp4kv_to_f32`): a nibble's doubled value under half its sub-block's scale byte
+[metal_dispatch(name = "enc_kv_load_nv4", pso = "g_pso_kv_load_nv4", tg = 64, grid = "nthreads/64", params = "nthreads : int64", requires = "ka.nblk % 2"),
+    arch(at="../ARCHITECTURE_GPU_SHARED_KV_NVFP4.md#kv-nvfp4-kernels")]
+class MetalKvLoadNv4 {
+    @ssbo @binding = 0 @role = "write" @off = "koff" ks : array<float>
+    @ssbo @binding = 1 @role = "write" @off = "voff" vs : array<float>
+    @ssbo @binding = 2 @role = "read" @off = "mkoff" kqb : array<uint8>
+    @ssbo @binding = 3 @role = "read" @off = "mvoff" vqb : array<uint8>
+    @uniform @binding = 4 ka : KvRowsArgs
+
+    [metal_kernel(name = "metal_kv_load_nv4_msl")]
+    def metal_kv_load_nv4 {
+        let total = ka.rows * ka.nblk * 32u
+        let gid = gl_GlobalInvocationID.x
+        if (gid >= 2u * total) {
+            return
+        }
+        if (gid >= total) {
+            vs[gid - total] = kv_load_nv4_elem(vqb, 0u, gid - total)
+        } else {
+            ks[gid] = kv_load_nv4_elem(kqb, 0u, gid)
+        }
+    }
+}
+
+//! ... a tq4 slab's, a threadgroup a (head, row): the head's nibbles under their blocks' scales, rotated back out of the
+//! store's basis (`cvt_tq4kv_to_f32`, then `fwht_unsign_row`)
+[metal_dispatch(name = "enc_kv_load_tq4", pso = "g_pso_kv_load_tq4", tgmem = "metal_kv_load_tq4_msl_tgmem", tg = "head_size", grid = "ntg, rows", params = "ntg : int64, rows : int64, head_size : int64")]
+class MetalKvLoadTq4 : MetalRopeStoreTq4Base {
+    @ssbo @binding = 0 @role = "write" @off = "koff" ks : array<float>
+    @ssbo @binding = 1 @role = "write" @off = "voff" vs : array<float>
+    @ssbo @binding = 2 @role = "read" @off = "mkoff" ksh : array<float16>
+    @ssbo @binding = 3 @role = "read" @off = "mkoff" kqb : array<uint8>
+    @ssbo @binding = 4 @role = "read" @off = "mvoff" vsh : array<float16>
+    @ssbo @binding = 5 @role = "read" @off = "mvoff" vqb : array<uint8>
+    @ssbo @binding = 6 @role = "weight" signs : array<float>
+    @uniform @binding = 7 ka : KvRowsArgs
+
+    [metal_kernel(name = "metal_kv_load_tq4_msl"), arch(at = "../ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-mirror")]
+    def metal_kv_load_tq4 {
+        let hs = ka.hs
+        let kvd = ka.nblk * 32u
+        let nkvh = kvd / hs
+        let tgid = gl_WorkGroupID.x
+        let row = gl_WorkGroupID.y
+        let lid = gl_LocalInvocationID.x
+        let isV = tgid >= nkvh
+        let hh = isV ? tgid - nkvh : tgid
+        let b0b = row * ka.nblk * KV_TQ4_BLOCK_BYTES
+        let e = hh * hs + lid
+        var o = isV ? kv_load_tq4_elem(vsh, vqb, b0b, e) : kv_load_tq4_elem(ksh, kqb, b0b, e)
+        tq4_fwht_unsign_row(o, signs, lid, hs)
+        if (isV) {
+            vs[row * kvd + e] = o
+        } else {
+            ks[row * kvd + e] = o
         }
     }
 }
@@ -5896,6 +6457,8 @@ def metal_decode_init : bool {   // nolint:STYLE038 — a flat compile_pso per k
     g_pso_attnp_q8 = compile_stamp(MetalSqAttnPartQ8_metal_sq_attn_part_msl, ok)
     g_pso_attn_tq4 = compile_stamp(MetalSqAttnTq4_metal_sq_attn_msl, ok)
     g_pso_attnp_tq4 = compile_stamp(MetalSqAttnPartTq4_metal_sq_attn_part_msl, ok)
+    g_pso_attn_nv4 = compile_stamp(MetalSqAttnNv4_metal_sq_attn_msl, ok)
+    g_pso_attnp_nv4 = compile_stamp(MetalSqAttnPartNv4_metal_sq_attn_part_msl, ok)
     g_pso_rpst16 = compile_stamp(MetalRopeStoreF16_metal_rope_store_msl, ok)
     g_pso_qkn16 = compile_stamp(metal_qkn_rope16_msl, ok)
     g_pso_qkn32 = compile_stamp(metal_qkn_rope32_msl, ok)
@@ -5904,7 +6467,9 @@ def metal_decode_init : bool {   // nolint:STYLE038 — a flat compile_pso per k
     g_pso_rpst32 = compile_stamp(MetalRopeStoreF32_metal_rope_store_msl, ok)
     g_pso_rpst_q8 = compile_stamp(metal_rope_store_q8_msl, ok)
     g_pso_rpst_tq4 = compile_stamp(metal_rope_store_tq4_msl, ok)
+    g_pso_rpst_nv4 = compile_stamp(metal_rope_store_nv4_msl, ok)
     g_pso_unsign = compile_stamp(metal_fwht_unsign_msl, ok)
+    g_pso_fwht_sign = compile_stamp(metal_fwht_sign_msl, ok)
     g_pso_qknorm = compile_stamp(metal_qk_norm_msl, ok)
     g_pso_argmax = compile_stamp(metal_argmax_msl, ok)
     g_pso_argmax_rows = compile_stamp(metal_argmax_rows_msl, ok)
@@ -6516,6 +7081,8 @@ def metal_decode_init : bool {   // nolint:STYLE038 — a flat compile_pso per k
     g_pso_attnb32 = compile_stamp(MetalSqAttnBF32_metal_sq_attn_b_msl, ok)
     g_pso_attnb_q8 = compile_stamp(MetalSqAttnBQ8_metal_sq_attn_b_msl, ok)
     g_pso_attnb_tq4 = compile_stamp(MetalSqAttnBTq4_metal_sq_attn_b_msl, ok)
+    g_pso_attnb_nv4 = compile_stamp(MetalSqAttnBNv4_metal_sq_attn_b_msl, ok)
+    g_pso_attnpb_nv4 = compile_stamp(MetalSqAttnPartBNv4_metal_sq_attn_part_b_msl, ok)
     g_pso_attnpb16 = compile_stamp(MetalSqAttnPartBF16_metal_sq_attn_part_b_msl, ok)
     g_pso_attnpb32 = compile_stamp(MetalSqAttnPartBF32_metal_sq_attn_part_b_msl, ok)
     g_pso_attnpb_q8 = compile_stamp(MetalSqAttnPartBQ8_metal_sq_attn_part_b_msl, ok)
@@ -6554,6 +7121,16 @@ def metal_decode_init : bool {   // nolint:STYLE038 — a flat compile_pso per k
         if (g_pso_attn_gather_q != null && g_pso_attn_gather128 != null) {
             g_pso_attn_gather16 = compile_stamp(metal_sq_attn_gather_msl, qsa_ok)
         }
+        var blk_ok = true   //! its own flag: a codec stamp that fails to build leaves that codec on the forms it had
+        g_pso_attn_all_q8 = compile_stamp(metal_sq_attn_all_q8_msl, blk_ok)
+        g_pso_attn_all_tq4 = compile_stamp(metal_sq_attn_all_tq4_msl, blk_ok)
+        g_pso_attn_all_nv4 = compile_stamp(metal_sq_attn_all_nv4_msl, blk_ok)
+        g_pso_attn_gather_q8 = compile_stamp(metal_sq_attn_gather_q8_msl, blk_ok)
+        g_pso_attn_gather_tq4 = compile_stamp(metal_sq_attn_gather_tq4_msl, blk_ok)
+        g_pso_attn_gather_nv4 = compile_stamp(metal_sq_attn_gather_nv4_msl, blk_ok)
+        g_pso_attn_gather128_q8 = compile_stamp(metal_sq_attn_gather128_q8_msl, blk_ok)
+        g_pso_attn_gather128_tq4 = compile_stamp(metal_sq_attn_gather128_tq4_msl, blk_ok)
+        g_pso_attn_gather128_nv4 = compile_stamp(metal_sq_attn_gather128_nv4_msl, blk_ok)
     }
     g_pso_attnd_q8 = compile_stamp(MetalSqAttnDQ8_metal_sq_attn_d_msl, ok)
     g_pso_attnd_tq4 = compile_stamp(MetalSqAttnDTq4_metal_sq_attn_d_msl, ok)
@@ -6561,6 +7138,9 @@ def metal_decode_init : bool {   // nolint:STYLE038 — a flat compile_pso per k
     g_pso_attndw_tq4 = compile_stamp(MetalSqAttnDWTq4_metal_sq_attn_d_msl, ok)
     g_pso_attndx_q8 = compile_stamp(MetalSqAttnDXQ8_metal_sq_attn_d_msl, ok)
     g_pso_attndx_tq4 = compile_stamp(MetalSqAttnDXTq4_metal_sq_attn_d_msl, ok)
+    g_pso_attnd_nv4 = compile_stamp(MetalSqAttnDNv4_metal_sq_attn_d_msl, ok)
+    g_pso_attndw_nv4 = compile_stamp(MetalSqAttnDWNv4_metal_sq_attn_d_msl, ok)
+    g_pso_attndx_nv4 = compile_stamp(MetalSqAttnDXNv4_metal_sq_attn_d_msl, ok)
     g_pso_attncombd = compile_stamp(metal_sq_attn_comb_d_msl, ok)
     g_pso_attncombd_xt = compile_stamp(metal_sq_attn_comb_d_xt_msl, ok)
     g_pso_rpstb16 = compile_stamp(MetalRopeStoreBF16_metal_rope_store_b_msl, ok)
@@ -6569,6 +7149,11 @@ def metal_decode_init : bool {   // nolint:STYLE038 — a flat compile_pso per k
     g_pso_rpstb_tq4 = compile_stamp(metal_rope_store_b_tq4_msl, ok)
     g_pso_kv_rows_q8 = compile_stamp(metal_kv_rows_q8_msl, ok)
     g_pso_kv_rows_tq4 = compile_stamp(metal_kv_rows_tq4_msl, ok)
+    g_pso_rpstb_nv4 = compile_stamp(metal_rope_store_b_nv4_msl, ok)
+    g_pso_kv_load_q8 = compile_stamp(metal_kv_load_q8_msl, ok)
+    g_pso_kv_load_tq4 = compile_stamp(metal_kv_load_tq4_msl, ok)
+    g_pso_kv_load_nv4 = compile_stamp(metal_kv_load_nv4_msl, ok)
+    g_pso_kv_rows_nv4 = compile_stamp(metal_kv_rows_nv4_msl, ok)
     if (!ok) {
         // no steps are in flight at init time — releasing PSOs + shared state suffices
         metal_kernels_release()
@@ -7690,8 +8275,13 @@ def enc_rope_store_tq4(enc : MetalComputeEncoder?; bqkv : MetalBuffer?; vsoff : 
 
 // the tq4 attention-output un-rotate: one threadgroup per (head, row), row stride = qstride
 def enc_fwht_unsign(enc : MetalComputeEncoder?; byo, bhs, bqs : MetalBuffer?; nheads, nrows, head_size : int64; bqg : MetalBuffer? = null;
-                    bgstride : MetalBuffer? = null) {
-    enc_unsign_c(enc, byo, signs_buffer(), bhs, bqs, bqg, bgstride, nheads, nrows, head_size)
+                    bgstride : MetalBuffer? = null; yoff : uint64 = 0ul) {
+    enc_unsign_c(enc, byo, yoff, signs_buffer(), bhs, bqs, bqg, bgstride, nheads, nrows, head_size)
+}
+
+//! `nrows` query rows of `bsrc` from byte `soff` rotated into `bdst`'s first rows, a threadgroup a (head, row)
+def enc_fwht_sign(enc : MetalComputeEncoder?; bsrc : MetalBuffer?; soff : uint64; bdst, bhs, bqs : MetalBuffer?; nheads, nrows, head_size : int64) {
+    enc_fwht_sign_c(enc, bsrc, soff, bdst, signs_buffer(), bhs, bqs, nheads, nrows, head_size)
 }
 
 // q8_0-mirror rope+store: the K/V mirror rows bind TWICE each (half-scale + byte views at the
@@ -7699,11 +8289,18 @@ def enc_fwht_unsign(enc : MetalComputeEncoder?; byo, bhs, bqs : MetalBuffer?; nh
 //! the q8_0 store's threads: a thread a q pair, then - from the next simdgroup boundary - a lane an element of the K and V rows
 def q8_store_threads(qd, kv_dim : int64) : int64 => (qd / 2l + 31l) / 32l * 32l + 2l * kv_dim
 
-def enc_rope_store_q8(enc : MetalComputeEncoder?; bqkv : MetalBuffer?; vsoff : uint64;
-                      kmb, vmb : MetalBuffer?; koff, voff : uint64;
-                      bcos, bsin, bbias : MetalBuffer?; var ka : RopeStoreQ8Args; nthreads : int64; bq : MetalBuffer? = null) {
-    enc_rpst_q8_c(enc, bqkv, bqkv, vsoff, kmb, koff, kmb, vmb, voff, vmb, bcos, bsin,
-        bbias, ka, bq != null ? bq : bqkv, nthreads)
+//! the nvfp4 store's dispatch: the q8_0 store's threads (`q8_store_threads`) and arguments, the mirror rows bound once each
+
+//! the lane-an-element rope + store of one row under a block codec `kdt`: q8_0, or nvfp4 on the same grid and args
+def enc_rope_store_lanes(enc : MetalComputeEncoder?; kdt : KVDtype; bqkv : MetalBuffer?; vsoff : uint64;
+                         kmb, vmb : MetalBuffer?; koff, voff : uint64;
+                         bcos, bsin, bbias : MetalBuffer?; var ka : RopeStoreQ8Args; nthreads : int64; bq : MetalBuffer? = null) {
+    let bqr = bq != null ? bq : bqkv
+    if (kdt == KVDtype.nvfp4) {
+        enc_rpst_nv4_c(enc, bqkv, bqkv, vsoff, kmb, koff, vmb, voff, bcos, bsin, bbias, ka, bqr, nthreads)
+    } else {
+        enc_rpst_q8_c(enc, bqkv, bqkv, vsoff, kmb, koff, kmb, vmb, voff, vmb, bcos, bsin, bbias, ka, bqr, nthreads)
+    }
 }
 
 // the fused QKV+rope+store dispatch (one 128-thread threadgroup per rope pair — grid covers ddim/2 pairs)
@@ -8506,6 +9103,8 @@ def enc_attn(enc : MetalComputeEncoder?; kdt : KVDtype; kmb, vmb : MetalBuffer?;
         enc_attn_q8_c(enc, kmb, koff, kmb, vmb, voff, vmb, bq, by, ka, bsnk, nheads, head_size)
     } elif (kdt == KVDtype.tq4) {
         enc_attn_tq4_c(enc, kmb, koff, kmb, vmb, voff, vmb, bq, by, ka, bsnk, nheads, head_size)
+    } elif (kdt == KVDtype.nvfp4) {
+        enc_attn_nv4_c(enc, kmb, koff, kmb, vmb, voff, vmb, bq, by, ka, bsnk, nheads, head_size)
     } elif (kdt == KVDtype.f16) {
         enc_attn16_c(enc, kmb, koff, vmb, voff, bq, by, ka, bsnk, nheads, head_size)
     } else {
@@ -8519,6 +9118,8 @@ def enc_attn_part(enc : MetalComputeEncoder?; kdt : KVDtype; kmb, vmb : MetalBuf
         enc_attnp_q8_c(enc, kmb, koff, kmb, vmb, voff, vmb, bq, bpart, ka, ntg, head_size)
     } elif (kdt == KVDtype.tq4) {
         enc_attnp_tq4_c(enc, kmb, koff, kmb, vmb, voff, vmb, bq, bpart, ka, ntg, head_size)
+    } elif (kdt == KVDtype.nvfp4) {
+        enc_attnp_nv4_c(enc, kmb, koff, kmb, vmb, voff, vmb, bq, bpart, ka, ntg, head_size)
     } elif (kdt == KVDtype.f16) {
         enc_attnp16_c(enc, kmb, koff, vmb, voff, bq, bpart, ka, ntg, head_size)
     } else {
@@ -8684,6 +9285,8 @@ def enc_attn_b(enc : MetalComputeEncoder?; kdt : KVDtype; bq, by, brt : MetalBuf
         enc_attnb_q8_c(enc, g_arena, g_arena, g_arena, g_arena, bq, by, brt, rtoff, ka, bsnk, wgs, head_size)
     } elif (kdt == KVDtype.tq4) {
         enc_attnb_tq4_c(enc, g_arena, g_arena, g_arena, g_arena, bq, by, brt, rtoff, ka, bsnk, wgs, head_size)
+    } elif (kdt == KVDtype.nvfp4) {
+        enc_attnb_nv4_c(enc, g_arena, g_arena, g_arena, g_arena, bq, by, brt, rtoff, ka, bsnk, wgs, head_size)
     } elif (kdt == KVDtype.f16) {
         enc_attnb16_c(enc, g_arena, g_arena, bq, by, brt, rtoff, ka, bsnk, wgs, head_size)
     } else {
@@ -8697,10 +9300,55 @@ def enc_attn_part_b(enc : MetalComputeEncoder?; kdt : KVDtype; bq, bpart, brt : 
         enc_attnpb_q8_c(enc, g_arena, g_arena, g_arena, g_arena, bq, bpart, brt, rtoff, ka, wgs, head_size)
     } elif (kdt == KVDtype.tq4) {
         enc_attnpb_tq4_c(enc, g_arena, g_arena, g_arena, g_arena, bq, bpart, brt, rtoff, ka, wgs, head_size)
+    } elif (kdt == KVDtype.nvfp4) {
+        enc_attnpb_nv4_c(enc, g_arena, g_arena, g_arena, g_arena, bq, bpart, brt, rtoff, ka, wgs, head_size)
     } elif (kdt == KVDtype.f16) {
         enc_attnpb16_c(enc, g_arena, g_arena, bq, bpart, brt, rtoff, ka, wgs, head_size)
     } else {
         enc_attnpb32_c(enc, g_arena, g_arena, bq, bpart, brt, rtoff, ka, wgs, head_size)
+    }
+}
+
+//! the all-queries form over a mirror of codec `kdt`: a block codec binds the arena's bytes beside its halfword view
+def enc_attn_all(enc : MetalComputeEncoder?; kdt : KVDtype; bq, bpart, brt : MetalBuffer?; rtoff : uint64; var ka : SqAttnTileArgs; bqh : MetalBuffer?;
+                 pieces, kvh, rgroups : int64) {
+    if (kdt == KVDtype.q8_0) {
+        enc_attn_all_q8_c(enc, g_arena, g_arena, bq, bpart, brt, rtoff, ka, bqh, g_arena, g_arena, pieces, kvh, rgroups)
+    } elif (kdt == KVDtype.tq4) {
+        enc_attn_all_tq4_c(enc, g_arena, g_arena, bq, bpart, brt, rtoff, ka, bqh, g_arena, g_arena, pieces, kvh, rgroups)
+    } elif (kdt == KVDtype.nvfp4) {
+        enc_attn_all_nv4_c(enc, g_arena, g_arena, bq, bpart, brt, rtoff, ka, bqh, g_arena, g_arena, pieces, kvh, rgroups)
+    } else {
+        enc_attn_all16_c(enc, g_arena, g_arena, bq, bpart, brt, rtoff, ka, bqh, pieces, kvh, rgroups)
+    }
+}
+
+//! the pick-list attention over a mirror of codec `kdt`, at the head `ka.hs` names: 256, else 128
+def enc_attn_gather(enc : MetalComputeEncoder?; kdt : KVDtype; bq, bpart, brt : MetalBuffer?; rtoff : uint64; var ka : SqAttnTileArgs;
+                    bqh, blst : MetalBuffer?; np, kvh, nrows : int64) {
+    let wide = ka.hs == 256u
+    if (kdt == KVDtype.q8_0) {
+        if (wide) {
+            enc_attn_gather_q8_c(enc, g_arena, g_arena, bq, bpart, brt, rtoff, ka, bqh, blst, g_arena, g_arena, np, kvh, nrows)
+        } else {
+            enc_attn_gather128_q8_c(enc, g_arena, g_arena, bq, bpart, brt, rtoff, ka, bqh, blst, g_arena, g_arena, np, kvh, nrows)
+        }
+    } elif (kdt == KVDtype.tq4) {
+        if (wide) {
+            enc_attn_gather_tq4_c(enc, g_arena, g_arena, bq, bpart, brt, rtoff, ka, bqh, blst, g_arena, g_arena, np, kvh, nrows)
+        } else {
+            enc_attn_gather128_tq4_c(enc, g_arena, g_arena, bq, bpart, brt, rtoff, ka, bqh, blst, g_arena, g_arena, np, kvh, nrows)
+        }
+    } elif (kdt == KVDtype.nvfp4) {
+        if (wide) {
+            enc_attn_gather_nv4_c(enc, g_arena, g_arena, bq, bpart, brt, rtoff, ka, bqh, blst, g_arena, g_arena, np, kvh, nrows)
+        } else {
+            enc_attn_gather128_nv4_c(enc, g_arena, g_arena, bq, bpart, brt, rtoff, ka, bqh, blst, g_arena, g_arena, np, kvh, nrows)
+        }
+    } elif (wide) {
+        enc_attn_gather16_c(enc, g_arena, g_arena, bq, bpart, brt, rtoff, ka, bqh, blst, np, kvh, nrows)
+    } else {
+        enc_attn_gather128_c(enc, g_arena, g_arena, bq, bpart, brt, rtoff, ka, bqh, blst, np, kvh, nrows)
     }
 }
 
@@ -8728,6 +9376,8 @@ def enc_attn_d(enc : MetalComputeEncoder?; kdt : KVDtype; bq, bpart, brt : Metal
             enc_attndx_q8_c(enc, g_arena, g_arena, g_arena, g_arena, bq, bpart, brt, rtoff, ka, nheads, nsgs, nrows)
         } elif (kdt == KVDtype.tq4) {
             enc_attndx_tq4_c(enc, g_arena, g_arena, g_arena, g_arena, bq, bpart, brt, rtoff, ka, nheads, nsgs, nrows)
+        } elif (kdt == KVDtype.nvfp4) {
+            enc_attndx_nv4_c(enc, g_arena, g_arena, g_arena, g_arena, bq, bpart, brt, rtoff, ka, nheads, nsgs, nrows)
         } elif (kdt == KVDtype.f16) {
             enc_attndx16_c(enc, g_arena, g_arena, bq, bpart, brt, rtoff, ka, nheads, nsgs, nrows)
         } else {
@@ -8738,6 +9388,8 @@ def enc_attn_d(enc : MetalComputeEncoder?; kdt : KVDtype; bq, bpart, brt : Metal
             enc_attndw_q8_c(enc, g_arena, g_arena, g_arena, g_arena, bq, bpart, brt, rtoff, ka, nheads, nsgs, nrows)
         } elif (kdt == KVDtype.tq4) {
             enc_attndw_tq4_c(enc, g_arena, g_arena, g_arena, g_arena, bq, bpart, brt, rtoff, ka, nheads, nsgs, nrows)
+        } elif (kdt == KVDtype.nvfp4) {
+            enc_attndw_nv4_c(enc, g_arena, g_arena, g_arena, g_arena, bq, bpart, brt, rtoff, ka, nheads, nsgs, nrows)
         } elif (kdt == KVDtype.f16) {
             enc_attndw16_c(enc, g_arena, g_arena, bq, bpart, brt, rtoff, ka, nheads, nsgs, nrows)
         } else {
@@ -8747,6 +9399,8 @@ def enc_attn_d(enc : MetalComputeEncoder?; kdt : KVDtype; bq, bpart, brt : Metal
         enc_attnd_q8_c(enc, g_arena, g_arena, g_arena, g_arena, bq, bpart, brt, rtoff, ka, nheads, nsgs, nrows)
     } elif (kdt == KVDtype.tq4) {
         enc_attnd_tq4_c(enc, g_arena, g_arena, g_arena, g_arena, bq, bpart, brt, rtoff, ka, nheads, nsgs, nrows)
+    } elif (kdt == KVDtype.nvfp4) {
+        enc_attnd_nv4_c(enc, g_arena, g_arena, g_arena, g_arena, bq, bpart, brt, rtoff, ka, nheads, nsgs, nrows)
     } elif (kdt == KVDtype.f16) {
         enc_attnd16_c(enc, g_arena, g_arena, bq, bpart, brt, rtoff, ka, nheads, nsgs, nrows)
     } else {
@@ -8769,11 +9423,17 @@ def enc_rope_store_b_tq4(enc : MetalComputeEncoder?; bqkv, bcos, bsin, brt, bbia
         ka, bq != null ? bq : bqkv, ntg, nrows, head_size)
 }
 
-// q8_0-mirror batched rope+store: arena bound four ways (K/V x scale/byte views); grid covers
-// the q pairs, then a lane an element of the K and V rows (q8_store_threads), one grid row per batch row
-def enc_rope_store_b_q8(enc : MetalComputeEncoder?; bqkv, bcos, bsin, brt, bbias : MetalBuffer?; var ka : RopeStoreBQ8Args; nthreads, nrows : int64; rtoff : uint64 = 0ul;
-                        bq : MetalBuffer? = null) {
-    enc_rpstb_q8_c(enc, bqkv, g_arena, g_arena, g_arena, g_arena, bcos, bsin, brt, rtoff, bbias, ka, bq != null ? bq : bqkv, nthreads, nrows)
+//! the batched lane-an-element rope + store under a block codec `kdt`: the arena bound four ways under q8_0 (K/V x scale/byte
+//! views), as K's and V's bytes under nvfp4; the grid the q pairs, then a lane an element of the K and V rows
+//! (`q8_store_threads`), one grid row a batch row
+def enc_rope_store_b_lanes(enc : MetalComputeEncoder?; kdt : KVDtype; bqkv, bcos, bsin, brt, bbias : MetalBuffer?; var ka : RopeStoreBQ8Args;
+                           nthreads, nrows : int64; rtoff : uint64 = 0ul; bq : MetalBuffer? = null) {
+    let bqr = bq != null ? bq : bqkv
+    if (kdt == KVDtype.nvfp4) {
+        enc_rpstb_nv4_c(enc, bqkv, g_arena, g_arena, bcos, bsin, brt, rtoff, bbias, ka, bqr, nthreads, nrows)
+    } else {
+        enc_rpstb_q8_c(enc, bqkv, g_arena, g_arena, g_arena, g_arena, bcos, bsin, brt, rtoff, bbias, ka, bqr, nthreads, nrows)
+    }
 }
 
 // enc_rms_b (the batched prologue) and pf_enc_rms (the prefill 256/tg shape) are
@@ -8882,8 +9542,9 @@ def metal_kernels_release {   // nolint:STYLE038 - flat one-release-per-PSO list
     release_handles(g_pso_f32mm, g_pso_cls_epi, g_pso_cls_select, g_pso_swiglu, g_pso_swiglu_hx, g_pso_swiglu_hxb)
     release_handles(g_pso_swiglu_b, g_pso_geglu_hxb, g_pso_geglu_b, g_pso_attn16, g_pso_attn32, g_pso_attnp16)
     release_handles(g_pso_attnp32, g_pso_attn_q8, g_pso_attnp_q8, g_pso_rpst_q8, g_pso_attn_tq4, g_pso_attnp_tq4)
-    release_handles(g_pso_rpst_tq4, g_pso_unsign, g_pso_qknorm, g_pso_attncomb, g_pso_rpst16, g_pso_qkn16)
+    release_handles(g_pso_rpst_tq4, g_pso_unsign, g_pso_fwht_sign, g_pso_qknorm, g_pso_attncomb, g_pso_rpst16, g_pso_qkn16)
     release_handles(g_pso_qkn32, g_pso_qknb16, g_pso_qknb32)
+    release_handles(g_pso_attn_nv4, g_pso_attnp_nv4, g_pso_rpst_nv4)
     release_handles(g_pso_rpst32, g_pso_argmax_rows, g_pso_argmax, g_pso_copy_row, g_pso_emb, g_pso_emb_kq_k6)
     release_handles(g_pso_argmax_slices, g_pso_argmax_merge)
     if (g_argmax_pv != null) {
@@ -8930,9 +9591,13 @@ def metal_kernels_release {   // nolint:STYLE038 - flat one-release-per-PSO list
     g_attn_all_ok = false
     release_handles(g_pso_qsa_proj, g_pso_qsa_key, g_pso_qsa_query, g_pso_qsa_score, g_pso_qsa_select, g_pso_attn_gather16)
     release_handles(g_pso_attn_gather_q, g_pso_attn_gather128, g_pso_qsa_score_mt, g_pso_qsa_select_bits)
+    release_handles(g_pso_attn_all_q8, g_pso_attn_all_tq4, g_pso_attn_all_nv4, g_pso_attn_gather_q8, g_pso_attn_gather_tq4, g_pso_attn_gather_nv4)
+    release_handles(g_pso_attn_gather128_q8, g_pso_attn_gather128_tq4, g_pso_attn_gather128_nv4)
     g_qsa_score_mt_ok = false
     release_handles(g_pso_attndw_q8, g_pso_attndw_tq4, g_pso_attndx_q8, g_pso_attndx_tq4, g_pso_rpstb32, g_pso_rpstb_q8, g_pso_rpstb_tq4)
     release_handles(g_pso_kv_rows_q8, g_pso_kv_rows_tq4)
+    release_handles(g_pso_kv_load_q8, g_pso_kv_load_tq4, g_pso_kv_load_nv4)
+    release_handles(g_pso_attnb_nv4, g_pso_attnpb_nv4, g_pso_attnd_nv4, g_pso_attndw_nv4, g_pso_attndx_nv4, g_pso_rpstb_nv4, g_pso_kv_rows_nv4)
 }
 
 // ===== Metal-4 tensor twin races (decode-side batch GEMM families) =====

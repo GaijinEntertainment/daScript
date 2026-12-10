@@ -267,7 +267,7 @@ def tw_half(enc : MetalComputeEncoder?; bx, bxh : MetalBuffer?; n : int64; scale
 }
 
 //! The window's `rows` roped K and V rows from row `src_row` of the layer's panels into a mirror slab of codec `dt` at byte
-//! offsets `mkoff` / `mvoff`: q8_0 and tq4 through their store stamps, f32 a copy (`u_n` holds the rows' elements)
+//! offsets `mkoff` / `mvoff`: q8_0, tq4 and nvfp4 through their store stamps, f32 a copy (`u_n` holds the rows' elements)
 [arch(at = "../ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-mirror")]
 def private pf_enc_kv_feed(enc : MetalComputeEncoder?; dt : KVDtype; bk, bv : MetalBuffer?; src_row, rows, kvd, hs : int64;
                            mkoff, mvoff : uint64; u_n : MetalBuffer?) {
@@ -280,9 +280,34 @@ def private pf_enc_kv_feed(enc : MetalComputeEncoder?; dt : KVDtype; bk, bv : Me
     var ka = KvRowsArgs(rows = uint(rows), nblk = uint(kvd / 32l), hs = uint(hs))
     if (dt == KVDtype.tq4) {
         enc_kv_rows_tq4(enc, bk, soff, bv, soff, g_arena, mkoff, g_arena, g_arena, mvoff, g_arena, signs_buffer(), ka, 2l * (kvd / hs), rows, hs)
+    } elif (dt == KVDtype.nvfp4) {
+        enc_kv_rows_nv4(enc, bk, soff, bv, soff, g_arena, mkoff, g_arena, mvoff, ka, 2l * rows * kvd)
     } else {
         enc_kv_rows_q8(enc, bk, soff, bv, soff, g_arena, mkoff, g_arena, g_arena, mvoff, g_arena, ka, 2l * rows * kvd)   // a lane an element
     }
+}
+
+//! `pf_enc_kv_feed`'s way back under a block codec: the slab's `rows` rows decoded into the panels' rows from `src_row`, so the
+//! window's attention reads its own rows as the mirror stores them, as the CPU chain's and every later step's does
+[arch(at = "../ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-kv-mirror")]
+def private pf_enc_kv_load(enc : MetalComputeEncoder?; dt : KVDtype; bk, bv : MetalBuffer?; src_row, rows, kvd, hs : int64; mkoff, mvoff : uint64) {
+    let soff = uint64(src_row * kvd * 4l)
+    var ka = KvRowsArgs(rows = uint(rows), nblk = uint(kvd / 32l), hs = uint(hs))
+    if (dt == KVDtype.tq4) {
+        enc_kv_load_tq4(enc, bk, soff, bv, soff, g_arena, mkoff, g_arena, g_arena, mvoff, g_arena, signs_buffer(), ka, 2l * (kvd / hs), rows, hs)
+    } elif (dt == KVDtype.nvfp4) {
+        enc_kv_load_nv4(enc, bk, soff, bv, soff, g_arena, mkoff, g_arena, mvoff, ka, 2l * rows * kvd)
+    } else {
+        enc_kv_load_q8(enc, bk, soff, bv, soff, g_arena, mkoff, g_arena, g_arena, mvoff, g_arena, ka, 2l * rows * kvd)
+    }
+}
+
+//! whether the window decodes a block codec's fed rows back into its panels (`pf_enc_kv_load`): the codec's stamp built
+def private pf_kv_load_ok(dt : KVDtype) : bool {
+    return g_pso_kv_load_q8 != null if (dt == KVDtype.q8_0)
+    return g_pso_kv_load_tq4 != null if (dt == KVDtype.tq4)
+    return g_pso_kv_load_nv4 != null if (dt == KVDtype.nvfp4)
+    return false
 }
 
 //! A window session's K/V codec its mirror feed serves: the f16 halves, or a block or f32 codec on both sides whose rows the
@@ -297,6 +322,9 @@ def private pf_kv_feed_codec_ok(t : Model; s : Session) : bool {
     }
     if (dt == KVDtype.q8_0) {
         return g_pso_kv_rows_q8 != null
+    }
+    if (dt == KVDtype.nvfp4) {
+        return g_pso_kv_rows_nv4 != null
     }
     if (dt == KVDtype.tq4) {
         let hs = t.config.head_size
@@ -8700,7 +8728,7 @@ def public metal_prefill_attn_flash_served : int64 => g_pf_attn_flash_served
 //! whether the one-pass form serves on this box: its knob and its probe
 def public metal_prefill_attn_flash_on : bool => g_pf_env_attn_flash && g_pf_attn_flash_ok
 
-//! the one-pass form serves a mirror-fed segment's attention: its knob, its probe, a head of 256 over causal rows - no window,
+//! the one-pass form serves a segment's attention: its knob, its probe, a head of 256 over causal rows - no window,
 //! soft cap, sinks, uniform span or ring - whose keys (`ka.npos`, one past the segment's last) fill a step and whose rows
 //! reach the knee: a tile walks every key in series, so under it the pair, whose cost follows the rows, is faster
 def private pf_attn_flash_serves(ka : AttnArgs) : bool {
@@ -13788,14 +13816,10 @@ def metal_qsa_enc_picks(t : Model; enc : MetalComputeEncoder?; l : int64; pa : G
 //! `qoff` of `bq`, then the gather stamp of the layer's head into the partial records `bpart`, `np` pieces a row, the rows'
 //! K/V routes at byte `rtoff` of `brt`
 [arch(at="../ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa")]
-def metal_qsa_enc_gather(enc : MetalComputeEncoder?; bq : MetalBuffer?; qoff : uint64; bqh, bpart, brt : MetalBuffer?; rtoff : uint64;
+def metal_qsa_enc_gather(enc : MetalComputeEncoder?; kdt : KVDtype; bq : MetalBuffer?; qoff : uint64; bqh, bpart, brt : MetalBuffer?; rtoff : uint64;
                          var ga : SqAttnTileArgs; blst : MetalBuffer?; np, n_heads, kvh, nrows : int64) {
     enc_attn_gather_q_c(enc, bq, qoff, bqh, ga, n_heads, nrows)
-    if (ga.hs == 256u) {
-        enc_attn_gather16_c(enc, g_arena, g_arena, bq, bpart, brt, rtoff, ga, bqh, blst, np, kvh, nrows)
-    } else {
-        enc_attn_gather128_c(enc, g_arena, g_arena, bq, bpart, brt, rtoff, ga, bqh, blst, np, kvh, nrows)
-    }
+    enc_attn_gather(enc, kdt, bq, bpart, brt, rtoff, ga, bqh, blst, np, kvh, nrows)
 }
 
 let private PF_QSA_SCORE_BYTES = 16l << 20l   //! a chunk's score plane at most: 128 rows at a 131072-position context
@@ -13821,6 +13845,8 @@ struct PfQsaPick {
     bytes_rt : uint64
     bmask : MetalBuffer?   //!< the masked flash's row masks: a segment's masked rows, `sw / 32` words a row
     bytes_mask : uint64
+    bqrot : MetalBuffer?   //!< a tq4 window's chunk of queries rotated into its mirror's basis
+    bytes_qrot : uint64
 }
 
 var private g_pf_qsa_dense_said = false   //!< the window's dense fallback past the dense rows is said once
@@ -13834,10 +13860,10 @@ def private pf_qsa_dense_say(dense : int64; why : string) {
 //! why the window attends densely past the indexer's dense rows on a stream whose slice holds the indexer's planes ("" = it
 //! does not)
 [arch(at="../ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa")]
-def private pf_qsa_dense_why(t : Model; mir_f16 : bool) : string {
+def private pf_qsa_dense_why(t : Model; mir_keys : bool) : string {
     let c = t.config
     let kv_mul = c.n_heads / c.n_kv_heads
-    return "the window's keys are not the f16 mirror's" if (!mir_f16)
+    return "the window's keys are not in the mirror ahead of its attention" if (!mir_keys)
     return "a head of {c.head_size}: the gather stamps take 128 or 256" if (c.head_size != 128l && c.head_size != 256l)
     return "{kv_mul} q heads a K/V head: the gather stamps take 16 at most" if (kv_mul > 16l)
     return ""
@@ -13859,7 +13885,7 @@ def private pf_qsa_all_picked(t : Model; segs : array<PfSeg>) : bool {
 //! chunk's rows are the score plane's `PF_QSA_SCORE_BYTES` over a row's scores at the deepest segment, `PF_QSA_CHUNK_ROWS` at
 //! most; else none, the reason said once where the window cannot serve them
 [arch(at="../ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa")]
-def private pf_qsa_pick_acquire(t : Model; segs : array<PfSeg>; npos : int64; mir_f16 : bool) : PfQsaPick {
+def private pf_qsa_pick_acquire(t : Model; segs : array<PfSeg>; npos : int64; mir_keys : bool) : PfQsaPick {
     var q : PfQsaPick
     let c = t.config
     return q if (c.indexer_ratio <= 0l)
@@ -13877,7 +13903,7 @@ def private pf_qsa_pick_acquire(t : Model; segs : array<PfSeg>; npos : int64; mi
         }
     }
     return q if (picked == 0l)
-    let why = pf_qsa_dense_why(t, mir_f16)
+    let why = pf_qsa_dense_why(t, mir_keys)
     if (!empty(why)) {
         if (!g_pf_qsa_dense_said) {
             pf_qsa_dense_say(dense, why)
@@ -13901,6 +13927,10 @@ def private pf_qsa_pick_acquire(t : Model; segs : array<PfSeg>; npos : int64; mi
     if (mask_words > 0l) {
         q.bytes_mask = uint64(mask_words * 4l)
         q.bmask = pool_acquire_pinned(g_pf_pool, g_dev, q.bytes_mask)
+    }
+    if (segs[0].s.kv_dtype_k == KVDtype.tq4) {
+        q.bytes_qrot = uint64(q.rows * c.n_heads * c.head_size * 4l)
+        q.bqrot = pool_acquire_pinned(g_pf_pool, g_dev, q.bytes_qrot)
     }
     pf_qsa_trace_arm(npos, q.lw, sw / 32l)
     unsafe {
@@ -13926,6 +13956,10 @@ def private pf_qsa_pick_release(var q : PfQsaPick) {
     if (q.bmask != null) {
         pool_release(g_pf_pool, q.bmask, q.bytes_mask)
         q.bmask = null
+    }
+    if (q.bqrot != null) {
+        pool_release(g_pf_pool, q.bqrot, q.bytes_qrot)
+        q.bqrot = null
     }
     q.on = false
 }
@@ -14077,11 +14111,12 @@ def private pf_log2(r : int64) : uint {
 }
 
 //! Indexer layer `l`'s masked rows of a segment, `[pk0, pkn)`, and its rows under the dense line ahead of them as ONE masked
-//! flash dispatch: the rows' bit masks a chunk at a time - queries, scores, the bit select into the mask plane from its row 0 -
-//! then the flash over the segment's rows to `pkn` off the Q halves `bqh` at byte `qhoff`, the rows under `pk0` keeping every key
+//! flash dispatch: the rows' bit masks a chunk at a time, then the flash over the segment's rows to `pkn` off the Q halves
+//! `bqh` and the K and V halves `bkh`, `bvh` - the mirror's rows, or a panel-fed window's twins
 [arch(at="../ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa-mask")]
 def private pf_enc_qsa_mask(t : Model; enc : MetalComputeEncoder?; q : PfQsaPick; sg : PfSeg; l, pk0, pkn : int64; bqh : MetalBuffer?;
-                            qhoff, mir_kb, mir_vb : uint64; bxb : MetalBuffer?; xoff : uint64; fka : AttnArgs; n_heads : int64) {
+                            qhoff : uint64; bkh : MetalBuffer?; koff : uint64; bvh : MetalBuffer?; voff : uint64; bxb : MetalBuffer?;
+                            xoff : uint64; fka : AttnArgs; n_heads : int64) {
     let c = t.config
     let mq = mirror_qsa_planes(sg.s.uid)
     let slot = qsa_layer_slot(c, l)
@@ -14100,7 +14135,7 @@ def private pf_enc_qsa_mask(t : Model; enc : MetalComputeEncoder?; q : PfQsaPick
     mka.qrows = uint(pkn)
     mka.npos = uint(sg.start_pos + pkn)
     var ma = attn_flash_mask_args(mka, uint(sw / 32l), uint(sg.start_pos + pk0), pf_log2(c.indexer_ratio))
-    enc_attn_flash_mask_c(enc, bqh, qhoff, g_arena, mir_kb, g_arena, mir_vb, bxb, xoff, ma, q.bmask, 0ul, (pkn + 31l) / 32l, n_heads)
+    enc_attn_flash_mask_c(enc, bqh, qhoff, bkh, koff, bvh, voff, bxb, xoff, ma, q.bmask, 0ul, (pkn + 31l) / 32l, n_heads)
     g_qsa_mask_served++
 }
 
@@ -14116,7 +14151,8 @@ def private pf_qsa_first_picked(t : Model; q : PfQsaPick; sg : PfSeg; l : int64)
 //! over the window's f32 queries `bq` and the combine into `bxb` at the rows' window offsets - the one-pass form's layout,
 //! ungated: the gate's pass after the attention takes every row
 [arch(at="../ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa")]
-def private pf_enc_qsa_attend(t : Model; enc : MetalComputeEncoder?; q : PfQsaPick; sg : PfSeg; l, p0 : int64; bq, bxb, bsnk : MetalBuffer?; scale : float) {
+def private pf_enc_qsa_attend(t : Model; enc : MetalComputeEncoder?; q : PfQsaPick; sg : PfSeg; l, p0 : int64; bq, bxb, bsnk : MetalBuffer?; scale : float;
+                              u_hs, u_qd : MetalBuffer?) {
     let c = t.config
     let mq = mirror_qsa_planes(sg.s.uid)
     let hs = layer_head_size(c, l)
@@ -14129,8 +14165,9 @@ def private pf_enc_qsa_attend(t : Model; enc : MetalComputeEncoder?; q : PfQsaPi
     let slot = qsa_layer_slot(c, l)
     let sw = qsa_score_cap(c, sg.nk)
     let tab = metal_qsa_rope_tab(t, sg.nk)
-    let lays = mirror_route_lay(t, KVDtype.f16, l)
-    var ga = SqAttnTileArgs(lay = lays.x, layr = lays.y, kstride = uint(kvd), nheads = uint(n_heads), kv_mul = uint(kv_mul), hs = uint(hs),
+    let kdt = sg.s.kv_dtype_k
+    let lays = mirror_route_lay(t, kdt, l)
+    var ga = SqAttnTileArgs(lay = lays.x, layr = lays.y, kstride = uint(kv_row_units(kdt, kvd)), nheads = uint(n_heads), kv_mul = uint(kv_mul), hs = uint(hs),
         scale = scale, qstride = uint(qd), qhs = 0u, gated = 0u, np = uint(q.np), lw = uint(q.lw), ratio = uint(c.indexer_ratio))
     var cka = SqAttnCombDArgs(nchmax = uint(q.np), nheads = uint(n_heads * halves), hs = uint(hs / halves),
         hass = bsnk != null ? 1u : 0u, hdiv = uint(halves))
@@ -14144,8 +14181,16 @@ def private pf_enc_qsa_attend(t : Model; enc : MetalComputeEncoder?; q : PfQsaPi
         pf_qsa_trace_chunk(enc, q, l, pa)
         let rtoff = uint64(row * 16l)
         let xoff = uint64(row * qd * 4l)
-        metal_qsa_enc_gather(enc, bq, xoff, q.bqh, q.bpart, q.brt, rtoff, ga, q.blst, q.np, n_heads, kvh, n)
+        if (kdt == KVDtype.tq4) {   //! a tq4 mirror's rows are rotated: the chunk's queries rotate into a scratch plane, its sums rotate back
+            enc_fwht_sign(enc, bq, xoff, q.bqrot, u_hs, u_qd, n_heads, n, hs)
+            metal_qsa_enc_gather(enc, kdt, q.bqrot, 0ul, q.bqh, q.bpart, q.brt, rtoff, ga, q.blst, q.np, n_heads, kvh, n)
+        } else {
+            metal_qsa_enc_gather(enc, kdt, bq, xoff, q.bqh, q.bpart, q.brt, rtoff, ga, q.blst, q.np, n_heads, kvh, n)
+        }
         enc_attncombd_c(enc, q.bpart, bxb, xoff, q.brt, rtoff, cka, bsnk, n_heads * halves, n)
+        if (kdt == KVDtype.tq4) {
+            enc_fwht_unsign(enc, bxb, u_hs, u_qd, n_heads, n, hs, null, null, xoff)
+        }
         p += n
     }
 }
@@ -14515,7 +14560,8 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
     pf_mark(ts_all, "setup: pool buffers")
     var batt : MetalBuffer?   //!< the score slab, taken when the first three-pass piece is encoded: a window the one-pass form serves whole asks for none
     var bstats = pool_acquire_pinned(g_pf_pool, g_dev, bytes_stat)
-    var qpick = pf_qsa_pick_acquire(t, segs, npos, mirk || (mirw && kvdt == KVDtype.f16))   //! either feed leaves the layer's keys in the mirror as halves ahead of its attention
+    //! either feed leaves the layer's keys in the mirror ahead of its attention, in the codec the pick-list stamps read
+    var qpick = pf_qsa_pick_acquire(t, segs, npos, mirk || (mirw && qsa_gather_codec_ok(kvdt) && (kvdt != KVDtype.tq4 || g_pso_fwht_sign != null)))
     let nds = s.ds_active ? c.n_deepstack : 0l
     //! bds is GPU-written by the on-device slice, so it rides the TRACKED pool
     let wide = nds > 0l   //! a ds quantum always arrives as the wide borrow (forward_prefill_embd arms it with ds_active)
@@ -15154,6 +15200,9 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
                             } else {
                                 pf_enc_kv_feed(enc, kvdt, pan.k, pan.v, src, n, kvd_l, hs_l, sg.mir_koff + lb + rows_off, sg.mir_voff + lb + rows_off,
                                     n == sg.npos ? (het ? sg.u_kv_sw : sg.u_kv) : uniform_u32(uint(n * kvd_l)))
+                                if (pf_kv_load_ok(kvdt)) {
+                                    pf_enc_kv_load(enc, kvdt, pan.k, pan.v, src, n, kvd_l, hs_l, sg.mir_koff + lb + rows_off, sg.mir_voff + lb + rows_off)
+                                }
                             }
                         }
                     }
@@ -15209,13 +15258,15 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
                         var fka = atka
                         fka.qrows = uint(sg.npos)
                         fka.npos = uint(sg.start_pos + sg.npos)
-                        if (dev && mirk && pf_attn_flash_serves(fka) && g_pf_skip != "attn_qk" && g_pf_skip != "attn_sm" && g_pf_skip != "attn_av") {
-                            //! the one-pass form: the segment's rows one dispatch, no slab piece; the picked rows to `pkn` on its
-                            //! masked stamp, the rows past it on the gather
-                            let pkn = pk0 < sg.npos && qpick.bmask != null ? pf_qsa_mask_end(c, sg, pk0) : pk0
+                        //! the one-pass form: the segment's rows one dispatch, no slab piece; the picked rows to `pkn` on its masked
+                        //! stamp, the rows past it on the gather. A mirror-fed window takes it for every segment it serves; a
+                        //! panel-fed one, whose twins hold the same halves, for a segment with rows to mask
+                        let flash = dev && pf_attn_flash_serves(fka) && g_pf_skip != "attn_qk" && g_pf_skip != "attn_sm" && g_pf_skip != "attn_av"
+                        let pkn = flash && pk0 < sg.npos && qpick.bmask != null ? pf_qsa_mask_end(c, sg, pk0) : pk0
+                        if (flash && (mirk || pkn > pk0)) {
                             if (pkn > pk0) {
-                                pf_enc_qsa_mask(t, enc, qpick, sg, l, pk0, pkn, bqh_l, uint64(sg.row0 * qd_l * 2l), mir_kb, mir_vb, bxb,
-                                    uint64(sg.row0 * qd_l * 4l), fka, n_heads)
+                                pf_enc_qsa_mask(t, enc, qpick, sg, l, pk0, pkn, bqh_l, uint64(sg.row0 * qd_l * 2l), mirk ? g_arena : bkh, mir_kb,
+                                    mirk ? g_arena : bvh, mir_vb, bxb, uint64(sg.row0 * qd_l * 4l), fka, n_heads)
                                 g_pf_attn_flash_served++
                             } elif (pk0 > 0l) {
                                 enc_attn_flash_c(enc, bqh_l, uint64(sg.row0 * qd_l * 2l), g_arena, mir_kb, g_arena, mir_vb, bxb, uint64(sg.row0 * qd_l * 4l),
@@ -15223,7 +15274,7 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
                                 g_pf_attn_flash_served++
                             }
                             if (pkn < sg.npos) {
-                                pf_enc_qsa_attend(t, enc, qpick, sg, l, pkn, bq, bxb, bsnk, scale_l)
+                                pf_enc_qsa_attend(t, enc, qpick, sg, l, pkn, bq, bxb, bsnk, scale_l, u_hs_l, u_qd_l)
                             }
                             continue
                         }
@@ -15273,7 +15324,7 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
                             p0 += pn
                         }
                         if (pk0 < sg.npos) {
-                            pf_enc_qsa_attend(t, enc, qpick, sg, l, pk0, bq, bxb, bsnk, scale_l)
+                            pf_enc_qsa_attend(t, enc, qpick, sg, l, pk0, bq, bxb, bsnk, scale_l, u_hs_l, u_qd_l)
                         }
                     }
                 }

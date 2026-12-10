@@ -227,10 +227,12 @@ var g_pso_attn16 : MetalComputePipeline?
 var g_pso_attn32 : MetalComputePipeline?
 var g_pso_attn_q8 : MetalComputePipeline?   // q8_0-mirror twin (dual-view block reads)
 var g_pso_attn_tq4 : MetalComputePipeline?  // tq4-mirror twin (rotated-basis nibble reads)
+var g_pso_attn_nv4 : MetalComputePipeline?  //! the nvfp4-mirror twin: e2m1 nibbles under a scale byte a sixteen elements
 var g_pso_attnp16 : MetalComputePipeline?
 var g_pso_attnp32 : MetalComputePipeline?
 var g_pso_attnp_q8 : MetalComputePipeline?
 var g_pso_attnp_tq4 : MetalComputePipeline?
+var g_pso_attnp_nv4 : MetalComputePipeline?
 var g_pso_attncomb : MetalComputePipeline?
 var g_pso_rpst16 : MetalComputePipeline?
 var g_pso_qkn16 : MetalComputePipeline?    //! the fused q/k norm + rope + store (`GkQknRopeKv`): f16 / f32 mirrors, one row and rows
@@ -240,7 +242,9 @@ var g_pso_qknb32 : MetalComputePipeline?
 var g_pso_rpst32 : MetalComputePipeline?
 var g_pso_rpst_q8 : MetalComputePipeline?   // per-32-block quantizing store
 var g_pso_rpst_tq4 : MetalComputePipeline?  // threadgroup-per-head FWHT + quantizing store
+var g_pso_rpst_nv4 : MetalComputePipeline?  //! the nvfp4 store: a simdgroup a 32-element half of a group, sixteen lanes a scale byte
 var g_pso_unsign : MetalComputePipeline?    // the tq4 attention-output un-rotate
+var g_pso_fwht_sign : MetalComputePipeline? //! the tq4 rotation of a window's query rows
 var g_pso_qknorm : MetalComputePipeline?    // per-head QK RMSNorm prepass (MSL owned by prefill)
 var g_pso_dn_ba : MetalComputePipeline?     // DeltaNet β/α batched narrow GEMV (prefill-only dispatch)
 var g_pso_moe_router_b : MetalComputePipeline?   // position-blocked router / f32-slab GEMV (prefill-only dispatch)
@@ -847,6 +851,9 @@ var g_pso_attn_all_q : MetalComputePipeline?    //! ... and its Q table's pass
 var g_attn_all_ok = false                       //! ... both built and the form's probe passed on this box
 var g_pso_attn_gather16 : MetalComputePipeline? //! the attention over a row's QSA pick list (`MetalSqAttnGatherF16`); null where it failed to build
 var g_pso_attn_gather128 : MetalComputePipeline? //! ... at a head of 128 (`MetalSqAttnGather128F16`)
+var g_pso_attn_all_q8, g_pso_attn_all_tq4, g_pso_attn_all_nv4 : MetalComputePipeline?   //! the all-queries form over a block codec's mirror; null where it failed to build
+var g_pso_attn_gather_q8, g_pso_attn_gather_tq4, g_pso_attn_gather_nv4 : MetalComputePipeline?   //! ... its pick-list stamps at a head of 256
+var g_pso_attn_gather128_q8, g_pso_attn_gather128_tq4, g_pso_attn_gather128_nv4 : MetalComputePipeline?   //! ... and of 128
 var g_pso_attn_gather_q : MetalComputePipeline?  //! ... and their Q table's pass (`MetalSqAttnGatherQ`)
 var g_pso_qsa_proj, g_pso_qsa_key, g_pso_qsa_query, g_pso_qsa_score, g_pso_qsa_select : MetalComputePipeline?   //! the QSA indexer's kernels; null where one failed to build
 var g_pso_qsa_score_mt : MetalComputePipeline?   //! the indexer's scores on the matrix unit (`MetalQsaScoreMt`)
@@ -867,6 +874,11 @@ var g_pso_rpstb_q8 : MetalComputePipeline?
 var g_pso_rpstb_tq4 : MetalComputePipeline?
 var g_pso_kv_rows_q8 : MetalComputePipeline?    //! the prefill window's K/V rows into a q8_0 mirror
 var g_pso_kv_rows_tq4 : MetalComputePipeline?   //! the same into a tq4 mirror
+var g_pso_kv_rows_nv4 : MetalComputePipeline?   //! the same into an nvfp4 mirror
+var g_pso_kv_load_q8, g_pso_kv_load_tq4, g_pso_kv_load_nv4 : MetalComputePipeline?   //! a mirror slab's rows decoded back into the window's panels
+var g_pso_rpstb_nv4 : MetalComputePipeline?
+var g_pso_attnb_nv4, g_pso_attnpb_nv4 : MetalComputePipeline?   //! the batched pair's nvfp4 twins
+var g_pso_attnd_nv4, g_pso_attndw_nv4, g_pso_attndx_nv4 : MetalComputePipeline?   //! the fused attention's nvfp4 trio
 // uids a batch step is actively encoding against — eviction must never free a batch row's slice
 // out from under the step being assembled (the single path's `keep` protects only one uid)
 var g_pin : table<uint64>
@@ -1813,6 +1825,9 @@ def mirror_ring(t : Model; l : int64) : int64 {
     return g_mirror_layout.ring[l]
 }
 
+//! the K/V codecs a Metal mirror stores and the attention stamps read: the scalar pair and every block codec
+def metal_kv_served(dt : KVDtype) : bool => dt == KVDtype.f16 || dt == KVDtype.f32 || kv_block_codec(dt)
+
 //! layer l's flat-row prefix and ring-row prefix in a codec's route units (elements, or bytes under a block codec): the per-row
 //! route forms step a stream's slice to the layer as `lay * cap + layr`
 def mirror_route_lay(t : Model; dt : KVDtype; l : int64) : uint2 {
@@ -1847,6 +1862,8 @@ var private g_metal_qsa = true
 def public set_metal_qsa(on : bool) {
     g_metal_qsa = on
 }
+
+def public get_metal_qsa : bool => g_metal_qsa
 
 var g_metal_qsa_score_mt = g_env_metal.qsa_score_mt
 var g_qsa_score_mt_served = 0l
@@ -1911,8 +1928,31 @@ def public metal_moe_rem_wide_served : int64 => g_moe_rem_wide_served
 [arch(at="../ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa")]
 def metal_qsa_on(t : Model; kdt, vdt : KVDtype) : bool {
     let c = t.config
-    return (g_metal_qsa && c.indexer_ratio > 0l && kdt == KVDtype.f16 && vdt == KVDtype.f16 && !empty(t.qsa16blob)
-        && c.indexer_head_size % 32l == 0l && g_pso_qsa_select != null && g_pso_attn_gather16 != null)
+    return (g_metal_qsa && c.indexer_ratio > 0l && kdt == vdt && qsa_gather_codec_ok(kdt) && !empty(t.qsa16blob)
+        && c.indexer_head_size % 32l == 0l && g_pso_qsa_select != null)
+}
+
+//! whether the indexer's pick-list attention reads a mirror of codec `kdt`: its stamps at both heads built (f32 has none)
+def qsa_gather_codec_ok(kdt : KVDtype) : bool {
+    if (kdt == KVDtype.f16) {
+        return g_pso_attn_gather16 != null
+    } elif (kdt == KVDtype.q8_0) {
+        return g_pso_attn_gather_q8 != null && g_pso_attn_gather128_q8 != null
+    } elif (kdt == KVDtype.tq4) {
+        return g_pso_attn_gather_tq4 != null && g_pso_attn_gather128_tq4 != null
+    } elif (kdt == KVDtype.nvfp4) {
+        return g_pso_attn_gather_nv4 != null && g_pso_attn_gather128_nv4 != null
+    }
+    return false
+}
+
+//! whether the all-queries form reads a mirror of codec `kdt`: the f16 stamp, or a block codec's where it built
+def attn_all_codec_ok(kdt : KVDtype) : bool {
+    return true if (kdt == KVDtype.f16)
+    return g_pso_attn_all_q8 != null if (kdt == KVDtype.q8_0)
+    return g_pso_attn_all_tq4 != null if (kdt == KVDtype.tq4)
+    return g_pso_attn_all_nv4 != null if (kdt == KVDtype.nvfp4)
+    return false
 }
 
 //! the whole blocks `cap` positions make: a slot's rows in the pooled plane

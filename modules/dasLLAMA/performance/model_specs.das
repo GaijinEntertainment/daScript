@@ -1424,6 +1424,16 @@ def model_specs() : array<ModelSpec> {   // nolint:STYLE038 — flat model-set t
             recipe = "llama-quantize --pure --tensor-type 'hc_(attn|ffn)_(down|up)=q8_0' --tensor-type 'output_hc_(down|up)=q8_0' --tensor-type 'ple_(key|value)=q8_0' --tensor-type 'indexer\\.(k|q)_proj=bf16' --tensor-type 'ssm_(alpha|beta)=f32' Qwen3.8-Flash-Next-GGUF/BF16/Qwen3.8-Flash-Next-BF16-00001-of-00008.gguf Qwen3.8-Flash-Next-GGUF/IQ4_XS-pure/Qwen3.8-Flash-Next-IQ4_XS-pure.gguf IQ4_XS",
             bytes = 97515364448l, sha256 = "266607cefd0e10717ae4132c1ba069f39b82458b95ec476d8b2999d8af4e7086",
             parity <- ev_qwen_count([dn_chunked = true, moe_reference = true])),
+        // Qwen4-35B-A3B (unsloth/Qwen4-35B-A3B-GGUF at 85a51187d937, 2 shards named by the first, the second a companion): the
+        // trunk trained under the nvfp4 K/V cache, its NextN head in the file. No board row, and no parity fixture frozen
+        ModelSpec(file = "Qwen4-35B-A3B-GGUF/UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf",
+            quant_label = "q4_k_m",
+            url = "{HF}/unsloth/Qwen4-35B-A3B-GGUF/resolve/85a51187d937d87d799be9a10fa30732ee31432c/UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf",
+            bytes = 23664328800l, sha256 = "e726deb276e49404c7f4c9f9b095755f658504fc7a2debd81c23f50be45f7d76",
+            companions <- [
+                ProvEntry(name = "Qwen4-35B-A3B-GGUF/UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf", root = "llm",
+                    url = "{HF}/unsloth/Qwen4-35B-A3B-GGUF/resolve/85a51187d937d87d799be9a10fa30732ee31432c/UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf",
+                    bytes = 11520258240l, sha256 = "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4")]),
         // the hyper-connection chain's micro carrier (Lynxpda's random-weight qwen4exp: hc 4, the PLE 3-gram side input,
         // 8 experts top-2, a NextN head) tests/test_gpu_resident_hc_micro.das holds whole; the published head rides as a
         // companion, and the `-hcmixer` twin the cells load - the head mixer copied off the shard's own output_hc_* -

@@ -128,8 +128,15 @@ max and moves only when a step's max passes it by 2^12, which a half weight hold
 where a piece that restarts its max rescales on most.
 
 A piece is the tile form's piece and writes the tile form's record, the max as a natural log, so the combine and the
-partial plane are the tile form's. The form serves an f16 mirror at a head of 256 with sixteen q heads a K/V head or fewer on a
+partial plane are the tile form's. The form serves a head of 256 with sixteen q heads a K/V head or fewer on a
 model the packed tile stamp serves, the gate read in place; any other layer of the step keeps its tile or fused form.
+
+**The form reads a block codec's mirror by decoding at its staging** (`BLK`; `MetalSqAttnAllQ8`, `Tq4`, `Nv4`;
+`attn_all_codec_ok`). The staging is the one place the form reads K and V, so under q8_0, tq4 or nvfp4 a thread decodes
+its eight elements to halves into the tile (`all_stage8`) where the f16 stamp copies a 16-byte word, and everything
+after the staging is the f16 stamp's. A q8_0 or tq4 value rounds to a half there; an nvfp4 value is exact in one. A tq4
+row is staged in the rotated basis the store left it in: the queries reach the Q table rotated, and the step's
+un-rotation follows the combine as it follows every tq4 form. The tile stamps read an f16 mirror alone.
 The kernel assumes the matrix unit's lane layout, which is the device's: `attn_all_probe` runs the form against a
 double reference when the pipelines build, and a box that misses the bar keeps the tile forms.
 

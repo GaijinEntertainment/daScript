@@ -482,6 +482,10 @@ def private batch_gate(t : T?; var m : Model; var kept : DecodeKept; nb : int; k
     gate_metal(t, m, kept, tag, prompts, kdt, tol_logits, tol_kv, true, ctx)
 }
 
+//! the stored-row bar under nvfp4: tq4's 2.0 scaled by the codecs' coarsest steps - a sub-block's top e2m1 step (4 to 6 of
+//! its scale) is a third of its largest magnitude, where a tq4 step is a block's largest over 7.5
+let private NV4_ROW_BAR = 5.0
+
 let private PROSE_C = ("The committee met for the third time that week, and by the end of the " +
     "afternoon it was clear to everyone in the room that the budget would not survive the vote " +
     "unless")
@@ -645,6 +649,8 @@ def private batch_b4_arm(t : T?; var m : Model; var kept : DecodeKept) {
     batch_gate(t, m, kept, 6, KVDtype.q8_0, 0.5, 0.25, "B=6 q8_0", BATCH_CTX)
     batch_gate(t, m, kept, 3, KVDtype.tq4, 1.0, 2.0, "B=3 tq4", BATCH_CTX)
     batch_gate(t, m, kept, 6, KVDtype.tq4, 1.0, 2.0, "B=6 tq4", BATCH_CTX)
+    batch_gate(t, m, kept, 3, KVDtype.nvfp4, 1.0, NV4_ROW_BAR, "B=3 nvfp4", BATCH_CTX)
+    batch_gate(t, m, kept, 6, KVDtype.nvfp4, 1.0, NV4_ROW_BAR, "B=6 nvfp4", BATCH_CTX)
 }
 
 //! arms B4b (q8_0 streams: GEMV + chunked partB at B=3, GEMM at B=6),
@@ -660,6 +666,9 @@ def private batch_codec_arms(t : T?; var m : Model; var kept : DecodeKept;
     served_batch_leg(t, m, kept, "cpu4b", "B=3 tq4 batched greedy streams match the CPU control",
         run_of(DecodeRunKind.batch, prompts3, 24, BATCH_CTX, KVDtype.tq4),
         "B=3 tq4 arm served on the GPU")
+    served_batch_leg(t, m, kept, "cpunvb", "B=3 nvfp4 batched greedy streams match the CPU control",
+        run_of(DecodeRunKind.batch, prompts3, 24, BATCH_CTX, KVDtype.nvfp4),
+        "B=3 nvfp4 arm served on the GPU")
     var rp <- run_of(DecodeRunKind.paged_batch, prompts3, 8, BATCH_CTX)
     rp.page_rows = 64l
     served_batch_leg(t, m, kept, "paged-b", "paged batched streams match the CPU control", rp,
@@ -897,6 +906,13 @@ def private main_codec_arms(t : T?; var m : Model; var kept : DecodeKept; prompt
             run_of(DecodeRunKind.greedy, one_of(prompt), 40, MAIN_CTX, KVDtype.tq4),
             "tq4 arm served on the GPU")
         single_gate(t, m, kept, prompt, KVDtype.tq4, 1.5, 2.0, "tq4", BATCH_CTX)
+    }
+    if (arm_on(t, "arm7c-nv4kv")) {
+        served_decode_leg(t, m, kept, "cpunv", ("40-token nvfp4-cache continuation matches the CPU " +
+            "control"),
+            run_of(DecodeRunKind.greedy, one_of(prompt), 40, MAIN_CTX, KVDtype.nvfp4),
+            "nvfp4 arm served on the GPU")
+        single_gate(t, m, kept, prompt, KVDtype.nvfp4, 1.5, NV4_ROW_BAR, "nvfp4", BATCH_CTX)
     }
 }
 
@@ -1453,6 +1469,7 @@ def private partd_batch_arm(t : T?; var m : Model; var kept : DecodeKept) {
         batch_gate(t, m, kept, 3, KVDtype.f32, 0.5, 0.25, "B=3 hs128 f32", BATCH_CTX)
         batch_gate(t, m, kept, 3, KVDtype.q8_0, 0.5, 0.25, "B=3 hs128 q8_0", BATCH_CTX)
         batch_gate(t, m, kept, 3, KVDtype.tq4, 1.0, 2.0, "B=3 hs128 tq4", BATCH_CTX)
+        batch_gate(t, m, kept, 3, KVDtype.nvfp4, 1.0, NV4_ROW_BAR, "B=3 hs128 nvfp4", BATCH_CTX)
     }
 }
 

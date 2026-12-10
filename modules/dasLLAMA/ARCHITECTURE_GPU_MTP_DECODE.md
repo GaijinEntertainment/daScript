@@ -297,4 +297,4 @@ the NEOX pairs `(j, j + rot/2)` of the head's first `rot` dims and passes `[rot,
 unchanged - still adding the bias there - which is the CPU leaf `rope_scaled_neox_tab_part`'s rule,
 and a partial carrier takes the pair form whatever `neox` says. The cos/sin table row is `rot / 2`
 wide on a partial carrier and `hs / 2` otherwise, so a batched kernel strides its per-row table by
-that width. The f16, q8_0 and tq4 mirrors take the same arm.
+that width. The f16, q8_0, tq4 and nvfp4 mirrors take the same arm.

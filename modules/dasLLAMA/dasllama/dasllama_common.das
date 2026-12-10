@@ -3683,6 +3683,16 @@ def kv_codec_geometry_why(c : Config; dt : KVDtype) : string {
     return ""
 }
 
+//! the Metal home serves: its mode is required, or its decode is the one selected (a served twin under pinned overrides)
+def private metal_home_serves() : bool => g_metal_mode == MetalMode.required || g_decode_override_name == "metal"
+
+//! a home whose kernels read an nvfp4 mirror is armed: a discrete home's seat, or the Metal home - a home switch resets
+//! the discrete seats (`set_gpu_home`), and the Metal home's answer does not sit in one
+def private kv_nvfp4_home() : bool => rdec_nvfp4_kv() || metal_home_serves()
+
+//! ... whose indexer seats read a block codec's mirror
+def private kv_qsa_block_codec_home() : bool => rdec_qsa_block_codecs() || metal_home_serves()
+
 //! Why codec `dt` cannot serve `c`'s rows though their geometry may admit it ("" where it serves; f16 and f32 always do): a tq4
 //! K row under a Q/K/V bias (Qwen2) quantizes its block to zero around the bias's outliers, and a model with a QSA indexer
 //! serves a block codec only where the armed home's indexer seats read that mirror - a session's codec is its mirror's
@@ -3690,8 +3700,8 @@ def kv_codec_serving_why(c : Config; dt : KVDtype) : string {
     let geo = kv_codec_geometry_why(c, dt)
     return geo if (!empty(geo))
     return "tq4 KV cache cannot serve an attention with a Q/K/V bias - its K bias outliers set every 4-bit block's scale" if (dt == KVDtype.tq4 && c.attn_qkv_bias)
-    return "an nvfp4 KV cache is served by a home whose kernels read it, the CUDA home on a Blackwell card - none is armed" if (dt == KVDtype.nvfp4 && !rdec_nvfp4_kv())
-    return "a block-codec KV cache cannot serve a model with a QSA indexer - the indexer's device seats read an f16 mirror" if (kv_block_codec(dt) && c.indexer_ratio > 0l && !rdec_qsa_block_codecs())
+    return "an nvfp4 KV cache is served by a home whose kernels read it - the Metal home, or the CUDA home on a Blackwell card - none is armed" if (dt == KVDtype.nvfp4 && !kv_nvfp4_home())
+    return "a block-codec KV cache cannot serve a model with a QSA indexer - the indexer's device seats read an f16 mirror" if (kv_block_codec(dt) && c.indexer_ratio > 0l && !kv_qsa_block_codec_home())
     return ""
 }
 
