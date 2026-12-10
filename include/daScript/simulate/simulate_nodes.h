@@ -799,20 +799,14 @@ namespace das {
     };
 
     template <typename TT>
-    struct SimNode_VariantFieldDerefR2V : SimNode_VariantFieldDeref {
+    struct SimNode_VariantFieldDerefR2V : SimNode_ReadThrough<SimNode_VariantFieldDeref> {
         SimNode_VariantFieldDerefR2V ( const LineInfo & at, SimNode * rv, uint32_t of, int32_t v, const char * msg )
-            : SimNode_VariantFieldDeref(at,rv,of,v,msg) {}
+            : SimNode_ReadThrough<SimNode_VariantFieldDeref>(at,rv,of,v,msg) {}
         virtual SimNode * visit ( SimVisitor & vis ) override;
         virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
             TT * pR = (TT *) compute(context);
             return cast<TT>::from(*pR);
         }
-#define EVAL_NODE(TYPE,CTYPE)                                       \
-        virtual CTYPE eval##TYPE ( Context & context ) override {   \
-            return * (CTYPE *) compute(context);                    \
-        }
-        DAS_EVAL_NODE
-#undef EVAL_NODE
     };
 
 
@@ -838,20 +832,14 @@ namespace das {
     };
 
     template <typename TT>
-    struct SimNode_PtrFieldDerefR2V : SimNode_PtrFieldDeref {
+    struct SimNode_PtrFieldDerefR2V : SimNode_ReadThrough<SimNode_PtrFieldDeref> {
         SimNode_PtrFieldDerefR2V(const LineInfo & at, SimNode * rv, uint32_t of, const char * er)
-            : SimNode_PtrFieldDeref(at, rv, of, er) {}
+            : SimNode_ReadThrough<SimNode_PtrFieldDeref>(at, rv, of, er) {}
         virtual SimNode * visit ( SimVisitor & vis ) override;
         virtual vec4f DAS_EVAL_ABI eval(Context & context) override {
             TT * pR = (TT *)compute(context);
             return cast<TT>::from(*pR);
         }
-#define EVAL_NODE(TYPE,CTYPE)                                       \
-        virtual CTYPE eval##TYPE ( Context & context ) override {   \
-            return *(CTYPE *)compute(context);                      \
-        }
-        DAS_EVAL_NODE
-#undef EVAL_NODE
     };
 
     // FIELD ?.
@@ -922,9 +910,9 @@ namespace das {
     };
 
     template <typename TT, bool CHECKED>
-    struct SimNode_AtR2VT : SimNode_AtT<CHECKED> {
+    struct SimNode_AtR2VT : SimNode_ReadThrough<SimNode_AtT<CHECKED>> {
         SimNode_AtR2VT ( const LineInfo & at, SimNode * rv, SimNode * idx, uint32_t strd, uint32_t o, uint32_t rng, const char * msg )
-            : SimNode_AtT<CHECKED>(at,rv,idx,strd,o,rng,msg) {}
+            : SimNode_ReadThrough<SimNode_AtT<CHECKED>>(at,rv,idx,strd,o,rng,msg) {}
         SimNode * visit ( SimVisitor & vis ) override {
             V_BEGIN();
             if constexpr ( CHECKED ) { V_OP_TT(AtR2V); } else { V_OP_TT(AtR2VU); }
@@ -939,12 +927,6 @@ namespace das {
             TT * pR = (TT *) this->compute(context);
             return cast<TT>::from(*pR);
         }
-#define EVAL_NODE(TYPE,CTYPE)                                       \
-        virtual CTYPE eval##TYPE ( Context & context ) override {   \
-            return *(CTYPE *)this->compute(context);                \
-        }
-        DAS_EVAL_NODE
-#undef EVAL_NODE
     };
 
     template <typename TT>
@@ -1046,9 +1028,9 @@ namespace das {
     };
 
     template <typename TT, bool CHECKED>
-    struct SimNode_AtR2V_I64T : SimNode_At_I64T<CHECKED> {
+    struct SimNode_AtR2V_I64T : SimNode_ReadThrough<SimNode_At_I64T<CHECKED>> {
         SimNode_AtR2V_I64T ( const LineInfo & at, SimNode * rv, SimNode * idx, uint32_t strd, uint32_t o, uint32_t rng, const char * msg )
-            : SimNode_At_I64T<CHECKED>(at,rv,idx,strd,o,rng,msg) {}
+            : SimNode_ReadThrough<SimNode_At_I64T<CHECKED>>(at,rv,idx,strd,o,rng,msg) {}
         SimNode * visit ( SimVisitor & vis ) override {
             V_BEGIN();
             if constexpr ( CHECKED ) { V_OP_TT(AtR2V_I64); } else { V_OP_TT(AtR2V_I64U); }
@@ -1063,12 +1045,6 @@ namespace das {
             TT * pR = (TT *) this->compute(context);
             return cast<TT>::from(*pR);
         }
-#define EVAL_NODE(TYPE,CTYPE)                                       \
-        virtual CTYPE eval##TYPE ( Context & context ) override {   \
-            return *(CTYPE *)this->compute(context);                \
-        }
-        DAS_EVAL_NODE
-#undef EVAL_NODE
     };
 
     template <typename TT>
@@ -1084,9 +1060,9 @@ namespace das {
     };
 
     template <typename TT, bool CHECKED>
-    struct SimNode_AtR2V_U64T : SimNode_At_U64T<CHECKED> {
+    struct SimNode_AtR2V_U64T : SimNode_ReadThrough<SimNode_At_U64T<CHECKED>> {
         SimNode_AtR2V_U64T ( const LineInfo & at, SimNode * rv, SimNode * idx, uint32_t strd, uint32_t o, uint32_t rng, const char * msg )
-            : SimNode_At_U64T<CHECKED>(at,rv,idx,strd,o,rng,msg) {}
+            : SimNode_ReadThrough<SimNode_At_U64T<CHECKED>>(at,rv,idx,strd,o,rng,msg) {}
         SimNode * visit ( SimVisitor & vis ) override {
             V_BEGIN();
             if constexpr ( CHECKED ) { V_OP_TT(AtR2V_U64); } else { V_OP_TT(AtR2V_U64U); }
@@ -1101,12 +1077,6 @@ namespace das {
             TT * pR = (TT *) this->compute(context);
             return cast<TT>::from(*pR);
         }
-#define EVAL_NODE(TYPE,CTYPE)                                       \
-        virtual CTYPE eval##TYPE ( Context & context ) override {   \
-            return *(CTYPE *)this->compute(context);                \
-        }
-        DAS_EVAL_NODE
-#undef EVAL_NODE
     };
 
     template <typename TT>
@@ -1158,20 +1128,14 @@ namespace das {
     template <> struct PtrAtR2VName<uint64_t> { constexpr static const char * name() { return "PtrAtR2V_U64"; } };
 
     template <typename IDXT, typename TT>
-    struct SimNode_PtrAtR2V : SimNode_PtrAt<IDXT> {
+    struct SimNode_PtrAtR2V : SimNode_ReadThrough<SimNode_PtrAt<IDXT>> {
         SimNode_PtrAtR2V ( const LineInfo & at, SimNode * rv, SimNode * idx, uint32_t strd, uint32_t o )
-            : SimNode_PtrAt<IDXT>(at,rv,idx,strd,o) {}
+            : SimNode_ReadThrough<SimNode_PtrAt<IDXT>>(at,rv,idx,strd,o) {}
         virtual SimNode * visit ( SimVisitor & vis ) override;
         virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
             TT * pR = (TT *) this->compute(context);
             return cast<TT>::from(*pR);
         }
-#define EVAL_NODE(TYPE,CTYPE)                                       \
-        virtual CTYPE eval##TYPE ( Context & context ) override {   \
-            return *(CTYPE *)this->compute(context);                      \
-        }
-        DAS_EVAL_NODE
-#undef EVAL_NODE
     };
 
     template <typename TT> using SimNode_PtrAtR2V_Int = SimNode_PtrAtR2V<int32_t,TT>;
@@ -2404,20 +2368,14 @@ SIM_NODE_AT_WIDE(Float, float)
     };
 
     template <typename TT>
-    struct SimNode_GetCMResOfsR2V : SimNode_GetCMResOfs {
+    struct SimNode_GetCMResOfsR2V : SimNode_ReadThrough<SimNode_GetCMResOfs> {
         SimNode_GetCMResOfsR2V(const LineInfo & at, uint32_t o)
-            : SimNode_GetCMResOfs(at,o)  {}
+            : SimNode_ReadThrough<SimNode_GetCMResOfs>(at,o)  {}
         virtual SimNode * visit ( SimVisitor & vis ) override;
         virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
             TT * pR = (TT *)compute(context);
             return cast<TT>::from(*pR);
         }
-#define EVAL_NODE(TYPE,CTYPE)                                       \
-        virtual CTYPE eval##TYPE ( Context & context ) override {   \
-            return *(CTYPE *)compute(context);                      \
-        }
-        DAS_EVAL_NODE
-#undef EVAL_NODE
     };
 
     // BLOCK CMRES "GET" + OFFSET
@@ -2449,20 +2407,14 @@ SIM_NODE_AT_WIDE(Float, float)
     };
 
     template <typename TT>
-    struct SimNode_GetLocalR2V : SimNode_GetLocal {
+    struct SimNode_GetLocalR2V : SimNode_ReadThrough<SimNode_GetLocal> {
         SimNode_GetLocalR2V(const LineInfo & at, uint32_t sp)
-            : SimNode_GetLocal(at,sp)  {}
+            : SimNode_ReadThrough<SimNode_GetLocal>(at,sp)  {}
         virtual SimNode * visit ( SimVisitor & vis ) override;
         virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
             TT * pR = (TT *)compute(context);
             return cast<TT>::from(*pR);
         }
-#define EVAL_NODE(TYPE,CTYPE)                                       \
-        virtual CTYPE eval##TYPE ( Context & context ) override {   \
-            return *(CTYPE *)compute(context);                      \
-        }
-        DAS_EVAL_NODE
-#undef EVAL_NODE
     };
 
     // WHEN LOCAL VARIABLE STORES REFERENCE
@@ -2480,20 +2432,14 @@ SIM_NODE_AT_WIDE(Float, float)
     };
 
     template <typename TT>
-    struct SimNode_GetLocalRefOffR2V : SimNode_GetLocalRefOff {
+    struct SimNode_GetLocalRefOffR2V : SimNode_ReadThrough<SimNode_GetLocalRefOff> {
         SimNode_GetLocalRefOffR2V(const LineInfo & at, uint32_t sp, uint32_t o)
-            : SimNode_GetLocalRefOff(at,sp,o) {}
+            : SimNode_ReadThrough<SimNode_GetLocalRefOff>(at,sp,o) {}
         virtual SimNode * visit ( SimVisitor & vis ) override;
         virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
             TT * pR = (TT *) compute(context);
             return cast<TT>::from(*pR);
         }
-#define EVAL_NODE(TYPE,CTYPE)                                       \
-        virtual CTYPE eval##TYPE ( Context & context ) override {   \
-            return *(CTYPE *) compute(context);                     \
-        }
-        DAS_EVAL_NODE
-#undef EVAL_NODE
     };
 
     // AT (INDEX)
@@ -2646,20 +2592,14 @@ SIM_NODE_AT_WIDE(Float, float)
     };
 
     template <typename TT>
-    struct SimNode_GetArgumentRefOffR2V : SimNode_GetArgumentRefOff {
+    struct SimNode_GetArgumentRefOffR2V : SimNode_ReadThrough<SimNode_GetArgumentRefOff> {
         SimNode_GetArgumentRefOffR2V ( const LineInfo & at, int32_t i, uint32_t o )
-            : SimNode_GetArgumentRefOff(at,i, o) {}
+            : SimNode_ReadThrough<SimNode_GetArgumentRefOff>(at,i, o) {}
         virtual SimNode * visit ( SimVisitor & vis ) override;
         virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
             TT * pR = (TT *)compute(context);
             return cast<TT>::from(*pR);
         }
-#define EVAL_NODE(TYPE,CTYPE)                                               \
-        virtual CTYPE eval##TYPE ( Context & context ) override {           \
-            return *(CTYPE *)compute(context);                              \
-        }
-        DAS_EVAL_NODE
-#undef EVAL_NODE
     };
 
     // BLOCK VARIABLE "GET"
@@ -2781,20 +2721,14 @@ SIM_NODE_AT_WIDE(Float, float)
     };
 
     template <typename TT>
-    struct SimNode_GetGlobalR2V : SimNode_GetGlobal {
+    struct SimNode_GetGlobalR2V : SimNode_ReadThrough<SimNode_GetGlobal> {
         SimNode_GetGlobalR2V ( const LineInfo & at, uint32_t o, uint64_t mnh )
-            : SimNode_GetGlobal(at,o,mnh) {}
+            : SimNode_ReadThrough<SimNode_GetGlobal>(at,o,mnh) {}
         virtual SimNode * visit ( SimVisitor & vis ) override;
         virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
             TT * pR = (TT *)compute(context);
             return cast<TT>::from(*pR);
         }
-#define EVAL_NODE(TYPE,CTYPE)                                       \
-        virtual CTYPE eval##TYPE ( Context & context ) override {   \
-            return *(CTYPE *)compute(context);                      \
-        }
-        DAS_EVAL_NODE
-#undef EVAL_NODE
     };
 
     // GLOBAL VARIABLE "GET" BY MANGLED NAME HASH
@@ -2812,20 +2746,14 @@ SIM_NODE_AT_WIDE(Float, float)
     };
 
     template <typename TT>
-    struct SimNode_GetGlobalMnhR2V : SimNode_GetGlobalMnh {
+    struct SimNode_GetGlobalMnhR2V : SimNode_ReadThrough<SimNode_GetGlobalMnh> {
         SimNode_GetGlobalMnhR2V ( const LineInfo & at, uint32_t o, uint64_t mnh )
-            : SimNode_GetGlobalMnh(at,o,mnh) {}
+            : SimNode_ReadThrough<SimNode_GetGlobalMnh>(at,o,mnh) {}
         virtual SimNode * visit ( SimVisitor & vis ) override;
         virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
             TT * pR = (TT *)compute(context);
             return cast<TT>::from(*pR);
         }
-#define EVAL_NODE(TYPE,CTYPE)                                       \
-        virtual CTYPE eval##TYPE ( Context & context ) override {   \
-            return *(CTYPE *)compute(context);                      \
-        }
-        DAS_EVAL_NODE
-#undef EVAL_NODE
     };
 
     // SHARER VARIABLE "GET"
@@ -2843,20 +2771,14 @@ SIM_NODE_AT_WIDE(Float, float)
     };
 
     template <typename TT>
-    struct SimNode_GetSharedR2V : SimNode_GetShared {
+    struct SimNode_GetSharedR2V : SimNode_ReadThrough<SimNode_GetShared> {
         SimNode_GetSharedR2V ( const LineInfo & at, uint32_t o, uint64_t mnh )
-            : SimNode_GetShared(at,o,mnh) {}
+            : SimNode_ReadThrough<SimNode_GetShared>(at,o,mnh) {}
         virtual SimNode * visit ( SimVisitor & vis ) override;
         virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
             TT * pR = (TT *)compute(context);
             return cast<TT>::from(*pR);
         }
-#define EVAL_NODE(TYPE,CTYPE)                                       \
-        virtual CTYPE eval##TYPE ( Context & context ) override {   \
-            return *(CTYPE *)compute(context);                      \
-        }
-        DAS_EVAL_NODE
-#undef EVAL_NODE
     };
 
     // SHARER VARIABLE "GET" BY MANGLED NAME HASH
@@ -2874,20 +2796,14 @@ SIM_NODE_AT_WIDE(Float, float)
     };
 
     template <typename TT>
-    struct SimNode_GetSharedMnhR2V : SimNode_GetSharedMnh {
+    struct SimNode_GetSharedMnhR2V : SimNode_ReadThrough<SimNode_GetSharedMnh> {
         SimNode_GetSharedMnhR2V ( const LineInfo & at, uint32_t o, uint64_t mnh )
-            : SimNode_GetSharedMnh(at,o,mnh) {}
+            : SimNode_ReadThrough<SimNode_GetSharedMnh>(at,o,mnh) {}
         virtual SimNode * visit ( SimVisitor & vis ) override;
         virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
             TT * pR = (TT *)compute(context);
             return cast<TT>::from(*pR);
         }
-#define EVAL_NODE(TYPE,CTYPE)                                       \
-        virtual CTYPE eval##TYPE ( Context & context ) override {   \
-            return *(CTYPE *)compute(context);                      \
-        }
-        DAS_EVAL_NODE
-#undef EVAL_NODE
     };
 
     // TRY-CATCH

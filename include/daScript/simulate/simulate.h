@@ -1107,6 +1107,18 @@ __forceinline void profileNode ( SimNode * node ) {
 #define DAS_FLOAT_NODE  DAS_NODE(Float,float)
 #define DAS_DOUBLE_NODE DAS_NODE(Double,double)
 
+    template <typename Base, bool PROFILE = false>
+    struct SimNode_ReadThrough : Base {
+        using Base::Base;
+#define EVAL_NODE(TYPE,CTYPE)                                       \
+        virtual CTYPE eval##TYPE ( Context & context ) override {   \
+            if constexpr ( PROFILE ) { DAS_PROFILE_NODE }           \
+            return *(CTYPE *)this->compute(context);                \
+        }
+        DAS_EVAL_NODE
+#undef EVAL_NODE
+    };
+
     // include/daScript/simulate/ARCHITECTURE_WIDE_SERVICES.md#wide-invoke-by-name
     DAS_API vec4f callCheckingSlots ( Context & context, SimFunction * fn, vec4f * args, const uint8_t * argSlots,
         int nArguments, LineInfo * at, const char * errorMessage );
