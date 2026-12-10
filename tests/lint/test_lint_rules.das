@@ -220,41 +220,83 @@ def fixture_source() : string {
 def perf030_fixture_path() : string =>
     "{get_das_root()}/tests/lint/_perf030_delete_before_move_fixture.das"  // virtual - not on disk
 
-[test(description = "PERF030 skips a move whose target was just released by delete and reports the next move")]
-def test_perf030_skips_move_after_delete(t : T?) {
-    t |> run("PERF030 fires only for a move whose target was not released") @@(tt : T?) {
-        var inscope access <- make_file_access("")
-        set_file_source(access, perf030_fixture_path(), fixture_source())
-        using() $(var mg : ModuleGroup) {
-            using() $(var cop : CodeOfPolicies) {
-                cop.export_all = true
-                cop.lint_check = true
-                cop.no_optimizations = true
-                cop.no_infer_time_folding = true
-                compile_file(perf030_fixture_path(), access, unsafe(addr(mg)),
-                             cop) $(ok; program; issues) {
-                    if (!ok) {
-                        tt |> failure("fixture failed to compile: {issues}")
-                        return
+def perf_issue_lines(t : T?; path, source, code : string) : array<int> {
+    //! the lines `code` is reported on in `source`, compiled as `path`
+    var lines : array<int>
+    var inscope access <- make_file_access("")
+    set_file_source(access, path, source)
+    using() $(var mg : ModuleGroup) {
+        using() $(var cop : CodeOfPolicies) {
+            cop.export_all = true
+            cop.lint_check = true
+            cop.no_optimizations = true
+            cop.no_infer_time_folding = true
+            compile_file(path, access, unsafe(addr(mg)), cop) $(ok; program; issues) {
+                if (!ok) {
+                    t |> failure("fixture failed to compile: {issues}")
+                    return
+                }
+                let empty_set : table<string>
+                var perf_issues : array<LintIssue>
+                perf_lint_collect_issues(program, perf_issues, empty_set, empty_set)
+                for (i in perf_issues) {
+                    if (i.code == code) {
+                        lines |> push(i.line)
                     }
-                    let empty_set : table<string>
-                    var perf_issues : array<LintIssue>
-                    perf_lint_collect_issues(program, perf_issues, empty_set, empty_set)
-                    var reported = 0
-                    var reported_line = -1
-                    for (i in perf_issues) {
-                        if (i.code == "PERF030") {
-                            reported++
-                            reported_line = i.line
-                        }
-                    }
-                    // line 9 is covered by the delete above it; line 10 is not - the move
-                    // at 9 consumed the release
-                    tt |> equal(reported, 1)
-                    tt |> equal(reported_line, 10)
                 }
             }
         }
+    }
+    return <- lines
+}
+
+[test(description = "PERF030 skips a move whose target was just released by delete and reports the next move")]
+def test_perf030_skips_move_after_delete(t : T?) {
+    // line 9 is covered by the delete above it; line 10 is not - the move
+    // at 9 consumed the release
+    let lines <- perf_issue_lines(t, perf030_fixture_path(), fixture_source(), "PERF030")
+    t |> equal(length(lines), 1)
+    if (length(lines) == 1) {
+        t |> equal(lines[0], 10)
+    }
+}
+
+def perf013_property_source() : string {
+    return [
+        /*  1 */ "options gen2",
+        /*  2 */ "",
+        /*  3 */ "struct Counter \{",
+        /*  4 */ "    raw : int",
+        /*  5 */ "\}",
+        /*  6 */ "",
+        /*  7 */ "def operator .count(var c : Counter) : int& \{",
+        /*  8 */ "    unsafe \{",
+        /*  9 */ "        return c.raw",
+        /* 10 */ "    \}",
+        /* 11 */ "\}",
+        /* 12 */ "",
+        /* 13 */ "def operator .count(c : Counter) : int => c.raw",
+        /* 14 */ "",
+        /* 15 */ "[export]",
+        /* 16 */ "def fixture_function() : int \{",
+        /* 17 */ "    var c = Counter(raw = 0)",
+        /* 18 */ "    c.count++",
+        /* 19 */ "    var plain = 0",
+        /* 20 */ "    plain += 1",
+        /* 21 */ "    return c.count + plain",
+        /* 22 */ "\}"
+    ] |> join("\n")
+}
+
+def perf013_fixture_path() : string =>
+    "{get_das_root()}/tests/lint/_perf013_property_fixture.das"  // virtual - not on disk
+
+[test(description = "PERF013 reports a written += 1 and not the += 1 the compiler makes from ++ on a property")]
+def test_perf013_skips_lowered_property_increment(t : T?) {
+    let lines <- perf_issue_lines(t, perf013_fixture_path(), perf013_property_source(), "PERF013")
+    t |> equal(length(lines), 1)
+    if (length(lines) == 1) {
+        t |> equal(lines[0], 20)
     }
 }
 

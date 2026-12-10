@@ -2119,7 +2119,8 @@ class PerfLintVisitor : AstVisitor {
     }
 
     def check_perf013_incdec(expr : ExprOp2?) : void {
-        if (expr.left == null || !is_workhorse_numeric_scalar(expr.left._type)) return
+        if (expr.genFlags.generated || expr.left == null
+            || !is_workhorse_numeric_scalar(expr.left._type)) return
         let rhs_one = is_const_one(expr.right)
         let rhs_neg = is_const_neg_one(expr.right)
         var delta = 0
