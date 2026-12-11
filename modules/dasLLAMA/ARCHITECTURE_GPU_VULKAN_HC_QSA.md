@@ -102,7 +102,10 @@ row, the column sums in registers. The router GEMV every home stamps (`GkRouterG
 thread walking four words a column at a time, eight columns a launch: 256 rows keep a tenth of a 188-SM card's warps
 busy, and the launch takes as long alone on the card as beside other work. The block is 512 threads a row where the rows
 then run in two waves or fewer and 256 past that (`tok_router_lanes`): rows past the card's resident threads run in
-waves, and a second wave costs less than a chain twice as long. The indexer's pooled keys are FP8 E4M3, a plain cast
+waves, and a second wave costs less than a chain twice as long - in the step, where the launch shares the card
+with the other stream's q/k/v projection: the indexer's 640 rows read 18.3 us on 512 threads a row and 25.4 on 256
+there, and the reverse alone on the card (17.2 against 11.7), so a lab that times the launch alone does not rank its
+block size. The indexer's pooled keys are FP8 E4M3, a plain cast
 of the normed key (`QsaPoolT` under `F8`; the halves beside them hold the bytes' values, for a prompt window's tile),
 and the token step scores them on the f16 product (`QsaScoreMmaCuT`): a warp takes sixteen of a row's blocks against
 the row's query heads, a lane's key words a hardware convert a pair of bytes (`cvt_e4m3x2_f16x2`). The scalar stamps
