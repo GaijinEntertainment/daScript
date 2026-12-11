@@ -52,6 +52,7 @@ let CUD_ALT_QSA_DENSE_ROWS = 16384l   //! `cuda_alt` bit 14: a token step whose 
 let CUD_ALT_HEAD_SIDE = 32768l   //! `cuda_alt` bit 15: the recurrent head's beta and alpha on a side stream beside its merged projection (`crd_dn_head`)
 let CUD_ALT_QSA_SIDE = 65536l    //! `cuda_alt` bit 16: an indexer layer's key chain on a side stream beside its q, k and v (`crd_attn_layer`)
 let CUD_ALT_ROUTER_NC16 = 262144l   //! `cuda_alt` bit 18: a routed layer's token router takes sixteen rows in one launch (`cud_router_half_enc_cols`)
+let CUD_ALT_EGU_ROWS = 524288l   //! `cuda_alt` bit 19: a step of several rows runs a superblock format's picked gate, up and activation in the one fused launch (`crd_moe_slot_rows`)
 let CUD_ALT_DN_STEP_WIDE = 131072l   //! `cuda_alt` bit 17: the recurrent step reading a half state eight elements a load (`crd_enc_dn_step`)
 
 //! whether the alternate shape `bit` of `cuda_alt` is asked

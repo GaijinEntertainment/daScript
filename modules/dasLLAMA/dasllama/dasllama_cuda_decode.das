@@ -2941,11 +2941,12 @@ def private crd_moe_slot_rows(r : CudRdec; var s : void?; L : CudLayer; nrows : 
     let dim = r.dim
     let nfe = r.nfe
     let k = r.k
-    if (nrows == 1l && crd_egu_on(L)) {   // the one-row step: the gate and up dots, the act and its requant in one dispatch, a workgroup an activated Q8_0 block
+    let fused_rows = kq_sb(L.fe1) && cud_alt(CUD_ALT_EGU_ROWS)   // a superblock stamp reads a slot's feed off its region record and carries no bias rows: every row's slots ride one launch
+    if (crd_egu_on(L) && (nrows == 1l || fused_rows)) {   // the gate and up dots, the act and its requant in one dispatch, a workgroup an activated Q8_0 block
         let a = g_cud_arenas[L.fe1]
-        var pcg = GemvArgs(n = uint(dim), d = uint(nfe), nreg = uint(k), ybase = 0u, lanes_per_row = gemv_lanes_per_row(L.fe1, dim),
+        var pcg = GemvArgs(n = uint(dim), d = uint(nfe), nreg = uint(k * nrows), ybase = 0u, lanes_per_row = gemv_lanes_per_row(L.fe1, dim),
             act = act_code(r.act_oai, r.is_gelu), bias_on = r.exps_bias ? 1u : 0u, gboff = uint(L.router_slot * r.ne * nfe))
-        cud_gemv_gu_enc(L.fe1, s, fixed_array(a.wq, a.ws, r.moe_meta1, xq, xs, r.egate, r.moe_meta3, r.moe_gb, r.moe_ub, r.moe_eidx, r.ehq, r.ehs), pcg, k * nfe / Q8_BLOCK_ELEMS)
+        cud_gemv_gu_enc(L.fe1, s, fixed_array(a.wq, a.ws, r.moe_meta1, xq, xs, r.egate, r.moe_meta3, r.moe_gb, r.moe_ub, r.moe_eidx, r.ehq, r.ehs), pcg, k * nrows * nfe / Q8_BLOCK_ELEMS)
     } else {
         crd_gemv(s, L.fe1, r.moe_meta1, xq, xs, r.egate, dim, nfe, 0u, k * nrows)
         crd_gemv(s, L.fe3, r.moe_meta3, xq, xs, r.eup, dim, nfe, 0u, k * nrows)
