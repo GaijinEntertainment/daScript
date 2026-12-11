@@ -247,7 +247,6 @@ kq_tts_pkst_k6_ln_silu_cls
 kq_tts_pkst_k6_tail_cls
 mark_word
 moe_gather_fp4_cls
-ngram_gather_nl4_cls
 nmt_attn_comb_cls
 nmt_attn_part_cls
 nmt_embed_q8_cls

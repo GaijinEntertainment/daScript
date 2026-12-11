@@ -16,8 +16,9 @@ options stack = 524288
 // and the nvfp4 K/V cells (the store, the shadow, the decode attention's stamps, the window tiles'
 // product stamps) whose stamp's text is an FP4-rung one, also skip on a card below compute
 // capability 120 (`FP4_RUNG_SM`), which compiles no kernel for such a text; and the deltanet
-// family's chunked form where its stamp does not compile (the compile gate reds that). The leak
-// gate never skips.
+// family's chunked form where its stamp does not compile (the compile gate reds that); the n-gram
+// gather's table past 4 GiB where the card has no table's bytes free past a GiB, or refuses the
+// block. The leak gate never skips.
 
 require dastest/testing_boost public
 require math
@@ -4927,64 +4928,122 @@ def test_cud_context_release(t0 : T?) {
     }
 }
 
-[test(description = "The device n-gram gather on an FP8 table lands every head's row of every ctx row exactly where the 64-bit hash puts it - a word's product with its multiplier, the products xored over the head's order, modulo the head's rows, past its first row - decoded a byte an element under the table's scale, on a table and multipliers whose products pass 32 bits")]
+//! the CUDA gather of `form` at `hd` over the table at `tab` - its heads' rows `base` rows on from `hs`'s - for `NGT_ROWS` ctx
+//! rows; the side plane back
+def private cud_ngram_run(form : NgtForm; hd : int; tab : uint64; ctx : array<uint>; hs : NgtHash; base : int) : array<float> {
+    var at = hs
+    for (o in at.off) {
+        o += base
+    }
+    var s = g_cud.stream
+    let width = NGT_HEADS * hd
+    var bufs = fixed_array(buf_upload(ctx, s), tab, buf_upload(ngt_hm(at), s), buf_fill(NGT_ROWS * width, Y_SENTINEL, s))
+    var pc = NgramDevArgs(n = uint(NGT_N), per = uint(NGT_PER), hd = uint(hd), scale = NGT_SCALE)
+    let wgs = int64(NGT_ROWS * NGT_HEADS)
+    if (form == NgtForm.nl4) {
+        enc_ngram_gather_nl4_cls(s, bufs, pc, wgs)
+    } elif (form == NgtForm.f16) {
+        enc_ngram_gather_f16_cls(s, bufs, pc, wgs)
+    } else {
+        enc_ngram_gather_f8_cls(s, bufs, pc, wgs)
+    }
+    cud_sync()
+    var got <- buf_download(bufs[3], NGT_ROWS * width, type<float>)
+    cuda_mem_free(bufs[0])
+    cuda_mem_free(bufs[2])
+    cuda_mem_free(bufs[3])
+    return <- got
+}
+
+//! `got` against the CPU decode of `tab` (the table's rows from its heads' first) under `hs` bit for bit, then the controls that
+//! must miss: multiplier 1's high word dropped, head 1's first row one row on, and for IQ4_NL every block's scale ignored
+def private cud_ngram_held(t : T?; tag : string; got : array<float>; tab : array<uint8>; ctx : array<uint>; form : NgtForm; hd : int; hs : NgtHash) {
+    check_rows(t, tag, got, ngt_ref(tab, ctx, form, hd, hs), BAR_EXACT, NGT_HEADS * hd)
+    var lo32 = hs
+    lo32.mult[1] &= 0xFFFFFFFFul
+    check_exceeds(t, "{tag}: the control hash with multiplier 1's high word dropped", got, ngt_ref(tab, ctx, form, hd, lo32), BAR_EXACT)
+    var moved = hs
+    moved.off[1]++
+    check_exceeds(t, "{tag}: the control with head 1's first row one row on", got, ngt_ref(tab, ctx, form, hd, moved), BAR_EXACT)
+    if (form == NgtForm.nl4) {
+        var flat = hs
+        flat.scaled = false
+        check_exceeds(t, "{tag}: the control decode with every block's scale ignored", got, ngt_ref(tab, ctx, form, hd, flat), BAR_EXACT)
+    }
+}
+
+//! the gather's ctx rows: `NGT_ROWS` rows of `NGT_N` token ids
+def private cud_ngram_ctx() : array<uint> =>
+    <- [for (i in range(NGT_ROWS * NGT_N)); hash_word(uint(i) * 2246822519u + 77u) % 248320u]
+
+//! `form`'s gather at `hd` over the whole table on the card, padded to a whole 16-byte word
+def private cud_ngram_case(t : T?; form : NgtForm; hd : int) {
+    let hs = ngt_hash()
+    var inscope tab <- ngt_table(form, hd, hs.off[NGT_HEADS - 1] + hs.vocab[NGT_HEADS - 1])
+    var inscope padded := tab
+    padded |> resize((length(tab) + 15) & ~15)
+    var inscope ctx <- cud_ngram_ctx()
+    let dev = buf_upload(padded, g_cud.stream)
+    var inscope got <- cud_ngram_run(form, hd, dev, ctx, hs, 0)
+    cuda_mem_free(dev)
+    cud_ngram_held(t, "ngram_gather {form} at hd {hd} ({ngt_row_bytes(form, hd)}-byte rows)", got, tab, ctx, form, hd, hs)
+}
+
+let private NGRAM_PAST_4G = 4294967296l   //! byte 2^32: the offset a 32-bit row product wraps at
+let private NGRAM_PAST_4G_SPAN = 50000l    //! the heads' rows' bytes below it
+
+//! IQ4_NL's gather at hd 160 over a table of 4 GiB and more on the card: the heads' rows sit around byte 2^32 - the rows below it, the
+//! row that crosses it and the rows past it written, the rest of the table never read -, every hashed row decoded off its 64-bit offset
+def private cud_ngram_past_4g(t : T?) {
+    let form = NgtForm.nl4
+    let hd = 160
+    let rb = int64(ngt_row_bytes(form, hd))
+    let hs = ngt_hash()
+    let rows = hs.off[NGT_HEADS - 1] + hs.vocab[NGT_HEADS - 1]
+    let base = int((NGRAM_PAST_4G - NGRAM_PAST_4G_SPAN) / rb)
+    let bytes = ((int64(base) + int64(rows)) * rb + 15l) & ~15l
+    if (int64(cuda_device_free_memory()) < bytes + (1l << 30l)) {
+        t |> skip("the card has no {bytes >> 20l} MB free past a GiB for a table past byte 2^32")
+        return
+    }
+    let dev = cuda_mem_alloc(uint64(bytes))
+    if (dev == 0ul) {
+        t |> skip("the card found no {bytes >> 20l} MB block ({cuda_last_error()})")
+        return
+    }
+    var inscope tab <- ngt_table(form, hd, rows)
+    var inscope ctx <- cud_ngram_ctx()
+    t |> success(cuda_memcpy_htod(dev + uint64(int64(base) * rb), unsafe(addr<void?>(tab[0])), uint64(long_length(tab)), g_cud.stream), "the heads' rows land on the card ({cuda_last_error()})")
+    var past = 0
+    for (r in range(NGT_ROWS)) {
+        for (h in range(NGT_HEADS)) {
+            past += (int64(base + ngt_row_of(ctx, r * NGT_N, h, hs)) * rb >= NGRAM_PAST_4G) ? 1 : 0
+        }
+    }
+    t |> success(past > 0 && past < NGT_ROWS * NGT_HEADS, "the hashed rows sit on both sides of byte 2^32 ({past} of {NGT_ROWS * NGT_HEADS} past it)")
+    var inscope got <- cud_ngram_run(form, hd, dev, ctx, hs, base)
+    cuda_mem_free(dev)
+    cud_ngram_held(t, "ngram_gather nl4 at hd 160 from table row {base} ({bytes >> 20l} MB on the card)", got, tab, ctx, form, hd, hs)
+}
+
+[test(description = "The device n-gram gather lands every head's row of every ctx row exactly where the 64-bit hash puts it - a word's product with its multiplier, the products xored over the head's order, modulo the head's rows, past its first row - on an FP8 table at hd 128, a half-float one at hd 48 and IQ4_NL ones at hd 128 and 160 (90-byte rows, off the word grid), bit for bit against the CPU decode, a 32-bit hash, a head moved a row on and, for IQ4_NL, the block scales ignored each missing; and on an IQ4_NL table past 4 GiB whose hashed rows sit on both sides of byte 2^32")]
 def test_cud_ngram_gather(t0 : T?) {
-    t0 |> run("CUDA n-gram gather (FP8 table) == the 64-bit hash and the byte decode on the CPU") <| @(t : T?) {
-        if (!ensure_ngram_gather_f8_cls()) {
+    t0 |> run("CUDA n-gram gather (FP8, half-float, IQ4_NL tables, rows on and off the word grid) == the CPU decode, bit for bit") <| @(t : T?) {
+        if (!(ensure_ngram_gather_f8_cls() && ensure_ngram_gather_f16_cls() && ensure_ngram_gather_nl4_cls())) {
             t |> skip("no CUDA device with NVRTC")
             return
         }
-        let n = 3
-        let per = 2
-        let heads = (n - 1) * per
-        let hd = 128
-        let rows = 37
-        let tab_rows = 3477
-        let scale = 0.0625
-        let mult = fixed_array(0x9E3779B97F4A7C15ul, 0xC2B2AE3D27D4EB4Ful, 0x165667B19E3779F9ul)
-        let vocab = fixed_array(1000u, 777u, 1200u, 500u)
-        let first = fixed_array(0u, 1000u, 1777u, 2977u)
-        var tab <- hashed_words(tab_rows * hd / 4, 2654435761u, 12345u)
-        var ctx <- [for (i in range(rows * n)); (uint(i) * 2246822519u + 77u) % 248320u]
-        var hm : array<uint>
-        hm |> reserve(2 * length(mult) + 2 * length(vocab))
-        for (m in mult) {
-            hm |> push(uint(m & 0xFFFFFFFFul))
-            hm |> push(uint(m >> 32ul))
+        cud_ngram_case(t, NgtForm.f8, 128)
+        cud_ngram_case(t, NgtForm.f16, 48)
+        cud_ngram_case(t, NgtForm.nl4, 128)
+        cud_ngram_case(t, NgtForm.nl4, 160)
+    }
+    t0 |> run("CUDA n-gram gather (IQ4_NL at hd 160) over a table past 4 GiB: the rows past byte 2^32 == the CPU decode, bit for bit") <| @(t : T?) {
+        if (!ensure_ngram_gather_nl4_cls()) {
+            t |> skip("no CUDA device with NVRTC")
+            return
         }
-        for (v, f in vocab, first) {
-            hm |> push(v)
-            hm |> push(f)
-        }
-        let s = g_cud.stream
-        var bufs = fixed_array(buf_upload(ctx, s), buf_upload(tab, s), buf_upload(hm, s), buf_fill(rows * heads * hd, Y_SENTINEL, s))
-        var pc = NgramGatherArgs(n = uint(n), heads = uint(heads), per = uint(per), hd = uint(hd), scale = scale)
-        enc_ngram_gather_f8_cls(g_cud.stream, bufs, pc, int64(rows * heads))
-        t |> success(cud_sync(), "n-gram gather: the launch completes ({cuda_last_error()})")
-        let got <- buf_download(bufs[3], rows * heads * hd, type<float>)
-        cuda_mem_free(bufs)
-        var bad = 0
-        var first_bad = -1
-        for (r in range(rows)) {
-            for (h in range(heads)) {
-                let ng = 2 + h / per
-                var mixed = uint64(ctx[r * n]) * mult[0]
-                for (j in range(1, ng)) {
-                    mixed ^= uint64(ctx[r * n + j]) * mult[j]
-                }
-                let trow = int(mixed % uint64(vocab[h])) + int(first[h])
-                for (i in range(hd)) {
-                    let b = (tab[(trow * hd + i) / 4] >> uint((i & 3) * 8)) & 255u
-                    let want = f8_e4m3_f32(b) * scale
-                    let at = (r * heads + h) * hd + i
-                    if (got[at] != want) {
-                        bad++
-                        first_bad = first_bad < 0 ? at : first_bad
-                    }
-                }
-            }
-        }
-        t |> equal(bad, 0, "every element is its table byte's value (first miss at {first_bad})")
+        cud_ngram_past_4g(t)
     }
 }
 

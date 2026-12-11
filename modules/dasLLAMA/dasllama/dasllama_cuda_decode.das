@@ -542,10 +542,10 @@ struct CudRdec {
     ngram_layer, ngram_ind, ngram_nrows, ngram_kern, ngram_dil, ngram_bkey, ngram_bval : int64
     ngram_fkey, ngram_fval : int   //! the key and value planes' format slots
     ngram_dev : bool             //! the home gathers the side input (`cud_rdec_ngram_table`): the table on the card or in a mapped host block
-    ngram_nl4 : bool             //! ... an IQ4_NL table, on its own stamp of the gather (`crd_ngram_gather`)
+    ngram_form : int             //! ... the table's form, an `NGRAM_FORM_*`, each on its own stamp of the gather (`crd_ngram_gather`)
     ngram_tab_dev, ngram_hm, pf_hcctx : uint64   //! ... the table's device address, the hash constants' plane, the window's ctx words
     ngram_tab_host : void?       //! ... the mapped host block where the table sits in page-locked host memory, else null
-    side_ctx_host : void?        //! ... a step's ctx words, mapped [nb x NGRAM_CTX_WORDS] (`side_ctx_dev` the device's address)
+    side_ctx_host : void?        //! ... a step's ctx words, mapped [nb x `NGRAM_CTX_WORDS`] (`side_ctx_dev` the device's address)
     side_ctx_dev, side_gat : uint64   //! ... and the rows gathered off them, [nb x ind]
     side_ctx_rows : int64        //! ... the rows of the step in flight whose side input is gathered on the card (0 = the host's rows in `side_host`)
     ngram_n, ngram_per, ngram_heads, ngram_hd : int64   //! ... the n-gram size, the heads an order, the heads, a head's elements
@@ -3693,9 +3693,11 @@ def private crd_hc_scatter(r : CudRdec; var s : void?; L : CudLayer; ffn : bool;
 
 //! the side rows of `nrows` rows' ctx words gathered on the card, on the table's stamp
 def private crd_ngram_gather(r : CudRdec; var s : void?; ctx, side : uint64; nrows : int64) {
-    var pcn = NgramGatherArgs(n = uint(r.ngram_n), heads = uint(r.ngram_heads), per = uint(r.ngram_per), hd = uint(r.ngram_hd), scale = r.ngram_scale)
-    if (r.ngram_nl4) {
+    var pcn = NgramDevArgs(n = uint(r.ngram_n), per = uint(r.ngram_per), hd = uint(r.ngram_hd), scale = r.ngram_scale)
+    if (r.ngram_form == NGRAM_FORM_NL4) {
         enc_ngram_gather_nl4_cls(s, fixed_array(ctx, r.ngram_tab_dev, r.ngram_hm, side), pcn, nrows * r.ngram_heads)
+    } elif (r.ngram_form == NGRAM_FORM_F16) {
+        enc_ngram_gather_f16_cls(s, fixed_array(ctx, r.ngram_tab_dev, r.ngram_hm, side), pcn, nrows * r.ngram_heads)
     } else {
         enc_ngram_gather_f8_cls(s, fixed_array(ctx, r.ngram_tab_dev, r.ngram_hm, side), pcn, nrows * r.ngram_heads)
     }
@@ -5693,73 +5695,70 @@ def cud_rdec_set_hc(hc, lr, n_sites : int64; norm_rows : array<float>; inject_ro
     return true
 }
 
-let private NGRAM_CTX_WORDS = 8l   //! a row's ctx words at the most (`ngram_ctx`'s eight)
 let private NGRAM_UP_CHUNK = 268435456l   //! the table goes up to the card 256 MB a copy
-let private NGRAM_CARD_SPARE = 8589934592l   //! `cuda_ngram` 3 puts the table on the card where this much stays free past it
 
-var private @scratch g_crd_ngram_ctx : array<uint>   //! the next prefill call's ctx words, [rows x n] (`cud_rdec_ngram_ctx`)
-var private g_crd_ngram_ctx_rows = 0l                //! ... the rows they cover; 0 once a call took them, or where none came
-
-//! RdecNgramCtxFn: the next prefill call's ctx words, kept until that call's windows gather them
-def cud_rdec_ngram_ctx(ctx : array<uint>; rows : int64) {
-    g_crd_ngram_ctx := ctx
-    g_crd_ngram_ctx_rows = rows
-}
-
-//! a step's side rows: where the call's ctx words came (`cud_rdec_ngram_ctx`) and cover `rows`, they land in the mapped block
-//! for the step's gather (`crd_hc_side`) and true comes back; else the host's rows are the step's
+//! a step's side rows: where the tier's kept ctx words (`rdec_ngram_ctx`) cover `rows`, they land in the mapped block for the
+//! step's gather (`crd_hc_side`) and true comes back; else the host's rows are the step's
 def private crd_side_ctx_take(var r : CudRdec; rows : int64) : bool {
     r.side_ctx_rows = 0l
-    let took = r.ngram_dev && g_crd_ngram_ctx_rows >= rows
+    let took = rdec_ngram_ctx_take(r.ngram_dev, rows)
     verify(!took || rows <= r.nb, "cud decode: a step's ctx words pass the step's rows")
-    g_crd_ngram_ctx_rows = 0l
     return false if (!took)
-    unsafe {
-        memcpy(r.side_ctx_host, addr<void?>(g_crd_ngram_ctx[0]), rows * r.ngram_n * 4l)
-    }
+    unsafe(memcpy(r.side_ctx_host, rdec_ngram_ctx_at(0l, r.ngram_n), rows * r.ngram_n * 4l))
     r.side_ctx_rows = rows
     return true
 }
 
-//! the word `set_ngram_table_` takes for the n-gram table's home `mode`
-def private crd_ngram_home_word(mode : int64) : string {
-    return "host" if (mode == NGRAM_TABLE_HOST)
-    return "card" if (mode == NGRAM_TABLE_CARD)
-    return "pinned" if (mode == NGRAM_TABLE_PINNED)
-    return "auto" if (mode == NGRAM_TABLE_AUTO)
-    return "{mode}"
+let private NGRAM_GATHER_REACH = 1l << 36l   //! the table's bytes the gather reaches: 2^32 words of 16 bytes (`NgramGatherT.row_word`)
+
+//! the gather's stamp of table form `form`, compiled on this card
+def private crd_ngram_cls_ensure(form : int) : bool {
+    return ensure_ngram_gather_nl4_cls() if (form == NGRAM_FORM_NL4)
+    return ensure_ngram_gather_f16_cls() if (form == NGRAM_FORM_F16)
+    return form == NGRAM_FORM_F8 && ensure_ngram_gather_f8_cls()
 }
 
-//! RdecNgramTableFn under `cuda_ngram`: the table's bytes as stored onto the card (1), into a page-locked host block the card's
-//! kernel reads (2), or the one of the two that fits (3); the hash constants as words (the multipliers lo, hi, then each head's rows
-//! and first row). A table the gather does not stamp, a hash past 32-bit rows, or no room keeps the host's gather, said on one line
+//! the host keeps the n-gram gather for `why` under the table's home `mode`, said on one line, the tier told
+def private crd_ngram_declined(why : string; mode : int64; words : string) : bool {
+    note_rdec_ngram_decline(why)
+    to_log(LOG_WARNING, "dasLLAMA cuda resident: the n-gram table's home {ngram_table_word(mode)} (DASLLAMA_GPU_NGRAM, or the server's ngram_table) asks the card to gather the side input, and {words} - the host gathers\n")
+    return false
+}
+
+//! RdecNgramTableFn under `gpu_ngram`: the table's bytes as stored onto the card (1), into a page-locked host block the card's
+//! kernel reads (2), or the one of the two that fits (3); the hash constants as words (`ngram_hash_words`). A table the gather
+//! does not stamp (`ngram_table_admits`), a table past the gather's 64 GiB of 16-byte words (`NgramGatherPins.reach` pins a
+//! nearer reach), or no room keeps the host's gather, the reason said on one line and to the tier (`rdec_ngram_decline`)
 def cud_rdec_ngram_table(tab : uint8 const?; rows, row_bytes : int64; ggml_type : int; scale : float; mult : array<uint64>; head_vocab, head_off : array<int64>; n, per, hd : int64) : bool {
     return false if (g_cud.dry || g_crd == null || !g_crd.ngram)
     var r & = unsafe(*g_crd)
     r.ngram_dev = false
     let mode = ngram_table_home()
-    return false if (mode == NGRAM_TABLE_HOST)
-    let heads = (n - 1l) * per
-    let f8 = ggml_type == GGML_TYPE_F8_E4M3 && row_bytes == hd && hd % 16l == 0l && rows * (hd / 16l) < 4294967296l && ensure_ngram_gather_f8_cls()
-    let nl4 = (ggml_type == GGML_TYPE_IQ4_NL && hd % 64l == 0l && row_bytes == hd / 32l * 18l && (rows * row_bytes) % 16l == 0l
-        && rows * (row_bytes / 4l) < 4294967296l && ensure_ngram_gather_nl4_cls())
-    var fits = ((f8 || nl4) && n >= 2l && n <= NGRAM_CTX_WORDS
-        && long_length(mult) >= n && long_length(head_vocab) >= heads && long_length(head_off) >= heads && heads * hd == r.ngram_ind)
-    for (h in range64(fits ? heads : 0l)) {
-        fits = fits && head_vocab[h] > 0l && head_vocab[h] < 4294967296l && head_off[h] >= 0l && head_off[h] + head_vocab[h] <= rows
-    }
-    if (!fits) {
-        to_log(LOG_WARNING, "dasLLAMA cuda resident: the n-gram table's home {crd_ngram_home_word(mode)} (DASLLAMA_CUDA_NGRAM, or the server's ngram_table) asks the card to gather the side input, and this table (GGML type {ggml_type}, {rows} rows of {row_bytes} bytes, {heads} heads of {hd}) has no gather stamp or its hash passes 32-bit rows - the host gathers\n")
+    if (mode == NGRAM_TABLE_HOST) {
+        note_rdec_ngram_decline(NGRAM_DECLINE_HOST)
         return false
     }
+    let pins = ngram_gather_pins_()
+    let heads = (n - 1l) * per
+    let form = pins.no_form ? NGRAM_FORM_NONE : ngram_table_admits(rows, row_bytes, ggml_type, mult, head_vocab, head_off, n, per, hd, r.ngram_ind)
+    if (form == NGRAM_FORM_NONE || !crd_ngram_cls_ensure(form)) {
+        return crd_ngram_declined(NGRAM_DECLINE_FORM, mode, "this table (GGML type {ggml_type}, {rows} rows of {row_bytes} bytes, {heads} heads of {hd}) is not an FP8, a half-float or an IQ4_NL table at a head of whole blocks the gather stamps")
+    }
     let bytes = rows * row_bytes
+    let reach = pins.reach > 0l ? pins.reach : NGRAM_GATHER_REACH
+    if (bytes >= reach) {
+        return crd_ngram_declined(NGRAM_DECLINE_REACH, mode, "the table's {bytes >> 20l} MB pass the gather's reach of {reach >> 20l} MB")
+    }
+    let alloc = (bytes + 15l) & ~15l   // the gather reads whole 16-byte words: the last row's last word may pass the table's bytes
     let t_up = ref_time_ticks()
-    let on_card = mode == NGRAM_TABLE_CARD || (mode == NGRAM_TABLE_AUTO && int64(cuda_device_free_memory()) >= bytes + NGRAM_CARD_SPARE)
+    if (pins.no_room) {
+        return crd_ngram_declined(NGRAM_DECLINE_ROOM, mode, "the table's {bytes >> 20l} MB found no room (pinned)")
+    }
+    let on_card = mode == NGRAM_TABLE_CARD || (mode == NGRAM_TABLE_AUTO && int64(cuda_device_free_memory()) >= alloc + NGRAM_CARD_SPARE)
     if (on_card) {
-        let dev = cuda_mem_alloc(uint64(bytes))
+        let dev = cuda_mem_alloc(uint64(alloc))
         if (dev == 0ul) {
-            to_log(LOG_WARNING, "dasLLAMA cuda resident: the n-gram table's {bytes >> 20l} MB found no room on the card ({cuda_last_error()}) - the host gathers\n")
-            return false
+            return crd_ngram_declined(NGRAM_DECLINE_ROOM, mode, "the table's {bytes >> 20l} MB found no room on the card ({cuda_last_error()})")
         }
         var at = 0l
         while (at < bytes) {
@@ -5772,42 +5771,31 @@ def cud_rdec_ngram_table(tab : uint8 const?; rows, row_bytes : int64; ggml_type 
         cud_sync()
         r.ngram_tab_dev = dev
     } else {
-        let hb = cuda_mem_alloc_host_mapped(uint64(bytes))
+        let hb = cuda_mem_alloc_host_mapped(uint64(alloc))
         if (hb.host == null) {
-            to_log(LOG_WARNING, "dasLLAMA cuda resident: the n-gram table's {bytes >> 20l} MB found no page-locked host block ({cuda_last_error()}) - the host gathers\n")
-            return false
+            return crd_ngram_declined(NGRAM_DECLINE_ROOM, mode, "the table's {bytes >> 20l} MB found no page-locked host block ({cuda_last_error()})")
         }
         unsafe(memcpy(hb.host, tab, bytes))
         r.ngram_tab_host = hb.host
         r.ngram_tab_dev = hb.dev
     }
-    var inscope hm : array<uint>
-    hm |> reserve(2l * (n + heads))
-    for (j in range64(n)) {
-        hm |> push(uint(mult[j] & 0xFFFFFFFFul))
-        hm |> push(uint(mult[j] >> 32ul))
-    }
-    for (h in range64(heads)) {
-        hm |> push(uint(head_vocab[h]))
-        hm |> push(uint(head_off[h]))
-    }
+    var inscope hm <- ngram_hash_words(mult, head_vocab, head_off, n, heads)
     r.ngram_hm = buf_upload(hm, g_cud.stream)
     let sc = cuda_mem_alloc_host_mapped(uint64(r.nb * NGRAM_CTX_WORDS * 4l))
     r.side_ctx_host = sc.host
     r.side_ctx_dev = sc.dev
     r.side_gat = cud_dev_zeroed(r.ngram_ind * 4l * r.nb)
     if (sc.host == null || r.side_gat == 0ul || r.ngram_hm == 0ul) {
-        to_log(LOG_WARNING, "dasLLAMA cuda resident: the n-gram gather's step planes found no room ({cuda_last_error()}) - the host gathers\n")
-        return false
+        return crd_ngram_declined(NGRAM_DECLINE_ROOM, mode, "the gather's step planes found no room ({cuda_last_error()})")
     }
     r.ngram_n = n
     r.ngram_per = per
     r.ngram_heads = heads
     r.ngram_hd = hd
     r.ngram_scale = scale
-    r.ngram_nl4 = nl4
+    r.ngram_form = form
     r.ngram_dev = true
-    to_log(LOG_INFO, "dasLLAMA cuda resident: the n-gram table ({bytes >> 20l} MB, {rows} rows) is {on_card ? "on the card" : "in page-locked host memory the card reads"} after {get_time_usec(t_up) / 1000} ms (home {crd_ngram_home_word(mode)}: DASLLAMA_CUDA_NGRAM, or the server's ngram_table): a device-home prompt window hashes and gathers its side rows on the card\n")
+    to_log(LOG_INFO, "dasLLAMA cuda resident: the n-gram table ({bytes >> 20l} MB, {rows} rows) is {on_card ? "on the card" : "in page-locked host memory the card reads"} after {get_time_usec(t_up) / 1000} ms (home {ngram_table_word(mode)}: DASLLAMA_GPU_NGRAM, or the server's ngram_table): a device-home prompt window hashes and gathers its side rows on the card\n")
     return true
 }
 
@@ -8727,8 +8715,7 @@ def private crd_prefill_hc_rows(var r : CudRdec; x_batch, cos_batch, side : arra
     for (sg in segs) {
         npos = max(npos, sg.row0 + sg.npos)
     }
-    let ctx_side = r.ngram && r.ngram_dev && g_crd_ngram_ctx_rows >= npos   // this call's side rows gather on the card off its ctx words
-    g_crd_ngram_ctx_rows = 0l
+    let ctx_side = r.ngram && rdec_ngram_ctx_take(r.ngram_dev, npos)   // this call's side rows gather on the card off its ctx words
     verify(long_length(x_batch) >= npos * dim && (!r.ngram || ctx_side || long_length(side) >= npos * ind), "cud prefill: the rows or the side rows are short of the prompt")
     crd_pf_ready(r, npos)
     if (!r.pf_hc_ready) {   //! ahead of the first window's feed, which lands the side rows in them
@@ -8737,7 +8724,7 @@ def private crd_prefill_hc_rows(var r : CudRdec; x_batch, cos_batch, side : arra
     crd_prefill_windows(r, cos_batch, segs, logits, experts) $(w0, wlen) {
         cuda_memcpy_htod(r.pf_x, unsafe(addr<void?>(x_batch[w0 * dim])), uint64(wlen * dim * 4l), g_cud.stream)
         if (ctx_side) {
-            cuda_memcpy_htod(r.pf_hcctx, unsafe(addr<void?>(g_crd_ngram_ctx[w0 * r.ngram_n])), uint64(wlen * r.ngram_n * 4l), g_cud.stream)
+            cuda_memcpy_htod(r.pf_hcctx, rdec_ngram_ctx_at(w0, r.ngram_n), uint64(wlen * r.ngram_n * 4l), g_cud.stream)
             crd_ngram_gather(r, g_cud.stream, r.pf_hcctx, r.pf_hcemb, wlen)
         } elif (r.ngram) {
             cuda_memcpy_htod(r.pf_hcemb, unsafe(addr<void?>(side[w0 * ind])), uint64(wlen * ind * 4l), g_cud.stream)

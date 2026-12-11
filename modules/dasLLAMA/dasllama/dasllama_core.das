@@ -135,9 +135,11 @@ def set_recurrent_state(precision : string) : bool {
 def set_ngram_table(home : string) : bool {
     //!@nolint
     //! Name where a hyper-connection model's n-gram table sits for a GPU home's gather, ahead of the model's load: ``host`` (the
-    //! host gathers each row and sends it), ``card`` (the table's bytes on the card, which hashes and gathers), ``pinned``
-    //! (page-locked host memory the card reads) or ``auto`` (the card where the table fits with room to spare, else pinned).
-    //! An empty word hands the choice back to the environment. False for any other word.
+    //! host gathers each row and sends it, on every GPU home), ``card`` (the table's bytes on the card, which hashes and
+    //! gathers), ``pinned`` (on the CUDA home page-locked host memory the card reads; on the Vulkan home ``card``) or ``auto``
+    //! (the card where the table fits with room to spare, else on the CUDA home pinned and on the Vulkan home the host's
+    //! gather). The Metal home gathers off the mapped image under every word but ``host``. An empty word hands the choice back
+    //! to the environment. False for any other word.
     return set_ngram_table_(home)
 }
 

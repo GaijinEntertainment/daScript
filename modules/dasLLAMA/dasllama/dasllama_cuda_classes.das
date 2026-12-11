@@ -9250,103 +9250,38 @@ class CuMoeGatherFp4 : MoeGatherFp4CuT {
     }
 }
 
-struct NgramGatherArgs {
-    n : uint       //! a row's ctx words: its token, then its n - 1 predecessors, an EOS where the gather's rule cuts
-    heads : uint   //! the heads a row gathers
-    per : uint     //! heads an n-gram order: head h hashes a row's first 2 + h / per ctx words
-    hd : uint      //! a head's elements, a multiple of 16
-    scale : float  //! the table's scale
-}
-
-//! the high word of a 32 x 32 product: the vocabulary carries no 64-bit integer, PTX does
-def u32_mulhi(a, b : uint) : uint => cuda_asm_value("mul.hi.u32 %0, %1, %2;", a, b)
-
-//! the 64-bit value (hi : lo) modulo `div`, as words
-def u64_rem_u32(hi, lo, div : uint) : uint
-    => cuda_asm_value("\{ .reg .u64 a, b; cvt.u64.u32 a, %1; shl.b64 a, a, 32; cvt.u64.u32 b, %2; or.b64 a, a, b; cvt.u64.u32 b, %3; rem.u64 a, a, b; cvt.u32.u64 %0, a; \}", hi, lo, div)
-
-//! the n-gram side input's gather on the device (`ngram_gather`'s hash and rows), a workgroup a (row, head): the head's hash of the
-//! row's ctx words - each word times its 64-bit multiplier, the products xored, modulo the head's rows, past its first row - then the
-//! table row decoded by the stamp (`tab_elem`): a byte an element, or under `NL4` IQ4_NL's 18-byte blocks of 32, a row starting on a word, not a quad
+//! the CUDA home's 64-bit words under the shared n-gram gather (`NgramGatherT`): PTX's, the vocabulary carrying no 64-bit integer
 [ |> template_struct_instance]
-class template NgramGatherCuT {
-    @ssbo @binding = 0 @role = "read" ctx : array<uint>        //! [rows x n] the ctx words
-    @ssbo @binding = 1 @role = "weight" tab16 : array<uint4>   //! the table as stored, a row `hd / 16` words
-    @ssbo @binding = 2 @role = "read" hm : array<uint>         //! the hash constants: n multipliers (lo, hi), then a head's (rows, first row)
-    @ssbo @binding = 3 @role = "write" side : array<float>     //! [rows x heads x hd] the side input rows
-    @kargs pa : NgramGatherArgs
-    @template_constant TG : uint = 32u   //!< the workgroup's lanes, four elements a lane a step
-    @template_constant NL4 : bool = false   //!< the table's rows are IQ4_NL blocks - a half-float scale, then 16 nibble bytes (the low nibbles the first 16 elements) - a lane an element of each block
-
-    def abstract tab_elem(b : uint) : float   //! the value of one stored code: a byte, or an IQ4_NL nibble before its block's scale
-
-    def ngram_gather_body {
-        let g = gl_WorkGroupID.x
-        let row = g / pa.heads
-        let h = g - row * pa.heads
-        let ng = 2u + h / pa.per
-        let t0 = ctx[row * pa.n]
-        var mlo = t0 * hm[0]
-        var mhi = u32_mulhi(t0, hm[0]) + t0 * hm[1]
-        var j = 1u
-        while (j < ng) {
-            let tj = ctx[row * pa.n + j]
-            mlo ^= tj * hm[2u * j]
-            mhi ^= u32_mulhi(tj, hm[2u * j]) + tj * hm[2u * j + 1u]
-            j++
-        }
-        let hb = 2u * pa.n + 2u * h
-        let trow = u64_rem_u32(mhi, mlo, hm[hb]) + hm[hb + 1u]
-        let dst = g * pa.hd
-        static_if (NL4) {
-            let lane = gl_LocalInvocationID.x
-            let rw = trow * (pa.hd / 64u * 9u)   // the row's first word: 18 bytes a block of 32
-            var blk = 0u
-            while (blk * 32u < pa.hd) {
-                let b0 = blk * 18u
-                let dw = rw + b0 / 4u
-                let d = unpackHalf2x16((quad_word(tab16[dw >> 2u], dw & 3u) >> ((b0 & 3u) * 8u)) & 0xFFFFu).x
-                let at = b0 + 2u + (lane & 15u)
-                let nw = rw + at / 4u
-                let nb = (quad_word(tab16[nw >> 2u], nw & 3u) >> ((at & 3u) * 8u)) & 255u
-                side[dst + blk * 32u + lane] = tab_elem(lane < 16u ? nb & 15u : nb >> 4u) * d
-                blk++
-            }
-        } else {
-            var e = gl_LocalInvocationID.x
-            while (e * 4u < pa.hd) {
-                let w = quad_word(tab16[trow * (pa.hd / 16u) + e / 4u], e & 3u)
-                side[dst + e * 4u] = tab_elem(w & 255u)
-                side[dst + e * 4u + 1u] = tab_elem((w >> 8u) & 255u)
-                side[dst + e * 4u + 2u] = tab_elem((w >> 16u) & 255u)
-                side[dst + e * 4u + 3u] = tab_elem(w >> 24u)
-                e += TG
-            }
-        }
-    }
+class template NgramGatherCuT : NgramGatherT {
+    def override mulhi(a, b : uint) : uint => cuda_asm_value("mul.hi.u32 %0, %1, %2;", a, b)
+    def override rem64(hi, lo, div : uint) : uint
+        => cuda_asm_value("\{ .reg .u64 a, b; cvt.u64.u32 a, %1; shl.b64 a, a, 32; cvt.u64.u32 b, %2; or.b64 a, a, b; cvt.u64.u32 b, %3; rem.u64 a, a, b; cvt.u32.u64 %0, a; \}", hi, lo, div)
 }
 
-//! the FP8 E4M3 table's stamp: a byte an element under the table's scale
+//! the FP8 E4M3 table's stamp of `NgramGatherT`: a byte an element under the table's scale
 [cuda_dispatch(name = "ngram_gather_f8_cls", grid = "wgs", params = "wgs : int64"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC_WINDOW.md#hc-window-chain")]
 class CuNgramGatherF8 : NgramGatherCuT {
-    def override tab_elem(b : uint) : float => f8_e4m3_f32(b) * pa.scale
-
     [cuda_kernel(local_size_x = 32, name = "ngram_gather_f8_cls_cuda")]
     def run {
         ngram_gather_body()
     }
 }
 
-//! the IQ4_NL table's stamp: a nibble's codebook value under its block's scale
+//! the half-float table's stamp of `NgramGatherT`
+[cuda_dispatch(name = "ngram_gather_f16_cls", grid = "wgs", params = "wgs : int64"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC_WINDOW.md#hc-window-chain")]
+class CuNgramGatherF16 : NgramGatherCuT {
+    override F16 = true
+
+    [cuda_kernel(local_size_x = 32, name = "ngram_gather_f16_cls_cuda")]
+    def run {
+        ngram_gather_body()
+    }
+}
+
+//! the IQ4_NL table's stamp of `NgramGatherT`: a nibble's codebook value under its block's scale
 [cuda_dispatch(name = "ngram_gather_nl4_cls", grid = "wgs", params = "wgs : int64"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC_WINDOW.md#hc-window-chain")]
 class CuNgramGatherNl4 : NgramGatherCuT {
     override NL4 = true
-
-    def override tab_elem(b : uint) : float {
-        let tbl = uint4(IQ4NL_WORD0, IQ4NL_WORD1, IQ4NL_WORD2, IQ4NL_WORD3)
-        let v = (tbl[int(b >> 2u)] >> ((b & 3u) * 8u)) & 0xFFu
-        return float(int(v)) - (v >= 128u ? 256.0 : 0.0)
-    }
 
     [cuda_kernel(local_size_x = 32, name = "ngram_gather_nl4_cls_cuda")]
     def run {

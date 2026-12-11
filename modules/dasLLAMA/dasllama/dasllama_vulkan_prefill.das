@@ -2558,6 +2558,14 @@ def private pf_hc_setup {
         let ind = g_rd.ngram_ind
         let hist_bytes = g_rd.regions * g_rd.ngram_nrows * hcd * 4l
         g_rd.pf_hcemb = make_call_buf(np * ind * 4l)
+        if (g_rd.ngram_dev) {   //! the window's ctx words and a gather set a table shard over them
+            let ctxbytes = np * NGRAM_CTX_WORDS * 4l
+            g_rd.pf_hcctx = make_call_buf(ctxbytes)
+            for (sh in g_rd.ngram_shards) {
+                sh.s_pf = set_ngram_gather_cls(fixed_array(g_rd.pf_hcctx, sh.dev, g_rd.ngram_hm_dev, g_rd.pf_hcemb),
+                    fixed_array(ctxbytes, rd_ngram_shard_bind(sh.bytes), g_rd.ngram_hm_bytes, np * ind * 4l), fixed_array(VHZ_COS, 0u, 0u, VHZ_COS))
+            }
+        }
         g_rd.pf_hcembq = make_device_buf(np * ind)
         g_rd.pf_hcembs = make_device_buf(np * (ind / Q8_BLOCK_ELEMS) * 4l)
         g_rd.pf_plekey = make_device_buf(np * hcd * 4l)
@@ -2990,6 +2998,7 @@ def private pf_run_hc(x_batch : array<float>; cos_batch : array<float>; side : a
     let hcd = hc * dim
     let ind = g_rd.ngram ? g_rd.ngram_ind : 0l
     assert(!g_rd.ngram || long_length(side) >= npos * ind, "vk prefill: the side rows are short of the prompt")
+    let ctx_side = g_rd.ngram && rdec_ngram_ctx_take(g_rd.ngram_dev, npos)   //! the call's ctx words came: each window gathers its rows on the device
     let cos_elems = g_rd.cos_elems
     g_rd.pf_head_rows = 0l
     let bp = pf_prologue_block()
@@ -3006,7 +3015,9 @@ def private pf_run_hc(x_batch : array<float>; cos_batch : array<float>; side : a
             rd_tok_row(pos0w, wlen)
             upload_region_at(g_rd.pf_x, 0l, addr<uint8 const?>(x_batch[int(w0 * dim)]), wlen * dim * 4l)
             upload_region_at(g_rd.pf_cos, 0l, addr<uint8 const?>(cos_batch[int(w0 * cos_elems)]), wlen * cos_elems * 4l)
-            if (g_rd.ngram) {
+            if (ctx_side) {
+                upload_region_at(g_rd.pf_hcctx, 0l, reinterpret<uint8 const?>(rdec_ngram_ctx_at(w0, g_rd.ngram_n)), wlen * g_rd.ngram_n * 4l)
+            } elif (g_rd.ngram) {
                 upload_region_at(g_rd.pf_hcemb, 0l, addr<uint8 const?>(side[int(w0 * ind)]), wlen * ind * 4l)
             }
             if (warm) {
@@ -3026,6 +3037,9 @@ def private pf_run_hc(x_batch : array<float>; cos_batch : array<float>; side : a
             var pcinit = GkHcInitArgs(dim = uint(dim), hc = uint(hc), rows = uint(wlen))
             enc_hc_init_cls(raw, h, g_rd.pf_s_hc_init, pcinit, (wlen * hcd + 255l) / 256l)
             pf_hc_ts(raw, "init")
+            if (ctx_side) {
+                rd_enc_ngram_gather(raw, h, wlen, true)
+            }
             var ffn_scatter_pending = false
             for (l in range64(g_rd.n_layers)) {
                 var L & = g_rd.layers[l]

@@ -190,6 +190,155 @@ def iq4_word(n : uint) : uint {
     return b0 | (b1 << 8u) | (b2 << 16u) | (b3 << 24u)
 }
 
+let NGRAM_FORM_NONE = -1      //! the n-gram table's form the discrete homes' device gathers stamp: none,
+let NGRAM_FORM_F8 = 0         //! ... an FP8 E4M3 byte an element,
+let NGRAM_FORM_F16 = 1        //! ... a half float an element,
+let NGRAM_FORM_NL4 = 2        //! ... IQ4_NL's 18-byte blocks of 32
+
+//! the form of an n-gram table of `ggml_type` at `row_bytes` a row of `hd` elements, an `NGRAM_FORM_*`
+def ngram_table_form(ggml_type : int; row_bytes, hd : int64) : int {
+    return NGRAM_FORM_F8 if (ggml_type == GGML_TYPE_F8_E4M3 && row_bytes == hd)
+    return NGRAM_FORM_F16 if (ggml_type == GGML_TYPE_F16 && row_bytes == 2l * hd)
+    return NGRAM_FORM_NL4 if (ggml_type == GGML_TYPE_IQ4_NL && hd % KQ_B32_ELEMS == 0l && row_bytes == hd / KQ_B32_ELEMS * int64(KQ_B32_QWORDS * 4u + KQ_IQ4NL32_SBYTES))
+    return NGRAM_FORM_NONE
+}
+
+//! the form a discrete home's device gather takes an n-gram table in (`ngram_table_form`), else `NGRAM_FORM_NONE`: an n-gram
+//! of `n` outside 2..`NGRAM_CTX_WORDS`, fewer multipliers or heads than the n-gram's, heads that do not fill the side row's
+//! `ind` elements, or a head whose rows pass the table or 32-bit row numbers keeps the host's gather
+def ngram_table_admits(rows, row_bytes : int64; ggml_type : int; mult : array<uint64>; head_vocab, head_off : array<int64>; n, per, hd, ind : int64) : int {
+    let heads = (n - 1l) * per
+    let form = ngram_table_form(ggml_type, row_bytes, hd)
+    return NGRAM_FORM_NONE if (form == NGRAM_FORM_NONE || n < 2l || n > NGRAM_CTX_WORDS || long_length(mult) < n
+        || long_length(head_vocab) < heads || long_length(head_off) < heads || heads * hd != ind)
+    for (h in range64(heads)) {
+        return NGRAM_FORM_NONE if (head_vocab[h] <= 0l || head_vocab[h] >= 4294967296l || head_off[h] < 0l
+            || head_off[h] + head_vocab[h] > min(rows, 4294967295l))
+    }
+    return form
+}
+
+//! the hash constants as the device gather reads them (`NgramGatherT.hm`): the `n` multipliers as (lo, hi) words, then each of
+//! the `heads` heads' (rows, first row)
+def ngram_hash_words(mult : array<uint64>; head_vocab, head_off : array<int64>; n, heads : int64) : array<uint> {
+    var hm : array<uint>
+    hm |> reserve(2l * (n + heads))
+    for (j in range64(n)) {
+        hm |> push(uint(mult[j] & 0xFFFFFFFFul))
+        hm |> push(uint(mult[j] >> 32ul))
+    }
+    for (h in range64(heads)) {
+        hm |> push(uint(head_vocab[h]))
+        hm |> push(uint(head_off[h]))
+    }
+    return <- hm
+}
+
+let NGRAM_LIVE_ALWAYS = 0xFFFFFFFFu   //! `NgramDevArgs.live`: every dispatch gathers
+
+struct NgramDevArgs {
+    n : uint       //! a row's ctx words: its token, then its n - 1 predecessors, an EOS where the gather's rule cuts
+    per : uint     //! heads an n-gram order: head h hashes a row's first 2 + h / per ctx words, (n - 1) x per heads a row
+    hd : uint      //! a head's elements
+    scale : float  //! the table's scale, an FP8 table's
+    h0 : uint      //! under `SHARDS` the shard's first head
+    nh : uint      //! ... the heads it holds: a workgroup a (row, head of the shard)
+    row0 : uint    //! ... its first table row
+    live : uint    //! ... the ctx plane's word that says its rows hold ctx words - 0 there leaves the side rows as the host staged them; `NGRAM_LIVE_ALWAYS` reads none
+}
+
+//! the n-gram side input's gather on the device (`ngram_gather`'s hash and rows), a workgroup a (row, head): the head's hash of
+//! the row's ctx words - each word times its 64-bit multiplier, the products xored, modulo the head's rows, past its first row
+//! - then the table row's bytes from its 64-bit offset, whatever their alignment, decoded by the stamp's form: an FP8 byte an
+//! element, under `F16` a half an element, under `NL4` IQ4_NL's blocks of 32. A home supplies the 64-bit words' two operations
+//! (`mulhi`, `rem64`) in its own spelling; under `SHARDS` a dispatch gathers one shard of whole heads
+[ |> template_struct_instance]
+class template NgramGatherT {
+    @ssbo @binding = 0 @role = "read" ctx : array<uint>        //! [rows x n] the ctx words
+    @ssbo @binding = 1 @role = "weight" tab16 : array<uint4>   //! the table as stored - under `SHARDS` the shard's rows -, as 16-byte words
+    @ssbo @binding = 2 @role = "weight" hm : array<uint>       //! `ngram_hash_words`: the n multipliers (lo, hi), then a head's (rows, first row)
+    @ssbo @binding = 3 @role = "write" side : array<float>     //! [rows x heads x hd] the side input rows
+    @kargs pa : NgramDevArgs
+    @template_constant NL4 : bool = false      //!< the table's rows are IQ4_NL blocks: a half-float scale, then 16 nibble bytes, the low nibbles the first 16 elements
+    @template_constant F16 : bool = false      //!< the table's rows are half floats
+    @template_constant SHARDS : bool = false   //!< a dispatch gathers the heads `pa.h0`.. of one shard, its rows from `pa.row0`, where the ctx plane's `live` word says so
+
+    def abstract mulhi(a, b : uint) : uint            //! the high word of a 32 x 32 product
+    def abstract rem64(hi, lo, div : uint) : uint     //! the 64-bit value (hi : lo) modulo `div`
+
+    //! where row `row` of `rb` bytes starts in the table read as 16-byte words: (the word, the byte inside it), the 64-bit byte
+    //! offset `row * rb` shifted through its high word - a table under 64 GiB
+    def row_word(row, rb : uint) : uint2 {
+        let lo = row * rb
+        return uint2((mulhi(row, rb) << 28u) | (lo >> 4u), lo & 15u)
+    }
+
+    //! byte `b` past the start of word `w0`
+    def tab_byte(w0, b : uint) : uint => (gk_quad_word(tab16[w0 + (b >> 4u)], (b >> 2u) & 3u) >> ((b & 3u) * 8u)) & 255u
+
+    //! the half float at byte `b` past the start of word `w0`, whatever its alignment
+    def tab_half(w0, b : uint) : float => unpackHalf2x16(tab_byte(w0, b) | (tab_byte(w0, b + 1u) << 8u)).x
+
+    def ngram_gather_body {
+        let g = gl_WorkGroupID.x
+        var nh = (pa.n - 1u) * pa.per
+        var h0 = 0u
+        var row0 = 0u
+        static_if (SHARDS) {
+            if (pa.live != NGRAM_LIVE_ALWAYS && ctx[pa.live] == 0u) return
+            nh = pa.nh
+            h0 = pa.h0
+            row0 = pa.row0
+        }
+        let row = g / max(1u, nh)
+        let h = h0 + (g - row * nh)
+        let ng = 2u + h / max(1u, pa.per)
+        let cb = row * pa.n
+        let t0 = ctx[cb]
+        var mlo = t0 * hm[0]
+        var mhi = mulhi(t0, hm[0]) + t0 * hm[1]
+        var j = 1u
+        while (j < ng) {
+            let tj = ctx[cb + j]
+            mlo = mlo ^ (tj * hm[2u * j])   // the SPIR-V emitter lowers no compound xor
+            mhi = mhi ^ (mulhi(tj, hm[2u * j]) + tj * hm[2u * j + 1u])
+            j++
+        }
+        let hb = 2u * pa.n + 2u * h
+        var rb = pa.hd
+        static_if (F16) {
+            rb = 2u * pa.hd
+        }
+        static_if (NL4) {
+            rb = pa.hd / KQ_B32_ELEMS_U * (KQ_B32_QWORDS * 4u + KQ_IQ4NL32_SBYTES)
+        }
+        let trow = rem64(mhi, mlo, max(1u, hm[hb])) + hm[hb + 1u] - row0
+        let at = row_word(trow, rb)
+        let w0 = at.x
+        let dst = (row * ((pa.n - 1u) * pa.per) + h) * pa.hd
+        let lane = gl_LocalInvocationID.x
+        static_if (NL4) {
+            var blk = 0u
+            while (blk * KQ_B32_ELEMS_U < pa.hd) {
+                let b0 = at.y + blk * (KQ_B32_QWORDS * 4u + KQ_IQ4NL32_SBYTES)
+                let nb = tab_byte(w0, b0 + KQ_IQ4NL32_SBYTES + (lane & 15u))
+                side[dst + blk * KQ_B32_ELEMS_U + lane] = iq4_lut(lane < 16u ? nb & 15u : nb >> 4u) * tab_half(w0, b0)
+                blk++
+            }
+        } else {
+            var e = lane
+            while (e < pa.hd) {
+                static_if (F16) {
+                    side[dst + e] = tab_half(w0, at.y + 2u * e)
+                } else {
+                    side[dst + e] = f8_e4m3_f32(tab_byte(w0, at.y + e)) * pa.scale
+                }
+                e += 32u
+            }
+        }
+    }
+}
+
 //! four nibble lanes to SIGNED int8 lanes, 2q - 15 a byte by arithmetic: no carry crosses a lane
 def iq3s4_word(n : uint) : uint {
     let v = (n & 0x0F0F0F0Fu) * 2u + 0x01010101u

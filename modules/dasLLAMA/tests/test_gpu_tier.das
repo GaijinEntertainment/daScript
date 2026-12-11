@@ -957,16 +957,22 @@ def test_unarmed_home_fails_the_load(t : T?) {
     }
 }
 
-[test(description = "`set_ngram_table_` names the n-gram table's home by word - host, card, pinned, auto - refuses any other word with the choice left as it stood, and hands the choice back to the environment on an empty word")]
+[test(description = "`set_ngram_table_` names the n-gram table's home by word - host, card, pinned, auto - each read back by `ngram_table_named` and named by `ngram_table_word`, refuses any other word with the choice left as it stood, and hands the choice back to the environment on an empty word, `ngram_table_named` then reading empty")]
 def test_ngram_table_words(t : T?) {
+    let named0 = ngram_table_named()
     for (word, home in fixed_array("host", "card", "pinned", "auto"), fixed_array(NGRAM_TABLE_HOST, NGRAM_TABLE_CARD, NGRAM_TABLE_PINNED, NGRAM_TABLE_AUTO)) {
         t |> success(set_ngram_table_(word), "`{word}` names a home")
         t |> equal(ngram_table_home(), home, "`{word}` is the home in force")
+        t |> equal(ngram_table_named(), word, "`{word}` reads back as the word named")
+        t |> equal(ngram_table_word(home), word, "home {home} is named `{word}`")
     }
     t |> success(!set_ngram_table_("gpu"), "a word that names no home is refused")
     t |> equal(ngram_table_home(), NGRAM_TABLE_AUTO, "the refused word left the choice as it stood")
+    t |> equal(ngram_table_named(), "auto", "the refused word left the named word as it stood")
     t |> success(set_ngram_table_(""), "an empty word is taken")
-    t |> equal(ngram_table_home(), g_env_vulkan.cuda_ngram, "the choice is the environment's again")
+    t |> equal(ngram_table_home(), g_env_vulkan.gpu_ngram, "the choice is the environment's again")
+    t |> equal(ngram_table_named(), "", "no word is named once the choice is the environment's")
+    t |> success(set_ngram_table_(named0), "the word read before the cell is put back (`{named0}`)")
 }
 
 [unused_argument(layers, nh, hs, ratio, top_k, half, seq, proj16, gains, freq, eps, mscale)]

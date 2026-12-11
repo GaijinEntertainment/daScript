@@ -62,7 +62,7 @@ at the identity map, `pf_ident_dev` / `pf_ones_dev`). The overlap ring is off fo
 a fence mid-window - and the device layers keep the MoE block.
 
 **The n-gram side input takes the panel form.** The window's side rows (`pf_hcemb`, [np x ind], the
-host's `ngram_gather` per position) requantize once - or convert to half floats where the half-float feed serves - the key and value GEMMs run over the rows, `PleGate`
+host's `ngram_gather` per position, or the device's where the table sits there) requantize once - or convert to half floats where the half-float feed serves - the key and value GEMMs run over the rows, `PleGate`
 (a workgroup a stream row, `rows > 0`) gates every row and writes its normed gated row into the panel
 (`pf_hpanel`) instead of the ring, `PleConv` reads a tap inside the window off the panel and a tap before
 it off the ring (`pos0` names the window's first position), and the window's last `min(rows, nrows)` panel
@@ -70,6 +70,23 @@ rows copy into the ring's slots (`pos % nrows`, the region the tok meta's `dnslo
 the window - the decode steps then advance the ring on the device (`Session.ple_ring_device`). A prompt
 served this way passes nothing to the CPU (the served-prefill counter `gpu_resident_prefills_` rises by one), and
 the deltanet state and the ring stay on the device as any other hybrid's do.
+
+**The side rows gather on the device where the table's home puts the table there (`vk_rdec_ngram_table`).** The table goes
+up as shards of whole heads (`VkNgramShard`), each under the 2 GiB a device may cap one allocation at, so a head's row is a
+byte offset inside its shard and a row need not start on a word. A dispatch a shard (`NgramGatherVkT`, the home's stamp of the
+discrete homes' `NgramGatherT`, a workgroup a row and head) hashes the row's ctx words - the tier keeps them a call
+(`rdec_ngram_ctx`) - through the 64-bit builtins
+(`umulhi`, `umod64`, on a device created with `shaderInt64`) and decodes the table row by the stamp's form: an FP8 byte,
+a half float, or IQ4_NL's 18-byte blocks at any head of whole blocks; a shard whose heads times the call's rows pass the
+device's workgroup count (`rd_ngram_wg_count`) gathers in several dispatches of whole heads. The window uploads its ctx words and gathers into
+`pf_hcemb` ahead of the first layer; the recorded token, N-row and verify commands copy the step's ctx plane and gather
+into `ple_emb_dev` over the rows the host staged, the plane's last word saying whether the call's rows are ctx words - a
+call whose ctx did not come keeps the host's rows. The table's home is every GPU home's word (`ngram_table`,
+`DASLLAMA_GPU_NGRAM`): `host` keeps the host's gather, `card` and `pinned` put the table on the device, and `auto`
+puts it there where the device's budget keeps `NGRAM_CARD_SPARE` free past it. A table the gather does not stamp, a
+device with no 64-bit integers, an n-gram outside 2 to `NGRAM_CTX_WORDS` words, a head of 2^32 rows or more or one
+reaching past the table or row 2^32 - 1, a head past a shard, a prompt window of more rows than one dispatch takes
+workgroups, `auto` with no room, or a shard the device does not allocate keeps the host's gather, said on one line.
 
 ### The window's experts streamed a layer at a time {#hc-stream-window}
 

@@ -19,7 +19,7 @@ full-suite run turns a one-arm fix into an afternoon.
 ./bin/daslang -jit modules/dasLLAMA/tests/run.das -- --suite stocked --exclude <file>   # the iteration form - drops a file the change does not reach
 ./bin/daslang -jit modules/dasLLAMA/tests/run.das -- --suite gpu-kernels       # the extended model-free pass - the Vulkan and CUDA device kernel files: no model and no test wall. On a box you keep it costs the tests' own work and no compile, because the GPU driver caches every kernel it compiled, and nothing where no device answers: run it beside model-free. Only a box that never ran it pays the driver's first compile of every kernel. The stocked suite runs these files first
 ./bin/daslang -jit modules/dasLLAMA/tests/run.das -- --suite wasm              # the kernel files with a wasm seat, as one wasm64 release under node; takes emcc, node and the wasm64 archives
-DASLLAMA_GPU=1 DASLLAMA_CUDA=1 ./bin/daslang -jit modules/dasLLAMA/tests/run.das -- --changed --only cuda,regions,resident_moe,embeddings,gptoss,gemma4_dense,gemma4_moe,gemma2_3,gemma4_e2b,mtp_gemma_drafter,resident_hybrid,resident_qwen2,resident_qwen3,resident_qwen_moe,resident_format_census,resident_llama,audio,whisper,gigaam,rnnt,vad,gemma4uv,gemma4v,gemma3v,qwen3v,qwen25v,vision_chat,dflash_drafter,tts_kitten,tts_kokoro,tts_pocket,test_nmt   # the CUDA home's pass: the run's CUDA files, the segmented window, the regions rig, the resident MoE files, the gemma, gpt-oss and drafter files (the DFlash2 drafter by its CUDA arm), and the audio and vision files whose tower twins run on the CUDA tower under the ask (each audio family by its `CUDA_AUDIO_FAMILIES` row), and the kitten, kokoro and pocket voice files, whose `@dev` forms serve the speech seats on the CUDA home
+DASLLAMA_GPU=1 DASLLAMA_CUDA=1 ./bin/daslang -jit modules/dasLLAMA/tests/run.das -- --changed --only cuda,regions,resident_moe,embeddings,gptoss,gemma4_dense,gemma4_moe,gemma2_3,gemma4_e2b,mtp_gemma_drafter,resident_hybrid,resident_hc_micro,resident_qwen2,resident_qwen3,resident_qwen_moe,resident_format_census,resident_llama,audio,whisper,gigaam,rnnt,vad,gemma4uv,gemma4v,gemma3v,qwen3v,qwen25v,vision_chat,dflash_drafter,tts_kitten,tts_kokoro,tts_pocket,test_nmt   # the CUDA home's pass: the run's CUDA files, the segmented window, the regions rig, the resident MoE files, the gemma, gpt-oss and drafter files (the DFlash2 drafter by its CUDA arm), and the audio and vision files whose tower twins run on the CUDA tower under the ask (each audio family by its `CUDA_AUDIO_FAMILIES` row), and the kitten, kokoro and pocket voice files, whose `@dev` forms serve the speech seats on the CUDA home
 ./bin/daslang -jit modules/dasLLAMA/tests/run.das -- --changed --poison-kv             # every child's K/V caches start as NaN (DASLLAMA_KV_INIT=poison): a read of a row no store wrote reds its cell; each session touches its whole cache, so the run's memory is not the product's
 ./bin/daslang -jit modules/dasLLAMA/tests/run.das -- --changed --min-memory-gb 0      # in a Linux container (a pod) the run reads the cgroup's memory limit: under 60 GB (the default floor, a fleet pod's class) it starts no child and says so on a MEMORY line; 0 turns the floor off. Around every child it reads the limit's counters: a kernel kill at the limit stops the run by name (MEMORY), limit hits alone are a line. A box outside a container reads no limit
 ./bin/daslang -jit modules/dasLLAMA/tests/run.das -- --area audio            # one area: audio | vision | tts | translate | llm | infra (comma list)
@@ -184,9 +184,9 @@ requires the Vulkan kernel classes unguarded, so a run with dasVulkan left out d
 whose name contains a token and drops the rest, each kept file on an `ONLY` line and the tokens on
 the `REPORT` line. The CUDA home's pass runs under `DASLLAMA_GPU=1` and the CUDA ask -
 `DASLLAMA_CUDA=1` or `set_gpu_home("cuda")` on a dasCUDA build (`cuda_tower_asked`) - beside the
-Vulkan home's whole run, never in its place: `--changed --only cuda,regions,resident_moe,embeddings,gptoss,gemma4_dense,gemma4_moe,gemma2_3,gemma4_e2b,mtp_gemma_drafter,resident_hybrid,resident_qwen2,resident_qwen3,resident_qwen_moe,resident_format_census,resident_llama,audio,whisper,gigaam,rnnt,vad,gemma4uv,gemma4v,gemma3v,qwen3v,qwen25v,vision_chat,dflash_drafter,tts_kitten,tts_kokoro,tts_pocket,test_nmt`
+Vulkan home's whole run, never in its place: `--changed --only cuda,regions,resident_moe,embeddings,gptoss,gemma4_dense,gemma4_moe,gemma2_3,gemma4_e2b,mtp_gemma_drafter,resident_hybrid,resident_hc_micro,resident_qwen2,resident_qwen3,resident_qwen_moe,resident_format_census,resident_llama,audio,whisper,gigaam,rnnt,vad,gemma4uv,gemma4v,gemma3v,qwen3v,qwen25v,vision_chat,dflash_drafter,tts_kitten,tts_kokoro,tts_pocket,test_nmt`
 (the CUDA files, the segmented window, the regions rig, the resident MoE files, whose fixtures
-read the armed home's witnesses, the gemma, gpt-oss, qwen35 hybrid, llama, drafter and Vulkan format census files that branch on
+read the armed home's witnesses, the gemma, gpt-oss, qwen35 hybrid, hc micro, llama, drafter and Vulkan format census files that branch on
 `gpu_want_cuda()`, and the audio and vision files whose tower twins seat on the CUDA tower under the ask -
 `_tower_twin`, `_audio_twin`, `_vision_forms` or a CUDA tower module -, and the voice files that require `_tts_parity`, whose `@dev` forms
 serve the speech seats on the armed home, and the translation file, whose device cells seat on the armed home's NMT driver; the tokens are `CUDA_PASS_ONLY` in
@@ -2998,9 +2998,9 @@ third, the CUDA home's alone (`_pool_room_fails`, skipping off it), loads the tr
 the host - the ask keeps the chain's host form, every routed layer's experts there, asserted - under the pool's no-room seat
 (`set_cuda_hot_fault_`), where the load fails naming the pool and the plan that charged it, and with the seat back, where it
 arms the pool. The
-carrier's `ssm_a` holds positive values (a decay past 1), so the window runs the per-token deltanet scan. Six cells are
-the Vulkan tier's, each skipping off the Vulkan home (`vulkan_home_asked`) and in a build without dasVulkan, and each
-compares the device's logits, not counters: the draft cut (`test_gpu_resident_hc_micro_draft_rows`: pinned at 4096 rows
+carrier's `ssm_a` holds positive values (a decay past 1), so the window runs the per-token deltanet scan. Eight cells are
+the Vulkan tier's, each skipping off the Vulkan home (`vulkan_home_asked`) and in a build without dasVulkan; six of them
+compare the device's logits, not counters: the draft cut (`test_gpu_resident_hc_micro_draft_rows`: pinned at 4096 rows
 through `set_vk_draft_rows_` no drafted id and no scored logit sits past the cut and every row under it is scored;
 pinned off, the same rounds draft past it), the whole form against the host form over a 40-token prompt and eight fed
 steps (`_whole_form`, which also holds the lane's minted router and indexer halves on the loaded model), the whole
@@ -3013,7 +3013,26 @@ reads, once it takes the region back, the rows of the session that never moved w
 exported to a 64-row page pool and imported into a fresh session finds the raw keys of its first and last 512 positions bit
 for bit (read through `rdec_qsa_rows`); with the carry off (`set_rdec_qsa_carry_probe`, put back) the first reads other rows and
 the second other keys - the controls - and a session whose rows went down with the carry off is refused by name as it
-takes a region with the carry back on.
+takes a region with the carry back on. `test_gpu_resident_hc_micro_indexer_codecs` holds the indexer over a block-codec
+mirror: the same one-region load under each mirror codec (`with_gpu_kv_dtype`, put back; the cell skips under
+`DASLLAMA_VK_KV32=1`, which arms the f32 mirror over every ask) - f16, then q8_0, tq4 and nvfp4 - each serving the codec asked,
+fed the 3400-token prompt and six steps (the prompt's length and the seven rows asserted): every block codec's rows within 0.3
+of a row's max of the f16 load's on the same ids (`feed_steps_within`, both argmax pieces logged), each row's f16 neighbour one
+step off outside the bar; each codec load's steps on its own pick-list stamp (`da_attn_<codec>_qsa_cls`) and none on the f16
+one or another codec's, the f16 load's on none of the codecs' (the counters' control); and each load's window on the
+indexer's tiles (the gather and masked tiles, either coopmat form), a 40-token prompt under the dense rows on the same load
+counting none (the control).
+`test_gpu_resident_hc_micro_ngram_gather` loads the trunk on the armed discrete home once a table home and pin
+(`ngram_arm`, the word and the pins put back as read) and feeds a device-home session, the one kind whose ctx words go to
+the device: under the table's home `card` the n-gram side input gathers on the device - the gather stamp dispatched - its
+rows the host gather's bit for bit over the prompt and six fed steps, each row against the next row apart (the control);
+under `host` the host keeps the gather and dispatches none,
+and under each pinned decline - a table the gather does not stamp, no room, on Vulkan no 64-bit shader integers or a prompt
+window wider than a dispatch, on CUDA a table past the gather's reach - it does too, naming that reason; on Vulkan a shard
+cap of the widest head's rows cuts the table into several shards whose rows are the one-shard load's bit for bit, a cap
+under that head keeps the host's gather by name, and under a 128-row window a dispatch capped at 128 workgroups gathers
+the heads in more dispatches, its rows the uncapped load's bit for bit. The cell skips on a Vulkan device with no 64-bit
+shader integers.
 `test_gpu_resident_hc.das` - stocked suite, `-jit` only; the whole-model resident driver on the hyper-connection
 carrier Qwen3.8-Flash-Next UD-IQ4_XS (three shards, the large tier, `DASLLAMA_GPU=1`) with its split head shard beside
 it (`DASLLAMA_MTP_HEAD`, `ARCHITECTURE_GPU_VULKAN_HC_MTP.md#hc-draft-head`, `#hc-verify-rows`): the wide residual's

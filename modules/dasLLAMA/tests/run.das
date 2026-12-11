@@ -499,7 +499,7 @@ let LLM_CORE_WITNESSES <- [
     "test_gpu_resident_qwen3.das",
     "test_kv_codec.das", "test_prefill.das" ]
 
-let CUDA_WITNESSES = "test_cuda_kernels.das,test_gpu_resident_llama.das,test_gpu_resident_hybrid.das,test_gpu_resident_qwen3.das,test_gpu_resident_qwen2.das,test_gpu_resident_qwen_moe.das,test_mtp_gemma_drafter.das,test_cuda_mint.das,test_gpu_resident_gptoss.das,test_gpu_resident_gemma4_dense.das,test_gpu_resident_gemma4_moe.das"
+let CUDA_WITNESSES = "test_cuda_kernels.das,test_gpu_resident_llama.das,test_gpu_resident_hybrid.das,test_gpu_resident_hc_micro.das,test_gpu_resident_qwen3.das,test_gpu_resident_qwen2.das,test_gpu_resident_qwen_moe.das,test_mtp_gemma_drafter.das,test_cuda_mint.das,test_gpu_resident_gptoss.das,test_gpu_resident_gemma4_dense.das,test_gpu_resident_gemma4_moe.das"
 let KV_CODEC_WITNESSES = "test_kv_codec.das,test_kv_codec_nvfp4.das,test_vulkan_kv_codec_kernels.das,test_gpu_resident_llama.das,test_gpu_resident_qwen3.das,test_gpu_resident_qwen2.das"
 let TOKENIZER_WITNESSES = ("test_tokenizer.das,test_tts_textnorm.das,test_chat.das,test_tok_seed.das," +
     "uncategorized__dasllama_internal_persistent_heap_stack_524288.das")

@@ -12,12 +12,14 @@ require dasllama/dasllama_math_gen   // bf16_bits - the affine fixture's scale a
 require dasllama/dasllama_gpu_math
 require dasllama/dasllama_par   // get_disp_count - the split legs' witness
 require dasllama/dasllama_load   // touch_ngram_span, stream_ngram_groups, merged_src
+require dasllama/dasllama_gpu_kernels_discrete   // ngram_table_form, ngram_table_admits: the discrete homes' device gather's admission
 require dasllama/dasllama_gguf   // GGUFMeta, GGUFTensorInfo: a tensor list built in memory
 require daslib/jobque_boost   // with_job_que - the threaded leg
 require math
 require strings   // nolint:STYLE030,LINT019 - find: the fit rule's reason words, inside the das_metal half
 require _compares
-require ?das_metal dasllama/dasllama_metal_decode   // nolint:STYLE030,LINT019 - metal_ngram_dev_fits, metal_ngram_dev_ws_why: the device gather's fit rule, inside the das_metal half
+require dasllama/dasllama_env   // nolint:STYLE030,LINT019 - g_env_metal.ngram_dev: the Metal gather's own knob, read inside the das_metal half
+require ?das_metal dasllama/dasllama_metal_decode   // nolint:STYLE030,LINT019 - metal_ngram_dev_fits, metal_ngram_dev_ws_why, metal_ngram_dev_why: the device gather's fit rule and its home, inside the das_metal half
 
 // Model-free gates for the qwen4exp mechanisms: the hyper-connection mixer and scatter against a
 // scalar reference on a synthetic fp32 model, and the n-gram hash gather (the hash, the EOS cut,
@@ -683,4 +685,63 @@ def test_ngram_dev_fits(t : T?) {
     } else {
         t |> skip("das_metal is not built on this platform")
     }
+}
+
+[test(description = "The Metal device n-gram gather stands down where the table's home is named the host: the reason names the knob and its word; with the home named the card the same shell is refused for another reason")]
+def test_metal_ngram_host_word(t : T?) {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        if (!g_env_metal.ngram_dev) {
+            t |> skip("DASLLAMA_METAL_NGRAM_DEV=0 answers ahead of the table's home")
+            return
+        }
+        var m = Model()
+        let named0 = ngram_table_named()
+        t |> success(set_ngram_table_("host"), "`host` names a home")
+        let host_why = metal_ngram_dev_why(m)
+        t |> success(set_ngram_table_("card"), "`card` names a home")
+        let card_why = metal_ngram_dev_why(m)
+        t |> success(set_ngram_table_(named0), "the word read before the cell is put back (`{named0}`)")
+        t |> success(find(host_why, "the n-gram table's home is the host") >= 0 && find(host_why, "DASLLAMA_GPU_NGRAM=0") >= 0,
+            "the host word stands the device gather down by name: '{host_why}'")
+        t |> success(!empty(card_why) && find(card_why, "home is the host") < 0,
+            "a shell under the card word is refused for another reason: '{card_why}'")
+    } else {
+        t |> skip("das_metal is not built on this platform")
+    }
+}
+
+[test(description = "`ngram_table_form` names the table a discrete home's device gather stamps: an FP8 E4M3 table at a byte an element, a half-float one at two bytes an element, an IQ4_NL one at whole 32-element blocks of 18 bytes, and none for any other - each form one byte a row off its own row bytes, IQ4_NL at a head off whole blocks, and a type the gather has no stamp for refused")]
+def test_ngram_table_form(t : T?) {
+    t |> equal(ngram_table_form(GGML_TYPE_F8_E4M3, 128l, 128l), NGRAM_FORM_F8, "FP8 at a byte an element")
+    t |> equal(ngram_table_form(GGML_TYPE_F8_E4M3, 129l, 128l), NGRAM_FORM_NONE, "FP8 a byte past its row: refused")
+    t |> equal(ngram_table_form(GGML_TYPE_F16, 96l, 48l), NGRAM_FORM_F16, "a half float at two bytes an element")
+    t |> equal(ngram_table_form(GGML_TYPE_F16, 48l, 48l), NGRAM_FORM_NONE, "a half-float table at a byte an element: refused")
+    t |> equal(ngram_table_form(GGML_TYPE_IQ4_NL, 90l, 160l), NGRAM_FORM_NL4, "IQ4_NL at five blocks of 18 bytes, a head of 160")
+    t |> equal(ngram_table_form(GGML_TYPE_IQ4_NL, 91l, 160l), NGRAM_FORM_NONE, "IQ4_NL a byte past its blocks: refused")
+    t |> equal(ngram_table_form(GGML_TYPE_IQ4_NL, 90l, 150l), NGRAM_FORM_NONE, "IQ4_NL at a head off whole 32-element blocks: refused")
+    t |> equal(ngram_table_form(GGML_TYPE_Q8_0, 136l, 128l), NGRAM_FORM_NONE, "a Q8_0 table, which no stamp decodes: refused")
+}
+
+[test(description = "`ngram_table_admits` takes a table in the form `ngram_table_form` names where the n-gram's ctx words, the hash constants and the heads fit the gather, and refuses an n-gram of one word or past the ctx plane's eight, too few multipliers or heads' rows, heads that do not fill the side row, an empty head, a head past the table's rows, and a form the gather does not stamp")]
+def test_ngram_table_admits(t : T?) {
+    let n = 3l
+    let per = 2l
+    let hd = 32l
+    let heads = (n - 1l) * per
+    var inscope mult <- [for (j in range64(NGRAM_CTX_WORDS)); uint64(j + 1l) * 0x9E3779B97F4A7C15ul]
+    var inscope vocab <- [100l, 120l, 90l, 110l]
+    var inscope off <- [0l, 100l, 220l, 310l]
+    let rows = 420l
+    let rb = hd
+    t |> equal(ngram_table_admits(rows, rb, GGML_TYPE_F8_E4M3, mult, vocab, off, n, per, hd, heads * hd), NGRAM_FORM_F8, "the fitting FP8 table is taken")
+    t |> equal(ngram_table_admits(rows, rb, GGML_TYPE_Q8_0, mult, vocab, off, n, per, hd, heads * hd), NGRAM_FORM_NONE, "a form the gather does not stamp")
+    t |> equal(ngram_table_admits(rows, rb, GGML_TYPE_F8_E4M3, mult, vocab, off, 1l, per, hd, 0l), NGRAM_FORM_NONE, "an n-gram of one word")
+    t |> equal(ngram_table_admits(rows, rb, GGML_TYPE_F8_E4M3, mult, vocab, off, NGRAM_CTX_WORDS + 1l, 1l, hd, NGRAM_CTX_WORDS * hd), NGRAM_FORM_NONE, "an n-gram past the ctx plane's words")
+    var inscope short_mult <- [for (j in range(2)); mult[j]]
+    t |> equal(ngram_table_admits(rows, rb, GGML_TYPE_F8_E4M3, short_mult, vocab, off, n, per, hd, heads * hd), NGRAM_FORM_NONE, "fewer multipliers than the n-gram's words")
+    t |> equal(ngram_table_admits(rows, rb, GGML_TYPE_F8_E4M3, mult, vocab, off, n, per, hd, heads * hd + 1l), NGRAM_FORM_NONE, "heads that do not fill the side row")
+    var inscope empty_head := vocab
+    empty_head[2] = 0l
+    t |> equal(ngram_table_admits(rows, rb, GGML_TYPE_F8_E4M3, mult, empty_head, off, n, per, hd, heads * hd), NGRAM_FORM_NONE, "a head with no rows")
+    t |> equal(ngram_table_admits(rows - 1l, rb, GGML_TYPE_F8_E4M3, mult, vocab, off, n, per, hd, heads * hd), NGRAM_FORM_NONE, "the last head's rows a row past the table's")
 }

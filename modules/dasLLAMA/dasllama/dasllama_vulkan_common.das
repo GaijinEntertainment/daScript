@@ -408,6 +408,7 @@ struct GpuState {
     vendor : uint            // VkPhysicalDeviceProperties.vendorID: an AMD device serves the load-ahead q8 GEMV (`vk_alt_gemv_by_vendor`)
     has_coopmat : bool       // device supports VK_KHR_cooperative_matrix (the f16/int8 tensor tiles)
     has_coopmat2 : bool      // device supports NV_cooperative_matrix2 (tensor-addressed wg tiles + decode fns)
+    has_int64 : bool         //! the device was created with shaderInt64: a kernel may take a 64-bit remainder (`umod64`)
     has_coopmat2_fa : bool   // ... plus the cm2 flash-attention trio (reductions, conversions, per-element ops), on a device created in cm2 mode
     has_bda : bool           // the device enabled bufferDeviceAddress (the coopmat2 creator alone does): storage buffers carry the device-address usage, allocation flag and query
     decvec_on : bool        // DASLLAMA_VK_DECVEC asked and the device reports the four-wide decode callback (a dry bake creates no pipelines and leaves it off)
@@ -426,6 +427,7 @@ struct GpuState {
     dev_bytes_of : table<uint64; int64>   //! a device buffer's bytes, for the counts its destroy takes back
     msr : int64              // maxStorageBufferRange — device-queried at init, config-supplied when dry
     max_wg_invocations : int64   // maxComputeWorkGroupInvocations — device-queried at init; a class whose workgroup is wider declines its seat
+    max_wg_count : int64 = 65535l   //! maxComputeWorkGroupCount[0], device-queried at init (the least a device reports where dry): a dispatch's most workgroups
     storage_align : int64    //! minStorageBufferOffsetAlignment, device-queried at init: a set binding past a buffer's start lands on a multiple of it
     @do_not_delete stacks : array<VkStack>
     // the resident driver's weight arenas, one per format present (see the arena section). Separate
@@ -1246,6 +1248,8 @@ def public vk_ext_roster(phys : VkPhysicalDevice) : array<VkExtEntry> {
         VkExtEntry(name = "computeFullSubgroups (subgroupSizeControl, Vulkan 1.3)", present = compute_full_subgroups_supported(phys),
             knob = "DASLLAMA_VK_FULLSG", off = !g_env_vulkan.vk_fullsg,
             rides = "full subgroups on the one-dimensional workgroups, an A/B arm off by default"),
+        VkExtEntry(name = "shaderInt64", present = shader_int64_supported(phys),
+            rides = "the n-gram side input's gather on the device, whose hash takes a 64-bit remainder; the host gathers without it"),
         VkExtEntry(name = "VK_EXT_memory_budget", present = device_extension_available(phys, "VK_EXT_memory_budget"),
             rides = "the live heap budget and usage the resident plan sizes against - one device-local heap's on a discrete card, every heap's summed on an integrated device; without it the plan reads the heap size"),
         VkExtEntry(name = "a host-visible, host-coherent memory type on a heap that is not device-local (the integrated device's host heap)", present = uma_spill_type(phys, 0xFFFFFFFFu) >= 0,
@@ -1325,6 +1329,7 @@ def private vk_device_flags : bool {
     // coopmat requested whenever supported — the fa twin needs it even in sdot4 GEMM mode
     g_gpu.has_coopmat = cooperative_matrix_supported(g_gpu.phys)
     g_gpu.has_coopmat2 = g_gpu.has_coopmat && cooperative_matrix2_supported(g_gpu.phys)
+    g_gpu.has_int64 = shader_int64_supported(g_gpu.phys)
     g_gpu.coopmat_mode = resolve_coopmat_mode(g_gpu.has_coopmat, g_gpu.has_coopmat2, int64(vk_subgroup_width(g_gpu.phys).width))
     // the mode conjunct stays: a device created off cm2 mode (`DASLLAMA_COOPMAT=mm`) enables no coopmat2 extension, and the feature probe alone would say yes
     g_gpu.has_coopmat2_fa = g_gpu.has_coopmat2 && g_gpu.coopmat_mode == COOPMAT_CM2 && cooperative_matrix2_fa_supported(g_gpu.phys)
@@ -1515,6 +1520,7 @@ def vk_moe_init : bool {
         to_log(LOG_INFO, "dasLLAMA vulkan tier: an integrated GPU - the prefill window submits one layer at a time (DASLLAMA_VK_CHUNK)\n")
     }
     g_gpu.max_wg_invocations = int64(pdp.limits.maxComputeWorkGroupInvocations)
+    g_gpu.max_wg_count = int64(pdp.limits.maxComputeWorkGroupCount[0])
     g_gpu.storage_align = int64(pdp.limits.minStorageBufferOffsetAlignment)
     // env-vs-auto resolution shared with the DlimConfiguration source (resolve_weight_cap)
     let heap = query_heap_info(g_gpu.phys)
@@ -2705,6 +2711,17 @@ struct RdChain {
     backoff_len : int
 }
 
+//! one shard of the n-gram table on the device: a run of whole heads under the device's allocation cap, with the sets its
+//! gather binds - the decode step's planes and the prefill window's
+struct VkNgramShard {
+    dev : uint64
+    bytes : int64
+    h0, nh : int64          //! the shard's first head, the heads it holds
+    row0 : int64            //! the shard's first table row
+    s_dec : VkDescriptorSet
+    s_pf : VkDescriptorSet
+}
+
 struct RDec {
     ready : bool
     tokens_served : int64
@@ -3090,8 +3107,18 @@ struct RDec {
     //! the n-gram side input before layer `ngram_layer`'s attention mixer (`vk_rdec_set_ngram`)
     ngram : bool
     ngram_layer, ngram_ind, ngram_nrows, ngram_kern, ngram_dil : int64
-    ple_emb_dev : uint64          //! the gathered heads row [ind], copied in-cmd from `ple_emb_host`
+    ple_emb_dev : uint64          //! the gathered heads row [ind], copied in-cmd from `ple_emb_host`, or gathered on the device under `ngram_dev`
     ple_emb_host : HostBuf
+    ngram_dev : bool              //! the home gathers the side input off the table's shards (`vk_rdec_ngram_table`)
+    ngram_form : int              //! ... the table's form, an `NGRAM_FORM_*`
+    ngram_n, ngram_per, ngram_heads, ngram_hd : int64   //! ... the n-gram size, the heads an order, the heads, a head's elements
+    ngram_scale : float
+    ngram_shards : array<VkNgramShard>
+    ngram_hm_dev : uint64         //! ... the hash constants: the multipliers as (lo, hi) words, then a head's (rows, first row)
+    ngram_hm_bytes : int64
+    ngram_ctx_host : HostBuf      //! ... a step's ctx words, [nb x `NGRAM_CTX_WORDS`], copied in-cmd to `ngram_ctx_dev`
+    ngram_ctx_dev : uint64
+    pf_hcctx : uint64             //! ... the prefill window's ctx words, [np x `NGRAM_CTX_WORDS`]
     pleq_dev, ples_dev : uint64   //! ... its Q8_0 image, the key and value GEMVs' feed
     plekey_dev, pleval_dev : uint64   //! the projections [hc x dim], [dim]
     plegated_dev : uint64         //! the gated value rows [hc x dim]

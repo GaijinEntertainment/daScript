@@ -366,7 +366,7 @@ no default stands in for it. An argument no flag claims - a flag and its value p
    * - ``--ngram-table``
      -
      - ``auto``
-     - Where a hyper-connection model's n-gram table sits for the CUDA home's gather (config key ``ngram_table``; the one home that reads it, the others gather on the host). Unset, it is ``auto`` unless the engine's ``DASLLAMA_CUDA_NGRAM`` names another home, and ``/config`` shows the key's own value: ``host`` (the host gathers each row and sends it), ``card`` (the table's bytes on the card, which hashes and gathers), ``pinned`` (page-locked host memory the card reads) or ``auto`` (the card where the table fits with room to spare, else pinned).
+     - Where a hyper-connection model's n-gram table sits for a GPU home's gather (config key ``ngram_table``; the CUDA and Vulkan homes read every value, the Metal home gathers off the mapped image at every value but ``host``). Unset, it is ``auto`` unless the engine's ``DASLLAMA_GPU_NGRAM`` names another home, and ``/config`` shows the key's own value: ``host`` (the host gathers each row and sends it, on every home), ``card`` (the table's bytes on the card, which hashes and gathers), ``pinned`` (on the CUDA home page-locked host memory the card reads; the Vulkan home takes it as ``card``) or ``auto`` (the card where the table fits with room to spare, else ``pinned`` on the CUDA home and the host's gather on the Vulkan home).
    * - ``--qsa-indexer``
      -
      - ``off``

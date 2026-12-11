@@ -12840,3 +12840,16 @@ Footprint, the pool's size at one session (`REVIEW_MEMORY.md`'s pair): the same 
 `--states f16`, `--windows 4`, each under `/usr/bin/time -l` after a pass that paid the JIT compile, two runs an arm. Peak
 memory footprint 31,083.7 and 31,083.8 MB at f32, 30,989.8 and 30,993.6 MB at f16 - a session's three state regions as
 halves; the four windows' scored steps 8.45 s at f32 and 8.34 s at f16.
+
+### The Vulkan home's device n-gram gather: the lasting allocations it adds (2026-12-11, STATED - computed from the geometry, no device measurement)
+
+Bytes, `n` the n-gram's words, `heads` = (n - 1) x the heads an order, `nb` = `RDEC_NROW_MAX` (16), `np` the window's
+rows. The table's shards (`VkNgramShard`, `vk_rdec_ngram_table`): each head's rows x the table row's bytes, whole heads a
+shard up to 2,147,418,112 bytes, each shard rounded up to 4 - at most the table plane's bytes, 10,986 MB on
+Qwen4-35B-A3B UD-IQ1_M and 19,531 MB on its NVFP4 file (the planes the 2026-12-09 entry on the CUDA home's kernel shapes
+puts up under `auto`; the load's `gathers on the device` log line prints the MB and the shard count). The hash words
+(`ngram_hm_dev`): 8 x (n + heads) - 152 at n 3 and 16 heads, 512 at n 8 and 56 heads. The token commands' ctx plane, a
+host and a device copy (`rd_ngram_ctx_bytes`): (8 nb + 1) x 4 - 516 at nb 16. The window's ctx plane (`pf_hcctx`):
+8 np x 4 - 16,384 at np 512, 65,536 at np 2048. The recurrent state slot's changed formula (`nvh x ds x ds` elements at
+2 bytes under the half state, 4 under floats) owes its peak-footprint and wall pair to the release re-mint
+(`followup_general.md` row 354).
