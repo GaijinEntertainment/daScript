@@ -352,6 +352,14 @@ namespace das {
     }
 
     TypeInfo * DebugInfoHelper::makeTypeInfo ( TypeInfo * info, const TypeDeclPtr & type ) {
+        if ( info ) {
+            auto shared = makeTypeInfo(nullptr, type);
+            if ( shared->hash ) {
+                *info = *shared;
+                if ( collectTypeDecls ) t2typeDecl[info] = type;
+                return info;
+            }
+        }
         // runtime TypeInfo stays flattened forever (FIXED_ARRAY_REWORK.md): chain dims emit
         // straight into info->dim; element fields read through elemType, whole-type semantics
         // (size, quals, gc, names) stay on the chain head
@@ -369,6 +377,7 @@ namespace das {
             auto it = tmn2t.find(mangledName);
             if ( it!=tmn2t.end() ) return it->second;
             info = debugInfo->makeNode<TypeInfo>();
+            info->hash = 0;
             tmn2t[mangledName] = info;
         }
         info->type = elemType->baseType;
