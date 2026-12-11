@@ -4064,6 +4064,15 @@ namespace das
         return out.str();
     }
 
+    uint64_t Variable::getMangledNameHash() const {
+        MangledNameOut out;
+        if ( module ) out << module->name << "::";
+        out << name << " ";
+        mangleTypeDecl(type, out, false);
+        out.put("", 1);
+        return hash_blockz64((const uint8_t *)(out.big.empty() ? out.buf : out.big.data()));
+    }
+
     void append ( TypeAliasMap & aliases, const TypeDeclPtr & td, bool viaPointer ) {
         auto mname = td->getMangledName();
         auto & aMain = aliases[mname];

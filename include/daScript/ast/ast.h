@@ -1146,7 +1146,7 @@ namespace das
     DAS_API DeferredModuleLoader getDeferredModuleLoader ();
     DAS_API bool guardModuleAvailable ( const string & name );
     DAS_API bool requireGuardAvailable ( const FileAccessPtr & access, const string & baseFile, const string & guard );
-    struct LazyBuiltinModule {
+    struct BuiltinModule {
         const char *    name;
         Module *        (*make) ();
     };
@@ -1796,7 +1796,7 @@ namespace das
         __forceinline void setJitSelected ( const Function * fn, bool selected ) { if ( selected || stateOf(fn) ) functionStates[fn].jitSelected = selected; }
         void clearJitSelection ();
         void clearIndices ();
-        void hashFunctions ( Context & context, const das_hash_map<int,Function *> & byIndex );
+        void hashFunctions ( Context & context, const vector<Function *> & byIndex );
         das_hash_map<const Function *, AstFuncLookup> functionLookups;
         AstFuncLookup & functionLookup ( const Function * fn );
         int                         newLambdaIndex = 1;
@@ -1970,13 +1970,13 @@ namespace das
         ProgramPtr      g_Program;
         bool            g_isInAot = false;
         Module *        modules = nullptr;
+        const BuiltinModule * builtinModules = nullptr;
         int             das_def_tab_size = 4;
         bool            g_resolve_annotations = true;
 
         vector<DynamicModuleInfo> *g_dyn_modules_resolve = nullptr;
         uint64_t        dataWalkerStringLimit = 0;
         bool            g_modulesInitialized = false;
-        const LazyBuiltinModule * lazyBuiltinModules = nullptr;
 
         void join ( const daScriptEnvironment & other );
 

@@ -1786,6 +1786,7 @@ namespace das {
         ModuleLibrary lib(this);
         lib.addBuiltInModule();
         addBuiltinDependency(lib, Module::require("rtti_core"), true);
+        addBuiltinDependency(lib, Module::require("strings"));
         registerAnnotations(lib);
         registerAnnotations1(lib);
         registerAnnotations2(lib);

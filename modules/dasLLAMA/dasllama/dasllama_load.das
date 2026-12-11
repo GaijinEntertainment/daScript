@@ -2043,9 +2043,6 @@ def private ple_kind_f32(m : GGUFMeta; layers : int64; kind : string) : bool {
     return f32
 }
 
-//! a device driver on this load reads the shared expert and the tied classifier off planes of their own: an armed GPU tier, or a Metal mode
-def private device_reads_side_planes() : bool => moe_gpu_tier_installed() || get_metal_mode() != MetalMode.off
-
 //! the file's index of `name`'s `.scale` companion, -1 when it carries none; a companion on a plane served in any other format
 //! is refused, since only the NVFP4 planes' epilogue applies it
 def private scale_tensor_index(m : GGUFMeta; name : string; fmt : KqFmt) : int {

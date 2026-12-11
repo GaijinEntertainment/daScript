@@ -440,23 +440,6 @@ struct private SF2Biquad {
     active : bool = false
 }
 
-def private sf2_biquad_setup(var bq : SF2Biquad&; fc_normalized : float) {
-    // fc_normalized = cutoff_hz / sample_rate (0 to 0.5)
-    // QInv must be set before calling this
-    if (fc_normalized >= 0.499) {
-        bq.active = false
-        return
-    }
-    bq.active = true
-    let K = tan(double(PI) * double(fc_normalized))
-    let KK = K * K
-    let norm = 1.0lf / (1.0lf + K * bq.q_inv + KK)
-    bq.a0 = KK * norm
-    bq.a1 = 2.0lf * bq.a0
-    bq.b1 = 2.0lf * (KK - 1.0lf) * norm
-    bq.b2 = (1.0lf - K * bq.q_inv + KK) * norm
-}
-
 [never_fast_math]
 def private sf2_biquad_tick(var bq : SF2Biquad&; input : float) : float {
     if (!bq.active) return input

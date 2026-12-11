@@ -18,7 +18,7 @@ namespace das {
     };
 
     // src/ast/ARCHITECTURE.md#program-scoped-symbol-state
-    void linkProgram ( Program * program, TextWriter & logs ) {
+    void linkProgram ( Program * program, TextWriter & logs, vector<Function *> & linkedFunctions ) {
         auto & library = program->library;
         auto thisModule = program->thisModule.get();
         library.foreach([&](Module * pm) -> bool {
@@ -34,6 +34,7 @@ namespace das {
         program->totalFunctions = 0;
         program->globalStringHeapSize = 0;
         CountConstStrings strings;
+        bool countStrings = !program->isCompilingMacros;
         auto log = program->options.getBoolOption("log_stack");
         if ( log ) {
             logs << "INIT STACK SIZE:\t" << program->globalInitStackSize << "\n";
@@ -41,10 +42,12 @@ namespace das {
         }
         library.foreach([&](Module * pm) -> bool {
             for ( auto & func : pm->functions.each() ) {
-                if ( program->isUsed(func) && !func->builtIn && !func->isTemplate ) {
+                if ( func->builtIn ) continue;
+                if ( program->isUsed(func) && !func->isTemplate ) {
                     auto index = program->totalFunctions++;
                     program->setIndex(func, index);
-                    if ( func->body ) func->body->visit(strings);
+                    linkedFunctions.push_back(func);
+                    if ( countStrings && func->body ) func->body->visit(strings);
                     if ( log ) {
                         logs << "\t" << index << "\t" << func->totalStackSize << "\t" << func->getMangledName();
                         if ( func->init ) {
@@ -61,7 +64,7 @@ namespace das {
                         logs << "\n";
                     }
                 }
-                else if ( !func->builtIn ) {
+                else {
                     program->setIndex(func, -2);
                 }
             }
@@ -75,7 +78,7 @@ namespace das {
                 if (program->isUsed(var)) {
                     auto index = program->totalVariables++;
                     program->setIndex(var, index);
-                    if ( var->init ) var->init->visit(strings);
+                    if ( countStrings && var->init ) var->init->visit(strings);
                     if ( log ) {
                         logs << "\t" << index << "\t"  << var->stackTop << "\t"
                             << var->type->getSizeOf() << "\t" << var->getMangledName() << "\n";
