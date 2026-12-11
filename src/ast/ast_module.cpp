@@ -259,7 +259,7 @@ namespace das {
         m->module_gc_root->typeRemap = nullptr;
     }
 
-    static void initializeLazyModule ( Module * m, gc_root * from ) {
+    static void initializeLateModule ( Module * m, gc_root * from ) {
         if ( !m->initDependencies() ) {
             DAS_FATAL_ERROR("Unable to initialize module %s\n", m->name.c_str());
         }
@@ -381,18 +381,9 @@ namespace das {
         modules = other.modules;
     }
 
-    static Module * findBoundModule ( const string & name ) {
-        Module * found = nullptr;
-        Module::foreach([&](Module * m) {
-            if ( m->name == name ) found = m;
-            return found == nullptr;
-        });
-        return found;
-    }
-
-    static Module * constructLazyBuiltinModule ( const string & name ) {
+    static Module * constructBuiltinModule ( const string & name ) {
         auto env = daScriptEnvironment::getBound();
-        auto lm = env->lazyBuiltinModules;
+        auto lm = env->builtinModules;
         while ( lm && lm->name && name != lm->name ) ++lm;
         if ( !lm || !lm->name ) return nullptr;
         if ( !env->g_modulesInitialized ) {
@@ -401,14 +392,18 @@ namespace das {
         }
         gc_guard scope;
         auto m = lm->make();
-        initializeLazyModule(m, &scope.guard_root);
+        initializeLateModule(m, &scope.guard_root);
         return m;
     }
 
     Module * Module::require ( const string & name ) {
         if ( !daScriptEnvironment::getBound() ) return nullptr;
-        if ( auto m = findBoundModule(name) ) return m;
-        return constructLazyBuiltinModule(name);
+        for ( auto m = daScriptEnvironment::getBound()->modules; m != nullptr; m = m->next ) {
+            if ( m->name == name ) {
+                return m;
+            }
+        }
+        return constructBuiltinModule(name);
     }
 
     Module * Module::requireEx ( const string & name, bool allowPromoted, const string & requireName, const string & expectedFileName ) {
@@ -440,7 +435,7 @@ namespace das {
                 }
             }
         }
-        return constructLazyBuiltinModule(name);
+        return constructBuiltinModule(name);
     }
 
     Type Module::getOptionType ( const string & optName ) const {
