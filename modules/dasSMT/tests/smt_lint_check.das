@@ -108,7 +108,7 @@ def check_fixture(path : string) {
 def main() : int {
     let here = dir_name(get_das_root() + "/modules/dasSMT/tests/x")
     for (f in ["smt001_unreachable_branch.das", "smt002_always_true_condition.das",
-               "smt003_definite_defects.das"]) {
+               "smt003_definite_defects.das", "smt009_inline.das"]) {
         check_fixture(path_join(here, f))
     }
     if (g_failures != 0) {

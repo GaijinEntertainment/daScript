@@ -133,25 +133,26 @@ def h(a : int) : int {
 Only an `UNSAT` verdict is ever reported; every other outcome is silence, so the
 pass under-reports rather than guessing.
 
-- **Integer overflow.** `int` is modeled as unbounded SMT `Int`, which does not
-  wrap. Before reporting, every integer add/sub/mul/negate feeding the decision
-  must be provably inside the 32-bit signed range under the path condition - so a
-  genuine overflow guard (`let b = a + 1; if (b < a)`) stays silent, and so does
-  any condition whose arithmetic operands are unbounded.
-- **Only `int`, `bool`, `float`, `double`.** Other integer widths and `uint` are
-  opaque: the overflow bound above is written for 32-bit signed, and `%` / `/`
-  truncate toward zero in das, which neither `Z3_mk_mod` nor `Z3_mk_rem` matches.
-  For the same reason integer `/` and `%` are not translated.
+- **Integer wrap is real.** Every integer width, including `int`, is a
+  bitvector of that width, so `+` `-` `*` wrap. A genuine overflow guard
+  (`let b = a + 1; if (b < a)`) stays silent because it is satisfiable at the
+  top of the range.
+- **`&` `|` `^` `~` and integer width casts are translated.** `uint8(a)` keeps
+  the low 8 bits; a widening cast sign-extends or zero-extends. Shifts and
+  integer `/` `%` are not translated as values — `/` and `%` still truncate
+  toward zero, which the bitvector division operators do not match. A shift
+  count proven outside `0 .. 31` is still SMT006.
 - **Floats are exact IEEE**, via the FPA theory rather than `SReal`, so `x != x`
   is correctly treated as reachable (NaN) and `0.1 + 0.2 == 0.3` as false.
-  Int<->float casts are *not* translated - unbounded `Int -> Real -> FP` is not
-  decidable in practice (it times out on trivial goals).
+  Int<->float casts are not translated.
 - **Anything aliased is untracked.** A local whose address is taken, that is
   passed where a callee could write it, or that a closure can reach, is re-read as
   a fresh unknown every time.
 - **Loops run once, abstractly.** Everything a loop body writes is forgotten
   before and after it, so no fact crosses the loop edge.
-- **Calls, fields and indices are opaque**, and each *occurrence* gets its own
+- **A call is inlined only when the callee is a single `return`** of by-value
+  `int`, `bool`, `float`, `double`, or another modeled integer width. Every other
+  call, and every field and index, is opaque, and each *occurrence* gets its own
   unknown - two reads of `p.x` are never assumed equal.
 - **Anything a callee might write is untracked.** A parameter is treated as writable
   unless its type is `const` - arrays, tables and structs pass by reference *without*
@@ -174,14 +175,18 @@ pass under-reports rather than guessing.
 
 ### Budget
 
-Every query carries a Z3 timeout, because FPA is bit-blasted and unbounded `*` is
-nonlinear. Defaults: 250 ms per query, 200 queries per function, translation depth
+Every query carries a Z3 timeout, because FPA and bitvector arithmetic are
+bit-blasted. Defaults: 250 ms per query, 200 queries per function, translation depth
 64. Override per module:
 
 ```das
 options _smt_lint_timeout_ms = 500
 options _smt_lint_max_queries = 400
+options _smt_lint_no_timeout = true
 ```
+
+`_smt_lint_no_timeout` does not set a Z3 timeout, so a query runs until it
+returns. The query count is unchanged.
 
 `options _smt_lint_stats = true` prints per-run counters (functions and `if`s seen,
 and why each was or was not queried). That is how the class-method coverage gap was
