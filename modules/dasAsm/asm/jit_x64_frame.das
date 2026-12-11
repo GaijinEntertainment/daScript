@@ -992,6 +992,13 @@ class JitFrame : AstConstVisitor {
     return_stubs : array<ReturnStub>
     backs : array<int>      //! where each epilogue's `add rsp` keeps the frame's size
     last_leave : int = -1   //! where the latest jump to the epilogue is
+    //! the latest move `result` made of a general scratch register into a
+    //! pool one: the two registers, and where the move's bytes start and
+    //! end
+    moved_from : Reg = Reg.none
+    moved_to : Reg = Reg.none
+    moved_start : int = -1
+    moved_end : int = -1
     statement : uint64      //! the block statement being visited: its value is not wanted
     //! the last statement a handler lowered; any other statement fails
     //! the function
@@ -1969,11 +1976,44 @@ class JitFrame : AstConstVisitor {
         if (d == Reg.none) {
             to_slot(e, r, bits, lanes)
         } else {
+            let start = length(prog.a.code)
             load(d, Loc(kind = LocKind.reg, reg = r))
+            if (!is_xmm(r)) {
+                note_move(d, r, start)
+            }
             set_loc(e,
                     Loc(kind = LocKind.reg, reg = d, bits = value_width(bits, lanes),
                         fp = is_xmm(r), lanes = lanes))
         }
+    }
+
+    //! notes the move of the scratch register `from` into the pool
+    //! register `to` that starts at `start` and ends the code
+    def note_move(to, from : Reg; start : int) {
+        moved_from = from
+        moved_to = to
+        moved_start = start
+        moved_end = length(prog.a.code)
+    }
+
+    //! the register `r` holds, as `unmoved` gives it to a consumer
+    def unmoved_reg(r : Reg) : Reg =>
+        unmoved(Loc(kind = LocKind.reg, reg = r)).reg
+
+    //! `l` for a consumer that reads it once, in the next instruction it
+    //! emits, and is its last: a value `result` has just moved out of a
+    //! scratch register is read where it was, and the move is taken back.
+    //! A label bound at the move or after it keeps the move: code jumps
+    //! there
+    def unmoved(l : Loc) : Loc {
+        return l if (l.kind != LocKind.reg || moved_end != length(prog.a.code) || l.reg != moved_to
+                     || prog.a.bound_last >= moved_start)
+        prog.a.code |> resize(moved_start)
+        moved_end = -1
+        owner[owner_of(l.reg)] = 0ul
+        var res = l
+        res.reg = gp(bits_of(l.reg), index_of(moved_from))
+        return res
     }
 
     //! `op dst, r`; an operand no instruction form takes directly goes
@@ -2038,7 +2078,7 @@ class JitFrame : AstConstVisitor {
                 if (l.fp) {
                     put(slot_mem(s), l.reg, l.bits)
                 } else {
-                    prog.a |> mov(slot_mem(s), l.reg)
+                    prog.a |> mov(slot_mem(s), unmoved_reg(l.reg))
                 }
                 locs |> insert(k,
                                Loc(kind = LocKind.mem, mem = slot_mem(s), bits = l.bits, fp = l.fp,
@@ -2625,7 +2665,7 @@ class JitFrame : AstConstVisitor {
         if (l.fp) {
             load(Reg.xmm0, l)
         } elif (result_in_rax()) {
-            let r = read_reg(l, 0)
+            let r = read_reg(unmoved(l), 0)
             if (index_of(r) != 0) {
                 let width = bits_of(r) == 64 ? 64 : 32
                 prog.a |> mov(gp(width, 0), gp(width, index_of(r)))

@@ -2295,7 +2295,7 @@ class JitVisitor : JitFrame {
         } elif (reg != Reg.none) {
             if (arg.init != null) {
                 let l = take_operand(arg.init)
-                load(reg, l)
+                load(reg, unmoved(l))
                 release(l)
             } elif (is_xmm(reg)) {
                 prog.a |> sse(Sse.xorps, reg, reg)
@@ -2331,7 +2331,7 @@ class JitVisitor : JitFrame {
             release(src)
         } elif (arg.init != null) {
             let l = take_operand(arg.init)
-            store(home, l, bits)
+            store(home, unmoved(l), bits)
             release(l)
         } elif (bits > 64) {
             load(Reg.xmm0, Loc(kind = LocKind.imm, fp = true))
@@ -2368,7 +2368,7 @@ class JitVisitor : JitFrame {
         let r = take_operand(expr.right)
         let ref = take_ref(expr.left)
         if (ref.homed && scalar_bits(expr.right._type) != 0) {
-            load(ref.reg, r)
+            load(ref.reg, unmoved(r))
             release(r)
             done(expr)
             return
@@ -2378,7 +2378,7 @@ class JitVisitor : JitFrame {
             fail("copy of an unsupported kind", expr.at)
             return
         }
-        store(l.mem, r, l.bits)
+        store(l.mem, unmoved(r), l.bits)
         release(r)
         release(l)
         done(expr)
@@ -2390,9 +2390,9 @@ class JitVisitor : JitFrame {
         if (l.kind == LocKind.mem && r.kind == LocKind.imm && fits32(r.imm)) {
             prog.a |> alu(Alu.cmp, sized(l.mem, l.bits), int(r.imm))
         } elif (l.kind == LocKind.mem && r.kind == LocKind.reg) {
-            prog.a |> alu(Alu.cmp, l.mem, gp(l.bits, index_of(r.reg)))
+            prog.a |> alu(Alu.cmp, l.mem, gp(l.bits, index_of(unmoved(r).reg)))
         } else {
-            let reg = read_reg(l, 0)
+            let reg = read_reg(unmoved(l), 0)
             if (r.kind == LocKind.imm && r.imm == 0l) {
                 prog.a |> test(reg, reg)
             } else {
@@ -4288,7 +4288,7 @@ class JitVisitor : JitFrame {
     //! arm left its value in
     def merge(expr, second : Expression const?) {
         let labels = labels_of(expr)
-        let r = take(second)
+        let r = unmoved(take(second))
         if (labels.slot >= 0) {
             put(slot_mem(labels.slot), read_reg(r, 0), value_width(wide(r.bits), r.lanes))
             set_loc(expr,

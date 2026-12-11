@@ -2917,22 +2917,179 @@ def test_compiles_for_windows(t : T?) {
                  "a function with a native entry has the interpreter's entry too")
 }
 
+[export, sideeffects]
+def read_leaf(n : int) : int => n * 3 + 1
+
+[export, sideeffects]
+def read_and_return(n : int) : int => read_leaf(n)
+
+[export, sideeffects]
+def read_and_store(n : int) : int {
+    var kept = read_leaf(n)
+    var p = unsafe(addr(kept))
+    (*p)++
+    return kept
+}
+
+[export, sideeffects]
+def read_and_compare(n : int) : int {
+    if (read_leaf(n) == 22) {
+        return 1
+    }
+    return 2
+}
+
+[export, sideeffects]
+def read_and_keep(n : int) : int => read_leaf(n) + read_leaf(n + 1)
+
+[export, sideeffects]
+def read_after_a_fork(pick : bool; n : int) : int {
+    let v = pick ? n : read_leaf(n)
+    return v + 1
+}
+
+var g_read_sink = 0
+
+[export, sideeffects]
+def read_into_local(n : int) : int {
+    var total = read_leaf(n)
+    for (i in range(n)) {
+        total += i
+    }
+    return total
+}
+
+[export, sideeffects]
+def read_into_set_local(n : int) : int {
+    var total = 0
+    for (i in range(n)) {
+        total += i
+    }
+    total = read_leaf(n)
+    for (i in range(n)) {
+        total += i
+    }
+    return total
+}
+
+[export, sideeffects]
+def read_into_slot(n : int) : int {
+    var kept = 0
+    var p = unsafe(addr(kept))
+    kept = read_leaf(n)
+    (*p)++
+    return kept
+}
+
+[export, sideeffects]
+def read_and_compare_global(n : int) : int {
+    if (g_read_sink == read_leaf(n)) {
+        return 1
+    }
+    return 2
+}
+
+[export, sideeffects]
+def read_none() : int => g_seven
+
+[export, sideeffects]
+def read_and_spill(n : int) : int => read_leaf(n) + read_none()
+
+//! how many places `match` answers at in the code `name` compiles
+//! to; a place has two bytes before it and one after
+def private places_in(t : T?; name : string;
+                      match : block<(code : array<uint8>; at : int) : bool>) : int {
+    var prog = JitProgram()
+    jit_globals(prog, this_context())
+    jit_into(t, prog, [name])
+    var places = 0
+    for (at in range(2, length(prog.a.code) - 1)) {
+        places += invoke(match, prog.a.code, at) ? 1 : 0
+    }
+    return places
+}
+
+//! how many moves of 32 or 64 bits from a register of `from` into one
+//! of `to` the code `name` compiles to holds; a register is its
+//! number, r8 is 8
+def private moves_between(t : T?; name : string; from, to : array<int>) : int {
+    return places_in(t, name) $(code : array<uint8>; at : int) {
+        let rex = uint(code[at - 1])
+        let modrm = uint(code[at + 1])
+        return false if (code[at] != 0x89u8 || (rex & 0xf0u) != 0x40u || modrm < 0xc0u)
+        let source = int(((rex & 4u) << 1u) | ((modrm >> 3u) & 7u))
+        let target = int(((rex & 1u) << 3u) | (modrm & 7u))
+        return from |> has_value(source) && to |> has_value(target)
+    }
+}
+
+//! moves of a call's result, rax, into r8
+def private result_moves_of(t : T?; name : string) : int =>
+    moves_between(t, name, [0], [8])
+
+[test(description = "the result of a call is read from rax by a return, a store or a compare that follows the call at once, with no move to another register; the second arm of a fork moves it once, into the register the arms share; a result that has to last past other code is moved - native answers equal the literals")]
+def test_call_result_read_in_place(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    t |> equal(result_moves_of(t, "read_and_return"), 0, "a return reads rax")
+    t |> equal(result_moves_of(t, "read_and_store"), 0, "a store reads rax")
+    t |> equal(result_moves_of(t, "read_and_compare"), 0, "a compare reads rax")
+    t |> equal(result_moves_of(t, "read_and_keep"), 2, "a result that lasts is moved")
+    t |> equal(result_moves_of(t, "read_after_a_fork"), 1, "one move into the arms' register")
+    t |> equal(result_moves_of(t, "read_into_local"), 0, "a new local in a register reads rax")
+    t |> equal(result_moves_of(t, "read_into_set_local"), 0, "a set local in a register reads rax")
+    t |> equal(result_moves_of(t, "read_into_slot"), 0, "a set local in memory reads rax")
+    t |> equal(result_moves_of(t, "read_and_compare_global"), 0, "a compare with memory reads rax")
+    t |> equal(result_moves_of(t, "read_and_spill"), 1,
+               "a result saved for the next call leaves rax; the next one is moved")
+    var code = jit_these(t, ["read_leaf", "read_and_return", "read_and_store", "read_and_compare",
+                             "read_and_keep", "read_after_a_fork", "read_into_local",
+                             "read_into_set_local", "read_into_slot", "read_and_compare_global",
+                             "read_none", "read_and_spill"])
+    t |> equal(read_and_return(g_seven), 22)
+    t |> equal(read_and_store(g_seven), 23)
+    t |> equal(read_and_compare(g_seven), 1)
+    t |> equal(read_and_compare(g_seven + 1), 2)
+    t |> equal(read_and_keep(g_seven), 47)
+    t |> equal(read_after_a_fork(true, g_seven), 8)
+    t |> equal(read_after_a_fork(false, g_seven), 23)
+    t |> equal(read_into_local(g_seven), 43)
+    t |> equal(read_into_set_local(g_seven), 43)
+    t |> equal(read_into_slot(g_seven), 23)
+    g_read_sink = 22
+    t |> equal(read_and_compare_global(g_seven), 1)
+    t |> equal(read_and_compare_global(g_seven + 1), 2)
+    t |> equal(read_and_spill(g_seven), 29)
+    unsafe {
+        remove_jit(@@read_into_local)
+        remove_jit(@@read_into_set_local)
+        remove_jit(@@read_into_slot)
+        remove_jit(@@read_and_compare_global)
+        remove_jit(@@read_none)
+        remove_jit(@@read_and_spill)
+        remove_jit(@@read_leaf)
+        remove_jit(@@read_and_return)
+        remove_jit(@@read_and_store)
+        remove_jit(@@read_and_compare)
+        remove_jit(@@read_and_keep)
+        remove_jit(@@read_after_a_fork)
+    }
+    release(code)
+}
+
 //! how many loads of 16 unaligned bytes the code `name` compiles to
 //! holds
 def private wide_loads_of(t : T?; name : string) : int {
-    var prog = JitProgram()
-    jit_globals(prog, this_context())
-    var loads = 0
-    jit_into(t, prog, [name])
-    for (i in range(2, length(prog.a.code) - 1)) {
+    return places_in(t, name) $(code : array<uint8>; at : int) {
         //! movups xmm, m is 0f 10 with no f2, f3 or 66 ahead of it or
         //! of its rex byte
-        let rex = (uint(prog.a.code[i - 1]) & 0xf0u) == 0x40u
-        let ahead = uint(prog.a.code[rex ? i - 2 : i - 1])
-        loads += (prog.a.code[i] == 0x0fu8 && prog.a.code[i + 1] == 0x10u8 && ahead != 0xf2u
-            && ahead != 0xf3u && ahead != 0x66u) ? 1 : 0
+        let rex = (uint(code[at - 1]) & 0xf0u) == 0x40u
+        let ahead = uint(code[rex ? at - 2 : at - 1])
+        return (code[at] == 0x0fu8 && code[at + 1] == 0x10u8 && ahead != 0xf2u
+            && ahead != 0xf3u && ahead != 0x66u)
     }
-    return loads
 }
 
 [test(description = "a multiply by a constant gives the interpreter's value whether it compiles to a shift, to lea and a shift or to a multiply: 2, 3, 8, 9, 20, 24, 72 and the ones no short form fits, of 32 and 64 bits, with operands that wrap; an element of a 24-byte struct and of a 4-byte whole number is found at its index")]
