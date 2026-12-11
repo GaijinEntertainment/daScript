@@ -7871,6 +7871,7 @@ def tok_router_enc(half : bool; var s : void?; bufs : uint64 const[3]; var pc : 
 
 //! whether a router dispatch is `TokRouterCuT`'s: nine to sixteen columns of rows a row width apart, f16 pairs on their word
 //! grid, the logits plain - no norm row, no scale, no bias, one output base
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC_QSA.md#cuda-token-step-shapes")]
 def tok_router_takes(pc : GkRouterArgs) : bool =>
     (cud_alt(CUD_ALT_TOK_ROUTER) && pc.ncols > GEMV_COL_TILE && pc.ncols <= TOK_ROUTER_ROWS && pc.norm_on == 0u && pc.ne_split == 0u
         && pc.hasb == 0u && pc.yscale == 0.0 && pc.col0 == 0u && (pc.xs == 0u || pc.xs == pc.dim) && gk_half_pairs(int64(pc.dim), int64(pc.woff)))

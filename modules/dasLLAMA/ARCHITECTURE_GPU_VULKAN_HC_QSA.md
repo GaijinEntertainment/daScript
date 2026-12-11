@@ -92,3 +92,21 @@ that reads the list's entry as the load's block, the K/V head's query heads the 
 `ARCHITECTURE_GPU_VULKAN.md#vk-prefill-window-chain` says which windows gather; a window that cannot
 says why once - no pick list, a sliding or ring layer, or a device whose shared memory does not hold the
 tile's planes - and takes the masked stamp.
+
+### The CUDA home's token step sizes its small kernels to the card {#cuda-token-step-shapes}
+
+**A token step's kernel that memory does not bind is bound by its longest thread, so the CUDA home gives such a kernel
+the threads the card holds at once, each a short chain.** A step of nine to sixteen rows runs a routed layer's router and
+its indexer projection on `TokRouterCuT`: a workgroup a weight row, a thread one word pair of the row against every token
+row, the column sums in registers. The router GEMV every home stamps (`GkRouterGemv`) is a workgroup of 256 a row, a
+thread walking four words a column at a time, eight columns a launch: 256 rows keep a tenth of a 188-SM card's warps
+busy, and the launch takes as long alone on the card as beside other work. The block is 512 threads a row where the rows
+then all sit on the card at once and 256 where they do not (`tok_router_lanes`): rows past the card's resident threads
+run in waves, a wave's time each. The indexer's scores take a query head a lane (`QsaScoreHeadsCuT`): a block's four
+neighbour lanes each dot one head against the block's key and the first sums them in head order - the block-a-thread
+stamp's score to the bit. The selection finds its bar two bits a pass (`QsaSelectT` under `PAIRS`): a row's selection is
+one workgroup, the bar a workgroup sum a pass, so its time is its passes' barriers and its threads' compares, and three
+integer counts behind one barrier halve the barriers; four bits a pass loses, its fifteen counts costing more than the
+barriers they save. A step of several rows runs a superblock format's picked gate, up and activation in the fused launch
+(`ARCHITECTURE_GPU_SHARED_GEMM.md#moe-gate-up-fused`): the stamp reads a slot's feed off its region record, so every
+row's slots ride it. `DASLLAMA_CUDA_ALT` bits 18 to 21 put the older shapes back.
