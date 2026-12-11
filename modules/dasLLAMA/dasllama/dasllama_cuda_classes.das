@@ -567,8 +567,12 @@ class template QsaScoreHeadsCuT {
     @kargs pa : GkQsaArgs
     @template_constant F8 : bool = false   //!< the pooled keys are FP8 E4M3 bytes, sixteen a word: a key is eight words where the halves take sixteen
 
-    //! four FP8 bytes of a word as floats
-    def f8x4(u : uint) : float4 => float4(f8_e4m3_f32(u & 255u), f8_e4m3_f32((u >> 8u) & 255u), f8_e4m3_f32((u >> 16u) & 255u), f8_e4m3_f32(u >> 24u))
+    //! four FP8 bytes of a word as floats: a convert a pair of bytes
+    def f8x4(u : uint) : float4 {
+        let lo = unpackHalf2x16(cvt_e4m3x2_f16x2(u & 0xFFFFu))
+        let hi = unpackHalf2x16(cvt_e4m3x2_f16x2(u >> 16u))
+        return float4(lo.x, lo.y, hi.x, hi.y)
+    }
 
     def qsa_score_heads_body {
         let e = gl_GlobalInvocationID.x

@@ -98,6 +98,9 @@ def public cvt_e2m1x2_f16x2(b : uint) : uint => e2m1_to_f16(b & 15u) | (e2m1_to_
 [arch(at = "../ARCHITECTURE_EMIT.md#cuda-kernel-vocabulary-tiers")]
 def public cvt_ue4m3(x : float) : uint => f32_to_ue4m3(x)
 
+[arch(at = "../ARCHITECTURE_EMIT.md#cuda-kernel-vocabulary-tiers")]
+def public cvt_e4m3x2_f16x2(p : uint) : uint => e4m3_to_f16(p & 255u) | (e4m3_to_f16((p >> 8u) & 255u) << 16u)
+
 //! bar.sync id, count: a named barrier over `count` threads (a multiple of the warp)
 [unused_argument(id, count), sideeffects] def public bar_sync(id, count : uint) : void {}
 

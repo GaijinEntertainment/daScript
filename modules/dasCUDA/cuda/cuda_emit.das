@@ -3575,6 +3575,15 @@ def private cuda_intrinsic_call(var ctx : CudaCtx; ec : ExprCall?; cname : strin
         census_kind(ctx, "call.cvt_e2m1x2_f16x2")
         return "__das_cvt_e2m1x2_f16x2({emit_value(ctx, ec.arguments[0])})"
     }
+    if (cname == "cvt_e4m3x2_f16x2") {
+        if (na != 1) {
+            shader_error(ctx, ec.at, "cvt_e4m3x2_f16x2(pair)")
+            return "/*cvt_e4m3x2_f16x2*/"
+        }
+        register_helper(ctx, "{HELPER_RANK_INTRINSIC}cvt_e4m3x2_f16x2", "__device__ __forceinline__ unsigned __das_cvt_e4m3x2_f16x2(unsigned p) \{ unsigned d; unsigned short s = (unsigned short)p; asm(\"cvt.rn.f16x2.e4m3x2 %0, %1;\" : \"=r\"(d) : \"h\"(s)); return d; \}")
+        census_kind(ctx, "call.cvt_e4m3x2_f16x2")
+        return "__das_cvt_e4m3x2_f16x2({emit_value(ctx, ec.arguments[0])})"
+    }
     if (cname == "cvt_ue4m3") {
         if (na != 1) {
             shader_error(ctx, ec.at, "cvt_ue4m3(x)")
