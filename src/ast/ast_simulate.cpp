@@ -153,6 +153,12 @@ namespace das
         Context & context;
         ExprSimMap ownMap;
         ExprSimMap & e2v;
+        gc_local<TypeDecl> noneType;
+        TypeDecl * noneTypeAt ( const LineInfo & at ) {
+            if ( !noneType ) noneType = gc_local<TypeDecl>(new TypeDecl(Type::none, at));
+            noneType->at = at;
+            return noneType;
+        }
         das_hash_map<const Expression*, vector<SimNode*>> makeLocalInits;
         das_hash_map<const ExprLet*, vector<SimNode*>> letInitVec;
         das_hash_set<const Expression*> inLogicalChain;
@@ -2127,8 +2133,7 @@ namespace das
             if ( expr->r2v ) {
                 setE(expr, sv_trySimulate(expr, 0, expr->type));
             } else {
-                gc_local<TypeDecl> noneType = new TypeDecl(Type::none, expr->at);
-                setE(expr, sv_trySimulate(expr, 0, noneType));
+                setE(expr, sv_trySimulate(expr, 0, noneTypeAt(expr->at)));
             }
         }
     }
@@ -2478,8 +2483,7 @@ namespace das
             if ( expr->r2v ) {
                 setE(expr, sv_trySimulate(expr, 0, expr->type));
             } else {
-                gc_local<TypeDecl> noneType = new TypeDecl(Type::none, expr->at);
-                setE(expr, sv_trySimulate(expr, 0, noneType));
+                setE(expr, sv_trySimulate(expr, 0, noneTypeAt(expr->at)));
             }
         }
     }
@@ -2494,8 +2498,7 @@ namespace das
             if ( expr->r2v ) {
                 setE(expr, sv_trySimulate(expr, 0, expr->type));
             } else {
-                gc_local<TypeDecl> noneType = new TypeDecl(Type::none, expr->at);
-                setE(expr, sv_trySimulate(expr, 0, noneType));
+                setE(expr, sv_trySimulate(expr, 0, noneTypeAt(expr->at)));
             }
         }
     }
@@ -2750,8 +2753,7 @@ namespace das
             if ( expr->r2v ) {
                 setE(expr, sv_trySimulate(expr, 0, expr->type));
             } else {
-                gc_local<TypeDecl> noneType = new TypeDecl(Type::none, expr->at);
-                setE(expr, sv_trySimulate(expr, 0, noneType));
+                setE(expr, sv_trySimulate(expr, 0, noneTypeAt(expr->at)));
             }
         } else if ( expr->argument) {
             if (expr->variable->type->isRef()) {
