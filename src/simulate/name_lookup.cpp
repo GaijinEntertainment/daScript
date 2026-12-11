@@ -126,7 +126,7 @@ namespace das {
         for ( auto & s : staged ) keys.push_back(s.mnh);
         vector<uint32_t> mnhDisp;
         bool built = false;
-        for ( uint32_t slack=1; slack<=4 && !built; ++slack ) built = byMnh.build(keys, mnhDisp, slack);
+        for ( uint32_t slack=4; slack<=8 && !built; ++slack ) built = byMnh.build(keys, mnhDisp, slack);
         if ( !built ) {
             pointAtEmpty();
             if ( failure ) *failure = "mangled name perfect hash did not converge";
@@ -156,7 +156,7 @@ namespace das {
         }
         vector<uint32_t> nameDisp;
         built = false;
-        for ( uint32_t slack=1; slack<=4 && !built; ++slack ) built = byName.build(keys, nameDisp, slack);
+        for ( uint32_t slack=4; slack<=8 && !built; ++slack ) built = byName.build(keys, nameDisp, slack);
         if ( !built ) {
             pointAtEmpty();
             if ( failure ) *failure = "name perfect hash did not converge";
