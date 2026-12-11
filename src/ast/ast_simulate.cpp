@@ -3556,7 +3556,7 @@ namespace das
             auto varExpr = new ExprVar(var->at, var->name);
             varExpr->variable = var;
             varExpr->local = local;
-            varExpr->type = new TypeDecl(*var->type);
+            varExpr->type = var->type;
             simulateExpression(varExpr);
             auto retN = sv_makeMove(var->init->at, varExpr, var->init);
             if ( !retN ) {
@@ -3567,7 +3567,7 @@ namespace das
             auto varExpr = new ExprVar(var->at, var->name);
             varExpr->variable = var;
             varExpr->local = local;
-            varExpr->type = new TypeDecl(*var->type);
+            varExpr->type = var->type;
             simulateExpression(varExpr);
             auto retN = sv_makeCopy(var->init->at, varExpr, var->init);
             if ( !retN ) {
@@ -3578,7 +3578,7 @@ namespace das
             auto varExpr = new ExprVar(var->at, var->name);
             varExpr->variable = var;
             varExpr->local = local;
-            varExpr->type = new TypeDecl(*var->type);
+            varExpr->type = var->type;
             simulateExpression(varExpr);
             SimNode * retN = nullptr; // it has to be CALL with CMRES
             const auto & rE = var->init;
