@@ -252,21 +252,23 @@ def replace_multiple(source : string; replaces : array<tuple<text : string; repl
     if (empty(source) || empty(replaces)) return source
     //! replaces occurances of multiple strings in a string. does not support overlap
     return build_string() $(writer) {
-        var index = 0
-        let len = source |> length
-        while (index < len) {
-            var found = false
-            for (replace in replaces) {
-                if (source |> starts_with(index, replace.text)) {
-                    writer |> write(replace.replacement)
-                    index += replace.text |> length
-                    found = true
-                    break
+        peek_data(source) $(d) {
+            var index = 0
+            let len = length(d)
+            while (index < len) {
+                var found = false
+                for (replace in replaces) {
+                    if (starts_with(d, index, replace.text)) {
+                        writer |> write(replace.replacement)
+                        index += replace.text |> length
+                        found = true
+                        break
+                    }
                 }
-            }
-            if (!found) {
-                writer |> write_char(unsafe(source |> character_uat(index)))
-                index ++
+                if (!found) {
+                    writer |> write_char(int(d[index]))
+                    index ++
+                }
             }
         }
     }
@@ -282,37 +284,26 @@ def public count(str, sub : string) : int {
     //! Returns 0 if ``sub`` is empty or not found.
     if (sub |> empty()) return 0
     var n = 0
-    var pos = find(str, sub)
     let subLen = sub |> length()
-    while (pos >= 0) {
-        n ++
-        pos = find(str, sub, pos + subLen)
+    peek_data(str) $(d) {
+        var pos = find(d, sub)
+        while (pos >= 0) {
+            n ++
+            pos = find(d, sub, pos + subLen)
+        }
     }
     return n
 }
 
 def public last_index_of(str, sub : string) : int {
     //! Returns the index of the last occurrence of ``sub`` in ``str``, or -1 if not found.
-    if (sub |> empty() || str |> empty()) return -1
-    var lastPos = -1
-    var pos = find(str, sub)
-    while (pos >= 0) {
-        lastPos = pos
-        pos = find(str, sub, pos + 1)
-    }
-    return lastPos
+    return rfind(str, sub)
 }
 
 def public last_index_of(str, sub : string; start : int) : int {
     //! Returns the index of the last occurrence of ``sub`` in ``str`` searching only up to position ``start`` (exclusive), or -1 if not found.
-    if (sub |> empty() || str |> empty()) return -1
-    var lastPos = -1
-    var pos = find(str, sub)
-    while (pos >= 0 && pos < start) {
-        lastPos = pos
-        pos = find(str, sub, pos + 1)
-    }
-    return lastPos
+    if (start <= 0) return -1
+    return rfind(str, sub, start - 1)
 }
 
 def public pad_right(str : string; width : int; ch : int = ' ') : string {
