@@ -53,6 +53,7 @@ let CUD_ALT_HEAD_SIDE = 32768l   //! `cuda_alt` bit 15: the recurrent head's bet
 let CUD_ALT_QSA_SIDE = 65536l    //! `cuda_alt` bit 16: an indexer layer's key chain on a side stream beside its q, k and v (`crd_attn_layer`)
 let CUD_ALT_TOK_ROUTER = 262144l   //! `cuda_alt` bit 18: a step of nine to sixteen rows runs its routed layers' router and its indexer projection on `TokRouterCuT`, one launch, 512 or 256 threads a weight row (`tok_router_takes`)
 let CUD_ALT_EGU_ROWS = 524288l   //! `cuda_alt` bit 19: a step of several rows runs a superblock format's picked gate, up and activation in the one fused launch (`crd_moe_slot_rows`)
+let CUD_ALT_QSA_SCORE_HEADS = 1048576l   //! `cuda_alt` bit 20: the token step's indexer scores a query head a lane, four lanes a block (`QsaScoreHeadsCuT`)
 let CUD_ALT_DN_STEP_WIDE = 131072l   //! `cuda_alt` bit 17: the recurrent step reading a half state eight elements a load (`crd_enc_dn_step`)
 
 //! whether the alternate shape `bit` of `cuda_alt` is asked
@@ -529,6 +530,61 @@ class template QsaScoreWideCuT {
             }
             score[e] = s
         }
+    }
+}
+
+let QSA_SCORE_HEAD_LANES = 4u   //! the neighbour lanes `QsaScoreHeadsCuT` gives a block: a query head each
+
+//! whether an indexer's rows also sit on `QsaScoreHeadsCuT`'s lanes: `QsaScoreWideCuT`'s words, no more heads than a block's lanes
+def qsa_score_heads_fits(hs, prow : int64) : bool => qsa_score_wide_fits(hs, prow) && prow / hs - 1l <= int64(QSA_SCORE_HEAD_LANES)
+
+//! `QsaScoreWideCuT`'s scores with a block's query heads on four neighbour lanes: a lane loads the block's key and dots one
+//! head, the block's first lane sums the heads in head order - the same score to the bit, a thread's chain a quarter as long,
+//! so a step's seen blocks keep four times the warps busy. An invocation a head of a block of a row's capacity
+[ |> template_struct_instance]
+class template QsaScoreHeadsCuT {
+    @ssbo @binding = 0 @role = "read" y4 : array<float4>      //! the projected rows as float4 words: the roped query heads
+    @ssbo @binding = 1 @role = "read" tok : array<uint>       //! the token block as words
+    @ssbo @binding = 2 @role = "read" pool4 : array<uint4>    //! the pooled-key rows, eight halves a word
+    @ssbo @binding = 3 @role = "write" score : array<float>   //! the scores [rows x cap]
+    @kargs pa : GkQsaArgs
+
+    def qsa_score_heads_body {
+        let e = gl_GlobalInvocationID.x
+        let slot = e / QSA_SCORE_HEAD_LANES
+        let hh = e % QSA_SCORE_HEAD_LANES
+        let row = slot / pa.cap
+        let b = slot - row * pa.cap
+        let inrow = row < pa.rows
+        let pos = inrow ? (pa.wtok != 0u ? tok[row * QSA_TOK_WORDS] : pa.pos0 + row) : 0u
+        let seen = inrow && b < (pos + 1u) / pa.ratio
+        var acc = 0.0
+        if (seen && hh < pa.nh) {
+            let hb = ((pa.row0 + row) * pa.prow + pa.hs) / 4u + hh * (pa.hs / 4u)
+            let kb = (pa.pbase + (pa.treg != 0u ? tok[row * QSA_TOK_WORDS + 3u] / pa.mir_units : 0u) * pa.pstride + b * pa.hs) / 8u
+            for [unroll] (j in range(QSA_SCORE_KW)) {
+                let kw = pool4[kb + uint(j)]
+                let k0 = float4(unpackHalf2x16(kw.x).x, unpackHalf2x16(kw.x).y, unpackHalf2x16(kw.y).x, unpackHalf2x16(kw.y).y)
+                let k1 = float4(unpackHalf2x16(kw.z).x, unpackHalf2x16(kw.z).y, unpackHalf2x16(kw.w).x, unpackHalf2x16(kw.w).y)
+                acc += dot4_seq(y4[hb + uint(j) * 2u], k0) + dot4_seq(y4[hb + uint(j) * 2u + 1u], k1)
+            }
+            acc = max(acc, 0.0)
+        }
+        let lane = gl_SubgroupInvocationID   // every lane shuffles alike; a block's first lane reads its three neighbours
+        let a1 = subgroupShuffle(acc, (lane + 1u) & 31u)
+        let a2 = subgroupShuffle(acc, (lane + 2u) & 31u)
+        let a3 = subgroupShuffle(acc, (lane + 3u) & 31u)
+        if (inrow && hh == 0u) {
+            score[slot] = seen ? (((acc + a1) + a2) + a3) * pa.wscale : -1.0
+        }
+    }
+}
+
+[cuda_dispatch(name = "qsa_score_heads_cls", grid = "wgs", params = "wgs : int64")]
+class CuQsaScoreHeads : QsaScoreHeadsCuT {
+    [cuda_kernel(local_size_x = 256, name = "qsa_score_heads_cls_cuda")]
+    def run {
+        qsa_score_heads_body()
     }
 }
 

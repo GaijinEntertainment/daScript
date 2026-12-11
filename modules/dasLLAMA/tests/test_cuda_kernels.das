@@ -5076,3 +5076,57 @@ def test_cud_dev_zeroed_counts_a_failure(t0 : T?) {
         cuda_mem_free(held)
     }
 }
+
+[test(description = "The token step's indexer score a query head a lane (`qsa_score_heads_cls`) writes the block-a-thread stamp's scores bit for bit: four and three query heads of 128, a plane of 2048 blocks, rows that see 10, 512, 1500 and every block, -1 past a row's seen blocks; the scores differ between blocks, so a lane reading its neighbour's block would show.")]
+def test_cud_qsa_score_heads(t0 : T?) {
+    t0 |> run("qsa_score_heads == qsa_score_wide, score bits") <| @(t : T?) {
+        if (!(ensure_qsa_score_wide_cls() && ensure_qsa_score_heads_cls())) {
+            t |> skip("no CUDA device with NVRTC")
+            return
+        }
+        var s = g_cud.stream
+        let hs = 128
+        let cap = 2048
+        let ratio = 4
+        var inscope pos <- [39, 2047, 5999, 8191]   // 10, 512, 1500 and 2048 seen blocks
+        let rows = length(pos)
+        var inscope toks : array<uint>
+        toks |> resize(rows * int(QSA_TOK_WORDS))
+        for (r, p in range(rows), pos) {
+            toks[r * int(QSA_TOK_WORDS)] = uint(p)
+        }
+        var inscope poolh <- hash_fill(cap * hs, 31u, 1000u, 500.0, 1.0)
+        var inscope pool16 <- cvt_f32_to_f16_sat_array(poolh)
+        for (nh in fixed_array(4, 3)) {
+            let prow = hs + nh * hs
+            t |> success(qsa_score_heads_fits(int64(hs), int64(prow)), "{nh} heads of {hs} sit on the stamp's lanes")
+            var inscope yh <- hash_fill(rows * prow, 57u, 1000u, 500.0, 1.0)
+            var pa = GkQsaArgs(hs = uint(hs), nh = uint(nh), prow = uint(prow), ratio = uint(ratio), cap = uint(cap), rows = uint(rows), wtok = 1u,
+                mir_units = 1u, wscale = 1.0 / sqrt(float(hs)))
+            var bufs = fixed_array(buf_upload(yh, s), buf_upload(toks, s), buf_upload(pool16, s), buf_fill(rows * cap, Y_SENTINEL, s))
+            enc_qsa_score_wide_cls(s, bufs, pa, int64((rows * cap + 255) / 256))
+            t |> success(cud_sync(), "qsa_score_wide, {nh} heads: the launch completes ({cuda_last_error()})")
+            var inscope want <- buf_download(bufs[3], rows * cap, type<uint>)
+            cuda_mem_free(bufs[3])
+            bufs[3] = buf_fill(rows * cap, Y_SENTINEL, s)
+            enc_qsa_score_heads_cls(s, bufs, pa, int64((rows * cap * int(QSA_SCORE_HEAD_LANES) + 255) / 256))
+            t |> success(cud_sync(), "qsa_score_heads, {nh} heads: the launch completes ({cuda_last_error()})")
+            var inscope got <- buf_download(bufs[3], rows * cap, type<uint>)
+            cuda_mem_free(bufs)
+            let off = length([for (i in range(rows * cap)); i; where got[i] != want[i]])
+            t |> equal(off, 0, "qsa_score_heads, {nh} heads: {off} scores differ from the block-a-thread stamp's")
+            let unseen = float_bits_to_uint(-1.0)
+            for (r, p in range(rows), pos) {
+                let seen = (p + 1) / ratio
+                let live = length([for (b in range(cap)); b; where got[r * cap + b] != unseen])
+                t |> equal(live, seen, "qsa_score_heads, {nh} heads: row {r} scores its {seen} seen blocks and no other")
+            }
+            var distinct : table<uint>
+            for (b in range(512)) {
+                distinct |> insert(got[cap + b])
+            }
+            t |> success(length(distinct) > 400, "qsa_score_heads, {nh} heads: a row's blocks score apart ({length(distinct)} values in 512)")
+            delete distinct
+        }
+    }
+}
