@@ -2991,6 +2991,9 @@ def private emit_value(var ctx : CudaCtx; e : Expression?) : string {
     } elif (e is ExprConstUInt) {
         census_kind(ctx, "const.uint")
         return uint_literal((e as ExprConstUInt).value)
+    } elif (e is ExprConstUInt8) {
+        census_kind(ctx, "const.uint8")
+        return "((unsigned char){int((e as ExprConstUInt8).value)})"
     } elif (e is ExprConstFloat) {
         census_kind(ctx, "const.float")
         return float_literal(ctx, e.at, (e as ExprConstFloat).value)

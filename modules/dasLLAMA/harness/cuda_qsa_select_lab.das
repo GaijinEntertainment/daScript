@@ -5,7 +5,7 @@ options _dasllama_internal = true
 
 // The indexer's selection at a served step's shape, timed on the CUDA home over synthetic scores: `rows` rows of a plane of
 // `cap` blocks, each seeing `seen` of them, the `keep` best kept. Microseconds a launch, the best of the chains, by the
-// stamp - a bit a pass, two bits a pass, the histogram - and for rows that keep every seen block, which search no bar: the
+// stamp - a bit a pass, two bits a pass, the histogram, the histogram on 1,024 threads - and for rows that keep every seen block, which search no bar: the
 // launch's floor.
 //
 //   DASLLAMA_GPU=1 DASLLAMA_CUDA=1 bin/daslang -jit modules/dasLLAMA/harness/cuda_qsa_select_lab.das -- [--seen 4000] [--keep 512]
@@ -52,7 +52,7 @@ def main : int {
         print("no CUDA device\n")
         return 1
     }
-    if (!(ensure_qsa_select_cls() && ensure_qsa_select_pairs_cls() && ensure_qsa_select_hist_cls())) {
+    if (!(ensure_qsa_select_cls() && ensure_qsa_select_pairs_cls() && ensure_qsa_select_hist_cls() && ensure_qsa_select_wide_cls())) {
         print("kernels refused: {cuda_last_error()}\n")
         return 1
     }
@@ -75,17 +75,20 @@ def main : int {
         let dtok = buf_upload(toks, s)
         let bufs = fixed_array(dsc, dtok, dmask)
         var pa = GkQsaArgs(ratio = uint(ratio), keep = uint(a.keep), cap = uint(a.cap), rows = uint(a.rows), wtok = 1u)
-        for (form in range(3)) {
+        let names = fixed_array("a bit a pass", "two bits a pass", "the histogram", "the histogram on 1,024 threads")
+        for (form in range(4)) {
             let us = cuda_time_best(a.reps) $(_i) {
                 if (form == 0) {
                     enc_qsa_select_cls(s, bufs, pa, int64(a.rows))
                 } elif (form == 1) {
                     enc_qsa_select_pairs_cls(s, bufs, pa, int64(a.rows))
-                } else {
+                } elif (form == 2) {
                     enc_qsa_select_hist_cls(s, bufs, pa, int64(a.rows))
+                } else {
+                    enc_qsa_select_wide_cls(s, bufs, pa, int64(a.rows))
                 }
             }
-            print("{seen} seen blocks a row, {form == 0 ? "a bit a pass" : (form == 1 ? "two bits a pass" : "the histogram")}: {us:.1f} us a launch\n")
+            print("{seen} seen blocks a row, {names[form]}: {us:.1f} us a launch\n")
         }
         cuda_mem_free(dtok)
         delete toks

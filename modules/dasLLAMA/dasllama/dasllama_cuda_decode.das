@@ -1519,7 +1519,7 @@ def private crd_qsa_token(r : CudRdec; var s : void?; slot, nrows : int64; tok :
     } else {
         enc_qsa_score_cls(s, fixed_array(r.qsa_proj, tok, r.qsa_pool, r.qsa_score), pa, (nrows * r.qsa_cap + 255l) / 256l)
     }
-    cud_qsa_select_enc(s, fixed_array(r.qsa_score, tok, r.qsa_mask), pa, nrows)
+    cud_qsa_select_enc(s, fixed_array(r.qsa_score, tok, r.qsa_mask), pa, nrows, true)
     enc_qsa_list_tok_cls(s, fixed_array(r.qsa_mask, r.qsa_list, tok), pa, nrows)
 }
 

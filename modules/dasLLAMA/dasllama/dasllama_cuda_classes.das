@@ -59,6 +59,7 @@ let CUD_ALT_QSA_SELECT_HIST = 4194304l   //! `cuda_alt` bit 22: the indexer's se
 let CUD_ALT_ATTN_STEP_SPLIT = 8388608l   //! `cuda_alt` bit 23: a step of several rows splits its indexer attention's keys so the step's workgroups all sit on the card at once (`crd_attn_step_nsplit`)
 let CUD_ALT_QSA_POOL_F8 = 16777216l   //! `cuda_alt` bit 24: the indexer's pooled keys are FP8 E4M3 (a plain cast), bytes for the token step's scores beside halves of the same values (`crd_qsa_pool_enc`)
 let CUD_ALT_QSA_SCORE_MMA = 33554432l   //! `cuda_alt` bit 25: the token step scores its FP8 pooled keys on the f16 product (`QsaScoreMmaCuT`), in place of a scalar sum a query head
+let CUD_ALT_QSA_SELECT_WIDE = 67108864l   //! `cuda_alt` bit 26: the token step's selection runs 1,024 threads a row (`QsaSelectWideCuT`), in place of the 256-thread stamps
 let CUD_ALT_DN_STEP_WIDE = 131072l   //! `cuda_alt` bit 17: the recurrent step reading a half state eight elements a load (`crd_enc_dn_step`)
 
 //! whether the alternate shape `bit` of `cuda_alt` is asked
@@ -792,9 +793,290 @@ class CuQsaSelectHist : QsaSelectT {
     }
 }
 
-//! the rows' masks off their scores on the stamp the lab bits name
-def cud_qsa_select_enc(var s : void?; bufs : uint64 const[3]; var pc : GkQsaArgs; wgs : int64) {
-    if (cud_alt(CUD_ALT_QSA_SELECT_PAIRS) && cud_alt(CUD_ALT_QSA_SELECT_HIST)) {
+let QSA_SELW_WG = 1024u   //! `QsaSelectWideCuT`'s threads a row: two histogram bins a thread
+let QSA_SELW_REG = 8u    //! the scores a thread of it holds in registers: a mask byte's blocks
+
+//! the token step's selection on a workgroup of `QSA_SELW_WG` threads a row, `QsaSelectT`'s masks bit for bit: a thread owns
+//! a mask byte's blocks (a byte a thread up to 8,192 seen blocks, more past them, read off the plane a pass), so a row's
+//! scores sit over four times the subgroups of the 256-thread stamps - a row's selection runs on one SM, and what it waits
+//! on there is subgroups ready to issue. The bar's bin comes off the histogram of the scores' bit patterns
+//! (`QSA_SEL_BINS`, `QSA_SEL_BIN_SHIFT`), the bar by rank among that bin's scores; a bin of more than `QSA_SEL_CAND`
+//! (a row of ties) takes a bit a pass. The ties at the bar are kept in block order: a prefix over the threads
+[ |> template_struct_instance]
+class template QsaSelectWideCuT {
+    @ssbo @binding = 0 @role = "read" score : array<float>   //! the scores [rows x cap]
+    @ssbo @binding = 1 @role = "read" tok : array<uint>      //! the token block as words
+    @ssbo @binding = 2 @role = "write" mask8 : array<uint8>  //! the masks as bytes: `cap / 8` a row, a block a bit
+    @kargs pa : GkQsaArgs
+    @workgroup selh : uint[2048]   //! the histogram
+    @workgroup selc : uint[64]     //! the bar bin's scores
+    @workgroup selx : uint[8]      //! the bar's bin, the scores above it, the bin's count, the scores gathered, the bar, the bin's scores above the bar
+    @workgroup selr : uint[64]     //! a reduction's subgroup partials, two slots: a reduction never writes the slot the last one read
+
+    def selw_bin(bits, top : uint) : uint => min((top - bits) >> QSA_SEL_BIN_SHIFT, QSA_SEL_BINS - 1u)
+
+    //! the workgroup's largest `v`: a subgroup's by shuffles, the subgroups' behind one barrier - each subgroup reduces the partials itself
+    def selw_max_into(v, slot : uint; var top : uint&) {
+        var m = v
+        for [unroll] (k in range(5)) {
+            m = max(m, subgroupShuffleXor(m, 1u << uint(k)))
+        }
+        if (gl_SubgroupInvocationID == 0u) {
+            selr[slot * 32u + gl_SubgroupID] = m
+        }
+        barrier()
+        var g = selr[slot * 32u + gl_SubgroupInvocationID]
+        for [unroll] (k in range(5)) {
+            g = max(g, subgroupShuffleXor(g, 1u << uint(k)))
+        }
+        top = g
+    }
+
+    //! the workgroup's sum of `v`, the same way
+    def selw_sum_into(v, slot : uint; var tot : uint&) {
+        var m = v
+        for [unroll] (k in range(5)) {
+            m += subgroupShuffleXor(m, 1u << uint(k))
+        }
+        if (gl_SubgroupInvocationID == 0u) {
+            selr[slot * 32u + gl_SubgroupID] = m
+        }
+        barrier()
+        var g = selr[slot * 32u + gl_SubgroupInvocationID]
+        for [unroll] (k in range(5)) {
+            g += subgroupShuffleXor(g, 1u << uint(k))
+        }
+        tot = g
+    }
+
+    //! the sum of `v` over the threads ahead of this one: a subgroup's prefix by shuffles, then the subgroups' totals' prefix
+    def selw_prefix_into(v, slot : uint; var cum : uint&) {
+        let lane = gl_SubgroupInvocationID
+        var pre = v
+        for [unroll] (k in range(5)) {
+            let o = subgroupShuffle(pre, (lane - (1u << uint(k))) & 31u)
+            if (lane >= (1u << uint(k))) {
+                pre += o
+            }
+        }
+        if (lane == 31u) {
+            selr[slot * 32u + gl_SubgroupID] = pre
+        }
+        barrier()
+        var wp = selr[slot * 32u + lane]
+        for [unroll] (k in range(5)) {
+            let o = subgroupShuffle(wp, (lane - (1u << uint(k))) & 31u)
+            if (lane >= (1u << uint(k))) {
+                wp += o
+            }
+        }
+        let prior = subgroupShuffle(wp, (gl_SubgroupID - 1u) & 31u)
+        cum = (gl_SubgroupID == 0u ? 0u : prior) + pre - v
+    }
+
+    def qsa_select_wide_body {   // nolint:STYLE037,STYLE038 - the histogram, the rank, the ties' prefix and the mask over one register set
+        let row = gl_WorkGroupID.x
+        let tid = gl_LocalInvocationID.x
+        let pos = pa.wtok != 0u ? tok[row * QSA_TOK_WORDS] : pa.pos0 + row
+        let seen = (pos + 1u) / pa.ratio
+        let whole = seen <= pa.keep
+        let bytes = max((seen + 8u * QSA_SELW_WG - 1u) / (8u * QSA_SELW_WG), 1u)   //! the mask bytes a thread owns
+        let b0 = tid * bytes * 8u
+        let sb = row * pa.cap + b0
+        let mine = b0 < seen ? min(bytes * 8u, seen - b0) : 0u
+        var sc : uint[8]
+        for [unroll] (z in range(8)) {
+            sc[z] = 0u
+            if (!whole && uint(z) < mine) {
+                sc[z] = float_bits_to_uint(score[sb + uint(z)])
+            }
+        }
+        var bar = 0u
+        var need = 0u
+        var before = 0u
+        if (!whole) {   // a row that keeps every seen block searches no bar: every thread of the workgroup takes this branch alike
+            var mxb = 0u
+            for [unroll] (z in range(8)) {
+                mxb = max(mxb, sc[z])   // an empty slot holds 0, under every score
+            }
+            var i0 = QSA_SELW_REG
+            while (i0 < mine) {
+                mxb = max(mxb, float_bits_to_uint(score[sb + i0]))
+                i0++
+            }
+            selh[tid] = 0u
+            selh[tid + QSA_SELW_WG] = 0u
+            if (tid == 0u) {
+                selx[3] = 0u
+            }
+            var top = 0u
+            selw_max_into(mxb, 0u, top)
+            for [unroll] (z in range(8)) {
+                if (uint(z) < mine) {
+                    let _h = atomicAdd(selh[selw_bin(sc[z], top)], 1u)
+                }
+            }
+            var i1 = QSA_SELW_REG
+            while (i1 < mine) {
+                let _h = atomicAdd(selh[selw_bin(float_bits_to_uint(score[sb + i1]), top)], 1u)
+                i1++
+            }
+            barrier()
+            let own0 = selh[tid * 2u]   // thread t owns two bins, thread 0 the two of the largest scores
+            let own1 = selh[tid * 2u + 1u]
+            var ahead = 0u
+            selw_prefix_into(own0 + own1, 1u, ahead)
+            if (ahead < pa.keep && ahead + own0 >= pa.keep) {   // the bin where the counts from the top reach `keep`
+                selx[0] = tid * 2u
+                selx[1] = ahead
+                selx[2] = own0
+            } elif (ahead + own0 < pa.keep && ahead + own0 + own1 >= pa.keep) {
+                selx[0] = tid * 2u + 1u
+                selx[1] = ahead + own0
+                selx[2] = own1
+            }
+            barrier()
+            let xbin = selx[0]
+            let xcount = selx[2]
+            if (xcount <= QSA_SEL_CAND) {   // every thread reads the one count: the branch is the workgroup's
+                for [unroll] (z in range(8)) {
+                    if (uint(z) < mine && selw_bin(sc[z], top) == xbin) {
+                        selc[atomicAdd(selx[3], 1u)] = sc[z]
+                    }
+                }
+                var i3 = QSA_SELW_REG
+                while (i3 < mine) {
+                    let k = float_bits_to_uint(score[sb + i3])
+                    if (selw_bin(k, top) == xbin) {
+                        selc[atomicAdd(selx[3], 1u)] = k
+                    }
+                    i3++
+                }
+                barrier()
+                let want = pa.keep - selx[1]   // the bar is the bin's `want`-th largest score
+                if (tid < xcount) {
+                    let v = selc[tid]
+                    var gt = 0u
+                    var ge = 0u
+                    for [unroll] (q in range(64)) {
+                        if (uint(q) < xcount) {
+                            gt += selc[q] > v ? 1u : 0u
+                            ge += selc[q] >= v ? 1u : 0u
+                        }
+                    }
+                    if (gt < want && want <= ge) {
+                        selx[4] = v
+                        selx[5] = gt
+                    }
+                }
+                barrier()
+                bar = selx[4]
+                need = pa.keep - (selx[1] + selx[5])
+            } else {
+                var bit = 32u
+                while (bit > 0u) {
+                    bit--
+                    let cand = bar | (1u << bit)
+                    var c = 0u
+                    for [unroll] (z in range(8)) {
+                        c += uint(z) < mine && sc[z] >= cand ? 1u : 0u
+                    }
+                    var i4 = QSA_SELW_REG
+                    while (i4 < mine) {
+                        c += float_bits_to_uint(score[sb + i4]) >= cand ? 1u : 0u
+                        i4++
+                    }
+                    var tot = 0u
+                    selw_sum_into(c, bit & 1u, tot)
+                    if (tot >= pa.keep) {
+                        bar = cand
+                    }
+                }
+                var above = 0u
+                for [unroll] (z in range(8)) {
+                    above += uint(z) < mine && sc[z] > bar ? 1u : 0u
+                }
+                var i5 = QSA_SELW_REG
+                while (i5 < mine) {
+                    above += float_bits_to_uint(score[sb + i5]) > bar ? 1u : 0u
+                    i5++
+                }
+                var atot = 0u
+                selw_sum_into(above, 1u, atot)
+                need = pa.keep - min(atot, pa.keep)
+            }
+            var ties = 0u
+            for [unroll] (z in range(8)) {
+                ties += uint(z) < mine && sc[z] == bar ? 1u : 0u
+            }
+            var i6 = QSA_SELW_REG
+            while (i6 < mine) {
+                ties += float_bits_to_uint(score[sb + i6]) == bar ? 1u : 0u
+                i6++
+            }
+            selw_prefix_into(ties, 0u, before)
+        }
+        let mb = (pa.row0 + row) * (pa.cap / 8u)
+        var first = 0u
+        for [unroll] (z in range(8)) {
+            if (uint(z) < mine) {
+                var on = whole || sc[z] > bar
+                if (!whole && sc[z] == bar) {
+                    on = before < need
+                    before++
+                }
+                if (on) {
+                    first = first | (1u << uint(z))
+                }
+            }
+        }
+        mask8[mb + tid * bytes] = uint8(first)
+        var wi = 1u
+        while (wi < bytes) {
+            var byte = 0u
+            var k2 = 0u
+            while (k2 < 8u) {
+                let bi = wi * 8u + k2
+                if (bi < mine) {
+                    let k = float_bits_to_uint(score[sb + bi])
+                    var on = whole || k > bar
+                    if (!whole && k == bar) {
+                        on = before < need
+                        before++
+                    }
+                    if (on) {
+                        byte = byte | (1u << k2)
+                    }
+                }
+                k2++
+            }
+            mask8[mb + tid * bytes + wi] = uint8(byte)
+            wi++
+        }
+        var rest = bytes * QSA_SELW_WG + tid
+        while (rest < pa.cap / 8u) {
+            mask8[mb + rest] = 0u8
+            rest += QSA_SELW_WG
+        }
+    }
+}
+
+[cuda_dispatch(name = "qsa_select_wide_cls", grid = "wgs", params = "wgs : int64")]
+class CuQsaSelectWide : QsaSelectWideCuT {
+    [cuda_kernel(local_size_x = 1024, name = "qsa_select_wide_cls_cuda")]
+    def run {
+        qsa_select_wide_body()
+    }
+}
+
+//! true where `QsaSelectWideCuT` serves a score plane of `cap` blocks a row: its threads' mask bytes tile the row
+def qsa_select_wide_fits(cap : int64) : bool => cap % int64(8u * QSA_SELW_WG) == 0l
+
+//! the rows' masks off their scores on the stamp the lab bits name; `wide` asks the 1,024-thread stamp (the token step's)
+def cud_qsa_select_enc(var s : void?; bufs : uint64 const[3]; var pc : GkQsaArgs; wgs : int64; wide : bool = false) {
+    if (wide && cud_alt(CUD_ALT_QSA_SELECT_WIDE) && qsa_select_wide_fits(int64(pc.cap)) && ensure_qsa_select_wide_cls()) {
+        enc_qsa_select_wide_cls(s, bufs, pc, wgs)
+    } elif (cud_alt(CUD_ALT_QSA_SELECT_PAIRS) && cud_alt(CUD_ALT_QSA_SELECT_HIST)) {
         enc_qsa_select_hist_cls(s, bufs, pc, wgs)
     } elif (cud_alt(CUD_ALT_QSA_SELECT_PAIRS)) {
         enc_qsa_select_pairs_cls(s, bufs, pc, wgs)
