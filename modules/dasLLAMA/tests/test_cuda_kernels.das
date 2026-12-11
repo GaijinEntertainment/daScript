@@ -2182,12 +2182,12 @@ def test_cud_ple_finish(t0 : T?) {
 //! the f16 router-form GEMV stamps (the E-series projection's rows): the pairs stamp at an even dim and the halfword stamp at an odd
 //! one, ne rows at a row base, three columns in one dispatch under the output scale (`yscale`), against the CPU dot at the approx
 //! bar; the sentinel past the last column stands, a poisoned output the control; the half-x arm's column 1 past the half's range is its control
-[test(description = "The f16 router GEMV stamps (pairs at dim 1536, halfword at odd dim 1537, and the routed layers' pairs under an x rounded to a half with a column past the half's range) match the CPU dot, the routed layers' stamp and the pairs stamp also over thirteen columns in one launch of their sixteen-column forms, of 32 rows over three columns at a row base and an output base under yscale within 2e-3, the sentinel outside kept.")]
+[test(description = "The f16 router GEMV stamps (pairs at dim 1536, halfword at odd dim 1537, and the routed layers' pairs under an x rounded to a half with a column past the half's range) match the CPU dot, the token router's two stamps over thirteen columns in one launch, of 32 rows over three columns at a row base and an output base under yscale within 2e-3, the sentinel outside kept.")]
 def test_cud_router_gemv_f16(t0 : T?) {
     for (spec in [(dim = 1536, hw = false, half_x = false, ncols = 3), (dim = 1537, hw = true, half_x = false, ncols = 3), (dim = 1536, hw = false, half_x = true, ncols = 3),
-            (dim = 1536, hw = false, half_x = true, ncols = 13), (dim = 1536, hw = false, half_x = false, ncols = 13)]) {   // thirteen columns: the sixteen-column stamps, short of a full tile
+            (dim = 1536, hw = false, half_x = true, ncols = 13), (dim = 1536, hw = false, half_x = false, ncols = 13)]) {   // thirteen columns: the token router's two stamps, short of their sixteen
         t0 |> run("router_gemv_f16{spec.hw ? "_hw" : ""}{spec.half_x ? " under a half x" : ""} (dim {spec.dim}) == the CPU dot at a row base, an output base and {spec.ncols} columns") <| @(t : T?) {
-            if (!(spec.half_x ? ensure_router_gemv_half_cls() && ensure_router_gemv_half16_cls() : (spec.hw ? ensure_router_gemv_f16_hw_cls() : ensure_router_gemv_f16_cls() && ensure_router_gemv_f16x16_cls()))) {
+            if (!(spec.half_x ? ensure_router_gemv_half_cls() && ensure_tok_router_half_cls() : (spec.hw ? ensure_router_gemv_f16_hw_cls() : ensure_router_gemv_f16_cls() && ensure_tok_router_cls()))) {
                 t |> skip("no CUDA device with NVRTC")
                 return
             }
@@ -2205,7 +2205,8 @@ def test_cud_router_gemv_f16(t0 : T?) {
                 }
             }
             var inscope w16 <- cvt_f32_to_f16_sat_array(wh)
-            let yscale = 1.0 / sqrt(float(dim))
+            let wide = ncols > 8   // the token router's stamps: no output scale, as the driver calls them
+            let yscale = wide ? 1.0 : 1.0 / sqrt(float(dim))
             var inscope want : array<float>
             want |> resize(out_n)
             for (i in range(out_n)) {
@@ -2223,13 +2224,14 @@ def test_cud_router_gemv_f16(t0 : T?) {
             }
             var s = g_cud.stream
             var bufs = fixed_array(buf_upload(w16, s), buf_upload(xh, s), buf_fill(out_n, Y_SENTINEL, s), buf_upload(xh, s))
-            var pc = GkRouterArgs(ne = uint(ne), dim = uint(dim), woff = uint(layer1_woff), obase = uint(obase), ncols = uint(ncols), yscale = yscale)
+            var pc = GkRouterArgs(ne = uint(ne), dim = uint(dim), woff = uint(layer1_woff), obase = uint(obase), ncols = uint(ncols), yscale = wide ? 0.0 : yscale)
+            t |> equal(tok_router_takes(pc), wide, "the token router takes the dispatches past the GEMV's column tile")
             if (spec.half_x) {
                 cud_router_half_enc_cols(s, bufs, pc, int64(ne))
             } elif (spec.hw) {
                 enc_router_gemv_f16_hw_cls(s, bufs, pc, int64(ne))
             } elif (ncols > 8) {
-                cud_router_f16_wide_enc_cols(s, bufs, pc, int64(ne))
+                enc_tok_router_cls(s, fixed_array(bufs[0], bufs[1], bufs[2]), pc, int64(ne))
             } else {
                 enc_router_gemv_f16_cls(s, bufs, pc, int64(ne))
             }

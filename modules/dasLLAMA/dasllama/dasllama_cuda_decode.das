@@ -1455,12 +1455,11 @@ def private crd_qsa_args(r : CudRdec; slot, nrows : int64; treg : bool; pos0 : i
 }
 
 //! the token rows' indexer projection, the first `ne` outputs of a row into `qsa_proj` rows `ne` apart: every output's weights
-//! read once for all the rows on the router GEMV's f16 stamp where the rows' base sits on its word pairs, else an output of a
-//! row a workgroup (`QsaProjT`)
+//! read once for all the rows on `TokRouterCuT` where it takes the step, else an output of a row a workgroup (`QsaProjT`)
 def private crd_qsa_proj_rows(r : CudRdec; var s : void?; var pa : GkQsaArgs; nrows, ne : int64) {
-    if (cud_alt(CUD_ALT_QSA_PROJ_COLS) && gk_half_pairs(r.dim, int64(pa.wbase))) {
-        var pcr = GkRouterArgs(ne = uint(ne), dim = uint(r.dim), woff = pa.wbase, obase = 0u, ncols = uint(nrows))
-        cud_router_f16_wide_enc_cols(s, fixed_array(r.qsa_w, r.xb, r.qsa_proj, r.norms), pcr, ne)
+    var pcr = GkRouterArgs(ne = uint(ne), dim = uint(r.dim), woff = pa.wbase, obase = 0u, ncols = uint(nrows))
+    if (tok_router_takes(pcr)) {
+        enc_tok_router_cls(s, fixed_array(r.qsa_w, r.xb, r.qsa_proj), pcr, ne)
         return
     }
     enc_qsa_proj_cls(s, fixed_array(r.xb, r.qsa_w, r.qsa_proj), pa, nrows * ne)
@@ -2983,18 +2982,12 @@ def private crd_hc_routed(r : CudRdec; var s : void?; L : CudLayer; nrows : int6
         crd_rq_rows(s, L.fe1, r.xb, r.xq, r.xs, r.dim * nrows)
     }
     let beside = L.b1 >= 0l && !crd_gu_mixed(L) && cud_alt(CUD_ALT_SHARED_SIDE)
-    let after_picks = cud_alt(CUD_ALT_SHARED_AFTER_PICKS)   // the picks gate the experts, the step's longest reads: the router and the top-k run with the card to themselves
-    if (beside && !after_picks) {
+    if (beside) {
         crd_fork_mark(s)
         var side = crd_fork_side()
         crd_shared_tail(r, side, L, nrows)
     }
     let feed = crd_moe_picks(r, s, L, nrows)
-    if (beside && after_picks) {
-        crd_fork_mark(s)
-        var side = crd_fork_side()
-        crd_shared_tail(r, side, L, nrows)
-    }
     crd_moe_slot_rows(r, s, L, nrows, feed.xq, feed.xs)
     var pcc = GkMoeCombArgs(n = uint(r.dim), k = uint(r.k), r0 = 0u, r1 = uint(nrows * r.k))
     if (cud_alt(CUD_ALT_COMBINE_WIDE)) {

@@ -3107,7 +3107,7 @@ class template GkRouterGemv {
     @ssbo @binding = 3 @role = "weight" @template_gate = NORM wn : array<float>       //! the norms plane: the row at `nwoff` scales x under `norm_on`
     @ssbo @binding = 4 @role = "weight" @template_gate = BIAS rb : array<float>       //! the bias rows
     @kargs pa : GkRouterArgs
-    @workgroup @template_gate = ROW_WG part : float[256]   //! a subgroup's NC column partials at `sg * NC`: the dot's in 0..127, the norm's in 128..255 - eight subgroups of sixteen columns at most
+    @workgroup @template_gate = ROW_WG part : float[256]   //! a subgroup's NC column partials at `sg * 8`: the dot's in 0..127, the norm's in 128..255
     @template_constant ROW_WG : bool = true
     @template_constant VW : uint = 1u
     @template_constant NC : int = 8
@@ -3217,7 +3217,7 @@ class template GkRouterGemv {
         v = gk_subgroup_add(v)
         static_if (ROW_WG) {
             if (gl_SubgroupInvocationID == 0u) {
-                part[slot * 128u + gl_SubgroupID * uint(NC) + c] = v
+                part[slot * 128u + gl_SubgroupID * 8u + c] = v
             }
         }
     }
@@ -3229,7 +3229,7 @@ class template GkRouterGemv {
             var a = 0.0
             var sgi = 0u
             while (sgi < gl_NumSubgroups) {
-                a += part[slot * 128u + sgi * uint(NC) + c]
+                a += part[slot * 128u + sgi * 8u + c]
                 sgi++
             }
             tot = a

@@ -51,10 +51,8 @@ let CUD_ALT_SHARED_SIDE = 8192l  //! `cuda_alt` bit 13: a routed layer's shared 
 let CUD_ALT_QSA_DENSE_ROWS = 16384l   //! `cuda_alt` bit 14: a token step whose rows sit within the indexer's dense rows stores its keys and attends on the plain stamp (`crd_launch`)
 let CUD_ALT_HEAD_SIDE = 32768l   //! `cuda_alt` bit 15: the recurrent head's beta and alpha on a side stream beside its merged projection (`crd_dn_head`)
 let CUD_ALT_QSA_SIDE = 65536l    //! `cuda_alt` bit 16: an indexer layer's key chain on a side stream beside its q, k and v (`crd_attn_layer`)
-let CUD_ALT_ROUTER_NC16 = 262144l   //! `cuda_alt` bit 18: a routed layer's token router takes sixteen rows in one launch (`cud_router_half_enc_cols`)
+let CUD_ALT_TOK_ROUTER = 262144l   //! `cuda_alt` bit 18: a step of nine to sixteen rows runs its routed layers' router and its indexer projection on `TokRouterCuT`, one launch of 1024 threads a weight row (`tok_router_takes`)
 let CUD_ALT_EGU_ROWS = 524288l   //! `cuda_alt` bit 19: a step of several rows runs a superblock format's picked gate, up and activation in the one fused launch (`crd_moe_slot_rows`)
-let CUD_ALT_QSA_PROJ_COLS = 1048576l   //! `cuda_alt` bit 20: a token step's indexer projection reads its rows once for every token row, on the router GEMV's sixteen-column f16 stamp (`crd_qsa_proj_rows`)
-let CUD_ALT_SHARED_AFTER_PICKS = 2097152l   //! `cuda_alt` bit 21: the shared expert's side stream forks after the router and the top-k, beside the picked experts alone (`crd_hc_routed`)
 let CUD_ALT_DN_STEP_WIDE = 131072l   //! `cuda_alt` bit 17: the recurrent step reading a half state eight elements a load (`crd_enc_dn_step`)
 
 //! whether the alternate shape `bit` of `cuda_alt` is asked
@@ -7666,51 +7664,98 @@ class CuRouterGemvHalf : RouterGemvT {
     }
 }
 
-//! ... and its sixteen-column stamp: sixteen token rows a launch where the family's tile is eight
-[cuda_dispatch(name = "router_gemv_half16_cls", grid = "ne", params = "ne : int64")]
-class CuRouterGemvHalf16 : RouterGemvT {
-    typedef KT = uint
-    typedef XT = float
-    override VW = 2u
+let TOK_ROUTER_ROWS = 16u   //! the token rows `TokRouterCuT` takes a launch
+
+//! A token step's router GEMV for a card with more warps than weight rows: row e's logits for the step's token rows (nine to
+//! `TOK_ROUTER_ROWS`), a workgroup of 1024 a row. A thread takes one word pair of the row a pass and dots it against every
+//! token row, the column sums in registers, so a 2048-wide row is one pass - where `GkRouterGemv`'s 256 threads each walk
+//! four words a column at a time and leave most of the card's warps idle. `XHALF` rounds x to a half ahead of the product (a
+//! routed layer's router); without it x reads whole (the indexer projection). A column past the last reads it again and stores nothing
+[ |> template_struct_instance]
+class template TokRouterCuT {
+    @ssbo @binding = 0 @role = "weight" w : array<uint>         //! the rows as f16 pairs, row-major [ne x dim] a layer
+    @ssbo @binding = 1 @role = "read" x : array<float>          //! the token rows [rows x dim]
+    @ssbo @binding = 2 @role = "write" logits : array<float>    //! [rows x ne] from `obase`
+    @kargs pa : GkRouterArgs
+    @workgroup part : float[512]   //! a subgroup's column sums at `sg * 16`
+    @template_constant XHALF : bool = false
+
+    def xr(i : uint) : float {
+        static_if (XHALF) {
+            return float(half_sat(x[i]))
+        } else {
+            return x[i]
+        }
+    }
+
+    def tok_router_body {
+        let e = gl_WorkGroupID.x
+        let tid = gl_LocalInvocationID.x
+        let nct = clamp(pa.ncols, 1u, TOK_ROUTER_ROWS)
+        let nw = pa.dim / 2u
+        let wb = (pa.woff + e * pa.dim) / 2u
+        var acc : float[16]
+        for [unroll_full] (c in range(16)) {
+            acc[c] = 0.0
+        }
+        var i = tid
+        while (i < nw) {
+            let wv = unpackHalf2x16(w[wb + i])
+            for [unroll_full] (c in range(16)) {
+                let xb = min(uint(c), nct - 1u) * pa.dim + 2u * i
+                acc[c] += wv.x * xr(xb) + wv.y * xr(xb + 1u)
+            }
+            i += 1024u
+        }
+        for [unroll_full] (c in range(16)) {
+            let ss = gk_subgroup_add(acc[c])
+            if (gl_SubgroupInvocationID == 0u) {
+                part[gl_SubgroupID * 16u + uint(c)] = ss
+            }
+        }
+        barrier()
+        if (tid < nct) {   // thread c sums column c over the subgroups
+            var tot = 0.0
+            var sg = 0u
+            while (sg < gl_NumSubgroups) {
+                tot += part[sg * 16u + tid]
+                sg++
+            }
+            logits[pa.obase + tid * pa.ne + e] = tot
+        }
+    }
+}
+
+//! a routed layer's token router on `TokRouterCuT`: x rounded to a half
+[cuda_dispatch(name = "tok_router_half_cls", grid = "ne", params = "ne : int64")]
+class CuTokRouterHalf : TokRouterCuT {
     override XHALF = true
-    override NC = 16
 
-    [cuda_kernel(local_size_x = 256, name = "router_gemv_half16_cls_cuda")]
+    [cuda_kernel(local_size_x = 1024, name = "tok_router_half_cls_cuda")]
     def run {
-        router_body()
+        tok_router_body()
     }
 }
 
-let private CUD_ROUTER_WIDE_TILE = 16u   //! the columns the sixteen-column router stamps take a launch
-
-//! the f16 pairs' router GEMV on sixteen columns a launch: full-range x (`router_gemv_f16_cls`'s form)
-[cuda_dispatch(name = "router_gemv_f16x16_cls", grid = "ne", params = "ne : int64")]
-class CuRouterGemvF16x16 : RouterGemvT {
-    typedef KT = uint
-    typedef XT = float
-    override VW = 2u
-    override NC = 16
-
-    [cuda_kernel(local_size_x = 256, name = "router_gemv_f16x16_cls_cuda")]
+//! ... and the stamp that reads x whole: a token step's indexer projection
+[cuda_dispatch(name = "tok_router_cls", grid = "ne", params = "ne : int64")]
+class CuTokRouter : TokRouterCuT {
+    [cuda_kernel(local_size_x = 1024, name = "tok_router_cls_cuda")]
     def run {
-        router_body()
+        tok_router_body()
     }
 }
 
-//! the f16 pairs' router GEMV over `pc.ncols` columns in tiles of sixteen
-[arch(at="../ARCHITECTURE_GPU_VULKAN_NROW.md#nrow-col-tiles")]
-def cud_router_f16_wide_enc_cols(var s : void?; bufs : uint64 const[4]; var pc : GkRouterArgs; ne : int64) {
-    each_col_tile(pc, max(pc.ncols, 1u), CUD_ROUTER_WIDE_TILE) $ {
-        enc_router_gemv_f16x16_cls(s, bufs, pc, ne)
-    }
-}
+//! whether a router dispatch is `TokRouterCuT`'s: nine to sixteen columns of rows a row width apart, f16 pairs on their word
+//! grid, the logits plain - no norm row, no scale, no bias, one output base
+def tok_router_takes(pc : GkRouterArgs) : bool =>
+    (cud_alt(CUD_ALT_TOK_ROUTER) && pc.ncols > GEMV_COL_TILE && pc.ncols <= TOK_ROUTER_ROWS && pc.norm_on == 0u && pc.ne_split == 0u
+        && pc.hasb == 0u && pc.yscale == 0.0 && pc.col0 == 0u && (pc.xs == 0u || pc.xs == pc.dim) && gk_half_pairs(int64(pc.dim), int64(pc.woff)))
 
 [arch(at="../ARCHITECTURE_GPU_VULKAN_NROW.md#nrow-col-tiles")]
 def cud_router_half_enc_cols(var s : void?; bufs : uint64 const[4]; var pc : GkRouterArgs; ne : int64) {
-    if (pc.ncols > GEMV_COL_TILE && cud_alt(CUD_ALT_ROUTER_NC16)) {
-        each_col_tile(pc, pc.ncols, CUD_ROUTER_WIDE_TILE) $ {
-            enc_router_gemv_half16_cls(s, bufs, pc, ne)
-        }
+    if (tok_router_takes(pc)) {
+        enc_tok_router_half_cls(s, fixed_array(bufs[0], bufs[1], bufs[2]), pc, ne)
         return
     }
     each_col_tile(pc, max(pc.ncols, 1u), GEMV_COL_TILE) $ {
