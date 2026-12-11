@@ -10058,13 +10058,13 @@ class template QsaSelectT : GkWgScan {
     @template_constant PAIRS : bool = false   //!< the bar found two bits a pass: a pass counts the scores at or over each of the pair's three candidates, as integers, and one barrier lands the three sums - sixteen barriers where a bit a pass takes thirty-two, the bar the same - and the ties ahead of a thread come off a subgroup prefix and one barrier where the shared scan takes eighteen; a stamp of eight 32-lane subgroups in thread order
     @workgroup @template_gate = PAIRS selp : float[64]   //! under `PAIRS` a subgroup's three counts at `sg * 4`, a pass's slab 32 on from the last one's
     @workgroup @template_gate = PAIRS selw : uint[8]   //! under `PAIRS` a subgroup's ties, for the prefix across subgroups
-    @template_constant HIST : bool = false   //!< with `PAIRS`: the bar's bin off one histogram - every score's place on `QSA_SEL_BINS` even steps under the row's largest - and the bar by rank among that bin's scores where they are `QSA_SEL_CAND` or fewer; a fuller bin (a row of ties) falls back to the pass search. A row with fewer scores above zero than it keeps has a zero bar and searches nothing: the histogram counts the scores above zero alone
+    @template_constant HIST : bool = false   //!< with `PAIRS`: the bar's bin off one histogram - every score's place on `QSA_SEL_BINS` bins of its bit pattern under the row's largest, an even relative step a bin - and the bar by rank among that bin's scores where they are `QSA_SEL_CAND` or fewer; a fuller bin (a row of ties) falls back to the pass search.
     @workgroup @template_gate = HIST selh : uint[2048]   //! under `HIST` the histogram, `QSA_SEL_BINS` bins
     @workgroup @template_gate = HIST selc : uint[64]     //! ... the bar bin's scores, `QSA_SEL_CAND` at most
     @workgroup @template_gate = HIST selx : uint[8]      //! ... the bar's bin, the scores above it, the bin's count, the scores gathered, the bar
 
-    //! a score's bin under `step`, the bins' count over the row's largest score
-    def sel_bin(bits : uint; step : float) : uint => min(uint(uint_bits_to_float(bits) * step), QSA_SEL_BINS - 1u)
+    //! a score's bin under the row's largest score `top`, both as bit patterns: bin 0 holds the largest, a bin an even relative step, and every score past the histogram's reach - the zeros among them - shares the last
+    def sel_bin(bits, top : uint) : uint => min((top - bits) >> QSA_SEL_BIN_SHIFT, QSA_SEL_BINS - 1u)
 
     //! the sum of `v` over the threads ahead of this one: a subgroup's prefix by shuffles, the subgroups' totals behind one barrier
     def sel_prefix_into(v : uint; var cum : uint&) {
@@ -10123,30 +10123,22 @@ class template QsaSelectT : GkWgScan {
             var search = true
             static_if (HIST) {
                 var mxb = 0u
-                var npos = 0.0   // the scores above zero: fewer than `keep` of them and the bar is zero, a row of ties no histogram splits
                 for [unroll] (ch in range(4)) {
                     if (mine > uint(ch * 32)) {
                         for [unroll] (z in range(32)) {
                             mxb = max(mxb, sc[ch * 32 + z])   // an empty slot holds 0, under every score
-                            npos += sc[ch * 32 + z] != 0u ? 1.0 : 0.0
                         }
                     }
                 }
                 var i0 = QSA_SEL_REG
                 while (i0 < mine) {
                     mxb = max(mxb, float_bits_to_uint(score[sb + i0]))
-                    npos += float_bits_to_uint(score[sb + i0]) != 0u ? 1.0 : 0.0
                     i0++
                 }
                 var top = 0.0
                 wg_max_into(uint_bits_to_float(mxb), 0u, top)
-                var ptot = 0.0
-                wg_sum_into(npos, 1u, ptot)
-                if (ptot < float(pa.keep)) {   // every score above zero is kept, the zeros tie at the bar
-                    bar = 0u
-                    search = false
-                } else {
-                    let step = top > 0.0 ? float(QSA_SEL_BINS - 1u) / top : 0.0
+                {
+                    let step = float_bits_to_uint(top)
                     var hb = tid
                     while (hb < QSA_SEL_BINS) {
                         selh[hb] = 0u
@@ -10159,7 +10151,7 @@ class template QsaSelectT : GkWgScan {
                     for [unroll] (ch in range(4)) {
                         if (mine > uint(ch * 32)) {
                             for [unroll] (z in range(32)) {
-                                if (uint(ch * 32 + z) < mine && sc[ch * 32 + z] != 0u) {
+                                if (uint(ch * 32 + z) < mine) {
                                     let _h = atomicAdd(selh[sel_bin(sc[ch * 32 + z], step)], 1u)
                                 }
                             }
@@ -10167,13 +10159,11 @@ class template QsaSelectT : GkWgScan {
                     }
                     var i1 = QSA_SEL_REG
                     while (i1 < mine) {
-                        if (float_bits_to_uint(score[sb + i1]) != 0u) {
-                            let _h = atomicAdd(selh[sel_bin(float_bits_to_uint(score[sb + i1]), step)], 1u)
-                        }
+                        let _h = atomicAdd(selh[sel_bin(float_bits_to_uint(score[sb + i1]), step)], 1u)
                         i1++
                     }
                     barrier()
-                    let blk = (QSA_SEL_WG - 1u - tid) * 8u   // thread t owns eight bins, thread 0 the top eight
+                    let blk = tid * 8u   // thread t owns eight bins, thread 0 the eight of the largest scores
                     var own = 0u
                     for [unroll] (q in range(8)) {
                         own += selh[blk + uint(q)]
@@ -10181,9 +10171,9 @@ class template QsaSelectT : GkWgScan {
                     var ahead = 0u
                     sel_prefix_into(own, ahead)
                     for [unroll] (q in range(8)) {
-                        let h = selh[blk + 7u - uint(q)]
+                        let h = selh[blk + uint(q)]
                         if (ahead < pa.keep && ahead + h >= pa.keep) {   // the bin where the counts from the top reach `keep`
-                            selx[0] = blk + 7u - uint(q)
+                            selx[0] = blk + uint(q)
                             selx[1] = ahead
                             selx[2] = h
                         }
@@ -10196,7 +10186,7 @@ class template QsaSelectT : GkWgScan {
                         for [unroll] (ch in range(4)) {
                             if (mine > uint(ch * 32)) {
                                 for [unroll] (z in range(32)) {
-                                    if (uint(ch * 32 + z) < mine && sc[ch * 32 + z] != 0u && sel_bin(sc[ch * 32 + z], step) == xbin) {
+                                    if (uint(ch * 32 + z) < mine && sel_bin(sc[ch * 32 + z], step) == xbin) {
                                         selc[atomicAdd(selx[3], 1u)] = sc[ch * 32 + z]
                                     }
                                 }
@@ -10205,7 +10195,7 @@ class template QsaSelectT : GkWgScan {
                         var i3 = QSA_SEL_REG
                         while (i3 < mine) {
                             let k = float_bits_to_uint(score[sb + i3])
-                            if (k != 0u && sel_bin(k, step) == xbin) {
+                            if (sel_bin(k, step) == xbin) {
                                 selc[atomicAdd(selx[3], 1u)] = k
                             }
                             i3++
