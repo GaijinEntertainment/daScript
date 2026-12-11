@@ -9003,42 +9003,14 @@ class CuDnStepSigHoldSt16 : DnStepFusedT {
     }
 }
 
-//! the sigmoid stamp over a half state read and written eight elements a load (`DnStepFusedT` under `WIDE`), each row read twice
+//! the sigmoid stamp over a half state read and written eight elements a load (`DnStepFusedT` under `WIDE`)
 [cuda_dispatch(name = "dn_step_sig_wide_st16_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
 class CuDnStepSigWideSt16 : DnStepFusedT {
     typedef StateT = uint4
     override ZSIG = true
     override WIDE = true
-    override REREAD = true
 
     [cuda_kernel(local_size_x = 256, name = "dn_step_sig_wide_st16_cls_cuda")]
-    def run {
-        dn_step_body()
-    }
-}
-
-//! ... and with a thread's rows held in registers as the words they were read as
-[cuda_dispatch(name = "dn_step_sig_wide_hold_st16_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
-class CuDnStepSigWideHoldSt16 : DnStepFusedT {
-    typedef StateT = uint4
-    override ZSIG = true
-    override WIDE = true
-
-    [cuda_kernel(local_size_x = 256, name = "dn_step_sig_wide_hold_st16_cls_cuda")]
-    def run {
-        dn_step_body()
-    }
-}
-
-//! ... and with a lane's threads side by side, their column sums by subgroup shuffles (`WSHUF`)
-[cuda_dispatch(name = "dn_step_sig_wide_shuf_st16_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
-class CuDnStepSigWideShufSt16 : DnStepFusedT {
-    typedef StateT = uint4
-    override ZSIG = true
-    override WIDE = true
-    override WSHUF = true
-
-    [cuda_kernel(local_size_x = 256, name = "dn_step_sig_wide_shuf_st16_cls_cuda")]
     def run {
         dn_step_body()
     }

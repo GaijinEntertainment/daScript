@@ -250,7 +250,9 @@ workgroup memory in 256-slot chunks - is the slower form on the Qwen3-30B's wind
 drivers read one smalls layout.** The bodies: the fused decode step `DnStepFusedT` (one workgroup a value head of a row - the conv preamble over the
 head's channels off the row's ring image, the q and k norms and the raw q.k by subgroup adds, the delta rule with each of the 256 threads owning one
 state column's row part - read sixteen rows a wave for the dots and again, off the cache, for the update (`REREAD`, both homes' stamps: a part held in
-registers across both is 128 registers a thread against 48, and a third of the groups in flight) - the out-norm's sum by the shared fold, the o row as
+registers across both is 128 registers a thread against 48, and a third of the groups in flight; over a half state the CUDA home's `WIDE` stamp
+binds the state eight halves a word, a thread owning eight columns of a row group, one 16-byte load a row of them, the words it read held for the
+write - eight words a thread, so holding costs it no groups in flight) - the out-norm's sum by the shared fold, the o row as
 Q8_0 blocks or as floats under `out_f32`; the row's region slot and ring parity off its token block, `TokMeta.dnslot` / `parity`), the window's scan
 `DnScanT` (the plain per-token delta rule, a column of a head's state a lane cluster, 16 state rows a lane in registers, the next token's k and q read
 ahead of the recurrence, a capture record writing the state after its row into the checkpoint rows; its 32-row form `dn_scan32_body` for a 128-wide state on the grid `dn_scan32_wgs` - a lane 32 state rows of two neighbour columns, a dot four partial sums a column as explicit multiply-adds in a `precise` stamp, the decay deferred into a running factor folded back every `DN_FOLD` tokens) and its chunked form `DnScanChunkT` (the CPU

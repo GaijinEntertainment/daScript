@@ -43,13 +43,11 @@ enum private StepForm {
     f32_hold
     half_reread
     half_hold
-    wide_reread
-    wide_hold
-    wide_shuf
+    wide
 }
 
 let private FORM_NAMES = fixed_array("f32 state, read twice", "f32 state, held in registers", "half state, read twice", "half state, held in registers",
-    "half state, eight a load, read twice", "half state, eight a load, held in registers", "half state, eight a load, held, sums by shuffles")
+    "half state, eight a load, held in registers")
 
 def private form_half(form : StepForm) : bool => form != StepForm.f32_reread && form != StepForm.f32_hold
 
@@ -58,9 +56,7 @@ def private form_ensure(form : StepForm) : bool {
     if (form == StepForm.f32_hold) return ensure_dn_step_sig_hold_cls()
     if (form == StepForm.half_reread) return ensure_dn_step_sig_st16_cls()
     if (form == StepForm.half_hold) return ensure_dn_step_sig_hold_st16_cls()
-    if (form == StepForm.wide_reread) return ensure_dn_step_sig_wide_st16_cls()
-    if (form == StepForm.wide_hold) return ensure_dn_step_sig_wide_hold_st16_cls()
-    return ensure_dn_step_sig_wide_shuf_st16_cls()
+    return ensure_dn_step_sig_wide_st16_cls()
 }
 
 def private form_enc(form : StepForm; var s : void?; bufs : uint64 const[7]; var pc : DnStepArgs; wgs : int64) {
@@ -72,12 +68,8 @@ def private form_enc(form : StepForm; var s : void?; bufs : uint64 const[7]; var
         enc_dn_step_sig_st16_cls(s, bufs, pc, wgs)
     } elif (form == StepForm.half_hold) {
         enc_dn_step_sig_hold_st16_cls(s, bufs, pc, wgs)
-    } elif (form == StepForm.wide_reread) {
-        enc_dn_step_sig_wide_st16_cls(s, bufs, pc, wgs)
-    } elif (form == StepForm.wide_hold) {
-        enc_dn_step_sig_wide_hold_st16_cls(s, bufs, pc, wgs)
     } else {
-        enc_dn_step_sig_wide_shuf_st16_cls(s, bufs, pc, wgs)
+        enc_dn_step_sig_wide_st16_cls(s, bufs, pc, wgs)
     }
 }
 
@@ -141,7 +133,7 @@ def main : int {   // nolint:STYLE038 — one linear measurement sweep
     let dtok = buf_upload(tok, s)
     let dof = buf_fill(rows * di, 0.0, s)
     print("{rows} rows of {nvh} value heads of {ds} over {nkh} key heads, {layers} state planes: a plane is {double(state_n) * 4.0lf / 1048576.0lf:.0f} MB of floats, {double(state_n) * 2.0lf / 1048576.0lf:.0f} MB of halves\n")
-    for (fi in range(7)) {
+    for (fi in range(5)) {
         let form = unsafe(reinterpret<StepForm>(fi))
         if (!form_ensure(form)) {
             print("{FORM_NAMES[fi]}: the stamp did not compile\n")

@@ -12910,3 +12910,56 @@ Cost today: against SGLang's 11,061 us step ours is 11,313, 2.3% behind - 188 us
 alone is 0.24 to 0.38 ms behind theirs, and about 65 on the host. The fix that would take the host's part to theirs is their
 order, the next step queued ahead of this one's read; the N-row command has no such form (`followup_cuda.md` row 48 names
 the rows' side of it).
+
+### The recurrent step's load width, and where a decode step's wall goes (2026-12-11, pod: RTX PRO 6000 Blackwell 96 GB - 188 SMs, NVRTC 13.4, the 2026-12-10 knees; zen2: RTX 5060 Ti; CUDA; `direction-grade`, `out-of-process`)
+
+Qwen4-35B-A3B NVFP4, a half recurrent state, sixteen rows a step. The fused step (`DnStepFusedT`) in five forms over one
+plane set - 32 value heads of 128, sixteen slots, thirty planes taken in turn (`harness/cuda_dn_step_lab.das`), us a launch:
+
+| Form | Pod lab | zen2 lab | In the server, pod |
+|---|---|---|---|
+| one half a load, a part's 64 rows held (the default until this entry) | 28.4 | 89.9 | 26.5 |
+| one half a load, each row read twice | 23.8 | 92.1 | 23.3 |
+| eight halves a load, the words held (`WIDE`) | 23.1 | 87.4 | 20.0 |
+| eight halves a load, each row read twice | 25.1 | 87.3 | 21.1 |
+| eight halves a load, held, a lane's threads side by side and its column sums by subgroup shuffles | 28.1 | 95.8 | not run |
+
+The server column is the kernel's own time in an Nsight Systems capture (`external`; `--cuda-graph-trace=node`, 20 s from
+second 80 of `harness/load_bench.das --agents 16 --minutes 3 --seed 1`), one capture a form, `DASLLAMA_CUDA_ALT` bits 17
+and 5 picking it. The wide held form is the default (bit 17); the wide read-twice and shuffle forms are gone. The shuffle
+form drops both barriers between the sums and the write, and loses on both cards: a subgroup's loads then spread over
+sixteen rows a step in place of two.
+
+**A step's wall by kernel.** The same captures, a launch charged the time from the latest end before it to its own end, so
+launches that overlap on the side stream share the wall. Plain steps of 1,147 launches, us a step, the one-half held form
+(1,447 steps) and the wide held form (1,278 steps):
+
+| Kernel | Launches | One half, held | Wide, held |
+|---|---|---|---|
+| the picked experts' gate and up (`KqGemvNv4`) | 80 | 2,864 | 2,922 |
+| the dense leaf (`Q8RowsMmaN`) | 243 | 2,161 | 2,155 |
+| the picked experts' down (`KqGemvNv4Xb`) | 40 | 1,833 | 1,840 |
+| the mixer (`HcMixOneQ8`) | 81 | 1,174 | 1,168 |
+| the recurrent step | 30 | 798 | 606 |
+| the card's wait for the host between steps (lands on `WordsCopy`) | 2 | 790 | 817 |
+| the indexer attention (`DaAttnNv4MQsa`) | 10 | 593 | 593 |
+| `Q8GemvN8` | 80 | 313 | 313 |
+| `TopKN` | 40 | 213 | 213 |
+| `QsaSelect` | 10 | 210 | 208 |
+| the whole step | 1,147 | 12,024 | 11,923 |
+
+The step is 192 us shorter under the wide form and the whole step 101 us. The host's wait is the trace's: untraced it is
+about 100 us (the entry above). A launch's own time in a capture is no guide where it queues behind another on its stream:
+the leaf's relay reads 16 to 26 us of its own by the form ahead of it and 2.7 us of wall under every form.
+
+**The server test's totals do not rank these forms.** The forms sum their column partials in different orders, the low
+bits of the state differ, and under greedy decoding the sixteen conversations part: profiled runs of the one-half held,
+one-half read-twice and wide held forms gave 1,203.4, 1,209.0 and 1,180.7 tok/s over 349, 351 and 431 turns. The two wide
+forms sum alike and ran the same 431 turns: 1,180.7 held, 1,177.7 read twice.
+
+**The picked experts' down launch on four lanes a row** (a lane's four blocks in flight where eight lanes leave it two):
+zen2 `harness/cuda_moe_lab.das`, 90 distinct experts, 275.6 us against 158.6; at 8 distinct 187.0 against 119.8. The
+launch is bound by its arithmetic, not by loads in flight. Not kept.
+
+Cost today: the recurrent step is 20.0 us a launch in the server against 14.1 for SGLang's (`1aa4540dc6`, the capture of
+the 2026-12-10 entry), which runs its conv and its out-norm as two more launches of 2.8 and 1.8 us.

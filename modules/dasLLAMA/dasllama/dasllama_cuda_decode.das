@@ -3320,11 +3320,7 @@ def private dn_step_wide_fits(ds : uint) : bool => ds % 8u == 0u && (ds * ds) % 
 def private crd_enc_dn_step(r : CudRdec; var s : void?; bufs : uint64 const[7]; var pcd : DnStepArgs; wgs : int64) {
     let half = r.dn_state_f16
     if (r.dn_zsig && half && cud_alt(CUD_ALT_DN_STEP_WIDE) && dn_step_wide_fits(pcd.ds)) {
-        if (cud_alt(CUD_ALT_DN_STEP_HOLD)) {
-            enc_dn_step_sig_wide_hold_st16_cls(s, bufs, pcd, wgs)
-        } else {
-            enc_dn_step_sig_wide_st16_cls(s, bufs, pcd, wgs)
-        }
+        enc_dn_step_sig_wide_st16_cls(s, bufs, pcd, wgs)
     } elif (r.dn_zsig && cud_alt(CUD_ALT_DN_STEP_HOLD)) {
         if (half) {
             enc_dn_step_sig_hold_st16_cls(s, bufs, pcd, wgs)
