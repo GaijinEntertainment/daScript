@@ -427,6 +427,7 @@ struct private StreamWire {
     created : int64
     reply_parts : array<string>     // non-streaming (or has_tools): pieces accumulate until the finished event
     utf8_tail : string              // streaming: held-back bytes of a multi-byte char split across tokens
+    piece_seen : bool               //! a piece of this stream reached the flush: its later tokens may wait the stream interval
     frame_content : string          //! streaming chat: a content delta's chunk up to its text, printed once a stream (`chat_delta_frames`)
     frame_reasoning : string        //! ... a reasoning delta's
     frame_close : string            //! ... and what follows the text in both
@@ -714,6 +715,17 @@ def set_default_model(name : string) {
 def set_default_max_tokens(n : int64) {
     g_default_max_new = n
 }
+
+var private g_stream_interval = 1l   //! the most decode steps a stream's tokens wait for one SSE event while every stream slot is busy
+var private g_flush_held = 0l        //! the ticks the events have waited since the last flush
+
+//! The most decode steps a streamed reply's tokens wait to leave as one event while every stream slot is busy; 1, and
+//! anything under it, sends each token alone. A turn's first token and its end never wait.
+def set_stream_interval(steps : int64) {
+    g_stream_interval = max(steps, 1l)
+}
+
+def stream_interval() : int64 => g_stream_interval
 
 var private g_cpu_home = false   //! no GPU home picked for this server: every model it loads, on every thread, is the CPU home's
 
@@ -4371,6 +4383,7 @@ def private flush_events(srv : FrontLink) {   // nolint:STYLE037,STYLE038 — on
         }
         drop_media_wire(e.stream, true)   // the stream is under way: its parked request has nothing left to retry
         if (e.kind == SchedEventKind.piece) {
+            w.piece_seen = true
             if (!w.streaming || w.has_tools) {
                 w.reply_parts |> push(e.text)   // buffered reply, and/or the finish-time tool-call parse
             }
@@ -4523,6 +4536,55 @@ def private flush_events(srv : FrontLink) {   // nolint:STYLE037,STYLE038 — on
         g_wires |> erase(e.stream)
     }
     g_events |> clear()
+}
+
+//! the tick's events leave now: no interval, the wait run out, a stream slot free on the stepped slot `si`, or an event that
+//! does not wait - a turn's end, or a stream's first token
+def private flush_due(si : int) : bool {
+    return true if (g_stream_interval <= 1l || g_flush_held + 1l >= g_stream_interval
+        || si < 0 || n_active(g_slots[si].sched) < g_slots[si].sched.max_streams)
+    for (e in g_events) {
+        return true if (e.kind != SchedEventKind.piece)
+        let w = unsafe(g_wires?[e.stream])
+        return true if (w != null && !w.piece_seen)
+    }
+    return false
+}
+
+//! the held pieces of each stream folded into its first, in order: one event a stream a flush. A turn's end closes its
+//! stream's run
+def private merge_piece_events() {
+    var first : table<int64; int>
+    var kept : array<SchedEvent>
+    kept |> reserve(length(g_events))
+    for (e in g_events) {
+        let at = e.kind == SchedEventKind.piece ? (first?[e.stream] ?? -1) : -1
+        if (at >= 0) {
+            kept[at].text = "{kept[at].text}{e.text}"
+            continue
+        }
+        if (e.kind == SchedEventKind.piece) {
+            first |> insert(e.stream, length(kept))
+        } else {
+            first |> erase(e.stream)
+        }
+        kept |> push_clone(e)
+    }
+    delete g_events
+    g_events <- kept
+}
+
+//! the tick's flush on the stepped slot `si`: the events out, or held one more tick under the stream interval
+def private flush_tick(srv : FrontLink; si : int) {
+    if (!flush_due(si)) {
+        g_flush_held++
+        return
+    }
+    if (g_flush_held > 0l) {
+        merge_piece_events()
+    }
+    g_flush_held = 0l
+    flush_events(srv)
 }
 
 // /v1/stats: the scheduler's counters as JSON (buffered — cheap enough to run in-handler).
@@ -8738,20 +8800,13 @@ def private prof_window_report() {
     prof_window_reset()
 }
 
-def update_server() : bool {
-    if (!g_server_started || !g_front_up) {
-        return false
-    }
+//! a tick's intake - the front's requests, the workers' events, the writers that went away - and its three parts' times,
+//! in `PROF_PLAIN_PARTS` order with the rest left zero
+def private tick_intake() : int64[7] {
     var parts : int64[7]
-    if (g_tickprof && g_prof_tick_end != 0l) {
-        parts[0] = int64(get_time_usec(g_prof_tick_end))
-    }
     let t_pump = ref_time_ticks()
     drain_front(0)   // the requests the front queued: parse + render + submit here
-    if (g_tickprof) {
-        parts[1] = int64(get_time_usec(t_pump))
-        g_prof_pump_us += parts[1]
-    }
+    parts[1] = int64(get_time_usec(t_pump))
     let t_drain = ref_time_ticks()
     drain_speech_snapshots()
     drain_asr_events(g_link)
@@ -8765,78 +8820,100 @@ def update_server() : bool {
     ibench_tick()
     drain_bake_events()
     catalog_download_tick()
+    parts[2] = int64(get_time_usec(t_drain))
     let t_reap = ref_time_ticks()
-    if (g_tickprof) {
-        parts[2] = int64(get_time_usec(t_drain))
-        g_prof_drain_us += parts[2]
-    }
     reap_disconnected(g_link)
-    if (g_tickprof) {
-        parts[3] = int64(get_time_usec(t_reap))
-        g_prof_reap_us += parts[3]
+    parts[3] = int64(get_time_usec(t_reap))
+    return parts
+}
+
+//! what a tick's scheduler step did
+struct private TickStep {
+    busy : bool       //! the slot still has work
+    plain : bool      //! the step was one decode step and nothing else: no admission, no prompt work
+    bind_us : int64   //! the slot's marks, its GPU bind and its device K/V sync, from `t_bind`
+    step_us : int64   //! the scheduler step itself
+}
+
+//! ONE scheduler step on slot `si` under its model's routing marks; the GPU tier follows a gpu-wanting slot once the
+//! current owner drains
+def private tick_step(si : int; t_bind : int64) : TickStep {
+    if (si != g_active) {
+        g_active = si
+        set_mtp_spec(g_slots[si].sched.mtp)   // the engine prefill-warm gate follows the stepped slot
     }
+    install_slot_marks(si)
+    maybe_bind_gpu(si)
+    sync_slot_device_kv(g_slots[si], si == g_gpu_owner)
+    var ran = TickStep(bind_us = int64(get_time_usec(t_bind)))
+    let steps0 = g_slots[si].sched.decode_steps
+    let prompt0 = g_slots[si].sched.prefill_tokens
+    let admitted0 = g_slots[si].sched.n_admitted
+    let t_step = ref_time_ticks()
+    with_cpu_home(slot_on_cpu_home(g_slots[si])) {
+        ran.busy = scheduler_step(g_slots[si].model, g_slots[si].sched, g_events)
+    }
+    ran.step_us = int64(get_time_usec(t_step))
+    ran.plain = (g_slots[si].sched.decode_steps == steps0 + 1l && g_slots[si].sched.prefill_tokens == prompt0
+        && g_slots[si].sched.n_admitted == admitted0)
+    if (ran.step_us > 3_000_000l) {
+        // the "why does it pause" catcher: one decode step / prefill chunk should be
+        // well under a second - anything slower means contention or a stall
+        to_log(LOG_WARNING, "dasllama-server: slow scheduler step: {ran.step_us / 1000l}ms ({g_slots[si].name}: active={n_active(g_slots[si].sched)}, queued={n_queued(g_slots[si].sched)})\n")
+    }
+    return ran
+}
+
+//! a tick's times into the profile's window, the window reported where it is due
+def private prof_tick_note(parts : int64[7]; ran : TickStep) {
+    g_prof_pump_us += parts[1]
+    g_prof_drain_us += parts[2]
+    g_prof_reap_us += parts[3]
+    g_prof_step_us += parts[5]
+    g_prof_flush_us += parts[6]
+    g_prof_ticks++
+    if (ran.busy) {
+        g_prof_busy++
+    }
+    if (ran.plain) {
+        g_prof_plain++
+        for (sum, us in g_prof_plain_us, parts) {
+            sum += us
+        }
+    }
+    prof_window_report()
+    g_prof_tick_end = ref_time_ticks()
+}
+
+def update_server() : bool {
+    if (!g_server_started || !g_front_up) {
+        return false
+    }
+    let caller_us = g_tickprof && g_prof_tick_end != 0l ? int64(get_time_usec(g_prof_tick_end)) : 0l
+    var parts = tick_intake()
+    parts[0] = caller_us
+    // serialized multi-model stepping: ONE scheduler step per tick, slots with work interleave round-robin
     let t_bind = ref_time_ticks()
-    var plain = false
-    // serialized multi-model stepping: ONE scheduler step per tick, slots with work interleave
-    // round-robin. Every step runs under ITS model's routing marks; the GPU tier follows a
-    // gpu-wanting slot once the current owner drains.
     let si = pick_step_slot()
-    var busy = false
+    var ran : TickStep
     if (si >= 0) {
-        if (si != g_active) {
-            g_active = si
-            set_mtp_spec(g_slots[si].sched.mtp)   // the engine prefill-warm gate follows the stepped slot
-        }
-        install_slot_marks(si)
-        maybe_bind_gpu(si)
-        sync_slot_device_kv(g_slots[si], si == g_gpu_owner)
-        parts[4] = g_tickprof ? int64(get_time_usec(t_bind)) : 0l
-        let steps0 = g_slots[si].sched.decode_steps
-        let prompt0 = g_slots[si].sched.prefill_tokens
-        let admitted0 = g_slots[si].sched.n_admitted
-        let t_step = ref_time_ticks()
-        with_cpu_home(slot_on_cpu_home(g_slots[si])) {
-            busy = scheduler_step(g_slots[si].model, g_slots[si].sched, g_events)
-        }
-        let step_us = int64(get_time_usec(t_step))
-        let step_ms = step_us / 1000l
-        if (g_tickprof) {
-            g_prof_step_us += step_us
-            parts[5] = step_us
-            plain = (g_slots[si].sched.decode_steps == steps0 + 1l && g_slots[si].sched.prefill_tokens == prompt0
-                && g_slots[si].sched.n_admitted == admitted0)
-        }
-        if (step_ms > 3000l) {
-            // the "why does it pause" catcher: one decode step / prefill chunk should be
-            // well under a second — anything slower means contention or a stall
-            to_log(LOG_WARNING, "dasllama-server: slow scheduler step: {step_ms}ms ({g_slots[si].name}: active={n_active(g_slots[si].sched)}, queued={n_queued(g_slots[si].sched)})\n")
-        }
+        ran = tick_step(si, t_bind)
+        parts[4] = ran.bind_us
+        parts[5] = ran.step_us
     }
     let t_flush = ref_time_ticks()
-    flush_events(g_link)
+    flush_tick(g_link, si)
     flush_stream_keepalives(g_link)
+    parts[6] = int64(get_time_usec(t_flush))
     if (g_tickprof) {
-        parts[6] = int64(get_time_usec(t_flush))
-        g_prof_flush_us += parts[6]
-        g_prof_ticks++
-        if (busy) {
-            g_prof_busy++
-        }
-        if (plain) {
-            g_prof_plain++
-            for (sum, us in g_prof_plain_us, parts) {
-                sum += us
-            }
-        }
-        prof_window_report()
-        g_prof_tick_end = ref_time_ticks()
+        prof_tick_note(parts, ran)
     }
     if (g_shutdown_requested && total_active() == 0l && total_queued() == 0l &&
         g_asr_pending == 0 && g_tts_pending == 0 && g_tr_pending == 0 && g_media_pending == 0 && g_emb_pending == 0) {
         to_log(LOG_INFO, "dasllama-server: graceful shutdown drain complete\n")
         return false
     }
-    if (!busy) {
+    if (!ran.busy) {
         drain_front(2)   // idle: block on the front's channel, so a request starts as it arrives
     }
     return true
