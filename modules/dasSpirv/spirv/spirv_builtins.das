@@ -221,6 +221,18 @@ def public atomicExchange(mem : uint64&; value : uint64) : uint64 => mem
 [unused_argument(compare, value), sideeffects] def public atomicCompSwap(mem : uint &; compare, value : uint) : uint =>
     mem
 
+//! the high word of the 32 x 32 -> 64 unsigned product:
+//! OpUMulExtended, its member 1
+[sideeffects]
+def public umulhi(a, b : uint) : uint => uint((uint64(a) * uint64(b)) >> 32ul)
+
+//! the 64-bit value `hi:lo` modulo `div`: OpUMod on a 64-bit
+//! integer, so the module declares Int64 and the device enables
+//! `shaderInt64`
+[sideeffects]
+def public umod64(hi, lo, div : uint) : uint
+    => uint(((uint64(hi) << 32ul) | uint64(lo)) % uint64(div))
+
 // ===== subgroup operations (Vulkan 1.1 / SPIR-V 1.3 GroupNonUniform*) =====
 // Cross-lane cooperation within one subgroup (warp/wave). The reduce family folds a value across all
 // active lanes and every lane receives the result; broadcastFirst propagates the lowest active lane's

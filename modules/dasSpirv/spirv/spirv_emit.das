@@ -6177,6 +6177,50 @@ class SpirvEmit : AstVisitor {
             e2id[k] = res
             return expr
         }
+        if (name == "umulhi") {
+            if (length(expr.arguments) != 2) {
+                errs |> push("umulhi expects 2 arguments")
+                return expr
+            }
+            let a = value_of(expr.arguments[0])
+            let b = value_of(expr.arguments[1])
+            if (a == 0u || b == 0u) return expr
+            let u32 = type_uint(bm)
+            let wide = alloc_id(bm)
+            emit(bm, SEC_FUNCS, SpvOp.UMulExtended, type_struct_plain(bm, [u32, u32]), wide, a, b)
+            let res = alloc_id(bm)
+            emit(bm, SEC_FUNCS, SpvOp.CompositeExtract, u32, res, wide, 1u)
+            e2id[k] = res
+            return expr
+        }
+        if (name == "umod64") {
+            if (length(expr.arguments) != 3) {
+                errs |> push("umod64 expects 3 arguments")
+                return expr
+            }
+            let hi = value_of(expr.arguments[0])
+            let lo = value_of(expr.arguments[1])
+            let dv = value_of(expr.arguments[2])
+            if (hi == 0u || lo == 0u || dv == 0u) return expr
+            let u32 = type_uint(bm)
+            let u64 = type_int(bm, 64u, 0u)
+            let hi64 = alloc_id(bm)
+            emit(bm, SEC_FUNCS, SpvOp.UConvert, u64, hi64, hi)
+            let top = alloc_id(bm)
+            emit(bm, SEC_FUNCS, SpvOp.ShiftLeftLogical, u64, top, hi64, const_uint64(bm, 32ul))
+            let lo64 = alloc_id(bm)
+            emit(bm, SEC_FUNCS, SpvOp.UConvert, u64, lo64, lo)
+            let whole = alloc_id(bm)
+            emit(bm, SEC_FUNCS, SpvOp.BitwiseOr, u64, whole, top, lo64)
+            let dv64 = alloc_id(bm)
+            emit(bm, SEC_FUNCS, SpvOp.UConvert, u64, dv64, dv)
+            let rem = alloc_id(bm)
+            emit(bm, SEC_FUNCS, SpvOp.UMod, u64, rem, whole, dv64)
+            let res = alloc_id(bm)
+            emit(bm, SEC_FUNCS, SpvOp.UConvert, u32, res, rem)
+            e2id[k] = res
+            return expr
+        }
         // sdot4/usdot4: packed 4x8-bit integer dot product (dp4a) — OpSDot/OpSUDot on two uint
         // words with the PackedVectorFormat4x8Bit LITERAL as the trailing operand (not an id).
         // Pulls the DotProduct + DotProductInput4x8BitPacked caps + SPV_KHR_integer_dot_product.

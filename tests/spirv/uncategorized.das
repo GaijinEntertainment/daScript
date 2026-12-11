@@ -216,6 +216,7 @@ def test_golden_disassembly(t : T?) { // nolint:STYLE038 - flat list of golden f
         check(t, "q8blk", q8blk_words())
         // packed integer dot product: OpSDot + the PackedVectorFormat4x8Bit literal
         check(t, "sdot", sdot_words())
+        check(t, "wmul", wmul_words())
         // cooperative matrix: the four KHR coopmat opcodes + the Vulkan memory model + 1.6 header.
         // byte-identical check() — visitor baseline, deterministic ids.
         check(t, "coopmat", coopmat_words())
@@ -1216,6 +1217,9 @@ def test_opcode_census(t : T?) { // nolint:STYLE038 — a flat one-add_set-per-f
         add_set(present, specc_words())
         add_set(present, q8blk_words())
         add_set(present, sdot_words())
+        add_set(present, wmul_words())
+        add_set(present, wmul_twice_words())
+        add_set(present, i64_hash_words())
         add_set(present, coopmat_words())
         add_set(present, coopmat_f16acc_words())
         add_set(present, coopmat_i8_words())

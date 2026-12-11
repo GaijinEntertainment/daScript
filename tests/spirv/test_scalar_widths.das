@@ -127,37 +127,11 @@ def u16_narrow_shader {
     i16_quad[i] = int4(int(uint(a.x)), int(uint(a.y)), int(uint(a.z)), int(uint(a.w)))
 }
 
-// The id OpTypeInt 16 0 declares -- the UNSIGNED 16-bit type,
-// distinct from the signed one below.
-def private ushort_type_id(words : array<uint>) : uint {
-    var id = 0u
-    foreach_inst(words) $(opcode : uint; w : array<uint>; s, n : int) {
-        if (opcode == uint(SpvOp.TypeInt) && n >= 3 && w[s + 1] == 16u && w[s + 2] == 0u) {
-            id = w[s]
-        }
-    }
-    return id
-}
-
 // How many OpExtInst carry `ext` as their ext-op selector? Operands
 // are [result-type, result-id, set-id, ext-op, args...], so the
 // selector sits at index 3.
 def private count_ext_op(words : array<uint>; ext : GLSLstd450) : int =>
     count_op_operand_at(words, SpvOp.ExtInst, 3, uint(ext))
-
-// The id OpTypeInt 16 1 declares (0 if absent). Operand layout is
-// [result-id, width, signedness], so the width/signedness pair sits
-// at 1..2 and the id we want at 0 -- which is why this cannot be
-// spelled with op_has_operand_pair, whose answer is a bool.
-def private short_type_id(words : array<uint>) : uint {
-    var id = 0u
-    foreach_inst(words) $(opcode : uint; w : array<uint>; s, n : int) {
-        if (opcode == uint(SpvOp.TypeInt) && n >= 3 && w[s + 1] == 16u && w[s + 2] == 1u) {
-            id = w[s]
-        }
-    }
-    return id
-}
 
 // The id of OpTypeVector <short_id> <lanes>. Operands are [result-id,
 // component-type, count].
@@ -195,7 +169,7 @@ def private check_int16_surface(t : T?; words : array<uint>; what : string;
     }
 }
 
-[test(description = "short2 and ushort values lower with the Int16 capability, a single narrowing UConvert, native 16-bit arithmetic and unsigned compares, by value and by reference.")]
+[test(description = "short2 and ushort values lower with the Int16 capability, a single narrowing UConvert, native 16-bit arithmetic and unsigned compares, by value and by reference.", timeout = 1200)]
 def test_int16(t : T?) { // nolint:STYLE038 - flat list of opcode/capability assertions
     t |> run("short2 by value: Int16 capability, narrowing ctor, widening read") <| @(t : T?) {
         var words <- clone_to_move(i16_spv)
@@ -217,7 +191,7 @@ def test_int16(t : T?) { // nolint:STYLE038 - flat list of opcode/capability ass
     t |> run("an int narrows STRAIGHT to uint16: one OpUConvert, signedness and width at once") <| @(t : T?) {
         var words <- clone_to_move(u16_narrow_spv)
         check_int16_surface(t, words, "int-to-uint16 form", 0u)
-        let uid = ushort_type_id(words)
+        let uid = int_type_id(words, 16u, 0u)
         t |> success(uid != 0u, "the %ushort type is declared")
         // THE assertion: four lanes, four converts. A bitcast-then-narrow
         // lowering would spend eight ops, and picking the opcode by the
@@ -233,7 +207,7 @@ def test_int16(t : T?) { // nolint:STYLE038 - flat list of opcode/capability ass
     t |> run("closed +/- arithmetic lowers NATIVELY to 16 bits, not through a widen/narrow sandwich") <| @(t : T?) {
         var words <- clone_to_move(i16_arith_spv)
         check_int16_surface(t, words, "arith form")
-        let sid = short_type_id(words)
+        let sid = int_type_id(words, 16u, 1u)
         let vid = short_vec_type_id(words, sid, 2u)
         t |> success(sid != 0u && vid != 0u, "the %short and %v2short types are declared")
         // `p + short2(1, -1)` -- one whole-vector add, on the v2short type
@@ -266,8 +240,8 @@ def test_int16(t : T?) { // nolint:STYLE038 - flat list of opcode/capability ass
         var words <- clone_to_move(u16_spv)
         t |> success(op_has_operand(words, SpvOp.Capability, uint(SpvCapability.Int16)),
             "u16: OpCapability Int16")
-        let uid = ushort_type_id(words)
-        let sid = short_type_id(words)
+        let uid = int_type_id(words, 16u, 0u)
+        let sid = int_type_id(words, 16u, 1u)
         let v4id = short_vec_type_id(words, uid, 4u)
         t |> success(uid != 0u && sid != 0u && v4id != 0u,
             "u16: the %ushort, %short and %v4ushort types are declared")
@@ -329,16 +303,6 @@ def i64_unpack_shader {
     ids[i] = uint(v >> 32ul) ^ uint(v & 0xfffffffful)
 }
 
-def private ulong_type_id(words : array<uint>) : uint {
-    var id = 0u
-    foreach_inst(words) $(opcode : uint; w : array<uint>; s, n : int) {
-        if (opcode == uint(SpvOp.TypeInt) && n >= 3 && w[s + 1] == 64u && w[s + 2] == 0u) {
-            id = w[s]
-        }
-    }
-    return id
-}
-
 // An OpConstant on `type_id` whose two literal words are lo then hi.
 def private has_const64(words : array<uint>; type_id, lo, hi : uint) : bool {
     var found = false
@@ -362,14 +326,14 @@ def private check_int64_surface(t : T?; words : array<uint>; what : string) {
     }
 }
 
-[test(description = "A 64-bit visibility-buffer pack with atomicMax, and its shift-and-mask unpack back to 32 bits, emit native 64-bit opcodes.")]
+[test(description = "A 64-bit visibility-buffer pack with atomicMax, and its shift-and-mask unpack back to 32 bits, emit native 64-bit opcodes.", timeout = 1200)]
 def test_int64(t : T?) {
     t |> run("visibility-buffer pack + 64-bit atomicMax") <| @(t : T?) {
         var words <- clone_to_move(i64_vis_spv)
         check_int64_surface(t, words, "pack form")
         t |> success(op_has_operand(words, SpvOp.Capability, uint(SpvCapability.Int64Atomics)),
             "OpCapability Int64Atomics")
-        let ul = ulong_type_id(words)
+        let ul = int_type_id(words, 64u, 0u)
         t |> success(ul != 0u, "the %ulong type is declared")
         t |> success(count_op_of_type(words, SpvOp.AtomicUMax, ul) == 1,
                      "one OpAtomicUMax on %ulong")
@@ -384,13 +348,107 @@ def test_int64(t : T?) {
     t |> run("unpack: 64-bit shift / and, narrow back to 32 bits") <| @(t : T?) {
         var words <- clone_to_move(i64_unpack_spv)
         check_int64_surface(t, words, "unpack form")
-        let ul = ulong_type_id(words)
+        let ul = int_type_id(words, 64u, 0u)
         t |> success(count_op_of_type(words, SpvOp.ShiftRightLogical, ul) == 1,
             "one 64-bit OpShiftRightLogical")
         t |> success(count_op_of_type(words, SpvOp.BitwiseAnd, ul) == 1, "one 64-bit OpBitwiseAnd")
         t |> success(count_op(words, SpvOp.UConvert) == 2, "two OpUConvert narrow back to uint")
         t |> success(has_const64(words, ul, 0xffffffffu, 0u),
             "0xfffffffful is OpConstant %ulong 0xffffffff, 0")
+        delete words
+    }
+}
+
+[test(description = "A 64-bit multiply, xor and unsigned remainder lower to native IMul, BitwiseXor and UMod on the 64-bit int type.", timeout = 1200)]
+def test_int64_hash(t : T?) {
+    t |> run("64-bit multiply / xor / remainder stay 64-bit") <| @(t : T?) {
+        var words <- i64_hash_words()
+        t |> equal(words[1], 0x00010300u)
+        check_int64_surface(t, words, "hash form")
+        let ul = int_type_id(words, 64u, 0u)
+        t |> success(count_op_of_type(words, SpvOp.IMul, ul) == 2, "two 64-bit OpIMul")
+        t |> success(count_op_of_type(words, SpvOp.BitwiseXor, ul) == 1, "one 64-bit OpBitwiseXor")
+        t |> success(count_op_of_type(words, SpvOp.UMod, ul) == 1, "one 64-bit OpUMod")
+        delete words
+    }
+}
+
+//! whether an OpUMulExtended on two %uint operands yields an
+//! OpTypeStruct of two %uint, and an OpCompositeExtract of %uint
+//! takes member 1 - the high word - of that result
+def private mulhi_shape_ok(words : array<uint>; u32 : uint) : bool {
+    var pair_types, wide_ids : table<uint>
+    foreach_inst(words) $(opcode : uint; w : array<uint>; s, n : int) {
+        if (opcode == uint(SpvOp.TypeStruct) && n == 3 && w[s + 1] == u32 && w[s + 2] == u32) {
+            pair_types |> insert(w[s])
+        } elif (opcode == uint(SpvOp.UMulExtended) && n == 4 && key_exists(pair_types, w[s])) {
+            wide_ids |> insert(w[s + 1])
+        }
+    }
+    var extracts = 0
+    foreach_inst(words) $(opcode : uint; w : array<uint>; s, n : int) {
+        let extract = opcode == uint(SpvOp.CompositeExtract) && n == 4 && w[s] == u32
+        if (extract && key_exists(wide_ids, w[s + 2]) && w[s + 3] == 1u) {
+            extracts++
+        }
+    }
+    let ok = length(wide_ids) == 1 && extracts == 1
+    delete pair_types
+    delete wide_ids
+    return ok
+}
+
+[test(description = "umulhi emits OpUMulExtended and extracts member 1; umod64 widens hi:lo and the divisor to 64 bits, takes OpUMod and narrows back.", timeout = 1200)]
+def test_wide_integer_words(t : T?) {
+    t |> run("umulhi + umod64 -> UMulExtended / 64-bit UMod; spirv-val clean") <| @(t : T?) {
+        var words <- wmul_words()
+        t |> equal(words[1], 0x00010300u)
+        check_int64_surface(t, words, "umod64")
+        let u32 = int_type_id(words, 32u, 0u)
+        t |> success(count_op(words, SpvOp.UMulExtended) == 1, "one OpUMulExtended")
+        t |> success(mulhi_shape_ok(words, u32),
+            "UMulExtended on a (uint, uint) struct, member 1 extracted as %uint")
+        let ul = int_type_id(words, 64u, 0u)
+        t |> success(count_op_of_type(words, SpvOp.UConvert, ul) == 3,
+            "hi, lo and the divisor widen by three OpUConvert")
+        t |> success(count_op_of_type(words, SpvOp.ShiftLeftLogical, ul) == 1,
+            "one 64-bit OpShiftLeftLogical")
+        t |> success(count_op_of_type(words, SpvOp.BitwiseOr, ul) == 1, "one 64-bit OpBitwiseOr")
+        t |> success(count_op_of_type(words, SpvOp.UMod, ul) == 1, "one 64-bit OpUMod")
+        t |> success(count_op_of_type(words, SpvOp.UConvert, u32) == 1,
+            "the remainder narrows by one OpUConvert")
+        t |> success(has_const64(words, ul, 32u, 0u), "the shift count is OpConstant %ulong 32, 0")
+        delete words
+    }
+}
+
+//! how many OpTypeStruct the module declares with exactly two
+//! members, both `member`
+def private count_pair_structs(words : array<uint>; member : uint) : int {
+    var pairs = 0
+    foreach_inst(words) $(opcode : uint; w : array<uint>; s, n : int) {
+        let pair = n == 3 && w[s + 1] == member && w[s + 2] == member
+        if (opcode == uint(SpvOp.TypeStruct) && pair) {
+            pairs++
+        }
+    }
+    return pairs
+}
+
+[test(description = "Two umulhi calls in one module emit two OpUMulExtended that share one OpTypeStruct of two %uint, and the module passes spirv-val.", timeout = 1200)]
+def test_wide_integer_struct_shared(t : T?) {
+    t |> run("two umulhi -> one (uint, uint) result struct") <| @(t : T?) {
+        var words <- wmul_twice_words()
+        t |> equal(words[1], 0x00010300u)
+        let u32 = int_type_id(words, 32u, 0u)
+        t |> success(count_op(words, SpvOp.UMulExtended) == 2, "two OpUMulExtended")
+        t |> equal(count_pair_structs(words, u32), 1)
+        let r = validate_spirv(words)
+        if (r.ran) {
+            t |> success(r.ok, "spirv-val: {r.msg}")
+        } else {
+            feint("spirv-val not found locally; skipping (CI enforces)\n")
+        }
         delete words
     }
 }

@@ -614,14 +614,9 @@ def private type_struct_decorated(var m : SpirvModule; members : array<uint>; of
             wr |> write("m{ms}")
         }
     }
-    let ex = m.type_pool?[key] ?? 0u
-    return ex if (ex != 0u)
-    let id = alloc_id(m)
-    var ops : array<uint>
-    ops |> push(id)
-    ops |> push_from(members)
-    emit_n(m, SEC_TYPES, SpvOp.TypeStruct, ops)
-    delete ops
+    let made = pooled_struct(m, key, members)
+    return made.id if (!made.fresh)
+    let id = made.id
     if (as_block) {
         emit(m, SEC_DECOR, SpvOp.Decorate, id, uint(SpvDecoration.Block))
     }
@@ -633,8 +628,36 @@ def private type_struct_decorated(var m : SpirvModule; members : array<uint>; of
             emit(m, SEC_DECOR, SpvOp.MemberDecorate, id, uint(k), uint(SpvDecoration.MatrixStride), uint(mat_strides[k]))
         }
     }
-    m.type_pool |> insert(key, id)
     return id
+}
+
+//! an undecorated OpTypeStruct of `members`, deduplicated by member
+//! ids - the result type of an instruction that yields a struct
+//! (OpUMulExtended's low and high words)
+def public type_struct_plain(var m : SpirvModule; members : array<uint>) : uint {
+    let key = build_string() $(var wr) {
+        wr |> write("struct_p")
+        for (mid in members) {
+            wr |> write("_{mid}")
+        }
+    }
+    return pooled_struct(m, key, members).id
+}
+
+//! the OpTypeStruct of `members` pooled under `key`; `fresh` when
+//! this call emitted it, so the caller decorates it once
+def private pooled_struct(var m : SpirvModule; key : string;
+                          members : array<uint>) : tuple<id : uint; fresh : bool> {
+    let ex = m.type_pool?[key] ?? 0u
+    return (id = ex, fresh = false) if (ex != 0u)
+    let id = alloc_id(m)
+    var ops : array<uint>
+    ops |> push(id)
+    ops |> push_from(members)
+    emit_n(m, SEC_TYPES, SpvOp.TypeStruct, ops)
+    delete ops
+    m.type_pool |> insert(key, id)
+    return (id = id, fresh = true)
 }
 
 def public const_uint(var m : SpirvModule; v : uint) : uint {

@@ -20,6 +20,16 @@ the cm2 device its name gates is a superset of this one.
 The probe and the creators are two halves of one claim. A bit that one side names and the other
 misses either fails `vkCreateDevice` or lets a kernel use a feature the device never enabled.
 
+## The 64-bit integer bit {#shader-int64}
+
+`shaderInt64` is a core `VkPhysicalDeviceFeatures` bit, like `shaderInt16`, and licenses the
+SPIR-V `Int64` capability a dasSpirv module declares once it computes in a 64-bit integer
+(`umod64`, `uint64` arithmetic). It is outside the 8/16-bit set: desktop devices report it,
+some mobile ones do not, and no kernel a tier requires needs it. The
+`create_device_storage_8_16_int_dot*` creators copy the bit `shader_int64_supported` reads, so a
+device without it is created exactly as before, and a kernel declaring `Int64` is gated on that
+probe by its caller.
+
 ## The Vulkan 1.3 subgroup pair {#subgroup-pair}
 
 `subgroupSizeControl` and `computeFullSubgroups` are a pair: a compute pipeline may set
