@@ -1335,6 +1335,16 @@ let FP4_XIN_UE4M3 = 128u
 let FP4_XIN_COL_FACTORS = 192u
 let FP4_CV_UE4M3 = 64u
 let FP4_CV_F16X2 = 128u   //! the e2m1 pair's halves, a word a byte value: all 256 of them, eight a lane
+let FP4_CV_E4M3 = 384u    //! the e4m3 pair's halves, a word a byte value `b` paired with `255 - b`: every code in both bytes
+let FP4_O_F16 = 512u      //! the f16 product's 16x16 landing in `o`: fragments set from converted e4m3 pairs
+
+//! the e4m3 code of element (`i`, `k`) of the f16 product's tiles: a magnitude in [0.5, 2), the sign alternating - sixteen such
+//! products sum exactly in a float
+def fp8_tile_code(i, k, mul, add : uint) : uint => (0x30u + ((i * mul + k * add) & 15u)) | (((i + k) & 1u) << 7u)
+
+//! the tile's codes at `k` and `k + 1` as the pair `cvt_e4m3x2_f16x2` reads
+def fp8_tile_pair(i, k, mul, add : uint) : uint => fp8_tile_code(i, k, mul, add) | (fp8_tile_code(i, k + 1u, mul, add) << 8u)
+
 let FP4_MX_WORDS = 16u   //! the scale-word planes' second region: a row's or column's UE8M0 pair for the k64, byte i the k32 block i
 
 //! the FP4 tensor rung over one warp: a 16x64 e2m1 A tile and a [n][k] 16x64 e2m1 B tile through cp.async and ldmatrix, the
@@ -1345,10 +1355,11 @@ class IntrinFp4 {
     @ssbo @binding = 1 b4 : array<uint4>      //! B as [n][k]: column n at uint4 2n, 2n + 1
     @ssbo @binding = 2 a_scale_words : array<uint>   //! a row's four UE4M3 scale codes, byte i the k16 strip i
     @ssbo @binding = 3 b_scale_words : array<uint>   //! a column's
-    @ssbo @binding = 4 o : array<float>       //! two 16x16 landings: the product through ldmatrix, then through mma_frag_set
+    @ssbo @binding = 4 o : array<float>       //! three 16x16 landings: the product through ldmatrix, through mma_frag_set, then the f16 product at `FP4_O_F16`
     @ssbo @binding = 5 xin : array<float>     //! the conversion sweep's inputs and the column factors, at the `FP4_XIN_*` offsets
     @ssbo @binding = 6 cvt_out : array<uint>  //! the conversions' codes, the UE4M3 ones from `FP4_CV_UE4M3`, the pair's halves from `FP4_CV_F16X2`
     @ssbo @binding = 7 o_mx : array<float>    //! the 16x16 product under the UE8M0 form: the scale words past `FP4_MX_WORDS` hold a row's two k32 codes
+    @ssbo @binding = 8 marks : array<uint8>   //! a byte a lane: a uint8 literal's store
     @workgroup sa : uint4[32]
     @workgroup sb : uint4[32]
 
@@ -1406,6 +1417,26 @@ class IntrinFp4 {
         for [unroll] (k in range(8)) {
             cvt_out[FP4_CV_F16X2 + lane * 8u + uint(k)] = cvt_e2m1x2_f16x2(lane * 8u + uint(k))
         }
+        for [unroll] (k in range(8)) {
+            let code = lane * 8u + uint(k)
+            cvt_out[FP4_CV_E4M3 + code] = cvt_e4m3x2_f16x2(code | ((255u - code) << 8u))
+        }
+        let hg = lane >> 2u   // an f16 fragment's lane map: rows (or columns) hg and hg + 8 at k 2 ht, 2 ht + 1 and 8 past them
+        let ht = lane & 3u
+        var ha : coopmatA_f16_16x16
+        mma_frag_set(ha, 0, cvt_e4m3x2_f16x2(fp8_tile_pair(hg, 2u * ht, 5u, 3u)))
+        mma_frag_set(ha, 1, cvt_e4m3x2_f16x2(fp8_tile_pair(hg + 8u, 2u * ht, 5u, 3u)))
+        mma_frag_set(ha, 2, cvt_e4m3x2_f16x2(fp8_tile_pair(hg, 8u + 2u * ht, 5u, 3u)))
+        mma_frag_set(ha, 3, cvt_e4m3x2_f16x2(fp8_tile_pair(hg + 8u, 8u + 2u * ht, 5u, 3u)))
+        var hb : coopmatB_f16_16x16
+        mma_frag_set(hb, 0, cvt_e4m3x2_f16x2(fp8_tile_pair(hg, 2u * ht, 7u, 5u)))
+        mma_frag_set(hb, 1, cvt_e4m3x2_f16x2(fp8_tile_pair(hg, 8u + 2u * ht, 7u, 5u)))
+        mma_frag_set(hb, 2, cvt_e4m3x2_f16x2(fp8_tile_pair(hg + 8u, 2u * ht, 7u, 5u)))
+        mma_frag_set(hb, 3, cvt_e4m3x2_f16x2(fp8_tile_pair(hg + 8u, 8u + 2u * ht, 7u, 5u)))
+        var hzero : coopmatAcc_f32_16x16
+        let hf = coopmatMulAdd(ha, hb, hzero)
+        coopmatStore(hf, o, int(FP4_O_F16), 16, 0)
+        marks[lane] = 0x5Au8
     }
 }
 
@@ -1574,6 +1605,8 @@ def public declared_cuda_census : table<string> {   // nolint:STYLE038 - one fla
         "call.mma_frag_set.B.s8",
         "call.mma_frag_set.A.e2m1",
         "call.mma_frag_set.B.e2m1",
+        "call.mma_frag_set.A.f16",
+        "call.mma_frag_set.B.f16",
         "call.ldmatrix.A.f16",
         "call.ldmatrix.B.f16",
         "call.ldmatrix_trans.A.f16",
@@ -1594,6 +1627,7 @@ def public declared_cuda_census : table<string> {   // nolint:STYLE038 - one fla
         "call.cvt_e2m1x2",
         "call.cvt_e2m1x2_f16x2",
         "call.cvt_ue4m3",
+        "call.cvt_e4m3x2_f16x2",
         "expr.addr.global",
         "expr.addr.shared",
         "stmt.call_intrinsic",
@@ -1657,6 +1691,7 @@ def public declared_cuda_census : table<string> {   // nolint:STYLE038 - one fla
         "const.int",
         "const.u32v",
         "const.uint",
+        "const.uint8",
         "ctor.f32",
         "ctor.f32v",
         "ctor.splat.f32v",
