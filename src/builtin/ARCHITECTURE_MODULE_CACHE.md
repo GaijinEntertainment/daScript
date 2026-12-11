@@ -36,9 +36,19 @@ each knowing only the one below it:
   read length, before it patches references and when the record ends. The record header in
   `ast_parse.cpp` stays plain bytes, outside the coder.
 
-The coder writes each number as a variable-length integer, seven bits a byte, the high bit set on
-every byte but the last, and string text and raw bytes as they are. A record starts with the
-coded bytes' length and a raw length of 0; the coded bytes follow.
+The coder codes each number with rANS against a static table picked by where it is written: its
+position in its scope, under the scope's name, its parent's name and the scope's position in the
+parent; an expression's scope is named by its class number. A number below 64 is its own symbol,
+and a larger one its bit length and the bits below the leading one, raw. The writer counts each
+context's symbols over the whole record and writes the context's table where the context is first
+used: its symbols and their frequencies, at most 4096 slots, coded with small adaptive models. A
+context with one symbol takes no coded bits after its table. The reader turns a table into a
+lookup array, so a number is one lookup and one rANS step. Tables start fresh with every record, so
+a reader that skipped one can still read the next. A string's first mention is 0, its length and
+its bytes, each byte under the context of the byte before it; text of 4096 bytes or more goes to
+the raw bits as is. A raw value of four bytes or more,
+such as a hash or a float, goes to the raw bits as is. The record starts with the coded symbols'
+length and the raw bits' length; the symbols follow, then the raw bits.
 
 **Nodes.** Nodes are numbered in the order the record first mentions them, so a new node always
 takes the next free number. A node number streams as its distance back from that next free number,
