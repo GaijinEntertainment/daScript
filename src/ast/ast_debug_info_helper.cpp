@@ -54,6 +54,14 @@ namespace das {
             scopes.pop_back();
             return Visitor::visit(block);
         }
+        virtual void preVisit ( ExprLet * let ) override {
+            Visitor::preVisit(let);
+            lv.preVisit(let);
+        }
+        virtual void preVisitFor ( ExprFor * expr, const VariablePtr & var, bool last ) override {
+            Visitor::preVisitFor(expr,var,last);
+            lv.preVisitFor(expr,var,last);
+        }
         virtual void preVisitLet ( ExprLet * let, const VariablePtr & var, bool last ) override {
             Visitor::preVisitLet(let,var,last);
             // a no-init declaration opens right here; visitLetInit below moves the open
@@ -87,6 +95,7 @@ namespace das {
         struct Scope { vector<Variable *> vars; vector<uint32_t> stmtEnd; };
         vector<Scope> scopes;
         vector<Variable *> bodyVars;
+        CollectLocalVariables lv;
         uint32_t pos = 0;
         bool sawLabel = false;
     };
@@ -112,7 +121,7 @@ namespace das {
         }
     }
 
-    void DebugInfoHelper::stampFramePositions ( ExpressionPtr body, uint32_t spaceId ) {
+    void DebugInfoHelper::stampFramePositions ( FuncInfo * info, ExpressionPtr body, uint32_t spaceId ) {
         // this function's consumers (its own appendLocalVariables + per-block appends
         // during its simulate) all run before the next stamp - no need to keep the rest
         varFramePos.clear();
@@ -128,6 +137,7 @@ namespace das {
             // reach this valve - it guards future label-emitting transforms
             for ( auto v : stamp.bodyVars ) varFramePos[v] = { 0u, ~0u };
         }
+        appendLocalVariables(info, stamp.lv.locals);
     }
 
     void DebugInfoHelper::stampSimNode ( const Expression * expr, LineInfo & nodeAt ) {
@@ -141,10 +151,14 @@ namespace das {
     void DebugInfoHelper::appendLocalVariables ( FuncInfo * info, ExpressionPtr body ) {
         CollectLocalVariables lv;
         body->visit(lv);
-        info->localCount = uint32_t(lv.locals.size());
+        appendLocalVariables(info, lv.locals);
+    }
+
+    void DebugInfoHelper::appendLocalVariables ( FuncInfo * info, const vector<tuple<VariablePtr,LineInfo,bool>> & locals ) {
+        info->localCount = uint32_t(locals.size());
         info->locals = (LocalVariableInfo **) debugInfo->allocate(sizeof(VarInfo *) * info->localCount);
         uint32_t i = 0;
-        for ( auto & var_vis : lv.locals ) {
+        for ( auto & var_vis : locals ) {
             auto var = get<0>(var_vis);
             LocalVariableInfo * lvar = (LocalVariableInfo *) debugInfo->allocate(sizeof(LocalVariableInfo));
             info->locals[i] = lvar;
