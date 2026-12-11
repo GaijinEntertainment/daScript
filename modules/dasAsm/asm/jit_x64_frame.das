@@ -609,7 +609,9 @@ def value_base(given : TypeDeclPtr) : Type {
 //! value: 2, 4 and 8 bytes as an integer of that size, 16 bytes as a
 //! vector register. 0 for any other type, and for the vectors of
 //! three small lanes, which are 3 and 6 bytes
-def small_bits(b : Type) : int {
+def small_bits(b : Type) : int => int((KINDS[int(b)] >> 8u) & 0xffu)
+
+def private small_bits_of(b : Type) : int {
     return 16 if (b == Type.tFloat16 || b == Type.tByte2 || b == Type.tUByte2)
     return 32 if (b == Type.tHalf2 || b == Type.tShort2 || b == Type.tUShort2 || b == Type.tByte4
                   || b == Type.tUByte4)
@@ -624,19 +626,14 @@ def small_bits(b : Type) : int {
 //! every operation on one is the runtime's, and it crosses the
 //! runtime's functions in a vector register whatever its size
 def is_small(t : TypeDeclPtr) : bool =>
-    !t.isArray && (small_bits(value_base(t)) != 0 || is_small3(t))
+    !t.isArray && (kind(t) & (KIND_SMALL3 | 0xff00u)) != 0u
 
 //! a vector of three small lanes: 3 bytes of 8-bit lanes, 6 bytes of
 //! 16-bit ones. No register form fits it, so it lives in memory as a
 //! struct does and is copied by its bytes; across a call it is a
 //! value, the 16 bytes of a slot or of a vector register with its
 //! bytes at the bottom
-def is_small3(t : TypeDeclPtr) : bool {
-    return false if (t.isArray)
-    let b = value_base(t)
-    return (b == Type.tByte3 || b == Type.tUByte3 || b == Type.tHalf3 || b == Type.tShort3
-        || b == Type.tUShort3)
-}
+def is_small3(t : TypeDeclPtr) : bool => !t.isArray && (kind(t) & KIND_SMALL3) != 0u
 
 //! where each 12-byte vector among the fields of a value of type `t`
 //! starts, `base` bytes into it, in order
@@ -650,10 +647,10 @@ def vec3_starts(t : TypeDeclPtr; base : int; var starts : array<int>) {
     }
 }
 
-def scalar_bits(t : TypeDeclPtr) : int {
-    return 0 if (t.isArray)
-    let b = value_base(t)
-    let small = small_bits(b)
+def scalar_bits(t : TypeDeclPtr) : int => t.isArray ? 0 : int(kind(t) & 0xffu)
+
+def private scalar_bits_of(b : Type) : int {
+    let small = small_bits_of(b)
     return small if (small != 0)
     return 32 if (b == Type.tInt || b == Type.tUInt || b == Type.tFloat || b == Type.tBitfield
                   || b == Type.tEnumeration)
@@ -676,20 +673,52 @@ def scalar_bits(t : TypeDeclPtr) : int {
 def integer_base(t : TypeDeclPtr) : Type =>
     t.isEnum && t.enumType != null ? t.enumType.baseType : value_base(t)
 
-def is_fp(t : TypeDeclPtr) : bool =>
-    value_base(t) == Type.tFloat || value_base(t) == Type.tDouble || lanes_of(t) != 0
+def is_fp(t : TypeDeclPtr) : bool => (kind(t) & (KIND_FP | KIND_LANES)) != 0u
 
 //! how many 32-bit lanes a vector has; 0 for anything else. A vector
 //! of floats and a vector of integers both live in an xmm register
 //! and move the same way: only the operators tell them apart
-def lanes_of(t : TypeDeclPtr) : int {
-    let b = value_base(t)
+def lanes_of(t : TypeDeclPtr) : int => int((kind(t) & KIND_LANES) >> 16u)
+
+def private lanes_of_base(b : Type) : int {
     return 2 if (b == Type.tFloat2 || b == Type.tInt2 || b == Type.tUInt2 || b == Type.tRange
                  || b == Type.tURange)
     return 3 if (b == Type.tFloat3 || b == Type.tInt3 || b == Type.tUInt3)
     return 4 if (b == Type.tFloat4 || b == Type.tInt4 || b == Type.tUInt4 || b == Type.tRange64
-                 || b == Type.tURange64 || small_bits(b) == 128)
+                 || b == Type.tURange64 || small_bits_of(b) == 128)
     return 0
+}
+
+let private KIND_LANES = 7u << 16u
+let private KIND_SMALL3 = 1u << 19u
+let private KIND_FP = 1u << 20u
+let private KIND_WRAPS = 1u << 21u
+
+//! what the questions above answer for a base type, in one number:
+//! the width of a scalar in bits 0..7, of a small vector in 8..15,
+//! the lanes in 16..18, then the flags
+def private kind_of(b : Type) : uint {
+    var res = (uint(scalar_bits_of(b)) | (uint(small_bits_of(b)) << 8u)
+        | (uint(lanes_of_base(b)) << 16u))
+    if (b == Type.tByte3 || b == Type.tUByte3 || b == Type.tHalf3 || b == Type.tShort3
+        || b == Type.tUShort3) {
+        res |= KIND_SMALL3
+    }
+    if (b == Type.tFloat || b == Type.tDouble) {
+        res |= KIND_FP
+    }
+    if (b == Type.tDistinct || b == Type.tHandle) {
+        res |= KIND_WRAPS
+    }
+    return res
+}
+
+let private KINDS <- [for (b in range(256)); kind_of(unsafe(reinterpret<Type>(b)))]
+
+//! the kind of the base type a value of type `t` has in a register
+def private kind(t : TypeDeclPtr) : uint {
+    let res = KINDS[int(t.baseType)]
+    return (res & KIND_WRAPS) == 0u ? res : KINDS[int(value_base(t))]
 }
 
 //! a range of 64-bit ends: 16 bytes that move as four lanes do, and
