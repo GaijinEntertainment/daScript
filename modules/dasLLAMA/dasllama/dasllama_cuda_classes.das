@@ -51,6 +51,7 @@ let CUD_ALT_SHARED_SIDE = 8192l  //! `cuda_alt` bit 13: a routed layer's shared 
 let CUD_ALT_QSA_DENSE_ROWS = 16384l   //! `cuda_alt` bit 14: a token step whose rows sit within the indexer's dense rows stores its keys and attends on the plain stamp (`crd_launch`)
 let CUD_ALT_HEAD_SIDE = 32768l   //! `cuda_alt` bit 15: the recurrent head's beta and alpha on a side stream beside its merged projection (`crd_dn_head`)
 let CUD_ALT_QSA_SIDE = 65536l    //! `cuda_alt` bit 16: an indexer layer's key chain on a side stream beside its q, k and v (`crd_attn_layer`)
+let CUD_ALT_ROUTER_NC16 = 262144l   //! `cuda_alt` bit 18: a routed layer's token router takes sixteen rows in one launch (`cud_router_half_enc_cols`)
 let CUD_ALT_DN_STEP_WIDE = 131072l   //! `cuda_alt` bit 17: the recurrent step reading a half state eight elements a load (`crd_enc_dn_step`)
 
 //! whether the alternate shape `bit` of `cuda_alt` is asked
@@ -7662,8 +7663,31 @@ class CuRouterGemvHalf : RouterGemvT {
     }
 }
 
+//! ... and its sixteen-column stamp: sixteen token rows a launch where the family's tile is eight
+[cuda_dispatch(name = "router_gemv_half16_cls", grid = "ne", params = "ne : int64")]
+class CuRouterGemvHalf16 : RouterGemvT {
+    typedef KT = uint
+    typedef XT = float
+    override VW = 2u
+    override XHALF = true
+    override NC = 16
+
+    [cuda_kernel(local_size_x = 256, name = "router_gemv_half16_cls_cuda")]
+    def run {
+        router_body()
+    }
+}
+
+let private CUD_ROUTER_WIDE_TILE = 16u   //! the columns `router_gemv_half16_cls` takes a launch
+
 [arch(at="../ARCHITECTURE_GPU_VULKAN_NROW.md#nrow-col-tiles")]
 def cud_router_half_enc_cols(var s : void?; bufs : uint64 const[4]; var pc : GkRouterArgs; ne : int64) {
+    if (pc.ncols > GEMV_COL_TILE && cud_alt(CUD_ALT_ROUTER_NC16)) {
+        each_col_tile(pc, pc.ncols, CUD_ROUTER_WIDE_TILE) $ {
+            enc_router_gemv_half16_cls(s, bufs, pc, ne)
+        }
+        return
+    }
     each_col_tile(pc, max(pc.ncols, 1u), GEMV_COL_TILE) $ {
         enc_router_gemv_half_cls(s, bufs, pc, ne)
     }
