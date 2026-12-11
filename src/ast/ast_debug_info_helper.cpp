@@ -236,11 +236,14 @@ namespace das {
     }
 
     FuncInfo * DebugInfoHelper::makeFunctionDebugInfo ( const Function & fn, const string & mangledName, bool unique ) {
+        FuncInfo ** cached = nullptr;
         if ( !unique ) {
-            auto it = fmn2f.find(mangledName);
-            if ( it!=fmn2f.end() ) return it->second;
+            auto it = fmn2f.try_emplace(mangledName, nullptr);
+            if ( !it.second ) return it.first->second;
+            cached = &it.first->second;
         }
         FuncInfo * fni = debugInfo->makeNode<FuncInfo>();
+        if ( cached ) *cached = fni;
         fni->name = debugInfo->allocateCachedName(fn.name);
         if ( fn.builtIn ) {
             auto bfn = (BuiltInFunction *) &fn;
@@ -271,7 +274,6 @@ namespace das {
         fni->spaceId = 0;
         fni->annotations = makeAnnotationList(fn.annotations, fni->annotation_count);
         fni->hash = hash_blockz64((uint8_t *)mangledName.c_str());
-        if ( !unique ) fmn2f[mangledName] = fni;
         return fni;
     }
 
@@ -477,9 +479,10 @@ namespace das {
 
     VarInfo * DebugInfoHelper::makeVariableDebugInfo ( const Structure & st, const Structure::FieldDeclaration & var ) {
         string mangledName = st.getMangledName() + " field " + var.name;
-        auto it = vmn2v.find(mangledName);
-        if ( it!=vmn2v.end() ) return it->second;
+        auto it = vmn2v.try_emplace(mangledName, nullptr);
+        if ( !it.second ) return it.first->second;
         VarInfo * vi = debugInfo->makeNode<VarInfo>();
+        it.first->second = vi;
         makeTypeInfo(vi, var.type);
         vi->name = debugInfo->allocateCachedName(var.name);
         vi->offset = var.offset;
@@ -499,15 +502,15 @@ namespace das {
             vi->value = v_zero();
         }
         vi->hash = hash_blockz64((uint8_t *)mangledName.c_str());
-        vmn2v[mangledName] = vi;
         return vi;
     }
 
     VarInfo * DebugInfoHelper::makeVariableDebugInfo ( const Variable & var ) {
         string mangledName = var.getMangledName();
-        auto it = vmn2v.find(mangledName);
-        if ( it!=vmn2v.end() ) return it->second;
+        auto it = vmn2v.try_emplace(mangledName, nullptr);
+        if ( !it.second ) return it.first->second;
         VarInfo * vi = debugInfo->makeNode<VarInfo>();
+        it.first->second = vi;
         makeTypeInfo(vi, var.type);
         vi->name = debugInfo->allocateCachedName(var.name);
         vi->offset = 0;
@@ -527,7 +530,6 @@ namespace das {
             vi->value = v_zero();
         }
         vi->hash = hash_blockz64((uint8_t *)mangledName.c_str());
-        vmn2v[mangledName] = vi;
         return vi;
     }
 

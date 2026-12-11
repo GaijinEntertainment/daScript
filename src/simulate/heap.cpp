@@ -548,10 +548,10 @@ namespace das {
 
 #if DAS_DEBUG_INFO_NAME_CACHE
     char * DebugInfoAllocator::allocateCachedName ( const string & name ) {
-        auto it = stringLookup.find(name);
-        if ( it!=stringLookup.end() )  return it->second;
+        auto it = stringLookup.try_emplace(name, nullptr);
+        if ( !it.second ) return it.first->second;
         auto nname = NodeAllocator::allocateName(name);
-        stringLookup[name] = nname;
+        it.first->second = nname;
         uint32_t bytes = uint32_t(name.size()+1);
         bytes = (bytes+15) & ~15;
         stringBytes += bytes;
