@@ -67,7 +67,7 @@ struct ServerArgs {
     @clarg_doc = "Weight serving mode: fp32 | q8 (default); file-format spellings q8_0 | q4_0 | q4_k | q5_k | q6_k | mxfp4 | f16 | bf16 select q8, where those planes serve natively; fp32 = the exactness instrument: CPU home, weights widened at each load, no image"
     quant : string
 
-    @clarg_doc = "KV cache codec: auto | f32 | f16 | q8_0 | tq4 (rotated 4-bit; needs pow2 head_size) | nvfp4 (FP4 under a scale a 16 elements; needs a head_size of whole 64-element groups; the CUDA home on a Blackwell card serves it, any other steps down to q8_0) (default auto: f16, or q8_0 on a CPU with no hardware half-float convert, or nvfp4 for a Qwen4 model where it is served); under --gpu vulkan the whole-model driver holds its cache in the same codec for f16, q8_0 and tq4"
+    @clarg_doc = "KV cache codec: auto | f32 | f16 | q8_0 | tq4 (rotated 4-bit; needs pow2 head_size) | nvfp4 (FP4 under a scale a 16 elements; needs a head_size of whole 64-element groups; the Vulkan and Metal homes and the CUDA home on a Blackwell card serve it, any other steps down to q8_0) (default auto: f16, or q8_0 on a CPU with no hardware half-float convert, or nvfp4 for a Qwen4 model where it is served); under --gpu vulkan the whole-model driver holds its cache in the same codec for f16, q8_0, tq4 and nvfp4"
     kv_dtype : string
 
     @clarg_doc = "Metal (GPU) serving mode: off | required (default off). required = the Metal home serves: a model it cannot take fails the load, a call it cannot serve is a hard failure"

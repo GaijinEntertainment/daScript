@@ -856,8 +856,8 @@ def private faq_mask_claims(t : T?; mask : array<uint>) {
 
 //! the masked flash tile's attention on the CPU over the kernel's f16 grid (`fa_oracle`'s): row `r` at position `FAQ_W0 + r`
 //! attends every key up to its own but those of a block it sees whole whose bit `mask` clears; under `tail` off the unfinished
-//! block's keys follow their bit too (the tail rule's control); each head's row under its gate half's sigmoid
-def private faq_oracle(qp, kh, vh : array<float>; mask : array<uint>; tail : bool) : array<float> {
+//! block's keys follow their bit too (the tail rule's control); under `gated` each head's row under its gate half's sigmoid
+def private faq_oracle(qp, kh, vh : array<float>; mask : array<uint>; tail, gated : bool) : array<float> {
     let qhs = 2 * FAQ_HS
     let qh2 <- [for (i in range(FAQ_ROWS * FAQ_QROW)); float(float16(qp[i] * FAQ_SCALE))]
     let kh2 <- [for (i in range(FAQ_KPOS * FAQ_KVD)); float(float16(kh[i]))]
@@ -878,31 +878,48 @@ def private faq_oracle(qp, kh, vh : array<float>; mask : array<uint>; tail : boo
                 }
                 return s
             }
-            for (i in range(FAQ_HS)) {
-                y[r * FAQ_QD + hh * FAQ_HS + i] *= sigmoid_f32(qp[r * FAQ_QROW + hh * qhs + FAQ_HS + i])
+            if (gated) {
+                for (i in range(FAQ_HS)) {
+                    y[r * FAQ_QD + hh * FAQ_HS + i] *= sigmoid_f32(qp[r * FAQ_QROW + hh * qhs + FAQ_HS + i])
+                }
             }
         }
     }
     return <- y
 }
 
-//! one masked-flash run's rows: the f32 stamp's and the f16-out stamp's (as floats), and the out planes' words off their
-//! sentinel under the row base and past the rows the last tile covers (`tail` rows)
+//! one masked-flash run's rows: the f32 stamp's and, on the gated stamps (`gated`), the f16-out stamp's (as floats), and the
+//! out planes' words off their sentinel under the row base and past the rows the last tile covers (`tail` rows)
 struct private FaqRun {
     y : array<float>
     y16 : array<float>
     lead_moved : int
     slack_moved : int
     tail : int
+    gated : bool
+    tf : bool   //! the KHR gated pair's tile-first alternates dispatched through their own encoders
 }
 
-//! the masked flash stamps of the KHR tile or the cm2 one (`cm2`, with the bias plane's class), their f16 twin, the plain gated
-//! pair and the clamp-convert the fixture stages through, built
-def private faq_ensure(cm2 : bool = false) : bool {
+//! a masked arm's tag: the tile, the stamp with no gate where `gated` is off, the tile-first alternates under `tf`
+def private faq_tag(cm2, gated : bool; tf : bool = false) : string =>
+    "{cm2 ? "fa_cm2" : "fa_khr"} qsa{gated ? "" : " with no gate"}{tf ? ", the tile-first alternates" : ""}"
+
+//! the masked flash stamps of the KHR tile or the cm2 one (`cm2`, with the bias plane's class) - the gated pair (f32 and f16
+//! out), or under `gated` off the one ungated stamp (f32 out) - the plain h256 stamps of the same gate form and the
+//! clamp-convert the fixture stages through, built; under `tf` the KHR gated pair's tile-first alternates too
+def private faq_ensure(cm2 : bool = false; gated : bool = true; tf : bool = false) : bool {
     static_if (typeinfo builtin_module_exists(vulkan)) {
-        let masked = (cm2 ? (ensure_qsa_bias_cls() && ensure_fa_cm2_h256_g_qsa_cls() && ensure_fa_cm2_h256_g_f16_qsa_cls())
-            : (ensure_fa_khr_h256_g_qsa_cls() && ensure_fa_khr_h256_g_f16_qsa_cls()))
-        return ensure_tower_clamp_cvt_cls() && masked && fa_stamp_pair_ensure(!cm2, 256l, true, false, false, true)
+        var masked = false
+        if (tf) {
+            masked = !cm2 && gated && ensure_fa_khr_h256_g_qsa_tf_cls() && ensure_fa_khr_h256_g_f16_qsa_tf_cls()
+        }
+        return false if (tf && !masked)
+        if (cm2) {
+            masked = ensure_qsa_bias_cls() && (gated ? (ensure_fa_cm2_h256_g_qsa_cls() && ensure_fa_cm2_h256_g_f16_qsa_cls()) : ensure_fa_cm2_h256_qsa_cls())
+        } else {
+            masked = gated ? (ensure_fa_khr_h256_g_qsa_cls() && ensure_fa_khr_h256_g_f16_qsa_cls()) : ensure_fa_khr_h256_qsa_cls()
+        }
+        return ensure_tower_clamp_cvt_cls() && masked && fa_stamp_pair_ensure(!cm2, 256l, gated, false, false, gated)
     } else {
         return false
     }
@@ -931,8 +948,9 @@ def private faq_set(cp; cm2, qsa : bool; p; p4 : int) {
 
 //! the cm2 window's masked attention as `pf_qsa_cm2_attn` records it, `chunk` rows (whole query tiles) at a time: the chunk's
 //! mask rows expanded to the bias plane, then the f32 and f16-out tiles over the chunk's rows as a segment of the window, the
-//! bias plane's rows the chunk's own; generic so a build without the vulkan module never infers it
-def private faq_cm2_enc(raw; var h; var sbias; var sfa; var sfa16; pcf; chunk : int) {
+//! bias plane's rows the chunk's own, the ungated tile alone under `gated` off; generic so a build without the vulkan module
+//! never infers it
+def private faq_cm2_enc(raw; var h; var sbias; var sfa; var sfa16; pcf; chunk : int; gated : bool) {
     var inscope cs <- faq_chunks(chunk)
     for (c in cs) {
         var pb = GkQsaArgs(rows = uint(c.y), row0 = uint(FAQ_LEAD + c.x), pos0 = uint(FAQ_W0 + c.x), ratio = uint(FAQ_RATIO), cap = uint(FAQ_MW * 32),
@@ -944,20 +962,29 @@ def private faq_cm2_enc(raw; var h; var sbias; var sfa; var sfa16; pcf; chunk : 
         pc.row0 = uint(FAQ_LEAD + c.x)
         pc.qsa_mw = uint(FAQ_KPOS)
         let wgs = fa_stamp_wgs(false, int64(FAQ_HEADS), int64(c.y))
-        enc_fa_cm2_h256_g_qsa_cls(raw, h, sfa, pc, wgs)
-        enc_fa_cm2_h256_g_f16_qsa_cls(raw, h, sfa16, pc, wgs)
+        if (gated) {
+            enc_fa_cm2_h256_g_qsa_cls(raw, h, sfa, pc, wgs)
+            enc_fa_cm2_h256_g_f16_qsa_cls(raw, h, sfa16, pc, wgs)
+        } else {
+            enc_fa_cm2_h256_qsa_cls(raw, h, sfa, pc, wgs)
+        }
     }
 }
 
 //! the fixture through the gated h256 pair of the KHR tile, or of the cm2 tile (`cm2`), at the driver's grid - the masked
 //! stamps (`qsa`) over `mask`, behind `FAQ_LEAD` rows of zero words, else the plain ones; the cm2 masked stamps `chunk` rows
-//! at a time (`faq_cm2_enc`) - the K/V rows staged to halves through the clamp-convert
-def private faq_run(qp, kh, vh : array<float>; mask : array<uint>; qsa : bool; cm2 : bool = false; chunk : int = FAQ_CM2_WHOLE) : FaqRun {
+//! at a time (`faq_cm2_enc`) - the K/V rows staged to halves through the clamp-convert. Under `gated` off the ungated f32
+//! stamp alone over the same `[q | gate]` panel at its stride, as the driver runs a tq4 window on a gated model. Under `tf` the
+//! KHR gated masked pair's tile-first alternates, each through its own set and encoder at the base pair's grid
+def private faq_run(qp, kh, vh : array<float>; mask : array<uint>; qsa : bool; cm2 : bool = false; chunk : int = FAQ_CM2_WHOLE;
+                    gated : bool = true; tf : bool = false) : FaqRun {
     var out : FaqRun
     static_if (typeinfo builtin_module_exists(vulkan)) {
         let qrows = FAQ_LEAD + FAQ_ROWS
         let tail = cm2 ? FAQ_CM2_TAIL : FAQ_TAIL
         out.tail = tail
+        out.gated = gated
+        out.tf = tf
         let qfull <- [for (i in range(qrows * FAQ_QROW)); i < FAQ_LEAD * FAQ_QROW ? 10000.0 : qp[i - FAQ_LEAD * FAQ_QROW]]
         let mfull <- [for (i in range(qrows * FAQ_MW)); i < FAQ_LEAD * FAQ_MW ? 0u : mask[i - FAQ_LEAD * FAQ_MW]]
         with_cell_planes() $(var cp : CellPlanes) {
@@ -978,8 +1005,10 @@ def private faq_run(qp, kh, vh : array<float>; mask : array<uint>; qsa : bool; c
             }
             var sck = cp |> cls_set(fixed_array(pk, pk16), @@set_tower_clamp_cvt_cls)
             var scv = cp |> cls_set(fixed_array(pv, pv16), @@set_tower_clamp_cvt_cls)
-            var sfa = faq_set(cp, cm2, qsa, fixed_array(pq, pk16, pv16, py), p4)
-            var sfa16 = faq_set(cp, cm2, qsa, fixed_array(pq, pk16, pv16, py16), p4)
+            var sfa = (tf ? cp |> cls_set(fixed_array(pq, pk16, pv16, py, p4), @@set_fa_khr_h256_g_qsa_tf_cls)
+                : faq_set(cp, cm2, qsa, fixed_array(pq, pk16, pv16, py), p4))
+            var sfa16 = (tf ? cp |> cls_set(fixed_array(pq, pk16, pv16, py16, p4), @@set_fa_khr_h256_g_f16_qsa_tf_cls)
+                : faq_set(cp, cm2, qsa, fixed_array(pq, pk16, pv16, py16), p4))
             var pcv = gk_f16_rows_args(uint(kpad * FAQ_KVD))
             let cvtwgs = int64((kpad * FAQ_KVD / 4 + 255) / 256)
             var pcf = FaArgs(rows = uint(FAQ_ROWS), w0 = uint(FAQ_W0), qd = uint(FAQ_QD), kvd = uint(FAQ_KVD), kv_mul = uint(FAQ_KV_MUL), kvbase = 0u,
@@ -989,18 +1018,24 @@ def private faq_run(qp, kh, vh : array<float>; mask : array<uint>; qsa : bool; c
                 enc_tower_clamp_cvt_cls(raw2, h2, sck, pcv, cvtwgs)
                 enc_tower_clamp_cvt_cls(raw2, h2, scv, pcv, cvtwgs)
                 if (qsa && cm2) {
-                    faq_cm2_enc(raw2, h2, sbias, sfa, sfa16, pcf, chunk)
-                } elif (qsa) {
+                    faq_cm2_enc(raw2, h2, sbias, sfa, sfa16, pcf, chunk, gated)
+                } elif (qsa && tf) {
+                    enc_fa_khr_h256_g_qsa_tf_cls(raw2, h2, sfa, pcf, wgs)
+                    enc_fa_khr_h256_g_f16_qsa_tf_cls(raw2, h2, sfa16, pcf, wgs)
+                } elif (qsa && gated) {
                     enc_fa_khr_h256_g_qsa_cls(raw2, h2, sfa, pcf, wgs)
                     enc_fa_khr_h256_g_f16_qsa_cls(raw2, h2, sfa16, pcf, wgs)
+                } elif (qsa) {
+                    enc_fa_khr_h256_qsa_cls(raw2, h2, sfa, pcf, wgs)
                 } else {
-                    enc_fa_tile(!cm2, FAQ_HS, true, false, false, false, raw2, h2, sfa, pcf, FAQ_HEADS, FAQ_ROWS)
-                    enc_fa_tile(!cm2, FAQ_HS, true, false, false, true, raw2, h2, sfa16, pcf, FAQ_HEADS, FAQ_ROWS)
+                    enc_fa_tile(!cm2, FAQ_HS, gated, false, false, false, raw2, h2, sfa, pcf, FAQ_HEADS, FAQ_ROWS)
+                    if (gated) {
+                        enc_fa_tile(!cm2, FAQ_HS, true, false, false, true, raw2, h2, sfa16, pcf, FAQ_HEADS, FAQ_ROWS)
+                    }
                 }
             }
             let yw <- cp |> plane_whole(py)
             let w16 <- cp |> plane_as(py16, type<uint>, (qrows + tail) * FAQ_QD / 2)
-            let h16 <- cp |> plane_as(py16, type<float16>, FAQ_ROWS * FAQ_QD, FAQ_LEAD * FAQ_QD)
             let live0 = FAQ_LEAD * FAQ_QD
             let live1 = qrows * FAQ_QD
             for (i in range(length(yw))) {
@@ -1014,7 +1049,10 @@ def private faq_run(qp, kh, vh : array<float>; mask : array<uint>; qsa : bool; c
                 out.slack_moved += i >= live1 / 2 ? off : 0
             }
             out.y <- copy_span(yw, live0, FAQ_ROWS * FAQ_QD)
-            out.y16 <- [for (v in h16); float(v)]
+            if (gated) {
+                let h16 <- cp |> plane_as(py16, type<float16>, FAQ_ROWS * FAQ_QD, FAQ_LEAD * FAQ_QD)
+                out.y16 <- [for (v in h16); float(v)]
+            }
         }
     }
     return <- out
@@ -1055,10 +1093,21 @@ def private faq_floor(sparse : array<uint>; vh : array<float>) : FaqFloor {
     return <- FaqFloor(mask <- mask, vh <- loud)
 }
 
-//! a masked run's rows held to the masked oracle `want`: the f32 rows within the approx bar, the f16-out rows within 2e-3 of them
+//! a masked run's rows held to the masked oracle `want`: the f32 rows within the approx bar, a gated run's f16-out rows within
+//! 2e-3 of them
 def private faq_held(t : T?; tag : string; r : FaqRun; want : array<float>) {
     check_rows(t, "{tag}: the f32 rows vs the masked CPU attention", r.y, want, BAR_APPROX_CTRL, FAQ_QD, FAQ_HS)
-    check_rows(t, "{tag}: the f16-out rows vs its f32 rows", r.y16, r.y, BAR_APPROX, FAQ_QD, FAQ_HS)
+    if (r.gated) {
+        check_rows(t, "{tag}: the f16-out rows vs its f32 rows", r.y16, r.y, BAR_APPROX, FAQ_QD, FAQ_HS)
+    }
+}
+
+//! the masked KHR slots' stems: the gated pair's (f32 and f16 out), or the ungated stamp's
+def private faq_stems(gated : bool) : array<string> {
+    if (gated) {
+        return <- ["h256_g_qsa", "h256_g_f16_qsa"]
+    }
+    return <- ["h256_qsa"]
 }
 
 //! a run's out planes untouched under the row base and past the last tile's rows
@@ -1069,11 +1118,14 @@ def private faq_planes_kept(t : T?; tag : string; r : FaqRun) {
 
 //! the masked stamps with their slots on one stand-in (`with_fa_khr_slots`) - `suffix` "tf_cls" the tile-first alternates
 //! under the bit, "cls_s" the small-tile twins under `cap` - against `base`, the slots' own stamps' rows over the same planes:
-//! each slot names its stand-in, the stand-in takes the slot's dispatches, and its rows are the base rows
+//! each slot names its stand-in, the stand-in takes the slot's dispatches, and its rows are the base rows; the gated pair's
+//! slots, or under `base.gated` off the ungated stamp's
 def private faq_stand_in(t : T?; suffix, what : string; tfirst : bool; cap : uint; qp, kh, vh : array<float>; mask : array<uint>; base : FaqRun) {
     static_if (typeinfo builtin_module_exists(vulkan)) {
+        let gated = base.gated
+        let tag = faq_tag(false, gated)
         with_fa_khr_slots(tfirst, cap) {
-            if (!faq_ensure()) {
+            if (!faq_ensure(false, gated)) {
                 if (g_gpu.max_wg_bytes >= ROW_SLAB_SMALL_WG_BYTES) {
                     t |> failure("a shared-memory cap of {int(g_gpu.max_wg_bytes)} B holds the masked stamps' {what}s: a slot that declines there has lost its stand-in")
                 } else {
@@ -1081,160 +1133,188 @@ def private faq_stand_in(t : T?; suffix, what : string; tfirst : bool; cap : uin
                 }
                 return
             }
-            let stems = fixed_array("h256_g_qsa", "h256_g_f16_qsa")
+            var inscope stems <- faq_stems(gated)
             var before : array<int64>
             for (stem in stems) {
                 t |> equal(vkd_slot_kernel("fa_khr_{stem}_cls_spv"), "fa_khr_{stem}_{suffix}_spv", "the {stem} slot serves its {what}")
                 before |> push(vk_kernel_coverage_of("fa_khr_{stem}_{suffix}_spv"))
             }
-            var inscope got <- faq_run(qp, kh, vh, mask, true)
+            var inscope got <- faq_run(qp, kh, vh, mask, true, false, FAQ_CM2_WHOLE, gated)
             for (stem, n0 in stems, before) {
                 let runs = vk_kernel_coverage_of("fa_khr_{stem}_{suffix}_spv") - n0
                 t |> success(runs > 0l, "the {stem} slot's {what} `fa_khr_{stem}_{suffix}_spv` took the slot's dispatches ({runs})")
             }
             let twin = vk_rounds_alike() ? "bit for bit" : "within 2e-3 (the device rounds a shader at a time)"
-            check_rows(t, "fa_khr qsa, the {what}: the f32 rows vs the base stamp's {twin}", got.y, base.y, twin_bar(), FAQ_QD, FAQ_HS)
-            check_rows(t, "fa_khr qsa, the {what}: the f16-out rows vs the base stamp's {twin}", got.y16, base.y16, twin_bar(), FAQ_QD, FAQ_HS)
-            faq_planes_kept(t, "fa_khr qsa, the {what}", got)
+            check_rows(t, "{tag}, the {what}: the f32 rows vs the base stamp's {twin}", got.y, base.y, twin_bar(), FAQ_QD, FAQ_HS)
+            if (gated) {
+                check_rows(t, "{tag}, the {what}: the f16-out rows vs the base stamp's {twin}", got.y16, base.y16, twin_bar(), FAQ_QD, FAQ_HS)
+            }
+            faq_planes_kept(t, "{tag}, the {what}", got)
             delete before
         }
     }
 }
 
-[test(description = "The gated KHR h256 flash tile's masked stamps (fa_khr_h256_g_qsa_cls, f32 and f16 out) over 77 rows from position 130 behind 3 lead rows: under an all-ones mask the plain gated stamps bit for bit where the device rounds alike; under a sparse mask - rows that drop the first 64-key step whole or the first two, rows whose dropped blocks run across key 64, rows that keep every block, the unfinished block's keys attending under a clear bit and a set one - the masked causal CPU attention within 2e-3, the f16-out rows within 2e-3 of the f32 ones, the unmasked oracle and the one that drops a clear unfinished block missing; with the first 64-key step dropped on every row over V rows of 4000 (a dropped key at full mass under the floor max overflows the f16 P x V stash) the masked oracle still; the tile-first alternates and the small-tile twins take their slots' dispatches and land the base stamps' rows")]
-def test_vkd_fa_khr_qsa(t0 : T?) {
-    t0 |> run("the masked gated KHR h256 stamps over 77 rows from position 130 behind 3 lead rows: all-ones == the plain stamps, sparse == the masked CPU attention") <| @(t : T?) {
-        static_if (typeinfo builtin_module_exists(vulkan)) {
-            if (!ensure_tower_clamp_cvt_cls()) {
-                t |> skip("no Vulkan device")
-                return
-            }
-            if (!khr_kq_tile_on()) {
-                t |> skip("device lacks KHR cooperative matrices at subgroup 32")
-                return
-            }
-            if (!faq_ensure()) {
-                t |> skip("the masked KHR flash stamps decline on this device")
-                return
-            }
-            var inscope fx <- faq_fixture()
-            var inscope ones <- faq_mask(true)
-            var inscope sparse <- faq_mask(false)
-            faq_mask_claims(t, sparse)
-            var inscope plain <- faq_run(fx.qp, fx.kh, fx.vh, ones, false)
-            var inscope all_kept <- faq_run(fx.qp, fx.kh, fx.vh, ones, true)
-            var inscope picked <- faq_run(fx.qp, fx.kh, fx.vh, sparse, true)
-            faq_planes_kept(t, "fa_khr h256 gated (the plain stamps)", plain)
-            faq_planes_kept(t, "fa_khr qsa, all-ones", all_kept)
-            faq_planes_kept(t, "fa_khr qsa, sparse", picked)
-            // the bar is `fa_h256_run`'s: P packs to f16, a 64-key step's partial sum rounds to f16 once, every row a convex combination of V rows with |v| <= 1.7; a mask only removes keys
-            var inscope want_all <- faq_oracle(fx.qp, fx.kh, fx.vh, ones, true)
-            check_rows(t, "fa_khr h256 gated (the plain stamp) vs the CPU oracle", plain.y, want_all, BAR_APPROX_CTRL, FAQ_QD, FAQ_HS)
-            check_rows(t, "fa_khr h256 gated (the plain stamp): the f16-out rows vs its f32 rows", plain.y16, plain.y, BAR_APPROX, FAQ_QD, FAQ_HS)
-            let twin = vk_rounds_alike() ? "bit for bit" : "within 2e-3 (the device rounds a shader at a time)"
-            check_rows(t, "fa_khr qsa, all-ones: the f32 rows vs the plain stamp's {twin}", all_kept.y, plain.y, twin_bar(), FAQ_QD, FAQ_HS)
-            check_rows(t, "fa_khr qsa, all-ones: the f16-out rows vs the plain f16 stamp's {twin}", all_kept.y16, plain.y16, twin_bar(), FAQ_QD, FAQ_HS)
-            var inscope want <- faq_oracle(fx.qp, fx.kh, fx.vh, sparse, true)
-            faq_held(t, "fa_khr qsa, sparse", picked, want)
-            check_exceeds(t, "fa_khr qsa control: the unmasked oracle", picked.y, want_all, BAR_APPROX)
-            var inscope no_tail <- faq_oracle(fx.qp, fx.kh, fx.vh, sparse, false)
-            check_exceeds(t, "fa_khr qsa control: the oracle that drops an unfinished block under a clear bit", picked.y, no_tail, BAR_APPROX)
-            // the floor rule: a dropped key read at full mass while the running max sits at its floor overflows the step's f16 P x V stash (64 x 4000) and the next step's zero rescale makes it NaN
-            var inscope fl <- faq_floor(sparse, fx.vh)
-            var inscope floor_run <- faq_run(fx.qp, fx.kh, fl.vh, fl.mask, true)
-            faq_planes_kept(t, "fa_khr qsa, the first step dropped on every row", floor_run)
-            var inscope want_floor <- faq_oracle(fx.qp, fx.kh, fl.vh, fl.mask, true)
-            faq_held(t, "fa_khr qsa, the first step dropped on every row over V rows of 4000", floor_run, want_floor)
-        } else {
-            t |> skip("dasVulkan not present")
-        }
-    }
-    t0 |> run("the masked stamps' tile-first alternates (VK_ALT_FA_TFIRST) and small-tile twins (a shared-memory cap of 32768 B) == the base stamps' rows under the sparse mask") <| @(t : T?) {
-        static_if (typeinfo builtin_module_exists(vulkan)) {
-            return if (!fa_khr_slot_cell_on(t))
-            var inscope fx <- faq_fixture()
-            var inscope sparse <- faq_mask(false)
-            var inscope base : FaqRun
-            var built = false
-            with_fa_khr_slots(false, g_gpu.max_wg_bytes) {
-                built = faq_ensure()
-                if (built) {
-                    // a device whose cap is under the tile's footprint serves the slot's small-tile twin at its own cap too
-                    let own = g_gpu.max_wg_bytes >= FA_KHR_WG_BYTES ? "fa_khr_h256_g_qsa_cls_spv" : "fa_khr_h256_g_qsa_cls_s_spv"
-                    t |> equal(vkd_slot_kernel("fa_khr_h256_g_qsa_cls_spv"), own, "with the bit out and the device's cap the masked slot serves the stamp that cap admits: its own, or its small-tile twin under {FA_KHR_WG_BYTES} B")
-                    delete base
-                    base <- faq_run(fx.qp, fx.kh, fx.vh, sparse, true)
-                }
-            }
-            if (!built) {
-                t |> skip("the masked KHR flash stamps decline on this device")
-                return
-            }
-            var inscope want <- faq_oracle(fx.qp, fx.kh, fx.vh, sparse, true)
-            check_rows(t, "fa_khr qsa, the base stamp: the f32 rows vs the masked CPU attention", base.y, want, BAR_APPROX_CTRL, FAQ_QD, FAQ_HS)
-            faq_stand_in(t, "tf_cls", "tile-first alternate", true, g_gpu.max_wg_bytes, fx.qp, fx.kh, fx.vh, sparse, base)
-            faq_stand_in(t, "cls_s", "small-tile twin", false, ROW_SLAB_SMALL_WG_BYTES, fx.qp, fx.kh, fx.vh, sparse, base)
-        } else {
-            t |> skip("dasVulkan not present")
+//! the plain stamps' rows held to the unmasked oracle `want_all` (a gated run's f16-out rows to its f32 rows), and the masked
+//! stamps' rows under an all-ones mask to the plain ones' of the same gate form, bit for bit where the device rounds alike
+def private faq_ones_held(t : T?; cm2 : bool; plain, all_kept : FaqRun; want_all : array<float>) {
+    let gated = plain.gated
+    let ptag = "{cm2 ? "fa_cm2" : "fa_khr"} h256{gated ? " gated" : ""} (the plain stamp)"
+    let tag = faq_tag(cm2, gated, all_kept.tf)
+    check_rows(t, "{ptag} vs the CPU oracle", plain.y, want_all, BAR_APPROX_CTRL, FAQ_QD, FAQ_HS)
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        let twin = vk_rounds_alike() ? "bit for bit" : "within 2e-3 (the device rounds a shader at a time)"
+        check_rows(t, "{tag}, all-ones: the f32 rows vs the plain stamp's {twin}", all_kept.y, plain.y, twin_bar(), FAQ_QD, FAQ_HS)
+        if (gated) {
+            check_rows(t, "{ptag}: the f16-out rows vs its f32 rows", plain.y16, plain.y, BAR_APPROX, FAQ_QD, FAQ_HS)
+            check_rows(t, "{tag}, all-ones: the f16-out rows vs the plain f16 stamp's {twin}", all_kept.y16, plain.y16, twin_bar(), FAQ_QD, FAQ_HS)
         }
     }
 }
 
-[test(description = "The gated cm2 h256 flash tile's masked stamps (fa_cm2_h256_g_qsa_cls, f32 and f16 out) over 77 rows from position 130 behind 3 lead rows, the rows' masks expanded to the bias plane by qsa_bias_cls as the driver records it: under an all-ones mask (a zero bias) the plain gated cm2 stamps bit for bit where the device rounds alike; under a sparse mask - rows that drop the first two 32-key steps whole or the first four, rows whose dropped blocks run across key 64, rows that keep every block, the unfinished block's keys attending under a clear bit and a set one - the masked causal CPU attention within 2e-3, the f16-out rows within 2e-3 of the f32 ones, the unmasked oracle and the one that drops a clear unfinished block missing; the window in two chunks (64 rows, then 13 from row 64, each with its own bias rows) bit for bit the one dispatch; with the first 64 keys dropped on every row over V rows of 4000 the masked oracle still")]
-def test_vkd_fa_cm2_qsa(t0 : T?) {
-    t0 |> run("the masked gated cm2 h256 stamps over 77 rows from position 130 behind 3 lead rows: a zero bias == the plain stamps, the sparse mask's bias == the masked CPU attention, two chunks == one dispatch") <| @(t : T?) {
-        static_if (typeinfo builtin_module_exists(vulkan)) {
-            if (!ensure_tower_clamp_cvt_cls()) {
-                t |> skip("no Vulkan device")
-                return
-            }
-            if (!g_gpu.has_coopmat2_fa) {
-                t |> skip("device lacks the cm2 flash-attention trio")
-                return
-            }
-            if (!faq_ensure(true)) {
-                t |> skip("the masked cm2 flash stamps decline on this device")
-                return
-            }
-            var inscope fx <- faq_fixture()
-            var inscope ones <- faq_mask(true)
-            var inscope sparse <- faq_mask(false)
-            faq_mask_claims(t, sparse)
+//! the oracle of the gate form `picked` does not run missing its rows: the gate half's sigmoid on the panel moves every row
+def private faq_other_gate_missed(t : T?; tag : string; fx : FaqFixture; mask : array<uint>; picked : FaqRun) {
+    var inscope other <- faq_oracle(fx.qp, fx.kh, fx.vh, mask, true, !picked.gated)
+    check_exceeds(t, "{tag} control: the oracle {picked.gated ? "with no gate" : "under the gate half's sigmoid"}", picked.y, other, BAR_APPROX)
+}
+
+//! the sparse run held to its masked oracle, the unmasked oracle `want_all`, the one that drops a clear unfinished block and the
+//! one of the other gate form missing
+def private faq_sparse_held(t : T?; cm2 : bool; fx : FaqFixture; sparse : array<uint>; picked : FaqRun; want_all : array<float>) {
+    let tag = faq_tag(cm2, picked.gated, picked.tf)
+    var inscope want <- faq_oracle(fx.qp, fx.kh, fx.vh, sparse, true, picked.gated)
+    faq_held(t, "{tag}, sparse", picked, want)
+    check_exceeds(t, "{tag} control: the unmasked oracle", picked.y, want_all, BAR_APPROX)
+    var inscope no_tail <- faq_oracle(fx.qp, fx.kh, fx.vh, sparse, false, picked.gated)
+    check_exceeds(t, "{tag} control: the oracle that drops an unfinished block under a clear bit", picked.y, no_tail, BAR_APPROX)
+    faq_other_gate_missed(t, tag, fx, sparse, picked)
+}
+
+//! the floor fixture (`faq_floor`) through the masked stamps of the tile and gate form (`tf` the tile-first alternates), held
+//! to its masked oracle
+def private faq_floor_held(t : T?; cm2, gated, tf : bool; fx : FaqFixture; sparse : array<uint>; what : string) {
+    let tag = faq_tag(cm2, gated, tf)
+    var inscope fl <- faq_floor(sparse, fx.vh)
+    var inscope floor_run <- faq_run(fx.qp, fx.kh, fl.vh, fl.mask, true, cm2, FAQ_CM2_WHOLE, gated, tf)
+    faq_planes_kept(t, "{tag}, {what}", floor_run)
+    var inscope want_floor <- faq_oracle(fx.qp, fx.kh, fl.vh, fl.mask, true, gated)
+    faq_held(t, "{tag}, {what} over V rows of 4000", floor_run, want_floor)
+}
+
+//! the masked h256 arm on the KHR tile or the cm2 one (`cm2`, the rows' masks expanded to the bias plane) - the gated pair, or
+//! under `gated` off the ungated stamp over the same panel, or under `tf` the KHR gated pair's tile-first alternates through
+//! their own encoders: all-ones (a zero bias) == the plain stamps of the same gate form, sparse == the masked CPU attention, on
+//! cm2 two chunks == one dispatch, the floor rule held
+def private faq_arm(t : T?; cm2, gated : bool; tf : bool = false) {
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        if (!ensure_tower_clamp_cvt_cls()) {
+            t |> skip("no Vulkan device")
+            return
+        }
+        if (cm2 ? !g_gpu.has_coopmat2_fa : !khr_kq_tile_on()) {
+            t |> skip(cm2 ? "device lacks the cm2 flash-attention trio" : "device lacks KHR cooperative matrices at subgroup 32")
+            return
+        }
+        let tag = faq_tag(cm2, gated, tf)
+        if (!faq_ensure(cm2, gated, tf)) {
+            t |> skip("the {tag} stamps decline on this device")
+            return
+        }
+        var inscope fx <- faq_fixture()
+        var inscope ones <- faq_mask(true)
+        var inscope sparse <- faq_mask(false)
+        faq_mask_claims(t, sparse)
+        var inscope plain <- faq_run(fx.qp, fx.kh, fx.vh, ones, false, cm2, FAQ_CM2_WHOLE, gated)
+        var inscope all_kept <- faq_run(fx.qp, fx.kh, fx.vh, ones, true, cm2, FAQ_CM2_WHOLE, gated, tf)
+        var inscope picked <- faq_run(fx.qp, fx.kh, fx.vh, sparse, true, cm2, FAQ_CM2_WHOLE, gated, tf)
+        faq_planes_kept(t, "{cm2 ? "fa_cm2" : "fa_khr"} h256{gated ? " gated" : ""} (the plain stamps)", plain)
+        faq_planes_kept(t, "{tag}, all-ones", all_kept)
+        faq_planes_kept(t, "{tag}, sparse", picked)
+        // the bar is `fa_h256_run`'s: P packs to f16 (KHR: a 64-key step's partial sum rounds to f16 once; cm2: O accumulates in f16 under the row-max bias), every row a convex combination of V rows with |v| <= 1.7; a mask only removes keys
+        var inscope want_all <- faq_oracle(fx.qp, fx.kh, fx.vh, ones, true, gated)
+        faq_ones_held(t, cm2, plain, all_kept, want_all)
+        faq_sparse_held(t, cm2, fx, sparse, picked, want_all)
+        if (cm2) {
             var inscope chunks <- faq_chunks(FAQ_CM2_CHUNK)
             t |> success(length(chunks) == 2 && chunks[0] == int2(0, 64) && chunks[1] == int2(64, 13),
                 "the window walks as two chunks, 64 rows then 13 from row 64 ({chunks})")
-            var inscope plain <- faq_run(fx.qp, fx.kh, fx.vh, ones, false, true)
-            var inscope all_kept <- faq_run(fx.qp, fx.kh, fx.vh, ones, true, true)
-            var inscope picked <- faq_run(fx.qp, fx.kh, fx.vh, sparse, true, true)
-            var inscope halves <- faq_run(fx.qp, fx.kh, fx.vh, sparse, true, true, FAQ_CM2_CHUNK)
-            faq_planes_kept(t, "fa_cm2 h256 gated (the plain stamps)", plain)
-            faq_planes_kept(t, "fa_cm2 qsa, all-ones", all_kept)
-            faq_planes_kept(t, "fa_cm2 qsa, sparse", picked)
-            faq_planes_kept(t, "fa_cm2 qsa, sparse in two chunks", halves)
-            // the bar is `fa_h256_run`'s: O accumulates in f16 under the row-max bias, every row a convex combination of V rows with |v| <= 1.7; a bias of 0 or under every score only removes keys
-            var inscope want_all <- faq_oracle(fx.qp, fx.kh, fx.vh, ones, true)
-            check_rows(t, "fa_cm2 h256 gated (the plain stamp) vs the CPU oracle", plain.y, want_all, BAR_APPROX_CTRL, FAQ_QD, FAQ_HS)
-            check_rows(t, "fa_cm2 h256 gated (the plain stamp): the f16-out rows vs its f32 rows", plain.y16, plain.y, BAR_APPROX, FAQ_QD, FAQ_HS)
-            let twin = vk_rounds_alike() ? "bit for bit" : "within 2e-3 (the device rounds a shader at a time)"
-            check_rows(t, "fa_cm2 qsa, all-ones: the f32 rows vs the plain stamp's {twin}", all_kept.y, plain.y, twin_bar(), FAQ_QD, FAQ_HS)
-            check_rows(t, "fa_cm2 qsa, all-ones: the f16-out rows vs the plain f16 stamp's {twin}", all_kept.y16, plain.y16, twin_bar(), FAQ_QD, FAQ_HS)
-            var inscope want <- faq_oracle(fx.qp, fx.kh, fx.vh, sparse, true)
-            faq_held(t, "fa_cm2 qsa, sparse", picked, want)
-            check_exceeds(t, "fa_cm2 qsa control: the unmasked oracle", picked.y, want_all, BAR_APPROX)
-            var inscope no_tail <- faq_oracle(fx.qp, fx.kh, fx.vh, sparse, false)
-            check_exceeds(t, "fa_cm2 qsa control: the oracle that drops an unfinished block under a clear bit", picked.y, no_tail, BAR_APPROX)
+            var inscope halves <- faq_run(fx.qp, fx.kh, fx.vh, sparse, true, true, FAQ_CM2_CHUNK, gated)
+            faq_planes_kept(t, "{tag}, sparse in two chunks", halves)
             // a chunk's tiles are the one dispatch's tiles over the same keys in the same steps, their bias rows the same values
-            check_exact(t, "fa_cm2 qsa, sparse in two chunks: the f32 rows vs the one dispatch's", halves.y, picked.y)
-            check_exact(t, "fa_cm2 qsa, sparse in two chunks: the f16-out rows vs the one dispatch's", halves.y16, picked.y16)
-            // the floor rule: until a step keeps a key the running max is the dropped scores', so a dropped key read at full mass overflows the f16 O accumulator (32 x 4000) and the first kept step's zero rescale makes it NaN
-            var inscope fl <- faq_floor(sparse, fx.vh)
-            var inscope floor_run <- faq_run(fx.qp, fx.kh, fl.vh, fl.mask, true, true)
-            faq_planes_kept(t, "fa_cm2 qsa, the first 64 keys dropped on every row", floor_run)
-            var inscope want_floor <- faq_oracle(fx.qp, fx.kh, fl.vh, fl.mask, true)
-            faq_held(t, "fa_cm2 qsa, the first 64 keys dropped on every row over V rows of 4000", floor_run, want_floor)
-        } else {
-            t |> skip("dasVulkan not present")
+            check_exact(t, "{tag}, sparse in two chunks: the f32 rows vs the one dispatch's", halves.y, picked.y)
+            if (gated) {
+                check_exact(t, "{tag}, sparse in two chunks: the f16-out rows vs the one dispatch's", halves.y16, picked.y16)
+            }
         }
+        // the floor rule: a dropped key read at full mass while the running max sits at its floor overflows the f16 P x V stash (KHR, 64 x 4000) or the f16 O accumulator (cm2, 32 x 4000), and the next step's zero rescale makes it NaN
+        faq_floor_held(t, cm2, gated, tf, fx, sparse, cm2 ? "the first 64 keys dropped on every row" : "the first step dropped on every row")
+    } else {
+        t |> skip("dasVulkan not present")
+    }
+}
+
+//! the masked KHR slots' tile-first alternates and small-tile twins against their base stamp's rows under the sparse mask - the
+//! gated pair's slots, or under `gated` off the ungated stamp's
+def private faq_khr_slots_arm(t : T?; gated : bool) {
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        return if (!fa_khr_slot_cell_on(t))
+        let tag = faq_tag(false, gated)
+        var inscope fx <- faq_fixture()
+        var inscope sparse <- faq_mask(false)
+        var inscope stems <- faq_stems(gated)
+        let slot = "fa_khr_{stems[0]}_cls"
+        var inscope base : FaqRun
+        var built = false
+        with_fa_khr_slots(false, g_gpu.max_wg_bytes) {
+            built = faq_ensure(false, gated)
+            if (built) {
+                // a device whose cap is under the tile's footprint serves the slot's small-tile twin at its own cap too
+                let own = g_gpu.max_wg_bytes >= FA_KHR_WG_BYTES ? "{slot}_spv" : "{slot}_s_spv"
+                t |> equal(vkd_slot_kernel("{slot}_spv"), own, "with the bit out and the device's cap the masked slot serves the stamp that cap admits: its own, or its small-tile twin under {FA_KHR_WG_BYTES} B")
+                delete base
+                base <- faq_run(fx.qp, fx.kh, fx.vh, sparse, true, false, FAQ_CM2_WHOLE, gated)
+            }
+        }
+        if (!built) {
+            t |> skip("the {tag} stamps decline on this device")
+            return
+        }
+        var inscope want <- faq_oracle(fx.qp, fx.kh, fx.vh, sparse, true, gated)
+        check_rows(t, "{tag}, the base stamp: the f32 rows vs the masked CPU attention", base.y, want, BAR_APPROX_CTRL, FAQ_QD, FAQ_HS)
+        faq_other_gate_missed(t, "{tag}, the base stamp", fx, sparse, base)
+        faq_stand_in(t, "tf_cls", "tile-first alternate", true, g_gpu.max_wg_bytes, fx.qp, fx.kh, fx.vh, sparse, base)
+        faq_stand_in(t, "cls_s", "small-tile twin", false, ROW_SLAB_SMALL_WG_BYTES, fx.qp, fx.kh, fx.vh, sparse, base)
+    } else {
+        t |> skip("dasVulkan not present")
+    }
+}
+
+[test(description = "The KHR h256 flash tile's masked stamps over 77 rows from position 130 behind 3 lead rows - the gated pair (fa_khr_h256_g_qsa_cls, f32 and f16 out) and the ungated stamp a tq4 window takes (fa_khr_h256_qsa_cls, f32 out, reading q off the same [q | gate] panel at its stride, the gate half holding values whose sigmoid moves every row): under an all-ones mask the plain stamps of the same gate form bit for bit where the device rounds alike; under a sparse mask - rows that drop the first 64-key step whole or the first two, rows whose dropped blocks run across key 64, rows that keep every block, the unfinished block's keys attending under a clear bit and a set one - the masked causal CPU attention of the same gate form within 2e-3, the gated f16-out rows within 2e-3 of the f32 ones, the unmasked oracle, the one that drops a clear unfinished block and the oracle of the other gate form missing; with the first 64-key step dropped on every row over V rows of 4000 (a dropped key at full mass under the floor max overflows the f16 P x V stash) the masked oracle still; the gated pair's tile-first alternates (fa_khr_h256_g_qsa_tf_cls, f32 and f16 out), dispatched through their own encoders at the base pair's grid, hold every one of those compares and controls; each form's tile-first alternates and small-tile twins take their slots' dispatches and land the base stamps' rows")]
+def test_vkd_fa_khr_qsa(t0 : T?) {
+    t0 |> run("the masked gated KHR h256 stamps over 77 rows from position 130 behind 3 lead rows: all-ones == the plain stamps, sparse == the masked CPU attention") <| @(t : T?) {
+        faq_arm(t, false, true)
+    }
+    t0 |> run("the masked KHR h256 stamp with no gate (a tq4 window's) over the gated panel: all-ones == the plain ungated stamp, sparse == the masked CPU attention with no gate") <| @(t : T?) {
+        faq_arm(t, false, false)
+    }
+    t0 |> run("the masked gated KHR h256 pair's tile-first alternates (fa_khr_h256_g_qsa_tf_cls, fa_khr_h256_g_f16_qsa_tf_cls) through their own encoders: all-ones == the plain stamps, sparse == the masked CPU attention") <| @(t : T?) {
+        faq_arm(t, false, true, true)
+    }
+    t0 |> run("the masked stamps' tile-first alternates (VK_ALT_FA_TFIRST) and small-tile twins (a shared-memory cap of 32768 B) == the base stamps' rows under the sparse mask") <| @(t : T?) {
+        faq_khr_slots_arm(t, true)
+    }
+    t0 |> run("the ungated masked stamp's tile-first alternate and small-tile twin == its base stamp's rows under the sparse mask") <| @(t : T?) {
+        faq_khr_slots_arm(t, false)
+    }
+}
+
+[test(description = "The cm2 h256 flash tile's masked stamps over 77 rows from position 130 behind 3 lead rows, the rows' masks expanded to the bias plane by qsa_bias_cls as the driver records it - the gated pair (fa_cm2_h256_g_qsa_cls, f32 and f16 out) and the ungated stamp a tq4 window takes (fa_cm2_h256_qsa_cls, f32 out, reading q off the same [q | gate] panel at its stride, the gate half holding values whose sigmoid moves every row): under an all-ones mask (a zero bias) the plain cm2 stamps of the same gate form bit for bit where the device rounds alike; under a sparse mask - rows that drop the first two 32-key steps whole or the first four, rows whose dropped blocks run across key 64, rows that keep every block, the unfinished block's keys attending under a clear bit and a set one - the masked causal CPU attention of the same gate form within 2e-3, the gated f16-out rows within 2e-3 of the f32 ones, the unmasked oracle, the one that drops a clear unfinished block and the oracle of the other gate form missing; the window in two chunks (64 rows, then 13 from row 64, each with its own bias rows) bit for bit the one dispatch; with the first 64 keys dropped on every row over V rows of 4000 the masked oracle still")]
+def test_vkd_fa_cm2_qsa(t0 : T?) {
+    t0 |> run("the masked gated cm2 h256 stamps over 77 rows from position 130 behind 3 lead rows: a zero bias == the plain stamps, the sparse mask's bias == the masked CPU attention, two chunks == one dispatch") <| @(t : T?) {
+        faq_arm(t, true, true)
+    }
+    t0 |> run("the masked cm2 h256 stamp with no gate (a tq4 window's) over the gated panel: a zero bias == the plain ungated stamp, the sparse mask's bias == the masked CPU attention with no gate, two chunks == one dispatch") <| @(t : T?) {
+        faq_arm(t, true, false)
     }
 }
 

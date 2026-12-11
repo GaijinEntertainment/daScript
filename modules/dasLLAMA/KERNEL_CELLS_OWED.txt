@@ -48,11 +48,11 @@ fa_khr_h256_f16_tf_cls
 fa_khr_h256_g_cls_s
 fa_khr_h256_g_f16_cls_s
 fa_khr_h256_g_f16_qsa_cls_s
-fa_khr_h256_g_f16_qsa_tf_cls
 fa_khr_h256_g_f16_tf_cls
 fa_khr_h256_g_qsa_cls_s
-fa_khr_h256_g_qsa_tf_cls
 fa_khr_h256_g_tf_cls
+fa_khr_h256_qsa_cls_s
+fa_khr_h256_qsa_tf_cls
 fa_khr_h256_tf_cls
 fa_khr_h512_cls_s
 fa_khr_h512_f16_cls_s

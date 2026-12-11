@@ -2879,53 +2879,6 @@ def test_cud_fa_h64(t0 : T?) {
     }
 }
 
-//! a block-codec store cell's rows: each side's staged rows, a token block a row, and the mirror block each row lands at
-struct private StoreRows {
-    k, v : array<float>
-    toks : array<TokMeta>
-    blocks : array<int>
-}
-
-//! the store cells' three rows of `kvd` (whole blocks of `kv`) staged as `st`: the token stamp's at their token blocks'
-//! positions over two regions, the window stamp's from `pos0`
-def private store_rows(kv : KVDtype; kvd : int; var st : tuple<k : array<float>; v : array<float>>; window : bool; pos0 : int) : StoreRows {
-    let row_blocks = kvd / 32
-    var toks : array<TokMeta>
-    toks |> resize(KS_ROWS)
-    toks[0].pos = 5u
-    toks[1].pos = 2u
-    toks[1].mirbase = uint(KS_POS_PER_REGION * row_blocks)
-    toks[2].pos = 9u
-    var blocks <- [for (r in range(KS_ROWS)); layer_base(kv) + (window ? (pos0 + r) * row_blocks : int(toks[r].mirbase) + int(toks[r].pos) * row_blocks)]
-    return <- StoreRows(k <- st.k, v <- st.v, toks <- toks, blocks <- blocks)
-}
-
-let private NV4_KS_KVD = 128   //! the nvfp4 store cell's row: two 64-element groups
-
-//! the nvfp4 store cell's staged rows: each sub-block's largest magnitude on another element; V's row-1 second sub-block
-//! zero; K's row-2 last sub-block past the scale range; K's first sub-block under a negative maximum
-def private nv4_ks_staged() : tuple<k : array<float>; v : array<float>> {
-    var k <- row_fill(KS_ROWS * NV4_KS_KVD, 37, 11, 0.071, 3.3)
-    var v <- row_fill(KS_ROWS * NV4_KS_KVD, 29, 5, 0.043, 2.0, 89)
-    for (i in range(16)) {
-        v[NV4_KS_KVD + 16 + i] = 0.0
-        k[2 * NV4_KS_KVD + 112 + i] *= PAST_HALF_RANGE
-    }
-    k[5] = -9.25
-    return <- (k <- k, v <- v)
-}
-
-//! the bytes of `want`'s rows - `row_bytes` from each of `blocks` - that are the mirror's fill byte
-def private fill_bytes_stored(want : array<uint8>; blocks : array<int>; row_bytes : int) : int {
-    var n = 0
-    for (b in blocks) {
-        for (i in range(row_bytes)) {
-            n += want[b * block_bytes(KVDtype.nvfp4) + i] == MIRROR_FILL_BYTE ? 1 : 0
-        }
-    }
-    return n
-}
-
 //! the nvfp4 store's stamps: the token stamp or the window stamp, the mirror bytes against the CPU cache's own codec, every
 //! byte outside the stored rows left at its fill
 def private cud_nv4_store_arm(t : T?; window : bool) {
@@ -2946,23 +2899,10 @@ def private cud_nv4_store_arm(t : T?; window : bool) {
         enc_kv_nv4_store_cls(s, bufs, pa, wgs)
     }
     t |> success(cud_sync(), "{tag}: the launch completes ({cuda_last_error()})")
-    var want_k <- codec_want(kv, sr.k, sr.blocks, mir_bytes, NV4_KS_KVD)
-    var want_v <- codec_want(kv, sr.v, sr.blocks, mir_bytes, NV4_KS_KVD)
-    let row_bytes = int(kv_row_bytes(kv, int64(NV4_KS_KVD)))
-    t |> equal(fill_bytes_stored(want_k, sr.blocks, row_bytes) + fill_bytes_stored(want_v, sr.blocks, row_bytes), 0,
-        "{tag}: no byte the rows store is the fill's, so a byte the stamp skips keeps a value the rows never hold")
     var got_k <- buf_download(bufs[2], mir_bytes, type<uint8>)
     var got_v <- buf_download(bufs[3], mir_bytes, type<uint8>)
-    check_exact(t, "{tag}, K vs the CPU cache's bytes", got_k, want_k)
-    check_exact(t, "{tag}, V vs the CPU cache's bytes", got_v, want_v)
-    let past = sr.blocks[2] * block_bytes(kv) + 36 + 32 + 3   // row 2's second group, its last sub-block's scale byte
-    t |> equal(int(got_k[past]), 126, "{tag}: the K sub-block past the scale range saturates its scale byte at 0x7E")
-    let zero = sr.blocks[1] * block_bytes(kv)   // row 1's first group
-    t |> success(got_v[zero + 32 + 1] == 1u8 && got_v[zero + 8] == 0u8, "{tag}: V's all-zero sub-block stores the scale floor and zero nibbles")
-    t |> equal(int(got_k[sr.blocks[0] * block_bytes(kv) + 2]) >> 4, 15, "{tag}: the sub-block's negative maximum is nibble -6")
+    nv4_store_checks(t, tag, sr, mir_bytes, got_k, got_v)
     cuda_mem_free(bufs)
-    delete want_k
-    delete want_v
     delete got_k
     delete got_v
     delete fill

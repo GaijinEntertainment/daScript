@@ -70,6 +70,10 @@ with the convert that sum is faster than the packed integer dot the q8_0 and tq4
 arithmetic it is slower. The two forms are stamps of their own: on that card one stamp carrying both scores its float
 path slower at a head of 256.
 
+**The Vulkan home stamps the store, the shadow and the float arm alone** (`KvNv4Store`, `KvNv4Shadow`, `DaAttnNv4` with its
+two-head, sink and pick-list twins): SPIR-V has no e2m1 convert, so a quant decodes through the template's own `nv4_pair`,
+and every window tile, an indexer layer's among them, multiplies f16 fragments off the shadow.
+
 **The Metal home keeps the query float on every row and reads the group as stored.** An Apple device has no e2m1
 product. Its stores are the q8_0 store's shell over one nvfp4 lane (`MetalRopeStoreNv4Base`: the one-row and batched rope
 stores, and the prefill window's feed `MetalKvRowsNv4`), and their bytes are `quantize_nvfp4kv_row`'s. The stream-decode
@@ -122,9 +126,9 @@ stamps, the chunked tiles, an untrained model's masked and gathering windows - m
 
 **`kv_codec_serving_why` declines nvfp4 unless a home whose kernels read it is armed.** The CUDA home
 installs its seat (`install_rdec_nvfp4_kv`) when it arms on a card of compute capability 120 or more (`FP4_RUNG_SM`, the first with the FP4 instructions),
-and the Metal home answers where it serves - its mode required, or its decode the one selected (`metal_home_serves`): a
+the Vulkan home installs it on every device, and the Metal home answers where it serves - its mode required, or its decode the one selected (`metal_home_serves`): a
 home switch resets the discrete homes' seats (`set_gpu_home`), and the Metal home's answer sits in none of them.
-Everywhere else - the Vulkan home, an older card, a process with no GPU home - an nvfp4 ask steps down by name as any codec
+Everywhere else - the CUDA home on an older card, a process with no GPU home - an nvfp4 ask steps down by name as any codec
 a model cannot serve does: to q8_0 where that serves, else f16. A plain CPU session steps down with them, so no user
 serves on the reference bodies.
 
@@ -134,5 +138,5 @@ the file's `general.name`, or its first base model's, which is where a converted
 (`Config.kv_trained_nvfp4`) -, which leaves the arch's other models - Qwen3.8-Flash-Next - on the box's default. A
 session, a pool and the mirror resolve `auto` through the one function, so they agree. A Qwen4 model is an indexer
 model, so the codec serves it only on a home whose indexer seats read a block codec's mirror
-(`install_rdec_qsa_block_codecs` on the CUDA home, the mode on the Metal home, `kv_qsa_block_codec_home`), and on both
-`auto` is nvfp4 for it.
+(`install_rdec_qsa_block_codecs` on the discrete homes, the mode on the Metal home, `kv_qsa_block_codec_home`), and on all
+three `auto` is nvfp4 for it.

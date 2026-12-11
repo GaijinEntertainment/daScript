@@ -2274,6 +2274,18 @@ class FaCm2H256GF16Qsa : FaH256T {
     }
 }
 
+//! ... and the tile with no gate: a tq4 mirror's window, whose un-rotation gates the rows after the tile
+[vk_dispatch(name = "fa_cm2_h256_qsa_cls", kernel = "run", family = "fa_cm2_qsa_cls", grid = "wgs", params = "wgs : int64")]
+class FaCm2H256Qsa : FaH256T {
+    typedef OT = float
+    override QSA = true
+
+    [spirv_kernel(local_size_x = 128)]
+    def run {
+        fa_body()
+    }
+}
+
 //! h256 at 128 query rows a workgroup: a head's keys walked once for twice the rows
 [ |> template_struct_instance]
 class template FaH256WT : FaT {
@@ -2916,6 +2928,47 @@ class FaKhrH256GF16QsaTf : FaH256T {
     typedef OT = float16
     override OUT16 = true
     override GATED = true
+    override QSA = true
+
+    [spirv_kernel(local_size_x = 128)]
+    def run {
+        fa_body()
+    }
+}
+
+//! the KHR tile of an indexer layer's window with no gate - a tq4 mirror's window, whose un-rotation gates the rows after the
+//! tile - with its small-slab twin and its tile-first alternate
+[vk_dispatch(name = "fa_khr_h256_qsa_cls", kernel = "run", family = "fa_khr_qsa_cls", grid = "wgs", params = "wgs : int64")]
+class FaKhrH256Qsa : FaH256T {
+    override KHR = true
+    typedef OT = float
+    override QSA = true
+
+    [spirv_kernel(local_size_x = 128)]
+    def run {
+        fa_body()
+    }
+}
+
+[vk_dispatch(name = "fa_khr_h256_qsa_cls_s", wg_twin_of = "fa_khr_h256_qsa_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class FaKhrH256QsaS : FaH256T {
+    override QPV_WORDS = 2048u
+    override KHR = true
+    typedef OT = float
+    override QSA = true
+
+    [spirv_kernel(local_size_x = 128)]
+    def run {
+        fa_body()
+    }
+}
+
+[vk_dispatch(name = "fa_khr_h256_qsa_tf_cls", kernel = "run", grid = "wgs", params = "wgs : int64", alt_of = "fa_khr_h256_qsa_cls", alt_bit = 8)]
+class FaKhrH256QsaTf : FaH256T {
+    override TFIRST = true
+    override QPV_WORDS = 2048u
+    override KHR = true
+    typedef OT = float
     override QSA = true
 
     [spirv_kernel(local_size_x = 128)]
@@ -3727,6 +3780,81 @@ class DaAttnTq4Sink : DaAttnT {
     }
 }
 
+//! the nvfp4-mirror stamps (`DaAttnT` under `KVNV4`): the query stays float, a mirror byte's two quants decoded in arithmetic
+[vk_dispatch(name = "da_attn_nv4_cls", grid = "wgs", params = "wgs : int64")]
+class DaAttnNv4 : DaAttnT {
+    typedef KT = uint
+    override KVNV4 = true
+
+    [spirv_kernel(local_size_x = 256)]
+    def run {
+        da_attn_body()
+    }
+}
+
+[vk_dispatch(name = "da_attn_nv4_g2_cls", grid = "wgs", params = "wgs : int64")]
+class DaAttnNv4G2 : DaAttnT {
+    typedef KT = uint
+    override KVNV4 = true
+    override G = 2
+
+    [spirv_kernel(local_size_x = 256)]
+    def run {
+        da_attn_body()
+    }
+}
+
+[vk_dispatch(name = "da_attn_nv4_sink_cls", grid = "wgs", params = "wgs : int64")]
+class DaAttnNv4Sink : DaAttnT {
+    typedef KT = uint
+    override KVNV4 = true
+    override SINK = true
+
+    [spirv_kernel(local_size_x = 256)]
+    def run {
+        da_attn_body()
+    }
+}
+
+//! the q8_0, tq4 and nvfp4 mirrors' stamps of an indexer layer (`QSA`): each its codec's row stamp over the rows' pick lists
+[vk_dispatch(name = "da_attn_q8_qsa_cls", grid = "wgs", params = "wgs : int64")]
+class DaAttnQ8Qsa : DaAttnT {
+    typedef KT = uint
+    override KVQ8 = true
+    override KVBLK = true
+    override QSA = true
+
+    [spirv_kernel(local_size_x = 256)]
+    def run {
+        da_attn_body()
+    }
+}
+
+[vk_dispatch(name = "da_attn_tq4_qsa_cls", grid = "wgs", params = "wgs : int64")]
+class DaAttnTq4Qsa : DaAttnT {
+    typedef KT = uint
+    override KVTQ4 = true
+    override KVBLK = true
+    override QSA = true
+
+    [spirv_kernel(local_size_x = 256)]
+    def run {
+        da_attn_body()
+    }
+}
+
+[vk_dispatch(name = "da_attn_nv4_qsa_cls", grid = "wgs", params = "wgs : int64")]
+class DaAttnNv4Qsa : DaAttnT {
+    typedef KT = uint
+    override KVNV4 = true
+    override QSA = true
+
+    [spirv_kernel(local_size_x = 256)]
+    def run {
+        da_attn_body()
+    }
+}
+
 //! The decode attention's slab: the four-head group, the two-head one, or the sink stamp (four heads, the sink plane bound).
 enum DaSlab {
     four
@@ -3739,7 +3867,7 @@ enum DaSlab {
 def da_slab_of(has_sinks : bool; kv_mul : int64) : DaSlab => has_sinks ? DaSlab.sink : (da_slab_is_g2(kv_mul) ? DaSlab.two : DaSlab.four)
 
 //! every decode attention stamp's stem, a `DaSlab` each over the mirror codecs in `KVDtype` order
-let private DA_STAMPS = "da_attn da_attn_g2 da_attn_sink da_attn_f16 da_attn_f16_g2 da_attn_f16_sink da_attn_q8 da_attn_q8_g2 da_attn_q8_sink da_attn_tq4 da_attn_tq4_g2 da_attn_tq4_sink"
+let private DA_STAMPS = "da_attn da_attn_g2 da_attn_sink da_attn_f16 da_attn_f16_g2 da_attn_f16_sink da_attn_q8 da_attn_q8_g2 da_attn_q8_sink da_attn_tq4 da_attn_tq4_g2 da_attn_tq4_sink - - - da_attn_nv4 da_attn_nv4_g2 da_attn_nv4_sink"
 
 def private da_stamp_key(dt : KVDtype; slab : DaSlab) : int => int(dt) * 3 + int(slab)
 
@@ -3764,6 +3892,7 @@ def da_attn_stamp_set(dt : KVDtype; slab : DaSlab; bufs : uint64 const[9]; sizes
     if (slab == DaSlab.sink) {
         if (dt == KVDtype.tq4) return set_da_attn_tq4_sink_cls(bufs, sizes, gbits)
         if (dt == KVDtype.q8_0) return set_da_attn_q8_sink_cls(bufs, sizes, gbits)
+        if (dt == KVDtype.nvfp4) return set_da_attn_nv4_sink_cls(bufs, sizes, gbits)
         return dt == KVDtype.f16 ? set_da_attn_f16_sink_cls(bufs, sizes, gbits) : set_da_attn_sink_cls(bufs, sizes, gbits)
     }
     let bufs8 = fixed_array(bufs[0], bufs[1], bufs[2], bufs[3], bufs[4], bufs[5], bufs[6], bufs[7])
@@ -3771,7 +3900,37 @@ def da_attn_stamp_set(dt : KVDtype; slab : DaSlab; bufs : uint64 const[9]; sizes
     let gbits8 = fixed_array(gbits[0], gbits[1], gbits[2], gbits[3], gbits[4], gbits[5], gbits[6], gbits[7])
     if (dt == KVDtype.tq4) return set_da_attn_tq4_cls(bufs8, sizes8, gbits8)
     if (dt == KVDtype.q8_0) return set_da_attn_q8_cls(bufs8, sizes8, gbits8)
+    if (dt == KVDtype.nvfp4) return set_da_attn_nv4_cls(bufs8, sizes8, gbits8)
     return dt == KVDtype.f16 ? set_da_attn_f16_cls(bufs8, sizes8, gbits8) : set_da_attn_cls(bufs8, sizes8, gbits8)
+}
+
+//! An indexer layer's pick-list row stamp over a mirror in codec `dt`, an f16 mirror's where `dt` is no block codec.
+def da_attn_qsa_ensure(dt : KVDtype) : bool {
+    return ensure_da_attn_tq4_qsa_cls() if (dt == KVDtype.tq4)
+    return ensure_da_attn_nv4_qsa_cls() if (dt == KVDtype.nvfp4)
+    return ensure_da_attn_q8_qsa_cls() if (dt == KVDtype.q8_0)
+    return ensure_da_attn_f16_qsa_cls()
+}
+
+//! ... its set over the row stamp's eight planes and, ninth, the rows' pick lists
+def da_attn_qsa_set(dt : KVDtype; bufs : uint64 const[9]; sizes : int64 const[9]; gbits : uint const[9]) : VkDescriptorSet {
+    return set_da_attn_tq4_qsa_cls(bufs, sizes, gbits) if (dt == KVDtype.tq4)
+    return set_da_attn_nv4_qsa_cls(bufs, sizes, gbits) if (dt == KVDtype.nvfp4)
+    return set_da_attn_q8_qsa_cls(bufs, sizes, gbits) if (dt == KVDtype.q8_0)
+    return set_da_attn_f16_qsa_cls(bufs, sizes, gbits)
+}
+
+//! ... and its dispatch
+def da_attn_qsa_enc(dt : KVDtype; raw : VkCommandBuffer; var h : VkHaz; var s : VkDescriptorSet; var pc : DaAttnArgs; wgs : int64) {
+    if (dt == KVDtype.tq4) {
+        enc_da_attn_tq4_qsa_cls(raw, h, s, pc, wgs)
+    } elif (dt == KVDtype.nvfp4) {
+        enc_da_attn_nv4_qsa_cls(raw, h, s, pc, wgs)
+    } elif (dt == KVDtype.q8_0) {
+        enc_da_attn_q8_qsa_cls(raw, h, s, pc, wgs)
+    } else {
+        enc_da_attn_f16_qsa_cls(raw, h, s, pc, wgs)
+    }
 }
 
 //! ... and its dispatch
@@ -9615,6 +9774,38 @@ class KvTq4Shadow : KvShadowT {
     }
 }
 
+//! the nvfp4 store's stamps (`KvNv4StoreT`): the token step's rows by their token blocks; `precise`, so the scale's divide and
+//! the quants round as the CPU's and the stored bytes are the cache's
+[vk_dispatch(name = "kv_nv4_store_cls", grid = "wgs", params = "wgs : int64")]
+class KvNv4Store : KvNv4StoreT {
+    [spirv_kernel(local_size_x = 256, precise = true)]
+    def run {
+        store_body()
+    }
+}
+
+//! ... and the prefill window's by position
+[vk_dispatch(name = "kv_nv4_store_b_cls", grid = "wgs", params = "wgs : int64")]
+class KvNv4StoreB : KvNv4StoreT {
+    override TOKROW = false
+
+    [spirv_kernel(local_size_x = 256, precise = true)]
+    def run {
+        store_body()
+    }
+}
+
+//! the nvfp4 mirror's f16 shadow pass
+[vk_dispatch(name = "kv_nv4_shadow_cls", grid = "wgs", params = "wgs : int64")]
+class KvNv4Shadow : KvShadowT {
+    override NV4 = true
+
+    [spirv_kernel(local_size_x = 256)]
+    def run {
+        shadow_body()
+    }
+}
+
 //! every kernel class a block-codec mirror's driver dispatches: the stores, the shadow, tq4's un-rotation, the attention stamps
 //! a mirror codec's three decode attention stamps - the four-head slab, the two-head one and the sink stamp
 def da_attn_stamps_ensure(dt : KVDtype) : bool => da_attn_stamp_ensure(dt, DaSlab.four) && da_attn_stamp_ensure(dt, DaSlab.two) && da_attn_stamp_ensure(dt, DaSlab.sink)
@@ -9622,6 +9813,7 @@ def da_attn_stamps_ensure(dt : KVDtype) : bool => da_attn_stamp_ensure(dt, DaSla
 def kv_codec_cls_ensure(dt : KVDtype) : bool {
     let attn = da_attn_stamps_ensure(dt)
     if (dt == KVDtype.q8_0) return attn && ensure_kv_q8_store_cls() && ensure_kv_q8_store_b_cls() && ensure_kv_q8_shadow_cls()
+    if (dt == KVDtype.nvfp4) return attn && ensure_kv_nv4_store_cls() && ensure_kv_nv4_store_b_cls() && ensure_kv_nv4_shadow_cls()
     return attn && ensure_kv_tq4_store_cls() && ensure_kv_tq4_store_b_cls() && ensure_kv_tq4_shadow_cls() && ensure_kv_tq4_unrot_cls()
 }
 

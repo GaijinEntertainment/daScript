@@ -209,7 +209,7 @@ no default stands in for it. An argument no flag claims - a flag and its value p
    * - ``--kv-dtype``
      -
      - ``auto``
-     - KV-cache codec: ``auto`` | ``f32`` | ``f16`` | ``q8_0`` | ``tq4`` (rotated 4-bit; needs a power-of-two head size) | ``nvfp4`` (FP4 under a scale a 16 elements; needs a head size of whole 64-element groups; the CUDA home on a Blackwell card serves it, any other steps down to ``q8_0``); ``auto`` is ``f16``, or ``q8_0`` on a CPU with no hardware half-float convert, or ``nvfp4`` for a Qwen4 model where it is served. Under ``--gpu vulkan`` the whole-model driver holds its cache in the same codec for ``f16``, ``q8_0`` and ``tq4``: ``q8_0`` is about half the ``f16`` cache's VRAM and ``tq4`` about a quarter, which a longer ``--ctx`` or more resident layers take
+     - KV-cache codec: ``auto`` | ``f32`` | ``f16`` | ``q8_0`` | ``tq4`` (rotated 4-bit; needs a power-of-two head size) | ``nvfp4`` (FP4 under a scale a 16 elements; needs a head size of whole 64-element groups; the Vulkan and Metal homes and the CUDA home on a Blackwell card serve it, any other steps down to ``q8_0``); ``auto`` is ``f16``, or ``q8_0`` on a CPU with no hardware half-float convert, or ``nvfp4`` for a Qwen4 model where it is served. Under ``--gpu vulkan`` the whole-model driver holds its cache in the same codec for ``f16``, ``q8_0``, ``tq4`` and ``nvfp4``: ``q8_0`` is about half the ``f16`` cache's VRAM and ``tq4`` and ``nvfp4`` about a quarter, which a longer ``--ctx`` or more resident layers take
    * - ``--gpu``
      -
      - ``auto``

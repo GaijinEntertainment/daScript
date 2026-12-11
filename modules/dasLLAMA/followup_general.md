@@ -3112,19 +3112,23 @@
     (`ARCHITECTURE_GPU_MTP_ROUND.md#walk-split`); and their lanes mint a drafter's float tensors as Q8_0 where the Metal
     lane mints Q4_K (`dflash_float_fmt`). Done = each discrete home carries the three, or a reading on that home that
     rules one out, recorded in `ARCHITECTURE_GPU_ASYMMETRIES.md#gpu-asymmetries`.
-350. **The nvfp4 K/V store is a discrete template the CUDA home alone stamps.** `KvNv4StoreT` sits in
-    `dasllama_gpu_kernels_discrete.das` under `DISCRETE_ONE_HOME_STAMPS` (`REVIEW.das`), beside `KvShadowT`'s `NV4`
-    arm and `DaAttnT`'s `KVNV4` arm, which no Vulkan class stamps either. Done = the Vulkan home stamps the store
-    with its kernel cell (row 351) and the name leaves the license.
-351. **The Vulkan home serves no nvfp4 K/V mirror.** An nvfp4 ask steps down to q8_0 there
-    (`ARCHITECTURE_GPU_SHARED_KV_NVFP4.md#kv-nvfp4-serving`): the home stamps none of `KvNv4StoreT`, `KvShadowT`'s `NV4` arm
-    or `DaAttnT`'s `KVNV4` arm, templates the CUDA home stamps, and does not call `install_rdec_nvfp4_kv`. The shared
-    arm's portable decode (`nv4_pair` in arithmetic) read slower on an RTX 5060 Ti than a packed integer dot over q8_0
-    query blocks (`PERF_LEDGER.md`, the 2026-12-08 zen2 entry on the nvfp4 K/V mirror), and SPIR-V has no e2m1
-    convert. Done = the Vulkan stamps of the three with their kernel cells, the float arm raced against an integer-dot
-    arm on an NVIDIA and an AMD device, and the home installing the codec where its stamp wins over q8_0's bytes.
 352. **The native-MXFP4 routed gate-up fusion is a discrete template the Vulkan home alone stamps.** `Blk32GemvGuT` sits
     in `dasllama_gpu_kernels_discrete.das` under `DISCRETE_ONE_HOME_STAMPS` (`REVIEW.das`); the CUDA home's routed step
     serves mx4 gate and up stacks on the split path, `cud_gemv_gu_fmt` answering no for them (`followup_cuda.md` row 10).
     Done = the CUDA home's routed gate-up family stamps the template behind `cud_gemv_gu_enc` with its kernel cell and the
     name leaves the license.
+353. **The Vulkan home's nvfp4 and tq4 indexer stamps are unmeasured against their alternatives.** Its nvfp4 decode
+    attention is the float arm over the arithmetic decode (`nv4_pair`), a form that read slower on an RTX 5060 Ti than a
+    packed integer dot over q8_0 query blocks (`PERF_LEDGER.md`, the 2026-12-08 zen2 entry on the nvfp4 K/V mirror); and
+    a tq4 mirror's indexer window keeps its ungated masked tile at every length, the gather tile's bodies (`FaGatherT`,
+    `FaGatherCm2T`) being the gated form alone (`ARCHITECTURE_GPU_VULKAN_HC_QSA.md#hc-qsa`). Done = the float arm raced
+    against an integer-dot arm on an NVIDIA and an AMD device with the faster stamped, and a gather tile with no gate
+    measured against the masked tile on a tq4 window and stamped where it wins.
+354. **The Vulkan board rows of the hybrid and Qwen4 models predate three default routes of the Vulkan home.** There
+    `auto` keeps a hybrid model's recurrent state as halves (`resident_dn_state_f16`, a slot's `nvh x ds x ds` elements
+    at 2 bytes where they were 4), serves a Qwen4 model's K/V cache as nvfp4 (`default_kv_dtype_for`), and gathers a
+    hyper-connection model's n-gram side input on the device (`vk_rdec_ngram_table`), each on a route the records rig's
+    `--legs vulkan` cells reach. Done = the release re-mint's `performance/gen_bench_records.das -- --legs vulkan` rows
+    of every hybrid and Qwen4 model the rig carries, each row's last board figure beside the new one in that re-mint's
+    `PERF_LEDGER.md` entry, and in that entry the peak footprint and wall-clock of one Qwen3.6-35B-A3B load on a Vulkan
+    device with the state as floats (`--recurrent-state f32`) and as halves (`REVIEW_MEMORY.md`'s changed-formula pair).
