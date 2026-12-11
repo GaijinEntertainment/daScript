@@ -8802,6 +8802,7 @@ struct DnStepArgs {
 [ |> template_struct_instance]
 class template DnStepFusedT : WgReduceBase {
     @template_constant ZSIG : bool = false   //!< the out-gate is sigmoid(z) (qwen4exp's `Config.dn_z_sigmoid`) instead of silu(z)
+    @template_constant WIDE : bool = false   //!< a half state bound as eight halves a word (`StateT` uint4): a thread owns eight columns of a row group and reads and writes a row of them in one 16-byte load, where the default reads one element a load
     @template_constant REREAD : bool = false   //!< the state read twice, sixteen rows a wave - for the dots, then for the write - where the default holds a part's 64 rows in registers across both: a thread's registers bound the groups in flight
     @ssbo @binding = 0 proj : array<float>     // the fresh projection row (+ z rows at cd)
     @ssbo @binding = 1 state : array<StateT>   // the persistent per-head state (in place)
@@ -8818,6 +8819,8 @@ class template DnStepFusedT : WgReduceBase {
     @workgroup dout : float[128]
     @workgroup partk : float[256]   //! each row part's k.S column partials (part-major, ds wide: the thread's own slot)
     @workgroup partq : float[256]   //! ... and q.S
+    @workgroup @template_gate = WIDE partkw : float[2048]   //! under `WIDE` each thread's eight k.S column partials (thread-major: its own slots)
+    @workgroup @template_gate = WIDE partqw : float[2048]   //! ... and q.S
     @workgroup sg_sumsq : float[16]   //! per-subgroup partial squared sums (q and k); the out-norm's reduce is `WgReduceBase`'s
     @workgroup sg_qk : float[16]      //! per-subgroup partials of the raw q.k
     @workgroup ds8 : float[8]
@@ -8913,79 +8916,147 @@ class template DnStepFusedT : WgReduceBase {
         let eg = ds8[2u]
         let bt = ds8[3u]
         let qk = ds8[4u]
-        let rows_per_part = min(ds, 64u)
-        let nparts = ds / rows_per_part
-        let active = tid < ds * nparts
-        let c = tid % ds
-        let r0 = (tid / ds) * rows_per_part
         let sbase = slot * nvh * ds * ds + h * ds * ds
-        var sreg : float[64]
-        var ksp = 0.0
-        var qsp = 0.0
-        if (active) {
-            static_if (REREAD) {   // sixteen loads a wave, summed and let go
-                for [unroll] (w in range(4)) {
-                    var s16 : float[16]
-                    for [unroll] (j in range(16)) {
-                        s16[j] = float(state[sbase + (r0 + min(uint(w * 16 + j), rows_per_part - 1u)) * ds + c])   // nolint:PERF020,LINT019 - StateT widens on load; a no-op on the f32 stamps alone
+        static_if (WIDE) {
+            //! lane `tid % lanes` owns eight columns, group `tid / lanes` the `rpg` rows it reads them over: 256 threads cover the head
+            let lanes = ds / 8u
+            let rpg = ds * lanes / 256u
+            let lane = tid % lanes
+            let rg = (tid / lanes) * rpg
+            let wbase = sbase / 8u + lane
+            var kp : float[8]
+            var qp : float[8]
+            for [unroll] (le in range(8)) {
+                kp[le] = 0.0
+                qp[le] = 0.0
+            }
+            var held : uint4[8]   //! a thread's rows as the words they were read as, where the stamp reads them once
+            for [unroll] (j in range(8)) {
+                if (uint(j) < rpg) {
+                    let w = state[wbase + (rg + uint(j)) * lanes]
+                    static_if (!REREAD) {
+                        held[j] = w
                     }
-                    for [unroll] (j in range(16)) {
-                        if (uint(w * 16 + j) < rows_per_part) {
-                            ksp += dk[r0 + uint(w * 16 + j)] * s16[j]
-                            qsp += dq[r0 + uint(w * 16 + j)] * s16[j]
-                        }
-                    }
-                }
-            } else {
-                // the loads first, straight-line (a short part re-reads its last row), so all 64 issue before a sum waits on one
-                for [unroll] (j in range(64)) {
-                    sreg[j] = float(state[sbase + (r0 + min(uint(j), rows_per_part - 1u)) * ds + c])   // nolint:PERF020,LINT019 - StateT widens on load; a no-op on the f32 stamps alone
-                }
-                for [unroll] (j in range(64)) {
-                    if (uint(j) < rows_per_part) {
-                        ksp += dk[r0 + uint(j)] * sreg[j]
-                        qsp += dq[r0 + uint(j)] * sreg[j]
+                    let kr = dk[rg + uint(j)]
+                    let qr = dq[rg + uint(j)]
+                    for [unroll] (hw in range(4)) {
+                        let pr = unpackHalf2x16(w[hw])
+                        kp[hw * 2] += kr * pr.x
+                        kp[hw * 2 + 1] += kr * pr.y
+                        qp[hw * 2] += qr * pr.x
+                        qp[hw * 2 + 1] += qr * pr.y
                     }
                 }
             }
-        }
-        if (active) {
-            partk[tid] = ksp
-            partq[tid] = qsp
-        }
-        barrier()
-        if (tid < ds) {
-            var ks = 0.0
-            var qs = 0.0
-            var p = 0u
-            while (p < nparts) {
-                ks += partk[p * ds + tid]
-                qs += partq[p * ds + tid]
-                p++
+            for [unroll] (le in range(8)) {
+                partkw[tid * 8u + uint(le)] = kp[le]
+                partqw[tid * 8u + uint(le)] = qp[le]
             }
-            let vn = bt * (dv[tid] - eg * (sk * ks))
-            dvn[tid] = vn
-            dout[tid] = eg * (sq * qs) + qk * vn
-        }
-        barrier()
-        if (active) {
-            let vnc = dvn[c]
-            static_if (REREAD) {   // the state read again, off the cache the first pass filled
-                for [unroll] (w in range(4)) {
-                    var s16 : float[16]
-                    for [unroll] (j in range(16)) {
-                        s16[j] = float(state[sbase + (r0 + min(uint(w * 16 + j), rows_per_part - 1u)) * ds + c])   // nolint:PERF020,LINT019 - StateT widens on load; a no-op on the f32 stamps alone
+            barrier()
+            if (tid < ds) {
+                var ks = 0.0
+                var qs = 0.0
+                var g = 0u
+                while (g < 256u / lanes) {
+                    ks += partkw[(g * lanes + tid / 8u) * 8u + tid % 8u]
+                    qs += partqw[(g * lanes + tid / 8u) * 8u + tid % 8u]
+                    g++
+                }
+                let vn = bt * (dv[tid] - eg * (sk * ks))
+                dvn[tid] = vn
+                dout[tid] = eg * (sq * qs) + qk * vn
+            }
+            barrier()
+            for [unroll] (j in range(8)) {
+                if (uint(j) < rpg) {
+                    let at = wbase + (rg + uint(j)) * lanes
+                    var w = held[j]
+                    static_if (REREAD) {   // the row read again, off the cache the first pass filled
+                        w = state[at]
                     }
-                    for [unroll] (j in range(16)) {
-                        if (uint(w * 16 + j) < rows_per_part) {
-                            state[sbase + (r0 + uint(w * 16 + j)) * ds + c] = StateT(s16[j] * eg + (sk * dk[r0 + uint(w * 16 + j)]) * vnc)   // nolint:PERF020,LINT019 - StateT narrows on store; the identity on the f32 stamps alone
+                    let kr = sk * dk[rg + uint(j)]
+                    var o : uint4
+                    for [unroll] (hw in range(4)) {
+                        let pr = unpackHalf2x16(w[hw])
+                        o[hw] = packHalf2x16(float2(pr.x * eg + kr * dvn[lane * 8u + uint(hw * 2)], pr.y * eg + kr * dvn[lane * 8u + uint(hw * 2 + 1)]))
+                    }
+                    state[at] = o
+                }
+            }
+        } else {
+            let rows_per_part = min(ds, 64u)
+            let nparts = ds / rows_per_part
+            let active = tid < ds * nparts
+            let c = tid % ds
+            let r0 = (tid / ds) * rows_per_part
+            var sreg : float[64]
+            var ksp = 0.0
+            var qsp = 0.0
+            if (active) {
+                static_if (REREAD) {   // sixteen loads a wave, summed and let go
+                    for [unroll] (w in range(4)) {
+                        var s16 : float[16]
+                        for [unroll] (j in range(16)) {
+                            s16[j] = float(state[sbase + (r0 + min(uint(w * 16 + j), rows_per_part - 1u)) * ds + c])   // nolint:PERF020,LINT019 - StateT widens on load; a no-op on the f32 stamps alone
+                        }
+                        for [unroll] (j in range(16)) {
+                            if (uint(w * 16 + j) < rows_per_part) {
+                                ksp += dk[r0 + uint(w * 16 + j)] * s16[j]
+                                qsp += dq[r0 + uint(w * 16 + j)] * s16[j]
+                            }
+                        }
+                    }
+                } else {
+                    // the loads first, straight-line (a short part re-reads its last row), so all 64 issue before a sum waits on one
+                    for [unroll] (j in range(64)) {
+                        sreg[j] = float(state[sbase + (r0 + min(uint(j), rows_per_part - 1u)) * ds + c])   // nolint:PERF020,LINT019 - StateT widens on load; a no-op on the f32 stamps alone
+                    }
+                    for [unroll] (j in range(64)) {
+                        if (uint(j) < rows_per_part) {
+                            ksp += dk[r0 + uint(j)] * sreg[j]
+                            qsp += dq[r0 + uint(j)] * sreg[j]
                         }
                     }
                 }
-            } else {
-                for [unroll] (j in range(64)) {
-                    if (uint(j) < rows_per_part) {
-                        state[sbase + (r0 + uint(j)) * ds + c] = StateT(sreg[j] * eg + (sk * dk[r0 + uint(j)]) * vnc)   // nolint:PERF020,LINT019 - StateT narrows on store; the identity on the f32 stamps alone
+            }
+            if (active) {
+                partk[tid] = ksp
+                partq[tid] = qsp
+            }
+            barrier()
+            if (tid < ds) {
+                var ks = 0.0
+                var qs = 0.0
+                var p = 0u
+                while (p < nparts) {
+                    ks += partk[p * ds + tid]
+                    qs += partq[p * ds + tid]
+                    p++
+                }
+                let vn = bt * (dv[tid] - eg * (sk * ks))
+                dvn[tid] = vn
+                dout[tid] = eg * (sq * qs) + qk * vn
+            }
+            barrier()
+            if (active) {
+                let vnc = dvn[c]
+                static_if (REREAD) {   // the state read again, off the cache the first pass filled
+                    for [unroll] (w in range(4)) {
+                        var s16 : float[16]
+                        for [unroll] (j in range(16)) {
+                            s16[j] = float(state[sbase + (r0 + min(uint(w * 16 + j), rows_per_part - 1u)) * ds + c])   // nolint:PERF020,LINT019 - StateT widens on load; a no-op on the f32 stamps alone
+                        }
+                        for [unroll] (j in range(16)) {
+                            if (uint(w * 16 + j) < rows_per_part) {
+                                state[sbase + (r0 + uint(w * 16 + j)) * ds + c] = StateT(s16[j] * eg + (sk * dk[r0 + uint(w * 16 + j)]) * vnc)   // nolint:PERF020,LINT019 - StateT narrows on store; the identity on the f32 stamps alone
+                            }
+                        }
+                    }
+                } else {
+                    for [unroll] (j in range(64)) {
+                        if (uint(j) < rows_per_part) {
+                            state[sbase + (r0 + uint(j)) * ds + c] = StateT(sreg[j] * eg + (sk * dk[r0 + uint(j)]) * vnc)   // nolint:PERF020,LINT019 - StateT narrows on store; the identity on the f32 stamps alone
+                        }
                     }
                 }
             }
