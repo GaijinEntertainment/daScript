@@ -1459,7 +1459,7 @@ def private crd_qsa_args(r : CudRdec; slot, nrows : int64; treg : bool; pos0 : i
 def private crd_qsa_proj_rows(r : CudRdec; var s : void?; var pa : GkQsaArgs; nrows, ne : int64) {
     var pcr = GkRouterArgs(ne = uint(ne), dim = uint(r.dim), woff = pa.wbase, obase = 0u, ncols = uint(nrows))
     if (tok_router_takes(pcr)) {
-        enc_tok_router_cls(s, fixed_array(r.qsa_w, r.xb, r.qsa_proj), pcr, ne)
+        tok_router_enc(false, s, fixed_array(r.qsa_w, r.xb, r.qsa_proj), pcr, ne)
         return
     }
     enc_qsa_proj_cls(s, fixed_array(r.xb, r.qsa_w, r.qsa_proj), pa, nrows * ne)

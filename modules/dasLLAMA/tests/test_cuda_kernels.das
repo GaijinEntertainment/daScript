@@ -2187,7 +2187,7 @@ def test_cud_router_gemv_f16(t0 : T?) {
     for (spec in [(dim = 1536, hw = false, half_x = false, ncols = 3), (dim = 1537, hw = true, half_x = false, ncols = 3), (dim = 1536, hw = false, half_x = true, ncols = 3),
             (dim = 1536, hw = false, half_x = true, ncols = 13), (dim = 1536, hw = false, half_x = false, ncols = 13)]) {   // thirteen columns: the token router's two stamps, short of their sixteen
         t0 |> run("router_gemv_f16{spec.hw ? "_hw" : ""}{spec.half_x ? " under a half x" : ""} (dim {spec.dim}) == the CPU dot at a row base, an output base and {spec.ncols} columns") <| @(t : T?) {
-            if (!(spec.half_x ? ensure_router_gemv_half_cls() && ensure_tok_router_half_cls() : (spec.hw ? ensure_router_gemv_f16_hw_cls() : ensure_router_gemv_f16_cls() && ensure_tok_router_cls()))) {
+            if (!(spec.half_x ? ensure_router_gemv_half_cls() && ensure_tok_router_half_cls() && ensure_tok_router_half_256_cls() : (spec.hw ? ensure_router_gemv_f16_hw_cls() : ensure_router_gemv_f16_cls() && ensure_tok_router_cls() && ensure_tok_router_256_cls()))) {
                 t |> skip("no CUDA device with NVRTC")
                 return
             }

@@ -51,7 +51,7 @@ let CUD_ALT_SHARED_SIDE = 8192l  //! `cuda_alt` bit 13: a routed layer's shared 
 let CUD_ALT_QSA_DENSE_ROWS = 16384l   //! `cuda_alt` bit 14: a token step whose rows sit within the indexer's dense rows stores its keys and attends on the plain stamp (`crd_launch`)
 let CUD_ALT_HEAD_SIDE = 32768l   //! `cuda_alt` bit 15: the recurrent head's beta and alpha on a side stream beside its merged projection (`crd_dn_head`)
 let CUD_ALT_QSA_SIDE = 65536l    //! `cuda_alt` bit 16: an indexer layer's key chain on a side stream beside its q, k and v (`crd_attn_layer`)
-let CUD_ALT_TOK_ROUTER = 262144l   //! `cuda_alt` bit 18: a step of nine to sixteen rows runs its routed layers' router and its indexer projection on `TokRouterCuT`, one launch of 512 threads a weight row (`tok_router_takes`)
+let CUD_ALT_TOK_ROUTER = 262144l   //! `cuda_alt` bit 18: a step of nine to sixteen rows runs its routed layers' router and its indexer projection on `TokRouterCuT`, one launch, 512 or 256 threads a weight row (`tok_router_takes`)
 let CUD_ALT_EGU_ROWS = 524288l   //! `cuda_alt` bit 19: a step of several rows runs a superblock format's picked gate, up and activation in the one fused launch (`crd_moe_slot_rows`)
 let CUD_ALT_DN_STEP_WIDE = 131072l   //! `cuda_alt` bit 17: the recurrent step reading a half state eight elements a load (`crd_enc_dn_step`)
 
@@ -7669,8 +7669,8 @@ let TOK_ROUTER_ROWS = 16u   //! the token rows `TokRouterCuT` takes a launch
 //! A token step's router GEMV for a card with more warps than weight rows: row e's logits for the step's token rows (nine to
 //! `TOK_ROUTER_ROWS`), a workgroup of `LANES` a row. A thread takes a word pair of the row a pass and dots it against every
 //! token row, the column sums in registers: two passes of a 2048-wide row at 512 threads, where `GkRouterGemv`'s 256 threads
-//! each walk four words a column at a time - a chain that leaves most of the card's warps idle. 256 rows of 512 threads sit
-//! on a card of 188 SMs at once; 1024 a row take two waves. `XHALF` rounds x to a half ahead of the product (a routed
+//! each walk four words a column at a time - a chain that leaves most of the card's warps idle. The block size follows the rows
+//! and the card (`tok_router_lanes`): every row resident at once. `XHALF` rounds x to a half ahead of the product (a routed
 //! layer's router); without it x reads whole (the indexer projection). A column past the last reads it again and stores nothing
 [ |> template_struct_instance]
 class template TokRouterCuT {
@@ -7739,12 +7739,56 @@ class CuTokRouterHalf : TokRouterCuT {
     }
 }
 
-//! ... and the stamp that reads x whole: a token step's indexer projection
+//! ... at 256 threads a row
+[cuda_dispatch(name = "tok_router_half_256_cls", grid = "ne", params = "ne : int64")]
+class CuTokRouterHalf256 : TokRouterCuT {
+    override XHALF = true
+    override LANES = 256u
+
+    [cuda_kernel(local_size_x = 256, name = "tok_router_half_256_cls_cuda")]
+    def run {
+        tok_router_body()
+    }
+}
+
+//! ... and the stamps that read x whole: a token step's indexer projection
 [cuda_dispatch(name = "tok_router_cls", grid = "ne", params = "ne : int64")]
 class CuTokRouter : TokRouterCuT {
     [cuda_kernel(local_size_x = 512, name = "tok_router_cls_cuda")]
     def run {
         tok_router_body()
+    }
+}
+
+[cuda_dispatch(name = "tok_router_256_cls", grid = "ne", params = "ne : int64")]
+class CuTokRouter256 : TokRouterCuT {
+    override LANES = 256u
+
+    [cuda_kernel(local_size_x = 256, name = "tok_router_256_cls_cuda")]
+    def run {
+        tok_router_body()
+    }
+}
+
+let private TOK_ROUTER_SM_THREADS = 1024u   //! the threads of `TokRouterCuT` an SM holds at once
+
+//! the threads a row `TokRouterCuT` takes over `ne` weight rows: 512 where the rows then all sit on the card at once, else
+//! 256 - a launch whose rows run in waves pays a wave's time again, and the narrower block halves the waves
+def tok_router_lanes(ne : uint) : uint => ne * 512u <= uint(g_cud.sm_count) * TOK_ROUTER_SM_THREADS ? 512u : 256u
+
+//! `TokRouterCuT`'s launch over the planes [w, x, logits] on the stamp of `half` and of the rows' block size
+def tok_router_enc(half : bool; var s : void?; bufs : uint64 const[3]; var pc : GkRouterArgs; ne : int64) {
+    let wide = tok_router_lanes(pc.ne) == 512u
+    if (half) {
+        if (wide) {
+            enc_tok_router_half_cls(s, bufs, pc, ne)
+        } else {
+            enc_tok_router_half_256_cls(s, bufs, pc, ne)
+        }
+    } elif (wide) {
+        enc_tok_router_cls(s, bufs, pc, ne)
+    } else {
+        enc_tok_router_256_cls(s, bufs, pc, ne)
     }
 }
 
@@ -7757,7 +7801,7 @@ def tok_router_takes(pc : GkRouterArgs) : bool =>
 [arch(at="../ARCHITECTURE_GPU_VULKAN_NROW.md#nrow-col-tiles")]
 def cud_router_half_enc_cols(var s : void?; bufs : uint64 const[4]; var pc : GkRouterArgs; ne : int64) {
     if (tok_router_takes(pc)) {
-        enc_tok_router_half_cls(s, fixed_array(bufs[0], bufs[1], bufs[2]), pc, ne)
+        tok_router_enc(true, s, fixed_array(bufs[0], bufs[1], bufs[2]), pc, ne)
         return
     }
     each_col_tile(pc, max(pc.ncols, 1u), GEMV_COL_TILE) $ {
