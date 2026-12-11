@@ -318,7 +318,15 @@ namespace das {
         if ( !ptr ) return allocate(nsize);
         size = (size + alignMask) & ~alignMask;
         nsize = (nsize + alignMask) & ~alignMask;
-        // TODO: we can 'expand' in certain cases
+        if ( chunk && ptr + size == chunk->data + chunk->offset && chunk->offset - size + nsize <= chunk->size ) {
+            chunk->offset = chunk->offset - size + nsize;
+            if ( nsize > size ) {
+                DAS_ASAN_UNPOISON(ptr + size, nsize - size);
+            } else {
+                DAS_ASAN_POISON(ptr + nsize, size - nsize);
+            }
+            return ptr;
+        }
         char * nptr = allocate(nsize);
         memcpy ( nptr, ptr, das::min(size,nsize) );
         free(ptr, size);
