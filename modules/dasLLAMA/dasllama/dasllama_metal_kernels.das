@@ -6678,6 +6678,11 @@ def metal_decode_init : bool {   // nolint:STYLE038 — a flat compile_pso per k
     g_pso_dn_rows_fused = compile_stamp(MetalDnRowsFused_metal_dn_rows_fused_msl, ok)
     g_pso_dn_rows_fold = compile_stamp(MetalDnRowsFold_metal_dn_rows_fold_msl, ok)
     g_pso_dn_scan_h = compile_stamp(MetalDnScanH_metal_dn_scan_msl, ok)
+    g_pso_dn_scan_st16 = compile_stamp(MetalDnScanSt16_metal_dn_scan_msl, ok)
+    g_pso_dn_step_fused_st16 = compile_stamp(MetalDnStepFusedSt16_metal_dn_step_fused_msl, ok)
+    g_pso_dn_rows_fused_st16 = compile_stamp(MetalDnRowsFusedSt16_metal_dn_rows_fused_msl, ok)
+    g_pso_dn_rows_fold_st16 = compile_stamp(MetalDnRowsFoldSt16_metal_dn_rows_fold_msl, ok)
+    g_pso_dn_scan_h_st16 = compile_stamp(MetalDnScanHSt16_metal_dn_scan_msl, ok)
     g_pso_dn_prep = compile_stamp(metal_dn_prep_msl, ok)
     g_pso_st2_im2col = compile_stamp(metal_st2_im2col_msl, ok)
     g_pso_st2_conv_mm = compile_stamp(metal_st2_conv_mm_msl, ok)
@@ -9573,6 +9578,7 @@ def metal_kernels_release {   // nolint:STYLE038 - flat one-release-per-PSO list
     metal_b32_release()
     release_handles(g_pso_dn_scan, g_pso_dn_step_fused, g_pso_dn_rows_fused, g_pso_dn_rows_fold, g_pso_dn_gate, g_pso_dn_gate_hx, g_pso_dn_deint, g_pso_sigmul, g_pso_sigmul_hx, g_mx4_vtab)
     release_handles(g_pso_dn_scan_h, g_pso_dn_prep)
+    release_handles(g_pso_dn_scan_st16, g_pso_dn_step_fused_st16, g_pso_dn_rows_fused_st16, g_pso_dn_rows_fold_st16, g_pso_dn_scan_h_st16)
     release_handles(g_pso_dn_gate_sig, g_pso_hc_norm, g_pso_hc_lo, g_pso_hc_init, g_pso_cat2, g_pso_hc_mix, g_pso_hc_combine, g_pso_ple_gate, g_pso_ple_conv, g_pso_ngram_gather)
     release_handles(g_pso_hc_stream_mean, g_pso_hc_mix_h)
     release_handles(g_pso_tw_rms, g_pso_tw_rope_tab, g_pso_tw_bias_gate, g_pso_tw_add_ln, g_pso_tw_add_rms, g_pso_tw_add_post_rms)
@@ -22848,13 +22854,13 @@ def dn_conv_n_wgs(cd, npmax : int64; pb : int64 = 1l) : int64 => ((cd + 255l) / 
 class template MetalDnScanT {
     @template_constant PREP : bool = false   //! braw / graw hold beta and the decay (MetalDnPrep wrote them), not the raw projections
     @ssbo @binding = 0 @off = "cvoff" cv : array<CT>       //! [rows x cd] conv rows: q at 0 / k at kd / v at 2kd
-    @ssbo @binding = 1 st : array<float>    //! the mirror pool: each group's state layer [nvh x ds x ds] row-major (i·ds + j)
+    @ssbo @binding = 1 st : array<StateT>   //! the mirror pool: each group's state layer [nvh x ds x ds] row-major (i·ds + j), in the stamp's element type
     @ssbo @binding = 2 @off = "boff" braw : array<float>  //! [rows x nvh] raw beta projections
     @ssbo @binding = 3 @off = "aoff" graw : array<float>  //! [rows x nvh] raw alpha projections
     @ssbo @binding = 4 @role = "weight" aa : array<float>    // [nvh] ssm_a = -exp(A_log) (fblob row)
     @ssbo @binding = 5 @role = "weight" dtb : array<float>   // [nvh] dt_bias (fblob row)
     @ssbo @binding = 6 o : array<float>     //! [rows x di] delta-rule output rows
-    @ssbo @binding = 7 @role = "alias" stm : array<float>  //! dual-store: the state one row short of the group's (verify shadow region)
+    @ssbo @binding = 7 @role = "alias" stm : array<StateT>  //! dual-store: the state one row short of the group's (verify shadow region)
     @ssbo @binding = 8 grp : array<uint>    //! the group table, eight words a group (dn_grp_push), then its capture records
     @uniform @binding = 9 ka : DnArgs
     @ssbo @binding = 10 @role = "alias" capb : array<float>   //! the capture arena: a group's state after a capture's row lands at the record's state base (the pool when no group captures)
@@ -22889,7 +22895,7 @@ class template MetalDnScanT {
         let s0 = h * ds * ds + (r * 32u) * ds + j
         var ls : float[32]
         for [unroll_full] (e in range(32)) {
-            ls[e] = st[sb + s0 + uint(e) * ds]
+            ls[e] = float(st[sb + s0 + uint(e) * ds])   // nolint:PERF020,LINT019 - StateT widens on load; a no-op on the f32 stamps alone
         }
         var p = 0u
         while (p < npos) {
@@ -22931,7 +22937,7 @@ class template MetalDnScanT {
             }
             if (mid != 0u && p + 2u == npos) {
                 for [unroll_full] (e in range(32)) {
-                    stm[smb + s0 + uint(e) * ds] = ls[e]
+                    stm[smb + s0 + uint(e) * ds] = StateT(ls[e])   // nolint:PERF020,LINT019 - StateT narrows on store; the identity on the f32 stamps alone
                 }
             }
             var ci = 0u
@@ -22949,9 +22955,9 @@ class template MetalDnScanT {
         }
         for [unroll_full] (e in range(32)) {
             if (ka.split != 0u) {
-                stm[smb + s0 + uint(e) * ds] = ls[e]
+                stm[smb + s0 + uint(e) * ds] = StateT(ls[e])   // nolint:PERF020,LINT019 - StateT narrows on store; the identity on the f32 stamps alone
             } else {
-                st[sb + s0 + uint(e) * ds] = ls[e]
+                st[sb + s0 + uint(e) * ds] = StateT(ls[e])   // nolint:PERF020,LINT019 - StateT narrows on store; the identity on the f32 stamps alone
             }
         }
     }
@@ -22960,12 +22966,29 @@ class template MetalDnScanT {
 [metal_dispatch(name = "enc_dn_scan", pso = "g_pso_dn_scan", tg = 64, grid = "ds/16, nvh, ng", params = "ds : int64, nvh : int64, ng : int64", requires = "ds % 32")]
 class MetalDnScan : MetalDnScanT {
     typedef CT = float
+    typedef StateT = float
+}
+
+//! `MetalDnScan` over a state kept as halves (`dn_pool_state_half`)
+[metal_dispatch(name = "enc_dn_scan_st16", pso = "g_pso_dn_scan_st16", tg = 64, grid = "ds/16, nvh, ng", params = "ds : int64, nvh : int64, ng : int64", requires = "ds % 32")]
+class MetalDnScanSt16 : MetalDnScanT {
+    typedef CT = float
+    typedef StateT = float16
 }
 
 //! the prefill window's stamp: half conv rows, the gates prepared
 [metal_dispatch(name = "enc_dn_scan_h", pso = "g_pso_dn_scan_h", tg = 64, grid = "ds/16, nvh, ng", params = "ds : int64, nvh : int64, ng : int64", requires = "ds % 32")]
 class MetalDnScanH : MetalDnScanT {
     typedef CT = float16
+    typedef StateT = float
+    override PREP = true
+}
+
+//! `MetalDnScanH` over a state kept as halves (`dn_pool_state_half`)
+[metal_dispatch(name = "enc_dn_scan_h_st16", pso = "g_pso_dn_scan_h_st16", tg = 64, grid = "ds/16, nvh, ng", params = "ds : int64, nvh : int64, ng : int64", requires = "ds % 32")]
+class MetalDnScanHSt16 : MetalDnScanT {
+    typedef CT = float16
+    typedef StateT = float16
     override PREP = true
 }
 
@@ -23041,13 +23064,13 @@ class template MetalDnStepT {
     @ssbo @binding = 0 x : array<float>       //! [rows x cd] the projected qkv rows
     @ssbo @binding = 1 hist : array<float>    //! the mirror pool: the group's channel-major history
     @ssbo @binding = 2 @role = "weight" w : array<float>     //! [cd x dconv] conv taps
-    @ssbo @binding = 3 st : array<float>      //! the mirror pool: the group's state layer [nvh x ds x ds]
+    @ssbo @binding = 3 st : array<StateT>     //! the mirror pool: the group's state layer [nvh x ds x ds], in the stamp's element type
     @ssbo @binding = 4 braw : array<float>    //! [rows x nvh] raw beta projections
     @ssbo @binding = 5 graw : array<float>    //! [rows x nvh] raw alpha projections
     @ssbo @binding = 6 @role = "weight" aa : array<float>
     @ssbo @binding = 7 @role = "weight" dtb : array<float>
     @ssbo @binding = 8 o : array<float>       //! [rows x di] the gated rows
-    @ssbo @binding = 9 @role = "alias" stm : array<float>    //! the chained step's state region; under `ROWS` the shadow region too
+    @ssbo @binding = 9 @role = "alias" stm : array<StateT>   //! the chained step's state region; under `ROWS` the shadow region too
     @ssbo @binding = 10 grp : array<uint>
     @uniform @binding = 11 ka : DnArgs
     @ssbo @binding = 12 @role = "alias" capb : array<float>  //! the capture arena (the pool when no group captures)
@@ -23188,7 +23211,7 @@ class template MetalDnStepT {
         static_if (ROWS) {
             npos = grp[ge + 1u]
             for [unroll_full] (i in range(32)) {
-                ls[i] = st[sb + s0 + uint(i) * ds]
+                ls[i] = float(st[sb + s0 + uint(i) * ds])   // nolint:PERF020,LINT019 - StateT widens on load; a no-op on the f32 stamps alone
             }
         }
         var hw : float[8]
@@ -23203,7 +23226,7 @@ class template MetalDnStepT {
             conv_into_stash(p, lid, b, e, ch, row0, nb, live, store, hw)
             static_if (!ROWS) {
                 for [unroll_full] (i in range(32)) {
-                    ls[i] = st[sb + s0 + uint(i) * ds]
+                    ls[i] = float(st[sb + s0 + uint(i) * ds])   // nolint:PERF020,LINT019 - StateT widens on load; a no-op on the f32 stamps alone
                 }
             }
             let dec = dn_decay(aa[h], graw[ka.goff + (row0 + p) * ka.bstr + h] + dtb[h])
@@ -23248,7 +23271,7 @@ class template MetalDnStepT {
             static_if (ROWS) {
                 if (ka.mid != 0u && p + 2u == npos) {
                     for [unroll_full] (i in range(32)) {
-                        stm[smb + s0 + uint(i) * ds] = ls[i]
+                        stm[smb + s0 + uint(i) * ds] = StateT(ls[i])   // nolint:PERF020,LINT019 - StateT narrows on store; the identity on the f32 stamps alone
                     }
                 }
             }
@@ -23316,11 +23339,14 @@ class template MetalDnStepT {
             }
             if (npend > 0u) {
                 state_store(sb, smb, s0, ls)
+                for [unroll_full] (i in range(32)) {
+                    ls[i] = float(StateT(ls[i]))   // nolint:PERF020,LINT019 - the rows walk on from the state as stored; the identity on the f32 stamps alone
+                }
                 if (live && store) {
                     let wb = ka.split != 0u ? grp[ge + 5u] + ka.cslice : hb
                     k = 0u
                     while (k < taps) {
-                        stm[wb + ch * taps + k] = hw[k]
+                        hist[wb + ch * taps + k] = hw[k]
                         k++
                     }
                 }
@@ -23332,9 +23358,9 @@ class template MetalDnStepT {
     def state_store(sb, smb, s0 : uint; ls : float[32]) {
         for [unroll_full] (i in range(32)) {
             if (ka.split != 0u) {
-                stm[smb + s0 + uint(i) * ka.ds] = ls[i]
+                stm[smb + s0 + uint(i) * ka.ds] = StateT(ls[i])   // nolint:PERF020,LINT019 - StateT narrows on store; the identity on the f32 stamps alone
             } else {
-                st[sb + s0 + uint(i) * ka.ds] = ls[i]
+                st[sb + s0 + uint(i) * ka.ds] = StateT(ls[i])   // nolint:PERF020,LINT019 - StateT narrows on store; the identity on the f32 stamps alone
             }
         }
     }
@@ -23345,6 +23371,20 @@ class template MetalDnStepT {
     params = "ds : int64, nvh : int64, ng : int64", requires = "ds % 32"),
     arch(at="../ARCHITECTURE_GPU_MTP_DECODE.md#metal-fat-chain")]
 class MetalDnStepFused : MetalDnStepT {
+    typedef StateT = float
+
+    [metal_kernel(max_threads=512)]
+    def metal_dn_step_fused {
+        dn_step_body()
+    }
+}
+
+//! `MetalDnStepFused` over a state kept as halves (`dn_pool_state_half`)
+[metal_dispatch(name = "enc_dn_step_fused_st16_c", pso = "g_pso_dn_step_fused_st16", tgmem = "MetalDnStepFusedSt16_metal_dn_step_fused_msl_tgmem", tg = "ds*4", grid = "nvh, ng",
+    params = "ds : int64, nvh : int64, ng : int64", requires = "ds % 32")]
+class MetalDnStepFusedSt16 : MetalDnStepT {
+    typedef StateT = float16
+
     [metal_kernel(max_threads=512)]
     def metal_dn_step_fused {
         dn_step_body()
@@ -23356,6 +23396,20 @@ class MetalDnStepFused : MetalDnStepT {
     params = "ds : int64, nvh : int64, ng : int64", requires = "ds % 32"),
     arch(at="../ARCHITECTURE_GPU_MTP.md#dn-group-stages")]
 class MetalDnRowsFused : MetalDnStepT {
+    typedef StateT = float
+    override ROWS = true
+
+    [metal_kernel(max_threads=512)]
+    def metal_dn_rows_fused {
+        dn_step_body()
+    }
+}
+
+//! `MetalDnRowsFused` over a state kept as halves (`dn_pool_state_half`)
+[metal_dispatch(name = "enc_dn_rows_fused_st16_c", pso = "g_pso_dn_rows_fused_st16", tgmem = "MetalDnRowsFusedSt16_metal_dn_rows_fused_msl_tgmem", tg = "ds*4", grid = "nvh, ng",
+    params = "ds : int64, nvh : int64, ng : int64", requires = "ds % 32")]
+class MetalDnRowsFusedSt16 : MetalDnStepT {
+    typedef StateT = float16
     override ROWS = true
 
     [metal_kernel(max_threads=512)]
@@ -23370,6 +23424,21 @@ class MetalDnRowsFused : MetalDnStepT {
     params = "ds : int64, nvh : int64, ng : int64", requires = "ds % 32"),
     arch(at="../ARCHITECTURE_GPU_MTP_ROUND.md#mtp-dn-fold")]
 class MetalDnRowsFold : MetalDnStepT {
+    typedef StateT = float
+    override ROWS = true
+    override FOLD = true
+
+    [metal_kernel(max_threads=512)]
+    def metal_dn_rows_fold {
+        dn_step_body()
+    }
+}
+
+//! `MetalDnRowsFold` over a state kept as halves (`dn_pool_state_half`)
+[metal_dispatch(name = "enc_dn_rows_fold_st16_c", pso = "g_pso_dn_rows_fold_st16", tgmem = "MetalDnRowsFoldSt16_metal_dn_rows_fold_msl_tgmem", tg = "ds*4", grid = "nvh, ng",
+    params = "ds : int64, nvh : int64, ng : int64", requires = "ds % 32")]
+class MetalDnRowsFoldSt16 : MetalDnStepT {
+    typedef StateT = float16
     override ROWS = true
     override FOLD = true
 
@@ -23387,6 +23456,21 @@ let DN_ROWS_FUSED_MAX = 16l
 def dn_rows_fused_serves(c : Config; d : DnStages) : bool
     => (g_pso_dn_rows_fused != null && d.z != null && d.cvh == null && d.cv != null && c.ssm_d_state <= 128l && c.ssm_d_state % 32l == 0l
         && d.npmax <= DN_ROWS_FUSED_MAX && d.qkv_off == 0ul && d.cv_off == 0ul && d.b_off == 0ul && d.g_off == 0ul)
+
+//! the recurrent stamps' builders over the element the pool keeps its state in (`dn_pool_state_half`): the single row's
+//! step, a group's rows, the rows with the fold at their head, and the scan over f32 or - under `half_rows` - half conv rows
+def private dn_step_enc() => dn_pool_state_half() ? @@enc_dn_step_fused_st16_c : @@enc_dn_step_fused_c
+
+def private dn_rows_enc() => dn_pool_state_half() ? @@enc_dn_rows_fused_st16_c : @@enc_dn_rows_fused_c
+
+def private dn_fold_enc() => dn_pool_state_half() ? @@enc_dn_rows_fold_st16_c : @@enc_dn_rows_fold_c
+
+def private dn_scan_enc(half_rows : bool) {
+    if (half_rows) {
+        return dn_pool_state_half() ? @@enc_dn_scan_h_st16 : @@enc_dn_scan_h
+    }
+    return dn_pool_state_half() ? @@enc_dn_scan_st16 : @@enc_dn_scan
+}
 
 //! what the fold stamp binds beside the rows' stages: the previous verify's tape and this one's, each whole with the layer's
 //! slot in floats, and the groups' owed table
@@ -23418,12 +23502,12 @@ def private enc_dn_fused(enc : MetalComputeEncoder?; t : Model; l, dnli : int64;
         if (f.tn != null) {
             ka.tprev = f.tprev
             ka.tnew = f.tnew
-            enc_dn_rows_fold_c(enc, d.qkv, pool, bw_cv, pool, d.b, d.g, baa, bdt, d.o, pool, d.grp, ka, capb, d.z, bwn, d.cv, f.tp, f.tn, f.pend, ds, nvh, d.ng)
+            invoke(dn_fold_enc(), enc, d.qkv, pool, bw_cv, pool, d.b, d.g, baa, bdt, d.o, pool, d.grp, ka, capb, d.z, bwn, d.cv, f.tp, f.tn, f.pend, ds, nvh, d.ng)
             return
         } elif (rows) {
-            enc_dn_rows_fused_c(enc, d.qkv, pool, bw_cv, pool, d.b, d.g, baa, bdt, d.o, pool, d.grp, ka, capb, d.z, bwn, d.cv, ds, nvh, d.ng)
+            invoke(dn_rows_enc(), enc, d.qkv, pool, bw_cv, pool, d.b, d.g, baa, bdt, d.o, pool, d.grp, ka, capb, d.z, bwn, d.cv, ds, nvh, d.ng)
         } else {
-            enc_dn_step_fused_c(enc, d.qkv, pool, bw_cv, pool, d.b, d.g, baa, bdt, d.o, pool, d.grp, ka, capb, d.z, bwn, ds, nvh, d.ng)
+            invoke(dn_step_enc(), enc, d.qkv, pool, bw_cv, pool, d.b, d.g, baa, bdt, d.o, pool, d.grp, ka, capb, d.z, bwn, ds, nvh, d.ng)
         }
     }
     enc_dn_hist(enc, c, dnli, d)
@@ -23445,7 +23529,7 @@ def enc_dn_rows_fold(enc : MetalComputeEncoder?; t : Model; l, dnli : int64; d :
 def enc_dn_fold_alone(enc : MetalComputeEncoder?; ka : DnArgs; grp : MetalBuffer?; f : DnFoldBind) {
     let pool = dn_pool_buffer()
     var kf = ka
-    enc_dn_rows_fold_c(enc, pool, pool, pool, pool, pool, pool, pool, pool, pool, pool, grp, kf, pool, pool, pool, pool, f.tp, f.tn, f.pend, int64(kf.ds), int64(kf.nvh), 1l)
+    invoke(dn_fold_enc(), enc, pool, pool, pool, pool, pool, pool, pool, pool, pool, pool, grp, kf, pool, pool, pool, pool, f.tp, f.tn, f.pend, int64(kf.ds), int64(kf.nvh), 1l)
 }
 
 //! the single row's deltanet step: one row a group, no shadow row, a head of 128 states or fewer
@@ -23504,8 +23588,8 @@ def dn_grp_clear {
 def dn_grp_push(row0, npos : int64; soff, salt, coff, calt : uint64; ncap : int64 = 0l; capw : int64 = 0l) {
     g_dn_grp_w |> push(uint(row0))
     g_dn_grp_w |> push(uint(npos))
-    g_dn_grp_w |> push(uint(soff / 4ul))
-    g_dn_grp_w |> push(uint(salt / 4ul))
+    g_dn_grp_w |> push(uint(soff / dn_pool_state_elem()))   //! state bases count the pool's state elements, history bases floats
+    g_dn_grp_w |> push(uint(salt / dn_pool_state_elem()))
     g_dn_grp_w |> push(uint(coff / 4ul))
     g_dn_grp_w |> push(uint(calt / 4ul))
     g_dn_grp_w |> push(uint(ncap))
@@ -23598,11 +23682,7 @@ def enc_dn_back(enc : MetalComputeEncoder?; t : Model; l, dnli : int64; d : DnSt
         var baa = upload_region(addr < void? >(t.fblob[t.dn_a_off + l * nvh]), uint64(nvh * 4l))
         var bdt = upload_region(addr < void? >(t.fblob[t.dn_dt_off + l * nvh]), uint64(nvh * 4l))
         let capb = d.capb != null ? d.capb : pool
-        if (d.cvh != null) {
-            enc_dn_scan_h(enc, d.cvh, 0ul, pool, d.b, d.b_off, d.g, d.g_off, baa, bdt, d.o, pool, d.grp, ka, capb, c.ssm_d_state, nvh, d.ng)
-        } else {
-            enc_dn_scan(enc, d.cv, d.cv_off, pool, d.b, d.b_off, d.g, d.g_off, baa, bdt, d.o, pool, d.grp, ka, capb, c.ssm_d_state, nvh, d.ng)
-        }
+        invoke(dn_scan_enc(d.cvh != null), enc, d.cvh != null ? d.cvh : d.cv, d.cvh != null ? 0ul : d.cv_off, pool, d.b, d.b_off, d.g, d.g_off, baa, bdt, d.o, pool, d.grp, ka, capb, c.ssm_d_state, nvh, d.ng)
         if (d.z != null) {
             var bwn = upload_region(addr < void? >(t.fblob[t.dn_norm_off + l * c.ssm_d_state]), uint64(c.ssm_d_state * 4l))
             enc_dn_zgate(enc, c, d.o, d.z, bwn, ka, nvh, d.rows, d.oh)

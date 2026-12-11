@@ -6085,6 +6085,56 @@ def layer_is_recurrent(c : Config; l : int64) : bool => l < c.n_layers && ((c.re
 [arch(at = "../ARCHITECTURE_ENGINE.md#qsa")]
 def layer_is_qsa(c : Config; l : int64) : bool => c.indexer_ratio > 0l && l < c.n_layers + c.n_layer_nextn && !layer_is_recurrent(c, l)
 
+//! `t`'s `a` rows - a recurrent head's decay passes 1 where its `a` is positive - sit on the host for every layer
+def dn_a_rows_held(t : Model) : bool
+    => t.dn_a_off >= 0l && t.dn_a_off + t.config.n_layers * t.config.ssm_dt_rank <= long_length(t.fblob)
+
+//! the first recurrent head of `t` whose decay passes 1, by layer and head; `l` -1 where none does, or the `a` rows are not held
+def dn_growing_head(t : Model) : tuple<l : int64; h : int64> {
+    let c = t.config
+    return (l = -1l, h = -1l) if (!dn_a_rows_held(t))
+    for (l in range64(c.n_layers)) {
+        continue if (!layer_is_recurrent(c, l))
+        for (h in range64(c.ssm_dt_rank)) {
+            return (l = l, h = h) if (t.fblob[t.dn_a_off + l * c.ssm_dt_rank + h] > 0.0)
+        }
+    }
+    return (l = -1l, h = -1l)
+}
+
+//! the text of an `f16` asked by name over a model with a recurrent head whose decay passes 1; "" where no head's does
+def dn_growing_head_decline(t : Model) : string {
+    let grows = dn_growing_head(t)
+    return grows.l < 0l ? "" : "the recurrent state is asked as half floats (recurrent_state f16) and layer {grows.l}'s head {grows.h} decays past 1 (a positive `a`): its state outgrows a half float's range - this model serves at f32"
+}
+
+//! Why a load of the hybrid model `t` keeps its recurrent state as floats on the home `home`, whose kernels serve halves:
+//! `f32` asked by name, a head whose decay grows the state past a half's range, or - under `auto` - `a` rows the host does
+//! not hold, so no head can be ruled out. "" where the load keeps halves, and on a model with no recurrent layer
+def dn_state_f32_why(t : Model; home : string) : string {
+    let asked = recurrent_state_asked()
+    return "" if (t.config.recr_mask == 0ul)
+    if (asked == RECURRENT_STATE_F32) return "the recurrent state stays f32 on the device: `f32` is asked (set_recurrent_state, the server's recurrent_state), where `auto` and `f16` keep half floats on the {home} home"
+    let grows = dn_growing_head(t)
+    if (grows.l >= 0l) return "the recurrent state stays f32 on the device (recurrent_state {recurrent_state_named()}): layer {grows.l}'s head {grows.h} decays past 1 (a positive `a`), its state outgrows a half float's range"
+    if (asked == RECURRENT_STATE_AUTO && !dn_a_rows_held(t)) return "the recurrent state stays f32 on the device (recurrent_state auto): the model's `a` rows are not on the host, so no head's decay past 1 can be ruled out"
+    return ""
+}
+
+//! Whether a load of `t` keeps its recurrent state as halves on a home whose recurrent kernels serve them (`served`): a
+//! hybrid model with no reason to keep floats (`dn_state_f32_why`)
+[arch(at="../ARCHITECTURE_GPU_SHARED_KERNELS.md#dn-discrete-kernels")]
+def dn_state_f16_for(t : Model; served : bool) : bool => served && t.config.recr_mask != 0ul && empty(dn_state_f32_why(t, ""))
+
+//! `dn_state_f32_why`'s line in the load's log, opened by `who`
+[cold_path]
+def dn_state_f32_say(t : Model; who, home : string) {
+    let why = dn_state_f32_why(t, home)
+    if (!empty(why)) {
+        to_log(LOG_INFO, "{who} - {why}\n")
+    }
+}
+
 //! the slot of indexer layer `l`: the indexer layers below it
 def qsa_layer_slot(c : Config; l : int64) : int64 {
     var n = 0l

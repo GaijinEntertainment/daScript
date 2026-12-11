@@ -869,45 +869,9 @@ def private push_ffn_planes(var planes : array<ResidentPlane>; l, dim, hid : int
     planes |> push(ResidentPlane(n = hid, rows = dim, f = f2, off = o2, role = ResidentRole.ffn_down, l = l))
 }
 
-//! `t`'s `a` rows - a recurrent head's decay passes 1 where its `a` is positive - sit on the host for every layer
-def private dn_a_rows_held(t : Model) : bool
-    => t.dn_a_off >= 0l && t.dn_a_off + t.config.n_layers * t.config.ssm_dt_rank <= long_length(t.fblob)
-
-//! the first recurrent head of `t` whose decay passes 1, by layer and head; `l` -1 where none does, or the `a` rows are not held
-def private dn_growing_head(t : Model) : tuple<l : int64; h : int64> {
-    let c = t.config
-    return (l = -1l, h = -1l) if (!dn_a_rows_held(t))
-    for (l in range64(c.n_layers)) {
-        continue if (!layer_is_recurrent(c, l))
-        for (h in range64(c.ssm_dt_rank)) {
-            return (l = l, h = h) if (t.fblob[t.dn_a_off + l * c.ssm_dt_rank + h] > 0.0)
-        }
-    }
-    return (l = -1l, h = -1l)
-}
-
 //! Whether a load of `t` keeps its recurrent state as halves on the armed home
 [arch(at="../ARCHITECTURE_GPU_SHARED_KERNELS.md#dn-discrete-kernels")]
-def resident_dn_state_f16(t : Model) : bool {
-    let asked = recurrent_state_asked()
-    return false if (t.config.recr_mask == 0ul || asked == RECURRENT_STATE_F32 || !rdec_dn_state_f16_served())
-    return dn_growing_head(t).l < 0l && (asked == RECURRENT_STATE_F16 || dn_a_rows_held(t))
-}
-
-//! the load's line where a hybrid model's recurrent state stays f32 on a home that serves halves: the `f32` asked by name, or
-//! under `auto` the head whose decay grows it
-[cold_path]
-def private resident_dn_state_say(t : Model) {
-    let asked = recurrent_state_asked()
-    return if (asked == RECURRENT_STATE_F16 || !rdec_dn_state_f16_served() || t.config.recr_mask == 0ul)
-    if (asked == RECURRENT_STATE_F32) {
-        to_log(LOG_INFO, "dasLLAMA: resident driver - the recurrent state stays f32 on the device: `f32` is asked (set_recurrent_state, the server's recurrent_state), where `auto` and `f16` keep half floats on the {moe_gpu_home_word()} home\n")
-        return
-    }
-    let grows = dn_growing_head(t)
-    return if (grows.l < 0l)
-    to_log(LOG_INFO, "dasLLAMA: resident driver - the recurrent state stays f32 on the device (recurrent_state auto): layer {grows.l}'s head {grows.h} decays past 1 (a positive `a`), its state outgrows a half float's range\n")
-}
+def resident_dn_state_f16(t : Model) : bool => dn_state_f16_for(t, rdec_dn_state_f16_served())
 
 //! the deltanet geometry of the driver's recurrent layers; the zero record on a model with none
 def private rdec_dn_geom(t : Model) : RdecDnGeom {
@@ -1978,15 +1942,23 @@ def private resident_ctx_shortened_say(plan : ResidentPlan; asked, seq_cap : int
     to_log(LOG_WARNING, "dasLLAMA: resident driver - K/V mirror {seq_cap} positions{each} of the {asked} asked: {why}; fewer regions, a smaller model or a smaller mirror codec (f16 over f32: DASLLAMA_VK_KV32=0; q8_0 or tq4 over f16: DASLLAMA_GPU_KV, set_gpu_kv_dtype in process) raise it, and a context asked whole (set_gpu_ctx_strict, DASLLAMA_GPU_CTX_STRICT) declines the driver instead\n")
 }
 
+//! Why an `f16` asked by name does not serve `t`, "" where it serves or none is asked: `keeps_floats` where the home the
+//! load is served on keeps floats alone ("" where it serves halves), else the head whose decay grows the state
+def private recurrent_state_decline(t : Model; keeps_floats : string) : string {
+    return "" if (recurrent_state_asked() != RECURRENT_STATE_F16 || t.config.recr_mask == 0ul)
+    return empty(keeps_floats) ? dn_growing_head_decline(t) : keeps_floats
+}
+
 //! Why an `f16` asked by name does not serve `t` on the armed home, "" where it serves or none is asked
 [arch(at="../ARCHITECTURE_GPU_SHARED_KERNELS.md#dn-discrete-kernels")]
-def resident_recurrent_state_decline(t : Model) : string {
-    return "" if (recurrent_state_asked() != RECURRENT_STATE_F16 || t.config.recr_mask == 0ul)
-    if (!rdec_dn_state_f16_served()) return "the recurrent state is asked as half floats (recurrent_state f16) and the {moe_gpu_home_word()} home's recurrent kernels read and write f32 alone - the CUDA home serves halves"
-    let grows = dn_growing_head(t)
-    if (grows.l >= 0l) return "the recurrent state is asked as half floats (recurrent_state f16) and layer {grows.l}'s head {grows.h} decays past 1 (a positive `a`): its state outgrows a half float's range - this model serves at f32"
-    return ""
-}
+def resident_recurrent_state_decline(t : Model) : string
+    => recurrent_state_decline(t, rdec_dn_state_f16_served() ? "" : "the recurrent state is asked as half floats (recurrent_state f16) and the {moe_gpu_home_word()} home's recurrent kernels read and write f32 alone - the CUDA and Metal homes serve halves")
+
+//! Why an `f16` asked by name does not serve `t` where no discrete GPU home is asked for, "" where it serves or none is asked:
+//! the Metal home (`metal`: the load runs under its mode, which serves every model it loads) keeps halves, the CPU floats
+[arch(at="../ARCHITECTURE_GPU_SHARED_KERNELS.md#dn-discrete-kernels")]
+def undriven_recurrent_state_decline(t : Model; metal : bool) : string
+    => recurrent_state_decline(t, metal ? "" : "the recurrent state is asked as half floats (recurrent_state f16) and no GPU home that serves halves serves this load - the CUDA and Metal homes serve them, every other home keeps the state as f32")
 
 //! Why the whole-model driver declines `t` before a byte uploads - its seams, the serving mode, a prefill pinned or overridden away
 //! from it, the features and every layer's shape - or "" where these admit it: `resident_upload` declines with this text, and the
@@ -3262,7 +3234,9 @@ def resident_upload(t : Model; seq_cap : int64; rkdt : KVDtype; plan : ResidentP
     var inscope slabs <- resident_mirror_slabs(t, seq_cap, rkdt, resident_slab_cap_units(rkdt, g_rdec_regions_want), head)
     let cos_elems = resident_cos_elems(c)
     let dng = rdec_dn_geom(t)
-    resident_dn_state_say(t)
+    if (rdec_dn_state_f16_served()) {
+        dn_state_f32_say(t, "dasLLAMA: resident driver", moe_gpu_home_word())
+    }
     // tally arena blocks per format
     var need : table<int; int64>
     var inscope planes <- resident_planes(t, dng, plan.ple_tbl_bytes > 0l, plan.emb_bytes > 0l, host_layers)
@@ -9089,8 +9063,9 @@ def moe_gpu_upload_lane(t : Model; lane : string) {
         if (t.planes_trimmed && t.image_map != null) {
             trimmed_lane_unarmed_panic(lane, "nothing asked for the tier")
         }
-        if (recurrent_state_asked() == RECURRENT_STATE_F16 && t.config.recr_mask != 0ul) {
-            panic("dasLLAMA: the recurrent state is asked as half floats (recurrent_state f16) and no discrete GPU home is asked for - the CUDA home serves halves, every other home keeps the state as f32; the load fails")
+        let state_why = undriven_recurrent_state_decline(t, get_metal_mode() != MetalMode.off)
+        if (!empty(state_why)) {
+            panic("dasLLAMA: {state_why}; the load fails")
         }
         return   //! no GPU home asked for: the CPU home serves
     }

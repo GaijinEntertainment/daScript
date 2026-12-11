@@ -908,6 +908,16 @@ def dn_delta_ref(convh, sth, smh : array<float>; npos, nkh, nvh, ds, beta_off, g
     return <- ref
 }
 
+//! `a` rounded onto the half grid in place, and its halves: a state the f32 and the half-state stamps read alike, so one
+//! reference serves both element types
+def onto_half_grid(var a : array<float>) : array<uint16> {
+    var halves <- cvt_f32_to_f16_sat_array(a)
+    for (v, h in a, halves) {
+        v = f16_to_f32(uint(h))
+    }
+    return <- halves
+}
+
 //! the scan's gated out-norm over `dn_delta_ref`'s rows: each head's raw o row (`npos` rows of `nvh` heads `ds` wide) rms-normed under
 //! the norm row at `smh[wnorm_off]`, times silu(z) - or sigmoid(z) under `sig`, the qwen4exp stamp's - of its `zh` row; the final
 //! states past the rows as they were

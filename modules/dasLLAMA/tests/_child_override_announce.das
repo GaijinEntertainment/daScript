@@ -91,6 +91,23 @@ def private metal_cases {
         let prior = set_metal_moe_g4_unfused(true)
         mark("metal_g4_fused")
         set_metal_moe_g4_unfused(prior)
+        //! a recurrent shell's state precision, read once a load: halves, then - a weights drop between - floats by name
+        var dn = ring_shell(0l)
+        dn.config.recr_mask = 2ul
+        dn.config.ssm_dt_rank = 2l
+        dn.dn_a_off = 0l
+        dn.fblob <- [for (_i in range(4 * 2)); -0.5]
+        let named_was = recurrent_state_named()
+        mark("metal_dn_default")
+        dn_state_half(dn)
+        mark("metal_dn_f32")
+        set_recurrent_state_("f32")
+        bump_weights_epoch()
+        dn_state_half(dn)
+        dn_state_half(dn)
+        set_recurrent_state_(named_was)
+        bump_weights_epoch()
+        delete dn
         mark("metal_fuse_restore")
         set_metal_decode_fuse(-1)
         mark("metal_fuse_off")

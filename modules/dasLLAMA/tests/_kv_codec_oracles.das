@@ -24,7 +24,6 @@ let NV4_LAYERBASE = 6     //! ... before an nvfp4 layer's: whole 64-element grou
 def layer_base(kv : KVDtype) : int => kv == KVDtype.nvfp4 ? NV4_LAYERBASE : ODD_LAYERBASE
 let SLACK_BLOCKS = 1
 let HALF_MAX = uint16(0x7BFF)   //! 65504, the largest finite half: where an f16 store clamps
-let HALF_NAN = uint16(0x7E00)
 let HALF_NAN_PAIR = 0x7E007E00u
 let PAST_HALF_RANGE = 4.0e7   //! times a fixture's values: a block scale past 65504, which the device clamps
 let PAST_HALF_VALUES = 3.0e4  //! times a fixture's values: dequantized values to 1e5 under a block scale inside the half range

@@ -125,10 +125,10 @@ def set_qsa_indexer(seat : string) : bool {
 def set_recurrent_state(precision : string) : bool {
     //!@nolint
     //! Name the precision a GPU home keeps a hybrid model's recurrent state in, ahead of the model's load: ``auto``, ``f32`` or
-    //! ``f16`` (half the bytes a decode step reads and writes a stream). The CUDA home serves ``f16``, on a model none of whose
-    //! recurrent heads decays past 1. ``auto``, the choice where none is named, keeps the state as ``f16`` wherever a load is
-    //! served it and as ``f32`` everywhere else, and fails no load; under ``f16`` a hybrid model's load on any other home, or of
-    //! a model with such a head, fails by name. An empty word is ``auto``. False for any other word.
+    //! ``f16`` (half the bytes a decode step reads and writes a stream). The CUDA and Metal homes serve ``f16``, on a model none
+    //! of whose recurrent heads decays past 1. ``auto``, the choice where none is named, keeps the state as ``f16`` wherever a
+    //! load is served it and as ``f32`` everywhere else, and fails no load; under ``f16`` a hybrid model's load on any other
+    //! home, or of a model with such a head, fails by name. An empty word is ``auto``. False for any other word.
     return set_recurrent_state_(precision)
 }
 

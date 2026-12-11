@@ -283,7 +283,7 @@ must leave the live state whole writes - a verify's shadow, the greedy chain's s
 chained step behind it (`DN_REGIONS`, `dn_region_next`). The pool grows by doubling to the mirror cap
 (`dn_mirror_room`) once every step that may still write a slot has landed or retired (`mirror_quiesce`, which an
 eviction and a host write into a slot run too), copying the slots it held, and a slot size that changes
-(another model) drops every mirror.
+(another model) drops every mirror. **A region's state planes hold the element the load keeps** (`dn_state_half`, read once a load at the model's first recurrent step): halves where `ARCHITECTURE_GPU_SHARED_KERNELS.md#dn-discrete-kernels`' rule keeps them - the `_st16` stamps of `MetalDnStepT` and `MetalDnScanT` are then the ones bound (`dn_pool_state_half`), and the group table's state bases count state elements - while the history, the n-gram ring and the capture arena stay floats under either. The host's f32 state narrows on its way into a region and widens on its way out (`dn_mirror_copy`), a stash keeps the region's own bytes, a pool whose element changes drops every mirror as a slot size does, and a fold's rows walk on from the state as it stored it, so a verify with a fold reads what one without reads.
 The cap is an LRU over the slots: the least recent mirror evicts into a host stash of its live
 region and ring at the position it expects, and that session's next prepare at that position
 rebuilds the slot from the stash (`dn_mirror_restores` counts them) - the state is forward-only and

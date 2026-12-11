@@ -571,6 +571,9 @@ def check_exact(t : T?; tag : string; got, want : array<auto(TT)>) : int {
     return bad
 }
 
+//! the halves `h` widened to floats
+def halves_widened(h : array<uint16>) : array<float> => <- [for (v in h); f16_to_f32(uint(v))]
+
 //! `check_exact` of half rows against `want` rounded to half, saturating at the half range
 def check_halves(t : T?; tag : string; got : array<uint16>; want : array<float>) {
     var want_h <- cvt_f32_to_f16_sat_array(want)
@@ -632,6 +635,7 @@ def mismatch_q8(qd : array<int8>; sd : array<float>; qr : array<int8>; sr : arra
 //! The word a kernel cell fills an output with before its dispatch: a NaN, so a stale or unwritten element cannot sit
 //! inside any bar.
 let NAN_SENTINEL_BITS = 0x7fc00000u
+let HALF_NAN = uint16(0x7E00)   //! a half plane's sentinel: a NaN no kernel writes
 let NAN_SENTINEL = uint_bits_to_float(NAN_SENTINEL_BITS)   //! the sentinel as a float, the `kept` value of an output's untouched slots
 
 //! the float a bf16 word widens to: exact

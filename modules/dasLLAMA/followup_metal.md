@@ -1353,12 +1353,3 @@ ringed layer, a window with no mirror) runs ahead of the layer loop and fills ev
 layer, which attends in no window, and an indexer layer whose rows all attend over their picks among them. Only an
 f16 panel form needs them all, feeding the mirror its whole panel. Done = the host gather left out for a layer and
 segment no row reads and no mirror feed takes, the indexer codec cell's counts (`qsa_cached_rows`) the witness.
-
-## 88. The Metal home keeps the recurrent state as floats
-
-The CUDA home keeps a hybrid model's recurrent state as half floats by default
-(`ARCHITECTURE_GPU_ASYMMETRIES_CUDA.md#cuda-asymmetries`; `resident_dn_state_f16` decides a load). Metal's recurrent
-stamps read and write a float state, so `auto` keeps floats on this home and a load that asks `f16` by name fails.
-Done = the Metal recurrent step and scan on a half state, the sessions' state and checkpoint rows as halves, `auto`
-serving halves where no head's decay grows, perplexity held against the float state, and the asymmetry entry
-deleted once the Vulkan home serves halves too.

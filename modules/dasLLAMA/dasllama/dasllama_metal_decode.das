@@ -3748,7 +3748,7 @@ def private dn_fold_owe(c : Config; var r : StepRes; uid : uint64; pos, n : int6
 def private dn_fold_alone_commit(var o : DnOwed&) {
     return if (o.cb != null || o.pend <= 0l || !dn_mirror_resident_at(o.uid, o.pos + o.pend))
     let offs = dn_mirror_region_offs(o.uid, dn_mirror_cur(o.uid))
-    let sw = uint(offs.state_off / 4ul)
+    let sw = uint(offs.state_off / dn_pool_state_elem())
     let cw = uint(offs.conv_off / 4ul)
     o.bgrp = scalar_buffer(pool_acquire_untracked(g_upool, g_dev, 32ul), fixed_array(0u, 0u, sw, sw, cw, cw, 0u, 0u))
     o.bpend = scalar_buffer(pool_acquire_untracked(g_upool, g_dev, 16ul), uint4(uint(o.pend), 0u, uint(o.rows), 0u))
@@ -4337,7 +4337,7 @@ def private metal_mtp_verify_seat(t : Model; var s : Session; toks : array<int64
         let group_tape = verify_dn_tape(c, r, n, 1l, fold)
         let ts_dn = ref_time_ticks()
         dn_mirror_room(1l)
-        let dm = dn_mirror_prepare(s, pos)
+        let dm = dn_mirror_prepare(s, pos, dn_state_half(t))
         g_v_split.dn_us = int64(get_time_usec(ts_dn))
         refused = !dm.ok
         if (!refused) {
@@ -4544,7 +4544,7 @@ def public metal_mtp_verify_groups(t : Model; var sessions : array<Session?>; po
         let group_tape = verify_dn_tape(c, r, n, ng)
         dn_mirror_room(ng)
         for (i in range64(ng)) {
-            let dm = dn_mirror_prepare(*sessions[i], pos[i])
+            let dm = dn_mirror_prepare(*sessions[i], pos[i], dn_state_half(t))
             refused = refused || !dm.ok
             verify_dn_group(i, n, dm, group_tape)
         }
@@ -5390,7 +5390,7 @@ def private metal_decode_slow(t : Model; var s : Session; token, pos : int64) : 
     }
     var r = acquire_step(t, s, pos, mir.koff, mir.voff, mir.cap)
     if (r.dn) {
-        var dm = dn_mirror_prepare(s, pos)
+        var dm = dn_mirror_prepare(s, pos, dn_state_half(t))
         if (!dm.ok) {   // state not resident and no CPU prefix to sync from — decline this step
             release_step(r)
             decline(MetalDecodeDecline.dn_state)
@@ -5914,7 +5914,7 @@ def metal_batch_decode_forward(t : Model; var ws : BatchWorkspace; var sessions 
     // the same-slab rows are one session's consecutive positions, one group over its one mirror
     if (t.config.recr_mask != 0ul) {
         finish_pending_step()
-        if (!batch_dn_rows(ws, sessions, nrows, 0l)) {
+        if (!batch_dn_rows(ws, sessions, nrows, 0l, dn_state_half(t))) {
             g_land_err = false
             batch_decline(MetalDecodeDecline.dn_state)
             return false
@@ -5939,8 +5939,9 @@ def metal_batch_decode_forward(t : Model; var ws : BatchWorkspace; var sessions 
 }
 
 //! The recurrent rows' group table words at `positions + poff`: a row a session against its own mirror, or the same-slab
-//! rows as one group over their one session's (`ARCHITECTURE_GPU_MTP.md#dn-group-stages`); false = a row with no state
-def private batch_dn_rows(ws : BatchWorkspace; var sessions : array<Session?>; nrows, poff : int64) : bool {
+//! rows as one group over their one session's (`ARCHITECTURE_GPU_MTP.md#dn-group-stages`), the mirrors' state halves under `half`;
+//! false = a row with no state
+def private batch_dn_rows(ws : BatchWorkspace; var sessions : array<Session?>; nrows, poff : int64; half : bool) : bool {
     let ng = batch_row_groups(nrows)
     dn_grp_clear()
     g_b_ple_bases |> clear()
@@ -5951,7 +5952,7 @@ def private batch_dn_rows(ws : BatchWorkspace; var sessions : array<Session?>; n
     for (i in range64(nrows)) {
         continue if (g_b_grp_nr[i] == 0l)
         var sp = sessions[i]
-        var dm = dn_mirror_prepare(*sp, ws.positions[i] + poff)
+        var dm = dn_mirror_prepare(*sp, ws.positions[i] + poff, half)
         return false if (!dm.ok)
         dn_grp_push(i, g_b_grp_nr[i], dm.state_off, dm.state_off, dm.conv_off, dm.conv_off)
         g_b_ple_bases |> push(dm.ple_off)
@@ -6176,7 +6177,7 @@ def private batch_pre_encode_next(t : Model; ws : BatchWorkspace; var sessions :
     for (i in range64(nrows)) {
         return if (t.config.recr_mask != 0ul && dn_mirror_live_off(sessions[i].uid, ws.positions[i] + 1l) == ~0ul)
     }
-    return if (t.config.recr_mask != 0ul && !batch_dn_rows(ws, sessions, nrows, 1l))
+    return if (t.config.recr_mask != 0ul && !batch_dn_rows(ws, sessions, nrows, 1l, dn_state_half(t)))
     let ts_all = ref_time_ticks()
     let rp = batch_rows_prepare(t, ws, sessions, nrows, 1l)
     return if (!rp.ok)

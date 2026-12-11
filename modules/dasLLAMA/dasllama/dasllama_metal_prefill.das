@@ -14415,7 +14415,7 @@ def metal_prefill_window(t : Model; var segs : array<PfSeg>) : bool {   // nolin
         }
         var capi = 0l
         for (sg in segs) {
-            var dm = dn_mirror_prepare(*sg.s, sg.start_pos)
+            var dm = dn_mirror_prepare(*sg.s, sg.start_pos, dn_state_half(t))
             if (!dm.ok) {
                 decline(MetalPrefillDecline.dn_state)
                 return false

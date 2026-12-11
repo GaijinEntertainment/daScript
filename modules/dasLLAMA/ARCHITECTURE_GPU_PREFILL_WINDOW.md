@@ -32,7 +32,7 @@ lane shuffles. Three things follow.
   rows' halves beside their f32 rows (`MetalDnConvHX`, `MetalDnL2NormHX`: the norm's halves over
   the conv's on the q/k heads), so the walk reads half the bytes and no pass converts the rows -
   the convert cost the 35B's 4096-token window 12 ms, the twin stores 6; the fused short-row forms
-  store f32 alone and the window converts after them. The state stays f32. The decode step's
+  store f32 alone and the window converts after them. The state is the mirror pool's element - halves or floats, `ARCHITECTURE_GPU_MTP.md#dn-mirror-pool` - widened into the lanes' float registers. The decode step's
   stamp (`MetalDnScan`) keeps f32 rows: one row is no stream.
 - **The gates are prepared, not walked.** `MetalDnPrep` writes beta and the decay over the raw
   projections once a (position, value head); the decode stamp computes them in every lane of

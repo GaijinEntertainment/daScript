@@ -2,7 +2,8 @@
 // subgroup pin, the prefill chunk cap) and the census cells (a
 // kernel's count, the lens spec's seeded census) skip without the
 // vulkan module; the subgroup pin cell also skips without a Vulkan
-// device, and the chunk-cap cell when DASLLAMA_VK_CHUNK is set.
+// device, and the chunk-cap cell when DASLLAMA_VK_CHUNK is set. The undriven-load cell skips where the run arms a GPU
+// home (DASLLAMA_GPU).
 options gen2
 options stack = 524288   // three Model shells live in one cell's frame - the default test stack overflows on them
 options _dasllama_internal = true
@@ -215,6 +216,95 @@ def test_recurrent_state_decline(t : T?) {
         let unserved = resident_recurrent_state_decline(m)
         t |> success(contains(unserved, "recurrent_state f16") && contains(unserved, "f32 alone"), "f16 on a home that keeps floats: the decline names the setting and the home's precision: '{unserved}'")
         t |> equal(resident_recurrent_state_decline(dense), "", "a model with no recurrent layer has no state to keep: no decline on that home")
+    }
+    delete dense
+    delete m
+}
+
+[test(description = "With no discrete GPU home asked for, `f16` by name over a hybrid shell is declined where the CPU serves, the decline naming the setting and the homes that serve halves, draws none under the Metal home while every recurrent head's `a` is negative, and under a positive `a` is declined there by layer and head; `auto`, `f32` and a model with no recurrent layer draw no decline on either")]
+def test_recurrent_state_with_no_discrete_home(t : T?) {
+    var m <- dn_state_shell()
+    var dense <- shell(3l, 0ul)
+    let named_was = recurrent_state_named()
+    with_put_back($ {
+        set_recurrent_state_(named_was)
+    }) {
+        for (word in ["auto", "f32"]) {
+            set_recurrent_state_(word)
+            t |> success(empty(undriven_recurrent_state_decline(m, false)) && empty(undriven_recurrent_state_decline(m, true)), "{word}: no decline, the CPU serving or the Metal home")
+        }
+        set_recurrent_state_("f16")
+        let cpu = undriven_recurrent_state_decline(m, false)
+        t |> success(contains(cpu, "recurrent_state f16") && contains(cpu, "CUDA and Metal homes"), "f16 where the CPU serves: the decline names the setting and the homes that serve halves: '{cpu}'")
+        t |> equal(undriven_recurrent_state_decline(m, true), "", "f16 under the Metal home, every `a` negative: no decline")
+        m.fblob[1 * 2 + 1] = 0.25
+        let grows = undriven_recurrent_state_decline(m, true)
+        t |> success(contains(grows, "layer 1's head 1") && contains(grows, "decays past 1"), "f16 under the Metal home and a positive `a`: the decline names the layer and the head: '{grows}'")
+        m.fblob[1 * 2 + 1] = -0.5
+        m.fblob[0] = 0.25
+        t |> equal(undriven_recurrent_state_decline(m, true), "", "control: a positive value in an attention layer's row of the plane moves nothing")
+        t |> success(empty(undriven_recurrent_state_decline(dense, false)) && empty(undriven_recurrent_state_decline(dense, true)), "a model with no recurrent layer has no state to keep: no decline")
+    }
+    delete dense
+    delete m
+}
+
+[test(description = "A hybrid shell's load with no GPU home asked for fails under `f16` by name, its panic naming the setting and that the load fails, and passes under `auto`")]
+def test_recurrent_state_fails_the_undriven_load(t : T?) {
+    if (g_env_gpu.gpu ?? false) {
+        t |> skip("the run arms a GPU home (DASLLAMA_GPU): the load this cell fails is the one the CPU serves")
+        return
+    }
+    var m <- dn_state_shell()
+    let named_was = recurrent_state_named()
+    with_put_back($ {
+        set_recurrent_state_(named_was)
+    }) {
+        with_metal_mode(MetalMode.off) {
+            set_recurrent_state_("f16")
+            let why = panic_text() $ {
+                moe_gpu_upload_resident(m)
+            }
+            t |> success(contains(why, "recurrent_state f16") && contains(why, "the load fails"), "f16 where the CPU serves: the load panics naming the setting: '{why}'")
+            set_recurrent_state_("auto")
+            let none = panic_text() $ {
+                moe_gpu_upload_resident(m)
+            }
+            t |> equal(none, "", "control: under auto the same shell's load passes")
+        }
+    }
+    delete m
+}
+
+[test(description = "`dn_state_f32_why` names why a hybrid shell's state stays f32 on a home that serves halves - `f32` asked by name with the home's word, the layer and head whose `a` is positive, or under `auto` the `a` rows the host does not hold - and is empty where the state keeps halves and on a model with no recurrent layer; on a home that serves halves `dn_state_f16_for` is true exactly where it is empty on a hybrid shell, and false on a home that serves none")]
+def test_recurrent_state_f32_line(t : T?) {
+    var m <- dn_state_shell()
+    var dense <- shell(3l, 0ul)
+    let named_was = recurrent_state_named()
+    with_put_back($ {
+        set_recurrent_state_(named_was)
+    }) {
+        set_recurrent_state_("auto")
+        t |> success(empty(dn_state_f32_why(m, "Metal")) && dn_state_f16_for(m, true), "auto, every `a` negative: halves, no line")
+        m.fblob[1 * 2 + 1] = 0.25
+        let grows = dn_state_f32_why(m, "Metal")
+        t |> success(contains(grows, "layer 1's head 1") && contains(grows, "recurrent_state auto") && !dn_state_f16_for(m, true), "auto under a positive `a`: floats, the line names the layer and the head: '{grows}'")
+        set_recurrent_state_("f16")
+        t |> success(contains(dn_state_f32_why(m, "Metal"), "layer 1's head 1") && !dn_state_f16_for(m, true), "f16 under a positive `a`: the same head, and no halves - the load's decline fails it")
+        m.fblob[1 * 2 + 1] = -0.5
+        t |> success(empty(dn_state_f32_why(m, "Metal")) && dn_state_f16_for(m, true), "f16, every `a` negative: halves, no line")
+        m.dn_a_off = 2l
+        t |> success(empty(dn_state_f32_why(m, "Metal")) && dn_state_f16_for(m, true), "f16 over `a` rows the host does not hold: halves by name")
+        set_recurrent_state_("auto")
+        let unheld = dn_state_f32_why(m, "Metal")
+        t |> success(contains(unheld, "`a` rows are not on the host") && !dn_state_f16_for(m, true), "auto over `a` rows the host does not hold: floats, and the line says why: '{unheld}'")
+        m.dn_a_off = 0l
+        set_recurrent_state_("f32")
+        let asked = dn_state_f32_why(m, "Metal")
+        t |> success(contains(asked, "`f32` is asked") && contains(asked, "the Metal home") && !dn_state_f16_for(m, true), "f32 by name: floats, the line names the setting and the home: '{asked}'")
+        set_recurrent_state_("auto")
+        t |> success(!dn_state_f16_for(m, false), "a home whose kernels serve no halves keeps floats whatever is asked")
+        t |> success(empty(dn_state_f32_why(dense, "Metal")) && !dn_state_f16_for(dense, true), "a model with no recurrent layer: no state, no line")
     }
     delete dense
     delete m

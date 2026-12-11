@@ -11,7 +11,7 @@ options _dasllama_internal = true
 // is named and not scored. `--states` scores every codec once a recurrent-state precision, paired against the first arm
 // the same way. Needs DASLLAMA_GPU=1 and a model the whole-model driver serves.
 //   DASLLAMA_GPU=1 DASLLAMA_CUDA=1 daslang -jit modules/dasLLAMA/harness/kv_ppl.das -- -m <model.gguf> --text wiki.test.raw
-// --metal scores the Metal home in its place: one load of the model's Metal image, a session a codec on its mirror, the
+// --metal scores the Metal home in its place: a load of the model's Metal image a precision, a session a codec on its mirror, the
 // codec taken as asked - the serving rule's step-downs are the facade's, not this instrument's.
 //   daslang -jit modules/dasLLAMA/harness/kv_ppl.das -- --metal -m <model.gguf> --text wiki.test.raw
 
@@ -56,7 +56,7 @@ struct Args {
     @clarg_doc = "The teacher-forced decode steps scored after a window's prompt"
     steps : int = 512
 
-    @clarg_doc = "Score the Metal home: one load of the Metal image, a session a codec"
+    @clarg_doc = "Score the Metal home: a load of the Metal image a recurrent-state precision, a session a codec"
     metal : bool
 
     @clarg_short = "?"
@@ -94,37 +94,52 @@ def metal_steps_served() : int64 {
 }
 
 //! `walk_score` on the Metal image `tr`, every scored step held to the Metal driver
-def metal_arm_score(tr : Model; ids : array<int64>; kv : KVDtype; walk : Walk) : ArmScore {
+def metal_arm_score(tr : Model; ids : array<int64>; kv : KVDtype; walk : Walk; state : string; load_s : double) : ArmScore {
     let served0 = metal_steps_served()
-    var sc <- walk_score(tr, ids, kv, walk)
+    var sc <- walk_score(tr, ids, kv, walk, state, load_s)
     if (metal_steps_served() - served0 < walk.windows * walk.steps) {
         panic("kv_ppl: the Metal driver served {metal_steps_served() - served0} decode steps of the {walk.windows * walk.steps} scored - an arm ran on the CPU")
     }
     return <- sc
 }
 
-//! the Metal home's arms: one load, every codec a session on its mirror
-def metal_arms(cfg : Args; codecs : array<KVDtype>; walk : Walk) : array<ArmScore> {
+//! the loads that follow keep the recurrent state at `state`; false, with the spelling printed, where it names no precision
+def state_named(state : string) : bool {
+    return true if (set_recurrent_state(state))
+    print("error: '{state}' names no recurrent-state precision (f32, f16)\n")
+    return false
+}
+
+//! the Metal home's arms: a load a recurrent-state precision, every codec a session on its mirror
+def metal_arms(cfg : Args; codecs : array<KVDtype>; states : array<string>; walk : Walk) : array<ArmScore> {
     var arms : array<ArmScore>
-    arms |> reserve(length(codecs))
+    arms |> reserve(length(codecs) * length(states))
     set_metal_mode(MetalMode.required)
-    var tr <- load_model_metal_memory(cfg.model)
-    tr.config.seq_len = min(tr.config.seq_len, walk.prefill + walk.steps + 8l)   // a session's K/V at the file's full context is gigabytes a window
-    var inscope ids <- text_file_ids(tr, cfg.text)
-    let need = walk.windows * (walk.prefill + walk.steps) + 1l
-    if (long_length(ids) < need) {
-        panic("{cfg.text} tokenizes to {long_length(ids)} ids, under the {need} the windows need")
-    }
-    for (kv in codecs) {
-        let why = kv_codec_geometry_why(tr.config, kv)
-        if (!empty(why)) {
-            print("  {kv}: not scored - {why}\n")
-            continue
+    for (state in states) {
+        if (!state_named(state)) {
+            delete arms
+            return <- arms
         }
-        arms |> emplace <| metal_arm_score(tr, ids, kv, walk)
-        arm_line(arms[length(arms) - 1])
+        let t_load = ref_time_ticks()
+        var tr <- load_model_metal_memory(cfg.model)
+        let load_s = double(get_time_usec(t_load)) / 1.0e6lf
+        tr.config.seq_len = min(tr.config.seq_len, walk.prefill + walk.steps + 8l)   // a session's K/V at the file's full context is gigabytes a window
+        var inscope ids <- text_file_ids(tr, cfg.text)
+        let need = walk.windows * (walk.prefill + walk.steps) + 1l
+        if (long_length(ids) < need) {
+            panic("{cfg.text} tokenizes to {long_length(ids)} ids, under the {need} the windows need")
+        }
+        for (kv in codecs) {
+            let why = kv_codec_geometry_why(tr.config, kv)
+            if (!empty(why)) {
+                print("  {kv}: not scored - {why}\n")
+                continue
+            }
+            arms |> emplace <| metal_arm_score(tr, ids, kv, walk, state, load_s)
+            arm_line(arms[length(arms) - 1])
+        }
+        delete tr
     }
-    delete tr
     return <- arms
 }
 
@@ -246,7 +261,7 @@ def main() : int {
     print("K/V codecs on {cfg.model}: {walk.windows} windows, {walk.prefill} prompt tokens and {walk.steps} teacher-forced decode steps each, {walk.windows * walk.steps} tokens scored\n")
     if (cfg.metal) {
         delete arms
-        arms <- metal_arms(cfg, codecs, walk)
+        arms <- metal_arms(cfg, codecs, states, walk)
         if (!empty(arms)) {
             paired_lines(arms)
         }
@@ -258,10 +273,7 @@ def main() : int {
     }
     for (kv in codecs) {
         for (state in states) {
-            if (!set_recurrent_state(state)) {
-                print("error: '{state}' names no recurrent-state precision (f32, f16)\n")
-                return 1
-            }
+            return 1 if (!state_named(state))
             let t_load = ref_time_ticks()
             var tr <- load_resident_at(cfg.model, kv, 1l, walk.prefill + walk.steps + 8l)   // the context capped at a window: a session's K/V at the file's full context is gigabytes a window
             let load_s = double(get_time_usec(t_load)) / 1.0e6lf
