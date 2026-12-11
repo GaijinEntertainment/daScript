@@ -1710,6 +1710,205 @@ def vk_rdec_ple_side_row(@exact_size var out : array<float>) {
     destroy_host_buf(stage)
 }
 
+let private VK_NGRAM_SHARD_BYTES = 2147418112l   //! a table shard's bytes at the most: under the 2 GiB a device may cap one allocation at
+
+//! the bytes of a ctx plane of `rows` rows: the rows' words, then the word that says they are live
+def rd_ngram_ctx_bytes(rows : int64) : int64 => (rows * NGRAM_CTX_WORDS + 1l) * 4l
+
+//! a call's `rows` side rows staged for its command: the ctx words the tier kept where the device gathers and they cover the
+//! call, the plane's live word saying which, else the gathered rows of `side`
+def private rd_stage_side(side : array<float>; rows : int64) {
+    if (g_rd.ngram_dev) {
+        let took = rdec_ngram_ctx_take(true, rows)
+        unsafe {
+            var words = reinterpret<uint?>(g_rd.ngram_ctx_host.mapped)
+            words[g_rd.nb * NGRAM_CTX_WORDS] = took ? 1u : 0u
+            if (took) {
+                memcpy(g_rd.ngram_ctx_host.mapped, rdec_ngram_ctx_at(0l, g_rd.ngram_n), rows * g_rd.ngram_n * 4l)
+            }
+        }
+        return if (took)
+    }
+    verify(long_length(side) >= g_rd.ngram_ind * rows, "vk decode: the n-gram side rows are short of the call's rows")
+    unsafe {
+        memcpy(g_rd.ple_emb_host.mapped, addr<void?>(side[0]), g_rd.ngram_ind * 4l * rows)
+    }
+}
+
+//! the gather's stamp of table form `form`, compiled on this device
+def private rd_ngram_cls_ensure(form : int) : bool {
+    return ensure_ngram_gather_nl4_cls() if (form == NGRAM_FORM_NL4)
+    return ensure_ngram_gather_f16_cls() if (form == NGRAM_FORM_F16)
+    return form == NGRAM_FORM_F8 && ensure_ngram_gather_f8_cls()
+}
+
+//! the gather of `rows` side rows over every shard of the table: the decode step's planes, or under `window` the prefill
+//! window's, whose ctx plane is always live
+def rd_enc_ngram_gather(raw : VkCommandBuffer; var h : VkHaz; rows : int64; window : bool) {
+    let wgs = rd_ngram_wg_count()
+    assert(rows <= wgs, "dasLLAMA vulkan tier: one head of the n-gram gather outgrows a dispatch's workgroups")
+    let step = max(1l, wgs / max(1l, rows))   //! the heads one dispatch takes: a workgroup a row and head
+    for (sh in g_rd.ngram_shards) {
+        var s = window ? sh.s_pf : sh.s_dec
+        var k = 0l
+        while (k < sh.nh) {
+            let nh = min(step, sh.nh - k)
+            var pc = NgramDevArgs(n = uint(g_rd.ngram_n), per = uint(g_rd.ngram_per), hd = uint(g_rd.ngram_hd), scale = g_rd.ngram_scale,
+                h0 = uint(sh.h0 + k), nh = uint(nh), row0 = uint(sh.row0), live = window ? NGRAM_LIVE_ALWAYS : uint(g_rd.nb * NGRAM_CTX_WORDS))
+            if (g_rd.ngram_form == NGRAM_FORM_NL4) {
+                enc_ngram_gather_nl4_cls(raw, h, s, pc, rows * nh)
+            } elif (g_rd.ngram_form == NGRAM_FORM_F16) {
+                enc_ngram_gather_f16_cls(raw, h, s, pc, rows * nh)
+            } else {
+                enc_ngram_gather_f8_cls(raw, h, s, pc, rows * nh)
+            }
+            k += nh
+        }
+    }
+}
+
+//! a shard's bytes as bound: whole 16-byte words, the gather's read unit - the last row's last word may pass the shard's bytes
+def rd_ngram_shard_bind(bytes : int64) : int64 => (bytes + 15l) & ~15l
+
+//! the workgroups one gather dispatch takes at the most: the device's count, or a cell's pin under it
+def rd_ngram_wg_count() : int64 {
+    let pin = ngram_gather_pins_().wg_count
+    return pin > 0l ? min(pin, g_gpu.max_wg_count) : g_gpu.max_wg_count
+}
+
+//! the table's heads cut into shards of whole heads, each a run of table rows whose bound bytes stay within `cap`; none where one
+//! head's rows pass it
+def vk_ngram_shards(head_vocab, head_off : array<int64>; heads, row_bytes, cap : int64) : array<VkNgramShard> {
+    var shards : array<VkNgramShard>
+    var h0 = 0l
+    while (h0 < heads) {
+        var lo = head_off[h0]
+        var hi = head_off[h0] + head_vocab[h0]
+        var nh = 1l
+        while (h0 + nh < heads) {
+            let nlo = min(lo, head_off[h0 + nh])
+            let nhi = max(hi, head_off[h0 + nh] + head_vocab[h0 + nh])
+            break if (rd_ngram_shard_bind((nhi - nlo) * row_bytes) > cap)
+            lo = nlo
+            hi = nhi
+            nh++
+        }
+        if (rd_ngram_shard_bind((hi - lo) * row_bytes) > cap) {
+            shards |> clear()
+            return <- shards
+        }
+        shards |> push(VkNgramShard(bytes = (hi - lo) * row_bytes, h0 = h0, nh = nh, row0 = lo))
+        h0 += nh
+    }
+    return <- shards
+}
+
+//! the shards the n-gram table rides on the device, 0 where the host gathers: a cell's witness of the shard cut
+def vk_rdec_ngram_shard_count() : int64 => g_rd != null && g_rd.ngram_dev ? long_length(g_rd.ngram_shards) : 0l
+
+//! a table shard's cap in bytes: `VK_NGRAM_SHARD_BYTES`, or the pinned cap (`NgramGatherPins.shard_cap`), within the device's
+//! storage range
+def private rd_ngram_shard_cap : int64 {
+    let pin = ngram_gather_pins_().shard_cap
+    return min(pin > 0l ? pin : VK_NGRAM_SHARD_BYTES, vk_max_storage_range())
+}
+
+//! whether the device has room for `bytes` of table under the table's home `mode`: asked by name it is tried, and `auto`
+//! takes it where the device's budget keeps `NGRAM_CARD_SPARE` free past it
+def private rd_ngram_room(mode, bytes : int64) : bool {
+    return false if (ngram_gather_pins_().no_room)
+    return true if (mode != NGRAM_TABLE_AUTO)
+    let room = query_heap_info(g_gpu.phys)
+    return room.budget > 0l && room.budget - room.used >= bytes + NGRAM_CARD_SPARE
+}
+
+//! the host keeps the n-gram gather for `why`, said on one line, the tier told
+def private rd_ngram_declined(why, words : string) : bool {
+    note_rdec_ngram_decline(why)
+    to_log(LOG_WARNING, "dasLLAMA vulkan resident: the n-gram table's home (DASLLAMA_GPU_NGRAM, or the server's ngram_table) asks the device to gather the side input, and {words} - the host gathers\n")
+    return false
+}
+
+//! RdecNgramTableFn: the table's bytes onto the device a shard of whole heads, the hash words and the step's ctx plane; the
+//! home `pinned` is served as `card`. A table the gather does not stamp, no 64-bit integers, a head past a shard, or no room
+//! keeps the host's gather, the reason said on one line and to the tier (`rdec_ngram_decline`)
+[cold_path, arch(at="../ARCHITECTURE_GPU_VULKAN_HC_WINDOW.md#hc-window-chain")]
+def vk_rdec_ngram_table(tab : uint8 const?; rows, row_bytes : int64; ggml_type : int; scale : float; mult : array<uint64>; head_vocab, head_off : array<int64>; n, per, hd : int64) : bool {
+    return false if (g_gpu == null || g_gpu.dry || g_rd == null || !g_rd.ngram)
+    var r & = unsafe(*g_rd)
+    r.ngram_dev = false
+    r.ngram_shards |> clear()
+    let mode = ngram_table_home()
+    if (mode == NGRAM_TABLE_HOST) {
+        note_rdec_ngram_decline(NGRAM_DECLINE_HOST)
+        return false
+    }
+    let pins = ngram_gather_pins_()
+    let heads = (n - 1l) * per
+    let form = pins.no_form ? NGRAM_FORM_NONE : ngram_table_admits(rows, row_bytes, ggml_type, mult, head_vocab, head_off, n, per, hd, r.ngram_ind)
+    let form_why = "this table (GGML type {ggml_type}, {row_bytes} bytes a row of {hd} elements, {rows} rows, {heads} heads of an n-gram of {n}) is not an FP8, a half-float or an IQ4_NL table at a head of whole blocks the gather stamps"
+    return rd_ngram_declined(NGRAM_DECLINE_FORM, form_why) if (form == NGRAM_FORM_NONE)
+    if (!g_gpu.has_int64 || pins.no_int64) {   //! ahead of the pipeline: its module declares Int64
+        return rd_ngram_declined(NGRAM_DECLINE_INT64, "the device has no 64-bit shader integers (shaderInt64), which the gather's hash takes")
+    }
+    if (pf_window_rows() > rd_ngram_wg_count()) {
+        return rd_ngram_declined(NGRAM_DECLINE_WINDOW, "a prompt window of {pf_window_rows()} rows passes the {rd_ngram_wg_count()} workgroups one dispatch takes on this device")
+    }
+    return rd_ngram_declined(NGRAM_DECLINE_FORM, form_why) if (!rd_ngram_cls_ensure(form))
+    let cap = rd_ngram_shard_cap()
+    r.ngram_shards <- vk_ngram_shards(head_vocab, head_off, heads, row_bytes, cap)
+    var shards & = unsafe(r.ngram_shards)
+    if (empty(shards)) {
+        return rd_ngram_declined(NGRAM_DECLINE_SHARD, "a head's rows of {row_bytes} bytes pass a {cap >> 20l} MB shard (the device's storage range {vk_max_storage_range() >> 20l} MB)")
+    }
+    var bytes = 0l
+    for (sh in shards) {
+        bytes += sh.bytes
+    }
+    if (!rd_ngram_room(mode, bytes)) {
+        shards |> clear()
+        return rd_ngram_declined(NGRAM_DECLINE_ROOM, "the table's {bytes >> 20l} MB leave under {NGRAM_CARD_SPARE >> 20l} MB of the device's budget free (the table's home `card` puts it there whatever the room)")
+    }
+    let t_up = ref_time_ticks()
+    var ok = true
+    for (sh in shards) {
+        sh.dev = ok ? try_device_buf(rd_ngram_shard_bind(sh.bytes)) : 0ul
+        ok = ok && sh.dev != 0ul
+        if (ok) {
+            upload_region_at(sh.dev, 0l, unsafe(tab + sh.row0 * row_bytes), sh.bytes)
+        }
+    }
+    if (!ok) {
+        for (sh in shards) {
+            release_device_buf(sh.dev)
+        }
+        shards |> clear()
+        return rd_ngram_declined(NGRAM_DECLINE_ROOM, "the table's {bytes >> 20l} MB found no room on the device")
+    }
+    var inscope hm <- ngram_hash_words(mult, head_vocab, head_off, n, heads)
+    r.ngram_hm_bytes = long_length(hm) * 4l
+    r.ngram_hm_dev = make_device_buf(r.ngram_hm_bytes)
+    upload_region_at(r.ngram_hm_dev, 0l, unsafe(addr<uint8 const?>(hm[0])), r.ngram_hm_bytes)
+    let ctxbytes = rd_ngram_ctx_bytes(r.nb)
+    r.ngram_ctx_host = make_host_buf(ctxbytes, false, [cached = true])
+    r.ngram_ctx_dev = make_device_buf(ctxbytes)
+    for (sh in shards) {
+        verify(vk_range_ok(rd_ngram_shard_bind(sh.bytes)), "vk decode: an n-gram table shard binds past the device's storage range")
+        sh.s_dec = set_ngram_gather_cls(fixed_array(r.ngram_ctx_dev, sh.dev, r.ngram_hm_dev, r.ple_emb_dev),
+            fixed_array(ctxbytes, rd_ngram_shard_bind(sh.bytes), r.ngram_hm_bytes, r.ngram_ind * 4l * r.nb), fixed_array(VHZ_COS, 0u, 0u, VHZ_COS))
+    }
+    r.ngram_form = form
+    r.ngram_n = n
+    r.ngram_per = per
+    r.ngram_heads = heads
+    r.ngram_hd = hd
+    r.ngram_scale = scale
+    r.ngram_dev = true
+    rd_invalidate_token()
+    to_log(LOG_INFO, "dasLLAMA vulkan resident: the n-gram side input gathers on the device - {heads} heads over a {bytes >> 20l} MB table in {length(shards)} shard(s), up in {get_time_usec(t_up) / 1000} ms (home {ngram_table_word(mode)}{mode == NGRAM_TABLE_PINNED ? ", served as card: the Vulkan home has no page-locked table" : ""}; DASLLAMA_GPU_NGRAM=0, or the server's ngram_table `host`, keeps the host's gather)\n")
+    return true
+}
+
 //! The selected region's conv ring against the session's host ring (`RdecNgramRingFn`): the host's rows up after a CPU prefill or
 //! pass (the device slot then holds what the CPU wrote), or the device's down before the CPU rails read the session again.
 [cold_path]
@@ -2204,6 +2403,10 @@ def private rd_record_hc_segments_n(nrows : int64; seq : bool; var segs : array<
         if (g_rd.ngram) {
             cmd_copy_whole(raw, g_rd.ple_emb_host.buf, g_rd.ple_emb_dev, g_rd.ngram_ind * 4l * nrows)
         }
+        if (g_rd.ngram_dev) {   //! the rows of a call whose ctx words came gather over the staged ones
+            cmd_copy_whole(raw, g_rd.ngram_ctx_host.buf, g_rd.ngram_ctx_dev, rd_ngram_ctx_bytes(g_rd.nb))
+            rd_enc_ngram_gather(raw, h, nrows, false)
+        }
         var pci = GkHcInitArgs(dim = uint(dim), hc = uint(hc), rows = uint(nrows))   //! the wide rows opened on the window's form
         enc_hc_init_cls(raw, h, g_rd.s_hc_init, pci, (nrows * hcd + 255l) / 256l)
         for (l in range64(g_rd.n_layers)) {
@@ -2349,8 +2552,7 @@ def vk_rdec_token_split(x : array<float>; cossin : array<float>; side : array<fl
     unsafe {
         memcpy(g_rd.cos_host.mapped, addr<void?>(cossin[0]), g_rd.cos_elems * 4l)
         if (g_rd.ngram) {
-            assert(long_length(side) >= g_rd.ngram_ind, "vk_rdec_token_split: the side input's row is short")
-            memcpy(g_rd.ple_emb_host.mapped, addr<void?>(side[0]), g_rd.ngram_ind * 4l)
+            rd_stage_side(side, 1l)
         }
         rd_tok_row(pos, cnt)
         let t1 = ref_time_ticks()
@@ -5123,7 +5325,7 @@ def private rd_hc_verify(x, cossin, hemb, hcos, h0, side : array<float>; pos, n 
             memcpy(reinterpret<void?>(reinterpret<uint8?>(g_rd.head_cat_host.mapped) + dim * 4l), addr<void?>(h0[0]), hcd * 4l)
         }
         if (g_rd.ngram) {
-            memcpy(g_rd.ple_emb_host.mapped, addr<void?>(side[0]), g_rd.ngram_ind * 4l * n)
+            rd_stage_side(side, n)
         }
         let t1 = ref_time_ticks()
         let host_us = rd_run_host_segments(g_rd.v_seg, seg0) $(l : int64) {
@@ -5270,7 +5472,7 @@ def private rd_verify_stage_groups(x, cossin, hemb, hcos, h0, side : array<float
             memcpy(g_rd.h0_host.mapped, addr<void?>(h0[0]), hcd * 4l * g_rd_grp_n)
         }
         if (g_rd.ngram) {
-            memcpy(g_rd.ple_emb_host.mapped, addr<void?>(side[0]), g_rd.ngram_ind * 4l * total)
+            rd_stage_side(side, total)
         }
         var tm = reinterpret<TokMeta?>(g_rd.tok_meta.mapped)
         var hm = reinterpret<TokMeta?>(g_rd.head_tok.mapped)
@@ -5735,8 +5937,7 @@ def vk_rdec_token_n(x : array<float>; cossin : array<float>; ple : array<float>;
     let ts0 = ref_time_ticks()
     unsafe {
         if (g_rd.hc && g_rd.ngram) {
-            verify(long_length(ple) >= g_rd.ngram_ind * nrows, "vk_rdec_token_n: the n-gram side rows are short")
-            memcpy(g_rd.ple_emb_host.mapped, addr<void?>(ple[0]), g_rd.ngram_ind * 4l * nrows)
+            rd_stage_side(ple, nrows)
         }
         if (rd_emb_on() && !g_rd.hc) {
             rd_stage_rows_ids(x, ple, ids, nrows)

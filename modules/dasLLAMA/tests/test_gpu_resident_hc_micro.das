@@ -48,6 +48,7 @@ require daslib/rtti   // this_context().last_exception: the pool cell's refusal
 // driver), not `-jit`; the indexer codecs cell also skips under DASLLAMA_VK_KV32=1, which arms the f32 mirror over the codecs
 // it asks, and reads no window tile count where flash attention is off (DASLLAMA_VK_FA=0) or the device has no
 // cooperative-matrix tile path.
+// The n-gram gather cell skips on a Vulkan device with no 64-bit shader integers.
 
 let private MICRO_TRUNK = "micro-qwen4exp/micro-qwen4exp-realqsa.gguf"
 let private MICRO_HEAD = "micro-qwen4exp/micro-qwen4exp-realqsa-mtp-hcmixer.gguf"
@@ -1461,5 +1462,149 @@ def test_gpu_resident_hc_micro_window_capture(t : T?) {
             delete prompt
         }
         delete tr
+    }
+}
+
+//! one load of the trunk on the armed discrete home under the n-gram table's home `word` and the gather's pins `pins`
+struct private NgramArm {
+    dev : bool                     //! the gather armed on the device (`rdec_ngram_device`)
+    why : string                   //! the reason the load kept the host's gather (`rdec_ngram_decline`), "" where it armed
+    shards : int64                 //! the Vulkan home's table shards, 0 elsewhere
+    gathers : int64                //! under `feed` the gather stamps' dispatches over the prompt and the fed steps
+    rows : array<array<float>>     //! under `feed` the prompt's last row and every fed step's logits
+    rb : int64                     //! the table's row bytes, and its widest head's rows: the shard caps a cell pins
+    widest : int64
+}
+
+//! the armed home's dispatches of the gather's three stamps so far
+def private ngram_gather_census() : int64 {
+    var n = 0l
+    for (key in fixed_array("ngram_gather_f8_cls_spv", "ngram_gather_f16_cls_spv", "ngram_gather_nl4_cls_spv")) {
+        n += max(census(key), 0l)
+    }
+    return n
+}
+
+//! the trunk loaded with the table's home named `word` and the gather pinned by `pins` - the word and the pins put back at the
+//! values read before, however the load leaves - read for the gather's verdict, and under `feed` its logits over the prompt and
+//! the fed steps
+def private ngram_arm(path, word : string; pins : NgramGatherPins; feed : bool) : NgramArm {
+    var arm : NgramArm
+    let named0 = ngram_table_named()
+    let pins0 = ngram_gather_pins_()
+    with_put_back($ {
+        verify(set_ngram_table_(named0), "the table's home read before the load is a word the setter takes")
+        set_ngram_gather_pins(pins0)
+    }) {
+        verify(set_ngram_table_(word), "the word names the table's home")
+        set_ngram_gather_pins(pins)
+        var tr <- with_mtp_head_path("") {
+            return <- load_model_(path, QuantMode.q8)
+        }
+        arm.dev = rdec_ngram_device()
+        arm.why = rdec_ngram_decline()
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            arm.shards = vk_rdec_ngram_shard_count()
+        }
+        arm.rb = tr.ngram_row_bytes
+        for (v in tr.ple_head_vocab) {
+            arm.widest = max(arm.widest, v)
+        }
+        if (feed) {
+            with_dasllama_jobque_() {
+                var prompt <- resident_prompt(MICRO_PROMPT)
+                var toks <- resident_feed(MICRO_FEED_STEPS)
+                let g0 = ngram_gather_census()
+                var sg <- create_device_session(tr, gpu_device_session_dtype())   //! the ctx words go to the device for a device-home session alone
+                arm.rows <- feed_logits(tr, sg, prompt, toks)
+                arm.gathers = ngram_gather_census() - g0
+                delete sg
+                delete toks
+                delete prompt
+            }
+        }
+        delete tr
+    }
+    return <- arm
+}
+
+//! `got`'s rows bit for bit `want`'s, each row's largest difference logged; the control: every row against `want`'s next row
+//! lands apart, every value it reads finite
+def private ngram_rows_held(t : T?; tag : string; got, want : array<array<float>>) {
+    t |> equal(length(got), length(want), "{tag}: the rows of both loads")
+    for (g, w, i in got, want, count()) {
+        let d = logits_maxdiff(g, w)
+        to_log(LOG_INFO, "{tag}: row {i}'s largest difference {d}\n")
+        t |> success(all_finite(g) && d == 0.0, "{tag}: row {i} bit for bit (largest difference {d})")
+        if (i + 1 < length(want)) {
+            let ctrl = logits_maxdiff(g, want[i + 1])
+            t |> success(all_finite(want[i + 1]) && ctrl > 0.0, "{tag}: control - row {i} against the next row lands apart ({ctrl})")
+        }
+    }
+}
+
+[test(description = "On micro-qwen4exp's trunk on the armed discrete home a device-home session's n-gram side input gathers on the device under the table's home `card` - the gather stamp dispatched - its rows the host gather's bit for bit over the prompt and six fed steps; the host keeps the gather under `host`, dispatching none, and under each pinned decline - a table the gather does not stamp, no room, on Vulkan no 64-bit shader integers and a prompt window wider than a dispatch, on CUDA a table past the gather's reach - naming that reason; on Vulkan a shard cap of the widest head's rows cuts the table into several shards whose rows are the one-shard load's bit for bit, a cap under that head keeps the host's gather by name, and a dispatch capped at a 128-row window's rows gathers the heads in more dispatches with the same rows")]
+def test_gpu_resident_hc_micro_ngram_gather(t : T?) {
+    own_load("asserts on the load itself: whether the n-gram gather arms on the device at each load, the reason it declines, and the shards it takes")
+    t |> run("micro-qwen4exp's trunk: the n-gram gather's verdict at each load, and the device's rows against the host's") @(t : T?) {
+        let path = path_join(models_dir(), MICRO_TRUNK)
+        if (!resident_ready(t, path)) return
+        let cuda = gpu_want_cuda()
+        let none = NgramGatherPins()
+        var card <- ngram_arm(path, "card", none, true)
+        if (!cuda && !card.dev && card.why == NGRAM_DECLINE_INT64) {
+            t |> skip("the device reports no 64-bit shader integers (shaderInt64): the host keeps the gather by name, and the device gather's cases need them")
+            delete card
+            return
+        }
+        t |> success(card.dev && card.why == "", "the table's home `card` gathers on the device ('{card.why}')")
+        t |> success(card.gathers > 0l, "the card load's prompt and fed steps dispatched the gather ({card.gathers} dispatches)")
+        if (!cuda) {
+            t |> equal(card.shards, 1l, "the micro table rides one shard under the default cap")
+        }
+        var host <- ngram_arm(path, "host", none, true)
+        t |> success(!host.dev && host.why == NGRAM_DECLINE_HOST, "the table's home `host` keeps the host's gather by name ('{host.why}')")
+        t |> equal(host.gathers, 0l, "control: the host load dispatched no gather")
+        ngram_rows_held(t, "the device gather against the host's", card.rows, host.rows)
+        var declines <- [(pins = NgramGatherPins(no_form = true), why = NGRAM_DECLINE_FORM), (pins = NgramGatherPins(no_room = true), why = NGRAM_DECLINE_ROOM)]
+        if (cuda) {
+            declines |> push((pins = NgramGatherPins(reach = card.rb), why = NGRAM_DECLINE_REACH))
+        } else {
+            declines |> push((pins = NgramGatherPins(no_int64 = true), why = NGRAM_DECLINE_INT64))
+            declines |> push((pins = NgramGatherPins(wg_count = 1l), why = NGRAM_DECLINE_WINDOW))
+        }
+        for (d in declines) {
+            var arm <- ngram_arm(path, "card", d.pins, false)
+            t |> success(!arm.dev && arm.why == d.why, "the pinned decline `{d.why}` keeps the host's gather by name ('{arm.why}')")
+            delete arm
+        }
+        if (!cuda) {
+            let cap = ((card.widest * card.rb) + 15l) & ~15l
+            var cut <- ngram_arm(path, "card", NgramGatherPins(shard_cap = cap), true)
+            t |> success(cut.dev && cut.shards >= 2l, "a cap of the widest head's rows ({cap} bytes) cuts the table into several shards ({cut.shards})")
+            t |> success(cut.gathers > card.gathers, "the sharded load dispatched a gather a shard ({cut.gathers} over the one-shard load's {card.gathers})")
+            ngram_rows_held(t, "the sharded gather against the one-shard load", cut.rows, card.rows)
+            let window0 = pf_window_rows_pin()
+            with_put_back($ {
+                set_pf_window_rows_pin(window0)
+            }) {
+                set_pf_window_rows_pin(PF_WINDOW_MIN)   //! a window of 128 rows: a dispatch cap at it arms, and the prompt's rows times the heads pass it
+                var whole <- ngram_arm(path, "card", none, true)
+                var split <- ngram_arm(path, "card", NgramGatherPins(wg_count = PF_WINDOW_MIN), true)
+                t |> success(whole.dev && split.dev, "under a {PF_WINDOW_MIN}-row window the gather arms with and without the dispatch cap ('{whole.why}', '{split.why}')")
+                t |> success(split.gathers > whole.gathers,
+                    "a dispatch of {PF_WINDOW_MIN} workgroups at the most gathers the window's heads in more dispatches ({split.gathers} over {whole.gathers})")
+                ngram_rows_held(t, "the gather under a dispatch cap against the uncapped load", split.rows, whole.rows)
+                delete whole
+                delete split
+            }
+            var short <- ngram_arm(path, "card", NgramGatherPins(shard_cap = cap - 16l), false)
+            t |> success(!short.dev && short.why == NGRAM_DECLINE_SHARD, "a cap under the widest head's rows keeps the host's gather by name ('{short.why}')")
+            delete cut
+            delete short
+        }
+        delete declines
+        delete card
+        delete host
     }
 }

@@ -195,7 +195,7 @@ struct ServerArgs {
     rope_scaling : string
 
     @clarg_name = "ngram-table"
-    @clarg_doc = "Where a hyper-connection model's n-gram table sits for the CUDA home's gather (the one home that reads it; the others gather on the host): host (the host gathers each row and sends it) | card (the table's bytes on the card, which hashes and gathers) | pinned (page-locked host memory the card reads) | auto (the card where the table fits with room to spare, else pinned). Unset: auto, unless the engine's DASLLAMA_CUDA_NGRAM names another"
+    @clarg_doc = "Where a hyper-connection model's n-gram table sits for a GPU home's gather (the CUDA and Vulkan homes read every value; the Metal home gathers off the mapped image at every value but host): host (the host gathers each row and sends it, on every home) | card (the table's bytes on the card, which hashes and gathers) | pinned (on the CUDA home page-locked host memory the card reads; the Vulkan home takes it as card) | auto (the card where the table fits with room to spare, else pinned on the CUDA home and the host's gather on the Vulkan home). Unset: auto, unless the engine's DASLLAMA_GPU_NGRAM names another"
     ngram_table : string
     @clarg_name = "qsa-indexer"
     @clarg_doc = "Whether the CUDA home serves a model's QSA indexer (the one home with a choice; config key qsa_indexer): off (its attention layers attend to every key) or on (an indexer layer's keys ride the card and its rows attend over the blocks the indexer picks). Unset, it is off unless the engine's DASLLAMA_CUDA_QSA names the seat."

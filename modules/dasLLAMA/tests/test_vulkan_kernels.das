@@ -47,9 +47,10 @@ require _discrete_cells   // nolint:STYLE030,LINT019 — I8_SENTINEL_BITS and th
 //! requants and combines, the rope and K/V stores, the routing and schedules, the router GEMV's stamps (f32, f16 word
 //! pairs, f16 halfwords at an odd dim), the per-layer-embedding classes, the QSA indexer's kernels and the device roster; the GEMM tiles are
 //! `test_vulkan_kernels_gemm.das`, the attention classes `test_vulkan_kernels_attn.das`. Skips: every cell without
-//! dasVulkan or a Vulkan device; the cm2 arms off a coopmat2 device created in cm2 mode; the QSA score tile's arm without
+//! dasVulkan, and every one but the n-gram shard cut's (host code) without a Vulkan device; the cm2 arms off a coopmat2 device created in cm2 mode; the QSA score tile's arm without
 //! KHR cooperative matrices at subgroup 32; the slot legs of the rotated
-//! residual GEMV's cell and of the load-ahead GEMV's under a `DASLLAMA_VK_ALT_STAMPS` pin; a class rail a device declines.
+//! residual GEMV's cell and of the load-ahead GEMV's under a `DASLLAMA_VK_ALT_STAMPS` pin; a class rail a device declines; the
+//! n-gram gather's cell on a device created without shaderInt64.
 
 let private NAN_HALF = 0x7E00   //! the sentinel half no kernel writes: a NaN
 let private NEG_ZERO_HALF = uint16(0x8000)   //! the half -0: a device's half conversion may land it as +0
@@ -7532,6 +7533,185 @@ def test_vkd_ple_side(t0 : T?) {
             ple_side_case(t, 1)   // the two earlier taps sit before the sequence and read zero
             ple_panel_case(t, 3, 6)   // the window form: three rows whose taps read the ring before the window and the panel inside it
             ple_panel_case(t, 3, 6, true)   // the verify's form: the position off the token record, three rows committed to the ring after the conv (1152 elements: the last workgroup partial, so the guard's false arm runs)
+        } else {
+            t |> skip("dasVulkan not present")
+        }
+    }
+}
+
+let private NGT_SPLIT = 4      //! the n-gram cells' second shard's first head: the cap fits the heads before it, both orders' heads
+
+//! the n-gram cells' heads' rows and first rows as the engine's shard cut reads them
+def private ngt_heads64(hs : NgtHash) : tuple<vocab : array<int64>; off : array<int64>> =>
+    (vocab <- [for (v in hs.vocab); int64(v)], off <- [for (o in hs.off); int64(o)])
+
+//! the shard cap that holds the heads before `NGT_SPLIT` and no more: their rows' bound bytes
+def private ngt_split_cap(hs : NgtHash; rb : int) : int64 {
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        return rd_ngram_shard_bind(int64(hs.off[NGT_SPLIT]) * int64(rb))
+    } else {
+        return 0l
+    }
+}
+
+//! the table's bytes of `sh` as the shard holds them, padded with zeros to a whole 16-byte word
+def private ngt_shard(tab : array<uint8>; from, bytes : int) : array<uint8> {
+    var s <- [for (i in range(from, from + bytes)); tab[i]]
+    while ((length(s) & 15) != 0) {
+        s |> push(0u8)
+    }
+    return <- s
+}
+
+//! the side plane `got` against `want` over its first rows bit for bit, and every slot past them at its sentinel
+def private ngt_held(t : T?; tag : string; got, want : array<float>; width : int) {
+    let hi = length(want)
+    var inscope live <- [for (i in range(min(hi, length(got)))); got[i]]
+    check_rows(t, tag, live, want, BAR_EXACT, width)
+    var inscope rest <- [for (g, i in got, count()); g; where i >= hi]
+    let off = sentinel_off(rest)
+    t |> success(off == 0, "{tag}: the side slots past rows 0..{NGT_ROWS - 1} keep their sentinel ({off} of {length(rest)} written, the first at {first_sentinel_off(rest)} of them)")
+}
+
+//! `form`'s stamp over the set `s`, `wgs` workgroups
+def private ngt_enc(form : NgtForm; raw; var h; var s; var pc; wgs : int64) {
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        if (form == NgtForm.nl4) {
+            enc_ngram_gather_nl4_cls(raw, h, s, pc, wgs)
+        } elif (form == NgtForm.f16) {
+            enc_ngram_gather_f16_cls(raw, h, s, pc, wgs)
+        } else {
+            enc_ngram_gather_f8_cls(raw, h, s, pc, wgs)
+        }
+    }
+}
+
+//! one run of the gather - a dispatch a shard, shard i through `sets[i]` - into the side plane `sp` after its sentinel, the ctx
+//! plane's live word set to `word`; the side plane back whole
+def private ngt_run(var cp; var sets; shards; xp, sp : int; var ctx : array<uint>; form : NgtForm; hd : int; live, word : uint) : array<float> {
+    var got : array<float>
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        ctx[length(ctx) - 1] = word
+        cp |> plane_upload(xp, ctx)
+        cp |> plane_refill(sp)
+        cp |> cell_record() $(raw : VkCommandBuffer; var h : VkHaz) {
+            for (sh, i in shards, count()) {
+                var pa = NgramDevArgs(n = uint(NGT_N), per = uint(NGT_PER), hd = uint(hd), scale = NGT_SCALE, h0 = uint(sh.h0), nh = uint(sh.nh),
+                    row0 = uint(sh.row0), live = live)
+                ngt_enc(form, raw, h, sets[i], pa, int64(NGT_ROWS) * sh.nh)
+            }
+        }
+        got <- cp |> plane_run(sp)
+    }
+    return <- got
+}
+
+//! `form`'s gather at `hd` over the shards the engine's cut (`vk_ngram_shards`) makes under a cap that holds the heads before
+//! `NGT_SPLIT`, against the CPU form bit for bit: under a live word of 1, again under 0 (nothing written), then under
+//! `NGRAM_LIVE_ALWAYS` over a live word of 0; the controls on the first run
+def private ngram_gather_case(t : T?; form : NgtForm; hd : int) {
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        let hs = ngt_hash()
+        let rb = ngt_row_bytes(form, hd)
+        let width = NGT_HEADS * hd
+        var inscope tab <- ngt_table(form, hd, hs.off[NGT_HEADS - 1] + hs.vocab[NGT_HEADS - 1])
+        var inscope ctx <- [for (i in range(NGT_ROWS * NGT_N + 1)); hash_word(uint(i) * 2246822519u + 77u) % 248320u]
+        let live = uint(NGT_ROWS * NGT_N)
+        let tag = "ngram_gather {form} at hd {hd} ({rb}-byte rows)"
+        var inscope heads <- ngt_heads64(hs)
+        var shards <- vk_ngram_shards(heads.vocab, heads.off, int64(NGT_HEADS), int64(rb), ngt_split_cap(hs, rb))
+        t |> equal(length(shards), 2, "{tag}: the cap that holds the heads before {NGT_SPLIT} cuts the table into two shards")
+        if (length(shards) != 2) {
+            unsafe {
+                delete shards
+            }
+            return
+        }
+        t |> success(shards[0].h0 == 0l && shards[0].nh == int64(NGT_SPLIT) && shards[1].h0 == int64(NGT_SPLIT) && shards[1].nh == int64(NGT_HEADS - NGT_SPLIT),
+            "{tag}: the shards hold heads 0..{NGT_SPLIT - 1} and {NGT_SPLIT}..{NGT_HEADS - 1} ({shards[0].h0}+{shards[0].nh}, {shards[1].h0}+{shards[1].nh})")
+        with_cell_planes() $(var cp : CellPlanes) {
+            let xp = cp |> in_plain(ctx)
+            let hp = cp |> in_plain(ngt_hm(hs))
+            let sp = cp |> out_((NGT_ROWS + 1) * width)
+            var sets : array<VkDescriptorSet>
+            for (sh in shards) {
+                let tp = cp |> in_plain(ngt_shard(tab, int(sh.row0) * rb, int(sh.bytes)))
+                sets |> push(cp |> cls_set(fixed_array(xp, tp, hp, sp), @@set_ngram_gather_cls))
+            }
+            var inscope want <- ngt_ref(tab, ctx, form, hd, hs)
+            var inscope got <- ngt_run(cp, sets, shards, xp, sp, ctx, form, hd, live, 1u)
+            ngt_held(t, "{tag}, the live word 1", got, want, width)
+            var inscope rows <- copy_span(got, 0, length(want))
+            var lo32 = hs
+            lo32.mult[1] &= 0xFFFFFFFFul
+            check_exceeds(t, "{tag}: the control hash with multiplier 1's high word dropped", rows, ngt_ref(tab, ctx, form, hd, lo32), BAR_EXACT)
+            var moved = hs
+            moved.off[1]++
+            check_exceeds(t, "{tag}: the control with head 1's first row one row on", rows, ngt_ref(tab, ctx, form, hd, moved), BAR_EXACT)
+            if (form == NgtForm.nl4) {
+                var flat = hs
+                flat.scaled = false
+                check_exceeds(t, "{tag}: the control decode with every block's scale ignored", rows, ngt_ref(tab, ctx, form, hd, flat), BAR_EXACT)
+            }
+            var inscope dead <- ngt_run(cp, sets, shards, xp, sp, ctx, form, hd, live, 0u)
+            let off = sentinel_off(dead)
+            t |> success(off == 0, "{tag}, the live word 0: the whole side plane keeps its sentinel ({off} of {length(dead)} written, the first at {first_sentinel_off(dead)})")
+            var inscope always <- ngt_run(cp, sets, shards, xp, sp, ctx, form, hd, NGRAM_LIVE_ALWAYS, 0u)
+            ngt_held(t, "{tag} under NGRAM_LIVE_ALWAYS over a live word of 0", always, want, width)
+        }
+        unsafe {
+            delete shards
+        }
+    }
+}
+
+[test(description = "The engine's cut of the n-gram table into shards of whole heads (`vk_ngram_shards`) packs heads into a shard while their rows' bound bytes stay within the cap, starts the next shard at the head that passes it, puts every head in exactly one shard with its rows' first row, and cuts nothing where one head's rows pass the cap")]
+def test_vkd_ngram_shards(t0 : T?) {
+    t0 |> run("vk_ngram_shards: whole heads a shard under the cap") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            let hs = ngt_hash()
+            let rb = 90
+            var inscope heads <- ngt_heads64(hs)
+            var one <- vk_ngram_shards(heads.vocab, heads.off, int64(NGT_HEADS), int64(rb), 1l << 40l)
+            t |> equal(length(one), 1, "a cap past the whole table: one shard")
+            if (length(one) == 1) {
+                t |> success(one[0].h0 == 0l && one[0].nh == int64(NGT_HEADS) && one[0].row0 == 0l && one[0].bytes == int64(hs.off[NGT_HEADS - 1] + hs.vocab[NGT_HEADS - 1]) * int64(rb),
+                    "the one shard holds every head's rows from row 0 ({one[0].h0}+{one[0].nh} from row {one[0].row0}, {one[0].bytes} bytes)")
+            }
+            var each <- vk_ngram_shards(heads.vocab, heads.off, int64(NGT_HEADS), int64(rb), rd_ngram_shard_bind(307l * int64(rb)))
+            t |> equal(length(each), NGT_HEADS, "a cap of the widest head's rows: a shard a head")
+            var covered = 0
+            for (sh, h in each, count()) {
+                covered += sh.h0 == int64(h) && sh.nh == 1l && sh.row0 == int64(hs.off[h]) && sh.bytes == int64(hs.vocab[h] * rb) ? 1 : 0
+            }
+            t |> equal(covered, length(each), "every shard of the per-head cut is its head's own rows")
+            var none <- vk_ngram_shards(heads.vocab, heads.off, int64(NGT_HEADS), int64(rb), rd_ngram_shard_bind(306l * int64(rb)))
+            t |> equal(length(none), 0, "a cap one row short of the widest head's rows: no cut, the host gathers")
+            unsafe {
+                delete one
+                delete each
+                delete none
+            }
+        } else {
+            t |> skip("dasVulkan not present")
+        }
+    }
+}
+
+[test(description = "The device n-gram gather lands, bit for bit, every head's table row of every ctx row where the 64-bit hash puts it - each word times its multiplier past 32 bits, xored over the head's order, modulo the head's rows, past its first row - over the two shards of whole heads the engine's cut makes under a cap that holds four heads, each shard's heads in their own side slots, on an FP8 table at hd 128, a half-float one at hd 48 and IQ4_NL ones at hd 128 and 160 (90-byte rows, off the word grid); the side slots past the rows keep their sentinel, a live word of 0 writes nothing, and NGRAM_LIVE_ALWAYS gathers over a live word of 0")]
+def test_vkd_ngram_gather(t0 : T?) {
+    t0 |> run("ngram_gather: the n-gram side rows over two shards == the 64-bit hash and the row decode on the CPU, bit for bit") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            if (!vk_up(t)) return
+            if (!g_gpu.has_int64) {
+                t |> skip("the Vulkan device was created without shaderInt64: the n-gram gather's 64-bit hash has no stamp here")
+                return
+            }
+            if (!stamps_built(t, ensure_ngram_gather_f8_cls() && ensure_ngram_gather_f16_cls() && ensure_ngram_gather_nl4_cls(), "ngram_gather_f8_cls, ngram_gather_f16_cls and ngram_gather_nl4_cls")) return
+            ngram_gather_case(t, NgtForm.f8, 128)
+            ngram_gather_case(t, NgtForm.f16, 48)
+            ngram_gather_case(t, NgtForm.nl4, 128)
+            ngram_gather_case(t, NgtForm.nl4, 160)
         } else {
             t |> skip("dasVulkan not present")
         }

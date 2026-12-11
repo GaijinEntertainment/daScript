@@ -1,6 +1,6 @@
 // The CPU references the Metal and the Vulkan kernel cells share - the engine's table rope by its pairing, the gated
 // activation, dense GEMM rows with their envelope, an expert's FFN rows, the Q8_0 requant block check, the attention cells'
-// query rows, the MoE route's padded-CSR prefix, the gemma-4 MoE step, the f16-tap depthwise conv, the audio fronts' im2cols, shuffles, spectrum, mel and frame forms, the audio blocks' GLU, depthwise convs, pair pool and rel table, the indexer's picks, pick lists off its masks, norm and rope, and block scores, and the rail role the discrete homes' cell rigs seat a plane at - with no device type and no backend require, so a
+// query rows, the MoE route's padded-CSR prefix, the gemma-4 MoE step, the f16-tap depthwise conv, the audio fronts' im2cols, shuffles, spectrum, mel and frame forms, the audio blocks' GLU, depthwise convs, pair pool and rel table, the indexer's picks, pick lists off its masks, norm and rope, and block scores, the n-gram gather's tables, hash and row decode, and the rail role the discrete homes' cell rigs seat a plane at - with no device type and no backend require, so a
 // build without either GPU module reads it.
 
 options gen2
@@ -12,6 +12,7 @@ require dasllama/dasllama_lint public
 require math
 require dasllama/dasllama_math   // rope_scaled_tab, rope_scaled_neox_tab, rope_scaled_neox_tab_part, l2_norm_rows
 require dasllama/dasllama_gpu_math
+require dasllama/dasllama_gpu_kernels_discrete   // ngram_hash_words: the n-gram cells' hash-constant plane as the engine lays it
 require dasllama/dasllama_arch_qwen35   // dn_delta_head: the sequential delta rule the scan and step oracles walk
 require daslib/shader_lingua_franca
 require daslib/f16_cvt   // f32_to_f16: the depthwise taps' halfwords
@@ -19,6 +20,7 @@ require dasllama/dasllama_plane   // PlaneF / PlaneU16: the CPU depthwise loops'
 require dasllama/dasllama_tower   // fc_dw_bias_rows / fc_dw_bias_rows_f16: the CPU depthwise loops
 require dasllama/dasllama_gpu_rail   // TowerBuf: the cell rigs' plane seats
 require _compares   // erf_series: the erf GELU's double form
+require _vk_kq_fixtures   // hash_word: the n-gram tables' bytes
 require dasllama/dasllama_kqformat   // kq_sgroup, kq_qsb, kq_desc: the low-bit oracles' plane strides
 require dasllama/dasllama_math_default   // dot_lowbit_q8_scalar: the low-bit row oracle
 require dasllama/dasllama_convert   // dequant_q20_plane_block, dequant_q10_plane_block: the low-bit float witness
@@ -1251,4 +1253,111 @@ def qsa_score_ref(q : array<float>; qoff, nh, hs : int; pool : array<auto(PT)>; 
     out.sc = float(acc / sqrt(double(hs)))
     out.lin = float(lin / sqrt(double(hs)))
     return out
+}
+
+let NGT_N = 3          //! the discrete homes' n-gram gather cells' order: a row's token and its two predecessors
+let NGT_PER = 3        //! ... heads an order: heads 0..2 hash a bigram, 3..5 a trigram
+let NGT_HEADS = 6
+let NGT_ROWS = 37      //! ... the rows a run gathers
+let NGT_SCALE = 0.0625 //! ... the FP8 table's scale
+
+//! the n-gram table's forms the gather stamps
+enum NgtForm {
+    f8
+    f16
+    nl4
+}
+
+//! the n-gram gather's hash constants as the CPU form reads them: the multipliers, each head's rows and first row, and whether
+//! an IQ4_NL block's scale applies
+struct NgtHash {
+    mult : uint64[3]
+    vocab : int[6]
+    off : int[6]
+    scaled : bool = true
+}
+
+//! the real model's multipliers, head vocabularies off any power of two and differing by head, the heads' rows contiguous
+def ngt_hash() : NgtHash {
+    var hs = NgtHash(mult = fixed_array(23703573157769ul, 20109073645365ul, 8052911324071ul), vocab = fixed_array(211, 173, 307, 97, 251, 139))
+    var at = 0
+    for (h in range(NGT_HEADS)) {
+        hs.off[h] = at
+        at += hs.vocab[h]
+    }
+    return hs
+}
+
+//! a table row's bytes under `form` at `hd` elements
+def ngt_row_bytes(form : NgtForm; hd : int) : int {
+    return hd if (form == NgtForm.f8)
+    return 2 * hd if (form == NgtForm.f16)
+    return hd / 32 * 18
+}
+
+//! `rows` table rows in `form`'s bytes off hashed words: a half's exponent kept inside 1..30 (no subnormal, no NaN), an IQ4_NL
+//! block's scale inside 8..22
+def ngt_table(form : NgtForm; hd, rows : int) : array<uint8> {
+    let rb = ngt_row_bytes(form, hd)
+    var b : array<uint8>
+    b |> resize(rows * rb)
+    for (i in range(rows * rb)) {
+        let v = int(hash_word(uint(i) * 2654435761u + 977u) & 255u)
+        if (form == NgtForm.f16 && (i & 1) == 1) {
+            b[i] = uint8((v & 0x83) | ((1 + (v >> 2) % 30) << 2))
+        } elif (form == NgtForm.nl4 && (i % rb) % 18 == 1) {
+            b[i] = uint8((v & 0x83) | ((8 + (v >> 2) % 15) << 2))
+        } else {
+            b[i] = uint8(v)
+        }
+    }
+    return <- b
+}
+
+//! the hash constants' plane as the engine lays it for the device gather (`ngram_hash_words`): an operand of the cells, not the oracle
+def ngt_hm(hs : NgtHash) : array<uint> {
+    var inscope mult <- [for (m in hs.mult); m]
+    var inscope vocab <- [for (v in hs.vocab); int64(v)]
+    var inscope off <- [for (o in hs.off); int64(o)]
+    return <- ngram_hash_words(mult, vocab, off, int64(NGT_N), int64(NGT_HEADS))
+}
+
+//! head `h`'s table row for the ctx words from `cb`: the words of its order times their multipliers, xored in 64 bits, modulo
+//! the head's rows, past its first row
+def ngt_row_of(ctx : array<uint>; cb, h : int; hs : NgtHash) : int {
+    var mixed = uint64(ctx[cb]) * hs.mult[0]
+    for (j in range(1, 2 + h / NGT_PER)) {
+        mixed ^= uint64(ctx[cb + j]) * hs.mult[j]
+    }
+    return int(mixed % uint64(hs.vocab[h])) + hs.off[h]
+}
+
+//! element `e` of table row `row` decoded under `form`; an IQ4_NL block's scale read as 1 where `scaled` is false
+def ngt_elem(tab : array<uint8>; form : NgtForm; hd, row, e : int; scaled : bool) : float {
+    let at = row * ngt_row_bytes(form, hd)
+    if (form == NgtForm.f8) {
+        return f8_e4m3_f32(uint(tab[at + e])) * NGT_SCALE
+    } elif (form == NgtForm.f16) {
+        return f16_to_f32(uint(tab[at + 2 * e]) | (uint(tab[at + 2 * e + 1]) << 8u))
+    }
+    let b0 = at + (e / 32) * 18
+    let k = e % 32
+    let q = int(tab[b0 + 2 + (k & 15)])
+    let d = scaled ? f16_to_f32(uint(tab[b0]) | (uint(tab[b0 + 1]) << 8u)) : 1.0
+    return float(iq4nl_lut()[k < 16 ? q & 15 : q >> 4]) * d
+}
+
+//! the CPU form of `NGT_ROWS` side rows off the ctx rows: every head's table row under `hs`, decoded
+def ngt_ref(tab : array<uint8>; ctx : array<uint>; form : NgtForm; hd : int; hs : NgtHash) : array<float> {
+    var want : array<float>
+    want |> reserve(NGT_ROWS * NGT_HEADS * hd)
+    for (r in range(NGT_ROWS)) {
+        for (h in range(NGT_HEADS)) {
+            let row = ngt_row_of(ctx, r * NGT_N, h, hs)
+            for (e in range(hd)) {
+                want |> push(ngt_elem(tab, form, hd, row, e, hs.scaled))
+            }
+        }
+    }
+    return <- want
 }

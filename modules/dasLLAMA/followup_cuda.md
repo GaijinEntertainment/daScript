@@ -6,13 +6,13 @@
 
 1. **Most of the CUDA home's new kernel stamps have no kernel cell.** `tests/test_cuda_kernels.das` holds cells for
    the fused gate-up GEMVs (`test_cud_kq_gemv_gu`), the cross-block down GEMVs (`test_cud_kq_gemv_xb`), the int8 MMQ
-   expert leaves (`test_cud_mmq_moe`) and the FP8 n-gram gather (`test_cud_ngram_gather`). No cell runs: the twelve
+   expert leaves (`test_cud_mmq_moe`) and the n-gram gather's three stamps (`test_cud_ngram_gather`). No cell runs: the twelve
    region-skipping GEMV stamps (`cud_gemv_rskip_enc`), `q8_mmq_y16`, `q8_gemv_row`, `q8_gemv_gu_n1w`,
    `router_gemv_v4`, the indexer's stamps on this home (`qsa_proj`, `qsa_store`, `qsa_pool`, `qsa_query`,
    `qsa_query_f16`, `qsa_score`, `qsa_score_wide`, `qsa_score_dots`, `qsa_select`, `qsa_list`, `qsa_list_tok`), the
    indexer's attention stamps (`da_attn*_qsa`, `fa_mma_h256*_qsa`, `fa_gather_h256*`), the chunked scan's
    `dn_chunk_intra` and `dn_scan_chunk_pre`, `dn_step_sig_hold`, the mixer's `hc_norm_inj`, `hc_scat_norm_q`,
-   `hc_mix_f16`, `hc_mix_g16` and `hc_lo_rq_k`, `combine_wide`, `topk_ring`, `moe_gather_fp4`, `ngram_gather_nl4`,
+   `hc_mix_f16`, `hc_mix_g16` and `hc_lo_rq_k`, `combine_wide`, `topk_ring`, `moe_gather_fp4`,
    and the token graph's `mark_word`, `wait_word`, `wait_words`, `words_mark`, `xf_claim` and `xf_combine`. Done = a
    kernel-unit cell a stamp, each against a CPU oracle with its control, in the `gpu-kernels` suite on a CUDA box.
 2. **The new kernel cells fall short of the cell rules.** In `test_cud_kq_gemv_gu` the fused rows are held to the
@@ -237,3 +237,9 @@
     the branching scale they replaced, whose figures stand in `PERF_LEDGER.md` (the 2026-12-09 entry on the nvfp4 K/V
     bytes' decode), are in git alone. Done = the replaced forms as arms of that lab, the entry's figures run again
     from it.
+48. **No model cell drives the CUDA home's n-gram gather.** No cell loads Qwen3.8-Flash-Next or Qwen4-35B-A3B on this
+    home, so the gather's three stamps over a model's table - its IQ4_NL rows of 90 bytes off the word grid, read from
+    the card or from page-locked host memory (`cud_rdec_ngram_table`, `NgramGatherCuT`) - are held by the kernel cell
+    `test_cud_ngram_gather` alone (its forms, its head shapes, a table past 4 GiB), and a defect at a model's shape
+    passes every run, an arc's final one included. Done = a cell of one of the two models on this home serving a turn
+    with the table on the card and in page-locked host memory, against the host's gather.

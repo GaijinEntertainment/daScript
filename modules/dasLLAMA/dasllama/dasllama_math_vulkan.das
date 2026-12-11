@@ -401,6 +401,7 @@ def vulkan_install_seats() {
     install_moe_gpu_resident_dn(@@vk_rdec_set_dn_layer, @@vk_rdec_upload_dn_ba, @@vk_rdec_dn_own, @@vk_rdec_prefill_dn_own)
     install_moe_gpu_resident_moe(@@vk_rdec_moe_ok, @@vk_rdec_prepare_moe, @@vk_rdec_set_moe_layer, @@vk_rdec_set_moe_experts)
     install_moe_gpu_resident_hc(@@vk_rdec_set_hc, @@vk_rdec_set_ngram, @@vk_rdec_set_host_experts, @@vk_rdec_token_split, @@vk_rdec_ngram_ring, @@vk_rdec_prefill_hc)
+    install_moe_gpu_resident_ngram_device(@@vk_rdec_ngram_table)
     install_moe_gpu_resident_hc_fmts(@@vk_rdec_hc_fmt_ok, @@vk_rdec_set_hc_fmts)
     install_moe_gpu_resident_qsa(@@vk_rdec_set_qsa, @@vk_rdec_qsa_rows)
     install_rdec_qsa_block_codecs(true)

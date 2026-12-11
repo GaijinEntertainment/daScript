@@ -13,6 +13,14 @@ require daslib/math_bits   // uint_bits_to_float: the bf16 word form widens each
 require daslib/shader_lingua_franca   // unpackHalf2x16, unpack8: the stored planes' decode helpers
 require daslib/ast_boost   // [tag_function(spirv_inline)]: the helpers the SPIR-V emitter visits at their call sites, with no dasSpirv require
 
+//! one IQ4_NL nibble's codebook value (kvalues_iq4nl) as a float, every home's: the codebook's four packed words
+//! (`IQ4NL_WORD0`..`3`, spelled as literals - the MSL emitter reads no module constant in a kernel) picked by comparisons,
+//! not a dynamic vector index, the byte widened by the sign trick
+def public iq4_lut(q : uint) : float {
+    let w = q < 8u ? (q < 4u ? 3215825025u : 4142587343u) : (q < 12u ? 639175937u : 1901675829u)
+    return float((int((w >> ((q & 3u) * 8u)) & 255u) ^ 128) - 128)
+}
+
 struct GkAxpyArgs {
     nelem : uint
     scale : float

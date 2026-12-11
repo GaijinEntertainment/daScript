@@ -16,6 +16,7 @@ require dasllama/dasllama_qsa   // qsa_host_keys, qsa_pool_halves: a slice's ind
 require dasllama/dasllama_gpu_tier   // set_moe_gpu_dn_room_hook: the scheduler's stream count reaches the mirror cache
 require dasllama/dasllama_math
 require dasllama/dasllama_gpu_math   // kv_ring_row / kv_ring_runs: a mirror position's row, a span's runs
+require dasllama/dasllama_gpu_kernels_common   // iq4_lut: the IQ4_NL codebook value every home reads
 require dasllama/dasllama_gpu_knee   // vk_draft_rows_of: the draft cut's rule, one for both GPU homes
 require dasllama/dasllama_kv_codec  // tq4_fill_signs — GPU and CPU must share the exact sign vector
 require dasllama/dasllama_convert   // cvt_f32_to_f16, cvt_f16_to_f32: a half recurrent state between the host's floats and the pool
@@ -4334,14 +4335,6 @@ def decline(why : MetalPrefillDecline; missing : MetalNeed) {
 //! prints it alongside the decode tables.
 def public metal_prefill_declines() : table<string; int64> =>
     clone_to_move(g_prefill_declines.by_reason)
-
-//! The IQ4_XS codebook (kvalues_iq4nl) as four packed words, selected + byte-extracted - no
-//! table memory, the k6 sign trick widens the byte. Shared by the kernels file's GEMV/mv set
-//! and the prefill file's tensor twins, which is why it lives here.
-def public iq4_lut(q : uint) : float {
-    let w = q < 8u ? (q < 4u ? 3215825025u : 4142587343u) : (q < 12u ? 639175937u : 1901675829u)
-    return float((int((w >> ((q & 3u) * 8u)) & 255u) ^ 128) - 128)
-}
 
 //! a per-32 code's value: q4032's linear q - 8, else the iq4 table
 def public b32_code_val(q : uint; q40l : bool) : float => q40l ? float(int(q) - 8) : iq4_lut(q)

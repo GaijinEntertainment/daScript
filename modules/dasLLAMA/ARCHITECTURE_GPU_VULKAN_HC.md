@@ -34,8 +34,9 @@ the GEMVs are the dense layers' family at the plane's format, a superblock plane
 (`rq_enc`, and `HcLoRqK` for the low-rank row, `hc_lo_rq_enc`).
 
 **The n-gram side input lands before one layer's attention mixer.** The host gathers the token's hash
-rows (`ngram_gather`, the arch's pre-step over the table in host memory) and hands the driver the row;
-the command requantizes it, runs the key and value q8 GEMVs, gates each stream's value by the sigmoid of
+rows (`ngram_gather`, the arch's pre-step over the table in host memory) and hands the driver the row,
+or, where the table's home puts the table on the device, the command gathers them there
+(`ARCHITECTURE_GPU_VULKAN_HC_WINDOW.md#hc-window-chain`); the command requantizes the row, runs the key and value q8 GEMVs, gates each stream's value by the sigmoid of
 the signed root of the normed key . normed stream dot (`PleGate`, a workgroup a stream, which also writes
 the grouped-normed gated row into the conv ring's slot of this position), and lands the dilated depthwise
 causal conv's silu plus the gated value in the streams (`PleConv`). The ring is a device plane a region

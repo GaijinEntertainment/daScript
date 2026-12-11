@@ -250,7 +250,7 @@ let private LOADERS = fixed_array("aud_form", "aud_stage", "beside_cpu_lane_cell
     "gigaam_minted", "greedy_turn", "image_file_transcript", "image_tower_form",
     "kq_clone_over_roster", "kquant_cell", "kv_codecs_cell", "lanes_cell", "live_cell",
     "load_and_drop", "load_capped", "load_model_and_drop", "load_outcome", "load_refusal",
-    "load_resident_lane", "forced_feed_over", "moe_forced_feed", "moe_forced_feed_pinned", "parakeet_form",
+    "load_resident_lane", "forced_feed_over", "moe_forced_feed", "moe_forced_feed_pinned", "ngram_arm", "parakeet_form",
     "parakeet_stage", "parity_row_load", "parity_spec_arms", "pk_image_file_rows",
     "pocket_cpu_load_refusal", "pocket_form", "pocket_minted", "pocket_tts_minted", "pool_fault_load", "ppl_compare", "q3omni_form", "qwen25v_form",
     "qwen25v_stage", "qwen3a_form", "qwen3a_stage", "qwen3v_form", "qwen3v_stage", "resident_then_cpu_feed", "ru_pack_form",

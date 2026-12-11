@@ -438,35 +438,91 @@ def public rdec_hc_installed() : bool => g_rdec_hc_installed
 
 //! The n-gram table handed to the home at arm: bytes as stored (`rows` x `row_bytes`), GGML type, scale, hash multipliers, a
 //! head's row count and first row; `n` the n-gram size, `per` the heads an order, `hd` a head's elements. True where the home
-//! gathers the side input itself (`rdec_ngram_ctx` hands it each prefill's ctx words), false where host-gathered rows go on
+//! gathers the side input itself (`rdec_ngram_ctx` keeps each call's ctx words for it), false where host-gathered rows go on
 typedef RdecNgramTableFn = function<(tab : uint8 const?; rows : int64; row_bytes : int64; ggml_type : int; scale : float; mult : array<uint64>; head_vocab : array<int64>; head_off : array<int64>; n : int64; per : int64; hd : int64) : bool>
-
-//! The next prefill call's ctx words, [rows x n]: a row's token, then its predecessors as the gather's rule leaves them
-typedef RdecNgramCtxFn = function<(ctx : array<uint>; rows : int64) : void>
 
 [unused_argument(tab, rows, row_bytes, ggml_type, scale, mult, head_vocab, head_off, n, per, hd)]
 def public rdec_no_ngram_table(tab : uint8 const?; rows, row_bytes : int64; ggml_type : int; scale : float; mult : array<uint64>; head_vocab, head_off : array<int64>; n, per, hd : int64) : bool => false
 
-[unused_argument(ctx, rows)]
-def public rdec_no_ngram_ctx(ctx : array<uint>; rows : int64) {}
-
 var g_rdec_ngram_table = @@rdec_no_ngram_table
-var g_rdec_ngram_ctx = @@rdec_no_ngram_ctx
 var g_rdec_ngram_device = false   //! the armed home gathers the n-gram side input itself: the table seat's last answer
 
-//! Install the home's n-gram table seat and its ctx hand-off (`rdec_no_ngram_table` keeps the host's gather)
-def public install_moe_gpu_resident_ngram_device(take_table : RdecNgramTableFn; ctx : RdecNgramCtxFn) {
+let NGRAM_CTX_WORDS = 8l   //! a row's ctx words at the most (`ngram_ctx`'s eight): the row stride of a discrete home's ctx planes
+let NGRAM_CARD_SPARE = 8589934592l   //! the table's home `auto` puts the table on the card where this much stays free past it
+
+let NGRAM_DECLINE_HOST = "host"     //! `rdec_ngram_decline`: the table's home is the host
+let NGRAM_DECLINE_FORM = "form"     //! ... a table the gather does not stamp (`ngram_table_admits`)
+let NGRAM_DECLINE_INT64 = "int64"   //! ... a Vulkan device with no 64-bit shader integers
+let NGRAM_DECLINE_SHARD = "shard"   //! ... a head's rows past the Vulkan home's shard cap
+let NGRAM_DECLINE_WINDOW = "window" //! ... a prompt window of more rows than a Vulkan dispatch takes workgroups
+let NGRAM_DECLINE_REACH = "reach"   //! ... a table past the CUDA gather's reach
+let NGRAM_DECLINE_ROOM = "room"     //! ... no room for the table on the card or in page-locked memory
+
+var private g_rdec_ngram_decline = ""   //! the reason the home's last table seat kept the host's gather, "" where it gathers
+
+//! The test pins on the discrete homes' n-gram table seats, each off at its zero: a form refused, no 64-bit shader integers, no
+//! room, the CUDA gather's reach, the Vulkan home's shard cap in bytes and the workgroups one of its dispatches takes
+struct NgramGatherPins {
+    no_form : bool
+    no_int64 : bool
+    no_room : bool
+    reach : int64
+    shard_cap : int64
+    wg_count : int64
+}
+
+var private g_ngram_gather_pins : NgramGatherPins
+
+def set_ngram_gather_pins(pins : NgramGatherPins) {
+    g_ngram_gather_pins = pins
+}
+
+def public ngram_gather_pins_() : NgramGatherPins => g_ngram_gather_pins
+
+//! A home's table seat says why it keeps the host's gather (an `NGRAM_DECLINE_*` word), or "" where it gathers
+def public note_rdec_ngram_decline(why : string) {
+    g_rdec_ngram_decline = why
+}
+
+def public rdec_ngram_decline() : string => g_rdec_ngram_decline
+
+var private @scratch g_rdec_ngram_ctx : array<uint>   //! the next call's ctx words, [rows x n] (`rdec_ngram_ctx`)
+var private g_rdec_ngram_ctx_rows = 0l                //! ... the rows they cover; 0 once a call took them, or where none came
+
+//! Install the home's n-gram table seat (`rdec_no_ngram_table` keeps the host's gather)
+def public install_moe_gpu_resident_ngram_device(take_table : RdecNgramTableFn) {
     g_rdec_ngram_table = take_table
-    g_rdec_ngram_ctx = ctx
 }
 
 [cold_path]   //! once an arm
 def public rdec_ngram_table(tab : uint8 const?; rows, row_bytes : int64; ggml_type : int; scale : float; mult : array<uint64>; head_vocab, head_off : array<int64>; n, per, hd : int64) : bool {
+    g_rdec_ngram_decline = ""
     g_rdec_ngram_device = invoke(g_rdec_ngram_table, tab, rows, row_bytes, ggml_type, scale, mult, head_vocab, head_off, n, per, hd)
     return g_rdec_ngram_device
 }
 
-def public rdec_ngram_ctx(ctx : array<uint>; rows : int64) { invoke(g_rdec_ngram_ctx, ctx, rows) }
+//! The next call's ctx words, [rows x n] - a row's token, then its predecessors as the gather's rule leaves them - kept until
+//! that call takes them (`rdec_ngram_ctx_take`)
+[hot_path]   //! per token
+def public rdec_ngram_ctx(ctx : array<uint>; rows : int64) {
+    g_rdec_ngram_ctx |> resize(length(ctx))
+    for (d, w in g_rdec_ngram_ctx, ctx) {
+        d = w
+    }
+    g_rdec_ngram_ctx_rows = rows
+}
+
+//! whether the kept ctx words cover a call's `rows` on a home whose gather is armed (`dev`); the words are the call's alone,
+//! so they are spent either way
+def public rdec_ngram_ctx_take(dev : bool; rows : int64) : bool {
+    let took = dev && g_rdec_ngram_ctx_rows >= rows
+    g_rdec_ngram_ctx_rows = 0l
+    return took
+}
+
+//! the ctx words of row `row`, `n` a row, of the call `rdec_ngram_ctx_take` last answered true for
+def public rdec_ngram_ctx_at(row, n : int64) : void? => unsafe(addr<void?>(g_rdec_ngram_ctx[int(row * n)]))
+
 def public rdec_ngram_device() : bool => g_rdec_ngram_device
 
 let private WORD_UNNAMED = -1l   //! `named_word`'s answer for an empty word: the caller names nothing
@@ -482,13 +538,13 @@ def private named_word(word : string; words : string[]) : int64 {
 //! the value a caller named, else `unnamed`
 def private named_or(named, unnamed : int64) : int64 => named >= 0l ? named : unnamed
 
-let NGRAM_TABLE_HOST = 0l     //! the n-gram table's home: the host gathers each row and sends it
+let NGRAM_TABLE_HOST = 0l     //! the n-gram table's home: the host gathers each row and sends it, on every GPU home
 let NGRAM_TABLE_CARD = 1l     //! ... the table's bytes on the card, which hashes and gathers
-let NGRAM_TABLE_PINNED = 2l   //! ... page-locked host memory the card's kernel reads
-let NGRAM_TABLE_AUTO = 3l     //! ... the card where the table fits with room to spare, else page-locked host memory
+let NGRAM_TABLE_PINNED = 2l   //! ... on the CUDA home page-locked host memory the card's kernel reads; on the Vulkan home `card`
+let NGRAM_TABLE_AUTO = 3l     //! ... the card where the table fits with room to spare, else on the CUDA home page-locked host memory and on the Vulkan home the host's gather
 let private NGRAM_TABLE_WORDS = fixed_array("host", "card", "pinned", "auto")   //! the homes' words, in the constants' order
 
-var private g_ngram_table_named = WORD_UNNAMED   //! the home a caller named (`set_ngram_table_`), else the environment's (`cuda_ngram`)
+var private g_ngram_table_named = WORD_UNNAMED   //! the home a caller named (`set_ngram_table_`), else the environment's (`gpu_ngram`)
 
 //! Name the n-gram table's home for the loads that follow - `host`, `card`, `pinned` or `auto` - or hand the choice back to
 //! the environment with an empty word. False for any other word, the choice left as it stood
@@ -499,7 +555,13 @@ def set_ngram_table_(home : string) : bool {
     return true
 }
 
-def public ngram_table_home() : int64 => named_or(g_ngram_table_named, g_env_vulkan.cuda_ngram)
+def public ngram_table_home() : int64 => named_or(g_ngram_table_named, g_env_vulkan.gpu_ngram)
+
+//! the word `set_ngram_table_` took last, "" where the environment names the home: the value that setter puts back
+def ngram_table_named() : string => g_ngram_table_named >= 0l ? NGRAM_TABLE_WORDS[int(g_ngram_table_named)] : ""
+
+//! the word of the n-gram table's home `mode`, an `NGRAM_TABLE_*`, for a log line
+def public ngram_table_word(mode : int64) : string => mode >= 0l && mode < int64(length(NGRAM_TABLE_WORDS)) ? NGRAM_TABLE_WORDS[int(mode)] : "{mode}"
 
 let QSA_INDEXER_OFF = 0l   //! the QSA indexer's seat on a home with a choice: off, its attention layers attend to every key
 let QSA_INDEXER_ON = 1l    //! ... on: an indexer layer's keys ride the device and its rows attend over the blocks it picks

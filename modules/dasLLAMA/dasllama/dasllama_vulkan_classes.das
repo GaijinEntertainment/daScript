@@ -1535,6 +1535,47 @@ class PleCommit : PleCommitT {
     }
 }
 
+//! the Vulkan home's 64-bit words under the shared n-gram gather (`NgramGatherT`): SPIR-V's builtins, on a device created with
+//! shaderInt64; a dispatch gathers one shard of whole heads, under the 2 GiB a device may cap one allocation at
+[ |> template_struct_instance]
+class template NgramGatherVkT : NgramGatherT {
+    override SHARDS = true
+
+    def override mulhi(a, b : uint) : uint => umulhi(a, b)
+    def override rem64(hi, lo, div : uint) : uint => umod64(hi, lo, div)
+}
+
+//! the FP8 E4M3 table's stamp of `NgramGatherT`: a byte an element under the table's scale
+[vk_dispatch(name = "ngram_gather_f8_cls", kernel = "run", family = "ngram_gather_cls", grid = "wgs", params = "wgs : int64")]
+class NgramGatherF8 : NgramGatherVkT {
+    [spirv_kernel(local_size_x = 32)]
+    def run {
+        ngram_gather_body()
+    }
+}
+
+//! the half-float table's stamp of `NgramGatherT`
+[vk_dispatch(name = "ngram_gather_f16_cls", kernel = "run", family = "ngram_gather_cls", grid = "wgs", params = "wgs : int64")]
+class NgramGatherF16 : NgramGatherVkT {
+    override F16 = true
+
+    [spirv_kernel(local_size_x = 32)]
+    def run {
+        ngram_gather_body()
+    }
+}
+
+//! the IQ4_NL table's stamp of `NgramGatherT`: a nibble's codebook value under its block's scale
+[vk_dispatch(name = "ngram_gather_nl4_cls", kernel = "run", family = "ngram_gather_cls", grid = "wgs", params = "wgs : int64")]
+class NgramGatherNl4 : NgramGatherVkT {
+    override NL4 = true
+
+    [spirv_kernel(local_size_x = 32)]
+    def run {
+        ngram_gather_body()
+    }
+}
+
 // ===== deltanet: the conv front =====
 
 //! the conv front (`DnConvT` over the template every home stamps, `GkDnConv`): the taps and the history out of the layer's smalls

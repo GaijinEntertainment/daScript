@@ -1784,9 +1784,11 @@ def private hc_draft_prelude(t : Model; var r : StepRes; enc : MetalComputeEncod
 def metal_ngram_dev_fits(image_bytes, working_set : uint64) : bool => image_bytes <= working_set / 4ul * 3ul
 
 //! the n-gram heads gather on the device: the table a plane of the mapped image - wrapped in place, where a table the model owns
-//! would be copied - in a form the kernel decodes, a head's row whole 32-groups, the image inside the device's working set
-def private ngram_dev_why(t : Model) : string {
+//! would be copied - in a form the kernel decodes, a head's row whole 32-groups, the image inside the device's working set;
+//! "" where they do, else why the host gathers. Non-private: test_qwen4exp.das pins the host word's answer
+def metal_ngram_dev_why(t : Model) : string {
     return "DASLLAMA_METAL_NGRAM_DEV=0" if (!g_env_metal.ngram_dev)
+    return "the n-gram table's home is the host (ngram_table, DASLLAMA_GPU_NGRAM=0)" if (ngram_table_home() == NGRAM_TABLE_HOST)
     return "the gather kernel did not compile" if (g_pso_ngram_gather == null)
     return "the table is in no form the kernel decodes (IQ4_NL blocks, the sharded affine table)" if (
         t.ngram_type != GGML_TYPE_IQ4_NL && t.ngram_type != GGML_TYPE_NGRAM_A4G32)
@@ -1812,7 +1814,7 @@ def private ngram_dev_ok(t : Model) : bool {
 
 [cold_path]
 def private ngram_dev_say(t : Model) {
-    let why = ngram_dev_why(t)
+    let why = metal_ngram_dev_why(t)
     verdict_keep(g_ngram_verdict, t, 0, empty(why))
     to_log(LOG_INFO, "dasLLAMA metal decode: the n-gram heads are gathered {g_ngram_verdict.ok ? "on the device" : "on the host - " + why}\n")
 }
