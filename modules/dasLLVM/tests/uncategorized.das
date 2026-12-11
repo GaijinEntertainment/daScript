@@ -566,6 +566,23 @@ def test_cross_default_machine_is_the_targets(t : T?) {
     LLVMDisposeTargetMachine(tm)
 }
 
+[test(description = "the in-memory engine's optimizer keeps a switch over string constants as a table of full pointers, since a table of 32-bit offsets wraps once the engine maps the table and the strings more than 2 GB apart, while a compile for a linked artifact keeps the 32-bit offsets", timeout = 1200)]
+def test_in_memory_string_table_holds_pointers(t : T?) {
+    let out = jit_dump(t, "modules/dasLLVM/tests/_string_table_root.das", [])
+    t |> success(find(out, "WORDS total=165") >= 0,
+        "the fixture's eight shade_words strings total 165 characters: {tail(out)}")
+    let words = function_ir(out, "`shade_words CE`Lt`::Shade`Gt` implementation")
+    t |> success(!empty(words), "the dump carries shade_words: {tail(out)}")
+    t |> success(find(words, "@\"switch.table.") >= 0,
+        "the optimizer turns shade_words into a lookup table:\n{words}")
+    t |> equal(-1, find(out, "llvm.load.relative"),
+        "no read goes through a table of 32-bit offsets:\n{words}")
+    let linked = jit_dump(t, "modules/dasLLVM/tests/_string_table_root.das",
+        x86_avx2_compile_only())
+    t |> success(find(linked, "llvm.load.relative") >= 0,
+        "a linked artifact's shade_words reads a table of 32-bit offsets: {tail(linked)}")
+}
+
 [test(description = "the chain of a float2 carried through a loop gives the scalar formula's bits under the JIT, and an x86-avx2 compile leaves the add of that float2 as two scalar adds while a loop over float2 arrays keeps its packed add", timeout = 1200)]
 def test_float2_is_emitted_lane_by_lane(t : T?) {
     let root = "modules/dasLLVM/tests/_float2_lanes_root.das"

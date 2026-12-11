@@ -1037,8 +1037,9 @@ def public build_block_type {
 // opt_level 0..3 → LLVMCodeGenOptLevel. use_host_cpu=true bakes the host CPU+features (JIT /
 // DLL-cache, host-only artifacts); false = generic baseline for redistributable exe/dll. Build a
 // TargetMachine for a triple/cpu/features — caller owns them; we do NOT LLVMDisposeMessage (plain das strings).
-[macro_function]
-def public create_target_machine(triple, cpu, features : string; opt_level : uint) : LLVMTargetMachineRef {
+[macro_function, arch(at = "../ARCHITECTURE_TARGET_FEATURES.md#in-memory-code-model")]
+def public create_target_machine(triple, cpu, features : string; opt_level : uint;
+                                 in_memory : bool = false) : LLVMTargetMachineRef {
     var target : LLVMTarget?
     let rc = LLVMGetTargetFromTriple(triple, unsafe(addr(target)), null)
     if (rc != 0 || target == null) {
@@ -1057,8 +1058,8 @@ def public create_target_machine(triple, cpu, features : string; opt_level : uin
         cpu,
         features,
         cg_level,
-        LLVMRelocMode.LLVMRelocPIC, // PIC in order to have shared object
-        LLVMCodeModel.Default
+        in_memory ? LLVMRelocMode.LLVMRelocDefault : LLVMRelocMode.LLVMRelocPIC,
+        in_memory ? LLVMCodeModel.JITDefault : LLVMCodeModel.Default
     )
 }
 
@@ -1078,8 +1079,8 @@ def private pass_machine_cpu_features(target : JitTarget; use_host_cpu : bool
 }
 
 [macro_function, arch(at = "../ARCHITECTURE_TARGET_FEATURES.md#aarch64-feature-truth")]
-def public create_default_target_machine(target : JitTarget; opt_level : uint;
-                                         use_host_cpu : bool) : LLVMTargetMachineRef {
+def public create_default_target_machine(target : JitTarget; opt_level : uint; use_host_cpu : bool;
+                                         in_memory : bool = false) : LLVMTargetMachineRef {
     LLVMInitializeAllTargetInfos()
     LLVMInitializeAllTargets()
     LLVMInitializeAllTargetMCs()
@@ -1097,7 +1098,8 @@ def public create_default_target_machine(target : JitTarget; opt_level : uint;
     let triple_owned_by_llvm = empty(host_triple)
     let triple_msg = triple_owned_by_llvm ? LLVMGetDefaultTargetTriple() : host_triple
     let machine = pass_machine_cpu_features(target, use_host_cpu)
-    let targetMachine = create_target_machine(triple_msg, machine.cpu, machine.features, opt_level)
+    let targetMachine = create_target_machine(triple_msg, machine.cpu, machine.features, opt_level,
+                                              in_memory)
 
     if (triple_owned_by_llvm) {
         LLVMDisposeMessage(triple_msg)
@@ -1176,8 +1178,9 @@ def public stamp_target_attrs(m : LLVMOpaqueModule?; cpu, features : string) {
 
 [macro_function]
 def public with_default_target_machine(target : JitTarget; opt_level : uint; use_host_cpu : bool;
+                                       in_memory : bool = false;
                                        blk : block<(LLVMTargetMachineRef) : void>) {
-    let targetMachine = create_default_target_machine(target, opt_level, use_host_cpu)
+    let targetMachine = create_default_target_machine(target, opt_level, use_host_cpu, in_memory)
     invoke(blk, targetMachine)
     LLVMDisposeTargetMachine(targetMachine)
 }

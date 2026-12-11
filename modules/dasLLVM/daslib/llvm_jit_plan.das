@@ -1338,6 +1338,7 @@ struct public JitPlan {
     compile_only : bool
     emit_aot_object : bool
     use_dll : bool
+    in_memory : bool    //! the run ends on the in-memory engine
     split_requested : bool
     split_modules : int
     jit_split : bool
@@ -1473,11 +1474,10 @@ def private resolve_sanitize_option(var plan : JitPlan; cli_opts : JitCliOptions
     assume san = plan.sanitize
     let host_ubsan = host_has_symbol(JIT_UBSAN_RUNTIME_SYMBOL)
     let requested = cli_opts.sanitize |> unwrap_or((prog._options |> find_arg("jit_sanitize")) ?as tString ?? "")
-    //! the in-memory engine resolves a static constructor by symbol, and asan's module constructor is internal
-    let in_memory = !plan.use_dll && !plan.gen_exe && !plan.compile_only && !plan.emit_aot_object
     //! a sanitizer host instruments its jitted code with its own sanitizer, unless the run names a list - `none` names nothing
     let by_default = empty(requested)
-    san.address = by_default && JIT_HOST_ASAN && !in_memory
+    //! the in-memory engine resolves a static constructor by symbol, and asan's module constructor is internal
+    san.address = by_default && JIT_HOST_ASAN && !plan.in_memory
     san.undefined = by_default && host_ubsan
     for (name in split(requested, ",")) {
         if (name == "address") {
@@ -1488,7 +1488,7 @@ def private resolve_sanitize_option(var plan : JitPlan; cli_opts : JitCliOptions
             panic("LLVM JIT: --jit-sanitize={name} names no sanitizer - address, undefined or none")
         }
     }
-    if (san.address && in_memory) {
+    if (san.address && plan.in_memory) {
         panic("LLVM JIT: --jit-sanitize=address runs on the JIT DLL path only - the in-memory engine (-jit-no-cache, a static daslang) cannot run asan's module constructor")
     }
     //! the artifact loads into this process and calls its sanitizer runtime
@@ -1591,6 +1591,7 @@ def public make_jit_plan(prog : Program?; var ctx : Context?; announce : bool; c
     // mode (no in-memory engine work, no instrument).
     plan.emit_aot_object = prog.policies.jit_emit_object
     plan.use_dll = prog.policies.jit_dll_mode && das_is_dll_build() && !plan.gen_exe && !plan.compile_only && !plan.emit_aot_object
+    plan.in_memory = !(plan.use_dll || plan.gen_exe || plan.compile_only || plan.emit_aot_object)
     plan.opt_level = cli_opts.opt_level |> unwrap_or(prog.policies.jit_opt_level)
     plan.size_level = cli_opts.size_level |> unwrap_or(prog.policies.jit_size_level)
     // This policy must be set before compilation so stack-frame sizes include the prologue.
