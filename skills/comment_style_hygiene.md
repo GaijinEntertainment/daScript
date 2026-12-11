@@ -95,8 +95,9 @@ doc when it states a contract a caller must know, otherwise it goes, like any ot
 narration. The formatter keeps every full-line comment above the first declaration and
 cannot tell the two apart, so this boundary is the reviewer's to hold.
 
-**C and C++: no NEW comments.** Comments go stale, code does not - new C-family code says
-it in a name, a shape, or a test, or documents itself in the module's `.md`. Kept when one
+**C, C++ and CMake: no NEW comments.** Comments go stale, code does not - new C-family code says
+it in a name, a shape, or a test, or documents itself in the module's `.md`. Code a diff moves
+is new code: a moved block, or a line it rewrites, drops its comments. Kept when one
 is earned: `//!` and `/** */` docs on a contract a CALLER must know - public API always, a
 non-public helper when callers inside the module need the contract - `NOLINT` /
 `clang-format` suppressions, the leading header block, and the bare section pointer
