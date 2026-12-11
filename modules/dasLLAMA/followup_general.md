@@ -1115,7 +1115,7 @@
    `metal_mtp_spec_round` runs k `metal_mtp_draft_forward` calls - a submit, a wait, a 1 MB logits
    readback and a CPU argmax each (about 0.4 ms of a 2.8 ms draft on Qwen3.8-27B, M5: `lcpp_bench
    --mtp-ab --prof --for-debug-purposes` under `JOBQUE_PROFILING=1`, the `mtp.draft.*` sections) - where the
-   gemma round chains its drafts in one command buffer with `enc_argmax` and `enc_embed` on the
+   gemma round chains its drafts in one command buffer with `enc_argmax_two_pass` and `enc_embed` on the
    device. The NextN chain cannot: `embed_row` for an untied model reads the fp32 token table in
    `fblob` (`t.tok_emb_off`; 5 GB on Qwen3.8-27B, carried in the image), which the row gather
    (`MetalRowGather`) reads on the device beside the tied Q8 (`MetalEmbedQ8`) and tied K6 (`MetalEmbedK6`)
@@ -3129,3 +3129,8 @@
     query blocks (`PERF_LEDGER.md`, the 2026-12-08 zen2 entry on the nvfp4 K/V mirror), and SPIR-V has no e2m1
     convert. Done = the Vulkan stamps of the three with their kernel cells, the float arm raced against an integer-dot
     arm on an NVIDIA and an AMD device, and the home installing the codec where its stamp wins over q8_0's bytes.
+352. **The native-MXFP4 routed gate-up fusion is a discrete template the Vulkan home alone stamps.** `Blk32GemvGuT` sits
+    in `dasllama_gpu_kernels_discrete.das` under `DISCRETE_ONE_HOME_STAMPS` (`REVIEW.das`); the CUDA home's routed step
+    serves mx4 gate and up stacks on the split path, `cud_gemv_gu_fmt` answering no for them (`followup_cuda.md` row 10).
+    Done = the CUDA home's routed gate-up family stamps the template behind `cud_gemv_gu_enc` with its kernel cell and the
+    name leaves the license.

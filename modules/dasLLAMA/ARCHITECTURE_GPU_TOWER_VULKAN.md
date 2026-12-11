@@ -280,8 +280,7 @@ DASLLAMA_GPU_PROF=1`, the K/V stores sharing one stamp and the attention pair an
 step being its own launch and barrier. A partial's workgroup
 (`TowerWdecAttnPart`) is one chunk of 256 keys, one head and one row - the chunk's scores off the
 f16 keys, its own max and exp-sum, its unnormalized weighted values - so a 1500-key cross window
-spreads over six workgroups a row. The combine's workgroup (`TowerWdecAttnCombRq`; the f32-storing
-`TowerWdecAttnComb` is the kernel cells' reference form) is one head and
+spreads over six workgroups a row. The combine's workgroup (`TowerWdecAttnCombRq`) is one head and
 one row: it merges the chunks' partials by log-sum-exp into the row's head slice of the [rows x
 dim] output. A flavored model's decode hands the step `WHISPER_DEV_CHUNK` rows at most, within the
 step's row cap (`WDEC_ROW_CAP`); the device owns the self-KV, so a wider batch or an evicted window

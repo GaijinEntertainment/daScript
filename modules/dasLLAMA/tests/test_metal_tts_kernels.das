@@ -479,13 +479,13 @@ def test_mtl_im2col16(t0 : T?) {
     }
 }
 
-[test(description = "The Metal rail stamps of the layernorm rows match `layernorm_batch` within the norm bar as f32 and as halves, the halves bit for bit the f32 rows rounded, the slack past the rows left at the sentinel, and the layernorm without its bias row lands off them")]
-def test_mtl_ln16(t0 : T?) {
-    t0 |> run("the layernorm rows (Metal rail), f32 and halves == layernorm_batch") <| @(t : T?) {
+[test(description = "The Metal rail stamp of the layernorm rows matches `layernorm_batch` within the norm bar, the slack past the rows left at the sentinel, and the layernorm without its bias row lands off them")]
+def test_mtl_ln(t0 : T?) {
+    t0 |> run("the layernorm rows (Metal rail) == layernorm_batch") <| @(t : T?) {
         static_if (typeinfo builtin_module_exists(das_metal)) {
-            return if (!metal_up(t) || !stamps_built(t, ensure_tower_ln_cls() && ensure_tower_ln16_cls(), "tower_ln_cls, tower_ln16_cls"))
+            return if (!metal_up(t) || !stamps_built(t, ensure_tower_ln_cls(), "tower_ln_cls"))
             with_mt_planes() $(var cp) {
-                ln16_case(t, cp)
+                ln_case(t, cp)
             }
         } else {
             t |> skip("das_metal is not built on this platform; the Metal rail is not compiled")
@@ -493,13 +493,13 @@ def test_mtl_ln16(t0 : T?) {
     }
 }
 
-[test(description = "The Metal rail stamps of the residual seam with the next layernorm match x + y + b and `layernorm_batch` within the norm bar as f32 and as halves, the halves bit for bit the f32 rows rounded, the half output untouched with the norm off, and the add without the bias lands off them")]
-def test_mtl_post_add_ln16(t0 : T?) {
-    t0 |> run("the seam and the next layernorm (Metal rail), f32 and halves == the CPU forms") <| @(t : T?) {
+[test(description = "The Metal rail stamp of the residual seam with the next layernorm matches x + y + b and `layernorm_batch` within the norm bar, updates the rows in place, leaves the slack past the normed rows at the sentinel, and the add without the bias lands off it")]
+def test_mtl_post_add_ln(t0 : T?) {
+    t0 |> run("the seam and the next layernorm (Metal rail) == the CPU forms") <| @(t : T?) {
         static_if (typeinfo builtin_module_exists(das_metal)) {
-            return if (!metal_up(t) || !stamps_built(t, ensure_tower_post_add_ln_cls() && ensure_tower_post_add_ln16_cls(), "tower_post_add_ln_cls, tower_post_add_ln16_cls"))
+            return if (!metal_up(t) || !stamps_built(t, ensure_tower_post_add_ln_cls(), "tower_post_add_ln_cls"))
             with_mt_planes() $(var cp) {
-                post_add_ln16_case(t, cp)
+                post_add_ln_case(t, cp)
             }
         } else {
             t |> skip("das_metal is not built on this platform; the Metal rail is not compiled")
@@ -1114,12 +1114,7 @@ def test_mtl_rail_mm_kq(t0 : T?) {
             var inscope slab <- q8_slab_of(wf, n, dout, pre)
             var inscope xh <- cvt_f32_to_f16_sat_array(xf)
             var inscope xhw <- [for (h in xh); f16_to_f32(uint(h))]
-            var inscope want : array<float>
-            if (pf_q8_mm_half()) {
-                want <- mm_ref(xhw, slab.deq, rows, n, dout)
-            } else {
-                want <- mm_ref(xf, slab.deq, rows, n, dout)
-            }
+            var inscope want <- pf_q8_mm_half() ? mm_ref(xhw, slab.deq, rows, n, dout) : mm_ref(xf, slab.deq, rows, n, dout)
             to_log(LOG_INFO, "test_mtl_rail_mm_kq: the q8 tile reads the half twin: {pf_q8_mm_half()}\n")
             with_mt_planes() $(var cp) {
                 for (shift in [0, int(Q8_BLOCK_BYTES)]) {

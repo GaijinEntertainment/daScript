@@ -140,7 +140,7 @@ them; a whole run is as `../REVIEW_GPU_KERNEL_CLASSES.md` defines it. The pinned
   `test_vkt_dflash_walk`, `test_vkt_zap_im2col`, `test_vkt_zap_dw2d`, `test_vkt_gate_span`, `test_vkt_swish_act` and
   `test_vkt_zap_conv_mean` cells - the census's evidence for the tower, transducer-decode, CTC-pick, translation,
   block-drafter and Zapformer classes - must hold each class against its CPU oracle at the bar the cell sets, with the cell's
-  poisoned-element control; `test_vkt_wdec_fused_rq` must also hold each fused stamp to the separate pass's Q8_0 bytes
+  poisoned-element control; `test_vkt_wdec_fused_rq` must also hold each fused stamp with a separate pass to that pass's Q8_0 bytes
   and scales exactly, and `test_vkt_tower_vision_rows` the position add to the CPU form bit for bit - where
   `vk_rounds_alike` is false, the first within a quant step with the scales at the approx bar and the second at the
   approx bar (`../ARCHITECTURE_GPU_SHARED_ROWS.md#token-table-gather`).

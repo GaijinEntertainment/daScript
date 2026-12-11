@@ -299,7 +299,7 @@ def private cn_attn(q, kk, vv : uint64; dim, len, nrows, kvoff, qboff : int64) {
 def private cn_kv(dst : uint64; rows, sstride, soff, dst_off, boff : int64) {
     let r & = g_cn
     var pc = GkWdecKvArgs(rows = uint(rows), sstride = uint(sstride), soff = uint(soff), nheads = uint(r.hh), tstride = uint(rows), p0 = 0u,
-        dst_off = uint(dst_off), boff = uint(boff), bias_on = 1u, mode = WDEC_KV_F16, hs = uint(r.hs), kscale = 1.0)
+        dst_off = uint(dst_off), boff = uint(boff), bias_on = 1u, hs = uint(r.hs))
     enc_tower_wdec_kv16_cls(g_cud.stream, fixed_array(r.h.dev, dst, r.t.norms.dev), pc, (rows * r.d + 255l) / 256l)
 }
 

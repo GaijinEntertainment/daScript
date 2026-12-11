@@ -20,20 +20,9 @@ require daslib/typemacro_boost
 require math
 require daslib/math_bits   // float_bits_to_uint: the transducer and CTC picks' records
 
-//! the whisper decoder's K/V stores, the CPU chain's f32 layouts, on the template both homes stamp (`GkWdecKv`)
-[cuda_dispatch(name = "tower_wdec_kv_cls", grid = "wgs", params = "wgs : int64"), arch(at = "../ARCHITECTURE_GPU_TOWER_VULKAN.md#vk-asr-decoder")]
-class CuTowerWdecKv : GkWdecKv {
-    [cuda_kernel(local_size_x = 256, name = "tower_wdec_kv_cls_cuda")]
-    def run {
-        wdec_kv_body()
-    }
-}
-
 //! the whisper decoder's K/V stores into the resident f16 plane (`GkWdecKv`)
 [cuda_dispatch(name = "tower_wdec_kv16_cls", grid = "wgs", params = "wgs : int64")]
 class CuTowerWdecKv16 : GkWdecKv {
-    override OUT16 = true
-
     [cuda_kernel(local_size_x = 256, name = "tower_wdec_kv16_cls_cuda")]
     def run {
         wdec_kv_body()

@@ -520,33 +520,6 @@ class MtTtsIm2col16 : GkIm2col1d {
     }
 }
 
-//! layernorm rows alone as the cm2 tile's f16 feed (`GkPostAddLn`)
-[metal_rail_dispatch(name = "tower_ln16_cls", kernel = "run", grid = "wgs", params = "wgs : int64", tg = 256)]
-class MtTowerLn16 : GkPostAddLn {
-    override RSQRT = true
-    override ADD = false
-    override OUT16 = true
-    override OUT32 = false
-
-    [metal_kernel(name = "tower_ln16_cls_msl")]
-    def run {
-        post_add_ln_body()
-    }
-}
-
-//! the seam with the normed rows as the cm2 tile's f16 feed (`GkPostAddLn`)
-[metal_rail_dispatch(name = "tower_post_add_ln16_cls", kernel = "run", grid = "wgs", params = "wgs : int64", tg = 256)]
-class MtTowerPostAddLn16 : GkPostAddLn {
-    override RSQRT = true
-    override OUT16 = true
-    override OUT32 = false
-
-    [metal_kernel(name = "tower_post_add_ln16_cls_msl")]
-    def run {
-        post_add_ln_body()
-    }
-}
-
 //! the f32 tile on the template every home stamps (`F32GemmT`): the vision stems, tails and exact lanes
 [metal_rail_dispatch(name = "f32_gemm_cls", kernel = "run", grid = "wgs", params = "wgs : int64", tg = 256)]
 class MtF32Gemm : F32GemmT {

@@ -27,7 +27,6 @@ require dasllama/dasllama_tower
 require dasllama/dasllama_gigaam_zap   // ZAP_K1, ZAP_K2: the Zapformer front's conv geometries
 require dasllama/dasllama_common   // requant_rows_q8_sized
 require dasllama/dasllama_convert   // cvt_f32_to_f16_sat_array: the im2col controls' halves
-require dasllama/dasllama_whisper   // wdec_kscale
 require dasllama/dasllama_gemma4a   // gemma4a_attn_scales, gemma4a_attn_past, gemma4a_softcap
 require dasllama/dasllama_qwen3a   // QWEN3A_TOK_PER_CHUNK
 require dasllama/dasllama_audio   // build_dft_twiddles
@@ -1450,11 +1449,22 @@ def private halves_run(cp : auto(C); p, n : int) : array<float> {
     return <- halves_widened(h)
 }
 
-//! the layernorm into halves (`GkPostAddLn`, ADD off, OUT16) bit for bit the f32 stamp's rows rounded - one inverse spelling a home
-//! - and both against `layernorm_batch` at `NORM_BAR`, which a half's rounding (4.9e-4) keeps; the bias row dropped the control
-def ln16_case(t : T?; var cp : auto(C)) {
+//! the layernorm's f32 rows (`GkPostAddLn`, ADD off) the stamp wrote at `xbp`, held to `layernorm_batch` at `NORM_BAR` with the
+//! slack past them at the sentinel
+def private ln_f32_held(t : T?; cp : auto(C); xbp, nd, d : int; xb_ref : array<float>) : array<float> {
+    var inscope xb_dev <- cp |> plane_run(xbp)
+    check_rows(t, "tower_ln the f32 rows vs layernorm_batch", xb_dev, xb_ref, NORM_BAR, d)
+    slack_kept(t, "tower_ln", cp, xbp, type<uint>, nd, d, NAN_SENTINEL_BITS)
+    return <- xb_dev
+}
+
+//! the layernorm rows (`GkPostAddLn`, ADD off) against `layernorm_batch` at `NORM_BAR`; with `out_t` = `float16` also into halves
+//! (OUT16), bit for bit the f32 stamp's rows rounded - one inverse spelling a home - and against the same bar, which a half's
+//! rounding (4.9e-4) keeps; the bias row dropped the control
+def private ln_rows_case(t : T?; var cp : auto(C); out_t : auto(OT)) {
     cp |> cell_clear()
-    let tag = "tower_ln16"
+    let half = typeinfo sizeof(type<OT>) == 2
+    let tag = half ? "tower_ln16" : "tower_ln"
     let d = ROWS_D
     let rows = ROWS_N
     let nd = rows * d
@@ -1462,33 +1472,48 @@ def ln16_case(t : T?; var cp : auto(C)) {
     var inscope wn <- row_fill(2 * d, 7, 1, 0.01, -0.6)   // the layernorm's weight row at 0, its bias row at d
     let xp = cp |> io_(x)
     let xbp = cp |> out_(nd, 0, d)
-    let xbhp = cp |> out_words(int64(nd + d) * 2l, F16_SENTINEL_BITS)
+    let xbhp = half ? (cp |> out_words(int64(nd + d) * 2l, F16_SENTINEL_BITS)) : -1
     let wp = cp |> in_(wn)
     var pa = gk_ln_args(uint(d), uint(rows), ROWS_EPS, 0u, uint(d))
     cp |> cell_launch(t, tag) $(var rl) {
         enc_tower_ln_cls(rl, seats(fixed_array(xp, xbp, wp)), pa, int64(rows))
-        enc_tower_ln16_cls(rl, seats(fixed_array(xp, wp, xbhp)), pa, int64(rows))
+        static_if (typeinfo sizeof(type<OT>) == 2) {
+            enc_tower_ln16_cls(rl, seats(fixed_array(xp, wp, xbhp)), pa, int64(rows))
+        }
     }
-    var inscope xb_dev <- cp |> plane_run(xbp)
-    var inscope xbh_dev <- cp |> plane_as(xbhp, type<uint16>, nd)
-    var inscope xbh_f <- halves_run(cp, xbhp, nd)
     var inscope xb_ref <- plane_of(nd, 0.0)
     layernorm_batch(xb_ref, x, wn, 0l, int64(d), int64(d), int64(rows), ROWS_EPS)
-    check_rows(t, "tower_ln the f32 rows vs layernorm_batch", xb_dev, xb_ref, NORM_BAR, d)
+    var inscope xb_dev <- ln_f32_held(t, cp, xbp, nd, d, xb_ref)
+    var inscope xb_nb_ref <- [for (i in range(nd)); xb_ref[i] - wn[d + i % d]]
+    if (!half) {
+        check_exceeds(t, "tower_ln control: the layernorm without its bias row lands off the rows (the bias row is live)", xb_dev, xb_nb_ref, NORM_BAR)
+        return
+    }
+    var inscope xbh_dev <- cp |> plane_as(xbhp, type<uint16>, nd)
+    var inscope xbh_f <- halves_run(cp, xbhp, nd)
     check_halves(t, "{tag}: the half rows are the f32 stamp's rows rounded to half", xbh_dev, xb_dev)
     check_rows(t, "{tag} the half rows widened vs layernorm_batch", xbh_f, xb_ref, NORM_BAR, d)
     slack_kept(t, tag, cp, xbhp, type<uint16>, nd, d, uint16(F16_SENTINEL))
-    slack_kept(t, "tower_ln", cp, xbp, type<uint>, nd, d, NAN_SENTINEL_BITS)
-    var inscope xb_nb_ref <- [for (i in range(nd)); xb_ref[i] - wn[d + i % d]]
     check_exceeds(t, "{tag} control: the layernorm without its bias row lands off the half rows (the bias row is live)", xbh_f, xb_nb_ref, NORM_BAR)
 }
 
-//! the biased seam with the next layernorm into halves (`GkPostAddLn`, OUT16), at `ln_on = 0` the seam alone with the halves
-//! untouched: the halves bit for bit the f32 stamp's rounded and against `layernorm_batch` at `NORM_BAR`; the add without the bias
-//! the control
-def post_add_ln16_case(t : T?; var cp : auto(C)) {
+//! the layernorm rows alone into f32 (`ln_rows_case`)
+def ln_case(t : T?; var cp : auto(C)) {
+    ln_rows_case(t, cp, type<float>)
+}
+
+//! the layernorm rows into f32 and into halves (`ln_rows_case`)
+def ln16_case(t : T?; var cp : auto(C)) {
+    ln_rows_case(t, cp, type<float16>)
+}
+
+//! the biased seam with the next layernorm (`GkPostAddLn`): x += y + b in place, the f32 normed rows against `layernorm_batch` at
+//! `NORM_BAR`; with `out_t` = `float16` also the halves (OUT16) bit for bit the f32 rows rounded, and `ln_on = 0` leaving them
+//! untouched; the add without the bias and the norm with its weight and bias rows swapped the controls
+def private post_add_ln_rows_case(t : T?; var cp : auto(C); out_t : auto(OT)) {
     cp |> cell_clear()
-    let tag = "tower_post_add_ln16"
+    let half = typeinfo sizeof(type<OT>) == 2
+    let tag = half ? "tower_post_add_ln16" : "tower_post_add_ln"
     let d = ROWS_D
     let rows = ROWS_N
     let nd = rows * d
@@ -1498,39 +1523,60 @@ def post_add_ln16_case(t : T?; var cp : auto(C)) {
     let x32p = cp |> io_(x)
     let yp = cp |> in_(y)
     let xb32p = cp |> out_(nd, 0, d)
-    let xp = cp |> io_(x)
-    let xbhp = cp |> out_words(int64(nd + d) * 2l, F16_SENTINEL_BITS)
-    let x0p = cp |> io_(x)
-    let xbh0p = cp |> out_words(int64(nd + d) * 2l, F16_SENTINEL_BITS)
+    let xp = half ? (cp |> io_(x)) : -1
+    let xbhp = half ? (cp |> out_words(int64(nd + d) * 2l, F16_SENTINEL_BITS)) : -1
+    let x0p = half ? (cp |> io_(x)) : -1
+    let xbh0p = half ? (cp |> out_words(int64(nd + d) * 2l, F16_SENTINEL_BITS)) : -1
     let wp = cp |> in_(wn)
     var pa = gk_add_ln_args(uint(d), uint(rows), ROWS_EPS, uint(d), true, uint(2 * d), 0u)
-    var pa0 = gk_add_ln_args(uint(d), uint(rows), ROWS_EPS, uint(d), false, uint(2 * d), 0u)
     cp |> cell_launch(t, tag) $(var rl) {
         enc_tower_post_add_ln_cls(rl, seats(fixed_array(x32p, yp, xb32p, wp)), pa, int64(rows))
-        enc_tower_post_add_ln16_cls(rl, seats(fixed_array(xp, yp, wp, xbhp)), pa, int64(rows))
-        enc_tower_post_add_ln16_cls(rl, seats(fixed_array(x0p, yp, wp, xbh0p)), pa0, int64(rows))
+        static_if (typeinfo sizeof(type<OT>) == 2) {
+            var pa0 = gk_add_ln_args(uint(d), uint(rows), ROWS_EPS, uint(d), false, uint(2 * d), 0u)
+            enc_tower_post_add_ln16_cls(rl, seats(fixed_array(xp, yp, wp, xbhp)), pa, int64(rows))
+            enc_tower_post_add_ln16_cls(rl, seats(fixed_array(x0p, yp, wp, xbh0p)), pa0, int64(rows))
+        }
     }
     var inscope xb32_dev <- cp |> plane_run(xb32p)
-    var inscope x_dev <- cp |> plane_run(xp)
-    var inscope x0_dev <- cp |> plane_run(x0p)
-    var inscope xbh_dev <- cp |> plane_as(xbhp, type<uint16>, nd)
-    var inscope xbh_f <- halves_run(cp, xbhp, nd)
+    var inscope x_dev <- cp |> plane_run(half ? xp : x32p)
     var inscope x_ref <- [for (i in range(nd)); x[i] + y[i] + wn[d + i % d]]
     check_rows(t, "{tag} x += y + b", x_dev, x_ref, BAR_APPROX, d)
     moved_in_place(t, tag, x_dev, x_ref, x)
-    check_rows(t, "{tag} ln_on = 0 the seam alone lands the same x", x0_dev, x_ref, BAR_APPROX, d)
-    moved_in_place(t, "{tag} ln_on = 0", x0_dev, x_ref, x)
-    var inscope xbh0_words <- cp |> plane_as(xbh0p, type<uint>, (nd + d) / 2)
-    var inscope sentinel <- [for (_i in range((nd + d) / 2)); F16_SENTINEL_BITS]
-    check_exact(t, "{tag} ln_on = 0: the half layernorm output and its slack stay untouched", xbh0_words, sentinel)
+    if (half) {
+        var inscope x0_dev <- cp |> plane_run(x0p)
+        check_rows(t, "{tag} ln_on = 0 the seam alone lands the same x", x0_dev, x_ref, BAR_APPROX, d)
+        moved_in_place(t, "{tag} ln_on = 0", x0_dev, x_ref, x)
+        var inscope xbh0_words <- cp |> plane_as(xbh0p, type<uint>, (nd + d) / 2)
+        var inscope sentinel <- [for (_i in range((nd + d) / 2)); F16_SENTINEL_BITS]
+        check_exact(t, "{tag} ln_on = 0: the half layernorm output and its slack stay untouched", xbh0_words, sentinel)
+    }
     var inscope xb_ref <- plane_of(nd, 0.0)
     layernorm_batch(xb_ref, x_ref, wn, int64(2 * d), 0l, int64(d), int64(rows), ROWS_EPS)
     check_rows(t, "tower_post_add_ln the f32 twin's next layernorm vs layernorm_batch", xb32_dev, xb_ref, NORM_BAR, d)
-    check_halves(t, "{tag}: the half rows are the f32 stamp's rows rounded to half", xbh_dev, xb32_dev)
-    check_rows(t, "{tag} the next layernorm's half rows widened vs layernorm_batch", xbh_f, xb_ref, NORM_BAR, d)
-    slack_kept(t, tag, cp, xbhp, type<uint16>, nd, d, uint16(F16_SENTINEL))
+    var inscope xb_swap_ref <- plane_of(nd, 0.0)
+    layernorm_batch(xb_swap_ref, x_ref, wn, 0l, int64(2 * d), int64(d), int64(rows), ROWS_EPS)
+    check_exceeds(t, "{tag} control: the norm with its weight and bias rows swapped lands off the f32 normed rows", xb32_dev, xb_swap_ref, NORM_BAR)
+    if (half) {
+        var inscope xbh_dev <- cp |> plane_as(xbhp, type<uint16>, nd)
+        var inscope xbh_f <- halves_run(cp, xbhp, nd)
+        check_halves(t, "{tag}: the half rows are the f32 stamp's rows rounded to half", xbh_dev, xb32_dev)
+        check_rows(t, "{tag} the next layernorm's half rows widened vs layernorm_batch", xbh_f, xb_ref, NORM_BAR, d)
+        slack_kept(t, tag, cp, xbhp, type<uint16>, nd, d, uint16(F16_SENTINEL))
+    } else {
+        slack_kept(t, tag, cp, xb32p, type<uint>, nd, d, NAN_SENTINEL_BITS)
+    }
     var inscope x_nb_ref <- [for (xv, yv in x, y); xv + yv]
     check_exceeds(t, "{tag} control: the add without the bias row lands off the seam (the bias row is live)", x_dev, x_nb_ref, BAR_APPROX)
+}
+
+//! the biased seam with the next layernorm's f32 rows (`post_add_ln_rows_case`)
+def post_add_ln_case(t : T?; var cp : auto(C)) {
+    post_add_ln_rows_case(t, cp, type<float>)
+}
+
+//! the biased seam with the next layernorm into f32 and into halves (`post_add_ln_rows_case`)
+def post_add_ln16_case(t : T?; var cp : auto(C)) {
+    post_add_ln_rows_case(t, cp, type<float16>)
 }
 
 //! canary's rel-plane attention on both head stamps vs the rel-pos loop with u / v biases, a row a lane: the idle lanes' rows
@@ -1589,14 +1635,11 @@ def cn_attn_rel_plane_case(t : T?; var cp : auto(C)) {
 struct private WdecKvWant {
     k : array<uint16>    //! the f16 keys at every position of the history then the batch, the half sentinel past it
     v : array<uint16>    //! ... the values, the v bias folded
-    kx : array<uint>     //! the CPU chain's transposed, hs^-0.25-scaled keys at the batch's positions alone, the NaN sentinel elsewhere
-    vx : array<uint>     //! ... its biased values
 }
 
-def private wdec_kv_store_want(hist, src, wn : array<float>; heads, hs, tstride, p0, rows, dim, d : int; kscale : float) : WdecKvWant {
+def private wdec_kv_store_want(hist, src, wn : array<float>; heads, hs, tstride, p0, rows, dim, d : int) : WdecKvWant {
     let n = heads * tstride * hs
-    var w <- WdecKvWant(k <- [for (_i in range(n)); uint16(F16_SENTINEL)], v <- [for (_i in range(n)); uint16(F16_SENTINEL)],
-        kx <- [for (_i in range(n)); NAN_SENTINEL_BITS], vx <- [for (_i in range(n)); NAN_SENTINEL_BITS])
+    var w <- WdecKvWant(k <- [for (_i in range(n)); uint16(F16_SENTINEL)], v <- [for (_i in range(n)); uint16(F16_SENTINEL)])
     for (h in range(heads)) {
         for (tt in range(p0 + rows)) {
             for (j in range(hs)) {
@@ -1605,39 +1648,29 @@ def private wdec_kv_store_want(hist, src, wn : array<float>; heads, hs, tstride,
                 let vrow = (tt < p0 ? hist[tt * dim + 2 * d + h * hs + j] : src[(tt - p0) * dim + 2 * d + h * hs + j]) + wn[d + h * hs + j]
                 w.k[pi] = uint16(f32_to_f16(srow))
                 w.v[pi] = uint16(f32_to_f16(vrow))
-                if (tt >= p0) {
-                    w.kx[(h * hs + j) * tstride + tt] = float_bits_to_uint(srow * kscale)
-                    w.vx[pi] = float_bits_to_uint(vrow)
-                }
             }
         }
     }
     return <- w
 }
 
+//! the chunk partials the attention stamp wrote, merged by the CPU combine
+def private wdec_partials_combined(cp : auto(C); pmsp, pyp, rows, heads, hs, nch : int) : array<float> {
+    var inscope pms <- cp |> plane_run(pmsp)
+    var inscope py <- cp |> plane_run(pyp)
+    return <- wdec_comb_ref(pms, py, rows, heads, hs, nch)
+}
+
 //! the K/V store's args over the cell's fused [q | k | v] rows: `rows` rows landing from position `p0`, the k slot or - `v` - the
-//! v slot with its bias row folded, in layout `mode`
-def private wdec_kv_args(rows, p0 : int; v : bool; mode : uint; kscale : float) : GkWdecKvArgs {
+//! v slot with its bias row folded
+def private wdec_kv_args(rows, p0 : int; v : bool) : GkWdecKvArgs {
     let d = WDEC_HEADS * int(WDEC_HS)
     return GkWdecKvArgs(rows = uint(rows), sstride = uint(3 * d), soff = uint(v ? 2 * d : d), nheads = uint(WDEC_HEADS), tstride = uint(WDEC_TSTRIDE),
-        p0 = uint(p0), dst_off = 0u, boff = uint(v ? d : 0), bias_on = v ? 1u : 0u, mode = mode, hs = WDEC_HS, kscale = kscale)
+        p0 = uint(p0), dst_off = 0u, boff = uint(v ? d : 0), bias_on = v ? 1u : 0u, hs = WDEC_HS)
 }
 
-//! the four K/V planes the store wrote - `kp` / `vp` the f16 ones, `kxp` / `vxp` the CPU chain's - each against its expected
-//! plane bit for bit, every slot
-def private wdec_kv_store_check(t : T?; cp : auto(C); kp, vp, kxp, vxp, nkv : int; want : WdecKvWant) {
-    var inscope k_dev <- cp |> plane_as(kp, type<uint16>, nkv)
-    var inscope v_dev <- cp |> plane_as(vp, type<uint16>, nkv)
-    var inscope kx_dev <- cp |> plane_as(kxp, type<uint>, nkv)
-    var inscope vx_dev <- cp |> plane_as(vxp, type<uint>, nkv)
-    check_exact(t, "tower_wdec_kv F16: the keys land [h][t][hs] at their positions, the history then the batch, the positions past it the sentinel", k_dev, want.k)
-    check_exact(t, "tower_wdec_kv F16: the values land with the bias row folded, the positions past the batch the sentinel", v_dev, want.v)
-    check_exact(t, "tower_wdec_kv KX: the CPU chain's transposed, hs^-0.25-scaled keys at the batch's positions alone", kx_dev, want.kx)
-    check_exact(t, "tower_wdec_kv VX: the CPU chain's biased values at the batch's positions alone", vx_dev, want.vx)
-}
-
-//! the whisper decoder's K/V store in its three layouts and the chunked attention pair over the planes it wrote: the causal
-//! rows across the chunk boundary, then - the partials refilled - the cross rows inside the first chunk with the second chunk's
+//! the whisper decoder's f16 K/V store and the chunked attention partials over it, merged by the CPU combine: the causal rows
+//! across the chunk boundary, then - the partials refilled - the cross rows inside the first chunk with the second chunk's
 //! partial empty; the causal-versus-cross and the scaled-keys controls
 def wdec_classes_case(t : T?; var cp : auto(C)) {
     cp |> cell_clear()
@@ -1649,7 +1682,6 @@ def wdec_classes_case(t : T?; var cp : auto(C)) {
     let rows = WDEC_ROWS
     let p0 = WDEC_P0
     let scale = 1.0 / sqrt(float(hs))
-    let kscale = wdec_kscale(int64(hs))
     let nkv = heads * tstride * hs
     let nch = (tstride + int(WDEC_CHUNK) - 1) / int(WDEC_CHUNK)
     var inscope src <- row_fill(rows * dim, 31, 5, 0.05, 2.3)        // the batch's fused [q | k | v] rows
@@ -1660,63 +1692,55 @@ def wdec_classes_case(t : T?; var cp : auto(C)) {
     let wp = cp |> in_(wn)
     let kp = cp |> out_words(int64(nkv) * 2l, F16_SENTINEL_BITS)
     let vp = cp |> out_words(int64(nkv) * 2l, F16_SENTINEL_BITS)
-    let kxp = cp |> out_(nkv)
-    let vxp = cp |> out_(nkv)
     let pmsp = cp |> out_(nch * heads * rows * 2)
     let pyp = cp |> out_(nch * heads * rows * hs)
-    let yp = cp |> out_(rows * d)
-    let ycp = cp |> out_(rows * d)
-    var pa_kh = wdec_kv_args(p0, 0, false, WDEC_KV_F16, kscale)
-    var pa_vh = wdec_kv_args(p0, 0, true, WDEC_KV_F16, kscale)
-    var pa_kb = wdec_kv_args(rows, p0, false, WDEC_KV_F16, kscale)
-    var pa_vb = wdec_kv_args(rows, p0, true, WDEC_KV_F16, kscale)
-    var pa_kx = wdec_kv_args(rows, p0, false, WDEC_KV_KX, kscale)
-    var pa_vx = wdec_kv_args(rows, p0, true, WDEC_KV_VX, kscale)
+    var pa_kh = wdec_kv_args(p0, 0, false)
+    var pa_vh = wdec_kv_args(p0, 0, true)
+    var pa_kb = wdec_kv_args(rows, p0, false)
+    var pa_vb = wdec_kv_args(rows, p0, true)
     var pa_as = GkWdecAttnArgs(dim = uint(dim), tstride = uint(tstride), len0 = uint(p0 + 1), causal = 1u, nheads = uint(heads),
         nrows = uint(rows), koff = 0u, voff = 0u, qboff = 0u, hs = uint(hs), scale = scale)
     var pa_ac = pa_as
     pa_ac.len0 = uint(WDEC_CROSS_KEYS)
     pa_ac.causal = 0u
-    var pa_c = GkWdecCombArgs(dim = uint(d), nchunks = uint(nch), nheads = uint(heads), nrows = uint(rows), hs = uint(hs))
     let wg_h = int64(round_up(p0 * d, WG) / WG)
     let wg_b = int64(round_up(rows * d, WG) / WG)
     let wg_attn = int64(nch * heads * rows)
-    let wg_comb = int64(heads * rows)
     cp |> cell_launch(t, "tower_wdec: the stores and the causal rows") $(var rl) {
         enc_tower_wdec_kv16_cls(rl, seats(fixed_array(histp, kp, wp)), pa_kh, wg_h)
         enc_tower_wdec_kv16_cls(rl, seats(fixed_array(histp, vp, wp)), pa_vh, wg_h)
         enc_tower_wdec_kv16_cls(rl, seats(fixed_array(srcp, kp, wp)), pa_kb, wg_b)
         enc_tower_wdec_kv16_cls(rl, seats(fixed_array(srcp, vp, wp)), pa_vb, wg_b)
-        enc_tower_wdec_kv_cls(rl, seats(fixed_array(srcp, kxp, wp)), pa_kx, wg_b)
-        enc_tower_wdec_kv_cls(rl, seats(fixed_array(srcp, vxp, wp)), pa_vx, wg_b)
         enc_tower_wdec_attn_part_cls(rl, seats(fixed_array(srcp, kp, vp, pmsp, pyp, wp)), pa_as, wg_attn)
-        enc_tower_wdec_attn_comb_cls(rl, seats(fixed_array(pmsp, pyp, yp)), pa_c, wg_comb)
     }
+    var inscope y_dev <- wdec_partials_combined(cp, pmsp, pyp, rows, heads, hs, nch)
     cp |> plane_refill(pmsp)
     cp |> plane_refill(pyp)
     cp |> cell_launch(t, "tower_wdec: the cross rows") $(var rl) {
         enc_tower_wdec_attn_part_cls(rl, seats(fixed_array(srcp, kp, vp, pmsp, pyp, wp)), pa_ac, wg_attn)
-        enc_tower_wdec_attn_comb_cls(rl, seats(fixed_array(pmsp, pyp, ycp)), pa_c, wg_comb)
     }
-    var inscope want <- wdec_kv_store_want(hist, src, wn, heads, hs, tstride, p0, rows, dim, d, kscale)
-    wdec_kv_store_check(t, cp, kp, vp, kxp, vxp, nkv, want)
+    var inscope yc_dev <- wdec_partials_combined(cp, pmsp, pyp, rows, heads, hs, nch)
+    var inscope want <- wdec_kv_store_want(hist, src, wn, heads, hs, tstride, p0, rows, dim, d)
     var inscope k_dev <- cp |> plane_as(kp, type<uint16>, nkv)
     var inscope v_dev <- cp |> plane_as(vp, type<uint16>, nkv)
-    var inscope y_dev <- cp |> plane_run(yp)
-    var inscope yc_dev <- cp |> plane_run(ycp)
+    check_exact(t, "tower_wdec_kv F16: the keys land [h][t][hs] at their positions, the history then the batch, the positions past it the sentinel", k_dev, want.k)
+    check_exact(t, "tower_wdec_kv F16: the values land with the bias row folded, the positions past the batch the sentinel", v_dev, want.v)
     var inscope y_ref <- wdec_attn_ref(src, k_dev, v_dev, wn, rows, dim, d, heads, hs, tstride, p0 + 1, 0, true, scale)
-    check_rows(t, "tower_wdec_attn part + comb, causal, across the chunk boundary vs the CPU form", y_dev, y_ref, BAR_APPROX, d, hs)
+    check_rows(t, "tower_wdec_attn_part, causal, across the chunk boundary, combined on the CPU, vs the CPU form", y_dev, y_ref, BAR_APPROX, d, hs)
     var inscope yc_ref <- wdec_attn_ref(src, k_dev, v_dev, wn, rows, dim, d, heads, hs, tstride, WDEC_CROSS_KEYS, 0, false, scale)
-    check_rows(t, "tower_wdec_attn part + comb, cross, over {WDEC_CROSS_KEYS} keys (the second chunk empty) vs the CPU form", yc_dev, yc_ref, BAR_APPROX, d, hs)
+    check_rows(t, "tower_wdec_attn_part, cross, over {WDEC_CROSS_KEYS} keys (the second chunk empty), combined on the CPU, vs the CPU form", yc_dev, yc_ref, BAR_APPROX, d, hs)
     check_exceeds(t, "tower_wdec_attn control: the causal rows are not the cross rows", y_dev, yc_ref, BAR_APPROX)
     var inscope ys_ref <- wdec_attn_ref(src, k_dev, v_dev, wn, rows, dim, d, heads, hs, tstride, p0 + 1, 0, true, scale * 2.0)
     check_exceeds(t, "tower_wdec_attn control: the keys scaled twice move the rows", y_dev, ys_ref, BAR_APPROX)
 }
 
-let private FUSED_PAIRS = 4          //! the fused cell's Q8_0 pairs: the separate pass's at an even index, the fused stamp's at the odd one after it
+let private FUSED_PAIRS = 3          //! the fused cell's Q8_0 pairs: the separate pass's at an even index, the fused stamp's at the odd one after it
 let private FUSED_BIAS_PAIR = 2      //! the bias arm's pair, whose planes are the ff-wide hidden's
+let private FUSED_COMB = 2 * FUSED_PAIRS   //! the fused attention combine's Q8_0 planes, past the pairs: it has no separate pass
+let private FUSED_PLANES = FUSED_COMB + 1
 
-//! The fused cell's planes: the separate passes' and the fused stamps' inputs and outputs, and the four Q8_0 pairs
+//! The fused cell's planes: the separate passes' and the fused stamps' inputs and outputs, the three Q8_0 pairs and the fused
+//! combine's Q8_0 planes
 struct private FusedPlanes {
     x : int
     x2 : int
@@ -1724,14 +1748,13 @@ struct private FusedPlanes {
     xb : int
     xb2 : int
     y : int
-    yc : int
     h : int
     h2 : int
     wn : int
     pms : int
     py : int
-    q : int[8]
-    s : int[8]
+    q : int[FUSED_PLANES]
+    s : int[FUSED_PLANES]
 }
 
 //! the elements of Q8_0 pair `i`'s source: the hidden's for the bias arm, the rows' for the others
@@ -1743,7 +1766,8 @@ def private q8_slack(n : int) : tuple<words : int; blocks : int> {
     return (words = lanes - n / 4, blocks = lanes / 8 - n / int(kq_elems(KqFmt.q8)))
 }
 
-//! the four fused row passes and their separate twins in the Vulkan cell's order, the separate passes' requant `TowerClampRq`
+//! the four fused row passes and the separate twins of the first three in the Vulkan cell's order, the separate passes' requant
+//! `TowerClampRq`
 def private fused_rq_encode(var rl : auto(R); b : FusedPlanes; d, rows, nch : int) {
     let q8e = int(kq_elems(KqFmt.q8))
     let ff = 4 * d
@@ -1769,9 +1793,7 @@ def private fused_rq_encode(var rl : auto(R); b : FusedPlanes; d, rows, nch : in
     enc_tower_bias_act_cls(rl, seats(fixed_array(b.h, b.wn)), pa_bias, wg4h)
     enc_tower_clamp_rq_cls(rl, seats(fixed_array(b.h, b.q[4], b.s[4])), pa_rqh, wg4h)
     enc_tower_bias_act_rq_cls(rl, seats(fixed_array(b.h2, b.wn, b.q[5], b.s[5])), pa_biasrq, wg4h)
-    enc_tower_wdec_attn_comb_cls(rl, seats(fixed_array(b.pms, b.py, b.yc)), pa_c, wg_comb)
-    enc_tower_clamp_rq_cls(rl, seats(fixed_array(b.yc, b.q[6], b.s[6])), pa_rq, wg4)
-    enc_tower_wdec_attn_comb_rq_cls(rl, seats(fixed_array(b.pms, b.py, b.q[7], b.s[7])), pa_c, wg_comb)
+    enc_tower_wdec_attn_comb_rq_cls(rl, seats(fixed_array(b.pms, b.py, b.q[FUSED_COMB], b.s[FUSED_COMB])), pa_c, wg_comb)
 }
 
 //! every partial's exp-sum (the odd slot of its [max | sum] pair) made positive, as a softmax's is: the combine divides by their total
@@ -1789,9 +1811,9 @@ def private pair_vs_cpu(t : T?; tag : string; qs : array<array<int8>>; ss : arra
     check_q8(t, "{tag}, the fused stamp, vs the CPU form requantized", qs[2 * pair + 1], ss[2 * pair + 1], want.q, want.s, APPROX_REL, 1)
 }
 
-//! the four fused row passes at row width `d` (a 64-multiple), `rows` and `nch` chunks, each byte for byte and scale for scale
-//! against the pass then `TowerClampRq`, every pass and stamp held to its CPU form as well, a poisoned input moving each fused
-//! stamp's bytes
+//! the four fused row passes at row width `d` (a 64-multiple), `rows` and `nch` chunks, the first three byte for byte and scale
+//! for scale against the pass then `TowerClampRq`, every pass and stamp held to its CPU form as well, a poisoned input moving
+//! each fused stamp's bytes
 def private wdec_fused_rq_shape(t : T?; var cp : auto(C); d, rows, nch : int; twins_exact : bool) {   // nolint:STYLE038 — one flat gate over the four fused classes: the fixture, the pairs, the oracles and their poisons
     cp |> cell_clear()
     let q8e = int(kq_elems(KqFmt.q8))
@@ -1815,13 +1837,12 @@ def private wdec_fused_rq_shape(t : T?; var cp : auto(C); d, rows, nch : int; tw
     b.xb = cp |> out_(nd)
     b.xb2 = cp |> out_(nd)
     b.y = cp |> in_(y)
-    b.yc = cp |> out_(nd)
     b.h = cp |> io_(hrows)
     b.h2 = cp |> in_(hrows)
     b.wn = cp |> in_(wn)
     b.pms = cp |> in_(pms)
     b.py = cp |> in_(py)
-    for (i in range(2 * FUSED_PAIRS)) {
+    for (i in range(FUSED_PLANES)) {
         let n = pair_elems(i, nd, nff)
         let sl = q8_slack(n)
         b.q[i] = cp |> out_words(int64(n + 4 * sl.words), I8_SENTINEL_BITS)
@@ -1832,9 +1853,9 @@ def private wdec_fused_rq_shape(t : T?; var cp : auto(C); d, rows, nch : int; tw
     }
     var qs : array<array<int8>>
     var ss : array<array<float>>
-    qs |> reserve(2 * FUSED_PAIRS)
-    ss |> reserve(2 * FUSED_PAIRS)
-    for (i in range(2 * FUSED_PAIRS)) {
+    qs |> reserve(FUSED_PLANES)
+    ss |> reserve(FUSED_PLANES)
+    for (i in range(FUSED_PLANES)) {
         let n = pair_elems(i, nd, nff)
         let sl = q8_slack(n)
         qs |> emplace(cp |> plane_as(b.q[i], type<int8>, n))
@@ -1847,7 +1868,6 @@ def private wdec_fused_rq_shape(t : T?; var cp : auto(C); d, rows, nch : int; tw
     var inscope xb_dev <- cp |> plane_run(b.xb)
     var inscope xb2_dev <- cp |> plane_run(b.xb2)
     var inscope h_dev <- cp |> plane_run(b.h)
-    var inscope yc_dev <- cp |> plane_run(b.yc)
     let names <- ["layernorm", "post-add + next norm", "bias + tanh GELU", "attention combine"]
     for (i in range(FUSED_PAIRS)) {
         if (twins_exact) {
@@ -1857,6 +1877,7 @@ def private wdec_fused_rq_shape(t : T?; var cp : auto(C); d, rows, nch : int; tw
         }
         check_written(t, "{names[i]} ({shape}): every block written", qs[2 * i + 1], I8_SENTINEL)
     }
+    check_written(t, "{names[3]} ({shape}): every block written", qs[FUSED_COMB], I8_SENTINEL)
     check_exact(t, "the fused post-add ({shape}) updates the residual rows in place as the separate pass does", x3, x2)
     var inscope xb_ref <- plane_of(nd, 0.0)
     layernorm_batch(xb_ref, x, wn, 0l, int64(d), int64(d), int64(rows), ROWS_EPS)
@@ -1872,11 +1893,11 @@ def private wdec_fused_rq_shape(t : T?; var cp : auto(C); d, rows, nch : int; tw
     gelu_tanh_lut_batch(h_ref, int64(ff), int64(rows))
     check_rows(t, "the bias + tanh GELU ({shape}) vs add_bias_rows + gelu_tanh_lut_batch", h_dev, h_ref, BAR_APPROX, ff)
     var inscope yc_ref <- wdec_comb_ref(pms, py, rows, heads, hs, nch)
-    check_rows(t, "the attention combine ({shape}) vs the CPU combine over the chunk partials", yc_dev, yc_ref, BAR_APPROX, d, hs)
     pair_vs_cpu(t, "{names[0]} ({shape})", qs, ss, 0, xb_ref, d, rows)
     pair_vs_cpu(t, "{names[1]} ({shape})", qs, ss, 1, xb2_ref, d, rows)
     pair_vs_cpu(t, "{names[2]} ({shape})", qs, ss, FUSED_BIAS_PAIR, h_ref, ff, rows)
-    pair_vs_cpu(t, "{names[3]} ({shape})", qs, ss, 3, yc_ref, d, rows)
+    var inscope yc_want <- q8_rows_ref(yc_ref, d, rows)
+    check_q8(t, "{names[3]} ({shape}), the fused stamp, vs the CPU combine over the chunk partials requantized", qs[FUSED_COMB], ss[FUSED_COMB], yc_want.q, yc_want.s, APPROX_REL, 1)
     x[7]++
     y[7 + d]++
     hrows[3]++
@@ -1886,8 +1907,8 @@ def private wdec_fused_rq_shape(t : T?; var cp : auto(C); d, rows, nch : int; tw
     cp |> plane_upload(b.y, y)
     cp |> plane_upload(b.h2, hrows)
     cp |> plane_upload(b.py, py)
-    for (i in range(2 * FUSED_PAIRS)) {
-        if (i % 2 == 1) {
+    for (i in range(FUSED_PLANES)) {
+        if (i % 2 == 1 || i == FUSED_COMB) {
             cp |> plane_refill(b.q[i])
             cp |> plane_refill(b.s[i])
         }
@@ -1895,8 +1916,8 @@ def private wdec_fused_rq_shape(t : T?; var cp : auto(C); d, rows, nch : int; tw
     cp |> cell_launch(t, "the fused row passes over the poisoned inputs ({shape})") $(var rl) {
         fused_rq_encode(rl, b, d, rows, nch)
     }
-    for (i in range(2 * FUSED_PAIRS)) {
-        if (i % 2 == 1) {
+    for (i in range(FUSED_PLANES)) {
+        if (i % 2 == 1 || i == FUSED_COMB) {
             let n = pair_elems(i, nd, nff)
             var inscope qr <- cp |> plane_as(b.q[i], type<int8>, n)
             var inscope sr <- cp |> plane_run(b.s[i])
@@ -1911,7 +1932,7 @@ def private wdec_fused_rq_shape(t : T?; var cp : auto(C); d, rows, nch : int; tw
 
 //! the layernorm, the post-add, the bias-activation and the attention combine fused with the Q8_0 requant, at the other cells'
 //! width over two chunks, whisper tiny's (the strided loops' partial tail) and turbo's (the block pass's second trip)
-//! `twins_exact` holds the fused stamp to the separate pass's bytes; a fast-math home passes false and gets a quant step
+//! `twins_exact` holds the first three fused stamps to the separate passes' bytes; a fast-math home passes false and gets a quant step
 def wdec_fused_rq_case(t : T?; var cp : auto(C); twins_exact : bool) {
     wdec_fused_rq_shape(t, cp, ROWS_D, ROWS_N, 2, twins_exact)
     wdec_fused_rq_shape(t, cp, 384, ROWS_N, 1, twins_exact)

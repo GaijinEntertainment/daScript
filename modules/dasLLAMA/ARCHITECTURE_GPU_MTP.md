@@ -157,7 +157,7 @@ drafted position refuses every round past the first draft.
 **A depth-1 greedy round on any table the device gathers is one command buffer.** The draft seat parks the
 draft step (`g_v_chain`: opened and poked, uncommitted) and answers the committed token as the draft's placeholder,
 which the host prep embeds into row 1; the verify seat encodes the parked draft's body ahead of its rows on its own
-serial encoder, lands the winner in the step's `btok` (`enc_argmax`), embeds that slot over row 1 of its rows and of the
+serial encoder, lands the winner in the step's `btok` (`enc_argmax_two_pass`), embeds that slot over row 1 of its rows and of the
 head's cat image on the device (`enc_embed_dev`), and after the join writes the winner into `s.mtp_vbatch[1]` - the
 depth-1 step reads the draft back from there - and lands the draft row's K/V to the host cache as the slow draft's
 landing does; one commit, one join, no readback between the draft and the verify (`metal_mtp_chained_rounds` counts the

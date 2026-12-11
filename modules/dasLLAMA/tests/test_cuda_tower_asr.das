@@ -24,21 +24,21 @@ require strings   // find: the refusal cell's words
 require _cuda_cell
 require _discrete_cells
 
-[test(description = "The whisper decoder K/V store in its three layouts and the chunked causal and cross attention pair on the CUDA home match the CPU decoder forms, with causal-versus-cross and scaled-keys controls")]
+[test(description = "The whisper decoder K/V store into the f16 plane and the chunked causal and cross attention partials, merged by the CPU combine, on the CUDA home match the CPU decoder forms, with causal-versus-cross and scaled-keys controls")]
 def test_cud_wdec_classes(t0 : T?) {
-    t0 |> run("the whisper decoder's K/V store and chunked attention pair on the CUDA home == the CPU decoder forms") <| @(t : T?) {
-        return if (!cuda_up(t) || !stamps_built(t, ensure_tower_wdec_kv_cls() && ensure_tower_wdec_kv16_cls() && ensure_tower_wdec_attn_part_cls() && ensure_tower_wdec_attn_comb_cls(), "the K/V store and attention stamps"))
+    t0 |> run("the whisper decoder's f16 K/V store and chunked attention partials on the CUDA home == the CPU decoder forms") <| @(t : T?) {
+        return if (!cuda_up(t) || !stamps_built(t, ensure_tower_wdec_kv16_cls() && ensure_tower_wdec_attn_part_cls(), "the K/V store and attention stamps"))
         with_cu_planes() $(var cp) {
             wdec_classes_case(t, cp)
         }
     }
 }
 
-[test(description = "The layernorm, post-add, bias-activation and attention combine fused with the Q8_0 requant on the CUDA home land within a quant step of the separate pass then requant, and match the CPU forms, at three widths incl. whisper tiny and turbo")]
+[test(description = "The layernorm, post-add and bias-activation fused with the Q8_0 requant on the CUDA home land within a quant step of the separate pass then requant, and they and the attention combine fused with the requant match the CPU forms, at three widths incl. whisper tiny and turbo")]
 def test_cud_wdec_fused_rq(t0 : T?) {
-    t0 |> run("the layernorm, the post-add, the bias-activation and the attention combine fused with the Q8_0 requant on the CUDA home: within a quant step of the pass then the requant, == the CPU forms, at the other cells' width, whisper tiny's and turbo's") <| @(t : T?) {
+    t0 |> run("the layernorm, the post-add, the bias-activation and the attention combine fused with the Q8_0 requant on the CUDA home: the first three within a quant step of the pass then the requant, all == the CPU forms, at the other cells' width, whisper tiny's and turbo's") <| @(t : T?) {
         return if (!cuda_up(t) || !stamps_built(t, ensure_tower_ln_rq_cls() && ensure_tower_post_add_ln_rq_cls() && ensure_tower_bias_act_rq_cls() && ensure_tower_wdec_attn_comb_rq_cls()
-            && ensure_tower_ln_cls() && ensure_tower_post_add_ln_cls() && ensure_tower_bias_act_cls() && ensure_tower_clamp_rq_cls() && ensure_tower_wdec_attn_comb_cls(), "the fused row passes and their separate twins"))
+            && ensure_tower_ln_cls() && ensure_tower_post_add_ln_cls() && ensure_tower_bias_act_cls() && ensure_tower_clamp_rq_cls(), "the fused row passes and their separate twins"))
         with_cu_planes() $(var cp) {
             wdec_fused_rq_case(t, cp, false)   // NVRTC compiles the home's kernels under fast math
         }

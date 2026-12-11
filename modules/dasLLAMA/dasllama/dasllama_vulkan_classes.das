@@ -8794,20 +8794,9 @@ class TowerFeatShuffle : GkFeatShuffle {
     }
 }
 
-//! the whisper decoder's K/V stores, on the template both homes stamp (the modes by push)
-[vk_dispatch(name = "tower_wdec_kv_cls", grid = "wgs", params = "wgs : int64"), arch(at = "../ARCHITECTURE_GPU_TOWER_VULKAN.md#vk-asr-decoder")]
-class TowerWdecKv : GkWdecKv {
-    [spirv_kernel(local_size_x = 256, name = "tower_wdec_kv_cls_spv")]
-    def run {
-        wdec_kv_body()
-    }
-}
-
-//! ... the resident f16 plane
-[vk_dispatch(name = "tower_wdec_kv16_cls", grid = "wgs", params = "wgs : int64")]
+//! the whisper decoder's K/V stores into the resident f16 plane, on the template both homes stamp
+[vk_dispatch(name = "tower_wdec_kv16_cls", grid = "wgs", params = "wgs : int64"), arch(at = "../ARCHITECTURE_GPU_TOWER_VULKAN.md#vk-asr-decoder")]
 class TowerWdecKv16 : GkWdecKv {
-    override OUT16 = true
-
     [spirv_kernel(local_size_x = 256, name = "tower_wdec_kv16_cls_spv")]
     def run {
         wdec_kv_body()
@@ -8822,17 +8811,6 @@ class TowerWdecAttnPart : GkWdecAttnPart {
     [spirv_kernel(local_size_x = 128, name = "tower_wdec_attn_part_cls_spv")]
     def run {
         wdec_attn_part_body()
-    }
-}
-
-//! the whisper decoder's attention combine, the f32 store, on the template both homes stamp (GkWdecAttnComb)
-[vk_dispatch(name = "tower_wdec_attn_comb_cls", kernel = "run", grid = "wgs", params = "wgs : int64"), arch(at = "../ARCHITECTURE_GPU_TOWER_VULKAN.md#vk-asr-decoder")]
-class TowerWdecAttnComb : GkWdecAttnComb {
-    override HS = 64u
-
-    [spirv_kernel(local_size_x = 64, name = "tower_wdec_attn_comb_cls_spv")]
-    def run {
-        wdec_attn_comb_body()
     }
 }
 

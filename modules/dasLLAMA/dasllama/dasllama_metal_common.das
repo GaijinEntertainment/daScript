@@ -212,8 +212,7 @@ var g_pso_head_pad : MetalComputePipeline?   //!< the vision towers' head pad on
 var g_pso_head_unpad : MetalComputePipeline?   //!< and the compact rows back off it
 var g_pso_geglu_quick : MetalComputePipeline?  // gemma4v: GEGLU-quick, f16-table form
 var g_pso_f32mm : MetalComputePipeline?
-var g_pso_wdec_kv : MetalComputePipeline?    // the whisper decoder's K/V stores in the CPU chain's f32 layouts
-var g_pso_wdec_kv_h : MetalComputePipeline?  // ... into the resident f16 K/V memory (the decode step's append rides it)
+var g_pso_wdec_kv_h : MetalComputePipeline?  // the whisper decoder's K/V stores into the resident f16 K/V memory (the decode step's append rides it)
 var g_pso_im2col2d : MetalComputePipeline?    // the qwen3a conv2d im2col (k=3, s=2, p=1)
 var g_pso_wdec_attn_part : MetalComputePipeline?  // the chunked online-softmax partial
 var g_pso_wdec_attn_comb : MetalComputePipeline?  // the log-sum-exp chunk merge
@@ -250,7 +249,6 @@ var g_pso_qknorm : MetalComputePipeline?    // per-head QK RMSNorm prepass (MSL 
 var g_pso_dn_ba : MetalComputePipeline?     // DeltaNet β/α batched narrow GEMV (prefill-only dispatch)
 var g_pso_moe_router_b : MetalComputePipeline?   // position-blocked router / f32-slab GEMV (prefill-only dispatch)
 
-var g_pso_argmax : MetalComputePipeline?
 var g_pso_argmax_rows : MetalComputePipeline?   // the same-slab verify's per-row accept-walk argmax
 var g_pso_argmax_slices : MetalComputePipeline?   //!< the two-pass argmax: a row's vocab folded a slice a threadgroup
 var g_pso_argmax_merge : MetalComputePipeline?    //!< ... and the slices folded a row

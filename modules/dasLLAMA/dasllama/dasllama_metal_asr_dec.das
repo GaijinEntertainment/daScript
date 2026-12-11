@@ -104,7 +104,7 @@ def metal_wdec_shutdown {
 
 [cold_path]   // per-window bring-up: the registry/prefill inits are latched-flag cheap
 def private metal_wdec_init : bool =>
-    !g_wd_failed && metal_common_init() && metal_prefill_pso_init() && g_pso_wdec_kv != null && g_pso_wdec_kv_h != null
+    !g_wd_failed && metal_common_init() && metal_prefill_pso_init() && g_pso_wdec_kv_h != null
 
 //! The decoder weights of a Metal-flavored model bound once off its image's pieces (`#tower-dev-block`): the 34B blob the bake
 //! gathered, its region offsets, then the per-model state; false where a piece is missing
@@ -290,10 +290,10 @@ def private metal_whisper_cross_kv(w : WhisperModel; var ds : DecoderState; enc_
             }
             pf_enc_q8_mm(enc, g_wd_mblob, g_wd_boffs[l * WD_MATS + 5l], bx, bxh, btmp, u_d, u_d, mp, d, d)
             //! f16 twins unscaled (the attention's `scale` carries hs^-0.5); cv's bias folds in
-            var kv_k = GkWdecKvArgs(rows = uint(ta), sstride = uint(d), soff = 0u, nheads = uint(d / hs), tstride = uint(ta), p0 = 0u, dst_off = uint(l * d * ta), boff = 0u, bias_on = 0u, mode = WDEC_KV_F16, hs = uint(hs), kscale = wdec_kscale(hs))
+            var kv_k = GkWdecKvArgs(rows = uint(ta), sstride = uint(d), soff = 0u, nheads = uint(d / hs), tstride = uint(ta), p0 = 0u, dst_off = uint(l * d * ta), boff = 0u, bias_on = 0u, hs = uint(hs))
             enc_wdec_kv_h(enc, btmp, g_wd_bkxr, bblobf, kv_k, d * ta)
             pf_enc_q8_mm(enc, g_wd_mblob, g_wd_boffs[l * WD_MATS + 6l], bx, bxh, btmp, u_d, u_d, mp, d, d)
-            var kv_v = GkWdecKvArgs(rows = uint(ta), sstride = uint(d), soff = 0u, nheads = uint(d / hs), tstride = uint(ta), p0 = 0u, dst_off = uint(l * d * ta), boff = uint(lo.cv_b), bias_on = 1u, mode = WDEC_KV_F16, hs = uint(hs), kscale = wdec_kscale(hs))
+            var kv_v = GkWdecKvArgs(rows = uint(ta), sstride = uint(d), soff = 0u, nheads = uint(d / hs), tstride = uint(ta), p0 = 0u, dst_off = uint(l * d * ta), boff = uint(lo.cv_b), bias_on = 1u, hs = uint(hs))
             enc_wdec_kv_h(enc, btmp, g_wd_bvxr, bblobf, kv_v, d * ta)
         }
     }
@@ -387,7 +387,7 @@ def private metal_whisper_decode(w : WhisperModel; var ds : DecoderState; toks :
             if (n == 1l) {   // the fused-QKV GEMV: the q,k,v regions sit contiguous in the driver's blob
                 enc_gemv(enc, g_wd_mblob, g_wd_boffs[bo], g_wd_sxb, g_wd_sq, u_d, u_3d, 3l * d)
                 // dim = the SOURCE row stride: the k/v column blocks sit in the fused 3d-wide rows
-                var kv_s = GkWdecKvArgs(rows = uint(n), sstride = uint(3l * d), soff = uint(d), nheads = uint(hh), tstride = uint(tmax), p0 = uint(p0), dst_off = uint(l * d * tmax), boff = 0u, bias_on = 0u, mode = WDEC_KV_F16, hs = uint(hs), kscale = wdec_kscale(hs))
+                var kv_s = GkWdecKvArgs(rows = uint(n), sstride = uint(3l * d), soff = uint(d), nheads = uint(hh), tstride = uint(tmax), p0 = uint(p0), dst_off = uint(l * d * tmax), boff = 0u, bias_on = 0u, hs = uint(hs))
                 enc_wdec_kv_h(enc, g_wd_sq, g_wd_bkc, bblobf, kv_s, n * d)
                 kv_s.soff = uint(2l * d)
                 kv_s.boff = uint(lo.v_b)
@@ -397,7 +397,7 @@ def private metal_whisper_decode(w : WhisperModel; var ds : DecoderState; toks :
                 wd_mm(enc, g_wd_boffs[bo], g_wd_sxb, g_wd_sq, u_d, u_d, d, d, n)
                 wd_mm(enc, g_wd_boffs[bo + 1l], g_wd_sxb, g_wd_sk, u_d, u_d, d, d, n)
                 wd_mm(enc, g_wd_boffs[bo + 2l], g_wd_sxb, g_wd_sv, u_d, u_d, d, d, n)
-                var kv_s = GkWdecKvArgs(rows = uint(n), sstride = uint(d), soff = 0u, nheads = uint(hh), tstride = uint(tmax), p0 = uint(p0), dst_off = uint(l * d * tmax), boff = 0u, bias_on = 0u, mode = WDEC_KV_F16, hs = uint(hs), kscale = wdec_kscale(hs))
+                var kv_s = GkWdecKvArgs(rows = uint(n), sstride = uint(d), soff = 0u, nheads = uint(hh), tstride = uint(tmax), p0 = uint(p0), dst_off = uint(l * d * tmax), boff = 0u, bias_on = 0u, hs = uint(hs))
                 enc_wdec_kv_h(enc, g_wd_sk, g_wd_bkc, bblobf, kv_s, n * d)
                 kv_s.boff = uint(lo.v_b)
                 kv_s.bias_on = 1u
