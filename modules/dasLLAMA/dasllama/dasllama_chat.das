@@ -188,16 +188,19 @@ def private chat_template_of_kind(kind : string) : ChatTemplate {
 //! the literal system text of the first `opener` ... `<|im_end|>` span of a template that holds no Jinja expression;
 //! `quoted`: the span sits inside a string literal, where a quote ends the literal and an expression follows
 def private chatml_literal_system(src, opener : string; quoted : bool) : string {
-    var at = find(src, opener)
-    while (at >= 0) {
-        let from = at + length(opener)
-        let to = find(src, "<|im_end|>", from)
-        break if (to < 0)
-        let text = chatml_literal(src, from, to, quoted)
-        return text if (!empty(text))
-        at = find(src, opener, at + 1)
+    var text = ""
+    peek_data(src) $(d) {
+        var at = find(d, opener)
+        while (at >= 0) {
+            let from = at + length(opener)
+            let to = find(d, "<|im_end|>", from)
+            break if (to < 0)
+            text = chatml_literal(src, from, to, quoted)
+            break if (!empty(text))
+            at = find(d, opener, at + 1)
+        }
     }
-    return ""
+    return text
 }
 
 //! `src[from, to)` where it is literal text, "" where a Jinja expression sits in it (the caller's own system turn)

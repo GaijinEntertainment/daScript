@@ -160,10 +160,12 @@ def test_no_llvm_set_is_in_bounds(t : T?) {
 
 def private count_of(s : string; needle : string) : int {
     var n = 0
-    var at = find(s, needle, 0)
-    while (at >= 0) {
-        n++
-        at = find(s, needle, at + length(needle))
+    peek_data(s) $(d) {
+        var at = find(d, needle, 0)
+        while (at >= 0) {
+            n++
+            at = find(d, needle, at + length(needle))
+        }
     }
     return n
 }

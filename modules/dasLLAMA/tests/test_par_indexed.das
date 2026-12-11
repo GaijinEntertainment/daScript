@@ -204,10 +204,12 @@ def private spawn_root(single : string; var output : string&) : int {
 
 def private count_of(haystack, needle : string) : int {
     var n = 0
-    var at = find(haystack, needle)
-    while (at >= 0) {
-        n++
-        at = find(haystack, needle, at + length(needle))
+    peek_data(haystack) $(d) {
+        var at = find(d, needle)
+        while (at >= 0) {
+            n++
+            at = find(d, needle, at + length(needle))
+        }
     }
     return n
 }

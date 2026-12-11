@@ -452,8 +452,10 @@ def private check_find(t : T?; name : string; d : array<uint8>) {
         t |> equal(find(d, nd), find(s, nd), "find({name},[{nd}])")
         t |> equal(rfind(d, nd), rfind(s, nd), "rfind({name},[{nd}])")
         for (st in starts) {
-            t |> equal(find(d, nd, st), find(s, nd, st), "find({name},[{nd}],{st})")
-            t |> equal(rfind(d, nd, st), rfind(s, nd, st), "rfind({name},[{nd}],{st})")
+            t |> equal(find(d, nd, st), find(s, nd, st), // nolint:PERF031 the reference
+                       "find({name},[{nd}],{st})")
+            t |> equal(rfind(d, nd, st), rfind(s, nd, st), // nolint:PERF031 the reference
+                       "rfind({name},[{nd}],{st})")
         }
     }
 }
@@ -468,7 +470,8 @@ def private check_find_char(t : T?; name : string; d : array<uint8>) {
     for (ch in chars) {
         t |> equal(find(d, ch), find(s, ch), "find_char({name},{ch})")
         for (st in starts) {
-            t |> equal(find(d, ch, st), find(s, ch, st), "find_char({name},{ch},{st})")
+            t |> equal(find(d, ch, st), find(s, ch, st), // nolint:PERF031 the reference
+                       "find_char({name},{ch},{st})")
         }
     }
 }
@@ -494,10 +497,11 @@ def private check_starts_with_at(t : T?; name : string; d : array<uint8>) {
     var inscope lens <- [0u, 1u, 3u, 100u]
     for (cmp in needles) {
         for (off in offs) {
-            t |> equal(starts_with(d, off, cmp), starts_with(s, off, cmp),
+            t |> equal(starts_with(d, off, cmp), starts_with(s, off, cmp), // nolint:PERF031
                        "starts_with({name},{off},[{cmp}])")
             for (cl in lens) {
-                t |> equal(starts_with(d, off, cmp, cl), starts_with(s, off, cmp, cl),
+                let ref = starts_with(s, off, cmp, cl) // nolint:PERF031 the reference
+                t |> equal(starts_with(d, off, cmp, cl), ref,
                     "starts_with({name},{off},[{cmp}],{cl})")
             }
         }

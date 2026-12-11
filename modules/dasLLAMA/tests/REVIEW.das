@@ -389,12 +389,12 @@ def private field_literals(text, field : string) : array<string> {
     peek_data(text) $(d) {
         var from = 0
         while (true) {
-            let at = find(text, lead, from)
+            let at = find(d, lead, from)
             break if (at < 0)
             from = at + 1
             continue if (is_ident_byte(byte_at(text, at - 1)))
             let open = at + length(lead)
-            let close = find(text, "\"", open)
+            let close = find(d, "\"", open)
             if (close > open) {
                 out |> push(slice(d, open, close))
             }
@@ -619,7 +619,7 @@ def private source_fns(file, text : string; mark_own : bool = true) : array<Sour
 def private own_load_marker(var f : SourceFn; file, text, head : string) {
     var from = 0
     while (true) {
-        let at = find(head, "own_load(", from)
+        let at = find(head, "own_load(", from) // nolint:PERF031 - one function's text
         break if (at < 0)
         from = at + 1
         continue if (is_ident_byte(byte_at(head, at - 1)) || at == 0 || (head |> starts_with("private ") && at == 8))
@@ -656,7 +656,7 @@ def private call_sites(text, call : string) : array<int> {
     peek_data(text) $(d) {
         var from = 0
         while (true) {
-            let at = find(text, "{call}(", from)
+            let at = find(d, "{call}(", from)
             break if (at < 0)
             from = at + 1
             continue if (is_ident_byte(byte_at(text, at - 1)) || byte_at(text, at - 1) == '.')
@@ -1032,7 +1032,7 @@ def private check_block_rows(files : array<string>) {
         for (call in BLOCKS) {
             var from = 0
             while (true) {
-                let at = find(text, "{call}(t, ", from)
+                let at = find(text, "{call}(t, ", from) // nolint:PERF031 - read once
                 break if (at < 0)
                 from = at + 1
                 continue if (is_ident_byte(byte_at(text, at - 1)))
@@ -1072,15 +1072,19 @@ let private FAMILY_TAG = ("a block (`with_cpu_and_gpu_model`, `with_model_once`)
 //! whether every function of `fns` that calls `fns[held]` - one at least - calls `family_on` ahead of that call
 def private callers_tag_family(text : string; fns : array<SourceFn>; held : int) : bool {
     var callers = 0
-    for (g, gi in fns, count()) {
-        continue if (gi == held)
-        let at = word_index(text, fns[held].name, g.start)
-        continue if (at < 0 || at >= g.stop)
-        callers++
-        let tag = find(text, "family_on(", g.start)
-        return false if (tag < 0 || tag >= at)
+    var tagged = true
+    peek_data(text) $(d) {
+        for (g, gi in fns, count()) {
+            continue if (gi == held)
+            let at = word_index(text, fns[held].name, g.start)
+            continue if (at < 0 || at >= g.stop)
+            callers++
+            let tag = find(d, "family_on(", g.start)
+            tagged = tag >= 0 && tag < at
+            break if (!tagged)
+        }
     }
-    return callers > 0
+    return tagged && callers > 0
 }
 
 //! Each block of `blocks` (`load_once_blocks` over `files`) carries a family: its file is a family row's or a fixture of

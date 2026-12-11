@@ -188,7 +188,7 @@ def private pointers_in_line(line : string; scan_start, lineno : int; folder : s
         let len = length(d)
         var from = scan_start
         while (true) {
-            let ext = find(line, ".md#", from)
+            let ext = find(d, ".md#", from)
             break if (ext < 0)
             let hash = ext + 3
             var start = ext
@@ -202,9 +202,10 @@ def private pointers_in_line(line : string; scan_start, lineno : int; folder : s
             from = stop
             // prose `.md#` (no path or no name) and a web URL (`/`-led, or a dotted first segment) are not pointers; `./` and `../` lead a relative path
             continue if (stop == hash + 1 || start == ext || int(d[start]) == '/')
-            let first_slash = find(line, "/", start)
+            let first_slash = find(d, "/", start)
             let first_seg = first_slash > start ? slice(d, start, first_slash) : ""
-            continue if (first_slash > start && first_slash < ext && first_seg != "." && first_seg != ".." && find(line, ".", start) < first_slash)
+            continue if (first_slash > start && first_slash < ext && first_seg != "."
+                && first_seg != ".." && find(d, ".", start) < first_slash)
             out |> push(ArchCitation(line = lineno, raw = slice(d, start, stop),
                 anchor = slice(d, hash + 1, stop),
                 doc = resolve_pointer_doc(folder, slice(d, start, hash))))
@@ -270,18 +271,20 @@ def private das_arch_matches(file, text : string; commented : bool) : array<Arch
     return <- out if (empty(raws))
     let positions <- positions_of_offsets(text, offsets)
     let folder = dir_name(file)
-    for (raw, off, pos in raws, offsets, positions) {
-        let slashes = find(text, "//", pos.line_start)
-        continue if ((slashes >= 0 && slashes < off) != commented)
-        let hash = find(raw, "#")
-        if (hash <= 0 || hash == length(raw) - 1) {
-            // shape, not resolution: the compiler rejects this on a function, but a structure
-            // takes the marker unvalidated (one annotation per name), so the scan owns it there
-            out |> push(ArchCitation(line = pos.line, raw = raw))
-            continue
+    peek_data(text) $(d) {
+        for (raw, off, pos in raws, offsets, positions) {
+            let slashes = find(d, "//", pos.line_start)
+            continue if ((slashes >= 0 && slashes < off) != commented)
+            let hash = find(raw, "#")
+            if (hash <= 0 || hash == length(raw) - 1) {
+                // shape, not resolution: the compiler rejects this on a function, but a structure
+                // takes the marker unvalidated (one annotation per name), so the scan owns it there
+                out |> push(ArchCitation(line = pos.line, raw = raw))
+                continue
+            }
+            out |> push(ArchCitation(line = pos.line, raw = raw, anchor = slice(raw, hash + 1),
+                doc = arch_path(path_join(folder, slice(raw, 0, hash)))))
         }
-        out |> push(ArchCitation(line = pos.line, raw = raw, anchor = slice(raw, hash + 1),
-            doc = arch_path(path_join(folder, slice(raw, 0, hash)))))
     }
     return <- out
 }

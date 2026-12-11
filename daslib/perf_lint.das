@@ -31,7 +31,7 @@ module perf_lint shared private
 //!   PERF018 — for (i in range(length(arr))) where i only indexes arr — use 'for (c in arr)'; also urange/range64/urange64 + long_length
 //!   PERF029 — for (i in range(length(X))) subscripting sibling arrays in lockstep — zip: for (a, b in X, Y); same range/length variants as PERF018
 //!   PERF030 — move-assign onto a live heap-carrying variable drops old contents — delete first or force_inscope_pod
-//!   PERF031 — slice/chop on a loop-invariant string inside a loop — each call strlens the whole source (O(n²)); slice the peek_data view instead
+//!   PERF031 — slice/chop/find/rfind/starts_with(offset) in a loop
 //!   PERF019 — int(T.a) | int(T.b) on bitfield-or-enum-with-operator-| — collapse to int(T.a | T.b)
 //!   PERF020 — T(x) where x is already T (workhorse type) — drop the redundant cast (non-generic bodies only)
 //!   PERF021 — cond ? T(a) : T(b) on workhorse cast T — hoist to T(cond ? a : b)
@@ -2682,9 +2682,22 @@ class PerfLintVisitor : AstVisitor {
         return lint_call_fix(expr, "first_character", [lint_expr_text(expr.arguments[0])])
     }
 
+    def is_int_argument(expr : ExprCall?; index : int) : bool =>
+        (index < length(expr.arguments) && expr.arguments[index]._type != null
+            && expr.arguments[index]._type.baseType == Type.tInt)
+
+    def is_perf031_call(expr : ExprCall?) : bool {
+        let name = string(expr.func.name)
+        if (name == "slice" || name == "chop") return true
+        if (name == "find" || name == "rfind") return is_int_argument(expr, 2)
+        return name == "starts_with" && is_int_argument(expr, 1)
+    }
+
     def check_perf031_slice_in_loop(var expr : ExprCall?) {
-        if (in_deferred > 0 || inline_aware_loop_depth <= 0 || !(expr.func.name == "slice" || expr.func.name == "chop") || expr.func._module.name != "strings"
-                || empty(expr.arguments) || expr.arguments[0]._type == null || expr.arguments[0]._type.baseType != Type.tString) {
+        if (in_deferred > 0 || inline_aware_loop_depth <= 0
+                || expr.func._module.name != "strings" || !is_perf031_call(expr)
+                || empty(expr.arguments) || expr.arguments[0]._type == null
+                || expr.arguments[0]._type.baseType != Type.tString) {
             return
         }
         if (!empty(return_frames)) {

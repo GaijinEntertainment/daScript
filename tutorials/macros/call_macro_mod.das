@@ -117,7 +117,7 @@ class PrintfMacro : AstCallMacro {
         // `return`, which a block cannot carry - the format string stays the receiver here.
         while (pos < format_len) {
             // Find the next (N) placeholder
-            let open = find(format, '(', pos)
+            let open = find(format, '(', pos) // nolint:PERF031 - see the macro_verify note above
             if (open == -1) {
                 // No more placeholders — add remaining text
                 let tail = format.chop(pos, format_len - pos)
@@ -130,7 +130,7 @@ class PrintfMacro : AstCallMacro {
                 sbuilder.elements |> emplace_new <| new ExprConstString(value := text, at = expr.at)
             }
             // Find matching closing paren
-            let close = find(format, ')', open + 1)
+            let close = find(format, ')', open + 1) // nolint:PERF031 - see the note above
             macro_verify(close != -1, prog, expr.at,
                 "unmatched '(' in format string")
             // Parse the argument number

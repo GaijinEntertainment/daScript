@@ -387,10 +387,12 @@ def test_log_inscope_pod(t : T?) {
             compile_file(fixture, access, unsafe(addr(mg)), cop) $(ok; _program; issues) {
                 t |> success(ok, "the fixture did not compile: {issues}")
                 let log = string(issues)
-                for (line in lines) {
-                    let first = find(log, line)
-                    t |> success(first >= 0, "no line '{line}' in:\n{log}")
-                    t |> equal(find(log, line, first + 1), -1, "'{line}' is logged once:\n{log}")
+                peek_data(log) $(d) {
+                    for (line in lines) {
+                        let first = find(d, line)
+                        t |> success(first >= 0, "no line '{line}' in:\n{log}")
+                        t |> equal(find(d, line, first + 1), -1, "'{line}' is logged once:\n{log}")
+                    }
                 }
             }
         }

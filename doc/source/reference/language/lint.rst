@@ -1945,13 +1945,16 @@ a conditional fill is best folded into the declaration as ``var a <- c ? x : y``
     delete a
     a <- make_more()
 
-PERF031 — ``slice``/``chop`` on a loop-invariant string inside a loop
-======================================================================
+PERF031 — ``slice``/``chop``, or an offset search, on a loop-invariant string inside a loop
+===========================================================================================
 
 ``slice(s, i, j)`` and ``chop(s, i, n)`` call ``strlen`` on the WHOLE source
 string on every call (strings carry no cached length), and each call allocates
 a fresh heap string nothing frees. Slicing the same string once per iteration
-costs O(length × iterations) — quadratic.
+costs O(length × iterations) — quadratic. ``find(s, sub, start)``,
+``rfind(s, sub, start)`` and ``starts_with(s, offset, cmp)`` scan the whole
+string the same way, so a cursor that walks a string with them is quadratic
+too.
 
 The fix is mechanical. Wrap the loop in ``peek_data``, then pass the view
 everywhere the string used to go: ``slice``, ``chop``, ``find``, ``rfind``,

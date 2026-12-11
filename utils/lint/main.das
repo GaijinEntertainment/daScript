@@ -138,17 +138,21 @@ def private source_lines(file : string; first, last : int) : string {
 def private text_lines(text : string; first, last : int) : string {
     return "" if (empty(text))
     var start = 0
-    for (_ in range(first - 1)) {
-        let nl = find(text, "\n", start)
-        return "" if (nl < 0)
-        start = nl + 1
+    var fin = -1
+    peek_data(text) $(d) {
+        for (_ in range(first - 1)) {
+            let nl = find(d, "\n", start)
+            return if (nl < 0)
+            start = nl + 1
+        }
+        fin = start
+        for (_ in range(last - first + 1)) {
+            let nl = find(d, "\n", fin)
+            fin = nl < 0 ? length(d) : nl + 1
+            break if (nl < 0)
+        }
     }
-    var fin = start
-    for (_ in range(last - first + 1)) {
-        let nl = find(text, "\n", fin)
-        fin = nl < 0 ? length(text) : nl + 1
-        break if (nl < 0)
-    }
+    return "" if (fin < 0)
     return slice(text, start, fin)
 }
 
@@ -594,11 +598,13 @@ def count_text_lines(text : string) : int {
     return 0 if (empty(text))
     var lines = 0
     var from = 0
-    while (true) {
-        let at = find(text, "\n", from)
-        break if (at < 0)
-        lines ++
-        from = at + 1
+    peek_data(text) $(d) {
+        while (true) {
+            let at = find(d, "\n", from)
+            break if (at < 0)
+            lines ++
+            from = at + 1
+        }
     }
     return from < length(text) ? lines + 1 : lines
 }

@@ -581,20 +581,20 @@ def private field_rhs(line, f : string) : array<string> {
     peek_data(line) $(d) {
         for (lead in [".", "(", ", "]) {
             let key = "{lead}{f}"
-            var at = find(line, key)
+            var at = find(d, key)
             while (at >= 0) {
                 var p = at + length(key)
                 if (p < length(d) && !is_ident_byte(int(d[p]))) {
                     if (int(d[p]) == '[') {
-                        p = find(line, "]", p) + 1
+                        p = find(d, "]", p) + 1
                     }
-                    if (p > 0 && find(line, " = ", p) == p) {
+                    if (p > 0 && find(d, " = ", p) == p) {
                         out |> push(first_arg(line, p + 2))
-                    } elif (p > 0 && lead == "." && find(line, " |> push(", p) == p) {
+                    } elif (p > 0 && lead == "." && find(d, " |> push(", p) == p) {
                         out |> push(first_arg(line, p + 8))
                     }
                 }
-                at = find(line, key, at + 1)
+                at = find(d, key, at + 1)
             }
         }
     }
@@ -1041,12 +1041,15 @@ def private rb_resolve_class(token : string; class_names : table<string>; kernel
 def private rb_call_arg(args : string; i : int) : string {
     var from = 0
     var n = 0
-    while (n < i) {
-        let c = find(args, ",", from)
-        return "" if (c < 0)
-        from = c + 1
-        n++
+    peek_data(args) $(d) {
+        while (n < i) {
+            let c = find(d, ",", from)
+            break if (c < 0)
+            from = c + 1
+            n++
+        }
     }
+    return "" if (n < i)
     let comma = find(args, ",", from)
     let close = find(args, ")", from)
     let stop = comma >= 0 && (close < 0 || comma < close) ? comma : close
@@ -1061,13 +1064,15 @@ def private rb_trailing_int(line : string) : int {
     }
     var last_comma = -1
     var from = 0
-    while (true) {
-        let c = find(line, ",", from)
-        if (c < 0 || c > close) {
-            break
+    peek_data(line) $(d) {
+        while (true) {
+            let c = find(d, ",", from)
+            if (c < 0 || c > close) {
+                break
+            }
+            last_comma = c
+            from = c + 1
         }
-        last_comma = c
-        from = c + 1
     }
     if (last_comma < 0) {
         return -1
@@ -2588,14 +2593,14 @@ def private pso_release_text(text : string) : string {
     var inscope spans : array<string>
     peek_data(text) $(d) {
         for (call in PSO_RELEASE_CALLS) {
-            var at = find(text, call)
+            var at = find(d, call)
             while (at >= 0) {
                 let open = at + length(call) - 1
                 let close = paren_close(d, open)
                 if (close >= 0) {
                     spans |> push(slice(d, open + 1, close))
                 }
-                at = find(text, call, open)
+                at = find(d, call, open)
             }
         }
     }
@@ -3787,16 +3792,20 @@ def private past_marker(line : string) : string {
 }
 
 def private cites_architecture_anchor(line : string) : bool {
-    var from = 0
-    while (true) {
-        let at = find(line, "ARCHITECTURE", from)
-        return false if (at < 0)
-        let md = find(line, ".md#", at)
-        let sp = find(line, " ", at)
-        return true if (md >= 0 && (sp < 0 || md < sp))
-        from = at + 12
+    var cites = false
+    peek_data(line) $(d) {
+        var from = 0
+        while (true) {
+            let at = find(d, "ARCHITECTURE", from)
+            break if (at < 0)
+            let md = find(d, ".md#", at)
+            let sp = find(d, " ", at)
+            cites = md >= 0 && (sp < 0 || md < sp)
+            break if (cites)
+            from = at + 12
+        }
     }
-    return false
+    return cites
 }
 
 def private report_uncited_step(path : string; step_line : int) {

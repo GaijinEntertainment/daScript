@@ -253,11 +253,13 @@ def test_a_target_with_a_drive_letter_merges(t : T?) {
 def private count_substrings(text : string; what : string) : int {
     var n = 0
     var at = 0
-    while (true) {
-        let found = find(text, what, at)
-        if (found < 0) break
-        n++
-        at = found + length(what)
+    peek_data(text) $(d) {
+        while (true) {
+            let found = find(d, what, at)
+            if (found < 0) break
+            n++
+            at = found + length(what)
+        }
     }
     return n
 }

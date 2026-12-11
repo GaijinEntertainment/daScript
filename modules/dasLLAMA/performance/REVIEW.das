@@ -228,26 +228,26 @@ def private tune_gen_families() : array<TuneFamily> {
         continue if (empty(text))
         peek_data(text) $(d) {
             var blockFrom = 0
-            var at = find(text, "tune(gen = \"")
+            var at = find(d, "tune(gen = \"")
             while (at >= 0) {
-                let defAt = find(text, "\ndef ", at)
+                let defAt = find(d, "\ndef ", at)
                 break if (defAt < 0)
                 let nameAt = defAt + 5
-                let paren = find(text, "(", nameAt)
+                let paren = find(d, "(", nameAt)
                 break if (paren < 0)
                 var fam = TuneFamily(name = slice(d, nameAt, paren))
-                var row = find(text, "tune_perm(", blockFrom)
+                var row = find(d, "tune_perm(", blockFrom)
                 while (row >= 0 && row < at) {
-                    let close = find(text, ")", row)
-                    let req = find(text, REQUIRES_ARG, row)
+                    let close = find(d, ")", row)
+                    let req = find(d, REQUIRES_ARG, row)
                     let hasRequires = req >= 0 && req < close
                     let from = req + length(REQUIRES_ARG)
-                    fam.requires |> push(hasRequires ? slice(d, from, find(text, "\"", from)) : "")
-                    row = find(text, "tune_perm(", close)
+                    fam.requires |> push(hasRequires ? slice(d, from, find(d, "\"", from)) : "")
+                    row = find(d, "tune_perm(", close)
                 }
                 fams |> emplace(fam)
                 blockFrom = paren
-                at = find(text, "tune(gen = \"", paren)
+                at = find(d, "tune(gen = \"", paren)
             }
         }
     }
