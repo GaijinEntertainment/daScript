@@ -5620,6 +5620,10 @@ class JitVisitor : JitFrame {
             return if (built.kind == LocKind.none)
         }
         invoke_target(expr, kind)
+        let over = new_label(prog.a)
+        if (kind != Type.tBlock && !wide) {
+            call_native_code(built, over)
+        }
         arg_reg(0, Reg.rax)
         arg_out(1)
         if (built.kind != LocKind.none) {
@@ -5632,6 +5636,7 @@ class JitVisitor : JitFrame {
             } else {
                 call_runtime(get_jit_call_with_cmres(), "jit_call_with_cmres")
             }
+            prog.a |> bind(over)
             set_loc(expr, built)
             return
         }
@@ -5641,7 +5646,33 @@ class JitVisitor : JitFrame {
         } else {
             call_runtime(get_jit_call_or_fastcall(), "jit_call_or_fastcall")
         }
+        prog.a |> bind(over)
         returned(expr, true)
+    }
+
+    //! the function whose record is in rax is called at its native code
+    //! when it has some, and the code goes on at `over`; one that has
+    //! none falls through with rax as it was. The arguments are in the
+    //! outgoing array, and `built` is where a result made in memory goes.
+    //! As in the interpreter, the cap on nested calls counts the calls of
+    //! a function by its name, and this one is not counted
+    def call_native_code(built : Loc; over : Label) {
+        let none = new_label(prog.a)
+        prog.a |> mov(ADDR, mem(Reg.rax, int(SIMFUNCTION_OFFSET_OF_JIT_FUNCTION)))
+        prog.a |> test(ADDR, ADDR)
+        prog.a |> jcc(Cond.e, none)
+        arg_reg(0, CTX)
+        arg_out(1)
+        if (built.kind != LocKind.none) {
+            address(ca(2), built)
+        } else {
+            arg_zero(2)
+        }
+        about_to_call("a function by its address")
+        prog.a |> call(ADDR)
+        prog.a |> mov(sized(mem(CTX, int(CONTEXT_OFFSET_OF_STOP_FLAGS)), 32), 0)
+        prog.a |> jmp(over)
+        prog.a |> bind(none)
     }
 
     //! what an invoke runs, into rax: the address of a block, or the
