@@ -130,12 +130,28 @@ def good_consistent(a : int) : int {
     return 0
 }
 
-// the callee could return anything
-def opaque(a : int) : int => a * 3
+// more than a single return, so the call stays opaque and each
+// occurrence is its own unknown
+def opaque(a : int) : int {
+    let b = a * 3
+    return b
+}
 
 def good_opaque_call(a : int) : int {
     if (opaque(a) > 10) {
         if (opaque(a) < 5) {
+            return 1
+        }
+    }
+    return 0
+}
+
+// a one-line multiply is inlined; the product is one value either way
+def times3(a : int) : int => a * 3
+
+def bad_inlined_mul(a : int) : int {
+    if (times3(a) > 10) {
+        if (times3(a) < 5) {                                // smt_expect SMT001
             return 1
         }
     }
@@ -171,10 +187,10 @@ def good_mutable_ref(a : int) : int {
     return 0
 }
 
-// uint is not modeled, so no verdict either way
-def good_unsigned(u : uint) : int {
+// the inner bound contradicts the outer one; no wrap is involved
+def bad_unsigned(u : uint) : int {
     if (u > 10u) {
-        if (u < 5u) {
+        if (u < 5u) {                                       // smt_expect SMT001
             return 1
         }
     }
