@@ -29,13 +29,13 @@ namespace das {
     class FramePositionStamp : public Visitor {
     public:
         FramePositionStamp ( das_hash_map<Variable *, FramePosInterval> & vfp,
-                das_hash_map<const Expression *, uint32_t> & efp )
+                ExprFlatMap<uint32_t> & efp )
             : intervals(vfp), positions(efp) {}
         virtual bool canVisitQuoteSubexpression ( ExprQuote * ) override { return false; }
         virtual void preVisitExpression ( Expression * expr ) override {
             Visitor::preVisitExpression(expr);
             pos ++;
-            positions[expr] = pos;
+            positions.set(expr, pos);
         }
         virtual void preVisit ( ExprBlock * block ) override {
             Visitor::preVisit(block);
@@ -83,7 +83,7 @@ namespace das {
         }
     public:
         das_hash_map<Variable *, FramePosInterval> & intervals;
-        das_hash_map<const Expression *, uint32_t> & positions;
+        ExprFlatMap<uint32_t> & positions;
         struct Scope { vector<Variable *> vars; vector<uint32_t> stmtEnd; };
         vector<Scope> scopes;
         vector<Variable *> bodyVars;
@@ -133,9 +133,9 @@ namespace das {
     void DebugInfoHelper::stampSimNode ( const Expression * expr, LineInfo & nodeAt ) {
         if ( !framePosStamping ) return;
         auto it = exprFramePos.find(expr);
-        if ( it == exprFramePos.end() ) return;
+        if ( !it ) return;
         nodeAt.last_line = LINEINFO_FRAME_POS_TAG | currentSpaceId;
-        nodeAt.last_column = it->second;
+        nodeAt.last_column = *it;
     }
 
     void DebugInfoHelper::appendLocalVariables ( FuncInfo * info, ExpressionPtr body ) {

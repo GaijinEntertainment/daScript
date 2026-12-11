@@ -1636,7 +1636,7 @@ namespace das
     public:
         shared_ptr<DebugInfoAllocator>  debugInfo;
         das_hash_map<Variable *, FramePosInterval> varFramePos;    // filled by stampFramePositions, read by appendLocalVariables
-        das_hash_map<const Expression *, uint32_t> exprFramePos;   // filled by stampFramePositions, read by stampSimNode
+        ExprFlatMap<uint32_t> exprFramePos;   // filled by stampFramePositions, read by stampSimNode
         bool framePosStamping = false;  // on from stampFramePositions until the last function's sim nodes are built
         uint32_t currentSpaceId = 0;    // owner of the function being simulated; block frames inherit it
     public:
