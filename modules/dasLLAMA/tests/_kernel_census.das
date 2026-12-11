@@ -1081,11 +1081,6 @@ let private VK_CENSUS_NEVER_DISPATCHED <- [
     // test_vkt_tower_cn_attn_rel_plane in
     // test_vulkan_tower_kernels.das
     "tower_cn_attn_r64_cls_spv",
-    // the whisper decoder's f32 K/V store and its chunked attention's
-    // f32 combine (the stocked whisper files dispatch the f16 store
-    // and the requant combine); their kernel coverage is
-    // test_vkt_wdec_classes in test_vulkan_tower_kernels.das
-    "tower_wdec_kv_cls_spv", "tower_wdec_attn_comb_cls_spv",
     // the audio towers' class no stocked carrier dispatches: the
     // 64-wide windowed RPE attention stamp; its kernel coverage is
     // test_vkt_tower_conformer

@@ -1922,18 +1922,6 @@ class CuMx4GemvN : Blk32GemvRunT {
     }
 }
 
-//! the MXFP4 expert stacks' gate + up dots, the act and its requant in one dispatch on the one-row step (`Blk32GemvGuT`): a
-//! workgroup an activated block of the hidden rows, the gate and up bias rows joined under the slot's expert where the model carries them
-[cuda_dispatch(name = "mx4_gemv_gu_cls", grid = "wgs", params = "wgs : int64")]
-class CuMx4GemvGu : Blk32GemvGuT {
-    typedef FMT = KqTag_mx4
-
-    [cuda_kernel(local_size_x = 256, name = "mx4_gemv_gu_cls_cuda"), arch(at="../ARCHITECTURE_GPU_SHARED_GEMM.md#moe-gate-up-fused")]
-    def run {
-        gu_body()
-    }
-}
-
 [cuda_dispatch(name = "iq4nl32_gemv_n_cls", grid = "wgs", params = "wgs : int64")]
 class CuIq4nl32GemvN : Iq4nl32GemvCudT {
     override NCOL = true

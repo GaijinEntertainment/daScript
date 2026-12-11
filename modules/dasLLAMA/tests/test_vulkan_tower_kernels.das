@@ -194,12 +194,12 @@ def test_vkt_fa_bidir(t0 : T?) {
     }
 }
 
-[test(description = "The layernorm, post-add, bias-GELU and attention combine fused with the Q8_0 requant land the separate pass's Q8_0 bytes and scales exactly at widths 256, 384 and 1280, and their rows match the CPU forms at the approx bar")]
+[test(description = "The layernorm, post-add and bias-GELU fused with the Q8_0 requant land the separate pass's Q8_0 bytes and scales - exactly where the card rounds the two alike, else within a quant step - at widths 256, 384 and 1280, and they and the attention combine fused with the requant match the CPU forms at the approx bar")]
 def test_vkt_wdec_fused_rq(t0 : T?) {
-    t0 |> run("the layernorm, the post-add, the bias-activation and the attention combine fused with the Q8_0 requant == the pass then TowerClampRq and the CPU forms, at the other cells' width, whisper tiny's and turbo's") <| @(t : T?) {
+    t0 |> run("the layernorm, the post-add, the bias-activation and the attention combine fused with the Q8_0 requant: the first three == the pass then TowerClampRq, all == the CPU forms, at the other cells' width, whisper tiny's and turbo's") <| @(t : T?) {
         static_if (typeinfo builtin_module_exists(vulkan)) {
             if (!vk_moe_init() || !ensure_tower_ln_rq_cls() || !ensure_tower_post_add_ln_rq_cls() || !ensure_tower_bias_act_rq_cls() || !ensure_tower_wdec_attn_comb_rq_cls()
-                || !ensure_tower_ln_cls() || !ensure_tower_post_add_ln_cls() || !ensure_tower_bias_act_cls() || !ensure_tower_clamp_rq_cls() || !ensure_tower_wdec_attn_comb_cls()) {
+                || !ensure_tower_ln_cls() || !ensure_tower_post_add_ln_cls() || !ensure_tower_bias_act_cls() || !ensure_tower_clamp_rq_cls()) {
                 t |> skip("no Vulkan device")
                 return
             }
@@ -945,11 +945,11 @@ def test_vkt_tower_f16_feeds(t0 : T?) {   // nolint:STYLE038 — one flat gate o
     }
 }
 
-[test(description = "The whisper decoder's K/V store writes its F16, KX and VX layouts bit for bit as the CPU chain, and the chunked attention pair matches the CPU form at the approx bar on causal rows across a chunk boundary and on cross rows")]
+[test(description = "The whisper decoder's K/V store writes the resident f16 plane bit for bit as the CPU chain, and the chunked attention partials merged by the CPU combine match the CPU form at the approx bar on causal rows across a chunk boundary and on cross rows")]
 def test_vkt_wdec_classes(t0 : T?) {
-    t0 |> run("the whisper decoder's K/V store and chunked attention pair == the CPU decoder forms") <| @(t : T?) {
+    t0 |> run("the whisper decoder's f16 K/V store and chunked attention partials == the CPU decoder forms") <| @(t : T?) {
         static_if (typeinfo builtin_module_exists(vulkan)) {
-            if (!vk_moe_init() || !ensure_tower_wdec_kv_cls() || !ensure_tower_wdec_kv16_cls() || !ensure_tower_wdec_attn_part_cls() || !ensure_tower_wdec_attn_comb_cls()) {
+            if (!vk_moe_init() || !ensure_tower_wdec_kv16_cls() || !ensure_tower_wdec_attn_part_cls()) {
                 t |> skip("no Vulkan device")
                 return
             }

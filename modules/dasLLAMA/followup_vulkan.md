@@ -1672,7 +1672,7 @@ module) is independent and can land any time - it is pure structure.
     `TowerPostAddLnRq`, `TowerBiasActRq`, `TowerWdecAttnCombRq`; 0.77 ms on the device and 1.0 ms
     of host wall for a three-row batch on the pod's turbo jfk ledger, `debug-jit`, the dedup tip's
     bullet in `PERF_LEDGER.md` - ~12 us a dispatch, the floor for separate dispatches with
-    barriers). What is left to fold: the two f16 appends (`TowerWdecKv` twice a layer) into one
+    barriers). What is left to fold: the two f16 appends (`TowerWdecKv16` twice a layer) into one
     dispatch or the fused qkv GEMV's epilogue; the attention's partial and combine as one class
     where the row's keys fit one chunk (a window's 1500 cross keys are six chunks, so the self
     attention alone qualifies); the instrument `DASLLAMA_GPU_PROF=1` on the turbo jfk row beside

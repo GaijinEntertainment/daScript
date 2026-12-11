@@ -432,7 +432,7 @@ def private nv_attn(raw : VkCommandBuffer; var h : VkHaz; var s_part : VkDescrip
 def private nv_kv(raw : VkCommandBuffer; var h : VkHaz; var s : VkDescriptorSet; rows, sstride, soff, dst_off, boff : int64) {
     var r & = g_nv
     var pc = GkWdecKvArgs(rows = uint(rows), sstride = uint(sstride), soff = uint(soff), nheads = uint(r.hh), tstride = uint(rows), p0 = 0u,
-        dst_off = uint(dst_off), boff = uint(boff), bias_on = 1u, mode = WDEC_KV_F16, hs = uint(r.hs), kscale = 1.0)
+        dst_off = uint(dst_off), boff = uint(boff), bias_on = 1u, hs = uint(r.hs))
     enc_tower_wdec_kv16_cls(raw, h, s, pc, (rows * r.d + 255l) / 256l)
 }
 

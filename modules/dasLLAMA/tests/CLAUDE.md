@@ -1639,22 +1639,22 @@ poisoned element; the guards the
 fixtures reach carry garbage past the live region and sentinel rows past the live rows - the
 rel-plane attention's idle lanes, the depthwise convs' rows past the image - and assert them
 untouched); the whisper decoder's classes
-(`test_vkt_wdec_classes`: the K/V store's three layouts - the f16 plane at a position with the v
-bias folded, the CPU chain's scaled transposed keys and its biased values - every slot of the four
-planes against the expected plane bit for bit, the positions past the batch at the sentinel, then the chunked attention
-pair over the planes the store wrote against the CPU decoder form: the causal rows across a chunk boundary, the cross
+(`test_vkt_wdec_classes`: the K/V store into the f16 plane, the keys and the values with the v bias folded, at the
+history's positions and then the batch's - every slot of both planes against the expected plane bit for bit, the
+positions past the batch at the sentinel, then the chunked attention partials over the planes the store wrote, merged by the CPU combine, against the CPU
+decoder form: the causal rows across a chunk boundary, the cross
 rows inside the first chunk with the second chunk's partial empty (the partials refilled to the sentinel before the
 cross run), the scaled-keys and
 causal-versus-cross controls), and its fused row passes (`test_vkt_wdec_fused_rq`: the layernorm, the post-add with its next
-norm, the bias + tanh GELU and the attention combine, each fused with the Q8_0 requant, byte for byte and scale for scale
+norm and the bias + tanh GELU, each fused with the Q8_0 requant, byte for byte and scale for scale
 (the CUDA home's twin cell, `test_cud_wdec_fused_rq`, holds its pairs within a quant step and the approx scale bar: NVRTC
 compiles that home's kernels under fast math, so two kernels need not round one expression alike, and whether they do
 follows the target - the twins agree to the bit on an RTX PRO 4500 and part by an ulp of a scale on an RTX 4090)
 against the pass followed by `TowerClampRq` at three shapes - the 256-wide row of the other cells, the 384-wide row of whisper
-tiny (the strided loops' partial tail) and turbo's 1280 (the block pass's second trip), the combine at one chunk and at two -
-every pass and fused stamp held to its CPU form as well - the layernorm and the post-add's next norm against
-`layernorm_batch`, the residual rows against x + y + b, the bias arm and the combine at the approx bar, each Q8_0 pair
-against the CPU requant of its CPU form at one quant step - every quant plane's and scale plane's lanes past the run at
+tiny (the strided loops' partial tail) and turbo's 1280 (the block pass's second trip) - every pass and fused stamp held to
+its CPU form as well - the layernorm and the post-add's next norm against
+`layernorm_batch`, the residual rows against x + y + b, the bias arm at the approx bar, each Q8_0 pair, and the attention
+combine fused with the requant at one chunk and at two, against the CPU requant of its CPU form at one quant step - every quant plane's and scale plane's lanes past the run at
 the sentinel, the residual rows in place the same and moved
 off their input, a poisoned input moving each one's bytes); the row-count rule of the GEMM records (`test_vkt_tile_rows`: a
 record on the l column rounds to it, the s and m columns and the batch tile keep the raw count - a CPU helper, no dispatch,
@@ -3397,11 +3397,11 @@ seams, the norm stamps that compile `rsqrt` where their Vulkan siblings compile 
 `CuTowerRms`, `CuTowerPostAdd`, `CuTowerPostAddRms`, `CuTowerLn16`, `CuTowerPostAddLn16` on the shared bodies of
 `test_vkt_tower_rows`, `test_vkt_tower_win_rows` and `test_vkt_tower_f16_feeds`, at `NORM_BAR`, the half stamps bit for bit
 their f32 twins `CuTowerLn` / `CuTowerPostAddLn` - one spelling a home) and canary's rel-plane attention, the asr file the whisper decoder's store, attention and fused requant rows (each
-fused pass byte for byte and scale for scale against the pass then `TowerClampRq`), the clamped feed against the CPU requant
+fused pass with a separate one byte for byte and scale for scale against the pass then `TowerClampRq`), the clamped feed against the CPU requant
 of the clamped rows, the VAD, the transducer and the CTC pick. The CUDA rig is `_cuda_cell.das`: `CuPlanes` with `CellPlanes`'
 verbs (`in_` / `in_plain` / `out_` / `out_words` / `io_`, `plane_run` / `plane_as` / `plane_upload` / `plane_refill`,
-`cell_launch` over a `CutRail`, `cell_clear`), `cuda_up`, `stamps_built`, `cu_launched`, the f16 GEMM's s and m column hooks,
-and the oracle-only combine stamp `CuTowerWdecAttnComb` no engine site launches. The blocks file also holds the tower rail's
+`cell_launch` over a `CutRail`, `cell_clear`), `cuda_up`, `stamps_built`, `cu_launched` and the f16 GEMM's s and m column
+hooks. The blocks file also holds the tower rail's
 f16 GEMM s column (`test_cud_f16_gemm_s`: `CuF16GemmCm2WS` against the f32 dot of the same halves at four shapes - one
 column, rows off the 32 column, under one column with a k tail, two columns at a wider row stride - the weight rows behind a
 poisoned lead, bit for bit the m column stamp `CuF16GemmCm2W`'s plane, the gaps and the tile footprint past the rows at the

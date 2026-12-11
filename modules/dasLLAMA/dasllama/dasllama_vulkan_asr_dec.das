@@ -193,7 +193,7 @@ def private wd_rail(w : WhisperModel) {
 def private wd_ensure_classes(cm2 : bool; tile : VtTile) : bool {
     return (gemv_cls_ensure(int(KqFmt.q8)) && gemv_cls_ensure_n(int(KqFmt.q8), WDEC_ROW_CAP) && vt_tile_ensure(tile)
         && ensure_tower_ln_rq_cls() && ensure_tower_post_add_ln_rq_cls() && ensure_tower_bias_act_rq_cls() && ensure_tower_clamp_rq_cls()
-        && (!cm2 || ensure_tower_clamp_cvt_cls()) && ensure_tower_wdec_kv_cls() && ensure_tower_wdec_kv16_cls() && ensure_tower_wdec_attn_part_cls()
+        && (!cm2 || ensure_tower_clamp_cvt_cls()) && ensure_tower_wdec_kv16_cls() && ensure_tower_wdec_attn_part_cls()
         && ensure_tower_wdec_attn_comb_rq_cls())
 }
 

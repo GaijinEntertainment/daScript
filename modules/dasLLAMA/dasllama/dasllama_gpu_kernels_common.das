@@ -3482,10 +3482,6 @@ class template GkPleFinish : GkWgReduce {
     }
 }
 
-let WDEC_KV_F16 = 0u   //! `GkWdecKvArgs.mode`: the resident f16 store, [heads][tstride][hs] at `dst_off`
-let WDEC_KV_KX = 1u    //! ... the CPU chain's pre-scaled f32 keys, [heads][hs][tstride]
-let WDEC_KV_VX = 2u    //! ... the CPU chain's f32 values, [heads][tstride][hs]
-
 struct GkWdecKvArgs {
     rows : uint
     sstride : uint   //! a source row's width (d, or 3 d off the fused [q | k | v] row)
@@ -3496,20 +3492,15 @@ struct GkWdecKvArgs {
     dst_off : uint   //! the destination's element base (the layer's plane)
     boff : uint      //! the bias row's base in wn; read under bias_on
     bias_on : uint
-    mode : uint      //! a WDEC_KV_* code
     hs : uint        //! the head width
-    kscale : float   //! the keys' pre-scale, hs^-0.25 computed on the host (the family's `wdec_kscale`), so both homes round it alike
 }
 
-//! the whisper decoder's K/V stores: a source row's head slices into the resident f16 plane (OUT16; the mode's literal 0) or the CPU
-//! chain's f32 layouts - the keys transposed and pre-scaled hs^-0.25 (mode 1), the values (mode 2) - the bias row folded in under
-//! `bias_on`; one element an invocation
+//! the whisper decoder's K/V stores: a source row's head slices into the resident f16 plane, [heads][tstride][hs] at `dst_off`,
+//! the bias row folded in under `bias_on`; one element an invocation
 [ |> template_struct_instance]
 class template GkWdecKv {
-    @template_constant OUT16 : bool = false
     @ssbo @binding = 0 @role = "read" src : array<float>
-    @ssbo @binding = 1 @role = "write" @template_gate = OUT16 dsth : array<float16>
-    @ssbo @binding = 2 @role = "write" @template_gate = "!OUT16" dstf : array<float>
+    @ssbo @binding = 1 @role = "write" dsth : array<float16>
     @ssbo @binding = 3 @role = "weight" wn : array<float>
     @kargs pa : GkWdecKvArgs
 
@@ -3527,15 +3518,7 @@ class template GkWdecKv {
                 v += wn[pa.boff + h * hs + j]
             }
             let t = pa.p0 + r
-            static_if (OUT16) {
-                dsth[pa.dst_off + (h * pa.tstride + t) * hs + j] = half_sat(v)
-            } else {
-                if (pa.mode == 1u) {
-                    dstf[pa.dst_off + (h * hs + j) * pa.tstride + t] = v * pa.kscale
-                } else {
-                    dstf[pa.dst_off + (h * pa.tstride + t) * hs + j] = v
-                }
-            }
+            dsth[pa.dst_off + (h * pa.tstride + t) * hs + j] = half_sat(v)
         }
     }
 }

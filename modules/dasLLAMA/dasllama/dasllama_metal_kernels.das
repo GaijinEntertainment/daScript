@@ -1243,19 +1243,13 @@ class template MetalArgmaxT : GkWgArgmax {
     @ssbo @binding = 0 lg : array<float>    // [nrows x n]
     @ssbo @binding = 1 tok : array<uint>    // [nrows] winner indices out
     @uniform @binding = 2 n : uint
-    @template_constant PER_ROW : bool = false
 
     [arch(at="../ARCHITECTURE_GPU_MTP_DECODE_PICK.md#greedy-chain")]
     def argmax_row {
         let lid = gl_LocalInvocationID.x
         let nt = gl_WorkGroupSize.x
-        var base = 0u    // nolint:LINT003,LINT010,LINT019 — the single stamp reads these inits, the
-        var slot = 0u    // nolint:LINT003,LINT010,LINT019 — PER_ROW stamp overwrites them in its arm
-        static_if (PER_ROW) {
-            let row = gl_WorkGroupID.x
-            base = row * n
-            slot = row
-        }
+        let slot = gl_WorkGroupID.x
+        let base = slot * n
         var bv = -3.0e38
         var bi = 0u
         var j = lid
@@ -1273,14 +1267,6 @@ class template MetalArgmaxT : GkWgArgmax {
         if (lid == 0u) {
             tok[slot] = wi
         }
-    }
-}
-
-[metal_dispatch(name = "enc_argmax", pso = "g_pso_argmax", tgmem = "metal_argmax_msl_tgmem", tg = 1024, grid = "1")]
-class MetalArgmax : MetalArgmaxT {
-    [metal_kernel(name="metal_argmax_msl")]
-    def metal_argmax {
-        argmax_row()
     }
 }
 
@@ -1311,7 +1297,6 @@ class MetalEmbedQ8 {
 
 [metal_dispatch(name = "enc_argmax_rows", pso = "g_pso_argmax_rows", tgmem = "metal_argmax_rows_msl_tgmem", tg = 1024, grid = "nrows", params = "nrows : int64")]
 class MetalArgmaxRows : MetalArgmaxT {
-    override PER_ROW = true
 
     [metal_kernel(name="metal_argmax_rows_msl")]
     def metal_argmax_rows {
@@ -6439,7 +6424,6 @@ def metal_decode_init : bool {   // nolint:STYLE038 — a flat compile_pso per k
     g_pso_head_pad = compile_stamp(metal_head_pad_msl, ok)
     g_pso_head_unpad = compile_stamp(metal_head_unpad_msl, ok)
     g_pso_geglu_quick = compile_stamp(metal_geglu_quick_msl, ok)
-    g_pso_wdec_kv = compile_stamp(metal_wdec_kv_msl, ok)
     g_pso_wdec_kv_h = compile_stamp(metal_wdec_kv_h_msl, ok)
     g_pso_im2col2d = compile_stamp(metal_im2col2d_msl, ok)
     g_pso_wdec_attn_part = compile_stamp(metal_wdec_attn_part_msl, ok)
@@ -6471,7 +6455,6 @@ def metal_decode_init : bool {   // nolint:STYLE038 — a flat compile_pso per k
     g_pso_unsign = compile_stamp(metal_fwht_unsign_msl, ok)
     g_pso_fwht_sign = compile_stamp(metal_fwht_sign_msl, ok)
     g_pso_qknorm = compile_stamp(metal_qk_norm_msl, ok)
-    g_pso_argmax = compile_stamp(metal_argmax_msl, ok)
     g_pso_argmax_rows = compile_stamp(metal_argmax_rows_msl, ok)
     g_pso_argmax_slices = compile_stamp(metal_argmax_slices_msl, ok)
     g_pso_argmax_merge = compile_stamp(metal_argmax_merge_msl, ok)
@@ -9542,7 +9525,7 @@ def metal_kernels_release {   // nolint:STYLE038 - flat one-release-per-PSO list
     release_handles(g_pso_geglu_side, g_pso_ple_proj_bf16, g_pso_ple_proj_bf16_one, g_pso_ple_finish, g_pso_f32_rows_one, g_pso_f32_rows_b)
     release_handles(g_pso_ple_proj_bf16_hw, g_pso_ple_proj_bf16_hw_one)
     release_handles(g_pso_ln, g_pso_bias_act, g_pso_act_rows, g_pso_posadd, g_pso_q3v_stem, g_pso_clamp, g_pso_clamp_copy)
-    release_handles(g_pso_rope2d, g_pso_head_pad, g_pso_head_unpad, g_pso_geglu_quick, g_pso_wdec_kv, g_pso_wdec_kv_h)
+    release_handles(g_pso_rope2d, g_pso_head_pad, g_pso_head_unpad, g_pso_geglu_quick, g_pso_wdec_kv_h)
     release_handles(g_pso_im2col2d, g_pso_wdec_attn_part, g_pso_wdec_attn_comb, g_pso_bias_add_res, g_pso_sel_draw)
     release_handles(g_pso_f32mm, g_pso_cls_epi, g_pso_cls_select, g_pso_swiglu, g_pso_swiglu_hx, g_pso_swiglu_hxb)
     release_handles(g_pso_swiglu_b, g_pso_geglu_hxb, g_pso_geglu_b, g_pso_attn16, g_pso_attn32, g_pso_attnp16)
@@ -9550,7 +9533,7 @@ def metal_kernels_release {   // nolint:STYLE038 - flat one-release-per-PSO list
     release_handles(g_pso_rpst_tq4, g_pso_unsign, g_pso_fwht_sign, g_pso_qknorm, g_pso_attncomb, g_pso_rpst16, g_pso_qkn16)
     release_handles(g_pso_qkn32, g_pso_qknb16, g_pso_qknb32)
     release_handles(g_pso_attn_nv4, g_pso_attnp_nv4, g_pso_rpst_nv4)
-    release_handles(g_pso_rpst32, g_pso_argmax_rows, g_pso_argmax, g_pso_copy_row, g_pso_emb, g_pso_emb_kq_k6)
+    release_handles(g_pso_rpst32, g_pso_argmax_rows, g_pso_copy_row, g_pso_emb, g_pso_emb_kq_k6)
     release_handles(g_pso_argmax_slices, g_pso_argmax_merge)
     if (g_argmax_pv != null) {
         metal_release(g_argmax_pv)
@@ -10136,21 +10119,10 @@ class MetalRope2D : GkRope2d {
     }
 }
 
-//! the whisper decoder's K/V stores, the template both homes stamp: the CPU chain's f32 layouts (the pre-scaled transposed keys,
-//! the values), one thread an element
-[metal_dispatch(name = "enc_wdec_kv", pso = "g_pso_wdec_kv", tg = 64, grid = "total/64", params = "total : int64")]
-class MetalWdecKv : GkWdecKv {
-    [metal_kernel(name = "metal_wdec_kv_msl")]
-    def metal_wdec_kv {
-        wdec_kv_body()
-    }
-}
-
-//! ... the resident f16 K/V memory (the decode step's K/V append rides it too)
+//! the whisper decoder's K/V stores into the resident f16 K/V memory, on the template both homes stamp (the decode step's K/V
+//! append rides it too)
 [metal_dispatch(name = "enc_wdec_kv_h", pso = "g_pso_wdec_kv_h", tg = 64, grid = "total/64", params = "total : int64")]
 class MetalWdecKvH : GkWdecKv {
-    override OUT16 = true
-
     [metal_kernel(name = "metal_wdec_kv_h_msl")]
     def metal_wdec_kv_h {
         wdec_kv_body()

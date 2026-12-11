@@ -5,7 +5,7 @@ options _dasllama_internal = true
 //! The CUDA kernel cells' rig - `_vkd_oracles`' `CellPlanes` verbs on the tier's stream, so a case body of `_discrete_cells.das`
 //! runs on either discrete home: a cell's planes (a run behind poisoned base slots with slack past it, a written plane under its
 //! sentinel), `cell_launch` handing a case the planes seated on a CUDA rail, the readbacks, the tier's skip, the launch
-//! assert, the home's hooks for the stamps whose names differ per home, and the CUDA stamps only the cells dispatch.
+//! assert, and the home's hooks for the stamps whose names differ per home.
 module _cuda_cell shared public
 
 require dasllama/dasllama_lint public
@@ -16,10 +16,8 @@ require daslib/templates
 require daslib/typemacro_boost
 require math
 require dasllama/dasllama_cuda_common public   // cud_init, g_cud, cud_sync, CutRail and the tier's buffer helpers
-require dasllama/dasllama_cuda_dispatch
 require dasllama/dasllama_cuda_classes   // the f16 GEMM's s and m column stamps
 require dasllama/dasllama_gpu_rail   // rail_seat
-require dasllama/dasllama_gpu_math
 require dasllama/dasllama_gpu_kernels_common public
 require dasllama/dasllama_gpu_kernels_discrete public
 require _compares   // at_base, NAN_SENTINEL_BITS
@@ -154,16 +152,4 @@ def f16_gemm_s_launch(rl : CutRail; roles : TowerBuf const[3]; var pc : F16GemmA
 //! ... and its m column stamp (`CuF16GemmCm2W`), the s column's bit-for-bit twin
 def f16_gemm_m_launch(rl : CutRail; roles : TowerBuf const[3]; var pc : F16GemmArgs; rows, d : int64) {
     enc_f16_gemm_cm2_w_cls(rl, roles, pc, f16_gemm_cm2_wgs(rows, d))
-}
-
-//! the whisper decoder's attention combine into f32 rows (`GkWdecAttnComb`): the oracle twin the cells hold the fused requant
-//! combine and the chunked attention pair to - no engine site launches it
-[cuda_dispatch(name = "tower_wdec_attn_comb_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
-class CuTowerWdecAttnComb : GkWdecAttnComb {
-    override HS = 64u
-
-    [cuda_kernel(local_size_x = 64, name = "tower_wdec_attn_comb_cls_cuda")]
-    def run {
-        wdec_attn_comb_body()
-    }
 }

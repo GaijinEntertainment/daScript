@@ -6,7 +6,6 @@ options _dasllama_internal = true
 options persistent_heap   // a dastest root frees what it deletes only on this heap; the linear heap holds every carrier a cell deleted until the context ends
 
 require dastest/testing_boost public
-require dasllama/dasllama_whisper   // nolint:STYLE030,LINT019 — wdec_kscale, read in the Apple half alone
 require dasllama/dasllama_math
 require dasllama/dasllama_tower     // layernorm + the shipped gelu flavors + the gemma4v pieces — the tower oracles
 require dasllama/dasllama_rope      // build_rope_tabs_rows — the rope2d gate's tables
@@ -83,33 +82,6 @@ def private copy_row_gate(t : T?; var dev, queue; n : int) {
         }
         return if (!ran)
         check_buf(t, tag, mc.buf[bd], want, BAR_BITS, FLAT_SHAPE)
-    }
-}
-
-def private argmax_gate(t : T?; var dev, queue; n, hi1, hi2 : int) {
-    let tag = "argmax n={n} ties at {hi1},{hi2}"
-    with_metal_cell(dev, queue) $(var mc : MetalCell) {
-        var err : string
-        let st = stamp_of(@@enc_argmax)
-        var pso = mc |> keep_stamp(st, err)
-        return if (!pso_ok(t, tag, pso, err))
-        var inscope lg : array<float>
-        lg |> resize(n)
-        for (i in range(n)) {
-            lg[i] = 0.07 * float(i % 89) - 5.0
-        }
-        lg[hi1] = 9.5   // exact tie — the LOWER index must win (the CPU sampler's rule)
-        lg[hi2] = 9.5
-        let blg = mc |> in_(lg)
-        let btok = mc |> out_words(1, 0xFFFFFFFFu)
-        let bn = mc |> in_plain([uint(n)])
-        let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
-            stamp_run(st, pso) {
-                invoke(st.enc, enc, mc.buf[blg], mc.buf[btok], mc.buf[bn])
-            }
-        }
-        return if (!ran)
-        check_buf_exact(t, tag, mc.buf[btok], [uint(min(hi1, hi2))])
     }
 }
 
@@ -935,10 +907,13 @@ def private argmax_rows_gate(t : T?; var dev, queue; nrows, n : int) {
             for (i in range(n)) {
                 lg[r * n + i] = 0.07 * float((i + 3 * r) % 89) - 5.0
             }
-            let hi = (r * 37 + 11) % n
+            let hi = r == nrows - 1 ? 0 : (r * 37 + 11) % n   // the last row's winner at index 0
             lg[r * n + hi] = 9.5
             if (r % 2 == 1) {   // an exact tie at a HIGHER index - the lower one keeps the row (the CPU sampler's rule)
                 lg[r * n + min(hi + 5, n - 1)] = 9.5
+            }
+            if (hi == 0) {   // ... the tie at the row's last index
+                lg[r * n + n - 1] = 9.5
             }
             want[r] = uint(hi)
         }
@@ -2044,58 +2019,24 @@ def private q3v_stem_gate(t : T?; var dev, queue; pw, ph, dim : int) {
     }
 }
 
-//! the whisper decoder's K/V stores on the shared stamps, bit-exact vs the CPU walk: the keys (KX), the values and append (VX), the f16 plane
-def private wdec_kx_gate(t : T?; var dev, queue; ta, dim, hh : int; off_layer : bool) {
-    let tag = "wdec_kv kx ta={ta} dim={dim} hh={hh} off={off_layer}"
+//! the whisper decoder's K/V store into the resident f16 plane, bit-exact vs the CPU walk: `ta` rows at `t0` of a `tstride` slab,
+//! the bias folded where `hasb`, heads picked at column `soff_cols` of `src_stride`-wide rows; four finite source rows past `ta`
+//! so a thread past the total that wrote lands on a sentinel slot; the source's last read element poisoned the control
+def private wdec_kv_h_gate(t : T?; var dev, queue; ta, dim, hh : int; t0, tstride : int; hasb : bool; soff_cols : int = 0; src_stride : int = 0) {
+    let tag = "wdec_kv f16 ta={ta} dim={dim} hh={hh} t0={t0} tstride={tstride} hasb={hasb} soff={soff_cols} sstride={src_stride}"
     with_metal_cell(dev, queue) $(var mc : MetalCell) {
         var err : string
-        let st = stamp_of(@@enc_wdec_kv)
-        var pso = mc |> keep_stamp(st, err)
-        return if (!pso_ok(t, tag, pso, err))
-        let hs = dim / hh
-        let total = ta * dim
-        let kscale = wdec_kscale(int64(hs))
-        var inscope src <- [for (i in range(total)); 0.25 * float(i % 97) - 3.0]
-        let sentinel = -777.0
-        var inscope want <- [for (_i in range(2 * total)); sentinel]
-        let base = off_layer ? total : 0
-        for (h in range(hh)) {
-            for (j in range(hs)) {
-                for (tt in range(ta)) {
-                    want[base + (h * hs + j) * ta + tt] = src[tt * dim + h * hs + j] * kscale
-                }
-            }
-        }
-        let bsrc = mc |> in_(src)
-        let bkx = mc |> out_words(2 * total, sentinel)
-        let bw = mc |> in_plain([0.0])
-        var ka = GkWdecKvArgs(rows = uint(ta), sstride = uint(dim), soff = 0u, nheads = uint(hh), tstride = uint(ta), p0 = 0u,
-            dst_off = uint(base), boff = 0u, bias_on = 0u, mode = WDEC_KV_KX, hs = uint(hs), kscale = wdec_kscale(int64(hs)))
-        let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
-            stamp_run(st, pso) {
-                invoke(st.enc, enc, mc.buf[bsrc], mc.buf[bkx], mc.buf[bw], ka, int64(total))
-            }
-        }
-        return if (!ran)
-        check_buf(t, tag, mc.buf[bkx], want, BAR_BITS, Shape(row_width = ta))
-    }
-}
-
-//! the values (VX) and the f16 plane (`half`): n rows at p0 into a wider tstride slab, the bias folded, `soff` picking a column
-//! block out of a fused row
-def private wdec_vx_gate(t : T?; var dev, queue; ta, dim, hh : int; t0, tstride : int; hasb : bool; soff_cols : int = 0; src_stride : int = 0; half : bool = false) {
-    let tag = "wdec_kv {half ? "f16" : "vx"} ta={ta} dim={dim} hh={hh} t0={t0} hasb={hasb} soff={soff_cols}"
-    with_metal_cell(dev, queue) $(var mc : MetalCell) {
-        var err : string
-        let st = stamp_of(@@enc_wdec_kv)
         let sh = stamp_of(@@enc_wdec_kv_h)
-        var pso = half ? (mc |> keep_stamp(sh, err)) : (mc |> keep_stamp(st, err))
+        var pso = mc |> keep_stamp(sh, err)
         return if (!pso_ok(t, tag, pso, err))
+        let guard_rows = 4
         let hs = dim / hh
         let sstride = src_stride > 0 ? src_stride : dim
         let total = ta * dim
         let sentinel = -555.0
-        var inscope src <- [for (i in range(ta * sstride)); 0.5 * float(i % 89) - 11.0]
+        var inscope src <- [for (i in range((ta + guard_rows) * sstride)); 0.5 * float(i % 89) - 11.0]
+        var inscope psrc := src
+        psrc[(ta - 1) * sstride + soff_cols + dim - 1] += 64.0
         var inscope bias <- [for (i in range(dim)); 0.125 * float(i % 13) - 0.5]
         let slab = hh * tstride * hs
         var inscope want <- [for (_i in range(slab)); sentinel]
@@ -2103,32 +2044,28 @@ def private wdec_vx_gate(t : T?; var dev, queue; ta, dim, hh : int; t0, tstride 
             for (tt in range(ta)) {
                 for (j in range(hs)) {
                     let v = src[tt * sstride + soff_cols + h * hs + j] + (hasb ? bias[h * hs + j] : 0.0)
-                    want[h * tstride * hs + (t0 + tt) * hs + j] = half ? float(float16(v)) : v
+                    want[h * tstride * hs + (t0 + tt) * hs + j] = float(float16(v))
                 }
             }
         }
         let bsrc = mc |> in_(src)
-        let bvx = half ? (mc |> out_words(slab, float16(sentinel))) : (mc |> out_words(slab, sentinel))
+        let bpsrc = mc |> in_(psrc)
+        let bvx = mc |> out_words(slab, float16(sentinel))
+        let bpvx = mc |> out_words(slab, float16(sentinel))
         let bb = mc |> in_(bias)
         var ka = GkWdecKvArgs(rows = uint(ta), sstride = uint(sstride), soff = uint(soff_cols), nheads = uint(hh), tstride = uint(tstride), p0 = uint(t0),
-            dst_off = 0u, boff = 0u, bias_on = hasb ? 1u : 0u, mode = half ? WDEC_KV_F16 : WDEC_KV_VX, hs = uint(hs), kscale = wdec_kscale(int64(hs)))
+            dst_off = 0u, boff = 0u, bias_on = hasb ? 1u : 0u, hs = uint(hs))
         let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
-            if (half) {
-                stamp_run(sh, pso) {
-                    invoke(sh.enc, enc, mc.buf[bsrc], mc.buf[bvx], mc.buf[bb], ka, int64(total))
-                }
-            } else {
-                stamp_run(st, pso) {
-                    invoke(st.enc, enc, mc.buf[bsrc], mc.buf[bvx], mc.buf[bb], ka, int64(total))
-                }
+            stamp_run(sh, pso) {
+                invoke(sh.enc, enc, mc.buf[bsrc], mc.buf[bvx], mc.buf[bb], ka, int64(total))
+                invoke(sh.enc, enc, mc.buf[bpsrc], mc.buf[bpvx], mc.buf[bb], ka, int64(total))
             }
         }
         return if (!ran)
-        if (half) {
-            check_buf_h(t, tag, mc.buf[bvx], want, BAR_BITS, Shape(row_width = hs))
-        } else {
-            check_buf(t, tag, mc.buf[bvx], want, BAR_BITS, Shape(row_width = hs))
-        }
+        check_buf_h(t, tag, mc.buf[bvx], want, BAR_BITS, Shape(row_width = hs))
+        var inscope phalves <- buf_download(mc.buf[bpvx], slab, type<float16>)
+        var inscope pgot <- [for (h in phalves); float(h)]
+        check_exceeds(t, "{tag} control: the source's last read element poisoned lands off the plane", pgot, want, BAR_BITS)
     }
 }
 
@@ -4016,8 +3953,6 @@ def test_metal_misc_kernels(t : T?) {
                 dn_tape_gate(t, dev, queue, false, 96, 16, 4, 3)
                 dn_tape_gate(t, dev, queue, true, 96, 16, 4, 3)
                 dn_tape_gate(t, dev, queue, true, 40, 72, 7, 2)   //! the beta rows wider than the conv rows: the grid follows the wider
-                argmax_gate(t, dev, queue, 5000, 4321, 1234)    // exact tie — lower index wins
-                argmax_gate(t, dev, queue, 700, 0, 699)         // winner at index 0
                 argmax_rows_gate(t, dev, queue, 5, 5000)        // the same-slab verify's per-row accept walk
                 argmax_rows_gate(t, dev, queue, 9, 700)         // MTP_MAX_ROWS rows, n below one threadgroup
                 argmax_two_pass_gate(t, dev, queue, 1, 248320)  // the served vocab, one row: the token step's pick
@@ -4197,14 +4132,13 @@ def test_metal_misc_kernels(t : T?) {
                 rope2d_gate(t, dev, queue, 5, 2, 8)            // tiny: one head pair, q = 2
                 head_restride_gate(t, dev, queue, 7, 16, 72, 128)   // the gemma3v pad and its compact back
                 head_restride_gate(t, dev, queue, 3, 2, 5, 5)       // identity at an odd width, %64 tail
-                wdec_kx_gate(t, dev, queue, 96, 128, 2, false)   // whisper hs=64; exact total%64
-                wdec_kx_gate(t, dev, queue, 12, 16, 2, true)     // ceil grid guard + the layer-offset slot
-                wdec_vx_gate(t, dev, queue, 96, 128, 2, 0, 96, false)     // the cross_kv shape (t0=0, tstride=ta)
-                wdec_vx_gate(t, dev, queue, 12, 16, 2, 0, 12, true)       // ceil grid + the folded bias
-                wdec_vx_gate(t, dev, queue, 3, 16, 2, 5, 20, true)        // the KV APPEND shape: t0>0 into a wider slab
-                wdec_vx_gate(t, dev, queue, 1, 16, 2, 0, 20, false, 16, 48)   // the fused-QKV column pick (soff, 3d row)
-                wdec_vx_gate(t, dev, queue, 3, 16, 2, 5, 20, true, 0, 0, true)   // the append into the resident f16 plane
-                wdec_vx_gate(t, dev, queue, 3, 16, 2, 5, 20, false, 0, 0, true)  // ... with no bias row: the K store's form
+                wdec_kv_h_gate(t, dev, queue, 3, 16, 2, 5, 20, true)    // the append into the resident f16 plane
+                wdec_kv_h_gate(t, dev, queue, 3, 16, 2, 5, 20, false)   // ... with no bias row: the K store's form
+                wdec_kv_h_gate(t, dev, queue, 1, 16, 2, 4, 20, false, 16, 48)   // the fused-QKV row's K pick (soff = d, a 3d row)
+                wdec_kv_h_gate(t, dev, queue, 1, 16, 2, 4, 20, true, 32, 48)    // ... its V pick with the bias row
+                wdec_kv_h_gate(t, dev, queue, 5, 16, 2, 1, 12, true)            // a total of 80, off the 64-thread group: the grid guard
+                wdec_kv_h_gate(t, dev, queue, 96, 128, 2, 0, 96, false)         // the cross K/V shape (t0 = 0, tstride = ta), whisper's head of 64
+                wdec_kv_h_gate(t, dev, queue, 96, 128, 2, 0, 96, true)          // ... the V store's bias row
                 wdec_attn_pc_gate(t, dev, queue, 1, 128, 2, 600, 600, false)   // 3 chunks, full last chunk boundary
                 wdec_attn_pc_gate(t, dev, queue, 3, 128, 2, 300, 259, true)    // causal rows crossing a chunk edge
                 wdec_attn_pc_gate(t, dev, queue, 1, 128, 2, 256, 256, false)   // exactly one chunk

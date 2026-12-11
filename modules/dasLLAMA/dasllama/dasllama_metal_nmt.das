@@ -377,7 +377,7 @@ def private metal_nmt_translate(m : NmtModel; var st : NmtState; src : array<int
             let o = nmt_enc_offsets(m, l)
             let bo = l * NM_ENC_MATS
             nm_mm(enc, g_nm_enc_boffs[bo], bx, bxh, bh, u.d, u.d3, mp, d, 3l * d)
-            var kv = GkWdecKvArgs(rows = uint(s), sstride = uint(3l * d), soff = uint(d), nheads = uint(hh), tstride = uint(s), p0 = 0u, dst_off = 0u, boff = uint(o.bk), bias_on = 1u, mode = WDEC_KV_F16, hs = uint(hs), kscale = 1.0)
+            var kv = GkWdecKvArgs(rows = uint(s), sstride = uint(3l * d), soff = uint(d), nheads = uint(hh), tstride = uint(s), p0 = 0u, dst_off = 0u, boff = uint(o.bk), bias_on = 1u, hs = uint(hs))
             enc_wdec_kv_h(enc, bh, bk, wb, kv, s * d)
             kv.soff = uint(2l * d)
             kv.boff = uint(o.bv)
@@ -395,7 +395,7 @@ def private metal_nmt_translate(m : NmtModel; var st : NmtState; src : array<int
         for (l in range64(m.n_dec)) {
             let o = nmt_dec_offsets(m, l)
             nm_mm(enc, g_nm_dec_boffs[l * NM_DEC_MATS + 2l], bx, bxh, bh, u.d, u.d2, mp, d, 2l * d)
-            var kv = GkWdecKvArgs(rows = uint(s), sstride = uint(2l * d), soff = 0u, nheads = uint(hh), tstride = uint(s), p0 = 0u, dst_off = uint(l * d * s), boff = uint(o.bk), bias_on = 1u, mode = WDEC_KV_F16, hs = uint(hs), kscale = 1.0)
+            var kv = GkWdecKvArgs(rows = uint(s), sstride = uint(2l * d), soff = 0u, nheads = uint(hh), tstride = uint(s), p0 = 0u, dst_off = uint(l * d * s), boff = uint(o.bk), bias_on = 1u, hs = uint(hs))
             enc_wdec_kv_h(enc, bh, bck, wb, kv, s * d)
             kv.soff = uint(d)
             kv.boff = uint(o.bv)

@@ -255,7 +255,7 @@ def asr_dec_whisper_cross_kv(var rl : auto(R); w : WhisperModel; g : WdecGeom; h
     _::rail_pt(rl, RailProfRole.rq)
     let wg_kv = (ta * g.hh * g.hs + 255l) / 256l
     var pc16 = GkWdecKvArgs(rows = uint(ta), sstride = uint(d), soff = 0u, nheads = uint(g.hh), tstride = uint(ta), p0 = 0u, dst_off = 0u, boff = 0u,
-        bias_on = 0u, mode = WDEC_KV_F16, hs = uint(g.hs), kscale = wdec_kscale(g.hs))
+        bias_on = 0u, hs = uint(g.hs))
     for (l in range64(g.nl)) {
         let lo = dec_layer_offsets(w, l)
         pc16.dst_off = uint(l * d * ta)
@@ -309,7 +309,7 @@ def asr_dec_whisper_step(var rl : auto(R); w : WhisperModel; g : WdecGeom; n, p0
     let nch_s = (p0 + n + int64(WDEC_CHUNK) - 1l) / int64(WDEC_CHUNK)
     let nch_c = (g.ta + int64(WDEC_CHUNK) - 1l) / int64(WDEC_CHUNK)
     var pc_kv = GkWdecKvArgs(rows = uint(n), sstride = uint(3l * d), soff = uint(d), nheads = uint(hh), tstride = uint(g.tmax), p0 = uint(p0),
-        dst_off = 0u, boff = 0u, bias_on = 0u, mode = WDEC_KV_F16, hs = uint(hs), kscale = wdec_kscale(hs))
+        dst_off = 0u, boff = 0u, bias_on = 0u, hs = uint(hs))
     let wd_scale = 1.0 / sqrt(float(WDEC_HS))
     var pc_as = GkWdecAttnArgs(dim = uint(3l * d), tstride = uint(g.tmax), len0 = uint(p0 + 1l), causal = 1u, nheads = uint(hh),
         nrows = uint(n), koff = 0u, voff = 0u, qboff = 0u, hs = WDEC_HS, scale = wd_scale)
