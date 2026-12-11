@@ -4,6 +4,7 @@
 #include "daScript/misc/safebox.h"
 #include "daScript/misc/vectypes.h"
 #include "daScript/misc/platform.h"
+#include <das_hash_map/das_dense_map.h>
 #include "daScript/misc/arraytype.h"
 #include "daScript/misc/rangetype.h"
 #include "daScript/simulate/data_walker.h"
@@ -822,6 +823,7 @@ namespace das
         uint64_t getMangledNameHash() const;
         VariablePtr findArgument(const string & name);
         SimNode * simulate (Context & context) const;
+        SimNode * simulate (Context & context, daslang_dense_map<const Expression *, SimNode *> & e2v) const;
         virtual SimNode * makeSimNode ( Context & context, const vector<ExpressionPtr> & arguments );
         static int getArgumentSlot ( const vector<VariablePtr> & arguments, int index );
         int getArgumentSlot ( int index ) const { return getArgumentSlot(arguments, index); }
@@ -1602,7 +1604,7 @@ namespace das
     public:
         shared_ptr<DebugInfoAllocator>  debugInfo;
         das_hash_map<Variable *, FramePosInterval> varFramePos;    // filled by stampFramePositions, read by appendLocalVariables
-        das_hash_map<const Expression *, uint32_t> exprFramePos;   // filled by stampFramePositions, read by stampSimNode
+        daslang_dense_map<const Expression *, uint32_t> exprFramePos;   // filled by stampFramePositions, read by stampSimNode
         bool framePosStamping = false;  // on from stampFramePositions until the last function's sim nodes are built
         uint32_t currentSpaceId = 0;    // owner of the function being simulated; block frames inherit it
     public:

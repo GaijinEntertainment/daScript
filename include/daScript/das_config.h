@@ -57,8 +57,8 @@ namespace das {
 #endif
 #endif
 
-#if DAS_CUSTOM_HASH
 #include <das_hash_map/das_hash_map.h>
+#if DAS_CUSTOM_HASH
 namespace das {
 template <typename K, typename V, typename H = das::daslang_hash<K>, typename E = das::equal_to<K>>
 using das_map = das::daslang_hash_map<K,V,H,E>;
