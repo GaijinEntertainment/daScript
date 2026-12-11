@@ -5131,10 +5131,10 @@ def test_cud_qsa_score_heads(t0 : T?) {
     }
 }
 
-[test(description = "The indexer selection's two-bits-a-pass stamp, its histogram stamp and its 1,024-thread stamp each write the bit-a-pass stamp's masks word for word over a plane of 16,384 blocks, keep 16 and 512: rows that keep every seen block, rows cut at a bar among a thousand score values (ties at the bar), a row whose bar is zero - eighty-eight zeros in the bar's bin, past the histogram's rank, so the pass search - and a row that sees the whole plane; every row keeps the lesser of its seen blocks and keep.")]
+[test(description = "The indexer selection's two-bits-a-pass stamp, its histogram stamp and its 1,024-thread stamp each write the bit-a-pass stamp's masks word for word, the 1,024-thread stamp the list kernel's pick lists beside them, over a plane of 16,384 blocks, keep 16 and 512: rows that keep every seen block, rows cut at a bar among a thousand score values (ties at the bar), a row whose bar is zero - eighty-eight zeros in the bar's bin, past the histogram's rank, so the pass search - and a row that sees the whole plane; every row keeps the lesser of its seen blocks and keep.")]
 def test_cud_qsa_select_pairs(t0 : T?) {
     t0 |> run("qsa_select_pairs, qsa_select_hist and qsa_select_wide == qsa_select, mask word for mask word") <| @(t : T?) {
-        if (!(ensure_qsa_select_cls() && ensure_qsa_select_pairs_cls() && ensure_qsa_select_hist_cls() && ensure_qsa_select_wide_cls())) {
+        if (!(ensure_qsa_select_cls() && ensure_qsa_select_pairs_cls() && ensure_qsa_select_hist_cls() && ensure_qsa_select_wide_cls() && ensure_qsa_list_tok_cls())) {
             t |> skip("no CUDA device with NVRTC")
             return
         }
@@ -5157,18 +5157,25 @@ def test_cud_qsa_select_pairs(t0 : T?) {
             toks[r * int(QSA_TOK_WORDS)] = uint(p)
         }
         for (keep in fixed_array(16, 512)) {
-            var pa = GkQsaArgs(ratio = uint(ratio), keep = uint(keep), cap = uint(cap), rows = uint(rows), wtok = 1u)
+            let lw = (keep + 2 + 15) / 16 * 16
+            var pa = GkQsaArgs(ratio = uint(ratio), keep = uint(keep), cap = uint(cap), rows = uint(rows), wtok = 1u, lw = uint(lw))
             var bufs = fixed_array(buf_upload(sc, s), buf_upload(toks, s), buf_fill(rows * words, NAN_SENTINEL_BITS, s))
             enc_qsa_select_cls(s, bufs, pa, int64(rows))
             t |> success(cud_sync(), "qsa_select keep {keep}: the launch completes ({cuda_last_error()})")
             var inscope want <- buf_download(bufs[2], rows * words, type<uint>)
+            var dlist = buf_fill(rows * lw, NAN_SENTINEL_BITS, s)
+            enc_qsa_list_tok_cls(s, fixed_array(bufs[2], dlist, bufs[1]), pa, int64(rows))
+            t |> success(cud_sync(), "qsa_list_tok keep {keep}: the launch completes ({cuda_last_error()})")
+            var inscope want_list <- buf_download(dlist, rows * lw, type<uint>)
             for (name in fixed_array("qsa_select_pairs", "qsa_select_hist", "qsa_select_wide")) {
                 cuda_mem_free(bufs[2])
                 bufs[2] = buf_fill(rows * words, NAN_SENTINEL_BITS, s)
                 if (name == "qsa_select_hist") {
                     enc_qsa_select_hist_cls(s, bufs, pa, int64(rows))
                 } elif (name == "qsa_select_wide") {
-                    enc_qsa_select_wide_cls(s, bufs, pa, int64(rows))
+                    cuda_mem_free(dlist)
+                    dlist = buf_fill(rows * lw, NAN_SENTINEL_BITS, s)
+                    enc_qsa_select_wide_cls(s, fixed_array(bufs[0], bufs[1], bufs[2], dlist), pa, int64(rows))
                 } else {
                     enc_qsa_select_pairs_cls(s, bufs, pa, int64(rows))
                 }
@@ -5176,6 +5183,11 @@ def test_cud_qsa_select_pairs(t0 : T?) {
                 var inscope got <- buf_download(bufs[2], rows * words, type<uint>)
                 let off = length([for (w in range(rows * words)); w; where got[w] != want[w]])
                 t |> equal(off, 0, "{name} keep {keep}: {off} mask words differ from the bit-a-pass stamp's")
+                if (name == "qsa_select_wide") {
+                    var inscope got_list <- buf_download(dlist, rows * lw, type<uint>)
+                    let loff = length([for (w in range(rows * lw)); w; where got_list[w] != want_list[w]])
+                    t |> equal(loff, 0, "qsa_select_wide keep {keep}: {loff} pick-list words differ from the list kernel's over the same masks")
+                }
                 for (r, p in range(rows), pos) {
                     let seen = (p + 1) / ratio
                     var kept = 0
@@ -5186,6 +5198,7 @@ def test_cud_qsa_select_pairs(t0 : T?) {
                 }
             }
             cuda_mem_free(bufs)
+            cuda_mem_free(dlist)
         }
     }
 }

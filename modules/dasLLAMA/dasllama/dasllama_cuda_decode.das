@@ -1519,8 +1519,10 @@ def private crd_qsa_token(r : CudRdec; var s : void?; slot, nrows : int64; tok :
     } else {
         enc_qsa_score_cls(s, fixed_array(r.qsa_proj, tok, r.qsa_pool, r.qsa_score), pa, (nrows * r.qsa_cap + 255l) / 256l)
     }
-    cud_qsa_select_enc(s, fixed_array(r.qsa_score, tok, r.qsa_mask), pa, nrows, true)
-    enc_qsa_list_tok_cls(s, fixed_array(r.qsa_mask, r.qsa_list, tok), pa, nrows)
+    if (!cud_qsa_select_list_enc(s, fixed_array(r.qsa_score, tok, r.qsa_mask, r.qsa_list), pa, nrows)) {
+        cud_qsa_select_enc(s, fixed_array(r.qsa_score, tok, r.qsa_mask), pa, nrows)
+        enc_qsa_list_tok_cls(s, fixed_array(r.qsa_mask, r.qsa_list, tok), pa, nrows)
+    }
 }
 
 let private CRD_QSA_GATHER_KEYS = 16384l   //! the keys a window holds at which its indexer layers gather (DASLLAMA_CUDA_QSA_KNEE names a count): under it the masked wide tile's shared key reads cost less than a list walk a row

@@ -65,6 +65,8 @@ def main : int {
     }
     let dsc = buf_upload(sc, s)
     let dmask = buf_fill(a.rows * a.cap / 32, 0u, s)
+    let lw = (a.keep + 2 + 15) / 16 * 16   // a row's pick list: its count, its kept blocks, its tail block
+    let dlist = buf_fill(a.rows * lw, 0u, s)
     print("{a.rows} rows of {a.cap} blocks, keep {a.keep}\n")
     for (seen in fixed_array(a.seen, a.keep)) {
         var toks : array<uint>
@@ -74,8 +76,8 @@ def main : int {
         }
         let dtok = buf_upload(toks, s)
         let bufs = fixed_array(dsc, dtok, dmask)
-        var pa = GkQsaArgs(ratio = uint(ratio), keep = uint(a.keep), cap = uint(a.cap), rows = uint(a.rows), wtok = 1u)
-        let names = fixed_array("a bit a pass", "two bits a pass", "the histogram", "the histogram on 1,024 threads")
+        var pa = GkQsaArgs(ratio = uint(ratio), keep = uint(a.keep), cap = uint(a.cap), rows = uint(a.rows), wtok = 1u, lw = uint(lw))
+        let names = fixed_array("a bit a pass", "two bits a pass", "the histogram", "the histogram on 1,024 threads, the pick lists written too")
         for (form in range(4)) {
             let us = cuda_time_best(a.reps) $(_i) {
                 if (form == 0) {
@@ -85,7 +87,7 @@ def main : int {
                 } elif (form == 2) {
                     enc_qsa_select_hist_cls(s, bufs, pa, int64(a.rows))
                 } else {
-                    enc_qsa_select_wide_cls(s, bufs, pa, int64(a.rows))
+                    enc_qsa_select_wide_cls(s, fixed_array(dsc, dtok, dmask, dlist), pa, int64(a.rows))
                 }
             }
             print("{seen} seen blocks a row, {names[form]}: {us:.1f} us a launch\n")
@@ -95,6 +97,7 @@ def main : int {
     }
     cuda_mem_free(dsc)
     cuda_mem_free(dmask)
+    cuda_mem_free(dlist)
     delete sc
     return 0
 }

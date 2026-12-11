@@ -59,7 +59,7 @@ let CUD_ALT_QSA_SELECT_HIST = 4194304l   //! `cuda_alt` bit 22: the indexer's se
 let CUD_ALT_ATTN_STEP_SPLIT = 8388608l   //! `cuda_alt` bit 23: a step of several rows splits its indexer attention's keys so the step's workgroups all sit on the card at once (`crd_attn_step_nsplit`)
 let CUD_ALT_QSA_POOL_F8 = 16777216l   //! `cuda_alt` bit 24: the indexer's pooled keys are FP8 E4M3 (a plain cast), bytes for the token step's scores beside halves of the same values (`crd_qsa_pool_enc`)
 let CUD_ALT_QSA_SCORE_MMA = 33554432l   //! `cuda_alt` bit 25: the token step scores its FP8 pooled keys on the f16 product (`QsaScoreMmaCuT`), in place of a scalar sum a query head
-let CUD_ALT_QSA_SELECT_WIDE = 67108864l   //! `cuda_alt` bit 26: the token step's selection runs 1,024 threads a row (`QsaSelectWideCuT`), in place of the 256-thread stamps
+let CUD_ALT_QSA_SELECT_WIDE = 67108864l   //! `cuda_alt` bit 26: the token step's selection runs 1,024 threads a row and writes the pick lists (`QsaSelectWideCuT`), in place of a 256-thread stamp and a list launch
 let CUD_ALT_DN_STEP_WIDE = 131072l   //! `cuda_alt` bit 17: the recurrent step reading a half state eight elements a load (`crd_enc_dn_step`)
 
 //! whether the alternate shape `bit` of `cuda_alt` is asked
@@ -801,12 +801,15 @@ let QSA_SELW_REG = 8u    //! the scores a thread of it holds in registers: a mas
 //! scores sit over four times the subgroups of the 256-thread stamps - a row's selection runs on one SM, and what it waits
 //! on there is subgroups ready to issue. The bar's bin comes off the histogram of the scores' bit patterns
 //! (`QSA_SEL_BINS`, `QSA_SEL_BIN_SHIFT`), the bar by rank among that bin's scores; a bin of more than `QSA_SEL_CAND`
-//! (a row of ties) takes a bit a pass. The ties at the bar are kept in block order: a prefix over the threads
+//! (a row of ties) takes a bit a pass. The ties at the bar are kept in block order: a prefix over the threads. The row's
+//! pick list is written here too, `QsaListT`'s word for word - a thread's kept blocks land past the count the threads ahead
+//! of it kept - so the token step launches no list kernel between its selection and its attention
 [ |> template_struct_instance]
 class template QsaSelectWideCuT {
     @ssbo @binding = 0 @role = "read" score : array<float>   //! the scores [rows x cap]
     @ssbo @binding = 1 @role = "read" tok : array<uint>      //! the token block as words
-    @ssbo @binding = 2 @role = "write" mask8 : array<uint8>  //! the masks as bytes: `cap / 8` a row, a block a bit
+    @ssbo @binding = 2 @role = "readwrite" mask8 : array<uint8>  //! the masks as bytes: `cap / 8` a row, a block a bit; a thread reads back the bytes it wrote, for its list
+    @ssbo @binding = 3 @role = "write" lst : array<uint>     //! the rows' pick lists, `QsaListT`'s: `lw` words a row
     @kargs pa : GkQsaArgs
     @workgroup selh : uint[2048]   //! the histogram
     @workgroup selc : uint[64]     //! the bar bin's scores
@@ -814,6 +817,13 @@ class template QsaSelectWideCuT {
     @workgroup selr : uint[64]     //! a reduction's subgroup partials, two slots: a reduction never writes the slot the last one read
 
     def selw_bin(bits, top : uint) : uint => min((top - bits) >> QSA_SEL_BIN_SHIFT, QSA_SEL_BINS - 1u)
+
+    //! the set bits of a mask byte
+    def selw_ones(b : uint) : uint {
+        let pairs = b - ((b >> 1u) & 0x55u)
+        let quads = (pairs & 0x33u) + ((pairs >> 2u) & 0x33u)
+        return (quads + (quads >> 4u)) & 0x0Fu
+    }
 
     //! the workgroup's largest `v`: a subgroup's by shuffles, the subgroups' behind one barrier - each subgroup reduces the partials itself
     def selw_max_into(v, slot : uint; var top : uint&) {
@@ -1058,6 +1068,36 @@ class template QsaSelectWideCuT {
             mask8[mb + rest] = 0u8
             rest += QSA_SELW_WG
         }
+        var kept = selw_ones(first)
+        var wc = 1u
+        while (wc < bytes) {
+            kept += selw_ones(uint(mask8[mb + tid * bytes + wc]))
+            wc++
+        }
+        var at = 0u
+        selw_prefix_into(kept, 1u, at)
+        let lb = (pa.row0 + row) * pa.lw
+        var wl = 0u
+        while (wl < bytes) {
+            let bits = wl == 0u ? first : uint(mask8[mb + tid * bytes + wl])
+            for [unroll] (z in range(8)) {
+                if (((bits >> uint(z)) & 1u) != 0u) {
+                    if (at < pa.keep) {
+                        lst[lb + 1u + at] = b0 + wl * 8u + uint(z)
+                    }
+                    at++
+                }
+            }
+            wl++
+        }
+        if (tid == 0u) {
+            let total = min(seen, pa.keep)   // a row keeps every seen block up to `keep`
+            let tail = (pos + 1u) % pa.ratio != 0u
+            if (tail) {
+                lst[lb + 1u + total] = seen   // the block the row has not finished: its cells always attend
+            }
+            lst[lb] = total + (tail ? 1u : 0u)
+        }
     }
 }
 
@@ -1072,11 +1112,17 @@ class CuQsaSelectWide : QsaSelectWideCuT {
 //! true where `QsaSelectWideCuT` serves a score plane of `cap` blocks a row: its threads' mask bytes tile the row
 def qsa_select_wide_fits(cap : int64) : bool => cap % int64(8u * QSA_SELW_WG) == 0l
 
-//! the rows' masks off their scores on the stamp the lab bits name; `wide` asks the 1,024-thread stamp (the token step's)
-def cud_qsa_select_enc(var s : void?; bufs : uint64 const[3]; var pc : GkQsaArgs; wgs : int64; wide : bool = false) {
-    if (wide && cud_alt(CUD_ALT_QSA_SELECT_WIDE) && qsa_select_wide_fits(int64(pc.cap)) && ensure_qsa_select_wide_cls()) {
-        enc_qsa_select_wide_cls(s, bufs, pc, wgs)
-    } elif (cud_alt(CUD_ALT_QSA_SELECT_PAIRS) && cud_alt(CUD_ALT_QSA_SELECT_HIST)) {
+//! the token rows' masks and pick lists off their scores [score, tok, mask, list] in one launch where the 1,024-thread
+//! stamp serves the plane; false where it does not - the caller then runs `cud_qsa_select_enc` and its list kernel
+def cud_qsa_select_list_enc(var s : void?; bufs : uint64 const[4]; var pc : GkQsaArgs; wgs : int64) : bool {
+    return false if (!(cud_alt(CUD_ALT_QSA_SELECT_WIDE) && qsa_select_wide_fits(int64(pc.cap)) && ensure_qsa_select_wide_cls()))
+    enc_qsa_select_wide_cls(s, bufs, pc, wgs)
+    return true
+}
+
+//! the rows' masks off their scores on the stamp the lab bits name
+def cud_qsa_select_enc(var s : void?; bufs : uint64 const[3]; var pc : GkQsaArgs; wgs : int64) {
+    if (cud_alt(CUD_ALT_QSA_SELECT_PAIRS) && cud_alt(CUD_ALT_QSA_SELECT_HIST)) {
         enc_qsa_select_hist_cls(s, bufs, pc, wgs)
     } elif (cud_alt(CUD_ALT_QSA_SELECT_PAIRS)) {
         enc_qsa_select_pairs_cls(s, bufs, pc, wgs)
