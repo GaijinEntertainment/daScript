@@ -10043,6 +10043,8 @@ class template QsaSelectT : GkWgScan {
     @ssbo @binding = 1 @role = "read" tok : array<uint>        //! the token block as words
     @ssbo @binding = 2 @role = "write" mask : array<uint>      //! the rows' masks: `cap / 32` words a row
     @kargs pa : GkQsaArgs
+    @template_constant PAIRS : bool = false   //!< the bar found two bits a pass: a pass counts the scores at or over each of the pair's three candidates, as integers, and one barrier lands the three sums - sixteen barriers where a bit a pass takes thirty-two; the bar is the same
+    @workgroup @template_gate = PAIRS selp : float[64]   //! under `PAIRS` a subgroup's three counts at `sg * 4`, a pass's slab 32 on from the last one's
 
     //! a thread's first `QSA_SEL_REG` scores sit in registers through the bar search; a row past `QSA_SEL_REG * WG` seen
     //! blocks reads the rest of its share off the plane a pass
@@ -10073,29 +10075,86 @@ class template QsaSelectT : GkWgScan {
         var need = 0u
         var before = 0u
         if (!whole) {   // a row that keeps every seen block searches no bar: every thread of the workgroup takes this branch alike
-            var bit = 32u
-            while (bit > 0u) {
-                bit--
-                let cand = bar | (1u << bit)
-                var c = 0.0
-                for [unroll] (ch in range(4)) {
-                    if (mine > uint(ch * 32)) {
-                        for [unroll] (z in range(32)) {
-                            c += sc[ch * 32 + z] >= cand ? 1.0 : 0.0   // an empty slot holds 0, under every candidate
+            static_if (PAIRS) {
+                var bit = 32u
+                while (bit > 0u) {
+                    bit -= 2u
+                    let c1 = bar | (1u << bit)
+                    let c2 = bar | (2u << bit)
+                    let c3 = bar | (3u << bit)
+                    var n1 = 0u
+                    var n2 = 0u
+                    var n3 = 0u
+                    for [unroll] (ch in range(4)) {
+                        if (mine > uint(ch * 32)) {
+                            for [unroll] (z in range(32)) {
+                                n1 += sc[ch * 32 + z] >= c1 ? 1u : 0u   // an empty slot holds 0, under every candidate
+                                n2 += sc[ch * 32 + z] >= c2 ? 1u : 0u
+                                n3 += sc[ch * 32 + z] >= c3 ? 1u : 0u
+                            }
                         }
                     }
-                }
-                var i = QSA_SEL_REG
-                while (i < mine) {
-                    if (float_bits_to_uint(score[sb + i]) >= cand) {
-                        c++
+                    var i = QSA_SEL_REG
+                    while (i < mine) {
+                        let k = float_bits_to_uint(score[sb + i])
+                        n1 += k >= c1 ? 1u : 0u
+                        n2 += k >= c2 ? 1u : 0u
+                        n3 += k >= c3 ? 1u : 0u
+                        i++
                     }
-                    i++
+                    let slab = ((bit >> 1u) & 1u) * 32u
+                    let s1 = gk_subgroup_add(float(n1))
+                    let s2 = gk_subgroup_add(float(n2))
+                    let s3 = gk_subgroup_add(float(n3))
+                    if (gl_SubgroupInvocationID == 0u) {
+                        selp[slab + gl_SubgroupID * 4u] = s1
+                        selp[slab + gl_SubgroupID * 4u + 1u] = s2
+                        selp[slab + gl_SubgroupID * 4u + 2u] = s3
+                    }
+                    barrier()
+                    var t1 = 0.0
+                    var t2 = 0.0
+                    var t3 = 0.0
+                    var sgi = 0u
+                    while (sgi < gl_NumSubgroups) {
+                        t1 += selp[slab + sgi * 4u]
+                        t2 += selp[slab + sgi * 4u + 1u]
+                        t3 += selp[slab + sgi * 4u + 2u]
+                        sgi++
+                    }
+                    if (t3 >= float(pa.keep)) {   // the counts fall as the candidate grows: the largest that holds `keep`
+                        bar = c3
+                    } elif (t2 >= float(pa.keep)) {
+                        bar = c2
+                    } elif (t1 >= float(pa.keep)) {
+                        bar = c1
+                    }
                 }
-                var tot = 0.0
-                wg_sum_into(c, bit & 1u, tot)
-                if (tot >= float(pa.keep)) {
-                    bar = cand
+            } else {
+                var bit = 32u
+                while (bit > 0u) {
+                    bit--
+                    let cand = bar | (1u << bit)
+                    var c = 0.0
+                    for [unroll] (ch in range(4)) {
+                        if (mine > uint(ch * 32)) {
+                            for [unroll] (z in range(32)) {
+                                c += sc[ch * 32 + z] >= cand ? 1.0 : 0.0   // an empty slot holds 0, under every candidate
+                            }
+                        }
+                    }
+                    var i = QSA_SEL_REG
+                    while (i < mine) {
+                        if (float_bits_to_uint(score[sb + i]) >= cand) {
+                            c++
+                        }
+                        i++
+                    }
+                    var tot = 0.0
+                    wg_sum_into(c, bit & 1u, tot)
+                    if (tot >= float(pa.keep)) {
+                        bar = cand
+                    }
                 }
             }
             var above = 0.0

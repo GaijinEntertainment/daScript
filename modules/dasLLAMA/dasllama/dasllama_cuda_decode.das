@@ -1385,7 +1385,7 @@ def cud_rdec_set_qsa(layers : array<int64>; nh, hs, ratio, top_k, half, seq : in
         return false
     }
     if (!(ensure_qsa_proj_cls() && ensure_qsa_store_cls() && ensure_qsa_pool_cls() && ensure_qsa_query_cls() && ensure_qsa_score_cls()
-            && ensure_qsa_select_cls() && ensure_qsa_list_tok_cls() && crd_qsa_attn_ensure(r.kv_dt))) {
+            && ensure_qsa_select_cls() && ensure_qsa_select_pairs_cls() && ensure_qsa_list_tok_cls() && crd_qsa_attn_ensure(r.kv_dt))) {
         to_log(LOG_WARNING, "dasLLAMA cuda resident: the QSA indexer's kernel classes declined on this device\n")
         return false
     }
@@ -1490,7 +1490,7 @@ def private crd_qsa_token(r : CudRdec; var s : void?; slot, nrows : int64; tok :
     } else {
         enc_qsa_score_cls(s, fixed_array(r.qsa_proj, tok, r.qsa_pool, r.qsa_score), pa, (nrows * r.qsa_cap + 255l) / 256l)
     }
-    enc_qsa_select_cls(s, fixed_array(r.qsa_score, tok, r.qsa_mask), pa, nrows)
+    cud_qsa_select_enc(s, fixed_array(r.qsa_score, tok, r.qsa_mask), pa, nrows)
     enc_qsa_list_tok_cls(s, fixed_array(r.qsa_mask, r.qsa_list, tok), pa, nrows)
 }
 
@@ -1553,7 +1553,7 @@ def private crd_window_qsa_keys(var r : CudRdec; var s : void?; slot, wlen : int
             var pd = crd_qsa_args(r, slot, r0, false, ws.pos0, ws.region)
             pd.row0 = uint(ws.row0)
             pd.cap = uint(cap)
-            enc_qsa_select_cls(s, fixed_array(r.pf_qsa_score, r.tok, r.pf_qsa_mask), pd, r0)
+            cud_qsa_select_enc(s, fixed_array(r.pf_qsa_score, r.tok, r.pf_qsa_mask), pd, r0)
         }
         while (r0 < ws.npos) {
             let n = min(chunk, ws.npos - r0)
@@ -1568,7 +1568,7 @@ def private crd_window_qsa_keys(var r : CudRdec; var s : void?; slot, wlen : int
             } else {
                 enc_qsa_score_cls(s, fixed_array(r.pf_qsa_proj, r.tok, r.qsa_pool, r.pf_qsa_score), pc, (n * cap + 255l) / 256l)
             }
-            enc_qsa_select_cls(s, fixed_array(r.pf_qsa_score, r.tok, r.pf_qsa_mask), pc, n)
+            cud_qsa_select_enc(s, fixed_array(r.pf_qsa_score, r.tok, r.pf_qsa_mask), pc, n)
             r0 += n
         }
     }
