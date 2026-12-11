@@ -499,6 +499,7 @@ struct CudRdec {
     qsa_slot_of : array<int64>
     qsa_w, qsa_gain, qsa_freq, qsa_proj, qsa_raw, qsa_pool, qsa_score, qsa_mask, qsa_list : uint64
     qsa_pool8 : uint64           //! the pooled keys as FP8 bytes, an element a byte at `qsa_pool`'s element offsets; 0 = the keys are halves alone
+    qsa_score_mma : bool         //! the token step scores the FP8 keys on the f16 product
     pf_qsa_proj : uint64         //! the prompt window's projected indexer rows, [np][hs + nh * hs]
     pf_qsa_score, pf_qsa_mask : uint64   //! ... a chunk of its rows' scores, and its rows' masks, `pf_qsa_mw` words a row
     pf_qsa_xf : uint64           //! the window's mixed rows as halves, the projection tile's feed
@@ -1414,6 +1415,7 @@ def cud_rdec_set_qsa(layers : array<int64>; nh, hs, ratio, top_k, half, seq : in
     r.qsa_pool = cud_dev_zeroed(pool_bytes)
     if (cud_alt(CUD_ALT_QSA_POOL_F8) && qsa_score_heads_fits(hs, prow) && ensure_qsa_pool_f8_cls() && ensure_qsa_score_heads_f8_cls()) {
         r.qsa_pool8 = cud_dev_zeroed(pool_bytes / 2l)
+        r.qsa_score_mma = cud_alt(CUD_ALT_QSA_SCORE_MMA) && nh <= 8l && ensure_qsa_score_mma_cls()
         to_log(LOG_INFO, "dasLLAMA cuda resident: the indexer's pooled keys are FP8 E4M3 - bytes for the token step's scores, halves of the same values for a window's\n")
     }
     r.qsa_score = cud_dev_zeroed(cap * 4l * nb)
@@ -1463,13 +1465,10 @@ def private crd_qsa_args(r : CudRdec; slot, nrows : int64; treg : bool; pos0 : i
         pos0 = uint(pos0), half = uint(r.qsa_half), eps = r.qsa_eps, wscale = 1.0 / sqrt(float(hs)), mscale = r.qsa_mscale, lw = uint(r.qsa_lw))
 }
 
-//! the workgroups of a head-a-lane score launch over `nrows` rows: a row's are the blocks its context can reach, which the
-//! score plane's row - a multiple of the selection's share - runs past; a launched workgroup costs its warps' start even
-//! where it scores nothing
-def private crd_qsa_score_heads_wgs(r : CudRdec; nrows : int64) : int64 {
-    let per = 256l / int64(QSA_SCORE_HEAD_LANES)
-    return nrows * min((r.qsa_seq / r.qsa_ratio + per - 1l) / per, r.qsa_cap / per)
-}
+//! the workgroups of a token step's score launch over `nrows` rows, `per` blocks a workgroup: a row's are the blocks its
+//! context can reach, which the score plane's row - a multiple of the selection's share - runs past; a launched workgroup
+//! costs its warps' start even where it scores nothing
+def private crd_qsa_score_wgs(r : CudRdec; nrows, per : int64) : int64 => nrows * min((r.qsa_seq / r.qsa_ratio + per - 1l) / per, r.qsa_cap / per)
 
 //! the rows' completed blocks pooled into the key planes: the halves, and under FP8 keys the bytes beside them
 def private crd_qsa_pool_enc(r : CudRdec; var s : void?; tok : uint64; var pa : GkQsaArgs; nrows : int64) {
@@ -1509,10 +1508,12 @@ def private crd_qsa_token(r : CudRdec; var s : void?; slot, nrows : int64; tok :
     enc_qsa_store_cls(s, fixed_array(r.qsa_proj, tok, r.qsa_raw), pa, (nrows * hs + 255l) / 256l)
     crd_qsa_pool_enc(r, s, tok, pa, nrows)
     enc_qsa_query_cls(s, fixed_array(r.qsa_proj, tok, r.qsa_gain, r.qsa_freq), pa, nrows * nh)
-    if (r.qsa_pool8 != 0ul) {
-        enc_qsa_score_heads_f8_cls(s, fixed_array(r.qsa_proj, tok, r.qsa_pool8, r.qsa_score), pa, crd_qsa_score_heads_wgs(r, nrows))
+    if (r.qsa_score_mma) {
+        enc_qsa_score_mma_cls(s, fixed_array(r.qsa_proj, tok, r.qsa_pool8, r.qsa_score), pa, crd_qsa_score_wgs(r, nrows, int64(QSA_SCORE_MMA_KEYS)))
+    } elif (r.qsa_pool8 != 0ul) {
+        enc_qsa_score_heads_f8_cls(s, fixed_array(r.qsa_proj, tok, r.qsa_pool8, r.qsa_score), pa, crd_qsa_score_wgs(r, nrows, 256l / int64(QSA_SCORE_HEAD_LANES)))
     } elif (cud_alt(CUD_ALT_QSA_SCORE_WIDE) && cud_alt(CUD_ALT_QSA_SCORE_HEADS) && qsa_score_heads_fits(hs, prow)) {
-        enc_qsa_score_heads_cls(s, fixed_array(r.qsa_proj, tok, r.qsa_pool, r.qsa_score), pa, crd_qsa_score_heads_wgs(r, nrows))
+        enc_qsa_score_heads_cls(s, fixed_array(r.qsa_proj, tok, r.qsa_pool, r.qsa_score), pa, crd_qsa_score_wgs(r, nrows, 256l / int64(QSA_SCORE_HEAD_LANES)))
     } elif (cud_alt(CUD_ALT_QSA_SCORE_WIDE) && qsa_score_wide_fits(hs, prow)) {
         enc_qsa_score_wide_cls(s, fixed_array(r.qsa_proj, tok, r.qsa_pool, r.qsa_score), pa, (nrows * r.qsa_cap + 255l) / 256l)
     } else {

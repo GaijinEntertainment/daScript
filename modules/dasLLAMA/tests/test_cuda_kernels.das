@@ -5189,7 +5189,7 @@ def test_cud_qsa_select_pairs(t0 : T?) {
     }
 }
 
-[test(description = "The indexer's FP8 pooled keys. The token step's score over FP8 bytes (`qsa_score_heads_f8_cls`) equals, bit for bit, the halves stamp's score over halves holding those bytes' values: four query heads of 128, a plane of 2048 blocks, rows that see 10, 512 and every block. The FP8 pool stamp (`qsa_pool_f8_cls`) writes a byte and a half an element that name one value, within an E4M3 step of the halves stamp's key, for rows that complete a block; a row that completes none writes nothing.")]
+[test(description = "The indexer's FP8 pooled keys. The token step's score over FP8 bytes (`qsa_score_heads_f8_cls`) equals, bit for bit, the halves stamp's score over halves holding those bytes' values, and the f16 product's (`qsa_score_mma_cls`) sits within its heads' rounding to halves of it: four query heads of 128, a plane of 2048 blocks, rows that see 10, 512 and every block. The FP8 pool stamp (`qsa_pool_f8_cls`) writes a byte and a half an element that name one value, within an E4M3 step of the halves stamp's key, for rows that complete a block; a row that completes none writes nothing.")]
 def test_cud_qsa_pool_f8(t0 : T?) {
     t0 |> run("qsa_score_heads_f8 over bytes == qsa_score_heads over the bytes' values as halves") <| @(t : T?) {
         if (!(ensure_qsa_score_heads_cls() && ensure_qsa_score_heads_f8_cls())) {
@@ -5244,7 +5244,35 @@ def test_cud_qsa_pool_f8(t0 : T?) {
         enc_qsa_score_heads_f8_cls(s, bufs, pa, int64(rows * reach / 64))
         t |> success(cud_sync(), "qsa_score_heads_f8 over a context's blocks: the launch completes ({cuda_last_error()})")
         var inscope near <- buf_download(bufs[3], rows * cap, type<uint>)
+        cuda_mem_free(bufs[3])
+        bufs[3] = buf_fill(rows * cap, Y_SENTINEL, s)
+        t |> success(ensure_qsa_score_mma_cls(), "qsa_score_mma loads ({cuda_last_error()})")
+        enc_qsa_score_mma_cls(s, bufs, pa, int64(rows * cap / int(QSA_SCORE_MMA_KEYS)))
+        t |> success(cud_sync(), "qsa_score_mma: the launch completes ({cuda_last_error()})")
+        var inscope prod <- buf_download(bufs[3], rows * cap, type<float>)
         cuda_mem_free(bufs)
+        var past = 0     // a seen block's score past the bound of its heads rounded to halves
+        var stray = 0    // an unseen block written
+        var worst = 0.0
+        for (r, p in range(rows), pos) {
+            let seen = (p + 1) / ratio
+            for (b in range(cap)) {
+                if (b >= seen) {
+                    stray += prod[r * cap + b] != Y_SENTINEL ? 1 : 0
+                    continue
+                }
+                var mass = 0.0   // the sum of |q k| over the block's heads: a head element moves by 2^-11 of itself at most as a half
+                for (e in range(nh * hs)) {
+                    mass += abs(yh[r * prow + hs + e] * vals[b * hs + e % hs])
+                }
+                let d = abs(prod[r * cap + b] - uint_bits_to_float(want[r * cap + b]))
+                worst = max(worst, d)
+                past += d > (mass * 0.00049 + 0.0001) * pa.wscale ? 1 : 0
+            }
+        }
+        t |> equal(past, 0, "qsa_score_mma: {past} scores sit past the halves' rounding from the scalar stamp's (the widest gap {worst})")
+        t |> success(worst > 0.0, "qsa_score_mma: the product's sums are its own, not the scalar stamp's bits")
+        t |> equal(stray, 0, "qsa_score_mma: {stray} blocks no row sees were written")
         let unwritten = float_bits_to_uint(Y_SENTINEL)
         var noff = 0
         for (r, p in range(rows), pos) {

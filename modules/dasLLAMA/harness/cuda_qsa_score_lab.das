@@ -42,6 +42,37 @@ struct Args {
     help : bool
 }
 
+//! the pooled keys of every region of every layer, one region's hashed keys copied to each: as halves and as FP8 bytes
+def private score_key_planes(a : Args; var s : void?) : tuple<halves : uint64; bytes : uint64> {
+    let hs = 128
+    var kf : array<float>
+    kf |> reserve_resize(a.cap * hs)
+    var k8 : array<uint8>
+    k8 |> reserve_resize(a.cap * hs)
+    for (i in range(a.cap * hs)) {
+        kf[i] = hashed(uint(i) + 7u, 1.0)
+        k8[i] = uint8(f32_to_ue4m3(abs(kf[i])) | ((float_bits_to_uint(kf[i]) >> 31u) << 7u))
+    }
+    var k16 <- cvt_f32_to_f16_sat_array(kf)
+    let region16 = buf_upload(k16, s)
+    let region8 = buf_upload(k8, s)
+    let region = long_length(kf)
+    let slots = int64(a.layers * a.rows)
+    let p16 = cud_dev_zeroed(slots * region * 2l)
+    let p8 = cud_dev_zeroed(slots * region)
+    for (slot in range64(slots)) {
+        cuda_memcpy_dtod(p16 + uint64(slot * region * 2l), region16, uint64(region * 2l), s)
+        cuda_memcpy_dtod(p8 + uint64(slot * region), region8, uint64(region), s)
+    }
+    cud_sync()
+    cuda_mem_free(region16)
+    cuda_mem_free(region8)
+    delete kf
+    delete k8
+    delete k16
+    return (halves = p16, bytes = p8)
+}
+
 [export, cold_path]
 def main : int {
     let parsed <- parse_args(type<Args>)
@@ -58,7 +89,7 @@ def main : int {
         print("no CUDA device\n")
         return 1
     }
-    if (!(ensure_qsa_score_heads_cls() && ensure_qsa_score_heads_f8_cls())) {
+    if (!(ensure_qsa_score_heads_cls() && ensure_qsa_score_heads_f8_cls() && ensure_qsa_score_mma_cls())) {
         print("kernels refused: {cuda_last_error()}\n")
         return 1
     }
@@ -67,25 +98,10 @@ def main : int {
     let prow = hs + nh * hs
     let ratio = 4
     var s = g_cud.stream
-    var kf : array<float>
-    kf |> reserve_resize(a.cap * hs)
-    var k8 : array<uint8>
-    k8 |> reserve_resize(a.cap * hs)
-    for (i in range(a.cap * hs)) {
-        kf[i] = hashed(uint(i) + 7u, 1.0)
-        k8[i] = uint8(f32_to_ue4m3(abs(kf[i])) | ((float_bits_to_uint(kf[i]) >> 31u) << 7u))
-    }
-    var k16 <- cvt_f32_to_f16_sat_array(kf)
-    let region16 = buf_upload(k16, s)
-    let region8 = buf_upload(k8, s)
-    let region = long_length(kf)   // a region's keys of one layer, in elements
-    let slots = int64(a.layers * a.rows)
-    let p16 = cud_dev_zeroed(slots * region * 2l)
-    let p8 = cud_dev_zeroed(slots * region)
-    for (slot in range64(slots)) {
-        cuda_memcpy_dtod(p16 + uint64(slot * region * 2l), region16, uint64(region * 2l), s)
-        cuda_memcpy_dtod(p8 + uint64(slot * region), region8, uint64(region), s)
-    }
+    let region = int64(a.cap * hs)   // a region's keys of one layer, in elements
+    let planes = score_key_planes(a, s)
+    let p16 = planes.halves
+    let p8 = planes.bytes
     var yf : array<float>
     yf |> reserve_resize(a.rows * prow)
     for (i in range(a.rows * prow)) {
@@ -103,8 +119,8 @@ def main : int {
             toks[r * int(QSA_TOK_WORDS) + 3] = uint(r)              // ... of its own region
         }
         let dtok = buf_upload(toks, s)
-        let names = fixed_array("halves", "FP8 bytes", "FP8 bytes, a launch of the context's blocks")
-        for (form in range(3)) {
+        let names = fixed_array("halves", "FP8 bytes", "FP8 bytes, a launch of the context's blocks", "FP8 bytes on the f16 product, a launch of the context's blocks")
+        for (form in range(4)) {
             let us = cuda_time_best(a.reps) $(i) {
                 var pa = GkQsaArgs(hs = uint(hs), nh = uint(nh), prow = uint(prow), ratio = uint(ratio), cap = uint(a.cap), rows = uint(a.rows), wtok = 1u,
                     treg = 1u, mir_units = 1u, pstride = uint(region), pbase = uint(int64(i % a.layers) * int64(a.rows) * region), wscale = 1.0 / sqrt(float(hs)))
@@ -112,8 +128,10 @@ def main : int {
                     enc_qsa_score_heads_cls(s, fixed_array(dy, dtok, p16, dscore), pa, wgs)
                 } elif (form == 1) {
                     enc_qsa_score_heads_f8_cls(s, fixed_array(dy, dtok, p8, dscore), pa, wgs)
-                } else {
+                } elif (form == 2) {
                     enc_qsa_score_heads_f8_cls(s, fixed_array(dy, dtok, p8, dscore), pa, int64(a.rows * ((min(a.ctx_blocks, a.cap) + 63) / 64)))
+                } else {
+                    enc_qsa_score_mma_cls(s, fixed_array(dy, dtok, p8, dscore), pa, int64(a.rows * ((min(a.ctx_blocks, a.cap) + int(QSA_SCORE_MMA_KEYS) - 1) / int(QSA_SCORE_MMA_KEYS))))
                 }
             }
             print("{seen} seen blocks a row, the keys as {names[form]}: {us:.1f} us a launch\n")
@@ -121,12 +139,9 @@ def main : int {
         cuda_mem_free(dtok)
         delete toks
     }
-    for (b in fixed_array(region16, region8, p16, p8, dy, dscore)) {
+    for (b in fixed_array(p16, p8, dy, dscore)) {
         cuda_mem_free(b)
     }
-    delete kf
-    delete k8
-    delete k16
     delete yf
     return 0
 }

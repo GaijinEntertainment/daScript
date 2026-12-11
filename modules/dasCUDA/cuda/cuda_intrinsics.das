@@ -39,6 +39,14 @@ def public mma_frag_set(var m : coopmatA_s8_16x32; i : int; w : uint) : void {}
 [unused_argument(m, i, w), sideeffects, arch(at = "../ARCHITECTURE_EMIT.md#cuda-kernel-vocabulary-tiers")]
 def public mma_frag_set(var m : coopmatB_s8_32x16; i : int; w : uint) : void {}
 
+//! word `i` (0..3) of the lane's f16 fragment set from a register, a pair of halves as `packHalf2x16` packs one: the s8
+//! fragments' lane map over halves - lane (g, t) of an A fragment holds rows g and g + 8 at k 2t, 2t + 1 and 8 + 2t, 9 + 2t,
+//! of a B fragment columns g and g + 8 at the same k
+[unused_argument(m, i, w), sideeffects, arch(at = "../ARCHITECTURE_EMIT.md#cuda-kernel-vocabulary-tiers")]
+def public mma_frag_set(var m : coopmatA_f16_16x16; i : int; w : uint) : void {}
+[unused_argument(m, i, w), sideeffects, arch(at = "../ARCHITECTURE_EMIT.md#cuda-kernel-vocabulary-tiers")]
+def public mma_frag_set(var m : coopmatB_f16_16x16; i : int; w : uint) : void {}
+
 [unused_argument(s, a, b, half), sideeffects, arch(at = "../ARCHITECTURE_EMIT.md#cuda-kernel-vocabulary-tiers")]
 def public mma_k16_acc(var s : coopmatAcc_s32_16x16; a : coopmatA_s8_16x32; b : coopmatB_s8_32x16; half : int) : void {}
 

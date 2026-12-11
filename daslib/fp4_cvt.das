@@ -26,10 +26,9 @@ def e2m1_to_f16(code : uint) : uint {
 }
 
 def e4m3_to_f16(code : uint) : uint {
-    //! Convert an FP8 E4M3 byte (a sign, four exponent bits at bias 7,
-    //! three mantissa bits, subnormals m x 2^-9) to IEEE-754 binary16
-    //! bits, a signed zero staying signed. Every finite code is exact
-    //! in binary16; the NaN codes 0x7F and 0xFF give a quiet NaN.
+    //! An FP8 E4M3 byte (sign, bias-7 exponent, three mantissa bits,
+    //! subnormals m x 2^-9) as IEEE-754 binary16 bits, exact, a zero's
+    //! sign kept; the NaN codes 0x7F and 0xFF give a quiet NaN.
     let a = code & 0x7Fu
     let e = a >> 3u
     let m = a & 7u

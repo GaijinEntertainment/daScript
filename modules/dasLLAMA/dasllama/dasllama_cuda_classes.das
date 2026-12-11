@@ -58,6 +58,7 @@ let CUD_ALT_QSA_SELECT_PAIRS = 2097152l   //! `cuda_alt` bit 21: the indexer's s
 let CUD_ALT_QSA_SELECT_HIST = 4194304l   //! `cuda_alt` bit 22: the indexer's selection finds its bar's bin off a histogram and the bar by rank in the bin (`cud_qsa_select_enc`)
 let CUD_ALT_ATTN_STEP_SPLIT = 8388608l   //! `cuda_alt` bit 23: a step of several rows splits its indexer attention's keys so the step's workgroups all sit on the card at once (`crd_attn_step_nsplit`)
 let CUD_ALT_QSA_POOL_F8 = 16777216l   //! `cuda_alt` bit 24: the indexer's pooled keys are FP8 E4M3 (a plain cast), bytes for the token step's scores beside halves of the same values (`crd_qsa_pool_enc`)
+let CUD_ALT_QSA_SCORE_MMA = 33554432l   //! `cuda_alt` bit 25: the token step scores its FP8 pooled keys on the f16 product (`QsaScoreMmaCuT`), in place of a scalar sum a query head
 let CUD_ALT_DN_STEP_WIDE = 131072l   //! `cuda_alt` bit 17: the recurrent step reading a half state eight elements a load (`crd_enc_dn_step`)
 
 //! whether the alternate shape `bit` of `cuda_alt` is asked
@@ -634,6 +635,91 @@ class CuQsaScoreHeadsF8 : QsaScoreHeadsCuT {
     [cuda_kernel(local_size_x = 256, name = "qsa_score_heads_f8_cls_cuda")]
     def run {
         qsa_score_heads_body()
+    }
+}
+
+let QSA_SCORE_MMA_KEYS = 128u   //! the blocks a workgroup of `QsaScoreMmaCuT` scores: sixteen a warp
+
+//! the token step's indexer scores over FP8 pooled keys on the f16 product: a warp takes sixteen of a row's blocks against the
+//! row's query heads - eight at most - a k step of sixteen key elements a product. A lane's fragment words are pairs of a key's bytes through
+//! one convert each (`cvt_e4m3x2_f16x2`) - no key element is widened to a float - and pairs of the head's elements rounded to
+//! halves; the lanes that hold a block's head sums add their rectified pairs. A row's launch is `gl_NumWorkGroups / rows`
+//! workgroups, the blocks its context reaches; a workgroup past what its row sees writes nothing. The sums' order is the
+//! product's: a score is the scalar stamps' to a rounding, not bit for bit
+[ |> template_struct_instance]
+class template QsaScoreMmaCuT {
+    @ssbo @binding = 0 @role = "read" y2 : array<float2>      //! the projected rows as float pairs: the roped query heads
+    @ssbo @binding = 1 @role = "read" tok : array<uint>       //! the token block as words
+    @ssbo @binding = 2 @role = "read" pool4 : array<uint4>    //! the pooled-key rows, sixteen FP8 bytes a word
+    @ssbo @binding = 3 @role = "write" score : array<float>   //! the scores [rows x cap]
+    @kargs pa : GkQsaArgs
+
+    //! the pair of bytes lane `t` takes of a key word's eight-byte half `(lo, hi)`: bytes 2t and 2t + 1
+    def key_pair(lo, hi, t : uint) : uint => ((t < 2u ? lo : hi) >> ((t & 1u) * 16u)) & 0xFFFFu
+
+    def qsa_score_mma_body {
+        let span = gl_NumWorkGroups.x / pa.rows
+        let row = gl_WorkGroupID.x / span
+        let wb = (gl_WorkGroupID.x - row * span) * QSA_SCORE_MMA_KEYS
+        let inrow = row < pa.rows
+        let pos = inrow ? (pa.wtok != 0u ? tok[row * QSA_TOK_WORDS] : pa.pos0 + row) : 0u
+        let nseen = inrow ? (pos + 1u) / pa.ratio : 0u
+        if (wb >= nseen) {
+            return
+        }
+        let lane = gl_SubgroupInvocationID
+        let g = lane >> 2u
+        let t = lane & 3u
+        let b0 = wb + (gl_LocalInvocationID.x / 32u) * 16u + g
+        let b1 = b0 + 8u
+        let kreg = pa.pbase + (pa.treg != 0u ? tok[row * QSA_TOK_WORDS + 3u] / pa.mir_units : 0u) * pa.pstride
+        let k0 = (kreg + min(b0, nseen - 1u) * pa.hs) / 16u   // a block past what the row sees reads its last seen block's key: its score is not stored
+        let k1 = (kreg + min(b1, nseen - 1u) * pa.hs) / 16u
+        let qb = (((pa.row0 + row) * pa.prow + pa.hs) + g * pa.hs) / 2u + t
+        var f : coopmatAcc_f32_16x16
+        for [unroll] (ks in range(8)) {
+            let w0 = pool4[k0 + uint(ks)]
+            let w1 = pool4[k1 + uint(ks)]
+            var a : coopmatA_f16_16x16
+            mma_frag_set(a, 0, cvt_e4m3x2_f16x2(key_pair(w0.x, w0.y, t)))
+            mma_frag_set(a, 1, cvt_e4m3x2_f16x2(key_pair(w1.x, w1.y, t)))
+            mma_frag_set(a, 2, cvt_e4m3x2_f16x2(key_pair(w0.z, w0.w, t)))
+            mma_frag_set(a, 3, cvt_e4m3x2_f16x2(key_pair(w1.z, w1.w, t)))
+            var qlo = 0u
+            var qhi = 0u
+            if (g < pa.nh) {
+                qlo = packHalf2x16(y2[qb + uint(ks) * 8u])
+                qhi = packHalf2x16(y2[qb + uint(ks) * 8u + 4u])
+            }
+            var b : coopmatB_f16_16x16
+            mma_frag_set(b, 0, qlo)
+            mma_frag_set(b, 1, qhi)
+            mma_frag_set(b, 2, 0u)
+            mma_frag_set(b, 3, 0u)
+            f = coopmatMulAdd(a, b, f)
+        }
+        let s0 = max(mma_acc_get(f, 0), 0.0) + max(mma_acc_get(f, 1), 0.0)   // block b0's heads 2t and 2t + 1, rectified
+        let s1 = max(mma_acc_get(f, 2), 0.0) + max(mma_acc_get(f, 3), 0.0)   // block b1's
+        let p0 = s0 + subgroupShuffleXor(s0, 1u)   // a block's four lanes hold its eight head columns: pairs, then the pairs' pair
+        let p1 = s1 + subgroupShuffleXor(s1, 1u)
+        let n0 = p0 + subgroupShuffleXor(p0, 2u)
+        let n1 = p1 + subgroupShuffleXor(p1, 2u)
+        if (t == 0u) {
+            if (b0 < nseen) {
+                score[row * pa.cap + b0] = n0 * pa.wscale
+            }
+            if (b1 < nseen) {
+                score[row * pa.cap + b1] = n1 * pa.wscale
+            }
+        }
+    }
+}
+
+[cuda_dispatch(name = "qsa_score_mma_cls", grid = "wgs", params = "wgs : int64")]
+class CuQsaScoreMma : QsaScoreMmaCuT {
+    [cuda_kernel(local_size_x = 256, name = "qsa_score_mma_cls_cuda")]
+    def run {
+        qsa_score_mma_body()
     }
 }
 
