@@ -111,4 +111,7 @@ save. Under `HIST` the passes go: every score takes its place on 2048 even steps
 where the counts from the top reach the kept count holds the bar, and the bar is that bin's score by rank where the bin
 holds sixty-four or fewer - a fuller bin, a row of ties, takes the pass search. A step of several rows runs a superblock format's picked gate, up and activation in the fused launch
 (`ARCHITECTURE_GPU_SHARED_GEMM.md#moe-gate-up-fused`): the stamp reads a slot's feed off its region record, so every
-row's slots ride it. `DASLLAMA_CUDA_ALT` bits 18 to 22 put the older shapes back.
+row's slots ride it. The indexer attention's key split follows the step's rows (`crd_attn_step_nsplit`): the split raced over one row gives a
+sixteen-row step 1,024 workgroups where the stamp's registers leave 376 on a 188-SM card at once, three waves of
+them; the step takes the pieces that keep its workgroups resident. `DASLLAMA_CUDA_ALT` bits 18 to 23 put the older
+shapes back.

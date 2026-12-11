@@ -3187,6 +3187,15 @@ def private crd_tile_pieces(far : CrdFar; sms, groups, window : int64) : int64 {
 def private crd_nv4_product(r : CudRdec; L : CudLayer) : bool
     => r.nv4_fp4_query && L.hs % 64l == 0l && !da_slab_is_g2(L.kv_mul) && !r.has_sinks
 
+//! the key pieces a group of a step of `nrows` rows takes on a stamp whose resident workgroups are `cap`: the driver's split
+//! (`attn_nsplit`, raced over one row) narrowed until the step's workgroups all sit on the card at once - past that the
+//! launch runs in waves, a wave's time each; a `cap` of 0 (a stamp the rule has not timed) keeps the driver's split
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC_QSA.md#cuda-token-step-shapes")]
+def private crd_attn_step_nsplit(r : CudRdec; L : CudLayer; nrows, cap : int64) : int64 {
+    return r.attn_nsplit if (cap <= 0l || nrows <= 1l || !cud_alt(CUD_ALT_ATTN_STEP_SPLIT))
+    return clamp(cap / (da_attn_row_wgs(r.n_heads, L.kv_mul, 1l) * nrows), 1l, r.attn_nsplit)
+}
+
 //! a layer's attention over the mirror into the wo feed, `nrows` rows a row a workgroup: each row's quants, or its floats where the
 //! fold cannot block them (the fold it took, `DA_RQ_*`, returned); the keys in one piece a group under `unsplit` (the Vulkan
 //! home's unsplit twin), else in the device's split, the last-arriving piece combining
@@ -3194,7 +3203,10 @@ def private crd_token_attn(r : CudRdec; var s : void?; l : int64; L : CudLayer; 
                            tile_rows : bool = false) : uint {
     let hs = uint(L.hs)
     let mir_base = uint(L.mir_base)   // the layer's base: each row's token block adds its region
-    let nsplit = unsplit ? 1l : r.attn_nsplit
+    let walks_picks = crd_qsa_slot(r, l) >= 0l && !r.qsa_dense   // the tile walks every key
+    let nv4_picks = walks_picks && r.kv_dt == KVDtype.nvfp4   // the stamps the step split is timed on
+    let step_cap = nv4_picks ? cud_kernel_grid_cap(crd_nv4_product(r, L) ? "da_attn_nv4m_qsa_cls_cuda" : "da_attn_nv4_qsa_cls_cuda") : 0l
+    let nsplit = unsplit ? 1l : crd_attn_step_nsplit(r, L, nrows, step_cap)
     let rowwgs = da_attn_row_wgs(r.n_heads, L.kv_mul, nsplit)
     let rqk = crd_attn_rqk(L)
     let qrow = crd_tok_q_row_stride(r, L)
@@ -3204,7 +3216,6 @@ def private crd_token_attn(r : CudRdec; var s : void?; l : int64; L : CudLayer; 
     var abufs = fixed_array(crd_q_plane(r), kmir, vmir, r.attn, tok, r.attn_part, r.aq, r.as_)
     let g2 = da_slab_is_g2(L.kv_mul)
     let awgs = rowwgs * nrows
-    let walks_picks = crd_qsa_slot(r, l) >= 0l && !r.qsa_dense   // the tile walks every key
     if (!walks_picks && tile_rows && crd_attn_tile_ok(r, L, nrows)) {   // the rows of one session: the tile's pieces, then the combine
         let groups = fa_dec_groups(L.kvd / L.hs, nrows, L.kv_mul)
         let pieces = crd_tile_pieces(r.attn_far, int64(g_cud.sm_count), groups, L.window)

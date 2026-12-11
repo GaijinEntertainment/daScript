@@ -56,6 +56,7 @@ let CUD_ALT_EGU_ROWS = 524288l   //! `cuda_alt` bit 19: a step of several rows r
 let CUD_ALT_QSA_SCORE_HEADS = 1048576l   //! `cuda_alt` bit 20: the token step's indexer scores a query head a lane, four lanes a block (`QsaScoreHeadsCuT`)
 let CUD_ALT_QSA_SELECT_PAIRS = 2097152l   //! `cuda_alt` bit 21: the indexer's selection finds its bar two bits a pass (`cud_qsa_select_enc`)
 let CUD_ALT_QSA_SELECT_HIST = 4194304l   //! `cuda_alt` bit 22: the indexer's selection finds its bar's bin off a histogram and the bar by rank in the bin (`cud_qsa_select_enc`)
+let CUD_ALT_ATTN_STEP_SPLIT = 8388608l   //! `cuda_alt` bit 23: a step of several rows splits its indexer attention's keys so the step's workgroups all sit on the card at once (`crd_attn_step_nsplit`)
 let CUD_ALT_DN_STEP_WIDE = 131072l   //! `cuda_alt` bit 17: the recurrent step reading a half state eight elements a load (`crd_enc_dn_step`)
 
 //! whether the alternate shape `bit` of `cuda_alt` is asked
