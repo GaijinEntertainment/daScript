@@ -250,7 +250,7 @@ def test_copy_destination_follows_the_right_side(t : T?) {
     t |> equal(first.v.j, 0)
 }
 
-[test(description = "a build that fuses two-source nodes also fuses an unchecked field compare, an unchecked field read behind a reference, an if over a compare and a copy between two elements")]
+[test(description = "a build that fuses two-source nodes also fuses an unchecked field compare, an unchecked field read behind a reference, an if over a compare, a copy between two elements, == and != on enumeration values of every width and sign, and an if over one", timeout = 1200)]
 def test_fused_node_shapes(t : T?) {
     if (get_running_platform_name() == "emscripten") {
         t |> skip("no child process on the web")
@@ -261,15 +261,26 @@ def test_fused_node_shapes(t : T?) {
     let argv <- [get_das_exe(), "-dasroot", get_das_root(), "-no-module-cache", fixture]
     let rc = run_and_capture(argv, output, child_deadline(20.0))
     t |> equal(0, rc, "the child ran, got:\n{output}")
-    t |> success(output |> contains("fused 3 true 1 1 6"),
+    t |> success(output |> contains("fused 3 true 1 1 6") && output |> contains("enums true 1")
+                 && output |> contains("widths 12"),
                  "the child printed its values, got:\n{output}")
     if (!(output |> contains("(AddArgArg_TT<int>"))) {
         t |> skip("this build does not fuse two-source nodes")
         return
     }
     let names = fixed_array("LessArgroArgro_TT<int>", "FieldDerefR2VArg_TT<int>",
-        "IfLessThenElseArgArg_TT<int>", "CopyRefValueAnyAny")
+        "IfLessThenElseArgArg_TT<int>", "CopyRefValueAnyAny", "EquArgArg_TT<enumeration>",
+        "IfNotEquThenElseArgConst_TT<enumeration8>")
     for (name in names) {
+        t |> success(output |> contains("({name}"), "{name} is in the node dump, got:\n{output}")
+    }
+    let of_enums = fixed_array("NotEquArgConst_TT<enumeration>", "EquArgArg_TT<enumeration8>",
+        "NotEquArgArg_TT<enumeration8>", "EquArgConst_TT<enumeration8>",
+        "EquArgArg_TT<enumeration16>", "NotEquArgArg_TT<enumeration16>",
+        "EquArgConst_TT<enumeration16>", "NotEquArgConst_TT<enumeration16>",
+        "EquArgArg_TT<enumeration64>", "NotEquArgArg_TT<enumeration64>",
+        "EquArgConst_TT<enumeration64>", "NotEquArgConst_TT<enumeration64>")
+    for (name in of_enums) {
         t |> success(output |> contains("({name}"), "{name} is in the node dump, got:\n{output}")
     }
 }

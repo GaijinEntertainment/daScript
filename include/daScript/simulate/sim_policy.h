@@ -890,6 +890,38 @@ namespace  das {
     template <typename TT>
     struct SimPolicy;
 
+    template <typename QQ>
+    struct cast <EnumStubAny<QQ>> {
+        static __forceinline struct EnumStubAny<QQ> to(vec4f x)     { return prune<EnumStubAny<QQ>,vec4f>::from(x); }
+        static __forceinline vec4f from ( EnumStubAny<QQ> x )       { return prune<vec4f, EnumStubAny<QQ>>::from(x); }
+    };
+
+    template<typename QQ>
+    struct SimPolicy<EnumStubAny<QQ>> {
+        static __forceinline QQ to_enum ( vec4f val ) {
+            return cast<QQ>::to(val);
+        }
+        static __forceinline QQ to_enum ( EnumStubAny<QQ> val ) {
+            return val.value;
+        }
+        template <typename LT, typename RT>
+        static __forceinline bool Equ     ( LT a, RT b, Context &, LineInfo * ) {
+            return to_enum(a) == to_enum(b);
+        }
+        template <typename LT, typename RT>
+        static __forceinline bool NotEqu  ( LT a, RT b, Context &, LineInfo * ) {
+            return to_enum(a) != to_enum(b);
+        }
+    };
+
+    template <> struct typeName<EnumStub>    { constexpr static const char * name() { return "enum"; } };
+    template <> struct typeName<EnumStub8>   { constexpr static const char * name() { return "enum8"; } };
+    template <> struct typeName<EnumStub16>  { constexpr static const char * name() { return "enum16"; } };
+    template <> struct typeName<EnumStub64>  { constexpr static const char * name() { return "enum64"; } };
+    template <> struct typeName<EnumStub8u>  { constexpr static const char * name() { return "enum8u"; } };
+    template <> struct typeName<EnumStub16u> { constexpr static const char * name() { return "enum16u"; } };
+    template <> struct typeName<EnumStub64u> { constexpr static const char * name() { return "enum64u"; } };
+
     template <> struct SimPolicy<bool> : SimPolicy_Bool {};
     template <> struct SimPolicy<int32_t> : SimPolicy_Int {};
     template <> struct SimPolicy<uint32_t> : SimPolicy_UInt {};
