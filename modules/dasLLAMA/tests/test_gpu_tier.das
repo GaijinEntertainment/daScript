@@ -728,6 +728,7 @@ let private RING_OFF = "dasLLAMA: probe home - the sliding layers' K/V rows keep
 let private METAL_RING_ON = "dasLLAMA: metal decode - the sliding layers' K/V rows ride rings of their window plus the rows the longest window"
 let private METAL_RING_OFF = "dasLLAMA: metal decode - the sliding layers' K/V rows keep every position's row, no ring, as asked (set_gpu_kv_ring, DASLLAMA_GPU_KV_RING=0)"
 let private EMBED_OFF = "dasLLAMA: resident driver - the host embeds every token row as asked (set_gpu_resident_embed, DASLLAMA_VK_GPU_EMBED=0)"
+let private DN_STATE_F32 = "dasLLAMA metal - the recurrent state stays f32 on the device: `f32` is asked (set_recurrent_state, the server's recurrent_state), where `auto` and `f16` keep half floats on the Metal home"
 let private HOT_DMA_OFF = "dasLLAMA: resident driver - the hot expert pool's misses fill on the host (set_gpu_hot_dma, DASLLAMA_GPU_HOT_DMA=0; =1 fills by DMA on the home's copy queue)"
 let private DEC_MEET_ON = "dasLLAMA: resident driver - a decode token's picks on a streamed layer go through the prefill's meet (set_gpu_dec_meet, DASLLAMA_GPU_DEC_MEET=1; =0 takes the one-row host step)"
 let private BATCHED_OFF = "dasLLAMA: resident driver - the one-pass lane runs the rows core a row (set_rare_batched, DASLLAMA_RARE_BATCHED=0; =1 runs the batched expert cores)"
@@ -762,6 +763,17 @@ def private announce_child(t : T?; fuse : string) : string {
     t |> equal(rc, 0, "the announce root ran (DASLLAMA_METAL_FUSE='{fuse}'):\n{out}")
     t |> success(find(out, "ROOT_DONE") >= 0, "the announce root reached its end:\n{out}")
     return out
+}
+
+//! the Metal pins' lines in the announce child's output `out`: the batch gather off, the gemma-4 MoE tail unfused, and a
+//! recurrent shell's state kept f32 by name - each where the pin is taken, none where it is put back or never set
+def private metal_pin_announces(t : T?; out : string) {
+    t |> success(find(case_lines(out, "metal_gather_off"), GATHER_OFF) >= 0, "the gather off:\n{case_lines(out, "metal_gather_off")}")
+    t |> success(find(case_lines(out, "metal_gather_on"), GATHER_OFF) < 0, "the gather back on, no line")
+    t |> success(find(case_lines(out, "metal_g4_unfused"), G4_UNFUSED) >= 0, "the unfused tail:\n{case_lines(out, "metal_g4_unfused")}")
+    t |> success(find(case_lines(out, "metal_g4_fused"), G4_UNFUSED) < 0, "the pin put back, no line")
+    t |> success(find(case_lines(out, "metal_dn_default"), DN_STATE_F32) < 0, "a recurrent shell under the default precision, no f32 line:\n{case_lines(out, "metal_dn_default")}")
+    t |> equal(count(case_lines(out, "metal_dn_f32"), DN_STATE_F32), 1, "f32 by name, two reads of one load, one f32 line:\n{case_lines(out, "metal_dn_f32")}")
 }
 
 //! every override the GPU homes announce prints its line where it takes effect, naming the setter and the env spelling, and
@@ -827,11 +839,8 @@ def test_override_announces(t : T?) {
         t |> equal(count(case_lines(out, "metal_ring_twice"), METAL_RING_ON), 1, "two reads of one layout, one ringed line:\n{case_lines(out, "metal_ring_twice")}")
         t |> equal(count(case_lines(out, "metal_ring_flat"), METAL_RING_OFF), 1, "the flat layout's line:\n{case_lines(out, "metal_ring_flat")}")
     }
-    t |> run("the batch gather and the gemma-4 MoE tail pins announce their off state alone") @(t : T?) {
-        t |> success(find(case_lines(out, "metal_gather_off"), GATHER_OFF) >= 0, "the gather off:\n{case_lines(out, "metal_gather_off")}")
-        t |> success(find(case_lines(out, "metal_gather_on"), GATHER_OFF) < 0, "the gather back on, no line")
-        t |> success(find(case_lines(out, "metal_g4_unfused"), G4_UNFUSED) >= 0, "the unfused tail:\n{case_lines(out, "metal_g4_unfused")}")
-        t |> success(find(case_lines(out, "metal_g4_fused"), G4_UNFUSED) < 0, "the pin put back, no line")
+    t |> run("the batch gather, the gemma-4 MoE tail and the recurrent state's precision announce their off state alone") @(t : T?) {
+        metal_pin_announces(t, out)
     }
     t |> run("the fuse knob announces once a state: unset, the setter's off says it once and an off after an on again") @(t : T?) {
         t |> equal(count(out, FUSE_OFF), 2, "two off states, two lines:\n{out}")

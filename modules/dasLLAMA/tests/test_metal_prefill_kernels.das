@@ -3299,9 +3299,25 @@ def test_metal_prefill_kernels(t : T?) {
                 dn_fused_gate(t, dev, queue, 1, 3, 1, true, false, false, true)
                 dn_fused_gate(t, dev, queue, 1, 3, 2, true, false, false)
                 dn_fused_gate(t, dev, queue, 1, 3, 6, true, false, false)
+                //! the half state's stamps beside their float twins, at shapes the float stamps hold against the oracle above: the
+                //! single row, the single row landing in the second plane, a two-row verify with its shadow, six rows split
+                dn_scan_half_gate(t, dev, queue, 2, 4, 2)
+                dn_scan_half_gate(t, dev, queue, 1, 3, 6)
+                dn_state_half_gate(t, dev, queue, 2, 4, 1, false, false, false)
+                dn_state_half_gate(t, dev, queue, 1, 3, 1, true, false, true)
+                dn_state_half_gate(t, dev, queue, 2, 4, 2, true, true, false)
+                dn_state_half_gate(t, dev, queue, 1, 3, 6, false, false, true)
+                //! ... and at the fold gate's shapes, the half rows stamp its half arm takes as the reference
+                dn_state_half_gate(t, dev, queue, 2, 4, 3, false, false, false)
+                dn_state_half_gate(t, dev, queue, 2, 4, 4, false, false, false)
+                dn_state_half_gate(t, dev, queue, 2, 4, 5, false, false, false)
+                dn_state_half_gate(t, dev, queue, 1, 3, 1, true, false, false, true)
+                dn_state_half_gate(t, dev, queue, 1, 3, 2, true, false, false)
                 dn_fold_gate(t, dev, queue, 2, 4, 5, 3, 4, false)   //! three of five rows kept, folded under a four-row verify
                 dn_fold_gate(t, dev, queue, 1, 3, 6, 1, 2, true)    //! one row kept: the window keeps two taps of the old history
                 dn_fold_gate(t, dev, queue, 2, 4, 4, 4, 5, false)   //! every row kept
+                dn_fold_gate(t, dev, queue, 2, 4, 5, 3, 4, false, true)   //! the half state's fold: three of five rows kept
+                dn_fold_gate(t, dev, queue, 1, 3, 6, 1, 2, true, true)    //! ... one row kept, the sigmoid gate
                 dn_deint_sigmul_gate(t, dev, queue, 3, 64, 2)
                 combine_sh_gate(t, dev, queue, 1, 96, 8, 257, 256)   // the decode shape: the gate logit the router's row ne
                 combine_sh_gate(t, dev, queue, 5, 64, 4, 1, 0)       // ... and the window's: a gate logit a position
@@ -5719,6 +5735,33 @@ def private dn_rule_oracle(cv, braw, graw, aa, dtb, st0 : array<float>; nkh, nvh
     return <- (beta <- beta, decay <- decay, o <- o, st <- st, stmid <- stmid)
 }
 
+//! the fused deltanet gates' fixture at head 128 over `npos` rows: the projected rows, the conv's history and taps, the gate
+//! rows, the out-norm row, the raw beta and alpha rows, `a` (every head's negative), the dt bias, and the state on the half
+//! grid with its halves - a state the float and the half-state stamps read alike
+struct private DnFusedFix {
+    xr, hist, wtaps, zr, wn, braw, graw, aa, dtb, st0 : array<float>
+    st0h : array<uint16>
+}
+
+def private dn_fused_fix(nkh, nvh, npos, dconv : int) : DnFusedFix {
+    let ds = 128
+    let di = nvh * ds
+    let cd = 2 * nkh * ds + di
+    var st0 <- [for (k in range(nvh * ds * ds)); 0.01 * float(k % 37) - 0.18]
+    var st0h <- onto_half_grid(st0)
+    return <- DnFusedFix(
+        xr <- [for (k in range(npos * cd)); float((k * 7 + 3 + 11 * (k / cd)) % 29 - 14) / 64.0],
+        hist <- [for (k in range(cd * (dconv - 1))); float((k * 5 + 1) % 23 - 11) / 64.0],
+        wtaps <- [for (k in range(cd * dconv)); 0.05 * float(k % 9) - 0.2],
+        zr <- [for (k in range(npos * di)); 0.3 * float((k + 5 * (k / di)) % 17) - 2.4],
+        wn <- [for (k in range(ds)); 0.5 + 0.03 * float(k % 13)],
+        braw <- [for (k in range(npos * nvh)); 0.3 * float((k + 3 * (k / nvh)) % 11) - 1.5],
+        graw <- [for (k in range(npos * nvh)); 0.2 * float((k + 2 * (k / nvh)) % 13) - 1.0],
+        aa <- [for (k in range(nvh)); -(0.4 + 0.15 * float(k))],
+        dtb <- [for (k in range(nvh)); 0.1 * float(k) - 0.2],
+        st0 <- st0, st0h <- st0h)
+}
+
 //! MetalDnPrep + MetalDnScanH vs the sequential rule on f16-lattice rows (so the f32 bar); gates compared alone; a rerun on the left state must miss
 //! a group's rows through the fused deltanet step (`MetalDnStepT`: conv + SiLU + L2, the delta rule, the gated out-norm, one
 //! dispatch a head; the single row's stamp at one row, the rows stamp past it) against the three dispatches it fuses over the
@@ -5750,37 +5793,28 @@ def private dn_fused_gate(t : T?; var dev, queue; nkh, nvh, npos : int; zsig, mi
         return if (!pso_ok(t, "{tag} gate", pgate, err))
         var pfused = mc |> keep_stamp(sfused, err)
         return if (!pso_ok(t, "{tag} fused", pfused, err))
-        var inscope xr <- [for (k in range(npos * cd)); float((k * 7 + 3 + 11 * (k / cd)) % 29 - 14) / 64.0]
-        var inscope hist <- [for (k in range(cd * (dconv - 1))); float((k * 5 + 1) % 23 - 11) / 64.0]
-        var inscope wtaps <- [for (k in range(cd * dconv)); 0.05 * float(k % 9) - 0.2]
-        var inscope zr <- [for (k in range(npos * di)); 0.3 * float((k + 5 * (k / di)) % 17) - 2.4]
-        var inscope wn <- [for (k in range(ds)); 0.5 + 0.03 * float(k % 13)]
-        var inscope braw <- [for (k in range(npos * nvh)); 0.3 * float((k + 3 * (k / nvh)) % 11) - 1.5]
-        var inscope graw <- [for (k in range(npos * nvh)); 0.2 * float((k + 2 * (k / nvh)) % 13) - 1.0]
-        var inscope aa <- [for (k in range(nvh)); -(0.4 + 0.15 * float(k))]
-        var inscope dtb <- [for (k in range(nvh)); 0.1 * float(k) - 0.2]
-        var inscope st0 <- [for (k in range(nvh * ds * ds)); 0.01 * float(k % 37) - 0.18]
+        var inscope fx <- dn_fused_fix(nkh, nvh, npos, dconv)
         var ka = DnArgs(cd = uint(cd), dconv = uint(dconv), npos = uint(npos), kd = uint(kd), ds = uint(ds),
             nvh = uint(nvh), nkh = uint(nkh), di = uint(di), eps = EPS, qscale = 0.5, bstr = uint(nvh), mid = mid ? 1u : 0u,
             split = split ? 1u : 0u, zsig = zsig ? 1u : 0u)
         var gka = GkDnGateArgs(nvh = uint(nvh), di = uint(di), ds = uint(ds), eps = EPS)
         var inscope grp0 <- [0u, uint(npos), 0u, 0u, 0u, 0u, 0u, 0u]
         let bgrp = mc |> in_plain(grp0)
-        let bx = mc |> in_(xr)
-        let bhist = mc |> in_(hist)
-        let bw = mc |> in_(wtaps)
-        let bz = mc |> in_(zr)
-        let bwn = mc |> in_(wn)
-        let bbr = mc |> in_(braw)
-        let bgr = mc |> in_(graw)
-        let baa = mc |> in_(aa)
-        let bdt = mc |> in_(dtb)
+        let bx = mc |> in_(fx.xr)
+        let bhist = mc |> in_(fx.hist)
+        let bw = mc |> in_(fx.wtaps)
+        let bz = mc |> in_(fx.zr)
+        let bwn = mc |> in_(fx.wn)
+        let bbr = mc |> in_(fx.braw)
+        let bgr = mc |> in_(fx.graw)
+        let baa = mc |> in_(fx.aa)
+        let bdt = mc |> in_(fx.dtb)
         let bcv = mc |> out_(npos * cd)
-        let bst = mc |> io_(st0)
+        let bst = mc |> io_(fx.st0)
         let bstm = mc |> out_(nvh * ds * ds)
         let bo = mc |> out_(npos * di)
         let bcv2 = mc |> out_(npos * cd)
-        let bst2 = mc |> io_(st0)
+        let bst2 = mc |> io_(fx.st0)
         let bstm2 = mc |> out_(nvh * ds * ds)
         let bo2 = mc |> out_(npos * di)
         let ran = mc |> cell_record(t, "{tag} reference") $(enc : MetalComputeEncoder?) {
@@ -5821,10 +5855,10 @@ def private dn_fused_gate(t : T?; var dev, queue; nkh, nvh, npos : int; zsig, mi
         }
         if (split) {
             check_buf_exact(t, "{tag} state in the second plane", mc.buf[bstm2], mc |> plane_run(bstm))
-            check_buf_exact(t, "{tag} the first plane as it was", mc.buf[bst2], st0)
+            check_buf_exact(t, "{tag} the first plane as it was", mc.buf[bst2], fx.st0)
         } else {
             check_buf_exact(t, "{tag} state", mc.buf[bst2], mc |> plane_run(bst))
-            t |> success(moved_off(mc |> plane_run(bst2), st0, 0, BAR_EXACT), "{tag}: the state moved off its input")
+            t |> success(moved_off(mc |> plane_run(bst2), fx.st0, 0, BAR_EXACT), "{tag}: the state moved off its input")
             if (mid) {
                 check_buf_exact(t, "{tag} shadow state one row short", mc.buf[bstm2], mc |> plane_run(bstm))
             }
@@ -5832,8 +5866,218 @@ def private dn_fused_gate(t : T?; var dev, queue; nkh, nvh, npos : int; zsig, mi
     }
 }
 
+let private DN_STATE_LEAD = 128           //! the state elements ahead of a twin cell's state: a group's state base off zero
+
+//! a state plane the stamps read and write in place: `st` behind `DN_STATE_LEAD` sentinel elements as floats, or its halves `sth`
+def private dn_state_plane(var mc; st : array<float>; sth : array<uint16>; half : bool) : int {   // nolint:LINT012,LINT019 - the Apple half's helper
+    return mc |> io_(st, DN_STATE_LEAD) if (!half)
+    var inscope whole <- [for (k in range(DN_STATE_LEAD + length(sth))); k < DN_STATE_LEAD ? HALF_NAN : sth[k - DN_STATE_LEAD]]
+    return mc |> in_plain(whole)
+}
+
+//! a state plane a stamp writes: `n` elements behind the lead, every element its type's sentinel
+def private dn_state_blank(var mc; n : int; half : bool) : int   // nolint:LINT012,LINT019 - the Apple half's helper
+    => half ? mc |> out_words(DN_STATE_LEAD + n, HALF_NAN) : mc |> out_(n, DN_STATE_LEAD)
+
+//! the index of the first element of `a` that is not finite, -1 where every one is: a slot no run wrote reads the NaN sentinel
+def private first_not_finite(a : array<float>) : int {
+    for (v, i in a, count()) {
+        return i if (!is_finite(v))
+    }
+    return -1
+}
+
+//! The half plane `ph` holds the float plane `pf`'s `n` state elements narrowed, bit for bit, behind a lead still at its
+//! sentinel. Returns how many of the float plane's elements sit off the half grid - the elements a half store rounds
+def private dn_state_narrowed(t : T?; tag : string; mc; ph, pf, n : int) : int {   // nolint:LINT012,LINT019 - the Apple half's helper
+    var inscope got <- mc |> plane_as(ph, HALF_NAN, n, DN_STATE_LEAD)
+    var inscope stf <- mc |> plane_as(pf, 0.0, n, DN_STATE_LEAD)
+    let unwritten = first_not_finite(stf)
+    t |> equal(unwritten, -1, "{tag}: the float stamp wrote every state element (the first not finite at {unwritten})")
+    check_halves(t, "{tag}: the half state the float state narrowed", got, stf)
+    var inscope lead <- mc |> plane_as(ph, HALF_NAN, DN_STATE_LEAD)
+    var inscope lead_kept <- [for (_i in range(DN_STATE_LEAD)); HALF_NAN]
+    check_exact(t, "{tag}: the elements ahead of the half state keep their sentinel", lead, lead_kept)
+    var rounded = 0
+    for (h, f in got, stf) {
+        rounded += f16_to_f32(uint(h)) != f ? 1 : 0
+    }
+    return rounded
+}
+
+//! Every recurrent stamp over a half state (`_st16`) beside its float twin on one fixture whose state sits on the half grid,
+//! a group's state base off zero: the fused step at one row, the fused rows past it, and over the rows' conv rows the scan
+//! and the prepared half-row scan, each carrying a capture. A twin's rows, conv rows and capture are the float stamp's bit
+//! for bit - both walk float registers off the same state - and its stored state, and under `mid` the state a row short, the
+//! float stamp's narrowed; under `split` the state lands in the second plane and the first stays as it was. The float
+//! stamp's state off the half grid is the control that a store rounded; `rows1` runs the rows stamp at one row
+def private dn_state_half_gate(t : T?; var dev, queue; nkh, nvh, npos : int; zsig, mid, split : bool; rows1 : bool = false) {
+    let ds = 128
+    let kd = nkh * ds
+    let di = nvh * ds
+    let cd = 2 * kd + di
+    let dconv = 4
+    let ssz = nvh * ds * ds
+    let rows = npos > 1 || rows1
+    let tag = "dn half state nkh={nkh} nvh={nvh} rows={npos}{zsig ? " sigmoid" : ""}{mid ? " mid" : ""}{split ? " split" : ""}{rows1 ? " rows stamp" : ""}"
+    with_metal_cell(dev, queue) $(var mc : MetalCell) {
+        var err : string
+        let sprep = stamp_of(@@enc_dn_prep)
+        var pprep = mc |> keep_stamp(sprep, err)
+        return if (!pso_ok(t, "{tag} prep", pprep, err))
+        var inscope fx <- dn_fused_fix(nkh, nvh, npos, dconv)
+        var ka = DnArgs(cd = uint(cd), dconv = uint(dconv), npos = uint(npos), kd = uint(kd), ds = uint(ds),
+            nvh = uint(nvh), nkh = uint(nkh), di = uint(di), eps = EPS, qscale = 0.5, bstr = uint(nvh), mid = mid ? 1u : 0u,
+            split = split ? 1u : 0u, zsig = zsig ? 1u : 0u)
+        //! the group's state at `DN_STATE_LEAD` elements in both element types; the scans' capture after the group's first row,
+        //! its state four floats into the arena
+        var inscope grp0 <- [0u, uint(npos), uint(DN_STATE_LEAD), uint(DN_STATE_LEAD), 0u, 0u, 0u, 0u]
+        var inscope grpc <- [0u, uint(npos), uint(DN_STATE_LEAD), uint(DN_STATE_LEAD), 0u, 0u, 1u, 8u, 1u, 4u, 0u]
+        let bgrp = mc |> in_plain(grp0)
+        let bgrpc = mc |> in_plain(grpc)
+        let bx = mc |> in_(fx.xr)
+        let bhist = mc |> in_(fx.hist)
+        let bw = mc |> in_(fx.wtaps)
+        let bz = mc |> in_(fx.zr)
+        let bwn = mc |> in_(fx.wn)
+        let bbr = mc |> in_(fx.braw)
+        let bgr = mc |> in_(fx.graw)
+        let baa = mc |> in_(fx.aa)
+        let bdt = mc |> in_(fx.dtb)
+        var bst, bstm, bo, bcv : int[2]
+        for (i in range(2)) {
+            let half = i == 1
+            bst[i] = mc |> dn_state_plane(fx.st0, fx.st0h, half)
+            bstm[i] = mc |> dn_state_blank(ssz, half)
+            bo[i] = mc |> out_(npos * di)
+            bcv[i] = mc |> out_(npos * cd)
+            let sone = half ? stamp_of(@@enc_dn_step_fused_st16_c) : stamp_of(@@enc_dn_step_fused_c)
+            let srows = half ? stamp_of(@@enc_dn_rows_fused_st16_c) : stamp_of(@@enc_dn_rows_fused_c)
+            var pone = mc |> keep_stamp(sone, err)
+            return if (!pso_ok(t, "{tag} fused, the single row's{half ? " over the half state" : ""}", pone, err))
+            var prows = mc |> keep_stamp(srows, err)
+            return if (!pso_ok(t, "{tag} fused rows{half ? " over the half state" : ""}", prows, err))
+            let ran = mc |> cell_record(t, "{tag} fused{half ? " over the half state" : ""}") $(enc : MetalComputeEncoder?) {
+                if (rows) {
+                    stamp_run(srows, prows) {
+                        invoke(srows.enc, enc, mc.buf[bx], mc.buf[bhist], mc.buf[bw], mc.buf[bst[i]], mc.buf[bbr], mc.buf[bgr], mc.buf[baa], mc.buf[bdt], mc.buf[bo[i]], mc.buf[bstm[i]], mc.buf[bgrp], ka,
+                            mc.buf[bhist], mc.buf[bz], mc.buf[bwn], mc.buf[bcv[i]], int64(ds), int64(nvh), 1l)
+                    }
+                } else {
+                    stamp_run(sone, pone) {
+                        invoke(sone.enc, enc, mc.buf[bx], mc.buf[bhist], mc.buf[bw], mc.buf[bst[i]], mc.buf[bbr], mc.buf[bgr], mc.buf[baa], mc.buf[bdt], mc.buf[bo[i]], mc.buf[bstm[i]], mc.buf[bgrp], ka,
+                            mc.buf[bhist], mc.buf[bz], mc.buf[bwn], int64(ds), int64(nvh), 1l)
+                    }
+                }
+            }
+            return if (!ran)
+        }
+        check_buf_exact(t, "{tag} fused: the o rows the float stamp's", mc.buf[bo[1]], mc |> plane_run(bo[0]))
+        let landed = split ? bstm : bst   //! the plane each run's last state lands in
+        var inscope st_f <- mc |> plane_run(landed[0])
+        t |> success(moved_off(st_f, fx.st0, 0, BAR_EXACT), "{tag} fused: the float state moved off its input")
+        let rounded = dn_state_narrowed(t, "{tag} fused", mc, landed[1], landed[0], ssz)
+        t |> success(rounded * 2 > ssz, "{tag} fused control: the float stamp's state sits off the half grid on most elements ({rounded} of {ssz}) - the half store rounded them")
+        if (split) {
+            check_exact(t, "{tag} fused: the half stamp's first plane as it was", mc |> plane_as(bst[1], HALF_NAN, ssz, DN_STATE_LEAD), fx.st0h)
+        }
+        return if (!rows)
+        check_buf_exact(t, "{tag} fused: the conv rows the float stamp's", mc.buf[bcv[1]], mc |> plane_run(bcv[0]))
+        if (mid && !split) {
+            dn_state_narrowed(t, "{tag} fused, the state a row short", mc, bstm[1], bstm[0], ssz)
+        }
+        return if (npos == 1)   //! one row: the scans' capture after the first row is the last state, nothing a scan adds
+        //! the scans over the rows' conv rows: the f32 rows, then their halves over prepared gates
+        var inscope cvr <- mc |> plane_run(bcv[0])
+        var inscope cvh <- [for (v in cvr); float16(v)]
+        let bcvr = mc |> in_(cvr)
+        let bcvh = mc |> in_plain(cvh)
+        let bbrp = mc |> io_(fx.braw)
+        let bgrp_ = mc |> io_(fx.graw)
+        let ran_p = mc |> cell_record(t, "{tag} prep") $(enc : MetalComputeEncoder?) {
+            stamp_run(sprep, pprep) {
+                invoke(sprep.enc, enc, mc.buf[bbrp], mc.buf[bgrp_], mc.buf[baa], mc.buf[bdt], ka, int64((npos * nvh + 63) / 64 * 64))
+            }
+        }
+        return if (!ran_p)
+        for (form in range(2)) {
+            let name = form == 0 ? "scan" : "half-row scan"
+            var so, ss, sm, sc : int[2]
+            for (i in range(2)) {
+                let half = i == 1
+                ss[i] = mc |> dn_state_plane(fx.st0, fx.st0h, half)
+                sm[i] = mc |> dn_state_blank(ssz, half)
+                so[i] = mc |> out_(npos * di)
+                sc[i] = mc |> out_(4 + ssz)
+                let sscan = half ? stamp_of(@@enc_dn_scan_st16) : stamp_of(@@enc_dn_scan)
+                let sscanh = half ? stamp_of(@@enc_dn_scan_h_st16) : stamp_of(@@enc_dn_scan_h)
+                var pscan = mc |> keep_stamp(sscan, err)
+                return if (!pso_ok(t, "{tag} scan{half ? " over the half state" : ""}", pscan, err))
+                var pscanh = mc |> keep_stamp(sscanh, err)
+                return if (!pso_ok(t, "{tag} half-row scan{half ? " over the half state" : ""}", pscanh, err))
+                let ran = mc |> cell_record(t, "{tag} {name}{half ? " over the half state" : ""}") $(enc : MetalComputeEncoder?) {
+                    if (form == 0) {
+                        stamp_run(sscan, pscan) {
+                            invoke(sscan.enc, enc, mc.buf[bcvr], 0ul, mc.buf[ss[i]], mc.buf[bbr], 0ul, mc.buf[bgr], 0ul, mc.buf[baa], mc.buf[bdt], mc.buf[so[i]], mc.buf[sm[i]], mc.buf[bgrpc], ka,
+                                mc.buf[sc[i]], int64(ds), int64(nvh), 1l)
+                        }
+                    } else {
+                        stamp_run(sscanh, pscanh) {
+                            invoke(sscanh.enc, enc, mc.buf[bcvh], 0ul, mc.buf[ss[i]], mc.buf[bbrp], 0ul, mc.buf[bgrp_], 0ul, mc.buf[baa], mc.buf[bdt], mc.buf[so[i]], mc.buf[sm[i]], mc.buf[bgrpc], ka,
+                                mc.buf[sc[i]], int64(ds), int64(nvh), 1l)
+                        }
+                    }
+                }
+                return if (!ran)
+            }
+            check_buf_exact(t, "{tag} {name}: the raw o rows the float stamp's", mc.buf[so[1]], mc |> plane_run(so[0]))
+            let scan_landed = split ? sm : ss
+            let scan_rounded = dn_state_narrowed(t, "{tag} {name}", mc, scan_landed[1], scan_landed[0], ssz)
+            t |> success(scan_rounded * 2 > ssz, "{tag} {name} control: the float stamp's state sits off the half grid on most elements ({scan_rounded} of {ssz})")
+            if (split) {
+                check_exact(t, "{tag} {name}: the half stamp's first plane as it was", mc |> plane_as(ss[1], HALF_NAN, ssz, DN_STATE_LEAD), fx.st0h)
+            } elif (mid) {
+                dn_state_narrowed(t, "{tag} {name}, the state a row short", mc, sm[1], sm[0], ssz)
+            }
+            //! the capture arena is floats under either state: the registers after the group's first row, unrounded
+            var inscope cap_h <- mc |> plane_as(sc[1], 0.0, ssz, 4)
+            var inscope cap_f <- mc |> plane_as(sc[0], 0.0, ssz, 4)
+            check_exact(t, "{tag} {name}: the capture after the first row the float stamp's", cap_h, cap_f)
+            let cap_unwritten = first_not_finite(cap_f)
+            t |> equal(cap_unwritten, -1, "{tag} {name}: every captured element was written (the first not finite at {cap_unwritten})")
+            var inscope end_f <- mc |> plane_as(scan_landed[0], 0.0, ssz, DN_STATE_LEAD)
+            t |> success(moved_off(cap_f, end_f, 0, BAR_EXACT), "{tag} {name} control: the captured state is not the state after every row")
+        }
+    }
+}
+
 //! floats [at, at + n) of `a`
 def private span_of(a : array<float>; at, n : int) : array<float> => <- [for (i in range(n)); a[at + i]]
+
+//! `n` state elements of plane `p` from element `at` as floats: read as they lie, or widened where the plane holds halves
+def private dn_state_floats(mc; p, at, n : int; half : bool) : array<float> {   // nolint:LINT012,LINT019 - the Apple half's helper
+    return <- mc |> plane_as(p, 0.0, n, at) if (!half)
+    var inscope h <- mc |> plane_as(p, HALF_NAN, n, at)
+    return <- halves_widened(h)
+}
+
+//! the fold gate's pool over a half state, as halfwords: [state A | state B] as halves - B at its sentinel - then
+//! [history A | history B] as floats, B at the float sentinel
+def private fold_pool_halves(sth : array<uint16>; hist : array<float>) : array<uint16> {
+    let sf = length(sth)
+    let hf = length(hist)
+    var pool : array<uint16>
+    pool |> resize(2 * sf + 4 * hf)
+    for (k in range(2 * sf)) {
+        pool[k] = k < sf ? sth[k] : HALF_NAN
+    }
+    for (k in range(2 * hf)) {
+        let bits = k < hf ? float_bits_to_uint(hist[k]) : NAN_SENTINEL_BITS
+        pool[2 * sf + 2 * k] = uint16(bits & 0xffffu)
+        pool[2 * sf + 2 * k + 1] = uint16(bits >> 16u)
+    }
+    return <- pool
+}
 
 //! the fold stamp of the fused deltanet step (`MetalDnRowsFold`) against the rows stamp over the rows a walk keeps, bit for
 //! bit. The reference steps `keep` rows from the start, advances the history past them and runs a second verify's rows, and
@@ -5841,8 +6085,10 @@ def private span_of(a : array<float>; at, n : int) : array<float> => <- [for (i 
 //! pool as it was), then the second verify with the kept rows owed (the folded state and history in the second region the
 //! reference's, its o rows the reference's second verify's, the first region as it was), then the fold alone in place (the
 //! first region the reference's). Each verify's tape sits at a layer's slot past a lead (`tprev` / `tnew`, as serving lays
-//! a layer's slot), the leads at their sentinel
-def private dn_fold_gate(t : T?; var dev, queue; nkh, nvh, n, keep, n2 : int; zsig : bool) {
+//! a layer's slot), the leads at their sentinel. Under `half` the stamps are the half state's and the state planes hold
+//! halves, the state on the half grid for either: the fold's rows walk on from the state it stored, so every compare holds
+//! bit for bit there too
+def private dn_fold_gate(t : T?; var dev, queue; nkh, nvh, n, keep, n2 : int; zsig : bool; half : bool = false) {
     let ds = 128
     let kd = nkh * ds
     let di = nvh * ds
@@ -5850,38 +6096,31 @@ def private dn_fold_gate(t : T?; var dev, queue; nkh, nvh, n, keep, n2 : int; zs
     let dconv = 4
     let sf = nvh * ds * ds
     let hf = cd * (dconv - 1)
-    let tag = "dn fold nkh={nkh} nvh={nvh} rows={n} keep={keep} then {n2}{zsig ? " sigmoid" : ""}"
+    let tag = "dn fold nkh={nkh} nvh={nvh} rows={n} keep={keep} then {n2}{zsig ? " sigmoid" : ""}{half ? " over a half state" : ""}"
+    let ha = half ? sf : 2 * sf   //! history A's base in the pool, in floats: past two states of the plane's element
     with_metal_cell(dev, queue) $(var mc : MetalCell) {
         var err : string
-        let srows = stamp_of(@@enc_dn_rows_fused_c)
+        let srows = half ? stamp_of(@@enc_dn_rows_fused_st16_c) : stamp_of(@@enc_dn_rows_fused_c)
         let shist = stamp_of(@@enc_dn_conv_hist)
-        let sfold = stamp_of(@@enc_dn_rows_fold_c)
+        let sfold = half ? stamp_of(@@enc_dn_rows_fold_st16_c) : stamp_of(@@enc_dn_rows_fold_c)
         var prows = mc |> keep_stamp(srows, err)
         return if (!pso_ok(t, "{tag} rows", prows, err))
         var phist = mc |> keep_stamp(shist, err)
         return if (!pso_ok(t, "{tag} history", phist, err))
         var pfold = mc |> keep_stamp(sfold, err)
         return if (!pso_ok(t, "{tag} fold", pfold, err))
-        var inscope x1 <- [for (k in range(n * cd)); float((k * 7 + 3 + 11 * (k / cd)) % 29 - 14) / 64.0]
+        var inscope fx <- dn_fused_fix(nkh, nvh, max(n, n2), dconv)   //! the first verify's rows are the fixture's first `n`
+        var inscope x1 <- span_of(fx.xr, 0, n * cd)
         var inscope x2 <- [for (k in range(n2 * cd)); float((k * 5 + 9 + 13 * (k / cd)) % 31 - 15) / 64.0]
-        var inscope hist0 <- [for (k in range(hf)); float((k * 5 + 1) % 23 - 11) / 64.0]
-        var inscope wtaps <- [for (k in range(cd * dconv)); 0.05 * float(k % 9) - 0.2]
-        var inscope zr <- [for (k in range(max(n, n2) * di)); 0.3 * float((k + 5 * (k / di)) % 17) - 2.4]
-        var inscope wn <- [for (k in range(ds)); 0.5 + 0.03 * float(k % 13)]
-        var inscope braw <- [for (k in range(max(n, n2) * nvh)); 0.3 * float((k + 3 * (k / nvh)) % 11) - 1.5]
-        var inscope graw <- [for (k in range(max(n, n2) * nvh)); 0.2 * float((k + 2 * (k / nvh)) % 13) - 1.0]
-        var inscope aa <- [for (k in range(nvh)); -(0.4 + 0.15 * float(k))]
-        var inscope dtb <- [for (k in range(nvh)); 0.1 * float(k) - 0.2]
-        var inscope st0 <- [for (k in range(sf)); 0.01 * float(k % 37) - 0.18]
         //! the fold's pool as the engine lays a mirror slot: [state A | state B | history A | history B], B unwritten
-        var inscope pool0 <- [for (k in range(2 * (sf + hf))); k < sf ? st0[k] : (k >= 2 * sf && k < 2 * sf + hf ? hist0[k - 2 * sf] : NAN_SENTINEL)]
+        var inscope pool0 <- [for (k in range(2 * (sf + hf))); k < sf ? fx.st0[k] : (k >= 2 * sf && k < 2 * sf + hf ? fx.hist[k - 2 * sf] : NAN_SENTINEL)]
         var ka = DnArgs(cd = uint(cd), dconv = uint(dconv), kd = uint(kd), ds = uint(ds), nvh = uint(nvh), nkh = uint(nkh), di = uint(di),
             eps = EPS, qscale = 0.5, bstr = uint(nvh), zsig = zsig ? 1u : 0u)
         var inscope gk <- [0u, uint(keep), 0u, 0u, 0u, 0u, 0u, 0u]
         var inscope g2 <- [0u, uint(n2), 0u, 0u, 0u, 0u, 0u, 0u]
-        var inscope gp1 <- [0u, uint(n), 0u, uint(sf), uint(2 * sf), uint(2 * sf + hf), 0u, 0u]
-        var inscope gp2 <- [0u, uint(n2), 0u, uint(sf), uint(2 * sf), uint(2 * sf + hf), 0u, 0u]
-        var inscope gp0 <- [0u, 0u, 0u, uint(sf), uint(2 * sf), uint(2 * sf + hf), 0u, 0u]
+        var inscope gp1 <- [0u, uint(n), 0u, uint(sf), uint(ha), uint(ha + hf), 0u, 0u]
+        var inscope gp2 <- [0u, uint(n2), 0u, uint(sf), uint(ha), uint(ha + hf), 0u, 0u]
+        var inscope gp0 <- [0u, 0u, 0u, uint(sf), uint(ha), uint(ha + hf), 0u, 0u]
         var inscope owed0 <- [0u, 0u, uint(n), 0u]
         var inscope owed <- [uint(keep), 0u, uint(n), 0u]
         let bgk = mc |> in_plain(gk)
@@ -5893,19 +6132,19 @@ def private dn_fold_gate(t : T?; var dev, queue; nkh, nvh, n, keep, n2 : int; zs
         let bowed = mc |> in_plain(owed)
         let bx1 = mc |> in_(x1)
         let bx2 = mc |> in_(x2)
-        let bw = mc |> in_(wtaps)
-        let bz = mc |> in_(zr)
-        let bwn = mc |> in_(wn)
-        let bbr = mc |> in_(braw)
-        let bgr = mc |> in_(graw)
-        let baa = mc |> in_(aa)
-        let bdt = mc |> in_(dtb)
-        let bst = mc |> io_(st0)
-        let bhist = mc |> io_(hist0)
+        let bw = mc |> in_(fx.wtaps)
+        let bz = mc |> in_(fx.zr)
+        let bwn = mc |> in_(fx.wn)
+        let bbr = mc |> in_(fx.braw)
+        let bgr = mc |> in_(fx.graw)
+        let baa = mc |> in_(fx.aa)
+        let bdt = mc |> in_(fx.dtb)
+        let bst = half ? mc |> in_plain(fx.st0h) : mc |> io_(fx.st0)
+        let bhist = mc |> io_(fx.hist)
         let bcv = mc |> out_(max(n, n2) * cd)
         let bo = mc |> out_(keep * di)
         let bo2 = mc |> out_(n2 * di)
-        let bpool = mc |> io_(pool0)
+        let bpool = half ? mc |> in_plain(fold_pool_halves(fx.st0h, fx.hist)) : mc |> io_(pool0)
         let slot = cd + kd + di + nvh
         let lead1 = 2 * n * slot   //! the third layer's slot of a verify of `n` rows
         let lead2 = n2 * slot
@@ -5915,8 +6154,8 @@ def private dn_fold_gate(t : T?; var dev, queue; nkh, nvh, n, keep, n2 : int; zs
         let btape3 = mc |> out_(slot, lead3)
         let bfo = mc |> out_(n * di)
         let bfo2 = mc |> out_(n2 * di)
-        let bst_all = mc |> io_(st0)
-        let bhist_all = mc |> io_(hist0)
+        let bst_all = half ? mc |> in_plain(fx.st0h) : mc |> io_(fx.st0)
+        let bhist_all = mc |> io_(fx.hist)
         let bo_all = mc |> out_(n * di)
         var inscope gn <- [0u, uint(n), 0u, 0u, 0u, 0u, 0u, 0u]
         let bgn = mc |> in_plain(gn)
@@ -5933,9 +6172,9 @@ def private dn_fold_gate(t : T?; var dev, queue; nkh, nvh, n, keep, n2 : int; zs
             }
         }
         return if (!ran_h)
-        var inscope s_ref <- mc |> plane_run(bst)
+        var inscope s_ref <- mc |> dn_state_floats(bst, 0, sf, half)
         var inscope h_ref <- mc |> plane_run(bhist)
-        t |> success(moved_off(s_ref, st0, 0, BAR_EXACT), "{tag}: the reference state moved off its input")
+        t |> success(moved_off(s_ref, fx.st0, 0, BAR_EXACT), "{tag}: the reference state moved off its input")
         let ran_2 = mc |> cell_record(t, "{tag} reference: the second verify") $(enc : MetalComputeEncoder?) {
             stamp_run(srows, prows) {
                 invoke(srows.enc, enc, mc.buf[bx2], mc.buf[bhist], mc.buf[bw], mc.buf[bst], mc.buf[bbr], mc.buf[bgr], mc.buf[baa], mc.buf[bdt], mc.buf[bo2], mc.buf[bst], mc.buf[bg2], ka,
@@ -5966,9 +6205,8 @@ def private dn_fold_gate(t : T?; var dev, queue; nkh, nvh, n, keep, n2 : int; zs
         var inscope fo1 <- mc |> plane_run(bfo)
         check_exact(t, "{tag} every o row", fo1, mc |> plane_run(bo_all))
         check_exact(t, "{tag} the reference's kept rows' o", span_of(mc |> plane_run(bo_all), 0, keep * di), mc |> plane_run(bo))
-        var inscope pool1 <- mc |> plane_run(bpool)
-        check_exact(t, "{tag} nothing owed: the state as it was", span_of(pool1, 0, sf), st0)
-        check_exact(t, "{tag} nothing owed: the history as it was", span_of(pool1, 2 * sf, hf), hist0)
+        check_exact(t, "{tag} nothing owed: the state as it was", mc |> dn_state_floats(bpool, 0, sf, half), fx.st0)
+        check_exact(t, "{tag} nothing owed: the history as it was", mc |> plane_as(bpool, 0.0, hf, ha), fx.hist)
         let ran_f2 = mc |> cell_record(t, "{tag} fold: the second verify, the kept rows owed") $(enc : MetalComputeEncoder?) {
             stamp_run(sfold, pfold) {
                 invoke(sfold.enc, enc, mc.buf[bx2], mc.buf[bpool], mc.buf[bw], mc.buf[bpool], mc.buf[bbr], mc.buf[bgr], mc.buf[baa], mc.buf[bdt], mc.buf[bfo2], mc.buf[bpool], mc.buf[bgp2], kf,
@@ -5976,10 +6214,9 @@ def private dn_fold_gate(t : T?; var dev, queue; nkh, nvh, n, keep, n2 : int; zs
             }
         }
         return if (!ran_f2)
-        var inscope pool2 <- mc |> plane_run(bpool)
-        check_exact(t, "{tag} the folded state in the second region", span_of(pool2, sf, sf), s_ref)
-        check_exact(t, "{tag} the folded history in the second region", span_of(pool2, 2 * sf + hf, hf), h_ref)
-        check_exact(t, "{tag} the first region's state as it was", span_of(pool2, 0, sf), st0)
+        check_exact(t, "{tag} the folded state in the second region", mc |> dn_state_floats(bpool, sf, sf, half), s_ref)
+        check_exact(t, "{tag} the folded history in the second region", mc |> plane_as(bpool, 0.0, hf, ha + hf), h_ref)
+        check_exact(t, "{tag} the first region's state as it was", mc |> dn_state_floats(bpool, 0, sf, half), fx.st0)
         check_buf_exact(t, "{tag} the second verify's o rows", mc.buf[bfo2], mc |> plane_run(bo2))
         kf.split = 0u
         kf.tnew = uint(lead3)
@@ -5990,9 +6227,8 @@ def private dn_fold_gate(t : T?; var dev, queue; nkh, nvh, n, keep, n2 : int; zs
             }
         }
         return if (!ran_f3)
-        var inscope pool3 <- mc |> plane_run(bpool)
-        check_exact(t, "{tag} the fold alone: the state in place", span_of(pool3, 0, sf), s_ref)
-        check_exact(t, "{tag} the fold alone: the history in place", span_of(pool3, 2 * sf, hf), h_ref)
+        check_exact(t, "{tag} the fold alone: the state in place", mc |> dn_state_floats(bpool, 0, sf, half), s_ref)
+        check_exact(t, "{tag} the fold alone: the history in place", mc |> plane_as(bpool, 0.0, hf, ha), h_ref)
         for (lt in [(p = btape1, lead = lead1), (p = btape2, lead = lead2), (p = btape3, lead = lead3)]) {
             var inscope whole <- mc |> plane_whole(lt.p)
             var inscope at_lead <- span_of(whole, 0, lt.lead)

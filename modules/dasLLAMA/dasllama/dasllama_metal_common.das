@@ -18,6 +18,7 @@ require dasllama/dasllama_math
 require dasllama/dasllama_gpu_math   // kv_ring_row / kv_ring_runs: a mirror position's row, a span's runs
 require dasllama/dasllama_gpu_knee   // vk_draft_rows_of: the draft cut's rule, one for both GPU homes
 require dasllama/dasllama_kv_codec  // tq4_fill_signs — GPU and CPU must share the exact sign vector
+require dasllama/dasllama_convert   // cvt_f32_to_f16, cvt_f16_to_f32: a half recurrent state between the host's floats and the pool
 require dasllama/dasllama_layout   // METAL_KQ_SCALE_ROW, kq_scale_d_tail: a K-quant scale plane's Metal form
 require dasllama/dasllama_metal_shapes public   // the extracted portable shape gates — re-exported so the driver family keeps its names
 
@@ -529,6 +530,11 @@ var g_pso_dn_step_fused : MetalComputePipeline?   //! the single row's conv + sc
 var g_pso_dn_rows_fused : MetalComputePipeline?   //! a group's rows through conv + scan + gate in one dispatch (the verify)
 var g_pso_dn_rows_fold : MetalComputePipeline?    //! ... with the previous verify's kept rows folded at its head
 var g_pso_dn_scan_h : MetalComputePipeline?    // its stamp over half rows and prepared gates
+var g_pso_dn_scan_st16 : MetalComputePipeline?         //! the recurrent stamps over a state kept as halves (`dn_pool_state_half`)
+var g_pso_dn_step_fused_st16 : MetalComputePipeline?
+var g_pso_dn_rows_fused_st16 : MetalComputePipeline?
+var g_pso_dn_rows_fold_st16 : MetalComputePipeline?
+var g_pso_dn_scan_h_st16 : MetalComputePipeline?
 var g_pso_dn_prep : MetalComputePipeline?      // the gates' prepare pass
 var g_pso_dn_gate : MetalComputePipeline?      // z-gated out-norm
 var g_pso_dn_gate_hx : MetalComputePipeline?   //! the same storing the gated rows' f16 twin
@@ -2664,6 +2670,7 @@ var private g_dn_mirrors_max = int64(DN_MIRRORS_MAX)   // grows to the widest ba
 var private g_dn_pool : MetalBuffer?   //! every mirror's slot, back to back
 var private g_dn_pool_slots = 0l
 var private g_dn_slot_bytes = 0ul
+var private g_dn_pool_half = false   //! the pool's state planes are half floats; the history and the n-gram ring stay floats
 var g_dn_pool_epoch = 0l   //! bumps when the pool moves - a step encoded over the old buffer is stale
 
 //! An evicted mirror's live region and n-gram ring on the host, at the position it expects next.
@@ -2673,6 +2680,41 @@ struct private DnStash {
 }
 var private @scratch g_dn_stash : table<uint64; DnStash>
 var private g_dn_restores = 0l
+
+//! the pool's state planes hold half floats: the recurrent stamps bound to it are the `_st16` ones
+def dn_pool_state_half() : bool => g_dn_pool_half
+
+//! a state element's bytes in the pool - what a state offset in the group table counts in
+def dn_pool_state_elem() : uint64 => uint64(rdec_dn_state_elem_bytes(g_dn_pool_half))
+
+var private g_dn_half_weights = 0ul   //! the loaded model (`model_planes_key`) the precision below was read for; 0 = none since the last load
+var private g_dn_half = false
+
+//! Whether a load of `t` keeps its recurrent state as halves on this home: the precision asked (`set_recurrent_state`), read
+//! once a load - at the first recurrent step over the model - so naming another under live sessions moves no mirror
+def dn_state_half(t : Model) : bool {
+    let weights = model_planes_key(t)
+    if (g_dn_half_weights != weights) {
+        dn_state_half_read(t)
+        g_dn_half_weights = weights
+    }
+    return g_dn_half
+}
+
+//! the load's precision read and said
+[cold_path]   // once a load
+def private dn_state_half_read(t : Model) {
+    g_dn_half = dn_state_f16_for(t, true)
+    if (g_dn_half) {
+        to_log(LOG_INFO, "dasLLAMA metal: the recurrent state is half floats on the device (set_recurrent_state, the server's recurrent_state; `f32` keeps floats)\n")
+    } else {
+        dn_state_f32_say(t, "dasLLAMA metal", "Metal")
+    }
+}
+
+def private dn_state_half_forget {
+    g_dn_half_weights = 0ul
+}
 
 [arch(at="../ARCHITECTURE_GPU.md#gpu-backends")]
 def dn_mirror_room(n : int64) {
@@ -2776,16 +2818,17 @@ def dn_mirror_drop(uid : uint64) {
     g_dn_stash |> erase(uid)
 }
 
-//! The pool at `slots` slots of `slot_bytes` - the slots it held keep their bytes; a new slot size drops every mirror.
+//! The pool at `slots` slots of `slot_bytes`, its state planes halves under `half` - the slots it held keep their bytes; a new
+//! slot size or state element drops every mirror.
 [cold_path]   // the pool moves when the cap grows or the model changes
-def private dn_pool_fit(slots : int64; slot_bytes : uint64) {
-    if (g_dn_pool != null && g_dn_slot_bytes == slot_bytes && g_dn_pool_slots >= slots) {
+def private dn_pool_fit(slots : int64; slot_bytes : uint64; half : bool) {
+    if (g_dn_pool != null && g_dn_slot_bytes == slot_bytes && g_dn_pool_half == half && g_dn_pool_slots >= slots) {
         return
     }
     dn_mirror_quiesce()   //! no step encoded ahead may write the pool that moves
     var nb = metal_new_buffer(g_dev, uint64(slots) * slot_bytes)
     if (g_dn_pool != null) {
-        if (g_dn_slot_bytes == slot_bytes) {
+        if (g_dn_slot_bytes == slot_bytes && g_dn_pool_half == half) {
             unsafe(memcpy(metal_buffer_contents(nb), metal_buffer_contents(g_dn_pool), int64(uint64(g_dn_pool_slots) * slot_bytes)))
         } else {
             delete g_dn_mirrors
@@ -2796,6 +2839,7 @@ def private dn_pool_fit(slots : int64; slot_bytes : uint64) {
     g_dn_pool = nb
     g_dn_pool_slots = slots
     g_dn_slot_bytes = slot_bytes
+    g_dn_pool_half = half
     g_dn_pool_epoch++
 }
 
@@ -2808,18 +2852,20 @@ def private dn_pool_drop_idle {
     g_dn_pool = null
     g_dn_pool_slots = 0l
     g_dn_slot_bytes = 0ul
+    g_dn_pool_half = false
     g_dn_pool_epoch++
 }
 
 [init]
 def private dn_pool_reload_register {
     register_reload_prep(@@dn_pool_drop_idle)
+    register_reload_prep(@@dn_state_half_forget)
 }
 
 //! A free slot of `slot_bytes`, the pool grown when every slot holds a mirror.
-def private dn_slot_alloc(slot_bytes : uint64) : int64 {
+def private dn_slot_alloc(slot_bytes : uint64; half : bool) : int64 {
     if (g_dn_pool == null || g_dn_slot_bytes != slot_bytes) {
-        dn_pool_fit(1l, slot_bytes)
+        dn_pool_fit(1l, slot_bytes, half)
     }
     for (slot in range64(g_dn_pool_slots)) {
         var used = false
@@ -2829,7 +2875,7 @@ def private dn_slot_alloc(slot_bytes : uint64) : int64 {
         return slot if (!used)
     }
     let slot = g_dn_pool_slots
-    dn_pool_fit(clamp(2l * g_dn_pool_slots, slot + 1l, max(slot + 1l, g_dn_mirrors_max)), slot_bytes)
+    dn_pool_fit(clamp(2l * g_dn_pool_slots, slot + 1l, max(slot + 1l, g_dn_mirrors_max)), slot_bytes, half)
     return slot
 }
 
@@ -2886,12 +2932,33 @@ def private dn_span_copy(var host : array<float>; var dev : uint8?; to_host : bo
     }
 }
 
-//! The recurrent state, conv history and n-gram ring host arrays against their device copies at `state_dev`, `conv_dev`
+//! The recurrent state, conv history and n-gram ring host arrays against their float device copies at `state_dev`, `conv_dev`
 //! and `ring_dev`: device to host under `to_host`, host to device otherwise; an empty array copies nothing.
 def dn_spans_copy(var state, conv, ring : array<float>; var state_dev, conv_dev, ring_dev : uint8?; to_host : bool) {
     dn_span_copy(state, state_dev, to_host)
+    dn_spans_copy(conv, ring, conv_dev, ring_dev, to_host)
+}
+
+def dn_spans_copy(var conv, ring : array<float>; var conv_dev, ring_dev : uint8?; to_host : bool) {
     dn_span_copy(conv, conv_dev, to_host)
     dn_span_copy(ring, ring_dev, to_host)
+}
+
+//! The host's f32 state against the pool's state plane at `dev`, which holds halves under `g_dn_pool_half`: the pool's
+//! elements widen into the host under `to_host`, the host's narrow into the pool otherwise.
+def private dn_state_span_copy(var host : array<float>; var dev : uint8?; to_host : bool) {
+    if (!g_dn_pool_half) {
+        dn_span_copy(host, dev, to_host)
+        return
+    }
+    return if (empty(host))
+    unsafe {
+        if (to_host) {
+            cvt_f16_to_f32(addr(host[0]), reinterpret<uint16?>(dev), long_length(host))
+        } else {
+            cvt_f32_to_f16(reinterpret<uint16?>(dev), addr(host[0]), long_length(host))
+        }
+    }
 }
 
 //! The session's host state and conv arrays against the mirror's region `region`, and the n-gram ring against
@@ -2900,18 +2967,18 @@ def private dn_mirror_copy(var s : Session; mr : DnMirror; region : int64; to_ho
     var dev = dn_slot_dev(mr)
     let base = uint64(region) * mr.region_bytes
     unsafe {
-        dn_spans_copy(s.dn_state, s.dn_conv_state, s.ple_conv_hist, dev + base, dev + base + mr.conv_off,
-            dev + mr.region_bytes * uint64(mr.regions), to_host)
+        dn_state_span_copy(s.dn_state, dev + base, to_host)
+        dn_spans_copy(s.dn_conv_state, s.ple_conv_hist, dev + base + mr.conv_off, dev + mr.region_bytes * uint64(mr.regions), to_host)
     }
 }
 
 //! A region is [state planes][conv planes]; the n-gram PLE conv ring sits ONCE past every region - it rides
 //! the recurrent mirror because it is the same kind of state (forward-only, per session, synced from the CPU
 //! prefix), but the verify's shadow flip must never retire it: its rows land only for committed positions
-def dn_mirror_prepare(var s : Session; pos : int64) : tuple<ok : bool; buf : MetalBuffer?; state_off : uint64; conv_off : uint64; state_alt : uint64; conv_alt : uint64; ple_off : uint64> {
+def dn_mirror_prepare(var s : Session; pos : int64; half : bool) : tuple<ok : bool; buf : MetalBuffer?; state_off : uint64; conv_off : uint64; state_alt : uint64; conv_alt : uint64; ple_off : uint64> {
     dn_owed_settle()
     let regions = DN_REGIONS
-    let sbytes = uint64(long_length(s.dn_state)) * 4ul
+    let sbytes = uint64(long_length(s.dn_state) * rdec_dn_state_elem_bytes(half))
     let cbytes = uint64(long_length(s.dn_conv_state)) * 4ul
     let pbytes = uint64(long_length(s.ple_conv_hist)) * 4ul
     let rb = sbytes + cbytes
@@ -2919,8 +2986,8 @@ def dn_mirror_prepare(var s : Session; pos : int64) : tuple<ok : bool; buf : Met
     if (sbytes == 0ul) {
         return (ok = false, buf = null, state_off = 0ul, conv_off = 0ul, state_alt = 0ul, conv_alt = 0ul, ple_off = 0ul)
     }
-    if (g_dn_pool != null && g_dn_slot_bytes != total) {
-        dn_pool_fit(1l, total)
+    if (g_dn_pool != null && (g_dn_slot_bytes != total || g_dn_pool_half != half)) {
+        dn_pool_fit(1l, total, half)
     }
     let have = key_exists(g_dn_mirrors, s.uid)
     let cpu_prefix = s.dn_pos == pos
@@ -2935,7 +3002,7 @@ def dn_mirror_prepare(var s : Session; pos : int64) : tuple<ok : bool; buf : Met
         while (long_length(g_dn_mirrors) >= g_dn_mirrors_max) {
             dn_mirror_evict(lru_victim(g_dn_mirrors, 0ul, false))
         }
-        let slot = dn_slot_alloc(total)
+        let slot = dn_slot_alloc(total, half)
         g_dn_mirrors[s.uid] = DnMirror(uid = s.uid, slot = slot,
             conv_off = sbytes, region_bytes = rb, regions = regions, cur = 0l, bytes = total, pos = -1l)
         if (stashed) {
@@ -2989,14 +3056,12 @@ def private dn_mirror_to_host(var s : Session) {
     dn_owed_settle()
     if (!key_exists(g_dn_mirrors, s.uid)) {
         if (key_exists(g_dn_stash, s.uid) && g_dn_stash[s.uid].pos != s.dn_pos) {
-            let sbytes = long_length(s.dn_state) * 4l
+            let sbytes = long_length(s.dn_state) * int64(dn_pool_state_elem())
             let cbytes = long_length(s.dn_conv_state) * 4l
             unsafe {
-                memcpy(addr<void?>(s.dn_state[0]), addr<void?>(g_dn_stash[s.uid].bytes[0]), sbytes)
-                memcpy(addr<void?>(s.dn_conv_state[0]), addr<void?>(g_dn_stash[s.uid].bytes[sbytes]), cbytes)
-                if (!empty(s.ple_conv_hist)) {
-                    memcpy(addr<void?>(s.ple_conv_hist[0]), addr<void?>(g_dn_stash[s.uid].bytes[sbytes + cbytes]), long_length(s.ple_conv_hist) * 4l)
-                }
+                var st = addr(g_dn_stash[s.uid].bytes[0])   //! a stash is a region in the pool's own layout
+                dn_state_span_copy(s.dn_state, st, true)
+                dn_spans_copy(s.dn_conv_state, s.ple_conv_hist, st + sbytes, st + sbytes + cbytes, true)
             }
             s.dn_pos = g_dn_stash[s.uid].pos
         }

@@ -2861,7 +2861,7 @@ def private mint_memory(path : string; metal : bool; var out : Model) : string {
             return false
         }
         let served = image_from_model_streaming(mt, out, gm, gbytes, jobs, "", metal ? METAL_IMAGE_TAG : "")
-        why = served ? "" : "the in-memory mint declined"
+        why = served ? undriven_recurrent_state_decline(out, metal) : "the in-memory mint declined"   //! `f16` by name fails this load too
         return served
     }
     delete jobs

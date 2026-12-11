@@ -3101,6 +3101,7 @@ def private check_shared_template_homes {
 let private TWIN_BODY_RULED <- {
     "dn_conv" => "ARCHITECTURE_GPU_SHARED_KERNELS.md#gpu-kernel-pairs",
     "dn_scan" => "ARCHITECTURE_GPU_SHARED_KERNELS.md#gpu-kernel-pairs",
+    "dn_scan_st16" => "ARCHITECTURE_GPU_SHARED_KERNELS.md#gpu-kernel-pairs",
     "fa_gather_h256_g" => "ARCHITECTURE_GPU_SHARED_ATTN.md#cuda-fa-wide",
     "fa_gather_h256_g_f16" => "ARCHITECTURE_GPU_SHARED_ATTN.md#cuda-fa-wide",
     "qsa_score" => "ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa"

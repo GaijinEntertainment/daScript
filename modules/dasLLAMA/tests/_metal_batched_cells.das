@@ -10,6 +10,7 @@ require dasllama/dasllama   // nolint:STYLE030,LINT019 - the public facade, reac
 require dasllama/dasllama_common   // nolint:STYLE030,LINT019 - mtp_seam_declines, inside the das_metal halves
 require dasllama/dasllama_math   // nolint:STYLE030,LINT019 - parallel_argmax, inside the das_metal halves
 require _metal_blob_twin   // segments_window, metal_kernel_count_prefix: the window's and the scan's witnesses
+require dasllama/dasllama_lever   // nolint:STYLE030,LINT019 - with_put_back, inside the das_metal halves
 require dasllama/dasllama_batch   // nolint:STYLE030,LINT019 - batch_step_census, inside the das_metal halves
 require dasllama/dasllama_bench   // nolint:STYLE030,LINT019 - bench_tg_batched_rep, inside the das_metal halves
 require dasllama/dasllama_scheduler   // nolint:STYLE030,LINT019 - the scheduler the joint cell drives, inside the das_metal halves
@@ -295,6 +296,8 @@ def private batched_row_mtp_depth2(t : T?; tr : Model) {   // nolint:LINT012,LIN
         toks |> reserve(2)
         drafted |> reserve(2)
         accepted |> reserve(2)
+        let rows0 = dn_rows_dispatches()
+        let half_rows0 = dn_half_rows_dispatches()
         for (k in range64(1l, 3l)) {   //! the scheduler's round is depth 1 by contract; the depth-k entry is the greedy walk's
             set_mtp_depth(k)
             var s = make_run_state(tr.config, KVDtype.f16, KVDtype.f16)
@@ -310,6 +313,12 @@ def private batched_row_mtp_depth2(t : T?; tr : Model) {   // nolint:LINT012,LIN
         t |> success(ids_equal(toks[1], toks[0]), "depth 2 tokens == depth 1 tokens")
         t |> success(drafted[1] > drafted[0], "the depth-2 rounds drafted more than the depth-1 rounds over the same reply ({drafted[1]} against {drafted[0]}): the second draft is made")
         t |> success(accepted[1] > 0l, "depth 2 accepted drafts ({accepted[1]} of {drafted[1]})")
+        if (tr.config.recr_mask != 0ul) {
+            let rows = dn_rows_dispatches() - rows0
+            let halves = dn_state_half(tr)
+            t |> success(rows > 0l, "the verifies' recurrent rows ran on the device ({rows} rows and fold dispatches)")
+            t |> equal(dn_half_rows_dispatches() - half_rows0, halves ? rows : 0l, "every one of them on the stamp of the state's element the load keeps (halves: {halves})")
+        }
         delete toks
         delete drafted
         delete accepted
@@ -556,10 +565,21 @@ def private batched_row_mtp_joint_staggered(t : T?; tr : Model) {   // nolint:LI
 //! chain's fused step (`MetalDnStepFused`: conv, scan and gate as one dispatch over the step's groups)
 def private dn_scan_dispatches() : int64 => metal_kernel_count_prefix("MetalDnScan") + metal_kernel_count_prefix("MetalDnStepFused")
 
+//! `dn_scan_dispatches`' share on the half state's stamps (`_st16`)
+def private dn_half_state_dispatches() : int64
+    => metal_kernel_count_prefix("MetalDnScanSt16") + metal_kernel_count_prefix("MetalDnScanHSt16") + metal_kernel_count_prefix("MetalDnStepFusedSt16")
+
+//! a verify's recurrent dispatches: a group's rows through the fused rows stamp or its fold form, either state element
+def private dn_rows_dispatches() : int64 => metal_kernel_count_prefix("MetalDnRowsFused") + metal_kernel_count_prefix("MetalDnRowsFold")
+
+//! `dn_rows_dispatches`' share on the half state's stamps
+def private dn_half_rows_dispatches() : int64 => metal_kernel_count_prefix("MetalDnRowsFusedSt16") + metal_kernel_count_prefix("MetalDnRowsFoldSt16")
+
 def private batched_row_deltanet(t : T?; tr : Model) {   // nolint:LINT012,LINT019 - the body is the das_metal half
     static_if (typeinfo builtin_module_exists(das_metal)) {
         let census0 = batch_step_census()
         let scans0 = dn_scan_dispatches()
+        let halves0 = dn_half_state_dispatches()
         let calls0 = metal_decode_stats().decodes + metal_prefill_stats().prefills
         let served = bench_tg_batched_rep(tr, 4l, 32l, 8l, 1l)
         t |> equal(served.why, "", "the row is served: {served.why}")
@@ -572,6 +592,9 @@ def private batched_row_deltanet(t : T?; tr : Model) {   // nolint:LINT012,LINT0
         let nrec = recurrent_layer_count(tr.config)
         let calls = census1.device - census0.device + metal_decode_stats().decodes + metal_prefill_stats().prefills - calls0
         t |> equal(dn_scan_dispatches() - scans0, calls * nrec, "one scan dispatch a recurrent layer a device call ({calls} calls, {nrec} recurrent layers)")
+        let halves = dn_state_half(tr)
+        let halves_ran = dn_half_state_dispatches() - halves0
+        t |> equal(halves_ran, halves ? calls * nrec : 0l, "every recurrent dispatch ran on the stamp of the state's element the load keeps (halves: {halves}, recurrent_state {recurrent_state_named()})")
         // nine streams: more rows than the mirror cache's resting size
         let wide = bench_tg_batched_rep(tr, 9l, 32l, 8l, 2l)
         t |> equal(wide.why, "", "the nine-stream row is served: {wide.why}")
@@ -694,11 +717,28 @@ def private deltanet_evicted_mirror(t : T?; tr : Model) {   // nolint:LINT012,LI
         var sb = make_run_state(tr.config, KVDtype.f16, KVDtype.f16)
         eval_(tr, sa, pa)
         eval_(tr, sb, pa)
+        var sc = make_run_state(tr.config, KVDtype.f16, KVDtype.f16)
+        eval_(tr, sc, pa)
         var ref <- greedy_from(tr, sa, np, 12l)
         var head <- greedy_from(tr, sb, np, 4l)
+        var twin <- greedy_from(tr, sc, np, 4l)
+        let r0 = dn_mirror_region_offs(sb.uid, 0l)
+        let r1 = dn_mirror_region_offs(sb.uid, 1l)
+        t |> equal(r1.state_off - r0.state_off, uint64(long_length(sb.dn_state)) * dn_pool_state_elem() + uint64(long_length(sb.dn_conv_state) * 4l),
+            "a region holds the state in the pool's element ({dn_pool_state_elem()} bytes) and the history as floats")
         let rest0 = dn_mirror_restores()
         let dec0 = metal_decode_stats().decodes
         dn_mirror_evict_now(sb.uid)
+        //! the evicted session's state reaches the host off its stash, the twin's off its live mirror: one state, both routes
+        var inscope stashed <- dn_snapshot_take(sb)
+        var inscope live <- dn_snapshot_take(sc)
+        t |> success(ids_equal(head, twin) && stashed.pos == live.pos, "the twin stands where the evicted session stood ({stashed.pos} and {live.pos})")
+        t |> equal(mismatch_exact(stashed.state, live.state), 0, "the stash hands the host the state the live mirror hands it, element for element")
+        t |> equal(mismatch_exact(stashed.conv, live.conv), 0, "... and the conv history")
+        var inscope later <- dn_snapshot_take(sa)
+        t |> success(all_finite(live.state) && all_finite(later.state), "control: every state element compared is finite")
+        let apart = mismatch_exact(stashed.state, later.state)
+        t |> success(apart * 2 > length(later.state), "control: the reference session's state, eight steps on, differs on most elements ({apart} of {length(later.state)})")
         var tail <- greedy_from(tr, sb, np + 4l, 8l)
         t |> equal(dn_mirror_restores() - rest0, 1l, "the step after the eviction rebuilt the mirror from the stash")
         t |> equal(metal_decode_stats().decodes - dec0, 8l, "every step after the eviction was the device's")
@@ -709,9 +749,42 @@ def private deltanet_evicted_mirror(t : T?; tr : Model) {   // nolint:LINT012,LI
         delete ref
         delete head
         delete tail
+        delete twin
         delete got
         delete sa
         delete sb
+        delete sc
+    }
+}
+
+//! The recurrent state's precision is a load's: under `auto` this model's load keeps halves, naming another under the loaded
+//! model moves nothing, and after a weights drop - a load's reload prep - the load reads the precision named; a walk under
+//! `f32` dispatches no half-state stamp and the float ones, the leg the half loads' stamp counts never run
+def private deltanet_precision_latch(t : T?; tr : Model) {   // nolint:LINT012,LINT019 - the body is the das_metal half
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        let named_was = recurrent_state_named()
+        with_put_back($ {
+            set_recurrent_state_(named_was)
+            bump_weights_epoch()
+        }) {
+            set_recurrent_state_("auto")
+            bump_weights_epoch()
+            t |> success(dn_state_half(tr), "auto: the load keeps halves - no recurrent head of this model decays past 1")
+            set_recurrent_state_("f32")
+            t |> success(dn_state_half(tr), "f32 named under the loaded model: the load's halves stand")
+            bump_weights_epoch()
+            t |> success(!dn_state_half(tr), "after a weights drop the precision is read again: floats")
+            let pa <- encode(tr, "Count from one to ten: one, two, three,", true, false)
+            var s = make_run_state(tr.config, KVDtype.f16, KVDtype.f16)
+            let scans0 = dn_scan_dispatches()
+            let halves0 = dn_half_state_dispatches()
+            eval_(tr, s, pa)
+            var toks <- greedy_from(tr, s, long_length(pa), 4l)
+            t |> success(dn_scan_dispatches() - scans0 > 0l, "the float load's window and steps ran their recurrent stages on the device ({dn_scan_dispatches() - scans0} dispatches)")
+            t |> equal(dn_half_state_dispatches() - halves0, 0l, "... none of them on a half-state stamp")
+            delete toks
+            delete s
+        }
     }
 }
 
@@ -1526,6 +1599,8 @@ def metal_qwen35_mtp_cells(t : T?; var tr : Model) {
 def metal_qwen35_cells(t : T?; var tr : Model) {
     metal_cell(t, "the batched row serves a deltanet hybrid through the batched driver's recurrent rows form (Qwen3.5-0.8B Q8)",
         "qwen35", tr, METAL_ROW_CTX, @@batched_row_deltanet)
+    metal_cell(t, "the recurrent state's precision is read once a load: another named under the model moves nothing until a weights drop (Qwen3.5-0.8B Q8)",
+        "qwen35", tr, 512l, @@deltanet_precision_latch)
     metal_cell(t, "paged sessions on a deltanet hybrid emit what flat sessions emit - the recurrent layers own no K/V rows (Qwen3.5-0.8B Q8)",
         "qwen35", tr, 512l, @@paged_deltanet)
     metal_cell(t, "two sessions' chunks as one window on a deltanet hybrid emit what single windows emit - each segment's state its own (Qwen3.5-0.8B Q8)",

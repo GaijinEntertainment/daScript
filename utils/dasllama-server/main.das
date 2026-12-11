@@ -202,7 +202,7 @@ struct ServerArgs {
     qsa_indexer : string
 
     @clarg_name = "recurrent-state"
-    @clarg_doc = "The precision a GPU home keeps a hybrid model's recurrent state in, process-wide (config key recurrent_state): auto (the default), f32, or f16 - half the bytes a decode step reads and writes a stream. The CUDA home serves f16, on a model none of whose recurrent heads decays past 1. auto keeps the state as f16 wherever a load is served it and as f32 everywhere else, and fails no load; under f16 a hybrid model's load on any other home, or of a model with such a head, fails by name."
+    @clarg_doc = "The precision a GPU home keeps a hybrid model's recurrent state in, process-wide (config key recurrent_state): auto (the default), f32, or f16 - half the bytes a decode step reads and writes a stream. The CUDA and Metal homes serve f16, on a model none of whose recurrent heads decays past 1. auto keeps the state as f16 wherever a load is served it and as f32 everywhere else, and fails no load; under f16 a hybrid model's load on any other home, or of a model with such a head, fails by name."
     recurrent_state : string
 
     @clarg_doc = "RoPE scaling factor for the override (default: the file's; yarn needs one)"

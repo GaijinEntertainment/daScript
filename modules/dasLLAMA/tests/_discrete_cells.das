@@ -1447,7 +1447,7 @@ def post_add_rms_case(t : T?; var cp : auto(C)) {
 //! the half rows of a norm stamp widened: `n` halves of plane `p` as floats
 def private halves_run(cp : auto(C); p, n : int) : array<float> {
     var inscope h <- cp |> plane_as(p, type<uint16>, n)
-    return <- [for (hv in h); f16_to_f32(uint(hv))]
+    return <- halves_widened(h)
 }
 
 //! the layernorm into halves (`GkPostAddLn`, ADD off, OUT16) bit for bit the f32 stamp's rows rounded - one inverse spelling a home

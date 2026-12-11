@@ -3910,10 +3910,8 @@ def private rate_rows_check(t : T?; y : uint64; wqh, wsh, xfh : array<uint>; row
 //! a mirror plane's `n` elements as floats: the halves unpacked under `f16`
 def private cud_mirror_floats(buf : uint64; n : int; f16 : bool) : array<float> {
     if (f16) {
-        var hk <- buf_download(buf, n, type<uint16>)
-        var out <- [for (h in hk); f16_to_f32(uint(h))]
-        delete hk
-        return <- out
+        var inscope hk <- buf_download(buf, n, type<uint16>)
+        return <- halves_widened(hk)
     }
     return <- buf_download(buf, n, type<float>)
 }
@@ -4055,16 +4053,6 @@ let private CELL_DN_QSCALE = 1.25    //! ... the q scale
 let private CELL_DN_CAP_ROW = 37     //! the capture cells' row: a cut inside the third chunk
 let private CELL_DN_CAP_BASE = 6     //! ... their checkpoint row's base, in floats (a capture record's second word)
 let private CELL_DN_CAP_OFF = 4      //! ... and the layer's offset in that row, in state elements
-
-//! `a` rounded onto the half grid in place, and its halves: a state the f32 and the half-state stamps read alike, so one
-//! oracle serves both element types
-def private onto_half_grid(var a : array<float>) : array<uint16> {
-    var halves <- cvt_f32_to_f16_sat_array(a)
-    for (v, h in a, halves) {
-        v = f16_to_f32(uint(h))
-    }
-    return <- halves
-}
 
 //! the state `sth` on the device in the element type `half` names, `halves` its halves
 def private cud_dn_state_buf(sth : array<float>; halves : array<uint16>; half : bool; s : void?) : uint64
