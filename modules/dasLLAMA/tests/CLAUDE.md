@@ -1848,7 +1848,8 @@ carries one capture after half its rows (`DnScanArgs.cap_n`), its checkpoint sta
 and the whole run's live state missing it (the control); where the device has the KHR tiles the chunked scan
 (`dn_scan_chunk_cls`) runs the same rows with the capture cutting its first chunk - its o rows and end state within the
 peak-floored bar of the per-token scan's, its captured state within the bar of the sequential CPU oracle's, the capture
-missing the whole run's state (the control);
+missing the whole run's state (the control); every scan of the cell runs on its f32 stamp and again on its half-state twin
+(`dn_scan_st16_cls`, `dn_scan_chunk_st16_cls`) over the same fixture state, which sits on the half grid, under the same asserts;
 `test_vkd_qkn_rope_window` holds `qkn_rope_cls`'s window form (three rows past two lead rows, the [k | v] projection rows at
 their stride, positions 7 to 9) bit for bit its token rows' form over the same rows, the q rows and both mirrors, the lead q rows
 untouched; `test_vkd_dn_tail` holds the window chain's ring hand-off (`DnTail`) bit for bit to the per-channel CPU form at 5, 3, 2 and 1
@@ -1863,7 +1864,9 @@ and two-part state columns, the scan's four- and eight-lane clusters), the chunk
 device has the KHR tiles: 70 rows = four whole chunks and a six-row tail, its rows and state within the bar of the oracle
 and of the per-token scan, a poisoned state value the control), and the sigmoid out-gate stamps
 (`dn_step_sig_cls`, `dn_scan_p3_sig_cls`, the qwen4exp form) against the same oracles under sigmoid(z) with
-the silu oracle as the control each stamp must miss; `test_vkd_hc_seams` holds the hyper-connection
+the silu oracle as the control each stamp must miss; every step and scan stamp also runs on its half-state twin
+(`dn_step_st16_cls`, `dn_step_sig_st16_cls`, `dn_scan_st16_cls`, `dn_scan_chunk_st16_cls`) over the same fixture state on
+the half grid, under the f32 stamps' bars; `test_vkd_hc_seams` holds the hyper-connection
 seams to CPU oracles - the grouped rms with the gamma row picked per stream at a site offset (`HcNorm`),
 the low-rank row's silu(lo / hc) requant against the CPU quantizer (`HcLoRq`, the scales bit-close, the
 dequantized row within one quant step), the gated stream mean (`HcMix`) and the scatter on its four flag
@@ -1955,14 +1958,17 @@ outside the rows' slots bit for bit its input, and against the one-token form ru
 `twin_bar`; `test_vkd_dn_scan_narrow`
 runs the scan at ds 32 over 64 rows, and `test_vkd_dn_9b_scan` at the 9B geometry - 512 rows,
 one row, and the whole `DN_WINDOW` (the prefetch's first-token clamp, the gate arrays' exact
-bound); `test_vkd_dn_scan32` holds the window's 32-row scan (`DnScan32`, a 128-wide state only; where the device has the KHR tiles
+bound) - each on `dn_scan_cls` and on its half-state twin `dn_scan_st16_cls` over a fixture state on the half grid, under one bar; `test_vkd_dn_scan32` holds the window's 32-row scan (`DnScan32`, a 128-wide state only; where the device has the KHR tiles
 at subgroup 32, its caller's gate) to the sequential CPU delta rule (`dn_delta_ref`) and to `DnScan` on the same planes in one command,
 each head within 1e-4 of its own peak - the o rows, the state and every capture - over 21 rows (the last fold one token) from row 3 on
 region 1 of a two-region state plane, four value heads over two key heads with decays above 0.99, about 0.7, about 1e-3 (the running
 factor near 1e-12 at a fold's end) and 0.5 a token and two tokens under `DN_EG_MIN`, captures at row 1, a fold's end, inside a fold and
 the last row behind a decoy record; region 0, the o rows ahead of the base and the checkpoint words ahead of the layer's offset
 untouched; under `no_state` the state as it was and the o rows and captures bit for bit the stateful run's; then over one row on
-region 0; the rule with the decay left out the control that misses; `test_vkd_dn_step_rows` runs the fused step over two rows in two region slots against the
+region 0; the rule with the decay left out the control that misses; then `dn_scan32_st16_cls` the same against
+`dn_scan_st16_cls` over a state kept as halves (the fixture's on the half grid): the state and every capture within 1.1e-3 of
+each head's peak, the o rows within 1e-4, a capture at its row base doubled plus the layer's offset (the f32 layout's index
+missing), and under `no_state` the half state left bit for bit as found; `test_vkd_dn_step_rows` runs the fused step over two rows in two region slots against the
 one-row dispatch a row at a time - the row's o row on both forms, its slot's state and both of its
 slot's conv-history ring images, bit for bit; `test_vkd_dn_step_rows_sameslot` runs it over three
 rows of one slot a dispatch a row (the row in the push, the same-slab verify's form) against the
@@ -2663,7 +2669,13 @@ tq4 the attention pass runs ungated and the un-rotation applies the head gate, w
 sees: the device's summed distance from the f16 chain within 1.15 of the CPU tq4 chain's own (reads 1.08, the control 9.2),
 the two tq4 chains within 0.8 of that distance of each other (reads 0.63, the control 9.3); a gate applied twice reads 9.2
 times the CPU chain's distance; a codec the environment keeps off (`codec_env_why`) is a logged skip. The one-region form
-(`REGIONS_RIG_CTX`): the greedy chain, the peel and the handover cell of `_resident_regions.das`. The two-region form: the
+(`REGIONS_RIG_CTX`): the greedy chain, the peel and the handover cell of `_resident_regions.das`, and on the Vulkan home
+with the recurrent state as halves (`resident_dn_state_f16`; a skipped cell off the Vulkan home or where the load keeps f32,
+naming `dn_state_f32_why`) the half state's way back: a host-cached session's 40-token prefill state copied off the live
+slot through the tier's peek seat (`rdec_dn_peek`) and brought home by the flush (`dn_flush_all`) - the peek's copy the
+flushed state bit for bit, every flushed value on the half grid (the CPU chain's state off it, the control), and each
+recurrent layer's state within 0.25 of the largest value of the q8 CPU form's state over the same ids, the next recurrent
+layer's CPU state outside that bar (the control). The two-region form: the
 rig's cells - the interleaved single steps, the batched-step cell, the batched-first cell, the device-home cell, the
 continuation cells (`regions_continues_cell`: the window chain starts from the region's live recurrent state, a 2-row tail
 under the conv taps among the cuts - the ring's leading rows off the history it continues - the recurrent position asserted at

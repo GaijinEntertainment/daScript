@@ -73,7 +73,8 @@ require ../harness/_parity_dump.das   // the parity dump round trip on the -MTP-
 //   edges: the last window shorter than the taps); on the CUDA home its own feeds over one window and two with the driver's
 //   counters (every position served, the window chains, the captured graph, the unsplit form) and their control; on both a
 //   q8_0 mirror's feed and a tq4 mirror's distance form under the gated attention; at one region the greedy chain, the short
-//   window's peel and the region a host-cached session loses; at two regions on the 2048-row window the rig's cells - two
+//   window's peel, the region a host-cached session loses and, on the Vulkan home, the half state's way back (the live
+//   slot's peek and the flush against the CPU chain's state); at two regions on the 2048-row window the rig's cells - two
 //   sessions' recurrent state slots stepped interleaved and batched, device-home sessions, continuations from the region's
 //   live state, a recurrent parked claim, the device-mode, paged and pooled schedulers - and with the planes on the host the
 //   device-home pin's outsider; at two regions on the SEG_WINDOW-row window the segmented window's cells; with the planes on
@@ -111,7 +112,8 @@ require ../harness/_parity_dump.das   // the parity dump round trip on the -MTP-
 // two-window K-quant feed and the two-window head warm skip where the prompt window is not the file's 512 rows. Under
 // DASLLAMA_CUDA=1 the Vulkan home's own cells (the four-length and K-quant feeds' census witnesses, the f32-chain witness,
 // the window cells) give way to the CUDA home's, and the NVFP4 leaf cells skip on a card below the FP4 rung (`FP4_RUNG_SM`).
-// Under DASLLAMA_DEVICE_POOL=0 the pool cells hold the off rail or skip. The segmented window's capture cell skips under
+// Under DASLLAMA_DEVICE_POOL=0 the pool cells hold the off rail or skip. The half state's way-back cell skips off the Vulkan
+// home and where the load keeps the recurrent state f32 (`recurrent_state f32`, or a head whose decay passes 1). The segmented window's capture cell skips under
 // DASLLAMA_GPU_DN_SNAPS=1: a region then keeps one checkpoint row, and the cell plants two. The regions rig's no-cache scheduler cell skips its
 // cache-on control on every file here: a recurrent model's claim keeps its state at its last row only, so an opening that ends
 // at the prompt boundary adopts nothing.
@@ -364,8 +366,123 @@ def private hybrid_codec_within(t : T?; c : HybridCodecRows) {
     }
 }
 
+//! the recurrent state's way back to the host under the half state: a host-cached session's state after a `DN_BACK_PROMPT`-token
+//! prefill as the region's peek copies it and as the flush brings it home, each layer's state `layer` floats, and the CPU chain's
+//! state over the same ids; `why` the reason the device leg did not run
+struct DnWayBack {
+    ran : bool
+    held : bool   //! the peek seat found the session's live slots
+    why : string   //! "" where the device leg ran, or where the one-region device form never reached it
+    layer : int64
+    prefix : array<int64>   //! each layer's first state float, -1 on an attention layer
+    peeked : array<float>
+    flushed : array<float>
+    cpu : array<float>
+}
+
+let private DN_BACK_PROMPT = 40l
+//! of a layer's largest CPU state value: the device window computes the state in f32 from f16-fed rows and stores it as halves
+//! (2^-11 of each value), the CPU chain from Q8_0 activations - the forced feed's logits sit 0.04 of the max logit apart on this
+//! file; a layer's state against the next recurrent layer's, the control, sits near a whole maximum apart
+let private DN_BACK_BAR_REL = 0.25
+
+//! the device leg on the one-region form: a host-cached session prefills `DN_BACK_PROMPT` ids, the live slot's state is copied
+//! through the tier's peek seat, then the flush brings it home into the session; the Vulkan home with the half state alone
+def private dn_way_back_rows(var w : DnWayBack; m : Model) {
+    w.why = vulkan_home_why("the cell holds the Vulkan driver's half state on its way back")
+    return if (!empty(w.why))
+    if (!resident_dn_state_f16(m)) {
+        w.why = "the load keeps the recurrent state f32 ({dn_state_f32_why(m, "vulkan")}): the cell holds the half state's way back"
+        return
+    }
+    var prompt <- resident_prompt(DN_BACK_PROMPT)
+    var s <- create_session(m, mirror_kv_dtype())
+    forward_prefill(m, s, prompt, DN_BACK_PROMPT, 0l)
+    w.prefix := s.dn_state_prefix
+    let nrec = length([for (o in s.dn_state_prefix); o; where o >= 0l])
+    w.layer = long_length(s.dn_state) / int64(max(nrec, 1))
+    w.peeked <- [for (_ in range64(long_length(s.dn_state))); NAN_PEEK]
+    var conv : array<float>
+    conv |> resize(length(s.dn_conv_state))
+    var dsts : array<RdecDnDst>
+    for (l in range64(long_length(s.dn_state_prefix))) {
+        continue if (s.dn_state_prefix[l] < 0l)
+        unsafe {
+            dsts |> push(RdecDnDst(l = l, stp = addr(w.peeked[s.dn_state_prefix[l]]), histp = addr(conv[s.dn_conv_prefix[l]])))
+        }
+    }
+    rdec_select_region(s.rdec_region)
+    w.held = rdec_dn_peek(-1l, dsts)
+    dn_flush_all(s)
+    w.flushed := s.dn_state
+    w.ran = true
+    w.why = ""
+    dsts |> clear()
+    unsafe {
+        delete dsts   //! the pointers are into `w.peeked` and `conv`: the cleared array frees its buffer alone
+    }
+    delete conv
+    delete s
+    delete prompt
+}
+
+let private NAN_PEEK = uint_bits_to_float(0x7fc00000u)   //! what the peek's destination holds before the copy: a float it never writes
+
+//! the CPU leg: the CPU chain's state over the device leg's ids
+def private dn_way_back_cpu(var w : DnWayBack; m : Model) {
+    return if (!w.ran || !empty(w.cpu))
+    var prompt <- resident_prompt(DN_BACK_PROMPT)
+    var s <- create_session(m, KVDtype.f16)
+    forward_prefill(m, s, prompt, DN_BACK_PROMPT, 0l)
+    w.cpu := s.dn_state
+    delete s
+    delete prompt
+}
+
+//! the half state's way back held: the peek's copy and the flushed state bit for bit, every flushed value on the half grid (the
+//! CPU chain's off it, the grid check's control), and each recurrent layer's flushed state within `DN_BACK_BAR_REL` of the CPU
+//! chain's, the next recurrent layer's CPU state outside the bar (the control)
+def private dn_way_back_within(t : T?; w : DnWayBack) {
+    if (!w.ran) {
+        skip_cell(t, "Qwen3.5-0.8B Q8_0, the half state's way back: {empty(w.why) ? "the one-region device form did not run" : w.why}")
+        return
+    }
+    if (empty(w.cpu)) {
+        skip_cell(t, "Qwen3.5-0.8B Q8_0, the half state's way back: the q8 CPU form did not run")
+        return
+    }
+    unsafe {
+        t |> run("Qwen3.5-0.8B Q8_0, the half state's way back: a {DN_BACK_PROMPT}-token prefill's recurrent state, peeked and flushed, widened off the halves against the CPU chain's") @capture(& w)(t : T ?) {
+            t |> success(w.held, "the peek seat copied the session's live recurrent slots")
+            t |> equal(length(w.flushed), length(w.cpu), "the device and the CPU chain hold one state shape")
+            t |> equal(mismatch_exact(w.peeked, w.flushed), 0, "the peek's copy of the live slot is the flushed state bit for bit")
+            let off_grid = length([for (x in w.flushed); x; where float(float16(x)) != x])
+            let cpu_off_grid = length([for (x in w.cpu); x; where float(float16(x)) != x])
+            t |> equal(off_grid, 0, "every flushed state value sits on the half grid ({length(w.flushed)} values)")
+            t |> success(cpu_off_grid > 0, "control: the CPU chain's state is off the half grid ({cpu_off_grid} values)")
+            var recs <- [for (o in w.prefix); o; where o >= 0l]
+            for (o, i in recs, count()) {
+                let n = int(w.layer)
+                let next = recs[(i + 1) % length(recs)]
+                var inscope dev <- [for (j in range(n)); w.flushed[int(o) + j]]
+                var inscope cpu <- [for (j in range(n)); w.cpu[int(o) + j]]
+                var inscope other <- [for (j in range(n)); w.cpu[int(next) + j]]
+                let scale = live_maxabs(cpu)
+                let bar = DN_BACK_BAR_REL * scale
+                let diff = logits_maxdiff(dev, cpu)
+                let off = logits_maxdiff(dev, other)
+                to_log(LOG_INFO, "half state's way back, recurrent layer {i}: {diff} off the CPU chain's state (bar {bar}, max {scale}), {off} off the next layer's\n")
+                t |> success(scale > 0.0 && diff <= bar, "recurrent layer {i}: the flushed state within {DN_BACK_BAR_REL} of the CPU chain's largest value ({diff} against {bar})")
+                t |> success(is_finite(off) && off < 1e30 && off > bar, "control: recurrent layer {i} against the next recurrent layer's CPU state lands outside the bar ({off})")
+            }
+            delete recs
+        }
+    }
+}
+
 //! what the Q8_0 file's forms collect: the feeds, the block-codec cells, the greedy chain on the one-region form, the rig's
-//! cells on the two-region form, and the device-home pin's outsider on the two-region form with the planes on the host
+//! cells on the two-region form, the device-home pin's outsider on the two-region form with the planes on the host, and the
+//! half state's way back on the one-region form beside the q8 CPU form
 struct HybridQ8Rows {
     feed : HybridRows
     codec : HybridCodecRows
@@ -373,6 +490,7 @@ struct HybridQ8Rows {
     regions : Held
     home_pin : Held
     matrix : MatrixHybridKept   //! the support matrix's row, its twin's side
+    way_back : DnWayBack
 }
 
 //! the segmented window's cells (`recurrent_segments_cell`) on a two-region load on the SEG_WINDOW-row window as their own cell
@@ -408,6 +526,7 @@ def private hybrid_q8_rows(t : T?; var r : HybridQ8Rows; var m : Model; form : M
             }
         }
         regions_taken_cell(t, m)
+        dn_way_back_rows(r.way_back, m)
     } elif (form.on_gpu && form.regions == 2l && form.host) {
         regions_device_home_pin_rows(r.home_pin, m)
         reset_gpu_cpu_passes()   //! the pin cell's outsider passes off the device and fails by design: the form's own witness reads the calls after it
@@ -438,6 +557,7 @@ def private hybrid_q8_rows(t : T?; var r : HybridQ8Rows; var m : Model; form : M
         if (!form.on_gpu && form.alone) {
             deltanet_chunked_prefill_cell(t, m)
             session_buffers_reuse_cell(t, m)
+            dn_way_back_cpu(r.way_back, m)
         }
     }
 }
@@ -462,7 +582,7 @@ def private hybrid_q8_forms(var r : HybridQ8Rows) : array<ModelForm> {
     return <- forms
 }
 
-[test(description = "On Qwen3.5-0.8B Q8_0 the resident driver holds the CPU chain within the deltanet bar on forced feeds over one window, two, one past the window and a two-token prompt on the Vulkan home and over one window and two with every position served on the CUDA home; under the gated attention a q8_0 K/V mirror holds the CPU q8_0 chain within 6 percent and a tq4 mirror sits no further than 1.15 times the CPU tq4 chain's distance from the f16 rows; at one region the greedy chain's steps reproduce the plain steps bit for bit, a short tail peels within the split bar of one-row steps and a host-cached session losing its region keeps its device-only rows; at two regions two sessions' recurrent state slots step interleaved, batched and batched first as each reads alone, device-home sessions step as a host-cached session alone, a prefill continued past zero starts from the region's live state within the split bar, a recurrent parked claim hands its rows and state over, and the device-mode, paged and pooled schedulers emit the host-cached schedulers' tokens; on the 512-row window segmented windows - a tail under the conv taps, tails past one window - hold the split bar of solo windows, and checkpoint stops captured inside one call adopt and continue at their rows; on the q8 CPU form, on every box, a 150-token chunked deltanet prefill holds 4 percent of the recurrent one over 8 forced-feed steps, on the uncached CPU form the xml_function template's turns render and the Hermes tool markers are single vocab ids, and on the portable-pinned CPU form, on every box, every batched step runs on the CPU stack and matches sequential logits, KV, deltanet state and conv history within 1e-6 under f32 and f16 KV and decoding below the deltanet position panics; with the planes on the host two deltanet streams decoded turn about match their solo generate references token for token, share decode steps, record fused deltanet steps on the device and pass nothing to the CPU rails; on the parity row's CPU form, on every box, the file's frozen greedy ids token for token with its chunked-prefill arm; on the Metal home's blob twin, one load on a das_metal build: on the deltanet hybrid Qwen3.5-0.8B Q8, the batched row serves four and nine streams through the device driver, with exactly one recurrent scan dispatch per recurrent layer per device call; on Qwen3.5-0.8B Q8, one and two greedy streams of 40 reply tokens on 64-row pages emit the flat sessions' tokens exactly, both sides decoding on Metal, with a one-token reply as the step floor's control; on Qwen3.5-0.8B Q8, two sessions' prompt tails prefilled as one segmented window leave each its own recurrent state: 24 device greedy steps per session equal its single-window run, and the streams differ; on Qwen3.5-0.8B Q8, a deltanet session whose recurrent mirror is evicted mid-stream rebuilds it once from its stash and steps on the device, its 12 greedy tokens those of an unevicted session; on Qwen3.5-0.8B Q8, a released deltanet session's mirror and stash leave the pool, and more than twice the mirror cap's live sessions stepping in turn decode on the device, each emitting its own solo tokens; on Qwen3.5-0.8B Q8, the single-row greedy chain over 24 device steps leaves tokens and every step's logits bit-identical to the plain run, greedy-fed and fed off the pick every third step; on the deltanet hybrid Qwen3.5-0.8B Q8, four greedy streams emit the same tokens with batched steps pre-encoded under the step before as encoded at call, and retiring a parked step leaks no Metal object; on the same twin the support matrix's hybrid row - single-row steps a codec within the batch bar, the paths' engage, the metal-overrides generate on each codec token for token the portable CPU form's, the continuation within 4.0; each form loads once")]
+[test(description = "On Qwen3.5-0.8B Q8_0 the resident driver holds the CPU chain within the deltanet bar on forced feeds over one window, two, one past the window and a two-token prompt on the Vulkan home and over one window and two with every position served on the CUDA home; under the gated attention a q8_0 K/V mirror holds the CPU q8_0 chain within 6 percent and a tq4 mirror sits no further than 1.15 times the CPU tq4 chain's distance from the f16 rows; at one region the greedy chain's steps reproduce the plain steps bit for bit, a short tail peels within the split bar of one-row steps, a host-cached session losing its region keeps its device-only rows, and on the Vulkan home with the recurrent state as halves a 40-token prefill's state peeked off the live slot is the flushed state bit for bit, every flushed value on the half grid where the CPU chain's are not, each recurrent layer within 0.25 of the CPU chain's largest state value and the next layer's CPU state outside that bar; at two regions two sessions' recurrent state slots step interleaved, batched and batched first as each reads alone, device-home sessions step as a host-cached session alone, a prefill continued past zero starts from the region's live state within the split bar, a recurrent parked claim hands its rows and state over, and the device-mode, paged and pooled schedulers emit the host-cached schedulers' tokens; on the 512-row window segmented windows - a tail under the conv taps, tails past one window - hold the split bar of solo windows, and checkpoint stops captured inside one call adopt and continue at their rows; on the q8 CPU form, on every box, a 150-token chunked deltanet prefill holds 4 percent of the recurrent one over 8 forced-feed steps, on the uncached CPU form the xml_function template's turns render and the Hermes tool markers are single vocab ids, and on the portable-pinned CPU form, on every box, every batched step runs on the CPU stack and matches sequential logits, KV, deltanet state and conv history within 1e-6 under f32 and f16 KV and decoding below the deltanet position panics; with the planes on the host two deltanet streams decoded turn about match their solo generate references token for token, share decode steps, record fused deltanet steps on the device and pass nothing to the CPU rails; on the parity row's CPU form, on every box, the file's frozen greedy ids token for token with its chunked-prefill arm; on the Metal home's blob twin, one load on a das_metal build: on the deltanet hybrid Qwen3.5-0.8B Q8, the batched row serves four and nine streams through the device driver, with exactly one recurrent scan dispatch per recurrent layer per device call; on Qwen3.5-0.8B Q8, one and two greedy streams of 40 reply tokens on 64-row pages emit the flat sessions' tokens exactly, both sides decoding on Metal, with a one-token reply as the step floor's control; on Qwen3.5-0.8B Q8, two sessions' prompt tails prefilled as one segmented window leave each its own recurrent state: 24 device greedy steps per session equal its single-window run, and the streams differ; on Qwen3.5-0.8B Q8, a deltanet session whose recurrent mirror is evicted mid-stream rebuilds it once from its stash and steps on the device, its 12 greedy tokens those of an unevicted session; on Qwen3.5-0.8B Q8, a released deltanet session's mirror and stash leave the pool, and more than twice the mirror cap's live sessions stepping in turn decode on the device, each emitting its own solo tokens; on Qwen3.5-0.8B Q8, the single-row greedy chain over 24 device steps leaves tokens and every step's logits bit-identical to the plain run, greedy-fed and fed off the pick every third step; on the deltanet hybrid Qwen3.5-0.8B Q8, four greedy streams emit the same tokens with batched steps pre-encoded under the step before as encoded at call, and retiring a parked step leaks no Metal object; on the same twin the support matrix's hybrid row - single-row steps a codec within the batch bar, the paths' engage, the metal-overrides generate on each codec token for token the portable CPU form's, the continuation within 4.0; each form loads once")]
 def test_gpu_resident_hybrid_q8(t : T?) {
     let window_was = pin_window_rows()
     defer() {
@@ -486,6 +606,7 @@ def test_gpu_resident_hybrid_q8(t : T?) {
         held_within(t, r.chain, "Qwen3.5-0.8B, the greedy chain: ", false)
         held_within(t, r.regions, "Qwen3.5-0.8B Q8_0, two regions: ", false)
         held_within(t, r.home_pin, "Qwen3.5-0.8B Q8_0, two regions, the planes on the host: ", false)
+        dn_way_back_within(t, r.way_back)
     }
     matrix_hybrid_verdict(t, matrix_hybrid_qwen35_0_8b(), r.matrix)
     delete r

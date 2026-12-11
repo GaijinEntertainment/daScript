@@ -1952,13 +1952,13 @@ def private recurrent_state_decline(t : Model; keeps_floats : string) : string {
 //! Why an `f16` asked by name does not serve `t` on the armed home, "" where it serves or none is asked
 [arch(at="../ARCHITECTURE_GPU_SHARED_KERNELS.md#dn-discrete-kernels")]
 def resident_recurrent_state_decline(t : Model) : string
-    => recurrent_state_decline(t, rdec_dn_state_f16_served() ? "" : "the recurrent state is asked as half floats (recurrent_state f16) and the {moe_gpu_home_word()} home's recurrent kernels read and write f32 alone - the CUDA and Metal homes serve halves")
+    => recurrent_state_decline(t, rdec_dn_state_f16_served() ? "" : "the recurrent state is asked as half floats (recurrent_state f16) and the {moe_gpu_home_word()} home's recurrent kernels read and write f32 alone")
 
 //! Why an `f16` asked by name does not serve `t` where no discrete GPU home is asked for, "" where it serves or none is asked:
 //! the Metal home (`metal`: the load runs under its mode, which serves every model it loads) keeps halves, the CPU floats
 [arch(at="../ARCHITECTURE_GPU_SHARED_KERNELS.md#dn-discrete-kernels")]
 def undriven_recurrent_state_decline(t : Model; metal : bool) : string
-    => recurrent_state_decline(t, metal ? "" : "the recurrent state is asked as half floats (recurrent_state f16) and no GPU home that serves halves serves this load - the CUDA and Metal homes serve them, every other home keeps the state as f32")
+    => recurrent_state_decline(t, metal ? "" : "the recurrent state is asked as half floats (recurrent_state f16) and no GPU home serves this load - the Vulkan, CUDA and Metal homes serve them, the CPU keeps the state as f32")
 
 //! Why the whole-model driver declines `t` before a byte uploads - its seams, the serving mode, a prefill pinned or overridden away
 //! from it, the features and every layer's shape - or "" where these admit it: `resident_upload` declines with this text, and the

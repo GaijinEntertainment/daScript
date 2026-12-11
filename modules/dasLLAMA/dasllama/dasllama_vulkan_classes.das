@@ -1582,6 +1582,31 @@ class DnStepFusedSig : DnStepFusedT {
     }
 }
 
+//! the fused decode step (`DnStepFusedT`) over a state kept as halves, the silu out-gate
+[vk_dispatch(name = "dn_step_st16_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class DnStepFusedSt16 : DnStepFusedT {
+    typedef StateT = float16
+    override REREAD = true
+
+    [spirv_kernel(local_size_x = 256)]
+    def run {
+        dn_step_body()
+    }
+}
+
+//! ... its sigmoid out-gate stamp (`DnStepFusedT`)
+[vk_dispatch(name = "dn_step_sig_st16_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class DnStepFusedSigSt16 : DnStepFusedT {
+    typedef StateT = float16
+    override ZSIG = true
+    override REREAD = true
+
+    [spirv_kernel(local_size_x = 256)]
+    def run {
+        dn_step_body()
+    }
+}
+
 // ===== deltanet: the sequential scan + the gated out-norm =====
 
 //! the window's scan (`DnScanT`, the template both discrete homes stamp)
@@ -1607,6 +1632,29 @@ class DnScan32 : DnScanT {
     }
 }
 
+//! the window's scan (`DnScanT`) over a state kept as halves
+[vk_dispatch(name = "dn_scan_st16_cls", grid = "wgs", params = "wgs : int64")]
+class DnScanSt16 : DnScanT {
+    typedef StateT = float16
+
+    [spirv_kernel(local_size_x = 128, name = "dn_scan_st16_cls_spv")]
+    def run {
+        dn_scan_body()
+    }
+}
+
+//! ... and its 32-row form (`dn_scan32_body`)
+[vk_dispatch(name = "dn_scan32_st16_cls", grid = "wgs", params = "wgs : int64")]
+class DnScan32St16 : DnScanT {
+    typedef StateT = float16
+    override ROWS32 = true
+
+    [spirv_kernel(local_size_x = 128, name = "dn_scan32_st16_cls_spv", precise = true)]
+    def run {
+        dn_scan32_body()
+    }
+}
+
 let DN_CHUNK_QS = DN_MAX_DS / 2l + 4l   //! a staged q / k / state row's words: the halves plus a four-word pad, so a fragment load's eight rows land on eight bank groups
 let DN_CHUNK_TS = 12l                   //! a 16-wide pair matrix's row words (T, P, delta / solved, solved-to-end): eight halves plus the pad
 let DN_CHUNK_FS = 20l                   //! a 16 x 16 f32 landing's row floats
@@ -1621,11 +1669,11 @@ let DN_CHUNK_US = DN_MAX_DS + 4l        //! the state update's f32 landing row, 
 [ |> template_struct_instance]
 class template DnScanChunkT {
     @ssbo @binding = 0 @readonly conv : array<float>     //! the conv output rows (position-major: q | k | v)
-    @ssbo @binding = 1 state : array<float>              //! the persistent per-head f32 state [nvh][ds][ds]
+    @ssbo @binding = 1 state : array<StateT>             //! the persistent per-head state [nvh][ds][ds], in the stamp's element type
     @ssbo @binding = 2 @readonly smalls : array<float>   //! raw beta/g rows, a/dt per head (push offsets)
     @ssbo @binding = 3 orows : array<float>              //! the raw o rows at o_off
     @ssbo @binding = 4 @readonly caps : array<uint>      //! the window's capture records
-    @ssbo @binding = 5 capst : array<float>              //! the checkpoint rows (`snap_dev`): a capture's state lands at its row's base plus the layer's
+    @ssbo @binding = 5 capst : array<StateT>             //! the checkpoint rows (`snap_dev`): a capture's state lands at its row's base plus the layer's
     @push_constant pa : DnScanArgs
     @workgroup qhi : uint[int(DN_CHUNK_C) * int(DN_CHUNK_QS)]   //! the chunk's q rows as f16 pairs, [t][d], and their residues; after the products, k transposed [d][t] at eight words a row
     @workgroup qlo : uint[int(DN_CHUNK_C) * int(DN_CHUNK_QS)]
@@ -1723,7 +1771,7 @@ class template DnScanChunkT {
         while (i < VS * dw) {
             let v = i / dw
             let d = (i % dw) * 2u
-            let sp = split_pair(float2(state[sbase + d * ds + v], state[sbase + (d + 1u) * ds + v]))
+            let sp = split_pair(float2(float(state[sbase + d * ds + v]), float(state[sbase + (d + 1u) * ds + v])))   // nolint:PERF020,LINT019 - StateT widens on load; a no-op on the f32 stamps alone
             shi[v * QS + i % dw] = sp.x
             slo[v * QS + i % dw] = sp.y
             i += 128u
@@ -1941,14 +1989,14 @@ class template DnScanChunkT {
             while (ci < pa.cap_n) {   // the checkpoint after this chunk's last row, in the state's own [d][v] layout
                 let rec = pa.cap_rec + ci * 2u
                 if (caps[rec] == c0 + valid) {
-                    let cb = caps[rec + 1u] + pa.cap_state_off + h * ds * ds + v0
+                    let cb = dn_cap_row_base(caps[rec + 1u], typeinfo sizeof(type<StateT>) == 2) + pa.cap_state_off + h * ds * ds + v0
                     i = tid
                     while (i < VS * dw) {
                         let v = i / dw
                         let w = i % dw
                         let s2 = join_pair(shi[v * QS + w], slo[v * QS + w])
-                        capst[cb + (2u * w) * ds + v] = s2.x
-                        capst[cb + (2u * w + 1u) * ds + v] = s2.y
+                        capst[cb + (2u * w) * ds + v] = StateT(s2.x)   // nolint:PERF020,LINT019 - StateT narrows on store; the identity on the f32 stamps alone
+                        capst[cb + (2u * w + 1u) * ds + v] = StateT(s2.y)   // nolint:PERF020,LINT019 - StateT narrows on store; the identity on the f32 stamps alone
                         i += 128u
                     }
                 }
@@ -1962,8 +2010,8 @@ class template DnScanChunkT {
             let v = i / dw
             let w = i % dw
             let s2 = join_pair(shi[v * QS + w], slo[v * QS + w])
-            state[sbase + (2u * w) * ds + v] = s2.x
-            state[sbase + (2u * w + 1u) * ds + v] = s2.y
+            state[sbase + (2u * w) * ds + v] = StateT(s2.x)   // nolint:PERF020,LINT019 - StateT narrows on store; the identity on the f32 stamps alone
+            state[sbase + (2u * w + 1u) * ds + v] = StateT(s2.y)   // nolint:PERF020,LINT019 - StateT narrows on store; the identity on the f32 stamps alone
             i += 128u
         }
     }
@@ -1972,7 +2020,20 @@ class template DnScanChunkT {
 //! the window's chunked scan on the KHR tiles (`DnScanChunkT` above; the CUDA home stamps its own `DnScanChunkCuT`)
 [vk_dispatch(name = "dn_scan_chunk_cls", grid = "wgs", params = "wgs : int64")]
 class DnScanChunk : DnScanChunkT {
+    typedef StateT = float
+
     [spirv_kernel(local_size_x = 128, name = "dn_scan_chunk_cls_spv"), arch(at="../ARCHITECTURE_GPU_VULKAN_WINDOW.md#vk-prefill-dn-block")]
+    def run {
+        dn_scan_chunk_body()
+    }
+}
+
+//! `DnScanChunk` over a state kept as halves (`DnScanChunkT`, `StateT` float16)
+[vk_dispatch(name = "dn_scan_chunk_st16_cls", grid = "wgs", params = "wgs : int64")]
+class DnScanChunkSt16 : DnScanChunkT {
+    typedef StateT = float16
+
+    [spirv_kernel(local_size_x = 128, name = "dn_scan_chunk_st16_cls_spv")]
     def run {
         dn_scan_chunk_body()
     }

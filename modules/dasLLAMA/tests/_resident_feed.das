@@ -439,25 +439,24 @@ def census(kernel : string) : int64 {
     return NO_CENSUS
 }
 
-//! `census` of `kernel` plus its twin's - the stamp named with `suffix` in place of `_cls_spv` - where the armed home has the
-//! twin (`twinned`) and counts it; else the kernel's count alone
-def census_with_twin(kernel, suffix : string; twinned : bool = true) : int64 {
+//! `census` of `kernel` plus its twin's - the stamp named with `suffix` in place of `_cls_spv` - where the armed home counts
+//! the twin; else the kernel's count alone
+def census_with_twin(kernel, suffix : string) : int64 {
     let own = census(kernel)
-    return own if (own == NO_CENSUS || !twinned)
+    return own if (own == NO_CENSUS)
     let twin = census(replace(kernel, "_cls_spv", suffix))
     return twin == NO_CENSUS ? own : own + twin
 }
 
-let private DN_HALF_STATE_SUFFIX = "_st16_cls_spv"   //! a recurrent stamp's half-state twin, the CUDA home's
+let private DN_HALF_STATE_SUFFIX = "_st16_cls_spv"   //! a recurrent stamp's half-state twin, on both discrete homes
 
 //! `census` of a recurrent kernel that reads or writes the state, whichever element type the load keeps it in: the float
-//! stamp's count and, on the CUDA home, its half-state twin's
-def dn_state_census(kernel : string) : int64 => census_with_twin(kernel, DN_HALF_STATE_SUFFIX, gpu_want_cuda())
+//! stamp's count and its half-state twin's
+def dn_state_census(kernel : string) : int64 => census_with_twin(kernel, DN_HALF_STATE_SUFFIX)
 
 //! the half-state twin's count alone of recurrent kernel `kernel`: what a load keeping its state as halves moves, the float
-//! stamp's (`census`) standing; NO_CENSUS off the CUDA home
-def dn_half_state_census(kernel : string) : int64
-    => gpu_want_cuda() ? census(replace(kernel, "_cls_spv", DN_HALF_STATE_SUFFIX)) : NO_CENSUS
+//! stamp's (`census`) standing
+def dn_half_state_census(kernel : string) : int64 => census(replace(kernel, "_cls_spv", DN_HALF_STATE_SUFFIX))
 
 let private DN_STEP_KEYS = fixed_array("dn_step_cls_spv", "dn_step_sig_cls_spv", "dn_step_sig_hold_cls_spv")   //! the fused recurrent step's stamps: the silu out-gate's, the sigmoid one's, its state-holding form's
 
