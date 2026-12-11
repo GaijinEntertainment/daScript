@@ -182,6 +182,8 @@ namespace das {
 
     // if we are in the module, compiling macros
     DAS_API bool is_compiling_macros_in_module ( char * name );
+    DAS_API bool is_reporting_compilation_errors ( );
+    DAS_API void rtti_module_group_for_each_member ( const char * group, const TBlock<void,const char *> & block, Context * context, LineInfoArg * at );
 
     struct BasicStructureAnnotation;
     DAS_API void rtti_builtin_basic_struct_for_each_field(const BasicStructureAnnotation & ann,

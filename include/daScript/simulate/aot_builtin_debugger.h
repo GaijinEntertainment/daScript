@@ -49,4 +49,5 @@ namespace das {
 
     DAS_API void free_temp_string ( Context & context, LineInfoArg * lineInfo );
     DAS_API uint64_t temp_string_size ( Context & context );
+    DAS_API void debuggerThreadContextReady ( Context & context );
 }

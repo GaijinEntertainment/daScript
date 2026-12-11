@@ -31,6 +31,10 @@ namespace das {
         lib.emplace(hash, factory);
     }
 
+    void aotLibraryEmplaceByName ( AotLibrary & lib, uint64_t mangledNameHash, const AotFactory & factory ) {
+        lib.byName.emplace(mangledNameHash, factory);
+    }
+
     AotListBase::AotListBase( RegisterAotFunctions prfn ) {
         tail = head;
         head = this;

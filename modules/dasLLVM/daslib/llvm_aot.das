@@ -8,7 +8,6 @@ require llvm/daslib/llvm_jit
 require llvm/daslib/llvm_jit_common
 require llvm/daslib/llvm_exe
 require llvm/daslib/llvm_dll_utils
-require llvm/daslib/ir_dsl
 require daslib/ast_boost
 require daslib/rtti
 require daslib/safe_addr
@@ -24,10 +23,9 @@ require daslib/fio
 typedef AotCtorDtor = tuple<LLVMOpaqueValue?, LLVMOpaqueValue?>
 
 def private embed_module_record(ctor_builder : LLVMOpaqueBuilder?; types : PrimitiveTypes?;
-                                file_name, record_stream : string) : bool {
-    var found = false
-    module_cache_record(record_stream, file_name) $(data) {
-        found = true
+                                prog : Program?; record_stream : string) {
+    let file_name = get_full_file_name(string(prog.getThisModule.fileName))
+    let found = module_cache_record(record_stream, file_name) $(data) {
         let size = uint64(long_length(data))
         let record_type = LLVMArrayType2(types.t_int8, size)
         var record = LLVMAddGlobal(g_mod, record_type, "das_aot_module_record")
@@ -35,61 +33,15 @@ def private embed_module_record(ctor_builder : LLVMOpaqueBuilder?; types : Primi
         LLVMSetInitializer(record, LLVMConstStringInContext2(g_ctx, bytes, size, 1))
         LLVMSetGlobalConstant(record, 1)
         LLVMSetLinkage(record, LLVMLinkage.LLVMPrivateLinkage)
-        LLVMSetAlignment(record, 1u)
         let regType = LLVMFunctionType(types.t_void,
-            fixed_array<LLVMTypeRef>(types.LLVMVoidPtrType(), types.LLVMVoidPtrType(),
-                                     types.t_int64))
-        let regFn = declare_extern_fn("das_aot_register_module_record", regType)
-        ir_at(ctor_builder, null, null) {
-            call(regFn, [text(file_name), ir(record), ir(types.ConstI64(size))])
-        }
+            fixed_array<LLVMTypeRef>(types.LLVMVoidPtrType(), types.t_int64))
+        let regFn = declare_extern_fn("das_aot_register_module_stream", regType)
+        var reg_args = array<LLVMValueRef>(record, types.ConstI64(size))
+        LLVMBuildCall2(ctor_builder, regType, regFn, reg_args, "")
     }
-    return found
-}
-
-def private emitter_inputs : table<string> {
-    var inputs : table<string>
-    var after = false
-    for (arg in get_command_line_arguments()) {
-        if (arg == "--") {
-            after = true
-        } elif (after && arg |> ends_with(".das")) {
-            inputs |> insert(get_full_file_name(arg))
-        }
-    }
-    return <- inputs
-}
-
-def private emit_module_record_registration(ctor_builder : LLVMOpaqueBuilder?;
-                                            types : PrimitiveTypes?;
-                                            prog : Program?; record_stream : string) {
-    let self = prog.getThisModule
-    let file_name = get_full_file_name(string(self.fileName))
-    if (!embed_module_record(ctor_builder, types, file_name, record_stream)) {
-        let missing = "no module-cache record for '{file_name}' in '{record_stream}'"
-        to_log(LOG_WARNING, "llvm aot: {missing}; the object carries none\n")
-        return
-    }
-    let inputs <- emitter_inputs()
-    var seen : table<Module?>
-    var work : array<Module?>
-    module_for_each_dependency(self) $(dep, _publ) {
-        work |> push(dep)
-    }
-    while (!empty(work)) {
-        var m = work |> back()
-        work |> pop()
-        if (m == null || m == self || seen |> key_exists(m)) continue
-        seen |> insert(m)
-        let dep_file = string(m.fileName)
-        if (empty(dep_file)) continue
-        let dep_full = get_full_file_name(dep_file)
-        if (!inputs |> key_exists(dep_full)) {
-            embed_module_record(ctor_builder, types, dep_full, record_stream)
-        }
-        module_for_each_dependency(m) $(dep, _publ) {
-            work |> push(dep)
-        }
+    if (!found) {
+        let lookup = "'{file_name}' in '{record_stream}'"
+        to_log(LOG_WARNING, "llvm aot: no module-cache record for {lookup}\n")
     }
 }
 
@@ -105,10 +57,9 @@ def private emit_aot_register_ctor_dtor(types : PrimitiveTypes?; funcs : array<F
         fixed_array<LLVMTypeRef>(types.t_int64, types.LLVMVoidPtrType()))
     var regFn = declare_extern_fn("das_aot_register", regType)  // linker binds it to daScript core
     var byNameFn : LLVMOpaqueValue?
-    if (!empty(record_stream)) {
+    if (prog.policies.aot_macros) {
         byNameFn = declare_extern_fn("das_aot_register_by_name", regType)
     }
-    var astConstantsFn : LLVMOpaqueValue?
     let functionType = LLVMFunctionType(types.t_void, null, 0u, 0)
     // Private: each object defines it, so public linkage would clash when many link together.
     let reg_ctor = LLVMAddFunctionWithType(g_mod, "das_aot_register_constructor", functionType)
@@ -133,14 +84,6 @@ def private emit_aot_register_ctor_dtor(types : PrimitiveTypes?; funcs : array<F
             var by_name_args = array<LLVMValueRef>(by_name_key, publ_ptr)
             LLVMBuildCall2(ctor_builder, regType, byNameFn, by_name_args, "")
         }
-        if (function_has_ast_constants(fun)) {
-            if (astConstantsFn == null) {
-                astConstantsFn = declare_extern_fn("das_aot_register_ast_constants", regType)
-            }
-            let constants_key = types.ConstI64(hash(get_mangled_name(fun)))
-            var ast_constants_args = array<LLVMValueRef>(constants_key, publ_ptr)
-            LLVMBuildCall2(ctor_builder, regType, astConstantsFn, ast_constants_args, "")
-        }
     }
     if (!empty(declined)) {
         var declined_reg_fn = declare_extern_fn("das_aot_register_declined", regType)
@@ -153,7 +96,7 @@ def private emit_aot_register_ctor_dtor(types : PrimitiveTypes?; funcs : array<F
         }
     }
     if (!empty(record_stream)) {
-        emit_module_record_registration(ctor_builder, types, prog, record_stream)
+        embed_module_record(ctor_builder, types, prog, record_stream)
     }
     // Record the glob re-resolution callback; the runtime runs it lazily at the first AotLibrary drain (not static-init).
     if (glob_ctor != null) {

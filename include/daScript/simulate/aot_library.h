@@ -10,6 +10,7 @@ namespace das {
         vec4f (*wrappedFn)(Context*);
         bool is_jit = false;
         const char * declineReason = nullptr;
+        AotFactory() : is_cmres(false), fn(nullptr), wrappedFn(nullptr) {}
         AotFactory(bool is_cmres, void *fn, vec4f(*wrappedFn)(Context*))
             : is_cmres(is_cmres), fn(fn), wrappedFn(wrappedFn) {}
         explicit AotFactory(void *jitFn)
@@ -23,8 +24,7 @@ namespace das {
         SimNode * operator ()(Context &ctx) const;
     };
     struct AotLibrary : unordered_map<uint64_t,AotFactory> {
-        das_hash_map<uint64_t,void *> byName;
-        das_hash_set<uint64_t> astConstants;
+        das_hash_map<uint64_t,AotFactory> byName;
     };
 
     typedef void ( * RegisterAotFunctions ) ( AotLibrary & );
@@ -39,10 +39,9 @@ namespace das {
     };
 
     DAS_API void aotLibraryEmplace ( AotLibrary & lib, uint64_t hash, const AotFactory & factory );
+    DAS_API void aotLibraryEmplaceByName ( AotLibrary & lib, uint64_t mangledNameHash, const AotFactory & factory );
 
     DAS_API AotLibrary & getGlobalAotLibrary();
-    DAS_API void * findPrebuiltFunction ( uint64_t mangledNameHash );
-    DAS_API bool prebuiltHasAstConstants ( uint64_t mangledNameHash );
     DAS_API void clearGlobalAotLibrary();
 
     // makeAotJitNode builds a SimNode_Jit (defined in jit_runtime.cpp, where it is visible);

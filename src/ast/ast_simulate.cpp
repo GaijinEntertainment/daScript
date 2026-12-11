@@ -4479,17 +4479,27 @@ namespace das
         }
     }
 
+    static void linkAotCode ( SimFunction & fn, SimNode * code ) {
+        fn.code = code;
+        if ( code->rtti_node_isJit() ) {
+            fn.jit = true;
+            fn.jitFunction = code->rtti_node_jitFunction();
+        } else {
+            fn.aot = true;
+            fn.aotFunction = ((SimNode_CallBase *) code)->aotFunction;
+        }
+    }
+
     bool Program::linkPrebuilt ( Context & context, Function * fn, SimFunction & gfun ) {
         if ( !isCompilingMacros || folding || !fn->module->fromBinary ) return false;
-        void * publ = fn->noAot ? nullptr : findPrebuiltFunction(gfun.mangledNameHash);
-        if ( !publ ) {
+        auto & lib = getGlobalAotLibrary();
+        auto it = fn->noAot ? lib.byName.end() : lib.byName.find(gfun.mangledNameHash);
+        if ( it == lib.byName.end() ) {
             LOG(LogLevel::warning) << "'" << gfun.mangledName << "' is served from the binary, but has no prebuilt code; it interprets\n";
             return false;
         }
-        gfun.code = AotFactory(publ)(context);
-        gfun.jit = true;
-        gfun.jitFunction = gfun.code->rtti_node_jitFunction();
-        if ( prebuiltHasAstConstants(gfun.mangledNameHash) ) linkAstConstants(context, fn);
+        linkAotCode(gfun, it->second(context));
+        linkAstConstants(context, fn);
         return true;
     }
 
@@ -4520,17 +4530,9 @@ namespace das
                     if ( logIt ) logs << "DECLINED " << fn.mangledName << " AOT=0x" << HEX << semHash << DEC << ": " << it->second.declineReason << "\n";
                     declined.emplace_back(fni, it->second.declineReason);
                 } else if ( it != aotLib.end() ) {
-                    fn.code = (it->second)(context);
-                    if ( fn.code->rtti_node_isJit() ) {
-                        fn.jit = true;
-                        fn.jitFunction = fn.code->rtti_node_jitFunction();
-                    } else {
-                        fn.aot = true;
-                        auto fcb = (SimNode_CallBase *) fn.code;
-                        fn.aotFunction = fcb->aotFunction;
-                    }
+                    linkAotCode(fn, (it->second)(context));
                     linkedPerModule[fnn[fni]->module] += 1;
-                    if ( policies.aot_macros && (!isLlvmAot || prebuiltHasAstConstants(fn.mangledNameHash)) ) linkAstConstants(context, fnn[fni]);
+                    if ( policies.aot_macros ) linkAstConstants(context, fnn[fni]);
                     if ( logIt ) logs << fn.mangledName << " AOT=0x" << HEX << semHash << DEC << "\n";
                 } else {
                     if ( logIt ) logs << "NOT FOUND " << fn.mangledName << " AOT=0x" << HEX << semHash << DEC << "\n";

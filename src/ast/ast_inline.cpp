@@ -1878,6 +1878,8 @@ namespace das {
             if ( list.size()<2 || !body->finalList.empty() || !list.back()->rtti_isReturn() ) return nullptr;
             auto ret = static_cast<ExprReturn *>(list.back());
             if ( !ret->subexpr || ret->moveSemantics ) return nullptr;
+            auto rt = ret->subexpr->type;
+            if ( rt && rt->constant && rt->isRefType() && !isProvenRvalue(ret->subexpr) ) return nullptr;
             for ( size_t i=0, is=list.size()-1; i!=is; ++i ) {
                 if ( list[i]->rtti_isLabel() || ReturnStoreRewrite::stmtHasReturn(list[i]) ) return nullptr;
             }

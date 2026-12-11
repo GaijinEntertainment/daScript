@@ -206,6 +206,7 @@ MACRO(DAS_AOT_EXT input_files genList mainTarget dasAotTool dasAotToolArg)
     # 32K command-line limit when worktree paths are long.
     set(_DAS_AOT_BATCH_SIZE 60)
     set(_aot_args "")
+    set(_aot_iso_commands "")
 
     set(_aot_inputs ${input_files})
     list(FILTER _aot_inputs EXCLUDE REGEX "/(failed_|cant_|invalid_)[^/]*$")
@@ -237,8 +238,11 @@ MACRO(DAS_AOT_EXT input_files genList mainTarget dasAotTool dasAotToolArg)
         # (error[50101]) and bakes machine-specific paths into the stubs.
         file(RELATIVE_PATH input_rel ${PROJECT_SOURCE_DIR} ${input_src})
 
-        # three arguments per file
-        list(APPEND _aot_args ${dasAotToolArg} ${input_rel} ${out_arg})
+        if(input_rel IN_LIST DAS_AOT_ISOLATED_INPUTS)
+            list(APPEND _aot_iso_commands COMMAND ${dasAotTool} ${PROJECT_SOURCE_DIR}/utils/aot/main.das -- ${dasAotToolArg} ${input_rel} ${out_arg} ${CROSS_PLATFORM} ${DAS_AOT_EXTRA_ARGS})
+        else()
+            list(APPEND _aot_args ${dasAotToolArg} ${input_rel} ${out_arg})
+        endif()
 
         file(MAKE_DIRECTORY ${out_dir})
         set_source_files_properties(${out_src} PROPERTIES GENERATED TRUE)
@@ -248,8 +252,9 @@ MACRO(DAS_AOT_EXT input_files genList mainTarget dasAotTool dasAotToolArg)
     DAS_CHUNKS(_batches ${_aot_chunk_args} ${_aot_args})
     set(_commands "")
     foreach(i ${_batches})
-        list(APPEND _commands COMMAND ${dasAotTool} ${PROJECT_SOURCE_DIR}/utils/aot/main.das -- ${_batches_${i}} ${CROSS_PLATFORM})
+        list(APPEND _commands COMMAND ${dasAotTool} ${PROJECT_SOURCE_DIR}/utils/aot/main.das -- ${_batches_${i}} ${CROSS_PLATFORM} ${DAS_AOT_EXTRA_ARGS})
     endforeach()
+    list(APPEND _commands ${_aot_iso_commands})
 
     ADD_CUSTOM_COMMAND(
         OUTPUT  ${all_outputs}
@@ -1693,19 +1698,23 @@ if (NOT ${DAS_TOOLS_DISABLED})
         DESTINATION ${CMAKE_INSTALL_DATADIR}/daslang
     )
 
-    if(NOT DAS_LLVM_DISABLED)
+    set(DAS_AOT_COMPILER_BACKEND CPP CACHE STRING "daslang_static-aot backend: LLVM or CPP")
+    if(DEFINED TEST_AOT_INCLUDE_DIRS AND NOT (DAS_AOT_COMPILER_BACKEND STREQUAL "LLVM" AND DAS_LLVM_DISABLED))
         FILE(GLOB _aot_files RELATIVE ${PROJECT_SOURCE_DIR} CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/daslib/*.das"
             "${PROJECT_SOURCE_DIR}/modules/dasPEG/peg/*.das" "${PROJECT_SOURCE_DIR}/modules/dasPEG/peg/detail/*.das")
         list(FILTER _aot_files EXCLUDE REGEX "daslib/(cross_context|just_in_time|aot_macro)[.]das")
         if(NOT DAS_PUGIXML_DISABLED)
-            list(APPEND _aot_files modules/dasPUGIXML/daslib/linq_fold_xml.das)
+            list(APPEND _aot_files modules/dasPUGIXML/daslib/linq_fold_xml.das modules/dasPUGIXML/daslib/PUGIXML_boost.das)
         endif()
+        list(APPEND _aot_files dastest/review_gate.das)
         if(NOT DAS_SQLITE_DISABLED)
             list(APPEND _aot_files modules/dasSQLITE/daslib/sqlite_provider.das)
         endif()
-        foreach(_f llvm_tune llvm_code llvm_code_shell llvm_cpu_class llvm_env llvm_jit_cli)
-            list(APPEND _aot_files modules/dasLLVM/daslib/${_f}.das)
-        endforeach()
+        if(NOT DAS_LLVM_DISABLED)
+            foreach(_f llvm_tune llvm_code llvm_code_shell llvm_cpu_class llvm_env llvm_jit_cli)
+                list(APPEND _aot_files modules/dasLLVM/daslib/${_f}.das)
+            endforeach()
+        endif()
         set(DAS_AOT_ISOLATED_INPUTS daslib/debug.das daslib/debugger.das daslib/ast_debug.das
             daslib/decs_state.das daslib/profiler.das daslib/logger.das)
         SETUP_COMPILER_BINARY(daslang_static-aot libDaScript DAS_MODULES_LIBS "")
@@ -1714,11 +1723,10 @@ if (NOT ${DAS_TOOLS_DISABLED})
         target_compile_definitions(daslang_static-aot PRIVATE DAS_AOT_MACRO_HOST)
         set(_records_root ${CMAKE_CURRENT_BINARY_DIR}/daslang_static-aot_records.das)
         set(_records_stream ${CMAKE_CURRENT_BINARY_DIR}/daslang_static-aot_records.dascache)
+        set(_records_cpp ${CMAKE_CURRENT_BINARY_DIR}/daslang_static-aot_records.cpp)
         set(_records_text "options gen2\n")
         set(_records_last "")
-        set(_records_srcs "")
         foreach(_f ${_aot_files})
-            list(APPEND _records_srcs ${PROJECT_SOURCE_DIR}/${_f})
             if(NOT _f MATCHES "^daslib/" OR _f IN_LIST DAS_AOT_ISOLATED_INPUTS)
                 continue()
             endif()
@@ -1732,22 +1740,34 @@ if (NOT ${DAS_TOOLS_DISABLED})
         endforeach()
         file(CONFIGURE OUTPUT ${_records_root} CONTENT "${_records_text}${_records_last}")
         ADD_CUSTOM_COMMAND(
-            OUTPUT  ${_records_stream}
-            DEPENDS daslang_static ${_records_root} ${_records_srcs}
+            OUTPUT  ${_records_stream} ${_records_cpp}
+            DEPENDS daslang_static ${_records_root} ${_aot_files} utils/aot/embed_module_cache.das
             WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
             COMMENT "Writing module-cache records for daslang_static-aot"
             COMMAND ${CMAKE_COMMAND} -E rm -f ${_records_stream}
             COMMAND daslang_static -aot-macros -module-cache ${_records_stream} -compile-only ${_records_root}
+            COMMAND daslang_static utils/aot/embed_module_cache.das -- ${_records_stream} ${_records_cpp}
         )
-        set(DAS_LLVM_AOT_EXTRA_ARGS --aot-macros --jit-embed-module-cache ${_records_stream})
-        set(DAS_AOT_EXTRA_DEPENDS ${_records_stream})
-        set(DAS_LLVM_AOT_BATCH_SIZE 100000)
         set(_aot_gen "")
-        DAS_LLVM_AOT_LIB("${_aot_files}" _aot_gen daslang_static-aot)
+        if(DAS_AOT_COMPILER_BACKEND STREQUAL "LLVM")
+            set(DAS_LLVM_AOT_EXTRA_ARGS --aot-macros --jit-embed-module-cache ${_records_stream})
+            set(DAS_AOT_EXTRA_DEPENDS ${_records_stream})
+            set(DAS_LLVM_AOT_BATCH_SIZE 100000)
+            DAS_LLVM_AOT_LIB("${_aot_files}" _aot_gen daslang_static-aot)
+            unset(DAS_LLVM_AOT_BATCH_SIZE)
+            unset(DAS_AOT_EXTRA_DEPENDS)
+            unset(DAS_LLVM_AOT_EXTRA_ARGS)
+        else()
+            set(DAS_AOT_EXTRA_ARGS -policy aot_macros=true)
+            DAS_AOT_LIB("${_aot_files}" _aot_gen daslang_static-aot daslang)
+            unset(DAS_AOT_EXTRA_ARGS)
+            list(APPEND _aot_gen ${_records_cpp})
+            target_include_directories(daslang_static-aot PRIVATE ${TEST_AOT_INCLUDE_DIRS})
+            target_compile_definitions(daslang_static-aot PRIVATE MINFFT_SINGLE HRTF_SAMPLE_RATE=${DAS_AUDIO_SAMPLE_RATE})
+            set_source_files_properties(${DAS_DASCRIPT_MAIN_SRC} ${_records_cpp} PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+            DAS_AOT_PCH(daslang_static-aot)
+        endif()
         target_sources(daslang_static-aot PRIVATE ${_aot_gen})
-        unset(DAS_LLVM_AOT_BATCH_SIZE)
-        unset(DAS_AOT_EXTRA_DEPENDS)
-        unset(DAS_LLVM_AOT_EXTRA_ARGS)
         unset(DAS_AOT_ISOLATED_INPUTS)
     endif()
 

@@ -135,11 +135,6 @@ namespace das {
         return byName;
     }
 
-    static vector<uint64_t> & llvmAotAstConstants() {
-        static vector<uint64_t> registered;
-        return registered;
-    }
-
     static void registerLlvmAotFunctions ( AotLibrary & lib ) {
         for ( auto & [hash, factory] : llvmAotEntries() ) {
             auto [it, inserted] = lib.emplace(hash, factory);
@@ -148,10 +143,7 @@ namespace das {
             }
         }
         for ( auto & [mangledNameHash, publ] : llvmAotByName() ) {
-            lib.byName.emplace(mangledNameHash, publ);
-        }
-        for ( auto mangledNameHash : llvmAotAstConstants() ) {
-            lib.astConstants.insert(mangledNameHash);
+            lib.byName.emplace(mangledNameHash, AotFactory(publ));
         }
     }
     static AotListBase g_llvmAotList(registerLlvmAotFunctions);
@@ -163,20 +155,6 @@ namespace das {
 
     extern "C" DAS_API void das_aot_register_by_name ( uint64_t mangledNameHash, void * publ ) {
         llvmAotByName().emplace_back(mangledNameHash, publ);
-    }
-
-    void * findPrebuiltFunction ( uint64_t mangledNameHash ) {
-        auto & byName = getGlobalAotLibrary().byName;
-        auto it = byName.find(mangledNameHash);
-        return it != byName.end() ? it->second : nullptr;
-    }
-
-    extern "C" DAS_API void das_aot_register_ast_constants ( uint64_t mangledNameHash, void * ) {
-        llvmAotAstConstants().push_back(mangledNameHash);
-    }
-
-    bool prebuiltHasAstConstants ( uint64_t mangledNameHash ) {
-        return getGlobalAotLibrary().astConstants.count(mangledNameHash) != 0;
     }
 
     extern "C" DAS_API void das_aot_register_declined ( uint64_t aotHash, const char * reason ) {
