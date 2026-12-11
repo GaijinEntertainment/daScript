@@ -547,6 +547,7 @@ struct CudRdec {
     ngram_tab_host : void?       //! ... the mapped host block where the table sits in page-locked host memory, else null
     side_ctx_host : void?        //! ... a step's ctx words, mapped [nb x NGRAM_CTX_WORDS] (`side_ctx_dev` the device's address)
     side_ctx_dev, side_gat : uint64   //! ... and the rows gathered off them, [nb x ind]
+    side_ctx_stage : uint64      //! ... the ctx words on the card: the gather's lanes each read them, and a mapped word is a trip across the bus
     side_ctx_rows : int64        //! ... the rows of the step in flight whose side input is gathered on the card (0 = the host's rows in `side_host`)
     ngram_n, ngram_per, ngram_heads, ngram_hd : int64   //! ... the n-gram size, the heads an order, the heads, a head's elements
     ngram_scale : float
@@ -637,6 +638,9 @@ def private crd_free_buffers(var r : CudRdec) {   // nolint:STYLE037 - a flat re
     }
     if (r.side_ctx_host != null) {
         cuda_mem_free_host(r.side_ctx_host)
+    }
+    if (r.side_ctx_stage != 0ul) {
+        cuda_mem_free(r.side_ctx_stage)
     }
     if (r.side_gat != 0ul) {
         cuda_mem_free(r.side_gat)
@@ -3745,7 +3749,8 @@ def private crd_hc_side(r : CudRdec; var s : void?; nrows : int64; each : bool =
     let win = nrows > 1l
     var side = r.side_dev
     if (r.side_ctx_rows >= nrows) {
-        crd_ngram_gather(r, s, r.side_ctx_dev, r.side_gat, nrows)
+        cud_words(s, r.side_ctx_dev, r.side_ctx_stage, nrows * NGRAM_CTX_WORDS)
+        crd_ngram_gather(r, s, r.side_ctx_stage, r.side_gat, nrows)
         side = r.side_gat
     }
     crd_rq_rows(s, r.ngram_fkey, side, r.pleq, r.ples, ind * nrows, nrows)
@@ -5831,7 +5836,8 @@ def cud_rdec_ngram_table(tab : uint8 const?; rows, row_bytes : int64; ggml_type 
     r.side_ctx_host = sc.host
     r.side_ctx_dev = sc.dev
     r.side_gat = cud_dev_zeroed(r.ngram_ind * 4l * r.nb)
-    if (sc.host == null || r.side_gat == 0ul || r.ngram_hm == 0ul) {
+    r.side_ctx_stage = cud_dev_zeroed(r.nb * NGRAM_CTX_WORDS * 4l)
+    if (sc.host == null || r.side_gat == 0ul || r.side_ctx_stage == 0ul || r.ngram_hm == 0ul) {
         to_log(LOG_WARNING, "dasLLAMA cuda resident: the n-gram gather's step planes found no room ({cuda_last_error()}) - the host gathers\n")
         return false
     }
