@@ -72,6 +72,24 @@
     REGISTER_OP2(OPNAME,Ptr,VoidPtr) \
     REGISTER_OP2_SCALAR(OPNAME)
 
+#define IMPLEMENT_OP2_ENUM(OPNAME) \
+    IMPLEMENT_ANY_OP2(__forceinline,OPNAME,,EnumStub); \
+    IMPLEMENT_ANY_OP2(__forceinline,OPNAME,,EnumStub8); \
+    IMPLEMENT_ANY_OP2(__forceinline,OPNAME,,EnumStub8u); \
+    IMPLEMENT_ANY_OP2(__forceinline,OPNAME,,EnumStub16); \
+    IMPLEMENT_ANY_OP2(__forceinline,OPNAME,,EnumStub16u); \
+    IMPLEMENT_ANY_OP2(__forceinline,OPNAME,,EnumStub64); \
+    IMPLEMENT_ANY_OP2(__forceinline,OPNAME,,EnumStub64u);
+
+#define REGISTER_OP2_ENUM(OPNAME) \
+    REGISTER_OP2(OPNAME,,EnumStub) \
+    REGISTER_OP2(OPNAME,,EnumStub8) \
+    REGISTER_OP2(OPNAME,,EnumStub8u) \
+    REGISTER_OP2(OPNAME,,EnumStub16) \
+    REGISTER_OP2(OPNAME,,EnumStub16u) \
+    REGISTER_OP2(OPNAME,,EnumStub64) \
+    REGISTER_OP2(OPNAME,,EnumStub64u)
+
 #define IMPLEMENT_OP2_VEC(OPNAME,CTYPE) \
     IMPLEMENT_ANY_OP2(__forceinline,OPNAME,,CTYPE)
 

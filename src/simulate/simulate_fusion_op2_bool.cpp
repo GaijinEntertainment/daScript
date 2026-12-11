@@ -32,6 +32,9 @@ namespace das {
     IMPLEMENT_OP2_WORKHORSE(Equ);
     IMPLEMENT_OP2_WORKHORSE(NotEqu);
 
+    IMPLEMENT_OP2_ENUM(Equ);
+    IMPLEMENT_OP2_ENUM(NotEqu);
+
     IMPLEMENT_OP2_NUMERIC(LessEqu);
     IMPLEMENT_OP2_NUMERIC(GtEqu);
     IMPLEMENT_OP2_NUMERIC(Gt);
@@ -40,6 +43,9 @@ namespace das {
     static constexpr FusionEntry fusionEntries_op2_bool[] = {
         REGISTER_OP2_WORKHORSE(Equ)
         REGISTER_OP2_WORKHORSE(NotEqu)
+
+        REGISTER_OP2_ENUM(Equ)
+        REGISTER_OP2_ENUM(NotEqu)
 
         REGISTER_OP2_NUMERIC(LessEqu)
         REGISTER_OP2_NUMERIC(GtEqu)

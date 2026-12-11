@@ -93,33 +93,6 @@ namespace das
     DEFINE_OP2_EVAL_ORDERED_POLICY(char *);
     DEFINE_OP2_EVAL_GROUPBYADD_POLICY(char *);
 
-    template <typename QQ>
-    struct cast <EnumStubAny<QQ>> {
-        static __forceinline struct EnumStubAny<QQ> to(vec4f x)     { return prune<EnumStubAny<QQ>,vec4f>::from(x); }
-        static __forceinline vec4f from ( EnumStubAny<QQ> x )       { return prune<vec4f, EnumStubAny<QQ>>::from(x); }
-    };
-
-
-    template<typename QQ>
-    struct SimPolicy<EnumStubAny<QQ>> {
-        static __forceinline auto to_enum ( vec4f val ) {
-            return cast<QQ>::to(val);
-        }
-        static __forceinline bool Equ     ( vec4f a, vec4f b, Context &, LineInfo * ) {
-            return to_enum(a) == to_enum(b);
-        }
-        static __forceinline bool NotEqu  ( vec4f a, vec4f b, Context &, LineInfo * ) {
-            return to_enum(a) != to_enum(b);
-        }
-    };
-
-    template <> struct typeName<EnumStub>    { constexpr static const char * name() { return "enum"; } };
-    template <> struct typeName<EnumStub8>   { constexpr static const char * name() { return "enum8"; } };
-    template <> struct typeName<EnumStub16>  { constexpr static const char * name() { return "enum16"; } };
-    template <> struct typeName<EnumStub64>  { constexpr static const char * name() { return "enum64"; } };
-    template <> struct typeName<EnumStub8u>  { constexpr static const char * name() { return "enum8u"; } };
-    template <> struct typeName<EnumStub16u> { constexpr static const char * name() { return "enum16u"; } };
-    template <> struct typeName<EnumStub64u> { constexpr static const char * name() { return "enum64u"; } };
 
     IMPLEMENT_OP2_EVAL_BOOL_POLICY(Equ,EnumStub);
     IMPLEMENT_OP2_EVAL_BOOL_POLICY(NotEqu,EnumStub);

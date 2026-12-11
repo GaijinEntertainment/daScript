@@ -402,3 +402,131 @@ def test_sprint_json_unsigned_enum_field(t : T?) {
         t |> equal(sprint_json(p, false), "\{\"w\":\"HIGH_BIT\"\}")
     }
 }
+
+enum Width8 : int8 {
+    low = 1
+    top = -128
+}
+
+enum Width8u : uint8 {
+    low = 1
+    top = 0x80
+}
+
+enum Width16 : int16 {
+    low = 1
+    high = 0x0101
+}
+
+enum Width16u : uint16 {
+    low = 1
+    high = 0x8001
+}
+
+enum Width32 {
+    low = 1
+    high = 0x00010001
+}
+
+enum Width32u : uint {
+    low = 1
+    high = 0x80000001
+}
+
+enum Width64 : int64 {
+    low = 1
+    high = 0x100000001l
+}
+
+enum Width64u : uint64 {
+    low = 1
+    high = 0x8000000000000001ul
+}
+
+[sideeffects]
+def enums_same(a, b : auto(TT)) : bool => a == b
+
+[sideeffects]
+def enums_differ(a, b : auto(TT)) : bool => a != b
+
+[sideeffects]
+def enums_pick(a, b : auto(TT)) : int {
+    if (a == b) {
+        return 1
+    } else {
+        return 2
+    }
+}
+
+[sideeffects]
+def enums_count(values : array<auto(TT)>; what : TT) : int {
+    var found = 0
+    for (value in values) {
+        if (value == what) {
+            found ++
+        }
+    }
+    if (values[0] != what) {
+        found += 10
+    }
+    let last = values[length(values) - 1]
+    if (last != what) {
+        found += 100
+    }
+    return found
+}
+
+[sideeffects]
+def is_top8(a : Width8) : bool => a == Width8.top
+
+[sideeffects]
+def is_top8u(a : Width8u) : bool => a == Width8u.top
+
+[sideeffects]
+def is_high16(a : Width16) : bool => a == Width16.high
+
+[sideeffects]
+def is_high16u(a : Width16u) : bool => Width16u.high == a
+
+[sideeffects]
+def is_high32(a : Width32) : bool => a == Width32.high
+
+[sideeffects]
+def is_high32u(a : Width32u) : bool => a == Width32u.high
+
+[sideeffects]
+def is_high64(a : Width64) : bool => a == Width64.high
+
+[sideeffects]
+def is_high64u(a : Width64u) : bool => Width64u.high != a
+
+def check_enum_compares(t : T?; low, high : auto(TT); name : string) {
+    t |> success(enums_same(low, low) && enums_same(high, high), "{name}: a value equals itself")
+    t |> success(!enums_same(low, high) && !enums_same(high, low), "{name}: two values differ")
+    t |> success(enums_differ(low, high) && !enums_differ(high, high), "{name}: != is the opposite")
+    t |> equal(enums_pick(high, high), 1, name)
+    t |> equal(enums_pick(high, low), 2, name)
+    let values <- [low, high, low]
+    t |> equal(enums_count(values, low), 2, name)
+    t |> equal(enums_count(values, high), 111, name)
+}
+
+[test(description = "== and != on enumeration values of every width and sign compare the whole value: two values that share their low byte or their low half are not equal, whether an operand is a parameter, a local, a constant or an array element")]
+def test_enum_compare_every_width(t : T?) {
+    check_enum_compares(t, Width8.low, Width8.top, "int8")
+    check_enum_compares(t, Width8u.low, Width8u.top, "uint8")
+    check_enum_compares(t, Width16.low, Width16.high, "int16")
+    check_enum_compares(t, Width16u.low, Width16u.high, "uint16")
+    check_enum_compares(t, Width32.low, Width32.high, "int")
+    check_enum_compares(t, Width32u.low, Width32u.high, "uint")
+    check_enum_compares(t, Width64.low, Width64.high, "int64")
+    check_enum_compares(t, Width64u.low, Width64u.high, "uint64")
+    t |> success(is_top8(Width8.top) && !is_top8(Width8.low), "int8 against a const")
+    t |> success(is_top8u(Width8u.top) && !is_top8u(Width8u.low), "uint8 against a const")
+    t |> success(is_high16(Width16.high) && !is_high16(Width16.low), "int16 against a const")
+    t |> success(is_high16u(Width16u.high) && !is_high16u(Width16u.low), "uint16 against a const")
+    t |> success(is_high32(Width32.high) && !is_high32(Width32.low), "int against a const")
+    t |> success(is_high32u(Width32u.high) && !is_high32u(Width32u.low), "uint against a const")
+    t |> success(is_high64(Width64.high) && !is_high64(Width64.low), "int64 against a const")
+    t |> success(is_high64u(Width64u.low) && !is_high64u(Width64u.high), "uint64 against a const")
+}

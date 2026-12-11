@@ -96,6 +96,11 @@ from inside each compare node, so the twins exist for exactly the operand pairs,
 `DAS_FUSION` levels the compare family has, and there is no second list. The vector compares do
 not make one.
 
+The compare family has `==` and `!=` on enumeration values of every width and sign, so an `if`
+over one is a twin as well. A fused node prints the name of its base type
+(`SimNode_Op2Fusion::visit`): `enumeration8` for both 8-bit stubs, where the plain compare
+prints `enum8` or `enum8u`.
+
 Both arms of the `ThenElse` twin carry `DAS_NO_MERGE`: without it clang merges the two calls
 into one indirect jump, and the node loses the conditional branch it was made to keep.
 
