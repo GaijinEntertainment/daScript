@@ -25,7 +25,6 @@ require _model_form   // with_ctx_cut, alone_pass_of, cpu_cells_form
 require _metal_blob_twin   // metal_kernel_count, counting_text, with_metal_rails
 require _format_census   // census_cell, census_sites_all, format_census
 require _metal4_probe   // nolint:STYLE029,STYLE030,LINT019 - metal4_tensor_available, inside the das_metal halves
-require _kernel_census   // nolint:STYLE029,STYLE030,LINT019 - kernel_census_reset_metal, inside the das_metal halves
 
 //! the context every cell here cuts its form's model to: each row's
 //! model file's largest
@@ -247,7 +246,7 @@ def private metal_window_steps(t : T?; m : Model; row : CensusRow; var kept : Ce
             var sg = make_run_state(m.config, KVDtype.f16, KVDtype.f16)
             let pf0 = metal_prefill_stats().prefills
             with_metal_rails(MetalRails(decode = false)) {
-                kernel_census_reset_metal()
+                metal_kernel_coverage_reset()
                 eval_(m, sg, kept.prompt)
             }
             t |> equal(metal_prefill_stats().prefills - pf0, 1l,
@@ -262,7 +261,7 @@ def private metal_window_steps(t : T?; m : Model; row : CensusRow; var kept : Ce
             var de0 = 0l
             with_metal_rails(MetalRails(prefill = false)) {
                 de0 = metal_decode_stats().decodes
-                kernel_census_reset_metal()
+                metal_kernel_coverage_reset()
                 var one <- [0l]
                 for (_step in range64(DECODE_STEPS)) {
                     one[0] = argmax_of(sg.logits, vocab)
@@ -348,7 +347,7 @@ def private crowned_window(t : T?; m : Model; row : CensusRow;
             with_dasllama_jobque() {
                 var sg = make_run_state(m.config, KVDtype.f16, KVDtype.f16)
                 with_metal_rails(MetalRails(decode = false)) {
-                    kernel_census_reset_metal()
+                    metal_kernel_coverage_reset()
                     eval_(m, sg, kept.prompt)
                 }
                 for (f in fmts) {

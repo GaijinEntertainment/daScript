@@ -22,7 +22,6 @@ require math
 require _model_tier
 require _model_form   // with_ctx_cut, ModelForm, own_load
 require ../performance/model_specs.das   // nolint:STYLE030,LINT019 - counting_prompt
-require _kernel_census   // nolint:STYLE029,STYLE030,LINT019 - kernel_census_reset_metal, inside the das_metal halves
 
 //! the context each model file's cells cut their form's model to:
 //! the file's largest
@@ -946,7 +945,7 @@ def private main_deep_1b(t : T?; var m : Model;
             let r8 <- run_of(DecodeRunKind.greedy, one_of(deep_p), 40, DEEP_CTX, KVDtype.q8_0)
             with_metal_attn_d(true) {
                 let before = metal_decode_stats().decodes
-                kernel_census_reset_metal()
+                metal_kernel_coverage_reset()
                 metal_leg(m, kept, "deep16", ("40-token continuation crossing depth 2048 " +
                     "matches the CPU " +
                     "control"), r16)
@@ -956,7 +955,7 @@ def private main_deep_1b(t : T?; var m : Model;
                     "MetalSqAttnPartF16_metal_sq_attn_part",
                     ("the fused attention served every layer of the deep steps under " +
                     "DASLLAMA_METAL_ATTN_D pinned on"))
-                kernel_census_reset_metal()
+                metal_kernel_coverage_reset()
                 metal_leg(m, kept, "deep8", ("40-token q8_0-KV continuation crossing depth 2048 " +
                     "matches " +
                     "the CPU control"), r8)
@@ -965,7 +964,7 @@ def private main_deep_1b(t : T?; var m : Model;
                     ("the fused attention served every layer of the deep q8_0 steps under " +
                     "DASLLAMA_METAL_ATTN_D pinned on"))
                 set_metal_attn_d(false)
-                kernel_census_reset_metal()
+                metal_kernel_coverage_reset()
                 metal_leg(m, kept, "deep16", ("the chunked pair's 40-token continuation matches " +
                     "the CPU control too"),
                     r16)
@@ -1300,7 +1299,7 @@ def private half_x_on(t : T?; var m : Model; var kept : DecodeKept; promptsk, pr
                       promptsk8 : array<array<int64>>) : int64 {
     static_if (typeinfo builtin_module_exists(das_metal)) {
         let r8 <- run_of(DecodeRunKind.batch, promptsk8, 12, BATCH_CTX, KVDtype.f16, true)
-        kernel_census_reset_metal()
+        metal_kernel_coverage_reset()
         let steps_h0 = metal_batch_decode_stats().steps
         metal_leg(m, kept, "kq-2", ("B=2 kq batched greedy streams on the half-x two-column " +
             "form match the " +
@@ -1338,7 +1337,7 @@ def private half_x_off(t : T?; var m : Model; var kept : DecodeKept;
                        k6h : int64) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
         set_metal_kq_half(false)
-        kernel_census_reset_metal()
+        metal_kernel_coverage_reset()
         let steps_f0 = metal_batch_decode_stats().steps
         metal_leg(m, kept, "kq-8", ("B=8 kq batched greedy streams on the f32 forms match the " +
             "CPU control"),

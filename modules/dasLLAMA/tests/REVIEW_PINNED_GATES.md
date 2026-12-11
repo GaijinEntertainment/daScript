@@ -17,7 +17,7 @@ compare whose two sides the cell computes is never a value an outside source can
 measured on. This file's part of the pinned set, one entry a bullet, each with what it must keep holding:
 
 - `test_run_suites.das` must hold the per-PR split (`model-free`, `gpu-kernels`, `stocked`), the folder census (every
-  test file in a suite but the census verdict file, `CENSUS_VERDICT`, which sits in none), the area tables (each
+  test file in a suite), the area tables (each
   standing area over the per-PR census and the `image` and `image-vulkan` suites, the on-demand `examples` area the
   `examples` suite's files and none of it, every image arm literal reached by the arms of exactly one area), the
   argument contracts (`--area` beside `--arm` runs, `--changed` beside `--arm` is refused), the `--exclude` and `--only`
@@ -49,16 +49,10 @@ measured on. This file's part of the pinned set, one entry a bullet, each with w
   signature's files `per` a child in run order - a file's fence signature is the `options` it declares that change its
   compiled program, every option but the formatting and lint knobs; an area run's image file, a `cant_` / `failed_` /
   `invalid_` file and a tier contract file alone, the files around it in one batch).
-- `test_run_suites.das`'s `test_census_whole_run`, `test_census_whole_dry_run`, `test_census_inherited_dry_run`,
-  `test_census_verdict_reads`, `test_reach_for_path` and `test_metal_witnesses_hold_metal_cells_files` cells must hold
-  the census verdict's whole run (`census_whole`, the first three cells: every standing area, no narrowing flag, no
-  family, arm or category filter inherited from the environment, and the verdict child's
-  `DASLLAMA_KERNEL_CENSUS_WHOLE=1` only after such a run reported no file from an earlier pass and failed none) and its
-  read (the fourth: a skip where no census folder is named, a failure where a
-  named folder holds no file of the home, the merged table and the whole flag reaching the verdict), every
-  `MODULE_WITNESSES` row and `LLM_CORE_WITNESSES` naming only census files and every witness row's module existing
-  with a `MODULE_AREAS` row that holds `llm` (the fifth), and every llm file that requires a Metal cells fixture in
-  the witness row of each Metal driver module (the sixth).
+- `test_run_suites.das`'s `test_reach_for_path` and `test_metal_witnesses_hold_metal_cells_files` cells must hold
+  every `MODULE_WITNESSES` row and `LLM_CORE_WITNESSES` naming only census files and every witness row's module existing
+  with a `MODULE_AREAS` row that holds `llm` (the first), and every llm file that requires a Metal cells fixture in
+  the witness row of each Metal driver module (the second).
 - `test_facade_docs.das`'s `test_program_roots` cell must hold the `ROOT_DIRS` sweep, `options stack = 524288` and the
   prefill intent.
 - `test_env_registry.das` must hold the `../ENVIRONMENT.md` knob contract.

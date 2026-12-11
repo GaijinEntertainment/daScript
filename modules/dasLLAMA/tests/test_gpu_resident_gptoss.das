@@ -22,7 +22,6 @@ require _parity_cells   // parity_gptoss_cut_cell: the pinned CPU form's parity 
 require dasllama/dasllama_env   // g_env_engine.pin_backend: the parity form's environment pin
 require _metal_matrix_cells   // the Metal family matrix's gpt-oss row on the Metal form
 require _metal_prefill_cells   // prefill_gptoss_4l: the Metal prefill's routed short window
-require _kernel_coverage_cells   // cov_zoo_c13_gptoss: the kernel census's zoo row
 
 // gpt-oss-4L, the 20b's first four blocks (the native-MXFP4
 // routed stacks on the mx4 expert rail, the biased router's
@@ -72,7 +71,7 @@ struct GptossOtherKept {
     prefill : PrefillKept
 }
 
-let private GPTOSS_METAL_ARMS = fixed_array("fam-gptoss", "moe-gemv", "coverage")
+let private GPTOSS_METAL_ARMS = fixed_array("fam-gptoss", "moe-gemv")
 
 //! the forms past the block's own: the Metal form of
 //! KERNEL_COVERAGE_CTX positions and, on a das_metal build, the
@@ -94,7 +93,6 @@ def private gptoss_other_cells(t : T?; var k : GptossOtherKept; var m : Model;
                                form : ModelForm) : bool {
     if (form.on_metal) {
         matrix_gptoss_metal(t, m, form, k.matrix)
-        coverage_zoo_metal(t, m, form, cov_zoo_c13_gptoss())
         prefill_parity_metal(t, m, form, prefill_gptoss_4l(), k.prefill)
     } elif (alone_pass_of(form, prefill_cpu_form())) {
         matrix_gptoss_cpu(t, m, form, k.matrix)
@@ -407,7 +405,7 @@ def private gptoss_forms(var r : GptossRows) : array<ModelForm> {
     return <- forms
 }
 
-[test(description = "The resident gpt-oss-4L driver - mx4 MoE window, biased router, sinked token command - holds the CPU chain's logits within the bar on one window and across two with the sliding layers masking, the one-step-off control past it, on the CUDA home a step's full layers on the decode tile form under the sink combine hold the row form's logits, the routed block's census once per routed layer per window; the q8_0 and f32 K/V mirrors' sink stamps hold a 40-token window and eight fed steps within the routed bar of the CPU chain at the same codec; with two routed layers' experts on the host the streamed window and eight steps sit within the stream twin's bar of the stream-off load (no pool asked on the CUDA home, which opens no prompt window over the pool's own planes) and the stream chain's acts take the picks' bias rows where the home's expert chain admits mx4 and none where it does not; over two mirror regions batched steps over two sessions - at one window, past the unsplit position, and before any one-row step - and over three a batched step over two rows, a one-row step, then batched steps over three keep every row within the routed bar of its session alone; on a CUDA card with the FP4 rung the CUDA driver's forced feeds over one and two windows and the host-layers feed hold 20 percent of max logit of the CPU chain with every position served, the meet splitting the experts, and the ringed K/V mirrors match a flat every-row mirror bit for bit over 1300 prose ids in 512-row windows on f16 and q8_0; on the q8 CPU form, on every box, with an mx4 rows core the fused MoE expert chain matches the three-dispatch groupn path's greedy ids and final logits bit for bit; on the uncached CPU form harmony's reasoning budget opens on the channel mark, analysis and message mark, leaves on the end mark, forces a close into the final channel and ends the turn on a later channel mark; on the parity-pinned CPU form, fed the 20b's reference greedy stream, every reference id keeps within 2% of its row's top logit on the short prompt and on the 449-token one that engages the sliding window, the stream one step late outside; on the Metal home's blob twin, one load on a das_metal build, the row's geometry and needs hold, its paths engage, the post-prefill row within 2.0 and the forced step within 4.0 of the portable CPU truth's, a prompt and a continuation feed the kernel census, and the routed short window holds the CPU's logits within 0.12; each form loads once")]
+[test(description = "The resident gpt-oss-4L driver - mx4 MoE window, biased router, sinked token command - holds the CPU chain's logits within the bar on one window and across two with the sliding layers masking, the one-step-off control past it, on the CUDA home a step's full layers on the decode tile form under the sink combine hold the row form's logits, the routed block's census once per routed layer per window; the q8_0 and f32 K/V mirrors' sink stamps hold a 40-token window and eight fed steps within the routed bar of the CPU chain at the same codec; with two routed layers' experts on the host the streamed window and eight steps sit within the stream twin's bar of the stream-off load (no pool asked on the CUDA home, which opens no prompt window over the pool's own planes) and the stream chain's acts take the picks' bias rows where the home's expert chain admits mx4 and none where it does not; over two mirror regions batched steps over two sessions - at one window, past the unsplit position, and before any one-row step - and over three a batched step over two rows, a one-row step, then batched steps over three keep every row within the routed bar of its session alone; on a CUDA card with the FP4 rung the CUDA driver's forced feeds over one and two windows and the host-layers feed hold 20 percent of max logit of the CPU chain with every position served, the meet splitting the experts, and the ringed K/V mirrors match a flat every-row mirror bit for bit over 1300 prose ids in 512-row windows on f16 and q8_0; on the q8 CPU form, on every box, with an mx4 rows core the fused MoE expert chain matches the three-dispatch groupn path's greedy ids and final logits bit for bit; on the uncached CPU form harmony's reasoning budget opens on the channel mark, analysis and message mark, leaves on the end mark, forces a close into the final channel and ends the turn on a later channel mark; on the parity-pinned CPU form, fed the 20b's reference greedy stream, every reference id keeps within 2% of its row's top logit on the short prompt and on the 449-token one that engages the sliding window, the stream one step late outside; on the Metal home's blob twin, one load on a das_metal build, the row's geometry and needs hold, its paths engage, the post-prefill row within 2.0 and the forced step within 4.0 of the portable CPU truth's, and the routed short window holds the CPU's logits within 0.12; each form loads once")]
 def test_gpu_resident_gptoss(t : T?) {
     return if (!family_on(t, "gptoss"))
     var r : GptossRows

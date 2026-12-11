@@ -7,6 +7,7 @@ require daslib/strings_convert
 require daslib/fio
 require dastest/review_gate
 require dastest/file_census
+require KERNEL_CENSUS
 
 // The mechanical half of modules/dasLLAMA/REVIEW.md (contract: REVIEW_COMMON.md at the repo
 // root). Run from the repo root: bin/daslang modules/dasLLAMA/REVIEW.das — exit 0 clean,
@@ -3596,176 +3597,6 @@ def private check_running_max_nan {
     }
 }
 
-let private CENSUS_FILE = "modules/dasLLAMA/tests/_kernel_census.das"
-let private PINNED_DOCS = ["modules/dasLLAMA/tests/REVIEW_PINNED_GATES.md",
-                           "modules/dasLLAMA/tests/REVIEW_PINNED_KERNEL_GATES.md"]
-let private CENSUS_TABLES = ["let private CENSUS_NEVER_DISPATCHED <- [", "let private VK_CENSUS_NEVER_DISPATCHED <- ["]
-
-//! the backticked names of the pinned set's entries, over every pinned document that exists, and the files whose
-//! entry pins them whole (an entry naming the file and no cell)
-def private pinned_set(var names : table<string>; var whole_files : table<string>) {
-    for (doc in PINNED_DOCS) {
-        continue if (!fexist(doc))
-        for (line in split(read_lf(doc), "\n")) {
-            var inscope parts <- split(line, "`")
-            for (name in quoted_segments(line, "`")) {
-                names |> insert(name)
-            }
-            if (line |> starts_with("- `") && length(parts) >= 3 && parts[1] |> ends_with(".das") && parts[2] |> starts_with(" must")) {
-                whole_files |> insert(parts[1])
-            }
-        }
-    }
-}
-
-//! the evidence names a census table's comment lines cite: the
-//! kernel-unit cells (`test_vk*`, `test_metal_*`) and the gates
-//! (`*_gate`); a table whose opening line is missing is a finding
-def private census_evidence(var out : table<string; int>) {
-    let text = read_lf(CENSUS_FILE)
-    var inscope lines <- split(text, "\n")
-    for (marker in CENSUS_TABLES) {
-        let from = find_line(text, marker)
-        if (from <= 0) {
-            gate_finding(CENSUS_FILE, ("the census evidence check finds no table opening " +
-                "`{marker}` - its blind spots' evidence goes unchecked; keep the spelling or " +
-                "move this check with it (ARCHITECTURE_ENGINE.md#test-folder-gates)"))
-            continue
-        }
-        var i = from
-        while (i < length(lines) && find(lines[i - 1], "\"]") < 0) {
-            let s = strip(lines[i - 1])
-            if (s |> starts_with("//")) {
-                for (tok in census_evidence_tokens(s)) {
-                    if (!key_exists(out, tok)) {
-                        out[tok] = i
-                    }
-                }
-            }
-            i++
-        }
-    }
-}
-
-def private census_evidence_tokens(s : string) : array<string> {
-    var out : array<string>
-    peek_data(s) $(d) {
-        var i = 0
-        while (i < length(d)) {
-            if (!is_ident_byte(int(d[i])) || (i > 0 && is_ident_byte(int(d[i - 1])))) {
-                i++
-                continue
-            }
-            let tok = ident_prefix(slice(d, i))
-            i += max(length(tok), 1)
-            continue if (i < length(d) && int(d[i]) == '.')
-            if (tok |> starts_with("test_vk") || tok |> starts_with("test_metal_") || tok |> ends_with("_gate")) {
-                out |> push(tok)
-            }
-        }
-    }
-    return <- out
-}
-
-//! every file under tests/ by its stem, then every `def` there by its name, each to the file that holds it
-def private tests_homes : table<string; string> {
-    var out : table<string; string>
-    var inscope files : array<string>
-    collect_das_files(TESTS_DIR, files)
-    for (p in files) {
-        out[slice(base_name(p), 0, length(base_name(p)) - length(".das"))] = p
-    }
-    for (p in files) {
-        for (line in split(read_lf(p), "\n")) {
-            if (line |> starts_with("def ")) {
-                let n = def_decl_name(line)
-                if (!key_exists(out, n)) {
-                    out[n] = p
-                }
-            }
-        }
-    }
-    return <- out
-}
-
-//! true when a cell the pinned set names in `home` calls `name` - a gate helper a pinned cell runs
-def private called_by_pinned_cell(name, home : string; pinned : table<string>) : bool {
-    var inscope fns <- function_bodies(home) $(header) {
-        return header |> starts_with("def test_") && key_exists(pinned, def_decl_name(header))
-    }
-    for (f in fns) {
-        return true if (find(f.body, "{name}(") >= 0)
-    }
-    return false
-}
-
-//! every kernel-unit cell a census table names as a blind spot's evidence is in the pinned set
-[arch(at = "ARCHITECTURE_ENGINE.md#test-folder-gates")]
-def private check_census_evidence_pinned {
-    if (!fexist(CENSUS_FILE)) {
-        gate_finding(CENSUS_FILE, ("no such file - the census tables' evidence check has no " +
-            "file to read; keep the path or move this check with it " +
-            "(ARCHITECTURE_ENGINE.md#test-folder-gates)"))
-        return
-    }
-    var inscope evidence : table<string; int>
-    census_evidence(evidence)
-    return if (!fexist(PINNED_DOCS[0]))
-    var inscope pinned, whole_files : table<string>
-    pinned_set(pinned, whole_files)
-    var inscope homes <- tests_homes()
-    for (name, line in keys(evidence), values(evidence)) {
-        continue if (key_exists(pinned, name))
-        let home = homes?[name] ?? ""
-        if (empty(home)) {
-            gate_finding(CENSUS_FILE, line, "a census table cites `{name}` as evidence and no file under tests/ defines it - name the cell that dispatches the kernel (ARCHITECTURE_ENGINE.md#test-folder-gates)")
-        } elif (!key_exists(whole_files, base_name(home)) && !called_by_pinned_cell(name, home, pinned)) {
-            gate_finding(CENSUS_FILE, line, "a census table cites `{name}` ({base_name(home)}) as a blind spot's evidence, and the pinned set does not hold it - a cell a checked-in table names as its evidence is pinned, by a named-cell entry or its file's entry, in tests/REVIEW_PINNED_GATES.md or its kernel-gate companion tests/REVIEW_PINNED_KERNEL_GATES.md (ARCHITECTURE_ENGINE.md#test-folder-gates)")
-        }
-    }
-}
-
-let private VK_BLIND_TABLE = "let private VK_CENSUS_NEVER_DISPATCHED <- ["
-let private VK_CONDITIONAL_TABLE = "let private VK_CENSUS_PICK_CONDITIONAL : table<string; string> <- \{"
-
-//! the quoted entries of the Vulkan blind list that opens at line `from` of the census file's comment-stripped `lines`
-def private vk_blind_entries(lines : array<string>; from : int) : table<string> {
-    var out : table<string>
-    for (i in range(from - 1, length(lines))) {
-        for (name in quoted_segments(lines[i])) {
-            out |> insert(name)
-        }
-        break if (find(lines[i], "\"]") >= 0 || strip(lines[i]) |> starts_with("]"))
-    }
-    return <- out
-}
-
-//! every key of the Vulkan census's conditional table is an entry of its blind list, by its exact text: the census asserts it only where a device runs it
-def private check_vk_census_conditional_blind {
-    return if (!fexist(CENSUS_FILE))
-    let text = strip_line_comments(read_lf(CENSUS_FILE))
-    let blind_at = find_line(text, VK_BLIND_TABLE)
-    let cond_at = find_line(text, VK_CONDITIONAL_TABLE)
-    if (blind_at <= 0 || cond_at <= 0) {
-        gate_finding(CENSUS_FILE, "no `{blind_at <= 0 ? VK_BLIND_TABLE : VK_CONDITIONAL_TABLE}` line - the check that every conditional key of the Vulkan census is a blind entry has no table to read; keep the spelling or move this check with it")
-        return
-    }
-    var inscope lines <- split(text, "\n")
-    var inscope blind <- vk_blind_entries(lines, blind_at)
-    for (i in range(cond_at, length(lines))) {
-        break if (lines[i] |> starts_with("}"))
-        var inscope parts <- split(lines[i], "=>")
-        for (p in range(length(parts) - 1)) {
-            var inscope names <- quoted_segments(parts[p])
-            continue if (empty(names))
-            let key = names[length(names) - 1]
-            if (!key_exists(blind, key)) {
-                gate_finding(CENSUS_FILE, i + 1, "`{key}` is a key of VK_CENSUS_PICK_CONDITIONAL and no entry of VK_CENSUS_NEVER_DISPATCHED spells it - a conditional line marks a blind entry that census rows dispatch where its driver pick holds, so it names an entry of the blind list by that entry's exact text, and the census itself asserts this only on a box with a Vulkan device; add `{key}` to VK_CENSUS_NEVER_DISPATCHED with its reason and its cell, or drop the conditional line")
-            }
-        }
-    }
-}
-
 let private LOAD_FILE = "modules/dasLLAMA/dasllama/dasllama_load.das"
 
 //! the top-level argument count of the call whose `(` sits at `open`
@@ -4274,6 +4105,11 @@ def main() : int {
         to_log(LOG_ERROR, "modules/dasLLAMA/REVIEW.das: run from the repo root\n")
         return 2
     }
+    if (has_value(get_command_line_arguments(), "--kernel-census")) {   //! the census alone: `--write-list` writes the owed list, `--dump <file>` every stamp's state
+        let dump <- gate_flag_args("--dump")
+        check_kernel_census(has_value(get_command_line_arguments(), "--write-list"), empty(dump) ? "" : dump[0])
+        return gate_verdict("dasllama --kernel-census")
+    }
     check_meta_tripwires()
     check_image_layout_stamp()
     check_exe_fn_global_restore()
@@ -4321,8 +4157,6 @@ def main() : int {
     check_harness_dashv()
     check_bench_stamps()
     check_running_max_nan()
-    check_census_evidence_pinned()
-    check_vk_census_conditional_blind()
     check_load_big_format()
     check_rdec_pass_words()
     check_tests_doc()
@@ -4341,5 +4175,6 @@ def main() : int {
     check_family_seams(ASR_CARRIER, "AsrKind", ASR_SEAM_EXEMPT, ASR_KIND_FILES, "ARCHITECTURE_MEDIA.md#tower-audio-charters",
         "a file driving a family past the facade's verbs - the audio carrier, a GPU driver's family hooks or the chain bodies both discrete homes' hooks run, the ASR bench, a parity or race harness, or the per-family bake tool",
         "dasllama_asr.das's public functions")
+    check_kernel_census(false)
     return gate_verdict("dasllama")
 }

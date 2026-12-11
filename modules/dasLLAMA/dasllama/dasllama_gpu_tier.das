@@ -3593,30 +3593,6 @@ def public kernel_dump_save(dir, file, knob : string; payload) : bool {
     return ok
 }
 
-//! log census `cov` (name -> dispatches): the dispatched with counts, a LOUD WARNING per never-dispatched one
-def public kernel_coverage_report(backend, population : string; cov : table<string; int64>) {
-    var names <- [for (name in keys(cov)); name]
-    names |> sort()
-    var served = 0
-    for (name in names) {
-        let n = cov?[name] ?? 0l
-        if (n > 0l) {
-            served++
-            to_log(LOG_INFO, "{backend} kernel coverage: {name} = {n}\n")
-        }
-    }
-    var dead = 0
-    for (name in names) {
-        if ((cov?[name] ?? 0l) == 0l) {
-            dead++
-            to_log(LOG_WARNING, "{backend} kernel coverage: {name} NEVER DISPATCHED this run - coverage gap or dead kernel (human call)\n")
-        }
-    }
-    to_log(LOG_INFO, "{backend} kernel coverage: {served} dispatched, {dead} never-dispatched of {length(names)} {population}\n")
-    delete names
-}
-
-
 //! the seats a home's entry declares by value, back to their declared defaults (`set_gpu_home`); the function seats are
 //! `gpu_home_reset_fn_slots`'s, every `= @@fn` global of this module. `REVIEW.das`'s home-switch gate holds this list to the
 //! `*_installed` flags the module declares

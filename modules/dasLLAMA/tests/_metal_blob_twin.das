@@ -8,6 +8,7 @@ require dasllama/dasllama   // load_model_ - the engine load (a tokenizer rides 
 require dasllama/dasllama_image   // load_model_metal_memory - the Metal image minted into memory
 require dasllama/dasllama_gemm_schema   // Q8_QPB, Q8_SPB, Q8_BLOCK_ELEMS - the blob block's shape
 require daslib/f16_cvt   // f32_to_f16 - a float scale plane's halfword
+require dasllama/dasllama_kv_dtype   // KVDtype: a K/V stamp's kernel name by mirror codec
 require dasllama/dasllama_common   // get_metal_mode / set_metal_mode: the home's mode a Metal form puts back
 require dasllama/dasllama_math   // kernel_backend_seat: the backend pin a Metal mode leaves
 require dasllama/dasllama_env   // g_env_metal.kq_fat: the fused chain's knob a pick reads
@@ -67,6 +68,12 @@ def metal_kernel_count_prefix(prefix : string) : int64 {
         return 0l
     }
 }
+
+//! the suffix a Metal K/V stamp's kernel name carries for mirror codec `kdt`: "_q8", "_tq4", "_nv4", none on a float mirror
+def metal_kv_stamp_suffix(kdt : KVDtype) : string => kdt == KVDtype.q8_0 ? "_q8" : (kdt == KVDtype.tq4 ? "_tq4" : (kdt == KVDtype.nvfp4 ? "_nv4" : ""))
+
+//! the indexer's pick-list stamp of mirror codec `kdt` at a head of `hs`, by its kernel name
+def metal_qsa_gather_kernel(kdt : KVDtype; hs : int64) : string => "metal_sq_attn_gather{hs == 128l ? "128" : ""}{metal_kv_stamp_suffix(kdt)}"
 
 //! whether the single row's fused chain serves `m`'s steps: `DASLLAMA_METAL_KQ_FAT` read off the environment at its chain level,
 //! and the loaded model's shape and plane formats the chain's (`metal_fat_chain_why`); its dense planes then ride the fat

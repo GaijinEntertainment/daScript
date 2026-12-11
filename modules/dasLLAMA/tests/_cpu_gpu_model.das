@@ -30,7 +30,6 @@ require _gpu_tier_armed   // gpu_tier_why: the device forms skip where the tier 
 require _kv_codec_cells   // codec_env_why: a codec form the environment keeps off
 require ?cuda _cuda_feed   // with_cuda_feed_served, with_cuda_counters_still: the CUDA home's feed witnesses
 require _metal_blob_twin   // blob_twin, metal_home_seat: a Metal form's load and the home it puts back
-require _kernel_census   // kernel_census_write: a GPU form's census file
 
 //! `base` asking each codec of `kvs` (`asking`) pushed onto `forms`; a codec the environment keeps off (`codec_env_why`) held
 //! into `h` as a skip, `what` naming the cells it drops
@@ -268,7 +267,6 @@ def private device_form_load(t : T?; path : string; call_ctx : int64; form : Mod
             t |> success(moe_gpu_resident_active(), "the whole-model driver stayed armed through {form_name(armed)}")
         }
         served_every_call(t)
-        kernel_census_write()
         drop_device_state()
         out = (ran = true, kv = armed.kv)
     }
@@ -334,7 +332,7 @@ def private metal_forms_run(t : T?; src : BlockSource; ctx : int64; forms : arra
 //! one Metal form: the home's seat read, the form's mode set, the
 //! load - the blob twin, or the served image, a skipped cell where
 //! that image is no metal-blob on this box - its context cut to
-//! `ctx`, `body` once on it, the census written, the seat put back,
+//! `ctx`, `body` once on it, the seat put back,
 //! the model closed with the drivers down and no Metal object left
 //! live (`metal_form_close`); false where the load gave `body` no
 //! model
@@ -357,7 +355,6 @@ def private metal_form_run(t : T?; src : BlockSource; ctx : int64; form : ModelF
         let t1 = ref_time_ticks()
         invoke(body, m, form)
         log_form_seconds(form_name(form), get_time_usec(t0) - get_time_usec(t1), get_time_usec(t1))
-        kernel_census_write()
     }
     restore_metal_home(seat)
     metal_form_close(t, m, "{file}, {form_name(form)}")
@@ -779,6 +776,10 @@ def feed_rows_within(t : T?; tag : string; gpu, cpu : FeedRows; bar_rel : float;
 
 //! the fed steps a CUDA home's feed takes: `cuda_feed_served` counts
 //! the prompt and eight steps
+//! the context a Metal rows' blob twin cuts its form's model to: the digit-splitting tokenizers encode the 140-number
+//! counting prompt to about 590 tokens, and eval's capacity tripwire panics past it
+let KERNEL_COVERAGE_CTX = 1024l
+
 let DENSE_FED_STEPS = 8l
 
 //! `resident_feed_rows` of an `n`-id prompt on the CUDA home, the

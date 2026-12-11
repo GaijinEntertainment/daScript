@@ -28,7 +28,7 @@ require _resident_feed   // nolint:STYLE029,LINT019 - sampled_stream, inside the
 require ../performance/model_specs.das   // nolint:STYLE030,LINT019 - counting_prompt
 require _metal_blob_twin   // metal_kernel_count - the census reader
 require _format_census   // nolint:STYLE029,STYLE030,LINT019 - census_cell, das_metal halves
-require _kernel_census   // nolint:STYLE029,STYLE030,LINT019 - kernel_census_reset_metal, inside the das_metal halves
+require ?das_metal dasllama/dasllama_metal_common   // nolint:STYLE030,LINT019 - metal_kernel_coverage_reset, inside the das_metal halves
 
 //! the context every cell here cuts its form's model to: each of
 //! the sixteen model files' largest
@@ -45,7 +45,7 @@ def private prefill_census(m : Model; prompt : array<int64>;
         let prior = get_mtp_spec()
         set_mtp_spec(warm)
         var s = make_run_state(m.config, KVDtype.f16, KVDtype.f16)
-        kernel_census_reset_metal()
+        metal_kernel_coverage_reset()
         metal_prefill_eval(m, s, prompt)
         cov <- metal_kernel_coverage()
         set_mtp_spec(prior)
@@ -492,7 +492,7 @@ def private count_cell(t : T?; m : Model; tag : string; count : array<int64>; de
     var plain, spec : array<int64>
     mtp_pos_reset()
     static_if (typeinfo builtin_module_exists(das_metal)) {
-        kernel_census_reset_metal()
+        metal_kernel_coverage_reset()
     }
     let wc0 = walk_counters()
     var fr = FreeRun()

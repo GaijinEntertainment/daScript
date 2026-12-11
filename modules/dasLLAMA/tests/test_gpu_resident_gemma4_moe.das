@@ -14,7 +14,6 @@ require dasllama/dasllama_env   // g_env_engine.pin_backend: the parity form's e
 require _parity_cells   // parity_gemma4_26b_cut_cell: the Q4_K_M cut's pinned CPU form's parity stream
 require _metal_matrix_cells   // the Metal family matrix's gemma4moe rows on the files' Metal forms
 require _metal_mtp_cells   // mtp_verify_metal: the Q4_K_M cut's served image's same-slab verify
-require _kernel_coverage_cells   // cov_zoo_c15_gemma4moe: the kernel census's zoo row
 
 // gemma-4-26B-A4B UD-IQ3_XXS (the routed MoE with its parallel dense shared expert and the routed branch's own norms):
 // arm `g4m`. Each file's format census runs on its cut, the first six blocks (one global layer, the cap lifted); the
@@ -29,9 +28,8 @@ let private MOE_ROW_ARM = "fam-gemma4moe"   //! the Metal family matrix's gemma4
 // MATRIX_CTX positions; arm `fam-gemma4moe`) carries the family
 // matrix's gemma4moe row - its three legs (the fused tail, the
 // unfused tail, a q8_0 mirror) within the row's bars of the CPU
-// truths its portable-pinned CPU form reads - and the Q4_0 cut's the
-// kernel census's zoo row (arm `coverage`), on a form of
-// KERNEL_COVERAGE_CTX positions.
+// truths its portable-pinned CPU form reads - the Q4_0 cut's on a
+// form of KERNEL_COVERAGE_CTX positions.
 
 //! the gemma4moe row `p` on the blob twin, its CPU truths on the
 //! portable CPU form; false on any other form
@@ -306,20 +304,17 @@ def test_gpu_resident_gemma4_26b_q8_cut(t : T?) {
     delete forms
 }
 
-[test(description = "On the Metal home's blob twin of gemma-4-26B-A4B-6L Q4_0, one load on a das_metal build, the gemma4moe row's geometry, needs and path cells hold and its three legs read within the row's bars of the portable CPU truths, the q40 and q4032 routed stamps counted, and a prompt and a continuation feed the kernel census; each form loads once")]
+[test(description = "On the Metal home's blob twin of gemma-4-26B-A4B-6L Q4_0, one load on a das_metal build, the gemma4moe row's geometry, needs and path cells hold and its three legs read within the row's bars of the portable CPU truths, the q40 and q4032 routed stamps counted; each form loads once")]
 def test_gpu_resident_gemma4_26b_q40_cut(t : T?) {
     return if (!family_on(t, "gemma4moe"))
     let row = matrix_moe_q40_cut()
     var kept : MatrixMoeKept
     var forms : array<ModelForm>
-    metal_row_forms(forms, any_arm_on([MOE_ROW_ARM, "coverage"]), KERNEL_COVERAGE_CTX,
+    metal_row_forms(forms, empty(arm_why(MOE_ROW_ARM)), KERNEL_COVERAGE_CTX,
         matrix_cpu_form())
     with_cpu_and_gpu_model(t, "llm", "gemma-4-26B-A4B-6L-Q4_0-local.gguf", GEMMA_RIG_CTX,
             forms) $(var m, form) {
         moe_row_cells(t, m, form, row, kept)
-        if (form.on_metal) {
-            coverage_zoo_metal(t, m, form, cov_zoo_c15_gemma4moe())
-        }
     }
     matrix_moe_verdict(t, row, kept)
     delete forms

@@ -288,12 +288,17 @@ def make_dasllama_fixture(t : T?; tree, root : string) {
     write_at(t, root, "modules/dasLLAMA/dasllama/dasllama_meta.das", DASLLAMA_META_GREEN)
     write_at(t, root, "modules/dasLLAMA/.das_module", DASLLAMA_MODULE_LIST)
     write_at(t, root, "modules/dasLLAMA/REVIEW.md", "rules\n")
-    write_at(t, root, DASLLAMA_CENSUS, vk_census_text("", ""))
+    write_at(t, root, "modules/dasLLAMA/KERNEL_CENSUS.das", KERNEL_CENSUS_STANDIN)
     write_at(t, root, "tutorials/dasLLAMA/01_demo.das", "covered_fn()\n// prose beside the call stays harmless\n")
     write_at(t, root, "doc/source/reference/tutorials/dasLLAMA_01_demo.rst", "``covered_fn`` narrated\n")
     var err : string
     t |> success(copy_file(path_join(tree, "modules/dasLLAMA/REVIEW.das"), path_join(root, "modules/dasLLAMA/REVIEW.das"), true, err), "copied the real dasllama gate")
 }
+
+//! the planted tree's kernel census: the real one compiles the
+//! engine, and the planted engine is text the gates read, no program
+let KERNEL_CENSUS_STANDIN = ("options gen2\n\n"
+    + "def check_kernel_census(write : bool; dump : string = \"\") \{\n\}\n")
 
 // The stamp is over the fixture's OWN closure, so the shipped constants cannot match it. The
 // re-stamp takes the value the finding itself prints - which is also what proves the finding
@@ -541,27 +546,14 @@ let LEG_TESTS_DOC = ("# tests\n\nArms: `alpha beta-<tag>`.\n\n"
 
 def private leg_resident(extra : string) : string => replace(LEG_RESIDENT, "\{EXTRA\}", extra)
 
-//! the census file's tables: the Vulkan blind list - one
-//! entry under its evidence comment, `cite` one more comment line -
-//! the conditional table, whose first key is that entry (`cond` the
-//! rest of its line), and the Metal blind list
-def private vk_census_text(cite, cond : string) : string =>
-    ("options gen2\n\nlet private VK_CENSUS_NEVER_DISPATCHED <- [\n" +
-        "    // its coverage is test_vkd_pinned_cell in test_vulkan_kernels.das\n{cite}" +
-        "    \"a_cls_spv\"]\n\n" +
-        "let private VK_CENSUS_PICK_CONDITIONAL : table<string; string> <- \{\n" +
-        "    \"a_cls_spv\" => VK_PICK_TOY{cond}\n\}\n\n" +
-        "let private CENSUS_NEVER_DISPATCHED <- [\n    \"MetalToy\"]\n")
-
 //! the leg's dasllama gates on one planted tree: the green run
 //! carries a clean control per gate (a race stamp one constant off
 //! the
 //! stamp it names, a probe naming none, a NaN-wide running max, a
-//! pinned evidence cell, a conditional census key a blind entry
-//! spells, a format-named `load_big`, a worded pass
+//! format-named `load_big`, a worded pass
 //! reason, a documented arm, resolving names, a regions entry naming
 //! its cells by the lead's names); the red run one plant per arm
-[test(description = "the dasLLAMA leg gates are green on their controls and flag a drifted race stamp, a running max difference, a stale coverage citation, a conditional census key off the blind list, an untyped load, a missing pass arm and an unlisted resident cell", timeout = 1200)]
+[test(description = "the dasLLAMA leg gates are green on their controls and flag a drifted race stamp, a running max difference, an untyped load, a missing pass arm and an unlisted resident cell", timeout = 1200)]
 def test_dasllama_leg_gates(t : T?) {   // nolint:STYLE038 - one planted tree, read in gate order
     let tree = getcwd()
     let fixture = repo_fixture(t, "modules/dasLLAMA/REVIEW.das", "review_dasllama_leg")
@@ -582,17 +574,6 @@ def test_dasllama_leg_gates(t : T?) {   // nolint:STYLE038 - one planted tree, r
                                                             + "nan_wide_diff(a[i], b[i]))\n"
                                                             + "        p = max(p, abs(a[i]))\n"
                                                             + "    \}\n\}\n")
-    write_at(t, fixture, "modules/dasLLAMA/tests/_kernel_census.das",
-        vk_census_text("", ""))
-    write_at(t, fixture, "modules/dasLLAMA/tests/_vk_cells.das", "options gen2\n\n"
-                                                               + "def test_vkd_pinned_cell(t : T?) "
-                                                               + "\{\n\}\n\n"
-                                                               + "def test_vkd_loose_cell(t : T?) "
-                                                               + "\{\n\}\n")
-    write_at(t, fixture, "modules/dasLLAMA/tests/REVIEW_PINNED_GATES.md", "- `_vk_cells.das`'s "
-                                                                        + "`test_vkd_pinned_cell` "
-                                                                        + "cell must hold the "
-                                                                        + "class.\n")
     write_at(t, fixture, "modules/dasLLAMA/dasllama/dasllama_load.das", "options gen2\n\n"
                                                                       + "def private load_big(m : "
                                                                       + "int; fmt : KqFmt = "
@@ -628,9 +609,6 @@ def test_dasllama_leg_gates(t : T?) {   // nolint:STYLE038 - one planted tree, r
                                                             + "    for (i in range(length(a))) \{\n"
                                                             + "        m = max(m, abs(a[i] - "
                                                             + "b[i]))\n    \}\n\}\n")
-    write_at(t, fixture, "modules/dasLLAMA/tests/_kernel_census.das",
-        vk_census_text("    // their coverage is test_vkd_loose_cell and test_vkd_ghost_cell\n",
-            ", \"b_cls_spv\" => VK_PICK_TOY"))
     write_at(t, fixture, "modules/dasLLAMA/dasllama/dasllama_load.das", "options gen2\n\n"
                                                                       + "def private load_big(m : "
                                                                       + "int; fmt : KqFmt = "
@@ -669,14 +647,6 @@ def test_dasllama_leg_gates(t : T?) {   // nolint:STYLE038 - one planted tree, r
                     "bench_toy.das:27: race stamp `BenchToyOther` names `MetalToy` but does not "
                   + "stamp its template `ToyT`",
                     "_maxes.das:6: a running largest difference `max(m, abs(a - b))`",
-                    "_kernel_census.das:5: a census table cites `test_vkd_loose_cell` "
-                  + "(_vk_cells.das) as a blind spot's evidence, and the pinned set does not hold "
-                  + "it",
-                    "_kernel_census.das:5: a census table cites `test_vkd_ghost_cell` as "
-                  + "evidence and no file under tests/ defines it",
-                    "_kernel_census.das:9: `b_cls_spv` is a key of " +
-                    "VK_CENSUS_PICK_CONDITIONAL and no entry of VK_CENSUS_NEVER_DISPATCHED " +
-                    "spells it",
                     "dasllama_load.das:8: a `load_big` call with no format",
                     "dasllama_gpu_resident.das:6: `RdecPass.busy` has no arm in `rdec_pass_words`",
                     "_arms.das:4: arm `gamma` appears in no backtick span of tests/CLAUDE.md",
@@ -689,7 +659,7 @@ def test_dasllama_leg_gates(t : T?) {   // nolint:STYLE038 - one planted tree, r
                     "`test_gpu_resident_regions_none.das` has no entry"]) {
         t |> success(find(red.out, needle) >= 0, "finding fired: {needle}")
     }
-    for (quiet in ["BenchToyA2", "ProbeToy", "test_vkd_pinned_cell", "`a_cls_spv` is a key",
+    for (quiet in ["BenchToyA2", "ProbeToy",
                    "dasllama_load.das:7",
                    "RdecPass.gap", "arm `alpha`", "arm `beta",
                    "`test_dummy_cell` names", "`cell_toy` names", "`test_dummy_file.das` names",
@@ -711,7 +681,6 @@ struct GatePlant {
 }
 
 let DASLLAMA_ENGINE = "modules/dasLLAMA/dasllama"
-let DASLLAMA_CENSUS = "modules/dasLLAMA/tests/_kernel_census.das"
 
 //! the row-stash plants: a small-slab stamp off the tier's small dim,
 //! none at all, no small dim to compare, a stash default off the slab
@@ -748,12 +717,11 @@ def private dasllama_slab_plants() : array<GatePlant> {
 
 //! the rotated-walk alternate plants - no family bit to read, an
 //! alternate missing, tied to another stamp, on another bit, no KHR
-//! stamp at all - and the census checks' three unreadable tables
+//! stamp at all
 def private dasllama_alt_plants() : array<GatePlant> {
     let classes = (rel = "{DASLLAMA_ENGINE}/dasllama_vulkan_classes.das",
         text = vk_classes_text(false))
     let knee = (rel = "{DASLLAMA_ENGINE}/dasllama_gpu_knee.das", text = GPU_KNEE_TEXT)
-    let coverage = (rel = DASLLAMA_CENSUS, text = vk_census_text("", ""))
     let untied = "has no rotated-walk alternate tied to it"
     let q8_tie = "alt_of = \"q8_batch_khr_cls\", alt_bit = "
     return <- [
@@ -768,20 +736,7 @@ def private dasllama_alt_plants() : array<GatePlant> {
             "`q8_batch_khr_rot_cls` must carry `alt_of = \"q8_batch_khr_cls\"` and " +
             "`alt_bit = {VK_ROT_BIT}` (VK_ALT_KHR_ROT)"),
         GatePlant(at = classes, from = "_khr_cls\"", to = "_khw_cls\"",
-            needle = "no `<format>_batch_khr_cls` [vk_dispatch] line"),
-        GatePlant(at = coverage, from = "VK_CENSUS_PICK_CONDITIONAL", to = "VK_CENSUS_PICK_COND",
-            needle = "_kernel_census.das: no `let private VK_CENSUS_PICK_CONDITIONAL : " +
-            "table<string; string> <- \{` line"),
-        GatePlant(at = coverage, from = "VK_CENSUS_NEVER_DISPATCHED", to = "VK_CENSUS_BLIND",
-            needle = "_kernel_census.das: no `let private VK_CENSUS_NEVER_DISPATCHED " +
-            "<- [` line"),
-        GatePlant(at = coverage, from = "VK_CENSUS_NEVER_DISPATCHED", to = "VK_CENSUS_BLIND",
-            needle = "_kernel_census.das: the census evidence check finds no table " +
-            "opening `let private VK_CENSUS_NEVER_DISPATCHED <- [`"),
-        GatePlant(at = coverage, from = "let private CENSUS_NEVER_DISPATCHED",
-            to = "let private CENSUS_BLIND",
-            needle = "_kernel_census.das: the census evidence check finds no table " +
-            "opening `let private CENSUS_NEVER_DISPATCHED <- [`")]
+            needle = "no `<format>_batch_khr_cls` [vk_dispatch] line")]
 }
 
 //! the member plants: a stamped member off the rail's roster, an
@@ -819,7 +774,7 @@ def private fire_plants(t : T?; root, gate : string; plants : array<GatePlant>) 
     }
 }
 
-[test(description = "the dasLLAMA row-stash, rotated-alternate, census-table, rail-roster and member-count gates each fire once on their own plant alone, a missing census file fires its finding once, and the covered tree is green before the plants and after them", timeout = 1200)]
+[test(description = "the dasLLAMA row-stash, rotated-alternate, rail-roster and member-count gates each fire once on their own plant alone, and the covered tree is green before the plants and after them", timeout = 1200)]
 def test_dasllama_slab_alt_gates(t : T?) {
     let tree = getcwd()
     let fixture = repo_fixture(t, "modules/dasLLAMA/REVIEW.das", "review_dasllama_slab")
@@ -827,20 +782,12 @@ def test_dasllama_slab_alt_gates(t : T?) {
     make_dasllama_fixture(t, tree, fixture)
     restamp_dasllama_gate(t, fixture)
     let gate = path_join(fixture, "modules/dasLLAMA/REVIEW.das")
-    write_at(t, fixture, DASLLAMA_CENSUS, vk_census_text("", ""))
     let green = spawn_at(fixture, [gate])
     t |> equal(0, green.rc, "the covered fixture is green: {green.out}")
 
     fire_plants(t, fixture, gate, dasllama_slab_plants())
     fire_plants(t, fixture, gate, dasllama_alt_plants())
     fire_plants(t, fixture, gate, dasllama_member_plants())
-
-    t |> success(remove(path_join(fixture, DASLLAMA_CENSUS)), "the census file removed")
-    let gone = spawn_at(fixture, [gate])
-    let gone_needle = "_kernel_census.das: no such file - the census tables' evidence check"
-    t |> equal(1, gone.rc, "a missing census file is red")
-    t |> equal(1, count(gone.out, gone_needle), "finding fired once: {gone_needle}\n{gone.out}")
-    write_at(t, fixture, DASLLAMA_CENSUS, vk_census_text("", ""))
 
     let restored = spawn_at(fixture, [gate])
     t |> equal(0, restored.rc, "the covered fixture is green after the plants: {restored.out}")
@@ -1517,5 +1464,165 @@ def test_daslib_gate_reader_closure(t : T?) {
     t |> equal(1, deep.rc, "a daslib module two requires down is red")
     t |> success(find(deep.out, "daslib/rtti.das:4: requires daslib/algorithm") >= 0, deep.out)
 
+    t |> success(rmdir_rec_result(fixture) is value, "fixture removed")
+}
+
+//! one tagged function of the toy kernel file: `ret` its result
+//! type and body where it returns a value, `tag` further tag words
+def private toy_stamp(fn, name : string; tag : string = ""; ret : string = "") : string {
+    let body = empty(ret) ? "() \{\n\}" : "() : int \{\n    return {ret}\n\}"
+    return "[kernel_stamp(name = \"{name}\", lens = \"[vk_dispatch]\"{tag})]\ndef {fn}{body}\n\n"
+}
+
+def private toy_stamps : string {
+    let head = ("options gen2\n\nmodule toy_classes public\n\n"
+        + "require dasllama/dasllama_kernel_access\n\n")
+    return (head
+        + toy_stamp("enc_used_cell", "used_cell") + toy_stamp("enc_used_owed", "used_owed")
+        + toy_stamp("enc_used_bare", "used_bare") + toy_stamp("enc_tests_only", "tests_only")
+        + toy_stamp("enc_orphan", "orphan") + toy_stamp("enc_built_only", "built_only")
+        + toy_stamp("ensure_built_only", "built_only", ", compile_only = true")
+        + toy_stamp("enc_built_cell", "built_cell")
+        + toy_stamp("ensure_built_cell", "built_cell", ", compile_only = true")
+        + toy_stamp("enc_twin", "twin", ", wg_twin_of = \"used_cell\"")
+        + toy_stamp("enc_harness_used", "harness_used")
+        + toy_stamp("enc_bench_used", "bench_used") + toy_stamp("enc_perf_used", "perf_used")
+        + toy_stamp("enc_global_used", "global_used", "", "1")
+        + "def pick_cell() \{\n    enc_used_cell()\n\}\n")
+}
+
+let private TOY_OWED = ("# planted\n\n[vulkan]\nused_owed\ntwin\nharness_used\nbench_used\n"
+    + "perf_used\nglobal_used\nghost\norphan\nused_cell\n\n[cuda]\n\n[metal]\nm_used\n")
+
+let private TOY_MODULE = ("options gen2\n\nrequire daslib/fio\n\n[export]\n"
+    + "def initialize(project_path : string) \{\n"
+    + "    for (path in [\"dasllama_kernel_access\", \"toy_classes\", \"toy_engine\", "
+    + "\"toy_metal_classes\", \"toy_metal_engine\"]) \{\n"
+    + "        register_native_path(\"dasllama\", path, "
+    + "\"\{project_path\}/dasllama/\{path\}.das\")\n    \}\n\}\n")
+
+let private TOY_RUNNER = ("options gen2\n\ndef suite_files(name : string) : array<string> \{\n"
+    + "    if (name == \"kernels\") \{\n"
+    + "        return <- [\"modules/dasLLAMA/tests/test_toy_kernels.das\"]\n"
+    + "    \} elif (name == \"stocked\") \{\n"
+    + "        return <- [\"modules/dasLLAMA/tests/test_toy_model.das\"]\n    \}\n"
+    + "    var none : array<string>\n    return <- none\n\}\n")
+
+//! a toy file that requires the toy kernel file and calls `calls`
+//! from one function `fn`; `head` its lines ahead of the function
+def private toy_user(fn : string; calls : array<string>; head : string = "") : string {
+    let body = join([for (c in calls); "    {c}()\n"], "")
+    return "options gen2\n\nrequire dasllama/toy_classes\n{head}\ndef {fn}() \{\n{body}\}\n"
+}
+
+def private toy_test(fn : string; calls : array<string>) : string {
+    let body = join([for (c in calls); "    {c}()\n"], "")
+    return ("options gen2\n\nrequire dastest/testing_boost\nrequire dasllama/toy_classes\n\n"
+        + "[test]\ndef {fn}(t : T?) \{\n{body}\}\n")
+}
+
+//! a toy module tree for the real `KERNEL_CENSUS.das`, a project
+//! root whose module descriptor names the toy engine: stamps the
+//! engine, the harness, a benchmark, `performance/` and a global use,
+//! one only a test references, one nothing references, one the engine
+//! only builds, one a test only builds, a twin, a Metal home that
+//! compiles only where `das_metal` is built, and a test file that
+//! does not compile
+def private make_census_fixture(t : T?; tree, root : string) {
+    let m = "modules/dasLLAMA"
+    let tag_head = ("options gen2\n\nmodule dasllama_kernel_access public\n\n"
+        + "require daslib/ast_boost\n\n")
+    let metal_head = "options gen2\n\nmodule toy_metal_classes public\n\nrequire das_metal\n"
+    write_at(t, root, "{m}/.das_module", TOY_MODULE)
+    write_at(t, root, "{m}/dasllama/dasllama_kernel_access.das", tag_head
+        + "[function_macro(name = \"kernel_stamp\")]\n"
+        + "class KernelStampTag : AstFunctionAnnotation \{\}\n")
+    write_at(t, root, "{m}/dasllama/toy_classes.das", toy_stamps())
+    write_at(t, root, "{m}/dasllama/toy_engine.das", toy_user("serve",
+        ["enc_used_cell", "enc_used_owed", "enc_used_bare", "ensure_built_only", "enc_built_cell"],
+        "require ?das_metal dasllama/toy_metal_classes\n\nvar g_tok = enc_global_used()\n"))
+    write_at(t, root, "{m}/dasllama/toy_metal_classes.das", metal_head
+        + "require dasllama/dasllama_kernel_access\n\n"
+        + "[kernel_stamp(name = \"m_used\", lens = \"[metal_dispatch]\")]\n"
+        + "def enc_m_used() \{\n\}\n")
+    write_at(t, root, "{m}/dasllama/toy_metal_engine.das", "options gen2\n\n"
+        + "require dasllama/toy_metal_classes\n\ndef serve_m() \{\n    enc_m_used()\n\}\n")
+    write_at(t, root, "{m}/harness/toy_harness.das", toy_user("drive", ["enc_harness_used"]))
+    write_at(t, root, "{m}/benchmarks/deep/toy_bench.das", toy_user("bench", ["enc_bench_used"]))
+    write_at(t, root, "{m}/performance/toy_perf.das", toy_user("perf", ["enc_perf_used"]))
+    write_at(t, root, "{m}/tests/run.das", TOY_RUNNER)
+    write_at(t, root, "{m}/tests/test_toy_kernels.das",
+        toy_test("test_cell", ["pick_cell", "enc_tests_only", "ensure_built_cell"]))
+    write_at(t, root, "{m}/tests/test_toy_model.das", toy_test("test_model", ["enc_used_bare"]))
+    write_at(t, root, "{m}/tests/failed_toy.das", "options gen2\n\nthis is no program\n")
+    write_at(t, root, "{m}/KERNEL_CELLS_OWED.txt", TOY_OWED)
+    write_at(t, root, "{m}/census_main.das", "options gen2\n\nrequire KERNEL_CENSUS\n"
+        + "require dastest/review_gate\n\n[export]\ndef main() : int \{\n"
+        + "    check_kernel_census(has_value(get_command_line_arguments(), \"--write-list\"))\n"
+        + "    return gate_verdict(\"toy census\")\n\}\n")
+    write_at(t, root, "probe_vulkan.das",
+        "options gen2\n\nrequire vulkan\n\n[export]\ndef main() \{\n\}\n")
+    var err : string
+    let census = "{m}/KERNEL_CENSUS.das"
+    t |> success(copy_file(path_join(tree, census), path_join(root, census), true, err),
+        "copied the real census")
+}
+
+[test(description = "the kernel census on a planted tree finds a stamp only tests reference, one nothing references, one the engine only builds, a used stamp with no cell off the list and one a test only builds, counts a use from the engine, the harness, a benchmark, performance/ and a global, a twin through its base and a cell only in a kernel suite's file, leaves out an expected-failure test and the files of a module the build lacks, flags an owed line that names no stamp, an unused one and one with a cell where its home is built, and rewrites the list to the used stamps with no cell", timeout = 1200)]
+def test_kernel_census_fixture(t : T?) {
+    let tree = getcwd()
+    let fixture = repo_fixture(t, "modules/dasLLAMA/KERNEL_CENSUS.das", "review_kernel_census")
+    if (empty(fixture)) return
+    make_census_fixture(t, tree, fixture)
+    let git_ok = (run_in(fixture, ["git", "init", "-q"]).rc == 0
+        && run_in(fixture, ["git", "add", "-A"]).rc == 0)
+    if (!git_ok) {
+        t |> success(rmdir_rec_result(fixture) is value, "fixture removed")
+        t |> skip("git cannot make a repository here")
+        return
+    }
+    let main_at = path_join(fixture, "modules/dasLLAMA/census_main.das")
+    var inscope driver <- ["-project_root", fixture, main_at]
+    let vulkan = spawn_at(fixture, [path_join(fixture, "probe_vulkan.das")]).rc == 0
+    let red = spawn_at(fixture, driver)
+    t |> equal(1, red.rc, "the planted tree is red: {red.out}")
+    let unused = ("is unused - the engine, the harness and the benchmarks reference none of its "
+        + "functions")
+    for (want in ["stamp 'used_bare' has no kernel cell", "stamp 'built_cell' has no kernel cell",
+            "stamp 'tests_only' {unused}, only tests reference it",
+            "stamp 'orphan' {unused}, nothing references it",
+            "stamp 'built_only' {unused}, nothing references it"]) {
+        t |> success(find(red.out, want) >= 0, "{want}: {red.out}")
+    }
+    for (want in ["'vulkan:ghost' names no stamp of the engine",
+            "'vulkan:orphan' is unused - remove the line",
+            "'vulkan:used_cell' has a kernel cell now"]) {
+        t |> equal(vulkan, find(red.out, want) >= 0,
+            "a list line is read where its home is built - {want}: {red.out}")
+    }
+    let count = vulkan ? 8 : 5
+    t |> success(find(red.out, "toy census: {count} finding(s)") >= 0,
+        "no other finding: {red.out}")
+    var inscope write_args := driver
+    write_args |> push_from(["--", "--write-list"])
+    let wrote = spawn_at(fixture, write_args)
+    t |> equal(0, wrote.rc, "writing the list reports nothing: {wrote.out}")
+    let listed = fread(path_join(fixture, "modules/dasLLAMA/KERNEL_CELLS_OWED.txt"))
+    if (vulkan) {
+        for (want in ["used_owed", "used_bare", "twin", "harness_used", "bench_used", "perf_used",
+                "global_used", "built_cell"]) {
+            t |> success(find(listed, "{want}\n") >= 0, "the written list holds {want}: {listed}")
+        }
+        for (gone in ["ghost", "orphan", "used_cell", "tests_only", "built_only"]) {
+            t |> success(find(listed, "{gone}\n") < 0, "the written list drops {gone}: {listed}")
+        }
+    }
+    t |> success(find(listed, "[metal]\nm_used\n") >= 0, "the Metal home's line stays: {listed}")
+    t |> success(find(listed, "[accelerate]") < 0,
+        "a module with no stamps gets no group: {listed}")
+    let after = spawn_at(fixture, driver)
+    t |> equal(1, after.rc, "the unused stamps stay findings: {after.out}")
+    t |> success(find(after.out, "toy census: 3 finding(s)") >= 0,
+        "the three unused stamps alone: {after.out}")
     t |> success(rmdir_rec_result(fixture) is value, "fixture removed")
 }

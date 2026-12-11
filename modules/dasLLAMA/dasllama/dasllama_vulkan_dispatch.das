@@ -199,6 +199,7 @@ class VkDispatch : AstStructureAnnotation {
             if (!add_generated(at, "{scan.base}`census", new TypeDecl(at = at, baseType = Type.tVoid), body) $(var fn : Function?) {
                     fn.flags.init = true
                     fn.flags.privateFunction = true
+                    tag_stamp(fn, VK_WORDS.lens, scan.base)
                 }) {
                 errors := "[vk_dispatch] {scan.base}: failed to add the census [init]"
                 return false
@@ -263,6 +264,7 @@ class VkDispatch : AstStructureAnnotation {
             return false if (!lens_params(fn, at, args, scan, VK_WORDS, errors))
             fn.body = make_expression_block(body)
             fn.body |> force_at(at)
+            tag_stamp(fn, VK_WORDS.lens, scan.base)
             if (!(compiling_module() |> add_function(fn))) {
                 errors := "[vk_dispatch] {scan.base}: failed to add enc_{scan.base}"
                 return false
@@ -331,7 +333,9 @@ class VkDispatch : AstStructureAnnotation {
         body |> push(mk_if_do(at, mk_not(at, new ExprField(at = at, value = mk_gvar(at, gname), name := "ready")), ci))
         body |> push(mk_if_do(at, mk_not(at, pm), cp))
         body |> push(mk_ret_bool(at, true))
-        if (!add_generated(at, "ensure_{scan.base}", new TypeDecl(at = at, baseType = Type.tBool), body) $(var _fn : Function?) {}) {
+        if (!add_generated(at, "ensure_{scan.base}", new TypeDecl(at = at, baseType = Type.tBool), body) $(var fn : Function?) {
+                tag_stamp(fn, VK_WORDS.lens, scan.base, "", "", true)
+            }) {
             errors := "[vk_dispatch] {scan.base}: failed to add ensure_{scan.base}"
             return false
         }
@@ -388,6 +392,7 @@ class VkDispatch : AstStructureAnnotation {
         if (!add_generated(at, "{scan.base}`alt", new TypeDecl(at = at, baseType = Type.tVoid), body) $(var fn : Function?) {
                 fn.flags.init = true
                 fn.flags.privateFunction = true
+                tag_stamp(fn, VK_WORDS.lens, scan.base, "alt_of", alt_of)
             }) {
             errors := "[vk_dispatch] {scan.base}: failed to add the alternate [init]"
             return false
@@ -427,6 +432,7 @@ class VkDispatch : AstStructureAnnotation {
         if (!add_generated(at, "{scan.base}`twin", new TypeDecl(at = at, baseType = Type.tVoid), body) $(var fn : Function?) {
                 fn.flags.init = true
                 fn.flags.privateFunction = true
+                tag_stamp(fn, VK_WORDS.lens, scan.base, "wg_twin_of", twin_of)
             }) {
             errors := "[vk_dispatch] {scan.base}: failed to add the twin [init]"
             return false

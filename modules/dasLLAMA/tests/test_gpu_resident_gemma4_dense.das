@@ -16,7 +16,6 @@ require _parity_cells   // parity_gemma4_12b_cut_cell: the Q4_K_M cut's pinned C
 require _metal_matrix_cells   // the Metal family matrix's hetero rows on the files' Metal forms
 require _metal_prefill_cells   // prefill_gemma4_12b_12l: the Q8_0 cut's Metal prefill cells
 require _metal_mtp_cells   // mtp_verify_metal: the Q4_K_M cut's served image's same-slab verify
-require _kernel_coverage_cells   // cov_zoo_c11_gemma4_12b: the kernel census's zoo row
 
 // gemma-4-12B Q8_0 (the dense carrier on the Q8_0 planes: the weightless v-norm, the V-from-K global layers beside
 // the sliding ones, the per-layer output scale, the final softcap and the suppressed ids). Its device cells run on
@@ -217,7 +216,7 @@ def test_gpu_resident_gemma4_dense_ppl(t : T?) {
 //! the parity row's context: a cut's parity stream runs at the context its full file's parity row loads at
 let private PARITY_CUT_CTX = 2048l
 
-[test(description = "On the whole-model driver gemma-4-12B-12L Q4_K_M's wide-head window chain and token command agree over 8 and 300 tokens within 6x the CPU chain's own prefill-versus-decode gap, the agreement form standing in for a CPU-referenced bar - on the CUDA driver too, with every position of both paths served; on the parity-pinned CPU form, on every box, fed the 12B's reference greedy stream after the 1492-id count every reference id keeps within 3% of its row's top logit, the stream one step late outside; on the Metal home's blob twin, one load on a das_metal build, a prompt, a continuation and a batched step feed the kernel census; on its served image, one load on a das_metal build, the batch rail's same-slab verify rows read within 6.0 of the single steps' with no decline; each form loads once")]
+[test(description = "On the whole-model driver gemma-4-12B-12L Q4_K_M's wide-head window chain and token command agree over 8 and 300 tokens within 6x the CPU chain's own prefill-versus-decode gap, the agreement form standing in for a CPU-referenced bar - on the CUDA driver too, with every position of both paths served; on the parity-pinned CPU form, on every box, fed the 12B's reference greedy stream after the 1492-id count every reference id keeps within 3% of its row's top logit, the stream one step late outside; on its served image, one load on a das_metal build, the batch rail's same-slab verify rows read within 6.0 of the single steps' with no decline; each form loads once")]
 def test_gpu_resident_gemma4_prefill_vs_decode(t : T?) {
     return if (!family_on(t, "gemma4"))
     let cuda = gpu_want_cuda()
@@ -232,9 +231,6 @@ def test_gpu_resident_gemma4_prefill_vs_decode(t : T?) {
     if (!empty(gaps)) {
         forms |> push(device_form())
     }
-    if (any_arm_on(fixed_array("coverage"))) {
-        forms |> push(metal_form(ctx = KERNEL_COVERAGE_CTX))
-    }
     let verify = mtp_verify_gemma4_12b_cut()
     var verify_arms <- mtp_verify_arms(verify.tag)
     if (any_arm_on(verify_arms)) {
@@ -248,9 +244,6 @@ def test_gpu_resident_gemma4_prefill_vs_decode(t : T?) {
             dev_ran ||= on_device_home(form)
             if (form.metal_image) {
                 mtp_verify_metal(t, m, form, verify)
-                return
-            } elif (form.on_metal) {
-                coverage_zoo_metal(t, m, form, cov_zoo_c11_gemma4_12b())
                 return
             }
             if (on_cut_parity_form(form)) {

@@ -162,14 +162,6 @@ by `--category`: its files are never planned, fetched or missing there, and the 
 `mtp`, `gpu-kernels`, `image-vulkan`, `model-free`, `stocked`, `wasm` and `examples`. The Mac model cells sit on
 the llm area's blocks, reached by `--area llm --arm <token>`.
 
-Every run but a `--category` run and the `model-free`, `gpu-kernels` and `wasm` suites (`census_verdict_owed`)
-appends the census verdict, `test_kernel_coverage.das` (`CENSUS_VERDICT`), as its last child: each child writes its
-kernel census into the run's census folder (`DASLLAMA_KERNEL_CENSUS_DIR`), and the verdict reads them merged. The
-verdict asserts the distinct-kernel floor only on a whole run - every standing area, no narrowing flag (an `--exclude`
-of the CUDA-only files alone, a fleet Vulkan home's, narrows nothing), no inherited
-`DASLLAMA_TEST_FAMILY` / `_ARMS` / `_CATEGORIES`, no file reported from an earlier pass and none failed
-(`census_whole`, `census_ran_whole`) - which the runner tells it through `DASLLAMA_KERNEL_CENSUS_WHOLE`.
-
 Beside the `test_*.das` files, the runner takes the `uncategorized*.das` files for test files by their name prefix: the three
 are model-free and sit in the `model-free` suite.
 
@@ -1082,64 +1074,10 @@ load mints the home's lane off the gguf and serves it on the whole-model driver 
 trimmed, no planar family on the host (`holds_planes`) - while the CPU lane keeps its size and time; a skip where the driver
 declines the model.
 
-The kernel coverage census (`test_kernel_coverage.das`, the verdict a run appends as its last child, the verdict code, blind
-lists and pick tables in `_kernel_census.das`; its rows the cells of `_kernel_coverage_cells.das` on the carriers' blocks, the Zapformer's row
-(`coverage_tower_gigaam_zap_vulkan`) on the model its device encode cell mints in memory -
-a Vulkan model or routed row on the block's census form (`vk_census_form`: the planes kept on the host, which the row's f32
-sessions read), a codec row on the mirror form asking its codec;
-the verdicts take no arm; the rows' arm is `coverage`, and `coverage-vk` = the vulkan SERVING census - needs a vulkan device + `DASLLAMA_GPU=1` + `DASLLAMA_MODELS_DIR`, MoE rows
-on every run - the Qwen1.5-MoE Q8_0 and Q4_K_M mint's four-block cuts, the Qwen3-30B Q4_K_M and UD-IQ2_XXS seven-block
-cuts, each load asserting its blocks: the resident MoE block's s stamps (the 32-row column) and e stamps (the
-128-row column) on the expert planes those files carry; an e stamp no cell of a whole run dispatches is a
-`VK_CENSUS_NEVER_DISPATCHED` entry in `_kernel_census.das` naming its kernel-unit cell; an entry some rows dispatch
-on one kind of device and no row reaches on another has a `VK_CENSUS_PICK_CONDITIONAL` line too, naming the driver pick
-that tells the two apart - the int8 columns (`vk_mmq_any`), whose carriers are the four routed rows, and the KHR row stride
-(`khr_row_stride`: a KHR-mode device pads the DeltaNet rows' f16 feeds, which `tower_clamp_cvt_s_cls` lands), whose carriers
-are the two DeltaNet rows (C60, C61) - a cm2-mode device's mode sweep runs no DeltaNet vehicle in the KHR mode: where the pick does not hold the entry counts no dispatch, where it holds and every
-carrier row ran it counts one, and where it holds and a carrier row did not run (a family filter, a category run, an
-absent file) it skips by name; an entry no census row dispatches, and the stocked files dispatch on one kind of device alone,
-has a `VK_CENSUS_PICK_CONDITIONAL` line naming a device pick - a fact of the device itself (its coopmat mode, a vendor rule, a
-shared-memory cap; `VK_DEVICE_PICKS` lists them), which every Vulkan census file of a process with a device up flags under
-`@vk_device.`: where the pick does not hold the entry counts no dispatch, and where it holds a whole run holds the entry to a
-counted dispatch and any other run skips it by name, its carriers being the stocked files; the
-TTS classes are dispatched by `cov_tower_styletts2` and `cov_tower_pocket` on their carriers, the Zapformer's front, gate and
-shifted Swish classes and gigaam's tap-major depthwise conv by `coverage_tower_gigaam_zap_vulkan` on the Multilingual-v2 e2e
-transducer's Vulkan q8 image, their
-kernel cells the `test_vulkan_tts_*` files, and a box without the carriers reads them at zero - a
-warning, never an entry; the Bergamot translation driver's five classes (`nmt_*_cls`) are `VK_CENSUS_NEVER_DISPATCHED`
-entries - the serving census loads no translation model, and its Bergamot row (`cov_tower_bergamot`, ru-en tiny minted in
-memory) serves on the Metal seat alone - their kernel cells `test_vkt_nmt` and `test_vkt_nmt_attn`;
-the K/V mirror's block codecs ride two carriers under q8_0 and tq4 (`vk_cov_codecs`: Qwen2.5-0.5B
-Q8_0 for the four-head slab, gemma-2-2b Q8_0 for the two-head slab) - a prefill and two decode
-steps each, reaching the staged stores, the shadows, the codec attention stamps and tq4's
-un-rotation; a pass skips by name on a carrier the engine serves no cache of that codec on
-(`kv_codec_serving_why`: tq4 on Qwen2.5's biased attention), and tinyllama Q8_0 under tq4 carries tq4's
-four-head slab; the sink stamps over a codec mirror are `VK_CENSUS_NEVER_DISPATCHED` entries;
-every prefill tile family is reached through the qwen3 Q8_0 and Q4_K_M and the 1B llama
-requants, machine-local like the other fixtures - the `-local` ones are
-minted from the bartowski Q8_0 with `llama-quantize --allow-requantize [--imatrix llama32_1b.imatrix] <q8> <out> <type>` (the IQ2/IQ3 types need the imatrix; the exact recipes are the catalog rows in `performance/model_specs.das`) - each
-swept under the coopmat modes its planes have twins in: all five for q8 and q40, the box's mode,
-mm and sdot4 for the other kq formats; an f16 or int8 leg asks the driver's batch tile router for its twin stamp before
-the load and skips by name where the device declines it) is the KERNEL COVERAGE census (the census obligations are
-`../REVIEW_GPU_KERNEL_CLASSES.md`'s and `REVIEW.md`'s): the dispatches of every cell of the run's test processes,
-merged - the carriers swept across format/graph/batch/KV axes - then a
-report of per-kernel dispatch counts with LOUD WARNINGS for compiled-but-never-dispatched
-kernels - never an auto-dead verdict. A zero means "nothing this run's cells dispatched it",
-never "unreachable". A kernel's dispatch predicate can be satisfiable by a servable model,
-quant, or shape nobody stocks locally, and by any family registered later. So before a kernel
-is deleted, the census only points the reachability audit of that predicate; it never settles
-it. Small-tier warnings for kernels whose carriers sit above the tier
-(the qwen3moe and qwen2moe rows) are expected - those carriers' cells serve only under `DASLLAMA_PARITY_FULL=1`,
-while the suppress list, the mx4 expert stacks and the Q4_0 routed plane serve on the small tier through the
-gemma-4-12B, gpt-oss and gemma-4-26B cuts;
-the served-count floor is asserted only on a whole run (`DASLLAMA_KERNEL_CENSUS_WHOLE`). The vulkan
-census's device-free rail unit is `test_vulkan_kernel_coverage_rail` (`test_gpu_serving_declines.das`); the serving
-vulkan census runs on the PC box.
-
 ## Metal kernel gates
 
 The `kernels` suite (test_metal_{prefill,decode,rope,gemv,misc,attn,gemm}_kernels - model-less
-per-class CPU-oracle units covering the FULL metal kernel census, ~2-3 min) takes one arm
+per-class CPU-oracle units, ~2-3 min) takes one arm
 token, `kernels` (`--suite kernels --arm kernels`), which runs every cell. A gate dispatches
 through the builder `[metal_dispatch]` generates for its class: `stamp_of(@@<builder>)` gives the
 pipeline compiled from that class's kernel source, a seat into the pipeline global the builder
@@ -1271,8 +1209,7 @@ fixture centred off tanh's saturation, asserted); and `st2_stored_conv_gates`, e
 tile carries - forward, exact and transposed over a Q8_0 plane and over each K-quant member - against the conv in double
 over the plane's own dequant. Each carries a poisoned input. The chain's other stamps -
 the elementwise rows, the AdaIN pair, the attention rows, the source, the STFT pair - are the Metal rail's,
-held by `test_metal_tts_kernels.das`. The census row is one synthesis each
-on kitten-nano (the ONNX law's stamps) and kokoro-82m (the torch law's) on the file's planes (`cov_tower_styletts2`). The parakeet
+held by `test_metal_tts_kernels.das`. The parakeet
 front's cells (the same file): the first conv as the chain the fronts run - the shared im2col at one
 channel, the f16-staged GEMM over the [ch][32] tap panel, the bias-and-ReLU rows - on an 11 x 10 image - odd along one axis, even along
 the other, so each edge drops its own taps - against the in-test loop, the sums asserted to take
@@ -1319,9 +1256,7 @@ file): the rows rope over a row stride from a column with the tables bound at a 
 rope-and-store kernel's f32 stamp at the frame loop's binds (no bias, the whole head, the tables and the
 caches at the position's row) against `rope_rows` with the caches' sentinel rows, and the add-and-norm at a
 width under the threadgroup and one past it; the chain's row copies, attention row and row GEMVs are the Metal
-rail's stamps, held by `test_metal_tts_kernels.das`. The census row is one Pocket
-codec pass over synthetic latents and one spoken line on the f16 file, then one spoken line on
-the kq file so the stored row GEMV's stamps count (`cov_tower_pocket`). Shared fixtures - the `MetalCell`
+rail's stamps, held by `test_metal_tts_kernels.das`. Shared fixtures - the `MetalCell`
 record (the Vulkan `CellPlanes` verbs: `in_` / `in_plain` / `out_` / `out_words` / `io_`, `plane_run` /
 `plane_as` / `plane_upload` / `plane_refill`, `cell_record`, `with_metal_cell`), `queue_record`
 (`cell_record` over a bare queue), `check_buf` (a
@@ -1788,7 +1723,7 @@ cell in the first: `gpu-kernels` (no model; a Vulkan device, else skips; the fiv
 `test_vkd_lens_stand_in_gates` - a compile-only child a case: ten misuses of `subgroup`, `alt_of`, `alt_bit` and `wg_twin_of`
 each refused by its own text, an alternate and a twin that repeat their primary's dispatch surface compiling - and the flash
 ladders' refusal cell `test_vkd_fa_stamp_refusals` need only the dasVulkan module): the
-per-class CPU-oracle units of the Vulkan kernel census (`_vkd_oracles.das` runs the class methods on the CPU as the
+per-class CPU-oracle units of the Vulkan kernel classes (`_vkd_oracles.das` runs the class methods on the CPU as the
 oracle; `_vkd_toy.das` is the `[vk_dispatch]` bring-up fixture; `_vk_kq_fixtures.das` holds the
 synthetic K-quant expert stacks in the tier's device layout for `test_vulkan_tier` and `test_vulkan_moe_cm2`, and
 `vulkan_home_skipped`, the skip of the cells of `test_vulkan_tier` and `test_vulkan_moe_cm2` that need the Vulkan home's seats,
@@ -3164,7 +3099,7 @@ prompt and a recorded step, an unskipped step dispatching the decode attention (
 where it dispatches the q8 GEMV (`q8_gemv_cls`) - the control -, a step under the home's kernel skip
 (`set_vulkan_kernel_skip`, under the CUDA ask `set_cuda_kernel_skip`, the captured graphs dropped) naming the attention
 dispatching none of it and the GEMV anew, and, the skip cleared, a step dispatching the attention again, each by the home's
-coverage census. The 1B Q8_0 and Q4_K_M blocks each carry a segment form (`device_form(regions = 2l, host = true,
+dispatch counts. The 1B Q8_0 and Q4_K_M blocks each carry a segment form (`device_form(regions = 2l, host = true,
 pf_window_rows = SEG_WINDOW)`) running the segmented window's cells (`_segment_cells.das`, its entry below). The 1B Q8_0
 block's default form also runs the last layer's FFN slice (`last_layer_slice_cell`, `_ffn_slice_cells.das`) after its
 feeds, and its q8 uncached CPU form, on every box, `chat_llama32_cells` (`_chat_cells.das`) and `mlx_llama_1b_8bit_cell`
@@ -3189,8 +3124,7 @@ windows on the Vulkan home, 40 tokens on the CUDA home, plus eight steps - sits 
 (`f32_form`) than the CPU q8 chain does (`lowbit_within`, `f32_chain_witness` at `LOWBIT_F32_DIST_REL` 1.0, the
 one-step-off rows the control), the CUDA driver serving every position; TriLM's story feed on the device, after the block,
 sits within the dense bar of the box backend's (`trilm_story_within`, the one-step-off rows the control), both forms'
-greedy continuations logged (`log_gen_texts`). On the Vulkan home each 1B mint's block also carries the coverage census's
-coopmat mode sweep (`sweep_forms`: the default form, KHR and sdot4). `test_gpu_resident_smollm2`
+greedy continuations logged (`log_gen_texts`). `test_gpu_resident_smollm2`
 and `test_gpu_resident_tinyllama` are CPU-only blocks, on every box, of cells the topic files' fixture modules hold (their
 entries name the cells): SmolLM2-135M at 512 positions - on its q8 form the scheduler's cells, `batch_decode_codec_cells`,
 `batch_decode_row_refuses_cell`, `kv_q8_prefill_vs_decode_cell`, `kv_nvfp4_prefill_vs_decode_cell`, `kv_paged_q8_cell`, `fused_attn_chain_cell` where the
@@ -4587,8 +4521,7 @@ dump's language - English on jfk, Russian on
 ru_short and ru_mid, `auto` on the `<kind>_auto` sets - its stages (`zap_dev_stages`) adding each FiLM (a `film` stop
 naming the FiLM) and the late fusion's input and hidden rows, the Multilingual bars (`ZAP_DEV_ML_*`), and the language
 rows' uploads (`zap_device_lang_uploads`: one a slot change, none for a second encode on the same language, its rows equal
-bit for bit, the Russian rows off the English ones), and on the e2e carrier's q8 lane the Vulkan census row C71
-(`coverage_tower_gigaam_zap_vulkan`: jfk encoded and decoded);
+bit for bit, the Russian rows off the English ones);
 `test_gigaam_ml2_refusals` the Zapformer staging over copies of the Multilingual K-quant carrier refusing an F16
 language tensor and an unknown default language by name, an unchanged copy staging, and over edited copies
 (`gguf_edited_copy`: `ML_CUTS`, a late fusion weight renamed away, a one-axis embedding table, a late fusion weight of the
@@ -5007,8 +4940,7 @@ dropping a climb, an absolute, a drive and a backslash path and the bare `.gguf`
 given by `--free-gb`, stops on its `DISK` line with no child started; `test_spec_walk_census`: the parity walker's rows - a category's under its run alone - are in the census;
 `test_run_census_reads_once`: over every standing area, a census, each child's opened files and pass stamp and the
 model list read no source and stat no model path twice, a second census reads nothing, the `DISK` line says the counts;
-`test_census_inherited_dry_run`: a whole-area dry run under an inherited family, arm or category filter hands the census
-verdict no whole knob; `test_list_missing`: `--list-missing` prints a `<path>\t<files>` line a file alone, a subfolder's path among them,
+`test_list_missing`: `--list-missing` prints a `<path>\t<files>` line a file alone, a subfolder's path among them,
 starting no child; `missing_opened` leaves a category's file out of a run naming no category and another family's out
 of a family run; `test_incomplete_kinds`: a `no-such-` name is no model, the plan's lines read back by kind, the
 selection a fetch takes without the runner-only flags, the REPORT's split by kind, the NEXT lines - fetch, make, and
@@ -6809,21 +6741,20 @@ opens under any filter - a tower, a fixture, a front-end pack or context model a
 `tts_postag.bin`, `tts_ctx_ru.gguf`), a decoder a cell of another family reads (the canary decoder) - and its own block carries
 `family_on`: `g2p` tags the English front-end packs' tests, `rustress` the Russian stress pack's and context model's.
 `REVIEW.das` (`check_family_tags`) holds every block to a row or to a `family_on` call ahead of it, in its function or in
-every function of the file that calls it. Family tokens: `llama` (the llama blocks' decode, prefill, support-matrix and
-coverage cells, plus the image `smol`, `untied`, `metal` and `metal-untied` arms and the `image-vulkan` `vulkan` arm),
+every function of the file that calls it. Family tokens: `llama` (the llama blocks' decode, prefill and support-matrix
+cells, plus the image `smol`, `untied`, `metal` and `metal-untied` arms and the `image-vulkan` `vulkan` arm),
 `qwen2`, `qwen3`, `phi3`,
 `gemma2`, `gemma3`, `gemma4`, `qwen3moe`, `gemma4moe`, `gptoss`, `qwen35`, `qwen35moe`, `qwen2moe`, `qwen4exp` (the support-matrix family cells; `qwen35` also tags `test_vulkan_mint.das`, `_metal_batched_cells.das`'s Qwen3.5 cells and the `dflash-27b-*` arms of `test_dflash_drafter.das`; `qwen3` and `qwen35` also tag the chat decoder cells of `test_nmt.das`; `gemma3`, `gemma4`, `gemma4e`, `qwen2` and `qwen3` the image chat decoder cells under the vision tower blocks - the Qwen2.5-Omni-3B decoder is `qwen2`'s, the Qwen3-VL 4B and Qwen3-Omni decoders `qwen3`'s), `gemma`,
 `ultravox`, `whisper`, `voxtral`, `parakeet`, `gigaam`, `qwen3a`, `canary`, `gemma4a` (image suite arms, and each
 family's tower blocks in the audio test files), `qwen2a` (the Qwen2-Audio tower's block), `qwen25a` (the Qwen2.5-Omni
 audio towers' blocks),
-`gemma3v`, `qwen25v`, `qwen3v` (the coverage census tower rows and each family's tower blocks in the vision test files; `gemma3v` also the image suite's `gemma3v` arm), `gemma4v` (the gemma4v and gemma4uv tower blocks, and the image suite's
+`gemma3v`, `qwen25v`, `qwen3v` (each family's tower blocks in the vision test files; `gemma3v` also the image suite's `gemma3v` arm), `gemma4v` (the gemma4v and gemma4uv tower blocks, and the image suite's
 `gemma4v`, `gemma4uv` and `gemma4uv-metal` arms), `kitten` (the image suite's
-kitten arm), `kokoro` (kitten and kokoro are two families of one architecture), `pocket` (the coverage census TTS rows; the three also their voice files' blocks in the tts area, by row), `g2p` (the English front-end packs' tests), `rustress` (the Russian stress pack's and context model's tests, and the stress models' blocks by row), `vad` (the coverage census silero VAD row, and the VAD's block by row), `bergamot` (the image suite's
-bergamot arm and the coverage census Bergamot row, ru-en tiny on the Metal seat; the students' blocks by row),
+kitten arm), `kokoro` (kitten and kokoro are two families of one architecture), `pocket` (the three's voice files' blocks in the tts area, by row), `g2p` (the English front-end packs' tests), `rustress` (the Russian stress pack's and context model's tests, and the stress models' blocks by row), `vad` (the VAD's block by row), `bergamot` (the image suite's
+bergamot arm; the students' blocks by row),
 `gemma4e` (support-matrix rows under `fam-gemma4e` - E2B Q8_0, Q4_K_M and
 Q4_0, small-tier always-on - what the rows assert is the
-support matrix's `fam-gemma4e` clause; plus the coverage-census E2B row; `gptoss`/`gemma4moe`/`qwen2moe`/`qwen3moe` carry census rows too - the `qwen2moe` and `qwen3moe`
-rows PARITY_FULL-gated, the `gptoss` and `gemma4moe` rows on their small-tier cuts).
+support matrix's `fam-gemma4e` clause).
 When profiling one family across formats, gate each round with
 `--arm <arms> --family <fam>` instead of the whole zoo. The family tag on a new
 model-loading block is `REVIEW.md`'s obligation.

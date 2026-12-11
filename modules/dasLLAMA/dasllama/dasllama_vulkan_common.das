@@ -3549,7 +3549,7 @@ var g_kernel_access : table<string; uint2>   // kernel name -> (read-bindings, w
 var @scratch g_pipe_access : table<uint64; uint2>     // VkPipeline -> (read-bindings, write-bindings)
 var @scratch g_set_bits : table<uint64; SetBits>      // VkDescriptorSet -> per-binding region-bit masks
 var @scratch g_pipe_names : table<uint64; string>   // VkPipeline -> kernel name (the coverage census)
-var @scratch g_vk_kcov : table<uint64; int64>       // VkPipeline -> dispatches (REVIEW: "A new GPU kernel ships with a small model in the kernel coverage suite")
+var @scratch g_vk_kcov : table<uint64; int64>       // VkPipeline -> dispatches: a cell's witness that its steps ran on a named stamp
 var private g_vk_kcov_retired : table<string; int64>   //! kernel name -> the dispatches of its pipelines whose handle another pipeline took since
 
 struct SetBits {
@@ -4215,12 +4215,6 @@ def public vk_kernel_coverage_of(kernel : string) : int64 {
 def public vk_kernel_coverage_reset {
     g_vk_kcov |> clear()
     g_vk_kcov_retired |> clear()
-}
-
-//! Log the census (`kernel_coverage_report`): every seeded kernel, a never-dispatched one warned.
-def public vk_kernel_coverage_report {
-    var inscope cov <- vk_kernel_coverage()
-    kernel_coverage_report("vulkan", "seeded kernels", cov)
 }
 
 //! DASLLAMA_VK_HAZARD_PARANOID: barrier before every node

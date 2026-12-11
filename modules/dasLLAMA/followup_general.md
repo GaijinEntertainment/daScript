@@ -545,12 +545,6 @@
     (dormant by the box discipline). Done = the probe stamps `off` unless a session is live
     (a connected-client check per product), with the value naming the product only then.
 
-55. **The kernel-coverage census has no tower carrier.** `tests/_kernel_coverage_cells.das`'s
-    zoo is text-decoder-only, so the tower/ASR kernel classes (the tower flash, win-attn,
-    kv_hc, row_gather, the g4a/cn/q3a chain families, the q3v stem) ride
-    `CENSUS_NEVER_DISPATCHED` with reasons instead of census rows. Done = a tower carrier in
-    the zoo dispatches them and the never-dispatched entries move onto real rows.
-
 56. **Four servable capabilities have no board cell.** The canary Q8_0 decoder lane, the
     canary Metal FastConformer tower, the gemma4a/qwen3a chat-decoder Metal rail, and the
     qwen25v Metal tower shipped cell-less; `gen_bench_records.das`'s
@@ -606,7 +600,7 @@
     witnesses prove tower + wdec service, not WHICH variant served: a garble control on the
     tensor QK body did not move whisper-tiny's transcripts, so tiny's hs=64 attention likely
     never takes that route and the cell gates the crowned PIPELINE, not each twin.
-    `metal_kernel_coverage()` rows (the kcov census) are the per-variant witness - assert
+    `metal_kernel_coverage()` rows (the per-kernel dispatch counts) are the per-variant witness - assert
     the expected crowned entries' counts moved, once the cell picks a carrier whose shapes
     actually ready the tensor variants.
 
@@ -2447,7 +2441,7 @@
     the one-window arm of the Q4_K_M file in both homes' files at the llama bar.
 271. **The tq4 sink decode stamps of both homes have no carrier.** The one sink carrier, gpt-oss, carries a Q/K/V bias,
     which steps a tq4 ask down to q8_0 by the serving rule, so the Vulkan and the CUDA home's tq4 sink stamps of the decode
-    attention dispatch for no model. Done = the stamps deleted on both homes with their census rows, or a sink carrier
+    attention dispatch for no model. Done = the stamps deleted on both homes with their kernel cells, or a sink carrier
     without the bias minted and a cell over it.
 272. **The records rig's `cuda` leg has no board rows.** `gen_bench_records --legs cuda`
     (`ARCHITECTURE_MEASUREMENT_REFERENCE_ROWS.md#cuda-reference-rows`) exists and no `performance/records/<box>.json`

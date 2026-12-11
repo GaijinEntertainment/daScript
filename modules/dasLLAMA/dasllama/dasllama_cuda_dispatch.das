@@ -78,7 +78,9 @@ class CudaDispatch : AstStructureAnnotation {
                 mk_if_do(at, mk_not(at, new ExprField(at = at, value = mk_gvar(at, gname), name := "ready")), ci),
                 mk_if_do(at, mk_not(at, made), cf),
                 new ExprReturn(at = at, subexpr = made2))
-            if (!add_generated(at, "ensure_{scan.base}", new TypeDecl(at = at, baseType = Type.tBool), body) $(var _fn : Function?) {}) {
+            if (!add_generated(at, "ensure_{scan.base}", new TypeDecl(at = at, baseType = Type.tBool), body) $(var fn : Function?) {
+                    tag_stamp(fn, CUDA_WORDS.lens, scan.base, "", "", true)
+                }) {
                 errors := "[cuda_dispatch] {scan.base}: failed to add ensure_{scan.base}"
                 return false
             }
@@ -93,6 +95,7 @@ class CudaDispatch : AstStructureAnnotation {
             if (!add_generated(at, "{scan.base}`census", new TypeDecl(at = at, baseType = Type.tVoid), body) $(var fn : Function?) {
                     fn.flags.init = true
                     fn.flags.privateFunction = true
+                    tag_stamp(fn, CUDA_WORDS.lens, scan.base)
                 }) {
                 errors := "[cuda_dispatch] {scan.base}: failed to add the census [init]"
                 return false
@@ -122,6 +125,7 @@ class CudaDispatch : AstStructureAnnotation {
             return false if (!lens_params(fn, at, args, scan, CUDA_WORDS, errors))
             fn.body = make_expression_block(body)
             fn.body |> force_at(at)
+            tag_stamp(fn, CUDA_WORDS.lens, scan.base)
             if (!(compiling_module() |> add_function(fn))) {
                 errors := "[cuda_dispatch] {scan.base}: failed to add enc_{scan.base}"
                 return false

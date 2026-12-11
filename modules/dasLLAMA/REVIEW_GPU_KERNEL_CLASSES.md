@@ -123,53 +123,20 @@ bind; such a field either omits `@role` or names the access its body performs.**
 Metal nor the Vulkan lens orders a `weight` read after the write that refilled the buffer, and
 neither refuses the role on a field the body only reads.
 
-**A diff that adds a class any `[*_dispatch]` annotation declares under `dasllama/` that the
-engine's Metal, Vulkan or CUDA driver never compiles at any point of a run is a defect - the class
-moves into the file under `modules/dasLLAMA/benchmarks/` or `modules/dasLLAMA/tests/` that compiles
-it, and a class nothing compiles is deleted.**
-
 **A diff that deletes a GEMM form `DASLLAMA_CUDA_MMQ` selects between, on the ground that another form
 wins on every card measured, is a defect - move the knob's default instead and keep the loser
 compiled.** The winner
 is the card's and the driver's, not the kernels' - the same silicon favors the f16 tile under its
 Vulkan driver - so a card that flips the pick turns the pair into a per-box race, never a deletion.
 
-**A diff that adds a new census key a cell of a whole run dispatches names, in the PR body, that
-cell and its nonzero count for the key, read from a whole run's census on the key's backend.** A
-census key is a kernel name the census counts (its tables and its verdict
-`modules/dasLLAMA/tests/_kernel_census.das`) that the engine's Metal or Vulkan
-driver compiles at any point of a run; it is new when the pre-change tree does not compile it. A
-whole run is a `modules/dasLLAMA/tests/run.das` run of every standing area (every `AREAS` name but an
-on-demand one, `standing_areas`) that no flag or inherited filter narrows (`census_whole`); its census
-counts every cell of every test process the run starts.
+**A diff that changes a stamp listed in `KERNEL_CELLS_OWED.txt` - its class, its template body, or a site that dispatches
+it - must add the stamp's kernel cell and remove its line in the same change.** A stamp is a class a `[*_dispatch]`
+annotation declares under `dasllama/`. A kernel cell is a `[test]` in a file of the runner's `kernels`, `gpu-kernels` or
+`model-free` suite that dispatches the stamp on synthetic data, reaching it through test-folder code and the kernel files
+(`ARCHITECTURE_GPU.md#gpu-backends`), never through a model driver.
 
-**A diff that adds a new census key which no cell of a whole run on its backend dispatches, where a
-cell could - on a model a block loads for that backend - adds such a cell, in the same change, on the
-block that loads that model.**
-
-**A diff that adds a new census key which no cell of a whole run on its backend could dispatch - the
-model, the quant or the load shape sits outside what a whole run loads - names it in the blind-spot
-list of `modules/dasLLAMA/tests/_kernel_census.das`: `CENSUS_NEVER_DISPATCHED` for Metal,
-`VK_CENSUS_NEVER_DISPATCHED` for Vulkan.**
-
-**A blind-spot entry a diff adds, and a blind-spot entry that names a new census key by exact name
-or covers it by prefix, carries for each key it covers why no cell of a whole run dispatches it and
-the model-free test cell that dispatches it.**
-
-**A diff that adds a new Metal census key that is dispatched only under a crown (a kernel family a
-box's tune sidecar enables) adds, in the same change, either a cell of a whole run that pins the
-crown itself (`pin_metal_tensor_crowns`), or - for a key no cell of a whole run dispatches under a
-crown that cell pins itself - a `CENSUS_NEVER_DISPATCHED` entry plus a `CENSUS_CROWN_CONDITIONAL`
-entry naming the crown (both in `modules/dasLLAMA/tests/_kernel_census.das`); both entries
-spell the key exactly.** The census verdict's checks of each blind entry
-(`modules/dasLLAMA/tests/_kernel_census.das`) look the entry up by its exact text, and they count
-the dispatches of every key the entry is a prefix of.
-
-**A diff that adds a new Vulkan census key that a cell of a whole run dispatches on one kind of
-device and no cell of a whole run reaches on another adds, in the same change, a
-`VK_CENSUS_NEVER_DISPATCHED` entry plus a `VK_CENSUS_PICK_CONDITIONAL` entry naming the driver pick
-(the driver function that chooses the kernel at the dispatch site) that tells the two kinds apart,
-both in `modules/dasLLAMA/tests/_kernel_census.das` and both spelling the key exactly.**
+**A diff that adds a line to `KERNEL_CELLS_OWED.txt` for a stamp it does not add is a defect - add that stamp's kernel cell
+instead.**
 
 **Weakening any refusal a lens - the macro behind a `[*_dispatch]` annotation that derives each
 field's access and generates the builder - makes at compile time, or any cell that holds one, is a

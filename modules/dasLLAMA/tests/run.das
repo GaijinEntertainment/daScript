@@ -1104,7 +1104,7 @@ def private tune_vars(cfg : RunArgs) : array<tuple<name : string; value : string
 // cmd.exe has no VAR=val prefix — `set "VAR=val"&&` is the safe form (llvm_tune's tuner_cmd)
 //! `child_envs` over the run's tune variables `tune` (`tune_vars`), read once a run
 def private child_envs_of(cfg : RunArgs; win : bool; tune : array<tuple<name : string; value : string>>;
-                          media : bool = false; scratch : string = ""; census : string = "") : string {
+                          media : bool = false; scratch : string = "") : string {
     var envs = ""
     if (win) {
         envs = ((cfg.full ? "set \"DASLLAMA_PARITY_FULL=1\"&& " : "")
@@ -1130,10 +1130,6 @@ def private child_envs_of(cfg : RunArgs; win : bool; tune : array<tuple<name : s
     if (!empty(scratch)) {
         envs = win ? "{envs}set \"TEMP={scratch}\"&& set \"TMP={scratch}\"&& " : "TMPDIR=\"{scratch}\" {envs}"
     }
-    if (!empty(census)) {
-        envs = (win ? "{envs}set \"DASLLAMA_KERNEL_CENSUS_DIR={census}\"&& "
-            : "DASLLAMA_KERNEL_CENSUS_DIR=\"{census}\" {envs}")
-    }
     if (cfg.no_tune) {
         envs = env_ahead(envs, "DASLLAMA_IMAGE", "0", win)
     }
@@ -1150,9 +1146,8 @@ def private child_envs_of(cfg : RunArgs; win : bool; tune : array<tuple<name : s
 }
 
 // Non-private: test_run_suites.das pins the K/V start a `--poison-kv` run hands its children
-def child_envs(cfg : RunArgs; win : bool; media : bool = false; scratch : string = "";
-               census : string = "") : string
-    => child_envs_of(cfg, win, tune_vars(cfg), media, scratch, census)
+def child_envs(cfg : RunArgs; win : bool; media : bool = false; scratch : string = "") : string
+    => child_envs_of(cfg, win, tune_vars(cfg), media, scratch)
 
 //! stdout of a git command, "" when git is absent or the command fails
 def private git_lines(args : string) : array<string> {
@@ -2364,12 +2359,9 @@ def private child_stops(cfg : RunArgs; tag : string; chunk : array<string>; log_
 }
 
 //! `envs` the children's environment (`child_envs` with the scratch
-//! and census folders), `media` whether `files` are a media run
-//! alone, `census` the run's census folder ("" none) and whether the
-//! run covers every area whole
+//! folder), `media` whether `files` are a media run alone
 def private run_files(var disk : RunCensus; cfg : RunArgs; files : array<string>; image_arms : string; area_run : bool; envs : string;
-                      media : bool; census : tuple<census : string; whole : bool>;
-                      tune : array<tuple<name : string; value : string>>) : RunTally {
+                      media : bool; tune : array<tuple<name : string; value : string>>) : RunTally {
     let tmp = temp_dir()
     let win = get_platform_name() == "windows"
     let stamp_envs = child_envs_of(cfg, win, tune, media)   //! the scratch folder is where a child writes, no part of what it proves
@@ -2396,7 +2388,6 @@ def private run_files(var disk : RunCensus; cfg : RunArgs; files : array<string>
     var tally : RunTally
     for (rep in range(reps)) {
         let rep_tag = reps > 1 ? " rep {rep + 1}/{reps}" : ""
-        census_rep_open(census.census)
         var inscope chunks <- run_chunks(disk, cfg, files, area_run)
         for (chunk, at in chunks, count()) {
             let n = length(chunk)
@@ -2412,14 +2403,8 @@ def private run_files(var disk : RunCensus; cfg : RunArgs; files : array<string>
                 || await_child_models(disk, cfg, models, chunk, seat, tag, at, tally))
             let image_child = area_run && tag == "test_model_image.das" && empty(cfg.arm)
             let run_env = child_run_env(cfg, image_child ? image_arms : cfg.arm)
-            let census_child = chunk[0] == CENSUS_VERDICT
-            let ran_whole = census_child && census_ran_whole(census.whole, tally)
-            let census_env = census_child_run_env(ran_whole)
-            if (!empty(census_env)) {
-                to_log(LOG_INFO, "CENSUS whole: the verdict asserts the census floor\n")
-            }
-            let skip = census_child ? "" : skip_flags(disk, cfg, models, stamp_envs, chunk)
-            let cmd = "{envs}\"{exe}\"{disabled} -jit -module-cache {MODULE_CACHE} dastest/dastest.das --{file_args} --compile-threads {CHILD_COMPILE_THREADS} --timeout {tmo * n}{wall_flag}{cache_flag}{skip}{run_env}{census_env} > \"{log_path}\" 2>&1"
+            let skip = skip_flags(disk, cfg, models, stamp_envs, chunk)
+            let cmd = "{envs}\"{exe}\"{disabled} -jit -module-cache {MODULE_CACHE} dastest/dastest.das --{file_args} --compile-threads {CHILD_COMPILE_THREADS} --timeout {tmo * n}{wall_flag}{cache_flag}{skip}{run_env} > \"{log_path}\" 2>&1"
             to_log(LOG_INFO, "START {tag}{rep_tag}: {seat}: {cmd}\n")
             let t0 = ref_time_ticks()
             let mem0 = container_memory_events()
@@ -2441,30 +2426,6 @@ def private run_files(var disk : RunCensus; cfg : RunArgs; files : array<string>
     }
     return <- tally
 }
-
-//! a repetition's census folder emptied before its first child: the
-//! verdict reads this repetition's processes alone.
-//! Non-private: test_run_suites.das pins it
-def census_rep_open(census : string) {
-    return if (empty(census))
-    var why : string
-    rmdir_rec(census, why)
-    mkdir_rec(census)
-}
-
-//! whether the run reached its verdict child whole: `whole` (every
-//! standing area, nothing narrowing it, `census_whole`), no file of
-//! `tally` reported from an earlier pass and none failed.
-//! Non-private: test_run_suites.das pins it
-def census_ran_whole(whole : bool; tally : RunTally) : bool
-    => whole && tally.cached == 0 && tally.failures == 0
-
-//! the verdict child's `--run-env` pair of
-//! DASLLAMA_KERNEL_CENSUS_WHOLE where the run ran `whole`
-//! (`census_ran_whole`), else none.
-//! Non-private: test_run_suites.das pins it
-def census_child_run_env(whole : bool) : string
-    => whole ? " --run-env \"DASLLAMA_KERNEL_CENSUS_WHOLE=1\"" : ""
 
 let private WASM_RUN_JS = "modules/dasLLAMA/harness/wasm_mint/run.cjs"
 let private WASM_PACKAGE = "wasm_tests"
@@ -2718,10 +2679,8 @@ def private cuda_prewarm_ready(cfg : RunArgs; envs : string) : bool {
 }
 
 //! the run's executor: the wasm suite's one release, else the dastest
-//! children `whole` whether the run covers every area whole
-//! (`census_whole`)
-def private run_plan(var disk : RunCensus; cfg : RunArgs; files : array<string>; image_arms : string; area_run : bool;
-                     whole : bool) : RunTally {
+//! children
+def private run_plan(var disk : RunCensus; cfg : RunArgs; files : array<string>; image_arms : string; area_run : bool) : RunTally {
     var inscope tune <- tune_vars(cfg)
     for (e in tune) {   //! the test child's build reads the runner's own environment
         set_env_variable(e.name, e.value)
@@ -2745,11 +2704,9 @@ def private run_plan(var disk : RunCensus; cfg : RunArgs; files : array<string>;
         tally.failed_tags |> push("the test child's exe")
         return <- tally
     }
-    var inscope tested <- [for (f in files); f; where f != CENSUS_VERDICT]
-    let media = media_run(tested)   //! the verdict child loads no model: it makes no run less a media run
-    let census = has_value(files, CENSUS_VERDICT) ? census_folder() : ""
+    let media = media_run(files)
     let win = get_platform_name() == "windows"
-    let envs = child_envs_of(cfg, win, tune, media, g_env_test.scratch_dir, census)
+    let envs = child_envs_of(cfg, win, tune, media, g_env_test.scratch_dir)
     box_runtime_ready(cfg, envs)
     if (!cuda_prewarm_ready(cfg, envs)) {
         var tally : RunTally
@@ -2757,23 +2714,7 @@ def private run_plan(var disk : RunCensus; cfg : RunArgs; files : array<string>;
         tally.failed_tags |> push("the CUDA kernel prewarm")
         return <- tally
     }
-    let seat = (census = census, whole = whole)
-    var tally <- run_files(disk, cfg, files, image_arms, area_run, envs, media, seat, tune)
-    if (!empty(census)) {
-        var why : string
-        rmdir_rec(census, why)
-    }
-    return <- tally
-}
-
-//! a fresh folder for the run's census files under the run's scratch
-//! (DASLLAMA_SCRATCH_DIR, else the temp folder)
-def private census_folder() : string {
-    let base = empty(g_env_test.scratch_dir) ? temp_dir() : g_env_test.scratch_dir
-    let folder = path_join(base, "dasllama_census_{ref_time_ticks()}")
-    mkdir_rec(folder)
-    to_log(LOG_INFO, "CENSUS {folder} (DASLLAMA_KERNEL_CENSUS_DIR): the children's kernel census\n")
-    return folder
+    return <- run_files(disk, cfg, files, image_arms, area_run, envs, media, tune)
 }
 
 def operator +=(var a : RunTally; b : RunTally) {
@@ -2844,58 +2785,10 @@ def category_chunks(var disk : RunCensus; files : array<string>; per : int) : ar
 }
 
 //! the run's children: a category run's by suite, any other run's
-//! `batch_files` a child; the census verdict (`CENSUS_VERDICT`) where
-//! the run holds it a child of its own, the last
+//! `batch_files` a child
 def run_chunks(var disk : RunCensus; cfg : RunArgs; files : array<string>; area_run : bool) : array<array<string>> {
-    var inscope rest <- [for (f in files); f; where f != CENSUS_VERDICT]
-    var chunks <- (!empty(cfg.category) ? category_chunks(disk, rest, batch_files(cfg))
-        : child_chunks(disk, rest, batch_files(cfg), area_run))
-    if (length(rest) < length(files)) {
-        chunks |> emplace([CENSUS_VERDICT])
-    }
-    return <- chunks
-}
-
-//! the census verdict: every process of the run writes its kernel
-//! census into the run's census folder (DASLLAMA_KERNEL_CENSUS_DIR),
-//! and this file, run last, reads them merged
-let CENSUS_VERDICT = "modules/dasLLAMA/tests/test_kernel_coverage.das"
-
-//! whether the run's children write the census and the run plans its
-//! verdict: every run but a category run's - its categories' files
-//! alone - and the model-free, gpu-kernels and wasm suites', whose
-//! files load no model on a block
-def census_verdict_owed(cfg : RunArgs) : bool
-    => empty(cfg.category) && !has_value(["model-free", "gpu-kernels", "wasm"], cfg.suite)
-
-//! the test filters the runner inherits from its own environment
-//! (DASLLAMA_TEST_FAMILY, _ARMS, _CATEGORIES): a child reads any its
-//! command line does not set
-def private inherited_filters() : string
-    => g_env_test.test_family + g_env_test.test_arms + g_env_test.test_categories
-
-//! whether `exclude` leaves out a file a Metal or Vulkan census
-//! reads: any token past the CUDA-only files' (`CUDA_ONLY_EXCLUDE`),
-//! whose kernels dispatch on the CUDA home alone - a fleet's Vulkan
-//! home excludes exactly those
-def private exclude_narrows(exclude : string) : bool {
-    var inscope cuda_only <- split(CUDA_ONLY_EXCLUDE, ",")
-    var inscope asked <- split(exclude, ",")
-    return !empty([for (tk in asked); tk; where !empty(tk) && !has_value(cuda_only, tk)])
-}
-
-//! whether the run covers every standing area whole (`areas`, an area
-//! run's): no family, arm, category, changed-files, --only or --skip
-//! narrowing it, no --exclude past the CUDA-only files
-//! (`exclude_narrows`), and no filter `inherited` from the runner's
-//! environment - the census floor holds only there.
-//! Non-private:
-//! test_run_suites.das pins it
-def census_whole(cfg : RunArgs; areas : array<string>; inherited : string) : bool {
-    let narrowed = (cfg.changed || !empty(cfg.arm) || !empty(cfg.family) || !empty(cfg.category)
-        || !empty(cfg.only) || exclude_narrows(cfg.exclude) || cfg.skip > 0 || !empty(inherited))
-    var inscope standing <- standing_areas()
-    return !narrowed && empty([for (a in standing); a; where !has_value(areas, a)])
+    return <- (!empty(cfg.category) ? category_chunks(disk, files, batch_files(cfg))
+        : child_chunks(disk, files, batch_files(cfg), area_run))
 }
 
 //! what makes the run less than the plain run of its scope: a wall given by hand, the model-free suite's own wall lifted
@@ -3039,9 +2932,6 @@ def main() : int {
         to_log(LOG_ERROR, "--no-tune sets DASLLAMA_IMAGE=0 in every child, and the run owns the image arms {plan.image_arms} - drop --no-tune, or run those arms through --suite image --arm\n")
         return 2
     }
-    if (census_verdict_owed(cfg) && !has_value(plan.files, CENSUS_VERDICT)) {
-        plan.files |> push(CENSUS_VERDICT)
-    }
     var split <- run_exclusion(plan.files, cfg.exclude, child_disabled_modules())
     for (line in split.excluded) {
         to_log(LOG_INFO, "{line}\n")
@@ -3073,8 +2963,7 @@ def main() : int {
     var inscope missing_files <- log_missing_models(disk, cfg, only)
     let missing <- [for (m in missing_files); m.name]
     let area_run = !empty(areas) || cfg.changed
-    let whole = census_whole(cfg, areas, inherited_filters())
-    let tally <- run_plan(disk, cfg, only, plan.image_arms, area_run, whole)
+    let tally <- run_plan(disk, cfg, only, plan.image_arms, area_run)
     to_log(LOG_INFO, "{census_line(disk)}\n")
     //! --allow-missing says the box truly lacks them, and a dry run on another binary (--das) runs nothing of this tree:
     //! neither reads the plan

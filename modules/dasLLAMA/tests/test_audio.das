@@ -47,7 +47,6 @@ require _image_memory   // read_page_aligned: a host's own copy of an image
 require dasllama/dasllama_image   // with_image_destination: the cold mint's scratch path
 require ?cuda dasllama/dasllama_cuda_tower_fc   // cuda_gigaam_mel: gigaam's standalone device mel on the CUDA home
 require ?cuda dasllama/dasllama_cuda_common   // cud_kernel_census_of: the kq lane's tile census on the CUDA home
-require _kernel_coverage_cells   // coverage_tower_*_metal: the kernel census's tower encodes
 
 // Audio tower tests. The mel/gelu/filterbank tests are self-contained; the encoder tests
 // need the locally-converted Qwen2-Audio mmproj (2.5 GB, gitignored) and skip without it.
@@ -2150,10 +2149,6 @@ def test_qwen3a_carrier(t : T?) {
     if (pair_on) {
         add_served_forms(t, forms, Q3A, ["image_asrq8", "image_asrf32"], ab_why)
     }
-    if (empty(metal_build_why()) && jit_enabled()) {   //! the kernel census's facade load
-
-        add_served_forms(t, forms, Q3A, ["image"], arm_why("coverage"))
-    }
     let ran = with_model_once(t, "audio", "mmproj-Qwen3-ASR-0.6B-bf16.gguf", forms,
             @@qwen3a_stage_key, @@qwen3a_stage, @@qwen3a_form) $(var h; form) {
         qwen3a_form_is(t, Q3A, form, h)
@@ -2164,12 +2159,6 @@ def test_qwen3a_carrier(t : T?) {
             tower_cell(t,
                 "qwen3a tower: conv2d frontend + windowed encode matches mtmd on jfk",
                 h.tw, @@test_qwen3a_tower)
-            return
-        }
-        if (form == "image") {
-            coverage_tower_qwen3a_metal(t,
-                "qwen3a tower: the kernel census's jfk encode on the facade's Metal load",
-                h.tw)
             return
         }
         if (form == "image_asrq8" || form == "image_asrf32") {
@@ -2306,11 +2295,6 @@ def test_qwen2audio_carrier(t : T?) {
             return
         }
         aud_twin_cells(t, "qwen2audio-mmproj-f32.gguf", form, h.tw, kept, homes)
-        if (homes.metal_on && form == "f32@dev") {
-            coverage_tower_qwen2audio_metal(t,
-                "qwen2audio tower: the kernel census's mel on the Metal exact image",
-                h.tw)
-        }
     }
     if (ran) {
         aud_twin_held(t, kept, homes)
@@ -2535,10 +2519,6 @@ def test_parakeet_carrier_v2(t : T?) {
             if (decode_on && f.zero_block < 0l) {
                 tower_cell(t, "parakeet v2: the TDT decode twin, the {form} form's legs", m.pk, kept, @@pk_decode_legs)
             }
-            if (form == "f32@dev" && empty(metal_build_why())) {
-                coverage_tower_parakeet_metal(t,
-                    "parakeet v2: the kernel census's jfk on the Metal exact image", m.pk)
-            }
         }
     }
     return if (!ran)
@@ -2705,9 +2685,6 @@ def private canary_encoder_block(t : T?; var dec : Model?) {
         }
         static_if (typeinfo builtin_module_exists(das_metal)) {
             if (form == "f32@dev") {
-                coverage_tower_canary_metal(t,
-                    "canary: the kernel census's jfk encode on the Metal exact image",
-                    enc)
                 tower_cell(t, "canary's served Metal encode leaves no encoder rows on the device: no transducer decodes them", enc, @@test_canary_metal_holds_no_rows)
             }
         }
@@ -2887,11 +2864,6 @@ def test_gemma4a_carrier_e2b(t : T?) {
                 g4a_e2b_q4_decoder(t, h.e)
             }
             g4a_twin_cells(t, G4A_E2B, form, h.e.gemma4a, kept, metal_on, discrete_on, true)
-            if (metal_on && form == "f32@dev") {
-                coverage_tower_gemma4a_metal(t,
-                    "gemma4a E2B: the kernel census's jfk on the exact lane's Metal image",
-                    h.e.gemma4a)
-            }
         }
     }
     t |> run("an E2B gemma4a image minted for this box into the scratch directory reads CURRENT and maps by the direct route") @(t : T?) {

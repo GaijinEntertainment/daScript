@@ -26,7 +26,6 @@ require _model_form   // with_ctx_cut, cpu_cells_form, alone_pass_of
 require _compares
 require _metal_blob_twin   // with_metal_rails, metal_kernel_count, segments_window
 require ../performance/model_specs.das
-require _kernel_census   // nolint:STYLE029,STYLE030,LINT019 - kernel_census_reset_metal, inside the das_metal halves
 
 //! the largest context each model file's cells cut their form to
 let PREFILL_LLAMA_1B_Q8_CTX = 2048l
@@ -938,12 +937,12 @@ def private attn_dev_metal(t : T?; m : Model) {   // nolint:LINT012,LINT019 - da
         var inscope staged, device, device_off : array<float>
         with_metal_rails(MetalRails(decode = false)) {
             let was_held = set_metal_prefill_held("attn_dev", true)
-            kernel_census_reset_metal()
+            metal_kernel_coverage_reset()
             staged <- two_window_logits(m, w1, w2) // nolint:PERF030 - fresh; the block runs once
             let pexp_staged = metal_kernel_count("metal_attn_pexp")
             set_metal_prefill_held("attn_dev", false)
             t |> success(pf_attn_dev_ready(), "the device pair's stamps compiled under its crown")
-            kernel_census_reset_metal()
+            metal_kernel_coverage_reset()
             device <- two_window_logits(m, w1, w2) // nolint:PERF030 - fresh; the block runs once
             attn_dev_stamps(t, m.config.n_layers, pexp_staged)
             device_off <- two_window_logits(m, w1, w2_off) // nolint:PERF030 - fresh; runs once
@@ -992,7 +991,7 @@ def private mirror_forms(t : T?; m : Model;
         let slab_reach = get_metal_attn_slab_reach_probe_()
         set_metal_attn_slab_reach_probe_(0ul)   //! the whole-window legs under the slab's own reach
         set_metal_prefill_mirror(false)
-        kernel_census_reset_metal()
+        metal_kernel_coverage_reset()
         let served0 = metal_prefill_mirror_served()
         r.panels <- two_window_logits(m, mw.w1, mw.w2)
         t |> equal(metal_prefill_mirror_served() - served0, 0l,
@@ -1001,7 +1000,7 @@ def private mirror_forms(t : T?; m : Model;
         t |> equal(metal_kernel_count("MetalAttnQKDev_metal_attn_qk_dev"), n_attn,
             "the device pair serves the 300-row window alone - 20 rows sit under its floor")
         set_metal_prefill_mirror(true)
-        kernel_census_reset_metal()
+        metal_kernel_coverage_reset()
         r.mirror <- two_window_logits(m, mw.w1, mw.w2)
         t |> equal(metal_prefill_mirror_served() - served0, 2l,
                    "both windows ran the mirror-fed form")
@@ -1036,7 +1035,7 @@ def private mirror_pieced(t : T?; m : Model; mw : MirrorWins;
         let slab_reach = get_metal_attn_slab_reach_probe_()
         //! a 300-row slab over 320 keys: 256 a piece, whole tiles
         set_metal_attn_slab_reach_probe_(uint64(m.config.n_heads * 320l * 300l))
-        kernel_census_reset_metal()
+        metal_kernel_coverage_reset()
         var inscope pieced <- two_window_logits(m, mw.w1, mw.w2)
         t |> equal(metal_kernel_count("MetalAttnQKDev128_metal_attn_qk_dev"), n_attn,
             "the 300-row window's first piece is 256 rows, on the 128-row stamp")
@@ -1047,7 +1046,7 @@ def private mirror_pieced(t : T?; m : Model; mw : MirrorWins;
         let diff_pieced_off = logits_maxdiff(pieced_off, r.mirror)
         let prior_mirror = get_metal_prefill_mirror()
         set_metal_prefill_mirror(false)
-        kernel_census_reset_metal()
+        metal_kernel_coverage_reset()
         var inscope pieced_panels <- two_window_logits(m, mw.w1, mw.w2)
         t |> equal(metal_kernel_count("MetalAttnQKDev128_metal_attn_qk_dev"), n_attn,
             "the panels form's 300-row window goes in the same pieces")
@@ -1246,7 +1245,7 @@ def private codec_feed(m : Model; var cell : PrefillCell;
     static_if (typeinfo builtin_module_exists(das_metal)) {
         let kdt = cell.kdt
         set_metal_prefill_mirror(true)
-        kernel_census_reset_metal()
+        metal_kernel_coverage_reset()
         let fed0 = metal_prefill_mirror_panel_served()
         let up0 = metal_mirror_uploaded_rows()
         let dec0 = metal_decode_stats().decodes

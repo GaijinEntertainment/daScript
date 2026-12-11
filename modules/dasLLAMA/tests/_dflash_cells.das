@@ -35,7 +35,6 @@ require _model_form   // device_form, asking, with_ctx_cut: the drafter form and
 require dasllama/dasllama_scheduler   // the joint round's two streams
 require _scheduler_rig   // make_req, drain, toks_of: the scheduler's streams
 require _metal_blob_twin   // nolint:STYLE029,STYLE030,LINT019 - the tile's counts, das_metal halves
-require _kernel_census   // nolint:STYLE029,STYLE030,LINT019 - the census reset, das_metal halves
 require ?vulkan dasllama/dasllama_vulkan_dflash   // nolint:STYLE030,LINT019 - the discrete cell's static_if reads the Vulkan arm
 require ?cuda dasllama/dasllama_cuda_dflash   // nolint:STYLE030,LINT019 - ... and the CUDA arm
 require ?vulkan dasllama/dasllama_vulkan_common   // nolint:STYLE030,LINT019 - set_vk_draft_rows_: the discrete cells' draft cut
@@ -1153,10 +1152,10 @@ def private tile_attention_leg(t : T?; var m : Model; prompt, plain_ids : array<
         for (far in [0l, -1l]) {
             let on = far == 0l
             with_metal_attn_tile_far(far) {
-                kernel_census_reset_metal()
+                metal_kernel_coverage_reset()
                 fed |> emplace <| feed_alone(m, KVDtype.f16, prompt, plain_ids)
                 let steps = metal_kernel_count("metal_sq_attn_tile")
-                kernel_census_reset_metal()
+                metal_kernel_coverage_reset()
                 var s = make_run_state(m.config, KVDtype.f16, KVDtype.f16)
                 var ids, no_stops : array<int64>
                 generate_drafted(m, s, prompt, SamplingParams(temp = 0.0), COMPLETE_STEPS, no_stops) $(id, _piece) {
@@ -1167,7 +1166,7 @@ def private tile_attention_leg(t : T?; var m : Model; prompt, plain_ids : array<
                 delete no_stops
                 let verifies = metal_kernel_count("metal_sq_attn_tile")
                 walks |> emplace(ids)
-                kernel_census_reset_metal()
+                metal_kernel_coverage_reset()
                 var none, joined = 0l
                 var inscope streams <- sched_streams(m, prompts, CHAT_MAX_NEW, false, none, joined)
                 let batched = metal_kernel_count("metal_sq_attn_tile")

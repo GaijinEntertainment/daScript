@@ -39,7 +39,6 @@ require _image_memory   // read_page_aligned: a host's own copy of an image
 require dasllama/dasllama_image   // with_image_destination: the cold mint's scratch path
 require _child_run   // DASLLAMA_AUDIO_LANE loads once at context init: a value a process
 require _audio_asr_cells   // session_segs, transcribe_segs, the reused-session and flat-heap legs, segs_text
-require _kernel_coverage_cells   // coverage_tower_whisper_metal: the kernel census's whisper bakes
 
 // Whisper-proper tests. The f16/gelu/mel/id tests are self-contained; the loader and
 // transcription tests need a whisper.cpp ggml-tiny.bin (gitignored) and skip without it.
@@ -1424,11 +1423,6 @@ def test_whisper_tiny(t : T?) {
                     tower_cell(t, "{TINY}: the post-norm seat's CPU leg", m, kept.ln, @@ln_post_cpu_leg)
                 } elif (metal_on && form == "mixed@dev") {
                     tower_cell(t, "{TINY}: the post-norm seat's device leg", m, kept.ln, @@ln_post_dev_leg)
-                }
-                if (metal_on && form == "mixed@dev") {
-                    coverage_tower_whisper_metal(t,
-                        "{TINY}: the kernel census's jfk on the {form} form's Metal bake",
-                        m.whisper)
                 }
                 if (twin_on) {
                     tower_cell(t, "{TINY}: the discrete twin, the {form} form's legs", m, twin, @@whisper_twin_leg)

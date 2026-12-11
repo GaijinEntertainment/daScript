@@ -116,7 +116,7 @@ class MetalRailDispatch : AstStructureAnnotation {
                 mk_if_do(at, mk_not(at, new ExprField(at = at, value = mk_gvar(at, gname), name := "ready")), ci),
                 mk_if_do(at, mk_not(at, made), cf),
                 new ExprReturn(at = at, subexpr = made2))
-            if (!add_generated(at, "ensure_{scan.base}", new TypeDecl(at = at, baseType = Type.tBool), body) $(var _fn : Function?) {}) {
+            if (!add_generated(at, "ensure_{scan.base}", new TypeDecl(at = at, baseType = Type.tBool), body) $(var fn : Function?) => tag_stamp(fn, METAL_WORDS.lens, scan.base, "", "", true)) {
                 errors := "[metal_rail_dispatch] {scan.base}: failed to add ensure_{scan.base}"
                 return false
             }

@@ -89,14 +89,6 @@ says so.** `DASLLAMA_CPU_PREFILL=1` is what the runner arms for every child.
 **A diff that weakens `check_tests_placed` (`REVIEW.das`), which holds every test file of this
 folder to a run list of `run.das`, is a defect.**
 
-**A diff that adds a pick to `VK_CENSUS_PICK_CONDITIONAL` (`_kernel_census.das`) reads it through the
-function the driver calls at the dispatch site, and its `vk_census_pick` arm reads a carrier-row count whose
-`//!` line names the cells that dispatch its entries (`VK_ROUTED_ROWS`) - never a vendor or device name compared.**
-
-**Weakening the blind-entry asserts in `_kernel_census.das` - that an entry matches a compiled
-census key, that it matches no dispatched one, and that a conditional Vulkan entry whose pick holds
-counts a dispatch once every cell that carries it ran - is a defect.**
-
 **A diff that gives `run.das` a global whose initializer spawns, logs, writes the environment or
 touches the filesystem is a defect - do that work inside the function that needs it.** Anything
 that fires on require fires inside every test that requires `run` by bare same-dir name.

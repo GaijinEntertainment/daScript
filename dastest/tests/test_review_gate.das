@@ -77,14 +77,15 @@ def test_quoted_segments(t : T?) {
     t |> equal(0, length(none))
 }
 
-[test(description = "das_requires lists the required module paths, skipping comments, indentation noise and ?guard tokens")]
+[test(description = "das_requires lists the required module paths, skipping comments, indentation noise and ?guard tokens; with guarded off it leaves out the requires behind a guard")]
 def test_das_requires(t : T?) {
-    let fixture_r = create_temp_file_result("review_gate_req", ".das")
-    t |> success(fixture_r is value, "temp fixture file created")
-    if (!(fixture_r is value)) {
+    let dir_r = create_temp_directory_result("review_gate_req")
+    t |> success(dir_r is value, "temp fixture directory created")
+    if (!(dir_r is value)) {
         return
     }
-    let fixture = unsafe(fixture_r.value)
+    let root = unsafe(dir_r.value)
+    let fixture = "{root}/req.das"
     let src = "options gen2\n\nrequire strings\nrequire daslib/fio public\nrequire utils_common // trailing comment\n// require commented_out\n    require indented/mod\nrequire tight//comment with no space\nrequire //nothing before the comment\nrequire ?das_metal dasllama/dasllama_metal_common   // the module-exists guard is not the path\nrequire ?lonely\n"
     t |> success(fwrite(fixture, src))
     var inscope reqs <- das_requires(fixture)
@@ -95,7 +96,31 @@ def test_das_requires(t : T?) {
     t |> equal("indented/mod", reqs[3])
     t |> equal("tight", reqs[4], "comment cut runs before the space split")
     t |> equal("dasllama/dasllama_metal_common", reqs[5], "a ?guard token is skipped, the path after it is the require; a guard with no path is nothing")
-    t |> success(remove(fixture))
+    var inscope hard <- das_requires(fixture, false)
+    t |> equal(5, length(hard), "with guarded off the require behind a ?guard is left out")
+    t |> equal("tight", hard[4])
+    t |> success(rmdir_rec("{root}"))
+}
+
+[test(description = "runner_arm returns the string literals of the named arm of the named function up to its next arm, the last arm's up to the function's fallback, and none for an absent arm or function")]
+def test_runner_arm(t : T?) {
+    let run = ("def other(name : string) \{\n    if (name == \"a\") \{\n"
+        + "        return <- [\"wrong.das\"]\n    \}\n\}\n\n"
+        + "def suite_files(name : string) \{\n    if (name == \"a\") \{\n"
+        + "        return <- [\"x/one.das\", \"x/two.das\"]\n"
+        + "    \} elif (name == \"b\") \{\n        return <- [\"x/three.das\"]\n    \}\n"
+        + "    var none : array<string>\n    return <- none   // \"past.das\"\n\}\n")
+    var inscope a <- runner_arm(run, "def suite_files(", "name", "a")
+    t |> equal(2, length(a), "the arm stops at the next arm")
+    t |> equal("x/one.das", a[0])
+    t |> equal("x/two.das", a[1])
+    var inscope b <- runner_arm(run, "def suite_files(", "name", "b")
+    t |> equal(1, length(b), "the last arm stops at the fallback")
+    t |> equal("x/three.das", b[0])
+    var inscope absent <- runner_arm(run, "def suite_files(", "name", "c")
+    t |> equal(0, length(absent), "an arm the function does not hold")
+    var inscope nofn <- runner_arm(run, "def area_tests(", "name", "a")
+    t |> equal(0, length(nofn), "a function the text does not hold")
 }
 
 [test(description = "cmake_command_blocks returns whole multi-line command blocks by exact name, ignoring comments and parens inside quotes")]

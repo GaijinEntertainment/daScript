@@ -30,7 +30,6 @@ require _metal_blob_twin   // nolint:STYLE030,LINT019 - the census readers, the 
 require _compares   // nolint:STYLE030,LINT019 - logits_maxdiff, span_maxdiff, argmax_of
 require _format_census   // nolint:STYLE030,LINT019 - census_cell
 require ../performance/model_specs.das   // nolint:STYLE030,LINT019 - counting_prompt
-require _kernel_census   // nolint:STYLE029,STYLE030,LINT019 - kernel_census_reset_metal, inside the das_metal halves
 
 //! the context every cell cuts its form's model to; each model file's
 //! largest but the three below
@@ -397,7 +396,7 @@ def private depth_metal(t : T?; m : Model; tag : string; stamps : array<string>;
                     //! form pinned off
                     with_metal_attn_tile_far(-1l) {
                         eval_(m, sg, prompt)
-                        kernel_census_reset_metal()
+                        metal_kernel_coverage_reset()
                         for (_i in range(3)) {
                             depth_step(m, sg, k)
                             k.gpu |> push_clone(sg.logits)
@@ -913,7 +912,7 @@ def private family_gen_metal(t : T?; m : Model; tag : string;
                              var gpu : array<int64>) {   // nolint:LINT012,LINT019
     static_if (typeinfo builtin_module_exists(das_metal)) {
         let prompt <- encode(m, counting_prompt(1, 30), true, false)
-        kernel_census_reset_metal()
+        metal_kernel_coverage_reset()
         let mirror_before = metal_prefill_mirror_served()
         let spec_before = metal_decode_spec_stats().hits
         delete gpu
@@ -1099,7 +1098,7 @@ def private window_metal_cells(t : T?; var m : Model;
         let pf0 = metal_prefill_count()
         with_window(m) {
             with_metal_attn_d(true) $ {
-                kernel_census_reset_metal()
+                metal_kernel_coverage_reset()
                 kept.gen.gpu <- metal_generate(m, prompt, length(prompt) + 16)
             }
         }
@@ -1389,7 +1388,7 @@ def private moe_leg_metal(t : T?; m : Model; p : MatrixMoeRow; leg_i : int; prom
         with_dasllama_jobque() {
             let prior_unfused = set_metal_moe_g4_unfused(unfused)
             with_metal_rails(MetalRails()) {
-                kernel_census_reset_metal()
+                metal_kernel_coverage_reset()
                 let pf0 = metal_prefill_count()
                 let d0 = metal_decode_count()
                 var s = make_run_state(m.config, kdt, kdt)
@@ -2872,7 +2871,7 @@ def matrix_tensor_metal(t : T?; var m : Model; form : ModelForm; p : MatrixTenso
             set_metal_tensor_crowns(TENSOR_CROWNED)
             metal_decode_shutdown()
             metal_prefill_shutdown()
-            kernel_census_reset_metal()
+            metal_kernel_coverage_reset()
             kept.gen.gpu <- metal_generate(m, prompt, length(prompt) + 8)
             let twins = tensor_twins_served()
             //! without this the cell passes vacuously the day
@@ -3051,7 +3050,7 @@ def private qsa_codec_walk(t : T?; m : Model; kdt : KVDtype; prompt, ids : array
     static_if (typeinfo builtin_module_exists(das_metal)) {
         let c = m.config
         rows |> reserve(length(ids) + 1)
-        kernel_census_reset_metal()
+        metal_kernel_coverage_reset()
         var s = make_run_state(c, kdt, kdt)
         eval_(m, s, prompt)
         t |> success(mirror_holds_qsa(m, s) == get_metal_qsa(), "{kdt}: the stream's slice holds the indexer's planes exactly where the seat is on")
@@ -3120,7 +3119,7 @@ def private qsa_codec_batch(t : T?; m : Model; tag : string; kdt : KVDtype) {   
             sess |> push(addr(sa))
             sess |> push(addr(sb))
         }
-        kernel_census_reset_metal()
+        metal_kernel_coverage_reset()
         let ba0 = metal_batch_step_count()
         eval_batch_(m, ws, sess, cur)
         t |> equal(metal_batch_step_count() - ba0, 1l, "{tag}: two {kdt} streams past the dense rows take the batched step")
