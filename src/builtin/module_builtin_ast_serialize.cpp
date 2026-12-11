@@ -7,6 +7,7 @@
 #include "daScript/ast/ast_serialize_macro.h"
 #include "daScript/ast/ast_serializer.h"
 #include "ast_serialize_bits.h"
+#include "ast_serialize_coder.h"
 #include "daScript/ast/dyn_modules.h"
 #include "daScript/ast/ast_handle.h"
 #include "daScript/ast/ast.h"
@@ -71,6 +72,9 @@ namespace das {
     }
 
     AstSerializer::~AstSerializer () {
+        dropCoder();
+        delete coderStore;
+        coderStore = nullptr;
         for ( auto fileInfo : deleteUponFinish ) {
             if ( doNotDelete.count(fileInfo) == 0 ) {
                 delete fileInfo;
@@ -114,6 +118,10 @@ namespace das {
     }
 
     void AstSerializer::clearNodeIds () {
+        fieldRefs.clear();
+        callNameRefs.clear();
+        stringMtf.clear();
+        typeMtf.clear();
         writeIds.clear();
         writtenIds.clear();
         writeNodeCount = 0;
@@ -139,7 +147,15 @@ namespace das {
         readModules.clear();
     }
 
+    static Structure * fieldOwner ( const TypeDeclPtr & type ) {
+        if ( !type ) return nullptr;
+        if ( type->isStructure() ) return type->structType;
+        if ( type->isPointer() && type->firstType && type->firstType->isStructure() ) return type->firstType->structType;
+        return nullptr;
+    }
+
     void AstSerializer::patch () {
+        SERIALIZER_VERIFYF(!coder || !coder->error(), "%s", coder->error());
         for ( auto & p : pendingRefs ) {
             auto node = readNodes[p.second.index];
             if ( !node ) throw_formatted_error("ast serializer ref #%u not found", p.second.index);
@@ -148,20 +164,27 @@ namespace das {
         }
         pendingRefs.clear();
 
-        for ( auto & [field, mod, name, fieldname] : fieldRefs ) {
-            auto struct_ = moduleLibrary->findStructure(name, mod);
-            if ( struct_.size() == 0 ) {
-                throw_formatted_error("expected to find structure '%s'", name.c_str());
-            } else if ( struct_.size() > 1 ) {
-                throw_formatted_error("too many candidates for structure '%s'", name.c_str());
-            }
-        // set the missing field field
-            *field = struct_.front()->findFieldRef(fieldname);
+        for ( auto expr : fieldRefs ) {
+            Structure * owner = fieldOwner(expr->value->type);
+            int32_t index = expr->fieldRef.index;
+            SERIALIZER_VERIFYF(owner && index >= 0 && size_t(index) < owner->fields.size(), "expected field #%d of a structure", index);
+            expr->fieldRef.owner = owner;
+            expr->name = owner->fields[index].name;
         }
         fieldRefs.clear();
+
+        for ( auto expr : callNameRefs ) {
+            SERIALIZER_VERIFYF(expr->func, "expected the function of call '%s'", expr->name.c_str());
+            expr->name += expr->func->name;
+        }
+        callNameRefs.clear();
     }
 
     void AstSerializer::read ( void * data, size_t size ) {
+        if ( coder ) {
+            decodeBytes(data, size);
+            return;
+        }
         if ( !buffer->read(data, size) ) {
             throw_formatted_error("ast serializer read overflow");
         }
@@ -380,6 +403,15 @@ namespace das {
 
     // src/builtin/ARCHITECTURE_MODULE_CACHE.md#module-cache-record-bytes
     void AstSerializer::serializeAdaptiveSize32 ( uint32_t & size ) {
+        if ( coder ) {
+            if ( writing ) coder->putValue(size);
+            else {
+                uint64_t v = coder->getValue();
+                SERIALIZER_VERIFYF(v < (uint64_t(1) << 32), "corrupt stream: 32-bit value out of range");
+                size = uint32_t(v);
+            }
+            return;
+        }
         if ( writing ) {
             uint8_t enc[5];
             write(enc, encodeAdaptiveSize32(enc, size));
@@ -428,6 +460,11 @@ namespace das {
     // which also carries plain values (line diffs, sourceLength of a file that is not
     // in the stream) where the invariant does not hold
     void AstSerializer::verifyLength ( uint64_t size ) {
+        if ( coder ) {
+            SERIALIZER_VERIFYF(!coder->error(), "%s", coder->error());
+            SERIALIZER_VERIFYF(size <= coderLimit, "corrupt stream: size %llu exceeds the record", (unsigned long long)size);
+            return;
+        }
         SERIALIZER_VERIFYF(size <= buffer->readRemaining(),
             "corrupt stream: size %llu exceeds remaining bytes", (unsigned long long)size);
     }
@@ -445,6 +482,11 @@ namespace das {
 
     // src/builtin/ARCHITECTURE_MODULE_CACHE.md#module-cache-record-bytes
     void AstSerializer::serializeAdaptiveUInt64 ( uint64_t & value ) {
+        if ( coder ) {
+            if ( writing ) coder->putValue(value);
+            else value = coder->getValue();
+            return;
+        }
         if ( writing ) {
             uint8_t enc[10];
             size_t n = 0;
@@ -495,6 +537,40 @@ namespace das {
         return *this;
     }
 
+    static constexpr uint32_t SerializeMtfWindow = 256;
+
+    static void mtfPush ( vector<uint32_t> & mtf, uint32_t index ) {
+        mtf.insert(mtf.begin(), index);
+        if ( mtf.size() > SerializeMtfWindow ) mtf.pop_back();
+    }
+
+    static uint32_t mtfEncode ( vector<uint32_t> & mtf, uint32_t index ) {
+        for ( uint32_t r = 0, n = uint32_t(mtf.size()); r != n; ++r ) {
+            if ( mtf[r] == index ) {
+                memmove(mtf.data() + 1, mtf.data(), r * sizeof(uint32_t));
+                mtf[0] = index;
+                return r + 1;
+            }
+        }
+        mtfPush(mtf, index);
+        return SerializeMtfWindow + 1 + index;
+    }
+
+    static uint32_t mtfDecode ( vector<uint32_t> & mtf, uint64_t code ) {
+        if ( code <= SerializeMtfWindow ) {
+            uint32_t r = uint32_t(code - 1);
+            if ( r >= mtf.size() ) throw dasException{"corrupt stream: recent-reference rank past the list", LineInfo()};
+            uint32_t index = mtf[r];
+            memmove(mtf.data() + 1, mtf.data(), r * sizeof(uint32_t));
+            mtf[0] = index;
+            return index;
+        }
+        uint64_t index = code - SerializeMtfWindow - 1;
+        if ( index >= (uint64_t(1) << 32) ) throw dasException{"corrupt stream: reference index out of range", LineInfo()};
+        mtfPush(mtf, uint32_t(index));
+        return uint32_t(index);
+    }
+
     // src/builtin/ARCHITECTURE_MODULE_CACHE.md#module-cache-record-bytes
     AstSerializer & AstSerializer::serializeString ( string & str, bool temp ) {
         dtag(HASH_TAG("string"));
@@ -505,6 +581,31 @@ namespace das {
 #endif
             SERIALIZER_VERIFYF(uint64_t(str.size()) < (uint64_t(1) << 32), "string too long");
             uint32_t length = uint32_t(str.size());
+            if ( coder ) {
+                int64_t known = -1;
+                if ( length == 0 && emptyStringNumber >= 0 ) {
+                    known = emptyStringNumber;
+                } else if ( auto it = writeStrings.find(StringView { str.data(), length }); it != writeStrings.end() ) {
+                    known = it->second;
+                }
+                if ( known >= 0 ) {
+                    coder->putValue(mtfEncode(stringMtf, uint32_t(known)));
+                    return *this;
+                }
+                StringView fresh { str.data(), length };
+                if ( temp ) {
+                    stringArena.push_back(make_unique<string>(str));
+                    fresh.data = stringArena.back()->data();
+                }
+                uint32_t index = uint32_t(writeStrings.size());
+                writeStrings.emplace(fresh, index);
+                if ( length == 0 ) emptyStringNumber = int32_t(index);
+                mtfPush(stringMtf, index);
+                coder->putValue(0);
+                coder->putValue(length);
+                coder->putText(str.data(), length);
+                return *this;
+            }
             if ( length == 0 && emptyStringNumber >= 0 ) {
                 uint32_t known = uint32_t(emptyStringNumber);
                 serializeAdaptiveSize32(known);
@@ -525,6 +626,27 @@ namespace das {
             serializeAdaptiveSize32(index);
             serializeAdaptiveSize32(length);
             write(str.data(), length);
+        } else if ( coder ) {
+            uint64_t code = coder->getValue();
+            if ( code ) {
+                uint32_t index = mtfDecode(stringMtf, code);
+                SERIALIZER_VERIFYF(index < readStrings.size(), "corrupt stream: string #%u past the %u numbered so far",
+                    index, unsigned(readStrings.size()));
+                auto & view = readStrings[index];
+                str.assign(view.data, view.length);
+                return *this;
+            }
+            uint64_t length = coder->getValue();
+            verifyLength(length);
+            str.resize(size_t(length));
+            if ( length ) coder->getText(&str[0], uint32_t(length));
+            const char * data = str.data();
+            if ( temp ) {
+                stringArena.push_back(make_unique<string>(str));
+                data = stringArena.back()->data();
+            }
+            readStrings.push_back({data, uint32_t(length)});
+            mtfPush(stringMtf, uint32_t(readStrings.size() - 1));
         } else {
             uint32_t index = 0;
             serializeAdaptiveSize32(index);
@@ -830,16 +952,14 @@ namespace das {
         SERIALIZER_VERIFYF(ptr!=nullptr, "type info macro '%s' is not found", mangledName.c_str());
     }
 
-#if DAS_SERIALIZE_PROFILE
-    static const char * serializePointerName ( Function * ) { return "Pointer<Function>"; }
-    static const char * serializePointerName ( Enumeration * ) { return "Pointer<Enumeration>"; }
-    static const char * serializePointerName ( Structure * ) { return "Pointer<Structure>"; }
-    static const char * serializePointerName ( Variable * ) { return "Pointer<Variable>"; }
-#endif
+    static constexpr const char * serializePointerName ( Function * ) { return "Pointer<Function>"; }
+    static constexpr const char * serializePointerName ( Enumeration * ) { return "Pointer<Enumeration>"; }
+    static constexpr const char * serializePointerName ( Structure * ) { return "Pointer<Structure>"; }
+    static constexpr const char * serializePointerName ( Variable * ) { return "Pointer<Variable>"; }
 
     template<typename TT>
     AstSerializer & AstSerializer::serializePointer ( TT * & ptr ) {
-        DAS_SER_PROFILE(*this, serializePointerName(ptr));
+        DAS_SER_PROFILE(*this, serializePointerName((TT *) nullptr));
         auto fid = getSerializeId(ptr);
         *this << fid;
         if ( !fid.index ) {
@@ -971,10 +1091,12 @@ namespace das {
                 uint32_t ref = TypeRefNull;
                 serializeAdaptiveSize32(ref);
             } else if ( auto it = writeTypeNodes.find(type); it != writeTypeNodes.end() ) {
-                uint32_t ref = TypeRefFirstNode + it->second;
+                uint32_t ref = coder ? TypeRefFirstNode - 1 + mtfEncode(typeMtf, it->second) : TypeRefFirstNode + it->second;
                 serializeAdaptiveSize32(ref);
             } else {
-                writeTypeNodes.emplace(type, uint32_t(writeTypeNodes.size()));
+                uint32_t node = uint32_t(writeTypeNodes.size());
+                writeTypeNodes.emplace(type, node);
+                if ( coder ) mtfPush(typeMtf, node);
                 bool shareable = canShareShape(type);
                 auto & lastIndex = typeShapes.lastIndex;
                 auto same = shareable ? lastIndex.find(type) : lastIndex.end();
@@ -1000,6 +1122,7 @@ namespace das {
             } else if ( number == TypeRefPayload ) {
                 type = new TypeDecl();
                 readTypes.push_back(type);
+                if ( coder ) mtfPush(typeMtf, uint32_t(readTypes.size() - 1));
                 type->serialize(*this);
                 typeShapes.typesRead.push_back(type);
             } else if ( number == TypeRefShape ) {
@@ -1010,10 +1133,11 @@ namespace das {
                     "corrupt stream: type shape %u back of the %u streamed so far", distance, unsigned(read.size()));
                 type = new TypeDecl(*read[read.size() - distance]);
                 readTypes.push_back(type);
+                if ( coder ) mtfPush(typeMtf, uint32_t(readTypes.size() - 1));
                 *this << type->at;
                 read.push_back(type);
             } else {
-                uint32_t index = number - TypeRefFirstNode;
+                uint32_t index = coder ? mtfDecode(typeMtf, number - (TypeRefFirstNode - 1)) : number - TypeRefFirstNode;
                 SERIALIZER_VERIFYF(index < readTypes.size(), "corrupt stream: type node #%u past the %u numbered so far",
                     index, unsigned(readTypes.size()));
                 type = readTypes[index];
@@ -1143,77 +1267,59 @@ namespace das {
         return !at.fileInfo && !at.line && !at.column && !at.last_line && !at.last_column;
     }
 
-    static void writeLineInfo ( AstSerializer & ser, const LineInfo & at ) {
-        const LineInfo & base = ser.lineBase;
-        SerializeBits bits(ser);
-        uint32_t kind = LineSameFile;
-        if ( sameLineInfo(at, base) ) kind = LineRepeat;
-        else if ( at.fileInfo != base.fileInfo ) kind = LineOtherFile;
-        else if ( at.line == base.line && at.last_line == at.line ) kind = LineSameLine;
-        bits.fixed(kind, 2);
-        if ( kind == LineRepeat ) return;
-        if ( kind == LineOtherFile ) {
-            bool empty = emptyLineInfo(at);
-            bits.flag(empty);
-            if ( empty ) return;
-        }
-        if ( kind == LineSameLine ) {
-            int32_t column = int32_t(at.column) - int32_t(base.column);
-            bits.svbr(column, 4);
-        } else {
-            int32_t lineDelta = int32_t(at.line) - int32_t(base.line);
-            uint32_t lines = at.last_line - at.line;
-            bool oneLine = lines == 0;
-            int32_t column = int32_t(at.column);
-            bits.svbr(lineDelta, 4);
-            bits.flag(oneLine);
-            if ( !oneLine ) bits.vbr(lines, 3);
-            bits.vbr(column, 6);
-        }
-        int32_t span = int32_t(at.last_column) - int32_t(at.column);
-        bits.svbr(span, 5);
-        bits.finish();
-        if ( kind == LineOtherFile ) {
-            FileInfo * file = at.fileInfo;
-            ser << file;
-        }
-    }
-
-    static void readLineInfo ( AstSerializer & ser, LineInfo & at ) {
+    static void codeLineInfo ( AstSerializer & ser, LineInfo & at ) {
         const LineInfo base = ser.lineBase;
-        SerializeBits bits(ser);
-        uint32_t kind = 0;
-        bits.fixed(kind, 2);
+        if ( ser.writing ) {
+            uint32_t kind = LineSameFile;
+            if ( sameLineInfo(at, base) ) kind = LineRepeat;
+            else if ( at.fileInfo != base.fileInfo ) kind = LineOtherFile;
+            else if ( at.line == base.line && at.last_line == at.line ) kind = LineSameLine;
+            ser.coder->putValue(kind);
+            if ( kind == LineRepeat ) return;
+            if ( kind == LineOtherFile ) {
+                bool empty = emptyLineInfo(at);
+                ser.coder->putValue(empty ? 1 : 0);
+                if ( empty ) return;
+            }
+            if ( kind == LineSameLine ) {
+                ser.coder->putValue(AstSerializer::zigzag32(int32_t(at.column) - int32_t(base.column)));
+            } else {
+                ser.coder->putValue(AstSerializer::zigzag32(int32_t(at.line) - int32_t(base.line)));
+                ser.coder->putValue(at.last_line - at.line);
+                ser.coder->putValue(at.column);
+            }
+            ser.coder->putValue(AstSerializer::zigzag32(int32_t(at.last_column) - int32_t(at.column)));
+            if ( kind == LineOtherFile ) {
+                FileInfo * file = at.fileInfo;
+                ser << file;
+            }
+            return;
+        }
+        uint64_t kind = ser.coder->getValue();
+        SERIALIZER_VERIFYF(kind <= LineOtherFile, "corrupt stream: line info kind");
         if ( kind == LineRepeat ) {
             at = base;
             return;
         }
-        if ( kind == LineOtherFile ) {
-            bool empty = false;
-            bits.flag(empty);
-            if ( empty ) {
-                at = LineInfo();
-                return;
-            }
+        if ( kind == LineOtherFile && ser.coder->getValue() ) {
+            at = LineInfo();
+            return;
         }
-        int32_t lineDelta = 0, column = 0, span = 0;
+        int32_t line = int32_t(base.line);
         uint32_t lines = 0;
+        int32_t column = 0;
         if ( kind == LineSameLine ) {
-            bits.svbr(column, 4);
-            column += int32_t(base.column);
+            column = int32_t(base.column) + AstSerializer::unzigzag32(uint32_t(ser.coder->getValue()));
         } else {
-            bool oneLine = false;
-            bits.svbr(lineDelta, 4);
-            bits.flag(oneLine);
-            if ( !oneLine ) bits.vbr(lines, 3);
-            bits.vbr(column, 6);
+            line += AstSerializer::unzigzag32(uint32_t(ser.coder->getValue()));
+            lines = uint32_t(ser.coder->getValue());
+            column = int32_t(ser.coder->getValue());
         }
-        bits.svbr(span, 5);
-        bits.finish();
+        int32_t span = AstSerializer::unzigzag32(uint32_t(ser.coder->getValue()));
         FileInfo * file = base.fileInfo;
         if ( kind == LineOtherFile ) ser << file;
         at.fileInfo = file;
-        at.line = uint32_t(int32_t(base.line) + lineDelta);
+        at.line = uint32_t(line);
         at.last_line = at.line + lines;
         at.column = uint32_t(column);
         at.last_column = uint32_t(column + span);
@@ -1223,11 +1329,7 @@ namespace das {
     AstSerializer & AstSerializer::operator << ( LineInfo & at ) {
         dtag(HASH_TAG("LineInfo"));
         DAS_SER_PROFILE(*this, "LineInfo");
-        if ( writing ) {
-            writeLineInfo(*this, at);
-        } else {
-            readLineInfo(*this, at);
-        }
+        codeLineInfo(*this, at);
         lineBase = at;
         return *this;
     }
@@ -1266,7 +1368,6 @@ namespace das {
             }
             auto & number = writeFileInfos[info];
             if ( number == 0 ) {
-                DAS_SER_PROFILE(*this, "FileInfo.payload");
                 number = uint32_t(writeFileInfos.size());
                 serializeAdaptiveSize32(number);
                 serializeFileName(*this, info->name);
@@ -1619,30 +1720,39 @@ namespace das {
         } profTypeEnd { ser, this, profStart };
 #endif
         ser << baseType;
+        enum : uint8_t { HasAlias = 1, HasTypeMacro = 2, HasModule = 4, FlagsShift = 3, FlagsEscape = 31 };
+        uint32_t streamedFlags = flags & ~TypeDecl::aliasCacheFlags();
+        uint8_t header = 0;
+        if ( ser.writing ) {
+            if ( !alias.empty() ) header |= HasAlias;
+            if ( !typeMacroExpr.empty() ) header |= HasTypeMacro;
+            if ( module ) header |= HasModule;
+            header |= uint8_t((streamedFlags < FlagsEscape ? streamedFlags : uint32_t(FlagsEscape)) << FlagsShift);
+        }
+        ser << header;
+        if ( header & HasAlias ) ser << alias;
         switch ( baseType ) {
             case Type::typeMacro:
             case Type::typeDecl:
-                ser << alias;
                 DAS_VERIFYF_MULTI(!annotation, !structType, !enumType, !firstType, !secondType,
                                 argTypes.empty(), argNames.empty());
                 break;
             case Type::tFixedArray:
-                ser << alias << firstType << fixedDim << fixedDimExpr;
+                ser << firstType << fixedDim << fixedDimExpr;
                 DAS_VERIFYF_MULTI(!annotation, !structType, !enumType, !secondType,
                                 argTypes.empty(), argNames.empty());
                 break;
             case Type::alias:
-                ser << alias << firstType;
+                ser << firstType;
                 DAS_VERIFYF_MULTI(!annotation, !structType, !enumType, !secondType,
                                 !alias.empty(), argTypes.empty(), argNames.empty());
                 break;
             case option:
-                ser << alias << argTypes;
+                ser << argTypes;
                 DAS_VERIFYF_MULTI(!annotation, !structType, !enumType, !firstType, !secondType,
                                 !argTypes.empty(), argNames.empty());
                 break;
             case autoinfer:
-                ser << alias;
                 DAS_VERIFYF_MULTI(!annotation, !structType, !enumType, !firstType, !secondType,
                                 argTypes.empty(), argNames.empty());
                 break;
@@ -1701,7 +1811,6 @@ namespace das {
             case tVInt16:
             case tVUInt8:
             case tVUInt16:
-                ser << alias;
                 DAS_VERIFYF_MULTI(!annotation, !structType, !enumType, !firstType, !secondType,
                                 argTypes.empty(), argNames.empty());
                 break;
@@ -1709,12 +1818,10 @@ namespace das {
             case tURange:
             case tRange64:
             case tURange64: // blow up!
-                ser << alias;
                 DAS_VERIFYF_MULTI(!annotation, !structType, !enumType, !firstType, !secondType,
                                 argTypes.empty(), argNames.empty());
                 break;
             case tStructure: {
-                ser << alias;
                 // A genuinely cross-module struct is referenced by name (serializePointer):
                 // the plain smart-map operator would materialize a per-stream COPY on read,
                 // breaking type identity when a parsed module infers against cached
@@ -1733,12 +1840,12 @@ namespace das {
                 break;
             }
             case tHandle:
-                ser << alias << annotation;
+                ser << annotation;
                 DAS_VERIFYF_MULTI(!!annotation, !structType, !enumType, !firstType, !secondType,
                                 argTypes.empty(), argNames.empty());
                 break;
             case tDistinct:
-                ser << alias << annotation << firstType;
+                ser << annotation << firstType;
                 DAS_VERIFYF_MULTI(!!annotation, !structType, !enumType, !secondType,
                                 argTypes.empty(), argNames.empty());
                 break;
@@ -1746,7 +1853,6 @@ namespace das {
             case tEnumeration8:
             case tEnumeration16:
             case tEnumeration64: {
-                ser << alias;
                 // cross-module by name, else inline smart-map — see tStructure above
                 bool crossModule = ser.writing && enumType && enumType->module && enumType->module != ser.thisModule;
                 ser << crossModule;
@@ -1760,31 +1866,31 @@ namespace das {
             case tBitfield8:
             case tBitfield16:
             case tBitfield64:
-                ser << alias << argNames;
+                ser << argNames;
                 DAS_VERIFYF_MULTI(!annotation, !structType, !enumType, !firstType, !secondType,
                                 argTypes.empty());
                 break;
             case tIterator:
             case tPointer:
             case tArray: // blow up!
-                ser << alias << firstType;
+                ser << firstType;
                 DAS_VERIFYF_MULTI(!annotation, !structType, !enumType, !secondType,
                                 argTypes.empty(), argNames.empty());
                 break;
             case tFunction:
             case tLambda:
             case tBlock:
-                ser << alias << firstType << argTypes << argNames;
+                ser << firstType << argTypes << argNames;
                 DAS_VERIFYF_MULTI(!annotation, !structType, !enumType, !secondType);
                 break;
             case tTable:
-                ser << alias << firstType << secondType;
+                ser << firstType << secondType;
                 DAS_VERIFYF_MULTI(!annotation, !structType, !enumType, !!firstType,
                                 argTypes.empty(), argNames.empty());
                 break;
             case tTuple:
             case tVariant:
-                ser << alias << argTypes << argNames;
+                ser << argTypes << argNames;
                 DAS_VERIFYF_MULTI(!annotation, !structType, !enumType, !firstType, !secondType);
                 break;
             default:
@@ -1792,17 +1898,12 @@ namespace das {
                 break;
         }
 
-        // unconditional: typeMacro/typeDecl payload, and the tag payload riding on an
-        // autoinfer firstType (FIXED_ARRAY_REWORK.md, 1b)
-        ser << typeMacroExpr;
-
-        if ( ser.writing ) {
-            uint32_t streamed = flags & ~TypeDecl::aliasCacheFlags();
-            ser << streamed;
-        } else {
-            ser << flags;
-        }
-        ser << at << module;
+        if ( header & HasTypeMacro ) ser << typeMacroExpr;
+        uint32_t packedFlags = header >> FlagsShift;
+        if ( packedFlags == FlagsEscape ) ser << streamedFlags;
+        if ( !ser.writing ) flags = packedFlags == FlagsEscape ? streamedFlags : packedFlags;
+        ser << at;
+        if ( header & HasModule ) ser << module;
     }
 
     void AnnotationArgument::serialize ( AstSerializer & ser ) {
@@ -1890,7 +1991,25 @@ namespace das {
         }
         {
             DAS_SER_PROFILE(ser, "Structure.fieldLookup");
-            ser << fieldLookup;
+            bool derived = false;
+            if ( ser.writing ) {
+                das_hash_map<string,int32_t> rebuilt;
+                int32_t index = 0;
+                for ( auto & fd : fields ) rebuilt[fd.name] = index++;
+                derived = rebuilt.size() == fieldLookup.size();
+                for ( auto it = fieldLookup.begin(); derived && it != fieldLookup.end(); ++it ) {
+                    auto found = rebuilt.find(it->first);
+                    derived = found != rebuilt.end() && found->second == it->second;
+                }
+            }
+            ser << derived;
+            if ( !derived ) {
+                ser << fieldLookup;
+            } else if ( !ser.writing ) {
+                fieldLookup.clear();
+                int32_t index = 0;
+                for ( auto & fd : fields ) fieldLookup[fd.name] = index++;
+            }
         }
         ser << aliases;
         // A cross-module parent may live in another module whose content is NOT in this
@@ -2090,15 +2209,35 @@ namespace das {
 
     void SerializeVisitor::serializeBase ( Expression * expr ) {
         ser << expr->at
-            << expr->type
-            << expr->genFlags
-            << expr->flags;
+            << expr->type;
+        uint8_t packed = 0xff;
+        if ( ser.writing && expr->flags < 64 && expr->genFlags < 4 ) {
+            packed = uint8_t(expr->flags | (expr->genFlags << 6));
+        }
+        ser << packed;
+        if ( packed == 0xff ) {
+            ser << expr->genFlags << expr->flags;
+        } else if ( !ser.writing ) {
+            expr->flags = packed & 63;
+            expr->genFlags = packed >> 6;
+        }
         ser.dtag(HASH_TAG("ptr_ref_count"));
     }
 
     void SerializeVisitor::serializeLooksLikeCall ( ExprLooksLikeCall * expr ) {
         serializeBase(expr);
-        ser << expr->name                   << expr->arguments;
+        bool fromFunc = false;
+        string prefix;
+        if ( ser.writing && expr->rtti_isCallFunc() ) {
+            auto func = static_cast<ExprCallFunc *>(expr)->func;
+            size_t length = func ? func->name.size() : 0;
+            fromFunc = func && expr->name.size() >= length && expr->name.compare(expr->name.size() - length, length, func->name) == 0;
+            if ( fromFunc ) prefix = expr->name.substr(0, expr->name.size() - length);
+        }
+        ser << fromFunc;
+        if ( fromFunc ) ser.serializeTemp(ser.writing ? prefix : expr->name); else ser << expr->name;
+        if ( fromFunc && !ser.writing ) ser.callNameRefs.push_back(static_cast<ExprCallFunc *>(expr));
+        ser << expr->arguments;
         ser << expr->argumentsFailedToInfer << expr->atEnclosure;
         ser << expr->pipedCallArgument;
     }
@@ -2195,39 +2334,27 @@ namespace das {
     void SerializeVisitor::serializeField ( ExprField * expr ) {
         ser.dtag(HASH_TAG("ExprField"));
         serializeBase(expr);
-        ser << expr->value      << expr->name       << expr->atField
-            << expr->fieldIndex << expr->annotation << expr->derefFlags
-            << expr->fieldFlags;
-
+        bool structField = false;
         if ( ser.writing ) {
-            bool has_field = expr->value->type && (
-                expr->value->type->isStructure() || ( expr->value->type->isPointer() && expr->value->type->firstType->isStructure() )
-            );
-            ser << has_field;
-            if ( !has_field ) return;
-            string mangledName;
-            if ( expr->value->type->isPointer() ) {
-                SERIALIZER_VERIFYF(expr->value->type->firstType->isStructure(), "expected to see structure field access via pointer");
-                mangledName = expr->value->type->firstType->structType->getMangledName();
-                ser << expr->value->type->firstType->structType->module;
-            } else {
-                SERIALIZER_VERIFYF(expr->value->type->isStructure(), "expected to see structure field access");
-                mangledName = expr->value->type->structType->getMangledName();
-                ser << expr->value->type->structType->module;
-            }
-            ser.serializeTemp(mangledName);
-            if ( expr->annotation != nullptr && expr->annotation->getFieldOffset(expr->name) == static_cast<uint32_t>(-1) ) {
-                LOG(LogLevel::warning) << "das: serialize: Field '" << expr->name << "' not found in '" << expr->annotation->name << "'";
-            }
+            Structure * owner = fieldOwner(expr->value->type);
+            structField = owner != nullptr;
+            SERIALIZER_VERIFYF(!owner || (expr->fieldRef.owner == owner && expr->fieldRef.get() && expr->fieldRef->name == expr->name),
+                "field '%s' does not match its structure", expr->name.c_str());
+        }
+        ser << expr->value << structField;
+        if ( structField ) {
+            ser << expr->fieldRef.index;
+            if ( !ser.writing ) ser.fieldRefs.push_back(expr);
         } else {
-            if ( expr->annotation != nullptr && expr->annotation->getFieldOffset(expr->name) == static_cast<uint32_t>(-1) ) {
+            ser << expr->name;
+        }
+        ser << expr->atField << expr->fieldIndex << expr->annotation << expr->derefFlags << expr->fieldFlags;
+        if ( !structField && expr->annotation != nullptr && expr->annotation->getFieldOffset(expr->name) == static_cast<uint32_t>(-1) ) {
+            if ( ser.writing ) {
+                LOG(LogLevel::warning) << "das: serialize: Field '" << expr->name << "' not found in '" << expr->annotation->name << "'";
+            } else {
                 SERIALIZER_VERIFYF(false, "Field '%s' not found in '%s'", expr->name.c_str(), expr->annotation->name.c_str());
             }
-            bool has_field = false; ser << has_field;
-            if ( !has_field ) return;
-            Module * module = nullptr; ser << module;
-            string mangledName; ser.serializeTemp(mangledName);
-            ser.fieldRefs.emplace_back(&expr->fieldRef, module, das::move(mangledName), expr->name);
         }
     }
 
@@ -2334,37 +2461,40 @@ namespace das {
         ser.dtag(HASH_TAG("ExprVar"));
         serializeBase(expr);
 
-        ser << expr->name << expr->argumentIndex << expr->varFlags;
+        ser << expr->argumentIndex << expr->varFlags;
         ser << expr->pBlock;
 
-        // The variable is smart_ptr but we actually need
-        // non-owning semantics
+        enum : uint8_t { InThisModule = 1, SameName = 2 };
         if ( ser.writing ) {
-            bool inThisModule =  expr->variable == nullptr // this happens with [generic] functions, for example
+            bool inThisModule =  expr->variable == nullptr
                       || expr->variable->module == nullptr
                       || expr->variable->module == ser.thisModule;
-            ser << inThisModule;
+            bool sameName = expr->variable && expr->variable->name == expr->name;
+            uint8_t bits = (inThisModule ? InThisModule : 0) | (sameName ? SameName : 0);
+            ser << bits;
             if ( inThisModule ) {
-                ser << expr->variable; // serialize as smart pointer
+                ser << expr->variable;
             } else {
                 ser << expr->variable->name;
                 Module * module = expr->variable->module;
                 ser << module;
             }
+            if ( !sameName ) ser << expr->name;
         } else {
-
-            bool inThisModule = false; ser << inThisModule;
-            if ( inThisModule ) {
+            uint8_t bits = 0; ser << bits;
+            string varname;
+            if ( bits & InThisModule ) {
                 ser << expr->variable;
+                if ( expr->variable ) varname = expr->variable->name;
             } else {
-                string varname;
                 Module * mod = nullptr;
                 ser.serializeTemp(varname);
                 ser << mod;
                 SERIALIZER_VERIFYF(mod, "expected to find the module of variable '%s'", varname.c_str());
                 expr->variable = mod->findVariable(varname);
             }
-
+            if ( bits & SameName ) expr->name = varname;
+            else ser << expr->name;
         }
     }
 
@@ -2677,7 +2807,7 @@ namespace das {
             } else {
                 serializeAdaptiveSize32(number);
             }
-            DAS_SER_PROFILE(*this, expr->__rtti);
+            DAS_SER_PROFILE_HASHED(*this, expr->__rtti, serCtxHash("ExprClass") + number);
             expr->dispatch(sv);
         } else {
             uint32_t number = 0;
@@ -2695,7 +2825,7 @@ namespace das {
                 readExprClasses.push_back(make);
             }
             expr = readExprClasses[number - 1]();
-            DAS_SER_PROFILE(*this, expr->__rtti);
+            DAS_SER_PROFILE_HASHED(*this, expr->__rtti, serCtxHash("ExprClass") + number);
             expr->dispatch(sv);
         }
         dtag(HASH_TAG("/ExpressionPtr"));
@@ -3527,7 +3657,6 @@ namespace das {
         // `delete deser`), and its node table would make the next record's patch()
         // resolve those refs INTO FREED MEMORY. The success path cleared the table
         // already and patch() cleared the refs - re-clearing is free.
-        fieldRefs.clear();
         clearNodeIds();
         if ( writing ) buffer->flush();
     }
@@ -3537,6 +3666,89 @@ namespace das {
         SerializerRecordScope ( AstSerializer & s ) : ser(s) { ser.recordDepth ++; }
         ~SerializerRecordScope () { ser.recordDepth --; }
     };
+
+    void AstSerializer::dropCoder () {
+        coder = nullptr;
+    }
+
+    static SerializeCoder * openCoder ( AstSerializer & ser ) {
+        if ( !ser.coderStore ) ser.coderStore = new SerializeCoder();
+        return ser.coderStore;
+    }
+
+    void AstSerializer::beginCoder () {
+        dropCoder();
+        uint32_t lengths[2] = { 0, 0 };
+        if ( writing ) {
+            coderSlot = buffer->writingSize();
+            write(lengths, sizeof(lengths));
+            coder = openCoder(*this);
+            coder->beginWrite();
+            return;
+        }
+        read(lengths, sizeof(lengths));
+        auto & data = buffer->buffer;
+        size_t at = buffer->bufferPos;
+        SERIALIZER_VERIFYF(uint64_t(lengths[0]) + uint64_t(lengths[1]) <= uint64_t(data.size() - at), "corrupt stream: coded record past the buffer");
+        coderEnd = at + size_t(lengths[0]) + size_t(lengths[1]);
+        coderLimit = (uint64_t(lengths[0]) + uint64_t(lengths[1]) + 16) * 64;
+        coder = openCoder(*this);
+        coder->beginRead(data.data() + at, lengths[0], data.data() + at + lengths[0], lengths[1]);
+    }
+
+    void AstSerializer::endCoder () {
+        if ( writing ) {
+            vector<uint8_t> symbols, raw;
+            coder->endWrite(symbols, raw);
+            dropCoder();
+            uint32_t lengths[2] = { uint32_t(symbols.size()), uint32_t(raw.size()) };
+            buffer->patch(coderSlot, lengths, sizeof(lengths));
+            if ( !symbols.empty() ) write(symbols.data(), symbols.size());
+            if ( !raw.empty() ) write(raw.data(), raw.size());
+        } else {
+            SERIALIZER_VERIFYF(!coder->error(), "%s", coder->error());
+            dropCoder();
+            buffer->bufferPos = coderEnd;
+        }
+    }
+
+    void AstSerializer::codeBytes ( const void * data, size_t size ) {
+        auto p = (const uint8_t *) data;
+        if ( size >= 4 ) {
+            coder->putBytes(p, size);
+            return;
+        }
+        for ( size_t i = 0; i != size; ++i ) coder->putValue(p[i]);
+    }
+
+    void AstSerializer::decodeBytes ( void * data, size_t size ) {
+        auto p = (uint8_t *) data;
+        if ( size >= 4 ) {
+            coder->getBytes(p, size);
+            return;
+        }
+        for ( size_t i = 0; i != size; ++i ) {
+            uint64_t v = coder->getValue();
+            SERIALIZER_VERIFYF(v < 256, "corrupt stream: byte out of range");
+            p[i] = uint8_t(v);
+        }
+    }
+
+    void AstSerializer::putCoded ( uint64_t value ) {
+        coder->putValue(value);
+    }
+
+    uint64_t AstSerializer::getCoded () {
+        return coder->getValue();
+    }
+
+    void AstSerializer::ctxEnterImpl ( uint32_t name ) {
+        coder->enter(name);
+    }
+
+    void AstSerializer::ctxLeaveImpl () {
+        coder->leave();
+    }
 
     void AstSerializer::serializeProgramImpl ( ProgramPtr program, ModuleGroup & libGroup, const CodeOfPolicies * expected ) {
         auto & ser = *this;
@@ -3554,6 +3766,8 @@ namespace das {
             return;
         }
         ser.clearNodeIds();             // numbering restarts with every program, on both sides
+        ser.beginCoder();
+        struct CoderGuard { AstSerializer & ser; ~CoderGuard () { ser.dropCoder(); } } coderGuard { ser };
 
         DAS_SER_PROFILE(ser, "Program");
 #if DAS_SERIALIZE_PROFILE
@@ -3640,7 +3854,7 @@ namespace das {
 
                 if ( m->builtIn && !m->promoted ) {
                     uint64_t moduleHash = builtinHash(m);
-                    *this << moduleHash;
+                    serialize(moduleHash);
                     continue;
                 }
 
@@ -3682,7 +3896,7 @@ namespace das {
                     // the resume reparses the record in place)
                     SERIALIZER_VERIFYF(m != nullptr, "builtin module '%s' not found", name.c_str());
                     uint64_t savedHash = 0, moduleHash = builtinHash(m);
-                    *this << savedHash;
+                    serialize(savedHash);
 
                     if ( moduleHash != savedHash ) {
                         if ( !ser.quietCache ) {
@@ -3789,6 +4003,7 @@ namespace das {
                 if ( mod ) program->usedTypedefModules.insert(mod);
             }
         }
+        endCoder();
         // the node table is per program
         clearNodeIds();
     }

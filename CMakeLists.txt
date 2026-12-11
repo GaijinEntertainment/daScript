@@ -1408,6 +1408,7 @@ SET(LIBDASCRIPT_COMPILER_SRC
     src/ast/ast_file_access.cpp
     src/ast/ast_logic_annotation.cpp
     src/builtin/module_builtin_ast_serialize.cpp
+    src/builtin/ast_serialize_coder.cpp
     src/ast/ast_allocate_stack.cpp
     src/ast/ast_export.cpp
     src/misc/dep_recorder.cpp
