@@ -9056,7 +9056,7 @@ struct DnScanArgs {
 
 //! the plain per-token delta rule over the window's conv rows: one column of a head's state per lane cluster, 16 state rows a lane in
 //! registers, the next token's k and q read ahead of the current token's recurrence; the state and a checkpoint row's state part in
-//! the stamp's element type (`StateT`), which `dn_scan32_body` reads as float alone
+//! the stamp's element type (`StateT`)
 [ |> template_struct_instance]
 class template DnScanT {
     @ssbo @binding = 0 @readonly conv : array<float>     //! the conv output rows (position-major: q | k | v)
@@ -9228,8 +9228,8 @@ class template DnScanT {
             let sb = pa.region_state_base + h * ds * ds + grp * 32u * ds + (live ? col : 0u)
             var s0, s1 : float[32]
             for [unroll_full] (i in range(32)) {
-                s0[i] = state[sb + uint(i) * ds]
-                s1[i] = state[sb + uint(i) * ds + 1u]
+                s0[i] = float(state[sb + uint(i) * ds])   // nolint:PERF020,LINT019 - StateT widens on load; a no-op on the f32 stamps alone
+                s1[i] = float(state[sb + uint(i) * ds + 1u])   // nolint:PERF020,LINT019 - StateT widens on load; a no-op on the f32 stamps alone
             }
             var gacc = 1.0
             var t = 0u
@@ -9317,10 +9317,10 @@ class template DnScanT {
                 while (ci < pa.cap_n) {
                     let rec = pa.cap_rec + ci * 2u
                     if (caps[rec] == t + 1u && live) {
-                        let cb = caps[rec + 1u] + pa.cap_state_off + h * ds * ds + grp * 32u * ds + col
+                        let cb = dn_cap_row_base(caps[rec + 1u], typeinfo sizeof(type<StateT>) == 2) + pa.cap_state_off + h * ds * ds + grp * 32u * ds + col
                         for [unroll_full] (i in range(32)) {
-                            capst[cb + uint(i) * ds] = s0[i] * gacc
-                            capst[cb + uint(i) * ds + 1u] = s1[i] * gacc
+                            capst[cb + uint(i) * ds] = StateT(s0[i] * gacc)   // nolint:PERF020,LINT019 - StateT narrows on store; the identity on the f32 stamps alone
+                            capst[cb + uint(i) * ds + 1u] = StateT(s1[i] * gacc)   // nolint:PERF020,LINT019 - StateT narrows on store; the identity on the f32 stamps alone
                         }
                     }
                     ci++
@@ -9335,8 +9335,8 @@ class template DnScanT {
             }
             if (live && pa.no_state == 0u) {
                 for [unroll_full] (i in range(32)) {
-                    state[sb + uint(i) * ds] = s0[i]
-                    state[sb + uint(i) * ds + 1u] = s1[i]
+                    state[sb + uint(i) * ds] = StateT(s0[i])   // nolint:PERF020,LINT019 - StateT narrows on store; the identity on the f32 stamps alone
+                    state[sb + uint(i) * ds + 1u] = StateT(s1[i])   // nolint:PERF020,LINT019 - StateT narrows on store; the identity on the f32 stamps alone
                 }
             }
         }

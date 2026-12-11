@@ -356,7 +356,7 @@ struct StreamSlot {
 
 //! one recurrent layer's pre-recorded deltanet decode-step chain + its device-resident state
 struct DnStep {
-    state_dev : uint64       // nvh·ds·ds f32 — the fused step advances it in place (its binding 1)
+    state_dev : uint64       // nvh·ds·ds state elements (`RDec.dn_state_f16`) — the fused step advances it in place (its binding 1)
     smalls_dev : uint64      // per-layer smalls: colds + the two parity ring images + the β/γ region
     z_set : VkDescriptorSet  // z GEMV rerouted into the shared y buffer (meta y base = cd)
     fused_set : VkDescriptorSet
@@ -2752,6 +2752,7 @@ struct RDec {
     dn_decay_grows : bool   //! some recurrent head's `a` is positive: its decay passes 1, its state grows past the chunked scan's f16 pairs
     dn_ba_f32 : bool              //! beta/alpha rows come as f32 in the file (dn_ba_dev, f32 on the device) rather than arena planes
     dn_zsig : bool                //! the deltanet out-gate is sigmoid(z): the step kernel's `ZSIG` stamp serves (qwen4exp)
+    dn_state_f16 : bool           //! the slots' state and a checkpoint row's state part are half floats (`RdecDnGeom.state_f16` at the prepare)
     dn_proj_dev : uint64          // [cd + di] floats: the fused qkv row, the z row at cd
     fused_sets_made : bool        //! the fused add+rms+requant sites' stamps and sets are picked once, at the first record
     rq_pro_stamp : RqStamp        //! the prologue site's: layer 0's feed form, the row stored where its head reads floats

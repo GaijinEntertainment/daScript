@@ -64,7 +64,7 @@ var private g_dn_chunk_announced = false
 //! the chunked scan serves the window's recurrent layers: the knob on, every head's decay at most 1 (its f16 pairs hold a bounded
 //! state) and the KHR tiles present; the form announced once, with why not
 def private vk_dn_chunk_on : bool {
-    let on = vk_dn_chunk_wanted() && !g_rd.dn_decay_grows && ensure_dn_scan_chunk_cls()
+    let on = vk_dn_chunk_wanted() && !g_rd.dn_decay_grows && (g_rd.dn_state_f16 ? ensure_dn_scan_chunk_st16_cls() : ensure_dn_scan_chunk_cls())
     announce_dn_chunk(on) if (!g_dn_chunk_announced)
     return on
 }
@@ -457,24 +457,19 @@ def private pf_dn_layer_sets(l, dim, cd, di : int64) {
     if (!vk_range_ok(snap_bytes)) {   //! the scan and the cap tail bind the checkpoint rows whole
         panic("dasLLAMA vulkan prefill: the checkpoint rows ({snap_bytes} bytes: {g_rd.regions} regions x {rdec_dn_snaps()} rows of {g_rd.snap_row_bytes}) pass the device's storage range {vk_max_storage_range()}")
     }
-    L.pf_dn_scan_set = set_dn_scan_cls(
-        fixed_array(g_rd.pf_dnconv, dn0.state_dev, smalls_dev, g_gpu.dn_ws_dev, g_rd.pf_cap_dev, snap_dev),
-        fixed_array(np * cd * 4l, dn0.slot_state_bytes * long_length(L.dn), smalls_bytes, vk_dn_ws_bytes(), PF_CAP_WORDS * 4l, snap_bytes),
-        fixed_array(VHZ_DNC, VHZ_DNST, VHZ_DNSM, VHZ_DNWS, 0u, VHZ_DNSM))
+    let half = g_rd.dn_state_f16
+    let scan_bufs = fixed_array(g_rd.pf_dnconv, dn0.state_dev, smalls_dev, g_gpu.dn_ws_dev, g_rd.pf_cap_dev, snap_dev)
+    let scan_bytes = fixed_array(np * cd * 4l, dn0.slot_state_bytes * long_length(L.dn), smalls_bytes, vk_dn_ws_bytes(), PF_CAP_WORDS * 4l, snap_bytes)
+    let scan_bits = fixed_array(VHZ_DNC, VHZ_DNST, VHZ_DNSM, VHZ_DNWS, 0u, VHZ_DNSM)
+    L.pf_dn_scan_set = half ? set_dn_scan_st16_cls(scan_bufs, scan_bytes, scan_bits) : set_dn_scan_cls(scan_bufs, scan_bytes, scan_bits)
     let ds32 = g_rd.dn_ds
     L.pf_dn_scan32 = (khr_kq_tile_on() && ds32 == 128l && cd % 4l == 0l && g_rd.dn_kd % 32l == 0l
-        && ensure_dn_scan32_cls())   // 32-lane subgroups; the form's row groups are a 128-wide state's four
+        && (half ? ensure_dn_scan32_st16_cls() : ensure_dn_scan32_cls()))   // 32-lane subgroups; the form's row groups are a 128-wide state's four
     if (L.pf_dn_scan32) {
-        L.pf_dn_scan32_set = set_dn_scan32_cls(
-            fixed_array(g_rd.pf_dnconv, dn0.state_dev, smalls_dev, g_gpu.dn_ws_dev, g_rd.pf_cap_dev, snap_dev),
-            fixed_array(np * cd * 4l, dn0.slot_state_bytes * long_length(L.dn), smalls_bytes, vk_dn_ws_bytes(), PF_CAP_WORDS * 4l, snap_bytes),
-            fixed_array(VHZ_DNC, VHZ_DNST, VHZ_DNSM, VHZ_DNWS, 0u, VHZ_DNSM))
+        L.pf_dn_scan32_set = half ? set_dn_scan32_st16_cls(scan_bufs, scan_bytes, scan_bits) : set_dn_scan32_cls(scan_bufs, scan_bytes, scan_bits)
     }
     if (vk_dn_chunk_on()) {
-        L.pf_dn_scan_chunk_set = set_dn_scan_chunk_cls(
-            fixed_array(g_rd.pf_dnconv, dn0.state_dev, smalls_dev, g_gpu.dn_ws_dev, g_rd.pf_cap_dev, snap_dev),
-            fixed_array(np * cd * 4l, dn0.slot_state_bytes * long_length(L.dn), smalls_bytes, vk_dn_ws_bytes(), PF_CAP_WORDS * 4l, snap_bytes),
-            fixed_array(VHZ_DNC, VHZ_DNST, VHZ_DNSM, VHZ_DNWS, 0u, VHZ_DNSM))
+        L.pf_dn_scan_chunk_set = half ? set_dn_scan_chunk_st16_cls(scan_bufs, scan_bytes, scan_bits) : set_dn_scan_chunk_cls(scan_bufs, scan_bytes, scan_bits)
     }
     L.pf_dn_captail_set = set_dn_cap_tail_cls(
         fixed_array(g_rd.pf_dnqkv, smalls_dev, g_rd.pf_cap_dev, snap_dev),
@@ -559,6 +554,31 @@ def private pf_dn_end {
 def private pf_dn_gate_hx(l : int64) : bool => (g_rd.dn_zsig && pf_dno6(l) && g_rd.pf_dnof != 0ul && g_gpu.coopmat_mode == COOPMAT_MM && pf_dnx6(l)
     && g_rd.dn_di % 8l == 0l && ensure_dn_scan_p3_sig_hx_cls())
 
+//! a window part's scan on the form the layer takes - chunked, 32-row, per-token - and the stamp of the state's element type
+def private pf_enc_dn_scan(raw : VkCommandBuffer; var h : VkHaz; var L : RLayer; var pcs : DnScanArgs) {
+    let nvh = g_rd.dn_nvh
+    let ds = g_rd.dn_ds
+    let half = g_rd.dn_state_f16
+    if (vk_dn_chunk_on()) {
+        let wgs = dn_scan_chunk_wgs(nvh, ds, DN_CHUNK_VS)
+        if (half) {
+            enc_dn_scan_chunk_st16_cls(raw, h, L.pf_dn_scan_chunk_set, pcs, wgs)
+        } else {
+            enc_dn_scan_chunk_cls(raw, h, L.pf_dn_scan_chunk_set, pcs, wgs)
+        }
+    } elif (L.pf_dn_scan32) {
+        if (half) {
+            enc_dn_scan32_st16_cls(raw, h, L.pf_dn_scan32_set, pcs, dn_scan32_wgs(nvh, ds))
+        } else {
+            enc_dn_scan32_cls(raw, h, L.pf_dn_scan32_set, pcs, dn_scan32_wgs(nvh, ds))
+        }
+    } elif (half) {
+        enc_dn_scan_st16_cls(raw, h, L.pf_dn_scan_set, pcs, dn_scan_wgs(nvh, ds))
+    } else {
+        enc_dn_scan_cls(raw, h, L.pf_dn_scan_set, pcs, dn_scan_wgs(nvh, ds))
+    }
+}
+
 //! every window part's recurrent conv, scan and ring tail over its own region's slot - the part's rows `row0` on, its history the
 //! ring image its region entered the window on, its tail the other image - then the gated out-norm over the whole window
 [arch(at="../ARCHITECTURE_GPU_VULKAN_WINDOW.md#vk-prefill-dn-block")]
@@ -581,15 +601,9 @@ def private dn_window_parts_enc(raw : VkCommandBuffer; var h : VkHaz; var L : RL
         let wc = g_pf_wcaps[wi]
         var pcs = DnScanArgs(npos = uint(ws.npos), cd = uint(cd), kd = uint(kd), nvh = uint(nvh), nkh = uint(nkh), ds = uint(ds),
             beta_off = uint(DN_SM_BETA), g_off = uint(vk_dn_sm_g()), a_off = uint(vk_dn_sm_a()), dt_off = uint(vk_dn_sm_dt()),
-            o_off = uint(DN_O_OFF), di = uint(di), region_state_base = uint(st.state_byte_off / 4l), row0 = uint(ws.row0),
-            cap_n = uint(wc.n), cap_rec = uint(wc.rec), cap_state_off = uint(L.snap_off / 4l))
-        if (vk_dn_chunk_on()) {
-            enc_dn_scan_chunk_cls(raw, h, L.pf_dn_scan_chunk_set, pcs, dn_scan_chunk_wgs(nvh, ds, DN_CHUNK_VS))
-        } elif (L.pf_dn_scan32) {
-            enc_dn_scan32_cls(raw, h, L.pf_dn_scan32_set, pcs, dn_scan32_wgs(nvh, ds))
-        } else {
-            enc_dn_scan_cls(raw, h, L.pf_dn_scan_set, pcs, dn_scan_wgs(nvh, ds))
-        }
+            o_off = uint(DN_O_OFF), di = uint(di), region_state_base = uint(st.state_byte_off / rdec_dn_state_elem_bytes(g_rd.dn_state_f16)), row0 = uint(ws.row0),
+            cap_n = uint(wc.n), cap_rec = uint(wc.rec), cap_state_off = uint(L.snap_off / rdec_dn_state_elem_bytes(g_rd.dn_state_f16)))
+        pf_enc_dn_scan(raw, h, L, pcs)
         if (wc.n > 0l) {
             let img = int(st.ring_image_bytes / 4l)
             let cur = g_rd.pf_dn_cur[ws.region]
@@ -1692,7 +1706,7 @@ def private pf_setup {
     }
     if (g_rd.hybrid) {
         ensure_dn_state()   // dn_ws_dev (the scan workspace) + the staging buffers the reset/handoff ride
-        verify(ensure_dn_conv_cls() && ensure_dn_scan_cls() && (g_rd.dn_zsig ? ensure_dn_scan_p3_sig_cls() : ensure_dn_scan_p3_cls())
+        verify(ensure_dn_conv_cls() && (g_rd.dn_state_f16 ? ensure_dn_scan_st16_cls() : ensure_dn_scan_cls()) && (g_rd.dn_zsig ? ensure_dn_scan_p3_sig_cls() : ensure_dn_scan_p3_cls())
             && ensure_dn_tail_cls() && ensure_dn_cap_tail_cls() && (!g_rd.dn_ba_f32 || ensure_dn_ba_cls()),
             "vk prefill: the deltanet class rails must engage on a live device")
         let cd = g_rd.dn_cd

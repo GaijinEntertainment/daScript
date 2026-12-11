@@ -92,7 +92,7 @@ is one pointer compare; a foreign dirty slot flushes home first, then the sessio
 history come up), the flush, release and invalidate seams walk every slot, and a position-zero reset releases the session's slots. The ring parity is a word per region
 (`RDec.dn_parity`), riding the row's `TokMeta` with its slot index (`parity`, `dnslot`): a region's
 slots step once per row, so the driver flips its word after each row it submits. A slot is
-`nvh x ds x ds` floats of state and a ring pair of `2 x cd x (dconv - 1)` floats; the step kernel
+`nvh x ds x ds` state elements - halves where the load keeps them (`RDec.dn_state_f16`), else floats - and a ring pair of `2 x cd x (dconv - 1)` floats; the step kernel
 binds every slot and indexes the row's own from `dnslot` and the head count its geometry pins. Two regions step
 with no flush between them, so the N-row command takes a recurrent layer (`ARCHITECTURE_GPU_VULKAN_NROW.md#nrow-token-command`).
 

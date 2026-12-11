@@ -7740,6 +7740,70 @@ def private dn_cells_gate(t : T?) : bool {
     }
 }
 
+//! the deltanet cells' state of `n` elements on the half grid: the f32 and the half-state stamps read it alike, one oracle for both
+def private dn_state_fill(n : int) : array<float> {
+    var st <- row_fill(n, 13, 0, 0.02, 0.5, 53)
+    var inscope halves <- onto_half_grid(st)
+    return <- st
+}
+
+//! a deltanet state plane written in place: `st` as floats, or under `half` its halves, which `st` on the half grid holds exactly
+def private dn_st_plane(var cp; st : array<float>; half : bool) : int {
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        return cp |> io_plain(cvt_f32_to_f16_sat_array(st)) if (half)
+        return cp |> io_(st)
+    } else {
+        return -1
+    }
+}
+
+//! `n` state elements of plane `p` as floats: as staged, or under `half` its halves widened
+def private dn_st_read(cp; p, n : int; half : bool) : array<float> {
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        return <- halves_widened(cp |> plane_as(p, type<uint16>, n)) if (half)
+        return <- cp |> plane_as(p, type<float>, n)
+    } else {
+        var none : array<float>
+        return <- none
+    }
+}
+
+//! a checkpoint plane of `n` state elements under the sentinel: NaN floats, or under `half` NaN halves
+def private dn_cap_plane(var cp; n : int; half : bool) : int {
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        return cp |> out_words(int64(n) * 2l, NAN_HALF_PAIR) if (half)
+        return cp |> out_(n)
+    } else {
+        return -1
+    }
+}
+
+//! the per-token scan's set over `planes`, or under `chunk` the chunked scan's, on the stamp over `half`'s state element type
+def private dn_scan_set(cp; planes; chunk, half : bool) {
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        if (chunk) {
+            return half ? cp |> cls_set(planes, @@set_dn_scan_chunk_st16_cls) : cp |> cls_set(planes, @@set_dn_scan_chunk_cls)
+        }
+        return half ? cp |> cls_set(planes, @@set_dn_scan_st16_cls) : cp |> cls_set(planes, @@set_dn_scan_cls)
+    }
+}
+
+//! the per-token scan, or under `chunk` the chunked scan, over `nvh` heads `ds` wide on the stamp over `half`'s state element type
+def private dn_scan_enc(raw; var h; var sc; var pc; nvh, ds : int; chunk, half : bool) {
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        let wgs = chunk ? dn_scan_chunk_wgs(int64(nvh), int64(ds), DN_CHUNK_VS) : dn_scan_wgs(int64(nvh), int64(ds))
+        if (chunk && half) {
+            enc_dn_scan_chunk_st16_cls(raw, h, sc, pc, wgs)
+        } elif (chunk) {
+            enc_dn_scan_chunk_cls(raw, h, sc, pc, wgs)
+        } elif (half) {
+            enc_dn_scan_st16_cls(raw, h, sc, pc, wgs)
+        } else {
+            enc_dn_scan_cls(raw, h, sc, pc, wgs)
+        }
+    }
+}
+
 [test(description = "dn_cap_tail writes for two captures in one dispatch, one past the taps and one under them reading the entry image, bit for bit the ring hand-off oracle, the words between the images keeping their sentinel")]
 def test_vkd_dn_cap_tail(t0 : T?) {
     t0 |> run("dn_cap_tail == the ring hand-off of a window cut at the capture's row, into the checkpoint row") <| @(t : T?) {
@@ -7869,17 +7933,199 @@ def private dn_rows_at(rows : array<float>; lead, w : int) : array<float> {
 
 //! the chunked scan's arms run where the device has the KHR tiles at subgroup 32; there its stamp must compile, so a broken stamp reds the
 //! cell instead of skipping as an absent device
-def private dn_chunk_armed() : bool {
+def private dn_chunk_armed(half : bool) : bool {
     static_if (typeinfo builtin_module_exists(vulkan)) {
         return false if (!khr_kq_tile_on())
-        verify(ensure_dn_scan_chunk_cls(), "the chunked deltanet scan must compile on a device with the KHR tiles at subgroup 32")
+        verify(half ? ensure_dn_scan_chunk_st16_cls() : ensure_dn_scan_chunk_cls(), "the chunked deltanet scan must compile on a device with the KHR tiles at subgroup 32, over a state of floats and of halves")
         return true
     } else {
         return false
     }
 }
 
-[test(description = "dn_conv and dn_scan at a row base past zero equal the row-0 dispatch bit for bit, lead rows untouched; a half-run capture equals the half-only scan exactly, and the chunked scan holds 1e-2 of peak")]
+//! `test_vkd_dn_rows_base`'s scans over a state of `half`'s element type: the per-token scan at a row base, its capture, the chunked scan
+def private dn_rows_base_scans(t : T?; ds, nkh, nvh, npos, lead : int; half : bool) {
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        verify(!half || ensure_dn_scan_st16_cls(), "the per-token scan over a half state must compile on a device that compiled its f32 twin")
+        let hs = half ? " over a half state" : ""
+        let kd = nkh * ds
+        let di = nvh * ds
+        let cd = 2 * kd + di
+        let st_n = nvh * ds * ds
+        let beta_off = 16
+        let g_off = beta_off + (lead + npos) * nvh
+        let a_off = g_off + (lead + npos) * nvh
+        let dt_off = a_off + nvh
+        var inscope bg <- row_fill((lead + npos) * nvh, 17, 0, 0.03, 0.6, 43)
+        var inscope scans : array<array<float>>
+        var inscope cap_got, st_half, cap_ref : array<float>
+        for (base in fixed_array(0, lead)) {
+            var inscope smv : array<float>
+            smv |> resize(dt_off + nvh)
+            for (i in range(npos * nvh)) {
+                smv[beta_off + (base + i / nvh) * nvh + i % nvh] = bg[lead * nvh + i]
+                smv[g_off + (base + i / nvh) * nvh + i % nvh] = bg[i]
+            }
+            for (i in range(nvh)) {
+                smv[a_off + i] = -0.4 - float(i) * 0.1
+                smv[dt_off + i] = 0.05 * float(i)
+            }
+            var inscope convh : array<float>
+            convh |> resize((base + npos) * cd)
+            for (i in range(npos * cd)) {   //! unit-scale rows, the conv stage's L2-normed shape
+                convh[base * cd + i] = (float((i * 19) % 79) * 0.025 - 0.9) * 0.15
+            }
+            var inscope sth <- dn_state_fill(st_n)
+            var inscope capw <- [uint(npos / 2), 0u]
+            with_cell_planes() $(var cp : CellPlanes) {
+                let pconv = cp |> in_(convh)
+                let pst = cp |> dn_st_plane(sth, half)
+                let psm = cp |> in_(smv)
+                let po = cp |> out_((base + npos) * di)
+                let pcaps = cp |> in_plain(capw)
+                let pcap = cp |> dn_cap_plane(st_n, half)
+                var sc = cp |> dn_scan_set(fixed_array(pconv, pst, psm, po, pcaps, pcap), false, half)
+                var pcs = DnScanArgs(npos = uint(npos), cd = uint(cd), kd = uint(kd), nvh = uint(nvh), nkh = uint(nkh), ds = uint(ds),
+                    beta_off = uint(beta_off), g_off = uint(g_off), a_off = uint(a_off), dt_off = uint(dt_off), o_off = 0u,
+                    di = uint(di), row0 = uint(base), cap_n = base == 0 ? 1u : 0u, cap_rec = 0u, cap_state_off = 0u)
+                cp |> cell_record() $(raw : VkCommandBuffer; var h : VkHaz) {
+                    dn_scan_enc(raw, h, sc, pcs, nvh, ds, false, half)
+                }
+                var inscope o <- cp |> plane_run(po)
+                var inscope st_got <- cp |> dn_st_read(pst, st_n, half)
+                var lead_kept = 0
+                for (i in range(base * di)) {
+                    lead_kept += float_bits_to_uint(o[i]) == NAN_SENTINEL_BITS ? 1 : 0
+                }
+                t |> equal(lead_kept, base * di, "dn_scan{hs} at row base {base}: the o rows ahead of the base keep their sentinel")
+                var got <- [for (i in range(npos * di)); o[base * di + i]]
+                got |> push_from(st_got)
+                scans |> emplace(got)
+                if (base == 0) {
+                    delete cap_got
+                    cap_got <- cp |> dn_st_read(pcap, st_n, half)
+                } elif (dn_chunk_armed(half)) {   //! the chunked scan at the same row base past zero: its rows and state within the bar of the per-token scan's
+                    let pst2 = cp |> dn_st_plane(sth, half)
+                    let po2 = cp |> out_((base + npos) * di)
+                    var sc2 = cp |> dn_scan_set(fixed_array(pconv, pst2, psm, po2, pcaps, pcap), true, half)
+                    cp |> cell_record() $(raw : VkCommandBuffer; var h : VkHaz) {
+                        dn_scan_enc(raw, h, sc2, pcs, nvh, ds, true, half)
+                    }
+                    var inscope o2 <- cp |> plane_run(po2)
+                    var inscope st2 <- cp |> dn_st_read(pst2, st_n, half)
+                    var inscope got2 <- [for (i in range(npos * di)); o2[base * di + i]]
+                    got2 |> push_from(st2)
+                    let last = length(scans) - 1
+                    let floor2 = 1e-2 * logits_maxabs(scans[last])
+                    check_rows(t, "dn_scan_chunk{hs} at row base {base} within the bar of the per-token scan's rows and state", got2, scans[last],
+                        Bar(rel = 1e-2, abs_floor = floor2, poison_of_max = true, poison_abs = 0.5), ds)
+                    let st_at = maxdiff_at(st2, sth)
+                    t |> success(moved_off(st2, sth, st_at, BAR_EXACT), "dn_scan_chunk{hs} at row base {base}: the state, written in place, moved off its input at element {st_at}")
+                }
+            }
+            if (base == 0) {   //! the capture's references over the same fixture: the scan over the first half alone, and the CPU oracle
+                var inscope nocap <- [0u, 0u]
+                with_cell_planes() $(var cp : CellPlanes) {
+                    let pconv = cp |> in_(convh)
+                    let pst = cp |> dn_st_plane(sth, half)
+                    let psm = cp |> in_(smv)
+                    let po = cp |> out_(npos * di)
+                    let pcaps = cp |> in_plain(nocap)
+                    let pcap = cp |> dn_cap_plane(st_n, half)
+                    var sc = cp |> dn_scan_set(fixed_array(pconv, pst, psm, po, pcaps, pcap), false, half)
+                    var pcs = DnScanArgs(npos = uint(npos / 2), cd = uint(cd), kd = uint(kd), nvh = uint(nvh), nkh = uint(nkh), ds = uint(ds),
+                        beta_off = uint(beta_off), g_off = uint(g_off), a_off = uint(a_off), dt_off = uint(dt_off), o_off = 0u,
+                        di = uint(di), row0 = 0u, cap_n = 0u, cap_rec = 0u, cap_state_off = 0u)
+                    cp |> cell_record() $(raw : VkCommandBuffer; var h : VkHaz) {
+                        dn_scan_enc(raw, h, sc, pcs, nvh, ds, false, half)
+                    }
+                    delete st_half
+                    st_half <- cp |> dn_st_read(pst, st_n, half)
+                }
+                t |> success(moved_off(st_half, sth, 0, BAR_EXACT), "dn_scan{hs} half run: the in-place state moved off its input at element 0 ({st_half[0]} from {sth[0]})")
+                var inscope ref <- dn_delta_ref(convh, sth, smv, npos / 2, nkh, nvh, ds, beta_off, g_off, a_off, dt_off)
+                delete cap_ref
+                cap_ref <- [for (i in range(st_n)); ref[(npos / 2) * di + i]]
+            }
+        }
+        check_exact(t, "dn_scan{hs} at row base {lead} against row 0 (the o rows, then the state)", scans[1], scans[0])
+        check_exact(t, "dn_scan{hs} capture after {npos / 2} rows against the scan over those rows alone (the state)", cap_got, st_half)
+        //! the chunked WY form equals the sequential rule in exact arithmetic: the drift is reassociation, which the peak-floored bar absorbs
+        let cap_floor = 1e-2 * logits_maxabs(cap_ref)
+        check_rows(t, "dn_scan{hs} capture after {npos / 2} rows against the sequential CPU oracle (the state)", cap_got, cap_ref,
+            Bar(rel = 1e-2, abs_floor = cap_floor, poison_of_max = true, poison_abs = 0.5), ds)
+        var inscope st_whole <- [for (i in range(st_n)); scans[0][npos * di + i]]
+        t |> success(all_finite(cap_got) && all_finite(st_whole), "dn_scan{hs} capture control: every value it reads is finite")
+        t |> success(mismatch_exact(cap_got, st_whole) > 0, "dn_scan{hs} capture control: the captured state is not the whole run's")
+        if (dn_chunk_armed(half)) {   //! the chunked scan over the same rows at row base 0: its capture row cuts the first chunk at {npos / 2}
+            var inscope smv : array<float>
+            smv |> resize(dt_off + nvh)
+            for (i in range(npos * nvh)) {
+                smv[beta_off + i] = bg[lead * nvh + i]
+                smv[g_off + i] = bg[i]
+            }
+            for (i in range(nvh)) {
+                smv[a_off + i] = -0.4 - float(i) * 0.1
+                smv[dt_off + i] = 0.05 * float(i)
+            }
+            var inscope convh : array<float>
+            convh |> resize(npos * cd)
+            for (i in range(npos * cd)) {   //! the per-token run's rows at base 0
+                convh[i] = (float((i * 19) % 79) * 0.025 - 0.9) * 0.15
+            }
+            var inscope o_seq <- [for (i in range(npos * di)); scans[0][i]]
+            let o_floor = 1e-2 * logits_maxabs(o_seq)
+            for (withcap in fixed_array(true, false)) {   //! with the capture cutting the first chunk at {npos / 2}, and over whole chunks
+                var inscope sth <- dn_state_fill(st_n)
+                var inscope capw <- [uint(npos / 2), 0u]
+                var inscope o_chunk, st_chunk, cap_chunk : array<float>
+                with_cell_planes() $(var cp : CellPlanes) {
+                    let pconv = cp |> in_(convh)
+                    let pst = cp |> dn_st_plane(sth, half)
+                    let psm = cp |> in_(smv)
+                    let po = cp |> out_(npos * di)
+                    let pcaps = cp |> in_plain(capw)
+                    let pcap = cp |> dn_cap_plane(st_n, half)
+                    var sc = cp |> dn_scan_set(fixed_array(pconv, pst, psm, po, pcaps, pcap), true, half)
+                    var pcs = DnScanArgs(npos = uint(npos), cd = uint(cd), kd = uint(kd), nvh = uint(nvh), nkh = uint(nkh), ds = uint(ds),
+                        beta_off = uint(beta_off), g_off = uint(g_off), a_off = uint(a_off), dt_off = uint(dt_off), o_off = 0u,
+                        di = uint(di), row0 = 0u, cap_n = withcap ? 1u : 0u, cap_rec = 0u, cap_state_off = 0u)
+                    cp |> cell_record() $(raw : VkCommandBuffer; var h : VkHaz) {
+                        dn_scan_enc(raw, h, sc, pcs, nvh, ds, true, half)
+                    }
+                    delete o_chunk
+                    o_chunk <- cp |> plane_run(po)
+                    delete st_chunk
+                    st_chunk <- cp |> dn_st_read(pst, st_n, half)
+                    delete cap_chunk
+                    cap_chunk <- cp |> dn_st_read(pcap, st_n, half)
+                }
+                let tag = "{withcap ? "under the capture" : "over whole chunks"}{hs}"
+                {   //! the same run against the sequential CPU oracle at its own shape, and the state moved off its input
+                    var inscope st_in <- dn_state_fill(st_n)
+                    var inscope seq_ref <- dn_delta_ref(convh, st_in, smv, npos, nkh, nvh, ds, beta_off, g_off, a_off, dt_off)
+                    var inscope got_c := o_chunk
+                    got_c |> push_from(st_chunk)
+                    check_rows(t, "dn_scan_chunk {tag} against the sequential CPU oracle (the o rows, then the state)", got_c, seq_ref,
+                        Bar(rel = 1e-2, abs_floor = o_floor, poison_of_max = true, poison_abs = 0.5), ds)
+                    var inscope st_ref_c <- copy_span(seq_ref, npos * di, st_n)
+                    let at = maxdiff_at(st_ref_c, st_in)
+                    t |> success(moved_off(st_chunk, st_in, at, Bar(rel = 1e-2, abs_floor = cap_floor)), "dn_scan_chunk {tag}: the state, written in place, moved off its input at element {at}")
+                }
+                check_rows(t, "dn_scan_chunk's o rows {tag} against the per-token scan's", o_chunk, o_seq, Bar(rel = 1e-2, abs_floor = o_floor, poison_of_max = true, poison_abs = 0.5), ds)
+                check_rows(t, "dn_scan_chunk's state after {npos} rows {tag} against the per-token scan's", st_chunk, st_whole, Bar(rel = 1e-2, abs_floor = cap_floor, poison_of_max = true, poison_abs = 0.5), ds)
+                if (withcap) {
+                    check_rows(t, "dn_scan_chunk's capture after {npos / 2} rows (a chunk cut at the capture) {tag} against the sequential CPU oracle", cap_chunk, cap_ref, Bar(rel = 1e-2, abs_floor = cap_floor, poison_of_max = true, poison_abs = 0.5), ds)
+                    t |> success(mismatch_exact(cap_chunk, st_chunk) > 0, "dn_scan_chunk {tag} capture control: the captured state is not the whole run's")
+                }
+            }
+        } else {
+            t |> skip("dn_scan_chunk{hs} at a capture row: no KHR cooperative matrices at subgroup 32 on this device")
+        }
+    }
+}
+
+[test(description = "dn_conv and dn_scan at a row base past zero equal the row-0 dispatch bit for bit, lead rows untouched; a half-run capture equals the half-only scan exactly, and the chunked scan holds 1e-2 of peak. Every scan stamp runs over a state kept as floats and as halves: the fixture's state sits on the half grid, so one oracle serves both, and a stamp computes in float registers and rounds only the state it stores - 2^-11 of a value where it is halves, inside the 1e-2 bars - so the half-state stamps hold the f32 stamps' asserts.")]
 def test_vkd_dn_rows_base(t0 : T?) {
     t0 |> run("dn_conv and dn_scan at a row base past zero == the same rows at row 0, bit for bit, the rows ahead of the base untouched") <| @(t : T?) {
         static_if (typeinfo builtin_module_exists(vulkan)) {
@@ -7890,7 +8136,6 @@ def test_vkd_dn_rows_base(t0 : T?) {
             let nvh = 4
             let kd = nkh * ds
             let cd = 2 * kd + nvh * ds
-            let di = nvh * ds
             let dconv = 4
             let taps = dconv - 1
             let npos = 21
@@ -7923,174 +8168,8 @@ def test_vkd_dn_rows_base(t0 : T?) {
                 }
             }
             check_exact(t, "dn_conv at row base {lead} against row 0", convs[1], convs[0])
-            //! the scan over the conv rows, with the beta / g rows and the o rows at the same base
-            let beta_off = 16
-            let g_off = beta_off + (lead + npos) * nvh
-            let a_off = g_off + (lead + npos) * nvh
-            let dt_off = a_off + nvh
-            var inscope bg <- row_fill((lead + npos) * nvh, 17, 0, 0.03, 0.6, 43)
-            var inscope scans : array<array<float>>
-            var inscope cap_got, st_half, cap_ref : array<float>
-            for (base in fixed_array(0, lead)) {
-                var inscope smv : array<float>
-                smv |> resize(dt_off + nvh)
-                for (i in range(npos * nvh)) {
-                    smv[beta_off + (base + i / nvh) * nvh + i % nvh] = bg[lead * nvh + i]
-                    smv[g_off + (base + i / nvh) * nvh + i % nvh] = bg[i]
-                }
-                for (i in range(nvh)) {
-                    smv[a_off + i] = -0.4 - float(i) * 0.1
-                    smv[dt_off + i] = 0.05 * float(i)
-                }
-                var inscope convh : array<float>
-                convh |> resize((base + npos) * cd)
-                for (i in range(npos * cd)) {   //! unit-scale rows, the conv stage's L2-normed shape
-                    convh[base * cd + i] = (float((i * 19) % 79) * 0.025 - 0.9) * 0.15
-                }
-                var inscope sth <- row_fill(nvh * ds * ds, 13, 0, 0.02, 0.5, 53)
-                var inscope capw <- [uint(npos / 2), 0u]
-                with_cell_planes() $(var cp : CellPlanes) {
-                    let pconv = cp |> in_(convh)
-                    let pst = cp |> io_(sth)
-                    let psm = cp |> in_(smv)
-                    let po = cp |> out_((base + npos) * di)
-                    let pcaps = cp |> in_plain(capw)
-                    let pcap = cp |> out_(nvh * ds * ds)
-                    var sc = cp |> cls_set(fixed_array(pconv, pst, psm, po, pcaps, pcap), @@set_dn_scan_cls)
-                    var pcs = DnScanArgs(npos = uint(npos), cd = uint(cd), kd = uint(kd), nvh = uint(nvh), nkh = uint(nkh), ds = uint(ds),
-                        beta_off = uint(beta_off), g_off = uint(g_off), a_off = uint(a_off), dt_off = uint(dt_off), o_off = 0u,
-                        di = uint(di), row0 = uint(base), cap_n = base == 0 ? 1u : 0u, cap_rec = 0u, cap_state_off = 0u)
-                    cp |> cell_record() $(raw : VkCommandBuffer; var h : VkHaz) {
-                        enc_dn_scan_cls(raw, h, sc, pcs, dn_scan_wgs(int64(nvh), int64(ds)))
-                    }
-                    var inscope o <- cp |> plane_run(po)
-                    var inscope st_got <- cp |> plane_run(pst)
-                    var lead_kept = 0
-                    for (i in range(base * di)) {
-                        lead_kept += float_bits_to_uint(o[i]) == NAN_SENTINEL_BITS ? 1 : 0
-                    }
-                    t |> equal(lead_kept, base * di, "dn_scan at row base {base}: the o rows ahead of the base keep their sentinel")
-                    var got <- [for (i in range(npos * di)); o[base * di + i]]
-                    got |> push_from(st_got)
-                    scans |> emplace(got)
-                    if (base == 0) {
-                        delete cap_got
-                        cap_got <- cp |> plane_run(pcap)
-                    } elif (dn_chunk_armed()) {   //! the chunked scan at the same row base past zero: its rows and state within the bar of the per-token scan's
-                        let pst2 = cp |> io_(sth)
-                        let po2 = cp |> out_((base + npos) * di)
-                        var sc2 = cp |> cls_set(fixed_array(pconv, pst2, psm, po2, pcaps, pcap), @@set_dn_scan_chunk_cls)
-                        cp |> cell_record() $(raw : VkCommandBuffer; var h : VkHaz) {
-                            enc_dn_scan_chunk_cls(raw, h, sc2, pcs, dn_scan_chunk_wgs(int64(nvh), int64(ds), DN_CHUNK_VS))
-                        }
-                        var inscope o2 <- cp |> plane_run(po2)
-                        var inscope st2 <- cp |> plane_run(pst2)
-                        var inscope got2 <- [for (i in range(npos * di)); o2[base * di + i]]
-                        got2 |> push_from(st2)
-                        let last = length(scans) - 1
-                        let floor2 = 1e-2 * logits_maxabs(scans[last])
-                        check_rows(t, "dn_scan_chunk at row base {base} within the bar of the per-token scan's rows and state", got2, scans[last],
-                            Bar(rel = 1e-2, abs_floor = floor2, poison_of_max = true, poison_abs = 0.5), ds)
-                    }
-                }
-                if (base == 0) {   //! the capture's references over the same fixture: the scan over the first half alone, and the CPU oracle
-                    var inscope nocap <- [0u, 0u]
-                    with_cell_planes() $(var cp : CellPlanes) {
-                        let pconv = cp |> in_(convh)
-                        let pst = cp |> io_(sth)
-                        let psm = cp |> in_(smv)
-                        let po = cp |> out_(npos * di)
-                        let pcaps = cp |> in_plain(nocap)
-                        let pcap = cp |> out_(nvh * ds * ds)
-                        var sc = cp |> cls_set(fixed_array(pconv, pst, psm, po, pcaps, pcap), @@set_dn_scan_cls)
-                        var pcs = DnScanArgs(npos = uint(npos / 2), cd = uint(cd), kd = uint(kd), nvh = uint(nvh), nkh = uint(nkh), ds = uint(ds),
-                            beta_off = uint(beta_off), g_off = uint(g_off), a_off = uint(a_off), dt_off = uint(dt_off), o_off = 0u,
-                            di = uint(di), row0 = 0u, cap_n = 0u, cap_rec = 0u, cap_state_off = 0u)
-                        cp |> cell_record() $(raw : VkCommandBuffer; var h : VkHaz) {
-                            enc_dn_scan_cls(raw, h, sc, pcs, dn_scan_wgs(int64(nvh), int64(ds)))
-                        }
-                        delete st_half
-                        st_half <- cp |> plane_run(pst)
-                    }
-                    t |> success(moved_off(st_half, sth, 0, BAR_EXACT), "dn_scan half run: the in-place state moved off its input at element 0 ({st_half[0]} from {sth[0]})")
-                    var inscope ref <- dn_delta_ref(convh, sth, smv, npos / 2, nkh, nvh, ds, beta_off, g_off, a_off, dt_off)
-                    delete cap_ref
-                    cap_ref <- [for (i in range(nvh * ds * ds)); ref[(npos / 2) * di + i]]
-                }
-            }
-            check_exact(t, "dn_scan at row base {lead} against row 0 (the o rows, then the state)", scans[1], scans[0])
-            check_exact(t, "dn_scan capture after {npos / 2} rows against the scan over those rows alone (the state)", cap_got, st_half)
-            //! the chunked WY form equals the sequential rule in exact arithmetic: the drift is reassociation, which the peak-floored bar absorbs
-            let cap_floor = 1e-2 * logits_maxabs(cap_ref)
-            check_rows(t, "dn_scan capture after {npos / 2} rows against the sequential CPU oracle (the state)", cap_got, cap_ref,
-                Bar(rel = 1e-2, abs_floor = cap_floor, poison_of_max = true, poison_abs = 0.5), ds)
-            var inscope st_whole <- [for (i in range(nvh * ds * ds)); scans[0][npos * di + i]]
-            t |> success(all_finite(cap_got) && all_finite(st_whole), "dn_scan capture control: every value it reads is finite")
-            t |> success(mismatch_exact(cap_got, st_whole) > 0, "dn_scan capture control: the captured state is not the whole run's")
-            if (dn_chunk_armed()) {   //! the chunked scan over the same rows at row base 0: its capture row cuts the first chunk at {npos / 2}
-                var inscope smv : array<float>
-                smv |> resize(dt_off + nvh)
-                for (i in range(npos * nvh)) {
-                    smv[beta_off + i] = bg[lead * nvh + i]
-                    smv[g_off + i] = bg[i]
-                }
-                for (i in range(nvh)) {
-                    smv[a_off + i] = -0.4 - float(i) * 0.1
-                    smv[dt_off + i] = 0.05 * float(i)
-                }
-                var inscope convh : array<float>
-                convh |> resize(npos * cd)
-                for (i in range(npos * cd)) {   //! the per-token run's rows at base 0
-                    convh[i] = (float((i * 19) % 79) * 0.025 - 0.9) * 0.15
-                }
-                var inscope o_seq <- [for (i in range(npos * di)); scans[0][i]]
-                let o_floor = 1e-2 * logits_maxabs(o_seq)
-                for (withcap in fixed_array(true, false)) {   //! with the capture cutting the first chunk at {npos / 2}, and over whole chunks
-                    var inscope sth <- row_fill(nvh * ds * ds, 13, 0, 0.02, 0.5, 53)
-                    var inscope capw <- [uint(npos / 2), 0u]
-                    var inscope o_chunk, st_chunk, cap_chunk : array<float>
-                    with_cell_planes() $(var cp : CellPlanes) {
-                        let pconv = cp |> in_(convh)
-                        let pst = cp |> io_(sth)
-                        let psm = cp |> in_(smv)
-                        let po = cp |> out_(npos * di)
-                        let pcaps = cp |> in_plain(capw)
-                        let pcap = cp |> out_(nvh * ds * ds)
-                        var sc = cp |> cls_set(fixed_array(pconv, pst, psm, po, pcaps, pcap), @@set_dn_scan_chunk_cls)
-                        var pcs = DnScanArgs(npos = uint(npos), cd = uint(cd), kd = uint(kd), nvh = uint(nvh), nkh = uint(nkh), ds = uint(ds),
-                            beta_off = uint(beta_off), g_off = uint(g_off), a_off = uint(a_off), dt_off = uint(dt_off), o_off = 0u,
-                            di = uint(di), row0 = 0u, cap_n = withcap ? 1u : 0u, cap_rec = 0u, cap_state_off = 0u)
-                        cp |> cell_record() $(raw : VkCommandBuffer; var h : VkHaz) {
-                            enc_dn_scan_chunk_cls(raw, h, sc, pcs, dn_scan_chunk_wgs(int64(nvh), int64(ds), DN_CHUNK_VS))
-                        }
-                        delete o_chunk
-                        o_chunk <- cp |> plane_run(po)
-                        delete st_chunk
-                        st_chunk <- cp |> plane_run(pst)
-                        delete cap_chunk
-                        cap_chunk <- cp |> plane_run(pcap)
-                    }
-                    let tag = withcap ? "under the capture" : "over whole chunks"
-                    {   //! the same run against the sequential CPU oracle at its own shape, and the state moved off its input
-                        var inscope st_in <- row_fill(nvh * ds * ds, 13, 0, 0.02, 0.5, 53)
-                        var inscope seq_ref <- dn_delta_ref(convh, st_in, smv, npos, nkh, nvh, ds, beta_off, g_off, a_off, dt_off)
-                        var inscope got_c := o_chunk
-                        got_c |> push_from(st_chunk)
-                        check_rows(t, "dn_scan_chunk {tag} against the sequential CPU oracle (the o rows, then the state)", got_c, seq_ref,
-                            Bar(rel = 1e-2, abs_floor = o_floor, poison_of_max = true, poison_abs = 0.5), ds)
-                        var inscope st_ref_c <- copy_span(seq_ref, npos * di, nvh * ds * ds)
-                        let at = maxdiff_at(st_ref_c, st_in)
-                        t |> success(moved_off(st_chunk, st_in, at, Bar(rel = 1e-2, abs_floor = cap_floor)), "dn_scan_chunk {tag}: the state, written in place, moved off its input at element {at}")
-                    }
-                    check_rows(t, "dn_scan_chunk's o rows {tag} against the per-token scan's", o_chunk, o_seq, Bar(rel = 1e-2, abs_floor = o_floor, poison_of_max = true, poison_abs = 0.5), ds)
-                    check_rows(t, "dn_scan_chunk's state after {npos} rows {tag} against the per-token scan's", st_chunk, st_whole, Bar(rel = 1e-2, abs_floor = cap_floor, poison_of_max = true, poison_abs = 0.5), ds)
-                    if (withcap) {
-                        check_rows(t, "dn_scan_chunk's capture after {npos / 2} rows (a chunk cut at the capture) against the sequential CPU oracle", cap_chunk, cap_ref, Bar(rel = 1e-2, abs_floor = cap_floor, poison_of_max = true, poison_abs = 0.5), ds)
-                        t |> success(mismatch_exact(cap_chunk, st_chunk) > 0, "dn_scan_chunk capture control: the captured state is not the whole run's")
-                    }
-                }
-            } else {
-                t |> skip("dn_scan_chunk at a capture row: no KHR cooperative matrices at subgroup 32 on this device")
+            for (half in fixed_array(false, true)) {
+                dn_rows_base_scans(t, ds, nkh, nvh, npos, lead, half)
             }
         } else {
             t |> skip("dasVulkan not present")
@@ -8098,13 +8177,140 @@ def test_vkd_dn_rows_base(t0 : T?) {
     }
 }
 
-[test(description = "The deltanet conv, fused step and two-phase scan match their CPU oracles within 2e-3 at heads 64 and 128, the chunked scan holds its bar over 70 rows, and the sigmoid out-gate stamps miss the silu oracle")]
+//! `test_vkd_dn_family`'s 70-row scan forms at head `ds` over a state of `half`'s element type, each against the CPU oracle
+def private dn_family_scans(t : T?; ds : int; half : bool) {
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        let nkh = 2
+        let nvh = 4
+        let kd = nkh * ds
+        let cd = 2 * kd + nvh * ds
+        let eps = 0.00001
+        let hs = half ? " over a half state" : ""
+        let npos = 70
+        let CS = 64
+        let nch = (npos + CS - 1) / CS
+        let di = nvh * ds
+        let st_n = nvh * ds * ds
+        let slab_stride = 7 * CS * ds + 2 * CS * CS + 4 * CS
+        let st_off = nvh * nch * slab_stride
+        let o_off = st_off + nvh * (ds * ds + CS * ds)
+        let beta_off = 16
+        let g_off = beta_off + npos * nvh
+        let a_off = g_off + npos * nvh
+        let dt_off = a_off + nvh
+        let wnorm_off = dt_off + nvh
+        let sm_n = wnorm_off + ds
+        var inscope convh : array<float>
+        convh |> resize(npos * cd)
+        for (i in range(npos * cd)) {   //! unit-scale q/k rows, the conv stage's L2-normed shape: on unnormed rows the delta rule's recurrence overflows float range within the window at ds 128
+            convh[i] = (float((i * 19) % 79) * 0.025 - 0.9) * 0.15
+        }
+        var inscope zh <- row_fill(npos * di, 29, 0, 0.05, 1.5, 61)
+        var inscope sth <- dn_state_fill(st_n)
+        var inscope smh <- row_fill(sm_n, 17, 0, 0.03, 0.6, 43)
+        smh[0] = eps
+        for (i in range(nvh)) {
+            smh[a_off + i] = -0.4 - float(i) * 0.1
+        }
+        for (i in range(ds)) {
+            smh[wnorm_off + i] = 0.8 + float(i % 9) * 0.04
+        }
+        var pcs = DnScanArgs(npos = uint(npos), cd = uint(cd), kd = uint(kd),
+            nvh = uint(nvh), nkh = uint(nkh), ds = uint(ds),
+            beta_off = uint(beta_off), g_off = uint(g_off), a_off = uint(a_off),
+            dt_off = uint(dt_off), o_off = uint(o_off), di = uint(di))
+        var pc3 = GkDnGateArgs(nvh = uint(nvh), di = uint(di), ds = uint(ds),
+            o_off = uint(o_off), wnorm_off = uint(wnorm_off), eps = eps)
+        // the chunked WY form equals the sequential rule in exact arithmetic: the drift is reassociation, which the peak-floored bars absorb
+        var inscope o_raw <- dn_delta_ref(convh, sth, smh, npos, nkh, nvh, ds, beta_off, g_off, a_off, dt_off)
+        var inscope st_ref <- copy_span(o_raw, npos * di, st_n)
+        let st_at = maxdiff_at(st_ref, sth)
+        //! the scan from the uploaded state, then the out-norm gated by silu(z) and, the second time, by the sigmoid out-gate
+        //! stamp (`dn_scan_p3_sig_cls`, qwen4exp); where the device has the KHR tiles, the chunked scan (`dn_scan_chunk_cls`:
+        //! 70 rows = four whole chunks and a six-row tail) under the silu one
+        let chunk_on = dn_chunk_armed(half)
+        var inscope outs : array<array<float>>
+        outs |> reserve(3)
+        with_cell_planes() $(var cp : CellPlanes) {
+            let pconv = cp |> in_(convh)
+            let pz = cp |> in_(zh)
+            let pst = cp |> dn_st_plane(sth, half)
+            let psm = cp |> in_(smh)
+            let pslab = cp |> out_(npos * di, o_off)   //! the o rows past the scan's workspace under the sentinel: a row the scan or the out-norm skips reds
+            var inscope nocap <- [0u, 0u]
+            let pcaps = cp |> in_plain(nocap)
+            let pcap = cp |> dn_cap_plane(16, half)
+            let scan_planes = fixed_array(pconv, pst, psm, pslab, pcaps, pcap)
+            var sc1 = cp |> dn_scan_set(scan_planes, false, half)
+            var scc = chunk_on ? cp |> dn_scan_set(scan_planes, true, half) : sc1
+            for (form in range(chunk_on ? 3 : 2)) {
+                let sig = form == 1
+                let chunk = form == 2
+                if (form > 0) {
+                    if (half) {
+                        cp |> plane_upload(pst, cvt_f32_to_f16_sat_array(sth))
+                    } else {
+                        cp |> plane_upload(pst, sth)
+                    }
+                    cp |> plane_refill(pslab)
+                }
+                if (sig) {
+                    verify(ensure_dn_scan_p3_sig_cls(), "the sigmoid out-norm stamp must compile on a device that compiled the silu one")
+                }
+                let p3 = fixed_array(pz, pslab, psm)
+                var sc3 = sig ? cp |> cls_set(p3, @@set_dn_scan_p3_sig_cls) : cp |> cls_set(p3, @@set_dn_scan_p3_cls)
+                cp |> cell_record() $(raw : VkCommandBuffer; var h : VkHaz) {
+                    if (chunk) {
+                        dn_scan_enc(raw, h, scc, pcs, nvh, ds, true, half)
+                    } else {
+                        dn_scan_enc(raw, h, sc1, pcs, nvh, ds, false, half)
+                    }
+                    if (sig) {
+                        enc_dn_scan_p3_sig_cls(raw, h, sc3, pc3, int64(npos))
+                    } else {
+                        enc_dn_scan_p3_cls(raw, h, sc3, pc3, int64(npos))
+                    }
+                }
+                var inscope o <- cp |> plane_run(pslab)
+                var inscope st_got <- cp |> dn_st_read(pst, st_n, half)
+                let form_name = chunk ? "dn_scan_chunk" : (sig ? "dn_scan + the sigmoid out-norm" : "dn_scan")
+                t |> success(moved_off(st_got, sth, st_at, BAR_EXACT), "{form_name}{hs} at ds {ds}: the state, written in place, moved off its input at element {st_at}")
+                o |> push_from(st_got)
+                outs |> emplace(o)
+            }
+        }
+        var inscope o_cls <- outs[0]
+        var inscope o_cls_sig <- outs[1]
+        var inscope o_ref <- dn_gate_ref(o_raw, zh, smh, npos, nvh, ds, wnorm_off, eps, false)
+        var inscope o_ref_sig <- dn_gate_ref(o_raw, zh, smh, npos, nvh, ds, wnorm_off, eps, true)   //! the sigmoid out-gate's rows (the `dn_scan_p3_sig_cls` stamp's), the state part alike
+        //! the scans' bar - 1e-2 of the larger magnitude, floored at 1e-2 of the oracle's peak - and its control: `check`'s poisoned
+        //! expectation moves the last element (the state's) by half the peak and one more, past both
+        let scan_bar = Bar(rel = 1e-2, abs_floor = 1e-2 * logits_maxabs(o_ref), poison_of_max = true, poison_abs = 1.0)
+        check_rows(t, "dn_scan + out-norm{hs} at ds {ds} against the CPU oracle", o_cls, o_ref, scan_bar, di)
+        //! the sigmoid out-gate stamp's rows gated by sigmoid(z); the silu oracle is its control, every value it reads finite
+        check_rows(t, "dn_scan + the sigmoid out-norm stamp{hs} at ds {ds} against the CPU oracle", o_cls_sig, o_ref_sig, scan_bar, di)
+        check_exceeds(t, "dn_scan_p3_sig{hs} at ds {ds} against the silu oracle (the two stamps differ)", o_cls_sig, o_ref, scan_bar)
+        if (chunk_on) {   //! the chunked scan's rows and state against the same oracle, and against the per-token scan's
+            var inscope o_chunk <- outs[2]
+            check_rows(t, "dn_scan_chunk + out-norm{hs} at ds {ds} against the CPU oracle", o_chunk, o_ref, scan_bar, di)
+            check_rows(t, "dn_scan_chunk{hs} at ds {ds} against the per-token scan", o_chunk, o_cls, scan_bar, di)
+        } else {
+            t |> skip("dn_scan_chunk{hs} at ds {ds}: no KHR cooperative matrices at subgroup 32 on this device")
+        }
+    }
+}
+
+let private DN_STEP_BAR = Bar(rel = APPROX_REL, poison_scaled = true)   //! the fused step's bar, `mismatch_approx`'s, and its control: the last expected element moved by half its magnitude floored at 1
+
+[test(description = "The deltanet conv, fused step and two-phase scan match their CPU oracles within 2e-3 at heads 64 and 128, the chunked scan holds its bar over 70 rows, and the sigmoid out-gate stamps miss the silu oracle. Every step and scan stamp runs over a state kept as floats and as halves: the fixture's state sits on the half grid, so one oracle serves both, and a stamp computes in float registers and rounds only the state it stores - 2^-11 of a value where it is halves, a quarter of the 2e-3 bar - so the half-state stamps hold the f32 stamps' bars.")]
 def test_vkd_dn_family(t0 : T?) {
     t0 |> run("deltanet class kernels == the CPU oracle (conv, fused step, 2-phase scan)") <| @(t : T?) {
         static_if (typeinfo builtin_module_exists(vulkan)) {
             if (!dn_cells_gate(t)) return
             verify(ensure_dn_conv_cls() && ensure_dn_step_cls() && ensure_dn_scan_cls() && ensure_dn_scan_p3_cls(),
                 "the dn class rails must engage on a device over the shared cap")
+            verify(ensure_dn_step_st16_cls() && ensure_dn_step_sig_st16_cls() && ensure_dn_scan_st16_cls(),
+                "the half-state step and scan stamps must compile on a device that compiled their f32 twins")
             for (ds in fixed_array(64, 128)) {   //! ds 64 keeps a state column in one row part of the fused step; 128, the served hybrids' head size, splits it in two and takes the scan's eight-lane clusters
             let nkh = 2
             let nvh = 4
@@ -8162,7 +8368,7 @@ def test_vkd_dn_family(t0 : T?) {
                 let sm_n = hist_off + 2 * cd * taps
                 let nblk = nvh * ds / 32
                 var inscope projh <- row_fill(cd + nvh * ds, 23, 0, 0.03, 1.0, 71)
-                var inscope sth <- row_fill(nvh * ds * ds, 13, 0, 0.02, 0.5, 53)
+                var inscope sth <- dn_state_fill(nvh * ds * ds)
                 var inscope smh <- row_fill(sm_n, 17, 0, 0.02, 0.4, 43)
                 smh[0] = eps
                 smh[1] = qscale
@@ -8173,162 +8379,38 @@ def test_vkd_dn_family(t0 : T?) {
                 var inscope pars <- [par]
                 var inscope slots <- [0]
                 let offs = fixed_array(beta_off, g_off, a_off, dt_off, taps_off, wnorm_off, hist_off, 0)
-                var got <- dn_step_rows_run(projh, sth, smh, pars, slots, 1, nblk, ds, nvh, nkh, cd, dconv, offs, eps, qscale, false)
                 var inscope ref <- dn_step_ref(projh, sth, smh, par, nvh, nkh, cd, ds, dconv, beta_off, g_off, a_off, dt_off, taps_off, wnorm_off, hist_off, eps, qscale)
                 var inscope q_ref : array<uint>
                 var inscope s_ref : array<float>
                 requant_oracle(ref.out, 0, nvh * ds, false, q_ref, s_ref)
-                let bad = (mismatch_approx(got.state, ref.state) + mismatch_approx(got.smalls, ref.smalls)
-                    + mismatch_approx(got.oscales, s_ref) + mismatch_qbytes(got.oquants, q_ref, 1))
-                t |> success(bad == 0, "dn_step_fused matches the CPU oracle at ds {ds} ({bad} elements off)")
-                //! the f32 arm (oform 1): the same step leaves the o row as floats - the pre-quant oracle row - and advances state and ring alike
-                var gotf <- dn_step_rows_run(projh, sth, smh, pars, slots, 1, nblk, ds, nvh, nkh, cd, dconv, offs, eps, qscale, true)
-                let badf = mismatch_approx(gotf.of32, ref.out) + mismatch_approx(gotf.state, ref.state) + mismatch_approx(gotf.smalls, ref.smalls)
-                t |> success(badf == 0, "dn_step_fused's f32 o row (oform 1) at ds {ds} matches the pre-quant oracle with state and ring advanced alike ({badf} elements off)")
-                delete gotf
-                //! the sigmoid out-gate stamp (`dn_step_sig_cls`, qwen4exp): the same step, the o row gated by sigmoid(z); the silu oracle is its control
-                var gots <- dn_step_rows_run(projh, sth, smh, pars, slots, 1, nblk, ds, nvh, nkh, cd, dconv, offs, eps, qscale, true, false, true)
-                let bads = mismatch_approx(gots.of32, ref.out_sig) + mismatch_approx(gots.state, ref.state) + mismatch_approx(gots.smalls, ref.smalls)
-                let wids = span_maxdiff(gots.of32, ref.out_sig, 0, 0, length(ref.out_sig))
-                t |> success(bads == 0, "dn_step_sig's f32 o row at ds {ds} matches the sigmoid-gated oracle with state and ring advanced alike ({bads} elements off, the o row's widest {wids.diff} at {wids.at})")
-                t |> success(mismatch_approx(gots.of32, ref.out) > 0, "dn_step_sig at ds {ds} lands off the silu oracle (the two stamps differ)")
-                delete gots
-                delete projh
-                delete sth
-                delete smh
-                delete q_ref
-                delete s_ref
-                delete got
-                delete pars
-                delete slots
+                let st_at = maxdiff_at(ref.state, sth)
+                for (half in fixed_array(false, true)) {
+                    let hs = half ? " over a half state" : ""
+                    var inscope got <- dn_step_rows_run(projh, sth, smh, pars, slots, 1, nblk, ds, nvh, nkh, cd, dconv, offs, eps, qscale, false, false, false, half)
+                    //! each compare logs its largest difference, and `check`'s poisoned expectation is its control
+                    check_rows(t, "dn_step_fused{hs} at ds {ds}: the state against the CPU oracle", got.state, ref.state, DN_STEP_BAR, ds)
+                    check_rows(t, "dn_step_fused{hs} at ds {ds}: the ring and smalls against the CPU oracle", got.smalls, ref.smalls, DN_STEP_BAR, cd)
+                    check_rows(t, "dn_step_fused{hs} at ds {ds}: the o row's Q8_0 scales against the CPU oracle", got.oscales, s_ref, DN_STEP_BAR, 0)
+                    let badq = mismatch_qbytes(got.oquants, q_ref, 1)
+                    t |> success(badq == 0, "dn_step_fused{hs} at ds {ds}: the o row's Q8_0 quants within one step of the CPU oracle's ({badq} off)")
+                    t |> success(moved_off(got.state, sth, st_at, BAR_EXACT), "dn_step_fused{hs} at ds {ds}: the state, advanced in place, moved off its input at element {st_at}")
+                    //! the f32 arm (oform 1): the same step leaves the o row as floats - the pre-quant oracle row - and advances state and ring alike
+                    var inscope gotf <- dn_step_rows_run(projh, sth, smh, pars, slots, 1, nblk, ds, nvh, nkh, cd, dconv, offs, eps, qscale, true, false, false, half)
+                    check_rows(t, "dn_step_fused's f32 o row (oform 1){hs} at ds {ds} against the pre-quant oracle", gotf.of32, ref.out, DN_STEP_BAR, ds)
+                    check_rows(t, "dn_step_fused's f32 o row form{hs} at ds {ds}: the state against the CPU oracle", gotf.state, ref.state, DN_STEP_BAR, ds)
+                    check_rows(t, "dn_step_fused's f32 o row form{hs} at ds {ds}: the ring and smalls against the CPU oracle", gotf.smalls, ref.smalls, DN_STEP_BAR, cd)
+                    t |> success(moved_off(gotf.state, sth, st_at, BAR_EXACT), "dn_step_fused's f32 o row form{hs} at ds {ds}: the state moved off its input at element {st_at}")
+                    //! the sigmoid out-gate stamp (`dn_step_sig_cls`, qwen4exp): the same step, the o row gated by sigmoid(z); the silu oracle is its control
+                    var inscope gots <- dn_step_rows_run(projh, sth, smh, pars, slots, 1, nblk, ds, nvh, nkh, cd, dconv, offs, eps, qscale, true, false, true, half)
+                    check_rows(t, "dn_step_sig's f32 o row{hs} at ds {ds} against the sigmoid-gated oracle", gots.of32, ref.out_sig, DN_STEP_BAR, ds)
+                    check_rows(t, "dn_step_sig{hs} at ds {ds}: the state against the CPU oracle", gots.state, ref.state, DN_STEP_BAR, ds)
+                    check_rows(t, "dn_step_sig{hs} at ds {ds}: the ring and smalls against the CPU oracle", gots.smalls, ref.smalls, DN_STEP_BAR, cd)
+                    check_exceeds(t, "dn_step_sig{hs} at ds {ds} against the silu oracle (the two stamps differ)", gots.of32, ref.out, DN_STEP_BAR)
+                    t |> success(moved_off(gots.state, sth, st_at, BAR_EXACT), "dn_step_sig{hs} at ds {ds}: the state moved off its input at element {st_at}")
+                }
             }
-            // --- dn_scan + the out-norm over 70 rows: the state advanced through every token ---
-            {
-                let npos = 70
-                let CS = 64
-                let nch = (npos + CS - 1) / CS
-                let di = nvh * ds
-                let slab_stride = 7 * CS * ds + 2 * CS * CS + 4 * CS
-                let st_off = nvh * nch * slab_stride
-                let o_off = st_off + nvh * (ds * ds + CS * ds)
-                let beta_off = 16
-                let g_off = beta_off + npos * nvh
-                let a_off = g_off + npos * nvh
-                let dt_off = a_off + nvh
-                let wnorm_off = dt_off + nvh
-                let sm_n = wnorm_off + ds
-                var inscope convh : array<float>
-                convh |> resize(npos * cd)
-                for (i in range(npos * cd)) {   //! unit-scale q/k rows, the conv stage's L2-normed shape: on unnormed rows the delta rule's recurrence overflows float range within the window at ds 128
-                    convh[i] = (float((i * 19) % 79) * 0.025 - 0.9) * 0.15
-                }
-                var inscope zh <- row_fill(npos * di, 29, 0, 0.05, 1.5, 61)
-                var inscope sth <- row_fill(nvh * ds * ds, 13, 0, 0.02, 0.5, 53)
-                var inscope smh <- row_fill(sm_n, 17, 0, 0.03, 0.6, 43)
-                smh[0] = eps
-                for (i in range(nvh)) {
-                    smh[a_off + i] = -0.4 - float(i) * 0.1
-                }
-                for (i in range(ds)) {
-                    smh[wnorm_off + i] = 0.8 + float(i % 9) * 0.04
-                }
-                let cmp_n = npos * di + nvh * ds * ds
-                var pcs = DnScanArgs(npos = uint(npos), cd = uint(cd), kd = uint(kd),
-                    nvh = uint(nvh), nkh = uint(nkh), ds = uint(ds),
-                    beta_off = uint(beta_off), g_off = uint(g_off), a_off = uint(a_off),
-                    dt_off = uint(dt_off), o_off = uint(o_off), di = uint(di))
-                var pc3 = GkDnGateArgs(nvh = uint(nvh), di = uint(di), ds = uint(ds),
-                    o_off = uint(o_off), wnorm_off = uint(wnorm_off), eps = eps)
-                //! the scan from the uploaded state, then the out-norm gated by silu(z) and, the second time, by the sigmoid out-gate
-                //! stamp (`dn_scan_p3_sig_cls`, qwen4exp); where the device has the KHR tiles, the chunked scan (`dn_scan_chunk_cls`:
-                //! 70 rows = four whole chunks and a six-row tail) under the silu one
-                let chunk_on = dn_chunk_armed()
-                var inscope outs : array<array<float>>
-                outs |> reserve(3)
-                with_cell_planes() $(var cp : CellPlanes) {
-                    let pconv = cp |> in_(convh)
-                    let pz = cp |> in_(zh)
-                    let pst = cp |> io_(sth)
-                    let psm = cp |> in_(smh)
-                    let pslab = cp |> out_(npos * di, o_off)   //! the o rows past the scan's workspace under the sentinel: a row the scan or the out-norm skips reds
-                    var inscope nocap <- [0u, 0u]
-                    let pcaps = cp |> in_plain(nocap)
-                    let pcap = cp |> out_(16)
-                    let scan_planes = fixed_array(pconv, pst, psm, pslab, pcaps, pcap)
-                    var sc1 = cp |> cls_set(scan_planes, @@set_dn_scan_cls)
-                    var scc = chunk_on ? cp |> cls_set(scan_planes, @@set_dn_scan_chunk_cls) : sc1
-                    for (form in range(chunk_on ? 3 : 2)) {
-                        let sig = form == 1
-                        let chunk = form == 2
-                        if (form > 0) {
-                            cp |> plane_upload(pst, sth)
-                            cp |> plane_refill(pslab)
-                        }
-                        if (sig) {
-                            verify(ensure_dn_scan_p3_sig_cls(), "the sigmoid out-norm stamp must compile on a device that compiled the silu one")
-                        }
-                        let p3 = fixed_array(pz, pslab, psm)
-                        var sc3 = sig ? cp |> cls_set(p3, @@set_dn_scan_p3_sig_cls) : cp |> cls_set(p3, @@set_dn_scan_p3_cls)
-                        cp |> cell_record() $(raw : VkCommandBuffer; var h : VkHaz) {
-                            if (chunk) {
-                                enc_dn_scan_chunk_cls(raw, h, scc, pcs, dn_scan_chunk_wgs(int64(nvh), int64(ds), DN_CHUNK_VS))
-                            } else {
-                                enc_dn_scan_cls(raw, h, sc1, pcs, dn_scan_wgs(int64(nvh), int64(ds)))
-                            }
-                            if (sig) {
-                                enc_dn_scan_p3_sig_cls(raw, h, sc3, pc3, int64(npos))
-                            } else {
-                                enc_dn_scan_p3_cls(raw, h, sc3, pc3, int64(npos))
-                            }
-                        }
-                        var inscope o <- cp |> plane_run(pslab)
-                        var inscope st_got <- cp |> plane_run(pst)
-                        o |> push_from(st_got)
-                        delete st_got
-                        outs |> emplace(o)
-                    }
-                }
-                var inscope o_cls <- outs[0]
-                var inscope o_cls_sig <- outs[1]
-                // the chunked WY form equals the sequential rule in exact arithmetic: the drift is reassociation, which the peak-floored bars absorb
-                var inscope o_raw <- dn_delta_ref(convh, sth, smh, npos, nkh, nvh, ds, beta_off, g_off, a_off, dt_off)
-                var inscope o_ref <- dn_gate_ref(o_raw, zh, smh, npos, nvh, ds, wnorm_off, eps, false)
-                var inscope o_ref_sig <- dn_gate_ref(o_raw, zh, smh, npos, nvh, ds, wnorm_off, eps, true)   //! the sigmoid out-gate's rows (the `dn_scan_p3_sig_cls` stamp's), the state part alike
-                let floor = 1e-2 * logits_maxabs(o_ref)
-                let bad = mismatch_rel("", o_cls, o_ref, 1e-2, floor)
-                t |> success(bad == 0, "dn_scan + out-norm matches the CPU oracle at ds {ds} ({bad} of {cmp_n} off)")
-                var inscope poison := o_cls   //! the bar's control: one normed o value pushed past both bars must red
-                poison[0] += 1.0 + 2.0 * logits_maxabs(o_ref)
-                t |> success(mismatch_rel("", poison, o_ref, 1e-2, floor) > 0, "dn_scan + out-norm at ds {ds}: the bar reds a poisoned value")
-                delete poison
-                //! the sigmoid out-gate stamp's rows gated by sigmoid(z); the silu oracle is its control
-                let bads = mismatch_rel("", o_cls_sig, o_ref_sig, 1e-2, floor)
-                let wids = span_maxdiff(o_cls_sig, o_ref_sig, 0, 0, cmp_n)
-                t |> success(bads == 0, "dn_scan + the sigmoid out-norm stamp matches the CPU oracle at ds {ds} ({bads} of {cmp_n} off, widest {wids.diff} at {wids.at})")
-                t |> success(mismatch_rel("", o_cls_sig, o_ref, 1e-2, floor) > 0, "dn_scan_p3_sig at ds {ds} lands off the silu oracle (the two stamps differ)")
-                if (chunk_on) {   //! the chunked scan's rows and state against the same oracle, and against the per-token scan's
-                    var inscope o_chunk <- outs[2]
-                    let badc = mismatch_rel("", o_chunk, o_ref, 1e-2, floor)
-                    let widc = span_maxdiff(o_chunk, o_ref, 0, 0, cmp_n)
-                    t |> success(badc == 0, "dn_scan_chunk + out-norm matches the CPU oracle at ds {ds} ({badc} of {cmp_n} off, widest {widc.diff} at row {widc.at / ds} col {widc.at % ds})")
-                    let bads2 = mismatch_rel("", o_chunk, o_cls, 1e-2, floor)
-                    let wid2 = span_maxdiff(o_chunk, o_cls, 0, 0, cmp_n)
-                    t |> success(bads2 == 0, "dn_scan_chunk at ds {ds} lands within the bar of the per-token scan ({bads2} of {cmp_n} off, widest {wid2.diff} at row {wid2.at / ds} col {wid2.at % ds})")
-                    var inscope poison_c := o_chunk
-                    poison_c[cmp_n - 1] += 1.0 + 2.0 * logits_maxabs(o_ref)
-                    t |> success(mismatch_rel("", poison_c, o_ref, 1e-2, floor) > 0, "dn_scan_chunk at ds {ds}: the bar reds a poisoned state value")
-                } else {
-                    t |> skip("dn_scan_chunk at ds {ds}: no KHR cooperative matrices at subgroup 32 on this device")
-                }
-                delete o_cls_sig
-                delete o_ref_sig
-                delete convh
-                delete zh
-                delete sth
-                delete smh
-                delete o_ref
-                delete o_cls
-                delete outs
+            for (half in fixed_array(false, true)) {
+                dn_family_scans(t, ds, half)
             }
             }
         } else {
@@ -8345,10 +8427,14 @@ struct DnRowsOut {
     of32 : array<float>
 }
 
-def private dn_step_enc(raw; var h; var sc; var pc; wgs : int64; zsig : bool) {
+def private dn_step_enc(raw; var h; var sc; var pc; wgs : int64; zsig, half : bool) {
     static_if (typeinfo builtin_module_exists(vulkan)) {
-        if (zsig) {
+        if (zsig && half) {
+            enc_dn_step_sig_st16_cls(raw, h, sc, pc, wgs)
+        } elif (zsig) {
             enc_dn_step_sig_cls(raw, h, sc, pc, wgs)
+        } elif (half) {
+            enc_dn_step_st16_cls(raw, h, sc, pc, wgs)
         } else {
             enc_dn_step_cls(raw, h, sc, pc, wgs)
         }
@@ -8356,15 +8442,16 @@ def private dn_step_enc(raw; var h; var sc; var pc; wgs : int64; zsig : bool) {
 }
 
 //! `dn_step_cls` over `nrows` rows on buffers of its own - one dispatch, or under `seq` a dispatch a row in order (the rows' first
-//! row in the push, the same-slab verify's form) - two calls share no device plane; `zsig` takes the sigmoid out-gate stamp
+//! row in the push, the same-slab verify's form) - two calls share no device plane; `zsig` takes the sigmoid out-gate stamp, `half`
+//! the stamp over a state kept as halves (`st` on the half grid)
 def private dn_step_rows_run(proj, st, sm : array<float>; pars, slots : array<int>; nrows, nblk, ds, nvh, nkh, cd, dconv : int;
-                             offs : int[8]; eps, qscale : float; out_f32 : bool; seq : bool = false; zsig : bool = false) : DnRowsOut {
+                             offs : int[8]; eps, qscale : float; out_f32 : bool; seq : bool = false; zsig : bool = false; half : bool = false) : DnRowsOut {
     var r : DnRowsOut
     static_if (typeinfo builtin_module_exists(vulkan)) {   //! the device half: a fully typed function is inferred in a build without the module too
         let ring = cd * (dconv - 1)
         with_cell_planes() $(var cp : CellPlanes) {
             let pproj = cp |> in_(proj)
-            let pst = cp |> io_(st)
+            let pst = cp |> dn_st_plane(st, half)
             let psm = cp |> io_(sm)
             let psc = cp |> out_(nrows * nblk)
             let pq = cp |> out_(nrows * nblk * 8)
@@ -8377,7 +8464,8 @@ def private dn_step_rows_run(proj, st, sm : array<float>; pars, slots : array<in
                 verify(ensure_dn_step_sig_cls(), "the sigmoid out-gate stamp must compile on a device that compiled the silu one")
             }
             let idx = fixed_array(pproj, pst, psm, psc, pq, ptok, pof)
-            var sc = zsig ? cp |> cls_set(idx, @@set_dn_step_sig_cls) : cp |> cls_set(idx, @@set_dn_step_cls)
+            var sc = (half ? (zsig ? cp |> cls_set(idx, @@set_dn_step_sig_st16_cls) : cp |> cls_set(idx, @@set_dn_step_st16_cls))
+                : (zsig ? cp |> cls_set(idx, @@set_dn_step_sig_cls) : cp |> cls_set(idx, @@set_dn_step_cls)))
             var pc = DnStepArgs(cd = uint(cd), kd = uint(nkh * ds), nkh = uint(nkh), ds = uint(ds), dconv = uint(dconv),
                 beta_off = uint(offs[0]), g_off = uint(offs[1]), a_off = uint(offs[2]), dt_off = uint(offs[3]),
                 taps_off = uint(offs[4]), wnorm_off = uint(offs[5]), hist_off = uint(offs[6]),
@@ -8389,13 +8477,13 @@ def private dn_step_rows_run(proj, st, sm : array<float>; pars, slots : array<in
                             cp |> plane_fill_cmd(psm, raw, h, offs[6] + slots[i] * 2 * ring + (1 - pars[i]) * ring, ring)
                         }
                         pc.row0 = uint(i)
-                        dn_step_enc(raw, h, sc, pc, int64(nvh), zsig)
+                        dn_step_enc(raw, h, sc, pc, int64(nvh), zsig, half)
                     }
                 } else {
-                    dn_step_enc(raw, h, sc, pc, int64(nvh * nrows), zsig)
+                    dn_step_enc(raw, h, sc, pc, int64(nvh * nrows), zsig, half)
                 }
             }
-            r.state <- cp |> plane_run(pst)
+            r.state <- cp |> dn_st_read(pst, length(st), half)
             r.smalls <- cp |> plane_run(psm)
             r.oscales <- cp |> plane_run(psc)
             r.oquants <- cp |> plane_as(pq, type<uint>, nrows * nblk * 8)
@@ -8701,9 +8789,11 @@ def private dn_ba_cell(t : T?; tag : string; dim, nvh, npos, woff : int; poison_
 
 // the scan against the sequential CPU delta rule at one geometry: one dispatch, logged before the
 // submit and timed after it, so a device hang names its kernel
-def private dn_scan_cell(t : T?; tag : string; ds, nkh, nvh, npos : int) {
+def private dn_scan_cell(t : T?; tag0 : string; ds, nkh, nvh, npos : int; half : bool) {
     static_if (typeinfo builtin_module_exists(vulkan)) {
         {
+            let tag = half ? "{tag0} over a half state" : tag0
+            let st_n = nvh * ds * ds
             let kd = nkh * ds
             let di = nvh * ds
             let cd = 2 * kd + di
@@ -8719,29 +8809,30 @@ def private dn_scan_cell(t : T?; tag : string; ds, nkh, nvh, npos : int) {
             for (i in range(npos * cd)) {   // unit-scale q/k rows keep the 512-step recurrence bounded
                 convh[i] = (float((i * 19) % 79) * 0.025 - 0.9) * 0.15
             }
-            var sth <- row_fill(nvh * ds * ds, 13, 0, 0.02, 0.5, 53)
+            var sth <- dn_state_fill(st_n)
             var smh <- row_fill(sm_n, 17, 0, 0.03, 0.6, 43)
             for (i in range(nvh)) {
                 smh[a_off + i] = -0.4 - float(i) * 0.1
             }
             let wgs = dn_scan_wgs(int64(nvh), int64(ds))
+            var inscope st_moved : array<float>
             var got : array<float>   //! the o rows, then the state
             var head_kept = 0
             with_cell_planes() $(var cp : CellPlanes) {
                 let pconv = cp |> in_(convh)
-                let pst = cp |> io_(sth)
+                let pst = cp |> dn_st_plane(sth, half)
                 let psm = cp |> in_(smh)
                 let po = cp |> out_(npos * di, o_off)
                 var inscope nocap <- [0u, 0u]
                 let pcaps = cp |> in_plain(nocap)
-                let pcap = cp |> out_(16)
-                var sc = cp |> cls_set(fixed_array(pconv, pst, psm, po, pcaps, pcap), @@set_dn_scan_cls)
+                let pcap = cp |> dn_cap_plane(16, half)
+                var sc = cp |> dn_scan_set(fixed_array(pconv, pst, psm, po, pcaps, pcap), false, half)
                 var pcs = DnScanArgs(npos = uint(npos), cd = uint(cd), kd = uint(kd),
                     nvh = uint(nvh), nkh = uint(nkh), ds = uint(ds),
                     beta_off = uint(beta_off), g_off = uint(g_off), a_off = uint(a_off),
                     dt_off = uint(dt_off), o_off = uint(o_off), di = uint(di))
                 cp |> cell_record_timed("dn_scan {tag}", "{wgs} workgroups over {npos} rows") $(raw : VkCommandBuffer; var h : VkHaz) {
-                    enc_dn_scan_cls(raw, h, sc, pcs, wgs)
+                    dn_scan_enc(raw, h, sc, pcs, nvh, ds, false, half)
                 }
                 var whole <- cp |> plane_whole(po)
                 for (i in range(o_off)) {
@@ -8749,9 +8840,9 @@ def private dn_scan_cell(t : T?; tag : string; ds, nkh, nvh, npos : int) {
                 }
                 delete got
                 got <- cp |> plane_run(po)
-                var st_got <- cp |> plane_run(pst)
-                got |> push_from(st_got)
-                delete st_got
+                delete st_moved
+                st_moved <- cp |> dn_st_read(pst, st_n, half)
+                got |> push_from(st_moved)
                 delete whole
             }
             t |> equal(head_kept, o_off, "dn_scan {tag}: the {o_off}-word header ahead of the o rows keeps its sentinel")
@@ -8762,6 +8853,8 @@ def private dn_scan_cell(t : T?; tag : string; ds, nkh, nvh, npos : int) {
             var poison := got   // the bar's control: one o value pushed past both bars must red
             poison[0] += 1.0 + 2.0 * logits_maxabs(ref)
             t |> success(mismatch_rel("", poison, ref, 1e-2, floor) > 0, "dn_scan {tag}: the bar reds a poisoned value")
+            let st_at = maxdiff_at(copy_span(ref, npos * di, st_n), sth)
+            t |> success(moved_off(st_moved, sth, st_at, BAR_EXACT), "dn_scan {tag}: the state, written in place, moved off its input at element {st_at}")
             delete poison
             delete convh
             delete sth
@@ -8774,15 +8867,17 @@ def private dn_scan_cell(t : T?; tag : string; ds, nkh, nvh, npos : int) {
 
 // the 9B-class geometry the small-model zoo never reaches: 32 value heads over ds 128 (the scan's
 // 8-lane column clusters, all three shuffle stages) and a full 64-row beta/alpha tile
-[test(description = "The deltanet scan at the 9B geometry (32 heads, ds 128) matches the sequential CPU delta rule within 1e-2 of the peak at 512 rows, one row and the whole DN_WINDOW, the header kept")]
+[test(description = "The deltanet scan at the 9B geometry (32 heads, ds 128) matches the sequential CPU delta rule within 1e-2 of the peak at 512 rows, one row and the whole DN_WINDOW, the header kept, the state moved off its input. The scan runs over a state kept as floats and as halves: the fixture's state sits on the half grid, so one oracle serves both, and the stamp rounds only the state it stores - 2^-11 of a value where it is halves, inside the 1e-2 bar.")]
 def test_vkd_dn_9b_scan(t0 : T?) {
     t0 |> run("dn_scan at the 9B geometry (32 heads, ds 128, 512 rows) == the sequential CPU delta rule") <| @(t : T?) {
         static_if (typeinfo builtin_module_exists(vulkan)) {
             if (!dn_cells_gate(t)) return
-            verify(ensure_dn_scan_cls(), "the dn_scan class rail must engage on a live device")
-            dn_scan_cell(t, "9B", 128, 16, 32, 512)
-            dn_scan_cell(t, "one token", 128, 16, 32, 1)   //! the prefetch's clamp fires on the first iteration
-            dn_scan_cell(t, "the whole window", 128, 16, 32, int(DN_WINDOW))   //! the gate arrays' exact bound
+            verify(ensure_dn_scan_cls() && ensure_dn_scan_st16_cls(), "the dn_scan class rail must engage on a live device, over a state of floats and of halves")
+            for (half in fixed_array(false, true)) {
+                dn_scan_cell(t, "9B", 128, 16, 32, 512, half)
+                dn_scan_cell(t, "one token", 128, 16, 32, 1, half)   //! the prefetch's clamp fires on the first iteration
+                dn_scan_cell(t, "the whole window", 128, 16, 32, int(DN_WINDOW), half)   //! the gate arrays' exact bound
+            }
         } else {
             t |> skip("dasVulkan not present")
         }
@@ -8792,13 +8887,14 @@ def test_vkd_dn_9b_scan(t0 : T?) {
 // a narrow state: at ds 32 a column group spans 128 columns, so three of every four lanes are
 // idle - their reads clamp to column 0 and their stores stay off; the last head's idle columns
 // would otherwise read past the conv plane
-[test(description = "The deltanet scan at a narrow ds 32 state over 64 rows, idle lanes clamped, matches the sequential CPU delta rule within 1e-2 of the peak, the header ahead of the o rows kept")]
+[test(description = "The deltanet scan at a narrow ds 32 state over 64 rows, idle lanes clamped, matches the sequential CPU delta rule within 1e-2 of the peak, the header ahead of the o rows kept, the state moved off its input, over a state kept as floats and as halves - the fixture's state on the half grid, one oracle for both, the half store's 2^-11 of a value inside the 1e-2 bar.")]
 def test_vkd_dn_scan_narrow(t0 : T?) {
     t0 |> run("dn_scan at a narrow state (4 heads, ds 32, 64 rows) == the sequential CPU delta rule") <| @(t : T?) {
         static_if (typeinfo builtin_module_exists(vulkan)) {
             if (!dn_cells_gate(t)) return
-            verify(ensure_dn_scan_cls(), "the dn_scan class rail must engage on a live device")
-            dn_scan_cell(t, "narrow", 32, 2, 4, 64)
+            verify(ensure_dn_scan_cls() && ensure_dn_scan_st16_cls(), "the dn_scan class rail must engage on a live device, over a state of floats and of halves")
+            dn_scan_cell(t, "narrow", 32, 2, 4, 64, false)
+            dn_scan_cell(t, "narrow", 32, 2, 4, 64, true)
         } else {
             t |> skip("dasVulkan not present")
         }
@@ -8826,6 +8922,8 @@ let private DS32_FLOORED = fixed_array(int2(5, 2), int2(9, 3))
 //! step's 128-term dots in its own order (7.6e-6 of the terms at worst), the deferred decay adds four roundings an element a step,
 //! the delta rule at |k| near 1 carries an error into later steps; a floored decay moves a step's state by under 3e-8 of it
 let private DS32_BAR = Bar(kind = BarKind.rel_of_max, rel = 1e-4, poison_of_max = true)
+//! the half-state stamps' state and captures: each stored value rounds 2^-11 of itself, two stamps' roundings sit 2^-10 apart at most, so 2^-10 of the peak over `DS32_BAR`
+let private DS32_HALF_BAR = Bar(kind = BarKind.rel_of_max, rel = 1.1e-3, poison_of_max = true)
 
 //! token `tt`'s raw gate of value head `h`: under 0.3 in size, or 25 at a floored token, which puts the decay far under `DN_EG_MIN`
 def private ds32_graw(tt, h : int) : float {
@@ -8856,10 +8954,11 @@ def private ds32_smalls(lead, npos : int; decay : bool) : array<float> {
 //! the conv rows of `npos` tokens: unit-scale q / k rows, the conv stage's L2-normed shape
 def private ds32_conv(npos : int) : array<float> => <- [for (i in range(npos * DS32_CD)); (float((i * 19) % 79) * 0.025 - 0.9) * 0.15]
 
-//! a two-region state plane, each region its own pattern
+//! a two-region state plane, each region its own pattern, on the half grid: the f32 and the half-state stamps read it alike
 def private ds32_states() : array<float> {
     var st <- row_fill(DS32_SS, 13, 0, 0.02, 0.5, 53)
     st |> push_from(row_fill(DS32_SS, 11, 3, 0.02, 0.45, 61))
+    var inscope halves <- onto_half_grid(st)
     return <- st
 }
 
@@ -8886,12 +8985,22 @@ def private ds32_head(res : array<float>; npos, h : int) : array<float> {
     return <- out
 }
 
-//! `got` against `want` in `dn_delta_ref`'s layout, a head at a time at its own magnitude (`DS32_BAR`)
-def private ds32_check(t : T?; tag : string; got, want : array<float>; npos : int) {
+//! `got` against `want` in `dn_delta_ref`'s layout, a head at a time at its own magnitude (`DS32_BAR`); under `half` the o rows
+//! at `DS32_BAR` and the state, stored as halves, at `DS32_HALF_BAR`
+def private ds32_check(t : T?; tag : string; got, want : array<float>; npos : int; half : bool) {
+    let on = npos * DS32_DS
     for (h in range(DS32_NVH)) {
         var inscope g <- ds32_head(got, npos, h)
         var inscope w <- ds32_head(want, npos, h)
-        check_rows(t, "{tag}, head {h} (the o rows, then the state)", g, w, DS32_BAR, DS32_DS)
+        if (!half) {
+            check_rows(t, "{tag}, head {h} (the o rows, then the state)", g, w, DS32_BAR, DS32_DS)
+            continue
+        }
+        if (on > 0) {
+            check_rows(t, "{tag}, head {h} (the o rows)", copy_span(g, 0, on), copy_span(w, 0, on), DS32_BAR, DS32_DS)
+        }
+        let sn = DS32_DS * DS32_DS
+        check_rows(t, "{tag}, head {h} (the state, stored as halves)", copy_span(g, on, sn), copy_span(w, on, sn), DS32_HALF_BAR, DS32_DS)
     }
 }
 
@@ -8934,44 +9043,55 @@ struct private Ds32Run {
 }
 
 //! `dn_scan32_cls` and `dn_scan_cls` over one set of read planes in one command: `npos` rows from row `lead` on region `region` of
-//! `ds32_states`, the capture records `caps` read from word 2 (words 0 and 1 a decoy record no dispatch reads), `no_state` passed on
-def private ds32_run(lead, npos, region : int; caps : array<uint>; no_state : bool) : Ds32Run {
+//! `ds32_states`, the capture records `caps` read from word 2 (words 0 and 1 a decoy record no dispatch reads), `no_state` passed on;
+//! under `half` their stamps over a state kept as halves, the state and checkpoint planes read back widened
+def private ds32_run(lead, npos, region : int; caps : array<uint>; no_state, half : bool) : Ds32Run {
     var r : Ds32Run
     static_if (typeinfo builtin_module_exists(vulkan)) {
         var inscope conv <- dn_rows_at(ds32_conv(npos), lead, DS32_CD)
         var inscope sm <- ds32_smalls(lead, npos, true)
         var inscope st <- ds32_states()
         let ncap = length(caps) / 2 - 1
+        let cap_n = ds32_cap_at(ncap, half)
+        let st_n = length(st)
         with_cell_planes() $(var cp : CellPlanes) {
             let pconv = cp |> in_(conv)
             let psm = cp |> in_(sm)
             let pcaps = cp |> in_plain(caps)
-            let pst = cp |> io_(st)
+            let pst = cp |> dn_st_plane(st, half)
             let po = cp |> out_((lead + npos) * DS32_DI)
-            let pcap = cp |> out_(DS32_CAP_OFF + ncap * DS32_SS)
-            let pst2 = cp |> io_(st)
+            let pcap = cp |> dn_cap_plane(cap_n, half)
+            let pst2 = cp |> dn_st_plane(st, half)
             let po2 = cp |> out_((lead + npos) * DS32_DI)
-            let pcap2 = cp |> out_(DS32_CAP_OFF + ncap * DS32_SS)
-            var s32 = cp |> cls_set(fixed_array(pconv, pst, psm, po, pcaps, pcap), @@set_dn_scan32_cls)
-            var splain = cp |> cls_set(fixed_array(pconv, pst2, psm, po2, pcaps, pcap2), @@set_dn_scan_cls)
+            let pcap2 = cp |> dn_cap_plane(cap_n, half)
+            let p32 = fixed_array(pconv, pst, psm, po, pcaps, pcap)
+            var s32 = half ? cp |> cls_set(p32, @@set_dn_scan32_st16_cls) : cp |> cls_set(p32, @@set_dn_scan32_cls)
+            var splain = cp |> dn_scan_set(fixed_array(pconv, pst2, psm, po2, pcaps, pcap2), false, half)
             var pcs = DnScanArgs(npos = uint(npos), cd = uint(DS32_CD), kd = uint(DS32_KD), nvh = uint(DS32_NVH), nkh = uint(DS32_NKH),
                 ds = uint(DS32_DS), beta_off = uint(DS32_BETA), g_off = uint(DS32_G), a_off = uint(DS32_AOFF), dt_off = uint(DS32_DT),
                 o_off = 0u, di = uint(DS32_DI), region_state_base = uint(region * DS32_SS), row0 = uint(lead), cap_n = uint(ncap),
                 cap_rec = 2u, cap_state_off = uint(DS32_CAP_OFF), no_state = no_state ? 1u : 0u)
             cp |> cell_record() $(raw : VkCommandBuffer; var h : VkHaz) {
-                enc_dn_scan32_cls(raw, h, s32, pcs, dn_scan32_wgs(int64(DS32_NVH), int64(DS32_DS)))
-                enc_dn_scan_cls(raw, h, splain, pcs, dn_scan_wgs(int64(DS32_NVH), int64(DS32_DS)))
+                if (half) {
+                    enc_dn_scan32_st16_cls(raw, h, s32, pcs, dn_scan32_wgs(int64(DS32_NVH), int64(DS32_DS)))
+                } else {
+                    enc_dn_scan32_cls(raw, h, s32, pcs, dn_scan32_wgs(int64(DS32_NVH), int64(DS32_DS)))
+                }
+                dn_scan_enc(raw, h, splain, pcs, DS32_NVH, DS32_DS, false, half)
             }
             r.o32 <- cp |> plane_run(po)
-            r.st32 <- cp |> plane_run(pst)
-            r.cap32 <- cp |> plane_run(pcap)
+            r.st32 <- cp |> dn_st_read(pst, st_n, half)
+            r.cap32 <- cp |> dn_st_read(pcap, cap_n, half)
             r.o_plain <- cp |> plane_run(po2)
-            r.st_plain <- cp |> plane_run(pst2)
-            r.cap_plain <- cp |> plane_run(pcap2)
+            r.st_plain <- cp |> dn_st_read(pst2, st_n, half)
+            r.cap_plain <- cp |> dn_st_read(pcap2, cap_n, half)
         }
     }
     return <- r
 }
+
+//! where capture `k` lands in the checkpoint plane, in state elements: its row base `k * DS32_SS` floats, doubled where the state is halves, past the layer's offset
+def private ds32_cap_at(k : int; half : bool) : int => DS32_CAP_OFF + k * DS32_SS * (half ? 2 : 1)
 
 //! the capture records of `rows`, the state after each landing at its own region of the checkpoint plane, behind the decoy record
 //! [3, 0]: a read of it lands row 3's state over the first capture's
@@ -8986,19 +9106,25 @@ def private ds32_caps(rows : array<int>) : array<uint> {
 
 //! one run's checks: the 32-row scan against the CPU delta rule and against the plain scan - the o rows and the state of region
 //! `region`, each capture of `cap_rows` - the o rows ahead of the base and the words ahead of the captures at their sentinel, the
-//! other region as it was; the CPU delta rule with the decay left out the control that misses
-def private ds32_run_checks(t : T?; tag : string; scan : Ds32Run; lead, npos, region : int; cap_rows : array<int>) {
+//! other region as it was; the CPU delta rule with the decay left out the control that misses. Under `half` the stamps over a half
+//! state, a capture read at the f32 layout's index (its row base not doubled) the control that misses
+def private ds32_run_checks(t : T?; tag : string; scan : Ds32Run; lead, npos, region : int; cap_rows : array<int>; half : bool) {
+    let bar = half ? DS32_HALF_BAR : DS32_BAR
     var inscope want <- ds32_ref(npos, npos, region, true)
     var inscope got32 <- ds32_result(scan.o32, scan.st32, lead, npos, region)
     var inscope got_plain <- ds32_result(scan.o_plain, scan.st_plain, lead, npos, region)
-    ds32_check(t, "dn_scan32 {tag} against the CPU delta rule", got32, want, npos)
-    ds32_check(t, "dn_scan32 {tag} against dn_scan_cls on the same planes", got32, got_plain, npos)
+    ds32_check(t, "dn_scan32 {tag} against the CPU delta rule", got32, want, npos, half)
+    ds32_check(t, "dn_scan32 {tag} against dn_scan_cls on the same planes", got32, got_plain, npos, half)
     for (c, k in cap_rows, count()) {
         var inscope cwant <- copy_span(ds32_ref(npos, c, region, true), c * DS32_DI, DS32_SS)
-        var inscope c32 <- copy_span(scan.cap32, DS32_CAP_OFF + k * DS32_SS, DS32_SS)
-        var inscope cplain <- copy_span(scan.cap_plain, DS32_CAP_OFF + k * DS32_SS, DS32_SS)
-        ds32_check(t, "dn_scan32 {tag}: the capture after {c} rows against the CPU state after them", c32, cwant, 0)
-        ds32_check(t, "dn_scan32 {tag}: the capture after {c} rows against dn_scan_cls's", c32, cplain, 0)
+        var inscope c32 <- copy_span(scan.cap32, ds32_cap_at(k, half), DS32_SS)
+        var inscope cplain <- copy_span(scan.cap_plain, ds32_cap_at(k, half), DS32_SS)
+        ds32_check(t, "dn_scan32 {tag}: the capture after {c} rows against the CPU state after them", c32, cwant, 0, half)
+        ds32_check(t, "dn_scan32 {tag}: the capture after {c} rows against dn_scan_cls's", c32, cplain, 0, half)
+        if (half && k == 2) {
+            var inscope flat <- copy_span(scan.cap32, ds32_cap_at(k, false), DS32_SS)
+            check_exceeds(t, "dn_scan32 {tag} control: the capture after {c} rows read at the f32 layout's index {ds32_cap_at(k, false)} (the row base not doubled)", flat, cwant, bar)
+        }
     }
     t |> equal(sentinel_off(copy_span(scan.o32, 0, lead * DS32_DI)), 0, "dn_scan32 {tag}: the o rows ahead of row {lead} keep their sentinel")
     t |> equal(sentinel_off(copy_span(scan.cap32, 0, DS32_CAP_OFF)), 0, "dn_scan32 {tag}: the checkpoint words ahead of the layer's offset keep their sentinel")
@@ -9006,10 +9132,10 @@ def private ds32_run_checks(t : T?; tag : string; scan : Ds32Run; lead, npos, re
     let other = 1 - region
     check_exact(t, "dn_scan32 {tag}: the state of region {other} as it was", copy_span(scan.st32, other * DS32_SS, DS32_SS), copy_span(st_in, other * DS32_SS, DS32_SS))
     var inscope bare <- ds32_ref(npos, npos, region, false)
-    check_exceeds(t, "dn_scan32 {tag} control: the CPU delta rule with the decay left out", got32, bare, DS32_BAR)
+    check_exceeds(t, "dn_scan32 {tag} control: the CPU delta rule with the decay left out", got32, bare, bar)
 }
 
-[test(description = "dn_scan32_cls (a lane holds 32 state rows of two columns, the decay deferred into a factor folded back every DN_FOLD tokens and staged no smaller than DN_EG_MIN) matches the CPU delta rule and dn_scan_cls on the same planes within 1e-4 of each head's peak - the o rows, the state and every capture - over 21 rows from row 3 on region 1 of the state plane (four value heads over two key heads, decays near 1, about 0.7, about 1e-3 and 0.5, two tokens under the floor) with captures at row 1, a fold's end, inside a fold and the last row, and over one row on region 0; under no_state the state as it was and the o rows and captures bit for bit the stateful run's; the rule with the decay left out misses")]
+[test(description = "dn_scan32_cls (a lane holds 32 state rows of two columns, the decay deferred into a factor folded back every DN_FOLD tokens and staged no smaller than DN_EG_MIN) matches the CPU delta rule and dn_scan_cls on the same planes within 1e-4 of each head's peak - the o rows, the state and every capture - over 21 rows from row 3 on region 1 of the state plane (four value heads over two key heads, decays near 1, about 0.7, about 1e-3 and 0.5, two tokens under the floor) with captures at row 1, a fold's end, inside a fold and the last row, and over one row on region 0; under no_state the state as it was and the o rows and captures bit for bit the stateful run's; the rule with the decay left out misses. dn_scan32_st16_cls runs the same against dn_scan_st16_cls over a state kept as halves: the fixture's state sits on the half grid, so one oracle serves both; a half store rounds 2^-11 of a value and two stamps' stores sit 2^-10 apart at most, so the half state and captures hold 1.1e-3 of each head's peak and the o rows 1e-4; a capture lands at its row base doubled plus the layer's offset, the f32 layout's index missing, and under no_state the half state is left bit for bit as found")]
 def test_vkd_dn_scan32(t0 : T?) {
     t0 |> run("dn_scan32 == the CPU delta rule and dn_scan_cls: 21 rows from row 3 on region 1, four captures, then under no_state") <| @(t : T?) {
         static_if (typeinfo builtin_module_exists(vulkan)) {
@@ -9018,23 +9144,29 @@ def test_vkd_dn_scan32(t0 : T?) {
                 t |> skip("dn_scan32 serves at subgroup 32 on a KHR-tile device (`pf_dn_layer_sets`), and this device is neither")
                 return
             }
-            if (!stamps_built(t, ensure_dn_scan32_cls() && ensure_dn_scan_cls(), "dn_scan32_cls and dn_scan_cls")) return
             let lead = 3
             let npos = 21   // five whole folds and a last fold of one token
             ds32_decays_hold(t, npos)
             var inscope cap_rows <- [1, int(DN_FOLD), int(DN_FOLD) + 2, npos]   // the first token, a fold's end ahead of its fold-back, inside a fold, the last row
             var inscope caps <- ds32_caps(cap_rows)
-            var inscope scan <- ds32_run(lead, npos, 1, caps, false)
-            ds32_run_checks(t, "over {npos} rows from row {lead} on region 1", scan, lead, npos, 1, cap_rows)
             var inscope st_in <- ds32_states()
-            t |> success(mismatch_exact(scan.st32, st_in) > 0, "dn_scan32: the stateful run moved the state off its input")
-            var inscope kept <- ds32_run(lead, npos, 1, caps, true)
-            check_exact(t, "dn_scan32 under no_state: the state plane as it was", kept.st32, st_in)
-            check_exact(t, "dn_scan32 under no_state: the o rows bit for bit the stateful run's", copy_span(kept.o32, lead * DS32_DI, npos * DS32_DI),
-                copy_span(scan.o32, lead * DS32_DI, npos * DS32_DI))
-            let caps_n = length(cap_rows) * DS32_SS
-            check_exact(t, "dn_scan32 under no_state: the captures bit for bit the stateful run's", copy_span(kept.cap32, DS32_CAP_OFF, caps_n),
-                copy_span(scan.cap32, DS32_CAP_OFF, caps_n))
+            for (half in fixed_array(false, true)) {
+                let built = half ? ensure_dn_scan32_st16_cls() && ensure_dn_scan_st16_cls() : ensure_dn_scan32_cls() && ensure_dn_scan_cls()
+                if (!stamps_built(t, built, half ? "dn_scan32_st16_cls and dn_scan_st16_cls" : "dn_scan32_cls and dn_scan_cls")) return
+                let hs = half ? " over a half state" : ""
+                var inscope scan <- ds32_run(lead, npos, 1, caps, false, half)
+                ds32_run_checks(t, "over {npos} rows from row {lead} on region 1{hs}", scan, lead, npos, 1, cap_rows, half)
+                t |> success(mismatch_exact(scan.st32, st_in) > 0, "dn_scan32{hs}: the stateful run moved the state off its input")
+                var inscope kept <- ds32_run(lead, npos, 1, caps, true, half)
+                check_exact(t, "dn_scan32{hs} under no_state: the state plane as it was", kept.st32, st_in)
+                check_exact(t, "dn_scan32{hs} under no_state: the o rows bit for bit the stateful run's", copy_span(kept.o32, lead * DS32_DI, npos * DS32_DI),
+                    copy_span(scan.o32, lead * DS32_DI, npos * DS32_DI))
+                for (c, k in cap_rows, count()) {
+                    let at = ds32_cap_at(k, half)
+                    check_exact(t, "dn_scan32{hs} under no_state: the capture after {c} rows bit for bit the stateful run's", copy_span(kept.cap32, at, DS32_SS),
+                        copy_span(scan.cap32, at, DS32_SS))
+                }
+            }
         } else {
             t |> skip("dasVulkan not present")
         }
@@ -9046,11 +9178,14 @@ def test_vkd_dn_scan32(t0 : T?) {
                 t |> skip("dn_scan32 serves at subgroup 32 on a KHR-tile device (`pf_dn_layer_sets`), and this device is neither")
                 return
             }
-            if (!stamps_built(t, ensure_dn_scan32_cls() && ensure_dn_scan_cls(), "dn_scan32_cls and dn_scan_cls")) return
             var inscope cap_rows <- [1]
             var inscope caps <- ds32_caps(cap_rows)
-            var inscope scan <- ds32_run(0, 1, 0, caps, false)
-            ds32_run_checks(t, "over one row on region 0", scan, 0, 1, 0, cap_rows)
+            for (half in fixed_array(false, true)) {
+                let built = half ? ensure_dn_scan32_st16_cls() && ensure_dn_scan_st16_cls() : ensure_dn_scan32_cls() && ensure_dn_scan_cls()
+                if (!stamps_built(t, built, half ? "dn_scan32_st16_cls and dn_scan_st16_cls" : "dn_scan32_cls and dn_scan_cls")) return
+                var inscope scan <- ds32_run(0, 1, 0, caps, false, half)
+                ds32_run_checks(t, "over one row on region 0{half ? " over a half state" : ""}", scan, 0, 1, 0, cap_rows, half)
+            }
         } else {
             t |> skip("dasVulkan not present")
         }

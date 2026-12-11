@@ -205,6 +205,12 @@ def out_words(var cp : CellPlanes; bytes : int64; word : uint; bit : uint = 0u) 
 def io_(var cp : CellPlanes; a : array<float>; base : int = 0; slack : int = 0; bit : uint = 0u) : int =>
     cp |> add_plane(dev_upload(at_base(a, base, slack)), int64(base + length(a) + slack) * 4l, true, base, length(a), bit)
 
+//! a plane the kernels read and write in place that is not floats: `a` uploaded as it is - halves - read back with `plane_as`
+def io_plain(var cp : CellPlanes; a : array<auto(TT)>; bit : uint = 0u) : int {
+    let bytes = long_length(a) * int64(typeinfo sizeof(type<TT>))
+    return cp |> add_plane(dev_upload(a), bytes, true, 0, int(bytes / 4l), bit)
+}
+
 //! one `CellPlanes` column - `dev`, `bytes` or `hazard_bit` - at the planes `idx` (a fixed array of plane ids in binding order): a descriptor set's argument
 def gather_planes(column : array<auto(TT)>; idx) {
     var r : TT[typeinfo dim(idx)]

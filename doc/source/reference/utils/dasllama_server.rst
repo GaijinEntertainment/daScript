@@ -374,7 +374,7 @@ no default stands in for it. An argument no flag claims - a flag and its value p
    * - ``--recurrent-state``
      -
      - ``auto``
-     - The precision a GPU home keeps a hybrid model's recurrent state in, process-wide (config key ``recurrent_state``): ``auto`` | ``f32`` | ``f16``. ``f16`` halves the bytes a decode step reads and writes a stream. The CUDA and Metal homes serve ``f16``, on a model none of whose recurrent heads decays past 1 (a state inside a half float's range). ``auto`` keeps the state as ``f16`` wherever a load is served it and as ``f32`` everywhere else --- another home, a model with such a head --- and fails no load; under ``f16`` a hybrid model's load on any other home, or of a model with such a head, fails by name. A model with no recurrent layer loads alike under all three.
+     - The precision a GPU home keeps a hybrid model's recurrent state in, process-wide (config key ``recurrent_state``): ``auto`` | ``f32`` | ``f16``. ``f16`` halves the bytes a decode step reads and writes a stream. The Vulkan, CUDA and Metal homes serve ``f16``, on a model none of whose recurrent heads decays past 1 (a state inside a half float's range). ``auto`` keeps the state as ``f16`` wherever a load is served it and as ``f32`` everywhere else --- another home, a model with such a head --- and fails no load; under ``f16`` a hybrid model's load on any other home, or of a model with such a head, fails by name. A model with no recurrent layer loads alike under all three.
    * - ``--mtp-depth``
      -
      - *0*

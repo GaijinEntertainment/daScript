@@ -93,7 +93,7 @@ def vk_rdec_prepare(n_layers, n_attn, dim, qd, kv_dim, head_size, n_heads, hidde
         to_log(LOG_WARNING, "dasLLAMA vulkan resident: the device's shared-memory cap declined the deltanet chain - resident driver declines, the load fails\n")
         return false
     }
-    if (hybrid && !((dn.zsig ? ensure_dn_step_sig_cls() : ensure_dn_step_cls()) && (!dn.ba_f32 || ensure_router_gemv_cls()))) {
+    if (hybrid && !(rd_dn_step_compiled(dn.zsig, dn.state_f16) && (!dn.ba_f32 || ensure_router_gemv_cls()))) {
         to_log(LOG_WARNING, "dasLLAMA vulkan resident: the deltanet step class rail declined on this device - resident driver declines, the load fails\n")
         return false
     }
@@ -224,6 +224,10 @@ def vk_rdec_prepare(n_layers, n_attn, dim, qd, kv_dim, head_size, n_heads, hidde
         r.dn_cd = dn.cd; r.dn_kd = dn.kd; r.dn_di = dn.di; r.dn_nvh = dn.nvh; r.dn_nkh = dn.nkh; r.dn_ds = dn.ds; r.dn_dconv = dn.dconv
         r.dn_ba_f32 = dn.ba_f32
         r.dn_zsig = dn.zsig
+        r.dn_state_f16 = dn.state_f16
+        if (r.dn_state_f16) {
+            to_log(LOG_INFO, "dasLLAMA vulkan resident: the recurrent state is half floats on the device (set_recurrent_state, the server's recurrent_state; `f32` keeps floats) - {(dn.nvh * dn.ds * dn.ds * 2l) >> 10l} KB a layer a region\n")
+        }
         r.dn_proj_dev = make_device_buf((dn.cd + dn.di) * 4l * nb)
         r.dn_oq_dev = make_device_buf(DND_OQ_BYTES * nb)
         r.dn_os_dev = make_device_buf(DND_OS_BYTES * nb)
@@ -925,10 +929,39 @@ def private rdn_upload_constants(L : RLayer; convw : float const?; wnormp : floa
     }
 }
 
+//! the fused step's class for the out-gate and the state's element type, compiled on this device
+def private rd_dn_step_compiled(zsig, half : bool) : bool {
+    return zsig ? ensure_dn_step_sig_st16_cls() : ensure_dn_step_st16_cls() if (half)
+    return zsig ? ensure_dn_step_sig_cls() : ensure_dn_step_cls()
+}
+
+//! the host floats at `src` into `bytes` of slot state in the mapped block at `dst`, narrowed where the device keeps halves (`half`)
+def private rdn_state_to_mapped(var dst : void?; src : float const?; bytes : int64; half : bool) {
+    unsafe {
+        if (half) {
+            cvt_f32_to_f16(reinterpret<uint16?>(dst), src, bytes / 2l)
+        } else {
+            memcpy(dst, reinterpret<void?>(src), bytes)
+        }
+    }
+}
+
+//! `bytes` of slot state in the mapped block at `src` - a slot's, or a checkpoint row's copy of one - into the host floats at
+//! `dst`, widened where the device keeps halves (`half`)
+def private rdn_state_from_mapped(var dst : float?; src : void?; bytes : int64; half : bool) {
+    unsafe {
+        if (half) {
+            cvt_f16_to_f32(dst, reinterpret<uint16 const?>(src), bytes / 2l)
+        } else {
+            memcpy(reinterpret<void?>(dst), src, bytes)
+        }
+    }
+}
+
 //! the session's state and history into the slot, the history into the region's current parity image
 def private rdn_state_upload(var st : DnStep; stp : float const?; histp : float const?; cur_par : int) {
+    rdn_state_to_mapped(g_gpu.dn_state_stage.mapped, stp, st.slot_state_bytes, g_rd.dn_state_f16)
     unsafe {
-        memcpy(g_gpu.dn_state_stage.mapped, reinterpret<void?>(stp), st.slot_state_bytes)
         memcpy(reinterpret<void?>(reinterpret<float?>(g_gpu.dn_smalls.mapped) + vk_dn_sm_hist()), reinterpret<void?>(histp), st.ring_image_bytes)
     }
     batch_cmd_one_shot() $(raw : VkCommandBuffer) {
@@ -976,7 +1009,7 @@ def vk_rdec_set_dn_layer(l, bqkv, bz, bout, bbeta, balpha, b1, b3, b2, ba_off : 
     L.m_dnqkv = rd_meta(); L.m_dnz = rd_meta(); L.m_dnout = rd_meta()
     L.s_quant_xb = rd_quant_xb_set()
     let nslot = g_rd.regions
-    let state_bytes = nvh * ds * ds * 4l
+    let state_bytes = nvh * ds * ds * rdec_dn_state_elem_bytes(g_rd.dn_state_f16)
     let ring_elems = cd * (g_rd.dn_dconv - 1l)
     let smalls_bytes = (vk_dn_sm_hist() + nslot * 2l * ring_elems + DN_SM_SLACK) * 4l
     let state_dev = make_device_buf(state_bytes * nslot)
@@ -987,6 +1020,9 @@ def vk_rdec_set_dn_layer(l, bqkv, bz, bout, bbeta, balpha, b1, b3, b2, ba_off : 
                          smalls_bytes = smalls_bytes, state_byte_off = s * state_bytes, hist_off = vk_dn_sm_hist() + s * 2l * ring_elems)
     }
     rdn_upload_constants(L, convw, wnormp, ap, dtp)
+    if (g_rd.dn_state_f16 && g_rd.dn_decay_grows) {
+        panic("vk decode: a recurrent state of half floats under a head whose decay passes 1 (layer {l}, a positive `a`) - its state outgrows a half float's range, and a load keeps such a model at f32 or refuses it by name ahead of the driver")
+    }
     let pqkv = arena_planes(fqkv, bqkv)
     let pz = arena_planes(fz, bz)
     let pout = arena_planes(fout, bout)
@@ -1008,7 +1044,11 @@ def vk_rdec_set_dn_layer(l, bqkv, bz, bout, bbeta, balpha, b1, b3, b2, ba_off : 
     let step_bufs = fixed_array(g_rd.dn_proj_dev, state_dev, smalls_dev, g_rd.dn_os_dev, g_rd.dn_oq_dev, g_rd.tok_meta.buf, g_rd.dn_of_dev)
     let step_bytes = fixed_array((cd + di) * 4l * nb, state_bytes * nslot, smalls_bytes, DND_OS_BYTES * nb, DND_OQ_BYTES * nb, TOK_META_BYTES * nb, DND_OQ_BYTES * 4l * nb)
     let step_bits = fixed_array(VHZ_DNP | VHZ_DNZ, VHZ_DNST, VHZ_DNSM, VHZ_DNO, VHZ_DNO, 0u, VHZ_DNO)
-    L.s_dnstep = g_rd.dn_zsig ? set_dn_step_sig_cls(step_bufs, step_bytes, step_bits) : set_dn_step_cls(step_bufs, step_bytes, step_bits)
+    if (g_rd.dn_state_f16) {
+        L.s_dnstep = g_rd.dn_zsig ? set_dn_step_sig_st16_cls(step_bufs, step_bytes, step_bits) : set_dn_step_st16_cls(step_bufs, step_bytes, step_bits)
+    } else {
+        L.s_dnstep = g_rd.dn_zsig ? set_dn_step_sig_cls(step_bufs, step_bytes, step_bits) : set_dn_step_cls(step_bufs, step_bytes, step_bits)
+    }
     if (kq_sb(fout)) {
         L.s_quant_dno = rd_rq_set(g_rd.dn_of_dev, VHZ_DNO, g_rd.dn_oq_dev, g_rd.dn_os_dev, VHZ_DNO, DND_OQ_BYTES)
     }
@@ -3035,7 +3075,13 @@ def private rd_encode_dn_head(raw : VkCommandBuffer; var h : VkHaz; var L : RLay
 
 [arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command")]
 def private rd_enc_dn_step(raw : VkCommandBuffer; var h : VkHaz; var L : RLayer; var pcd : DnStepArgs; wgs : int64) {
-    if (g_rd.dn_zsig) {
+    if (g_rd.dn_state_f16) {
+        if (g_rd.dn_zsig) {
+            enc_dn_step_sig_st16_cls(raw, h, L.s_dnstep, pcd, wgs)
+        } else {
+            enc_dn_step_st16_cls(raw, h, L.s_dnstep, pcd, wgs)
+        }
+    } elif (g_rd.dn_zsig) {
         enc_dn_step_sig_cls(raw, h, L.s_dnstep, pcd, wgs)
     } else {
         enc_dn_step_cls(raw, h, L.s_dnstep, pcd, wgs)
@@ -6104,7 +6150,7 @@ def private dnd_flush_down(st : DnStep) {
             g_gpu.dn_tail_host.buf, 0l, st.ring_image_bytes)
     }
     unsafe {
-        memcpy(reinterpret<void?>(st.own.state_addr), g_gpu.dn_state_host.mapped, st.slot_state_bytes)
+        rdn_state_from_mapped(reinterpret<float?>(st.own.state_addr), g_gpu.dn_state_host.mapped, st.slot_state_bytes, g_rd.dn_state_f16)
         memcpy(reinterpret<void?>(st.own.hist_addr), g_gpu.dn_tail_host.mapped, st.ring_image_bytes)
     }
 }
@@ -6152,11 +6198,12 @@ def vk_rdec_dn_peek(slot : int64; dsts : array<RdecDnDst>) : bool {
     let sb = st0.slot_state_bytes
     let rb = st0.ring_image_bytes
     let dp = unsafe(addr<RdecDnDst?>(dsts[0]))   //! the lanes' lambda captures no array
+    let half = g_rd.dn_state_f16
     maybe_parallel_for(0, length(dsts), min(length(dsts), get_dispatch_lanes())) $(b, e) {   //! a layer a lane: one thread's memcpy out of the staging is the copy's floor
         for (i in range(b, e)) {
             let off = int64(i) * (sb + rb)
             unsafe {
-                memcpy(reinterpret<void?>(dp[i].stp), reinterpret<void?>(base + off), sb)
+                rdn_state_from_mapped(reinterpret<float?>(dp[i].stp), reinterpret<void?>(base + off), sb, half)
                 memcpy(reinterpret<void?>(dp[i].histp), reinterpret<void?>(base + off + sb), rb)
             }
         }

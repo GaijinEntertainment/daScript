@@ -2155,10 +2155,10 @@ module) is independent and can land any time - it is pure structure.
     33% faster at 16k positions on an RTX 5060 Ti (`PERF_LEDGER.md`, the 2026-12-08 zen2 entry on the nvfp4 K/V
     mirror). Done =
     the wave raced on this home beside its knees, on an NVIDIA and an AMD device.
-181. **The Vulkan home keeps the recurrent state as floats.** The CUDA and Metal homes keep a hybrid model's
-    recurrent state as half floats by default: the CUDA home by its stamps of the shared deltanet templates over a
-    half `StateT` (`ARCHITECTURE_GPU_SHARED_KERNELS.md#dn-discrete-kernels`, `ARCHITECTURE_GPU_ASYMMETRIES.md#gpu-asymmetries`),
-    a load deciding by `resident_dn_state_f16`. This home stamps the same templates at float alone, so `auto` keeps
-    floats here and a load that asks `f16` by name fails. Done = the Vulkan stamps over a half `StateT`, the
-    driver's slots, checkpoint rows and host transfers on halves, `auto` serving halves where no head's decay
-    grows, the kernel cells' half arms on this home, and the asymmetry entry deleted.
+182. **A table past the device's room gathers on the host on the Vulkan home.** The device gather holds the n-gram table
+    as a copy in device memory (`vk_rdec_ngram_table`), so a model whose image and table do not fit together -
+    Qwen3.8-Flash-Next's table beside its image on a 64 GB integrated device - keeps the host's gather, and the table's
+    home `pinned` serves as `card` here, where the CUDA home reads such a table in page-locked host memory. Done = the
+    table's shards bound from host-visible or imported host memory (`VK_EXT_external_memory_host`, which the stream
+    mirrors import as transfer sources alone) where the device copy has no room, measured against the host's gather on
+    an integrated and a discrete device, and `pinned` taking that form.

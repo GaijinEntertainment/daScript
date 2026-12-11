@@ -387,6 +387,7 @@ def vulkan_install_seats() {
     install_rdec_select(@@vk_rdec_sel_ask, @@vk_rdec_sel_landing, @@vk_rdec_sel_land_rows)
     install_rdec_rollback(@@vk_rdec_rollback)
     install_rdec_dn_snaps(@@vk_rdec_dn_snap_save, @@vk_rdec_dn_snap_load)
+    install_rdec_dn_state_f16(true)
     install_rdec_dn_peek(@@vk_rdec_dn_peek)
     install_rdec_dn_snap_ring(@@vk_rdec_dn_snap_ring)
     install_rdec_kv_xfer(@@vk_rdec_kv_xfer)

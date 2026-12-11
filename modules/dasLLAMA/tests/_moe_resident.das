@@ -331,8 +331,7 @@ struct private MoeCensusAt {
     unsplit : int64
 }
 
-//! the chunked deltanet scan's stamp; `dn_state_census` reads the CUDA home's
-//! twins under their own names, the float stamp's and the half-state one's
+//! the chunked deltanet scan's stamp; `dn_state_census` reads its half-state twin beside it
 let private DN_CHUNK_KEY = "dn_scan_chunk_cls_spv"
 
 //! the chunked deltanet scan's dispatches so far: its stamp's and, on the CUDA home, the stamp's that scans over the chunks'
