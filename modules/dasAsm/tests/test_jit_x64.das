@@ -3079,6 +3079,74 @@ def test_call_result_read_in_place(t : T?) {
     release(code)
 }
 
+var g_asked_a = 1000l
+var g_asked_b = 7l
+
+[export, sideeffects]
+def asked_leaf(a, b : int64) : int64 => a * 10l + b
+
+[export, sideeffects]
+def asked_sums() : int64 => asked_leaf(g_asked_a + g_asked_b, g_asked_a - g_asked_b)
+
+[export, sideeffects]
+def asked_chains() : int64 =>
+    asked_leaf(g_asked_a + g_asked_b + g_asked_a, g_asked_a - g_asked_b - g_asked_b)
+
+var g_asked_bytes = fixed_array<uint8>(1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 10u8, 11u8,
+                                       12u8)
+var g_asked_ints : int?
+
+[export, sideeffects]
+def asked_two_bytes(a, b : uint8?) : int64 => int64(*a) * 10l + int64(*b)
+
+[export, sideeffects]
+def asked_casts() : int64 {
+    unsafe {
+        return asked_two_bytes(reinterpret<uint8?>(g_asked_ints + 1),
+                               reinterpret<uint8?>(g_asked_ints + 2))
+    }
+}
+
+[export, sideeffects]
+def asked_four(a, b, c, d : int64) : int64 => a * 1000l + b * 100l + c * 10l + d
+
+[export, sideeffects]
+def asked_past_the_pool() : int64 =>
+    asked_four(1l, 2l, g_asked_a + g_asked_b, g_asked_a / g_asked_b)
+
+//! moves from r8 or r9 into rdi or rsi, the registers a native entry
+//! takes its first two parameters in
+def private argument_moves_of(t : T?; name : string) : int =>
+    moves_between(t, name, [8, 9], [7, 6])
+
+[test(description = "an argument of a native call is made in the register the callee takes it in: a sum of two globals, and a sum of three built on the sum of two, reach rdi and rsi with no move from another register; an argument that travels in rdx is made elsewhere, so a division for the next argument leaves it whole - native answers equal the literals")]
+def test_argument_made_in_its_register(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    t |> equal(argument_moves_of(t, "asked_sums"), 0, "two sums")
+    t |> equal(argument_moves_of(t, "asked_chains"), 0, "two sums of three")
+    t |> equal(argument_moves_of(t, "asked_casts"), 0, "two sums, each cast to another pointer")
+    var code = jit_these(t, ["asked_leaf", "asked_sums", "asked_chains", "asked_two_bytes",
+                             "asked_casts", "asked_four", "asked_past_the_pool"])
+    g_asked_ints = unsafe(addr<int?>(g_asked_bytes[0]))
+    t |> equal(asked_sums(), 11063l)
+    t |> equal(asked_casts(), 59l)
+    t |> equal(asked_chains(), 21056l)
+    t |> equal(asked_past_the_pool(), 11412l)
+    unsafe {
+        remove_jit(@@asked_leaf)
+        remove_jit(@@asked_sums)
+        remove_jit(@@asked_chains)
+        remove_jit(@@asked_two_bytes)
+        remove_jit(@@asked_casts)
+        remove_jit(@@asked_four)
+        remove_jit(@@asked_past_the_pool)
+    }
+    release(code)
+}
+
 //! how many loads of 16 unaligned bytes the code `name` compiles to
 //! holds
 def private wide_loads_of(t : T?; name : string) : int {
