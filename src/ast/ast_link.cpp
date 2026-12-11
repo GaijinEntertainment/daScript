@@ -2,6 +2,7 @@
 
 #include "daScript/ast/ast.h"
 #include "daScript/ast/ast_const_visitor.h"
+#include "daScript/ast/ast_simulate.h"
 
 namespace das {
 
@@ -13,6 +14,15 @@ namespace das {
             ConstVisitor::preVisit(expr);
             if ( !expr->text.empty() && uniStr.insert(expr->text).second ) {
                 bytesTotal += (uint32_t(expr->text.length()) + 1 + 3) & ~3u;
+            }
+        }
+        virtual void preVisit ( const ExprMakeArray * expr ) override {
+            ConstVisitor::preVisit(expr);
+            uint32_t stride = expr->recordType->getSizeOf();
+            for ( int index=0, total=int(expr->values.size()); index<total; ) {
+                int run = plainConstantRun(expr, index);
+                bytesTotal += (uint32_t(run) * stride + 3) & ~3u;
+                index += run ? run : 1;
             }
         }
     };
