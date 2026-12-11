@@ -1563,6 +1563,52 @@ namespace das
         string name;
     };
 
+    template <typename V>
+    class ExprFlatMap {
+    public:
+        void clear () {
+            for ( auto i : used ) slots[i].key = nullptr;
+            used.clear();
+        }
+        V * find ( const Expression * e ) {
+            if ( slots.empty() ) return nullptr;
+            size_t mask = slots.size() - 1;
+            for ( size_t i = home(e); slots[i].key; i = (i + 1) & mask ) {
+                if ( slots[i].key==e ) return &slots[i].value;
+            }
+            return nullptr;
+        }
+        void set ( const Expression * e, V v ) {
+            if ( (used.size() + 1) * 2 > slots.size() ) grow();
+            size_t mask = slots.size() - 1;
+            size_t i = home(e);
+            while ( slots[i].key && slots[i].key!=e ) i = (i + 1) & mask;
+            if ( !slots[i].key ) used.push_back(uint32_t(i));
+            slots[i] = Slot{e, v};
+        }
+    private:
+        struct Slot { const Expression * key; V value; };
+        size_t home ( const Expression * e ) const {
+            return size_t((uint64_t(uintptr_t(e)) * 0x9E3779B97F4A7C15ull) >> shift);
+        }
+        void grow () {
+            vector<Slot> old(das::max(slots.size() * 2, size_t(64)), Slot{nullptr, V()});
+            old.swap(slots);
+            shift--;
+            size_t mask = slots.size() - 1;
+            for ( auto & i : used ) {
+                const auto & sl = old[i];
+                size_t at = home(sl.key);
+                while ( slots[at].key ) at = (at + 1) & mask;
+                slots[at] = sl;
+                i = uint32_t(at);
+            }
+        }
+        vector<Slot> slots;
+        vector<uint32_t> used;
+        uint32_t shift = 59;
+    };
+
     class DAS_API DebugInfoHelper {
     public:
         DebugInfoHelper () { debugInfo = make_shared<DebugInfoAllocator>(); }
@@ -1581,8 +1627,9 @@ namespace das
         AnnotationArgumentInfo * makeAnnotationArguments ( const AnnotationArgumentList & list, uint32_t & count );
         AnnotationInfo * makeAnnotationList ( const AnnotationList & list, uint32_t & count );
         void appendLocalVariables ( FuncInfo * info, ExpressionPtr body );
+        void appendLocalVariables ( FuncInfo * info, const vector<tuple<VariablePtr,LineInfo,bool>> & locals );
         void appendGlobalVariables ( FuncInfo * info, const FunctionPtr & body );
-        void stampFramePositions ( ExpressionPtr body, uint32_t spaceId );
+        void stampFramePositions ( FuncInfo * info, ExpressionPtr body, uint32_t spaceId );
         // no-op for unrecorded expressions or outside a stamped function's simulate.
         // the AST's `at` is never written - it outlives simulate (macro modules, lint, LSP)
         void stampSimNode ( const Expression * expr, LineInfo & nodeAt );
@@ -1590,7 +1637,7 @@ namespace das
     public:
         shared_ptr<DebugInfoAllocator>  debugInfo;
         das_hash_map<Variable *, FramePosInterval> varFramePos;    // filled by stampFramePositions, read by appendLocalVariables
-        das_hash_map<const Expression *, uint32_t> exprFramePos;   // filled by stampFramePositions, read by stampSimNode
+        ExprFlatMap<uint32_t> exprFramePos;   // filled by stampFramePositions, read by stampSimNode
         bool framePosStamping = false;  // on from stampFramePositions until the last function's sim nodes are built
         uint32_t currentSpaceId = 0;    // owner of the function being simulated; block frames inherit it
     public:

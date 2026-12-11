@@ -147,14 +147,75 @@ namespace das
         return keyStr;
     }
 
+    static bool isPlainScalarConstant ( const Expression * val, Type recordBaseType ) {
+        if ( !val->rtti_isConstant() || val->type->isRef() ) return false;
+        auto bt = static_cast<const ExprConst *>(val)->baseType;
+        if ( bt!=recordBaseType ) return false;
+        switch ( bt ) {
+            case Type::tInt8:   case Type::tUInt8:  case Type::tInt16:  case Type::tUInt16:
+            case Type::tInt:    case Type::tUInt:   case Type::tInt64:  case Type::tUInt64:
+            case Type::tInt2:   case Type::tInt3:   case Type::tInt4:
+            case Type::tUInt2:  case Type::tUInt3:  case Type::tUInt4:
+            case Type::tFloat:  case Type::tFloat2: case Type::tFloat3: case Type::tFloat4:
+            case Type::tDouble:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    static int plainConstantRun ( const ExprMakeArray * mka, int index ) {
+        Type recordBaseType = mka->recordType->isRef() ? Type::none : mka->recordType->baseType;
+        int total = int(mka->values.size());
+        int run = 0;
+        while ( index + run != total && isPlainScalarConstant(mka->values[index + run], recordBaseType) ) run++;
+        return run >= 4 ? run : 0;
+    }
+
+    struct SimNode_ConstBlob : SimNode_ConstValue {
+        SimNode_ConstBlob ( const LineInfo & at, char * blob, uint32_t bytes )
+            : SimNode_ConstValue(at, cast<char *>::from(blob)), size(bytes),
+              contentHash(hash_block64((const uint8_t *)blob, bytes)) {}
+        virtual SimNode * visit ( SimVisitor & vis ) override {
+            vis.preVisit(this);
+            vis.op("ConstBlob");
+            vis.arg(size, "size");
+            vis.arg(contentHash, "contentHash");
+            return vis.visit(this);
+        }
+        uint32_t size;
+        uint64_t contentHash;
+    };
+
+    using ExprSimMap = ExprFlatMap<SimNode *>;
+
     struct SimulateVisitor : ConstVisitor {
         Context & context;
-        das_hash_map<const Expression*, SimNode*> e2v;
+        ExprSimMap ownMap;
+        ExprSimMap & e2v;
+        gc_local<TypeDecl> noneType;
+        const ExprMakeArray * constantRunArray = nullptr;
+        int constantRunEnd = 0;
+        bool constantRunSkip = false;
+        virtual bool canVisitMakeArrayIndex ( const ExprMakeArray * expr, int index, const Expression *, bool ) override {
+            if ( constantRunArray!=expr || index>=constantRunEnd ) {
+                int run = plainConstantRun(expr, index);
+                constantRunArray = expr;
+                constantRunEnd = index + (run ? run : 1);
+                constantRunSkip = run!=0;
+            }
+            return !constantRunSkip;
+        }
+        TypeDecl * noneTypeAt ( const LineInfo & at ) {
+            if ( !noneType ) noneType = gc_local<TypeDecl>(new TypeDecl(Type::none, at));
+            noneType->at = at;
+            return noneType;
+        }
         das_hash_map<const Expression*, vector<SimNode*>> makeLocalInits;
         das_hash_map<const ExprLet*, vector<SimNode*>> letInitVec;
         das_hash_set<const Expression*> inLogicalChain;
 
-        SimulateVisitor ( Context & ctx ) : context(ctx) {}
+        SimulateVisitor ( Context & ctx, ExprSimMap * shared = nullptr ) : context(ctx), e2v(shared ? *shared : ownMap) {}
 
         // include/daScript/simulate/ARCHITECTURE_WIDE_VECTORS.md#wide-calls
         const Function * func = nullptr;
@@ -174,15 +235,15 @@ namespace das
         virtual bool canVisitReader ( const ExprReader * ) override { return false; }
 
         void setE ( const Expression * e, SimNode * n ) {
-            e2v[e] = n;
+            e2v.set(e, n);
             // the GC locals gate and LineInfoArg externs read the position via &node->debugInfo
             if ( n && context.thisHelper ) context.thisHelper->stampSimNode(e, n->debugInfo);
         }
 
         SimNode * getE ( const Expression * e ) {
             auto it = e2v.find(e);
-            DAS_ASSERTF(it != e2v.end(), "SimulateVisitor::getE - expression not found in e2v");
-            return it->second;
+            DAS_ASSERTF(it, "SimulateVisitor::getE - expression not found in e2v");
+            return *it;
         }
 
         // All expression types must be handled by explicit visit() overrides.
@@ -647,20 +708,27 @@ namespace das
         }
     }
 
+    static SimNode * simulateFunction ( const Function * fn, Context & context, ExprSimMap * e2v );
+
     SimNode * Function::simulate (Context & context) const {
-        if ( builtIn ) {
+        return simulateFunction(this, context, nullptr);
+    }
+
+    static SimNode * simulateFunction ( const Function * fn, Context & context, ExprSimMap * e2v ) {
+        if ( e2v ) e2v->clear();
+        if ( fn->builtIn ) {
             DAS_ASSERTF(0, "can only simulate non built-in function");
             return nullptr;
         }
-        for ( auto & ann : annotations ) {
+        for ( auto & ann : fn->annotations ) {
             if ( ann->annotation->rtti_isFunctionAnnotation() ) {
                 auto fann = (FunctionAnnotation *)(ann->annotation);
                 string err;
-                auto node = fann->simulate(&context, (Function*)this, ann->arguments, err);
+                auto node = fann->simulate(&context, (Function*)fn, ann->arguments, err);
                 if ( !node ) {
                     if ( !err.empty() ) {
                         context.thisProgram->error("integration error, function failed to simulate", err, "",
-                            at, CompilationError::internal_function_annotation );
+                            fn->at, CompilationError::internal_function_annotation );
                         return nullptr;
                     }
                 } else {
@@ -668,15 +736,15 @@ namespace das
                 }
             }
         }
-        SimulateVisitor sv(context);
-        sv.func = this;
-        sv.simulateExpression(body);
-        if ( fastCall ) {
-            DAS_ASSERT(totalStackSize == sizeof(Prologue) && "function can't allocate stack");
-            DAS_ASSERT((result->isWorkhorseType() || result->isVoid() || result->getArgumentSlots()!=1)
+        SimulateVisitor sv(context, e2v);
+        sv.func = fn;
+        sv.simulateExpression(fn->body);
+        if ( fn->fastCall ) {
+            DAS_ASSERT(fn->totalStackSize == sizeof(Prologue) && "function can't allocate stack");
+            DAS_ASSERT((fn->result->isWorkhorseType() || fn->result->isVoid() || fn->result->getArgumentSlots()!=1)
                 && "fastcall can only return a workhorse type or a wide vector");
-            DAS_ASSERT(body->rtti_isBlock() && "function must contain a block");
-            auto block = static_cast<ExprBlock*>(body);
+            DAS_ASSERT(fn->body->rtti_isBlock() && "function must contain a block");
+            auto block = static_cast<ExprBlock*>(fn->body);
             if ( block->list.size()==0 ) {
                 DAS_ASSERT(block->inFunction && block->inFunction->result->isVoid() && "only void function produces fastcall NOP");
                 return context.code->makeNode<SimNode_NOP>(block->at);
@@ -695,7 +763,7 @@ namespace das
         } else {
 #if DAS_DEBUGGER
             if ( context.debugger ) {
-                auto sbody = sv.getE(body);
+                auto sbody = sv.getE(fn->body);
                 if ( !sbody->rtti_node_isBlock() ) {
                     auto block = context.code->makeNode<SimNodeDebug_BlockNF>(sbody->debugInfo);
                     block->total = 1;
@@ -706,10 +774,10 @@ namespace das
                     return sbody;
                 }
             } else {
-                return sv.getE(body);
+                return sv.getE(fn->body);
             }
 #else
-            return sv.getE(body);
+            return sv.getE(fn->body);
 #endif
         }
     }
@@ -1052,6 +1120,25 @@ namespace das
             auto & val = mka->values[index];
             uint32_t offset = mka->extraOffset + index*stride;
             SimNode * cpy;
+            if ( int run = plainConstantRun(mka, index) ) {
+                uint32_t bytes = uint32_t(run) * stride;
+                char * blob = context.constStringHeap->allocate(bytes);
+                for ( int i=0; i!=run; ++i ) {
+                    memcpy(blob + i*stride, &static_cast<const ExprConst *>(mka->values[index + i])->value, stride);
+                }
+                SimNode * dst;
+                if ( mka->useCMRES ) {
+                    dst = context.code->makeNode<SimNode_GetCMResOfs>(mka->at, offset);
+                } else if ( mka->useStackRef ) {
+                    dst = context.code->makeNode<SimNode_GetLocalRefOff>(mka->at, mka->stackTop, offset);
+                } else {
+                    dst = context.code->makeNode<SimNode_GetLocal>(mka->at, mka->stackTop + offset);
+                }
+                auto src = context.code->makeNode<SimNode_ConstBlob>(mka->at, blob, bytes);
+                simlist.push_back(context.code->makeNode<SimNode_CopyRefValue>(mka->at, dst, src, bytes));
+                index += run - 1;
+                continue;
+            }
             if ( val->rtti_isMakeLocal() ) {
                 // so what happens here, is we ask it for the generated commands and append it to this list only
                 auto mkl = static_cast<ExprMakeLocal*>(val);
@@ -2117,8 +2204,7 @@ namespace das
             if ( expr->r2v ) {
                 setE(expr, sv_trySimulate(expr, 0, expr->type));
             } else {
-                gc_local<TypeDecl> noneType = new TypeDecl(Type::none, expr->at);
-                setE(expr, sv_trySimulate(expr, 0, noneType));
+                setE(expr, sv_trySimulate(expr, 0, noneTypeAt(expr->at)));
             }
         }
     }
@@ -2256,8 +2342,8 @@ namespace das
                 continue;
             }
             auto it = e2v.find(node);
-            if ( it != e2v.end() && it->second ) {
-                simlist.push_back(sv_discardWide(node, it->second));
+            if ( it && *it ) {
+                simlist.push_back(sv_discardWide(node, *it));
             }
         }
         return simlist;
@@ -2468,8 +2554,7 @@ namespace das
             if ( expr->r2v ) {
                 setE(expr, sv_trySimulate(expr, 0, expr->type));
             } else {
-                gc_local<TypeDecl> noneType = new TypeDecl(Type::none, expr->at);
-                setE(expr, sv_trySimulate(expr, 0, noneType));
+                setE(expr, sv_trySimulate(expr, 0, noneTypeAt(expr->at)));
             }
         }
     }
@@ -2484,8 +2569,7 @@ namespace das
             if ( expr->r2v ) {
                 setE(expr, sv_trySimulate(expr, 0, expr->type));
             } else {
-                gc_local<TypeDecl> noneType = new TypeDecl(Type::none, expr->at);
-                setE(expr, sv_trySimulate(expr, 0, noneType));
+                setE(expr, sv_trySimulate(expr, 0, noneTypeAt(expr->at)));
             }
         }
     }
@@ -2740,8 +2824,7 @@ namespace das
             if ( expr->r2v ) {
                 setE(expr, sv_trySimulate(expr, 0, expr->type));
             } else {
-                gc_local<TypeDecl> noneType = new TypeDecl(Type::none, expr->at);
-                setE(expr, sv_trySimulate(expr, 0, noneType));
+                setE(expr, sv_trySimulate(expr, 0, noneTypeAt(expr->at)));
             }
         } else if ( expr->argument) {
             if (expr->variable->type->isRef()) {
@@ -3073,7 +3156,7 @@ namespace das
                 setE(expr, context.code->makeNode<SimNode_ReturnAndMove>(at, simSubE, expr->subexpr->type->getSizeOf()));
             }
         }
-        if ( e2v.find(expr) == e2v.end() ) {
+        if ( !e2v.find(expr) ) {
             if ( !simSubE ) {
                 // this is when subexpr produces no expression worth simulating (meaning its internal reported error or internal error)
                 setE(expr, nullptr);
@@ -3546,7 +3629,7 @@ namespace das
             auto varExpr = new ExprVar(var->at, var->name);
             varExpr->variable = var;
             varExpr->local = local;
-            varExpr->type = new TypeDecl(*var->type);
+            varExpr->type = var->type;
             simulateExpression(varExpr);
             auto retN = sv_makeMove(var->init->at, varExpr, var->init);
             if ( !retN ) {
@@ -3557,7 +3640,7 @@ namespace das
             auto varExpr = new ExprVar(var->at, var->name);
             varExpr->variable = var;
             varExpr->local = local;
-            varExpr->type = new TypeDecl(*var->type);
+            varExpr->type = var->type;
             simulateExpression(varExpr);
             auto retN = sv_makeCopy(var->init->at, varExpr, var->init);
             if ( !retN ) {
@@ -3568,7 +3651,7 @@ namespace das
             auto varExpr = new ExprVar(var->at, var->name);
             varExpr->variable = var;
             varExpr->local = local;
-            varExpr->type = new TypeDecl(*var->type);
+            varExpr->type = var->type;
             simulateExpression(varExpr);
             SimNode * retN = nullptr; // it has to be CALL with CMRES
             const auto & rE = var->init;
@@ -4059,6 +4142,7 @@ namespace das
         buildGMNLookup(context, logs);
         buildADLookup(context, logs);
         context.astConstants.reset();
+        ExprSimMap e2v;
         if ( totalFunctions ) {
             for ( auto pfun : lookupFunctionTable ) {
                 auto index = indexOf(pfun);
@@ -4069,12 +4153,11 @@ namespace das
                     // SimulateVisitor::setE), and the intervals feed the locals gate
                     // (see LocalVariableInfo::openPos)
                     gfun.debugInfo->spaceId = frameSpaceId(index);
-                    helper.stampFramePositions(pfun->body, gfun.debugInfo->spaceId);
-                    helper.appendLocalVariables(gfun.debugInfo, pfun->body);
+                    helper.stampFramePositions(gfun.debugInfo, pfun->body, gfun.debugInfo->spaceId);
                     helper.appendGlobalVariables(gfun.debugInfo, pfun);
                 }
                 if ( linkPrebuilt(context, pfun, gfun) ) continue;
-                gfun.code = pfun->simulate(context);
+                gfun.code = simulateFunction(pfun, context, &e2v);
             }
             // global inits and annotation simulate build nodes outside any position space
             helper.exprFramePos.clear();

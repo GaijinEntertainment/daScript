@@ -339,7 +339,7 @@ namespace das {
         return customGrow ? customGrow(size) : size * 2;
     }
 
-    char * LinearChunkAllocator::allocate ( uint64_t s ) {
+    char * LinearChunkAllocator::allocateSlow ( uint64_t s ) {
         if ( !s ) return nullptr;
         s = (s + alignMask) & ~alignMask;
 #if SIZE_MAX < UINT64_MAX

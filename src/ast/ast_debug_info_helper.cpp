@@ -29,13 +29,13 @@ namespace das {
     class FramePositionStamp : public Visitor {
     public:
         FramePositionStamp ( das_hash_map<Variable *, FramePosInterval> & vfp,
-                das_hash_map<const Expression *, uint32_t> & efp )
+                ExprFlatMap<uint32_t> & efp )
             : intervals(vfp), positions(efp) {}
         virtual bool canVisitQuoteSubexpression ( ExprQuote * ) override { return false; }
         virtual void preVisitExpression ( Expression * expr ) override {
             Visitor::preVisitExpression(expr);
             pos ++;
-            positions[expr] = pos;
+            positions.set(expr, pos);
         }
         virtual void preVisit ( ExprBlock * block ) override {
             Visitor::preVisit(block);
@@ -53,6 +53,14 @@ namespace das {
             }
             scopes.pop_back();
             return Visitor::visit(block);
+        }
+        virtual void preVisit ( ExprLet * let ) override {
+            Visitor::preVisit(let);
+            lv.preVisit(let);
+        }
+        virtual void preVisitFor ( ExprFor * expr, const VariablePtr & var, bool last ) override {
+            Visitor::preVisitFor(expr,var,last);
+            lv.preVisitFor(expr,var,last);
         }
         virtual void preVisitLet ( ExprLet * let, const VariablePtr & var, bool last ) override {
             Visitor::preVisitLet(let,var,last);
@@ -83,10 +91,11 @@ namespace das {
         }
     public:
         das_hash_map<Variable *, FramePosInterval> & intervals;
-        das_hash_map<const Expression *, uint32_t> & positions;
+        ExprFlatMap<uint32_t> & positions;
         struct Scope { vector<Variable *> vars; vector<uint32_t> stmtEnd; };
         vector<Scope> scopes;
         vector<Variable *> bodyVars;
+        CollectLocalVariables lv;
         uint32_t pos = 0;
         bool sawLabel = false;
     };
@@ -112,7 +121,7 @@ namespace das {
         }
     }
 
-    void DebugInfoHelper::stampFramePositions ( ExpressionPtr body, uint32_t spaceId ) {
+    void DebugInfoHelper::stampFramePositions ( FuncInfo * info, ExpressionPtr body, uint32_t spaceId ) {
         // this function's consumers (its own appendLocalVariables + per-block appends
         // during its simulate) all run before the next stamp - no need to keep the rest
         varFramePos.clear();
@@ -128,23 +137,28 @@ namespace das {
             // reach this valve - it guards future label-emitting transforms
             for ( auto v : stamp.bodyVars ) varFramePos[v] = { 0u, ~0u };
         }
+        appendLocalVariables(info, stamp.lv.locals);
     }
 
     void DebugInfoHelper::stampSimNode ( const Expression * expr, LineInfo & nodeAt ) {
         if ( !framePosStamping ) return;
         auto it = exprFramePos.find(expr);
-        if ( it == exprFramePos.end() ) return;
+        if ( !it ) return;
         nodeAt.last_line = LINEINFO_FRAME_POS_TAG | currentSpaceId;
-        nodeAt.last_column = it->second;
+        nodeAt.last_column = *it;
     }
 
     void DebugInfoHelper::appendLocalVariables ( FuncInfo * info, ExpressionPtr body ) {
         CollectLocalVariables lv;
         body->visit(lv);
-        info->localCount = uint32_t(lv.locals.size());
+        appendLocalVariables(info, lv.locals);
+    }
+
+    void DebugInfoHelper::appendLocalVariables ( FuncInfo * info, const vector<tuple<VariablePtr,LineInfo,bool>> & locals ) {
+        info->localCount = uint32_t(locals.size());
         info->locals = (LocalVariableInfo **) debugInfo->allocate(sizeof(VarInfo *) * info->localCount);
         uint32_t i = 0;
-        for ( auto & var_vis : lv.locals ) {
+        for ( auto & var_vis : locals ) {
             auto var = get<0>(var_vis);
             LocalVariableInfo * lvar = (LocalVariableInfo *) debugInfo->allocate(sizeof(LocalVariableInfo));
             info->locals[i] = lvar;
@@ -236,11 +250,14 @@ namespace das {
     }
 
     FuncInfo * DebugInfoHelper::makeFunctionDebugInfo ( const Function & fn, const string & mangledName, bool unique ) {
+        FuncInfo ** cached = nullptr;
         if ( !unique ) {
-            auto it = fmn2f.find(mangledName);
-            if ( it!=fmn2f.end() ) return it->second;
+            auto it = fmn2f.try_emplace(mangledName, nullptr);
+            if ( !it.second ) return it.first->second;
+            cached = &it.first->second;
         }
         FuncInfo * fni = debugInfo->makeNode<FuncInfo>();
+        if ( cached ) *cached = fni;
         fni->name = debugInfo->allocateCachedName(fn.name);
         if ( fn.builtIn ) {
             auto bfn = (BuiltInFunction *) &fn;
@@ -271,7 +288,6 @@ namespace das {
         fni->spaceId = 0;
         fni->annotations = makeAnnotationList(fn.annotations, fni->annotation_count);
         fni->hash = hash_blockz64((uint8_t *)mangledName.c_str());
-        if ( !unique ) fmn2f[mangledName] = fni;
         return fni;
     }
 
@@ -352,6 +368,14 @@ namespace das {
     }
 
     TypeInfo * DebugInfoHelper::makeTypeInfo ( TypeInfo * info, const TypeDeclPtr & type ) {
+        if ( info ) {
+            auto shared = makeTypeInfo(nullptr, type);
+            if ( shared->hash ) {
+                *info = *shared;
+                if ( collectTypeDecls ) t2typeDecl[info] = type;
+                return info;
+            }
+        }
         // runtime TypeInfo stays flattened forever (FIXED_ARRAY_REWORK.md): chain dims emit
         // straight into info->dim; element fields read through elemType, whole-type semantics
         // (size, quals, gc, names) stay on the chain head
@@ -369,6 +393,7 @@ namespace das {
             auto it = tmn2t.find(mangledName);
             if ( it!=tmn2t.end() ) return it->second;
             info = debugInfo->makeNode<TypeInfo>();
+            info->hash = 0;
             tmn2t[mangledName] = info;
         }
         info->type = elemType->baseType;
@@ -468,9 +493,10 @@ namespace das {
 
     VarInfo * DebugInfoHelper::makeVariableDebugInfo ( const Structure & st, const Structure::FieldDeclaration & var ) {
         string mangledName = st.getMangledName() + " field " + var.name;
-        auto it = vmn2v.find(mangledName);
-        if ( it!=vmn2v.end() ) return it->second;
+        auto it = vmn2v.try_emplace(mangledName, nullptr);
+        if ( !it.second ) return it.first->second;
         VarInfo * vi = debugInfo->makeNode<VarInfo>();
+        it.first->second = vi;
         makeTypeInfo(vi, var.type);
         vi->name = debugInfo->allocateCachedName(var.name);
         vi->offset = var.offset;
@@ -490,15 +516,15 @@ namespace das {
             vi->value = v_zero();
         }
         vi->hash = hash_blockz64((uint8_t *)mangledName.c_str());
-        vmn2v[mangledName] = vi;
         return vi;
     }
 
     VarInfo * DebugInfoHelper::makeVariableDebugInfo ( const Variable & var ) {
         string mangledName = var.getMangledName();
-        auto it = vmn2v.find(mangledName);
-        if ( it!=vmn2v.end() ) return it->second;
+        auto it = vmn2v.try_emplace(mangledName, nullptr);
+        if ( !it.second ) return it.first->second;
         VarInfo * vi = debugInfo->makeNode<VarInfo>();
+        it.first->second = vi;
         makeTypeInfo(vi, var.type);
         vi->name = debugInfo->allocateCachedName(var.name);
         vi->offset = 0;
@@ -518,7 +544,6 @@ namespace das {
             vi->value = v_zero();
         }
         vi->hash = hash_blockz64((uint8_t *)mangledName.c_str());
-        vmn2v[mangledName] = vi;
         return vi;
     }
 
