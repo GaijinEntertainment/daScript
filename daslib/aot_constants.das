@@ -22,6 +22,7 @@ let AOT_HEADERS = "#if defined(_MSC_VER)
 #pragma warning(disable:4269)   // 'const' automatic data initialized with compiler generated default constructor produces unreliable results
 #pragma warning(disable:4555)   // result of expression not used
 #pragma warning(disable:4505)
+#pragma warning(disable:4715)
 #endif
 #if defined(__EDG__)
 #pragma diag_suppress 826
@@ -35,6 +36,7 @@ let AOT_HEADERS = "#if defined(_MSC_VER)
 #pragma GCC diagnostic ignored \"-Wignored-qualifiers\"
 #pragma GCC diagnostic ignored \"-Wsign-compare\"
 #pragma GCC diagnostic ignored \"-Wsubobject-linkage\"
+#pragma GCC diagnostic ignored \"-Wreturn-type\"
 #endif
 #if defined(__clang__)
 #pragma clang diagnostic push
@@ -44,6 +46,7 @@ let AOT_HEADERS = "#if defined(_MSC_VER)
 #pragma clang diagnostic ignored \"-Wunused-but-set-variable\"
 #pragma clang diagnostic ignored \"-Wunsequenced\"
 #pragma clang diagnostic ignored \"-Wunused-function\"
+#pragma clang diagnostic ignored \"-Wreturn-type\"
 #endif
 
 ";//! Compiler-specific warning suppression pragmas for AOT-generated C++ code.

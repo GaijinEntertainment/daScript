@@ -261,7 +261,9 @@ statements goes into a scope block and stores its result in a local the caller r
 local and block cost nodes, and they hide the returned expression from the folds that follow.
 
 The shape needs two statements or more, no `finally`, a last statement that returns a value
-without a move, and no other `return` and no label in front of it. The site must not store its
+without a move, and no other `return` and no label in front of it. A returned const lvalue of a
+ref type keeps the block form: in place of the call it would turn the caller's temporary into a
+const view, and an instance picked for a mutable argument no longer accepts it. The site must not store its
 result in place and the body must need no scope of its own. The callee is a function: an
 invoked block literal keeps the block form. So does a callee that uses `unsafe`: its statements
 need the generated wrapper (`ARCHITECTURE_INLINE.md#inline-unsafe-expression-graft`), and a

@@ -549,7 +549,9 @@ def public report_unproven_collect_carriers(program : ProgramPtr; all_modules : 
         mod |> for_each_function("") $(fn) {
             if (fn.flags.noAot || !is_used(program, fn)) return
             let why = collect_carrier_violation(fn)
-            if (!empty(why)) {
+            if (!empty(why) && program.policies.aot_macros) {
+                fn.flags.noAot = true
+            } elif (!empty(why)) {
                 macro_error(program, fn.at, "AOT: function '{fn.name}' can reach heap_collect, and {why}; mark it [no_aot] to keep it interpreted")
             }
         }
@@ -4464,7 +4466,8 @@ def registerAotCpp(var logs : StringBuilderWriter?; program : ProgramPtr; var co
 
     if (!fnn.empty()) {
         write(*logs, "\n#ifdef _MSC_VER\n#pragma optimize(\"\", off)\n#endif\n");
-        write(*logs, "struct AotFunction \{ uint64_t hash; bool is_cmres; void * fn; vec4f (*wrappedFn)(Context*); \};\n");
+        write(*logs, "struct AotFunction \{ uint64_t hash; uint64_t mnh; bool is_cmres; ")
+        write(*logs, "void * fn; vec4f (*wrappedFn)(Context*); \};\n");
         write(*logs, "static AotFunction functions[] = \{\n");
         for (fn in fnn) {
             let is_cmres = returnsByAddress(fn) ? "true" : "false";
@@ -4472,7 +4475,8 @@ def registerAotCpp(var logs : StringBuilderWriter?; program : ProgramPtr; var co
             write(*logs, "    // {get_aot_hash_comment(program, fn)}\n");
             let aot_hash = get_function_aot_hash(program, fn)
             let wrap = "&__wrap_{fn_name}"
-            write(*logs, "    \{ {aot_hash}, {is_cmres}, (void*)&{fn_name}, {wrap} \},\n");
+            let mnh = hash(get_mangled_name(fn))
+            write(*logs, "    \{ {aot_hash}, {mnh}ul, {is_cmres}, (void*)&{fn_name}, {wrap} \},\n");
         }
         write(*logs, "};\n");
         write(*logs, "#ifdef _MSC_VER\n#pragma optimize(\"\", on)\n#endif\n");
@@ -4483,8 +4487,12 @@ def registerAotCpp(var logs : StringBuilderWriter?; program : ProgramPtr; var co
         write(*logs, "\nstatic void registerAotFunctions ( AotLibrary & aotLib ) \{\n")
     }
     if (!fnn.empty()) {
-        write(*logs, "    for (const auto &[hash, cmres, fn1, fn2] : functions) \{\n")
+        write(*logs, "    for (const auto &[hash, mnh, cmres, fn1, fn2] : functions) \{\n")
         write(*logs, "        aotLibraryEmplace(aotLib, hash, AotFactory(cmres, fn1, fn2));\n")
+        if (program.policies.aot_macros) {
+            write(*logs, "        aotLibraryEmplaceByName(aotLib, mnh, ")
+            write(*logs, "AotFactory(cmres, fn1, fn2));\n")
+        }
         write(*logs, "    \}\n")
     }
 
@@ -4793,7 +4801,8 @@ def public run_aot(prog : Program?; var pctx : Context?; cop : CodeOfPolicies) :
     let program <- unsafe(reinterpret<ProgramPtr>(prog));
     return build_string() $(writer) {
         let (modules_str, noAotModule) = getRequiredModulesFor(program)
-        if (program._options |> find_arg("no_aot") ?as tBool ?? false) {
+        let no_aot = program._options |> find_arg("no_aot") ?as tBool ?? false
+        if (!program.policies.aot_macros && no_aot) {
             if (!noAotModule) {
                 write(writer, "// AOT disabled due to options no_aot=true. There are no modules which require no_aot\n\n");
             } else {

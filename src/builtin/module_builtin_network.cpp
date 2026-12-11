@@ -82,7 +82,7 @@ namespace das {
 
     struct ServerAnnotation : ManagedStructureAnnotation<Server> {
         ServerAnnotation(ModuleLibrary & ml)
-            : ManagedStructureAnnotation ("NetworkServer", ml, "Server") {
+            : ManagedStructureAnnotation ("NetworkServer", ml, "das::Server") {
         }
     };
 
@@ -151,7 +151,7 @@ namespace das {
 
     struct ClientAnnotation : ManagedStructureAnnotation<Client> {
         ClientAnnotation(ModuleLibrary & ml)
-            : ManagedStructureAnnotation ("NetworkClient", ml, "Client") {
+            : ManagedStructureAnnotation ("NetworkClient", ml, "das::Client") {
         }
     };
 
