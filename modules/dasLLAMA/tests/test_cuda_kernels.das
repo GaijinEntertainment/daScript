@@ -5131,10 +5131,10 @@ def test_cud_qsa_score_heads(t0 : T?) {
     }
 }
 
-[test(description = "The indexer selection's two-bits-a-pass stamp writes the bit-a-pass stamp's masks word for word over a plane of 16,384 blocks, keep 16 and 512: rows that keep every seen block, rows cut at a bar among a thousand score values (ties at the bar), a row whose bar is zero and a row that sees the whole plane; every row keeps the lesser of its seen blocks and keep.")]
+[test(description = "The indexer selection's two-bits-a-pass stamp and its histogram stamp each write the bit-a-pass stamp's masks word for word over a plane of 16,384 blocks, keep 16 and 512: rows that keep every seen block, rows cut at a bar among a thousand score values (ties at the bar), a row whose bar is zero - eighty-eight zeros in the bar's bin, past the histogram's rank, so the pass search - and a row that sees the whole plane; every row keeps the lesser of its seen blocks and keep.")]
 def test_cud_qsa_select_pairs(t0 : T?) {
-    t0 |> run("qsa_select_pairs == qsa_select, mask word for mask word") <| @(t : T?) {
-        if (!(ensure_qsa_select_cls() && ensure_qsa_select_pairs_cls())) {
+    t0 |> run("qsa_select_pairs and qsa_select_hist == qsa_select, mask word for mask word") <| @(t : T?) {
+        if (!(ensure_qsa_select_cls() && ensure_qsa_select_pairs_cls() && ensure_qsa_select_hist_cls())) {
             t |> skip("no CUDA device with NVRTC")
             return
         }
@@ -5162,22 +5162,29 @@ def test_cud_qsa_select_pairs(t0 : T?) {
             enc_qsa_select_cls(s, bufs, pa, int64(rows))
             t |> success(cud_sync(), "qsa_select keep {keep}: the launch completes ({cuda_last_error()})")
             var inscope want <- buf_download(bufs[2], rows * words, type<uint>)
-            cuda_mem_free(bufs[2])
-            bufs[2] = buf_fill(rows * words, NAN_SENTINEL_BITS, s)
-            enc_qsa_select_pairs_cls(s, bufs, pa, int64(rows))
-            t |> success(cud_sync(), "qsa_select_pairs keep {keep}: the launch completes ({cuda_last_error()})")
-            var inscope got <- buf_download(bufs[2], rows * words, type<uint>)
-            cuda_mem_free(bufs)
-            let off = length([for (w in range(rows * words)); w; where got[w] != want[w]])
-            t |> equal(off, 0, "qsa_select_pairs keep {keep}: {off} mask words differ from the bit-a-pass stamp's")
-            for (r, p in range(rows), pos) {
-                let seen = (p + 1) / ratio
-                var kept = 0
-                for (w in range(words)) {
-                    kept += int(popcnt(got[r * words + w]))
+            for (hist in fixed_array(false, true)) {
+                let name = hist ? "qsa_select_hist" : "qsa_select_pairs"
+                cuda_mem_free(bufs[2])
+                bufs[2] = buf_fill(rows * words, NAN_SENTINEL_BITS, s)
+                if (hist) {
+                    enc_qsa_select_hist_cls(s, bufs, pa, int64(rows))
+                } else {
+                    enc_qsa_select_pairs_cls(s, bufs, pa, int64(rows))
                 }
-                t |> equal(kept, min(seen, keep), "qsa_select_pairs keep {keep}: row {r} of {seen} seen blocks keeps {min(seen, keep)}")
+                t |> success(cud_sync(), "{name} keep {keep}: the launch completes ({cuda_last_error()})")
+                var inscope got <- buf_download(bufs[2], rows * words, type<uint>)
+                let off = length([for (w in range(rows * words)); w; where got[w] != want[w]])
+                t |> equal(off, 0, "{name} keep {keep}: {off} mask words differ from the bit-a-pass stamp's")
+                for (r, p in range(rows), pos) {
+                    let seen = (p + 1) / ratio
+                    var kept = 0
+                    for (w in range(words)) {
+                        kept += int(popcnt(got[r * words + w]))
+                    }
+                    t |> equal(kept, min(seen, keep), "{name} keep {keep}: row {r} of {seen} seen blocks keeps {min(seen, keep)}")
+                }
             }
+            cuda_mem_free(bufs)
         }
     }
 }

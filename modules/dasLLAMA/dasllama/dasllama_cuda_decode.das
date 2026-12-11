@@ -1385,7 +1385,7 @@ def cud_rdec_set_qsa(layers : array<int64>; nh, hs, ratio, top_k, half, seq : in
         return false
     }
     if (!(ensure_qsa_proj_cls() && ensure_qsa_store_cls() && ensure_qsa_pool_cls() && ensure_qsa_query_cls() && ensure_qsa_score_cls()
-            && ensure_qsa_select_cls() && ensure_qsa_select_pairs_cls() && ensure_qsa_list_tok_cls() && crd_qsa_attn_ensure(r.kv_dt))) {
+            && ensure_qsa_select_cls() && ensure_qsa_select_pairs_cls() && ensure_qsa_select_hist_cls() && ensure_qsa_list_tok_cls() && crd_qsa_attn_ensure(r.kv_dt))) {
         to_log(LOG_WARNING, "dasLLAMA cuda resident: the QSA indexer's kernel classes declined on this device\n")
         return false
     }

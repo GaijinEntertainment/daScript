@@ -55,6 +55,7 @@ let CUD_ALT_TOK_ROUTER = 262144l   //! `cuda_alt` bit 18: a step of nine to sixt
 let CUD_ALT_EGU_ROWS = 524288l   //! `cuda_alt` bit 19: a step of several rows runs a superblock format's picked gate, up and activation in the one fused launch (`crd_moe_slot_rows`)
 let CUD_ALT_QSA_SCORE_HEADS = 1048576l   //! `cuda_alt` bit 20: the token step's indexer scores a query head a lane, four lanes a block (`QsaScoreHeadsCuT`)
 let CUD_ALT_QSA_SELECT_PAIRS = 2097152l   //! `cuda_alt` bit 21: the indexer's selection finds its bar two bits a pass (`cud_qsa_select_enc`)
+let CUD_ALT_QSA_SELECT_HIST = 4194304l   //! `cuda_alt` bit 22: the indexer's selection finds its bar's bin off a histogram and the bar by rank in the bin (`cud_qsa_select_enc`)
 let CUD_ALT_DN_STEP_WIDE = 131072l   //! `cuda_alt` bit 17: the recurrent step reading a half state eight elements a load (`crd_enc_dn_step`)
 
 //! whether the alternate shape `bit` of `cuda_alt` is asked
@@ -646,9 +647,23 @@ class CuQsaSelectPairs : QsaSelectT {
     }
 }
 
-//! the rows' masks off their scores on the stamp the lab bit names
+//! ... its bar's bin off a histogram, the bar by rank in the bin (`HIST`)
+[cuda_dispatch(name = "qsa_select_hist_cls", grid = "wgs", params = "wgs : int64")]
+class CuQsaSelectHist : QsaSelectT {
+    override PAIRS = true
+    override HIST = true
+
+    [cuda_kernel(local_size_x = 256, name = "qsa_select_hist_cls_cuda")]
+    def run {
+        qsa_select_body()
+    }
+}
+
+//! the rows' masks off their scores on the stamp the lab bits name
 def cud_qsa_select_enc(var s : void?; bufs : uint64 const[3]; var pc : GkQsaArgs; wgs : int64) {
-    if (cud_alt(CUD_ALT_QSA_SELECT_PAIRS)) {
+    if (cud_alt(CUD_ALT_QSA_SELECT_PAIRS) && cud_alt(CUD_ALT_QSA_SELECT_HIST)) {
+        enc_qsa_select_hist_cls(s, bufs, pc, wgs)
+    } elif (cud_alt(CUD_ALT_QSA_SELECT_PAIRS)) {
         enc_qsa_select_pairs_cls(s, bufs, pc, wgs)
     } else {
         enc_qsa_select_cls(s, bufs, pc, wgs)

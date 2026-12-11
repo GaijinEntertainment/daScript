@@ -10046,6 +10046,38 @@ class template QsaSelectT : GkWgScan {
     @template_constant PAIRS : bool = false   //!< the bar found two bits a pass: a pass counts the scores at or over each of the pair's three candidates, as integers, and one barrier lands the three sums - sixteen barriers where a bit a pass takes thirty-two, the bar the same - and the ties ahead of a thread come off a subgroup prefix and one barrier where the shared scan takes eighteen; a stamp of eight 32-lane subgroups in thread order
     @workgroup @template_gate = PAIRS selp : float[64]   //! under `PAIRS` a subgroup's three counts at `sg * 4`, a pass's slab 32 on from the last one's
     @workgroup @template_gate = PAIRS selw : uint[8]   //! under `PAIRS` a subgroup's ties, for the prefix across subgroups
+    @template_constant HIST : bool = false   //!< with `PAIRS`: the bar's bin off one histogram - every score's place on `QSA_SEL_BINS` even steps under the row's largest - and the bar by rank among that bin's scores where they are `QSA_SEL_CAND` or fewer; a fuller bin (a row of ties) falls back to the pass search
+    @workgroup @template_gate = HIST selh : uint[2048]   //! under `HIST` the histogram, `QSA_SEL_BINS` bins
+    @workgroup @template_gate = HIST selc : uint[64]     //! ... the bar bin's scores, `QSA_SEL_CAND` at most
+    @workgroup @template_gate = HIST selx : uint[8]      //! ... the bar's bin, the scores above it, the bin's count, the scores gathered, the bar
+
+    //! a score's bin under `step`, the bins' count over the row's largest score
+    def sel_bin(bits : uint; step : float) : uint => min(uint(uint_bits_to_float(bits) * step), QSA_SEL_BINS - 1u)
+
+    //! the sum of `v` over the threads ahead of this one: a subgroup's prefix by shuffles, the subgroups' totals behind one barrier
+    def sel_prefix_into(v : uint; var cum : uint&) {
+        static_if (PAIRS) {
+            let lane = gl_SubgroupInvocationID
+            var pre = v
+            for [unroll] (k in range(5)) {
+                let o = subgroupShuffle(pre, (lane - (1u << uint(k))) & 31u)
+                if (lane >= (1u << uint(k))) {
+                    pre += o
+                }
+            }
+            if (lane == 31u) {
+                selw[gl_SubgroupID] = pre
+            }
+            barrier()
+            var prior = 0u
+            var sgi = 0u
+            while (sgi < gl_SubgroupID) {
+                prior += selw[sgi]
+                sgi++
+            }
+            cum = prior + pre - v
+        }
+    }
 
     //! a thread's first `QSA_SEL_REG` scores sit in registers through the bar search; a row past `QSA_SEL_REG * WG` seen
     //! blocks reads the rest of its share off the plane a pass
@@ -10076,85 +10108,187 @@ class template QsaSelectT : GkWgScan {
         var need = 0u
         var before = 0u
         if (!whole) {   // a row that keeps every seen block searches no bar: every thread of the workgroup takes this branch alike
-            static_if (PAIRS) {
-                var bit = 32u
-                while (bit > 0u) {
-                    bit -= 2u
-                    let c1 = bar | (1u << bit)
-                    let c2 = bar | (2u << bit)
-                    let c3 = bar | (3u << bit)
-                    var n1 = 0u
-                    var n2 = 0u
-                    var n3 = 0u
-                    for [unroll] (ch in range(4)) {
-                        if (mine > uint(ch * 32)) {
-                            for [unroll] (z in range(32)) {
-                                n1 += sc[ch * 32 + z] >= c1 ? 1u : 0u   // an empty slot holds 0, under every candidate
-                                n2 += sc[ch * 32 + z] >= c2 ? 1u : 0u
-                                n3 += sc[ch * 32 + z] >= c3 ? 1u : 0u
-                            }
+            var search = true
+            static_if (HIST) {
+                var mxb = 0u
+                for [unroll] (ch in range(4)) {
+                    if (mine > uint(ch * 32)) {
+                        for [unroll] (z in range(32)) {
+                            mxb = max(mxb, sc[ch * 32 + z])   // an empty slot holds 0, under every score
                         }
-                    }
-                    var i = QSA_SEL_REG
-                    while (i < mine) {
-                        let k = float_bits_to_uint(score[sb + i])
-                        n1 += k >= c1 ? 1u : 0u
-                        n2 += k >= c2 ? 1u : 0u
-                        n3 += k >= c3 ? 1u : 0u
-                        i++
-                    }
-                    let slab = ((bit >> 1u) & 1u) * 32u
-                    let s1 = gk_subgroup_add(float(n1))
-                    let s2 = gk_subgroup_add(float(n2))
-                    let s3 = gk_subgroup_add(float(n3))
-                    if (gl_SubgroupInvocationID == 0u) {
-                        selp[slab + gl_SubgroupID * 4u] = s1
-                        selp[slab + gl_SubgroupID * 4u + 1u] = s2
-                        selp[slab + gl_SubgroupID * 4u + 2u] = s3
-                    }
-                    barrier()
-                    var t1 = 0.0
-                    var t2 = 0.0
-                    var t3 = 0.0
-                    var sgi = 0u
-                    while (sgi < gl_NumSubgroups) {
-                        t1 += selp[slab + sgi * 4u]
-                        t2 += selp[slab + sgi * 4u + 1u]
-                        t3 += selp[slab + sgi * 4u + 2u]
-                        sgi++
-                    }
-                    if (t3 >= float(pa.keep)) {   // the counts fall as the candidate grows: the largest that holds `keep`
-                        bar = c3
-                    } elif (t2 >= float(pa.keep)) {
-                        bar = c2
-                    } elif (t1 >= float(pa.keep)) {
-                        bar = c1
                     }
                 }
-            } else {
-                var bit = 32u
-                while (bit > 0u) {
-                    bit--
-                    let cand = bar | (1u << bit)
-                    var c = 0.0
-                    for [unroll] (ch in range(4)) {
-                        if (mine > uint(ch * 32)) {
-                            for [unroll] (z in range(32)) {
-                                c += sc[ch * 32 + z] >= cand ? 1.0 : 0.0   // an empty slot holds 0, under every candidate
+                var i0 = QSA_SEL_REG
+                while (i0 < mine) {
+                    mxb = max(mxb, float_bits_to_uint(score[sb + i0]))
+                    i0++
+                }
+                var top = 0.0
+                wg_max_into(uint_bits_to_float(mxb), 0u, top)
+                let step = top > 0.0 ? float(QSA_SEL_BINS - 1u) / top : 0.0
+                var hb = tid
+                while (hb < QSA_SEL_BINS) {
+                    selh[hb] = 0u
+                    hb += QSA_SEL_WG
+                }
+                if (tid == 0u) {
+                    selx[3] = 0u
+                }
+                barrier()
+                for [unroll] (ch in range(4)) {
+                    if (mine > uint(ch * 32)) {
+                        for [unroll] (z in range(32)) {
+                            if (uint(ch * 32 + z) < mine) {
+                                let _h = atomicAdd(selh[sel_bin(sc[ch * 32 + z], step)], 1u)
                             }
                         }
                     }
-                    var i = QSA_SEL_REG
-                    while (i < mine) {
-                        if (float_bits_to_uint(score[sb + i]) >= cand) {
-                            c++
-                        }
-                        i++
+                }
+                var i1 = QSA_SEL_REG
+                while (i1 < mine) {
+                    let _h = atomicAdd(selh[sel_bin(float_bits_to_uint(score[sb + i1]), step)], 1u)
+                    i1++
+                }
+                barrier()
+                let blk = (QSA_SEL_WG - 1u - tid) * 8u   // thread t owns eight bins, thread 0 the top eight
+                var own = 0u
+                for [unroll] (q in range(8)) {
+                    own += selh[blk + uint(q)]
+                }
+                var ahead = 0u
+                sel_prefix_into(own, ahead)
+                for [unroll] (q in range(8)) {
+                    let h = selh[blk + 7u - uint(q)]
+                    if (ahead < pa.keep && ahead + h >= pa.keep) {   // the bin where the counts from the top reach `keep`
+                        selx[0] = blk + 7u - uint(q)
+                        selx[1] = ahead
+                        selx[2] = h
                     }
-                    var tot = 0.0
-                    wg_sum_into(c, bit & 1u, tot)
-                    if (tot >= float(pa.keep)) {
-                        bar = cand
+                    ahead += h
+                }
+                barrier()
+                let xbin = selx[0]
+                let xcount = selx[2]
+                if (xcount <= QSA_SEL_CAND) {   // every thread reads the one count: the branch is the workgroup's
+                    for [unroll] (ch in range(4)) {
+                        if (mine > uint(ch * 32)) {
+                            for [unroll] (z in range(32)) {
+                                if (uint(ch * 32 + z) < mine && sel_bin(sc[ch * 32 + z], step) == xbin) {
+                                    selc[atomicAdd(selx[3], 1u)] = sc[ch * 32 + z]
+                                }
+                            }
+                        }
+                    }
+                    var i3 = QSA_SEL_REG
+                    while (i3 < mine) {
+                        let k = float_bits_to_uint(score[sb + i3])
+                        if (sel_bin(k, step) == xbin) {
+                            selc[atomicAdd(selx[3], 1u)] = k
+                        }
+                        i3++
+                    }
+                    barrier()
+                    let want = pa.keep - selx[1]   // the bar is the bin's `want`-th largest score
+                    if (tid < xcount) {
+                        let v = selc[tid]
+                        var gt = 0u
+                        var ge = 0u
+                        for [unroll] (q in range(64)) {
+                            if (uint(q) < xcount) {
+                                gt += selc[q] > v ? 1u : 0u
+                                ge += selc[q] >= v ? 1u : 0u
+                            }
+                        }
+                        if (gt < want && want <= ge) {
+                            selx[4] = v
+                        }
+                    }
+                    barrier()
+                    bar = selx[4]
+                    search = false
+                }
+            }
+            if (search) {
+                static_if (PAIRS) {
+                    var bit = 32u
+                    while (bit > 0u) {
+                        bit -= 2u
+                        let c1 = bar | (1u << bit)
+                        let c2 = bar | (2u << bit)
+                        let c3 = bar | (3u << bit)
+                        var n1 = 0u
+                        var n2 = 0u
+                        var n3 = 0u
+                        for [unroll] (ch in range(4)) {
+                            if (mine > uint(ch * 32)) {
+                                for [unroll] (z in range(32)) {
+                                    n1 += sc[ch * 32 + z] >= c1 ? 1u : 0u   // an empty slot holds 0, under every candidate
+                                    n2 += sc[ch * 32 + z] >= c2 ? 1u : 0u
+                                    n3 += sc[ch * 32 + z] >= c3 ? 1u : 0u
+                                }
+                            }
+                        }
+                        var i = QSA_SEL_REG
+                        while (i < mine) {
+                            let k = float_bits_to_uint(score[sb + i])
+                            n1 += k >= c1 ? 1u : 0u
+                            n2 += k >= c2 ? 1u : 0u
+                            n3 += k >= c3 ? 1u : 0u
+                            i++
+                        }
+                        let slab = ((bit >> 1u) & 1u) * 32u
+                        let s1 = gk_subgroup_add(float(n1))
+                        let s2 = gk_subgroup_add(float(n2))
+                        let s3 = gk_subgroup_add(float(n3))
+                        if (gl_SubgroupInvocationID == 0u) {
+                            selp[slab + gl_SubgroupID * 4u] = s1
+                            selp[slab + gl_SubgroupID * 4u + 1u] = s2
+                            selp[slab + gl_SubgroupID * 4u + 2u] = s3
+                        }
+                        barrier()
+                        var t1 = 0.0
+                        var t2 = 0.0
+                        var t3 = 0.0
+                        var sgi = 0u
+                        while (sgi < gl_NumSubgroups) {
+                            t1 += selp[slab + sgi * 4u]
+                            t2 += selp[slab + sgi * 4u + 1u]
+                            t3 += selp[slab + sgi * 4u + 2u]
+                            sgi++
+                        }
+                        if (t3 >= float(pa.keep)) {   // the counts fall as the candidate grows: the largest that holds `keep`
+                            bar = c3
+                        } elif (t2 >= float(pa.keep)) {
+                            bar = c2
+                        } elif (t1 >= float(pa.keep)) {
+                            bar = c1
+                        }
+                    }
+                } else {
+                    var bit = 32u
+                    while (bit > 0u) {
+                        bit--
+                        let cand = bar | (1u << bit)
+                        var c = 0.0
+                        for [unroll] (ch in range(4)) {
+                            if (mine > uint(ch * 32)) {
+                                for [unroll] (z in range(32)) {
+                                    c += sc[ch * 32 + z] >= cand ? 1.0 : 0.0   // an empty slot holds 0, under every candidate
+                                }
+                            }
+                        }
+                        var i = QSA_SEL_REG
+                        while (i < mine) {
+                            if (float_bits_to_uint(score[sb + i]) >= cand) {
+                                c++
+                            }
+                            i++
+                        }
+                        var tot = 0.0
+                        wg_sum_into(c, bit & 1u, tot)
+                        if (tot >= float(pa.keep)) {
+                            bar = cand
+                        }
                     }
                 }
             }
@@ -10179,26 +10313,8 @@ class template QsaSelectT : GkWgScan {
             }
             var atot = 0.0
             wg_sum_into(above, 1u, atot)
-            static_if (PAIRS) {   // the ties ahead of this thread: a subgroup's prefix by shuffles, the subgroups' totals behind one barrier
-                let lane = gl_SubgroupInvocationID
-                var pre = ties
-                for [unroll] (k in range(5)) {
-                    let o = subgroupShuffle(pre, (lane - (1u << uint(k))) & 31u)
-                    if (lane >= (1u << uint(k))) {
-                        pre += o
-                    }
-                }
-                if (lane == 31u) {
-                    selw[gl_SubgroupID] = pre
-                }
-                barrier()
-                var prior = 0u
-                var sgi = 0u
-                while (sgi < gl_SubgroupID) {
-                    prior += selw[sgi]
-                    sgi++
-                }
-                before = prior + pre - ties
+            static_if (PAIRS) {
+                sel_prefix_into(ties, before)
             } else {
                 excl_scan_into(ties, before)
             }
