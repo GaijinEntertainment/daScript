@@ -3313,10 +3313,19 @@ def private crd_dn_ba(r : CudRdec; var s : void?; L : CudLayer; nrows : int64; f
     crd_gemv(s, L.falpha, L.regs_dnalpha, r.xq, r.xs, st0.smalls_dev, dim, nvh, uint(dn_sm_g(r.dn_w)), 1l, nr, uint(nvh))
 }
 
-//! the fused step on the stamp of the out-gate, the hold form and the state's element type
+//! whether a head of `ds` by `ds` state splits into the wide stamps' groups: one to eight rows a thread, 256 threads a head
+def private dn_step_wide_fits(ds : uint) : bool => ds % 8u == 0u && (ds * ds) % 2048u == 0u && ds * ds <= 16384u
+
+//! the fused step on the stamp of the out-gate, the hold form, the state's element type and its load width
 def private crd_enc_dn_step(r : CudRdec; var s : void?; bufs : uint64 const[7]; var pcd : DnStepArgs; wgs : int64) {
     let half = r.dn_state_f16
-    if (r.dn_zsig && cud_alt(CUD_ALT_DN_STEP_HOLD)) {
+    if (r.dn_zsig && half && cud_alt(CUD_ALT_DN_STEP_WIDE) && dn_step_wide_fits(pcd.ds)) {
+        if (cud_alt(CUD_ALT_DN_STEP_HOLD)) {
+            enc_dn_step_sig_wide_hold_st16_cls(s, bufs, pcd, wgs)
+        } else {
+            enc_dn_step_sig_wide_st16_cls(s, bufs, pcd, wgs)
+        }
+    } elif (r.dn_zsig && cud_alt(CUD_ALT_DN_STEP_HOLD)) {
         if (half) {
             enc_dn_step_sig_hold_st16_cls(s, bufs, pcd, wgs)
         } else {

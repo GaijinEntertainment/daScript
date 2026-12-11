@@ -8924,8 +8924,7 @@ class template DnStepFusedT : WgReduceBase {
             let lane = tid % lanes
             let rg = (tid / lanes) * rpg
             let wbase = sbase / 8u + lane
-            var kp : float[8]
-            var qp : float[8]
+            var kp, qp : float[8]
             for [unroll] (le in range(8)) {
                 kp[le] = 0.0
                 qp[le] = 0.0
