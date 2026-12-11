@@ -8652,6 +8652,10 @@ var private g_prof_drain_us = 0l
 var private g_prof_reap_us = 0l
 var private g_prof_step_us = 0l
 var private g_prof_flush_us = 0l
+var private g_prof_tick_end = 0l            //! when the last tick returned: the caller's own time between two ticks starts here
+var private g_prof_plain = 0l               //! the window's ticks that ran one plain decode step: no admission, no prompt work
+var private g_prof_plain_us : int64[7]      //! those ticks' summed parts, in `PROF_PLAIN_PARTS` order
+let private PROF_PLAIN_PARTS = fixed_array("caller", "pump", "drain", "reap", "bind", "step", "flush")
 
 def private prof_window_reset() {
     g_prof_win = ref_time_ticks()
@@ -8662,6 +8666,10 @@ def private prof_window_reset() {
     g_prof_reap_us = 0l
     g_prof_step_us = 0l
     g_prof_flush_us = 0l
+    g_prof_plain = 0l
+    for (v in g_prof_plain_us) {
+        v = 0l
+    }
     static_if (JOBQUE_PROFILING_ENABLED) {
         forward_profile_reset()
     }
@@ -8679,6 +8687,14 @@ def private prof_window_report() {
     if (g_prof_busy > 0l && n > 0l) {
         to_log(LOG_INFO, "dasllama-server: [tickprof] {n} ticks ({g_prof_busy} busy) in {win_us / 1000l}ms | per-tick us: pump={g_prof_pump_us / n} drain={g_prof_drain_us / n} reap={g_prof_reap_us / n} step={g_prof_step_us / n} flush={g_prof_flush_us / n} | sandwich total {(g_prof_pump_us + g_prof_drain_us + g_prof_reap_us + g_prof_flush_us) / 1000l}ms vs step {g_prof_step_us / 1000l}ms\n")
     }
+    if (g_prof_plain > 0l) {
+        let parts = build_string() $(var w) {
+            for (name, us in PROF_PLAIN_PARTS, g_prof_plain_us) {
+                w |> write(" {name}={us / g_prof_plain}")
+            }
+        }
+        to_log(LOG_INFO, "dasllama-server: [tickprof plain] {g_prof_plain} ticks of one decode step and nothing else | per-tick us:{parts}\n")
+    }
     static_if (JOBQUE_PROFILING_ENABLED) {
         forward_profile_report()   // the engine's sections over the same window: the scheduler's eval and sample, the driver's prep, launch and land
     }
@@ -8689,10 +8705,15 @@ def update_server() : bool {
     if (!g_server_started || !g_front_up) {
         return false
     }
+    var parts : int64[7]
+    if (g_tickprof && g_prof_tick_end != 0l) {
+        parts[0] = int64(get_time_usec(g_prof_tick_end))
+    }
     let t_pump = ref_time_ticks()
     drain_front(0)   // the requests the front queued: parse + render + submit here
     if (g_tickprof) {
-        g_prof_pump_us += int64(get_time_usec(t_pump))
+        parts[1] = int64(get_time_usec(t_pump))
+        g_prof_pump_us += parts[1]
     }
     let t_drain = ref_time_ticks()
     drain_speech_snapshots()
@@ -8709,12 +8730,16 @@ def update_server() : bool {
     catalog_download_tick()
     let t_reap = ref_time_ticks()
     if (g_tickprof) {
-        g_prof_drain_us += int64(get_time_usec(t_drain))
+        parts[2] = int64(get_time_usec(t_drain))
+        g_prof_drain_us += parts[2]
     }
     reap_disconnected(g_link)
     if (g_tickprof) {
-        g_prof_reap_us += int64(get_time_usec(t_reap))
+        parts[3] = int64(get_time_usec(t_reap))
+        g_prof_reap_us += parts[3]
     }
+    let t_bind = ref_time_ticks()
+    var plain = false
     // serialized multi-model stepping: ONE scheduler step per tick, slots with work interleave
     // round-robin. Every step runs under ITS model's routing marks; the GPU tier follows a
     // gpu-wanting slot once the current owner drains.
@@ -8728,6 +8753,10 @@ def update_server() : bool {
         install_slot_marks(si)
         maybe_bind_gpu(si)
         sync_slot_device_kv(g_slots[si], si == g_gpu_owner)
+        parts[4] = g_tickprof ? int64(get_time_usec(t_bind)) : 0l
+        let steps0 = g_slots[si].sched.decode_steps
+        let prompt0 = g_slots[si].sched.prefill_tokens
+        let admitted0 = g_slots[si].sched.n_admitted
         let t_step = ref_time_ticks()
         with_cpu_home(slot_on_cpu_home(g_slots[si])) {
             busy = scheduler_step(g_slots[si].model, g_slots[si].sched, g_events)
@@ -8736,6 +8765,9 @@ def update_server() : bool {
         let step_ms = step_us / 1000l
         if (g_tickprof) {
             g_prof_step_us += step_us
+            parts[5] = step_us
+            plain = (g_slots[si].sched.decode_steps == steps0 + 1l && g_slots[si].sched.prefill_tokens == prompt0
+                && g_slots[si].sched.n_admitted == admitted0)
         }
         if (step_ms > 3000l) {
             // the "why does it pause" catcher: one decode step / prefill chunk should be
@@ -8747,12 +8779,20 @@ def update_server() : bool {
     flush_events(g_link)
     flush_stream_keepalives(g_link)
     if (g_tickprof) {
-        g_prof_flush_us += int64(get_time_usec(t_flush))
+        parts[6] = int64(get_time_usec(t_flush))
+        g_prof_flush_us += parts[6]
         g_prof_ticks++
         if (busy) {
             g_prof_busy++
         }
+        if (plain) {
+            g_prof_plain++
+            for (sum, us in g_prof_plain_us, parts) {
+                sum += us
+            }
+        }
         prof_window_report()
+        g_prof_tick_end = ref_time_ticks()
     }
     if (g_shutdown_requested && total_active() == 0l && total_queued() == 0l &&
         g_asr_pending == 0 && g_tts_pending == 0 && g_tr_pending == 0 && g_media_pending == 0 && g_emb_pending == 0) {

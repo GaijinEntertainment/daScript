@@ -948,6 +948,7 @@ def context_restore(m : Model; var sch : Scheduler; path : string) : ContextFile
 //! One scheduler tick: events append to `events` (the caller drains it); true while any stream or queued request remains
 [arch(at="../ARCHITECTURE_ENGINE_SERVING.md#scheduler-step")]
 def scheduler_step(m : Model; var sch : Scheduler; var events : array<SchedEvent>) : bool {  // nolint:STYLE037,STYLE038 - linger/reap/admit/decode/prefill, one linear pass
+    let ts_head = prof_ticks()
     // drop finished-stream linger entries past their poll window (bounded backstop at 32).
     // get_time_nsec, NOT get_time_usec: the usec helper returns int and wraps at ~35.8 min,
     // which would freeze this comparison for any entry that survived a wrap
@@ -1078,6 +1079,8 @@ def scheduler_step(m : Model; var sch : Scheduler; var events : array<SchedEvent
         prefill_tick(m, sch, events)
         return !empty(sch.streams) || !empty(sch.queue)
     }
+    prof_add("sched_head", ts_head)
+    let ts_gather = prof_ticks()
     let n_events0 = length(events)
     // ONE batched decode step over every decoding stream (decode priority). Rows are gathered
     // fresh each step: admission above may have reallocated `streams`, and nothing below grows it.
@@ -1172,13 +1175,16 @@ def scheduler_step(m : Model; var sch : Scheduler; var events : array<SchedEvent
             }
         }
     }
+    prof_add("sched_gather", ts_gather)
     plain_batch_step(m, sch, events)
+    let ts_tail = prof_ticks()
     sch.batch_rows |> clear()
     sch.batch_toks |> clear()
     sch.batch_idx |> clear()
     // a decode step that emitted events ends the tick here, so the caller drains them first; the prefill call is owed once
     // `prefill_decode_steps` such steps ran
     let next = next_prefilling(sch)
+    prof_add("sched_tail", ts_tail)
     if (next >= 0l) {
         if (length(events) > n_events0) {
             sch.steps_since_prefill ++

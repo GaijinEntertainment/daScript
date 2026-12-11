@@ -5905,6 +5905,7 @@ def cud_rdec_dn_snap_ring(slot : int64; var host : float?) : bool {
 //! the command into segments, and `experts` sums every row's routed experts on the host between them
 [arch(at="../ARCHITECTURE_GPU_VULKAN_NROW.md#nrow-token-command")]
 def cud_rdec_token_n(x : array<float>; cossin : array<float>; ple : array<float>; ple_raw : bool; ids : array<int64>; poss : array<int64>; cnts : array<int64>; regs : array<int64>; nrows : int64; lrows : array<float?>; var picks : array<int64>; experts : RdecHostExpertsRowsFn) {
+    let ts_stage = prof_ticks()
     crd_state_settle()
     assert(g_crd != null && g_crd.ready, "cud_rdec_token_n before prepare/set_cls")
     var r & = unsafe(*g_crd)
@@ -5943,11 +5944,15 @@ def cud_rdec_token_n(x : array<float>; cossin : array<float>; ple : array<float>
             memcpy(addr<void?>(w[int64(CRD_IN_HDR_WORDS) + r.cos_elems * nrows]), addr<void?>(x[0]), r.dim * 4l * nrows)
         }
     }
+    prof_add("cud_n_stage", ts_stage)
+    let ts_cmd = prof_ticks()
     crd_launch(r, CrdCmd.token, nrows, !all_pick, gathered, maxcnt, true) $(l : int64) {
         unsafe {
             crd_hot_zero(r, l); invoke(experts, l, reinterpret<float const?>(r.hx_host), reinterpret<float const?>(r.hlog_host), reinterpret<float?>(r.hacc_host), 0l, nrows)
         }
     }
+    prof_add("cud_n_cmd", ts_cmd)
+    let ts_out = prof_ticks()
     if (r.hybrid) {   // every region the rows stepped moves on once: the engine puts one row a region in a command
         for (i in range64(nrows)) {
             crd_dn_advance(r, regs[i])
@@ -5976,6 +5981,7 @@ def cud_rdec_token_n(x : array<float>; cossin : array<float>; ple : array<float>
             r.nrow_side_gathered += nrows
         }
     }
+    prof_add("cud_n_out", ts_out)
 }
 
 //! the rows the N-row command steps at once on the armed model; 0 where a layer has no N-row form
