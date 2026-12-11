@@ -12963,3 +12963,69 @@ launch is bound by its arithmetic, not by loads in flight. Not kept.
 
 Cost today: the recurrent step is 20.0 us a launch in the server against 14.1 for SGLang's (`1aa4540dc6`, the capture of
 the 2026-12-10 entry), which runs its conv and its out-norm as two more launches of 2.8 and 1.8 us.
+
+### The token step's small kernels sized to the card: the router, the indexer's projection, scores and selection (2026-12-11, pod: RTX PRO 6000 Blackwell 96 GB - 188 SMs, NVRTC 13.4, the 2026-12-10 knees; zen2: RTX 5060 Ti - 36 SMs; CUDA; `direction-grade`, `out-of-process`)
+
+Qwen4-35B-A3B NVFP4, sixteen rows a step, the entry above's server test and stopwatches. A plain decode step, us, mean
+of the plain-tick windows 10 to 17 of a profiled run:
+
+| Tree | Plain step |
+|---|---|
+| the half recurrent state on the one-half held step (the entry above's start) | 11,189 |
+| + the wide held step, the fused gate-up at sixteen rows, the token router | 10,632 |
+| + the head-a-lane scores, the two-bits-a-pass selection | 10,609 |
+| SGLang's step period (`1aa4540dc6`, the 2026-12-10 capture) | 11,061 |
+
+**The router was bound by its threads, not by its work.** A routed layer's token router is 256 rows of 2048 halves
+against sixteen rows: 8.4 million products. On `GkRouterGemv` - a workgroup of 256 a row, a thread four words a
+column at a time, two launches of eight columns - it took 11 and 8.7 us in the server, and 19 us as one sixteen-column
+launch with the card to itself: 256 blocks on 188 SMs, every thread a chain of some 1,600 instructions. The router's
+time alone on a card, `harness/cuda_router_lab.das`, us a step's router:
+
+| Form | Pod | zen2 |
+|---|---|---|
+| `GkRouterGemv`, eight columns a launch, two launches | 16.8 | 35.1 |
+| `TokRouterCuT`, 1024 threads a row | 13.1 | 45.0 |
+| `TokRouterCuT`, 512 threads a row | 9.2 | 28.7 |
+| `TokRouterCuT`, 256 threads a row | not run | 22.7 |
+| the rows as halves, then the f16 tensor tile (`F16GemmCm2T`) | 78.0 | 129.3 |
+
+On the pod the eight-column launches read 15.4 us at 16 rows of weights and 16.8 at 256 (the chain, not the rows), and
+7.6 at a row width of 64 (the launches' floor); the 512-thread token router reads 5.4 at 128 rows, 9.2 at 256, 17.2 at
+640 (waves past the card's resident threads). In the server the token router is 9.6 us a launch, and the picked
+experts start that much sooner on every routed layer.
+
+**A decode step's wall by capture** (the entry above's method; a plain step, traced, us):
+
+| Tree | Launches | Step |
+|---|---|---|
+| the wide held recurrent step | 1,147 | 11,923 |
+| + the router as one sixteen-column `GkRouterGemv` launch | 1,107 | 11,906 |
+| + the picked gate, up and activation in the fused launch at sixteen rows | 1,027 | 11,887 |
+| + the token router, for the router and the indexer projection | 1,027 | 11,266 |
+
+The later captures ran other conversations (the projection's sum order moves picks at ties), and an attention layer's
+kernels follow the context's depth: their step totals do not rank, their layers' timelines do. An attention layer
+starts its attention 85 us after its mixer ends on the first tree and 72 us on the last: the indexer's chain (the
+projection, the store, the pool, the query, the scores, the selection, the list) is that wait, the q, k and v leaves
+ending 33 us after the mixer. On the last tree the scores take 19.5 us (24.3 a block a thread; bits equal) and the
+selection 19.0 (20.7 a bit a pass; masks equal).
+
+**The selection's time is its passes.** A row's selection is one workgroup, so one SM: a pass costs about 0.4 us of
+barrier and 1.1 ns an instruction a thread. A bit a pass 20.7 us, two bits 19.0, four bits 27.7.
+
+**Tried, not kept.** The router on the window's `RouterGemmHalf`: 41.5 us a launch. The shared expert's side stream
+forked after the router and the top-k: its launches queue behind the picked experts' blocks and run after them, the
+step 590 us longer. The picked experts' down launch on four lanes a row: 71.2 us against 42.6 on the pod at ninety
+distinct experts (zen2 275.6 against 158.6), and its two last blocks issued together: 151.3 against 119.8 on zen2 at
+eight. The router's column loops unrolled under a live-count guard: 49.1 us against 32.8 on zen2.
+
+**The picked experts read at the card's rate.** `harness/cuda_moe_lab.das` on the pod, ninety distinct experts of 128
+slots: gate 37.2 us (1,361 GB/s), up 37.3, down 42.6 (1,189 GB/s); at 128 distinct 51.6, 51.7 and 53.0 (1,359 GB/s).
+
+Cost today, against SGLang's step by section (a traced plain step of ours beside its kernels' own time): the recurrent
+step 20.2 us a launch against its 18.7 for the same work (its step, conv and out-norm as three launches); the host's
+turn between steps about 100 us against 40; the indexer's selection 19.0 us against 7.5 (a histogram pass and a
+refinement over many blocks, where ours is one workgroup a row); the indexer's scores 19.5 against 6.7 (its pooled keys
+are FP8, half our bytes); the indexer attention 58.6 against 54.0 for its gather and its attention; the n-gram gather
+62 us against 21.6.
