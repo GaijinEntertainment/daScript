@@ -4706,6 +4706,82 @@ def deep_by_address(n : int) : int {
     return acc
 }
 
+//! seven parameters are more than a native entry takes, so C++ enters
+//! this one with no wrapper to set the floor or to put it back
+[export, sideeffects]
+def deep_under_recover(a, b, c, d, e, f, n : int) : bool {
+    var caught = false
+    try {
+        invoke(g_deep_by_address, a + b + c + d + e + f + n)
+    } recover {
+        caught = true
+    }
+    return caught
+}
+
+//! where the machine stack ends for native code under this context,
+//! null when no entry from C++ is open
+def private stack_floor() : void? {
+    unsafe {
+        let ctx = addr<uint8?>(this_context())
+        return *reinterpret<void ??>(ctx + int(CONTEXT_OFFSET_OF_JIT_STACK_FLOOR))
+    }
+}
+
+[test(description = "with a limit on the machine stack, native code that nests past it raises a stack overflow panic that names the option, whether it calls itself by name or by address, and a call within the limit runs; the limit is in force from the entry C++ comes in at until that entry returns or a panic leaves it")]
+def test_machine_stack_limit(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    var prog = JitProgram()
+    prog.dump = true
+    prog.stack_size = 65536u
+    jit_globals(prog, this_context())
+    jit_into(t, prog, ["deep_sum", "deep_by_address", "deep_under_recover"])
+    var code = jit_install(prog, this_context())
+    g_deep_by_address = @@deep_by_address
+    //! a call by name from this test would reach the code the test itself
+    //! was compiled with: the new code is entered by address
+    let by_name_code = @@deep_sum
+    let by_address_code = @@deep_by_address
+    let outside = stack_floor()
+    t |> equal(invoke(by_name_code, 100), 5050, "by name, within the limit")
+    t |> equal(invoke(by_address_code, 100), 5050, "by address, within the limit")
+    t |> success(stack_floor() == outside, "the entry put the floor back when it returned")
+    var by_name = false
+    try {
+        invoke(by_name_code, 5000)
+    } recover {
+        by_name = true
+    }
+    t |> success(by_name, "five thousand deep by name is past 64 KB")
+    t |> success(stack_floor() == outside, "the panic put the floor back")
+    var by_address = false
+    try {
+        invoke(by_address_code, 5000)
+    } recover {
+        by_address = true
+    }
+    t |> success(by_address, "five thousand deep by address is past 64 KB")
+    t |> equal(invoke(by_name_code, 100), 5050, "and a call within the limit still runs")
+    let under_recover_code = @@deep_under_recover
+    t |> success(invoke(under_recover_code, 0, 0, 0, 0, 0, 0, 5000), "a recover in native code")
+    t |> success(stack_floor() == outside, "and puts the floor back when no entry of its own does")
+    let map <- jit_map(prog, code, "tests/test_jit_x64.das")
+    let overflow = "stack overflow, jit_max_stack_size 65536 exceeded in deep_sum"
+    let stub = find_index_if(map.rows) $(row) {
+        return row.kind == MapKind.stub && row.name |> starts_with(overflow)
+    }
+    t |> success(stub >= 0, "the panic names the option and the function")
+    unsafe {
+        remove_jit(@@deep_sum)
+        remove_jit(@@deep_by_address)
+        remove_jit(@@deep_under_recover)
+    }
+    release(code)
+}
+
 [test(description = "a native call past the program's cap on nested calls raises the interpreter's stack overflow panic, and a call within the cap runs; a call of native code by its address does not count against the cap, and nests deeper than the interpreter's own stack lets a call through it go")]
 def test_call_depth_cap(t : T?) {
     if (!host_is_x64()) {
@@ -4736,6 +4812,10 @@ def test_call_depth_cap(t : T?) {
         return row.kind == MapKind.stub && row.name |> starts_with(overflow)
     }
     t |> success(stub >= 0, "the panic names the framed cap")
+    let limit = find_index_if(map.rows) $(row) {
+        return row.kind == MapKind.stub && find(row.name, "jit_max_stack_size") >= 0
+    }
+    t |> equal(limit, -1, "with no limit on the machine stack no function checks it")
     t |> equal(invoke(through, 20), 210, "the depth count is back where it was after the panic")
     g_deep_by_address = @@deep_by_address
     t |> equal(deep_by_address(20), 210, "a call by address")

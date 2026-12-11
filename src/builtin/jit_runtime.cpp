@@ -712,6 +712,7 @@ extern "C" {
         if ( strcmp(slot,"evalTop")==0 ) return uint32_t(offsetof(Context, stack) + offsetof(StackAllocator, evalTop));
         if ( strcmp(slot,"tempStringWanted")==0 ) return uint32_t(offsetof(Context, tempStringWanted));
         if ( strcmp(slot,"fastCallDepth")==0 ) return uint32_t(offsetof(Context, fastCallDepth));
+        if ( strcmp(slot,"jitStackFloor")==0 ) return uint32_t(offsetof(Context, jitStackFloor));
         DAS_FATAL_ERROR("jit: unknown context offset slot %s\n", slot);
         return uint32_t(-1);
     }
@@ -894,7 +895,7 @@ extern "C" {
 
     DAS_API void WIN_EH_NO_ASAN jit_try_recover ( Block * try_block, Block * catch_block, void * lineInfo, Context * context ) {
         auto at = (LineInfoArg *) lineInfo;
-        auto aa = context->abiArg; auto acm = context->abiCMRES; auto fcd = context->fastCallDepth; auto fcd2 = context->framedCallDepth;
+        auto aa = context->abiArg; auto acm = context->abiCMRES; auto fcd = context->fastCallDepth; auto fcd2 = context->framedCallDepth; auto jsf = context->jitStackFloor;
         char * EP, * SP;
         context->stack.watermark(EP,SP);
         #if DAS_ENABLE_EXCEPTIONS
@@ -903,7 +904,7 @@ extern "C" {
             } catch ( const dasException & ) {
                 context->abiArg = aa;
                 context->abiCMRES = acm;
-                context->fastCallDepth = fcd; context->framedCallDepth = fcd2;
+                context->fastCallDepth = fcd; context->framedCallDepth = fcd2; context->jitStackFloor = jsf;
                 context->stack.pop(EP,SP);
                 context->stopFlags = 0;
                 context->last_exception = context->exception;
@@ -920,7 +921,7 @@ extern "C" {
                 context->throwBuf = JB;
                 context->abiArg = aa;
                 context->abiCMRES = acm;
-                context->fastCallDepth = fcd; context->framedCallDepth = fcd2; //-V1048
+                context->fastCallDepth = fcd; context->framedCallDepth = fcd2; context->jitStackFloor = jsf; //-V1048
                 context->stack.pop(EP,SP);
                 context->stopFlags = 0;
                 context->last_exception = context->exception;

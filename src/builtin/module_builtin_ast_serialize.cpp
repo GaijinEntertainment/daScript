@@ -3512,7 +3512,7 @@ namespace das {
         X(log_module_compile_time) X(log_optimization) X(log_optimization_passes) X(force_escape_free) \
         X(force_allocate_on_stack) X(force_partial_escape_free) X(log_escape_analysis) X(log_gc_time) \
         X(debug_infer_flag) X(temp_table_lint_warning) X(module_cache) X(keep_symbol_tables) X(promote_folded_int_constants) \
-        X(max_framed_call_depth)
+        X(max_framed_call_depth) X(jit_max_stack_size)
 
     template <typename TT>
     static const char * storePolicyNumber ( TT & field, const string & value, const char * expects ) {

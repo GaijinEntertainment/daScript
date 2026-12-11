@@ -497,6 +497,7 @@ namespace das
             last_exception = nullptr;
             fastCallDepth = 0;
             framedCallDepth = 0;
+            jitStackFloor = nullptr;
         }
 
         __forceinline void restartHeaps() {
@@ -1007,6 +1008,8 @@ namespace das
         uint32_t                        maxFastCallDepth = 0;       //! fixed at simulate: 0 exactly when the program carries no guarded fastcall nodes
         uint32_t                        framedCallDepth = 0;
         uint32_t                        maxFramedCallDepth = 0;           //! fixed at simulate: 0 exactly when the program carries no guarded framed-call nodes
+        // include/daScript/simulate/ARCHITECTURE_JIT_STACK.md#jit-stack-guard
+        char *                          jitStackFloor = nullptr;
     };
 
     struct das_fast_call_guard {

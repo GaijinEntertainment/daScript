@@ -888,6 +888,7 @@ namespace das {
             addConstant<uint32_t>(*this, "CONTEXT_OFFSET_OF_TEMP_STRING_WANTED", uint32_t(uint32_t(offsetof(Context, tempStringWanted))));
             addConstant<uint32_t>(*this, "CONTEXT_OFFSET_OF_FAST_CALL_DEPTH", uint32_t(offsetof(Context, fastCallDepth)));
             addConstant<uint32_t>(*this, "CONTEXT_OFFSET_OF_FRAMED_CALL_DEPTH", uint32_t(offsetof(Context, framedCallDepth)));
+            addConstant<uint32_t>(*this, "CONTEXT_OFFSET_OF_JIT_STACK_FLOOR", uint32_t(offsetof(Context, jitStackFloor)));
             // lets make sure its all aot ready
             verifyAotReady();
         }

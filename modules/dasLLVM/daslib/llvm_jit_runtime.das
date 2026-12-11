@@ -29,6 +29,9 @@ enum public JitRuntime {
     jit_float_to_half
     jit_enter_fast_call
     jit_leave_fast_call
+    jit_enter_stack
+    jit_leave_stack
+    jit_check_stack
 }
 
 //! calls runtime helper `fn`, defining its body into g_mod on the module's first call
@@ -52,6 +55,9 @@ def private define_jit_runtime_helper(fn : JitRuntime) : LLVMOpaqueValue? {
     if (fn == JitRuntime.jit_float_to_half) return define_float_to_half(name)
     if (fn == JitRuntime.jit_enter_fast_call) return define_enter_fast_call(name)
     if (fn == JitRuntime.jit_leave_fast_call) return define_leave_fast_call(name)
+    if (fn == JitRuntime.jit_enter_stack) return define_enter_stack(name)
+    if (fn == JitRuntime.jit_leave_stack) return define_leave_stack(name)
+    if (fn == JitRuntime.jit_check_stack) return define_check_stack(name)
     return define_epilogue(name)
 }
 
@@ -105,6 +111,10 @@ def private asan_region(which : string; p, size : Ir) {
 
 def private address(p : Ir) : Ir => ir(LLVMBuildPtrToInt(ir_builder(), p.v, g_prim_t.t_int64, ""))
 
+//! how far the machine stack has grown: the address of a local of the
+//! function being built
+def private stack_address() : Ir => address(ir(LLVMBuildAlloca(ir_builder(), g_prim_t.t_int8, "")))
+
 def private eval_top_offset() : Ir =>
     ir(context_offset_value(ir_builder(), "evalTop", CONTEXT_OFFSET_OF_EVAL_TOP))
 
@@ -149,6 +159,33 @@ def private define_leave_fast_call(name : string) : LLVMOpaqueValue? {
     return ir_function(name, jit_fn_type($(ctx : void?) : void {}), 0, -1) {
         let depthP = offset(arg(0), fast_call_depth_offset())
         store(depthP, load32(depthP) - ir(1u))
+    }
+}
+
+def private stack_floor_offset() : Ir =>
+    ir(context_offset_value(ir_builder(), "jitStackFloor", CONTEXT_OFFSET_OF_JIT_STACK_FLOOR))
+
+//! the floor an entry from outside JIT code found; with none set, the
+//! machine stack ends `size` bytes below that entry from here on
+def private define_enter_stack(name : string) : LLVMOpaqueValue? {
+    return ir_function(name, jit_fn_type($(size : int; ctx : void?) : void? {}), 1, -1) {
+        let floorP = offset(arg(1), stack_floor_offset())
+        let was = load_ptr(floorP)
+        store(floorP, select(is_null(was), stack_address() - zext64(arg(0)), address(was)))
+        ret(was)
+    }
+}
+
+def private define_leave_stack(name : string) : LLVMOpaqueValue? {
+    return ir_function(name, jit_fn_type($(was, ctx : void?) : void {}), 1, -1) {
+        store(offset(arg(1), stack_floor_offset()), arg(0))
+    }
+}
+
+def private define_check_stack(name : string) : LLVMOpaqueValue? {
+    return ir_function(name, jit_fn_type($(message, ctx, at : void?) : void {}), 1, 2) {
+        let floor = address(load_ptr(offset(arg(1), stack_floor_offset())))
+        throw_if(below(stack_address(), floor), arg(0))
     }
 }
 

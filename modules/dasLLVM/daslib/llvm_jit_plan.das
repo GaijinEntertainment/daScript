@@ -33,7 +33,7 @@ require jit
 // llvm_macro.das, llvm_jit_common.das, runtime helper ABI, default
 // target triple). Cache filenames fold this in, so a bump makes every
 // previously written DLL miss the cache on the next run and get GC'd.
-let public LLVM_JIT_CODEGEN_VERSION : uint64 = 0xF1ul
+let public LLVM_JIT_CODEGEN_VERSION : uint64 = 0xF2ul
 
 let public JIT_FNV_PRIME : uint64 = 1099511628211ul
 
@@ -159,6 +159,7 @@ let public JIT_HOST_FAST_INTEGER_MOD : bool = DAS_FAST_INTEGER_MOD
 var public g_jit_strict_aliasing = true
 
 var public g_jit_max_fast_call_depth = 0u
+var public g_jit_max_stack_size = 0u
 
 let public JIT_STRICT_ALIASING_ATTR = "das-strict-aliasing"
 let public JIT_NO_STRICT_ALIASING_ATTR = "das-no-strict-aliasing"
@@ -751,6 +752,10 @@ def public jit_env_salt(opt_level : int; size_level : int; emit_prologue : bool;
     if (g_jit_max_fast_call_depth != 0u) {
         h = (h ^ uint64(g_jit_max_fast_call_depth)) * JIT_FNV_PRIME
         h = (h ^ uint64(CONTEXT_OFFSET_OF_FAST_CALL_DEPTH)) * JIT_FNV_PRIME
+    }
+    if (g_jit_max_stack_size != 0u) {
+        h = (h ^ uint64(g_jit_max_stack_size)) * JIT_FNV_PRIME
+        h = (h ^ uint64(CONTEXT_OFFSET_OF_JIT_STACK_FLOOR)) * JIT_FNV_PRIME
     }
     h = (h ^ uint64(int(g_jit_wrappers))) * JIT_FNV_PRIME
     h = (h ^ ((sanitize.address ? 1ul : 0ul) | (sanitize.undefined ? 2ul : 0ul) | (JIT_HOST_ASAN ? 4ul : 0ul))) * JIT_FNV_PRIME
@@ -1651,6 +1656,8 @@ def public make_jit_plan(prog : Program?; var ctx : Context?; announce : bool; c
     let policy_cap = int(prog.policies.max_fast_call_depth)
     let option_cap = prog._options |> find_arg("max_fast_call_depth") ?as tInt ?? policy_cap
     g_jit_max_fast_call_depth = uint(option_cap)
+    g_jit_max_stack_size = uint(prog._options |> find_arg("jit_max_stack_size") ?as tInt
+        ?? int(prog.policies.jit_max_stack_size))
     g_jit_wrappers = jit_wrappers_of(cli_opts.wrappers |> unwrap_or(""),
         jit_mode_wrappers(plan.emit_aot_object || plan.aot_host, plan.gen_exe), announce)
     resolve_static_option(plan, cli_opts, announce)

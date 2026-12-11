@@ -4,6 +4,11 @@
 
 ### New Features
 
+#### A Limit on the Native Stack of JIT Code
+
+- **`options jit_max_stack_size` turns a runaway recursion in JIT code into a panic** - a number of bytes of native stack, counted from where the host enters JIT code; a function that begins below it panics with `stack overflow, jit_max_stack_size <limit> exceeded in <function>`, which `recover` can catch. It covers calls by name, through function pointers, lambdas and class methods, in the LLVM JIT and the x86-64 JIT. `0`, the default, checks nothing. Host side: `CodeOfPolicies::jit_max_stack_size`.
+- **ABI: `Context` gains `jitStackFloor`** - `DAS_ABI_VERSION` is 11; a shared module built against earlier headers is rebuilt.
+
 #### Sealed and Private Class Methods Compile to Direct Calls (#4500, #4559)
 
 - **A call to a method a sealed class declares is a direct call** - `p->method()` through a `class sealed`, for a method no ancestor declares, compiles to a call of that function instead of a load from the instance's method field, so the JIT and AOT can inline it; a `def sealed` override and an inherited method stay virtual, since their base field can still be assigned

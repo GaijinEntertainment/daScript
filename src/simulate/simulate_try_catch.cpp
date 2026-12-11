@@ -14,7 +14,7 @@ namespace das {
 
     vec4f WIN_EH_NO_ASAN SimNode_TryCatch::eval ( Context & context ) {
         DAS_PROFILE_NODE
-        auto aa = context.abiArg; auto acm = context.abiCMRES; auto fcd = context.fastCallDepth; auto fcd2 = context.framedCallDepth;
+        auto aa = context.abiArg; auto acm = context.abiCMRES; auto fcd = context.fastCallDepth; auto fcd2 = context.framedCallDepth; auto jsf = context.jitStackFloor;
         auto atba = context.abiThisBlockArg;
         char * EP, * SP;
         context.stack.watermark(EP,SP);
@@ -25,7 +25,7 @@ namespace das {
                 context.abiArg = aa;
                 context.abiCMRES = acm;
                 context.abiThisBlockArg = atba;
-                context.fastCallDepth = fcd; context.framedCallDepth = fcd2;
+                context.fastCallDepth = fcd; context.framedCallDepth = fcd2; context.jitStackFloor = jsf;
                 context.stack.pop(EP,SP);
                 context.stopFlags = 0;
                 context.last_exception = context.exception;
@@ -43,7 +43,7 @@ namespace das {
                 context.abiArg = aa;
                 context.abiCMRES = acm;
                 context.abiThisBlockArg = atba;
-                context.fastCallDepth = fcd; context.framedCallDepth = fcd2;
+                context.fastCallDepth = fcd; context.framedCallDepth = fcd2; context.jitStackFloor = jsf;
                 context.stack.pop(EP,SP);
                 context.stopFlags = 0;
                 context.last_exception = context.exception;
@@ -58,7 +58,7 @@ namespace das {
 #if DAS_DEBUGGER
     vec4f WIN_EH_NO_ASAN SimNodeDebug_TryCatch::eval ( Context & context ) {
         DAS_PROFILE_NODE
-        auto aa = context.abiArg; auto acm = context.abiCMRES; auto fcd = context.fastCallDepth; auto fcd2 = context.framedCallDepth;
+        auto aa = context.abiArg; auto acm = context.abiCMRES; auto fcd = context.fastCallDepth; auto fcd2 = context.framedCallDepth; auto jsf = context.jitStackFloor;
         auto atba = context.abiThisBlockArg;
         char * EP, * SP;
         context.stack.watermark(EP,SP);
@@ -70,7 +70,7 @@ namespace das {
                 context.abiArg = aa;
                 context.abiCMRES = acm;
                 context.abiThisBlockArg = atba;
-                context.fastCallDepth = fcd; context.framedCallDepth = fcd2;
+                context.fastCallDepth = fcd; context.framedCallDepth = fcd2; context.jitStackFloor = jsf;
                 context.stack.pop(EP,SP);
                 context.stopFlags = 0;
                 context.last_exception = context.exception;
@@ -90,7 +90,7 @@ namespace das {
                 context.abiArg = aa;
                 context.abiCMRES = acm;
                 context.abiThisBlockArg = atba;
-                context.fastCallDepth = fcd; context.framedCallDepth = fcd2;
+                context.fastCallDepth = fcd; context.framedCallDepth = fcd2; context.jitStackFloor = jsf;
                 context.stack.pop(EP,SP);
                 context.stopFlags = 0;
                 context.last_exception = context.exception;
