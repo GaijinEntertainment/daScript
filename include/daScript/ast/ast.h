@@ -1627,8 +1627,9 @@ namespace das
         AnnotationArgumentInfo * makeAnnotationArguments ( const AnnotationArgumentList & list, uint32_t & count );
         AnnotationInfo * makeAnnotationList ( const AnnotationList & list, uint32_t & count );
         void appendLocalVariables ( FuncInfo * info, ExpressionPtr body );
+        void appendLocalVariables ( FuncInfo * info, const vector<tuple<VariablePtr,LineInfo,bool>> & locals );
         void appendGlobalVariables ( FuncInfo * info, const FunctionPtr & body );
-        void stampFramePositions ( ExpressionPtr body, uint32_t spaceId );
+        void stampFramePositions ( FuncInfo * info, ExpressionPtr body, uint32_t spaceId );
         // no-op for unrecorded expressions or outside a stamped function's simulate.
         // the AST's `at` is never written - it outlives simulate (macro modules, lint, LSP)
         void stampSimNode ( const Expression * expr, LineInfo & nodeAt );
