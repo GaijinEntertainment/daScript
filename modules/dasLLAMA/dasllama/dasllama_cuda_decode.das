@@ -2622,11 +2622,6 @@ def private crd_g4_comb_args(r : CudRdec; L : CudLayer) : GkMoeCombArgs =>
 //! the router GEMV over the rows' logits: the stored normed rows, or (the gemma-4 form) x under its own rms and the router scale row
 def private crd_router_rows(r : CudRdec; var s : void?; L : CudLayer; nrows : int64) {
     let nr = uint(nrows)
-    if (!L.moe_g4 && nr > GEMV_COL_TILE && cud_alt(CUD_ALT_ROUTER_GEMM) && ensure_router_gemm_half_cls()) {   // the window's tiles over the stored normed rows: the logits land a row `ner` apart, the GEMV's layout
-        var pcg = RouterGemmArgs(npos = nr, ne = uint(r.ner), dim = uint(r.dim), woff = uint(L.router_slot * r.ner * r.dim))
-        enc_router_gemm_half_cls(s, fixed_array(r.router, r.xb, r.moe_dlog), pcg, router_gemm_wgs(nrows, r.ner))
-        return
-    }
     var pcr = GkRouterArgs(ne = uint(r.ner), dim = uint(r.dim), woff = uint(L.router_slot * r.ner * r.dim), obase = 0u, ncols = nr,
         norm_on = L.moe_g4 ? 1u : 0u, nwoff = uint(L.n_router), eps = r.eps)
     cud_router_half_enc_cols(s, fixed_array(r.router, L.moe_g4 ? r.x : r.xb, r.moe_dlog, r.norms), pcr, r.ner)
@@ -2988,12 +2983,18 @@ def private crd_hc_routed(r : CudRdec; var s : void?; L : CudLayer; nrows : int6
         crd_rq_rows(s, L.fe1, r.xb, r.xq, r.xs, r.dim * nrows)
     }
     let beside = L.b1 >= 0l && !crd_gu_mixed(L) && cud_alt(CUD_ALT_SHARED_SIDE)
-    if (beside) {
+    let after_picks = cud_alt(CUD_ALT_SHARED_AFTER_PICKS)   // the picks gate the experts, the step's longest reads: the router and the top-k run with the card to themselves
+    if (beside && !after_picks) {
         crd_fork_mark(s)
         var side = crd_fork_side()
         crd_shared_tail(r, side, L, nrows)
     }
     let feed = crd_moe_picks(r, s, L, nrows)
+    if (beside && after_picks) {
+        crd_fork_mark(s)
+        var side = crd_fork_side()
+        crd_shared_tail(r, side, L, nrows)
+    }
     crd_moe_slot_rows(r, s, L, nrows, feed.xq, feed.xs)
     var pcc = GkMoeCombArgs(n = uint(r.dim), k = uint(r.k), r0 = 0u, r1 = uint(nrows * r.k))
     if (cud_alt(CUD_ALT_COMBINE_WIDE)) {
