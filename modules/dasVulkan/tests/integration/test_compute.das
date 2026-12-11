@@ -349,6 +349,18 @@ def idp_kernel {
     idp_y[gi] = sdot4(idp_a[gi], idp_b[gi])
 }
 
+var @ssbo @binding = 0 wmd_hi : array<uint>
+var @ssbo @binding = 1 wmd_lo : array<uint>
+var @ssbo @binding = 2 wmd_div : array<uint>
+var @ssbo @binding = 3 wmd_y : array<uint>
+
+[compute_shader(local_size_x=64, name="wmd_spv")]
+def wmd_kernel {
+    let gi = gl_GlobalInvocationID.x
+    wmd_y[gi * 2u] = umulhi(wmd_hi[gi], wmd_lo[gi])
+    wmd_y[gi * 2u + 1u] = umod64(wmd_hi[gi], wmd_lo[gi], wmd_div[gi])
+}
+
 var @ssbo @binding = 0 cmt_a : array<float16>   // 16x16 A, row-major
 var @ssbo @binding = 1 cmt_b : array<float16>   // 16x16 B, column-major
 var @ssbo @binding = 2 cmt_c : array<float>     // 16x16 C, column-major
@@ -598,15 +610,18 @@ def run_multi(var words : array<uint>; var bufs : array<array<uint8>>; groups : 
 // device-support probe with a throwaway instance (tests soft-skip on false)
 def probe_support() {
     if (volkInitialize() != 0) {
-        return (subgroups = false, storage = false, int_dot = false,
+        return (subgroups = false, storage = false, int_dot = false, shader_int64 = false,
             coopmat = false, coopmat2 = false, pin = (lo = 0u, hi = 0u, compute = false))
     }
     var inscope instance <- create_instance("dasVulkan probe", make_api_version(1u, 3u, 0u))
     volkLoadInstance(boost_value_to_vk(instance))
     let phys = select_physical_device(instance)
     return (subgroups = subgroup_compute_ops_supported(phys), storage = storage_8_16_supported(phys),
-        int_dot = integer_dot_product_supported(phys), coopmat = cooperative_matrix_supported(phys),
-        coopmat2 = cooperative_matrix2_supported(phys), pin = subgroup_size_control_range(phys))
+        int_dot = integer_dot_product_supported(phys),
+        shader_int64 = shader_int64_supported(phys),
+        coopmat = cooperative_matrix_supported(phys),
+        coopmat2 = cooperative_matrix2_supported(phys),
+        pin = subgroup_size_control_range(phys))
 }
 
 //! the subgroup kernel pinned at `width` lanes: every invocation
@@ -670,11 +685,14 @@ def test_subgroup_pin_gpu(t : T?) {
     }
 }
 
-def put_f32(var buf : array<uint8>; elem : int; v : float) {
-    let bits = unsafe(reinterpret<uint>(v))
+def put_u32(var buf : array<uint8>; elem : int; bits : uint) {
     for (b in range(4)) {
         buf[elem * 4 + b] = uint8((bits >> uint(b * 8)) & 0xFFu)
     }
+}
+
+def put_f32(var buf : array<uint8>; elem : int; v : float) {
+    put_u32(buf, elem, unsafe(reinterpret<uint>(v)))
 }
 
 def u32_of(buf : array<uint8>; i : int) : uint {
@@ -1098,4 +1116,71 @@ def test_integer_dot_gpu(t : T?) {
     delete words
     delete bufs
     delete expected
+}
+
+//! runs `wmd_spv` on a device from the creator `coopmat` and
+//! `coopmat2` pick and asserts its words against the CPU bodies
+def wide_integer_run(t : T?; coopmat, coopmat2 : bool) {
+    let n = 64
+    let edge_hi = [0u, 1u, 0xFFFFFFFFu, 0x12345678u, 0x80000000u, 0xFFFFFFFFu]
+    let edge_lo = [0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0u, 1u, 0u]
+    let edge_div = [1u, 1000003u, 0xFFFFFFFFu, 1u, 1000003u, 7u]
+    var bh, bl, bd, by : array<uint8>
+    bh |> resize(n * 4)
+    bl |> resize(n * 4)
+    bd |> resize(n * 4)
+    by |> resize(n * 8)
+    var expected : array<uint>
+    expected |> resize(n * 2)
+    for (i in range(n)) {
+        let e = i < length(edge_hi)
+        let hi = e ? edge_hi[i] : uint(i) * 0x9E3779B1u
+        let lo = e ? edge_lo[i] : uint(i) * 0x85EBCA77u + 0xC2B2AE3Du
+        let dv = e ? edge_div[i] : (i % 2 == 0 ? 1000003u : uint(i) * 0x27D4EB2Fu + 1u)
+        put_u32(bh, i, hi)
+        put_u32(bl, i, lo)
+        put_u32(bd, i, dv)
+        expected[i * 2] = umulhi(hi, lo)
+        expected[i * 2 + 1] = umod64(hi, lo, dv)
+    }
+    var bufs <- [ <- bh, <- bl, <- bd, <- by]
+    var words <- clone_to_move(wmd_spv)
+    let no_spec : array<SpecConstantValue>
+    run_multi(words, bufs, 1u, no_spec, true, true, coopmat, coopmat2)
+    var bad = 0
+    for (k in range(n * 2)) {
+        if (u32_of(bufs[3], k) != expected[k]) {
+            bad++
+        }
+    }
+    t |> success(bad == 0, "GPU umulhi / umod64 == their CPU bodies ({bad} of {n * 2} words wrong)")
+    delete words
+    delete bufs
+    delete expected
+}
+
+[test(description = "umulhi and umod64 give the same words on the GPU as their CPU bodies, on a device from the int-dot, cooperative-matrix and cooperative-matrix2 creators each.", timeout = 1200)]
+def test_wide_integer_gpu(t : T?) {
+    let sup = probe_support()
+    if (!sup.storage || !sup.int_dot || !sup.shader_int64) {
+        feint("device lacks 8/16-bit storage + shaderIntegerDotProduct + shaderInt64; skipping\n")
+        return
+    }
+    t |> run("int-dot creator") <| @(t : T?) {
+        wide_integer_run(t, false, false)
+    }
+    if (sup.coopmat) {
+        t |> run("cooperative-matrix creator") <| @(t : T?) {
+            wide_integer_run(t, true, false)
+        }
+    } else {
+        feint("device lacks cooperativeMatrix; the coopmat creator's shaderInt64 is not run\n")
+    }
+    if (sup.coopmat && sup.coopmat2) {
+        t |> run("cooperative-matrix2 creator") <| @(t : T?) {
+            wide_integer_run(t, false, true)
+        }
+    } else {
+        feint("device lacks cooperativeMatrix2; the coopmat2 creator's shaderInt64 is not run\n")
+    }
 }

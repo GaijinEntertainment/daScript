@@ -93,6 +93,7 @@ def document_module_vulkan_boost() {
             regex_compile("^(storage_8_16_supported|compute_full_subgroups_supported|" +
                 "subgroup_size_control_range|compute_subgroup_size_pinnable|subgroup_properties|" +
                 "subgroup_compute_ops_supported|integer_dot_product_supported|" +
+                "shader_int64_supported|" +
                 "cooperative_matrix_supported|cooperative_matrix2_supported|" +
                 "cooperative_matrix2_fa_supported|cooperative_matrix2_decode_vector_supported|" +
                 "cooperative_matrix2_properties|cooperative_vector_supported|" +

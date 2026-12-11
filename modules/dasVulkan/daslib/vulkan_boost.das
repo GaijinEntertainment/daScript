@@ -1018,6 +1018,16 @@ def public integer_dot_product_supported(phys : VkPhysicalDevice) : bool {
     return fdot.shaderIntegerDotProduct != 0u
 }
 
+//! True iff ``phys`` reports the core ``shaderInt64`` feature, which
+//! a dasSpirv module declaring ``Int64`` needs (``umod64``). The
+//! ``create_device_storage_8_16_int_dot*`` creators enable it.
+[arch(at="../ARCHITECTURE_DEVICE_FEATURES.md#shader-int64")]
+def public shader_int64_supported(phys : VkPhysicalDevice) : bool {
+    var f2 = VkPhysicalDeviceFeatures2()
+    vkGetPhysicalDeviceFeatures2(phys, f2)
+    return f2.features.shaderInt64 != 0u
+}
+
 //! Create a device with the 8/16-bit SSBO storage set AND ``shaderIntegerDotProduct`` (a Vulkan11 ->
 //! Vulkan12 -> ShaderIntegerDotProduct chain through features2); pre-1.3 devices get the
 //! VK_KHR_shader_integer_dot_product string automatically. Pairs with ``sdot4``; gate with both probes.
@@ -1038,6 +1048,7 @@ def public create_device_storage_8_16_int_dot(phys : VkPhysicalDevice; queue_fam
     f13.computeFullSubgroups = 1u
     var f2 = VkPhysicalDeviceFeatures2()
     f2.features.shaderInt16 = 1u
+    f2.features.shaderInt64 = shader_int64_supported(phys) ? 1u : 0u
     unsafe {
         f2.pNext = addr<void?>(f11)
         f11.pNext = addr<void?>(f12)
@@ -1114,6 +1125,7 @@ def public create_device_storage_8_16_int_dot_coopmat(phys : VkPhysicalDevice; q
     f13.computeFullSubgroups = 1u
     var f2 = VkPhysicalDeviceFeatures2()
     f2.features.shaderInt16 = 1u
+    f2.features.shaderInt64 = shader_int64_supported(phys) ? 1u : 0u
     unsafe {
         f2.pNext = addr<void?>(f11)
         f11.pNext = addr<void?>(f12)
@@ -1317,6 +1329,7 @@ def public create_device_storage_8_16_int_dot_coopmat2(   // nolint:STYLE037,STY
     f13.computeFullSubgroups = 1u
     var f2 = VkPhysicalDeviceFeatures2()
     f2.features.shaderInt16 = 1u
+    f2.features.shaderInt64 = shader_int64_supported(phys) ? 1u : 0u
     let with_exec_props = pipeline_exec_props_supported(phys)
     var fpe = VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR()
     fpe.pipelineExecutableInfo = 1u

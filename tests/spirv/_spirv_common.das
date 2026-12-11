@@ -18,6 +18,7 @@ require spirv/spirv_builtins public
 require daslib/fio
 require math
 require dastest/check_cache
+require dastest/testing_support
 
 // ===== Phase-1 fixture: data[i] = i*i, captured into the `square_spv : array<uint>` global =====
 var @ssbo @binding = 0 data : array<uint>
@@ -1477,6 +1478,18 @@ def wgsize {
 
 def public wgsize_words : array<uint> => clone_to_move(wgsize_spv)
 
+//! The id of the OpTypeInt `width` `signedness` the module declares,
+//! 0 when it has none.
+def public int_type_id(words : array<uint>; width, signedness : uint) : uint {
+    var id = 0u
+    foreach_inst(words) $(opcode : uint; w : array<uint>; s, n : int) {
+        if (opcode == uint(SpvOp.TypeInt) && n >= 3 && w[s + 1] == width && w[s + 2] == signedness) {
+            id = w[s]
+        }
+    }
+    return id
+}
+
 // ===== spirv-val gate =====
 struct SpirvValResult {
     ran : bool      // false => tool not found (soft-skip locally; CI provides it)
@@ -1489,9 +1502,7 @@ def public validate_spirv(words : array<uint>; target_env : string = "vulkan1.1"
     if (empty(tool.exe)) return SpirvValResult(ran = false, ok = false, msg = "spirv-val not found")
     let key = hash("{tool.stamp}|{target_env}|{hash(words)}")
     if (check_passed("spirv-val", key)) return SpirvValResult(ran = true, ok = true)
-    let tf = create_temp_file_result("das_spirv", ".spv")
-    if (tf is error) return SpirvValResult(ran = true, ok = false, msg = "temp file: {tf as error}")
-    let path = tf as value
+    let path = path_join(test_temp_dir(), "spirv_val_{key}.spv")
     var wrote = false
     fopen(path, "wb") $(f) {
         if (f != null) {
@@ -3134,7 +3145,10 @@ def public coopmat2fa_emitter_opcodes : table<uint> {
         SpvOp.CooperativeMatrixReduceNV,
         SpvOp.CooperativeMatrixPerElementOpNV,
         SpvOp.MatrixTimesScalar,
-        SpvOp.VectorExtractDynamic       // a runtime lane select on unpack8's byte vector (the cm2 decode callbacks' quant read)
+        SpvOp.VectorExtractDynamic,      // unpack8's runtime lane select (the cm2 quant read)
+        SpvOp.UMulExtended,              // umulhi's product, its high word extracted
+        SpvOp.BitwiseOr,                 // umod64's hi:lo join
+        SpvOp.BitwiseXor                 // the wide-integer fixture's combine of its two results
     ]) {
         s |> insert(uint(op))
     }
@@ -3153,6 +3167,41 @@ def sdot_kernel {
 }
 
 def public sdot_words : array<uint> => clone_to_move(sdot_spv)
+
+// ===== wide integer words: umulhi -> OpUMulExtended +
+// OpCompositeExtract 1, umod64 -> the hi:lo value widened to a
+// 64-bit int, OpUMod, narrowed back (the Int64 capability). =====
+var @ssbo @binding = 0 wm_x : array<uint>
+var @ssbo @binding = 1 wm_y : array<uint>
+
+[compute_shader(local_size_x=64, name="wmul_spv"), marker(no_coverage)]
+def wmul_kernel {
+    let gi = gl_GlobalInvocationID.x
+    wm_y[gi] = umulhi(wm_x[gi], 0x9E3779B1u) ^ umod64(wm_x[gi], wm_x[gi + 1u], 1000003u)
+}
+
+def public wmul_words : array<uint> => clone_to_move(wmul_spv)
+
+[compute_shader(local_size_x=64, name="wmul_twice_spv"), marker(no_coverage)]
+def wmul_twice_kernel {
+    let gi = gl_GlobalInvocationID.x
+    wm_y[gi] = umulhi(wm_x[gi], 0x9E3779B1u) ^ umulhi(wm_x[gi + 1u], 0x85EBCA77u)
+}
+
+def public wmul_twice_words : array<uint> => clone_to_move(wmul_twice_spv)
+
+var @ssbo @binding = 0 i64h_ids : array<uint>
+
+[compute_shader(local_size_x=64, name="i64_hash_spv"), marker(no_coverage)]
+def i64_hash_shader {
+    let i = int(gl_GlobalInvocationID.x)
+    let a = uint64(i64h_ids[i]) * 0x9E3779B97F4A7C15ul
+    let b = uint64(i64h_ids[i + 1]) * 0xC2B2AE3D27D4EB4Ful
+    let h = a ^ b   // nolint:LINT021 - the 64-bit words are under test
+    i64h_ids[i] = uint(h % uint64(i64h_ids[i + 2]))
+}
+
+def public i64_hash_words : array<uint> => clone_to_move(i64_hash_spv)
 
 // ===== inline ray query (VK_KHR_ray_query) =====
 // A COMPUTE shader driving one inline ray query against a single TLAS descriptor: declare the opaque

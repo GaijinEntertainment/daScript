@@ -124,6 +124,7 @@ def main {   // nolint:STYLE038 — one emit per golden fixture: a flat list, on
     // packed integer dot product: sdot4 -> OpSDot +
     // PackedVectorFormat4x8Bit literal
     emit_golden(dir, "sdot", sdot_words())
+    emit_golden(dir, "wmul", wmul_words())
     // cooperative matrix: OpTypeCooperativeMatrixKHR +
     // Load/Store/MulAddKHR, the Vulkan memory model, SPIR-V 1.6 header
     emit_golden(dir, "coopmat", coopmat_words())

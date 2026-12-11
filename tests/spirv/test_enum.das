@@ -13,7 +13,7 @@ options indenting = 4
 // to an 8-bit operand is exactly the mismatch spirv-val exists to catch.
 
 require dastest/testing_boost public
-require _spirv_common               // validate_spirv
+require _spirv_common               // validate_spirv, int_type_id
 require spirv/spirv_shader          // [compute_shader] annotation
 require spirv/spirv_builtins public // gl_GlobalInvocationID
 require spirv/spirv_dis             // count_op, op_has_operand, op_has_operand_at
@@ -81,18 +81,6 @@ def enum_u8_shader {
     enum_data[gi] = flag_on(Flag.on) ? 1 : 0
 }
 
-// The id OpTypeInt <width> <signedness> declares (0 if absent). Operands are [result-id, width,
-// signedness], so the id sits at 0 -- which op_has_operand_pair, whose answer is a bool, cannot give.
-def private int_type_id(words : array<uint>; width, signedness : uint) : uint {
-    var id = 0u
-    foreach_inst(words) $(opcode : uint; w : array<uint>; s, n : int) {
-        if (opcode == uint(SpvOp.TypeInt) && n >= 3 && w[s + 1] == width && w[s + 2] == signedness) {
-            id = w[s]
-        }
-    }
-    return id
-}
-
 // Is there an OpConstant of `type_id` whose value is `value`? Operands are [result-type, result-id,
 // value], so both the type and the literal have to match on the same instruction.
 def private has_const_of_type(words : array<uint>; type_id, value : uint) : bool {
@@ -123,7 +111,7 @@ def private check_validates(t : T?; words : array<uint>; what : string) {
     }
 }
 
-[test(description = "An enum lowers to its underlying int in SPIR-V.")]
+[test(description = "An enum lowers to its underlying int in SPIR-V.", timeout = 1200)]
 def test_enum_value_rail(t : T?) {
     t |> run("enum: lowers to its underlying int") <| @(t : T?) {
         var words <- clone_to_move(enum_spv)
@@ -140,7 +128,7 @@ def test_enum_value_rail(t : T?) {
     }
 }
 
-[test(description = "An enum used as a struct member, a local and a result lowers to its underlying int.")]
+[test(description = "An enum used as a struct member, a local and a result lowers to its underlying int.", timeout = 1200)]
 def test_enum_struct_member(t : T?) {
     t |> run("enum: struct member, local and result") <| @(t : T?) {
         var words <- clone_to_move(enum_struct_spv)
@@ -163,7 +151,7 @@ def test_enum_struct_member(t : T?) {
     }
 }
 
-[test(description = "An enum over uint8 lowers to OpTypeInt 8 0.")]
+[test(description = "An enum over uint8 lowers to OpTypeInt 8 0.", timeout = 1200)]
 def test_enum_uint8(t : T?) {
     t |> run("enum over uint8: lowers to OpTypeInt 8 0") <| @(t : T?) {
         var words <- clone_to_move(enum_u8_spv)

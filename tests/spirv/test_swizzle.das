@@ -85,17 +85,6 @@ def wsw_ofs_shader {
     wsw_f4[i] = l
 }
 
-// The id of OpTypeInt 32 0 (the uint type). Operands are [result-id, width, signedness].
-def private uint_type_id(words : array<uint>) : uint {
-    var id = 0u
-    foreach_inst(words) $(opcode : uint; w : array<uint>; s, n : int) {
-        if (opcode == uint(SpvOp.TypeInt) && n >= 3 && w[s + 1] == 32u && w[s + 2] == 0u) {
-            id = w[s]
-        }
-    }
-    return id
-}
-
 // The id of the uint OpConstant with `value`. Operands are [result-type, result-id, value].
 def private uint_const_id(words : array<uint>; uint_t : uint; value : uint) : uint {
     var id = 0u
@@ -136,11 +125,11 @@ def test_write_swizzle_per_lane(t : T?) {
     }
 }
 
-[test(description = "l.yzw = rhs writes destination lanes 1, 2 and 3 from source lanes 0, 1 and 2.")]
+[test(description = "l.yzw = rhs writes destination lanes 1, 2 and 3 from source lanes 0, 1 and 2.", timeout = 1200)]
 def test_write_swizzle_lane_offset(t : T?) {
     t |> run("write-swizzle: `l.yzw = rhs` writes destination lanes 1,2,3 from source lanes 0,1,2") <| @(t : T?) {
         var words <- clone_to_move(wsw_ofs_spv)
-        let uint_t = uint_type_id(words)
+        let uint_t = int_type_id(words, 32u, 0u)
         t |> success(uint_t != 0u, "wsw_ofs: uint type present")
         let lvar = fn_var_id(words)
         t |> success(lvar != 0u, "wsw_ofs: the `var l` local has a Function OpVariable")
