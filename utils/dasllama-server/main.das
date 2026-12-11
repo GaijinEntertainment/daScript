@@ -46,6 +46,8 @@ require strings                 // to_lower / starts_with (pick_quant's file-qua
 require daslib/strings_boost    // join
 require ../common/text_lines.das   // split_trimmed: the comma-separated translate key
 
+let STREAM_INTERVAL_DEFAULT = 1   //! the `stream_interval` key's value when neither the config nor the command line names it
+
 [CommandLineArgs]
 struct ServerArgs {
     @clarg_short = "c"
@@ -122,6 +124,10 @@ struct ServerArgs {
 
     @clarg_doc = "Default reply token budget when a request omits max_tokens (default 16384; clamped to ctx per request)"
     max_tokens : int
+
+    @clarg_name = "stream-interval"
+    @clarg_doc = "The most decode steps a streamed reply's tokens wait to leave as one SSE event while every stream slot is busy (default 1; 1 sends each token alone). A turn's first token and its end never wait, and a server with a free stream slot sends every token as it is made"
+    stream_interval : int = STREAM_INTERVAL_DEFAULT
 
     @clarg_short = "s"
     @clarg_doc = "Max concurrent generation streams (default 4)"
@@ -350,7 +356,7 @@ var private g_cfg_authoritative = false
 
 let CONFIG_KEYS = fixed_array("model", "port", "host", "quant", "kv_dtype", "metal", "gpu",
     "gpu_stream", "gpu_vram_mb", "asr", "mmproj", "image_mmproj", "audio_mmproj", "drafter", "asr_workers", "tts", "tts_lane", "tts_voices_dir",
-    "translate", "ctx", "max_tokens", "streams", "threads", "team_dispatch", "affinity", "chunk", "chunk_idle", "prefill_decode_steps", "page_rows",
+    "translate", "ctx", "max_tokens", "stream_interval", "streams", "threads", "team_dispatch", "affinity", "chunk", "chunk_idle", "prefill_decode_steps", "page_rows",
     "prefix", "prefix_states", "prefix_state_mb", "flat", "prewarm", "turn_close", "kv_fixed", "mtp", "mtp_calls_only", "mtp_accept", "draft_confidence", "mtp_depth", "rope_scaling", "rope_scale", "yarn_orig_ctx", "ngram_table", "token_table", "qsa_indexer", "recurrent_state", "lcpp_bin", "models_dir", "models")
 
 //! a policy that is on unless the command line or the config file set it: `value` where either named `key`, else on
@@ -589,6 +595,9 @@ def mark_cli_sources(cfg : ServerArgs) {   // nolint:STYLE037,STYLE038 — one f
     if (cfg.max_tokens > 0) {
         g_cfg_sources["max_tokens"] = "cli"
     }
+    if (cfg.stream_interval != STREAM_INTERVAL_DEFAULT || cli_has_flag("--stream-interval")) {
+        g_cfg_sources["stream_interval"] = "cli"
+    }
     if (cfg.streams > 0) {
         g_cfg_sources["streams"] = "cli"
     }
@@ -698,6 +707,7 @@ def translate_paths(spec : string) : array<string> => <- split_trimmed(spec, ","
 def private apply_session_keys(root : JsonValue?; var cfg : ServerArgs; auth : bool) {
     cfg_from_toml(root, "ctx", cfg.ctx, auth)
     cfg_from_toml(root, "max_tokens", cfg.max_tokens, auth)
+    cfg_from_toml(root, "stream_interval", cfg.stream_interval, auth)
     cfg_from_toml(root, "streams", cfg.streams, auth)
     cfg_from_toml(root, "threads", cfg.threads, auth)
     cfg_from_toml(root, "team_dispatch", cfg.team_dispatch, auth)
@@ -1086,6 +1096,7 @@ def build_config_surface(cfg : ServerArgs; save_path : string) : string {   // n
         asr_workers = cfg.asr_workers > 0 ? cfg.asr_workers : 1,
         ctx = cfg.ctx,
         max_tokens = cfg.max_tokens > 0 ? cfg.max_tokens : 16384,
+        stream_interval = max(cfg.stream_interval, 1),
         streams = cfg.streams > 0 ? cfg.streams : 4,
         threads = cfg.threads == 0 ? 16 : cfg.threads,
         team_dispatch = empty(cfg.team_dispatch) ? "hybrid" : cfg.team_dispatch,
@@ -1490,6 +1501,7 @@ def init() {   // nolint:STYLE037,STYLE038 — boot sequence: the knobs are orde
         // 16384, not a chat-sized 256: thinking-default families spend the budget's head on the
         // thought channel, and a request that omits max_tokens must still get its whole answer
         set_default_max_tokens(g_cfg.max_tokens > 0 ? int64(g_cfg.max_tokens) : 16384l)
+        set_stream_interval(int64(g_cfg.stream_interval))
         for (i in range(length(g_models))) {
             continue if (embedder[i])
             let path = (!empty(g_models[i].image_mmproj) ? g_models[i].image_mmproj

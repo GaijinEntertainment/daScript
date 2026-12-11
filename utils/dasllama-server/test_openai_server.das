@@ -2256,14 +2256,16 @@ def private stream_model_missing(t : T?) : bool {
 
 // Start the server on a dedicated thread (model loaded in-thread — g_model is per-context), wait
 // until it answers /v1/models, run the block, POST /shutdown, join. Caps the context to STREAM_CTX.
-def private with_stream_server(t : T?; model_path : string; port : int; blk : block<(base_url : string) : void>) {
+// `streams` and the stream `interval` are the server context's own: set in-thread, they end with it.
+def private with_stream_server(t : T?; model_path : string; port : int; streams : int64 = 4l; interval : int64 = 1l; blk : block<(base_url : string) : void>) {
     with_job_status(1) $(finished) {
         new_thread() @() {
             allow_cpu_prefill()   // SSE-framing test: CPU serving is the intent
             var m <- load_model(model_path, QuantMode.q8)
             m.config.seq_len = min(m.config.seq_len, STREAM_CTX)
             set_model(m, "test-llm-stream")
-            run_server(port)
+            set_stream_interval(interval)
+            run_server(port, streams)
             finished |> notify_and_release
         }
         let ready = serve_clients(port, 300, "/v1/models", blk)   // up to ~30s for load + JIT
@@ -2645,6 +2647,30 @@ def test_openai_server_stream(t : T?) {   // nolint:STYLE038 — one live server
             }
         }
     }
+}
+
+let STREAM_INTERVAL_PORT = 18106   //! the stream-interval cell's interval-1 boot; its interval-4 boot takes the next port
+
+[test(description = "while a server's one stream slot is busy, a greedy streamed chat under stream interval 4 arrives in fewer content events than under interval 1, every event's JSON parsing and its joined content byte-identical to the interval-1 reply's", timeout = 1200)]
+def test_openai_server_stream_interval(t : T?) {
+    return if (stream_model_missing(t))
+    let body = "\{\"messages\":[\{\"role\":\"user\",\"content\":\"Count from one to forty in words, separated by commas.\"}],\"max_tokens\":24,\"temperature\":0,\"stream\":true}"
+    var replies : array<StreamTally>
+    for (interval, port in fixed_array(1l, 4l), fixed_array(STREAM_INTERVAL_PORT, STREAM_INTERVAL_PORT + 1)) {
+        with_stream_server(t, STREAM_MODEL_PATH, port, 1l, interval) $(base_url) {
+            replies |> push(stream_tally(base_url, body))
+        }
+    }
+    t |> equal(length(replies), 2, "both boots answered")
+    return if (length(replies) != 2)
+    let each = replies[0]
+    let held = replies[1]
+    to_log(LOG_INFO, "stream interval: {each.n_content} content events at 1, {held.n_content} at 4\n")
+    t |> success(each.n_content >= 8, "interval 1 sends a reply long enough to hold ({each.n_content} content events)")
+    t |> success(held.n_content < each.n_content, "interval 4 sends fewer content events ({held.n_content} < {each.n_content})")
+    t |> equal(held.content, each.content, "the joined content is the interval-1 reply's, byte for byte")
+    t |> equal(each.n_unparsed + held.n_unparsed, 0, "every event's JSON parses")
+    delete replies
 }
 
 let TEST_PORT_GC = 18230
