@@ -13059,6 +13059,10 @@ one barrier, where the shared scan walks eighteen, moved nothing: a barrier amon
 **The mixer uses a sixth of the card.** `hc_mix_one_q8` holds two blocks of 256 an SM (376 resident) and launches the
 64 its passes have tiles for; 81 launches at 14.5 us are 1,175 us of a step, bound by a tile's thread chain.
 
-Cost today, against SGLang's step by section: the indexer attention is ahead (40.1 us against its 54.0); the recurrent
-step 20.2 us against 18.7, the host's turn about 100 us against 40, the selection 16.9 against 7.5, the scores 19.5
-against 6.7 and the n-gram gather 62 against 21.6 stand as the entry above left them.
+**The n-gram gather read its ctx words across the bus.** The token step's gather is 255 blocks of 32 lanes, each lane
+hashing its row's ctx words, and the words sat in the step's mapped host block (`cuda_mem_alloc_host_mapped`): 60 us a
+launch, once a step. With the words copied to a device plane first (`cud_words`, 1.9 us) the gather reads 2.3 us.
+
+Cost today, against SGLang's step by section: the indexer attention is ahead (40.1 us against its 54.0) and so is the
+n-gram gather (4.2 us with its copy against 21.6); the recurrent step 20.2 us against 18.7, the host's turn about 100 us
+against 40, the selection 16.9 against 7.5 and the scores 19.5 against 6.7 stand as the entry above left them.
