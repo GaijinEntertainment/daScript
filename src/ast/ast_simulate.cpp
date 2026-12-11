@@ -147,6 +147,46 @@ namespace das
         return keyStr;
     }
 
+    static bool isPlainScalarConstant ( const Expression * val, Type recordBaseType ) {
+        if ( !val->rtti_isConstant() || val->type->isRef() ) return false;
+        auto bt = static_cast<const ExprConst *>(val)->baseType;
+        if ( bt!=recordBaseType ) return false;
+        switch ( bt ) {
+            case Type::tInt8:   case Type::tUInt8:  case Type::tInt16:  case Type::tUInt16:
+            case Type::tInt:    case Type::tUInt:   case Type::tInt64:  case Type::tUInt64:
+            case Type::tInt2:   case Type::tInt3:   case Type::tInt4:
+            case Type::tUInt2:  case Type::tUInt3:  case Type::tUInt4:
+            case Type::tFloat:  case Type::tFloat2: case Type::tFloat3: case Type::tFloat4:
+            case Type::tDouble:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    static int plainConstantRun ( const ExprMakeArray * mka, int index ) {
+        Type recordBaseType = mka->recordType->isRef() ? Type::none : mka->recordType->baseType;
+        int total = int(mka->values.size());
+        int run = 0;
+        while ( index + run != total && isPlainScalarConstant(mka->values[index + run], recordBaseType) ) run++;
+        return run >= 4 ? run : 0;
+    }
+
+    struct SimNode_ConstBlob : SimNode_ConstValue {
+        SimNode_ConstBlob ( const LineInfo & at, char * blob, uint32_t bytes )
+            : SimNode_ConstValue(at, cast<char *>::from(blob)), size(bytes),
+              contentHash(hash_block64((const uint8_t *)blob, bytes)) {}
+        virtual SimNode * visit ( SimVisitor & vis ) override {
+            vis.preVisit(this);
+            vis.op("ConstBlob");
+            vis.arg(size, "size");
+            vis.arg(contentHash, "contentHash");
+            return vis.visit(this);
+        }
+        uint32_t size;
+        uint64_t contentHash;
+    };
+
     using ExprSimMap = ExprFlatMap<SimNode *>;
 
     struct SimulateVisitor : ConstVisitor {
@@ -1068,6 +1108,25 @@ namespace das
             auto & val = mka->values[index];
             uint32_t offset = mka->extraOffset + index*stride;
             SimNode * cpy;
+            if ( int run = plainConstantRun(mka, index) ) {
+                uint32_t bytes = uint32_t(run) * stride;
+                char * blob = context.constStringHeap->allocate(bytes);
+                for ( int i=0; i!=run; ++i ) {
+                    memcpy(blob + i*stride, &static_cast<const ExprConst *>(mka->values[index + i])->value, stride);
+                }
+                SimNode * dst;
+                if ( mka->useCMRES ) {
+                    dst = context.code->makeNode<SimNode_GetCMResOfs>(mka->at, offset);
+                } else if ( mka->useStackRef ) {
+                    dst = context.code->makeNode<SimNode_GetLocalRefOff>(mka->at, mka->stackTop, offset);
+                } else {
+                    dst = context.code->makeNode<SimNode_GetLocal>(mka->at, mka->stackTop + offset);
+                }
+                auto src = context.code->makeNode<SimNode_ConstBlob>(mka->at, blob, bytes);
+                simlist.push_back(context.code->makeNode<SimNode_CopyRefValue>(mka->at, dst, src, bytes));
+                index += run - 1;
+                continue;
+            }
             if ( val->rtti_isMakeLocal() ) {
                 // so what happens here, is we ask it for the generated commands and append it to this list only
                 auto mkl = static_cast<ExprMakeLocal*>(val);
