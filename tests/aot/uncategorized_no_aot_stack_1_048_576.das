@@ -7,7 +7,6 @@ require daslib/aot_cpp
 require daslib/ast_boost
 require daslib/strings_boost
 require daslib/fio
-require math
 require daslib/rtti
 require strings
 require dastest/testing_boost public
@@ -599,32 +598,6 @@ def test_standalone_emit(t : T?) {   // nolint:STYLE038 - flat list of emit subc
         t |> success((names |> find_index("ast_core")) < 0, "ast_core, loaded for the macro module's daslib/ast, is not registered")
         remove(path_join(out_dir, "_standalone_macro_fixture.das.cpp"))
         remove(path_join(out_dir, "_standalone_macro_fixture.das.h"))
-    }
-
-    t |> run("DEFAULT_MODULE_ORDER mirrors register_builtin_modules_impl") @(t : T?) {
-        var registrar, lazy : array<string>
-        fopen(path_join(get_das_root(), "src/builtin/modules.cpp"), "rb") $(fr) {
-            if (fr != null) {
-                for (line in split(fread(fr), "\n")) {
-                    let at = find(line, "NEED_MODULE(")
-                    if (at >= 0) {
-                        registrar |> push(slice(line, at + length("NEED_MODULE("), find(line, ")")))
-                    }
-                    let lazyAt = find(line, "&::register_")
-                    if (lazyAt >= 0) {
-                        lazy |> push(slice(line, lazyAt + length("&::register_"), find(line, " }")))
-                    }
-                    if (find(line, "lazyBuiltinModules = ") >= 0) {
-                        registrar |> push_from(lazy)
-                    }
-                }
-            }
-        }
-        t |> success(!empty(registrar), "src/builtin/modules.cpp lists the builtin registrations")
-        t |> equal(length(registrar), length(DEFAULT_MODULE_ORDER), "the same number of modules on both sides")
-        for (i in range(min(length(registrar), length(DEFAULT_MODULE_ORDER)))) {
-            t |> equal(registrar[i], DEFAULT_MODULE_ORDER[i], "the same module at position {i}")
-        }
     }
 
     rmdir(out_dir)

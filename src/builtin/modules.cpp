@@ -3,7 +3,10 @@
 #include "daScript/daScriptModule.h"
 #include "daScript/misc/platform.h"   // DAS_CC_API
 
-static const das::LazyBuiltinModule g_lazyBuiltinModules[] = {
+static const das::BuiltinModule g_builtinModules[] = {
+    { "$",              &::register_Module_BuiltIn },
+    { "math",           &::register_Module_Math },
+    { "strings",        &::register_Module_Strings },
     { "rtti_core",      &::register_Module_Rtti },
     { "ast_core",       &::register_Module_Ast },
     { "jit",            &::register_Module_Jit },
@@ -12,25 +15,15 @@ static const das::LazyBuiltinModule g_lazyBuiltinModules[] = {
     { "uriparser",      &::register_Module_UriParser },
     { "jobque",         &::register_Module_JobQue },
     { "fio_core",       &::register_Module_FIO },
+    { "dasbind",        &::register_Module_DASBIND },
     { nullptr,          nullptr },
 };
 
 static void register_builtin_modules_impl() {
-    using das::Module;
     NEED_FUSION;
-    if (!Module::require("$")) {
-        NEED_MODULE(Module_BuiltIn);
-    }
-    if (!Module::require("math")) {
-        NEED_MODULE(Module_Math);
-    }
-    if (!Module::require("strings")) {
-        NEED_MODULE(Module_Strings);
-    }
-    das::daScriptEnvironment::getBound()->lazyBuiltinModules = g_lazyBuiltinModules;
-    if (!Module::require("dasbind")) {
-        NEED_MODULE(Module_DASBIND);
-    }
+    das::daScriptEnvironment::ensure();
+    das::daScriptEnvironment::getBound()->builtinModules = g_builtinModules;
+    das::Module::require("$");
 }
 
 extern "C" {
