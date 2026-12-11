@@ -344,12 +344,17 @@ namespace das {
         Context *   context;
     };
 
+    static DAS_THREAD_LOCAL(int) g_macroDepth;
+
     void runMacroFunction ( Context * context, const string & message, const callable<void()> & subexpr ) {
         // src/ast/ARCHITECTURE_COMPILE_MODULES.md#deadlock-prevention
         unique_lock<recursive_mutex> contextLock;
         if ( context->contextMutex ) contextLock = unique_lock<recursive_mutex>(*context->contextMutex);
-        auto timeM = ref_time_ticks();
         auto bound = daScriptEnvironment::getBound();
+        int & depth = *g_macroDepth;
+        bool timed = depth==0 && bound->g_Program && bound->g_Program->thisModuleGroup;
+        auto timeM = timed ? ref_time_ticks() : 0;
+        depth ++;
         if ( !context->runWithCatch(subexpr) ) {
             if (bound->g_Program) {
                 bound->g_Program->error(
@@ -364,7 +369,8 @@ namespace das {
             }
             context->clearException();
         }
-        if (bound->g_Program && bound->g_Program->thisModuleGroup) {
+        depth --;
+        if (timed && bound->g_Program && bound->g_Program->thisModuleGroup) {
             bound->g_Program->thisModuleGroup->compileTimes.macroTicks += ref_time_ticks() - timeM;
         }
     }
