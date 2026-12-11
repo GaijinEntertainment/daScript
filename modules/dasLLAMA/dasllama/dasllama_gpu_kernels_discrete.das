@@ -8803,6 +8803,7 @@ struct DnStepArgs {
 class template DnStepFusedT : WgReduceBase {
     @template_constant ZSIG : bool = false   //!< the out-gate is sigmoid(z) (qwen4exp's `Config.dn_z_sigmoid`) instead of silu(z)
     @template_constant WIDE : bool = false   //!< a half state bound as eight halves a word (`StateT` uint4): a thread owns eight columns of a row group and reads and writes a row of them in one 16-byte load, where the default reads one element a load
+    @template_constant WSHUF : bool = false   //!< under `WIDE` the threads sharing a lane sit in one subgroup half and sum their column partials by shuffles: no partial planes, no barrier between the sums and the state's write
     @template_constant REREAD : bool = false   //!< the state read twice, sixteen rows a wave - for the dots, then for the write - where the default holds a part's 64 rows in registers across both: a thread's registers bound the groups in flight
     @ssbo @binding = 0 proj : array<float>     // the fresh projection row (+ z rows at cd)
     @ssbo @binding = 1 state : array<StateT>   // the persistent per-head state (in place)
@@ -8918,11 +8919,12 @@ class template DnStepFusedT : WgReduceBase {
         let qk = ds8[4u]
         let sbase = slot * nvh * ds * ds + h * ds * ds
         static_if (WIDE) {
-            //! lane `tid % lanes` owns eight columns, group `tid / lanes` the `rpg` rows it reads them over: 256 threads cover the head
+            //! a lane owns eight columns, a group the `rpg` rows it reads them over: 256 threads cover the head, a lane's `ngrp` threads apart by `lanes` or, under `WSHUF`, side by side
             let lanes = ds / 8u
             let rpg = ds * lanes / 256u
-            let lane = tid % lanes
-            let rg = (tid / lanes) * rpg
+            let ngrp = 256u / lanes
+            let lane = WSHUF ? tid / ngrp : tid % lanes
+            let rg = (WSHUF ? tid % ngrp : tid / lanes) * rpg
             let wbase = sbase / 8u + lane
             var kp, qp : float[8]
             for [unroll] (le in range(8)) {
@@ -8947,25 +8949,47 @@ class template DnStepFusedT : WgReduceBase {
                     }
                 }
             }
-            for [unroll] (le in range(8)) {
-                partkw[tid * 8u + uint(le)] = kp[le]
-                partqw[tid * 8u + uint(le)] = qp[le]
-            }
-            barrier()
-            if (tid < ds) {
-                var ks = 0.0
-                var qs = 0.0
-                var g = 0u
-                while (g < 256u / lanes) {
-                    ks += partkw[(g * lanes + tid / 8u) * 8u + tid % 8u]
-                    qs += partqw[(g * lanes + tid / 8u) * 8u + tid % 8u]
-                    g++
+            var vn8 : float[8]
+            static_if (WSHUF) {
+                var m = 1u
+                while (m < ngrp) {
+                    for [unroll] (le in range(8)) {
+                        kp[le] += subgroupShuffleXor(kp[le], m)
+                        qp[le] += subgroupShuffleXor(qp[le], m)
+                    }
+                    m <<= 1u
                 }
-                let vn = bt * (dv[tid] - eg * (sk * ks))
-                dvn[tid] = vn
-                dout[tid] = eg * (sq * qs) + qk * vn
+                for [unroll] (le in range(8)) {
+                    let c = lane * 8u + uint(le)
+                    vn8[le] = bt * (dv[c] - eg * (sk * kp[le]))
+                    if (tid % ngrp == 0u) {
+                        dout[c] = eg * (sq * qp[le]) + qk * vn8[le]
+                    }
+                }
+            } else {
+                for [unroll] (le in range(8)) {
+                    partkw[tid * 8u + uint(le)] = kp[le]
+                    partqw[tid * 8u + uint(le)] = qp[le]
+                }
+                barrier()
+                if (tid < ds) {
+                    var ks = 0.0
+                    var qs = 0.0
+                    var g = 0u
+                    while (g < ngrp) {
+                        ks += partkw[(g * lanes + tid / 8u) * 8u + tid % 8u]
+                        qs += partqw[(g * lanes + tid / 8u) * 8u + tid % 8u]
+                        g++
+                    }
+                    let vn = bt * (dv[tid] - eg * (sk * ks))
+                    dvn[tid] = vn
+                    dout[tid] = eg * (sq * qs) + qk * vn
+                }
+                barrier()
+                for [unroll] (le in range(8)) {
+                    vn8[le] = dvn[lane * 8u + uint(le)]
+                }
             }
-            barrier()
             for [unroll] (j in range(8)) {
                 if (uint(j) < rpg) {
                     let at = wbase + (rg + uint(j)) * lanes
@@ -8977,10 +9001,13 @@ class template DnStepFusedT : WgReduceBase {
                     var o : uint4
                     for [unroll] (hw in range(4)) {
                         let pr = unpackHalf2x16(w[hw])
-                        o[hw] = packHalf2x16(float2(pr.x * eg + kr * dvn[lane * 8u + uint(hw * 2)], pr.y * eg + kr * dvn[lane * 8u + uint(hw * 2 + 1)]))
+                        o[hw] = packHalf2x16(float2(pr.x * eg + kr * vn8[hw * 2], pr.y * eg + kr * vn8[hw * 2 + 1]))
                     }
                     state[at] = o
                 }
+            }
+            static_if (WSHUF) {   // a lane's first thread wrote its columns of the out row
+                barrier()
             }
         } else {
             let rows_per_part = min(ds, 64u)

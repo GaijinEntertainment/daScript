@@ -9030,6 +9030,20 @@ class CuDnStepSigWideHoldSt16 : DnStepFusedT {
     }
 }
 
+//! ... and with a lane's threads side by side, their column sums by subgroup shuffles (`WSHUF`)
+[cuda_dispatch(name = "dn_step_sig_wide_shuf_st16_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class CuDnStepSigWideShufSt16 : DnStepFusedT {
+    typedef StateT = uint4
+    override ZSIG = true
+    override WIDE = true
+    override WSHUF = true
+
+    [cuda_kernel(local_size_x = 256, name = "dn_step_sig_wide_shuf_st16_cls_cuda")]
+    def run {
+        dn_step_body()
+    }
+}
+
 //! the window's router GEMM (`RouterGemmT`)
 [cuda_dispatch(name = "router_gemm_cls", grid = "wgs", params = "wgs : int64")]
 class CuRouterGemm : RouterGemmT {

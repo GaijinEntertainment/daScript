@@ -4045,6 +4045,7 @@ enum private DnStepArm {
     sig_hold_f32_out
     sig_wide_f32_out        //! a half state alone: eight elements a load, each row read twice
     sig_wide_hold_f32_out   //! ... and held as the words read
+    sig_wide_shuf_f32_out   //! ... and held, the column sums by subgroup shuffles
 }
 
 let private CELL_DN_NKH = 2          //! the deltanet cells' key heads
@@ -4062,7 +4063,9 @@ def private cud_dn_state_buf(sth : array<float>; halves : array<uint16>; half : 
 
 //! the fused step's launch on the stamp of `arm`'s out-gate and form and of the state's element type
 def private cud_dn_step_enc(arm : DnStepArm; half : bool; var s : void?; bufs : uint64 const[7]; var pc : DnStepArgs; wgs : int64) {
-    if (arm == DnStepArm.sig_wide_hold_f32_out) {
+    if (arm == DnStepArm.sig_wide_shuf_f32_out) {
+        enc_dn_step_sig_wide_shuf_st16_cls(s, bufs, pc, wgs)
+    } elif (arm == DnStepArm.sig_wide_hold_f32_out) {
         enc_dn_step_sig_wide_hold_st16_cls(s, bufs, pc, wgs)
     } elif (arm == DnStepArm.sig_wide_f32_out) {
         enc_dn_step_sig_wide_st16_cls(s, bufs, pc, wgs)
@@ -4382,7 +4385,7 @@ def test_cud_dn_family(t0 : T?) {   // nolint:STYLE038 — the family's cells ov
             }
             verify(ensure_dn_conv_cls() && ensure_dn_scan_cls() && ensure_dn_scan_p3_cls() && ensure_dn_scan_p3_sig_cls() && ensure_dn_step_sig_cls() && ensure_dn_tail_cls(),
                 "the dn stamps must compile on a device that compiled the fused step")
-            if (!(ensure_dn_step_sig_hold_cls() && ensure_dn_step_st16_cls() && ensure_dn_step_sig_st16_cls() && ensure_dn_step_sig_hold_st16_cls() && ensure_dn_step_sig_wide_st16_cls() && ensure_dn_step_sig_wide_hold_st16_cls() && ensure_dn_scan_st16_cls())) {
+            if (!(ensure_dn_step_sig_hold_cls() && ensure_dn_step_st16_cls() && ensure_dn_step_sig_st16_cls() && ensure_dn_step_sig_hold_st16_cls() && ensure_dn_step_sig_wide_st16_cls() && ensure_dn_step_sig_wide_hold_st16_cls() && ensure_dn_step_sig_wide_shuf_st16_cls() && ensure_dn_scan_st16_cls())) {
                 t |> failure("the fused step's hold stamp and the half-state step and scan stamps must compile on a device that compiled the fused step ({cuda_last_error()})")
                 return
             }
@@ -4441,9 +4444,9 @@ def test_cud_dn_family(t0 : T?) {   // nolint:STYLE038 — the family's cells ov
                     requant_oracle(ref.out, 0, nvh * ds, false, q_ref, s_ref)
                     var inscope tok <- [TokMeta(parity = uint(par), dnslot = 0u)]
                     for (arm, half in fixed_array(DnStepArm.q8_out, DnStepArm.f32_out, DnStepArm.sig_f32_out, DnStepArm.sig_hold_f32_out, DnStepArm.q8_out, DnStepArm.f32_out, DnStepArm.sig_f32_out, DnStepArm.sig_hold_f32_out,
-                            DnStepArm.sig_wide_f32_out, DnStepArm.sig_wide_hold_f32_out),
-                            fixed_array(false, false, false, false, true, true, true, true, true, true)) {
-                        let wide = arm == DnStepArm.sig_wide_f32_out || arm == DnStepArm.sig_wide_hold_f32_out
+                            DnStepArm.sig_wide_f32_out, DnStepArm.sig_wide_hold_f32_out, DnStepArm.sig_wide_shuf_f32_out),
+                            fixed_array(false, false, false, false, true, true, true, true, true, true, true)) {
+                        let wide = arm == DnStepArm.sig_wide_f32_out || arm == DnStepArm.sig_wide_hold_f32_out || arm == DnStepArm.sig_wide_shuf_f32_out
                         continue if (wide && ds < 64)   // a head of 32 has no whole row group a thread
                         let sig = wide || arm == DnStepArm.sig_f32_out || arm == DnStepArm.sig_hold_f32_out
                         let name = "dn_step arm {arm}{half ? " over a half state" : ""}"
