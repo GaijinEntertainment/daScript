@@ -1279,6 +1279,48 @@ def test_gpu_resident_hc_micro_pool_room_fails(t : T?) {
     }
 }
 
+//! the trunk alone at q8 under the token table's home `home`, the word found put back and the model dropped: whether the
+//! driver armed, whether its N-row command gathers the rows on the card, and the load's decline or its panic's words
+def private token_table_load(path, home : string) : tuple<armed : bool; gathers : bool; why : string> {
+    var armed = false
+    var gathers = false
+    var why = ""
+    let named_was = token_table_named()
+    set_token_table_(home)
+    try {
+        var tr <- with_mtp_head_path("") {
+            return <- load_model_(path, QuantMode.q8)
+        }
+        armed = moe_gpu_resident_active()
+        gathers = gpu_resident_hc_rows_gather()
+        why = gpu_resident_decline()
+        delete tr
+    } recover {
+        why = this_context().last_exception
+    }
+    set_token_table_(named_was)
+    moe_gpu_drop_model()
+    return (armed = armed, gathers = gathers, why = why)
+}
+
+[test(description = "On micro-qwen4exp's trunk on the CUDA home, whose untied F16 token table a q8 load keeps as fp32 rows with no plane the card gathers off: the table's homes `host` and `auto` arm the driver with the host embedding the rows, and `card` keeps the driver from arming, the load naming the token table and the missing plane")]
+def test_gpu_resident_hc_micro_token_table(t : T?) {
+    own_load("loads the trunk once a home of the token table, each dropped in turn")
+    t |> run("micro-qwen4exp's trunk on the CUDA home: the token table's three homes") @(t : T?) {
+        let path = path_join(models_dir(), MICRO_TRUNK)
+        if (!resident_ready(t, path) || !cuda_home_asked(t)) return
+        for (home in fixed_array("host", "auto")) {
+            let leg = token_table_load(path, home)
+            t |> success(leg.armed, "`{home}`: the driver arms (the load's decline: '{leg.why}')")
+            t |> success(!leg.gathers, "`{home}`: the host embeds the rows - this table has no plane the card gathers off")
+        }
+        let card = token_table_load(path, "card")
+        t |> success(!card.armed, "`card`: the driver does not arm")
+        t |> success(find(card.why, "token table is asked onto the card") >= 0 && find(card.why, "no plane the device gathers off") >= 0,
+            "`card`: ... and the load names the table and the missing plane: '{card.why}'")
+    }
+}
+
 let private MICRO_STOP = 24l   //! the capture cell's checkpoint stop, inside the prompt's one window
 
 [test(description = "On micro-qwen4exp's trunk a checkpoint stop inside the prompt window captures, on the asked home, the n-gram conv ring a window ending at the stop leaves - within a hundredth of its largest magnitude - and the ring the whole window leaves lands outside that bar")]
