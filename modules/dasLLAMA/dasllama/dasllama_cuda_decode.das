@@ -1463,6 +1463,14 @@ def private crd_qsa_args(r : CudRdec; slot, nrows : int64; treg : bool; pos0 : i
         pos0 = uint(pos0), half = uint(r.qsa_half), eps = r.qsa_eps, wscale = 1.0 / sqrt(float(hs)), mscale = r.qsa_mscale, lw = uint(r.qsa_lw))
 }
 
+//! the workgroups of a head-a-lane score launch over `nrows` rows: a row's are the blocks its context can reach, which the
+//! score plane's row - a multiple of the selection's share - runs past; a launched workgroup costs its warps' start even
+//! where it scores nothing
+def private crd_qsa_score_heads_wgs(r : CudRdec; nrows : int64) : int64 {
+    let per = 256l / int64(QSA_SCORE_HEAD_LANES)
+    return nrows * min((r.qsa_seq / r.qsa_ratio + per - 1l) / per, r.qsa_cap / per)
+}
+
 //! the rows' completed blocks pooled into the key planes: the halves, and under FP8 keys the bytes beside them
 def private crd_qsa_pool_enc(r : CudRdec; var s : void?; tok : uint64; var pa : GkQsaArgs; nrows : int64) {
     if (r.qsa_pool8 != 0ul) {
@@ -1502,9 +1510,9 @@ def private crd_qsa_token(r : CudRdec; var s : void?; slot, nrows : int64; tok :
     crd_qsa_pool_enc(r, s, tok, pa, nrows)
     enc_qsa_query_cls(s, fixed_array(r.qsa_proj, tok, r.qsa_gain, r.qsa_freq), pa, nrows * nh)
     if (r.qsa_pool8 != 0ul) {
-        enc_qsa_score_heads_f8_cls(s, fixed_array(r.qsa_proj, tok, r.qsa_pool8, r.qsa_score), pa, (nrows * r.qsa_cap * int64(QSA_SCORE_HEAD_LANES) + 255l) / 256l)
+        enc_qsa_score_heads_f8_cls(s, fixed_array(r.qsa_proj, tok, r.qsa_pool8, r.qsa_score), pa, crd_qsa_score_heads_wgs(r, nrows))
     } elif (cud_alt(CUD_ALT_QSA_SCORE_WIDE) && cud_alt(CUD_ALT_QSA_SCORE_HEADS) && qsa_score_heads_fits(hs, prow)) {
-        enc_qsa_score_heads_cls(s, fixed_array(r.qsa_proj, tok, r.qsa_pool, r.qsa_score), pa, (nrows * r.qsa_cap * int64(QSA_SCORE_HEAD_LANES) + 255l) / 256l)
+        enc_qsa_score_heads_cls(s, fixed_array(r.qsa_proj, tok, r.qsa_pool, r.qsa_score), pa, crd_qsa_score_heads_wgs(r, nrows))
     } elif (cud_alt(CUD_ALT_QSA_SCORE_WIDE) && qsa_score_wide_fits(hs, prow)) {
         enc_qsa_score_wide_cls(s, fixed_array(r.qsa_proj, tok, r.qsa_pool, r.qsa_score), pa, (nrows * r.qsa_cap + 255l) / 256l)
     } else {

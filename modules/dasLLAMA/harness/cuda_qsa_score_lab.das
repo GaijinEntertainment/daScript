@@ -7,7 +7,8 @@ options _dasllama_internal = true
 // scoring the `seen` pooled keys of its own region, over `layers` key planes taken in turn - a launch then reads keys no
 // launch near it left in the card's cache, as a token step's indexer layers do. Microseconds a launch, the best of the
 // chains, by the stamp - the keys as halves, the keys as FP8 bytes - at the asked `seen`, at a row that sees one
-// workgroup's blocks (the launch's floor) and at a row that sees its whole plane.
+// workgroup's blocks (the launch's floor) and at a row that sees every block its context can reach - and for the FP8 keys
+// by the launch: a row's whole score plane, or the context's blocks alone.
 //
 //   DASLLAMA_GPU=1 DASLLAMA_CUDA=1 bin/daslang -jit modules/dasLLAMA/harness/cuda_qsa_score_lab.das -- [--seen 7000] [--rows 16]
 
@@ -30,6 +31,8 @@ struct Args {
     cap : int = 16384
     @clarg_doc = "Blocks a row sees"
     seen : int = 7000
+    @clarg_doc = "Blocks a row's context can reach: the third form launches these alone"
+    ctx_blocks : int = 8192
     @clarg_doc = "Key planes a timed chain takes in turn"
     layers : int = 10
     @clarg_doc = "Launches a timed chain"
@@ -92,7 +95,7 @@ def main : int {
     let dscore = buf_fill(a.rows * a.cap, 0u, s)
     let wgs = int64((a.rows * a.cap * int(QSA_SCORE_HEAD_LANES) + 255) / 256)
     print("{a.rows} rows of {a.cap} blocks, {nh} heads of {hs}, {a.layers} key planes in turn, {wgs} workgroups a launch\n")
-    for (seen in fixed_array(a.seen, 64, a.cap)) {
+    for (seen in fixed_array(a.seen, 64, min(a.ctx_blocks, a.cap))) {
         var toks : array<uint>
         toks |> resize(a.rows * int(QSA_TOK_WORDS))
         for (r in range(a.rows)) {
@@ -100,17 +103,20 @@ def main : int {
             toks[r * int(QSA_TOK_WORDS) + 3] = uint(r)              // ... of its own region
         }
         let dtok = buf_upload(toks, s)
-        for (form in range(2)) {
+        let names = fixed_array("halves", "FP8 bytes", "FP8 bytes, a launch of the context's blocks")
+        for (form in range(3)) {
             let us = cuda_time_best(a.reps) $(i) {
                 var pa = GkQsaArgs(hs = uint(hs), nh = uint(nh), prow = uint(prow), ratio = uint(ratio), cap = uint(a.cap), rows = uint(a.rows), wtok = 1u,
                     treg = 1u, mir_units = 1u, pstride = uint(region), pbase = uint(int64(i % a.layers) * int64(a.rows) * region), wscale = 1.0 / sqrt(float(hs)))
                 if (form == 0) {
                     enc_qsa_score_heads_cls(s, fixed_array(dy, dtok, p16, dscore), pa, wgs)
-                } else {
+                } elif (form == 1) {
                     enc_qsa_score_heads_f8_cls(s, fixed_array(dy, dtok, p8, dscore), pa, wgs)
+                } else {
+                    enc_qsa_score_heads_f8_cls(s, fixed_array(dy, dtok, p8, dscore), pa, int64(a.rows * ((min(a.ctx_blocks, a.cap) + 63) / 64)))
                 }
             }
-            print("{seen} seen blocks a row, the keys as {form == 0 ? "halves" : "FP8 bytes"}: {us:.1f} us a launch\n")
+            print("{seen} seen blocks a row, the keys as {names[form]}: {us:.1f} us a launch\n")
         }
         cuda_mem_free(dtok)
         delete toks

@@ -5113,13 +5113,13 @@ def test_cud_qsa_score_heads(t0 : T?) {
             t |> success(cud_sync(), "qsa_score_heads, {nh} heads: the launch completes ({cuda_last_error()})")
             var inscope got <- buf_download(bufs[3], rows * cap, type<uint>)
             cuda_mem_free(bufs)
-            let off = length([for (i in range(rows * cap)); i; where got[i] != want[i]])
-            t |> equal(off, 0, "qsa_score_heads, {nh} heads: {off} scores differ from the block-a-thread stamp's")
-            let unseen = float_bits_to_uint(-1.0)
+            let unseen = float_bits_to_uint(Y_SENTINEL)   // the stamp writes a seen block's score alone: the selection reads no other
             for (r, p in range(rows), pos) {
                 let seen = (p + 1) / ratio
+                let off = length([for (b in range(seen)); b; where got[r * cap + b] != want[r * cap + b]])
+                t |> equal(off, 0, "qsa_score_heads, {nh} heads: {off} of row {r}'s scores differ from the block-a-thread stamp's")
                 let live = length([for (b in range(cap)); b; where got[r * cap + b] != unseen])
-                t |> equal(live, seen, "qsa_score_heads, {nh} heads: row {r} scores its {seen} seen blocks and no other")
+                t |> equal(live, seen, "qsa_score_heads, {nh} heads: row {r} writes its {seen} seen blocks and no other")
             }
             var distinct : table<uint>
             for (b in range(512)) {
@@ -5236,9 +5236,24 @@ def test_cud_qsa_pool_f8(t0 : T?) {
         enc_qsa_score_heads_f8_cls(s, bufs, pa, wgs)
         t |> success(cud_sync(), "qsa_score_heads_f8 over bytes: the launch completes ({cuda_last_error()})")
         var inscope got <- buf_download(bufs[3], rows * cap, type<uint>)
-        cuda_mem_free(bufs)
         let off = length([for (i in range(rows * cap)); i; where got[i] != want[i]])
         t |> equal(off, 0, "qsa_score_heads_f8: {off} scores differ from the halves stamp's over the same values")
+        cuda_mem_free(bufs[3])
+        bufs[3] = buf_fill(rows * cap, Y_SENTINEL, s)
+        let reach = 512   // a launch of eight workgroups a row: the blocks a context of 2,048 positions reaches
+        enc_qsa_score_heads_f8_cls(s, bufs, pa, int64(rows * reach / 64))
+        t |> success(cud_sync(), "qsa_score_heads_f8 over a context's blocks: the launch completes ({cuda_last_error()})")
+        var inscope near <- buf_download(bufs[3], rows * cap, type<uint>)
+        cuda_mem_free(bufs)
+        let unwritten = float_bits_to_uint(Y_SENTINEL)
+        var noff = 0
+        for (r, p in range(rows), pos) {
+            let seen = (p + 1) / ratio
+            for (b in range(cap)) {
+                noff += near[r * cap + b] != (b < min(seen, reach) ? want[r * cap + b] : unwritten) ? 1 : 0
+            }
+        }
+        t |> equal(noff, 0, "qsa_score_heads_f8, eight workgroups a row: {noff} slots differ - a seen block in reach scores as the whole launch's, every other slot stays unwritten")
         var distinct : table<uint>
         for (b in range(512)) {
             distinct |> insert(got[cap + b])

@@ -575,14 +575,19 @@ class template QsaScoreHeadsCuT {
     }
 
     def qsa_score_heads_body {
-        let e = gl_GlobalInvocationID.x
-        let slot = e / QSA_SCORE_HEAD_LANES
-        let hh = e % QSA_SCORE_HEAD_LANES
-        let row = slot / pa.cap
-        let b = slot - row * pa.cap
+        let span = gl_NumWorkGroups.x / pa.rows   //! the workgroups a row: the launch covers the row's first `span` workgroups of blocks, the blocks a context can reach
+        let row = gl_WorkGroupID.x / span
+        let wb = (gl_WorkGroupID.x - row * span) * (gl_WorkGroupSize.x / QSA_SCORE_HEAD_LANES)
+        let b = wb + gl_LocalInvocationID.x / QSA_SCORE_HEAD_LANES
+        let hh = gl_LocalInvocationID.x % QSA_SCORE_HEAD_LANES
+        let slot = row * pa.cap + b
         let inrow = row < pa.rows
         let pos = inrow ? (pa.wtok != 0u ? tok[row * QSA_TOK_WORDS] : pa.pos0 + row) : 0u
-        let seen = inrow && b < (pos + 1u) / pa.ratio
+        let nseen = inrow ? (pos + 1u) / pa.ratio : 0u
+        if (wb >= nseen) {   // a workgroup past what its row sees scores and writes nothing
+            return
+        }
+        let seen = b < nseen
         var acc = 0.0
         if (seen && hh < pa.nh) {
             let hb = ((pa.row0 + row) * pa.prow + pa.hs) / 4u + hh * (pa.hs / 4u)
@@ -607,8 +612,8 @@ class template QsaScoreHeadsCuT {
         let a1 = subgroupShuffle(acc, (lane + 1u) & 31u)
         let a2 = subgroupShuffle(acc, (lane + 2u) & 31u)
         let a3 = subgroupShuffle(acc, (lane + 3u) & 31u)
-        if (inrow && hh == 0u) {
-            score[slot] = seen ? (((acc + a1) + a2) + a3) * pa.wscale : -1.0
+        if (seen && hh == 0u) {
+            score[slot] = (((acc + a1) + a2) + a3) * pa.wscale
         }
     }
 }
