@@ -13029,3 +13029,36 @@ turn between steps about 100 us against 40; the indexer's selection 19.0 us agai
 refinement over many blocks, where ours is one workgroup a row); the indexer's scores 19.5 against 6.7 (its pooled keys
 are FP8, half our bytes); the indexer attention 58.6 against 54.0 for its gather and its attention; the n-gram gather
 62 us against 21.6.
+
+### The indexer attention's key split by the step's rows, and the selection's histogram (2026-12-11, pod: RTX PRO 6000 Blackwell 96 GB - 188 SMs, NVRTC 13.4, the 2026-12-10 knees; CUDA; `direction-grade`, `out-of-process`)
+
+The entry above's model, test and stopwatches. A plain decode step is 10,403 us (10,609 before these two; SGLang's
+step period 11,061), the run's total 1,251.5 tok/s where the day's first run read 1,203.4.
+
+**The attention ran in waves.** The nvfp4 indexer stamp (`da_attn_nv4m_qsa_cls`) takes 115 registers a thread: two
+blocks of 256 an SM, 376 on the card at once (the server log's occupancy line). The key split is raced over one row
+(`cud_attn_wave_blk` 128: sixteen pieces a group), so a sixteen-row step launched 1,024 workgroups. The launch's time by
+the pieces a group, one capture each (the knee file's wave set by hand):
+
+| Pieces a group | Workgroups a sixteen-row step | us a launch |
+|---|---|---|
+| 16 (the raced split) | 1,024 | 58.5 |
+| 5 (every workgroup resident) | 320 | 40.1 |
+| 3 | 192 | 50.9 |
+
+A step of several rows now takes the pieces that keep its workgroups on the card at once (`crd_attn_step_nsplit`).
+
+**The selection.** `harness/cuda_qsa_select_lab.das` on the pod, sixteen rows of 4,000 seen blocks, keep 512, us a
+launch: a bit a pass 19.7, two bits a pass 17.4, the histogram 9.0; rows that keep every seen block (no search) 2.2.
+In the server the histogram stamp reads 16.9 us (two bits a pass 19.0, a bit a pass 20.7): a served row's scores crowd
+their range, the bar's bin holds more than the rank's sixty-four, and the launch takes the pass search after its
+histogram. Narrowing a full bin through further histograms (three levels, a set of one value the bar) read 24.6 us in
+the server and 14.5 against 11.6 on zen2's lab: not kept. The ties' count ahead of a thread off a subgroup prefix and
+one barrier, where the shared scan walks eighteen, moved nothing: a barrier among idle threads costs next to nothing.
+
+**The mixer uses a sixth of the card.** `hc_mix_one_q8` holds two blocks of 256 an SM (376 resident) and launches the
+64 its passes have tiles for; 81 launches at 14.5 us are 1,175 us of a step, bound by a tile's thread chain.
+
+Cost today, against SGLang's step by section: the indexer attention is ahead (40.1 us against its 54.0); the recurrent
+step 20.2 us against 18.7, the host's turn about 100 us against 40, the selection 16.9 against 7.5, the scores 19.5
+against 6.7 and the n-gram gather 62 against 21.6 stand as the entry above left them.
