@@ -235,6 +235,10 @@ struct Asm {
     //! owner of the frame to complete and clear
     frame_disps : array<int>
     bound_last : int    //! the furthest offset a label was bound to
+    //! a label numbered below this has the state it had noted in
+    //! `undo` before it changes
+    undo_below : int
+    undo : array<tuple<id : int; state : int>>
 }
 
 //! executable memory holding finished code
@@ -768,6 +772,32 @@ def new_label(var a : Asm) : Label {
     return Label(id = length(a.labels) - 1)
 }
 
+//! from here on, a change to a label that exists now is noted, so
+//! `restore_labels` can take it back
+def note_labels(var a : Asm) {
+    a.undo_below = length(a.labels)
+    a.undo |> clear()
+}
+
+//! drops every label made since `note_labels` and gives every earlier
+//! one the state it had then
+def restore_labels(var a : Asm) {
+    var at = length(a.undo) - 1
+    while (at >= 0) {
+        a.labels[a.undo[at].id] = a.undo[at].state
+        at --
+    }
+    a.labels |> resize(a.undo_below)
+    a.undo |> clear()
+}
+
+def private set_label(var a : Asm; id, state : int) {
+    if (id < a.undo_below) {
+        a.undo |> push((id = id, state = a.labels[id]))
+    }
+    a.labels[id] = state
+}
+
 def private read32(a : Asm; at : int) : int =>
     int(uint(a.code[at]) | (uint(a.code[at + 1]) << 8u) | (uint(a.code[at + 2]) << 16u)
         | (uint(a.code[at + 3]) << 24u))
@@ -838,7 +868,7 @@ def bind_to(var a : Asm; l : Label; at : int) {
         patch32(a, fix, at - (fix + 4))
         fix = next
     }
-    a.labels[l.id] = at
+    set_label(a, l.id, at)
     if (at > a.bound_last) {
         a.bound_last = at
     }
@@ -852,7 +882,7 @@ def drop_jump(var a : Asm; target : Label) : bool {
     let field = length(a.code) - 4
     return false if (state >= 0 || field < 1 || -state - 2 != field || a.code[field - 1] != 0xe9u8
                      || a.bound_last > field - 1)
-    a.labels[target.id] = -read32(a, field) - 2
+    set_label(a, target.id, -read32(a, field) - 2)
     a.code |> resize(field - 1)
     return true
 }
@@ -873,7 +903,7 @@ def private rel32(var a : Asm; l : Label) {
         dd(a, uint(state - (at + 4)))
     } else {
         dd(a, uint(-state - 2))
-        a.labels[l.id] = -(at + 2)
+        set_label(a, l.id, -(at + 2))
     }
 }
 

@@ -6038,14 +6038,14 @@ def private mark_of(prog : JitProgram) : BlobMark =>
              frames = length(prog.unwind_frames), ranges = length(prog.unwind_ranges))
 
 //! takes back everything laid down since `mark`, and every label made
-//! since there were `labels`
-def private roll_back(var prog : JitProgram; mark : BlobMark; labels : array<int>) {
+//! since there were `labels` of them
+def private roll_back(var prog : JitProgram; mark : BlobMark; labels : int) {
     prog.a.code |> resize(mark.code)
     prog.a.bound_last = mark.bound
-    for (id in range(length(labels), length(prog.a.labels))) {
+    for (id in range(labels, length(prog.a.labels))) {
         prog.late |> erase(id)
     }
-    prog.a.labels := labels
+    prog.a |> restore_labels()
     prog.wide |> resize(mark.wide)
     prog.text_bytes |> resize(mark.text_bytes)
     prog.map |> resize(mark.map)
@@ -6053,9 +6053,9 @@ def private roll_back(var prog : JitProgram; mark : BlobMark; labels : array<int
     prog.pointers |> resize(mark.pointers)
     prog.unwind_frames |> resize(mark.frames)
     prog.unwind_ranges |> resize(mark.ranges)
-    forget_labels(prog.entries, length(labels))
-    forget_labels(prog.natives, length(labels))
-    forget_labels(prog.texts, length(labels))
+    forget_labels(prog.entries, labels)
+    forget_labels(prog.natives, labels)
+    forget_labels(prog.texts, labels)
 }
 
 //! one go at compiling `fun`; with `call_free` a variable that has no
@@ -6064,7 +6064,8 @@ def private jit_attempt(var prog : JitProgram; var fun : Function?; call_free : 
     let mark = mark_of(prog)
     prog.a |> align(prog.function_align, false)
     let code_size = length(prog.a.code)
-    var labels := prog.a.labels
+    let labels = length(prog.a.labels)
+    prog.a |> note_labels()
     var vis = new JitVisitor(prog = unsafe(addr(prog)))
     var panicked = false
     try {
@@ -6096,7 +6097,7 @@ def private jit_attempt(var prog : JitProgram; var fun : Function?; call_free : 
         }
     }
     if (empty(failed)) {
-        for (id in range(length(labels), length(prog.a.labels))) {
+        for (id in range(labels, length(prog.a.labels))) {
             if (prog.a.labels[id] < -1 && !(prog.late |> key_exists(id))) {
                 failed = "internal error: a label is jumped to and never bound"
             }

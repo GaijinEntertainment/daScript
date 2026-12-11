@@ -184,6 +184,39 @@ def test_no_executable_memory(t : T?) {
     t |> success(refused)
 }
 
+[test(description = "restore_labels drops every label made since note_labels and gives an earlier one the state it had then: a label jumped to twice since has only its earlier jump left to patch, and one bound since is not bound; a second note_labels forgets what the first one noted")]
+def test_restore_labels(t : T?) {
+    var a = Asm()
+    let early = new_label(a)
+    let other = new_label(a)
+    a |> jmp(early)
+    a |> note_labels()
+    let mark = length(a.code)
+    a |> jmp(early)
+    a |> jmp(early)
+    a |> bind(other)
+    let late = new_label(a)
+    a |> jmp(late)
+    a.code |> resize(mark)
+    a |> restore_labels()
+    t |> equal(length(a.labels), 2)
+    t |> success(!(a |> is_bound(other)), "bound since the note")
+    a |> int3()
+    a |> bind(early)
+    t |> equal(length(a.code), 6)
+    t |> success(a.code[1] == 0x01u8 && a.code[2] == 0x00u8 && a.code[3] == 0x00u8
+        && a.code[4] == 0x00u8, "the earlier jump lands on the label")
+    var b = Asm()
+    let ahead = new_label(b)
+    b |> note_labels()
+    b |> jmp(ahead)
+    b |> note_labels()
+    b |> restore_labels()
+    b |> bind(ahead)
+    t |> success(b.code[1] == 0x00u8 && b.code[2] == 0x00u8 && b.code[3] == 0x00u8
+        && b.code[4] == 0x00u8, "the jump made before the second note is still patched")
+}
+
 [test(description = "drop_jump takes back a jump that is the last thing in the code and leaves its label to be bound later; it leaves a jump with a byte after it, one with a label bound after it and one to a label already bound; align pads code that is never reached with int3")]
 def test_drop_jump(t : T?) {
     var a = Asm()

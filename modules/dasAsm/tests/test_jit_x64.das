@@ -879,6 +879,22 @@ def uses_a_string(n : int) : int {
 def calls_interpreted(n : int) : int => uses_a_string(n) * 2 + uses_a_string(n + 1000)
 
 [export, sideeffects]
+def called_early(n : int) : int => n * 3 + 1
+
+[export, sideeffects]
+def calls_early_first(n : int) : int => called_early(n) + 5
+
+[export, sideeffects, no_jit]
+def calls_early_and_fails(n : int) : int {
+    let twice = called_early(n) + called_early(n + 1)
+    let s = "{twice}"
+    return length(s)
+}
+
+[export, sideeffects]
+def calls_early_after(n : int) : int => called_early(n + 2) * 7 + n
+
+[export, sideeffects]
 def dict(var tab : table<string; int>; src : array<string>) : int {
     clear(tab)
     var max_occ = 0
@@ -2087,7 +2103,7 @@ def test_tree(t : T?) {
     release(code)
 }
 
-[test(description = "a struct literal builds in place, and a function that does not compile is rolled back and reached through the interpreter")]
+[test(description = "a struct literal builds in place, and a function that does not compile is rolled back and reached through the interpreter; the calls it made to a function compiled later are forgotten, and the calls made before it and after it still land")]
 def test_struct_literal_and_fallback(t : T?) {
     if (!host_is_x64()) {
         t |> skip("needs an x86-64 host")
@@ -2122,6 +2138,23 @@ def test_struct_literal_and_fallback(t : T?) {
     unsafe(remove_jit(@@make_particle))
     unsafe(remove_jit(@@calls_interpreted))
     release(code)
+    var late = JitProgram()
+    jit_globals(late, this_context())
+    jit_into(t, late, ["calls_early_first"])
+    this_module() |> for_each_function("calls_early_and_fails") $(fun) {
+        t |> success(!empty(jit_function(late, fun)), "a string builder does not compile")
+    }
+    jit_into(t, late, ["calls_early_after", "called_early"])
+    var late_code = jit_install(late, this_context())
+    t |> success(has_jit_fastpath(@@calls_early_first) && has_jit_fastpath(@@calls_early_after)
+        && has_jit_fastpath(@@called_early), "the three that compile run native code")
+    t |> equal(calls_early_first(g_seven), 27)
+    t |> equal(calls_early_after(g_seven), 203)
+    t |> equal(calls_early_and_fails(g_seven), 2)
+    unsafe(remove_jit(@@calls_early_first))
+    unsafe(remove_jit(@@calls_early_after))
+    unsafe(remove_jit(@@called_early))
+    release(late_code)
 }
 
 [test(description = "the dictionary kernel counts strings in a table through the runtime's table index, and an int-keyed table reads and writes in place")]
