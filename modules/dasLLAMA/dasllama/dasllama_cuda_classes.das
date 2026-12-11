@@ -7862,10 +7862,10 @@ class CuTokRouter256 : TokRouterCuT {
     }
 }
 
-let private TOK_ROUTER_SM_THREADS = 1024u   //! the threads of `TokRouterCuT` an SM holds at once
+let private TOK_ROUTER_SM_THREADS = 2048u   //! twice the threads of `TokRouterCuT` an SM holds at once: the rows of two waves
 
-//! the threads a row `TokRouterCuT` takes over `ne` weight rows: 512 where the rows then all sit on the card at once, else
-//! 256 - a launch whose rows run in waves pays a wave's time again, and the narrower block halves the waves
+//! the threads a row `TokRouterCuT` takes over `ne` weight rows: 512 where the rows then run in two waves or fewer, else
+//! 256 - a second wave costs less than a chain twice as long, a third and fourth cost more
 def tok_router_lanes(ne : uint) : uint => ne * 512u <= uint(g_cud.sm_count) * TOK_ROUTER_SM_THREADS ? 512u : 256u
 
 //! `TokRouterCuT`'s launch over the planes [w, x, logits] on the stamp of `half` and of the rows' block size

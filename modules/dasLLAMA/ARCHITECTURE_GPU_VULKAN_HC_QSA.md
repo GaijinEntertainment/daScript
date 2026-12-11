@@ -101,12 +101,14 @@ its indexer projection on `TokRouterCuT`: a workgroup a weight row, a thread one
 row, the column sums in registers. The router GEMV every home stamps (`GkRouterGemv`) is a workgroup of 256 a row, a
 thread walking four words a column at a time, eight columns a launch: 256 rows keep a tenth of a 188-SM card's warps
 busy, and the launch takes as long alone on the card as beside other work. The block is 512 threads a row where the rows
-then all sit on the card at once and 256 where they do not (`tok_router_lanes`): rows past the card's resident threads
-run in waves, a wave's time each. The indexer's scores take a query head a lane (`QsaScoreHeadsCuT`): a block's four
+then run in two waves or fewer and 256 past that (`tok_router_lanes`): rows past the card's resident threads run in
+waves, and a second wave costs less than a chain twice as long. The indexer's scores take a query head a lane (`QsaScoreHeadsCuT`): a block's four
 neighbour lanes each dot one head against the block's key and the first sums them in head order - the block-a-thread
 stamp's score to the bit. The selection finds its bar two bits a pass (`QsaSelectT` under `PAIRS`): a row's selection is
 one workgroup, the bar a workgroup sum a pass, so its time is its passes' barriers and its threads' compares, and three
-integer counts behind one barrier halve the barriers; four bits a pass loses, its fifteen counts costing more than the
-barriers they save. A step of several rows runs a superblock format's picked gate, up and activation in the fused launch
+integer counts a pass halve the passes; four bits a pass loses, its fifteen counts costing more than the passes they
+save. Under `HIST` the passes go: every score takes its place on 2048 even steps under the row's largest, the bin
+where the counts from the top reach the kept count holds the bar, and the bar is that bin's score by rank where the bin
+holds sixty-four or fewer - a fuller bin, a row of ties, takes the pass search. A step of several rows runs a superblock format's picked gate, up and activation in the fused launch
 (`ARCHITECTURE_GPU_SHARED_GEMM.md#moe-gate-up-fused`): the stamp reads a slot's feed off its region record, so every
-row's slots ride it. `DASLLAMA_CUDA_ALT` bits 18 to 21 put the older shapes back.
+row's slots ride it. `DASLLAMA_CUDA_ALT` bits 18 to 22 put the older shapes back.
