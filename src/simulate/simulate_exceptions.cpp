@@ -97,7 +97,7 @@ namespace das {
         auto aa = abiArg;
         auto acm = abiCMRES;
         auto atba = abiThisBlockArg;
-        auto fcd = fastCallDepth; auto fcd2 = framedCallDepth;
+        auto fcd = fastCallDepth; auto fcd2 = framedCallDepth; auto jsf = jitStackFloor;
         char * EP, * SP;
         stack.watermark(EP,SP);
         vec4f vres = v_zero();
@@ -108,7 +108,7 @@ namespace das {
             abiArg = aa;
             abiCMRES = acm;
             abiThisBlockArg = atba;
-            fastCallDepth = fcd; framedCallDepth = fcd2;
+            fastCallDepth = fcd; framedCallDepth = fcd2; jitStackFloor = jsf;
             stack.pop(EP,SP);
             exceptionMessage = ex.what();
             exception = exceptionMessage.c_str();
@@ -124,7 +124,7 @@ namespace das {
             abiArg = aa;
             abiCMRES = acm;
             abiThisBlockArg = atba;
-            fastCallDepth = fcd; framedCallDepth = fcd2;
+            fastCallDepth = fcd; framedCallDepth = fcd2; jitStackFloor = jsf;
             stack.pop(EP,SP);
         }
         throwBuf = JB;
@@ -136,7 +136,7 @@ namespace das {
         auto aa = abiArg;
         auto acm = abiCMRES;
         auto atba = abiThisBlockArg;
-        auto fcd = fastCallDepth; auto fcd2 = framedCallDepth;
+        auto fcd = fastCallDepth; auto fcd2 = framedCallDepth; auto jsf = jitStackFloor;
         char * EP, * SP;
         stack.watermark(EP,SP);
         bool bres = false;
@@ -148,7 +148,7 @@ namespace das {
             abiArg = aa;
             abiCMRES = acm;
             abiThisBlockArg = atba;
-            fastCallDepth = fcd; framedCallDepth = fcd2;
+            fastCallDepth = fcd; framedCallDepth = fcd2; jitStackFloor = jsf;
             stack.pop(EP,SP);
             exceptionMessage = ex.what();
             exception = exceptionMessage.c_str();
@@ -165,7 +165,7 @@ namespace das {
             abiArg = aa;
             abiCMRES = acm;
             abiThisBlockArg = atba;
-            fastCallDepth = fcd; framedCallDepth = fcd2;
+            fastCallDepth = fcd; framedCallDepth = fcd2; jitStackFloor = jsf;
             stack.pop(EP,SP);
         }
         throwBuf = JB;
@@ -189,7 +189,7 @@ namespace das {
         auto aa = abiArg;
         auto acm = abiCMRES;
         auto atba = abiThisBlockArg;
-        auto fcd = fastCallDepth; auto fcd2 = framedCallDepth;
+        auto fcd = fastCallDepth; auto fcd2 = framedCallDepth; auto jsf = jitStackFloor;
         char * EP, * SP;
         stack.watermark(EP,SP);
         vec4f vres = v_zero();
@@ -200,7 +200,7 @@ namespace das {
             abiArg = aa;
             abiCMRES = acm;
             abiThisBlockArg = atba;
-            fastCallDepth = fcd; framedCallDepth = fcd2;
+            fastCallDepth = fcd; framedCallDepth = fcd2; jitStackFloor = jsf;
             stack.pop(EP,SP);
             exceptionMessage = ex.what();
             exception = exceptionMessage.c_str();
@@ -216,7 +216,7 @@ namespace das {
             abiArg = aa;
             abiCMRES = acm;
             abiThisBlockArg = atba;
-            fastCallDepth = fcd; framedCallDepth = fcd2;
+            fastCallDepth = fcd; framedCallDepth = fcd2; jitStackFloor = jsf;
             stack.pop(EP,SP);
         }
         throwBuf = JB;
@@ -230,14 +230,14 @@ namespace das {
 #endif
 
     void WIN_EH_NO_ASAN das_try_recover ( Context * __context__, const callable<void()> & try_block, const callable<void()> & catch_block ) {
-        auto aa = __context__->abiArg; auto acm = __context__->abiCMRES; auto fcd = __context__->fastCallDepth; auto fcd2 = __context__->framedCallDepth;
+        auto aa = __context__->abiArg; auto acm = __context__->abiCMRES; auto fcd = __context__->fastCallDepth; auto fcd2 = __context__->framedCallDepth; auto jsf = __context__->jitStackFloor;
         char * EP, * SP;
         __context__->stack.watermark(EP,SP);
 #if DAS_ENABLE_EXCEPTIONS
         try {
             try_block();
         } catch ( const dasException & ) {
-            __context__->fastCallDepth = fcd; __context__->framedCallDepth = fcd2; //-V1048
+            __context__->fastCallDepth = fcd; __context__->framedCallDepth = fcd2; __context__->jitStackFloor = jsf; //-V1048
             __context__->last_exception = __context__->exception;
             __context__->exception = nullptr;
             catch_block();
@@ -253,7 +253,7 @@ namespace das {
         if ( !das_setjmp(ev) ) {
             try_block();
         } else {
-            __context__->fastCallDepth = fcd; __context__->framedCallDepth = fcd2;
+            __context__->fastCallDepth = fcd; __context__->framedCallDepth = fcd2; __context__->jitStackFloor = jsf;
             __context__->last_exception = __context__->exception;
             __context__->exception = nullptr;
             catch_block();

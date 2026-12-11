@@ -7,7 +7,7 @@ namespace das {
 
     // bump when CodeOfPolicies changes layout or meaning without changing size — a field
     // reorder/repurpose, or an insert that lands in a padding pocket (sizeof can't see those)
-    #define DAS_POLICIES_VERSION    9
+    #define DAS_POLICIES_VERSION    10
 
     // per-binary linkage for the ABI-stamp functions: at -O0 gcc/clang emit them as weak
     // default-visibility symbols, and the dynamic linker would bind every binary to the FIRST
@@ -178,6 +178,7 @@ namespace das {
         bool keep_symbol_tables = false;         // keep usedFunctions and the function/variable indices past the main simulate
         bool promote_shared_unoptimized = false; // src/ast/ARCHITECTURE_SHARED.md#shared-promotion
         /*option*/ uint32_t max_framed_call_depth = 0;  // interpreter only; 0 = unchecked.
+        /*option*/ uint32_t jit_max_stack_size = 0;     // JIT only: bytes of machine stack native code may use; 0 = unchecked.
         /*option*/ bool promote_folded_int_constants = true;
         int32_t compile_threads = 1;             // src/ast/ARCHITECTURE_COMPILE_MODULES.md#compile-dag
         /*option*/ int32_t loop_unroll_cost = 8;  // a loop of known passes unrolls when passes times body statements fits this; 0 = never

@@ -1092,6 +1092,7 @@ namespace das {
             addField<DAS_BIND_MANAGED_FIELD(module_cache)>("module_cache");
             addField<DAS_BIND_MANAGED_FIELD(max_fast_call_depth)>("max_fast_call_depth");
             addField<DAS_BIND_MANAGED_FIELD(max_framed_call_depth)>("max_framed_call_depth");
+            addField<DAS_BIND_MANAGED_FIELD(jit_max_stack_size)>("jit_max_stack_size");
             addField<DAS_BIND_MANAGED_FIELD(keep_symbol_tables)>("keep_symbol_tables");
             addField<DAS_BIND_MANAGED_FIELD(compile_threads)>("compile_threads");
             addField<DAS_BIND_MANAGED_FIELD(loop_unroll_cost)>("loop_unroll_cost");

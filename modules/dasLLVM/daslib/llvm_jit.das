@@ -1011,7 +1011,9 @@ class public LlvmJitVisitor : AstVisitor {
         if (isCmres) {
             wargs |> push(LLVMGetParam(wfunc, 2u)) // cmres
         }
+        let stack_was = build_enter_stack(LLVMGetParam(wfunc, 0u))
         var ret_v = LLVMBuildCall2(g_builder, g_fn_types[(fnmna.impl())], ffunc, wargs, "")
+        build_leave_stack(stack_was, LLVMGetParam(wfunc, 0u))
         if (!result.isVoid) {
             if (isCmres) {
                 LLVMBuildRet(g_builder, cast_ptr_to_vec4f(LLVMGetParam(wfunc, 2u)))
@@ -1173,6 +1175,9 @@ class public LlvmJitVisitor : AstVisitor {
         if (fun.flags.fastCall && g_jit_max_fast_call_depth != 0u) {
             build_enter_fast_call(fun)
         }
+        if (g_jit_max_stack_size != 0u) {
+            build_check_stack(fun)
+        }
         process_function_hints(fun.annotations, fun.arguments, "{fun.name}")
         process_labels(fun.body)
         process_finally(fun.body)
@@ -1191,6 +1196,29 @@ class public LlvmJitVisitor : AstVisitor {
             get_line_info_ptr(fun.at)
         )
         build_jit_runtime_call(g_builder, JitRuntime.jit_enter_fast_call, params)
+    }
+
+    //! with `options jit_max_stack_size`, the wrapper C++ enters by
+    //! says where the machine stack ends for the code under it, unless
+    //! an entry further out did; null with no limit
+    def build_enter_stack(ctx : LLVMOpaqueValue?) : LLVMOpaqueValue? {
+        return null if (g_jit_max_stack_size == 0u)
+        var params = fixed_array(types.ConstI32(uint64(g_jit_max_stack_size)), ctx)
+        return build_jit_runtime_call(g_builder, JitRuntime.jit_enter_stack, params)
+    }
+
+    def build_leave_stack(was, ctx : LLVMOpaqueValue?) {
+        return if (was == null)
+        var params = fixed_array(was, ctx)
+        build_jit_runtime_call(g_builder, JitRuntime.jit_leave_stack, params)
+    }
+
+    def build_check_stack(fun : FunctionPtr) {
+        let message = ("stack overflow, jit_max_stack_size {int64(g_jit_max_stack_size)} exceeded "
+            + "in {fun.name}")
+        var params = fixed_array(get_string_constant_ptr(g_builder, message), get_context_param(),
+            get_line_info_ptr(fun.at))
+        build_jit_runtime_call(g_builder, JitRuntime.jit_check_stack, params)
     }
 
     def build_epilogue {

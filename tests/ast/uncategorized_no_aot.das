@@ -281,6 +281,8 @@ def test_set_policy(t : T?) {
         t |> equal(cop.stack, 65536u)
         t |> equal(set_policy(cop, "max_infer_passes=7"), "")
         t |> equal(cop.max_infer_passes, 7)
+        t |> equal(set_policy(cop, "jit_max_stack_size=65536"), "")
+        t |> equal(cop.jit_max_stack_size, 65536u)
         t |> equal(set_policy(cop, "max_heap_allocated=5000000000"), "")
         t |> equal(cop.max_heap_allocated, 5000000000ul)
         t |> equal(set_policy(cop, "jit_output_path=out/lib"), "")

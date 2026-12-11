@@ -5987,10 +5987,25 @@ def jit_function(var prog : JitProgram; var fun : Function?) : string {
 //! calls it
 def private lay_wrapper(var prog : JitProgram; fun : Function?) {
     prog |> note(MapKind.wrapper, "{fun.name}")
-    let room = prog.win64 ? WIN64_SHADOW : 0
+    let below = prog.win64 ? WIN64_SHADOW : 0
+    let room = below + (prog.stack_size != 0u ? 16 : 0)
     var inscope keep <- host_kept(prog)
     open_small_frame(prog, room, keep)
     prog.a |> mov(CTX, c_reg(prog, 0))
+    let floor = mem(CTX, int(CONTEXT_OFFSET_OF_JIT_STACK_FLOOR))
+    if (prog.stack_size != 0u) {
+        //! the first entry from C++ says where the stack ends for the native
+        //! code under it; an entry further in leaves that alone. Either puts
+        //! back what it found
+        let set = new_label(prog.a)
+        prog.a |> mov(Reg.rax, floor)
+        prog.a |> mov(mem(Reg.rsp, below), Reg.rax)
+        prog.a |> test(Reg.rax, Reg.rax)
+        prog.a |> jcc(Cond.ne, set)
+        prog.a |> lea(Reg.rax, mem(Reg.rsp, -int(prog.stack_size)))
+        prog.a |> mov(floor, Reg.rax)
+        prog.a |> bind(set)
+    }
     prog.a |> mov(ADDR, c_reg(prog, 1))
     if (built_by_address(fun)) {
         prog.a |> mov(native_result(), c_reg(prog, 2))
@@ -6001,6 +6016,10 @@ def private lay_wrapper(var prog : JitProgram; fun : Function?) {
         prog.a |> mov(to, sized(mem(ADDR, 16 * i), bits))
     }
     prog.a |> call(native_of(prog, intptr(fun)))
+    if (prog.stack_size != 0u) {
+        prog.a |> mov(ADDR, mem(Reg.rsp, below))
+        prog.a |> mov(floor, ADDR)
+    }
     if (native_in_rax(fun.result)) {
         //! the interpreter reads the result from xmm0
         prog.a |> movd(Reg.xmm0, Reg.rax)

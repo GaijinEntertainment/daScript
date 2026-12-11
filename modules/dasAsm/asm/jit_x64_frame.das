@@ -342,6 +342,9 @@ struct JitProgram {
     //! nothing counts them
     fast_cap : uint
     framed_cap : uint                   //! the same for calls of functions with a frame
+    //! how many bytes of machine stack native code may use below the
+    //! entry C++ came in at, 0 when nothing checks
+    stack_size : uint
     compiled : array<Function?>
     //! a float3 in memory loads as 16 unaligned bytes instead of 8 + 4:
     //! it reads 4 bytes past the value.
@@ -2378,6 +2381,13 @@ class JitFrame : AstConstVisitor {
         rax_result = native_args >= 0 && native_in_rax(fun.result)
         if (native_args < 0) {
             prog.a |> mov(CTX, ca(0))
+        }
+        if (prog.stack_size != 0u) {
+            //! the floor is zero until a wrapper sets it, and no stack is
+            //! below zero
+            prog.a |> alu(Alu.cmp, Reg.rsp, mem(CTX, int(CONTEXT_OFFSET_OF_JIT_STACK_FLOOR)))
+            prog.a |> jcc(Cond.b, check("stack overflow, jit_max_stack_size " +
+                "{int(prog.stack_size)} exceeded in {fun.name}", fun.at))
         }
         if (by_value) {
             result_home = frame_bytes(16)

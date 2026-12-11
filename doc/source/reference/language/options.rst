@@ -234,6 +234,16 @@ Optimization
        calls unchecked and costs nothing. A body the optimizer folds to a single ``return`` is a fastcall and answers to
        ``max_fast_call_depth`` instead; calls through function pointers, lambdas and class
        methods are not counted by either.
+   * - ``jit_max_stack_size``
+     - int
+     - 0
+     - JIT only. How many bytes of the native stack JIT code may use, counted from where the
+       host enters it; past the limit a function panics with ``stack overflow,
+       jit_max_stack_size <limit> exceeded in <function>``, which ``recover`` can catch,
+       instead of running off the end of the native stack. It stops a recursion through
+       function pointers, lambdas and class methods as well as one by name. Set it below the
+       size of the thread's stack, with room for the runtime functions JIT code calls. ``0``
+       emits no check.
 
 --------------------
 Memory

@@ -98,6 +98,8 @@ def private jit_program(prog : Program?; var ctx : Context) {
         ?? int(prog.policies.max_fast_call_depth))
     jit.framed_cap = uint((prog._options |> find_arg("max_framed_call_depth")) ?as tInt
         ?? int(prog.policies.max_framed_call_depth))
+    jit.stack_size = uint((prog._options |> find_arg("jit_max_stack_size")) ?as tInt
+        ?? int(prog.policies.jit_max_stack_size))
     jit_globals(jit, ctx)
     var compiled = 0
     var kept : array<string>

@@ -214,17 +214,17 @@ correctness required it, and the alternative that was rejected.
   `evalPtr` of a node that throws on it. Rejected alternative: every typed eval on every bound
   call node, which multiplies the extern template instantiations by the eight slots.
 
-- **The fastcall and framed-call depth counters' save and restore at every panic handler** -
-  one 32-bit load each of `Context::fastCallDepth` and `Context::framedCallDepth` at the entry of
-  `SimNode_TryCatch::eval`, its debugger twin, `das_try_recover`
+- **The call-depth counters' and the JIT stack floor's save and restore at every panic
+  handler** - one load each of `Context::fastCallDepth`, `framedCallDepth` and `jitStackFloor`
+  at the entry of `SimNode_TryCatch::eval`, its debugger twin, `das_try_recover`
   (`src/simulate/simulate_exceptions.cpp`, repo root), `jit_try_recover`
   (`src/builtin/jit_runtime.cpp`, repo root) and the `evalWithCatch` / `runWithCatch` family,
-  held across the `setjmp` or `try`, and one store each on the catch path, cap set or not.
-  Correctness requires it because a panic is a longjmp that runs no frame's epilogue, so the
-  checked node's decrement is skipped for every frame between the throw and the handler, and
-  the handler is the only place the counter can be put back (`ARCHITECTURE.md#fastcall-depth-guard`).
-  Rejected alternatives: a save guarded on `maxFastCallDepth != 0` is a branch on the same
-  path for the same load; an RAII guard runs no destructor under longjmp.
+  held across the `setjmp` or `try`, and one store each on the catch path, cap or limit set or
+  not. Correctness requires it because a panic is a longjmp that runs no frame's epilogue: a
+  checked node's decrement and a native entry's floor restore are skipped, and the handler is
+  the only place to put them back (`ARCHITECTURE.md#fastcall-depth-guard`,
+  `ARCHITECTURE_JIT_STACK.md#jit-stack-guard`). Rejected alternatives: a save guarded on the
+  cap or the limit is a branch for the same load; an RAII guard runs no destructor under longjmp.
 
 - **`das_setjmp` / `das_longjmp`** (`misc/platform.h`) - every panic handler arms and fires
   through them. On Darwin they are `_setjmp` / `_longjmp`: the plain `setjmp` saves the signal

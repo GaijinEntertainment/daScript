@@ -92,3 +92,10 @@ is refuted.
   it is native code itself, the calls C++ makes included. The change: the caller tells a
   function of its own blob by its address, reads the native entry from a word laid ahead of
   the wrapper, and calls it with the arguments in their registers.
+
+- **A function with the interpreter's entry alone never sets the stack limit.** With
+  `options jit_max_stack_size`, the wrapper of a function with a native entry says where the
+  machine stack ends; a function with more parameters than registers, or with a parameter of
+  more than 8 bytes, has no wrapper and only checks (`open`, `asm/jit_x64_frame.das`). C++
+  calling such a function first, with no other native entry open, runs it unchecked. The
+  change: its prologue sets the limit when none is set and its ways out put it back.
