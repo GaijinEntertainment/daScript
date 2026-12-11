@@ -249,7 +249,9 @@ def private pre_stack_decode_qwen4exp(t : Model; var s : Session; token, pos : i
     if (pos == 0l) {
         ple_reset(s)
     }
-    hc_init_row(t, s.x, 0l, s.hc_res, 0l)
+    if (!s.device_kv) {   // a device-home session's streams are made on the card, from the row it gathers or the row the driver sends
+        hc_init_row(t, s.x, 0l, s.hc_res, 0l)
+    }
     var tok : int64[1]
     tok[0] = token
     let nprev = long_length(s.ple_prev)

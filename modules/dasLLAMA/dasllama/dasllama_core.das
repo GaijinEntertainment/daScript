@@ -141,6 +141,15 @@ def set_ngram_table(home : string) : bool {
     return set_ngram_table_(home)
 }
 
+def set_token_table(home : string) : bool {
+    //!@nolint
+    //! Name where a model's token table sits for a discrete GPU home's token rows, ahead of the model's load: ``host`` (the
+    //! host embeds each row and sends it), ``card`` (the table's plane on the card, which gathers a row off its token id; a
+    //! load the card gathers no row for fails by name) or ``auto`` (the card where the table's plane fits beside the weights
+    //! and the K/V, else the host). An empty word hands the choice back to the driver's own knob. False for any other word.
+    return set_token_table_(home)
+}
+
 def create_kv_pool(model : Model; page_rows : int64 = 64l; kv_dtype : KVDtype = KVDtype.automatic) : KVPool {
     //! Create a caller-owned PAGED KV pool over ``model``'s cache geometry: sessions over it allocate pages of ``page_rows``
     //! positions on demand instead of the full ``seq_len`` slab, so many sessions share one elastic pool; keep it alive as

@@ -406,17 +406,20 @@ def register_embed_dev_gates(name : string; prefill, decode : EmbedGpuGateFn) {
 def has_embed_dev_prefill_gate(name : string) : bool => key_exists(g_embed_dev_prefill_gates, name)
 
 var private g_embed_dev_batch_gates : table<string; EmbedGpuGateFn>
+var private g_embed_batch_pre_stack : table<string; bool>   //! the batch overrides whose gate answers for a model with a pre-stack step
 
 //! The batch-decode override `name`'s gather gate: while it is the armed batch override, the gate answers whether its batched
 //! step gathers every row off the row's token id itself - the hub then embeds no row, and embeds them all where the step declines
 [arch(at="../ARCHITECTURE_GPU_ASYMMETRIES.md#gpu-asymmetries")]
-def register_embed_batch_gate(name : string; gate : EmbedGpuGateFn) {
+def register_embed_batch_gate(name : string; gate : EmbedGpuGateFn; pre_stack : bool = false) {
     g_embed_dev_batch_gates[name] = gate
+    g_embed_batch_pre_stack[name] = pre_stack
 }
 
-//! a batched step's rows gather on the device: the armed batch override's gate, on a model whose pre-stack steps read no host row
+//! a batched step's rows gather on the device: the armed batch override's gate; a model with a pre-stack step asks only an
+//! override registered for one (`pre_stack`: its driver runs the pre-step off the rows' ids)
 def embed_batch_on_device(t : Model; s : Session; nrows, pos : int64) : bool {
-    return false if (t.blocks.pre_stack_decode != null)
+    return false if (t.blocks.pre_stack_decode != null && !(g_embed_batch_pre_stack?[g_batch_decode_override_name] ?? false))
     let own = g_embed_dev_batch_gates?[g_batch_decode_override_name] ?? default<EmbedGpuGateFn>
     return own != default<EmbedGpuGateFn> && invoke(own, t, s, nrows, pos)
 }

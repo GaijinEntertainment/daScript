@@ -501,6 +501,28 @@ def set_ngram_table_(home : string) : bool {
 
 def public ngram_table_home() : int64 => named_or(g_ngram_table_named, g_env_vulkan.cuda_ngram)
 
+let TOKEN_TABLE_HOST = 0l   //! the token table's home: the host embeds each row and sends it
+let TOKEN_TABLE_CARD = 1l   //! ... the table's plane on the card, which gathers a row off its id; a load the card gathers no row for declines by name
+let TOKEN_TABLE_AUTO = 2l   //! ... the card where the plan finds the plane room and a command gathers off it, else the host
+let private TOKEN_TABLE_WORDS = fixed_array("host", "card", "auto")   //! the homes' words, in the constants' order
+
+var private g_token_table_named = WORD_UNNAMED   //! the home a caller named (`set_token_table_`), else the driver's own pin and knob
+
+//! Name the token table's home for the loads that follow - `host`, `card` or `auto` - or hand the choice back to the driver's
+//! pin and knob with an empty word. False for any other word, the choice left as it stood
+def set_token_table_(home : string) : bool {
+    let named = named_word(home, TOKEN_TABLE_WORDS)
+    return false if (named == WORD_REFUSED)
+    g_token_table_named = named
+    return true
+}
+
+//! the token table's home a caller named, else `unnamed`
+def public token_table_home(unnamed : int64) : int64 => named_or(g_token_table_named, unnamed)
+
+//! the word a caller named for the token table's home, "" where none is named
+def public token_table_named() : string => g_token_table_named >= 0l ? TOKEN_TABLE_WORDS[g_token_table_named] : ""
+
 let QSA_INDEXER_OFF = 0l   //! the QSA indexer's seat on a home with a choice: off, its attention layers attend to every key
 let QSA_INDEXER_ON = 1l    //! ... on: an indexer layer's keys ride the device and its rows attend over the blocks it picks
 let private QSA_INDEXER_WORDS = fixed_array("off", "on")   //! the seats' words, in the constants' order
@@ -1752,6 +1774,16 @@ def public install_rdec_hc_whole(on : bool) {
 }
 
 def public rdec_hc_whole() : bool => g_rdec_hc_whole
+
+var private g_rdec_hc_emb_gather = false
+
+//! Declare that the tier's N-row token command opens a hyper-connection model's streams off rows the card gathers
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-rows-each")]
+def public install_rdec_hc_emb_gather(on : bool) {
+    g_rdec_hc_emb_gather = on
+}
+
+def public rdec_hc_emb_gather_installed() : bool => g_rdec_hc_emb_gather
 
 var private g_rdec_qsa_block_codecs = false
 

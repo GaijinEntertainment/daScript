@@ -3818,7 +3818,7 @@ def private crd_hc_draft_chain(var r : CudRdec; seg : int64; logits_on, gathered
 //! layer's cut ends the segment, and the last segment runs the head mixer into the classifier; under `vrows` the rows are one
 //! stream's verify rows - a recurrent layer's rows on the verify's planes, the side input's in the panel - and the head warms after them
 [arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC_MTP.md#hc-verify-rows")]
-def private crd_hc_chain(var r : CudRdec; seg, nrows : int64; logits_on, unsplit, vrows : bool) {
+def private crd_hc_chain(var r : CudRdec; seg, nrows : int64; logits_on, gathered, unsplit, vrows : bool) {
     var s = g_cud.stream
     let dim = r.dim
     let l0 = seg == 0l ? 0l : r.seg_layer[seg - 1l] + 1l
@@ -3829,7 +3829,11 @@ def private crd_hc_chain(var r : CudRdec; seg, nrows : int64; logits_on, unsplit
             cud_words(s, r.tok, r.ring_tok, int64(CRD_TOK_WORDS))
         }
         cud_words(s, r.in_dev + uint64(CRD_IN_HDR_WORDS * 4), r.cos, r.cos_elems * nrows)
-        cud_words(s, r.in_dev + uint64((int64(CRD_IN_HDR_WORDS) + r.cos_elems * nrows) * 4l), r.x, dim * nrows)
+        if (gathered) {
+            crd_emb_gather(r, s, r.tok + uint64(CRD_IN_ID_WORD * 4), r.x, r.x, nrows, r.emb_scale)
+        } else {
+            cud_words(s, r.in_dev + uint64((int64(CRD_IN_HDR_WORDS) + r.cos_elems * nrows) * 4l), r.x, dim * nrows)
+        }
         var pci = GkHcInitArgs(dim = uint(dim), hc = uint(r.hc_n), rows = uint(nrows))
         enc_hc_init_cls(s, fixed_array(r.x, r.hcres), pci, (nrows * r.hc_n * dim + 255l) / 256l)
     } else {
@@ -4044,8 +4048,9 @@ def private crd_run_cmd(var r : CudRdec; cmd : CrdCmd; seg, nrows : int64; logit
     } elif (cmd == CrdCmd.draft) {
         crd_draft_chain(r, logits_on, gathered, unsplit)
     } elif (r.hc) {
-        verify((cmd == CrdCmd.token || cmd == CrdCmd.verify) && !gathered, "cud decode: the hyper-connection chain runs the split token command and its verify over the host's rows alone")
-        crd_hc_chain(r, seg, nrows, logits_on, unsplit, cmd == CrdCmd.verify)
+        verify(cmd == CrdCmd.token || (cmd == CrdCmd.verify && !gathered),
+            "cud decode: the hyper-connection chain runs the token command and its verify, and gathers the token command's rows alone")
+        crd_hc_chain(r, seg, nrows, logits_on, gathered, unsplit, cmd == CrdCmd.verify)
     } else {
         crd_chain(r, seg, nrows, logits_on, gathered, unsplit, cmd == CrdCmd.verify || cmd == CrdCmd.verify_plain, cmd == CrdCmd.verify)
     }
@@ -5912,7 +5917,7 @@ def cud_rdec_token_n(x : array<float>; cossin : array<float>; ple : array<float>
     verify(nrows >= 2l && nrows <= r.nb, "cud_rdec_token_n: the row count is outside the per-row planes (a one-row step is the one-row command's)")
     verify(long_length(picks) >= nrows && long_length(lrows) >= nrows, "cud_rdec_token_n: fewer pick slots or logits rows than rows")
     verify(long_length(poss) >= nrows && long_length(cnts) >= nrows && long_length(regs) >= nrows, "cud_rdec_token_n: fewer positions, counts or regions than rows")
-    var gathered = r.emb_blk >= 0l && long_length(ids) >= nrows && !r.hc   // the hyper-connection chain opens on the host's rows
+    var gathered = r.emb_blk >= 0l && long_length(ids) >= nrows   // a hyper-connection model's driver names ids where its rows gather on the card
     var all_pick = true
     var maxcnt = 0l
     for (i in range64(nrows)) {
