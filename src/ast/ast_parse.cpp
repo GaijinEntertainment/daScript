@@ -994,7 +994,6 @@ namespace das {
                 // the per-record tables a payload read clears at its end: the header put this
                 // record's file name in the string table, and the next record's header indexes
                 // its own table from empty
-                serializer_read->fieldRefs.clear();
                 serializer_read->clearNodeIds();
                 if ( !serializer_read->quietCache ) logs << "ser: reparsing in place '" << fileName << "' (registers at compile time)\n";
             } else {
@@ -1272,7 +1271,6 @@ namespace das {
                 return true;
             }
             reader.buffer->bufferPos = recordEnd;
-            reader.fieldRefs.clear();
             reader.clearNodeIds();
         }
         return false;

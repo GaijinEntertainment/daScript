@@ -22,6 +22,24 @@ only a debug build streams. Reading takes the bytes straight off the vector
 storage while five are in reach and falls back to a checked byte-at-a-time read at the end of the
 buffer. A field group encodes into one local buffer and writes once.
 
+**Coding.** Inside a record those values do not stream as bytes. Three layers write a record,
+each knowing only the one below it:
+
+- `AstSerializer` (`module_builtin_ast_serialize.cpp`) walks the AST, keeps the record's tables
+  described below and turns every field into a number: a node's distance, a string's or a type's
+  rank among the last 256 used, a line info's few values. Every `DAS_SER_PROFILE` scope it opens
+  is a scope in the coder too.
+- `SerializeBits` (`ast_serialize_bits.h`) packs a group of small fields into one number first.
+- `SerializeCoder` (`ast_serialize_coder.h`, `.cpp`) knows nothing of the AST: it codes numbers,
+  string text and raw bytes inside named scopes. On a corrupt record it reads zeros from then on
+  and reports the error through `error()`, which the serializer checks before it allocates from a
+  read length, before it patches references and when the record ends. The record header in
+  `ast_parse.cpp` stays plain bytes, outside the coder.
+
+The coder writes each number as a variable-length integer, seven bits a byte, the high bit set on
+every byte but the last, and string text and raw bytes as they are. A record starts with the
+coded bytes' length and a raw length of 0; the coded bytes follow.
+
 **Nodes.** Nodes are numbered in the order the record first mentions them, so a new node always
 takes the next free number. A node number streams as its distance back from that next free number,
 plus one: 0 is null, 1 is a new node, 2 the newest node so far, 3 the one before it. A reference to
@@ -59,20 +77,17 @@ das root - a file info's and a module's own - streams as a 0x01 byte and the res
 the separator after the root: `/home/me/daslang/daslib/json.das` streams as `\x01/daslib/json.das`, and the reader puts
 its own das root back in front. A record then names the same files wherever the root is. A
 one-entry cache sits in front of the writer's map, because `LineInfo`s come in runs from one
-file. A `LineInfo` streams as a few bit fields packed into whole bytes (`SerializeBits` in
-`ast_serialize_bits.h`), written against the previous line info of the record. The first two bits
-say how it relates to the previous one:
+file. A `LineInfo` codes as a few values against the previous line info of the record. The first
+says how it relates to the previous one:
 
 - 0, the same line info again - nothing follows;
 - 1, the same line, and the span stays on it - the column's change and the span
   (`last_column - column`) follow;
-- 2, the same file - the line's change, a flag for a one-line span (else the extra line count),
-  the column and the span follow;
+- 2, the same file - the line's change, the extra line count, the column and the span follow;
 - 3, another file - a flag for an empty line info, else the same fields as 2, and the file's
-  number after the packet.
+  number last.
 
-Numbers in the packet are variable-length: a small number takes a few bits, a big one more groups
-of bits. A constant's value streams the same way, as the smallest of six shapes that hold its 16
+A constant's value streams as the smallest of six shapes that hold its 16
 bytes exactly - zero, one 32-bit lane, one lane repeated four times, the low 64 bits, one 64-bit
 half repeated twice, or all four lanes - beside its four flags.
 

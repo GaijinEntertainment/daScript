@@ -121,6 +121,14 @@ namespace das {
         bool    isPublic = false;
     };
 
+    class SerializeCoder;
+
+    constexpr uint32_t serCtxHash ( const char * name ) {
+        uint32_t h = 2166136261u;
+        while ( *name ) h = (h ^ uint8_t(*name++)) * 16777619u;
+        return h;
+    }
+
     struct DAS_CC_API AstSerializer {
         ~AstSerializer ();
         AstSerializer ( SerializationStorage * storage, bool isWriting );
@@ -163,6 +171,13 @@ namespace das {
         FileInfo *          lastWriteFileInfo = nullptr;
         uint32_t            lastWriteFileInfoNumber = 0;
         LineInfo            lineBase;
+        SerializeCoder *    coder = nullptr;
+        SerializeCoder *    coderStore = nullptr;
+        size_t              coderSlot = 0;
+        size_t              coderEnd = 0;
+        uint64_t            coderLimit = 0;
+        vector<uint32_t>    stringMtf;
+        vector<uint32_t>    typeMtf;
         das_hash_map<const TypeDecl *, uint32_t>    writeTypeNodes;
         vector<TypeDecl *>                          readTypes;
         struct TypeShapes {
@@ -218,8 +233,8 @@ namespace das {
         das_hash_map<uint32_t, bool>                writeExternals;
         das_hash_map<uint32_t, void *>              readExternals;
         vector<pair<void *, SerializeNodeId>>       pendingRefs;    // storage of a TT * slot, and the number it waits for
-        // fieldRefs tuple contains: fieldptr, module, structname, fieldname
-        vector<tuple<Structure::FieldDeclarationRef*, Module *, string, string>>       fieldRefs;
+        vector<ExprField *>                         fieldRefs;
+        vector<ExprCallFunc *>                      callNameRefs;
         // parsedModules record: fileName, source content hash, source size, program, thisModule, the collector's require names, the parser's require declarations
         vector<tuple<string, uint64_t, int64_t, ProgramPtr, Module*, vector<string>, vector<RequireDecl>>> parsedModules;
         size_t                                      writtenModules = 0;     // parsedModules already in the stream (writebackModules)
@@ -282,11 +297,13 @@ namespace das {
             // zero-filled "success" on a truncated stream would silently corrupt every
             // field after it - fail like the sized read does (recoverable: the module
             // cache resumes past the record)
+            if ( coder ) { decodeBytes(&data, sizeof(T)); return; }
             if ( !buffer->read(data) ) onReadFailure();
         }
         void read  ( void * data, size_t size );
         [[noreturn]] void onReadFailure ();     // throws dasException ("read overflow")
         __forceinline void write ( const void * data, size_t size ) {
+            if ( coder ) { codeBytes(data, size); return; }
             if ( bufferAsVector ) bufferAsVector->append(data, size);
             else buffer->write(data, size);
         }
@@ -378,9 +395,20 @@ namespace das {
    // Top-level
         AstSerializer & operator << ( Module & module );
         AstSerializer & serializeModule ( Module & module, bool already_exists );
+        void beginCoder ();
+        void endCoder ();
+        void dropCoder ();
+        void codeBytes ( const void * data, size_t size );
+        void decodeBytes ( void * data, size_t size );
+        void putCoded ( uint64_t value );
+        uint64_t getCoded ();
+        void ctxEnterImpl ( uint32_t name );
+        void ctxLeaveImpl ();
+        void ctxEnter ( uint32_t name ) { if ( coder ) ctxEnterImpl(name); }
+        void ctxLeave () { if ( coder ) ctxLeaveImpl(); }
 
         static constexpr uint32_t getVersion () {
-            return 327;   // 327: SideEffects::mayNotEnd in a function's sideEffectFlags
+            return 328;
         }
 
         void serializeProgram ( ProgramPtr program, ModuleGroup & libGroup ) noexcept;
@@ -534,18 +562,25 @@ namespace das {
         uint64_t builtinHash ( Module * m );
     };
 
+    struct SerContextScope {
+        AstSerializer & ser;
+        SerContextScope ( AstSerializer & s, uint32_t name ) : ser(s) { ser.ctxEnter(name); }
+        ~SerContextScope () { ser.ctxLeave(); }
+    };
+    #define DAS_SER_PROFILE_CAT2(a,b)   a##b
+    #define DAS_SER_PROFILE_CAT(a,b)    DAS_SER_PROFILE_CAT2(a,b)
 #if DAS_SERIALIZE_PROFILE
     struct SerProfileScope {
         AstSerializer & ser;
         SerProfileScope ( AstSerializer & s, const char * name ) : ser(s) { ser.profBegin(name); }
         ~SerProfileScope () { ser.profEnd(); }
     };
-    #define DAS_SER_PROFILE_CAT2(a,b)   a##b
-    #define DAS_SER_PROFILE_CAT(a,b)    DAS_SER_PROFILE_CAT2(a,b)
-    #define DAS_SER_PROFILE(ser, name)  das::SerProfileScope DAS_SER_PROFILE_CAT(_serProfScope_, __LINE__)((ser), (name))
+    #define DAS_SER_PROFILE_HASHED(ser, name, hash)  das::SerProfileScope DAS_SER_PROFILE_CAT(_serProfScope_, __LINE__)((ser), (name)); \
+                                        das::SerContextScope DAS_SER_PROFILE_CAT(_serCtxScope_, __LINE__)((ser), (hash))
 #else
-    #define DAS_SER_PROFILE(ser, name)
+    #define DAS_SER_PROFILE_HASHED(ser, name, hash)  das::SerContextScope DAS_SER_PROFILE_CAT(_serCtxScope_, __LINE__)((ser), (hash))
 #endif
+    #define DAS_SER_PROFILE(ser, name)      DAS_SER_PROFILE_HASHED(ser, name, (std::integral_constant<uint32_t, das::serCtxHash(name)>::value))
 
     struct DAS_CC_API ModuleFileCache {
         enum class ReadVerdict {
