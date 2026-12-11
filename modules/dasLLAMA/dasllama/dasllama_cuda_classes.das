@@ -55,7 +55,6 @@ let CUD_ALT_ROUTER_NC16 = 262144l   //! `cuda_alt` bit 18: a routed layer's toke
 let CUD_ALT_EGU_ROWS = 524288l   //! `cuda_alt` bit 19: a step of several rows runs a superblock format's picked gate, up and activation in the one fused launch (`crd_moe_slot_rows`)
 let CUD_ALT_QSA_PROJ_COLS = 1048576l   //! `cuda_alt` bit 20: a token step's indexer projection reads its rows once for every token row, on the router GEMV's sixteen-column f16 stamp (`crd_qsa_proj_rows`)
 let CUD_ALT_SHARED_AFTER_PICKS = 2097152l   //! `cuda_alt` bit 21: the shared expert's side stream forks after the router and the top-k, beside the picked experts alone (`crd_hc_routed`)
-let CUD_ALT_QSA_SELECT_DIGITS = 4194304l   //! `cuda_alt` bit 22: the indexer's selection finds its bar four bits a pass (`cud_qsa_select_enc`)
 let CUD_ALT_DN_STEP_WIDE = 131072l   //! `cuda_alt` bit 17: the recurrent step reading a half state eight elements a load (`crd_enc_dn_step`)
 
 //! whether the alternate shape `bit` of `cuda_alt` is asked
@@ -578,26 +577,6 @@ class CuQsaSelect : QsaSelectT {
     [cuda_kernel(local_size_x = 256, name = "qsa_select_cls_cuda")]
     def run {
         qsa_select_body()
-    }
-}
-
-//! ... its bar found four bits a pass (`DIGITS`)
-[cuda_dispatch(name = "qsa_select_dig_cls", grid = "wgs", params = "wgs : int64")]
-class CuQsaSelectDig : QsaSelectT {
-    override DIGITS = true
-
-    [cuda_kernel(local_size_x = 256, name = "qsa_select_dig_cls_cuda")]
-    def run {
-        qsa_select_body()
-    }
-}
-
-//! the rows' masks off their scores on the stamp the lab bit names
-def cud_qsa_select_enc(var s : void?; bufs : uint64 const[3]; var pc : GkQsaArgs; wgs : int64) {
-    if (cud_alt(CUD_ALT_QSA_SELECT_DIGITS)) {
-        enc_qsa_select_dig_cls(s, bufs, pc, wgs)
-    } else {
-        enc_qsa_select_cls(s, bufs, pc, wgs)
     }
 }
 
