@@ -1433,7 +1433,7 @@ class IntrinFp4 {
         mma_frag_set(hb, 1, cvt_e4m3x2_f16x2(fp8_tile_pair(hg, 8u + 2u * ht, 7u, 5u)))
         mma_frag_set(hb, 2, cvt_e4m3x2_f16x2(fp8_tile_pair(hg + 8u, 2u * ht, 7u, 5u)))
         mma_frag_set(hb, 3, cvt_e4m3x2_f16x2(fp8_tile_pair(hg + 8u, 8u + 2u * ht, 7u, 5u)))
-        var hzero : coopmatAcc_f32_16x16
+        let hzero : coopmatAcc_f32_16x16
         let hf = coopmatMulAdd(ha, hb, hzero)
         coopmatStore(hf, o, int(FP4_O_F16), 16, 0)
         marks[lane] = 0x5Au8
