@@ -97,6 +97,15 @@ own check and keeps its pass on the CPU. `cud_dev_zeroed` counts the allocations
 routed model with experts on the host uploads (`pf_ones`, `pf_ident`) checked by its handles, no count seeing an
 upload - and a window whose planes are missing refuses by name (`crd_pf_ready`): no kernel launches over a null plane. Where a prompt's window planes ride the cache ring (`cud_ring_window_wanted`), the arm takes none: the planes are carved off the ring's tails, which the first prompt takes (`crd_window_hold`), and what the tails cannot hold takes device room of its own.
 
+### A trimmed lane's token table is touched at load {#token-table-page-touch}
+
+**The load of a trimmed lane reads one byte of every page of its token table's two planes** (`touch_token_table` over
+`embq` and `embs`, the span walk and the job count of the n-gram table's touch, `#ngram-page-touch`). A step whose rows the
+host embeds reads each token's row off a random page of the mapped table, and a page no read has reached is a read off the
+disk: sixteen rows a step cost 400 to 590 us a step in a server's first minute and 50 by its third (`PERF_LEDGER.md`, the
+2026-12-11 pod entry on the step's host time), against 12 once the pages stand. A lane whose table the card gathers reads
+the same pages once, at its arm.
+
 ### A mapped n-gram table's pages are touched at load {#ngram-page-touch}
 
 **The load reads one byte of every page of a mapped n-gram table, so the table's pages stand in the
