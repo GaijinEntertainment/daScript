@@ -1454,6 +1454,18 @@ def private crd_qsa_args(r : CudRdec; slot, nrows : int64; treg : bool; pos0 : i
         pos0 = uint(pos0), half = uint(r.qsa_half), eps = r.qsa_eps, wscale = 1.0 / sqrt(float(hs)), mscale = r.qsa_mscale, lw = uint(r.qsa_lw))
 }
 
+//! the token rows' indexer projection, the first `ne` outputs of a row into `qsa_proj` rows `ne` apart: every output's weights
+//! read once for all the rows on the router GEMV's f16 stamp where the rows' base sits on its word pairs, else an output of a
+//! row a workgroup (`QsaProjT`)
+def private crd_qsa_proj_rows(r : CudRdec; var s : void?; var pa : GkQsaArgs; nrows, ne : int64) {
+    if (cud_alt(CUD_ALT_QSA_PROJ_COLS) && gk_half_pairs(r.dim, int64(pa.wbase))) {
+        var pcr = GkRouterArgs(ne = uint(ne), dim = uint(r.dim), woff = pa.wbase, obase = 0u, ncols = uint(nrows))
+        cud_router_f16_wide_enc_cols(s, fixed_array(r.qsa_w, r.xb, r.qsa_proj, r.norms), pcr, ne)
+        return
+    }
+    enc_qsa_proj_cls(s, fixed_array(r.xb, r.qsa_w, r.qsa_proj), pa, nrows * ne)
+}
+
 [arch(at="../ARCHITECTURE_GPU_VULKAN_HC_QSA.md#hc-qsa")]
 def private crd_qsa_token(r : CudRdec; var s : void?; slot, nrows : int64; tok : uint64; keys_only : bool = false) {
     let hs = r.qsa_hs
@@ -1463,12 +1475,12 @@ def private crd_qsa_token(r : CudRdec; var s : void?; slot, nrows : int64; tok :
     if (keys_only) {   // a row's key leads its projected row: the key's outputs alone, the rows packed a key apart
         var pk = pa
         pk.prow = uint(hs)
-        enc_qsa_proj_cls(s, fixed_array(r.xb, r.qsa_w, r.qsa_proj), pk, nrows * hs)
+        crd_qsa_proj_rows(r, s, pk, nrows, hs)
         enc_qsa_store_cls(s, fixed_array(r.qsa_proj, tok, r.qsa_raw), pk, (nrows * hs + 255l) / 256l)
         enc_qsa_pool_cls(s, fixed_array(r.qsa_raw, tok, r.qsa_gain, r.qsa_freq, r.qsa_pool), pa, nrows)
         return
     }
-    enc_qsa_proj_cls(s, fixed_array(r.xb, r.qsa_w, r.qsa_proj), pa, nrows * prow)
+    crd_qsa_proj_rows(r, s, pa, nrows, prow)
     enc_qsa_store_cls(s, fixed_array(r.qsa_proj, tok, r.qsa_raw), pa, (nrows * hs + 255l) / 256l)
     enc_qsa_pool_cls(s, fixed_array(r.qsa_raw, tok, r.qsa_gain, r.qsa_freq, r.qsa_pool), pa, nrows)
     enc_qsa_query_cls(s, fixed_array(r.qsa_proj, tok, r.qsa_gain, r.qsa_freq), pa, nrows * nh)
@@ -2610,6 +2622,11 @@ def private crd_g4_comb_args(r : CudRdec; L : CudLayer) : GkMoeCombArgs =>
 //! the router GEMV over the rows' logits: the stored normed rows, or (the gemma-4 form) x under its own rms and the router scale row
 def private crd_router_rows(r : CudRdec; var s : void?; L : CudLayer; nrows : int64) {
     let nr = uint(nrows)
+    if (!L.moe_g4 && nr > GEMV_COL_TILE && cud_alt(CUD_ALT_ROUTER_GEMM) && ensure_router_gemm_half_cls()) {   // the window's tiles over the stored normed rows: the logits land a row `ner` apart, the GEMV's layout
+        var pcg = RouterGemmArgs(npos = nr, ne = uint(r.ner), dim = uint(r.dim), woff = uint(L.router_slot * r.ner * r.dim))
+        enc_router_gemm_half_cls(s, fixed_array(r.router, r.xb, r.moe_dlog), pcg, router_gemm_wgs(nrows, r.ner))
+        return
+    }
     var pcr = GkRouterArgs(ne = uint(r.ner), dim = uint(r.dim), woff = uint(L.router_slot * r.ner * r.dim), obase = 0u, ncols = nr,
         norm_on = L.moe_g4 ? 1u : 0u, nwoff = uint(L.n_router), eps = r.eps)
     cud_router_half_enc_cols(s, fixed_array(r.router, L.moe_g4 ? r.x : r.xb, r.moe_dlog, r.norms), pcr, r.ner)

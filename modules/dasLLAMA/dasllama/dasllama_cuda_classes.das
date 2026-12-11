@@ -53,6 +53,8 @@ let CUD_ALT_HEAD_SIDE = 32768l   //! `cuda_alt` bit 15: the recurrent head's bet
 let CUD_ALT_QSA_SIDE = 65536l    //! `cuda_alt` bit 16: an indexer layer's key chain on a side stream beside its q, k and v (`crd_attn_layer`)
 let CUD_ALT_ROUTER_NC16 = 262144l   //! `cuda_alt` bit 18: a routed layer's token router takes sixteen rows in one launch (`cud_router_half_enc_cols`)
 let CUD_ALT_EGU_ROWS = 524288l   //! `cuda_alt` bit 19: a step of several rows runs a superblock format's picked gate, up and activation in the one fused launch (`crd_moe_slot_rows`)
+let CUD_ALT_QSA_PROJ_COLS = 1048576l   //! `cuda_alt` bit 20: a token step's indexer projection reads its rows once for every token row, on the router GEMV's sixteen-column f16 stamp (`crd_qsa_proj_rows`)
+let CUD_ALT_ROUTER_GEMM = 2097152l   //! `cuda_alt` bit 21: a routed layer's token router over more rows than the GEMV's column tile runs on the window's router GEMM (`crd_router_rows`)
 let CUD_ALT_DN_STEP_WIDE = 131072l   //! `cuda_alt` bit 17: the recurrent step reading a half state eight elements a load (`crd_enc_dn_step`)
 
 //! whether the alternate shape `bit` of `cuda_alt` is asked
@@ -7679,7 +7681,29 @@ class CuRouterGemvHalf16 : RouterGemvT {
     }
 }
 
-let private CUD_ROUTER_WIDE_TILE = 16u   //! the columns `router_gemv_half16_cls` takes a launch
+let private CUD_ROUTER_WIDE_TILE = 16u   //! the columns the sixteen-column router stamps take a launch
+
+//! the f16 pairs' router GEMV on sixteen columns a launch: full-range x (`router_gemv_f16_cls`'s form)
+[cuda_dispatch(name = "router_gemv_f16x16_cls", grid = "ne", params = "ne : int64")]
+class CuRouterGemvF16x16 : RouterGemvT {
+    typedef KT = uint
+    typedef XT = float
+    override VW = 2u
+    override NC = 16
+
+    [cuda_kernel(local_size_x = 256, name = "router_gemv_f16x16_cls_cuda")]
+    def run {
+        router_body()
+    }
+}
+
+//! the f16 pairs' router GEMV over `pc.ncols` columns in tiles of sixteen
+[arch(at="../ARCHITECTURE_GPU_VULKAN_NROW.md#nrow-col-tiles")]
+def cud_router_f16_wide_enc_cols(var s : void?; bufs : uint64 const[4]; var pc : GkRouterArgs; ne : int64) {
+    each_col_tile(pc, max(pc.ncols, 1u), CUD_ROUTER_WIDE_TILE) $ {
+        enc_router_gemv_f16x16_cls(s, bufs, pc, ne)
+    }
+}
 
 [arch(at="../ARCHITECTURE_GPU_VULKAN_NROW.md#nrow-col-tiles")]
 def cud_router_half_enc_cols(var s : void?; bufs : uint64 const[4]; var pc : GkRouterArgs; ne : int64) {
