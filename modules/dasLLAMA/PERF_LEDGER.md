@@ -12840,3 +12840,73 @@ Footprint, the pool's size at one session (`REVIEW_MEMORY.md`'s pair): the same 
 `--states f16`, `--windows 4`, each under `/usr/bin/time -l` after a pass that paid the JIT compile, two runs an arm. Peak
 memory footprint 31,083.7 and 31,083.8 MB at f32, 30,989.8 and 30,993.6 MB at f16 - a session's three state regions as
 halves; the four windows' scored steps 8.45 s at f32 and 8.34 s at f16.
+
+### The decode step's host time under the server test (2026-12-11, pod: RTX PRO 6000 Blackwell 96 GB - 188 SMs, NVRTC 13.4, the 2026-12-10 knees; CUDA; `direction-grade`, `out-of-process`)
+
+Qwen4-35B-A3B NVFP4, `harness/load_bench.das --agents 16 --minutes 3 --seed 1`, 16 streams of 32,768, drafting off, greedy,
+the indexer's seat on, an nvfp4 K/V mirror, the same pod as the entry above. Every row of ours is one run of the server under
+its own stopwatch: `DASLLAMA_NOISY=1` (the tick report), `JOBQUE_PROFILING=1` (the engine's sections, the JIT cache bypassed)
+and `DASLLAMA_GPU_DEC_CLOCK=1`. A plain tick is a tick that ran one decode step and nothing else - no admission, no prompt
+work (`[tickprof plain]`); its parts are means over twenty-nine five-second windows. The totals are the client's, and one
+run's total moves about 1% between runs of one commit.
+
+| Commit, what changed | Generated tok/s | Plain tick: step | pump | flush | between ticks | Host embed | Row prep |
+|---|---|---|---|---|---|---|---|
+| `e7a87d4429` (master `4b3ba1bd54` + the stopwatch), file cache dropped | 1,163.5 | 11,563 | 50 | 45 | 5 | 270 | 28 |
+| the same, file cache warm | 1,186.8 | 11,342 | 50 | 52 | 9 | 14 | 27 |
+| `6d7707a0df`, the token table touched at load, file cache dropped | 1,184.8 | 11,372 | 51 | 44 | 3 | 16 | 28 |
+| `aa3016884c`, the N-row command's rows gathered on the card | 1,193.5 | 11,282 | 50 | 43 | 4 | 4 | 21 |
+| `1383bdde89`, the poll that does not wait, the delta chunk printed once a stream, the heaps looked at once a second | 1,200.2 | 11,265 | 0 | 39 | 9 | 6 | 19 |
+
+Microseconds a plain tick; the step is the scheduler's whole step, the card's wait inside it. On the last row the decode
+clock reads the card's wait at 11,204 and the launch call at 4 (141 lines of 64 tokens), so the host holds about 105 us of an
+11,313 us tick: the flush 39, the row prep 19, between ticks 9, sampling 6, the rope rows 6, the rest in pieces under 3.
+
+**The host embedded its rows off a cold mapping.** A hyper-connection model's step embedded sixteen rows on the host, each
+off the trimmed image's mapped token table (`embq`), and a row no read had reached came off the disk: 400 to 590 us a tick
+in a run's first forty seconds, 50 to 90 by its last thirty, 270 over the run. The run script drops the file cache ahead
+of every run of ours, so every server-test total of ours above this entry carries it, about 2%. The touch reads 515 MB in
+181 ms at load (`ARCHITECTURE_ENGINE_MEMORY.md#token-table-page-touch`); with the rows gathered on the card
+(`ARCHITECTURE_GPU_VULKAN_HC.md#hc-rows-each`) the step is 60 to 90 us shorter again, more than the host sections it drops,
+the 128 KB of rows no longer crossing a step.
+
+**A timed wait of zero parks the thread.** The tick's look at the front's channel was `pop_with_timeout_clone(0)`, a
+condition wait that cost 50 us on every tick with nothing to read; `try_pop_clone` costs none that the stopwatch shows.
+
+**The heaps' statistics walk the heap.** `heap_total_allocated` and `string_heap_total_allocated` walk every chunk and every
+big allocation of a persistent heap. The loop's collection check read them on every pass once a minute had gone by since
+the last collection, until one ran: 460 to 550 us between two ticks from the window that minute ended in, 830 at idle, on a
+9 GB heap. A run that collected every minute never showed it, and the leaner delta chunk, which fragments the string heap
+more slowly, did: the run at `4810096928` read 182 us between ticks over its windows and 1,146.6 tok/s. One look a second
+ends it.
+
+**The stream interval.** At `1383bdde89`, the flush alone by the interval (`stream_interval`, a stream's tokens leaving as
+one SSE event while every stream slot is busy):
+
+| Interval | Flush, us a plain tick | Step | Generated tok/s |
+|---|---|---|---|
+| 1 | 39 | 11,265 | 1,200.2 |
+| 4 | 14 | 11,268 | 1,187.9 |
+| 16 | 8 | 11,273 | 1,202.6 |
+
+The 25 us an interval of 4 saves is 0.2% of the tick, under what the totals resolve. A token's event costs the engine thread
+about 2.4 us at interval 1 - a string for its text, the chunk's two halves around it, a push to the front.
+
+**SGLang's side of the same questions** (`1aa4540dc6`, its recipe in
+`ARCHITECTURE_MEASUREMENT_REFERENCE_ROWS.md#server-test-third-party`; `external`: an Nsight Systems capture with
+`--cuda-graph-trace=graph`, 20 s from second 80 of the same test). Its decode step's period, one graph launch to the next
+with nothing between, is 11.06 ms at the median (p10 10.50, p90 11.67) over 1,289 steps, 71.3% of the capture's wall, the run
+at 1,092.4 tok/s. By its source it queues step N+1 ahead of reading step N's tokens, the next step's ids gathered on the
+card, and its one wait is a 128-byte copy's event; it sends every token as its own SSE event (400 events for 400 tokens a
+stream, at one stream and at sixteen), formatted in two other processes. A client counting events on short fresh prompts,
+400 tokens a stream, reads the gap between two tokens' events:
+
+| Streams | SGLang, median ms | Ours `738fc24441`, median ms |
+|---|---|---|
+| 1 | 5.9 | 4.7 |
+| 16 | 9.6 | 10.0 |
+
+Cost today: against SGLang's 11,061 us step ours is 11,313, 2.3% behind - 188 us of it on the card, where the recurrent step
+alone is 0.24 to 0.38 ms behind theirs, and about 65 on the host. The fix that would take the host's part to theirs is their
+order, the next step queued ahead of this one's read; the N-row command has no such form (`followup_cuda.md` row 48 names
+the rows' side of it).

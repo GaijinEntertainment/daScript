@@ -272,7 +272,7 @@ no default stands in for it. An argument no flag claims - a flag and its value p
      - Default reply token budget when a request omits ``max_tokens`` (clamped to ``--ctx`` per request)
    * - ``--stream-interval``
      -
-     - ``1``
+     - ``4``
      - The most decode steps a streamed reply's tokens wait to leave as one SSE event while every stream slot is busy (config key ``stream_interval``); 1 sends each token alone. A turn's first token and its end never wait, and a server with a free stream slot sends every token as it is made.
    * - ``--streams``
      - ``-s``

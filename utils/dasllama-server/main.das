@@ -46,7 +46,7 @@ require strings                 // to_lower / starts_with (pick_quant's file-qua
 require daslib/strings_boost    // join
 require ../common/text_lines.das   // split_trimmed: the comma-separated translate key
 
-let STREAM_INTERVAL_DEFAULT = 1   //! the `stream_interval` key's value when neither the config nor the command line names it
+let STREAM_INTERVAL_DEFAULT = 4   //! the `stream_interval` key's value when neither the config nor the command line names it
 
 [CommandLineArgs]
 struct ServerArgs {
@@ -126,7 +126,7 @@ struct ServerArgs {
     max_tokens : int
 
     @clarg_name = "stream-interval"
-    @clarg_doc = "The most decode steps a streamed reply's tokens wait to leave as one SSE event while every stream slot is busy (default 1; 1 sends each token alone). A turn's first token and its end never wait, and a server with a free stream slot sends every token as it is made"
+    @clarg_doc = "The most decode steps a streamed reply's tokens wait to leave as one SSE event while every stream slot is busy (default 4; 1 sends each token alone). A turn's first token and its end never wait, and a server with a free stream slot sends every token as it is made"
     stream_interval : int = STREAM_INTERVAL_DEFAULT
 
     @clarg_short = "s"
