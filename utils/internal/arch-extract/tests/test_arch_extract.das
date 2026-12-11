@@ -203,11 +203,13 @@ def test_nested_sections(t : T?) {
         let doc = fread(path_join(out_dir, "base/ARCHITECTURE.md"))
         var hits = 0
         var from = 0
-        while (true) {
-            let at = find(doc, "\{#child\}", from)
-            break if (at < 0)
-            hits ++
-            from = at + 1
+        peek_data(doc) $(d) {
+            while (true) {
+                let at = find(d, "\{#child\}", from)
+                break if (at < 0)
+                hits ++
+                from = at + 1
+            }
         }
         t |> equal(hits, 1, "the nested anchor is declared exactly once\n{doc}")
         t |> success(find(doc, "child body") >= 0, "and its section rides inside the parent's\n{doc}")

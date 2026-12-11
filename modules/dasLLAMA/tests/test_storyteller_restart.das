@@ -84,10 +84,12 @@ def private held_rail(restart_on_sentence, restart_on_clip, max_frames : int) : 
 
 def private count_of(hay, needle : string) : int {
     var n = 0
-    var at = find(hay, needle)
-    while (at >= 0) {
-        n++
-        at = find(hay, needle, at + length(needle))
+    peek_data(hay) $(d) {
+        var at = find(d, needle)
+        while (at >= 0) {
+            n++
+            at = find(d, needle, at + length(needle))
+        }
     }
     return n
 }

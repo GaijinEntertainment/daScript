@@ -96,11 +96,13 @@ def test_cpp_grep_usage_dedup(t : T?) {
         var count = 0
         var pos = 0
         let needle = "TextWriter::~TextWriter()"
-        while (true) {
-            let i = find(text, needle, pos)
-            if (i < 0) break
-            count++
-            pos = i + length(needle)
+        peek_data(text) $(d) {
+            while (true) {
+                let i = find(d, needle, pos)
+                if (i < 0) break
+                count++
+                pos = i + length(needle)
+            }
         }
         t |> equal(count, 1, "destructor line should appear exactly once after dedup")
     }

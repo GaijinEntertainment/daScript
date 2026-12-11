@@ -260,10 +260,12 @@ def test_standalone_emit(t : T?) {   // nolint:STYLE038 - flat list of emit subc
             let after = slice(source, alloc_at + length(alloc_marker), length(source))
             let declared = to_int(slice(after, 0, find(after, "/*")))
             var rows = 0
-            var at = find(source, ", FunctionInfo(\"")
-            while (at >= 0) {
-                rows++
-                at = find(source, ", FunctionInfo(\"", at + 1)
+            peek_data(source) $(d) {
+                var at = find(d, ", FunctionInfo(\"")
+                while (at >= 0) {
+                    rows++
+                    at = find(d, ", FunctionInfo(\"", at + 1)
+                }
             }
             t |> equal(rows, declared, "the table is sized by exactly the rows it fills, foreign rows included")
             t |> success(rows >= 4, "the foreign function, its class's method, ctor and finalizer are rows: {rows}")
@@ -299,10 +301,12 @@ def test_standalone_emit(t : T?) {   // nolint:STYLE038 - flat list of emit subc
         let instance = emitted_name(source, "_Func_standalone_gen_modTicktwiceTick")
         t |> success(!empty(instance), "the generic instance is emitted")
         var headers = 0
-        var at = find(source, " {instance} ( Context")
-        while (at >= 0) {
-            headers++
-            at = find(source, " {instance} ( Context", at + 1)
+        peek_data(source) $(d) {
+            var at = find(d, " {instance} ( Context")
+            while (at >= 0) {
+                headers++
+                at = find(d, " {instance} ( Context", at + 1)
+            }
         }
         t |> equal(headers, 2, "the instance is declared once and defined once, whichever module's copy won")
         let dep_body = emitted_body(source, "dep_use_")

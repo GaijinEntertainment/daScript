@@ -168,11 +168,13 @@ def private describe_count(expr : Expression?; needle : string) : int {
     var n = 0
     var i = 0
     let nl = length(needle)
-    while (true) {
-        let p = s |> find(needle, i)
-        if (p < 0) break
-        n ++
-        i = p + nl
+    peek_data(s) $(d) {
+        while (true) {
+            let p = d |> find(needle, i)
+            if (p < 0) break
+            n ++
+            i = p + nl
+        }
     }
     return n
 }

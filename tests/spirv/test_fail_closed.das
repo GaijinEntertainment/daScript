@@ -36,10 +36,12 @@ def private check_rejects(t : T?; fixture, needle : string) {
 def private check_rejects_once(t : T?; fixture, needle : string) {
     let r = compile_issues("{get_das_root()}/tests/spirv/_fail_closed/{fixture}.das")
     var hits = 0
-    var at = find(r.issues, needle)
-    while (at >= 0) {
-        hits++
-        at = find(r.issues, needle, at + 1)
+    peek_data(r.issues) $(d) {
+        var at = find(d, needle)
+        while (at >= 0) {
+            hits++
+            at = find(d, needle, at + 1)
+        }
     }
     t |> equal(hits, 1, "{fixture}: '{needle}' is reported once, not once per unrolled copy")
     if (hits != 1) {

@@ -41,10 +41,12 @@ require daslib/templates_boost
 // proof.
 def private count_sub(s, sub : string) : int {
     var n = 0
-    var p = find(s, sub, 0)
-    while (p >= 0) {
-        n ++
-        p = find(s, sub, p + length(sub))
+    peek_data(s) $(d) {
+        var p = find(d, sub, 0)
+        while (p >= 0) {
+            n ++
+            p = find(d, sub, p + length(sub))
+        }
     }
     return n
 }

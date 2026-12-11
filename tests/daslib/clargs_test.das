@@ -920,13 +920,15 @@ def test_auto_help_user_help_no_inject(t : T?) {
     // count occurrences of "--help" — should be exactly 1 (the user's one).
     var n = 0
     var search_from = 0
-    while (true) {
-        let idx = find(help, "--help", search_from)
-        if (idx == -1) {
-            break
+    peek_data(help) $(d) {
+        while (true) {
+            let idx = find(d, "--help", search_from)
+            if (idx == -1) {
+                break
+            }
+            n++
+            search_from = idx + 1
         }
-        n++
-        search_from = idx + 1
     }
     t |> equal(n, 1, "exactly one --help row")
 }

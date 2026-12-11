@@ -1063,10 +1063,12 @@ def probe_line(out : string; mod : string = "manifest_probe") : string {
 
 def count_of(text : string; needle : string) : int {
     var n = 0
-    var at = find(text, needle)
-    while (at >= 0) {
-        n++
-        at = find(text, needle, at + length(needle))
+    peek_data(text) $(d) {
+        var at = find(d, needle)
+        while (at >= 0) {
+            n++
+            at = find(d, needle, at + length(needle))
+        }
     }
     return n
 }

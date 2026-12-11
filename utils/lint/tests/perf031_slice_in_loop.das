@@ -1,5 +1,5 @@
-//! PERF031 is reported for: slice/chop on a loop-invariant string
-//! inside a loop.
+//! PERF031 is reported for: slice/chop, or find/rfind/starts_with
+//! with an offset, on a loop-invariant string inside a loop.
 options gen2
 options auto_inline_functions = false   // lint fixtures assert SOURCE shapes; splices rewrite them
 options _enable_default_off_rules = true   // fixture mode: immune to repo .lint_config rule toggles
@@ -20,7 +20,7 @@ options _enable_default_off_rules = true   // fixture mode: immune to repo .lint
 //       let cp = slice(d, i, j)           // the view carries its length
 //   }
 
-expect 31208:9
+expect 31208:12
 
 require daslib/perf_lint
 require strings
@@ -115,6 +115,58 @@ def bad_tail_break_nested(lines : array<string>; text : string) : int {
         }
     }
     return total
+}
+
+def bad_find_from(text : string) : int {
+    var count = 0
+    var at = 0
+    while (true) {
+        let found = find(text, "\n", at)               // PERF031: find with a start offset
+        if (found < 0) break
+        count++
+        at = found + 1
+    }
+    return count
+}
+
+def bad_rfind_from(text : string) : int {
+    var total = 0
+    for (i in range(4)) {
+        total += rfind(text, "a", i)                    // PERF031: rfind with a start offset
+    }
+    return total
+}
+
+def bad_starts_with_offset(text : string) : int {
+    var total = 0
+    for (i in range(4)) {
+        if (starts_with(text, i, "ab")) {               // PERF031: starts_with at an offset
+            total++
+        }
+    }
+    return total
+}
+
+def good_find_without_offset(names : array<string>; text : string) : int {
+    var total = 0
+    for (n in names) {
+        total += find(text, n)                          // no offset: one search per item, no cursor
+    }
+    return total
+}
+
+def good_find_on_view(text : string) : int {
+    var count = 0
+    peek_data(text) $(d) {
+        var at = 0
+        while (true) {
+            let found = find(d, "\n", at)              // the view carries its length
+            if (found < 0) break
+            count++
+            at = found + 1
+        }
+    }
+    return count
 }
 
 def good_slice_of_loop_var(parts : array<string>) : int {

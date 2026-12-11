@@ -389,7 +389,7 @@ def private lex_line(profile : TextLanguageProfile const; line : string;
                 lex_push(runs, at, n, TextSourceSyntaxStyle.comment)
                 at = n
             } elif (b == bo_first && bytes_match(line, at, profile.block_comment_open)) {
-                let close_at = find(line, profile.block_comment_close,
+                let close_at = find(bytes, profile.block_comment_close,
                     at + length(profile.block_comment_open))
                 if (close_at < 0) {
                     lex_push(runs, at, n, TextSourceSyntaxStyle.comment)

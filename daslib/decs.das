@@ -96,14 +96,7 @@ struct EcsRequestPos {
 def private normalize_file_name(name : string) : string {
     //! Strips directory path, keeping only filename and extension.
     let s = replace(name, "\\", "/")
-    var lastSlash = -1
-    var pos = 0
-    while (true) {
-        let idx = find(s, "/", pos)
-        if (idx < 0) break
-        lastSlash = idx
-        pos = idx + 1
-    }
+    let lastSlash = rfind(s, "/")
     if (lastSlash >= 0) return slice(s, lastSlash + 1)
     return s
 }

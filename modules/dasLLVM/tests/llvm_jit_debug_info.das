@@ -15,10 +15,12 @@ def private out_tail(s : string) : string => slice(s, max(0, length(s) - 600))
 
 def private count_of(s : string; needle : string) : int {
     var n = 0
-    var at = find(s, needle, 0)
-    while (at >= 0) {
-        n++
-        at = find(s, needle, at + length(needle))
+    peek_data(s) $(d) {
+        var at = find(d, needle, 0)
+        while (at >= 0) {
+            n++
+            at = find(d, needle, at + length(needle))
+        }
     }
     return n
 }

@@ -153,7 +153,7 @@ def test_area_tables_match_the_census(t : T?) {
     var n_arms = 0
     while (at >= 0) {
         let start = at + length(marker)
-        let stop = find(image, "\"", start)
+        let stop = find(image, "\"", start) // nolint:PERF031 - read once
         break if (stop < 0)
         let arm = slice(image, start, stop)   // nolint:PERF031 - a few dozen short arm names, read once
         n_arms++
@@ -166,7 +166,7 @@ def test_area_tables_match_the_census(t : T?) {
             }
         }
         t |> equal(length(owners), 1, "an image-suite arm is one area's, so a whole run runs it once: {arm} ({join(owners, ",")})")
-        at = find(image, marker, stop)
+        at = find(image, marker, stop) // nolint:PERF031 - read once
     }
     t |> success(n_arms > 10, "the image suite's arm literals were walked ({n_arms})")
 }
@@ -1834,7 +1834,7 @@ def private stocked_models_dir(name : string; files : array<string>) : string {
 def private cache_lines_dropped(out : string) : string {
     var at = 0
     while (slice(out, at) |> starts_with("ser: ") || slice(out, at) |> starts_with("deser: ")) {
-        let nl = find(out, "\n", at)
+        let nl = find(out, "\n", at) // nolint:PERF031 - a few leading lines
         break if (nl < 0)
         at = nl + 1
     }
