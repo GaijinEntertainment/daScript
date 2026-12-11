@@ -367,6 +367,10 @@ no default stands in for it. An argument no flag claims - a flag and its value p
      -
      - ``auto``
      - Where a hyper-connection model's n-gram table sits for the CUDA home's gather (config key ``ngram_table``; the one home that reads it, the others gather on the host). Unset, it is ``auto`` unless the engine's ``DASLLAMA_CUDA_NGRAM`` names another home, and ``/config`` shows the key's own value: ``host`` (the host gathers each row and sends it), ``card`` (the table's bytes on the card, which hashes and gathers), ``pinned`` (page-locked host memory the card reads) or ``auto`` (the card where the table fits with room to spare, else pinned).
+   * - ``--token-table``
+     -
+     - ``auto``
+     - Where a model's token table sits for a discrete GPU home's token rows (config key ``token_table``): ``host`` - the host embeds each row and sends it; ``card`` - the table's plane on the card, which gathers a row off its token id, and a load the card gathers no row for fails by name; ``auto`` - the card where the plane fits beside the weights and the K/V, else the host.
    * - ``--qsa-indexer``
      -
      - ``off``

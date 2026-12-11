@@ -969,10 +969,10 @@ def test_qsa_indexer_spelling_refused(t : T?) {
     }
 }
 
-[test(description = "The speculation knobs, the n-gram table's home and the QSA indexer's seat are config keys: `mtp_accept`, `draft_confidence`, `mtp_depth`, `mtp_calls_only`, `ngram_table` and `qsa_indexer` read off the TOML into the server's arguments, show on the GET /config surface with the config as their source, and a config that names none leaves them at their defaults with no source - the surface showing `auto` for the table and `off` for the seat")]
+[test(description = "The speculation knobs, the n-gram and token tables' homes and the QSA indexer's seat are config keys: `mtp_accept`, `draft_confidence`, `mtp_depth`, `mtp_calls_only`, `ngram_table`, `token_table` and `qsa_indexer` read off the TOML into the server's arguments, show on the GET /config surface with the config as their source, and a config that names none leaves them at their defaults with no source - the surface showing `auto` for the tables and `off` for the seat")]
 def test_speculation_config_keys(t : T?) {
     let path = path_join(test_temp_dir(), "speculation_keys.toml")
-    t |> success(fwrite(path, "mtp_accept = \"exact\"\ndraft_confidence = 0.5\nmtp_depth = 4\nmtp_calls_only = true\nngram_table = \"card\"\nqsa_indexer = \"on\"\n"), "wrote the config")
+    t |> success(fwrite(path, "mtp_accept = \"exact\"\ndraft_confidence = 0.5\nmtp_depth = 4\nmtp_calls_only = true\nngram_table = \"card\"\ntoken_table = \"card\"\nqsa_indexer = \"on\"\n"), "wrote the config")
     var cfg = ServerArgs(config = path)
     t |> success(apply_config(cfg), "the config reads")
     t |> success(cfg.mtp_calls_only, "the rounds are kept to tool calls by the config")
@@ -980,6 +980,7 @@ def test_speculation_config_keys(t : T?) {
     t |> equal(cfg.draft_confidence, 0.5, "the confidence cut is the config's")
     t |> equal(cfg.mtp_depth, 4, "the depth is the config's")
     t |> equal(cfg.ngram_table, "card", "the n-gram table's home is the config's")
+    t |> equal(cfg.token_table, "card", "the token table's home is the config's")
     t |> equal(cfg.qsa_indexer, "on", "the indexer's seat is the config's")
     var err = ""
     var js = read_json(build_config_surface(cfg, ""), err)
@@ -988,15 +989,16 @@ def test_speculation_config_keys(t : T?) {
     t |> equal(js?["config"]?["mtp_depth"] ?? 0, 4, "the depth is on the surface")
     t |> equal(js?["config"]?["mtp_calls_only"] ?? false, true, "the tool-call policy is on the surface")
     t |> equal(js?["config"]?["ngram_table"] ?? "", "card", "the table's home is on the surface")
+    t |> equal(js?["config"]?["token_table"] ?? "", "card", "the token table's home is on the surface")
     t |> equal(js?["config"]?["qsa_indexer"] ?? "", "on", "the indexer's seat is on the surface")
-    for (key in fixed_array("mtp_accept", "draft_confidence", "mtp_depth", "mtp_calls_only", "ngram_table", "qsa_indexer")) {
+    for (key in fixed_array("mtp_accept", "draft_confidence", "mtp_depth", "mtp_calls_only", "ngram_table", "token_table", "qsa_indexer")) {
         t |> equal(js?["sources"]?[key] ?? "", "toml", "{key}: its source is the config")
     }
     unsafe {
         delete js
     }
     t |> success(fwrite(path, "port = 8099\n"), "wrote a config that names none of them")
-    for (key in fixed_array("mtp_accept", "draft_confidence", "mtp_depth", "mtp_calls_only", "ngram_table", "qsa_indexer")) {
+    for (key in fixed_array("mtp_accept", "draft_confidence", "mtp_depth", "mtp_calls_only", "ngram_table", "token_table", "qsa_indexer")) {
         set_cli_source(key, false)   // the sources are a process's own: the next config is another life's
     }
     var bare = ServerArgs(config = path)
@@ -1005,10 +1007,13 @@ def test_speculation_config_keys(t : T?) {
     t |> success(empty(bare.ngram_table), "control: no config names the table's home")
     var bjs = read_json(build_config_surface(bare, ""), err)
     t |> equal(bjs?["config"]?["ngram_table"] ?? "", "auto", "the surface shows `auto` where no config names a home")
+    t |> success(empty(bare.token_table), "control: no config names the token table's home")
+    t |> equal(bjs?["config"]?["token_table"] ?? "", "auto", "the surface shows `auto` where no config names the token table's home")
     t |> success(empty(bare.qsa_indexer), "control: no config names the indexer's seat")
     t |> equal(bjs?["config"]?["qsa_indexer"] ?? "", "off", "the surface shows `off` where no config names a seat")
     t |> equal(server_unknown_argument(["-m", "x.gguf", "--qsa-indexer", "on"]), "", "the seat's flag is the server's own")
     t |> equal(server_unknown_argument(["-m", "x.gguf", "--ngram-table", "pinned"]), "", "the flag is the server's own")
+    t |> equal(server_unknown_argument(["-m", "x.gguf", "--token-table", "card"]), "", "the token table's flag is the server's own")
     for (key in fixed_array("mtp_accept", "draft_confidence", "mtp_depth", "mtp_calls_only")) {
         t |> equal(bjs?["sources"]?[key] ?? "", "default", "{key}: unnamed, its source is the default")
     }

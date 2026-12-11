@@ -197,6 +197,9 @@ struct ServerArgs {
     @clarg_name = "ngram-table"
     @clarg_doc = "Where a hyper-connection model's n-gram table sits for the CUDA home's gather (the one home that reads it; the others gather on the host): host (the host gathers each row and sends it) | card (the table's bytes on the card, which hashes and gathers) | pinned (page-locked host memory the card reads) | auto (the card where the table fits with room to spare, else pinned). Unset: auto, unless the engine's DASLLAMA_CUDA_NGRAM names another"
     ngram_table : string
+    @clarg_name = "token-table"
+    @clarg_doc = "Where a model's token table sits for a discrete GPU home's token rows (config key token_table): host (the host embeds each row and sends it) | card (the table's plane on the card, which gathers a row off its token id, and a load the card gathers no row for fails by name) | auto (the card where the plane fits beside the weights and the K/V, else the host). Unset: auto, unless the engine's DASLLAMA_VK_GPU_EMBED=0 keeps the host"
+    token_table : string
     @clarg_name = "qsa-indexer"
     @clarg_doc = "Whether the CUDA home serves a model's QSA indexer (the one home with a choice; config key qsa_indexer): off (its attention layers attend to every key) or on (an indexer layer's keys ride the card and its rows attend over the blocks the indexer picks). Unset, it is off unless the engine's DASLLAMA_CUDA_QSA names the seat."
     qsa_indexer : string
@@ -348,7 +351,7 @@ var private g_cfg_authoritative = false
 let CONFIG_KEYS = fixed_array("model", "port", "host", "quant", "kv_dtype", "metal", "gpu",
     "gpu_stream", "gpu_vram_mb", "asr", "mmproj", "image_mmproj", "audio_mmproj", "drafter", "asr_workers", "tts", "tts_lane", "tts_voices_dir",
     "translate", "ctx", "max_tokens", "streams", "threads", "team_dispatch", "affinity", "chunk", "chunk_idle", "prefill_decode_steps", "page_rows",
-    "prefix", "prefix_states", "prefix_state_mb", "flat", "prewarm", "turn_close", "kv_fixed", "mtp", "mtp_calls_only", "mtp_accept", "draft_confidence", "mtp_depth", "rope_scaling", "rope_scale", "yarn_orig_ctx", "ngram_table", "qsa_indexer", "recurrent_state", "lcpp_bin", "models_dir", "models")
+    "prefix", "prefix_states", "prefix_state_mb", "flat", "prewarm", "turn_close", "kv_fixed", "mtp", "mtp_calls_only", "mtp_accept", "draft_confidence", "mtp_depth", "rope_scaling", "rope_scale", "yarn_orig_ctx", "ngram_table", "token_table", "qsa_indexer", "recurrent_state", "lcpp_bin", "models_dir", "models")
 
 //! a policy that is on unless the command line or the config file set it: `value` where either named `key`, else on
 def private default_on(key : string; value : bool) : bool => cfg_sourced(key) ? value : true
@@ -652,6 +655,9 @@ def mark_cli_sources(cfg : ServerArgs) {   // nolint:STYLE037,STYLE038 — one f
     if (!empty(cfg.ngram_table)) {
         g_cfg_sources["ngram_table"] = "cli"
     }
+    if (!empty(cfg.token_table)) {
+        g_cfg_sources["token_table"] = "cli"
+    }
     if (!empty(cfg.qsa_indexer)) {
         g_cfg_sources["qsa_indexer"] = "cli"
     }
@@ -714,6 +720,7 @@ def private apply_session_keys(root : JsonValue?; var cfg : ServerArgs; auth : b
     cfg_from_toml(root, "mtp_depth", cfg.mtp_depth, auth)
     cfg_from_toml(root, "rope_scaling", cfg.rope_scaling, auth)
     cfg_from_toml(root, "ngram_table", cfg.ngram_table, auth)
+    cfg_from_toml(root, "token_table", cfg.token_table, auth)
     cfg_from_toml(root, "qsa_indexer", cfg.qsa_indexer, auth)
     cfg_from_toml(root, "recurrent_state", cfg.recurrent_state, auth)
     cfg_from_toml(root, "rope_scale", cfg.rope_scale, auth)
@@ -1055,7 +1062,7 @@ def vulkan_serving_want(cfg : ServerArgs) : GpuTierWant
 // -1 = unbounded, threads -1 = all cores, gpu "" = legacy metal/env path. Non-private: test_server_flags.das reads
 // the translate row.
 [arch(at = "README.md#endpoints")]
-def build_config_surface(cfg : ServerArgs; save_path : string) : string {
+def build_config_surface(cfg : ServerArgs; save_path : string) : string {   // nolint:STYLE037 - one flat default resolution per config key
     let gpu = effective_gpu(cfg)
     var config = JV((
         model = cfg.model,
@@ -1101,6 +1108,7 @@ def build_config_surface(cfg : ServerArgs; save_path : string) : string {
         mtp_depth = cfg.mtp_depth,
         rope_scaling = cfg.rope_scaling,
         ngram_table = empty(cfg.ngram_table) ? "auto" : cfg.ngram_table,
+        token_table = empty(cfg.token_table) ? "auto" : cfg.token_table,
         qsa_indexer = empty(cfg.qsa_indexer) ? "off" : cfg.qsa_indexer,
         recurrent_state = empty(cfg.recurrent_state) ? "auto" : cfg.recurrent_state,
         rope_scale = double(cfg.rope_scale),
@@ -1422,6 +1430,9 @@ def init() {   // nolint:STYLE037,STYLE038 — boot sequence: the knobs are orde
         }
         if (!empty(g_cfg.ngram_table) && !set_ngram_table(g_cfg.ngram_table)) {
             panic("dasllama-server: ngram_table = \"{g_cfg.ngram_table}\" names no home of the n-gram table - host, card, pinned or auto")
+        }
+        if (!empty(g_cfg.token_table) && !set_token_table(g_cfg.token_table)) {
+            panic("dasllama-server: token_table = \"{g_cfg.token_table}\" names no home of the token table - host, card or auto")
         }
         if (!empty(g_cfg.qsa_indexer) && !set_qsa_indexer(to_lower(g_cfg.qsa_indexer))) {
             panic("dasllama-server: qsa_indexer = \"{g_cfg.qsa_indexer}\" names no seat of the QSA indexer - off or on")
