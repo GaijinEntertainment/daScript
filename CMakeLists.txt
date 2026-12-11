@@ -1260,6 +1260,7 @@ include/dag_noise/dag_uint_noise.h
 SOURCE_GROUP_FILES("dag_noise" DAGOR_NOISE_SRC)
 
 SET(DAS_HASH_MAP_SRC
+include/das_hash_map/das_dense_map.h
 include/das_hash_map/das_hash_map.h
 )
 SOURCE_GROUP_FILES("das_hash_map" DAS_HASH_MAP_SRC)

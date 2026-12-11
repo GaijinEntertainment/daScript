@@ -147,14 +147,16 @@ namespace das
         return keyStr;
     }
 
+    using ExprSimMap = daslang_dense_map<const Expression *, SimNode *>;
+
     struct SimulateVisitor : ConstVisitor {
         Context & context;
-        das_hash_map<const Expression*, SimNode*> e2v;
+        ExprSimMap & e2v;
         das_hash_map<const Expression*, vector<SimNode*>> makeLocalInits;
         das_hash_map<const ExprLet*, vector<SimNode*>> letInitVec;
         das_hash_set<const Expression*> inLogicalChain;
 
-        SimulateVisitor ( Context & ctx ) : context(ctx) {}
+        SimulateVisitor ( Context & ctx, ExprSimMap & map ) : context(ctx), e2v(map) {}
 
         // include/daScript/simulate/ARCHITECTURE_WIDE_VECTORS.md#wide-calls
         const Function * func = nullptr;
@@ -174,15 +176,15 @@ namespace das
         virtual bool canVisitReader ( const ExprReader * ) override { return false; }
 
         void setE ( const Expression * e, SimNode * n ) {
-            e2v[e] = n;
+            e2v.insert_or_assign(e, n);
             // the GC locals gate and LineInfoArg externs read the position via &node->debugInfo
             if ( n && context.thisHelper ) context.thisHelper->stampSimNode(e, n->debugInfo);
         }
 
         SimNode * getE ( const Expression * e ) {
-            auto it = e2v.find(e);
-            DAS_ASSERTF(it != e2v.end(), "SimulateVisitor::getE - expression not found in e2v");
-            return it->second;
+            auto it = e2v.lookup(e);
+            DAS_ASSERTF(it, "SimulateVisitor::getE - expression not found in e2v");
+            return *it;
         }
 
         // All expression types must be handled by explicit visit() overrides.
@@ -354,17 +356,20 @@ namespace das
 
     // Free function wrapper for SimulateVisitor — usable from other translation units.
     SimNode * simulateExpression ( Context & context, Expression * expr ) {
-        SimulateVisitor sv(context);
+        ExprSimMap e2v;
+        SimulateVisitor sv(context, e2v);
         return sv.simulateExpression(expr);
     }
 
     SimNode * trySimulateExpression ( Context & context, const Expression * expr, uint32_t extraOffset, const TypeDeclPtr & r2vType ) {
-        SimulateVisitor sv(context);
+        ExprSimMap e2v;
+        SimulateVisitor sv(context, e2v);
         return sv.sv_trySimulate(expr, extraOffset, r2vType);
     }
 
     SimNode * simulateLetInit ( Context & context, const VariablePtr & var, bool local ) {
-        SimulateVisitor sv(context);
+        ExprSimMap e2v;
+        SimulateVisitor sv(context, e2v);
         if ( var->init ) sv.simulateExpression(var->init);
         return sv.sv_simulateLetInit(var, local);
     }
@@ -641,6 +646,12 @@ namespace das
     }
 
     SimNode * Function::simulate (Context & context) const {
+        ExprSimMap e2v;
+        return simulate(context, e2v);
+    }
+
+    SimNode * Function::simulate (Context & context, ExprSimMap & e2v) const {
+        e2v.clear();
         if ( builtIn ) {
             DAS_ASSERTF(0, "can only simulate non built-in function");
             return nullptr;
@@ -661,7 +672,7 @@ namespace das
                 }
             }
         }
-        SimulateVisitor sv(context);
+        SimulateVisitor sv(context, e2v);
         sv.func = this;
         sv.simulateExpression(body);
         if ( fastCall ) {
@@ -2248,9 +2259,9 @@ namespace das
                 }
                 continue;
             }
-            auto it = e2v.find(node);
-            if ( it != e2v.end() && it->second ) {
-                simlist.push_back(sv_discardWide(node, it->second));
+            auto it = e2v.lookup(node);
+            if ( it && *it ) {
+                simlist.push_back(sv_discardWide(node, *it));
             }
         }
         return simlist;
@@ -3066,7 +3077,7 @@ namespace das
                 setE(expr, context.code->makeNode<SimNode_ReturnAndMove>(at, simSubE, expr->subexpr->type->getSizeOf()));
             }
         }
-        if ( e2v.find(expr) == e2v.end() ) {
+        if ( !e2v.lookup(expr) ) {
             if ( !simSubE ) {
                 // this is when subexpr produces no expression worth simulating (meaning its internal reported error or internal error)
                 setE(expr, nullptr);
@@ -4071,6 +4082,7 @@ namespace das
                 return !owned;
             });
         }
+        ExprSimMap e2v;
         if ( totalFunctions ) {
             for ( auto pfun : lookupFunctionTable ) {
                 auto index = indexOf(pfun);
@@ -4086,7 +4098,7 @@ namespace das
                     helper.appendGlobalVariables(gfun.debugInfo, pfun);
                 }
                 if ( gfun.code || linkPrebuilt(context, pfun, gfun) ) continue;
-                gfun.code = pfun->simulate(context);
+                gfun.code = pfun->simulate(context, e2v);
             }
             // global inits and annotation simulate build nodes outside any position space
             helper.exprFramePos.clear();
