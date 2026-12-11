@@ -12783,3 +12783,60 @@ idle 1.42, `F16GemmCm2` 1.13, `SplitKReduce` 0.89 over 278, `Q8Cm2S` 0.87, `Nv4F
 the minted knees alone turns the policy rail off; the load says `reads untuned`. Every pod run of ours from 2026-12-09
 on passed such a file; with the shipped `x86-vnni512` profile's kernel entries merged in the server test does not move
 (above), since a device-home stream runs no CPU kernel that shows.
+
+### The half recurrent state on the Metal home (2026-12-10, Apple M5 Max, power mode 2; `-jit`; `direction-grade`, `out-of-process`)
+
+The recurrent state as halves (`recurrent_state` unset) against floats (`--recurrent-state f32`), one build, a server a
+pass and two passes an arm in the order f32, f16, f16, f32 or its mirror: `daslang -jit utils/dasllama-server/main.das --
+-m <model> -p 8911 --metal required --drafter none` with `--ctx 32768 --streams 4` (the ladder) or `--ctx 8192 --streams
+16` (the wide pass), timed by `daslang -jit modules/dasLLAMA/harness/model_bench.das -- --url http://127.0.0.1:8911
+--model Qwen3.6-35B-A3B-MTP-UD-Q4_K_M` (the wide pass adds `--wide --streams 16`), three reps a cell. `DAS_TUNE_MANIFEST`
+at the box's tune file under `DASLLAMA_ALLOW_UNTUNED=1` (the file predates the binary: the CPU kernels on their fallback
+stamps, the Metal crowns applied), `DASLLAMA_DISABLE_MODULES=dasVulkan`, `DAS_TUNE_POLICY` unset. The rates were read on
+this change's working tree ahead of its commit `b5f67c8d1e`, which differs on a timed path by the fold's read of the stored
+state alone; the perplexity and footprint rows are that commit's. Tokens a second, each arm's two passes in the brackets; a
+row's coefficient of variation is under 3%.
+
+Qwen3.6-35B-A3B, the MLX 4-bit pack. The ladder under the box's own fan curve, the wide pass with both fans pinned at
+their maximum:
+
+| Row | State f32 | State f16 | f16 over f32 |
+|---|---|---|---|
+| tg128 | 204.2 (203.0 / 205.3) | 207.4 (206.3 / 208.5) | 1.016 |
+| tg128+4096 | 192.9 (191.8 / 194.0) | 195.5 (194.7 / 196.3) | 1.013 |
+| tg128+16384 | 171.3 (170.9 / 171.7) | 172.9 (171.9 / 173.8) | 1.009 |
+| tg128@2 / @4 | 249.4 (249.2 / 249.7) / 390.1 (388.0 / 392.1) | 251.9 (252.4 / 251.4) / 404.0 (401.4 / 406.6) | 1.010 / 1.036 |
+| tg128+4096@2 / @4 | 235.6 (235.4 / 235.7) / 349.1 (348.8 / 349.5) | 241.7 (241.5 / 241.8) / 371.8 (371.4 / 372.1) | 1.026 / 1.065 |
+| pp4096 / pp8192 | 6,510.6 (6,482.2 / 6,539.1) / 5,881.4 (5,867.8 / 5,895.0) | 6,522.6 (6,497.5 / 6,547.7) / 5,882.9 (5,896.6 / 5,869.1) | 1.002 / 1.000 |
+| tg128@8 / @16, pinned fans | 584.9 (586.4 / 583.4) / 733.8 (731.5 / 736.1) | 630.9 (629.8 / 632.0) / 786.0 (790.6 / 781.4) | 1.079 / 1.071 |
+| tg128+4096@8 / @16, pinned fans | 502.9 (501.9 / 503.8) / 583.8 (584.5 / 583.0) | 535.0 (536.6 / 533.4) / 619.9 (624.7 / 615.0) | 1.064 / 1.062 |
+| pp4096@8 / @16, pinned fans | 6,118.9 (6,125.9 / 6,112.0) / 6,023.5 (6,029.9 / 6,017.1) | 6,100.5 (6,102.7 / 6,098.4) / 6,005.9 (5,993.9 / 6,017.9) | 0.997 / 0.997 |
+
+Qwen3.6-35B-A3B UD-IQ3_S (the GGUF, `-m` at the file, no `--model` on the bench), the wide pass, pinned fans, after a
+pass that minted its image: tg128 173.5 (173.7 / 173.3) at f32 and 176.1 (174.8 / 177.3) at f16; tg128@8 534.8 (539.9 /
+529.7) and 566.7 (559.0 / 574.4), 1.060 of f32; @16 619.6 (619.7 / 619.5) and 651.2 (661.7 / 640.7), 1.051;
+tg128+4096@8 450.1 (454.1 / 446.2) and 466.9 (468.0 / 465.9), 1.037; @16 508.4 (508.7 / 508.0) and 528.2 (529.9 / 526.5),
+1.039; pp4096@8 5,799.1 (5,761.8 / 5,836.5) and 5,789.0 (5,750.8 / 5,827.2).
+
+**The drafted rows move with the text.** The pack again, pinned fans, a 512-token reply, both arms on one run id
+(`--run-id hs1`, so a prompt is the same prompt in every pass), the f16 arm's last pass with the fold reading the state as
+stored. The NextN head (`--mtp --mtp-depth 1 --drafter none`, the bench's `--arm nextn`): 220.5
+(220.4 / 220.6) at f32 with 637 of 899 drafts accepted, 228.1 (227.9 / 227.3 / 229.1) at f16 with 645 of 888; after 4,096
+tokens 203.1 (203.1 / 203.2) with 610 of 924 and 204.8 (204.5 / 204.6 / 205.3) with 603 of 932. The pack's own DFlash2
+drafter (no `--drafter`, `--arm dflash2`): 314.1 (314.0 / 314.3) at f32 with 1,108 of 2,172 accepted and 316.4 (314.2 /
+314.2 / 320.7) at f16 with 1,097 of 2,178 (1,095 of 2,187 in the last pass); after 4,096 tokens 224.6 (224.5 / 224.6)
+with 1,031 of 2,216 and 250.8 (250.8 / 251.0 / 250.6) with 1,098 of 2,106 (1,075 of 2,123). A half state flips a near
+tie, the reply parts, and the acceptance follows it: across the three prompts the f16 arm's DFlash2 rows spread 289 to 330
+tok/s task alone and 242 to 282 after 4,096 (a variation of 5.4% and 6.5%), each prompt's faster arm the one that accepted
+more - the drafted rows say no loss, and no gain of the state's own.
+
+Perplexity, `daslang -jit modules/dasLLAMA/harness/kv_ppl.das -- --metal -m <pack> --text wiki.test.raw --codecs f16
+--states f32,f16 --windows 12 --prefill 6000 --steps 256` on wikitext-2's test text, a load a precision: 6.0961 (1,785
+argmax hits of 3,072) at f32 and 6.1021 (1,789) at f16, the paired difference 0.00098 +- 0.00074 in log-likelihood, a
+ratio of 1.0010, the argmax apart at 19 tokens. Qwen3.5-0.8B-MTP Q8_0, 3 windows of 1,000 + 128: 11.0512 and 11.0526, the
+argmax apart at none of 384.
+
+Footprint, the pool's size at one session (`REVIEW_MEMORY.md`'s pair): the same instrument with `--states f32` and with
+`--states f16`, `--windows 4`, each under `/usr/bin/time -l` after a pass that paid the JIT compile, two runs an arm. Peak
+memory footprint 31,083.7 and 31,083.8 MB at f32, 30,989.8 and 30,993.6 MB at f16 - a session's three state regions as
+halves; the four windows' scored steps 8.45 s at f32 and 8.34 s at f16.
