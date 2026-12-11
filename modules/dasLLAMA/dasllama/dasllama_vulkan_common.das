@@ -3208,6 +3208,7 @@ def rd_kv_row_units(kvd : int64) : int64 => kv_row_units(g_rd.kv_dt, kvd)
 def rd_kv16 : bool => g_rd.kv_dt == KVDtype.f16
 def rd_kvq8 : bool => g_rd.kv_dt == KVDtype.q8_0
 def rd_kvtq4 : bool => g_rd.kv_dt == KVDtype.tq4
+def rd_kvnv4 : bool => g_rd.kv_dt == KVDtype.nvfp4
 def rd_kv_block_codec : bool => kv_block_codec(g_rd.kv_dt)
 
 //! the prefill's attention reads f16 rows: the f16 mirror's own, or a block-codec mirror's shadow

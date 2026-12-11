@@ -3001,7 +3001,7 @@ let private METAL_LANES_FILE = "modules/dasLLAMA/dasllama/dasllama_metal_rail.da
 
 //! the discrete templates one home stamps - each named in followup_general.md's row of stamps that wait on their families
 var private DISCRETE_ONE_HOME_STAMPS <- {
-    "Blk32GemvGuT", "FaGatherT", "HcInjSumT", "HcNormFuseT", "HcScatNormT", "KvNv4StoreT", "MoeFold16T", "QsaBiasT"
+    "Blk32GemvGuT", "FaGatherT", "HcInjSumT", "HcNormFuseT", "HcScatNormT", "MoeFold16T", "QsaBiasT"
 }
 
 //! `class [template] X : Y` lines of `path`: X's base, whether X is a

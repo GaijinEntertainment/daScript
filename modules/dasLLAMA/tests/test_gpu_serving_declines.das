@@ -2563,7 +2563,7 @@ def test_expert_heat_profile(t : T?) {
     remove(path)
 }
 
-[test(description = "`kv_codec_served` serves tq4 as asked on a plain 32-wide head, steps it to q8_0 naming a qkv bias or a non-power-of-two head, and lands tq4 and q8_0 at f16 on a 48-wide head and on a model with a QSA indexer; nvfp4 serves a 64-wide head where a home installs it, lands at q8_0 naming the home or its 64-element group, and is the automatic ask's pick for a model trained under it")]
+[test(description = "`kv_codec_served` serves tq4 as asked on a plain 32-wide head, steps it to q8_0 naming a qkv bias or a non-power-of-two head, and lands tq4 and q8_0 at f16 on a 48-wide head and on a model with a QSA indexer where no home's indexer seats read a block codec or the indexer's seat is set off, serving them as asked where the seats are installed and the seat set on; nvfp4 serves a 64-wide head where a home installs it, lands at q8_0 naming the home or its 64-element group, and is the automatic ask's pick for a model trained under it")]
 def test_kv_codec_serving_rule(t : T?) {
     t |> run("the serving rule: tq4 steps down to q8_0 on a Q/K/V-biased attention and on a head it cannot rotate, to f16 where q8_0 holds no block either") @(t : T?) {
         var m <- shell(2l, 0ul)
@@ -2584,11 +2584,28 @@ def test_kv_codec_serving_rule(t : T?) {
         t |> equal(kv_codec_served(m.config, KVDtype.q8_0, why), KVDtype.f16, "and so does q8_0")
         m.config.head_size = 32l
         m.config.indexer_ratio = 4l
-        t |> equal(kv_codec_served(m.config, KVDtype.q8_0, why), KVDtype.f16, "a model with a QSA indexer lands q8_0 at f16")
+        let seat_was = rdec_qsa_block_codecs_installed()
+        install_rdec_qsa_block_codecs(false)
+        t |> equal(kv_codec_served(m.config, KVDtype.q8_0, why), KVDtype.f16, "a model with a QSA indexer lands q8_0 at f16 where no home's indexer seats read a block codec")
         t |> success(find(why, "indexer") >= 0, "naming the indexer ({why})")
         t |> equal(kv_codec_served(m.config, KVDtype.tq4, why), KVDtype.f16, "and tq4 with it: q8_0 is no step down there")
         t |> equal(kv_codec_served(m.config, KVDtype.automatic, why), KVDtype.f16, "as does the automatic ask, whatever the box's rows")
         t |> success(empty(kv_codec_serving_why(m.config, KVDtype.f16)), "f16 serves it")
+        let named_was = qsa_indexer_named()
+        let by_setting_was = rdec_qsa_by_setting()
+        with_put_back($ {
+            set_qsa_indexer_(named_was)
+            install_rdec_qsa_by_setting(by_setting_was)
+            install_rdec_qsa_block_codecs(seat_was)
+        }) {
+            install_rdec_qsa_block_codecs(true)
+            install_rdec_qsa_by_setting(true)
+            set_qsa_indexer_("on")
+            t |> equal(kv_codec_served(m.config, KVDtype.q8_0, why), KVDtype.q8_0, "a home whose indexer seats read a block codec, the seat set_qsa_indexer_(\"on\") asks, serves q8_0 as asked")
+            t |> equal(kv_codec_served(m.config, KVDtype.tq4, why), KVDtype.tq4, "and tq4, the seat set_qsa_indexer_(\"on\") asks")
+            set_qsa_indexer_("off")
+            t |> equal(kv_codec_served(m.config, KVDtype.q8_0, why), KVDtype.f16, "the same seats installed, set_qsa_indexer_(\"off\") lands q8_0 at f16")
+        }
         delete m
     }
     t |> run("the serving rule: nvfp4 serves where the armed home installs it, and steps down by name everywhere else") @(t : T?) {

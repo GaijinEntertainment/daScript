@@ -1610,6 +1610,7 @@ def private pf_setup {
     let kv16 = rd_kv16()
     let kvq8 = rd_kvq8()
     let kvtq4 = rd_kvtq4()
+    let kvnv4 = rd_kvnv4()
     let kvq = rd_kv_block_codec()
     let pf_reads_f16 = rd_pf_reads_f16()
     let gated_stamp = rd_attn_gated()
@@ -1660,6 +1661,7 @@ def private pf_setup {
         && (!wide_hs || da_attn_b_stamp_ensure(false, true, pf_reads_f16))
         && (!kvq8 || (ensure_kv_q8_store_b_cls() && ensure_kv_q8_shadow_cls()))
         && (!kvtq4 || (ensure_kv_tq4_store_b_cls() && ensure_kv_tq4_shadow_cls() && ensure_kv_tq4_unrot_cls()))
+        && (!kvnv4 || (ensure_kv_nv4_store_b_cls() && ensure_kv_nv4_shadow_cls()))
         && (!key_exists(fa_hs, 64l) || fa_stamp_pair_ensure(false, 64l, false, false, sinks, any_f16_feed))
         && (!key_exists(fa_hs, 96l) || fa_stamp_pair_ensure(false, 96l, false, false, false, any_f16_feed))
         && (!key_exists(fa_hs, 128l) || fa_stamp_pair_ensure(false, 128l, false, false, false, any_f16_feed))
@@ -1740,11 +1742,15 @@ def private pf_setup {
             g_rd.pf_kv_shadow_sets |> push(set_kv_tq4_shadow_cls(fixed_array(kmir, vmir, g_rd.ksh_dev, g_rd.vsh_dev),
                 fixed_array(mirbytes, mirbytes, shbytes, shbytes), fixed_array(VHZ_MIR, VHZ_MIR, VHZ_SK, VHZ_SK)))
         }
-        if (kvq8) {
-            g_rd.pf_kv_store_sets |> push(set_kv_q8_store_b_cls(fixed_array(g_rd.pf_kst, g_rd.pf_vst, kmir, vmir),
-                fixed_array(stagebytes, stagebytes, mirbytes, mirbytes), fixed_array(VHZ_VST, VHZ_VST, VHZ_MIR, VHZ_MIR)))
-            g_rd.pf_kv_shadow_sets |> push(set_kv_q8_shadow_cls(fixed_array(kmir, vmir, g_rd.ksh_dev, g_rd.vsh_dev),
-                fixed_array(mirbytes, mirbytes, shbytes, shbytes), fixed_array(VHZ_MIR, VHZ_MIR, VHZ_SK, VHZ_SK)))
+        if (kvq8 || kvnv4) {   //! the nvfp4 store and shadow take the q8_0 ones' planes
+            let sbufs = fixed_array(g_rd.pf_kst, g_rd.pf_vst, kmir, vmir)
+            let ssizes = fixed_array(stagebytes, stagebytes, mirbytes, mirbytes)
+            let sbits = fixed_array(VHZ_VST, VHZ_VST, VHZ_MIR, VHZ_MIR)
+            let hbufs = fixed_array(kmir, vmir, g_rd.ksh_dev, g_rd.vsh_dev)
+            let hsizes = fixed_array(mirbytes, mirbytes, shbytes, shbytes)
+            let hbits = fixed_array(VHZ_MIR, VHZ_MIR, VHZ_SK, VHZ_SK)
+            g_rd.pf_kv_store_sets |> push(kvnv4 ? set_kv_nv4_store_b_cls(sbufs, ssizes, sbits) : set_kv_q8_store_b_cls(sbufs, ssizes, sbits))
+            g_rd.pf_kv_shadow_sets |> push(kvnv4 ? set_kv_nv4_shadow_cls(hbufs, hsizes, hbits) : set_kv_q8_shadow_cls(hbufs, hsizes, hbits))
         }
     }
     if (kvtq4) {
@@ -1797,35 +1803,36 @@ def private pf_setup {
             let ga_bufs = fixed_array(g_rd.pf_q, kread, vread, fa_lands_f16 ? g_rd.pf_af : g_rd.pf_attn, g_rd.pf_qsa_list)
             let ga_sizes = fixed_array(np * qrow * 4l, readbytes, readbytes, fa_lands_f16 ? np * qd * 2l : np * qd * 4l, np * g_rd.pf_qsa_lw * 4l)
             let ga_bits = fixed_array(VHZ_Q, readbit, readbit, fa_lands_f16 ? VHZ_AQ : VHZ_ATT, VHZ_QSA)
-            if (L.qsa_slot >= 0l && L.pf_fa && L.hs == 256l && rd_attn_gated() && !kvq && ensure_qsa_bias_cls()
-                    && (fa_lands_f16 ? ensure_fa_cm2_h256_g_f16_qsa_cls() : ensure_fa_cm2_h256_g_qsa_cls())) {
+            let gated = rd_attn_gated()   //! a tq4 window's tiles carry no gate - its un-rotation gates the rows - and no gather tile
+            if (L.qsa_slot >= 0l && L.pf_fa && L.hs == 256l && g_rd.q_gated && ensure_qsa_bias_cls()
+                    && (!gated ? ensure_fa_cm2_h256_qsa_cls() : fa_lands_f16 ? ensure_fa_cm2_h256_g_f16_qsa_cls() : ensure_fa_cm2_h256_g_qsa_cls())) {
                 L.pf_qsa_fa = true
                 L.pf_s_fa_qsa = set_fa_cm2_qsa_cls(fixed_array(g_rd.pf_q, kread, vread, fa_lands_f16 ? g_rd.pf_af : g_rd.pf_attn, g_rd.pf_qsa_score),
                     fixed_array(np * qrow * 4l, readbytes, readbytes, fa_lands_f16 ? np * qd * 2l : np * qd * 4l, g_rd.pf_qsa_score_bytes),
                     fixed_array(VHZ_Q, readbit, readbit, fa_lands_f16 ? VHZ_AQ : VHZ_ATT, VHZ_QSA))
-                if (g_env_vulkan.vk_qsa_gather && ga_list && khr_kq_tile_on()
+                if (g_env_vulkan.vk_qsa_gather && ga_list && gated && khr_kq_tile_on()
                         && (fa_lands_f16 ? ensure_fa_gather_h256_g_f16_cls() : ensure_fa_gather_h256_g_cls())) {
                     L.pf_qsa_ga = true
                     L.pf_s_fa_ga = set_fa_gather_cls(ga_bufs, ga_sizes, ga_bits)
                 }
-                if (g_env_vulkan.vk_qsa_gather_cm2 && ga_list
+                if (g_env_vulkan.vk_qsa_gather_cm2 && ga_list && gated
                         && (fa_lands_f16 ? ensure_fa_gather_cm2_h256_g_f16_cls() : ensure_fa_gather_cm2_h256_g_cls())) {
                     L.pf_qsa_ga = true
                     L.pf_qsa_ga_cm2 = true
                     L.pf_s_fa_ga = set_fa_gather_cm2_cls(ga_bufs, ga_sizes, ga_bits)
                 }
             }
-            if (L.qsa_slot >= 0l && L.pf_fakhr && L.hs == 256l && rd_attn_gated() && !kvq
-                    && (fa_lands_f16 ? ensure_fa_khr_h256_g_f16_qsa_cls() : ensure_fa_khr_h256_g_qsa_cls())) {
+            if (L.qsa_slot >= 0l && L.pf_fakhr && L.hs == 256l && g_rd.q_gated
+                    && (!gated ? ensure_fa_khr_h256_qsa_cls() : fa_lands_f16 ? ensure_fa_khr_h256_g_f16_qsa_cls() : ensure_fa_khr_h256_g_qsa_cls())) {
                 L.pf_qsa_fa = true
                 L.pf_s_fa_qsa = set_fa_khr_qsa_cls(fixed_array(g_rd.pf_q, kread, vread, fa_lands_f16 ? g_rd.pf_af : g_rd.pf_attn, g_rd.pf_qsa_mask),
                     fixed_array(np * qrow * 4l, readbytes, readbytes, fa_lands_f16 ? np * qd * 2l : np * qd * 4l, np * g_rd.qsa_cap / 8l),
                     fixed_array(VHZ_Q, readbit, readbit, fa_lands_f16 ? VHZ_AQ : VHZ_ATT, VHZ_QSA))
-                let ga_cls = ga_list && (fa_lands_f16 ? ensure_fa_gather_h256_g_f16_cls() : ensure_fa_gather_h256_g_cls())
+                let ga_cls = ga_list && gated && (fa_lands_f16 ? ensure_fa_gather_h256_g_f16_cls() : ensure_fa_gather_h256_g_cls())
                 if (!ga_cls && !g_rd.pf_qsa_ga_said) {
                     g_rd.pf_qsa_ga_said = true
                     let why = (g_rd.pf_qsa_list == 0ul ? "no pick list: a block is not four cells, or the list class declined"
-                        : !ga_flat ? "a sliding or ring layer" : "the gather class declined: its workgroup planes take 29 KB of shared memory")
+                        : !ga_flat ? "a sliding or ring layer" : !gated ? "a tq4 mirror: the gather tile is the gated one" : "the gather class declined: its workgroup planes take 29 KB of shared memory")
                     to_log(LOG_INFO, "dasLLAMA vulkan resident: the indexer layers' window keeps the masked tile at every length - no gather tile ({why}; the device allows a workgroup {int(g_gpu.max_wg_bytes)} B)\n")
                 }
                 if (ga_cls) {
@@ -2870,7 +2877,9 @@ def private pf_qsa_cm2_attn(raw : VkCommandBuffer; var h : VkHaz; var L : RLayer
         pc.row0 = uint(row0 + r0)
         pc.qsa_ratio = uint(g_rd.qsa_ratio)
         pc.qsa_mw = uint(kvl)
-        if (lands_f16) {
+        if (!rd_attn_gated()) {
+            enc_fa_cm2_h256_qsa_cls(raw, h, L.pf_s_fa_qsa, pc, fa_stamp_wgs(false, g_rd.n_heads, n))
+        } elif (lands_f16) {
             enc_fa_cm2_h256_g_f16_qsa_cls(raw, h, L.pf_s_fa_qsa, pc, fa_stamp_wgs(false, g_rd.n_heads, n))
         } else {
             enc_fa_cm2_h256_g_qsa_cls(raw, h, L.pf_s_fa_qsa, pc, fa_stamp_wgs(false, g_rd.n_heads, n))
@@ -3239,6 +3248,8 @@ def private pf_attn_block(raw : VkCommandBuffer; var h : VkHaz; l : int64; b : i
         let shwg = (rd_kv_row_units(kvd) * (kvlen - shadow_pos0) + int64(WG_X) - 1l) / int64(WG_X)
         if (kvtq4) {
             enc_kv_tq4_shadow_cls(raw, h, g_rd.pf_kv_shadow_sets[g_rd.layers[l].mir_slab], pch, shwg)
+        } elif (rd_kvnv4()) {
+            enc_kv_nv4_shadow_cls(raw, h, g_rd.pf_kv_shadow_sets[g_rd.layers[l].mir_slab], pch, shwg)
         } else {
             enc_kv_q8_shadow_cls(raw, h, g_rd.pf_kv_shadow_sets[g_rd.layers[l].mir_slab], pch, shwg)
         }
@@ -3275,7 +3286,9 @@ def private pf_attn_block(raw : VkCommandBuffer; var h : VkHaz; l : int64; b : i
             } elif (pf_qsa_picked(g_rd.layers[l], sg.npos, sg.pos0)) {
                 pcf.qsa_ratio = uint(g_rd.qsa_ratio)
                 pcf.qsa_mw = uint(g_rd.pf_qsa_wcap / 32l)
-                if (fa_lands_f16) {
+                if (!rd_attn_gated()) {
+                    enc_fa_khr_h256_qsa_cls(raw, h, g_rd.layers[l].pf_s_fa_qsa, pcf, fa_stamp_wgs(true, g_rd.n_heads, sg.npos))
+                } elif (fa_lands_f16) {
                     enc_fa_khr_h256_g_f16_qsa_cls(raw, h, g_rd.layers[l].pf_s_fa_qsa, pcf, fa_stamp_wgs(true, g_rd.n_heads, sg.npos))
                 } else {
                     enc_fa_khr_h256_g_qsa_cls(raw, h, g_rd.layers[l].pf_s_fa_qsa, pcf, fa_stamp_wgs(true, g_rd.n_heads, sg.npos))

@@ -915,7 +915,7 @@ def private regions_groups_cells(t : T?; var m : Model; rows : int64) {
 }
 
 //! the Q4_K_M file's forms: one region (the peel), two, twelve and twenty regions (the rig's batched steps), the segment form, on the CUDA home
-//! the default (the feeds), and the q8_0 and tq4 mirrors (a codec the environment keeps off held as a skip)
+//! the default (the feeds), and the q8_0 and tq4 mirrors and on the Vulkan home the nvfp4 one (a codec the environment keeps off held as a skip)
 def private llama_k_forms(var r : LlamaKRows) : array<ModelForm> {
     var forms <- [device_form(regions = 1l), device_form(regions = 2l), device_form(regions = 12l), device_form(regions = 20l),
         segment_form()]
@@ -923,7 +923,12 @@ def private llama_k_forms(var r : LlamaKRows) : array<ModelForm> {
         forms |> push(device_form())
     }
     r.codec.prompts <- [40l]
-    codec_forms(forms, r.codec.h, [KVDtype.q8_0, KVDtype.tq4], device_form()) $(kv) => "{FILE_1B_K}: the {kv} mirror's cells"
+    var kvs <- [KVDtype.q8_0, KVDtype.tq4]
+    if (!r.feeds.cuda) {   //! the CUDA home's nvfp4 form rides the Q8_0 file
+        kvs |> push(KVDtype.nvfp4)
+    }
+    codec_forms(forms, r.codec.h, kvs, device_form()) $(kv) => "{FILE_1B_K}: the {kv} mirror's cells"
+    delete kvs
     forms |> push(metal_form(ctx = PREFILL_LLAMA_1B_Q4KM_CTX))
     metal_cpu_forms(forms, [prefill_cpu_form()])
     return <- forms
@@ -963,7 +968,7 @@ def private llama_k_rows(t : T?; var r : LlamaKRows; var m : Model; form : Model
     }
 }
 
-[test(description = "On Llama-3.2-1B Q4_K_M short tails peel through the K-quant planes' N-column leaves within the split bar of the row-at-a-time tail, the longer tail and lever-off arm taking the chain; a q8_0 K/V mirror holds the CPU chain on q8_0 sessions within 10 percent and over a tq4 mirror the device sits within 1.15x the CPU tq4 chain's distance from the f16 chain and within 1.4x of it from the CPU tq4 chain; the N-row command's K-quant GEMV leaves and split Q8_K sites batch two sessions within the split bar of each alone at one window and past the unsplit position, twelve in eight- and four-column tiles and on the CUDA home's rows tensor leaf, and twenty as two commands of ten; on the segment form two sessions' tails as one segmented window, within and across windows, hold the split bar of their solo windows, ownership binds owners first and the decline arms fall back unsegmented; on the CUDA driver the forced feed holds 6 percent over one and two windows and two sessions batch through the N-row command within the split bar; on the parity row's CPU form, on every box, the file's frozen greedy ids token for token; on the Metal home, a das_metal build, the support matrix's K-quant row emits the CPU tokens exactly, the kq batched decode streams, the half-x leg and the 40-token K-quant continuation match the portable CPU controls, and the prefill parity cells hold them; each form loads once")]
+[test(description = "On Llama-3.2-1B Q4_K_M short tails peel through the K-quant planes' N-column leaves within the split bar of the row-at-a-time tail, the longer tail and lever-off arm taking the chain; a q8_0 K/V mirror holds the CPU chain on q8_0 sessions within 10 percent and over a tq4 mirror the device sits within 1.15x the CPU tq4 chain's distance from the f16 chain and within 1.4x of it from the CPU tq4 chain, and on the Vulkan home an nvfp4 mirror sits no further from the f16 chain than the CPU chain on nvfp4 sessions by the distance form's bounds; the N-row command's K-quant GEMV leaves and split Q8_K sites batch two sessions within the split bar of each alone at one window and past the unsplit position, twelve in eight- and four-column tiles and on the CUDA home's rows tensor leaf, and twenty as two commands of ten; on the segment form two sessions' tails as one segmented window, within and across windows, hold the split bar of their solo windows, ownership binds owners first and the decline arms fall back unsegmented; on the CUDA driver the forced feed holds 6 percent over one and two windows and two sessions batch through the N-row command within the split bar; on the parity row's CPU form, on every box, the file's frozen greedy ids token for token; on the Metal home, a das_metal build, the support matrix's K-quant row emits the CPU tokens exactly, the kq batched decode streams, the half-x leg and the 40-token K-quant continuation match the portable CPU controls, and the prefill parity cells hold them; each form loads once")]
 def test_gpu_resident_llama_1b_k(t : T?) {
     return if (!family_on(t, "llama"))
     var r : LlamaKRows
@@ -973,6 +978,8 @@ def test_gpu_resident_llama_1b_k(t : T?) {
     var forms <- llama_k_forms(r)
     if (!r.feeds.cuda) {
         skip_cell(t, "{FILE_1B_K}: the forced feed and the N-row command's two rows on the CUDA driver: {cuda_home_why()}")
+    } else {
+        skip_cell(t, "{FILE_1B_K}: the nvfp4 mirror's distance form: on the CUDA home it rides {FILE_1B}'s block, which gates it on the card's FP4 rung")
     }
     let ran = with_cpu_and_gpu_model(t, "llm", "Llama-3.2-1B-Instruct-Q4_K_M.gguf", REGIONS_RIG_CTX, forms, parity = true) $(var m, form) {
         llama_k_rows(t, r, m, form)

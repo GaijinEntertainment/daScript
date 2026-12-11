@@ -1352,6 +1352,22 @@ shadow (`KvShadowT`) to the CPU dequant rounded to half, bit for bit, the rows o
 left at their sentinel, one block's dequant past the half range landing the clamp.
 `test_vkc_tq4_unrot` holds the un-rotation to `fwht_unsign_row` bit for bit at heads of 32, 64 and
 512 and under the head gate at 128 at the approx bar (the ungated rows the control).
+`test_vkc_nv4_store` holds the nvfp4 store's bytes (`kv_nv4_store_cls`, and its window stamp `_b`) to the CPU cache's
+codec at token rows over two regions and at window rows off an even layer base past zero - a sub-block past the scale range
+saturated at 0x7E, an all-zero sub-block at the scale floor, a negative maximum at nibble -6 - every byte outside the stored
+rows left at its fill (`nv4_store_checks`, `_kv_codec_oracles.das`). `test_vkc_nv4_da_attn` runs `codec_attn_arms` over the
+nvfp4 stamps (the four- and two-head slabs, split rows, the sink stamp, heads of 64 to 512) against the CPU attention over the
+dequantized rows under the float query at 1e-4 relative, the oracle over the unquantized rows and the one under the query
+rounded through the codec (a product stamp's scoring) the controls. `test_vkc_da_attn_qsa` runs `codec_qsa_arms` over an
+indexer layer's pick-list stamps on the q8_0, tq4 and nvfp4 mirrors (`da_attn_qsa_*`) against the CPU attention over the
+listed blocks at 1e-4 relative: every block listed the codec's plain stamp bit for bit, sparse and few-block lists whole and
+in pieces, rows of their own lists, unfinished blocks of one and three keys, tq4's rows un-rotated after it as the driver
+runs them (`kv_tq4_unrot_cls` against `tq4_unrotate_batch` over the oracle, the rows still rotated the control); the oracle
+over every key, over each row's first keys in order, without the unfinished block, over the unquantized rows or the
+unrotated query, and the runs with a row's token-block count moved by one the controls. `test_vkc_nv4_shadow` holds the
+nvfp4 mirror's f16 shadow (`kv_nv4_shadow_cls`) to the CPU dequant rounded to half bit for bit over mirrors of three and two
+64-element groups a row, no half at the clamp (an nvfp4 value is 6 x 448 at most), the rows outside the pass left at their
+NaN sentinel.
 The four `test_vulkan_tts_*kernels.das` files, `test_cuda_tts_kernels.das` and `test_metal_tts_kernels.das` run one set of
 case bodies, written once over any home's rig - the Metal file's rig is `_metal_cell.das`'s `MtPlanes`, its stamps the Metal
 rail's (`dasllama_metal_classes_tts`, and `dasllama_metal_classes_tower` for the tower chains' rows and the rail primitives GigaAM's Zapformer chain runs), with the row GEMV's own-layout dots, the rail's zero fill and the home's own dense tile under inputs narrower than a weight row as its own cells (`test_mtl_mm_own_pad`: `dasllama_metal_sites`' `rail_tts_mm` over a Q8_0 leaf in the home's layout, 40 inputs under 64-wide weight rows after a whole-width call left NaN in the tile's scratch rows - the sum over the 40 inputs, every output finite, the sum over the weight rows moved down one the control; `test_mtl_conv_tile_follows_half`: `rail_tts_conv` over a Q4_K leaf in the home's layout on operands off the f16 lattice - the float tile within 1e-4 of the k-ordered sum, the f16-staged tile under the site's half flag within the half tile's bar and outside the float tile's; `test_mtl_tts_prof_ledger`: a TTS shot under the profile ledger's pin against the one-buffer shot, and a weights-epoch bump - a model's discharge, which reaches the home's forget through its registered reload prep - dropping the last report; `test_mtl_tts_widened_counts`: `_tts_widened_cells.das`'s `tts_widened_counts_case`, the home's count of dense dispatches over widened rows (`tts_home_stats(dev).widened`) on a hand-built Pocket frame model no file stocks - a backbone 36 wide and a latent 20 wide, both off the stored members' 32 lattice, two layers, a one-block pointwise head - whose frame part the case bakes (`tts_part_bake`) and serves through the registered prompt and frames seats: a backbone projection held as half floats counts once a layer on the prompt's rows GEMM and once a layer a frame on the frame loop's fused projection over its 3 frames, an input linear of halves once a frame on the row GEMV, the model of floats nothing on either seat (the control); a weights-epoch bump discharges each model, and the cell skips where no GPU device serves the TTS seats) - (`_discrete_tts_cells.das` and its `_conv`, `_pocket` and `_source` companions, in `_discrete_cells.das`'s form): a
@@ -2046,16 +2062,19 @@ mask the plain gated KHR pair at `twin_bar`, the plain stamp against the CPU ora
 the first 64-key step whole or the first two, rows whose dropped blocks run across key 64, rows keeping every block, the
 unfinished block's keys under a clear bit and a set one, each kind asserted present - the masked causal CPU attention on
 the f16 grid (`faq_oracle`) within 2e-3, the f16-out rows within 2e-3 of the f32 ones, the unmasked oracle and the one
-dropping a clear unfinished block the controls; the floor rule over every row dropping the first 64-key step whose V rows
+dropping a clear unfinished block and the oracle of the other gate form the controls; the floor rule over every row dropping the first 64-key step whose V rows
 hold 4000 - a dropped key at full mass while the running max sits at its floor overflows the step's f16 P x V stash, which
-the next step's zero rescale turns to NaN, the one place that rule shows; the lead rows and the last tile's slack rows at their sentinel; and with
-the slots moved by `with_fa_khr_slots` - skipped under a `DASLLAMA_VK_ALT_STAMPS` pin - the base stamps against the
-masked oracle, the tile-first alternates and the small-tile twins each naming its slot, taking its dispatches and landing
-the base rows at `twin_bar`); `test_vkd_fa_cm2_qsa` (the cm2 tile's masked stamps `fa_cm2_h256_g_qsa_cls` and
-`fa_cm2_h256_g_f16_qsa_cls` over the same fixture, the masks expanded to the bias plane by `qsa_bias_cls` a chunk at a time
-as `pf_qsa_cm2_attn` records it (`faq_cm2_enc`): under the all-ones mask the plain gated cm2 pair at `twin_bar`, the plain
-stamp against the CPU oracle; under the sparse mask the masked oracle within 2e-3, the f16-out rows within 2e-3 of the f32
-ones, the same two controls; the window in two chunks - 64 rows, then 13 from row 64 with their own bias rows - bit for bit
+the next step's zero rescale turns to NaN, the one place that rule shows; the lead rows and the last tile's slack rows at their sentinel;
+the same arm on the ungated stamp a tq4 window takes (`fa_khr_h256_qsa_cls`, f32 out, q read off the gated panel at its
+stride) against the plain ungated stamp and the oracle with no gate, and on the gated pair's tile-first alternates
+(`fa_khr_h256_g_qsa_tf_cls`, `fa_khr_h256_g_f16_qsa_tf_cls`) dispatched through their own encoders at the base pair's grid;
+and with the slots moved by `with_fa_khr_slots` - skipped under a `DASLLAMA_VK_ALT_STAMPS` pin - the base stamps of each
+gate form against the masked oracle, the tile-first alternates and the small-tile twins each naming its slot, taking its
+dispatches and landing the base rows at `twin_bar`); `test_vkd_fa_cm2_qsa` (the cm2 tile's masked stamps `fa_cm2_h256_g_qsa_cls` and
+`fa_cm2_h256_g_f16_qsa_cls`, and the ungated `fa_cm2_h256_qsa_cls` a tq4 window takes, over the same fixture, the masks expanded to the bias plane by `qsa_bias_cls` a chunk at a time
+as `pf_qsa_cm2_attn` records it (`faq_cm2_enc`): under the all-ones mask the plain cm2 stamps of the same gate form at `twin_bar`, the plain
+stamp against the CPU oracle; under the sparse mask the masked oracle of the stamp's gate form within 2e-3, the gated f16-out
+rows within 2e-3 of the f32 ones, the same three controls; the window in two chunks - 64 rows, then 13 from row 64 with their own bias rows - bit for bit
 the one dispatch; the floor rule over every row dropping the first 64 keys (two 32-key steps) whose V rows hold 4000; the
 lead rows and the 51 rows past the last 64-row tile at their sentinel); `test_vkd_fa_gather` (the indexer layer's gather
 tile `fa_gather_h256_g_cls` and its f16-out twin, a workgroup a row and K/V head, over the rows' pick lists: against the CPU
@@ -2607,7 +2626,10 @@ reading f16 (`kv_dtype_named`), and its ordinal across the tier's seam with a ba
 name (`kv_dtype_of`). `test_kv_codec_serving_rule` holds the serving rule itself on shells (`kv_codec_served` /
 `kv_codec_serving_why`): a 32-wide head without a bias serves tq4 as asked, a Q/K/V bias steps tq4 down to q8_0 naming
 the bias while q8_0 and f16 serve it, a 96-wide head steps tq4 down to q8_0 naming the rotation, a 48-wide head lands
-q8_0 and tq4 at f16, as does a model with a QSA indexer; nvfp4 serves a 64-wide head where the armed home installed it
+q8_0 and tq4 at f16, as does a model with a QSA indexer where no home's indexer seats read a block codec
+(`install_rdec_qsa_block_codecs(false)`), while with the seats installed and the indexer's seat set on
+(`set_qsa_indexer_("on")`, the seat setting read: `install_rdec_qsa_by_setting(true)`) q8_0 and tq4 serve as asked and
+with the seat set off (`set_qsa_indexer_("off")`) q8_0 lands at f16 - every seat put back as found; nvfp4 serves a 64-wide head where the armed home installed it
 (`install_rdec_nvfp4_kv`, put back as found) and steps down by name everywhere else - to q8_0 naming the home, or a 32-wide
 head's 64-element group, to f16 on a 48-wide head - and is the automatic ask's pick for a model trained under it
 (`Config.kv_trained_nvfp4`), the box's default for one that is not and where no home serves it.
@@ -3095,7 +3117,8 @@ driver (`cuda_served_since`: the window's positions counted). The 1B Q4_K_M on b
 8.4-9.3 max logit) and the tq4 mirror's distance form at 40 tokens - the device's distance from the f16 chain within 1.15 of
 the CPU codec chain's (reads 0.99, the control 4.7) and the two codec chains within 1.4 of that distance of each other (reads
 1.02, the control 4.9): tq4 moves these carriers' logits a point a row, three times the kernels' rounding, so the two chains
-part as two independent quantizations do; the regions rig's batched steps (`_resident_regions.das`) on a K-quant carrier -
+part as two independent quantizations do; on the Vulkan home alone the nvfp4 mirror's distance form at 40 tokens by the distance
+form's bounds (on the CUDA home a skipped cell names the 1B Q8_0 block, which holds it at the FP4 rung); the regions rig's batched steps (`_resident_regions.das`) on a K-quant carrier -
 two sessions at two regions at one window and past the unsplit position, the N-row command's K-quant GEMV leaves and its
 split Q8_K sites held to the split bar with the one-token-off control rather than bit for bit, since those sites round apart
 from the one-row command's; the groups cell at twelve regions, past the N-column leaves' eight-column tile (every batched step

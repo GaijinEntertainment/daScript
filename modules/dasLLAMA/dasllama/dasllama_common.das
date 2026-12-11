@@ -3700,7 +3700,7 @@ def kv_codec_serving_why(c : Config; dt : KVDtype) : string {
     let geo = kv_codec_geometry_why(c, dt)
     return geo if (!empty(geo))
     return "tq4 KV cache cannot serve an attention with a Q/K/V bias - its K bias outliers set every 4-bit block's scale" if (dt == KVDtype.tq4 && c.attn_qkv_bias)
-    return "an nvfp4 KV cache is served by a home whose kernels read it - the Metal home, or the CUDA home on a Blackwell card - none is armed" if (dt == KVDtype.nvfp4 && !kv_nvfp4_home())
+    return "an nvfp4 KV cache is served by a home whose kernels read it - the Vulkan home, the Metal home, or the CUDA home on a Blackwell card - none is armed" if (dt == KVDtype.nvfp4 && !kv_nvfp4_home())
     return "a block-codec KV cache cannot serve a model with a QSA indexer - the indexer's device seats read an f16 mirror" if (kv_block_codec(dt) && c.indexer_ratio > 0l && !kv_qsa_block_codec_home())
     return ""
 }

@@ -181,6 +181,9 @@ def vk_rdec_prepare(n_layers, n_attn, dim, qd, kv_dim, head_size, n_heads, hidde
     r.xb2_dev = make_device_buf(dim * 4l * nb)
     r.n_attn = n_attn
     r.mir_units = mir_units + mir_slack_units
+    if (dt == KVDtype.nvfp4 && (r.mir_units & 1l) != 0l) {
+        panic("vk decode: an nvfp4 mirror's region is whole 64-element groups, whose words its stamps read - {r.mir_units} units is half a group off")
+    }
     r.regions = regions
     // the largest allocations of the load, one pair a slab: a heap the last model fragmented can refuse them though the plan fit - decline, never die mid-upload
     r.k_slabs |> reserve(max(n_slabs, 1l))
@@ -450,6 +453,9 @@ def private rd_layer_geom(var L : RLayer; g : RdecLayerGeom) {
     L.mir_slab = g.mir_slab
     L.cbase = g.cbase
     L.boff = g.boff
+    if (g_rd.kv_dt == KVDtype.nvfp4 && g.kvd > 0l && ((L.mir_base & 1l) != 0l || L.kvd % 64l != 0l || L.hs % 64l != 0l)) {
+        panic("vk decode: an nvfp4 layer's base, rows and heads are whole 64-element groups, whose words its stamps read - base {L.mir_base} units, kv_dim {L.kvd}, head {L.hs}")
+    }
 }
 
 //! Register a dense layer's arena block indices + formats and build its descriptor sets. Called
@@ -551,10 +557,11 @@ def private rd_attn_sets(var L : RLayer; mir_idx : int64; bq, bk, bv, bo : int64
         let rsizes = fixed_array(qplane, kvbytes, kvbytes, storebytes, storebytes, bias_bind.bytes, cosbytes * nb, cosbytes * nb, TOK_META_BYTES * nb)
         let rbits = fixed_array(VHZ_Q, VHZ_KVK | VHZ_KVV, VHZ_KVK | VHZ_KVV, storebit, storebit, 0u, VHZ_COS, VHZ_COS, 0u)
         L.s_rope = kv16 ? set_rope_kv_f16_cls(rbufs, rsizes, rbits) : set_rope_kv_cls(rbufs, rsizes, rbits)
-        if (rd_kvq8()) {
-            L.s_kv_store = set_kv_q8_store_cls(fixed_array(g_rd.kst_dev, g_rd.vst_dev, kmir, vmir, tok),
-                fixed_array(stagebytes, stagebytes, mirbytes, mirbytes, TOK_META_BYTES * nb),
-                fixed_array(VHZ_VST, VHZ_VST, VHZ_MIR, VHZ_MIR, 0u))
+        if (rd_kvq8() || rd_kvnv4()) {   //! the nvfp4 store takes the q8_0 store's planes
+            let sbufs = fixed_array(g_rd.kst_dev, g_rd.vst_dev, kmir, vmir, tok)
+            let ssizes = fixed_array(stagebytes, stagebytes, mirbytes, mirbytes, TOK_META_BYTES * nb)
+            let sbits = fixed_array(VHZ_VST, VHZ_VST, VHZ_MIR, VHZ_MIR, 0u)
+            L.s_kv_store = rd_kvnv4() ? set_kv_nv4_store_cls(sbufs, ssizes, sbits) : set_kv_q8_store_cls(sbufs, ssizes, sbits)
         }
         if (rd_kvtq4()) {
             let signbytes = KV_TQ4_SIGNS * 4l
@@ -568,7 +575,7 @@ def private rd_attn_sets(var L : RLayer; mir_idx : int64; bq, bk, bv, bo : int64
         let partbytes = (g_rd.attn_cnt_off + g_rd.n_heads * nb) * 4l
         if (L.qsa_slot >= 0l) {
             verify(L.qsa_slot < g_rd.qsa_slots && !da_slab_is_g2(L.kv_mul), "vk decode: an indexer layer is one of the indexer's slots, its group over two query heads")
-            L.s_attn = set_da_attn_f16_qsa_cls(
+            L.s_attn = da_attn_qsa_set(dt,
                 fixed_array(g_rd.q_dev, kmir, vmir, g_rd.attn_dev, tok, g_rd.attn_part_dev, g_rd.aq_dev, g_rd.as_dev, g_rd.qsa_list_dev),
                 fixed_array(qplane, mirbytes, mirbytes, qd * 4l * nb, TOK_META_BYTES * nb, partbytes, qd * nb, (qd / 32l) * 4l * nb, g_rd.qsa_lw * 4l * nb),
                 fixed_array(VHZ_Q, VHZ_MIR, VHZ_MIR, VHZ_ATT, 0u, VHZ_ATT, VHZ_AQ, VHZ_AQ, VHZ_QSA))
@@ -1367,12 +1374,12 @@ def vk_rdec_set_qsa(layers : array<int64>; nh, hs, ratio, top_k, half, seq : int
     let cap = qsa_score_cap(seq, ratio)
     let raw_bytes = r.regions * slots * seq * hs * 2l
     let pool_bytes = r.regions * slots * (seq / ratio + 1l) * hs * 2l + QSA_POOL_SLACK * hs * 2l
-    if (hs != 128l || !rd_kv16() || raw_bytes / 2l >= 4294967296l || !vk_range_ok(raw_bytes) || !vk_range_ok(long_length(proj16) * 2l)) {
-        to_log(LOG_WARNING, "dasLLAMA vulkan resident: the QSA indexer serves a 128-wide key over an f16 mirror with its rows in one storage range (key {hs}, mirror {g_rd.kv_dt}, raw-key rows {raw_bytes >> 20l} MB, projection {long_length(proj16) * 2l >> 20l} MB, range {vk_max_storage_range() >> 20l} MB)\n")
+    if (hs != 128l || !(rd_kv16() || rd_kv_block_codec()) || raw_bytes / 2l >= 4294967296l || !vk_range_ok(raw_bytes) || !vk_range_ok(long_length(proj16) * 2l)) {
+        to_log(LOG_WARNING, "dasLLAMA vulkan resident: the QSA indexer serves a 128-wide key over an f16 or a block-codec mirror with its rows in one storage range (key {hs}, mirror {g_rd.kv_dt}, raw-key rows {raw_bytes >> 20l} MB, projection {long_length(proj16) * 2l >> 20l} MB, range {vk_max_storage_range() >> 20l} MB)\n")
         return false
     }
     if (!(ensure_qsa_proj_cls() && ensure_qsa_store_cls() && ensure_qsa_pool_cls() && ensure_qsa_query_cls() && ensure_qsa_score_cls()
-            && ensure_qsa_select_cls() && ensure_qsa_list_tok_cls() && ensure_da_attn_f16_qsa_cls())) {
+            && ensure_qsa_select_cls() && ensure_qsa_list_tok_cls() && da_attn_qsa_ensure(g_rd.kv_dt))) {
         to_log(LOG_WARNING, "dasLLAMA vulkan resident: the QSA indexer's class rails declined on this device\n")
         return false
     }
@@ -2797,10 +2804,16 @@ def private rd_attn_rqk(L : RLayer) : uint => da_rqk_pick(rd_kvtq4(), L.fo, L.hs
 [arch(at="../ARCHITECTURE_GPU_SHARED_ATTN.md#vk-kv-block-codecs"), arch(at="../ARCHITECTURE_GPU_SHARED_ATTN.md#vk-kv-tq4-basis")]
 def rd_enc_kv_store(raw : VkCommandBuffer; var h : VkHaz; var s : VkDescriptorSet; window : bool; kvd, hs, rows, nqh, nkh : int64; layerbase, pos0, qrow, qstride : uint;
                     ring : int64) {
-    if (rd_kvq8() && nkh > 0l) {
+    if ((rd_kvq8() || rd_kvnv4()) && nkh > 0l) {
         var pcs = KvQStoreArgs(kvd = uint(kvd), rows = uint(rows), layerbase = layerbase, pos0 = pos0, ring = uint(ring))
         let wgs = (kv_row_units(KVDtype.q8_0, kvd) * rows * 32l + int64(WG_X) - 1l) / int64(WG_X)   // a lane an element
-        if (window) {
+        if (rd_kvnv4()) {
+            if (window) {
+                enc_kv_nv4_store_b_cls(raw, h, s, pcs, wgs)
+            } else {
+                enc_kv_nv4_store_cls(raw, h, s, pcs, wgs)
+            }
+        } elif (window) {
             enc_kv_q8_store_b_cls(raw, h, s, pcs, wgs)
         } else {
             enc_kv_q8_store_cls(raw, h, s, pcs, wgs)
@@ -2987,7 +3000,10 @@ def private rd_encode_attn_head(raw : VkCommandBuffer; var h : VkHaz; var L : RL
     } elif ((nrow_bx & NROW_BX_ATTN) == 0 && qsa) {
         pca.qsa_ratio = uint(g_rd.qsa_ratio)
         pca.qsa_lw = uint(g_rd.qsa_lw)
-        enc_da_attn_f16_qsa_cls(raw, h, L.s_attn, pca, rowwgs * nrows)
+        da_attn_qsa_enc(g_rd.kv_dt, raw, h, L.s_attn, pca, rowwgs * nrows)
+        if (rd_kvtq4()) {
+            rd_enc_tq4_unrot(raw, h, L.s_unrot, hs, nrows, uint(qd), q_plane_row, qstride)
+        }
     } elif ((nrow_bx & NROW_BX_ATTN) == 0) {
         da_attn_stamp_enc(g_rd.kv_dt, da_slab_of(g_rd.has_sinks, L.kv_mul), raw, h, L.s_attn, pca, rowwgs * nrows)
         if (rd_kvtq4()) {

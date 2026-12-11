@@ -31,7 +31,7 @@ entry as ``f16``, two bytes, unless you pass another ``kv_dtype``
 (WebAssembly, x86 without F16C), where an ``f16`` cache would pay a convert on
 every read - ``default_kv_dtype`` says which on this machine. A Qwen4 model,
 trained under an ``nvfp4`` cache, takes ``nvfp4`` instead where it is served
-(the CUDA home on a Blackwell card).
+(the Vulkan and Metal homes, and the CUDA home on a Blackwell card).
 Models ship with big native contexts (Llama-3's native ``seq_len`` is 131072,
 which means tens of GB of KV), so cap ``seq_len`` to the context you actually
 need **before** creating sessions:

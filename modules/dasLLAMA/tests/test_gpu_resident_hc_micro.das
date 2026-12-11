@@ -45,7 +45,9 @@ require daslib/rtti   // this_context().last_exception: the pool cell's refusal
 // compare the device's logits form against form and session against session, and with the draft-cut cell they are the
 // Vulkan tier's: each skips off the Vulkan home (`vulkan_home_asked`) and in a build without dasVulkan. Skips: no trunk
 // or head file under the models dir, the GPU tier not armed (DASLLAMA_GPU=1 on a device that serves the whole-model
-// driver), not `-jit`.
+// driver), not `-jit`; the indexer codecs cell also skips under DASLLAMA_VK_KV32=1, which arms the f32 mirror over the codecs
+// it asks, and reads no window tile count where flash attention is off (DASLLAMA_VK_FA=0) or the device has no
+// cooperative-matrix tile path.
 
 let private MICRO_TRUNK = "micro-qwen4exp/micro-qwen4exp-realqsa.gguf"
 let private MICRO_HEAD = "micro-qwen4exp/micro-qwen4exp-realqsa-mtp-hcmixer.gguf"
@@ -970,6 +972,144 @@ def test_gpu_resident_hc_micro_indexer_rows(t0 : T?) {
             }
             delete tr
             moe_gpu_drop_model()
+        }
+    }
+}
+
+let private QSA_CODEC_BAR_REL = 0.3   //! of a row's max: a block-codec load's rows against the f16 load's on the same ids (reads 0.16 to 0.21; a step back 0.75)
+
+//! the census key of an indexer layer's pick-list row stamp over a mirror in codec `kv`
+def private qsa_stamp_key(kv : KVDtype) : string {
+    return "da_attn_q8_qsa_cls_spv" if (kv == KVDtype.q8_0)
+    return "da_attn_tq4_qsa_cls_spv" if (kv == KVDtype.tq4)
+    return "da_attn_nv4_qsa_cls_spv" if (kv == KVDtype.nvfp4)
+    return "da_attn_f16_qsa_cls_spv"
+}
+
+//! the dispatches counted so far on the indexer's window tiles - the gather tiles and the masked wide tiles, either coopmat form
+def private qsa_window_census() : int64 {
+    var n = 0l
+    for (key in fixed_array("fa_gather_h256_g_cls_spv", "fa_gather_h256_g_f16_cls_spv", "fa_gather_cm2_h256_g_cls_spv", "fa_gather_cm2_h256_g_f16_cls_spv",
+            "fa_khr_h256_g_qsa_cls_spv", "fa_khr_h256_g_f16_qsa_cls_spv", "fa_cm2_h256_g_qsa_cls_spv", "fa_cm2_h256_g_f16_qsa_cls_spv",
+            "fa_khr_h256_qsa_cls_spv", "fa_cm2_h256_qsa_cls_spv")) {
+        n += max(census(key), 0l)
+    }
+    return n
+}
+
+//! whether a window past the dense rows takes the indexer's tiles on this device and setting: flash attention on and a
+//! cooperative-matrix tile path
+def private qsa_window_tiles_on() : bool {
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        return vk_fa_on() && (cm2_fa_on() || khr_kq_tile_on())
+    } else {
+        return false
+    }
+}
+
+struct private QsaCodecWalk {
+    rows : array<array<float>>     //! the prompt's row, then a row a fed token; empty where the load did not serve the codec
+    pieces : table<int64; string>  //! each row's argmax, decoded by the load
+    own : int64                    //! the dispatches on the codec's pick-list stamp
+    f16 : int64                    //! ... on the f16 one
+    codecs : int64                 //! ... on the three block codecs' pick-list stamps together
+    window : int64                 //! ... on the indexer's window tiles
+    short_window : int64           //! ... on the window tiles over a prompt of `MICRO_PROMPT` rows, under the dense rows
+    dense_rows : int64             //! the indexer's dense rows on the load
+}
+
+let private QSA_CODECS = fixed_array(KVDtype.q8_0, KVDtype.tq4, KVDtype.nvfp4)
+
+//! the dispatches counted so far on the three block codecs' pick-list stamps
+def private qsa_codec_census() : int64 {
+    var n = 0l
+    for (kv in QSA_CODECS) {
+        n += max(census(qsa_stamp_key(kv)), 0l)
+    }
+    return n
+}
+
+//! micro-qwen4exp loaded at one region under mirror codec `kv`: `prompt`'s row and the row of each of `toks` fed after it, with
+//! what the walk counted on the pick-list stamps and the window tiles, then a short prompt's window on the same load
+def private micro_codec_walk(t : T?; kv : KVDtype; prompt, toks : array<int64>) : QsaCodecWalk {
+    var walk : QsaCodecWalk
+    with_gpu_kv_dtype(t, kv) {
+        var tr <- load_micro_form(0l, 1l, QSA_CTX)
+        t |> success(moe_gpu_resident_active(), "the whole-model driver armed under a {kv} mirror (the load log names any decline)")
+        t |> equal(mirror_kv_dtype(), kv, "an indexer model's sessions take the {kv} mirror asked")
+        if (moe_gpu_resident_active() && mirror_kv_dtype() == kv) {
+            tr.config.seq_len = min(tr.config.seq_len, QSA_CTX)
+            walk.dense_rows = qsa_dense_rows(tr.config)
+            let own0 = census(qsa_stamp_key(kv))
+            let f16_0 = census(qsa_stamp_key(KVDtype.f16))
+            let codecs0 = qsa_codec_census()
+            let window0 = qsa_window_census()
+            walk.rows <- feed_alone(tr, kv, prompt, toks)
+            walk.own = census(qsa_stamp_key(kv)) - own0
+            walk.f16 = census(qsa_stamp_key(KVDtype.f16)) - f16_0
+            walk.codecs = qsa_codec_census() - codecs0
+            walk.window = qsa_window_census() - window0
+            for (r in walk.rows) {
+                let id = argmax_of(r)
+                walk.pieces[id] = decode_(tr, [id])
+            }
+            let none : array<int64>
+            var short_prompt <- resident_prompt(MICRO_PROMPT)
+            let short0 = qsa_window_census()
+            var short_rows <- feed_alone(tr, kv, short_prompt, none)
+            walk.short_window = qsa_window_census() - short0
+            delete short_rows
+            delete short_prompt
+        }
+        delete tr
+        moe_gpu_drop_model()
+    }
+    return <- walk
+}
+
+[test(description = "On micro-qwen4exp on the Vulkan home at one mirror region, behind a 3400-token prompt past the indexer's dense rows, a load under each block codec - q8_0, tq4, nvfp4 - serves the codec asked on an indexer model, lands the prompt's row and six fed steps within 0.3 of a row's max of the f16 load's rows on the same ids, each row's f16 neighbour one step off outside that bar, counts its steps on the codec's own pick-list stamp and none on the f16 one or another codec's, the f16 load none on any codec's, and its window attends over its picks on the indexer's tiles, a 40-token prompt under the dense rows on none")]
+def test_gpu_resident_hc_micro_indexer_codecs(t0 : T?) {
+    t0 |> run("micro-qwen4exp: the indexer's rows over a block-codec mirror") @(t : T?) {
+        if (!micro_ready(t) || !vulkan_home_asked(t, "the cell holds the Vulkan tier's indexer seats over a block codec")) return
+        if (g_env_vulkan.vk_kv32 != 0l) {
+            t |> skip("DASLLAMA_VK_KV32=1 arms the f32 mirror over every codec the cell asks - the cell needs it unset")
+            return
+        }
+        with_dasllama_jobque_() {
+            var pa <- resident_prompt(QSA_PAST)
+            var toks <- resident_feed(QSA_STEPS)
+            t |> equal(long_length(pa), 3400l, "the prompt is 3400 tokens")
+            var f16 <- micro_codec_walk(t, KVDtype.f16, pa, toks)
+            t |> equal(long_length(f16.rows), 7l, "the f16 load landed the prompt's row and six fed steps' rows")
+            t |> success(long_length(pa) > f16.dense_rows + 1024l && MICRO_PROMPT < f16.dense_rows,
+                "the prompt runs past the indexer's dense rows ({f16.dense_rows}) and the short prompt ({MICRO_PROMPT}) sits under them")
+            let tiles = qsa_window_tiles_on()
+            if (!tiles) {
+                t |> skip("the window's indexer tiles need flash attention (DASLLAMA_VK_FA) and a cooperative-matrix tile path: this load's window attends densely, and the tile counts are not read")
+            }
+            t |> success(f16.own > 0l, "the f16 load's steps took the pick-list stamp ({f16.own})")
+            t |> success(!tiles || f16.window > 0l, "the f16 load's window took the indexer's tiles ({f16.window})")
+            t |> equal(f16.codecs, 0l, "control: the f16 load's steps took no block codec's pick-list stamp")
+            t |> equal(f16.short_window, 0l, "control: the f16 load's {MICRO_PROMPT}-token window, under the dense rows, took no indexer tile")
+            for (kv in QSA_CODECS) {
+                var got <- micro_codec_walk(t, kv, pa, toks)
+                if (!empty(got.rows) && !empty(f16.rows)) {
+                    t |> equal(long_length(got.rows), 7l, "the {kv} load landed the prompt's row and six fed steps' rows")
+                    feed_steps_within(t, "micro indexer codecs, the {kv} load: ", QSA_PAST, got.rows, f16.rows, toks, QSA_CODEC_BAR_REL,
+                            "the {kv} load", "the f16 load") $(id) {
+                        return got.pieces?[id] ?? (f16.pieces?[id] ?? "")
+                    }
+                    to_log(LOG_INFO, "micro indexer codecs: the {kv} load: {got.own} pick-list dispatches, {got.window} window tiles\n")
+                    t |> success(got.own > 0l && got.f16 == 0l && got.codecs == got.own,
+                        "the {kv} load's steps ran on its own pick-list stamp ({got.own}) and none on the f16 one ({got.f16}) or another codec's ({got.codecs - got.own})")
+                    t |> success(!tiles || got.window > 0l, "the {kv} load's window attended over its picks on the indexer's tiles ({got.window} dispatches, the f16 load's {f16.window})")
+                    t |> equal(got.short_window, 0l, "control: the {kv} load's {MICRO_PROMPT}-token window, under the dense rows, took no indexer tile")
+                }
+                delete got
+            }
+            delete f16
+            delete pa
+            delete toks
         }
     }
 }
