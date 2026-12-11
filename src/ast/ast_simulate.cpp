@@ -151,12 +151,13 @@ namespace das
 
     struct SimulateVisitor : ConstVisitor {
         Context & context;
-        ExprSimMap e2v;
+        ExprSimMap ownMap;
+        ExprSimMap & e2v;
         das_hash_map<const Expression*, vector<SimNode*>> makeLocalInits;
         das_hash_map<const ExprLet*, vector<SimNode*>> letInitVec;
         das_hash_set<const Expression*> inLogicalChain;
 
-        SimulateVisitor ( Context & ctx ) : context(ctx) {}
+        SimulateVisitor ( Context & ctx, ExprSimMap * shared = nullptr ) : context(ctx), e2v(shared ? *shared : ownMap) {}
 
         // include/daScript/simulate/ARCHITECTURE_WIDE_VECTORS.md#wide-calls
         const Function * func = nullptr;
@@ -649,20 +650,27 @@ namespace das
         }
     }
 
+    static SimNode * simulateFunction ( const Function * fn, Context & context, ExprSimMap * e2v );
+
     SimNode * Function::simulate (Context & context) const {
-        if ( builtIn ) {
+        return simulateFunction(this, context, nullptr);
+    }
+
+    static SimNode * simulateFunction ( const Function * fn, Context & context, ExprSimMap * e2v ) {
+        if ( e2v ) e2v->clear();
+        if ( fn->builtIn ) {
             DAS_ASSERTF(0, "can only simulate non built-in function");
             return nullptr;
         }
-        for ( auto & ann : annotations ) {
+        for ( auto & ann : fn->annotations ) {
             if ( ann->annotation->rtti_isFunctionAnnotation() ) {
                 auto fann = (FunctionAnnotation *)(ann->annotation);
                 string err;
-                auto node = fann->simulate(&context, (Function*)this, ann->arguments, err);
+                auto node = fann->simulate(&context, (Function*)fn, ann->arguments, err);
                 if ( !node ) {
                     if ( !err.empty() ) {
                         context.thisProgram->error("integration error, function failed to simulate", err, "",
-                            at, CompilationError::internal_function_annotation );
+                            fn->at, CompilationError::internal_function_annotation );
                         return nullptr;
                     }
                 } else {
@@ -670,15 +678,15 @@ namespace das
                 }
             }
         }
-        SimulateVisitor sv(context);
-        sv.func = this;
-        sv.simulateExpression(body);
-        if ( fastCall ) {
-            DAS_ASSERT(totalStackSize == sizeof(Prologue) && "function can't allocate stack");
-            DAS_ASSERT((result->isWorkhorseType() || result->isVoid() || result->getArgumentSlots()!=1)
+        SimulateVisitor sv(context, e2v);
+        sv.func = fn;
+        sv.simulateExpression(fn->body);
+        if ( fn->fastCall ) {
+            DAS_ASSERT(fn->totalStackSize == sizeof(Prologue) && "function can't allocate stack");
+            DAS_ASSERT((fn->result->isWorkhorseType() || fn->result->isVoid() || fn->result->getArgumentSlots()!=1)
                 && "fastcall can only return a workhorse type or a wide vector");
-            DAS_ASSERT(body->rtti_isBlock() && "function must contain a block");
-            auto block = static_cast<ExprBlock*>(body);
+            DAS_ASSERT(fn->body->rtti_isBlock() && "function must contain a block");
+            auto block = static_cast<ExprBlock*>(fn->body);
             if ( block->list.size()==0 ) {
                 DAS_ASSERT(block->inFunction && block->inFunction->result->isVoid() && "only void function produces fastcall NOP");
                 return context.code->makeNode<SimNode_NOP>(block->at);
@@ -697,7 +705,7 @@ namespace das
         } else {
 #if DAS_DEBUGGER
             if ( context.debugger ) {
-                auto sbody = sv.getE(body);
+                auto sbody = sv.getE(fn->body);
                 if ( !sbody->rtti_node_isBlock() ) {
                     auto block = context.code->makeNode<SimNodeDebug_BlockNF>(sbody->debugInfo);
                     block->total = 1;
@@ -708,10 +716,10 @@ namespace das
                     return sbody;
                 }
             } else {
-                return sv.getE(body);
+                return sv.getE(fn->body);
             }
 #else
-            return sv.getE(body);
+            return sv.getE(fn->body);
 #endif
         }
     }
@@ -4061,6 +4069,7 @@ namespace das
         buildGMNLookup(context, logs);
         buildADLookup(context, logs);
         context.astConstants.reset();
+        ExprSimMap e2v;
         if ( totalFunctions ) {
             for ( auto pfun : lookupFunctionTable ) {
                 auto index = indexOf(pfun);
@@ -4076,7 +4085,7 @@ namespace das
                     helper.appendGlobalVariables(gfun.debugInfo, pfun);
                 }
                 if ( linkPrebuilt(context, pfun, gfun) ) continue;
-                gfun.code = pfun->simulate(context);
+                gfun.code = simulateFunction(pfun, context, &e2v);
             }
             // global inits and annotation simulate build nodes outside any position space
             helper.exprFramePos.clear();
