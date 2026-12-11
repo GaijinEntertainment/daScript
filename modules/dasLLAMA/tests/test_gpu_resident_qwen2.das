@@ -23,7 +23,6 @@ require _metal_matrix_cells   // the support matrix's qwen2 rows: the Metal form
 require _metal_prefill_cells   // the IQ4_NL mint's prefill parity: its Metal form's cells
 require _metal_decode_cells   // the per-32 batched decode, the poison arm's own load
 require _metal_format_census_cells   // the weight-format census rows of the IQ files
-require _kernel_coverage_cells   // the coverage zoo's and the codec census's qwen2 rows
 require _metal_blob_twin   // blob_twin: the own-load test's twins
 require dasllama/dasllama_bpe   // the 1.5B file's raw tokenizer: its ChatML render's truth
 
@@ -137,15 +136,13 @@ def private qwen2_forms(var r : Qwen2Rows) : array<ModelForm> {
 }
 
 //! the 0.5B Q8_0 file's Metal forms, each where the arm filter reaches
-//! a cell of it: the blob twin at the coverage zoo's context, the
+//! a cell of it: the blob twin at the Metal rows' context, the
 //! f32-scale twin, and on a das_metal build the portable CPU forms of
 //! both scales their CPU sides read
 def private qwen2_metal_forms() : array<ModelForm> {
     var forms : array<ModelForm>
-    if (any_arm_on(["fam-qwen2", "coverage"])) {
-        forms |> push(metal_form(ctx = KERNEL_COVERAGE_CTX))
-    }
     if (any_arm_on(["fam-qwen2"])) {
+        forms |> push(metal_form(ctx = KERNEL_COVERAGE_CTX))
         forms |> push(metal_form(ctx = MATRIX_CTX, wscale_f32 = true))
         if (empty(metal_build_why())) {
             forms |> push(matrix_cpu_form())
@@ -156,15 +153,10 @@ def private qwen2_metal_forms() : array<ModelForm> {
 }
 
 //! the 0.5B Q8_0 file's Metal cells: the matrix row on each scale's
-//! twin, the coverage zoo's row on the f16-scale one
+//! twin
 def private qwen2_metal_cells(t : T?; var r : Qwen2Rows; var m : Model; form : ModelForm) {
     let row = matrix_row_qwen25_0_5b()
-    if (form.wscale_f32) {
-        matrix_family_metal(t, m, form, row, r.mx32)
-        return
-    }
-    matrix_family_metal(t, m, form, row, r.mx16)
-    coverage_zoo_metal(t, m, form, cov_zoo_c8_qwen2())
+    matrix_family_metal(t, m, form, row, form.wscale_f32 ? r.mx32 : r.mx16)
 }
 
 //! one form's share of the q8_0 mirror's cells; the ask a kv-asked form's load took tells the tq4 ask from the q8_0 one,
@@ -175,7 +167,6 @@ def private qwen2_codec_rows(t : T?; var c : Qwen2CodecRows; var m : Model; form
         c.h |> held_equal(kv_codec_for(m.config, KVDtype.tq4), KVDtype.q8_0, "and a session's codec steps down the same way")
         c.down <- resident_feed_rows(m, form, 40l, CODEC_FED_STEPS)
         c.down_ran = true
-        coverage_vk_codec(t, m, form, cov_vk_codec_qwen2(KVDtype.tq4))
     } elif (form.on_gpu) {
         c.gpu |> reserve(length(c.feeds))
         for (n in c.feeds) {
@@ -183,7 +174,6 @@ def private qwen2_codec_rows(t : T?; var c : Qwen2CodecRows; var m : Model; form
         }
         codec_stored_device_rows(t, c.sides, m, KVDtype.q8_0)
         c.ran = true
-        coverage_vk_codec(t, m, form, cov_vk_codec_qwen2(KVDtype.q8_0))
     } elif (form.kv == KVDtype.q8_0 && (c.ran || c.down_ran)) {
         c.cpu |> reserve(length(c.feeds))
         for (n in c.feeds) {
@@ -248,7 +238,7 @@ def private qwen2_rows(t : T?; var r : Qwen2Rows; var m : Model; form : ModelFor
     }
 }
 
-[test(description = "On Qwen2.5-0.5B Q8_0 with the q/k/v bias folded into the device rope stage the resident chain holds the CPU chain's logits within 6 percent over one and two windows plus eight steps, on the CUDA driver with every position served; a q8_0 K/V mirror holds the CPU chain on q8_0 sessions within 10 percent, and its layer 0 stored rows match the CPU cache's within the byte bars; a tq4 ask arms the q8_0 mirror by the serving rule and holds the q8_0 bar; on the default codec and on a q8_0 mirror the regions rig's cells - a region handed over, interleaved, continued, batched, device-home, parked, guarded, reported, scheduled, paged and pooled - read what each session reads alone, while the pin's outsider and the gap and cap passes fail by name; on the q8 CPU form, on every box, `load_model_` owns the tokenizer and the model facade delegates to it; on the uncached CPU form the Hermes tool block, the call replay and results turn and the vocab-gated think suppress render, and a tq4 ask serves at q8_0 in a session, a pool and a chat while q8_0 asked stays q8_0; on the parity row's CPU form, on every box, the file's frozen greedy ids token for token; on the Metal home's blob twin, one load a weight scale on a das_metal build, the support matrix's qwen2 row - the path cells (a q8_0-KV row on the f32 scale), the metal-overrides generate token for token the portable CPU form's - and the coverage zoo's qwen2 row on the f16 scale; on the Vulkan home the codec census's q8_0 and tq4 passes; each form loads once")]
+[test(description = "On Qwen2.5-0.5B Q8_0 with the q/k/v bias folded into the device rope stage the resident chain holds the CPU chain's logits within 6 percent over one and two windows plus eight steps, on the CUDA driver with every position served; a q8_0 K/V mirror holds the CPU chain on q8_0 sessions within 10 percent, and its layer 0 stored rows match the CPU cache's within the byte bars; a tq4 ask arms the q8_0 mirror by the serving rule and holds the q8_0 bar; on the default codec and on a q8_0 mirror the regions rig's cells - a region handed over, interleaved, continued, batched, device-home, parked, guarded, reported, scheduled, paged and pooled - read what each session reads alone, while the pin's outsider and the gap and cap passes fail by name; on the q8 CPU form, on every box, `load_model_` owns the tokenizer and the model facade delegates to it; on the uncached CPU form the Hermes tool block, the call replay and results turn and the vocab-gated think suppress render, and a tq4 ask serves at q8_0 in a session, a pool and a chat while q8_0 asked stays q8_0; on the parity row's CPU form, on every box, the file's frozen greedy ids token for token; on the Metal home's blob twin, one load a weight scale on a das_metal build, the support matrix's qwen2 row - the path cells (a q8_0-KV row on the f32 scale), the metal-overrides generate token for token the portable CPU form's; each form loads once")]
 def test_gpu_resident_qwen2(t : T?) {
     return if (!family_on(t, "qwen2"))
     var r : Qwen2Rows

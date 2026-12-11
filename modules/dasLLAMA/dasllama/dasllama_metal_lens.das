@@ -712,6 +712,7 @@ class MetalDispatch : AstStructureAnnotation {
             fn_pso.flags = FunctionFlags.exports
         }
         for (f in [fn, fn_pso]) {
+            tag_stamp(f, "[metal_dispatch]", fn_name)
             if (!(compiling_module() |> add_function(f))) {
                 errors := "[metal_dispatch]: failed to add generated function '{f.name}'"
                 return false

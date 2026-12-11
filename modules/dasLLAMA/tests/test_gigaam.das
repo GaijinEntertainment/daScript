@@ -41,7 +41,6 @@ require _image_memory   // read_page_aligned: a host's own copy of an image
 require _model_once   // with_model_once: a carrier's one block in the area; own_load
 require _audio_twin   // poison_fc_blocks / poison_kq_seats: a poisoned form's staging
 require _audio_gigaam_cells   // the device twins' legs and compares, run under this file's blocks
-require _kernel_coverage_cells   // coverage_tower_gigaam_metal: the kernel census's GigaAM encode
 require dasllama/dasllama_lever   // with_put_back: the half-gate cell puts the seam back however its pick leaves
 require dasllama/dasllama_tower_chains_zap   // tower_zap_convs, tower_zap_fnorm_piece, tower_zap_ones_off: the Zapformer's Vulkan image's slabs
 require dasllama/dasllama_gpu_rail   // tower_front16_piece
@@ -1870,11 +1869,6 @@ def private e2e_rnnt_f16_block(t : T?; var kept : GaKept; var e2e : E2eKept) {
             if (seat_on && (served || form == "f16" || form == "q8")) {
                 tower_cell(t, "e2e_rnnt: the transducer decode twin, the {form} form's legs", m.ga, dec, @@decode_legs)
             }
-            if (metal_on && form == "f16@dev") {
-                coverage_tower_gigaam_metal(t,
-                    "GigaAM v3 e2e-rnnt: the kernel census's jfk on the Metal f16 image",
-                    m.ga)
-            }
             if (metal_on && !served) {
                 tower_cell(t, "GigaAM v3 e2e-rnnt: the Metal twin, the {form} form's legs", m.ga, kept, @@ga_metal_legs)
             }
@@ -3234,9 +3228,6 @@ def private zap_device_encode_cell(t : T?; file, kind, lane : string; auto_clips
         t |> equal(rnnt_seat_stats().declines - rnnt_declines, 0l, "{kind} {lane}: the device transducer seat declined none of the decodes")
         t |> equal(gpu_ctc_stats().declines - ctc_declines, 0l, "{kind} {lane}: the device CTC head declined none of the heads")
     }
-    if (home == TowerDev.vulkan && kind == "multilingual_v2_e2e_rnnt" && lane == "q8") {
-        coverage_tower_gigaam_zap_vulkan(t, "GigaAM-Multilingual-v2 e2e-rnnt: the kernel census's jfk on the Vulkan q8 image", m)
-    }
     if (home == TowerDev.vulkan && kind == "v4_e2e_rnnt" && lane == "q8" && stat(asr_clip("ru_short.wav")).is_valid) {
         var inscope samples <- load_audio_16k_mono(asr_clip("ru_short.wav"))
         blocks_refused_leg(t, "{kind} {lane}", TowerFamily.gigaam, 64l << 20l) $ {
@@ -3328,7 +3319,7 @@ def test_gigaam_zap_device_encode(t : T?) {
     }
 }
 
-[test(description = "The GigaAM-Multilingual-v2 e2e transducer's carriers on their image of the gigaam tower's GPU home (Vulkan, CUDA or Metal) - the f16 carrier on the q8 lane and the f16 pin, the mixed Q4_K and Q6_K carrier on its own planes (kq) - encode jfk under English, ru_short and ru_mid under Russian and the auto sets under auto on the device, in one command buffer on Metal, the session language's FiLMs and late fusion on the rail: the front, each stack's output, each FiLM, the output norm, the late fusion's input and hidden rows and the encoded rows match the oracle's dumps (an external-reference compare) within the lane's bar over the rows' largest magnitude and each frame's own (5e-3 on the f16 lane, 3e-2 at its fusion's hidden and encoded rows; 3e-2 on the q8 lane through the first two stacks and 0.3 past them, the CPU's own q8 lane moving the encoded rows a tenth of a frame; 0.3 on the K-quant carrier through the first two stacks, held by the transcript past them); the transcripts are the oracle's words (the K-quant carrier's 90 percent of them), decoded on the device off the encode's rows; the language rows upload once a slot change - none for a second encode on the same language, the rows equal bit for bit; the tower declines none of it; wherever a bar holds a stage, its rows in reverse frame order - the encoded rows a frame late - land off the dump past it; and on the e2e carrier's q8 lane the Vulkan kernel census's row encodes and decodes jfk")]
+[test(description = "The GigaAM-Multilingual-v2 e2e transducer's carriers on their image of the gigaam tower's GPU home (Vulkan, CUDA or Metal) - the f16 carrier on the q8 lane and the f16 pin, the mixed Q4_K and Q6_K carrier on its own planes (kq) - encode jfk under English, ru_short and ru_mid under Russian and the auto sets under auto on the device, in one command buffer on Metal, the session language's FiLMs and late fusion on the rail: the front, each stack's output, each FiLM, the output norm, the late fusion's input and hidden rows and the encoded rows match the oracle's dumps (an external-reference compare) within the lane's bar over the rows' largest magnitude and each frame's own (5e-3 on the f16 lane, 3e-2 at its fusion's hidden and encoded rows; 3e-2 on the q8 lane through the first two stacks and 0.3 past them, the CPU's own q8 lane moving the encoded rows a tenth of a frame; 0.3 on the K-quant carrier through the first two stacks, held by the transcript past them); the transcripts are the oracle's words (the K-quant carrier's 90 percent of them), decoded on the device off the encode's rows; the language rows upload once a slot change - none for a second encode on the same language, the rows equal bit for bit; the tower declines none of it; wherever a bar holds a stage, its rows in reverse frame order - the encoded rows a frame late - land off the dump past it")]
 def test_gigaam_ml2_device_encode(t : T?) {
     return if (!family_on(t, "gigaam"))
     with_dasllama_jobque_() {

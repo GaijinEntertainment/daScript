@@ -833,19 +833,6 @@ def private passed_param(file : string; line : int; f : SourceFn; call, args : s
 
 var private g_defined : table<string>   //! the functions the scanned files define: a listed helper is one of them
 
-//! the string literals of the `<key_var> == "<key>"` arm of the
-//! runner function `def_head` in the runner's text `run`, up to its
-//! next arm; none where the function or the arm is absent
-def private runner_arm(run, def_head, key_var, key : string) : array<string> {
-    var none : array<string>
-    let body_at = find(run, def_head)
-    let at = body_at < 0 ? -1 : find(run, "{key_var} == \"{key}\")", body_at)
-    return <- none if (at < 0)
-    var stop = find(run, "\} elif ({key_var} ==", at)
-    stop = stop < 0 ? find(run, "var none", at) : stop
-    return <- quoted_segments(slice(run, at, stop < 0 ? length(run) : stop))
-}
-
 //! the test files the runner `run_path`'s `area_tests` lists for `area`, as paths beside it; a finding where it lists none
 def private area_files(run_path, area : string) : array<string> {
     let dir = dir_name(run_path)
@@ -1259,12 +1246,12 @@ def private check_load_once_files(files : array<string>; rail : LoadOnceRail) {
 
 //! the run lists of the runner that place a test file: the model-free
 //! and kernel suites of `suite_files`, beside every area of
-//! `area_tests` and the census verdict
+//! `area_tests`
 let private PLACED_SUITES = fixed_array("model-free", "gpu-kernels", "kernels")
 
 let private UNPLACED = ("a test file under tests/ sits in an area of `area_tests` or in a "
-    + "model-free or kernel suite of `suite_files` (tests/run.das), or is the runner's "
-    + "`CENSUS_VERDICT`: a file in none runs in no area's run, so no change reaches it - add it "
+    + "model-free or kernel suite of `suite_files` (tests/run.das): a file in none runs in no "
+    + "area's run, so no change reaches it - add it "
     + "to the area its model or its subject belongs to "
     + "(ARCHITECTURE_ENGINE_SUPPORT.md#test-load-once)")
 
@@ -1282,13 +1269,6 @@ def private check_tests_placed(run_path : string; files : array<string>) {
     }
     for (suite in PLACED_SUITES) {
         var inscope segs <- runner_arm(run, "def suite_files(", "name", suite)
-        for (seg in segs) {
-            placed |> insert(base_name(seg))
-        }
-    }
-    let verdict = find(run, "\nlet CENSUS_VERDICT = ")
-    if (verdict >= 0) {
-        var inscope segs <- quoted_segments(slice(run, verdict, find(run, "\n", verdict + 1)))
         for (seg in segs) {
             placed |> insert(base_name(seg))
         }
@@ -1332,33 +1312,6 @@ def private check_cell_pins() {
     check_cell_pins_in(files)
 }
 
-//! the engine's census resets, each called by `_kernel_census.das` alone
-let private CENSUS_RESETS = fixed_array("metal_kernel_coverage_reset", "vk_kernel_coverage_reset")
-
-let private CENSUS_RESET = ("a file under tests/ never resets the engine's kernel census directly: call `kernel_census_reset_metal()` "
-    + "or `kernel_census_reset_vulkan()` (`_kernel_census.das`) - they fold the dispatches so far into the process's running "
-    + "sum before the reset, where a direct reset loses them from the run's census "
-    + "(ARCHITECTURE_ENGINE_SUPPORT.md#test-load-once)")
-
-//! no call of a CENSUS_RESETS name in `files` but `_kernel_census.das`, comments aside
-def private check_census_resets_in(files : array<string>) {
-    for (f in files) {
-        continue if (base_name(f) == "_kernel_census.das")
-        let text = strip_line_comments(fread(f))
-        for (call in CENSUS_RESETS) {
-            for (at in call_sites(text, call)) {
-                gate_finding(f, line_at(text, at), "{CENSUS_RESET} - `{call}`")
-            }
-        }
-    }
-}
-
-//! the folder's census resets go through `_kernel_census.das`
-def private check_census_resets() {
-    var inscope files <- tracked_files(["modules/dasLLAMA/tests/*.das"], "the census resets")
-    check_census_resets_in(files)
-}
-
 //! a test file that calls a block (`BLOCKS`): its one `[test]` runs the block's cells
 def private holds_block(path : string) : bool {
     let text = fread(path)
@@ -1381,8 +1334,7 @@ def private check_folder_shape(root : string) {
 //! `-- --floor <folder>` the file-shape check over that folder, `--
 //! --cell-pins <file>...` the cell-pin check, `-- --family-tags
 //! <file>...` the family-tag check over the named files' blocks, `--
-//! --census-resets <file>...` the census-reset check over the named
-//! files, `-- --placed <run.das> <file>...` the placement check of
+//! --placed <run.das> <file>...` the placement check of
 //! the named test files against that runner and `-- --stale-loaders
 //! <file>... --loaders <name>... --engine <name>...` the folder run's
 //! stale-list check over the named files' definitions - its fixture
@@ -1430,11 +1382,6 @@ def main() : int {
         check_cell_pins_in(pinned)
         return gate_verdict("modules/dasLLAMA/tests --cell-pins")
     }
-    let resets <- gate_flag_args("--census-resets")
-    if (!empty(resets)) {
-        check_census_resets_in(resets)
-        return gate_verdict("modules/dasLLAMA/tests --census-resets")
-    }
     check_folder_shape(TESTS)
     check_one_test_child()
     check_runner_light()
@@ -1446,6 +1393,5 @@ def main() : int {
         where fexist(f)]
     check_tests_placed("{TESTS}/run.das", tests)
     check_cell_pins()
-    check_census_resets()
     return gate_verdict("modules/dasLLAMA/tests")
 }

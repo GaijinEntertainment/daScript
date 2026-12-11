@@ -10,7 +10,6 @@ require _model_categories
 require dasllama/dasllama_gguf   // model_tier_skip_reason: a file past the tier is a category's
 require dasllama/dasllama_env   // models_dir_resolved: the models directory the runner reads
 require _child_run   // disable_module_flags, child_cmd_root_leaving: what a spawned child leaves out
-require _kernel_census   // census_read_of, with_kernel_census
 require ../../../utils/common/container_memory.das   // memory_limit_of, memory_events_of: the cgroup's files as the runner reads them
 require daslib/fio
 require daslib/rtti   // this_context: the panic a verb cell's skip raises
@@ -92,9 +91,8 @@ def test_suite_split_matches_the_files(t : T?) {
     }
 }
 
-//! every test file in the folder sits in some run.das suite, the
-//! census verdict the runner appends to a run aside
-[test(description = "Every test_, failed_ and uncategorized file in the folder but the census verdict sits in some run.das suite, over more than 50 files walked, and run.das carries no [init]")]
+//! every test file in the folder sits in some run.das suite
+[test(description = "Every test_, failed_ and uncategorized file in the folder sits in some run.das suite, over more than 50 files walked, and run.das carries no [init]")]
 def test_every_file_sits_in_a_suite(t : T?) {
     var listed : table<string; void?>   // nolint:STYLE027 - a nested walk over the suite tables, not one comprehension
     for (suite in ["mtp", "kernels", "gpu-kernels", "image", "image-vulkan", "model-free", "stocked", "examples"]) {
@@ -106,8 +104,7 @@ def test_every_file_sits_in_a_suite(t : T?) {
     fio::dir("modules/dasLLAMA/tests") $(name) {
         if ((name |> starts_with("test_") || name |> starts_with("failed_") || name |> starts_with("uncategorized")) && name |> ends_with(".das")) {
             count++
-            let verdict = "{TESTS_DIR}/{name}" == CENSUS_VERDICT
-            t |> success(key_exists(listed, name) || verdict, "a test file sits in a run.das suite: {name}")
+            t |> success(key_exists(listed, name), "a test file sits in a run.das suite: {name}")
         }
     }
     t |> success(count > 50, "the folder listing walked the test files ({count})")
@@ -2215,30 +2212,6 @@ def test_box_runtime_lines(t : T?) {
     t |> equal(disabled_modules_line(""), "", "no module left out, no MODULES line")
 }
 
-[test(description = "A run is whole only over every standing area with no narrowing flag and no test filter inherited from the runner's environment, and its verdict child gets DASLLAMA_KERNEL_CENSUS_WHOLE=1 only where the whole run reported no file from an earlier pass and failed none")]
-def test_census_whole_run(t : T?) {
-    var inscope standing <- standing_areas()
-    t |> success(census_whole(RunArgs(), standing, ""),
-        "every standing area, nothing narrowing it: whole")
-    t |> success(!census_whole(RunArgs(family = "llama"), standing, ""),
-        "a --family run is not whole")
-    t |> success(!census_whole(RunArgs(only = "qwen"), standing, ""), "an --only run is not whole")
-    t |> success(!census_whole(RunArgs(), standing, "gemma4e"),
-        "a family filter the runner inherits from its environment narrows the run")
-    var inscope one <- [standing[0]]
-    t |> success(!census_whole(RunArgs(), one, ""), "one standing area alone is not whole")
-    let knob = " --run-env \"DASLLAMA_KERNEL_CENSUS_WHOLE=1\""
-    let clean = RunTally()
-    t |> equal(census_child_run_env(census_ran_whole(true, clean)), knob,
-        "a whole run with every file run and green hands its verdict child the knob")
-    t |> equal(census_child_run_env(census_ran_whole(true, RunTally(cached = 1))), "",
-        "a file reported from an earlier pass leaves the knob off")
-    t |> equal(census_child_run_env(census_ran_whole(true, RunTally(failures = 1))), "",
-        "a failed file leaves the knob off")
-    t |> equal(census_child_run_env(census_ran_whole(false, clean)), "",
-        "a narrowed run's verdict child gets no knob")
-}
-
 [test(description = "A run reads each source of the folder once and each model path's state off the disk once: the census, every child's opened files and pass stamp and the model list over every standing area read no source and stat no path twice, a second census reads nothing, and a dry run prints its DISK line")]
 def test_run_census_reads_once(t : T?) {
     let dir = path_join(test_temp_dir(), "dasllama_census_reads")
@@ -2356,161 +2329,15 @@ def test_snapshot_tokenizer_census(t : T?) {
 //! the names of `missing`
 def private missing_names(missing : array<tuple<name : string; asked : string>>) : array<string> => <- [for (m in missing); m.name]
 
-[test(description = "A dry run of every standing area runs the census verdict child last, hands it DASLLAMA_KERNEL_CENSUS_WHOLE=1 and says so on a CENSUS line, and prints its DISK line; a one-area run hands the verdict no knob")]
-def test_census_whole_dry_run(t : T?) {
+[test(description = "A dry area run under --arm hands the image child the asked arm, not the area's union")]
+def test_image_child_arm_dry_run(t : T?) {
     if (get_platform_name() == "windows") {
         t |> skip("the dry run stands in a POSIX no-op binary for the child")
         return
     }
-    var inscope standing <- standing_areas()
-    let all = join(standing, ",")
-    let knob = "DASLLAMA_KERNEL_CENSUS_WHOLE=1"
-    let verdict = "START test_kernel_coverage.das"
-    //! a run under a filter hands it to its test processes; these runs name their own
-    let unfiltered = "DASLLAMA_TEST_FAMILY= DASLLAMA_TEST_ARMS= DASLLAMA_TEST_CATEGORIES= "
-    var whole : string
-    t |> equal(run_runner("--area {all} --das /usr/bin/true", whole, unfiltered), 0,
-        "a dry run of every standing area exits clean:\n{whole}")
-    let at = find(whole, verdict)
-    t |> success(at >= 0, "the census verdict runs as a child:\n{whole}")
-    let line = at >= 0 ? slice(whole, at, find(whole, "\n", at)) : ""
-    t |> success(find(line, knob) >= 0, "its command carries the knob:\n{line}")
-    t |> success(find(whole, "CENSUS whole:") >= 0, "the CENSUS whole line is printed")
-    t |> equal(rfind(whole, "START "), at, "the verdict is the run's last child:\n{whole}")
-    t |> success(find(whole, "] DISK ") >= 0, "the run says what it read off the disk:\n{whole}")
-    var narrowed : string
-    t |> equal(run_runner("--area audio --das /usr/bin/true", narrowed, unfiltered), 0,
-        "a one-area dry run exits clean")
-    t |> success(find(narrowed, verdict) >= 0 && find(narrowed, knob) < 0,
-        "a one-area run leaves the knob off:\n{narrowed}")
-}
-
-[test(description = "A dry run of every standing area under an inherited DASLLAMA_TEST_FAMILY, _ARMS or _CATEGORIES runs the census verdict child and hands it no DASLLAMA_KERNEL_CENSUS_WHOLE")]
-def test_census_inherited_dry_run(t : T?) {
-    if (get_platform_name() == "windows") {
-        t |> skip("the dry run stands in a POSIX no-op binary for the child")
-        return
-    }
-    var inscope standing <- standing_areas()
-    let all = join(standing, ",")
-    let unfiltered = "DASLLAMA_TEST_FAMILY= DASLLAMA_TEST_ARMS= DASLLAMA_TEST_CATEGORIES= "
-    for (env in fixed_array("FAMILY=llama", "ARMS=fxarm", "CATEGORIES=fxcat")) {
-        var inherited : string
-        t |> equal(run_runner("--area {all} --das /usr/bin/true", inherited, "{unfiltered}DASLLAMA_TEST_{env} "), 0,
-            "the run under an inherited {env} exits clean:\n{inherited}")
-        t |> success(find(inherited, "START test_kernel_coverage.das") >= 0 && find(inherited, "DASLLAMA_KERNEL_CENSUS_WHOLE=1") < 0,
-            "an inherited {env} leaves the knob off:\n{inherited}")
-    }
-}
-
-var private g_census_verdict_ran = false   //! whether a verdict block below ran
-
-[test(description = "The census verdict skips where no census folder is named, fails where a named folder holds no census file of the home, and reads the files where they stand: the merged table and the run's whole flag reach the verdict")]
-def test_census_verdict_reads(t : T?) {
-    t |> equal(census_read_of("", 0, true), CensusRead.skip_unset, "no folder named: the verdict skips")
-    t |> equal(census_read_of("/a/folder", 0, true), CensusRead.fail_empty,
-        "a whole run's folder with no file fails")
-    t |> equal(census_read_of("/a/folder", 0, false), CensusRead.skip_empty,
-        "a narrowed run's folder with no file skips")
-    for (whole in [false, true]) {
-        t |> equal(census_read_of("/a/folder", 2, whole), CensusRead.read, "files: the verdict reads them")
-    }
-    let folder = path_join(test_temp_dir(), "census_reads")
-    mkdir_rec(folder)
-    fopen(path_join(folder, "metal_1.json"), "wb") $(f) {
-        fwrite(f, sprint_json({ "k_a" => 3l }, false))
-    }
-    var inscope none <- kernel_census_merged(folder, CENSUS_VULKAN)
-    t |> equal(census_read_of(folder, none.files, true), CensusRead.fail_empty,
-        "the folder holds no file of the Vulkan home: that verdict fails on a whole run")
-    t |> run("an unset census folder skips") @(t : T?) {
-        g_census_verdict_ran = with_kernel_census(t, "", CENSUS_METAL, true) $(_cov, _whole) {
-            t |> failure("the verdict ran with no census folder")
-        }
-    }
-    t |> success(!g_census_verdict_ran, "the skip answers false")
-    for (whole in [false, true]) {
-        g_census_verdict_ran = false
-        let read = with_kernel_census(t, folder, CENSUS_METAL, whole) $(cov, got) {
-            t |> equal(cov?["k_a"] ?? -1l, 3l, "the verdict reads the merged table")
-            t |> equal(got, whole, "the verdict gets the run's whole flag")
-            g_census_verdict_ran = true
-        }
-        t |> success(read && g_census_verdict_ran, "a folder with the home's file runs the verdict")
-    }
-}
-
-[test(description = "A run is not whole under --changed, --arm, --category, --skip or an --exclude past the CUDA-only files; the census verdict is owed on every run but a category run and the model-free, gpu-kernels and wasm suites'; and the verdict rides a child of its own after every other, a category run's too")]
-def test_census_scope(t : T?) {
-    var inscope standing <- standing_areas()
-    var inscope narrowing <- [(why = "--changed", cfg = RunArgs(changed = true)),
-        (why = "--arm", cfg = RunArgs(arm = "x")), (why = "--category", cfg = RunArgs(category = "x")),
-        (why = "--exclude", cfg = RunArgs(exclude = "x")), (why = "--skip", cfg = RunArgs(skip = 1))]
-    for (n in narrowing) {
-        t |> success(!census_whole(n.cfg, standing, ""), "a {n.why} run is not whole")
-    }
-    t |> success(census_whole(RunArgs(exclude = CUDA_ONLY_EXCLUDE), standing, ""),
-        "a fleet Vulkan home's run, the CUDA-only files left out, is whole")
-    t |> success(!census_whole(RunArgs(exclude = "{CUDA_ONLY_EXCLUDE},test_audio"), standing, ""),
-        "one more file left out and it is not")
-    t |> success(census_verdict_owed(RunArgs()), "a plain run owes the verdict")
-    t |> success(census_verdict_owed(RunArgs(suite = "stocked")), "the stocked suite owes it")
-    t |> success(!census_verdict_owed(RunArgs(category = "x")), "a category run owes none")
-    for (suite in fixed_array("model-free", "gpu-kernels", "wasm")) {
-        t |> success(!census_verdict_owed(RunArgs(suite = suite)), "the {suite} suite owes none")
-    }
-    let files <- [CENSUS_VERDICT, "{TESTS_DIR}/test_a.das", "{TESTS_DIR}/test_b.das"]
-    var disk : RunCensus
-    for (cfg in [RunArgs(), RunArgs(category = "x")]) {
-        var inscope chunks <- run_chunks(disk, cfg, files, false)
-        t |> equal(join(chunks[length(chunks) - 1], ","), CENSUS_VERDICT,
-            "the verdict is the last child, alone (category '{cfg.category}')")
-        t |> equal(length([for (c in chunks); <- c; where has_value(c, CENSUS_VERDICT)]), 1,
-            "and rides no other child")
-    }
-}
-
-[test(description = "A run's census folder reaches every child as DASLLAMA_KERNEL_CENSUS_DIR on the posix form and cmd.exe's, a run with none names none, and each repetition starts on the folder emptied")]
-def test_child_census_envs(t : T?) {
-    let cfg = RunArgs()
-    let posix = child_envs(cfg, false, false, "", "/disk/census")
-    t |> success(find(posix, "DASLLAMA_KERNEL_CENSUS_DIR=\"/disk/census\" ") >= 0, "the posix prefix: {posix}")
-    let cmd = child_envs(cfg, true, false, "", "D:\\census")
-    t |> success(find(cmd, "set \"DASLLAMA_KERNEL_CENSUS_DIR=D:\\census\"&& ") >= 0, "the cmd.exe form: {cmd}")
-    t |> success(find(child_envs(cfg, false), "KERNEL_CENSUS") < 0 && find(child_envs(cfg, true), "KERNEL_CENSUS") < 0,
-        "no census folder, none named")
-    let folder = path_join(test_temp_dir(), "census_rep")
-    mkdir_rec(folder)
-    t |> success(fwrite(path_join(folder, "metal_1.json"), "\{\}"), "a past repetition's file is planted")
-    census_rep_open(folder)
-    var left = 0
-    fio::dir(folder) $(name) {
-        if (name != "." && name != "..") {
-            left++
-        }
-    }
-    t |> success(stat(folder).is_dir && left == 0, "the folder stands, emptied ({left} left)")
-}
-
-[test(description = "A dry area run under --arm makes its census folder under the run's scratch folder, hands it to the verdict child and removes it after the run, and hands the image child the asked arm, not the area's union")]
-def test_census_folder_dry_run(t : T?) {
-    if (get_platform_name() == "windows") {
-        t |> skip("the dry run stands in a POSIX no-op binary for the child")
-        return
-    }
-    let scratch = path_join(test_temp_dir(), "census_scratch")
     var out : string
-    t |> equal(run_runner("--area audio --arm fxarm --das /usr/bin/true", out, "DASLLAMA_SCRATCH_DIR='{scratch}' "), 0,
+    t |> equal(run_runner("--area audio --arm fxarm --das /usr/bin/true", out), 0,
         "a dry audio run under --arm exits clean:\n{out}")
-    let lead = "CENSUS {path_join(scratch, "dasllama_census_")}"
-    let at = find(out, lead)
-    t |> success(at >= 0, "the census folder sits under the scratch folder:\n{out}")
-    return if (at < 0)
-    let folder = slice(out, at + length("CENSUS "), find(out, " (DASLLAMA_KERNEL_CENSUS_DIR)", at))
-    let verdict = find(out, "START test_kernel_coverage.das")
-    let line = verdict >= 0 ? slice(out, verdict, find(out, "\n", verdict)) : ""
-    t |> success(find(line, "DASLLAMA_KERNEL_CENSUS_DIR=\"{folder}\"") >= 0, "the verdict child reads it:\n{line}")
-    t |> success(!stat(folder).is_valid, "the run removes it: {folder}")
     let image = find(out, "START test_model_image.das")
     let image_line = image >= 0 ? slice(out, image, find(out, "\n", image)) : ""
     t |> success(find(image_line, "DASLLAMA_TEST_ARMS=fxarm\"") >= 0, "the image child takes the asked arm:\n{image_line}")

@@ -22,14 +22,12 @@ require ?das_metal dasllama/dasllama_metal_prefill   // the prefill mirror's pin
 require dasllama/dasllama_gpu_tier   // reset_gpu_cpu_passes: the passes the by-design cells leave
 require ?vulkan dasllama/dasllama_vulkan_dflash   // nolint:STYLE030,LINT019 - the Vulkan arm registers at init
 require ?cuda dasllama/dasllama_cuda_dflash   // nolint:STYLE030,LINT019 - the CUDA arm registers at init
-require ?vulkan dasllama/dasllama_vulkan_common   // the box's coopmat mode: the sweep's forms
 require dasllama/dasllama_convert   // quantize_q8_k_into_ptr: the layout cell's GEMV
 require _kquant_cells   // dequant_plane_prefix, read_prefix: the K-quant layout cell's file truth
 require _compares   // check, the bars: the K-quant layout cell's compares
 require _metal_matrix_cells   // the support matrix's qwen3 rows: the Metal forms' cells
 require _metal_prefill_cells   // the 4B Q4_K_M file's prefill parity on its Metal form
 require _fused_decode_cells   // the fused decode's K-quant rows on the 4B files' CPU forms
-require _kernel_coverage_cells   // the coverage zoo's qwen3 row, the coopmat mode sweep's
 
 // The dense qwen3 family on the whole-model driver under DASLLAMA_GPU=1, on the Vulkan home or under DASLLAMA_CUDA=1 on the
 // CUDA home. Each model file is ONE block (`with_cpu_and_gpu_model`): its forms load once each and the CPU form once a mirror
@@ -126,7 +124,6 @@ struct Qwen3Rows {
     codec : Qwen3CodecRows
     tq4_regions : Held
     matrix : MatrixFamilyKept   //! the support matrix's row, its twin's side
-    sweep_legs : int   //! the coopmat sweep's forms the body has seen
 }
 
 //! the Qwen3-0.6B file's forms: two regions (the step cells), on the CUDA home the default (the feeds); on the Vulkan home the
@@ -147,14 +144,11 @@ def private qwen3_forms(var r : Qwen3Rows) : array<ModelForm> {
         }
     }
     forms |> push(cpu_cells_form(uncached = true))
-    if (any_arm_on(["fam-qwen3", "coverage"])) {
+    if (any_arm_on(["fam-qwen3"])) {
         forms |> push(metal_form(ctx = KERNEL_COVERAGE_CTX))
     }
     if (any_arm_on(["fam-qwen3"]) && empty(metal_build_why())) {
         forms |> push(cpu_cells_form(backend = "portable"))
-    }
-    if (!cuda) {
-        sweep_forms(forms, true)
     }
     let why = codec_env_why(KVDtype.tq4)
     if (!empty(why)) {
@@ -167,35 +161,6 @@ def private qwen3_forms(var r : Qwen3Rows) : array<ModelForm> {
     forms |> push_from(regions_rig_forms(KVDtype.tq4))
     return <- forms
 }
-
-//! The coverage census's coopmat mode sweep forms of a vehicle, on the
-//! Vulkan home where the arm reaches them and the device opens: one
-//! census form (`vk_census_form`) a mode the driver's prepare reads at
-//! load - the box's, mm and sdot4, then where `twin` the f16 and int8
-//! twin legs
-def private sweep_forms(var forms : array<ModelForm>; twin : bool) {
-    static_if (typeinfo builtin_module_exists(vulkan)) {
-        return if (!any_arm_on(["coverage-vk"]) || !vk_moe_init())
-        var inscope modes <- [g_gpu.coopmat_mode, COOPMAT_MM, COOPMAT_SDOT4]
-        if (twin) {
-            modes |> push(COOPMAT_F16)
-            modes |> push(COOPMAT_INT8)
-        }
-        forms |> reserve(length(forms) + length(modes))
-        for (mode in modes) {
-            forms |> push(vk_census_form(mode))
-        }
-    }
-}
-
-//! the sweep vehicle `i`'s row on its next mode form, the first three
-//! legs on the common modes, the rest the twin legs
-def private sweep_cell(t : T?; var legs : int&; var m : Model; form : ModelForm; i : int) {
-    coverage_vk_model(t, m, form, cov_vk_sweep_row(i, legs >= SWEEP_COMMON_LEGS))
-    legs++
-}
-
-let private SWEEP_COMMON_LEGS = 3   //! the box's mode, mm and sdot4
 
 //! one form's share of the tq4 codec cells: the device's rows on the tq4 forms, the CPU form's at tq4 and f16 on its tq4 run
 def private qwen3_codec_rows(t : T?; var c : Qwen3CodecRows; m : Model; form : ModelForm) {
@@ -248,11 +213,8 @@ def private qwen3_codec_within(t : T?; c : Qwen3CodecRows) {
 def private qwen3_rows(t : T?; var r : Qwen3Rows; var m : Model; form : ModelForm) {
     if (form.on_metal) {
         matrix_family_metal(t, m, form, matrix_row_qwen3_0_6b(), r.matrix)
-        coverage_zoo_metal(t, m, form, cov_zoo_c7_qwen3())
     } elif (alone_pass_of(form, cpu_cells_form(backend = "portable"))) {
         matrix_family_cpu(t, m, form, matrix_row_qwen3_0_6b(), r.matrix)
-    } elif (form.coopmat >= 0) {
-        sweep_cell(t, r.sweep_legs, m, form, 0)
     } elif (form.uncached) {
         chat_qwen3_cells(t, m)
         kv_codec_keeps_tq4_cell(t, m)
@@ -289,7 +251,7 @@ def private qwen3_rows(t : T?; var r : Qwen3Rows; var m : Model; form : ModelFor
     }
 }
 
-[test(description = "On Qwen3-0.6B Q8_0 over two mirror regions two sessions stepped interleaved, past the wide position on the wide twin, batched first, batched at one window and past the unsplit position each read what that session reads alone, and the window's fused q/k norm, rope and store pass reads within the split bar of the split pair; every DASLLAMA_VK_FUSE_BISECT bit serves one-row logits within the split bar of the unsplit load and the split-pair rows batch bit for bit; a tq4 K/V mirror sits within 1.25 times the CPU tq4 chain's distance from the f16 rows over one and two windows, its layer 0 stored rows match the CPU cache's within the byte bars, and the rig's cells - interleaved, continued, batched, device-home, parked, guarded, reported, scheduled - hold the tq4 bars, while the pin's outsider and the gap and cap passes fail by name; on the CUDA driver the fused CuQknRopeKv pass keeps forced-feed logits within 6 percent of the CPU chain over one and two windows; on the uncached CPU form, on every box, the thinking-off generation prompt and the preserve_thinking replays render, and bias-free Qwen3-0.6B keeps a tq4 session at tq4; on the parity row's CPU form, on every box, the file's frozen greedy ids token for token; on the Metal home's blob twin, one load on a das_metal build, the support matrix's qwen3 row - the path cells on f16 and tq4 K/V, the metal-overrides generate token for token the portable CPU form's, the continuation within 4.0 - and the coverage zoo's qwen3 row; on the Vulkan home the coverage census's coopmat sweep, a load a mode; each form loads once")]
+[test(description = "On Qwen3-0.6B Q8_0 over two mirror regions two sessions stepped interleaved, past the wide position on the wide twin, batched first, batched at one window and past the unsplit position each read what that session reads alone, and the window's fused q/k norm, rope and store pass reads within the split bar of the split pair; every DASLLAMA_VK_FUSE_BISECT bit serves one-row logits within the split bar of the unsplit load and the split-pair rows batch bit for bit; a tq4 K/V mirror sits within 1.25 times the CPU tq4 chain's distance from the f16 rows over one and two windows, its layer 0 stored rows match the CPU cache's within the byte bars, and the rig's cells - interleaved, continued, batched, device-home, parked, guarded, reported, scheduled - hold the tq4 bars, while the pin's outsider and the gap and cap passes fail by name; on the CUDA driver the fused CuQknRopeKv pass keeps forced-feed logits within 6 percent of the CPU chain over one and two windows; on the uncached CPU form, on every box, the thinking-off generation prompt and the preserve_thinking replays render, and bias-free Qwen3-0.6B keeps a tq4 session at tq4; on the parity row's CPU form, on every box, the file's frozen greedy ids token for token; on the Metal home's blob twin, one load on a das_metal build, the support matrix's qwen3 row - the path cells on f16 and tq4 K/V, the metal-overrides generate token for token the portable CPU form's, the continuation within 4.0; each form loads once")]
 def test_gpu_resident_qwen3(t : T?) {
     return if (!family_on(t, "qwen3"))
     var r : Qwen3Rows
@@ -511,7 +473,6 @@ def private qwen3_4b_drafter_discrete_cells(t : T?; m : Model) {
 struct Qwen3KqKept {
     matrix : MatrixFamilyKept
     prefill : PrefillKept
-    sweep_legs : int
 }
 
 //! `mm_b_kq` over disk-order planes - the portable batch kernel - bit
@@ -597,7 +558,7 @@ def private kq_repack_form() : ModelForm => cpu_cells_form()
 //! the 4B Q4_K_M file's forms: on a das_metal build the blob twin and
 //! the portable CPU form its CPU sides read where the arm filter
 //! reaches a Metal cell, the layout cell's and the fused rows' CPU
-//! forms on every box, and on the Vulkan home the coverage sweep's
+//! forms on every box
 def private qwen3_kq_forms() : array<ModelForm> {
     var forms <- [kq_layout_form(), kq_repack_form()]
     if (any_arm_on(["fam-qwen3", "kq-tail"])) {
@@ -605,9 +566,6 @@ def private qwen3_kq_forms() : array<ModelForm> {
         if (empty(metal_build_why())) {
             forms |> push(prefill_cpu_form())
         }
-    }
-    if (!gpu_want_cuda()) {
-        sweep_forms(forms, false)
     }
     return <- forms
 }
@@ -630,12 +588,9 @@ def private qwen3_kq_rows(t : T?; var k : Qwen3KqKept; var m : Model; form : Mod
     if (alone_pass_of(form, kq_repack_form())) {
         fused_decode_row_cell(t, m, form, fused_row_qwen3_4b_q4km())
     }
-    if (form.coopmat >= 0) {
-        sweep_cell(t, k.sweep_legs, m, form, 2)
-    }
 }
 
-[test(description = "On Qwen3-4B-Instruct-2507 Q4_K_M: on its portable-pinned K-quant native CPU form, on every box, each tagged tensor sits at its cursor offset - a deep k4 plane-dequant prefix within f16-pair rounding of the file dequant, the tied k6 classifier bit for bit - and `mm_b_kq` matches the per-position GEMV; on its auto-backend K-quant native CPU form, repacked for the kq rows cores, the fused decode chains with Q8_K activations match the per-op kq path's greedy ids and final logits bit for bit; on the Metal home's blob twin, one load on a das_metal build, the support matrix's k4/k6 row - the path cell, the metal-overrides generate token for token the portable CPU form's - and the Metal prefill parity cells against their portable CPU controls; on the Vulkan home the coverage census's coopmat sweep, a load a mode; on the parity row's CPU form, on every box, the file's frozen greedy ids token for token; each form loads once")]
+[test(description = "On Qwen3-4B-Instruct-2507 Q4_K_M: on its portable-pinned K-quant native CPU form, on every box, each tagged tensor sits at its cursor offset - a deep k4 plane-dequant prefix within f16-pair rounding of the file dequant, the tied k6 classifier bit for bit - and `mm_b_kq` matches the per-position GEMV; on its auto-backend K-quant native CPU form, repacked for the kq rows cores, the fused decode chains with Q8_K activations match the per-op kq path's greedy ids and final logits bit for bit; on the Metal home's blob twin, one load on a das_metal build, the support matrix's k4/k6 row - the path cell, the metal-overrides generate token for token the portable CPU form's - and the Metal prefill parity cells against their portable CPU controls; on the parity row's CPU form, on every box, the file's frozen greedy ids token for token; each form loads once")]
 def test_gpu_resident_qwen3_4b_q4km(t : T?) {
     return if (!family_on(t, "qwen3"))
     var k : Qwen3KqKept

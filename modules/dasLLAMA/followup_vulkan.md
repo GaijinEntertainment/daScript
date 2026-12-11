@@ -122,8 +122,7 @@ Ordered roughly by user-visible value; re-rank against zen2 measurements before 
    `@ssbo`/`@uniform`/`@workgroup` members and ordinary methods (`[spirv_kernel]`), the
    `[vk_dispatch]` lens generates the ensure/set/enc surface per class, and the old world -
    module-global kernels, the `vk_set6` ladders, the `vk_meta` word maps, the shared 6-slot
-   layout - is deleted outright. Serving is 100% class kernels (the `coverage-vk` census is
-   the evidence); every kernel carries a CPU-oracle parity gate in `test_vulkan_kernels.das`.
+   layout - is deleted outright. Serving is 100% class kernels; every kernel carries a CPU-oracle parity gate in `test_vulkan_kernels.das`.
    End state across both backends: one way to write a kernel in daslang; the backend is a
    target, not a dialect. Remaining relatives live as their own items: the lens-helper hoist
    + M1 (item 10), cm2 kernel quality (item 11), the reification macro layer (next arc).
@@ -347,8 +346,7 @@ Ordered roughly by user-visible value; re-rank against zen2 measurements before 
 
 16. **`run.das` cannot arm vulkan - GPU coverage needs direct dastest.** The runner spawns
    without `-load_module dasVulkan` and injects `DASLLAMA_CPU_PREFILL`, so any vulkan-armed
-   arm under it silently runs CPU (the census suite's `coverage-vk` arm is the standing
-   example - it must be run via direct dastest + `-load_module`). Candidate fix: teach the
+   arm under it silently runs CPU. Candidate fix: teach the
    runner a GPU lane (propagate `-load_module`, drop the CPU_PREFILL injection for
    vulkan-tagged tests) or make it refuse loudly when a test declares a vulkan requirement
    it cannot satisfy.
@@ -834,8 +832,7 @@ module) is independent and can land any time - it is pure structure.
     gemma-4-26B-A4B UD-IQ4_XS whole (12.8 to 13.8 GB), the resident driver declines every MoE by
     construction, and the per-op tier reads 0.14x prefill / 0.75x decode against the reference
     engine on the one such row measured (the arc board's row 20, both engines fully resident).
-    Done = every family and tower row on the board with a Vulkan column at parity, and the
-    serving census (`coverage-vk`) with no carrier the tier declines. The fully-resident MoE
+    Done = every family and tower row on the board with a Vulkan column at parity. The fully-resident MoE
     chain landed 2026-09-09: the whole-model driver admits a MoE whose expert stacks fit the arena
     (`ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#resident-plan`), the window chain's routed block
     (`ARCHITECTURE_GPU_VULKAN_MOE.md#vk-prefill-moe-block`) and the token command's (same document,
@@ -1205,7 +1202,7 @@ module) is independent and can land any time - it is pure structure.
 
     FOLLOW-UPS out of the arc's review round: (1) nine of the fourteen `<Fmt>Cm2EBatch` classes are
     byte-identical to their m twins (only the five grid formats' e stamps differ, in k step) - alias
-    the e ladder to the m stamp where they agree, moving the module gate, the census rows and the
+    the e ladder to the m stamp where they agree, moving the module gate, the kernel cells and the
     docs together; (2) a MoE layer with a dense triple on the f16 feed converts `pf_xb` to `pf_xf`
     twice a window - skip the second convert; (4) `spawn_readonly_fixture`, the lens refusal gate's child
     compile, passes no `-dasroot`, so the gate audits the binary's own tree rather than the tree under
@@ -2116,15 +2113,6 @@ module) is independent and can land any time - it is pure structure.
     the gemma combine) at 1024 lanes on a device whose workgroups take them, the one-row and N-row commands still bit
     for bit on the regions cells, with `lcpp_bench` tg128 and `--npl` rows before and after; or the reading here with
     the 256-lane stamps kept.
-172. **The census verdict is red on a card whose own coopmat mode is the KHR one.** `VK_CENSUS_NEVER_DISPATCHED`
-    (`tests/_kernel_census.das`) is calibrated on an NV coopmat2 card: on a Radeon 8060S the llama and format-census
-    files dispatch five of its entries - `q51_batch_khr_cls`, `q8_gemv_n2r_cls`, `q8_gemv_n8r_cls`, `kq_gemv_k4_nr_cls`,
-    `kq_gemv_k4_n4r_cls` - so `test_kernel_coverage.das` fails there, and `q20_batch_khr_cls` / `q10_batch_khr_cls`,
-    which the same files dispatch there and no file dispatches on a cm2 card, are declared on neither list. Done = a
-    `VK_CENSUS_PICK_CONDITIONAL` pick for the mode a file serves in (read off the armed mode, a forced `DASLLAMA_COOPMAT`
-    included) and one for the rotated N-column leaves (`vk_gemv_n_rot`), each with a count of the carriers that ran so an
-    absent carrier file skips its entry, the seven entries on them, and the verdict green on a KHR-mode card and on a
-    cm2 card.
 173. **Qwen3.8-Flash-Next on an NVIDIA Vulkan card that does not hold the routed experts.** There the chain takes the
     host form, and `test_gpu_resident_hc.das` (`run.das --category flash-next`) is red on the reference box's RTX 5060 Ti
     16 GB (`PERF_LEDGER.md`, the host form's verify row entry) in two cells of

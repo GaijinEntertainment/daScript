@@ -28,7 +28,6 @@ require _npy   // read_npy: the oracle's per-stage dumps
 require _compares   // check_rows / check_exact / check_exceeds / ids_equal
 require _nmt_oracle   // the build's device translation seat, nmt_log_side
 require _image_memory   // read_page_aligned: a host's own copy of an image
-require _kernel_coverage_cells   // coverage_tower_bergamot_metal: the census's lines
 require dasllama/dasllama_tower   // TowerDev, TowerSrc, TowerDevBuild: a GPU home's staging and the discrete writer's pieces
 require dasllama/dasllama_plane   // plane_view: the source form over the staging
 require daslib/f16_cvt   // f32_to_f16: the halfword of a block scale
@@ -799,18 +798,9 @@ def test_nmt_exact_students(t : T?) {
         }
         var inscope ru_en <- student_of(t, RU_EN_TINY)
         var inscope ru_en_forms <- student_forms(t, ru_en, ["f32"])
-        if (empty(metal_build_why())) {   //! the kernel census's device lines, the dumps or not
-            let cov_why = arm_why("coverage")
-            let why = empty(cov_why) ? nmt_seat_why() : cov_why
-            add_served_forms(t, ru_en_forms, ru_en.c.dir, ["device"], why)
-        }
         with_model_once(t, "translate", "bergamot/ru-en-tiny/model.ruen.intgemm.alphas.bin", ru_en_forms, @@translator_stage_key, @@translator_stage, @@translator_form) $(var tr; form) {
             translator_form_is(t, tr, ru_en.c.dir, form)
             student_lane_cells(t, tr, ru_en, form)
-            if (form == "device") {
-                coverage_tower_bergamot_metal(t,
-                    "{ru_en.c.dir}: the kernel census's lines on the device seat", tr.m)
-            }
         }
         var inscope en_de <- student_of(t, EN_DE_BASE_MEMORY)
         var inscope en_de_forms <- student_forms(t, en_de, ["f32"])

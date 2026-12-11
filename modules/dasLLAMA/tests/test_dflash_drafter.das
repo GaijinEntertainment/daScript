@@ -39,7 +39,6 @@ require dasllama/dasllama_gpu_resident   // moe_gpu_resident_verifies: the discr
 require dasllama/dasllama_gpu_tier   // RdecSpec, rdec_spec_plan, rdec_drafter_need: what the speculation ask left the plan
 require ?vulkan dasllama/dasllama_vulkan_dflash   // nolint:STYLE030,LINT019 - the Vulkan arm registers at init
 require ?cuda dasllama/dasllama_cuda_dflash   // nolint:STYLE030,LINT019 - the CUDA arm registers at init
-require _kernel_census   // nolint:STYLE030,LINT019 - kernel_census_reset_metal, inside the das_metal halves
 require _metal_mtp_cells   // the Metal MTP rail's arms on the 27B trunks' served images
 require _mlx_cells   // the 27B snapshot's own cells against mlx-lm, on its snapshot block
 

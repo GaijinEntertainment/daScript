@@ -7,7 +7,7 @@ docs: `../ARCHITECTURE.md`, `../ARCHITECTURE_CELL_BARS.md`. Planned work: `../fo
 `REVIEW_PINNED_GATES.md` (beside this file), whose rules bind every entry here.**
 
 Terms this checklist does not define are as `REVIEW_PINNED_GATES.md` and `REVIEW.md` (both beside this file) define
-them; a whole run is as `../REVIEW_GPU_KERNEL_CLASSES.md` defines it. The pinned set's entries for the
+them. The pinned set's entries for the
 `test_*_kernels*.das` files, one entry a bullet, each with what it must keep holding:
 
 - `test_metal_prefill_kernels.das`'s `test_metal_prefill_kernels` cell must hold every kernel gate it calls, at the
@@ -49,7 +49,7 @@ them; a whole run is as `../REVIEW_GPU_KERNEL_CLASSES.md` defines it. The pinned
   their logits exact against the host oracle, the row's max logit, the overflow flag and the recent ids' logits, the
   denominator within 2e-5, a poisoned id and a poisoned denominator its controls.
 - `test_metal_decode_kernels.das`'s `test_metal_attn_codec_kernels` cell must hold, by name, `sq_tile_gate` - the
-  census's evidence for the tile attention's stamps: the plain and packed stamps and the all-queries pair
+  kernel cell of the tile attention's stamps: the plain and packed stamps and the all-queries pair
   (`enc_attn_all_q_c` then `enc_attn_all16_c`), each with the shipped combine against the CPU attention at the bar the
   gate sets, over a row under 64 keys, rows ending on a step and off one, a lead, a row past 8192 keys (two steps a
   piece), on the packed stamp a gated q and a chunk with idle slots, on the all-queries pair six q heads a K/V head
@@ -114,18 +114,18 @@ them; a whole run is as `../REVIEW_GPU_KERNEL_CLASSES.md` defines it. The pinned
 - `test_vulkan_kernels_gemm.das`'s `test_vkd_q51_cm2_batch`, `test_vkd_mx4_cm2_batch`, `test_vkd_iq4nl32_cm2_batch`,
   `test_vkd_iq3s4_cm2_batch`, `test_vkd_f16_gemm_khr`, `test_vkd_f16_gemm_s`, `test_vkd_kq_batch_family`,
   `test_vkd_khr_rot_tiles`, `test_vkd_nv4_cm2_batch`, `test_vkd_q20_cm2_batch`, `test_vkd_q10_cm2_batch`, `test_vkd_iq1s_cm2_batch`
-  and `test_vkd_iq1m_cm2_batch` cells - the census's evidence for the classes no cell of a whole run dispatches - must
+  and `test_vkd_iq1m_cm2_batch` cells - the kernel cells of those classes - must
   hold each class against its CPU oracle at the bar the cell sets, with the cell's poisoned-element control;
   `test_vkd_khr_rot_tiles` holds each format's KHR tile alone (`khr_only`), the rotation bit moving no cm2 tile.
 - `test_vulkan_kernels_attn.das`'s `test_vkd_fa_cm2`, `test_vkd_fa_khr`, `test_vkd_fa_khr_h256_softcap`,
   `test_vkd_fa_khr_h256_gated`, `test_vkd_fa_khr_tfirst`, `test_vkd_fa_khr_small_twins`, `test_vkd_da_attn`,
-  `test_vkd_da_attn_rqk`, `test_vkd_da_attn_tile` and `test_vkd_da_attn_bw` cells - the census's evidence for the
-  classes no cell of a whole run dispatches - must hold each class against its CPU oracle at the bar the cell sets,
+  `test_vkd_da_attn_rqk`, `test_vkd_da_attn_tile` and `test_vkd_da_attn_bw` cells - the kernel cells of those
+  classes - must hold each class against its CPU oracle at the bar the cell sets,
   with the cell's poisoned-element control.
 - `test_vulkan_kernels.das`'s `test_vkd_mx4_gemv_gu`, `test_vkd_gemv_ncol`, `test_vkd_q8_gemv_gu_n`,
   `test_vkd_q8_gemv_pleact`, `test_vkd_act_family`, `test_vkd_moe_routing`, `test_vkd_dn_family`, `test_vkd_hc_seams`,
   `test_vkd_hc_rows`, `test_vkd_ple_side`, `test_vkd_moe_gather_row`, `test_vkd_combine_row` and
-  `test_vkd_emb_gather_family` cells - the census's evidence for the classes no cell of a whole run dispatches - must
+  `test_vkd_emb_gather_family` cells - the kernel cells of those classes - must
   hold each class against its CPU oracle at the bar the cell sets, with the cell's poisoned-element control;
   `test_vkd_gemv_ncol` must also hold every column of the N-column stamps to the one-column class bit for bit - within
   the float bar on the rotated twins' leg (`../ARCHITECTURE_GPU_SHARED_GEMM.md#ncol-rotated-walk`) and where the
@@ -138,7 +138,7 @@ them; a whole run is as `../REVIEW_GPU_KERNEL_CLASSES.md` defines it. The pinned
   `test_vkt_tower_ga_dwh`, `test_vkt_tower_dw2d`, `test_vkt_wdec_classes`, `test_vkt_wdec_fused_rq`, `test_vkt_rnnt`,
   `test_vkt_ctc_pick`, `test_vkt_nmt`, `test_vkt_nmt_attn`, `test_vkt_dflash_pass_kernels`, `test_vkt_dflash_topk`,
   `test_vkt_dflash_walk`, `test_vkt_zap_im2col`, `test_vkt_zap_dw2d`, `test_vkt_gate_span`, `test_vkt_swish_act` and
-  `test_vkt_zap_conv_mean` cells - the census's evidence for the tower, transducer-decode, CTC-pick, translation,
+  `test_vkt_zap_conv_mean` cells - the kernel cells of the tower, transducer-decode, CTC-pick, translation,
   block-drafter and Zapformer classes - must hold each class against its CPU oracle at the bar the cell sets, with the cell's
   poisoned-element control; `test_vkt_wdec_fused_rq` must also hold each fused stamp with a separate pass to that pass's Q8_0 bytes
   and scales exactly, and `test_vkt_tower_vision_rows` the position add to the CPU form bit for bit - where

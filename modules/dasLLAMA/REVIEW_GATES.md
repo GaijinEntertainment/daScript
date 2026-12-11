@@ -4,6 +4,8 @@
 docs: `ARCHITECTURE.md` and its `ARCHITECTURE_*.md` companions. Planned work:
 `followup_general.md`.
 
+A `REVIEW.das`, in every rule below, is the file with the modules of this folder it requires (`KERNEL_CENSUS.das`).
+
 A check's licensed set is the names the check lets pass, the closed set of roles or kinds it makes
 every file take one of, or the files a predicate in the check lets pass by a property it tests; for
 a predicate, the property is the condition it checks on each file, and for a closed set the property says

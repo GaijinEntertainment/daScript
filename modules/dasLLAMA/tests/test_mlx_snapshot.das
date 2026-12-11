@@ -21,7 +21,7 @@ require _metal_format_census_cells   // the 35B snapshot's weight-format census 
 require ?das_metal dasllama/dasllama_metal_decode   // nolint:STYLE030,LINT019 - metal_decode_stats, inside the das_metal halves
 require ?das_metal dasllama/dasllama_metal_prefill   // nolint:STYLE030,LINT019 - metal_prefill_stats, inside the das_metal halves
 require math
-require _kernel_census   // nolint:STYLE030,LINT019 - kernel_census_reset_metal, inside the das_metal halves
+require ?das_metal dasllama/dasllama_metal_common   // nolint:STYLE030,LINT019 - metal_kernel_coverage_reset, inside the das_metal halves
 require _metal_rows   // the headed cut's NextN rows on its served image
 require _metal_mtp_cells   // mtp_parity_qwen36_35b_mlx_cut, METAL_MTP_CELLS_CTX
 
@@ -194,7 +194,7 @@ def private routed_window_leg(t : T?; trg : Model; f : KqFmt; var k : RoutedKept
         var sg = make_run_state(trg.config, KVDtype.f16, KVDtype.f16)
         let pf0 = metal_prefill_stats().prefills
         let ba0 = metal_prefill_dn_ba_one_sites()
-        kernel_census_reset_metal()
+        metal_kernel_coverage_reset()
         eval_(trg, sg, k.prompt)
         t |> equal(metal_prefill_stats().prefills - pf0, 1l, "{tag} {leg}: the window was one prefill the device served")
         var nrec = 0l
@@ -260,7 +260,7 @@ def private routed_metal(t : T?; var trg : Model; f : KqFmt; text : string; nste
                 set_metal_moe_kq_twin_avg(knee)
                 select_decode_override("metal")
                 let de0 = metal_decode_stats().decodes
-                kernel_census_reset_metal()
+                metal_kernel_coverage_reset()
                 k.got <- greedy_eval_steps(trg, sg, nsteps)
                 t |> equal(metal_decode_stats().decodes - de0, int64(nsteps), "{tag}: every step was a device decode")
                 let gv = routed_gemv_dispatches(f, kq_stem(f))
@@ -275,7 +275,7 @@ def private routed_metal(t : T?; var trg : Model; f : KqFmt; text : string; nste
                 //! the counters' control: two more steps with the fused chain off read no fat stamp, and a step runs no window
                 let ba0 = metal_prefill_dn_ba_one_sites()
                 with_metal_kq_fat(0) {
-                    kernel_census_reset_metal()
+                    metal_kernel_coverage_reset()
                     var inscope more <- greedy_eval_steps(trg, sg, 2)
                     let fat_off = fat_aff_dispatches(f)
                     t |> equal(fat_off, 0l, "{tag} control: two steps with the fused chain off (set_metal_kq_fat(0)) read no {f} fat stamp ({fat_off} dispatches)")

@@ -929,7 +929,7 @@ def test_family_tags_gate(t : T?) {
 //! a cell-pin fixture's clean cell: it reads the pin and the form's knob, and a commented pin is no call
 let private PIN_CLEAN = "def fx_cell(t : T?; var m : Model; form : ModelForm) \{\n    // pin_kernel_backend{OPEN}\"portable\") on the form, not here\n    t |> equal(kernel_backend_pin{OPEN}), form.backend)\n    t |> success(!form.wscale_f32 || m.wscale_f16)\n\}\n"
 
-[test(description = "The tests/ REVIEW.das cell-pin gate passes a fixture cell module that reads the backend pin and its form's weight-scale knob, a commented pin ignored and a call whose name only ends in a pin's or follows a dot no pin, and fails with one named finding each a cell that pins the backend and one that clears the pin; its census-reset twin fails a direct engine census reset, Metal's or Vulkan's, and passes the census module's reset and `_kernel_census.das` itself", timeout = 1200)]
+[test(description = "The tests/ REVIEW.das cell-pin gate passes a fixture cell module that reads the backend pin and its form's weight-scale knob, a commented pin ignored and a call whose name only ends in a pin's or follows a dot no pin, and fails with one named finding each a cell that pins the backend and one that clears the pin", timeout = 1200)]
 def test_cell_pins_gate(t : T?) {
     t |> run("a cell that reads the pin and its form's knobs passes") @(t : T?) {
         let run = run_tests_gate(["--cell-pins", fixture("_fx_clean_cells.das", PIN_CLEAN)])
@@ -949,23 +949,6 @@ def test_cell_pins_gate(t : T?) {
             t |> success(find(run.output, "never pins, clears or re-pins the kernel backend") >= 0 && find(run.output, "`{bad.callee}`") >= 0, "the finding states the rule and names the call\n{run.output}")
             t |> success(find(run.output, "1 finding(s)") >= 0, "the one call is the one finding\n{run.output}")
         }
-    }
-    t |> run("a direct census reset is a finding at its line; the census module's reset and `_kernel_census.das` itself pass") @(t : T?) {
-        let reset = "{PIN_CLEAN}\ndef fx_reset() \{\n    metal_kernel_coverage_reset{OPEN})\n\}\n"
-        let bad = run_tests_gate(["--census-resets", fixture("_fx_reset_cells.das", reset)])
-        t |> equal(bad.rc, 1, "the gate's exit code\n{bad.output}")
-        t |> success(find(bad.output, "_fx_reset_cells.das:8:") >= 0, "the finding names its site\n{bad.output}")
-        t |> success(find(bad.output, "a direct reset loses them") >= 0 && find(bad.output, "`metal_kernel_coverage_reset`") >= 0, "the finding states the rule and names the call\n{bad.output}")
-        t |> success(find(bad.output, "1 finding(s)") >= 0, "the one call is the one finding\n{bad.output}")
-        let vk = "{PIN_CLEAN}\ndef fx_reset() \{\n    vk_kernel_coverage_reset{OPEN})\n\}\n"
-        let vk_bad = run_tests_gate(["--census-resets", fixture("_fx_vk_reset_cells.das", vk)])
-        t |> equal(vk_bad.rc, 1, "the Vulkan reset: the gate's exit code\n{vk_bad.output}")
-        t |> success(find(vk_bad.output, "_fx_vk_reset_cells.das:8:") >= 0
-            && find(vk_bad.output, "`vk_kernel_coverage_reset`") >= 0,
-            "the Vulkan reset is a finding naming it\n{vk_bad.output}")
-        let folded = "{PIN_CLEAN}\ndef fx_reset() \{\n    kernel_census_reset_metal{OPEN})\n\}\n"
-        let ok = run_tests_gate(["--census-resets", fixture("_fx_folded_cells.das", folded), fixture("_kernel_census.das", reset)])
-        t |> equal(ok.rc, 0, "the gate's exit code\n{ok.output}")
     }
 }
 
@@ -1057,8 +1040,7 @@ def test_spec_walk_gate(t : T?) {
 }
 
 //! a runner of one area, a model-free suite, a kernel suite, a device
-//! kernel suite, a stocked suite and a census verdict, each naming
-//! one file
+//! kernel suite and a stocked suite, each naming one file
 let private PLACE_RUN = ("let AREAS <- [\"llm\"]\n\ndef area_tests(area : string) : array<string> \{\n"
     + "    if (area == \"llm\") \{\n        return <- [ \"test_pl_area.das\" ]\n    \}\n    var none : array<string>\n"
     + "    return <- none\n\}\n\ndef suite_files(name : string) : array<string> \{\n"
@@ -1067,22 +1049,21 @@ let private PLACE_RUN = ("let AREAS <- [\"llm\"]\n\ndef area_tests(area : string
     + "    \} elif (name == \"gpu-kernels\") \{\n"
     + "        return <- [ \"modules/dasLLAMA/tests/test_pl_gpu.das\" ]\n"
     + "    \} elif (name == \"stocked\") \{\n        return <- [ \"modules/dasLLAMA/tests/test_pl_stocked.das\" ]\n"
-    + "    \}\n    var none : array<string>\n    return <- none\n\}\n\n"
-    + "let CENSUS_VERDICT = \"modules/dasLLAMA/tests/test_pl_verdict.das\"\n")
+    + "    \}\n    var none : array<string>\n    return <- none\n\}\n")
 
 //! the placement rail over the runner `runner`: a placed fixture file
 //! of each kind it names, then `more`
 def private place_gate(runner : string; more : array<string>) : GateRun {
     var inscope tail <- ["--placed", runner]
-    let kinds = fixed_array("area", "free", "kern", "gpu", "verdict")
+    let kinds = fixed_array("area", "free", "kern", "gpu")
     tail |> push_from([for (n in kinds); fixture("test_pl_{n}.das", "")], more)
     return run_tests_gate(tail)
 }
 
-[test(description = "The tests/ REVIEW.das placement gate passes a test file an area, a model-free, kernel or device kernel suite or the census verdict names, fails with one named finding a file only a stocked suite names, and fails a runner it reads no list off", timeout = 1200)]
+[test(description = "The tests/ REVIEW.das placement gate passes a test file an area, a model-free, kernel or device kernel suite names, fails with one named finding a file only a stocked suite names, and fails a runner it reads no list off", timeout = 1200)]
 def test_placement_gate(t : T?) {
     let runner = fixture("lo_place_run.das", PLACE_RUN)
-    let placed = "a file an area, a model-free or (device) kernel suite or the verdict names passes"
+    let placed = "a file an area or a model-free or (device) kernel suite names passes"
     t |> run(placed) @(t : T?) {
         let run = place_gate(runner, array<string>())
         t |> equal(run.rc, 0, "the gate's exit code\n{run.output}")

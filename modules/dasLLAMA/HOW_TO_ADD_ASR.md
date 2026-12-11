@@ -269,8 +269,7 @@ The test folder's documents track its files (`ARCHITECTURE_ENGINE.md#test-folder
 - **The kind tables:** `test_asr_verbs.das` (`<family>_exec_fmt` per lane, the detokenizer over a
   toy vocab), `test_model_image.das` (the exact lane's tag in the list whose identity keys one
   image under every CPU kernel backend `kernel_backend_names()` lists that is not batch-only, and
-  the family's image arm: a cold build, a warm map, element-exact planes),
-  `_kernel_coverage_cells.das` (a `cov_tower` row on the family's tower block once a GPU chain exists).
+  the family's image arm: a cold build, a warm map, element-exact planes).
 - **The document:** an entry for the new file in `tests/CLAUDE.md` naming its cells, and every
   `arm_on` token the file filters on inside a backtick span there - `check_arm_tokens_documented`
   and `check_doc_names_resolve` fail otherwise.
@@ -339,7 +338,7 @@ A tower driver fills the family's seats from its `[init]` (`dasllama_metal_tower
   cannot serve maps the CPU image; the bake writes the chain's pieces into the device block from
   what its own attach wrote, the bake function joining the layout stamp's closure.
 - **Tests:** a kernel cell per new class in `tests/test_metal_prefill_kernels.das` with its
-  poisoned input, the class in the coverage census, and the family's `mtower` cell in
+  poisoned input (the kernel census gate, `KERNEL_CENSUS.das`, finds a class no kernel cell reaches), and the family's `mtower` cell in
   `test_model_image.das` - CPU vs GPU transcript, encoder rows' rel-l2, counter deltas, and a
   control clip that must read other words.
 - **The board:** `metal_served = true` on the catalog row once tower and decoder both serve
@@ -404,9 +403,7 @@ On a build without das_metal the family's dispatch sequence is ONE body generic 
   must exceed the bar) and its exact leg on the f16 flavor (`ExactFlavorKept`: the leg runs as a form of the file's block and `exact_flavor_held` compares after it,
   `ARCHITECTURE_ENGINE_SUPPORT.md#test-load-once`), green
   on both homes - the CUDA pass's `--only` list in `tests/CLAUDE.md` names its file; the f16 image's
-  `gpu_lane_roundtrip` in `test_model_image.das`; the class in the census (a `VK_CENSUS_NEVER_DISPATCHED` entry in
-  `tests/_kernel_census.das` where no cell of the run dispatches it: the verdict holds every entry at zero
-  dispatches in the run's merged census).
+  `gpu_lane_roundtrip` in `test_model_image.das`.
 
 ## 11. End to end
 

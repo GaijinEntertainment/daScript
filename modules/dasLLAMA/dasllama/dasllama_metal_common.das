@@ -3292,7 +3292,7 @@ var @pool g_gr_bytes : array<uint8>      // inline-kargs pool; KBind.off indexes
 var @pool g_gr_ranges : array<MemRange>
 var g_gr_open = false            // a node is being built (kn_pipeline .. kn_dispatch)
 
-// ===== the kernel coverage census (REVIEW: "A new GPU kernel ships with a small model in the kernel coverage suite") =====
+// ===== the per-kernel dispatch counts: a cell's witness that its steps ran on a named stamp =====
 // Dispatches count under the PSO pointer; compile_pso registers pointer -> MSL entry name, and
 // releases FOLD live counts into names first (PSO pointers recycle across shutdown/reinit).
 var @scratch g_kcov : table<uint64; int64>          // pso pointer -> dispatches since last fold
@@ -3345,12 +3345,6 @@ def public metal_kernel_coverage_served() : array<tuple<name : string; n : int64
 def public metal_kernel_coverage_reset {
     g_kcov |> clear()
     g_kcov_folded |> clear()
-}
-
-//! Log the census (`kernel_coverage_report`): every compiled kernel, a never-dispatched one warned.
-def public metal_kernel_coverage_report {
-    var inscope cov <- metal_kernel_coverage()
-    kernel_coverage_report("metal", "compiled", cov)
 }
 
 var private g_kskip_hit = false   //! the pipeline last set is one DASLLAMA_METAL_KERNEL_SKIP names: its dispatch is not issued

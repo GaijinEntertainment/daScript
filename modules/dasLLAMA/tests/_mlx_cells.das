@@ -14,7 +14,6 @@ require _compares   // argmax_of: a logits row's top-1 id
 require _model_form   // with_ctx_cut, ModelForm, alone_pass_of
 require _metal_blob_twin   // with_metal_rails, the census counts, counting_text
 require _metal_decode_cells   // decode_per32_metal: the per-32 carriers' batched streams
-require _kernel_census   // nolint:STYLE029,STYLE030,LINT019 - kernel_census_reset_metal, inside the das_metal halves
 require dasllama/dasllama   // nolint:STYLE030,LINT019 - the overrides, inside the das_metal halves
 require dasllama/dasllama_core
 require dasllama/dasllama_common
@@ -268,7 +267,7 @@ def mlx_served_metal(t : T?; var trg : Model; f : KqFmt; tag : string; prompt : 
             var de0 = 0l
             with_metal_rails(MetalRails(decode = false)) {
                 let pf0 = metal_prefill_stats().prefills
-                kernel_census_reset_metal()
+                metal_kernel_coverage_reset()
                 eval_(trg, sg, prompt)
                 t |> equal(metal_prefill_stats().prefills - pf0, 1l, "{tag}: the window was one prefill the device served")
                 let w = mlx_window_dispatches(f)
@@ -276,7 +275,7 @@ def mlx_served_metal(t : T?; var trg : Model; f : KqFmt; tag : string; prompt : 
                 t |> success(metal_kernel_count(emb) >= 1l, "{tag}: the window gathered its token rows on the device ({emb})")
                 select_decode_override("metal")
                 de0 = metal_decode_stats().decodes
-                kernel_census_reset_metal()
+                metal_kernel_coverage_reset()
                 kept.got <- greedy_eval_steps(trg, sg, nsteps)
             }
             let served = metal_decode_stats().decodes - de0
@@ -369,7 +368,7 @@ def mlx_prefill_metal(t : T?; var trg : Model; f : KqFmt; tag : string; var kept
                     metal_prefill_shutdown()
                 }
                 let pf0 = metal_prefill_stats().prefills
-                kernel_census_reset_metal()
+                metal_kernel_coverage_reset()
                 var got <- window_last_logits(trg, kept.prompt)
                 t |> equal(metal_prefill_stats().prefills - pf0, 1l, "{tag} {leg}: the window was one prefill the device served")
                 let base = metal_kernel_count("MetalKqMulMm{kq_stem(f)}_metal_kq_mulmm") + metal_kernel_count_compiled("MetalKqMulMm{kq_stem(f)}Sk_metal_kq_mulmm")

@@ -170,8 +170,7 @@ Hugging Face snapshot directory a repo names (`hf_snapshot_dir`), the repo its l
 form of the call on a das_metal build: the file's blob twin, or its served image, loaded once after the device forms
 under its Metal mode, the body run on it once, the home - the mode, the overrides, the kernel backend's pin - put back
 as the form found it, and the drivers shut down with no Metal object left live (`metal_form_close`); on any other build
-it is one skipped cell. After each GPU form, and each form of `with_model_once`, a run's process writes its kernel
-census (`tests/_kernel_census.das`), which the census verdict reads merged. A knob the Metal drivers read live - the
+it is one skipped cell. A knob the Metal drivers read live - the
 ring pin, a session's codec, a drafter attached or not - is a cell's on the one load, so forms differ by the flavor and
 the mode alone. A Metal form loads no CPU model: a cell comparing the twin with a CPU reference reads the reference on a
 CPU form of the call and compares once both ran, or, to compare live, loads the CPU model itself (`own_load`).
@@ -274,11 +273,9 @@ that load each file cannot drift apart. The llama2.c `stories15M.bin` checkpoint
 lists - `llm`, whose `.bin` names are checkpoints - the check drops every `.bin` site, so a checkpoint load there is not
 a site. No test file is exempt: every finding fails the gate. The same gate's `check_cell_pins` holds the fixture cell
 modules (`tests/_*_cells.das`) to no call that pins, clears or re-pins the kernel backend, a property of the form's
-load; `check_census_resets` (`check_census_resets_in`) holds every tests file
-but `tests/_kernel_census.das` to no direct call of an engine census reset (`CENSUS_RESETS`), which would drop the
-dispatches the process's census has not folded yet; `check_tests_placed` holds every test file to a run list of
-`run.das` - an area of `area_tests`, a model-free or kernel suite of `suite_files` (`PLACED_SUITES`), or
-`CENSUS_VERDICT` - since a file in none runs in no area's run. Each of the three licenses none.
+load; `check_tests_placed` holds every test file to a run list of
+`run.das` - an area of `area_tests` or a model-free or kernel suite of `suite_files` (`PLACED_SUITES`) - since a file
+in none runs in no area's run. Each of the two licenses none.
 
 A block folds a model file's tests into one `[test]` whose cells are the tests, so a test file that
 calls a block is outside the three-tests floor of `tests/ARCHITECTURE.md#file-shape`: the gate's

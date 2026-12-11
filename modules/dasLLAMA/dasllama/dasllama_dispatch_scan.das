@@ -337,6 +337,7 @@ def private lens_rail_ensure(at : LineInfo; s : LensScan; w : LensWords; rail : 
     var body <- array<ExpressionPtr>(new ExprReturn(at = at, subexpr = new ExprCall(at = at, name := "ensure_{s.base}")))
     fn.body = make_expression_block(body)
     fn.body |> force_at(at)
+    tag_stamp(fn, w.lens, s.base, "", "", true)
     if (!(compiling_module() |> add_function(fn))) {
         errors := "{w.lens} {s.base}: failed to add rail_ensure_{s.base}"
         return false
@@ -360,6 +361,7 @@ def lens_rail_overload(at : LineInfo; args : AnnotationArgumentList; s : LensSca
     return false if (!lens_params(fn, at, args, s, w, errors))
     fn.body = make_expression_block(body)
     fn.body |> force_at(at)
+    tag_stamp(fn, w.lens, s.base)
     if (!(compiling_module() |> add_function(fn))) {
         errors := "{w.lens} {s.base}: failed to add the rail enc_{s.base}"
         return false

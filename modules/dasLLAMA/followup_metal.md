@@ -575,8 +575,7 @@ and the classifier widths. The bar is no loss on either box.
 either box reaches - leaving `MetalMoeMulMm<Fmt>T` covered by nothing. Unquirked: a
 `MoeSplitForm.t` arm in `moe_split_twin` over every split format, dispatched by
 `moe_mulmm_split_gate` off the f32 X panel against the same per-expert oracle its half-X sibling
-uses. The bar is the eight `*T` entries of `CENSUS_NEVER_DISPATCHED` in
-`tests/_kernel_census.das` naming that arm as their coverage, the no-coverage note gone.
+uses. Done = that arm dispatching the eight `MetalMoeMulMm<Fmt>T` stamps against the oracle.
 
 ## 15. Metal review gates found the shape of
 
@@ -747,12 +746,10 @@ control the fused form's cells red against, and a control is kept, not retired.
 
 ## 35. No pass has deleted a Metal kernel the serving paths stopped reaching
 
-The kernel census (`tests/_kernel_coverage_cells.das`'s zoo, `tests/_kernel_census.das`'s verdict)
-counts every compiled stamp's dispatches over the zoo and warns on a zero; it deletes nothing, because a zero says only that no stocked carrier reached the stamp.
-Stamps a later form replaced stay compiled, tested and maintained. The work: for each stamp the
-census reads at zero on a full large-tier run, the reachability audit of its dispatch predicate -
+Stamps a later form replaced stay compiled, tested and maintained. The work: for each stamp no
+stocked carrier reaches, the reachability audit of its dispatch predicate -
 the gate, the knob and the model shapes that select it - and either a carrier that reaches it or
-its deletion with its kernel cell, its `[metal_dispatch]` builder and its census entry.
+its deletion with its kernel cell and its `[metal_dispatch]` builder.
 
 ## 36. The mirror-fed prefill window serves only an f16 KV session on a box crowned `attn_dev`
 

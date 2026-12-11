@@ -18,7 +18,6 @@ require _tts_parity
 require _tts_facade_cells   // the facade's cells on kitten nano's image form
 require _model_once
 require _model_tier
-require _kernel_coverage_cells   // coverage_tower_styletts2: the kernel census's synthesis
 require _gguf_writer   // gguf_retyped_copy / gguf_retyped_refusal: the stored file's refusal carriers
 require dasllama/dasllama_gguf    // the GGML types a carrier is retyped to; f16_to_f32: a stored scale is a half
 require dasllama/dasllama_image   // dlim_wipe, image_path_for, image_family_tag: the images a stored file's load mints beside it
@@ -279,11 +278,6 @@ def test_kitten_nano(t : T?) {
             } else {
                 test_kitten_synthesis_metal(t, m, form, path, rows)
                 test_kitten_oracle(t, m, form, "nano", rows)
-                if (form == "f32@dev") {
-                    coverage_tower_styletts2(t,
-                        "nano: the kernel census's synthesis, the f32 lane's home image",
-                        cov_home_of(TowerFamily.tts), m.model, "kitten-nano.gguf")
-                }
                 if (form == "q8@dev") {
                     tts_device_release_cell(t, m, path, "The home gives its rows back when idle.",
                         "Bella", true, dev_held)

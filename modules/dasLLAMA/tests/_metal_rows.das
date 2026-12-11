@@ -9,25 +9,16 @@ require _metal_prefill_cells   // PrefillRow, prefill_parity_*
 require _metal_matrix_cells   // the support-matrix rows
 require _metal_mtp_cells   // mtp_parity_metal, mtp_verify_metal
 require _metal_format_census_cells   // format_census_*
-require _kernel_coverage_cells   // coverage_zoo_metal
 
 // The Metal home's rows ride each file's block: the blob twin's
-// census, coverage zoo, support-matrix and prefill cells, their
+// census, support-matrix and prefill cells, their
 // controls on the portable CPU form after it, the served image's
 // NextN and verify cells, the compares after the block (`MetalRows`).
-
-//! the Metal coverage zoo row a file's blob twin runs
-enum MetalZoo {
-    none
-    qwen2moe   //! C14, the Qwen1.5-MoE Q8_0 cut
-    qwen3moe   //! C12, the Qwen3-30B Q4_K_M cut
-}
 
 //! the Metal home's rows of one model file and the CPU form their
 //! controls run on (`cpu`)
 struct MetalRows {
     cpu : ModelForm = ModelForm()
-    zoo : MetalZoo
     prefill : bool
     pf : PrefillRow
     census : bool
@@ -52,12 +43,9 @@ struct MetalKept {
     qwen2moe : MatrixQwen2moeKept
 }
 
-//! the rows' controls on a CPU form, else none
+//! the rows' blob twin cells and their controls on a CPU form, else none
 def metal_rows_cpu(r : MetalRows) : bool => (r.prefill || r.census || r.family
     || r.hybrid || r.qwen2moe)
-
-//! the rows' blob twin cells, else none
-def metal_rows_twin(r : MetalRows) : bool => metal_rows_cpu(r) || r.zoo != MetalZoo.none
 
 //! the forms `r` asks onto `forms`: the blob twin at `ctx` where the
 //! arm filter reaches one of `arms`, and on a das_metal build the CPU
@@ -67,7 +55,7 @@ def metal_rows_twin(r : MetalRows) : bool => metal_rows_cpu(r) || r.zoo != Metal
 //! where the filter reaches its arms
 def metal_rows_forms(t : T?; var forms : array<ModelForm>; r : MetalRows; ctx : int64;
                      arms, cpu_arms : array<string>) {
-    if (metal_rows_twin(r) && any_arm_on(arms)) {
+    if (metal_rows_cpu(r) && any_arm_on(arms)) {
         forms |> push(metal_form(ctx = ctx, iq3s_serve = r.cpu.iq3s_serve))
     }
     if (metal_rows_cpu(r) && any_arm_on(cpu_arms)) {
@@ -96,11 +84,6 @@ def metal_rows_cells(t : T?; var m : Model; form : ModelForm; r : MetalRows;
             mtp_parity_metal(t, m, form, r.mp)
         }
         return
-    }
-    if (r.zoo == MetalZoo.qwen2moe) {
-        coverage_zoo_metal(t, m, form, cov_zoo_c14_qwen2moe())
-    } elif (r.zoo == MetalZoo.qwen3moe) {
-        coverage_zoo_metal(t, m, form, cov_zoo_c12_qwen3moe())
     }
     if (r.census) {
         format_census_metal(t, m, form, r.cs, kept.census)

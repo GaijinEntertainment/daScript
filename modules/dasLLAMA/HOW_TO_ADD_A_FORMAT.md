@@ -133,9 +133,8 @@ native tag to the served one behind an `[EnvConfig]` knob whose resolved value i
 field (it changes plane bytes, so it is image identity - the struct's header rule); and a GPU tier
 either decodes the served form or stays on the native one, decided per tier. A tier that decodes it
 takes the whole of sec.6 (Vulkan) or sec.7 (Metal) for the member (iq3s4 on Vulkan and Metal: the
-borrowed shape's stamps with its own codebook - Metal's iq4 family under `IQODD` - a census row and
-a kernel cell per stamp; the kernel census is the test lists that hold each kernel's dispatch
-counts, step 8). A tier that does not leaves the member off its roster and the knob's `auto` serves
+borrowed shape's stamps with its own codebook - Metal's iq4 family under `IQODD` - and a kernel cell per
+stamp, step 8). A tier that does not leaves the member off its roster and the knob's `auto` serves
 the native form under it. A tier never half-joins: a member on some of a tier's ladders and on the
 skip list of the others serves a load that passes admission and then has no kernel. The kernels are
 the shape it borrows (iq3s4: the iq4xs LUT kernels over its own codebook, sec.4/5), and the tune
@@ -562,9 +561,7 @@ The IQ4_XS arms:
    `ARCHITECTURE_GPU_ASYMMETRIES_CUDA.md#cuda-rows-leaf`): a superblock format of sixteen nibble bytes a 32-block takes
    a `<Fmt>RowsMmaT` over `Sb16RowsMmaT` and its stamp `CuKqRowsMma<Fmt>` (`kq_rows_<fmt>_mma`), any other format joins
    `CUD_ROWS_MMA_SKIP`, and a format in neither fails the compile; the format joins `KQ_LEAF_FMTS` in `tests/test_vulkan_kernels.das`, which the ncol cell
-   holds against `kq_gemv_fmts`, and its N stamp joins the census's blind list (its declared list of
-   kernels no census row dispatches) in `tests/_kernel_census.das` naming the regions file
-   that carries it (the census's one-region loads never engage the N-row command). A codebook is
+   holds against `kq_gemv_fmts`. A codebook is
    packed into four `uint4` words and selected with a dynamic vector index plus a byte shift
    (`(tbl[q >> 2] >> ((q & 3) * 8)) & 0xFF`): a `fixed_array` local indexed per nibble lowers to
    Function storage the driver spills, and decodes at a third of the speed (`followup_general.md`
@@ -658,8 +655,7 @@ block and, at a slab's last block, past the slab (`ARCHITECTURE_GPU_VULKAN.md#vk
   `gemv_lanes_per_row` 0; a format whose gate and up stacks share a slab may add the fused
   gate+up+act+requant twin in `KqGemvK4Gu`'s shape (`Mx4GemvGu`).
 
-A census row with no carrier in the stocked set lands in `VK_CENSUS_NEVER_DISPATCHED`. Its stamps
-spell `<fmt>_batch_<tail>` the way q8's do, so the format joins `kq_tile_stem`'s per-32 list
+Its stamps spell `<fmt>_batch_<tail>` the way q8's do, so the format joins `kq_tile_stem`'s per-32 list
 (`dasllama_kqformat.das`) and the kq batch rail's per-32 predicate (`blk32_rail`,
 `dasllama_vulkan_common.das`); an expert-only format whose dense column is refused also joins the
 `CM2_TILE_NONE` pairs of the `cm2_cls_*` ladders (its l and m columns) and the s-column route of
@@ -820,8 +816,7 @@ arms:
    (`MetalKqMvB{2,4,8}<Fmt>H`: the f32 class with `override XHALF = true`, each with a
    `g_pso_kq_mvb*h_<fmt>` global compiled in `metal_decode_init` and released beside the f32 one), a
    `KQ_ROWS_RACE_FORMATS` row runs its `kq_rows_<fmt>` and `kq_rows_half_<fmt>` races, the gemv
-   file's `KQ_HALF_FORMATS` list and the coverage census (`_kernel_census.das`) name the
-   stamps, and `enc_kq_mvb` asserts on a format with no row - a crowned half route (the half-x form
+   file's `KQ_HALF_FORMATS` list names the stamps, and `enc_kq_mvb` asserts on a format with no row - a crowned half route (the half-x form
    a race crowned: recorded in the sidecar as the winner) on a format without its half stamps panics
    at the first dispatch. **Serving an expert plane is one table row and one decode arm**
    (`REVIEW_GPU.md` binds each per-format pick to its served-format predicate): the format's
@@ -911,8 +906,6 @@ Tests:
   (`ARCHITECTURE_ENGINE.md#metal-cell-stamp-pickers`) - and the
   `moe_gemv_gate` / `moe_mulmm_b32_gate` /
   `b32_gemv_wide_gate` / `b32_glu_gate` rows;
-- the four twin rows in the census's declared blind list (`CENSUS_NEVER_DISPATCHED`,
-  `tests/_kernel_census.das`);
 - the served list of `test_moe_metal_expert_formats` (`tests/test_gpu_serving_declines.das`);
 - the format's term in the census lists - `per32_planes` and `PER32_STEMS`
   (`tests/_metal_format_census_cells.das`) and `per32_planes` (`tests/_metal_decode_cells.das`),
@@ -1005,11 +998,9 @@ Every backend's decline names the site (`kq_site_words`, `dasllama_kqformat.das`
   codebook rows) and its Metal sites (`metal_kq_scale_form`, `enc_kq_rows_f32`) both serve it, with a
   lossless arm of `tests/test_dflash_drafter.das` on a file carrying it.
 
-The kernel census holds the dispatch counts the cells assert, so a new stamp joins its
-backend's list in the same change:
+A new stamp lands with what holds it, in the same change:
 
-- a Metal MSL kernel or a Vulkan kernel class: a zoo row of `tests/_kernel_coverage_cells.das` on its carrier's block
-  (`ARCHITECTURE_ENGINE_SUPPORT.md#test-load-once`) or its blind list in `tests/_kernel_census.das`
-  (`CENSUS_NEVER_DISPATCHED` for Metal, `VK_CENSUS_NEVER_DISPATCHED` for Vulkan);
+- a Metal MSL kernel or a Vulkan kernel class: a kernel cell that dispatches it, or its line in
+  `KERNEL_CELLS_OWED.txt`; the kernel census gate (`KERNEL_CENSUS.das`) finds a stamp with neither;
 - a Metal site's per-format count: `tests/_metal_format_census_cells.das`;
 - a Vulkan whole-model driver site: `tests/test_gpu_resident_format_census.das`.

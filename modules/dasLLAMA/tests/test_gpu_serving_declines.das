@@ -13,7 +13,6 @@ require dastest/testing_boost public
 require dasllama/dasllama_common
 require dasllama/dasllama_gguf   // set_nextn_head_, NEXTN_OFF_ASK: the NextN head ask the refusals name
 require _override_probes   // decode_declines: the fake override's step
-require _kernel_census   // nolint:STYLE030,LINT019 - kernel_census_reset_vulkan, in the vulkan arms
 require _model_form   // own_load: the CPU-image cell loads a shell image of its own
 require _metal_blob_twin   // metal_home_seat, restore_metal_home: the Metal home a Metal-mode cell puts back
 require dasllama/dasllama_lever   // with_put_back: the Metal home put back however a Metal-mode cell leaves
@@ -2361,7 +2360,7 @@ def test_vk_census_count_keeps_its_kernel(t : T?) {
         var inscope rebuilt <- vk_kernel_coverage()
         t |> equal(rebuilt?[second] ?? 0l, 5l, "a kernel rebuilt on its own handle adds to its count")
         t |> equal(rebuilt?[first] ?? 0l, 5l, "... and the first kernel's count stands")
-        kernel_census_reset_vulkan()
+        vk_kernel_coverage_reset()
         var inscope cleared <- vk_kernel_coverage()
         t |> equal((cleared?[first] ?? 0l) + (cleared?[second] ?? 0l), 0l, "a reset leaves no count under either name")
         g_pipe_names |> erase(handle)
@@ -2375,7 +2374,7 @@ def test_vk_census_count_keeps_its_kernel(t : T?) {
 def test_vulkan_kernel_coverage_rail(t : T?) {
     static_if (typeinfo builtin_module_exists(vulkan)) {
         //! an earlier cell may have dispatched on a live device
-        kernel_census_reset_vulkan()
+        vk_kernel_coverage_reset()
         var inscope cov <- vk_kernel_coverage()
         t |> success(length(cov) >= 40, "the lens spec seeds {length(cov)} kernels (floor 40)")
         var zeros = 0

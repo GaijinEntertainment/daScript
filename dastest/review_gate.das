@@ -102,8 +102,10 @@ def find_line(text : string; needle : string) : int {
 
 //! Module paths from a file's line-level `require` statements (`require a/b public` → "a/b";
 //! a `?guard` token before the path is the module-exists guard, not the path).
-//! Line-based on purpose: a require inside a block comment is still reported.
-def das_requires(path : string) : array<string> {
+//! Line-based on purpose: a require inside a block comment is
+//! still reported. With `guarded` off a require behind a `?guard`
+//! is left out: the rest is what the file cannot compile without.
+def das_requires(path : string; guarded : bool = true) : array<string> {
     var out : array<string>
     let text = fread(path)
     for (raw in split(text, "\n")) {
@@ -115,6 +117,7 @@ def das_requires(path : string) : array<string> {
             line = strip(slice(line, 0, cut))
         }
         if (starts_with(line, "?")) {
+            continue if (!guarded)
             let guard_end = find(line, ' ')
             line = guard_end < 0 ? "" : strip(slice(line, guard_end))
         }
@@ -285,6 +288,20 @@ def quoted_segments(text : string; quote : string = "\"") : array<string> {
         inside = !inside
     }
     return <- out
+}
+
+//! The string literals of the `<key_var> == "<key>"` arm of the
+//! function `def_head` in the source text `run`, up to its next
+//! arm; none where the function or the arm is absent.
+def runner_arm(run, def_head, key_var, key : string) : array<string> {
+    var none : array<string>
+    let body_at = find(run, def_head)
+    let head = "{key_var} == \"{key}\")"
+    let at = body_at < 0 ? -1 : find(run, head, body_at)
+    return <- none if (at < 0)
+    var stop = find(run, "\} elif ({key_var} ==", at)
+    stop = stop < 0 ? find(run, "var none", at) : stop
+    return <- quoted_segments(slice(run, at + length(head), stop < 0 ? length(run) : stop))
 }
 
 def private quoted_ident_tokens(text : string) : array<string> {

@@ -14,7 +14,7 @@ removes or rewrites the problem a `followup_*.md` row states, renames, moves or 
 or a file a `followup_*.md` row names, adds a file under `dasllama/`, or adds a STYLE037/STYLE038
 suppression anywhere under this folder applies `REVIEW_DOCS.md` (beside this file) too.**
 
-**A diff that adds, changes or drops a check in a `REVIEW.das` under this folder, adds or removes a
+**A diff that adds, changes or drops a check in a `REVIEW.das` under this folder or in a module one requires (`KERNEL_CENSUS.das`), adds or removes a
 name in a check's licensed set - the names a check does not flag - or changes a literal a check
 compares the tree against, applies `REVIEW_GATES.md` (beside this file) too.**
 

@@ -46,7 +46,7 @@ the diff puts it - applies `REVIEW_GPU_VULKAN.md` too.**
 **A diff that adds or changes a GPU kernel class - a `[metal_kernel]` def, a class carrying any `[*_dispatch]`
 annotation, a base shell one derives from, or a class template one stamps - what a dispatch lens (the macro behind a
 `[*_dispatch]` annotation) generates for one, or a dispatch's bind list, generated or hand-rolled, wherever the diff
-puts it, applies `REVIEW_GPU_KERNEL_CLASSES.md` too.**
+puts it, or that edits `KERNEL_CELLS_OWED.txt`, applies `REVIEW_GPU_KERNEL_CLASSES.md` too.**
 
 **A diff that changes what a kernel body does or the geometry a dispatch hands it - a main
 loop with its guards and bounds, a cooperative op, a staged or padded operand, a workgroup tile

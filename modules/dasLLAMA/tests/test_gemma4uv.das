@@ -24,7 +24,6 @@ require _vision_forms   // the towers' forms, a block's cell
 require _cpu_gpu_model   // with_cpu_and_gpu_model: a chat decoder's one block in the area
 require _vision_chat_cells   // the image chat turn's cells, run under the tower's image form
 require _metal_blob_twin   // metal_prefill_count, metal_decode_count: the Metal turn's prompt and steps served on the home
-require _kernel_coverage_cells   // coverage_tower_gemma4uv_metal: the kernel census's canvas
 require ?das_metal dasllama/dasllama_metal_prefill   // metal_prefill_shutdown — the crown-pin cell drops the trio's cached flags
 
 // Tier-1 gemma4uv embedder parity vs llama-mtmd-debug -p encode (CPU, --no-mmproj-offload, dumps
@@ -479,11 +478,6 @@ def test_gemma4uv_embedder(t : T?) {
             tower_cell(t,
                 "gemma4uv: the Metal tower serves the embedder - parity against the CPU turn, counters, the CPU home refused",
                 e.gemma4uv, cpu, @@test_gemma4uv_metal_tower)
-            if (empty(metal_build_why())) {
-                coverage_tower_gemma4uv_metal(t,
-                    "gemma4uv: the kernel census's small canvas on the Metal tower",
-                    e.gemma4uv)
-            }
             gemma4_12b_decoder(t, e, true, cpu_caption)
         } elif (form == "image_f32") {
             tower_cell(t, "tier-1 embedder parity vs the mtmd encode dumps", e.gemma4uv, @@test_gemma4uv_tier1)

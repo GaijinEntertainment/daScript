@@ -28,8 +28,8 @@
    that loads such a file on the CUDA home and reads the home's launch counter for the leaf.
 4. **The new served paths have no parity run on record.** The hyper-connection chain and the hybrid cache-ring
    serving on this home are held by served benches and by the model-free suite. Done = the CUDA and the Vulkan home
-   against the CPU on a Q8_0 file, a K-quant file and one more format, with the kernel census naming the new Vulkan
-   gate-up and cross-block stamps.
+   against the CPU on a Q8_0 file, a K-quant file and one more format, with the home's dispatch counts naming the new
+   Vulkan gate-up and cross-block stamps.
 5. **A speculating hybrid slot is slower than a plain one.** On a routed model whose experts the host sums, a NextN
    round loses to plain decode on a 16 GB card; the cause is not found. Done = the round's cost split by stage off
    the decode clock, and the default (`serve_mtp`) set from it a family.

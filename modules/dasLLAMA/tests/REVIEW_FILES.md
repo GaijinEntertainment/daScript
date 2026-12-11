@@ -4,8 +4,7 @@
 doc: `../ARCHITECTURE.md`.
 
 A model-free test is a `[test]` that reaches no stocked artifact (as `REVIEW.md` beside this file
-defines it) and reads no run's merged kernel census (the census files a run's processes write, which
-`run.das`'s `CENSUS_VERDICT` file asserts on).
+defines it).
 
 **A diff that adds or moves a `[test]` here applies `tests/REVIEW.md` (repo root) too, with this
 folder's `REVIEW.das` as its gate.**
