@@ -413,7 +413,17 @@ namespace das {
     public:
         LinearChunkAllocator() { }
         virtual ~LinearChunkAllocator () { if ( chunk ) delete chunk; }
-        char * allocate ( uint64_t s );
+        __forceinline char * allocate ( uint64_t s ) {
+            if ( chunk && s ) {
+                uint64_t as = (s + alignMask) & ~alignMask;
+                if ( char * res = chunk->allocate(as) ) {
+                    DAS_ASAN_UNPOISON(res, as);
+                    return res;
+                }
+            }
+            return allocateSlow(s);
+        }
+        char * allocateSlow ( uint64_t s );
         void free ( char * ptr, uint64_t s );
         char * reallocate ( char * ptr, uint64_t size, uint64_t nsize );
         virtual void reset ();
