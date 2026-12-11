@@ -4172,8 +4172,7 @@ namespace das
                     // SimulateVisitor::setE), and the intervals feed the locals gate
                     // (see LocalVariableInfo::openPos)
                     gfun.debugInfo->spaceId = frameSpaceId(index);
-                    helper.stampFramePositions(pfun->body, gfun.debugInfo->spaceId);
-                    helper.appendLocalVariables(gfun.debugInfo, pfun->body);
+                    helper.stampFramePositions(gfun.debugInfo, pfun->body, gfun.debugInfo->spaceId);
                     helper.appendGlobalVariables(gfun.debugInfo, pfun);
                 }
                 if ( gfun.code || linkPrebuilt(context, pfun, gfun) ) continue;
