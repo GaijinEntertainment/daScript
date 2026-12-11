@@ -339,7 +339,7 @@ namespace das {
         return customGrow ? customGrow(size) : size * 2;
     }
 
-    char * LinearChunkAllocator::allocate ( uint64_t s ) {
+    char * LinearChunkAllocator::allocateSlow ( uint64_t s ) {
         if ( !s ) return nullptr;
         s = (s + alignMask) & ~alignMask;
 #if SIZE_MAX < UINT64_MAX
@@ -353,30 +353,17 @@ namespace das {
 #else
         auto capChunk = []( uint64_t sz ) { return sz; };
 #endif
-        if ( !chunk ) {
-            if ( !initialSize ) {
-                initialSize = default_initial_size;
-            }
-            chunk = new HeapChunk ( capChunk(das::max(initialSize, s)), nullptr );
-            if ( !chunk->data ) {   // backing malloc failed: fail as OOM, don't install a dead chunk
-                delete chunk;
-                chunk = nullptr;
-                return nullptr;
-            }
+        if ( !chunk && !initialSize ) initialSize = default_initial_size;
+        auto nc = new HeapChunk ( capChunk(das::max(chunk ? grow(chunk->size) : initialSize, s)), chunk);
+        if ( !nc->data ) {
+            nc->next = nullptr; // detach — ~HeapChunk would otherwise free the whole live chain
+            delete nc;
+            return nullptr;
         }
-        for ( ;; ) {
-            if ( char * res = chunk->allocate(s) ) {
-                DAS_ASAN_UNPOISON(res, s);
-                return res;
-            }
-            auto nc = new HeapChunk ( capChunk(das::max(grow(chunk->size), s)), chunk);
-            if ( !nc->data ) {      // backing malloc failed: OOM, not an excuse to spin the grow loop
-                nc->next = nullptr; // detach — ~HeapChunk would otherwise free the whole live chain
-                delete nc;
-                return nullptr;
-            }
-            chunk = nc;
-        }
+        chunk = nc;
+        char * res = chunk->allocate(s);
+        DAS_ASAN_UNPOISON(res, s);
+        return res;
     }
 
     void LinearChunkAllocator::reset() {
