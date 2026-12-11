@@ -427,6 +427,9 @@ struct private StreamWire {
     created : int64
     reply_parts : array<string>     // non-streaming (or has_tools): pieces accumulate until the finished event
     utf8_tail : string              // streaming: held-back bytes of a multi-byte char split across tokens
+    frame_content : string          //! streaming chat: a content delta's chunk up to its text, printed once a stream (`chat_delta_frames`)
+    frame_reasoning : string        //! ... a reasoning delta's
+    frame_close : string            //! ... and what follows the text in both
     has_tools : bool                // chat request declared tools on a tool-capable template
     last_keepalive_ticks : int64    // the last empty delta a silent stream got (flush_stream_keepalives)
     call_open : string              // the family's tool-call markers (copied from the chat template)
@@ -2430,12 +2433,38 @@ def private call_hold_pass(var w : StreamWire; cnt : string) : string {
 }
 
 //! a chat piece's two halves, each a chunk of its own when it carries text: the reasoning, then the content
-def private send_chat_halves(srv : FrontLink; w : StreamWire; rsn, cnt : string) {
+let private DELTA_MARK = "@delta@"   //! the text `chat_delta_frames` prints a chunk around and then cuts out
+
+//! the two halves of `w`'s delta chunk around its text, a content delta's and a reasoning delta's, printed once a stream:
+//! every such chunk of a stream differs in its text alone, and its text prints as `sprint_json` prints any string
+def private chat_delta_frames(var w : StreamWire) {
+    let quoted = "\"{DELTA_MARK}\""
+    for (reasoning in fixed_array(false, true)) {
+        var chunk = OaiStreamChunk(id = w.id, _object = "chat.completion.chunk", created = w.created, model = cur_name())
+        chunk.choices |> emplace(OaiStreamChoice(index = 0,
+                                                 delta <- OaiDelta(content = reasoning ? "" : DELTA_MARK, reasoning_content = reasoning ? DELTA_MARK : "")))
+        let whole = sprint_json(chunk, false)
+        delete chunk
+        let at = rfind(whole, quoted)   //! the delta closes the chunk: an id or a model name spelled like the mark sits ahead of it
+        verify(at >= 0, "dasllama-server: a delta chunk printed without its text")
+        if (reasoning) {
+            w.frame_reasoning = slice(whole, 0, at)
+        } else {
+            w.frame_content = slice(whole, 0, at)
+        }
+        w.frame_close = slice(whole, at + length(quoted))
+    }
+}
+
+def private send_chat_halves(srv : FrontLink; var w : StreamWire; rsn, cnt : string) {
+    if (empty(w.frame_close)) {
+        chat_delta_frames(w)
+    }
     if (!empty(rsn)) {
-        send_chat_chunk(srv, w.writer, w.id, w.created, "", "", "", rsn)
+        sse_event(srv, w.writer, "{w.frame_reasoning}{sprint_json(utf8_sanitize(rsn), false)}{w.frame_close}", "")
     }
     if (!empty(cnt)) {
-        send_chat_chunk(srv, w.writer, w.id, w.created, "", cnt, "")
+        sse_event(srv, w.writer, "{w.frame_content}{sprint_json(utf8_sanitize(cnt), false)}{w.frame_close}", "")
     }
 }
 
@@ -7788,16 +7817,24 @@ def private speech_dispatch(req : FrontReq; writer : WriterRef) {
 
 def private drain_front(wait_ms : int) {
     return if (g_front_in == null)
-    var first = wait_ms
-    var more = true
-    while (more) {
-        more = g_front_in |> pop_with_timeout_clone(first) $(req : FrontReq#) {
-            var copy : FrontReq
-            copy := req
-            engine_dispatch(copy)
+    var more = wait_ms <= 0   //! a busy tick only looks: a timed wait of zero still parks the thread for the timer's slack
+    if (wait_ms > 0) {
+        more = g_front_in |> pop_with_timeout_clone(wait_ms) $(req : FrontReq#) {
+            front_take(req)
         }
-        first = 0
     }
+    while (more) {
+        more = g_front_in |> try_pop_clone() $(req : FrontReq#) {
+            front_take(req)
+        }
+    }
+}
+
+//! one request off the front's channel, dispatched on the engine's own copy
+def private front_take(req : FrontReq#) {
+    var copy : FrontReq
+    copy := req
+    engine_dispatch(copy)
 }
 
 // Lifecycle-owned state. Keeping it global is required by both daslang-live (which calls
