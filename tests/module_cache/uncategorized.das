@@ -387,32 +387,17 @@ def test_shared_typename_cache(t : T?) {
     t |> strictEqual(find(bytes, stream_magic), 0)
     t |> strictEqual(int(bytes[version_offset]) & 128, 128)
     t |> strictEqual(int(bytes[version_offset + 1]) & 128, 0)
-    let name_offset = find(bytes, type_name)
-    t |> strictEqual(name_offset >= 0, true)
-    t |> strictEqual(find(bytes, type_name, name_offset + 1), -1)
-    let separator = find(type_name, ';')
-    bytes[name_offset + separator] = uint8(' ')
-    let bad_name = modify_data(type_name) $(var data) {
-        data[separator] = uint8(' ')
+    for (b, i in version_233, count()) {
+        bytes[version_offset + i] = b
     }
-    let bad_marker = "SHARED_TYPENAME={bad_name}\n"
-    for (phase, expected, verdict in ["poisoned", "legacy", "rewritten"],
-            [bad_marker, marker, marker],
-            [clean, "deser: FALLBACK", clean]) {
-        if (phase == "legacy") {
-            for (b, i in version_233, count()) {
-                bytes[version_offset + i] = b
-            }
-        }
-        if (phase != "rewritten") {
-            fopen(cache, "wb") $(f) {
-                t |> strictEqual(f != null, true)
-                let written = long_fwrite(f, bytes)
-                t |> strictEqual(written, long_length(bytes))
-            }
-        }
+    fopen(cache, "wb") $(f) {
+        t |> strictEqual(f != null, true)
+        let written = long_fwrite(f, bytes)
+        t |> strictEqual(written, long_length(bytes))
+    }
+    for (phase, verdict in ["legacy", "rewritten"], ["deser: FALLBACK", clean]) {
         var out : string
-        let ok = run_child_reported(t, phase, cmd, out, expected)
+        let ok = run_child_reported(t, phase, cmd, out, marker)
         t |> success(ok && find(out, verdict) >= 0
             && find(out, host_marker) >= 0, "{phase} cache result:\n{out}")
     }

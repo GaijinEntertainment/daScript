@@ -438,7 +438,7 @@ def test_default_cache_evicts_to_the_limit(t : T?) {
     let cacheDir = path_join(tmp, ".cache/daslang/module_cache")
     let ballastA = "require daslib/strings_boost\nrequire daslib/fio\nrequire daslib/ast\n"
     let ballastB = "require daslib/functional\nrequire daslib/math_boost\n"
-    let ballastC = "require daslib/utf8_utils\nrequire daslib/random\n"
+    let ballastC = "require daslib/utf8_utils\nrequire daslib/random\nrequire daslib/sort_boost\n"
     let sizeBallast = "{ballastA}{ballastB}{ballastC}"
     for (stem in ["ev_a", "ev_b", "ev_c", "ev_d"]) {
         fwrite(path_join(tmp, "{stem}.das"), "options gen2\n{sizeBallast}[export]\ndef main \{\n    print(\"MARK_{stem}\\n\")\n\}\n")
