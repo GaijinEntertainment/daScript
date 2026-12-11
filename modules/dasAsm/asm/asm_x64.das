@@ -304,16 +304,24 @@ def dw(var a : Asm; v : uint) {
     db(a, v >> 8u)
 }
 
+//! writes the bytes of `v` over the code at offset `at`
+def private store(var a : Asm; at : int; v : auto(TT)) {
+    if (at + typeinfo sizeof(type<TT>) > length(a.code)) {
+        panic("asm_x64: a store at {at} runs past the code")
+    }
+    *unsafe(addr<TT -const?>(a.code[at])) = v
+}
+
 def dd(var a : Asm; v : uint) {
-    db(a, v)
-    db(a, v >> 8u)
-    db(a, v >> 16u)
-    db(a, v >> 24u)
+    let at = length(a.code)
+    a.code |> resize(at + 4)
+    store(a, at, v)
 }
 
 def dq(var a : Asm; v : uint64) {
-    dd(a, uint(v & 0xfffffffful))
-    dd(a, uint(v >> 32ul))
+    let at = length(a.code)
+    a.code |> resize(at + 8)
+    store(a, at, v)
 }
 
 def private fits8(v : int) : bool => v >= -128 && v <= 127
@@ -842,11 +850,7 @@ def shift32(var a : Asm; at : int; by : int) {
 
 //! overwrites the 32-bit value at offset `at`
 def patch32(var a : Asm; at : int; v : int) {
-    let u = uint(v)
-    a.code[at] = uint8(u & 0xff)
-    a.code[at + 1] = uint8((u >> 8u) & 0xff)
-    a.code[at + 2] = uint8((u >> 16u) & 0xff)
-    a.code[at + 3] = uint8(u >> 24u)
+    store(a, at, v)
 }
 
 //! places the label at the current offset and patches every jump
