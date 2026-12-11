@@ -51,7 +51,7 @@ def private hashed_plane(n : int64; amp : float; seed : uint) : array<float> {
 
 [export, cold_path]
 def main : int {
-    var parsed <- parse_args(type<Args>)
+    let parsed <- parse_args(type<Args>)
     if (parsed |> is_err) {
         print("error: {parsed |> unwrap_err}\n")
         return 2

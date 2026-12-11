@@ -51,7 +51,7 @@ let CUD_ALT_SHARED_SIDE = 8192l  //! `cuda_alt` bit 13: a routed layer's shared 
 let CUD_ALT_QSA_DENSE_ROWS = 16384l   //! `cuda_alt` bit 14: a token step whose rows sit within the indexer's dense rows stores its keys and attends on the plain stamp (`crd_launch`)
 let CUD_ALT_HEAD_SIDE = 32768l   //! `cuda_alt` bit 15: the recurrent head's beta and alpha on a side stream beside its merged projection (`crd_dn_head`)
 let CUD_ALT_QSA_SIDE = 65536l    //! `cuda_alt` bit 16: an indexer layer's key chain on a side stream beside its q, k and v (`crd_attn_layer`)
-let CUD_ALT_TOK_ROUTER = 262144l   //! `cuda_alt` bit 18: a step of nine to sixteen rows runs its routed layers' router and its indexer projection on `TokRouterCuT`, one launch of 1024 threads a weight row (`tok_router_takes`)
+let CUD_ALT_TOK_ROUTER = 262144l   //! `cuda_alt` bit 18: a step of nine to sixteen rows runs its routed layers' router and its indexer projection on `TokRouterCuT`, one launch of 512 threads a weight row (`tok_router_takes`)
 let CUD_ALT_EGU_ROWS = 524288l   //! `cuda_alt` bit 19: a step of several rows runs a superblock format's picked gate, up and activation in the one fused launch (`crd_moe_slot_rows`)
 let CUD_ALT_DN_STEP_WIDE = 131072l   //! `cuda_alt` bit 17: the recurrent step reading a half state eight elements a load (`crd_enc_dn_step`)
 
@@ -7667,10 +7667,11 @@ class CuRouterGemvHalf : RouterGemvT {
 let TOK_ROUTER_ROWS = 16u   //! the token rows `TokRouterCuT` takes a launch
 
 //! A token step's router GEMV for a card with more warps than weight rows: row e's logits for the step's token rows (nine to
-//! `TOK_ROUTER_ROWS`), a workgroup of 1024 a row. A thread takes one word pair of the row a pass and dots it against every
-//! token row, the column sums in registers, so a 2048-wide row is one pass - where `GkRouterGemv`'s 256 threads each walk
-//! four words a column at a time and leave most of the card's warps idle. `XHALF` rounds x to a half ahead of the product (a
-//! routed layer's router); without it x reads whole (the indexer projection). A column past the last reads it again and stores nothing
+//! `TOK_ROUTER_ROWS`), a workgroup of `LANES` a row. A thread takes a word pair of the row a pass and dots it against every
+//! token row, the column sums in registers: two passes of a 2048-wide row at 512 threads, where `GkRouterGemv`'s 256 threads
+//! each walk four words a column at a time - a chain that leaves most of the card's warps idle. 256 rows of 512 threads sit
+//! on a card of 188 SMs at once; 1024 a row take two waves. `XHALF` rounds x to a half ahead of the product (a routed
+//! layer's router); without it x reads whole (the indexer projection). A column past the last reads it again and stores nothing
 [ |> template_struct_instance]
 class template TokRouterCuT {
     @ssbo @binding = 0 @role = "weight" w : array<uint>         //! the rows as f16 pairs, row-major [ne x dim] a layer
@@ -7679,6 +7680,7 @@ class template TokRouterCuT {
     @kargs pa : GkRouterArgs
     @workgroup part : float[512]   //! a subgroup's column sums at `sg * 16`
     @template_constant XHALF : bool = false
+    @template_constant LANES : uint = 512u   //!< the threads a row: the stamp's block size
 
     def xr(i : uint) : float {
         static_if (XHALF) {
@@ -7705,7 +7707,7 @@ class template TokRouterCuT {
                 let xb = min(uint(c), nct - 1u) * pa.dim + 2u * i
                 acc[c] += wv.x * xr(xb) + wv.y * xr(xb + 1u)
             }
-            i += 1024u
+            i += LANES
         }
         for [unroll_full] (c in range(16)) {
             let ss = gk_subgroup_add(acc[c])
@@ -7731,7 +7733,7 @@ class template TokRouterCuT {
 class CuTokRouterHalf : TokRouterCuT {
     override XHALF = true
 
-    [cuda_kernel(local_size_x = 1024, name = "tok_router_half_cls_cuda")]
+    [cuda_kernel(local_size_x = 512, name = "tok_router_half_cls_cuda")]
     def run {
         tok_router_body()
     }
@@ -7740,7 +7742,7 @@ class CuTokRouterHalf : TokRouterCuT {
 //! ... and the stamp that reads x whole: a token step's indexer projection
 [cuda_dispatch(name = "tok_router_cls", grid = "ne", params = "ne : int64")]
 class CuTokRouter : TokRouterCuT {
-    [cuda_kernel(local_size_x = 1024, name = "tok_router_cls_cuda")]
+    [cuda_kernel(local_size_x = 512, name = "tok_router_cls_cuda")]
     def run {
         tok_router_body()
     }
