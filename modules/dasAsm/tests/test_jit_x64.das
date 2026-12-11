@@ -4538,7 +4538,18 @@ def deep_sum(n : int) : int {
     return acc
 }
 
-[test(description = "a native call past the program's cap on nested calls raises the interpreter's stack overflow panic, and a call within the cap runs")]
+var g_deep_by_address : function<(n : int) : int>
+
+[export, sideeffects]
+def deep_by_address(n : int) : int {
+    var acc = n
+    if (n > 0) {
+        acc += invoke(g_deep_by_address, n - 1)
+    }
+    return acc
+}
+
+[test(description = "a native call past the program's cap on nested calls raises the interpreter's stack overflow panic, and a call within the cap runs; a call of native code by its address does not count against the cap, and nests deeper than the interpreter's own stack lets a call through it go")]
 def test_call_depth_cap(t : T?) {
     if (!host_is_x64()) {
         t |> skip("needs an x86-64 host")
@@ -4550,9 +4561,7 @@ def test_call_depth_cap(t : T?) {
     prog.fast_cap = 50u
     prog.framed_cap = 50u
     jit_globals(prog, this_context())
-    this_module() |> for_each_function("deep_sum") $(fun) {
-        t |> equal(jit_function(prog, fun), "", "deep_sum")
-    }
+    jit_into(t, prog, ["deep_sum", "deep_by_address"])
     var code = jit_install(prog, this_context())
     t |> success(has_jit_fastpath(@@deep_sum), "deep_sum runs native code")
     let through = @@deep_sum
@@ -4571,8 +4580,12 @@ def test_call_depth_cap(t : T?) {
     }
     t |> success(stub >= 0, "the panic names the framed cap")
     t |> equal(invoke(through, 20), 210, "the depth count is back where it was after the panic")
+    g_deep_by_address = @@deep_by_address
+    t |> equal(deep_by_address(20), 210, "a call by address")
+    t |> equal(deep_by_address(1000), 500500, "a thousand deep, past the cap of calls by name")
     unsafe {
         remove_jit(@@deep_sum)
+        remove_jit(@@deep_by_address)
     }
     release(code)
 }

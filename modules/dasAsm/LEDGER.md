@@ -84,3 +84,11 @@ is refuted.
 - **A `goto` out of a block with a `finally` section, and a set literal of bound keys, are
   not compiled.** Each declines its function by name (`asm/jit_x64.das`).
 
+- **A call of native code by its address passes the arguments through memory.** An `invoke`
+  of a function or of a lambda reaches native code at the entry the interpreter uses: the
+  caller writes each argument to the outgoing array, and the callee's wrapper loads it back
+  into the register its native entry takes it in (`call_native_code`, `lay_wrapper`,
+  `asm/jit_x64.das`). The wrappers are 2% of the time the JIT takes to compile a program when
+  it is native code itself, the calls C++ makes included. The change: the caller tells a
+  function of its own blob by its address, reads the native entry from a word laid ahead of
+  the wrapper, and calls it with the arguments in their registers.
