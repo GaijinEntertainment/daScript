@@ -8954,11 +8954,12 @@ def public hide_solid_array_bases(mod : LLVMOpaqueModule?; ctx : LLVMOpaqueConte
 
 [macro_function]
 def public optimize_llvm_module(target : JitTarget; opt_level : uint; size_level : uint;
-                                inline_threshold : uint; use_host_cpu : bool;
+                                inline_threshold : uint; use_host_cpu, in_memory : bool;
                                 sanitize : JitSanitize) {
     return if (is_in_completion() || is_compiling_macros() || is_folding() || g_failed)
     if (LLVM_ENABLE_OPT_PASS) {
-        run_pass_pipeline(target, opt_level, size_level, inline_threshold, use_host_cpu, sanitize)
+        run_pass_pipeline(target, opt_level, size_level, inline_threshold, use_host_cpu,
+                          in_memory, sanitize)
     }
     if (take_solid_globals()) {
         hide_solid_array_bases(g_mod, g_ctx)
@@ -8967,7 +8968,8 @@ def public optimize_llvm_module(target : JitTarget; opt_level : uint; size_level
 
 [macro_function]
 def public run_pass_pipeline(target : JitTarget; opt_level : uint; size_level : uint;
-                             inline_threshold : uint; use_host_cpu : bool; sanitize : JitSanitize) {
+                             inline_threshold : uint; use_host_cpu, in_memory : bool;
+                             sanitize : JitSanitize) {
     var pbopts = create_jit_pass_builder_options(inline_threshold)
     // Ensure pbopts is released even if the pass run fails and we panic.
     defer() {
@@ -8978,7 +8980,7 @@ def public run_pass_pipeline(target : JitTarget; opt_level : uint; size_level : 
     // pipeline's TTI cost model stays generic and produces redistributable shapes (host-tuned loop
     // unroll / vectorize would otherwise get baked into the emitted object).
     with_default_target_machine(target, opt_level,
-                                use_host_cpu) $(targetMachine : LLVMTargetMachineRef) {
+                                use_host_cpu, in_memory) $(targetMachine : LLVMTargetMachineRef) {
         stamp_module_target(g_mod, targetMachine)
         if (sanitize.address) {
             mark_sanitize_address(g_mod)

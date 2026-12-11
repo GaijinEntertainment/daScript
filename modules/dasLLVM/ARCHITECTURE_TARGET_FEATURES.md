@@ -121,3 +121,27 @@ and unlike that three-way-branching body it vectorizes. `f32_to_f16` keeps its d
 
 User hints reach a wasm function as they reach any other: the `[hint]` attributes, the
 `noalias` and `nocapture` parameter lists and the loop metadata a `[tune = N]` loop carries.
+
+## The in-memory engine's pass machine takes the engine's own code model {#in-memory-code-model}
+
+A module the in-memory MCJIT will run is optimized on a target machine built with the code model
+and relocation model the engine builds its own machine with: `LLVMCodeModel.JITDefault` and
+`LLVMRelocMode.LLVMRelocDefault` (`create_target_machine` under `in_memory`). On x86-64 that is
+the large code model with static relocation. The DLL, exe and object rails keep the position
+independent, default code model machine a linked artifact needs.
+
+The two must agree because the pass pipeline asks the machine what the loaded image looks
+like, and the engine does not load a linked image. It maps every section of the module on its
+own, wherever the process has room, so in a process that holds a large model two sections of one
+module sit more than 2 GB apart. A position independent, small code model machine tells the
+pipeline that any two symbols of the module are within 2 GB, and the pipeline then turns a
+switch over string constants into a table of 32-bit offsets from the table to each string
+(`llvm.load.relative`). The engine's loader stores the low 32 bits of each offset with no range
+check, and a string more than 2 GB below its table reads back 4 GB too high: a pointer into
+memory the program does not own, which fails at the first walk of the value that holds it, far
+from the function that produced it. The large code model answers the same question with full
+pointers.
+
+Of the two settings the code model is the one that changes what the pipeline emits: no pass
+builds a relative table under the large code model, whatever the relocation model. The
+relocation model is the engine's so that the pipeline and the engine describe one machine.

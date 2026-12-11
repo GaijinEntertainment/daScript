@@ -41,7 +41,7 @@ var LINK_WHOLE_LIB = false // when true, standalone exe links against the whole 
 
 // Read by tests-cpp/small/test_jit_emitter_pin.cpp: FNV-1a64 of the emitter sources
 // (normalized to LF; file list in the test)
-let LLVM_JIT_EMITTER_HASH : uint64 = 0x82bf8d19e3ed77abul
+let LLVM_JIT_EMITTER_HASH : uint64 = 0xff58af4e82c78eaful
 
 def private is_fp_conversion(inst : LLVMOpaqueValue?) : bool {
     let op = LLVMGetInstructionOpcode(inst)
@@ -352,10 +352,10 @@ def private dump_module_ir(dump_to : string; mod : LLVMOpaqueModule?) {
 // post-irgen tail: optimize, optional IR dump, whole-module verify
 [macro_function]
 def private optimize_and_verify_module(jit_target : JitTarget; opt_level, size_level : int;
-                                       use_host_cpu, dump_ir : bool; dump_to : string;
+                                       use_host_cpu, in_memory, dump_ir : bool; dump_to : string;
                                        funcs : array<FunctionPtr>; sanitize : JitSanitize) {
     optimize_llvm_module(jit_target, opt_level |> uint(), size_level |> uint(),
-                         LLVM_INLINE_THRESHOLD, use_host_cpu, sanitize)
+                         LLVM_INLINE_THRESHOLD, use_host_cpu, in_memory, sanitize)
     if (dump_ir) {
         dump_module_ir(dump_to, g_mod)
     }
@@ -856,6 +856,7 @@ def public run_jit(prog : Program?; var ctx : Context?; cli_opts : JitCliOptions
     run.compile_only = compile_only
     assume emit_aot_object = plan.emit_aot_object
     assume use_dll = plan.use_dll
+    assume in_memory = plan.in_memory
     assume split_modules = plan.split_modules
     assume jit_split = plan.jit_split
     assume obj_cache = plan.obj_cache
@@ -1127,14 +1128,14 @@ def public run_jit(prog : Program?; var ctx : Context?; cli_opts : JitCliOptions
                 apply_fast_math_to_module(g_mod)
             }
             apply_strict_aliasing_to_module(g_mod)
-            if (!(compile_only || emit_aot_object || gen_lib || gen_wasm || gen_exe || use_dll)) {
+            if (in_memory) {
                 // the in-memory engine carries no cpu or features of its own
                 stamp_default_target_attrs(jit_target, g_mod, use_host_cpu)
             }
             t_irgen = get_time_usec(phase_tm)
             phase_tm = ref_time_ticks()
-            optimize_and_verify_module(jit_target, opt_level, size_level, use_host_cpu, dump_ir,
-                                       plan.dump_ir_path, funcs, plan.sanitize)
+            optimize_and_verify_module(jit_target, opt_level, size_level, use_host_cpu, in_memory,
+                                       dump_ir, plan.dump_ir_path, funcs, plan.sanitize)
             // optimize covers the passes plus the opt-in IR dump and the post-opt verify
             t_opt = get_time_usec(phase_tm)
             phase_tm = ref_time_ticks()
