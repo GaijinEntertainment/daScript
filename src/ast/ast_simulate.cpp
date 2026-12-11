@@ -194,6 +194,18 @@ namespace das
         ExprSimMap ownMap;
         ExprSimMap & e2v;
         gc_local<TypeDecl> noneType;
+        const ExprMakeArray * constantRunArray = nullptr;
+        int constantRunEnd = 0;
+        bool constantRunSkip = false;
+        virtual bool canVisitMakeArrayIndex ( const ExprMakeArray * expr, int index, const Expression *, bool ) override {
+            if ( constantRunArray!=expr || index>=constantRunEnd ) {
+                int run = plainConstantRun(expr, index);
+                constantRunArray = expr;
+                constantRunEnd = index + (run ? run : 1);
+                constantRunSkip = run!=0;
+            }
+            return !constantRunSkip;
+        }
         TypeDecl * noneTypeAt ( const LineInfo & at ) {
             if ( !noneType ) noneType = gc_local<TypeDecl>(new TypeDecl(Type::none, at));
             noneType->at = at;
