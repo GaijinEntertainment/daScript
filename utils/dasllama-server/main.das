@@ -320,6 +320,7 @@ var private g_server_ready = false
 var private g_exit_code = 0
 var private g_last_memory_log_at = 0l
 var private g_last_gc_at = 0l
+var private g_last_gc_look_at = 0l   //! the clock second `maybe_collect_gc` last read the heaps' statistics in
 let GC_MIN_INTERVAL_SECONDS = 60l
 
 //! The refusal of a roster entry that asks `backend = "gpu"` on a start that serves on the CPU home - `cpu_home_why` says
@@ -1243,9 +1244,11 @@ def maybe_collect_gc() {
     let forced = requested || env_gc_stress()
     return if (is_live_mode() && !forced)
     let now = int64(get_clock())
-    if (!forced && g_last_gc_at != 0l && now - g_last_gc_at < GC_MIN_INTERVAL_SECONDS) {
-        return
-    }
+    //! the heaps' statistics walk every deck of both heaps: read on every pass of the loop they cost a serving tick
+    //! hundreds of microseconds, so past the interval a second's passes share one look
+    let rested = g_last_gc_at == 0l || now - g_last_gc_at >= GC_MIN_INTERVAL_SECONDS
+    return if (!forced && (!rested || now == g_last_gc_look_at))
+    g_last_gc_look_at = now
     if (forced) {
         g_last_gc_at = now
         let gc_started = ref_time_ticks()
