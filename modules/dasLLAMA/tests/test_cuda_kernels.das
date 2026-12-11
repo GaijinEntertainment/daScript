@@ -5190,8 +5190,51 @@ def test_cud_qsa_select_pairs(t0 : T?) {
     }
 }
 
-[test(description = "The indexer's FP8 pooled keys. The token step's score over FP8 bytes (`qsa_score_heads_f8_cls`) equals, bit for bit, the halves stamp's score over halves holding those bytes' values, and the f16 product's (`qsa_score_mma_cls`) sits within its heads' rounding to halves of it: four query heads of 128, a plane of 2048 blocks, rows that see 10, 512 and every block. The FP8 pool stamp (`qsa_pool_f8_cls`) writes a byte and a half an element that name one value, within an E4M3 step of the halves stamp's key, for rows that complete a block; a row that completes none writes nothing.")]
-def test_cud_qsa_pool_f8(t0 : T?) {
+//! `n` FP8 E4M3 codes off a hash, magnitudes from 2^-3 to under 2^4 (a normed key's range, no nan code), their values into `vals`
+def private fp8_key_codes(n : int; var vals : array<float>) : array<uint8> {
+    var codes : array<uint8>
+    codes |> resize(n)
+    vals |> resize(n)
+    for (i in range(n)) {
+        let h = (uint(i) * 2654435761u) >> 13u
+        let c = (0x20u + (h % 0x38u)) | ((h >> 9u) & 1u) << 7u
+        codes[i] = uint8(c)
+        vals[i] = f8_e4m3_f32(c)
+    }
+    return <- codes
+}
+
+//! the f16 product's scores `prod` against the scalar stamp's `want`: a seen block within its heads' rounding to halves (a head
+//! element moves by 2^-11 of itself at most), a block no row sees unwritten
+def private qsa_score_mma_cells(t : T?; prod : array<float>; want : array<uint>; yh, vals : array<float>; pos : array<int>; pa : GkQsaArgs) {
+    let cap = int(pa.cap)
+    let hs = int(pa.hs)
+    var past = 0
+    var stray = 0
+    var worst = 0.0
+    for (r, p in count(), pos) {
+        let seen = (p + 1) / int(pa.ratio)
+        for (b in range(cap)) {
+            if (b >= seen) {
+                stray += prod[r * cap + b] != Y_SENTINEL ? 1 : 0
+                continue
+            }
+            var mass = 0.0   // the sum of |q k| over the block's heads
+            for (e in range(int(pa.nh) * hs)) {
+                mass += abs(yh[r * int(pa.prow) + hs + e] * vals[b * hs + e % hs])
+            }
+            let d = abs(prod[r * cap + b] - uint_bits_to_float(want[r * cap + b]))
+            worst = max(worst, d)
+            past += d > (mass * 0.00049 + 0.0001) * pa.wscale ? 1 : 0
+        }
+    }
+    t |> equal(past, 0, "qsa_score_mma: {past} scores sit past the halves' rounding from the scalar stamp's (the widest gap {worst})")
+    t |> success(worst > 0.0, "qsa_score_mma: the product's sums are its own, not the scalar stamp's bits")
+    t |> equal(stray, 0, "qsa_score_mma: {stray} blocks no row sees were written")
+}
+
+[test(description = "The token step's scores over FP8 pooled keys, four query heads of 128 over a plane of 2048 blocks, rows that see 10, 512 and every block. The scalar stamp over the bytes (`qsa_score_heads_f8_cls`) equals, bit for bit, the halves stamp's score over halves holding those bytes' values, and a launch of the blocks a context reaches scores those blocks alike and writes no other. The f16 product's (`qsa_score_mma_cls`) sits within its heads' rounding to halves of the scalar stamp's and writes no block a row does not see.")]
+def test_cud_qsa_score_f8(t0 : T?) {
     t0 |> run("qsa_score_heads_f8 over bytes == qsa_score_heads over the bytes' values as halves") <| @(t : T?) {
         if (!(ensure_qsa_score_heads_cls() && ensure_qsa_score_heads_f8_cls())) {
             t |> skip("no CUDA device with NVRTC")
@@ -5210,17 +5253,8 @@ def test_cud_qsa_pool_f8(t0 : T?) {
         for (r, p in range(rows), pos) {
             toks[r * int(QSA_TOK_WORDS)] = uint(p)
         }
-        var inscope codes : array<uint8>
         var inscope vals : array<float>
-        codes |> resize(cap * hs)
-        vals |> resize(cap * hs)
-        for (i in range(cap * hs)) {
-            let h = (uint(i) * 2654435761u) >> 13u
-            let mag = 0x20u + (h % 0x38u)   // magnitudes from 2^-3 to under 2^4: a normed key's range, no nan code
-            let c = mag | ((h >> 9u) & 1u) << 7u
-            codes[i] = uint8(c)
-            vals[i] = f8_e4m3_f32(c)
-        }
+        var inscope codes <- fp8_key_codes(cap * hs, vals)
         var inscope halves <- cvt_f32_to_f16_sat_array(vals)
         var inscope yh <- hash_fill(rows * prow, 57u, 1000u, 500.0, 1.0)
         var pa = GkQsaArgs(hs = uint(hs), nh = uint(nh), prow = uint(prow), ratio = uint(ratio), cap = uint(cap), rows = uint(rows), wtok = 1u,
@@ -5252,28 +5286,7 @@ def test_cud_qsa_pool_f8(t0 : T?) {
         t |> success(cud_sync(), "qsa_score_mma: the launch completes ({cuda_last_error()})")
         var inscope prod <- buf_download(bufs[3], rows * cap, type<float>)
         cuda_mem_free(bufs)
-        var past = 0     // a seen block's score past the bound of its heads rounded to halves
-        var stray = 0    // an unseen block written
-        var worst = 0.0
-        for (r, p in range(rows), pos) {
-            let seen = (p + 1) / ratio
-            for (b in range(cap)) {
-                if (b >= seen) {
-                    stray += prod[r * cap + b] != Y_SENTINEL ? 1 : 0
-                    continue
-                }
-                var mass = 0.0   // the sum of |q k| over the block's heads: a head element moves by 2^-11 of itself at most as a half
-                for (e in range(nh * hs)) {
-                    mass += abs(yh[r * prow + hs + e] * vals[b * hs + e % hs])
-                }
-                let d = abs(prod[r * cap + b] - uint_bits_to_float(want[r * cap + b]))
-                worst = max(worst, d)
-                past += d > (mass * 0.00049 + 0.0001) * pa.wscale ? 1 : 0
-            }
-        }
-        t |> equal(past, 0, "qsa_score_mma: {past} scores sit past the halves' rounding from the scalar stamp's (the widest gap {worst})")
-        t |> success(worst > 0.0, "qsa_score_mma: the product's sums are its own, not the scalar stamp's bits")
-        t |> equal(stray, 0, "qsa_score_mma: {stray} blocks no row sees were written")
+        qsa_score_mma_cells(t, prod, want, yh, vals, pos, pa)
         let unwritten = float_bits_to_uint(Y_SENTINEL)
         var noff = 0
         for (r, p in range(rows), pos) {
@@ -5290,6 +5303,10 @@ def test_cud_qsa_pool_f8(t0 : T?) {
         t |> success(length(distinct) > 400, "qsa_score_heads_f8: a row's blocks score apart ({length(distinct)} values in 512)")
         delete distinct
     }
+}
+
+[test(description = "The indexer's FP8 pool stamp (`qsa_pool_f8_cls`) writes a byte and a half an element that name one value, within an E4M3 step of the halves stamp's key, for rows that complete a block; a row that completes none writes nothing.")]
+def test_cud_qsa_pool_f8(t0 : T?) {
     t0 |> run("qsa_pool_f8: a byte and a half an element name one value, an E4M3 step from the halves stamp's key") <| @(t : T?) {
         if (!(ensure_qsa_pool_cls() && ensure_qsa_pool_f8_cls())) {
             t |> skip("no CUDA device with NVRTC")

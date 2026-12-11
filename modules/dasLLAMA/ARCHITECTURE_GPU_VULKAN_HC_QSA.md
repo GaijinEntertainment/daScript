@@ -102,16 +102,24 @@ row, the column sums in registers. The router GEMV every home stamps (`GkRouterG
 thread walking four words a column at a time, eight columns a launch: 256 rows keep a tenth of a 188-SM card's warps
 busy, and the launch takes as long alone on the card as beside other work. The block is 512 threads a row where the rows
 then run in two waves or fewer and 256 past that (`tok_router_lanes`): rows past the card's resident threads run in
-waves, and a second wave costs less than a chain twice as long. The indexer's scores take a query head a lane (`QsaScoreHeadsCuT`): a block's four
-neighbour lanes each dot one head against the block's key and the first sums them in head order - the block-a-thread
-stamp's score to the bit. The selection finds its bar two bits a pass (`QsaSelectT` under `PAIRS`): a row's selection is
-one workgroup, the bar a workgroup sum a pass, so its time is its passes' barriers and its threads' compares, and three
-integer counts a pass halve the passes; four bits a pass loses, its fifteen counts costing more than the passes they
-save. Under `HIST` the passes go: every score takes its place on 2048 even steps under the row's largest, the bin
-where the counts from the top reach the kept count holds the bar, and the bar is that bin's score by rank where the bin
-holds sixty-four or fewer - a fuller bin, a row of ties, takes the pass search. A step of several rows runs a superblock format's picked gate, up and activation in the fused launch
+waves, and a second wave costs less than a chain twice as long. The indexer's pooled keys are FP8 E4M3, a plain cast
+of the normed key (`QsaPoolT` under `F8`; the halves beside them hold the bytes' values, for a prompt window's tile),
+and the token step scores them on the f16 product (`QsaScoreMmaCuT`): a warp takes sixteen of a row's blocks against
+the row's query heads, a lane's key words a hardware convert a pair of bytes (`cvt_e4m3x2_f16x2`). The scalar stamps
+(`QsaScoreHeadsCuT`, a query head a lane) spend a convert and a multiply-add an element a head, and that instruction
+count, not the keys' bytes, is their time: FP8 keys under a scalar stamp score no faster than halves. A row's score
+launch covers the blocks its context reaches, not its score plane's row, and a workgroup past what its row sees writes
+nothing: a launched workgroup costs its warps' start even where it exits at once, and the token step's launches are
+one graph's, sized when it is recorded. The selection (`QsaSelectWideCuT`) is one workgroup of 1,024 threads a row, a
+mask byte's blocks a thread: a row's selection runs on one SM, where what it waits on is subgroups ready to issue, and
+the 256-thread stamps hold a row over a quarter of them. Every score takes its place on 2048 bins of its bit pattern
+under the row's largest - an even relative step, where even steps of the value crowd a row's low scores into the
+bar's bin - the bin where the counts from the top reach the kept count holds the bar, and the bar is that bin's score
+by rank where the bin holds sixty-four or fewer; a fuller bin, a row of ties, takes a bit a pass. The 256-thread stamps
+(`QsaSelectT`: a bit a pass, two bits a pass under `PAIRS`, the histogram under `HIST`) serve a prompt window's rows,
+and every stamp writes their masks bit for bit. A step of several rows runs a superblock format's picked gate, up and activation in the fused launch
 (`ARCHITECTURE_GPU_SHARED_GEMM.md#moe-gate-up-fused`): the stamp reads a slot's feed off its region record, so every
 row's slots ride it. The indexer attention's key split follows the step's rows (`crd_attn_step_nsplit`): the split raced over one row gives a
 sixteen-row step 1,024 workgroups where the stamp's registers leave 376 on a 188-SM card at once, three waves of
-them; the step takes the pieces that keep its workgroups resident. `DASLLAMA_CUDA_ALT` bits 18 to 23 put the older
+them; the step takes the pieces that keep its workgroups resident. `DASLLAMA_CUDA_ALT` bits 18 to 26 put the older
 shapes back.

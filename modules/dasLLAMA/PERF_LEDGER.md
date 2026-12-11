@@ -13050,9 +13050,11 @@ A step of several rows now takes the pieces that keep its workgroups on the card
 
 **The selection.** `harness/cuda_qsa_select_lab.das` on the pod, sixteen rows of 4,000 seen blocks, keep 512, us a
 launch: a bit a pass 19.7, two bits a pass 17.4, the histogram 9.0; rows that keep every seen block (no search) 2.2.
-In the server the histogram stamp reads 16.9 us (two bits a pass 19.0, a bit a pass 20.7): a served row's scores crowd
-their range, the bar's bin holds more than the rank's sixty-four, and the launch takes the pass search after its
-histogram. Narrowing a full bin through further histograms (three levels, a set of one value the bar) read 24.6 us in
+In the server the histogram stamp reads 16.9 us (two bits a pass 19.0, a bit a pass 20.7): a row's selection is one
+workgroup on one SM, its time grows with the row's seen blocks (12.3 us at 7,500 in the lab) and a launch waits for its
+longest row. The same histogram on 1,024 threads a row (`QsaSelectWideCuT`, a mask byte's blocks a thread) reads 6.4 us
+at 7,500 seen blocks and 5.5 at 4,000 in the lab, 5.7 us in the server. Bins of the scores' bit patterns in place of even
+steps of the value moved the 256-thread stamp 17.7 to 16.7 us; an early exit for a bar of zero moved nothing. Narrowing a full bin through further histograms (three levels, a set of one value the bar) read 24.6 us in
 the server and 14.5 against 11.6 on zen2's lab: not kept. The ties' count ahead of a thread off a subgroup prefix and
 one barrier, where the shared scan walks eighteen, moved nothing: a barrier among idle threads costs next to nothing.
 
@@ -13064,6 +13066,18 @@ hashing its row's ctx words, and the words sat in the step's mapped host block (
 launch, once a step. With the words copied to a device plane first (`cud_words`, 1.9 us) the gather reads 2.3 us. A plain
 decode step with it is 10,342 us, the run's total 1,255.3 tok/s.
 
-Cost today, against SGLang's step by section: the indexer attention is ahead (40.1 us against its 54.0) and so is the
-n-gram gather (4.2 us with its copy against 21.6); the recurrent step 20.2 us against 18.7, the host's turn about 100 us
-against 40, the selection 16.9 against 7.5 and the scores 19.5 against 6.7 stand as the entry above left them.
+**The scores.** `harness/cuda_qsa_score_lab.das` on the pod, sixteen rows of their own regions' keys over ten key planes in
+turn, us a launch at 4,000 seen blocks a row / at one workgroup's blocks (the launch's floor) / at 8,192: the keys as
+halves 21.9 / 7.8 / 33.1; as FP8 bytes through one hardware convert a pair, a scalar sum a head 18.7 / 7.8 / 29.9; the
+same launched over the blocks a 32k context reaches in place of the score plane's 16,384 a row 17.3 / 5.8 / 28.7; on the
+f16 product (`QsaScoreMmaCuT`) 7.0 / 3.0 / 14.2. FP8 keys decoded an element at a time by hand scored no faster than
+halves (21.5 us against 22.3 in the server); a workgroup striding its row's blocks in a loop read 40 us (the compiler
+holds the query head in registers across the loop, 44 to 100 a thread); workgroups of 512 and 1,024 threads were slower
+than 256. In the server the product reads 10.1 us. Perplexity over twelve windows of 6,000 prompt tokens and 256 scored
+steps (`harness/kv_ppl.das`, an nvfp4 mirror): half keys 6.8384, FP8 keys under the scalar stamp 6.8372, FP8 keys on the
+product 6.8165.
+
+Cost today, against SGLang's step by section: the indexer attention is ahead (40.1 us against its 54.0), and so are the
+n-gram gather (4.2 us with its copy against 21.6) and the selection (5.7 us against 7.5); the scores read 10.1 us against
+6.7, the recurrent step 20.2 against 18.7, the host's turn about 100 us against 40. A plain decode step with the
+product's scores and the 1,024-thread selection is 10,124 us, the run's total 1,277.0 tok/s.
