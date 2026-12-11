@@ -2174,3 +2174,9 @@ module) is independent and can land any time - it is pure structure.
     floats here and a load that asks `f16` by name fails. Done = the Vulkan stamps over a half `StateT`, the
     driver's slots, checkpoint rows and host transfers on halves, `auto` serving halves where no head's decay
     grows, the kernel cells' half arms on this home, and the asymmetry entry deleted.
+182. **The Vulkan home's N-row command sends a hyper-connection model's rows from the host.** On the CUDA home the
+    command gathers its rows on the card off the token table's plane where the plan places one
+    (`ARCHITECTURE_GPU_VULKAN_HC.md#hc-rows-each`, `install_rdec_hc_emb_gather`); this home installs no such word, so
+    the host embeds sixteen rows a step and sends them, and `token_table = card` declines a hyper-connection model's
+    load here. Done = the Vulkan chain's first segment opening on gathered rows, the home's word installed, the
+    batched cell's gather witness on this home, and this row and the section's last sentence deleted.

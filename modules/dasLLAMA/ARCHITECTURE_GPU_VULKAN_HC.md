@@ -183,3 +183,13 @@ region's ring at its own position. The indexer's key rows are each row's region'
 The driver runs each session's pre-step for its side row and stages the rows' side rows together
 (`rdec_batch_group`). A chain with host experts steps its rows one at a time through the split
 command.
+
+**On the CUDA home the command gathers its rows on the card where the model's token table has a plane there**
+(`install_rdec_hc_emb_gather`, the home's word to `resident_emb_gather_want`; the table's home and the plane's fit are
+`ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#vk-token-gather`'s). The chain's first segment then opens the streams off rows
+gathered at the rows' ids (`crd_hc_chain` under `gathered`) in place of rows the host sends, on a step whose sessions
+are all device-home: such a session's pre-step reads its token id alone, its host residual being a row nothing reads
+(`pre_stack_decode_qwen4exp`), and the engine leaves the step's rows unembedded (`rdec_hc_rows_unembedded`, the batch
+gate's own test). A step with a host session, or one the N-row command does not take, goes back to the engine, which
+embeds the rows and steps them one at a time. The window, the one-row step and the verify open on the host's rows on
+every home, and the Vulkan home's N-row command does too (`followup_vulkan.md` row 182, `followup_cuda.md` row 48).

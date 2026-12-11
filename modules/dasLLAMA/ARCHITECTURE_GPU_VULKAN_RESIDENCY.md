@@ -184,8 +184,8 @@ off its one token id, the N-row command, the verify and the draft off their rows
 a table takes is its disk type's (`ARCHITECTURE_GPU_SHARED_ROWS.md#token-table-gather`).
 `resident_arm_emb` hands the plane to the tier (`rdec_set_emb`, a quantized plane in the arena) and logs why the host
 embeds where it does: a table with no plane the device gathers off, a plane past the room,
-a per-layer-embedding model whose side table stays on the host, a hyper-connection model (its
-window reads the pre-step's rows). A model with no planar plane still places an untied table's plane: a gguf streamed live
+a per-layer-embedding model whose side table stays on the host, a hyper-connection model on a home whose N-row command gathers no row (`ARCHITECTURE_GPU_VULKAN_HC.md#hc-rows-each`; its
+window reads the pre-step's rows on every home). A model with no planar plane still places an untied table's plane: a gguf streamed live
 gathers it off the mapping like every other plane, and a trimmed lane - which bakes no entry for it, the plan charging
 it only where it fits - places it at the map off the table the lane stores in device layout (`embq` / `embs`, the
 layout the device gather writes: `dev_rows_bytes`), copying each piece's slice as it sits (`resident_place_packed`), so a
@@ -197,7 +197,7 @@ A step that brings no id writes `EMB_ID_HOST` into the id word itself, the split
 included: the word otherwise still holds the pick the chained step's prologue copied in (`rd_chain_prologue`), and the gather
 would embed that last landed pick in place of the fed row. The engine leaves a decode step's row unembedded under the decode
 gate (`register_embed_dev_gates`), a batched step's rows under the batch gate (`register_embed_batch_gate`: no routed layer's
-experts on the host), and embeds them late where the override declines; the split command embeds its own row.
+experts on the host), and embeds them late where the override declines; the split command embeds its own row. The table's home is a word over the pin and the knob - `host`, `card` or `auto` (`set_token_table_`, the server's `token_table`): `auto` takes the plane where the plan finds it room, and under `card` a load whose gather does not arm declines by name.
 `vk_rdec_nrow_embed_gathered` counts the N-row and verify rows, `vk_rdec_head_embed_gathered` the NextN head's;
 `set_gpu_resident_embed` pins `DASLLAMA_VK_GPU_EMBED` for a load.
 

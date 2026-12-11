@@ -1353,3 +1353,11 @@ ringed layer, a window with no mirror) runs ahead of the layer loop and fills ev
 layer, which attends in no window, and an indexer layer whose rows all attend over their picks among them. Only an
 f16 panel form needs them all, feeding the mirror its whole panel. Done = the host gather left out for a layer and
 segment no row reads and no mirror feed takes, the indexer codec cell's counts (`qsa_cached_rows`) the witness.
+
+## 88. The Metal home embeds a hyper-connection model's decode rows on the host
+
+The CUDA home's N-row command gathers a hyper-connection model's rows on the card off the token table's plane
+(`ARCHITECTURE_GPU_VULKAN_HC.md#hc-rows-each`). Metal's gates answer for no model with a pre-stack step
+(`register_embed_batch_gate` without `pre_stack`), so the host embeds every decode row of such a model there. Done =
+the Metal batched step opening the streams off rows gathered at their ids, its gate registered for a pre-stack model,
+and the served cell's rows held against the host-embedded step's.

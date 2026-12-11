@@ -237,3 +237,13 @@
     the branching scale they replaced, whose figures stand in `PERF_LEDGER.md` (the 2026-12-09 entry on the nvfp4 K/V
     bytes' decode), are in git alone. Done = the replaced forms as arms of that lab, the entry's figures run again
     from it.
+48. **A hyper-connection model's window, one-row step and verify read the host's rows.** The N-row token command
+    gathers its rows on the card (`ARCHITECTURE_GPU_VULKAN_HC.md#hc-rows-each`); the window chain reads the pre-step's
+    rows the host embeds, and the one-row step and the verify send theirs. Done = each of the three opening on rows
+    gathered at their ids where the table has a plane on the card, the greedy chain admitted on the one-row step, and
+    the section's last sentence narrowed to the Vulkan home.
+49. **No stocked model arms the hyper-connection gather.** The micro model's token table is an untied F16 table, which
+    a q8 load keeps as fp32 rows with no plane the card gathers off, so the cells reach the `auto` step-down and the
+    `card` decline and never the gathered step; the 35B on the pod is the one model that arms it. Done = a stocked
+    hyper-connection micro with a quantized token table, and a batched cell holding its gathered rows against the
+    host-embedded step's with the gather witness counted.

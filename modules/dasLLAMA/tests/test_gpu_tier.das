@@ -969,6 +969,30 @@ def test_ngram_table_words(t : T?) {
     t |> equal(ngram_table_home(), g_env_vulkan.cuda_ngram, "the choice is the environment's again")
 }
 
+[test(description = "`set_token_table_` names the token table's home by word - host, card, auto - refuses any other word with the choice left as it stood, and hands the choice back to the caller's own on an empty word; the hyper-connection rows' seat reads as installed only once a tier installs it")]
+def test_token_table_words(t : T?) {
+    let named_was = token_table_named()
+    let seat_was = rdec_hc_emb_gather_installed()
+    for (word, home in fixed_array("host", "card", "auto"), fixed_array(TOKEN_TABLE_HOST, TOKEN_TABLE_CARD, TOKEN_TABLE_AUTO)) {
+        t |> success(set_token_table_(word), "`{word}` names a home")
+        t |> equal(token_table_home(TOKEN_TABLE_HOST), home, "`{word}` is the home in force over a caller's `host`")
+        t |> equal(token_table_home(TOKEN_TABLE_AUTO), home, "... and over a caller's `auto`")
+        t |> equal(token_table_named(), word, "`{word}` is the word named")
+    }
+    t |> success(!set_token_table_("pinned"), "a word that names no home is refused")
+    t |> equal(token_table_home(TOKEN_TABLE_HOST), TOKEN_TABLE_AUTO, "the refused word left the choice as it stood")
+    t |> success(set_token_table_(""), "an empty word is taken")
+    t |> equal(token_table_home(TOKEN_TABLE_HOST), TOKEN_TABLE_HOST, "the choice is the caller's own again: `host`")
+    t |> equal(token_table_home(TOKEN_TABLE_AUTO), TOKEN_TABLE_AUTO, "... or `auto`")
+    t |> equal(token_table_named(), "", "no word is named")
+    install_rdec_hc_emb_gather(false)
+    t |> success(!rdec_hc_emb_gather_installed(), "no tier's word: a hyper-connection model's rows stay the host's")
+    install_rdec_hc_emb_gather(true)
+    t |> success(rdec_hc_emb_gather_installed(), "a tier's word installs the seat")
+    install_rdec_hc_emb_gather(seat_was)
+    set_token_table_(named_was)
+}
+
 [unused_argument(layers, nh, hs, ratio, top_k, half, seq, proj16, gains, freq, eps, mscale)]
 def qsa_seat_double(layers : array<int64>; nh, hs, ratio, top_k, half, seq : int64; proj16 : array<uint16>; gains, freq : array<float>; eps, mscale : float) : bool => true
 
