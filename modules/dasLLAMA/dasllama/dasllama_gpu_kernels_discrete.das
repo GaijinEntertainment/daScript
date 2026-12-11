@@ -10043,8 +10043,9 @@ class template QsaSelectT : GkWgScan {
     @ssbo @binding = 1 @role = "read" tok : array<uint>        //! the token block as words
     @ssbo @binding = 2 @role = "write" mask : array<uint>      //! the rows' masks: `cap / 32` words a row
     @kargs pa : GkQsaArgs
-    @template_constant PAIRS : bool = false   //!< the bar found two bits a pass: a pass counts the scores at or over each of the pair's three candidates, as integers, and one barrier lands the three sums - sixteen barriers where a bit a pass takes thirty-two; the bar is the same
+    @template_constant PAIRS : bool = false   //!< the bar found two bits a pass: a pass counts the scores at or over each of the pair's three candidates, as integers, and one barrier lands the three sums - sixteen barriers where a bit a pass takes thirty-two, the bar the same - and the ties ahead of a thread come off a subgroup prefix and one barrier where the shared scan takes eighteen; a stamp of eight 32-lane subgroups in thread order
     @workgroup @template_gate = PAIRS selp : float[64]   //! under `PAIRS` a subgroup's three counts at `sg * 4`, a pass's slab 32 on from the last one's
+    @workgroup @template_gate = PAIRS selw : uint[8]   //! under `PAIRS` a subgroup's ties, for the prefix across subgroups
 
     //! a thread's first `QSA_SEL_REG` scores sit in registers through the bar search; a row past `QSA_SEL_REG * WG` seen
     //! blocks reads the rest of its share off the plane a pass
@@ -10178,7 +10179,29 @@ class template QsaSelectT : GkWgScan {
             }
             var atot = 0.0
             wg_sum_into(above, 1u, atot)
-            excl_scan_into(ties, before)
+            static_if (PAIRS) {   // the ties ahead of this thread: a subgroup's prefix by shuffles, the subgroups' totals behind one barrier
+                let lane = gl_SubgroupInvocationID
+                var pre = ties
+                for [unroll] (k in range(5)) {
+                    let o = subgroupShuffle(pre, (lane - (1u << uint(k))) & 31u)
+                    if (lane >= (1u << uint(k))) {
+                        pre += o
+                    }
+                }
+                if (lane == 31u) {
+                    selw[gl_SubgroupID] = pre
+                }
+                barrier()
+                var prior = 0u
+                var sgi = 0u
+                while (sgi < gl_SubgroupID) {
+                    prior += selw[sgi]
+                    sgi++
+                }
+                before = prior + pre - ties
+            } else {
+                excl_scan_into(ties, before)
+            }
             need = pa.keep - min(uint(atot), pa.keep)
         }
         let mb = (pa.row0 + row) * (pa.cap / 32u)
