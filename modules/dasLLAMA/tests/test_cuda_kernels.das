@@ -5188,3 +5188,130 @@ def test_cud_qsa_select_pairs(t0 : T?) {
         }
     }
 }
+
+[test(description = "The indexer's FP8 pooled keys. The token step's score over FP8 bytes (`qsa_score_heads_f8_cls`) equals, bit for bit, the halves stamp's score over halves holding those bytes' values: four query heads of 128, a plane of 2048 blocks, rows that see 10, 512 and every block. The FP8 pool stamp (`qsa_pool_f8_cls`) writes a byte and a half an element that name one value, within an E4M3 step of the halves stamp's key, for rows that complete a block; a row that completes none writes nothing.")]
+def test_cud_qsa_pool_f8(t0 : T?) {
+    t0 |> run("qsa_score_heads_f8 over bytes == qsa_score_heads over the bytes' values as halves") <| @(t : T?) {
+        if (!(ensure_qsa_score_heads_cls() && ensure_qsa_score_heads_f8_cls())) {
+            t |> skip("no CUDA device with NVRTC")
+            return
+        }
+        var s = g_cud.stream
+        let hs = 128
+        let nh = 4
+        let cap = 2048
+        let ratio = 4
+        let prow = hs + nh * hs
+        var inscope pos <- [39, 2047, 8191]   // 10, 512 and 2048 seen blocks
+        let rows = length(pos)
+        var inscope toks : array<uint>
+        toks |> resize(rows * int(QSA_TOK_WORDS))
+        for (r, p in range(rows), pos) {
+            toks[r * int(QSA_TOK_WORDS)] = uint(p)
+        }
+        var inscope codes : array<uint8>
+        var inscope vals : array<float>
+        codes |> resize(cap * hs)
+        vals |> resize(cap * hs)
+        for (i in range(cap * hs)) {
+            let h = (uint(i) * 2654435761u) >> 13u
+            let mag = 0x20u + (h % 0x38u)   // magnitudes from 2^-3 to under 2^4: a normed key's range, no nan code
+            let c = mag | ((h >> 9u) & 1u) << 7u
+            codes[i] = uint8(c)
+            vals[i] = f8_e4m3_f32(c)
+        }
+        var inscope halves <- cvt_f32_to_f16_sat_array(vals)
+        var inscope yh <- hash_fill(rows * prow, 57u, 1000u, 500.0, 1.0)
+        var pa = GkQsaArgs(hs = uint(hs), nh = uint(nh), prow = uint(prow), ratio = uint(ratio), cap = uint(cap), rows = uint(rows), wtok = 1u,
+            mir_units = 1u, wscale = 1.0 / sqrt(float(hs)))
+        let wgs = int64((rows * cap * int(QSA_SCORE_HEAD_LANES) + 255) / 256)
+        var bufs = fixed_array(buf_upload(yh, s), buf_upload(toks, s), buf_upload(halves, s), buf_fill(rows * cap, Y_SENTINEL, s))
+        enc_qsa_score_heads_cls(s, bufs, pa, wgs)
+        t |> success(cud_sync(), "qsa_score_heads over halves: the launch completes ({cuda_last_error()})")
+        var inscope want <- buf_download(bufs[3], rows * cap, type<uint>)
+        cuda_mem_free(bufs[2])
+        cuda_mem_free(bufs[3])
+        bufs[2] = buf_upload(codes, s)
+        bufs[3] = buf_fill(rows * cap, Y_SENTINEL, s)
+        enc_qsa_score_heads_f8_cls(s, bufs, pa, wgs)
+        t |> success(cud_sync(), "qsa_score_heads_f8 over bytes: the launch completes ({cuda_last_error()})")
+        var inscope got <- buf_download(bufs[3], rows * cap, type<uint>)
+        cuda_mem_free(bufs)
+        let off = length([for (i in range(rows * cap)); i; where got[i] != want[i]])
+        t |> equal(off, 0, "qsa_score_heads_f8: {off} scores differ from the halves stamp's over the same values")
+        var distinct : table<uint>
+        for (b in range(512)) {
+            distinct |> insert(got[cap + b])
+        }
+        t |> success(length(distinct) > 400, "qsa_score_heads_f8: a row's blocks score apart ({length(distinct)} values in 512)")
+        delete distinct
+    }
+    t0 |> run("qsa_pool_f8: a byte and a half an element name one value, an E4M3 step from the halves stamp's key") <| @(t : T?) {
+        if (!(ensure_qsa_pool_cls() && ensure_qsa_pool_f8_cls())) {
+            t |> skip("no CUDA device with NVRTC")
+            return
+        }
+        var s = g_cud.stream
+        let hs = 128
+        let ratio = 4
+        let npos = 64
+        let blocks = npos / ratio
+        var inscope pos <- [3, 7, 9, 31, 63]   // rows 0, 1, 3 and 4 complete blocks 0, 1, 7 and 15; row 2 completes none
+        let rows = length(pos)
+        var inscope toks : array<uint>
+        toks |> resize(rows * int(QSA_TOK_WORDS))
+        for (r, p in range(rows), pos) {
+            toks[r * int(QSA_TOK_WORDS)] = uint(p)
+        }
+        var inscope rawf <- hash_fill(npos * hs, 91u, 1000u, 500.0, 1.0)
+        var inscope raw16 <- cvt_f32_to_f16_sat_array(rawf)
+        var inscope gains <- hash_fill(2 * hs, 17u, 1000u, 2000.0, 1.25)
+        var inscope freq : array<float>
+        freq |> resize(hs / 2)
+        for (j in range(hs / 2)) {
+            freq[j] = 1.0 / pow(10000.0, float(j) / float(hs / 2))
+        }
+        var pa = GkQsaArgs(hs = uint(hs), ratio = uint(ratio), rows = uint(rows), wtok = 1u, mir_units = 1u, half = uint(hs / 2), eps = 0.000001, mscale = 1.0)
+        let fill16 = 0x7E00u   // a half nan: an element no stamp wrote
+        var bufs16 = fixed_array(buf_upload(raw16, s), buf_upload(toks, s), buf_upload(gains, s), buf_upload(freq, s), buf_fill(blocks * hs / 2, fill16 | (fill16 << 16u), s))
+        enc_qsa_pool_cls(s, bufs16, pa, int64(rows))
+        t |> success(cud_sync(), "qsa_pool: the launch completes ({cuda_last_error()})")
+        var inscope base <- buf_download(bufs16[4], blocks * hs, type<uint16>)
+        let p16 = buf_fill(blocks * hs / 2, fill16 | (fill16 << 16u), s)
+        let p8 = buf_fill(blocks * hs / 4, 0x7F7F7F7Fu, s)
+        enc_qsa_pool_f8_cls(s, fixed_array(bufs16[0], bufs16[1], bufs16[2], bufs16[3], p16, p8), pa, int64(rows))
+        t |> success(cud_sync(), "qsa_pool_f8: the launch completes ({cuda_last_error()})")
+        var inscope h8 <- buf_download(p16, blocks * hs, type<uint16>)
+        var inscope b8 <- buf_download(p8, blocks * hs, type<uint8>)
+        cuda_mem_free(bufs16)
+        cuda_mem_free(p16)
+        cuda_mem_free(p8)
+        var named = 0
+        var apart = 0
+        var far = 0
+        var stray = 0
+        var moved = 0
+        for (b in range(blocks)) {
+            let done = b == 0 || b == 1 || b == 7 || b == 15
+            for (e in range(hs)) {
+                let i = b * hs + e
+                if (!done) {
+                    stray += (uint(h8[i]) != fill16 || uint(b8[i]) != 0x7Fu || uint(base[i]) != fill16) ? 1 : 0
+                    continue
+                }
+                let v8 = f8_e4m3_f32(uint(b8[i]))
+                let vh = f16_to_f32(uint(h8[i]))
+                let vb = f16_to_f32(uint(base[i]))
+                named += vh == v8 ? 1 : 0
+                apart += vh != vb ? 1 : 0
+                far += abs(vh - vb) > abs(vb) * 0.0626 + 0.001 ? 1 : 0   // half an E4M3 step: a sixteenth of the value, or half the subnormal step
+                moved += vb != 0.0 ? 1 : 0
+            }
+        }
+        t |> equal(named, 4 * hs, "qsa_pool_f8: every element of a completed block holds its byte's value as a half")
+        t |> equal(far, 0, "qsa_pool_f8: {far} elements sit past half an E4M3 step from the halves stamp's key")
+        t |> success(apart > hs, "qsa_pool_f8: the keys land on the E4M3 grid, off the halves' ({apart} of {4 * hs} differ)")
+        t |> success(moved > 3 * hs, "the halves stamp's keys are not zero ({moved} of {4 * hs})")
+        t |> equal(stray, 0, "a block no row completed stays unwritten in both stamps' planes")
+    }
+}

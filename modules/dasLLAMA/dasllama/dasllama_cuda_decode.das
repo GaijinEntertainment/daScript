@@ -498,6 +498,7 @@ struct CudRdec {
     qsa_eps, qsa_mscale : float
     qsa_slot_of : array<int64>
     qsa_w, qsa_gain, qsa_freq, qsa_proj, qsa_raw, qsa_pool, qsa_score, qsa_mask, qsa_list : uint64
+    qsa_pool8 : uint64           //! the pooled keys as FP8 bytes, an element a byte at `qsa_pool`'s element offsets; 0 = the keys are halves alone
     pf_qsa_proj : uint64         //! the prompt window's projected indexer rows, [np][hs + nh * hs]
     pf_qsa_score, pf_qsa_mask : uint64   //! ... a chunk of its rows' scores, and its rows' masks, `pf_qsa_mw` words a row
     pf_qsa_xf : uint64           //! the window's mixed rows as halves, the projection tile's feed
@@ -582,7 +583,7 @@ def private crd_free_dev(r : CudRdec; b : uint64) {
 }
 
 def private crd_free_buffers(var r : CudRdec) {   // nolint:STYLE037 - a flat release list of the home's device and host buffers, one guard a buffer
-    for (b in [r.qsa_w, r.qsa_gain, r.qsa_freq, r.qsa_proj, r.qsa_raw, r.qsa_pool, r.qsa_score, r.qsa_mask, r.qsa_list]) {
+    for (b in [r.qsa_w, r.qsa_gain, r.qsa_freq, r.qsa_proj, r.qsa_raw, r.qsa_pool, r.qsa_pool8, r.qsa_score, r.qsa_mask, r.qsa_list]) {
         crd_free_dev(r, b)
     }
     for (b in [r.mmf_q, r.mmf_s, r.mmf_m]) {
@@ -1411,6 +1412,10 @@ def cud_rdec_set_qsa(layers : array<int64>; nh, hs, ratio, top_k, half, seq : in
     r.qsa_proj = cud_dev_zeroed(prow * 4l * nb)
     r.qsa_raw = cud_dev_zeroed(raw_bytes)
     r.qsa_pool = cud_dev_zeroed(pool_bytes)
+    if (cud_alt(CUD_ALT_QSA_POOL_F8) && qsa_score_heads_fits(hs, prow) && ensure_qsa_pool_f8_cls() && ensure_qsa_score_heads_f8_cls()) {
+        r.qsa_pool8 = cud_dev_zeroed(pool_bytes / 2l)
+        to_log(LOG_INFO, "dasLLAMA cuda resident: the indexer's pooled keys are FP8 E4M3 - bytes for the token step's scores, halves of the same values for a window's\n")
+    }
     r.qsa_score = cud_dev_zeroed(cap * 4l * nb)
     r.qsa_mask = cud_dev_zeroed(cap / 8l * nb)
     r.qsa_list = cud_dev_zeroed(r.qsa_lw * 4l * nb)
@@ -1458,6 +1463,15 @@ def private crd_qsa_args(r : CudRdec; slot, nrows : int64; treg : bool; pos0 : i
         pos0 = uint(pos0), half = uint(r.qsa_half), eps = r.qsa_eps, wscale = 1.0 / sqrt(float(hs)), mscale = r.qsa_mscale, lw = uint(r.qsa_lw))
 }
 
+//! the rows' completed blocks pooled into the key planes: the halves, and under FP8 keys the bytes beside them
+def private crd_qsa_pool_enc(r : CudRdec; var s : void?; tok : uint64; var pa : GkQsaArgs; nrows : int64) {
+    if (r.qsa_pool8 != 0ul) {
+        enc_qsa_pool_f8_cls(s, fixed_array(r.qsa_raw, tok, r.qsa_gain, r.qsa_freq, r.qsa_pool, r.qsa_pool8), pa, nrows)
+    } else {
+        enc_qsa_pool_cls(s, fixed_array(r.qsa_raw, tok, r.qsa_gain, r.qsa_freq, r.qsa_pool), pa, nrows)
+    }
+}
+
 //! the token rows' indexer projection, the first `ne` outputs of a row into `qsa_proj` rows `ne` apart: every output's weights
 //! read once for all the rows on `TokRouterCuT` where it takes the step, else an output of a row a workgroup (`QsaProjT`)
 def private crd_qsa_proj_rows(r : CudRdec; var s : void?; var pa : GkQsaArgs; nrows, ne : int64) {
@@ -1480,14 +1494,16 @@ def private crd_qsa_token(r : CudRdec; var s : void?; slot, nrows : int64; tok :
         pk.prow = uint(hs)
         crd_qsa_proj_rows(r, s, pk, nrows, hs)
         enc_qsa_store_cls(s, fixed_array(r.qsa_proj, tok, r.qsa_raw), pk, (nrows * hs + 255l) / 256l)
-        enc_qsa_pool_cls(s, fixed_array(r.qsa_raw, tok, r.qsa_gain, r.qsa_freq, r.qsa_pool), pa, nrows)
+        crd_qsa_pool_enc(r, s, tok, pa, nrows)
         return
     }
     crd_qsa_proj_rows(r, s, pa, nrows, prow)
     enc_qsa_store_cls(s, fixed_array(r.qsa_proj, tok, r.qsa_raw), pa, (nrows * hs + 255l) / 256l)
-    enc_qsa_pool_cls(s, fixed_array(r.qsa_raw, tok, r.qsa_gain, r.qsa_freq, r.qsa_pool), pa, nrows)
+    crd_qsa_pool_enc(r, s, tok, pa, nrows)
     enc_qsa_query_cls(s, fixed_array(r.qsa_proj, tok, r.qsa_gain, r.qsa_freq), pa, nrows * nh)
-    if (cud_alt(CUD_ALT_QSA_SCORE_WIDE) && cud_alt(CUD_ALT_QSA_SCORE_HEADS) && qsa_score_heads_fits(hs, prow)) {
+    if (r.qsa_pool8 != 0ul) {
+        enc_qsa_score_heads_f8_cls(s, fixed_array(r.qsa_proj, tok, r.qsa_pool8, r.qsa_score), pa, (nrows * r.qsa_cap * int64(QSA_SCORE_HEAD_LANES) + 255l) / 256l)
+    } elif (cud_alt(CUD_ALT_QSA_SCORE_WIDE) && cud_alt(CUD_ALT_QSA_SCORE_HEADS) && qsa_score_heads_fits(hs, prow)) {
         enc_qsa_score_heads_cls(s, fixed_array(r.qsa_proj, tok, r.qsa_pool, r.qsa_score), pa, (nrows * r.qsa_cap * int64(QSA_SCORE_HEAD_LANES) + 255l) / 256l)
     } elif (cud_alt(CUD_ALT_QSA_SCORE_WIDE) && qsa_score_wide_fits(hs, prow)) {
         enc_qsa_score_wide_cls(s, fixed_array(r.qsa_proj, tok, r.qsa_pool, r.qsa_score), pa, (nrows * r.qsa_cap + 255l) / 256l)
@@ -1528,7 +1544,7 @@ def private crd_window_qsa_keys(var r : CudRdec; var s : void?; slot, wlen : int
         var pa = crd_qsa_args(r, slot, ws.npos, false, ws.pos0, ws.region)
         let rows = r.pf_qsa_proj + uint64(ws.row0 * prow * 4l)
         enc_qsa_store_cls(s, fixed_array(rows, r.tok, r.qsa_raw), pa, (ws.npos * hs + 255l) / 256l)
-        enc_qsa_pool_cls(s, fixed_array(r.qsa_raw, r.tok, r.qsa_gain, r.qsa_freq, r.qsa_pool), pa, ws.npos)
+        crd_qsa_pool_enc(r, s, r.tok, pa, ws.npos)
         last = max(last, ws.pos0 + ws.npos)
     }
     r.pf_qsa_gather = false
@@ -1619,7 +1635,7 @@ def cud_rdec_qsa_rows(row0, nrows : int64; var keys : uint16?; up : bool) : bool
         while (p0 < nrows) {
             let n = min(CRD_QSA_POOL_ROWS, nrows - p0)
             var pa = crd_qsa_args(r, slot, n, false, row0 + p0, r.region)
-            enc_qsa_pool_cls(g_cud.stream, fixed_array(r.qsa_raw, r.tok, r.qsa_gain, r.qsa_freq, r.qsa_pool), pa, n)
+            crd_qsa_pool_enc(r, g_cud.stream, r.tok, pa, n)
             p0 += n
         }
     }

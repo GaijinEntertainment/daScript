@@ -9881,8 +9881,13 @@ class template QsaPoolT : GkWgReduce {
     @ssbo @binding = 2 @role = "weight" gain : array<float>     //! the gains of every indexer layer
     @ssbo @binding = 3 @role = "weight" freq : array<float>     //! the rope's frequency a pair, the position scale folded in
     @ssbo @binding = 4 @role = "write" pool : array<float16>    //! the pooled-key rows
+    @template_constant F8 : bool = false   //!< the pooled key is an FP8 E4M3 byte an element - a plain cast, no scale: the key is RMS-normed - at binding 5, and the halves hold the bytes' values, so a reader of either plane scores the same key
+    @ssbo @binding = 5 @role = "write" @template_gate = F8 pool8 : array<uint8>   //! under `F8` the pooled-key rows as bytes, an element a byte
     @kargs pa : GkQsaArgs
     @workgroup kv : float[128]   //! the normed key, for the rotation to pair its dims
+
+    //! the FP8 E4M3 byte nearest `v`, saturated: a home's own convert (`F8` stamps)
+    def pool_code(v : float) : uint => 0u
 
     def qsa_pool_body {
         let row = gl_WorkGroupID.x
@@ -9916,7 +9921,14 @@ class template QsaPoolT : GkWgReduce {
                 let v1 = kv[j + pa.half]
                 o = lo ? v0 * cs - v1 * sn : v0 * sn + v1 * cs
             }
-            pool[pa.pbase + (pa.treg != 0u ? tok[row * QSA_TOK_WORDS + 3u] / pa.mir_units : 0u) * pa.pstride + b * pa.hs + tid] = float16(o)
+            let at = pa.pbase + (pa.treg != 0u ? tok[row * QSA_TOK_WORDS + 3u] / pa.mir_units : 0u) * pa.pstride + b * pa.hs + tid
+            static_if (F8) {
+                let code = pool_code(o)
+                pool8[at] = uint8(code)
+                pool[at] = float16(f8_e4m3_f32(code))
+            } else {
+                pool[at] = float16(o)
+            }
         }
     }
 }

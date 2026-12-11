@@ -57,6 +57,7 @@ let CUD_ALT_QSA_SCORE_HEADS = 1048576l   //! `cuda_alt` bit 20: the token step's
 let CUD_ALT_QSA_SELECT_PAIRS = 2097152l   //! `cuda_alt` bit 21: the indexer's selection finds its bar two bits a pass (`cud_qsa_select_enc`)
 let CUD_ALT_QSA_SELECT_HIST = 4194304l   //! `cuda_alt` bit 22: the indexer's selection finds its bar's bin off a histogram and the bar by rank in the bin (`cud_qsa_select_enc`)
 let CUD_ALT_ATTN_STEP_SPLIT = 8388608l   //! `cuda_alt` bit 23: a step of several rows splits its indexer attention's keys so the step's workgroups all sit on the card at once (`crd_attn_step_nsplit`)
+let CUD_ALT_QSA_POOL_F8 = 16777216l   //! `cuda_alt` bit 24: the indexer's pooled keys are FP8 E4M3 (a plain cast), bytes for the token step's scores beside halves of the same values (`crd_qsa_pool_enc`)
 let CUD_ALT_DN_STEP_WIDE = 131072l   //! `cuda_alt` bit 17: the recurrent step reading a half state eight elements a load (`crd_enc_dn_step`)
 
 //! whether the alternate shape `bit` of `cuda_alt` is asked
@@ -479,6 +480,19 @@ class CuQsaPool : QsaPoolT {
     }
 }
 
+//! ... the pooled keys as FP8 E4M3 bytes beside their halves (`F8`)
+[cuda_dispatch(name = "qsa_pool_f8_cls", grid = "wgs", params = "wgs : int64")]
+class CuQsaPoolF8 : QsaPoolT {
+    override F8 = true
+
+    def override pool_code(v : float) : uint => cvt_ue4m3(abs(v)) | ((float_bits_to_uint(v) >> 31u) << 7u)
+
+    [cuda_kernel(local_size_x = 128, name = "qsa_pool_f8_cls_cuda")]
+    def run {
+        qsa_pool_body()
+    }
+}
+
 [cuda_dispatch(name = "qsa_query_cls", grid = "wgs", params = "wgs : int64")]
 class CuQsaQuery : QsaQueryT {
     [cuda_kernel(local_size_x = 128, name = "qsa_query_cls_cuda")]
@@ -551,6 +565,10 @@ class template QsaScoreHeadsCuT {
     @ssbo @binding = 2 @role = "read" pool4 : array<uint4>    //! the pooled-key rows, eight halves a word
     @ssbo @binding = 3 @role = "write" score : array<float>   //! the scores [rows x cap]
     @kargs pa : GkQsaArgs
+    @template_constant F8 : bool = false   //!< the pooled keys are FP8 E4M3 bytes, sixteen a word: a key is eight words where the halves take sixteen
+
+    //! four FP8 bytes of a word as floats
+    def f8x4(u : uint) : float4 => float4(f8_e4m3_f32(u & 255u), f8_e4m3_f32((u >> 8u) & 255u), f8_e4m3_f32((u >> 16u) & 255u), f8_e4m3_f32(u >> 24u))
 
     def qsa_score_heads_body {
         let e = gl_GlobalInvocationID.x
@@ -564,12 +582,20 @@ class template QsaScoreHeadsCuT {
         var acc = 0.0
         if (seen && hh < pa.nh) {
             let hb = ((pa.row0 + row) * pa.prow + pa.hs) / 4u + hh * (pa.hs / 4u)
-            let kb = (pa.pbase + (pa.treg != 0u ? tok[row * QSA_TOK_WORDS + 3u] / pa.mir_units : 0u) * pa.pstride + b * pa.hs) / 8u
-            for [unroll] (j in range(QSA_SCORE_KW)) {
-                let kw = pool4[kb + uint(j)]
-                let k0 = float4(unpackHalf2x16(kw.x).x, unpackHalf2x16(kw.x).y, unpackHalf2x16(kw.y).x, unpackHalf2x16(kw.y).y)
-                let k1 = float4(unpackHalf2x16(kw.z).x, unpackHalf2x16(kw.z).y, unpackHalf2x16(kw.w).x, unpackHalf2x16(kw.w).y)
-                acc += dot4_seq(y4[hb + uint(j) * 2u], k0) + dot4_seq(y4[hb + uint(j) * 2u + 1u], k1)
+            let ke = pa.pbase + (pa.treg != 0u ? tok[row * QSA_TOK_WORDS + 3u] / pa.mir_units : 0u) * pa.pstride + b * pa.hs
+            static_if (F8) {   // a word's sixteen elements in the halves stamp's order: eight elements a sum
+                for [unroll] (j in range(QSA_SCORE_KW / 2)) {
+                    let kw = pool4[ke / 16u + uint(j)]
+                    acc += dot4_seq(y4[hb + uint(j) * 4u], f8x4(kw.x)) + dot4_seq(y4[hb + uint(j) * 4u + 1u], f8x4(kw.y))
+                    acc += dot4_seq(y4[hb + uint(j) * 4u + 2u], f8x4(kw.z)) + dot4_seq(y4[hb + uint(j) * 4u + 3u], f8x4(kw.w))
+                }
+            } else {
+                for [unroll] (j in range(QSA_SCORE_KW)) {
+                    let kw = pool4[ke / 8u + uint(j)]
+                    let k0 = float4(unpackHalf2x16(kw.x).x, unpackHalf2x16(kw.x).y, unpackHalf2x16(kw.y).x, unpackHalf2x16(kw.y).y)
+                    let k1 = float4(unpackHalf2x16(kw.z).x, unpackHalf2x16(kw.z).y, unpackHalf2x16(kw.w).x, unpackHalf2x16(kw.w).y)
+                    acc += dot4_seq(y4[hb + uint(j) * 2u], k0) + dot4_seq(y4[hb + uint(j) * 2u + 1u], k1)
+                }
             }
             acc = max(acc, 0.0)
         }
@@ -586,6 +612,17 @@ class template QsaScoreHeadsCuT {
 [cuda_dispatch(name = "qsa_score_heads_cls", grid = "wgs", params = "wgs : int64")]
 class CuQsaScoreHeads : QsaScoreHeadsCuT {
     [cuda_kernel(local_size_x = 256, name = "qsa_score_heads_cls_cuda")]
+    def run {
+        qsa_score_heads_body()
+    }
+}
+
+//! ... over FP8 pooled keys (`F8`)
+[cuda_dispatch(name = "qsa_score_heads_f8_cls", grid = "wgs", params = "wgs : int64")]
+class CuQsaScoreHeadsF8 : QsaScoreHeadsCuT {
+    override F8 = true
+
+    [cuda_kernel(local_size_x = 256, name = "qsa_score_heads_f8_cls_cuda")]
     def run {
         qsa_score_heads_body()
     }
