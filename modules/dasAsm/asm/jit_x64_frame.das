@@ -970,6 +970,12 @@ class JitFrame : AstConstVisitor {
     loop_sources : array<LoopSource>
     loop_stack : array<uint64>
     making : table<uint64; Loc>     //! where each struct literal being built puts its fields
+    //! the pool register the value of an expression is wanted in: the
+    //! register a call takes that argument in
+    asked_in : table<uint64; Reg>
+    //! the register the handler now running is asked to make its value
+    //! in, none when any will do
+    prefer : Reg = Reg.none
     //! the literals whose memory the runtime constructed, a `new` of a
     //! type it binds: their fields are stored into it as it is
     constructed : table<uint64>
@@ -1382,6 +1388,14 @@ class JitFrame : AstConstVisitor {
     }
 
     def alloc_gp(bits : int) : Reg {
+        if (prefer != Reg.none) {
+            let asked = index_of(prefer)
+            prefer = Reg.none
+            if (owner[asked] == 0ul) {
+                owner[asked] = TAKEN
+                return gp(wide(bits), asked)
+            }
+        }
         for (i in POOL) {
             if (owner[i] == 0ul) {
                 owner[i] = TAKEN

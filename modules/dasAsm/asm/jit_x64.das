@@ -139,9 +139,39 @@ class JitVisitor : JitFrame {
         return blamed != null
     }
 
+    //! the handler of `expr` is about to run: it makes its value in the
+    //! register a consumer asked for, when one did
+    def override visitExpression(expr : Expression const?) : void {
+        prefer = Reg.none
+        return if (empty(asked_in))
+        prefer = asked_in?[key(expr)] ?? Reg.none
+        asked_in |> erase(key(expr))
+    }
+
+    //! a value asked for in a register is made in the register of the
+    //! operand it is built on - the value under a cast, the left side of
+    //! an operator - so that operand is asked for there too
+    def ask_below(expr : Expression const?) {
+        let into = asked_in?[key(expr)] ?? Reg.none
+        return if (into == Reg.none)
+        var under : Expression const?
+        if (expr is ExprCast) {
+            under = (expr as ExprCast).subexpr
+        } elif (expr is ExprOp2) {
+            under = (expr as ExprOp2).left
+        }
+        if (under != null) {
+            asked_in |> insert(key(under), into)
+        }
+    }
+
     def override preVisitExpression(expr : Expression const?) : void {
         panicked()
         entered = expr
+        prefer = Reg.none
+        if (!empty(asked_in)) {
+            ask_below(expr)
+        }
         if (!empty(read_before) && read_before |> key_exists(key(expr))) {
             let right = read_before?[key(expr)] ?? null
             read_before |> erase(key(expr))
@@ -2473,7 +2503,12 @@ class JitVisitor : JitFrame {
     //! `+ - * / & | ^` of two numbers: the left one's register takes the
     //! answer
     def binary(expr : ExprOp2 const?; row : Op2; fp : bool) {
+        //! the result is made in the register of the left side: the register
+        //! the value is asked for in waits for that side
+        let into = prefer
+        prefer = Reg.none
         let r = take_operand(expr.right)
+        prefer = into
         let l = take(expr.left)
         let d = own_reg(l)
         if (fp) {
@@ -4971,7 +5006,20 @@ class JitVisitor : JitFrame {
     //! write into the context's buffer instead of the string heap; the
     //! two-byte store also marks the buffer free
     def override preVisitExprCall(expr : ExprCall const?) : void {
-        return if (expr.func == null || !expr.func.flags.builtIn)
+        return if (expr.func == null)
+        if (!expr.func.flags.builtIn) {
+            //! each argument of a call made at a native entry is asked for in
+            //! the register that entry takes it in, when that is a pool
+            //! register: a value made there needs no move
+            return if (native_arguments(expr.func) < 0)
+            for (arg, index in expr.arguments, count()) {
+                let into = native_place(expr.func, index)
+                if (into != Reg.none && POOL |> has_value(index_of(into))) {
+                    asked_in |> insert(key(arg), into)
+                }
+            }
+            return
+        }
         let keep_busy = expr.func.name == "_temp_string_buffered_keep"
         if (keep_busy || expr.func.name == "_temp_string_buffered") {
             temp_sites |> insert(key(expr.arguments[0]), keep_busy)
