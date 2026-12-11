@@ -4043,6 +4043,8 @@ enum private DnStepArm {
     f32_out
     sig_f32_out
     sig_hold_f32_out
+    sig_wide_f32_out        //! a half state alone: eight elements a load, each row read twice
+    sig_wide_hold_f32_out   //! ... and held as the words read
 }
 
 let private CELL_DN_NKH = 2          //! the deltanet cells' key heads
@@ -4060,7 +4062,11 @@ def private cud_dn_state_buf(sth : array<float>; halves : array<uint16>; half : 
 
 //! the fused step's launch on the stamp of `arm`'s out-gate and form and of the state's element type
 def private cud_dn_step_enc(arm : DnStepArm; half : bool; var s : void?; bufs : uint64 const[7]; var pc : DnStepArgs; wgs : int64) {
-    if (arm == DnStepArm.sig_hold_f32_out) {
+    if (arm == DnStepArm.sig_wide_hold_f32_out) {
+        enc_dn_step_sig_wide_hold_st16_cls(s, bufs, pc, wgs)
+    } elif (arm == DnStepArm.sig_wide_f32_out) {
+        enc_dn_step_sig_wide_st16_cls(s, bufs, pc, wgs)
+    } elif (arm == DnStepArm.sig_hold_f32_out) {
         if (half) {
             enc_dn_step_sig_hold_st16_cls(s, bufs, pc, wgs)
         } else {
@@ -4366,7 +4372,7 @@ def private cud_dn_scan_capture(t : T?; ds : int; half : bool) {
     }
 }
 
-[test(description = "The deltanet kernels at heads 32, 64 and 128 match their CPU oracles: conv and fused step (Q8_0, f32, sigmoid o rows, and the sigmoid stamp that holds a part's state rows) at 2e-3, the per-token and chunked scans under the silu and sigmoid out-norm at 1e-2 with the chunked scan over records made ahead beside them, a capture's checkpoint landing at its row base plus the layer's offset, the ring tail bit for bit. Every step and scan stamp runs over a state kept as floats and as halves: the fixture's state sits on the half grid, so one oracle serves both, and a stamp computes in float registers and rounds only the state it stores - 2^-11 of a value where it is halves, a quarter of the 2e-3 bar - so the half-state stamps hold the f32 stamps' bars.")]
+[test(description = "The deltanet kernels at heads 32, 64 and 128 match their CPU oracles: conv and fused step (Q8_0, f32, sigmoid o rows, and the sigmoid stamp that holds a part's state rows) at 2e-3, the per-token and chunked scans under the silu and sigmoid out-norm at 1e-2 with the chunked scan over records made ahead beside them, a capture's checkpoint landing at its row base plus the layer's offset, the ring tail bit for bit. Every step and scan stamp runs over a state kept as floats and as halves: the fixture's state sits on the half grid, so one oracle serves both, and a stamp computes in float registers and rounds only the state it stores - 2^-11 of a value where it is halves, a quarter of the 2e-3 bar - so the half-state stamps hold the f32 stamps' bars. At heads 64 and 128 the two stamps that read a half state eight elements a load hold the same bars.")]
 def test_cud_dn_family(t0 : T?) {   // nolint:STYLE038 — the family's cells over three head sizes, the Vulkan cell's shape
     t0 |> run("CUDA deltanet kernels == the CPU oracles (conv, fused step, scan + gate, ring tail)") <| @(t : T?) {
         static_if (typeinfo builtin_module_exists(vulkan)) {
@@ -4376,7 +4382,7 @@ def test_cud_dn_family(t0 : T?) {   // nolint:STYLE038 — the family's cells ov
             }
             verify(ensure_dn_conv_cls() && ensure_dn_scan_cls() && ensure_dn_scan_p3_cls() && ensure_dn_scan_p3_sig_cls() && ensure_dn_step_sig_cls() && ensure_dn_tail_cls(),
                 "the dn stamps must compile on a device that compiled the fused step")
-            if (!(ensure_dn_step_sig_hold_cls() && ensure_dn_step_st16_cls() && ensure_dn_step_sig_st16_cls() && ensure_dn_step_sig_hold_st16_cls() && ensure_dn_scan_st16_cls())) {
+            if (!(ensure_dn_step_sig_hold_cls() && ensure_dn_step_st16_cls() && ensure_dn_step_sig_st16_cls() && ensure_dn_step_sig_hold_st16_cls() && ensure_dn_step_sig_wide_st16_cls() && ensure_dn_step_sig_wide_hold_st16_cls() && ensure_dn_scan_st16_cls())) {
                 t |> failure("the fused step's hold stamp and the half-state step and scan stamps must compile on a device that compiled the fused step ({cuda_last_error()})")
                 return
             }
@@ -4434,9 +4440,12 @@ def test_cud_dn_family(t0 : T?) {   // nolint:STYLE038 — the family's cells ov
                     var inscope s_ref : array<float>
                     requant_oracle(ref.out, 0, nvh * ds, false, q_ref, s_ref)
                     var inscope tok <- [TokMeta(parity = uint(par), dnslot = 0u)]
-                    for (arm, half in fixed_array(DnStepArm.q8_out, DnStepArm.f32_out, DnStepArm.sig_f32_out, DnStepArm.sig_hold_f32_out, DnStepArm.q8_out, DnStepArm.f32_out, DnStepArm.sig_f32_out, DnStepArm.sig_hold_f32_out),
-                            fixed_array(false, false, false, false, true, true, true, true)) {
-                        let sig = arm == DnStepArm.sig_f32_out || arm == DnStepArm.sig_hold_f32_out
+                    for (arm, half in fixed_array(DnStepArm.q8_out, DnStepArm.f32_out, DnStepArm.sig_f32_out, DnStepArm.sig_hold_f32_out, DnStepArm.q8_out, DnStepArm.f32_out, DnStepArm.sig_f32_out, DnStepArm.sig_hold_f32_out,
+                            DnStepArm.sig_wide_f32_out, DnStepArm.sig_wide_hold_f32_out),
+                            fixed_array(false, false, false, false, true, true, true, true, true, true)) {
+                        let wide = arm == DnStepArm.sig_wide_f32_out || arm == DnStepArm.sig_wide_hold_f32_out
+                        continue if (wide && ds < 64)   // a head of 32 has no whole row group a thread
+                        let sig = wide || arm == DnStepArm.sig_f32_out || arm == DnStepArm.sig_hold_f32_out
                         let name = "dn_step arm {arm}{half ? " over a half state" : ""}"
                         let bufs = fixed_array(buf_upload(projh, s), cud_dn_state_buf(sth, sth16, half, s), buf_upload(smh, s), buf_fill(nblk, NAN_SENTINEL, s), buf_fill(nblk * 8, I8_SENTINEL_BITS, s), buf_upload(tok, s), buf_fill(nvh * ds, Y_SENTINEL, s))
                         var pc = DnStepArgs(cd = uint(cd), kd = uint(kd), nkh = uint(nkh), ds = uint(ds), dconv = uint(dconv),
