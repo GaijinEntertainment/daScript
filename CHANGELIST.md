@@ -11,6 +11,12 @@
 - **`get_jit_driver(program)`** - the module name of the driver that compiles a program, for a macro. `[tune]` stamps nothing under a driver other than the LLVM one, so `tune_status()` reports the reference bodies that run there.
 - **`require ?!guard` is removed** - the negated require guard existed for the JIT's fallback, which the policy replaces.
 
+#### A JIT Compiles a Program Before Its Bodies Are Simulated
+
+- **`AstSimulateMacro` gains `simulateFunctions`** - asked before the body of any function is simulated; the first macro that returns `true` owns the context, and only the functions it left without code are simulated.
+- **`remove_jit` answers `false` for a function that runs the code its owner gave it** - it has no interpreter body to go back to; code instrumented over the owner's is removed, back to the owner's.
+- **ABI: `SimulateMacro` gains a virtual** - a host or shared module built against earlier headers is rebuilt.
+
 #### A Limit on the Native Stack of JIT Code
 
 - **`options jit_max_stack_size` turns a runaway recursion in JIT code into a panic** - a number of bytes of native stack, counted from where the host enters JIT code; a function that begins below it panics with `stack overflow, jit_max_stack_size <limit> exceeded in <function>`, which `recover` can catch. It covers calls by name, through function pointers, lambdas and class methods, in the LLVM JIT and the x86-64 JIT. `0`, the default, checks nothing. Host side: `CodeOfPolicies::jit_max_stack_size`.

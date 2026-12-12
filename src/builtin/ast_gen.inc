@@ -454,13 +454,15 @@ protected:
   enum {
     __fn_preSimulate = 0,
     __fn_simulate = 1,
+    __fn_simulateFunctions = 2,
   };
 protected:
-  int _das_class_method_offset[2];
+  int _das_class_method_offset[3];
 public:
   AstSimulateMacro_Adapter ( const StructInfo * info ) {
       _das_class_method_offset[__fn_preSimulate] = info->fields[2]->offset;
       _das_class_method_offset[__fn_simulate] = info->fields[3]->offset;
+      _das_class_method_offset[__fn_simulateFunctions] = info->fields[4]->offset;
   }
   __forceinline Func get_preSimulate ( void * self ) const {
     return getDasClassMethod(self,_das_class_method_offset[__fn_preSimulate]);
@@ -475,6 +477,15 @@ public:
     return getDasClassMethod(self,_das_class_method_offset[__fn_simulate]);
   }
   __forceinline bool invoke_simulate ( Context * __context__, Func __funcCall__, void * self, Program * const  prog, Context * const  ctx ) const {
+    return das_invoke_function<bool>::invoke
+      <void *,Program * const ,Context * const >
+        (__context__,nullptr,__funcCall__,
+          self,prog,ctx);
+  }
+  __forceinline Func get_simulateFunctions ( void * self ) const {
+    return getDasClassMethod(self,_das_class_method_offset[__fn_simulateFunctions]);
+  }
+  __forceinline bool invoke_simulateFunctions ( Context * __context__, Func __funcCall__, void * self, Program * const  prog, Context * const  ctx ) const {
     return das_invoke_function<bool>::invoke
       <void *,Program * const ,Context * const >
         (__context__,nullptr,__funcCall__,

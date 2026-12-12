@@ -81,6 +81,8 @@ namespace das {
         SimNode * saved_code = nullptr;
         bool saved_aot = false;
         void * saved_aot_function = nullptr;
+        JitFunction saved_func = nullptr;
+        LineInfo saved_debugInfo;
     };
 
     static void runLlvmAotGlobInitOf ( Context & ctx, void * publ );
@@ -273,11 +275,20 @@ namespace das {
     #endif
     }
 
+    // src/ast/ARCHITECTURE_SIMULATE.md#simulate-owner
     bool das_remove_jit ( const Func func ) {
         auto simfn = func.PTR;
         if ( !simfn ) return false;
         if ( simfn->code && simfn->code->rtti_node_isJit() ) {
             auto jitNode = static_cast<SimNode_Jit *>(simfn->code);
+            if ( !jitNode->saved_code ) {
+                if ( !jitNode->saved_func ) return false;
+                jitNode->func = jitNode->saved_func;
+                jitNode->debugInfo = jitNode->saved_debugInfo;
+                jitNode->saved_func = nullptr;
+                simfn->jitFunction = (void *) jitNode->func;
+                return true;
+            }
             simfn->code = jitNode->saved_code;
             simfn->aot = jitNode->saved_aot;
             simfn->aotFunction = jitNode->saved_aot_function;
@@ -301,6 +312,10 @@ namespace das {
         if ( !simfn ) return false;
         if ( simfn->code && simfn->code->rtti_node_isJit() ) {
             auto jitNode = static_cast<SimNode_Jit *>(simfn->code);
+            if ( !jitNode->saved_code && !jitNode->saved_func ) {
+                jitNode->saved_func = jitNode->func;
+                jitNode->saved_debugInfo = jitNode->debugInfo;
+            }
             jitNode->func = (JitFunction) pfun;
             jitNode->debugInfo = lineInfo;
             simfn->jitFunction = pfun;

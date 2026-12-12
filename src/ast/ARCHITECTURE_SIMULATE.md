@@ -1,0 +1,38 @@
+# src/ast architecture notes - simulate
+
+Companion to `ARCHITECTURE.md` in this folder.
+
+## The owner of a simulate (`Program::simulate`, `ast_simulate.cpp`) {#simulate-owner}
+
+Before `Program::simulate` builds the body of any function, it asks the simulate macros of the
+program's library `simulateFunctions`, in library order. The first that answers true owns the
+context, and no macro after it is asked. The context holds its function table, its lookups by
+mangled name and its globals by then, so the owner gives a function its code there
+(`instrument_jit`). The body loop then builds a body only for a function that still has no code:
+a function the owner compiled never has an interpreted body, a function it left is interpreted,
+and the init script runs with the owner's code in place.
+
+An owned context is not fused and its code is not relocated. `Context::relocateCode` copies the
+function table and every node into a new allocator, and the owner's native code holds addresses
+of that table.
+
+An owned context has no semantic hashes. The hash of a function is the hash of the nodes
+simulate built for it, a function the owner compiled has none, and what stands in their place
+holds the address of its native code. `Program::hashFunctions` records 0 for every function of
+such a context, and `function_hash` and `get_function_aot_hash` answer 0.
+
+The macros are not asked while folding, and not for the program a compile under `policies.aot`
+ends with, which is not a module: its link to C++ code is made on relocated nodes.
+
+A macro is never asked about the macro context of its own module. The init script of that
+context makes the macro, and the init script runs after the context's bodies. Its `simulate`
+callback, at the end of the same simulate, is where it sees that context.
+
+`remove_jit` (`das_remove_jit`, `jit_runtime.cpp`) puts a function back on what it ran before it
+was instrumented: its interpreted body, or, for a function that never had one, the code its owner
+gave it, which a later `instrument_jit` replaced, with the source location that code had. For a
+function that runs its owner's code it answers false and the function stays native.
+
+The LLVM JIT owns nothing and compiles in `simulate`, after every body. The key of its DLL cache,
+and of an executable, a library and an object file it writes, is `get_function_aot_hash`, which
+hashes the nodes simulate built (`Program::hashFunctions`).

@@ -164,6 +164,7 @@ class AstTypeMacro {
 class AstSimulateMacro {
     def abstract preSimulate(prog : Program?; ctx : Context?) : bool
     def abstract simulate(prog : Program?; ctx : Context?) : bool
+    def abstract simulateFunctions(prog : Program?; ctx : Context?) : bool
 }
 
 [macro_interface]

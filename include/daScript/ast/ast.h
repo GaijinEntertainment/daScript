@@ -1569,6 +1569,8 @@ namespace das
         virtual ~SimulateMacro() = default;
         virtual bool preSimulate ( Program *, Context * ) { return true; }
         virtual bool simulate ( Program *, Context * ) { return true; }
+        // src/ast/ARCHITECTURE_SIMULATE.md#simulate-owner
+        virtual bool simulateFunctions ( Program *, Context * ) { return false; }
         string name;
     };
 
@@ -1805,7 +1807,7 @@ namespace das
         __forceinline void setJitSelected ( const Function * fn, bool selected ) { if ( selected || stateOf(fn) ) functionStates[fn].jitSelected = selected; }
         void clearJitSelection ();
         void clearIndices ();
-        void hashFunctions ( Context & context, const das_hash_map<int,Function *> & byIndex );
+        void hashFunctions ( Context & context, const das_hash_map<int,Function *> & byIndex, bool owned );
         das_hash_map<const Function *, AstFuncLookup> functionLookups;
         AstFuncLookup & functionLookup ( const Function * fn );
         int                         newLambdaIndex = 1;
@@ -2005,7 +2007,7 @@ namespace das
     };
 
     // src/ast/ARCHITECTURE_MODULE_SCAN.md#shared-module-vintage
-    #define DAS_ABI_VERSION 12
+    #define DAS_ABI_VERSION 13
     constexpr DAS_ABI_LOCAL uint64_t das_abi_vintage () {
         constexpr uint64_t sizes[] = {
             uint64_t(DAS_BUILD_ID), uint64_t(DAS_ABI_VERSION),

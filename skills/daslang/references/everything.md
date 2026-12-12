@@ -4373,7 +4373,7 @@ The AST module provides access to the abstract syntax tree representation of das
 - `compiling_module` - Returns the module currently being compiled.
 - `compiling_program` - Returns the program currently being compiled.
 - `find_macro_context` - Returns the macro context of `module` - every macro context carries the mutex `invoke_in_context` locks from its creation.
-- `function_hash` - The semantic hash `program` computed for `function` when it simulated, from the nodes it built for the body, so it says how this program calls what the body calls; `0` before simulate.
+- `function_hash` - The semantic hash `program` computed for `function` when it simulated, from the nodes it built for the body, so it says how this program calls what the body calls; `0` before simulate, and `0` in a program a JIT compiled before its bodies were built.
 - `function_index` - The slot `function` holds in `program`'s context: `-1` when the program never allocated it, `-2` when the allocation found it unused, its function-table index otherwise.
 - `get_jit_driver` - Returns the module name of the JIT driver that compiles `program`, such as `just_in_time` for the LLVM JIT, and an empty string where no driver compiles it: `jit_enabled` off, or the `jit_driver` policy empty.
 - `has_macro_context` - Returns true when `module` has a macro context - it declares a macro (a `[_macro]` function is the smallest) and was compiled with one.
