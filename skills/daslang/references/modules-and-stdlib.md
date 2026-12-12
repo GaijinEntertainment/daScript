@@ -80,7 +80,6 @@ require ./helpers.das                 // file-relative path
 require %/daslib/random.das as rng    // `%` is the daslang root; `as` binds a local qualifier
 require dastest/testing_boost public  // re-export to whoever requires me
 require ?pugixml pugixml/PUGIXML_boost  // load only if module `pugixml` is available
-require ?!pugixml my_xml_fallback       // load only if module `pugixml` is NOT available
 require [sql_provider]                  // every module registered under the group name
 ```
 

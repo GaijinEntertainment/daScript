@@ -35,17 +35,6 @@ require ?daslib/no_such_file_xyz _optional_require_fixture_skipme
 require ?%/tests/language/_optional_require_fixture.das _optional_require_fixture_pctguard
 // %/ guard unresolvable -> SKIPPED, target file resolves
 require ?%/tests/language/no_such_file_xyz.das _optional_require_fixture_pctskip
-// NEGATED guard: `require ?!guard target` loads the target when the
-// guard is ABSENT - the else branch of a guarded require, for a
-// fallback that must not load beside the thing it stands in for.
-// guard absent -> target loaded
-require ?!no_such_guard_xyz _optional_require_fixture_negated
-// guard present -> SKIPPED, silently: the target does not resolve
-require ?!math no_such_target_negated_xyz
-// a negated PATH guard reads the same way: resolves -> skipped
-require ?!daslib/fio no_such_target_negated_path_xyz
-// unresolvable -> loaded
-require ?!daslib/no_such_file_xyz _optional_require_fixture_negated_path
 // requires _optional_require_fixture_hidden PRIVATELY: the
 // module_exists visibility pin below
 require _optional_require_fixture_private
@@ -144,13 +133,4 @@ def test_optional_require_strict_plain_guard(t : T?) {
     } else {
         t |> success(true)
     }
-}
-
-[test(description = "a negated guard loads its target when the guard is absent and skips it when the guard is present, for a plain guard and a path guard")]
-def test_optional_require_negated_guard(t : T?) {
-    t |> equal(_optional_require_fixture_negated::negated_marker(), 48)
-    t |> success(typeinfo module_exists(_optional_require_fixture_negated))
-    t |> equal(_optional_require_fixture_negated_path::negated_path_marker(), 49)
-    t |> success(!typeinfo module_exists(no_such_target_negated_xyz))
-    t |> success(!typeinfo module_exists(no_such_target_negated_path_xyz))
 }

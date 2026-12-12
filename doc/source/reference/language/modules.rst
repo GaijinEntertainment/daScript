@@ -84,15 +84,6 @@ exactly like an ordinary require, so a missing target still produces the usual
 ``missing prerequisite`` error (the guard never masks a genuine resolution
 failure).
 
-A guard is negated with ``!``: the require loads its target only when the guard is
-**absent**, and is skipped silently when the guard is present. It is the other branch
-of a guarded require - a fallback that must not load beside the module it stands in for:
-
-.. code-block:: das
-
-    require ?!asm/jit_fallback llvm/daslib/llvm_jit_link   // no fallback is offered
-    require ?asm/jit_fallback asm/jit_x64_link             // one is
-
 The guard module is named separately from the target on purpose: the condition
 to load (``pugixml`` — the C++ module that makes the path resolvable) is distinct
 from what is loaded (``pugixml/PUGIXML_boost``, whose own module name is

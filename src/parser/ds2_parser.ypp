@@ -883,7 +883,6 @@ require_module_name
 optional_require_guard
     :                                       { $$ = nullptr; }
     |   '?' require_module_name[g]          { $$ = $g; }
-    |   '?' '!' require_module_name[g]      { $g->insert(0, "!"); $$ = $g; }
     ;
 
 require_module

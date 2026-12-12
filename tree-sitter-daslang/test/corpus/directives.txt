@@ -139,7 +139,6 @@ require %/x
 require a.b.c
 require [group] public
 require ?guard real
-require ?!guard real
 
 --------------------------------------------------------------------------------
 
@@ -174,11 +173,6 @@ require ?!guard real
       (identifier)))
   (require_declaration
     group: (identifier))
-  (require_declaration
-    guard: (module_path
-      (identifier))
-    name: (module_path
-      (identifier)))
   (require_declaration
     guard: (module_path
       (identifier))
