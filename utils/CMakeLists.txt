@@ -58,6 +58,15 @@ foreach(_n ${_lint_daslib_chunks})
         DEPENDS daslang ${_lint_run_inputs} WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
     list(APPEND _lint_targets lint_daslib_chunk_${_n})
 endforeach()
+# LINT036 reads Markdown alone: one walk from the root, where no chunk's folder walk reaches;
+# no stamp, since no input list names every document it reads
+add_custom_target(lint_doc_numbers
+    COMMAND $<TARGET_FILE:daslang> ./utils/lint/main.das -- ARCHITECTURE.md --enable LINT036 -q --silent
+    DEPENDS daslang
+    WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+    COMMENT "Checking every Markdown file for numbered sections and citations by number (LINT036)"
+)
+list(APPEND _lint_targets lint_doc_numbers)
 add_custom_target(check_lint_tree DEPENDS ${_lint_targets})
 file(GLOB_RECURSE _lint_dasllama_files CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/modules/dasLLAMA/*.das)
 add_das_target(check_lint_dasllama

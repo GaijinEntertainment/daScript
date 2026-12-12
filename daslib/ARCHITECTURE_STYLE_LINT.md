@@ -1,8 +1,8 @@
 # daslib architecture notes - style_lint
 
-Companion to `ARCHITECTURE.md` in this folder; section numbers are unique across the family. The rest of the lint family - perf_lint, lint_config, lint - is `ARCHITECTURE_LINT.md`.
+Companion to `ARCHITECTURE.md` in this folder. The rest of the lint family - perf_lint, lint_config, lint - is `ARCHITECTURE_LINT.md`.
 
-## 4. style_lint
+## style_lint
 
 - **Lint runs under policies that skip const-folding and leave some types unset.** Take a
   variable's type from `Variable._type`, not an `ExprVar`'s; expect `T('c')` to stay an
@@ -73,7 +73,7 @@ Companion to `ARCHITECTURE.md` in this folder; section numbers are unique across
 - **C++ mirror pairs**: the STYLE024/025 unsafe map <-> infer's `unsafe_*` rules;
   `style036_inert_contract` <-> infer's contract clearing. Nothing fails when one side moves alone.
 
-### 4.1 STYLE029/030 over a require group {#style-lint-require-group}
+### STYLE029/030 over a require group {#style-lint-require-group}
 
 - **The source line at a declaration's (file, line, column) key, read for the `[...]`
   spelling after the keyword and its guard, is what tells a group apart from a require written

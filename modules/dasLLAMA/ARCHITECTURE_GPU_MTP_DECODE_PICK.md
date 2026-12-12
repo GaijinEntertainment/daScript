@@ -35,12 +35,11 @@ rows at `emb_q8_off` (`MetalEmbedQ8`), the table's K-quant plane in its own form
 single-row step, off the token `forward()` pokes, and the MTP round's depth-1 chain takes every table
 (`ARCHITECTURE_GPU_MTP.md#mtp-nextn-chain`). A recurrent model chains on its mirror's three regions: a chained step reads the
 region the step in flight writes and writes the next, so a miss lands the region it read live again (`dn_mirror_land`) and
-the rerun steps from the state the chain never touched. An n-gram model's step is encoded ahead and held, never chained
-(`StepRes.png`): its heads are the host's hash gather, poked with the token like the embed row, and the held step writes
+the rerun steps from the state the chain never touched. An n-gram model whose heads the host gathers has its step encoded
+ahead and held, never chained (`StepRes.png`): its heads are the host's hash gather, poked with the token like the embed row, and the held step writes
 its one ring slot on the confirmed token alone, so the ring needs no second copy. The held step binds the session's ring
 at the mirror's base (`dn_mirror_ple_off`) exactly as the slow path does: every step a session takes, held or slow,
-reads the conv taps the previous step wrote. A device gather off the picked token would open the chain to it
-(`followup_metal.md`).
+reads the conv taps the previous step wrote. Where the heads gather on the device the step chains (below).
 
 **The step wait spins on the GPU end time, then blocks.** `finish_step` polls the command
 buffer's `GPUEndTime` until it is set and only then enters `waitUntilCompleted`, because a
@@ -48,7 +47,7 @@ blocking wake returns late on a box whose performance cores the jobque lanes fil
 Pro (ten lanes on ten P-cores) the bench process pays 0.35 ms per token on every step and, with
 the greedy chain, a whole step before every third one (the GPU idle 3.3-3.6 ms with the next
 command buffer already queued, Llama-1B Q8 at 5.7 ms of GPU work per 6.4-6.7 ms token -
-`benchmarks/decode_step_trace.das -o`, M4 Pro; `PERF_LEDGER.md`, the M4 Metal pass), while a
+`benchmarks/decode_step_trace.das -o`, M4 Pro), while a
 process with idle lanes wakes in time on either box. The calling thread owns the step and has
 nothing else to do while it runs, and the jobque's own workers spin between jobs by design, so
 the spin costs a core's idle and buys the wake's latency. `DASLLAMA_METAL_WAIT_SPIN=0` is the

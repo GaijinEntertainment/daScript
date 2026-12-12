@@ -157,7 +157,7 @@ The MCP tools `export_corpus` / `detect_duplicates` wrap the same two steps.
   and literals are renamed, so copies that differ on a constant or bind different globals still
   match - read each pair before folding.
 - The per-PR audit is the `dupe-auditor` agent (`.claude/agents/dupe-auditor.md`): one
-  instance over the whole diff, launched in `skills/internal/make_pr.md` step 0a beside the
+  instance over the whole diff, launched in `skills/internal/make_pr.md`'s Dupe audit row beside the
   `tdd-auditor`, and in the surfacing phase of `skills/internal/review_round.md`. Its DUPLICATE
   verdicts are defects; its TEMPLATABLE verdicts are concerns discussed before any fix.
 - The standalone sweep is the `dupe-sweeper` agent (`.claude/agents/dupe-sweeper.md`): the

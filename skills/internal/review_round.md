@@ -15,10 +15,10 @@ recall, proving optimizes precision - neither phase does the other's job.
 `git merge-base master HEAD`..`HEAD`, plus the working tree when reviewing uncommitted work.
 Always the WHOLE arc - never just the topmost commit of a multi-commit branch.
 
-## Phase 0 - grounding (one agent)
+## Grounding (one agent)
 
-**When the round is `make_pr`'s surfacing phase, the comment harvest (row 0a0) has LANDED
-before Phase 0 starts** - ledger ruled, citations, anchors, rules and keepers applied, the
+**When the round is `make_pr`'s surfacing phase, the comment harvest (its Comment harvest row) has LANDED
+before grounding starts** - ledger ruled, citations, anchors, rules and keepers applied, the
 amend committed. Every agent below reads the harvested tree; none starts beside the harvester.
 
 Spawn ONE `targeted-reviewer` instance (`.claude/agents/targeted-reviewer.md`) over the full
@@ -32,12 +32,12 @@ diff range. It produces a map, not findings:
   ordering dependency, a semantics change) and file:line.
 - **Blind spots** - what the diff does NOT show: consumers in other directories, generated
   files, configs, platform arms the change can break without touching.
-- **The REVIEW.md binding set** - the `skills/internal/make_pr.md` step-0a walk over the changed set.
+- **The REVIEW.md binding set** - the walk of `skills/internal/make_pr.md`'s REVIEW audit row over the changed set.
 
 Grounding is context, not authority: a later agent that finds the code disagreeing with the
 grounding believes the code.
 
-## Phase 1 - derive dimensions (orchestrator, no agent)
+## Derive dimensions (orchestrator, no agent)
 
 From the grounding, derive 3-6 surfacing dimensions. Each names a **specific risk this change
 introduces**, in the change's own vocabulary - the dimension tells the surfacer WHERE to focus;
@@ -51,13 +51,13 @@ the surfacer decides WHAT to find.
   expected defect ("X round-trips through Y - check the truncation") has already decided WHAT
   to find; that anchoring is how a surfacer misses the defect NEXT to the predicted one.
 
-## Phase 2 - surfacing (parallel agents)
+## Surfacing (parallel agents)
 
 Before the spawn message, launch the woodpecker (`skills/internal/woodpecker.md`) in a
 background Bash - one round of the external codex reviewer over the arc, pinned at the
 tip sha (on an uncommitted-work round the working tree stays outside its view - it
 reviews the committed arc only). It outlives the surfacers, so launch it first and
-harvest when they return. Its P-ranked findings enter Phase 3 as hypotheses like any
+harvest when they return. Its P-ranked findings enter the proving phase as hypotheses like any
 surfacer's; the damper in the skill decides whether any later round re-arms it.
 
 Spawn in ONE message, all as `targeted-reviewer` instances unless named otherwise:
@@ -86,7 +86,7 @@ Spawn in ONE message, all as `targeted-reviewer` instances unless named otherwis
 Findings come back as: `file:line`, the concern, the evidence (quoted code), severity
 (`bug` / `concern` / `suggestion` / `nitpick`) and whether it should block.
 
-## Phase 3 - proving (one agent)
+## Proving (one agent)
 
 First a mechanical dedupe by the orchestrator: same location + same concern from different
 surfacers -> keep the strongest-evidence copy. Then spawn ONE prover (a `targeted-reviewer`
@@ -116,16 +116,16 @@ Post-gates on survivors: **scope** (a finding on unchanged code is valid only wh
 made it wrong - otherwise reject); **style** (style findings with no codebase-backed convention
 behind them are personal preference - reject); **severity recalibration** per the gate results.
 
-Auditor findings ride through differently: **VIOLATED** verdicts take gate 2 (fresh-read the
+Auditor findings ride through differently: **VIOLATED** verdicts take the observation gate (fresh-read the
 cited lines against the quoted rule); **UNPROVEN** verdicts bypass the gates - they are
 requests for evidence (a suite run, a platform check, a stated claim), not hypotheses, and
 reach the report as their own section; **SELF-REVIEW** findings pass through as checklist
 defects. The tdd-auditor's **UNTESTED**, **RETUNED** and **WEAKENED** verdicts pass through
 as coverage defects, not hypotheses - they reach the report as their own section. The
-dupe-auditor's **DUPLICATE** verdicts take gate 2 (fresh-read both bodies against the claimed
+dupe-auditor's **DUPLICATE** verdicts take the observation gate (fresh-read both bodies against the claimed
 difference) and pass as defects; its **TEMPLATABLE** verdicts enter as `concern` hypotheses.
 
-## Phase 4 - report, then fix
+## Report, then fix
 
 The report, in the conversation (not a file): confirmed findings ranked most-severe first,
 each with `file:line`, the evidence, and one line of gate trail (what was checked that failed

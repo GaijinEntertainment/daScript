@@ -3,7 +3,7 @@ options stack = 524288   // every dasLLAMA program root takes this budget (optio
 options indenting = 4
 options _dasllama_internal = true
 
-// fetch_models — the fetch/verify driver over the provenance view (BRINGUP.md §2). The data
+// fetch_models — the fetch/verify driver over the provenance view (BRINGUP.md, Models). The data
 // lives in model_specs.das (the model-set table) and profile_common's asr_catalog;
 // models_provenance renders both, and the walk takes the test fixtures (test_fixtures) beside
 // them. Per carrier: the exact HF source (revision-pinned where

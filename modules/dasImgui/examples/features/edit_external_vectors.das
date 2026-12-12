@@ -6,7 +6,7 @@ require imgui/imgui_harness
 require daslib/safe_addr
 
 // =============================================================================
-// FEATURE: edit_external_vectors — [edit_widget] vector overloads (boost §3.7).
+// FEATURE: edit_external_vectors — [edit_widget] vector overloads.
 // SHOWS:   edit_slider_*2/3/4, edit_drag_*2/3/4, edit_input_*2/3/4 for both
 //          float and int. Each Tn? pointer is reinterpret-cast to T? at the
 //          ImGui call (Slider* / Drag* / Input* family take a single T*).

@@ -1,18 +1,18 @@
 # daslib architecture notes
 
-Design rationale not evident in code; numbered module sections are anchored to symbols.
+Design rationale not evident in code; module sections are anchored to symbols.
 
 Companion documents carry separate concerns.
-- `ARCHITECTURE_LINT.md` - sec. 1-3: perf_lint, lint_config, lint; `ARCHITECTURE_STYLE_LINT.md` - sec. 4: style_lint.
-- `ARCHITECTURE_EMIT.md` - sec. 5-6: aot_cpp, aot_standalone; `ARCHITECTURE_SHADER.md` - sec. 7, 28-29: flatten, the shader rails, kernel class retirement, fp4_cvt.
-- `ARCHITECTURE_CAPI.md` - sec. 30: c_api_header, the C surface both backends emit.
+- `ARCHITECTURE_LINT.md` - perf_lint, lint_config, lint; `ARCHITECTURE_STYLE_LINT.md` - style_lint.
+- `ARCHITECTURE_EMIT.md` - aot_cpp, aot_standalone; `ARCHITECTURE_SHADER.md` - flatten, the shader rails, kernel class retirement, fp4_cvt.
+- `ARCHITECTURE_CAPI.md` - c_api_header, the C surface both backends emit.
 - `ARCHITECTURE_LINQ.md` - the in-memory linq family (linq, linq_boost, linq_das); `ARCHITECTURE_LINQ_FOLD.md` - the `_fold` splice kernel, `ARCHITECTURE_LINQ_FOLD_SOURCES.md` - its array, decs, json, table and sql adapters; `ARCHITECTURE_SQL_LINQ.md` - sql_linq and sql_migrate.
-- `ARCHITECTURE_CURSOR.md` - sec. 40: ast_cursor, the cursor module the LSP and MCP navigation tools share.
-- `ARCHITECTURE_SYNTAX.md` - sec. 42: the raw assignment spellings, the formatter / printer / builtin sides of the lexer, parser and inference pairs.
-- `ARCHITECTURE_REGEX.md` - sec. 23: regex, the backtracking matcher and its captures.
-- `ARCHITECTURE_MEMORY.md` - sec. 43: runtime memory snapshots; `ARCHITECTURE_RST.md` - sec. 44: rst_comment, the `//!` reader's require closure.
+- `ARCHITECTURE_CURSOR.md` - ast_cursor, the cursor module the LSP and MCP navigation tools share.
+- `ARCHITECTURE_SYNTAX.md` - the raw assignment spellings, the formatter / printer / builtin sides of the lexer, parser and inference pairs.
+- `ARCHITECTURE_REGEX.md` - regex, the backtracking matcher and its captures.
+- `ARCHITECTURE_MEMORY.md` - runtime memory snapshots; `ARCHITECTURE_RST.md` - rst_comment, the `//!` reader's require closure.
 
-## 8. ast_verify {#ast-verify}
+## ast_verify {#ast-verify}
 
 - **One node set answers two opposite questions**: a node reached TWICE has two parents
   (broken unique ownership); a gc-owned node reached ZERO times sits in a slot no visitor
@@ -50,7 +50,7 @@ Companion documents carry separate concerns.
   `ExprMakeVariant` field `value` - infer's `visitMakeVariantField` (`ast_infer_type_make.cpp`)
   rejects a missing value for a case with a type; a case declared without one carries none.
 
-## 10. templates_boost
+## templates_boost
 
 - **A `Template`'s substitution tables are freed once, by whichever mechanism the local
   declares** - `var inscope rules` finalizes at scope exit; a plain `var rules` does not and
@@ -68,7 +68,7 @@ Companion documents carry separate concerns.
   `carry_tag_safe_flags` copies the parser's unsafe-wrap flags across `$c` substitution or
   the safety is lost where the result lands.
 
-## 18. dupe_detect
+## dupe_detect
 
 - **A run is unextractable when its meaning depends on the scope around it** - the gate
   counts `unsafe`-authorized operations, `assume` aliases, `defer` (lowered away), and
@@ -77,14 +77,14 @@ Companion documents carry separate concerns.
   read `.at` off the node; `ExprConst*` re-enters the base pre-visit hook and the second
   entry pushes a `-1` marker - lose it and every preorder interval is wrong.
 
-## 19. only_nttp
+## only_nttp
 
 - **C++ mirror pair**: `only_nttp`'s `moreFlags2.nttp` read <-> `ExternalFnInline`'s
   `this->nttp = true` (`include/daScript/ast/ast_interop.h`), plus the positional
   `MoreFunctionFlags2` argNames list (`src/builtin/module_builtin_ast_flags.cpp`) that
   gives the bit its daslang name. Nothing fails when one side moves alone.
 
-## 20. interfaces
+## interfaces
 
 - **The implements-marker IS the generated getter field** - `is`/`as`/`?as` key purely on
   its presence; parent interfaces get their own deduped getter fields.
@@ -96,22 +96,22 @@ Companion documents carry separate concerns.
   keeps the cast and the store verbatim. Caching into anything the caller owns by const
   VALUE would not survive this.
 
-## 21. flat_hash_table
+## flat_hash_table
 
 - **`hashes[i]` is the slot state** - 0 never-used (probe stops), 1 tombstone (probe
   continues), above 1 live; a hash function that can return 0 or 1 loses entries silently.
 
-## 22. coverage
+## coverage
 
 - **Instrumentation is `generated`** (lint-invisible, inliner-safe) and asserts become
   verify so their spliced counters survive release.
 
-## 24. debugger
+## debugger
 
 - **`g_installed_agents` is the GC root for every installed agent** - the C++ adapter holds
   a raw classPtr the das GC cannot see.
 
-### 24.1 Debugger readiness query {#debugger-readiness-query}
+### Debugger readiness query {#debugger-readiness-query}
 
 - **Non-allocation debug-agent callbacks and cross-context invocations share the debug-agent
   context mutex** - callbacks can run on debuggee or debugger worker threads, while pinvokes can
@@ -140,7 +140,7 @@ Companion documents carry separate concerns.
   stop inside the compiler. The call itself is gone from the program: a debugger that must stop
   there launches with `-no-optimization` (the DAP bridge's `optimize=false`).
 
-### 24.2 Debugger worker startup {#debugger-worker-startup}
+### Debugger worker startup {#debugger-worker-startup}
 
 - **The statement-debugger worker executes its lambda only after the source context reaches
   `onSimulateContext`** - its cloned context shares the finalized SimNode graph, so executing the
@@ -151,12 +151,12 @@ Companion documents carry separate concerns.
   than blocking the source thread that must deliver the first worker's readiness notification.
   Destroying that source context cancels the pending worker so its raw identity cannot outlive it.
 
-### 24.3 Statement breakpoint lookup {#statement-breakpoint-lookup}
+### Statement breakpoint lookup {#statement-breakpoint-lookup}
 
 - **Statement stepping releases a breakpoint table borrow before entering the stopped command
   pump** - requests handled while stopped may replace that table entry.
 
-## 25. typemacro_boost {#typemacro-boost}
+## typemacro_boost {#typemacro-boost}
 
 - **The parser does not run annotation `apply` for macro-added functions** - the add/erase
   pair in `tsi_stamp_methods` IS the trigger, not bookkeeping.
@@ -168,28 +168,28 @@ Companion documents carry separate concerns.
   first, where the first name seen wins; a slot the surviving concrete parent declares keeps the
   parser's `cast<auto>` init (the parent's slot type binds it), and a slot only the cut chain declared - an override at any template level, the finalizer - drops it, as infer does on a parentless class.
 
-## 26. constant_expression
+## constant_expression
 
 - **The generated specialization is called through `__::`** - a plain name resolves in the
   call site's DEFINING module, where it does not exist.
 
-## 27. toml
+## toml
 
 - **The writer is hand-rolled because the builtins do not round-trip** (`\v`, raw 0x7f,
   float exponent thresholds); a value scan that runs into a bare-key char rewinds and
   re-lexes as a key.
 
-## 30. archive
+## archive
 
 - **`MemSerializer.write` grows capacity eagerly** because under a very_safe_context each
   doubling generation is abandoned, not reused; no alias into `data` survives a write.
 
-## 31. json
+## json
 
 - **`is_json_white_space` is deliberately not the shared `is_white_space`** - RFC 8259
   admits exactly space/tab/CR/LF.
 
-## 32. jsonrpc
+## jsonrpc
 
 - **Parsing a request is a SCOPE, not a value.** `ParsedRequest.params` is a borrowed view
   into the parse tree, so the tree has to outlive the handler and cannot be freed inside the
@@ -204,18 +204,18 @@ Companion documents carry separate concerns.
   into strings, so `parse_response` / `parse_response_batch` free their own tree before
   returning.
 
-## 34. fio
+## fio
 
 - **The glob matcher follows POSIX fnmatch on degenerate patterns** (unterminated `[`, `]`
   as first class member, `**/` slash rules) - conformance, not quirks.
 
-## 35. decs
+## decs
 
 - **Component finalizers are lambdas over the component's own untyped storage** - deleting
   the lambda IS the finalization event; capacity checks compare the highest allocated value
   (`base + count - 1`), not the exclusive end.
 
-## 36. builtin
+## builtin
 
 - **`_table_index_and_init` exists for infer's `default_init_containers` rewrite of
   non-store `tab[key]`** - it has no daslib call site and is not dead.
@@ -224,7 +224,7 @@ Companion documents carry separate concerns.
   beside it admits only the element types the das sort can hold by value
   (`src/builtin/ARCHITECTURE_SORT.md#sort-inline-under-jit`).
 
-## 37. tune {#tune-shells-module-exists}
+## tune {#tune-shells-module-exists}
 
 - **Every tune annotation - `[tune]`, `[tuned]`, `[tune_perm]`, `[tune_scope]`, `[tune_policy]`,
   `[llvm_code]` - registers HERE and nowhere else, as a shell that forwards to the framework in
@@ -251,16 +251,16 @@ Companion documents carry separate concerns.
   host that never registered the witness still runs the JIT through the LLVM library, and the
   group would switch it off.
 
-## 38. cross_context
+## cross_context
 
 - **A function reached by name in the context `macro_context_of` answers is `[export]`ed, a pair
   with `Program::markMacroSymbolUse` (`src/ast/ast_export.cpp`), whose roots are `exports`, `init`,
   `shutdown` and `macroInit` - every other function is dropped from the macro context.** Nothing
   fails when one side moves alone: the tests name an `[export]`ed function, so a narrower or wider
-  C++ root set passes them. The module itself is not the caller's dependency (`src/ast/ARCHITECTURE.md`
-  sec.3): its macro context is the caller's only handle on it.
+  C++ root set passes them. The module itself is not the caller's dependency (`src/ast/ARCHITECTURE.md#require-after-walk`):
+  its macro context is the caller's only handle on it.
 
-## 39. ast
+## ast
 
 - **Every `[macro_interface]` hook's `args` in `ast.das` is `var` because its C++ twin takes
   `AnnotationArgumentList &`: `FunctionAnnotation`, `StructureAnnotation` and
@@ -273,7 +273,7 @@ Companion documents carry separate concerns.
   reference with every suite green. `progArgs` (the program's `options`), `simulate` and the
   `aot*` hooks stay const on both sides.
 
-## 40. Package release symbols {#package-release-symbols}
+## Package release symbols {#package-release-symbols}
 
 `daspkg.das:release_include_symbols` sets `ReleaseSpec.include_symbols`.
 `utils/daspkg/commands.das` consumes that field: the native release copies Windows
@@ -281,11 +281,11 @@ PDBs, while `cmd_release_wasm` passes it to `release_one_wasm_app` to retain DWA
 logical frames and the emcc symbol map. The manifest contract and these release
 implementations describe the same option. `daspkg.das:WASM_HOST_GPU_MODULES`, the list `release_wasm_disable_host_gpu_modules` disables, names four folders under `modules/` (`dasVulkan`, `dasCUDA`, `dasMetal`, `dasAccelerate`): `--disable-module` matches a module by its folder name, so a renamed folder leaves its entry disabling nothing (`test_wasm_host_gpu_modules_exist`, `utils/daspkg/test_daspkg_manifest.das`). `daspkg.das:release_disable_module` fills `ReleaseSpec.disabled_modules`, and `utils/daspkg/commands.das` consumes it: `release_disable_args` turns the list into the `--disable-module` flags of the native exe, each companion and the tuner, and `wasm_release_disabled_modules` adds it to the wasm cross-compile's list (`test_cmd_release_disable_module`, `test_release_disable_args`, `utils/daspkg/test_daspkg_release.das`).
 
-## 41. ast_boost
+## ast_boost
 
 - **C++ mirror pair**: `table_key_storage_base_type` / `peel_distinct` <-> `TypeDecl::getR2VType` and `TypeDecl::isTableKeyType` (`src/ast/ast_typedecl.cpp`), the key-node rule in `src/ast/ast_simulate.cpp`: a table key is stored and hashed as its base type under every distinct level, a handled key as its value type, and the JIT emitters (`modules/dasLLVM/daslib/llvm_jit.das`, `llvm_exe.das`, `llvm_jit_plan.das`) read the daslib twin. Nothing in the default suite fails when one side moves alone (the JIT lane needs `DAS_LLVM_DISABLED=OFF`); `tests/language/distinct.das` under `-jit` is the check.
 
-## 42. just_in_time
+## just_in_time
 
 - **`getDefaultJitDriver` (`src/ast/ast_parse.cpp`, repo root) names this module by
   `JIT_DRIVER_MODULE` and resolves it as `daslib/just_in_time`.** The file or its `module` line

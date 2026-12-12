@@ -119,7 +119,7 @@ tier, not the backend serving it. The roles:
   on the driver alike (its `serves` answer to their lane policy is no); the vision chains serve both lanes with the q8 image as the policy's default (the f32 tile's cost), where Metal's prefer the file's planes. Likewise the
   non-causal media span: Metal serves it through `AttnArgs.uend` - including the FUSED image turn
   (head + media rows + tail as ONE eval, the per-query mask through `AttnArgs.ulo`); the Vulkan
-  resident prefill fails span evals by name (`RdecPass.span`, `followup_general.md` #23) and registers
+  resident prefill fails span evals by name (`RdecPass.span`) and registers
   the split-span capability (`register_prefill_override_split_span`), so `eval_embd_span_` keeps
   the three-eval splice while vulkan is the active override. The qwen mrope quantum is a causal body
   whose span rows rope on the grid map, through a second capability seat (`register_prefill_override_mrope_tables`): Metal's

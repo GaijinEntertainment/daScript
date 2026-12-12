@@ -1,6 +1,6 @@
 # daslib architecture notes - emission: AOT C++, standalone contexts, the text shader emitters' shared rail
 
-Companion to `ARCHITECTURE.md` in this folder; section numbers are unique across the family.
+Companion to `ARCHITECTURE.md` in this folder.
 
 ## shader_emit_common {#shader-emit-common}
 
@@ -28,7 +28,7 @@ Companion to `ARCHITECTURE.md` in this folder; section numbers are unique across
   twin's output; `spirv_emit`, which keys a call by its node, reads the direct form with its own
   `direct_self_method`.
 
-## 5. aot_cpp
+## aot_cpp
 
 - **`addr()` of a block local erases its type**: `preVisitExprRef2Ptr` writes
   `das_ref(__context__, <expr>)` and the address goes on as `void *`, and a block literal is
@@ -143,7 +143,7 @@ Companion to `ARCHITECTURE.md` in this folder; section numbers are unique across
   `das_invoke*_wide`, the `debug` arm with `das_debug_value`, `GetFunctionInfo` with
   `FunctionInfo::wide`. `include/daScript/simulate/ARCHITECTURE_WIDE_VECTORS.md#wide-aot`.
 
-## 6. aot_standalone
+## aot_standalone
 
 - **The entry module's structures are visited SORTED.** `visitModule` takes `sortStructures`,
   which runs `topoSortStructures` so a by-value field's structure is complete before the structure
@@ -266,7 +266,7 @@ Companion to `ARCHITECTURE.md` in this folder; section numbers are unique across
   their code for nothing. The pruned modules (`compile time only, not linked`) get no
   `aotRequire` include and no registration.
   `standaloneModuleRegistration` orders the C++ subset and ranks it: `DEFAULT_MODULE_ORDER`
-  first (the pair it mirrors is recorded in sec. 5), then the rest dependencies-first, ranked
+  first (the pair it mirrors is recorded in the aot_cpp section), then the rest dependencies-first, ranked
   by dependency depth. Each generated TU emits its list as a `StandaloneModule` table added to
   the process-wide list before main, and the context class takes `StandaloneModuleScope`
   (`include/daScript/simulate/standalone_modules.h`, inline so every TU shares one copy) as

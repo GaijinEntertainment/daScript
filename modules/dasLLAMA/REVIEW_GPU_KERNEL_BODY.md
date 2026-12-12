@@ -1,8 +1,8 @@
 # dasLLAMA GPU Kernel Body Code Review Checklist
 
-**Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture
-docs: `ARCHITECTURE_GPU.md`, `ARCHITECTURE_GPU_RACE_SHAPES.md`,
-`ARCHITECTURE_GPU_PREFILL_WINDOW.md`. Planned work: `followup_metal.md`, `followup_vulkan.md`.
+**Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture docs:
+`ARCHITECTURE_GPU.md`, `ARCHITECTURE_GPU_RACE_SHAPES.md`, `ARCHITECTURE_GPU_PREFILL_WINDOW.md`. Planned work:
+the `followup_<theme>.md` files beside this file.
 
 **A kernel body that emits a function pointer or a vtable into the shader is a defect - splice
 the choice at compile time instead.** A `class template` / `def abstract` / `def override`

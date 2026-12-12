@@ -1,8 +1,7 @@
 # dasLLAMA tests - Kernel Cells Code Review Checklist
 
-**Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture
-docs: `../ARCHITECTURE_GPU.md`, `../ARCHITECTURE_CPU_KERNELS.md`. Planned work:
-`../followup_general.md`, `../followup_vulkan.md`, `../followup_metal.md`.
+**Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture docs:
+`../ARCHITECTURE_GPU.md`, `../ARCHITECTURE_CPU_KERNELS.md`. Planned work: the `../followup_<theme>.md` files.
 
 Terms this checklist does not define are as `REVIEW.md` (beside this file) defines them.
 

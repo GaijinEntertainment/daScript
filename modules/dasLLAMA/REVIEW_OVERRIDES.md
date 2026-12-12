@@ -1,7 +1,7 @@
 # dasLLAMA Hooks, Overrides and Lane Pins Code Review Checklist
 
-**Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture
-doc: `ARCHITECTURE.md`. Planned work: `followup_general.md`.
+**Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture doc:
+`ARCHITECTURE.md`. Planned work: the `followup_<theme>.md` files beside this file.
 
 **A diff that adds or changes a function in a `dasllama/` file that performs work through a hook
 another module registers makes it run its own CPU code for that work when the hook is unset or,
@@ -48,3 +48,12 @@ q8 or the float path - in a file under `dasllama/` or `harness/`, outside the bo
 `set_*_q8` setter, is followed at once by a `defer()` calling its `reset_*_q8` twin.** A q8 lane
 choice still set after its caller returns silently changes the lane of the next model the process
 loads.
+
+**A diff that pins the CPU kernel backend - `pin_kernel_backend`, `select_kernel_backend`, or
+`DASLLAMA_PIN_BACKEND` - pins it before the load it governs.** The loader repacks weights into the pinned
+backend's layout, so a pin set after the load never reaches them.
+
+**A diff that adds or changes a CPU kernel-backend pin path makes the run refuse or skip when
+`kernel_backend_pin_refusal` names a reason - a backend the box has not registered, a batch-only backend, or
+one the box cannot run - never fall through to the default.** A misspelled pin that falls through measures the
+default backend under the pinned one's name.

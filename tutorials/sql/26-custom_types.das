@@ -191,7 +191,7 @@ def main() {
 //
 // @sql_as(type<P>) per-field override. Picks a specific primitive-returning
 // overload for ONE column when multiple adapter shapes exist for the same
-// type. Lock 8 in API_REWORK §29 specifies the shape; ships when a user
+// type. Ships when a user
 // files an issue (the 95% case is one adapter per type).
 //
 //     [sql_table(name = "Meetings")]

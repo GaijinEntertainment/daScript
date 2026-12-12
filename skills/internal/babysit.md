@@ -11,11 +11,11 @@ tip with unresolved threads, `4` the tip conflicts with its base (GitHub's `merg
 false), `5` nothing actionable within the timeout, `6` CI green with no review of the tip
 (below). Run it BARE in the
 background, never piped - a pipeline reports the last command's exit code, and the exit code
-IS the verdict. A lane red on master, with its control posted on the PR (Section 2), is passed
+IS the verdict. A lane red on master, with its control posted on the PR (see *CI red*), is passed
 as `--ignore "<check name>"` (repeatable) so the watch keeps reporting the lanes that are the
 PR's. When GitHub changes, fix the tool, not this file.
 
-## 0. Stop rule
+## Stop rule
 
 **The last round is a round that changed nothing.** The loop exits at the first round you
 close without pushing: Copilot's latest review targets the current tip
@@ -47,7 +47,7 @@ limit leaves no review, no comment and no request on the PR, so the missing revi
 only signal. Report the green tip and the missing review to the user; the merge is the
 user's call, never yours.
 
-## 1. The loop
+## The loop
 
 **The session babysits the build; the user does not babysit the session.** A verified fix is
 committed and pushed immediately. "Batch fixes into one push" means: fix every *distinct*
@@ -58,12 +58,12 @@ everything. Two consecutive "still waiting" updates mean the loop stalled - act.
 **Iterate against Copilot (~5 min), not the CI matrix (~30 min)** - never sit through a full
 matrix between rounds.
 
-1. Tip unreviewed and no unresolved threads from the prior round -> re-request (Section 4).
+1. Tip unreviewed and no unresolved threads from the prior round -> re-request (see *Re-request*).
 2. ~5 min later, triage every comment and apply its disposition per `review_triage.md`.
 3. If fixes changed the branch, run focused gates for the affected surface and push.
-4. Reply to and resolve every thread of that round (Section 3).
+4. Reply to and resolve every thread of that round (see *Fix, reply, resolve*).
 5. Pushed a new tip -> re-request now. No push -> the existing review already covers the tip.
-6. Repeat until Section 0 holds; **only then** wait for CI green and merge.
+6. Repeat until the stop rule holds; **only then** wait for CI green and merge.
 
 **A push in the loop lints what the round changed, not the branch**: MCP `lint` (or
 `daslang daslib/perf_lint.das -- <file>`) on each `.das` the round touched, plus the
@@ -93,12 +93,12 @@ the first round, not after Copilot has reviewed a tip that cannot merge.
 is never one of those. A detached `workflow_dispatch` run has no PR association, so the tool
 cannot see it - poll that one with `gh run view <runID> --json jobs`.
 
-## 2. CI red
+## CI red
 
 1. Infra or real? A runner "shutdown signal" / "operation was canceled" with **no `error:`
    line** in the log is a reclaimed runner: nothing to fix, and a fresh push supersedes it.
 2. `gh pr checks <PR>` gives the URL; `gh run view <runID> --log-failed` the log.
-3. Fix policy is Step 2 of `skills/internal/make_pr.md`: own change -> fix; obvious
+3. Fix policy is the Tests row of `skills/internal/make_pr.md`: own change -> fix; obvious
    pre-existing -> fix; non-obvious pre-existing -> ask the user.
 4. Reproduce the lane locally when practical, run focused gates for the changed surface plus
    the pre-push lint gate (a subset run, not the full preflight); CI is the authoritative
@@ -112,7 +112,7 @@ only three hours later. Cancel the run (`gh run cancel`), then `gh run rerun <ru
 once it reports completed; a rerun cannot be issued while any lane is still running. A second
 hang on the same tip is real: reproduce it, `skills/internal/wsl_ci_repro.md`.
 
-## 3. Fix, reply, resolve
+## Fix, reply, resolve
 
 Fetch comments with `gh api repos/<owner>/<repo>/pulls/<PR>/comments` (id, path, line, body).
 Verdict, disposition, and what the user is asked versus told are all `review_triage.md`'s.
@@ -134,7 +134,7 @@ accept states what changed and why; a reject's content is `review_triage.md`'s.
 closes them. **Resolve every thread you replied on, rejections included** - GitHub collapses
 resolved threads, so the human scrolls past only what still needs action.
 
-## 4. Re-request
+## Re-request
 
 **Reply to and resolve every prior thread BEFORE re-requesting.** Then any thread still open
 after the next review is unambiguously new; otherwise a stale comment from a superseded
@@ -148,4 +148,4 @@ Requests, then blocks until something needs action. A review on an older SHA nev
 the round. If the round produced no push, do not re-request merely because threads got
 resolved - the trigger is a changed tip.
 
-Zero new comments = Copilot is done; the merge gate stays Section 0's.
+Zero new comments = Copilot is done; the merge gate stays the stop rule's.

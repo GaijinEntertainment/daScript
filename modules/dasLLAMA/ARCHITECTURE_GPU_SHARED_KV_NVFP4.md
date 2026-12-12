@@ -57,7 +57,7 @@ scores two tiles of sixteen keys of a 256-key chunk through the block-scaled pro
 row of the product, a lane holding rows g and g + 8, and the slab's heads are its first columns. A lane's fragment words
 are the K row's quant words as stored (`nv4_k_quants`) and its scale word the chunk's group's last word
 (`nv4_k_scales`), so a score decodes no quant. The product scores a key in a fraction of the float sum's instructions,
-and a Qwen4 model reads the same perplexity under either query (`PERF_LEDGER.md`).
+and a Qwen4 model reads the same perplexity under either query.
 
 **Every other row keeps the query float: a model not trained under the cache, a head off the 64 lattice, the two-head
 slab, the sink row, a home with no such product.** A quantized query adds the codec's noise to every score a second
@@ -65,7 +65,7 @@ time: a Qwen4 model reads no change, and Llama-3.2-1B, served under nvfp4 by an 
 stamps (`DaAttnT` under `KVNV4` alone) a byte's two nibbles become two floats (`nv4_pair`), which the CUDA leaves
 override with the card's e2m1-to-half convert (`cvt_e2m1x2_f16x2`), one convert a byte; a K score is the float sum
 of query times quant, kept a sub-block, since each has a scale of its own, and both scales multiply in once a unit. On
-an RTX 5060 Ti (`harness/cuda_attn_kv_lab.das`; `PERF_LEDGER.md`, the 2026-12-08 zen2 entry on the nvfp4 K/V mirror),
+an RTX 5060 Ti (`harness/cuda_attn_kv_lab.das`),
 with the convert that sum is faster than the packed integer dot the q8_0 and tq4 arms score with, and decoded in
 arithmetic it is slower. The two forms are stamps of their own: on that card one stamp carrying both scores its float
 path slower at a head of 256.

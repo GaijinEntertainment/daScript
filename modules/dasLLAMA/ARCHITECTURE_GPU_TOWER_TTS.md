@@ -26,8 +26,8 @@ device buffer's allocation, upload and readback, a zero fill and the chain's one
 primitives (`rail_tts_alloc`, `rail_tts_put`, `rail_tts_take`, `rail_zero`, `rail_tts_shot`). The CUDA home's
 shot launches in plain stream order, programmatic dependent launch off for its launches alone
 (`set_cuda_tts_shot_pdl`, a race seam, lets the home's mode through): raced in one process, every family's
-synthesis runs slower under it (`PERF_LEDGER.md`, the CUDA speech seats' carveout and launch order). Three CUDA TTS stamp families compile without NVRTC's fast math (`[cuda_kernel(fastmath = false)]`, `modules/dasCUDA/ARCHITECTURE_EMIT.md`) - the tanh GELU, the harmonic source's noise draw and sines, and the Pocket row GEMV with its stored members -
-so their transcendentals and quotients round as the other homes' and the speech cells hold the other homes' bars; every other stamp, the f32 tile GEMM and tower row kernels a seat launches included, keeps it (`PERF_LEDGER.md`, the CUDA speech stamps' exact math). The driver's
+synthesis runs slower under it. Three CUDA TTS stamp families compile without NVRTC's fast math (`[cuda_kernel(fastmath = false)]`, `modules/dasCUDA/ARCHITECTURE_EMIT.md`) - the tanh GELU, the harmonic source's noise draw and sines, and the Pocket row GEMV with its stored members -
+so their transcendentals and quotients round as the other homes' and the speech cells hold the other homes' bars; every other stamp, the f32 tile GEMM and tower row kernels a seat launches included, keeps it. The driver's
 slabs, scratch and voice slots are one home's at a time: a seat on another home's rail first runs the last
 home's forget (`ts_claim`).
 
@@ -37,7 +37,7 @@ question has no generic default, so a rail that does not answer it does not comp
 dispatch (`rail_pt`, a `RailProfRole.tts_*` role) ends a stamp: the span since the stamp before it, charged to the
 mark's role. The Vulkan rail reads the span off its timestamp query pool; the CUDA rail off timed events on the rail's
 stream, so a span is stream time and would count a gap the host leaves between launches - the host runs ahead of
-the device on all but a few of a shot's stamps (`PERF_LEDGER.md`, the CUDA speech seats' carveout and launch order),
+the device on all but a few of a shot's stamps,
 so the spans read as the device's; the Metal rail runs a command buffer a mark, committed and waited, and reads its
 GPU start-to-end time. A home says once a process, at its first profiled shot, how the ledger changes that shot
 (`rail_prof_say`), and its forget drops the last report (`rail_prof_forget`), so a swapped model reads none. After

@@ -21,7 +21,7 @@ The MCP server exposes the entire pipeline. Both tools shell out to `daslang uti
 | `export_corpus` | Scan paths/dirs/globs, parse each `.das` file, write a `corpus.json` |
 | `detect_duplicates` | Compare candidate file(s) against a `corpus.json`, return per-candidate matches |
 
-### Step 1 - build a corpus
+### Build a corpus
 
 ```
 mcp__daslang__export_corpus(paths="daslib,utils,tests", out="corpus.json")
@@ -48,7 +48,7 @@ Envelope:
 
 `stdout` carries the subprocess's per-file diagnostics - including which `.das` files were skipped because they contain `expect ` directives (intentionally-broken fixtures, not part of the corpus). Detailed counts (files scanned/skipped, records written) live in `stdout`, not in structured fields, since the wrapper now subprocesses `detect-dupe --export-functions`.
 
-### Step 2 - query against a candidate
+### Query against a candidate
 
 ```
 mcp__daslang__detect_duplicates(

@@ -4,7 +4,7 @@ The store (and, in later slices, the HTTP surface) behind dasllama.io: community
 sidecars are the product, bench-record measurements are the community bonus riding along.
 The checklist for every change here is `REVIEW.md`.
 
-## 1. Layout
+## Layout
 
 - `main.das` - the launcher (clargs -> config -> `init`/`update`/`shutdown` lifecycle, GC loop).
 - `ladder_config.das` - config schema + the defaults < toml < CLI merge (`dasllama-ladder.toml`).
@@ -21,7 +21,7 @@ The checklist for every change here is `REVIEW.md`.
 
 The anatomy mirrors `utils/internal/dasweb-playground`.
 
-### 1.1 Routes
+### Routes
 
 Public (proxied by `caddy.snippet`): `GET /api/versions`, `GET /api/runs[?version=N]` (the
 board: every run's filter columns plus its `pp512`/`tg128`/`tg128b4` cells, `cpu` label and
@@ -43,7 +43,7 @@ loopback-`Host` requirement refuses DNS rebinding (a rebound hostname would sati
 Origin-equals-Host check but still send its own non-loopback `Host`). The `box` query value
 must be percent-encoded - box strings carry `|`, `,` and spaces.
 
-## 2. Data model
+## Data model
 
 Three tables, one migration stream (`ladder_migration_*`):
 
@@ -67,7 +67,7 @@ Three tables, one migration stream (`ladder_migration_*`):
   das run), so an asr/tts submission lands its audio cells under the same rule as an LLM one. Identity per `modules/dasLLAMA/METHODOLOGY.md`
   is (`Gguf`, `Box`, `Engine`, `Backend`, `Flavor`, `Workload`); official imports replace on
   it, community rows append.
-- `annotations` - the `annotations.json` entries carrying `held` (the ledger row that keeps a model
+- `annotations` - the `annotations.json` entries carrying `held` (the reason that keeps a model
   off the board) or `void_clips`, replaced whole by every annotations import. `list_runs` - what
   `/api/runs` serves - leaves out every run of a held model on the hold's workload and box, whatever
   its engine (a reference whose das row is withheld pairs with nothing), and blanks a void's named
@@ -84,13 +84,13 @@ server-side before hashing and storage (`exchange_strip_private` - `provenance.b
 path-shaped value; the submitting client runs the same strip, so a clean upload round-trips
 byte-identical and dedups).
 
-## 3. Engine-free rule
+## Engine-free rule
 
 The service builds and runs without dasLLAMA, dasLLVM, or any model machinery - dasweb-1 has
 no GPU and no reason to compile an inference engine. `dasllama_exchange_schema` carries the same rule
 on its side (`modules/dasLLAMA/REVIEW.md`).
 
-## 4. Running the tests
+## Running the tests
 
 ```
 bin/Release/daslang.exe dastest/dastest.das -- --test utils/internal/dasllama-ladder/test_ladder_store.das
@@ -98,7 +98,7 @@ bin/Release/daslang.exe dastest/dastest.das -- --test utils/internal/dasllama-la
 
 Plain dastest - the same lane `extended_checks` runs the dasweb-playground suites in.
 
-## 5. The client side
+## The client side
 
 The consuming half lives with dasLLAMA: `modules/dasLLAMA/dasllama/dasllama_exchange.das`
 (boot-time sidecar lookup/apply as llvm_tune's scope resolver, the privacy-stripped submit
@@ -106,7 +106,7 @@ rails, the control-page surface), wired into `utils/dasllama-server` (the `/exch
 endpoints + `exchange_*` config keys) and `lcpp_bench --submit`. Partial re-race, the cross-box
 matrix and version diff are ledgered follow-ups.
 
-## 6. Deploy
+## Deploy
 
 Mirrors dasweb-playground: a `daspkg release` bundle, supervised by `systemd -> watchdog`,
 fronted by Caddy on the `dasllama.io` vhost. `dasllama-deploy.sh` is the box-side tool, run

@@ -121,16 +121,8 @@ here.
 An intermediate PR owes no number. It writes no board row, no site record, and no card
 for the site.
 
-- Measured anyway? The figures go in the PR body or a dated `PERF_LEDGER.md` entry, under
-  `modules/dasLLAMA/REVIEW_MEASUREMENT.md`'s naming rules - never a board row, a site
-  record or a card.
-- Made a cell change (REVIEW_MEASUREMENT's term) and measured nothing? The body says so in
-  one line and names the `modules/dasLLAMA/followup_general.md` row under which the release
-  re-mint re-measures the cell.
-- Every other duty `modules/dasLLAMA/REVIEW_MEASUREMENT.md` puts on an intermediate PR
-  still applies, the say-so lines included: a changed Metal kernel library,
-  `profile_common.das` or a module `lcpp_bench.das` requires says no fat-exe run was made; a
-  faster-route claim names its re-mint row; a newly reached route adds its spawned cell.
+- Measured anyway? The figures go in the PR body - never a board row, a site record or a
+  card.
 
 Quality rows - word error rate, UTMOS - are not profiling: the brief's quality-run rule
 decides them, and the full sweep over every model and lane the arc reaches is the final
@@ -151,7 +143,5 @@ capability box and GPU home the arc's change reaches. Beyond them it runs:
 - The tool suites the arc reaches:
   `./bin/daslang -jit dastest/dastest.das -- --test utils/dasllama-server`, and the same
   with `utils/dasllama-convert`.
-- Every figure the arc owes under `modules/dasLLAMA/REVIEW_MEASUREMENT.md`, on tuned
-  kernels, from every board box of the author's.
 - The speech rig's full sweep, where the arc changed what a model says
   (`modules/dasLLAMA/REVIEW_TTS.md`).

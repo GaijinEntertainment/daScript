@@ -5,7 +5,7 @@ Every night one box checks out master, builds it, runs every `[benchmark]` file 
 https://daslang.io/bench/ - a chart per benchmark arm over commits and a plain statement of what
 failed and what moved. Review rules: `REVIEW.md`.
 
-## 1. Layout
+## Layout
 
 - The tool is `utils/benchctl` - `run` benchmarks the tree into one run record, `report` turns
   every record into `data.json` with an exit code, and its database verbs (`insert`, `query`,
@@ -16,9 +16,9 @@ failed and what moved. Review rules: `REVIEW.md`.
   the viewer's markup into a host page's `#stand`. The same two files back daslang.io's
   `site/nightly.html` (repo root), whose stylesheet tokens they adopt through `var(--token,
   fallback)`. The folder's `REVIEW.md` is not copied to the box.
-- `stand.cmake` - one pass over the current tree, run by the `run_bench_stand` target (section 5); `caddy.snippet` is the public route.
+- `stand.cmake` - one pass over the current tree, run by the `run_bench_stand` target (*Running locally*); `caddy.snippet` is the public route.
 
-## 2. Data model
+## Data model
 
 Benchmark identity: `<file id>#<function>/<arm>` per lane, where the file id is the path under
 `benchmarks/` without `.das` (`core/hash/test02#builtin_table/insert/600000`, lane `interp`).
@@ -42,7 +42,7 @@ likewise believes the marker its program prints, not the exit code.
 `site/data.json` - `Dataset`: run summaries (with failures, skips, lane states), groups, series
 (columnar: `runs` indexes `Dataset.runs`, `ns`, `spread`).
 
-### 2.1 Reading the numbers
+### Reading the numbers
 
 The viewer marks what moved last night; a person decides what it means. A series moved when its
 latest point differs from the median of its previous five points (three at least; a series has
@@ -60,13 +60,13 @@ whichever two commits are actually in question.
 The page's filters - name, moved/slower/faster/failing, threshold, sort, range, lanes, group -
 live in its query string, so a link reopens the same view.
 
-### 2.2 Exit codes
+### Exit codes
 
 `run`: 0 when every file ran ok, 1 otherwise. `report`: 0 when the latest night is ok, 1 when it
 failed. `run --failed "<reason>"` benchmarks nothing: it writes the record of a night that could
 not run the suite (the driver's way to record a failed build) and exits 1.
 
-## 3. The box
+## The box
 
 `zen4` runs the night; `dasweb-1` (the daslang.io origin) only serves it. On zen4, cron runs
 `~/bench-stand/nightly.sh` at 03:00 box time over `~/bench-stand/{src,runs,site,logs}`: the script
@@ -77,7 +77,7 @@ RelWithDebInfo arms the C++ allocation tracker, whose exit-time report costs the
 `meta.json`, then runs `benchctl run` - or `run --failed` after a red build, so the night is recorded
 either way - then `report`, copies the viewer files from this folder's `site/`, writes `status.json`,
 and publishes. Its arguments go to `benchctl run`. Logs: `~/bench-stand/logs/<date>.log` and
-`build-<run_id>.log`. The script is box-local, not in the tree; `run_bench_stand` (section 5) is the
+`build-<run_id>.log`. The script is box-local, not in the tree; `run_bench_stand` (*Running locally*) is the
 same night as one cmake target for a box that builds in-tree.
 
 Publishing is two `rsync`s over ssh to `boris@dasweb-1`, `runs/` first and then `site/` with its
@@ -93,7 +93,7 @@ zen4 needs `llvm-22-dev` (apt.llvm.org carries it for bookworm; without it there
 `BENCH_STAND_ARGS` goes to `benchctl run` - `-DBENCH_STAND_ARGS="--filter core/math/ --repeat 1"` is
 a slice of a night. `BENCH_STAND_OUT` is where `runs/` and `site/` go (default `build/bench-stand`).
 
-## 4. Configuration - `utils/benchctl/suite.json`
+## Configuration - `utils/benchctl/suite.json`
 
 `root`, `exclude` (globs over the path under root; helper modules `_*.das` and `**/tests/**` by
 default), `lanes` (`interp`, `jit`), `lane_excludes` (per lane, glob -> the reason those files do
@@ -101,7 +101,7 @@ not run in it), `repeat` (dastest `--count`), `timeout_seconds` per file, and `f
 `timeout_seconds` or a `skip` with its reason. A skipped file is listed on the site every night, so a skip is visible debt; an override
 naming a file that no longer exists is an error.
 
-## 5. Running locally
+## Running locally
 
 ```sh
 cmake -B build -DBENCH_STAND_ARGS="--filter core/math/ --repeat 1"

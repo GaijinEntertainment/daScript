@@ -105,8 +105,8 @@ as the element walk rounds it; the scale keeps the element walk, since a scalar 
 ahead of the multiply would not. Against the synchronous copy the three forms take the vision
 tower's bidirectional h128 tile at 4096 rows to a little over half its time, bit-identical, the
 prefetch worth most of it, the register A tile the next part (it keeps the tile at three blocks
-an SM where the prefetch alone sits at two), the packed forms the rest; the reading is the vision
-entry of `dasLLAMA/PERF_LEDGER.md`. The census kinds are
+an SM where the prefetch alone sits at two), the packed forms the rest, read on an RTX 5060 Ti 16 GB
+with the clock locked. The census kinds are
 `call.coopmatLoadTensor.{A|B}.f16.<elem>[.t|.kn].prefetch`, `stmt.var.wg_shared.prefetch`,
 `stmt.var.wg_areg`, `call.coopmatConvert.wg.<comp>.A.reg`, `call.coopmatMulAdd.wg.f16.<comp>.areg`
 and `call.coopmat{Add|Sub|MulElem}.wg.f16x2`.

@@ -1,8 +1,8 @@
 # dasLLAMA Vision Code Review Checklist
 
-**Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture
-docs: `ARCHITECTURE_MEDIA.md`, `ARCHITECTURE_MEDIA_VISION.md`. Planned work: `followup_general.md`,
-`followup_vulkan.md`.
+**Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture docs:
+`ARCHITECTURE_MEDIA.md`, `ARCHITECTURE_MEDIA_VISION.md`. Planned work: the `followup_<theme>.md` files beside
+this file.
 
 A vision family file is one `dasllama/dasllama_<family>.das` holding a single vision projector
 family.

@@ -238,7 +238,7 @@ whose blocks divide the row; the load refuses any other form, naming the tensor,
 format.
 
 A sentence's GEMMs are a few dozen rows, too few to feed the whole pool: the pass runs faster on a
-part of a wide pool than on all of it (`PERF_LEDGER.md`). `ru_stress_forward`, the pass's
+part of a wide pool than on all of it. `ru_stress_forward`, the pass's
 `[hot_path]` entry, narrows the pool with `dispatch_lanes_narrow`, the mechanism the transducer and
 translation decoders use, to `step_lanes` of one layer's GEMM multiply-adds over
 `RU_STRESS_LANE_WORK`, at least `RU_STRESS_MIN_LANES`, and restores it after. The lane work and the

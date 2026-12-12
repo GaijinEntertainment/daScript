@@ -128,7 +128,7 @@ This regenerates:
 - `site/blog/feed.xml` (Atom)
 - `site/changelist.html` (full news list)
 - `site/news/<slug>.html` for news entries with bodies
-- `site/files/news.json` (top 8 for landing sec. 05)
+- `site/files/news.json` (top 8 for the landing page's news section)
 
 Then re-run the http.server. Refresh.
 
@@ -170,7 +170,7 @@ link: https://github.com/.../releases/tag/v0.6.2
 ---
 EOF
 
-# Rebuild - same command as the blog. The entry lands in the top-5 sec. 05 feed
+# Rebuild - same command as the blog. The entry lands in the landing page's top-5 news feed
 # on the landing AND in the full /changelist.html. If you add body content
 # after the closing ---, build_blog.py also emits /news/<slug>.html.
 ```
@@ -339,7 +339,7 @@ Measurement methodology and the sweep tooling live in `modules/dasLLAMA/METHODOL
 (published at /doc/reference/dasllama_methodology.html) and
 `modules/dasLLAMA/BRINGUP.md`. Hand-written per-row notes go in
 `modules/dasLLAMA/performance/records/annotations.json` - never edit the JSON by hand. An
-annotation's `held` names the ledger row that keeps the selected runs off the board (a broken
+annotation's `held` gives the reason that keeps the selected runs off the board (a broken
 test is ledgered, not shown); the rows stay in the records.
 
 ## Updating the data-queries performance page

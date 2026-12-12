@@ -1,13 +1,12 @@
 # dasLLAMA Architecture - the board's vocabulary and its release boundary
 
 Companion to `ARCHITECTURE_MEASUREMENT.md`; a section is cited by its anchor. This document
-carries the terms the measurement checklist (`REVIEW_MEASUREMENT.md`) reads a figure, a run and the
-board with (`#measurement-vocabulary`), and where a between-release kernel change's board rows land
+carries the terms a figure, a run and the board are read with (`#measurement-vocabulary`), and where a between-release kernel change's board rows land
 (`#board-rows-release-boundary`).
 
-### The measurement checklist's vocabulary {#measurement-vocabulary}
+### The board's vocabulary {#measurement-vocabulary}
 
-`REVIEW_MEASUREMENT.md` keeps a short form of each term; each bullet here states the term's full boundary.
+Each bullet here states the term's full boundary.
 
 - **Figure** - any number a run produced: a rate, a wall, a count, a byte size, or a ratio or
   percentage of two such numbers, produced by the runs its sides came from. An error or agreement
@@ -50,8 +49,7 @@ board with (`#measurement-vocabulary`), and where a between-release kernel chang
   left unset still belongs to its flags, with the value unset.
 - **Environment override** - an env variable given to the run that changes what it compiles,
   tunes, or serves, other than the run's flags.
-- **Board cell** - a run whose reading lands as a row of `performance/records/<box>.json` or as a
-  figure in `PERF_LEDGER.md`.
+- **Board cell** - a run whose reading lands as a row of `performance/records/<box>.json`.
 - **Spawned cell** - a run `performance/gen_bench_records.das` spawns whose reading lands as a row
   of `performance/records/<box>.json`. A **manual cell** is the `benchmarks/lcpp_bench.das` command
   a `PROFILE.md` section documents, run by hand, its reading written as such a row.
@@ -83,7 +81,7 @@ board with (`#measurement-vocabulary`), and where a between-release kernel chang
 - **A PR's kind** - the line its body's Validation section opens with: `Kind: final PR of the <arc>
   arc.` makes it a final PR, and every other PR - another opening, or a body with no Validation
   section - is an intermediate one. A final PR's change is the union of the diffs of its arc's PRs,
-  its own included; on a final PR, "a diff" in a rule of the measurement checklist is that change,
+  its own included; on a final PR, "a diff" in a rule that binds a figure is that change,
   and "its PR body" is the body of any PR of its arc.
 
 ### Board rows land at a release boundary {#board-rows-release-boundary}
@@ -93,5 +91,4 @@ The published board is a release's. Each das row of `performance/records/<box>.j
 releases would carry the current release's version while timing kernels no shipped binary has, so
 the site's per-model display would show a speed no user can get. The release re-mint
 (`performance/gen_bench_records.das` over every board box, `BRINGUP.md`) writes the das rows.
-Between releases, a kernel change's measured wall-clock times live in a dated `PERF_LEDGER.md`
-entry, and that entry is the regression baseline until the re-mint writes the row.
+Between releases a kernel change writes no board row; the next release re-mint writes it.

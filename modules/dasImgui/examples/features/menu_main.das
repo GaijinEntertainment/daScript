@@ -5,7 +5,7 @@ options gc
 require imgui/imgui_harness
 
 // =============================================================================
-// FEATURE: main_menu_bar — top-level menu container (boost v2 §3.3).
+// FEATURE: main_menu_bar — top-level menu container.
 // SHOWS:   main_menu_bar { menu(...) { menu_item(...) } } — screen-top bar,
 //          distinct from window-attached menu_bar. The container emits a
 //          MainMenuBarState global, and the children's idents nest under

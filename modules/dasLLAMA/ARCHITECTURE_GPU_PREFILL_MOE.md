@@ -118,7 +118,7 @@ walks of one op each, each in its own scope, because the emitter's cooperative-t
 are block-scoped and an op's begin, steps and store must share one. The tile's cost is the op's, not
 the live rows': over 128 experts of a 1024 x 2048 plane the 32-row stamp reads the same time whether
 an expert holds 4, 12 or 32 rows, the staging alone a third of it and the op alone three quarters,
-and the adaptive op reads 0.57 / 0.69 / 1.00 of the fixed tile at those counts (`debug-jit` lab readings; the board
+and the adaptive op reads 0.57 / 0.69 / 1.00 of the fixed tile at those counts (lab readings on the M1 Max; the board
 row is the metal pp512 cell of `performance/records/m1.json` and `m5.json` on Qwen3.6-35B-A3B-MTP-UD-Q4_K_M), bit-equal on every
 live element (`benchmarks/matmul/bench_metal_moe_tile_lab.das`: the shipped form, the fixed 32-row
 form it replaced, and the two knockouts). The mx4 twin keeps the 32-row op, since its per-expert
@@ -195,7 +195,7 @@ lane reads two formats' base tiles against each other, never one format's base t
 other's twin. That pick is made once a site (`pf_moe_twin_live`) and read by the gather panel,
 the activation's half store and the dispatch arm alike, so no pass runs for a twin the arm then
 declines. The lab's base arm sets the knee: on the M1 Max the k4 twin reads 0.59 / 0.76 / 1.16 of
-the base form at 4 / 8-16 / 32 rows an expert (`debug-jit`, the same lab and board row) (1.42 /
+the base form at 4 / 8-16 / 32 rows an expert (the same lab and board row) (1.42 /
 1.80 / 2.76 ms against a flat 2.38), on the M5 Max 0.31 / 0.32 / 0.38 (0.40 / 0.42 / 0.49
 against 1.31), bit-equal on every live element. The house's 375-token window on a 256-expert
 model is 11.7 rows an expert; a 1024-token one is 32.
@@ -224,10 +224,9 @@ between 16 and 128 tokens by model and by box: near 128 for the 256-expert Qwen3
 Max's base-form tiles, under 32 for the 48-layer Qwen3-30B and for gpt-oss on either box, near 56 for
 the hybrid on the M5 Max's tensor twins. The default knee is the window every swept carrier won at,
 16; a deployment that serves one model sets the sidecar's knob at that model's crossing
-(`benchmarks/prefill_window_probe.das` reads it, the readings sit in `PERF_LEDGER.md`), and the form
-that serves the band above it is `followup_metal.md`'s. llama.cpp's Metal backend takes the same route below 32 tokens, MLX below 128; neither
-has a form that reads an expert's weights once for its few rows, which is the form that beats both
-on the band between (`followup_metal.md`).
+(`benchmarks/prefill_window_probe.das` reads it), and above it the window takes the bucketed tiles. llama.cpp's Metal backend takes the same route below 32 tokens, MLX below 128; neither
+has a form that reads an expert's weights once for its few rows, which is the form that would beat both
+on the band between; the Metal home has none.
 
 **The staging form that wins inside the gathered mul_mm kernels is per format, not universal.**
 The gathered q8 form carries its scale and quant pointers across k-blocks; the stateless index

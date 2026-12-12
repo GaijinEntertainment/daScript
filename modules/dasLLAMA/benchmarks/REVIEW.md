@@ -2,8 +2,7 @@
 
 **Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture
 docs: `../ARCHITECTURE_MEASUREMENT.md`, `../ARCHITECTURE_MEASUREMENT_KERNEL_RACE.md`. Planned
-work: `../followup_metal.md` for Metal, `../followup_vulkan.md` for Vulkan,
-`../followup_general.md` otherwise.
+work: the `../followup_<theme>.md` files.
 
 An instrument is a file whose result is a time or rate it clocked itself (own clock or GPU
 timestamps), printed or returned for printing; a serving path's profiler report beside its served
@@ -37,8 +36,7 @@ either counts. A run of an arm refuses when it produces no figure or output, run
 other than the backend name the report row records, or runs a form other than the one the report
 row names (a generator stamp that declined to its reference body).
 
-A board cell is a run whose reading lands as a records row of `../performance/records/<box>.json`
-or a figure in `../PERF_LEDGER.md`.
+A board cell is a run whose reading lands as a records row of `../performance/records/<box>.json`.
 
 A report row is one line an instrument prints carrying an arm's figure; it covers the arm's warmup
 rounds, the rounds it is computed over and the run whose output the compare reads - and a line an
@@ -46,10 +44,6 @@ instrument prints for one round covers that round alone.
 
 A round's codec is the number format its weights, activations or KV cache run in; its session
 shape is the batch size, context length and prompt length it runs at.
-
-**A diff that changes a board cell's input corpus or the pinned reference build
-(`DEFAULT_REF_SHA` in `setup_lcpp_ref.das`, or anything else deciding which reference binary or
-environment the run measures) applies `../REVIEW_MEASUREMENT.md` too.**
 
 **Code that dispatches a GPU kernel to measure it rather than to serve a call, wherever the diff
 puts it, applies `../REVIEW_GPU_RACE.md` too.**
@@ -117,26 +111,22 @@ under `../harness/`, never under this folder.**
 measures what that process can measure about itself; that measurement goes inside the process
 instead.**
 
-**A diff that adds or changes a data file an instrument reads or writes that holds a third-party
-wall - a wall-clock time measured for a binary this repository does not build - outside
-`../performance/records/` and `../PERF_LEDGER.md` keeps that file untracked, owned by exactly one
-instrument, re-derivable from a command in that instrument's header comment, and never an input
-to a board cell.** A tracked or shared copy of a third-party wall becomes a stale baseline nobody
-re-derives.
+**A diff that adds or changes a data file an instrument reads or writes that holds a third-party wall - a
+wall-clock time measured for a binary this repository does not build - outside `../performance/records/` keeps
+that file untracked, owned by exactly one instrument, re-derivable from a command in that instrument's header
+comment, and never an input to a board cell.** A tracked or shared copy of a third-party wall becomes a stale
+baseline nobody re-derives.
 
 **A diff that adds an instrument that prints the difference of two wall-clock times, or changes
 what it times or that report row, also prints both of those times on that report row.** A
 plain elapsed-time report row - one clock pair, no attribution across stages - is not a
 difference.
 
-**A final PR (a PR's kind and a final PR's change: `../tests/REVIEW_RUNS.md`) whose change adds a
-GPU kernel emitter in an instrument ships rows in `../PERF_LEDGER.md` for a board cell or instrument
-that times the kernel.**
-
-**A final PR whose change alters a GPU kernel emitter in an instrument either ships before/after
-rows in `../PERF_LEDGER.md` for a board cell or instrument that times the kernel, or names in the PR
-body the compare showing the emitted kernel code byte-identical before and after: its emitted source
-text, or the binary it builds into (for SPIR-V, the words `DASLLAMA_VK_SPV_DUMP` writes).**
+**A final PR - a PR whose body's Validation section opens with `Kind: final PR of the <arc> arc.` - whose change
+alters a GPU kernel emitter in an instrument either gives in the PR body the before and after readings of a
+board cell or instrument that times the kernel, or names in the PR body the compare showing the emitted kernel
+code byte-identical before and after: its emitted source text, or the binary it builds into (for SPIR-V, the
+words `DASLLAMA_VK_SPV_DUMP` writes).**
 
 **A diff that adds a result-row mode - one printing report rows carrying a time, a rate, or a
 per-kernel occupancy count - to an instrument, or changes how such a mode reports or exits, makes

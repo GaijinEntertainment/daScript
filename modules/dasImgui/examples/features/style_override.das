@@ -5,7 +5,7 @@ options gc
 require imgui/imgui_harness
 
 // =============================================================================
-// FEATURE: style_override — §4.7 `with_style((key, val), ...)` { ... }.
+// FEATURE: style_override — `with_style((key, val), ...)` { ... }.
 // SHOWS:   - Color (ImGuiCol) and var (ImGuiStyleVar) tuples mixed in one call.
 //          - Nested `with_style` blocks (inner additions stack on top of outer).
 //          - Plain widgets after a `with_style` block see baseline style again

@@ -78,7 +78,7 @@ panel GEMM, the q8 and K-quant tensor twins, the tower's f16 route) opens only w
 crowned `hmm_tall`: the race (`race_hmm_tall`) times the 128-row half GEMM against its 32-row
 form at a 1B-class site (512 rows, 2048 x 2048), and the M5 Max crowns it while the M4 Pro
 declines - its tensor tiles idle in the tall grid and Llama-1B prefill reads 5% under the 32-row
-form there, the 30B 1% (`PERF_LEDGER.md`, the M4 Metal pass). Crowned, a tall grid is taken only when
+form there, the 30B 1%. Crowned, a tall grid is taken only when
 `rows/128 * (d/64) >= TALL_OCC_FLOOR` (default 64, a sidecar knob): an under-occupied tall grid
 starves the GPU and small prompts regress hard without the floor.
 
@@ -121,8 +121,7 @@ each grid and the cheapest total wins. Each knee races the kernels it serves: th
 plane's, priced together; the K-quant base knee a base arm a scale layout (k4, k6, iq4xs, q51); the half tile's knee its own
 stamp. The one-way rows race the 8B down site (14336 x 4096) as a co-running pair at 32 to 128 rows and stop at the first
 loss. Each race lives in the file declaring the classes it races (the base tiles' in `dasllama_metal_kernels`, the tensor,
-bf16 and half tiles' in `dasllama_metal_prefill`). The measured knees, windows and served rows are `PERF_LEDGER.md`'s split-K
-entry.
+bf16 and half tiles' in `dasllama_metal_prefill`).
 
 ### The dev-W panel knee map {#devw-panel-knees}
 
@@ -154,7 +153,7 @@ scratch pair, and a tile's half GEMM launches `rows/32 x td/64` threadgroups ove
 and 128 rows, each in the column tiles its panel takes, the quantized tile (split under the base knee) against the dev-W
 route the window encodes - the tiles in turn, the two sites one after the other since they share the scratch pair - and
 `knee_cut_pick` prices every rung's grid as the cutoff; a box where no rung's dev-W route wins sets the floor past every grid
-(the route off). The floors and the windows they move are `PERF_LEDGER.md`'s split-K entry.
+(the route off).
 
 Clauses the isolated grid cannot see, because it races one site while production overlaps
 sites:
@@ -184,7 +183,7 @@ A prefill panel pads to `mp` rows, so `npos % 32` rows of every GEMM are padding
 off the padded tile onto the fixed-B mv family instead; above that the padded tile is cheaper than three or more weight streams.
 Where the split-K form takes the padded tile, the peel reaches `MM_TAIL_SPLIT_MAX` (1) row past whole tiles and
 `MM_TAIL_SPLIT_WINDOW` (4) over a window of no whole tile - the rows one batched GEMV dispatch carries; a second dispatch is a
-second weight stream, which the split tile's padding undercuts (the readings are `PERF_LEDGER.md`'s split-K entry).
+second weight stream, which the split tile's padding undercuts.
 One peeled row rides the reduction-split GEMV, two or more ride the b4 form only - the reduction-split GEMV walks per block and
 needs `kdim % 32`, while the b4 form - the batched fixed-B mv stamp, up to four rows a dispatch (`enc_mv_b4_c`) - reads whole
 128-quant rounds and needs `kdim % 128`. That peel is the q8 blob's. A dense K-quant, grid-format or per-32 site (`pf_enc_kq_site_mm`)
@@ -194,7 +193,7 @@ the decode's row-batched forms (`enc_kq_site_b`: the B2, B4 and B8 stamps, which
 eight rows it peels the remainder past whole tiles onto the same row forms at the remainder's x and y offsets - one row under the
 split-K knee, up to `MM_TAIL_KQ_PAST_KNEE` (2) past it - and the rest stays on the tile. Every row form binds x at a byte offset
 (the shared x view `MetalKqXT`, the per-32 `MetalB32MvbT`), so a remainder needs no copy. Past the knee two rows win on the
-row forms, four tie and eight lose (`PERF_LEDGER.md`'s split-K entry).
+row forms, four tie and eight lose.
 
 ### The dense-KQ tensor mul_mm scaffold {#prefill-kq-tensor-scaffold}
 
@@ -239,7 +238,7 @@ over one 64x64 chunk per threadgroup into `twb`, then stores the tile into the p
 site dispatcher offers these formats the dev-W arm ahead of their staged stamps. The staged
 stamp re-dequantizes W per 32-row tile, the whole gap on a small model: the 1B split-scale files
 read 0.85-0.93 of llama.cpp's prefill staged, 1.05 on scratch dev-W, 1.23-1.24 resident
-(`followup_metal.md` sec.7, the Llama-3.2-1B format matrix on the M5 Max).
+(Llama-3.2-1B on the M5 Max).
 The dev-W arm rides the toolchain probe alone, never a crown: the shared all-device half GEMM
 and every format's dequant pass compile wherever `g_pf_tensor_ok` holds, and `pf_enc_kq_site_mm`
 offers the arm before it reads any `kq_mulmm_<fmt>` crown. The q8 site takes the same arm through

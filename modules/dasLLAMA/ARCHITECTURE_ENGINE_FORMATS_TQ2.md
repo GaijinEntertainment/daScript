@@ -99,7 +99,7 @@ no wider form: the gather copies both rows verbatim from disk order and takes a 
 A kernel takes a weight dword's trits the CPU's way (`tq1_dword_trit`): the dword's column word, then digit n of each of
 its four bytes in one 32-bit word (`tq1_word`) - the even and the odd bytes as 16-bit lanes, each lane's byte times 3^n
 kept to 8 bits, then times three over 256. A staged table of each byte's five digits loses to that multiply on the RTX
-5060 Ti: the decode GEMV reads 1.43x slower over the 2-bit lattice's shapes (`PERF_LEDGER.md`, the tq1 races; the twin
+5060 Ti: the decode GEMV reads 1.43x slower over the 2-bit lattice's shapes (the twin
 `ProbeTq1GemvLut` in `harness/vk_gemv_probe.das`), so no tq1 kernel stages one. The GEMV takes a
 32-block's two halves' column words and digits once a block rather than a dword at a time.
 

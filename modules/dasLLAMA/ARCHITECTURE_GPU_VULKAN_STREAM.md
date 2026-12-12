@@ -119,7 +119,7 @@ instead of copying its twin out of the mapping (`moe_gpu_stream_source`), and th
 planes off the file straight into its pinned memory (`stream_read_plane`: a seek and a 64-bit read),
 so the mapping's expert pages are never faulted - on the reference box the 30B's warm load drops
 from 8.5 to 7.7 s and its peak working set by the streamed layers' twin, 8 GB (`DASLLAMA_VK_STREAM_FILE_READ`
-against `=0`, the prefill rotation rows of `PERF_LEDGER.md`). The CUDA home's own lane
+against `=0`). The CUDA home's own lane
 (`ARCHITECTURE_IMAGE_VULKAN.md#image-vulkan-mint`) feeds the same cache, its misses read off that lane by the same
 readers; a load with no lane behind it (`DASLLAMA_IMAGE=0`, a live regather) copies its stacks off the gathered planes
 whole on either home, the budget's ask said once. A chunk-built image
@@ -136,8 +136,8 @@ mirror exists whether or not the prompt streams (`DASLLAMA_GPU_PF_STREAM=0` keep
 mirror). A planar expert plane the load holds beside it serves no host-layer call. Every format a host-held stack
 carries has a row-major kernel (`rm_dev_serves`), and the trim's admission names a host layer whose format has none
 (`resident_host_fmt_unread`) and fails the load. The row-major bodies trail the planar kernels: on the reference box
-(RTX 5060 Ti, `debug-jit`) the 35B UD-Q4_K_M's host step reads 354 us a layer-token through the rail against 305 on
-the planar k4/k5 kernels (the dasCUDA host-experts rows of `PERF_LEDGER.md`) - the cost of the one copy.
+(RTX 5060 Ti) the 35B UD-Q4_K_M's host step reads 354 us a layer-token through the rail against 305 on
+the planar k4/k5 kernels - the cost of the one copy.
 Every generated CPU kernel
 walks the grp<mr> interleave the CPU repack lays rows out in, and the device planes are row-major -
 a row's blocks one after another - so the rare rail reads them through a second kernel shape
@@ -190,7 +190,7 @@ whole-layer copy asserts under the ring, and a meet that declines takes the same
 routed by the pool window's group. On Flash-Next the ring's slot is 445 MB against the whole layer's 1.7 GB
 and the plan counts it, the pool holding 41 slots a layer; on Qwen3.6-35B the pool holds 76 slots a layer against
 the whole-layer slot's 64, `lcpp_bench`'s frozen-fixture gate
-holding 8/8 on both (the prefill rotation rows of `PERF_LEDGER.md` carry the runs).
+holding 8/8 on both.
 
 ### On the CUDA home a prompt window of 1536 rows or more sweeps each streamed layer whole and stays on the device {#stream-sweep}
 
@@ -216,8 +216,7 @@ nothing (`harness/cuda_copy_probe.das` measures each). So inside a swept window 
 chain's weights, maps and schedules stage in the home's mapped block and cross by the word-copy kernel (`cud_up`).
 
 **A shorter window keeps the meet**, each bundle's experts landing in the same ring where they are not in it
-(`cring_assign`): the sweep wins from the row count `resident_sweep_want` names, the meet under it
-(`followup_cuda.md` holds the threshold's race).
+(`cring_assign`): the sweep wins from the row count `resident_sweep_want` names, the meet under it.
 
 ### The CUDA home's cache ring holds every streamed layer's experts back to back {#stream-cache-ring}
 
@@ -268,8 +267,7 @@ The reads are buffered, not direct: the lane stays mapped for the planes the hos
 kernel serializes unbuffered reads of a mapped file behind its coherency flush - eight readers at one
 reader's rate, 0.77 against 1.97 GB/s unmapped on the reference box's NVMe - where buffered reads
 through the same cache keep their parallelism (1.68 GB/s mapped), and the pages they leave are
-standby (`harness/kq_disk_rail_probe.das` reads the kernels, the rates are the prefill rotation
-rows of `PERF_LEDGER.md`). A channel's timed pop waits only while a job is outstanding, so each channel carries one
+standby (`harness/kq_disk_rail_probe.das` reads the kernels). A channel's timed pop waits only while a job is outstanding, so each channel carries one
 for the readers' lifetime; the readers quit at the ring's drop and at the context's shutdown
 (`stream_readers_quit`, a `[finalize]`), since the job queue's teardown waits on every thread.
 A reader's answer to the quit order is its last touch of either channel - it releases its two
@@ -293,8 +291,8 @@ since the head's experts route and stream like a trunk layer's), and the next ar
 (`expert_heat_load`, `expert_heat_order` -> `moe_gpu_stream_cache_order`). On Qwen3.6-35B at half
 its experts resident the profile halves the on-demand reads and doubles the decode rate; on
 Flash-Next at half, pp3000 577 and tg128 19.0 against 598 and 21.1 with every expert resident
-(`lcpp_bench` at `DASLLAMA_EXPERT_CACHE_MB` half the experts' bytes against unset, the prefill rotation
-rows of `PERF_LEDGER.md`). The
+(`lcpp_bench` at `DASLLAMA_EXPERT_CACHE_MB` half the experts' bytes against unset, on the
+RTX 4080). The
 `gpu_prof` line `expert_cache:` reports a window's fetches, the wait on them, and the readers' busy
 sum against their wall. The matrix's cache cell loads the small carrier through its lane under a
 budget of half and feeds it twice, the second feed reading fewer planes under the profile.

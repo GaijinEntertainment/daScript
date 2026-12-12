@@ -49,9 +49,9 @@ The tuner is the detector, so the human never has to be. For a box with existing
    box state; scattered past-floor flips = one of the mints was noisy; same-direction twin
    flips = an estimator change.
    Measured on the M1 (2026-08-02, the old paranoid protocol): 886 s total - 72 s build, 732 s tune, 73 s rebuild; the margin protocol mints the kernels half in ~1.5 min and the gen half in 4-8 min.
-3. **Run the oracle set - LLM and audio - plus one big known-good model on CPU** (section 5's
+3. **Run the oracle set - LLM and audio - plus one big known-good model on CPU** (*Sweep*'s
    oracle mode). The board owns its image lifecycle (wipe at start, bake per cell, delete after
-   each model - `PROFILE.md`), so no pre-bake step precedes it; section 4 stays for converter
+   each model - `PROFILE.md`), so no pre-bake step precedes it; *Pre-bake the images* stays for converter
    workflows. Human + AI review of the board; anything out of the ordinary = stop and discuss.
    A FAIL after a re-mint is either a real regression or a generation change - the crossgen
    gate names which.
@@ -61,10 +61,10 @@ The tuner is the detector, so the human never has to be. For a box with existing
    Re-release with `--quick` (inherits the complete sidecar, ~85 s) and carry on; the full
    mint is not repeated for a code edit. Exception: a declared `DASLLAMA_RELEASE` bump
    makes every existing sidecar read release-stale, so that release re-mints.
-4. **New box only:** the same big model vs llama.cpp (section 3 references) - when the
+4. **New box only:** the same big model vs llama.cpp (the *Reference engines*) - when the
    absolutes have no history, the RATIO is the known quantity.
 
-## 0. Prerequisites
+## Prerequisites
 
 - git, cmake, a C++ toolchain, **CPython 3.10-3.12** (the venv pins were frozen on 3.11;
   3.13+ breaks them - the numpy pin has no cp313 wheel and pip falls into a Meson source
@@ -80,8 +80,8 @@ The tuner is the detector, so the human never has to be. For a box with existing
   class profile (`HOW_TO_GET_SIDECAR.md`) and the m-family 4xlarge of the same CPU (64 GB, 16 cores)
   runs the board, on a 250 GB gp3 volume; the box tag comes from its CPU (`box_ident.das`).
 - **A fresh box fetches the board's files, not the manifest**: `fetch_models --fetch --board`, then
-  `--convert` after the ASR rig (section 2). A box's own ffmpeg decodes the corpus's ogg sources to
-  other bytes - copy `gb1.wav`, `hp0.wav` and `hp0x2.wav` from a manifest-clean box (section 3).
+  `--convert` after the ASR rig (*Models*). A box's own ffmpeg decodes the corpus's ogg sources to
+  other bytes - copy `gb1.wav`, `hp0.wav` and `hp0x2.wav` from a manifest-clean box (*Reference engines*).
 - Set the box identity FIRST - every store filename derives from it:
 
 ```sh
@@ -100,7 +100,7 @@ actively clears an inherited value - see `PROFILE.md`. Setting it there pins the
 different winners than its cells use; the two disagree about every image identity. Without it each script mints its own sidecar and
 near-tie winners flip between mints - observed to fork the identity (`q51 mr4` vs `mr8`),
 which makes every cell silently re-bake its own duplicate images. The orchestrator sets the
-env itself when unset, but the converter runs in step 4 need it exported in the shell.
+env itself when unset, but the converter runs of *Pre-bake the images* need it exported in the shell.
 
 **Mint the tune BEFORE the pre-bake, and re-mint after ANY daslang rebuild.** The manifest is
 mtime-gated against the binary and release-gated against `DASLLAMA_RELEASE`: a rebuild or a
@@ -126,10 +126,10 @@ is accepted and runs the same thing. Direct form when not going through `daspkg 
 DAS_TUNE_MODE=tune bin/daslang modules/dasLLAMA/harness/dasllama_tuner.das -dasroot <repo>
 ```
 
-Order: build -> mint -> sweep (the board bakes its own images; pre-bake is for sec.4 converter
+Order: build -> mint -> sweep (the board bakes its own images; pre-bake is for *Pre-bake the images*' converter
 workflows).
 
-## 1. daslang
+## daslang
 
 ```sh
 git clone <daScript remote> && cd daScript
@@ -139,7 +139,7 @@ cmake --build build --config Release -j 16        # 15-25 min clean
 `bin/daslang` (or `build/daslang`) must run `-jit`. `export DASLANG_BIN=<path>` if it is not
 `bin/daslang` relative to the repo root.
 
-## 2. Models
+## Models
 
 - **One tool provisions and gates the whole set** - `performance/fetch_models.das` drives the
   committed manifest (`models_provenance()`, a view over the `performance/model_specs.das`
@@ -151,7 +151,7 @@ cmake --build build --config Release -j 16        # 15-25 min clean
 export DASLLAMA_MODELS_DIR=<dir>       # WHISPER_CPP_MODELS too, or point both at ONE dir
 bin/daslang modules/dasLLAMA/performance/fetch_models.das -- --fetch --board   # a board box: the files the sweeps read
 bin/daslang modules/dasLLAMA/performance/fetch_models.das -- --fetch           # a dev box: the whole manifest, test carriers too
-# after section 3's setup_asr_rig (the nemo venv + refs): the conversions, tool-driven
+# after Reference engines' setup_asr_rig (the nemo venv + refs): the conversions, tool-driven
 bin/daslang modules/dasLLAMA/performance/fetch_models.das -- --convert
 bin/daslang modules/dasLLAMA/performance/fetch_models.das --   # later: verify-only, must end 0 failed
 bin/daslang -jit modules/dasLLAMA/performance/fetch_models.das -- --run "--area llm" --fetch   # what one test run names
@@ -193,7 +193,7 @@ bin/daslang -jit modules/dasLLAMA/performance/fetch_models.das -- --run "--area 
       to model bit reduction vs cache reduction vs speculative decoding without massive
       effort); token-for-token output parity is.
 
-## 3. Reference engines
+## Reference engines
 
 LLM references (two llama-bench builds):
 
@@ -217,7 +217,7 @@ carries a current glslc, and its `setup-env.sh` reads `$1`, so source it outside
 reads `NV_coopmat2v` on a driver that lists the extension. Built with an older SDK the exe keeps
 its 64-deep expert-tile k step over a scalar decode and under-reads llama.cpp by about a quarter
 on a MoE model (the RTX 5060 Ti's Qwen3.6-35B-A3B UD-IQ2_XXS pp512 2080 against 2829); a banner
-reading `NV_coopmat2` on such a driver is not a board-grade reference (`followup_vulkan.md` item 45).
+reading `NV_coopmat2` on such a driver is not a board-grade reference.
 
 ASR references + corpus (one tool, all legs):
 
@@ -232,7 +232,7 @@ different bytes - fix it (usually the box's ffmpeg decoded hp0 differently: copy
 `hp0x2.wav` from a manifest-clean box), never waive it. `--libri` adds the 25-clip LibriSpeech
 set (Parakeet-v3 dictation stats; ~350 MB one-time fetch).
 
-## 4. Pre-bake the images (converter workflows - the board sweeps bake their own)
+## Pre-bake the images (converter workflows - the board sweeps bake their own)
 
 The board rigs wipe, bake, and delete images themselves (`PROFILE.md`, image lifecycle) - this
 section is for CONVERTER workflows: parity probes, by-hand image work, serving a model outside
@@ -291,7 +291,7 @@ verify-and-skip. The ASR set adds **~1 minute** (measured M1: the 31 GB Omni dec
 34 s eager load + 5 s write at 6 GB/s; every other file 0.2-5 s) and removes the eager loads
 from EVERY subsequent `--workload asr` sweep, which then maps all seven models in milliseconds.
 
-## 5. Sweep
+## Sweep
 
 ```sh
 # the tune generation already exists (the release minted it); Parsec/remote-desktop OFF stays
@@ -370,7 +370,7 @@ fail bar as "suspicious - verify"). Exit is nonzero on any FAIL.
   stamps, and re-run the stored `cmd` of the ADJACENT ref on a quiet chip - if the ref moved
   too, the state was environmental and only the absolutes are stale.
 
-## 5. Publish
+## Publish
 
 ```sh
 bin/daslang dastest/dastest.das -- --test modules/dasLLAMA/tests/test_bench_records_schema.das

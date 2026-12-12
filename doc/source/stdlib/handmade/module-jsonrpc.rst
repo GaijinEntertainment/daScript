@@ -1,6 +1,6 @@
 The JSON-RPC module is a transport-agnostic JSON-RPC 2.0 implementation
 (https://www.jsonrpc.org/specification). It provides envelope builders,
-request/response parsers, optional §6 batch handling, and a high-level
+request/response parsers, optional section 6 batch handling, and a high-level
 ``dispatch_line`` convenience for stdio-style servers.
 
 See :ref:`tutorial_jsonrpc_request_response` for a hands-on tutorial.
@@ -14,7 +14,7 @@ All functions and symbols are in the ``jsonrpc`` module, use require to get acce
 The library is permissive by default — the ``jsonrpc`` request member may
 be absent or carry a value other than ``"2.0"`` (real-world clients are
 lazy about it). Pass ``strict=true`` to ``parse_request`` / ``parse_batch``
-/ ``dispatch_line`` for full §4 compliance.
+/ ``dispatch_line`` for full section 4 compliance.
 
 Standard error codes are exposed as ``let public`` constants:
 
@@ -60,7 +60,7 @@ Client-side example (build + parse):
         if (r.is_success) print("got result for id={r.id_str}\n")
     }
 
-§6 batch — multiple messages in one wire payload:
+section 6 batch — multiple messages in one wire payload:
 
 .. code-block:: das
 

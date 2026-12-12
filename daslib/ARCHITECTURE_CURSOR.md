@@ -1,11 +1,11 @@
 # daslib architecture notes - the cursor module
 
-Companion of `ARCHITECTURE.md` (this folder), which carries the module list and the numbering;
-this file holds sec. 40.
+Companion of `ARCHITECTURE.md` (this folder), which carries the module list;
+this file holds the ast_cursor section.
 
-## 40. ast_cursor
+## ast_cursor
 
-### 40.1 Declaration positions {#cursor-variable-position}
+### Declaration positions {#cursor-variable-position}
 
 - **A `Variable`'s `at` is its name token - `src/parser/parser_impl.cpp` (repo root) sets
   `pVar->at` from the `tokAt(scanner, @name)` the grammar's `VariableNameAndPosition` carries -
@@ -18,7 +18,7 @@ this file holds sec. 40.
   alone: the unit test hardcodes the expected columns and the LSP protocol test computes them
   from the line text, so a parser that moves `at` onto the name changes no answer.
 
-### 40.2 Compiler-made names {#cursor-compiler-made-names}
+### Compiler-made names {#cursor-compiler-made-names}
 
 - **A compiler-synthesized member is `generated` and carries an apostrophe - `makeClassFinalize`
   (`src/ast/ast_generate.cpp`, repo root) names it `<Class>'__finalize` - which the lexer's NAME
@@ -35,7 +35,7 @@ this file holds sec. 40.
   test pins only the daslib half, so a new spelling shows the mangled name in every hover and
   reference.
 
-### 40.3 Class members {#cursor-class-fields}
+### Class members {#cursor-class-fields}
 
 - **A method call - `a->m(x)`, `a.m(x)`, or a bare `m(x)` inside the class - desugars to
   `invoke(type<T>.m, cast<auto> deref(a), x)` (`makeInvokeMethod`, `src/ast/ast_generate.cpp`,

@@ -21,7 +21,7 @@ carrying the provider's statement type, dialect hooks, and capability flags.
 
 ## What a provider ships
 
-### 1. Runtime types
+### Runtime types
 
 | Piece | SQLite reference | Notes |
 |---|---|---|
@@ -31,7 +31,7 @@ carrying the provider's statement type, dialect hooks, and capability flags.
 | `with_<provider>(path) <\| $(db)` | `with_sqlite` | scoped open/close |
 | open family | `open_sqlite` / `try_open_sqlite` | strict + `try_` forms |
 
-### 2. Runtime runner helpers (overloads on the runner type)
+### Runtime runner helpers (overloads on the runner type)
 
 The macro emits calls to these **unqualified** names; overload resolution on the
 first argument picks the provider. Signatures are generic over the row type
@@ -55,7 +55,7 @@ The generated per-table helpers (`_sql_bind_row`, `_sql_read_row`, from
 provider, and their interior `sql_bind_to_stmt` / `read_via_adapter` calls
 overload-resolve against whichever provider's stmt type instantiated them.
 
-### 3. Registry entry (compile-time)
+### Registry entry (compile-time)
 
 Registries live per macro context (consumer-requires-contributor; see
 skills/das_macros.md "Macro modules each compile into their own context"), so
@@ -88,7 +88,7 @@ Nothing in `daslib/` is edited. Entry fields:
 | `readTableSchema(path, tbl)` | readonly open + `PRAGMA table_xinfo` (generated columns included, virtual-table hidden columns filtered) + affinity rules | `[sql_table(schema_from=...)]` compile-time introspection. Returns `Result<array<SchemaFromCol>, string>` with provider-normalized `data_type : SqlType`; `null` when the provider has no file-based schema source. Annotation time has no runner, so exactly one registered provider may supply the hook (ambiguity is a macro error until a `provider=` annotation arg exists) |
 | capability flags | see below | macro_error gates |
 
-### 4. Capability flags - `SqlProviderCaps` bitfield + `pkReport`
+### Capability flags - `SqlProviderCaps` bitfield + `pkReport`
 
 | Field | SQLite | Gate |
 |---|---|---|

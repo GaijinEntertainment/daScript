@@ -56,7 +56,7 @@ same order; at a 300-row window the same), and the m stamp wins at 768, the firs
 37.3 against 43.6). Overlapped sixteen deep the order turns - the l and m stamps read under s there (k4 at 256 wide: 6.0 / 5.1 /
 10.0) - and the window follows the
 latency: the E2B Q4_K_M's k and v read 496 and 477 us a window on s against 632 and 661 with them off it
-(`DASLLAMA_GPU_PROF=1`, `PERF_LEDGER.md`'s staged-tile entry carries the command and the builds).
+(`DASLLAMA_GPU_PROF=1`, the RTX PRO 4500).
 
 **The split-k pick weighs the same units over one to eight 256-aligned chunks of K, at both
 columns where the whole pick chose between them.** A split's units add its reduce - 9 us behind
@@ -89,9 +89,7 @@ slower there. The knee is raced by `vk_split_knee_race` (`dasllama_vulkan_classe
 shared q8 rung table at 31 rows, each step two roles issued together - the grid the rule sizes on counts the co-runner -
 their weights streamed from a ring of copies past the card's last-level cache, the outputs alternating, the s column whole
 against its split at two, four and eight chunks through the one partial-plane scratch and the reduces, the way a window's
-split roles serialize on it, priced by `knee_pick`. 0 runs the window whole. The knob's default, 128, is the RTX PRO 4500's served window A/B: the race on that card reads the split a loss at every rung, so its pick (0) and the served windows disagree (`PERF_LEDGER.md`'s split-K entry).
-The readings - the race's rungs, the window A/B at the raced knee and on each side of it, the served pp rows and the embedding
-bench against llama.cpp - are `PERF_LEDGER.md`'s split-K entry.
+split roles serialize on it, priced by `knee_pick`. 0 runs the window whole. The knob's default, 128, is the RTX PRO 4500's served window A/B: the race on that card reads the split a loss at every rung, so its pick (0) and the served windows disagree.
 
 **The CUDA home serves the same short-window rule over its own stamps and knee.** `cud_cm2_pick` takes `short_split_pick`
 for a window under the s column's rows, under `cud_split_k_tgs` (the Vulkan knob's twin in `dasllama_gpu_knee`, a grid alone
@@ -140,8 +138,7 @@ extension and every load's `DecodeVectorFunc` operand removed, the scalar callba
 serve), after the override and before the shader module, so a dumped or overridden blob is
 always the emitted, unstripped one. The scalar arm makes a MoE prefill window about half again as
 long (the 35B-A3B's 512-row window 160 ms with the twin against 237 without on the RTX 5060 Ti), and
-the tier warns at device init when the driver reports no such extension; which drivers list it,
-and the reference exe's own two arms measured beside ours, are `followup_vulkan.md` item 45. The seat
+the tier warns at device init when the driver reports no such extension. The seat
 is also the in-process A/B: `vkd_pipes_rebuild` marks every class slot stale, so the next ensure
 rebuilds it under whatever `decvec_on` says, which is how the `cm2:<fmt>` probe runs both arms interleaved in one process. A rebuild destroys the slot's pipeline, and the driver may give a destroyed pipeline's handle to the next pipeline built, which can be another kernel's. The census counts dispatches by handle, so `vkd_pipe_register` first moves a count it finds under the new pipeline's handle to the name of the kernel that held it.
 
@@ -188,7 +185,7 @@ no model: a mint or a fat exe's first start on the Vulkan home holds no weights,
 served model gains from an alternate by more than its isolated dispatch does, the race is the wrong instrument and a
 device rule serves the alternate: its bits join the served set as the device comes up (`vk_alt_device_set`: the vendor's
 `vk_alt_rule_bits`, and the int8 columns after their check), whatever set the box stores - on an AMD device the load-ahead
-GEMV, whose isolated chain gains on the Radeon 760M no more than the race's own spread where a served decode gains more (`PERF_LEDGER.md`, the entry on the alternate stamps of the Vulkan class slots: every device reading of this section).
+GEMV, whose isolated chain gains on the Radeon 760M no more than the race's own spread where a served decode gains more.
 
 **A class may opt out of the tier's subgroup pin.** `subgroup = "own"` on `[vk_dispatch]` builds that class's pipeline
 with no required subgroup size and specializes its workgroup width (the kernel's `local_size_x_id = 0`, which the lens

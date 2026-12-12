@@ -5,7 +5,7 @@ options gc
 require imgui/imgui_harness
 
 // =============================================================================
-// FEATURE: id_override — §4.8 ID-override surface in full.
+// FEATURE: id_override — the ID-override surface in full.
 // SHOWS:   - `with_id("section_a") { button(...) }` segments the widget path so
 //            two render sites of the same widget kind (distinct identifiers)
 //            register under "<window>/section_a/<IDENT>" vs ".../section_b/...".

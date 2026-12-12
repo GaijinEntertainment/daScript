@@ -13162,7 +13162,7 @@ var private g_pf_moe_gemv_windows = 0l
 def public metal_prefill_moe_gemv_stats() : int64 => g_pf_moe_gemv_windows
 
 //! the route's knee in tokens: the sidecar's where it names one, else 16 - the widest window the route won on every MoE
-//! carrier swept on both the M1 Max and the M5 Max; the crossing itself is per model and per box (PERF_LEDGER.md)
+//! carrier swept on both the M1 Max and the M5 Max; the crossing itself is per model and per box
 [arch(at="../ARCHITECTURE_GPU_PREFILL_MOE.md#prefill-moe-gemv-route")]
 def public pf_moe_gemv_knee : int64 {
     let knob = metal_moe_gemv_max()

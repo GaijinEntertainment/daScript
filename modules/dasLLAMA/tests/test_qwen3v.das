@@ -59,8 +59,8 @@ let private TIER1_REL = 1.5e-2
 let private TIER1_REL_DS = 4e-2
 
 // the deepstack leg's low-rms gray fixture, whose summation-order floor follows the box's GEMM
-// order at one token (144): its bar, its floors a box and the zeroed-tap control's reading are the
-// `PERF_LEDGER.md` entry of this bar's name. The live zeroed-tap leg reds this bar on this fixture.
+// order at one token (144): 0.0164 on the M5 Max, 0.0242 on rizen and 0.0314 there under the reference
+// policy, up to 7.3e-2 of that token's rms. The live zeroed-tap leg reds this bar on this fixture (7.16 past it on rizen).
 let private TIER1_REL_DS_GRAY = 1e-1
 
 // x token rms - the q8 serving lane vs the f32 oracle, both q8 legs measured at the fp32 batch tile's

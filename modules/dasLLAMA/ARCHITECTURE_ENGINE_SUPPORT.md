@@ -68,7 +68,7 @@ anchor.
   `dasllama_lint`'s allowed table, and the SDK bundle installs it beside `model_specs.das`.
 - **`performance/fetch_models.das`** - the fetch/verify driver over the provenance view, or (`--run`) over a test run's
   missing files. Verify by default, `--fetch` downloads through the server's rail (`utils/common/verified_download.das`, a
-  gzipped row's `.gz` unpacked before its check); it never converts on `--fetch`, never benches, and touches no tune state. BRINGUP.md sec.2 is the runbook.
+  gzipped row's `.gz` unpacked before its check); it never converts on `--fetch`, never benches, and touches no tune state. BRINGUP.md's Models section is the runbook.
 - **`dasllama/dasllama_exchange_schema.das`** - engine-free validation for exchange submissions
   (record stores + tune sidecars) and the board policy the recorder, the site projection and the
   ladder share (`RETIRED_BOXES`, the audio outlier rule and its clip rates, the run-key matcher);
@@ -92,8 +92,8 @@ anchor.
   server's `/exchange` routes answer `not_found`, the boot resolver and submit check are never
   registered, and `lcpp_bench --submit` refuses before it measures.
 - **`benchmarks/asr/mem_census.sh`** - the peak-memory census (`/usr/bin/time -l` around one
-  asr_bench process per cell; macOS only) - the interim footprint instrument until a footprint
-  leg lands in `gen_bench_records`; its numbers live in `PERF_LEDGER.md`, never the stores.
+  asr_bench process per cell; macOS only) - the footprint instrument: `gen_bench_records` has no
+  footprint leg, so its numbers never reach the stores.
 
 `REVIEW.das`'s `check_harness_dashv` walks `harness/` and reds a tool that requires `dashv` and
 names `dasllama.io`: the exchange module is the sidecar exchange host's one client, and a harness

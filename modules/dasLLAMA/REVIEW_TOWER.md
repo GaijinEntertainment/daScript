@@ -1,10 +1,9 @@
 # dasLLAMA GPU Tower Code Review Checklist
 
-**Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture
-docs: `ARCHITECTURE_GPU_TOWER.md`, `ARCHITECTURE_GPU_TOWER_VULKAN.md`,
-`ARCHITECTURE_GPU_TOWER_VULKAN_VISION.md`, `ARCHITECTURE_GPU_TOWER_TTS.md`,
-`ARCHITECTURE_MEDIA.md`. Planned work: `followup_metal.md`,
-`followup_vulkan.md`.
+**Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture docs:
+`ARCHITECTURE_GPU_TOWER.md`, `ARCHITECTURE_GPU_TOWER_VULKAN.md`, `ARCHITECTURE_GPU_TOWER_VULKAN_VISION.md`,
+`ARCHITECTURE_GPU_TOWER_TTS.md`, `ARCHITECTURE_MEDIA.md`. Planned work: the `followup_<theme>.md` files beside
+this file.
 
 A tower driver file is a `dasllama/` file that registers a seat for a family's encoder or synthesis stage - a
 hook slot the CPU chain calls in place of that stage - from an `[init]` or from an install function an `[init]`

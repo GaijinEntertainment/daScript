@@ -1113,7 +1113,7 @@ New pure-daslang module over dasHV / json_boost - chat (streaming + tools + stru
 
 #### New Libraries and Transports
 
-- **`daslib/jsonrpc` + stdio live transport** (#2674, #2679) - unified JSON-RPC 2.0 library (request/response, line-dispatch, sec.6 batch) and a JSON-RPC stdio transport for daslang-live commands that needs no dasHV
+- **`daslib/jsonrpc` + stdio live transport** (#2674, #2679) - unified JSON-RPC 2.0 library (request/response, line-dispatch, section 6 batch) and a JSON-RPC stdio transport for daslang-live commands that needs no dasHV
 - **`daslib/logger`** (#2908) - JSON-Lines structured logger; `logger_install_hook()` diverts `print` / `to_log` to a file (critical for stdio-transport processes like MCP). Adds C++ `iso8601_now()` and `popen_argv_pipe()` (bidirectional, shell-bypass subprocess pipes)
 - **`daslib/toml` + `.lint_config`** (#2884) - TOML-1.0 parser (closed-table semantics); repo-level `.lint_config` (TOML) now configures lint, with STYLE005 off by default
 - **`daslib/with_boost`** (#2880, #2889) - `with_` call macro binds one or more `arr[i]` / `tab[k]` element references inside a block under an automatic `lock`, so push/erase/resize panic instead of dangling; any arity, mixed array + table

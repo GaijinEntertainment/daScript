@@ -1,8 +1,8 @@
 # dasLLAMA Vulkan GEMM Tile Code Review Checklist
 
-**Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture
-docs: `ARCHITECTURE_GPU_SHARED_GEMM.md`, `ARCHITECTURE_GPU_VULKAN_GEMM.md`. Planned work:
-`followup_vulkan.md`, `followup_general.md`.
+**Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture docs:
+`ARCHITECTURE_GPU_SHARED_GEMM.md`, `ARCHITECTURE_GPU_VULKAN_GEMM.md`. Planned work: the `followup_<theme>.md`
+files beside this file.
 
 **Never take a quant byte out of an `unpack8` select in a superblock format's (a format whose
 block holds 256 weights - `kq_sb` true) cm2 (NV_cooperative_matrix2 GEMM tile) decode body - the

@@ -12,7 +12,7 @@ option(DAS_HV_DISABLED "Disable dasHV (websokets,http server and client)" ON)
 # -sUSE_GLFW=3 supplies the symbols; the module's CMakeLists takes its EMSCRIPTEN
 # branch — no GLFW source build), and dasOpenGL's gl* late-externs resolve via
 # emscripten_webgl_get_proc_address (gate (b), module_builtin_dasbind.cpp). This is
-# the WebGL2/GL-on-the-web rail of the harmonization arc (HARMONIZATION_PLAN §11).
+# the WebGL2/GL-on-the-web rail.
 option(DAS_GLFW_DISABLED "Disable dasGLFW (GLFW window for graphics apps)" OFF)
 # dasAudio ENABLED on web: miniaudio's emscripten backend uses the Web Audio API
 # (ScriptProcessorNode), whose audio callback runs on the main thread — so the
@@ -100,7 +100,7 @@ add_link_options(
     -sALLOW_MEMORY_GROWTH=1
 )
 
-# WebGL2 / GLFW link profile for the GL-on-the-web rail (HARMONIZATION_PLAN §11).
+# WebGL2 / GLFW link profile for the GL-on-the-web rail.
 #   -sUSE_GLFW=3                 emcc's JS reimplementation of the GLFW3 API (canvas/DOM/WebGL);
 #                               supplies the glfw* symbols dasGLFW binds at link time.
 #   -sFULL_ES3 / MAX_WEBGL=2    GLES3/WebGL2 emulation — the WebGL2 portable floor (no compute/SSBO).

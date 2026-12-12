@@ -1,8 +1,8 @@
 # dasLLAMA audio and ASR Code Review Checklist
 
-**Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture
-docs: `ARCHITECTURE_MEDIA.md`, `ARCHITECTURE_MEDIA_ASR.md`. Planned work: `followup_general.md`,
-`followup_vulkan.md`.
+**Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture docs:
+`ARCHITECTURE_MEDIA.md`, `ARCHITECTURE_MEDIA_ASR.md`. Planned work: the `followup_<theme>.md` files beside
+this file.
 
 An ASR family file is a `dasllama/` file holding one speech-recognition family's CPU model. An
 ASR model file is an ASR family file or `dasllama/dasllama_rnnt.das`, the transducer decode those

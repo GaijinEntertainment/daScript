@@ -264,7 +264,7 @@ struct ModelSpec {
     serve_drafter : string          //! the drafter companion NAME the server serves the file with ("" = none): an assistant drafter it attaches beside the trunk, or a split NextN head it pins for the load where no adjacency rule names it; [[serve_companion]] resolves it
     serve_tts : bool = false        // a speech model of the served text-to-speech set ([[serve_tts_set]]); its packs ride the companions
     serve_packs : array<string>     //! the front-end packs the served speech file reads, in `tts_pack_names` order - the card's answer before the file is here
-    serve_mtp : string              //! the platforms ("metal", "vulkan", comma list) where the model's self-speculation measured a win at one stream (PERF_LEDGER.md); "" = the server's unset `mtp` decodes plain
+    serve_mtp : string              //! the platforms ("metal", "vulkan", comma list) where the model's self-speculation measured a win at one stream; "" = the server's unset `mtp` decodes plain
     mlx_repo : string               //! the MLX checkpoint (HF repo) of the same model the board's mlx-lm reference leg runs on Apple boxes; "" = no MLX leg
     mlx_fmt : string                //! that checkpoint's precision, stamped as the MLX row's exec_fmt
     tts : TtsBoard                  //! the TTS board cell ([[tts_catalog]], profile_common); an empty `tts.voice` = none
@@ -1359,7 +1359,7 @@ def model_specs() : array<ModelSpec> {   // nolint:STYLE038 — flat model-set t
             // coverage (chunked deltanet + reference MoE prefill) lives on the plain-stem twin
             parity <- ev_qwen_count()),
         // the single-format IQ4_XS twin with the MTP head (4.27 bpw): the fewest bytes of the 4-bit
-        // ladder at the K-quant files' quality (PERF_LEDGER.md's 2026-10-06 equal-bytes entry); the
+        // ladder at the K-quant files' quality; the
         // recipe is deterministic (no imatrix) from unsloth's BF16 shards, the published file its output.
         // The file exists for the bandwidth-bound boxes (the house's M4 Pro): the routed experts, 93 % of
         // its bytes, are IQ4_XS by design; every other plane is served in the file's own format too
@@ -1645,8 +1645,8 @@ def model_specs() : array<ModelSpec> {   // nolint:STYLE038 — flat model-set t
             url = "{HF}/unsloth/gemma-4-26B-A4B-it-GGUF/resolve/c099eb48e663fd284577b04978a94ffccb261841/gemma-4-26B-A4B-it-UD-IQ4_XS.gguf",
             bytes = 13597177568l, sha256 = "babd1e389d386352f71600765d37390f7dc993fbfad6725caccf996ffe34aecf",
             parity <- ev_gemma_count()),
-        // the text-to-speech carriers: local conversions with no board row (followup_general.md
-        // row 77); the English front-end packs ride the kitten-nano row, the Russian stress pack
+        // the text-to-speech carriers: local conversions with no board row;
+        // the English front-end packs ride the kitten-nano row, the Russian stress pack
         // the kokoro-ru row, the per-model oracle dumps their own rows
         ModelSpec(file = "kitten-nano.gguf", recipe = TTS_KITTEN_RECIPE, serve_tts = true,
             serve_packs <- ["tts_g2p.bin", "tts_postag.bin"],

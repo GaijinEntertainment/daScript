@@ -276,24 +276,18 @@ def test_catalog_scope(t : T?) {
     }
 }
 
-[test(description = "`board_store_refusal` refuses a --jit run, a --catalog all sweep and an mlx-lm store aimed at the public board store, by relative or absolute path, naming the flag and the fix, while the official board mint passes")]
+[test(description = "`board_store_refusal` refuses a --catalog all sweep and an mlx-lm store aimed at the public board store, by relative or absolute path, naming the flag and the fix, while the official board mint passes")]
 def test_board_store_guard(t : T?) {
-    t |> run("a --jit run needs a store of its own") @(t : T?) {
-        let refusal = board_store_refusal("official", true, "")
-        t |> success(find(refusal, "--jit") >= 0, "the refusal names the flag that drew it: {refusal}")
-        t |> success(find(refusal, "--store") >= 0, "the refusal names the fix: {refusal}")
-        t |> equal(board_store_refusal("official", true, "/tmp/sweep.json"), "", "an explicit store admits the debug-jit run")
-    }
     t |> run("a --catalog all sweep needs a store of its own") @(t : T?) {
-        let refusal = board_store_refusal("all", false, "")
+        let refusal = board_store_refusal("all", "")
         t |> success(find(refusal, "--catalog all") >= 0, "the refusal names the flag that drew it: {refusal}")
         t |> success(find(refusal, "--store") >= 0, "the refusal names the fix: {refusal}")
-        t |> equal(board_store_refusal("all", false, "/tmp/sweep.json"), "", "an explicit store admits the sweep")
+        t |> equal(board_store_refusal("all", "/tmp/sweep.json"), "", "an explicit store admits the sweep")
     }
     t |> run("the mlx-lm rows never enter the board") @(t : T?) {
-        let refusal = board_store_refusal("official", false, "", "modules/dasLLAMA/performance/records/m5.json")
+        let refusal = board_store_refusal("official", "", "modules/dasLLAMA/performance/records/m5.json")
         t |> success(find(refusal, "--mlx-lm-store") >= 0, "an mlx-lm store on the board is refused: {refusal}")
-        t |> equal(board_store_refusal("official", false, "", "/tmp/mlx_lm_m5.json"), "", "a scratch mlx-lm store beside the board mint is admitted")
+        t |> equal(board_store_refusal("official", "", "/tmp/mlx_lm_m5.json"), "", "a scratch mlx-lm store beside the board mint is admitted")
     }
     t |> run("an explicit store inside records/ is still the board") @(t : T?) {
         let board = "modules/dasLLAMA/performance/records/m5.json"
@@ -301,32 +295,32 @@ def test_board_store_guard(t : T?) {
         t |> success(store_is_board("/Users/x/daScript/modules/dasLLAMA/performance/records/m5.json"), "so is its absolute spelling")
         t |> success(!store_is_board("/tmp/sweep.json"), "a scratch store is not")
         t |> success(!store_is_board("modules/dasLLAMA/performance/records/mtp/mtp_m5_x.json"), "nor is a ruler record under records/mtp")
-        t |> success(find(board_store_refusal("all", false, board), "--catalog all") >= 0, "a sweep naming the board store is refused")
-        t |> success(find(board_store_refusal("official", true, board), "--jit") >= 0, "so is a debug-jit run naming it")
-        t |> equal(board_store_refusal("official", false, board), "", "the board mint may name its own store")
+        t |> success(find(board_store_refusal("all", board), "--catalog all") >= 0, "a sweep naming the board store is refused")
+        t |> equal(board_store_refusal("official", board), "", "the board mint may name its own store")
     }
     t |> run("the board mint itself passes the guard") @(t : T?) {
-        t |> equal(board_store_refusal("official", false, ""), "", "the official catalog off --jit is exactly the run the box store exists for")
+        t |> equal(board_store_refusal("official", ""), "", "the official catalog is exactly the run the box store exists for")
     }
 }
 
-[test(description = "`das_child_args` puts the released exe's own flags after one bare separator with no debug stamp, and a --jit child runs the lcpp_bench source through daslang with the separator after the script and the debug flag")]
+[test(description = "`das_child_args` puts the released exe's own flags after one bare separator, and a --jit child runs the lcpp_bench source through daslang with the separator after the script and the bench's own flags straight after it")]
 def test_das_child_args(t : T?) {
     t |> run("the released exe takes its rest after a bare separator") @(t : T?) {
         let args <- das_child_args("/opt/rig/dasllama-bench", false, ["-m", "x.gguf", "-r", "5"])
         t |> equal(args[0], "/opt/rig/dasllama-bench", "the released exe leads")
         t |> equal(args[1], "--", "one separator, then the bench's own flags")
-        t |> success(!has(args, "--for-debug-purposes"), "a released child stamps no debug row")
+        t |> equal(length(args), 6, "nothing but the rest follows the separator")
         t |> equal(arg_value(args, "-m"), "x.gguf", "the rest arrives verbatim")
         t |> equal(arg_value(args, "-r"), "5", "and in order")
     }
-    t |> run("the --jit child runs the bench SOURCE and stamps itself debug") @(t : T?) {
+    t |> run("the --jit child runs the bench SOURCE") @(t : T?) {
         let args <- das_child_args("/usr/local/bin/daslang", true, ["-m", "x.gguf"])
         t |> equal(args[0], "/usr/local/bin/daslang", "this daslang leads")
-        t |> equal(args[1], "-jit", "the dev loop jits the script")
+        t |> equal(args[1], "-jit", "the script runs under the JIT")
         t |> success(find(args[2], "lcpp_bench.das") >= 0, "the bench source is the script: {args[2]}")
         t |> equal(args[3], "--", "the separator follows the script, not the exe")
-        t |> success(has(args, "--for-debug-purposes"), "the flag the child turns into its debug-jit row stamp")
+        t |> equal(args[4], "-m", "the bench's own flags follow the separator, as on the released exe")
+        t |> equal(length(args), 6, "nothing but the rest follows the separator")
         t |> equal(arg_value(args, "-m"), "x.gguf", "the rest arrives verbatim")
     }
 }

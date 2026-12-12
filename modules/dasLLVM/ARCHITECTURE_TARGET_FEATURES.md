@@ -1,11 +1,10 @@
 # dasLLVM architecture - target feature truth
 
-Companion of `ARCHITECTURE.md` (contract: `../../ARCHITECTURE_COMMON.md`). Sections 4, 6 and 9 moved
-here with their numbers - rules cite sections by number, and a number is never reused - and
-section 12 continues the numbering, so the index reads in order. Each section is cited by the code
+Companion of `ARCHITECTURE.md` (contract: `../../ARCHITECTURE_COMMON.md`): its aarch64 feature
+truth, x64 tier gates and idot lowerings sections moved here. Each section is cited by the code
 that embodies it. The CPU classes, the fat mode and tune under a class: `ARCHITECTURE_CPU_CLASSES.md`.
 
-## 4. Host CPU feature truth on aarch64 {#aarch64-feature-truth}
+## Host CPU feature truth on aarch64 {#aarch64-feature-truth}
 
 An aarch64 host target reads its CPU features from two sources, because neither answers alone.
 `LLVMGetHostCPUFeatures` returns an EMPTY string on macOS - there the CPU name is meant to imply
@@ -39,7 +38,7 @@ EXECUTION-safe: the silicon running this process really has the instruction. A
 `DAS_JIT_ARM64_FORCE_FEATURES` append is EMISSION-only: it may name silicon this box does not
 have, so the artifact is for another machine and executing it here traps.
 
-## 6. The x64 kernel-matrix tier gates {#x64-tier-gates}
+## The x64 kernel-matrix tier gates {#x64-tier-gates}
 
 An x64 host target's `JitTarget.features` (a `CpuFeatures` set) carries the instruction tiers the
 kernel matrix and the tune grids select on - a single bit where the tier is one feature, a
@@ -63,7 +62,7 @@ checked against), and - when the emitters branch on a combination - an `X64Tiers
 is the load-bearing one: a name missing from the table answers false on every box, so the perm
 that requires it declines everywhere and no error names the cause.
 
-## 9. The idot family's target lowerings {#idot-lowerings}
+## The idot family's target lowerings {#idot-lowerings}
 
 The exact integer dots on the 8-bit lattice have three lowerings, picked by target: one
 `@llvm.aarch64.neon.sdot` where the target has DotProd (`JitTarget.features.dotprod` - the host rail's
@@ -79,12 +78,12 @@ fold: only `idot4`, whose callers read the four lanes, pays for the shuffles. An
 first operand widens with ZExt rather than SExt, so the unsigned-by-signed form takes this same
 path instead of the 16-lane generic IR; the i16 product still holds every value that pair can make
 (255 * -128 = -32640), so the fold stays exact there too. The relaxed-SIMD dot
-(`i32x4.relaxed_dot_i8x16_i7x16_add_s`) is NOT what the generic op lowers to, and sec.12 keeps
+(`i32x4.relaxed_dot_i8x16_i7x16_add_s`) is NOT what the generic op lowers to, and `#wasm-feature-string` keeps
 the feature out of the string: its second operand is 7-bit, so the sign trick that
 would feed it (`dot(w, x) == dot(sign(x)*w, |x|)`) wraps at -128 in either operand and answers the
 wrong sign there - an operand a caller can bound to 7 bits is a different op, not this one.
 
-## 12. The wasm target's feature string {#wasm-feature-string}
+## The wasm target's feature string {#wasm-feature-string}
 
 A wasm cross-compile gets `+simd128,+nontrapping-fptoint`, with `+atomics,+bulk-memory` appended
 on the threaded rail (`wasm_target_features`), on the machine that emits the object. The IR pass pipeline of a wasm compile runs under the host architecture's generic machine instead (`create_default_target_machine`): no host cpu, so two build boxes of one architecture optimize alike, and not the wasm machine, whose cost model lowers the q8 speech kernels to slower code. The string carries no `+relaxed-simd`, and the
@@ -96,7 +95,7 @@ plus `f32x4.add`. Measured on the Pocket TTS page in Chrome the split form runs 
 real-time factor as the fused one, so nothing is paid for the reach. The feature would also move
 more than the multiply-add: with it on, the backend lowers an `nnan` float min/max on a vector
 to `f32x4.relaxed_min` / `_max`, whose NaN and signed-zero answers are the engine's choice, and
-the relaxed dot stays ruled out for the idot family by sec.9 above whatever the string says.
+the relaxed dot stays ruled out for the idot family by `#idot-lowerings` above whatever the string says.
 
 ## Lowerings for a target with no instruction behind the call {#wasm-lowerings}
 

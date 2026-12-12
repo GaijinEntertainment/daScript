@@ -1,7 +1,7 @@
 # dasLLAMA Hot-Path Annotation Code Review Checklist
 
-**Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture
-doc: `ARCHITECTURE_RUNTIME.md`. Planned work: `followup_general.md`.
+**Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture doc:
+`ARCHITECTURE_RUNTIME.md`. Planned work: the `followup_<theme>.md` files beside this file.
 
 The terms below are short forms; each one's full boundary is in
 `ARCHITECTURE_RUNTIME.md#hot-path-terms`, and where the annotations sit and why is

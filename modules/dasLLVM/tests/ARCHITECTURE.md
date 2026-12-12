@@ -6,7 +6,7 @@ from the daslang binary dastest itself runs under; the run command, the build ga
 fixture-name suffixes are in `README.md` beside this file. This document states what a test's
 child leaves in the tree and why.
 
-## 1. What a test's child leaves beside the tree's descriptors
+## What a test's child leaves beside the tree's descriptors
 
 A daslang child a test here spawns runs the module scan over this tree before it compiles
 anything, and the scan keeps a manifest, `.das_module.manifest`, beside every `.das_module`

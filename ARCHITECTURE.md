@@ -29,6 +29,15 @@ folder tree, a `.das` citation that resolves but sits inside a comment - it anno
 and an anchor nothing cites. LINT027 fails a `REVIEW*.md` or `ARCHITECTURE*.md` past
 300 lines, wherever it sits. An architecture doc splits into `ARCHITECTURE_<CONCERN>.md`
 companions, and a checklist into `REVIEW_<KIND>.md` companions its opening routes to.
+LINT036 reads every `.md` the lint walk reaches under the linted paths - the walk skips a file or
+folder whose name starts with `.` or `_`, `node_modules`, `logs`, a build tree and an `--exclude`
+root - and fails a `#` heading that starts with a section number (`## 3. Mint`, `### 2.1 Reader`,
+`## Step 4`) and, outside fenced blocks and inline code spans, a cite by number: `sec.` or the
+section sign followed by a digit, or a `.md` file name - backticked or bare - followed directly,
+after a space and an optional `'s` or comma, by `#` and a digit or by row, item, section, rule, step
+or entry and a number. A dotted number heading in a file whose name starts with `CHANGE` or
+`RELEASE` is a version, not a section number; a number tied to no document is data, and the rule
+leaves it alone.
 
 ## Folder charters {#folder-charters}
 

@@ -158,7 +158,7 @@ one-row command's) skips the window chain: `rdec_prefill_peel` embeds the rows o
 through the token command with every row in the session's region at its own position, row i's key count its
 position plus one, so a row never reads a row after it; the last row lands the session's logits, the rows
 before it land picks nobody reads. The chain costs a short continuation about two decode steps whatever its
-row count (the race bed's rows are the `PERF_LEDGER.md` entry's); the token command reads the weights once.
+row count; the token command reads the weights once.
 A recurrent model's rows peel through the in-order rows command (`vk_rdec_token_seq`): the N-row command recorded with
 every recurrent layer stepping the rows one after another in the region's slot, each row's ring image the one the row
 before it wrote (`TokMeta.parity` alternating), the region's parity advanced a row at a time after. A NextN-headed

@@ -26,9 +26,9 @@ def initialize(project_path : string) {
     register_native_path("imgui", "imgui_playwright", "{project_path}/widgets/imgui_playwright.das")
     // Phase 4 — visual aids overlays (highlight, mouse_trail, narrate).
     register_native_path("imgui", "imgui_visual_aids", "{project_path}/widgets/imgui_visual_aids.das")
-    // §4.8 — explicit ID-stack push (with_id) for scope-based widget addressing.
+    // explicit ID-stack push (with_id) for scope-based widget addressing.
     register_native_path("imgui", "imgui_id_builtin", "{project_path}/widgets/imgui_id_builtin.das")
-    // §4.7 — style stack helpers (with_style call_macro + push_style_one overloads).
+    // style stack helpers (with_style call_macro + push_style_one overloads).
     register_native_path("imgui", "imgui_style_builtin", "{project_path}/widgets/imgui_style_builtin.das")
     // daslang.io drop-in theme — apply_daslang_theme(GetStyle()) on init.
     register_native_path("imgui", "imgui_theme_daslang", "{project_path}/widgets/imgui_theme_daslang.das")
@@ -69,9 +69,9 @@ def initialize(project_path : string) {
     // Flag-operator extensions (| / & / ~) for internal imgui enums the binder gave
     // no addEnumFlagOps — currently ImGuiItemFlags. Re-exported by imgui_scope_builtin.
     register_native_path("imgui", "imgui_enums", "{project_path}/widgets/imgui_enums.das")
-    // §4.9 — stateless scope wrappers (with_indent, with_item_width, with_text_wrap_pos).
+    // stateless scope wrappers (with_indent, with_item_width, with_text_wrap_pos).
     register_native_path("imgui", "imgui_scope_builtin", "{project_path}/widgets/imgui_scope_builtin.das")
-    // §4.6 — layout helpers (split_h, split_v, dock_left).
+    // layout helpers (split_h, split_v, dock_left).
     register_native_path("imgui", "imgui_layout_builtin", "{project_path}/widgets/imgui_layout_builtin.das")
     // Default-on lint pass — forbids legacy imgui_boost::* and raw imgui::*
     // (modulo curated allow-list) so consumer files don't bypass v2 wrappers.

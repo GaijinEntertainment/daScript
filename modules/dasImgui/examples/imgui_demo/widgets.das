@@ -36,7 +36,7 @@ require math
 //
 // All sub-sections of `ShowDemoWindowWidgets` are now ported. No stubs.
 //
-// Boost-surface conventions for this port (masterplan §"Static-state pattern"):
+// Boost-surface conventions for this port:
 //   - Value-owning widgets — checkbox / radio_button_int / slider_* / drag_* /
 //     input_* / color_edit* / combo / button — go through `[widget]`. The first
 //     argument is the auto-emitted state global's identifier; `init=` /

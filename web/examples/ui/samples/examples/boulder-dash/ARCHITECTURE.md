@@ -11,7 +11,7 @@ files are byte-identical; the wasm playground runtime resolves the same `live/*`
 desktop uses. The test suites run with
 `bin/daslang dastest/dastest.das -- --test <file>` from the repo root.
 
-## 1. The tick and its scan order
+## The tick and its scan order
 
 `cave_tick` scans cells row-major ascending (y outer, x inner). The direction is a rule of
 physics, not a habit: gravity is +y, so top-down guarantees a falling object is processed
@@ -25,7 +25,7 @@ settled result, and the diamond collected during the scan opens the exit the sam
 two moves sharing a cell, the move whose SOURCE is the shared cell must run first -
 `try_push` moves the boulder, then the player; reversed, the player would be erased.
 
-## 2. The virtual steel boundary
+## The virtual steel boundary
 
 The grid accessors supply every edge test: out-of-bounds reads as `Tile.steel` (objects
 settle on the bottom row, insects turn at the edge), out-of-bounds writes are dropped
@@ -33,7 +33,7 @@ settle on the bottom row, insects turn at the edge), out-of-bounds writes are dr
 already-handled. `cave_gen` paints a real steel border on top; the virtual wall is the
 safety net for ASCII-loaded caves.
 
-## 3. Two clocks
+## Two clocks
 
 `time_left` burns real wall-clock dt (`cave_apply_time`, per frame). `magic_timer` burns
 `1.0 / CAVE_HZ` per tick - it assumes ticks arrive at `CAVE_HZ`. The debug knob
@@ -41,7 +41,7 @@ safety net for ASCII-loaded caves.
 wall's seconds diverge from wall-clock seconds while the cave timer stays real. Sanctioned:
 it is a debug knob, and the divergence is the accepted cost of not scaling the frame clock.
 
-## 4. Input and the predictive slide
+## Input and the predictive slide
 
 Every moving object's animation LAGS the simulation (the grid holds the result;
 `draw_movers` shows the trip) - except the player, whose step animation LEADS it. On a
@@ -63,7 +63,7 @@ beyond one step is dropped, and dt is clamped to 1/30 s upstream. A stall loses 
 rather than fast-forwarding the cave through the player; below 30 fps the game clock runs
 slow by design.
 
-## 5. Generation
+## Generation
 
 Caves are generated-and-tested, not constructed valid: up to 16 candidates per
 `(world_seed, cave_index)` (retry perturbs the seed, not the index), each accepted by
@@ -80,7 +80,7 @@ as the deep-copy path for the idle probe (fixed seed - the probe's slime/amoeba 
 not the played cave's), and `cmd_load_ascii` runs `finish_cave` on the loaded grid so the
 quota and time budget exist and the exit can open.
 
-## 6. Sound
+## Sound
 
 All effects are synthesized at startup; no assets. `gen_sine_sweep` integrates its
 frequency ramp (`phase = fs*t + (fe-fs)*t^2/(2d)`), so the named endpoints are the heard
@@ -98,7 +98,7 @@ runtime can host one, the main-thread channel (`strudel_create_channel` + per-fr
 `strudel_tick`) where it cannot - and the game sends colon-separated string commands,
 one track per named layer, routed by `music_dispatch` to whichever arm is live.
 
-## 7. Rendering
+## Rendering
 
 One shader pair draws everything; per-tile character comes from six material uniforms
 (`mat_for`) plus a base color (`tile_color`) - the two switch on the same tile families and

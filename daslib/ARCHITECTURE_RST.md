@@ -1,8 +1,8 @@
 # daslib architecture notes - the documentation pipeline
 
-Companion to `ARCHITECTURE.md` in this folder; section numbers are unique across the family.
+Companion to `ARCHITECTURE.md` in this folder.
 
-## 44. rst_comment {#comment-reader-closure}
+## rst_comment {#comment-reader-closure}
 
 The `//!` comment reader is a parser macro: `rst_comment` registers it, through
 `add_new_comment_reader`, when its own `[_macro]` setup runs, and the parser collects the

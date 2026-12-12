@@ -1,7 +1,7 @@
 # dasLLAMA GPU Kernel Class Code Review Checklist
 
-**Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture
-doc: `ARCHITECTURE_GPU.md`. Planned work: the `followup_*.md` ledgers beside this file.
+**Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture doc:
+`ARCHITECTURE_GPU.md`. Planned work: the `followup_<theme>.md` files beside this file.
 
 **A diff that adds a `class template` a GPU home (one backend's own kernel files, Metal's, Vulkan's
 or CUDA's) stamps - instantiates as one of its kernel classes - or moves one between a home's file,
@@ -99,12 +99,6 @@ too - a template more than one home stamps (`dasllama/dasllama_gpu_kernels_commo
 `dasllama/dasllama_gpu_kernels_discrete.das`), or makes an existing class do so, gives the class a
 `//!` line above its own declaration naming the nearest template in its chain that more than one
 home stamps.**
-
-**A diff that adds a name to `DISCRETE_ONE_HOME_STAMPS` in `REVIEW.das` - the license for a
-`class template` in `dasllama/dasllama_gpu_kernels_discrete.das` that only one discrete home
-stamps - adds, in the same change, a `followup_general.md` row naming the template and the family
-of the home that does not stamp it; a diff that removes a name from the list removes that row
-too.**
 
 **Weakening `check_shared_template_homes` in `REVIEW.das` is a defect.** It holds every
 `class template` in `dasllama/dasllama_gpu_kernels_discrete.das` to a stamp from the Vulkan and

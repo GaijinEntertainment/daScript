@@ -105,8 +105,7 @@ front - through the backbone at positions 0.., filling every layer's key-value c
 `len` and a later one forgets them by resetting each cache's fill to `len`; nothing is copied.
 A model keeps the `POCKET_VOICE_STATES` (2) states used last and frees the least recently used
 past them: a voice's stored form is its frames, 15 KB against the state's megabytes, and a freed
-voice rebuilds from them on its next use - one backbone pass over the clip's frames
-(`PERF_LEDGER.md`'s "TTS weight formats" entry times it) - where a voice of the older file form,
+voice rebuilds from them on its next use - one backbone pass over the clip's frames - where a voice of the older file form,
 stored as its clip, runs the codec encoder again. One synthesis runs on a model at a time, so the
 state a chunk continues from is the one stamped last.
 The caches are sized for the clip plus the rows a chunk of the reference's budget can take -
@@ -130,8 +129,7 @@ backbone's latent statistics (`emb_mean`, `emb_std`), hashed at load (`pocket_la
 rather than by `pocket.language`, which names a package config: the 2026-04 and the 2026-10
 English files share one codec, so a prompt prepared on the 100M model conditions the small
 ones, and a file of another codec refuses it at registration whatever its config name says. The reference build's precomputed
-voice states for the 2026-10 models match the clip path (`harness/pocket_oracle.py` compares them;
-the distances are the small-model leg's `PERF_LEDGER.md` entry); the 2026-04 model's come from
+voice states for the 2026-10 models match the clip path (`harness/pocket_oracle.py` compares them); the 2026-04 model's come from
 another checkpoint revision and differ from it, and the clip path is the reference.
 
 ### One flow step makes the timestep embeddings constants {#pocket-one-step-head}

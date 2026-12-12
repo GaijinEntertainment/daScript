@@ -6,7 +6,7 @@
 # timed region is model.generate() only (model + audio load excluded), mirroring
 # asr_bench.das's per-transcribe BENCH line. Same greedy config as canary_qwen_oracle.py.
 # One untimed warm-up generate runs first; a rep that degenerates to a stub is discarded and
-# re-run, up to --retries extra attempts, so a row keeps its rep count (followup_general.md 223).
+# re-run, up to --retries extra attempts, so a row keeps its rep count.
 #
 # Venv: the committed oracle venv (~/Work/canary-nemo-oracle/.venv).
 #

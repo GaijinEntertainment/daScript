@@ -3,7 +3,7 @@
 Companion to `ARCHITECTURE_MEASUREMENT.md`; a section is cited by its anchor. This document
 carries the llama.cpp rows a board's records read against on a GPU home: the Vulkan board's
 (`#vulkan-reference-rows`) and the CUDA build's, with its kernel-by-kernel trace and the discrete homes'
-batched and speculative rows (`#cuda-reference-rows`), and the server test's SGLang and llama.cpp servers (`#server-test-third-party`). The CPU rows' `--ref` recipe, the host-experts row and the rest of the
+batched and speculative rows (`#cuda-reference-rows`), and the server test's SGLang and llama.cpp servers. The CPU rows' `--ref` recipe, the host-experts row and the rest of the
 rig stay in `ARCHITECTURE_MEASUREMENT.md`.
 
 ### The Vulkan board's reference rows {#vulkan-reference-rows}
@@ -58,7 +58,7 @@ stamps `backend` with the armed home's name (`lcpp_bench` reads `moe_gpu_backend
 `vulkan` or `cpu` fails as a vulkan cell's would, and the oracle treats the home's rows as it treats the vulkan home's -
 no rig leg re-measures them.
 
-### The server test's third-party servers {#server-test-third-party}
+### The server test's third-party servers
 
 The server test (`harness/load_bench.das -- --url <server> --agents 16 --minutes 3 --seed <n>`) times two more
 servers on Qwen4-35B-A3B NVFP4, each greedy and at sixteen streams of 32,768. SGLang serves the safetensors

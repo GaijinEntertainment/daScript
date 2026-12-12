@@ -6,7 +6,7 @@ stamp reads on its home against the per-home body before it.
 
 ### The shared stamps' readings {#gpu-shared-readings}
 
-**Where the figures below come from** (the bullets and the table, every reading `debug-jit`, at under 3% cv). Metal:
+**Where the figures below come from** (the bullets and the table, every reading at under 3% cv). Metal:
 `./bin/daslang -jit dastest/dastest.das -- --bench --test modules/dasLLAMA/benchmarks/ew/bench_metal_gk_rows.das` on the M5
 Max under `DAS_TUNE_MANIFEST=modules/dasLLAMA/performance/m5.tune.json`, `DAS_TUNE_POLICY` unset - direction-grade, since the
 box profile predates the binary; a race is its `race <kernel>` lines (the arms in one process, an arm's best round of at
@@ -23,13 +23,13 @@ least 9), any other row the median. Vulkan: `./bin/daslang -jit modules/dasLLAMA
   derives `GkMoeCombine`, which derives `GkQ8BlockStore` for the step's Q8_0 out; the `@workgroup` slab `GkWgReduce`
   declares sits on every combine stamp's class, the four reductions of the gemma-4 step reading it.
 - **The routed sum keeps four slots' loads in flight off the window** (`GkMoeCombine.SLOT_X4`, the sum's order unchanged), and
-  the gemma-4 window stamp (`MetalMoeCombG4Pf`) sums one slot a step. On against off on the M5, `debug-jit`: the decode combine
+  the gemma-4 window stamp (`MetalMoeCombG4Pf`) sums one slot a step. On against off on the M5: the decode combine
   at dim 2048 k 8 reads 1.28 against 1.82 us at one row and 1.31 against 1.91 at four (the gated one 1.42 against 1.98, 1.46
   against 2.02); the gemma-4 decode step at dim 2816 k 8 12.01 against 13.36 at one row and 12.06 against 13.50 at four (`Hx`
   11.98 against 13.33, 12.03 against 13.43); the window's reduce at 512 rows of 2048 38.10 against 38.86 (the gated one 41.83
   against 42.56); the gemma-4 window stamp 136.91 against 121.38.
 - **The residual step's sandwich seam is one dispatch on both homes** (`GkAddRmsRows.PRE`: the branch normed under its post
-  norm, the add and the next norm in one pass). The M5's 512-row window, `debug-jit`, at dim 2560 reads 27.51 us against the
+  norm, the add and the next norm in one pass). The M5's 512-row window at dim 2560 reads 27.51 us against the
   rms + add_rms pair's 36.56 (the no-norm seam 18.79 against 39.04), at dim 3840 40.69 against 55.80 (27.74 against 56.72).
   The Metal stamps stage a row's first 4096 columns through the threadgroup slab (`MetalAddRmsT.SLAB`) and re-read the
   columns past it from the stream rows the step wrote and the partner rows, so every width takes the one dispatch; the
@@ -62,9 +62,9 @@ least 9), any other row the median. Vulkan: `./bin/daslang -jit modules/dasLLAMA
   and form, with the twin and without.
 - **The Vulkan MoE step stores its next norm four elements in flight a lane** (`GkMoeCombG4.OUT_X4`, the residual step's
   `GkQ8BlockStore.store_x4` form, which the residual step's `ArBase` stores through): the pod reads 10.37 us with it against
-  12.29 with the stride loop (`ProbeArCombG4X1`), `debug-jit`.
+  12.29 with the stride loop (`ProbeArCombG4X1`).
 - **The select's down-scale arm is a stamp of its own on Metal.** With no row named the arm costs the plain stamps 0.20 us a
-  dispatch on the M5, `debug-jit` (2.83 against 3.04 us at 256 experts k 8, 3.65 against 3.90 at 512 k 10), so a down-scale
+  dispatch on the M5 (2.83 against 3.04 us at 256 experts k 8, 3.65 against 3.90 at 512 k 10), so a down-scale
   row selects the `Ds` stamps (`ARCHITECTURE_GPU_SHARED_ROWS.md#moe-wscale`), which bind the layer's row and scale every pick,
   and the plain stamps bind no down-scale buffer; the Vulkan top-k carries the arm on its one stamp, its row named or
   `GK_NO_DSCALE` (`DSOFF_SWITCH`).
@@ -84,7 +84,7 @@ least 9), any other row the median. Vulkan: `./bin/daslang -jit modules/dasLLAMA
 
 **What each stamp reads on its home.** One dispatch alone, in us, the per-home body before the template against the stamp. A
 before cell is the same instrument at the parent of the commit that brought its row in, `direction-grade`: `4459db710d` for the
-rows the templates landed with (`PERF_LEDGER.md`, the 2026-10-13 entry on the shared row templates' stamps), `5d3db7852d` for
+rows the templates landed with, `5d3db7852d` for
 the router's one- and eight-column f32 rows, `1d357ad171` for the projection's Vulkan rows, `611775848f` for its fold onto the
 router's Metal shell, `7f5c27186a` for the gemma-4 select, MoE tail (Vulkan) and classifier epilogue rows; the gemma-4 MoE tail's
 M5 before cells are the unfused chain raced in one process. The projection's f32 rows are

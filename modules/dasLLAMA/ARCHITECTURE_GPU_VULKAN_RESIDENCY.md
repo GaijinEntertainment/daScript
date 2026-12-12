@@ -204,10 +204,8 @@ experts on the host), and embeds them late where the override declines; the spli
 **A MoE is planned like a dense model with bigger FFN planes.** Its weight planes are the
 attention quads, every MoE layer's expert triple (`[ne x nfe x dim]` twice and `[ne x dim x
 nfe]`), its shared expert's triple where it
-has one - in the file's K-quant format where the loader kept those planes beside the q8
-transcode the CPU chain reads (`wshk*_offs`, `shexp_plane`; it keeps them on a load a device reads
-them on - an armed GPU tier or a Metal mode - so a CPU-only load carries the transcode alone), the
-transcode otherwise - the classifier, and the
+has one - each plane in the file's format where its tag kept it (`wshk*_offs`), the q8 transcode where
+its tag is q8, one form a plane that the CPU chain and the device both read (`shexp_plane`) - the classifier, and the
 router plane - every MoE layer's f16 rows with a gated shared expert's gate row beside them. The scratch adds the window's routed planes: the gathered f16
 rows, the gate and up rows, the f16 hidden rows and the routed down rows over `pf_window_rows() x k`
 bucket rows plus `TILE_READ_SLACK` rows of tile slack (128 - the m column's unclamped partial

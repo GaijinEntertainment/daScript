@@ -28,7 +28,7 @@ and how to search them.
   the program's JIT selected it are NOT fields: `program->isUsed(fn)` / `program->indexOf(fn)` /
   `program->isJitSelected(fn)` (C++), `is_used(prog, fn)` / `function_index(prog, fn)` /
   `variable_index(prog, var)` / `is_jit_selected(prog, fn)` (das) - a shared module's objects
-  serve every program in the process (`src/ast/ARCHITECTURE.md` sec.4). `func.moreFlags.requestJit`
+  serve every program in the process (`src/ast/ARCHITECTURE.md#program-scoped-symbol-state`). `func.moreFlags.requestJit`
   is the `[jit]` annotation, not the selection
 
 ## Diffing interpreter against AOT

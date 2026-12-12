@@ -397,9 +397,8 @@ def regions_window_qkn_rows(var h : Held; tr : Model; bar : LogitsBar = LogitsBa
 
 //! the bar a batched row holds against its session alone: the batched-row bar (`bit_exact`: the same planes and feeds, the tiles'
 //! rounding alone), or a bar with the one-token-off control - the split
-//! bar on a K-quant dense carrier (its N-row Q8_K sites round apart from the one-row command's, `../followup_vulkan.md`
-//! item 75), the wide bar on a K-quant MoE carrier (the readings each bar was set from: `../PERF_LEDGER.md`, the batched-decode
-//! arc's gemma dense and MoE sections)
+//! bar on a K-quant dense carrier (its N-row Q8_K sites round apart from the one-row command's), the wide bar
+//! on a K-quant MoE carrier
 enum LogitsBar {
     bit_exact
     //! bit for bit where the N-row command splits the keys as the row

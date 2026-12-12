@@ -1,9 +1,9 @@
 # daslib architecture notes - the lint family
 
-Companion to `ARCHITECTURE.md` in this folder; section numbers are unique across the family.
+Companion to `ARCHITECTURE.md` in this folder.
 style_lint is `ARCHITECTURE_STYLE_LINT.md`.
 
-## 1. perf_lint {#perf-lint}
+## perf_lint {#perf-lint}
 
 - **Three loop spaces.** `loop_depth`/`in_closure` (+ `VarStackEntry.depth`) is the
   contract for every loop rule: any closure body is deferred, hence not "in" the loop.
@@ -102,7 +102,7 @@ style_lint is `ARCHITECTURE_STYLE_LINT.md`.
   source line, so it bails on `fromGeneric`; PERF019/PERF021 rewrites (fuse under one cast,
   hoist over the ternary) stay valid for every instantiation, so they fire everywhere.
 
-## 2. lint_config
+## lint_config
 
 - **`.lint_config` is parsed once per process.** `[lint_macro]` apply() fires once per
   module in the require chain, so an uncached read re-parses the repo file N times per
@@ -112,7 +112,7 @@ style_lint is `ARCHITECTURE_STYLE_LINT.md`.
   chosen tradeoff: the in-tree escape hatch is `nolint:PERF006,LINT019` on lines whose
   code fires only in downstream compiles; per-code vouching would need new syntax.
 
-## 3. lint
+## lint
 
 - **`lint_error` reports only nodes whose lineinfo belongs to the current function's own
   file.** An inliner splice or macro-manufactured node from another file gets its

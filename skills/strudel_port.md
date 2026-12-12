@@ -22,7 +22,7 @@ covers almost everything strudel.cc users rely on; use
 Doing these five in order turns almost every strudel.cc pattern into a
 valid daslang expression. Apply them top-down on the pasted snippet.
 
-### 1. Method chain -> pipe chain
+### Method chain -> pipe chain
 
 ```
 // strudel.cc
@@ -58,7 +58,7 @@ let pat <- (
 Without the surrounding parens the chain must be on one line
 (statement-level parsing is line-oriented).
 
-### 2. Numeric literals just work
+### Numeric literals just work
 
 Every scalar pattern modifier accepts ``int``, ``float``, **or**
 ``double`` (the param type is the union ``int | float | double``), so
@@ -78,7 +78,7 @@ bare strudel.cc numbers translate directly - no suffix juggling:
 ``speed(2.0)`` because time funcs took ``double`` and effect funcs
 took ``float``. Both forms still compile; bare ints are now simplest.)
 
-### 3. Bare identifiers as transforms -> lambda literals
+### Bare identifiers as transforms -> lambda literals
 
 strudel.cc passes **function names** to combinators; daslang wants a
 typed lambda:
@@ -120,7 +120,7 @@ chain, build it inside the lambda body:
 |> jux(@(x) => x |> fast(2.0) |> rev())
 ```
 
-### 4. Top-level combinators aren't methods
+### Top-level combinators aren't methods
 
 ``stack``, ``cat``, ``fastcat`` take patterns as **arguments**, not
 ``this``:
@@ -135,7 +135,7 @@ stack([s("bd"), s("hh*4")])     // array of patterns - note the brackets
 
 Same for ``cat``, ``fastcat``, ``randcat``, ``choose``, ``wchoose``.
 
-### 5. Playback is explicit
+### Playback is explicit
 
 strudel.cc auto-plays whatever the last line evaluates to. daslang
 needs a harness:

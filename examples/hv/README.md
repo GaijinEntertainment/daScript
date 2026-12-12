@@ -14,7 +14,7 @@ browser tab and you're in the chat.
 
 ## Quick Start
 
-### 1. Start the server
+### Start the server
 
 ```
 daslang.exe examples/hv/ws_chat_server.das
@@ -29,7 +29,7 @@ Starting chat server on port 9090...
   Press Ctrl+C to stop
 ```
 
-### 2. Connect from a browser
+### Connect from a browser
 
 Open **http://localhost:9090** in one or more browser tabs.
 The server uses `set_document_root` + `set_home_page("chat.html")` so the
@@ -38,7 +38,7 @@ root URL serves the chat page automatically.
 Alternatively, open `chat.html` as a local file (`file://...`).
 It defaults to `ws://localhost:9090/chat` and auto-connects.
 
-### 3. Connect from the terminal
+### Connect from the terminal
 
 In a second terminal:
 
@@ -49,7 +49,7 @@ daslang.exe examples/hv/ws_chat_client.das
 Type messages and press Enter.  Messages from browser users and other
 terminal clients appear inline.
 
-### 4. Mix and match
+### Mix and match
 
 Run any combination of browser tabs and terminal clients - they all
 share the same chat room.  The server broadcasts every message to all

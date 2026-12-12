@@ -17,7 +17,7 @@ require daslib/templates_boost
 require daslib/macro_boost
 require math
 
-//! §4.6 layout helpers — stateful, draggable.
+//! Layout helpers — stateful, draggable.
 //!
 //! Three widgets ride on the same `SliderStateFloat` shape:
 //!   - `split_h(SPLIT, init, bounds, ${left}, ${right})` — value is the left

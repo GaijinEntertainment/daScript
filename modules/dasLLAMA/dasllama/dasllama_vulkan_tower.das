@@ -116,7 +116,7 @@ let private VT_SPLITK_PLANES = 0x20000000u      //! the pre-LN chain's split-k p
 let private VT_CT_HID = 0x40000000u      //! the chat projector tail: the MLP's hidden rows, the gated rows
 let private VT_CT_GATE = 0x80000000u
 let private VT_SPLITK_MAX_PLANES = 8l   //! the most k chunks a chain GEMM splits into - the pick's own range
-let private VT_SK_MIN_ROWS = 512l       //! the rows under which no split serves: a 128-row window reads 5% slower split (PERF_LEDGER.md's split-k row)
+let private VT_SK_MIN_ROWS = 512l       //! the rows under which no split serves: a 128-row window reads 5% slower split on the RTX PRO 4500
 
 //! a K-quant member's device planes on the kq lane: its seats' rows gathered in the tier's layout, in layout order
 struct private VtKqPlane {

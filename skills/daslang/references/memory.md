@@ -1,6 +1,6 @@
 # Memory and Lifetime
 
-## 1. The const model
+## The const model
 
 | Spelling | Declared type |
 |---|---|
@@ -43,7 +43,7 @@ no parameter is a compile error.
 
 ---
 
-## 2. Copy, move, clone
+## Copy, move, clone
 
 | Operator | Effect |
 |---|---|
@@ -117,7 +117,7 @@ of that, and wins even for types not natively cloneable.
 
 ---
 
-## 3. Scope exit
+## Scope exit
 
 `var inscope` adds an automatic `delete` to the enclosing scope's `finally`, covering anything
 deletable - structs with finalizers, plain `array`/`table` locals, heap pointers, `smart_ptr`. A
@@ -126,7 +126,7 @@ it out with `<-`.
 
 A container a call returns is under the same rule and has no name to put `inscope` on. Passed
 straight into another call, or left as a statement, it stays on the heap until the context's heap
-is reset or collected (section 5). Name it to free it:
+is reset or collected (see *Heaps, contexts, threads*). Name it to free it:
 
 ```das
 let n = count_rows(load_rows())         // the array load_rows() returned is never freed
@@ -158,7 +158,7 @@ own scope. (`defer_delete` is deprecated; use `var inscope`.)
 
 ---
 
-## 4. delete and finalizers
+## delete and finalizers
 
 `delete x` runs the finalizer for `x`, recursing into subtypes, and frees the memory if the memory
 model allows.
@@ -213,7 +213,7 @@ ownership the language never honors.
 
 ---
 
-## 5. Heaps, contexts, threads
+## Heaps, contexts, threads
 
 A compiled program is simulated into a **context** owning its own stack, heap, string heap, and
 globals; `new Foo()` allocates on the *current* one.
@@ -271,7 +271,7 @@ mutating one panics. Lock checks cover `<-`, `return <-`, `resize`, `reserve`, `
 
 ---
 
-## 6. unsafe
+## unsafe
 
 Prefer `unsafe(expr)` over `unsafe { ... }` - it authorizes exactly the operation that needs it.
 
@@ -311,7 +311,7 @@ be a pointer type.
 
 ---
 
-## 7. assume
+## assume
 
 `assume name = expr` substitutes the expression at each use - no variable, no copy, so writes go
 straight through. `typedef name = Type` is the type-level equivalent.

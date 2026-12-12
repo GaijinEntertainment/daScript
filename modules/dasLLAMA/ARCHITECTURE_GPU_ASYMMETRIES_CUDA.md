@@ -15,8 +15,8 @@ prefill, the MXFP4 expert pieces on the FP4 tensor rung, the nv4 nibble decode, 
   GEMM site whose plane's format has a leaf - Q8_0; the superblock Q4_K, IQ4_XS, Q4_0 and IQ4_NL; the per-32 Q5_1, Q5_0
   and the off-lattice Q4_0 and IQ4_NL - whose output width is a multiple of 128 and whose reduction of 256 (512 where
   the leaf carries a min term), at a window past one s tile of rows (`CUD_MMQ_S_ROWS`: the leaf pads the window's rows to
-  its 128-row tile, and at 32 rows or fewer the padded tile costs more than the s column split along K - the ledger's
-  short-window entry; the admission reads the window being run, `CudRdec.pf_wlen`) and never on an embedding's window (the
+  its 128-row tile, and at 32 rows or fewer the padded tile costs more than the s column split along K;
+  the admission reads the window being run, `CudRdec.pf_wlen`) and never on an embedding's window (the
   hidden ask: a batch's texts and the same texts alone ride one GEMM form, so a batch's vectors are its singles'), runs on that leaf over the activations requantized
   to Q8_0 blocks between the GEMMs, as the token step's feeds are; every other site - the other formats, a shape off the
   tile, `=0` - takes the f16-fed cm2 tiles, and a layer whose sites split produces both feeds (the residual step's
@@ -24,7 +24,7 @@ prefill, the MXFP4 expert pieces on the FP4 tensor rung, the nv4 nibble decode, 
   measured card - Q5_1 lost on both (its five-word blocks and its m cost the leaf a third of the Q8 one's rate, under the
   feeds' cost), Q5_0 won on the RTX 5060 Ti and lost on the RTX PRO 4500, the first format the two cards split - and
   `=2` arms every leaf, a new card's own measurement; the split is what makes the pick a per-box race rather than a
-  default (the ledger's row). The Q8_0 leaf stages raw blocks by cp.async; the other leaves
+  default. The Q8_0 leaf stages raw blocks by cp.async; the other leaves
   (`MmqT` under `KQ` for the superblock formats, `B32` with the format's tag for the per-32 ones) decode their codes to
   int8 through registers in the weight stage - the codebook formats through the home's permute decode, Q4_0 and Q5_0
   with their offsets folded into the signed codes - a scale a block. The leaves with a min term (Q4_K's `dmin x mn`,
@@ -42,7 +42,7 @@ prefill, the MXFP4 expert pieces on the FP4 tensor rung, the nv4 nibble decode, 
   residual step's `cls_ar_fp4_b`; a row scale of amax / (6 x 448), a UE4M3 code a strip - the nearest to its largest over
   6, stepped up once where that code would saturate the largest value (`fp4_strip_code`: the nearest alone saturates on
   half of all strips and reads 9% on the 1B's pp-path perplexity against 5.7% with the step; a least-squared-error pick
-  over five candidate codes trades the outlier for the bulk and measured worse than either - `PERF_LEDGER.md`, the dasCUDA arc's W4A4 entry) - the nibbles in the same
+  over five candidate codes trades the outlier for the bulk and measured worse than either) - the nibbles in the same
   pairing; a feed reads its row twice, once for the row scale and once for the strips - a row kept in registers between the
   two passes measured no faster at 14336 wide and slower at 4096), the row scale and the plane's per-tensor factor applied to the accumulator's columns in
   the epilogue - the factor read once a tile off the scale plane's word of the tile's first row
@@ -50,9 +50,9 @@ prefill, the MXFP4 expert pieces on the FP4 tensor rung, the nv4 nibble decode, 
   with no argument; a layer whose sites split across the three feeds produces each from the one residual step, and a recurrent layer's
   out site feeds the leaf through `fp4_rows` over the scan's o rows. A plane the tile cannot take (the deltanet beta and alpha rows, 16
   or 48 wide) runs on the cm2 s tile, whose grid the pick splits k across like the l and m grids - 16 workgroups a 512-row window each
-  walked all of k at 180 us a plane on the 27B against llama.cpp's stream-k 11 us (`PERF_LEDGER.md`, the 27B NVFP4 window profile). On the RTX
+  walked all of k at 180 us a plane on the 27B against llama.cpp's stream-k 11 us on the RTX PRO 4500. On the RTX
   5060 Ti the leaf ran 110 to 121 TFLOP/s against the Q4_0 int8 leaf's 65 to 72 and the cm2 tiles' 40 to 56 at the 1B
-  window's shapes (`PERF_LEDGER.md`, the dasCUDA arc's FP4-leaf entry: the command, the shapes, the forms not kept). The
+  window's shapes. The
   knob changes the prefill's rounding and its logits; the window log line names the planes on each form, and under the
   test pin `set_cuda_mmq_pin` it names the pin's value in place of the knob's. The first window sizes the feeds under the
   knob's answer and keeps it (`CudRdec.pf_knob`), so a pin moved after it changes no later pick onto a feed that was never
@@ -84,14 +84,13 @@ prefill, the MXFP4 expert pieces on the FP4 tensor rung, the nv4 nibble decode, 
   lattice runs a k tail (the last step's second k64 under a zero scale on both sides: the weight stage zero codes, the feed
   stage the next row's real codes, which the zero scale annuls - the dense FP4 site keeps the 256 lattice). The s column is
   what keeps a 256-expert window off eight times its work: at pp512 a bucket holds about 16 rows, and a 128-row tile a bucket
-  would be mostly padding (`PERF_LEDGER.md`, the 35B NVFP4 prefill entry); the int8 form of the same pieces (Q8_0 feeds on the `MmqT` tile) measured behind the cm2 tiles on the same card; the 4-bit
-  activation widens the gpt-oss cells' logit distance from a tenth of the bar to half of it (the routed-block entry of
-  `PERF_LEDGER.md`, 2026-10-26). Below the rung, and with the knob off, the pieces run on the schedule's s and e cm2 tiles as the Vulkan window's do.
+  would be mostly padding; the int8 form of the same pieces (Q8_0 feeds on the `MmqT` tile) measured behind the cm2 tiles on the same card; the 4-bit
+  activation widens the gpt-oss cells' logit distance from a tenth of the bar to half of it. Below the rung, and with the knob off, the pieces run on the schedule's s and e cm2 tiles as the Vulkan window's do.
 - **The nv4 decode GEMV's nibble decode is a byte permute on CUDA, the SWAR formula on Vulkan and a staged codebook on
   Metal.** The shared leaf (`Nv4GemvT`) routes the e2m1 nibble decode through one virtual (`e2m1_split`); the CUDA home's
   `Nv4GemvPrmtT` overrides it with `byte_perm` over the doubled-magnitude table and its negation - 18 lane ops a quant word
   against the formula's 29, the same int8 lanes, so the sums agree bit for bit - and the decode reads at the Q4_0 leaf's
-  rate at the 8B shapes where the formula read 4 to 5% behind (`PERF_LEDGER.md`, the dasCUDA arc's nv4 decode GEMV entry).
+  rate at the 8B shapes where the formula read 4 to 5% behind on the RTX 5060 Ti.
   Vulkan has no byte permute, so it keeps the formula. Metal does not stamp the shared leaf at all: nv4 rides the iq4
   family's templates under `NV4`, the doubled e2m1 table staged in threadgroup memory as iq4nl's codebook is and the UE4M3
   byte pair read off the compact 16-byte row (`ARCHITECTURE_GPU_QUANT_PLANES.md#metal-kq-split-scale-plane`); the per-tensor
@@ -113,7 +112,7 @@ prefill, the MXFP4 expert pieces on the FP4 tensor rung, the nv4 nibble decode, 
   transpose pass), folds the chunk's decay into the state by the column scale, fetches the next chunk's q, k, v rows and
   gates into registers a chunk ahead (the gates' prefix a shuffle scan over sixteen lanes, where the shared body's one lane
   walks sixteen dependent loads), and runs a chunk on five barriers - ahead of the per-token scan at every length measured,
-  where the shared body on this home is not (`PERF_LEDGER.md`, the 35B NVFP4 prefill entry's scan cuts). The cells hold it
+  where the shared body on this home is not. The cells hold it
   to the per-token scan and the CPU oracle on the CUDA kernel file's dn family, and the intrinsics' lane map and transposing
   loads to a CPU reference in `tests/cuda/test_cuda_oracle.das`.
 - **`set_cuda_mmq_pin` and the N-row step's form knees are CUDA-only setters.** The pin holds the MMQ knob's answer ahead
@@ -158,7 +157,7 @@ Vulkan home's `cm2_wave_col` (`ARCHITECTURE_GPU_VULKAN_GEMM.md#cm2-tile-pick-and
 (`cud_cm2_pick`) takes its own column from `cm2_wave_col` at two blocks an SM (`cud_cm2_tc`) and a tower's only where a
 tower hands it one. The two rules stay separate: at 512 rows they pick the same columns at a Qwen3-4B window's widths,
 and at 1000 rows the towers' rule takes m where the window's takes l on the 4096- and 9728-wide GEMMs, whose last l
-column is partial, and measured slower on the window there (`PERF_LEDGER.md`, the in-process tower race entry). Both
+column is partial, and measured slower on the window there. Both
 rules open alike (64 rows or fewer take the s column, 128 or fewer m); on the towers' rule alone `DASLLAMA_CM2_TILE`
 forces one, and in process the test seam `set_cuda_tower_cm2_col` forces one over the knob, so a race flips the towers'
 column between rounds. Past them the towers' three columns race on whole waves of two blocks an SM - the occupancy the loader reports for the s, m and l tiles alike (the m and l tiles at 128 registers a
@@ -181,8 +180,7 @@ m tiles whole, a block on every SM, and the window's rule splits it three ways i
 and a reduce over three 2.3 MB planes, which reads no faster; at qwen3a's 104- and 52-row windows (896 or 1024 wide, 3584
 or 4096 deep) the whole grid is 7 to 16 tiles, under a quarter of the slots, and four to eight k planes put the idle SMs
 to work. The row count does not separate the two shapes; the whole grid does. The Vulkan tower keeps its row floor
-(`ARCHITECTURE_GPU_TOWER_VULKAN.md`, `VT_SK_MIN_ROWS`). Raced in process (`harness/tower_race.das`, `debug-jit`, 10 rounds;
-`PERF_LEDGER.md`, the fc2 split gate entry), encode ms medians: qwen3a 0.6B 16.130 under the gate against 17.834 under
+(`ARCHITECTURE_GPU_TOWER_VULKAN.md`, `VT_SK_MIN_ROWS`). Raced in process (`harness/tower_race.das`, 10 rounds), encode ms medians: qwen3a 0.6B 16.130 under the gate against 17.834 under
 a 512-row floor and 18.430 never split, qwen3a 1.7B 19.680 against 22.219 and 21.941; whisper tiny 2.303 whole
 under the gate against 2.297 and 2.413 in the two arms that split it (the floor, no gate) - one split configuration's
 spread - the whole arms taking 8 of the 10 rounds; the bound at 8 drops qwen3a's 52-row splits and reads 17.391 and 20.861, the bound
@@ -196,7 +194,7 @@ and picks whole where they do not fit - so a tower's split never reads whether a
 
 Over 162 shapes (rows 138 to 4096, the towers' widths 384 to 8192 and their depths) the CUDA rule's pick sits 0.7% behind
 the shape's fastest column on average and the Vulkan model at two blocks an SM 8.1%; on the whisper turbo encode the two
-read 66.6 and 81.1 ms (`debug-jit`; `PERF_LEDGER.md`, the audio towers on the CUDA home). The same race on the Vulkan home put its own model 10.1% behind the
+read 66.6 and 81.1 ms. The same race on the Vulkan home put its own model 10.1% behind the
 fastest column and the three-column race at one block an SM (s 5, m 10, l 16, the partial l at 20) 0.2%; the Vulkan
 window keeps its model until that form is measured on its windows.
 
@@ -207,7 +205,7 @@ blocks an SM (62 registers) and the m tile at two (126 registers, 18 KB of share
 read straight from the feed). The l tile runs at one block an SM (174 registers) and trails m on every shape, so the f16
 tile has no l stamp. The weights hold in the encodes: at 138 rows the 1024-wide sites take s (canary's 81 us a launch
 against 121 on m) and the 4096-wide ones m (78 against 90 on s), at 275 rows every site takes s (gemma4a's 1024 x 4096:
-106 against 126), at 1500 rows every site m (`PERF_LEDGER.md`, the f16 lane on the discrete homes). Every column sums an output's k in the same order, so the columns' outputs are
+106 against 126), at 1500 rows every site m. Every column sums an output's k in the same order, so the columns' outputs are
 bit-identical. The f16 tile accumulates in f32, the reference lane's sum, where the Q8_0 tiles accumulate in f16, and this
 card runs an f32-accumulate tensor product well under the f16-accumulate rate (the same m tile at 1500 x 1280 -> 5120: 34
 TFLOP/s against 55 with an f16 accumulator), so at whisper's 1500 rows the f16 lane's GEMMs trail the q8 lane's by that rate
@@ -234,8 +232,7 @@ qh words, NVFP4's scale word, an f16-d format's d word, IQ4_XS's two scale words
 offset as a min term against the feed's block sums (Q4_0's 8 d). The
 Q8_0 member has a second stamp for a plane of wide rows that waits on memory (`enc_q8_rows_mma`: 4096 wide and 16 MB at the least): a turn's
 four block scales in one load, a row's lane t taking block t's and shuffles handing them around the row. That form loses on the superblock
-formats and on a 2B model's Q8_0 planes, narrow or small, whose turn is not waiting on memory (`debug-jit`, the RTX PRO 4500;
-`PERF_LEDGER.md`, the 2026-11-13 entry on where the CUDA home's eight-stream tick goes).
+formats and on a 2B model's Q8_0 planes, narrow or small, whose turn is not waiting on memory (the RTX PRO 4500).
 
 ### The block drafter's round on the CUDA home keeps its accept on the host {#cuda-dflash-pass}
 
@@ -248,7 +245,7 @@ Where the round lets the pass hold, nothing waits it: its drafts - the walk's pi
 copied on the device into the verify's in block (`cud_rdec_verify_dev_ids`), the verify's wait covers both, and the verify seat lands the
 drafts ahead of its walk (`rdec_held_drafts`). The verify lands every row's pick and no logits, and the host walks the picks for the count
 (`mtp_seat_accept_walk`, which cuts at a stop id); a device accept (Metal's `MetalDflashAccept`) is slower here, its row leaving through a
-kernel where the late row is one copy (`PERF_LEDGER.md`, the entry on the block drafter's accept on the CUDA home). The recurrent rows a round keeps are scanned into the slot on a side stream as the next pass starts (`cud_rdec_commit_kick`), joined before a command reads the state.
+kernel where the late row is one copy. The recurrent rows a round keeps are scanned into the slot on a side stream as the next pass starts (`cud_rdec_commit_kick`), joined before a command reads the state.
 
 ### The tower chains replay from captured graphs {#cuda-chain-graphs}
 
@@ -264,7 +261,7 @@ zero and every fork, branch and join - `ARCHITECTURE_GPU_TOWER_RAIL.md#rail-prim
 nothing launched, the census counted as a launch would), and it replays as one graph launch where the walk equals the one
 the graph was captured under, or is captured now and replayed. Where the GPU is the bound (the whisper blocks, gemma4a)
 the replay changes nothing; where the launches are (the FastConformer spans, the rounds, gemma4v) it is the encode's
-largest lever (`PERF_LEDGER.md`, the audio towers on the CUDA home). A replay is a launch
+largest lever. A replay is a launch
 sequence proven equal to its capture by the parameters themselves, never a cache key assumed complete: two encodes whose
 rail states collide but whose launches differ (two spans of different rows over the same tile columns) recapture rather
 than replay - so the shape a seat names is what keeps its graphs apart, and a shape left out costs recaptures, never a wrong
@@ -283,8 +280,8 @@ memory - the row kernels that read their rows thread by thread through L1 (the l
 LayerNorm-ReLU rows, gemma4a's windowed attention), whose working set spills past the full carveout - and every kernel of
 `_rows` and `_tts`: the TTS LSTM direction, one block with 5 KB of shared memory, re-reads its recurrence matrix every step,
 so under the full carveout it waits on the L1 the carveout took and trails the Vulkan home on the same card, and under the
-driver's split it runs level with it (`PERF_LEDGER.md`, the CUDA speech seats' carveout and launch order). The LLM window and token classes (`dasllama_cuda_classes`, a tower kernel stamped there included, since the window chain launches some) keep the full carveout: left to the driver they read 0.4% slower on tg128 on the reference box (RTX 5060 Ti), a cost the
-tower's gain does not buy on the served LLM shape (`PERF_LEDGER.md`, the audio towers on the CUDA home). The class-load log line names each kernel's module and
+driver's split it runs level with it. The LLM window and token classes (`dasllama_cuda_classes`, a tower kernel stamped there included, since the window chain launches some) keep the full carveout: left to the driver they read 0.4% slower on tg128 on the reference box (RTX 5060 Ti), a cost the
+tower's gain does not buy on the served LLM shape. The class-load log line names each kernel's module and
 carveout. The test seam `set_cuda_tower_carveout_full` puts the scoped kernels on the full carveout too and re-applies the policy to every kernel already loaded, so a race compares the two policies with no reload. The Vulkan driver sizes the split per pipeline from its shared-memory use, so the Vulkan home has nothing to set.
 
 ### The CUDA home binds its context to the calling thread at every entry {#cuda-thread-binding}

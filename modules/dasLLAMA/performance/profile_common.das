@@ -1368,7 +1368,7 @@ def private provenance_walk(spec_on : block<(s : ModelSpec) : bool>; companion_o
     return <- out
 }
 
-//! The provenance-manifest view over [[model_specs]] + [[asr_catalog]] (BRINGUP.md §2): one
+//! The provenance-manifest view over [[model_specs]] + [[asr_catalog]] (BRINGUP.md, Models): one
 //! row per provenance-carrying file — every spec's own pin, with its companions adjacent.
 //! fetch_models.das is the fetch/verify driver over this view.
 def models_provenance() : array<ProvEntry> =>
@@ -2191,7 +2191,7 @@ struct BenchRun {
     @optional void_clips : string // merged from annotations like `comment`, and written by the
                                   // recorder's outlier pass: clips whose cross-engine ratio is
                                   // meaningless (no-win render)
-    @optional held : string       // merged from annotations like `comment`: the ledger row that
+    @optional held : string       // merged from annotations like `comment`: the reason that
                                   // keeps this row off the board; the row stays in the records
 }
 
@@ -2302,7 +2302,7 @@ struct BenchAnnotation {
                                    // note declares meaningless (ref behavior difference) - an audio
                                    // run's clips, an image-chat run's `img:<cell>`; the site renders
                                    // no win for them
-    @optional held : string        // the ledger row that keeps the selected runs off the board
+    @optional held : string        // the reason that keeps the selected runs off the board
                                    // (a broken test is ledgered, not shown); the rows stay recorded
 }
 

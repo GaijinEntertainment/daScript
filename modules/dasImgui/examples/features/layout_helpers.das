@@ -5,7 +5,7 @@ options gc
 require imgui/imgui_harness
 
 // =============================================================================
-// FEATURE: layout_helpers — §4.6 split_h / split_v / dock_left.
+// FEATURE: layout_helpers — split_h / split_v / dock_left.
 // SHOWS:   - `split_h(SPLIT_MAIN, init=0.3, ${left}, ${right})` — draggable
 //            vertical splitter; state.value is the left fraction (0..1).
 //          - `split_v(SPLIT_VERT, init=0.4, ${top}, ${bottom})` — draggable

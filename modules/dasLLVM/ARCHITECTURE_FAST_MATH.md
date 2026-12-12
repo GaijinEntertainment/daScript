@@ -34,7 +34,7 @@ declared annotations attach; `[tune]`'s patch copies this annotation and `hint(.
 (`tune_carry_annotations`, `daslib/llvm_tune.das`), so every clone, generator output or
 reference body, keeps the stamp off as its source does. The IR
 the annotation changes is invisible to the AOT hash, so `fold_function_hints` folds it into both
-cache keys (`ARCHITECTURE.md` sec.2).
+cache keys (`ARCHITECTURE_CODEGEN_IDENTITY.md`, the section "Codegen identity - the DLL cache").
 
 The annotation acts on the LLVM tiers only. The interpreter never reassociates, and a C++ AOT
 build under `DAS_FAST_MATH` compiles every translation unit with the host compiler's fast-math

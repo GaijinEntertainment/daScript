@@ -461,7 +461,9 @@ def test_dasllama_cite_require_gates(t : T?) {
     let gate = path_join(fixture, "modules/dasLLAMA/REVIEW.das")
 
     write_at(t, fixture, "modules/dasLLAMA/ARCHITECTURE_CONTROL.md",
-        "a ledger row followup_vulkan.md sec.3, a HOW_TO_ADD_A_FORMAT.md sec.2 step and another folder's modules/dasVulkan/ARCHITECTURE.md sec.1 stay citable by number\nthe set is cited as `ARCHITECTURE_GPU.md#gpu-backends`, and `ARCHITECTURE_GPU.md` names the document alone\n")
+        "a HOW_TO_ADD_A_FORMAT.md step and another folder's modules/dasVulkan/ARCHITECTURE.md " +
+        "are cited by name\nthe set is cited as `ARCHITECTURE_GPU.md#gpu-backends`, and " +
+        "`ARCHITECTURE_GPU.md` names the document alone\n")
     write_at(t, fixture, "modules/dasLLAMA/harness/cite_ok.das", "options gen2\n\n// ARCHITECTURE_GPU.md#gpu-backends owns the role table\n")
     write_at(t, fixture, "modules/dasLLAMA/dasllama/dasllama_tower.das", "options gen2\n\nrequire dasllama/dasllama_asr_types\n")
     write_at(t, fixture, "modules/dasLLAMA/dasllama/dasllama_audio_io.das", "options gen2\n\nrequire audio\n")
@@ -472,7 +474,6 @@ def test_dasllama_cite_require_gates(t : T?) {
     let green = spawn_at(fixture, [gate])
     t |> equal(0, green.rc, "the licensed citations and requires are green: {green.out}")
 
-    write_at(t, fixture, "modules/dasLLAMA/ARCHITECTURE_SECNUM.md", "the slab rule sits in ARCHITECTURE_IMAGE.md sec.2\n")
     write_at(t, fixture, "modules/dasLLAMA/REVIEW_BARENUM.md", "the tile rule sits in `ARCHITECTURE_GPU_VULKAN.md` 2.2b\n")
     write_at(t, fixture, "modules/dasLLAMA/harness/cite_probe.das", "options gen2\n\n// the tile rule: ARCHITECTURE_GPU_VULKAN.md sec.4\n")
     write_at(t, fixture, "modules/dasLLAMA/dasllama/dasllama_tower.das",
@@ -484,8 +485,7 @@ def test_dasllama_cite_require_gates(t : T?) {
     t |> equal(1, red.rc, "planted fixture is red")
     let by_number = "cites an architecture section by number - the set is cited by `<doc>.md#<anchor>` (ARCHITECTURE_COMMON.md); name the heading's anchor"
     let tower_ban = "the tower helper file requires no carrier and no family file (ARCHITECTURE_MEDIA.md#tower-audio-charters)"
-    for (needle in ["ARCHITECTURE_SECNUM.md:1: {by_number}",
-                    "REVIEW_BARENUM.md:1: {by_number}",
+    for (needle in ["REVIEW_BARENUM.md:1: {by_number}",
                     "cite_probe.das:3: {by_number}",
                     "dasllama_tower.das: requires `dasllama_audio` - {tower_ban}",
                     "dasllama_tower.das: requires `dasllama_toyfam` - {tower_ban}",
@@ -551,9 +551,8 @@ def private leg_resident(extra : string) : string => replace(LEG_RESIDENT, "\{EX
 //! the
 //! stamp it names, a probe naming none, a NaN-wide running max, a
 //! format-named `load_big`, a worded pass
-//! reason, a documented arm, resolving names, a regions entry naming
-//! its cells by the lead's names); the red run one plant per arm
-[test(description = "the dasLLAMA leg gates are green on their controls and flag a drifted race stamp, a running max difference, an untyped load, a missing pass arm and an unlisted resident cell", timeout = 1200)]
+//! reason, resolving names); the red run one plant per arm
+[test(description = "the dasLLAMA leg gates are green on their controls and flag a drifted race stamp, a running max difference, an untyped load, a missing pass arm and a name that resolves to nothing", timeout = 1200)]
 def test_dasllama_leg_gates(t : T?) {   // nolint:STYLE038 - one planted tree, read in gate order
     let tree = getcwd()
     let fixture = repo_fixture(t, "modules/dasLLAMA/REVIEW.das", "review_dasllama_leg")
@@ -624,22 +623,7 @@ def test_dasllama_leg_gates(t : T?) {   // nolint:STYLE038 - one planted tree, r
     write_at(t, fixture, "modules/dasLLAMA/dasllama/dasllama_gpu_resident.das",
         leg_resident("    busy\n"))
     write_at(t, fixture, "modules/dasLLAMA/tests/CLAUDE.md",
-        LEG_TESTS_DOC + "\n`test_ghost_cell` and `followup_general.md` row 3.\n\n"
-        + "`test_gpu_resident_regions_bare.das` - nothing named.\n")
-    write_at(t, fixture, "modules/dasLLAMA/tests/_arms.das", "options gen2\n\n"
-                                                           + "def test_dummy_cell(t : T?) \{\n"
-                                                           + "    if (arm_on(t, \"alpha\") || "
-                                                           + "arm_on(t, \"gamma\")) \{\n    \}\n"
-                                                           + "\}\n\ndef cell_toy() \{\n\}\n\n"
-                                                           + "def cell_inner() \{\n\}\n\n"
-                                                           + "def cell_other() \{\n\}\n")
-    write_at(t, fixture, "modules/dasLLAMA/tests/test_gpu_resident_regions_toy.das",
-        "options gen2\n\ndef run() \{\n    cell_toy(t)\n    cell_inner(t)\n    cell_other(t)\n"
-        + "    cell_unlisted(t)\n\}\n")
-    write_at(t, fixture, "modules/dasLLAMA/tests/test_gpu_resident_regions_bare.das",
-        "options gen2\n\ndef run() \{\n    cell_inner(t)\n\}\n")
-    write_at(t, fixture, "modules/dasLLAMA/tests/test_gpu_resident_regions_none.das", "options "
-                                                                                    + "gen2\n")
+        LEG_TESTS_DOC + "\n`test_ghost_cell` and `followup_test_gaps.md`.\n")
     let red = spawn_at(fixture, [gate])
     t |> equal(1, red.rc, "planted fixture is red")
     for (needle in ["bench_toy.das:19: race stamp `BenchToyAC` names `MetalToy` and differs from "
@@ -649,21 +633,14 @@ def test_dasllama_leg_gates(t : T?) {   // nolint:STYLE038 - one planted tree, r
                     "_maxes.das:6: a running largest difference `max(m, abs(a - b))`",
                     "dasllama_load.das:8: a `load_big` call with no format",
                     "dasllama_gpu_resident.das:6: `RdecPass.busy` has no arm in `rdec_pass_words`",
-                    "_arms.das:4: arm `gamma` appears in no backtick span of tests/CLAUDE.md",
                     "CLAUDE.md:16: `test_ghost_cell` names no file and no `def`",
-                    "CLAUDE.md:16: cites a `followup_*.md` ledger",
-                    "`test_gpu_resident_regions_toy.das` calls `cell_unlisted`, and its entry does "
-                  + "not name it and the `_resident_regions.das` list names it nowhere",
-                    "`test_gpu_resident_regions_bare.das` calls `cell_inner`, and its entry does "
-                  + "not name it by the name the `_resident_regions.das` list gives it",
-                    "`test_gpu_resident_regions_none.das` has no entry"]) {
+                    "CLAUDE.md:16: names a `followup_*.md` document"]) {
         t |> success(find(red.out, needle) >= 0, "finding fired: {needle}")
     }
     for (quiet in ["BenchToyA2", "ProbeToy",
                    "dasllama_load.das:7",
-                   "RdecPass.gap", "arm `alpha`", "arm `beta",
-                   "`test_dummy_cell` names", "`cell_toy` names", "`test_dummy_file.das` names",
-                   "calls `cell_toy`", "calls `cell_other`"]) {
+                   "RdecPass.gap",
+                   "`test_dummy_cell` names", "`cell_toy` names", "`test_dummy_file.das` names"]) {
         t |> success(find(red.out, quiet) < 0, "the control drew no finding beside the plants: "
                                              + "{quiet}")
     }

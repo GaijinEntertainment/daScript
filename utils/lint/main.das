@@ -624,6 +624,194 @@ def run_doc_lines_pass(folders : array<string>) : array<LintIssue> {
     return <- found
 }
 
+let NUMBERED_HEADING_WORDS <- ["step", "phase", "stage", "part", "section", "chapter"]
+let NUMBER_CITE_WORDS <- ["row", "rows", "item", "items", "section", "rule", "step", "entry"]
+let SECTION_SIGN = "\xC2\xA7"
+
+def private digits_end(d : array<uint8> const implicit; from : int) : int {
+    var at = from
+    while (at < length(d) && is_number(int(d[at]))) {
+        at ++
+    }
+    return at
+}
+
+def private digit_follows(d : array<uint8> const implicit; at : int) : bool {
+    let num = skip_white_space(d, at)
+    return num < length(d) && is_number(int(d[num]))
+}
+
+//! A letter right after the digits makes a title (`Stage 2D`).
+def private word_then_number(d : array<uint8> const implicit; at : int;
+                             words : array<string>) : bool {
+    for (w in words) {
+        let end = at + length(w)
+        let spaced = end < length(d) && int(d[end]) == ' '
+        if (spaced && starts_with(d, at, w) && digit_follows(d, end)) {
+            let stop = digits_end(d, skip_white_space(d, end))
+            return stop >= length(d) || !is_alpha(int(d[stop]))
+        }
+    }
+    return false
+}
+
+//! A changelog's dotted version heading is a name, not a position.
+def private title_is_numbered(d : array<uint8> const implicit; from : int;
+                              changelog : bool) : bool {
+    let n = length(d)
+    var at = digits_end(d, from)
+    return word_then_number(d, from, NUMBERED_HEADING_WORDS) if (at == from)
+    var dotted = false
+    while (at + 1 < n && int(d[at]) == '.' && is_number(int(d[at + 1]))) {
+        at = digits_end(d, at + 1)
+        dotted = true
+    }
+    return false if (dotted && changelog)
+    if (!dotted && at < n && is_alpha(int(d[at]))) {
+        at ++
+    }
+    if (at < n && (int(d[at]) == '.' || int(d[at]) == ')')) {
+        at ++
+    } elif (!dotted) {
+        return false
+    }
+    return at < n && int(d[at]) == ' '
+}
+
+def private is_numbered_heading(line : string; changelog : bool) : bool {
+    return false if (!starts_with(line, skip_white_space(line, 0), "#"))
+    let low = to_lower(line)
+    var hit = false
+    peek_data(low) $(d) {
+        let hashes = md_block_start(d)
+        if (hashes >= 0 && int(d[hashes]) == '#') {
+            let at = md_run_end(d, hashes)
+            if (at - hashes <= 6 && at < length(d) && is_tab_or_space(int(d[at]))) {
+                hit = title_is_numbered(d, skip_white_space(d, at), changelog)
+            }
+        }
+    }
+    return hit
+}
+
+def private backtick_run(d : array<uint8> const implicit; from, width : int) : int {
+    var at = find(d, "`", from)
+    while (at >= 0) {
+        let end = md_run_end(d, at)
+        return at if (end - at == width)
+        at = find(d, "`", end)
+    }
+    return -1
+}
+
+//! Every inline code span becomes `?`; a span holding only a `.md`
+//! name is unwrapped: a cite backticks its document.
+def private outside_code_spans(line : string) : string {
+    return line if (find(line, "`") < 0)
+    return build_string() $(var w) {
+        peek_data(line) $(d) {
+            var from = 0
+            var open = find(d, "`", 0)
+            while (open >= 0) {
+                let body = md_run_end(d, open)
+                let close = backtick_run(d, body, body - open)
+                if (close < 0) {
+                    open = find(d, "`", body)
+                    continue
+                }
+                write_string(w, d, from, open)
+                let lo = skip_white_space(d, body)
+                var hi = close
+                while (hi > lo && is_white_space(int(d[hi - 1]))) {
+                    hi --
+                }
+                let space = find(d, " ", lo)
+                if (hi - lo > 3 && starts_with(d, hi - 3, ".md") && (space < 0 || space >= hi)) {
+                    write_string(w, d, lo, hi)
+                } else {
+                    w |> write("?")
+                }
+                from = close + body - open
+                open = find(d, "`", from)
+            }
+            write_string(w, d, from, length(d))
+        }
+    }
+}
+
+def private head_then_number(d : array<uint8> const implicit; head : string) : bool {
+    var from = 0
+    while (true) {
+        let at = find(d, head, from)
+        break if (at < 0)
+        let starts_word = at == 0 || !is_word_byte(int(d[at - 1]))
+        return true if (starts_word && digit_follows(d, at + length(head)))
+        from = at + 1
+    }
+    return false
+}
+
+def private md_name_then_number(d : array<uint8> const implicit) : bool {
+    let n = length(d)
+    var from = 0
+    while (true) {
+        let dot = find(d, ".md", from)
+        break if (dot < 0)
+        from = dot + 1
+        var at = dot + 3
+        let named = dot > 0 && is_word_byte(int(d[dot - 1]))
+        continue if (!named || (at < n && is_word_byte(int(d[at]))))
+        if (starts_with(d, at, "'s")) {
+            at += 2
+        }
+        if (at < n && int(d[at]) == ',') {
+            at ++
+        }
+        let word = skip_white_space(d, at)
+        continue if (word == at || word == n)
+        let hash_number = int(d[word]) == '#' && word + 1 < n && is_number(int(d[word + 1]))
+        return true if (hash_number || word_then_number(d, word, NUMBER_CITE_WORDS))
+    }
+    return false
+}
+
+def private line_cites_by_number(line : string) : bool {
+    let low = to_lower(outside_code_spans(line))
+    var hit = false
+    peek_data(low) $(d) {
+        let by_head = head_then_number(d, "sec.") || head_then_number(d, SECTION_SIGN)
+        hit = by_head || md_name_then_number(d)
+    }
+    return hit
+}
+
+// Every .md under the roots, not only the rule documents: a section
+// number shifts with every insert, so a numbered heading or a cite by
+// number ends up naming whatever sits there today.
+def run_doc_numbers_pass(mds : array<string>) : array<LintIssue> {
+    var found : array<LintIssue>
+    for (md in mds) {
+        continue if (is_excluded_path(md))
+        let upper = to_upper(base_name(md))
+        let changelog = starts_with(upper, "CHANGE") || starts_with(upper, "RELEASE")
+        var fence = ""
+        var inscope lines <- fread(md) |> split("\n")
+        for (line, i in lines, count()) {
+            continue if (md_fenced_line(line, fence))
+            if (is_numbered_heading(line, changelog)) {
+                found |> push(folder_issue(md, i + 1,
+                    "LINT036: heading carries a number - name the section instead: a number " +
+                    "shifts with every insert, and a name stays true"))
+            } elif (line_cites_by_number(line)) {
+                found |> push(folder_issue(md, i + 1,
+                    "LINT036: cites a section, a row or an item by number - cite it by name or " +
+                    "by its \{#anchor\}: a number points at whatever sits there today"))
+            }
+        }
+    }
+    return <- found
+}
+
 // Forward direction: one finding per citation the shared scanner
 // (`utils/common/arch_citations.das`) cannot resolve, in that
 // scanner's words; "" when it does.
@@ -652,6 +840,18 @@ def private scan_arch_folder(path : string; var mds, dases : array<string>; var 
             dases |> push(full)
         }
     }
+}
+
+// One walk of the run's scan roots: every .md, which LINT026 and
+// LINT036 both read, and the citing sources beside them, each list
+// sorted.
+def collect_arch_files(roots : array<string>; var mds, dases : array<string>&;
+                       var seen : table<string; void?>&) {
+    for (root in roots) {
+        scan_arch_folder(root, mds, dases, seen)
+    }
+    mds |> sort
+    dases |> sort
 }
 
 def private ancestor_docs(roots : array<string>; seen : table<string; void?>) : array<string> {
@@ -739,14 +939,8 @@ def private cite_from_cpp_homes(files : array<string>; var docs : ArchDocs;
 // to say so or a section that was never anyone's contract. The roots are read as ONE set (a
 // daslib citer satisfies a module's anchor), each .md parsed once through the shared index.
 // A folder pass like LINT025 - once per invocation, not once per file.
-def run_arch_pass(roots : array<string>) : array<LintIssue> {
-    var mds, dases : array<string>
-    var seen : table<string; void?>
-    for (root in roots) {
-        scan_arch_folder(root, mds, dases, seen)
-    }
-    mds |> sort
-    dases |> sort
+def run_arch_pass(roots, mds, dases : array<string>;
+                  var seen : table<string; void?>&) : array<LintIssue> {
     let cpp_citers <- cpp_citer_files(roots, seen, !empty(mds))
     var found : array<LintIssue>
     var docs : ArchDocs
@@ -1539,20 +1733,29 @@ def run_folder_passes(docs_roots : array<string>;
     let want_doc_lines = rule_is_on("LINT027", disabled_codes, enabled_codes)
     let want_pos = rule_is_on("LINT032", disabled_codes, enabled_codes)
     let want_names = rule_is_on("LINT033", disabled_codes, enabled_codes)
+    let want_numbers = rule_is_on("LINT036", disabled_codes, enabled_codes)
     var rule_docs_folders, line_folders : array<string>
     collect_docs_folders(docs_roots, want_rule_docs, want_doc_lines || want_pos || want_names, rule_docs_folders, line_folders)
+    var mds, dases : array<string>
+    var arch_seen : table<string; void?>
+    if (want_arch || want_numbers) {
+        collect_arch_files(docs_roots, mds, dases, arch_seen)
+    }
     var found : array<LintIssue>
     if (want_rule_docs) {
         found |> push_from(run_rule_docs_pass(rule_docs_folders))
     }
     if (want_arch) {
-        found |> push_from(run_arch_pass(docs_roots))
+        found |> push_from(run_arch_pass(docs_roots, mds, dases, arch_seen))
     }
     if (want_doc_lines) {
         found |> push_from(run_doc_lines_pass(line_folders))
     }
     if (want_pos || want_names) {
         found |> push_from(run_rule_doc_text_pass(line_folders, docs_roots, want_pos, want_names))
+    }
+    if (want_numbers) {
+        found |> push_from(run_doc_numbers_pass(mds))
     }
     return <- found
 }

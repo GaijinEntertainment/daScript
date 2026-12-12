@@ -211,7 +211,7 @@ the gguf - never an assistant drafter (`gguf_is_assistant`), whose weights stay 
 lane carries `-mtp-<head>` (the head file's stem), so a trunk alone, with its head, and with another head never share
 a `.dlim` path: the head's tensors are baked INSIDE the image, and two identities on one path would re-save over each
 other forever. A head's arrival or swap changes the path, so it needs no `IMAGE_VERSION` bump. The baked identity
-string does not carry the fold (`followup_general.md` #99).
+string does not carry the fold.
 
 **The header records the head an image was minted with** - its stamp and its path, a bare name where it stands beside
 the source - in page 0 after the fixed words. A load re-stamps the head its lane folds, as `mtp_head_sidecar` resolves

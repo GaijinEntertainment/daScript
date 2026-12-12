@@ -58,13 +58,11 @@ greedy draft's probability (off the landed selection where the draft command lan
 sampled draft's is its q - the draw consumed the head's row, and the sampler's chain over it is
 the distribution the draft came from. A draft under the floor still enters the verify (the row past it is the
 round's draw), but no draft is chained behind it, so a round spends its verify rows where the head
-is confident. The floor is read on every acceptance; on the exact walk at depth 3 on the 35B it
-buys a few percent where the uncut depth-3 round loses to depth 2 (`PERF_LEDGER.md`, the MTP
-section). Where neither a caller nor `DASLLAMA_MTP_CHAIN_MIN_P` set a floor, a greedy round over a
+is confident. The floor is read on every acceptance; on a greedy round at depth 3 on the 35B it
+lifts the round to depth 2's level on the RTX 5060 Ti, where the uncut depth-3 round loses to depth 2. Where neither a caller nor `DASLLAMA_MTP_CHAIN_MIN_P` set a floor, a greedy round over a
 hyper-connection trunk of routed experts runs `MTP_HC_CHAIN_MIN_P` (`mtp_round_chain_min_p`), as
 the block drafter's cut does there: each of its verify rows reads its own experts, so a row behind a
-doubted draft costs a quarter of a plain token's step and is rarely kept (`PERF_LEDGER.md`, the entry on the
-NextN chain cut on the Flash-Next Coder). A round whose drafts are sampled (`mtp_drafts_sampled`: rejection with a draft draw) and every other trunk draft the whole depth.
+doubted draft costs a quarter of a plain token's step and is rarely kept (the Flash-Next Coder on a Radeon 8060S). A round whose drafts are sampled (`mtp_drafts_sampled`: rejection with a draft draw) and every other trunk draft the whole depth.
 
 ### The block drafter's drafts under the three acceptances {#dflash-sampled-drafts}
 
@@ -158,7 +156,7 @@ drafter's draw seam (`mtp_draft_sample`), which records q, so the walk never mee
 one. `set_mtp_draft_temp` picks q: 0 drafts the head's penalized argmax as a point mass, the exact walk's acceptance
 p(d) with the residual draw; above 0 the stream's chain (penalties, top-k, the nucleus, min-p) at that temperature
 over the head's row; below 0, the default, at the stream's own temperature - the rejection round of
-`#mtp-accept-modes`. The block drafter's default is the point mass instead (`set_dflash_draft_temp`). A constrained
+`#mtp-accept-modes`. The block drafter's knob defaults the same way (`set_dflash_draft_temp`, `#dflash-sampled-drafts`). A constrained
 stream's draft records a point mass whatever the knob; the scheduler keeps a constrained stream out of the round.
 
 ### The block drafter's captures off a hyper-connection trunk {#dflash-hc-capture}
@@ -181,7 +179,7 @@ the trunk's `dim`, so the same `fc`, ring and selector serve; the carry the Next
 step.** Rounds that run a stream at a time - the NextN head's, and a block drafter's on a home with no joint round - hold
 a tick's total at one stream's rate, where the batched step's weights stream once for every stream: on the Vulkan home
 two streams of rounds summed under two rows of the batched step, and sixteen at little more than half of it
-(`PERF_LEDGER.md`). A home answers how many streams its rounds carry (`register_mtp_tick_streams`): the resident rail
+(a Radeon 8060S). A home answers how many streams its rounds carry (`register_mtp_tick_streams`): the resident rail
 passes on its installed tier's word, asked at the tick (`install_rdec_tick_streams`) - on a hyper-connection chain the
 Vulkan tier's two where it serves the chain whole on several regions and one where it does not; no word off that chain
 and on the CUDA home, whose rows are not measured - the scheduler counts the tick's free streams - decoding, with no constraint and no forced
@@ -201,7 +199,7 @@ the plain batched step. On the Coder on a Radeon 8060S (rizen) two streams of Ne
 and 57.8 under the draft cut (`#vk-draft-rows`); two streams of the block drafter's read 56.6 under the cut. Four streams
 read under the batched step's 69.9 with either drafter - 61.6 the head's at its whole depth, 63.5 the block drafter's -
 so the tier joins two: a verify row costs what a row of the batched step costs, a draft lands about four times in five,
-and the step's rows get no cheaper past eight (`PERF_LEDGER.md`, the NextN and the block drafter's joint round entries).
+and the step's rows get no cheaper past eight.
 
 ### A draft scores the classifier's lowest rows {#vk-draft-rows}
 
@@ -217,7 +215,7 @@ proposed (`RD_UNDRAFTED`), and the block drafter's pass that lands whole rows fo
 The cut is the device's own where the knob does not name one (`DASLLAMA_VK_DRAFT_ROWS`, `vk_draft_rows_by_vendor`):
 98,304 rows on an AMD device, the whole vocabulary elsewhere - an integrated AMD device reads the classifier at its
 memory's pace, and on the Coder (248,320 rows) on a Radeon 8060S (rizen) the cut takes one stream's 512-token row from 47.0 to 48.9 tok/s under
-the head's rounds (42.5 to 44.7 behind 4,096 tokens) and from 53.2 to 57.5 under the block drafter's (`PERF_LEDGER.md`, the block drafter's joint round and draft row cut entry).
+the head's rounds (42.5 to 44.7 behind 4,096 tokens) and from 53.2 to 57.5 under the block drafter's.
 
 The Metal home cuts the NextN head's draft the same way (`metal_draft_rows`, `DASLLAMA_METAL_DRAFT_ROWS`, `StepRes.cls_rows`):
 the draft's classifier GEMV, the chained draft's pick and a draft step's selection read the rows under the cut, and a draft
@@ -241,7 +239,7 @@ verify row there pays its own experts - and a pinned depth takes the pass whole.
 the tick is one plain batched step (`eval_batch_`): two streams on a trunk with no recurrent layers and on a hybrid of
 routed experts on one residual stream, four on a dense or hyper-connection hybrid (the M5 Max's counts). Off the
 matrix-unit form (`ARCHITECTURE_GPU_MTP_DECODE_ROWS.md#rows8-matrix-unit`; an M1 Max) a verify row costs near a plain
-step, so a round there drafts three for one stream and stands down past it (`PERF_LEDGER.md`, the block drafter's entry);
+step, so a round there drafts three for one stream and stands down past it;
 the verify seat's own round holds the same three through its rows cap (`metal_verify_rows_for`, `METAL_ROWS_DRAFTS`).
 
 A caller's own stream takes the same round a drawn id at a time (`generate_drafted_`): the ids that end the stream

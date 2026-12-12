@@ -9,10 +9,10 @@ A backend is the CPU, Vulkan or Metal; "both GPU backends" means Vulkan and Meta
 weight plane a backend's serving call reads.
 
 **A format is landed when it meets `REVIEW_KQ_FORMATS.md`'s site rule at every site x backend
-pair step 0, question 5 lists.** `REVIEW_KQ_FORMATS.md` binds what serving means, the decline and
-the cell that proves a served claim - read it before step 1; step 8's cells prove each pair.
+pair the shape step's sites question lists.** `REVIEW_KQ_FORMATS.md` binds what serving means, the decline and
+the cell that proves a served claim - read it before *Identity*; the *End to end* step's cells prove each pair.
 
-## 0. Decide the format's shape before touching code
+## Decide the format's shape before touching code
 
 Five questions decide which existing family the format rides and where it serves; answer the
 first three from `ggml-common.h` (the block struct) and `ggml-quants.c` (`dequantize_row_<fmt>`),
@@ -94,8 +94,8 @@ the last two from the tree:
    pass here - a format landing one short reds the gate.
 5. **Which sites each backend serves.** List every site x backend pair whose row length the
    format's block length divides and mark each served, with the step that adds its kernels, or
-   declined by name at load (step 8 names each backend's decline). The list joins the PR body
-   with the other answers, and step 8's served cells cover it.
+   declined by name at load (*End to end* names each backend's decline). The list joins the PR body
+   with the other answers, and the *End to end* step's served cells cover it.
 
    Every site includes the NextN draft head's: its eh_proj, its attention q/k/v and o and its FFN
    (`resident_head_decline`, `dasllama_gpu_resident.das`; `ARCHITECTURE_GPU_VULKAN_MTP.md#resident-draft-head`) are sites of their own on every home that
@@ -132,16 +132,16 @@ dequants bit-identical, over LCG-perturbed source bytes); `kq_fmt_of` (`dasllama
 native tag to the served one behind an `[EnvConfig]` knob whose resolved value is a `DlimCpuConfig`
 field (it changes plane bytes, so it is image identity - the struct's header rule); and a GPU tier
 either decodes the served form or stays on the native one, decided per tier. A tier that decodes it
-takes the whole of sec.6 (Vulkan) or sec.7 (Metal) for the member (iq3s4 on Vulkan and Metal: the
+takes the whole of the *Vulkan* step or the *Metal* step for the member (iq3s4 on Vulkan and Metal: the
 borrowed shape's stamps with its own codebook - Metal's iq4 family under `IQODD` - and a kernel cell per
-stamp, step 8). A tier that does not leaves the member off its roster and the knob's `auto` serves
+stamp, *End to end*). A tier that does not leaves the member off its roster and the knob's `auto` serves
 the native form under it. A tier never half-joins: a member on some of a tier's ladders and on the
 skip list of the others serves a load that passes admission and then has no kernel. The kernels are
-the shape it borrows (iq3s4: the iq4xs LUT kernels over its own codebook, sec.4/5), and the tune
+the shape it borrows (iq3s4: the iq4xs LUT kernels over its own codebook, the *CPU kernels* and *The JIT emitter* steps), and the tune
 family is its own (`<fmt>q8_tile_gen` with the borrowed emitter's `fallback`, its two class-profile
 rows copied from the shape it borrows).
 
-## 1. Identity - `dasllama/dasllama_kqformat.das`
+## Identity - `dasllama/dasllama_kqformat.das`
 
 The taxonomy every other file keys off (`ARCHITECTURE_ENGINE_FORMATS.md#formats-and-data-movement`,
 the `dasllama_kqformat.das` charter). One member and one descriptor row here; every
@@ -154,7 +154,7 @@ per-format accessor (`kq_sb`, `kq_qsb`, `kq_ssb`, `kq_elems`, `kq_schema_id`, `k
   in the `cm2_cls_*` ladder, and the kernel cells' `khr_cls_*` one), and a Mac whose dasVulkan
   module is not built never sees it - build the module first (`cmake --build
   modules/dasVulkan/build`; under `DASLLAMA_VK_MAC=1` MoltenVK then also runs the sdot4 GEMV cells,
-  the coopmat tile cells skip) and keep the identity and the sec.6 stamps in ONE compile-checked step.
+  the coopmat tile cells skip) and keep the identity and the *Vulkan* step's stamps in ONE compile-checked step.
 - The `GGML_TYPE_<FMT>` constant, the stride constants `<FMT>_QSB` / `<FMT>_SSB` (bytes per
   superblock row of the quant and scale planes), and the `kq_desc` row: strides, weights per
   stride unit, disk bytes per stride unit (the ggml block bytes), the ggml type, the kernel/IR id
@@ -199,7 +199,7 @@ per-format accessor (`kq_sb`, `kq_qsb`, `kq_ssb`, `kq_elems`, `kq_schema_id`, `k
   (`REVIEW.das`) holds the member count under a member set's width (`ARCHITECTURE_ENGINE_FORMATS_TERMS.md#kq-member-set`):
   a member past it widens every `kq_fmts` word and that radix in the same change.
 
-## 2. Codec - `dasllama/dasllama_convert.das`, `dasllama/dasllama_gguf.das`
+## Codec - `dasllama/dasllama_convert.das`, `dasllama/dasllama_gguf.das`
 
 Every conversion lives in `dasllama_convert.das`; the GGUF container finds bytes and dispatches in
 (`ARCHITECTURE_ENGINE_FORMATS.md#formats-and-data-movement`, the two files' charters).
@@ -251,7 +251,7 @@ rule keeps the DISK scale block verbatim and decodes at repack (k4/k5: 16B block
 a format whose decoded form FITS the row may decode at transcode instead (IQ4_XS: f16 d, 2 pad,
 8 x int8 sub-scale, 8 pad = the k4 decoded-row shape, so k4's repack addressing serves).
 
-## 3. Planes and the loader - `dasllama_common.das`, `dasllama_load.das`, `dasllama_layout.das`
+## Planes and the loader - `dasllama_common.das`, `dasllama_load.das`, `dasllama_layout.das`
 
 A lattice format's planes live in `Model.kq[int(KqFmt)]` (`KqPlanes`: the quant plane, the scale
 plane, the frozen repack interleave), and every plane consumer - the load's cursors and sizing, the
@@ -286,8 +286,7 @@ plane-pair format panics in `stream_job_transcode`. What still keys on the forma
 - `dasllama_layout.das`: `metal_blob_off_ok`.
 - `dasllama_tower_image.das`: `tower_kq_seat_fmt`, the tower kq lanes' seat pick - a superblock format or Q8_0 takes a
   seat, NVFP4 and the other per-32 formats are refused.
-- `dasllama_image.das`: the quant-plane names in `streamed_q_planes`, the scale planes summed in
-  `vk_mint_extra_bytes`, and `IMAGE_VERSION`.
+- `dasllama_image.das`: the quant-plane names in `streamed_q_planes`, and `IMAGE_VERSION`.
 - `dasllama_config.das`: `DlimCpuConfig.<fmt>_mr` in the identity string and its arms in
   `dlim_b32_mr` / `set_dlim_b32_mr`.
 - `tests/test_model_image.das`: the `ImgTableProbe` pair + slot cell.
@@ -299,7 +298,7 @@ PLE token table, so a per-32 member reaching `kq_fmt_of` brings the PLE gather's
 every backend (`ple_gather_row` on the CPU, the Metal PLE gather twins, the Vulkan `EMB` leaf the
 resident plan seats the table under).
 
-## 4. CPU kernels - `dasllama_math_default.das`, `dasllama_math_gen.das`, `dasllama_math.das`, `dasllama_repack.das`
+## CPU kernels - `dasllama_math_default.das`, `dasllama_math_gen.das`, `dasllama_math.das`, `dasllama_repack.das`
 
 - **Read the reference build's CPU kernel for the format FIRST** - `ggml-cpu/arch/x86/quants.c`
   `ggml_vec_dot_<fmt>_q8_K` (and the arm twin) in a llama.cpp checkout. Map each technique it
@@ -389,7 +388,7 @@ resident plan seats the table under).
   entry the tuner never writes, and every start re-tunes.
 - `tests/test_kquant.das`: add the format's schema id to `KQ_IDS`, its synthetic block to
   `synth_block` (`tests/_kq_fixtures.das` - a ternary whose `else` reads k6's block, so a
-  format missing there gates k6's bytes; `followup_general.md` item 132), and a `plane_row` cell
+  format missing there silently gates k6's bytes), and a `plane_row` cell
   to `test_kq_transcode_planes`. The gates walk `KQ_IDS` and reach the format through
   `kq_fmt_of_id` and `tests/_kq_dot.das`'s `kq_fmt_stamp` calls (`dot_kq`, `kq_gemv_rt`,
   `kq_tile_rt`, `kq_grp_row_dot_rt`), so none needs a per-format arm: dot vs the fp64
@@ -449,7 +448,7 @@ one-line overloads, never a kernel shape:
 - **A per-32 member whose gen tier declines** (the affine members) writes no `B32Slots` row: every
   backend's unset slot takes the portable kernels, `b32_layout_mr` answers 1 (disk order), the
   lattice / panel overloads panic by name, and its `kq_registries` carries the row-major rows alone -
-  every format but q8 does (`tests/test_kernel_backend.das` counts them), so the Vulkan section's step 7
+  every format but q8 does (`tests/test_kernel_backend.das` counts them), so the *Vulkan* step's one-copy rare
   rail lands for it too: the `[tune]` family over its disk-order dot, the code-generator rows (the
   affine members' `rm_aff_gen`), the registry and `rm_gemv_gen` / `rm_tile4_gen` rows, the probe
   fixture's planes (`build_b32_fixture`) and the class-profile entries; `rm_dev_serves` names it only
@@ -478,7 +477,7 @@ application on its first start unless the checked-in class profiles cover it, so
 in `performance/defaults/<class>.tune-defaults.json` (re-export on the reference boxes) in the
 same arc, and never read a first end-to-end wall time as a load-time regression.
 
-## 5. The JIT emitter - `dasllama_gemm_gen.das`
+## The JIT emitter - `dasllama_gemm_gen.das`
 
 `ARCHITECTURE_ENGINE_FORMATS.md#cpu-kernel-tiers` names the generated GEMM tier's files and the
 stamp that pins them. `kq_tile_gen` / `kq_gemv_gen` are one emitter
@@ -511,7 +510,7 @@ fold into the cached DLL's hash, so a cache hit executes the OLD stamps with no 
 same numbers across every edit, the `DLL cache hit` line the only tell. A sidecar minted while the
 stubs declined pins the family to `"reference"` and the emitter landing invalidates nothing;
 re-mint with `-- --tune-only <fmt>q8_tile_gen` on the app (each app roots its own sidecar) or
-delete the sidecar (`followup_general.md` item 134).
+delete the sidecar.
 
 Gates, in order: `DAS_TUNE_MODE=test bin/Release/daslang.exe -jit harness/gen_tune_probe.das`
 (the family must be in BOTH of the probe's lists) gates every perm of the family's grid against
@@ -520,7 +519,7 @@ fast-math-sized maxdiff (1.5e-5), a declined one `mr=4` and maxdiff 0 (that is t
 answering, not the emitter); then `test_kquant` under `-jit` (the tile-vs-GEMV gate is bit-exact
 by construction); then the end-to-end run.
 
-## 6. Vulkan - `dasllama_vulkan_classes.das`, `dasllama_vulkan_common.das`
+## Vulkan - `dasllama_vulkan_classes.das`, `dasllama_vulkan_common.das`
 
 The tier reads the CPU planes verbatim (`stack_plane_bytes` -> `arena_block_bytes` ->
 `dev_block_bytes`: `kq_dev_qsb(fmt)` x `kq_dev_ssb(fmt)` - the plane's own quant stride and 20 B for a
@@ -564,8 +563,7 @@ The IQ4_XS arms:
    holds against `kq_gemv_fmts`. A codebook is
    packed into four `uint4` words and selected with a dynamic vector index plus a byte shift
    (`(tbl[q >> 2] >> ((q & 3) * 8)) & 0xFF`): a `fixed_array` local indexed per nibble lowers to
-   Function storage the driver spills, and decodes at a third of the speed (`followup_general.md`
-   item 136).
+   Function storage the driver spills to private memory, and decodes far slower.
 3. `KqBatchIq4xs : KqBatchBase` - `w_quad` decodes the staged words through `iq4_word` (k4's staging
    otherwise; the base's `stage_w` walks a thread's chunks and calls it), `stage_ws` fills ONE plane
    with `d * sc`, `blk_fma` is `xscl * ws * idot` (q40's without the `- 8 * bsum`). A class child is
@@ -609,7 +607,7 @@ The IQ4_XS arms:
    `rm_grid_block`), `rm_b32_gen` for a per-32 one, `rm_aff_gen` for an affine member (its codes unsigned, the
 (scale, bias) pair a 64-group, the bias term over the activation sum) - and a
    `register_llvm_code_generator` row for its `<fmt>_rm_gemv` and `<fmt>_rm_tile4` keys (the row-major perms emit only
-   once sec.5's emitter admits the format: `perm_declines` reads `kq_has_emitter` for every family a format's stubs name,
+   once *The JIT emitter* step's emitter admits the format: `perm_declines` reads `kq_has_emitter` for every family a format's stubs name,
    so a row-major arm landed ahead of the grp-tier arm reads "(ref)" on every perm with no other sign); in
    `dasllama_math_gen.das` the `[tune]` family `<fmt>q8_rm_gemv_gen` (the shared perms, the tile stub
    `<fmt>q8_rm_tile4_gen` and the witness stub `<fmt>q8_rm_witness_gen` ahead of it as its companions, the
@@ -671,7 +669,7 @@ literal `GRID_WORDS` / `GRID_OFF` twins of that chain (`check_kq_gemv_grid_liter
 either shell - never the `*_grid_word` accessor, which the batch and cm2 tiles keep
 (`REVIEW_GPU_VULKAN.md`, `ARCHITECTURE_GPU_VULKAN.md#kq-gemv-grid-buffer`).
 
-### 6b. The cm2 prefill tile - a decode method on the template
+### The cm2 prefill tile - a decode method on the template
 
 On an NV_coopmat2 device the f16 feed serves every kq format through ONE tile template
 (`KqCm2BatchT`): a new format is a format template authoring `[spirv_decode] def decode` over the
@@ -759,7 +757,7 @@ The decode GEMV's N-column leaves take the same choice for a superblock format
 `kq_gemv_<fmt>_nr_cls` and `kq_gemv_<fmt>_n4r_cls`; `gemv_n_rot_fmt` reads the same list. A format in neither fails
 to compile.
 
-## 7. Metal - `dasllama_metal_kernels.das`, `_common`, `_prefill`, `_shapes`, `dasllama_layout.das`
+## Metal - `dasllama_metal_kernels.das`, `_common`, `_prefill`, `_shapes`, `dasllama_layout.das`
 
 The tier compiles MSL and runs only on a Mac. It is NOT a plane-verbatim consumer like Vulkan: a
 Metal-served model is the `metal_blob` flavor, whose kq scale planes are rebaked into device
@@ -785,14 +783,14 @@ arms:
    is `let`, its initializer is `fixed_array<T>(...)` of exactly N elements, and every element
    is an integer or float scalar literal (bool, half and vector literals do not hoist; the
    emitter names each refusal); any other fixed array is a `var` local with per-index stores.
-3. **Kernels** (`dasllama_metal_kernels.das`), each a stamp of the family's template (sec.0,
-   question 4) with the per-32 pairing (lane = one 32-block of every 4th superblock: 4 uints, 16
+3. **Kernels** (`dasllama_metal_kernels.das`), each a stamp of the family's template (the shape
+   step's template question) with the per-32 pairing (lane = one 32-block of every 4th superblock: 4 uints, 16
    lo + 16 hi weights) and `d * sc * LUT[q]` with no min term: `MetalKqGemvIq4xs` (dense) and
    `MetalMoeGemvIq4xs` (gathered), the decode GEMV stamps of `MetalKqGemvIq4T` on `MetalGemvSiteT`;
    the small-batch stamps `MetalKqMvB2Iq4xs` / `MetalKqMvB4Iq4xs` (of `MetalKqMvIq4T`) and
    `MetalKqMvB8Iq4xs` (of `MetalKqMvB8Iq4T`); and an `IQ4XS` arm in `MetalKqMulMmK45T`
    (prefill mul_mm; `MetalKqMulMmIq4xs` stamps it - the template's `static_if` has no `elif`,
-   so a new arm re-nests the k4/k5 arm one level deeper, `followup_general.md` item 135). PSO
+   so a new arm re-nests the k4/k5 arm one level deeper). PSO
    globals + `compile_stamp(<Class>_<kernel>_msl, ok)` lines in the compile ladders and a slot in
    the `release_handles(...)` rosters; a per-format mul_mm stamp declares itself
    `[metal_dispatch(stamp = "<family>:<fmt>:<form>")]` and the lens derives its names; every
@@ -838,8 +836,7 @@ arms:
    variant-to-id ternary in `test_metal_gemv_kernels.das` (GEMV, B2/B4/B8), `kq_mm_base_stamp` /
    `kq_mm_form_kernel` in `tests/_metal_kq_kernels.das` (mul_mm, base and tensor forms). Each picker
    is an `if` chain whose last arm takes every format it does not name, so a format missing from any
-   one of them gets the chain's last arm - another format's kernel under the new tag
-   (`followup_general.md` item 132). Gate proof: a one-byte codebook mutation turns the format's
+   one of them gets the chain's last arm - another format's kernel under the new tag. Gate proof: a one-byte codebook mutation turns the format's
    cells red.
 
 A per-32 expert format on Metal takes q51's shape, not the kq one - no scale rebake, both planes
@@ -891,7 +888,7 @@ row. A member with a race entry names its fixture's scale form - its `race_scale
 value with its `race_kq_planes` arm where none fits (`dasllama_metal_common.das`). A member a token table can carry
 takes its `enc_embed_kq_rows` arm (`dasllama_metal_kernels.das`): the gather ladder the window and the steps share.
 
-These forms, races and the pass are the format's row of the form matrix (step 0, question 4). A
+These forms, races and the pass are the format's row of the form matrix (the shape step's template question). A
 GEMV stamp that declares `fastmath=false` (the per-32 GEMV and its K-split twin do: fast math sums
 a column's dot apart from the small-batch form) gets its `FASTMATH_OFF_EXEMPT` row in `REVIEW.das`
 against `b32_mvb_gate`, and its name on the licensed set's line in
@@ -919,7 +916,7 @@ sets `set_metal_mode(MetalMode.required)` BEFORE the load and loads the blob fla
 dasVulkan arms Vulkan on MoltenVK, not Metal (without `DASLLAMA_VK_MAC` the Vulkan home declines on
 macOS).
 
-## 8. End to end
+## End to end
 
 Every correctness-loop run (probe tests, parity, `run.das` spot checks) is the fast stack by
 default - `daslang.exe -jit <app>.das ...` installs the AST module cache and the split-module JIT
@@ -954,8 +951,8 @@ touches any region or stream ladder, run a MIXED vehicle (the new format beside 
 pure one: a region keyed on the wrong id space corrupts only the loaded model, and every serial gate
 still passes. Then `test_model_image` for the image round trip, then the records rig (`BRINGUP.md`).
 
-**Each site x backend pair the format serves has a served cell.** The pairs are step 0,
-question 5's list: every pair whose row length the block length divides and that the load does
+**Each site x backend pair the format serves has a served cell.** The pairs are the shape
+step's sites list: every pair whose row length the block length divides and that the load does
 not decline, the NextN head's sites and the mixed sites included - a head cell loads a file whose
 head carries the format with speculation asked, and a mixed site's cell a file whose layer puts the
 format beside another at that site. For each, a cell loads a file whose plane at that site carries the format and makes
@@ -978,7 +975,7 @@ Every backend's decline names the site (`kq_site_words`, `dasllama_kqformat.das`
 `KqFmt` member in the line the user reads:
 
 - CPU: no decline - the CPU serves every member at every site whose row length the block length
-  divides through step 4's kernels; a q8-rail demotion on such a row is a converted copy and a
+  divides through the *CPU kernels* step's kernels; a q8-rail demotion on such a row is a converted copy and a
   defect, never a decline; the load report's row (`conv_row_name`, `dasllama_load.das`) names the
   site beside the disk type and the served form;
 - Vulkan: the whole-model driver's `resident_decline_reason` (`dasllama_gpu_resident.das`)

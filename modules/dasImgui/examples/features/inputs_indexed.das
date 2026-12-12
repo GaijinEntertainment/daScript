@@ -5,7 +5,7 @@ options gc
 require imgui/imgui_harness
 
 // =============================================================================
-// FEATURE: inputs_indexed — table-keyed slider widgets per API_REWORK §4.4.
+// FEATURE: inputs_indexed — table-keyed slider widgets.
 // SHOWS:   `slider_float(CHANNEL_VOL[i], ...)` (int-keyed),
 //          `slider_float(TRACK_VOL[name], ...)` (string-keyed).
 // DRIVE:   curl -s -X POST -d '{"name":"imgui_snapshot"}' localhost:9090/command
@@ -22,7 +22,7 @@ require imgui/imgui_harness
 // emits a per-(kind, IDENT) wrapper that registers each rendered key into
 // g_widgets on first touch. Bounds/initial value are populated imperatively
 // in init() — per-call init=/bounds= sugar is not available on indexed form
-// (V1 limitation; see plan §H).
+// (V1 limitation).
 var private CHANNEL_VOL : table<int; SliderStateFloat>
 var private TRACK_VOL : table<string; SliderStateFloat>
 

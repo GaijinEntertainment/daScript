@@ -1,10 +1,9 @@
 # dasLLAMA Weight-Format Code Review Checklist
 
-**Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture
-docs: `ARCHITECTURE_ENGINE_FORMATS.md`, `ARCHITECTURE_ENGINE_FORMATS_TERMS.md`,
-`ARCHITECTURE_CPU_KERNELS.md`, `ARCHITECTURE_GPU_ASYMMETRIES.md`, `ARCHITECTURE_GPU_QUANT_PLANES.md`,
-`ARCHITECTURE_MEASUREMENT.md`. Planned work:
-`followup_general.md`, `followup_metal.md`, `followup_vulkan.md`.
+**Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture docs:
+`ARCHITECTURE_ENGINE_FORMATS.md`, `ARCHITECTURE_ENGINE_FORMATS_TERMS.md`, `ARCHITECTURE_CPU_KERNELS.md`,
+`ARCHITECTURE_GPU_ASYMMETRIES.md`, `ARCHITECTURE_GPU_QUANT_PLANES.md`, `ARCHITECTURE_MEASUREMENT.md`. Planned
+work: the `followup_<theme>.md` files beside this file.
 
 **A diff that adds or changes a function in `dasllama/` that maps a format id - the int a
 generated kernel takes as its format parameter (`KqDesc.schema_id`) - or a format slot - the
@@ -83,12 +82,10 @@ does neither.
 **A diff that makes a converted copy a site's default form behind a knob also makes the load print
 the form it picked, in the same change.**
 
-**A diff that adds or widens a fused kernel form stamps it for every weight format the unfused path
-serves at the same sites - a fused form serving some of those formats and not others is a defect.**
-A fused form is one dispatch doing what the unfused path does in several - a norm in a product's
-prologue, a residual add in its epilogue, a gate and an up with their activation. A fused form
-short of its formats on the base branch is a row of the home's `followup_*.md` ledger, never an
-exception list.
+**A diff that adds or widens a fused kernel form stamps it for every weight format the unfused path serves at
+the same sites - a fused form serving some of those formats and not others is a defect.** A fused form is one
+dispatch doing what the unfused path does in several - a norm in a product's prologue, a residual add in its
+epilogue, a gate and an up with their activation.
 
 **A diff that adds a site, adds a backend's serving call to a site, or changes which `KqFmt`
 members a site serves, serves at it, on each backend whose serving call reaches the site, in the

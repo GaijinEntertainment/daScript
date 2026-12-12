@@ -49,7 +49,7 @@ def fill(var out : float?; n : int) { unsafe(out[0]) = float(n) }
 ```
 
 To write *through* a pointer parameter, declare it `var T?`; a `T const?` parameter with the const
-reinterpreted away writes memory the declared type calls read-only (memory.md sec. 1).
+reinterpreted away writes memory the declared type calls read-only (memory.md, *The const model*).
 
 ### Single-expression (arrow) body
 

@@ -1,8 +1,8 @@
 # daslib architecture notes - the shader rails: flatten, block layout, lingua franca
 
-Companion to `ARCHITECTURE.md` in this folder; section numbers are unique across the family.
+Companion to `ARCHITECTURE.md` in this folder.
 
-## 7. flatten {#flatten}
+## flatten {#flatten}
 
 - **Predicated lowering carries one live-mask per exit flavor** - `__flat_live` for
   return, a per-loop break mask (persists across unrolled copies) and continue mask
@@ -70,14 +70,14 @@ Companion to `ARCHITECTURE.md` in this folder; section numbers are unique across
   the drop delete the store. Predicating such a write would need per-out-param temps the
   lowering does not own.
 
-## 28. shader_block_layout
+## shader_block_layout
 
 - **Two rails, deliberately separate** - the LAYOUT rail admits int64/uint64 as block
   members (`compute_block_layout` special-cases them) while the ARITHMETIC rail rejects
   64-bit INT (`arith_width_ok` allows width 64 only for floats); `cpu_only_lattice_width`
   keys both emitters' fail-closed diagnostic.
 
-## 29. shader_lingua_franca {#shader-lingua-franca}
+## shader_lingua_franca {#shader-lingua-franca}
 
 - **Every symbol is either an exact CPU mirror of its GPU semantics or a `[sideeffects]`
   dummy every rail lowers by name** - the dummies return zero on the host, so a CPU replay

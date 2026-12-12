@@ -2,10 +2,10 @@
 
 **Read `ARCHITECTURE_COMMON.md` (repo root) first - its contract binds this document.** The
 checklists that bind a diff here are `REVIEW.md` (this folder) and
-`modules/REVIEW_SHADER_EMITTERS.md`. Sections 3.2, 3.3, 3.5, 3.6 and 3.7 - cooperative matrix and
-emission-time unrolling - are in `ARCHITECTURE_COOPMAT.md` beside this file.
+`modules/REVIEW_SHADER_EMITTERS.md`. The sections on cooperative matrix and
+emission-time unrolling are in `ARCHITECTURE_COOPMAT.md` beside this file.
 
-## 1. Why
+## Why
 
 The shape dasSpirv exists to replace: shaders authored as hand-written GLSL
 `.vert`/`.frag`/`.comp`, compiled offline with glslangValidator into `.spv` blobs, *both*
@@ -29,13 +29,13 @@ the backend-agnostic AST tooling (`collect_dependencies`, `collect_used_types`,
 `make_visitor`) is reusable verbatim; and dasVulkan has a GPU-verified `out[i]==i*i`
 compute test as a ready-made end-to-end gate.
 
-## 2. Settled decisions
+## Settled decisions
 
 1. **Lives in the main tree as `modules/dasSpirv`** - sibling to dasGlsl/dasLLVM, in
    PR-protected GaijinEntertainment/daScript, sharing main-tree CI + `daslib/coverage` +
    `tests/`. SPIR-V is a general daslang capability (also useful for GL4.6/WebGPU), not
    Vulkan-specific.
-2. **Fresh frontend** - its own shader annotations (sec.3). dasSpirv has no code dependency on
+2. **Fresh frontend** - its own shader annotations (`#files-and-emission`). dasSpirv has no code dependency on
    dasGlsl or dasOpenGL; it reuses only the generic AST tooling, none of which lives in
    dasGlsl.
 4. **SPIR-V 1.3 is the default header version; a feature that needs more raises it.** 1.3
@@ -44,11 +44,11 @@ compute test as a ready-made end-to-end gate.
    Input/Output globals (1.4 requires *all* globals, which would churn every stage's
    interface). The version is a per-module field, `SpirvModule.version`: a mesh or task stage
    raises it to 1.4 because `SPV_EXT_mesh_shader` requires it, a call that re-types a
-   Block-laid-out struct with `OpCopyLogical` (`ARCHITECTURE_COOPMAT.md` sec.3.5) raises it to
+   Block-laid-out struct with `OpCopyLogical` (`ARCHITECTURE_COOPMAT.md#direct-decode-call`) raises it to
    1.4 because that opcode requires it, a few subgroup ops raise it to 1.5, and the
    cooperative-matrix ops raise it to 1.6. Every other stage stays at 1.3.
 
-## 3. Files and emission mechanism {#files-and-emission}
+## Files and emission mechanism {#files-and-emission}
 
 `modules/dasSpirv` is **pure daslang** (mirrors dasGlsl: a `spirv/` subdir of `.das` files +
 CMake resolver rows derived from `.das_module`; no `.shared_module`, no C++). dasVulkan
@@ -95,10 +95,10 @@ without macro plumbing.
 **`[spirv_decode]` method form.** The decode callback's SPIR-V signature is a rigid three
 parameters. The method form erases the das-level `self` from it, so the decode body still reads
 its class members - a separate scale plane, push constants, `@workgroup` staging. The four-wide
-twin of that callback is `ARCHITECTURE_COOPMAT.md` section 3.3; a kernel body calling the method
-directly is that document's section 3.5.
+twin of that callback is `ARCHITECTURE_COOPMAT.md#cm2-decode-vector`; a kernel body calling the method
+directly is `ARCHITECTURE_COOPMAT.md#direct-decode-call`.
 
-### 3.1 The 8/16-bit small-integer surface {#small-int-surface}
+### The 8/16-bit small-integer surface {#small-int-surface}
 
 A shader reads AND writes `int8`/`uint8`/`int16`/`uint16`/`float16` SSBO elements and struct
 members, and the write direction costs the emitter no *arm* of its own. An **arm** is one branch
@@ -117,7 +117,7 @@ needs no emitter change at all. The `byte4`/`ubyte4` type factory pulls the `Int
 and widening an unpacked lane (`int4(b4)`) is a same-class `OpSConvert`, which gives sign
 extension for free.
 
-### 3.4 Operand laziness follows the language {#operand-laziness}
+### Operand laziness follows the language {#operand-laziness}
 
 `cond ? a : b`, `&&` and `||` lower to `OpSelect` / `OpLogicalAnd` / `OpLogicalOr` while both
 operands are pure - branchless, both evaluated. An operand that indexes a global-rooted array (an
@@ -141,7 +141,7 @@ side runs, so a kernel's short-circuit form needs no rewrite to keep a guarded r
 device declares no robust buffer access, so an out-of-range read returns undefined data, not
 zero.
 
-### 3.8 SSBO decorations ride the variable {#ssbo-variable-decorations}
+### SSBO decorations ride the variable {#ssbo-variable-decorations}
 
 `@readonly`, `@maybe_readonly` and `@coherent` decorate the `OpVariable`, never the block member:
 the `Block` struct type is deduplicated, so a member decoration would leak onto every SSBO sharing
@@ -154,7 +154,7 @@ load may read a cached line. It serves the last-arriving-workgroup hand-off: eve
 publishes its rows and bumps an arrival counter, and the workgroup that reads the last count reads
 every row.
 
-### 3.9 Global-rooted arrays: in-range reads and slack
+### Global-rooted arrays: in-range reads and slack
 
 A global-rooted array is a module global, a `@workgroup` array, or a `self.<member>` resource,
 read in a `[spirv_kernel]`, `[compute_shader]` or `[metal_kernel]` body or in any `def` that body
@@ -168,7 +168,7 @@ names the slack it allocates, and a read past the in-range end stays inside the 
 it is out of range. The rule over these reads is `modules/REVIEW_SHADER_EMITTERS.md`'s (repo
 root); this section carries the mechanism it names.
 
-### 3.10 A `precise` shader decorates its float arithmetic NoContraction {#precise-no-contraction}
+### A `precise` shader decorates its float arithmetic NoContraction {#precise-no-contraction}
 
 `precise = true` on any shader annotation (`[spirv_kernel(local_size_x = 256, precise = true)]`,
 `[compute_shader(...)]`, the graphics stages alike) decorates every float arithmetic result the
@@ -177,15 +177,15 @@ matrix products - `NoContraction`, the functions the body calls included, since 
 the whole module. Without the decoration a device compiler may contract and reassociate: NVIDIA's
 folds a two-float sum's correction terms - `(acc - (s - bv)) + (x - bv)` - to zero, so a
 compensated accumulator reads as a plain float sum there, cycles off after forty thousand frames.
-It is the twin of `[metal_kernel(fastmath=false)]` (`modules/dasMetal/ARCHITECTURE.md` section 2,
-decision 8). The `mad` builtin lowers to the explicit `Fma`, decorated like the rest: the mark
+It is the twin of `[metal_kernel(fastmath=false)]` (`modules/dasMetal/ARCHITECTURE.md`,
+the `fastmath` decision in *Settled decisions*). The `mad` builtin lowers to the explicit `Fma`, decorated like the rest: the mark
 pins each fma in its chain - Mesa's NIR otherwise folds `fma(k, a, fma(k, b, x))` into
 `fma(k, a + b, x)`, which collapses a range reduction carried in exact pieces (`tts_sin_big`)
 into one rounding at the phase's magnitude. Vulkan's precision rules still let a driver evaluate
 `Fma` as a multiply then an add, decorated or not, so a kernel whose correction step depends on
 a fused multiply-add does not rest it on `mad`.
 
-### 3.11 A `[spirv_inline]` helper is visited at its call sites {#emit-time-inline}
+### A `[spirv_inline]` helper is visited at its call sites {#emit-time-inline}
 
 A helper marked `[spirv_inline]` gets no `OpFunction`: every call to it - a plain call or a kernel-class self-method
 call, as an invoke or as the direct call a closed class family compiles to - visits its body in the caller, a value parameter bound to the argument's value id and a by-reference
@@ -203,7 +203,7 @@ calls, at 6.1 us where the same words with the calls inlined beforehand (`spirv-
 that cost it are the one-instruction subgroup wrappers (`subgroupAdd` behind a helper): with every method inlined but
 those, the body still reads 6.1 us, and with them inlined too, 4.4.
 
-## 4. Test architecture - "every emitted instruction has a test" {#test-architecture}
+## Test architecture - "every emitted instruction has a test" {#test-architecture}
 
 The behavioral layers, then the enforcement gates (all in main-tree `tests/spirv/` except the
 real-driver layer, which lives in dasVulkan):
@@ -244,7 +244,7 @@ real-driver layer, which lives in dasVulkan):
   set, both directions. This catches what LCOV cannot - an opcode whose emit line ran but was
   never *asserted*.
 
-## 5. Cross-backend parity - the kernel-model asymmetry ledger
+## Cross-backend parity - the kernel-model asymmetry ledger
 
 The kernel-model asymmetry ledger is one list for both emitters, and it lives in
-`modules/dasMetal/ARCHITECTURE.md` sec.5; `modules/REVIEW_SHADER_EMITTERS.md` routes a diff there.
+`modules/dasMetal/ARCHITECTURE.md#kernel-model-asymmetry-ledger`; `modules/REVIEW_SHADER_EMITTERS.md` routes a diff there.

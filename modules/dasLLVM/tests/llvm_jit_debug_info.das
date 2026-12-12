@@ -7,7 +7,7 @@ require math
 require _exe_test_common
 
 // The --jit-debug rail's DWARF, read off the emitted IR rather than off a debugger.
-// Shape and reasons: ARCHITECTURE_DEBUG_INFO.md sec.12.
+// Shape and reasons: ARCHITECTURE_DEBUG_INFO.md.
 
 let private ROOT = "modules/dasLLVM/tests/_debug_info_root.das"
 
@@ -140,7 +140,8 @@ def test_a_global_is_described(t : T?) {
     t |> run("a das global reads in every function that touches it") @(t : T?) {
         let out = debug_info_dump(t, true)
         //! a global has no static address - it is described at the pointer the function computed
-        //! from its own ctx, so it lands as a variable of that function (arch doc sec.12.4)
+        //! from its own ctx, so it lands as a variable of that
+        //! function (ARCHITECTURE_DEBUG_INFO.md#di-globals)
         t |> success(find(out, "!DILocalVariable(name: \"g_calls\"") >= 0,
             "the fixture's global is described:\n{out_tail(out)}")
         t |> equal(-1, find(out, "!DIGlobalVariableExpression"),

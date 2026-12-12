@@ -1,7 +1,7 @@
 # daslib architecture notes - the regex engine
 
 This document follows `ARCHITECTURE_COMMON.md` (repo root). Companion of `ARCHITECTURE.md` (this
-folder), which carries the module list and the numbering; this file holds sec. 23, `regex.das`.
+folder), which carries the module list; this file holds the regex section, `regex.das`.
 
 The engine is a backtracking matcher. A pattern compiles to a tree of `ReNode`, and every node
 holds a `next` link to what follows it. A node matches its own part and then calls `next`, so a

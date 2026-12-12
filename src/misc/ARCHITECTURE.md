@@ -1,6 +1,6 @@
 # src/misc Architecture
 
-## 1. File charters
+## File charters
 
 - `job_que.cpp` - compute lanes, OS placement, dispatch and spin/park scheduling.
 - `job_que_cpu_budget.h` - the cgroup quota read and the CPU budget it folds into, over a root
@@ -33,7 +33,7 @@
 The knobs are bound to daslang in `src/builtin/module_builtin_jobque.cpp`; each knob's caller
 contract is stated on its declaration in `include/daScript/misc/job_que.h`.
 
-## 2. The default worker count is a three-source ladder
+## The default worker count is a three-source ladder
 
 `jobque_thread_count` reads three sources in one order: the `DAS_JOBQUE_THREADS` environment
 variable, then the app-declared request (`JobQue::set_default_threads`), then the platform
@@ -52,7 +52,7 @@ to the host spins its workers against the throttle. The quota floors to whole la
 over it throttles every lane of a lockstep `parallel_for` at the end of each period. The physical
 count is capped by the same budget.
 
-## 3. A second core tier is judged by KIND, not by size
+## A second core tier is judged by KIND, not by size
 
 `apple_slow_tier_is_compute` reads `hw.perflevel1.name` and matches it against an ALLOWLIST of
 names known to be full compute tiers - "Performance" and "Super". Apple names the perflevels, and
@@ -70,7 +70,7 @@ visible idle-core deficit and is cheap to fix. A denylist instead extends the po
 Apple ships next - a localized, renamed, or genuinely slow tier - and a straggler on a
 barrier-synchronized pool is a silent regression that reads as ordinary slowness.
 
-## 4. On darwin, thread placement is a QoS class
+## On darwin, thread placement is a QoS class
 
 macOS publishes no thread-to-CPU pin, so `SetCurrentThreadAffinityCpu` sets a QoS class there
 and ignores its cpu argument: the hard mode takes the top class, the hint mode the one below. On
@@ -82,7 +82,7 @@ spread A/B trades the tier placement away by design - and the next class down go
 the scheduler seats the surplus lanes on the slower tier. One class across every lane instead lets the scheduler dice the threads over the few
 fast cores, which measures as a per-run token-generation placement lottery.
 
-## 5. A socket error has one source per platform, and one reader
+## A socket error has one source per platform, and one reader
 
 Winsock reports a failed socket call through `WSAGetLastError()` and leaves `errno` untouched;
 POSIX reports it in `errno`. `network.cpp` reads the error only through `last_socket_error()`,
@@ -109,7 +109,7 @@ listener on the same port, so `probe_local_port` binds the wildcard address what
 was asked about - the question it answers is whether a listener, which binds the wildcard,
 could take the port, and a wildcard bind is refused by any holder on every platform.
 
-## 6. The leak dump runs last, so a static dtor's free is not a leak
+## The leak dump runs last, so a static dtor's free is not a leak
 
 `alloc_tracker.cpp` reports from an `atexit` handler, and heap that some other static destructor
 is about to free is indistinguishable from a leak while that destructor has not run. The handler
@@ -126,7 +126,7 @@ What makes running last SAFE is that the tracker owns no destructible state: `ge
 arriving during static teardown - after the dump, at any point - still has a live map to tombstone
 into.
 
-## 7. A frame prints at the best tier that resolved, never as nothing
+## A frame prints at the best tier that resolved, never as nothing
 
 A frame falls back rather than vanishing: the symbol name plus its offset when the platform
 resolver found one, else the module plus the frame's offset from its load base, else `?`. That
@@ -138,7 +138,7 @@ one tier the POSIX arm does not: it distrusts a symbol whose offset exceeds
 `kMaxTrustedSymbolOffset`, because `SymFromAddr` answers with a distant neighbour where `dladdr`
 answers with nothing.
 
-## 8. The spin window reads the clock once per stride, for both of the things it needs it for {#spin-window-clock-stride}
+## The spin window reads the clock once per stride, for both of the things it needs it for {#spin-window-clock-stride}
 
 A worker in the spin-before-park window (`JobQue::job`, opt-in via `setWorkerSpin`) wants the
 clock twice: to extend the window when it served a team chunk, and to end the window when it
@@ -180,7 +180,7 @@ this loop is where a team worker does its WORK: the pause sits between one `runT
 and the next, so its price is latency in front of the next chunk, not idle spin. The window is a
 time budget, so a cheaper iteration does not shorten the window - it buys chunks taken sooner.
 
-## 9. A recorded dependency is a source the compile read {#dependency-recording}
+## A recorded dependency is a source the compile read {#dependency-recording}
 
 `dep_recorder.cpp` answers the question a build system asks before it runs a check: is there any
 point? A C compile answers it by having the compiler report what it opened (`cc -MD -MF x.d`),
@@ -213,7 +213,7 @@ dastest worker subprocess, a `daslang -compile-only` a gate spawns per file, and
 That is also why the recorder lives in the compiler library, beside the `FsFileAccess` that reads
 the files, rather than in the daslang CLI.
 
-## 10. Under AddressSanitizer the das heap tells ASan what it hands out
+## Under AddressSanitizer the das heap tells ASan what it hands out
 
 ASan knows only the system allocator, and the context heaps take their memory from it in large
 decks and chunks that they split themselves - to ASan, a deck is one live block, so a read past a
@@ -254,7 +254,7 @@ every tier sees the same heap. Without ASan every hook compiles to nothing.
   (`gate_array_push_back`, `modules/dasLLVM/daslib/llvm_jit_lower.das`).
 
 
-## 11. A sweep gives a dead deck back; the head of its class stays {#empty-deck-release}
+## A sweep gives a dead deck back; the head of its class stays {#empty-deck-release}
 
 A size class in `MemoryModel` is a chain of decks, newest at the head, and a request walks the
 chain from the head for a free slot. Growth is geometric - each new deck is twice the head it

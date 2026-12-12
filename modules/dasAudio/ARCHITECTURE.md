@@ -3,7 +3,7 @@
 **Who reads this: me.** Durable facts about why the audio system is shaped the way it is -
 readable cold, no history, no PR numbers.
 
-## 1. Threaded WebAssembly output {#threaded-webassembly-output}
+## Threaded WebAssembly output {#threaded-webassembly-output}
 
 The AudioWorklet only consumes float PCM from a preallocated single-producer,
 single-consumer ring and zero-fills an underrun. A regular pthread runs `mix_audio`,

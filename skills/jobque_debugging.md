@@ -41,7 +41,7 @@ daslang's own implementation, listed here for anyone working in the repo.
 | `src/builtin/module_builtin_jobque.cpp` | daScript wrappers that pass LineInfo to addRef/releaseRef |
 | `src/hal/debug_break.cpp` | Static variable definitions for tracking globals |
 
-## Step 1: Get the Leak Dump
+## Get the Leak Dump
 
 `DumpJobQueLeaks()` runs at exit in both `daslang` and `daslang-live`. It walks both linked lists and prints all surviving objects.
 
@@ -90,7 +90,7 @@ count instead - `for_each_clone`, whose final `pop` blocks until the count
 reaches zero - is already fenced, as is a worker that releases the channel
 before signalling a separate wait group.
 
-## Step 2: Trace a Specific Object
+## Trace a Specific Object
 
 Once you know the leaking ID, use `--track-job-status` to get every addRef/releaseRef with source locations:
 
@@ -111,7 +111,7 @@ JobStatus #4 (LockBox) releaseRef (rc=3) at audio_boost.das:215:22
 
 **Read the trace:** Each line shows the rc *before* the operation. Here rc goes 0->1->2->3, then only one releaseRef 3->2. Two refs were never released - that's the leak.
 
-## Step 3: Identify the Leak Pattern
+## Identify the Leak Pattern
 
 ### Common patterns
 
@@ -159,7 +159,7 @@ lock_box_remove()           rc: 1 -> 0  (delete)
 
 LockBox synchronization: `fill()` sets `mRemaining=1`, `grab()` sets `mRemaining=0` and notifies, `join()` waits for `mRemaining==0`. No extra `add_ref`/`release` needed for the fill/grab/join cycle itself - the refs are for ownership tracking (who holds a pointer to the box).
 
-## Step 4: Add `--max-frames` for Automated Testing
+## Add `--max-frames` for Automated Testing
 
 For GUI apps, add a `--max-frames N` argument to exit after N frames:
 ```das

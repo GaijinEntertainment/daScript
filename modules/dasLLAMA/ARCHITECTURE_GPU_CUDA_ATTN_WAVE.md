@@ -12,8 +12,7 @@ workgroup a (K/V head, slab of its query heads, key piece), the last piece combi
 the unsplit form's reach a row's keys are cut into pieces, a workgroup each, so the pieces times the row's own
 workgroups - one a K/V head and slab - is how much of the card one row asks for at once. The best total follows the card
 and the stamp: an RTX 5060 Ti (36 SMs) reads its f16 row stamp fastest at 32 workgroups, slower at 48, faster again at
-72 and slower past it, and its block-codec stamps fastest at 72 (`harness/cuda_attn_kv_lab.das` and its `--wave-race`;
-`PERF_LEDGER.md`, the 2026-12-08 zen2 entry on the nvfp4 K/V mirror). No count taken from the SM number holds both, nor does
+72 and slower past it, and its block-codec stamps fastest at 72 (`harness/cuda_attn_kv_lab.das` and its `--wave-race`). No count taken from the SM number holds both, nor does
 either transfer to another card, so the count is measured where it serves.
 
 **Two knobs hold it, `cud_attn_wave` for a float mirror (f16, f32) and `cud_attn_wave_blk` for a block codec (q8_0, tq4,
@@ -27,7 +26,7 @@ eight takes four. A knob at 0 is unraced, and the driver keeps `da_nsplit` over 
 **The box's CUDA picks hold for the compiler they were raced under.** The same kernel text builds into different code
 under different NVRTC versions, and a stamp's standing against another moves with it: the masked wide tile's product
 stamp reads twice the f16 stamp's time under NVRTC 12.8 on an RTX PRO 6000 Blackwell (188 SMs), where the two are 13%
-apart under 13.4 (`PERF_LEDGER.md`, the 2026-12-08 pod entry on the 35B NVFP4). So the mint
+apart under 13.4. So the mint
 records the NVRTC beside the picks (`cud_raced_nvrtc`), the CUDA home names the one it compiles with once its device is
 up, and under another compiler the knee, both waves, the masked tile's form and the MMQ split's grid read as unraced (`cud_picks_hold`) until
 the knees are minted again. A section with no compiler on record holds under any.
@@ -49,7 +48,7 @@ the card idle for the length of that walk.** A mixer's down GEMM is the plain ca
 130 us a launch on an RTX PRO 6000 Blackwell (188 SMs) whatever the window. The leaf's split stamp (`q8_mmq_sk`,
 `MmqT`'s `KSPLIT`) gives each piece of the width a tile grid of its own and a partial plane in the split scratch, and
 the cm2 tiles' reduce sums the planes into the output: 26 us for that site (both a prompt's timed launches through
-`harness/cuda_pf_probe.das` on Qwen4-35B-A3B NVFP4; `PERF_LEDGER.md`, the 2026-12-08 pod entry). A site splits where its grid is at most half the box's raced count
+`harness/cuda_pf_probe.das` on Qwen4-35B-A3B NVFP4). A site splits where its grid is at most half the box's raced count
 (`cud_mmq_split_tgs`, `crd_mmq_split`), into the pieces that keep the grid inside it, whole 256s, the partial planes
 inside the scratch. `cud_mmq_split_race` prices the count on the shared rung table over one token tile; a card whose
 SMs the whole grid already fills reads 0 and no site splits. The cell is `test_cud_q8_mmq_split`.

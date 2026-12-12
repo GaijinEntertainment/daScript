@@ -46,7 +46,7 @@ The document types split one grammar, each with a repo-root contract:
   exception ledger says what is already ruled. Facts formerly carried by comments live here.
 
 The repo root `ARCHITECTURE.md` states what is true of the tree as a whole. Where each
-document type may live, what never installs, and what LINT026 and LINT027 fail are in
+document type may live, what never installs, and what LINT026, LINT027 and LINT036 fail are in
 `ARCHITECTURE.md#document-system` - read it before adding, moving or splitting a `.md`.
 
 **Planned work is a row in the module-root ledger. Never write a plan-shaped document or a
@@ -68,11 +68,17 @@ both spellings) and `arch_sites` lists a document's anchors with their line rang
 dead anchors and dangling citations included. Citation spelling, path resolution, and failure
 reasons: `skills/mcp_tools.md`.
 
-**An architecture-doc section is named, not numbered: its heading carries a `{#anchor}`, every
-citation - `[arch(at=...)]` in code, `// <doc>.md#<anchor>` in C++, `<doc>.md#<anchor>` in a
-rule document or ledger - names that anchor, and every anchor is cited.** LINT026 is the gate.
-An `[arch]` citation replaces the comment that would have restated the section: the mechanism
-lives in the document, the code names it.
+**An architecture-doc section heading carries a `{#anchor}`, every citation - `[arch(at=...)]`
+in code, `// <doc>.md#<anchor>` in C++, `<doc>.md#<anchor>` in a rule document or ledger - names
+that anchor, and every anchor is cited.** LINT026 is the gate. An `[arch]` citation replaces the
+comment that would have restated the section: the mechanism lives in the document, the code
+names it.
+
+**In any document a section is named, never numbered, and a pointer to a section, a row, an item
+or a step names it or its `{#anchor}`, never its number.** A number shifts with every insert and
+ends up pointing at something else; a procedure's steps run in the order they stand. LINT036
+fails the shapes a lint can decide in a `.md`: a heading that starts with a section number or a
+Step / Part N label, and `sec.N` or a `.md` name followed by a row, item or step number.
 
 **A `REVIEW*.md` or `ARCHITECTURE*.md` past 300 lines, wherever it sits, splits into companions** -
 `ARCHITECTURE_<CONCERN>.md` for an architecture doc, a `REVIEW_<KIND>.md` the parent

@@ -1,8 +1,8 @@
 # dasLLAMA Gate Code Review Checklist
 
-**Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture
-docs: `ARCHITECTURE.md` and its `ARCHITECTURE_*.md` companions. Planned work:
-`followup_general.md`.
+**Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture docs:
+`ARCHITECTURE.md` and its `ARCHITECTURE_*.md` companions. Planned work: the `followup_<theme>.md` files beside
+this file.
 
 A `REVIEW.das`, in every rule below, is the file with the modules of this folder it requires (`KERNEL_CENSUS.das`).
 
@@ -11,8 +11,9 @@ every file take one of, or the files a predicate in the check lets pass by a pro
 a predicate, the property is the condition it checks on each file, and for a closed set the property says
 what any one role or kind is.
 
-**An edit to a `REVIEW.das` under this folder never drops a check while code it guards remains in
-the tree and no lint takes it over - fix the flagged code instead.**
+**An edit to a `REVIEW.das` under this folder never drops a check whose finding a diff clears by
+changing code or tests, while that code remains in the tree and no lint takes the check over - fix
+the flagged code instead.**
 
 **An edit to a `REVIEW.das` under this folder never narrows what a check walks (a file or folder
 it stops reading) - fix the flagged code instead.**

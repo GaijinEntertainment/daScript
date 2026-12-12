@@ -53,7 +53,7 @@ runs on the shared bias-gate stamp (`TowerBiasGate16`) storing the halves the do
 dispatch, and its window layers attend in f32 on the compact rows (`TowerWinAttn`). The three q8
 families register with the f32 lane NOT served (`register_<family>_gpu`'s `f32_lane`), so the lane
 policy keeps the q8 image as the default under the Vulkan tower - the q8 tiles read faster than the
-f32 tile on every vision family (`PERF_LEDGER.md`, the vision shared-kernels entry) - and a tower pinned
+f32 tile on every vision family - and a tower pinned
 exact serves on the f32 tile instead of falling to the CPU chain; Metal's chains register the f32 lane
 as served, its f32 tiles being the faster route there. The audio towers keep the q8 lane.
 

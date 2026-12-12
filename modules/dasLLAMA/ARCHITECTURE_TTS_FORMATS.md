@@ -22,8 +22,7 @@ block scale over their activations is a noise floor under the audio, as it is in
 per 32: the voice packs, a style row read back off its own blocks (`styletts2_style`), and the
 LSTMs, a step's input row and state requantized ahead of a q8 GEMV. The lane is the small form, not
 the default: it is a quarter smaller than the q8 lane on Kokoro and a tenth to a seventh slower on
-the CPU chain of an Apple M5 Max. The scores each pick rests on, the sizes and the speeds are `PERF_LEDGER.md`'s
-"TTS weight formats" entry.
+the CPU chain of an Apple M5 Max.
 
 ### A file can store a lane's weights as minted {#tts-stored-file}
 

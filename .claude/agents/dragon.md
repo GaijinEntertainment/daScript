@@ -49,10 +49,12 @@ You audit the document, not the code it governs. Document types and their contra
 - `ARCHITECTURE.md` (any folder) - bound by `ARCHITECTURE_COMMON.md` (repo root): present
   tense, the mood test (a must/never sentence binding a diff belongs in the folder's
   REVIEW.md; a dated or past-tense passage is deleted - git keeps it, any live fact in it
-  restated in the present tense first), numbered citable sections.
-- Ledger documents (`PROFILE.md`, `followup_*.md`, `THINKING.md`, `PERF_LEDGER.md`) are
+  restated in the present tense first), named sections cited by their `{#anchor}`.
+- Ledger documents (`PROFILE.md`, `THINKING.md`, `refuted_ideas.md`) are
   ALLOWED to accrete - growth there is the document doing its job. If handed one, say it is
   a ledger and audit only factual-claim staleness, not size or history.
+- A `followup_*.md`, and the entry form of `refuted_ideas.md`, answer to
+  `modules/dasLLAMA/REVIEW_FOLLOWUP.md`: audit one against that checklist.
 
 ## Verdicts
 

@@ -6,7 +6,7 @@ using namespace das;
 #define PROGRAM_A_PATH "/tests-cpp/small/test_symbol_state_a.das"
 #define PROGRAM_B_PATH "/tests-cpp/small/test_symbol_state_b.das"
 
-// src/ast/ARCHITECTURE.md sec.4
+// src/ast/ARCHITECTURE.md#program-scoped-symbol-state
 TEST_CASE("symbol use and context slots are per program, not per shared function") {
     TextPrinter tout;
     auto fAccess = make_smart<FsFileAccess>();

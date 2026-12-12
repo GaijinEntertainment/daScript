@@ -30,8 +30,8 @@ let TWIN_SLACK_VK = 1.5   //! 1.5x: the q8 chain's activation quants plus f16 we
 let TWIN_ABS_VK = 2e-4    //! the tier-1 dumps' absolute floor, the bar's other term
 let TWIN_REL_L2_FLOOR = 1e-4lf   //! the audio twins' absolute floor over rel_l2, a unit-free ratio
 let TWIN_EXACT_REL_L2_VK = 2e-2lf   //! the exact lane's bar over rel_l2 from the exact CPU chain: the f32 tile over the f32 rows (a vision tower) or the f16 GEMM over the halfwords (an audio tower), the attention's f16 panels and the tiles' order the distance
-//! the whisper f16 lane's bar: the f16-table GELU over turbo's 32 blocks needs headroom past the shared bar (its readings: this
-//! constant's row in `PERF_LEDGER.md`'s bar table)
+//! the whisper f16 lane's bar: the f16-table GELU over turbo's 32 blocks needs headroom past the shared bar (jfk on the RTX 5060 Ti:
+//! turbo 2.36e-2 on CUDA, 2.52e-2 on Vulkan; the erf GELU in the table's place 1.45e-2)
 let TWIN_F16_WHISPER_REL_L2 = 3.5e-2lf
 
 //! a front's witness: the front served every dispatch on the device (an audio twin's seat stands on the f16 GEMM feed alone)

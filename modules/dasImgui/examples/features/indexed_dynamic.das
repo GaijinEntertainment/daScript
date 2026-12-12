@@ -8,7 +8,7 @@ require math
 // =============================================================================
 // FEATURE: indexed_dynamic — table-keyed sliders with runtime add/remove.
 // SHOWS:   Snapshot tracks the live table contents per-frame; entries appear
-//          when a key is inserted and vanish when erased (via §G expiration).
+//          when a key is inserted, vanish when erased (expiration).
 // DRIVE:   curl -s -X POST -d '{"name":"imgui_click","args":{
 //                "target":"DYN_WIN/ADD_CH"}}' localhost:9090/command
 //          # -> next snapshot has DYN_WIN/CHANNEL_VOL[0]

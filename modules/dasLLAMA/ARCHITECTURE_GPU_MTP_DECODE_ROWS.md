@@ -11,8 +11,7 @@ on the M4 Pro 1.35-1.5 for k4 while k6's twin still wins. The mint races the pro
 per format (`race_kq_rows`, twin against two passes) and crowns `kq_rows_<fmt>` where the passes
 win; `metal_decode_init` reads the crowns once into `g_kq_rows_crowned` and the dispatcher takes
 the passes exactly there. An unraced box keeps the twin. The M4 Pro's Qwen3.8-27B round paid
-about two steps for its two verify rows under the twin (the round clocks, `PERF_LEDGER.md`'s MTP
-section) - the reason its depth-1 speculation lost.
+about two steps for its two verify rows under the twin (the round clocks) - the reason its depth-1 speculation lost.
 
 The k4 twin itself has two forms, and the form is the box's too. The ext twin gives a thread one
 weight row and two x columns; the two-row register tile (`MetalKqMvB2K4R2`) gives it two weight
@@ -27,7 +26,7 @@ tile over the column pairs and gives an odd tail one single-row pass. The wide f
 algorithm at more columns, and on the box that crowned the tile they cost more than B single
 passes while two tiles do four rows in well under the four-column kernel's time; a third verify
 row under the four-column form cost that box's Qwen3.8-27B round more than two extra steps (the
-round clocks and the row ladder, `PERF_LEDGER.md`'s MTP section). In both races the
+round clocks and the row ladder). In both races the
 first arm is the incumbent and the second is the "tensor" side whose win crowns: `race_kq_rows`
 times the twin against B single passes (the passes are "tensor"), `race_kq_k4_form` the ext twin
 against the tile (the tile is "tensor").
@@ -76,7 +75,7 @@ scaffold's grid target (`metal_split_k_tgs_kq`) for the q8 plane too - the q8 32
 at a quarter of the work on the same grid - and the reduce lands the partial planes at the site's y stride; a narrow
 plane of 32-column tiles alone takes the split stamp at one way. The panel holds eight rows at three and up
 (`ARCHITECTURE_GPU_MTP_DECODE.md#verify-row-pad`, the batch tier's pad), so the stamp's garbage rows land in owned scratch. On the M5 Max the 27B's
-same-slab eight-row step falls from 2.28 to 1.78 plain steps (`PERF_LEDGER.md`, the block drafter's entry);
+same-slab eight-row step falls from 2.28 to 1.78 plain steps;
 `DASLLAMA_METAL_ROWS_MM8=0` keeps the row forms (the A/B rail). The fewest rows the eight-row forms carry is one
 answer every rows site asks (`rows8_rows`, `DASLLAMA_METAL_ROWS8_MIN`, 3): at two rows the two-row forms outrun a padded
 panel on a small trunk (the M5 Max, the same entry). Past eight rows a batched step's sites - a same-slab verify's and a plain batch's alike, to
@@ -182,8 +181,8 @@ its cooperative tensors out otherwise (another Apple generation) fails the probe
 `DASLLAMA_METAL_ROWS_MT=0` keeps them on any box (the A/B rail), and `DASLLAMA_METAL_PREFILL_SKIP=rows8prep` is the
 knockout (every prep but the first skipped), `rows8nok4` / `rows8nok6` / `rows8noiq4xs` / `rows8noq8` each keep one format on the stamps; `metal_rows8_table_sites` counts the sites a producer's table or twin
 fed, `metal_rows8_sites_of` the sites a format. The eight-row step's cost over the one-row step on the M5 Max is
-`PERF_LEDGER.md`'s same-weights entry (1.15 on the 27B snapshot with the K split inside the threadgroup; the eight-row
-stamps read 1.78 before the form).
+1.15 plain steps on the 27B snapshot with the K split inside the threadgroup; the eight-row
+stamps read 1.78 before the form.
 
 **The DFlash2 drafter's sites take the same ladder over planes no `Model` holds.** Its pass and its commits
 (`dasllama_metal_dflash`'s `df_mm`) offer the rows8 form first at three to eight rows, then the eight-row tensor stamps,
@@ -230,7 +229,7 @@ small-batch forms; `metal_rows8_sites_of` counts each member's sites.
 
 **The operand, the table and the load are race verdicts, not assumptions.** The raw-MSL race (`harness/rows8_mt_race.das`,
 synthetic BF16-pair planes past the SLC, three reps) times the form against the wide one-row form on
-the 27B's 4-bit shapes; `PERF_LEDGER.md`'s same-weights entry carries the figures. The verdicts: a uint8 or int8 operand (an
+the 27B's 4-bit shapes on the M5 Max. The verdicts: a uint8 or int8 operand (an
 8-bit code as q - 128, its 128 s folded into the bias) runs 1-3% slower - the kernel is load-bound; a 64-group table order
 that puts a lane's codes of a row in one 8-byte (4-bit) or 16-byte (8-bit) load ties the two-load map; a half built as
 1024 + q less 1024 ties the per-element conversion the kernel uses.

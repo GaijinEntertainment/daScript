@@ -11,7 +11,7 @@ Audience facts the content must respect: SDK readers have `bin/daslang`, `daslib
 `include/`, `tutorials/`, `dastest/`, `utils/` - and do **not** have `src/`, `tests/`,
 `benchmarks/`, `doc/source/`, `modules/*/src`, or build plumbing. Never solve an
 audience mismatch by shipping those paths - the split-vs-marker threshold is the
-taxonomy's rule 3; the marker mechanics are below.
+taxonomy's stray-repo-only-line rule; the marker mechanics are below.
 
 ## Before you add a new file: is it actually new?
 
@@ -52,7 +52,7 @@ invocations, machine-local paths) run inside fences too, because fences are exac
 where command lines live.
 
 Do not reach for the marker to silence a real problem - the split-vs-marker threshold
-is the taxonomy's rule 3.
+is the taxonomy's stray-repo-only-line rule.
 
 ## What the gate cannot check - the review checklist
 

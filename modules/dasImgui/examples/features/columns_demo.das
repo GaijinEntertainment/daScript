@@ -5,7 +5,7 @@ options gc
 require imgui/imgui_harness
 
 // =============================================================================
-// FEATURE: columns_demo — §4.6 `columns(N, ${a}, ${b}, …)` call_macro.
+// FEATURE: columns_demo — the `columns(N, ${a}, ${b}, …)` call_macro.
 // SHOWS:   - `columns(3, ${col0}, ${col1}, ${col2})` expands to
 //            columns_open(3); invoke(col0); next_col(); invoke(col1);
 //            next_col(); invoke(col2); columns_close().

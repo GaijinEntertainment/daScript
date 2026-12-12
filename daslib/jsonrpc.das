@@ -7,7 +7,8 @@ module jsonrpc shared public
 //! JSON-RPC 2.0 envelope + parser, transport-agnostic.
 //!
 //! Implements the JSON-RPC 2.0 spec (https://www.jsonrpc.org/specification):
-//! single-request and §6 batch parsing on the server side, request/notification
+//! single-request and section 6 batch parsing on the server side,
+//! request/notification
 //! builders on the client side, response envelope/error envelope helpers, and
 //! standard error code constants. No I/O and no dispatch — pair with a
 //! transport (stdio loop, HTTP server, websocket) and a method dispatch
@@ -21,7 +22,8 @@ module jsonrpc shared public
 //! Permissive by default: the ``jsonrpc`` request member may be absent or
 //! carry a value other than ``"2.0"`` — real-world clients are lazy about it.
 //! Pass ``strict=true`` to ``parse_request`` / ``parse_batch`` /
-//! ``dispatch_line`` for full §4 compliance (missing or non-"2.0" yields
+//! ``dispatch_line`` for full section 4 compliance (missing or
+//! non-"2.0" yields
 //! INVALID_REQUEST).
 //!
 //! Request parsing is request-scoped: ``parse_request`` / ``parse_batch`` hand
@@ -34,7 +36,7 @@ require daslib/json_boost
 require strings
 
 
-// ===== Error code constants (JSON-RPC 2.0 §5.1) =====
+// ===== Error code constants (JSON-RPC 2.0 section 5.1) =====
 
 let public PARSE_ERROR      = -32700  //!< Invalid JSON received.
 let public INVALID_REQUEST  = -32600  //!< Not a valid request object.
@@ -99,7 +101,7 @@ def public error(id_str : string; code : int; message : string) : string {
 }
 
 def public error_with_data(id_str : string; code : int; message, data_json : string) : string {
-    //! Like ``error``, but also includes the optional ``data`` field (spec §5.1).
+    //! ``error`` with the optional ``data`` field (spec section 5.1).
     //! ``data_json`` is embedded verbatim — must be valid JSON.
     let msg_json = quoted(message)
     return "\{\"jsonrpc\":\"2.0\",\"id\":{id_str},\"error\":\{\"code\":{code},\"message\":{msg_json},\"data\":{data_json}}}"
@@ -133,7 +135,7 @@ def public make_notification(method : string; params_json : string) : string {
 }
 
 def public make_batch(messages : array<string>) : string {
-    //! Wrap pre-built request/notification strings as a JSON-RPC 2.0 §6 batch array.
+    //! Wrap pre-built messages as a JSON-RPC section 6 batch array.
     return build_string() $(var w) {
         write_char(w, '[')
         var first = true
@@ -210,7 +212,7 @@ def public free_request(var req : ParsedRequest) {
 }
 
 def public parse_batch(line : string; strict : bool = false) : ParsedBatch {
-    //! Parse a JSON-RPC 2.0 wire body that may be a single request or a §6 batch array.
+    //! Parse a wire body: one request or a section 6 batch.
     //! The result owns the parse tree every entry's ``params`` points into: end the
     //! request scope with ``free_batch``.
     var result : ParsedBatch
@@ -309,7 +311,7 @@ def public parse_response(line : string) : ParsedResponse {
 }
 
 def public parse_response_batch(line : string) : ParsedResponseBatch {
-    //! Parse a JSON-RPC 2.0 response wire body that may be a single response or a §6 batch array.
+    //! Parse a response body: one response or a section 6 batch.
     //! Like ``parse_response``, the parse tree is freed before returning.
     var result : ParsedResponseBatch
     var parse_error_msg = ""
@@ -394,7 +396,8 @@ def private dispatch_parsed(pb : ParsedBatch; dispatcher : block<(method : strin
 }
 
 def public dispatch_line(line : string; strict : bool; dispatcher : block<(method : string; params_json : string) : string>) : string {
-    //! Dispatch a JSON-RPC 2.0 wire line (single or §6 batch) through ``dispatcher``, returning the response string ready for the wire (or ``""`` for all-notifications).
+    //! Dispatch a wire line (single or section 6 batch).
+    //! Returns the response string, ``""`` for all-notifications.
     //! Owns the whole request scope: the parse tree is freed once ``dispatcher`` has run over every entry, so the caller frees nothing.
     var pb <- parse_batch(line, strict)
     let wire = dispatch_parsed(pb, dispatcher)

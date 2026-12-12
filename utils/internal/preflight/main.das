@@ -415,7 +415,8 @@ def gate_untracked() : GateResult {
 }
 
 // A bare #N in a commit message renders on GitHub as a link to issue/PR N and posts a
-// permanent backlink there (make_pr step 6). Ledger cites spell out or ride backticks; a
+// permanent backlink there (make_pr, the PR body section). Ledger
+// cites spell out or ride backticks; a
 // reference far below the repo's newest number is a ledger number in disguise - the incident
 // class resolves to a REAL ancient issue, so existence is the wrong predicate.
 let HASH_REF_WINDOW = 500l
@@ -557,7 +558,8 @@ def gate_hash_refs() : GateResult {
     let latest_str = strip(gh.out)
     if (gh.rc != 0 || !all_digits(latest_str)) {
         return GateResult(name = "hash-refs", status = GateStatus.Skip, seconds = seconds_since(t0),
-            detail = "{length(found_n)} bare #N found but gh is unavailable - verify each by hand (make_pr step 6)")
+            detail = "{length(found_n)} bare #N found but gh is unavailable - verify each by " +
+                "hand (make_pr, the PR body section)")
     }
     var latest = 0l
     peek_data(latest_str) $(d) {
@@ -572,7 +574,8 @@ def gate_hash_refs() : GateResult {
         return GateResult(name = "hash-refs", status = GateStatus.Pass, seconds = seconds_since(t0))
     }
     return GateResult(name = "hash-refs", status = GateStatus.Fail, seconds = seconds_since(t0),
-        detail = "{length(offenders)} bare #N far below the repo's newest number ({latest}) - GitHub will mislink them (make_pr step 6)",
+        detail = "{length(offenders)} bare #N far below the repo's newest number ({latest}) - " +
+            "GitHub will mislink them (make_pr, the PR body section)",
         output = join(offenders, "\n"))
 }
 
@@ -637,7 +640,8 @@ def gate_lint(ctx : PreflightCtx) : GateResult {
     let fixed = count_fixed_files(host.out)
     if (host.rc != 0) {
         return GateResult(name = "lint", status = GateStatus.Fail, seconds = seconds_since(t0),
-            detail = "host-flavor lint warnings — fix or nolint each (see skills/internal/make_pr.md §1)", output = host.out)
+            detail = "host-flavor lint warnings — fix or nolint each " +
+                "(see the Lint row of skills/internal/make_pr.md)", output = host.out)
     }
     if (fixed > 0) {
         let relined = run_argv(line_length_argv(ctx.daslang, ctx.base))
@@ -995,7 +999,8 @@ def gate_docs(ctx : PreflightCtx; var results : array<GateResult>&) { // nolint:
     }
     results |> emplace(GateResult(name = "docs/stubs", status = empty(stubs) ? GateStatus.Pass : GateStatus.Fail,
         seconds = seconds_since(t0),
-        detail = empty(stubs) ? "" : "stub docs need real text (skills/internal/make_pr.md §4c)",
+        detail = empty(stubs) ? "" : ("stub docs need real text " +
+            "(skills/internal/make_pr.md, Documentation)"),
         output = join(stubs, "\n")))
 
     // gate 3: no Uncategorized sections in generated docs
@@ -1400,7 +1405,8 @@ def run_test_gate(name : string; args : array<string>; fail_hint : string; t_gat
 }
 
 // build-gate failure triage. LNK1104 on bin outputs = a live daslang process
-// holds the file (make_pr §3). The unavoidable case: a DLL-flavor daslang
+// holds the file (make_pr's AOT build row). The unavoidable case:
+// a DLL-flavor daslang
 // import-links libDaScriptDyn*.dll, so the daslang HOSTING preflight pins
 // them and no child build can ever relink — SKIP with a two-step hint
 // (CI's static daslang doesn't have this; fresh targets skip the relink).

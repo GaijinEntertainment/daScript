@@ -242,7 +242,7 @@ slot-to-bucket-row map hands every slot the next row of its expert's bucket thro
 in no fixed order, which nothing downstream reads while a bucket rides one tile family (the combine reads a slot's row
 through the map; the cells check it as a permutation of a bucket's rows). Where a layer's tiles round apart, a `STABLE`
 stamp keeps slot-row order (`place_in_order`). A per-expert slot walk - thread e scanning every slot twice, staged through
-workgroup memory in 256-slot chunks - is the slower form on the Qwen3-30B's window (`followup_vulkan.md` row 43 keeps the figures).
+workgroup memory in 256-slot chunks - is the slower form on the Qwen3-30B's window.
 
 ### The deltanet kernels both discrete homes stamp {#dn-discrete-kernels}
 

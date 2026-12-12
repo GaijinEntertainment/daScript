@@ -1,6 +1,6 @@
 # Runtime memory architecture
 
-## 43. Runtime memory snapshots {#runtime-memory-snapshots}
+## Runtime memory snapshots {#runtime-memory-snapshots}
 
 `runtime_memory.context_idle_forks` and `Context::getIdleForkMemory` share the selector
 contract:0 returns heap used/reserved bytes,1 returns string-heap used/reserved bytes,

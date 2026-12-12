@@ -573,7 +573,7 @@ def test_indexed_dynamic_add_remove(t : T?) {
 
         // REMOVE highest key → [1] vanishes, [0] stays.
         click(d, "DYN_WIN/REMOVE_CH")
-        // §G expiration: indexed entry expires when last_seen_frame < g_frame-1.
+        // indexed entry expires when last_seen_frame < g_frame-1.
         // Wait through a couple of frames for the snapshot to drop it.
         let dropped = wait_until(d, 300) $(var snap : JsonValue?) : bool {
             return !widget_exists(snap, "DYN_WIN/CHANNEL_VOL[1]")

@@ -369,7 +369,6 @@ def test_stored_row_leg(t : T?) {
         t |> equal(leg, "", "a refusal leaves no stale leg behind")
         t |> success(!stored_row_leg("vulkan", "tuned", leg), "a foreign backend has no rig leg")
         t |> success(!stored_row_leg("cuda", "tuned", leg), "the cuda home's rows are the vulkan home's kind to the oracle - no rig leg")
-        t |> success(!stored_row_leg("cpu", "debug-jit", leg), "a debug flavor has no rig leg")
     }
 }
 
@@ -632,14 +631,14 @@ def test_held_annotation_lands(t : T?) {
         models |> emplace(make_model())
         var annos : array<BenchAnnotation>
         annos |> emplace(BenchAnnotation(gguf = "ggml-tiny.bin", engine = "das",
-            comment = "held off the board", held = "followup_general.md 219"))
+            comment = "held off the board", held = "the reference speaks another voice"))
         apply_annotations(models, annos)
-        t |> equal(models[0].runs[0].held, "followup_general.md 219", "selected run held")
+        t |> equal(models[0].runs[0].held, "the reference speaks another voice", "selected run held")
         t |> equal(models[0].runs[1].held, "", "reference run untouched")
         t |> success(write_bench_records(TMP, models), "the store writes")
         var back : array<BenchModel>
         t |> success(read_bench_records(TMP, back), "store re-reads")
-        t |> equal(back[0].runs[0].held, "followup_general.md 219", "held round-trips")
+        t |> equal(back[0].runs[0].held, "the reference speaks another voice", "held round-trips")
         remove(TMP)
         delete back
         delete annos

@@ -19,7 +19,8 @@ enum StandExit {
     failed = 1
 }
 
-// JSON: run record, written per night, read by `report` - see README.md section 2
+// JSON: run record, written per night, read by `report` - see
+// the bench-stand README.md, Data model
 struct CommitInfo {
     sha, date, subject, author : string
 }

@@ -1,9 +1,9 @@
 # dasLLVM Architecture - the inline-polynomial vector math rail
 
-Companion of `ARCHITECTURE.md` (sec.8 routes here). Contract: `ARCHITECTURE_COMMON.md` (repo
-root). Section 8 and its subsections keep their numbers from the parent.
+Companion of `ARCHITECTURE.md` (its inline-polynomial rail section routes here). Contract:
+`ARCHITECTURE_COMMON.md` (repo root).
 
-## 8. The inline-polynomial rail {#vector-poly-rail}
+## The inline-polynomial rail {#vector-poly-rail}
 
 `math::exp`, `sin`, `cos`, `tan`, `exp2`, `log2`, `log`, `pow` and the three hyperbolics on a
 float VECTOR type are emitted as inline IR by the `build_vector_*` emitters in
@@ -12,7 +12,7 @@ calls on any target without a vector libm - all of ours. Each emitter replaces t
 the SAME polynomial the interpreter and AOT already run (vecmath, `include/vecmath/`), written
 as generic vector IR (`fmuladd`, `trunc`, `roundeven`, `fptosi.sat`, integer masks and selects)
 that the backend lowers to one vector instruction apiece - so the three rails agree instead of
-merely being close (sec.8.3 is the one family that cannot). sin and cos mirror `v_sincos`
+merely being close (`#vector-hyperbolic-divergence` is the one family that cannot). sin and cos mirror `v_sincos`
 (quadrant = round(x*2/pi), the two-constant Cody-Waite reduction, a degree-3-in-x^2 pair); tan
 mirrors `v_tan` (4/pi octants, three reduction constants, its own minimax); exp2, log2, log and
 pow mirror `v_exp2`, `v_log2_est_p5`, `v_log` and `v_pow`. The gates: log2 and log take the
@@ -48,7 +48,7 @@ wasm target `cosh` loses outright.
 Scalar float and double keep the libm intrinsic on every target: libm is correctly
 rounded and one scalar call carries no scalarization penalty.
 
-### 8.1 Fusion is part of the polynomial {#vector-poly-fusion}
+### Fusion is part of the polynomial {#vector-poly-fusion}
 
 A Horner step vecmath writes as `v_add(v_mul(..))` is emitted unfused - `vmath_poly_step`, an
 fmul then an fadd - and only the chains vecmath writes as `v_madd` / `v_nmsub` go through
@@ -84,7 +84,7 @@ out-of-range input is poison. The guarded `exp` is the one member of the rail th
 diverges on NaN: it answers NaN for `exp(NaN)` where the interpreter, and the exp2-shaped `exp`
 of every other target, answers inf.
 
-### 8.2 log2 is an estimate, and its specials are not IEEE {#vector-log2-estimate}
+### log2 is an estimate, and its specials are not IEEE {#vector-log2-estimate}
 
 `build_vector_log2` mirrors vecmath's `v_log2_est_p5`: the exponent field gives the integer part,
 the mantissa is forced into [1,2) and fed to a degree-5 minimax, and the `p*(m-1)` shape is what
@@ -99,7 +99,7 @@ emitter's XOR) to answer libm's -8 - all on every tier and target, since the thr
 everywhere; a caller that needs IEEE's -inf and NaN has the scalar `log2`.
 `tests/llvm_vector_math.das` pins the bounds and the special values.
 
-### 8.3 The hyperbolics have no interpreter twin {#vector-hyperbolic-divergence}
+### The hyperbolics have no interpreter twin {#vector-hyperbolic-divergence}
 
 vecmath carries no vector sinh/cosh/tanh, so `SimPolicy` binds `vsinh`/`vcosh`/`vtanh`
 (`aot_builtin_math.h`), which call libm once per lane. `build_vector_hyper` builds all three on

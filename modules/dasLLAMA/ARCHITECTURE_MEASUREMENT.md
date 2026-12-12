@@ -13,8 +13,8 @@ the ASR board's GPU row pairs (`ARCHITECTURE_MEASUREMENT_AUDIO.md#asr-gpu-pairs`
 reference (`ARCHITECTURE_MEASUREMENT_AUDIO.md#mlx-asr-reference`), the TTS reference instrument
 (`ARCHITECTURE_MEASUREMENT_AUDIO.md#the-tts-reference-instrument`), its CUDA provider and g2p-venv
 runs (`ARCHITECTURE_MEASUREMENT_AUDIO.md#tts-ref-g2p-venv`) and the ASR board's CPU references
-(`ARCHITECTURE_MEASUREMENT_AUDIO.md#asr-cpu-references`) are the audio companion's; the measurement
-checklist's vocabulary is `ARCHITECTURE_MEASUREMENT_RELEASE.md#measurement-vocabulary`, and a board
+(`ARCHITECTURE_MEASUREMENT_AUDIO.md#asr-cpu-references`) are the audio companion's; the board's
+vocabulary is `ARCHITECTURE_MEASUREMENT_RELEASE.md#measurement-vocabulary`, and a board
 row's release boundary is `ARCHITECTURE_MEASUREMENT_RELEASE.md#board-rows-release-boundary`; the llama.cpp
 rows a GPU home's records read against are `ARCHITECTURE_MEASUREMENT_REFERENCE_ROWS.md#vulkan-reference-rows`
 and `ARCHITECTURE_MEASUREMENT_REFERENCE_ROWS.md#cuda-reference-rows`.
@@ -161,13 +161,13 @@ ruler's static fixture has read a retired pass three times off its profile. `har
 times one device-to-host copy at four sizes on the compute queue by the device clock and on the
 transfer queue by the host clock in one run: each queue's row is the other's alternate, and the pod's 4.3 GB/s against 19-27 is the whole verdict.
 
-### The host-experts reference row {#host-experts-reference}
+### The host-experts reference row
 
 A MoE whose expert stacks do not fit the card beside its other planes is measured against
 llama.cpp with the same split: `llama-bench -m <shard 1> -ngl 99 -ncmoe <n_layers> -t <threads>
 -p 512 -n 128 -r 3` keeps every layer's routed experts on the CPU and the rest of the model on
-the device, the shape the resident driver's split token command serves. The row is external
-(`REVIEW_MEASUREMENT.md`): it names the build tag, the backend build (Vulkan or CUDA) and the
+the device, the shape the resident driver's split token command serves. The row is external:
+it names the build tag, the backend build (Vulkan or CUDA) and the
 driver version beside the figures, and `-ngl 99` alone is not the reference - it streams the
 experts across the link every batch and measures the link. Where the card holds some routed layers'
 experts and the plan moves the rest to the host, the reference keeps the same count there: `-ncmoe
@@ -200,7 +200,7 @@ cards. `performance/REVIEW.das` checks the records' tree-decidable provenance:
   class whose profile lacks one fails here instead of in `daspkg release --fat`. A profile
   carries no `engine_sha` because its validity is its release pin and its feature class: a
   commit stamp would name an orphan commit after every rebase and give a reader nothing to act
-  on. Licenses no names. A seat a class's own box did not time is borrowed and a ledger row names it: `gemm_f32_tile_gen` on `arm-neon`, `arm-sve`, `x86-amx` and `x86-avx2`, until the release re-mint races each (`followup_general.md` 317).
+  on. Licenses no names. A seat a class's own box did not time is borrowed: `gemm_f32_tile_gen` on `arm-neon`, `arm-sve`, `x86-amx` and `x86-avx2`.
 - `check_ruler_records` - a `records/mtp/` file names no home directory. Licenses no names.
 - `main` - `dasllama_version.das` declares a readable `DASLLAMA_RELEASE`. Licenses no names.
 
@@ -272,7 +272,7 @@ records gate read `records/` one level deep and never see the folder - and `mtp_
 <record>` prints the table. Every third-party wall in the file is the other half of a pair
 taken in that run.
 
-### The mlx-lm window recipe {#mlx-window-recipe}
+### The mlx-lm window recipe
 
 `harness/mlx_window_profile.py` is the third-party twin of the window probe: under mlx-lm it
 builds a prompt cache of `--prefix` tokens in 512-token chunks, times a `--window`-token prefill

@@ -93,9 +93,8 @@ then takes, of the pages linked past the last hit, the one sharing the most lead
 prompt, short of the prompt's last token; the taker gets `kv_pool_copy_group` of it and writes
 the page's remaining rows itself, the donor's page staying the cache's hold alone. A conversation's
 next turn therefore attaches all of the history it repeats, not its whole pages - the served turn's
-shape is a reply that filled the page the prompt ends in: with 64-row pages a turn prefilled 57 to 76
-tokens through a 128-expert MoE where the reference prefilled the turn's own 19, and that was the
-one served row it led (`PERF_LEDGER.md`, the qwen ladder). A link is weak: an evicted page's key
+shape is a reply that filled the page the prompt ends in: with 64-row pages, whole pages alone leave a
+turn 57 to 76 tokens to prefill through a 128-expert MoE where the reference prefills the turn's own 19. A link is weak: an evicted page's key
 misses, and a page reaching nothing cached past it attaches nothing partial. A prompt no whole
 page serves reads the same kind of list off the cache itself - the key of every donation's first
 page (`PrefixCache.roots`) - and copies the first page it shares the most leading rows with. The

@@ -2546,7 +2546,7 @@ def test_openai_server_stream(t : T?) {   // nolint:STYLE038 — one live server
             // The rendered prompt spans whole pages (server default P = 64). The cold run prefills the prompt as a
             // batch; a cached run attaches every row but the last token's and evals that one alone, and a row
             // evaled alone and in a batch differ in rounding - so the two cached runs must agree token for token,
-            // and the cold run need not match them (followup_general.md row 212).
+            // and the cold run need not match them.
             let user = ("Tell me about a little robot who lives in a small village near the mountains" +
                 " and spends every evening counting the birds that cross the sky above the old bakery" +
                 " while dreaming about the day it will finally learn to fly like them." +

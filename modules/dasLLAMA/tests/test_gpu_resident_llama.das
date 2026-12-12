@@ -945,7 +945,7 @@ def private llama_k_rows(t : T?; var r : LlamaKRows; var m : Model; form : Model
         peel_on(t, m, FILE_1B_K, (cuda ? "{FILE_1B_K}: the same on the K-quant planes' N-column leaves and the rows' split Q8_K step"
             : "Llama-3.2-1B Q4_K_M: the same on the K-quant planes' N-column leaves"))
     } elif (form.on_gpu && form.regions == 2l) {
-        regions_steps_cells(t, m, LogitsBar.split_bar)   //! the N-row command's Q8_K sites round apart from the one-row command's (`../followup_vulkan.md` item 75)
+        regions_steps_cells(t, m, LogitsBar.split_bar)   //! the N-row command's Q8_K sites round apart from the one-row command's
         if (cuda) {
             unsafe {
                 t |> run("{FILE_1B_K}: the same on the K-quant planes (the kq N-column leaves, the Q8_K feeds)") @capture(& m)(t : T ?) {
@@ -1814,7 +1814,7 @@ def test_gpu_resident_cuda_shutdown_drops_the_model(t : T?) {
 // - Phi-3.5-mini Q4_K_M (`test_gpu_resident_phi35_mini`): on both homes, at two regions, the regions rig's batched-step cells
 //   on a K-quant carrier - the N-row token command's K-quant GEMV leaves and its split Q8_K sites serve two rows against the
 //   sessions alone at one window and past the unsplit position, at the split bar with the one-token-off control, not bit for
-//   bit (`../followup_vulkan.md` item 75); on the CUDA home the CUDA llama carriers' forced feed (`dense_feeds`, the driver's
+//   bit; on the CUDA home the CUDA llama carriers' forced feed (`dense_feeds`, the driver's
 //   counters and their control) at the two-window prompt alone; on its uncached CPU form, on every box, the Phi-3 prefill
 //   (`_chat_cells.das`); on its K-quant-native CPU form under the portable backend's pin, on every box, the fused qkv's
 //   K-quant slices at their plane offsets and the LongRoPE long factors (`_kquant_cells.das`).

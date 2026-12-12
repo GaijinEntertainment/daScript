@@ -1,7 +1,7 @@
 # dasLLAMA architecture - the CPU kernel planes and decodes
 
-Companion of `ARCHITECTURE.md` (contract: `../../ARCHITECTURE_COMMON.md`). Section 2 here continues
-the mechanism numbering; each section is cited by the code that embodies it.
+Companion of `ARCHITECTURE.md` (contract: `../../ARCHITECTURE_COMMON.md`). Each section is cited by
+its anchor from the code that embodies it.
 
 ## Mechanisms
 
@@ -254,9 +254,9 @@ second set spills its 32 vector registers; the sets summed once after the loop, 
 whole group one set at a time). On x64 the row loop carries `llvm.loop.unroll_and_jam.disable` (`attach_loop_flags`, `llvm_jit_common.das`):
 the parameters' `noalias` hints make jamming rows legal, and a jammed row pair or triple shares only the activation
 load while adding each row's sign and unpack work on the ports the dot fills. On zen4 (AMD Ryzen 7 PRO 8700GE,
-class `x86-vnni512`, `debug-jit`) the jam loses on six of 81 rows - mlx8 `vpdpbusd_width256_mr8_accs1` reads 1.099
-ms jammed against 0.959 unjammed at 640 x 32768 - wins on one and is level on the rest (`harness/rm_row_jam_race.das`,
-the row jam's `PERF_LEDGER.md` entry; `row_jam = true` on the `[llvm_code]` stub jams again); nv4 folds a strip - sixteen a superblock against q40's eight - off its sixteen scales
+class `x86-vnni512`) the jam loses on six of 81 rows - mlx8 `vpdpbusd_width256_mr8_accs1` reads 1.099
+ms jammed against 0.959 unjammed at 640 x 32768 - wins on one and is level on the rest (`harness/rm_row_jam_race.das`;
+`row_jam = true` on the `[llvm_code]` stub jams again); nv4 folds a strip - sixteen a superblock against q40's eight - off its sixteen scales
 decoded once as vectors and picked by shuffle a block. One body
 a family: q8 (int8 rows, one f16 scale a block), the per-32 and MXFP4 planes (16 nibble bytes a block
 as 32 codes in k order, the codebook formats' weights off the LUT under the signed lattice, the 5-bit
@@ -273,7 +273,7 @@ eight mins times the eight 32-blocks' activation sums off the Q8_K strip sums - 
 other widths and NEON keep the block-a-vector walk. The pair form halves a core's time over the 35B's K-quant
 planes (k4 80 -> 48 us, k5 100 -> 64 at n=2048 d=768, one thread); the token's host step at sixteen lanes streams a
 layer's picks at the box's DRAM ceiling either way, so what the rail still trails the planar path by on a token is its
-per-layer structure (the dasCUDA host-experts rows of `PERF_LEDGER.md`). Each format is its own
+per-layer structure. Each format is its own
 `[tune]` family (`<fmt>q8_rm_gemv_gen`, `dasllama_math_gen.das`, the shared perms over the maddubs,
 vpdpbusd and sdot lattices, a scalar decode of the device layout the reference) with its four-token
 tile as the companion (`<fmt>q8_rm_tile4_gen`: every row against four activation rows at a row's

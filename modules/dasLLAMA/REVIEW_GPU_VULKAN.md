@@ -1,9 +1,9 @@
 # dasLLAMA Vulkan Tier Code Review Checklist
 
-**Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture
-docs: `ARCHITECTURE_GPU_VULKAN.md`, every `ARCHITECTURE_GPU_VULKAN_<CONCERN>.md` companion beside
-it, `ARCHITECTURE_GPU.md`, `ARCHITECTURE_GPU_SHARED_GEMM.md` and `ARCHITECTURE_GPU_SHARED_ATTN.md`.
-Planned work: `followup_vulkan.md`.
+**Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture docs:
+`ARCHITECTURE_GPU_VULKAN.md`, every `ARCHITECTURE_GPU_VULKAN_<CONCERN>.md` companion beside it,
+`ARCHITECTURE_GPU.md`, `ARCHITECTURE_GPU_SHARED_GEMM.md` and `ARCHITECTURE_GPU_SHARED_ATTN.md`. Planned work:
+the `followup_<theme>.md` files beside this file.
 
 **A diff that changes a GEMM tile class or template - `KqCm2BatchT`, a class template deriving it
 directly or through another such template, `F16GemmCm2T`, or a stamp of any of these (the

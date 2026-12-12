@@ -80,7 +80,7 @@ Evaluates a daslang expression via `let _res_ = <expr>; print("{_res_}\n")` scaf
 
 ---
 
-## Phase 2: Refactoring (Medium Priority)
+## Refactoring (Medium Priority)
 
 ### rename_symbol
 
@@ -153,7 +153,7 @@ Evaluates a daslang expression via `let _res_ = <expr>; print("{_res_}\n")` scaf
 
 ---
 
-## Phase 3: Intelligence (Medium Priority)
+## Intelligence (Medium Priority)
 
 ### explain_error
 
@@ -224,7 +224,7 @@ Evaluates a daslang expression via `let _res_ = <expr>; print("{_res_}\n")` scaf
 
 ---
 
-## Phase 4: Project-Level (Lower Priority, Some Deferred)
+## Project-Level (Lower Priority, Some Deferred)
 
 ### workspace_index
 

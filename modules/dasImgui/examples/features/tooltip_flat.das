@@ -5,7 +5,7 @@ options gc
 require imgui/imgui_harness
 
 // =============================================================================
-// FEATURE: tooltip_flat — flat-form tooltip widgets (boost v2 §3.2).
+// FEATURE: tooltip_flat — flat-form tooltip widgets.
 // SHOWS:   set_tooltip(text=…) — unconditional tooltip on the hover-stack.
 //          set_item_tooltip(text=…) — fires only when the previous widget
 //          is hovered (inlines IsItemHovered(ForTooltip) + SetTooltip since

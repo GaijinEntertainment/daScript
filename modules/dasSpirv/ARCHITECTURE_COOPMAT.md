@@ -1,17 +1,17 @@
 # dasSpirv - cooperative matrix and emission-time unrolling
 
-Companion to `ARCHITECTURE.md`; section numbers are `ARCHITECTURE.md`'s. Two
+Companion to `ARCHITECTURE.md`. Two
 cooperative-matrix arms run through these sections: **KHR** is `SPV_KHR_cooperative_matrix`,
 the vendor-neutral subgroup-scope tile, and **cm2** is NVIDIA's `SPV_NV_cooperative_matrix2`
 with `SPV_NV_tensor_addressing`, which adds workgroup-scope tiles and tensor-addressed block
 loads that decode a quantized plane through a callback function. This document carries
-sections 3.2 (the cm2 tile markers), 3.3 (the four-wide decode twin), 3.5 (a kernel calling a
-decode method directly), 3.6 (`for [unroll_full]`) and 3.7 (the coopmat element loop's `Unroll`).
+the sections on the cm2 tile markers, the four-wide decode twin, a kernel calling a
+decode method directly, `for [unroll_full]` and the coopmat element loop's `Unroll`.
 **Read `ARCHITECTURE_COMMON.md` (repo root) first - its contract binds this document.** The
 checklists that bind a diff here are `REVIEW.md` (this folder) and
 `modules/REVIEW_SHADER_EMITTERS.md`.
 
-### 3.2 A cm2 tile shape is one struct declaration {#cm2-tile-markers}
+### A cm2 tile shape is one struct declaration {#cm2-tile-markers}
 
 The workgroup-scope cooperative-matrix tiles are marker structs in `spirv_builtins.das` whose
 NAMES carry their geometry - `coopmatWg{A|B|Acc}_{f16|f32|s8|s32}_{R}x{C}` - and
@@ -39,7 +39,7 @@ the wider O accumulator spills the workgroup staging budget; the 32-wide widths 
 f16 beside f32 because the consumer biases its running row max so every P sits at an eighth or
 under, which an f16 accumulator cannot overflow.
 
-### 3.3 The four-wide decode twin {#cm2-decode-vector}
+### The four-wide decode twin {#cm2-decode-vector}
 
 `SPV_NV_cooperative_matrix_decode_vector` adds no opcode. It adds one capability and the
 `DecodeVectorFunc` bit of the tensor-load's addressing mask. That bit's operand names a second
@@ -75,7 +75,7 @@ stream and removes the capability, the extension declaration, and each
 twin's `OpFunction` stays in the module, unreferenced, and the mandatory scalar `DecodeFunc`
 serves the load. One emitted blob therefore runs on a device without the feature.
 
-### 3.5 A kernel calls a decode method directly {#direct-decode-call}
+### A kernel calls a decode method directly {#direct-decode-call}
 
 A kernel body calling a `[spirv_decode]` method directly makes an ordinary user function call:
 the method has its own OpFunction, registered beside the callback form and pulling no
@@ -112,11 +112,11 @@ value and its members are addressable as written.
 **A struct loaded out of a `Block` re-types at the call.** A struct loaded out of a `Block` - an
 ssbo element - carries the Block's laid-out `OpTypeStruct`, a different type id from the plain
 struct a parameter takes. A call passing one re-types the value with `OpCopyLogical` first, which
-raises the module's version floor to 1.4 (`ARCHITECTURE.md` sec.2). The emitter remembers the
+raises the module's version floor to 1.4 (`ARCHITECTURE.md`, *Settled decisions*). The emitter remembers the
 struct type each loaded id was read as and copies only when the two ids differ, so a struct
 already at the plain type passes through untouched.
 
-### 3.6 `for [unroll_full]` unrolls at emission {#unroll-full}
+### `for [unroll_full]` unrolls at emission {#unroll-full}
 
 A `for [unroll_full] (i in range(lo, hi))` over literal bounds emits `hi - lo` copies of its body
 and no loop construct. The emitter walks the body once per copy, with the induction variable bound
@@ -153,7 +153,7 @@ reported once, not once per copy.
 dasMetal lowers the hint to `#pragma clang loop unroll(full)`, and the JIT to
 `llvm.loop.unroll.full`. The interpreter ignores it: the CPU run is the same body rolled.
 
-### 3.7 A cooperative-matrix element loop carries `Unroll`
+### A cooperative-matrix element loop carries `Unroll`
 
 `coopmatClamp` walks a coopmat local element by element through a hand-emitted structured loop
 bounded by `OpCooperativeMatrixLengthKHR`, and its `OpLoopMerge` sets loop control `Unroll` - the

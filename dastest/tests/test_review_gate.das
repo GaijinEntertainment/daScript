@@ -714,6 +714,18 @@ def test_markdown_fences(t : T?) {
     t |> success(find(slice(md, fences[0].after), "more") >= 0, "the offset lands after the closing fence")
 }
 
+[test(description = "md_fenced_line marks a fence's opener, body and closer for backtick and tilde fences, keeps a longer fence open over a shorter run, and takes neither an inline backtick run nor an indented run for an opener")]
+def test_md_fenced_line(t : T?) {
+    var fence = ""
+    for (line, fenced, i in ["prose", "```sh", "## in", "```", "after", "~~~", "x", "~~~",
+            "````", "```", "still", "````", "```` a ```` b", "    ```", "end"],
+            [false, true, true, true, false, true, true, true,
+            true, true, true, true, false, false, false], count()) {
+        t |> equal(md_fenced_line(line, fence), fenced, "line {i}: {line}")
+    }
+    t |> equal(fence, "", "every fence is closed at the end")
+}
+
 [test(description = "css_selector_tokens counts a class as defined only by a selector, including those nested in group at-rules, not by comments, values or descriptors")]
 def test_css_selector_tokens(t : T?) {
     let sheet = "/* dl-ghost is only mentioned here */\n.dl-row, .dl-table--bench tbody tr.dl-row--flat \{ content: \"dl-value\"; \}\n@media (max-width: 600px) \{ .dl-narrow \{ color: red; \} @supports (gap: 1px) \{ .dl-gapped \{ gap: 1px; \} \} \}\n@font-face \{ font-family: dl-face; src: url(x.woff); \}\n@keyframes dl-spin \{ from \{ opacity: 0; \} to \{ opacity: 1; \} \}\n.dl-after \{ color: blue; \}\n"

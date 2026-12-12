@@ -106,9 +106,9 @@ its side.
 No cross-box das binary is used, here or anywhere: `[tune]` bakes the winning kernel forms at
 compile time, so a binary carries whichever box built it. Every das row is the `.das` source
 compiled ON the box being measured - `daspkg release` mints that box's standalone bench
-executable (its freshly tuned sidecar beside it), records run through that executable, and a
-debug-flavored `-jit` script run is excluded from the record store by design (the two vehicles
-measure equivalent; the release rail is the one with the identity stamps).
+executable (its freshly tuned sidecar beside it), and the release re-mint that writes the
+board's rows runs through that executable (a `-jit` script run measures equivalent; the
+release rail is the one with the identity stamps).
 
 ## Identity: what exactly ran, on what
 

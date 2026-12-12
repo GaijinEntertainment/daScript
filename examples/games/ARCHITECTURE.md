@@ -5,7 +5,7 @@ staged copy under `web/examples/ui/samples/examples/<game>/` is the desktop file
 verbatim, and `REVIEW.das` beside this document carries the byte-identity check that
 keeps it that way.
 
-## 1. One source, two runtimes
+## One source, two runtimes
 
 A game is a daslang-live app - it requires the `live/*` client modules and the native
 `live_host` module for its window, clock, and reload machinery. The wasm playground
@@ -15,7 +15,7 @@ live host attached, `is_live_mode()` false). The main loop is the `eval_main_loo
 builtin - a blocking loop natively, `emscripten_set_main_loop` on the web - and the loop
 body owns the GC boundary: `live_end_frame` only swaps buffers.
 
-## 2. Music has two arms
+## Music has two arms
 
 The strudel player runs either on a worker thread (`strudel_init`) or on
 the main thread (`strudel_create_channel` + per-frame `strudel_tick`). A game picks the
@@ -26,16 +26,16 @@ parks the whole tab. In the main-thread arm `strudel_command` is a silent no-op 
 command stream exists), so each game routes music commands through its `music_dispatch`,
 which calls the handler directly.
 
-## 3. The deployed runtime is the compatibility floor
+## The deployed runtime is the compatibility floor
 
 The identity between the two trees relies on the deployed `daslang_static` linking
 `live_host` and embedding the `live/` tree. A runtime regression there breaks every
 staged game at once; the nightly dasweb-verify boot is the watchdog.
 
-## 4. The touch pad
+## The touch pad
 
 On a touch device each game declares its on-screen controls once a frame through
-`live/glfw_touch_pad` (`modules/dasGlfw/ARCHITECTURE.md` sec. 2.3): the pad holds the game's own
+`live/glfw_touch_pad` (`modules/dasGlfw/ARCHITECTURE.md#touch-pad`): the pad holds the game's own
 keys in the virtual key table `glfwGetKey` reads, so the input code stays the keyboard code, and
 the game only adds a mapping - Arkanoid puts the paddle under the finger, Pac-Man reads a swipe,
 Boulder Dash draws a d-pad and a grab button, River Run a d-pad that also throttles (diagonals
@@ -46,7 +46,7 @@ hint in a portrait window. On a desktop `--touch-pad` after the daslang `--` tur
 In Arkanoid a finger landing launches a held ball and then steers; the F-key look and CRT toggles
 get no pad control and stay keyboard-only.
 
-## 5. A narrow window opens the field of view
+## A narrow window opens the field of view
 
 Arkanoid and Pac-Man frame their playfield for a design aspect - 1024x768 and 900x760 - and hold
 that horizontal coverage in a narrower window by opening the vertical field of view in proportion,

@@ -1,7 +1,7 @@
 # dasLLAMA tests - Pinned Gates Code Review Checklist
 
-**Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture
-docs: `../ARCHITECTURE.md`, `../ARCHITECTURE_CELL_BARS.md`. Planned work: `../followup_general.md`.
+**Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture docs:
+`../ARCHITECTURE.md`, `../ARCHITECTURE_CELL_BARS.md`. Planned work: the `../followup_<theme>.md` files.
 
 **A diff that touches a cell an entry of `REVIEW_PINNED_KERNEL_GATES.md` (beside this file) pins - the entries of the
 `test_*_kernels*.das` files - applies every rule here to that entry as to an entry below.**

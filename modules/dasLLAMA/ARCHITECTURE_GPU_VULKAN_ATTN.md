@@ -81,5 +81,5 @@ of rows - where `DASLLAMA_VK_ATTN_TILE` asks, or, unset, on a device whose prefi
 `rd_attn_tile_far_ok`, `DASLLAMA_VK_ATTN_TILE_FAR`), two waves of workgroups, 64 pieces at most (`rd_tile_pieces`).
 
 On the CUDA home of an RTX PRO 6000 Blackwell the tile form leads the row form on the Qwen3.6-35B's one-row step from
-1024 keys on, and by more the longer the context (`PERF_LEDGER.md`, the entry on the far row). The same entry holds the
-far row's readings on the RTX PRO 4500's two homes and on the Radeon 8060S, where the tile form leads too.
+1024 keys on, and by more the longer the context. The tile form leads too on the RTX PRO 4500's two homes and on the
+Radeon 8060S.

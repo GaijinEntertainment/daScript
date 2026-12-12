@@ -27,7 +27,7 @@ reduction each read Llama-3.2-1B's sixteen layers at 28 us a four-row step and 8
 the RTX PRO 4500, the same whatever the split, so the pass (`DaAttnT`) spends its threads on
 independent work. The device figures in this section are read by `harness/vk_attn_probe.das` under
 `-jit` in cm2 mode (device timestamps a layer) and by the `DASLLAMA_GPU_PROF=1` token profile of
-`benchmarks/lcpp_bench.das`; `PERF_LEDGER.md`'s 2026-09-19 section is the record.
+`benchmarks/lcpp_bench.das`.
 
 **A pass is one chain: the scores, the softmax, the V accumulate, the fold and the slab finish.** A
 256-key chunk's scores take a thread a key: the K row's words load eight at a time (`KV16`, one
@@ -61,11 +61,10 @@ us a layer unsplit and 34.9 at four pieces, Llama-1B's (eight a row) 14.5 and 22
 (eight a row, head 128) 22.6 at one and 20.6 at two, where E4B's (two a row) wants its four
 pieces - 22.7 against 34.4 unsplit - and every shape climbs past about thirty-two
 workgroups a layer. The cap reads each command's own rows, so the one-row command fills the wave alone and the N-row
-command fills it with its rows; the flat rows of a `--npl 4` bench run held through the cap (gpt-oss 209.1 -> 209.2, Llama-1B 459.2 -> 465.0, E4B 112.5 unchanged; `PERF_LEDGER.md`'s
-2026-09-21 section). Where the cap reads one, the unsplit and wide twins record the same chain as
+command fills it with its rows; the flat rows of a `--npl 4` bench run held through the cap (gpt-oss 209.1 -> 209.2, Llama-1B 459.2 -> 465.0, E4B 112.5 unchanged, on the RTX PRO 4500). Where the cap reads one, the unsplit and wide twins record the same chain as
 the split command (`unsplit_on` and `wide_on` read `attn_nsplit` alone), a duplicate the form switch
 pays in recording, never in a step. The ruler (`harness/vk_attn_probe.das`
-under `-jit` on the pod, `PERF_LEDGER.md`'s 2026-09-20 section) read the rule at the Qwen2.5-0.5B
+under `-jit` on the pod) read the rule at the Qwen2.5-0.5B
 geometry on the RTX PRO 4500, us a layer: one piece 10.4 at 384 positions and 14.5 at 640 against
 four pieces' 16.5 at both, four pieces 16.5 at 1024 against one piece's 18.6 and 18.6 at 1536
 against 26.7 (the edge sits between 640 and 1024; the qwen3 0.6B geometry's four pieces win from
@@ -96,7 +95,7 @@ most two of the pass's 256-key chunks, so the unsplit twin serves there.
 **The flash tiles stay unsplit.** The flash tile's cm2 arm (`FaT` at `KHR = false`) runs one
 workgroup a (head, 64-row q tile) unsplit, its KHR arm one a (head, 16-row q tile): a key split there
 costs more in partial stores and a combine than the shorter key loop returns on every gemma shape
-measured (`followup_vulkan.md` item 50). A model that softcaps its attention logits (gemma-2) takes
+measured. A model that softcaps its attention logits (gemma-2) takes
 the tile's `CAP` leaves at head size 256: every scaled score through `cap * tanh(s / cap)` before the
 mask, the 8-row tile serving any other capped shape. Every kernel that stages a head does it in a
 256-thread workgroup, 32 dims to a lane and a second element a thread past 256;
@@ -114,7 +113,7 @@ output f16 when the `wo` feed is f16.** The running row max carries 3 ln 2, so e
 the f16 O accumulator cannot overflow; L carries the same bias, the final divide cancels it, and S, L and M stay f32. The mask pass
 runs only on the steps that cross the causal diagonal or the tile's last window start; the KV loop carries `[dont_unroll]` (RTX PRO
 4500, a 512-row window: E4B's attention 6868 -> 4014 us, gemma-3-1b's 2671 -> 1844). The `OUT16` instance writes the `wo` feed
-plane directly, so no attn-to-f16 convert encodes; the f32 instance serves the quant route. The cm2 arm's workgroup is 64 query rows (`QROWS`); a whole head-256 pass with no softcap takes the wide stamps (`FaH256WT`, `fa_cm2_h256w*`, `DASLLAMA_VK_FA_WIDE`) at 128, a head's keys walked once for twice the rows - on the RTX PRO 4500 the faster pass behind a long context (`PERF_LEDGER.md`, the entry on the Vulkan home's head-256 flash pass; the cell is `test_vkd_fa_cm2_h256_wide`). **Without cm2 - a KHR-only card, or a
+plane directly, so no attn-to-f16 convert encodes; the f32 instance serves the quant route. The cm2 arm's workgroup is 64 query rows (`QROWS`); a whole head-256 pass with no softcap takes the wide stamps (`FaH256WT`, `fa_cm2_h256w*`, `DASLLAMA_VK_FA_WIDE`) at 128, a head's keys walked once for twice the rows - on the RTX PRO 4500 the faster pass behind a long context (the cell is `test_vkd_fa_cm2_h256_wide`). **Without cm2 - a KHR-only card, or a
 mode forced off cm2 - the tile's KHR arm (`FaT` at `KHR = true`, its twelve `fa_khr_*` stamps) serves the same head sizes but 96, the window, the softcap and the gated head of 256 (each thread's o row times the sigmoid of its gate columns at the store) from the same push constants on
 subgroup-scope 16x16x16 fragments:** sixteen query rows a workgroup, 64 keys a step, each subgroup owning one 16-key column of
 S = Q K^T (K^T a column-major load straight from the f16 shadow) and, after the softmax runs per element through shared memory, a
@@ -131,7 +130,7 @@ head-first stamp read one head's slice of each row for as long as that head's ti
 head of a tile walks the keys together and the rows are read whole. On the Radeon 8060S a model of eight key heads of 128
 (the Llama-3.2-3B, a 2048-byte key row) prefills a long prompt several times faster tile-first, more so the longer the
 prompt; a model of one key head (the gemma-4-E2B) there, and the Llama-3.2-1B on the Radeon 760M, read within a few
-percent under either order (`PERF_LEDGER.md`, the entry on the KHR flash stamps' tile-first alternates). An AMD device serves
+percent under either order. An AMD device serves
 the alternates by `vk_alt_fa_by_vendor`, no race. A walk rotated a tile at a time, the query rows in runs of 256 a dispatch
 and a wait between two dispatches each measured under the tile-first order on that device. The cell is
 `test_vkd_fa_khr_tfirst` (`tests/test_vulkan_kernels_attn.das`).
@@ -154,9 +153,8 @@ pipe half as long as one into an f32 accumulator, and the pass is the shorter fo
 A row of keys past the pass's end lands as zeros, so the tile reads no mirror slack. The block's four shared arrays (`stg`,
 `ps`, `fp`, `fa`) take 99,200 bytes, and a thread about 150 registers: one block of 384 threads an SM. The rows a block
 serves a key walk set the pass's time: on the RTX PRO 4500 the tile at a head of 512 runs the gemma-4-E2B's global layers
-in under a third of the KHR arm's time (`PERF_LEDGER.md`, the entry on the wide flash tile at a head of 512, the accumulator
-reading too), and at a head of 256 a block of 96 rows beats one of 48 and the 64-row cm2 tile behind a long context (the
-entry on the 35B's long-context prefill on CUDA). A pass under a window, a softcap or over ring rows, and a plane whose base
+in under a third of the KHR arm's time, and at a head of 256 a block of 96 rows beats one of 48 and the 64-row cm2 tile
+behind a long context. A pass under a window, a softcap or over ring rows, and a plane whose base
 is off the tile's 16-byte words, keep the KHR arm or the cm2 tile. The cells are `test_cud_fa_h512` and `test_cud_fa_h256` (`tests/test_cuda_kernels.das`).
 
 ### The K/V mirror's block codecs: q8_0 and tq4 {#vk-kv-block-codecs}
@@ -217,7 +215,7 @@ chains quantize the query the same way (`quantize_q8_0_into`'s amax over 127 and
 from two nearby f32 queries, so their roundings part by a quant step on a share of the elements:
 the q8_0 cells' bars carry that noise over the f16 reading (`tests/test_gpu_resident_qwen2.das`),
 which the packed dot buys back at depth - a two-stream
-8k decode on Qwen3-0.6B reads about 5 % faster under q8_0 (`PERF_LEDGER.md`). The V accumulate stays a float multiply of the probability
+8k decode on Qwen3-0.6B reads about 5 % faster under q8_0 on the RTX PRO 4500. The V accumulate stays a float multiply of the probability
 and the dequantized quant: it carries no integer form. `da_attn_stamp_ensure` / `_set` / `_enc`
 pick the stamp by the mirror's codec, the sinks and the slab.
 
@@ -236,7 +234,7 @@ The prepare zero-fills both shadow planes whole, their slack included
 halves: a masked probability times a finite value stays zero, where a NaN would not. The pair
 rides the split-k scratch hazard bit (`VHZ_SK`), since no split-k reduce runs between a layer's
 shadow pass and the attention that reads it. Its cost is a dequant of the attended span a layer a window:
-Llama-3.2-1B Q4_K_M reads pp8192 15860 under q8_0 against 16854 under f16 (debug-jit, `PERF_LEDGER.md`).
+Llama-3.2-1B Q4_K_M reads pp8192 15860 under q8_0 against 16854 under f16 on the RTX 5060 Ti.
 
 **The NextN head's rows are mirror rows like a layer's.** The draft command runs the head through
 the token command's attention head (`rd_encode_attn_head`), so its row stages, quantizes and

@@ -1,7 +1,7 @@
 # dasllama-server Code Review Checklist
 
-**Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture
-doc: `README.md`. Planned work: `modules/dasLLAMA/followup_general.md` (repo root).
+**Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture doc:
+`README.md`. Planned work: the `modules/dasLLAMA/followup_<theme>.md` files (repo root).
 
 **A diff to a file that requires a file under `modules/dasLLAMA/` (repo root) - by a
 `dasllama/*` module name, a module group, or a relative path, directly or through another

@@ -1,7 +1,7 @@
 # dasLLAMA Tokenizer Code Review Checklist
 
-**Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture
-doc: `ARCHITECTURE_ENGINE_FORMATS.md`. Planned work: `followup_general.md`.
+**Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture doc:
+`ARCHITECTURE_ENGINE_FORMATS.md`. Planned work: the `followup_<theme>.md` files beside this file.
 
 **A final PR (a PR's kind and a final PR's change: `tests/REVIEW_RUNS.md`) whose change's hunks
 change code in `dasllama/dasllama_spm.das`, `dasllama/dasllama_bpe.das` or

@@ -63,8 +63,8 @@ provenance (`ARCHITECTURE_MEDIA_VISION.md#vision-charters`).
   GPU tower or accel serves. Composes `dasllama_tower.das`; owns
   only its layout, the reorder walk, and the block loop. SANCTIONED over the 1 GiB staged-mint line (this family
   and qwen25v): the Omni (2.1 GB) and Qwen2.5-Omni (2.6 GB) mmprojs stage source+image at
-  once with no cap - the same shape their audio halves already stage - until
-  `followup_general.md` 24's streaming mint covers towers.
+  once with no cap - the same shape their audio halves stage - because the streaming mint
+  does not cover towers.
 - **`dasllama_qwen25v.das`** - the qwen2.5 window-attention ViT (Qwen2.5-Omni/VL, projector
   `qwen2.5o`): 32 RMS-normed blocks with separate biased q/k/v GEMMs and a gated-silu FFN
   whose hidden width comes from the TENSOR dims (the metadata's feed_forward_length lies);
