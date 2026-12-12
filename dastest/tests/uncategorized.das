@@ -608,6 +608,33 @@ def test_jit_driver_reaches_each_compile(t : T?) {
         "-jit alone compiles under the build's driver, or says the build has none: {output}")
 }
 
+[test(description = "a host started under -jit-self and -jit-macro-modules hands both policies to every test file's compile under --test and --together and to an isolated worker; without them a driver that asks for both fails the run", timeout = 1200)]
+def test_jit_opt_ins_reach_each_compile(t : T?) {
+    let fixture = "{dastest_root()}/tests/_fixture_passing.das"
+    let driver = "{dastest_root()}/tests/_fixture_jit_opt_ins_driver.das"
+    let host <- [get_command_line_arguments()[0], "-dasroot", get_das_root(), "-no-module-cache",
+        "-jit", "-jit-driver", driver]
+    let tail <- ["{dastest_root()}/dastest.das", "--", "--failures-only"]
+    let scratch = test_temp_dir()
+    let scratch_env <- ["TMP={scratch}", "TEMP={scratch}", "TMPDIR={scratch}"]
+    var output : string
+    var control := host
+    control |> push_from(tail, ["--test", fixture])
+    let control_rc = run_and_capture(control, "", scratch_env, output, 300.0)
+    t |> success(control_rc != 0 && find(output, "failed to simulate") >= 0,
+        "control: without the opt-ins the driver fails the run: {output}")
+    var driven := host
+    driven |> push_from(["-jit-self", "-jit-macro-modules"], tail)
+    let modes <- [["--test", fixture], ["--together", fixture],
+        ["--test", fixture, "--isolated-mode", "--isolated-mode-threads", "1"]]
+    for (mode in modes) {
+        var inscope run := driven
+        run |> push_from(mode)
+        let rc = run_and_capture(run, "", scratch_env, output, 300.0)
+        t |> equal(rc, 0, "both opt-ins reach the compile of {join(mode, " ")}: {output}")
+    }
+}
+
 [test(timeout = 1200, description = "compile_issues reports a file that compiles as ok, and one that does not as not ok with the compiler's error in the text")]
 def test_compile_issues(t : T?) {
     let good = compile_issues("{dastest_root()}/tests/_fixture_passing.das")

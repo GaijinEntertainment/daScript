@@ -321,6 +321,12 @@ def test_set_policy(t : T?) {
         t |> equal(string(cop.jit_output_path), "out/lib")
         t |> equal(set_policy(cop, "jit_driver=out/driver.das"), "")
         t |> equal(string(cop.jit_driver), "out/driver.das")
+        t |> success(!cop.jit_self && !cop.jit_macro_modules,
+            "the JIT compiles no macro context unasked")
+        t |> equal(set_policy(cop, "jit_self"), "")
+        t |> equal(set_policy(cop, "jit_macro_modules=true"), "")
+        t |> success(cop.jit_self && cop.jit_macro_modules,
+            "the two opt-ins of a JIT driver are set by name")
         t |> equal(set_policy(cop, "relaxed_literal_move"), "")
         t |> success(cop.relaxed_literal_move, "the literal-move policy is set by name")
         t |> equal(set_policy(cop, "no_such_policy"), "unknown policy 'no_such_policy'")

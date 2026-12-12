@@ -2887,6 +2887,7 @@ namespace das {
     }
 
     // Restores the internal state of macro module
+    // src/ast/ARCHITECTURE_SIMULATE.md#simulate-owner
     void finalizeModule ( AstSerializer & ser, ModuleLibrary & lib, Module * this_mod, bool already_exists ) {
         ProgramPtr program;
 
@@ -2910,11 +2911,16 @@ namespace das {
                 program->thisModuleGroup = ser.thisModuleGroup;
                 program->thisModuleName.clear();
                 program->library.reset();
-                program->policies.jit_enabled = ser.readJitEnabled;     // the two things the cold path's program also carries
+                program->policies = ser.readPolicies;       // the cold path's program carries the compile's policies
                 program->options = ser.readOptions;
                 program->policies.stack = 64 * 1024;
                 program->thisModule.release();
                 program->thisModule.reset(this_mod);
+                if ( ser.thisModuleGroup ) {
+                    for ( auto pm : ser.thisModuleGroup->getModules() ) {
+                        if ( pm->fromExtraDependency && !pm->simulateMacros.empty() ) program->library.addModule(pm);
+                    }
+                }
                 lib.foreach([&] ( Module * pm ) {
                     program->library.addModule(pm);
                     return true;
@@ -3512,7 +3518,8 @@ namespace das {
         X(log_module_compile_time) X(log_optimization) X(log_optimization_passes) X(force_escape_free) \
         X(force_allocate_on_stack) X(force_partial_escape_free) X(log_escape_analysis) X(log_gc_time) \
         X(debug_infer_flag) X(temp_table_lint_warning) X(module_cache) X(keep_symbol_tables) X(promote_folded_int_constants) \
-        X(max_framed_call_depth) X(jit_max_stack_size) X(jit_driver)
+        X(max_framed_call_depth) X(jit_max_stack_size) X(jit_driver) \
+        X(jit_self) X(jit_macro_modules)
 
     template <typename TT>
     static const char * storePolicyNumber ( TT & field, const string & value, const char * expects ) {
@@ -3795,7 +3802,7 @@ namespace das {
 #endif
                 return;
             }
-            ser.readJitEnabled = program->policies.jit_enabled;
+            ser.readPolicies = program->policies;
             ser.readOptions = program->options;
         }
 #if DAS_SERIALIZE_PROFILE

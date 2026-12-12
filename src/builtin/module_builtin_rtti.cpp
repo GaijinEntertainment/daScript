@@ -1098,6 +1098,8 @@ namespace das {
             addField<DAS_BIND_MANAGED_FIELD(loop_unroll_cost)>("loop_unroll_cost");
             addField<DAS_BIND_MANAGED_FIELD(disable_forward)>("disable_forward");
             addField<DAS_BIND_MANAGED_FIELD(jit_driver)>("jit_driver");
+            addField<DAS_BIND_MANAGED_FIELD(jit_self)>("jit_self");
+            addField<DAS_BIND_MANAGED_FIELD(jit_macro_modules)>("jit_macro_modules");
         }
         virtual bool isLocal() const override { return true; }
     };
