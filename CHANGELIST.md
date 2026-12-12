@@ -17,6 +17,10 @@
 - **`remove_jit` answers `false` for a function that runs the code its owner gave it** - it has no interpreter body to go back to; code instrumented over the owner's is removed, back to the owner's.
 - **ABI: `SimulateMacro` gains a virtual** - a host or shared module built against earlier headers is rebuilt.
 - **A JIT driver is walked ahead of the script's modules** - a driver the `jit_driver` policy names is the first extra module of the compile; the LLVM driver, `just_in_time`, is still walked last.
+- **The x86-64 JIT of dasAsm compiles in `simulateFunctions`** - a function it compiles never gets an interpreter body, and `[init]` functions run native.
+- **`CodeOfPolicies::jit_self` / `jit_macro_modules`, `-jit-self` / `-jit-macro-modules`** - the x86-64 JIT of dasAsm compiles its own macro context, and the macro contexts made after it; both off by default.
+- **ABI: `CodeOfPolicies` gains `jit_self` and `jit_macro_modules`** - `DAS_ABI_VERSION` is 14.
+- **`link_ast_constants(context, function)`** - fills the table of AST constants of a context for a function a JIT installs, as the ahead-of-time link does.
 
 #### A Limit on the Native Stack of JIT Code
 

@@ -32,6 +32,29 @@ def public tests_jit_enabled() : bool => jit_enabled() && !is_standalone_exe()
 def public tests_jit_driver() : string =>
     tests_jit_enabled() ? string(this_program().policies.jit_driver) : ""
 
+//! sets on `cop` the JIT policies a test compiles under: whether it
+//! compiles under a JIT, the driver, and the driver's two opt-ins, as
+//! the host got them
+def public tests_jit_policies(var cop : CodeOfPolicies) {
+    let jit = tests_jit_enabled()
+    cop.jit_enabled = jit
+    cop.jit_driver := tests_jit_driver()
+    cop.jit_self = jit && this_program().policies.jit_self
+    cop.jit_macro_modules = jit && this_program().policies.jit_macro_modules
+}
+
+//! the flags that start a worker under the host's JIT and its driver,
+//! empty for a host that runs no JIT. A driver the build picked is on
+//! no command line, so the worker is told; the host's own flags reach
+//! a worker with the rest of its command line
+def public tests_jit_flags() : string {
+    return "" if (!tests_jit_enabled())
+    let driver = tests_jit_driver()
+    return "-jit" if (empty(driver))
+    let quoted = driver |> contains(" ") ? "\"{driver}\"" : driver
+    return "-jit -jit-driver {quoted}"
+}
+
 var test_results : array<SuiteTestResult>
 //! a `[test]` function's wall in seconds (`--test-wall`, 0 = none)
 //! and the file its tests are named beside
@@ -207,8 +230,7 @@ def private test_policies(ctx : SuiteCtx; var cop : CodeOfPolicies; var access :
     cop.aot_macros = ctx.aot_macros
     cop.threadlock_context = true
     cop.compile_threads = ctx.compile_threads
-    cop.jit_enabled = tests_jit_enabled()
-    cop.jit_driver := tests_jit_driver()
+    tests_jit_policies(cop)
     cop.debugger = ctx.debugger
     cop.keep_alive = ctx.keep_alive
     cop.disable_cse = ctx.disable_cse

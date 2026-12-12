@@ -1028,6 +1028,7 @@ namespace das
     DAS_CC_API uint64_t getFunctionAotHash ( Program * program, const Function * fun );
     DAS_CC_API uint64_t getQuoteKey ( Function * fun, const Expression * quote );
     DAS_CC_API bool functionHasAstConstants ( Function * fun );
+    DAS_CC_API void linkAstConstants ( Context & context, Function * fun );
     DAS_CC_API string getAotHashComment ( const Program * program, const Function * fun );
     uint64_t getVariableListAotHash ( const Program * program, const vector<const Variable *> & globs, uint64_t initHash );
 
@@ -2007,7 +2008,7 @@ namespace das
     };
 
     // src/ast/ARCHITECTURE_MODULE_SCAN.md#shared-module-vintage
-    #define DAS_ABI_VERSION 13
+    #define DAS_ABI_VERSION 14
     constexpr DAS_ABI_LOCAL uint64_t das_abi_vintage () {
         constexpr uint64_t sizes[] = {
             uint64_t(DAS_BUILD_ID), uint64_t(DAS_ABI_VERSION),

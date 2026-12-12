@@ -4568,6 +4568,7 @@ The AST module provides access to the abstract syntax tree representation of das
 - `aot_visit_get_field` - Performs the visit step for field access during AOT code generation.
 - `function_has_ast_constants` - True when the body of `function` holds a `quote( )` or a `typeinfo ast_typedecl`: compiled ahead of time, such a function needs the link to fill the table of AST constants of its context.
 - `getInitSemanticHashWithDep` - Returns the initialization semantic hash including dependencies for the entire program.
+- `link_ast_constants` - Fills the table of AST constants of `context` for `function`, where native code finds by key what the interpreter holds as a node: the type of a `typeinfo ast_typedecl`.
 - `macro_aot_infix` - Returns true if the macro requires an AOT infix operator for the specified handled type.
 - `write_aot_body` - Writes the AOT (ahead-of-time compilation) body section for the given structure annotation, outputting generated C++ code to the string builder writer.
 - `write_aot_macro_prefix` - Writes the AOT macro prefix code for the specified TypeInfoMacro.

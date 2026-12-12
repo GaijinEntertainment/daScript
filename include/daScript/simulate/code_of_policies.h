@@ -7,7 +7,7 @@ namespace das {
 
     // bump when CodeOfPolicies changes layout or meaning without changing size — a field
     // reorder/repurpose, or an insert that lands in a padding pocket (sizeof can't see those)
-    #define DAS_POLICIES_VERSION    10
+    #define DAS_POLICIES_VERSION    11
 
     // per-binary linkage for the ABI-stamp functions: at -O0 gcc/clang emit them as weak
     // default-visibility symbols, and the dynamic linker would bind every binary to the FIRST
@@ -183,6 +183,8 @@ namespace das {
         int32_t compile_threads = 1;             // src/ast/ARCHITECTURE_COMPILE_MODULES.md#compile-dag
         /*option*/ int32_t loop_unroll_cost = 8;  // a loop of known passes unrolls when passes times body statements fits this; 0 = never
         /*option*/ bool disable_forward = false;  // keep a pure local that is read once in the next statement
+        bool jit_self = false;                    // the JIT driver compiles the macro context it runs in
+        bool jit_macro_modules = false;           // the JIT driver compiles the macro contexts made after its own
         string jit_driver;                        // the file of the JIT driver module; empty = no driver
     // dll loading
         vector<string> dll_search_paths;          // additional search paths for dll loading

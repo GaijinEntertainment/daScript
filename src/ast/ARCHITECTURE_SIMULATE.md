@@ -28,6 +28,19 @@ A macro is never asked about the macro context of its own module. The init scrip
 context makes the macro, and the init script runs after the context's bodies. Its `simulate`
 callback, at the end of the same simulate, is where it sees that context.
 
+The x86-64 JIT of dasAsm compiles a program in `simulateFunctions`. Under `jit_self` it compiles
+its own macro context in `simulate`, and under `jit_macro_modules` the macro contexts made after
+its own in `simulateFunctions`. Its `simulate` compiles that one context and no other, so a
+context another macro owns, and a program no macro was asked about, stay as they are. It leaves
+a program the LLVM driver compiles to that JIT, even one that requires its module too.
+
+A macro module read from the module cache is simulated against the modules its record reaches,
+and an extra module of the compile is not one of them. `finalizeModule`
+(`module_builtin_ast_serialize.cpp`) puts the extra modules that hold a simulate macro at the
+head of that library, where a compile has them, and gives the program the compile's policies,
+so a served macro module is offered to the same macros, in the same order and under the same
+policies, as a compiled one.
+
 `remove_jit` (`das_remove_jit`, `jit_runtime.cpp`) puts a function back on what it ran before it
 was instrumented: its interpreted body, or, for a function that never had one, the code its owner
 gave it, which a later `instrument_jit` replaced, with the source location that code had. For a

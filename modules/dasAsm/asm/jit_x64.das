@@ -1263,9 +1263,23 @@ class JitVisitor : JitFrame {
 
     //! `typeinfo rtti_typeinfo(T)` and `typeinfo rtti_classinfo(T)` are
     //! the address of what the runtime knows of T
+    //! true where the interpreter builds a `typeinfo ast_typedecl`: in
+    //! a macro context, and in a program that keeps its AST at run
+    //! time. Anywhere else the function is the interpreter's, which
+    //! reports it
+    def keeps_ast() : bool {
+        return true if (prog.program == null || is_compiling_macros())
+        let policy = prog.program.policies.rtti
+        return (prog.program._options |> find_arg("rtti")) ?as tBool ?? policy
+    }
+
     def override visitExprTypeInfo(expr : ExprTypeInfo const?) : void {
         return if (!empty(failed))
         if (expr.trait == "ast_typedecl" && expr.typeexpr != null) {
+            if (!keeps_ast()) {
+                fail("typeinfo ast_typedecl in a program without rtti", expr.at)
+                return
+            }
             //! a fresh copy of the type's declaration, which the runtime finds by
             //! the hash of its mangled name
             spill_pool()
@@ -6340,6 +6354,7 @@ def jit_install(var prog : JitProgram; var ctx : Context) : NativeCode {
         let entry = unsafe(reinterpret<void?>(intptr(code.code) + uint64(at)))
         let simfun = get_function_by_mangled_name_hash(hash(get_mangled_name(fun)), ctx)
         unsafe(instrument_jit(entry, simfun, fun.at, ctx))
+        link_ast_constants(ctx, fun)
     }
     return code
 }

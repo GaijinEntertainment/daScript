@@ -4473,7 +4473,7 @@ namespace das
         return !walk.quotes.empty() || !walk.typeDecls.empty();
     }
 
-    static void linkAstConstants ( Context & context, Function * fun ) {
+    void linkAstConstants ( Context & context, Function * fun ) {
         AstConstantWalk walk;
         fun->visit(walk);
         if ( walk.quotes.empty() && walk.typeDecls.empty() ) return;
