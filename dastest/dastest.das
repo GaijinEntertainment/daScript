@@ -423,6 +423,8 @@ def serialize_path(ctx : SuiteCtx, files : array<string>, out_file : string) {
                     cop.fail_on_no_aot = ctx.use_aot
                     cop.threadlock_context = true
                     cop.jit_enabled = tests_jit_enabled()
+                    // test_policies sets the same driver for the run of this record
+                    cop.jit_driver := tests_jit_driver()
                     compile_file(file, access, unsafe(addr(mg)), cop) $(ok, program, output) {
                         if (!ok) {
                             log::error("Failed to compile {file}\n{output}")
@@ -804,7 +806,10 @@ def main() : int {  // nolint:STYLE037,STYLE038 - CLI dispatch, one arm per mode
                 if (needs_quote) w |> write("\"")
             }
         }
-        let jitstr = tests_jit_enabled() ? "-jit" : ""
+        let jitDriver = tests_jit_driver()
+        let quotedDriver = jitDriver |> contains(" ") ? "\"{jitDriver}\"" : jitDriver
+        let jitDriverStr = empty(jitDriver) ? "" : " -jit-driver {quotedDriver}"
+        let jitstr = tests_jit_enabled() ? "-jit{jitDriverStr}" : ""
         let aotstr = is_in_aot() ? "-use-aot" : ""
         let benchstr = ctx.bench_enabled ? "--bench" : ""
         // Forward --stack-on-exception to each worker: the flag sets the test

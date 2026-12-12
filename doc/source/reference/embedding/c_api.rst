@@ -210,8 +210,8 @@ File access
    Registers a module as an implicit dependency of every program compiled
    through this file access, as if each program had a ``require`` for it.
    This is how the daslang CLI injects daslib support modules:
-   ``just_in_time`` (``-jit``), ``debug`` (``-debugger``), ``profiler``
-   (``-profiler``).
+   ``debug`` (``-debugger``), ``profiler`` (``-profiler``); and how a C host
+   names its JIT driver: ``just_in_time``.
 
 ``das_fileaccess_lock(access)`` / ``das_fileaccess_unlock(access)``
    While locked, only pre-introduced files can be accessed — filesystem

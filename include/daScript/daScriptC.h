@@ -283,8 +283,8 @@ DAS_CC_API int das_fileaccess_introduce_native_module_n ( das_file_access * acce
 
 // Register a module as an implicit dependency of every program compiled through
 // this file access, as if each program had a 'require' for it. This is how the
-// daslang CLI injects daslib support modules: "just_in_time" ('-jit'),
-// "debug" ('-debugger'), "profiler" ('-profiler').
+// daslang CLI injects daslib support modules: "debug" ('-debugger'),
+// "profiler" ('-profiler'); and how a C host names its JIT driver: "just_in_time".
 // 'module_name' is the require name; 'module_file' is the path to its source
 // (e.g. "<dasroot>/daslib/just_in_time.das").
 DAS_CC_API void das_fileaccess_add_extra_module ( das_file_access * access, const char * module_name, const char * module_file );

@@ -3,15 +3,9 @@ options indenting = 4
 
 module just_in_time shared private
 
-//! JIT compilation configuration.
-//!
-//! Bootstraps the Just-In-Time compiler by requiring its backend:
-//! the LLVM one, or the x86-64 one of dasAsm where that module
-//! offers it - an x86-64 host with no LLVM library.
+//! The LLVM JIT driver: the module a program compiled with
+//! ``jit_enabled`` gets when the ``jit_driver`` policy names this
+//! file. ``daslang -jit`` names it where the build has LLVM. The
+//! simulate macro of the module it requires compiles the program.
 
-/*
-    this is a JIT configuration file. We require platform appropriate jit module, as well as set necessary options.
-*/
-
-require ?!asm/jit_fallback llvm/daslib/llvm_jit_link
-require ?asm/jit_fallback asm/jit_x64_link
+require llvm/daslib/llvm_jit_link

@@ -39,9 +39,10 @@ standalone context, `inject_lib` for `daslang -lib`.
 - **`[export_c]` reaches a library source with no `require` because `daslib/export_c` is
   `!inscope`.** That marker sets `visibleEverywhere`, which `Module::isVisibleDirectly` honors
   ahead of the require map - the mechanism that makes `daslib/builtin.das` universal. Being visible
-  still needs the module LOADED, and `daslib/just_in_time.das` - injected whenever the JIT is on -
-  requires it, so `-lib`, `-jit` and `-exe` carry the annotation for free; a compile with no JIT
-  needs `require daslib/export_c`. It lives in its own module rather than in `c_api_header` because
+  still needs the module LOADED, and `daslib/just_in_time.das` - the LLVM JIT driver - requires
+  it, so `-lib` and `-exe`, and `-jit` where the LLVM JIT compiles, carry the annotation for free;
+  a compile with no JIT, or one under another JIT driver such as
+  `asm/just_in_time_x64_asm`, needs `require daslib/export_c`. It lives in its own module rather than in `c_api_header` because
   that require costs `ast_boost` alone, not the header emitter's whole graph.
 - **Refusal is per stage, not per module**: `collect_c_exports` returns its rejections and logs
   its skips. An `[export_c]` that cannot cross comes back for the caller to report - `macro_error`

@@ -38,6 +38,9 @@ Ruled exceptions:
   (`builtin/module_builtin_fio.cpp`), `g_nameless_manifests` and `g_shadowed_module_folders`
   (`ast/dyn_modules.cpp`) belong to the process, and the one module scan a process runs writes
   them.
+- The command-line flags of `misc/daslang_driver.cpp` are file statics that one parse of the
+  process arguments writes, on the thread that runs `main`, before that thread compiles or
+  starts anything.
 - The process environment is the C runtime's object, not one of these homes. `misc/env_cfg.cpp`
   is the one file that touches it: `das_getenv`, `das_setenv` and `das_unsetenv` forward to the
   runtime's calls with no lock of their own, and `das_environ` returns the runtime's own array.

@@ -79,7 +79,9 @@ context - which is why the infer pass moved to `daslib/tune` with the annotation
 
 `tune_aot_gate()` and `tune_exe_gate()` are deliberately separate. `tune_aot_gate()` makes an
 artifact for a cross triple no CPU class serves fully tune-free, but keeps the grid for a
-`--jit-compile-only` dump under it, so the x64 emission rail can inspect it off-box. A triple a
+`--jit-compile-only` dump under it, so the x64 emission rail can inspect it off-box. It is
+also true for a program a JIT driver other than the LLVM one compiles (`tune_other_jit_gate`,
+the `jit_driver` policy): no generator runs there, and the reference bodies are what runs. A triple a
 class serves (`jit_cross_class(triple, baseline)` names the class: wasm64's own, or the baseline's under any
 other triple) stamps for that class. `tune_exe_gate()` is true for both
 `-exe` and `-lib`: the command line sets one compile policy for both, `jit_exe_mode`, and the

@@ -54,15 +54,36 @@ compile on the main thread after the jobs (`#walk-order-tail`), where no other m
 
 The host's extra modules (`FileAccess::addExtraModule`) are walked ahead of the script's modules:
 each is in the library of every module compiled after it, and the DAG holds an edge from it to
-each of them. The JIT's extra module is the exception: under `jit_enabled`, `just_in_time` is
-walked after the script's modules (`addExtraModulesWalkedAfterScript`, `ast_parse.cpp`), so its
-modules are the walk's last. Its simulate macro compiles the finished program and returns at once
-for a macro context, so none of the script's modules reads it. It requires `llvm_jit_link`, whose
-simulate macro nests a compile; walked ahead of the script, it would put every one of the script's
-modules in the walk-order tail (`#walk-order-tail`), and the script would compile on one thread.
+each of them. The JIT driver (`#jit-driver`) is the exception: under `jit_enabled` it is walked
+after the script's modules (`addExtraModulesWalkedAfterScript`, `ast_parse.cpp`), so its modules
+are the walk's last. Its simulate macro compiles the finished program and returns at once for a
+macro context, so none of the script's modules reads it. The LLVM driver requires `llvm_jit_link`,
+whose simulate macro nests a compile; walked ahead of the script, it would put every one of the
+script's modules in the walk-order tail (`#walk-order-tail`), and the script would compile on one
+thread.
 
-A script that requires another file under the module name `just_in_time` fails the compile, two
+A script that requires another file under the driver's module name fails the compile, two
 modules of one name, as it does where the extra module is walked first.
+
+## The JIT driver {#jit-driver}
+
+A program compiled under `jit_enabled` gets one more module when the `jit_driver` policy names
+its file: the JIT driver, a module that requires a JIT's backend, whose simulate macro compiles
+the program. `getJitDriver` (`ast_parse.cpp`) reads the policy; the driver's module name is the
+file's stem. An empty policy is no driver: the program still compiles under `jit_enabled`, for a
+host that runs a JIT itself. A host that adds an extra module named `just_in_time`
+(`FileAccess::addExtraModule`) names the driver that way, and the policy is not read.
+
+The compile never picks a driver. `getDefaultJitDriver` is the build's pick, for a host to
+call: `daslib/just_in_time`, the LLVM JIT, where the LLVM library is in `lib/`; else
+`asm/just_in_time_x64_asm`, the x86-64 JIT of dasAsm, on an x86-64 host; else an error. An
+executable, a library and an object file are written by the LLVM JIT alone. `daslang -jit`
+calls it when no `-jit-driver` names a file, and fails on the error: `-jit` never falls back to
+the interpreter.
+
+`get_jit_driver` gives a macro the driver's module name: the tune framework stamps nothing
+under a driver that is not `just_in_time` (`tune_other_jit_gate`,
+`modules/dasLLVM/daslib/llvm_tune.das`).
 
 ## Comment readers {#comment-readers}
 

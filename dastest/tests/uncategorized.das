@@ -565,6 +565,49 @@ def test_policy(t : T?) {
         "... and the line names it: {output}")
 }
 
+[test(description = "a host started under -jit -jit-driver hands that driver to every test file's compile under --test and --together and to an isolated worker, a driver path with a space included; a host started without -jit compiles the file under no driver, and one started under -jit alone under the build's driver", timeout = 1200)]
+def test_jit_driver_reaches_each_compile(t : T?) {
+    let fixture = "{dastest_root()}/tests/_fixture_jit_driver.das"
+    let twin = "{dastest_root()}/tests/_fixture_jit_driver_twin.das"
+    let host <- [get_command_line_arguments()[0], "-dasroot", get_das_root(), "-no-module-cache"]
+    let tail <- ["{dastest_root()}/dastest.das", "--", "--failures-only"]
+    var output : string
+    var control := host
+    control |> push_from(tail, ["--test", fixture])
+    let control_rc = run_and_capture(control, output, 300.0)
+    t |> success(control_rc != 0 && find(output, "the driver of this compile") >= 0,
+        "control: without the driver the fixture fails its test: {output}")
+    var driven := host
+    driven |> push_from(["-jit", "-jit-driver", twin], tail)
+    var tested := driven
+    tested |> push_from(["--test", fixture])
+    let tested_rc = run_and_capture(tested, output, 300.0)
+    t |> equal(tested_rc, 0, "the driver reaches a --test compile: {output}")
+    let scratch = test_temp_dir()
+    let scratch_env <- ["TMP={scratch}", "TEMP={scratch}", "TMPDIR={scratch}"]
+    var together := driven
+    together |> push_from(["--together", fixture])
+    let together_rc = run_and_capture(together, "", scratch_env, output, 300.0)
+    t |> equal(together_rc, 0, "the driver reaches a --together compile: {output}")
+    let spaced_dir = path_join(scratch, "jit driver")
+    mkdir_rec(spaced_dir)
+    let spaced_twin = path_join(spaced_dir, "_fixture_jit_driver_twin.das")
+    t |> success(fwrite(spaced_twin, "options gen2\n\nmodule _fixture_jit_driver_twin\n"),
+        "wrote the driver")
+    var isolated := host
+    isolated |> push_from(["-jit", "-jit-driver", spaced_twin], tail)
+    isolated |> push_from(["--test", fixture, "--isolated-mode", "--isolated-mode-threads", "1"])
+    let isolated_rc = run_and_capture(isolated, "", scratch_env, output, 300.0)
+    t |> equal(isolated_rc, 0,
+        "the driver, its path holding a space, reaches an isolated worker: {output}")
+    var picked := host
+    picked |> push_from(["-jit"], tail)
+    picked |> push_from(["--test", "{dastest_root()}/tests/_fixture_jit_driver_picked.das"])
+    let picked_rc = run_and_capture(picked, output, 300.0)
+    t |> success(picked_rc == 0 || find(output, "this build has no JIT") >= 0,
+        "-jit alone compiles under the build's driver, or says the build has none: {output}")
+}
+
 [test(timeout = 1200, description = "compile_issues reports a file that compiles as ok, and one that does not as not ok with the compiler's error in the text")]
 def test_compile_issues(t : T?) {
     let good = compile_issues("{dastest_root()}/tests/_fixture_passing.das")

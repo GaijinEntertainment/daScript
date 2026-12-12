@@ -1,0 +1,1 @@
+Returns the module name of the JIT driver that compiles the program this call is in, such as ``just_in_time`` for the LLVM JIT and ``just_in_time_x64_asm`` for the x86-64 JIT of dasAsm, and an empty string where no driver compiles the program. The compiler answers it while it compiles, as it does ``jit_enabled``.

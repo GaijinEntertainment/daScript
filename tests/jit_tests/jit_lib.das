@@ -46,7 +46,7 @@ def private report(lines : array<string>; what : string) {
 
 
 def private lib_tier_ready(t : T?) : bool {
-    if (!jit_enabled() || !das_is_dll_build()) {
+    if (!llvm_jit_enabled() || !das_is_dll_build()) {
         to_log(LOG_WARNING, "jit_lib: SKIPPED - -lib needs the LLVM backend and a shared runtime\n")
         t |> success(true, "-lib needs the LLVM backend and a shared runtime to link against")
         return false

@@ -12,7 +12,7 @@ require _jit_children
 
 [test(description = "an x86 class with no F16C widens halves through the 2^112 scale, vectorized, and the half tests hold under it", timeout = 1200)]
 def test_half_widen_without_f16c(t : T?) {
-    if (!jit_enabled() || get_architecture_name() != "x86_64") {
+    if (!llvm_jit_enabled() || get_architecture_name() != "x86_64") {
         t |> skip("the x86-base class needs an x86_64 host under the JIT")
         return
     }
@@ -43,7 +43,7 @@ let BASELINE_FMA_FIXTURE = "{get_das_root()}/tests/jit_tests/_baseline_fma_fixtu
 
 [test(description = "under x86-avx2 the uncached JIT emits FMA: float4 sin reduces fused", timeout = 1200)]
 def test_baseline_class_reaches_uncached_jit(t : T?) {
-    if (!jit_enabled() || get_architecture_name() != "x86_64" || !cpu_supports("fma")) {
+    if (!llvm_jit_enabled() || get_architecture_name() != "x86_64" || !cpu_supports("fma")) {
         t |> skip("the x86-avx2 class runs on an x86_64 host with FMA under the JIT")
         return
     }
@@ -59,7 +59,7 @@ def test_baseline_class_reaches_uncached_jit(t : T?) {
 
 [test(description = "a break inside a try arm of a loop whose recover arm can panic leaves the loop under -jit on a cold cache and again on the warm one", timeout = 1200)]
 def test_break_inside_a_try_arm_leaves_the_loop_under_jit(t : T?) {
-    if (!jit_enabled()) {
+    if (!llvm_jit_enabled()) {
         t |> skip("the child runs under -jit, which this build does not carry")
         return
     }
@@ -80,7 +80,7 @@ def test_break_inside_a_try_arm_leaves_the_loop_under_jit(t : T?) {
 
 [test(description = "a load through an odd int? that a parity test guards is skipped under -jit: the pointer parameter carries no alignment the fold could use", timeout = 1200)]
 def test_guarded_load_through_an_odd_pointer_is_skipped(t : T?) {
-    if (!jit_enabled()) {
+    if (!llvm_jit_enabled()) {
         t |> skip("the child runs under -jit, which this build does not carry")
         return
     }
@@ -94,7 +94,7 @@ def test_guarded_load_through_an_odd_pointer_is_skipped(t : T?) {
 
 [test(description = "a program that calls a builtin taking and returning a wide vector by value with no JIT intrinsic runs interpreted, and under -jit its compile fails with an error that names the builtin", timeout = 1200)]
 def test_wide_builtin_with_no_intrinsic_fails_the_jit_compile(t : T?) {
-    if (!jit_enabled()) {
+    if (!llvm_jit_enabled()) {
         t |> skip("the child runs under -jit, which this build does not carry")
         return
     }
@@ -140,7 +140,7 @@ def private hidden_bases(t : T?; fixture : string) : tuple<one : int; split : in
 
 [test(description = "under solid_context the address of a global array a loop indexes - shared or not, the first global of its block or a later one - reaches code generation hidden in the one-module and the split build, and a scalar global's does not", timeout = 1200)]
 def test_solid_array_base_is_hidden_from_codegen(t : T?) {
-    if (!jit_enabled()) {
+    if (!llvm_jit_enabled()) {
         t |> skip("the child runs under -jit, which this build does not carry")
         return
     }
@@ -177,7 +177,7 @@ def private panic_wrapper_child(fixture, flags : string) : PanicWrapperRun {
 
 [test(description = "a function only JIT code calls gets a panic wrapper, so LLVM deletes its branch no caller reaches; one an interpreted function uses, or another module takes by @@, keeps its real wrapper; a panic wrapper forced on a function reports an outside call, and the flag announces itself", timeout = 1200)]
 def test_panic_wrapper_leaves_llvm_the_real_callers(t : T?) {
-    if (!jit_enabled()) {
+    if (!llvm_jit_enabled()) {
         t |> skip("the child runs under -jit, which this build does not carry")
         return
     }
@@ -221,7 +221,7 @@ def test_panic_wrapper_leaves_llvm_the_real_callers(t : T?) {
 
 [test(description = "under solid_context a function that only reads the block gets it as an argument, and the array it indexes through that argument is hidden too", timeout = 1200)]
 def test_solid_array_base_is_hidden_behind_a_promoted_argument(t : T?) {
-    if (!jit_enabled()) {
+    if (!llvm_jit_enabled()) {
         t |> skip("the child runs under -jit, which this build does not carry")
         return
     }

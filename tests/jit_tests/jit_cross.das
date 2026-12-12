@@ -23,7 +23,7 @@ let WASM_FINALLY_FIXTURE = "{get_das_root()}/tests/jit_tests/_wasm_finally_fixtu
 
 [test(description = "a native run takes every exit through a finally once, and the wasm64 cross compile of that shape emits its object", timeout = 1200)]
 def test_wasm_finally_return(tt : T?) {
-    if (!jit_enabled()) {
+    if (!llvm_jit_enabled()) {
         tt |> success(true)
         return
     }
@@ -68,7 +68,7 @@ let QUAD_LANE_FOLD = "<4 x i32> <i32 0, i32 2, i32 4, i32 6>"
 
 [test(description = "the wasm64 cross compile lowers idot4 to the pairwise int8 dot with simd128 and no relaxed-simd, the scalar idot to the same dot with no quad-lane fold, and a host compile emits no wasm intrinsic", timeout = 1200)]
 def test_wasm_idot_lowering(t : T?) {
-    if (!jit_enabled()) {
+    if (!llvm_jit_enabled()) {
         t |> success(true)
         return
     }
@@ -157,7 +157,7 @@ let WASM_INLINED_MATH_CALLS = fixed_array("@llvm.sin.v4f32", "@llvm.cos.v4f32",
 
 [test(description = "a wasm64 compile rounds through trunc, widens halves with no half type, both vectorized, takes float4 sin, cos, exp, exp2 and tanh as inline polynomials, and carries the user's hints, while a host compile marks no loop as one that must end", timeout = 1200)]
 def test_wasm_lowerings(t : T?) {
-    if (!jit_enabled()) {
+    if (!llvm_jit_enabled()) {
         t |> success(true)
         return
     }
@@ -220,7 +220,7 @@ let CROSS_TARGET_FIXTURE = "{get_das_root()}/tests/jit_tests/_cross_target_fixtu
 
 [test(description = "the target triple and architecture name fold to the cross target's values for a --jit-target compile and to the host's otherwise", timeout = 1200)]
 def test_cross_target_folds(t : T?) {
-    if (!jit_enabled()) {
+    if (!llvm_jit_enabled()) {
         t |> success(true)
         return
     }

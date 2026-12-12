@@ -1146,6 +1146,15 @@ namespace das
     DAS_API DeferredModuleLoader getDeferredModuleLoader ();
     DAS_API bool guardModuleAvailable ( const string & name );
     DAS_API bool requireGuardAvailable ( const FileAccessPtr & access, const string & baseFile, const string & guard );
+    // src/ast/ARCHITECTURE_COMPILE_MODULES.md#jit-driver
+    struct JitDriver {
+        string moduleName;
+        string fileName;
+        string error;
+        bool   hostNamed = false;
+    };
+    DAS_API JitDriver getJitDriver ( const FileAccessPtr & access, const CodeOfPolicies & policies );
+    DAS_API JitDriver getDefaultJitDriver ( const FileAccessPtr & access, const CodeOfPolicies & policies );
     struct LazyBuiltinModule {
         const char *    name;
         Module *        (*make) ();
@@ -1996,7 +2005,7 @@ namespace das
     };
 
     // src/ast/ARCHITECTURE_MODULE_SCAN.md#shared-module-vintage
-    #define DAS_ABI_VERSION 11
+    #define DAS_ABI_VERSION 12
     constexpr DAS_ABI_LOCAL uint64_t das_abi_vintage () {
         constexpr uint64_t sizes[] = {
             uint64_t(DAS_BUILD_ID), uint64_t(DAS_ABI_VERSION),

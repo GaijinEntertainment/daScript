@@ -180,6 +180,22 @@ def private profile_pick(view : TuneView; klass : CpuClass;
 
 var private g_cross_dump_noted = false
 
+var private g_other_jit_noted = false
+
+//! True when a JIT driver other than the LLVM one compiles this
+//! program. No generator runs there, so the compile is as tune-free
+//! as an AOT one. No driver at all is a host that runs a JIT itself
+def tune_other_jit_gate() : bool {
+    let driver = get_jit_driver(compiling_program())
+    let other = !empty(driver) && driver != "just_in_time"
+    if (other && !g_other_jit_noted) {
+        g_other_jit_noted = true
+        to_log(LOG_INFO, "llvm_tune: -jit-driver names {driver}, "
+            + "not the LLVM JIT - [tune] kernels keep their reference bodies\n")
+    }
+    return other
+}
+
 [arch(at = "../ARCHITECTURE_CPU_CLASSES.md#cross-class")]
 def tune_aot_gate() : bool {
     let classless_cross = !empty(get_target_triple()) && process_cross_class() == CpuClass.none
@@ -190,6 +206,7 @@ def tune_aot_gate() : bool {
     }
     return (compiling_program().policies.tune_frozen
         || compiling_program().policies.aot
+        || tune_other_jit_gate()
         || (classless_cross && !cross_dump))
 }
 

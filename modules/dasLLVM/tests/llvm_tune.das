@@ -5,6 +5,8 @@ require daslib/tune
 require daslib/module_path
 require daslib/strings_boost
 require daslib/fio
+require daslib/ast_boost
+require daslib/rtti
 require strings
 require _spawn_common
 require _exe_test_common   // function_ir / signature_ir - a dumped function's IR
@@ -658,6 +660,42 @@ def test_llvm_tune_carry_into_per_annotation(t : T?) {
     t |> equal(rc, 0, "the carry client compiles and runs\n{join(lines, "\n")}")
     t |> success(lines |> has("CARRY never_fast_math 1 hint 1 never_inline true"),
         "one never_fast_math, one hint, never-inline set, after two passes\n{join(lines, "\n")}")
+}
+
+def private stamped_under(t : T?; jit : bool; driver : string) : bool {
+    var stamped = false
+    var inscope access <- make_file_access("")
+    using() $(var mg : ModuleGroup) {
+        using() $(var cop : CodeOfPolicies) {
+            cop.threadlock_context = true
+            cop.jit_enabled = jit
+            cop.jit_driver := driver
+            let client = "{get_this_module_dir()}/_llvm_tune_driver_client.das"
+            compile_file(client, access, unsafe(addr(mg)), cop) $(ok; program; issues) {
+                t |> success(ok, "{issues}")
+                return if (!ok)
+                program |> get_ptr() |> for_each_module() $(mod) {
+                    mod |> for_each_function("driver_add") $(fn) {
+                        for (ann in fn.annotations) {
+                            stamped ||= ann.annotation.name == "llvm_code"
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return stamped
+}
+
+[test(description = "a [tune] function is stamped under the LLVM JIT driver, under no driver and where jit_enabled is off, and keeps its reference body under another JIT driver", timeout = 1200)]
+def test_llvm_tune_other_jit_driver(t : T?) {
+    let twin = "{get_this_module_dir()}/_llvm_tune_driver_twin.das"
+    t |> success(stamped_under(t, true, "{get_das_root()}/daslib/just_in_time.das"),
+        "the LLVM driver: stamped")
+    t |> success(stamped_under(t, true, ""),
+        "no driver, a host may run the LLVM JIT itself: stamped")
+    t |> success(!stamped_under(t, true, twin), "another driver: the reference body")
+    t |> success(stamped_under(t, false, twin), "no JIT, so the driver is not asked: stamped")
 }
 
 [export]

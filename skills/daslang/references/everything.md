@@ -4375,10 +4375,12 @@ The AST module provides access to the abstract syntax tree representation of das
 - `find_macro_context` - Returns the macro context of `module` - every macro context carries the mutex `invoke_in_context` locks from its creation.
 - `function_hash` - The semantic hash `program` computed for `function` when it simulated, from the nodes it built for the body, so it says how this program calls what the body calls; `0` before simulate.
 - `function_index` - The slot `function` holds in `program`'s context: `-1` when the program never allocated it, `-2` when the allocation found it unused, its function-table index otherwise.
+- `get_jit_driver` - Returns the module name of the JIT driver that compiles `program`, such as `just_in_time` for the LLVM JIT, and an empty string where it compiles with no JIT: `jit_enabled` off, or the `jit_driver` policy set to `none`.
 - `has_macro_context` - Returns true when `module` has a macro context - it declares a macro (a `[_macro]` function is the smallest) and was compiled with one.
 - `is_jit_selected` - True when `program`'s JIT selected `function` - the DLL the program runs holds it, so a call to it from jitted code goes into the DLL rather than through an interpreter slot.
 - `is_typedef_used` - True when `program`'s own module named a typedef that `module` declares.
 - `is_used` - True when `program`'s symbol-use pass reached `function`.
+- `jit_driver` - Returns the module name of the JIT driver that compiles the program this call is in, such as `just_in_time` for the LLVM JIT and `just_in_time_x64_asm` for the x86-64 JIT of dasAsm, and an empty string where the program compiles with no JIT.
 - `set_jit_selected` - Marks `function` as selected by `program`'s JIT (`selected` true) or drops it from the selection (false).
 - `this_module` - Returns the main module attached to the current context, throwing an error if RTTI is disabled.
 - `this_program` - Returns the program attached to the current context, or null if RTTI is disabled.
@@ -6438,6 +6440,7 @@ The JSON_BOOST module extends JSON support with operator overloads for convenien
 
 ### Annotation parsing
 
+- `json_field_states` - Parses the JSON annotations of each field, in field order.
 - `parse_json_annotation` - Parse JSON field annotations and return the corresponding JsonFieldState.
 
 ## json

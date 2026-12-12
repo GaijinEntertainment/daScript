@@ -1,0 +1,1 @@
+Returns the module name of the JIT driver that compiles `program`, such as ``just_in_time`` for the LLVM JIT, and an empty string where no driver compiles it: ``jit_enabled`` off, or the ``jit_driver`` policy empty. A macro calls it with the program it is compiling.

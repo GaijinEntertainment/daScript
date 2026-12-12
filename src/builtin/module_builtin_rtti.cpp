@@ -1097,6 +1097,7 @@ namespace das {
             addField<DAS_BIND_MANAGED_FIELD(compile_threads)>("compile_threads");
             addField<DAS_BIND_MANAGED_FIELD(loop_unroll_cost)>("loop_unroll_cost");
             addField<DAS_BIND_MANAGED_FIELD(disable_forward)>("disable_forward");
+            addField<DAS_BIND_MANAGED_FIELD(jit_driver)>("jit_driver");
         }
         virtual bool isLocal() const override { return true; }
     };

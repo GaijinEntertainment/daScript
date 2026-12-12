@@ -270,6 +270,38 @@ def test_need_rtti(t : T?) {
         true, "a shared global")
 }
 
+def private check_jit_driver(t : T?; jit : bool; driver, expected : string) {
+    var inscope access <- make_file_access("")
+    using() $(var mg : ModuleGroup) {
+        using() $(var cop : CodeOfPolicies) {
+            cop.threadlock_context = true
+            cop.jit_enabled = jit
+            cop.jit_driver := driver
+            let root = "{get_das_root()}/tests/ast/_fixture_jit_driver_root.das"
+            compile_file(root, access, unsafe(addr(mg)), cop) $(ok; program; issues) {
+                t |> success(ok, "{issues}")
+                t |> equal(get_jit_driver(program), expected)
+            }
+        }
+    }
+}
+
+[test(description = "get_jit_driver names the module of the driver a program compiles under, the stem of the file the jit_driver policy names, nothing under an empty policy or without jit_enabled, and panics for no program", timeout = 1200)]
+def test_get_jit_driver(t : T?) {
+    let twin = "{get_das_root()}/tests/ast/_fixture_jit_driver.das"
+    check_jit_driver(t, true, twin, "_fixture_jit_driver")
+    check_jit_driver(t, true, "", "")
+    check_jit_driver(t, false, twin, "")
+    var refused = false
+    try {
+        var inscope nothing : ProgramPtr
+        get_jit_driver(nothing)
+    } recover {
+        refused = true
+    }
+    t |> success(refused, "no program to ask about is a panic")
+}
+
 [test(description = "set_policy sets a CodeOfPolicies field by its C++ name from name=value text, a bare name turning a bool on, and answers with the reason for a name that is no policy, a value its field does not take or that is out of its range and a field text cannot set, leaving the field as it was; set_policies stops at the first item refused")]
 def test_set_policy(t : T?) {
     using() $(var cop : CodeOfPolicies) {
@@ -287,6 +319,8 @@ def test_set_policy(t : T?) {
         t |> equal(cop.max_heap_allocated, 5000000000ul)
         t |> equal(set_policy(cop, "jit_output_path=out/lib"), "")
         t |> equal(string(cop.jit_output_path), "out/lib")
+        t |> equal(set_policy(cop, "jit_driver=out/driver.das"), "")
+        t |> equal(string(cop.jit_driver), "out/driver.das")
         t |> equal(set_policy(cop, "relaxed_literal_move"), "")
         t |> success(cop.relaxed_literal_move, "the literal-move policy is set by name")
         t |> equal(set_policy(cop, "no_such_policy"), "unknown policy 'no_such_policy'")

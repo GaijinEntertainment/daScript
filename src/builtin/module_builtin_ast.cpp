@@ -394,6 +394,20 @@ namespace das {
         prog->error(message ? message : "style warning","","",at,CompilationError::runtime_macro_style);
     }
 
+    static char * jitDriverModule ( Program * program, Context * context, LineInfoArg * lineInfo ) {
+        return context->allocateString(getJitDriver(program->access, program->policies).moduleName, lineInfo);
+    }
+
+    char * ast_jit_driver ( Context * context, LineInfoArg * lineInfo ) {
+        if ( !context->thisProgram ) context->throw_error_at(lineInfo, "can only query for jit during compilation");
+        return jitDriverModule(context->thisProgram, context, lineInfo);
+    }
+
+    char * ast_get_jit_driver ( ProgramPtr prog, Context * context, LineInfoArg * lineInfo ) {
+        if ( !prog ) context->throw_error_at(lineInfo,"program can't be null (expecting compiling_program())");
+        return jitDriverModule(prog.get(), context, lineInfo);
+    }
+
     // FoldingVisitor takes its program from preVisitProgram, which never runs on a visitor
     // built to answer one question.
     class DemandConstExpr : public FoldingVisitor {
@@ -2282,6 +2296,12 @@ namespace das {
         addExtern<DAS_BIND_FUN(ast_style_warning)>(*this, lib,  "macro_style_warning",
             SideEffects::modifyArgumentAndExternal, "ast_style_warning")
                 ->args({"program","at","message","context","line"});
+        addExtern<DAS_BIND_FUN(ast_jit_driver)>(*this, lib,  "jit_driver",
+            SideEffects::none, "ast_jit_driver")
+                ->args({"context","line"});
+        addExtern<DAS_BIND_FUN(ast_get_jit_driver)>(*this, lib,  "get_jit_driver",
+            SideEffects::accessExternal, "ast_get_jit_driver")
+                ->args({"program","context","line"});
         // class
         addExtern<DAS_BIND_FUN(makeClassRtti)>(*this, lib,  "builtin_ast_make_class_rtti",
             SideEffects::modifyArgumentAndExternal, "makeClassRtti")
