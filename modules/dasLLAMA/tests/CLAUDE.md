@@ -3005,7 +3005,9 @@ capture cell holds the n-gram ring a stop inside the window checkpoints against 
 third, the CUDA home's alone (`_pool_room_fails`, skipping off it), loads the trunk with a routed layer's experts asked onto
 the host - the ask keeps the chain's host form, every routed layer's experts there, asserted - under the pool's no-room seat
 (`set_cuda_hot_fault_`), where the load fails naming the pool and the plan that charged it, and with the seat back, where it
-arms the pool. The
+arms the pool. A fourth, the CUDA home's too (`_token_table`), loads the trunk once a home of the token table: `host` and
+`auto` arm the driver with the host embedding the rows - the trunk's untied F16 table is fp32 rows under a q8 load, no plane
+the card gathers off - and `card` fails the load naming the table and the missing plane. The
 carrier's `ssm_a` holds positive values (a decay past 1), so the window runs the per-token deltanet scan. Eight cells are
 the Vulkan tier's, each skipping off the Vulkan home (`vulkan_home_asked`) and in a build without dasVulkan; six of them
 compare the device's logits, not counters: the draft cut (`test_gpu_resident_hc_micro_draft_rows`: pinned at 4096 rows
@@ -3282,7 +3284,7 @@ plain and gated, the gated rows under the sigmoid of the q panel's gate half, th
 control; `test_cud_fa_h256_softcap`: gemma-2's cap of 50 on the f32 and f16 cap stamps against the capped oracle, the
 uncapped one the control) and 512 on the KHR arm (`test_cud_fa_h512`, gemma-4's global layers) with their f16-out twins, through the driver's own ladder (`cud_fa_enc`), against `fa_oracle` of `_attn_oracle.das`
 (the Vulkan flash cells' oracle too), whole and under a 40-key window, the deltanet family (`test_cud_dn_family`, at heads
-of 32, 64 and 128: the conv, the fused step on its Q8_0, f32 and sigmoid-gated o rows and on the sigmoid stamp that holds a part's state rows (`dn_step_sig_hold_cls`) - the state and the ring advanced in place
+of 32, 64 and 128: the conv, the fused step on its Q8_0, f32 and sigmoid-gated o rows and on the sigmoid stamp that holds a part's state rows (`dn_step_sig_hold_cls`), at heads 64 and 128 the wide stamp over a half state too (`dn_step_sig_wide_st16_cls`) - the state and the ring advanced in place
 and asserted moved off their inputs, each sigmoid stamp off the silu oracle as its control -, the chunked scan
 (`dn_scan_chunk_cls`: 70 rows = four whole chunks and a six-row tail, under the silu out-norm against the same oracle and bar) and the chunked scan over records made ahead (`dn_chunk_intra_cls`, then `dn_scan_chunk_pre_cls`),
 each silu-out scan - the chunked two and the two-phase - also under `no_state` (a verify's rows: the raw o rows the writing scan's

@@ -51,6 +51,19 @@ let CUD_ALT_SHARED_SIDE = 8192l  //! `cuda_alt` bit 13: a routed layer's shared 
 let CUD_ALT_QSA_DENSE_ROWS = 16384l   //! `cuda_alt` bit 14: a token step whose rows sit within the indexer's dense rows stores its keys and attends on the plain stamp (`crd_launch`)
 let CUD_ALT_HEAD_SIDE = 32768l   //! `cuda_alt` bit 15: the recurrent head's beta and alpha on a side stream beside its merged projection (`crd_dn_head`)
 let CUD_ALT_QSA_SIDE = 65536l    //! `cuda_alt` bit 16: an indexer layer's key chain on a side stream beside its q, k and v (`crd_attn_layer`)
+let CUD_ALT_TOK_ROUTER = 262144l   //! `cuda_alt` bit 18: a step of nine to sixteen rows runs its routed layers' router and its indexer projection on `TokRouterCuT`, one launch, 512 or 256 threads a weight row (`tok_router_takes`)
+let CUD_ALT_EGU_ROWS = 524288l   //! `cuda_alt` bit 19: a step of several rows runs a superblock format's picked gate, up and activation in the one fused launch (`crd_moe_slot_rows`)
+let CUD_ALT_QSA_SCORE_HEADS = 1048576l   //! `cuda_alt` bit 20: the token step's indexer scores a query head a lane, four lanes a block (`QsaScoreHeadsCuT`)
+let CUD_ALT_QSA_SELECT_PAIRS = 2097152l   //! `cuda_alt` bit 21: the indexer's selection finds its bar two bits a pass (`cud_qsa_select_enc`)
+let CUD_ALT_QSA_SELECT_HIST = 4194304l   //! `cuda_alt` bit 22: the indexer's selection finds its bar's bin off a histogram and the bar by rank in the bin (`cud_qsa_select_enc`)
+let CUD_ALT_ATTN_STEP_SPLIT = 8388608l   //! `cuda_alt` bit 23: a step of several rows splits its indexer attention's keys so the step's workgroups all sit on the card at once (`crd_attn_step_nsplit`)
+let CUD_ALT_QSA_POOL_F8 = 16777216l   //! `cuda_alt` bit 24: the indexer's pooled keys are FP8 E4M3 (a plain cast), bytes for the token step's scores beside halves of the same values (`crd_qsa_pool_enc`)
+let CUD_ALT_QSA_SCORE_MMA = 33554432l   //! `cuda_alt` bit 25: the token step scores its FP8 pooled keys on the f16 product (`QsaScoreMmaCuT`), in place of a scalar sum a query head
+let CUD_ALT_QSA_SELECT_WIDE = 67108864l   //! `cuda_alt` bit 26: the token step's selection runs 1,024 threads a row and writes the pick lists (`QsaSelectWideCuT`), in place of a 256-thread stamp and a list launch
+let CUD_ALT_HC_COMB_SLOTS = 134217728l   //! `cuda_alt` bit 27: a device routed layer's scatter sums its slots itself (`HcCombSlotsCuT`), in place of the routed combine's launch then the scatter's
+let CUD_ALT_QSA_PREP = 268435456l   //! `cuda_alt` bit 28: the token step's indexer store, pool and query prep are one launch (`QsaPrepCuT`), in place of three
+let CUD_ALT_TOK_ROUTER_MMA = 536870912l   //! `cuda_alt` bit 29: a routed layer's token router runs on the f16 product (`TokRouterMmaCuT`), in place of `TokRouterCuT`'s scalar sums
+let CUD_ALT_DN_STEP_WIDE = 131072l   //! `cuda_alt` bit 17: the recurrent step reading a half state eight elements a load (`crd_enc_dn_step`)
 
 //! whether the alternate shape `bit` of `cuda_alt` is asked
 def cud_alt(bit : int64) : bool => (g_env_vulkan.cuda_alt & bit) != 0l
@@ -472,6 +485,19 @@ class CuQsaPool : QsaPoolT {
     }
 }
 
+//! `QsaPoolT` with the pooled keys as FP8 E4M3 bytes beside their halves (`F8`)
+[cuda_dispatch(name = "qsa_pool_f8_cls", grid = "wgs", params = "wgs : int64")]
+class CuQsaPoolF8 : QsaPoolT {
+    override F8 = true
+
+    def override pool_code(v : float) : uint => cvt_ue4m3(abs(v)) | ((float_bits_to_uint(v) >> 31u) << 7u)
+
+    [cuda_kernel(local_size_x = 128, name = "qsa_pool_f8_cls_cuda")]
+    def run {
+        qsa_pool_body()
+    }
+}
+
 [cuda_dispatch(name = "qsa_query_cls", grid = "wgs", params = "wgs : int64")]
 class CuQsaQuery : QsaQueryT {
     [cuda_kernel(local_size_x = 128, name = "qsa_query_cls_cuda")]
@@ -529,6 +555,269 @@ class template QsaScoreWideCuT {
     }
 }
 
+let QSA_SCORE_HEAD_LANES = 4u   //! the neighbour lanes `QsaScoreHeadsCuT` gives a block: a query head each
+
+//! whether an indexer's rows also sit on `QsaScoreHeadsCuT`'s lanes: `QsaScoreWideCuT`'s words, no more heads than a block's lanes
+def qsa_score_heads_fits(hs, prow : int64) : bool => qsa_score_wide_fits(hs, prow) && prow / hs - 1l <= int64(QSA_SCORE_HEAD_LANES)
+
+//! `QsaScoreWideCuT`'s scores with a block's query heads on four neighbour lanes: a lane loads the block's key and dots one
+//! head, the block's first lane sums the heads in head order - the same score to the bit, a thread's chain a quarter as long,
+//! so a step's seen blocks keep four times the warps busy. An invocation a head of a block of a row's capacity
+[ |> template_struct_instance]
+class template QsaScoreHeadsCuT {
+    @ssbo @binding = 0 @role = "read" y4 : array<float4>      //! the projected rows as float4 words: the roped query heads
+    @ssbo @binding = 1 @role = "read" tok : array<uint>       //! the token block as words
+    @ssbo @binding = 2 @role = "read" pool4 : array<uint4>    //! the pooled-key rows, eight halves a word
+    @ssbo @binding = 3 @role = "write" score : array<float>   //! the scores [rows x cap]
+    @kargs pa : GkQsaArgs
+    @template_constant F8 : bool = false   //!< the pooled keys are FP8 E4M3 bytes, sixteen a word: a key is eight words where the halves take sixteen
+
+    //! four FP8 bytes of a word as floats: a convert a pair of bytes
+    def f8x4(u : uint) : float4 {
+        let lo = unpackHalf2x16(cvt_e4m3x2_f16x2(u & 0xFFFFu))
+        let hi = unpackHalf2x16(cvt_e4m3x2_f16x2(u >> 16u))
+        return float4(lo.x, lo.y, hi.x, hi.y)
+    }
+
+    def qsa_score_heads_body {
+        let row_wgs = gl_NumWorkGroups.x / pa.rows
+        let row = gl_WorkGroupID.x / row_wgs
+        let wb = (gl_WorkGroupID.x - row * row_wgs) * (gl_WorkGroupSize.x / QSA_SCORE_HEAD_LANES)
+        let b = wb + gl_LocalInvocationID.x / QSA_SCORE_HEAD_LANES
+        let hh = gl_LocalInvocationID.x % QSA_SCORE_HEAD_LANES
+        let slot = row * pa.cap + b
+        let inrow = row < pa.rows
+        let pos = inrow ? (pa.wtok != 0u ? tok[row * QSA_TOK_WORDS] : pa.pos0 + row) : 0u
+        let nseen = inrow ? (pos + 1u) / pa.ratio : 0u
+        if (wb >= nseen) {
+            return
+        }
+        let seen = b < nseen
+        var acc = 0.0
+        if (seen && hh < pa.nh) {
+            let hb = ((pa.row0 + row) * pa.prow + pa.hs) / 4u + hh * (pa.hs / 4u)
+            let ke = pa.pbase + (pa.treg != 0u ? tok[row * QSA_TOK_WORDS + 3u] / pa.mir_units : 0u) * pa.pstride + b * pa.hs
+            static_if (F8) {   // a word's sixteen elements in the halves stamp's order: eight elements a sum
+                for [unroll] (j in range(QSA_SCORE_KW / 2)) {
+                    let kw = pool4[ke / 16u + uint(j)]
+                    acc += dot4_seq(y4[hb + uint(j) * 4u], f8x4(kw.x)) + dot4_seq(y4[hb + uint(j) * 4u + 1u], f8x4(kw.y))
+                    acc += dot4_seq(y4[hb + uint(j) * 4u + 2u], f8x4(kw.z)) + dot4_seq(y4[hb + uint(j) * 4u + 3u], f8x4(kw.w))
+                }
+            } else {
+                for [unroll] (j in range(QSA_SCORE_KW)) {
+                    let kw = pool4[ke / 8u + uint(j)]
+                    let k0 = float4(unpackHalf2x16(kw.x).x, unpackHalf2x16(kw.x).y, unpackHalf2x16(kw.y).x, unpackHalf2x16(kw.y).y)
+                    let k1 = float4(unpackHalf2x16(kw.z).x, unpackHalf2x16(kw.z).y, unpackHalf2x16(kw.w).x, unpackHalf2x16(kw.w).y)
+                    acc += dot4_seq(y4[hb + uint(j) * 2u], k0) + dot4_seq(y4[hb + uint(j) * 2u + 1u], k1)
+                }
+            }
+            acc = max(acc, 0.0)
+        }
+        let lane = gl_SubgroupInvocationID   // every lane shuffles alike; a block's first lane reads its three neighbours
+        let a1 = subgroupShuffle(acc, (lane + 1u) & 31u)
+        let a2 = subgroupShuffle(acc, (lane + 2u) & 31u)
+        let a3 = subgroupShuffle(acc, (lane + 3u) & 31u)
+        if (seen && hh == 0u) {
+            score[slot] = (((acc + a1) + a2) + a3) * pa.wscale
+        }
+    }
+}
+
+[cuda_dispatch(name = "qsa_score_heads_cls", grid = "wgs", params = "wgs : int64")]
+class CuQsaScoreHeads : QsaScoreHeadsCuT {
+    [cuda_kernel(local_size_x = 256, name = "qsa_score_heads_cls_cuda")]
+    def run {
+        qsa_score_heads_body()
+    }
+}
+
+//! ... over FP8 pooled keys (`F8`)
+[cuda_dispatch(name = "qsa_score_heads_f8_cls", grid = "wgs", params = "wgs : int64")]
+class CuQsaScoreHeadsF8 : QsaScoreHeadsCuT {
+    override F8 = true
+
+    [cuda_kernel(local_size_x = 256, name = "qsa_score_heads_f8_cls_cuda")]
+    def run {
+        qsa_score_heads_body()
+    }
+}
+
+//! the token step's indexer prep as one launch over rows of distinct regions: a row's key workgroup stores its raw key and,
+//! where the row completes a block, pools the block into the FP8 key planes; a workgroup a query head norms and rotates the
+//! head in place - `QsaStoreT`, `QsaPoolT` under `F8` and `QsaQueryT` to the bit. The pool takes the row's own key as it
+//! stores it, a half, and the block's earlier members off the plane: rows of one region would race a row's store against
+//! another's pool, so the stamp serves a step whose rows are each a stream's
+[ |> template_struct_instance]
+class template QsaPrepCuT : GkWgReduce {
+    @ssbo @binding = 0 @role = "readwrite" y : array<float>      //! the projected rows: a row's key, then its query heads
+    @ssbo @binding = 1 @role = "read" tok : array<uint>          //! the token block as words
+    @ssbo @binding = 2 @role = "readwrite" raw : array<float16>  //! the raw-key rows
+    @ssbo @binding = 3 @role = "weight" gain : array<float>      //! the gains of every indexer layer
+    @ssbo @binding = 4 @role = "weight" freq : array<float>      //! the rope's frequency a pair
+    @ssbo @binding = 5 @role = "write" pool : array<float16>     //! the pooled-key rows, the bytes' values
+    @ssbo @binding = 6 @role = "write" pool8 : array<uint8>      //! ... as FP8 E4M3 bytes
+    @kargs pa : GkQsaArgs
+    @workgroup kv : float[128]   //! the normed key or head, for the rotation to pair its dims
+
+    //! `v` normed and rotated at position `rpos`: thread `tid`'s element of the key or head `kv` holds
+    def prep_rope(v : float; tid, rpos : uint) : float {
+        var o = v
+        if (tid < 2u * pa.half) {
+            let lo = tid < pa.half
+            let j = lo ? tid : tid - pa.half
+            let ang = float(rpos) * freq[j]
+            let cs = cos(ang) * pa.mscale
+            let sn = sin(ang) * pa.mscale
+            let v0 = kv[j]
+            let v1 = kv[j + pa.half]
+            o = lo ? v0 * cs - v1 * sn : v0 * sn + v1 * cs
+        }
+        return o
+    }
+
+    def qsa_prep_body {
+        let row_wgs = pa.nh + 1u
+        let row = gl_WorkGroupID.x / row_wgs
+        let role = gl_WorkGroupID.x - row * row_wgs
+        let tid = gl_LocalInvocationID.x
+        let pos = pa.wtok != 0u ? tok[row * QSA_TOK_WORDS] : pa.pos0 + row
+        let reg = pa.treg != 0u ? tok[row * QSA_TOK_WORDS + 3u] / pa.mir_units : 0u
+        if (role == 0u) {
+            let own = float16(y[row * pa.prow + tid])
+            let rb = pa.rbase + reg * pa.rstride
+            raw[rb + pos * pa.hs + tid] = own
+            let done = (pos + 1u) % pa.ratio == 0u
+            let b = pos / pa.ratio
+            let p0 = b * pa.ratio
+            var m = 0.0
+            var c = 0u
+            while (done && c + 1u < pa.ratio) {
+                m += float(raw[rb + (p0 + c) * pa.hs + tid])
+                c++
+            }
+            if (done) {
+                m += float(own)
+            }
+            m = m * (1.0 / float(pa.ratio))
+            var inv = 0.0
+            wg_rms_inv_into(m * m, pa.hs, pa.eps, 0u, inv)
+            let v = m * inv * gain[pa.nbase + tid]
+            kv[tid] = v
+            barrier()
+            if (done) {
+                let o = prep_rope(v, tid, p0)
+                let at = pa.pbase + reg * pa.pstride + b * pa.hs + tid
+                let code = cvt_ue4m3(abs(o)) | ((float_bits_to_uint(o) >> 31u) << 7u)
+                pool8[at] = uint8(code)
+                pool[at] = float16(f8_e4m3_f32(code))
+            }
+        } else {
+            let qb = row * pa.prow + pa.hs + (role - 1u) * pa.hs
+            let q0 = y[qb + tid]
+            var inv = 0.0
+            wg_rms_inv_into(q0 * q0, pa.hs, pa.eps, 0u, inv)
+            let v = q0 * inv * gain[pa.nbase + pa.hs + tid]
+            kv[tid] = v
+            barrier()
+            y[qb + tid] = prep_rope(v, tid, pos)
+        }
+    }
+}
+
+//! `QsaPrepCuT`: the token step's indexer store, FP8 pool and query prep in one launch
+[cuda_dispatch(name = "qsa_prep_cls", grid = "wgs", params = "wgs : int64")]
+class CuQsaPrep : QsaPrepCuT {
+    [cuda_kernel(local_size_x = 128, name = "qsa_prep_cls_cuda")]
+    def run {
+        qsa_prep_body()
+    }
+}
+
+let QSA_SCORE_MMA_KEYS = 128u   //! the blocks a workgroup of `QsaScoreMmaCuT` scores: sixteen a warp
+
+//! the token step's indexer scores over FP8 pooled keys on the f16 product: a warp takes sixteen of a row's blocks against the
+//! row's query heads - eight at most - a k step of sixteen key elements a product. A lane's fragment words are pairs of a key's bytes through
+//! one convert each (`cvt_e4m3x2_f16x2`) - no key element is widened to a float - and pairs of the head's elements rounded to
+//! halves; the lanes that hold a block's head sums add their rectified pairs. A row's launch is `gl_NumWorkGroups / rows`
+//! workgroups, the blocks its context reaches; a workgroup past what its row sees writes nothing. The sums' order is the
+//! product's: a score is the scalar stamps' to a rounding, not bit for bit
+[ |> template_struct_instance]
+class template QsaScoreMmaCuT {
+    @ssbo @binding = 0 @role = "read" y2 : array<float2>      //! the projected rows as float pairs: the roped query heads
+    @ssbo @binding = 1 @role = "read" tok : array<uint>       //! the token block as words
+    @ssbo @binding = 2 @role = "read" pool4 : array<uint4>    //! the pooled-key rows, sixteen FP8 bytes a word
+    @ssbo @binding = 3 @role = "write" score : array<float>   //! the scores [rows x cap]
+    @kargs pa : GkQsaArgs
+
+    //! the pair of bytes lane `t` takes of a key word's eight-byte half `(lo, hi)`: bytes 2t and 2t + 1
+    def key_pair(lo, hi, t : uint) : uint => ((t < 2u ? lo : hi) >> ((t & 1u) * 16u)) & 0xFFFFu
+
+    def qsa_score_mma_body {
+        let row_wgs = gl_NumWorkGroups.x / pa.rows
+        let row = gl_WorkGroupID.x / row_wgs
+        let wb = (gl_WorkGroupID.x - row * row_wgs) * QSA_SCORE_MMA_KEYS
+        let inrow = row < pa.rows
+        let pos = inrow ? (pa.wtok != 0u ? tok[row * QSA_TOK_WORDS] : pa.pos0 + row) : 0u
+        let nseen = inrow ? (pos + 1u) / pa.ratio : 0u
+        if (wb >= nseen) {
+            return
+        }
+        let lane = gl_SubgroupInvocationID
+        let g = lane >> 2u
+        let t = lane & 3u
+        let b0 = wb + (gl_LocalInvocationID.x / 32u) * 16u + g
+        let b1 = b0 + 8u
+        let kreg = pa.pbase + (pa.treg != 0u ? tok[row * QSA_TOK_WORDS + 3u] / pa.mir_units : 0u) * pa.pstride
+        let k0 = (kreg + min(b0, nseen - 1u) * pa.hs) / 16u   // a block past what the row sees reads its last seen block's key: its score is not stored
+        let k1 = (kreg + min(b1, nseen - 1u) * pa.hs) / 16u
+        let qb = (((pa.row0 + row) * pa.prow + pa.hs) + g * pa.hs) / 2u + t
+        var f : coopmatAcc_f32_16x16
+        for [unroll] (ks in range(8)) {
+            let w0 = pool4[k0 + uint(ks)]
+            let w1 = pool4[k1 + uint(ks)]
+            var a : coopmatA_f16_16x16
+            mma_frag_set(a, 0, cvt_e4m3x2_f16x2(key_pair(w0.x, w0.y, t)))
+            mma_frag_set(a, 1, cvt_e4m3x2_f16x2(key_pair(w1.x, w1.y, t)))
+            mma_frag_set(a, 2, cvt_e4m3x2_f16x2(key_pair(w0.z, w0.w, t)))
+            mma_frag_set(a, 3, cvt_e4m3x2_f16x2(key_pair(w1.z, w1.w, t)))
+            var qlo = 0u
+            var qhi = 0u
+            if (g < pa.nh) {
+                qlo = packHalf2x16(y2[qb + uint(ks) * 8u])
+                qhi = packHalf2x16(y2[qb + uint(ks) * 8u + 4u])
+            }
+            var b : coopmatB_f16_16x16
+            mma_frag_set(b, 0, qlo)
+            mma_frag_set(b, 1, qhi)
+            mma_frag_set(b, 2, 0u)
+            mma_frag_set(b, 3, 0u)
+            f = coopmatMulAdd(a, b, f)
+        }
+        let s0 = max(mma_acc_get(f, 0), 0.0) + max(mma_acc_get(f, 1), 0.0)   // block b0's heads 2t and 2t + 1, rectified
+        let s1 = max(mma_acc_get(f, 2), 0.0) + max(mma_acc_get(f, 3), 0.0)   // block b1's
+        let p0 = s0 + subgroupShuffleXor(s0, 1u)   // a block's four lanes hold its eight head columns: pairs, then the pairs' pair
+        let p1 = s1 + subgroupShuffleXor(s1, 1u)
+        let n0 = p0 + subgroupShuffleXor(p0, 2u)
+        let n1 = p1 + subgroupShuffleXor(p1, 2u)
+        if (t == 0u) {
+            if (b0 < nseen) {
+                score[row * pa.cap + b0] = n0 * pa.wscale
+            }
+            if (b1 < nseen) {
+                score[row * pa.cap + b1] = n1 * pa.wscale
+            }
+        }
+    }
+}
+
+[cuda_dispatch(name = "qsa_score_mma_cls", grid = "wgs", params = "wgs : int64")]
+class CuQsaScoreMma : QsaScoreMmaCuT {
+    [cuda_kernel(local_size_x = 256, name = "qsa_score_mma_cls_cuda")]
+    def run {
+        qsa_score_mma_body()
+    }
+}
+
 [cuda_dispatch(name = "qsa_score_wide_cls", grid = "wgs", params = "wgs : int64")]
 class CuQsaScoreWide : QsaScoreWideCuT {
     [cuda_kernel(local_size_x = 256, name = "qsa_score_wide_cls_cuda")]
@@ -572,6 +861,366 @@ class CuQsaSelect : QsaSelectT {
     [cuda_kernel(local_size_x = 256, name = "qsa_select_cls_cuda")]
     def run {
         qsa_select_body()
+    }
+}
+
+//! `QsaSelectT` with its bar found two bits a pass (`PAIRS`)
+[cuda_dispatch(name = "qsa_select_pairs_cls", grid = "wgs", params = "wgs : int64")]
+class CuQsaSelectPairs : QsaSelectT {
+    override PAIRS = true
+
+    [cuda_kernel(local_size_x = 256, name = "qsa_select_pairs_cls_cuda")]
+    def run {
+        qsa_select_body()
+    }
+}
+
+//! `QsaSelectT` with its bar's bin off a histogram, the bar by rank in the bin (`HIST`)
+[cuda_dispatch(name = "qsa_select_hist_cls", grid = "wgs", params = "wgs : int64")]
+class CuQsaSelectHist : QsaSelectT {
+    override PAIRS = true
+    override HIST = true
+
+    [cuda_kernel(local_size_x = 256, name = "qsa_select_hist_cls_cuda")]
+    def run {
+        qsa_select_body()
+    }
+}
+
+let QSA_SELW_WG = 1024u   //! `QsaSelectWideCuT`'s threads a row: two histogram bins a thread
+let QSA_SELW_REG = 8u    //! the scores a thread of it holds in registers: a mask byte's blocks
+
+//! the token step's selection on a workgroup of `QSA_SELW_WG` threads a row, `QsaSelectT`'s masks bit for bit: a thread owns
+//! a mask byte's blocks (a byte a thread up to 8,192 seen blocks, more past them, read off the plane a pass), so a row's
+//! scores sit over four times the subgroups of the 256-thread stamps - a row's selection runs on one SM, and what it waits
+//! on there is subgroups ready to issue. The bar's bin comes off the histogram of the scores' bit patterns
+//! (`QSA_SEL_BINS`, `QSA_SEL_BIN_SHIFT`), the bar by rank among that bin's scores; a bin of more than `QSA_SEL_CAND`
+//! (a row of ties) takes a bit a pass. The ties at the bar are kept in block order: a prefix over the threads. The row's
+//! pick list is written here too, `QsaListT`'s word for word - a thread's kept blocks land past the count the threads ahead
+//! of it kept - so the token step launches no list kernel between its selection and its attention
+[ |> template_struct_instance]
+class template QsaSelectWideCuT {
+    @ssbo @binding = 0 @role = "read" score : array<float>   //! the scores [rows x cap]
+    @ssbo @binding = 1 @role = "read" tok : array<uint>      //! the token block as words
+    @ssbo @binding = 2 @role = "readwrite" mask8 : array<uint8>  //! the masks as bytes: `cap / 8` a row, a block a bit; a thread reads back the bytes it wrote, for its list
+    @ssbo @binding = 3 @role = "write" lst : array<uint>     //! the rows' pick lists, `QsaListT`'s: `lw` words a row
+    @kargs pa : GkQsaArgs
+    @workgroup selh : uint[2048]   //! the histogram
+    @workgroup selc : uint[64]     //! the bar bin's scores
+    @workgroup selx : uint[8]      //! the bar's bin, the scores above it, the bin's count, the scores gathered, the bar, the bin's scores above the bar
+    @workgroup selr : uint[64]     //! a reduction's subgroup partials, two slots: a reduction never writes the slot the last one read
+
+    def selw_bin(bits, top : uint) : uint => min((top - bits) >> QSA_SEL_BIN_SHIFT, QSA_SEL_BINS - 1u)
+
+    //! the set bits of a mask byte
+    def selw_ones(b : uint) : uint {
+        let pairs = b - ((b >> 1u) & 0x55u)
+        let quads = (pairs & 0x33u) + ((pairs >> 2u) & 0x33u)
+        return (quads + (quads >> 4u)) & 0x0Fu
+    }
+
+    //! the workgroup's largest `v`: a subgroup's by shuffles, the subgroups' behind one barrier - each subgroup reduces the partials itself
+    def selw_max_into(v, slot : uint; var top : uint&) {
+        var m = v
+        for [unroll] (k in range(5)) {
+            m = max(m, subgroupShuffleXor(m, 1u << uint(k)))
+        }
+        if (gl_SubgroupInvocationID == 0u) {
+            selr[slot * 32u + gl_SubgroupID] = m
+        }
+        barrier()
+        var g = selr[slot * 32u + gl_SubgroupInvocationID]
+        for [unroll] (k in range(5)) {
+            g = max(g, subgroupShuffleXor(g, 1u << uint(k)))
+        }
+        top = g
+    }
+
+    //! the workgroup's sum of `v`, the same way
+    def selw_sum_into(v, slot : uint; var tot : uint&) {
+        var m = v
+        for [unroll] (k in range(5)) {
+            m += subgroupShuffleXor(m, 1u << uint(k))
+        }
+        if (gl_SubgroupInvocationID == 0u) {
+            selr[slot * 32u + gl_SubgroupID] = m
+        }
+        barrier()
+        var g = selr[slot * 32u + gl_SubgroupInvocationID]
+        for [unroll] (k in range(5)) {
+            g += subgroupShuffleXor(g, 1u << uint(k))
+        }
+        tot = g
+    }
+
+    //! the sum of `v` over the threads ahead of this one: a subgroup's prefix by shuffles, then the subgroups' totals' prefix
+    def selw_prefix_into(v, slot : uint; var cum : uint&) {
+        let lane = gl_SubgroupInvocationID
+        var pre = v
+        for [unroll] (k in range(5)) {
+            let o = subgroupShuffle(pre, (lane - (1u << uint(k))) & 31u)
+            if (lane >= (1u << uint(k))) {
+                pre += o
+            }
+        }
+        if (lane == 31u) {
+            selr[slot * 32u + gl_SubgroupID] = pre
+        }
+        barrier()
+        var wp = selr[slot * 32u + lane]
+        for [unroll] (k in range(5)) {
+            let o = subgroupShuffle(wp, (lane - (1u << uint(k))) & 31u)
+            if (lane >= (1u << uint(k))) {
+                wp += o
+            }
+        }
+        let prior = subgroupShuffle(wp, (gl_SubgroupID - 1u) & 31u)
+        cum = (gl_SubgroupID == 0u ? 0u : prior) + pre - v
+    }
+
+    def qsa_select_wide_body {   // nolint:STYLE037,STYLE038 - the histogram, the rank, the ties' prefix and the mask over one register set
+        let row = gl_WorkGroupID.x
+        let tid = gl_LocalInvocationID.x
+        let pos = pa.wtok != 0u ? tok[row * QSA_TOK_WORDS] : pa.pos0 + row
+        let seen = (pos + 1u) / pa.ratio
+        let whole = seen <= pa.keep
+        let own_bytes = max((seen + 8u * QSA_SELW_WG - 1u) / (8u * QSA_SELW_WG), 1u)
+        let b0 = tid * own_bytes * 8u
+        let sb = row * pa.cap + b0
+        let mine = b0 < seen ? min(own_bytes * 8u, seen - b0) : 0u
+        var sc : uint[8]
+        for [unroll] (z in range(8)) {
+            sc[z] = 0u
+            if (!whole && uint(z) < mine) {
+                sc[z] = float_bits_to_uint(score[sb + uint(z)])
+            }
+        }
+        var bar = 0u
+        var need = 0u
+        var before = 0u
+        if (!whole) {   // a row that keeps every seen block searches no bar: every thread of the workgroup takes this branch alike
+            var mxb = 0u
+            for [unroll] (z in range(8)) {
+                mxb = max(mxb, sc[z])   // an empty slot holds 0, under every score
+            }
+            var i0 = QSA_SELW_REG
+            while (i0 < mine) {
+                mxb = max(mxb, float_bits_to_uint(score[sb + i0]))
+                i0++
+            }
+            selh[tid] = 0u
+            selh[tid + QSA_SELW_WG] = 0u
+            if (tid == 0u) {
+                selx[3] = 0u
+            }
+            var top = 0u
+            selw_max_into(mxb, 0u, top)
+            for [unroll] (z in range(8)) {
+                if (uint(z) < mine) {
+                    let _h = atomicAdd(selh[selw_bin(sc[z], top)], 1u)
+                }
+            }
+            var i1 = QSA_SELW_REG
+            while (i1 < mine) {
+                let _h = atomicAdd(selh[selw_bin(float_bits_to_uint(score[sb + i1]), top)], 1u)
+                i1++
+            }
+            barrier()
+            let own0 = selh[tid * 2u]   // thread t owns two bins, thread 0 the two of the largest scores
+            let own1 = selh[tid * 2u + 1u]
+            var ahead = 0u
+            selw_prefix_into(own0 + own1, 1u, ahead)
+            if (ahead < pa.keep && ahead + own0 >= pa.keep) {
+                selx[0] = tid * 2u
+                selx[1] = ahead
+                selx[2] = own0
+            } elif (ahead + own0 < pa.keep && ahead + own0 + own1 >= pa.keep) {
+                selx[0] = tid * 2u + 1u
+                selx[1] = ahead + own0
+                selx[2] = own1
+            }
+            barrier()
+            let xbin = selx[0]
+            let xcount = selx[2]
+            if (xcount <= QSA_SEL_CAND) {   // every thread reads the one count: the branch is the workgroup's
+                for [unroll] (z in range(8)) {
+                    if (uint(z) < mine && selw_bin(sc[z], top) == xbin) {
+                        selc[atomicAdd(selx[3], 1u)] = sc[z]
+                    }
+                }
+                var i3 = QSA_SELW_REG
+                while (i3 < mine) {
+                    let k = float_bits_to_uint(score[sb + i3])
+                    if (selw_bin(k, top) == xbin) {
+                        selc[atomicAdd(selx[3], 1u)] = k
+                    }
+                    i3++
+                }
+                barrier()
+                let bar_rank = pa.keep - selx[1]
+                if (tid < xcount) {
+                    let v = selc[tid]
+                    var gt = 0u
+                    var ge = 0u
+                    for [unroll] (q in range(64)) {
+                        if (uint(q) < xcount) {
+                            gt += selc[q] > v ? 1u : 0u
+                            ge += selc[q] >= v ? 1u : 0u
+                        }
+                    }
+                    if (gt < bar_rank && bar_rank <= ge) {
+                        selx[4] = v
+                        selx[5] = gt
+                    }
+                }
+                barrier()
+                bar = selx[4]
+                need = pa.keep - (selx[1] + selx[5])
+            } else {
+                var bit = 32u
+                while (bit > 0u) {
+                    bit--
+                    let cand = bar | (1u << bit)
+                    var c = 0u
+                    for [unroll] (z in range(8)) {
+                        c += uint(z) < mine && sc[z] >= cand ? 1u : 0u
+                    }
+                    var i4 = QSA_SELW_REG
+                    while (i4 < mine) {
+                        c += float_bits_to_uint(score[sb + i4]) >= cand ? 1u : 0u
+                        i4++
+                    }
+                    var tot = 0u
+                    selw_sum_into(c, bit & 1u, tot)
+                    if (tot >= pa.keep) {
+                        bar = cand
+                    }
+                }
+                var above = 0u
+                for [unroll] (z in range(8)) {
+                    above += uint(z) < mine && sc[z] > bar ? 1u : 0u
+                }
+                var i5 = QSA_SELW_REG
+                while (i5 < mine) {
+                    above += float_bits_to_uint(score[sb + i5]) > bar ? 1u : 0u
+                    i5++
+                }
+                var atot = 0u
+                selw_sum_into(above, 1u, atot)
+                need = pa.keep - min(atot, pa.keep)
+            }
+            var ties = 0u
+            for [unroll] (z in range(8)) {
+                ties += uint(z) < mine && sc[z] == bar ? 1u : 0u
+            }
+            var i6 = QSA_SELW_REG
+            while (i6 < mine) {
+                ties += float_bits_to_uint(score[sb + i6]) == bar ? 1u : 0u
+                i6++
+            }
+            selw_prefix_into(ties, 0u, before)
+        }
+        let mb = (pa.row0 + row) * (pa.cap / 8u)
+        var first = 0u
+        for [unroll] (z in range(8)) {
+            if (uint(z) < mine) {
+                var on = whole || sc[z] > bar
+                if (!whole && sc[z] == bar) {
+                    on = before < need
+                    before++
+                }
+                if (on) {
+                    first = first | (1u << uint(z))
+                }
+            }
+        }
+        mask8[mb + tid * own_bytes] = uint8(first)
+        var wi = 1u
+        while (wi < own_bytes) {
+            var byte = 0u
+            var k2 = 0u
+            while (k2 < 8u) {
+                let bi = wi * 8u + k2
+                if (bi < mine) {
+                    let k = float_bits_to_uint(score[sb + bi])
+                    var on = whole || k > bar
+                    if (!whole && k == bar) {
+                        on = before < need
+                        before++
+                    }
+                    if (on) {
+                        byte = byte | (1u << k2)
+                    }
+                }
+                k2++
+            }
+            mask8[mb + tid * own_bytes + wi] = uint8(byte)
+            wi++
+        }
+        var rest = own_bytes * QSA_SELW_WG + tid
+        while (rest < pa.cap / 8u) {
+            mask8[mb + rest] = 0u8
+            rest += QSA_SELW_WG
+        }
+        var kept = selw_ones(first)
+        var wc = 1u
+        while (wc < own_bytes) {
+            kept += selw_ones(uint(mask8[mb + tid * own_bytes + wc]))
+            wc++
+        }
+        var at = 0u
+        selw_prefix_into(kept, 1u, at)
+        let lb = (pa.row0 + row) * pa.lw
+        var wl = 0u
+        while (wl < own_bytes) {
+            let bits = wl == 0u ? first : uint(mask8[mb + tid * own_bytes + wl])
+            for [unroll] (z in range(8)) {
+                if (((bits >> uint(z)) & 1u) != 0u) {
+                    if (at < pa.keep) {
+                        lst[lb + 1u + at] = b0 + wl * 8u + uint(z)
+                    }
+                    at++
+                }
+            }
+            wl++
+        }
+        if (tid == 0u) {
+            let total = min(seen, pa.keep)
+            let tail = (pos + 1u) % pa.ratio != 0u
+            if (tail) {
+                lst[lb + 1u + total] = seen   // the block the row has not finished: its cells always attend
+            }
+            lst[lb] = total + (tail ? 1u : 0u)
+        }
+    }
+}
+
+[cuda_dispatch(name = "qsa_select_wide_cls", grid = "wgs", params = "wgs : int64")]
+class CuQsaSelectWide : QsaSelectWideCuT {
+    [cuda_kernel(local_size_x = 1024, name = "qsa_select_wide_cls_cuda")]
+    def run {
+        qsa_select_wide_body()
+    }
+}
+
+//! true where `QsaSelectWideCuT` serves a score plane of `cap` blocks a row: its threads' mask bytes tile the row
+def qsa_select_wide_fits(cap : int64) : bool => cap % int64(8u * QSA_SELW_WG) == 0l
+
+//! the token rows' masks and pick lists [score, tok, mask, list] in one launch where the 1,024-thread stamp serves the plane; false, nothing launched, where it does not
+def cud_qsa_select_list_enc(var s : void?; bufs : uint64 const[4]; var pc : GkQsaArgs; wgs : int64) : bool {
+    return false if (!(cud_alt(CUD_ALT_QSA_SELECT_WIDE) && qsa_select_wide_fits(int64(pc.cap)) && ensure_qsa_select_wide_cls()))
+    enc_qsa_select_wide_cls(s, bufs, pc, wgs)
+    return true
+}
+
+//! the rows' masks off their scores on the stamp the lab bits name
+def cud_qsa_select_enc(var s : void?; bufs : uint64 const[3]; var pc : GkQsaArgs; wgs : int64) {
+    if (cud_alt(CUD_ALT_QSA_SELECT_PAIRS) && cud_alt(CUD_ALT_QSA_SELECT_HIST)) {
+        enc_qsa_select_hist_cls(s, bufs, pc, wgs)
+    } elif (cud_alt(CUD_ALT_QSA_SELECT_PAIRS)) {
+        enc_qsa_select_pairs_cls(s, bufs, pc, wgs)
+    } else {
+        enc_qsa_select_cls(s, bufs, pc, wgs)
     }
 }
 
@@ -7649,8 +8298,239 @@ class CuRouterGemvHalf : RouterGemvT {
     }
 }
 
+let TOK_ROUTER_ROWS = 16u   //! the token rows `TokRouterCuT` takes a launch
+
+//! A token step's router GEMV for a card with more warps than weight rows: row e's logits for the step's token rows (nine to
+//! `TOK_ROUTER_ROWS`), a workgroup of `LANES` a row. A thread takes a word pair of the row a pass and dots it against every
+//! token row, the column sums in registers: two passes of a 2048-wide row at 512 threads, where `GkRouterGemv`'s 256 threads
+//! each walk four words a column at a time - a chain that leaves most of the card's warps idle. The block size follows the rows
+//! and the card (`tok_router_lanes`): every row resident at once. `XHALF` rounds x to a half ahead of the product (a routed
+//! layer's router); without it x reads whole (the indexer projection). A column past the last reads it again and stores nothing
+[ |> template_struct_instance]
+class template TokRouterCuT {
+    @ssbo @binding = 0 @role = "weight" w : array<uint>         //! the rows as f16 pairs, row-major [ne x dim] a layer
+    @ssbo @binding = 1 @role = "read" x : array<float>          //! the token rows [rows x dim]
+    @ssbo @binding = 2 @role = "write" logits : array<float>    //! [rows x ne] from `obase`
+    @kargs pa : GkRouterArgs
+    @workgroup part : float[512]   //! a subgroup's column sums at `sg * 16`
+    @template_constant XHALF : bool = false
+    @template_constant LANES : uint = 512u   //!< the threads a row: the stamp's block size
+
+    def xr(i : uint) : float {
+        static_if (XHALF) {
+            return float(half_sat(x[i]))
+        } else {
+            return x[i]
+        }
+    }
+
+    def tok_router_body {
+        let e = gl_WorkGroupID.x
+        let tid = gl_LocalInvocationID.x
+        let nct = clamp(pa.ncols, 1u, TOK_ROUTER_ROWS)
+        let nw = pa.dim / 2u
+        let wb = (pa.woff + e * pa.dim) / 2u
+        var acc : float[16]
+        for [unroll_full] (c in range(16)) {
+            acc[c] = 0.0
+        }
+        var i = tid
+        while (i < nw) {
+            let wv = unpackHalf2x16(w[wb + i])
+            for [unroll_full] (c in range(16)) {
+                let xb = min(uint(c), nct - 1u) * pa.dim + 2u * i
+                acc[c] += wv.x * xr(xb) + wv.y * xr(xb + 1u)
+            }
+            i += LANES
+        }
+        for [unroll_full] (c in range(16)) {
+            let ss = gk_subgroup_add(acc[c])
+            if (gl_SubgroupInvocationID == 0u) {
+                part[gl_SubgroupID * 16u + uint(c)] = ss
+            }
+        }
+        barrier()
+        if (tid < nct) {   // thread c sums column c over the subgroups
+            var tot = 0.0
+            var sg = 0u
+            while (sg < gl_NumSubgroups) {
+                tot += part[sg * 16u + tid]
+                sg++
+            }
+            logits[pa.obase + tid * pa.ne + e] = tot
+        }
+    }
+}
+
+let TOK_ROUTER_MMA_ROWS = 16u   //! the weight rows a workgroup of `TokRouterMmaCuT` takes: a product's rows
+
+//! The token step's router GEMV on the f16 product: a workgroup takes sixteen weight rows against the step's sixteen token
+//! rows, its eight subgroups an eighth of the row width each, a k step of sixteen elements a product. A lane's fragment words
+//! are the rows' f16 pairs as the plane holds them and pairs of the token rows' elements rounded to halves - saturated, the
+//! `XHALF` stamps' rounding - so no weight element is widened to a float; the subgroups' partial tiles meet in shared memory and
+//! the first subgroup sums them in k order. `TokRouterCuT` spends two loads and two multiply-adds a weight pair a token row,
+//! and that instruction count is its time: 257 rows of 2048 are a megabyte. The row width is whole 512s; a column past the
+//! last reads it again and stores nothing
+[ |> template_struct_instance]
+class template TokRouterMmaCuT {
+    @ssbo @binding = 0 @role = "weight" w : array<uint>         //! the rows as f16 pairs, row-major [ne x dim] a layer
+    @ssbo @binding = 1 @role = "read" x2 : array<float2>        //! the token rows [rows x dim], a pair an element
+    @ssbo @binding = 2 @role = "write" logits : array<float>    //! [rows x ne] from `obase`
+    @kargs pa : GkRouterArgs
+    @workgroup part : float[2048]   //! the subgroups' tiles, [subgroup][lane][element]
+
+    //! a pair of token-row elements as the product's word: halves, saturated
+    def x_pair(i : uint) : uint => packHalf2x16(clamp(x2[i], float2(-65504.0), float2(65504.0)))
+
+    def tok_router_mma_body {
+        let tid = gl_LocalInvocationID.x
+        let lane = gl_SubgroupInvocationID
+        let g = lane >> 2u
+        let t = lane & 3u
+        let nct = clamp(pa.ncols, 1u, TOK_ROUTER_ROWS)
+        let row0 = gl_WorkGroupID.x * TOK_ROUTER_MMA_ROWS
+        let wa = (pa.woff + min(row0 + g, pa.ne - 1u) * pa.dim) / 2u        // the lane's two weight rows, in words
+        let wb = (pa.woff + min(row0 + g + 8u, pa.ne - 1u) * pa.dim) / 2u
+        let xa = min(g, nct - 1u) * (pa.dim / 2u)                           // ... and its two token rows
+        let xb = min(g + 8u, nct - 1u) * (pa.dim / 2u)
+        let sg_ksteps = pa.dim / 128u
+        var f : coopmatAcc_f32_16x16
+        var st = gl_SubgroupID * sg_ksteps
+        let last = st + sg_ksteps
+        while (st < last) {
+            var aw, bw : uint[16]   // four steps' words loaded ahead of their products: sixteen loads in flight, where a load a product waits each out
+            for [unroll] (u in range(4)) {
+                let kw = (st + uint(u)) * 8u + t   // the lane's pair of the step's low half; its high half's is four words on
+                aw[u * 4] = w[wa + kw]
+                aw[u * 4 + 1] = w[wb + kw]
+                aw[u * 4 + 2] = w[wa + kw + 4u]
+                aw[u * 4 + 3] = w[wb + kw + 4u]
+                bw[u * 4] = x_pair(xa + kw)
+                bw[u * 4 + 1] = x_pair(xa + kw + 4u)
+                bw[u * 4 + 2] = x_pair(xb + kw)
+                bw[u * 4 + 3] = x_pair(xb + kw + 4u)
+            }
+            for [unroll] (u in range(4)) {
+                var a : coopmatA_f16_16x16
+                var b : coopmatB_f16_16x16
+                for [unroll] (q in range(4)) {
+                    mma_frag_set(a, q, aw[u * 4 + q])
+                    mma_frag_set(b, q, bw[u * 4 + q])
+                }
+                f = coopmatMulAdd(a, b, f)
+            }
+            st += 4u
+        }
+        for [unroll] (k in range(8)) {
+            part[tid * 8u + uint(k)] = mma_acc_get(f, k)
+        }
+        barrier()
+        if (gl_SubgroupID == 0u) {
+            for [unroll] (k in range(8)) {
+                var tot = 0.0
+                for [unroll] (sg in range(8)) {
+                    tot += part[(uint(sg) * 32u + lane) * 8u + uint(k)]
+                }
+                let e = row0 + mma_acc_row(lane, k)
+                let c = mma_acc_col(lane, k)
+                if (e < pa.ne && c < nct) {
+                    logits[pa.obase + c * pa.ne + e] = tot
+                }
+            }
+        }
+    }
+}
+
+[cuda_dispatch(name = "tok_router_mma_cls", grid = "wgs", params = "wgs : int64")]
+class CuTokRouterMma : TokRouterMmaCuT {
+    [cuda_kernel(local_size_x = 256, name = "tok_router_mma_cls_cuda")]
+    def run {
+        tok_router_mma_body()
+    }
+}
+
+//! a routed layer's token router on `TokRouterCuT`: x rounded to a half
+[cuda_dispatch(name = "tok_router_half_cls", grid = "ne", params = "ne : int64")]
+class CuTokRouterHalf : TokRouterCuT {
+    override XHALF = true
+
+    [cuda_kernel(local_size_x = 512, name = "tok_router_half_cls_cuda")]
+    def run {
+        tok_router_body()
+    }
+}
+
+//! ... at 256 threads a row
+[cuda_dispatch(name = "tok_router_half_256_cls", grid = "ne", params = "ne : int64")]
+class CuTokRouterHalf256 : TokRouterCuT {
+    override XHALF = true
+    override LANES = 256u
+
+    [cuda_kernel(local_size_x = 256, name = "tok_router_half_256_cls_cuda")]
+    def run {
+        tok_router_body()
+    }
+}
+
+//! ... and the stamps that read x whole: a token step's indexer projection
+[cuda_dispatch(name = "tok_router_cls", grid = "ne", params = "ne : int64")]
+class CuTokRouter : TokRouterCuT {
+    [cuda_kernel(local_size_x = 512, name = "tok_router_cls_cuda")]
+    def run {
+        tok_router_body()
+    }
+}
+
+[cuda_dispatch(name = "tok_router_256_cls", grid = "ne", params = "ne : int64")]
+class CuTokRouter256 : TokRouterCuT {
+    override LANES = 256u
+
+    [cuda_kernel(local_size_x = 256, name = "tok_router_256_cls_cuda")]
+    def run {
+        tok_router_body()
+    }
+}
+
+let private TOK_ROUTER_SM_THREADS = 2048u   //! twice the threads of `TokRouterCuT` an SM holds at once: the rows of two waves
+
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC_QSA.md#cuda-token-step-shapes")]
+def tok_router_lanes(ne : uint) : uint => ne * 512u <= uint(g_cud.sm_count) * TOK_ROUTER_SM_THREADS ? 512u : 256u
+
+//! whether `TokRouterMmaCuT` serves a token router dispatch: a row width of whole 512s, four k steps a subgroup's turn
+def tok_router_mma_takes(pc : GkRouterArgs) : bool => cud_alt(CUD_ALT_TOK_ROUTER_MMA) && pc.dim % 512u == 0u && ensure_tok_router_mma_cls()
+
+//! the token router's launch over [w, x, logits]: the f16 product where it serves, else `TokRouterCuT` on the stamp of `half` and the rows' block size
+def tok_router_enc(half : bool; var s : void?; bufs : uint64 const[3]; var pc : GkRouterArgs; ne : int64) {
+    if (half && tok_router_mma_takes(pc)) {   // the product rounds the token rows to halves, as only the half stamps do: a whole-x caller stays on `TokRouterCuT`
+        enc_tok_router_mma_cls(s, bufs, pc, int64((pc.ne + TOK_ROUTER_MMA_ROWS - 1u) / TOK_ROUTER_MMA_ROWS))
+        return
+    }
+    let wide = tok_router_lanes(pc.ne) == 512u
+    if (half) {
+        if (wide) {
+            enc_tok_router_half_cls(s, bufs, pc, ne)
+        } else {
+            enc_tok_router_half_256_cls(s, bufs, pc, ne)
+        }
+    } elif (wide) {
+        enc_tok_router_cls(s, bufs, pc, ne)
+    } else {
+        enc_tok_router_256_cls(s, bufs, pc, ne)
+    }
+}
+
+//! whether a router dispatch is `TokRouterCuT`'s: nine to sixteen token rows a row width apart, f16 pairs on their word grid, plain logits
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC_QSA.md#cuda-token-step-shapes")]
+def tok_router_takes(pc : GkRouterArgs) : bool =>
+    (cud_alt(CUD_ALT_TOK_ROUTER) && pc.ncols > GEMV_COL_TILE && pc.ncols <= TOK_ROUTER_ROWS && pc.norm_on == 0u && pc.ne_split == 0u
+        && pc.hasb == 0u && pc.yscale == 0.0 && pc.col0 == 0u && (pc.xs == 0u || pc.xs == pc.dim) && gk_half_pairs(int64(pc.dim), int64(pc.woff)))
+
 [arch(at="../ARCHITECTURE_GPU_VULKAN_NROW.md#nrow-col-tiles")]
 def cud_router_half_enc_cols(var s : void?; bufs : uint64 const[4]; var pc : GkRouterArgs; ne : int64) {
+    if (tok_router_takes(pc)) {
+        tok_router_enc(true, s, fixed_array(bufs[0], bufs[1], bufs[2]), pc, ne)
+        return
+    }
     each_col_tile(pc, max(pc.ncols, 1u), GEMV_COL_TILE) $ {
         enc_router_gemv_half_cls(s, bufs, pc, ne)
     }
@@ -8869,6 +9749,79 @@ class CuHcCombine : GkHcCombine {
     }
 }
 
+struct HcCombSlotsArgs {
+    dim : uint       //! a stream's width
+    hc : uint        //! the residual streams
+    k : uint         //! the slots a row; 0 = no routed sum, the block output row alone is scattered
+    rows : uint
+    sh_on : uint     //! the shared expert's row joins the routed sum at its gate
+    gated : uint     //! ... the gate: the sigmoid of the router logit at the row's last column (0 = the shared row at unit weight)
+    lstride : uint   //! the logits row stride (elements)
+}
+
+//! a routed layer's scatter with the routed combine inside it, on a step whose experts all ride the device: a thread a
+//! (row, element) sums the row's k slots' down rows under their weights - `GkMoeCombine`'s sum off the window, four loads in
+//! flight, the slot map the identity - adds the shared expert's row at its gate, and lands the sum in every stream under the
+//! stream's scatter weight. `GkMoeCombine` then `GkHcCombine` to the bit, as one launch over a quarter of the scatter's
+//! workgroups: the sum is taken once an element, where the scatter reads it once a stream. With no slots it is the plain
+//! scatter of a block output row on the same quarter of the workgroups
+[ |> template_struct_instance]
+class template HcCombSlotsCuT {
+    @ssbo @binding = 0 @role = "readwrite" res : array<float>   //! the wide residual [rows x hc x dim], updated in place
+    @ssbo @binding = 1 @role = "read" outr : array<float>       //! the shared expert's rows [rows x dim]
+    @ssbo @binding = 2 @role = "read" inj : array<float>        //! the site's hc scatter logits [rows x hc]
+    @ssbo @binding = 3 @role = "read" slot_w : array<float>     //! the slots' routing weights [rows x k]
+    @ssbo @binding = 4 @role = "read" down_rows : array<float>  //! the slots' down rows [rows x k x dim]
+    @ssbo @binding = 5 @role = "read" logits : array<float>     //! the router logits rows, read under `gated`
+    @kargs pa : HcCombSlotsArgs
+
+    def hc_comb_slots_body {
+        let g = gl_GlobalInvocationID.x
+        if (g < pa.rows * pa.dim) {
+            let r = g / pa.dim
+            let i = g - r * pa.dim
+            let n = pa.dim
+            let wb = r * pa.k
+            var acc = 0.0
+            var j = 0u
+            while (j + 4u <= pa.k) {
+                let d0 = down_rows[(wb + j) * n + i]
+                let d1 = down_rows[(wb + j + 1u) * n + i]
+                let d2 = down_rows[(wb + j + 2u) * n + i]
+                let d3 = down_rows[(wb + j + 3u) * n + i]
+                acc += slot_w[wb + j] * d0
+                acc += slot_w[wb + j + 1u] * d1
+                acc += slot_w[wb + j + 2u] * d2
+                acc += slot_w[wb + j + 3u] * d3
+                j += 4u
+            }
+            while (j < pa.k) {
+                acc += slot_w[wb + j] * down_rows[(wb + j) * n + i]
+                j++
+            }
+            var v = outr[r * n + i]   // no slots: the block output row as it stands (a head's, a dense FFN's)
+            if (pa.k != 0u) {
+                let gt = pa.gated != 0u ? sigmoid_f32(logits[r * pa.lstride + pa.lstride - 1u]) : 1.0
+                v = acc + (pa.sh_on != 0u ? v * gt : 0.0)
+            }
+            var c = 0u
+            while (c < pa.hc) {
+                let w = 2.0 / (1.0 + exp(-inj[r * pa.hc + c] / float(pa.hc)))
+                res[(r * pa.hc + c) * n + i] += v * w
+                c++
+            }
+        }
+    }
+}
+
+[cuda_dispatch(name = "hc_comb_slots_cls", grid = "wgs", params = "wgs : int64")]
+class CuHcCombSlots : HcCombSlotsCuT {
+    [cuda_kernel(local_size_x = 256, name = "hc_comb_slots_cls_cuda")]
+    def run {
+        hc_comb_slots_body()
+    }
+}
+
 //! the n-gram side input's gate on the discrete homes' ring (`PleGateRingT`)
 [cuda_dispatch(name = "ple_gate_cls", grid = "wgs", params = "wgs : int64")]
 class CuPleGate : PleGateRingT {
@@ -8985,6 +9938,19 @@ class CuDnStepSigHoldSt16 : DnStepFusedT {
     override ZSIG = true
 
     [cuda_kernel(local_size_x = 256, name = "dn_step_sig_hold_st16_cls_cuda")]
+    def run {
+        dn_step_body()
+    }
+}
+
+//! the sigmoid stamp over a half state read and written eight elements a load (`DnStepFusedT` under `WIDE`)
+[cuda_dispatch(name = "dn_step_sig_wide_st16_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class CuDnStepSigWideSt16 : DnStepFusedT {
+    typedef StateT = uint4
+    override ZSIG = true
+    override WIDE = true
+
+    [cuda_kernel(local_size_x = 256, name = "dn_step_sig_wide_st16_cls_cuda")]
     def run {
         dn_step_body()
     }

@@ -4812,14 +4812,8 @@ def private hct_rms(x : array<float>; xo : int; w : array<float>; wo : int; n : 
 }
 
 //! the scatter's CPU form: res_c += out x 2 sigmoid(inj_c / hc), `out` the block row, or under `moe` the routed sum plus the shared row at `g`
-def private hct_comb_ref(res : array<float>; outr, inj, acc : array<float>; moe, sh : bool; g : float) : array<float> {
-    var r := res
-    let v <- [for (i in range(HCT_DIM)); moe ? acc[i] + (sh ? outr[i] * g : 0.0) : outr[i]]
-    unsafe {
-        hc_combine(addr(r[0]), addr(v[0]), addr(inj[0]), int64(HCT_DIM), int64(HCT_HC))
-    }
-    return <- r
-}
+def private hct_comb_ref(res : array<float>; outr, inj, acc : array<float>; moe, sh : bool; g : float) : array<float>
+    => <- hc_comb_ref(res, outr, inj, acc, 0, 0, 0, 0, HCT_DIM, HCT_HC, moe, sh, g)
 
 [test(description = "The hyper-connection seams match their CPU forms within 2e-3: grouped rms with a per-stream gamma at a site offset, silu(lo / hc) Q8_0 requant within a quant step and its Q8_K superblock form against the Q8_0 stamp's bytes as the control, the gated stream mean, and the scatter on its four flag paths")]
 def test_vkd_hc_seams(t0 : T?) {
@@ -5830,6 +5824,7 @@ let private QST_BLOCKS = QST_SEQ / QST_RATIO + 1   //! ... and its pooled blocks
 let private QST_EPS = 1e-6
 let private QST_THETA = 10000.0
 let private QST_MSCALE = 1.1  //! off 1, so a dropped magnitude scale reds
+let private QST_KEY = QsaKeyShape(hs = QST_HS, nh = QST_NH, ratio = QST_RATIO, half = QST_HALF, eps = QST_EPS, mscale = QST_MSCALE)
 //! the indexer cells' bar: a stored half sits within 2^-11 of its value on either side, and the device's reordered f32 sums
 //! and its sin / cos at angles to 4000 rad sit far under that; 2e-3 of the larger magnitude floored at 1 holds both
 let private QST_BAR = BAR_APPROX
@@ -5887,61 +5882,17 @@ def private qst_halves_off(got, kept : array<uint16>; base : int; rows : array<i
 //! The indexer's rms norm and rope over `QST_HS` elements of `v` from `at`, in place: the CPU oracle's `rms_batch` then
 //! `rope_scaled_neox_part` (`dasllama_qsa.das`) at a unit position scale, the gain row at `go`, the rotation at `pos`
 def private qst_norm_rope(var v : array<float>; at : int; gain : array<float>; go, pos : int; freq : array<float>) {
-    var ss = 0.0
-    for (d in range(QST_HS)) {
-        ss += v[at + d] * v[at + d]
-    }
-    ss /= float(QST_HS)
-    ss += QST_EPS
-    ss = 1.0 / sqrt(ss)
-    for (d in range(QST_HS)) {
-        v[at + d] = gain[go + d] * (v[at + d] * ss)
-    }
-    let posf = float(pos)
-    for (j in range(QST_HALF)) {
-        let angle = posf * freq[j]
-        let fcr = cos(angle) * QST_MSCALE
-        let fci = sin(angle) * QST_MSCALE
-        let v0 = v[at + j]
-        let v1 = v[at + j + QST_HALF]
-        v[at + j] = v0 * fcr - v1 * fci
-        v[at + j + QST_HALF] = v0 * fci + v1 * fcr
-    }
+    qsa_key_norm_rope(v, at, gain, go, pos, freq, QST_KEY)
 }
 
 //! the projections' CPU form: row `r`'s output `o` the dot of the slot's weight row `o` (from `wbase`) with the row's input
-def private qst_proj_ref(x, w : array<float>; rows, dim, wbase : int) : array<float> {
-    var y : array<float>
-    y |> resize(rows * QST_PROW)
-    for (r in range(rows)) {
-        for (o in range(QST_PROW)) {
-            var acc = 0.0
-            for (i in range(dim)) {
-                acc += w[wbase + o * dim + i] * x[r * dim + i]
-            }
-            y[r * QST_PROW + o] = acc
-        }
-    }
-    return <- y
-}
+def private qst_proj_ref(x, w : array<float>; rows, dim, wbase : int) : array<float>
+    => <- qsa_proj_ref(x, w, rows, dim, wbase, QST_PROW)
 
 //! block `b`'s pooled key off the raw-key halves from `rbase` - the CPU oracle's `qsa_pool_block`, rounded to half - rotated at
 //! `rot_pos`: the block's first position, or another for the control
-def private qst_pool_ref(raw : array<uint16>; rbase, b : int; gain : array<float>; nbase : int; freq : array<float>; rot_pos : int) : array<float> {
-    var kp : array<float>
-    kp |> resize(QST_HS)
-    for (m in range(QST_RATIO)) {
-        for (d in range(QST_HS)) {
-            kp[d] += f16_to_f32(uint(raw[rbase + (b * QST_RATIO + m) * QST_HS + d]))
-        }
-    }
-    let inv = 1.0 / float(QST_RATIO)
-    for (d in range(QST_HS)) {
-        kp[d] *= inv
-    }
-    qst_norm_rope(kp, 0, gain, nbase, rot_pos, freq)
-    return <- [for (v in kp); qst_half(v)]
-}
+def private qst_pool_ref(raw : array<uint16>; rbase, b : int; gain : array<float>; nbase : int; freq : array<float>; rot_pos : int) : array<float>
+    => <- qsa_pool_ref(raw, rbase, b, gain, nbase, freq, rot_pos, QST_KEY)
 
 //! the pooled keys of the blocks `done` (`qst_pool_ref`), back to back, rotated at their first positions or at `rot0` when set
 def private qst_pools_ref(raw : array<uint16>; rbase : int; done : array<int>; gain : array<float>; nbase : int; freq : array<float>; rot0 : bool) : array<float> {
@@ -5953,15 +5904,8 @@ def private qst_pools_ref(raw : array<uint16>; rbase : int; done : array<int>; g
 }
 
 //! the queries' CPU form over the projected rows `y`: each head of row `r` normed under the query gain and rotated at `pos[r]`
-def private qst_query_ref(y : array<float>; pos : array<int>; gain : array<float>; nbase : int; freq : array<float>) : array<float> {
-    var q := y
-    for (r, p in range(length(pos)), pos) {
-        for (h in range(QST_NH)) {
-            qst_norm_rope(q, r * QST_PROW + QST_HS + h * QST_HS, gain, nbase + QST_HS, p, freq)
-        }
-    }
-    return <- q
-}
+def private qst_query_ref(y : array<float>; pos : array<int>; gain : array<float>; nbase : int; freq : array<float>) : array<float>
+    => <- qsa_query_ref(y, pos, gain, nbase, freq, QST_KEY)
 
 //! the scores' CPU form, `qsa_pick`'s: a seen block the heads' rectified dots with its pooled key from `pbase`, summed and
 //! scaled; -1 for a block the row does not see whole
@@ -5995,36 +5939,8 @@ def private qst_cols(sc : array<float>; rows, wide : int) : array<float> => <- [
 
 //! the picks' CPU form, `qsa_pick`'s: every seen block while there are no more than `keep`, else the `keep` best - a higher
 //! score first, the lower block among equals - a bit a block, `cap / 32` words a row
-def private qst_select_ref(sc : array<float>; pos : array<int>; keep : int; cap : int = QST_CAP) : array<uint> {
-    let words = cap / 32
-    var mask : array<uint>
-    mask |> resize(length(pos) * words)
-    for (r, p in range(length(pos)), pos) {
-        let seen = (p + 1) / QST_RATIO
-        let whole = seen <= keep
-        var bar = 0.0
-        var at_bar = 0
-        if (!whole) {
-            var vals <- [for (b in range(seen)); sc[r * cap + b]]
-            sort(vals)
-            bar = vals[seen - keep]
-            at_bar = keep - length([for (b in range(seen)); b; where sc[r * cap + b] > bar])
-            delete vals
-        }
-        for (b in range(seen)) {
-            let s = sc[r * cap + b]
-            var take = whole || s > bar
-            if (!whole && s == bar && at_bar > 0) {
-                take = true
-                at_bar--
-            }
-            if (take) {
-                mask[r * words + b / 32] |= 1u << uint(b % 32)
-            }
-        }
-    }
-    return <- mask
-}
+def private qst_select_ref(sc : array<float>; pos : array<int>; keep : int; cap : int = QST_CAP) : array<uint>
+    => <- qsa_select_ref(sc, pos, keep, cap, QST_RATIO)
 
 //! whether row `r` of `mask`, `cap / 32` words a row, keeps block `b`
 def private qst_bit(mask : array<uint>; r, b : int; cap : int = QST_CAP) : bool => ((mask[r * (cap / 32) + b / 32] >> uint(b % 32)) & 1u) != 0u

@@ -21,6 +21,9 @@ Cross-GPU parity of one source is secondary. Current entries:
   and a 64-bit `OpUMod`, and neither `msl_emit` nor the CUDA emitter lowers either name. Done = one set of forms on the
   three emitters, spelled through the shared rail.
 
+- **A `uint8` literal is not level across the emitters; pending, not deliberate.** The CUDA emitter lowers one to an
+  `unsigned char` constant and `spirv_emit` to an 8-bit constant; `msl_emit` lowers none - its literal fixed-array path
+  admits 8- and 16-bit elements and `emit_value` then refuses them.
 - **`family=` surface sharing is Vulkan-only.** Both emitters accept N kernel methods per class
   with `kernel=` picking per instance (the sibling fixtures are
   `modules/dasLLAMA/tests/_mtl_toy.das` and `modules/dasLLAMA/tests/_vkd_toy.das`); `family=`

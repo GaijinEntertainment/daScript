@@ -301,6 +301,83 @@ on real prompts, and a fed id that misses the pick runs a step twice; the chain 
 **Lost because:** a 32-row command totals what two 16-row commands do, so the wider planes buy nothing.
 **Where it lost:** the CUDA home, tg128 at 32 streams - level with two 16-row commands, within about 2%.
 
+## Other forms of the token step's indexer scores
+
+**Code:** `QsaScoreHeadsCuT` and `QsaScoreMmaCuT` in `dasllama/dasllama_cuda_classes.das`,
+`harness/cuda_qsa_score_lab.das`.
+**Idea:** decode an FP8 key an element at a time by hand under the scalar stamp, issue the scalar stamp's key loads a
+step ahead, give a workgroup a stride of its row's blocks in a loop, or widen the workgroup to 512 or 1,024 threads.
+**Lost because:** the scalar stamp's time is its convert and multiply-add an element a head, which neither the bytes
+nor the loads cut; the loop makes the compiler hold the query head in registers, 100 a thread where the stamp takes 44,
+so half the blocks stay resident; the f16 product is the kept form.
+**Where it lost:** the CUDA home, RTX PRO 6000, the Qwen4-35B's sixteen-row step - the hand decode level with half keys,
+the strided loop about twice the scalar stamp's time, the wider workgroups slower; their margin is not kept.
+
+## Other forms of the indexer's selection
+
+**Code:** `QsaSelectT` in `dasllama/dasllama_gpu_kernels_discrete.das`, `QsaSelectWideCuT` in
+`dasllama/dasllama_cuda_classes.das`, `harness/cuda_qsa_select_lab.das`.
+**Idea:** narrow a full bin through two further histograms, leave early on a bar of zero, or count the ties ahead of a
+thread off a subgroup prefix and one barrier in place of the shared scan.
+**Lost because:** a row's selection is one workgroup on one SM and its time is its passes: the further histograms add
+passes, and a barrier among idle threads costs next to nothing, so the early exit and the prefix save none.
+**Where it lost:** the CUDA home, RTX PRO 6000 and RTX 5060 Ti, sixteen rows of 4,000 seen blocks - the three-level
+histogram about 45% slower in the served step and 25% in the lab; the other two level.
+
+## A ranked top-k for a routed layer's picks
+
+**Code:** `GkTopKRow` in `dasllama/dasllama_gpu_kernels_common.das`.
+**Idea:** take each subgroup's eight largest logits by shuffles, then rank the 64 candidates in one pass - two barriers
+a launch where the kept form takes two a pick.
+**Lost because:** the rank pass costs what the barriers it removes cost.
+**Where it lost:** the CUDA home, RTX PRO 6000, the Qwen4-35B's routed layers at eight picks of 256 - about 10% slower.
+
+## Other forms of the token step's router and indexer projection
+
+**Code:** `TokRouterCuT`, `TokRouterMmaCuT` and `tok_router_lanes` in `dasllama/dasllama_cuda_classes.das`,
+`harness/cuda_router_lab.das`.
+**Idea:** run the router on the window's `RouterGemmHalf` or on the f16 tensor tile (`F16GemmCm2T`) over rows re-laid as
+halves, unroll its column loops under a live-count guard, take 512 threads a row only where every row stays resident,
+or run the indexer's projection on the f16 product.
+**Lost because:** the tiles are sized for a window's rows, not sixteen; the guard costs more than the dead columns it
+skips; beside the other stream's q/k/v projection a second wave of 512-thread rows costs less than a chain twice as
+long; and the projection ends no sooner on the product, since the attention waits on the q/k/v leaf.
+**Where it lost:** the CUDA home, RTX PRO 6000 (the guard on RTX 5060 Ti), the Qwen4-35B's sixteen-row step - the tiles
+four to eight times slower, the guard about 50%, the resident-only rule about 40% on the projection, the product level.
+
+## Other placements of the picked experts' launches
+
+**Code:** `KqGemvNv4Xb` and `Q8kRequant` in `dasllama/dasllama_cuda_classes.das`, the routed layer's side stream in
+`dasllama/dasllama_cuda_decode.das`, `harness/cuda_moe_lab.das`.
+**Idea:** give the down launch four lanes a row (four blocks in flight a lane), issue its two last blocks together, fork
+the shared expert's side stream after the router and the top-k, or run the experts' requant on a second side stream.
+**Lost because:** the down launch is bound by its arithmetic, not by loads in flight; a side stream's launches queue
+behind the picked experts' blocks and run after them, so forking later or adding a stream starts nothing sooner.
+**Where it lost:** the CUDA home, RTX PRO 6000 and RTX 5060 Ti, the Qwen4-35B's NVFP4 experts - four lanes about 70%
+slower, the paired blocks about 25%, the late fork about 5% of the step, the second stream level.
+
+## The recurrent step writing the rows leaf's feed
+
+**Code:** `DnStepFusedT` in `dasllama/dasllama_gpu_kernels_discrete.das`, `CuRowsMmaRelayQ8` in
+`dasllama/dasllama_cuda_classes_rows.das`.
+**Idea:** land the step's Q8_0 o rows in the rows leaf's feed inside the step, so no re-lay launches ahead of the out
+projection.
+**Lost because:** the out projection straight after the step takes longer than the re-lay and the projection together;
+the cause is not established.
+**Where it lost:** the CUDA home, RTX PRO 6000, the Qwen4-35B's sixteen-row step - forty launches fewer and the step
+about 1.5% longer.
+
+## Other load forms of the fused recurrent step
+
+**Code:** `DnStepFusedT` and its `WIDE` stamp in `dasllama/dasllama_gpu_kernels_discrete.das`,
+`harness/cuda_dn_step_lab.das`.
+**Idea:** under eight halves a load, read each state row twice in place of holding its words, or lay a lane's threads
+side by side and sum the columns by subgroup shuffles with no barrier between the sums and the write.
+**Lost because:** eight held words a thread cost no groups in flight, so the second read buys nothing; under the
+shuffle form a subgroup's loads spread over sixteen rows a step in place of two.
+**Where it lost:** the CUDA home, RTX PRO 6000 and RTX 5060 Ti, a half state of 32 heads of 128 - the second read about
+5% slower, the shuffle form about 20% on the larger card and 10% on the smaller.
+
 # Metal
 
 ## Reshaping the fused routed-expert pair's dispatch

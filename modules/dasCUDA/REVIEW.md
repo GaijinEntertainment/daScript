@@ -58,11 +58,11 @@ calls has an empty daslang body, with a reference the test computes.**
 **Never hand-write a `__global__` entry point under this module, in a string or a `.cu` file - emit
 it from a `[cuda_kernel]` body instead.**
 
-**A diff that adds a name a `[cuda_kernel]` body can call whose daslang body the emitter never
-compiles puts it in `modules/dasSpirv/spirv/spirv_builtins.das` when SPIR-V has an op or a GLSL
-builtin that computes it, and otherwise in `cuda/cuda_intrinsics.das` with a row in the table at
-`ARCHITECTURE_EMIT.md#cuda-kernel-vocabulary-tiers`; the PR body names the file it took.** A kernel
-that calls a `cuda_intrinsics` name compiles only for CUDA.
+**A diff that adds a name a `[cuda_kernel]` body can call whose daslang body the CUDA emitter never
+compiles puts it, when SPIR-V has an op or GLSL builtin computing it for the name's operand types, in
+`modules/dasSpirv/spirv/spirv_builtins.das` with its dasSpirv lowering, and otherwise in
+`cuda/cuda_intrinsics.das` with a row at `ARCHITECTURE_EMIT.md#cuda-kernel-vocabulary-tiers`.** A kernel that calls a
+`cuda_intrinsics` name compiles only for CUDA.
 
 **A diff that changes the order of a device function's hidden parameters - the builtins and
 members it takes after its own parameters - changes `hidden_params` and `hidden_args` in

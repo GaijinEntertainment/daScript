@@ -24,6 +24,7 @@ require _vk_kq_fixtures   // hash_word: the n-gram tables' bytes
 require dasllama/dasllama_kqformat   // kq_sgroup, kq_qsb, kq_desc: the low-bit oracles' plane strides
 require dasllama/dasllama_math_default   // dot_lowbit_q8_scalar: the low-bit row oracle
 require dasllama/dasllama_convert   // dequant_q20_plane_block, dequant_q10_plane_block: the low-bit float witness
+require dasllama/dasllama_common   // hc_combine: the scatter's CPU form
 
 //! the rail role a cell rig seats its plane `p` at: a cell's planes ride the roles in the order the cell laid them
 def cell_role(p : int) : TowerBuf => unsafe(reinterpret<TowerBuf>(p))
@@ -1209,6 +1210,21 @@ def qsa_picks_ref(sc : array<float>; at, seen, keep : int; ties_last : bool = fa
     return <- out
 }
 
+//! the picks' CPU form as the selection's masks, a bit a block, `cap / 32` words a row: row `r` of `pos` keeps `keep` of
+//! the blocks it sees whole (`qsa_picks_ref` over its scores in `sc`, `cap` a row)
+def qsa_select_ref(sc : array<float>; pos : array<int>; keep, cap, ratio : int) : array<uint> {
+    let words = cap / 32
+    var mask : array<uint>
+    mask |> resize(length(pos) * words)
+    for (r, p in count(), pos) {
+        var inscope picks <- qsa_picks_ref(sc, r * cap, (p + 1) / ratio, keep)
+        for (b in picks) {
+            mask[r * words + b / 32] |= 1u << uint(b % 32)
+        }
+    }
+    return <- mask
+}
+
 //! The indexer's RMS norm and rope over the `hs` elements of `v` from `at`, in place: normed under the gain row at `go`, the
 //! sum of squares in double, then the leading `rot` dims rotated on the table rows at `tbase` (`rope_tab_ref`, NEOX pairing)
 def qsa_norm_rope_ref(var v : array<float>; at, hs, rot : int; gain : array<float>; go : int; eps : float; tcos, tsin : array<float>; tbase : int) {
@@ -1253,6 +1269,100 @@ def qsa_score_ref(q : array<float>; qoff, nh, hs : int; pool : array<auto(PT)>; 
     out.sc = float(acc / sqrt(double(hs)))
     out.lin = float(lin / sqrt(double(hs)))
     return out
+}
+
+//! the indexer keys' shape the projection, pool and query oracles read beside their planes
+struct QsaKeyShape {
+    hs : int        //! a key's width
+    nh : int        //! the query heads a projected row holds past its key
+    ratio : int     //! the positions a pooled block spans
+    half : int      //! the rope's pair distance: dims `j` and `j + half` rotate, the dims past both pass through
+    eps : float
+    mscale : float  //! the rope's magnitude scale
+}
+
+//! a projected row's width: its key, then its query heads
+def qsa_prow(k : QsaKeyShape) : int => k.hs + k.nh * k.hs
+
+//! The indexer's rms norm and rope over the key of `v` from `at`, in place: the CPU oracle's `rms_batch` then
+//! `rope_scaled_neox_part` (`dasllama_qsa.das`) at a unit position scale, the gain row at `go`, the rotation at `pos`
+def qsa_key_norm_rope(var v : array<float>; at : int; gain : array<float>; go, pos : int; freq : array<float>; k : QsaKeyShape) {
+    var ss = 0.0
+    for (d in range(k.hs)) {
+        ss += v[at + d] * v[at + d]
+    }
+    ss /= float(k.hs)
+    ss += k.eps
+    ss = 1.0 / sqrt(ss)
+    for (d in range(k.hs)) {
+        v[at + d] = gain[go + d] * (v[at + d] * ss)
+    }
+    let posf = float(pos)
+    for (j in range(k.half)) {
+        let angle = posf * freq[j]
+        let fcr = cos(angle) * k.mscale
+        let fci = sin(angle) * k.mscale
+        let v0 = v[at + j]
+        let v1 = v[at + j + k.half]
+        v[at + j] = v0 * fcr - v1 * fci
+        v[at + j + k.half] = v0 * fci + v1 * fcr
+    }
+}
+
+//! the projections' CPU form: row `r`'s output `o` the dot of the slot's weight row `o` (from `wbase`) with the row's input
+def qsa_proj_ref(x, w : array<float>; rows, dim, wbase, prow : int) : array<float> {
+    var y : array<float>
+    y |> resize(rows * prow)
+    for (r in range(rows)) {
+        for (o in range(prow)) {
+            var acc = 0.0
+            for (i in range(dim)) {
+                acc += w[wbase + o * dim + i] * x[r * dim + i]
+            }
+            y[r * prow + o] = acc
+        }
+    }
+    return <- y
+}
+
+//! block `b`'s pooled key off the raw-key halves from `rbase` - the CPU oracle's `qsa_pool_block`, rounded to half - rotated at
+//! `rot_pos`: the block's first position, or another for the control
+def qsa_pool_ref(raw : array<uint16>; rbase, b : int; gain : array<float>; nbase : int; freq : array<float>; rot_pos : int; k : QsaKeyShape) : array<float> {
+    var kp : array<float>
+    kp |> resize(k.hs)
+    for (m in range(k.ratio)) {
+        for (d in range(k.hs)) {
+            kp[d] += f16_to_f32(uint(raw[rbase + (b * k.ratio + m) * k.hs + d]))
+        }
+    }
+    let inv = 1.0 / float(k.ratio)
+    for (d in range(k.hs)) {
+        kp[d] *= inv
+    }
+    qsa_key_norm_rope(kp, 0, gain, nbase, rot_pos, freq, k)
+    return <- [for (v in kp); f16_to_f32(f32_to_f16(v))]
+}
+
+//! the queries' CPU form over the projected rows `y`: each head of row `r` normed under the query gain and rotated at `pos[r]`
+def qsa_query_ref(y : array<float>; pos : array<int>; gain : array<float>; nbase : int; freq : array<float>; k : QsaKeyShape) : array<float> {
+    var q := y
+    for (r, p in range(length(pos)), pos) {
+        for (h in range(k.nh)) {
+            qsa_key_norm_rope(q, r * qsa_prow(k) + k.hs + h * k.hs, gain, nbase + k.hs, p, freq, k)
+        }
+    }
+    return <- q
+}
+
+//! the scatter's CPU form over one row of `hc` streams of `dim` from `ro` of `res`: res_c += v x 2 sigmoid(inj_c / hc), `v` the
+//! block row at `oo` of `outr`, or under `moe` the routed sum at `ao` of `acc` plus that row at `g` (`sh`)
+def hc_comb_ref(res, outr, inj, acc : array<float>; ro, oo, io, ao, dim, hc : int; moe, sh : bool; g : float) : array<float> {
+    var r <- [for (i in range(hc * dim)); res[ro + i]]
+    let v <- [for (i in range(dim)); moe ? acc[ao + i] + (sh ? outr[oo + i] * g : 0.0) : outr[oo + i]]
+    unsafe {
+        hc_combine(addr(r[0]), addr(v[0]), addr<float const?>(inj[io]), int64(dim), int64(hc))
+    }
+    return <- r
 }
 
 let NGT_N = 3          //! the discrete homes' n-gram gather cells' order: a row's token and its two predecessors

@@ -498,6 +498,8 @@ struct CudRdec {
     qsa_eps, qsa_mscale : float
     qsa_slot_of : array<int64>
     qsa_w, qsa_gain, qsa_freq, qsa_proj, qsa_raw, qsa_pool, qsa_score, qsa_mask, qsa_list : uint64
+    qsa_pool8 : uint64           //! the pooled keys as FP8 bytes, an element a byte at `qsa_pool`'s element offsets; 0 = the keys are halves alone
+    qsa_score_mma : bool         //! the token step scores the FP8 keys on the f16 product
     pf_qsa_proj : uint64         //! the prompt window's projected indexer rows, [np][hs + nh * hs]
     pf_qsa_score, pf_qsa_mask : uint64   //! ... a chunk of its rows' scores, and its rows' masks, `pf_qsa_mw` words a row
     pf_qsa_xf : uint64           //! the window's mixed rows as halves, the projection tile's feed
@@ -547,6 +549,7 @@ struct CudRdec {
     ngram_tab_host : void?       //! ... the mapped host block where the table sits in page-locked host memory, else null
     side_ctx_host : void?        //! ... a step's ctx words, mapped [nb x `NGRAM_CTX_WORDS`] (`side_ctx_dev` the device's address)
     side_ctx_dev, side_gat : uint64   //! ... and the rows gathered off them, [nb x ind]
+    side_ctx_stage : uint64      //! ... the ctx words on the card: the gather's lanes each read them, and a mapped word is a trip across the bus
     side_ctx_rows : int64        //! ... the rows of the step in flight whose side input is gathered on the card (0 = the host's rows in `side_host`)
     ngram_n, ngram_per, ngram_heads, ngram_hd : int64   //! ... the n-gram size, the heads an order, the heads, a head's elements
     ngram_scale : float
@@ -581,7 +584,7 @@ def private crd_free_dev(r : CudRdec; b : uint64) {
 }
 
 def private crd_free_buffers(var r : CudRdec) {   // nolint:STYLE037 - a flat release list of the home's device and host buffers, one guard a buffer
-    for (b in [r.qsa_w, r.qsa_gain, r.qsa_freq, r.qsa_proj, r.qsa_raw, r.qsa_pool, r.qsa_score, r.qsa_mask, r.qsa_list]) {
+    for (b in [r.qsa_w, r.qsa_gain, r.qsa_freq, r.qsa_proj, r.qsa_raw, r.qsa_pool, r.qsa_pool8, r.qsa_score, r.qsa_mask, r.qsa_list]) {
         crd_free_dev(r, b)
     }
     for (b in [r.mmf_q, r.mmf_s, r.mmf_m]) {
@@ -637,6 +640,9 @@ def private crd_free_buffers(var r : CudRdec) {   // nolint:STYLE037 - a flat re
     }
     if (r.side_ctx_host != null) {
         cuda_mem_free_host(r.side_ctx_host)
+    }
+    if (r.side_ctx_stage != 0ul) {
+        cuda_mem_free(r.side_ctx_stage)
     }
     if (r.side_gat != 0ul) {
         cuda_mem_free(r.side_gat)
@@ -1369,7 +1375,7 @@ def private crd_upload_halves(rows : array<uint16>; count : int64) : uint64 {
 let private CRD_QSA_POOL_ROWS = 16384l //! the rows a pool dispatch of a move takes
 
 //! `RdecSetQsaFn`, before the layers are set; false declines by name (a key other than 128 wide, raw keys past 4 GiB, no stamps, no room)
-[arch(at="../ARCHITECTURE_GPU_VULKAN_HC_QSA.md#hc-qsa")]
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC_QSA.md#hc-qsa"), arch(at="../ARCHITECTURE_ENGINE_MEMORY.md#cuda-indexer-fp8-pool")]
 def cud_rdec_set_qsa(layers : array<int64>; nh, hs, ratio, top_k, half, seq : int64; proj16 : array<uint16>; gains, freq : array<float>; eps, mscale : float) : bool {
     return true if (g_cud.dry)
     assert(g_crd != null, "cud_rdec_set_qsa: after prepare")
@@ -1385,7 +1391,7 @@ def cud_rdec_set_qsa(layers : array<int64>; nh, hs, ratio, top_k, half, seq : in
         return false
     }
     if (!(ensure_qsa_proj_cls() && ensure_qsa_store_cls() && ensure_qsa_pool_cls() && ensure_qsa_query_cls() && ensure_qsa_score_cls()
-            && ensure_qsa_select_cls() && ensure_qsa_list_tok_cls() && crd_qsa_attn_ensure(r.kv_dt))) {
+            && ensure_qsa_select_cls() && ensure_qsa_select_pairs_cls() && ensure_qsa_select_hist_cls() && ensure_qsa_list_tok_cls() && crd_qsa_attn_ensure(r.kv_dt))) {
         to_log(LOG_WARNING, "dasLLAMA cuda resident: the QSA indexer's kernel classes declined on this device\n")
         return false
     }
@@ -1407,11 +1413,18 @@ def cud_rdec_set_qsa(layers : array<int64>; nh, hs, ratio, top_k, half, seq : in
     r.qsa_proj = cud_dev_zeroed(prow * 4l * nb)
     r.qsa_raw = cud_dev_zeroed(raw_bytes)
     r.qsa_pool = cud_dev_zeroed(pool_bytes)
+    var pool8_bytes = 0l
+    if (cud_alt(CUD_ALT_QSA_POOL_F8) && qsa_score_heads_fits(hs, prow) && ensure_qsa_pool_f8_cls() && ensure_qsa_score_heads_f8_cls()) {
+        pool8_bytes = pool_bytes / 2l
+        r.qsa_pool8 = cud_dev_zeroed(pool8_bytes)
+        r.qsa_score_mma = cud_alt(CUD_ALT_QSA_SCORE_MMA) && nh <= 8l && ensure_qsa_score_mma_cls()
+        to_log(LOG_INFO, "dasLLAMA cuda resident: the indexer's pooled keys are FP8 E4M3 - bytes for the token step's scores, halves of the same values for a window's\n")
+    }
     r.qsa_score = cud_dev_zeroed(cap * 4l * nb)
     r.qsa_mask = cud_dev_zeroed(cap / 8l * nb)
     r.qsa_list = cud_dev_zeroed(r.qsa_lw * 4l * nb)
     if (cud_dev_failures() != failures || r.qsa_w == 0ul || r.qsa_gain == 0ul || r.qsa_freq == 0ul) {
-        to_log(LOG_WARNING, "dasLLAMA cuda resident: the QSA indexer's planes ({(raw_bytes + pool_bytes) >> 20l} MB of keys) found no room on the device\n")
+        to_log(LOG_WARNING, "dasLLAMA cuda resident: the QSA indexer's planes ({(raw_bytes + pool_bytes + pool8_bytes) >> 20l} MB of keys) found no room on the device\n")
         return false
     }
     r.qsa_slot_of |> clear()
@@ -1424,7 +1437,7 @@ def cud_rdec_set_qsa(layers : array<int64>; nh, hs, ratio, top_k, half, seq : in
     }
     r.qsa = true
     crd_graphs_drop(r)
-    to_log(LOG_INFO, "dasLLAMA cuda resident: the QSA indexer rides the device (set_qsa_indexer, the server's qsa_indexer, or DASLLAMA_CUDA_QSA; seat {qsa_indexer_seat()}) - {slots} layers, a region's keys {(raw_bytes + pool_bytes) / r.regions >> 20l} MB, {cap} score blocks a row\n")
+    to_log(LOG_INFO, "dasLLAMA cuda resident: the QSA indexer rides the device (set_qsa_indexer, the server's qsa_indexer, or DASLLAMA_CUDA_QSA; seat {qsa_indexer_seat()}) - {slots} layers, a region's keys {(raw_bytes + pool_bytes + pool8_bytes) / r.regions >> 20l} MB, {cap} score blocks a row\n")
     return true
 }
 
@@ -1454,6 +1467,29 @@ def private crd_qsa_args(r : CudRdec; slot, nrows : int64; treg : bool; pos0 : i
         pos0 = uint(pos0), half = uint(r.qsa_half), eps = r.qsa_eps, wscale = 1.0 / sqrt(float(hs)), mscale = r.qsa_mscale, lw = uint(r.qsa_lw))
 }
 
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC_QSA.md#cuda-token-step-shapes")]
+def private crd_qsa_score_wgs(r : CudRdec; nrows, per : int64) : int64 => nrows * min((r.qsa_seq / r.qsa_ratio + per - 1l) / per, r.qsa_cap / per)
+
+//! the rows' completed blocks pooled into the key planes: the halves, and under FP8 keys the bytes beside them
+def private crd_qsa_pool_enc(r : CudRdec; var s : void?; tok : uint64; var pa : GkQsaArgs; nrows : int64) {
+    if (r.qsa_pool8 != 0ul) {
+        enc_qsa_pool_f8_cls(s, fixed_array(r.qsa_raw, tok, r.qsa_gain, r.qsa_freq, r.qsa_pool, r.qsa_pool8), pa, nrows)
+    } else {
+        enc_qsa_pool_cls(s, fixed_array(r.qsa_raw, tok, r.qsa_gain, r.qsa_freq, r.qsa_pool), pa, nrows)
+    }
+}
+
+//! the token rows' indexer projection, the first `ne` outputs of a row into `qsa_proj` rows `ne` apart: every output's weights
+//! read once for all the rows on `TokRouterCuT` where it takes the step, else an output of a row a workgroup (`QsaProjT`)
+def private crd_qsa_proj_rows(r : CudRdec; var s : void?; var pa : GkQsaArgs; nrows, ne : int64) {
+    var pcr = GkRouterArgs(ne = uint(ne), dim = uint(r.dim), woff = pa.wbase, obase = 0u, ncols = uint(nrows))
+    if (tok_router_takes(pcr)) {
+        tok_router_enc(false, s, fixed_array(r.qsa_w, r.xb, r.qsa_proj), pcr, ne)
+        return
+    }
+    enc_qsa_proj_cls(s, fixed_array(r.xb, r.qsa_w, r.qsa_proj), pa, nrows * ne)
+}
+
 [arch(at="../ARCHITECTURE_GPU_VULKAN_HC_QSA.md#hc-qsa")]
 def private crd_qsa_token(r : CudRdec; var s : void?; slot, nrows : int64; tok : uint64; keys_only : bool = false) {
     let hs = r.qsa_hs
@@ -1463,22 +1499,34 @@ def private crd_qsa_token(r : CudRdec; var s : void?; slot, nrows : int64; tok :
     if (keys_only) {   // a row's key leads its projected row: the key's outputs alone, the rows packed a key apart
         var pk = pa
         pk.prow = uint(hs)
-        enc_qsa_proj_cls(s, fixed_array(r.xb, r.qsa_w, r.qsa_proj), pk, nrows * hs)
+        crd_qsa_proj_rows(r, s, pk, nrows, hs)
         enc_qsa_store_cls(s, fixed_array(r.qsa_proj, tok, r.qsa_raw), pk, (nrows * hs + 255l) / 256l)
-        enc_qsa_pool_cls(s, fixed_array(r.qsa_raw, tok, r.qsa_gain, r.qsa_freq, r.qsa_pool), pa, nrows)
+        crd_qsa_pool_enc(r, s, tok, pa, nrows)
         return
     }
-    enc_qsa_proj_cls(s, fixed_array(r.xb, r.qsa_w, r.qsa_proj), pa, nrows * prow)
-    enc_qsa_store_cls(s, fixed_array(r.qsa_proj, tok, r.qsa_raw), pa, (nrows * hs + 255l) / 256l)
-    enc_qsa_pool_cls(s, fixed_array(r.qsa_raw, tok, r.qsa_gain, r.qsa_freq, r.qsa_pool), pa, nrows)
-    enc_qsa_query_cls(s, fixed_array(r.qsa_proj, tok, r.qsa_gain, r.qsa_freq), pa, nrows * nh)
-    if (cud_alt(CUD_ALT_QSA_SCORE_WIDE) && qsa_score_wide_fits(hs, prow)) {
+    crd_qsa_proj_rows(r, s, pa, nrows, prow)
+    if (pa.treg != 0u && r.qsa_pool8 != 0ul && hs == 128l && cud_alt(CUD_ALT_QSA_PREP) && ensure_qsa_prep_cls()) {   // rows of distinct regions: the store, the pool and the heads' prep as one launch
+        enc_qsa_prep_cls(s, fixed_array(r.qsa_proj, tok, r.qsa_raw, r.qsa_gain, r.qsa_freq, r.qsa_pool, r.qsa_pool8), pa, nrows * (nh + 1l))
+    } else {
+        enc_qsa_store_cls(s, fixed_array(r.qsa_proj, tok, r.qsa_raw), pa, (nrows * hs + 255l) / 256l)
+        crd_qsa_pool_enc(r, s, tok, pa, nrows)
+        enc_qsa_query_cls(s, fixed_array(r.qsa_proj, tok, r.qsa_gain, r.qsa_freq), pa, nrows * nh)
+    }
+    if (r.qsa_score_mma) {
+        enc_qsa_score_mma_cls(s, fixed_array(r.qsa_proj, tok, r.qsa_pool8, r.qsa_score), pa, crd_qsa_score_wgs(r, nrows, int64(QSA_SCORE_MMA_KEYS)))
+    } elif (r.qsa_pool8 != 0ul) {
+        enc_qsa_score_heads_f8_cls(s, fixed_array(r.qsa_proj, tok, r.qsa_pool8, r.qsa_score), pa, crd_qsa_score_wgs(r, nrows, 256l / int64(QSA_SCORE_HEAD_LANES)))
+    } elif (cud_alt(CUD_ALT_QSA_SCORE_WIDE) && cud_alt(CUD_ALT_QSA_SCORE_HEADS) && qsa_score_heads_fits(hs, prow)) {
+        enc_qsa_score_heads_cls(s, fixed_array(r.qsa_proj, tok, r.qsa_pool, r.qsa_score), pa, crd_qsa_score_wgs(r, nrows, 256l / int64(QSA_SCORE_HEAD_LANES)))
+    } elif (cud_alt(CUD_ALT_QSA_SCORE_WIDE) && qsa_score_wide_fits(hs, prow)) {
         enc_qsa_score_wide_cls(s, fixed_array(r.qsa_proj, tok, r.qsa_pool, r.qsa_score), pa, (nrows * r.qsa_cap + 255l) / 256l)
     } else {
         enc_qsa_score_cls(s, fixed_array(r.qsa_proj, tok, r.qsa_pool, r.qsa_score), pa, (nrows * r.qsa_cap + 255l) / 256l)
     }
-    enc_qsa_select_cls(s, fixed_array(r.qsa_score, tok, r.qsa_mask), pa, nrows)
-    enc_qsa_list_tok_cls(s, fixed_array(r.qsa_mask, r.qsa_list, tok), pa, nrows)
+    if (!cud_qsa_select_list_enc(s, fixed_array(r.qsa_score, tok, r.qsa_mask, r.qsa_list), pa, nrows)) {
+        cud_qsa_select_enc(s, fixed_array(r.qsa_score, tok, r.qsa_mask), pa, nrows)
+        enc_qsa_list_tok_cls(s, fixed_array(r.qsa_mask, r.qsa_list, tok), pa, nrows)
+    }
 }
 
 let private CRD_QSA_GATHER_KEYS = 16384l   //! the keys a window holds at which its indexer layers gather (DASLLAMA_CUDA_QSA_KNEE names a count): under it the masked wide tile's shared key reads cost less than a list walk a row
@@ -1511,7 +1559,7 @@ def private crd_window_qsa_keys(var r : CudRdec; var s : void?; slot, wlen : int
         var pa = crd_qsa_args(r, slot, ws.npos, false, ws.pos0, ws.region)
         let rows = r.pf_qsa_proj + uint64(ws.row0 * prow * 4l)
         enc_qsa_store_cls(s, fixed_array(rows, r.tok, r.qsa_raw), pa, (ws.npos * hs + 255l) / 256l)
-        enc_qsa_pool_cls(s, fixed_array(r.qsa_raw, r.tok, r.qsa_gain, r.qsa_freq, r.qsa_pool), pa, ws.npos)
+        crd_qsa_pool_enc(r, s, r.tok, pa, ws.npos)
         last = max(last, ws.pos0 + ws.npos)
     }
     r.pf_qsa_gather = false
@@ -1540,7 +1588,7 @@ def private crd_window_qsa_keys(var r : CudRdec; var s : void?; slot, wlen : int
             var pd = crd_qsa_args(r, slot, r0, false, ws.pos0, ws.region)
             pd.row0 = uint(ws.row0)
             pd.cap = uint(cap)
-            enc_qsa_select_cls(s, fixed_array(r.pf_qsa_score, r.tok, r.pf_qsa_mask), pd, r0)
+            cud_qsa_select_enc(s, fixed_array(r.pf_qsa_score, r.tok, r.pf_qsa_mask), pd, r0)
         }
         while (r0 < ws.npos) {
             let n = min(chunk, ws.npos - r0)
@@ -1555,7 +1603,7 @@ def private crd_window_qsa_keys(var r : CudRdec; var s : void?; slot, wlen : int
             } else {
                 enc_qsa_score_cls(s, fixed_array(r.pf_qsa_proj, r.tok, r.qsa_pool, r.pf_qsa_score), pc, (n * cap + 255l) / 256l)
             }
-            enc_qsa_select_cls(s, fixed_array(r.pf_qsa_score, r.tok, r.pf_qsa_mask), pc, n)
+            cud_qsa_select_enc(s, fixed_array(r.pf_qsa_score, r.tok, r.pf_qsa_mask), pc, n)
             r0 += n
         }
     }
@@ -1602,7 +1650,7 @@ def cud_rdec_qsa_rows(row0, nrows : int64; var keys : uint16?; up : bool) : bool
         while (p0 < nrows) {
             let n = min(CRD_QSA_POOL_ROWS, nrows - p0)
             var pa = crd_qsa_args(r, slot, n, false, row0 + p0, r.region)
-            enc_qsa_pool_cls(g_cud.stream, fixed_array(r.qsa_raw, r.tok, r.qsa_gain, r.qsa_freq, r.qsa_pool), pa, n)
+            crd_qsa_pool_enc(r, g_cud.stream, r.tok, pa, n)
             p0 += n
         }
     }
@@ -2941,11 +2989,12 @@ def private crd_moe_slot_rows(r : CudRdec; var s : void?; L : CudLayer; nrows : 
     let dim = r.dim
     let nfe = r.nfe
     let k = r.k
-    if (nrows == 1l && crd_egu_on(L)) {   // the one-row step: the gate and up dots, the act and its requant in one dispatch, a workgroup an activated Q8_0 block
+    let fused_rows = kq_sb(L.fe1) && cud_alt(CUD_ALT_EGU_ROWS)   // a superblock stamp reads a slot's feed off its region record and carries no bias rows: every row's slots ride one launch
+    if (crd_egu_on(L) && (nrows == 1l || fused_rows)) {   // the gate and up dots, the act and its requant in one dispatch, a workgroup an activated Q8_0 block
         let a = g_cud_arenas[L.fe1]
-        var pcg = GemvArgs(n = uint(dim), d = uint(nfe), nreg = uint(k), ybase = 0u, lanes_per_row = gemv_lanes_per_row(L.fe1, dim),
+        var pcg = GemvArgs(n = uint(dim), d = uint(nfe), nreg = uint(k * nrows), ybase = 0u, lanes_per_row = gemv_lanes_per_row(L.fe1, dim),
             act = act_code(r.act_oai, r.is_gelu), bias_on = r.exps_bias ? 1u : 0u, gboff = uint(L.router_slot * r.ne * nfe))
-        cud_gemv_gu_enc(L.fe1, s, fixed_array(a.wq, a.ws, r.moe_meta1, xq, xs, r.egate, r.moe_meta3, r.moe_gb, r.moe_ub, r.moe_eidx, r.ehq, r.ehs), pcg, k * nfe / Q8_BLOCK_ELEMS)
+        cud_gemv_gu_enc(L.fe1, s, fixed_array(a.wq, a.ws, r.moe_meta1, xq, xs, r.egate, r.moe_meta3, r.moe_gb, r.moe_ub, r.moe_eidx, r.ehq, r.ehs), pcg, k * nrows * nfe / Q8_BLOCK_ELEMS)
     } else {
         crd_gemv(s, L.fe1, r.moe_meta1, xq, xs, r.egate, dim, nfe, 0u, k * nrows)
         crd_gemv(s, L.fe3, r.moe_meta3, xq, xs, r.eup, dim, nfe, 0u, k * nrows)
@@ -2962,9 +3011,10 @@ def private crd_moe_slot_rows(r : CudRdec; var s : void?; L : CudLayer; nrows : 
 
 //! a device routed layer's block on the hyper-connection chain (the Vulkan home's `rd_encode_hc_routed`), over the FFN-mixed
 //! rows: the picks and the picked experts' rows on the device, every row's k slot rows under their weights into the routed sum's
-//! rows - the rows a host layer's sum lands in, which the FFN seam's scatter reads - then the shared expert's dense tail into ffnout
+//! rows - the rows a host layer's sum lands in, which the FFN seam's scatter reads - or left to that scatter where it sums the
+//! slots itself (`scatter_sums_slots`, `crd_hc_scatter_slots`) - then the shared expert's dense tail into ffnout
 [arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#cuda-shared-side")]
-def private crd_hc_routed(r : CudRdec; var s : void?; L : CudLayer; nrows : int64) {
+def private crd_hc_routed(r : CudRdec; var s : void?; L : CudLayer; nrows : int64; scatter_sums_slots : bool = false) {
     verify(!L.moe_g4 && nrows * r.k <= RDEC_ROUTED_SLOTS, "cud decode: the hyper-connection chain's device routed block serves a plain routed layer's rows within the routed slots")
     if (L.b1 < 0l) {   // no shared expert fed the stored normed row: the experts' feed is the first
         crd_rq_rows(s, L.fe1, r.xb, r.xq, r.xs, r.dim * nrows)
@@ -2977,11 +3027,13 @@ def private crd_hc_routed(r : CudRdec; var s : void?; L : CudLayer; nrows : int6
     }
     let feed = crd_moe_picks(r, s, L, nrows)
     crd_moe_slot_rows(r, s, L, nrows, feed.xq, feed.xs)
-    var pcc = GkMoeCombArgs(n = uint(r.dim), k = uint(r.k), r0 = 0u, r1 = uint(nrows * r.k))
-    if (cud_alt(CUD_ALT_COMBINE_WIDE)) {
-        enc_combine_wide_cls(s, fixed_array(r.hacc_dev, r.moe_ident, r.moe_w, r.edown), pcc, nrows)
-    } else {
-        enc_combine_cls(s, fixed_array(r.hacc_dev, r.moe_ident, r.moe_w, r.edown), pcc, nrows)
+    if (!scatter_sums_slots) {
+        var pcc = GkMoeCombArgs(n = uint(r.dim), k = uint(r.k), r0 = 0u, r1 = uint(nrows * r.k))
+        if (cud_alt(CUD_ALT_COMBINE_WIDE)) {
+            enc_combine_wide_cls(s, fixed_array(r.hacc_dev, r.moe_ident, r.moe_w, r.edown), pcc, nrows)
+        } else {
+            enc_combine_cls(s, fixed_array(r.hacc_dev, r.moe_ident, r.moe_w, r.edown), pcc, nrows)
+        }
     }
     if (beside) {
         crd_fork_join(s)
@@ -3173,6 +3225,13 @@ def private crd_tile_pieces(far : CrdFar; sms, groups, window : int64) : int64 {
 def private crd_nv4_product(r : CudRdec; L : CudLayer) : bool
     => r.nv4_fp4_query && L.hs % 64l == 0l && !da_slab_is_g2(L.kv_mul) && !r.has_sinks
 
+//! the key pieces a group takes in a step of `nrows` rows on a stamp of `cap` resident workgroups; a `cap` of 0 (a stamp the rule has not timed) keeps the driver's split
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC_QSA.md#cuda-token-step-shapes")]
+def private crd_attn_step_nsplit(r : CudRdec; L : CudLayer; nrows, cap : int64) : int64 {
+    return r.attn_nsplit if (cap <= 0l || nrows <= 1l || !cud_alt(CUD_ALT_ATTN_STEP_SPLIT))
+    return clamp(cap / (da_attn_row_wgs(r.n_heads, L.kv_mul, 1l) * nrows), 1l, r.attn_nsplit)
+}
+
 //! a layer's attention over the mirror into the wo feed, `nrows` rows a row a workgroup: each row's quants, or its floats where the
 //! fold cannot block them (the fold it took, `DA_RQ_*`, returned); the keys in one piece a group under `unsplit` (the Vulkan
 //! home's unsplit twin), else in the device's split, the last-arriving piece combining
@@ -3180,7 +3239,10 @@ def private crd_token_attn(r : CudRdec; var s : void?; l : int64; L : CudLayer; 
                            tile_rows : bool = false) : uint {
     let hs = uint(L.hs)
     let mir_base = uint(L.mir_base)   // the layer's base: each row's token block adds its region
-    let nsplit = unsplit ? 1l : r.attn_nsplit
+    let walks_picks = crd_qsa_slot(r, l) >= 0l && !r.qsa_dense   // the tile walks every key
+    let nv4_picks = walks_picks && r.kv_dt == KVDtype.nvfp4   // the stamps the step split is timed on
+    let step_cap = nv4_picks ? cud_kernel_grid_cap(crd_nv4_product(r, L) ? "da_attn_nv4m_qsa_cls_cuda" : "da_attn_nv4_qsa_cls_cuda") : 0l
+    let nsplit = unsplit ? 1l : crd_attn_step_nsplit(r, L, nrows, step_cap)
     let rowwgs = da_attn_row_wgs(r.n_heads, L.kv_mul, nsplit)
     let rqk = crd_attn_rqk(L)
     let qrow = crd_tok_q_row_stride(r, L)
@@ -3190,7 +3252,6 @@ def private crd_token_attn(r : CudRdec; var s : void?; l : int64; L : CudLayer; 
     var abufs = fixed_array(crd_q_plane(r), kmir, vmir, r.attn, tok, r.attn_part, r.aq, r.as_)
     let g2 = da_slab_is_g2(L.kv_mul)
     let awgs = rowwgs * nrows
-    let walks_picks = crd_qsa_slot(r, l) >= 0l && !r.qsa_dense   // the tile walks every key
     if (!walks_picks && tile_rows && crd_attn_tile_ok(r, L, nrows)) {   // the rows of one session: the tile's pieces, then the combine
         let groups = fa_dec_groups(L.kvd / L.hs, nrows, L.kv_mul)
         let pieces = crd_tile_pieces(r.attn_far, int64(g_cud.sm_count), groups, L.window)
@@ -3313,10 +3374,15 @@ def private crd_dn_ba(r : CudRdec; var s : void?; L : CudLayer; nrows : int64; f
     crd_gemv(s, L.falpha, L.regs_dnalpha, r.xq, r.xs, st0.smalls_dev, dim, nvh, uint(dn_sm_g(r.dn_w)), 1l, nr, uint(nvh))
 }
 
-//! the fused step on the stamp of the out-gate, the hold form and the state's element type
+//! whether a head of `ds` by `ds` state splits into the wide stamps' groups: one to eight rows a thread, 256 threads a head
+def private dn_step_wide_fits(ds : uint) : bool => ds % 8u == 0u && (ds * ds) % 2048u == 0u && ds * ds <= 16384u
+
+//! the fused step on the stamp of the out-gate, the hold form, the state's element type and its load width
 def private crd_enc_dn_step(r : CudRdec; var s : void?; bufs : uint64 const[7]; var pcd : DnStepArgs; wgs : int64) {
     let half = r.dn_state_f16
-    if (r.dn_zsig && cud_alt(CUD_ALT_DN_STEP_HOLD)) {
+    if (r.dn_zsig && half && cud_alt(CUD_ALT_DN_STEP_WIDE) && dn_step_wide_fits(pcd.ds)) {
+        enc_dn_step_sig_wide_st16_cls(s, bufs, pcd, wgs)
+    } elif (r.dn_zsig && cud_alt(CUD_ALT_DN_STEP_HOLD)) {
         if (half) {
             enc_dn_step_sig_hold_st16_cls(s, bufs, pcd, wgs)
         } else {
@@ -3678,17 +3744,34 @@ def private crd_hc_mix(r : CudRdec; var s : void?; site, nrows : int64; head : b
     enc_hc_mix_cls(s, fixed_array(r.hcxn, r.hcgate, r.xb), pcm, (dim * nrows + 255l) / 256l)
 }
 
+//! whether a device routed layer's FFN seam folds the routed combine into its scatter
+def private crd_hc_comb_slots_on : bool => cud_alt(CUD_ALT_HC_COMB_SLOTS) && cud_alt(CUD_ALT_COMBINE_WIDE) && ensure_hc_comb_slots_cls()
+
 //! the block output scattered into the streams: the wo rows after a head, after the FFN the shared expert's rows - on a routed
 //! layer the host's routed sums in `hacc_dev` plus the shared rows at their gate
 [arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command")]
 def private crd_hc_scatter(r : CudRdec; var s : void?; L : CudLayer; ffn : bool; nrows : int64) {
     let hcd = r.hc_n * r.dim
     let moe = ffn && L.moe
+    if (!moe && crd_hc_comb_slots_on()) {
+        var pcs = HcCombSlotsArgs(dim = uint(r.dim), hc = uint(r.hc_n), k = 0u, rows = uint(nrows))
+        enc_hc_comb_slots_cls(s, fixed_array(r.hcres, ffn ? r.ffnout : r.xb2, r.hcinj, r.dummy, r.dummy, r.dummy), pcs, (r.dim * nrows + 255l) / 256l)
+        return
+    }
     var pcc = GkHcCombArgs(dim = uint(r.dim), hc = uint(r.hc_n), moe_on = moe ? 1u : 0u, sh_on = (moe && L.b1 >= 0l) ? 1u : 0u,
         gated = (moe && r.sh_gated) ? 1u : 0u, rows = uint(nrows), row0 = 0u, lstride = uint(r.ner))
     let bufs = (ffn ? fixed_array(r.hcres, r.ffnout, r.hcinj, moe ? r.hacc_dev : r.dummy, moe ? r.moe_dlog : r.dummy)
         : fixed_array(r.hcres, r.xb2, r.hcinj, r.dummy, r.dummy))
     enc_hc_comb_cls(s, bufs, pcc, (hcd * nrows + 255l) / 256l)
+}
+
+//! a device routed layer's block output scattered into the streams off the slots' down rows: the routed combine and the
+//! scatter as one launch
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command")]
+def private crd_hc_scatter_slots(r : CudRdec; var s : void?; L : CudLayer; nrows : int64) {
+    var pcs = HcCombSlotsArgs(dim = uint(r.dim), hc = uint(r.hc_n), k = uint(r.k), rows = uint(nrows), sh_on = L.b1 >= 0l ? 1u : 0u,
+        gated = r.sh_gated ? 1u : 0u, lstride = uint(r.ner))
+    enc_hc_comb_slots_cls(s, fixed_array(r.hcres, r.ffnout, r.hcinj, r.moe_w, r.edown, r.moe_dlog), pcs, (r.dim * nrows + 255l) / 256l)
 }
 
 //! the side rows of `nrows` rows' ctx words gathered on the card, on the table's stamp
@@ -3717,7 +3800,8 @@ def private crd_hc_side(r : CudRdec; var s : void?; nrows : int64; each : bool =
     let win = nrows > 1l
     var side = r.side_dev
     if (r.side_ctx_rows >= nrows) {
-        crd_ngram_gather(r, s, r.side_ctx_dev, r.side_gat, nrows)
+        cud_words(s, r.side_ctx_dev, r.side_ctx_stage, nrows * NGRAM_CTX_WORDS)
+        crd_ngram_gather(r, s, r.side_ctx_stage, r.side_gat, nrows)
         side = r.side_gat
     }
     crd_rq_rows(s, r.ngram_fkey, side, r.pleq, r.ples, ind * nrows, nrows)
@@ -3820,7 +3904,7 @@ def private crd_hc_draft_chain(var r : CudRdec; seg : int64; logits_on, gathered
 //! layer's cut ends the segment, and the last segment runs the head mixer into the classifier; under `vrows` the rows are one
 //! stream's verify rows - a recurrent layer's rows on the verify's planes, the side input's in the panel - and the head warms after them
 [arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC_MTP.md#hc-verify-rows")]
-def private crd_hc_chain(var r : CudRdec; seg, nrows : int64; logits_on, unsplit, vrows : bool) {
+def private crd_hc_chain(var r : CudRdec; seg, nrows : int64; logits_on, gathered, unsplit, vrows : bool) {
     var s = g_cud.stream
     let dim = r.dim
     let l0 = seg == 0l ? 0l : r.seg_layer[seg - 1l] + 1l
@@ -3831,7 +3915,11 @@ def private crd_hc_chain(var r : CudRdec; seg, nrows : int64; logits_on, unsplit
             cud_words(s, r.tok, r.ring_tok, int64(CRD_TOK_WORDS))
         }
         cud_words(s, r.in_dev + uint64(CRD_IN_HDR_WORDS * 4), r.cos, r.cos_elems * nrows)
-        cud_words(s, r.in_dev + uint64((int64(CRD_IN_HDR_WORDS) + r.cos_elems * nrows) * 4l), r.x, dim * nrows)
+        if (gathered) {
+            crd_emb_gather(r, s, r.tok + uint64(CRD_IN_ID_WORD * 4), r.x, r.x, nrows, r.emb_scale)
+        } else {
+            cud_words(s, r.in_dev + uint64((int64(CRD_IN_HDR_WORDS) + r.cos_elems * nrows) * 4l), r.x, dim * nrows)
+        }
         var pci = GkHcInitArgs(dim = uint(dim), hc = uint(r.hc_n), rows = uint(nrows))
         enc_hc_init_cls(s, fixed_array(r.x, r.hcres), pci, (nrows * r.hc_n * dim + 255l) / 256l)
     } else {
@@ -3861,8 +3949,13 @@ def private crd_hc_chain(var r : CudRdec; seg, nrows : int64; logits_on, unsplit
         if (L.moe && L.experts_host) {
             crd_host_cut(r, s, L, nrows)
         } elif (L.moe) {
-            crd_hc_routed(r, s, L, nrows)
-            crd_hc_scatter(r, s, L, true, nrows)
+            let scatter_sums_slots = crd_hc_comb_slots_on()
+            crd_hc_routed(r, s, L, nrows, scatter_sums_slots)
+            if (scatter_sums_slots) {
+                crd_hc_scatter_slots(r, s, L, nrows)
+            } else {
+                crd_hc_scatter(r, s, L, true, nrows)
+            }
         } else {
             crd_ffn_hidden(r, s, L, nrows)
             crd_gemv(s, L.f2, L.regs_down, r.hq, r.hs_, r.ffnout, L.hid, dim, 0u, 1l, uint(nrows), uint(dim))
@@ -4046,8 +4139,9 @@ def private crd_run_cmd(var r : CudRdec; cmd : CrdCmd; seg, nrows : int64; logit
     } elif (cmd == CrdCmd.draft) {
         crd_draft_chain(r, logits_on, gathered, unsplit)
     } elif (r.hc) {
-        verify((cmd == CrdCmd.token || cmd == CrdCmd.verify) && !gathered, "cud decode: the hyper-connection chain runs the split token command and its verify over the host's rows alone")
-        crd_hc_chain(r, seg, nrows, logits_on, unsplit, cmd == CrdCmd.verify)
+        verify(cmd == CrdCmd.token || (cmd == CrdCmd.verify && !gathered),
+            "cud decode: the hyper-connection chain runs the token command and its verify, and gathers the token command's rows alone")
+        crd_hc_chain(r, seg, nrows, logits_on, gathered, unsplit, cmd == CrdCmd.verify)
     } else {
         crd_chain(r, seg, nrows, logits_on, gathered, unsplit, cmd == CrdCmd.verify || cmd == CrdCmd.verify_plain, cmd == CrdCmd.verify)
     }
@@ -5785,7 +5879,8 @@ def cud_rdec_ngram_table(tab : uint8 const?; rows, row_bytes : int64; ggml_type 
     r.side_ctx_host = sc.host
     r.side_ctx_dev = sc.dev
     r.side_gat = cud_dev_zeroed(r.ngram_ind * 4l * r.nb)
-    if (sc.host == null || r.side_gat == 0ul || r.ngram_hm == 0ul) {
+    r.side_ctx_stage = cud_dev_zeroed(r.nb * NGRAM_CTX_WORDS * 4l)
+    if (sc.host == null || r.side_gat == 0ul || r.side_ctx_stage == 0ul || r.ngram_hm == 0ul) {
         return crd_ngram_declined(NGRAM_DECLINE_ROOM, mode, "the gather's step planes found no room ({cuda_last_error()})")
     }
     r.ngram_n = n
@@ -5893,13 +5988,14 @@ def cud_rdec_dn_snap_ring(slot : int64; var host : float?) : bool {
 //! the command into segments, and `experts` sums every row's routed experts on the host between them
 [arch(at="../ARCHITECTURE_GPU_VULKAN_NROW.md#nrow-token-command")]
 def cud_rdec_token_n(x : array<float>; cossin : array<float>; ple : array<float>; ple_raw : bool; ids : array<int64>; poss : array<int64>; cnts : array<int64>; regs : array<int64>; nrows : int64; lrows : array<float?>; var picks : array<int64>; experts : RdecHostExpertsRowsFn) {
+    let ts_stage = prof_ticks()
     crd_state_settle()
     assert(g_crd != null && g_crd.ready, "cud_rdec_token_n before prepare/set_cls")
     var r & = unsafe(*g_crd)
     verify(nrows >= 2l && nrows <= r.nb, "cud_rdec_token_n: the row count is outside the per-row planes (a one-row step is the one-row command's)")
     verify(long_length(picks) >= nrows && long_length(lrows) >= nrows, "cud_rdec_token_n: fewer pick slots or logits rows than rows")
     verify(long_length(poss) >= nrows && long_length(cnts) >= nrows && long_length(regs) >= nrows, "cud_rdec_token_n: fewer positions, counts or regions than rows")
-    var gathered = r.emb_blk >= 0l && long_length(ids) >= nrows && !r.hc   // the hyper-connection chain opens on the host's rows
+    var gathered = r.emb_blk >= 0l && long_length(ids) >= nrows   // a hyper-connection model's driver names ids where its rows gather on the card
     var all_pick = true
     var maxcnt = 0l
     for (i in range64(nrows)) {
@@ -5931,11 +6027,15 @@ def cud_rdec_token_n(x : array<float>; cossin : array<float>; ple : array<float>
             memcpy(addr<void?>(w[int64(CRD_IN_HDR_WORDS) + r.cos_elems * nrows]), addr<void?>(x[0]), r.dim * 4l * nrows)
         }
     }
+    prof_add("cud_n_stage", ts_stage)
+    let ts_cmd = prof_ticks()
     crd_launch(r, CrdCmd.token, nrows, !all_pick, gathered, maxcnt, true) $(l : int64) {
         unsafe {
             crd_hot_zero(r, l); invoke(experts, l, reinterpret<float const?>(r.hx_host), reinterpret<float const?>(r.hlog_host), reinterpret<float?>(r.hacc_host), 0l, nrows)
         }
     }
+    prof_add("cud_n_cmd", ts_cmd)
+    let ts_out = prof_ticks()
     if (r.hybrid) {   // every region the rows stepped moves on once: the engine puts one row a region in a command
         for (i in range64(nrows)) {
             crd_dn_advance(r, regs[i])
@@ -5964,6 +6064,7 @@ def cud_rdec_token_n(x : array<float>; cossin : array<float>; ple : array<float>
             r.nrow_side_gathered += nrows
         }
     }
+    prof_add("cud_n_out", ts_out)
 }
 
 //! the rows the N-row command steps at once on the armed model; 0 where a layer has no N-row form
