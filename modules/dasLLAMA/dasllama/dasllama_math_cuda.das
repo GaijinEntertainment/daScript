@@ -234,6 +234,7 @@ def cuda_install_seats() {
     install_rdec_verify_groups(@@rdec_no_verify_groups)
     install_rdec_tick_streams(@@rdec_no_tick_streams)
     install_rdec_hc_whole(true)
+    install_rdec_hc_emb_gather(true)
     install_moe_gpu_resident_qsa(@@cud_rdec_set_qsa, @@cud_rdec_qsa_rows)
     install_rdec_qsa_block_codecs(true)   // its pick-list rows and its masked window are stamped a mirror codec
     install_rdec_qsa_by_setting(true)

@@ -3422,6 +3422,7 @@ CPU large-language-model inference in pure daslang: load a GGUF model, tokenize,
 - `set_ngram_table` - Name where a hyper-connection model's n-gram table sits for a GPU home's gather, ahead of the model's load: `host` (the host gathers each row and sends it, on every GPU home), `card` (the table's bytes on the card, which hashes and gathers), `pinned` (on the CUDA home page-locked host memory the card reads; on the Vulkan home `card`) or `auto` (the card where the table fits with room to spare, else on the CUDA home pinned and on the Vulkan home the host's gather).
 - `set_qsa_indexer` - Name whether a GPU home with a choice serves a model's QSA indexer, ahead of the model's load: `off` (its attention layers attend to every key) or `on` (an indexer layer's keys ride the device and its rows attend over the blocks the indexer picks).
 - `set_recurrent_state` - Name the precision a GPU home keeps a hybrid model's recurrent state in, ahead of the model's load: `auto`, `f32` or `f16` (half the bytes a decode step reads and writes a stream).
+- `set_token_table` - Name where a model's token table sits for a discrete GPU home's token rows, ahead of the model's load: `host` (the host embeds each row and sends it), `card` (the table's plane on the card, which gathers a row off its token id; a load the card gathers no row for fails by name) or `auto` (the card where the table's plane fits beside the weights and the K/V, else the host).
 
 ## dasllama_tts
 

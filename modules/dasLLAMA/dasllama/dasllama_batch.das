@@ -331,6 +331,7 @@ def verify_batch_groups(t : Model; var ws : BatchWorkspace; var sessions : array
     let ple_on_device = has_ple(c) && ng == 1l && ple_gpu_decode_gate(t, *s0, nrows, pos[0])
     batch_rows_prep_(t, ws, tokens, nrows, ple_on_device)
     ws.scr.ple_gpu_pending = ple_on_device
+    ws.scr.embed_gpu_pending = false
     batch_decode_logits_reset()
     set_batch_same_groups(nr)
     set_batch_same_slab(true)
@@ -420,6 +421,7 @@ def eval_batch_(t : Model; var ws : BatchWorkspace; var sessions : array<Session
     //! the CPU pre-step reads the embedded rows, so the rows gather on the device only beside the device's own pre-step
     let emb_on_device = (!has_ple(c) || ple_on_device) && batch_decode_override_armed() && embed_batch_on_device(t, *sessions[0], nrows, ws.positions[0])
     batch_rows_prep_(t, ws, tokens, nrows, ple_on_device, emb_on_device)
+    ws.scr.embed_gpu_pending = emb_on_device   // the override reads it: rows it gathers itself, or embeds where its step reads the host's
     ws.scr.ple_gpu_pending = ple_on_device   //! the CPU stack's tripwire: a skipped pre-step that reaches it panics instead of reading stale rows
     let dim = c.dim
     // layer stack: batched attention + the arch's batched FFN. An active batch-decode override may
@@ -429,12 +431,16 @@ def eval_batch_(t : Model; var ws : BatchWorkspace; var sessions : array<Session
     if (batch_decode_override_armed()) {
         stack_done = batch_decode_override_invoke(t, ws, sessions, nrows)
     }
+    if (emb_on_device && !ws.scr.embed_gpu_pending) {
+        g_batch_rows_embedded += nrows
+    }
     if (!stack_done && (t.metal_blob || no_cpu_form)) {
         batch_rows_one_at_a_time(t, sessions, tokens, nrows)
         return
     }
-    if (!stack_done && emb_on_device) {   //! the override declined the step: the rows embed late for the stacks below
+    if (!stack_done && ws.scr.embed_gpu_pending) {   // the override declined the step: the rows embed late for the stacks below
         batch_rows_embed(t, ws, tokens, nrows)
+        ws.scr.embed_gpu_pending = false
     }
     if (!stack_done && ple_on_device) {   //! the override declined the step: the CPU pre-step runs late for the stacks below
         let ts_ple = prof_ticks()

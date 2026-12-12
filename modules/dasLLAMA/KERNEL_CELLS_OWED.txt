@@ -123,7 +123,6 @@ cls_argmax_part
 cls_dn_rq_sum
 cls_epi
 cls_select
-combine_wide_cls
 da_attn_b_cls
 da_attn_b_f16_cls
 da_attn_bw_cls
@@ -162,7 +161,6 @@ fa_khr_dec_h512_cls
 fa_khr_dec_h64_cls
 fa_mma_h256_f16_qsa_cls
 fa_mma_h256_qsa_cls
-hc_comb_cls
 hc_init_cls
 hc_lo_f16_cls
 hc_lo_rq_k_cls
@@ -243,16 +241,8 @@ q8_tts_pkst_ln_qkv_cls
 q8_tts_pkst_ln_silu_cls
 q8_tts_pkst_tail_cls
 qsa_list_cls
-qsa_list_tok_cls
-qsa_pool_cls
-qsa_proj_cls
-qsa_query_cls
 qsa_query_f16_cls
-qsa_score_cls
 qsa_score_dots_cls
-qsa_score_wide_cls
-qsa_select_cls
-qsa_store_cls
 rope_kv_b_cls
 rope_kv_b_f16_cls
 rope_kv_cls

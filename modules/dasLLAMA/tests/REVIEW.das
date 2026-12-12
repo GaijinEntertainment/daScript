@@ -256,7 +256,7 @@ let private LOADERS = fixed_array("aud_form", "aud_stage", "beside_cpu_lane_cell
     "qwen25v_stage", "qwen3a_form", "qwen3a_stage", "qwen3v_form", "qwen3v_stage", "resident_then_cpu_feed", "ru_pack_form",
     "ru_stress_form", "slot_swap_cycle", "speak_line_of", "stage_panic", "staged_tokens_at",
     "staged_tower_form", "staged_twin_tower", "stored_file_pins", "stories15m_form",
-    "stream_twin_within", "styletts2_form", "tagger_pack_form", "tail_after_load",
+    "stream_twin_within", "styletts2_form", "tagger_pack_form", "tail_after_load", "token_table_load",
     "translator_form", "translator_stage", "tts_dev_pieces", "tts_unbuilt_seats_fail_the_load", "vad_form",
     "whisper_form", "whisper_stage", "with_cold_lane", "with_gemma_rig", "zap_device_image_file", "zap_device_mint_refusals")
 

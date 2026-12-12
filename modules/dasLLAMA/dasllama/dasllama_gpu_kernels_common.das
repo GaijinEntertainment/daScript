@@ -4577,6 +4577,11 @@ let QSA_SEL_WG = 256u    //! the selection's threads a row: a row's score blocks
 
 let QSA_SEL_REG = 128u   //! the scores a selection thread holds in registers: four mask words' blocks
 
+let QSA_SEL_BINS = 2048u   //! the selection histogram's bins: eight a thread
+
+let QSA_SEL_BIN_SHIFT = 15u   //! a selection bin's width in float bit patterns: 256 bins an octave, the histogram reaching eight octaves under the row's largest score
+let QSA_SEL_CAND = 64u    //! the scores of the bar's bin the selection ranks; a fuller bin takes the pass search
+
 //! the QSA indexer's kernels' push (`ARCHITECTURE_GPU_VULKAN_HC_QSA.md#hc-qsa`)
 struct GkQsaArgs {
     dim : uint      //! the block input's width
