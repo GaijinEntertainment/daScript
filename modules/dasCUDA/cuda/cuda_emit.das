@@ -2991,6 +2991,9 @@ def private emit_value(var ctx : CudaCtx; e : Expression?) : string {
     } elif (e is ExprConstUInt) {
         census_kind(ctx, "const.uint")
         return uint_literal((e as ExprConstUInt).value)
+    } elif (e is ExprConstUInt8) {
+        census_kind(ctx, "const.uint8")
+        return "((unsigned char){int((e as ExprConstUInt8).value)})"
     } elif (e is ExprConstFloat) {
         census_kind(ctx, "const.float")
         return float_literal(ctx, e.at, (e as ExprConstFloat).value)
@@ -3482,8 +3485,8 @@ def private cuda_intrinsic_call(var ctx : CudaCtx; ec : ExprCall?; cname : strin
     }
     if (cname == "mma_frag_set") {   //! a lane's fragment word off a register: the word ldmatrix would have loaded there
         let fi = na == 3 ? coop_type_of(ec.arguments[0]._type) : CoopInfo(ok = false)
-        if (!(fi.ok && (fi.comp == "s8" || fi.comp == "e2m1") && fi.use != "C")) {
-            shader_error(ctx, ec.at, "mma_frag_set(s8 or e2m1 A or B fragment, word 0..3, value): the lane's fragment word")
+        if (!(fi.ok && (fi.comp == "s8" || fi.comp == "e2m1" || fi.comp == "f16") && fi.use != "C")) {
+            shader_error(ctx, ec.at, "mma_frag_set(s8, e2m1 or f16 A or B fragment, word 0..3, value): the lane's fragment word")
             return "/*mma_frag_set*/"
         }
         need_coopmat(ctx)
@@ -3574,6 +3577,15 @@ def private cuda_intrinsic_call(var ctx : CudaCtx; ec : ExprCall?; cname : strin
         register_helper(ctx, "{HELPER_RANK_INTRINSIC}cvt_e2m1x2_f16x2", "__device__ __forceinline__ unsigned __das_cvt_e2m1x2_f16x2(unsigned b) \{ unsigned d; unsigned short s = (unsigned short)b; asm(\"\{ .reg .b8 t, tz; mov.b16 \{t, tz\}, %1; cvt.rn.f16x2.e2m1x2 %0, t; \}\" : \"=r\"(d) : \"h\"(s)); return d; \}")
         census_kind(ctx, "call.cvt_e2m1x2_f16x2")
         return "__das_cvt_e2m1x2_f16x2({emit_value(ctx, ec.arguments[0])})"
+    }
+    if (cname == "cvt_e4m3x2_f16x2") {
+        if (na != 1) {
+            shader_error(ctx, ec.at, "cvt_e4m3x2_f16x2(pair)")
+            return "/*cvt_e4m3x2_f16x2*/"
+        }
+        register_helper(ctx, "{HELPER_RANK_INTRINSIC}cvt_e4m3x2_f16x2", "__device__ __forceinline__ unsigned __das_cvt_e4m3x2_f16x2(unsigned p) \{ unsigned d; unsigned short s = (unsigned short)p; asm(\"cvt.rn.f16x2.e4m3x2 %0, %1;\" : \"=r\"(d) : \"h\"(s)); return d; \}")
+        census_kind(ctx, "call.cvt_e4m3x2_f16x2")
+        return "__das_cvt_e4m3x2_f16x2({emit_value(ctx, ec.arguments[0])})"
     }
     if (cname == "cvt_ue4m3") {
         if (na != 1) {

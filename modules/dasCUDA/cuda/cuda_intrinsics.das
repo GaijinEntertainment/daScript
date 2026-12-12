@@ -39,6 +39,11 @@ def public mma_frag_set(var m : coopmatA_s8_16x32; i : int; w : uint) : void {}
 [unused_argument(m, i, w), sideeffects, arch(at = "../ARCHITECTURE_EMIT.md#cuda-kernel-vocabulary-tiers")]
 def public mma_frag_set(var m : coopmatB_s8_32x16; i : int; w : uint) : void {}
 
+[unused_argument(m, i, w), sideeffects, arch(at = "../ARCHITECTURE_EMIT.md#cuda-kernel-vocabulary-tiers")]
+def public mma_frag_set(var m : coopmatA_f16_16x16; i : int; w : uint) : void {}
+[unused_argument(m, i, w), sideeffects, arch(at = "../ARCHITECTURE_EMIT.md#cuda-kernel-vocabulary-tiers")]
+def public mma_frag_set(var m : coopmatB_f16_16x16; i : int; w : uint) : void {}
+
 [unused_argument(s, a, b, half), sideeffects, arch(at = "../ARCHITECTURE_EMIT.md#cuda-kernel-vocabulary-tiers")]
 def public mma_k16_acc(var s : coopmatAcc_s32_16x16; a : coopmatA_s8_16x32; b : coopmatB_s8_32x16; half : int) : void {}
 
@@ -97,6 +102,9 @@ def public cvt_e2m1x2_f16x2(b : uint) : uint => e2m1_to_f16(b & 15u) | (e2m1_to_
 
 [arch(at = "../ARCHITECTURE_EMIT.md#cuda-kernel-vocabulary-tiers")]
 def public cvt_ue4m3(x : float) : uint => f32_to_ue4m3(x)
+
+[arch(at = "../ARCHITECTURE_EMIT.md#cuda-kernel-vocabulary-tiers")]
+def public cvt_e4m3x2_f16x2(p : uint) : uint => e4m3_to_f16(p & 255u) | (e4m3_to_f16((p >> 8u) & 255u) << 16u)
 
 //! bar.sync id, count: a named barrier over `count` threads (a multiple of the warp)
 [unused_argument(id, count), sideeffects] def public bar_sync(id, count : uint) : void {}

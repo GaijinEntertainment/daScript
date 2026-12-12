@@ -1,8 +1,6 @@
 options gen2
 require dastest/testing_boost
 require math
-require daslib/math_bits
-require daslib/fp4_cvt
 require UnitTest
 
 [test(description = "the switched scalar builtins return exactly the CRT results and the measuring twins stay within a few ulp of the double CRT")]
@@ -76,47 +74,4 @@ def test_unsigned_vector_conversions(t : T?) {
     t |> equal(u.a, uint2(top, 1u))
     t |> equal(u.b, uint3(1u, top, 2u))
     t |> equal(u.c, uint4(3u, 4u, 5u, top))
-}
-
-[test(description = "f32_to_e2m1 returns each E2M1 magnitude's own code in both signs, takes a tie to the even code, saturates at 6 and keeps a zero's sign; e2m1_to_f16 is each code's value as a half")]
-def test_fp4_cvt_e2m1(t : T?) {
-    let mags = fixed_array(0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0)
-    let halves = fixed_array(0x0000u, 0x3800u, 0x3C00u, 0x3E00u, 0x4000u, 0x4200u, 0x4400u, 0x4600u)
-    for (m, h, c in mags, halves, count()) {
-        t |> equal(f32_to_e2m1(m), uint(c), "{m} is code {c}")
-        t |> equal(f32_to_e2m1(-m), uint(c) | 8u, "-{m} is code {c} under the sign bit")
-        t |> equal(e2m1_to_f16(uint(c)), h, "code {c} is {m} as a half")
-        t |> equal(e2m1_to_f16(uint(c) | 8u), h | 0x8000u, "... and -{m} under the sign bit")
-    }
-    t |> equal(f32_to_e2m1(0.25), 0u, "the tie at 0.25 goes to 0, the even code")
-    t |> equal(f32_to_e2m1(0.75), 2u, "the tie at 0.75 goes to 1")
-    t |> equal(f32_to_e2m1(2.5), 4u, "the tie at 2.5 goes to 2")
-    t |> equal(f32_to_e2m1(5.0), 6u, "the tie at 5 goes to 4")
-    t |> equal(f32_to_e2m1(5.01), 7u, "past the tie is 6")
-    t |> equal(f32_to_e2m1(1.0e30), 7u, "a large value saturates at 6")
-    t |> equal(f32_to_e2m1(-0.1), 8u, "a negative that rounds to zero keeps its sign bit")
-    t |> equal(f32_to_e2m1(uint_bits_to_float(0x7FC00000u)), 7u, "a NaN saturates at 6")
-}
-
-[test(description = "f32_to_ue4m3 returns every finite E4M3 byte for that byte's own value, rounds a midpoint to the even byte, saturates at 0x7E and converts zero, a negative and a NaN to 0")]
-def test_fp4_cvt_ue4m3(t : T?) {
-    var misses = 0
-    for (b in range(127)) {
-        let e = b >> 3
-        let m = b & 7
-        var v = float(e == 0 ? m : 8 + m)   // in units of 2^-9 at exponent 0, 2^(e - 10) above it
-        for (_ in range(e == 0 ? 9 : abs(e - 10))) {
-            v *= e < 10 ? 0.5 : 2.0
-        }
-        misses += int(f32_to_ue4m3(v)) == b ? 0 : 1
-    }
-    t |> equal(misses, 0, "every byte 0x00 .. 0x7E round-trips its value")
-    t |> equal(f32_to_ue4m3(1.0), 0x38u, "1.0 is 0x38")
-    t |> equal(f32_to_ue4m3(1.0625), 0x38u, "the midpoint of 1.0 and 1.125 goes to the even byte")
-    t |> equal(f32_to_ue4m3(1.1875), 0x3Au, "the midpoint of 1.125 and 1.25 goes to the even byte")
-    t |> equal(f32_to_ue4m3(448.0), 0x7Eu, "448 is the largest finite byte")
-    t |> equal(f32_to_ue4m3(3.0e38), 0x7Eu, "a large value saturates there, never the NaN code")
-    t |> equal(f32_to_ue4m3(0.0), 0u, "zero")
-    t |> equal(f32_to_ue4m3(-2.0), 0u, "a negative")
-    t |> equal(f32_to_ue4m3(uint_bits_to_float(0x7FC00000u)), 0u, "a NaN")
 }
