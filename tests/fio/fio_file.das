@@ -207,3 +207,21 @@ def test_refused_text_write_is_reported(t : T?) {
     t |> success(opened, "the device opens for writing")
     t |> success(!fwrite(FULL_DEVICE, "text the device has no room for"), "and refuses the text")
 }
+
+[test(description = "fsave answers -1 where the device refuses the payload - one the stream's buffer holds, one past it - on a box with /dev/full")]
+def test_refused_save_is_reported(t : T?) {
+    if (!stat(FULL_DEVICE).is_valid) {
+        t |> skip("no {FULL_DEVICE} on this box - nothing here refuses a write after the open")
+        return
+    }
+    for (bytes in [100, 100000]) {
+        var payload <- [for (i in range(bytes)); uint8(i)]
+        var wrote = 0
+        fopen(FULL_DEVICE, "wb") $(f) {
+            t |> success(f != null, "the device opens")
+            wrote = fsave(f, payload)
+        }
+        t |> equal(wrote, -1, "a payload of {bytes} bytes does not reach the device")
+        delete payload
+    }
+}
