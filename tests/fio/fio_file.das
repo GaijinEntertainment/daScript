@@ -225,3 +225,56 @@ def test_refused_save_is_reported(t : T?) {
         delete payload
     }
 }
+
+struct SavedRecord {
+    tag : int
+    numbers : array<int>
+}
+
+[test(description = "fload answers false for a file cut inside its header or inside its payload, and the block form hands its block an empty array on a short read")]
+def test_fload_of_a_cut_file(t : T?) {
+    let fname = path_join(test_temp_dir(), "fload_cut.bin")
+    var record = SavedRecord(tag = 7, numbers <- [for (i in range(64)); i * 3])
+    var wrote = 0
+    fopen(fname, "wb") $(f) {
+        wrote = fsave(f, record)
+    }
+    t |> success(wrote > 64 * 4, "fsave reports the header and the payload it wrote")
+    var whole : array<uint8>
+    whole |> resize(wrote)
+    fopen(fname, "rb") $(f) {
+        fread(f, whole)
+    }
+    var back : SavedRecord
+    var loaded = false
+    fopen(fname, "rb") $(f) {
+        loaded = fload(f, back)
+    }
+    let same = back.tag == 7 && length(back.numbers) == 64 && back.numbers[63] == 189
+    t |> success(loaded && same, "the whole file loads back")
+    let header_bytes = typeinfo sizeof(type<df_header>)
+    for (cut in [wrote - 1, header_bytes + 4, header_bytes - 2]) {
+        var head <- [for (i in range(cut)); whole[i]]
+        fopen(fname, "wb") $(f) {
+            fwrite(f, head)
+        }
+        var cut_back : SavedRecord
+        var cut_loaded = true
+        fopen(fname, "rb") $(f) {
+            cut_loaded = fload(f, cut_back)
+        }
+        t |> success(!cut_loaded, "a file cut at byte {cut} of {wrote} does not load")
+        delete head
+        delete cut_back
+    }
+    var seen = -1
+    fopen(fname, "rb") $(f) {
+        fload(f, int64(wrote)) $(data) {
+            seen = length(data)
+        }
+    }
+    t |> equal(seen, 0, "the whole record asked of the cut file comes as an empty array")
+    delete record
+    delete whole
+    delete back
+}
