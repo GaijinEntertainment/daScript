@@ -1,7 +1,8 @@
 # dasLLAMA image rail Code Review Checklist
 
-**Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture
-docs: `ARCHITECTURE_IMAGE.md`, `ARCHITECTURE_IMAGE_SERVING.md`, `ARCHITECTURE_IMAGE_LEDGER.md`. Planned work: `followup_general.md`.
+**Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture docs:
+`ARCHITECTURE_IMAGE.md`, `ARCHITECTURE_IMAGE_SERVING.md`, `ARCHITECTURE_IMAGE_LEDGER.md`. Planned work: the
+`followup_<theme>.md` files beside this file.
 
 A mint is the step that builds a `.dlim` image from a source file; a flavor is the
 backend-and-layout variant an image is baked for, one part of its identity.

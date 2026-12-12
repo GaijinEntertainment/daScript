@@ -297,7 +297,8 @@ def canary_pair_cell(t : T?; name : string; var dec : Model; var enc : CanaryEnc
 // Transcribe one corpus clip through the uniform ASR surface (fresh session) and gate its ids
 // against the frozen NeMo SALM greedy reference. Skips if the clip is absent.
 //! the widest gap a forced walk may read between its argmax logit and the oracle token's: a greedy near-tie the two
-//! implementations' rounding flips (`PERF_LEDGER.md`, the Canary-Qwen oracle row)
+//! implementations' rounding flips (on the M5 one clip reads 0.084 on the CPU chain and 0.102 on the Metal tower; the
+//! oracle ids fed one step early, the control, land past 10)
 let CN_TIE_BAR = 0.25
 
 //! the oracle's ids fed to the decoder after the prompt, `lead` ids ahead of the step that reads them: at each step our argmax

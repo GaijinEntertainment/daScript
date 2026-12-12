@@ -2,7 +2,7 @@
 
 Two complementary test surfaces live in this directory.
 
-## 1. dastest integration suite - daslang-native, full coverage
+## dastest integration suite - daslang-native, full coverage
 
 `test_*.das` files exercised by daslang's `dastest` runner. Each test spawns
 `daslang-live` against a feature app under `modules/dasImgui/examples/features/`
@@ -24,7 +24,7 @@ daslang.exe dastest/dastest.das -- --test modules/dasImgui/tests --headless
 Expect ~151 tests (one daslang-live subprocess per test, ~4-5s each; add
 `--isolated-mode --isolated-mode-threads 4` to parallelize).
 
-## 2. Curl smoke - mechanism-level, tool-agnostic
+## Curl smoke - mechanism-level, tool-agnostic
 
 `smoke_curl.ps1` (Windows) and `smoke_curl.sh` (POSIX) drive
 `examples/save_demo/main.das` entirely via raw HTTP. NO playwright module,
@@ -50,7 +50,7 @@ bash       modules/dasImgui/tests/smoke_curl.sh
   custom IDE integration, etc.): the curl smoke is the documented shape.
   Read it as the contract for "what a third-party client should do."
 
-## 3. Recordings - MP4 artifact generation
+## Recordings - MP4 artifact generation
 
 `record_*.das` files produce one tutorial-companion video each. They
 are NOT in CI; they're one-shell driver scripts that spawn their own
@@ -142,7 +142,7 @@ For a new tutorial `foo`:
    produces `doc/source/_static/tutorials/foo.apng`
    (gitignored).
 3. Eyeball-review. ffmpeg-extract frames if needed.
-4. ffmpeg-convert `foo.apng` -> `foo.mp4` (see step 3 of the workflow above).
+4. ffmpeg-convert `foo.apng` -> `foo.mp4` (see the convert step of the workflow above).
 5. `gh release upload docs-assets foo.mp4`.
 6. Write `doc/source/reference/tutorials/imgui/foo.rst` + add to the
    tutorials toctree.

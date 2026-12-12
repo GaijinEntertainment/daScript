@@ -1447,6 +1447,34 @@ parameter's container is the caller's, a local's dies with the call.
         pool.free |> clear()
     }
 
+LINT036 — a section or a citation carries a number
+==================================================
+
+A folder rule over every Markdown file the lint walk reaches under the linted
+paths; the walk skips a file or folder whose name starts with ``.`` or ``_``,
+``node_modules``, ``logs``, a build tree and an ``--exclude`` root. It reports
+two shapes, each outside fenced code blocks.
+
+A numbered heading: a ``#`` heading whose text starts with a section number (``## 3. Mint``,
+``### 2.1 The reader``) or with one of the words Step, Phase, Stage, Part,
+Section or Chapter and an integer (``## Step 4: Run``). A version heading in a
+changelog — a dotted number in a file whose name starts with ``CHANGE`` or
+``RELEASE`` — is not a section number, and neither is a leading number that
+belongs to the title (``## 3 ways to ...``).
+
+A citation by number, outside inline code spans: ``sec.`` or ``§`` followed by
+a digit, or a ``.md`` file name — backticked or bare — followed directly, after
+a space and an optional ``'s`` or comma, by ``row``, ``item``, ``section``,
+``rule``, ``step``, ``entry`` or ``#`` and an integer. A number
+tied to no document (``row 0`` of a table, ``step 3`` of an algorithm) is data,
+and the rule stays silent on it.
+
+A number shifts with every insert, so it ends up pointing at whatever sits
+there today; a name stays true. The fix names the section — a heading states
+what the section is about, a procedure's steps run in the order they stand, and
+a pointer names the section or its ``{#anchor}``. No ``.lint_config`` key arms
+the rule: it is on in every folder.
+
 .. _perf_lint:
 
 -----------------

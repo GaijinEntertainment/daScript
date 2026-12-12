@@ -56,8 +56,8 @@ test('confirmed clean restart posts /restart and flips the badge to restarting',
 });
 
 test('a failed benchmark shows its log and the failure note', async ({ page }) => {
-    // the A/B mode's failure: an in-tree server with lcpp_bin set always fails its child run
-    // (lcpp_bench refuses -jit script runs), which is what this fixture pins
+    // the A/B mode's failure: an in-tree server whose lcpp_bin holds no llama-bench fails its
+    // child run, which is what this fixture pins
     const b = fx('bench_failed');
     await openControl(page, { bench: b });
     await expect(page.locator('#bench-note')).toHaveText('failed — see the log above');

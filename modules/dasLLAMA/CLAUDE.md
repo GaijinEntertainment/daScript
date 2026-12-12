@@ -5,9 +5,10 @@ built and why is the `ARCHITECTURE*.md` set beside this file** (`ARCHITECTURE.md
 engine, image, GPU, Vulkan, Metal, measurement and media companions) - read the section you
 are about to work in before writing code here. The rules binding a diff are `REVIEW*.md`;
 `ENVIRONMENT.md` lists every knob; `TEST_CATEGORIES.md` lists the model categories - the large models a run opens
-only when it names them, and the work each one covers; `followup_general.md` / `followup_metal.md` /
-`followup_vulkan.md` / `followup_cuda.md` are the ledgers;
-`PERF_LEDGER.md` is the measured record; `tests/CLAUDE.md` is the test discipline (run suites
+only when it names them, and the work each one covers; the `followup_<theme>.md` files hold the planned work
+(`REVIEW_FOLLOWUP.md`), `refuted_ideas.md` the ideas that were tried and lost - grep it for a kernel's or
+function's name before trying a new form of it, and write the entry when a form you measured loses, before its
+code goes - and a defect is a GitHub issue; `tests/CLAUDE.md` is the test discipline (run suites
 ONLY through `tests/run.das`).
 
 **A `.dlim` is a serving image: one home's memory image (the CPU, Vulkan, CUDA, Metal each have
@@ -15,7 +16,7 @@ their own), minted once straight from the source file and never processed again.
 repacks, requantizes or gathers weight bytes at load, arm, re-arm or serve, no home is built
 from another home's planes, and a discrete home's host half reads the device image through the
 row-major CPU kernels. The rules are the serving-image block of `REVIEW_IMAGE.md`; every PR that
-touches this module runs the `serving-image-auditor` agent (`skills/internal/make_pr.md`, row 0a).
+touches this module runs the `serving-image-auditor` agent (`skills/internal/make_pr.md`, the Serving-image audit row).
 
 ## Test workflow
 

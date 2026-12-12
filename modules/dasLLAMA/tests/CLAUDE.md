@@ -3404,8 +3404,7 @@ as the home's).
 The blocks file also pins the tower's GEMM column picks. `test_cud_f16_cm2_col` (device-free) holds `f16_cm2_col` over literal
 SM counts: s to 64 rows, m on a card of unknown count, the cheaper wave past them. `test_cud_tower_cm2_pick` (skips under
 `DASLLAMA_CM2_TILE` or `DASLLAMA_CM2_SPLITK`, and on a card outside 35 to 48 SMs, where the pinned shapes read other picks)
-holds `cut_cm2_tc`'s rows rule at 64 / 65 / 128 / 129 rows and `cut_pick` at the fc2 split gate race's shapes
-(`../PERF_LEDGER.md`): whisper tiny and turbo whole on m at 1500 rows, qwen3a's 104-row window split seven ways onto l with its
+holds `cut_cm2_tc`'s rows rule at 64 / 65 / 128 / 129 rows and `cut_pick` at the fc2 split gate race's shapes: whisper tiny and turbo whole on m at 1500 rows, qwen3a's 104-row window split seven ways onto l with its
 split planes grown and its 52-row window split five ways on s, no split where the site takes none, the fill bound at 0 splitting
 tiny, a row floor past the rows keeping it whole, the forced m column held at a split site; each seam
 (`set_cuda_tower_cm2_col`, `set_cuda_tower_splitk_fill`, `set_cuda_tower_splitk_min_rows`) answers the value it replaced and its
@@ -5211,8 +5210,7 @@ other spelling refused), the cpu legs' batched shape (`npl_cpu_shape_ok`: 1 or m
 axes, or no batched row; `npl_leg_shape`: a cpu leg reads `--npl-cpu-plen` / `--npl-cpu-reps`,
 the metal leg the flat rows' -p / -r, the shipped cpu shape 128 x 3), the two guards on `records/<box>.json` (`--jit` and `--catalog all` each
 need an explicit `--store`, each with its store-given control and the board-mint control), the
-das child's argv spelling on both arms (released exe vs the `--jit` bench source with
-`--for-debug-purposes`), and the cold/warm retry verdict - `cell_rates` folding a cell's das rows
+das child's argv spelling on both arms (released exe vs the `--jit` bench source), and the cold/warm retry verdict - `cell_rates` folding a cell's das rows
 onto the pp and tg axes separately and `keep_cold` keeping the cold cell when the warm re-run is
 slower on either, each bar with its control - and the TTS cell's seams: the reference argv on the
 torch and mlx arms, its `BENCH` and `VERSIONS` lines read back, the das child's argv, the catalog
@@ -6868,58 +6866,3 @@ The freeform-token-parity ban is `REVIEW.md`'s. The form that replaces it is the
 cell's, cached stream `gen_free_n128`. For that form the cache is a FEED, not a truth: both
 sides force through the same tokens. So a stale feed stays a valid instrument, and the
 stale-cache red class does not exist for it.
-
-## Out-of-folder test files (the checklist's placement ledger)
-
-Every `[test]` file requiring a `dasllama/*` module outside this folder, each with its reason:
-- `utils/dasllama-server/test_openai_server*.das` - require the server by bare same-dir name
-  (the hyphenated directory is unreachable by path require). `test_openai_server_audio.das`'s
-  `test_openai_server_audio_tower` serves an ultravox mmproj on a stock Llama-3.2-1B through the
-  audio arm alone: no vision arm on stats, and a clip adding exactly its 187 rows to the text-only
-  prompt count - no marker token - with the clip after the text and ahead of it, each reply logged.
-- `utils/dasllama-server/test_constraints.das` - requires the server's `constraints` module by bare
-  same-dir name: the chat request's `response_format` / `tool_choice` fields read to a grammar text
-  or a refusal (model-free), and the grammar constraint walking tinyllama's own token pieces along a
-  schema's sentence, the stop token admitted at its end alone (JIT, skips without the model).
-- `utils/dasllama-server/uncategorized__dasllama_internal_stack_524288.das` (worker dispatch) - requires the server (`openai_server`) by
-  bare same-dir name, like the server suites beside it.
-- `utils/dasllama-server/test_server_flags.das` - requires the server's program root (`main`) and
-  `openai_server` by bare same-dir name; its ctx-clamp cell doubles the engine's K/V room seam
-  (`dasllama_gpu_tier`) under the internal escape, so a blob-only Model shell's `seq_len` is cut to
-  the rows the seam answers while a planar shell's stands; its slot-codec cell holds the K/V codec
-  a slot runs on (`slot_kv_dtype`, which the live-load clamp reads): the server default for a slot
-  that asked for none, its own for one that asked; its speculating-slot cell (`test_slot_mtp_device_home`, Qwen3.5-0.8B-MTP
-  under `DASLLAMA_GPU=1` and the JIT, skips without them) builds a slot over the loaded model, holds that
-  `slot_wants_device_kv` homes its stream on the device and the model card says so, then steps a greedy stream and holds the
-  device's draft and verify counters up by the slot's drafted rounds; its budget cell holds `slot_prefix_states` over a synthetic
-  one-recurrent-layer Config (704 state floats, a 35584-byte checkpoint): 1024 for a budget of 0 or under, 256 under 256
-  checkpoints' bytes, the whole checkpoints between, 1024 past 1024.
-- `utils/dasllama-server/test_exchange_client.das` - requires `dasllama/dasllama_exchange` by
-  registered name (nothing pins it to that directory); it stays beside the server suites
-  because its fixed test port is coordinated with theirs (see its `TEST_PORT` note).
-- `modules/dasLLVM/tests/test_tune.das`, `test_tuned.das` - the tune
-  framework's own tests; they require `dasllama/dasllama_tune` (the tuner contract) and
-  live with dasLLVM under `modules/dasLLVM/REVIEW.md`.
-- `modules/dasLLAMA/benchmarks/matmul/test_matmul_par.das` - the bench self-check, requiring
-  `matmul_variants` by bare same-dir name.
-- `utils/dasllama-convert/test_convert.das` - requires the converter's `convert_sniff` module by bare
-  same-dir name (the hyphenated directory is unreachable by path require): the carrier sniff over
-  the GigaAM carriers, a decoder and a Qwen3-ASR mmproj, gated through `_model_tier.das`'s
-  `model_available` (path-required), and the absent-file cell; `test_decoder_mint_quant` holds the
-  by-name refusal of a decoder at `-q fp32` and the parse's refusal of `-q q4_0`, no quant spelling (nothing written
-  either way), beside its `-q q8` mint;
-  `test_bake_pocket_lanes` and
-  `test_bake_kitten_lanes` bake a TTS source to `-o` at `-q q8` and `-q fp32` and hold the image's
-  lane tag (`image_family_tag`); `test_write_kitten_stored` writes kitten-nano at `--gguf` with and
-  without `--recipe` (each file smaller than its source, naming its lane and carrying the source's licence
-  sidecar under its own name), bakes the stored file's own lane to `-o` with no `--recipe` asked, and holds
-  the refusals of `--gguf` over a stored file, `--recipe` on one, `--gguf` at `-q fp32`, on a Pocket file and
-  naming the source, the exit 0 that leaves a file already there, and the exit 1 of a path that cannot be
-  written; `test_write_kitten_without_sidecar` writes from a source copied away from its sidecar and finds
-  none beside the result; the TTS cells run their children cold through `convert_cold` (no module cache,
-  no JIT cache); run `-jit` (`run_tests_dasllama_convert`).
-
-The ladder tests (`utils/internal/dasllama-ladder/test_*.das`) answer to that folder's own
-`REVIEW.md` - not dasLLAMA tests, not ledger entries. That holds even though two of them,
-`test_ladder_store.das` and `test_ladder_server.das`, reach `ladder_store.das`, which
-requires `dasllama/dasllama_exchange_schema` publicly.

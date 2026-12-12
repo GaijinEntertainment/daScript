@@ -6,7 +6,7 @@ require imgui/imgui_harness
 require daslib/safe_addr
 
 // =============================================================================
-// FEATURE: edit_external_color — color family on external pointers (boost §3.7).
+// FEATURE: edit_external_color — color family on external pointers.
 // SHOWS:   edit_color_edit3/4 + edit_color_picker3/4 against caller-owned
 //          float3? / float4? pointers. ColorPicker4 also surfaces an
 //          optional [ref] swatch via has_ref_col / ref_col. Payload mirrors

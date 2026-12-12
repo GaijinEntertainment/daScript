@@ -17,8 +17,8 @@ every clip (the tower every encode with no decline; on whisper the ASR-decoder d
 too), keeps `backend = "cpu"` when they served none, and fails loudly with no number when they
 served some clips but not all. The cell prints, per clip, the tower's encode and decline deltas
 and, on whisper, the decoder's window and decode-batch deltas, plus one closing line counting
-the fully served clips - the engage witness behind the stamp. The Vulkan readings live in
-`PERF_LEDGER.md`, not in the records, against these references, each run on the pod: whisper.cpp's
+the fully served clips - the engage witness behind the stamp. The Vulkan readings stay out of
+the records and are read against these references, each run on the pod: whisper.cpp's
 own Vulkan build (the pod's checkout, commit d09f61a, version 1.9.4-dev, GCC 13.3), `whisper-cli -m
 ggml-<model>-q8_0.bin -f <clip> -t 16 -bs 1 -bo 1 -nf`, timestamps on (under `-nt` it advances a whole
 30 s a window: fewer encoder runs than the das loop's timestamp-seeking windows), each clip behind jfk in one
@@ -43,7 +43,7 @@ NeMo bench script `--device mps`, and `crispasr` runs its Metal build (`crispasr
 backend = CPU` with no Metal device to pick. The GigaAM das Metal row encodes on the device whole -
 the conv front and the sixteen blocks over the f16 planes - and decodes its transducer on the CPU,
 as parakeet's does. The remaining two reference legs have no pair - the rig runs the
-parakeet exe with `-ng`, though its Metal arm is the faster one (`PERF_LEDGER.md`), and the ONNX
+parakeet exe with `-ng`, though its Metal arm is the faster one, and the ONNX
 export is CPU-only - so their das rows stand alone in the CPU category.
 
 The media-chat reference exe is built as the bench exe's sibling in one reference worktree:
@@ -91,7 +91,7 @@ after the load to the transcript, decode included. `crispasr_line_ms` reads it f
 `crispasr: audio: <n> samples` count before it wherever that resolves finer than the 10 ms seconds field (a Metal clip runs
 tens of milliseconds); the best rep is kept with its transcript. CrispASR cuts a clip into fixed 30 s slices (its default
 `--chunk-seconds 30`, no VAD) and decodes each; `ru_long.wav` takes three. The CrispASR build at `CRISPASR_COMMIT` reports
-itself as 0.8.45. Two more forms of the same binary serve the ledger's GigaAM entry: a clocked Metal row lists the clip
+itself as 0.8.45. Two more forms of the same binary serve the GigaAM readings: a clocked Metal row lists the clip
 15 times and keeps the last 5 reps, and a WER run passes every wav of the set to one process
 (`crispasr -m <carrier> --warmup -t <threads> -nt <every wav>`, `-nt`: no timestamps).
 
@@ -148,8 +148,8 @@ spread; `0` threads leaves torch's default, `cpu`, `cuda` or `mps` the device) -
 `dasllama-server --tts` row of `harness/served_bench.das`; `harness/pocket_ref_pace.py` reads the package's pace
 on three texts (total seconds, the lead and tail silence, the pauses of five or more quiet 20 ms windows, the words
 a second of speech), the twin of `harness/pocket_pace.das`'s reading of our files, whose `DAS_LOG_LEVEL=info`
-timings lines are the stage split (prompt, backbone, head, codec) of each synthesis. A ledger row from either
-names the venv's pocket-tts and torch versions beside its command.
+timings lines are the stage split (prompt, backbone, head, codec) of each synthesis. A reading from either
+is reported with the venv's pocket-tts and torch versions beside its command.
 
 ### The TTS reference's CUDA provider and its g2p-venv runs {#tts-ref-g2p-venv}
 
@@ -158,6 +158,6 @@ provider (`onnxruntime-gpu`) ahead of the CPU one; any other device opens the CP
 and the run prints the providers the session took, so a row names the one that ran. Outside the
 board the script also runs under the g2p experiment's venv (`~/Work/tts-ab/g2p/.venv-g2p`) with
 `HF_HOME` at that experiment's hub cache (`~/Work/tts-ab/g2p/.hf`, holding the pinned snapshots
-`harness/kitten_graph.py` names, and that script's default when `HF_HOME` is unset); a ledger row
-timed there names the torch, kokoro, kittentts and onnxruntime versions the run printed beside its
+`harness/kitten_graph.py` names, and that script's default when `HF_HOME` is unset); a reading
+timed there is reported with the torch, kokoro, kittentts and onnxruntime versions the run printed beside its
 command.

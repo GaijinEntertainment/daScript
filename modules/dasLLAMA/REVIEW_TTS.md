@@ -1,10 +1,10 @@
 # dasLLAMA text-to-speech Code Review Checklist
 
-**Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture
-docs: `ARCHITECTURE_TTS.md`, `ARCHITECTURE_TTS_FORMATS.md`, `ARCHITECTURE_TTS_FRONT_END.md`,
+**Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture docs:
+`ARCHITECTURE_TTS.md`, `ARCHITECTURE_TTS_FORMATS.md`, `ARCHITECTURE_TTS_FRONT_END.md`,
 `ARCHITECTURE_TTS_RU_STRESS.md`, `ARCHITECTURE_TTS_TEXTNORM_RU.md`, `ARCHITECTURE_TTS_MEMORY.md`,
-`ARCHITECTURE_POCKET.md`, `ARCHITECTURE_GPU.md`, `ARCHITECTURE_GPU_TOWER_TTS.md`. Planned work:
-`followup_general.md`.
+`ARCHITECTURE_POCKET.md`, `ARCHITECTURE_GPU.md`, `ARCHITECTURE_GPU_TOWER_TTS.md`. Planned work: the
+`followup_<theme>.md` files beside this file.
 
 A TTS source file is a file the glob `dasllama/dasllama_tts*.das` matches,
 `dasllama/dasllama_styletts2.das`, a TTS family file - a `dasllama/dasllama_<family>.das` holding
@@ -15,12 +15,12 @@ phonemes in any language, or the pack shape or codepoint scanning those stages s
 A final PR is one whose body's Validation section opens with `Kind: final PR of the <arc> arc.`,
 and its change is the union of the diffs of its arc's PRs; every other PR is an intermediate one.
 
-**On a final PR, a rule here asking for the WER and UTMOS of `harness/tts_rig.py` before and after
-takes the after side from a rig run at the PR's tip and the before side from the rig table of the
-last PR that published figures for that model, weight lane and serving home (the CPU chain or a GPU
-home's seats) - cited by its `PERF_LEDGER.md` entry or its `harness/tts_model_card.md` row - never
-from a rig run of master; the PR body names each model no earlier table covers as not compared.**
-Master already holds the arc's merged PRs, so a run of it is not the state the change started from.
+**On a final PR, a rule here asking for the WER and UTMOS of `harness/tts_rig.py` before and after takes the
+after side from a rig run at the PR's tip and the before side from the rig table of the last PR that published
+figures for that model, weight lane and serving home (the CPU chain or a GPU home's seats) - cited by its
+`harness/tts_model_card.md` row - never from a rig run of master; the PR body names each model no earlier
+table covers as not compared.** Master already holds the arc's merged PRs, so a run of it is not the state the
+change started from.
 
 **A synthesis entry point of a family (`styletts2_synthesize`, `pocket_synthesize`) without
 `[hot_path]` is a defect.**
@@ -143,15 +143,10 @@ the rig's WER and UTMOS in that language, before and after, on the runs its PR k
 hash of one flag-free synthesis in it per model the change reaches, before and after, the two
 matching.** The rig measures the languages its `--lang` takes.
 
-**A non-English change in a language `--lang` does not take names in the PR body the
-`followup_general.md` row under which that language's rig arm is owed.**
-
-**A diff that newly serves a model or a language no flag-free run could synthesize before ships,
-in the same change, a facade cell on that model - a synthesis whose sample count is the front
-end's own phoneme string's and not another reading's - and names in the PR body the
-`followup_general.md` row under which its oracle dump is owed and, for a language
-`harness/tts_rig.py --lang` does not take, its rig arm.** A language `--lang` does not take has no
-rig measurement, and a model that could not speak before has no hash to match.
+**A diff that newly serves a model or a language no flag-free run could synthesize before ships, in the same
+change, a facade cell on that model - a synthesis whose sample count is the front end's own phoneme string's
+and not another reading's -.** A language `--lang` does not take has no rig measurement, and a model that
+could not speak before has no hash to match.
 
 **A diff that changes what a GPU TTS seat's chain computes, on a seat that is not armed by
 default, ships in the PR body the WER and UTMOS of `harness/tts_rig.py` with that seat armed

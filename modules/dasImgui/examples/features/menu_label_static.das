@@ -5,7 +5,7 @@ options gc
 require imgui/imgui_harness
 
 // =============================================================================
-// FEATURE: menu_label_static — static (non-toggleable) menu items (boost v2 §3.4).
+// FEATURE: menu_label_static — static (non-toggleable) menu items.
 // SHOWS:   menu_label(IDENT, (text=…, selected=…, enabled=…)) — the static
 //          sibling of menu_item. `selected` is a plain bool (permanent check
 //          mark when true), `enabled=false` greys out without flipping any

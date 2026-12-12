@@ -32,7 +32,7 @@ require dasllama/dasllama_tower_flavor   // [tower_flavor]: the family's GPU fla
 // Whisper-proper ASR: reads ggerganov/whisper.cpp ggml-*.bin models directly (drop-in HF
 // models, no converter), reuses the validated encoder tower from dasllama_audio, adds the
 // text decoder with cross-attention and the greedy transcription driver. Oracle =
-// whisper.cpp CPU greedy — see whisper_plan.md for the container layout and driver rules.
+// whisper.cpp CPU greedy.
 
 // ===== model =====
 

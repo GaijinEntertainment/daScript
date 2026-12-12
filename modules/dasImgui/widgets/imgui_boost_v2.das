@@ -16,13 +16,13 @@ require daslib/templates_boost
 
 // `[widget]` / `[container]` function annotations. Architectural detail
 // (widget_ident injection, dotted-flag parsing, auto-emit of state
-// globals) lives in handmade/module-imgui_boost_v2.rst and API_REWORK §4.5.
+// globals) lives in handmade/module-imgui_boost_v2.rst.
 
 let private VALID_FLAGS : array<string> = ["PUBLIC", "PRIVATE", "NOTLIVE"]
 
 // Named-arg sugar flowing into the auto-emitted state global's initializer,
 // not the render call. `init=` renames to `value`; `bounds=` is verbatim;
-// `range=` is a reserved grammar word, hence the rename. API_REWORK §4.2 + §9.1.
+// `range=` is a reserved grammar word, hence the rename.
 def private init_arg_to_field(name : string) : string {
     return "value" if (name == "init")
     return "bounds" if (name == "bounds")
@@ -504,7 +504,7 @@ class WidgetCallMacro : AstCallMacro {
         // them. Parallel initFieldNames/Exprs preserve source order.
         var initFieldNames : array<string>
         var initFieldExprs : array<ExpressionPtr>
-        // §4.8 per-call overrides (string literals). `id=` wraps the render call
+        // per-call overrides (string literals). `id=` wraps the render call
         // in PushID/PopID (ImGui hash only). `path=` replaces widget_ident —
         // changes both telemetry path AND ImGui hash (widget_prelude PushID's it).
         var idOverride : string

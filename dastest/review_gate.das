@@ -904,6 +904,70 @@ def html_code_blocks(text : string; cls : string) : array<tuple<source : string;
     return <- out
 }
 
+//! Where the run of one repeated byte that starts at `from` ends.
+def md_run_end(d : array<uint8> const implicit; from : int) : int {
+    var at = from
+    while (at < length(d) && d[at] == d[from]) {
+        at ++
+    }
+    return at
+}
+
+//! Past at most three leading spaces; -1 when four spaces or a tab
+//! make the line indented code.
+def md_block_start(d : array<uint8> const implicit) : int {
+    var at = 0
+    while (at < length(d) && int(d[at]) == ' ') {
+        at ++
+    }
+    return -1 if (at > 3 || (at < length(d) && int(d[at]) == '\t'))
+    return at
+}
+
+//! The backtick or tilde run opening a fence, or "": a backtick
+//! fence's info string holds no backtick.
+def private fence_opener(line : string) : string {
+    return "" if (find(line, "```") < 0 && find(line, "~~~") < 0)
+    var opener = ""
+    peek_data(line) $(d) {
+        let at = md_block_start(d)
+        if (at >= 0 && at < length(d) && (int(d[at]) == '`' || int(d[at]) == '~')) {
+            let end = md_run_end(d, at)
+            if (end - at >= 3 && (int(d[at]) == '~' || find(d, "`", end) < 0)) {
+                opener = slice(d, at, end)
+            }
+        }
+    }
+    return opener
+}
+
+//! A closing fence: a run of the opener's character at least as long,
+//! then nothing but whitespace.
+def private closes_fence(line, opener : string) : bool {
+    return false if (find(line, opener) < 0)
+    var hit = false
+    peek_data(line) $(d) {
+        let at = md_block_start(d)
+        if (at >= 0 && starts_with(d, at, opener)) {
+            hit = skip_white_space(d, md_run_end(d, at)) == length(d)
+        }
+    }
+    return hit
+}
+
+//! Steps `fence` - the open fence's marker, or "" - over one Markdown
+//! line: true when the line opens, sits in or closes a fenced block.
+def md_fenced_line(line : string; var fence : string&) : bool {
+    if (empty(fence)) {
+        fence = fence_opener(line)
+        return !empty(fence)
+    }
+    if (closes_fence(line, fence)) {
+        fence = ""
+    }
+    return true
+}
+
 //! Every fenced code block of language `lang` in markdown, in order - the lines between a
 //! "```<lang>" line and the next "```" line. Each entry carries the block's source, its
 //! opening fence line as `tag`, and the byte offsets of that fence and of the end of the

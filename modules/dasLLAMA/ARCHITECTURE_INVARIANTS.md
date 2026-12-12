@@ -103,7 +103,7 @@ of these is a bug, not a style choice.
   too, an off-paper accuracy trade); and "3.5-bit" is **mixed per-channel bit allocation** over
   head_dim, not fractional coding.
 
-**From `API_REWORK.md`:**
+**The API's scope model:**
 
 - **The Tier-1/2/3 scope model.** Tier 1 = scalar `Config` knobs (RoPE variant/scaling, norm kind and
   placement, activation, QKV bias, softcaps, sliding window, embed scale). Tier 2 = block swaps that

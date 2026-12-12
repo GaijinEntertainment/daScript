@@ -1,8 +1,8 @@
 # dasLLAMA Facade Code Review Checklist
 
-**Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture
-docs: `ARCHITECTURE_ENGINE.md`, `ARCHITECTURE_RUNTIME.md`, `ARCHITECTURE_TTS.md`. Planned work:
-`followup_general.md`.
+**Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture docs:
+`ARCHITECTURE_ENGINE.md`, `ARCHITECTURE_RUNTIME.md`, `ARCHITECTURE_TTS.md`. Planned work: the
+`followup_<theme>.md` files beside this file.
 
 **A diff that adds or changes a def in a file `REVIEW.das`'s `FACADE_FILES` lists leaves each
 overload of every non-private, non-operator def in that file that `REVIEW.das`'s

@@ -4,7 +4,7 @@ Companion to `ARCHITECTURE.md` in this folder. The pairs below are daslib facts 
 side is a C++ source; nothing fails on a mismatch - no lint, no compile error, no default-suite
 test - so the record here is what keeps the two together.
 
-## 42. The raw assignment spellings
+## The raw assignment spellings
 
 - **`das_source_formatter.das`, `greedy_match_safe_tokens`** lists `!==`, `!<-` and `!:=` as
   three-character tokens. The other side is the lexer, `src/parser/ds2_lexer.lpp` (repo root):

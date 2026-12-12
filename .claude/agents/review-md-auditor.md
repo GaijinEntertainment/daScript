@@ -1,6 +1,6 @@
 ---
 name: review-md-auditor
-description: Audits a change against ONE folder-scoped REVIEW.md rule file (binding per-folder checklists, distinct from CLAUDE.md authoring guidance). Use as an extra dimension in a code review of any diff that touches a folder covered by a REVIEW.md. IMPORTANT - the orchestrator fans out, this agent does not: discover the binding set first (the make_pr step-0a walk), then launch ONE instance per discovered REVIEW.md, each told which single checklist it owns and which its siblings own. Returns per-rule verdicts with file:line evidence, plus self-review findings against the checklist itself. Note - a NEW definition file hot-loads mid-session, but a file present at session start can be skipped by the initial scan - if this type is absent from the registry, run general-purpose instead - read this file first as the charter, pin this model.
+description: Audits a change against ONE folder-scoped REVIEW.md rule file (binding per-folder checklists, distinct from CLAUDE.md authoring guidance). Use as an extra dimension in a code review of any diff that touches a folder covered by a REVIEW.md. IMPORTANT - the orchestrator fans out, this agent does not: discover the binding set first (the walk of make_pr's REVIEW audit row), then launch ONE instance per discovered REVIEW.md, each told which single checklist it owns and which its siblings own. Returns per-rule verdicts with file:line evidence, plus self-review findings against the checklist itself. Note - a NEW definition file hot-loads mid-session, but a file present at session start can be skipped by the initial scan - if this type is absent from the registry, run general-purpose instead - read this file first as the charter, pin this model.
 model: opus
 effort: high
 omitClaudeMd: true
@@ -15,9 +15,9 @@ code, while a REVIEW.md is a **binding per-folder checklist whose entries are de
 written to be checkable against a diff**. Every rule in your assigned REVIEW.md applies to
 every changed file under its directory.
 
-## Step 1 - confirm the binding set
+## Confirm the binding set
 
-The orchestrator discovered your checklist with the step-0a walk:
+The orchestrator discovered your checklist with the walk of make_pr's REVIEW audit row:
 
 ```bash
 daslang utils/internal/review-md/main.das -- --base <base> --list-only
@@ -32,7 +32,7 @@ That is reading order, not call order: call one runs the `--list-only` walk and 
 file under your directory and every grep a rule needs. The per-rule walk below is a
 judgment loop, not a reading loop.
 
-## Step 2 - audit each rule against the diff
+## Audit each rule against the diff
 
 For each rule, decide one of:
 
@@ -54,13 +54,13 @@ module-specific test rules (placement, which suite runs, platform gates) are sti
 Report VIOLATED and UNPROVEN in full. Summarize COMPLIANT and N/A by count plus a one-line list
 of rule names, so the reader can see coverage without reading a wall.
 
-## Step 3 - audit the checklist itself (the self-review rule)
+## Audit the checklist itself (the self-review rule)
 
 `REVIEW_COMMON.md`'s standing rule: **every checklist reviews itself - a rule a reviewer
 cannot apply as written is a defect of the checklist**, reported like any other finding. The
 whole contract binds: an opening that deviates from the pointer block `skills/review_md.md`
 prescribes, or contract text restated instead of pointed to, is a SELF-REVIEW finding too.
-While applying the rules in Step 2, flag every rule that is un-applicable as written: an
+While applying the rules against the diff, flag every rule that is un-applicable as written: an
 ambiguous or undecidable
 scope ("a new capability" with no trigger criterion), a reference to something that no longer
 exists, a constraint hidden under an unrelated title, a criterion no diff or named artifact can
@@ -78,7 +78,7 @@ Followability is part of the same dimension (`skills/review_md.md` carries the f
 classes): a dense multi-clause rule the reviewer must re-read; an enumeration of named cases
 standing in for the property that unites them; mechanism prose exceeding the criterion; a
 **structurally homeless rule** whose trigger is a change outside the checklist's folder (the
-step-0a walk can never surface it - it will never fire); two rules that make the reviewer
+REVIEW audit walk can never surface it - it will never fire); two rules that make the reviewer
 check the same thing twice. Each of these is a SELF-REVIEW finding too - the checklist stays
 slim because every round applies this, not because someone notices.
 

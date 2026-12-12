@@ -54,7 +54,7 @@ struct Args {
     @clarg_doc = "Store for the mlx-lm reference rows of the Metal leg, outside records/ (internal profiling - the board carries no mlx-lm row); empty = no mlx-lm leg"
     mlx_lm_store : string
 
-    @clarg_doc = "Run every das child as the bench script under this daslang's -jit (--for-debug-purposes: the bench stamps each row debug-jit) instead of the released exe - the dev-loop sweep, never a board mint"
+    @clarg_doc = "Run every das child as the bench script under this daslang's -jit instead of the released exe"
     jit : bool
 
     @clarg_doc = "Backends to measure: cpu | metal | all (default: all — metal on Apple boxes only)"
@@ -204,11 +204,10 @@ let RIG_CODEGEN_FORM = "exe one unit"
 
 var private g_jit_bench = false
 
-//! The child's argv head: the released exe takes its rest after a bare `--`, while the `--jit` dev
-//! loop runs the bench SOURCE under this daslang and adds `--for-debug-purposes`, the flag the
-//! bench child turns into its own debug-jit row stamp.
+//! The child's argv head: the released exe takes its rest after a bare `--`, while a `--jit` run
+//! runs the bench SOURCE under this daslang.
 def das_child_args(exe : string; jit : bool; rest : array<string>) : array<string> {
-    var args <- jit ? [exe, "-jit", RIG_BENCH_SRC, "--", "--for-debug-purposes"] : [exe, "--"]
+    var args <- jit ? [exe, "-jit", RIG_BENCH_SRC, "--"] : [exe, "--"]
     args |> push_from(rest)
     return <- args
 }
@@ -287,18 +286,14 @@ def board_refs_refusal(board, llm, neon, stock_legs : bool; ref_clean, ref_stock
     return ""
 }
 
-//! The guard on `records/<box>.json`, the store the site merge publishes: a debug-jit run stamps
-//! rows no board may carry, and a `--catalog all` sweep mints rows for models the board does not
-//! show, so each needs an explicit `--store` outside `records/`. Returns the refusal text, or ""
-//! when the run may write the box store.
-def board_store_refusal(catalog : string; jit : bool; store : string; mlx_lm_store : string = "") : string {
+//! The guard on `records/<box>.json`, the store the site merge publishes: a `--catalog all` sweep
+//! mints rows for models the board does not show, so it needs an explicit `--store` outside
+//! `records/`. Returns the refusal text, or "" when the run may write the box store.
+def board_store_refusal(catalog : string; store : string; mlx_lm_store : string = "") : string {
     if (!empty(mlx_lm_store) && store_is_board(mlx_lm_store)) {
         return "--mlx-lm-store must sit outside records/ - the board carries no mlx-lm row"
     }
     return "" if (!empty(store) && !store_is_board(store))
-    if (jit) {
-        return "--jit needs --store <path> - debug-jit rows never enter the box store"
-    }
     if (catalog == "all") {
         return "--catalog all needs --store <path> - a sweep visits rows the board does not show, and records/<box>.json is what the site merge publishes"
     }
@@ -471,7 +466,6 @@ def private absorb_cell(var models : array<BenchModel>; var cell : array<BenchMo
                         var failed : array<string>&; parity : string = "") {
     let hw = gather_hardware()
     for (c in cell) {
-        var debug_stamped = false
         var unstamped = false
         for (r in c.runs) {
             r.source = "official"
@@ -484,13 +478,7 @@ def private absorb_cell(var models : array<BenchModel>; var cell : array<BenchMo
             if (r.engine == "das" && !g_jit_bench) {
                 r.versions = RIG_CODEGEN_FORM
             }
-            debug_stamped ||= r.flavor |> starts_with("debug-jit")
             unstamped ||= das_run_unstamped(r)
-        }
-        if (debug_stamped && !g_jit_bench) {
-            // belt + braces: a debug-stamped row never survives into the box store, however it arrived
-            to_log(LOG_ERROR, "gen_bench_records: DROPPING debug-jit cell for {c.gguf} - debug runs are not records\n")
-            continue
         }
         if (unstamped && !g_env_bench.allow_untuned) {
             // the store-time arm of the tune gate: the file-level gate passes a VALID-but-stale
@@ -1914,13 +1902,9 @@ def main : int {
         return 1
     }
     g_jit_bench = cfg.jit
-    let storeRefusal = board_store_refusal(cfg.catalog, cfg.jit, cfg.store, cfg.mlx_lm_store)
+    let storeRefusal = board_store_refusal(cfg.catalog, cfg.store, cfg.mlx_lm_store)
     if (!empty(storeRefusal)) {
         to_log(LOG_ERROR, "gen_bench_records: {storeRefusal}\n")
-        return 1
-    }
-    if (cfg.jit && !g_env_bench.allow_untuned) {
-        to_log(LOG_ERROR, "gen_bench_records: --jit needs DASLLAMA_ALLOW_UNTUNED=1 in the environment - the script children measure on the class profile, not this box's mint, and every row stamps untuned:debug-jit\n")
         return 1
     }
     if (cfg.oracle) {

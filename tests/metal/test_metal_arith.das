@@ -631,7 +631,8 @@ def test_math_gpu_vs_cpu(t : T?) { // nolint:STYLE038 - linear GPU-vs-CPU compar
 }
 
 // Real-GPU behavioral gate vs the CPU-reference oracle
-// (ARCHITECTURE.md sec.4, layer 3). The kernel body is ordinary
+// (modules/dasMetal/ARCHITECTURE.md, "Test architecture").
+// The kernel body is ordinary
 // daslang, so the same method runs on the CPU: a driver loop sets
 // gl_GlobalInvocationID and calls the method on an instance whose
 // members are plain arrays — that run IS the expected output. The GPU

@@ -1,10 +1,9 @@
 # dasLLVM architecture - the debug-info rail
 
-Companion of `ARCHITECTURE.md` (contract: `../../ARCHITECTURE_COMMON.md`). Section 12 continues
-that document's numbering. What the rail ships and what is still planned is `DEBUGGING.md`;
+Companion of `ARCHITECTURE.md` (contract: `../../ARCHITECTURE_COMMON.md`). What the rail ships and what is still planned is `DEBUGGING.md`;
 this document is how the emitted metadata is shaped and why.
 
-## 12. One compile unit per generated module {#di-one-cu-per-module}
+## One compile unit per generated module {#di-one-cu-per-module}
 
 `--jit-debug` (`policies.jit_debug_info`) arms `LlvmJitFlags.need_di`, and the emitter then
 carries a DIBuilder per generated LLVM module. `daslib/llvm_jit_di.das` owns the DWARF type and
@@ -50,7 +49,7 @@ lld-link writes on windows) out of a module the dynamic loader already announced
 the rail is DWARF-shaped rather than built on LLVM's GDB JIT interface, which only the
 in-memory `-jit-no-cache` path would need.
 
-### 12.1 A subprogram is named as the das source names it {#di-subprogram-naming}
+### A subprogram is named as the das source names it {#di-subprogram-naming}
 
 A `DISubprogram` carries the das function's own name in `DW_AT_name` and NO
 `DW_AT_linkage_name`. That is what makes `break hot` work. The generated symbol
@@ -75,7 +74,7 @@ subprogram is named `<host function>_block_at_<line>`, which is also the name a 
 prints. Without a subprogram of its own, nothing inside a block body carries a line at all -
 LLVM drops a `!dbg` whose scope is another function.
 
-### 12.2 A variable's location is its stack slot {#di-variable-locations}
+### A variable's location is its stack slot {#di-variable-locations}
 
 Every das local, loop variable and argument gets a `DILocalVariable` plus a `dbg.declare`
 record naming the slot it lives in. `dbg.declare` states an ADDRESS, so the emitter passes the
@@ -113,7 +112,7 @@ line's own statement has not run. Three shapes are ruled:
 
 The first real location a function carries is therefore the one its body's first statement sets.
 
-### 12.3 A das block is a lexical scope {#di-scopes}
+### A das block is a lexical scope {#di-scopes}
 
 Each open das block pushes a `DILexicalBlock` on the scope stack, innermost last, with the
 subprogram at the bottom. A `DILocalVariable` names the scope it was declared in, and that is
@@ -126,7 +125,7 @@ When a block's line info belongs to a different file than its parent scope - wha
 takes its file from its scope, so without the re-point every line of the included body would be
 reported against the host function's file.
 
-### 12.4 A das global is described where its address is known {#di-globals}
+### A das global is described where its address is known {#di-globals}
 
 A das global has no static address: it lives at `context->globals + stackTop`, and the same
 jitted module serves every Context of the program, each with its own base. A
@@ -145,7 +144,7 @@ and not in a frame that never mentions it. That is the honest shape for a variab
 is a function of the running context, and it is the shape a debugger user experiences anyway -
 the value is asked for from inside a frame.
 
-### 12.5 A composite DIType is built with no metadata cycle {#di-composite-types}
+### A composite DIType is built with no metadata cycle {#di-composite-types}
 
 A das structure, tuple or variant becomes a real `DW_TAG_structure_type` with one member per
 field, at the field's own byte offset - independent of the `[N x i8]` blob the value has as an

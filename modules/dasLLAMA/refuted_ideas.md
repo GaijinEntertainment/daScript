@@ -1,0 +1,488 @@
+# Refuted ideas
+
+This file keeps ideas that were tried and measured slower or worse, so nobody spends the time on them again. A reader
+about to try a new kernel form or serving change greps this file for the kernel's or function's name first. An entry
+whose code no longer exists is deleted.
+
+# CPU
+
+## The smmla tile seats on Apple cores
+
+**Code:** the `smmla` seats of `q8q8_tile_gen` in `dasllama/dasllama_gemm_gen.das`, `harness/smmla_probe.das`,
+`performance/defaults/arm-i8mm.tune-defaults.json`.
+**Idea:** run the q8q8 and kq tiles on the i8mm `smmla` instruction instead of the NEON `sdot` tiles on Apple M-series.
+**Lost because:** an Apple core issues `smmla` on one NEON pipe (32 MACs a cycle) while `sdot` issues across four pipes
+(16 MACs each), and the tile's memory traffic and the kg8 re-layout eat the rest of `smmla`'s register-level lead.
+**Where it lost:** Apple M3 and M5 CPU, the q8q8 tile race - the best `smmla` seat about 21% slower than the NEON seat
+on M5; the seats stay in the grid for server arm64, where the tuner decides per box.
+
+## Byte-expanded K5 and K6 planes in memory
+
+**Code:** `unpack_kq_panel_grp` in `dasllama/dasllama_gemm_gen.das`.
+**Idea:** store K5 and K6 weight planes one byte a weight in memory, so neither prefill nor decode unpacks bits.
+**Lost because:** CPU decode is bound by the plane bytes it streams, so wider planes cost decode in direct proportion;
+the batch walk instead unpacks a per-token-block byte panel from the packed planes and gets the same prefill.
+**Where it lost:** Apple M1 Max CPU, Qwen3-4B Q5_K and Q6_K - prefill level, decode 20 to 30% slower.
+
+## Padding a two-row verify to the four-token tile
+
+**Code:** `kq_batch_cell_gen` and its `tile4` companion in `dasllama/dasllama_math_gen.das`.
+**Idea:** pad the speculative round's two-row verify to the four-token kq tile with zero rows instead of running two
+single-row GEMV passes.
+**Lost because:** the kq batch path is compute-bound, about half dequant and half dots a row, so the two padded rows
+cost nearly as much as real ones.
+**Where it lost:** Apple M5 CPU, Qwen3.8-27B Q4_K_M verify - the verify's `mm_gemm` about 23% longer.
+
+## One walk order for the f32 GEMM
+
+**Code:** `gemm_f32` and `gemm_f32_jo` in `dasllama/dasllama_math.das`.
+**Idea:** fold the row-blocks-outer and column-blocks-outer f32 GEMM walks into one.
+**Lost because:** the column-blocks-outer walk wins where B is wide and streamed once (the ASR scores), and the
+row-blocks-outer walk wins tall square shapes, so neither serves the other's shapes.
+**Where it lost:** Apple M5 and Zen 4, the deltanet chunk and ASR attention shapes - each walk leads the other by up to
+about 17% on its own shapes.
+
+## A blocked CPU prefill attention form
+
+**Code:** `AttnPrefillMode` (`classic`, `flash`) in `dasllama/dasllama_common.das`.
+**Idea:** reuse each K/V row across a block of eight queries in CPU prefill attention.
+**Lost because:** the classic form's score-row reuse already gets what the K/V reuse would, so the blocked form adds
+nothing and only classic (the bit-exact reference) and flash (the default) exist.
+**Where it lost:** gemma-4-E2B Q8_0 prefill at 2048 tokens - within about 5% of classic on Apple M5, level on Zen 4.
+
+## One slice over every kv head in decode attention
+
+**Code:** `harness/cpu_asr_race.das` (`kpass_heads`, `kpass_rows`), the `attn_chain` stage in
+`dasllama/dasllama_blocks.das`.
+**Idea:** re-order the CPU decode attention chain's work units from (kv head, slice) to one slice over every kv head,
+since that order streams the K pass twice as fast.
+**Lost because:** the chain's wall time sits outside the K pass, so a faster K pass does not shorten the chain.
+**Where it lost:** Granite Rapids, the ASR decode with f16 K/V - `attn_chain` level, within the run's noise.
+
+## The AMX bf16 perm over the bias-128 plane
+
+**Code:** the `amx_bf16` perms and the `vpdpbusd` `bias = 128` perms in `dasllama/dasllama_math_gen.das`.
+**Idea:** stamp the `amx_bf16` perm over the bias-128 int8 plane, because the vnni512 class's bias-128 lattice leads
+the amx class's.
+**Lost because:** the amx perm's panel must un-bias the plane and its GEMV and `tile4` companion ride the biased lattice,
+which costs more than the bias saves.
+**Where it lost:** Granite Rapids, gemma-4-E2B Q8_0 - about 5% slower on both tg128 and tg128 at four streams.
+
+## Folding the iq1 offset term per superblock
+
+**Code:** `iq1sq8_rm_gemv_gen` and `iq1mq8_rm_gemv_gen` in `dasllama/dasllama_math_gen.das`.
+**Idea:** take the iq1 row-major GEMV's offset term as one vector product a superblock, or load iq1s's strip scales
+with one vector load.
+**Lost because:** the per-strip fold of the offset term (`9 x` the strip's activation sum) is already cheap, and
+either reshaping costs more than it saves.
+**Where it lost:** Zen 5, one lane - 13 to 25% slower.
+
+# Vulkan
+
+## Reading a shared routed expert once for all rows
+
+**Code:** the routed down GEMV `iq4nl32_gemv_n_cls` in `dasllama/dasllama_vulkan_classes.das`, the
+`DASLLAMA_MOE_TRACE` pick trace.
+**Idea:** decode each routed expert's weight row once for every slot of a step that picked the expert, dotting it
+against each member slot's hidden row.
+**Lost because:** a routed slot's cost on this device is its dots and its activation loads, not its expert's bytes,
+and the cache does not serve repeated picks as it does on Apple GPUs.
+**Where it lost:** Radeon 8060S, Flash-Next Coder IQ1_M (IQ4_NL down stacks) - 12 to 20% slower at two to four rows,
+and at most a third of the down stage saved at sixteen rows.
+
+## Other shapes of the one-row IQ4_NL down GEMV
+
+**Code:** `iq4nl32_gemv_cls` (`Blk32GemvRunT`) in `dasllama/dasllama_vulkan_classes.das`.
+**Idea:** hold a lane's activation block in registers over a run of 32 rows, also fetch four rows' weight words
+together, or run sixteen lanes a row and two rows a subgroup.
+**Lost because:** the one-row down GEMV on this device is bound by what it reads, and none of the three shapes reads
+less; each only adds work to a row.
+**Where it lost:** Radeon 8060S, Flash-Next Coder IQ1_M at one row - 13 to 62% slower.
+
+## Summing the host's routed experts on more threads
+
+**Code:** `vk_rdec_set_host_experts` in `dasllama/dasllama_vulkan_decode.das`, `DAS_JOBQUE_THREADS`.
+**Idea:** sum the routed experts the host serves on 64 threads instead of 16.
+**Lost because:** the host's expert sums are DRAM-bound and 16 lanes already draw the bandwidth, so extra lanes only
+pay in the per-layer joins between the token command's segments.
+**Where it lost:** Threadripper 3990X (64 cores), Flash-Next UD-IQ4_XS - about 14% slower.
+
+## A 256-row flash tile at a head of 256
+
+**Code:** `FaH256WT` in `dasllama/dasllama_vulkan_classes.das`, `DASLLAMA_VK_FA_WIDE`.
+**Idea:** widen the cm2 flash-attention tile at a head of 256 from 128 query rows to 256.
+**Lost because:** the 256-row tile is slower, not faster, so the wide stamps stop at 128 rows.
+**Where it lost:** RTX PRO 4500, Qwen3.8-27B, a 3785-row window behind 61k keys - the flash stage twice as long.
+
+## A tile that reads sixteen token rows at once
+
+**Code:** `q8_batch_cmi8_cls` and the N-column GEMVs (`q8_gemv_n8_cls`) in `dasllama/dasllama_vulkan_classes.das`,
+`harness/vk_gemv_probe.das`, `harness/vk_gemm_probe.das`.
+**Idea:** serve sixteen token rows with one tile form, or a sixteen-column stamp of the N-column shell, instead of two
+eight-column N-column passes.
+**Lost because:** the int8 KHR tile spills its 32-k products to shared memory for the scales, the cm2 tile is bound by
+its weight decode to f16 rather than by its columns, and a sixteen-column stamp takes no less than two passes.
+**Where it lost:** RTX PRO 4500, a 5120 x 17408 plane - the int8 tile about 10% slower than two passes on Q8_0, the cm2
+tile about the same as two passes on Q4_K.
+
+## Removing the verify's recurrent rollback copies
+
+**Code:** `rd_encode_roll_copy` in `dasllama/dasllama_vulkan_decode.das`.
+**Idea:** take the recurrent rollback copies out of the speculative verify command.
+**Lost because:** the copies are a small part of the verify, so removing them buys too little to replace a device
+rollback that needs no host snapshot and no replayed step.
+**Where it lost:** a hybrid MoE's three-row verify on the 35B - the copies are about 2% of it.
+
+## The greedy chain on the Vulkan home
+
+**Code:** `vk_rdec_chain_wanted` and `rd_chain_settle` in `dasllama/dasllama_vulkan_decode.das`, `DASLLAMA_VK_CHAIN`.
+**Idea:** submit the next greedy step behind the running one before the host reads its pick, so the GPU never idles
+between steps.
+**Lost because:** the served decode reads slower under the chain than without it, and a warm request's first token
+waits longer; the chain ships off.
+**Where it lost:** the Vulkan home, the 35B served decode - about 1.5% slower.
+
+## Landing logits in uncached host memory
+
+**Code:** `rd_xlog`, `xfer_submit_after` and `RDec.log_xfer` in `dasllama/dasllama_vulkan_decode.das`.
+**Idea:** land the token command's logits in uncached host memory, or have the classifier write straight into host
+memory, instead of a copy into cached host memory.
+**Lost because:** an uncached target leaves the copy as slow as before and makes the host's read of the logits slow,
+and the classifier's scattered writes across the bus cost far more than the copy.
+**Where it lost:** RTX PRO 4500 - the classifier writing into host memory costs about eight times the whole step.
+
+## Splitting the E-series branch past some column count
+
+**Code:** `RLayer.ple_fused` in `dasllama/dasllama_vulkan_decode.das`, `Q8GemvPleAct` in
+`dasllama/dasllama_vulkan_classes.das`, `DASLLAMA_VK_FUSE`.
+**Idea:** let the N-row command split the E-series fused act + requant + proj branch once the column count grows.
+**Lost because:** the fused branch wins at both ends of the admission, so the N-row command takes the one-row command's
+pick at every column count.
+**Where it lost:** gemma-4 E4B on the cm2 arm - the split form about 5% slower at two streams and 3% at eight.
+
+## A float4 layout of the deltanet scan's lane shards
+
+**Code:** `dn_scan_cls` in `dasllama/dasllama_vulkan_classes.das`, the `DnScanT` template both discrete homes stamp.
+**Idea:** keep each lane's 16 state rows contiguous and read them with four float4 loads an operand.
+**Lost because:** the interleaved rows of the scalar form (and of the reference shader) load better than the
+contiguous float4 rows.
+**Where it lost:** the Vulkan window on the deltanet hybrids - both the scan and the window slower; the margin is not
+kept.
+
+## A guard inside each unrolled state load
+
+**Code:** `dn_step_cls` in `dasllama/dasllama_vulkan_classes.das` (its body in
+`dasllama/dasllama_gpu_kernels_discrete.das`).
+**Idea:** unroll the deltanet step's 64 state loads with a bounds guard on each copy.
+**Lost because:** a guard per copy puts each load in its own block, so the sums wait on the loads one by one; the step
+issues its loads unguarded and straight-line, a short part re-reading its last row.
+**Where it lost:** the Vulkan decode on the deltanet hybrids - slower than even the rolled loop; the margin is not kept.
+
+## The deltanet step computing its own beta and alpha
+
+**Code:** `dn_step_cls` and the `RouterGemv` beta/alpha dispatch in `dasllama/dasllama_vulkan_classes.das`.
+**Idea:** compute the beta and alpha dots inside the deltanet step instead of in a separate GEMV dispatch.
+**Lost because:** the beta/alpha GEMV already co-runs under the qkv and z GEMVs for free, so moving its dots into the
+step only lengthens the step.
+**Where it lost:** the 0.8B and 9B hybrids on the Vulkan decode - slower; the margin is not kept.
+
+## A cheaper barrier form between dependent dispatches
+
+**Code:** the `barform` and `lastwg` arms of `harness/vk_gemm_probe.das`, `cls_ar`.
+**Idea:** chain the decode token's dependent dispatches through a lighter barrier - compute-only, shader access bits
+alone, a buffer barrier on the row, execution-only, or a hazard barrier naming only the op's own stage.
+**Lost because:** the hop's cost is the dependent dispatch itself, not the barrier's scope, so every form costs the same
+hop and the chained-dispatch floor does not move.
+**Where it lost:** RTX PRO 4500 - every form about 4.7 us a hop at dim 1152; only the RTX 5060 Ti charges the global
+barrier about a fifth more than a compute-only one.
+
+## Row kernels over 32-element register arrays
+
+**Code:** `ArBase` and `quant32` in `dasllama/dasllama_gpu_kernels_discrete.das`.
+**Idea:** unroll the row kernels (the residual step, `quant32`, the gemma-4 combine) over 32-element register arrays
+with their loads first, to shorten each hop of the decode chain.
+**Lost because:** the arrays spill at wide rows, so the loads go through memory anyway.
+**Where it lost:** gemma-4 26B (dim 2816) - the combine more than twice as slow, the residual step about 40% slower.
+
+## The q8 GEMV taking two block steps a turn
+
+**Code:** `q8_gemv_cls` in `dasllama/dasllama_vulkan_classes.das`.
+**Idea:** have each turn of the q8 GEMV's loop take two block steps.
+**Lost because:** the wider turn adds register pressure without reading the plane faster.
+**Where it lost:** gemma-3-1b - the down GEMV about 13% slower, the classifier about 9% slower.
+
+## The E-series step riding the act GEMV
+
+**Code:** `Q8GemvPleAct` in `dasllama/dasllama_vulkan_classes.das`.
+**Idea:** run the E-series branch's residual step as the last-arriving workgroup's epilogue of `Q8GemvPleAct`, saving
+a hop.
+**Lost because:** eighty workgroups publish and the last one runs a 2560-wide step alone, which costs the token more than
+the hop it saves.
+**Where it lost:** gemma-4 E4B and E2B - tg128 about 1 to 1.5% slower.
+
+## Other block terms for the low-bit decode GEMV
+
+**Code:** `q20_gemv_cls` and `q10_gemv_cls` in `dasllama/dasllama_vulkan_classes.das`, `ProbeLowbitGemvT` (`UNS`,
+`SEL`) in `harness/vk_gemv_probe.das`.
+**Idea:** dot the q20 and q10 codes as unsigned lanes with the activation sum taken off the integer dot, or (q10) keep or
+negate each activation byte by its bit.
+**Lost because:** the signed lanes (q20's q - 1, q10's +-1) need no correction term; the unsigned form ties at best and
+the per-bit select makes the kernel ALU-bound.
+**Where it lost:** Radeon 8060S, summed over the served shapes - unsigned q20 about 7% slower, the q10 select about half
+again slower.
+
+## Splitting a low-bit GEMV row over fewer lanes
+
+**Code:** `q20_gemv_cls` and `q10_gemv_cls` in `dasllama/dasllama_vulkan_classes.das`, `ProbeLowbitGemvT` in
+`harness/vk_gemv_probe.das`.
+**Idea:** run a q20 or q10 decode GEMV row on 16 or 8 lanes instead of the whole subgroup.
+**Lost because:** a whole subgroup a row reads the plane faster on most served widths; the 8-lane split leads only on
+the narrow expert-down widths.
+**Where it lost:** Radeon 8060S, summed over the served shapes - the 16-lane split 4 to 16% slower, the 8-lane split 15
+to 30% slower.
+
+## Low-bit window columns on the f16 KHR tile
+
+**Code:** `Q20MmqT`, `Q10MmqT` and `MMQ_SKIP` in `dasllama/dasllama_vulkan_classes.das`, `harness/vk_gemm_probe.das`.
+**Idea:** serve q20 and q10 routed window columns on the f16 KHR tile instead of their int8 stamps.
+**Lost because:** the int8 tile leads at every expert shape, so q20 and q10 stay off `MMQ_SKIP`.
+**Where it lost:** Radeon 8060S, Qwen1.5-MoE and Flash-Next expert shapes - the f16 KHR tile 2.5 to 2.9 times as long.
+
+## Staging q10 sign bits as 0/1 lanes
+
+**Code:** `Q10MmqT` (`BITS01`) in `dasllama/dasllama_vulkan_classes.das`, `ProbeQ10Mmq01` in `harness/vk_gemm_probe.das`.
+**Idea:** stage Q1_0's sign bits in the int8 window tile as 0/1 lanes, with 2d on the products and -d on the activation
+sum.
+**Lost because:** the extra term over the activation sum costs more than the staging saves; the tile ships `BITS01` off.
+**Where it lost:** Radeon 8060S, the expert shapes summed - about 5% slower.
+
+# CUDA
+
+## Other N-column GEMV forms on the CUDA home
+
+**Code:** the N-column leaves (`NCMAX`) in `dasllama/dasllama_cuda_classes.das`, `harness/cuda_rows_mma_probe.das`.
+**Idea:** take block sums off the leaf's feed, give a lane group four weight rows, or load a K-quant block's words a step
+ahead of their decode.
+**Lost because:** each form is slower than the kept one, which issues a step's activation loads ahead of its dots and
+gives a lane group two weight rows.
+**Where it lost:** RTX PRO 4500, the probe's planes - slower; the margin is not kept.
+
+## Other forms of the rows tensor leaf
+
+**Code:** `w_pair_raw` in `dasllama/dasllama_cuda_classes_rows.das`, `harness/cuda_rows_mma_probe.das`.
+**Idea:** a leaf block of four warps, the pair's plane words through lane shuffles, the Q8_0 quants as one 64-bit load a
+lane, or Q4_0's leaf on signed bytes.
+**Lost because:** each form is slower than the kept leaf, which loads a pair's plane words once.
+**Where it lost:** RTX PRO 4500, the probe's planes and the batched rows - slower; the margin is not kept.
+
+## The recurrent commit as one graph, deferred state writes
+
+**Code:** `dn_step_cls` and `REREAD` in `dasllama/dasllama_cuda_classes.das`.
+**Idea:** replay the recurrent commit's launches as one graph, or defer the recurrent state's write by appending each
+step's rank-one update to pending pairs and writing the state every fourth or eighth step.
+**Lost because:** the graph is slower than the launches it replaces, and the deferred write runs its deferred steps
+faster but its folding step slower; the low-register state read (`REREAD`) reaches the same eight-stream rate with one
+state form.
+**Where it lost:** RTX PRO 4500, Qwen3.8-27B Q4_K_M - the deferred write ahead at sixteen streams and behind at two and
+four; the margin is not kept.
+
+## The greedy chain on the CUDA home
+
+**Code:** `crd_chain_submit` and `cud_rdec_chain_wanted` in `dasllama/dasllama_cuda_decode.das`, `DASLLAMA_CUDA_CHAIN`.
+**Idea:** launch the next greedy step's graph behind the running one before the host reads its pick.
+**Lost because:** the GPU idles only about 5% of a one-row decode, the plain decode still reads slower under the chain
+on real prompts, and a fed id that misses the pick runs a step twice; the chain ships off.
+**Where it lost:** the CUDA home, Qwen3.5-0.8B Q8_0 one-row decode on real prompts - about 5% slower.
+
+## A token command of 32 rows
+
+**Code:** `RDEC_NROW_MAX` in `dasllama/dasllama_gpu_tier.das`.
+**Idea:** widen the token command and its per-row planes from 16 rows to 32.
+**Lost because:** a 32-row command totals what two 16-row commands do, so the wider planes buy nothing.
+**Where it lost:** the CUDA home, tg128 at 32 streams - level with two 16-row commands, within about 2%.
+
+# Metal
+
+## Reshaping the fused routed-expert pair's dispatch
+
+**Code:** `routed_experts_fused` in `dasllama/dasllama_metal_decode.das`, `harness/moe_pair_race.das`,
+`harness/moe_pair.metal`.
+**Idea:** four rows a simdgroup with gate and up in one loop, dedupe shapes that decode a shared expert once, the (stream,
+slot) pairs as the fastest grid dimension, or the slot loop unrolled or split over simdgroups.
+**Lost because:** the pair already streams its distinct bytes near the fabric's rate and its repeated picks cost little,
+so the routed block is at its byte floor; the four-rows form's raw lead does not survive the step.
+**Where it lost:** M5 Max, the 35B's eight-row verify - four rows a simdgroup about 5% faster in the raw race and about
+1% slower in the step; every dedupe shape slower.
+
+## The NextN round over a routed-expert trunk
+
+**Code:** `serve_mtp` in `performance/model_specs.das`.
+**Idea:** run the NextN self-speculative round on Metal over a routed-expert trunk, as on a dense one.
+**Lost because:** each verify row reads its own routed experts, which are most of the step's bytes, so a verify row
+costs about one plain step and the round loses at every depth; a dense trunk's rows stay cheap to four.
+**Where it lost:** M5 Max, `Qwen3.6-35B-A3B-MTP-IQ4_XS-pure.gguf` - about 17% slower than plain decode at depth 1, and
+worse deeper. The UD-Q4_K_M file (`Qwen3.6-35B-A3B-MTP-UD-Q4_K_M.gguf`) is another file, which this reading does not cover.
+
+## Other mappings of the block-codec decode attention
+
+**Code:** `harness/attn_d_codec_race.das` (`enc_attnd_codec`).
+**Idea:** read the block-codec K/V quants as 16-bit words, or map eight lanes a key with shuffle reductions, instead of
+the per-key loop.
+**Lost because:** the hardware reduction is the cheap part of the per-key loop, so a remapping has nothing to save.
+**Where it lost:** Apple M-series, the 30B shape over q8_0 and tq4 K/V - neither beats the per-key loop; the margin is
+not kept.
+
+## Register-resident x over several weight rows
+
+**Code:** `MetalKqMvB8K4` and `MetalKqMvB2K4R2` in `dasllama/dasllama_metal_kernels.das`,
+`benchmarks/matmul/bench_metal_kq_race.das`.
+**Idea:** hold x in registers and walk it over four or eight weight rows, the qmv_wide shape, for the K-quant
+small-batch GEMV.
+**Lost because:** sixty-four floats of x spill, and the four-row two-column form that holds its registers only reaches
+the production form.
+**Where it lost:** M1 Max and M5 Max, Qwen3.6-27B's k4 shapes - 0.17 to 0.87 of the single-row passes' rate.
+
+## Codebook and staging variants of the 4-bit expert GEMVs
+
+**Code:** `MetalMoeGemvIq3sF4` in `dasllama/dasllama_metal_kernels.das`, `enc_moe_gemv`.
+**Idea:** sixteen rows a threadgroup, the grid read from constant memory, the q40 codebook folded to arithmetic, or the
+iq4 codebook held in registers as four packed words.
+**Lost because:** a 4-bit expert GEMV's time is not in its codebook read or staging; constant reads scatter, and seven
+ALU ops a nibble lose to one threadgroup read.
+**Where it lost:** Apple M-series, the gathered expert GEMVs - from level to about a quarter slower.
+
+## Telling a tensor op its tile's live row count
+
+**Code:** the `ADAPT` arm of the routed tile walk in `dasllama/dasllama_metal_prefill.das`.
+**Idea:** set the A tensor's row extent to the tile's live rows, so a short tile costs less.
+**Lost because:** a partial extent takes the op's edge path, which is slower, so a short tile is served by a smaller op
+(8, 16 or 32 rows) instead.
+**Where it lost:** Apple M-series, a 2048 x 2048 x 2048 half GEMM - a 32-row tile at 24 live rows about twice the time
+of 32.
+
+## A whole-map anchor buffer for the post-idle ramp
+
+**Code:** `metal_residency_set_heartbeat` in `dasllama/dasllama_metal_common.das`, `harness/residency_ramp_probe.das`.
+**Idea:** pin the whole mapping as one no-copy anchor buffer, or audit per-buffer tracking, to cut the GPU's slow first
+step after an idle spell.
+**Lost because:** neither the residency collect nor the residual ramp is host-page work, and the resource count is not
+the lever; the residency-set heartbeat alone removes the ramp.
+**Where it lost:** Apple M1 Max, after a 3 s CPU burn - the anchor buffer level with no anchor.
+
+## Fusing a norm with an add that arrives late
+
+**Code:** `MetalPreAddRms` in `dasllama/dasllama_metal_kernels.das`, `DASLLAMA_METAL_FUSE`.
+**Idea:** fuse the shared branch's post-FFN rms with the add that follows it, as `MetalPreAddRms` fuses the pre-norm pair.
+**Lost because:** the add waits on the routed branch, so the fusion serializes the norm behind the branch it used to
+overlap, and removes no barrier level; a fusion off the critical path cannot help.
+**Where it lost:** gemma-4 26B Q4_K_M decode - about 1% slower.
+
+## An integer-compose decode of the Q5_1 fifth bit
+
+**Code:** `RP_Q51IC` in `benchmarks/matmul/bench_metal_moe_lab.das`.
+**Idea:** compose the Q5_1 MoE GEMV's fifth bit with an integer or-shift before the convert instead of the select chain.
+**Lost because:** the dot is issue-bound in its shift and mask decode whatever the compose shape; a win needs a
+different decode strategy, such as amortizing over several blocks a thread.
+**Where it lost:** the Q5_1 MoE down GEMV in the lab - level, about 1%.
+
+## Vector loads of the q8 weight bytes
+
+**Code:** `MetalQ8Gemv` in `dasllama/dasllama_metal_kernels.das`.
+**Idea:** read the one-row q8 GEMV's weight bytes as two aligned ushort loads and unpack them, instead of four scalar
+loads.
+**Lost because:** the one-row q8 GEMV is bandwidth-bound near the device's ceiling, so fewer load issues save nothing and
+the unpack adds ALU.
+**Where it lost:** Apple M1 Max, gemma3-1b one-row decode - about 2% slower.
+
+# Towers and media
+
+## Folding TowerRms into ClsArAddRms
+
+**Code:** `TowerRms` and `ClsArAddRms` in `dasllama/dasllama_vulkan_classes.das`.
+**Idea:** serve the tower's norm with the residual add-norm class, one class fewer.
+**Lost because:** the norm class reads the row once, and the fold adds two plane passes and a 32 KB workgroup array to
+the role.
+**Where it lost:** the Vulkan audio towers - two extra plane passes a norm, on a role that is about 1% of the gemma4a
+chain.
+
+## Folding qwen3v's block chain into tower_ln_chain
+
+**Code:** `tower_qwen3v_chain` and `tower_ln_chain` in `dasllama/dasllama_tower_chains.das`.
+**Idea:** run the qwen3v vision tower's block chain through `tower_ln_chain`'s mul_mm arm.
+**Lost because:** the fold puts the fused qkv GEMM, its bias row and the rope tables under branches in the whisper and
+gemma3v hot chain, and it changes the dispatch order, so no differ gates it.
+**Where it lost:** the whisper and gemma3v towers - new branches in their hot chain for no gain in theirs.
+
+## One table for the GPU timestamp ledgers
+
+**Code:** `vt_prof_report` in `dasllama/dasllama_vulkan_common.das`.
+**Idea:** fold the tower's per-role ledger, the decode's per-stamp ledger and the prefill's per-layer table into one
+table indexed by query-pool slot.
+**Lost because:** the decode records its commands once and replays them, so it keeps per-form name lists, while the
+prefill re-arms the shared query pool between commands; one slot-indexed table loses the decode's names.
+**Where it lost:** the Vulkan home - the fold is a decode restructure plus naming the prefill's 53 positional stamps.
+
+## The f16 tile's l column at 1500 rows
+
+**Code:** `DASLLAMA_CM2_TILE`, `F16GemmCm2T` in `dasllama/dasllama_gpu_kernels_discrete.das`.
+**Idea:** run the Vulkan f16 tower tile at the l column for whisper's 1500 rows instead of m.
+**Lost because:** the l column reads no faster than m at 1500 rows.
+**Where it lost:** the Vulkan home, whisper turbo and tiny on the f16 lane - level, within the run's spread.
+
+## The KHR f16 tile on a cm2 device
+
+**Code:** `F16GemmKhr` in `dasllama/dasllama_vulkan_classes.das`.
+**Idea:** serve the f16 tower GEMMs with the KHR f16 tile on a device that has cm2.
+**Lost because:** the cm2 tile is the faster tile wherever it exists.
+**Where it lost:** a cm2 NVIDIA device, the whisper turbo f16 encode - about 60% slower.
+
+## An unpadded whole-tile path in the f16 tile
+
+**Code:** `F16GemmCm2T` in `dasllama/dasllama_gpu_kernels_discrete.das`.
+**Idea:** take unpadded tensor loads where the tile lies wholly inside the plane, as the Q8_0 tiles do.
+**Lost because:** the NVIDIA driver lowers the unpadded tensor loads far slower than the padded ones on the Vulkan home,
+and the CUDA home gains nothing.
+**Where it lost:** the Vulkan home, the whisper turbo GEMM roles - about 1.8 times as long; the CUDA home within -3% to
++5% by shape.
+
+## Two blocks an SM on the CUDA f16 m tile
+
+**Code:** `F16GemmCm2T` (its `min_blocks` bound) in `dasllama/dasllama_cuda_classes.das`, `f16_cm2_col` in
+`dasllama/dasllama_cuda_rail.das`.
+**Idea:** force two blocks an SM on the CUDA f16 m tile.
+**Lost because:** the m tile already runs two blocks an SM at its register count, so the bound buys no occupancy and
+constrains the code.
+**Where it lost:** RTX 5060 Ti, the f16 audio tower lane - 3 to 5% slower.
+
+## A forced k split at whisper turbo's fc2 site
+
+**Code:** `cut_split_pays` in `dasllama/dasllama_cuda_tower_seat.das`, `DASLLAMA_CM2_SPLITK`.
+**Idea:** split the whisper turbo fc2 GEMM's k two, three or four ways on the CUDA home.
+**Lost because:** at 1500 rows the 120 m tiles' second partial wave costs less than the reduce.
+**Where it lost:** the CUDA home, the whisper turbo encode - up to about 2.5% slower.
+
+## Reading the VAD recurrence's gates a step ahead
+
+**Code:** `GkVadLstm` in `dasllama/dasllama_gpu_kernels_common.das`.
+**Idea:** read each step's input gates a step ahead in the silero VAD recurrence.
+**Lost because:** the four more live floats a lane pass the 64 registers that a 1024-lane workgroup leaves each lane.
+**Where it lost:** the recurrence kernel - about twice as slow on Vulkan, about 13% slower on CUDA.
+
+# Serving
+
+## Cutting the NextN chain on the running product
+
+**Code:** `mtp_round_chain_min_p`, `mtp_draft_prob` and `set_mtp_chain_min_p` in `dasllama/dasllama_common.das`.
+**Idea:** stop the NextN head's drafting where the running product of the drafts' probabilities falls under the floor,
+instead of each draft's own probability.
+**Lost because:** the head's probabilities overstate a deep draft's chance, so the product cuts in the wrong places; the
+chain cut tests each draft's own probability.
+**Where it lost:** Radeon 8060S, Flash-Next Coder IQ1_M at depths 3 and 6 - up to about 4% under the per-draft floor.
+
+## Self-speculation on the CPU
+
+**Code:** `mtp_auto_arms` in `utils/dasllama-server/openai_server.das`.
+**Idea:** arm the MTP self-speculative round by default on the CPU, as on a one-stream GPU slot.
+**Lost because:** on the CPU the round's second verify row costs about a second decode step, so the round loses on every
+carrier; the server's default arms it only on a one-stream GPU slot.
+**Where it lost:** CPU, Qwen3.5 0.8B to 9B and a 35B-A3B MoE at depth 1 - 0.69 to 0.89 of plain decode.

@@ -5,7 +5,7 @@ options gc
 require imgui/imgui_harness
 
 // =============================================================================
-// FEATURE: save_demo — the spec §7.1 example. Three widgets exercised by
+// FEATURE: save_demo — three widgets exercised by
 //          test_save_demo (the playwright-API end-to-end happy path):
 //            NAME_INPUT   (input_text)  — user types here
 //            SAVE_BTN     (button)      — click sets STATUS_TEXT

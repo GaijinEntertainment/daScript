@@ -152,9 +152,7 @@ through `dasllama-server` on the Metal seats (one sentence, eight requests), the
 answers in 50 ms for 4.6 s of speech (a real-time factor of 0.011), the 18m files in 28-30 ms
 for 4.4-4.6 s (0.006), the 7m in 28 ms for 5.0 s (0.006) and the 2m in 25 ms for 4.7 s
 (0.005) - every stage of every file on the GPU seats. The reference package on the same box and
-sentence, one CPU thread as it pins, takes 325 ms on the 100M and 156 ms on the 18m. Every figure of
-this paragraph is the Pocket small-model leg's entry of `PERF_LEDGER.md`, with its instruments and
-commands.
+sentence, one CPU thread as it pins, takes 325 ms on the 100M and 156 ms on the 18m.
 In the browser (the parrot page's wasm64 build under Chrome on the same box, seven workers)
 `pocket-tts-en-18m-kq.gguf` runs at 0.079 against the 100M kq file's 0.161 - twice as fast,
 twelve times faster than real time - and clones a 6.5 s voice in 0.47 s against 0.87.

@@ -54,17 +54,17 @@ def private allow_cpu_prefill_intent() {
 }
 
 //! the routed block's bar (test_gpu_resident_qwen_moe's reading); with the routing pinned the arms read 0.37-0.68 against
-//! bars of 1.7-2.6, the control 5.2-12.0 (PERF_LEDGER.md, the hot expert pool's entry)
+//! bars of 1.7-2.6, the control 5.2-12.0 (the RTX 5060 Ti)
 let private LOGIT_BAR_REL = 0.20
 let private HC_PROMPT = 48l   //! past the pool's 32-row window floor: the prompt's routed rows split between the device and the host
 //! the head's wide carry with the routing pinned: the arms read 0.06 against a max of 22 (0.3%), the draft one row back 3.5 (16%)
-//! (PERF_LEDGER.md, the NextN entry: the draft cell's readings)
+//! (the RTX 5060 Ti)
 let private CARRY_BAR_REL = 0.05
 //! the verify rows against the split command's one-row steps on the same lanes (N-column stamps round apart, the two pools split picks apart; the regions files' split bar): rows read 0.05-0.07 of the max logit, carry rows 0.01-0.08, the one-row-off controls 10 bars and more
 let private HC_SPLIT_BAR_REL = 0.12
 let private SPLIT_CARRY_BAR_REL = 0.10
 //! ... and against the CPU chain's one-row steps, that rounding compounding with the rails' own (the regions files' rows-form wide bar): rows read 0.16-0.25 of the max logit (row 1 inherits row 0's), carry rows 0.07-0.17
-//! (both PERF_LEDGER.md, the NextN entry: the verify cell's readings)
+//! (both on the RTX 5060 Ti)
 let private WIDE_BAR_REL = 0.35
 let private WIDE_CARRY_BAR_REL = 0.25
 let private FN_HEAD = "Qwen3.8-Flash-Next-GGUF/MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf"

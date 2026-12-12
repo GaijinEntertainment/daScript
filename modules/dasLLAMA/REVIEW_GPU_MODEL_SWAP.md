@@ -1,9 +1,8 @@
 # dasLLAMA GPU Model-Swap Discharge Code Review Checklist
 
-**Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture
-docs: `ARCHITECTURE_GPU_ASYMMETRIES.md`, `ARCHITECTURE_GPU_ASYMMETRIES_CUDA.md`,
-`ARCHITECTURE_GPU_TOWER_VULKAN.md`. Planned work: `followup_metal.md`, `followup_vulkan.md`,
-`followup_general.md`.
+**Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture docs:
+`ARCHITECTURE_GPU_ASYMMETRIES.md`, `ARCHITECTURE_GPU_ASYMMETRIES_CUDA.md`, `ARCHITECTURE_GPU_TOWER_VULKAN.md`.
+Planned work: the `followup_<theme>.md` files beside this file.
 
 A GPU driver file is a `dasllama/dasllama_{gpu,metal}*.das` or
 `dasllama/dasllama_*{vulkan,cuda}*.das` file, or any other `dasllama/` file whose code serves only

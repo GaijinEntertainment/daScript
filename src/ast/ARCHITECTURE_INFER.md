@@ -1,6 +1,6 @@
 # src/ast architecture notes - inference
 
-Companion to `ARCHITECTURE.md` in this folder; section numbers are unique across the family.
+Companion to `ARCHITECTURE.md` in this folder.
 
 ## A literal takes the type of its destination (`ast_infer_type_function.cpp`) {#literal-takes-target-type}
 

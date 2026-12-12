@@ -271,10 +271,10 @@ calls array from captures and routes to the existing
 
 Two decs-specific fast paths preserved: `emit_decs_count_archsize`
 (bare `count()`) and `emit_decs_reverse_skip_into_tail`
-(`reverse |> take(N) |> to_array`). Row 4 of
-`plan_order_family_patterns` (`buffer_helper_dispatch`) is gated
-to Array adapter via `array_source` - decs cascades to Row 3
-(`fused_prefilter`) which materializes the buffer, matching the
+(`reverse |> take(N) |> to_array`). The `buffer_helper_dispatch` row of
+`plan_order_family_patterns` is gated
+to Array adapter via `array_source` - decs cascades to the
+`fused_prefilter` row, which materializes the buffer, matching the
 imperative decs behavior. `reverse |> distinct[_by]` on decs
 sources now fuses via the source-generic R-2b forward keep-last row
 (`emit_reverse_distinct_forward_keeplast`, gated `non_array_source`)
@@ -545,7 +545,7 @@ node's child elements (`first_child` / `next_sibling`, or `child(node, name)`
 for the 3-arg named overload), like the array lane and unlike decs's two-level
 archetype walk. But an XML node has **no random index**, so XML matches the
 `non_array_source` rows (e.g. the R-2b forward keep-last reverse-distinct) and is
-**excluded** from the `array_source`-only rows (Row 5 `buffer_helper_dispatch`
+**excluded** from the `array_source`-only rows (the `buffer_helper_dispatch`
 direct-helper, R-2a backward-index reverse-distinct). Bare `order_by` / `order`
 therefore cascades to the `fused_prefilter` row (materialized buffer), not the
 direct daslib helper - the same fall-through decs takes.
@@ -593,7 +593,7 @@ feeding `order_by(K).take(10)` builds 10 rows, not 1000.
   - Heap of N `(key, node)` surrogates; `build_xml_row` (and any terminal `_select`) runs <=N times at return.
 * - `._order_by(K).to_array()` / `._where(P)._order_by(K).to_array()`
   - `plan_order_family` (`fused_prefilter`) + deferral
-  - `array_source` Row 5 excludes XML, so bare order cascades to the materialized-buffer row - the buffer holds node handles, rows built for survivors only.
+  - The `array_source` `buffer_helper_dispatch` row excludes XML, so bare order cascades to the materialized-buffer row - the buffer holds node handles, rows built for survivors only.
 * - `._distinct_by(K).to_array()` / `._distinct_by(K)._order_by(K2)...`
   - `plan_distinct` / `plan_order_family` + deferral
   - Dedup set over the key; the kept slot stores the node handle (`distinct_by` defers; plain `distinct` over the whole row materializes per element).

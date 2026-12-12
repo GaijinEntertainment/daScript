@@ -31,7 +31,7 @@ require math
 //! LayerNorm→fc1→GELU→fc2 merger over the ×4-merged rows emits one more proj_dim slice, and
 //! the output rows widen to (1+n_deepstack)·proj_dim (slice 0 = the main merger). No clamp —
 //! the files carry no ClippableLinear sidecars. Oracle: llama-mtmd-debug -p encode on the
-//! f32-widened mmproj (`qwen3vl_plan.md`, dumps in models/qwen3vl-vision-oracle/).
+//! f32-widened mmproj (dumps in models/qwen3vl-vision-oracle/).
 //! CPU serving default: the block GEMMs serve as Q8_0 planes (read-time transcode, the
 //! gemma3v recipe); the f32 exact lane serves the Metal tower / float-batch tier and is the
 //! parity rail.
@@ -515,7 +515,7 @@ def private q3v_scan_deepstack(m : GGUFMeta; var t : Qwen3vTower; path : string)
 
 //! Read the tower off an mmproj gguf into owned staging arrays — the mint side of the image
 //! rail. No staged-size cap: the Omni mmproj (2.1 GB, both towers in one file) already stages
-//! its audio half the same way; the streaming mint is followup_general #24's item.
+//! its audio half the same way.
 def stage_qwen3v_tower(path : string) : Qwen3vStaging {
     q3v_announce_lane()   // the lane decides what this stage MINTS - announce on every entry
     var st = Qwen3vStaging()

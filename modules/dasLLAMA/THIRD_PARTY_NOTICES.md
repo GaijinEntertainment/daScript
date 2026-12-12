@@ -46,7 +46,7 @@ test and bench clips (`benchmarks/asr/corpus/ru_*.wav`, minted on-box by
 Attribution 4.0 International - see `LICENSE.CC-BY-4.0`; `ru_fleurs.json` beside them names each
 clip's FLEURS id and carries its reference transcription.
 
-The Russian word-error measurements in `PERF_LEDGER.md` also read the Golos test sets (SberDevices,
+The module's Russian word-error measurements also read the Golos test sets (SberDevices,
 https://www.openslr.org/114/, through the Hugging Face re-hosts `bond005/sberdevices_golos_10h_crowd`
 and `bond005/sberdevices_golos_100h_farfield`), under SberDevices' "Public license with attribution
 and conditions reserved" (https://github.com/sberdevices/golos/blob/master/license/en_us.pdf, a

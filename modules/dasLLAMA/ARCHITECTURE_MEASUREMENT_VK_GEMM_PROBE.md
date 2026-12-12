@@ -62,9 +62,9 @@ routed buckets at the gate and up shape (Q4_K, d 512, K 2048, the rows fed from 
 down shape (Q5_K and Q6_K, d 2048, K 512, fed from the f16 hidden rows), the f16 KHR ladder against the int8 one, then each column
 apart, the feed's time on its own row, the int8 output read against the f16 one and - on Q8_0 planes - four outputs
 against a host sum; `mmqd` runs the two ladders over dense Q8_0 shapes; `moeq20` runs them over q20 expert stacks -
-Qwen1.5-MoE's at 32, 77 and 128 window tokens and Flash-Next's at 128 (`PERF_LEDGER.md`, the q20 entry); `moeq10` over q10's,
+Qwen1.5-MoE's at 32, 77 and 128 window tokens and Flash-Next's at 128; `moeq10` over q10's,
 the int8 tile's +-1 staging beside its 0/1 staging (`ProbeQ10Mmq01`), and the dense 4096 x 14336 plane at 512 tokens for q10
-and q20, one plane replayed and 13 a dispatch (`PERF_LEDGER.md`, the q10 entry); `moekhr` runs the 2-bit members with no int8
+and q20, one plane replayed and 13 a dispatch; `moekhr` runs the 2-bit members with no int8
 tile (k2, tq2, tq1) over the same expert shapes and the dense plane at 32, 77, 128 and 512 tokens, the KHR tile against its
 rotated K walk (`kq_batch_<fmt>_khr_rot_cls`) as the second ladder. `mmqlay` prints the device's accumulator layout -
 every lane's eight elements as (row, column) - with the depth and sign of a 16 x 32 product and of two 16-deep ones, and
@@ -176,7 +176,7 @@ wave model - over K 1536 at 512 and 300 rows, overlapped and one dispatch at a t
 is its alternate. The scalar tile is its
 alternate. Every shape of both arms is a compute-bound GEMM over a plane the L2 holds, which the
 window's per-layer planes are not; the served window's `ple_gate` and `ple_proj` stamps
-(`DASLLAMA_GPU_PROF=1`, `PERF_LEDGER.md`) are the production reading.
+(`DASLLAMA_GPU_PROF=1`) are the production reading.
 
 `harness/vk_gk_rows_probe.das`, the row kernels' Vulkan ruler, holds one output and one hazard rail
 across each row's 64 dispatches, so each row reads a dependent decode chain's per-hop latency: the

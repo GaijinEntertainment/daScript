@@ -142,5 +142,12 @@ obligation is a rule, and it lives in the flat list above.
 **A diff that adds a rule restating one already in the checklist is a defect - extend the
 existing rule instead.**
 
+**A diff that adds or changes a duty, in a `REVIEW*.md`, a `CLAUDE.md` or a skill, which when
+obeyed changes only a document - a checklist, an architecture doc, a ledger, a `CLAUDE.md`, a
+skill or the PR description - and never code or tests, quotes that duty in a `BOOKKEEPING RULE`
+block at the top of the PR description, naming who reads what it writes and what breaks without
+it.** A record that proves a ban's exception, or states a fact in the architecture doc, has a
+reader; a duty that only keeps one document in step with another only costs work.
+
 **No diff makes a rule longer, counted in words, than the longest rule its file had before the
 diff - split the rule, or move the extra prose to the architecture doc.**

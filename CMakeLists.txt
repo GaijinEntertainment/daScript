@@ -666,7 +666,7 @@ ADD_EXAMPLE_RUN("${PROJECT_SOURCE_DIR}/examples/dasbind/dasbind_example.das")
 ADD_EXAMPLE_RUN("${PROJECT_SOURCE_DIR}/examples/application/main.das")
 
 # CPU path tracer — headless render smoke (no GPU/GUI). Compat gate for the OpenGL<->Vulkan shader
-# harmonization arc (modules/dasOpenGL/HARMONIZATION_PLAN.md section 8.1): the GL path tracers share
+# harmonization: the GL path tracers share
 # this CPU rail, so a regression in the shared shader builtins surfaces here. exe=FALSE → interpreted
 # run only (the path_tracer AOT executable already covers the AOT-compile path).
 ADD_EXAMPLE_RUN("${PROJECT_SOURCE_DIR}/examples/pathTracer/toy_path_tracer.das" FALSE)
@@ -2713,7 +2713,7 @@ if(TARGET daslang AND NOT CMAKE_CROSSCOMPILING)
 endif()
 
 # Repo-internal rule-and-record documents never install: REVIEW.md / REVIEW.das,
-# ARCHITECTURE.md, MASTERPLAN logs, followup/perf/profile ledgers. The
+# ARCHITECTURE.md, MASTERPLAN logs, follow-up documents, refuted ideas, ledgers. The
 # exceptions are REVIEW_COMMON.md and ARCHITECTURE_COMMON.md at the install root
 # (adopting repos vendor from them), and the arch-extract excerpts registered above,
 # recognized by their first-line banner. This must stay the LAST install rule in the
@@ -2732,7 +2732,7 @@ install(CODE [[
         get_filename_component(_name "${_f}" NAME)
         get_filename_component(_f_abs "${_f}" ABSOLUTE)
         if((_name MATCHES "^REVIEW.*\\.(md|das)$"
-                OR _name MATCHES "^(ARCHITECTURE[A-Za-z_]*|MASTERPLAN[A-Za-z_]*|PERF_LEDGER|LEDGER|PROFILE|THINKING)\\.md$"
+                OR _name MATCHES "^(ARCHITECTURE[A-Za-z_]*|MASTERPLAN[A-Za-z_]*|refuted_ideas|LEDGER|PROFILE|THINKING)\\.md$"
                 OR _name MATCHES "^followup_.*\\.md$")
             AND NOT _f_abs STREQUAL _root_common
             AND NOT _f_abs STREQUAL _root_arch_common)

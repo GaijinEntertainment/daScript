@@ -516,7 +516,7 @@ def test_holds(t : T?) {
                 "the kokoro das run is the fixture's one release-17 run")
             let annotations = ("[" +
                 "\{\"gguf\":\"kokoro-82m.gguf\",\"engine\":\"das\",\"workload\":\"tts\"," +
-                "\"held\":\"followup_general.md 219\"\}," +
+                "\"held\":\"the row's test is broken\"\}," +
                 "\{\"gguf\":\"ggml-parakeet-tdt-0.6b-v3-f32.bin\"," +
                 "\"comment\":\"a note, not a hold\"\}]")
             let h = import_annotations(db, annotations)

@@ -104,7 +104,7 @@ the fused form.
 forms, each with the shipped combine, in one process: one to eight rows of one stream at 2048 to 131072 keys, every row
 ending inside a step. On the Apple M5 Max the tile form is within 3% of the fused form or ahead of it from 8192 keys at
 every row count on each shape the rule serves, and level with it or behind at 2048 on a head of 512 at one and two
-rows (`PERF_LEDGER.md`, the tile attention's entry, which carries the partial plane's bytes too).
+rows.
 
 ### The all-queries form of a step's attention {#metal-attn-all}
 

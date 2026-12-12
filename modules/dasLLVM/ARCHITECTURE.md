@@ -4,14 +4,14 @@ The design document `REVIEW.md` cites. A section's `{#anchor}` is its stable ref
 usage and installation live in `README.md`, the debugger rail and its roadmap in `DEBUGGING.md`.
 Companions: `ARCHITECTURE_TARGET_FEATURES.md` (CPU feature truth, the tier gates),
 `ARCHITECTURE_CPU_CLASSES.md` (the CPU classes, the fat mode, tune under a class),
-`ARCHITECTURE_DEBUG_INFO.md` (the `--jit-debug` DWARF rail - sec.12), `ARCHITECTURE_JIT_ENTRY.md`
+`ARCHITECTURE_DEBUG_INFO.md` (the `--jit-debug` DWARF rail), `ARCHITECTURE_JIT_ENTRY.md`
 (the entry module, the emitter-free cache hit, the candidate-set key), `ARCHITECTURE_EXE.md` (the
-standalone exe's link decision and startup - sec.10), `ARCHITECTURE_FAST_MATH.md` (`[never_fast_math]`),
-`ARCHITECTURE_CODEGEN_IDENTITY.md` (the DLL cache key and the split obj cache - sec.2),
-`ARCHITECTURE_VECTOR_MATH.md` (the inline-polynomial vector math rail - sec.8), `ARCHITECTURE_SOLID_CONTEXT.md`
-(a solid array's hidden base - sec.15) and `ARCHITECTURE_WIDE_VECTORS.md` (the 8 and 16 lane types).
+standalone exe's link decision and startup), `ARCHITECTURE_FAST_MATH.md` (`[never_fast_math]`),
+`ARCHITECTURE_CODEGEN_IDENTITY.md` (the DLL cache key and the split obj cache),
+`ARCHITECTURE_VECTOR_MATH.md` (the inline-polynomial vector math rail), `ARCHITECTURE_SOLID_CONTEXT.md`
+(a solid array's hidden base) and `ARCHITECTURE_WIDE_VECTORS.md` (the 8 and 16 lane types).
 
-## 1. The jit backend pipeline
+## The jit backend pipeline
 
 `run_jit_linked` (`llvm_jit_link.das`) takes a DLL cache hit by itself - **hash**, **probe**,
 **install**, **finalize** - and hands every other run to `run_jit` (`llvm_jit_run.das`) in the
@@ -26,7 +26,7 @@ is the caller's choice, a JIT DLL or an exe or, for `-lib`, a shared library or 
 with the C header written beside it), **install** (resolve externs, instrument sim nodes), and
 **finalize** (engine teardown / state install). On a hit irgen, optimize and emit+link read as zero.
 
-### 1.1 The timing contract {#jit-timing-contract}
+### The timing contract {#jit-timing-contract}
 
 Every phase above reports its wall time in the `LLVM JIT time:` breakdown printed under
 `options log_compile_time` / `policies.log_compile_time` - the same option the front end uses
@@ -58,9 +58,9 @@ would carry (`default_target_cpu_features` - lld's LTO backend builds its subtar
 module, not from a machine), and the link runs LTO (`lto_linker_args`: `/opt:lldlto=3` on
 lld-link, `-flto` on a POSIX driver, where the plan links through `clang++` unless
 `--jit-path-to-linker` names another - a GNU driver handles no bitcode). `DAS_JIT_PROBE_LTO` is
-the DLL path's dev twin of that rail; the slots the partitions own and the LTO link's needs are `ARCHITECTURE_EXE.md` sec.3 and 4.
+the DLL path's dev twin of that rail; the slots the partitions own and the LTO link's needs are `ARCHITECTURE_EXE.md#split-exe-slots` and `ARCHITECTURE_EXE.md#split-exe-lto`.
 
-### 1.2 The codegen tier {#codegen-tier}
+### The codegen tier {#codegen-tier}
 
 Code that EMITS machine code - the surface whose changes bump `LLVM_JIT_CODEGEN_VERSION` -
 is IR generation, target-machine setup, the `[llvm_code]` generator bodies, and the jit call
@@ -69,8 +69,7 @@ phase binds. The file set that carries this surface is `EMITTER_FILES` in
 `tests-cpp/small/test_jit_emitter_pin.cpp` (repo root); the pin test makes every text change to one
 of those files visible (re-pin `LLVM_JIT_EMITTER_HASH`), and the bump is owed when the emitted code for
 identical inputs can differ - a comment, a nolint, or a same-value rewrite inside an emitter file re-pins without a bump.
-`REVIEW.das` recomputes the same hash from the same list, so a stale pin is a finding before
-anything is built.
+`REVIEW.das` recomputes the same hash from the same list, so a stale pin is a finding before anything is built.
 
 The per-artifact entry emitters are OUTSIDE that surface: `llvm_exe.das` (a standalone exe's
 `main`) and its `-lib` half (the C entry points and thunks) emit startup glue for artifacts
@@ -79,12 +78,12 @@ artifacts run in `LlvmJitMode.EXE`, which is what makes the exe startup shareabl
 `emit_standalone_*` helpers in `llvm_exe.das` are the shared halves, split so a library can put the
 process-global half behind a once guard and the per-context half behind its own catch boundary.
 
-### 1.3 A library's runtime
+### A library's runtime
 
 `daslang -lib` emits an artifact that loads into a process it does not own; its runtime,
-environment and shutdown rules are `ARCHITECTURE_LIB.md` sec. 1.3.
+environment and shutdown rules are `ARCHITECTURE_LIB.md#lib-runtime-scope`.
 
-### 1.4 A constant make-array literal is constant data {#const-data-literal}
+### A constant make-array literal is constant data {#const-data-literal}
 
 A make-array literal of four elements or more (`MIN_CONST_DATA_ELEMS`) whose elements are all numeric or
 vector constants (`is_const_data_literal`: the scalar and two- or four-wide vector element types; a
@@ -93,12 +92,13 @@ stay on the store path) lowers to a private constant array and one `memcpy`, not
 element the builder did not fold to a constant of the element type sends the whole literal to a store loop over the collected values. A SPIR-V kernel blob is a thousand `uint4`, and the per-element form put a
 620k-line initializer in front of the optimizer and the backend: most of the one-unit exe's codegen wall.
 
-## 2. Codegen identity - the DLL cache
+## Codegen identity - the DLL cache
 
-Moved to `ARCHITECTURE_CODEGEN_IDENTITY.md`: sec.2 (the content-addressed DLL key and the jit call
-ABI) and sec.2.1 (the split obj cache's positional invalidation).
+Moved to `ARCHITECTURE_CODEGEN_IDENTITY.md`: its section of the same name (the content-addressed DLL
+key and the jit call ABI) and `ARCHITECTURE_CODEGEN_IDENTITY.md#split-obj-cache` (the split obj
+cache's positional invalidation).
 
-## 3. Overrides and their announces {#override-knobs}
+## Overrides and their announces {#override-knobs}
 
 The backend's override knobs - the escapes that change what a run compiles, tunes, or emits
 beyond its defaults - are: `DAS_TUNE_POLICY` (replaces the declared/injected tune policy),
@@ -119,7 +119,7 @@ and `cpu_supports`-based tune eligibility all follow), `--jit-target=<triple>` (
 instead of the box - the machine, the gates, the tune ladder, the cache keys, a mint's sidecar feature stamp and the class its profile exports as all follow;
 a tune or test build keeps the rows the class can run, and under a `--jit-target` triple it names the class the cross artifact is tuned for;
 `ARCHITECTURE_CPU_CLASSES.md#cpu-classes`), `--jit-debug` / `-g` (emit DWARF or CodeView debug
-info and promote every argument to a stack slot for it; `ARCHITECTURE_DEBUG_INFO.md` sec.12), `--jit-remarks` / `--jit-remarks-missed` / `--jit-remarks-analysis` (LLVM's `-pass-remarks*` regexes, parsed once per process with the other JIT cl::opts: the matching passes' optimization remarks print to stderr, and codegen runs past the DLL and obj caches so every function's passes run), `--jit-compile-only` / `options jit_compile_only` (build, verify and optimize, then write, load and install nothing - the program runs interpreted; under a `--jit-target` cross triple it also keeps the `[tune]` grid a cross artifact would stamp as reference bodies, which is what the emission dump inspects), `--jit-sanitize` / `options jit_sanitize` (`address` runs LLVM's `asan` pass after the optimizer on functions marked `sanitize_address`; `undefined` runs `bounds-checking`; a sanitizer host defaults to its own, `none` to nothing; an exe or a library links with `-fsanitize=` for the host's sanitizers and the requested ones, through `clang++` unless a linker is named; an ASan host lowers every array push to the runtime call, which keeps the buffer's container annotation - `src/misc/ARCHITECTURE.md` sec.10), and the
+info and promote every argument to a stack slot for it; `ARCHITECTURE_DEBUG_INFO.md#di-one-cu-per-module`), `--jit-remarks` / `--jit-remarks-missed` / `--jit-remarks-analysis` (LLVM's `-pass-remarks*` regexes, parsed once per process with the other JIT cl::opts: the matching passes' optimization remarks print to stderr, and codegen runs past the DLL and obj caches so every function's passes run), `--jit-compile-only` / `options jit_compile_only` (build, verify and optimize, then write, load and install nothing - the program runs interpreted; under a `--jit-target` cross triple it also keeps the `[tune]` grid a cross artifact would stamp as reference bodies, which is what the emission dump inspects), `--jit-sanitize` / `options jit_sanitize` (`address` runs LLVM's `asan` pass after the optimizer on functions marked `sanitize_address`; `undefined` runs `bounds-checking`; a sanitizer host defaults to its own, `none` to nothing; an exe or a library links with `-fsanitize=` for the host's sanitizers and the requested ones, through `clang++` unless a linker is named; an ASan host lowers every array push to the runtime call, which keeps the buffer's container annotation - `src/misc/ARCHITECTURE.md`, the section "Under AddressSanitizer the das heap tells ASan what it hands out"), and the
 runtime escape API `tune_suppress_mint(knob)` (a library `[init]` suppresses the auto/restart mint; the
 caller passes the knob name it acts for). The announce contract: an override announces at the point it
 CHANGES THE OUTCOME - at least one line naming the knob (its env spelling, or the caller-supplied knob
@@ -134,12 +134,12 @@ Environment knobs load ONCE, at context init, into the `[EnvConfig]` structs `g_
 In-process overrides therefore go through the tune setters (`tune_set_verbosity`,
 `tune_set_noise_cv`, ...), which also arm spawned children by exporting the matching variable.
 
-## 4. Host CPU feature truth on aarch64
+## Host CPU feature truth on aarch64
 
-Moved to `ARCHITECTURE_TARGET_FEATURES.md` sec.4, with sec.6 (the x64 tier gates); sec.10
-(CPU classes and `DAS_JIT_BASELINE`) is `ARCHITECTURE_CPU_CLASSES.md#cpu-classes`.
+Moved to `ARCHITECTURE_TARGET_FEATURES.md#aarch64-feature-truth`, with the x64 tier gates
+(`ARCHITECTURE_TARGET_FEATURES.md#x64-tier-gates`); CPU classes and `DAS_JIT_BASELINE` are `ARCHITECTURE_CPU_CLASSES.md#cpu-classes`.
 
-## 5. The tune sidecar is a module-cache dependency {#tune-sidecar-cache-pin}
+## The tune sidecar is a module-cache dependency {#tune-sidecar-cache-pin}
 
 `[tuned]` and `[tune_policy]` stamp a function's hints at macro time out of the tune sidecar,
 and the module cache stores the stamped AST. A re-mint therefore has to invalidate the cached
@@ -166,11 +166,11 @@ staleness gate itself compares the sidecar's mtime with the running binary's, wh
 hash sees; the host closes that hole by keying its default module cache on the binary's
 mtime and size, so a rebuild is a fresh cache rather than a hit on pre-rebuild stamps.
 
-## 6. The x64 kernel-matrix tier gates
+## The x64 kernel-matrix tier gates
 
-Moved to `ARCHITECTURE_TARGET_FEATURES.md` sec.6.
+Moved to `ARCHITECTURE_TARGET_FEATURES.md#x64-tier-gates`.
 
-## 7. A constant-folded GEP is not an instruction {#gep-constant-fold}
+## A constant-folded GEP is not an instruction {#gep-constant-fold}
 
 `LLVMBuildGEP2` over a global with a constant index does not create an instruction - LLVM folds
 it into a `ConstantExpr`, one shared object per distinct expression in the context. Any API that
@@ -180,22 +180,22 @@ the context (heap damage surfacing in `LLVMContextDispose` at teardown). The in-
 requested at build time (`LLVMBuildInBoundsGEP2`), which folds to an in-bounds `ConstantExpr`
 correctly; the `llvm_boost` wrapper's `inbounds` default rides that builder.
 
-## 8. The inline-polynomial rail
+## The inline-polynomial rail
 
-Moved to `ARCHITECTURE_VECTOR_MATH.md`: sec.8 (the rail) and sec.8.1-8.3 (fusion, the log2 estimate,
-the hyperbolics' divergence).
+Moved to `ARCHITECTURE_VECTOR_MATH.md#vector-poly-rail` (the rail), with its subsections on fusion,
+the log2 estimate and the hyperbolics' divergence.
 
-## 9. The idot family's target lowerings
+## The idot family's target lowerings
 
-Moved to `ARCHITECTURE_TARGET_FEATURES.md`: sec.9 (the three lowerings, and why the relaxed-SIMD
+Moved to `ARCHITECTURE_TARGET_FEATURES.md#idot-lowerings` (the three lowerings, and why the relaxed-SIMD
 dot is not one of them), which is where the target's feature string it reads already lives.
 
-## 10. The standalone exe
+## The standalone exe
 
-Moved to `ARCHITECTURE_EXE.md`: sec.1 (the require-resolver rows) and sec.2 (a global
-initializer's addresses are filled at startup).
+Moved to `ARCHITECTURE_EXE.md`: the require-resolver rows (its section of that name) and
+`ARCHITECTURE_EXE.md#exe-global-init-walk` (a global initializer's addresses are filled at startup).
 
-## 11. A global's address is a memory(none) lookup at its use site
+## A global's address is a memory(none) lookup at its use site
 
 JIT code reaches a das global through `jit_get_global_mnh(mnh, ctx)` (`jit_get_shared_mnh` for a
 shared one): the mangled-name hash is static, and the offset it names is added to the context's
@@ -212,7 +212,7 @@ function therefore shares one base pointer, which is what lets LLVM see `xs[j]` 
 adjacent. Under `options solid_context` the address is instead `context->globals + stackTop`,
 computed once per function in the entry block.
 
-## 12. A macro-time line prints once per module-cache record {#macro-line-cache-replay}
+## A macro-time line prints once per module-cache record {#macro-line-cache-replay}
 
 A compile that hits a front-end module-cache record replays the cached AST and runs no macro
 again. A line a macro prints at compile time - the `llvm_tune:` apply lines, a `[tune]`-family
@@ -221,7 +221,7 @@ assertion that such a line is absent passes on a hit whatever the macro would do
 after the front end - by the backend or by the runtime guard, such as the `LLVM JIT:` announce,
 the covered-box announce or `re-tuning (--tune)` - prints on every run, hit or miss.
 
-## 13. Alias information: typed by class, parameters by promise {#pointer-alias-model}
+## Alias information: typed by class, parameters by promise {#pointer-alias-model}
 
 Every load and store of a jitted function carries a TBAA tag for the class of the LLVM type it
 accesses (`apply_strict_aliasing_to_module`, `daslib/llvm_jit_run.das`, before the optimizer):
@@ -275,7 +275,7 @@ value the program may hold at any address (`intptr` reads it, a parity test on i
 written), and an `align` the language never promised lets LLVM fold a comparison of two odd
 pointer values or run a load a parity test guards.
 
-## 14. Exits out of a try or recover arm {#try-arm-exits}
+## Exits out of a try or recover arm {#try-arm-exits}
 
 Each arm of a `try`/`recover` is emitted as a block function the runtime calls through
 `jit_try_recover`, so a `break`, `continue` or `return` inside the arm has no loop or function of
@@ -294,7 +294,7 @@ emitters see `try_exit_flag` and take the outer arm's exit instead, with the inn
 written into the shared slot. A loop inside the arm keeps its own `break`: the arm visitor's loop
 stack is empty only at the arm's own level.
 
-## 15. A solid array's base reaches code generation hidden
+## A solid array's base reaches code generation hidden
 
-Moved to `ARCHITECTURE_SOLID_CONTEXT.md`: sec.1 (what `hide_solid_array_bases` hides, and
+Moved to `ARCHITECTURE_SOLID_CONTEXT.md#solid-array-base` (what `hide_solid_array_bases` hides, and
 from which values it finds a solid block).

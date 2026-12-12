@@ -110,7 +110,7 @@ hydrates the device-only rows below `start_pos` first (`rdec_head_hydrate`, befo
 continuation whose seam did not run - a rewind, a foreign handoff - raises the host's count only over
 rows the host holds current, never over a stale copy of a row the device wrote. The warm's cost is
 eh_proj and the head's k and v projections over the prompt plus the last layer's FFN over the whole
-window (`PERF_LEDGER.md`'s entry, which the pod measures). No warm runs the head's FFN (dead rows).
+window. No warm runs the head's FFN (dead rows).
 
 ### A rejected device verify rolls the region back on the device {#resident-verify-rollback}
 
@@ -130,7 +130,7 @@ session verifies at a time; `RDec.roll_region` names whose rows it holds), `veri
 rows deep - the round's depth at one region - each row every recurrent layer's `nvh x ds x ds`
 floats of state and `2 x cd x (dconv - 1)` floats of ring at the layer's `roll_off`, sized at the
 head's arm once every recurrent layer is set (`rd_roll_alloc`; the plan counts the same bytes,
-`rdec_rollback_bytes` - 21,528,576 a row on Qwen3.5-0.8B, `PERF_LEDGER.md`'s entry). Because the
+`rdec_rollback_bytes` - 21,528,576 a row on Qwen3.5-0.8B). Because the
 copies bake the region's slot offsets, a hybrid records its verify commands per region
 (`rd_v_idx`) where an attention model's stay region-free. The reject is then one small command:
 the rollback seat (`vk_rdec_rollback`, through the tier's `install_rdec_rollback` and the

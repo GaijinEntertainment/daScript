@@ -43,8 +43,8 @@
   "backend": "cpu",
   "flavor": "stock",
   "workload": "tts",
-  "comment": "Held off the board: this reference row speaks the pack's Kiki voice for Bella (159.95 s of audio against the das row's 242 s), so its wall is not the das row's work - re-measure on the box, followup_general.md row 238.",
-  "held": "followup_general.md 238"
+  "comment": "Held off the board: this reference row speaks the pack's Kiki voice for Bella (159.95 s of audio against the das row's 242 s), so its wall is not the das row's work - re-measure on the box.",
+  "held": "the reference row speaks the pack's Kiki voice for Bella, a faster voice than the das row's, so its wall is not the das row's work"
  },
  {
   "gguf": "kitten-nano.gguf",
@@ -53,8 +53,8 @@
   "backend": "cpu",
   "flavor": "stock",
   "workload": "tts",
-  "comment": "Held off the board: this reference row speaks the pack's Kiki voice for Bella (159.95 s of audio against the das row's 242 s), so its wall is not the das row's work - re-measure on the box, followup_general.md row 238.",
-  "held": "followup_general.md 238"
+  "comment": "Held off the board: this reference row speaks the pack's Kiki voice for Bella (159.95 s of audio against the das row's 242 s), so its wall is not the das row's work - re-measure on the box.",
+  "held": "the reference row speaks the pack's Kiki voice for Bella, a faster voice than the das row's, so its wall is not the das row's work"
  },
  {
   "gguf": "kitten-nano.gguf",
@@ -63,8 +63,8 @@
   "backend": "cpu",
   "flavor": "stock",
   "workload": "tts",
-  "comment": "Held off the board: this reference row speaks the pack's Kiki voice for Bella (159.95 s of audio against the das row's 242 s), so its wall is not the das row's work - re-measure on the box, followup_general.md row 238.",
-  "held": "followup_general.md 238"
+  "comment": "Held off the board: this reference row speaks the pack's Kiki voice for Bella (159.95 s of audio against the das row's 242 s), so its wall is not the das row's work - re-measure on the box.",
+  "held": "the reference row speaks the pack's Kiki voice for Bella, a faster voice than the das row's, so its wall is not the das row's work"
  },
  {
   "gguf": "kitten-mini.gguf",
@@ -73,8 +73,8 @@
   "backend": "cpu",
   "flavor": "stock",
   "workload": "tts",
-  "comment": "Held off the board: this reference row speaks the pack's Kiki voice for Bella (144.7 s of audio against the das row's 206 s), so its wall is not the das row's work - re-measure on the box, followup_general.md row 238.",
-  "held": "followup_general.md 238"
+  "comment": "Held off the board: this reference row speaks the pack's Kiki voice for Bella (144.7 s of audio against the das row's 206 s), so its wall is not the das row's work - re-measure on the box.",
+  "held": "the reference row speaks the pack's Kiki voice for Bella, a faster voice than the das row's, so its wall is not the das row's work"
  },
  {
   "gguf": "kitten-mini.gguf",
@@ -83,8 +83,8 @@
   "backend": "cpu",
   "flavor": "stock",
   "workload": "tts",
-  "comment": "Held off the board: this reference row speaks the pack's Kiki voice for Bella (144.7 s of audio against the das row's 206 s), so its wall is not the das row's work - re-measure on the box, followup_general.md row 238.",
-  "held": "followup_general.md 238"
+  "comment": "Held off the board: this reference row speaks the pack's Kiki voice for Bella (144.7 s of audio against the das row's 206 s), so its wall is not the das row's work - re-measure on the box.",
+  "held": "the reference row speaks the pack's Kiki voice for Bella, a faster voice than the das row's, so its wall is not the das row's work"
  },
  {
   "gguf": "kitten-mini.gguf",
@@ -93,21 +93,21 @@
   "backend": "cpu",
   "flavor": "stock",
   "workload": "tts",
-  "comment": "Held off the board: this reference row speaks the pack's Kiki voice for Bella (144.6 s of audio against the das row's 206 s), so its wall is not the das row's work - re-measure on the box, followup_general.md row 238.",
-  "held": "followup_general.md 238"
+  "comment": "Held off the board: this reference row speaks the pack's Kiki voice for Bella (144.6 s of audio against the das row's 206 s), so its wall is not the das row's work - re-measure on the box.",
+  "held": "the reference row speaks the pack's Kiki voice for Bella, a faster voice than the das row's, so its wall is not the das row's work"
  },
  {
   "gguf": "Qwen3VL-4B-Instruct-Q8_0.gguf",
   "engine": "llama.cpp",
   "workload": "image-chat",
-  "comment": "llama-mtmd-cli reports this image turn's prefill an order under its own text prefill on the same model (Qwen3-VL-4B CPU: 30 tok/s against llama-bench pp512 222 on the M5) and under its gemma-4 image prefill on the same GPU, so the cell measures something other than the turn - the ratio is withheld, followup_general.md row 224.",
+  "comment": "llama-mtmd-cli reports this image turn's prefill an order under its own text prefill on the same model (Qwen3-VL-4B CPU: 30 tok/s against llama-bench pp512 222 on the M5) and under its gemma-4 image prefill on the same GPU, so the cell measures something other than the turn - the ratio is withheld.",
   "void_clips": "img:pp"
  },
  {
   "gguf": "Qwen2.5-Omni-3B-Q8_0.gguf",
   "engine": "llama.cpp",
   "workload": "image-chat",
-  "comment": "llama-mtmd-cli reports this image turn's prefill an order under its own text prefill on the same model (Qwen3-VL-4B CPU: 30 tok/s against llama-bench pp512 222 on the M5) and under its gemma-4 image prefill on the same GPU, so the cell measures something other than the turn - the ratio is withheld, followup_general.md row 224.",
+  "comment": "llama-mtmd-cli reports this image turn's prefill an order under its own text prefill on the same model (Qwen3-VL-4B CPU: 30 tok/s against llama-bench pp512 222 on the M5) and under its gemma-4 image prefill on the same GPU, so the cell measures something other than the turn - the ratio is withheld.",
   "void_clips": "img:pp"
  },
  {
@@ -116,7 +116,7 @@
   "engine": "llama.cpp",
   "backend": "cpu",
   "workload": "image-chat",
-  "comment": "llama-mtmd-cli's gemma-4 vision encode on this ARM CPU reads 10-14 s, where the same model and picture encode in 0.4-0.7 s on the x86 boards - the ratio is withheld, followup_general.md row 224.",
+  "comment": "llama-mtmd-cli's gemma-4 vision encode on this ARM CPU reads 10-14 s, where the same model and picture encode in 0.4-0.7 s on the x86 boards - the ratio is withheld.",
   "void_clips": "img:enc"
  },
  {
@@ -125,7 +125,7 @@
   "engine": "llama.cpp",
   "backend": "cpu",
   "workload": "image-chat",
-  "comment": "llama-mtmd-cli's gemma-4 vision encode on this ARM CPU reads 10-14 s, where the same model and picture encode in 0.4-0.7 s on the x86 boards - the ratio is withheld, followup_general.md row 224.",
+  "comment": "llama-mtmd-cli's gemma-4 vision encode on this ARM CPU reads 10-14 s, where the same model and picture encode in 0.4-0.7 s on the x86 boards - the ratio is withheld.",
   "void_clips": "img:enc"
  },
  {
@@ -134,7 +134,7 @@
   "engine": "llama.cpp",
   "backend": "cpu",
   "workload": "image-chat",
-  "comment": "llama-mtmd-cli's gemma-4 vision encode on this ARM CPU reads 10-14 s, where the same model and picture encode in 0.4-0.7 s on the x86 boards - the ratio is withheld, followup_general.md row 224.",
+  "comment": "llama-mtmd-cli's gemma-4 vision encode on this ARM CPU reads 10-14 s, where the same model and picture encode in 0.4-0.7 s on the x86 boards - the ratio is withheld.",
   "void_clips": "img:enc"
  },
  {
@@ -143,7 +143,7 @@
   "engine": "llama.cpp",
   "backend": "cpu",
   "workload": "image-chat",
-  "comment": "llama-mtmd-cli's gemma-4 vision encode on this ARM CPU reads 10-14 s, where the same model and picture encode in 0.4-0.7 s on the x86 boards - the ratio is withheld, followup_general.md row 224.",
+  "comment": "llama-mtmd-cli's gemma-4 vision encode on this ARM CPU reads 10-14 s, where the same model and picture encode in 0.4-0.7 s on the x86 boards - the ratio is withheld.",
   "void_clips": "img:enc"
  },
  {
@@ -153,8 +153,8 @@
   "backend": "metal",
   "flavor": "tuned",
   "workload": "asr",
-  "comment": "Held off the board: this row times the Metal canary tower's exact lane on the f32 planes, and the exact lane the cell pins (set_asr_tower_fp32) serves the f16 halfwords on Metal now - re-mint, followup_general.md row 287.",
-  "held": "followup_general.md 287"
+  "comment": "Held off the board: this row times the Metal canary tower's exact lane on the f32 planes, and the exact lane the cell pins (set_asr_tower_fp32) serves the f16 halfwords on Metal now - re-mint.",
+  "held": "the row times the Metal tower's exact lane on the f32 planes, and the lane its cell pins serves the f16 halfwords on Metal now"
  },
  {
   "gguf": "gemma-4-E2B-it-Q8_0.gguf",
@@ -163,8 +163,8 @@
   "backend": "metal",
   "flavor": "tuned",
   "workload": "audio-chat",
-  "comment": "Held off the board: this row times the Metal gemma4a tower's exact lane on the f32 planes, and the exact lane the cell pins (set_asr_tower_fp32) serves the f16 halfwords on Metal now - re-mint, followup_general.md row 287.",
-  "held": "followup_general.md 287"
+  "comment": "Held off the board: this row times the Metal gemma4a tower's exact lane on the f32 planes, and the exact lane the cell pins (set_asr_tower_fp32) serves the f16 halfwords on Metal now - re-mint.",
+  "held": "the row times the Metal tower's exact lane on the f32 planes, and the lane its cell pins serves the f16 halfwords on Metal now"
  },
  {
   "gguf": "ggml-parakeet-tdt-0.6b-v2-f32.bin",
@@ -173,8 +173,8 @@
   "backend": "metal",
   "flavor": "tuned",
   "workload": "asr",
-  "comment": "Held off the board: this row times the Metal parakeet tower's exact lane on the f32 planes, and the exact lane the cell pins (set_asr_tower_fp32) serves the f16 halfwords on Metal now - re-mint, followup_general.md row 287.",
-  "held": "followup_general.md 287"
+  "comment": "Held off the board: this row times the Metal parakeet tower's exact lane on the f32 planes, and the exact lane the cell pins (set_asr_tower_fp32) serves the f16 halfwords on Metal now - re-mint.",
+  "held": "the row times the Metal tower's exact lane on the f32 planes, and the lane its cell pins serves the f16 halfwords on Metal now"
  },
  {
   "gguf": "ggml-parakeet-tdt-0.6b-v3-f32.bin",
@@ -183,8 +183,8 @@
   "backend": "metal",
   "flavor": "tuned",
   "workload": "asr",
-  "comment": "Held off the board: this row times the Metal parakeet tower's exact lane on the f32 planes, and the exact lane the cell pins (set_asr_tower_fp32) serves the f16 halfwords on Metal now - re-mint, followup_general.md row 287.",
-  "held": "followup_general.md 287"
+  "comment": "Held off the board: this row times the Metal parakeet tower's exact lane on the f32 planes, and the exact lane the cell pins (set_asr_tower_fp32) serves the f16 halfwords on Metal now - re-mint.",
+  "held": "the row times the Metal tower's exact lane on the f32 planes, and the lane its cell pins serves the f16 halfwords on Metal now"
  },
  {
   "gguf": "ggml-tiny.bin",
@@ -193,8 +193,8 @@
   "backend": "metal",
   "flavor": "tuned",
   "workload": "asr",
-  "comment": "Held off the board: this row times the Metal whisper encoder's exact lane on the f32 planes, and the exact lane the cell pins (set_asr_tower_fp32) serves the f16 halfwords on Metal now - re-mint, followup_general.md row 287.",
-  "held": "followup_general.md 287"
+  "comment": "Held off the board: this row times the Metal whisper encoder's exact lane on the f32 planes, and the exact lane the cell pins (set_asr_tower_fp32) serves the f16 halfwords on Metal now - re-mint.",
+  "held": "the row times the Metal tower's exact lane on the f32 planes, and the lane its cell pins serves the f16 halfwords on Metal now"
  },
  {
   "gguf": "ggml-large-v3-turbo.bin",
@@ -203,8 +203,8 @@
   "backend": "metal",
   "flavor": "tuned",
   "workload": "asr",
-  "comment": "Held off the board: this row times the Metal whisper encoder's exact lane on the f32 planes, and the exact lane the cell pins (set_asr_tower_fp32) serves the f16 halfwords on Metal now - re-mint, followup_general.md row 287.",
-  "held": "followup_general.md 287"
+  "comment": "Held off the board: this row times the Metal whisper encoder's exact lane on the f32 planes, and the exact lane the cell pins (set_asr_tower_fp32) serves the f16 halfwords on Metal now - re-mint.",
+  "held": "the row times the Metal tower's exact lane on the f32 planes, and the lane its cell pins serves the f16 halfwords on Metal now"
  },
  {
   "gguf": "Qwen3-ASR-0.6B-Q8_0.gguf",
@@ -213,8 +213,8 @@
   "backend": "metal",
   "flavor": "tuned",
   "workload": "asr",
-  "comment": "Held off the board: this row times the Metal qwen3a tower's exact lane on the f32 planes, and the exact lane the cell pins (set_asr_tower_fp32) serves the f16 halfwords on Metal now - re-mint, followup_general.md row 287.",
-  "held": "followup_general.md 287"
+  "comment": "Held off the board: this row times the Metal qwen3a tower's exact lane on the f32 planes, and the exact lane the cell pins (set_asr_tower_fp32) serves the f16 halfwords on Metal now - re-mint.",
+  "held": "the row times the Metal tower's exact lane on the f32 planes, and the lane its cell pins serves the f16 halfwords on Metal now"
  },
  {
   "gguf": "Qwen3-Omni-30B-A3B-Instruct-Q8_0.gguf",
@@ -223,8 +223,8 @@
   "backend": "metal",
   "flavor": "tuned",
   "workload": "audio-chat",
-  "comment": "Held off the board: this row times the Metal qwen3a tower's exact lane on the f32 planes, and the exact lane the cell pins (set_asr_tower_fp32) serves the f16 halfwords on Metal now - re-mint, followup_general.md row 287.",
-  "held": "followup_general.md 287"
+  "comment": "Held off the board: this row times the Metal qwen3a tower's exact lane on the f32 planes, and the exact lane the cell pins (set_asr_tower_fp32) serves the f16 halfwords on Metal now - re-mint.",
+  "held": "the row times the Metal tower's exact lane on the f32 planes, and the lane its cell pins serves the f16 halfwords on Metal now"
  },
  {
   "gguf": "ggml-tiny.bin",
@@ -233,8 +233,8 @@
   "backend": "metal",
   "flavor": "tuned",
   "workload": "asr",
-  "comment": "Held off the board: this row times the Metal whisper encoder's exact lane on the f32 planes, and the exact lane the cell pins (set_asr_tower_fp32) serves the f16 halfwords on Metal now - re-mint, followup_general.md row 287.",
-  "held": "followup_general.md 287"
+  "comment": "Held off the board: this row times the Metal whisper encoder's exact lane on the f32 planes, and the exact lane the cell pins (set_asr_tower_fp32) serves the f16 halfwords on Metal now - re-mint.",
+  "held": "the row times the Metal tower's exact lane on the f32 planes, and the lane its cell pins serves the f16 halfwords on Metal now"
  },
  {
   "gguf": "ggml-large-v3-turbo.bin",
@@ -243,7 +243,7 @@
   "backend": "metal",
   "flavor": "tuned",
   "workload": "asr",
-  "comment": "Held off the board: this row times the Metal whisper encoder's exact lane on the f32 planes, and the exact lane the cell pins (set_asr_tower_fp32) serves the f16 halfwords on Metal now - re-mint, followup_general.md row 287.",
-  "held": "followup_general.md 287"
+  "comment": "Held off the board: this row times the Metal whisper encoder's exact lane on the f32 planes, and the exact lane the cell pins (set_asr_tower_fp32) serves the f16 halfwords on Metal now - re-mint.",
+  "held": "the row times the Metal tower's exact lane on the f32 planes, and the lane its cell pins serves the f16 halfwords on Metal now"
  }
 ]

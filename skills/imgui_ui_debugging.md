@@ -24,7 +24,7 @@ non-negotiables that keep you honest. Read it before touching imgui UI behavior.
 3. **Fix it.** Now BOTH must hold: the test passes AND `imgui_snapshot` reports the correct value. A
    green test with a wrong snapshot value means your test asserts the wrong layer - fix the test too.
 
-4. **Take the 'after' screenshot.** Show the pixels changed. Diff it against step 1 in your own head
+4. **Take the 'after' screenshot.** Show the pixels changed. Diff it against the 'before' screenshot in your own head
    before you report.
 
 5. **Leave the app demonstrating the fix.** Reload, drive it into the state that *shows* the fix (the

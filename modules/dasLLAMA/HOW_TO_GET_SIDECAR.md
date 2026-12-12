@@ -13,7 +13,7 @@ profile; a box whose `tune_native_target().klass` resolves to that class is cove
 first compile - no race, no sidecar, no restart - unless its ISA unlocks a seat the profile never
 saw, which it adopts and races.
 
-## 1. The box
+## The box
 
 A box of a class stamps that class's profile at its first compile
 (`ARCHITECTURE_ENGINE_FORMATS.md#cpu-kernel-tiers`, the `dasllama_tune_scope.das` charter). CPU
@@ -21,7 +21,7 @@ classes and the AWS instance that carries each (`us-west-2`):
 
 | class (`tune_native_target().klass`) | what gates it | instance |
 |---|---|---|
-| `x86-avx` | avx + f16c, no avx2 | none: Jaguar, Ivy Bridge, Piledriver - minted under a pin, section 10 |
+| `x86-avx` | avx + f16c, no avx2 | none: Jaguar, Ivy Bridge, Piledriver - minted under a pin, *A class minted under a pin* |
 | `x86-avx2` | avx2, no VNNI | `c5a.4xlarge` (EPYC zen2), or any zen2/zen3 box |
 | `x86-vnni512` | avx512vnni + avx512bw | `c7a.4xlarge` (EPYC zen4) |
 | `x86-amx` | amx-int8 + amx-bf16 + amx-tile (+ avx512vnni, avx512bf16) | `c7i.4xlarge` (Sapphire Rapids), `c8i` (Granite Rapids) |
@@ -43,12 +43,12 @@ ssh -i ~/.ssh/dasbox_ed25519 ubuntu@<ip>
 
 `<ami>` is the newest Canonical Ubuntu 24.04 amd64 image (`aws ec2 describe-images --owners
 099720109477 --filters "Name=name,Values=ubuntu/images/hvm-ssd-gp3/ubuntu-noble-24.04-amd64-server-*"`,
-newest by `CreationDate`). Terminate the box when done (the close of section 8).
+newest by `CreationDate`). Terminate the box when done (the close of *The unattended form*).
 
-## 2. Dependencies and the build
+## Dependencies and the build
 
-The user-data script (`aws_bootstrap.sh`, section 8) does 2, 4 and 6 unattended; the
-same lines by hand:
+The user-data script (`aws_bootstrap.sh`, *The unattended form*) does this step, *Correctness before any number* and
+*The mint* unattended; the same lines by hand:
 
 ```
 sudo apt-get update -y
@@ -82,7 +82,7 @@ generated parser is current); no OpenSSL means `-DDAS_HV_DISABLED=ON`. The refer
 `-DGGML_METAL=OFF -DGGML_BLAS=OFF` (CPU only). On a P+E chip give the ladder the performance cores
 (`TEAM=<performance cores>`), not `nproc`.
 
-## 3. The reference exe
+## The reference exe
 
 The kernel ladder's other side, timed at the same shape as ours
 (`ARCHITECTURE_MEASUREMENT_KERNEL_RACE.md#kernel-race-fidelity`). Pin the tip the dev box's tables
@@ -117,7 +117,7 @@ Confirm the define is in the binary the ladder gets: `grep -c GGML_BENCH_THREADS
 build-clean-cpu/bin/test-backend-ops` prints 1. A box with several llama.cpp builds is where this
 bites - a binary that prints 0 runs every core and the ratio column lies; `kernel_ladder.sh` refuses it.
 
-## 4. Correctness before any number
+## Correctness before any number
 
 ```
 cd ~/daScript
@@ -134,14 +134,14 @@ The gate is the tune framework's TEST mode over the perm grids
 (`ARCHITECTURE_ENGINE_FORMATS.md#cpu-kernel-tiers`); it does not reach the cells that call a
 stamped tile directly, so run the module's dastest files on the box too.
 
-## 5. The kernel ladder
+## The kernel ladder
 
 ```
 LCPP_TBO=~/llama.cpp/build-clean-cpu/bin/test-backend-ops NTOK=512 ROUNDS=5 \
     bash modules/dasLLAMA/harness/kernel_ladder.sh all > ladder.tsv 2> ladder.err
 ```
 
-Then the engine's shape - every lane, a weight above the box's L3 (needs the m=32768 perf row, section 3):
+Then the engine's shape - every lane, a weight above the box's L3 (needs the m=32768 perf row, *The reference exe*):
 
 ```
 LCPP_TBO=~/llama.cpp/build-clean-cpu/bin/test-backend-ops NTOK=0 ROUNDS=5 TEAM=16 BIG=1 bash modules/dasLLAMA/harness/kernel_ladder.sh all > ladder_big16.tsv 2> ladder_big16.err
@@ -152,7 +152,7 @@ perf` at the same shape, decode and prefill rows, ratio = reference / ours. This
 table. The bench's fixture conditions - one staggered arena, normal-number scale bytes, warmed
 rows - are `ARCHITECTURE_MEASUREMENT_KERNEL_RACE.md#cpu-kernel-bench-fixture`.
 
-## 6. The mint
+## The mint
 
 The vehicle is a public 1B GGUF pulled straight to the box - nothing copies from the dev box:
 
@@ -182,8 +182,7 @@ writes
 `modules/dasLLAMA/benchmarks/lcpp_bench.tune.json` beside the app and ships a copy beside the
 exe as `dasllama-bench.tune.json`, which the exe reads on its own - a pinned `DAS_TUNE_MANIFEST`
 in the shell overrides it, so the variable stays unset. A `-jit` script run of `lcpp_bench.das`
-cannot mint: the record-grade gate refuses the script before `--tune` runs, and
-`--for-debug-purposes` keys the winners to the script binary, not the exe.
+does not mint the exe's sidecar: `--tune` there keys the winners to the script binary, not the exe.
 
 Read the sidecar's provenance before anything else
 (`ARCHITECTURE_MEASUREMENT.md#mint-wall-provenance`):
@@ -225,7 +224,7 @@ EOP
 ```
 
 Then run a model-level sanity row on the vehicle against the reference build:
-`lcpp_bench -m <gguf> -p 512 -n 128 -r 3 --for-debug-purposes --ref
+`lcpp_bench -m <gguf> -p 512 -n 128 -r 3 --ref
 ~/llama.cpp/build-clean-cpu/bin/llama-bench --ref-flavor clean-cpu --ref-no-affinity`.
 
 A class with no shipped profile needs the class first, on the branch the box clones:
@@ -245,7 +244,7 @@ produce `<class>.tune-defaults.json`, and that one IS committed. Box differences
   family's witness performs the grant; in tune mode call the witness *variants* (the AMX row does it),
   as `gen_tune_probe` does - the unstamped base does not.
 
-## 7. What the commit must satisfy
+## What the commit must satisfy
 
 `modules/dasLLAMA/performance/REVIEW.md` and its `REVIEW.das` gate: a `defaults/` profile carries no
 `engine_sha`, its `provenance.dasllama_version` equals `DASLLAMA_RELEASE`, its `noise` reads `ok`,
@@ -257,13 +256,14 @@ before pushing: `bin/daslang utils/internal/preflight/main.das -- --only review-
 itself runs the dasllama-server release workflow on a profile change (its path filter names
 `performance/defaults/`), so the fat build proves the profile before the PR merges.
 
-## 8. The unattended form
+## The unattended form
 
-`aws_bootstrap.sh`, the user-data of section 1: sections 2, 4 and 6 and the export in one pass - the
+`aws_bootstrap.sh`, the user-data of *The box*: *Dependencies and the build*, *Correctness before any number*,
+*The mint* and the export in one pass - the
 box clones master, builds `daslang`, fetches the 1B Q4_K_M vehicle and the 1B Q8_0 the confirm pins the
 q8 leg on, runs the TEST gate, mints and exports, and writes each step's verdict to `~/mint/mint.out`
 (`MINT-DONE` last). Read that file and its provenance line
-(`ARCHITECTURE_MEASUREMENT.md#mint-wall-provenance`), then section 6's compare, then bring the
+(`ARCHITECTURE_MEASUREMENT.md#mint-wall-provenance`), then *The mint*'s compare, then bring the
 profile home and terminate the box (the commands close this section).
 
 ```bash
@@ -313,12 +313,12 @@ scp -i ~/.ssh/dasbox_ed25519 ubuntu@<ip>:ladder.tsv ladder_<box>.tsv
 aws ec2 terminate-instances --instance-ids <id>
 ```
 
-## 9. The wasm profile
+## The wasm profile
 
 A wasm64 artifact is its own class, `wasm-simd128`, whatever box built it
 (`../dasLLVM/ARCHITECTURE_CPU_CLASSES.md#cross-class`), so its profile is minted inside the
-artifact: both tuners and the export are built as wasm releases and run under node. Sections 1
-to 6 do not apply - no reference exe, no kernel ladder, no vehicle model. The files are the three
+artifact: both tuners and the export are built as wasm releases and run under node. The steps from *The box*
+through *The mint* do not apply - no reference exe, no kernel ladder, no vehicle model. The files are the three
 packages under `harness/wasm_mint/` - `tuner/` (the generator families, `gen_tune_probe.das`),
 `kernels/` (the loop-hint kernels, `tune_kernels.das`) and `export/` - and
 `harness/wasm_mint/run.cjs`.
@@ -358,14 +358,14 @@ measured on and re-mint when a family gains a seat. A release built with no vari
 from the committed profile: time the model the family serves against a build made before the
 profile landed (`ARCHITECTURE_MEASUREMENT_KERNEL_RACE.md#x16-served-race`).
 
-Section 7's gate binds this profile as it binds every other.
+*What the commit must satisfy*'s gate binds this profile as it binds every other.
 
-## 10. A class minted under a pin
+## A class minted under a pin
 
 A class no box at hand belongs to is minted on a box above it, under `DAS_JIT_BASELINE=<class>`:
 the build targets the class, the tune grid holds the rows the class can run
-(`../dasLLVM/ARCHITECTURE_CPU_CLASSES.md#cross-grid`), and the tuner races those. Sections 3 and
-5 do not apply, and of section 6 only the provenance line and the export - no reference exe, no
+(`../dasLLVM/ARCHITECTURE_CPU_CLASSES.md#cross-grid`), and the tuner races those. *The reference exe* and
+*The kernel ladder* do not apply, and of *The mint* only the provenance line and the export - no reference exe, no
 ladder, no vehicle model. Run it in a tree that
 already carries the class row (`JIT_CPU_CLASSES`, `../dasLLVM/daslib/llvm_cpu_class.das`):
 
@@ -379,7 +379,7 @@ bin/daslang -jit modules/dasLLAMA/harness/export_tune_profile.das -- --sidecar $
 ```
 
 The TEST line ends `GEN TUNE TEST OK`; the export writes
-`performance/defaults/<class>.tune-defaults.json`, and section 6's provenance line reads
+`performance/defaults/<class>.tune-defaults.json`, and *The mint*'s provenance line reads
 `ok ok <the class's features> <n>`.
 
 Trap: a suite run under the pin before the class's profile is committed mints at its first
@@ -413,4 +413,4 @@ Trap: with no `--jit-target` the same command builds a library for the build box
 the call is tried before the target sees it; run its host under `DAS_JIT_BASELINE=<class>`, or
 the profile is labelled with the box's own class.
 
-Section 7's gate binds this profile too.
+*What the commit must satisfy*'s gate binds this profile too.

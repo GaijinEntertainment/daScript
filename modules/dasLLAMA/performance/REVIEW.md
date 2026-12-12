@@ -1,7 +1,7 @@
 # dasLLAMA performance Code Review Checklist
 
-**Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture
-doc: `../ARCHITECTURE_MEASUREMENT.md`. Planned work: `../followup_general.md`.
+**Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture doc:
+`../ARCHITECTURE_MEASUREMENT.md`. Planned work: the `../followup_<theme>.md` files.
 
 **Never add a second validator for exchange submissions (record stores and tune sidecars) -
 validate through `../dasllama/dasllama_exchange_schema.das` instead.**
@@ -11,20 +11,18 @@ pin in a `records/` row, an archived sidecar, or a `defaults/` profile by hand -
 changes while the measured values of the artifact stay as they were - is a defect: re-mint the
 artifact on a quiet box with no remote-desktop session instead.**
 
-**A diff that changes a `kernels` entry of a `defaults/<class>.tune-defaults.json` profile
-names, in the PR body, the box that ran the tune - a box of that CPU class, a box of a class
-above it run under `DAS_JIT_BASELINE=<class>` when the body says no box of the class was at hand
-(`../HOW_TO_GET_SIDECAR.md`, the class minted under a pin), a box of a lower class when no box of
-the class or above it was at hand and the PR body names the class, the lower class and the entry it
-copies, and a `../followup_general.md` row owes the class's own mint, or any box for `wasm-simd128` -
-and quotes the tuner line naming the new value as the entry's winner, from the run that minted
-the profile - that box's `../benchmarks/modules/.daspkg.log`, the output of
-`../harness/dasllama_tuner.das` run on it, pinned or not, or, for `wasm-simd128`, the output of
-the `DAS_TUNE_MODE=tune` node runs of `../harness/wasm_mint/run.cjs`; a changed entry no quoted
-line backs is a defect - re-mint the profile on such a box.** A `kernels` entry names the variant
-the tuner timed fastest there; an entry written by hand was never timed. A companion entry
-(`tune_companion`) prints no winner line of its own: its main entry's line backs it. A lower class's winner uses only features every class above
-it has, so it runs there, only not tuned for it.
+**A diff that changes a `kernels` entry of a `defaults/<class>.tune-defaults.json` profile names, in the PR
+body, the box that ran the tune - a box of that CPU class, a box of a class above it run under
+`DAS_JIT_BASELINE=<class>` when the body says no box of the class was at hand (`../HOW_TO_GET_SIDECAR.md`, the
+class minted under a pin), a box of a lower class when no box of the class or above it was at hand and the PR
+body names the class, the lower class and the entry it copies, or any box for `wasm-simd128` - and quotes the
+tuner line naming the new value as the entry's winner, from the run that minted the profile - that box's
+`../benchmarks/modules/.daspkg.log`, the output of `../harness/dasllama_tuner.das` run on it, pinned or not,
+or, for `wasm-simd128`, the output of the `DAS_TUNE_MODE=tune` node runs of `../harness/wasm_mint/run.cjs`; a
+changed entry no quoted line backs is a defect - re-mint the profile on such a box.** A `kernels` entry names
+the variant the tuner timed fastest there; an entry written by hand was never timed. A companion entry
+(`tune_companion`) prints no winner line of its own: its main entry's line backs it. A lower class's winner
+uses only features every class above it has, so it runs there, only not tuned for it.
 
 **A diff that writes a `sha` on a `das` row (a run row whose `engine` is `das`) whose
 `dasllama_version` is below `DASLLAMA_RELEASE`, the `engine_sha` of a sidecar archive no
@@ -42,16 +40,6 @@ base (none for an added stamp), and its value at the tip.**
 renames the file and repoints every `records/<box>.json` row whose `tune_sha` named the old
 name, in the same change.** The archive is content-addressed; a row left on the old name
 points at a file that no longer exists.
-
-**A diff that rewrites the rows of a `records/<box>.json` file under this folder - a re-mint -
-updates, in the same change, every checked-in number under `modules/dasLLAMA/` cited from a
-replaced row, or makes that citation name the replaced row's `sha` (a reference-engine row with no
-`sha`: the checkout or requirements file its `versions` field names).**
-
-**A diff that writes a run row carrying a `sha` to `records/<box>.json` names, in the PR body, for
-each box it writes, the commit the timing exe was built at and when it was built** - the bench
-stamps the HEAD checked out when it runs, not the exe's build, so the diff alone cannot show which
-build timed the row.
 
 **A diff that writes a `das` row (a run row whose `engine` is `das`) carrying a `sha` mints every
 cell of it from the released `lcpp_bench` exe (`../benchmarks/lcpp_bench.das`, the `dasllama-bench`
@@ -90,21 +78,15 @@ sidecar archive; for a sidecar with an `engine_sha`, read the value at that comm
 workload, a program this repository does not build - write a reference-engine row into
 `records/<box>.json`.**
 
-**A file under `records/mtp/` is written only by `../harness/mtp_ruler.das`, never by hand; a
-diff that adds one names the ruler command line in the PR body.** Its shape is the ruler's
-(`../ARCHITECTURE_MEASUREMENT.md#ruler-records`), and the board walkers (`list_record_stores`)
-do not read it.
+**A file under `records/mtp/` is written only by `../harness/mtp_ruler.das`, never by hand.** Its
+shape is the ruler's (`../ARCHITECTURE_MEASUREMENT.md#ruler-records`), and the board walkers
+(`list_record_stores`) do not read it.
 
 **A diff that adds or changes a `records/mtp/` file names its engines in `meta.das_sha`, and in
 `meta.lcpp_version` when a reference arm ran (`-` when none did).**
 
 **A diff that adds or changes a `records/mtp/` file carrying a reference-engine row with no
 `das` row from the same run is a defect - re-mint the pair.**
-
-**A diff that adds or changes a `records/mtp/` file whose `meta.settle` is missing, or below
-the ruler's `--settle` default (the ruler's `--help` states it), names the reason in the PR body
-and labels the file's rows `direction-grade` everywhere the change cites them - PR body, ledger
-rows, architecture or profile docs.**
 
 **A diff that writes a `das` row to `records/<box>.json` names on the row the codegen form of the
 exe it timed - one unit, split, or split with LTO.** An exe builds in any of the three, and a rate
@@ -206,3 +188,6 @@ claim two engines agree on that file, and the diff shows neither run.
 
 **A diff that refreshes `last_known_good_sidecar.json` replaces it with one complete mint from
 the box its provenance names, at the current `DASLLAMA_RELEASE` - never a hand-edited copy.**
+
+**A diff writes a row into `records/<box>.json` only as the release re-mint - a diff that writes the
+board's rows from an exe built at the current `DASLLAMA_RELEASE`.**

@@ -190,7 +190,7 @@ def test_board_projection(t : T?) {
     t |> run("a held row stays in the records and off the board, its reference with it") @(tt : T?) {
         var models <- [
             <- BenchModel(gguf = "kitten-nano.gguf", runs <- [
-                <- board_run("das", "m5", DASLLAMA_RELEASE, "tts", "followup_general.md 219"),
+                <- board_run("das", "m5", DASLLAMA_RELEASE, "tts", "the reference speaks another voice"),
                 <- board_run("kittentts", "m5", 0, "tts")]),
             <- BenchModel(gguf = "kokoro-82m.gguf", runs <- [
                 <- board_run("das", "m5", DASLLAMA_RELEASE, "tts"),

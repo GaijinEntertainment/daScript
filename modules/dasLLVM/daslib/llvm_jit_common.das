@@ -1191,7 +1191,8 @@ def public with_default_target_machine(target : JitTarget; opt_level : uint; use
 def public emit_object_only(target : JitTarget; mod : LLVMOpaqueModule?; out_path : string;
                             use_host_cpu : bool = false) : bool {
     var ok = true
-    // Codegen level 3 deliberate: shipped artifacts, no cache guard (ARCHITECTURE.md 1.2)
+    // Codegen level 3 deliberate: shipped artifacts, no cache guard
+    // (ARCHITECTURE.md#codegen-tier)
     with_default_target_machine(target, 3u, use_host_cpu) $(targetMachine : LLVMTargetMachineRef) {
         // A module with no triple and no layout leaves the object to whatever the backend
         // assumes, which need not be what this target machine emits.

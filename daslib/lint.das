@@ -229,7 +229,8 @@ def private lint030_steps(op : string) : bool =>
     op == "++" || op == "--" || op == "+++" || op == "---"
 
 //! scans one function body for a write to `param` during the call; which compiler write marks
-//! count and which are discounted is `daslib/ARCHITECTURE_LINT.md` sec.3's LINT030 entry
+//! count and which are discounted: `daslib/ARCHITECTURE_LINT.md`,
+//! the LINT030 entry of its lint section
 class private Lint030WriteScan : AstVisitor {
     @do_not_delete param : Variable const?
     writes : bool = false

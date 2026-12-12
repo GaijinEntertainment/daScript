@@ -140,7 +140,7 @@
             "name":"coco-val2017-000000039769.jpg"
           }
         ],
-        "comment":"llama-mtmd-cli reports this image turn's prefill an order under its own text prefill on the same model (Qwen3-VL-4B CPU: 30 tok/s against llama-bench pp512 222 on the M5) and under its gemma-4 image prefill on the same GPU, so the cell measures something other than the turn - the ratio is withheld, followup_general.md row 224.",
+        "comment":"llama-mtmd-cli reports this image turn's prefill an order under its own text prefill on the same model (Qwen3-VL-4B CPU: 30 tok/s against llama-bench pp512 222 on the M5) and under its gemma-4 image prefill on the same GPU, so the cell measures something other than the turn - the ratio is withheld.",
         "void_clips":"img:pp"
       },
       {
@@ -281,7 +281,7 @@
             "name":"coco-val2017-000000039769.jpg"
           }
         ],
-        "comment":"llama-mtmd-cli reports this image turn's prefill an order under its own text prefill on the same model (Qwen3-VL-4B CPU: 30 tok/s against llama-bench pp512 222 on the M5) and under its gemma-4 image prefill on the same GPU, so the cell measures something other than the turn - the ratio is withheld, followup_general.md row 224.",
+        "comment":"llama-mtmd-cli reports this image turn's prefill an order under its own text prefill on the same model (Qwen3-VL-4B CPU: 30 tok/s against llama-bench pp512 222 on the M5) and under its gemma-4 image prefill on the same GPU, so the cell measures something other than the turn - the ratio is withheld.",
         "void_clips":"img:pp"
       },
       {
@@ -422,7 +422,7 @@
             "name":"coco-val2017-000000039769.jpg"
           }
         ],
-        "comment":"llama-mtmd-cli reports this image turn's prefill an order under its own text prefill on the same model (Qwen3-VL-4B CPU: 30 tok/s against llama-bench pp512 222 on the M5) and under its gemma-4 image prefill on the same GPU, so the cell measures something other than the turn - the ratio is withheld, followup_general.md row 224.",
+        "comment":"llama-mtmd-cli reports this image turn's prefill an order under its own text prefill on the same model (Qwen3-VL-4B CPU: 30 tok/s against llama-bench pp512 222 on the M5) and under its gemma-4 image prefill on the same GPU, so the cell measures something other than the turn - the ratio is withheld.",
         "void_clips":"img:pp"
       },
       {
@@ -504,7 +504,7 @@
             "name":"coco-val2017-000000039769.jpg"
           }
         ],
-        "comment":"llama-mtmd-cli reports this image turn's prefill an order under its own text prefill on the same model (Qwen3-VL-4B CPU: 30 tok/s against llama-bench pp512 222 on the M5) and under its gemma-4 image prefill on the same GPU, so the cell measures something other than the turn - the ratio is withheld, followup_general.md row 224.",
+        "comment":"llama-mtmd-cli reports this image turn's prefill an order under its own text prefill on the same model (Qwen3-VL-4B CPU: 30 tok/s against llama-bench pp512 222 on the M5) and under its gemma-4 image prefill on the same GPU, so the cell measures something other than the turn - the ratio is withheld.",
         "void_clips":"img:pp"
       },
       {
@@ -586,7 +586,7 @@
             "name":"coco-val2017-000000039769.jpg"
           }
         ],
-        "comment":"llama-mtmd-cli reports this image turn's prefill an order under its own text prefill on the same model (Qwen3-VL-4B CPU: 30 tok/s against llama-bench pp512 222 on the M5) and under its gemma-4 image prefill on the same GPU, so the cell measures something other than the turn - the ratio is withheld, followup_general.md row 224.",
+        "comment":"llama-mtmd-cli reports this image turn's prefill an order under its own text prefill on the same model (Qwen3-VL-4B CPU: 30 tok/s against llama-bench pp512 222 on the M5) and under its gemma-4 image prefill on the same GPU, so the cell measures something other than the turn - the ratio is withheld.",
         "void_clips":"img:pp"
       },
       {
@@ -668,7 +668,7 @@
             "name":"coco-val2017-000000039769.jpg"
           }
         ],
-        "comment":"llama-mtmd-cli reports this image turn's prefill an order under its own text prefill on the same model (Qwen3-VL-4B CPU: 30 tok/s against llama-bench pp512 222 on the M5) and under its gemma-4 image prefill on the same GPU, so the cell measures something other than the turn - the ratio is withheld, followup_general.md row 224.",
+        "comment":"llama-mtmd-cli reports this image turn's prefill an order under its own text prefill on the same model (Qwen3-VL-4B CPU: 30 tok/s against llama-bench pp512 222 on the M5) and under its gemma-4 image prefill on the same GPU, so the cell measures something other than the turn - the ratio is withheld.",
         "void_clips":"img:pp"
       },
       {
@@ -1131,7 +1131,7 @@
             "name":"coco-val2017-000000039769.jpg"
           }
         ],
-        "comment":"llama-mtmd-cli reports this image turn's prefill an order under its own text prefill on the same model (Qwen3-VL-4B CPU: 30 tok/s against llama-bench pp512 222 on the M5) and under its gemma-4 image prefill on the same GPU, so the cell measures something other than the turn - the ratio is withheld, followup_general.md row 224.",
+        "comment":"llama-mtmd-cli reports this image turn's prefill an order under its own text prefill on the same model (Qwen3-VL-4B CPU: 30 tok/s against llama-bench pp512 222 on the M5) and under its gemma-4 image prefill on the same GPU, so the cell measures something other than the turn - the ratio is withheld.",
         "void_clips":"img:pp"
       },
       {
@@ -1272,7 +1272,7 @@
             "name":"coco-val2017-000000039769.jpg"
           }
         ],
-        "comment":"llama-mtmd-cli reports this image turn's prefill an order under its own text prefill on the same model (Qwen3-VL-4B CPU: 30 tok/s against llama-bench pp512 222 on the M5) and under its gemma-4 image prefill on the same GPU, so the cell measures something other than the turn - the ratio is withheld, followup_general.md row 224.",
+        "comment":"llama-mtmd-cli reports this image turn's prefill an order under its own text prefill on the same model (Qwen3-VL-4B CPU: 30 tok/s against llama-bench pp512 222 on the M5) and under its gemma-4 image prefill on the same GPU, so the cell measures something other than the turn - the ratio is withheld.",
         "void_clips":"img:pp"
       },
       {
@@ -1413,7 +1413,7 @@
             "name":"coco-val2017-000000039769.jpg"
           }
         ],
-        "comment":"llama-mtmd-cli reports this image turn's prefill an order under its own text prefill on the same model (Qwen3-VL-4B CPU: 30 tok/s against llama-bench pp512 222 on the M5) and under its gemma-4 image prefill on the same GPU, so the cell measures something other than the turn - the ratio is withheld, followup_general.md row 224.",
+        "comment":"llama-mtmd-cli reports this image turn's prefill an order under its own text prefill on the same model (Qwen3-VL-4B CPU: 30 tok/s against llama-bench pp512 222 on the M5) and under its gemma-4 image prefill on the same GPU, so the cell measures something other than the turn - the ratio is withheld.",
         "void_clips":"img:pp"
       },
       {
@@ -1495,7 +1495,7 @@
             "name":"coco-val2017-000000039769.jpg"
           }
         ],
-        "comment":"llama-mtmd-cli reports this image turn's prefill an order under its own text prefill on the same model (Qwen3-VL-4B CPU: 30 tok/s against llama-bench pp512 222 on the M5) and under its gemma-4 image prefill on the same GPU, so the cell measures something other than the turn - the ratio is withheld, followup_general.md row 224.",
+        "comment":"llama-mtmd-cli reports this image turn's prefill an order under its own text prefill on the same model (Qwen3-VL-4B CPU: 30 tok/s against llama-bench pp512 222 on the M5) and under its gemma-4 image prefill on the same GPU, so the cell measures something other than the turn - the ratio is withheld.",
         "void_clips":"img:pp"
       },
       {
@@ -1577,7 +1577,7 @@
             "name":"coco-val2017-000000039769.jpg"
           }
         ],
-        "comment":"llama-mtmd-cli reports this image turn's prefill an order under its own text prefill on the same model (Qwen3-VL-4B CPU: 30 tok/s against llama-bench pp512 222 on the M5) and under its gemma-4 image prefill on the same GPU, so the cell measures something other than the turn - the ratio is withheld, followup_general.md row 224.",
+        "comment":"llama-mtmd-cli reports this image turn's prefill an order under its own text prefill on the same model (Qwen3-VL-4B CPU: 30 tok/s against llama-bench pp512 222 on the M5) and under its gemma-4 image prefill on the same GPU, so the cell measures something other than the turn - the ratio is withheld.",
         "void_clips":"img:pp"
       },
       {
@@ -1659,7 +1659,7 @@
             "name":"coco-val2017-000000039769.jpg"
           }
         ],
-        "comment":"llama-mtmd-cli reports this image turn's prefill an order under its own text prefill on the same model (Qwen3-VL-4B CPU: 30 tok/s against llama-bench pp512 222 on the M5) and under its gemma-4 image prefill on the same GPU, so the cell measures something other than the turn - the ratio is withheld, followup_general.md row 224.",
+        "comment":"llama-mtmd-cli reports this image turn's prefill an order under its own text prefill on the same model (Qwen3-VL-4B CPU: 30 tok/s against llama-bench pp512 222 on the M5) and under its gemma-4 image prefill on the same GPU, so the cell measures something other than the turn - the ratio is withheld.",
         "void_clips":"img:pp"
       },
       {
@@ -2400,7 +2400,7 @@
             "name":"coco-val2017-000000039769.jpg"
           }
         ],
-        "comment":"llama-mtmd-cli's gemma-4 vision encode on this ARM CPU reads 10-14 s, where the same model and picture encode in 0.4-0.7 s on the x86 boards - the ratio is withheld, followup_general.md row 224.",
+        "comment":"llama-mtmd-cli's gemma-4 vision encode on this ARM CPU reads 10-14 s, where the same model and picture encode in 0.4-0.7 s on the x86 boards - the ratio is withheld.",
         "void_clips":"img:enc"
       },
       {
@@ -2710,7 +2710,7 @@
             "name":"coco-val2017-000000039769.jpg"
           }
         ],
-        "comment":"llama-mtmd-cli's gemma-4 vision encode on this ARM CPU reads 10-14 s, where the same model and picture encode in 0.4-0.7 s on the x86 boards - the ratio is withheld, followup_general.md row 224.",
+        "comment":"llama-mtmd-cli's gemma-4 vision encode on this ARM CPU reads 10-14 s, where the same model and picture encode in 0.4-0.7 s on the x86 boards - the ratio is withheld.",
         "void_clips":"img:enc"
       },
       {
@@ -2792,7 +2792,7 @@
             "name":"coco-val2017-000000039769.jpg"
           }
         ],
-        "comment":"llama-mtmd-cli's gemma-4 vision encode on this ARM CPU reads 10-14 s, where the same model and picture encode in 0.4-0.7 s on the x86 boards - the ratio is withheld, followup_general.md row 224.",
+        "comment":"llama-mtmd-cli's gemma-4 vision encode on this ARM CPU reads 10-14 s, where the same model and picture encode in 0.4-0.7 s on the x86 boards - the ratio is withheld.",
         "void_clips":"img:enc"
       },
       {

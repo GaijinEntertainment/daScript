@@ -8,7 +8,7 @@ require daslib/jobque_boost
 require daslib/clargs
 require math
 
-// KV value-range probe — the f16-safety proof step (kv_cache_compression.md §3): prefill a prompt
+// KV value-range probe — the f16-safety proof: prefill a prompt
 // under the f32 codec, then walk each layer's cache slab and report per-layer K/V min / max /
 // abs-max plus a log2 |value| histogram and the headroom vs the f16 max (65504). Post-norm KV is
 // expected in ~±[0.001..few hundred]; anything within a few orders of 65504 confirms the f16 codec

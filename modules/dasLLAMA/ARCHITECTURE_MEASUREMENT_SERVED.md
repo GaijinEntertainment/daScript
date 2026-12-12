@@ -2,8 +2,8 @@
 
 Companion to `ARCHITECTURE_MEASUREMENT.md`; a section is cited by its anchor. This document
 carries the client clock around a live chat server's turns and what its figures are
-(`#served-turn-instrument`), the third-party servers it reads under the same clock
-(`#served-third-party`), and the model bench, which reads a model's own rates through a server
+(`#served-turn-instrument`), the third-party servers it reads under the same clock,
+and the model bench, which reads a model's own rates through a server
 (`#model-bench`, `#model-bench-runner`), and the load bench, a server's throughput under a standing load of agents (`#load-bench`). The benchmark rig, the tune gate and the instrumentation rails stay in
 `ARCHITECTURE_MEASUREMENT.md`.
 
@@ -114,12 +114,11 @@ An audio-chat row (a clip asked about as an `input_audio` part) launches ours wi
 projector beside the model, `main.das -- -m <gguf> --audio-mmproj <mmproj> -p 8123 -s 1`, and the
 client as `served_bench.das -- --url <server> --no-chat --chat-clip <wav> --reps 5`.
 
-Its figures are ledger figures - `PERF_LEDGER.md`, tagged `served` - and nothing else. No record
-store, board or ladder takes them, and none of them compares against an `lcpp_bench` row: the
+No record store, board or ladder takes its figures, and none of them compares against an `lcpp_bench` row: the
 rig's `pp` and `tg` time the kernels from an empty cache with no scheduler, no HTTP path and no
 prefix cache inside the clock, and those three are what this instrument times.
 
-### Third-party servers under the same clock {#served-third-party}
+### Third-party servers under the same clock
 
 A third-party row is the same client against another process's endpoint, and its ledger entry
 carries the recipe the way ours carries the server line. Strata (the native-pack MoE server) is
@@ -263,10 +262,9 @@ The reference's command line is `reference_server`'s: `<llama-server> -m <gguf> 
 (`--spec-type draft-mtp` for a NextN head; `--spec-type draft-dflash2 --spec-draft-model <drafter> -ngld 99` for a block
 drafter), and under the behind pass `--slot-save-path <dir>`. llama-server holds one context for all its slots, so `-c`
 is the entry's context a slot times its slots; `--temp 0` is on the command line because the bench's requests name no
-temperature. The runner sets no environment variable for the reference. The reference rows of `PERF_LEDGER.md`'s
-model-bench entries are llama.cpp commit 4483b2b; an entry names the model file, the context its servers started at and
-the box, and the nv4 device unit entry records that commit's build line (`cmake -DCMAKE_BUILD_TYPE=Release
--DGGML_NATIVE=ON` with `-DGGML_CUDA=ON` or `-DGGML_VULKAN=ON`) on the RunPod RTX PRO 4500.
+temperature. The runner sets no environment variable for the reference. The reference rows are read at llama.cpp commit 4483b2b,
+built with `cmake -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=ON` and `-DGGML_CUDA=ON` or `-DGGML_VULKAN=ON`; a row names the
+model file, the context its servers started at and the box.
 
 A card is one run of the ladder's record (`BenchModel` / `BenchRun`, `performance/profile_common`):
 the engine, backend, box and hardware, the server's commit, both command lines, the model file's

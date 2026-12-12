@@ -9,9 +9,9 @@ precedents a step names where a family of their shape takes another path.
 
 **A family is served when its transcript matches a reference token for token on the CPU and on
 every GPU backend whose chain admits its shape, the rest declining by name.** The reference is the
-oracle's dump (step 1) on the CPU and the CPU chain on each GPU backend.
+oracle's dump (*The oracle*) on the CPU and the CPU chain on each GPU backend.
 
-## 0. Decide the family's shape before touching code
+## Decide the family's shape before touching code
 
 Answer these from the upstream model code and the carrier's metadata; the answers are the first
 lines of the PR body.
@@ -24,7 +24,7 @@ lines of the PR body.
    (`ARCHITECTURE_IMAGE.md#there-is-one-way-to-load-a`). A lane is the weight precision a served
    model runs at: the exact lane serves the file's own precision, the q8 lane converts the block
    GEMMs to Q8_0. A carrier whose top precision is f16 makes the family's exact lane f16, not f32:
-   its image tag says so (`gigaam-f16`) and its oracle rounds through f16 (step 1).
+   its image tag says so (`gigaam-f16`) and its oracle rounds through f16 (*The oracle*).
 2. **Encoder class and the shared chain it runs on.** A whisper-class tower (`dasllama_audio.das`'s
    encode and block loop), a FastConformer (parakeet and canary share one block body over
    `CanaryLayerOffs`), a Conformer (gemma4a's chunked attention, GigaAM's macaron block), or an
@@ -76,7 +76,7 @@ lines of the PR body.
    upstream long-form path the oracle does not reproduce makes the long clip's check word
    agreement against the reference text, not a token compare.
 
-## 1. The oracle - `benchmarks/asr/`
+## The oracle - `benchmarks/asr/`
 
 Build the oracle from the upstream package in a pinned venv the rig builds
 (`ARCHITECTURE_MEDIA_ASR.md#asr-oracle`):
@@ -106,7 +106,7 @@ Build the oracle from the upstream package in a pinned venv the rig builds
 - Read a `.npy` by its header's `fortran_order`; a reader that ignores the flag compares a
   transposed stage.
 
-## 2. The family file - `dasllama/dasllama_<family>.das`
+## The family file - `dasllama/dasllama_<family>.das`
 
 One file owns the family's weights, its encode, its decode loop and its quirks
 (`ARCHITECTURE_MEDIA.md#tower-audio-charters`). It requires `dasllama_asr_types.das` and the tower
@@ -118,7 +118,7 @@ the mel and the heads, routing the encode by the record. The carrier names its e
 staging refuses the other encoder's carrier by name, and the new encoder's lane tags carry a prefix of their own
 (`gigaam-zap-`), which the facade's route takes from the family's tag list. Its test cells are blocks of the family's
 test file; each model the encoder serves takes a board row of its own (`asr_catalog()`, `performance/profile_common.das`,
-step 7), its other carriers that row's `companions` - a carrier riding another model's row is fetched with that row. In
+*Provenance*), its other carriers that row's `companions` - a carrier riding another model's row is fetched with that row. In
 landing order:
 
 - **The served struct and its staging pair.** `<Family>Model` holds planes that borrow the mapped
@@ -152,7 +152,7 @@ landing order:
   stamps of `GkDwConvRows` on the devices - permuted at mint as halfwords, never widened into the
   image), and the front and the transducer stay f32 (`ARCHITECTURE_MEDIA_ASR.md#gigaam-planes`).
 - **The mel.** `<family>_log_mel(samples, m, st)` writes the state's mel rows from the transform
-  step 0 named; the window and filterbank come from the file or from config.
+  the shape step named; the window and filterbank come from the file or from config.
 - **The encode.** `<family>_encode(m, st)` returns the frame count: front, block loop, output
   norm. Every buffer reused across encodes is `@scratch`.
 - **The decode.** CTC greedy in the family file; RNN-T/TDT through `dasllama_rnnt.das` with the
@@ -188,11 +188,11 @@ landing order:
   (`ARCHITECTURE_MEASUREMENT.md#sanctioned-instrumentation-rails`); a debug or profiling path is
   `[cold_path]`.
 
-Gate the file stage by stage against the oracle before step 3: a probe under `harness/` or a
+Gate the file stage by stage against the oracle before *The facade seams*: a probe under `harness/` or a
 cell of the family's test file holding mel, front, each layer and the encoder output to the dumps
 (fp32 rounding, about 1e-4 relative, on the exact lane; the tower's q8 tolerance on the q8 lane).
 
-## 3. The facade seams - `dasllama/dasllama_asr.das`
+## The facade seams - `dasllama/dasllama_asr.das`
 
 This file routes each facade function to one family, and a family appears in it only at its
 `require` line, its union fields (`AsrModel`, and the session's state field in `AsrSession`), its
@@ -211,7 +211,7 @@ size, the GGUF arch, the mmproj pair (`ARCHITECTURE_MEDIA_ASR.md#asr-carrier-sni
   takes a header field the other lacks.
 - The load passes the lane: `!(g_asr_force_fp32 || g_asr_tower_fp32) && <family>_serves_q8()`.
 
-## 4. The bake tool - `utils/dasllama-convert/`
+## The bake tool - `utils/dasllama-convert/`
 
 The tool bakes a family's `.dlim`; `ARCHITECTURE_ENGINE_SUPPORT.md#instrumentation-and-support` says why
 it sets `options _dasllama_internal`. Three edits:
@@ -222,7 +222,7 @@ it sets `options _dasllama_internal`. Three edits:
   (`<family>-q8` or the exact lane's tag), never a literal.
 - `test_convert.das`: the family's carrier in the sniff cell.
 
-## 5. The module gates - `REVIEW.das`, `.das_module`
+## The module gates - `REVIEW.das`, `.das_module`
 
 - A file outside the family's own that names its types joins `ASR_SEAM_EXEMPT` in `REVIEW.das` (a
   licensed namer) or `ASR_KIND_FILES` (an `AsrKind` served by another kind's family file), and its
@@ -231,15 +231,15 @@ it sets `options _dasllama_internal`. Three edits:
   (where `CanaryLayerOffs` sits), so no family file names another's.
 - Add `dasllama_<family>` (and a new shared home such as `dasllama_rnnt`) to the module list in
   `.das_module`; `gate_descriptor_census` fails a module file the descriptor does not list. The same holds
-  for a new group's chain module and CUDA seat (section 10).
-- A new group's CUDA seat `dasllama_cuda_tower_<group>.das` (section 10) is a CUDA backend file whose role is its
+  for a new group's chain module and CUDA seat (*Vulkan and CUDA*).
+- A new group's CUDA seat `dasllama_cuda_tower_<group>.das` (*Vulkan and CUDA*) is a CUDA backend file whose role is its
   name past `dasllama_cuda_`: add `tower_<group>` to `REVIEW.das`'s `GPU_ROLES_CUDA` and the file to the tower
   driver's row of the role table (`ARCHITECTURE_GPU.md#gpu-backends`) in the same change -
   `check_gpu_role_partition` fails a backend file whose role the set does not carry. The chain module
   `dasllama_tower_chains_<group>.das` joins the tower-rail row of the same table.
 - Run `./bin/daslang -jit modules/dasLLAMA/REVIEW.das` from the repo root; it exits 0 clean.
 
-## 6. Tests - `tests/`
+## Tests - `tests/`
 
 The test folder's documents track its files (`ARCHITECTURE_ENGINE.md#test-folder-gates`).
 
@@ -264,15 +264,14 @@ The test folder's documents track its files (`ARCHITECTURE_ENGINE.md#test-folder
   (`tests/REVIEW.das`) fails a block whose file no family row holds and no `family_on` call tags.
 - **The runner** `tests/run.das`: the file in the stocked list and in `area_tests("audio")`, the
   family module's `MODULE_AREAS` row (`audio`), a `MODULE_AREAS` row (`audio`) for each new module of
-  section 10 - the group's chain module and its CUDA seat - and the family's image arm in
+  *Vulkan and CUDA* - the group's chain module and its CUDA seat - and the family's image arm in
   `area_image_arms("audio")` when `test_model_image.das` carries one.
 - **The kind tables:** `test_asr_verbs.das` (`<family>_exec_fmt` per lane, the detokenizer over a
   toy vocab), `test_model_image.das` (the exact lane's tag in the list whose identity keys one
   image under every CPU kernel backend `kernel_backend_names()` lists that is not batch-only, and
   the family's image arm: a cold build, a warm map, element-exact planes).
-- **The document:** an entry for the new file in `tests/CLAUDE.md` naming its cells, and every
-  `arm_on` token the file filters on inside a backtick span there - `check_arm_tokens_documented`
-  and `check_doc_names_resolve` fail otherwise.
+- **The document:** an entry for the new file in `tests/CLAUDE.md` naming its cells -
+  `check_doc_names_resolve` fails a `test_*` or `cell_*` name there that resolves to nothing.
 - **A shared-home change** (a lifted transducer, a tower piece moved up) keeps the existing
   family's output bit for bit: run that family's gate (`harness/pk_gate.sh` for parakeet) and its
   cells before and after.
@@ -280,7 +279,7 @@ The test folder's documents track its files (`ARCHITECTURE_ENGINE.md#test-folder
 Run `./bin/daslang -jit modules/dasLLAMA/tests/run.das -- --changed` with `DAS_TUNE_MANIFEST` set
 the way `tests/CLAUDE.md` says.
 
-## 7. Provenance: the catalog, the corpus, the licences - `performance/`, `benchmarks/asr/corpus/`
+## Provenance: the catalog, the corpus, the licences - `performance/`, `benchmarks/asr/corpus/`
 
 - **The provenance pin** in `performance/model_specs.das`: exact Hugging Face repo, revision and
   sha256 per carrier, or the on-box conversion recipe
@@ -304,7 +303,7 @@ the way `tests/CLAUDE.md` says.
   `install(FILES ...)` line in `modules/dasLLAMA/CMakeLists.txt`; a fixture clip's licence
   (`LICENSE.CC-BY-4.0`) is cited the same way. Licence text lives only there and in a model card.
 
-## 8. The documents
+## The documents
 
 - **The charter line:** the family file joins `ARCHITECTURE_MEDIA.md#tower-audio-charters`'s
   family list in the same change (`ARCHITECTURE.md#file-charters`), and a mechanism the family
@@ -316,7 +315,7 @@ the way `tests/CLAUDE.md` says.
   knob is a `dasllama_env.das` field and `ENVIRONMENT.md` regenerates from it
   (`harness/gen_env_doc.das`, `ARCHITECTURE_RUNTIME.md#env-knobs`).
 
-## 9. Metal - `dasllama/dasllama_metal_tower.das`
+## Metal - `dasllama/dasllama_metal_tower.das`
 
 A tower driver fills the family's seats from its `[init]` (`dasllama_metal_tower_register`,
 `ARCHITECTURE_GPU_TOWER.md#tower-reach`).
@@ -328,8 +327,8 @@ A tower driver fills the family's seats from its `[init]` (`dasllama_metal_tower
   a new block form gets its own body over the shared row templates
   (`dasllama_gpu_kernels_common.das`).
 - **Admission:** a shape predicate beside `fc_shape_ok` answering decline, never an outage, for
-  every shape, knob or lane the chain does not serve - the head width step 0, question 3 names
-  first; a padded head uses `hs_pad` (`ARCHITECTURE_GPU_TOWER.md#tower-attn-routes`).
+  every shape, knob or lane the chain does not serve - the head width the shape step's attention
+  question names first; a padded head uses `hs_pad` (`ARCHITECTURE_GPU_TOWER.md#tower-attn-routes`).
 - **The seats:** `register_<family>_gpu(@@metal_<family>_blocks)` and the
   front or whole-encode seat. Whether a seat served reads off its engage counters - the dispatch
   counters a GPU seat moves when it serves (`metal_tower_stats`) - never off the model running.
@@ -344,7 +343,7 @@ A tower driver fills the family's seats from its `[init]` (`dasllama_metal_tower
 - **The board:** `metal_served = true` on the catalog row once tower and decoder both serve
   (`ARCHITECTURE_MEASUREMENT_AUDIO.md#asr-gpu-pairs`).
 
-## 10. Vulkan and CUDA - one chain, a seat a home
+## Vulkan and CUDA - one chain, a seat a home
 
 On a build without das_metal the family's dispatch sequence is ONE body generic over the rail in a
 `dasllama/dasllama_tower_chains_<group>.das` module, and each discrete home seats it
@@ -405,7 +404,7 @@ On a build without das_metal the family's dispatch sequence is ONE body generic 
   on both homes - the CUDA pass's `--only` list in `tests/CLAUDE.md` names its file; the f16 image's
   `gpu_lane_roundtrip` in `test_model_image.das`.
 
-## 11. End to end
+## End to end
 
 - **The external-reference rail:** the family's test file green on the exact and q8 lanes
   against the oracle, every head; on a GPU box, the twin cells green with their engage counters
@@ -423,4 +422,4 @@ On a build without das_metal the family's dispatch sequence is ONE body generic 
   (`skills/dupe_audit.md`, repo root) - a piece another family already carries moves up to the
   ASR floor `dasllama/dasllama_asr_types.das` or the tower home `dasllama/dasllama_tower.das`
   (`ARCHITECTURE_MEDIA.md#tower-audio-charters`) and both call it.
-- **The PR:** `skills/internal/make_pr.md` (repo root), with step 0's answers in the body.
+- **The PR:** `skills/internal/make_pr.md` (repo root), with the shape step's answers in the body.

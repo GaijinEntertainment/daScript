@@ -10,7 +10,8 @@ require imgui/imgui_boost_runtime public
 
 def public with_id(s : string; blk : block) {
     //! Run ``blk`` with ``s`` pushed onto ImGui's ID stack and the boost container-path; both pop on return.
-    //! Reach for this only when the indexed-widget form (``IDENT[i]``) can't — composed helpers, data-driven structure. API_REWORK §4.8.
+    //! Use this only when the indexed-widget form (``IDENT[i]``)
+    //! can't — composed helpers, data-driven structure.
     container_path_push(s)
     PushID(s)
     invoke(blk)

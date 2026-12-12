@@ -40,4 +40,4 @@ ir_at(g_builder, null, null) {
   module and function setup.
 
 Every PR whose diff changes code under `daslib/` here runs the `ir-dsl-auditor` agent
-(`skills/internal/make_pr.md`, row 0a).
+(`skills/internal/make_pr.md`, the IR DSL audit row).

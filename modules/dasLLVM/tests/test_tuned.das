@@ -87,7 +87,9 @@ def private spawn_capture(cmd : string; var outp : string&) : int {
 }
 
 // The module-cache pin is the mechanism's ONLY production wiring (read_manifest ->
-// add_module_cache_dependency, ARCHITECTURE.md sec.5): a [tuned] client compiled under
+// add_module_cache_dependency,
+// ARCHITECTURE.md#tune-sidecar-cache-pin): a [tuned] client compiled
+// under
 // -module-cache with a tune sidecar must REPARSE when the sidecar's content changes -
 // served-from-cache stamps minted against the old sidecar are the silent failure this exists
 // to prevent.

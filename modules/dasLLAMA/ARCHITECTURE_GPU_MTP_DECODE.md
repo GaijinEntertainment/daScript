@@ -89,7 +89,7 @@ steps, a knob setter that changes what a step encodes, a dispatch failure's CPU 
 `metal_decode_flush` all retire the pre-encoded step: each advances the rows past the positions it
 was built for or moves the slices under it. The rail ships off - `DASLLAMA_METAL_BATCH_PRE=1` arms
 it: on the E4B four-row step it times the same as building at the call, and it holds a second
-step's pooled buffers (`PERF_LEDGER.md`, the server-MTP section).
+step's pooled buffers.
 
 **A landing writes through its rows' session pointers, so no step outlives a session it could
 name.** A `BatchLanding` keeps each row's `Session?` beside its uid, and the landing copies the K/V
@@ -111,7 +111,7 @@ to avoid.
 
 The rail is neutral on the board rows because the step's command buffers already commit
 progressively (`DASLLAMA_METAL_BATCH_NCB`), so the GPU runs under the encode either way; what the
-rows pay is the GPU's idle between the landing and the next commit (`followup_metal.md` row 23).
+rows pay is the GPU's idle between the landing and the next commit.
 
 ### The decode driver's layer encoder {#metal-layer-enc}
 
@@ -188,11 +188,9 @@ reduction-split `MetalQ8Gemv` above it; the fused W1|W3 twin (`enc_gemv_w13sw`) 
 cut through its own `Sg` stamp. At a short reduction the split form's four simdgroups each see a
 handful of blocks and its two barriers per row pair dominate: on the M4 Pro the row form wins
 every short shape, and on the M5 Max it wins the projection shapes and loses the classifier by 6%
-(`benchmarks/matmul/bench_metal_gemv_kernels.das` at the Qwen2.5-0.5B shapes, both boxes;
-`PERF_LEDGER.md`, the M4 Metal pass). At 2048, classifier width, the split form is back ahead on
+(`benchmarks/matmul/bench_metal_gemv_kernels.das` at the Qwen2.5-0.5B shapes, both boxes). At 2048, classifier width, the split form is back ahead on
 both parts, so `GEMV_SG_MAX_N` is a constant, not a crown. The pick reads n alone while the
-crossover moves on n and d, which is why the M5 classifier takes the slower form
-(`followup_metal.md` sec.12).
+crossover moves on n and d, which is why the M5 classifier takes the slower form.
 
 ### The fused fat chain {#metal-fat-chain}
 
@@ -271,8 +269,7 @@ rows8 matrix unit was raced against it and lost.
 
 **Why the fused pair stays the default.** The pair reads an expert once a (row, slot), but the rows' repeated picks land in
 neighbouring threadgroups of one dispatch and hit in the cache, so its routed block already streams close to the union's
-bytes; the union pays its table and its extra dispatches on top, and measures slower than the pair on the 35B's verify
-(`PERF_LEDGER.md`, the 35B entry).
+bytes; the union pays its table and its extra dispatches on top, and measures slower than the pair on the 35B's verify.
 
 ### The recurrent replay reads the tape in place and queues unwaited {#mtp-replay-form}
 

@@ -1,10 +1,10 @@
 # dasLLVM Architecture - the JIT entry and the cache hit
 
-Companion of `ARCHITECTURE.md` (sec.1 routes here). Contract: `ARCHITECTURE_COMMON.md` (repo
+Companion of `ARCHITECTURE.md` (its jit backend pipeline section routes here). Contract: `ARCHITECTURE_COMMON.md` (repo
 root). This document carries how a program reaches the JIT, what a DLL cache hit costs, what the
 keys fold beyond the AOT hashes, and how a build's files are published.
 
-## 1. Three modules where there was one
+## Three modules where there was one
 
 `daslib/just_in_time.das` - the module the host injects under `-jit` - requires
 `llvm_jit_link.das` and nothing of the emitter. The driver is split by what a cache hit needs:
@@ -33,14 +33,14 @@ compile-only, an in-memory run, a static host - goes to the emitter:
 through `require_module_now` on the first call and answers the context it already has after,
 and `invoke_in_context` runs `run_jit_codegen` there with the program and context pointers. The
 emitter recomputes the same plan - its inputs are the program and the command line - and takes
-the pipeline `ARCHITECTURE.md` sec.1 describes; on a warm run the emitter's ~40 modules are never
+the pipeline `ARCHITECTURE.md`'s "The jit backend pipeline" describes; on a warm run the emitter's ~40 modules are never
 read from the module cache and its macro contexts never simulated, which is the whole of the
 saving. The emitter's load is JIT work and prints its own `LLVM JIT time: emitter load` line; its modules
 are records of a module cache of their own, keyed without the script
 (`src/ast/ARCHITECTURE.md#require-after-walk`): the first miss under a set of host flags writes
 them, and every script run under those flags reads them.
 
-## 2. The key folds the candidate set
+## The key folds the candidate set
 
 `jit_dll_basename` folds the AOT hashes of the CANDIDATES - every function the context holds
 that the policy selects, `[no_jit]` aside - not of the functions the emitter finally emits.
@@ -63,10 +63,10 @@ The candidate set reads the CONTEXT, not the `used` flag alone: `get_function_by
 answers whether the simulated program holds the function. A module compiled into the process
 after this program simulated - the emitter a late require brings in - runs its own symbol-use
 passes over the shared modules it requires, and what they compute lives on its own `Program`
-(`src/ast/ARCHITECTURE.md` sec.4), so this program's answers stand; the context check is the
+(`src/ast/ARCHITECTURE.md#program-scoped-symbol-state`), so this program's answers stand; the context check is the
 second line, for the window inside one plan.
 
-## 3. The extern resolver needs no intrinsic table
+## The extern resolver needs no intrinsic table
 
 `DllExternResolver` walks each bound function and fills the DLL's extern slots: the interop
 address of every builtin called, the interpreter address of every callee the DLL does not hold
@@ -77,7 +77,7 @@ only a slot the DLL holds and nothing can fill is an error. The emitter and the 
 one resolver, and the visitor's borrowed fields (`dll`, `jit_context`, `uid`) carry
 `@do_not_delete` because the resolver is deleted after the walk and its objects live on.
 
-## 4. What stays out of the program's jitted set {#jit-set-exclusions}
+## What stays out of the program's jitted set {#jit-set-exclusions}
 
 The finalizer is program code, so everything it reaches joins the program's used set and is a JIT
 candidate in every jitted program. `free_jit_context` is one function - a jitted program carries
@@ -91,7 +91,7 @@ A batch of programs in one process (dastest) exercises both: a program that fail
 emitter must drain the codegen accumulators (`reset_codegen_accumulators`) on its way out, or the
 next program's fileinfo ctor asserts on names that belonged to the last one.
 
-## 5. The hint folds key what the AOT hash cannot see {#hint-folds}
+## The hint folds key what the AOT hash cannot see {#hint-folds}
 
 A function's AOT hash walks what simulation reads, so an input only the backend reads is invisible
 to it: loop-hint annotation arguments, `[llvm_code]` generator arguments, `[hint(...)]` arguments
@@ -113,7 +113,7 @@ each function it untags (`ARCHITECTURE.md#pointer-alias-model`): the verdict is 
 whole candidate set in `make_jit_plan`, before either key, and a body in one partition can flip a
 function's verdict in another, so a partition key without it would serve a tagged object back.
 
-## 6. An artifact is published by rename {#artifact-publish}
+## An artifact is published by rename {#artifact-publish}
 
 Codegen writes each artifact under a temporary name and publishes it by renaming it to its final
 name: `publish_object` (`daslib/llvm_jit_run.das`) moves one file, `publish_link_set` every file

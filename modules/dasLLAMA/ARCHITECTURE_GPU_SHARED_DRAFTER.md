@@ -21,8 +21,7 @@ weigh the same V rows, so a workgroup stages a chunk of eight (`GK_DFLASH_ATTN_Q
 for all eight; a launch is `gk_dflash_attn_tile_wgs` workgroups. A workgroup a (row, head) reads the tile once a query,
 and a full ring's launch is bound by those reads: on the CUDA home of an RTX PRO 4500 the chunked launch is ahead of a
 launch grouped by a row's heads at every filled ring, at the 27B drafter's geometry (32 heads on 8) and by more at the
-E2B drafter's (12 on 4) (`PERF_LEDGER.md`, the entry on the block drafter's attention tile a (K/V head, chunk of eight
-queries, key tile) a workgroup). The rings hold K and V as halves (`rk`, `rv`): the store rounds a row once, and the
+E2B drafter's (12 on 4). The rings hold K and V as halves (`rk`, `rv`): the store rounds a row once, and the
 tile widens what it reads.
 
 A row still reads every key in view, so the pass costs with the ring's fill until the ring is full. The tile kernels and

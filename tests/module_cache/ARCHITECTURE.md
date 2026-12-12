@@ -4,7 +4,7 @@ Contract: `ARCHITECTURE_COMMON.md` (repo root). These tests exercise the module 
 daslang host installs unasked - its per-compile key, and the front end's record-by-record read;
 this document states what the folder is and why its tests take the shape they do.
 
-## 1. File charters {#file-charters}
+## File charters {#file-charters}
 
 - `test_default_cache_path.das` - the default cache as the host installs it with no flag: that
   it stays silent on every read outcome, that its file is keyed per compile input, that each

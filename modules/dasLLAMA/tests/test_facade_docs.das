@@ -296,7 +296,7 @@ def private fixture(name, text : string) : string {
     return path
 }
 
-let private CLEAN = "# Fixture\n\nThe preamble names no step.\n\n## 1. Read the charter\n\nOpen `ARCHITECTURE_MEDIA_ASR.md#gigaam-planes` and follow it.\n\n## Traps\n\nA trap section carries no number and needs no anchor.\n"
+let private CLEAN = "# Fixture\n\nThe preamble names no step.\n\n## Read the charter\n\nOpen `ARCHITECTURE_MEDIA_ASR.md#gigaam-planes` and follow it.\n\n## Run the gate\n\nRun it as `ARCHITECTURE_DOCS.md#howto-documents` says.\n"
 
 def private red_on(t : T?; name, text, fragment : string; rail : string = "--howto") {
     let run = run_gate(rail, fixture(name, text))
@@ -305,7 +305,7 @@ def private red_on(t : T?; name, text, fragment : string; rail : string = "--how
     t |> success(find(run.output, "1 finding(s)") >= 0, "{name}: the one defect is the one finding\n{run.output}")
 }
 
-[test(description = "The REVIEW.das HOW_TO gate passes a clean fixture and fails, with exactly one named finding each, a past-tense marker, a 20YY-MM date, a #NNN number, and a numbered step citing no architecture anchor", timeout = 1200)]
+[test(description = "The REVIEW.das HOW_TO gate passes a clean fixture of named steps and fails, with exactly one named finding each, a past-tense marker, a 20YY-MM date, a #NNN number, and a step citing no architecture anchor; a `##` line inside a fenced block is no step", timeout = 1200)]
 def test_howto_gate(t : T?) {
     t |> run("a clean HOW_TO passes") @(t : T?) {
         let run = run_gate("--howto", fixture("clean.md", CLEAN))
@@ -320,8 +320,12 @@ def test_howto_gate(t : T?) {
     t |> run("a #NNN number is a finding") @(t : T?) {
         red_on(t, "pr.md", "{CLEAN}\nSee #4370 for the reason.\n", "a PR or issue number")
     }
-    t |> run("a numbered step that cites no architecture anchor is a finding") @(t : T?) {
-        red_on(t, "uncited.md", "{CLEAN}\n## 2. Run the test\n\nRun it through the runner.\n", "a numbered step that cites no")
+    t |> run("a step that cites no architecture anchor is a finding") @(t : T?) {
+        red_on(t, "uncited.md", "{CLEAN}\n## Run the test\n\nRun it through the runner.\n", "a step that cites no")
+    }
+    t |> run("a `##` line inside a fenced block is not a step") @(t : T?) {
+        let run = run_gate("--howto", fixture("fenced.md", "{CLEAN}\n```sh\n## Check the output\nls\n```\n"))
+        t |> equal(run.rc, 0, "the gate's exit code\n{run.output}")
     }
 }
 

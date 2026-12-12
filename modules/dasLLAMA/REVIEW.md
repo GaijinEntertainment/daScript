@@ -1,18 +1,17 @@
 # dasLLAMA Code Review Checklist
 
-**Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture
-docs: `ARCHITECTURE.md`, `ARCHITECTURE_ENGINE.md`, `ARCHITECTURE_ENGINE_SUPPORT.md`, `ARCHITECTURE_MEASUREMENT.md`.
-Planned work: `followup_general.md`, `followup_vulkan.md`, `followup_metal.md`, `followup_cuda.md`. `tests/`, `benchmarks/`,
-`performance/` and `harness/` carry their own `REVIEW.md`.
+**Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture docs:
+`ARCHITECTURE.md`, `ARCHITECTURE_ENGINE.md`, `ARCHITECTURE_ENGINE_SUPPORT.md`, `ARCHITECTURE_MEASUREMENT.md`.
+Planned work: the `followup_<theme>.md` files beside this file. `tests/`, `benchmarks/`, `performance/` and
+`harness/` carry their own `REVIEW.md`.
 
 **A change to the tokenizer - `dasllama/dasllama_tokenizer.das`, `dasllama/dasllama_spm.das`,
 `dasllama/dasllama_bpe.das` or `dasllama/dasllama_pretok.das` - or to a string any `special_id` overload
 receives, wherever that string is written, applies `REVIEW_TOKENIZER.md` (beside this file) too.**
 
-**A diff that touches a `followup_*.md`, an `ARCHITECTURE*.md` or a `HOW_TO_*.md` under this folder,
-removes or rewrites the problem a `followup_*.md` row states, renames, moves or deletes an identifier
-or a file a `followup_*.md` row names, adds a file under `dasllama/`, or adds a STYLE037/STYLE038
-suppression anywhere under this folder applies `REVIEW_DOCS.md` (beside this file) too.**
+**A diff that touches an `ARCHITECTURE*.md` or a `HOW_TO_*.md` under this folder, adds a file under
+`dasllama/`, or adds a STYLE037/STYLE038 suppression anywhere under this folder applies `REVIEW_DOCS.md`
+(beside this file) too.**
 
 **A diff that adds, changes or drops a check in a `REVIEW.das` under this folder or in a module one requires (`KERNEL_CENSUS.das`), adds or removes a
 name in a check's licensed set - the names a check does not flag - or changes a literal a check
@@ -27,14 +26,6 @@ folder's checklist: code whose result - a file printing it, or a function return
 is a wall or rate it timed on its own clock (not a spawned child's), not a time it reports beside the
 work it does; a kernel race - a run timing two kernel variants (arms) against each other in one
 process; a file `benchmarks/lcpp_bench.das` requires directly.**
-
-**A diff that edits `PERF_LEDGER.md`, writes a measured number (not one file's size or hash) - into a
-checked-in doc outside `site*/` (repo root), a code comment, checked-in data a run produced, a commit
-message, or a PR body - or adds a serving path or moves an existing one onto other code, or changes what a
-measured or served run with no flags and no environment variables set computes (a change only to when, or
-in what order, it does the same work does not route), applies `REVIEW_MEASUREMENT.md`.** A serving path is
-the end-to-end route a run takes from prompt to tokens; its compile tier (interpreted, JIT, AOT) and its
-cross target (a build for another platform) are part of it.
 
 **A diff that does any of these, wherever it puts it, applies `REVIEW_HOT_PATH.md` (beside this
 file) together with this list: adds a kernel, loop or call path the runtime re-enters once per
@@ -87,11 +78,6 @@ applies `tests/REVIEW_RUNS.md` too.**
 **A diff that adds a CPU kernel, or changes the body, parameters or return type of one or the code
 `dasllama/dasllama_gemm_gen*.das` emits for one - a function in `dasllama/dasllama_math*.das` that runs
 on the CPU and writes an output buffer from operand buffers - applies `tests/REVIEW_KERNEL_CELLS.md`.**
-
-**A diff that adds, moves or removes a `[test]` file outside this folder's `tests/` with a
-`require dasllama/...` line of its own adds, corrects or drops its row, with the reason it lives
-there, in `tests/CLAUDE.md`'s "Out-of-folder test files" ledger in the same change.** A file
-reaching an engine module through another module's public require owes no row.
 
 **A new pre-tokenizer family, or a new tokenizer backend, behind the LLM `Tokenizer` facade ships a
 `corpus_case(...)` call for it in `tests/test_tokenizer.das`, naming its `ggml-vocab-*.gguf` fixture.**
@@ -196,7 +182,8 @@ Every recorded row, tune sidecar and exchange entry carries the release, so a bu
 changes a `dasllama/` function that reaches, or reports on, another module's hook (a function-typed
 global another module's `[init]` sets); moves a `dasllama/` stage's work onto a GPU hook (a hook a
 GPU driver file's `[init]` sets), or registers a GPU backend's version of an existing hook; calls a
-`set_*_q8` lane setter under `dasllama/` or `harness/`.**
+`set_*_q8` lane setter under `dasllama/` or `harness/`; calls `pin_kernel_backend` or
+`select_kernel_backend`, or sets `DASLLAMA_PIN_BACKEND`, wherever the diff puts it.**
 
 **A diff that adds or changes an environment knob or code reading one, or an override - a non-private
 `dasllama/` setter a file outside `tests/` calls, or an on-disk state file (one whose only job is to
@@ -283,11 +270,10 @@ and the commit message or PR body of such a diff - applies `REVIEW_UPSTREAM.md`.
 `HOW_TO_*.md` covers, where that HOW_TO does not name it, names it there in the same change.** A how-to
 is the next author's whole brief: a step missing there is a step the next author skips without knowing.
 
-**Legal attribution - a third party's copyright line, licence name, or licence text - lives in
-a model card (the provenance-and-licence page or `.LICENSE` file beside a released model or pack)
-or the string a script writes into one, this folder's `THIRD_PARTY_NOTICES.md`, the `LICENSE.*`
-files, or a ledger row naming a licence as a reason to adopt or reject a model, a dataset, or a
-dependency; anywhere else in checked-in text - docs, comments, or string data - it is a defect.**
+**Legal attribution - a third party's copyright line, licence name, or licence text - lives in a model card
+(the provenance-and-licence page or `.LICENSE` file beside a released model or pack) or the string a script
+writes into one, this folder's `THIRD_PARTY_NOTICES.md`, or the `LICENSE.*` files; anywhere else in checked-in
+text - docs, comments, or string data - it is a defect.**
 
 **A diff that writes a CPU feature name in a `[tune_perm]` `requires=` argument that
 the `CpuFeatures` bitfield (`modules/dasLLVM/daslib/llvm_cpu_class.das`, repo root) does not
@@ -298,3 +284,10 @@ pass/fail over that bitfield alone, so a box adopting a shipped profile re-runs 
 puts that reference inside a `static_if (typeinfo module_exists(llvm_tune))` branch whose other branch
 compiles without it.** The tune framework generates those registries only when dasLLVM is built, so a
 build without it - the doc lane - fails to compile the engine module.
+
+**Every diff under this folder applies `REVIEW_FOLLOWUP.md` (beside this file) too.** Its rules bind a diff
+that fixes a problem, renames code, adds a rule or times a kernel form, whatever files the diff touches.
+
+**A diff never adds a confirm outside `harness/` - put it in `harness/`.** A confirm is an
+end-to-end A/B: a spawned child serves a real model file, runs two implementations the engine could
+ship, and picks the faster.

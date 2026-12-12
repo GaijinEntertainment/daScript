@@ -239,5 +239,4 @@ A warm-up does not help: work that pre-pays the cost pays it in full, on top of 
 meant to remove. Prefill pools therefore stay tracked. The residual - 1 to 3 ms, and larger the
 longer the idle phase - is the driver and GPU waking from an idle power state, and no user-space
 call reaches it. Arming Metal at all makes a CPU q8 tower encode ~1.7x slower; the cause is
-unknown, and a GPU-served tower removes the cost. `PERF_LEDGER.md`'s heartbeat entry carries the
-measurements behind this section and each refuted attempt.
+unknown, and a GPU-served tower removes the cost.

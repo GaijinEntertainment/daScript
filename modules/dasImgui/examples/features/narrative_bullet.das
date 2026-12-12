@@ -5,7 +5,7 @@ options gc
 require imgui/imgui_harness
 
 // =============================================================================
-// FEATURE: narrative_bullet — bullet + bullet_text widgets (boost v2 §3.2).
+// FEATURE: narrative_bullet — bullet + bullet_text widgets.
 // SHOWS:   bullet() emits an EmptyMarkerState global (zero-payload, kind="bullet")
 //          + bullet_text() emits a NarrativeState with the rendered copy.
 //          Together they cover both the standalone marker form (after which

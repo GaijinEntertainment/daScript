@@ -127,7 +127,7 @@ kv=panels`, and it marks the session's logits done so no CPU final step follows.
 `keep_hidden` alone is a probe that reads the plane and the logits both. The host K/V store still runs, since the
 session is left filled; a decode that follows anyway uploads the rows to its mirror at its first step, so the
 mirror's absence costs time, never correctness. The override receives the flag through `prefill_logits_skipped`.
-What the embedding query saves is in `PERF_LEDGER.md`'s split-K entry.
+On the M5 Max it takes an embedding query from 3.71 to 3.39 ms (`harness/embed_query_probe.das`).
 
 ### The hyper-connection window {#prefill-hc-window}
 

@@ -51,7 +51,7 @@ Background on the hash machinery is in [`skills/internal/aot_testing.md`](aot_te
 
 If none apply, you have a real desync. Continue.
 
-## Step 1 - Read the diagnostic
+## Read the diagnostic
 
 The error dumps the runtime's view:
 
@@ -79,15 +79,15 @@ grep "<fn>.*hash=" tests/<area>/_aot_generated/<file>.das.cpp
 
 You'll see the AOT-time `hash=0x...` and matching dep entries. The numeric registration line `{ 0x..., false, (void*)&<fn>_..., ... }` holds the AOT-time *combined* hash.
 
-## Step 2 - Localize the disagreement
+## Localize the disagreement
 
 Compare runtime vs AOT recorded.
 
 **Case A - own hash matches, combined doesn't.** Some dep's runtime hash differs from AOT. Diff the `@dep::*=0x...` lists in the AOT comment vs the runtime printout. The first dep with a different hex is the one to investigate next (recurse: it now becomes the `<fn>` to debug).
 
-**Case B - own hash itself differs.** The function body hashes differently between AOT-gen and runtime. The body diverges in *some* node. Continue to step 3.
+**Case B - own hash itself differs.** The function body hashes differently between AOT-gen and runtime. The body diverges in *some* node. Continue to *Side-by-side SimNode dumps*.
 
-## Step 3 - Side-by-side SimNode dumps
+## Side-by-side SimNode dumps
 
 The trick: get the *same* function dumped from both code paths and `diff` them.
 
@@ -121,9 +121,9 @@ diff /tmp/runtime_fn.txt /tmp/other_fn.txt | head -60
 
 The first differing line is the divergence point. Each SimNode prints with hex hashes annotated; the change of hash on a particular node tells you which subtree differs.
 
-## Step 4 - Two common divergence shapes
+## Two common divergence shapes
 
-### Shape 1 - Constant value bytes differ (this PR's bug)
+### Constant value bytes differ
 
 Diff shows a single `ConstValue` brace with **same low half, different high half**:
 
@@ -149,7 +149,7 @@ return v_cast_vec4f(v_ldui_half(&x));   // v_ldui_half = _mm_loadl_epi64 -> zero
 
 Fix the broken specialization to either zero the union first (`A.v = v_zero(); A.t = x;`) or use the SSE intrinsic. SimSource hashes the full vec4f via `V_ARG(value)` in [`src/simulate/simulate_visit.cpp`](../src/simulate/simulate_visit.cpp) - there's no type info at hash time, so the fix has to be at the construction site, not the visit site.
 
-### Shape 2 - `is_in_aot()` branching
+### `is_in_aot()` branching
 
 Diff shows entire SimNode subtrees that exist in one path but not the other. The macro expansion produced different code in AOT mode vs runtime mode.
 
@@ -161,7 +161,7 @@ grep -rln "is_in_aot\|set_aot\|aot_module" daslib/ <required modules>
 
 The AOT tool sets `g_isInAot = true` via `set_aot()` in [`daslib/aot_cpp.das:4249`](../daslib/aot_cpp.das). Code that branches on it is fundamentally non-portable across AOT-gen <-> runtime - fix by removing the branch (produce the same AST in both contexts) or by ensuring the branch only affects details that don't reach the SimNode tree.
 
-## Step 5 - Verify the fix
+## Verify the fix
 
 After fixing:
 

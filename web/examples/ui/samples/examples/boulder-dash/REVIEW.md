@@ -39,7 +39,7 @@ missing the first latches the event across ticks; missing the second makes it si
 `paint_interior` and everything it calls, plus `finish_cave` - says in the PR that it
 reshuffles every cave of every seed.** Generation is a pure function of
 `(world_seed, cave_index)`, and that purity is the retry-after-death mechanism
-(ARCHITECTURE.md sec. 5).
+(ARCHITECTURE.md, *Generation*).
 
 **Placement - one file, one line: a diff keeps each file inside its line, and a new file
 adds its line here, with its tests, in the same change.**

@@ -1,6 +1,6 @@
 # src/ast architecture notes - the module scan
 
-Companion to `ARCHITECTURE.md` in this folder; section numbers are unique across the family.
+Companion to `ARCHITECTURE.md` in this folder.
 
 ## The module scan and the descriptor manifest (`dyn_modules.cpp`) {#module-scan-manifest}
 

@@ -5,7 +5,7 @@ options gc
 require imgui/imgui_harness
 
 // =============================================================================
-// FEATURE: collapsing_header(closable=true) — close-button route (boost v2 §3.5).
+// FEATURE: collapsing_header(closable=true) — close-button route.
 // SHOWS:   With closable=true, the header surfaces an X button. Click hides
 //          the section entirely (the body skips, the chrome disappears) per
 //          ImGui's `bool* p_visible` overload contract. Reopen via

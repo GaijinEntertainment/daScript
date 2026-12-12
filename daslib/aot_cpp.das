@@ -4728,7 +4728,7 @@ def private appendDependenciesFirst(var ordered : array<Module?>; var visited : 
 def public getRequiredModulesFor(program : ProgramPtr; prune_to_used : bool = false) {
     //! Collects required module declarations and checks for no-AOT modules in the program.
     //! `prune_to_used` drops modules the runtime program never reaches - standalone only - and then
-    //! the linked set alone decides; `fromExtraDependency` is a host-process fact (ARCHITECTURE_EMIT sec. 5).
+    //! the linked set alone decides (ARCHITECTURE_EMIT, aot_cpp).
     var modules_str : array<string>
     var noAotModule = false
     let linked <- prune_to_used ? collectLinkedModules(program) : table<Module?>()

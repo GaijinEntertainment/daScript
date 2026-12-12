@@ -1,8 +1,8 @@
 # dasLLAMA GPU Parity Evidence Code Review Checklist
 
-**Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture
-docs: `ARCHITECTURE_GPU.md`, `ARCHITECTURE_GPU_VULKAN_RESIDENCY.md`, `ARCHITECTURE_GPU_TOWER.md`.
-Planned work: `followup_metal.md`, `followup_vulkan.md`, `followup_general.md`.
+**Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture docs:
+`ARCHITECTURE_GPU.md`, `ARCHITECTURE_GPU_VULKAN_RESIDENCY.md`, `ARCHITECTURE_GPU_TOWER.md`. Planned work: the
+`followup_<theme>.md` files beside this file.
 
 A GPU-served run is a run in which the GPU computed every output row the compare reads.
 
@@ -19,9 +19,9 @@ whichever drivers served them.
 An external-reference compare holds a run's output to values another implementation recorded
 outside this engine (its ids or logits), whichever side computed the run.
 
-A diff cites parity, driver-against-itself or external-reference evidence when it changes what
-either side of a compare offered as that evidence computes, its bar or its assert, or adds or
-changes a citation of such a compare in a doc, a ledger, a commit message or the PR description.
+A diff cites parity, driver-against-itself or external-reference evidence when it changes what either side of
+a compare offered as that evidence computes, its bar or its assert, or adds or changes a citation of such a
+compare in a doc, a commit message or the PR description.
 
 A serving call is a decode, a prefill, or an encoder or synthesis stage a GPU driver fills; a
 tower driver is the driver filling a family's encoder or synthesis stages; an ASR-decoder driver
@@ -56,12 +56,6 @@ run through `tests/run.das` is a defect.**
 other than within a bar, or a discrete output other than exactly, is a defect.** A continuous
 output is floats, float rows in an encoding that rounds them, or a tally of rows whose ids match;
 a discrete output is ids, tokens or any other count, each held equal.
-
-**A diff that adds or changes, in a `PERF_LEDGER.md`, `followup_metal.md`, `followup_vulkan.md` or
-`followup_general.md` entry, a reading offered as parity evidence names in that entry the run
-it came from - `harness/parity.das`, `benchmarks/lcpp_bench.das --parity` or a `tests/run.das`
-run - and, for a `tests/run.das` run, the cell that read it; an entry crediting a reading to a
-cell that does not produce it is a defect.**
 
 **A diff that cites Metal parity evidence, or Metal driver-against-itself evidence, whose GPU side
 is an LLM decode, prefill or draft step (a drafter's next-token step) is a defect unless a cell
@@ -109,18 +103,12 @@ the device is a defect.** That line is the whole-model driver naming a call it d
 updates, in the same change, the serving-tier line definition
 and every rule of this checklist that reads that text.**
 
-**A diff that cites a driver-against-itself compare or an external-reference compare, as whatever
-evidence it offers it, calls each compare by its own kind - a driver-against-itself compare or an
-external-reference compare, never parity - in the cell's or
-harness's contract line, in every ledger row it adds or changes that cites it, and in the PR
-description.** Each kind is evidence for a `PERF_LEDGER.md` row under its own name.
+**A diff that cites a driver-against-itself compare or an external-reference compare names it by its kind, never
+"parity", in the cell's or harness's contract line and in the PR description.**
 
-**A diff that holds a model file's serving-call output, in a compare offered as parity,
-driver-against-itself or external-reference evidence, to a bar no earlier such compare held that
-file to, or changes the constant - or the statistic the constant multiplies - of such a bar, or
-changes which rows, steps or positions the compare holds to such a bar, adds a `PERF_LEDGER.md`
-row in the same change naming the bar (its named constant, where it has one, and its value), the
-rows, steps or positions it holds, the reading it comes from and the box that read it.**
-
-**A diff that renames or moves a bar's named constant updates, in the same change, every
-`PERF_LEDGER.md` row that names that constant.**
+**A diff that holds a model file's serving-call output, in a compare offered as parity, driver-against-itself
+or external-reference evidence, to a bar no earlier such compare held that file to, or changes the constant -
+or the statistic the constant multiplies - of such a bar, or changes which rows, steps or positions the
+compare holds to such a bar, states in `ARCHITECTURE_CELL_BARS.md`, in the same change, the bar (its named
+constant, where it has one, and its value), the rows, steps or positions it holds, and the reading and the box
+its value rests on.**

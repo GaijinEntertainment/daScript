@@ -1,6 +1,6 @@
 # Live host architecture
 
-## 1. Capture response serialization {#capture-response-serialization}
+## Capture response serialization {#capture-response-serialization}
 
 `live_capture_flush` encodes the captured JSON tree once. It writes those bytes as
 the saved capture and inserts the same bytes as `snapshot` in the transport response.

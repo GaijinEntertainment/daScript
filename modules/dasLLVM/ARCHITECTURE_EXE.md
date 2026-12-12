@@ -1,6 +1,6 @@
 # dasLLVM Architecture - the standalone exe
 
-Companion of `ARCHITECTURE.md` (sec.10 routes here). Contract: `ARCHITECTURE_COMMON.md` (repo
+Companion of `ARCHITECTURE.md` (its standalone exe section routes here). Contract: `ARCHITECTURE_COMMON.md` (repo
 root). This document carries what `inject_main` (`daslib/llvm_exe.das`) decides for a standalone
 exe at build time and what the exe does at startup before its init script runs.
 
@@ -15,7 +15,7 @@ identity. Native module priorities remain 0. `web/test/fileinfo_constructor.cjs`
 (repo root) exercises optimized threaded wasm64 startup and exception recovery
 with a long source filename.
 
-## 1. The require-resolver rows
+## The require-resolver rows
 
 `inject_main` decides the exe's link - the runtime-only library, or the whole compiler library
 when the program registers every builtin module, ships a dynamic module, or reaches a
@@ -28,7 +28,7 @@ every row the host scan loaded - and a build-machine path baked into the binary.
 (the internal `jit.exe`, which compiles scripts at run time) still carries every row, re-rooted at run
 time the way dynamic modules are.
 
-## 2. A global initializer's addresses are filled at startup {#exe-global-init-walk}
+## A global initializer's addresses are filled at startup {#exe-global-init-walk}
 
 The exe emitter leaves every address global - a `@@fn` value, a handled type's `new`, the
 table accessors - null and private, since a JIT-process address means nothing in the exe, and
@@ -42,12 +42,12 @@ tables and icon catalogs take, and a walk that skips such a module leaves the Fu
 references the function, LLVM drops it, and the first invoke throws.
 `tests/llvm_exe.das` holds the shape.
 
-## 3. A split exe's accessor slots {#split-exe-slots}
+## A split exe's accessor slots {#split-exe-slots}
 
 An exe built with `--jit-split-modules` emits one partition a das module, codegen in parallel,
 and gives the entry (`main`, the registration, `init_globals`) a partition of its own, with every
 function's pair declared there so the entry names them and the link resolves each to its
-partition. The accessor slots the startup walk of sec.2 fills - a builtin's address, a function
+partition. The accessor slots the startup walk of `#exe-global-init-walk` fills - a builtin's address, a function
 address taken in a body, a table method - live in the partitions that use them, so under a split
 exe (`g_jit_split_exe`) a slot is one `weak_odr` null definition shared across the partitions:
 weak, not linkonce, because a partition whose only local use the optimizer removed must still
@@ -63,7 +63,7 @@ link, whether the link succeeded or not. `tests/llvm_exe.das` holds the shape: a
 body-level `@@`, a global table literal whose accessor a partition collected first, and the
 announces of each form.
 
-## 4. The split exe's LTO link {#split-exe-lto}
+## The split exe's LTO link {#split-exe-lto}
 
 With `--jit-lto` (`resolve_split_options`: a host-target exe, no `--jit-target` - no cross-target arm
 has run the link; `--jit-split-modules=0` turns it off; on a POSIX box the driver

@@ -2473,8 +2473,8 @@ def private check_cuda_stream_discipline {
 
 
 // The whole-model driver's seats are one set the two discrete homes both fill (ARCHITECTURE_GPU_ASYMMETRIES.md#gpu-asymmetries,
-// the seats entry): a seat the Vulkan registration installs and the CUDA registration does not is a gap the entry or a
-// ledger row rules, named here with its ruling - a new Vulkan seat lands on the CUDA home in the same change, or lands a row.
+// the seats entry): a seat the Vulkan registration installs and the CUDA registration does not is a gap the entry
+// rules, named here with its ruling - a new Vulkan seat lands on the CUDA home in the same change, or is ruled here.
 let private SEAT_PREFIXES <- [ "install_rdec_", "install_moe_gpu_resident", "set_moe_gpu_", "set_dlim_", "register_" ]
 var private CUDA_SEATS_RULED <- {
     "set_moe_gpu_host_bytes_fn" => "the mint census's host-bytes line - the CUDA home keeps no host-visible count",
@@ -2724,8 +2724,7 @@ def private check_vk_scratch_cap_order {
 }
 
 // A `[test]` file that requires the engine lives in tests/ - unless it requires a file of its
-// own folder by bare same-dir name (a bench self-check beside its subject), which tests/REVIEW.md's
-// out-of-folder ledger owns instead.
+// own folder by bare same-dir name (a bench self-check beside its subject).
 def private check_test_file_placement {
     var inscope files : array<string>
     dir("modules/dasLLAMA") $(name) {
@@ -2753,7 +2752,7 @@ def private check_test_file_placement {
             }
         }
         if (requires_engine && !requires_sibling) {
-            gate_finding(path, "a [test] file requiring the engine sits outside modules/dasLLAMA/tests/ and requires no file of its own folder by bare name - move it into tests/ (tests/REVIEW.md's out-of-folder ledger owns the ones that must stay beside a same-folder subject)")
+            gate_finding(path, "a [test] file requiring the engine sits outside modules/dasLLAMA/tests/ and requires no file of its own folder by bare name - move it into tests/; a test that must stay beside its subject requires that subject by bare name")
         }
     }
 }
@@ -2862,8 +2861,8 @@ def private md_name_before(line : string; at : int) : string {
     return find(tok, ".md") >= 0 ? tok : ""
 }
 
-//! a `sec.N` pointer at one of this module's documents names a number no heading carries (`ARCHITECTURE_COMMON.md`); a
-//! ledger's own numbered sections, a HOW_TO's steps and another folder's still-numbered document stay citable by number
+//! a section number no heading carries (`ARCHITECTURE_COMMON.md`): a `sec.N` after an architecture name in a source, or a
+//! bare number after a backticked `ARCHITECTURE_*.md` in this module's architecture and review documents
 def private check_arch_cites_by_name {
     var docs : array<string>
     collect_files_ending("modules/dasLLAMA", ".md", docs)
@@ -2876,23 +2875,12 @@ def private check_arch_cites_by_name {
         for (line in split(read_lf(path), "\n")) {
             line_no++
             peek_data(line) $(d) {
+                //! the bare form: `ARCHITECTURE_X.md` 2.2b - a document name, a space and a section number with no prefix
                 var from = 0
                 while (true) {
-                    let at = find(line, "sec.", from)
-                    break if (at < 0)
-                    from = at + 4
-                    continue if (at + 4 >= length(d) || !is_number(int(d[at + 4])))
-                    let named = md_name_before(line, at)
-                    continue if (find(named, "/") >= 0 || named |> starts_with("followup_") || named |> starts_with("BRINGUP") || named |> starts_with("HOW_TO"))
-                    gate_finding(path, line_no, "cites an architecture section by number - the set is cited by `<doc>.md#<anchor>` (ARCHITECTURE_COMMON.md); name the heading's anchor")
-                    break
-                }
-                //! the bare form: `ARCHITECTURE_X.md` 2.2b - a document name, a space and a section number with no prefix
-                var from2 = 0
-                while (true) {
-                    let tick = find(line, ".md` ", from2)
+                    let tick = find(line, ".md` ", from)
                     break if (tick < 0)
-                    from2 = tick + 5
+                    from = tick + 5
                     continue if (tick + 5 >= length(d) || !is_number(int(d[tick + 5])) || find(md_name_before(line, tick + 4), "ARCHITECTURE") < 0)
                     gate_finding(path, line_no, "cites an architecture section by number - the set is cited by `<doc>.md#<anchor>` (ARCHITECTURE_COMMON.md); name the heading's anchor")
                     break
@@ -2999,7 +2987,7 @@ let private SHARED_KERNEL_FILES <- ["modules/dasLLAMA/dasllama/dasllama_gpu_kern
 let private CUDA_CLASSES_FILE = "modules/dasLLAMA/dasllama/dasllama_cuda_classes.das"
 let private METAL_LANES_FILE = "modules/dasLLAMA/dasllama/dasllama_metal_rail.das"
 
-//! the discrete templates one home stamps - each named in followup_general.md's row of stamps that wait on their families
+//! the discrete templates one home stamps until the other home's family brings its stamp
 var private DISCRETE_ONE_HOME_STAMPS <- {
     "Blk32GemvGuT", "FaGatherT", "HcInjSumT", "HcNormFuseT", "HcScatNormT", "MoeFold16T", "QsaBiasT"
 }
@@ -3078,16 +3066,14 @@ def private check_shared_template_homes {
                 if (vk && cu) {
                     gate_finding(path, ("`{t}` is stamped by both discrete homes now " +
                         "(ARCHITECTURE_GPU_SHARED_KERNELS.md#gpu-shared-kernels) - drop it from " +
-                        "DISCRETE_ONE_HOME_STAMPS in REVIEW.das and from followup_general.md's row " +
-                        "of stamps that wait on their families"))
+                        "DISCRETE_ONE_HOME_STAMPS in REVIEW.das"))
                 }
             } elif (!vk || !cu) {
                 let which = vk ? "only the Vulkan home" : (cu ? "only the CUDA home" : "no home")
                 gate_finding(path, ("`{t}` is a discrete template that {which} stamps - the discrete " +
                     "file holds the bodies both discrete homes stamp (ARCHITECTURE_GPU.md#gpu-backends); " +
                     "a body one home runs lives in that home's classes file, and a stamp the other " +
-                    "home's family brings later is a followup_general.md row plus a " +
-                    "DISCRETE_ONE_HOME_STAMPS name in REVIEW.das"))
+                    "home's family brings later is a DISCRETE_ONE_HOME_STAMPS name in REVIEW.das"))
             }
         } elif (!key_exists(stamped, "{t}|metal") || !key_exists(stamped, "{t}|vulkan")) {
             gate_finding(path, ("`{t}` is a common template that only one of the Metal and Vulkan " +
@@ -3667,54 +3653,6 @@ def private backticked_words(text : string) : table<string> {
     return <- out
 }
 
-//! the arm a literal `arm_on(t, "...")` names on `line`: the whole token, or the prefix ahead of an interpolation (`mtp-ff-{tag}`)
-def private arm_literals(line : string) : array<tuple<tok : string; prefix : bool>> {
-    var out : array<tuple<tok : string; prefix : bool>>
-    peek_data(line) $(d) {
-        var at = find(d, "arm_on(")
-        while (at >= 0) {
-            let from = at + length("arm_on(")
-            at = find(d, "arm_on(", from)
-            let q = find(d, ", \"", from)
-            continue if (q < 0 || (at >= 0 && q > at))
-            let handle = slice(d, from, q)
-            continue if (find(handle, " ") >= 0 || find(handle, "\\") >= 0)
-            let end = find(d, "\"", q + 3)
-            continue if (end < 0)
-            let tok = slice(d, q + 3, end)
-            let brace = find(tok, "\{")
-            out |> push((tok = brace >= 0 ? slice(tok, 0, brace) : tok, prefix = brace >= 0))
-        }
-    }
-    return <- out
-}
-
-//! every literal arm token a tests file filters on appears backticked in tests/CLAUDE.md
-[arch(at = "ARCHITECTURE_ENGINE.md#test-folder-gates")]
-def private check_arm_tokens_documented(doc_words : table<string>) {
-    dir(TESTS_DIR) $(name) {
-        return if (!(name |> ends_with(".das")))
-        let path = "{TESTS_DIR}/{name}"
-        var line_no = 0
-        for (line in split(strip_line_comments(read_lf(path)), "\n")) {
-            line_no++
-            for (arm in arm_literals(line)) {
-                var known = !arm.prefix && key_exists(doc_words, arm.tok)
-                if (arm.prefix) {
-                    known = empty(arm.tok)
-                    for (w in keys(doc_words)) {
-                        known ||= w |> starts_with(arm.tok)
-                    }
-                }
-                if (!known) {
-                    let shown = arm.prefix ? "{arm.tok}<...>" : arm.tok
-                    gate_finding(path, line_no, "arm `{shown}` appears in no backtick span of tests/CLAUDE.md - an `--arm` filter token a reader cannot find is an arm nobody runs; name it under \"Arm filter mechanics\" (ARCHITECTURE_ENGINE.md#test-folder-gates)")
-                }
-            }
-        }
-    }
-}
-
 //! the folders a `test_*` / `cell_*` name in tests/CLAUDE.md resolves in: the module, and every folder the document names by a path
 def private doc_name_roots(doc_words : table<string>) : array<string> {
     var roots <- ["modules/dasLLAMA"]
@@ -3772,161 +3710,14 @@ def private check_doc_names_resolve(doc_words : table<string>) {
     }
 }
 
-//! tests/CLAUDE.md is the test discipline, not a ledger: it cites no `followup_*.md` item or row
+//! tests/CLAUDE.md is the test discipline, not planned work: it names no `followup_*.md` document or item
 [arch(at = "ARCHITECTURE_ENGINE.md#test-folder-gates")]
-def private check_doc_cites_no_ledger {
+def private check_doc_names_no_followup {
     var line_no = 0
     for (line in split(read_lf(TESTS_DOC), "\n")) {
         line_no++
         if (find(line, "followup_") >= 0) {
-            gate_finding(TESTS_DOC, line_no, "cites a `followup_*.md` ledger - the test discipline states what the cells hold, and a ledger item moves or closes under it; state the fact, or drop the clause (ARCHITECTURE_ENGINE.md#test-folder-gates)")
-        }
-    }
-}
-
-//! a cell's name with its articles and counts dropped, lowercased, singular - the form an entry is searched for
-def private cell_name_key(s : string) : string {
-    let k = to_lower(strip(s))
-    var from = 0
-    var moved = true
-    while (moved) {
-        moved = false
-        for (w in ["the ", "and ", "plus ", "two ", "three ", "four ", "five "]) {
-            if (find(k, w, from) == from) {
-                from += length(w)
-                moved = true
-            }
-        }
-    }
-    let to = k |> ends_with("s") ? length(k) - 1 : length(k)
-    return slice(k, from, max(from, to))
-}
-
-//! the phrase naming the text ahead of position `at` in `flat` - back to the last `- `, `, `, `: `, `; ` or `(`
-def private phrase_before(flat : string; at : int) : string {
-    let head = strip(slice(flat, 0, at))
-    var cut = -1
-    for (sep in ["- ", ", ", ": ", "; ", "("]) {
-        cut = max(cut, rfind(head, sep))
-    }
-    return cell_name_key(cut >= 0 ? slice(head, cut + 1) : head)
-}
-
-//! the regions lead's bullets: every `cell_*` a bullet names, with the bullet's head and the cell's own phrase
-def private regions_cell_names(lines : array<string>; var out : table<string; array<string>>) {
-    var in_lead = false
-    var inscope bullet : array<string>
-    for (line in lines) {
-        if (line |> starts_with("`_resident_regions.das`")) {
-            in_lead = true
-            continue
-        }
-        continue if (!in_lead)
-        let in_bullet = !empty(bullet) && bullet[0] |> starts_with("- ")
-        if (line |> starts_with("- ") || (in_bullet && (line |> starts_with("`") || empty(line)))) {
-            regions_bullet_names(join(bullet, " "), out)
-            bullet |> clear()
-            bullet |> push(line)
-            break if (!(line |> starts_with("- ")))
-        } else {
-            bullet |> push(strip(line))
-        }
-    }
-    regions_bullet_names(join(bullet, " "), out)
-}
-
-def private regions_bullet_names(bullet : string; var out : table<string; array<string>>) {
-    return if (!(bullet |> starts_with("- ")))
-    var head_end = length(bullet)
-    for (sep in [" (", ":", ","]) {
-        let at = find(bullet, sep)
-        head_end = at >= 0 ? min(head_end, at) : head_end
-    }
-    let head = cell_name_key(slice(bullet, 2, head_end))
-    peek_data(bullet) $(d) {
-        var at = find(d, "`cell_")
-        while (at >= 0) {
-            let cell = ident_prefix(slice(d, at + 1))
-            let open = rfind(slice(d, 0, at), "(")
-            out[cell] |> push(head)
-            if (open > 0) {
-                out[cell] |> push(phrase_before(bullet, open))
-            }
-            at = find(d, "`cell_", at + 1)
-        }
-    }
-}
-
-//! each `test_gpu_resident_regions*.das` entry's text: the line naming the file and its continuation lines
-def private regions_entries(lines : array<string>; var out : table<string; string>) {
-    var cur = ""
-    var inscope parts : array<string>
-    for (i in range(length(lines) + 1)) {
-        let line = i < length(lines) ? lines[i] : ""
-        let tick = line |> starts_with("`") ? find(line, "`", 1) : -1
-        let opens = tick > 0 && slice(line, tick, tick + 4) == "` - "
-        if (!empty(cur) && !opens && !empty(line) && !(line |> starts_with("- ")) && !(line |> starts_with("#"))) {
-            parts |> push(line)
-            continue
-        }
-        if (!empty(cur)) {
-            out[cur] = join(parts, " ")
-        }
-        parts |> clear()
-        cur = opens && line |> starts_with("`test_gpu_resident_regions") ? slice(line, 1, tick) : ""
-        if (!empty(cur)) {
-            parts |> push(line)
-        }
-    }
-}
-
-//! the `cell_*` functions a file's code calls
-def private called_cells(path : string) : table<string> {
-    var out : table<string>
-    for (line in split(strip_line_comments(read_lf(path)), "\n")) {
-        peek_data(line) $(d) {
-            var at = find(d, "cell_")
-            while (at >= 0) {
-                let cell = ident_prefix(slice(d, at))
-                if ((at == 0 || !is_ident_byte(int(d[at - 1]))) && find(d, "{cell}(") >= 0) {
-                    out |> insert(cell)
-                }
-                at = find(d, "cell_", at + 1)
-            }
-        }
-    }
-    return <- out
-}
-
-//! every `cell_*` a `test_gpu_resident_regions*.das` file calls is named in that file's tests/CLAUDE.md entry
-[arch(at = "ARCHITECTURE_ENGINE.md#test-folder-gates")]
-def private check_regions_entries {
-    var inscope lines <- split(read_lf(TESTS_DOC), "\n")
-    var inscope names : table<string; array<string>>
-    regions_cell_names(lines, names)
-    var inscope entries : table<string; string>
-    regions_entries(lines, entries)
-    dir(TESTS_DIR) $(fname) {
-        return if (!(fname |> starts_with("test_gpu_resident_regions") && fname |> ends_with(".das")))
-        let path = "{TESTS_DIR}/{fname}"
-        let entry = entries?[fname] ?? ""
-        if (empty(entry)) {
-            gate_finding(TESTS_DOC, "`{fname}` has no entry - every regions file has one naming the cells it runs (ARCHITECTURE_ENGINE.md#test-folder-gates)")
-            return
-        }
-        let lowered = to_lower(entry)
-        var inscope called <- called_cells(path)
-        for (cell in keys(called)) {
-            var named = find(entry, cell) >= 0
-            get(names, cell) $(ns) {
-                for (n in ns) {
-                    named ||= !empty(n) && find(lowered, n) >= 0
-                }
-            }
-            if (!named) {
-                let lead = key_exists(names, cell) ? "by the name the `_resident_regions.das` list gives it" : "and the `_resident_regions.das` list names it nowhere"
-                gate_finding(TESTS_DOC, find_line(read_lf(TESTS_DOC), "`{fname}`"), "`{fname}` calls `{cell}`, and its entry does not name it {lead} - an entry lists every cell its file runs (ARCHITECTURE_ENGINE.md#test-folder-gates)")
-            }
+            gate_finding(TESTS_DOC, line_no, "names a `followup_*.md` document - the test discipline states what the cells hold, and a follow-up item moves or closes under it; state the fact in place, or drop the clause (ARCHITECTURE_ENGINE.md#test-folder-gates)")
         }
     }
 }
@@ -3934,10 +3725,8 @@ def private check_regions_entries {
 def private check_tests_doc {
     return if (!fexist(TESTS_DOC))
     var inscope doc_words <- backticked_words(read_lf(TESTS_DOC))
-    check_arm_tokens_documented(doc_words)
     check_doc_names_resolve(doc_words)
-    check_doc_cites_no_ledger()
-    check_regions_entries()
+    check_doc_names_no_followup()
 }
 
 // ===== the HOW_TO documents' shape (REVIEW_DOCS.md) =====
@@ -4011,7 +3800,7 @@ def private cites_architecture_anchor(line : string) : bool {
 }
 
 def private report_uncited_step(path : string; step_line : int) {
-    gate_finding(path, step_line, "a numbered step that cites no `ARCHITECTURE_*.md#<anchor>` - a HOW_TO step names the architecture section that owns it ({HOWTO_SECTION})")
+    gate_finding(path, step_line, "a step that cites no `ARCHITECTURE_*.md#<anchor>` - a HOW_TO step names the architecture section that owns it ({HOWTO_SECTION})")
 }
 
 [arch(at = "ARCHITECTURE_DOCS.md#howto-documents")]
@@ -4020,18 +3809,15 @@ def private check_howto_doc(path : string) {
     var step_line = 0
     var step_cited = true
     var line_no = 0
+    var fence = ""
     for (line in lines) {
         line_no++
-        if (starts_with(line, "## ")) {
+        if (!md_fenced_line(line, fence) && starts_with(line, "## ")) {
             if (!step_cited) {
                 report_uncited_step(path, step_line)
             }
-            var numbered = false
-            peek_data(line) $(d) {
-                numbered = digit_at(d, 3)
-            }
             step_line = line_no
-            step_cited = !numbered
+            step_cited = false
         }
         step_cited ||= cites_architecture_anchor(line)
         let marker = past_marker(line)

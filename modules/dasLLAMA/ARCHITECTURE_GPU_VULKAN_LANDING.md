@@ -69,7 +69,7 @@ step held the logits copy (252-266 us of 4 MB on the E-series) and four pool arg
 leaves a 16-byte landing, and its planes take 4 x (2 x 64 + 1) bytes a row of the plan. The figures in this section and the next are
 the pod's (RTX PRO 4500, `-jit`, cm2): the `DASLLAMA_GPU_PROF=1` token profile of
 `benchmarks/lcpp_bench.das` for the step times and rates, `harness/vk_dma_probe.das` for the copy
-rates; `PERF_LEDGER.md`'s 2026-09-19 section is the record.
+rates.
 
 **A NextN-headed model's steps land the speculative carry beside their logits.** The speculative
 round drafts from `Session.mtp_h`, the post-final-norm hidden of the last evaluated row, and runs
@@ -128,7 +128,7 @@ overflowing row - lands the rows late (`sel_land_rows` -> `vk_rdec_sel_land_rows
 queue copies the intact logits plane down) and takes the row path. Every step opens with the
 landing cleared (`sel_reset`), so no session reads another step's. On the RTX 5060 Ti the
 selection over three 248320-wide rows runs in about 170 us behind the submit's fixed cost against
-1.8 ms a row for the host's passes (`debug-jit`, the selection entry in `PERF_LEDGER.md`); `set_select_landing` is the knob, on by default, and
+1.8 ms a row for the host's passes; `set_select_landing` is the knob, on by default, and
 `benchmarks/lcpp_bench.das --mtp-select=false` lands the rows for the A/B.
 
 ### The greedy chain submits the next one-row step behind the running one {#vk-greedy-chain}

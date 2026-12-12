@@ -488,7 +488,7 @@ class public LlvmJitVisitor : AstVisitor {
     }
 
     //! A das global is described once per function that touches it, at the address that
-    //! function computed from its own `ctx` (arch doc sec.12.4).
+    //! function computed from its own `ctx`.
     [arch(at="../ARCHITECTURE_DEBUG_INFO.md#di-globals")]
     def debug_declare_global(v : VariablePtr; slot : LLVMOpaqueValue?) {
         return if (!debug_info_enabled() || v == null || slot == null || di_globals |> key_exists(v))

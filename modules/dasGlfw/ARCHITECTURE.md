@@ -2,7 +2,7 @@
 
 The contract every architecture doc follows is `ARCHITECTURE_COMMON.md` (repo root).
 
-## 1. Charters
+## Charters
 
 - `src/dasGLFW.main.cpp` - the hand-bound part of the binding: the callback chain, the synthetic
   event API, the real-input mute, the per-frame canvas reconcile on `glfwPollEvents`, the virtual
@@ -20,9 +20,9 @@ The contract every architecture doc follows is `ARCHITECTURE_COMMON.md` (repo ro
 - `dasglfw/glfw_touch_pad.das` - on-screen controls for a keyboard game on a touch device.
 - `tests/` - node tests of the web glue's JavaScript bodies, and the pad's windowless dastest.
 
-## 2. Mechanisms
+## Mechanisms
 
-### 2.1 The touch list {#touch-list}
+### The touch list {#touch-list}
 
 Emscripten's GLFW turns the first finger on the canvas into the left mouse button and drops
 every other finger. The touch glue keeps its own list: listeners on the canvas record each
@@ -39,7 +39,7 @@ finger, so a pad mapping can be tried without a phone. The EM_JS bodies sit behi
 EM_JS symbol resolves only inside its own translation unit; the binding declares those C names
 and calls them.
 
-### 2.2 Virtual keys {#virtual-keys}
+### Virtual keys {#virtual-keys}
 
 A game polls `glfwGetKey` and never installs a key callback, so the synthetic key events the
 live host posts through the callback chain cannot reach it. The binding hand-binds
@@ -50,7 +50,7 @@ pressed. The on-screen pad writes that table and the game's polling code is
 unchanged. The ImGui backend does not poll `glfwGetKey`, so a virtual key never doubles into
 ImGui.
 
-### 2.3 The on-screen pad {#touch-pad}
+### The on-screen pad {#touch-pad}
 
 The pad is immediate mode: each frame the game declares its zones, buttons, d-pad, swipe and
 tap between `pad_begin_frame` and `pad_end_frame`, in window fractions so one layout fits every
@@ -63,7 +63,7 @@ shell. A game that plays sideways declares `pad_prefer_landscape`; in a portrait
 draws a scrim with a landscape frame, holds no keys, and the game writes the words under it. A
 test injects fingers and reads the held keys back, with no window.
 
-### 2.4 The input-method patch {#ime-patch}
+### The input-method patch {#ime-patch}
 
 GLFW 3.5.1 has no input-method support beyond committed text. On macOS it keeps the
 composition text (preedit) to itself, places the candidate window at the corner of the view,

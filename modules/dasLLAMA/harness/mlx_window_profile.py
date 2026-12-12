@@ -1,6 +1,6 @@
 """The house window under mlx-lm: a PREFIX-token prompt cache, then a WINDOW-token prefill timed as served,
 then the same window with every module class's call forced to evaluate for a per-class exclusive breakdown.
-The recipe is ARCHITECTURE_MEASUREMENT.md#mlx-window-recipe; its readings sit in PERF_LEDGER.md as `external`.
+The recipe is the mlx-lm window recipe section of ARCHITECTURE_MEASUREMENT.md; its readings are `external`.
 
 python mlx_window_profile.py [model] [--prefix 4500] [--window 375] [--reps 4]
 """

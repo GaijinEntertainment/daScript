@@ -175,8 +175,8 @@ bounces each widened fragment through the weight staging array - free once the k
 and its 2560 words hold the eight subgroups' 256-word fragments - and writes under the row and
 column bounds through a bit cast. Moving any of the three levers back - the word stage, the f16
 accumulator width, the two-by-four tiling - costs rate, the word stage the most and the tiling the
-least; the probe's `khrx` arms measure them (`ARCHITECTURE_MEASUREMENT_VK_GEMM_PROBE.md#vk-gemm-probe`)
-and `followup_vulkan.md` item 42 keeps the figures. On a partial token column the edge store costs
+least; the probe's `khrx` arms measure them (`ARCHITECTURE_MEASUREMENT_VK_GEMM_PROBE.md#vk-gemm-probe`).
+On a partial token column the edge store costs
 nothing beyond the padded rows: per computed row a 300-token window runs at the whole-window rate.
 
 **The k loop reads its step through `khr_walk`.** Under the template constant `KROT` at 0 the walk is the loop's own k
@@ -222,8 +222,8 @@ subgroups each take subgroup_size / lanes rows). The grid formats are the codebo
 (iq2s, iq2xs, iq2xxs, iq3xxs, iq4xs, iq4nl, iq3s4, nv4, iq1s, iq1m, `gemv_grid_fmt`); iq3s takes the k-lattice split (K
 1408: 354 / 395 / 386 GB/s at 32 / 16 / 8 lanes). nv4 stays with the grid split past 96 blocks though
 its device unit decodes with no gather: on an RTX PRO 4500 the whole subgroup is slower at rows of 96
-and 104 blocks and at the llama-8B shapes on both discrete homes, and under 3% faster at the 27B's
-(`PERF_LEDGER.md`, the nv4 lane split entry). The push block carries the lanes (0 = the whole
+and 104 blocks and at the llama-8B shapes on both discrete homes, and under 3% faster at the 27B's.
+The push block carries the lanes (0 = the whole
 subgroup, the q8 GEMV's one form); the fold is an xor-shuffle butterfly over the row's lanes at 8 or
 16 and the whole-subgroup add otherwise, a dead row at zero, so the butterflies stay whole; the
 lane-to-block map sets the row's summation order, so a resident-vs-CPU bar reads a different noise
@@ -262,8 +262,7 @@ the N-column leaves. On the Radeon 8060S a two-column dispatch over a Q4_K or a 
 the one-column leaf's time or more, and a plane whose rows sit off the step takes the one-column leaf's
 (`harness/vk_gemv_probe.das -- <n> <d> cols cold n2off`). The rotated twins (`KROT`: `krot_start` and `krot_next` on
 `KqGemvShellT`, `rot_first` and `rot_next` on `Q8GemvNT`) start group g's walk g steps into the row and wrap, and the
-same dispatches then run near the one-column leaf's time or under it (`PERF_LEDGER.md`, the entry on the N-column GEMV
-leaves' rotated walk). A column's sum is the class's terms in another order, so a twin's rows agree with the
+same dispatches then run near the one-column leaf's time or under it. A column's sum is the class's terms in another order, so a twin's rows agree with the
 one-column class within the float bar, not bit for bit (`test_vkd_gemv_ncol`'s rotated leg).
 
 **The twin is picked a plane, not a device** (`gemv_n_rot_wanted`, `q8_gemv_n_rot_wanted`, under the served set's

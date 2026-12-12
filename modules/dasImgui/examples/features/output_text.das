@@ -5,7 +5,7 @@ options gc
 require imgui/imgui_harness
 
 // =============================================================================
-// FEATURE: output_text — Phase 1.4 text_show display widget (master plan §4.3a).
+// FEATURE: output_text — the text_show display widget.
 // SHOWS:   text_show(IDENT, value="...") and text_show(IDENT) forms. State
 //          is a single string accessible via STATUS.value, surfaced through
 //          the standard serializer so `expect_value` assertions work

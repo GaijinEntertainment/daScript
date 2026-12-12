@@ -56,8 +56,8 @@ columns like the plain q8 leaf: a workgroup owns 32 output rows for every column
 half-block one 16-byte load beside the weight word, a column past the live ones re-dotting the
 last live column's row with its block never stored, and a subgroup a column quantizes the
 column's block, so the columns' rows quantize in parallel - the eight-column guarded unroll it
-replaced read a quarter slower than the split gate and up GEMVs at four rows on the 12B,
-`PERF_LEDGER.md`'s gemma section of 2026-09-20); the residual epilogues stay separate dispatches
+replaced read a quarter slower than the split gate and up GEMVs at four rows on the 12B on the
+pod); the residual epilogues stay separate dispatches
 over the rows, because an epilogue run by the last workgroup would serialize the rows' steps
 where the separate dispatch runs them in parallel workgroups. The rows' fused add-rms-and-requant
 stamp (`rq_b`) writes Q8_0 blocks alone, so the command's prologue fuses only where layer 0's head
@@ -143,11 +143,11 @@ pairs and no k-head groups, and the attention reads the donor layer's rows from 
 window - so a cell holds that its batched steps went through the command and not the
 row-at-a-time loop the two silent declines (no region, two rows one region) fall to;
 `rdec_nrow_rows` counts the rows those commands carried, so the two counters' differences give a
-command's row count. `rd_land_logits_n` hands each row's copy to a lane where a queue serves (`maybe_parallel_for`,
+command's row count. `rd_land_rows_n` hands each row's copy to a lane where a queue serves (`maybe_parallel_for`,
 the lanes idle while the device owns the step) and copies in order without one: a lane copies
 about 14 GB/s, and the earlier form - the whole plane into a scratch row on one lane, then a row
 a copy out of it - passed four rows of a 152k vocab twice over one lane (322 us a step on the
-pod: the step's host stamps under `DASLLAMA_GPU_PROF=1`, `PERF_LEDGER.md`'s 2026-09-20 section).
+pod: the step's host stamps under `DASLLAMA_GPU_PROF=1`).
 
 **The engine reaches the command through the driver seam, and falls back a row at a time.**
 `install_moe_gpu_resident_batch` installs the pair (`rdec_token_n`, `rdec_token_n_rows`) beside

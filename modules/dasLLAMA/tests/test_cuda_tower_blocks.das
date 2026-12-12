@@ -250,7 +250,7 @@ def private tower_pick(d, rows, n : int64; split_ok : bool; cap : int64) : tuple
     return (words = pick_words(p), parts = parts)
 }
 
-//! the tower's Q8_0 cm2 pick at the fc2 split gate race's shapes (`PERF_LEDGER.md`), each seam answering the value it replaced
+//! the tower's Q8_0 cm2 pick at the fc2 split gate race's shapes, each seam answering the value it replaced
 [test(description = "On a 35 to 48 SM card the CUDA tower Q8_0 cm2 pick reads the pinned column, split and tile counts at the fc2 race shapes, each seam answers the value it replaced, and the seams are put back")]
 def test_cud_tower_cm2_pick(t0 : T?) {
     t0 |> run("the CUDA tower's cm2 pick at the fc2 race's shapes, the forced column held at a split site, each seam put back") <| @(t : T?) {

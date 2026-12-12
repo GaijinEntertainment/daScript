@@ -1950,7 +1950,7 @@ def private confirm_tg_run(model : string; wins : array<string>; extra : string;
         return 0.0lf
     }
     let tmpo = tmpoRes as value
-    let cmd = "{envp}\"{get_das_exe()}\" -jit \"{get_das_root()}/modules/dasLLAMA/benchmarks/lcpp_bench.das\" -dasroot \"{get_das_root()}\" -- --for-debug-purposes -m \"{model}\" --ngl 99 -p 32 -n 128 -r 3{bench_args} > \"{tmpo}\" 2>&1"
+    let cmd = "{envp}\"{get_das_exe()}\" -jit \"{get_das_root()}/modules/dasLLAMA/benchmarks/lcpp_bench.das\" -dasroot \"{get_das_root()}\" -- -m \"{model}\" --ngl 99 -p 32 -n 128 -r 3{bench_args} > \"{tmpo}\" 2>&1"
     let crc = unsafe(popen_timeout(cmd, 1800.0, $(f) {
         if (f != null) {
             fread(f)

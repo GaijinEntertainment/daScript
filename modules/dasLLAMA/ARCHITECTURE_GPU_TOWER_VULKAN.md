@@ -139,7 +139,7 @@ tails of gemma4a, qwen3a (`vulkan_q3a_proj`) and the chat towers; a GPU image's 
   resident's `cn_r_dev` scratch, seated on the rail as `rel_r`. The chain carries no row cap of its own (`vt_cn_rows_ok`):
   the scratch, the rel quartet and the plane each bind as one range, and the clip declines only where one passes the
   device's range. The family's hook fires on either lane; the discrete chains serve both, the exact pick's f16 image on
-  the f16 GEMM (`ARCHITECTURE_GPU_TOWER_RAIL.md#fc-chains`), and so does Metal's where its toolchain compiles the half tensor GEMM (`followup_metal.md` 71).
+  the f16 GEMM (`ARCHITECTURE_GPU_TOWER_RAIL.md#fc-chains`), and so does Metal's where its toolchain compiles the half tensor GEMM.
 
 The GEMM sites of the gemma4a and canary chains ride the cm2 f16 feed where the device has the
 cm2 tile family (`vt_cm2_feed`): a site names its tile once (`VtTile` - the cm2 token column, or
@@ -156,7 +156,7 @@ A GEMM record on the l column carries the encode's rows rounded up to 256 (`vt_t
 the scratch's row cap is a multiple of the l column (`tower_cap_rows`, so every plane the scratch
 sizes holds a record's rounded rows), so the l stamp's last column is whole and takes its fast path: a partial column runs its clamped edge path at a third of the
 rate (whisper's 1500-row chunk read q/k/v/o 95 us against 52 at 1536, fc2 357 against 185, on the
-RTX PRO 4500 - `debug-jit`, the whisper parity pass's bullet in `PERF_LEDGER.md`). A record on the
+RTX PRO 4500). A record on the
 s or m column keeps the raw count - those stamps load a partial column unclamped and clamp the
 store - and so does gemma4a's rel record on every column: its 13-row planes are sized to it, and a
 forced l column would read and write past them. The rounded rows past the live count are the same dead rows.

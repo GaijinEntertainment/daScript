@@ -1,10 +1,9 @@
 # dasLLVM architecture - CPU classes and tune under a class
 
 Companion of `ARCHITECTURE.md` (contract: `../../ARCHITECTURE_COMMON.md`); the CPU feature truth and
-the tier gates a class is read through are `ARCHITECTURE_TARGET_FEATURES.md`. Sections 10 and 11
-keep their numbers. Each section is cited by the code that embodies it.
+the tier gates a class is read through are `ARCHITECTURE_TARGET_FEATURES.md`. Each section is cited by the code that embodies it.
 
-## 10. CPU classes and the baseline {#cpu-classes}
+## CPU classes and the baseline {#cpu-classes}
 
 A CPU class is a feature set, never a box model: the set every box of the class carries, spelled
 in LLVM's target-feature names. The classes are the rows of `JIT_CPU_CLASSES`
@@ -61,7 +60,7 @@ passes run under the host's generic machine (`ARCHITECTURE_TARGET_FEATURES.md#wa
 At the runtime of a built artifact the variable is inert for dispatch: the class an exe runs on
 is read from cpuid, never from an environment a build left behind.
 
-## 11. The fat mode - one clone per class, picked from cpuid {#fat-mode}
+## The fat mode - one clone per class, picked from cpuid {#fat-mode}
 
 `DAS_TUNE_MODE=fat` is the third `[tune]` mode (the other two: `skills/tune.md`). It is a
 standalone-artifact mode under a baseline: `stamp_fat` (`daslib/llvm_tune.das`) refuses a build that

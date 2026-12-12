@@ -26,7 +26,7 @@ echo '{"id":2,"method":"add","params":{"a":7,"b":35}}' | daslang server.das
 # -> {"jsonrpc":"2.0","id":2,"result":42}
 ```
 
-A `sec.6` batch - multiple requests + a notification in one message - comes back
+A section 6 batch - multiple requests + a notification in one message - comes back
 as a JSON array of responses, with the notification suppressed:
 
 ```sh
@@ -73,7 +73,7 @@ Server-side:
 Client-side:
 - `make_request(method, params_json, id : int | string)` - outgoing request.
 - `make_notification(method, params_json)` - fire-and-forget.
-- `make_batch(messages)` - wrap N pre-built wires as a sec.6 batch.
+- `make_batch(messages)` - wrap N pre-built wires as a section 6 batch.
 - `parse_response(line)` - server response -> `ParsedResponse {is_success,
   result_json, error_code, error_msg, error_data}`.
-- `parse_response_batch(line)` - same for sec.6 batched responses.
+- `parse_response_batch(line)` - same for section 6 batched responses.

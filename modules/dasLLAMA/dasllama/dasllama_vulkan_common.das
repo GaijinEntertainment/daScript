@@ -56,7 +56,7 @@ let DESKTOP_RESERVE = 2_147_483_648l   // raw-heap leave-behind for the desktop 
 let VRAM_RESERVE = 805_306_368l    // headroom below the queried heap budget when it clamps
                                            // the cap down: the tier's own scratch (~210MB batch
                                            // planes) + eviction slack
-let STAGING_BYTES = 67_108_864l   //! one upload chunk: the pinned staging buffer's cost to the device bring-up grows with its size and a chunk past this one buys no upload rate (PERF_LEDGER.md, the Vulkan TTS seats entry's bring-up split)
+let STAGING_BYTES = 67_108_864l   //! one upload chunk: the pinned staging buffer's cost to the device bring-up grows with its size and a chunk past this one buys no upload rate
 let XQ_BYTES = 1_048_576l          // per-stack activation quants capacity
 let XS_BYTES = 262_144l            // ... their scales
 let Y_BYTES = 1_048_576l           // per-stack output capacity

@@ -70,8 +70,7 @@ the GEMV does. A per-32 table (q51, iq4nl32, q4032, q5032, q20, q10) is the `Blk
 host dequantizes, then scales by the embed scale; the stamp spells the dequant as `mad(q, d, 0)` to keep that order, and an
 AMD compiler folds the embed scale into the block scale all the same (`test_vkd_emb_gather_q8` reads the device equal to
 the folded order at every element there). A model carries the ulp to its logits: on the Radeon 8060S the gemma-4-E2B's
-batched rows sit off a load whose host embeds every row, inside the batched-row bar (`PERF_LEDGER.md`, the entry on the
-token-table gather). Stamped `precise` (NoContraction on every float
+batched rows sit off a load whose host embeds every row, inside the batched-row bar. Stamped `precise` (NoContraction on every float
 result) the device computes the host's order and the same rows are bit for bit - the read that names the cause. The served
 stamp carries no `precise`: its cost is measured on no device, and a cell that holds the device to the host bit for bit
 holds a bar with its control on such a device instead (`vk_rounds_alike` in the kernel cells, `home_rounds_alike` in the

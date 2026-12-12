@@ -258,7 +258,7 @@ def test_holds_routes(t : T?) {
         let what = "annotations over loopback admin hold a model off /api/runs"
         t |> run(what) @(tt : T?) {
             let held = ("[\{\"gguf\":\"gemma-3-1b-it-Q8_0.gguf\",\"engine\":\"das\"," +
-                "\"held\":\"followup_general.md 219\"\}]")
+                "\"held\":\"the row's test is broken\"\}]")
             POST("{base_url}/admin/import-annotations", held) $(resp) {
                 tt |> equal(int(resp.status_code), 200)
                 tt |> equal(json_of(resp)?["holds"] ?? 0, 1)
@@ -675,7 +675,7 @@ def private write_text(path, text : string) {
 }
 
 let private HELD_DOC = ("[\{\"gguf\":\"gemma-3-1b-it-Q8_0.gguf\",\"engine\":\"das\"," +
-    "\"held\":\"followup_general.md 219\"\}]")
+    "\"held\":\"the row's test is broken\"\}]")
 
 [test(description = "the startup import of an official dir applies its annotations.json after the stores, so a held model's rows are off the board")]
 def test_official_dir_imports_its_annotations(t : T?) {

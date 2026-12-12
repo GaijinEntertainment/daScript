@@ -40,7 +40,7 @@ catches source rot (syntax/require breakage, manifest entries pointing at
 missing files) before a commit ships them to the site. It runs per-PR in
 `extended_checks` (linux).
 
-## Tier 2 - the browser leg (`browser/`)
+## The browser leg (`browser/`)
 
 A node + playwright runner that drives the LIVE playground in headless
 Chromium and reports, per sample and per engine, whether the program actually

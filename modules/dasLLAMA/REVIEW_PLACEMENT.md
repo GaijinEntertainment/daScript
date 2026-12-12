@@ -1,11 +1,11 @@
 # dasLLAMA Placement Code Review Checklist
 
-**Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture
-docs: `ARCHITECTURE.md`, `ARCHITECTURE_ENGINE.md`, `ARCHITECTURE_ENGINE_SERVING.md`,
+**Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture docs:
+`ARCHITECTURE.md`, `ARCHITECTURE_ENGINE.md`, `ARCHITECTURE_ENGINE_SERVING.md`,
 `ARCHITECTURE_ENGINE_FORMATS.md`, `ARCHITECTURE_GPU.md`, `ARCHITECTURE_GPU_SHARED_KERNELS.md`,
-`ARCHITECTURE_MEDIA.md`, `ARCHITECTURE_MEDIA_VISION.md`, `ARCHITECTURE_TTS.md`, `ARCHITECTURE_TTS_FRONT_END.md`,
-`ARCHITECTURE_POCKET.md`. Planned work:
-`followup_general.md`, `followup_vulkan.md` for Vulkan, `followup_metal.md` for Metal.
+`ARCHITECTURE_MEDIA.md`, `ARCHITECTURE_MEDIA_VISION.md`, `ARCHITECTURE_TTS.md`,
+`ARCHITECTURE_TTS_FRONT_END.md`, `ARCHITECTURE_POCKET.md`. Planned work: the `followup_<theme>.md` files
+beside this file.
 
 A charter line is a file's line in the companion section that `ARCHITECTURE.md#file-charters` routes
 that file to, or its role row or file bullet in `ARCHITECTURE_GPU.md#gpu-backends`.

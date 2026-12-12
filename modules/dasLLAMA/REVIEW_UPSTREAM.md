@@ -1,8 +1,7 @@
 # dasLLAMA Reference-Build Code Review Checklist
 
-**Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture
-doc: `ARCHITECTURE_MEASUREMENT.md`. Planned work: `followup_metal.md` for the Metal tier,
-`followup_vulkan.md` for the Vulkan tier, `followup_general.md` for everything else.
+**Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture doc:
+`ARCHITECTURE_MEASUREMENT.md`. Planned work: the `followup_<theme>.md` files beside this file.
 
 **These rules bind every checked-in text a diff adds or changes, and that diff's commit message
 and PR body; each rule judges one independent clause - bounded by a period, a semicolon, a colon

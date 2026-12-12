@@ -97,14 +97,15 @@ committed stream against the same tokens stepped, within the routed bar - and th
 sessions' rounds only while their drafts agree, since a routed near-tie flips on the device's bucket order
 and the host sums' rounding run to run. On a box that holds one arm at a time the token step's parity runs
 through files (`harness/parity_dump.das`: the device arm's rows and routing tape dumped, the CPU arm run on
-them in its own process, the two files compared; `PERF_LEDGER.md` holds the out-of-process readings).
+them in its own process, the two files compared).
 The parity cell is `tests/test_gpu_resident_hc.das`'s verify
 cell: one round on the device against the split command's own one-row steps on the same picks
 (`moe_pick_tape_lane`, a lane replay of a rows-form tape) at the split bar, and against the CPU's one-row
 steps at the wide bar - the CPU compare is the parity evidence, the device-vs-device compare a rounding
-control. Measured on the zen2 (`debug-jit`, the Flash-Next round entries in `PERF_LEDGER.md`), the round pays at depth 1 alone on this form - 1.07-1.11x
+control. Measured on the zen2, the round pays at depth 1 alone on this form - 1.07-1.11x
 (21.6 off to 22.0-24.0 on, tok/s) with the Q8_0 head under the expert cache, every deeper row's host sums costing more than its acceptance
-returns - so a server slot arms it at the NextN depth, 1, like any other whole-model slot (`mtp_auto_arms`).
+returns. A server slot arms it like any other whole-model slot (`mtp_auto_arms`), and with no depth set the round
+drafts the discrete home's NextN depth, three (`MTP_DEPTH_NEXTN_DISCRETE`, `ARCHITECTURE_GPU_MTP.md#mtp-depth-knob`).
 
 ### The streams' joint verify: several streams' rows in one command {#hc-verify-groups}
 

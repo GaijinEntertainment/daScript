@@ -160,7 +160,8 @@ def private check_port_bundles(games : array<string>) {
 
 // daspkg names the released card from package_name and emits <name>/<name>.wasm, while
 // the deploy verifies and stages <dir>/<dir>.wasm. The two spellings have to be one.
-// The playground bundle is the desktop game, verbatim (ARCHITECTURE.md sec. 1); a .das
+// The playground bundle is the desktop game, verbatim
+// (ARCHITECTURE.md, "One source, two runtimes"); a .das
 // differing between the trees, missing from either side, is the fork re-forming by hand.
 // Walks every samples dir with a desktop twin, not the deployed list - an undeployed
 // port still drifts; a dir with no twin (a playground-native sample) copies nothing.

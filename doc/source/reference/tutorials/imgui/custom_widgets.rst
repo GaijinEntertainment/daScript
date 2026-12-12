@@ -88,8 +88,8 @@ that pushes the ImGui ID stack and applies any pending focus from
 The drawlist pattern
 ====================
 
-Custom widgets follow the **InvisibleButton + DrawList** pattern from the
-boost design (``API_REWORK.md §4.9``). Sequence:
+Custom widgets follow the **InvisibleButton + DrawList** pattern of the
+boost design. Sequence:
 
 1. ``InvisibleButton(text, sz)`` reserves a hitbox of size ``sz``. This is
    the **registered item** — ``widget_finalize`` reads bbox / hex_id /

@@ -41,7 +41,7 @@ var LINK_WHOLE_LIB = false // when true, standalone exe links against the whole 
 
 // Read by tests-cpp/small/test_jit_emitter_pin.cpp: FNV-1a64 of the emitter sources
 // (normalized to LF; file list in the test)
-let LLVM_JIT_EMITTER_HASH : uint64 = 0x55e73076850ba9e5ul
+let LLVM_JIT_EMITTER_HASH : uint64 = 0x84ce10bd8fab89fcul
 
 def private is_fp_conversion(inst : LLVMOpaqueValue?) : bool {
     let op = LLVMGetInstructionOpcode(inst)
@@ -587,7 +587,7 @@ def private run_split_codegen(prog : Program?; ctx : Context?; funcs : array<Fun
     g_split_parts |> reserve(length(order))
     // empty pipeline = pool skips optimization (the LLVM_ENABLE_OPT_PASS / LLVM_DEBUG_EVERYTHING rail)
     let pipeline = LLVM_ENABLE_OPT_PASS ? opt_pipeline_string(opt_level |> uint, size_level |> uint, sanitize) : ""
-    // obj cache key = env salt + the RUNNING chained fold of module hashes: positional invalidation (ARCHITECTURE_CODEGEN_IDENTITY.md §2.1); probe = file existence on key-named objs
+    // obj cache key: ARCHITECTURE_CODEGEN_IDENTITY.md#split-obj-cache
     var chain = LLVM_JIT_CODEGEN_VERSION
     let env_salt = jit_program_salt(prog, opt_level, size_level, jit_flags.emit_prologue,
         debug_info, target_triple, jit_target.klass, true, use_host_cpu, sanitize)
@@ -1021,7 +1021,7 @@ def public run_jit(prog : Program?; var ctx : Context?; cli_opts : JitCliOptions
             t_irgen = sres.t_irgen
             // the pool interleaves passes and emission, so "optimize" carries the combined
             // optimize + emit-obj + post-opt-verify + partition-teardown wall, and "emit+link"
-            // below is the link+reopen tail only (ARCHITECTURE.md §1.1 split mapping)
+            // below is the link+reopen tail (#jit-timing-contract)
             t_opt = sres.t_optemit
             run.partitions = sres.partitions
             run.cached = sres.cached

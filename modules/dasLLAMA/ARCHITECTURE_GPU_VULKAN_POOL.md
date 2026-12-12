@@ -127,8 +127,8 @@ once a layer. A prompt window's fill stays the host's place under the knob: a wi
 on the same transfer queue, and a DMA fill beside them cost the prompt a fifth. The pool's summary
 line counts the experts the DMA placed. On Qwen3.6-35B with every expert resident the decode harness
 reads 19.8 ms a token against 23.6, the pool serving 97.5% of the picks against 78.7%; on Flash-Next
-56.5 against 62.3 (`lcpp_bench` tg128 under `DASLLAMA_GPU_HOT_DMA=1` against unset, the prefill
-rotation rows of `PERF_LEDGER.md`). The knob is on by default; `=0` keeps the host fill, the before-and-after on real prompts.
+56.5 against 62.3 (`lcpp_bench` tg128 under `DASLLAMA_GPU_HOT_DMA=1` against unset, on the
+RTX 4080). The knob is on by default; `=0` keeps the host fill, the before-and-after on real prompts.
 
 **A miss the fill admits lands for the next step; the step that admitted it sums it on the host.**
 The fill runs before the step's split (`rdec_hot_step`, `rdec_hot_rows_step`) and seats the expert
@@ -139,7 +139,7 @@ clears the marks and flushes the batch (`rdec_hot_land`), whose value the next c
 inherit the ordering; `cud_rdec_hot_dma_flush` records the batch's event on the copy stream and makes the device
 stream wait it), so no command reads a slot a DMA still writes. A same-step landing - the
 chain waiting the batch and summing the fills - lost on the reference box at every share (the token
-step 67.8 ms with the gate alone, 77 / 79 / 86 at shares 0.3 / 0.5 / 0.7; `debug-jit`, the same entry): a decode step's host
+step 67.8 ms with the gate alone, 77 / 79 / 86 at shares 0.3 / 0.5 / 0.7): a decode step's host
 sums carry a per-layer floor the fewer misses do not lower, and the copies sat on the chain's
 critical path. The heat gate keeps the fill to a few experts a token - a miss colder than the
 coldest unpicked slot stays the host's - and `DASLLAMA_GPU_HOT_SHARE` lifts the gate for a share
@@ -147,7 +147,7 @@ of the misses the gate left (`rdec_hot_fill_share`): the warmest first, each int
 unpicked slot (`rdec_hot_victim`), by DMA alone, since a miss the tier cannot copy costs the host
 more to gather and upload than to sum. The share is the pool's working-set policy - the picks of
 a layer that the slots serve without a fill rose from 49% to 61-63% of them under it on the
-reference box (`debug-jit`, the `DASLLAMA_GPU_HOT_SHARE` entry in `PERF_LEDGER.md`) - and the pool's summary line counts the share's experts among the DMA's.
+reference box - and the pool's summary line counts the share's experts among the DMA's.
 
 ### A prompt's window serves the pool's hits and leaves it warm {#pool-window-prefix}
 
@@ -174,8 +174,8 @@ decode's hit chains serve off the host-filled slots. After the join a copied reg
 device took keeps its slot (`rdec_pool_promote`); the hits count as the pool's. The prompt leaves the
 pool holding its hottest experts, so the decode behind it hits at the warm rate from its first token
 (on Qwen3.6-35B the decode's pool hits read 90.7% against 79.0% with the knob off, its host experts
-2.5 ms a token against 6.0 - `lcpp_bench`'s tg128 behind its pp3000, the prefill rotation rows of
-`PERF_LEDGER.md`); a 64-row window on layer 12 serves 414 of 512 rows off 29 hits with
+2.5 ms a token against 6.0 - `lcpp_bench`'s tg128 behind its pp3000, on the
+RTX 4080); a 64-row window on layer 12 serves 414 of 512 rows off 29 hits with
 nothing copied. On a long prompt every expert of a layer is picked, so no slot the window reads is a
 victim and the prefix promotes into free slots alone; the decode step's DMA fill moves the pool from there.
 
@@ -186,7 +186,7 @@ a submit under a fence, and a Flash-Next window places hundreds of experts a lay
 bracket themselves (`rdec_hot_batch`, `upload_batch_open` / `upload_batch_close`): inside the bracket an
 upload that fits lands beside the others in the staging buffer and the close copies every region in one
 command under one fence, a flush mid-bracket where the buffer fills. Unbracketed, the fence round trips
-cost the prompt 3.5x (pp512 415 mapped against 117 staged, same plan; `debug-jit`, the upload-batch entry in `PERF_LEDGER.md`); bracketed, the staged rail reads
+cost the prompt 3.5x (pp512 415 mapped against 117 staged, same plan, on the RTX 5060 Ti); bracketed, the staged rail reads
 419, and a window's placements upload in half the mapped rail's time (2350 experts, 117 ms against 231).
 
 ### Under the decode meet a window claims over the pool {#pool-meet-window}

@@ -119,8 +119,7 @@ profile (`DASLLAMA_GPU_PROF`) pins one fenced submit
 on a discrete GPU, so a chunk gap never bills to a role, and keeps the chunks on an integrated one (`pf_window_overlaps`):
 Qwen3.6-35B's 4096-row window as one submit outlasts the Windows driver's limit on the 8060S, and the device is lost;
 a window records in under a millisecond, so no gap shows in its roles. A tower chain is cut the same way (`rail_block_cut`, a submit and a wait between two blocks on an
-integrated GPU): the gemma-3 vision tower's 27 blocks over 4096 rows as one job lose that device (`PERF_LEDGER.md`, the entry
-on the Radeon 8060S losing the device under one long job, for all three). Chunks go out through `submit_nofence`; the
+integrated GPU): the gemma-3 vision tower's 27 blocks over 4096 rows as one job lose that device. Chunks go out through `submit_nofence`; the
 window's last submit is the `submit_wait` that signals the one fence the caller waits on.
 Ordering between chunks is the hazard rail's: a barrier recorded in chunk N+1 covers the
 writes of chunk N because submission order on one queue spans submits, and the terminal

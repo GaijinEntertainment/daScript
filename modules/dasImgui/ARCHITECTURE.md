@@ -1,6 +1,6 @@
 # dasImgui architecture
 
-## 1. Browser callback routing {#browser-callback-routing}
+## Browser callback routing {#browser-callback-routing}
 
 On Emscripten, ImGui ignores the embedded GLFW scroll callback. Initialization
 installs ImGui's browser callbacks against the persistent `#canvas` selector.
@@ -19,7 +19,7 @@ location even when press/release arrive before the next frame. It does not synth
 additional GLFW cursor callbacks. Installation follows backend initialization and
 real-input re-enabling; backend callback restoration removes the bridge again.
 
-## 2. Touch {#touch}
+## Touch {#touch}
 
 On a touch device (`glfw_is_touch_device`, or `--imgui-touch` after the daslang `--`) the live
 init bakes the font at 17 px instead of 14, sets `IsTouchScreen` (which the snapshot reports),
@@ -38,7 +38,7 @@ function of the finger list, and `imgui_touch_inject` feeds a test's fingers int
 injected fingers persist until the next injection, because a headless host runs thousands of
 frames between two commands.
 
-## 3. Modified Enter shortcuts
+## Modified Enter shortcuts
 
 The pinned ImGui 1.92.6 input editor uses exact modifier shortcuts for Enter.
 `patches/input_routing.cmake` adds Shift+Enter and Shift+KeypadEnter to that routing;
@@ -51,7 +51,7 @@ multiline widget and checks its resulting buffer. The same patch set preserves q
 text-before-mouse ordering so a mouse click cannot redirect an earlier text commit
 into the newly focused editor.
 
-## 4. Browser clipboard
+## Browser clipboard
 
 The GLFW browser platform layer installs its own clipboard callbacks. The native
 clipboard installer leaves them intact on Emscripten, where the desktop clipboard
@@ -144,7 +144,7 @@ the owner, text, caret, text-input focus, published rectangle, drawn overlay, it
 font (`imgui_ime_*`). The headless backend has no window; the same state and overlay
 run there with no GLFW calls.
 
-## 6. A texture reference crosses the native JIT by address {#texture-ref-abi}
+## A texture reference crosses the native JIT by address {#texture-ref-abi}
 
 The native JIT passes a managed struct argument by address. `ImTextureRef` is a managed
 struct, so an ImGui entry point that takes it by value receives a pointer where it expects

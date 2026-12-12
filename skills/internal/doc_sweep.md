@@ -9,7 +9,7 @@ compiles, so they drift (the API moves under them) or are born wrong. `doc/refle
 das2rst output is generated and out of scope; everything hand-written under
 `doc/source/reference/{tutorials,language,utils}` and `doc/source/stdlib/handmade` is in.
 
-## Rule 0 - the checker binary carries the corpus
+## The checker binary carries the corpus
 
 Before any page verdict counts, every module the corpus requires must load in the checker
 binary. The tool probes this itself: companion-sourced requires that fail are a **binary
@@ -90,7 +90,7 @@ RST comment on its own line directly above the block; invisible when rendered.
 
 ## The each-release procedure
 
-1. Full run of doc-verify; it must exit 0 (Rule 0 gates first). Triage any red: GENUINE
+1. Full run of doc-verify; it must exit 0 (the checker-binary rule gates first). Triage any red: GENUINE
    (fix the RST - verify the correct form against the companion and module source, probe
    uncertain syntax before writing it) / MARKER (scaffolding) / HARNESS GAP (fix the tool;
    never mark around a tool defect).

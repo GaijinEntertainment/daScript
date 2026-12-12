@@ -5,7 +5,7 @@ options gc
 require imgui/imgui_harness
 
 // =============================================================================
-// FEATURE: narrative_text — telemetry-bearing text widgets (boost v2 §3.2).
+// FEATURE: narrative_text — telemetry-bearing text widgets.
 // SHOWS:   text / text_unformatted / text_wrapped / text_colored / text_disabled
 //          all auto-emit NarrativeState globals and serialize through to
 //          imgui_snapshot. Each call site shows up under MAIN_WIN/<IDENT> with

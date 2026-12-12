@@ -95,7 +95,7 @@ then browse. Without the service the pages show their unreachable/zero states.
 ## Data
 
 Tables, fact tiles, and the sidecar finder render client-side from the `dasllama-ladder`
-service (`utils/internal/dasllama-ladder/README.md` sec.1.1 lists the routes; 127.0.0.1:8201 behind
+service (`utils/internal/dasllama-ladder/README.md`, *Routes*, lists the routes; 127.0.0.1:8201 behind
 Caddy). The ladder paints from `/api/runs` alone - every run's cells ride its row - and
 pairing is within one submission only (a ratio appears when the methodology's reference
 flavor rode along in the same document). The verbatim `/api/submission/:id` document is the

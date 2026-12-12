@@ -72,7 +72,7 @@ Findings come back P-ranked (P1 highest). Every finding is a hypothesis:
 
 - **Every `make_pr` arc gets a round, trivial or not** - a round is cheap next to one
   missed defect. Each caller states its own launch and harvest points
-  (`make_pr` step 0a3, `review_round` Phase 2); this file owns only the budget.
+  (`make_pr`'s Woodpecker row, `review_round`'s surfacing phase); this file owns only the budget.
 - **Non-trivial arcs get more than one round by default:** after the findings-driven fix
   batch lands, re-run against the new tip sha. Beyond the defaults, a fix batch re-arms
   a round only when it materially rewrote logic; a batch of doc edits, formatting,

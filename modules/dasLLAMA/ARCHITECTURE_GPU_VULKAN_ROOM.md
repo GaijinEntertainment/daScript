@@ -7,7 +7,7 @@ that stand whatever the plan decided, and the two allocation shapes the Windows 
 from under a running model - the priority tag and the mapped memory type - both opt-ins, the
 per-call buffers the mapped type never serves, and the carve-out of an AMD integrated device that the
 weight slabs keep out of (`#vk-carve-out`). A rate in this document is a `benchmarks/lcpp_bench.das` reading
-(`-jit --for-debug-purposes`, `DASLLAMA_IMAGE=0`, `DASLLAMA_GPU=1`, 16 threads) on the zen2 box's RTX 5060 Ti
+(`-jit`, `DASLLAMA_IMAGE=0`, `DASLLAMA_GPU=1`, 16 threads) on the zen2 box's RTX 5060 Ti
 16 GB, driver 616.56, where its sentence names no other box; the carve-out's readings are a Radeon 780M's.
 
 ### The plan's room: the OS's answer, the headroom, the pageable sets {#vk-plan-room}
@@ -54,7 +54,7 @@ the device reads at one bandwidth, so the room is their sum, and a device buffer
 cannot take falls to a host-visible, host-coherent type on a heap that is not device-local
 (`uma_spill_pick` from `make_device_buf`, the spill said once) - a device-local type that is also
 host-visible sits on the heap that just refused. The device-init line prints the room taken: on the zen4
-box's Radeon 760M (RADV, subgroup 32 pinned), `benchmarks/lcpp_bench.das --for-debug-purposes -p 512 -n 128`
+box's Radeon 760M (RADV, subgroup 32 pinned), `benchmarks/lcpp_bench.das -p 512 -n 128`
 on `Qwen3.6-35B-A3B-MTP-UD-Q4_K_M.gguf` under `DASLLAMA_GPU=1 DASLLAMA_IMAGE=0` (`-jit`, the box's mint,
 `DAS_TUNE_POLICY` and `DASLLAMA_COOPMAT` unset) read `device heap budget 22459 MB, weight cap 20376 MB` off
 the one device-local heap, its plan `weights 21615 MB ... does not fit` and the window profile `31 host
@@ -88,7 +88,7 @@ the driver migrates on the device's first touch, and under pressure the manager 
 shadow in system memory and leaves it there, with no error. The pressure arrives with the
 host-experts form, whose pinned expert mirrors the adapter maps beside the planes: gemma-4
 26B-A4B Q8_0 at a 12.2 GB plan (22 host layers, 17 GB of host buffers mapped) held 7.9 GB
-dedicated with 4.3 GB of ReBAR-typed planes demoted and decoded at 8.1 tok/s (`debug-jit`, the ReBAR entry in `PERF_LEDGER.md`), a 95 ms wait a
+dedicated with 4.3 GB of ReBAR-typed planes demoted and decoded at 8.1 tok/s (the RTX 5060 Ti), a 95 ms wait a
 token on an idle device; the same plan on plain device-local memory held every plane and
 decoded at 32.7 (pp64 141 against 243), and the 35B-A3B UD-IQ3_XXS at a 12.8 GB plan went
 the same way (4.1 GB demoted, 38.4 against 71.1; pp64 150 against 473). The UD-IQ4_XS and
@@ -141,8 +141,7 @@ carve-out while one fits and in system memory after. Which buffer lands there fo
 sizes allocated ahead of it, so the same model decodes at one rate at one context size and
 another at the next. On the Radeon 780M a weight slab that lands there reads at about half the rate
 of the same slab in system memory, while the small buffers a step writes and reads (the scratch
-planes, a K/V side) run no slower there, and a drafter's rounds run a little faster with them in it
-(`PERF_LEDGER.md`, the entry on an AMD integrated device's carve-out).
+planes, a K/V side) run no slower there, and a drafter's rounds run a little faster with them in it.
 
 So the arena's slabs alone leave it: on the device `carve_out_rule` names, a weight slab takes the
 host heap's memory type (`uma_spill_type`, the type an integrated device's spilled buffers take),

@@ -1,12 +1,12 @@
 # dasLLVM Architecture - codegen identity and the DLL cache
 
-Companion of `ARCHITECTURE.md` (sec.2 routes here). Contract: `ARCHITECTURE_COMMON.md` (repo
-root). Section 2 keeps its number from the parent.
+Companion of `ARCHITECTURE.md` (its codegen identity section routes here). Contract:
+`ARCHITECTURE_COMMON.md` (repo root).
 
-## 2. Codegen identity - the DLL cache
+## Codegen identity - the DLL cache
 
 Jit DLLs are content-addressed: `jit_dll_basename` (`llvm_jit_plan.das`) folds the candidate
-set's per-function AOT hashes (`ARCHITECTURE_JIT_ENTRY.md` sec.2), the JIT-only inputs
+set's per-function AOT hashes (`ARCHITECTURE_JIT_ENTRY.md`, the section "The key folds the candidate set"), the JIT-only inputs
 `fold_jit_only_inputs` collects (`ARCHITECTURE_JIT_ENTRY.md#hint-folds`), `LLVM_JIT_CODEGEN_VERSION`,
 and `jit_env_salt`'s build and host inputs - the opt/size levels, prologue and debug-info flags,
 the target triple and the rest - same inputs, same filename, cache hit. AST-level changes therefore self-invalidate through the function hashes;
@@ -23,7 +23,7 @@ phase binds (`DllExternResolver`, `generate_llvm_code`, `instrument_jit`). A pin
 bypasses the content-addressed name entirely; its probe compares function hashes only, which is why
 the summary line asserts the opt-level tag only when the tier is actually known.
 
-### 2.1 The split obj cache - positional invalidation {#split-obj-cache}
+### The split obj cache - positional invalidation {#split-obj-cache}
 
 Under `--jit-split-modules`, each per-module partition object is content-addressed too
 (`--jit-obj-cache`, on by default under split): its key is the running fold of every module

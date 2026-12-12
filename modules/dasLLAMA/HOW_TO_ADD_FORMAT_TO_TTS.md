@@ -15,7 +15,7 @@ A format the engine's kernels do not take yet - a `KqFmt` member with no row cor
 backends - is `HOW_TO_ADD_A_FORMAT.md`'s work first; this document starts where the kernel entry
 takes the format as an argument.
 
-## 0. Decide the group's shape before touching code
+## Decide the group's shape before touching code
 
 Answer these from the model's assembly and the group's tensors; the answers are the first lines
 of the PR body. The recipe and what each group's pick rests on are
@@ -23,7 +23,7 @@ of the PR body. The recipe and what each group's pick rests on are
 
 1. **The group and the kernel form that reads it.** A dense forward rows conv, a transposed rows
    conv, a channel-major conv, a rows linear, a vector linear (one GEMV a call), an LSTM
-   direction, or a lookup table. Each form has one quant layout (step 2), and a group whose form
+   direction, or a lookup table. Each form has one quant layout (*Mint the quant matrix and read it*), and a group whose form
    has none yet needs the form before the format.
 2. **Whether the group reads or writes the signal.** A conv whose input or output is the audio
    itself - the generator's noise convs, `conv_post`, the Pocket codec's convs - stays unquantized:
@@ -36,9 +36,9 @@ of the PR body. The recipe and what each group's pick rests on are
    and the mint reports how many of the group's weights minted as asked.
 4. **Where the bytes come from.** A StyleTTS2 carrier mints from the f32 GGUF, so its published
    file does not change. A Pocket file stores the format: the converter and the reader change
-   together (step 7).
+   together (*A file that stores the format*).
 
-## 1. Give the leaf its planes
+## Give the leaf its planes
 
 Files: `dasllama/dasllama_tts_blocks.das` (the leaf structs), and the family carrier where a
 group's weights sit outside a leaf (a voice table).
@@ -63,7 +63,7 @@ leaf's prepare, on the unpinned lane, where `active_rows_f32` is false
   images under the models directory while iterating, and bump `IMAGE_VERSION` where the change
   ships with no shape change beside it.
 
-## 2. Mint the quant matrix and read it
+## Mint the quant matrix and read it
 
 Files: `dasllama/dasllama_tts_blocks.das`, `dasllama/dasllama_convert.das`,
 `tests/test_tts_blocks.das`, `tests/test_gguf_quant.das`.
@@ -90,7 +90,7 @@ its argument; a one-row call takes the GEMV entry.
   form against its channel-major twin at the dot-envelope bar, and bit equality at one lane and at
   many on both split axes (`ARCHITECTURE_TTS.md#tts-two-layouts`).
 
-## 3. Name the group in the recipe
+## Name the group in the recipe
 
 Files: `dasllama/dasllama_styletts2.das`, `tests/test_model_image.das`.
 
@@ -101,12 +101,12 @@ recipe with every K-quant group at Q8_0 on the q8 lane, the pin's where
 `stage_fmt`, mints the form where the leaf is eligible, and calls `stage_note` so the stage's
 report counts it.
 
-- Keep the group's entry in `st2_recipe_default` at the format it serves today until step 5 has a
-  number: the recipe is what every recipe-lane load mints and the converter's `--recipe` bakes.
+- Keep the group's entry in `st2_recipe_default` at the format it serves today until *Measure, then
+  set the default* has a number: the recipe is what every recipe-lane load mints and the converter's `--recipe` bakes.
 - A channel-major conv takes a quant matrix only where its group is admitted by name in
   `read_conv`: the other channel-major convs read a pitch or energy curve or the signal.
 
-## 4. Let the GPU seats read the form
+## Let the GPU seats read the form
 
 Files: `dasllama/dasllama_tts_slab.das` (the writer), `dasllama/dasllama_tts_blocks.das`
 (`conv1d_weight_row`, `q8_matrix_row`), `dasllama/dasllama_tower_tts.das` (the driver every GPU home seats:
@@ -149,13 +149,13 @@ A new form adds, on every home that serves the group:
   dispatch over such rows (`tts_home_stats(dev).widened`), and the stored-format cells hold that
   count exact, so a leaf widened by mistake reds them.
 - A form the check refuses sends the whole carrier to the CPU chain with no error, at several
-  times the seat's real-time factor (`PERF_LEDGER.md`'s "TTS weight formats" entry): read the
+  times the seat's real-time factor: read the
   factor after every change to a leaf, and give the lane a form in `tests/_tts_parity.das` - its name
   in `styletts2_lane_forms`, its in-memory mints in `styletts2_form` (the lane's CPU image and its `@dev` form), its
   bar in `parity_case`, the decode seat's legs (`tts_parity_legs`): the one gate that compares the seat's read of the
   form against the CPU chain.
 
-## 5. Measure, then set the default
+## Measure, then set the default
 
 Files: `harness/tts_rig.py`, `harness/tts_synth.das`, `dasllama/dasllama_styletts2.das`,
 `ARCHITECTURE_TTS.md`.
@@ -182,10 +182,9 @@ folder carries its lane, so the two never share one:
   real from about 0.02, and Russian voices show a cost English hides.
 
 The pick is the smallest format that scores with the reference on every voice. Set it in
-`st2_recipe_default`, state it in `ARCHITECTURE_TTS_FORMATS.md#tts-recipe`, and record the scores, the
-image's size and the CPU chain's factor in `PERF_LEDGER.md`.
+`st2_recipe_default` and state it in `ARCHITECTURE_TTS_FORMATS.md#tts-recipe`.
 
-## 6. Hold the image
+## Hold the image
 
 Files: `tests/test_model_image.das`, `tests/run.das`, `utils/dasllama-convert/`.
 
@@ -198,7 +197,7 @@ recipe cell, and the pin's to the pin cell.
   lane; a new lane tag is one line in the converter's TTS arm and a cell in
   `utils/dasllama-convert/test_convert.das`.
 
-## 7. A file that stores the format
+## A file that stores the format
 
 Files: `harness/convert_pocket.py`, `dasllama/dasllama_pocket.das`, `tests/test_tts_pocket.das`,
 `dasllama/dasllama_styletts2.das`, `dasllama/dasllama_gguf.das`, `dasllama/dasllama_convert.das`,
@@ -223,7 +222,7 @@ the two together, and compare the one file against itself across its lanes
   and sha256 in the model card, the catalog and every example manifest pinning it; one that adds
   a key leaves the published file at its pinned bytes (`REVIEW_TTS.md`).
 
-## 8. Prove it end to end
+## Prove it end to end
 
 The gates, in the order they run; the rig is the one that hears the lane
 (`ARCHITECTURE_TTS.md#tts-rig-scoring`):

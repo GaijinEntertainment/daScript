@@ -233,15 +233,15 @@ def test_hostile_records(t : T?) {
     }
 }
 
-[test(description = "The record validator accepts a ledger-row held string and rejects a numeric held and one past 1024 characters, naming the .held path in both errors")]
+[test(description = "The record validator accepts a held reason string and rejects a numeric held and one past 1024 characters, naming the .held path in both errors")]
 def test_held_bound(t : T?) {
     t |> run("the held annotation is a bounded string") @(t : T?) {
         var r1 <- make_das_run()
-        r1.held = "followup_general.md 219"
+        r1.held = "the row's test is broken"
         var runs1 : array<BenchRun>
         runs1 |> emplace(r1)
         var e1 : array<string>
-        t |> success(validate_record_store(write_store(runs1), e1), "a ledger-row hold passes (the control)")
+        t |> success(validate_record_store(write_store(runs1), e1), "a reason string passes (the control)")
         delete e1
         var r2 <- make_das_run()
         r2.held = "HELD_PLACEHOLDER"

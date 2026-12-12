@@ -29,7 +29,7 @@ fewer) into the split-k planes and their reduce: the gate is eight workgroups at
 latency is its 48 k steps in a row, and the window pays that latency, not the throughput (the
 E2B gate one dispatch at a time 53.8 us whole, 17.0 split six ways).
 On the RTX PRO 4500 (driver 580.159.04, `./bin/daslang -jit modules/dasLLAMA/harness/vk_gemm_probe.das -- plef32`
-at ad39b47963, each figure an arm's best round, `PERF_LEDGER.md`) the scalar tile reads 3.1 TFLOP/s at both E2B
+at ad39b47963, each figure an arm's best round) the scalar tile reads 3.1 TFLOP/s at both E2B
 shapes and the staged tile 75-80. `DASLLAMA_VK_PLE_F32_TILE=0`
 holds the scalar tile, the same-build A/B.
 
@@ -42,7 +42,7 @@ modules/dasLLAMA/harness/vk_gemm_probe.das -- kqst:<fmt>` at ad39b47963, the sam
 128-token column and its two staging arrays give up the l column's reach, which the decode's
 cost on the scalar arm does not buy back. A window off the l column (the gate at 500 rows) turns
 the order: the l stamp takes its edge path, and the staged tile reads 2-11% under the m stamp
-there (`followup_vulkan.md` row 149).
+there on the RTX PRO 4500.
 
 ### The routed block's pieces ride int8 tiles where the served set names their column {#khr-int8-tiles}
 
@@ -55,8 +55,7 @@ dispatches it with the push constants and the workgroup count of its f16 tile
 reads a gathered f16 image of the rows; the int8 tile stages the block's codes as they are and reads a megabyte of int8
 rows, and on a device whose tiles are bound by what they load that is the faster form: on the Radeon 8060S the 35B's gate
 and up plane (Q4_K, 512 rows by K 2048, the window's routed buckets) and its down plane (Q5_K, 2048 rows by K 512) each
-take less time on the int8 tile than on the f16 tile (`PERF_LEDGER.md`, the entry on the routed block's int8 tiles
-against its f16 tiles, which holds every device reading of this section; the probe's arm is `moeq`).
+take less time on the int8 tile than on the f16 tile (the probe's arm is `moeq`).
 
 - **The feed** (`MmqFeedT`, one lane a row's 32-block) writes the block's 32 int8 - `round(x * 127 / max |x|)` - and two
   floats beside them: the block's scale, `max |x| / 127`, and the scale times the sum of the quants. `mmq_feed_cls` reads

@@ -8,8 +8,8 @@
 #include "need_dasIMGUI.h"
 #include "aot_dasIMGUI.h"
 
-// Cherry-picked from imgui_internal.h per master plan §3 — the public-API
-// stance allows internal symbols when "a real use case bumps into them."
+// Cherry-picked from imgui_internal.h: the public-API stance allows internal symbols
+// when a real use case bumps into them.
 // Phase 2: io.active_widget needs ImGui::GetActiveID().
 // Phase 7: DockBuilder API needed for programmatic initial dock layouts in
 // the boost dockspace/dock_window wrappers (widgets/imgui_docking_builtin.das).

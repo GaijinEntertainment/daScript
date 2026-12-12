@@ -72,7 +72,7 @@ It does NOT consume completion - that whole surface is out of scope.
 
 ## Waves
 
-### Wave 0 - consumer-end probe (position 0)
+### Consumer-end probe
 
 Throwaway supervisor: framing + `initialize` + a hardcoded diagnostic on every
 didOpen/didChange. Wire via the manifest, drive a live Claude Code session, answer
@@ -87,7 +87,7 @@ empirically:
 5. `command` resolution: `python3` on PATH ok on all three OSes? Windows spelling?
 6. What CC's `maxRestarts` does on supervisor death (cold reconnect vs replay).
 
-Deliverable: probe notes in this file; wave 1 scope locked by answers, not docs.
+Deliverable: probe notes in this file; the diagnostics MVP's scope locked by answers, not docs.
 
 #### Probe results (2026-07-01, CC v2.1.198, a throwaway plugin + headless `claude -p --plugin-dir`)
 
@@ -112,21 +112,21 @@ Deliverable: probe notes in this file; wave 1 scope locked by answers, not docs.
    the server also gets `CLAUDE_PROJECT_DIR`, `CLAUDE_PLUGIN_ROOT`, `CLAUDE_PLUGIN_DATA`;
    cwd = project dir. Headless `-p` sessions load the plugin - no interactive session
    needed for development.
-6. **maxRestarts semantics**: answered in the wave-1 kill probe - CC v2.1.198 does
+6. **maxRestarts semantics**: answered in the diagnostics MVP's kill probe - CC v2.1.198 does
    NOT restart a dead LSP server mid-session (killed the supervisor, then edited a
    compile error in: one `startup` in the log, no respawn, no diagnostics ever again,
    no signal to the model). Supervisor death is silent until the session restarts -
    so the supervisor must never die: `handle()` is exception-guarded, and subtool
    crashes are already isolated in the child process.
 
-Wave-1 injection facts (beyond wave 0): diagnostics attach to whichever tool result
+Diagnostics-MVP injection facts (beyond the probe's): diagnostics attach to whichever tool result
 comes next - any tool (a lint publish landed on a `Bash` result). Injection is
 delta-based: the block is titled "new diagnostic issues", each publish injects once,
 and repeating an identical publish set does not re-inject on later tool calls.
 Severity rendering: 1 -> `no`, 2 -> `[!]`, 3 -> `[i]` (Information DOES render); the
 `code` field renders as a `[CODE]` suffix, `source` as `(source)`.
 
-### Wave 1 - diagnostics MVP
+### Diagnostics MVP
 
 **Status: COMPLETE, proven live** - the endpoint (now `utils/watchdog/lsp_front.das`) + `subtools/validate.das`
 + `plugin/.claude-plugin/plugin.json`. A headless CC session with the plugin gets real
@@ -136,7 +136,7 @@ edit - a publish that lands after the model's final message has nowhere to injec
 latency matters. Debounce is 0.1 s (CC sends exactly one didChange per Edit call - no
 keystroke bursts exist in this client).
 
-- Supervisor: lifecycle, doc sync per wave-0 findings, 0.1 s debounce,
+- Supervisor: lifecycle, doc sync per the probe's findings, 0.1 s debounce,
   kill-stale-validate, config via `initializationOptions` (project `.das_project`,
   `project_root`, `load_module` list, exe override) mapped onto subtool argv exactly
   like `build_subtool_argv`.
@@ -158,7 +158,7 @@ keystroke bursts exist in this client).
   Cost: ~0.3 s spawn+compile for a small file (the lint modules' own compile,
   up from ~70 ms core-only) - still well inside the next-tool-result window.
 
-### Wave 2 - navigation
+### Navigation
 
 **Status: COMPLETE, proven live** - `definition`, `hover`, `documentSymbol`,
 `references`, `workspaceSymbol`, all five driven end-to-end through a headless
@@ -188,19 +188,19 @@ Shape:
 [key] **Coordinate convention (probed + lexer-verified)**: daslang `LineInfo`
 columns are **0-based byte offsets** (`das_yycolumn = 0` at line start,
 `last_column = column + yyleng`, end-exclusive - ds2_lexer.lpp); lines are
-1-based. Wave 1 assumed 1-based columns, so every published character was one
+1-based. The diagnostics MVP assumed 1-based columns, so every published character was one
 LEFT of the token; fixed in `lsp_common::make_position`/`utf16_units_in`, and
 the fix flows to diagnostics too (live-verified: LINT003 [!] rendered at the
 exact `var p` column). Note `Function.at` points at the NAME token (not `def`);
 `Structure.at` sits one column left of the name (cosmetic only).
 
-Wave-2 wire facts (CC v2.1.198): CC sends `initialized` (notification - ignore);
+Navigation wire facts (CC v2.1.198): CC sends `initialized` (notification - ignore);
 the LSP tool sends `didOpen` for files it navigates (geometry.das got one before
 its documentSymbol), so nav also triggers validate publishes; an Edit's first
 touch is still `didOpen` with post-edit text; the model passes 1-based positions
 and CC converts to 0-based LSP before they reach the server.
 
-### Wave 3 - hardening
+### Hardening
 
 **Status: COMPLETE.**
 
@@ -229,7 +229,7 @@ and CC converts to 0-based LSP before they reach the server.
   (`${CLAUDE_PLUGIN_ROOT}`-relative args; only the `python3` spelling can
   need a local edit on Windows).
 
-### Wave 4 - dogfooding: session adoption + call hierarchy / implementation
+### Dogfooding: session adoption + call hierarchy / implementation
 
 **Status: COMPLETE, proven live** - checked-in plugin manifest (headless
 session with NO `--plugin-dir` gets diagnostics), call hierarchy + implementation
@@ -254,7 +254,7 @@ Use the LSP to build the LSP: adopt it in this repo's Claude Code
 sessions first, then develop the new ops with live diagnostics on.
 
 1. **Session adoption** - make repo sessions load the plugin without
-   `--plugin-dir`. Wave-0 finding: CC has no plugin-less LSP path; the
+   `--plugin-dir`. The probe's finding: CC has no plugin-less LSP path; the
    checked-in vehicle is a `.claude/`-side plugin manifest (probe
    suggested `.claude/skills/daslang-lsp/.claude-plugin/plugin.json`,
    loads on workspace trust). Verify empirically: commit the manifest,
@@ -264,7 +264,7 @@ sessions first, then develop the new ops with live diagnostics on.
    also passed.
 2. **Call hierarchy** - `textDocument/prepareCallHierarchy` ->
    `callHierarchy/incomingCalls` / `outgoingCalls` (CC consumes all
-   three per the wave-0 probe). das side in nav.das: prepare =
+   three per the consumer-end probe). das side in nav.das: prepare =
    identify-function-at-cursor -> CallHierarchyItem; incoming = walk all
    program functions for calls to the target (RefVisitor precedent);
    outgoing = walk the target body's ExprCall/ExprCallFunc/ExprInvoke.
@@ -277,7 +277,7 @@ sessions first, then develop the new ops with live diagnostics on.
 4. Extend `tests/lsp/uncategorized.das` + live-verify in a headless
    CC session, as before.
 
-PR for the whole branch AFTER wave 4 (single preflight + CI round).
+PR for the whole branch AFTER the dogfooding wave (single preflight + CI round).
 
 #### Session adoption - PROVEN (2026-07-02, CC v2.1.198); the checked-in manifest since removed, the plugin opt-in by `--plugin-dir`
 

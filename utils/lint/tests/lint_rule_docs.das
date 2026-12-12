@@ -9,8 +9,8 @@ require daslib/strings_boost
 require daslib/fio
 require _lint_cli
 
-// LINT025, LINT027, LINT032 and LINT033 are FOLDER rules the runner
-// enforces with its own
+// LINT025, LINT027, LINT032, LINT033 and LINT036 are FOLDER rules the
+// runner enforces with its own
 // tree walk, not a compile pass, so each is driven through the CLI
 // over a planted tree.
 //
@@ -23,7 +23,8 @@ require _lint_cli
 // documents in all. names tree: a checklist and an architecture doc
 // citing live and dead
 // paths and cells, beside a sibling folder holding a bare-basename
-// target.
+// target. numbers tree: a nested plain .md carrying every numbered
+// heading and cite-by-number shape, a line each, beside the controls.
 
 var private _tmp_dir : string
 var private _tmp_dir_inited = false
@@ -451,5 +452,154 @@ def test_rule_doc_names(t : T?) {
         run_lint_roots(["--enable", "LINT033"], [root], out)
         t |> equal(count(out, "LINT033"), 7, "the names pass runs alone - with one scan root the far basename is dead too\n{out}")
         t |> equal(count(out, "LINT032"), 0, "the positional pass stays off\n{out}")
+    }
+}
+
+
+let private NUMBERED_HEADINGS <- ["## 3. Mint", "### 4) Run", "## 12b. Twelve",
+    "### 2.1 The reader",
+    "## 1.2.3 Deep", "## 0.6.1 - Fixes", "## Step 4: Run", "## Phase 2 - Load",
+    "## Stage 1 kernels",
+    "## Part 3", "#### Section 5 tail", "###### Chapter 7 wrap", "##\t5. Tabbed"]
+
+let private NUMBER_CITES <- ["See sec.4 for the walk.", "See Sec. 12 for the rest.",
+    "See \xC2\xA7 3 and on.",
+    "Per \xC2\xA74 it holds.", "The `X.md` row 12 holds it.", "Tracked as followup.md #34 today.",
+    "Per `HOW_TO.md`, step 3 mints it.", "Per X.md's item 4 it ships.",
+    "Both `A.md` rows 3 and B.md items 7 moved.",
+    "The C.md section 2, D.md rule 5 and E.md entry 9 too."]
+
+let private NUMBER_CONTROLS = ("# Controls\n\n"
+    + "1. An ordered list item\n"
+    + "2) Another one\n\n"
+    + "## 3 ways to mint\n"
+    + "## 2026 roadmap\n"
+    + "## 64-bit lengths\n"
+    + "## Stage 2D textures\n"
+    + "## Section names\n\n"
+    + "Row 0 of the verify holds the seed; step 3 of the scan reads token 144.\n"
+    + "README.md lists 3 rows.\n"
+    + "Inline code is data: `sec.4`, `X.md row 12`, `followup.md #34`.\n"
+    + "Longer runs too: ``X.md row 12`` and `` `X.md` row 12 ``.\n\n"
+    + "    ## 3. Mint\n\n"
+    + "```\n## 3. Mint\nSee sec.4 and `X.md` row 12.\n```\n\n"
+    + "~~~\n## 3. Mint\nSee sec.4 and `X.md` row 12.\n~~~\n\n"
+    + "````\n```\n## 3. Mint\nSee sec.4 and `X.md` row 12.\n````\n")
+
+let private INLINE_RUN_LINE = "```` `X.md` row 12 ```` is inline code, not a fence."
+let private PAST_INLINE_RUN = "See sec.9 past it."
+let private CITE_FINDING = "LINT036: cites a section, a row or an item by number"
+
+
+// heading i lands on line i + 2, cite i on line
+// length(NUMBERED_HEADINGS) + i + 2, then the
+// inline run and the cite past it
+def private numbered_doc() : string {
+    return build_string() $(var w) {
+        w |> write("# Numbered\n")
+        for (line in NUMBERED_HEADINGS) {
+            w |> write("{line}\n")
+        }
+        for (line in NUMBER_CITES) {
+            w |> write("{line}\n")
+        }
+        w |> write("{INLINE_RUN_LINE}\n{PAST_INLINE_RUN}\n")
+    }
+}
+
+
+def private numbered_finding_count() : int => length(NUMBERED_HEADINGS) + length(NUMBER_CITES) + 1
+
+
+def private build_numbers_tree() : string {
+    let root = path_join(tmp_root("numbers"), "tree")
+    let nested = path_join(root, "nested")
+    let hidden = path_join(root, "_gen")
+    mkdir_rec(nested)
+    mkdir_rec(hidden)
+    plant(root, "ok.das", "options gen2\n\n[export]\ndef main \{\n    print(\"ok\\n\")\n\}\n")
+    plant(nested, "notes.md", numbered_doc())
+    plant(root, "controls.md", NUMBER_CONTROLS)
+    plant(root, "CHANGELIST.md", "# Changes\n\n## 0.6.1 - Fixes\n\n## 1.2 Release\n")
+    plant(hidden, "skipped.md", "## 3. Mint\n")
+    return root
+}
+
+
+[test(description = "LINT036 reports a numbered heading and a cite by number in any .md, once a line at its line number, and stays silent on lists, changelog versions, unit numbers, undocumented numbers, fenced blocks, inline code and skipped folders", timeout = 1200)]
+def test_doc_numbers(t : T?) {
+    t |> run("every numbered heading and cite-by-number shape fires once, at its line") @(t : T?) {
+        let root = build_numbers_tree()
+        var out : string
+        let rc = run_lint(root, out)
+        for (line, i in NUMBERED_HEADINGS, count()) {
+            t |> success(find(out, "notes.md:{i + 2}: LINT036: heading carries a number") >= 0,
+                "`{line}` fires at its line\n{out}")
+        }
+        let first_cite = length(NUMBERED_HEADINGS) + 2
+        for (line, i in NUMBER_CITES, count()) {
+            t |> success(find(out, "notes.md:{first_cite + i}: {CITE_FINDING}") >= 0,
+                "`{line}` fires at its line\n{out}")
+        }
+        let inline_run = first_cite + length(NUMBER_CITES)
+        t |> success(find(out, "notes.md:{inline_run}: ") < 0,
+            "`{INLINE_RUN_LINE}` is silent\n{out}")
+        t |> success(find(out, "notes.md:{inline_run + 1}: {CITE_FINDING}") >= 0,
+            "`{PAST_INLINE_RUN}` fires: an inline run of four backticks opens no fence\n{out}")
+        t |> equal(count_of(out, "LINT036"), numbered_finding_count(),
+            "one finding a line, two cites on one line included\n{out}")
+        t |> equal(rc, 2, "a finding sets the issue exit code\n{out}")
+    }
+    t |> run("the controls are silent") @(t : T?) {
+        let root = build_numbers_tree()
+        var out : string
+        run_lint(root, out)
+        t |> success(find(out, "controls.md") < 0,
+            "lists, unit numbers, undocumented numbers, indented code, fences and inline code " +
+            "of any backtick run are not cites or headings\n{out}")
+        t |> success(find(out, "CHANGELIST.md") < 0,
+            "a changelog's version headings are names\n{out}")
+        t |> success(find(out, "skipped.md") < 0,
+            "the walk prunes _-prefixed dirs like the das scan\n{out}")
+    }
+}
+
+
+[test(description = "LINT036 obeys --enable and --disable like the other folder rules, and --exclude of one document", timeout = 1200)]
+def test_doc_numbers_modes(t : T?) {
+    t |> run("--enable LINT036 alone arms the walk") @(t : T?) {
+        let root = build_numbers_tree()
+        var out : string
+        let rc = run_lint_argv(["--enable", "LINT036"], root, out)
+        t |> equal(count_of(out, "LINT036"), numbered_finding_count(),
+            "the numbers pass runs with every other folder rule whitelisted off\n{out}")
+        t |> equal(rc, 2, "a finding sets the issue exit code\n{out}")
+    }
+    t |> run("--disable LINT036 silences the pass") @(t : T?) {
+        let root = build_numbers_tree()
+        var out : string
+        let rc = run_lint_argv(["--disable", "LINT036"], root, out)
+        t |> equal(count_of(out, "LINT036"), 0, "the disabled rule reports nothing\n{out}")
+        t |> equal(rc, 0, "and the run is clean\n{out}")
+    }
+    t |> run("--enable whitelist mode silences an unlisted LINT036") @(t : T?) {
+        let root = build_numbers_tree()
+        var out : string
+        run_lint_argv(["--enable", "LINT001"], root, out)
+        t |> equal(count_of(out, "LINT036"), 0,
+            "whitelist mode without LINT036 reports nothing\n{out}")
+    }
+    t |> run("--exclude of one document leaves its siblings reported") @(t : T?) {
+        let root = build_numbers_tree()
+        let nested = path_join(root, "nested")
+        plant(nested, "more.md", "## 3. Mint\n")
+        var out : string
+        run_lint_argv(["--enable", "LINT036"], root, out)
+        t |> equal(count_of(out, "LINT036"), numbered_finding_count() + 1,
+            "the document is reported while the walk holds it\n{out}")
+        run_lint_argv(["--enable", "LINT036", "--exclude", path_join(nested, "more.md")], root, out)
+        t |> success(find(out, "more.md") < 0, "the excluded document reports nothing\n{out}")
+        t |> equal(count_of(out, "LINT036"), numbered_finding_count(),
+            "its siblings are still reported\n{out}")
     }
 }

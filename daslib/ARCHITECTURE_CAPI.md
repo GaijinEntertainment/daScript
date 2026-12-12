@@ -1,10 +1,10 @@
 # daslib architecture notes - the generated C API
 
-Companion to `ARCHITECTURE.md` in this folder; section numbers are unique across the family.
+Companion to `ARCHITECTURE.md` in this folder.
 The header this section describes is the one BOTH backends write: `aot_standalone` for a
 standalone context, `inject_lib` for `daslang -lib`.
 
-## 30. c_api_header
+## c_api_header
 
 - **One module writes every generated header, and one module owns the C declarations in it.** The
   C declarations come first; the C++ half (`CppApi`) follows under `#ifdef __cplusplus`, and both

@@ -1,6 +1,6 @@
 # OpenGL module architecture
 
-## 1. Binding cache ownership {#binding-cache}
+## Binding cache ownership {#binding-cache}
 
 Generated shader binders route loose uniforms through `glUniformBound`. Outside an
 owned interval, it resolves the location and uploads every call. Inside an owned
@@ -22,7 +22,7 @@ element-buffer knowledge.
 
 Generic vertex attribute values are context state rather than VAO state.
 
-## 2. Direct state access opt-in {#dsa}
+## Direct state access opt-in {#dsa}
 
 `opengl_boost` drives GL through bind-then-edit calls by default. `try_use_dsa` switches the
 helpers that create or fill objects - storage buffers, textures, std140 uniform buffers - to

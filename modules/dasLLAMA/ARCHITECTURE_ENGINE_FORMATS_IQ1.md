@@ -72,8 +72,7 @@ reference body): a row's blocks through the row-major body's own block decode le
 in the prefill pass. The decoded form is working memory; the planes keep the disk bytes. The planes
 stay in disk order because the GEMV reads them there: the GEMV slots and the grp GEMV companion are the
 row-major body (`iq1sq8_rm_gemv_gen`, `iq1mq8_rm_gemv_gen`, `rm_kq_emit`), which decodes a row's blocks
-straight into its dot. Read off a grp interleave the same body loses up to 40% at one lane on rizen (the dated
-`PERF_LEDGER.md` entry on the iq1s and iq1m grp tile) - a row's
+straight into its dot. Read off a grp interleave the same body loses up to 40% at one lane on rizen's Zen 5 cores - a row's
 48 bytes a superblock spread over twelve cache lines - and a panel gathered a superblock costs more
 than the decode the dot runs on. The reference rows, GEMV and tile alike, are the panel's
 dot under the `d` eighth (`grid1_grp_row_dot`), so the gates hold the reference tile to the reference
@@ -99,7 +98,7 @@ buffer at `KQ_GRID_IQ1` into workgroup memory (`GRID`), the batch tile and the c
 (`iq1s_grid_word`), and every kernel takes an entry's codes off its 16-bit half. On the RTX 5060 Ti that stage is level
 with or ahead of the grid read off its buffer, of the reference's nibble form (an entry a word, `grid1_nibbles`) expanded
 into 8 KB of workgroup memory - which leads at 14336 x 4096 and trails at the 1B's rows, its stage paid a workgroup - and
-of 8, 16 or 32 lanes a row on both homes (`PERF_LEDGER.md`, the iq1s and iq1m entry); those forms stay template constants
+of 8, 16 or 32 lanes a row on both homes; those forms stay template constants
 of `Iq1GemvT` (`G1BUF`, `GRIDX` with `G1NIB`) raced by `harness/vk_gemv_probe.das -- iq1`. The GEMV,
 its N-column leaves, the token-table gather and the batch tile carry the weights in eighths, as the CPU does: signed int8
 lanes `8 x (code - 1) +- 1` (`grid1_eighths`: 8 x code plus 0x79 or 0x77 a byte, which carries into no next byte, its top

@@ -36,8 +36,7 @@ rows, lands every row's argmax (`enc_argmax_rows`) with the logits, and the host
 winners only after the verify's join. The drafter's h input is the target's
 post-output_norm hidden, carried in `s.mtp_h` by the decode on head-less models
 (`set_metal_mtp_carry_hidden`); the pre-norm residual is a lever that measured worse. The two-row
-verify's GPU cost over a one-row step (the rows' weight stream; the per-box margins are in
-`PERF_LEDGER.md`'s MTP section) is the physics the round cannot recover; everything the host did
+verify's GPU cost over a one-row step (the rows' weight stream) is the physics the round cannot recover; everything the host did
 between the drafts and the verify was. The verify's rows name ONE session, so the batch driver's
 arena reservation (`batch_rows_prepare`) counts that session's slice once, not once a row: a deep
 session's slice is a 16384-row cap, and k+1 of it would pass the arena ceiling a single one fits.
@@ -103,7 +102,7 @@ through the rollback seat with row `a`'s landed hidden as the carry, else the sn
 rows 0..a re-run - so both drivers round at the knob's depth through their seats, capped at the rows the verify seat
 serves (`register_mtp_verify_rows_override`). The depth is a
 measured choice per carrier (`#mtp-depth-knob`): the 0.8B on the Vulkan tier reads x1.25 / 1.26 /
-1.28 / 1.15 at depths 1 to 4 (`debug-jit`; the absolute rates are the 0.8B depth entry in `PERF_LEDGER.md`).
+1.28 / 1.15 at depths 1 to 4 on the RTX 5060 Ti.
 
 **A sampled stream's walk draws instead of comparing argmaxes, and the same walk serves every
 round - the common round at every depth and the assistant drafter's.** The caller points `s.spec_params` at its
@@ -116,7 +115,7 @@ run reproduces it token for token - one RNG draw per emitted token, in order. Th
 draw from the row past the last draft, is the next token: the walk parks it in `s.mtp_pre_tok`
 (`mtp_pre_drawn`), and the caller's next `sample_` returns it instead of drawing from `s.logits`
 again. The acceptance rate becomes the target's probability of the draft token, so it sits below
-the argmax match (`PERF_LEDGER.md`, the MTP section, for the measured gap). A null `spec_params`,
+the argmax match. A null `spec_params`,
 or a sampler that is a bare argmax (temperature zero, no penalty), keeps the argmax walk bit for
 bit; a penalized greedy sampler goes through the walk too, because its pick is the penalized
 argmax and the raw-argmax match would accept drafts the penalty rejects.
@@ -133,14 +132,13 @@ three quarters, position 2 in half to two thirds, position 3 in a third and posi
 fifth (the `_depths` ruler records under `performance/records/mtp/`), so a fourth draft adds
 about a tenth of a token per round - and nothing a controller could observe changes the depth ranking;
 what does is the box's k-row verify cost - on the M5 depth 2 ties depth 1, on the M4 Pro depth 2
-loses (`PERF_LEDGER.md`, the MTP section) - so the tuner mints the assistant knob as a
+loses - so the tuner mints the assistant knob as a
 serving race of depth 1 against depth 2 on the SpecBench chat corpus with a gemma-4 vehicle and its
 `mtp-` head (depth 2 must beat by 2% - its downside is asymmetric and a tie is not worth the longer
 round; a synthetic 32-token prompt is not the site shape, the drafter accepts less of incoherent
-text; no vehicle means depth 1). On a Vulkan or CUDA home the assistant round drafts three (`MTP_DEPTH_ASSISTANT_DISCRETE`, the attach's `assistant_discrete` kind): no tuner arm races the knob there, and the 26B's assistant arm is fastest at depth 3 on the RTX PRO 4500's CUDA home and gains at each depth up to 3 on its Vulkan home and on the Radeon 8060S (`PERF_LEDGER.md`, the entry on the assistant drafter's draft depth on the discrete homes, and the draft-depth entry for the CUDA home). A NextN head's round drafts three there too (`MTP_DEPTH_NEXTN_DISCRETE`): `get_mtp_depth` serves it while the resident driver holds the decode (`set_mtp_home_discrete`, cleared by the next `select_decode_override`), and the driver sizes its verify rows off `mtp_depth_nextn_discrete` at its arm, before it holds the decode; those rows cap a block drafter's round on a trunk with a head, so three is that round's depth too. Served over depths 1 to 4 on the Radeon 8060S and on the RTX PRO 4500's two homes, Qwen3.6-35B's NextN and DFlash2 arms are slowest at depth 1 and best at 2 to 4, the best depth moving with the device and the arm (`PERF_LEDGER.md`, the draft-depth entry). Off the discrete homes the NextN knob defaults to 1:
-every NextN carrier measured best there on the M4 Pro, and no tuner arm races the NextN knob (`followup_general.md` row
-90); the M5 Max's depth-3 point (1.31x against 1.23x at depth 1 on Qwen3.8-27B, the ruler's `_depths` record) and the M1
-Max's best depth of 2 on the 35B (the draft-depth entry) are direction-grade readings the knob does not follow.
+text; no vehicle means depth 1). On a Vulkan or CUDA home the assistant round drafts three (`MTP_DEPTH_ASSISTANT_DISCRETE`, the attach's `assistant_discrete` kind): no tuner arm races the knob there, and the 26B's assistant arm is fastest at depth 3 on the RTX PRO 4500's CUDA home and gains at each depth up to 3 on its Vulkan home and on the Radeon 8060S. A NextN head's round drafts three there too (`MTP_DEPTH_NEXTN_DISCRETE`): `get_mtp_depth` serves it while the resident driver holds the decode (`set_mtp_home_discrete`, cleared by the next `select_decode_override`), and the driver sizes its verify rows off `mtp_depth_nextn_discrete` at its arm, before it holds the decode; those rows cap a block drafter's round on a trunk with a head, so three is that round's depth too. Served over depths 1 to 4 on the Radeon 8060S and on the RTX PRO 4500's two homes, Qwen3.6-35B's NextN and DFlash2 arms are slowest at depth 1 and best at 2 to 4, the best depth moving with the device and the arm. Off the discrete homes the NextN knob defaults to 1:
+every NextN carrier measured best there on the M4 Pro, and no tuner arm races the NextN knob; the M5 Max's depth-3 point (1.31x against 1.23x at depth 1 on Qwen3.8-27B, the ruler's `_depths` record) and the M1
+Max's best depth of 2 on the 35B are direction-grade readings the knob does not follow.
 
 ### The NextN draft chain reads only what its own chain wrote {#mtp-nextn-chain}
 
@@ -165,7 +163,7 @@ rounds, the assistant's with them). The seat parks only where the round asks the
 depth 1, the table gathers on the device and the model has no n-gram side input (`ARCHITECTURE_GPU_MTP_ROUND.md#nextn-held-draft` holds that one's draft); a parked
 draft whose arena moved under the verify's acquire, or whose verify takes other than two rows, runs the slow draft
 first. A verify that refuses or whose command buffer failed drops the parked draft unrun. On the 0.8B the two-command
-round reads 0.93 of the one-command round at depth 1 (`debug-jit`), the host join between them the whole gap.
+round reads 0.93 of the one-command round at depth 1 on the Apple M5 Max, the host join between them the whole gap.
 
 ### The verify step re-warms the draft slab from committed history {#mtp-verify-draft-warm}
 
@@ -245,7 +243,7 @@ the eight-row form and one pass a row past it, as the deepest verify does; a per
 path that does not take the concurrent rail.** `encode_verify_step` opens a single encoder on the
 round's command buffer, so every dispatch is implicitly barriered on the one before it. The
 concurrent rail buys nothing here: measured through the round's profiler sections
-(`lcpp_bench --mtp-ab --prof --for-debug-purposes` under `JOBQUE_PROFILING=1`, `-jit`, Qwen3.8-27B
+(`lcpp_bench --mtp-ab --prof` under `JOBQUE_PROFILING=1`, `-jit`, Qwen3.8-27B
 on the M5 Max), the two forms show the same GPU time and the concurrent one doubles the host
 encode, so the round keeps the serial encoder and pays no hazard-tracker work per dispatch.
 

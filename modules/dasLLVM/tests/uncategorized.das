@@ -249,7 +249,9 @@ def test_global_lookup_once_per_function(t : T?) {
     }
 }
 
-// the hit path and its misses: modules/dasLLVM/ARCHITECTURE_JIT_ENTRY.md sec.1-2
+// the hit path and its misses: ARCHITECTURE_JIT_ENTRY.md (dasLLVM),
+// "Three modules where there was one" and
+// "The key folds the candidate set"
 
 //! the fixture prints its answer and whether the emitter module is in the process; `options
 //! log_compile_time` is what turns the backend's phase line on

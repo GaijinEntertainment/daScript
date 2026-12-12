@@ -60,7 +60,7 @@ exe replaced: the manifest is older than a freshly built exe, the staleness rule
 to fallback, and the cell measures nothing real. It also pins the ORCHESTRATOR to winners its cells
 do not use, so the two disagree about every `.dlim` identity.
 
-**The converter is the opposite case** - `BRINGUP.md` sec.0 exports the manifest precisely so a
+**The converter is the opposite case** - `BRINGUP.md`'s Prerequisites section exports the manifest precisely so a
 pre-bake lands on the same winners the exe carries. Export it for the bake, leave it out of the
 sweep.
 
@@ -160,9 +160,8 @@ modules/dasLLAMA/performance/_rig/dasllama-bench.app/Contents/MacOS/dasllama-ben
   -m <decoder.gguf> --image-mmproj <mmproj.gguf> --image <picture.jpg> -r 5
 ```
 
-The released exe (built above) is the protocol - its winners are baked, so the cell cannot
-tune or drift mid-run. The `-jit` script form with `--for-debug-purposes` is a debug
-instrument only: its rows stamp `debug-jit` and never reach a board or a doc.
+The released exe (built above) has its winners baked, so the cell cannot tune or drift
+mid-run. The `-jit` script form runs the same cell on the JIT tier.
 
 - Three keys per row. `img:enc` is the embedder alone in ms (best of `-r`), `img:pp` the SPLICED
   prefill in tok/s (head tokens + soft-token rows + tail tokens - every position the turn holds),
@@ -177,8 +176,8 @@ instrument only: its rows stamp `debug-jit` and never reach a board or a doc.
   a gemma4v tower then serves the file's planes through it instead of its q8 lane; refused
   with `--ngl`); with `--ngl` it loads the metal-blob flavor and the whole turn - head, span
   (`AttnArgs.uend`), tail, decode - serves on Metal (`backend = "metal"`), with the tripwire
-  ARMED so a CPU fallback reds the row instead of sandbagging it. The Vulkan span is still
-  declined (`followup_general.md` #23's other half).
+  ARMED so a CPU fallback reds the row instead of sandbagging it. The Vulkan span is
+  declined.
 - The embedder ALONE is a kernel question, not a board row: price it in the kernel A/B lab, not here.
 
 ---
@@ -194,8 +193,7 @@ modules/dasLLAMA/performance/_rig/dasllama-bench.app/Contents/MacOS/dasllama-ben
 modules/dasLLAMA/performance/_rig/dasllama-bench.app/Contents/MacOS/dasllama-bench --asr -m "Whisper large" --ngl 1 -r 3  # the f32 Metal tower rail
 ```
 
-Same executable rule as the image cell: the released exe, never the `-jit` script -
-`--for-debug-purposes` rows are debug instruments, not measurements.
+Same executables as the image cell: the released exe, or the `-jit` script.
 
 - One `asr:<clip>.wav` key per corpus bucket: best-of-`-r` transcribe ms, the clip seconds,
   the LAST rep's transcript (under fast-math a token flip is what moves the timing), and
@@ -217,7 +215,7 @@ Encode/decode throughput of a GGUF's tokenizer, from the same rig - no weights a
 tiny `ggml-vocab-*.gguf` fixtures work as `-m`:
 
 ```sh
-bin/daslang -jit modules/dasLLAMA/benchmarks/lcpp_bench.das -- --tok -m <model.gguf> --for-debug-purposes
+bin/daslang -jit modules/dasLLAMA/benchmarks/lcpp_bench.das -- --tok -m <model.gguf>
 ```
 
 - Five corpora (prose, code, cjk, digits, longword) x a 4x size ladder up to `--tok-max-kb`
@@ -234,8 +232,8 @@ bin/daslang -jit modules/dasLLAMA/benchmarks/lcpp_bench.das -- --tok -m <model.g
 ## The CUDA home cell (`DASLLAMA_CUDA=1`)
 
 The LLM cell on the CUDA home - its dense slice's prefill window chain and token step - on a box with
-an NVIDIA card, its driver and the toolkit's NVRTC. No rig leg spawns it (`followup_general.md` item
-227: the row stamps the device tier `vulkan`), so it runs by hand, one stocked dense llama file a
+an NVIDIA card, its driver and the toolkit's NVRTC. No rig leg spawns it, since a rig row stamps the
+device tier `vulkan`; it runs by hand, one stocked dense llama file a
 process, `--ngl 0` with the GPU tier armed by the environment:
 
 ```sh
@@ -271,6 +269,4 @@ Every measurement above runs under a sidecar GENERATION, and the rails enforce i
   `tune_sha`, a mismatch is `INCOMPARABLE` by default (`--oracle-allow-crossgen` forces,
   legacy rows warn), and each generation's full doc sits beside the store as
   `records/<box>.tune.<sha12>.json`. After a deliberate re-mint, re-record the rows.
-- **Rig 1 is a relative instrument** (`-jit`, in-process): same-session comparisons only. The
-  board rigs' bench refuses `-jit` script runs outright unless `--for-debug-purposes`, and
-  stamps such output `debug-jit` - it can never enter records.
+- **Rig 1 is a relative instrument** (`-jit`, in-process): same-session comparisons only.

@@ -15,7 +15,7 @@ require strings
 require dasllama/dasllama_gemm_schema
 require llvm/daslib/llvm_tune
 
-// The perm-parameterized Q8 GEMM tile generator (gemm_generator_plan.md part 3, promoted from
+// The perm-parameterized Q8 GEMM tile generator (generalizing
 // the M2 hand perm): emits the mr-row x 4-token register tile as LLVM IR — the loop nest,
 // interleaved loads, accumulators, scale folds and stores are generic IR (proven to lower
 // hand-shaped on arm64, M1 experiment); only the dot primitive is per-ISA. Layout is
@@ -3908,7 +3908,7 @@ def private rm_rows_walk(var gc : LlvmCodeCtx; var te : TileEmit; qsb, ssb, sgro
     let neon = te.dotKind == DOT_SDOT
     let bpv = (belems != 32 || neon) ? 1 : te.width / 256   //! 32-blocks a weight vector: NEON two half loads a block, x64 one or two; a superblock walks alone
     let tile = nt > 1
-    te.rm_row_jam = !target_x64(gc.jit.target)   //! x64: the row loop stays unjammed, whatever the alias hints allow (PERF_LEDGER.md, rm_row_jam_race)
+    te.rm_row_jam = !target_x64(gc.jit.target)   //! x64: the row loop stays unjammed, whatever the alias hints allow: on zen4 the jam reads slower on six rows it changes, faster on one
     let jamArg = find_arg(gc.ann.arguments, "row_jam")   //! `[llvm_code(..., row_jam = true|false)]` overrides that pick
     if (jamArg is tBool) {
         te.rm_row_jam = jamArg as tBool

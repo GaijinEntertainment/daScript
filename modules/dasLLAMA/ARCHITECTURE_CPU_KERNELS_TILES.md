@@ -32,7 +32,7 @@ bf16 panel and dispatches once - the decode step's four rows are that batch. A `
 from an amx perm prefetches its weight stream a fixed distance ahead (`tile4_perm`, one prefetch a
 line, on the packed planes; a byte panel is the walk's fresh scratch): four tokens of dots a
 weight line leave the core too few lines in flight off DRAM without it, and the four-row step
-runs a fifth slower (`debug-jit`; `PERF_LEDGER.md`, the AMX short-batch arc). The
+runs a fifth slower (on a Granite Rapids `c8i.4xlarge`). The
 panel amortizes over the token block, so the walk reads its block off `q8_token_block` floored
 at 512 tokens and rounded down to whole tiles (`bf16_token_block`), under no L2 clamp - a block
 the clamp cuts pays a second panel and a token tail - and it chunks its groups in whole tile units

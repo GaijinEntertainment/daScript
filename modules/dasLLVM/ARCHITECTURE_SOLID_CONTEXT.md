@@ -3,7 +3,7 @@
 Companion to `ARCHITECTURE.md`: what the JIT does with a global's address under
 `options solid_context` between the pass pipeline and code generation.
 
-## 1. A solid array's base reaches code generation hidden {#solid-array-base}
+## A solid array's base reaches code generation hidden {#solid-array-base}
 
 Under `options solid_context` a global's address is the globals block plus a constant, and the
 optimizer uses that: two globals at different offsets do not overlap. The backend's loop strength

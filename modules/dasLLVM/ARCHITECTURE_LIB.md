@@ -1,8 +1,8 @@
 # dasLLVM Architecture - the emitted library
 
-Companion to `ARCHITECTURE.md` in this folder; section numbers are unique across both files.
+Companion to `ARCHITECTURE.md` in this folder.
 
-### 1.3 A library's runtime is process-global, its environment is per-thread {#lib-runtime-scope}
+### A library's runtime is process-global, its environment is per-thread {#lib-runtime-scope}
 
 An exe owns its process: one thread runs `main`, registers the modules, and drains them on the way
 out. A library owns none of that, and three consequences shape its entry points.

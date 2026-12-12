@@ -664,7 +664,7 @@ def collect_external_functions(standalone_context : LLVMOpaqueValue?; ctx : LLVM
             for (fn in funcs) {
                 visit(fn, adapter_resolve)
             }
-            // The used global initializers too (#2582), promoted das modules included - only the C++ modules have none to walk (ARCHITECTURE_EXE.md sec.2).
+                // the used global inits too (#exe-global-init-walk)
             prog |> for_each_module() $(m) {
                 if (m.moduleFlags.builtIn && !m.moduleFlags.promoted) return ;
                 m |> for_each_global() $(var glob) {
@@ -1334,8 +1334,9 @@ def public emit_standalone_context_init(builder : LLVMBuilderRef; fusion_builder
         needs_whole_lib = true
     }
 
-    // the rows feed the compile-time require resolver, which only a whole-lib exe links (ARCHITECTURE_EXE.md sec.1);
-    // a register-all exe's module scan registers them itself
+    // the rows feed the compile-time require resolver, which only a
+    // whole-lib exe links (ARCHITECTURE_EXE.md, "The require-resolver
+    // rows"); a register-all exe's module scan registers them itself
     if (needs_whole_lib && !(register_all_modules && !target.cross)) {
         let reg_native_path_type = LLVMFunctionType(types.t_void,
             fixed_array<LLVMTypeRef>(

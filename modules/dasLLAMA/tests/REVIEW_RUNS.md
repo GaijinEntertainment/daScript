@@ -1,7 +1,7 @@
 # dasLLAMA tests - PR Runs Code Review Checklist
 
 **Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture doc:
-`../ARCHITECTURE.md`. Planned work: `../followup_general.md`.
+`../ARCHITECTURE.md`. Planned work: the `../followup_<theme>.md` files.
 
 A PR's kind is the first line of its body's Validation section: `Kind: final PR of the <arc> arc.`
 makes a final PR; any other first line, or a body with no Validation section, makes an intermediate

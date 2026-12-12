@@ -217,7 +217,7 @@ def ladder_migration_006(db : SqlRunner) {
 }
 
 //! An `annotations.json` entry the board acts on, its selectors ""
-//! for any. One carrying `held` (the ledger row that keeps a model
+//! for any. One carrying `held` (the reason that keeps a model
 //! off) withholds every run of the model on its workload and box,
 //! whatever the engine - a reference whose das row is withheld pairs
 //! with nothing. One carrying `void_clips` blanks the named tests of

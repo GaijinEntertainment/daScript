@@ -20,7 +20,8 @@ var FIXTURE_ALIAS <- { "LINT019" => "tests/lint/test_stale_nolint.das",
                        "LINT025" => "utils/lint/tests/lint_rule_docs.das",
                        "LINT027" => "utils/lint/tests/lint_rule_docs.das",
                        "LINT032" => "utils/lint/tests/lint_rule_docs.das",
-                       "LINT033" => "utils/lint/tests/lint_rule_docs.das" }
+                       "LINT033" => "utils/lint/tests/lint_rule_docs.das",
+                       "LINT036" => "utils/lint/tests/lint_rule_docs.das" }
 
 var private RULE_ID <- %regex~"((LINT|PERF|STYLE)[0-9][0-9][0-9]):%%
 

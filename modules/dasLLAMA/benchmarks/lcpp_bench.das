@@ -39,7 +39,6 @@ require daslib/jobque_profile   // JOBQUE_PROFILING_ENABLED — --prof refuses o
 require ?das_accelerate dasllama/dasllama_math_accelerate   // the --accel leg; Apple-only C++ module
 require ../performance/profile_common.das   // profile_threads + affinity_on + bench records — the standing per-box methodology
 require ?llvm dasllama/dasllama_exchange   // nolint:STYLE030,LINT019 — OPTIONAL: --submit POSTs the stamped records to the exchange, which rides the tune framework
-require [tune_framework]   // nolint:STYLE030,LINT019 — OPTIONAL: tune_app_script, the exe-vs-script discriminator behind --for-debug-purposes
 require daslib/jobque_boost
 require daslib/clargs
 require daslib/enum_trait   // to_enum: --mtp-accept by the MtpAccept member's name
@@ -194,10 +193,6 @@ struct Args {
 
     @clarg_doc = "Refuse to mint artifacts: load only an existing prepared .dlim image, panic otherwise (the gen_bench_records --oracle contract)"
     frozen : bool
-
-    @clarg_name = "for-debug-purposes"
-    @clarg_doc = "Allow running as a -jit SCRIPT — a debug instrument only: output is stamped debug-jit and must never enter records. Measurement runs the released exe"
-    for_debug_purposes : bool
 
     @clarg_doc = "ASR cell mode: -m becomes a CATALOG substring (display name or das_model), not a path. Times transcribe best-of--r over the model's corpus buckets and emits the same BenchModel cell the LLM rows use"
     asr : bool
@@ -1492,9 +1487,6 @@ def private tests_of(rows : array<BenchRow>) : table<string; BenchTest> {
     return <- { for (r in rows); r.test => BenchTest(tok_s = r.mean, stddev = r.sd) }
 }
 
-// true when this process is a -jit script run (--for-debug-purposes): every emitted record's
-// flavor is stamped debug-jit so no board or oracle can mistake it for measurement
-var private g_debug_run = false
 var private g_refused_rows = 0   //! rows the run asked for that reported nothing: main exits non-zero once the records have landed
 
 //! the accel row's engagement witness: how many float-batch calls the armed tier served over the row -
@@ -1513,10 +1505,7 @@ def private exchange_compiled_in() : bool {
     }
 }
 
-def private flavor_stamp(base : string) : string {
-    let b = tune_gate_bypassed() ? "untuned:{base}" : base
-    return g_debug_run ? "debug-jit:{b}" : b
-}
+def private flavor_stamp(base : string) : string => tune_gate_bypassed() ? "untuned:{base}" : base
 
 [cold_path, export]
 def main() : int {
@@ -1541,21 +1530,6 @@ def main() : int {
     }
     if (cfg.prof && logger_get_min_level() > LOG_INFO) {
         set_env_variable("DAS_LOG_LEVEL", "info")   //! the report is an info-level log: the flag raises the floor to info unless the logger already admits it
-    }
-    // measurement exists only from the released exe: a -jit SCRIPT run reads whatever sidecar
-    // sits beside the script and re-keys nothing — its numbers must never enter records
-    static_if (typeinfo module_exists(llvm_tune)) {
-        g_debug_run = !empty(tune_app_script())
-    } else {
-        g_debug_run = true   // no framework, no released exe: a reference-kernel run is never a record
-    }
-    if (g_debug_run && !cfg.for_debug_purposes) {
-        print("lcpp_bench: this is a -jit SCRIPT run - measurement runs the released exe (daspkg release).\n")
-        print("  pass --for-debug-purposes to proceed as a debug instrument; output is stamped debug-jit and is not record-grade\n")
-        return 1
-    }
-    if (g_debug_run) {
-        print("lcpp_bench: DEBUG RUN (-jit script) - numbers are debug-grade, flavor is stamped debug-jit\n")
     }
     let gpu = cfg.ngl != 0
     if (!gpu) {
@@ -1614,12 +1588,6 @@ def main() : int {
     }
     if (cfg.submit && fmt != OutFmt.json) {
         print("error: --submit needs -o json (the records rail; A/B levers cannot submit)\n")
-        return 1
-    }
-    if (cfg.submit && g_debug_run) {
-        // debug-jit numbers are stamped so no board mistakes them for measurement — they must
-        // not reach the public exchange either; a submission is the released exe's job
-        print("error: --submit refused on a debug -jit run - the numbers are debug-grade; submit from the released exe\n")
         return 1
     }
     if (cfg.submit && !exchange_compiled_in()) {

@@ -28,8 +28,8 @@ require dasllama/dasllama_tower_flavor   // [tower_flavor]: the family's GPU fla
 // Whisper-family audio frontend: 16 kHz mono PCM -> log-mel chunks, in two oracle-exact
 // flavors: the mtmd flavor (log_mel_chunks) pre-extends short input to 31 s, floors at 2^-24;
 // the whisper flavor (log_mel_whisper) reflect-pads the raw input, drops the last frame and
-// floors at 1e-10 - see whisper_plan.md. The 400-point DFT is two GEMM columns of a precomputed
-// twiddle matrix (minfft is pow2-only, and 400 = 2^4*25 is not) — see qwen2_audio_plan.md.
+// floors at 1e-10. The 400-point DFT is two GEMM columns of a precomputed
+// twiddle matrix (minfft is pow2-only, and 400 = 2^4*25 is not).
 
 let AUDIO_SAMPLE_RATE = 16000l
 let AUDIO_N_FFT = 400l

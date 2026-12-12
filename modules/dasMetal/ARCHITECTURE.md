@@ -4,7 +4,7 @@
 checklists that bind a diff here are `REVIEW.md` (this folder) and
 `modules/REVIEW_SHADER_EMITTERS.md`.
 
-## 1. Why
+## Why
 
 dasVulkan owns graphics on every platform (including macOS via MoltenVK). What it cannot
 give on Apple Silicon is the **native compute fast path**: no Vulkan-emulation layer under
@@ -31,7 +31,7 @@ GPU optimization; text is the easiest backend to emit and debug; and the authori
 (`@ssbo`/`@binding` field annotations + builtin globals) already exists in dasSpirv and is
 reused as-is.
 
-## 2. Settled decisions
+## Settled decisions
 
 1. **Lives in the main tree as `modules/dasMetal`.** The C++ binding is APPLE-gated; the
    `metal/` daslang files (emitter + annotation) are **pure das and registered on every
@@ -39,7 +39,7 @@ reused as-is.
 2. **Compute only.** No render pipelines, no drawables, no CAMetalLayer. Graphics = dasVulkan.
 3. **Zero third-party code.** No metal-cpp, no SPIRV-Cross, no MoltenVK, no committed
    `.msl`/`.metallib`, no external SDK. The binding is a hand-written Obj-C++ shim
-   (`src/dasMetal.mm`) over the system Metal.framework - the compute subset only (sec.3).
+   (`src/dasMetal.mm`) over the system Metal.framework - the compute subset only (*Files and lowering mechanism*).
    (metal-cpp + dasClangBind rejected: vendored headers and binder churn for a surface this
    small.)
 4. **Class-based authoring: kernels are class methods, resources are class members.** A
@@ -50,7 +50,7 @@ reused as-is.
    one buffer set = multiple methods in one class. Builtin globals
    (`gl_GlobalInvocationID`, ...) come from the shared `daslib/shader_lingua_franca`, which
    `metal/metal_builtins.das` re-exports. Because the body is ordinary daslang, the same
-   method also executes on the CPU - the primary correctness oracle (sec.4).
+   method also executes on the CPU - the primary correctness oracle (*Test architecture*).
 5. **Naming.** C++ module `das_metal` (`Module("das_metal")`, class `Module_DasMetal`). das
    files under `metal/`: `require metal/msl_shader`, `require metal/das_metal_boost`.
    Consumers guard: `require ?das_metal metal/das_metal_boost` +
@@ -67,7 +67,7 @@ reused as-is.
    2-3x across the tmm2d families. The cooperative-tensor register layout the fast path uses
    is what relaxed precision licenses.
 
-## 3. Files and lowering mechanism
+## Files and lowering mechanism
 
 `modules/dasMetal` = one APPLE-gated Obj-C++ shim + pure-daslang emitter files:
 
@@ -99,10 +99,10 @@ a kernel reaches data only through its members and the builtin IDs. `@binding` =
 error - Metal has no descriptor sets); duplicate bindings within one class are a clean
 error. Identifiers colliding with MSL keywords (`kernel`, `device`, `constant`, `thread`,
 `half`, ...) are mangled. A `@uniform` member lowers to one `constant KArgs&` parameter
-(sec.7) and a `@workgroup` member to a threadgroup pointer derived from the entry's `_tgmem`
+(*`@uniform` structs - the kargs form*) and a `@workgroup` member to a threadgroup pointer derived from the entry's `_tgmem`
 companion.
 
-## 4. Test architecture
+## Test architecture
 
 Three behavioral layers + enforcement gates:
 
@@ -120,7 +120,7 @@ Three behavioral layers + enforcement gates:
    a driver loop sets `gl_GlobalInvocationID` and calls the method on a class instance whose
    members are plain arrays - that CPU run (interp/JIT) produces the expected buffer contents
    with zero second-source effort. GPU results compare against it: ints bit-exact, floats with
-   tolerance (fastmath on both sides - sec.2 decision 8). Files are `require ?das_metal` +
+   tolerance (fastmath on both sides - the `fastmath` decision in *Settled decisions*). Files are `require ?das_metal` +
    `static_if builtin_module_exists` guarded, so they compile and no-op cleanly on non-Apple
    lanes. Primary gate = **local M-boxes**; the macOS CI lane runs the compile gate, because
    its Apple Paravirtual device is unproven for execution.
@@ -144,13 +144,13 @@ Three behavioral layers + enforcement gates:
   a handle Metal still holds counts zero, so a release cell reads phys_footprint, which counts device buffers, once the
   frees a release defers land (`metal_footprint_settled()`; `test_buffer_release_returns_memory`).
 
-## 5. Cross-backend parity - the kernel-model asymmetry ledger {#kernel-model-asymmetry-ledger}
+## Cross-backend parity - the kernel-model asymmetry ledger {#kernel-model-asymmetry-ledger}
 
 The [shared asymmetry ledger](ARCHITECTURE_PARITY.md) records capabilities one shader
 backend has and the other lacks, including whether each difference is deliberate or pending.
 `modules/REVIEW_SHADER_EMITTERS.md` routes cross-backend capability changes to that ledger.
 
-## 7. `@uniform` structs - the kargs form
+## `@uniform` structs - the kargs form
 
 A kernel with a dozen scalars would otherwise cost a dozen binds.
 `@uniform @binding = N ka : KArgs`, where `KArgs` is a plain das struct, costs one: the struct
@@ -179,7 +179,7 @@ Tests: `tests/msl/test_msl_functions.das` (repo root - definition placement, the
 can prove the layout claim; mutation-verified by inserting one pad field into the emitted
 struct).
 
-## 8. Pointer parameters
+## Pointer parameters
 
 A helper takes a raw pointer: `def stage(var p : half4 const?; n : uint)`. This is what lets the
 kernels that stream `unsafe(addr(buf[i]))` through a loop share one skeleton: the advancing
@@ -210,7 +210,7 @@ Tests (all repo root): `tests/msl/_msl_common.das` + `tests/msl/test_msl_functio
 `tests/msl/_fail_closed/_fc_ptr_space_{tg,dev}.das` and `tests/msl/_fail_closed/_fc_ptr_untraceable.das` (both mismatch directions + the untraceable
 case).
 
-## 9. tmm2d staged-W threadgroup tiles {#tmm2d-staging}
+## tmm2d staged-W threadgroup tiles {#tmm2d-staging}
 
 The q8u/q8uh GEMM helpers dequantize the interleaved-q8_0 W tile into threadgroup memory and
 stream activations from device memory. The staged tile's threadgroup layout is a contract with
@@ -248,14 +248,14 @@ A walk that writes it element by element before the first `run` makes the compil
 every element as an addressable per-thread value outside that layout, and the `matmul2d` then runs
 off its fast path for the whole accumulation loop.
 
-## 10. tmm2d device-pair steps {#tmm2d-device-pair}
+## tmm2d device-pair steps {#tmm2d-device-pair}
 
 The `devab` steps hand `matmul2d` two device tensors of half and stage nothing: no threadgroup
 tile, no barrier, the reduction width a run-time extent. `devab` reads B in the weight layout, one
 row an output column; `devabnt` reads B in its natural layout, one row a reduction step. A float
 operand is refused, since the pair exists for the native half x half path.
 
-## 11. tmm2d register-left products {#tmm2d-register-left}
+## tmm2d register-left products {#tmm2d-register-left}
 
 The `rx` flavor hands `matmul2d` a LEFT operand the lanes fill from registers - a cooperative input tensor of half, `tmm2d_rx_left(acc, i, v)` an element a call - and a right operand that is a device half table of `n` rows, read
 `kk` deep a run (`tmm2d_rx_run(acc, koff)`, a slice at k offset `koff`), each run overwriting the product (`mode::multiply`), which the lanes read back by owned element (`tmm2d_rx_dest`, `tmm2d_rx_dest_valid`, the counts

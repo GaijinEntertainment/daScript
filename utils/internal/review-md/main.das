@@ -7,7 +7,8 @@ require daslib/clargs
 require scan
 require gate
 
-// Lists every REVIEW.md whose folder the changed set touches (skills/internal/make_pr.md step 0a).
+// Lists every REVIEW.md whose folder the changed set touches
+// (skills/internal/make_pr.md, the REVIEW audit row).
 // Runs their REVIEW.das gates first: a red gate is fail-fix, no agent review until green.
 // Changed set = `git diff --name-only <base>` — committed and working-tree changes alike.
 

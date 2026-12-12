@@ -1,8 +1,7 @@
 # dasLLAMA tests - Skip and Pick Conditions Code Review Checklist
 
-**Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture
-doc: `../ARCHITECTURE.md`. Planned work: `../followup_general.md`, `../followup_vulkan.md`,
-`../followup_metal.md`.
+**Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture doc:
+`../ARCHITECTURE.md`. Planned work: the `../followup_<theme>.md` files.
 
 Terms this checklist does not define are as `REVIEW.md` (beside this file) defines them.
 

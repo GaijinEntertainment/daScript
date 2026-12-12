@@ -6490,7 +6490,7 @@ The JSON module implements JSON parsing and serialization. It provides `read_jso
 
 ## jsonrpc
 
-The JSON-RPC module is a transport-agnostic JSON-RPC 2.0 implementation (https://www.jsonrpc.org/specification). It provides envelope builders, request/response parsers, optional §6 batch handling, and a high-level `dispatch_line` convenience for stdio-style servers.
+The JSON-RPC module is a transport-agnostic JSON-RPC 2.0 implementation (https://www.jsonrpc.org/specification). It provides envelope builders, request/response parsers, optional section 6 batch handling, and a high-level `dispatch_line` convenience for stdio-style servers.
 
 
 ### Constants
@@ -6511,14 +6511,14 @@ The JSON-RPC module is a transport-agnostic JSON-RPC 2.0 implementation (https:/
 ### Envelope builders
 
 - `error` - Wrap `code` + `message` in a JSON-RPC 2.0 error response envelope.
-- `error_with_data` - Like `error`, but also includes the optional `data` field (spec §5.1).
+- `error_with_data` - `error` with the optional `data` field (spec section 5.1).
 - `quoted` - `s` as a JSON string literal, quotes and escapes included.
 - `response` - Wrap `result_json` in a JSON-RPC 2.0 success response envelope.
 - `serialize_id` - Serialize a JSON-RPC id (string/number/null) to its wire form.
 
 ### Server-side parsers
 
-- `parse_batch` - Parse a JSON-RPC 2.0 wire body that may be a single request or a §6 batch array.
+- `parse_batch` - Parse a wire body: one request or a section 6 batch.
 - `parse_request` - Parse a single JSON-RPC 2.0 request line.
 
 ### Request scope
@@ -6528,14 +6528,14 @@ The JSON-RPC module is a transport-agnostic JSON-RPC 2.0 implementation (https:/
 
 ### Outgoing request builders
 
-- `make_batch` - Wrap pre-built request/notification strings as a JSON-RPC 2.0 §6 batch array.
+- `make_batch` - Wrap pre-built messages as a JSON-RPC section 6 batch array.
 - `make_notification` - Build a JSON-RPC 2.0 notification (no id — server MUST NOT respond).
 - `make_request` - Build a JSON-RPC 2.0 request with an integer id.
 
 ### Response parsers
 
 - `parse_response` - Parse a single JSON-RPC 2.0 response line.
-- `parse_response_batch` - Parse a JSON-RPC 2.0 response wire body that may be a single response or a §6 batch array.
+- `parse_response_batch` - Parse a response body: one response or a section 6 batch.
 
 ### Framing helper
 
@@ -6543,7 +6543,7 @@ The JSON-RPC module is a transport-agnostic JSON-RPC 2.0 implementation (https:/
 
 ### High-level dispatch
 
-- `dispatch_line` - Dispatch a JSON-RPC 2.0 wire line (single or §6 batch) through `dispatcher`, returning the response string ready for the wire (or `""` for all-notifications).
+- `dispatch_line` - Dispatch a wire line (single or section 6 batch).
 
 ## linq
 

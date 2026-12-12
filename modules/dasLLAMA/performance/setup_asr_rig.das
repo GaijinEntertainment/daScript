@@ -23,7 +23,7 @@ require math
 //             CrispASR at the pinned commit (a Metal build and a CPU-only build) + the GigaAM carriers its
 //             quantizer derives (a companion's `crisp`),
 //             the Bergamot translation reference: Mozilla's marian-decoder at the pinned commit +
-//             benchmarks/nmt/patches (followup_general.md row 258 moves it to a translate rig).
+//             benchmarks/nmt/patches.
 //   --venvs   the reference python environments from requirements-<name>.txt (reference_venvs).
 //   --check   verify every input and tool, print the env lines a sweep needs.
 //   bin/daslang modules/dasLLAMA/performance/setup_asr_rig.das -- --corpus --check

@@ -1,6 +1,6 @@
 # src/ast architecture notes - built programs
 
-Companion to `ARCHITECTURE.md` in this folder; section numbers are unique across the family.
+Companion to `ARCHITECTURE.md` in this folder.
 
 ## Built programs (`ast_parse.cpp`, the `ast` module's `make_program`) {#built-programs}
 
