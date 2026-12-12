@@ -8,9 +8,11 @@ IF ((NOT DAS_SMT_INCLUDED) AND ((NOT ${DAS_SMT_DISABLED}) OR (NOT DEFINED DAS_SM
     SET(DAS_SMT_DIR ${PROJECT_SOURCE_DIR}/modules/dasSMT)
 
     SET(DAS_SMT_LIB_OUTPUT "${PROJECT_SOURCE_DIR}/lib")
-    # Fixed name on every platform — must match the library="libz3.dll" in
-    # generated bindings/z3_func.das [extern] annotations.
-    SET(DAS_SMT_DLL_NAME libz3.dll)
+    # Fixed name on every platform — must match the library="das_z3.dll" in
+    # generated bindings/z3_func.das [extern] annotations. Not libz3.dll: dasbind
+    # tries a bare name through the system search path before <das_root>/lib, and
+    # a developer PATH holds a libz3.dll of its own (MSVC ships one beside cl.exe).
+    SET(DAS_SMT_DLL_NAME das_z3.dll)
 
     SET(DAS_Z3_TARGET_VERSION "5.5.0")
     # Sentinel carries a -r<N> revision on top of the Z3 version: the prebuilt

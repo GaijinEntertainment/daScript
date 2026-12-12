@@ -1,6 +1,6 @@
 # dasSMT - Z3 SMT solver bindings for daslang
 
-Dynamic bindings to the [Z3](https://github.com/Z3Prover/z3) C API. No link-time dependency and no compiled C++ in the module: CMake downloads the prebuilt `libz3` shared library at configure time into `<das_root>/lib/libz3.dll` (fixed name on every platform), and the generated bindings resolve symbols at runtime via `dasbind` `[extern]` annotations.
+Dynamic bindings to the [Z3](https://github.com/Z3Prover/z3) C API. No link-time dependency and no compiled C++ in the module: CMake downloads the prebuilt `libz3` shared library at configure time into `<das_root>/lib/das_z3.dll` (fixed name on every platform, and one no system library has, so a `libz3.dll` already on the search path - MSVC ships one - is never loaded in its place), and the generated bindings resolve symbols at runtime via `dasbind` `[extern]` annotations.
 
 Enable with `-DDAS_SMT_DISABLED=OFF`.
 
