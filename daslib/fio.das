@@ -75,7 +75,7 @@ def fload(f : file; buf : auto(BufType) -const) {
 
 [generic]
 def fsave(f : file; buf : auto(BufType) const) {
-    var r1, r2 : int
+    var wrote : int
     binary_save(buf) $(data) {
         let len64 = long_length(data)
         if (len64 > int64(INT_MAX)) {
@@ -83,16 +83,14 @@ def fsave(f : file; buf : auto(BufType) const) {
         }
         let len = int(len64)
         let dfh = df_header(magic = df_magic, size = len)
-        r1 = _builtin_write(f, dfh, typeinfo sizeof(type<df_header>))
+        wrote = _builtin_write(f, dfh, typeinfo sizeof(type<df_header>))
         if (len > 0) {
             unsafe {
-                r2 = _builtin_write(f, addr(data[0]), len)
+                wrote += _builtin_write(f, addr(data[0]), len)
             }
         }
     }
-    if (r1 < 0) return r1
-    if (r2 < 0) return r2
-    return (r1 + r2)
+    return try_fflush(f) ? wrote : -1
 }
 
 [generic]
