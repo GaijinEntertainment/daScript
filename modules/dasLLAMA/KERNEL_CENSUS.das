@@ -54,10 +54,11 @@ struct private Stamp {
     file : string
     line : int
     serves : string   //! the stamp whose slot a `wg_twin_of` / `alt_of` stamp is swapped into, "" for a primary
+    twin : bool       //! a `wg_twin_of` stamp: the lens gives it no dispatch function, so no test can call it
     refs : uint
     via : string   //! the first function of the engine, the harness or the benchmarks that references the stamp
-    used : bool    //! `refs` holds a use, or the stamp this one `serves` is used (`mark_used`)
-    covered : bool
+    used : bool    //! `refs` holds a use, or the stamp this one `serves` is used (`read_refs`)
+    covered : bool //! a kernel cell reaches one of its dispatching functions, or it is a twin of a stamp one reaches (`twin_cells`)
 }
 
 struct private Census {
@@ -72,7 +73,7 @@ struct private Census {
 
 //! the census key and the tag of a `[kernel_stamp]` function; `key` empty where `fn` carries no tag. `compile_only`: the
 //! function only builds its stamp's pipeline (`tag_stamp`), so a reference to it uses no stamp
-def private stamp_tag(fn : Function?) : tuple<key : string; name : string; home : string; serves : string; compile_only : bool> {
+def private stamp_tag(fn : Function?) : tuple<key : string; name : string; home : string; serves : string; twin : bool; compile_only : bool> {
     if (fn != null) {
         for (ann in fn.annotations) {
             continue if (ann.annotation.name != "kernel_stamp")
@@ -80,11 +81,11 @@ def private stamp_tag(fn : Function?) : tuple<key : string; name : string; home 
             let home = home_of_lens(find_arg(ann.arguments, "lens") ?as tString ?? "")
             let twin = find_arg(ann.arguments, "wg_twin_of") ?as tString ?? ""
             let alt = find_arg(ann.arguments, "alt_of") ?as tString ?? ""
-            return (key = "{home}:{name}", name = name, home = home, serves = empty(twin) ? alt : twin,
+            return (key = "{home}:{name}", name = name, home = home, serves = empty(twin) ? alt : twin, twin = !empty(twin),
                 compile_only = find_arg(ann.arguments, "compile_only") ?as tBool ?? false)
         }
     }
-    return (key = "", name = "", home = "", serves = "", compile_only = false)
+    return (key = "", name = "", home = "", serves = "", twin = false, compile_only = false)
 }
 
 //! the path of `at`'s file under `modules/dasLLAMA/`, "" outside it
@@ -234,6 +235,7 @@ def private read_universe(program : ProgramPtr; var census : Census) {
             }
             if (!empty(tag.serves)) {
                 census.stamps[tag.key].serves = tag.serves
+                census.stamps[tag.key].twin = tag.twin
             }
         }
     }
@@ -286,9 +288,13 @@ def private read_refs(program : ProgramPtr; var census : Census) {
     }
     for (st in values(census.stamps)) {
         continue if (st.used || empty(st.serves))
-        st.used = ((census.stamps?["{st.home}:{st.serves}"] ?? Stamp()).refs & REF_USE) != 0u
+        st.used = (served_stamp(census, st).refs & REF_USE) != 0u
     }
 }
+
+//! the stamp a `wg_twin_of` / `alt_of` stamp serves, an empty one where the census holds none of that name
+def private served_stamp(census : Census; st : Stamp) : Stamp =>
+    census.stamps?["{st.home}:{st.serves}"] ?? Stamp()
 
 def private note_ref(var census : Census; callee : Function?; kind : uint; own, site : string) {
     let tag = stamp_tag(callee)
@@ -334,6 +340,15 @@ def private read_cells(program : ProgramPtr; hosts : array<string>; var census :
             seen |> insert(intptr(c))
             todo |> push(c)
         }
+    }
+}
+
+//! a workgroup twin has its base stamp's kernel cell: the twin is the base's body on a smaller workgroup footprint, and the lens
+//! gives it no function a test can dispatch. An alternate keeps a dispatch surface of its own and a cell of its own
+def private twin_cells(var census : Census) {
+    for (st in values(census.stamps)) {
+        continue if (st.covered || !st.twin)
+        st.covered = served_stamp(census, st).covered
     }
 }
 
@@ -410,7 +425,8 @@ def private check(census : Census; listed : array<string>) {
         if (!st.used) {
             gate_finding(st.file, st.line, "{st.home} stamp '{st.name}' is unused - the engine, the harness and the benchmarks reference none of its functions, {refs_word(st.refs)}: delete it with its tests ({AT})")
         } elif (!st.covered && !has_value(listed, k)) {
-            gate_finding(st.file, st.line, "{st.home} stamp '{st.name}' has no kernel cell - add a [test] to a model-free kernel file that dispatches it on synthetic data ({AT})")
+            let what = st.twin ? "its base stamp '{st.serves}'" : "it"
+            gate_finding(st.file, st.line, "{st.home} stamp '{st.name}' has no kernel cell - add a [test] to a model-free kernel file that dispatches {what} on synthetic data ({AT})")
         }
     }
     for (k in listed) {
@@ -479,6 +495,7 @@ def check_kernel_census(write : bool; dump : string = "") {
         census.ms_refs = get_time_usec(t0) / 1000
         t0 = ref_time_ticks()
         read_cells(program, cell_hosts(), census)
+        twin_cells(census)
         census.ms_cells = get_time_usec(t0) / 1000
     }
     let listed <- read_list(OWED_LIST)
