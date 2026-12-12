@@ -1077,17 +1077,12 @@ namespace das {
         char * buf = (char *) malloc(size_t(len) + 1);
         if (!buf) context.throw_error_at(node->debugInfo, "can't read. out of memory, %lld", (long long)len);
         vec4f bargs[1];
-        int64_t rlen = int64_t(fread(buf, 1, size_t(len), fp));
-        if ( rlen != len ) {
-            bargs[0] = v_zero();
-            context.invoke(*block, bargs, nullptr, &node->debugInfo);
-        }  else {
-            buf[rlen] = 0;
-            das::Array arr;
-            array_mark_locked(arr, buf, uint64_t(rlen));
-            bargs[0] = cast<das::Array*>::from(&arr);
-            context.invoke(*block, bargs, nullptr, &node->debugInfo);
-        }
+        const int64_t handed = int64_t(fread(buf, 1, size_t(len), fp)) == len ? len : 0;
+        buf[handed] = 0;
+        das::Array arr;
+        array_mark_locked(arr, buf, uint64_t(handed));
+        bargs[0] = cast<das::Array*>::from(&arr);
+        context.invoke(*block, bargs, nullptr, &node->debugInfo);
         free(buf);
         return v_zero();
     }

@@ -1,1 +1,1 @@
-Loads binary data from a file using the df_header format into the provided buffer.
+Loads binary data from a file using the df_header format into the provided buffer. Returns false for a file cut short of its header or its payload. The block form reads the given number of bytes and hands the block an empty array where the file holds fewer.
