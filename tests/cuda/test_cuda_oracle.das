@@ -1030,6 +1030,7 @@ struct IntrinFp4Params {
     xin : uint64
     cvt_out : uint64
     o_mx : uint64
+    marks : uint64
 }
 
 //! the UE8M0 code's value: 2^(code - 127), code 0 the smallest (no zero)
@@ -1078,6 +1079,30 @@ def private fp4_cvt_cells(t : T?; cvt_out : array<uint>; xin : array<float>) {
     t |> equal(badh, 0, "cvt_e2m1x2_f16x2 matches its CPU body at every byte value: both nibbles' halves, the signed zeros kept")
     t |> equal(cvt_e2m1x2_f16x2(0x77u), 0x46004600u, "the body's own values: nibble 7 is 6.0 as a half, in both halves")
     t |> equal(cvt_e2m1x2_f16x2(0x91u), 0xB8003800u, "... nibble 1 is 0.5 in the low half, nibble 9 is -0.5 in the high")
+    var bad8 = 0
+    for (b in range(256)) {
+        bad8 += cvt_out[int(FP4_CV_E4M3) + b] == cvt_e4m3x2_f16x2(uint(b) | (uint(255 - b) << 8u)) ? 0 : 1
+    }
+    t |> equal(bad8, 0, "cvt_e4m3x2_f16x2 matches its CPU body at every code in both bytes: the subnormals, the signed zeros, 0x7FFF at both NaN codes")
+    t |> equal(cvt_e4m3x2_f16x2(0xB87Eu), 0xBC005F00u, "the body's own values: 0x7E is 448.0 as a half, 0xB8 is -1.0")
+    t |> equal(cvt_e4m3x2_f16x2(0x8001u), 0x80001800u, "... code 1 is the subnormal 2^-9, code 0x80 the negative zero")
+}
+
+def private e4m3_value(c : uint) : float => (c & 0x80u) != 0u ? -ue4m3_value(c & 0x7Fu) : ue4m3_value(c & 0x7Fu)
+
+//! the fixture's f16 product off fragments set from converted e4m3 pairs, against the CPU sum: every term and sum exact in a float
+def private fp8_frag_cells(t : T?; go : array<float>) {
+    var bad = 0
+    for (r in range(16)) {
+        for (n in range(16)) {
+            var s = 0.0
+            for (k in range(16)) {
+                s += e4m3_value(fp8_tile_code(uint(r), uint(k), 5u, 3u)) * e4m3_value(fp8_tile_code(uint(n), uint(k), 7u, 5u))
+            }
+            bad += go[int(FP4_O_F16) + r * 16 + n] == s ? 0 : 1
+        }
+    }
+    t |> equal(bad, 0, "the f16 product off mma_frag_set words (rows g, g + 8 and columns g, g + 8 at k 2t and 8 + 2t) is the CPU sum, element for element")
 }
 
 [test(description = "The FP4 tensor rung block-scaled e2m1 product through cp.async and ldmatrix equals the CPU sum, the same product off fragments set word by word equals it bit for bit, and its conversions equal their CPU bodies.")]
@@ -1110,11 +1135,12 @@ def test_intrin_fp4_gpu(t : T?) {
             var inscope xin <- fp4_cvt_inputs()
             var err : string
             var p = IntrinFp4Params(a4 = buf_upload(a8), b4 = buf_upload(b8), a_scale_words = buf_upload(a_scale_words), b_scale_words = buf_upload(b_scale_words),
-                o = buf_fill(512, 0.0), xin = buf_upload(xin), cvt_out = buf_fill(384, 0u), o_mx = buf_fill(256, 0.0))
+                o = buf_fill(768, 0.0), xin = buf_upload(xin), cvt_out = buf_fill(640, 0u), o_mx = buf_fill(256, 0.0), marks = buf_fill(8, 0u))
             t |> success(launch(cc, intrin_fp4_cuda, "intrin_fp4", intrin_fp4_cuda_entry, p, 32u, err, intrin_fp4_cuda_smem, 32u), "intrin_fp4 launch: {err}")
-            let go <- buf_download(p.o, 512, type<float>)
+            let go <- buf_download(p.o, 768, type<float>)
             let gmx <- buf_download(p.o_mx, 256, type<float>)
-            let cvt_out <- buf_download(p.cvt_out, 384, type<uint>)
+            let cvt_out <- buf_download(p.cvt_out, 640, type<uint>)
+            let marks <- buf_download(p.marks, 8, type<uint>)
             var bad = 0
             var badset = 0
             var badmx = 0
@@ -1148,7 +1174,9 @@ def test_intrin_fp4_gpu(t : T?) {
             t |> equal(badset, 0, "the product off fragments set word by word (mma_frag_set) is the ldmatrix product bit for bit")
             t |> equal(badmx, 0, "the UE8M0 form (kind::mxf4, a scale a k32 block) matches the CPU sum (worst difference {worstmx})")
             fp4_cvt_cells(t, cvt_out, xin)
-            for (q in [p.a4, p.b4, p.a_scale_words, p.b_scale_words, p.o, p.xin, p.cvt_out, p.o_mx]) {
+            fp8_frag_cells(t, go)
+            t |> equal(length([for (w in marks); w; where w != 0x5A5A5A5Au]), 0, "a uint8 literal stores its byte: 0x5A a lane")
+            for (q in [p.a4, p.b4, p.a_scale_words, p.b_scale_words, p.o, p.xin, p.cvt_out, p.o_mx, p.marks]) {
                 cuda_mem_free(q)
             }
         }

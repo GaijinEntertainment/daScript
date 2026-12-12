@@ -25,6 +25,20 @@ def e2m1_to_f16(code : uint) : uint {
     return mag | ((code & 8u) << 12u)
 }
 
+def e4m3_to_f16(code : uint) : uint {
+    //! An FP8 E4M3 byte (sign, bias-7 exponent, three mantissa bits,
+    //! subnormals m x 2^-9) as IEEE-754 binary16 bits, exact, a zero's
+    //! sign kept; the NaN codes 0x7F and 0xFF both give 0x7FFF.
+    let a = code & 0x7Fu
+    let e = a >> 3u
+    let m = a & 7u
+    let sub_wide = m < 4u ? 0x1C00u | ((m & 1u) << 9u) : 0x2000u | ((m & 3u) << 8u)
+    let sub = m == 0u ? 0u : (m == 1u ? 0x1800u : sub_wide)
+    return 0x7FFFu if (a == 0x7Fu)
+    let mag = e == 0u ? sub : (((e + 8u) << 10u) | (m << 7u))
+    return mag | ((code & 0x80u) << 8u)
+}
+
 def f32_to_ue4m3(x : float) : uint {
     //! fp32 to an unsigned FP8 E4M3 byte (bias 7, subnormals m x 2^-9):
     //! ties to even, saturated at 448 = 0x7E (PTX `cvt.rn.satfinite` of
