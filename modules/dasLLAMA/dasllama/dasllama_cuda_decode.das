@@ -1505,9 +1505,13 @@ def private crd_qsa_token(r : CudRdec; var s : void?; slot, nrows : int64; tok :
         return
     }
     crd_qsa_proj_rows(r, s, pa, nrows, prow)
-    enc_qsa_store_cls(s, fixed_array(r.qsa_proj, tok, r.qsa_raw), pa, (nrows * hs + 255l) / 256l)
-    crd_qsa_pool_enc(r, s, tok, pa, nrows)
-    enc_qsa_query_cls(s, fixed_array(r.qsa_proj, tok, r.qsa_gain, r.qsa_freq), pa, nrows * nh)
+    if (pa.treg != 0u && r.qsa_pool8 != 0ul && hs == 128l && cud_alt(CUD_ALT_QSA_PREP) && ensure_qsa_prep_cls()) {   // rows of distinct regions: the store, the pool and the heads' prep as one launch
+        enc_qsa_prep_cls(s, fixed_array(r.qsa_proj, tok, r.qsa_raw, r.qsa_gain, r.qsa_freq, r.qsa_pool, r.qsa_pool8), pa, nrows * (nh + 1l))
+    } else {
+        enc_qsa_store_cls(s, fixed_array(r.qsa_proj, tok, r.qsa_raw), pa, (nrows * hs + 255l) / 256l)
+        crd_qsa_pool_enc(r, s, tok, pa, nrows)
+        enc_qsa_query_cls(s, fixed_array(r.qsa_proj, tok, r.qsa_gain, r.qsa_freq), pa, nrows * nh)
+    }
     if (r.qsa_score_mma) {
         enc_qsa_score_mma_cls(s, fixed_array(r.qsa_proj, tok, r.qsa_pool8, r.qsa_score), pa, crd_qsa_score_wgs(r, nrows, int64(QSA_SCORE_MMA_KEYS)))
     } elif (r.qsa_pool8 != 0ul) {

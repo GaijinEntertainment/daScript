@@ -61,6 +61,7 @@ let CUD_ALT_QSA_POOL_F8 = 16777216l   //! `cuda_alt` bit 24: the indexer's poole
 let CUD_ALT_QSA_SCORE_MMA = 33554432l   //! `cuda_alt` bit 25: the token step scores its FP8 pooled keys on the f16 product (`QsaScoreMmaCuT`), in place of a scalar sum a query head
 let CUD_ALT_QSA_SELECT_WIDE = 67108864l   //! `cuda_alt` bit 26: the token step's selection runs 1,024 threads a row and writes the pick lists (`QsaSelectWideCuT`), in place of a 256-thread stamp and a list launch
 let CUD_ALT_HC_COMB_SLOTS = 134217728l   //! `cuda_alt` bit 27: a device routed layer's scatter sums its slots itself (`HcCombSlotsCuT`), in place of the routed combine's launch then the scatter's
+let CUD_ALT_QSA_PREP = 268435456l   //! `cuda_alt` bit 28: the token step's indexer store, pool and query prep are one launch (`QsaPrepCuT`), in place of three
 let CUD_ALT_DN_STEP_WIDE = 131072l   //! `cuda_alt` bit 17: the recurrent step reading a half state eight elements a load (`crd_enc_dn_step`)
 
 //! whether the alternate shape `bit` of `cuda_alt` is asked
@@ -637,6 +638,96 @@ class CuQsaScoreHeadsF8 : QsaScoreHeadsCuT {
     [cuda_kernel(local_size_x = 256, name = "qsa_score_heads_f8_cls_cuda")]
     def run {
         qsa_score_heads_body()
+    }
+}
+
+//! the token step's indexer prep as one launch over rows of distinct regions: a row's key workgroup stores its raw key and,
+//! where the row completes a block, pools the block into the FP8 key planes; a workgroup a query head norms and rotates the
+//! head in place - `QsaStoreT`, `QsaPoolT` under `F8` and `QsaQueryT` to the bit. The pool takes the row's own key as it
+//! stores it, a half, and the block's earlier members off the plane: rows of one region would race a row's store against
+//! another's pool, so the stamp serves a step whose rows are each a stream's
+[ |> template_struct_instance]
+class template QsaPrepCuT : GkWgReduce {
+    @ssbo @binding = 0 @role = "readwrite" y : array<float>      //! the projected rows: a row's key, then its query heads
+    @ssbo @binding = 1 @role = "read" tok : array<uint>          //! the token block as words
+    @ssbo @binding = 2 @role = "readwrite" raw : array<float16>  //! the raw-key rows
+    @ssbo @binding = 3 @role = "weight" gain : array<float>      //! the gains of every indexer layer
+    @ssbo @binding = 4 @role = "weight" freq : array<float>      //! the rope's frequency a pair
+    @ssbo @binding = 5 @role = "write" pool : array<float16>     //! the pooled-key rows, the bytes' values
+    @ssbo @binding = 6 @role = "write" pool8 : array<uint8>      //! ... as FP8 E4M3 bytes
+    @kargs pa : GkQsaArgs
+    @workgroup kv : float[128]   //! the normed key or head, for the rotation to pair its dims
+
+    //! `v` normed and rotated at position `rpos`: thread `tid`'s element of the key or head `kv` holds
+    def prep_rope(v : float; tid, rpos : uint) : float {
+        var o = v
+        if (tid < 2u * pa.half) {
+            let lo = tid < pa.half
+            let j = lo ? tid : tid - pa.half
+            let ang = float(rpos) * freq[j]
+            let cs = cos(ang) * pa.mscale
+            let sn = sin(ang) * pa.mscale
+            let v0 = kv[j]
+            let v1 = kv[j + pa.half]
+            o = lo ? v0 * cs - v1 * sn : v0 * sn + v1 * cs
+        }
+        return o
+    }
+
+    def qsa_prep_body {
+        let per = pa.nh + 1u   //! a row's workgroups: its key, then its heads
+        let row = gl_WorkGroupID.x / per
+        let role = gl_WorkGroupID.x - row * per
+        let tid = gl_LocalInvocationID.x
+        let pos = pa.wtok != 0u ? tok[row * QSA_TOK_WORDS] : pa.pos0 + row
+        let reg = pa.treg != 0u ? tok[row * QSA_TOK_WORDS + 3u] / pa.mir_units : 0u
+        if (role == 0u) {
+            let own = float16(y[row * pa.prow + tid])
+            let rb = pa.rbase + reg * pa.rstride
+            raw[rb + pos * pa.hs + tid] = own
+            let done = (pos + 1u) % pa.ratio == 0u
+            let b = pos / pa.ratio
+            let p0 = b * pa.ratio
+            var m = 0.0
+            var c = 0u
+            while (done && c + 1u < pa.ratio) {
+                m += float(raw[rb + (p0 + c) * pa.hs + tid])
+                c++
+            }
+            if (done) {
+                m += float(own)
+            }
+            m = m * (1.0 / float(pa.ratio))
+            var inv = 0.0
+            wg_rms_inv_into(m * m, pa.hs, pa.eps, 0u, inv)
+            let v = m * inv * gain[pa.nbase + tid]
+            kv[tid] = v
+            barrier()
+            if (done) {
+                let o = prep_rope(v, tid, p0)
+                let at = pa.pbase + reg * pa.pstride + b * pa.hs + tid
+                let code = cvt_ue4m3(abs(o)) | ((float_bits_to_uint(o) >> 31u) << 7u)
+                pool8[at] = uint8(code)
+                pool[at] = float16(f8_e4m3_f32(code))
+            }
+        } else {
+            let qb = row * pa.prow + pa.hs + (role - 1u) * pa.hs
+            let q0 = y[qb + tid]
+            var inv = 0.0
+            wg_rms_inv_into(q0 * q0, pa.hs, pa.eps, 0u, inv)
+            let v = q0 * inv * gain[pa.nbase + pa.hs + tid]
+            kv[tid] = v
+            barrier()
+            y[qb + tid] = prep_rope(v, tid, pos)
+        }
+    }
+}
+
+[cuda_dispatch(name = "qsa_prep_cls", grid = "wgs", params = "wgs : int64")]
+class CuQsaPrep : QsaPrepCuT {
+    [cuda_kernel(local_size_x = 128, name = "qsa_prep_cls_cuda")]
+    def run {
+        qsa_prep_body()
     }
 }
 

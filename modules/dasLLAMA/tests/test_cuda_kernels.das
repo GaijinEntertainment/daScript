@@ -5457,3 +5457,70 @@ def test_cud_hc_comb_slots(t0 : T?) {
         }
     }
 }
+
+[test(description = "The token step's indexer prep as one launch (`qsa_prep_cls`) leaves the raw keys, the pooled keys' bytes and halves and the projected rows' query heads as the three kernels it replaces leave them (`qsa_store_cls`, `qsa_pool_f8_cls`, `qsa_query_cls`), bit for bit: five rows of distinct regions, four heads of 128, rows that complete a block and rows that do not.")]
+def test_cud_qsa_prep(t0 : T?) {
+    t0 |> run("qsa_prep == qsa_store, qsa_pool_f8 and qsa_query, every plane's bits") <| @(t : T?) {
+        if (!(ensure_qsa_store_cls() && ensure_qsa_pool_f8_cls() && ensure_qsa_query_cls() && ensure_qsa_prep_cls())) {
+            t |> skip("no CUDA device with NVRTC")
+            return
+        }
+        var s = g_cud.stream
+        let hs = 128
+        let nh = 4
+        let ratio = 4
+        let npos = 64
+        let blocks = npos / ratio
+        let prow = hs + nh * hs
+        var inscope pos <- [3, 7, 9, 31, 62]   // rows 0, 1 and 3 complete blocks 0, 1 and 7 of their regions; rows 2 and 4 complete none
+        let rows = length(pos)
+        var inscope toks : array<uint>
+        toks |> resize(rows * int(QSA_TOK_WORDS))
+        for (r, p in range(rows), pos) {
+            toks[r * int(QSA_TOK_WORDS)] = uint(p)
+            toks[r * int(QSA_TOK_WORDS) + 3] = uint(r)   // a region a row
+        }
+        var inscope yh <- hash_fill(rows * prow, 57u, 1000u, 500.0, 1.0)
+        var inscope rawf <- hash_fill(rows * npos * hs, 91u, 1000u, 500.0, 1.0)
+        var inscope raw16 <- cvt_f32_to_f16_sat_array(rawf)
+        var inscope gains <- hash_fill(2 * hs, 17u, 1000u, 2000.0, 1.25)
+        var inscope freq <- [for (j in range(hs / 2)); 1.0 / pow(10000.0, float(j) / float(hs / 2))]
+        var pa = GkQsaArgs(hs = uint(hs), nh = uint(nh), prow = uint(prow), ratio = uint(ratio), rows = uint(rows), wtok = 1u, treg = 1u, mir_units = 1u,
+            rstride = uint(npos * hs), pstride = uint(blocks * hs), half = uint(hs / 2), eps = 0.000001, mscale = 1.0)
+        var planes : array<array<uint>>
+        planes |> reserve(8)
+        for (one in fixed_array(false, true)) {
+            let dy = buf_upload(yh, s)
+            let dtok = buf_upload(toks, s)
+            let draw = buf_upload(raw16, s)
+            let dgain = buf_upload(gains, s)
+            let dfreq = buf_upload(freq, s)
+            let dpool = buf_fill(rows * blocks * hs / 2, 0x7E007E00u, s)
+            let dpool8 = buf_fill(rows * blocks * hs / 4, 0x7F7F7F7Fu, s)
+            if (one) {
+                enc_qsa_prep_cls(s, fixed_array(dy, dtok, draw, dgain, dfreq, dpool, dpool8), pa, int64(rows * (nh + 1)))
+            } else {
+                enc_qsa_store_cls(s, fixed_array(dy, dtok, draw), pa, int64((rows * hs + 255) / 256))
+                enc_qsa_pool_f8_cls(s, fixed_array(draw, dtok, dgain, dfreq, dpool, dpool8), pa, int64(rows))
+                enc_qsa_query_cls(s, fixed_array(dy, dtok, dgain, dfreq), pa, int64(rows * nh))
+            }
+            t |> success(cud_sync(), "{one ? "qsa_prep" : "the three kernels"}: the launches complete ({cuda_last_error()})")
+            planes |> emplace <| buf_download(dy, rows * prow, type<uint>)
+            planes |> emplace <| buf_download(draw, rows * npos * hs / 2, type<uint>)
+            planes |> emplace <| buf_download(dpool, rows * blocks * hs / 2, type<uint>)
+            planes |> emplace <| buf_download(dpool8, rows * blocks * hs / 4, type<uint>)
+            for (b in fixed_array(dy, dtok, draw, dgain, dfreq, dpool, dpool8)) {
+                cuda_mem_free(b)
+            }
+        }
+        for (name, at in fixed_array("the projected rows", "the raw keys", "the pooled keys' halves", "the pooled keys' bytes"), range(4)) {
+            let off = length([for (i in range(length(planes[at]))); i; where planes[at][i] != planes[at + 4][i]])
+            t |> equal(off, 0, "qsa_prep: {off} words of {name} differ from the three kernels'")
+        }
+        let headed = length([for (i in range(rows * prow)); i; where planes[4][i] != float_bits_to_uint(yh[i])])
+        t |> success(headed > rows * nh * hs / 2, "qsa_prep: the query heads moved off their projections ({headed} elements)")
+        let pooled = length([for (w in planes[7]); w; where w != 0x7F7F7F7Fu])
+        t |> equal(pooled, 3 * hs / 4, "qsa_prep: three rows complete a block, their keys' bytes written and no other ({pooled} words)")
+        delete planes
+    }
+}
