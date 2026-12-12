@@ -1001,6 +1001,7 @@ Every backend's decline names the site (`kq_site_words`, `dasllama_kqformat.das`
 A new stamp lands with what holds it, in the same change:
 
 - a Metal MSL kernel or a Vulkan kernel class: a kernel cell that dispatches it, or its line in
-  `KERNEL_CELLS_OWED.txt`; the kernel census gate (`KERNEL_CENSUS.das`) finds a stamp with neither;
+  `KERNEL_CELLS_OWED.txt`; the kernel census gate (`KERNEL_CENSUS.das`) finds a stamp with neither.
+  A `wg_twin_of` class has its base class's cell;
 - a Metal site's per-format count: `tests/_metal_format_census_cells.das`;
 - a Vulkan whole-model driver site: `tests/test_gpu_resident_format_census.das`.

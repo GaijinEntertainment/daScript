@@ -133,7 +133,7 @@ Vulkan driver - so a card that flips the pick turns the pair into a per-box race
 it - must add the stamp's kernel cell and remove its line in the same change.** A stamp is a class a `[*_dispatch]`
 annotation declares under `dasllama/`. A kernel cell is a `[test]` in a file of the runner's `kernels`, `gpu-kernels` or
 `model-free` suite that dispatches the stamp on synthetic data, reaching it through test-folder code and the kernel files
-(`ARCHITECTURE_GPU.md#gpu-backends`), never through a model driver.
+(`ARCHITECTURE_GPU.md#gpu-backends`), never through a model driver; a `wg_twin_of` stamp's kernel cell is its base stamp's.
 
 **A diff that adds a line to `KERNEL_CELLS_OWED.txt` for a stamp it does not add is a defect - add that stamp's kernel cell
 instead.**

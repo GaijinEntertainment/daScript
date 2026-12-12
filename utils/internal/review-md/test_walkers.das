@@ -1485,14 +1485,17 @@ def private toy_stamps : string {
         + toy_stamp("enc_built_cell", "built_cell")
         + toy_stamp("ensure_built_cell", "built_cell", ", compile_only = true")
         + toy_stamp("enc_twin", "twin", ", wg_twin_of = \"used_cell\"")
+        + toy_stamp("enc_twin_owed", "twin_owed", ", wg_twin_of = \"used_owed\"")
+        + toy_stamp("enc_twin_bare", "twin_bare", ", wg_twin_of = \"used_bare\"")
+        + toy_stamp("enc_alt", "alt", ", alt_of = \"used_cell\"")
         + toy_stamp("enc_harness_used", "harness_used")
         + toy_stamp("enc_bench_used", "bench_used") + toy_stamp("enc_perf_used", "perf_used")
         + toy_stamp("enc_global_used", "global_used", "", "1")
         + "def pick_cell() \{\n    enc_used_cell()\n\}\n")
 }
 
-let private TOY_OWED = ("# planted\n\n[vulkan]\nused_owed\ntwin\nharness_used\nbench_used\n"
-    + "perf_used\nglobal_used\nghost\norphan\nused_cell\n\n[cuda]\n\n[metal]\nm_used\n")
+let private TOY_OWED = ("# planted\n\n[vulkan]\nused_owed\ntwin_owed\nalt\nharness_used\n"
+    + "bench_used\nperf_used\nglobal_used\nghost\norphan\nused_cell\n\n[cuda]\n\n[metal]\nm_used\n")
 
 let private TOY_MODULE = ("options gen2\n\nrequire daslib/fio\n\n[export]\n"
     + "def initialize(project_path : string) \{\n"
@@ -1525,7 +1528,8 @@ def private toy_test(fn : string; calls : array<string>) : string {
 //! root whose module descriptor names the toy engine: stamps the
 //! engine, the harness, a benchmark, `performance/` and a global use,
 //! one only a test references, one nothing references, one the engine
-//! only builds, one a test only builds, a twin, a Metal home that
+//! only builds, one a test only builds, a twin of a stamp with a cell
+//! and of one without, an alternate, a Metal home that
 //! compiles only where `das_metal` is built, and a test file that
 //! does not compile
 def private make_census_fixture(t : T?; tree, root : string) {
@@ -1568,7 +1572,7 @@ def private make_census_fixture(t : T?; tree, root : string) {
         "copied the real census")
 }
 
-[test(description = "the kernel census on a planted tree finds a stamp only tests reference, one nothing references, one the engine only builds, a used stamp with no cell off the list and one a test only builds, counts a use from the engine, the harness, a benchmark, performance/ and a global, a twin through its base and a cell only in a kernel suite's file, leaves out an expected-failure test and the files of a module the build lacks, flags an owed line that names no stamp, an unused one and one with a cell where its home is built, and rewrites the list to the used stamps with no cell", timeout = 1200)]
+[test(description = "the kernel census on a planted tree finds a stamp only tests reference, one nothing references, one the engine only builds, a used stamp with no cell off the list and one a test only builds, counts a use from the engine, the harness, a benchmark, performance/ and a global, a twin and an alternate through their base, a cell only in a kernel suite's file and a twin's cell through its base where an alternate's is its own, leaves out an expected-failure test and the files of a module the build lacks, flags an owed line that names no stamp, an unused one and one with a cell where its home is built, and rewrites the list to the used stamps with no cell", timeout = 1200)]
 def test_kernel_census_fixture(t : T?) {
     let tree = getcwd()
     let fixture = repo_fixture(t, "modules/dasLLAMA/KERNEL_CENSUS.das", "review_kernel_census")
@@ -1588,7 +1592,9 @@ def test_kernel_census_fixture(t : T?) {
     t |> equal(1, red.rc, "the planted tree is red: {red.out}")
     let unused = ("is unused - the engine, the harness and the benchmarks reference none of its "
         + "functions")
-    for (want in ["stamp 'used_bare' has no kernel cell", "stamp 'built_cell' has no kernel cell",
+    let owes = "has no kernel cell - add a [test] to a model-free kernel file that dispatches"
+    for (want in ["stamp 'used_bare' {owes} it on", "stamp 'built_cell' {owes} it on",
+            "stamp 'twin_bare' {owes} its base stamp 'used_bare' on",
             "stamp 'tests_only' {unused}, only tests reference it",
             "stamp 'orphan' {unused}, nothing references it",
             "stamp 'built_only' {unused}, nothing references it"]) {
@@ -1600,7 +1606,7 @@ def test_kernel_census_fixture(t : T?) {
         t |> equal(vulkan, find(red.out, want) >= 0,
             "a list line is read where its home is built - {want}: {red.out}")
     }
-    let count = vulkan ? 8 : 5
+    let count = vulkan ? 9 : 6
     t |> success(find(red.out, "toy census: {count} finding(s)") >= 0,
         "no other finding: {red.out}")
     var inscope write_args := driver
@@ -1609,11 +1615,11 @@ def test_kernel_census_fixture(t : T?) {
     t |> equal(0, wrote.rc, "writing the list reports nothing: {wrote.out}")
     let listed = fread(path_join(fixture, "modules/dasLLAMA/KERNEL_CELLS_OWED.txt"))
     if (vulkan) {
-        for (want in ["used_owed", "used_bare", "twin", "harness_used", "bench_used", "perf_used",
-                "global_used", "built_cell"]) {
+        for (want in ["used_owed", "used_bare", "twin_owed", "twin_bare", "alt", "harness_used",
+                "bench_used", "perf_used", "global_used", "built_cell"]) {
             t |> success(find(listed, "{want}\n") >= 0, "the written list holds {want}: {listed}")
         }
-        for (gone in ["ghost", "orphan", "used_cell", "tests_only", "built_only"]) {
+        for (gone in ["ghost", "orphan", "used_cell", "tests_only", "built_only", "twin"]) {
             t |> success(find(listed, "{gone}\n") < 0, "the written list drops {gone}: {listed}")
         }
     }
