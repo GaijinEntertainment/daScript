@@ -57,7 +57,14 @@ fails the suite instead of skipping it.
 list, and the first candidate that loads wins, so a library named per version
 (`nvrtc64_130_0;nvrtc64_120_0`) binds once on every box that has one of them. Each candidate is
 tried as written, then with the platform's shared-library extension when it lacks one, and the
-handle - a failed load included - is kept per `library` string for the process.
+handle - a failed load included - is kept per `library` string for the process. A name is looked
+for in the directories the host named (`-dll-path`), then those of `DAS_DLL_PATH`, then
+`<das_root>/lib`, and only then taken from the process's loaded libraries or handed to the
+system's own search - on Linux and macOS that lookup of a loaded library is itself a system
+`dlopen`. So a library the tree ships wins over one of the same name on the system path: MSVC
+ships a `libz3.dll` beside `cl.exe`, older than the one dasSMT fetches. The one exception is the
+loader's own override: macOS `dlopen` looks in `DYLD_LIBRARY_PATH` for the file name before it
+opens the path it was handed.
 
 The `__dasbind__` proxy - the `DasBindFunction` a call to an `[extern]` is retargeted to - is
 registered by the `[extern]` annotation's `apply` callback when the registrar - the module

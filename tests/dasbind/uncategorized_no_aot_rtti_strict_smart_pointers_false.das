@@ -8,6 +8,7 @@ require dasbind
 require daslib/ast
 require daslib/rtti
 require daslib/fio
+require daslib/clargs
 require strings
 require _extern_library_module
 
@@ -19,6 +20,12 @@ let REAPPLY_FIXTURE = "{get_das_root()}/tests/dasbind/_reapply_fixture.das"
 
 //! each alias there fails: undeclared, untagged, computed
 let UNKNOWN_ALIAS_FIXTURE = "{get_das_root()}/tests/dasbind/_unknown_alias_fixture.das"
+
+//! binds the probe by bare name; exit 0 = the tree's probe answered
+let TREE_LIBRARY_FIXTURE = "{get_das_root()}/tests/dasbind/_tree_library_fixture.das"
+
+//! binds the probe by bare name; exit 0 = the decoy answered
+let DECOY_LIBRARY_FIXTURE = "{get_das_root()}/tests/dasbind/_decoy_library_fixture.das"
 
 let @extern_library probe = "dasbind_probe"
 
@@ -199,5 +206,60 @@ def test_extern_library_alias(t : T?) {
                 }
             }
         }
+    }
+}
+
+//! the variable the system loader reads its search directories from,
+//! as an environment entry with `dir` put first
+def private system_path_led_by(dir : string) : string {
+    let platform = get_running_platform_name()
+    let windows = platform == "windows"
+    let name = (windows ? "PATH"
+        : (platform == "darwin" ? "DYLD_FALLBACK_LIBRARY_PATH" : "LD_LIBRARY_PATH"))
+    let inherited = get_env_variable(name)
+    return empty(inherited) ? "{name}={dir}" : "{name}={dir}{windows ? ";" : ":"}{inherited}"
+}
+
+//! runs `fixture` in a child given `flags`, whose system search path
+//! leads with `system_dir` and whose DAS_DLL_PATH is `named_dir`; the
+//! macOS loader's override is cleared, it outranks every directory
+def private lookup_child(fixture : string; flags : array<string>;
+                         system_dir, named_dir : string) : tuple<rc : int; output : string> {
+    var child <- [get_host_binary(), "-no-module-cache", "-dasroot", get_das_root()]
+    child |> push_from(flags)
+    child |> push(fixture)
+    var output : string
+    let rc = run_and_capture(child, test_temp_dir(),
+        [system_path_led_by(system_dir), "DAS_DLL_PATH={named_dir}", "DYLD_LIBRARY_PATH="],
+        output)
+    return (rc = rc, output = output)
+}
+
+[test(description = "dasbind looks for a library in the -dll-path directories, then those of DAS_DLL_PATH, then <das_root>/lib, then on the system search path, under -jit too: each child has two probes of one file name in two of those places and binds the one in the earlier place", timeout = 1200)]
+def test_library_search_order(t : T?) {
+    let platform = get_running_platform_name()
+    let extension = platform == "windows" ? ".dll" : (platform == "darwin" ? ".dylib" : ".so")
+    let tree_dir = "{get_das_root()}/lib"
+    let decoy_dir = "{tree_dir}/dasbind_decoy"
+    t |> success(stat("{decoy_dir}/dasbind_probe{extension}").is_valid,
+                 "the decoy library is built")
+    t |> run("<das_root>/lib wins over the system search path") @(t : T?) {
+        let child = lookup_child(TREE_LIBRARY_FIXTURE, [], decoy_dir, "")
+        t |> equal(child.rc, 0, "the child binds the tree's probe: {child.output}")
+    }
+    t |> run("DAS_DLL_PATH wins over <das_root>/lib and the system search path") @(t : T?) {
+        let child = lookup_child(DECOY_LIBRARY_FIXTURE, [], tree_dir, decoy_dir)
+        t |> equal(child.rc, 0, "the child binds the decoy: {child.output}")
+    }
+    t |> run("-dll-path wins over DAS_DLL_PATH and the system search path") @(t : T?) {
+        let child = lookup_child(DECOY_LIBRARY_FIXTURE, ["-dll-path", decoy_dir],
+                                 tree_dir, tree_dir)
+        t |> equal(child.rc, 0, "the child binds the decoy: {child.output}")
+    }
+    t |> run("under -jit DAS_DLL_PATH still wins over <das_root>/lib") @(t : T?) {
+        return if (!jit_enabled())
+        let child = lookup_child(DECOY_LIBRARY_FIXTURE, ["-jit", "-jit-no-cache"],
+                                 tree_dir, decoy_dir)
+        t |> equal(child.rc, 0, "the child binds the decoy: {child.output}")
     }
 }

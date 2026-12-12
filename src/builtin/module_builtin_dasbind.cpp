@@ -331,28 +331,22 @@ FastCallWrapper getExtraWrapper ( int nargs, int res, int perm ) {
     }
 
     static void * searchDynamicLibrary ( const string & library, const DasBindSettings * settings ) {
-        void * libhandle = getLibraryHandle(library.c_str());
-        if ( !libhandle ) {
-            libhandle = loadDynamicLibrary(library.c_str());
-            if (!libhandle) {
-                if ( settings ) {
-                    for ( auto & root : settings->searchPaths ) {
-                        libhandle = loadDynamicLibrary((root + "/" + library).c_str());
-                        if ( libhandle ) break;
-                    }
-                }
-                if ( !libhandle ) {
-                    for ( auto & root : dasDllSearchPathsFromEnv() ) {
-                        libhandle = loadDynamicLibrary((root + "/" + library).c_str());
-                        if ( libhandle ) break;
-                    }
-                }
-                if ( !libhandle ) {
-                    libhandle = loadDynamicLibrary((getDasRoot() + "/lib/" + library).c_str());
-                }
+        void * libhandle = nullptr;
+        if ( settings ) {
+            for ( auto & root : settings->searchPaths ) {
+                libhandle = loadDynamicLibrary((root + "/" + library).c_str());
+                if ( libhandle ) return libhandle;
             }
         }
-        return libhandle;
+        for ( auto & root : dasDllSearchPathsFromEnv() ) {
+            libhandle = loadDynamicLibrary((root + "/" + library).c_str());
+            if ( libhandle ) return libhandle;
+        }
+        libhandle = loadDynamicLibrary((getDasRoot() + "/lib/" + library).c_str());
+        if ( libhandle ) return libhandle;
+        libhandle = getLibraryHandle(library.c_str());
+        if ( libhandle ) return libhandle;
+        return loadDynamicLibrary(library.c_str());
     }
 
     static void * searchDynamicLibraryWithExtension ( const string & library, const DasBindSettings * settings ) {

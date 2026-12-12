@@ -542,9 +542,6 @@ static int compile_and_run ( const string & fn, const string & mainFnName, bool 
             policies.jit_driver = picked.fileName;
         }
         policies.jit_output_path = jitOutPath;
-        auto jitSearchPaths = dllSearchPaths;
-        jitSearchPaths.emplace_back(getDasRoot() + "/lib");
-        set_dasbind_settings(jitSearchPaths, dllNames);
     }
     if ( astVerifyRequired ) {
         // force-include the AST verifier the same way -jit/-debugger pull in their
