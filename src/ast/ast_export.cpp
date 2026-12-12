@@ -570,6 +570,7 @@ namespace das {
     uint64_t getFunctionAotHash ( Program * program, const Function * fun ) {
         auto & state = program->functionStates[fun];
         if ( state.aotHash != 0 ) return state.aotHash; // cached
+        if ( state.hash == 0 ) return 0;
         DependencyCollector collector;
         collector.collect(fun);
         auto vec = collector.getDependenciesByMangledName();

@@ -273,6 +273,14 @@ Companion documents carry separate concerns.
   reference with every suite green. `progArgs` (the program's `options`), `simulate` and the
   `aot*` hooks stay const on both sides.
 
+- **`AstSimulateMacro.simulateFunctions` in `ast.das` is one of three sides: `SimulateMacro::simulateFunctions`
+  in `include/daScript/ast/ast.h` (repo root), which answers `false`, and the hand-written
+  `SimulateMacroAdapter::simulateFunctions` in `src/builtin/module_builtin_ast_adapters.cpp`, which
+  calls the das method through `src/builtin/ast_gen.inc`.** The adapter's override removed alone
+  compiles, and every das simulate macro then answers `false` and owns no context;
+  the `simulate owner: a das macro ...` case of `tests-cpp/small/test_simulate_owner.cpp` (repo
+  root) is the check that fails.
+
 ## Package release symbols {#package-release-symbols}
 
 `daspkg.das:release_include_symbols` sets `ReleaseSpec.include_symbols`.

@@ -772,11 +772,16 @@ AstSimulateMacro
     class AstSimulateMacro {
         def abstract preSimulate ( prog:Program?; ctx:Context? ) : bool
         def abstract simulate ( prog:Program?; ctx:Context? ) : bool
+        def abstract simulateFunctions ( prog:Program?; ctx:Context? ) : bool
     }
 
 ``preSimulate`` occurs after the context has been simulated, but before all the structure and function annotation simulations.
 
 ``simulate`` occurs after all the structure and function annotation simulations.
+
+``simulateFunctions`` occurs before the body of any function is simulated. A macro that returns ``true`` owns the context:
+no macro after it is asked, and only the functions it left without code are simulated. A JIT compiles the program there.
+A macro is not asked about the macro context of its own module, which is simulated before the macro exists.
 
 ----------
 AstVisitor
