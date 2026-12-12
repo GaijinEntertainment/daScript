@@ -48,7 +48,8 @@ require daslib/rtti   // this_context().last_exception: the pool cell's refusal
 // driver), not `-jit`; the indexer codecs cell also skips under DASLLAMA_VK_KV32=1, which arms the f32 mirror over the codecs
 // it asks, and reads no window tile count where flash attention is off (DASLLAMA_VK_FA=0) or the device has no
 // cooperative-matrix tile path.
-// The n-gram gather cell skips on a Vulkan device with no 64-bit shader integers.
+// The n-gram gather cell skips on a Vulkan device with no 64-bit shader integers. The token-table cell is the CUDA home's:
+// it skips where the run does not ask that home (`cuda_home_asked`).
 
 let private MICRO_TRUNK = "micro-qwen4exp/micro-qwen4exp-realqsa.gguf"
 let private MICRO_HEAD = "micro-qwen4exp/micro-qwen4exp-realqsa-mtp-hcmixer.gguf"
@@ -1417,6 +1418,47 @@ def test_gpu_resident_hc_micro_pool_room_fails(t : T?) {
         t |> success(plain.slots >= 4l, "control: ... and its hot pool holds slots on the routed layers ({plain.slots})")
         t |> success(plain.routed > 0l && plain.hosted == plain.routed,
             "control: ... the host-layers ask keeping the chain's host form: all {plain.routed} routed layers' experts on the host ({plain.hosted}), the split at every routed block whatever count is asked")
+    }
+}
+
+//! the trunk alone at q8 under the token table's home `home`, the word found put back and the model dropped: whether the
+//! driver armed, whether its N-row command gathers the rows on the card, and the load's decline or its panic's words
+def private token_table_load(path, home : string) : tuple<armed : bool; gathers : bool; why : string> {
+    var armed = false
+    var gathers = false
+    var why = ""
+    let named_was = token_table_named()
+    set_token_table_(home)
+    try {
+        var tr <- load_resident(path)
+        armed = moe_gpu_resident_active()
+        gathers = gpu_resident_hc_rows_gather()
+        why = gpu_resident_decline()
+        delete tr
+    } recover {
+        why = this_context().last_exception
+    }
+    set_token_table_(named_was)
+    moe_gpu_drop_model()
+    return (armed = armed, gathers = gathers, why = why)
+}
+
+[test(description = "On micro-qwen4exp's trunk on the CUDA home, whose untied F16 token table a q8 load keeps as fp32 rows with no plane the card gathers off: the table's homes `host` and `auto` arm the driver with the host embedding the rows, and `card` keeps the driver from arming, the load naming the token table and the missing plane")]
+def test_gpu_resident_hc_micro_token_table(t : T?) {
+    return if (!family_on(t, "qwen4exp"))
+    own_load("asserts on the load itself: what the token table's homes `host` and `auto` arm, and its refusal under `card`")
+    t |> run("micro-qwen4exp's trunk on the CUDA home: the token table's three homes") @(t : T?) {
+        let path = path_join(models_dir(), MICRO_TRUNK)
+        if (!resident_ready(t, path) || !cuda_home_asked(t)) return
+        for (home in fixed_array("host", "auto")) {
+            let leg = token_table_load(path, home)
+            t |> success(leg.armed, "`{home}`: the driver arms (the load's decline: '{leg.why}')")
+            t |> success(!leg.gathers, "`{home}`: the host embeds the rows - this table has no plane the card gathers off")
+        }
+        let card = token_table_load(path, "card")
+        t |> success(!card.armed, "`card`: the driver does not arm")
+        t |> success(find(card.why, "token table is asked onto the card") >= 0 && find(card.why, "no plane the device gathers off") >= 0,
+            "`card`: ... and the load names the table and the missing plane: '{card.why}'")
     }
 }
 

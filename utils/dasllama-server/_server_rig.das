@@ -198,13 +198,15 @@ def sse_datas(body : string) : array<string> {
     return <- out
 }
 
-//! what a streaming chat request put on the wire: the content deltas counted and joined, the reasoning deltas counted,
-//! the tool_calls chunks that carried a call counted, the finish reason
+//! what a streaming chat request put on the wire: the content deltas counted and joined, the first one's text, the reasoning deltas counted,
+//! the tool_calls chunks that carried a call counted, the finish reason, and the events whose JSON did not parse counted
 struct StreamTally {
     n_content : int
     n_reasoning : int
     n_calls : int
+    n_unparsed : int
     content : string
+    first_content : string
     finish : string
 }
 
@@ -217,7 +219,10 @@ def stream_tally(base_url, body : string) : StreamTally {
             continue if (d == "[DONE]")
             var err : string
             var js = read_json(d, err)
-            continue if (js == null)
+            if (js == null) {
+                tally.n_unparsed ++
+                continue
+            }
             let delta = js?["choices"]?[0]?["delta"]
             let cnt = delta?["content"] ?? ""
             if (!empty(cnt)) {
@@ -240,6 +245,7 @@ def stream_tally(base_url, body : string) : StreamTally {
         delete datas
     }
     tally.content = join(parts, "")
+    tally.first_content = empty(parts) ? "" : parts[0]
     delete parts
     return tally
 }

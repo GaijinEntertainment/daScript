@@ -97,11 +97,28 @@ own check and keeps its pass on the CPU. `cud_dev_zeroed` counts the allocations
 routed model with experts on the host uploads (`pf_ones`, `pf_ident`) checked by its handles, no count seeing an
 upload - and a window whose planes are missing refuses by name (`crd_pf_ready`): no kernel launches over a null plane. Where a prompt's window planes ride the cache ring (`cud_ring_window_wanted`), the arm takes none: the planes are carved off the ring's tails, which the first prompt takes (`crd_window_hold`), and what the tails cannot hold takes device room of its own.
 
+### The CUDA indexer's FP8 pool and the n-gram ctx stage {#cuda-indexer-fp8-pool}
+
+**The CUDA home's indexer keeps a second pooled plane, a byte an element** (`qsa_pool8`, `cud_rdec_set_qsa`), half the
+bytes of the halves' plane beside it: regions x indexer layers x (seq / ratio + 1) x key width bytes, plus
+`QSA_POOL_SLACK` rows - 80 MiB at sixteen regions of 32,768 rows, ten indexer layers, a key width of 128 and a block of
+eight rows, 20 MiB at four regions. The n-gram gather's ctx words stage on the card (`side_ctx_stage`,
+`cud_rdec_ngram_table`): `NGRAM_CTX_WORDS` words a row of the token command, 512 bytes at its sixteen rows.
+
+### A trimmed lane's token table is touched at load {#token-table-page-touch}
+
+**The load of a trimmed lane reads one byte of every page of its token table's two planes** (`touch_token_table` over
+`embq` and `embs`, the span walk and the job count of the n-gram table's touch, `#ngram-page-touch`). A step whose rows the
+host embeds reads each token's row off a random page of the mapped table, and a page no read has reached is a read off the
+disk: sixteen rows a step cost 400 to 590 us a step in a server's first minute and 50 by its third, against 12 once the
+pages stand (the Qwen4-35B's table on an RTX PRO 6000 pod). A lane whose table the card gathers reads the same pages
+once, at its arm.
+
 ### A mapped n-gram table's pages are touched at load {#ngram-page-touch}
 
 **The load reads one byte of every page of a mapped n-gram table, so the table's pages stand in the
 process's working set** (`touch_ngram_table`, a step of `NGRAM_TOUCH_STRIDE`; the snapshot's map,
-`map_ngram_table`, and the image's load alike). The table is cut into `NGRAM_TOUCH_CHUNK` spans over
+`map_ngram_table`, and the image's load alike). The table is cut into `MAPPED_TOUCH_CHUNK` spans over
 `DASLLAMA_NGRAM_TOUCH_JOBS` jobs (eight unset), and a job reads its span ahead (`prefetch_map`) and then touches it, so the touch rides the
 read. The read-ahead brings the table
 into the file cache and no further. A page the process has not touched still takes a soft fault at its

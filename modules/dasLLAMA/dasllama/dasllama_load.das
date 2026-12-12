@@ -2397,7 +2397,7 @@ def private mx4_transcode_at(m : GGUFMeta; bytes : array<uint8> | #; name : stri
 
 let NGRAM_TOUCH_STRIDE = 4096l   //! the page touch's step: no supported system's page is smaller
 
-let NGRAM_TOUCH_CHUNK = 268_435_456l   //! the span one job reads ahead and touches
+let MAPPED_TOUCH_CHUNK = 268_435_456l   //! the span one job reads ahead and touches
 
 //! the most jobs a table's chunks ride, `DASLLAMA_NGRAM_TOUCH_JOBS` and at least one; logged, since the knob moves it
 def private ngram_touch_jobs() : int {
@@ -2411,8 +2411,31 @@ def private ngram_touch_jobs() : int {
 def touch_ngram_table(base : void?; nb : int64; read_ahead : bool) {
     return if (nb <= 0l)
     let ts = ref_time_ticks()
-    let sum = touch_ngram_span(base, nb, NGRAM_TOUCH_CHUNK, ngram_touch_jobs(), read_ahead)
+    let sum = touch_mapped_span(base, nb, MAPPED_TOUCH_CHUNK, ngram_touch_jobs(), read_ahead)
     to_log(LOG_INFO, "dasLLAMA: PLE n-gram table's pages touched into the working set, {(nb + NGRAM_TOUCH_STRIDE - 1l) / NGRAM_TOUCH_STRIDE} steps in {get_time_usec(ts) / 1000} ms (byte sum {sum})\n")
+}
+
+//! Reads one byte of every page of the mapped planes `quants` and `scales`; returns the bytes' sum
+[arch(at="../ARCHITECTURE_ENGINE_MEMORY.md#token-table-page-touch")]
+def touch_token_table(quants, scales : array<uint8>; read_ahead : bool) : uint {
+    let ts = ref_time_ticks()
+    let jobs = max(g_env_engine.ngram_touch_jobs, 1)
+    var sum = 0u
+    var nb = 0l
+    unsafe {
+        if (!empty(quants)) {
+            sum += touch_mapped_span(addr<void?>(quants[0]), long_length(quants), MAPPED_TOUCH_CHUNK, jobs, read_ahead)
+            nb += long_length(quants)
+        }
+        if (!empty(scales)) {
+            sum += touch_mapped_span(addr<void?>(scales[0]), long_length(scales), MAPPED_TOUCH_CHUNK, jobs, read_ahead)
+            nb += long_length(scales)
+        }
+    }
+    if (nb > 0l) {
+        to_log(LOG_INFO, "dasLLAMA: the token table's pages touched into the working set, {nb >> 20l} MB in {get_time_usec(ts) / 1000} ms (byte sum {sum})\n")
+    }
+    return sum
 }
 
 let NGRAM_STREAM_GROUP = 2_147_483_648l   //! the span of a mapped n-gram table a streamed save hands on at a time
@@ -2442,11 +2465,11 @@ def stream_ngram_groups(base : void?; nb, group : int64; read_ahead : bool; sink
                 with_wait_group() $(wg) {
                     map_range_job(wg, pn, next_len)
                     g_ngram_ahead_jobs++
-                    touch_ngram_span(p, len, NGRAM_TOUCH_CHUNK, jobs, read_ahead)
+                    touch_mapped_span(p, len, MAPPED_TOUCH_CHUNK, jobs, read_ahead)
                     invoke(sink, p, len)
                 }
             } else {
-                touch_ngram_span(p, len, NGRAM_TOUCH_CHUNK, jobs, read_ahead)
+                touch_mapped_span(p, len, MAPPED_TOUCH_CHUNK, jobs, read_ahead)
                 invoke(sink, p, len)
             }
         }
@@ -2455,7 +2478,7 @@ def stream_ngram_groups(base : void?; nb, group : int64; read_ahead : bool; sink
 }
 
 //! `chunk` is a whole number of touch steps, `max_jobs` the most jobs the chunks ride; returns the bytes' sum
-def touch_ngram_span(base : void?; nb, chunk : int64; max_jobs : int; read_ahead : bool) : uint {
+def touch_mapped_span(base : void?; nb, chunk : int64; max_jobs : int; read_ahead : bool) : uint {
     let nch = int((nb + chunk - 1l) / chunk)
     let jobs = is_job_que_available() ? min(nch, max_jobs) : 1
     var sums : array<uint>   // summed and returned, so the loops' reads stay live

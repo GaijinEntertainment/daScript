@@ -78,6 +78,8 @@ def private embed_cases {
         mark("embed_gather_lines")
         resident_emb_gather_say("the tied classifier's q8 plane")
         resident_emb_gather_say("the table's own Q4_1 plane")
+        mark("embed_rows_line")
+        resident_emb_rows_say("the table's own Q4_1 plane")
     }
 }
 

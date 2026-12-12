@@ -2183,17 +2183,18 @@ def test_cud_ple_finish(t0 : T?) {
 //! the f16 router-form GEMV stamps (the E-series projection's rows): the pairs stamp at an even dim and the halfword stamp at an odd
 //! one, ne rows at a row base, three columns in one dispatch under the output scale (`yscale`), against the CPU dot at the approx
 //! bar; the sentinel past the last column stands, a poisoned output the control; the half-x arm's column 1 past the half's range is its control
-[test(description = "The f16 router GEMV stamps (pairs at dim 1536, halfword at odd dim 1537, and the routed layers' pairs under an x rounded to a half with a column past the half's range) match the CPU dot of 32 rows over three columns at a row base and an output base under yscale within 2e-3, the sentinel outside kept.")]
+[test(description = "The f16 router GEMV stamps (pairs at dim 1536, halfword at odd dim 1537, and the routed layers' pairs under an x rounded to a half with a column past the half's range) match the CPU dot, the token router's two stamps over thirteen columns in one launch, of 32 rows over three columns at a row base and an output base under yscale within 2e-3, the sentinel outside kept.")]
 def test_cud_router_gemv_f16(t0 : T?) {
-    for (spec in [(dim = 1536, hw = false, half_x = false), (dim = 1537, hw = true, half_x = false), (dim = 1536, hw = false, half_x = true)]) {
-        t0 |> run("router_gemv_f16{spec.hw ? "_hw" : ""}{spec.half_x ? " under a half x" : ""} (dim {spec.dim}) == the CPU dot at a row base, an output base and three columns") <| @(t : T?) {
-            if (!(spec.half_x ? ensure_router_gemv_half_cls() : (spec.hw ? ensure_router_gemv_f16_hw_cls() : ensure_router_gemv_f16_cls()))) {
+    for (spec in [(dim = 1536, hw = false, half_x = false, ncols = 3), (dim = 1537, hw = true, half_x = false, ncols = 3), (dim = 1536, hw = false, half_x = true, ncols = 3),
+            (dim = 1536, hw = false, half_x = true, ncols = 13), (dim = 1536, hw = false, half_x = false, ncols = 13)]) {   // thirteen columns: the token router's two stamps, short of their sixteen
+        t0 |> run("router_gemv_f16{spec.hw ? "_hw" : ""}{spec.half_x ? " under a half x" : ""} (dim {spec.dim}) == the CPU dot at a row base, an output base and {spec.ncols} columns") <| @(t : T?) {
+            if (!(spec.half_x ? ensure_router_gemv_half_cls() && ensure_tok_router_half_cls() && ensure_tok_router_half_256_cls() : (spec.hw ? ensure_router_gemv_f16_hw_cls() : ensure_router_gemv_f16_cls() && ensure_tok_router_cls() && ensure_tok_router_256_cls()))) {
                 t |> skip("no CUDA device with NVRTC")
                 return
             }
             let dim = spec.dim
             let ne = 32
-            let ncols = 3
+            let ncols = spec.ncols
             let layer1_woff = ne * dim
             let obase = 16
             let out_n = obase + ncols * ne + 8
@@ -2205,29 +2206,19 @@ def test_cud_router_gemv_f16(t0 : T?) {
                 }
             }
             var inscope w16 <- cvt_f32_to_f16_sat_array(wh)
-            let yscale = 1.0 / sqrt(float(dim))
-            var inscope want : array<float>
-            want |> resize(out_n)
-            for (i in range(out_n)) {
-                want[i] = Y_SENTINEL
-            }
-            for (c in range(ncols)) {
-                for (e in range(ne)) {
-                    var acc = 0.0
-                    for (k in range(dim)) {
-                        let x = xh[c * dim + k]
-                        acc += f16_to_f32(uint(w16[layer1_woff + e * dim + k])) * (spec.half_x ? half_sat_read(x) : x)
-                    }
-                    want[obase + c * ne + e] = acc * yscale
-                }
-            }
+            let wide = ncols > 8   // the token router's stamps: no output scale, as the driver calls them
+            let yscale = wide ? 1.0 : 1.0 / sqrt(float(dim))
+            var inscope want <- tok_router_want(w16, xh, layer1_woff, ne, dim, obase, ncols, out_n, spec.half_x, yscale)
             var s = g_cud.stream
             var bufs = fixed_array(buf_upload(w16, s), buf_upload(xh, s), buf_fill(out_n, Y_SENTINEL, s), buf_upload(xh, s))
-            var pc = GkRouterArgs(ne = uint(ne), dim = uint(dim), woff = uint(layer1_woff), obase = uint(obase), ncols = uint(ncols), yscale = yscale)
+            var pc = GkRouterArgs(ne = uint(ne), dim = uint(dim), woff = uint(layer1_woff), obase = uint(obase), ncols = uint(ncols), yscale = wide ? 0.0 : yscale)
+            t |> equal(tok_router_takes(pc), wide, "the token router takes the dispatches past the GEMV's column tile")
             if (spec.half_x) {
-                enc_router_gemv_half_cls(s, bufs, pc, int64(ne))
+                cud_router_half_enc_cols(s, bufs, pc, int64(ne))
             } elif (spec.hw) {
                 enc_router_gemv_f16_hw_cls(s, bufs, pc, int64(ne))
+            } elif (wide) {
+                enc_tok_router_cls(s, fixed_array(bufs[0], bufs[1], bufs[2]), pc, int64(ne))
             } else {
                 enc_router_gemv_f16_cls(s, bufs, pc, int64(ne))
             }
@@ -2235,7 +2226,7 @@ def test_cud_router_gemv_f16(t0 : T?) {
             t |> success(cud_sync(), "{tag}: the launch completes ({cuda_last_error()})")
             var inscope got <- buf_download(bufs[2], out_n, type<float>)
             cuda_mem_free(bufs)
-            check_rows(t, "{tag} against the CPU dot over three columns, the sentinel outside them", got, want, BAR_APPROX_CTRL, out_n)
+            check_rows(t, "{tag} against the CPU dot over {ncols} columns, the sentinel outside them", got, want, BAR_APPROX_CTRL, out_n)
         }
     }
 }
@@ -3984,6 +3975,7 @@ enum private DnStepArm {
     f32_out
     sig_f32_out
     sig_hold_f32_out
+    sig_wide_f32_out   //! a half state alone: eight elements a load
 }
 
 let private CELL_DN_NKH = 2          //! the deltanet cells' key heads
@@ -4001,7 +3993,9 @@ def private cud_dn_state_buf(sth : array<float>; halves : array<uint16>; half : 
 
 //! the fused step's launch on the stamp of `arm`'s out-gate and form and of the state's element type
 def private cud_dn_step_enc(arm : DnStepArm; half : bool; var s : void?; bufs : uint64 const[7]; var pc : DnStepArgs; wgs : int64) {
-    if (arm == DnStepArm.sig_hold_f32_out) {
+    if (arm == DnStepArm.sig_wide_f32_out) {
+        enc_dn_step_sig_wide_st16_cls(s, bufs, pc, wgs)
+    } elif (arm == DnStepArm.sig_hold_f32_out) {
         if (half) {
             enc_dn_step_sig_hold_st16_cls(s, bufs, pc, wgs)
         } else {
@@ -4307,7 +4301,7 @@ def private cud_dn_scan_capture(t : T?; ds : int; half : bool) {
     }
 }
 
-[test(description = "The deltanet kernels at heads 32, 64 and 128 match their CPU oracles: conv and fused step (Q8_0, f32, sigmoid o rows, and the sigmoid stamp that holds a part's state rows) at 2e-3, the per-token and chunked scans under the silu and sigmoid out-norm at 1e-2 with the chunked scan over records made ahead beside them, a capture's checkpoint landing at its row base plus the layer's offset, the ring tail bit for bit. Every step and scan stamp runs over a state kept as floats and as halves: the fixture's state sits on the half grid, so one oracle serves both, and a stamp computes in float registers and rounds only the state it stores - 2^-11 of a value where it is halves, a quarter of the 2e-3 bar - so the half-state stamps hold the f32 stamps' bars.")]
+[test(description = "The deltanet kernels at heads 32, 64 and 128 match their CPU oracles: conv and fused step (Q8_0, f32, sigmoid o rows, and the sigmoid stamp that holds a part's state rows) at 2e-3, the per-token and chunked scans under the silu and sigmoid out-norm at 1e-2 with the chunked scan over records made ahead beside them, a capture's checkpoint landing at its row base plus the layer's offset, the ring tail bit for bit. Every step and scan stamp runs over a state kept as floats and as halves: the fixture's state sits on the half grid, so one oracle serves both, and a stamp computes in float registers and rounds only the state it stores - 2^-11 of a value where it is halves, a quarter of the 2e-3 bar - so the half-state stamps hold the f32 stamps' bars. At heads 64 and 128 the stamp that reads a half state eight elements a load holds the same bars.")]
 def test_cud_dn_family(t0 : T?) {   // nolint:STYLE038 — the family's cells over three head sizes, the Vulkan cell's shape
     t0 |> run("CUDA deltanet kernels == the CPU oracles (conv, fused step, scan + gate, ring tail)") <| @(t : T?) {
         static_if (typeinfo builtin_module_exists(vulkan)) {
@@ -4317,7 +4311,7 @@ def test_cud_dn_family(t0 : T?) {   // nolint:STYLE038 — the family's cells ov
             }
             verify(ensure_dn_conv_cls() && ensure_dn_scan_cls() && ensure_dn_scan_p3_cls() && ensure_dn_scan_p3_sig_cls() && ensure_dn_step_sig_cls() && ensure_dn_tail_cls(),
                 "the dn stamps must compile on a device that compiled the fused step")
-            if (!(ensure_dn_step_sig_hold_cls() && ensure_dn_step_st16_cls() && ensure_dn_step_sig_st16_cls() && ensure_dn_step_sig_hold_st16_cls() && ensure_dn_scan_st16_cls())) {
+            if (!(ensure_dn_step_sig_hold_cls() && ensure_dn_step_st16_cls() && ensure_dn_step_sig_st16_cls() && ensure_dn_step_sig_hold_st16_cls() && ensure_dn_step_sig_wide_st16_cls() && ensure_dn_scan_st16_cls())) {
                 t |> failure("the fused step's hold stamp and the half-state step and scan stamps must compile on a device that compiled the fused step ({cuda_last_error()})")
                 return
             }
@@ -4375,9 +4369,12 @@ def test_cud_dn_family(t0 : T?) {   // nolint:STYLE038 — the family's cells ov
                     var inscope s_ref : array<float>
                     requant_oracle(ref.out, 0, nvh * ds, false, q_ref, s_ref)
                     var inscope tok <- [TokMeta(parity = uint(par), dnslot = 0u)]
-                    for (arm, half in fixed_array(DnStepArm.q8_out, DnStepArm.f32_out, DnStepArm.sig_f32_out, DnStepArm.sig_hold_f32_out, DnStepArm.q8_out, DnStepArm.f32_out, DnStepArm.sig_f32_out, DnStepArm.sig_hold_f32_out),
-                            fixed_array(false, false, false, false, true, true, true, true)) {
-                        let sig = arm == DnStepArm.sig_f32_out || arm == DnStepArm.sig_hold_f32_out
+                    for (arm, half in fixed_array(DnStepArm.q8_out, DnStepArm.f32_out, DnStepArm.sig_f32_out, DnStepArm.sig_hold_f32_out, DnStepArm.q8_out, DnStepArm.f32_out, DnStepArm.sig_f32_out, DnStepArm.sig_hold_f32_out,
+                            DnStepArm.sig_wide_f32_out),
+                            fixed_array(false, false, false, false, true, true, true, true, true)) {
+                        let wide = arm == DnStepArm.sig_wide_f32_out
+                        continue if (wide && ds < 64)   // a head of 32 has no whole row group a thread
+                        let sig = wide || arm == DnStepArm.sig_f32_out || arm == DnStepArm.sig_hold_f32_out
                         let name = "dn_step arm {arm}{half ? " over a half state" : ""}"
                         let bufs = fixed_array(buf_upload(projh, s), cud_dn_state_buf(sth, sth16, half, s), buf_upload(smh, s), buf_fill(nblk, NAN_SENTINEL, s), buf_fill(nblk * 8, I8_SENTINEL_BITS, s), buf_upload(tok, s), buf_fill(nvh * ds, Y_SENTINEL, s))
                         var pc = DnStepArgs(cd = uint(cd), kd = uint(kd), nkh = uint(nkh), ds = uint(ds), dconv = uint(dconv),
@@ -5062,5 +5059,690 @@ def test_cud_dev_zeroed_counts_a_failure(t0 : T?) {
         t |> success(held != 0ul, "a page of device memory is a plane ({cuda_last_error()})")
         t |> equal(cud_dev_failures(), before + 1l, "an allocation the card holds counts no failure")
         cuda_mem_free(held)
+    }
+}
+
+[test(description = "The indexer's projection stamp (`qsa_proj_cls`) matches the CPU dots: three rows against a slot's 640 f16 weight rows past a plane base, at widths 600 and 768.")]
+def test_cud_qsa_proj(t0 : T?) {
+    t0 |> run("qsa_proj == the CPU dots") <| @(t : T?) {
+        if (!ensure_qsa_proj_cls()) {
+            t |> skip("no CUDA device with NVRTC")
+            return
+        }
+        var s = g_cud.stream
+        let key = QsaKeyShape(hs = 128, nh = 4)
+        let prow = qsa_prow(key)
+        let rows = 3
+        for (dim in fixed_array(600, 768)) {
+            var inscope x <- hash_fill(rows * dim, 31u, 1000u, 500.0, 1.0)
+            var inscope wf <- hash_fill(2 * prow * dim, uint(dim), 1000u, 500.0, 0.05)
+            var inscope w16 <- cvt_f32_to_f16_sat_array(wf)
+            var inscope w <- [for (h in w16); f16_to_f32(uint(h))]
+            var inscope want <- qsa_proj_ref(x, w, rows, dim, prow * dim, prow)
+            var pa = GkQsaArgs(dim = uint(dim), hs = uint(key.hs), nh = uint(key.nh), rows = uint(rows), wbase = uint(prow * dim), prow = uint(prow))
+            var bufs = fixed_array(buf_upload(x, s), buf_upload(w16, s), buf_fill(rows * prow, Y_SENTINEL, s))
+            enc_qsa_proj_cls(s, bufs, pa, int64(rows * prow))
+            t |> success(cud_sync(), "qsa_proj at dim {dim}: the launch completes ({cuda_last_error()})")
+            var inscope got <- buf_download(bufs[2], rows * prow, type<float>)
+            cuda_mem_free(bufs)
+            check_rows(t, "qsa_proj at dim {dim} against the CPU dots", got, want, BAR_APPROX_CTRL, prow)
+        }
+    }
+}
+
+//! the indexer kernels' token block: row `r` at `pos[r]`, in the region `regs[r]` where `regs` names one a row
+def private qsa_tok_rows(pos, regs : array<int>) : array<uint> {
+    var toks : array<uint>
+    toks |> resize(length(pos) * int(QSA_TOK_WORDS))
+    for (r, p in count(), pos) {
+        toks[r * int(QSA_TOK_WORDS)] = uint(p)
+        if (!empty(regs)) {
+            toks[r * int(QSA_TOK_WORDS) + 3] = uint(regs[r])
+        }
+    }
+    return <- toks
+}
+
+//! the blocks each row of `pos` sees, summed
+def private qsa_seen_blocks(pos : array<int>; ratio : int) : int {
+    var n = 0
+    for (p in pos) {
+        n += (p + 1) / ratio
+    }
+    return n
+}
+
+//! the CPU scores (`qsa_score_ref`) of the blocks each row sees, row after row: row `r`'s query heads in `yh`, its region's
+//! pooled keys from element `poff[r]` of `pool`
+def private qsa_scores_cpu(yh : array<float>; pool : array<uint16>; pos, poff : array<int>; pa : GkQsaArgs) : array<float> {
+    var sc : array<float>
+    sc |> reserve(qsa_seen_blocks(pos, int(pa.ratio)))
+    for (r, p in count(), pos) {
+        for (b in range((p + 1) / int(pa.ratio))) {
+            sc |> push(qsa_score_ref(yh, r * int(pa.prow) + int(pa.hs), int(pa.nh), int(pa.hs), pool, poff[r] + b * int(pa.hs)).sc)
+        }
+    }
+    return <- sc
+}
+
+//! the words of a score plane `sc` at the blocks each row sees, row after row, as `qsa_scores_cpu` lays them
+def private qsa_scores_seen(sc : array<uint>; pos : array<int>; pa : GkQsaArgs) : array<uint> {
+    var seen : array<uint>
+    seen |> reserve(qsa_seen_blocks(pos, int(pa.ratio)))
+    for (r, p in count(), pos) {
+        for (b in range((p + 1) / int(pa.ratio))) {
+            seen |> push(sc[r * int(pa.cap) + b])
+        }
+    }
+    return <- seen
+}
+
+[test(description = "The token step's indexer score a query head a lane (`qsa_score_heads_cls`) writes the block-a-thread stamp's scores bit for bit, and the block-a-thread stamp's and the element-a-step stamp's (`qsa_score_cls`) sit at the CPU score: four query heads of 128 over rows of their own regions past a plane base, as the token step scores, and three over the one region, as a prompt window does; a plane of 2048 blocks, rows that see 10, 512, 1500 and every block, a block past a row's seen ones unwritten; the scores differ between blocks, so a lane reading its neighbour's block would show.")]
+def test_cud_qsa_score_heads(t0 : T?) {
+    t0 |> run("qsa_score_heads == qsa_score_wide, score bits; qsa_score_wide and qsa_score == the CPU score") <| @(t : T?) {
+        if (!(ensure_qsa_score_wide_cls() && ensure_qsa_score_heads_cls() && ensure_qsa_score_cls())) {
+            t |> skip("no CUDA device with NVRTC")
+            return
+        }
+        var s = g_cud.stream
+        let hs = 128
+        let cap = 2048
+        let ratio = 4
+        let region = cap * hs
+        var inscope pos <- [39, 2047, 5999, 8191]   // 10, 512, 1500 and 2048 seen blocks
+        let rows = length(pos)
+        var inscope poolh <- hash_fill((rows + 1) * region, 31u, 1000u, 500.0, 1.0)
+        var inscope pool16 <- cvt_f32_to_f16_sat_array(poolh)
+        for (nh in fixed_array(4, 3)) {
+            let treg = nh == 4
+            var inscope regs <- [for (r in range(treg ? rows : 0)); rows - 1 - r]
+            var inscope poff <- [for (r in range(rows)); treg ? region * (rows - r) : 0]
+            var inscope toks <- qsa_tok_rows(pos, regs)
+            let prow = hs + nh * hs
+            t |> success(qsa_score_heads_fits(int64(hs), int64(prow)), "{nh} heads of {hs} sit on the stamp's lanes")
+            var inscope yh <- hash_fill(rows * prow, 57u, 1000u, 500.0, 1.0)
+            var pa = GkQsaArgs(hs = uint(hs), nh = uint(nh), prow = uint(prow), ratio = uint(ratio), cap = uint(cap), rows = uint(rows), wtok = 1u,
+                treg = treg ? 1u : 0u, mir_units = 1u, pstride = uint(region), pbase = treg ? uint(region) : 0u, wscale = 1.0 / sqrt(float(hs)))
+            var bufs = fixed_array(buf_upload(yh, s), buf_upload(toks, s), buf_upload(pool16, s), buf_fill(rows * cap, Y_SENTINEL, s))
+            enc_qsa_score_wide_cls(s, bufs, pa, int64((rows * cap + 255) / 256))
+            t |> success(cud_sync(), "qsa_score_wide, {nh} heads: the launch completes ({cuda_last_error()})")
+            var inscope want <- buf_download(bufs[3], rows * cap, type<uint>)
+            cuda_mem_free(bufs[3])
+            bufs[3] = buf_fill(rows * cap, Y_SENTINEL, s)
+            enc_qsa_score_heads_cls(s, bufs, pa, int64((rows * cap * int(QSA_SCORE_HEAD_LANES) + 255) / 256))
+            t |> success(cud_sync(), "qsa_score_heads, {nh} heads: the launch completes ({cuda_last_error()})")
+            var inscope got <- buf_download(bufs[3], rows * cap, type<uint>)
+            cuda_mem_free(bufs[3])
+            bufs[3] = buf_fill(rows * cap, Y_SENTINEL, s)
+            enc_qsa_score_cls(s, bufs, pa, int64((rows * cap + 255) / 256))
+            t |> success(cud_sync(), "qsa_score, {nh} heads: the launch completes ({cuda_last_error()})")
+            var inscope narrow <- buf_download(bufs[3], rows * cap, type<uint>)
+            cuda_mem_free(bufs)
+            var inscope want_seen <- qsa_scores_seen(want, pos, pa)
+            var inscope got_seen <- qsa_scores_seen(got, pos, pa)
+            check_exact(t, "qsa_score_heads, {nh} heads, a region a row {treg}: the seen blocks' scores against the block-a-thread stamp's", got_seen, want_seen)
+            var inscope cpu <- qsa_scores_cpu(yh, pool16, pos, poff, pa)
+            var inscope wide <- [for (w in want_seen); uint_bits_to_float(w)]
+            check_rows(t, "qsa_score_wide, {nh} heads, a region a row {treg}: the seen blocks' scores against the CPU score", wide, cpu, BAR_APPROX_CTRL, FLAT_ROWS)
+            var inscope narrow_seen <- qsa_scores_seen(narrow, pos, pa)
+            var inscope narrow_f <- [for (w in narrow_seen); uint_bits_to_float(w)]
+            check_rows(t, "qsa_score, {nh} heads, a region a row {treg}: the seen blocks' scores against the CPU score", narrow_f, cpu, BAR_APPROX_CTRL, FLAT_ROWS)
+            let unseen = float_bits_to_uint(Y_SENTINEL)   // the stamp writes a seen block's score alone: the selection reads no other
+            for (r, p in range(rows), pos) {
+                let seen = (p + 1) / ratio
+                let live = length([for (b in range(cap)); b; where got[r * cap + b] != unseen])
+                t |> equal(live, seen, "qsa_score_heads, {nh} heads: row {r} writes its {seen} seen blocks and no other")
+            }
+            var distinct : table<uint>
+            for (b in range(512)) {
+                distinct |> insert(got[cap + b])
+            }
+            t |> success(length(distinct) > 400, "qsa_score_heads, {nh} heads: a row's blocks score apart ({length(distinct)} values in 512)")
+            delete distinct
+        }
+    }
+}
+
+[test(description = "The indexer selection's bit-a-pass stamp writes the CPU picks' masks and the list kernel the CPU list over them; the two-bits-a-pass stamp, the histogram stamp and the 1,024-thread stamp each write the bit-a-pass stamp's masks word for word, the 1,024-thread stamp the list kernel's pick lists beside them, over a plane of 16,384 blocks, keep 16 and 512: rows that keep every seen block, rows cut at a bar among a thousand score values (ties at the bar), a row whose bar is zero - eighty-eight zeros in the bar's bin, past the histogram's rank, so the pass search - and a row that sees the whole plane; every row keeps the lesser of its seen blocks and keep.")]
+def test_cud_qsa_select_stamps(t0 : T?) {
+    t0 |> run("qsa_select_pairs, qsa_select_hist and qsa_select_wide == qsa_select, mask word for mask word") <| @(t : T?) {
+        if (!(ensure_qsa_select_cls() && ensure_qsa_select_pairs_cls() && ensure_qsa_select_hist_cls() && ensure_qsa_select_wide_cls() && ensure_qsa_list_tok_cls())) {
+            t |> skip("no CUDA device with NVRTC")
+            return
+        }
+        var s = g_cud.stream
+        let cap = 16384
+        let words = cap / 32
+        let ratio = 4
+        var inscope pos <- [39, 2047, 12003, 8003, 399, 65531]   // 10, 512, 3001, 2001, 100 and 16383 seen blocks
+        let rows = length(pos)
+        var inscope sc <- hash_fill(rows * cap, 777u, 1000u, 500.0, 1.0)
+        for (i in range(rows * cap)) {
+            sc[i] = abs(sc[i])   // a score is never negative
+        }
+        for (b in range(cap)) {
+            sc[4 * cap + b] = b % 9 == 0 ? sc[4 * cap + b] : 0.0   // row 4: twelve of its hundred seen blocks score, the bar is zero
+        }
+        let zeros = length([for (b in range(100)); b; where sc[4 * cap + b] == 0.0])
+        t |> equal(zeros, 88, "row 4: eighty-eight of its hundred seen blocks score zero")
+        var inscope no_regs : array<int>
+        var inscope toks <- qsa_tok_rows(pos, no_regs)
+        for (keep in fixed_array(16, 512)) {
+            let lw = (keep + 2 + 15) / 16 * 16
+            var pa = GkQsaArgs(ratio = uint(ratio), keep = uint(keep), cap = uint(cap), rows = uint(rows), wtok = 1u, lw = uint(lw))
+            var bufs = fixed_array(buf_upload(sc, s), buf_upload(toks, s), buf_fill(rows * words, NAN_SENTINEL_BITS, s))
+            enc_qsa_select_cls(s, bufs, pa, int64(rows))
+            t |> success(cud_sync(), "qsa_select keep {keep}: the launch completes ({cuda_last_error()})")
+            var inscope want <- buf_download(bufs[2], rows * words, type<uint>)
+            var dlist = buf_fill(rows * lw, NAN_SENTINEL_BITS, s)
+            enc_qsa_list_tok_cls(s, fixed_array(bufs[2], dlist, bufs[1]), pa, int64(rows))
+            t |> success(cud_sync(), "qsa_list_tok keep {keep}: the launch completes ({cuda_last_error()})")
+            var inscope want_list <- buf_download(dlist, rows * lw, type<uint>)
+            var inscope cpu_mask <- qsa_select_ref(sc, pos, keep, cap, ratio)
+            check_exact(t, "qsa_select keep {keep}: the masks against the CPU picks'", want, cpu_mask)
+            var inscope cpu_list <- qsa_list_ref(want, words, pos, 0, ratio, keep, lw, rows, NAN_SENTINEL_BITS)
+            check_exact(t, "qsa_list_tok keep {keep}: the pick lists against the CPU list over the same masks", want_list, cpu_list)
+            for (name in fixed_array("qsa_select_pairs", "qsa_select_hist", "qsa_select_wide")) {
+                cuda_mem_free(bufs[2])
+                bufs[2] = buf_fill(rows * words, NAN_SENTINEL_BITS, s)
+                if (name == "qsa_select_hist") {
+                    enc_qsa_select_hist_cls(s, bufs, pa, int64(rows))
+                } elif (name == "qsa_select_wide") {
+                    cuda_mem_free(dlist)
+                    dlist = buf_fill(rows * lw, NAN_SENTINEL_BITS, s)
+                    enc_qsa_select_wide_cls(s, fixed_array(bufs[0], bufs[1], bufs[2], dlist), pa, int64(rows))
+                } else {
+                    enc_qsa_select_pairs_cls(s, bufs, pa, int64(rows))
+                }
+                t |> success(cud_sync(), "{name} keep {keep}: the launch completes ({cuda_last_error()})")
+                var inscope got <- buf_download(bufs[2], rows * words, type<uint>)
+                check_exact(t, "{name} keep {keep}: the masks against the bit-a-pass stamp's", got, want)
+                if (name == "qsa_select_wide") {
+                    var inscope got_list <- buf_download(dlist, rows * lw, type<uint>)
+                    check_exact(t, "qsa_select_wide keep {keep}: the pick lists against the list kernel's over the same masks", got_list, want_list)
+                }
+                for (r, p in range(rows), pos) {
+                    let seen = (p + 1) / ratio
+                    var kept = 0
+                    for (w in range(words)) {
+                        kept += int(popcnt(got[r * words + w]))
+                    }
+                    t |> equal(kept, min(seen, keep), "{name} keep {keep}: row {r} of {seen} seen blocks keeps {min(seen, keep)}")
+                }
+            }
+            cuda_mem_free(bufs)
+            cuda_mem_free(dlist)
+        }
+    }
+}
+
+//! `n` FP8 E4M3 codes off a hash, magnitudes from 2^-3 to under 2^4 (a normed key's range, no nan code), their values into `vals`
+def private fp8_key_codes(n : int; var vals : array<float>) : array<uint8> {
+    var codes : array<uint8>
+    codes |> resize(n)
+    vals |> resize(n)
+    for (i in range(n)) {
+        let h = (uint(i) * 2654435761u) >> 13u
+        let c = (0x20u + (h % 0x38u)) | ((h >> 9u) & 1u) << 7u
+        codes[i] = uint8(c)
+        vals[i] = f8_e4m3_f32(c)
+    }
+    return <- codes
+}
+
+//! the f16 product's bar a seen block, row after row: its heads' sum of |q k| by the halves' rounding (a head element moves
+//! by 2^-11 of itself at most), under the score's scale; row `r`'s keys' values from element `poff[r]` of `vals`
+def private qsa_score_mma_bars(yh, vals : array<float>; pos, poff : array<int>; pa : GkQsaArgs) : array<float> {
+    let hs = int(pa.hs)
+    var bars : array<float>
+    bars |> reserve(qsa_seen_blocks(pos, int(pa.ratio)))
+    for (r, p in count(), pos) {
+        for (b in range((p + 1) / int(pa.ratio))) {
+            var abs_qk_sum = 0.0
+            for (e in range(int(pa.nh) * hs)) {
+                abs_qk_sum += abs(yh[r * int(pa.prow) + hs + e] * vals[poff[r] + b * hs + e % hs])
+            }
+            bars |> push((abs_qk_sum * 0.00049 + 0.0001) * pa.wscale)
+        }
+    }
+    return <- bars
+}
+
+//! what the stamps leave where no score belongs: the product's plane `prod` unwritten past a row's seen blocks, and the
+//! short launch's plane `near` holding the whole launch's score (`want`) at a seen block within `reach` and nothing else
+def private qsa_score_unseen_cells(t : T?; prod, near, want : array<uint>; pos : array<int>; pa : GkQsaArgs; reach : int) {
+    let cap = int(pa.cap)
+    let unwritten = float_bits_to_uint(Y_SENTINEL)
+    var stray = 0
+    var noff = 0
+    var first_off = -1
+    for (r, p in count(), pos) {
+        let seen = (p + 1) / int(pa.ratio)
+        for (b in range(cap)) {
+            let i = r * cap + b
+            stray += (b >= seen && prod[i] != unwritten) ? 1 : 0
+            if (near[i] != (b < min(seen, reach) ? want[i] : unwritten)) {
+                first_off = noff == 0 ? i : first_off
+                noff++
+            }
+        }
+    }
+    t |> equal(stray, 0, "qsa_score_mma: {stray} blocks no row sees were written")
+    t |> equal(noff, 0, "qsa_score_heads_f8, a launch of {reach} blocks a row: {noff} slots differ, the first at {first_off} - a seen block in reach scores as the whole launch's, every other slot stays unwritten")
+}
+
+[test(description = "The token step's scores over FP8 pooled keys, four query heads of 128 over rows of their own regions past a plane base, a plane of 2048 blocks, rows that see 10, 512 and every block. The halves stamp over halves holding the bytes' values sits at the CPU score, and the scalar stamp over the bytes (`qsa_score_heads_f8_cls`) equals it bit for bit; a launch of the blocks a context reaches scores those blocks alike and writes no other. The f16 product's (`qsa_score_mma_cls`) sits within its heads' rounding to halves of the scalar stamp's - a head element moves by 2^-11 of itself at most - and writes no block a row does not see.")]
+def test_cud_qsa_score_f8(t0 : T?) {
+    t0 |> run("qsa_score_heads_f8 over bytes == qsa_score_heads over the bytes' values as halves == the CPU score") <| @(t : T?) {
+        if (!(ensure_qsa_score_heads_cls() && ensure_qsa_score_heads_f8_cls())) {
+            t |> skip("no CUDA device with NVRTC")
+            return
+        }
+        var s = g_cud.stream
+        let hs = 128
+        let nh = 4
+        let cap = 2048
+        let ratio = 4
+        let prow = hs + nh * hs
+        let region = cap * hs
+        var inscope pos <- [39, 2047, 8191]   // 10, 512 and 2048 seen blocks
+        let rows = length(pos)
+        var inscope regs <- [for (r in range(rows)); rows - 1 - r]
+        var inscope poff <- [for (r in range(rows)); region * (rows - r)]
+        var inscope toks <- qsa_tok_rows(pos, regs)
+        var inscope vals : array<float>
+        var inscope codes <- fp8_key_codes((rows + 1) * region, vals)
+        var inscope halves <- cvt_f32_to_f16_sat_array(vals)
+        var inscope yh <- hash_fill(rows * prow, 57u, 1000u, 500.0, 1.0)
+        var pa = GkQsaArgs(hs = uint(hs), nh = uint(nh), prow = uint(prow), ratio = uint(ratio), cap = uint(cap), rows = uint(rows), wtok = 1u,
+            treg = 1u, mir_units = 1u, pstride = uint(region), pbase = uint(region), wscale = 1.0 / sqrt(float(hs)))
+        let wgs = int64((rows * cap * int(QSA_SCORE_HEAD_LANES) + 255) / 256)
+        var bufs = fixed_array(buf_upload(yh, s), buf_upload(toks, s), buf_upload(halves, s), buf_fill(rows * cap, Y_SENTINEL, s))
+        enc_qsa_score_heads_cls(s, bufs, pa, wgs)
+        t |> success(cud_sync(), "qsa_score_heads over halves: the launch completes ({cuda_last_error()})")
+        var inscope want <- buf_download(bufs[3], rows * cap, type<uint>)
+        cuda_mem_free(bufs[2])
+        cuda_mem_free(bufs[3])
+        bufs[2] = buf_upload(codes, s)
+        bufs[3] = buf_fill(rows * cap, Y_SENTINEL, s)
+        enc_qsa_score_heads_f8_cls(s, bufs, pa, wgs)
+        t |> success(cud_sync(), "qsa_score_heads_f8 over bytes: the launch completes ({cuda_last_error()})")
+        var inscope got <- buf_download(bufs[3], rows * cap, type<uint>)
+        check_exact(t, "qsa_score_heads_f8: the score plane against the halves stamp's over the same values", got, want)
+        var inscope want_seen <- qsa_scores_seen(want, pos, pa)
+        var inscope scalar <- [for (w in want_seen); uint_bits_to_float(w)]
+        var inscope cpu <- qsa_scores_cpu(yh, halves, pos, poff, pa)
+        check_rows(t, "qsa_score_heads over halves: the seen blocks' scores against the CPU score", scalar, cpu, BAR_APPROX_CTRL, FLAT_ROWS)
+        cuda_mem_free(bufs[3])
+        bufs[3] = buf_fill(rows * cap, Y_SENTINEL, s)
+        let reach = 512   // a launch of eight workgroups a row: the blocks a context of 2,048 positions reaches
+        enc_qsa_score_heads_f8_cls(s, bufs, pa, int64(rows * reach / 64))
+        t |> success(cud_sync(), "qsa_score_heads_f8 over a context's blocks: the launch completes ({cuda_last_error()})")
+        var inscope near <- buf_download(bufs[3], rows * cap, type<uint>)
+        cuda_mem_free(bufs[3])
+        bufs[3] = buf_fill(rows * cap, Y_SENTINEL, s)
+        t |> success(ensure_qsa_score_mma_cls(), "qsa_score_mma loads ({cuda_last_error()})")
+        enc_qsa_score_mma_cls(s, bufs, pa, int64(rows * cap / int(QSA_SCORE_MMA_KEYS)))
+        t |> success(cud_sync(), "qsa_score_mma: the launch completes ({cuda_last_error()})")
+        var inscope prod_words <- buf_download(bufs[3], rows * cap, type<uint>)
+        cuda_mem_free(bufs)
+        var inscope prod_seen <- qsa_scores_seen(prod_words, pos, pa)
+        var inscope prod <- [for (w in prod_seen); uint_bits_to_float(w)]
+        var inscope bars <- qsa_score_mma_bars(yh, vals, pos, poff, pa)
+        check(t, "qsa_score_mma: the seen blocks' scores against the scalar stamp's, a bar a block", prod, scalar,
+            Bar(kind = BarKind.per_element, poison_of_max = true, poison_abs = 0.5), FLAT_SHAPE, bars)
+        let own = length([for (g, w in prod_seen, want_seen); g; where g != w])
+        t |> success(own > 0, "qsa_score_mma: the product's sums are its own, not the scalar stamp's bits ({own} of {length(prod_seen)} differ)")
+        qsa_score_unseen_cells(t, prod_words, near, want, pos, pa, reach)
+        var distinct : table<uint>
+        for (b in range(512)) {
+            distinct |> insert(got[cap + b])
+        }
+        t |> success(length(distinct) > 400, "qsa_score_heads_f8: a row's blocks score apart ({length(distinct)} values in 512)")
+        delete distinct
+    }
+}
+
+//! the halves pool stamp's keys of the pool cell's completed blocks (`base`, a block `key.hs` halves) against the CPU pool over
+//! the raw keys `raw16`
+def private qsa_pool_cpu_cells(t : T?; base, raw16 : array<uint16>; gains, freq : array<float>; key : QsaKeyShape) {
+    var inscope pooled, pooled_cpu : array<float>
+    for (b in fixed_array(0, 1, 7, 15)) {
+        pooled |> push_from([for (e in range(key.hs)); f16_to_f32(uint(base[b * key.hs + e]))])
+        pooled_cpu |> push_from(qsa_pool_ref(raw16, 0, b, gains, 0, freq, b * key.ratio, key))
+    }
+    check_rows(t, "qsa_pool: the completed blocks' keys against the CPU pool", pooled, pooled_cpu, BAR_APPROX_CTRL, key.hs)
+}
+
+[test(description = "The indexer's halves pool stamp (`qsa_pool_cls`) writes the CPU pool's keys, and its FP8 stamp (`qsa_pool_f8_cls`) writes a byte and a half an element that name one value, within an E4M3 step of the halves stamp's key, for rows that complete a block; a row that completes none writes nothing.")]
+def test_cud_qsa_pool_f8(t0 : T?) {
+    t0 |> run("qsa_pool_f8: a byte and a half an element name one value, an E4M3 step from the halves stamp's key") <| @(t : T?) {
+        if (!(ensure_qsa_pool_cls() && ensure_qsa_pool_f8_cls())) {
+            t |> skip("no CUDA device with NVRTC")
+            return
+        }
+        var s = g_cud.stream
+        let hs = 128
+        let ratio = 4
+        let npos = 64
+        let blocks = npos / ratio
+        var inscope pos <- [3, 7, 9, 31, 63]   // rows 0, 1, 3 and 4 complete blocks 0, 1, 7 and 15; row 2 completes none
+        let rows = length(pos)
+        var inscope toks : array<uint>
+        toks |> resize(rows * int(QSA_TOK_WORDS))
+        for (r, p in range(rows), pos) {
+            toks[r * int(QSA_TOK_WORDS)] = uint(p)
+        }
+        var inscope rawf <- hash_fill(npos * hs, 91u, 1000u, 500.0, 1.0)
+        var inscope raw16 <- cvt_f32_to_f16_sat_array(rawf)
+        var inscope gains <- hash_fill(2 * hs, 17u, 1000u, 2000.0, 1.25)
+        var inscope freq : array<float>
+        freq |> resize(hs / 2)
+        for (j in range(hs / 2)) {
+            freq[j] = 1.0 / pow(10000.0, float(j) / float(hs / 2))
+        }
+        var pa = GkQsaArgs(hs = uint(hs), ratio = uint(ratio), rows = uint(rows), wtok = 1u, mir_units = 1u, half = uint(hs / 2), eps = 0.000001, mscale = 1.0)
+        let unwritten_nan16 = 0x7E00u
+        var bufs16 = fixed_array(buf_upload(raw16, s), buf_upload(toks, s), buf_upload(gains, s), buf_upload(freq, s), buf_fill(blocks * hs / 2, unwritten_nan16 | (unwritten_nan16 << 16u), s))
+        enc_qsa_pool_cls(s, bufs16, pa, int64(rows))
+        t |> success(cud_sync(), "qsa_pool: the launch completes ({cuda_last_error()})")
+        var inscope base <- buf_download(bufs16[4], blocks * hs, type<uint16>)
+        qsa_pool_cpu_cells(t, base, raw16, gains, freq, QsaKeyShape(hs = hs, ratio = ratio, half = hs / 2, eps = pa.eps, mscale = pa.mscale))
+        let p16 = buf_fill(blocks * hs / 2, unwritten_nan16 | (unwritten_nan16 << 16u), s)
+        let p8 = buf_fill(blocks * hs / 4, 0x7F7F7F7Fu, s)
+        enc_qsa_pool_f8_cls(s, fixed_array(bufs16[0], bufs16[1], bufs16[2], bufs16[3], p16, p8), pa, int64(rows))
+        t |> success(cud_sync(), "qsa_pool_f8: the launch completes ({cuda_last_error()})")
+        var inscope h8 <- buf_download(p16, blocks * hs, type<uint16>)
+        var inscope b8 <- buf_download(p8, blocks * hs, type<uint8>)
+        cuda_mem_free(bufs16)
+        cuda_mem_free(p16)
+        cuda_mem_free(p8)
+        var named = 0
+        var apart = 0
+        var far = 0
+        var stray = 0
+        var moved = 0
+        var held = 0
+        for (b in range(blocks)) {
+            let done = b == 0 || b == 1 || b == 7 || b == 15
+            for (e in range(hs)) {
+                let i = b * hs + e
+                if (!done) {
+                    stray += (uint(h8[i]) != unwritten_nan16 || uint(b8[i]) != 0x7Fu || uint(base[i]) != unwritten_nan16) ? 1 : 0
+                    continue
+                }
+                let v8 = f8_e4m3_f32(uint(b8[i]))
+                let vh = f16_to_f32(uint(h8[i]))
+                let vb = f16_to_f32(uint(base[i]))
+                let near = abs(vh - vb) <= abs(vb) * 0.0626 + 0.001   // half an E4M3 step: a sixteenth of the value, or half the subnormal step; false on a NaN
+                named += vh == v8 ? 1 : 0
+                apart += (near && vh != vb) ? 1 : 0
+                far += near ? 0 : 1
+                held += abs(vh * 1.25 + (vh < 0.0 ? -0.01 : 0.01) - vb) <= abs(vb) * 0.0626 + 0.001 ? 1 : 0
+                moved += abs(vb) > 0.0 ? 1 : 0
+            }
+        }
+        t |> equal(named, 4 * hs, "qsa_pool_f8: every element of a completed block holds its byte's value as a half")
+        t |> equal(far, 0, "qsa_pool_f8: {far} elements sit past half an E4M3 step from the halves stamp's key")
+        t |> equal(held, 0, "control: a key a quarter off its value lands past half an E4M3 step ({held} of {4 * hs} held)")
+        t |> success(apart > hs, "qsa_pool_f8: the keys land on the E4M3 grid, off the halves' ({apart} of {4 * hs} differ)")
+        t |> success(moved > 3 * hs, "the halves stamp's keys are not zero ({moved} of {4 * hs})")
+        t |> equal(stray, 0, "a block no row completed stays unwritten in both stamps' planes")
+    }
+}
+
+//! how the shared expert's row enters the routed scatter cell's sum
+enum private HcSharedRow {
+    gated    //! at the sigmoid of its gate logit
+    unit     //! at one
+    absent
+}
+
+//! the routed scatter's CPU form over `rows` rows: each row's `k` slots summed under their weights (`combine_row_oracle`, the
+//! slots' entries `ramp`), then the scatter (`hc_comb_ref`) - under `moe` of that sum plus the shared row at its gate logit's
+//! sigmoid (`gated`, the row's last logit) or at one (`sh`), else of the block row alone
+def private hc_comb_slots_cpu(res0, outr, inj, sw, down, logits : array<float>; ramp : array<uint>; dim, hc, k, rows, lstride : int; moe, sh, gated : bool) : array<float> {
+    var inscope zero <- [for (_ in range(rows * dim)); 0.0]
+    var inscope routed <- combine_row_oracle(zero, sw, down, ramp, dim, k, 0, 0, rows * k)
+    var cpu : array<float>
+    cpu |> reserve(rows * hc * dim)
+    for (r in range(rows)) {
+        let g = gated ? sigmoid_f32(logits[r * lstride + lstride - 1]) : 1.0
+        cpu |> push_from(hc_comb_ref(res0, outr, inj, routed, r * hc * dim, r * dim, r * hc, r * dim, dim, hc, moe, sh, g))
+    }
+    return <- cpu
+}
+
+[test(description = "A device routed layer's scatter with the routed combine inside it (`hc_comb_slots_cls`) leaves the streams as the routed combine (`combine_wide_cls`) then the scatter (`hc_comb_cls`) leave them, bit for bit, and those two leave them at the CPU routed sum and scatter: four streams of 512, eight slots a row at sixteen rows and three and six slots at five, the shared expert's row at its gate, at unit weight, and absent. With no slots it leaves them as the plain scatter of a block output row does.")]
+def test_cud_hc_comb_slots(t0 : T?) {
+    t0 |> run("hc_comb_slots == combine_wide then hc_comb, the streams' bits") <| @(t : T?) {
+        if (!(ensure_combine_wide_cls() && ensure_hc_comb_cls() && ensure_hc_comb_slots_cls())) {
+            t |> skip("no CUDA device with NVRTC")
+            return
+        }
+        var s = g_cud.stream
+        let dim = 512
+        let hc = 4
+        let lstride = 257   // the router's logits a row: the experts', then the shared expert's gate logit
+        for (rows, k in fixed_array(16, 3, 5), fixed_array(8, 8, 6)) {
+            var inscope res0 <- hash_fill(rows * hc * dim, 11u, 1000u, 500.0, 1.0)
+            var inscope outr <- hash_fill(rows * dim, 23u, 1000u, 500.0, 1.0)
+            var inscope inj <- hash_fill(rows * hc, 37u, 1000u, 500.0, 2.0)
+            var inscope sw <- hash_fill(rows * k, 41u, 1000u, 500.0, 0.25)
+            var inscope down <- hash_fill(rows * k * dim, 53u, 1000u, 500.0, 1.0)
+            var inscope logits <- hash_fill(rows * lstride, 67u, 1000u, 500.0, 3.0)
+            var inscope ramp <- [for (i in range(rows * k)); uint(i)]
+            let dout = buf_upload(outr, s)
+            let dinj = buf_upload(inj, s)
+            let dw = buf_upload(sw, s)
+            let ddown = buf_upload(down, s)
+            let dlog = buf_upload(logits, s)
+            let dramp = buf_upload(ramp, s)
+            for (arm in fixed_array(HcSharedRow.gated, HcSharedRow.unit, HcSharedRow.absent)) {
+                let sh_on = arm != HcSharedRow.absent ? 1u : 0u
+                let gated = arm == HcSharedRow.gated ? 1u : 0u
+                let dacc = buf_fill(rows * dim, Y_SENTINEL, s)
+                let dres_two = buf_upload(res0, s)
+                var pcc = GkMoeCombArgs(n = uint(dim), k = uint(k), r0 = 0u, r1 = uint(rows * k))
+                enc_combine_wide_cls(s, fixed_array(dacc, dramp, dw, ddown), pcc, int64(rows))
+                var pch = GkHcCombArgs(dim = uint(dim), hc = uint(hc), moe_on = 1u, sh_on = sh_on, gated = gated, rows = uint(rows), row0 = 0u, lstride = uint(lstride))
+                enc_hc_comb_cls(s, fixed_array(dres_two, dout, dinj, dacc, dlog), pch, int64((rows * hc * dim + 255) / 256))
+                t |> success(cud_sync(), "combine_wide then hc_comb, {rows} rows, arm {arm}: the launches complete ({cuda_last_error()})")
+                var inscope want <- buf_download(dres_two, rows * hc * dim, type<uint>)
+                var inscope two <- [for (w in want); uint_bits_to_float(w)]
+                var inscope cpu <- hc_comb_slots_cpu(res0, outr, inj, sw, down, logits, ramp, dim, hc, k, rows, lstride, true, sh_on != 0u, gated != 0u)
+                check_rows(t, "combine_wide then hc_comb, {rows} rows, arm {arm}: the streams against the CPU routed sum and scatter", two, cpu, BAR_APPROX_CTRL, hc * dim)
+                let dres_one = buf_upload(res0, s)
+                var pcs = HcCombSlotsArgs(dim = uint(dim), hc = uint(hc), k = uint(k), rows = uint(rows), sh_on = sh_on, gated = gated, lstride = uint(lstride))
+                enc_hc_comb_slots_cls(s, fixed_array(dres_one, dout, dinj, dw, ddown, dlog), pcs, int64((rows * dim + 255) / 256))
+                t |> success(cud_sync(), "hc_comb_slots, {rows} rows, arm {arm}: the launch completes ({cuda_last_error()})")
+                var inscope got <- buf_download(dres_one, rows * hc * dim, type<uint>)
+                check_exact(t, "hc_comb_slots, {rows} rows, arm {arm}: the streams against the two launches'", got, want)
+                let moved = length([for (i in range(rows * hc * dim)); i; where got[i] != float_bits_to_uint(res0[i])])
+                t |> success(moved > rows * hc * dim / 2, "hc_comb_slots, {rows} rows, arm {arm}: the scatter moves the streams ({moved} elements)")
+                for (b in fixed_array(dacc, dres_two, dres_one)) {
+                    cuda_mem_free(b)
+                }
+            }
+            let dres_plain = buf_upload(res0, s)   // no slots: the plain scatter of the block output row
+            var pcp = GkHcCombArgs(dim = uint(dim), hc = uint(hc), rows = uint(rows), row0 = 0u)
+            enc_hc_comb_cls(s, fixed_array(dres_plain, dout, dinj, dlog, dlog), pcp, int64((rows * hc * dim + 255) / 256))
+            let dres_none = buf_upload(res0, s)
+            var pcn = HcCombSlotsArgs(dim = uint(dim), hc = uint(hc), k = 0u, rows = uint(rows))
+            enc_hc_comb_slots_cls(s, fixed_array(dres_none, dout, dinj, dw, ddown, dlog), pcn, int64((rows * dim + 255) / 256))
+            t |> success(cud_sync(), "the plain scatter and hc_comb_slots with no slots, {rows} rows: the launches complete ({cuda_last_error()})")
+            var inscope want_plain <- buf_download(dres_plain, rows * hc * dim, type<uint>)
+            var inscope got_plain <- buf_download(dres_none, rows * hc * dim, type<uint>)
+            var inscope plain <- [for (w in want_plain); uint_bits_to_float(w)]
+            var inscope plain_cpu <- hc_comb_slots_cpu(res0, outr, inj, sw, down, logits, ramp, dim, hc, k, rows, lstride, false, false, false)
+            check_rows(t, "hc_comb with no slots, {rows} rows: the streams against the CPU scatter of the block row", plain, plain_cpu, BAR_APPROX_CTRL, hc * dim)
+            check_exact(t, "hc_comb_slots with no slots, {rows} rows: the streams against the plain scatter's", got_plain, want_plain)
+            for (b in fixed_array(dout, dinj, dw, ddown, dlog, dramp, dres_plain, dres_none)) {
+                cuda_mem_free(b)
+            }
+        }
+    }
+}
+
+//! the three kernels' planes of the prep cell against their CPU forms: the projected rows (`planes[0]`) at the CPU queries, and
+//! the block a row completes, in its region of the pooled halves (`planes[2]`), at the CPU pool over the stored raw keys (`planes[1]`)
+def private qsa_prep_cpu_cells(t : T?; planes : array<array<uint>>; yh, gains, freq : array<float>; pos : array<int>; pa : GkQsaArgs) {
+    let hs = int(pa.hs)
+    let ratio = int(pa.ratio)
+    let key = QsaKeyShape(hs = hs, nh = int(pa.nh), ratio = ratio, half = int(pa.half), eps = pa.eps, mscale = pa.mscale)
+    var inscope heads <- [for (w in planes[0]); uint_bits_to_float(w)]
+    var inscope heads_cpu <- qsa_query_ref(yh, pos, gains, 0, freq, key)
+    check_rows(t, "qsa_query: the projected rows against the CPU queries", heads, heads_cpu, BAR_APPROX_CTRL, int(pa.prow))
+    var inscope raw <- [for (i in range(length(planes[1]) * 2)); uint16((planes[1][i / 2] >> uint(16 * (i % 2))) & 0xFFFFu)]
+    var inscope pooled, pooled_cpu : array<float>
+    for (r, p in count(), pos) {
+        continue if ((p + 1) % ratio != 0)
+        let b = (p + 1) / ratio - 1
+        let at = r * int(pa.pstride) + b * hs
+        pooled |> push_from([for (e in range(hs)); f16_to_f32((planes[2][(at + e) / 2] >> uint(16 * ((at + e) % 2))) & 0xFFFFu)])
+        pooled_cpu |> push_from(qsa_pool_ref(raw, r * int(pa.rstride), b, gains, 0, freq, b * ratio, key))
+    }
+    t |> equal(length(pooled), 3 * hs, "three rows complete a block")
+    check_rows(t, "qsa_pool_f8's halves: the completed blocks' keys within an E4M3 step of the CPU pool", pooled, pooled_cpu, Bar(rel = 0.0626, abs_floor = 0.001, poison_of_max = true, poison_abs = 0.5), hs)
+}
+
+[test(description = "The token step's indexer prep as one launch (`qsa_prep_cls`) leaves the raw keys, the pooled keys' bytes and halves and the projected rows' query heads as the three kernels it replaces leave them (`qsa_store_cls`, `qsa_pool_f8_cls`, `qsa_query_cls`), bit for bit, the three kernels' stored keys, queries and pooled keys at their CPU forms: five rows of distinct regions, four heads of 128, rows that complete a block and rows that do not.")]
+def test_cud_qsa_prep(t0 : T?) {
+    t0 |> run("qsa_prep == qsa_store, qsa_pool_f8 and qsa_query, every plane's bits") <| @(t : T?) {
+        if (!(ensure_qsa_store_cls() && ensure_qsa_pool_f8_cls() && ensure_qsa_query_cls() && ensure_qsa_prep_cls())) {
+            t |> skip("no CUDA device with NVRTC")
+            return
+        }
+        var s = g_cud.stream
+        let hs = 128
+        let nh = 4
+        let ratio = 4
+        let npos = 64
+        let blocks = npos / ratio
+        let prow = hs + nh * hs
+        var inscope pos <- [3, 7, 9, 31, 62]   // rows 0, 1 and 3 complete blocks 0, 1 and 7 of their regions; rows 2 and 4 complete none
+        let rows = length(pos)
+        var inscope toks : array<uint>
+        toks |> resize(rows * int(QSA_TOK_WORDS))
+        for (r, p in range(rows), pos) {
+            toks[r * int(QSA_TOK_WORDS)] = uint(p)
+            toks[r * int(QSA_TOK_WORDS) + 3] = uint(r)   // a region a row
+        }
+        var inscope yh <- hash_fill(rows * prow, 57u, 1000u, 500.0, 1.0)
+        var inscope rawf <- hash_fill(rows * npos * hs, 91u, 1000u, 500.0, 1.0)
+        var inscope raw16 <- cvt_f32_to_f16_sat_array(rawf)
+        for (r, p in range(rows), pos) {   // a row's own slot starts as a NaN: the store writes it, and the pool reads it written
+            for (d in range(hs)) {
+                raw16[(r * npos + p) * hs + d] = uint16(0x7E00)
+            }
+        }
+        var inscope gains <- hash_fill(2 * hs, 17u, 1000u, 2000.0, 1.25)
+        var inscope freq <- [for (j in range(hs / 2)); 1.0 / pow(10000.0, float(j) / float(hs / 2))]
+        var pa = GkQsaArgs(hs = uint(hs), nh = uint(nh), prow = uint(prow), ratio = uint(ratio), rows = uint(rows), wtok = 1u, treg = 1u, mir_units = 1u,
+            rstride = uint(npos * hs), pstride = uint(blocks * hs), half = uint(hs / 2), eps = 0.000001, mscale = 1.0)
+        var planes : array<array<uint>>
+        planes |> reserve(8)
+        for (one in fixed_array(false, true)) {
+            let dy = buf_upload(yh, s)
+            let dtok = buf_upload(toks, s)
+            let draw = buf_upload(raw16, s)
+            let dgain = buf_upload(gains, s)
+            let dfreq = buf_upload(freq, s)
+            let dpool = buf_fill(rows * blocks * hs / 2, 0x7E007E00u, s)
+            let dpool8 = buf_fill(rows * blocks * hs / 4, 0x7F7F7F7Fu, s)
+            if (one) {
+                enc_qsa_prep_cls(s, fixed_array(dy, dtok, draw, dgain, dfreq, dpool, dpool8), pa, int64(rows * (nh + 1)))
+            } else {
+                enc_qsa_store_cls(s, fixed_array(dy, dtok, draw), pa, int64((rows * hs + 255) / 256))
+                enc_qsa_pool_f8_cls(s, fixed_array(draw, dtok, dgain, dfreq, dpool, dpool8), pa, int64(rows))
+                enc_qsa_query_cls(s, fixed_array(dy, dtok, dgain, dfreq), pa, int64(rows * nh))
+            }
+            t |> success(cud_sync(), "{one ? "qsa_prep" : "the three kernels"}: the launches complete ({cuda_last_error()})")
+            planes |> emplace <| buf_download(dy, rows * prow, type<uint>)
+            planes |> emplace <| buf_download(draw, rows * npos * hs / 2, type<uint>)
+            planes |> emplace <| buf_download(dpool, rows * blocks * hs / 2, type<uint>)
+            planes |> emplace <| buf_download(dpool8, rows * blocks * hs / 4, type<uint>)
+            for (b in fixed_array(dy, dtok, draw, dgain, dfreq, dpool, dpool8)) {
+                cuda_mem_free(b)
+            }
+        }
+        for (name, at in fixed_array("the projected rows", "the raw keys", "the pooled keys' halves", "the pooled keys' bytes"), range(4)) {
+            check_exact(t, "qsa_prep: {name} against the three kernels'", planes[at + 4], planes[at])
+        }
+        var unstored = 0
+        for (r, p in range(rows), pos) {   // the store's CPU form: a row's key, the first `hs` of its projection, as halves at its position
+            for (d in range(hs)) {
+                let w = planes[5][((r * npos + p) * hs + d) / 2]
+                unstored += ((w >> uint(16 * (d % 2))) & 0xFFFFu) == f32_to_f16(yh[r * prow + d]) ? 0 : 1
+            }
+        }
+        t |> equal(unstored, 0, "qsa_prep: {unstored} elements of the rows' raw-key slots are not their keys' halves")
+        qsa_prep_cpu_cells(t, planes, yh, gains, freq, pos, pa)
+        let headed = length([for (i in range(rows * prow)); i; where planes[4][i] != float_bits_to_uint(yh[i])])
+        t |> success(headed > rows * nh * hs / 2, "qsa_prep: the query heads moved off their projections ({headed} elements)")
+        let pooled = length([for (w in planes[7]); w; where w != 0x7F7F7F7Fu])
+        t |> equal(pooled, 3 * hs / 4, "qsa_prep: three rows complete a block, their keys' bytes written and no other ({pooled} words)")
+        delete planes
+    }
+}
+
+//! the token router's CPU dots: `ne` f16 weight rows of `dim` from `woff` against `ncols` token rows, whole or rounded to
+//! halves (`half`), under `yscale`, at `obase` of an `out_n` plane, `Y_SENTINEL` elsewhere
+def private tok_router_want(w16 : array<uint16>; xh : array<float>; woff, ne, dim, obase, ncols, out_n : int; half : bool; yscale : float = 1.0) : array<float> {
+    var want <- [for (_ in range(out_n)); Y_SENTINEL]
+    for (c in range(ncols)) {
+        for (e in range(ne)) {
+            var acc = 0.0
+            for (k in range(dim)) {
+                let x = xh[c * dim + k]
+                acc += f16_to_f32(uint(w16[woff + e * dim + k])) * (half ? half_sat_read(x) : x)
+            }
+            want[obase + c * ne + e] = acc * yscale
+        }
+    }
+    return <- want
+}
+
+[test(description = "Each token router stamp matches the CPU dot of forty f16 rows of 2048 at a row base and an output base: the f16 product (`tok_router_mma_cls`, two tiles and a half) over sixteen, thirteen and nine token rows rounded to halves, and over thirteen the scalar stamps at 512 and 256 threads a row, on whole token rows (`tok_router_cls`, `tok_router_256_cls`) and on rounded ones (`tok_router_half_cls`, `tok_router_half_256_cls`); a rounded arm's second token row sits past the half's range and saturates; the sentinel outside the columns stands.")]
+def test_cud_tok_router_stamps(t0 : T?) {
+    for (name, ncols in fixed_array("tok_router_mma", "tok_router_mma", "tok_router_mma", "tok_router", "tok_router_256", "tok_router_half", "tok_router_half_256"),
+            fixed_array(16, 13, 9, 13, 13, 13, 13)) {
+        t0 |> run("{name} == the CPU dot over {ncols} token rows") <| @(t : T?) {
+            if (!(ensure_tok_router_mma_cls() && ensure_tok_router_cls() && ensure_tok_router_256_cls() && ensure_tok_router_half_cls() && ensure_tok_router_half_256_cls())) {
+                t |> skip("no CUDA device with NVRTC")
+                return
+            }
+            let half = name != "tok_router" && name != "tok_router_256"
+            let dim = 2048
+            let ne = 40
+            let layer1_woff = ne * dim
+            let obase = 16
+            let out_n = obase + ncols * ne + 8
+            var inscope wh <- hash_fill(layer1_woff + ne * dim, 4242u, 1000u, 500.0, 1.0)
+            var inscope xh <- hash_fill(ncols * dim, 99u, 1000u, 500.0, 1.0)
+            for (i in range(half ? dim : 0, half ? 2 * dim : 0)) {
+                xh[i] *= 1.0e6   // token row 1 past the half's range: it saturates
+            }
+            var inscope w16 <- cvt_f32_to_f16_sat_array(wh)
+            var inscope want <- tok_router_want(w16, xh, layer1_woff, ne, dim, obase, ncols, out_n, half)
+            var s = g_cud.stream
+            var bufs = fixed_array(buf_upload(w16, s), buf_upload(xh, s), buf_fill(out_n, Y_SENTINEL, s))
+            var pc = GkRouterArgs(ne = uint(ne), dim = uint(dim), woff = uint(layer1_woff), obase = uint(obase), ncols = uint(ncols))
+            if (name == "tok_router_mma") {
+                enc_tok_router_mma_cls(s, bufs, pc, int64((ne + int(TOK_ROUTER_MMA_ROWS) - 1) / int(TOK_ROUTER_MMA_ROWS)))
+            } elif (name == "tok_router") {
+                enc_tok_router_cls(s, bufs, pc, int64(ne))
+            } elif (name == "tok_router_256") {
+                enc_tok_router_256_cls(s, bufs, pc, int64(ne))
+            } elif (name == "tok_router_half") {
+                enc_tok_router_half_cls(s, bufs, pc, int64(ne))
+            } else {
+                enc_tok_router_half_256_cls(s, bufs, pc, int64(ne))
+            }
+            t |> success(cud_sync(), "{name}: the launch completes ({cuda_last_error()})")
+            var inscope got <- buf_download(bufs[2], out_n, type<float>)
+            cuda_mem_free(bufs)
+            check_rows(t, "{name} against the CPU dot over {ncols} columns, the sentinel outside them", got, want, BAR_APPROX_CTRL, out_n)
+        }
     }
 }
