@@ -1246,12 +1246,12 @@ def key_exists(Tab : table<auto(keyT); auto(valT)> | #; at : keyT | #) : bool {
 
 def binary_save(obj; subexpr : block<(data : array<uint8>#) : void>) {
     concept_assert(typeinfo is_ref_type(obj), "can only serialize ref types")
-    _builtin_binary_save(obj, subexpr)
+    _builtin_binary_save(obj, typeinfo stripped_typename(obj), subexpr)
 }
 
 def binary_load(var obj; data : array<uint8> implicit) {
     concept_assert(typeinfo is_ref_type(obj), "can only serialize ref types")
-    _builtin_binary_load(obj, data)
+    _builtin_binary_load(obj, typeinfo stripped_typename(obj), data)
 }
 
 def copy_to_local(a : auto(TT)) : TT -const {

@@ -278,3 +278,32 @@ def test_fload_of_a_cut_file(t : T?) {
     delete whole
     delete back
 }
+
+[test(description = "fsave and fload round-trip a top-level array and a top-level fixed array through a file")]
+def test_fsave_fload_of_an_array(t : T?) {
+    let fname = path_join(test_temp_dir(), "fsave_array.bin")
+    let numbers <- [for (i in range(64)); i * 3]
+    var wrote = 0
+    fopen(fname, "wb") $(f) {
+        wrote = fsave(f, numbers)
+    }
+    t |> success(wrote > 64 * 4, "the array is saved")
+    var back : array<int>
+    var loaded = false
+    fopen(fname, "rb") $(f) {
+        loaded = fload(f, back)
+    }
+    t |> success(loaded, "and loads")
+    t |> equal(back, numbers, "with its elements")
+    let fixed = fixed_array(4, 5, 6, 7)
+    fopen(fname, "wb") $(f) {
+        wrote = fsave(f, fixed)
+    }
+    var fixed_back : int[4]
+    var fixed_loaded = false
+    fopen(fname, "rb") $(f) {
+        fixed_loaded = fload(f, fixed_back)
+    }
+    t |> success(wrote > 4 * 4 && fixed_loaded, "a fixed array is saved and loads")
+    t |> success(fixed_back[0] == 4 && fixed_back[3] == 7, "with its first and last element")
+}

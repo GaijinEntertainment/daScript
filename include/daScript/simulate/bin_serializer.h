@@ -4,10 +4,10 @@
 #include "daScript/simulate/simulate.h"
 
 namespace das {
-    // save ( obj, block<(bytesAt:string)> )
+    // save ( obj, strippedTypeName:string, block<(data:array<uint8>#)> )
     DAS_API vec4f _builtin_binary_save ( Context & context, SimNode_CallBase * call, vec4f * args );
 
-    // load ( obj, bytesAt:uint32 )
+    // load ( obj, strippedTypeName:string, data:array<uint8> )
     DAS_API vec4f _builtin_binary_load ( Context & context, SimNode_CallBase * call, vec4f * args );
-    DAS_API void _builtin_binary_load ( Context & context, LineInfo * at, TypeInfo* info, const char *data, uint32_t len, char *to);
+    DAS_API void _builtin_binary_load ( Context & context, LineInfo * at, TypeInfo* info, const char *data, uint64_t len, char *to);
 }
