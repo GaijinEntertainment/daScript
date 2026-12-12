@@ -127,5 +127,11 @@ and every stamp writes their masks bit for bit. A step of several rows runs a su
 (`ARCHITECTURE_GPU_SHARED_GEMM.md#moe-gate-up-fused`): the stamp reads a slot's feed off its region record, so every
 row's slots ride it. The indexer attention's key split follows the step's rows (`crd_attn_step_nsplit`): the split raced over one row gives a
 sixteen-row step 1,024 workgroups where the stamp's registers leave 376 on a 188-SM card at once, three waves of
-them; the step takes the pieces that keep its workgroups resident. `DASLLAMA_CUDA_ALT` bits 18 to 26 put the older
+them; the step takes the pieces that keep its workgroups resident. A device routed layer's scatter sums its expert slots itself
+(`HcCombSlotsCuT`): a thread a row element takes the routed combine's sum once and lands it in every stream, where the
+combine's launch then a scatter of a thread a stream element read it four times - forty launches fewer a step, the
+streams' bits the same; with no slots it is the plain scatter on the same quarter of the workgroups. Not every launch
+between two kernels is a cost: after the re-lay of the recurrent step's rows into the rows leaf's feed the out
+projection takes 9.2 us, and straight after the step - its feed written by the step itself - it takes 16.6, more than
+the re-lay and the projection together (measured; the cause is not established). `DASLLAMA_CUDA_ALT` bits 18 to 27 put the older
 shapes back.
