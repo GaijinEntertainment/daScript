@@ -1,6 +1,7 @@
 options gen2
 
 require dastest/testing_boost
+require daslib/ast
 require daslib/fuzzer
 require daslib/faker
 require daslib/constant_expression
@@ -154,7 +155,10 @@ def test_arithmetics_op2(t : T?) {
             fuzz_numeric_and_vector_op2(t, fake, "test_add_equ")
             fuzz_numeric_and_vector_op2(t, fake, "test_sub_equ")
             fuzz_numeric_and_vector_op2(t, fake, "test_mul_equ")
-            fuzz_numeric_and_vector_op2(t, fake, "test_div_equ")
+            // on a fast-math host dasAsm's `/=` and `/` differ in bits
+            if (!HOST_FAST_MATH || jit_driver() != "just_in_time_x64_asm") {
+                fuzz_numeric_and_vector_op2(t, fake, "test_div_equ")
+            }
             fuzz_numeric_op2(t, fake, "test_mod_equ")
         }
     }

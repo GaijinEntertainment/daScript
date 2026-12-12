@@ -27,6 +27,11 @@ require suite_result public
 //! to JIT with, so only a -jit host JITs the tests
 def public tests_jit_enabled() : bool => jit_enabled() && !is_standalone_exe()
 
+//! the JIT driver this host runs under, for the tests it compiles and
+//! the workers it starts: the `jit_driver` policy as the host got it
+def public tests_jit_driver() : string =>
+    tests_jit_enabled() ? string(this_program().policies.jit_driver) : ""
+
 var test_results : array<SuiteTestResult>
 //! a `[test]` function's wall in seconds (`--test-wall`, 0 = none)
 //! and the file its tests are named beside
@@ -203,6 +208,7 @@ def private test_policies(ctx : SuiteCtx; var cop : CodeOfPolicies; var access :
     cop.threadlock_context = true
     cop.compile_threads = ctx.compile_threads
     cop.jit_enabled = tests_jit_enabled()
+    cop.jit_driver := tests_jit_driver()
     cop.debugger = ctx.debugger
     cop.keep_alive = ctx.keep_alive
     cop.disable_cse = ctx.disable_cse
@@ -213,9 +219,6 @@ def private test_policies(ctx : SuiteCtx; var cop : CodeOfPolicies; var access :
     cop.disable_temp_string_reclaim = ctx.disable_temp_string_reclaim
     cop.disable_inline = ctx.disable_inline
     cop.disable_auto_inline = ctx.disable_auto_inline
-    if (tests_jit_enabled()) {
-        access |> add_extra_module("just_in_time", "{get_das_root()}/daslib/just_in_time.das")
-    }
     if (!ctx.cov_path |> empty()) {
         cop.export_all = true
         cop.rtti = true

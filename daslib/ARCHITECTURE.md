@@ -284,3 +284,9 @@ implementations describe the same option. `daspkg.das:WASM_HOST_GPU_MODULES`, th
 ## 41. ast_boost
 
 - **C++ mirror pair**: `table_key_storage_base_type` / `peel_distinct` <-> `TypeDecl::getR2VType` and `TypeDecl::isTableKeyType` (`src/ast/ast_typedecl.cpp`), the key-node rule in `src/ast/ast_simulate.cpp`: a table key is stored and hashed as its base type under every distinct level, a handled key as its value type, and the JIT emitters (`modules/dasLLVM/daslib/llvm_jit.das`, `llvm_exe.das`, `llvm_jit_plan.das`) read the daslib twin. Nothing in the default suite fails when one side moves alone (the JIT lane needs `DAS_LLVM_DISABLED=OFF`); `tests/language/distinct.das` under `-jit` is the check.
+
+## 42. just_in_time
+
+- **`getDefaultJitDriver` (`src/ast/ast_parse.cpp`, repo root) names this module by
+  `JIT_DRIVER_MODULE` and resolves it as `daslib/just_in_time`.** The file or its `module` line
+  renamed alone leaves `daslang -jit` with no LLVM driver to find, so the pair is recorded here.

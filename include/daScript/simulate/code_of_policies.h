@@ -183,6 +183,7 @@ namespace das {
         int32_t compile_threads = 1;             // src/ast/ARCHITECTURE_COMPILE_MODULES.md#compile-dag
         /*option*/ int32_t loop_unroll_cost = 8;  // a loop of known passes unrolls when passes times body statements fits this; 0 = never
         /*option*/ bool disable_forward = false;  // keep a pure local that is read once in the next statement
+        string jit_driver;                        // the file of the JIT driver module; empty = no driver
     // dll loading
         vector<string> dll_search_paths;          // additional search paths for dll loading
 

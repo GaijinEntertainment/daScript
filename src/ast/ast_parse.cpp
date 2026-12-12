@@ -3,6 +3,11 @@
 #include "daScript/ast/ast.h"
 #include "daScript/ast/dyn_modules.h"
 #include "daScript/misc/sysos.h"
+#include "daScript/misc/das_root.h"
+
+#if !defined(DAS_NO_FILEIO)
+#include <filesystem>
+#endif
 #include "ast_infer_type.h"
 #include "daScript/ast/ast_serializer.h"
 #include "daScript/ast/ast_expressions.h"
@@ -450,11 +455,15 @@ namespace das {
 
     string getDasRoot ( void );
 
-    static string get_builtin_path ( const FileAccessPtr & access ) {
-        string rootPath = getDasRoot() + "/daslib/builtin.das";
+    static string daslibFile ( const FileAccessPtr & access, const string & name ) {
+        string rootPath = getDasRoot() + "/daslib/" + name + ".das";
         if ( !access ) return rootPath;
-        string fileName = access->getModuleInfo("daslib/builtin", "").fileName;
+        string fileName = access->getModuleInfo("daslib/" + name, "").fileName;
         return fileName.empty() || !access->getFileInfo(fileName) ? rootPath : fileName;
+    }
+
+    static string get_builtin_path ( const FileAccessPtr & access ) {
+        return daslibFile(access, "builtin");
     }
 
     static bool isSameFileAnySpelling ( const FileAccessPtr & access, const string & a, const string & b ) {
@@ -2421,9 +2430,64 @@ namespace das {
         vector<NamelessMismatch>                    namelessMismatches;
     };
 
+    static const char * JIT_DRIVER_MODULE = "just_in_time";
+
     // src/ast/ARCHITECTURE_COMPILE_MODULES.md#program-extra-modules
     static bool isWalkedAfterScript ( const pair<string,string> & extraModule, const CodeOfPolicies & policies ) {
-        return policies.jit_enabled && extraModule.first == "just_in_time";
+        return policies.jit_enabled && extraModule.first == JIT_DRIVER_MODULE;
+    }
+
+    static bool hostIsX64 () {
+#ifdef DAS_ARCH_X64
+        return true;
+#else
+        return false;
+#endif
+    }
+
+    // src/ast/ARCHITECTURE_COMPILE_MODULES.md#jit-driver
+    JitDriver getJitDriver ( const FileAccessPtr & access, const CodeOfPolicies & policies ) {
+        JitDriver driver;
+        if ( !policies.jit_enabled || !access ) return driver;
+        for ( const auto & em : access->getExtraModules() ) {
+            if ( em.first == JIT_DRIVER_MODULE ) {
+                driver.moduleName = em.first;
+                driver.fileName = em.second;
+                driver.hostNamed = true;
+                return driver;
+            }
+        }
+        if ( policies.jit_driver.empty() ) return driver;
+#if defined(DAS_NO_FILEIO)
+        driver.error = "jit_driver: a JIT driver is a file, and this build has no file io";
+#else
+        if ( !access->getFileInfo(policies.jit_driver) ) {
+            driver.error = "jit_driver: can't open the JIT driver '" + policies.jit_driver + "'";
+            return driver;
+        }
+        driver.moduleName = std::filesystem::path(policies.jit_driver.c_str()).stem().generic_string().c_str();
+        driver.fileName = policies.jit_driver;
+#endif
+        return driver;
+    }
+
+    // src/ast/ARCHITECTURE_COMPILE_MODULES.md#jit-driver
+    JitDriver getDefaultJitDriver ( const FileAccessPtr & access, const CodeOfPolicies & policies ) {
+        JitDriver driver;
+        bool llvmOnly = policies.jit_exe_mode || policies.jit_emit_object;
+        string asmDriver = hostIsX64() && !llvmOnly && access ? access->getModuleInfo("asm/just_in_time_x64_asm", "").fileName : "";
+        if ( dasIsFile((getDasRoot() + "/lib/LLVM.dll").c_str()) ) {
+            driver.moduleName = JIT_DRIVER_MODULE;
+            driver.fileName = daslibFile(access, driver.moduleName);
+        } else if ( !asmDriver.empty() ) {
+            driver.moduleName = "just_in_time_x64_asm";
+            driver.fileName = asmDriver;
+        } else {
+            driver.error = llvmOnly
+                ? "an executable, a library and an object file are written by the LLVM JIT alone, and this build has no LLVM"
+                : "this build has no JIT: no LLVM, and the x86-64 JIT of dasAsm is for an x86-64 host that has the dasAsm module";
+        }
+        return driver;
     }
 
     static bool scriptTookModuleName ( const PrerequisiteWalk & walk, const pair<string,string> & extraModule, const FileAccessPtr & access ) {
@@ -2435,29 +2499,44 @@ namespace das {
         return false;
     }
 
+    static bool addExtraModule ( PrerequisiteWalk & walk, const FileAccessPtr & access, ModuleGroup & libGroup,
+            const CodeOfPolicies & policies, const pair<string,string> & em, bool afterScript ) {
+        if ( afterScript && scriptTookModuleName(walk, em, access) ) {
+            ModuleInfo taken;
+            taken.fileName = access->getFileInfo(em.second)->name;
+            taken.moduleName = em.first;
+            taken.extraDepModule = true;
+            walk.req.push_back(taken);
+            return true;
+        }
+        return addExtraDependency(em.first, em.second, walk.missing, walk.circular, walk.notAllowed, walk.req,
+            walk.dependencies, walk.namelessReq, walk.namelessMismatches, access, libGroup, policies, nullptr);
+    }
+
     // src/ast/ARCHITECTURE_COMPILE_MODULES.md#program-extra-modules
     static bool addExtraModules ( PrerequisiteWalk & walk, const FileAccessPtr & access, ModuleGroup & libGroup,
             const CodeOfPolicies & policies, bool afterScript ) {
         bool allGood = true;
         for ( const auto & em : access->getExtraModules() ) {
             if ( isWalkedAfterScript(em, policies) != afterScript ) continue;
-            if ( afterScript && scriptTookModuleName(walk, em, access) ) {
-                ModuleInfo taken;
-                taken.fileName = access->getFileInfo(em.second)->name;
-                taken.moduleName = em.first;
-                taken.extraDepModule = true;
-                walk.req.push_back(taken);
-                continue;
-            }
-            allGood = addExtraDependency(em.first, em.second, walk.missing, walk.circular, walk.notAllowed, walk.req,
-                walk.dependencies, walk.namelessReq, walk.namelessMismatches, access, libGroup, policies, nullptr) && allGood;
+            allGood = addExtraModule(walk, access, libGroup, policies, em, afterScript) && allGood;
         }
         return allGood;
     }
 
     static ProgramPtr addExtraModulesWalkedAfterScript ( const string & fileName, PrerequisiteWalk & walk, const FileAccessPtr & access,
             ModuleGroup & libGroup, const CodeOfPolicies & policies ) {
-        if ( addExtraModules(walk, access, libGroup, policies, true) ) return nullptr;
+        auto driver = getJitDriver(access, policies);
+        if ( !driver.error.empty() ) {
+            auto res = make_smart<Program>();
+            res->error(driver.error, "", "", LineInfo(), CompilationError::lookup_module);
+            return res;
+        }
+        bool allGood = addExtraModules(walk, access, libGroup, policies, true);
+        if ( !driver.fileName.empty() && !driver.hostNamed ) {
+            allGood = addExtraModule(walk, access, libGroup, policies, {driver.moduleName, driver.fileName}, true) && allGood;
+        }
+        if ( allGood ) return nullptr;
         return reportPrerequisitesErrors(fileName, walk.missing, walk.circular, walk.notAllowed, walk.namelessMismatches, libGroup, policies);
     }
 

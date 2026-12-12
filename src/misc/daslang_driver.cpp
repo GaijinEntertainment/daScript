@@ -82,6 +82,7 @@ static JitMode jitEnabled = JitMode::None; // Disabled by default.
 static bool jitNoCache = false; // -jit-no-cache: bypass DLL-cache path, run in-memory.
 static bool jitStack = false; // -jit-stack: retain every generated call in the logical das stack.
 static string jitOutPath = ""; // Empty, JIT module will choose default.
+static string jitDriver = "";
 static bool libExportAll = false;
 static bool libNeedsOutput = false;
 static string serFile = "";   // -ser <path>: write the AST module cache (env serializer rail) after compile
@@ -527,9 +528,15 @@ static int compile_and_run ( const string & fn, const string & mainFnName, bool 
         }
         if ( jitNoCache ) policies.jit_dll_mode = false;
         policies.jit_emit_prologue = jitStack;
-        string jitFile = access->getModuleInfo("daslib/just_in_time", "").fileName;
-        if ( jitFile.empty() || !access->getFileInfo(jitFile) ) jitFile = getDasRoot() + "/daslib/just_in_time.das";
-        access->addExtraModule("just_in_time", jitFile);
+        policies.jit_driver = jitDriver;
+        if ( policies.jit_driver.empty() ) {
+            auto picked = getDefaultJitDriver(access, policies);
+            if ( !picked.error.empty() ) {
+                tout << "error[20605]: -jit: " << picked.error << "\n";
+                return 1;
+            }
+            policies.jit_driver = picked.fileName;
+        }
         policies.jit_output_path = jitOutPath;
         auto jitSearchPaths = dllSearchPaths;
         jitSearchPaths.emplace_back(getDasRoot() + "/lib");
@@ -785,6 +792,8 @@ static void print_help() {
         << "    -jit-no-cache  with -jit: skip the per-script DLL cache, codegen direct in-memory.\n"
         << "                Useful when the cached .cache/daslang/ DLL is stale or unwanted.\n"
         << "    -jit-stack  with -jit: retain every generated call in the logical daslang stack.\n"
+        << "    -jit-driver <file> with -jit: the JIT driver module to compile with.\n"
+        << "                Without it the build picks: the LLVM JIT, else the x86-64 JIT of dasAsm.\n"
         << "    -exe        JIT compile to standalone executable (implies -dry-run)\n"
         << "    -lib        JIT compile to a C-ABI native library: <output>.so/.dylib/.dll plus <output>.h\n"
         << "                (add -- --jit-static for a .a/.lib archive instead; implies -dry-run)\n"
@@ -1075,6 +1084,14 @@ int das::daslang_main ( int argc, char * argv[], const DaslangMainOptions & opti
                 jitNoCache = true;
             } else if ( cmd=="jit-stack") {
                 jitStack = true;
+            } else if ( cmd=="jit-driver") {
+                if ( i+1 >= argc ) {
+                    printf("jit-driver requires argument\n");
+                    print_help();
+                    return -1;
+                }
+                jitDriver = argv[i+1];
+                i += 1;
             } else if ( cmd=="use-aot") {
                 useAot = true;
             } else if ( cmd=="aot-macros") {

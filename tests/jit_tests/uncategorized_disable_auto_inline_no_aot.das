@@ -7,6 +7,7 @@ require daslib/fio
 require dastest/testing_boost
 require UnitTest
 require _trap_block_ann_helper
+require _jit_children
 
 // A block_macro can fill ExprBlock.annotationData -- a host ECS does that for every query block,
 // storing the baked query description there. The LLVM backend used to give up on such a block when
@@ -20,7 +21,6 @@ require _trap_block_ann_helper
 // now resolved at block-make time from the context's sid->data table (jit_ad_by_sid), which is the
 // same route the C++ AOT emitter takes (aot_cpp.das emits __context__->adBySid).
 
-let OUTPUT_DIR = test_temp_dir()
 let EXE_SCRIPT = "{OUTPUT_DIR}/trap_block_ann_exe.das"
 let EXE_BINARY = "{OUTPUT_DIR}/trap_block_ann_exe.exe"
 
@@ -106,7 +106,7 @@ def compile_to_exe(t : T?) : bool {
 def test_annotated_block_exe(t : T?) {
     // Same gate as jit_exe.das test_executable: Windows has no RPATH for the spawned exe, and
     // without JIT or a shared-lib build there is no library for it to call into.
-    if (get_platform_name() == "windows" || !jit_enabled() || !das_is_dll_build()) return
+    if (get_platform_name() == "windows" || !llvm_jit_enabled() || !das_is_dll_build()) return
     t |> equal(write_exe_script(), true)
     if (!compile_to_exe(t)) return
     var output = ""

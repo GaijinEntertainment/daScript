@@ -2,6 +2,7 @@ options gen2
 
 module _jit_children public
 
+require daslib/ast
 require daslib/fio
 require strings
 require dastest/testing_boost
@@ -12,6 +13,11 @@ require daslib/strings_boost
 //! of the artifacts a build leaves
 
 let OUTPUT_DIR = test_temp_dir()
+
+//! true where the LLVM JIT compiles this program. These files build
+//! what only that JIT writes, so under another JIT driver they skip
+//! as they do interpreted
+def llvm_jit_enabled() : bool => jit_enabled() && jit_driver() == "just_in_time"
 
 let FIXTURE_DIR = "{get_das_root()}/tests/jit_tests"
 

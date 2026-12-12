@@ -81,7 +81,7 @@ def clear_subdir(subdir : string) {
 }
 
 def test_dll_cache(t : T?) {
-    return if (!jit_enabled() || !das_is_dll_build())
+    return if (!llvm_jit_enabled() || !das_is_dll_build())
     t |> equal(write_probe(1), true)
     let ns = compile_probe()
     t |> equal(empty(ns), false)
@@ -330,7 +330,7 @@ def test_executable(t : T?) {
     // can't find libDaScript.dll. Skip without daslang JIT or a
     // shared-lib build for the same reason — there's no library to call
     // into at runtime.
-    if (get_platform_name() == "windows" || !jit_enabled() || !das_is_dll_build()) { return ; }
+    if (get_platform_name() == "windows" || !llvm_jit_enabled() || !das_is_dll_build()) { return ; }
     t |> run("hello world") @(t : T?) {
         test_hello_world(t)
     }
@@ -370,7 +370,7 @@ def private build_cross_lib(stem, triple : string; var lines : array<string>) : 
 
 [test(description = "a wasm64 -lib build writes one wasm object and a header naming its emcc link, ignores --jit-static and --jit-lib-bindings, and a wasm32 library is refused", timeout = 1200)]
 def test_jit_lib_wasm(tt : T?) {
-    if (!jit_enabled()) {
+    if (!llvm_jit_enabled()) {
         tt |> success(true, "-lib needs the LLVM backend")
         return
     }
@@ -423,7 +423,7 @@ let ELF_AARCH64 = int(0xB7)
 
 [test(description = "an aarch64 Android -lib build writes one aarch64 ELF object and its header, and a 32-bit arm library is refused", timeout = 1200)]
 def test_jit_lib_android(tt : T?) {
-    if (!jit_enabled()) {
+    if (!llvm_jit_enabled()) {
         tt |> success(true, "-lib needs the LLVM backend")
         return
     }
