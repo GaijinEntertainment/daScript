@@ -191,3 +191,19 @@ def test_different_text_is_written(t : T?) {
     t |> success(fwrite_if_changed(path, "two\n"), "different text is written")
     t |> equal(fread(path), "two\n", "and it replaces what was there")
 }
+
+let FULL_DEVICE = "/dev/full"
+
+[test(description = "fwrite of a path answers false where the file opens and the device refuses the text, on a box with /dev/full")]
+def test_refused_text_write_is_reported(t : T?) {
+    if (!stat(FULL_DEVICE).is_valid) {
+        t |> skip("no {FULL_DEVICE} on this box - nothing here refuses a write after the open")
+        return
+    }
+    var opened = false
+    fopen(FULL_DEVICE, "wb") $(f) {
+        opened = f != null
+    }
+    t |> success(opened, "the device opens for writing")
+    t |> success(!fwrite(FULL_DEVICE, "text the device has no room for"), "and refuses the text")
+}

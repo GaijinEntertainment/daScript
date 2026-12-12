@@ -24,7 +24,7 @@ Never require `fio_core` directly; `fio` requires it publicly.
 | Existence / size / mtime / kind | `fexist(p)` / `stat(p) : FStat` |
 | Walk a directory / recursively | `dir(p) $(name) { ... }` / `dir_rec(p) $(name, is_dir) { ... }` |
 | Open with auto-close | `fopen(p, mode) $(f) { ... }` (the 3-arg block form) |
-| Whole file in / out | `fread(path) : string` (`""` on failure) / `fwrite(path, text) : bool` |
+| Whole file in / out | `fread(path) : string` (`""` on failure) / `fwrite(path, text) : bool` (`false` where the file does not open or does not take the whole text) |
 | One glob -> a sorted file list | `expand_glob(pattern, var result)` |
 | A user `paths` argument - a comma/newline list of files, dirs, globs | `parse_file_list(arg, var result)` |
 

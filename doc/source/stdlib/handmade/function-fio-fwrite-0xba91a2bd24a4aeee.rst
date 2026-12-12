@@ -1,1 +1,1 @@
-Writes raw binary data from a POD value to a file. Returns the number of bytes written.
+Writes raw binary data from a POD value to a file. Returns the number of bytes written. The path form writes ``text`` to ``path``, replacing the file, and returns true once the whole text has reached the file.

@@ -172,11 +172,13 @@ def fread(path : string) : string {
 
 [generic]
 def fwrite(path : string; text : string) : bool {
+    //! Writes `text` to `path`, replacing the file; true once the
+    //! whole text has reached the file.
     var ok = false
     fopen(path, "wb") $(f) {
         if (f != null) {
             fwrite(f, text)
-            ok = true
+            ok = try_fflush(f)
         }
     }
     return ok
