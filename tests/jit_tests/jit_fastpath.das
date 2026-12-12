@@ -1,6 +1,7 @@
 options gen2
 
 require dastest/testing_boost
+require daslib/ast
 require daslib/jobque_boost
 require jit
 require daslib/tune
@@ -9,15 +10,17 @@ require daslib/tune
 // (das_invoke_function / das_invoke_lambda / jit_call_or_fastcall) call the JIT wrapper
 // directly when the mirror is armed, skipping callOrFastcall + the virtual SimNode_Jit::eval.
 // This pins: (a) the mirror arms under -jit and always AGREES with is_jit_function,
-// (b) results through the fastpath match direct calls, (c) remove_jit disarms it and the
-// function still runs (interp), (d) a team-dispatched lambda (the hot production shape)
+// (b) results through the fastpath match direct calls,
+// (c) the mirror is off exactly when remove_jit answers true and the
+// function still runs,
+// (d) a team-dispatched lambda (the hot production shape)
 // covers its range exactly once through the fastpath.
 
 def add_pair(a : int; b : int) : int => a + b * 3
 
 def sum_via_invoke(fun : function<(a : int; b : int) : int>) => invoke(fun, 5, 7)
 
-[test(description = "the JIT invoke fastpath mirror always agrees with is_jit_function, matches direct calls, and remove_jit disarms it while the function still runs")]
+[test(description = "the JIT invoke fastpath mirror always agrees with is_jit_function, matches direct calls, and is disarmed exactly when remove_jit answers true, the function running either way")]
 def test_fastpath_arms(t : T?) {
     t |> run("mirror agrees with is_jit_function") @(t : T?) {
         // tolerant of the multi-program reference-tier wrinkle: armed OR not-jit, but the
@@ -28,13 +31,19 @@ def test_fastpath_arms(t : T?) {
         t |> equal(26, sum_via_invoke(@@add_pair))
         t |> equal(26, add_pair(5, 7))
     }
-    t |> run("remove_jit disarms, function still correct") @(t : T?) {
+    t |> run("the fastpath is off exactly when remove_jit says so") @(t : T?) {
         if (is_jit_function(@@add_pair)) {
-            unsafe {
-                remove_jit(@@add_pair)
+            // false for a function whose body was never simulated
+            let disarmed = unsafe(remove_jit(@@add_pair))
+            t |> success(disarmed != has_jit_fastpath(@@add_pair))
+            if (jit_driver() == "just_in_time_x64_asm") {
+                t |> success(!disarmed,
+                    "the x86-64 JIT of dasAsm compiles a function before its body is simulated")
+            } else {
+                t |> success(disarmed,
+                    "a JIT that compiles after the bodies leaves one to go back to")
             }
-            t |> success(!has_jit_fastpath(@@add_pair))
-            t |> equal(26, sum_via_invoke(@@add_pair))      // interp path after disarm
+            t |> equal(26, sum_via_invoke(@@add_pair))
         } else {
             t |> success(!has_jit_fastpath(@@add_pair))     // never armed without jit
         }

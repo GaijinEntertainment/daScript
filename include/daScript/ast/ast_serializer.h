@@ -159,7 +159,7 @@ namespace das {
         string              cutoffFile;
         string              cutoffReason;
         bool                policyMismatch = false;
-        bool                readJitEnabled = false; // the compile's jit_enabled, for the macro program a served record reinstantiates (the cold path's program carries it)
+        CodeOfPolicies      readPolicies;       // the compile's policies, for the macro program a served record reinstantiates
         AnnotationArgumentList readOptions;         // the served module's own `options`, for the same macro program (its fusion opt-in reads them)
     // file info clean up
         vector<FileInfo*>         deleteUponFinish; // these pointers are for builtins (which we don't serialize) and need to be cleaned manually
@@ -407,7 +407,7 @@ namespace das {
         void ctxLeave () { if ( coder ) ctxLeaveImpl(); }
 
         static constexpr uint32_t getVersion () {
-            return 331;
+            return 332;
         }
 
         void serializeProgram ( ProgramPtr program, ModuleGroup & libGroup ) noexcept;

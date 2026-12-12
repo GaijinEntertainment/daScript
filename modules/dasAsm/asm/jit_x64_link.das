@@ -39,12 +39,42 @@ def private init_jit_x64_options() {
     }
 }
 
+//! true when the macro context being made is one the policies ask
+//! for: this module's own under `jit_self`, any other under
+//! `jit_macro_modules`
+def private wants_macro_context(prog : Program?) : bool {
+    let own = is_compiling_macros_in_module("jit_x64_link")
+    return own ? prog.policies.jit_self : prog.policies.jit_macro_modules
+}
+
+//! the module of the LLVM JIT's driver
+let private LLVM_DRIVER = "just_in_time"
+
+//! true when the simulate under way is one the JIT compiles. A
+//! program the LLVM JIT drives is that JIT's, even when it requires
+//! this module too: its keys are hashes an owned context does not
+//! have
+def private jit_wanted(prog : Program?) : bool {
+    return false if (is_in_completion() || is_folding()
+                     || !prog.policies.jit_enabled || !host_is_x64()
+                     || get_jit_driver(compiling_program()) == LLVM_DRIVER)
+    return !is_compiling_macros() || wants_macro_context(prog)
+}
+
 [simulate_macro(name = "jit_x64")]
 class JitX64 : AstSimulateMacro {
+    //! runs before the bodies are simulated: a function that gets
+    //! native code here is never simulated
+    def override simulateFunctions(prog : Program?; var ctx : Context?) : bool =>
+        jit_wanted(prog) && jit_program(prog, *ctx, true)
+
+    //! compiles the macro context of this module and no other: its
+    //! macro is made after its bodies, so the step above never sees
+    //! it
     def override simulate(prog : Program?; var ctx : Context?) : bool {
-        return true if (is_in_completion() || is_compiling_macros() || is_folding()
-                        || !prog.policies.jit_enabled || !host_is_x64())
-        jit_program(prog, *ctx)
+        let own = is_compiling_macros_in_module("jit_x64_link")
+        return true if (!own || !jit_wanted(prog))
+        jit_program(prog, *ctx, false)
         return true
     }
 }
@@ -77,7 +107,8 @@ def private walked_by_collector(var candidates : array<Function?>) : bool {
 def private asked(prog : Program?; from_cli : int; name : string) : int =>
     from_cli > 0 ? from_cli : ((prog._options |> find_arg(name)) ?as tInt ?? 0)
 
-def private jit_program(prog : Program?; var ctx : Context) {
+//! true when it installed native code
+def private jit_program(prog : Program?; var ctx : Context; before_bodies : bool) : bool {
     let started = ref_time_ticks()
     let everything = prog.policies.jit_jit_all_functions
     var jit = JitProgram()
@@ -119,7 +150,7 @@ def private jit_program(prog : Program?; var ctx : Context) {
             candidates |> push(fun)
         }
     }
-    return if (walked_by_collector(wanted))
+    return false if (walked_by_collector(wanted))
     for (fun in candidates) {
         let why = jit_function(jit, fun)
         if (empty(why)) {
@@ -145,10 +176,14 @@ def private jit_program(prog : Program?; var ctx : Context) {
         }
         append_perf_map(map)
     }
-    to_log(LOG_INFO, "jit_x64: {compiled} functions native, {length(kept)} interpreted, " +
-        "{code.size} bytes, emit {emitted} usec, plan {jit.plan_usec} usec, " +
-        "{jit.replanned} planned twice, install {get_time_usec(started) - emitted} usec\n")
+    let who = is_compiling_macros() ? "macro module {compiling_module().name}: " : ""
+    let when = before_bodies ? "before bodies, " : ""
+    to_log(LOG_INFO, "jit_x64: {who}{when}{compiled} functions native, " +
+        "{length(kept)} interpreted, {code.size} bytes, emit {emitted} usec, " +
+        "plan {jit.plan_usec} usec, {jit.replanned} planned twice, " +
+        "install {get_time_usec(started) - emitted} usec\n")
     for (line in kept) {
         to_log(LOG_INFO, "jit_x64: interpreted {line}\n")
     }
+    return compiled != 0
 }

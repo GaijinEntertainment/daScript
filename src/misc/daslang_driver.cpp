@@ -83,6 +83,8 @@ static bool jitNoCache = false; // -jit-no-cache: bypass DLL-cache path, run in-
 static bool jitStack = false; // -jit-stack: retain every generated call in the logical das stack.
 static string jitOutPath = ""; // Empty, JIT module will choose default.
 static string jitDriver = "";
+static bool jitSelf = false;
+static bool jitMacroModules = false;
 static bool libExportAll = false;
 static bool libNeedsOutput = false;
 static string serFile = "";   // -ser <path>: write the AST module cache (env serializer rail) after compile
@@ -528,6 +530,8 @@ static int compile_and_run ( const string & fn, const string & mainFnName, bool 
         }
         if ( jitNoCache ) policies.jit_dll_mode = false;
         policies.jit_emit_prologue = jitStack;
+        policies.jit_self = jitSelf;
+        policies.jit_macro_modules = jitMacroModules;
         policies.jit_driver = jitDriver;
         if ( policies.jit_driver.empty() ) {
             auto picked = getDefaultJitDriver(access, policies);
@@ -794,6 +798,8 @@ static void print_help() {
         << "    -jit-stack  with -jit: retain every generated call in the logical daslang stack.\n"
         << "    -jit-driver <file> with -jit: the JIT driver module to compile with.\n"
         << "                Without it the build picks: the LLVM JIT, else the x86-64 JIT of dasAsm.\n"
+        << "    -jit-self   with -jit: the JIT driver compiles itself before it compiles anything else.\n"
+        << "    -jit-macro-modules with -jit: the JIT driver compiles the macro modules made after it.\n"
         << "    -exe        JIT compile to standalone executable (implies -dry-run)\n"
         << "    -lib        JIT compile to a C-ABI native library: <output>.so/.dylib/.dll plus <output>.h\n"
         << "                (add -- --jit-static for a .a/.lib archive instead; implies -dry-run)\n"
@@ -1084,6 +1090,10 @@ int das::daslang_main ( int argc, char * argv[], const DaslangMainOptions & opti
                 jitNoCache = true;
             } else if ( cmd=="jit-stack") {
                 jitStack = true;
+            } else if ( cmd=="jit-self") {
+                jitSelf = true;
+            } else if ( cmd=="jit-macro-modules") {
+                jitMacroModules = true;
             } else if ( cmd=="jit-driver") {
                 if ( i+1 >= argc ) {
                     printf("jit-driver requires argument\n");

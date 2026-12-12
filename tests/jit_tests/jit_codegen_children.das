@@ -9,6 +9,8 @@ require dastest/testing_boost
 require daslib/strings_boost
 require daslib/clargs
 require _jit_children
+require daslib/ast_boost
+require daslib/rtti
 
 [test(description = "an x86 class with no F16C widens halves through the 2^112 scale, vectorized, and the half tests hold under it", timeout = 1200)]
 def test_half_widen_without_f16c(t : T?) {
@@ -228,4 +230,169 @@ def test_solid_array_base_is_hidden_behind_a_promoted_argument(t : T?) {
     let hidden = hidden_bases(t, "{FIXTURE_DIR}/_fixture_solid_promoted_block.das")
     t |> equal(hidden.one, 1, "the one-module build hides the array")
     t |> equal(hidden.split, 1, "the split build hides it too")
+}
+
+//! the lines of a child that runs `fixture` of this folder under
+//! `-jit` with `flags`, its module cache in the file `cache`
+def private jit_fixture_lines(fixture : string; flags : array<string>;
+                              cache : string) : array<string> {
+    var args <- [get_host_binary(), "-dasroot", get_das_root(), "-jit", "-jit-no-cache",
+        "-module-cache", cache]
+    args |> push_from(flags)
+    args |> push("{FIXTURE_DIR}/{fixture}")
+    var output : string
+    mkdir_rec(OUTPUT_DIR)
+    run_and_capture(args, OUTPUT_DIR, ["DAS_LOG_LEVEL=info"], output, 300.0)
+    return <- split(output, "\n")
+}
+
+let private ASM_DRIVER = "{get_das_root()}/modules/dasAsm/asm/just_in_time_x64_asm.das"
+
+//! the same under the x86-64 JIT of dasAsm
+def private asm_fixture_lines(fixture : string; flags : array<string>;
+                              cache : string) : array<string> {
+    var driven <- ["-jit-driver", ASM_DRIVER]
+    driven |> push_from(flags)
+    return <- jit_fixture_lines(fixture, driven, cache)
+}
+
+//! true where the x86-64 JIT of dasAsm runs: an x86_64 host that is
+//! not macOS
+def private asm_jit_host() : bool =>
+    get_architecture_name() == "x86_64" && get_platform_name() != "darwin"
+
+[test(description = "the x86-64 JIT of dasAsm compiles a program before its bodies are simulated, itself only under -jit-self and a macro module made after it only under -jit-macro-modules, on a cold compile and on one the module cache serves, a served macro module under the policies of the compile", timeout = 1200)]
+def test_asm_jit_takes_macro_contexts_on_request(t : T?) {
+    if (!asm_jit_host()) {
+        t |> skip("the x86-64 JIT of dasAsm needs an x86_64 host that is not macOS")
+        return
+    }
+    let caches = path_join(OUTPUT_DIR, "asm_macro_{ref_time_ticks()}")
+    let main = "_fixture_jit_macro_main.das"
+    let no_flags : array<string>
+    let plain <- asm_fixture_lines(main, no_flags, "{caches}_plain.cache")
+    t |> success(has(plain, "answer=42"), "the fixture runs: {join(plain, " | ")}")
+    t |> equal(count_with(plain, "jit_x64: before bodies,"), 1,
+        "the program is compiled before its bodies")
+    t |> equal(count_with(plain, "functions native"), 1, "and it is compiled once")
+    t |> equal(count_with(plain, "jit_x64: macro module"), 0,
+        "no macro context is compiled unasked")
+    for (served in range(2)) {
+        var inscope own <- asm_fixture_lines(main, ["-jit-self"], "{caches}_self.cache")
+        t |> success(has(own, "answer=42"), "the fixture runs under -jit-self: {join(own, " | ")}")
+        t |> equal(count_with(own, "deser: clean"), served,
+            "the module cache serves the second run alone, run {served}")
+        t |> equal(count_with(own, "jit_x64: macro module jit_x64_link:"), 1,
+            "the JIT compiles itself, run {served}")
+        t |> equal(count_with(own, "macro module jit_x64_link: before bodies"), 0,
+            "its own context is compiled after its bodies, run {served}")
+        t |> equal(count_with(own, "macro module _fixture_jit_macro_module"), 0,
+            "and no other macro context, run {served}")
+        var inscope both <- asm_fixture_lines(main, ["-jit-self", "-jit-macro-modules"],
+            "{caches}_both.cache")
+        t |> success(has(both, "answer=42"),
+            "the macro of a compiled macro module runs: {join(both, " | ")}")
+        t |> equal(count_with(both, "deser: clean"), served,
+            "the module cache serves the second run alone, run {served}")
+        let taken = "jit_x64: macro module _fixture_jit_macro_module: before bodies,"
+        t |> equal(count_with(both, taken), 1,
+            "the macro module is compiled before its bodies, run {served}")
+        var inscope picky <- asm_fixture_lines(main, ["-jit-macro-modules", "-policy",
+            "jit_jit_all_functions=false"], "{caches}_picky.cache")
+        t |> equal(count_with(picky, "{taken} 0 functions native"), 1,
+            "the macro module is compiled under the compile's policies, run {served}")
+    }
+    var terr : string
+    for (name in ["plain", "self", "both", "picky"]) {
+        remove("{caches}_{name}.cache", terr)
+    }
+}
+
+[test(description = "a function with typeinfo ast_typedecl in a program without rtti is left to the interpreter by the x86-64 JIT of dasAsm, so the compile fails with the interpreter's error as it does with no JIT", timeout = 1200)]
+def test_asm_jit_leaves_ast_typedecl_without_rtti(t : T?) {
+    if (!asm_jit_host()) {
+        t |> skip("the x86-64 JIT of dasAsm needs an x86_64 host that is not macOS")
+        return
+    }
+    let cache = path_join(OUTPUT_DIR, "asm_typedecl_{ref_time_ticks()}.cache")
+    let no_flags : array<string>
+    let lines <- asm_fixture_lines("_fixture_jit_typedecl_no_rtti.das", no_flags, cache)
+    t |> equal(count_with(lines, "ast_typedecl requires `options rtti`"), 1,
+        "the interpreter's error: {join(lines, " | ")}")
+    t |> equal(count_with(lines, "is_int=true"), 0, "the program does not run")
+    var terr : string
+    remove(cache, terr)
+}
+
+[test(description = "a program the LLVM JIT drives is left to it by the x86-64 JIT of dasAsm it also requires, and one the build's dasAsm driver drives is compiled once", timeout = 1200)]
+def test_asm_jit_leaves_a_program_of_the_llvm_jit(t : T?) {
+    if (!asm_jit_host()) {
+        t |> skip("the x86-64 JIT of dasAsm needs an x86_64 host that is not macOS")
+        return
+    }
+    let cache = path_join(OUTPUT_DIR, "asm_required_{ref_time_ticks()}.cache")
+    let no_flags : array<string>
+    let lines <- jit_fixture_lines("_fixture_jit_requires_asm.das", no_flags, cache)
+    let by_llvm = has(lines, "driver=[just_in_time]")
+    t |> success(by_llvm || has(lines, "driver=[just_in_time_x64_asm]"),
+        "the fixture runs under the build's JIT: {join(lines, " | ")}")
+    t |> equal(count_with(lines, "jit_x64: "), by_llvm ? 0 : 1,
+        "dasAsm compiles the program only where it is the driver")
+    var terr : string
+    remove(cache, terr)
+}
+
+[test(description = "a context another simulate macro owns is left to it by the x86-64 JIT of dasAsm the program also requires", timeout = 1200)]
+def test_asm_jit_leaves_a_context_another_macro_owns(t : T?) {
+    if (!asm_jit_host()) {
+        t |> skip("the x86-64 JIT of dasAsm needs an x86_64 host that is not macOS")
+        return
+    }
+    let cache = path_join(OUTPUT_DIR, "asm_other_owner_{ref_time_ticks()}.cache")
+    let lines <- jit_fixture_lines("_fixture_jit_requires_asm.das",
+        ["-jit-driver", "{FIXTURE_DIR}/_fixture_jit_owner_driver.das"], cache)
+    t |> success(has(lines, "driver=[_fixture_jit_owner_driver]"),
+        "the fixture runs under the driver that owns it: {join(lines, " | ")}")
+    t |> equal(count_with(lines, "jit_x64: "), 0, "dasAsm compiles nothing of it")
+    var terr : string
+    remove(cache, terr)
+}
+
+//! the semantic hash of `main` of the fixture that requires dasAsm,
+//! compiled and simulated here under that JIT with every function
+//! offered to it, or none
+def private asm_main_hash(t : T?; everything : bool) : uint64 {
+    var res = 0ul
+    var inscope access <- make_file_access("")
+    using() $(var mg : ModuleGroup) {
+        using() $(var cop : CodeOfPolicies) {
+            cop.threadlock_context = true
+            cop.keep_symbol_tables = true
+            cop.jit_enabled = true
+            cop.jit_driver := ASM_DRIVER
+            cop.jit_jit_all_functions = everything
+            let root = "{FIXTURE_DIR}/_fixture_jit_requires_asm.das"
+            compile_file(root, access, unsafe(addr(mg)), cop) $(ok; program; issues) {
+                t |> success(ok, "{issues}")
+                return if (!ok)
+                simulate(program) $(sok; _context; serrors) {
+                    t |> success(sok, "{serrors}")
+                    return if (!sok)
+                    let main = find_unique_function(get_this_module(program), "main")
+                    res = function_hash(program, main)
+                }
+            }
+        }
+    }
+    return res
+}
+
+[test(description = "a context in which the x86-64 JIT of dasAsm compiled a function has no semantic hashes, and one in which it compiled nothing keeps them", timeout = 1200)]
+def test_asm_jit_owns_only_a_context_it_compiled(t : T?) {
+    if (!asm_jit_host()) {
+        t |> skip("the x86-64 JIT of dasAsm needs an x86_64 host that is not macOS")
+        return
+    }
+    t |> equal(asm_main_hash(t, true), 0ul, "an owned context has no semantic hash")
+    t |> success(asm_main_hash(t, false) != 0ul, "a context nothing compiled in is not owned")
 }

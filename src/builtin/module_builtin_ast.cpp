@@ -2530,6 +2530,9 @@ namespace das {
         addExtern<DAS_BIND_FUN(functionHasAstConstants)>(*this, lib,  "function_has_ast_constants",
             SideEffects::none, "functionHasAstConstants")
                 ->args({"function"});
+        addExtern<DAS_BIND_FUN(linkAstConstants)>(*this, lib,  "link_ast_constants",
+            SideEffects::modifyArgumentAndExternal, "linkAstConstants")
+                ->args({"context","function"});
         addExtern<DAS_BIND_FUN(ast_function_aot_hash)>(*this, lib,  "get_function_aot_hash",
             SideEffects::modifyExternal, "ast_function_aot_hash")
                 ->args({"program","function","context","at"});

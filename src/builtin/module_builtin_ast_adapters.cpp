@@ -2057,28 +2057,21 @@ namespace das {
         SimulateMacroAdapter ( const string & n, char * pClass, const StructInfo * info, Context * ctx )
             : SimulateMacro(n), AstSimulateMacro_Adapter(info), classPtr(pClass), context(ctx) {
         }
-        virtual bool preSimulate ( Program * prog, Context * ctx ) override {
-            if ( auto fnPreSimulate = get_preSimulate(classPtr) ) {
-                bool result;
-                runMacroFunction(context, "preSimulate", [&]() {
-                    result = invoke_preSimulate(context,fnPreSimulate,classPtr,prog,ctx);
-                });
-                return result;
-            } else {
-                return true;
-            }
+#define DAS_SIMULATE_MACRO_ADAPT(Method) \
+        virtual bool Method ( Program * prog, Context * ctx ) override { \
+            if ( auto fn = get_##Method(classPtr) ) { \
+                bool result = SimulateMacro::Method(prog, ctx); \
+                runMacroFunction(context, #Method, [&]() { \
+                    result = invoke_##Method(context,fn,classPtr,prog,ctx); \
+                }); \
+                return result; \
+            } \
+            return SimulateMacro::Method(prog, ctx); \
         }
-        virtual bool simulate ( Program * prog, Context * ctx ) override {
-            if ( auto fnSimulate = get_simulate(classPtr) ) {
-                bool result;
-                runMacroFunction(context, "simulate", [&]() {
-                    result = invoke_simulate(context,fnSimulate,classPtr,prog,ctx);
-                });
-                return result;
-            } else {
-                return true;
-            }
-        }
+        DAS_SIMULATE_MACRO_ADAPT(preSimulate)
+        DAS_SIMULATE_MACRO_ADAPT(simulate)
+        DAS_SIMULATE_MACRO_ADAPT(simulateFunctions)
+#undef DAS_SIMULATE_MACRO_ADAPT
     protected:
         void *      classPtr;
         Context *   context;

@@ -3877,6 +3877,7 @@ namespace das
         };
     }
 
+    // src/ast/ARCHITECTURE_SIMULATE.md#simulate-owner
     bool Program::simulate ( Context & context, TextWriter & logs, StackAllocator * sharedStack ) {
         CompilationCallbackGuard callbackGuard("", thisModule->fileName, "simulation");
         auto time0 = ref_time_ticks();
@@ -4035,6 +4036,7 @@ namespace das
                     }
                     gfun.stackSize = pfun->totalStackSize;
                     gfun.mangledNameHash = MNH;
+                    gfun.code = nullptr;
                     gfun.aotFunction = nullptr;
                     gfun.jitFunction = nullptr;
                     gfun.flags = 0;
@@ -4059,6 +4061,26 @@ namespace das
         buildGMNLookup(context, logs);
         buildADLookup(context, logs);
         context.astConstants.reset();
+        bool aot_hint = policies.aot && !folding && !thisModule->isModule;
+        auto eachSimulateMacro = [&]( auto && ask ) {
+            library.foreach_in_order([&](Module * pm) -> bool {
+                for ( auto & sm : pm->simulateMacros ) {
+                    if ( !ask(pm, sm.get()) ) return false;
+                }
+                return true;
+            }, thisModule.get());
+        };
+        auto macroFailed = [&]( Module * pm, SimulateMacro * sm, const char * step ) {
+            error("simulate macro " + pm->name + "::" + sm->name + " failed to " + step, "", "", LineInfo(), CompilationError::runtime_macro);
+            return false;
+        };
+        bool owned = false;
+        if ( !folding && !aot_hint ) {
+            eachSimulateMacro([&]( Module *, SimulateMacro * sm ) {
+                owned = sm->simulateFunctions(this, &context);
+                return !owned;
+            });
+        }
         if ( totalFunctions ) {
             for ( auto pfun : lookupFunctionTable ) {
                 auto index = indexOf(pfun);
@@ -4073,7 +4095,7 @@ namespace das
                     helper.appendLocalVariables(gfun.debugInfo, pfun->body);
                     helper.appendGlobalVariables(gfun.debugInfo, pfun);
                 }
-                if ( linkPrebuilt(context, pfun, gfun) ) continue;
+                if ( gfun.code || linkPrebuilt(context, pfun, gfun) ) continue;
                 gfun.code = pfun->simulate(context);
             }
             // global inits and annotation simulate build nodes outside any position space
@@ -4126,9 +4148,8 @@ namespace das
             return false;
         }
         context.failed = false;
-        bool aot_hint = policies.aot && !folding && !thisModule->isModule;
 #if DAS_FUSION
-        if ( !folding ) {               // note: only run fusion when not folding
+        if ( !folding && !owned ) {     // note: only run fusion when not folding
             // jit_emit_object must fuse exactly as the aot run that binds its object, or error[50101]
             DAS_ASSERTF(g_fusionContextFn, "fusion library not loaded, add call to NEED_FUSION macro.");
             bool fusion = options.getBoolOption("fusion", policies.fusion);
@@ -4138,11 +4159,11 @@ namespace das
             if ( fusion || aot_hint ) context.relocateCode(true);
         }
 #else
-        if ( !folding ) {
+        if ( !folding && !owned ) {
             context.relocateCode(true);
         }
 #endif
-        if ( !folding ) {
+        if ( !folding && !owned ) {
             if ( !aot_hint ) {
                 context.relocateCode();
             }
@@ -4168,7 +4189,7 @@ namespace das
         }
         // verify code and string heaps
 #if DAS_FUSION
-        if ( !folding ) {
+        if ( !folding && !owned ) {
             // note: this only matters if code has significant jumping around
             // which is always introduced by fusion
             DAS_ASSERTF(context.code->depth()<=1, "code must come in one page");
@@ -4313,15 +4334,9 @@ namespace das
         }
 
         context.thisHelper = &helper;   // note - we may need helper for the 'complete'
-        library.foreach_in_order([&](Module * pm) -> bool {
-            for ( auto & sm : pm->simulateMacros ) {
-                if ( !sm->preSimulate(this, &context) ) {
-                    error("simulate macro " + pm->name + "::" + sm->name + " failed to preSimulate", "", "", LineInfo(), CompilationError::runtime_macro);
-                    return false;
-                }
-            }
-            return true;
-        }, thisModule.get());
+        eachSimulateMacro([&]( Module * pm, SimulateMacro * sm ) {
+            return sm->preSimulate(this, &context) || macroFailed(pm, sm, "preSimulate");
+        });
         for ( int i=0, is=context.totalFunctions; i!=is; ++i ) {
             Function *func = indexToFunction[i];
             for (auto &ann : func->annotations) {
@@ -4336,7 +4351,7 @@ namespace das
         // never asked, and a function it shares with the user program gets hashed by that
         // program's own simulate
         if ( !isCompilingMacros ) {
-            hashFunctions(context, indexToFunction);
+            hashFunctions(context, indexToFunction, owned);
         }
         for (auto pm : library.modules) {
             pm->structures.foreach([&](auto st){
@@ -4348,15 +4363,9 @@ namespace das
                 }
             });
         }
-        library.foreach_in_order([&](Module * pm) -> bool {
-            for ( auto & sm : pm->simulateMacros ) {
-                if ( !sm->simulate(this, &context) ) {
-                    error("simulate macro " + pm->name + "::" + sm->name + " failed to simulate", "", "", LineInfo(), CompilationError::runtime_macro);
-                    return false;
-                }
-            }
-            return true;
-        }, thisModule.get());
+        eachSimulateMacro([&]( Module * pm, SimulateMacro * sm ) {
+            return sm->simulate(this, &context) || macroFailed(pm, sm, "simulate");
+        });
         context.thisHelper = nullptr;
         isSimulating = false;   // the simulate macros are the simulate's (is_compiling answers for them)
         // dispatch about new inited context
@@ -4410,10 +4419,10 @@ namespace das
     }
 
     // src/ast/ARCHITECTURE.md#program-scoped-symbol-state
-    void Program::hashFunctions ( Context & context, const das_hash_map<int,Function *> & byIndex ) {
+    void Program::hashFunctions ( Context & context, const das_hash_map<int,Function *> & byIndex, bool owned ) {
         for ( auto & it : functionStates ) it.second.aotHash = 0;
         for ( auto & [index, func] : byIndex ) {
-            setHash(func, getFunctionHash(func, context.functions[index].code, &context));
+            setHash(func, owned ? 0 : getFunctionHash(func, context.functions[index].code, &context));
         }
     }
 
@@ -4464,7 +4473,7 @@ namespace das
         return !walk.quotes.empty() || !walk.typeDecls.empty();
     }
 
-    static void linkAstConstants ( Context & context, Function * fun ) {
+    void linkAstConstants ( Context & context, Function * fun ) {
         AstConstantWalk walk;
         fun->visit(walk);
         if ( walk.quotes.empty() && walk.typeDecls.empty() ) return;
@@ -4517,7 +4526,7 @@ namespace das
                 indexToFunction[indexOf(pfun)] = pfun;
             });
         }
-        hashFunctions(context, indexToFunction);
+        hashFunctions(context, indexToFunction, false);
         vector<pair<int,uint64_t>> misses;
         vector<pair<int,const char *>> declined;
         das_hash_map<Module *,int> linkedPerModule;

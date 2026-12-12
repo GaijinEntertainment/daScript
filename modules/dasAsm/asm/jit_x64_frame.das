@@ -2542,8 +2542,10 @@ class JitFrame : AstConstVisitor {
     }
 
     //! the bytes of the source place kept at `at` in `places`, laid at
-    //! `target`
+    //! `target`, on the 8-byte boundary the runtime reads a `LineInfo`
+    //! at
     def lay_place(target : Label; at : int) {
+        prog.a |> align(8, false)
         *prog |> note(MapKind.place, "")
         prog.a |> bind(target)
         for (b in range(typeinfo sizeof(type<LineInfo>))) {
