@@ -30,10 +30,11 @@ IF(NOT DAS_LLAMA_INCLUDED)
         modules/dasLLAMA/tests/_kq_dot.das
         modules/dasLLAMA/tests/_compares.das
         modules/dasLLAMA/tests/_daslang_argv.das)
-    # dasllama/, the tuner set, the box probes and the model-set table carry [arch] citations; ship
-    # generated excerpts of the cited sections (registry processed by the root CMakeLists)
+    # dasllama/, the tuner set, the box probes, the model-set table and the bench card carry [arch]
+    # citations; ship generated excerpts of the cited sections (registry processed by the root CMakeLists)
     string(JOIN "," _das_llama_arch_scan modules/dasLLAMA/dasllama ${DAS_LLAMA_TUNER_FILES}
-        modules/dasLLAMA/performance/box_ident.das modules/dasLLAMA/performance/model_specs.das)
+        modules/dasLLAMA/performance/box_ident.das modules/dasLLAMA/performance/model_specs.das
+        modules/dasLLAMA/performance/bench_cards.das)
     set_property(GLOBAL APPEND PROPERTY DAS_ARCH_EXTRACT_SPECS
         "${_das_llama_arch_scan}|modules/dasLLAMA|${DAS_INSTALL_MODULESDIR}/dasLLAMA")
     install(FILES ${PROJECT_SOURCE_DIR}/modules/dasLLAMA/.das_module
@@ -56,11 +57,14 @@ IF(NOT DAS_LLAMA_INCLUDED)
         DESTINATION ${DAS_INSTALL_MODULESDIR}/dasLLAMA
     )
     # the ONE model set (provenance + serving-catalog rows) — dasllama-server's /catalog is a
-    # view over it - and the engine-free box probes (CPU brand, RAM, WMI) the server's hardware
-    # line and its checkpoint budget read; the bundle must carry both or the server dies at require
+    # view over it - the engine-free box probes (CPU brand, RAM, WMI) the server's hardware
+    # line and its checkpoint budget read, and the bench card with its record structs, which the
+    # server's /bench writes; the bundle must carry all four or the server dies at require
     install(FILES
         ${PROJECT_SOURCE_DIR}/modules/dasLLAMA/performance/model_specs.das
         ${PROJECT_SOURCE_DIR}/modules/dasLLAMA/performance/box_ident.das
+        ${PROJECT_SOURCE_DIR}/modules/dasLLAMA/performance/bench_cards.das
+        ${PROJECT_SOURCE_DIR}/modules/dasLLAMA/performance/bench_record.das
         DESTINATION ${DAS_INSTALL_MODULESDIR}/dasLLAMA/performance
     )
     # shipped defaults profiles ([tune_scope(defaults = ...)]): an untuned SDK box adopts its

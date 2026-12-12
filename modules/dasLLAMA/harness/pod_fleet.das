@@ -374,8 +374,7 @@ let CACHE_DAYS = 14   //! a volume cache file not modified in this many days goe
 //! a leading `~` as the user's home - USERPROFILE on Windows, else HOME, off the environment registry
 def home_path(path : string) : string {
     return path if (!(path |> starts_with("~")))
-    let home = !empty(g_env_core.user_profile) ? g_env_core.user_profile : g_env_core.home
-    return "{home}{slice(path, 1)}"
+    return "{user_home_dir()}{slice(path, 1)}"
 }
 
 //! the `runpodctl pod create` argument list for the fleet's pod `index`; `pub` is the public key line. Non-private:

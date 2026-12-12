@@ -2135,7 +2135,15 @@ an injected listing (`executable_in`) an executable counts by its file name, as 
 a line under the excepted path does not (the same line with no exception the control), and a
 line that only mentions the name does not; live (`process_listed`) a name only the probe's own
 command line spells is not listed and the running executable is - that last assert skips where
-the executable's name is longer than the 15 characters a Linux process list keeps.
+the executable's name is longer than the 15 characters a Linux process list keeps. This file also
+holds the bench card - the file a finished bench run writes under the history folder
+(`../performance/bench_cards.das`, `../harness/_bench_history.das`, the root in `../dasllama/dasllama_env.das`):
+its name and path, its typed read-back (a text that is no card reads as no run), the note edit that keeps the
+records' bytes (a text with no note line, or its records ahead of it, refused), a write that never lands on an
+earlier card and writes none with no root or an unwritable one, the history's listing newest first past dot
+folders and non-card files, its word match and the run before a run, the history root (the knob's folder, else
+`.bench-history` under the home where it exists, else none), the lookup's text for a run and for a diff, and the
+cards a git listing names, their `git add` and the commit's message.
 `test_exchange_schema.das` - model-free: the exchange validator, sweeping the ENTIRE in-tree
 records/sidecar corpus, so a writer-schema change reds here first; and hostile documents refused
 by named path - among them a `held` annotation that is a number or past its length bound, a
@@ -5106,7 +5114,7 @@ as a child: the ultralong pass a start `--only` picks alone, the behind pass wit
 `test_model_bench_cell_reads` (`cache_prompt` on the wire, a cell's draft sums, a stall, llama.cpp's timing names,
 an unfair wave, the shipped config), `test_model_bench_runner` (the command lines, the joined run files, a model's page over two sides' rows and over a
 folder's run files), `test_model_bench_runner_card` (a model run end to end against the fake as a child on port 18171:
-one card and the page beside it) and
+one card, its copy in the history folder and the page beside it) and
 `test_model_bench_runner_failures` (the runs a model fails). The runner's fake child pauses 20 ms a word.
 `test_load_bench_draws` and `test_load_bench_rules`: the load bench's rules (`../harness/load_bench.das`) - a drawn length inside its range and
 log-uniform (a uniform draw the control), a step's kind by the shares; the window's totals (a turn in flight counted

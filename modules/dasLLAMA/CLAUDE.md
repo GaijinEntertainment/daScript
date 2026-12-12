@@ -18,6 +18,17 @@ from another home's planes, and a discrete home's host half reads the device ima
 row-major CPU kernels. The rules are the serving-image block of `REVIEW_IMAGE.md`; every PR that
 touches this module runs the `serving-image-auditor` agent (`skills/internal/make_pr.md`, the Serving-image audit row).
 
+## Bench history
+
+**Before answering what a model ran at, or running a bench again to learn an old number, ask the bench history:**
+`bin/daslang modules/dasLLAMA/harness/bench_history.das -- <words>` lists the newest runs that hold every word - a
+model, a box, a backend, a word of a note - and `--diff` compares the newest of them with the run before it of the
+same tool, box, model, engine, backend and flavor. The history is the cards `benchmarks/lcpp_bench.das`,
+`harness/model_bench_run.das` and the server's `/bench` leave, one per finished run, under
+`~/.bench-history/<box>/<YYYY-MM>/` where `~/.bench-history` already exists - no tool makes it - each printing
+`card: <path>` (`ARCHITECTURE_MEASUREMENT.md#bench-cards`; `DASLLAMA_BENCH_HISTORY` names another folder).
+**Where the bench history folder has a `CLAUDE.md` of its own, read it after a bench run and before opening a PR.**
+
 ## Test workflow
 
 Suites run through `tests/run.das` under `-jit`. Pick the smallest run that covers the edit (`R` = `./bin/daslang -jit modules/dasLLAMA/tests/run.das --`):

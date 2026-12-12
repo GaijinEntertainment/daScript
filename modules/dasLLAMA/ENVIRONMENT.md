@@ -377,6 +377,7 @@ Apple Accelerate / AMX float lane. `DASLLAMA_ACCEL` arms the whole group.
 |---|---|---|---|
 | `DASLANG_BIN` | path | bin/daslang | daslang binary the profiling harness shells out to. |
 | `DASLLAMA_BOX` | text | probed | Override the box identifier recorded in a profile. |
+| `DASLLAMA_BENCH_HISTORY` | text | ~/.bench-history where it exists | Folder a bench tool writes its card into, under <box>/<YYYY-MM>/. |
 | `DASLLAMA_CPU` | text | probed | Override the CPU name recorded in a profile. |
 | `DASLLAMA_OS` | text | probed | Override the OS name recorded in a profile. |
 | `DASLLAMA_RAM_GB` | number | probed | Override the RAM size in GiB recorded in a profile. |

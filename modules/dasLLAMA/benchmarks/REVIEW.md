@@ -111,12 +111,6 @@ under `../harness/`, never under this folder.**
 measures what that process can measure about itself; that measurement goes inside the process
 instead.**
 
-**A diff that adds or changes a data file an instrument reads or writes that holds a third-party wall - a
-wall-clock time measured for a binary this repository does not build - outside `../performance/records/` keeps
-that file untracked, owned by exactly one instrument, re-derivable from a command in that instrument's header
-comment, and never an input to a board cell.** A tracked or shared copy of a third-party wall becomes a stale
-baseline nobody re-derives.
-
 **A diff that adds an instrument that prints the difference of two wall-clock times, or changes
 what it times or that report row, also prints both of those times on that report row.** A
 plain elapsed-time report row - one clock pair, no attribution across stages - is not a

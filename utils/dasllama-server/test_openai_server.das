@@ -1283,7 +1283,7 @@ def private bench_state(base_url : string) : string {
     return state
 }
 
-[test(description = "the in-process bench reports pp512 and tg128 on the served model while the text routes hold, and a context below pp512 refuses the run", timeout = 1200)]
+[test(description = "the in-process bench reports pp512 and tg128 on the served model while the text routes hold and leaves its card in the history folder, and a context below pp512 refuses the run", timeout = 1200)]
 def test_bench_inprocess(t : T?) {   // nolint:STYLE038 — one live server session per test: every endpoint assertion runs against that one boot
     t |> run("the in-process bench: pp512 and tg128 on the served model, the text routes holding meanwhile (needs tinyllama q8)") @(t : T?) {
         if (!jit_enabled()) {
@@ -1296,6 +1296,10 @@ def test_bench_inprocess(t : T?) {   // nolint:STYLE038 — one live server sess
         }
         let slot_dir = path_join(test_temp_dir(), "dasllama_slot_bench")
         mkdir(slot_dir)
+        let history = to_generic_path(path_join(test_temp_dir(), "dasllama_bench_history_{ref_time_ticks()}"))
+        mkdir(history)
+        let history_was = env_value_of("DASLLAMA_BENCH_HISTORY")
+        set_env_variable("DASLLAMA_BENCH_HISTORY", history)   // the server's context reads it at its start: the run's card stays out of the box's own history
         with_llama_server(MODEL_PATH, TEST_PORT_BENCH, MetalMode.off, 64l, -1l, 0l, slot_dir) $(base_url) {
             GET("{base_url}/bench") $(resp) {   // no daslang and no lcpp_bin registered: the in-process mode
                 t |> equal(int(resp.status_code), int(http_status.OK))
@@ -1370,13 +1374,16 @@ def test_bench_inprocess(t : T?) {   // nolint:STYLE038 — one live server sess
                 let logs = js?["log"]
                 var sanity = false
                 var warned = false
+                var carded = false
                 if (logs != null && logs is _array) {
                     for (lv in logs as _array) {
                         let line : string = lv ?? ""
                         sanity = sanity || find(line, "sanity (pp512)") >= 0
                         warned = warned || find(line, "the device handed back") >= 0
+                        carded = carded || (find(line, "card: {history}/") == 0 && find(line, "-server_bench-") > 0)
                     }
                 }
+                t |> success(carded, "the run's card is written under the folder the knob names, and the log says where")
                 t |> success(sanity, "the pp warmup passed the logit sanity check and said so")
                 t |> success(!warned, "a CPU slot's rows pass nothing to the CPU from a GPU: no warning line")
                 unsafe {
@@ -1403,6 +1410,8 @@ def test_bench_inprocess(t : T?) {   // nolint:STYLE038 — one live server sess
                 }
             }
         }
+        set_env_variable("DASLLAMA_BENCH_HISTORY", history_was)
+        rmdir_rec(history)
     }
 }
 

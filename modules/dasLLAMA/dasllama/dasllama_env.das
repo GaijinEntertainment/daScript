@@ -1071,6 +1071,10 @@ struct public ProfilingEnv {
     @clarg_doc = "Override the box identifier recorded in a profile."
     box : string = ""
 
+    @clarg_default_doc = "~/.bench-history where it exists"
+    @clarg_doc = "Folder a bench tool writes its card into, under <box>/<YYYY-MM>/."
+    bench_history : string = ""
+
     @clarg_default_doc = "probed"
     @clarg_doc = "Override the CPU name recorded in a profile."
     cpu : string = ""
@@ -1379,9 +1383,28 @@ def public pf_window_rows : int64 {
 //! state and logs, so an install directory can stay read-only.
 def public dasllama_home_dir_from(home : string) : string => path_join(home, ".dasllama")
 
-//! `<home>/.dasllama`, home being USERPROFILE (Windows), else HOME.
-def public dasllama_home_dir() : string =>
-    dasllama_home_dir_from(!empty(g_env_core.user_profile) ? g_env_core.user_profile : g_env_core.home)
+//! The user's home: USERPROFILE (Windows), else HOME.
+def public user_home_dir() : string =>
+    !empty(g_env_core.user_profile) ? g_env_core.user_profile : g_env_core.home
+
+//! `<home>/.dasllama`.
+def public dasllama_home_dir() : string => dasllama_home_dir_from(user_home_dir())
+
+//! Where a bench run's card goes: the folder `asked` names (the `DASLLAMA_BENCH_HISTORY` knob);
+//! else `<home>/.bench-history` where that folder is already there, so no program starts one in
+//! a home that never asked for it; else "".
+def public bench_history_root_from(asked, home : string) : string {
+    return asked if (!empty(asked))
+    let kept = path_join(home, ".bench-history")
+    return (!empty(home) && stat(kept).is_dir) ? kept : ""
+}
+
+def public bench_history_root() : string =>
+    bench_history_root_from(g_env_prof.bench_history, user_home_dir())
+
+//! A tool's `card:` line, which names the knob where it moved the history folder.
+def public bench_card_line(card : string) : string =>
+    empty(g_env_prof.bench_history) ? "card: {card}" : "card: {card} (DASLLAMA_BENCH_HISTORY)"
 
 //! A dasLLAMA app's config `name`, looked for in the working directory, then in `dasllama_home`,
 //! then in `anchor_dir` (beside the program or its script); "" when none exists. The one lookup
@@ -1495,13 +1518,14 @@ def public registered_env_names() : array<string> {
     return <- out
 }
 
-//! whether the knob `name` is part of a pass's key (`env_set_knobs`): every one but the four that say only where a run
+//! whether the knob `name` is part of a pass's key (`env_set_knobs`): every one but the five that say only where a run
 //! writes or how much it logs
 def public env_knob_keyed(name : string) : bool
-    => name != "TMPDIR" && name != "TEMP" && name != "DASLLAMA_SCRATCH_DIR" && name != "DAS_LOG_LEVEL"
+    => (name != "TMPDIR" && name != "TEMP" && name != "DASLLAMA_SCRATCH_DIR" && name != "DAS_LOG_LEVEL"
+        && name != "DASLLAMA_BENCH_HISTORY")
 
-//! Every declared knob the environment sets, a `NAME=value` line each in declaration order, but the four that say only
-//! where a run writes or how much it logs (`TMPDIR`, `TEMP`, `DASLLAMA_SCRATCH_DIR`, `DAS_LOG_LEVEL`): what a test's
+//! Every declared knob the environment sets, a `NAME=value` line each in declaration order, but the five that say only
+//! where a run writes or how much it logs (`TMPDIR`, `TEMP`, `DASLLAMA_SCRATCH_DIR`, `DAS_LOG_LEVEL`, `DASLLAMA_BENCH_HISTORY`): what a test's
 //! verdict can rest on beside its sources, for the key of a pass on record
 def public env_set_knobs() : string {
     var names <- registered_env_names()
