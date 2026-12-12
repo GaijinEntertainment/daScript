@@ -9,6 +9,7 @@
 - **`CodeOfPolicies::jit_driver` and `-jit-driver` name the JIT a program compiles with** - the file of a driver module; empty is no driver. `daslang -jit` asks the build for its driver when none is named: the LLVM JIT where the build has LLVM, else the x86-64 JIT of dasAsm on an x86-64 host, and an error on a build with neither. `asm/just_in_time_x64_asm` (dasAsm) is that JIT's driver, `daslib/just_in_time` the LLVM one. A host's `just_in_time` extra module still names a driver; `getDefaultJitDriver` gives a C++ host the build's pick.
 - **ABI: `CodeOfPolicies` gains `jit_driver`** - `DAS_ABI_VERSION` is 12; a shared module built against earlier headers is rebuilt.
 - **`get_jit_driver(program)`** - the module name of the driver that compiles a program, for a macro. `[tune]` stamps nothing under a driver other than the LLVM one, so `tune_status()` reports the reference bodies that run there.
+- **`require ?!guard` is removed** - the negated require guard existed for the JIT's fallback, which the policy replaces.
 
 #### A Limit on the Native Stack of JIT Code
 

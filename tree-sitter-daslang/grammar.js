@@ -270,7 +270,7 @@ export default grammar({
 
     require_declaration: $ => seq(
       'require',
-      optional(field('guard', seq('?', optional('!'), $.module_path))),
+      optional(field('guard', seq('?', $.module_path))),
       choice(
         seq(field('name', $.module_path), optional(seq('as', field('alias', $.identifier)))),
         brackets($, field('group', $.identifier)),

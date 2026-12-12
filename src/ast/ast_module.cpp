@@ -207,7 +207,6 @@ namespace das {
     // src/ast/ARCHITECTURE_MODULE_SCAN.md#module-scan-manifest
     bool requireGuardAvailable ( const FileAccessPtr & access, const string & baseFile, const string & guard ) {
         if ( guard.empty() ) return true;
-        if ( guard[0]=='!' ) return !requireGuardAvailable(access, baseFile, guard.substr(1));
         if ( guard.find('/')==string::npos ) return guardModuleAvailable(guard);
         if ( !access ) return false;
         auto ginfo = access->getModuleInfo(guard, baseFile);
