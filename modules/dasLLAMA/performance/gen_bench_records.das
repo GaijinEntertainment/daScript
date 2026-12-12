@@ -448,16 +448,28 @@ def private cell_done(text, model, engine, leg : string; ms : int; clips : int =
     logger_info("bench.records", "cell done", JV(fields))
 }
 
+//! The sidecar the bench child reads: the forced file (`DAS_TUNE_FORCE`) where one is named, else
+//! the one beside the released exe; for a --jit run the manifest the caller named
+//! (`DAS_TUNE_MANIFEST`), else the one beside the bench script.
+def bench_child_sidecar(exe : string; jit : bool; manifest, forced : string) : string {
+    return forced if (!empty(forced))
+    return !jit ? sidecar_for(exe) : (empty(manifest) ? sidecar_for(RIG_BENCH_SRC) : manifest)
+}
+
+//! True where the rig clears an inherited `DAS_TUNE_MANIFEST`: the released exe carries its
+//! own winners, and a shared manifest older than it drops every kernel to its fallback. The
+//! script child of a --jit run reads the manifest it is pointed at, so there it stays.
+def clears_tune_manifest(jit : bool; manifest : string) : bool => !jit && !empty(manifest)
+
 // Stamp source + the catalog note and upsert every run of `cell` into the store, then persist.
 // the records directory carries each sidecar generation ONCE, by shasum: a row's tune_sha
 // resolves to the FULL doc (winners + race tables + provenance) sitting beside the store
-def private snapshot_tune_generation(exe : string) {
-    let sc = sidecar_for(exe)
-    let sha = sidecar_generation_sha(sc)
+def private snapshot_tune_generation(sidecar : string) {
+    let sha = sidecar_generation_sha(sidecar)
     return if (empty(sha))
     let dst = "modules/dasLLAMA/performance/records/{box_name()}.tune.{slice(sha, 0, 12)}.json"
     return if (stat(dst).is_valid)
-    if (fwrite(dst, fread(sc))) {
+    if (fwrite(dst, fread(sidecar))) {
         to_log(LOG_INFO, "gen_bench_records: sidecar generation archived -> {dst}\n")
     }
 }
@@ -887,7 +899,7 @@ def private oracle_tally(gguf : string; cfg : Args; var board : array<string>; v
 def private oracle_main(cfg : Args; legNeon, legAmx, legMetal : bool; models : array<BenchModel>;
                         threads : int; cellPath, exe : string) : int {
     let box = box_name()
-    let currentSha = sidecar_generation_sha(sidecar_for(exe))
+    let currentSha = sidecar_generation_sha(bench_child_sidecar(exe, cfg.jit, g_env_core.tune_manifest, g_env_core.tune_force))
     let scope = workload_scope(cfg.workload)   // validated at entry; the oracle shares the sweep's scope
     let doLlmOracle = scope.llm
     let doAsrOracle = scope.asr
@@ -1816,12 +1828,7 @@ def main : int {
     // the timestamped machine-readable record beside it
     logger_set_name(prof_log_name())
     to_log(LOG_INFO, "gen_bench_records: box={box_name()} workload={cfg.workload} - ndjson record: {logger_get_path()}\n")
-    // The child exe owns its tune state: winners baked in at build time, sidecar shipped beside it.
-    // Pointing it at a shared box manifest re-opens exactly what that replaced — the manifest is
-    // older than a freshly built exe, the staleness rule drops every kernel to fallback, and the
-    // cell measures nothing real. So the rig CLEARS the override rather than setting one, and an
-    // inherited value from the caller's shell is cleared too.
-    if (!empty(g_env_core.tune_manifest)) {
+    if (clears_tune_manifest(cfg.jit, g_env_core.tune_manifest)) {
         to_log(LOG_INFO, "gen_bench_records: clearing inherited DAS_TUNE_MANIFEST - the bench exe carries its own winners\n")
         set_env_variable("DAS_TUNE_MANIFEST", "")
     }
@@ -1981,9 +1988,7 @@ def main : int {
     }
     batch_start_wipe(cfg.workload)
     mkdir_rec("modules/dasLLAMA/performance/records")
-    if (!cfg.jit) {
-        snapshot_tune_generation(exe)
-    }
+    snapshot_tune_generation(bench_child_sidecar(exe, cfg.jit, g_env_core.tune_manifest, g_env_core.tune_force))
     let store = empty(cfg.store) ? bench_records_path() : cfg.store
     var models : array<BenchModel>
     read_bench_records(store, models)

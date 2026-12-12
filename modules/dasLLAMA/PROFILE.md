@@ -55,7 +55,7 @@ stop with the build line printed; the rig never rebuilds silently, because that 
 hidden work inside a measurement run. Measured (old paranoid protocol): 886 s from cold, `--quick` 85 s.
 
 **Do NOT set `DAS_TUNE_MANIFEST` for these rigs.** The exe carries its own winners, and the rig
-actively clears an inherited value. Pointing it at a shared box manifest re-opens exactly what the
+clears an inherited value for it (a `--jit` run's script child reads the manifest it is given). Pointing it at a shared box manifest re-opens exactly what the
 exe replaced: the manifest is older than a freshly built exe, the staleness rule drops every kernel
 to fallback, and the cell measures nothing real. It also pins the ORCHESTRATOR to winners its cells
 do not use, so the two disagree about every `.dlim` identity.
