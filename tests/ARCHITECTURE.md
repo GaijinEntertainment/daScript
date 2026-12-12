@@ -144,6 +144,9 @@ run and the test removes that directory when it ends. Such a test starts its `-j
 without a module-cache flag for the same reason: the default caches they fill are the subject.
 A test of that file that reads no default cache is not ledgered.
 
+Ledgered: the two refused-write tests of `fio/fio_file.das` write to `/dev/full`, a device that keeps nothing and
+refuses every write, so no two runs share a file through it.
+
 Ledgered: a pass of an external validator. `dastest/check_cache.das` (repo root) records it as an
 empty file under `.cache/daslang/checks/` in the tree, named by a hash of the input, the
 arguments and the tool, so that the interpreter, JIT and AOT sweeps share one record and a later
