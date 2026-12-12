@@ -727,14 +727,14 @@ let private RING_ON = "dasLLAMA: probe home - the sliding layers' K/V rows ride 
 let private RING_OFF = "dasLLAMA: probe home - the sliding layers' K/V rows keep every position's row, no ring, as asked (set_gpu_kv_ring, DASLLAMA_GPU_KV_RING=0)"
 let private METAL_RING_ON = "dasLLAMA: metal decode - the sliding layers' K/V rows ride rings of their window plus the rows the longest window"
 let private METAL_RING_OFF = "dasLLAMA: metal decode - the sliding layers' K/V rows keep every position's row, no ring, as asked (set_gpu_kv_ring, DASLLAMA_GPU_KV_RING=0)"
-let private EMBED_OFF = "dasLLAMA: resident driver - the host embeds every token row as asked (set_gpu_resident_embed, DASLLAMA_VK_GPU_EMBED=0)"
+let private EMBED_OFF = "dasLLAMA: resident driver - the host embeds every token row as asked (the server's token_table = host, set_token_table, set_gpu_resident_embed, DASLLAMA_VK_GPU_EMBED=0)"
 let private DN_STATE_F32 = "dasLLAMA metal - the recurrent state stays f32 on the device: `f32` is asked (set_recurrent_state, the server's recurrent_state), where `auto` and `f16` keep half floats on the Metal home"
 let private HOT_DMA_OFF = "dasLLAMA: resident driver - the hot expert pool's misses fill on the host (set_gpu_hot_dma, DASLLAMA_GPU_HOT_DMA=0; =1 fills by DMA on the home's copy queue)"
 let private DEC_MEET_ON = "dasLLAMA: resident driver - a decode token's picks on a streamed layer go through the prefill's meet (set_gpu_dec_meet, DASLLAMA_GPU_DEC_MEET=1; =0 takes the one-row host step)"
 let private BATCHED_OFF = "dasLLAMA: resident driver - the one-pass lane runs the rows core a row (set_rare_batched, DASLLAMA_RARE_BATCHED=0; =1 runs the batched expert cores)"
 let private HOST_FIRST_8 = "dasLLAMA: resident driver - the meet hands the host its 8 rarest experts before the device claims (set_moe_host_first, DASLLAMA_MOE_HOST_FIRST=8; 0 lets the sides claim at their own pace)"
 let private PF_ROWS_300 = "dasLLAMA: resident driver - the prompt window is 256 rows (set_pf_window_rows_pin, DASLLAMA_GPU_PF_ROWS=300: rounded down to a multiple of 128, never under it; a recurrent model's window is the asked one on the Vulkan home where its scans run the 32-row form and on the CUDA home where they run the chunked form, 4096 rows elsewhere; unasked, the plan picks 4096 where it fits with its scratch, else 2048)"
-let private GATHER_TAIL = " for the prefill window, the one-row step, the N-row command and the NextN draft and verify (set_gpu_resident_embed, DASLLAMA_VK_GPU_EMBED=0 keeps the host embed)"
+let private GATHER_TAIL = " for the prefill window, the one-row step, the N-row command and the NextN draft and verify (the server's token_table = host, set_token_table, set_gpu_resident_embed, or DASLLAMA_VK_GPU_EMBED=0 where no word names the home, keep the host embed)"
 let private GATHER_OFF = "dasLLAMA metal batch decode: the batched rows take the rows the host embeds, not the device gather off their ids, as asked (set_metal_batch_gather)"
 let private G4_UNFUSED = "dasLLAMA metal decode: the gemma-4 MoE tail runs its unfused chain, not the one-step form, as asked (set_metal_moe_g4_unfused)"
 let private NO_SIDECAR_RESOLVER = "dasLLAMA: no assistant drafter sidecar resolver is registered - require dasllama/dasllama_mtp_gemma (dasllama/dasllama_transformer requires it)"
@@ -791,11 +791,13 @@ def test_override_announces(t : T?) {
     t |> run("the host embed announces under the pin where the ids seat would gather, and the device gather names every token command") @(t : T?) {
         t |> success(find(case_lines(out, "embed_pinned_off"), EMBED_OFF) >= 0, "the pinned host embed:\n{case_lines(out, "embed_pinned_off")}")
         t |> success(find(case_lines(out, "embed_pinned_off_no_seat"), EMBED_OFF) < 0, "no ids seat, no line")
-        t |> success(find(case_lines(out, "embed_pinned_off_hc"), EMBED_OFF) < 0, "a hyper-connection model, no line")
+        t |> success(find(case_lines(out, "embed_pinned_off_hc"), EMBED_OFF) >= 0, "a hyper-connection model says it too:\n{case_lines(out, "embed_pinned_off_hc")}")
         t |> success(find(case_lines(out, "embed_on"), EMBED_OFF) < 0, "the gather on, no line")
         let lines = case_lines(out, "embed_gather_lines")
         t |> success(find(lines, "the token rows gather on the device off the tied classifier's q8 plane{GATHER_TAIL}") >= 0, "the tied plane's line:\n{lines}")
         t |> success(find(lines, "the token rows gather on the device off the table's own Q4_1 plane{GATHER_TAIL}") >= 0, "the plane's line:\n{lines}")
+        let rows_line = case_lines(out, "embed_rows_line")
+        t |> success(find(rows_line, "a hyper-connection model's N-row token command gathers its rows on the device off the table's own Q4_1 plane; its window, its one-row step and its verify open on the host's rows") >= 0, "a hyper-connection model's line:\n{rows_line}")
     }
     t |> run("the assistant drafter's sidecar lookup with no resolver registered finds none and names the module to require") @(t : T?) {
         let lines = case_lines(out, "sidecar_no_resolver")
@@ -973,6 +975,30 @@ def test_ngram_table_words(t : T?) {
     t |> equal(ngram_table_home(), g_env_vulkan.gpu_ngram, "the choice is the environment's again")
     t |> equal(ngram_table_named(), "", "no word is named once the choice is the environment's")
     t |> success(set_ngram_table_(named0), "the word read before the cell is put back (`{named0}`)")
+}
+
+[test(description = "`set_token_table_` names the token table's home by word - host, card, auto - refuses any other word with the choice left as it stood, and hands the choice back to the caller's own on an empty word; the hyper-connection rows' seat reads as installed only once a tier installs it")]
+def test_token_table_words(t : T?) {
+    let named_was = token_table_named()
+    let seat_was = rdec_hc_emb_gather_installed()
+    for (word, home in fixed_array("host", "card", "auto"), fixed_array(TOKEN_TABLE_HOST, TOKEN_TABLE_CARD, TOKEN_TABLE_AUTO)) {
+        t |> success(set_token_table_(word), "`{word}` names a home")
+        t |> equal(token_table_home(TOKEN_TABLE_HOST), home, "`{word}` is the home in force over a caller's `host`")
+        t |> equal(token_table_home(TOKEN_TABLE_AUTO), home, "... and over a caller's `auto`")
+        t |> equal(token_table_named(), word, "`{word}` is the word named")
+    }
+    t |> success(!set_token_table_("pinned"), "a word that names no home is refused")
+    t |> equal(token_table_home(TOKEN_TABLE_HOST), TOKEN_TABLE_AUTO, "the refused word left the choice as it stood")
+    t |> success(set_token_table_(""), "an empty word is taken")
+    t |> equal(token_table_home(TOKEN_TABLE_HOST), TOKEN_TABLE_HOST, "the choice is the caller's own again: `host`")
+    t |> equal(token_table_home(TOKEN_TABLE_AUTO), TOKEN_TABLE_AUTO, "... or `auto`")
+    t |> equal(token_table_named(), "", "no word is named")
+    install_rdec_hc_emb_gather(false)
+    t |> success(!rdec_hc_emb_gather_installed(), "no tier's word: a hyper-connection model's rows stay the host's")
+    install_rdec_hc_emb_gather(true)
+    t |> success(rdec_hc_emb_gather_installed(), "a tier's word installs the seat")
+    install_rdec_hc_emb_gather(seat_was)
+    set_token_table_(named_was)
 }
 
 [unused_argument(layers, nh, hs, ratio, top_k, half, seq, proj16, gains, freq, eps, mscale)]

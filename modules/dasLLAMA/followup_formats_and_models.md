@@ -71,6 +71,15 @@ the snapshot's.
 
 # Discrete homes
 
+## A hyper-connection model's rows come from the host outside one command
+
+**Code:** `install_rdec_hc_emb_gather` (`dasllama/dasllama_gpu_tier.das`), `crd_hc_chain`
+(`dasllama/dasllama_cuda_decode.das`), `register_embed_batch_gate` (`dasllama/dasllama_metal_decode.das`).
+**Problem:** Only the CUDA home's N-row token command gathers such a model's rows on the card: its window, one-row step
+and verify, the Vulkan home's every command and the Metal batch gate take rows the host embeds.
+**Done when:** each of those paths opens its streams off rows gathered at their ids on the three homes, and the greedy
+chain is admitted on the one-row step.
+
 ## The discrete homes have no portable servability gate
 
 **Code:** `resident_decline_reason`, `resident_would_serve` (`dasllama/dasllama_gpu_resident.das`),

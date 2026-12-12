@@ -2359,6 +2359,11 @@ def load_image(path : string; var t; tag : string = ""; quant : string = "q8") :
                 touch_ngram_table(unsafe(addr<void?>(t.ngram_tab[0])), long_length(t.ngram_tab), !g_env_engine.prefetch_image)
             }
         }
+        static_if (typeinfo safe_has_field < embq > (t)) {
+            if (t.planes_trimmed) {
+                touch_token_table(t.embq, t.embs, !g_env_engine.prefetch_image)
+            }
+        }
         return true
     }
     unsafe(fmap_close(base, msize))

@@ -8951,6 +8951,7 @@ struct DnStepArgs {
 [ |> template_struct_instance]
 class template DnStepFusedT : WgReduceBase {
     @template_constant ZSIG : bool = false   //!< the out-gate is sigmoid(z) (qwen4exp's `Config.dn_z_sigmoid`) instead of silu(z)
+    @template_constant WIDE : bool = false   //!< a half state bound as eight halves a word (`StateT` uint4): a thread owns eight columns of a row group, reads a row of them in one 16-byte load and holds the words it read for the write, where the default reads one element a load
     @template_constant REREAD : bool = false   //!< the state read twice, sixteen rows a wave - for the dots, then for the write - where the default holds a part's 64 rows in registers across both: a thread's registers bound the groups in flight
     @ssbo @binding = 0 proj : array<float>     // the fresh projection row (+ z rows at cd)
     @ssbo @binding = 1 state : array<StateT>   // the persistent per-head state (in place)
@@ -8967,6 +8968,8 @@ class template DnStepFusedT : WgReduceBase {
     @workgroup dout : float[128]
     @workgroup partk : float[256]   //! each row part's k.S column partials (part-major, ds wide: the thread's own slot)
     @workgroup partq : float[256]   //! ... and q.S
+    @workgroup @template_gate = WIDE partkw : float[2048]   //! under `WIDE` each thread's eight k.S column partials (thread-major: its own slots)
+    @workgroup @template_gate = WIDE partqw : float[2048]   //! ... and q.S
     @workgroup sg_sumsq : float[16]   //! per-subgroup partial squared sums (q and k); the out-norm's reduce is `WgReduceBase`'s
     @workgroup sg_qk : float[16]      //! per-subgroup partials of the raw q.k
     @workgroup ds8 : float[8]
@@ -9062,79 +9065,143 @@ class template DnStepFusedT : WgReduceBase {
         let eg = ds8[2u]
         let bt = ds8[3u]
         let qk = ds8[4u]
-        let rows_per_part = min(ds, 64u)
-        let nparts = ds / rows_per_part
-        let active = tid < ds * nparts
-        let c = tid % ds
-        let r0 = (tid / ds) * rows_per_part
         let sbase = slot * nvh * ds * ds + h * ds * ds
-        var sreg : float[64]
-        var ksp = 0.0
-        var qsp = 0.0
-        if (active) {
-            static_if (REREAD) {   // sixteen loads a wave, summed and let go
-                for [unroll] (w in range(4)) {
-                    var s16 : float[16]
-                    for [unroll] (j in range(16)) {
-                        s16[j] = float(state[sbase + (r0 + min(uint(w * 16 + j), rows_per_part - 1u)) * ds + c])   // nolint:PERF020,LINT019 - StateT widens on load; a no-op on the f32 stamps alone
-                    }
-                    for [unroll] (j in range(16)) {
-                        if (uint(w * 16 + j) < rows_per_part) {
-                            ksp += dk[r0 + uint(w * 16 + j)] * s16[j]
-                            qsp += dq[r0 + uint(w * 16 + j)] * s16[j]
-                        }
-                    }
-                }
-            } else {
-                // the loads first, straight-line (a short part re-reads its last row), so all 64 issue before a sum waits on one
-                for [unroll] (j in range(64)) {
-                    sreg[j] = float(state[sbase + (r0 + min(uint(j), rows_per_part - 1u)) * ds + c])   // nolint:PERF020,LINT019 - StateT widens on load; a no-op on the f32 stamps alone
-                }
-                for [unroll] (j in range(64)) {
-                    if (uint(j) < rows_per_part) {
-                        ksp += dk[r0 + uint(j)] * sreg[j]
-                        qsp += dq[r0 + uint(j)] * sreg[j]
+        static_if (WIDE) {
+            // lane `tid % lanes` owns eight columns, group `tid / lanes` the `rpg` rows it reads them over: 256 threads cover the head
+            let lanes = ds / 8u
+            let rpg = ds * lanes / 256u
+            let lane = tid % lanes
+            let rg = (tid / lanes) * rpg
+            let wbase = sbase / 8u + lane
+            var kp, qp : float[8]
+            for [unroll] (le in range(8)) {
+                kp[le] = 0.0
+                qp[le] = 0.0
+            }
+            var held : uint4[8]   // the thread's rows as the words they were read as: the write reads the state no second time
+            for [unroll] (j in range(8)) {
+                if (uint(j) < rpg) {
+                    let w = state[wbase + (rg + uint(j)) * lanes]
+                    held[j] = w
+                    let kr = dk[rg + uint(j)]
+                    let qr = dq[rg + uint(j)]
+                    for [unroll] (hw in range(4)) {
+                        let pr = unpackHalf2x16(w[hw])
+                        kp[hw * 2] += kr * pr.x
+                        kp[hw * 2 + 1] += kr * pr.y
+                        qp[hw * 2] += qr * pr.x
+                        qp[hw * 2 + 1] += qr * pr.y
                     }
                 }
             }
-        }
-        if (active) {
-            partk[tid] = ksp
-            partq[tid] = qsp
-        }
-        barrier()
-        if (tid < ds) {
-            var ks = 0.0
-            var qs = 0.0
-            var p = 0u
-            while (p < nparts) {
-                ks += partk[p * ds + tid]
-                qs += partq[p * ds + tid]
-                p++
+            for [unroll] (le in range(8)) {
+                partkw[tid * 8u + uint(le)] = kp[le]
+                partqw[tid * 8u + uint(le)] = qp[le]
             }
-            let vn = bt * (dv[tid] - eg * (sk * ks))
-            dvn[tid] = vn
-            dout[tid] = eg * (sq * qs) + qk * vn
-        }
-        barrier()
-        if (active) {
-            let vnc = dvn[c]
-            static_if (REREAD) {   // the state read again, off the cache the first pass filled
-                for [unroll] (w in range(4)) {
-                    var s16 : float[16]
-                    for [unroll] (j in range(16)) {
-                        s16[j] = float(state[sbase + (r0 + min(uint(w * 16 + j), rows_per_part - 1u)) * ds + c])   // nolint:PERF020,LINT019 - StateT widens on load; a no-op on the f32 stamps alone
+            barrier()
+            if (tid < ds) {
+                var ks = 0.0
+                var qs = 0.0
+                var g = 0u
+                while (g < 256u / lanes) {
+                    ks += partkw[(g * lanes + tid / 8u) * 8u + tid % 8u]
+                    qs += partqw[(g * lanes + tid / 8u) * 8u + tid % 8u]
+                    g++
+                }
+                let vn = bt * (dv[tid] - eg * (sk * ks))
+                dvn[tid] = vn
+                dout[tid] = eg * (sq * qs) + qk * vn
+            }
+            barrier()
+            var vn8 : float[8]
+            for [unroll] (le in range(8)) {
+                vn8[le] = dvn[lane * 8u + uint(le)]
+            }
+            for [unroll] (j in range(8)) {
+                if (uint(j) < rpg) {
+                    let kr = sk * dk[rg + uint(j)]
+                    var o : uint4
+                    for [unroll] (hw in range(4)) {
+                        let pr = unpackHalf2x16(held[j][hw])
+                        o[hw] = packHalf2x16(float2(pr.x * eg + kr * vn8[hw * 2], pr.y * eg + kr * vn8[hw * 2 + 1]))
                     }
-                    for [unroll] (j in range(16)) {
-                        if (uint(w * 16 + j) < rows_per_part) {
-                            state[sbase + (r0 + uint(w * 16 + j)) * ds + c] = StateT(s16[j] * eg + (sk * dk[r0 + uint(w * 16 + j)]) * vnc)   // nolint:PERF020,LINT019 - StateT narrows on store; the identity on the f32 stamps alone
+                    state[wbase + (rg + uint(j)) * lanes] = o
+                }
+            }
+        } else {
+            let rows_per_part = min(ds, 64u)
+            let nparts = ds / rows_per_part
+            let active = tid < ds * nparts
+            let c = tid % ds
+            let r0 = (tid / ds) * rows_per_part
+            var sreg : float[64]
+            var ksp = 0.0
+            var qsp = 0.0
+            if (active) {
+                static_if (REREAD) {   // sixteen loads a wave, summed and let go
+                    for [unroll] (w in range(4)) {
+                        var s16 : float[16]
+                        for [unroll] (j in range(16)) {
+                            s16[j] = float(state[sbase + (r0 + min(uint(w * 16 + j), rows_per_part - 1u)) * ds + c])   // nolint:PERF020,LINT019 - StateT widens on load; a no-op on the f32 stamps alone
+                        }
+                        for [unroll] (j in range(16)) {
+                            if (uint(w * 16 + j) < rows_per_part) {
+                                ksp += dk[r0 + uint(w * 16 + j)] * s16[j]
+                                qsp += dq[r0 + uint(w * 16 + j)] * s16[j]
+                            }
+                        }
+                    }
+                } else {
+                    // the loads first, straight-line (a short part re-reads its last row), so all 64 issue before a sum waits on one
+                    for [unroll] (j in range(64)) {
+                        sreg[j] = float(state[sbase + (r0 + min(uint(j), rows_per_part - 1u)) * ds + c])   // nolint:PERF020,LINT019 - StateT widens on load; a no-op on the f32 stamps alone
+                    }
+                    for [unroll] (j in range(64)) {
+                        if (uint(j) < rows_per_part) {
+                            ksp += dk[r0 + uint(j)] * sreg[j]
+                            qsp += dq[r0 + uint(j)] * sreg[j]
                         }
                     }
                 }
-            } else {
-                for [unroll] (j in range(64)) {
-                    if (uint(j) < rows_per_part) {
-                        state[sbase + (r0 + uint(j)) * ds + c] = StateT(sreg[j] * eg + (sk * dk[r0 + uint(j)]) * vnc)   // nolint:PERF020,LINT019 - StateT narrows on store; the identity on the f32 stamps alone
+            }
+            if (active) {
+                partk[tid] = ksp
+                partq[tid] = qsp
+            }
+            barrier()
+            if (tid < ds) {
+                var ks = 0.0
+                var qs = 0.0
+                var p = 0u
+                while (p < nparts) {
+                    ks += partk[p * ds + tid]
+                    qs += partq[p * ds + tid]
+                    p++
+                }
+                let vn = bt * (dv[tid] - eg * (sk * ks))
+                dvn[tid] = vn
+                dout[tid] = eg * (sq * qs) + qk * vn
+            }
+            barrier()
+            if (active) {
+                let vnc = dvn[c]
+                static_if (REREAD) {   // the state read again, off the cache the first pass filled
+                    for [unroll] (w in range(4)) {
+                        var s16 : float[16]
+                        for [unroll] (j in range(16)) {
+                            s16[j] = float(state[sbase + (r0 + min(uint(w * 16 + j), rows_per_part - 1u)) * ds + c])   // nolint:PERF020,LINT019 - StateT widens on load; a no-op on the f32 stamps alone
+                        }
+                        for [unroll] (j in range(16)) {
+                            if (uint(w * 16 + j) < rows_per_part) {
+                                state[sbase + (r0 + uint(w * 16 + j)) * ds + c] = StateT(s16[j] * eg + (sk * dk[r0 + uint(w * 16 + j)]) * vnc)   // nolint:PERF020,LINT019 - StateT narrows on store; the identity on the f32 stamps alone
+                            }
+                        }
+                    }
+                } else {
+                    for [unroll] (j in range(64)) {
+                        if (uint(j) < rows_per_part) {
+                            state[sbase + (r0 + uint(j)) * ds + c] = StateT(sreg[j] * eg + (sk * dk[r0 + uint(j)]) * vnc)   // nolint:PERF020,LINT019 - StateT narrows on store; the identity on the f32 stamps alone
+                        }
                     }
                 }
             }
@@ -9963,8 +10030,13 @@ class template QsaPoolT : GkWgReduce {
     @ssbo @binding = 2 @role = "weight" gain : array<float>     //! the gains of every indexer layer
     @ssbo @binding = 3 @role = "weight" freq : array<float>     //! the rope's frequency a pair, the position scale folded in
     @ssbo @binding = 4 @role = "write" pool : array<float16>    //! the pooled-key rows
+    @template_constant F8 : bool = false   //!< the pooled key is an FP8 E4M3 byte an element - a plain cast, no scale: the key is RMS-normed - at binding 5, and the halves hold the bytes' values, so a reader of either plane scores the same key
+    @ssbo @binding = 5 @role = "write" @template_gate = F8 pool8 : array<uint8>   //! under `F8` the pooled-key rows as bytes, an element a byte
     @kargs pa : GkQsaArgs
     @workgroup kv : float[128]   //! the normed key, for the rotation to pair its dims
+
+    //! the FP8 E4M3 byte nearest `v`, saturated: a home's own convert (`F8` stamps)
+    def pool_code(v : float) : uint => 0u
 
     def qsa_pool_body {
         let row = gl_WorkGroupID.x
@@ -9998,7 +10070,14 @@ class template QsaPoolT : GkWgReduce {
                 let v1 = kv[j + pa.half]
                 o = lo ? v0 * cs - v1 * sn : v0 * sn + v1 * cs
             }
-            pool[pa.pbase + (pa.treg != 0u ? tok[row * QSA_TOK_WORDS + 3u] / pa.mir_units : 0u) * pa.pstride + b * pa.hs + tid] = float16(o)
+            let at = pa.pbase + (pa.treg != 0u ? tok[row * QSA_TOK_WORDS + 3u] / pa.mir_units : 0u) * pa.pstride + b * pa.hs + tid
+            static_if (F8) {
+                let code = pool_code(o)
+                pool8[at] = uint8(code)
+                pool[at] = float16(f8_e4m3_f32(code))
+            } else {
+                pool[at] = float16(o)
+            }
         }
     }
 }
@@ -10125,6 +10204,41 @@ class template QsaSelectT : GkWgScan {
     @ssbo @binding = 1 @role = "read" tok : array<uint>        //! the token block as words
     @ssbo @binding = 2 @role = "write" mask : array<uint>      //! the rows' masks: `cap / 32` words a row
     @kargs pa : GkQsaArgs
+    @template_constant PAIRS : bool = false   //!< the bar found two bits a pass: a pass counts the scores at or over each of the pair's three candidates, as integers, and one barrier lands the three sums - sixteen barriers where a bit a pass takes thirty-two, the bar the same - and the ties ahead of a thread come off a subgroup prefix and one barrier where the shared scan takes eighteen; a stamp of eight 32-lane subgroups in thread order
+    @workgroup @template_gate = PAIRS selp : float[64]   //! under `PAIRS` a subgroup's three counts at `sg * 4`, a pass's slab 32 on from the last one's
+    @workgroup @template_gate = PAIRS selw : uint[8]   //! under `PAIRS` a subgroup's ties, for the prefix across subgroups
+    @template_constant HIST : bool = false   //!< with `PAIRS`: the bar's bin off one histogram - every score's place on `QSA_SEL_BINS` bins of its bit pattern under the row's largest, an even relative step a bin - and the bar by rank among that bin's scores where they are `QSA_SEL_CAND` or fewer; a fuller bin (a row of ties) falls back to the pass search.
+    @workgroup @template_gate = HIST selh : uint[2048]   //! under `HIST` the histogram, `QSA_SEL_BINS` bins
+    @workgroup @template_gate = HIST selc : uint[64]     //! ... the bar bin's scores, `QSA_SEL_CAND` at most
+    @workgroup @template_gate = HIST selx : uint[8]      //! ... the bar's bin, the scores above it, the bin's count, the scores gathered, the bar
+
+    //! a score's bin under the row's largest score `top`, both as bit patterns: bin 0 holds the largest, a bin an even relative step, and every score past the histogram's reach - the zeros among them - shares the last
+    def sel_bin(bits, top : uint) : uint => min((top - bits) >> QSA_SEL_BIN_SHIFT, QSA_SEL_BINS - 1u)
+
+    //! the sum of `v` over the threads ahead of this one: a subgroup's prefix by shuffles, the subgroups' totals behind one barrier
+    def sel_prefix_into(v : uint; var cum : uint&) {
+        static_if (PAIRS) {
+            let lane = gl_SubgroupInvocationID
+            var pre = v
+            for [unroll] (k in range(5)) {
+                let o = subgroupShuffle(pre, (lane - (1u << uint(k))) & 31u)
+                if (lane >= (1u << uint(k))) {
+                    pre += o
+                }
+            }
+            if (lane == 31u) {
+                selw[gl_SubgroupID] = pre
+            }
+            barrier()
+            var prior = 0u
+            var sgi = 0u
+            while (sgi < gl_SubgroupID) {
+                prior += selw[sgi]
+                sgi++
+            }
+            cum = prior + pre - v
+        }
+    }
 
     //! a thread's first `QSA_SEL_REG` scores sit in registers through the bar search; a row past `QSA_SEL_REG * WG` seen
     //! blocks reads the rest of its share off the plane a pass
@@ -10155,29 +10269,190 @@ class template QsaSelectT : GkWgScan {
         var need = 0u
         var before = 0u
         if (!whole) {   // a row that keeps every seen block searches no bar: every thread of the workgroup takes this branch alike
-            var bit = 32u
-            while (bit > 0u) {
-                bit--
-                let cand = bar | (1u << bit)
-                var c = 0.0
+            var search = true
+            static_if (HIST) {
+                var mxb = 0u
                 for [unroll] (ch in range(4)) {
                     if (mine > uint(ch * 32)) {
                         for [unroll] (z in range(32)) {
-                            c += sc[ch * 32 + z] >= cand ? 1.0 : 0.0   // an empty slot holds 0, under every candidate
+                            mxb = max(mxb, sc[ch * 32 + z])   // an empty slot holds 0, under every score
                         }
                     }
                 }
-                var i = QSA_SEL_REG
-                while (i < mine) {
-                    if (float_bits_to_uint(score[sb + i]) >= cand) {
-                        c++
-                    }
-                    i++
+                var i0 = QSA_SEL_REG
+                while (i0 < mine) {
+                    mxb = max(mxb, float_bits_to_uint(score[sb + i0]))
+                    i0++
                 }
-                var tot = 0.0
-                wg_sum_into(c, bit & 1u, tot)
-                if (tot >= float(pa.keep)) {
-                    bar = cand
+                var top = 0.0
+                wg_max_into(uint_bits_to_float(mxb), 0u, top)
+                {
+                    let step = float_bits_to_uint(top)
+                    var hb = tid
+                    while (hb < QSA_SEL_BINS) {
+                        selh[hb] = 0u
+                        hb += QSA_SEL_WG
+                    }
+                    if (tid == 0u) {
+                        selx[3] = 0u
+                    }
+                    barrier()
+                    for [unroll] (ch in range(4)) {
+                        if (mine > uint(ch * 32)) {
+                            for [unroll] (z in range(32)) {
+                                if (uint(ch * 32 + z) < mine) {
+                                    let _h = atomicAdd(selh[sel_bin(sc[ch * 32 + z], step)], 1u)
+                                }
+                            }
+                        }
+                    }
+                    var i1 = QSA_SEL_REG
+                    while (i1 < mine) {
+                        let _h = atomicAdd(selh[sel_bin(float_bits_to_uint(score[sb + i1]), step)], 1u)
+                        i1++
+                    }
+                    barrier()
+                    let blk = tid * 8u   // thread t owns eight bins, thread 0 the eight of the largest scores
+                    var own = 0u
+                    for [unroll] (q in range(8)) {
+                        own += selh[blk + uint(q)]
+                    }
+                    var ahead = 0u
+                    sel_prefix_into(own, ahead)
+                    for [unroll] (q in range(8)) {
+                        let h = selh[blk + uint(q)]
+                        if (ahead < pa.keep && ahead + h >= pa.keep) {
+                            selx[0] = blk + uint(q)
+                            selx[1] = ahead
+                            selx[2] = h
+                        }
+                        ahead += h
+                    }
+                    barrier()
+                    let xbin = selx[0]
+                    let xcount = selx[2]
+                    if (xcount <= QSA_SEL_CAND) {   // every thread reads the one count: the branch is the workgroup's
+                        for [unroll] (ch in range(4)) {
+                            if (mine > uint(ch * 32)) {
+                                for [unroll] (z in range(32)) {
+                                    if (uint(ch * 32 + z) < mine && sel_bin(sc[ch * 32 + z], step) == xbin) {
+                                        selc[atomicAdd(selx[3], 1u)] = sc[ch * 32 + z]
+                                    }
+                                }
+                            }
+                        }
+                        var i3 = QSA_SEL_REG
+                        while (i3 < mine) {
+                            let k = float_bits_to_uint(score[sb + i3])
+                            if (sel_bin(k, step) == xbin) {
+                                selc[atomicAdd(selx[3], 1u)] = k
+                            }
+                            i3++
+                        }
+                        barrier()
+                        let bar_rank = pa.keep - selx[1]
+                        if (tid < xcount) {
+                            let v = selc[tid]
+                            var gt = 0u
+                            var ge = 0u
+                            for [unroll] (q in range(64)) {
+                                if (uint(q) < xcount) {
+                                    gt += selc[q] > v ? 1u : 0u
+                                    ge += selc[q] >= v ? 1u : 0u
+                                }
+                            }
+                            if (gt < bar_rank && bar_rank <= ge) {
+                                selx[4] = v
+                            }
+                        }
+                        barrier()
+                        bar = selx[4]
+                        search = false
+                    }
+                }
+            }
+            if (search) {
+                static_if (PAIRS) {
+                    var bit = 32u
+                    while (bit > 0u) {
+                        bit -= 2u
+                        let c1 = bar | (1u << bit)
+                        let c2 = bar | (2u << bit)
+                        let c3 = bar | (3u << bit)
+                        var n1 = 0u
+                        var n2 = 0u
+                        var n3 = 0u
+                        for [unroll] (ch in range(4)) {
+                            if (mine > uint(ch * 32)) {
+                                for [unroll] (z in range(32)) {
+                                    n1 += sc[ch * 32 + z] >= c1 ? 1u : 0u   // an empty slot holds 0, under every candidate
+                                    n2 += sc[ch * 32 + z] >= c2 ? 1u : 0u
+                                    n3 += sc[ch * 32 + z] >= c3 ? 1u : 0u
+                                }
+                            }
+                        }
+                        var i = QSA_SEL_REG
+                        while (i < mine) {
+                            let k = float_bits_to_uint(score[sb + i])
+                            n1 += k >= c1 ? 1u : 0u
+                            n2 += k >= c2 ? 1u : 0u
+                            n3 += k >= c3 ? 1u : 0u
+                            i++
+                        }
+                        let slab = ((bit >> 1u) & 1u) * 32u
+                        let s1 = gk_subgroup_add(float(n1))
+                        let s2 = gk_subgroup_add(float(n2))
+                        let s3 = gk_subgroup_add(float(n3))
+                        if (gl_SubgroupInvocationID == 0u) {
+                            selp[slab + gl_SubgroupID * 4u] = s1
+                            selp[slab + gl_SubgroupID * 4u + 1u] = s2
+                            selp[slab + gl_SubgroupID * 4u + 2u] = s3
+                        }
+                        barrier()
+                        var t1 = 0.0
+                        var t2 = 0.0
+                        var t3 = 0.0
+                        var sgi = 0u
+                        while (sgi < gl_NumSubgroups) {
+                            t1 += selp[slab + sgi * 4u]
+                            t2 += selp[slab + sgi * 4u + 1u]
+                            t3 += selp[slab + sgi * 4u + 2u]
+                            sgi++
+                        }
+                        if (t3 >= float(pa.keep)) {   // the counts fall as the candidate grows: the largest that holds `keep`
+                            bar = c3
+                        } elif (t2 >= float(pa.keep)) {
+                            bar = c2
+                        } elif (t1 >= float(pa.keep)) {
+                            bar = c1
+                        }
+                    }
+                } else {
+                    var bit = 32u
+                    while (bit > 0u) {
+                        bit--
+                        let cand = bar | (1u << bit)
+                        var c = 0.0
+                        for [unroll] (ch in range(4)) {
+                            if (mine > uint(ch * 32)) {
+                                for [unroll] (z in range(32)) {
+                                    c += sc[ch * 32 + z] >= cand ? 1.0 : 0.0   // an empty slot holds 0, under every candidate
+                                }
+                            }
+                        }
+                        var i = QSA_SEL_REG
+                        while (i < mine) {
+                            if (float_bits_to_uint(score[sb + i]) >= cand) {
+                                c++
+                            }
+                            i++
+                        }
+                        var tot = 0.0
+                        wg_sum_into(c, bit & 1u, tot)
+                        if (tot >= float(pa.keep)) {
+                            bar = cand
+                        }
+                    }
                 }
             }
             var above = 0.0
@@ -10201,7 +10476,11 @@ class template QsaSelectT : GkWgScan {
             }
             var atot = 0.0
             wg_sum_into(above, 1u, atot)
-            excl_scan_into(ties, before)
+            static_if (PAIRS) {
+                sel_prefix_into(ties, before)
+            } else {
+                excl_scan_into(ties, before)
+            }
             need = pa.keep - min(uint(atot), pa.keep)
         }
         let mb = (pa.row0 + row) * (pa.cap / 32u)

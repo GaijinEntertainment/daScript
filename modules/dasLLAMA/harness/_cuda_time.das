@@ -9,6 +9,7 @@ module _cuda_time shared public
 
 require math
 require dasllama/dasllama_cuda_common
+require dasllama/dasllama_math   // reserve_resize
 
 //! a 32-bit mix of `i`: the harness tools' synthetic planes are a function of the index alone
 def hash32(i : uint) : uint {
@@ -23,6 +24,16 @@ def hash32(i : uint) : uint {
 
 //! `hash32(i)`'s low 16 bits as a float in [-amp, amp)
 def hashed(i : uint; amp : float) : float => (float(hash32(i) & 0xFFFFu) / 32768.0 - 1.0) * amp
+
+//! `n` floats in [-amp, amp): `hashed` of the indices from `seed`
+def hashed_plane(n : int64; amp : float; seed : uint) : array<float> {
+    var a : array<float>
+    a |> reserve_resize(n)
+    for (i in range64(n)) {
+        a[i] = hashed(uint(i) + seed, amp)
+    }
+    return <- a
+}
 
 //! `dispatches` launches closed by a sync, in microseconds a launch on the host wall; `launch` takes its index within the round
 def cuda_time_wall(dispatches : int; launch : block<(i : int) : void>) : double {

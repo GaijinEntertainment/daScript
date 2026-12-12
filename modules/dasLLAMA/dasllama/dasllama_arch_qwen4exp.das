@@ -245,11 +245,14 @@ def private hc_init_row(t : Model; x : array<float>; xoff : int64; var res : arr
     }
 }
 
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-rows-each")]
 def private pre_stack_decode_qwen4exp(t : Model; var s : Session; token, pos : int64) {
     if (pos == 0l) {
         ple_reset(s)
     }
-    hc_init_row(t, s.x, 0l, s.hc_res, 0l)
+    if (!s.device_kv) {
+        hc_init_row(t, s.x, 0l, s.hc_res, 0l)
+    }
     var tok : int64[1]
     tok[0] = token
     let nprev = long_length(s.ple_prev)

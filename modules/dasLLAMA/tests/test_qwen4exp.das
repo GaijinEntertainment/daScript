@@ -11,7 +11,7 @@ require dasllama/dasllama_math   // rmsnorm - the reference's grouped norm
 require dasllama/dasllama_math_gen   // bf16_bits - the affine fixture's scale and bias halves
 require dasllama/dasllama_gpu_math
 require dasllama/dasllama_par   // get_disp_count - the split legs' witness
-require dasllama/dasllama_load   // touch_ngram_span, stream_ngram_groups, merged_src
+require dasllama/dasllama_load   // touch_mapped_span, stream_ngram_groups, merged_src
 require dasllama/dasllama_gpu_kernels_discrete   // ngram_table_form, ngram_table_admits: the discrete homes' device gather's admission
 require dasllama/dasllama_gguf   // GGUFMeta, GGUFTensorInfo: a tensor list built in memory
 require daslib/jobque_boost   // with_job_que - the threaded leg
@@ -572,26 +572,43 @@ def private serial_touch_sum(buf : array<uint8>) : uint {
     return sum
 }
 
-[test(description = "`touch_ngram_span` over five chunks and a ragged tail, on one job, two or eight, sums one byte a 4096-byte step exactly as one serial walk does, with the read-ahead on and off, inline and over a job queue; a changed byte between two steps moves nothing and a changed touched byte moves the sum")]
+[test(description = "`touch_token_table` sums one byte a 4096-byte step over both planes of a table, a plane alone where the other is empty, and nothing over none")]
+def test_token_table_touch(t : T?) {
+    var quants <- touch_pattern(3l * 4096l + 77l)
+    var scales <- touch_pattern(4096l + 5l)
+    var none : array<uint8>
+    let want_q = serial_touch_sum(quants)
+    let want_s = serial_touch_sum(scales)
+    t |> equal(touch_token_table(quants, scales, false), want_q + want_s, "both planes: the two serial walks' sums")
+    t |> equal(touch_token_table(quants, none, true), want_q, "the quants alone, read ahead")
+    t |> equal(touch_token_table(none, scales, false), want_s, "the scales alone")
+    t |> equal(touch_token_table(none, none, false), 0u, "no plane: nothing read")
+    scales[4096l] = uint8(int(scales[4096l]) ^ 255)
+    t |> success(touch_token_table(quants, scales, false) != want_q + want_s, "the control - a changed touched byte of the scales moves the sum")
+    delete quants
+    delete scales
+}
+
+[test(description = "`touch_mapped_span` over five chunks and a ragged tail, on one job, two or eight, sums one byte a 4096-byte step exactly as one serial walk does, with the read-ahead on and off, inline and over a job queue; a changed byte between two steps moves nothing and a changed touched byte moves the sum")]
 def test_ngram_touch_chunks(t : T?) {
     let nb = 5l * TOUCH_CHUNK + 12345l
     var buf <- touch_pattern(nb)
     let want = serial_touch_sum(buf)
     let base = unsafe(addr<void?>(buf[0]))
     t |> success(!is_job_que_available(), "the inline leg needs a que-less process")
-    t |> equal(touch_ngram_span(base, nb, TOUCH_CHUNK, 8, false), want, "inline: the serial walk's sum")
-    t |> equal(touch_ngram_span(base, nb, TOUCH_CHUNK, 8, true), want, "inline, each chunk read ahead: the same sum")
+    t |> equal(touch_mapped_span(base, nb, TOUCH_CHUNK, 8, false), want, "inline: the serial walk's sum")
+    t |> equal(touch_mapped_span(base, nb, TOUCH_CHUNK, 8, true), want, "inline, each chunk read ahead: the same sum")
     with_dasllama_jobque_() {
-        t |> equal(touch_ngram_span(base, nb, TOUCH_CHUNK, 1, false), want, "over the job queue on one job: the same sum")
-        t |> equal(touch_ngram_span(base, nb, TOUCH_CHUNK, 2, false), want, "... on two jobs, three chunks each")
-        t |> equal(touch_ngram_span(base, nb, TOUCH_CHUNK, 8, false), want, "... on a job a chunk")
-        t |> equal(touch_ngram_span(base, nb, TOUCH_CHUNK, 8, true), want, "... each chunk read ahead")
+        t |> equal(touch_mapped_span(base, nb, TOUCH_CHUNK, 1, false), want, "over the job queue on one job: the same sum")
+        t |> equal(touch_mapped_span(base, nb, TOUCH_CHUNK, 2, false), want, "... on two jobs, three chunks each")
+        t |> equal(touch_mapped_span(base, nb, TOUCH_CHUNK, 8, false), want, "... on a job a chunk")
+        t |> equal(touch_mapped_span(base, nb, TOUCH_CHUNK, 8, true), want, "... each chunk read ahead")
         let between = 3l * TOUCH_CHUNK + 8193l
         buf[between] = uint8(int(buf[between]) ^ 255)
-        t |> equal(touch_ngram_span(base, nb, TOUCH_CHUNK, 8, false), want, "a byte between two steps is not read")
+        t |> equal(touch_mapped_span(base, nb, TOUCH_CHUNK, 8, false), want, "a byte between two steps is not read")
         let touched = 3l * TOUCH_CHUNK + 8192l
         buf[touched] = uint8(int(buf[touched]) ^ 255)
-        t |> success(touch_ngram_span(base, nb, TOUCH_CHUNK, 8, false) != want, "the control - a changed touched byte moves the sum")
+        t |> success(touch_mapped_span(base, nb, TOUCH_CHUNK, 8, false) != want, "the control - a changed touched byte moves the sum")
     }
     delete buf
 }

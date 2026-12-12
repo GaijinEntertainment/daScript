@@ -270,6 +270,10 @@ no default stands in for it. An argument no flag claims - a flag and its value p
      -
      - ``16384``
      - Default reply token budget when a request omits ``max_tokens`` (clamped to ``--ctx`` per request)
+   * - ``--stream-interval``
+     -
+     - ``4``
+     - The most decode steps a streamed reply's tokens wait to leave as one SSE event while every stream slot is busy (config key ``stream_interval``); 1 sends each token alone. A turn's first token and its end never wait, and a server with a free stream slot sends every token as it is made.
    * - ``--streams``
      - ``-s``
      - ``4``
@@ -367,6 +371,10 @@ no default stands in for it. An argument no flag claims - a flag and its value p
      -
      - ``auto``
      - Where a hyper-connection model's n-gram table sits for a GPU home's gather (config key ``ngram_table``; the CUDA and Vulkan homes read every value, the Metal home gathers off the mapped image at every value but ``host``). Unset, it is ``auto`` unless the engine's ``DASLLAMA_GPU_NGRAM`` names another home, and ``/config`` shows the key's own value: ``host`` (the host gathers each row and sends it, on every home), ``card`` (the table's bytes on the card, which hashes and gathers), ``pinned`` (on the CUDA home page-locked host memory the card reads; the Vulkan home takes it as ``card``) or ``auto`` (the card where the table fits with room to spare, else ``pinned`` on the CUDA home and the host's gather on the Vulkan home).
+   * - ``--token-table``
+     -
+     - ``auto``
+     - Where a model's token table sits for a discrete GPU home's token rows (config key ``token_table``): ``host`` - the host embeds each row and sends it; ``card`` - the table's plane on the card, which gathers a row off its token id, and a load the card gathers no row for fails by name; ``auto`` - the card where the plane fits beside the weights and the K/V, else the host. Unset, it is ``auto`` unless the engine's ``DASLLAMA_VK_GPU_EMBED=0`` keeps the host, and ``/config`` shows the key's own value.
    * - ``--qsa-indexer``
      -
      - ``off``

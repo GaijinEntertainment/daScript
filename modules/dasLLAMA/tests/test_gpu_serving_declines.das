@@ -2974,6 +2974,21 @@ def test_resident_pool_after_table(t : T?) {
     }
 }
 
+[test(description = "A hyper-connection model's plan sets its token table aside on the card only where every routed layer's experts sit there: with experts on the host the N-row command, the table's one reader, has no form, so the plan leaves the table's room to the hot pool; with no tier's seat for the gather it sets none aside at all")]
+def test_resident_table_wants_card_experts(t : T?) {
+    let named_was = token_table_named()
+    let seat_was = rdec_hc_emb_gather_installed()
+    set_token_table_("auto")
+    install_rdec_hc_emb_gather(true)
+    let hc = Config(hyper_conn = true)
+    t |> success(resident_emb_plan_want(hc, 0l), "every expert on the card: the table is set aside")
+    t |> success(!resident_emb_plan_want(hc, 49l), "experts on the host: no table is set aside")
+    install_rdec_hc_emb_gather(false)
+    t |> success(!resident_emb_plan_want(hc, 0l), "control: with no seat a hyper-connection model's table is not wanted at all")
+    install_rdec_hc_emb_gather(seat_was)
+    set_token_table_(named_was)
+}
+
 [test(description = "The plan's speculation ask sizes a load: no verify rows under no speculation, the head's depth plus one under the head, the round's widest under a block drafter and on a head-less trunk with no ask; a sized drafter's planes, rows and every region's ring are set aside under the drafter ask alone, a position of context adding its ring's bytes a region, and the block-rounds ask is the drafter ask unsized")]
 def test_resident_speculation_plan(t : T?) {
     t |> run("the verify rows a load prepares, by the ask") @(t : T?) {

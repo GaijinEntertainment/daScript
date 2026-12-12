@@ -711,10 +711,16 @@ def private gather_upload_group(t : Model; ups : array<PlaneUp>;
     return true
 }
 
-//! the token-table gather is wanted on this model: the knob, the tier's ids seat, a residual stream the table's rows open
-//! (a hyper-connection model's window reads the pre-step's rows, never token ids)
+//! the token-table gather is wanted on this model: the table's home off the host, and the tier's seat for the model's rows - the
+//! ids seat, or on a hyper-connection model the N-row command's own (its window reads the pre-step's rows, never token ids)
 [arch(at="../ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#vk-token-gather")]
-def private resident_emb_gather_want(c : Config) : bool => resident_gpu_embed() && rdec_prefill_ids_installed() && !c.hyper_conn
+def private resident_emb_gather_want(c : Config) : bool
+    => resident_gpu_embed() && (c.hyper_conn ? rdec_hc_emb_gather_installed() : rdec_prefill_ids_installed())
+
+//! `resident_emb_gather_want` for a plan with `host_layers` routed layers' experts on the host: a hyper-connection model's
+//! table has one reader, its N-row command, which has no form there
+def resident_emb_plan_want(c : Config; host_layers : int64) : bool
+    => resident_emb_gather_want(c) && !(c.hyper_conn && host_layers > 0l)
 
 var private g_rdec_emb_pin = -1   //! `set_gpu_resident_embed`: -1 the environment's knob, else the pin
 
@@ -729,6 +735,9 @@ def gpu_resident_embed_pin : int => g_rdec_emb_pin
 //! Whether the armed driver gathers the token rows on the device off the table's own plane (false under the host-embed pin, or where the plane did not fit)
 def gpu_resident_embed_gathers() : bool => g_rdec_active && g_rdec_emb_gpu
 
+//! Whether the armed driver's N-row command gathers a hyper-connection model's rows on the device (a cell's witness)
+def gpu_resident_hc_rows_gather() : bool => g_rdec_active && g_rdec_hc_rows_gather
+
 //! `body` under the token-table gather pin `pin` (`set_gpu_resident_embed`), the pin put back as it was found - `body` may move the
 //! pin itself
 def with_gpu_resident_embed(pin : int; body : block<void>) {
@@ -738,7 +747,11 @@ def with_gpu_resident_embed(pin : int; body : block<void>) {
     set_gpu_resident_embed(found)
 }
 
-def private resident_gpu_embed : bool => pin_over_env(g_rdec_emb_pin, g_env_vulkan.vk_gpu_embed)
+//! the token table's home: the word a caller named (`set_token_table_`), else `auto` under the pin or the knob and `host` with either off
+def private resident_token_home : int64
+    => token_table_home(pin_over_env(g_rdec_emb_pin, g_env_vulkan.vk_gpu_embed) ? TOKEN_TABLE_AUTO : TOKEN_TABLE_HOST)
+
+def private resident_gpu_embed : bool => resident_token_home() != TOKEN_TABLE_HOST
 
 //! the format a device gather serves a token table - or the per-layer-embedding table - in: q8, a superblock format or a per-32 one
 def private resident_emb_fmt_ok(f : KqFmt) : bool => f == KqFmt.q8 || kq_sb(f) || kq_dense_b32(f)
@@ -1509,7 +1522,7 @@ def resident_plan(t : Model; seq_cap : int64; kdt, vdt : KVDtype; hot_cap : int6
     p.weight_bytes += resident_ple_f32_bytes(t)
     p.weight_bytes += resident_router_bytes(c, n_moe)
     let emb = resident_emb_plane(t)
-    let emb_bytes = resident_emb_gather_want(c) && emb.on ? moe_gpu_plane_bytes(c.dim, c.vocab_size, int(emb.f)) : 0l
+    let emb_bytes = resident_emb_plan_want(c, p.host_layers) && emb.on ? moe_gpu_plane_bytes(c.dim, c.vocab_size, int(emb.f)) : 0l
     let pool = p.host_layers > 0l && rdec_hot_installed() && c.n_expert_used <= int64(RDEC_HOT_PICKS)
     let floor_kv = pool ? resident_mirror_bytes(t, resident_hot_floor_ctx(seq_cap, rdec_ctx_asked_whole()), kdt, g_rdec_regions_want) * 8l / 7l : 0l
     let slot_bytes = pool ? resident_hot_slot_bytes_host_layers(t, p.host_layers) : 0l
@@ -1918,7 +1931,7 @@ def host_layers_walk(from, n_moe : int64; holds : block<(h : int64) : bool>) : i
 //! the plan holds the token table the device gathers its rows off (`resident_emb_gather_want`): a hybrid split moves one more
 //! routed layer to the host before the table's rows leave the device
 def private resident_plan_table_on(t : Model; p : ResidentPlan) : bool
-    => p.emb_bytes > 0l || !resident_emb_gather_want(t.config) || !resident_emb_plane(t).on
+    => p.emb_bytes > 0l || !resident_emb_plan_want(t.config, p.host_layers) || !resident_emb_plane(t).on
 
 //! the one line that says a MoE the card does not hold whole serves `h` of its `n_moe` routed layers' experts on the host
 [cold_path, arch(at="../ARCHITECTURE_GPU_VULKAN_POOL.md#hc-hot-pool")]
@@ -2110,6 +2123,7 @@ def private rdec_set_active(on : bool) {
     set_dispatch_gpu_served(on, g_rdec_experts_host)
 }
 var private g_rdec_emb_gpu = false
+var private g_rdec_hc_rows_gather = false  //! a hyper-connection model's table is placed: the N-row command gathers its rows, every other command reads the host's
 var private g_rdec_head_armed = false   //! the NextN head rides the armed driver: its draft, verify warm and seam run on the device
 var private g_rdec_bcaps_gen = -1l      //! the block drafter registration (`mtp_block_gen`) the capture rows were last synced to
 var private g_rdec_bcaps_on = false     //! the armed driver copies the block drafter's layer rows out of its commands
@@ -2720,7 +2734,12 @@ def private resident_place_table(t : Model; tbl : ResidentPlane; disk : bool = f
 
 //! the device gather's announce: the token rows of every token command gather off `src`
 def resident_emb_gather_say(src : string) {
-    to_log(LOG_INFO, "dasLLAMA: resident driver - the token rows gather on the device off {src} for the prefill window, the one-row step, the N-row command and the NextN draft and verify (set_gpu_resident_embed, DASLLAMA_VK_GPU_EMBED=0 keeps the host embed)\n")
+    to_log(LOG_INFO, "dasLLAMA: resident driver - the token rows gather on the device off {src} for the prefill window, the one-row step, the N-row command and the NextN draft and verify (the server's token_table = host, set_token_table, set_gpu_resident_embed, or DASLLAMA_VK_GPU_EMBED=0 where no word names the home, keep the host embed)\n")
+}
+
+//! a hyper-connection model's announce: its N-row command's rows gather off `src`, every other command's stay the host's
+def resident_emb_rows_say(src : string) {
+    to_log(LOG_INFO, "dasLLAMA: resident driver - a hyper-connection model's N-row token command gathers its rows on the device off {src}; its window, its one-row step and its verify open on the host's rows (the server's token_table = host, set_token_table, set_gpu_resident_embed, or DASLLAMA_VK_GPU_EMBED=0 where no word names the home, keep the host embed)\n")
 }
 
 let EXPERT_READERS_DEFAULT = 8l      //! the expert cache's reader count the knob defaults to
@@ -2756,14 +2775,23 @@ def stream_levers_say() {
 
 //! the host embed's announce where the pin or the knob turned the gather off on a model whose ids seat (`seat`) would take it
 def resident_emb_pin_say(c : Config; seat : bool) {
-    return if (resident_gpu_embed() || !seat || c.hyper_conn)
-    to_log(LOG_WARNING, "dasLLAMA: resident driver - the host embeds every token row as asked (set_gpu_resident_embed, DASLLAMA_VK_GPU_EMBED=0)\n")
+    return if (resident_gpu_embed() || !(seat || c.hyper_conn))
+    to_log(LOG_WARNING, "dasLLAMA: resident driver - the host embeds every token row as asked (the server's token_table = host, set_token_table, set_gpu_resident_embed, DASLLAMA_VK_GPU_EMBED=0)\n")
+}
+
+//! why the host embeds `t`'s token rows, "" where the table's gather armed (`resident_arm_emb`)
+def private resident_emb_arm_or_why(t : Model; plan : ResidentPlan; ple_tbl_placed : bool; bcls, bemb : int64) : string {
+    return resident_arm_emb(t, plan, ple_tbl_placed, bcls, bemb) if (resident_emb_plan_want(t.config, plan.host_layers))
+    return "the host embeds every token row as asked" if (!resident_gpu_embed())
+    return "a hyper-connection model with experts on the host steps a row at a time, on the host's rows" if (resident_emb_gather_want(t.config))
+    return "the {moe_gpu_home_word()} home's commands gather no token row for this model"
 }
 
 //! the token-table gather armed off the plane that holds the table - a tied table's classifier plane `bcls`, an untied one's own
-//! `bemb` - for the ids prefill and the one-row command; false, the reason logged, where the host embeds
+//! `bemb` - for the ids prefill and the one-row command, or for a hyper-connection model's N-row command; "" where it armed,
+//! else why the host embeds, logged
 [arch(at="../ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#vk-token-gather")]
-def private resident_arm_emb(t : Model; plan : ResidentPlan; ple_tbl_placed : bool; bcls, bemb : int64) : bool {
+def private resident_arm_emb(t : Model; plan : ResidentPlan; ple_tbl_placed : bool; bcls, bemb : int64) : string {
     let c = t.config
     let tied = c.shared_weights && (t.cls_q8 || cls_kq(t))
     let emb = resident_emb_plane(t)
@@ -2783,10 +2811,15 @@ def private resident_arm_emb(t : Model; plan : ResidentPlan; ple_tbl_placed : bo
     }
     if (!empty(why)) {
         to_log(LOG_INFO, "dasLLAMA: resident driver - the host embeds every token row: {why}\n")
-        return false
+        return why
     }
-    resident_emb_gather_say("the {tied ? "tied classifier" : "table's own"} {f} plane")
-    return true
+    let src = "the {tied ? "tied classifier" : "table's own"} {f} plane"
+    if (c.hyper_conn) {
+        resident_emb_rows_say(src)
+    } else {
+        resident_emb_gather_say(src)
+    }
+    return ""
 }
 
 // a plane's activation-quant form: 0 = Q8_0 per-32, 1 = Q8_K superblock
@@ -3205,6 +3238,7 @@ def private resident_knobs_say(e : EngineEnv; g : GpuTierEnv) {
 def resident_upload(t : Model; seq_cap : int64; rkdt : KVDtype; plan : ResidentPlan) : bool {   // nolint:STYLE037,STYLE038 — all-or-nothing arm: one reject per unsupported family feature, no seam
     rdec_set_active(false)
     g_rdec_emb_gpu = false
+    g_rdec_hc_rows_gather = false
     g_rdec_head_armed = false
     rdec_block_caps_forget()
     rdec_ple_proj_set(false)
@@ -3446,9 +3480,13 @@ def resident_upload(t : Model; seq_cap : int64; rkdt : KVDtype; plan : ResidentP
         let head_off = resident_place_head(t, planes, cur, slabs.base[c.n_layers], slabs.slab[c.n_layers], g_rdec_regions_want * seq_cap * kv_row_bytes(rkdt, layer_kv_dim(c, c.n_layers)) * 2l)
         if (!empty(head_off)) return rdec_decline(head_off_refusal(head_off))
     }
-    //! a per-layer-embedding model keeps the CPU embed unless its token table sits on the device too: the pre-step wants both gathers in one
-    //! place; a hyper-connection model keeps it too - its window chain reads the pre-step's rows, never token ids
-    g_rdec_emb_gpu = resident_emb_gather_want(c) && resident_arm_emb(t, plan, ple_tbl_placed, bcls, bemb)
+    // a per-layer-embedding model keeps the CPU embed unless its token table sits on the device too (the pre-step wants both gathers in one place); a hyper-connection model's table serves its N-row command alone
+    let emb_why = resident_emb_arm_or_why(t, plan, ple_tbl_placed, bcls, bemb)
+    g_rdec_emb_gpu = empty(emb_why) && !c.hyper_conn
+    g_rdec_hc_rows_gather = empty(emb_why) && c.hyper_conn
+    if (!empty(emb_why) && resident_token_home() == TOKEN_TABLE_CARD) {
+        return rdec_decline("the token table is asked onto the card (token_table card, set_token_table) and {emb_why}")
+    }
     resident_emb_pin_say(c, rdec_prefill_ids_installed())
     let last = c.n_layers - 1l
     rdec_tail_cut_say(g_env_gpu, kv_shared_layer(t, last) && !layer_is_recurrent(c, last) && !layer_is_moe(t, last))
@@ -8012,8 +8050,9 @@ var private @scratch g_rdec_bregs : array<int64>   //! a batched step's region a
 var private @scratch g_rdec_row_ids : array<int64>   //! the token commands' rows' ids where the device gathers their rows and side rows; empty, the host's rows
 
 [arch(at="../ARCHITECTURE_GPU_VULKAN_NROW.md#nrow-token-command")]
-def private rdec_batch_rows_at_once(t : Model; ws : BatchWorkspace; var sessions : array<Session?>; nrows : int64) : bool {
+def private rdec_batch_rows_at_once(t : Model; ws : BatchWorkspace; var sessions : array<Session?>; nrows : int64; rows_dev : bool) : bool {
     let at_once = rdec_token_n_rows()
+    return false if (rows_dev && nrows < 2l * ((nrows + at_once - 1l) / at_once))   // a group of one row steps through the one-row command, which reads the host's row
     g_rdec_bregs |> resize(nrows)
     let ts_prep = prof_ticks()
     for (i in range64(nrows)) {
@@ -8037,11 +8076,11 @@ def private rdec_batch_rows_at_once(t : Model; ws : BatchWorkspace; var sessions
         let n = (nrows - row0 + (groups - g) - 1l) / (groups - g)
         if (n == 1l) {
             if (t.config.hyper_conn) {
-                rdec_hc_row_pre_step(t, *sessions[row0], ws, row0)
+                rdec_hc_row_pre_step(t, *sessions[row0], ws, row0, false)
             }
             rdec_batch_one_row(t, ws, *sessions[row0], g_rdec_bregs[row0], row0)
         } else {
-            rdec_batch_group(t, ws, sessions, row0, n)
+            rdec_batch_group(t, ws, sessions, row0, n, rows_dev)
         }
         row0 += n
     }
@@ -8066,8 +8105,9 @@ def private rdec_row_plane(i, pos, r : int64; var lrow : float?) {
     g_rdec_lrows[i] = lrow
 }
 
-//! rows `row0` .. `row0 + nrows` of the step through one N-row command, their regions bound
-def private rdec_batch_group(t : Model; ws : BatchWorkspace; var sessions : array<Session?>; row0, nrows : int64) {
+//! rows `row0` .. `row0 + nrows` of the step through one N-row command, their regions bound; `rows_dev`: a hyper-connection
+//! model's rows gather on the card off their ids, and the workspace holds no row of theirs
+def private rdec_batch_group(t : Model; ws : BatchWorkspace; var sessions : array<Session?>; row0, nrows : int64; rows_dev : bool) {
     let c = t.config
     let dim = c.dim
     let ce = g_rdec_cos_elems
@@ -8075,7 +8115,7 @@ def private rdec_batch_group(t : Model; ws : BatchWorkspace; var sessions : arra
     g_rdec_x_n |> grow_resize(dim * nrows)
     g_rdec_cos_n |> grow_resize(ce * nrows)
     let hc = c.hyper_conn   // the chain's rows are the host's: each session's pre-step leaves its n-gram side row, which rides the side plane
-    let emb_gpu = g_rdec_emb_gpu && !hc
+    let emb_gpu = hc ? rows_dev : g_rdec_emb_gpu
     let ple_raw = !hc && rdec_ple_proj_on()
     g_rdec_row_ids |> resize(nrows)
     for (i in range64(nrows)) {
@@ -8088,7 +8128,7 @@ def private rdec_batch_group(t : Model; ws : BatchWorkspace; var sessions : arra
         g_rdec_ple_rows |> grow_resize(ind * nrows)
         for (i in range64(nrows)) {
             var s & = unsafe(*sessions[row0 + i])
-            rdec_hc_row_pre_step(t, s, ws, row0 + i)
+            rdec_hc_row_pre_step(t, s, ws, row0 + i, rows_dev)
             if (s.ple_step_ctx) {
                 g_rdec_ple_ctx |> resize(nrows * ctx_n)
                 for (k in range64(ctx_n)) {
@@ -8103,11 +8143,10 @@ def private rdec_batch_group(t : Model; ws : BatchWorkspace; var sessions : arra
         if (ctx_rows == nrows) {
             rdec_ngram_ctx(g_rdec_ple_ctx, nrows)
         }
-        g_rdec_row_ids |> clear()
-    } elif (!emb_gpu) {   // with the table on the device the command gathers each row and its side row off the row's id
-        if (has_ple(c)) {
-            rdec_ple_side_rows(t, g_rdec_row_ids, nrows, ws, row0 * c.n_layers * c.n_embd_per_layer)
-        }
+    } elif (!emb_gpu && has_ple(c)) {
+        rdec_ple_side_rows(t, g_rdec_row_ids, nrows, ws, row0 * c.n_layers * c.n_embd_per_layer)
+    }
+    if (!emb_gpu) {   // with the table on the device the command gathers each row, and a per-layer model's side row, off the row's id
         g_rdec_row_ids |> clear()
     }
     rdec_rows_planes(nrows)
@@ -8181,13 +8220,32 @@ def private rdec_batch_one_row(t : Model; ws : BatchWorkspace; var s : Session; 
 }
 
 [arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-rows-each")]
-def private rdec_hc_row_pre_step(t : Model; var s : Session; ws : BatchWorkspace; i : int64) {
-    copy_floats(ws.scr.x_b, i * t.config.dim, s.x, 0l, t.config.dim)
+def private rdec_hc_row_pre_step(t : Model; var s : Session; ws : BatchWorkspace; i : int64; rows_dev : bool) {
+    if (!rows_dev) {
+        copy_floats(ws.scr.x_b, i * t.config.dim, s.x, 0l, t.config.dim)
+    }
     invoke(t.blocks.pre_stack_decode, t, s, ws.row_tokens[i], ws.positions[i])
 }
 
+//! a batched step's rows gather on the card off their ids and the workspace holds none of them
+def private rdec_hc_rows_unembedded(t : Model; s : Session) : bool
+    => t.config.hyper_conn && g_rdec_hc_rows_gather && s.device_kv
+
+//! the rows the engine left to the card's gather, embedded here: this step reads the host's rows after all
+def private rdec_rows_embed_late(t : Model; var ws : BatchWorkspace; nrows : int64) {
+    embed_text_rows(t, ws.row_tokens, ws.scr.x_b, 0l, nrows)
+    ws.scr.embed_gpu_pending = false
+}
+
+def private rdec_rows_device_home(sessions : array<Session?>; nrows : int64) : bool {
+    for (i in range64(nrows)) {
+        return false if (!sessions[i].device_kv)
+    }
+    return true
+}
+
 [arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-rows-each")]
-def private vulkan_resident_batch_decode_go(t : Model; ws : BatchWorkspace; var sessions : array<Session?>; nrows : int64) : bool {
+def private vulkan_resident_batch_decode_go(t : Model; var ws : BatchWorkspace; var sessions : array<Session?>; nrows : int64) : bool {
     if (!has_ple(t.config)) {
         g_rdec_ple_rows |> clear()
     }
@@ -8196,8 +8254,16 @@ def private vulkan_resident_batch_decode_go(t : Model; ws : BatchWorkspace; var 
     }
     // the N-row command takes a region a row, and a chain with host experts steps one: else the rows step one at a time
     let hc = t.config.hyper_conn
-    if (nrows > 1l && long_length(g_rdec_regions) >= nrows && rdec_token_n_rows() >= 2l && rdec_batch_rows_at_once(t, ws, sessions, nrows)) {
+    let unembedded = hc && ws.scr.embed_gpu_pending
+    let rows_dev = unembedded && rdec_rows_device_home(sessions, nrows)
+    if (unembedded && !rows_dev) {   // a host session in the step: every row opens on the host's
+        rdec_rows_embed_late(t, ws, nrows)
+    }
+    if (nrows > 1l && long_length(g_rdec_regions) >= nrows && rdec_token_n_rows() >= 2l && rdec_batch_rows_at_once(t, ws, sessions, nrows, rows_dev)) {
         return true
+    }
+    if (rows_dev) {   // the N-row command did not take the step: the one-row command reads the host's row
+        rdec_rows_embed_late(t, ws, nrows)
     }
     for (i in range64(nrows)) {
         var s & = unsafe(*sessions[i])
@@ -8208,7 +8274,7 @@ def private vulkan_resident_batch_decode_go(t : Model; ws : BatchWorkspace; var 
         }
         rdec_row_bind(t, s, r, ws.positions[i], i, "row-at-a-time")
         if (hc) {
-            rdec_hc_row_pre_step(t, s, ws, i)
+            rdec_hc_row_pre_step(t, s, ws, i, false)
         }
         rdec_batch_one_row(t, ws, s, r, i)
     }
@@ -8230,9 +8296,10 @@ def private vulkan_embed_gpu_gate(t : Model; s : Session; npos, start_pos : int6
 def private vulkan_embed_decode_gate(t : Model; s : Session; npos, pos : int64) : bool => rdec_takes(t) && g_rdec_emb_gpu
 
 //! a batched step leaves its rows to the driver: the token commands gather every row off its id, where no routed layer's split
-//! command opens on the host's row
-[hot_path, unused_argument(s, npos, pos), arch(at="../ARCHITECTURE_GPU_VULKAN_NROW.md#nrow-token-command")]
-def private vulkan_embed_batch_gate(t : Model; s : Session; npos, pos : int64) : bool => rdec_takes(t) && g_rdec_emb_gpu && !g_rdec_experts_host
+//! command opens on the host's row; a hyper-connection model's rows where its table is placed and the session is device-home
+[hot_path, unused_argument(npos, pos), arch(at="../ARCHITECTURE_GPU_VULKAN_NROW.md#nrow-token-command")]
+def private vulkan_embed_batch_gate(t : Model; s : Session; npos, pos : int64) : bool
+    => rdec_takes(t) && ((g_rdec_emb_gpu && !g_rdec_experts_host) || rdec_hc_rows_unembedded(t, s))
 
 [arch(at="../ARCHITECTURE_GPU.md#gpu-backends")]
 def private resident_install_loader_seats() {
@@ -8257,7 +8324,7 @@ def resident_driver_register() {
     register_session_release_listener(@@rdec_stash_release)
     register_decode_override("vulkan", @@vulkan_resident_decode)
     register_batch_decode_override("vulkan", @@vulkan_resident_batch_decode)
-    register_embed_batch_gate("vulkan", @@vulkan_embed_batch_gate)
+    register_embed_batch_gate("vulkan", @@vulkan_embed_batch_gate, true)
     register_prefill_override("vulkan", @@vulkan_resident_prefill)
     register_prefill_segments_override("vulkan", @@vulkan_resident_prefill_segments)
     register_mtp_seat_owner("vulkan", @@vulkan_mtp_owns)
@@ -8287,6 +8354,7 @@ struct GpuModelMarks {
     rdec_cap : int64
     rdec_kvdt : KVDtype
     rdec_emb_gpu : bool
+    rdec_hc_rows_gather : bool
     rdec_head_armed : bool   //! the NextN head rides the driver (`gpu_resident_mtp_device_home`)
     rdec_ple_proj : bool   //! the E-series pre-step's projection sits on the device (`forward()` skips its CPU form)
     rdec_model : uint64    //! the armed model's planes (`model_planes_key`), 0 = none
@@ -8306,6 +8374,7 @@ def moe_gpu_model_marks_save_(var st : GpuModelMarks) {
     st.rdec_cap = g_rdec_cap
     st.rdec_kvdt = g_rdec_kvdt
     st.rdec_emb_gpu = g_rdec_emb_gpu
+    st.rdec_hc_rows_gather = g_rdec_hc_rows_gather
     st.rdec_head_armed = g_rdec_head_armed
     st.rdec_ple_proj = rdec_ple_proj_on()
     st.rdec_model = g_rdec_model
@@ -8313,6 +8382,7 @@ def moe_gpu_model_marks_save_(var st : GpuModelMarks) {
     rdec_set_active(false)
     g_rdec_cap = 0l
     g_rdec_emb_gpu = false
+    g_rdec_hc_rows_gather = false
     g_rdec_head_armed = false
     rdec_block_caps_forget()
     rdec_ple_proj_set(false)
@@ -8328,6 +8398,7 @@ def moe_gpu_model_marks_restore_(var st : GpuModelMarks) {
     g_rdec_cap = st.rdec_cap
     g_rdec_kvdt = st.rdec_kvdt
     g_rdec_emb_gpu = st.rdec_emb_gpu
+    g_rdec_hc_rows_gather = st.rdec_hc_rows_gather
     g_rdec_head_armed = st.rdec_head_armed
     rdec_ple_proj_set(st.rdec_ple_proj)
     g_rdec_model = st.rdec_model
@@ -9012,6 +9083,7 @@ def moe_gpu_drop_model_() {
     g_rdec_stash |> clear()
     g_rdec_cap = 0l
     g_rdec_emb_gpu = false
+    g_rdec_hc_rows_gather = false
     g_rdec_head_armed = false
     rdec_block_caps_forget()
     rdec_ple_proj_set(false)
