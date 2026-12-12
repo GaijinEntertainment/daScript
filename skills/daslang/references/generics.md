@@ -94,7 +94,13 @@ constant. Every trait takes exactly one argument; a few take extra names in angl
 **Names** - `typename`, `fulltypename`, `stripped_typename`, `undecorated_typename`, `modulename`,
 `struct_name`, `struct_modulename`, `mangled_name`
 
-**Size and layout** - `sizeof`, `alignof`, `dim`, `dim_table_value`, `vector_dim`, `offsetof<field>`
+**Size and layout** - `sizeof`, `alignof`, `dim`, `dim_table_value`, `vector_dim`,
+`offsetof<field>`, `data_layout_hash`
+
+`data_layout_hash` is a `uint64` two types share when they hold the same data member by member:
+`const`, `&`, `implicit`, alias, typedef, struct and member names do not change it, an enum counts
+as its integer type, a bitfield as its unsigned type; a function, lambda or block counts by its
+exact signature. `binary_save` / `binary_load` check it, unless the top-level type is a struct.
 
 **Kind queries** - `is_pod`, `is_raw`, `is_struct`, `is_class`, `is_handle`, `is_distinct`,
 `is_tuple`, `is_variant`, `is_enum`, `is_bitfield`, `is_lambda`, `is_function`, `is_iterator`,

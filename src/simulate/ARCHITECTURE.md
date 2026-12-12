@@ -2,7 +2,8 @@
 
 `src/simulate/` holds the interpreter's runtime sources. The node declarations sit in
 `include/daScript/simulate/`, whose own architecture document covers them. This document
-covers the fusion engine, the `simulate_fusion*` files.
+covers the fusion engine, the `simulate_fusion*` files, and the type check of the binary
+serializer.
 
 A fused node is one interpreter node that replaces a node and the simple children it reads
 through: a local, an argument, a global, a constant. `fusionContext` (`simulate_fusion.cpp`)
@@ -115,3 +116,19 @@ a two-lane vector, 12 for a three-lane one, 16 for a four-lane one. A 16-byte re
 three-lane vector reads past it. It is also the slower read when the vector was stored just
 before: the store wrote 12 bytes, so the wider read cannot be forwarded from it and waits for
 the store to reach the cache, which costs more than the two instructions the exact read adds.
+
+## The binary serializer's type check (`bin_serializer.cpp`) {#binary-type-check}
+
+`binary_save` writes, and `binary_load` verifies, one `typeinfo data_layout_hash` of the
+top-level type ahead of the data, unless that type is a struct. That value is the same for two
+types that hold the same data member by member, whatever their decorators and names. The
+arrays, fixed arrays, handled values and enum values under the top-level type carry no type
+hash: the one value covers the whole shape, and an enum is its integer type there. The run-time
+`TypeInfo::hash` is no identity to check a nested type by - it is the hash of the mangled name,
+with `const`, `&` and the alias a generic gave the type in it, so one array saved on two call
+paths carries two hashes.
+
+Inside a struct every array, fixed array and handled field keeps its `TypeInfo::hash`, every
+enum value its `EnumInfo::hash`, and the struct its `StructInfo::hash`. A field's type comes
+from the struct declaration, the same on every path, so those hashes hold. A top-level struct
+writes no layout hash, so its file does not depend on it.

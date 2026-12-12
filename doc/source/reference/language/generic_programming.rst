@@ -72,6 +72,11 @@ All ``typeinfo`` traits can operate on either an expression or a ``type<T>`` arg
 * ``typeinfo dim_table_value(expr)`` — size of the first dimension of a table's value type (the value must be a fixed-size array)
 * ``typeinfo offsetof<field>(expr)`` — byte offset of a field in a struct
 * ``typeinfo vector_dim(expr)`` — dimension of a vector type (e.g. 3 for ``float3``)
+* ``typeinfo data_layout_hash(expr)`` — ``uint64`` that two types share when they hold the same
+  data, member by member. ``const``, ``&``, ``implicit``, alias and typedef names, and the names
+  of a struct and its members do not change it; an enum counts as its integer type and a bitfield
+  as its unsigned type; a function, lambda or block counts by its exact signature. ``binary_save``
+  writes it ahead of the data and ``binary_load`` checks it, unless the top-level type is a struct.
 
 **Boolean Type-Query Traits**
 

@@ -593,7 +593,7 @@ namespace das
     ,   not_resolved_yet_tuple_type                                 =   31329    // 2 site(s)
     ,   not_resolved_yet_type                                       =   31330    // 4 site(s)
     ,   not_resolved_yet_type_alias                                 =   31331    // 1 site(s)
-    ,   not_resolved_yet_typeinfo                                   =   31332    // 2 site(s)
+    ,   not_resolved_yet_typeinfo                                   =   31332    // 3 site(s)
     ,   not_resolved_yet_typeinfo_alignof                           =   31333    // 1 site(s)
     ,   not_resolved_yet_typeinfo_dim                               =   31334    // 1 site(s)
     ,   not_resolved_yet_typeinfo_dim_table                         =   31335    // 1 site(s)

@@ -284,3 +284,17 @@ about thirty errors, so it builds none of their text itself: `typeError`,
 `malformedTypeError` and `templateStructureError` do, in frames that exist only while an
 error is reported. With the text inline, one level costs 4176 bytes in a Debug build and a type
 at the limit needs more than 512 KB; with it in the helpers the same type compiles in 256 KB.
+
+## The data layout hash (`TypeDecl::getDataLayoutHash`, `ast_typedecl.cpp`) {#data-layout-hash}
+
+`typeinfo data_layout_hash(x)` folds to a `uint64` that two types share when they hold the same
+data, member by member. It is the hash of a text walked from the type: a basic type writes its
+name, a container, pointer or iterator its kind and the types under it, a fixed array each size,
+a handled type its module and name, an enum its integer type, a bitfield its unsigned type. A
+struct writes its field types in order where the walk first meets it and only its number in the
+order of first meetings after that, so each is walked once and one that holds itself ends
+there. No decorator, name, size or offset goes in, so the value is the same on every platform.
+A function, lambda or block is the exception: a call needs the same signature, so it writes the
+mangled names of its result and argument types, decorators and names included. A field whose
+type is not inferred yet fails the walk, and the trait reports `not_resolved_yet_typeinfo` so
+the next pass folds it.

@@ -2633,6 +2633,16 @@ namespace das {
                 ctype->ref = false;
                 ctype->explicitConst = false;
                 return new ExprConstString(expr->at, ctype->describe(TypeDecl::DescribeExtra::no, TypeDecl::DescribeContracts::no, TypeDecl::DescribeModule::yes));
+            } else if (expr->trait == "data_layout_hash") {
+                bool failed = false;
+                uint64_t layout = expr->typeexpr->getDataLayoutHash(failed);
+                if (failed) {
+                    error("typeinfo(data_layout_hash " + describeType(expr->typeexpr) + ") is not fully inferred yet", "", "",
+                          expr->at, CompilationError::not_resolved_yet_typeinfo);
+                    return Visitor::visit(expr);
+                }
+                reportAstChanged();
+                return new ExprConstUInt64(expr->at, layout);
             } else if (expr->trait == "fulltypename") {
                 reportAstChanged();
                 return new ExprConstString(expr->at, expr->typeexpr->describe(TypeDecl::DescribeExtra::no, TypeDecl::DescribeContracts::yes));

@@ -17,6 +17,7 @@ namespace das {
         uint32_t bytesWritten = 0;
         uint32_t bytesGrow = 1024;
         bool nullLambda = false;
+        uint32_t structureDepth = 0;
     // writer
         BinDataSerialize ( Context & ctx, LineInfo * at ) {
             DEBUG_BIN_DATA("writing\n");
@@ -121,15 +122,29 @@ namespace das {
             }
             return false;
         }
+        // src/simulate/ARCHITECTURE.md#binary-type-check
+        void verifyTopType ( TypeInfo * ti, uint64_t dataLayoutHash ) {
+            if ( ti->type!=Type::tStructure || ti->dimSize ) verify_hash(dataLayoutHash);
+        }
+        void verifyTypeInsideStructure ( TypeInfo * ti ) {
+            if ( structureDepth ) verify_hash(ti->hash);
+        }
+        void verifyEnumInsideStructure ( EnumInfo * ei ) {
+            if ( structureDepth ) verify_hash(ei->hash);
+        }
         virtual void beforeStructure ( char *, StructInfo * si ) override {
+            structureDepth ++;
             verify_hash(si->hash);
         }
+        virtual void afterStructure ( char *, StructInfo * ) override {
+            structureDepth --;
+        }
         virtual void beforeDim ( char *, TypeInfo * ti ) override {
-            verify_hash(ti->hash);
+            verifyTypeInsideStructure(ti);
             verify(ti->dimSize);
         }
         virtual void beforeArray ( Array * pa, TypeInfo * ti ) override {
-            verify_hash(ti->hash);
+            verifyTypeInsideStructure(ti);
             if ( reading ) {
                 uint64_t newSize = 0;
                 load(newSize);
@@ -153,7 +168,7 @@ namespace das {
             error("binary serialization of pointers is not supported");
         }
         virtual void beforeHandle ( char *, TypeInfo * ti ) override {
-            verify_hash(ti->hash);
+            verifyTypeInsideStructure(ti);
         }
     // types
         virtual void String ( char * & data ) override {
@@ -346,19 +361,19 @@ namespace das {
             DAS_ASSERT(0 && "can't serialize context");
         }
         virtual void WalkEnumeration ( int32_t & data, EnumInfo * ei ) override {
-            verify_hash(ei->hash);
+            verifyEnumInsideStructure(ei);
             serialize(data);
         }
         virtual void WalkEnumeration8 ( int8_t & data, EnumInfo * ei ) override {
-            verify_hash(ei->hash);
+            verifyEnumInsideStructure(ei);
             serialize(data);
         }
         virtual void WalkEnumeration16 ( int16_t & data, EnumInfo * ei ) override {
-            verify_hash(ei->hash);
+            verifyEnumInsideStructure(ei);
             serialize(data);
         }
         virtual void WalkEnumeration64 ( int64_t & data, EnumInfo * ei ) override {
-            verify_hash(ei->hash);
+            verifyEnumInsideStructure(ei);
             serialize(data);
         }
         virtual void Null ( TypeInfo * ) override {
@@ -415,15 +430,16 @@ namespace das {
         }
     };
 
-    // save ( obj, block<(bytesAt)> )
+    // save ( obj, dataLayoutHash, block<(data:array<uint8>#)> )
     vec4f _builtin_binary_save ( Context & context, SimNode_CallBase * call, vec4f * args ) {
         bool ok = false;
         {
             BinDataSerialize writer(context, &call->debugInfo);
-            Block * block = cast<Block *>::to(args[1]);
-            auto info = call->types[0];
+            Block * block = cast<Block *>::to(args[2]);
+            uint64_t dataLayoutHash = cast<uint64_t>::to(args[1]);
             ok = context.runWithCatch([&]() {
-                writer.walk(args[0], info);
+                writer.verifyTopType(call->types[0], dataLayoutHash);
+                writer.walk(args[0], call->types[0]);
                 writer.close();
                 Array borrowedBytesView;
                 array_mark_locked(borrowedBytesView, writer.bytesAt, writer.bytesWritten);
@@ -436,14 +452,15 @@ namespace das {
         return v_zero();
     }
 
-    // load ( obj, bytesAt )
-    void _builtin_binary_load ( Context & context, LineInfo * at, TypeInfo* info, const char *data, uint64_t len, char *to) {
+    // load ( obj, dataLayoutHash, data:array<uint8> )
+    void _builtin_binary_load ( Context & context, LineInfo * at, TypeInfo* info, uint64_t dataLayoutHash, const char *data, uint64_t len, char *to) {
         if ( !(info->flags&(TypeInfo::flag_refType | TypeInfo::flag_ref)) )
             return;
         bool ok = false;
         {
             BinDataSerialize reader(context, at, const_cast<char*>(data), len);
             ok = context.runWithCatch([&]() {
+                reader.verifyTopType(info, dataLayoutHash);
                 reader.walk(to, info);
             });
         }
@@ -451,8 +468,8 @@ namespace das {
     }
 
     vec4f _builtin_binary_load ( Context & context, SimNode_CallBase * call, vec4f * args ) {
-        Array * ba = cast<Array *>::to(args[1]);
-        _builtin_binary_load(context, &call->debugInfo, call->types[0], ba->data, ba->size, cast<char *>::to(args[0]));
+        Array * ba = cast<Array *>::to(args[2]);
+        _builtin_binary_load(context, &call->debugInfo, call->types[0], cast<uint64_t>::to(args[1]), ba->data, ba->size, cast<char *>::to(args[0]));
         return v_zero();
     }
 

@@ -4174,6 +4174,85 @@ namespace das
 
     uint64_t TypeDecl::getMangledNameHash() const { return hash_blockz64((uint8_t *)getMangledName().c_str()); }
 
+    // src/ast/ARCHITECTURE_INFER.md#data-layout-hash
+    static bool writeDataLayout ( string & out, const TypeDecl * decl, das_hash_map<const Structure *, int> & walked ) {
+        switch ( decl->baseType ) {
+        case Type::tDistinct:
+            return writeDataLayout(out, decl->firstType, walked);
+        case Type::tFixedArray:
+            if ( decl->fixedDim==TypeDecl::dimAuto || decl->fixedDim==TypeDecl::dimConst ) return false;
+            out += "[" + to_string(decl->fixedDim) + "]";
+            return writeDataLayout(out, decl->firstType, walked);
+        case Type::tEnumeration:
+        case Type::tEnumeration8:
+        case Type::tEnumeration16:
+        case Type::tEnumeration64:
+            if ( !decl->enumType ) return false;
+            out += das_to_string(decl->enumType->baseType);
+            return true;
+        case Type::tBitfield:   out += das_to_string(Type::tUInt);   return true;
+        case Type::tBitfield8:  out += das_to_string(Type::tUInt8);  return true;
+        case Type::tBitfield16: out += das_to_string(Type::tUInt16); return true;
+        case Type::tBitfield64: out += das_to_string(Type::tUInt64); return true;
+        case Type::tStructure: {
+            if ( !decl->structType ) return false;
+            auto it = walked.find(decl->structType);
+            if ( it!=walked.end() ) {
+                out += "#" + to_string(it->second);
+                return true;
+            }
+            int firstMet = int(walked.size());
+            walked[decl->structType] = firstMet;
+            out += "{";
+            for ( auto & fd : decl->structType->fields ) {
+                if ( !fd.type || fd.type->isAutoOrAlias() ) return false;
+                if ( !writeDataLayout(out, fd.type, walked) ) return false;
+                out += ";";
+            }
+            out += "}";
+            return true;
+        }
+        case Type::tHandle:
+            if ( !decl->annotation ) return false;
+            out += "handle<" + (decl->annotation->module ? decl->annotation->module->name : string())
+                + "::" + decl->annotation->name + ">";
+            return true;
+        case Type::tFunction:
+        case Type::tLambda:
+        case Type::tBlock:
+            out += das_to_string(decl->baseType) + "<";
+            if ( decl->firstType ) out += decl->firstType->getMangledName() + ";";
+            for ( auto & argT : decl->argTypes ) out += argT->getMangledName() + ";";
+            out += ">";
+            return true;
+        default:
+            out += das_to_string(decl->baseType);
+            if ( !decl->firstType && !decl->secondType && decl->argTypes.empty() ) return true;
+            out += "<";
+            if ( decl->firstType ) {
+                if ( !writeDataLayout(out, decl->firstType, walked) ) return false;
+                out += ";";
+            }
+            if ( decl->secondType ) {
+                if ( !writeDataLayout(out, decl->secondType, walked) ) return false;
+                out += ";";
+            }
+            for ( auto & argT : decl->argTypes ) {
+                if ( !writeDataLayout(out, argT, walked) ) return false;
+                out += ";";
+            }
+            out += ">";
+            return true;
+        }
+    }
+
+    uint64_t TypeDecl::getDataLayoutHash ( bool & failed ) const {
+        string layout;
+        das_hash_map<const Structure *, int> walked;
+        failed = isAutoOrAlias() || !writeDataLayout(layout, this, walked);
+        return failed ? 0 : hash_block64((const uint8_t *)layout.data(), layout.size());
+    }
+
     // Name dumper
 
     Enum<Type> g_cppCTypeTable = {

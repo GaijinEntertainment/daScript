@@ -491,3 +491,261 @@ def pick_three() {
 def pick_second_pass_typedecl(_a : typedecl(second_pass_pick_sample()); _b : auto) : int => 1
 
 def pick_second_pass_typedecl(_a : auto; _b : auto) : int => 2
+
+struct LayoutPoint {
+    x : int
+    y : float
+}
+
+struct LayoutPair {
+    first : int
+    second : float
+}
+
+struct LayoutTurned {
+    y : float
+    x : int
+}
+
+struct LayoutTree {
+    value : int
+    children : array<LayoutTree>
+}
+
+struct LayoutBranch {
+    weight : int
+    twigs : array<LayoutBranch>
+}
+
+enum LayoutByte : uint8 {
+    one
+    two
+}
+
+bitfield LayoutFlags {
+    first
+    second
+}
+
+typedef LayoutCount = int
+
+typedef distinct LayoutId = int
+
+enum LayoutPlain {
+    one
+}
+
+enum LayoutWord : int16 {
+    one
+}
+
+enum LayoutWide : int64 {
+    one
+}
+
+bitfield LayoutFlags8 : uint8 {
+    first
+}
+
+bitfield LayoutFlags16 : uint16 {
+    first
+}
+
+bitfield LayoutFlags64 : uint64 {
+    first
+}
+
+struct LayoutTwoPoints {
+    a : LayoutPoint
+    b : LayoutPoint
+}
+
+struct LayoutPointAndPair {
+    a : LayoutPoint
+    b : LayoutPair
+}
+
+struct LayoutTwoPairs {
+    a : LayoutPair
+    b : LayoutPair
+}
+
+struct LayoutRing {
+    steps : array<LayoutRingStep>
+}
+
+struct LayoutRingStep {
+    ring : array<LayoutRing>
+}
+
+struct LayoutChain {
+    links : array<LayoutChainLink>
+}
+
+struct LayoutChainLink {
+    next : array<LayoutChainLink>
+}
+
+struct LayoutLink {
+    next : LayoutLink?
+}
+
+struct LayoutLinkTwin {
+    following : LayoutLinkTwin?
+}
+
+struct LayoutMixedTree {
+    value : int
+    children : array<LayoutMixedTreeOdd>
+}
+
+struct LayoutMixedTreeOdd {
+    value : float
+    children : array<LayoutMixedTree>
+}
+
+[unused_argument(obj)]
+def private layout_of_const(obj) : uint64 => typeinfo data_layout_hash(obj)
+
+[unused_argument(obj)]
+def private layout_of_ref(var obj : array<int>&) : uint64 => typeinfo data_layout_hash(obj)
+
+[unused_argument(obj)]
+def private layout_of_implicit(obj : array<int> implicit) : uint64 =>
+    typeinfo data_layout_hash(obj)
+
+[unused_argument(obj)]
+def private layout_of_element_alias(obj : array<auto(Element)>) : uint64 =>
+    typeinfo data_layout_hash(obj)
+
+[test(description = "typeinfo data_layout_hash is one value for a type however it is decorated or named: a const, reference, implicit or element-naming parameter, a typedef, a distinct type, other member names in a struct or a tuple, an enum and its integer type at each width, a bitfield and its unsigned type at each width, a struct that holds itself or points at itself, one struct twice in a struct")]
+def test_data_layout_hash_ignores_names(t : T?) {
+    var ints <- [1, 2, 3]
+    let of_ints = typeinfo data_layout_hash(type<array<int>>)
+    t |> equal(layout_of_const(ints), of_ints, "a const parameter")
+    t |> equal(layout_of_ref(ints), of_ints, "a reference parameter")
+    t |> equal(layout_of_implicit(ints), of_ints, "an implicit parameter")
+    t |> equal(layout_of_element_alias(ints), of_ints, "a parameter naming its element type")
+    t |> equal(typeinfo data_layout_hash(type<array<LayoutCount>>), of_ints, "a typedef")
+    t |> equal(typeinfo data_layout_hash(type<array<LayoutId>>), of_ints, "a distinct type")
+    let of_point = typeinfo data_layout_hash(type<LayoutPoint>)
+    t |> equal(typeinfo data_layout_hash(type<LayoutPair>), of_point, "struct member names")
+    let of_tuple = typeinfo data_layout_hash(type<tuple<int; float>>)
+    let of_named_tuple = typeinfo data_layout_hash(type<tuple<a : int; b : float>>)
+    t |> equal(of_named_tuple, of_tuple, "tuple member names")
+    let of_byte = typeinfo data_layout_hash(type<uint8>)
+    t |> equal(typeinfo data_layout_hash(type<LayoutByte>), of_byte, "an enum over uint8")
+    let of_int = typeinfo data_layout_hash(type<int>)
+    t |> equal(typeinfo data_layout_hash(type<LayoutPlain>), of_int, "an enum over int")
+    let of_int16 = typeinfo data_layout_hash(type<int16>)
+    t |> equal(typeinfo data_layout_hash(type<LayoutWord>), of_int16, "an enum over int16")
+    let of_int64 = typeinfo data_layout_hash(type<int64>)
+    t |> equal(typeinfo data_layout_hash(type<LayoutWide>), of_int64, "an enum over int64")
+    let of_uint = typeinfo data_layout_hash(type<uint>)
+    t |> equal(typeinfo data_layout_hash(type<LayoutFlags>), of_uint, "a bitfield")
+    t |> equal(typeinfo data_layout_hash(type<LayoutFlags8>), of_byte, "an 8-bit bitfield")
+    let of_uint16 = typeinfo data_layout_hash(type<uint16>)
+    t |> equal(typeinfo data_layout_hash(type<LayoutFlags16>), of_uint16, "a 16-bit bitfield")
+    let of_uint64 = typeinfo data_layout_hash(type<uint64>)
+    t |> equal(typeinfo data_layout_hash(type<LayoutFlags64>), of_uint64, "a 64-bit bitfield")
+    let of_two_points = typeinfo data_layout_hash(type<LayoutTwoPoints>)
+    let of_two_pairs = typeinfo data_layout_hash(type<LayoutTwoPairs>)
+    t |> equal(of_two_pairs, of_two_points, "one struct twice in a struct")
+    let of_tree = typeinfo data_layout_hash(type<LayoutTree>)
+    t |> equal(typeinfo data_layout_hash(type<LayoutBranch>), of_tree, "a struct in itself")
+    let of_link = typeinfo data_layout_hash(type<LayoutLink>)
+    let of_link_twin = typeinfo data_layout_hash(type<LayoutLinkTwin>)
+    t |> equal(of_link_twin, of_link, "a struct that points at itself")
+}
+
+[test(description = "typeinfo data_layout_hash is another value for another layout: an element type, dimension order or count, member order, table value, handled type, container kind, variant member type, which members share a struct, which struct a struct comes back to, a member one struct down a struct that holds itself, a function's argument, result, reference argument or reference result, a lambda's argument, the type a pointer points at or an iterator yields; and a function is told apart by its exact signature: a const reference result, a const pointee, and a struct argument of another name with the same fields are each another value")]
+def test_data_layout_hash_tells_layouts_apart(t : T?) {
+    let of_ints = typeinfo data_layout_hash(type<array<int>>)
+    t |> success(typeinfo data_layout_hash(type<array<float>>) != of_ints, "the element type")
+    let of_grid = typeinfo data_layout_hash(type<int[2][3]>)
+    t |> success(typeinfo data_layout_hash(type<int[3][2]>) != of_grid, "dimension order")
+    t |> success(typeinfo data_layout_hash(type<int[6]>) != of_grid, "the number of dimensions")
+    let of_point = typeinfo data_layout_hash(type<LayoutPoint>)
+    t |> success(typeinfo data_layout_hash(type<LayoutTurned>) != of_point, "member order")
+    let of_int_table = typeinfo data_layout_hash(type<table<int; int>>)
+    let of_float_table = typeinfo data_layout_hash(type<table<int; float>>)
+    t |> success(of_float_table != of_int_table, "a table's value type")
+    let of_string = typeinfo data_layout_hash(type<string>)
+    let of_das_string = typeinfo data_layout_hash(type<das_string>)
+    t |> success(of_das_string != of_string, "a handled type")
+    t |> success(typeinfo data_layout_hash(type<float3x4>) != of_das_string, "which handled type")
+    let of_tuple = typeinfo data_layout_hash(type<tuple<int; float>>)
+    let of_variant = typeinfo data_layout_hash(type<variant<a : int; b : float>>)
+    t |> success(of_variant != of_tuple, "a variant is no tuple")
+    let of_int_variant = typeinfo data_layout_hash(type<variant<a : int; b : int>>)
+    t |> success(of_int_variant != of_variant, "a variant's member type")
+    let of_two_points = typeinfo data_layout_hash(type<LayoutTwoPoints>)
+    let of_point_and_pair = typeinfo data_layout_hash(type<LayoutPointAndPair>)
+    t |> success(of_point_and_pair != of_two_points, "which members share a struct")
+    let of_ring = typeinfo data_layout_hash(type<LayoutRing>)
+    let of_chain = typeinfo data_layout_hash(type<LayoutChain>)
+    t |> success(of_chain != of_ring, "which struct a struct comes back to")
+    let of_tree = typeinfo data_layout_hash(type<LayoutTree>)
+    let of_mixed_tree = typeinfo data_layout_hash(type<LayoutMixedTree>)
+    t |> success(of_mixed_tree != of_tree, "a member one struct down a struct in itself")
+    let of_int_function = typeinfo data_layout_hash(type<function<(a : int) : int>>)
+    let of_float_function = typeinfo data_layout_hash(type<function<(a : float) : float>>)
+    t |> success(of_float_function != of_int_function, "a function's argument and result")
+    let of_ref_function = typeinfo data_layout_hash(type<function<(var a : int&) : int>>)
+    t |> success(of_ref_function != of_int_function, "a function's reference argument")
+    let of_value_result = typeinfo data_layout_hash(type<function<() : int>>)
+    let of_ref_result = typeinfo data_layout_hash(type<function<() : int&>>)
+    t |> success(of_ref_result != of_value_result, "a function's reference result")
+    let of_int_lambda = typeinfo data_layout_hash(type<lambda<(a : int) : int>>)
+    let of_float_lambda = typeinfo data_layout_hash(type<lambda<(a : float) : int>>)
+    t |> success(of_float_lambda != of_int_lambda, "a lambda's argument")
+    t |> success(of_int_lambda != of_int_function, "a lambda is no function")
+    let of_int_pointer = typeinfo data_layout_hash(type<int?>)
+    let of_float_pointer = typeinfo data_layout_hash(type<float?>)
+    t |> success(of_float_pointer != of_int_pointer, "what a pointer points at")
+    let of_int_pointer_function = typeinfo data_layout_hash(type<function<(p : int?) : int>>)
+    let of_int4_pointer_function = typeinfo data_layout_hash(type<function<(p : int4?) : int>>)
+    t |> success(of_int4_pointer_function != of_int_pointer_function, "a pointer in a signature")
+    let of_const_ref_result = typeinfo data_layout_hash(type<function<() : int const&>>)
+    t |> success(of_const_ref_result != of_ref_result, "a function's const reference result")
+    let of_const_pointee = typeinfo data_layout_hash(type<function<(p : int const?) : int>>)
+    t |> success(of_const_pointee != of_int_pointer_function, "a const pointee in a signature")
+    let of_point_function = typeinfo data_layout_hash(type<function<(a : LayoutPoint) : int>>)
+    let of_pair_function = typeinfo data_layout_hash(type<function<(a : LayoutPair) : int>>)
+    t |> success(of_pair_function != of_point_function, "which struct a function takes")
+    let of_int_iterator = typeinfo data_layout_hash(type<iterator<int>>)
+    let of_float_iterator = typeinfo data_layout_hash(type<iterator<float>>)
+    t |> success(of_float_iterator != of_int_iterator, "what an iterator yields")
+}
+
+struct LayoutLate {
+    value : LayoutLateValue
+}
+
+struct LayoutLateResolved {
+    value : float
+}
+
+typedef LayoutLateValue = typedecl(layout_late_sample())
+
+def layout_late_sample() => 1.0
+
+let LAYOUT_ROWS = 3
+
+struct LayoutNamedRows {
+    cells : int[LAYOUT_ROWS]
+}
+
+struct LayoutLiteralRows {
+    cells : int[3]
+}
+
+[test(description = "typeinfo data_layout_hash waits for a struct field whose type is not inferred yet: a field typed by a typedef that takes a second inference pass, and one sized by a named constant, each give the value of the same struct written with the resolved type")]
+def test_data_layout_hash_waits_for_field_type(t : T?) {
+    let of_late = typeinfo data_layout_hash(type<array<LayoutLate>>)
+    let of_resolved = typeinfo data_layout_hash(type<array<LayoutLateResolved>>)
+    t |> equal(of_late, of_resolved, "a typedef that takes a second pass")
+    let of_named_rows = typeinfo data_layout_hash(type<LayoutNamedRows>)
+    let of_literal_rows = typeinfo data_layout_hash(type<LayoutLiteralRows>)
+    t |> equal(of_named_rows, of_literal_rows, "a dimension named by a constant")
+}
