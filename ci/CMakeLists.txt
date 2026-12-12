@@ -205,6 +205,7 @@ foreach(_lane ${DAS_EXTENDED_CORE} ${DAS_EXTENDED_MODULES} ${DAS_EXTENDED_NIGHTL
               test-small test-big check_bundle_smoke
               run_tests_interpreter run_tests_interpreter_isolated
               run_tests_jit run_tests_jit_isolated run_tests_watchdog
+              run_tests_jit_asm run_tests_jit_asm_isolated
               run_tests_aot run_tests_aot_subset run_tests_llvm_aot
               run_tests_slow run_standalone_sweep_aot standalone_sweep_jit
               check_ast_verify_tree check_lint_tree run_examples dry_run_tutorials

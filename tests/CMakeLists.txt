@@ -45,18 +45,32 @@ if(NOT DAS_TOOLS_DISABLED)
         endif()
     endforeach()
 
-    add_das_target(run_tests_interpreter
-        COMMAND ${DAS_SANITIZER_ENV} $<TARGET_FILE:daslang> ${_DAS_DASTEST} -- ${_DAS_TEST_COMMON} --timeout ${DAS_TEST_TIMEOUT}
-        DEPENDS ${_DAS_TEST_HOSTS}
-        WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
-        COMMENT "Running tests (interpreter)"
-    )
-    add_das_target(run_tests_interpreter_isolated
-        COMMAND ${DAS_SANITIZER_ENV} $<TARGET_FILE:daslang> ${_DAS_DASTEST} -- ${_DAS_TEST_COMMON} --isolated-mode --timeout ${DAS_TEST_TIMEOUT_ISOLATED}
-        DEPENDS ${_DAS_TEST_HOSTS}
-        WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
-        COMMENT "Running tests (interpreter, isolated retry)"
-    )
+    # A sweep of tests/ and its isolated retry, <name> and <name>_isolated; ARGN goes to daslang
+    # ahead of dastest's own arguments.
+    function(das_test_sweep name comment)
+        add_das_target(${name}
+            COMMAND ${DAS_SANITIZER_ENV} $<TARGET_FILE:daslang> ${_DAS_DASTEST} ${ARGN} -- ${_DAS_TEST_COMMON} --timeout ${DAS_TEST_TIMEOUT}
+            DEPENDS ${_DAS_TEST_HOSTS}
+            WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+            COMMENT "Running tests (${comment})"
+        )
+        add_das_target(${name}_isolated
+            COMMAND ${DAS_SANITIZER_ENV} $<TARGET_FILE:daslang> ${_DAS_DASTEST} ${ARGN} -- ${_DAS_TEST_COMMON} --isolated-mode --timeout ${DAS_TEST_TIMEOUT_ISOLATED}
+            DEPENDS ${_DAS_TEST_HOSTS}
+            WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+            COMMENT "Running tests (${comment}, isolated retry)"
+        )
+    endfunction()
+
+    das_test_sweep(run_tests_interpreter "interpreter")
+
+    # The x86-64 JIT of dasAsm, named through the jit_driver policy, so a build that has LLVM
+    # sweeps it too.
+    if(DAS_ASM_INCLUDED AND NOT APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$"
+            AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+        das_test_sweep(run_tests_jit_asm "JIT, dasAsm"
+            -jit -jit-driver ${PROJECT_SOURCE_DIR}/modules/dasAsm/asm/just_in_time_x64_asm.das)
+    endif()
 
     if(NOT DAS_LLVM_DISABLED)
         set(_DAS_JIT_FLAGS ${DAS_JIT_LINKER_STRING} ${DAS_JIT_PATH_TO_LINKER} $<IF:$<CONFIG:Debug>,--jit-opt-level=0,--jit-opt-level=3>)
@@ -223,9 +237,11 @@ endfunction()
 function(das_ci_sweeps out isolated)
     set(_deps)
     set(_jit run_tests_jit)
+    set(_jit_asm run_tests_jit_asm)
     set(_interp run_tests_interpreter)
     if(isolated)
         set(_jit run_tests_jit_isolated)
+        set(_jit_asm run_tests_jit_asm_isolated)
         set(_interp run_tests_interpreter_isolated)
     endif()
     if(TARGET ${_jit} AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
@@ -233,6 +249,9 @@ function(das_ci_sweeps out isolated)
     endif()
     if(NOT DAS_USE_SANITIZER OR DAS_USE_SANITIZER STREQUAL "none")
         list(APPEND _deps ${_interp})
+        if(TARGET ${_jit_asm} AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
+            list(APPEND _deps ${_jit_asm})
+        endif()
     endif()
     set(${out} ${_deps} PARENT_SCOPE)
 endfunction()
