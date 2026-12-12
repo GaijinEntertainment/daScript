@@ -43,7 +43,7 @@ class Z3GenDinamic : DasGenBind {
     override MAX_ARGUMENTS = 14
     def Z3GenDinamic(pfn, pfp : string; args : array<string>) {
         super(pfn, pfp, args)
-        extern_library = (alias = "z3", path = "libz3.dll")
+        extern_library = (alias = "z3", path = "das_z3.dll")
     }
     def override skip_const(name : string) : bool {
         return name == "true" || name == "false"

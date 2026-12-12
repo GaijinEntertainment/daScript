@@ -3,7 +3,7 @@ options gen2
 module z3_func shared
 require smt/bindings/z3_struct
 require smt/bindings/z3_enum
-let @extern_library z3 = "libz3.dll"
+let @extern_library z3 = "das_z3.dll"
 
 [extern(cdecl, name="Z3_global_param_set", lib=z3)]
 def Z3_global_param_set(param_id : string implicit; param_value : string implicit) : void {}
