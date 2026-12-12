@@ -62,6 +62,7 @@ let CUD_ALT_QSA_SCORE_MMA = 33554432l   //! `cuda_alt` bit 25: the token step sc
 let CUD_ALT_QSA_SELECT_WIDE = 67108864l   //! `cuda_alt` bit 26: the token step's selection runs 1,024 threads a row and writes the pick lists (`QsaSelectWideCuT`), in place of a 256-thread stamp and a list launch
 let CUD_ALT_HC_COMB_SLOTS = 134217728l   //! `cuda_alt` bit 27: a device routed layer's scatter sums its slots itself (`HcCombSlotsCuT`), in place of the routed combine's launch then the scatter's
 let CUD_ALT_QSA_PREP = 268435456l   //! `cuda_alt` bit 28: the token step's indexer store, pool and query prep are one launch (`QsaPrepCuT`), in place of three
+let CUD_ALT_TOK_ROUTER_MMA = 536870912l   //! `cuda_alt` bit 29: the token step's router and indexer projection run on the f16 product (`TokRouterMmaCuT`), in place of `TokRouterCuT`'s scalar sums
 let CUD_ALT_DN_STEP_WIDE = 131072l   //! `cuda_alt` bit 17: the recurrent step reading a half state eight elements a load (`crd_enc_dn_step`)
 
 //! whether the alternate shape `bit` of `cuda_alt` is asked
@@ -8373,6 +8374,84 @@ class template TokRouterCuT {
     }
 }
 
+let TOK_ROUTER_MMA_ROWS = 16u   //! the weight rows a workgroup of `TokRouterMmaCuT` takes: a product's rows
+
+//! The token step's router GEMV on the f16 product: a workgroup takes sixteen weight rows against the step's sixteen token
+//! rows, its eight subgroups an eighth of the row width each, a k step of sixteen elements a product. A lane's fragment words
+//! are the rows' f16 pairs as the plane holds them and pairs of the token rows' elements rounded to halves - saturated, the
+//! `XHALF` stamps' rounding - so no weight element is widened to a float; the subgroups' partial tiles meet in shared memory and
+//! the first subgroup sums them in k order. `TokRouterCuT` spends two loads and two multiply-adds a weight pair a token row,
+//! and that instruction count is its time: 257 rows of 2048 are a megabyte. The row width is whole 128s; a column past the
+//! last reads it again and stores nothing
+[ |> template_struct_instance]
+class template TokRouterMmaCuT {
+    @ssbo @binding = 0 @role = "weight" w : array<uint>         //! the rows as f16 pairs, row-major [ne x dim] a layer
+    @ssbo @binding = 1 @role = "read" x2 : array<float2>        //! the token rows [rows x dim], a pair an element
+    @ssbo @binding = 2 @role = "write" logits : array<float>    //! [rows x ne] from `obase`
+    @kargs pa : GkRouterArgs
+    @workgroup part : float[2048]   //! the subgroups' tiles, [subgroup][lane][element]
+
+    //! a pair of token-row elements as the product's word: halves, saturated
+    def x_pair(i : uint) : uint => packHalf2x16(clamp(x2[i], float2(-65504.0), float2(65504.0)))
+
+    def tok_router_mma_body {
+        let tid = gl_LocalInvocationID.x
+        let lane = gl_SubgroupInvocationID
+        let g = lane >> 2u
+        let t = lane & 3u
+        let nct = clamp(pa.ncols, 1u, TOK_ROUTER_ROWS)
+        let row0 = gl_WorkGroupID.x * TOK_ROUTER_MMA_ROWS
+        let wa = (pa.woff + min(row0 + g, pa.ne - 1u) * pa.dim) / 2u        //! the lane's two weight rows, in words
+        let wb = (pa.woff + min(row0 + g + 8u, pa.ne - 1u) * pa.dim) / 2u
+        let xa = min(g, nct - 1u) * (pa.dim / 2u)                           //! ... and its two token rows
+        let xb = min(g + 8u, nct - 1u) * (pa.dim / 2u)
+        let per = pa.dim / 128u   //! the k steps a subgroup takes: an eighth of the row
+        var f : coopmatAcc_f32_16x16
+        var st = gl_SubgroupID * per
+        let last = st + per
+        while (st < last) {
+            let kw = st * 8u + t   // the lane's pair of the step's low half; its high half's is four words on
+            var a : coopmatA_f16_16x16
+            mma_frag_set(a, 0, w[wa + kw])
+            mma_frag_set(a, 1, w[wb + kw])
+            mma_frag_set(a, 2, w[wa + kw + 4u])
+            mma_frag_set(a, 3, w[wb + kw + 4u])
+            var b : coopmatB_f16_16x16
+            mma_frag_set(b, 0, x_pair(xa + kw))
+            mma_frag_set(b, 1, x_pair(xa + kw + 4u))
+            mma_frag_set(b, 2, x_pair(xb + kw))
+            mma_frag_set(b, 3, x_pair(xb + kw + 4u))
+            f = coopmatMulAdd(a, b, f)
+            st++
+        }
+        for [unroll] (k in range(8)) {
+            part[tid * 8u + uint(k)] = mma_acc_get(f, k)
+        }
+        barrier()
+        if (gl_SubgroupID == 0u) {
+            for [unroll] (k in range(8)) {
+                var tot = 0.0
+                for [unroll] (sg in range(8)) {
+                    tot += part[(uint(sg) * 32u + lane) * 8u + uint(k)]
+                }
+                let e = row0 + mma_acc_row(lane, k)
+                let c = mma_acc_col(lane, k)
+                if (e < pa.ne && c < nct) {
+                    logits[pa.obase + c * pa.ne + e] = tot
+                }
+            }
+        }
+    }
+}
+
+[cuda_dispatch(name = "tok_router_mma_cls", grid = "wgs", params = "wgs : int64")]
+class CuTokRouterMma : TokRouterMmaCuT {
+    [cuda_kernel(local_size_x = 256, name = "tok_router_mma_cls_cuda")]
+    def run {
+        tok_router_mma_body()
+    }
+}
+
 //! a routed layer's token router on `TokRouterCuT`: x rounded to a half
 [cuda_dispatch(name = "tok_router_half_cls", grid = "ne", params = "ne : int64")]
 class CuTokRouterHalf : TokRouterCuT {
@@ -8421,8 +8500,16 @@ let private TOK_ROUTER_SM_THREADS = 2048u   //! twice the threads of `TokRouterC
 //! 256 - a second wave costs less than a chain twice as long, a third and fourth cost more
 def tok_router_lanes(ne : uint) : uint => ne * 512u <= uint(g_cud.sm_count) * TOK_ROUTER_SM_THREADS ? 512u : 256u
 
-//! `TokRouterCuT`'s launch over the planes [w, x, logits] on the stamp of `half` and of the rows' block size
+//! whether `TokRouterMmaCuT` serves a token router dispatch: a row width of whole 128s
+def tok_router_mma_takes(pc : GkRouterArgs) : bool => cud_alt(CUD_ALT_TOK_ROUTER_MMA) && pc.dim % 128u == 0u && ensure_tok_router_mma_cls()
+
+//! the token router's launch over the planes [w, x, logits]: the f16 product where it serves, else `TokRouterCuT` on the stamp
+//! of `half` and of the rows' block size
 def tok_router_enc(half : bool; var s : void?; bufs : uint64 const[3]; var pc : GkRouterArgs; ne : int64) {
+    if (tok_router_mma_takes(pc)) {   // the f16 product: the token rows rounded to halves, as the half stamps round them
+        enc_tok_router_mma_cls(s, bufs, pc, int64((pc.ne + TOK_ROUTER_MMA_ROWS - 1u) / TOK_ROUTER_MMA_ROWS))
+        return
+    }
     let wide = tok_router_lanes(pc.ne) == 512u
     if (half) {
         if (wide) {

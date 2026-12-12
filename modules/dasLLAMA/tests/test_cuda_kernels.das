@@ -5524,3 +5524,49 @@ def test_cud_qsa_prep(t0 : T?) {
         delete planes
     }
 }
+
+[test(description = "The token router on the f16 product (`tok_router_mma_cls`) matches the CPU dot of the f16 rows with the token rows rounded to halves, saturated: forty rows (two tiles and a half) of 2048 at a row base and an output base, sixteen, thirteen and nine token rows, one of them past the half's range; the sentinel outside the columns stands.")]
+def test_cud_tok_router_mma(t0 : T?) {
+    for (ncols in fixed_array(16, 13, 9)) {
+        t0 |> run("tok_router_mma == the CPU dot over {ncols} token rows rounded to halves") <| @(t : T?) {
+            if (!ensure_tok_router_mma_cls()) {
+                t |> skip("no CUDA device with NVRTC")
+                return
+            }
+            let dim = 2048
+            let ne = 40
+            let layer1_woff = ne * dim
+            let obase = 16
+            let out_n = obase + ncols * ne + 8
+            var inscope wh <- hash_fill(layer1_woff + ne * dim, 4242u, 1000u, 500.0, 1.0)
+            var inscope xh <- hash_fill(ncols * dim, 99u, 1000u, 500.0, 1.0)
+            for (i in range(dim, 2 * dim)) {
+                xh[i] *= 1.0e6   // token row 1 past the half's range: it saturates
+            }
+            var inscope w16 <- cvt_f32_to_f16_sat_array(wh)
+            var inscope want : array<float>
+            want |> resize(out_n)
+            for (i in range(out_n)) {
+                want[i] = Y_SENTINEL
+            }
+            for (c in range(ncols)) {
+                for (e in range(ne)) {
+                    var acc = 0.0
+                    for (k in range(dim)) {
+                        acc += f16_to_f32(uint(w16[layer1_woff + e * dim + k])) * half_sat_read(xh[c * dim + k])
+                    }
+                    want[obase + c * ne + e] = acc
+                }
+            }
+            var s = g_cud.stream
+            var bufs = fixed_array(buf_upload(w16, s), buf_upload(xh, s), buf_fill(out_n, Y_SENTINEL, s))
+            var pc = GkRouterArgs(ne = uint(ne), dim = uint(dim), woff = uint(layer1_woff), obase = uint(obase), ncols = uint(ncols))
+            t |> success(tok_router_mma_takes(pc), "the f16 product takes a row width of whole 128s")
+            tok_router_enc(true, s, bufs, pc, int64(ne))
+            t |> success(cud_sync(), "tok_router_mma: the launch completes ({cuda_last_error()})")
+            var inscope got <- buf_download(bufs[2], out_n, type<float>)
+            cuda_mem_free(bufs)
+            check_rows(t, "tok_router_mma against the CPU dot over {ncols} columns, the sentinel outside them", got, want, BAR_APPROX_CTRL, out_n)
+        }
+    }
+}

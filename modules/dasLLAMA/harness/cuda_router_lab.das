@@ -65,7 +65,7 @@ def main : int {
         print("no CUDA device\n")
         return 1
     }
-    if (!(ensure_router_gemv_half_cls() && ensure_tok_router_half_cls() && ensure_tok_router_half_256_cls() && ensure_f16_gemm_cm2_cls() && ensure_tower_clamp_cvt_cls())) {
+    if (!(ensure_router_gemv_half_cls() && ensure_tok_router_half_cls() && ensure_tok_router_half_256_cls() && ensure_tok_router_mma_cls() && ensure_f16_gemm_cm2_cls() && ensure_tower_clamp_cvt_cls())) {
         print("kernels refused: {cuda_last_error()}\n")
         return 1
     }
@@ -80,20 +80,23 @@ def main : int {
     let dlog = buf_fill(rows * a.ne, 0.0, s)
     let bufs = fixed_array(dw, dx, dlog, dx)
     print("{a.ne} expert rows of {a.dim} halves against {rows} token rows, {layers} routers in turn\n")
-    for (form in range(3)) {
+    let names = fixed_array("eight columns a launch, two launches", "the token router at 512 threads a row", "the token router at 256 threads a row", "the token router on the f16 product")
+    for (form in range(4)) {
         let us = cuda_time_best(a.reps * layers) $(i) {
             var pc = GkRouterArgs(ne = uint(a.ne), dim = uint(a.dim), woff = uint((i % layers) * a.ne * a.dim), obase = 0u, ncols = uint(rows))
             if (form == 1) {
                 enc_tok_router_half_cls(s, fixed_array(dw, dx, dlog), pc, int64(a.ne))
             } elif (form == 2) {
                 enc_tok_router_half_256_cls(s, fixed_array(dw, dx, dlog), pc, int64(a.ne))
+            } elif (form == 3) {
+                enc_tok_router_mma_cls(s, fixed_array(dw, dx, dlog), pc, int64((a.ne + 15) / 16))
             } else {
                 each_col_tile(pc, uint(rows), GEMV_COL_TILE) $ {
                     enc_router_gemv_half_cls(s, bufs, pc, int64(a.ne))
                 }
             }
         }
-        print("{form == 0 ? "eight columns a launch, two launches" : (form == 1 ? "the token router at 512 threads a row" : "the token router at 256 threads a row")}: {us:.1f} us a step's router\n")
+        print("{names[form]}: {us:.1f} us a step's router\n")
     }
     let dxf = buf_fill(rows * a.dim / 2, 0u, s)
     let ust = cuda_time_best(a.reps * layers) $(i) {
