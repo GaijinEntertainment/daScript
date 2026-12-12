@@ -204,6 +204,21 @@ cards. `performance/REVIEW.das` checks the records' tree-decidable provenance:
 - `check_ruler_records` - a `records/mtp/` file names no home directory. Licenses no names.
 - `main` - `dasllama_version.das` declares a readable `DASLLAMA_RELEASE`. Licenses no names.
 
+### A bench run leaves a card in the box's history {#bench-cards}
+
+`performance/bench_cards.das` writes one file a finished run: `benchmarks/lcpp_bench.das`,
+`harness/model_bench_run.das` and the server's in-process `/bench` each call `write_bench_card` once they
+hold rows. The card sits at `<root>/<box>/<YYYY-MM>/<YYYYMMDD-HHMMSS>-<tool>-<model>.card.json` and holds the
+tool, the box, the time, a note and the run's records in the board's shape - `performance/bench_record.das`
+is that shape's one home, engine-free, so the server's `user_state` builds the record the rig builds.
+`root` is the folder `DASLLAMA_BENCH_HISTORY` names, else `<home>/.bench-history` where that folder is
+already there: no tool makes it, so a shipped program starts no folder in a user's home, and a box keeps a
+history by having the folder. A card is no board row: the board's rows are `performance/records/<box>.json`'s
+(`#one-benchmark-rig`), and no gate or site page reads the history. `harness/bench_history.das` reads the
+folder - the newest runs that hold every word given, a run against the run before it of the same tool, box,
+model, engine, backend and flavor - sets a card's note by rewriting the note's line alone, and commits and
+pushes the folder where it is a git clone; its text and its git-listing readers are `harness/_bench_history.das`.
+
 ### Sanctioned instrumentation rails {#sanctioned-instrumentation-rails}
 
 Engine timing goes through the rails that aggregate and tag it: the `jobque_profile` markers

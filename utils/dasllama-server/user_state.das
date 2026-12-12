@@ -4,10 +4,14 @@ options _dasllama_internal = true   // dasllama_home_dir rides the env rail, as 
 
 module user_state shared public
 
-require dasllama/dasllama_env   // dasllama_home_dir
+require dasllama/dasllama_env   // dasllama_home_dir, bench_history_root
+require dasllama/dasllama_bench   // BenchRow
+require ../../modules/dasLLAMA/performance/bench_cards.das   // write_bench_card, the record's structs
+require ../../modules/dasLLAMA/performance/box_ident.das   // box_name
 require dashv/dashv_boost       // hv_set_log_file
 require daslib/logger
 require daslib/fio
+require strings
 
 //! Where the server and the CLI keep what they write, so an install directory can stay read-only:
 //! everything under the per-user `~/.dasllama` (`dasllama_home_dir`).
@@ -21,6 +25,29 @@ def discover_config(program_dir, home : string) : string =>
 
 def discover_config(program_dir : string) : string =>
     discover_config(program_dir, dasllama_home_dir())
+
+//! A finished /bench run's card under `root` - one das run, `rows` its tests, its flavor the tier
+//! `tune` opens with - and the line that says where it is; "" where `root` is empty.
+def keep_bench_card(root, gguf, backend, tune, cmd : string; threads : int; rows : array<BenchRow>) : string {
+    let box = box_name()
+    let tier_end = find(tune, " ")
+    let flavor = tier_end < 0 ? tune : slice(tune, 0, tier_end)
+    var run = BenchRun(engine = "das", backend = backend, flavor = flavor, box = box, threads = threads,
+        date = format_time(get_clock(), "%Y-%m-%d"), cmd = cmd)
+    for (row in rows) {
+        run.tests |> insert(row.test, BenchTest(tok_s = row.mean, stddev = row.sd))
+    }
+    var models : array<BenchModel>
+    var model = BenchModel(gguf = base_name(gguf))
+    model.runs |> emplace(run)
+    models |> emplace(model)
+    let card = write_bench_card(root, box, "server_bench", gguf, "", sprint_json(models, true))
+    delete models
+    return empty(card) ? "" : bench_card_line(card)
+}
+
+def keep_bench_card(gguf, backend, tune, cmd : string; threads : int; rows : array<BenchRow>) : string =>
+    keep_bench_card(bench_history_root(), gguf, backend, tune, cmd, threads, rows)
 
 //! The config the control page saves when no `--config` named one, under `home`.
 def config_save_path(home : string) : string => path_join(home, CONFIG_NAME)

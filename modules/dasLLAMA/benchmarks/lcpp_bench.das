@@ -37,6 +37,7 @@ require dasllama/dasllama_sampling   // --image: SamplingParams + stats_ around 
 require daslib/module_path            // get_this_module_dir — the default prompt corpus beside this bench
 require daslib/jobque_profile   // JOBQUE_PROFILING_ENABLED — --prof refuses on a build without the marker rail
 require ?das_accelerate dasllama/dasllama_math_accelerate   // the --accel leg; Apple-only C++ module
+require ../performance/bench_cards.das   // write_bench_card: the run's card in the bench history folder
 require ../performance/profile_common.das   // profile_threads + affinity_on + bench records — the standing per-box methodology
 require ?llvm dasllama/dasllama_exchange   // nolint:STYLE030,LINT019 — OPTIONAL: --submit POSTs the stamped records to the exchange, which rides the tune framework
 require daslib/jobque_boost
@@ -137,6 +138,9 @@ struct Args {
     @clarg_name = "json-path"
     @clarg_doc = "With -o json: also write the records to this file — the machine rail (stdout carries engine logs too, and an untuned box's tune-relaunch merges stderr into it)"
     json_path : string
+
+    @clarg_doc = "A note stored in the run's card (the bench history folder, DASLLAMA_BENCH_HISTORY)"
+    note : string
 
     @clarg_doc = "With -o json: submit the records to the sidecar exchange (dasllama.io; DASLLAMA_EXCHANGE_URL overrides). Non-zero exit when the submit is refused"
     submit : bool
@@ -273,12 +277,24 @@ def private arm_accel_tier(accel, gpu : bool) : bool {
     }
 }
 
-//! A media cell's records: written to `json_path` when one is named, and printed.
+var private g_card_note = ""   //! --note, for whichever cell writes the run's card
+
+//! The run's card, and the line that says where it is; stderr, since stdout may carry records.
+def private write_card(models : array<BenchModel>; text : string) {
+    return if (empty(models))
+    let history_card = write_bench_card(bench_history_root(), box_name(), "lcpp_bench", models[0].gguf, g_card_note, text)
+    if (!empty(history_card)) {
+        fwrite(fstderr(), "{bench_card_line(history_card)}\n")
+    }
+}
+
+//! A media cell's records: written to `json_path` when one is named, carded, and printed.
 def private emit_cell_records(models : array<BenchModel>; json_path : string) {
     let text = sprint_json(models, true)
     if (!empty(json_path)) {
         write_records_text(json_path, text)
     }
+    write_card(models, text)
     print("{text}\n")
 }
 
@@ -1520,6 +1536,7 @@ def main() : int {
         return 1
     }
     let cfg <- r |> move_unwrap
+    g_card_note = cfg.note
     if (cfg.help) {
         print_help(get_command_info(type<Args>), "lcpp_bench")
         return 0
@@ -1695,6 +1712,7 @@ def main() : int {
     var model_list <- [for (m in split(cfg.model, ",")); strip(m)]
     var mdRows : array<array<string>>
     var jsonModels : array<BenchModel>
+    let recorded = fmt == OutFmt.json || !empty(bench_history_root())   //! the records have a reader: stdout, or a card
     var no_rows = false   // a model that produced no row ends the run non-zero, below the que scope
     with_dasllama_jobque_() {
         //! the regime line above prints the INTENT; this is the que that actually spawned
@@ -2105,11 +2123,6 @@ def main() : int {
                 }
             }
         }
-        if (fmt == OutFmt.txt) {
-            delete results
-            delete refRows
-            continue
-        }
         // the das row's backend is what OUR engine ran on — metal (--ngl protocol), the armed
         // discrete home by its name (vulkan | cuda), or cpu; the reference row keeps the
         // --ngl-derived value (llama-bench knows nothing of the GPU tier)
@@ -2131,11 +2144,13 @@ def main() : int {
                 var inscope row <- ["llama.cpp", gguf, backend, "{cfg.ngl}", "{threads}", "tg{ngen}@{cfg.npl}", "{refBatched.tok_s:.2f} ± {refBatched.stddev:.2f}"]
                 mdRows |> emplace(row)
             }
+        }
+        if (!recorded) {
             delete results
             delete refRows
             continue
         }
-    // -o json: the public bench records — one BenchModel per gguf, das run + optional llama.cpp sibling
+    // the records: -o json prints them, and the run's card carries them in every output mode
     let hw = gather_hardware()
     let date = format_time(get_clock(), "%Y-%m-%d")
     let box = box_name()
@@ -2198,6 +2213,8 @@ def main() : int {
     if (no_rows) {
         return 1
     }
+    let text = recorded ? sprint_json(jsonModels, true) : ""
+    write_card(jsonModels, text)
     if (fmt == OutFmt.md) {
         let headers <- ["engine", "model", "backend", "ngl", "threads", "test", "t/s"]
         let aligns <- [ColAlign.left, ColAlign.left, ColAlign.left, ColAlign.right, ColAlign.right, ColAlign.left, ColAlign.right]
@@ -2207,7 +2224,6 @@ def main() : int {
     if (fmt != OutFmt.json) {
         return g_refused_rows > 0 ? 1 : 0
     }
-    let text = sprint_json(jsonModels, true)
     if (!empty(cfg.json_path) && write_records_text(cfg.json_path, text)) {
         say(fmt, "records written to {cfg.json_path}\n")
     }

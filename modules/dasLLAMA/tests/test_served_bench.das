@@ -14,6 +14,7 @@ require ../harness/_row_stats.das
 require ../harness/_served_turn.das   // reply_rate
 require ../harness/served_bench.das
 require ../harness/model_bench.das   // the model bench's turn, cell and wave
+require ../performance/bench_cards.das   // bench_history_entries: the runner's history card
 require ../harness/model_bench_run.das   // its runner: the command lines, the run files, a model's starts
 require ../harness/load_bench.das   // the load bench's rules: the draws, the window's totals, the settings check
 require daslib/random   // random_seed: the draws' seed
@@ -1160,8 +1161,8 @@ let RUNNER_TEST_PORT = 18171   //! the port the runner's child servers take in t
 
 //! the runner's flags for the fake as its server: the stub entry under `dir`, `more` after the fake's own arguments
 def private runner_args(dir, config : string; more : array<string>) : RunnerArgs {
-    var args <- RunnerArgs(models_dir = dir, out_dir = dir, config = config, quick = true, boot_seconds = 120, port = RUNNER_TEST_PORT,
-        server_engine = "fake")
+    var args <- RunnerArgs(models_dir = dir, out_dir = dir, history_dir = dir, config = config, quick = true, boot_seconds = 120,
+        port = RUNNER_TEST_PORT, server_engine = "fake")
     args.model <- ["stub"]
     let fake = path_join(get_das_root(), "modules/dasLLAMA/tests/_fake_chat_root.das")
     args.server_arg <- daslang_argv(get_das_exe(), [fake, "-dasroot", get_das_root(), "--", "--word-ms", "20",
@@ -1439,6 +1440,10 @@ def private runner_card_cell(t : T?; dir, config_path : string) {
     let long_log = path_join(dir, "stub.long.requests.jsonl")
     fwrite(long_log, "a line an earlier run left\n")
     t |> equal(run_models(args, config), 0, "the model ran")
+    var history <- bench_history_entries(dir)
+    t |> success(length(history) == 1 && history[0].tool == "model_bench" && history[0].gguf == "stub.gguf" && key_exists(history[0].run.tests, "tg3"),
+        "the card is kept under the history folder the flags name, and reads back as the model's run")
+    delete history
     let card = fread(path_join(dir, "stub.card.json"))
     t |> success(find(card, "\"tg3\"") >= 0 && find(card, "\"pp400\"") >= 0 && find(card, "\"tg3:x\"") >= 0 && find(card, "\"tg3+400:x\"") >= 0, "the card carries the ladder's rows and the arm's")
     t |> success(find(card, "\"engine\":\"fake\"") >= 0 || find(card, "\"engine\": \"fake\"") >= 0, "... under the engine the flags name")
@@ -1558,7 +1563,7 @@ def test_model_bench_runner(t : T?) {
     runner_test_done(dir, config_path)
 }
 
-[test(description = "Against the fake chat server as a child process, the model bench runner runs a model's plain and arm starts into one card carrying every row, and writes the model's page beside it", timeout = 1200)]
+[test(description = "Against the fake chat server as a child process, the model bench runner runs a model's plain and arm starts into one card carrying every row, keeps that card's copy in the history folder it is given, and writes the model's page beside it", timeout = 1200)]
 def test_model_bench_runner_card(t : T?) {
     let dir = runner_test_dir("model_bench_runner_card")
     let config_path = bench_test_config(t, "model_bench_runner_card")

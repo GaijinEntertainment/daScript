@@ -3,6 +3,8 @@ options _dasllama_internal = true
 options persistent_heap   // a dastest root frees what it deletes only on this heap; the linear heap holds every carrier a cell deleted until the context ends
 require dastest/testing_boost public
 require ../performance/profile_common.das
+require ../harness/_bench_history.das   // the lookup's text, and bench_cards through it
+require dasllama/dasllama_env   // bench_history_root_from
 require dasllama/dasllama_version
 require dasllama/dasllama_exchange_schema   // the outlier rule the recorder's pass applies
 
@@ -804,4 +806,251 @@ def test_affinity_predicates(t : T?) {
             t |> success(lcpp_mask_on(), "windows emits lcpp mask argv")
         }
     }
+}
+
+def private card_run(engine, backend, flavor : string; tok_s : double) : BenchRun {
+    var run = BenchRun(engine = engine, backend = backend, flavor = flavor, box = "rizen",
+        threads = 16, date = "2026-12-12", cmd = "the command")
+    run.tests |> insert("pp512", BenchTest(tok_s = tok_s, stddev = 3.5lf))
+    run.tests |> insert("asr:a.wav", BenchTest(ms = 197.1lf))
+    return <- run
+}
+
+def private card_records_of(gguf : string; var run : BenchRun) : string {
+    var models : array<BenchModel>
+    var model = BenchModel(gguf = gguf)
+    model.runs |> emplace(run)
+    models |> emplace(model)
+    let text = sprint_json(models, true)
+    delete models
+    return text
+}
+
+def private card_records(engine : string; tok_s : double) : string {
+    var run <- card_run(engine, "vulkan", "tuned", tok_s)
+    return card_records_of("q.gguf", run)
+}
+
+//! one card under `root`: the folder `box`/`month`, a run of `kind` (tool, gguf, engine, backend, flavor)
+def private plant_card(root, box, month, written : string; kind : array<string>; tok_s : double; note : string) {
+    let folder = path_join(path_join(root, box), month)
+    mkdir_rec(folder)
+    var run <- card_run(kind[2], kind[3], kind[4], tok_s)
+    let text = bench_card_text(kind[0], box, written, note, card_records_of(kind[1], run))
+    let stamp = replace(replace(replace(written, "-", ""), ":", ""), "T", "-")
+    fwrite(path_join(folder, bench_card_name(stamp, kind[0], kind[1])), text)
+}
+
+[test(description = "A card's name is its time, tool and the model's file name without its folder and extension, a second card of one second takes a counter, and its path sits under the box and the month")]
+def test_bench_card_name(t : T?) {
+    let name = bench_card_name("20261212-061500", "lcpp_bench", "D:/models/Qwen4-35B-A3B.Q4_K_M.gguf")
+    t |> equal(name, "20261212-061500-lcpp_bench-Qwen4-35B-A3B.Q4_K_M.card.json")
+    let again = bench_card_name("20261212-061500", "model_bench", "q.gguf", 2)
+    t |> equal(again, "20261212-061500-model_bench-q.2.card.json")
+    let path = bench_card_path("/h", "rizen", "20261212-061500", "server_bench", "q.gguf")
+    t |> equal(to_generic_path(path), "/h/rizen/2026-12/20261212-061500-server_bench-q.card.json")
+}
+
+[test(description = "A card's text reads back as its runs with the card's own fields beside each, every run of a model's record among them, a wall row reads in ms, and a text that is no card reads as no run")]
+def test_bench_card_read(t : T?) {
+    t |> run("one run") @(t : T?) {
+        let records = card_records("das", 1200.5lf)
+        let text = bench_card_text("lcpp_bench", "rizen", "2026-12-12T06:15:00", "a \"quoted\" note", records)
+        var entries <- bench_card_entries("p.card.json", text)
+        t |> equal(length(entries), 1)
+        t |> equal(entries[0].path, "p.card.json")
+        t |> equal(entries[0].tool, "lcpp_bench")
+        t |> equal(entries[0].box, "rizen")
+        t |> equal(entries[0].written, "2026-12-12T06:15:00")
+        t |> equal(entries[0].note, "a \"quoted\" note")
+        t |> equal(entries[0].gguf, "q.gguf")
+        t |> equal(entries[0].run.engine, "das")
+        t |> equal(entries[0].run.backend, "vulkan")
+        t |> equal(entries[0].run.threads, 16)
+        let rate = card_test_reading(entries[0].run.tests?["pp512"] ?? BenchTest())
+        t |> equal(rate.value, 1200.5lf)
+        t |> equal(rate.unit, "tok/s")
+        let wall = card_test_reading(entries[0].run.tests?["asr:a.wav"] ?? BenchTest())
+        t |> equal(wall.value, 197.1lf)
+        t |> equal(wall.unit, "ms")
+        delete entries
+    }
+    t |> run("both runs of a model's record") @(t : T?) {
+        var models : array<BenchModel>
+        var model <- make_model()
+        models |> emplace(model)
+        let text = bench_card_text("lcpp_bench", "testbox", "2026-07-28T00:00:00", "", sprint_json(models, true))
+        var entries <- bench_card_entries("b.card.json", text)
+        t |> equal(length(entries), 2)
+        t |> equal(entries[0].gguf, "ggml-tiny.bin")
+        t |> equal(entries[0].run.engine, "das")
+        t |> equal(entries[1].run.engine, "whisper-cli")
+        let wall = card_test_reading(entries[1].run.tests?["asr:jfk.wav"] ?? BenchTest())
+        t |> equal(wall.value, 197.1lf)
+        delete entries
+        delete models
+    }
+    t |> run("a text that is no card") @(t : T?) {
+        let none <- bench_card_entries("x", "not json at all")
+        t |> equal(length(none), 0)
+        let list <- bench_card_entries("x", "[1, 2]")
+        t |> equal(length(list), 0)
+    }
+}
+
+[test(description = "Setting a card's note replaces the note alone - the records keep every byte - an emptied note gives the first text back, and a text with no note line, or with its records ahead of the note, gives no text")]
+def test_bench_card_note(t : T?) {
+    let records = card_records("das", 1200.5lf)
+    let text = bench_card_text("lcpp_bench", "rizen", "2026-12-12T06:15:00", "", records)
+    let noted = bench_card_with_note(text, "after the fix\nline two")
+    t |> success(find(noted, records) >= 0, "the records are byte for byte in the noted card")
+    var entries <- bench_card_entries("p", noted)
+    t |> equal(entries[0].note, "after the fix\nline two")
+    t |> equal(bench_card_with_note(noted, ""), text, "the note alone moved")
+    t |> equal(bench_card_with_note(records, "x"), "", "records alone are no card")
+    t |> equal(bench_card_with_note("\{\n  \"note\": \"a\"\n\}\n", "b"), "", "a note with no records after it is no card")
+    t |> equal(bench_card_with_note("\{\n  \"records\": []\n  \"note\": \"a\",\n\}\n", "b"), "", "nor is one with its records ahead of the note")
+    delete entries
+}
+
+[test(description = "write_bench_card writes under the box and the month, gives a second card of one second, tool and model a file of its own, writes nothing where the root is empty and returns no path where the file cannot be written")]
+def test_write_bench_card(t : T?) {
+    t |> equal(write_bench_card("", "rizen", "lcpp_bench", "q.gguf", "", "[]"), "", "no root, no card")
+    let dir_r = create_temp_directory_result("dasllama_cards")
+    t |> success(dir_r is value, "a temp folder for the cards")
+    return if (!(dir_r is value))
+    let root = unsafe(dir_r.value)
+    var files <- [for (tok_s in [1.0lf, 2.0lf, 3.0lf, 4.0lf]);
+        write_bench_card(root, "rizen", "lcpp_bench", "q.gguf", "", card_records("das", tok_s))]
+    sort(files)
+    t |> success(!empty(files[0]) && files[0] != files[1] && files[1] != files[2] && files[2] != files[3],
+        "four writes inside a second or two leave four files: {files[0]} .. {files[3]}")
+    let month = format_time(get_clock(), "%Y-%m")
+    t |> success(find(files[0], "/rizen/{month}/") >= 0, "under the box and the month: {files[0]}")
+    var on_disk <- bench_card_files(root)
+    t |> equal(length(on_disk), 4)
+    let blocked = path_join(root, "a_file")
+    fwrite(blocked, "x")
+    t |> equal(write_bench_card(blocked, "rizen", "lcpp_bench", "q.gguf", "", "[]"), "", "a root that is a file takes no card")
+    delete files
+    delete on_disk
+    rmdir_rec_result(root)
+}
+
+[test(description = "The history lists every box's cards newest first, reads no dot folder and no file that is not a card, matches a run only when its tool, box, model, engine, backend, flavor or note hold every word whatever the letter case, and finds the run before one only where tool, box, model, engine, backend and flavor all agree")]
+def test_bench_history_entries(t : T?) {
+    let dir_r = create_temp_directory_result("dasllama_history")
+    t |> success(dir_r is value, "a temp folder for the history")
+    return if (!(dir_r is value))
+    let root = unsafe(dir_r.value)
+    let newest = ["lcpp_bench", "Qwen.gguf", "das", "vulkan", "tuned"]
+    plant_card(root, "rizen", "2026-12", "2026-12-12T06:15:00", newest, 120.0lf, "after the Fix")
+    plant_card(root, "rizen", "2026-12", "2026-12-11T06:00:00", ["model_bench", "Qwen.gguf", "das", "vulkan", "tuned"], 1.0lf, "")
+    plant_card(root, "zen2", "2026-12", "2026-12-10T06:00:00", newest, 2.0lf, "")
+    plant_card(root, "rizen", "2026-12", "2026-12-09T06:00:00", ["lcpp_bench", "Other.gguf", "das", "vulkan", "tuned"], 3.0lf, "")
+    plant_card(root, "rizen", "2026-12", "2026-12-08T06:00:00", ["lcpp_bench", "Qwen.gguf", "reference", "vulkan", "tuned"], 4.0lf, "")
+    plant_card(root, "rizen", "2026-12", "2026-12-07T06:00:00", ["lcpp_bench", "Qwen.gguf", "das", "cpu", "tuned"], 5.0lf, "")
+    plant_card(root, "rizen", "2026-12", "2026-12-06T06:00:00", ["lcpp_bench", "Qwen.gguf", "das", "vulkan", "accel"], 6.0lf, "")
+    plant_card(root, "rizen", "2026-11", "2026-11-30T10:00:00", newest, 100.0lf, "")
+    plant_card(root, ".git", "objects", "2027-01-01T00:00:00", newest, 1.0lf, "")
+    fwrite(path_join(path_join(path_join(root, "rizen"), "2026-12"), "notes.txt"), "not a card")
+    var files <- bench_card_files(root)
+    t |> equal(length(files), 8, "the dot folder's card and the text file are not cards of the history")
+    var entries <- bench_history_entries(root)
+    t |> equal(length(entries), 8)
+    t |> equal(entries[0].written, "2026-12-12T06:15:00")
+    t |> equal(entries[7].written, "2026-11-30T10:00:00")
+    for (word in ["LCPP_bench", "RIZEN", "qwen", "DAS", "Vulkan", "TUNED", "fix"]) {
+        t |> success(card_entry_matches(entries[0], [word]), "the word '{word}' is in the run")
+    }
+    t |> success(card_entry_matches(entries[0], ["rizen", "fix"]), "two words, both there")
+    t |> success(!card_entry_matches(entries[0], ["rizen", "metal"]), "one word missing")
+    let no_words : array<string>
+    t |> success(card_entry_matches(entries[1], no_words), "no word asks nothing")
+    t |> equal(previous_card_entry(entries, 0), 7, "six runs between differ in one field each: tool, box, model, engine, backend, flavor")
+    t |> equal(previous_card_entry(entries, 7), -1, "the oldest is the first of its kind")
+    delete files
+    delete entries
+    rmdir_rec_result(root)
+}
+
+[test(description = "The history root is the folder the knob names, else .bench-history under the home where that folder is already there, and nothing where it is not or no home is known")]
+def test_bench_history_root(t : T?) {
+    t |> equal(bench_history_root_from("/data/cards", "/home/u"), "/data/cards", "the knob's folder, there or not")
+    t |> equal(bench_history_root_from("", ""), "", "no home, no root")
+    let dir_r = create_temp_directory_result("dasllama_home")
+    t |> success(dir_r is value, "a temp folder for the home")
+    return if (!(dir_r is value))
+    let home = unsafe(dir_r.value)
+    t |> equal(bench_history_root_from("", home), "", "a home with no history folder keeps none")
+    let kept = path_join(home, ".bench-history")
+    mkdir_rec(kept)
+    t |> equal(to_generic_path(bench_history_root_from("", home)), to_generic_path(kept), "the folder is there")
+    rmdir_rec_result(home)
+}
+
+[test(description = "A lookup's text for a run carries its line, its note where it has one, its lane count where it has one and its rows four to a line with each row's spread where it has one; a diff sets each row of the newer run against the older one's, in percent, with no percent where the older run reads zero and a word where it has no such row")]
+def test_bench_history_text(t : T?) {
+    var run <- card_run("das", "vulkan", "tuned", 120.0lf)
+    for (name in ["tg128", "tg128@2", "tg128@4"]) {
+        run.tests |> insert(name, BenchTest(tok_s = 10.0lf))
+    }
+    var entry = CardEntry(path = "p.card.json", tool = "lcpp_bench", box = "rizen", written = "2026-12-12T06:15:00",
+        note = "why", gguf = "q.gguf")
+    entry.run := run
+    let text = card_entry_text(entry)
+    t |> success(find(text, "2026-12-12T06:15:00  rizen  lcpp_bench  q.gguf  das/vulkan/tuned  16t\n") == 0, "the run's line:\n{text}")
+    t |> success(find(text, "\n    note: why\n") >= 0, "the note's line")
+    t |> success(find(text, "\n    asr:a.wav 197.1 ms   pp512 120.0 +-3.5 tok/s   tg128 10.0 tok/s   tg128@2 10.0 tok/s\n    tg128@4 10.0 tok/s\n") >= 0,
+        "five rows by name, four to a line, a spread only where the row has one:\n{text}")
+    t |> success(find(text, "\n    p.card.json\n") >= 0, "the card's path last")
+    entry.note = ""
+    entry.run.threads = 0
+    let bare = card_entry_text(entry)
+    t |> success(find(bare, "note:") < 0 && find(bare, "das/vulkan/tuned\n") >= 0, "no note line and no lane count:\n{bare}")
+    var older = CardEntry(path = "o.card.json", tool = "lcpp_bench", box = "rizen", written = "2026-12-01T00:00:00", gguf = "q.gguf")
+    older.run.tests |> insert("pp512", BenchTest(tok_s = 100.0lf))
+    older.run.tests |> insert("tg128", BenchTest(tok_s = 0.0lf))
+    t |> equal(card_row_change("pp512", entry.run.tests, older.run.tests), "    pp512: 100.0 -> 120.0 tok/s   +20.0%")
+    t |> equal(card_row_change("tg128", entry.run.tests, older.run.tests), "    tg128: 0.0 -> 10.0 tok/s", "no rate before, no percent")
+    t |> equal(card_row_change("tg128@2", entry.run.tests, older.run.tests), "    tg128@2: 10.0 tok/s   (no row before)")
+    t |> equal(card_row_change("pp512", older.run.tests, entry.run.tests), "    pp512: 120.0 -> 100.0 tok/s   -16.7%", "a drop carries its own sign")
+    let diff = card_diff_text(entry, older)
+    t |> success(find(diff, "q.gguf  das/vulkan/tuned  on rizen\n    now    2026-12-12T06:15:00  \n    before 2026-12-01T00:00:00  \n") == 0, "the diff's head:\n{diff}")
+    t |> success(find(diff, "\n    pp512: 100.0 -> 120.0 tok/s   +20.0%\n") >= 0, "and a line a row")
+    delete entry
+    delete older
+}
+
+[test(description = "The cards a git status or a git log lists are the card paths alone, each once, a rename by its new name, a name git quotes without its quotes; the `git add` and the `git commit` name those cards alone; the commit's message counts them, names each box once and gives a line a card with its note")]
+def test_bench_history_commit(t : T?) {
+    let status = "?? rizen/2026-12/a.card.json\n M rizen/2026-12/b.card.json\n?? rizen/2026-12/notes.txt\nR  old.card.json -> zen2/2026-12/c.card.json\n"
+    var spaced <- cards_listed("?? \"rizen/2026-12/q 1.card.json\"\n", true)
+    t |> equal(length(spaced), 1, "a card whose model name holds a space is a card")
+    t |> equal(spaced[0], "rizen/2026-12/q 1.card.json", "as it is on disk, the quotes git adds gone")
+    delete spaced
+    var cards <- cards_listed(status, true)
+    t |> equal(length(cards), 3, "the text file is no card")
+    t |> equal(cards[0], "rizen/2026-12/a.card.json")
+    t |> equal(cards[1], "rizen/2026-12/b.card.json")
+    t |> equal(cards[2], "zen2/2026-12/c.card.json", "a rename by its new name")
+    var staging <- cards_add_argv(cards)
+    t |> equal(join(staging, " "), "add -A -- rizen/2026-12/a.card.json rizen/2026-12/b.card.json zen2/2026-12/c.card.json",
+        "the text file beside the cards is not staged")
+    delete staging
+    var committing <- cards_commit_argv("cards: 3", cards)
+    t |> equal(join(committing, " "), "commit -q -m cards: 3 -- rizen/2026-12/a.card.json rizen/2026-12/b.card.json zen2/2026-12/c.card.json",
+        "the commit takes the cards alone, whatever else is staged")
+    delete committing
+    var logged <- cards_listed("rizen/2026-12/a.card.json\n\nrizen/2026-12/a.card.json\nREADME.md\n", false)
+    t |> equal(length(logged), 1, "a card two commits touch is listed once")
+    var boxes <- card_boxes(cards)
+    t |> equal(length(boxes), 2)
+    t |> equal(boxes[0], "rizen")
+    t |> equal(boxes[1], "zen2")
+    let message = cards_commit_message(cards, ["why a", "", "why c"])
+    t |> equal(message, "cards: 3 from rizen, zen2\n\nrizen/2026-12/a.card.json: why a\nrizen/2026-12/b.card.json\nzen2/2026-12/c.card.json: why c")
+    delete cards
+    delete logged
+    delete boxes
 }

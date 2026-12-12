@@ -1,6 +1,7 @@
 options gen2
 options indenting = 4
 options no_unused_function_arguments = false
+options _dasllama_internal = true
 
 // The box tag names a records store (records/<box>.json), a tune manifest
 // (<box>.tune.json) and every per-box artifact - so it is DERIVED FROM HARDWARE, never
@@ -16,6 +17,7 @@ require strings
 require math
 require daslib/fio
 require daslib/strings_boost
+require dasllama/dasllama_env   // g_env_prof.box: the DASLLAMA_BOX override
 
 // the recorded fleet: CPU brand substring -> the store tag its records already carry
 def private box_from_cpu(cpu : string) : string {
@@ -260,6 +262,9 @@ def public derive_box_name(env_box : string) : string {
     g_box_cached = tag
     return tag
 }
+
+//! This box's tag: the one every per-box file name and record carries.
+def public box_name() : string => derive_box_name(g_env_prof.box)
 
 //! The per-box shared tune manifest (`DAS_TUNE_MANIFEST` target) of the box `env_box` names: ONE tune per box, so every
 //! process on it - a rig cell, a test child - stamps the same winners and their .dlim image identities agree. Gitignored

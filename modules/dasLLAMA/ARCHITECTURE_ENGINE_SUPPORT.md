@@ -10,7 +10,7 @@ anchor.
 - **`dasllama_prefix.das`** - the prefix/page cache for evaluated token history.
 - **`dasllama_env.das`** - the `[EnvConfig]` knob declarations, loaded once into the `g_env_*`
   globals, the walks over the declared knobs (`registered_env_names`, `env_set_knobs`), and the
-  paths derived from them: the per-user `~/.dasllama` directory and the config lookup the server,
+  paths derived from them: the user's home, the per-user `~/.dasllama` directory, the bench history root (`ARCHITECTURE_MEASUREMENT.md#bench-cards`) and the config lookup the server,
   its CLI and the exchange share; and a predicate over a knob's values the test runner shares with the engine.
 - **`dasllama_fat_start.das`** - a fat exe's first start: the runtime-section snapshot the tuner's
   kernel half also writes, the Metal twin crown race and the three homes' short-window knee races
@@ -58,7 +58,7 @@ anchor.
 - **`performance/box_ident.das`** - the hardware-keyed box tag: the fleet table maps every
   recorded box's CPU brand to its store tag (the M3 row is an EXACT match so bigger M3s slug),
   the `DASLLAMA_BOX` override wins, and unknown hardware slugs from the brand - never another
-  box's store. `profile_common.das`'s `box_name()` and `tests/run.das`'s manifest pick both resolve through it.
+  box's store. `box_name()` - this box's tag, the override read - lives here, and `tests/run.das`'s manifest pick resolves through the same table.
   It is also the one home of the engine-free box probes the bench's hardware identity and the
   server's hardware line and checkpoint budget share: the CPU brand, the RAM (a cgroup limit capping
   it on Linux), the WMI query `wmi_lines` (wmic where the box ships it, Get-CimInstance where a clean

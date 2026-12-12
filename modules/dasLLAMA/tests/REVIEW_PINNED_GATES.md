@@ -101,9 +101,16 @@ measured on. This file's part of the pinned set, one entry a bullet, each with w
   llama-batched-bench table parse - which cell at which `npl`, 0 on every refusal; the batched reference row's command
   line - the engine's extra flags follow `-npl N -fa on`, and a run that prints no row names why and reads 0; the
   audio outlier rule and the recorder's void pass (`audio_outlier_clips`, `void_outlier_clips`); the `void_clips` and
-  `held` annotations reaching only the run they select; and the committed stores' batched receipts - the cpu legs' das
+  `held` annotations reaching only the run they select; the committed stores' batched receipts - the cpu legs' das
   child at `--npl-plen 128 --npl-reps 3` and reference at `-npp 128`, `--no-op-offload` on the stock cpu arm alone,
-  every GPU leg's reference at `-npp 512` with neither cpu-only flag.
+  every GPU leg's reference at `-npp 512` with neither cpu-only flag; and the bench card
+  (`../performance/bench_cards.das`, `../harness/_bench_history.das`: the file a finished bench run writes under the
+  history folder) - its name and path, its typed read-back, the note edit that leaves the records' bytes and refuses
+  a text with no note line or with its records ahead of the note, a write that never overwrites a card and writes
+  none with no root or an unwritable one, the history's listing newest first past dot folders and non-card files,
+  with its word match and the run before a run (same tool, box, model, engine, backend and flavor), the history
+  root - the knob's folder, else `.bench-history` under the home where it exists, else none -, the lookup's text for
+  a run and for a diff, and the cards a git listing names with their `git add` and their commit message.
 - `_scheduler_cells.das`'s `test_scheduler_media_splice` cell (on `test_gpu_resident_llama.das`'s SmolLM2 block) must
   hold a media span's text and rows as one prefill call, and a body cut at the chunk taking the rest a chunk a call;
   on a paged scheduler, the prefix cache matching across a span by its rows' content - the text ahead of a new span

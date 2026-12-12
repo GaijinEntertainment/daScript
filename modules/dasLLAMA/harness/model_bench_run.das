@@ -11,7 +11,7 @@ options _dasllama_internal = true
 //       [--llama-server <llama-server binary>] [--server-arg <argument> ... [--server-engine <name>]] [--gpu vulkan]
 //       [--models-dir <dir>] [--out-dir <dir>] [--port 8911] [--config <json>] [--quick]
 //       [--max-length N] [--cell-seconds S] [--reps N] [--wide] [--boot-seconds 900] [--report]
-//       [--behind] [--slot-dir <dir>] [--compile-threads N]
+//       [--behind] [--slot-dir <dir>] [--compile-threads N] [--note <text>] [--history-dir <dir>]
 //
 // The server runs from `--server-tree` (default: this tree) with that tree's own binary, so the bench of one tree can
 // read the server of another. A model's server flags are its config entry's `server` object; the environment the
@@ -38,6 +38,8 @@ options _dasllama_internal = true
 // each with room for the longest width prompt - and the bench's `--wide` rows (8, 16, 32 streams at once).
 // Exit 1 when a model's server did not serve, its bench reported a refusal, or its card could not be written.
 
+require ../performance/bench_cards.das   // write_bench_card: the card's copy in the bench history folder
+require dasllama/dasllama_env   // bench_history_root
 require ../performance/profile_common.das   // BenchModel / BenchRun, gather_hardware, file_identity, bench_env_line, git_commit_at
 require dashv/dashv_boost   // GET / POST: the server's model list and its shutdown
 require daslib/clargs
@@ -104,6 +106,13 @@ struct RunnerArgs {
 
     @clarg_doc = "Pass --reps to the bench"
     reps : int
+
+    @clarg_doc = "A note stored in each model's card in the bench history folder (DASLLAMA_BENCH_HISTORY)"
+    note : string
+
+    @clarg_name = "history-dir"
+    @clarg_doc = "The bench history folder this run's cards go to, in place of DASLLAMA_BENCH_HISTORY and ~/.bench-history"
+    history_dir : string
 
     @clarg_name = "run-id"
     @clarg_doc = "Pass --run-id to the bench: the same prompts as an earlier run under that id"
@@ -265,9 +274,10 @@ def server_of(args : RunnerArgs; gguf : string; port : int; plan : ServerPlan; e
 //! which `ArmPlan` side the flags' server reads
 def reference_side(args : RunnerArgs) : bool => !empty(args.llama_server) && empty(args.server_arg)
 
-//! the model's card: one run of a ladder record, the bench's rows as its tests
-def write_card(path, gguf, gpu : string; server : CardServer; hardware : HardwareInfo; res : RunOut) : bool {
-    var run <- BenchRun(engine = server.engine, backend = gpu, flavor = server.flavor, box = box_name(),
+//! the model's card: one run of a ladder record, the bench's rows as its tests; kept under `history` too
+def write_card(path, gguf, gpu, note, history : string; server : CardServer; hardware : HardwareInfo; res : RunOut) : bool {
+    let box = box_name()
+    var run <- BenchRun(engine = server.engine, backend = gpu, flavor = server.flavor, box = box,
         date = format_time(get_clock(), "%Y-%m-%d"), cmd = "{server.line} ; {res.bench.cmd}", hardware = hardware,
         sha = server.sha, version = server.versioned ? das_version() : "", env = bench_env_line())
     for (name, row in keys(res.tests), values(res.tests)) {
@@ -279,6 +289,10 @@ def write_card(path, gguf, gpu : string; server : CardServer; hardware : Hardwar
     var models : array<BenchModel>
     models |> emplace(model)
     let wrote = write_bench_records(path, models)
+    let history_card = wrote ? write_bench_card(history, box, "model_bench", gguf, note, sprint_json(models, true)) : ""
+    if (!empty(history_card)) {
+        print("{bench_card_line(history_card)}\n")
+    }
     delete models
     return wrote
 }
@@ -683,7 +697,8 @@ def run_model(args : RunnerArgs; var config : BenchConfig; entry : string; s : S
         delete whole
     }
     let stem = path_join(out_dir, reference_side(args) ? "{entry}.ref" : entry)
-    let carded = !empty(all.tests) && write_card("{stem}.card.json", gguf, empty(args.gpu) ? "vulkan" : args.gpu, card, hardware, all)
+    let history = empty(args.history_dir) ? bench_history_root() : args.history_dir
+    let carded = !empty(all.tests) && write_card("{stem}.card.json", gguf, empty(args.gpu) ? "vulkan" : args.gpu, args.note, history, card, hardware, all)
     let eyes_alone = args.only == "eyeball"   // no timed row to card: the eyeball's verdicts are the run
     let card_note = carded ? "card {stem}.card.json" : (eyes_alone ? "no card - the eyeball alone" : "NO card written")
     print("model_bench_run: {entry}: {length(all.eyeball)} eyeball replies, {length(all.tests)} row(s) over {length(s.arms)} arm(s), {length(all.refused)} refused, {card_note}\n")
