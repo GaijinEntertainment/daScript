@@ -133,5 +133,11 @@ combine's launch then a scatter of a thread a stream element read it four times 
 streams' bits the same; with no slots it is the plain scatter on the same quarter of the workgroups. Not every launch
 between two kernels is a cost: after the re-lay of the recurrent step's rows into the rows leaf's feed the out
 projection takes 9.2 us, and straight after the step - its feed written by the step itself - it takes 16.6, more than
-the re-lay and the projection together (measured; the cause is not established). `DASLLAMA_CUDA_ALT` bits 18 to 27 put the older
+the re-lay and the projection together (measured; the cause is not established). A routed layer's router
+runs on the f16 product (`TokRouterMmaCuT`): sixteen weight rows a workgroup against the step's sixteen token rows, the
+weight words the plane's own f16 pairs, four k steps' words loaded ahead of their products - 5.9 us alone on a 188-SM card
+where the scalar stamp takes 9.2, and 7.9 against 9.4 in the step; eight subgroups a workgroup lead four, sixteen and
+thirty-two. The indexer's projection stays on the scalar stamp: beside the q/k/v projection it ends no sooner on the
+product, and the scalar stamp reads its token rows whole. The token step's indexer store, pool and query prep are one
+launch over rows of distinct regions (`QsaPrepCuT`). `DASLLAMA_CUDA_ALT` bits 18 to 29 put the older
 shapes back.

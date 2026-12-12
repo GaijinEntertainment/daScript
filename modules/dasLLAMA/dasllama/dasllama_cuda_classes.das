@@ -62,7 +62,7 @@ let CUD_ALT_QSA_SCORE_MMA = 33554432l   //! `cuda_alt` bit 25: the token step sc
 let CUD_ALT_QSA_SELECT_WIDE = 67108864l   //! `cuda_alt` bit 26: the token step's selection runs 1,024 threads a row and writes the pick lists (`QsaSelectWideCuT`), in place of a 256-thread stamp and a list launch
 let CUD_ALT_HC_COMB_SLOTS = 134217728l   //! `cuda_alt` bit 27: a device routed layer's scatter sums its slots itself (`HcCombSlotsCuT`), in place of the routed combine's launch then the scatter's
 let CUD_ALT_QSA_PREP = 268435456l   //! `cuda_alt` bit 28: the token step's indexer store, pool and query prep are one launch (`QsaPrepCuT`), in place of three
-let CUD_ALT_TOK_ROUTER_MMA = 536870912l   //! `cuda_alt` bit 29: the token step's router and indexer projection run on the f16 product (`TokRouterMmaCuT`), in place of `TokRouterCuT`'s scalar sums
+let CUD_ALT_TOK_ROUTER_MMA = 536870912l   //! `cuda_alt` bit 29: a routed layer's token router runs on the f16 product (`TokRouterMmaCuT`), in place of `TokRouterCuT`'s scalar sums
 let CUD_ALT_DN_STEP_WIDE = 131072l   //! `cuda_alt` bit 17: the recurrent step reading a half state eight elements a load (`crd_enc_dn_step`)
 
 //! whether the alternate shape `bit` of `cuda_alt` is asked
@@ -8515,7 +8515,7 @@ def tok_router_mma_takes(pc : GkRouterArgs) : bool => cud_alt(CUD_ALT_TOK_ROUTER
 //! the token router's launch over the planes [w, x, logits]: the f16 product where it serves, else `TokRouterCuT` on the stamp
 //! of `half` and of the rows' block size
 def tok_router_enc(half : bool; var s : void?; bufs : uint64 const[3]; var pc : GkRouterArgs; ne : int64) {
-    if (tok_router_mma_takes(pc)) {   // the f16 product: the token rows rounded to halves, as the half stamps round them
+    if (half && tok_router_mma_takes(pc)) {   // the f16 product rounds the token rows to halves, as the half stamps do: the indexer's projection, which reads them whole, stays on `TokRouterCuT` - beside the q/k/v projection it ends no sooner on the product
         enc_tok_router_mma_cls(s, bufs, pc, int64((pc.ne + TOK_ROUTER_MMA_ROWS - 1u) / TOK_ROUTER_MMA_ROWS))
         return
     }
