@@ -415,15 +415,21 @@ namespace das {
         }
     };
 
-    // save ( obj, block<(bytesAt)> )
+    static TypeInfo hashed_by_stripped_name ( const TypeInfo * info, const char * strippedTypeName ) {
+        TypeInfo hashed = *info;
+        hashed.hash = hash_blockz64((const uint8_t *)strippedTypeName);
+        return hashed;
+    }
+
+    // save ( obj, strippedTypeName, block<(data:array<uint8>#)> )
     vec4f _builtin_binary_save ( Context & context, SimNode_CallBase * call, vec4f * args ) {
         bool ok = false;
         {
             BinDataSerialize writer(context, &call->debugInfo);
-            Block * block = cast<Block *>::to(args[1]);
-            auto info = call->types[0];
+            Block * block = cast<Block *>::to(args[2]);
+            TypeInfo info = hashed_by_stripped_name(call->types[0], cast<char *>::to(args[1]));
             ok = context.runWithCatch([&]() {
-                writer.walk(args[0], info);
+                writer.walk(args[0], &info);
                 writer.close();
                 Array borrowedBytesView;
                 array_mark_locked(borrowedBytesView, writer.bytesAt, writer.bytesWritten);
@@ -451,8 +457,9 @@ namespace das {
     }
 
     vec4f _builtin_binary_load ( Context & context, SimNode_CallBase * call, vec4f * args ) {
-        Array * ba = cast<Array *>::to(args[1]);
-        _builtin_binary_load(context, &call->debugInfo, call->types[0], ba->data, ba->size, cast<char *>::to(args[0]));
+        Array * ba = cast<Array *>::to(args[2]);
+        TypeInfo info = hashed_by_stripped_name(call->types[0], cast<char *>::to(args[1]));
+        _builtin_binary_load(context, &call->debugInfo, &info, ba->data, ba->size, cast<char *>::to(args[0]));
         return v_zero();
     }
 

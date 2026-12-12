@@ -346,3 +346,116 @@ def test_byte_save_failure_cleanup(t : T?) {
     t |> equal(invoked, false)
     t |> equal(after, before, "failed serialization must release its temporary byte buffer")
 }
+
+struct WireRecord {
+    tag : int
+    values : array<int>
+}
+
+def private saved_through_const(obj) : array<uint8> {
+    var bytes : array<uint8>
+    binary_save(obj) $(data) {
+        bytes := data
+    }
+    return <- bytes
+}
+
+def private loads_through_var(var obj; bytes : array<uint8>) : bool {
+    try {
+        binary_load(obj, bytes)
+        return true
+    } recover {
+    }
+    return false
+}
+
+[test(description = "a top-level array, fixed array, array of structs, array of arrays, matrix and byte array each load back with the length and the elements binary_save was given")]
+def test_top_level_containers_round_trip(t : T?) {
+    let ints <- [for (i in range(64)); i * 3]
+    var ints_back : array<int>
+    binary_save(ints) $(data) {
+        binary_load(ints_back, data)
+    }
+    t |> equal(ints_back, ints, "an array of ints")
+    let fixed = fixed_array(4, 5, 6, 7)
+    var fixed_back : int[4]
+    binary_save(fixed) $(data) {
+        binary_load(fixed_back, data)
+    }
+    var same_fixed = true
+    for (back, saved in fixed_back, fixed) {
+        same_fixed = same_fixed && back == saved
+    }
+    t |> success(same_fixed, "a fixed array")
+    let records <- [WireRecord(tag = 1, values <- [1, 2]), WireRecord(tag = 2, values <- [3])]
+    var records_back : array<WireRecord>
+    binary_save(records) $(data) {
+        binary_load(records_back, data)
+    }
+    t |> equal(length(records_back), 2, "an array of structs: its length")
+    t |> success(records_back[0].tag == 1 && records_back[1].tag == 2, "its structs' scalar fields")
+    t |> equal(records_back[0].values, records[0].values, "the first struct's array")
+    t |> equal(records_back[1].values, records[1].values, "the second struct's array")
+    let nested <- [[1, 2], [3]]
+    var nested_back : array<array<int>>
+    binary_save(nested) $(data) {
+        binary_load(nested_back, data)
+    }
+    t |> equal(length(nested_back), 2, "an array of arrays: its length")
+    t |> equal(nested_back[0], nested[0], "its first array")
+    t |> equal(nested_back[1], nested[1], "its second array")
+    var matrix : float3x4
+    matrix[1] = float3(1., 2., 3.)
+    matrix[3] = float3(7., 8., 9.)
+    var matrix_back : float3x4
+    binary_save(matrix) $(data) {
+        binary_load(matrix_back, data)
+    }
+    var same_matrix = true
+    for (row in range(4)) {
+        same_matrix = same_matrix && matrix_back[row] == matrix[row]
+    }
+    t |> success(same_matrix, "a matrix")
+    let raw <- [for (i in range(8)); uint8(i * 31)]
+    var raw_back : array<uint8>
+    binary_save(raw) $(data) {
+        binary_load(raw_back, data)
+    }
+    t |> equal(raw_back, raw, "an array of bytes")
+}
+
+[test(description = "an int array saved through a generic's const parameter loads into a local, one saved from a local loads through a generic's var parameter, and a fixed array goes from const parameter to var parameter")]
+def test_round_trip_across_call_paths(t : T?) {
+    let ints <- [for (i in range(5)); i]
+    let through_const <- saved_through_const(ints)
+    var ints_back : array<int>
+    binary_load(ints_back, through_const)
+    t |> equal(ints_back, ints, "saved through a const parameter, loaded into a local")
+    var local_bytes : array<uint8>
+    binary_save(ints) $(data) {
+        local_bytes := data
+    }
+    var ints_through_var : array<int>
+    let loaded = loads_through_var(ints_through_var, local_bytes)
+    t |> success(loaded, "saved from a local, loaded through a var parameter")
+    t |> equal(ints_through_var, ints, "and the elements are the saved ones")
+    let fixed = fixed_array(4, 5, 6, 7)
+    let fixed_bytes <- saved_through_const(fixed)
+    var fixed_back : int[4]
+    let fixed_loaded = loads_through_var(fixed_back, fixed_bytes)
+    t |> success(fixed_loaded, "a fixed array, const parameter to var parameter")
+    t |> success(fixed_back[0] == 4 && fixed_back[3] == 7, "with its first and last element")
+}
+
+[test(description = "the top-level type is still checked: ints do not load as floats, and a fixed array does not load at another length")]
+def test_top_level_type_is_checked(t : T?) {
+    let ints <- [for (i in range(5)); i]
+    let int_bytes <- saved_through_const(ints)
+    var floats : array<float>
+    let as_floats = loads_through_var(floats, int_bytes)
+    t |> success(!as_floats, "an array of ints is not an array of floats")
+    let fixed = fixed_array(4, 5, 6, 7)
+    let fixed_bytes <- saved_through_const(fixed)
+    var shorter : int[3]
+    t |> success(!loads_through_var(shorter, fixed_bytes), "int[4] is not int[3]")
+}
