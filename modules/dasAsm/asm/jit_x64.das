@@ -6258,9 +6258,11 @@ def private lay_unwind(var prog : JitProgram) : tuple<at : int; records : int> {
 //! makes the blob executable and points every compiled function of
 //! `ctx` at its code. A called function that the program's string
 //! constants, each ended with a zero byte: the plain ones once each,
-//! then those with a zero byte inside them
+//! then those with a zero byte inside them. Each starts on an 8-byte
+//! boundary: the runtime's hash reads a string two bytes at a time
 def private lay_texts(var prog : JitProgram) {
     for (text, l in keys(prog.texts), values(prog.texts)) {
+        prog.a |> align(8, false)
         prog |> note(MapKind.text, escape(slice(text, 0, min(length(text), 48))))
         prog.a |> bind(l)
         for (ch in text) {
@@ -6270,6 +6272,7 @@ def private lay_texts(var prog : JitProgram) {
     }
     prog.texts |> clear()
     for (kept in prog.text_bytes) {
+        prog.a |> align(8, false)
         prog |> note(MapKind.text, "bytes")
         prog.a |> bind(kept.target)
         for (b in kept.bytes) {
@@ -6317,6 +6320,7 @@ def jit_install(var prog : JitProgram; var ctx : Context) : NativeCode {
     }
     prog.wide |> clear()
     for (t in prog.tables) {
+        prog.a |> align(8, false)
         prog |> note(MapKind.wide, "")
         prog.a |> bind(t.target)
         for (i in range(t.count)) {
