@@ -60,6 +60,7 @@ let CUD_ALT_ATTN_STEP_SPLIT = 8388608l   //! `cuda_alt` bit 23: a step of severa
 let CUD_ALT_QSA_POOL_F8 = 16777216l   //! `cuda_alt` bit 24: the indexer's pooled keys are FP8 E4M3 (a plain cast), bytes for the token step's scores beside halves of the same values (`crd_qsa_pool_enc`)
 let CUD_ALT_QSA_SCORE_MMA = 33554432l   //! `cuda_alt` bit 25: the token step scores its FP8 pooled keys on the f16 product (`QsaScoreMmaCuT`), in place of a scalar sum a query head
 let CUD_ALT_QSA_SELECT_WIDE = 67108864l   //! `cuda_alt` bit 26: the token step's selection runs 1,024 threads a row and writes the pick lists (`QsaSelectWideCuT`), in place of a 256-thread stamp and a list launch
+let CUD_ALT_HC_COMB_SLOTS = 134217728l   //! `cuda_alt` bit 27: a device routed layer's scatter sums its slots itself (`HcCombSlotsCuT`), in place of the routed combine's launch then the scatter's
 let CUD_ALT_DN_STEP_WIDE = 131072l   //! `cuda_alt` bit 17: the recurrent step reading a half state eight elements a load (`crd_enc_dn_step`)
 
 //! whether the alternate shape `bit` of `cuda_alt` is asked
@@ -9573,6 +9574,79 @@ class CuHcCombine : GkHcCombine {
     [cuda_kernel(local_size_x = 256, name = "hc_comb_cls_cuda")]
     def run {
         hc_combine_body()
+    }
+}
+
+struct HcCombSlotsArgs {
+    dim : uint       //! a stream's width
+    hc : uint        //! the residual streams
+    k : uint         //! the slots a row; 0 = no routed sum, the block output row alone is scattered
+    rows : uint
+    sh_on : uint     //! the shared expert's row joins the routed sum at its gate
+    gated : uint     //! ... the gate: the sigmoid of the router logit at the row's last column (0 = the shared row at unit weight)
+    lstride : uint   //! the logits row stride (elements)
+}
+
+//! a routed layer's scatter with the routed combine inside it, on a step whose experts all ride the device: a thread a
+//! (row, element) sums the row's k slots' down rows under their weights - `GkMoeCombine`'s sum off the window, four loads in
+//! flight, the slot map the identity - adds the shared expert's row at its gate, and lands the sum in every stream under the
+//! stream's scatter weight. `GkMoeCombine` then `GkHcCombine` to the bit, as one launch over a quarter of the scatter's
+//! workgroups: the sum is taken once an element, where the scatter reads it once a stream. With no slots it is the plain
+//! scatter of a block output row on the same quarter of the workgroups
+[ |> template_struct_instance]
+class template HcCombSlotsCuT {
+    @ssbo @binding = 0 @role = "readwrite" res : array<float>   //! the wide residual [rows x hc x dim], updated in place
+    @ssbo @binding = 1 @role = "read" outr : array<float>       //! the shared expert's rows [rows x dim]
+    @ssbo @binding = 2 @role = "read" inj : array<float>        //! the site's hc scatter logits [rows x hc]
+    @ssbo @binding = 3 @role = "read" slot_w : array<float>     //! the slots' routing weights [rows x k]
+    @ssbo @binding = 4 @role = "read" down_rows : array<float>  //! the slots' down rows [rows x k x dim]
+    @ssbo @binding = 5 @role = "read" logits : array<float>     //! the router logits rows, read under `gated`
+    @kargs pa : HcCombSlotsArgs
+
+    def hc_comb_slots_body {
+        let g = gl_GlobalInvocationID.x
+        if (g < pa.rows * pa.dim) {
+            let r = g / pa.dim
+            let i = g - r * pa.dim
+            let n = pa.dim
+            let wb = r * pa.k
+            var acc = 0.0
+            var j = 0u
+            while (j + 4u <= pa.k) {
+                let d0 = down_rows[(wb + j) * n + i]
+                let d1 = down_rows[(wb + j + 1u) * n + i]
+                let d2 = down_rows[(wb + j + 2u) * n + i]
+                let d3 = down_rows[(wb + j + 3u) * n + i]
+                acc += slot_w[wb + j] * d0
+                acc += slot_w[wb + j + 1u] * d1
+                acc += slot_w[wb + j + 2u] * d2
+                acc += slot_w[wb + j + 3u] * d3
+                j += 4u
+            }
+            while (j < pa.k) {
+                acc += slot_w[wb + j] * down_rows[(wb + j) * n + i]
+                j++
+            }
+            var v = outr[r * n + i]   // no slots: the block output row as it stands (a head's, a dense FFN's)
+            if (pa.k != 0u) {
+                let gt = pa.gated != 0u ? sigmoid_f32(logits[r * pa.lstride + pa.lstride - 1u]) : 1.0
+                v = acc + (pa.sh_on != 0u ? v * gt : 0.0)
+            }
+            var c = 0u
+            while (c < pa.hc) {
+                let w = 2.0 / (1.0 + exp(-inj[r * pa.hc + c] / float(pa.hc)))
+                res[(r * pa.hc + c) * n + i] += v * w
+                c++
+            }
+        }
+    }
+}
+
+[cuda_dispatch(name = "hc_comb_slots_cls", grid = "wgs", params = "wgs : int64")]
+class CuHcCombSlots : HcCombSlotsCuT {
+    [cuda_kernel(local_size_x = 256, name = "hc_comb_slots_cls_cuda")]
+    def run {
+        hc_comb_slots_body()
     }
 }
 

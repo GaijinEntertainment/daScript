@@ -5389,3 +5389,71 @@ def test_cud_qsa_pool_f8(t0 : T?) {
         t |> equal(stray, 0, "a block no row completed stays unwritten in both stamps' planes")
     }
 }
+
+[test(description = "A device routed layer's scatter with the routed combine inside it (`hc_comb_slots_cls`) leaves the streams as the routed combine (`combine_wide_cls`) then the scatter (`hc_comb_cls`) leave them, bit for bit: four streams of 512, eight slots a row, sixteen rows and three, the shared expert's row at its gate, at unit weight, and absent. With no slots it leaves them as the plain scatter of a block output row does.")]
+def test_cud_hc_comb_slots(t0 : T?) {
+    t0 |> run("hc_comb_slots == combine_wide then hc_comb, the streams' bits") <| @(t : T?) {
+        if (!(ensure_combine_wide_cls() && ensure_hc_comb_cls() && ensure_hc_comb_slots_cls())) {
+            t |> skip("no CUDA device with NVRTC")
+            return
+        }
+        var s = g_cud.stream
+        let dim = 512
+        let hc = 4
+        let k = 8
+        let lstride = 257   // the router's logits a row: the experts', then the shared expert's gate logit
+        for (rows in fixed_array(16, 3)) {
+            var inscope res0 <- hash_fill(rows * hc * dim, 11u, 1000u, 500.0, 1.0)
+            var inscope outr <- hash_fill(rows * dim, 23u, 1000u, 500.0, 1.0)
+            var inscope inj <- hash_fill(rows * hc, 37u, 1000u, 500.0, 2.0)
+            var inscope sw <- hash_fill(rows * k, 41u, 1000u, 500.0, 0.25)
+            var inscope down <- hash_fill(rows * k * dim, 53u, 1000u, 500.0, 1.0)
+            var inscope logits <- hash_fill(rows * lstride, 67u, 1000u, 500.0, 3.0)
+            var inscope ramp <- [for (i in range(rows * k)); uint(i)]
+            let dout = buf_upload(outr, s)
+            let dinj = buf_upload(inj, s)
+            let dw = buf_upload(sw, s)
+            let ddown = buf_upload(down, s)
+            let dlog = buf_upload(logits, s)
+            let dramp = buf_upload(ramp, s)
+            for (arm in range(3)) {   // the shared row at its gate, at unit weight, absent
+                let sh_on = arm < 2 ? 1u : 0u
+                let gated = arm == 0 ? 1u : 0u
+                let dacc = buf_fill(rows * dim, Y_SENTINEL, s)
+                let dres_two = buf_upload(res0, s)
+                var pcc = GkMoeCombArgs(n = uint(dim), k = uint(k), r0 = 0u, r1 = uint(rows * k))
+                enc_combine_wide_cls(s, fixed_array(dacc, dramp, dw, ddown), pcc, int64(rows))
+                var pch = GkHcCombArgs(dim = uint(dim), hc = uint(hc), moe_on = 1u, sh_on = sh_on, gated = gated, rows = uint(rows), row0 = 0u, lstride = uint(lstride))
+                enc_hc_comb_cls(s, fixed_array(dres_two, dout, dinj, dacc, dlog), pch, int64((rows * hc * dim + 255) / 256))
+                t |> success(cud_sync(), "combine_wide then hc_comb, {rows} rows, arm {arm}: the launches complete ({cuda_last_error()})")
+                var inscope want <- buf_download(dres_two, rows * hc * dim, type<uint>)
+                let dres_one = buf_upload(res0, s)
+                var pcs = HcCombSlotsArgs(dim = uint(dim), hc = uint(hc), k = uint(k), rows = uint(rows), sh_on = sh_on, gated = gated, lstride = uint(lstride))
+                enc_hc_comb_slots_cls(s, fixed_array(dres_one, dout, dinj, dw, ddown, dlog), pcs, int64((rows * dim + 255) / 256))
+                t |> success(cud_sync(), "hc_comb_slots, {rows} rows, arm {arm}: the launch completes ({cuda_last_error()})")
+                var inscope got <- buf_download(dres_one, rows * hc * dim, type<uint>)
+                let off = length([for (i in range(rows * hc * dim)); i; where got[i] != want[i]])
+                t |> equal(off, 0, "hc_comb_slots, {rows} rows, arm {arm}: {off} stream elements differ from the two launches'")
+                let moved = length([for (i in range(rows * hc * dim)); i; where got[i] != float_bits_to_uint(res0[i])])
+                t |> success(moved > rows * hc * dim / 2, "hc_comb_slots, {rows} rows, arm {arm}: the scatter moves the streams ({moved} elements)")
+                for (b in fixed_array(dacc, dres_two, dres_one)) {
+                    cuda_mem_free(b)
+                }
+            }
+            let dres_plain = buf_upload(res0, s)   // no slots: the plain scatter of the block output row
+            var pcp = GkHcCombArgs(dim = uint(dim), hc = uint(hc), rows = uint(rows), row0 = 0u)
+            enc_hc_comb_cls(s, fixed_array(dres_plain, dout, dinj, dlog, dlog), pcp, int64((rows * hc * dim + 255) / 256))
+            let dres_none = buf_upload(res0, s)
+            var pcn = HcCombSlotsArgs(dim = uint(dim), hc = uint(hc), k = 0u, rows = uint(rows))
+            enc_hc_comb_slots_cls(s, fixed_array(dres_none, dout, dinj, dw, ddown, dlog), pcn, int64((rows * dim + 255) / 256))
+            t |> success(cud_sync(), "the plain scatter and hc_comb_slots with no slots, {rows} rows: the launches complete ({cuda_last_error()})")
+            var inscope want_plain <- buf_download(dres_plain, rows * hc * dim, type<uint>)
+            var inscope got_plain <- buf_download(dres_none, rows * hc * dim, type<uint>)
+            let poff = length([for (i in range(rows * hc * dim)); i; where got_plain[i] != want_plain[i]])
+            t |> equal(poff, 0, "hc_comb_slots with no slots, {rows} rows: {poff} stream elements differ from the plain scatter's")
+            for (b in fixed_array(dout, dinj, dw, ddown, dlog, dramp, dres_plain, dres_none)) {
+                cuda_mem_free(b)
+            }
+        }
+    }
+}

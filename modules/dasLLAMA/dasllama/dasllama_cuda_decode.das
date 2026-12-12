@@ -3009,7 +3009,7 @@ def private crd_moe_slot_rows(r : CudRdec; var s : void?; L : CudLayer; nrows : 
 //! rows: the picks and the picked experts' rows on the device, every row's k slot rows under their weights into the routed sum's
 //! rows - the rows a host layer's sum lands in, which the FFN seam's scatter reads - then the shared expert's dense tail into ffnout
 [arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command"), arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#cuda-shared-side")]
-def private crd_hc_routed(r : CudRdec; var s : void?; L : CudLayer; nrows : int64) {
+def private crd_hc_routed(r : CudRdec; var s : void?; L : CudLayer; nrows : int64; fold : bool = false) {
     verify(!L.moe_g4 && nrows * r.k <= RDEC_ROUTED_SLOTS, "cud decode: the hyper-connection chain's device routed block serves a plain routed layer's rows within the routed slots")
     if (L.b1 < 0l) {   // no shared expert fed the stored normed row: the experts' feed is the first
         crd_rq_rows(s, L.fe1, r.xb, r.xq, r.xs, r.dim * nrows)
@@ -3023,7 +3023,8 @@ def private crd_hc_routed(r : CudRdec; var s : void?; L : CudLayer; nrows : int6
     let feed = crd_moe_picks(r, s, L, nrows)
     crd_moe_slot_rows(r, s, L, nrows, feed.xq, feed.xs)
     var pcc = GkMoeCombArgs(n = uint(r.dim), k = uint(r.k), r0 = 0u, r1 = uint(nrows * r.k))
-    if (cud_alt(CUD_ALT_COMBINE_WIDE)) {
+    if (fold) {   // the seam's scatter sums the slots itself (`crd_hc_scatter_slots`)
+    } elif (cud_alt(CUD_ALT_COMBINE_WIDE)) {
         enc_combine_wide_cls(s, fixed_array(r.hacc_dev, r.moe_ident, r.moe_w, r.edown), pcc, nrows)
     } else {
         enc_combine_cls(s, fixed_array(r.hacc_dev, r.moe_ident, r.moe_w, r.edown), pcc, nrows)
@@ -3739,17 +3740,34 @@ def private crd_hc_mix(r : CudRdec; var s : void?; site, nrows : int64; head : b
     enc_hc_mix_cls(s, fixed_array(r.hcxn, r.hcgate, r.xb), pcm, (dim * nrows + 255l) / 256l)
 }
 
+//! whether a device routed layer's FFN seam folds the routed combine into its scatter
+def private crd_hc_comb_slots_on : bool => cud_alt(CUD_ALT_HC_COMB_SLOTS) && cud_alt(CUD_ALT_COMBINE_WIDE) && ensure_hc_comb_slots_cls()
+
 //! the block output scattered into the streams: the wo rows after a head, after the FFN the shared expert's rows - on a routed
 //! layer the host's routed sums in `hacc_dev` plus the shared rows at their gate
 [arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command")]
 def private crd_hc_scatter(r : CudRdec; var s : void?; L : CudLayer; ffn : bool; nrows : int64) {
     let hcd = r.hc_n * r.dim
     let moe = ffn && L.moe
+    if (!moe && crd_hc_comb_slots_on()) {   // a thread a row element over the streams: a quarter of the workgroups
+        var pcs = HcCombSlotsArgs(dim = uint(r.dim), hc = uint(r.hc_n), k = 0u, rows = uint(nrows))
+        enc_hc_comb_slots_cls(s, fixed_array(r.hcres, ffn ? r.ffnout : r.xb2, r.hcinj, r.dummy, r.dummy, r.dummy), pcs, (r.dim * nrows + 255l) / 256l)
+        return
+    }
     var pcc = GkHcCombArgs(dim = uint(r.dim), hc = uint(r.hc_n), moe_on = moe ? 1u : 0u, sh_on = (moe && L.b1 >= 0l) ? 1u : 0u,
         gated = (moe && r.sh_gated) ? 1u : 0u, rows = uint(nrows), row0 = 0u, lstride = uint(r.ner))
     let bufs = (ffn ? fixed_array(r.hcres, r.ffnout, r.hcinj, moe ? r.hacc_dev : r.dummy, moe ? r.moe_dlog : r.dummy)
         : fixed_array(r.hcres, r.xb2, r.hcinj, r.dummy, r.dummy))
     enc_hc_comb_cls(s, bufs, pcc, (hcd * nrows + 255l) / 256l)
+}
+
+//! a device routed layer's block output scattered into the streams off the slots' down rows: the routed combine and the
+//! scatter as one launch
+[arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-token-command")]
+def private crd_hc_scatter_slots(r : CudRdec; var s : void?; L : CudLayer; nrows : int64) {
+    var pcs = HcCombSlotsArgs(dim = uint(r.dim), hc = uint(r.hc_n), k = uint(r.k), rows = uint(nrows), sh_on = L.b1 >= 0l ? 1u : 0u,
+        gated = r.sh_gated ? 1u : 0u, lstride = uint(r.ner))
+    enc_hc_comb_slots_cls(s, fixed_array(r.hcres, r.ffnout, r.hcinj, r.moe_w, r.edown, r.moe_dlog), pcs, (r.dim * nrows + 255l) / 256l)
 }
 
 //! the side rows of `nrows` rows' ctx words gathered on the card, on the table's stamp
@@ -3924,6 +3942,9 @@ def private crd_hc_chain(var r : CudRdec; seg, nrows : int64; logits_on, gathere
         }
         if (L.moe && L.experts_host) {
             crd_host_cut(r, s, L, nrows)
+        } elif (L.moe && crd_hc_comb_slots_on()) {
+            crd_hc_routed(r, s, L, nrows, true)
+            crd_hc_scatter_slots(r, s, L, nrows)
         } elif (L.moe) {
             crd_hc_routed(r, s, L, nrows)
             crd_hc_scatter(r, s, L, true, nrows)
