@@ -118,7 +118,10 @@ mask byte's blocks a thread: a row's selection runs on one SM, where what it wai
 the 256-thread stamps hold a row over a quarter of them. Every score takes its place on 2048 bins of its bit pattern
 under the row's largest - an even relative step, where even steps of the value crowd a row's low scores into the
 bar's bin - the bin where the counts from the top reach the kept count holds the bar, and the bar is that bin's score
-by rank where the bin holds sixty-four or fewer; a fuller bin, a row of ties, takes a bit a pass. The 256-thread stamps
+by rank where the bin holds sixty-four or fewer; a fuller bin, a row of ties, takes a bit a pass. It writes the row's
+pick list too (`QsaListT`'s, word for word: a thread's kept blocks land past the count the threads ahead of it kept), so
+no list kernel launches between the selection and the attention - a launch on this path costs its floor, two to three
+microseconds, whatever it computes. The 256-thread stamps
 (`QsaSelectT`: a bit a pass, two bits a pass under `PAIRS`, the histogram under `HIST`) serve a prompt window's rows,
 and every stamp writes their masks bit for bit. A step of several rows runs a superblock format's picked gate, up and activation in the fused launch
 (`ARCHITECTURE_GPU_SHARED_GEMM.md#moe-gate-up-fused`): the stamp reads a slot's feed off its region record, so every
