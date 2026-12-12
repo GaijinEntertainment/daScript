@@ -2427,8 +2427,8 @@ namespace das {
     static const char * JIT_DRIVER_MODULE = "just_in_time";
 
     // src/ast/ARCHITECTURE_COMPILE_MODULES.md#program-extra-modules
-    static bool isWalkedAfterScript ( const pair<string,string> & extraModule, const CodeOfPolicies & policies ) {
-        return policies.jit_enabled && extraModule.first == JIT_DRIVER_MODULE;
+    static bool isWalkedAfterScript ( const string & moduleName, const CodeOfPolicies & policies ) {
+        return policies.jit_enabled && moduleName == JIT_DRIVER_MODULE;
     }
 
     static bool hostIsX64 () {
@@ -2511,8 +2511,12 @@ namespace das {
     static bool addExtraModules ( PrerequisiteWalk & walk, const FileAccessPtr & access, ModuleGroup & libGroup,
             const CodeOfPolicies & policies, bool afterScript ) {
         bool allGood = true;
+        auto driver = getJitDriver(access, policies);
+        if ( !driver.fileName.empty() && !driver.hostNamed && isWalkedAfterScript(driver.moduleName, policies) == afterScript ) {
+            allGood = addExtraModule(walk, access, libGroup, policies, {driver.moduleName, driver.fileName}, afterScript);
+        }
         for ( const auto & em : access->getExtraModules() ) {
-            if ( isWalkedAfterScript(em, policies) != afterScript ) continue;
+            if ( isWalkedAfterScript(em.first, policies) != afterScript ) continue;
             allGood = addExtraModule(walk, access, libGroup, policies, em, afterScript) && allGood;
         }
         return allGood;
@@ -2520,17 +2524,7 @@ namespace das {
 
     static ProgramPtr addExtraModulesWalkedAfterScript ( const string & fileName, PrerequisiteWalk & walk, const FileAccessPtr & access,
             ModuleGroup & libGroup, const CodeOfPolicies & policies ) {
-        auto driver = getJitDriver(access, policies);
-        if ( !driver.error.empty() ) {
-            auto res = make_smart<Program>();
-            res->error(driver.error, "", "", LineInfo(), CompilationError::lookup_module);
-            return res;
-        }
-        bool allGood = addExtraModules(walk, access, libGroup, policies, true);
-        if ( !driver.fileName.empty() && !driver.hostNamed ) {
-            allGood = addExtraModule(walk, access, libGroup, policies, {driver.moduleName, driver.fileName}, true) && allGood;
-        }
-        if ( allGood ) return nullptr;
+        if ( addExtraModules(walk, access, libGroup, policies, true) ) return nullptr;
         return reportPrerequisitesErrors(fileName, walk.missing, walk.circular, walk.notAllowed, walk.namelessMismatches, libGroup, policies);
     }
 
@@ -2546,6 +2540,12 @@ namespace das {
             return res;
         }
         if ( withExtraModules ) {
+            auto driver = getJitDriver(access, policies);
+            if ( !driver.error.empty() ) {
+                auto res = make_smart<Program>();
+                res->error(driver.error, "", "", LineInfo(), CompilationError::lookup_module);
+                return res;
+            }
             allGood = addExtraModules(walk, access, libGroup, policies, false);
         }
         if ( !allGood ) {

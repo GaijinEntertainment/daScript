@@ -81,6 +81,15 @@ TEST_CASE("compile DAG: a compile that starts with a comment reader loaded runs 
     CHECK_EQ(readWith(4), read);
 }
 
+static int32_t modulePosition ( ModuleGroup & libGroup, const string & name ) {
+    int32_t at = 0;
+    for ( auto mod : libGroup.getModules() ) {
+        if ( mod->name == name ) return at;
+        at ++;
+    }
+    return -1;
+}
+
 TEST_CASE("compile DAG: under jit_enabled the just_in_time extra module is walked after the script's modules, any other extra module ahead of them") {
     struct ExtraModuleWalk {
         bool    leafAheadOfNesting;
@@ -99,12 +108,8 @@ TEST_CASE("compile DAG: under jit_enabled the just_in_time extra module is walke
         auto program = compileDaScript(getDasRoot() + "/tests-cpp/small/test_compile_dag_jit_root.das", fAccess, logs, libGroup, policies);
         REQUIRE_MESSAGE(!program->failed(), logs.str());
         ExtraModuleWalk walk { false, 0, logs.str() };
-        int32_t leaf = -1, nesting = -1, at = 0;
-        for ( auto mod : libGroup.getModules() ) {
-            if ( mod->name == "test_compile_dag_leaf" ) leaf = at;
-            if ( mod->name == "test_compile_dag_nesting" ) nesting = at;
-            at ++;
-        }
+        int32_t leaf = modulePosition(libGroup, "test_compile_dag_leaf");
+        int32_t nesting = modulePosition(libGroup, "test_compile_dag_nesting");
         REQUIRE_GE(leaf, 0);
         REQUIRE_GE(nesting, 0);
         walk.leafAheadOfNesting = leaf < nesting;
@@ -122,6 +127,35 @@ TEST_CASE("compile DAG: under jit_enabled the just_in_time extra module is walke
     CHECK_FALSE(plainWalk.leafAheadOfNesting);
     CHECK_GT(jitWalk.nestingAt, plainWalk.nestingAt);
     CHECK_FALSE(compileWithExtraModule(true, "test_compile_dag_nesting", "test_compile_dag_nesting.das").leafAheadOfNesting);
+}
+
+TEST_CASE("compile DAG: a driver the jit_driver policy names is walked ahead of the script's modules and of the host's extra modules, and after the script's modules when its module is just_in_time") {
+    auto walkUnder = []( const string & driverFile, ModuleGroup & libGroup ) {
+        auto fAccess = make_smart<FsFileAccess>();
+        fAccess->addExtraModule("test_compile_dag_sibling", getDasRoot() + "/tests-cpp/small/test_compile_dag_sibling.das");
+        TextWriter logs;
+        CodeOfPolicies policies;
+        policies.jit_enabled = true;
+        policies.jit_driver = getDasRoot() + "/tests-cpp/small/" + driverFile;
+        policies.ignore_shared_modules = true;
+        auto program = compileDaScript(getDasRoot() + "/tests-cpp/small/test_compile_dag_jit_root.das", fAccess, logs, libGroup, policies);
+        REQUIRE_MESSAGE(!program->failed(), logs.str());
+    };
+    {
+        ModuleGroup libGroup;
+        walkUnder("test_compile_dag_nesting.das", libGroup);
+        int32_t driver = modulePosition(libGroup, "test_compile_dag_nesting");
+        REQUIRE_GE(driver, 0);
+        CHECK_LT(driver, modulePosition(libGroup, "test_compile_dag_sibling"));
+        CHECK_LT(driver, modulePosition(libGroup, "test_compile_dag_leaf"));
+    }
+    {
+        ModuleGroup libGroup;
+        walkUnder("test_compile_dag_twin/just_in_time.das", libGroup);
+        int32_t leaf = modulePosition(libGroup, "test_compile_dag_leaf");
+        REQUIRE_GE(leaf, 0);
+        CHECK_GT(modulePosition(libGroup, "just_in_time"), leaf);
+    }
 }
 
 TEST_CASE("compile DAG: a script that requires another file as module just_in_time fails under jit_enabled, two modules of one name") {

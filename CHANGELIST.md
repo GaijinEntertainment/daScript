@@ -16,6 +16,7 @@
 - **`AstSimulateMacro` gains `simulateFunctions`** - asked before the body of any function is simulated; the first macro that returns `true` owns the context, and only the functions it left without code are simulated.
 - **`remove_jit` answers `false` for a function that runs the code its owner gave it** - it has no interpreter body to go back to; code instrumented over the owner's is removed, back to the owner's.
 - **ABI: `SimulateMacro` gains a virtual** - a host or shared module built against earlier headers is rebuilt.
+- **A JIT driver is walked ahead of the script's modules** - a driver the `jit_driver` policy names is the first extra module of the compile; the LLVM driver, `just_in_time`, is still walked last.
 
 #### A Limit on the Native Stack of JIT Code
 
