@@ -95,8 +95,8 @@ and a pre-baked image serves every consumer.
 
 **Scope, and it matters: export it for the CONVERTER, never for the board rigs.** The converter
 must bake under the same winners the exe carries, so it needs the manifest. The board rigs
-(`gen_bench_records`) measure through the released exe, which carries its own baked winners and
-actively clears an inherited value - see `PROFILE.md`. Setting it there pins the ORCHESTRATOR to
+(`gen_bench_records`) measure through the released exe, which carries its own baked winners, and
+the rig clears an inherited value for it - see `PROFILE.md`. Setting it there pins the ORCHESTRATOR to
 different winners than its cells use; the two disagree about every image identity. Without it each script mints its own sidecar and
 near-tie winners flip between mints - observed to fork the identity (`q51 mr4` vs `mr8`),
 which makes every cell silently re-bake its own duplicate images. The orchestrator sets the

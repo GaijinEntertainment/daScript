@@ -276,6 +276,22 @@ def test_catalog_scope(t : T?) {
     }
 }
 
+[test(description = "The bench child's sidecar is the forced file where DAS_TUNE_FORCE names one, else the one beside the released exe and, for a --jit run, the named DAS_TUNE_MANIFEST, else the one beside the bench script; the rig clears an inherited manifest for the released exe alone")]
+def test_bench_child_sidecar(t : T?) {
+    let box_manifest = "/box/shared.tune.json"
+    t |> equal(bench_child_sidecar("bin/lcpp_bench.exe", false, box_manifest, ""), "bin/lcpp_bench.tune.json", "the exe carries its own")
+    t |> equal(bench_child_sidecar("bin/daslang", true, "", ""), "modules/dasLLAMA/benchmarks/lcpp_bench.tune.json",
+        "the script's own, not the interpreter's")
+    t |> equal(bench_child_sidecar("bin/daslang", true, box_manifest, ""), box_manifest, "the manifest the script child is pointed at")
+    t |> equal(bench_child_sidecar("bin/daslang", true, box_manifest, "/box/forced.tune.json"), "/box/forced.tune.json",
+        "a forced file is read ahead of the manifest")
+    t |> equal(bench_child_sidecar("bin/lcpp_bench.exe", false, "", "/box/forced.tune.json"), "/box/forced.tune.json",
+        "and ahead of the exe's own")
+    t |> success(clears_tune_manifest(false, box_manifest), "the released exe never reads a shared manifest")
+    t |> success(!clears_tune_manifest(true, box_manifest), "a --jit run's script child reads the one it was given")
+    t |> success(!clears_tune_manifest(false, ""), "nothing inherited, nothing to clear")
+}
+
 [test(description = "`board_store_refusal` refuses a --catalog all sweep and an mlx-lm store aimed at the public board store, by relative or absolute path, naming the flag and the fix, while the official board mint passes")]
 def test_board_store_guard(t : T?) {
     t |> run("a --catalog all sweep needs a store of its own") @(t : T?) {
