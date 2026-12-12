@@ -5561,7 +5561,7 @@ def test_cud_tok_router_mma(t0 : T?) {
             var s = g_cud.stream
             var bufs = fixed_array(buf_upload(w16, s), buf_upload(xh, s), buf_fill(out_n, Y_SENTINEL, s))
             var pc = GkRouterArgs(ne = uint(ne), dim = uint(dim), woff = uint(layer1_woff), obase = uint(obase), ncols = uint(ncols))
-            t |> success(tok_router_mma_takes(pc), "the f16 product takes a row width of whole 128s")
+            t |> success(tok_router_mma_takes(pc), "the f16 product takes a row width of whole 512s")
             tok_router_enc(true, s, bufs, pc, int64(ne))
             t |> success(cud_sync(), "tok_router_mma: the launch completes ({cuda_last_error()})")
             var inscope got <- buf_download(bufs[2], out_n, type<float>)

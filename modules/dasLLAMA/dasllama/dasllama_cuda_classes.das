@@ -8381,7 +8381,7 @@ let TOK_ROUTER_MMA_ROWS = 16u   //! the weight rows a workgroup of `TokRouterMma
 //! are the rows' f16 pairs as the plane holds them and pairs of the token rows' elements rounded to halves - saturated, the
 //! `XHALF` stamps' rounding - so no weight element is widened to a float; the subgroups' partial tiles meet in shared memory and
 //! the first subgroup sums them in k order. `TokRouterCuT` spends two loads and two multiply-adds a weight pair a token row,
-//! and that instruction count is its time: 257 rows of 2048 are a megabyte. The row width is whole 128s; a column past the
+//! and that instruction count is its time: 257 rows of 2048 are a megabyte. The row width is whole 512s; a column past the
 //! last reads it again and stores nothing
 [ |> template_struct_instance]
 class template TokRouterMmaCuT {
@@ -8410,19 +8410,28 @@ class template TokRouterMmaCuT {
         var st = gl_SubgroupID * per
         let last = st + per
         while (st < last) {
-            let kw = st * 8u + t   // the lane's pair of the step's low half; its high half's is four words on
-            var a : coopmatA_f16_16x16
-            mma_frag_set(a, 0, w[wa + kw])
-            mma_frag_set(a, 1, w[wb + kw])
-            mma_frag_set(a, 2, w[wa + kw + 4u])
-            mma_frag_set(a, 3, w[wb + kw + 4u])
-            var b : coopmatB_f16_16x16
-            mma_frag_set(b, 0, x_pair(xa + kw))
-            mma_frag_set(b, 1, x_pair(xa + kw + 4u))
-            mma_frag_set(b, 2, x_pair(xb + kw))
-            mma_frag_set(b, 3, x_pair(xb + kw + 4u))
-            f = coopmatMulAdd(a, b, f)
-            st++
+            var aw, bw : uint[16]   // four steps' words loaded ahead of their products: sixteen loads in flight, where a load a product waits each out
+            for [unroll] (u in range(4)) {
+                let kw = (st + uint(u)) * 8u + t   // the lane's pair of the step's low half; its high half's is four words on
+                aw[u * 4] = w[wa + kw]
+                aw[u * 4 + 1] = w[wb + kw]
+                aw[u * 4 + 2] = w[wa + kw + 4u]
+                aw[u * 4 + 3] = w[wb + kw + 4u]
+                bw[u * 4] = x_pair(xa + kw)
+                bw[u * 4 + 1] = x_pair(xa + kw + 4u)
+                bw[u * 4 + 2] = x_pair(xb + kw)
+                bw[u * 4 + 3] = x_pair(xb + kw + 4u)
+            }
+            for [unroll] (u in range(4)) {
+                var a : coopmatA_f16_16x16
+                var b : coopmatB_f16_16x16
+                for [unroll] (q in range(4)) {
+                    mma_frag_set(a, q, aw[u * 4 + q])
+                    mma_frag_set(b, q, bw[u * 4 + q])
+                }
+                f = coopmatMulAdd(a, b, f)
+            }
+            st += 4u
         }
         for [unroll] (k in range(8)) {
             part[tid * 8u + uint(k)] = mma_acc_get(f, k)
@@ -8500,8 +8509,8 @@ let private TOK_ROUTER_SM_THREADS = 2048u   //! twice the threads of `TokRouterC
 //! 256 - a second wave costs less than a chain twice as long, a third and fourth cost more
 def tok_router_lanes(ne : uint) : uint => ne * 512u <= uint(g_cud.sm_count) * TOK_ROUTER_SM_THREADS ? 512u : 256u
 
-//! whether `TokRouterMmaCuT` serves a token router dispatch: a row width of whole 128s
-def tok_router_mma_takes(pc : GkRouterArgs) : bool => cud_alt(CUD_ALT_TOK_ROUTER_MMA) && pc.dim % 128u == 0u && ensure_tok_router_mma_cls()
+//! whether `TokRouterMmaCuT` serves a token router dispatch: a row width of whole 512s, four k steps a subgroup's turn
+def tok_router_mma_takes(pc : GkRouterArgs) : bool => cud_alt(CUD_ALT_TOK_ROUTER_MMA) && pc.dim % 512u == 0u && ensure_tok_router_mma_cls()
 
 //! the token router's launch over the planes [w, x, logits]: the f16 product where it serves, else `TokRouterCuT` on the stamp
 //! of `half` and of the rows' block size
