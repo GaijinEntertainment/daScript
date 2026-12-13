@@ -642,47 +642,57 @@ namespace das {
         }
     }
 
+    static void takeDeclTypeAndInit ( VariableDeclaration * pDecl, Variable * pVar ) {
+        if ( pDecl->pNameList->size()>1 ) {
+            pVar->type = new TypeDecl(*pDecl->pTypeDecl);
+        } else {
+            pVar->type = pDecl->pTypeDecl; pDecl->pTypeDecl = nullptr;
+        }
+        if ( pDecl->pInit ) {
+            if ( pDecl->pNameList->size()>1 ) {
+                pVar->init = pDecl->pInit->clone();
+            } else {
+                pVar->init = pDecl->pInit; pDecl->pInit = nullptr;
+            }
+            pVar->init_via_move = pDecl->init_via_move;
+            pVar->init_via_clone = pDecl->init_via_clone;
+        }
+    }
+
+    template <typename TT>
+    static void addGlobalVariables ( yyscan_t scanner, bool kwd_let, bool glob_shar, bool pub_var, VariableDeclaration * pDecl, TT && setAnnotation ) {
+        if ( !pDecl->pTypeDecl ) return;
+        for ( const auto & name_at : *pDecl->pNameList ) {
+            VariablePtr pVar = new Variable();
+            pVar->name = name_at.name;
+            pVar->aka = name_at.aka;
+            if ( !name_at.aka.empty() ) {
+                das_yyerror(scanner,"global variable " + name_at.name + " can't have an aka",name_at.at,
+                    CompilationError::invalid_global_aka);
+            }
+            pVar->at = name_at.at;
+            takeDeclTypeAndInit(pDecl, pVar);
+            if ( kwd_let ) {
+                pVar->type->constant = true;
+            } else {
+                pVar->type->removeConstant = true;
+            }
+            pVar->global_shared = glob_shar;
+            pVar->private_variable = !pub_var;
+            setAnnotation(pVar);
+            if ( !yyextra->g_Program->addVariable(pVar) )
+                das_yyerror(scanner,"global variable is already declared " + name_at.name,name_at.at,
+                    CompilationError::already_declared_global);
+        }
+    }
+
     void ast_globalLetList (  yyscan_t scanner, bool kwd_let, bool glob_shar, bool pub_var, vector<VariableDeclaration*> * list ) {
         for ( auto pDecl : *list ) {
-            if ( pDecl->pTypeDecl ) {
-                for ( const auto & name_at : *pDecl->pNameList ) {
-                    VariablePtr pVar = new Variable();
-                    pVar->name = name_at.name;
-                    pVar->aka = name_at.aka;
-                    if ( !name_at.aka.empty() ) {
-                        das_yyerror(scanner,"global variable " + name_at.name + " can't have an aka",name_at.at,
-                            CompilationError::invalid_global_aka);
-                    }
-                    pVar->at = name_at.at;
-                    if ( pDecl->pNameList->size()>1 ) {
-                        pVar->type = new TypeDecl(*pDecl->pTypeDecl);
-                    } else {
-                        pVar->type = pDecl->pTypeDecl; pDecl->pTypeDecl = nullptr;
-                    }
-                    if ( pDecl->pInit ) {
-                        if ( pDecl->pNameList->size()>1 ) {
-                            pVar->init = pDecl->pInit->clone();
-                        } else {
-                            pVar->init = pDecl->pInit; pDecl->pInit = nullptr;
-                        }
-                        pVar->init_via_move = pDecl->init_via_move;
-                        pVar->init_via_clone = pDecl->init_via_clone;
-                    }
-                    if ( kwd_let ) {
-                        pVar->type->constant = true;
-                    } else {
-                        pVar->type->removeConstant = true;
-                    }
-                    pVar->global_shared = glob_shar;
-                    pVar->private_variable = !pub_var;
-                    if ( pDecl->annotation ) {
-                        pVar->annotation = *pDecl->annotation;
-                    }
-                    if ( !yyextra->g_Program->addVariable(pVar) )
-                        das_yyerror(scanner,"global variable is already declared " + name_at.name,name_at.at,
-                            CompilationError::already_declared_global);
+            addGlobalVariables(scanner, kwd_let, glob_shar, pub_var, pDecl, [&]( Variable * pVar ) {
+                if ( pDecl->annotation ) {
+                    pVar->annotation = *pDecl->annotation;
                 }
-            }
+            });
         }
         deleteVariableDeclarationList(list);
     }
@@ -704,50 +714,14 @@ namespace das {
 
     void ast_globalLet ( yyscan_t scanner, bool kwd_let, bool glob_shar, bool pub_var,
         AnnotationArgumentList * ann, VariableDeclaration * decl ) {
-        auto pDecl = decl;
-        if ( pDecl->pTypeDecl ) {
-            for ( const auto & name_at : *pDecl->pNameList ) {
-                VariablePtr pVar = new Variable();
-                pVar->name = name_at.name;
-                pVar->aka = name_at.aka;
-                if ( !name_at.aka.empty() ) {
-                    das_yyerror(scanner,"global variable " + name_at.name + " can't have an aka",name_at.at,
-                        CompilationError::invalid_global_aka);
-                }
-                pVar->at = name_at.at;
-                if ( pDecl->pNameList->size()>1 ) {
-                    pVar->type = new TypeDecl(*pDecl->pTypeDecl);
-                } else {
-                    pVar->type = pDecl->pTypeDecl; pDecl->pTypeDecl = nullptr;
-                }
-                if ( pDecl->pInit ) {
-                    if ( pDecl->pNameList->size()>1 ) {
-                        pVar->init = pDecl->pInit->clone();
-                    } else {
-                        pVar->init = pDecl->pInit; pDecl->pInit = nullptr;
-                    }
-                    pVar->init_via_move = pDecl->init_via_move;
-                    pVar->init_via_clone = pDecl->init_via_clone;
-                }
-                if ( kwd_let ) {
-                    pVar->type->constant = true;
-                } else {
-                    pVar->type->removeConstant = true;
-                }
-                pVar->global_shared = glob_shar;
-                pVar->private_variable = !pub_var;
-                if ( ann ) {
-                    // note: we can do this because the annotation syntax is for single variable only
-                    pVar->annotation = das::move(*ann);
-                    delete ann;
-                    ann = nullptr;
-                }
-                if ( !yyextra->g_Program->addVariable(pVar) )
-                    das_yyerror(scanner,"global variable is already declared " + name_at.name,name_at.at,
-                        CompilationError::already_declared_global);
+        addGlobalVariables(scanner, kwd_let, glob_shar, pub_var, decl, [&]( Variable * pVar ) {
+            if ( ann ) {
+                pVar->annotation = das::move(*ann);
+                delete ann;
+                ann = nullptr;
             }
-        }
-        delete pDecl;
+        });
+        delete decl;
     }
 
     bool isOpName ( const string & name ) {
@@ -1026,20 +1000,7 @@ namespace das {
                             pVar->name = name_at.name;
                             pVar->aka = name_at.aka;
                             pVar->at = name_at.at;
-                            if ( pDecl->pNameList->size()>1 ) {
-                                pVar->type = new TypeDecl(*pDecl->pTypeDecl);
-                            } else {
-                                pVar->type = pDecl->pTypeDecl; pDecl->pTypeDecl = nullptr;
-                            }
-                            if ( pDecl->pInit ) {
-                                if ( pDecl->pNameList->size()>1 ) {
-                                    pVar->init = pDecl->pInit->clone();
-                                } else {
-                                    pVar->init = pDecl->pInit; pDecl->pInit = nullptr;
-                                }
-                                pVar->init_via_move = pDecl->init_via_move;
-                                pVar->init_via_clone = pDecl->init_via_clone;
-                            }
+                            takeDeclTypeAndInit(pDecl, pVar);
                             if ( pDecl->annotation ) {
                                 pVar->annotation = *pDecl->annotation;
                             }
@@ -1119,20 +1080,7 @@ namespace das {
                         pVar->tag = true;
                         pVar->source = name_at.tag;
                     }
-                    if ( decl->pNameList->size()>1 ) {
-                        pVar->type = new TypeDecl(*decl->pTypeDecl);
-                    } else {
-                        pVar->type = decl->pTypeDecl; decl->pTypeDecl = nullptr;
-                    }
-                    if ( decl->pInit ) {
-                        if ( decl->pNameList->size()>1 ) {
-                            pVar->init = decl->pInit->clone();
-                        } else {
-                            pVar->init = decl->pInit; decl->pInit = nullptr;
-                        }
-                        pVar->init_via_move = decl->init_via_move;
-                        pVar->init_via_clone = decl->init_via_clone;
-                    }
+                    takeDeclTypeAndInit(decl, pVar);
                     if ( kwd_let ) {
                         pVar->type->constant = true;
                     } else {
@@ -1183,20 +1131,7 @@ namespace das {
                             pVar->tag = true;
                             pVar->source = name_at.tag;
                         }
-                        if ( pDecl->pNameList->size()>1 ) {
-                            pVar->type = new TypeDecl(*pDecl->pTypeDecl);
-                        } else {
-                            pVar->type = pDecl->pTypeDecl; pDecl->pTypeDecl = nullptr;
-                        }
-                        if ( pDecl->pInit ) {
-                            if ( pDecl->pNameList->size()>1 ) {
-                                pVar->init = pDecl->pInit->clone();
-                            } else {
-                                pVar->init = pDecl->pInit; pDecl->pInit = nullptr;
-                            }
-                            pVar->init_via_move = pDecl->init_via_move;
-                            pVar->init_via_clone = pDecl->init_via_clone;
-                        }
+                        takeDeclTypeAndInit(pDecl, pVar);
                         if ( kwd_let ) {
                             pVar->type->constant = true;
                         } else {
@@ -1229,20 +1164,7 @@ namespace das {
                             pVar->name = name_at.name;
                             pVar->aka = name_at.aka;
                             pVar->at = name_at.at;
-                            if ( pDecl->pNameList->size()>1 ) {
-                                pVar->type = new TypeDecl(*pDecl->pTypeDecl);
-                            } else {
-                                pVar->type = pDecl->pTypeDecl; pDecl->pTypeDecl = nullptr;
-                            }
-                            if ( pDecl->pInit ) {
-                                if ( pDecl->pNameList->size()>1 ) {
-                                    pVar->init = pDecl->pInit->clone();
-                                } else {
-                                    pVar->init = pDecl->pInit; pDecl->pInit = nullptr;
-                                }
-                                pVar->init_via_move = pDecl->init_via_move;
-                                pVar->init_via_clone = pDecl->init_via_clone;
-                            }
+                            takeDeclTypeAndInit(pDecl, pVar);
                             if ( pDecl->annotation ) {
                                 pVar->annotation = *pDecl->annotation;
                             }
