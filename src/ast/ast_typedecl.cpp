@@ -4019,10 +4019,6 @@ namespace das
             ss << "^<" << td->typeMacroName() << ";" << expressionTextHash(td->typeMacroExpr, 1) << ">";
         } else {
             switch ( td->baseType ) {
-                case Type::anyArgument:     ss << "*"; break;
-                case Type::fakeContext:     ss << "_c"; break;
-                case Type::fakeLineInfo:    ss << "_l"; break;
-                case Type::autoinfer:       ss << "."; break;
                 case Type::option:          ss << "|"; break;
                 case Type::typeDecl:
                     ss << "D";
@@ -4030,86 +4026,6 @@ namespace das
                         ss << "<" << expressionTextHash(td->typeMacroExpr, 0) << ">";
                     }
                     break;
-                case Type::alias:           ss << "L"; break;
-                case Type::tIterator:       ss << "G"; break;
-                case Type::tArray:          ss << "A"; break;
-                case Type::tTable:          ss << "T"; break;
-                case Type::tBlock:          ss << "$"; break;
-                case Type::tFunction:       ss << "@@"; break;
-                case Type::tLambda:         ss << "@"; break;
-                case Type::tTuple:          ss << "U"; break;
-                case Type::tVariant:        ss << "V"; break;
-                case Type::tBitfield:       ss << "t"; break;
-                case Type::tBitfield8:      ss << "t8"; break;
-                case Type::tBitfield16:     ss << "t16"; break;
-                case Type::tBitfield64:     ss << "t64"; break;
-                case Type::tInt:            ss << "i"; break;
-                case Type::tInt2:           ss << "i2"; break;
-                case Type::tInt3:           ss << "i3"; break;
-                case Type::tInt4:           ss << "i4"; break;
-                case Type::tInt8:           ss << "i8"; break;
-                case Type::tInt16:          ss << "i16"; break;
-                case Type::tInt64:          ss << "i64"; break;
-                case Type::tUInt:           ss << "u"; break;
-                case Type::tUInt2:          ss << "u2"; break;
-                case Type::tUInt3:          ss << "u3"; break;
-                case Type::tUInt4:          ss << "u4"; break;
-                case Type::tUInt8:          ss << "u8"; break;
-                case Type::tUInt16:         ss << "u16"; break;
-                case Type::tUInt64:         ss << "u64"; break;
-                case Type::tFloat:          ss << "f"; break;
-                case Type::tFloat2:         ss << "f2"; break;
-                case Type::tFloat3:         ss << "f3"; break;
-                case Type::tFloat4:         ss << "f4"; break;
-                // 16/8-bit lattice codes (must match the TypeInfo-side emitter in
-                // debug_info.cpp): h=float16/half, w=short, x=ushort, c=byte, q=ubyte
-                case Type::tFloat16:        ss << "h"; break;
-                case Type::tHalf2:          ss << "h2"; break;
-                case Type::tHalf3:          ss << "h3"; break;
-                case Type::tHalf4:          ss << "h4"; break;
-                case Type::tHalf8:          ss << "h8"; break;
-                case Type::tShort2:         ss << "w2"; break;
-                case Type::tShort3:         ss << "w3"; break;
-                case Type::tShort4:         ss << "w4"; break;
-                case Type::tShort8:         ss << "w8"; break;
-                case Type::tUShort2:        ss << "x2"; break;
-                case Type::tUShort3:        ss << "x3"; break;
-                case Type::tUShort4:        ss << "x4"; break;
-                case Type::tUShort8:        ss << "x8"; break;
-                case Type::tByte2:          ss << "c2"; break;
-                case Type::tByte3:          ss << "c3"; break;
-                case Type::tByte4:          ss << "c4"; break;
-                case Type::tByte8:          ss << "c8"; break;
-                case Type::tByte16:         ss << "c16"; break;
-                case Type::tUByte2:         ss << "q2"; break;
-                case Type::tUByte3:         ss << "q3"; break;
-                case Type::tUByte4:         ss << "q4"; break;
-                case Type::tUByte8:         ss << "q8"; break;
-                case Type::tUByte16:        ss << "q16"; break;
-                case Type::tVFloat8:        ss << "gf8"; break;
-                case Type::tVFloat16:       ss << "gf16"; break;
-                case Type::tVInt8:          ss << "gi8"; break;
-                case Type::tVInt16:         ss << "gi16"; break;
-                case Type::tVUInt8:         ss << "gu8"; break;
-                case Type::tVUInt16:        ss << "gu16"; break;
-                case Type::tByte32:         ss << "gc32"; break;
-                case Type::tByte64:         ss << "gc64"; break;
-                case Type::tUByte32:        ss << "gq32"; break;
-                case Type::tUByte64:        ss << "gq64"; break;
-                case Type::tShort16:        ss << "gw16"; break;
-                case Type::tShort32:        ss << "gw32"; break;
-                case Type::tUShort16:       ss << "gx16"; break;
-                case Type::tUShort32:       ss << "gx32"; break;
-                case Type::tHalf16:         ss << "gh16"; break;
-                case Type::tHalf32:         ss << "gh32"; break;
-                case Type::tRange:          ss << "r"; break;
-                case Type::tURange:         ss << "z"; break;
-                case Type::tRange64:        ss << "r64"; break;
-                case Type::tURange64:       ss << "z64"; break;
-                case Type::tDouble:         ss << "d"; break;
-                case Type::tString:         ss << "s"; break;
-                case Type::tVoid:           ss << "v"; break;
-                case Type::tBool:           ss << "b"; break;
                 case Type::none:
                     if ( td->isTag ) {
                         ss << "``TAG``";
@@ -4119,6 +4035,10 @@ namespace das
                     }
                     break;
                 default:
+                    if ( auto code = getTypeMangledCode(td->baseType) ) {
+                        ss << code;
+                        break;
+                    }
                     LOG(LogLevel::error) << das_to_string(td->baseType) << "\n";
                     DAS_ASSERT(0 && "we should not be here");
                     break;

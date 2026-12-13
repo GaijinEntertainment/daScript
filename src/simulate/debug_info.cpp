@@ -699,6 +699,94 @@ namespace das
         return stream.str();
     }
 
+    const char * getTypeMangledCode ( Type type ) {
+        switch ( type ) {
+            case Type::anyArgument:      return "*";
+            case Type::fakeContext:      return "_c";
+            case Type::fakeLineInfo:     return "_l";
+            case Type::autoinfer:        return ".";
+            case Type::alias:            return "L";
+            case Type::tIterator:        return "G";
+            case Type::tArray:           return "A";
+            case Type::tTable:           return "T";
+            case Type::tBlock:           return "$";
+            case Type::tFunction:        return "@@";
+            case Type::tLambda:          return "@";
+            case Type::tTuple:           return "U";
+            case Type::tVariant:         return "V";
+            case Type::tBitfield:        return "t";
+            case Type::tBitfield8:       return "t8";
+            case Type::tBitfield16:      return "t16";
+            case Type::tBitfield64:      return "t64";
+            case Type::tInt:             return "i";
+            case Type::tInt2:            return "i2";
+            case Type::tInt3:            return "i3";
+            case Type::tInt4:            return "i4";
+            case Type::tInt8:            return "i8";
+            case Type::tInt16:           return "i16";
+            case Type::tInt64:           return "i64";
+            case Type::tUInt:            return "u";
+            case Type::tUInt2:           return "u2";
+            case Type::tUInt3:           return "u3";
+            case Type::tUInt4:           return "u4";
+            case Type::tUInt8:           return "u8";
+            case Type::tUInt16:          return "u16";
+            case Type::tUInt64:          return "u64";
+            case Type::tFloat:           return "f";
+            case Type::tFloat2:          return "f2";
+            case Type::tFloat3:          return "f3";
+            case Type::tFloat4:          return "f4";
+            case Type::tFloat16:         return "h";
+            case Type::tHalf2:           return "h2";
+            case Type::tHalf3:           return "h3";
+            case Type::tHalf4:           return "h4";
+            case Type::tHalf8:           return "h8";
+            case Type::tShort2:          return "w2";
+            case Type::tShort3:          return "w3";
+            case Type::tShort4:          return "w4";
+            case Type::tShort8:          return "w8";
+            case Type::tUShort2:         return "x2";
+            case Type::tUShort3:         return "x3";
+            case Type::tUShort4:         return "x4";
+            case Type::tUShort8:         return "x8";
+            case Type::tByte2:           return "c2";
+            case Type::tByte3:           return "c3";
+            case Type::tByte4:           return "c4";
+            case Type::tByte8:           return "c8";
+            case Type::tByte16:          return "c16";
+            case Type::tUByte2:          return "q2";
+            case Type::tUByte3:          return "q3";
+            case Type::tUByte4:          return "q4";
+            case Type::tUByte8:          return "q8";
+            case Type::tUByte16:         return "q16";
+            case Type::tVFloat8:         return "gf8";
+            case Type::tVFloat16:        return "gf16";
+            case Type::tVInt8:           return "gi8";
+            case Type::tVInt16:          return "gi16";
+            case Type::tVUInt8:          return "gu8";
+            case Type::tVUInt16:         return "gu16";
+            case Type::tByte32:          return "gc32";
+            case Type::tByte64:          return "gc64";
+            case Type::tUByte32:         return "gq32";
+            case Type::tUByte64:         return "gq64";
+            case Type::tShort16:         return "gw16";
+            case Type::tShort32:         return "gw32";
+            case Type::tUShort16:        return "gx16";
+            case Type::tUShort32:        return "gx32";
+            case Type::tHalf16:          return "gh16";
+            case Type::tHalf32:          return "gh32";
+            case Type::tRange:           return "r";
+            case Type::tURange:          return "z";
+            case Type::tRange64:         return "r64";
+            case Type::tURange64:        return "z64";
+            case Type::tDouble:          return "d";
+            case Type::tString:          return "s";
+            case Type::tVoid:            return "v";
+            case Type::tBool:            return "b";
+            default:                    return nullptr;
+        }
+    }
+
     string getTypeInfoMangledName ( TypeInfo * info ) {
         TextWriter ss;
         if ( info->flags & TypeInfo::flag_isConst )     ss << "C";
@@ -766,95 +854,11 @@ namespace das
             if ( info->flags & TypeInfo::flag_isSmartPtr ) {
                 ss << (info->flags & TypeInfo::flag_isSmartPtrNative ? "W" : "M");
             }
+        } else if ( auto code = getTypeMangledCode(info->type) ) {
+            ss << code;
         } else {
-            switch ( info->type ) {
-                case Type::anyArgument:     ss << "*"; break;
-                case Type::fakeContext:     ss << "_c"; break;
-                case Type::fakeLineInfo:    ss << "_l"; break;
-                case Type::autoinfer:       ss << "."; break;
-                case Type::alias:           ss << "L"; break;
-                case Type::tIterator:       ss << "G"; break;
-                case Type::tArray:          ss << "A"; break;
-                case Type::tTable:          ss << "T"; break;
-                case Type::tBlock:          ss << "$"; break;
-                case Type::tFunction:       ss << "@@"; break;
-                case Type::tLambda:         ss << "@"; break;
-                case Type::tTuple:          ss << "U"; break;
-                case Type::tVariant:        ss << "V"; break;
-                case Type::tBitfield:       ss << "t"; break;
-                case Type::tInt:            ss << "i"; break;
-                case Type::tInt2:           ss << "i2"; break;
-                case Type::tInt3:           ss << "i3"; break;
-                case Type::tInt4:           ss << "i4"; break;
-                case Type::tInt8:           ss << "i8"; break;
-                case Type::tInt16:          ss << "i16"; break;
-                case Type::tInt64:          ss << "i64"; break;
-                case Type::tUInt:           ss << "u"; break;
-                case Type::tUInt2:          ss << "u2"; break;
-                case Type::tUInt3:          ss << "u3"; break;
-                case Type::tUInt4:          ss << "u4"; break;
-                case Type::tUInt8:          ss << "u8"; break;
-                case Type::tUInt16:         ss << "u16"; break;
-                case Type::tUInt64:         ss << "u64"; break;
-                case Type::tFloat:          ss << "f"; break;
-                case Type::tFloat2:         ss << "f2"; break;
-                case Type::tFloat3:         ss << "f3"; break;
-                case Type::tFloat4:         ss << "f4"; break;
-                // 16/8-bit lattice codes (must match TypeDecl::getMangledName): h=float16/half,
-                // w=short, x=ushort, c=byte, q=ubyte. Injective vs the rest of the grammar —
-                // no other code starts with these letters, and no code is a bare digit.
-                case Type::tFloat16:        ss << "h"; break;
-                case Type::tHalf2:          ss << "h2"; break;
-                case Type::tHalf3:          ss << "h3"; break;
-                case Type::tHalf4:          ss << "h4"; break;
-                case Type::tHalf8:          ss << "h8"; break;
-                case Type::tShort2:         ss << "w2"; break;
-                case Type::tShort3:         ss << "w3"; break;
-                case Type::tShort4:         ss << "w4"; break;
-                case Type::tShort8:         ss << "w8"; break;
-                case Type::tUShort2:        ss << "x2"; break;
-                case Type::tUShort3:        ss << "x3"; break;
-                case Type::tUShort4:        ss << "x4"; break;
-                case Type::tUShort8:        ss << "x8"; break;
-                case Type::tByte2:          ss << "c2"; break;
-                case Type::tByte3:          ss << "c3"; break;
-                case Type::tByte4:          ss << "c4"; break;
-                case Type::tByte8:          ss << "c8"; break;
-                case Type::tByte16:         ss << "c16"; break;
-                case Type::tUByte2:         ss << "q2"; break;
-                case Type::tUByte3:         ss << "q3"; break;
-                case Type::tUByte4:         ss << "q4"; break;
-                case Type::tUByte8:         ss << "q8"; break;
-                case Type::tUByte16:        ss << "q16"; break;
-                case Type::tVFloat8:        ss << "gf8"; break;
-                case Type::tVFloat16:       ss << "gf16"; break;
-                case Type::tVInt8:          ss << "gi8"; break;
-                case Type::tVInt16:         ss << "gi16"; break;
-                case Type::tVUInt8:         ss << "gu8"; break;
-                case Type::tVUInt16:        ss << "gu16"; break;
-                case Type::tByte32:         ss << "gc32"; break;
-                case Type::tByte64:         ss << "gc64"; break;
-                case Type::tUByte32:        ss << "gq32"; break;
-                case Type::tUByte64:        ss << "gq64"; break;
-                case Type::tShort16:        ss << "gw16"; break;
-                case Type::tShort32:        ss << "gw32"; break;
-                case Type::tUShort16:       ss << "gx16"; break;
-                case Type::tUShort32:       ss << "gx32"; break;
-                case Type::tHalf16:         ss << "gh16"; break;
-                case Type::tHalf32:         ss << "gh32"; break;
-                case Type::tRange:          ss << "r"; break;
-                case Type::tURange:         ss << "z"; break;
-                case Type::tRange64:        ss << "r64"; break;
-                case Type::tURange64:       ss << "z64"; break;
-                case Type::tDouble:         ss << "d"; break;
-                case Type::tString:         ss << "s"; break;
-                case Type::tVoid:           ss << "v"; break;
-                case Type::tBool:           ss << "b"; break;
-                default:
-                    LOG(LogLevel::error) << "ERROR " << das_to_string(info->type) << "\n";
-                    DAS_ASSERT(0 && "we should not be here");
-                    break;
-            }
+            LOG(LogLevel::error) << "ERROR " << das_to_string(info->type) << "\n";
+            DAS_ASSERT(0 && "we should not be here");
         }
         return ss.str();
     }
