@@ -1104,62 +1104,6 @@ namespace das {
     };
 
     template <typename TT>
-    struct das_index<TT * const> {
-        static __forceinline TT & at ( TT * value, int32_t index, Context * ) {
-            return value[index];
-        }
-        static __forceinline TT & at ( TT * value, uint32_t index, Context * ) {
-            return value[index];
-        }
-        static __forceinline TT & at ( TT * value, int64_t index, Context * ) {
-            return value[index];
-        }
-        static __forceinline TT & at ( TT * value, uint64_t index, Context * ) {
-            return value[index];
-        }
-        static __forceinline TT * safe_at ( TT * value, int32_t index, Context * ) {
-            return value ? value + index : nullptr;
-        }
-        static __forceinline TT * safe_at ( TT * value, uint32_t index, Context * ) {
-            return value ? value + index : nullptr;
-        }
-        static __forceinline TT * safe_at ( TT * value, int64_t index, Context * ) {
-            return value ? value + index : nullptr;
-        }
-        static __forceinline TT * safe_at ( TT * value, uint64_t index, Context * ) {
-            return value ? value + index : nullptr;
-        }
-    };
-
-    template <typename TT>
-    struct das_index<const TT * const> {
-        static __forceinline const TT & at ( const TT * value, int32_t index, Context * ) {
-            return value[index];
-        }
-        static __forceinline const TT & at ( const TT * value, uint32_t index, Context * ) {
-            return value[index];
-        }
-        static __forceinline const TT & at ( const TT * value, int64_t index, Context * ) {
-            return value[index];
-        }
-        static __forceinline const TT & at ( const TT * value, uint64_t index, Context * ) {
-            return value[index];
-        }
-        static __forceinline const TT * safe_at ( const TT * value, int32_t index, Context * ) {
-            return value ? value + index : nullptr;
-        }
-        static __forceinline const TT * safe_at ( const TT * value, uint32_t index, Context * ) {
-            return value ? value + index : nullptr;
-        }
-        static __forceinline const TT * safe_at ( const TT * value, int64_t index, Context * ) {
-            return value ? value + index : nullptr;
-        }
-        static __forceinline const TT * safe_at ( const TT * value, uint64_t index, Context * ) {
-            return value ? value + index : nullptr;
-        }
-    };
-
-    template <typename TT>
     struct das_index<TT *> {
         static __forceinline TT & at ( TT * value, int32_t index, Context * ) {
             return value[index];
@@ -1186,6 +1130,12 @@ namespace das {
             return value ? value + index : nullptr;
         }
     };
+
+    template <typename TT>
+    struct das_index<TT * const> : das_index<TT *> {};
+
+    template <typename TT>
+    struct das_index<const TT * const> : das_index<const TT *> {};
 
     template <>
     struct das_index<char * const * const> {
