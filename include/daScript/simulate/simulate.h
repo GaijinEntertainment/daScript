@@ -1373,6 +1373,15 @@ __forceinline void profileNode ( SimNode * node ) {
             }
         virtual SimNode * visit ( SimVisitor & vis ) override;
         virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override;
+        __forceinline vec4f closureResult ( Context & context ) {
+            if ( context.stopFlags & EvalFlags::stopForReturn ) {
+                context.stopFlags &= ~EvalFlags::stopForReturn;
+                return context.abiResult();
+            } else {
+                if ( needResult ) context.throw_error_at(debugInfo,"end of block without return");
+                return v_zero();
+            }
+        }
         uint64_t annotationData = 0;
         union {
             uint32_t flags;

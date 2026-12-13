@@ -370,13 +370,7 @@ namespace das
             if ( context.stopFlags ) break;
         }
         evalFinal(context);
-        if ( context.stopFlags & EvalFlags::stopForReturn ) {
-            context.stopFlags &= ~EvalFlags::stopForReturn;
-            return context.abiResult();
-        } else {
-            if ( needResult ) context.throw_error_at(debugInfo,"end of block without return");
-            return v_zero();
-        }
+        return closureResult(context);
     }
 
     void SimNode_Final::visitFinal ( SimVisitor & vis ) {

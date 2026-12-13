@@ -387,32 +387,35 @@ namespace das
             if ( context.stopFlags ) break;
         }
         evalFinalSingleStep(context);
-        if ( context.stopFlags & EvalFlags::stopForReturn ) {
-            context.stopFlags &= ~EvalFlags::stopForReturn;
-            return context.abiResult();
-        } else {
-            if ( needResult ) context.throw_error_at(debugInfo,"end of block without return");
-            return v_zero();
-        }
+        return closureResult(context);
     }
 
 #endif
 
-// SimNode_ClosureBlockWithLabels
+    struct BlockHooks {
+        static __forceinline void step ( Context &, SimNode * ) {}
+        static __forceinline void final ( SimNode_Block * block, Context & context ) { block->evalFinal(context); }
+    };
 
-    vec4f SimNode_ClosureBlockWithLabels::eval ( Context & context ) {
-        DAS_PROFILE_NODE
-        SimNode ** __restrict tail = list + total;
-        SimNode ** __restrict body = list;
+    struct BlockDebugHooks {
+        static __forceinline void step ( Context & context, SimNode * node ) { DAS_SINGLE_STEP(context,node->debugInfo,false); }
+        static __forceinline void final ( SimNode_Block * block, Context & context ) { block->evalFinalSingleStep(context); }
+    };
+
+    template <typename Hooks>
+    static __forceinline void evalLabeledBlock ( SimNode_Block * block, Context & context ) {
+        SimNode ** __restrict tail = block->list + block->total;
+        SimNode ** __restrict body = block->list;
     loopbegin:;
         for (; body!=tail; ++body) {
+            Hooks::step(context, *body);
             (*body)->eval(context);
             { if ( context.stopFlags ) {
                 if ( context.stopFlags&EvalFlags::jumpToLabel ) {
-                    uint32_t labelOfs = ownedLabel(context.gotoLabel);
+                    uint32_t labelOfs = block->ownedLabel(context.gotoLabel);
                     if ( labelOfs!=-1U ) {
                         context.stopFlags &= ~EvalFlags::jumpToLabel;
-                        body = list + labelOfs;
+                        body = block->list + labelOfs;
                         goto loopbegin;
                     }
                 }
@@ -420,47 +423,23 @@ namespace das
             } }
         }
     loopend:;
-        evalFinal(context);
-        if ( context.stopFlags & EvalFlags::stopForReturn ) {
-            context.stopFlags &= ~EvalFlags::stopForReturn;
-            return context.abiResult();
-        } else {
-            if ( needResult ) context.throw_error_at(debugInfo,"end of block without return");
-            return v_zero();
-        }
+        Hooks::final(block, context);
+    }
+
+// SimNode_ClosureBlockWithLabels
+
+    vec4f SimNode_ClosureBlockWithLabels::eval ( Context & context ) {
+        DAS_PROFILE_NODE
+        evalLabeledBlock<BlockHooks>(this, context);
+        return closureResult(context);
     }
 
 #if DAS_DEBUGGER
 
     vec4f SimNodeDebug_ClosureBlockWithLabels::eval ( Context & context ) {
         DAS_PROFILE_NODE
-        SimNode ** __restrict tail = list + total;
-        SimNode ** __restrict body = list;
-    loopbegin:;
-        for (; body!=tail; ++body) {
-            DAS_SINGLE_STEP(context,(*body)->debugInfo,false);
-            (*body)->eval(context);
-            { if ( context.stopFlags ) {
-                if ( context.stopFlags&EvalFlags::jumpToLabel ) {
-                    uint32_t labelOfs = ownedLabel(context.gotoLabel);
-                    if ( labelOfs!=-1U ) {
-                        context.stopFlags &= ~EvalFlags::jumpToLabel;
-                        body = list + labelOfs;
-                        goto loopbegin;
-                    }
-                }
-                goto loopend;
-            } }
-        }
-    loopend:;
-        evalFinalSingleStep(context);
-        if ( context.stopFlags & EvalFlags::stopForReturn ) {
-            context.stopFlags &= ~EvalFlags::stopForReturn;
-            return context.abiResult();
-        } else {
-            if ( needResult ) context.throw_error_at(debugInfo,"end of block without return");
-            return v_zero();
-        }
+        evalLabeledBlock<BlockDebugHooks>(this, context);
+        return closureResult(context);
     }
 
 #endif
@@ -469,25 +448,7 @@ namespace das
 
     vec4f SimNode_BlockWithLabels::eval ( Context & context ) {
         DAS_PROFILE_NODE
-        SimNode ** __restrict tail = list + total;
-        SimNode ** __restrict body = list;
-    loopbegin:;
-        for (; body!=tail; ++body) {
-            (*body)->eval(context);
-            { if ( context.stopFlags ) {
-                if ( context.stopFlags&EvalFlags::jumpToLabel ) {
-                    uint32_t labelOfs = ownedLabel(context.gotoLabel);
-                    if ( labelOfs!=-1U ) {
-                        context.stopFlags &= ~EvalFlags::jumpToLabel;
-                        body = list + labelOfs;
-                        goto loopbegin;
-                    }
-                }
-                goto loopend;
-            } }
-        }
-    loopend:;
-        evalFinal(context);
+        evalLabeledBlock<BlockHooks>(this, context);
         return v_zero();
     }
 
@@ -495,26 +456,7 @@ namespace das
 
     vec4f SimNodeDebug_BlockWithLabels::eval ( Context & context ) {
         DAS_PROFILE_NODE
-        SimNode ** __restrict tail = list + total;
-        SimNode ** __restrict body = list;
-    loopbegin:;
-        for (; body!=tail; ++body) {
-            DAS_SINGLE_STEP(context,(*body)->debugInfo,false);
-            (*body)->eval(context);
-            { if ( context.stopFlags ) {
-                if ( context.stopFlags&EvalFlags::jumpToLabel ) {
-                    uint32_t labelOfs = ownedLabel(context.gotoLabel);
-                    if ( labelOfs!=-1U ) {
-                        context.stopFlags &= ~EvalFlags::jumpToLabel;
-                        body = list + labelOfs;
-                        goto loopbegin;
-                    }
-                }
-                goto loopend;
-            } }
-        }
-    loopend:;
-        evalFinalSingleStep(context);
+        evalLabeledBlock<BlockDebugHooks>(this, context);
         return v_zero();
     }
 
