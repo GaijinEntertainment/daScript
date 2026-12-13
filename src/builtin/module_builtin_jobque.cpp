@@ -1221,8 +1221,8 @@ namespace das {
     }
 
 
-    // src/builtin/ARCHITECTURE_JOBQUE.md#jobque-team-panic
-    void team_parallel_for_invoke ( int32_t rangeBegin, int32_t rangeEnd, int32_t numChunks, Lambda lambda, Func fn, int32_t lambdaSize, Context * context, LineInfoArg * lineinfo ) {
+    template <typename TT>
+    static void team_parallel_for_impl ( int32_t rangeBegin, int32_t rangeEnd, int32_t numChunks, Lambda lambda, Func fn, int32_t lambdaSize, Context * context, LineInfoArg * lineinfo, const char * heapComment, TT && invokeChunk ) {
         if ( !g_jobQue ) context->throw_error_at(lineinfo, "need to be in a 'with_job_que' block, or call create_job_que() first");
         int total = rangeEnd - rangeBegin;
         if ( total <= 0 || numChunks <= 0 ) {
@@ -1232,7 +1232,7 @@ namespace das {
         int actualChunks = numChunks < total ? numChunks : total;
         int nW = g_jobQue->getNumWorkers();
         if ( actualChunks == 1 || nW == 0 || !g_jobQue->getTeamMode() || !g_threadTeamMode ) {
-            das_invoke_lambda<void>::invoke(context, lineinfo, lambda, rangeBegin, rangeEnd);
+            invokeChunk(context, lambda, 0, rangeBegin, rangeEnd);
             das_delete<Lambda>::clear(context, lambda);
             return;
         }
@@ -1257,7 +1257,7 @@ namespace das {
                     fc = ownedCtx[w].get();
                 }
                 auto ptr = fc->allocate(lambdaSize + 16, lineinfo);
-                fc->heap->mark_comment(ptr, "new [[ ]] in team_parallel_for");
+                fc->heap->mark_comment(ptr, heapComment);
                 memset(ptr, 0, lambdaSize + 16);
                 ptr += 16;
                 das_invoke_function<void>::invoke(fc, lineinfo, fn, ptr, lambda.capture);
@@ -1272,11 +1272,11 @@ namespace das {
                 Context * cc = slot == nW ? context : forkCtx[slot];
                 panic.run(cc, [&]() {
                     if ( slot == nW ) {
-                        das_invoke_lambda<void>::invoke(context, lineinfo, lambda, rb, re);
+                        invokeChunk(context, lambda, slot, rb, re);
                     } else {
                         daScriptEnvironment::setBound(bound);
                         Lambda flambda(clonePtr[slot]);
-                        das_invoke_lambda<void>::invoke(forkCtx[slot], lineinfo, flambda, rb, re);
+                        invokeChunk(forkCtx[slot], flambda, slot, rb, re);
                     }
                 });
             };
@@ -1294,6 +1294,13 @@ namespace das {
         }
     }
 
+
+    // src/builtin/ARCHITECTURE_JOBQUE.md#jobque-team-panic
+    void team_parallel_for_invoke ( int32_t rangeBegin, int32_t rangeEnd, int32_t numChunks, Lambda lambda, Func fn, int32_t lambdaSize, Context * context, LineInfoArg * lineinfo ) {
+        team_parallel_for_impl(rangeBegin, rangeEnd, numChunks, lambda, fn, lambdaSize, context, lineinfo, "new [[ ]] in team_parallel_for",
+            [&]( Context * ctx, Lambda & lmb, int32_t, int32_t rb, int32_t re ) { das_invoke_lambda<void>::invoke(ctx, lineinfo, lmb, rb, re); });
+    }
+
     // src/builtin/ARCHITECTURE_JOBQUE.md#jobque-team-panic
     void team_parallel_for_indexed_invoke ( int32_t rangeBegin, int32_t rangeEnd, int32_t numChunks, Lambda lambda, Func fn, int32_t lambdaSize, Context * context, LineInfoArg * lineinfo ) {
         // team_parallel_for_invoke with the worker slot exposed: the lambda is invoked as
@@ -1301,75 +1308,8 @@ namespace das {
         // claiming worker's slot (caller == getNumWorkers()); the non-indexed binding drops it.
         // No two in-flight invocations share a slot, so slot-indexed scratch needs no locks;
         // slot < getNumWorkers()+1 (degenerate/inline paths run everything as slot 0).
-        if ( !g_jobQue ) context->throw_error_at(lineinfo, "need to be in a 'with_job_que' block, or call create_job_que() first");
-        int total = rangeEnd - rangeBegin;
-        if ( total <= 0 || numChunks <= 0 ) {
-            das_delete<Lambda>::clear(context, lambda);
-            return;
-        }
-        int actualChunks = numChunks < total ? numChunks : total;
-        int nW = g_jobQue->getNumWorkers();
-        if ( actualChunks == 1 || nW == 0 || !g_jobQue->getTeamMode() || !g_threadTeamMode ) {
-            das_invoke_lambda<void>::invoke(context, lineinfo, lambda, 0, rangeBegin, rangeEnd);
-            das_delete<Lambda>::clear(context, lambda);
-            return;
-        }
-        int chunkSz = total / actualChunks;
-        int rem = total % actualChunks;
-        char panicMsg[JobPanic::MSG_BYTES];
-        bool panicked = false;
-        {
-            // one lambda clone per WORKER (the fifo path clones per chunk); the caller runs the original
-            vector<Context *> forkCtx(nW);
-            vector<char *> clonePtr(nW);
-            vector<shared_ptr<Context>> ownedCtx;   // non-pooled path: keep clones alive till the join
-            bool pooled = context->keepForkContexts.load(std::memory_order_relaxed);
-            if ( !pooled ) ownedCtx.resize(nW);
-            for ( int w = 0; w != nW; ++w ) {
-                Context * fc;
-                if ( pooled ) {
-                    fc = context->acquireForkContext(uint32_t(ContextCategory::job_clone));
-                } else {
-                    ownedCtx[w].reset(get_clone_context(context, uint32_t(ContextCategory::job_clone)));
-                    ownedCtx[w]->sharedPtrContext = true;
-                    fc = ownedCtx[w].get();
-                }
-                auto ptr = fc->allocate(lambdaSize + 16, lineinfo);
-                fc->heap->mark_comment(ptr, "new [[ ]] in team_parallel_for_indexed");
-                memset(ptr, 0, lambdaSize + 16);
-                ptr += 16;
-                das_invoke_function<void>::invoke(fc, lineinfo, fn, ptr, lambda.capture);
-                forkCtx[w] = fc;
-                clonePtr[w] = ptr;
-            }
-            auto bound = daScriptEnvironment::getBound();
-            JobPanic panic;
-            JobChunk work = [&](int chunkIdx, int slot) {
-                int rb = rangeBegin + chunkIdx * chunkSz + (chunkIdx < rem ? chunkIdx : rem);
-                int re = rb + chunkSz + (chunkIdx < rem ? 1 : 0);
-                Context * cc = slot == nW ? context : forkCtx[slot];
-                panic.run(cc, [&]() {
-                    if ( slot == nW ) {
-                        das_invoke_lambda<void>::invoke(context, lineinfo, lambda, slot, rb, re);
-                    } else {
-                        daScriptEnvironment::setBound(bound);
-                        Lambda flambda(clonePtr[slot]);
-                        das_invoke_lambda<void>::invoke(forkCtx[slot], lineinfo, flambda, slot, rb, re);
-                    }
-                });
-            };
-            g_jobQue->teamParallelFor(actualChunks, work);
-            for ( int w = 0; w != nW; ++w ) {
-                Lambda flambda(clonePtr[w]);
-                das_delete<Lambda>::clear(forkCtx[w], flambda);
-                if ( pooled ) context->releaseForkContext(forkCtx[w]);
-            }
-            das_delete<Lambda>::clear(context, lambda);
-            panicked = panic.report(panicMsg);
-        }
-        if ( panicked ) {
-            context->throw_error_at(lineinfo, "%s", panicMsg);
-        }
+        team_parallel_for_impl(rangeBegin, rangeEnd, numChunks, lambda, fn, lambdaSize, context, lineinfo, "new [[ ]] in team_parallel_for_indexed",
+            [&]( Context * ctx, Lambda & lmb, int32_t slot, int32_t rb, int32_t re ) { das_invoke_lambda<void>::invoke(ctx, lineinfo, lmb, slot, rb, re); });
     }
 
     // src/builtin/ARCHITECTURE_JOBQUE.md#jobque-team-split
