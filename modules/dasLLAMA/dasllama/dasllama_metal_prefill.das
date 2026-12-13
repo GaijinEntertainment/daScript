@@ -13816,8 +13816,8 @@ def private pf_enc_qsa_keys(t : Model; enc : MetalComputeEncoder?; sg : PfSeg; l
 }
 
 //! An indexer layer's query heads, block scores and pick lists over `pa.rows` rows at positions `pa.pos0` on: the queries in
-//! place in the projected rows `by` from row `pa.row0`, the scores `pa.cap` a row into `bsc` from its row 0 and the lists
-//! `pa.lw` words a row into `blst` from row `lrow0` - under `bits` the masks, `pa.cap / 32` words a row
+//! place in the projected rows `by` from row `pa.row0`, the scores into `bsc` from its row 0 (`metal_qsa_enc_score`) and the
+//! lists `pa.lw` words a row into `blst` from row `lrow0` - under `bits` the masks, `pa.cap / 32` words a row
 [arch(at="../ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa")]
 def metal_qsa_enc_picks(t : Model; enc : MetalComputeEncoder?; l : int64; pa : GkQsaArgs; by : MetalBuffer?; qpool : uint64;
                         bsc, blst, bcos, bsin : MetalBuffer?; lrow0 : int64; bits : bool = false) {
@@ -13825,12 +13825,7 @@ def metal_qsa_enc_picks(t : Model; enc : MetalComputeEncoder?; l : int64; pa : G
     var qa = pa
     let gq = plane_of(g_dev, t, t.fblob, t.idx_qn_offs[l])
     enc_qsa_query(enc, by, gq.buf, gq.boff, bcos, 0ul, bsin, 0ul, qa, int64(pa.nh) * rows)
-    if (metal_qsa_score_mt_serves(pa)) {
-        g_qsa_score_mt_served++
-        enc_qsa_score_mt(enc, by, g_arena, qpool, bsc, qa, int64(pa.cap), rows)
-    } else {
-        enc_qsa_score(enc, by, g_arena, qpool, bsc, qa, rows * int64(pa.cap))
-    }
+    metal_qsa_enc_score(enc, pa, by, qpool, bsc)
     qa.row0 = uint(lrow0)
     if (bits) {
         enc_qsa_select_bits(enc, bsc, blst, qa, rows)

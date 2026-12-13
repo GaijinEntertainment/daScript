@@ -30,8 +30,10 @@ position is asked, so a decode step one row past the last does not build it: a b
 host, 24 ms at 120K positions on the M5 Max, and a table built to the row asked would pay it on every step past the deepest row seen.
 
 **The key, query, score and pick kernels are stamps of templates in the Metal kernel file** (`MetalQsaRowT`,
-`MetalQsaKeyT`, `MetalQsaQueryT`, `MetalQsaScoreT`, `MetalQsaPickT` over `MetalWgRadix`); the pick template has two
-stamps, `MetalQsaSelect` writing a row's pick list and `MetalQsaSelectBits` its bit mask (`#metal-qsa-mask`). The
+`MetalQsaKeyT`, `MetalQsaQueryT`, `MetalQsaScoreT`, `MetalQsaPickT` over `MetalWgRadix`); the pick template has three
+stamps, `MetalQsaSelect` writing a row's pick list, `MetalQsaSelectRouted` the lists of several streams' rows and
+`MetalQsaSelectBits` a row's bit mask (`#metal-qsa-mask`), and the query and matrix-unit score templates a routed stamp
+each beside their plain one. The
 projection is a stamp of the shared router GEMV. The discrete homes' indexer templates stay theirs: the Metal kernel file cannot require the
 discrete kernel file (both define the lane reductions), those templates index a plane from its buffer's start in 32
 bits where a stream's planes sit at an offset in the mirror, and their key and query rows take no window row offset.
@@ -43,7 +45,18 @@ projection over the step's rows, then a stream's rows at a time the raw keys int
 pooled (`MetalQsaKey`), and - where the deepest row is past the dense rows - the query heads, every seen block's score and
 a pick list a row (`metal_qsa_enc_picks`). One row is a single step, several rows of one stream a verify round, and a
 batched step or a joint verify's groups are several streams, each an entry of `g_qsa_rows` with its own planes and
-position (`qsa_rows_of_batch`, `qsa_rows_of_groups`). A step where any stream's slice holds no planes runs no indexer
+position (`qsa_rows_of_batch`, `qsa_rows_of_groups`). Such a step runs each stream's keys as that
+stream's dispatch, then one dispatch each over every row for the query heads (`MetalQsaQueryRouted`), the scores
+(`MetalQsaScoreMtRouted`) and the pick lists (`MetalQsaSelectRouted`). A routed stamp reads a row's position, its stream's
+planes and its slice's rows off the step's indexer routes (`qsa_routes`), four words a row, one table for every indexer
+layer; the routed scores move the arena to the row's pooled keys by its route entry. Where the routed scores do not serve
+(`metal_qsa_score_mt_routed_serves`) each stream's scores are its own dispatch, landing at its rows of the step's score plane.
+The routed score gives a threadgroup one row, where the plain form's tile is eight rows of one stream, and scores no row
+that keeps every block it sees: its selection reads no score. A selection is one threadgroup a row and a stream's scores
+a few, so a dispatch a stream runs the streams in turn where one dispatch runs them side by side: at sixteen streams of
+the Qwen4-35B behind 30K positions on the M5 Max a step's selections take 0.37 ms in one dispatch a layer and 5.5 ms in
+sixteen, its scores 0.61 ms and 1.1 ms, its query heads 0.02 ms and 0.18 ms. A step where any stream's slice holds no
+planes runs no indexer
 dispatch and attends to every key on every stream. The draft head's layer is an indexer layer as the trunk's are - its
 draft step, its rows of a verify round and its prompt warm, which writes keys alone. Past the dense rows the layer's
 attention is the gather (`metal_qsa_enc_gather`): the queries staged as halves (`MetalSqAttnGatherQ`), then the
@@ -73,7 +86,8 @@ read the same halves. Under the knee the projection
 converts the rows into halves of its own. The rows enter as halves, so a projection moves by up to the half rounding of x.
 At 3866 rows the tile is twenty times the stamp's speed on the M5 Max. Below 64 rows the stamp's cost is close to the tile's fixed cost.
 
-**The score has two forms on the Metal home, and every score dispatch picks one in `metal_qsa_enc_picks`.** The
+**The score has two forms on the Metal home, and a score dispatch picks one in `metal_qsa_enc_score`; a step over several
+streams takes the matrix-unit form's routed stamp where that serves (`metal_qsa_enc_score_routed`).** The
 matrix-unit form (`MetalQsaScoreMtT`, `enc_qsa_score_mt`) serves where its stamp built, its init probe
 (`qsa_score_mt_probe`) passed, the seat is on (`set_metal_qsa_score_mt`, `DASLLAMA_METAL_QSA_SCORE_MT`), the key is 128 wide under four query heads and
 the dispatch's first row sees sixteen blocks; the stamp `MetalQsaScore` serves everywhere else. The matrix form runs
