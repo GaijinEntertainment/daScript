@@ -1331,18 +1331,8 @@ namespace das {
         }
     };
 
-    template <typename TK, typename TV>
-    struct TTable : Table {
-        // static_assert(is_workhorse_type<TK>::value,"only supported for `workhorse` types");
-        using KeyType = TK;
-        using ValueType = TV;
-        using THIS_TYPE = TTable<KeyType, ValueType>;
-        TTable()  {}
-        TTable(TTable & arr) { moveT(arr); }
-        TTable(TTable && arr ) { moveT(arr); }
-        TTable & operator = ( TTable & arr ) { moveT(arr); return *this; }
-        TTable & operator = ( TTable && arr ) { moveT(arr); return *this; }
-        __forceinline void moveT ( TTable & arr ) {
+    struct TTableBase : Table {
+        __forceinline void moveT ( TTableBase & arr ) {
             data = arr.data; arr.data = 0;
             size = arr.size; arr.size = 0;
             capacity = arr.capacity; arr.capacity = 0;
@@ -1353,6 +1343,19 @@ namespace das {
             hashes = arr.hashes; arr.hashes = 0;
             tombstones = arr.tombstones; arr.tombstones = 0;
         }
+    };
+
+    template <typename TK, typename TV>
+    struct TTable : TTableBase {
+        // static_assert(is_workhorse_type<TK>::value,"only supported for `workhorse` types");
+        using KeyType = TK;
+        using ValueType = TV;
+        using THIS_TYPE = TTable<KeyType, ValueType>;
+        TTable()  {}
+        TTable(TTable & arr) { moveT(arr); }
+        TTable(TTable && arr ) { moveT(arr); }
+        TTable & operator = ( TTable & arr ) { moveT(arr); return *this; }
+        TTable & operator = ( TTable && arr ) { moveT(arr); return *this; }
         __forceinline TV & operator () ( const TK & key, Context * __context__ ) {
             TableHash<TK> thh(__context__,sizeof(TV));
             auto hfn = KeyHash<KeyType>()(*__context__, key);
@@ -1376,7 +1379,7 @@ namespace das {
     };
 
     template <typename TK>
-    struct TTable<TK,void> : Table {
+    struct TTable<TK,void> : TTableBase {
         // static_assert(is_workhorse_type<TK>::value,"only supported for `workhorse` types");
         using THIS_TYPE = TTable<TK, void>;
         TTable()  {}
@@ -1384,17 +1387,6 @@ namespace das {
         TTable(TTable && arr ) { moveT(arr); }
         TTable & operator = ( TTable & arr ) { moveT(arr); return *this; }
         TTable & operator = ( TTable && arr ) { moveT(arr); return *this; }
-        __forceinline void moveT ( TTable & arr ) {
-            data = arr.data; arr.data = 0;
-            size = arr.size; arr.size = 0;
-            capacity = arr.capacity; arr.capacity = 0;
-            lock = arr.lock; arr.lock = 0;
-            magic = arr.magic; arr.magic = 0;
-            flags = arr.flags; arr.flags = 0;
-            keys = arr.keys; arr.keys = 0;
-            hashes = arr.hashes; arr.hashes = 0;
-            tombstones = arr.tombstones; arr.tombstones = 0;
-        }
     };
 
     template <int tupleSize, typename... TA>
