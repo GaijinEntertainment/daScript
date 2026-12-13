@@ -1055,31 +1055,11 @@ namespace das {
         string moduleName, funcName;
         splitTypeName(name, moduleName, funcName);
         auto inWhichModule = getSearchModule(moduleName);
+        for ( auto pFn : findMatchingFunctions(moduleName, inWhichModule, funcName, types, arguments, inferBlock) ) {
+            resultFunctions.push_back(pFn);
+        }
         auto hFuncName = hash64z(funcName.c_str());
         program->library.foreach ([&](Module *mod) -> bool {
-                {   // functions
-                    auto itFnList = mod->functionsByName.find(hFuncName);
-                    if ( itFnList ) {
-                        // Hoist module-level visibility — pFn->module == mod by construction.
-                        const bool modVis = isVisibleFunc(inWhichModule, mod);
-                        const bool modVisFromThis = thisModule->isVisibleDirectly(mod);
-                        auto & goodFunctions = itFnList->second;
-                        for ( auto & pFn : goodFunctions ) {
-                            if ( pFn->isTemplate ) continue;
-                            const bool funcVis = !pFn->fromGeneric ? modVis
-                                              : isVisibleInstanceFunc(inWhichModule, pFn);
-                            if ( funcVis ) {
-                                if ( !pFn->fromGeneric || modVisFromThis ) {
-                                    if ( canCallPrivate(pFn,inWhichModule,thisModule) ) {
-                                        if ( isFunctionCompatible(pFn, types, arguments, false, inferBlock) ) {
-                                            resultFunctions.push_back(pFn);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
                 {   // generics
                     auto itFnList = mod->genericsByName.find(hFuncName);
                     if ( itFnList ) {
