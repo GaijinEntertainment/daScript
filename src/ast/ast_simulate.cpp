@@ -272,6 +272,8 @@ namespace das
         SimNode * sv_makeLocalRefMove(const LineInfo & at, uint32_t stackTop, uint32_t offset, ExpressionPtr rE);
         SimNode * sv_makeLocalRefCopy(const LineInfo & at, uint32_t stackTop, uint32_t offset, ExpressionPtr rE);
         SimNode * sv_makeLocalMove(const LineInfo & at, uint32_t stackTop, ExpressionPtr rE);
+        template <typename TT>
+        SimNode * sv_cmresSkip ( Expression * rE, TT && cmres );
         SimNode * sv_makeLocalCopy(const LineInfo & at, uint32_t stackTop, ExpressionPtr rE);
         SimNode * sv_makeCopy(const LineInfo & at, ExpressionPtr lE, ExpressionPtr rE);
         SimNode * sv_makeMove(const LineInfo & at, ExpressionPtr lE, ExpressionPtr rE);
@@ -449,26 +451,23 @@ namespace das
         return static_cast<SimNode_CallBase *>(node);
     }
 
+    template <typename TT>
+    SimNode * SimulateVisitor::sv_cmresSkip ( Expression * rE, TT && cmres ) {
+        bool skip = false;
+        if ( rE->rtti_isCall() ) {
+            skip = static_cast<ExprCall*>(rE)->allowCmresSkip();
+        } else if ( rE->rtti_isInvoke() ) {
+            skip = static_cast<ExprInvoke*>(rE)->allowCmresSkip();
+        }
+        if ( !skip ) return nullptr;
+        auto right = getE(rE);
+        getCallBase(right)->cmresEval = cmres();
+        return right;
+    }
+
     SimNode * SimulateVisitor::sv_makeLocalCMResMove (const LineInfo & at, uint32_t offset, ExpressionPtr rE ) {
         const auto & rightType = *rE->type;
-        // now, call with CMRES
-        if ( rE->rtti_isCall() ) {
-            auto cll = static_cast<ExprCall*>(rE);
-            if ( cll->allowCmresSkip() ) {
-                auto right = getE(rE);
-                getCallBase(right)->cmresEval = context.code->makeNode<SimNode_GetCMResOfs>(rE->at, offset);
-                return right;
-            }
-        }
-        // now, invoke with CMRES
-        if ( rE->rtti_isInvoke() ) {
-            auto cll = static_cast<ExprInvoke*>(rE);
-            if ( cll->allowCmresSkip() ) {
-                auto * right = getE(rE);
-                getCallBase(right)->cmresEval = context.code->makeNode<SimNode_GetCMResOfs>(rE->at, offset);
-                return right;
-            }
-        }
+        if ( auto right = sv_cmresSkip(rE, [&]() { return context.code->makeNode<SimNode_GetCMResOfs>(rE->at, offset); }) ) return right;
         // now, to the regular move
         auto left = context.code->makeNode<SimNode_GetCMResOfs>(at, offset);
         auto right = getE(rE);
@@ -486,22 +485,7 @@ namespace das
                 "we should not be here, script compiler should have caught this during compilation."
                 "compiler later will likely report internal compilation error.");
         auto right = getE(rE);
-        // now, call with CMRES
-        if ( rE->rtti_isCall() ) {
-            auto cll = static_cast<ExprCall*>(rE);
-            if ( cll->allowCmresSkip() ) {
-                getCallBase(right)->cmresEval = context.code->makeNode<SimNode_GetCMResOfs>(rE->at, offset);
-                return right;
-            }
-        }
-        // now, invoke with CMRES
-        if ( rE->rtti_isInvoke() ) {
-            auto cll = static_cast<ExprInvoke*>(rE);
-            if ( cll->allowCmresSkip() ) {
-                getCallBase(right)->cmresEval = context.code->makeNode<SimNode_GetCMResOfs>(rE->at, offset);
-                return right;
-            }
-        }
+        if ( sv_cmresSkip(rE, [&]() { return context.code->makeNode<SimNode_GetCMResOfs>(rE->at, offset); }) ) return right;
         // wo standard path
         auto left = context.code->makeNode<SimNode_GetCMResOfs>(rE->at, offset);
         if ( rightType.isRef() ) {
@@ -513,24 +497,7 @@ namespace das
 
     SimNode * SimulateVisitor::sv_makeLocalRefMove (const LineInfo & at, uint32_t stackTop, uint32_t offset, ExpressionPtr rE ) {
         const auto & rightType = *rE->type;
-        // now, call with CMRES
-        if ( rE->rtti_isCall() ) {
-            auto cll = static_cast<ExprCall*>(rE);
-            if ( cll->allowCmresSkip() ) {
-                auto right = getE(rE);
-                getCallBase(right)->cmresEval = context.code->makeNode<SimNode_GetLocalRefOff>(rE->at, stackTop, offset);
-                return right;
-            }
-        }
-        // now, invoke with CMRES
-        if ( rE->rtti_isInvoke() ) {
-            auto cll = static_cast<ExprInvoke*>(rE);
-            if ( cll->allowCmresSkip() ) {
-                auto right = getE(rE);
-                getCallBase(right)->cmresEval = context.code->makeNode<SimNode_GetLocalRefOff>(rE->at, stackTop, offset);
-                return right;
-            }
-        }
+        if ( auto right = sv_cmresSkip(rE, [&]() { return context.code->makeNode<SimNode_GetLocalRefOff>(rE->at, stackTop, offset); }) ) return right;
         // now, to the regular move
         auto left = context.code->makeNode<SimNode_GetLocalRefOff>(at, stackTop, offset);
         auto right = getE(rE);
@@ -548,22 +515,7 @@ namespace das
                 "we should not be here, script compiler should have caught this during compilation."
                 "compiler later will likely report internal compilation error.");
         auto right = getE(rE);
-        // now, call with CMRES
-        if ( rE->rtti_isCall() ) {
-            auto cll = static_cast<ExprCall*>(rE);
-            if ( cll->allowCmresSkip() ) {
-                getCallBase(right)->cmresEval = context.code->makeNode<SimNode_GetLocalRefOff>(rE->at, stackTop, offset);
-                return right;
-            }
-        }
-        // now, invoke with CMRES
-        if ( rE->rtti_isInvoke() ) {
-            auto cll = static_cast<ExprInvoke*>(rE);
-            if ( cll->allowCmresSkip() ) {
-                getCallBase(right)->cmresEval = context.code->makeNode<SimNode_GetLocalRefOff>(rE->at, stackTop, offset);
-                return right;
-            }
-        }
+        if ( sv_cmresSkip(rE, [&]() { return context.code->makeNode<SimNode_GetLocalRefOff>(rE->at, stackTop, offset); }) ) return right;
         // wo standard path
         auto left = context.code->makeNode<SimNode_GetLocalRefOff>(rE->at, stackTop, offset);
         if ( rightType.isRef() ) {
@@ -575,24 +527,7 @@ namespace das
 
     SimNode * SimulateVisitor::sv_makeLocalMove (const LineInfo & at, uint32_t stackTop, ExpressionPtr rE ) {
         const auto & rightType = *rE->type;
-        // now, call with CMRES
-        if ( rE->rtti_isCall() ) {
-            auto cll = static_cast<ExprCall*>(rE);
-            if ( cll->allowCmresSkip() ) {
-                auto right = getE(rE);
-                getCallBase(right)->cmresEval = context.code->makeNode<SimNode_GetLocal>(rE->at, stackTop);
-                return right;
-            }
-        }
-        // now, invoke with CMRES
-        if ( rE->rtti_isInvoke() ) {
-            auto cll = static_cast<ExprInvoke*>(rE);
-            if ( cll->allowCmresSkip() ) {
-                auto right = getE(rE);
-                getCallBase(right)->cmresEval = context.code->makeNode<SimNode_GetLocal>(rE->at, stackTop);
-                return right;
-            }
-        }
+        if ( auto right = sv_cmresSkip(rE, [&]() { return context.code->makeNode<SimNode_GetLocal>(rE->at, stackTop); }) ) return right;
         // now, to the regular move
         auto left = context.code->makeNode<SimNode_GetLocal>(at, stackTop);
         auto right = getE(rE);
@@ -609,24 +544,7 @@ namespace das
                 "we are calling makeLocalCopy on a type, which can't be copied."
                 "we should not be here, script compiler should have caught this during compilation."
                 "compiler later will likely report internal compilation error.");
-        // now, call with CMRES
-        if ( rE->rtti_isCall() ) {
-            auto cll = static_cast<ExprCall*>(rE);
-            if ( cll->allowCmresSkip() ) {
-                auto right = getE(rE);
-                getCallBase(right)->cmresEval = context.code->makeNode<SimNode_GetLocal>(rE->at, stackTop);
-                return right;
-            }
-        }
-        // now, invoke with CMRES
-        if ( rE->rtti_isInvoke() ) {
-            auto cll = static_cast<ExprInvoke*>(rE);
-            if ( cll->allowCmresSkip() ) {
-                auto right = getE(rE);
-                getCallBase(right)->cmresEval = context.code->makeNode<SimNode_GetLocal>(rE->at, stackTop);
-                return right;
-            }
-        }
+        if ( auto right = sv_cmresSkip(rE, [&]() { return context.code->makeNode<SimNode_GetLocal>(rE->at, stackTop); }) ) return right;
         // now, to the regular copy
         auto left = context.code->makeNode<SimNode_GetLocal>(rE->at, stackTop);
         auto right = getE(rE);
@@ -643,24 +561,7 @@ namespace das
                 "we are calling makeCopy on a type, which can't be copied."
                 "we should not be here, script compiler should have caught this during compilation."
                 "compiler later will likely report internal compilation error.");
-        // now, call with CMRES
-        if ( rE->rtti_isCall() ) {
-            auto cll = static_cast<ExprCall*>(rE);
-            if ( cll->allowCmresSkip() ) {
-                auto right = getE(rE);
-                getCallBase(right)->cmresEval = getE(lE);
-                return right;
-            }
-        }
-        // now, invoke with CMRES
-        if ( rE->rtti_isInvoke() ) {
-            auto cll = static_cast<ExprInvoke*>(rE);
-            if ( cll->allowCmresSkip() ) {
-                auto right = getE(rE);
-                getCallBase(right)->cmresEval = getE(lE);
-                return right;
-            }
-        }
+        if ( auto right = sv_cmresSkip(rE, [&]() { return getE(lE); }) ) return right;
         // now, to the regular copy
         auto left = getE(lE);
         auto right = getE(rE);
@@ -673,24 +574,7 @@ namespace das
 
     SimNode * SimulateVisitor::sv_makeMove (const LineInfo & at, ExpressionPtr lE, ExpressionPtr rE ) {
         const auto & rightType = *rE->type;
-        // now, call with CMRES
-        if ( rE->rtti_isCall() ) {
-            auto cll = static_cast<ExprCall*>(rE);
-            if ( cll->allowCmresSkip() ) {
-                auto right = getE(rE);
-                getCallBase(right)->cmresEval = getE(lE);
-                return right;
-            }
-        }
-        // now, invoke with CMRES
-        if ( rE->rtti_isInvoke() ) {
-            auto cll = static_cast<ExprInvoke*>(rE);
-            if ( cll->allowCmresSkip() ) {
-                auto right = getE(rE);
-                getCallBase(right)->cmresEval = getE(lE);
-                return right;
-            }
-        }
+        if ( auto right = sv_cmresSkip(rE, [&]() { return getE(lE); }) ) return right;
         // now to the regular one
         if ( rightType.isRef() ) {
             auto left = getE(lE);
