@@ -14,7 +14,63 @@ MAKE_TYPE_FACTORY(NetworkClient,Client)
 namespace das {
 
     static atomic<int32_t> g_moduleNetworkTotalSockets{0};
-    class ServerAdapter : public Server {
+    template <typename Base>
+    class SocketAdapter : public Base {
+    public:
+        void adaptCallbacks ( char * pClass, const StructInfo * info, Context * ctx, const char * selfField ) {
+            context = ctx;
+            classPtr = pClass;
+            pSelf = (void **) adapt_field(selfField,pClass,info);
+            if ( pSelf ) *pSelf = this;
+            fnOnConnect = adapt("onConnect",pClass,info);
+            fnOnDisconnect = adapt("onDisconnect",pClass,info);
+            fnOnData = adapt("onData",pClass,info);
+            fnOnError = adapt("onError",pClass,info);
+            fnOnLog = adapt("onLog",pClass,info);
+        }
+        virtual void onConnect() override {
+            if ( fnOnConnect ) {
+                return das_invoke_function<void>::invoke<void *>
+                    (context,nullptr,fnOnConnect,classPtr);
+            }
+        }
+        virtual void onDisconnect() override {
+            if ( fnOnDisconnect ) {
+                return das_invoke_function<void>::invoke<void *>
+                    (context,nullptr,fnOnDisconnect,classPtr);
+            }
+        }
+        virtual void onData ( char * buf, int size ) override {
+            if ( fnOnData ) {
+                return das_invoke_function<void>::invoke<void *,char *,int32_t>
+                    (context,nullptr,fnOnData,classPtr,buf,size);
+            }
+        }
+        virtual void onError ( const char * msg, int code ) override {
+            if ( fnOnError ) {
+                return das_invoke_function<void>::invoke<void *,const char *,int32_t>
+                    (context,nullptr,fnOnError,classPtr,msg,code);
+            }
+        }
+        virtual void onLog ( const char * msg ) override {
+            if ( fnOnLog ) {
+                return das_invoke_function<void>::invoke<void *,const char *>
+                    (context,nullptr,fnOnLog,classPtr,msg);
+            }
+        }
+        bool isValid() const { return pSelf != nullptr; }
+    protected:
+        void ** pSelf = nullptr;
+        Func    fnOnConnect;
+        Func    fnOnDisconnect;
+        Func    fnOnData;
+        Func    fnOnError;
+        Func    fnOnLog;
+        void *      classPtr;
+        Context *   context;
+    };
+
+    class ServerAdapter : public SocketAdapter<Server> {
     public:
         ServerAdapter(char * pClass, const StructInfo * info, Context * ctx ) {
             update(pClass,info,ctx);
@@ -27,57 +83,8 @@ namespace das {
                 Server::shutdown();
         }
         void update ( char * pClass, const StructInfo * info, Context * ctx ) {
-            context = ctx;
-            classPtr = pClass;
-            pServer = (void **) adapt_field("_server",pClass,info);
-            if ( pServer ) *pServer = this;
-            fnOnConnect = adapt("onConnect",pClass,info);
-            fnOnDisconnect = adapt("onDisconnect",pClass,info);
-            fnOnData = adapt("onData",pClass,info);
-            fnOnError = adapt("onError",pClass,info);
-            fnOnLog = adapt("onLog",pClass,info);
+            adaptCallbacks(pClass,info,ctx,"_server");
         }
-        virtual void onConnect() override {
-            if ( fnOnConnect ) {
-                return das_invoke_function<void>::invoke<void *>
-                    (context,nullptr,fnOnConnect,classPtr);
-            }
-        }
-        virtual void onDisconnect() override {
-            if ( fnOnDisconnect ) {
-                return das_invoke_function<void>::invoke<void *>
-                    (context,nullptr,fnOnDisconnect,classPtr);
-            }
-        }
-        virtual void onData ( char * buf, int size ) override {
-            if ( fnOnData ) {
-                return das_invoke_function<void>::invoke<void *,char *,int32_t>
-                    (context,nullptr,fnOnData,classPtr,buf,size);
-            }
-        }
-        virtual void onError ( const char * msg, int code ) override {
-            if ( fnOnError ) {
-                return das_invoke_function<void>::invoke<void *,const char *,int32_t>
-                    (context,nullptr,fnOnError,classPtr,msg,code);
-            }
-        }
-        virtual void onLog ( const char * msg ) override {
-            if ( fnOnLog ) {
-                return das_invoke_function<void>::invoke<void *,const char *>
-                    (context,nullptr,fnOnLog,classPtr,msg);
-            }
-        }
-        bool isValid() const { return pServer != nullptr; }
-    protected:
-        void ** pServer = nullptr;
-        Func    fnOnConnect;
-        Func    fnOnDisconnect;
-        Func    fnOnData;
-        Func    fnOnError;
-        Func    fnOnLog;
-    protected:
-        void *      classPtr;
-        Context *   context;
     };
 
     struct ServerAnnotation : ManagedStructureAnnotation<Server> {
@@ -86,18 +93,10 @@ namespace das {
         }
     };
 
-    class ClientAdapter : public Client {
+    class ClientAdapter : public SocketAdapter<Client> {
     public:
         ClientAdapter(char * pClass, const StructInfo * info, Context * ctx ) {
-            context = ctx;
-            classPtr = pClass;
-            pClient = (void **) adapt_field("_client",pClass,info);
-            if ( pClient ) *pClient = this;
-            fnOnConnect = adapt("onConnect",pClass,info);
-            fnOnDisconnect = adapt("onDisconnect",pClass,info);
-            fnOnData = adapt("onData",pClass,info);
-            fnOnError = adapt("onError",pClass,info);
-            fnOnLog = adapt("onLog",pClass,info);
+            adaptCallbacks(pClass,info,ctx,"_client");
             if ( !g_moduleNetworkTotalSockets++ )
                 Server::startup();
         }
@@ -106,47 +105,6 @@ namespace das {
             if ( !--g_moduleNetworkTotalSockets )
                 Server::shutdown();
         }
-        virtual void onConnect() override {
-            if ( fnOnConnect ) {
-                return das_invoke_function<void>::invoke<void *>
-                    (context,nullptr,fnOnConnect,classPtr);
-            }
-        }
-        virtual void onDisconnect() override {
-            if ( fnOnDisconnect ) {
-                return das_invoke_function<void>::invoke<void *>
-                    (context,nullptr,fnOnDisconnect,classPtr);
-            }
-        }
-        virtual void onData ( char * buf, int size ) override {
-            if ( fnOnData ) {
-                return das_invoke_function<void>::invoke<void *,char *,int32_t>
-                    (context,nullptr,fnOnData,classPtr,buf,size);
-            }
-        }
-        virtual void onError ( const char * msg, int code ) override {
-            if ( fnOnError ) {
-                return das_invoke_function<void>::invoke<void *,const char *,int32_t>
-                    (context,nullptr,fnOnError,classPtr,msg,code);
-            }
-        }
-        virtual void onLog ( const char * msg ) override {
-            if ( fnOnLog ) {
-                return das_invoke_function<void>::invoke<void *,const char *>
-                    (context,nullptr,fnOnLog,classPtr,msg);
-            }
-        }
-        bool isValid() const { return pClient != nullptr; }
-    protected:
-        void ** pClient = nullptr;
-        Func    fnOnConnect;
-        Func    fnOnDisconnect;
-        Func    fnOnData;
-        Func    fnOnError;
-        Func    fnOnLog;
-    protected:
-        void *      classPtr;
-        Context *   context;
     };
 
     struct ClientAnnotation : ManagedStructureAnnotation<Client> {
