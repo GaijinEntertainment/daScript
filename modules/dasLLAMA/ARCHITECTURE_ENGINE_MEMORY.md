@@ -132,3 +132,13 @@ is its decode alone. A streamed save hands the table to the image's writer a gro
 writer's copy takes no fault, and a job reads the next group off the disk while this one is written. The table counts in the working set as the same physical pages the file cache already
 holds, with no second copy. Reading the rows off the file instead of the mapping (buffered or direct), and
 copying the table into the process's own memory, are both slower than the faults.
+
+### A checkpoint's meta holds a tensor entry an expert projection {#checkpoint-meta-entries}
+
+A checkpoint that keeps its routed experts a module each gives the meta two tensor entries an expert projection - the codes
+and their block scales - beside the stack's own entry and its `.scale`, a pair entry a codes tensor (`fp4_block_scales`) and a
+run list a stack (`runs`): 61,440 tensor entries, 30,720 pairs and 120 run lists of 256 on a model of 40 routed layers of 256
+experts. The draft head's fused float stack adds a run entry an expert for each of its gate and up stacks, and the n-gram
+table one a row shard. The meta's own buffer holds what it synthesizes: the 1 + w gains, the stacks' `.scale` vectors, the
+deltanet's smalls and the joined head projection in the checkpoint's dtype. All of it lives for the load alone - the meta is
+freed when the load, or the mint, returns.

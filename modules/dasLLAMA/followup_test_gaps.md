@@ -40,6 +40,14 @@ knob, and the Qwen4 file has cells in its category.
 reaches it.
 **Done when:** A cell serves the micro model under the seat on the CUDA home and holds it to the CPU chain.
 
+## No cell reads the Qwen4 NVFP4 checkpoint
+
+**Code:** `hf_fp4_expert_stacks`, `hf_f8_ngram_table` (`dasllama/dasllama_safetensors.das`), `performance/model_specs.das`.
+**Problem:** No row of the model table pins the transformers checkpoint of Qwen4-35B-A3B (eleven safetensors shards, its
+config and its tokenizer folder), so no run can fetch it and the synthetic checkpoint's cells alone hold its mapping.
+**Done when:** A row pins the checkpoint's files, and a cell holds its meta against the stocked GGUF of the model: the KVs,
+the trunk gains bit for bit, the routed stacks' nv4 planes over a window.
+
 ## No cell holds the hyper-connection row gather against the host's rows
 
 **Code:** `resident_emb_gather_want` (`dasllama/dasllama_gpu_resident.das`), `tests/test_gpu_resident_hc_micro.das`.

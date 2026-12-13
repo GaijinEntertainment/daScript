@@ -48,6 +48,19 @@ def write_safetensors(path : string; tensors : array<tuple<name : string; dtype 
     return ok
 }
 
+//! `v`'s values as the bytes a little-endian file holds: an integer array's values, a float array's bit patterns
+def le_bytes(v : array<auto(TT)>) : array<uint8> {
+    var b : array<uint8>
+    let n = length(v) * typeinfo sizeof(type<TT>)
+    b |> resize(n)
+    if (n > 0) {
+        unsafe {
+            memcpy(addr(b[0]), addr(v[0]), n)
+        }
+    }
+    return <- b
+}
+
 //! `v` as a half word: BF16 (`bf16`) or F16, each rounded to nearest even
 def half_bits(v : float; bf16 : bool) : uint => bf16 ? uint(bf16_bits(v)) : f32_to_f16(v)
 

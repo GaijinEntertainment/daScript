@@ -44,6 +44,24 @@ shuffled from the pairing to k order, the sixteen scales off the unit's last qua
 scale plane's word - and fold as the generated tile does, each strip's scale multiplied by that word;
 the one-copy rare rail serves a streamed nv4 expert stack through them (`rm_dev_serves`).
 
+### A checkpoint that keeps the codes and the block scales apart mints the same planes {#nv4-codes-apart}
+
+A ModelOpt NVFP4 linear in a safetensors checkpoint is three tensors: U8 codes `[out, in / 2]`, two e2m1 codes a byte with
+an element's low nibble first; F8_E4M3 block scales `[out, in / 16]`; and one f32 the tensor shares. The meta presents the
+codes as a tensor of the loader's type `GGML_TYPE_FP4_CODES`, whose block scales are a tensor of their own
+(`GGUFMeta.fp4_block_scales`), and the f32 as the `.scale` companion `#nv4-site-scale` reads. `gguf_transcode_fp4` takes a
+superblock's 128 code bytes and sixteen scales, packs them as the four disk blocks a GGUF of the same weights holds
+(`fp4_disk_superblock`: a scale's sign bit dropped, a sub-block's byte j its element j low and j + 8 high) and lays that
+through the member's own codec, so the planes are the GGUF mint's byte for byte and no second codec exists. The f32 read
+goes the same way: a superblock's disk blocks, then the NVFP4 block decode a GGUF's tensor takes (`nvfp4_blocks_f32`), so it
+reads whole superblocks.
+
+A routed stack whose experts are a module each is one tensor of runs (`GGUFMeta.runs`): the stack under its GGUF name, its
+bytes the experts' codes tensors end to end, each run under its own block scales. The load reads the stack as it reads any
+other - one tag, one plan job, one transcode call. The transcode and the f32 read take a slice of a tensor of runs a run's
+share at a time (`gguf_run_slices`); the stream and the raw read, which take a tensor whole, walk its runs in order; any
+other reader of one panics by name (`with_tensor_view_as`).
+
 ### A per-tensor weight scale rides beside the nv4 planes {#nv4-site-scale}
 
 An NVFP4 weight is its e2m1 code times its 16-weight sub-block's UE4M3 scale times one f32 the whole tensor shares - a

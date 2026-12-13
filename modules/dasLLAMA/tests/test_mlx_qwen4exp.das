@@ -5,7 +5,7 @@ options _dasllama_internal = true
 
 require dastest/testing_boost public
 require _model_tier
-require _gguf_writer   // write_safetensors, half_bytes: the synthetic files and their BF16 planes
+require _gguf_writer   // write_safetensors, half_bytes, le_bytes: the synthetic files, their BF16 planes and their I64 tensors
 require dasllama/dasllama_safetensors
 require dasllama/dasllama_gguf
 require dasllama/dasllama_kqformat
@@ -24,14 +24,6 @@ require math
 // small windows - never a model load: the BF16 shards for the trunk, the shared-head Q8_0 sidecar for the draft head, the
 // served IQ4_XS file for the KVs. The pack cells skip where the pack or its GGUF oracles are not stocked, and where any of
 // them is large-tier (`snapshot_available`, `model_available`) without DASLLAMA_PARITY_FULL=1.
-
-def private i64_bytes(v : array<int64>) : array<uint8> {
-    var b : array<uint8>
-    for (x in v) {
-        gguf_put_le(b, uint64(x), 8)
-    }
-    return <- b
-}
 
 //! an 8-bit BF16 triplet `base` of `rows` rows of 64 codes: byte k of row r = (r * 64 + k + seed) & 255, the row's (scale, bias) =
 //! (0.5 + r, r - seed); the codes' shape names 16 words a row
@@ -90,9 +82,9 @@ def private write_fn_snapshot(stray : bool) : string {
         (name = "{lp}.attn_hyper_connection.hc_norm.weight", dtype = "BF16", shape = "[4]", data <- half_bytes([2.5, -0.75, 0.5, 1.0], true)),
         (name = "{lp}.linear_attn.norm.weight", dtype = "BF16", shape = "[4]", data <- half_bytes([0.875, 1.0, 0.9375, 1.0], true)),
         (name = "{lp}.attn_hyper_connection.block_inject_weight.weight", dtype = "BF16", shape = "[4,2]", data <- half_bytes([1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0], true)),
-        (name = "{lp}.ple.ple_embedding.layer_multipliers", dtype = "I64", shape = "[3]", data <- i64_bytes([MULTS[0], MULTS[1], MULTS[2]])),
-        (name = "{lp}.ple.ple_embedding.ngram_heads_offsets", dtype = "I64", shape = "[4]", data <- i64_bytes([0l, 7l, 14l, 21l])),
-        (name = "{lp}.ple.ple_embedding.ngram_heads_vocab_sizes", dtype = "I64", shape = "[4]", data <- i64_bytes([7l, 7l, 7l, 7l]))]
+        (name = "{lp}.ple.ple_embedding.layer_multipliers", dtype = "I64", shape = "[3]", data <- le_bytes([MULTS[0], MULTS[1], MULTS[2]])),
+        (name = "{lp}.ple.ple_embedding.ngram_heads_offsets", dtype = "I64", shape = "[4]", data <- le_bytes([0l, 7l, 14l, 21l])),
+        (name = "{lp}.ple.ple_embedding.ngram_heads_vocab_sizes", dtype = "I64", shape = "[4]", data <- le_bytes([7l, 7l, 7l, 7l]))]
     for (spec in [(base = "{lp}.self_attn.indexer.index_qk_proj", rows = 6, seed = 0), (base = "mtp.fc_embedding", rows = 3, seed = 1),
                   (base = "mtp.fc_hidden", rows = 3, seed = 9)]) {
         var more <- triplet8(spec.base, spec.rows, spec.seed)
@@ -166,6 +158,7 @@ def test_qwen4exp_snapshot_meta(t : T?) {
     return if (empty(dir))
     with_hf_snapshot(dir) $(m, bytes) {
         t |> equal(gguf_str(m, bytes, "general.architecture"), "qwen4exp", "model_type qwen4_exp loads as qwen4exp")
+        t |> equal(gguf_str_or(m, bytes, "general.name", ""), "", "a qwen4_exp snapshot carries no model name")
         t |> equal(gguf_int(m, bytes, "qwen4exp.hyper_connection.count"), 4l, "hc_count")
         t |> equal(gguf_int(m, bytes, "qwen4exp.attention.indexer.top_k"), 8l, "indexer_budget")
         var inscope ratios <- gguf_int_array(m, bytes, "qwen4exp.attention.compress_ratios")
