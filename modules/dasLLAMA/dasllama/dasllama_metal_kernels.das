@@ -4359,7 +4359,8 @@ def attn_all_layer_ok(head_size, kv_mul : int64; window, ring : uint) : bool
     => window == 0u && ring == 0u && head_size == 256l && kv_mul >= 1l && kv_mul <= 16l
 
 //! the pieces a step's gather attention splits each row's walk of `keys` cells at most into: a piece a 64-key step, the
-//! fastest at one to eight rows (`harness/qsa_gather_race.das`), `entries` at most
+//! fastest at one to eight rows of a stream and level with the fastest at sixteen streams (`harness/qsa_gather_race.das`),
+//! `entries` at most
 def metal_qsa_gather_pieces(keys, entries : int64) : int64 => clamp((keys + 63l) / 64l, 1l, min(entries, 64l))
 
 //! the halves of the gather stamps' Q table (`MetalSqAttnGatherQ`): a row's K/V heads, each four tiles of sixteen queries of `hs`
