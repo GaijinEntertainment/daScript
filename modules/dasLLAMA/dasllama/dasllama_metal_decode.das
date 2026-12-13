@@ -1251,25 +1251,32 @@ def private fat_chain_say(t : Model) {
 }
 
 //! the routed block's fused pair serves a model's rows outside the fat chain: expert stacks and a gated shared expert in the
-//! formats the pair's stamps carry (`moe_gu_fused_serves`, `moe_down_fused_serves`), the activated shared row in the stash, on
-//! the plain routed block (no gemma-4 dense branch)
+//! formats the pair's stamps carry (`moe_rt_layer_fused`) or the fused gate and up with the row tiles carry
+//! (`moe_rt_layer_tiled`), the activated shared row in the stash, on the plain routed block (no gemma-4 dense branch)
 [arch(at="../ARCHITECTURE_GPU_MTP_DECODE.md#metal-fat-chain")]
 def private moe_rt_fused_ok(t : Model) : bool {
     let c = t.config
     return false if (t.blocks.ffn_is_dense || c.moe_dense_shexp || c.n_ff_shexp <= 0l || c.n_ff_shexp > KQ_FAT_MAX_N
         || c.ffn_act != FfnAct.silu || t.experts_mx4)
     for (l in range64(c.n_layers)) {
-        return true if (moe_rt_layer_fused(t, l))
+        return true if (moe_rt_layer_fused(t, l) || moe_rt_layer_tiled(t, l, 2l))
     }
     return false
 }
 
 //! layer `l`'s routed block takes the pair: its expert stacks and shared down in the formats the stamps carry (a file mixes
 //! formats across layers; the other layers keep the chain)
-def private moe_rt_layer_fused(t : Model; l : int64) : bool {
-    return (moe_gu_fused_serves(fmt_at(t.we1_fmt, l), fmt_at(t.we3_fmt, l))
-        && moe_down_fused_serves(fmt_at(t.we2_fmt, l), shexp_plane(t, l, 2).f, t.config.n_ff_shexp))
-}
+def private moe_rt_layer_fused(t : Model; l : int64) : bool
+    => moe_rt_gu_serves(t, l) && moe_down_fused_serves(fmt_at(t.we2_fmt, l), shexp_plane(t, l, 2).f, t.config.n_ff_shexp)
+
+//! layer `l`'s routed gate and up stacks are in a format the fused gate and up carry
+def private moe_rt_gu_serves(t : Model; l : int64) : bool => moe_gu_fused_serves(fmt_at(t.we1_fmt, l), fmt_at(t.we3_fmt, l))
+
+//! layer `l`'s routed block over `nrows` rows takes the fused gate and up with the row-tile down, whatever member its shared
+//! expert's planes are in: under the tiles the shared expert is dispatches of its own (`enc_shexp`), where the pair's fused
+//! down reads the shared down plane in the routed stack's member
+[arch(at="../ARCHITECTURE_GPU_MTP_DECODE_ROWS.md#moe-row-tiles")]
+def private moe_rt_layer_tiled(t : Model; l, nrows : int64) : bool => moe_rt_gu_serves(t, l) && moe_row_tiles_serve(t, l, nrows)
 
 //! the single row's site: one GEMV, y contiguous at column ycol
 [unused_argument(e, kind, ys, bys)]
@@ -2399,8 +2406,9 @@ struct template LayerEncT {
                 }
                 enc_moe_select_rows(enc, c, r.bmoe_lg, r.bmoe_sel, nr, ner, bw_ds)
             }
-            if (r.moe_rt_fused && moe_rt_layer_fused(t, l)) {
-                routed_experts_fused(t, enc, l, pan, bmx, mx4_hasb)
+            let tiles = r.u_moe_nsh != null && moe_row_tiles_serve(t, l, nr)
+            if (r.moe_rt_fused && (moe_rt_layer_fused(t, l) || (tiles && moe_rt_gu_serves(t, l)))) {
+                routed_experts_fused(t, enc, l, pan, bmx, mx4_hasb, tiles)
             } else {
                 routed_experts(t, enc, l, pan, bmx, mx4_hasb, shg, ner, moe_with_dense, g4_step, tk)
             }
@@ -2454,9 +2462,10 @@ struct template LayerEncT {
     }
 
     //! the routed experts' fused pair over the rows: gate, up and act one dispatch; the shared expert's gate, up and act; the
-    //! routed down, the shared down and the combine one dispatch into the FFN-out panel the seam adds
+    //! routed down, the shared down and the combine one dispatch into the FFN-out panel the seam adds - under `tiles` the
+    //! routed down as row tiles (`moe_row_tiles_serve`), the shared expert a row site of its own
     [arch(at="../ARCHITECTURE_GPU_MTP_DECODE.md#metal-fat-chain")]
-    def routed_experts_fused(t : Model; enc : MetalComputeEncoder?; l : int64; var pan : FfnPanels; bmx : MetalBuffer?; mx4_hasb : uint) {
+    def routed_experts_fused(t : Model; enc : MetalComputeEncoder?; l : int64; var pan : FfnPanels; bmx : MetalBuffer?; mx4_hasb : uint; tiles : bool) {
         let nr = r.nrows
         if (!hc_moe_lands(t, l) && moe_union_serves(t, l, nr)) {   //! the rows' expert union: each distinct expert read once over its rows
             let gu_args = moe_args(self, r.k_dim, r.k_moe_nfe, 0u, 0u, mx4_hasb, false)
@@ -2467,7 +2476,6 @@ struct template LayerEncT {
             return
         }
         let dn_args = moe_args(self, r.k_moe_nfe, r.k_dim, 0u, r.k_moe_xs_dn, mx4_hasb, true)
-        let tiles = !hc_moe_lands(t, l) && r.u_moe_nsh != null && moe_row_tiles_serve(t, l, nr)
         //! under the row tiles a verify's rows past its kept depth take no gate, up or down: their panel rows stay stale, unread
         enc_moe_gate_up_act(enc, t, l, nr, bmx, pan.mg, r.bmoe_sel, moe_args(self, r.k_dim, r.k_moe_nfe, 0u, 0u, mx4_hasb, false), tiles ? r.blive : null)
         if (tiles) {
