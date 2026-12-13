@@ -2154,6 +2154,7 @@ let private QSA_CROW = QSA_ROT / 2   //! a rope table row: the rotated pairs
 let private QSA_LEAD = 16     //! the elements ahead of a plane bound at an offset, read by no right bind
 let private QSA_EPS = 1e-6
 let private QSA_KEEP = 512
+let private QSA_POS_UNSEATED = 0x40000000   //! a first position no row sits at: a routed stamp that read the arguments' would misplace every row
 let private QSA_SLOT = 1      //! every cell's planes hold two slots and the dispatch takes the second
 let private BAR_QSA_F32 = Bar(rel = 1e-5, abs_floor = 1e-5)    //! an f32 row against its double form: a few ulps of its sums
 let private BAR_QSA_HALF = Bar(rel = 1e-3, abs_floor = 1e-3, poison_scaled = true)   //! a pooled key stored as a half: one half step off the double form's rounding
@@ -2336,29 +2337,36 @@ def private qsa_key_gate(t : T?; var dev, queue; pos0, rows : int; row0 : int = 
     }
 }
 
-//! The query heads of `rows` rows from `pos0`, in place in the projected rows from row `row0`, against the double form's norm
-//! and rope, every key and the rows ahead of `row0` as they were; each row's heads at the next position are the control
-def private qsa_query_gate(t : T?; var dev, queue; pos0, rows : int; row0 : int = 0) {
-    let tag = "qsa_query pos0={pos0} rows={rows} row0={row0}"
+//! The query heads of rows at the positions `ps` through the query stamp `st`, dispatched by `run` over the bound rows, gains,
+//! rope tables and indexer route rows: each head normed under the query gain and rotated to its row's position, in place in
+//! the projected rows from row `row0`, against the double form; the keys and the rows ahead untouched. The route rows hold
+//! each row's position + 1 behind three words of a sentinel. The control: the heads rotated to the next position
+def private qsa_query_stamp_gate(t : T?; var dev, queue; tag : string; st : auto(ST); ps : array<int>; row0 : int;
+                                 run : block<(enc : MetalComputeEncoder?; by, bg, bc, bs, brt : MetalBuffer?; var qa : GkQsaArgs) : void>) {
+    let rows = length(ps)
+    var deepest = 0
+    for (p in ps) {
+        deepest = max(deepest, p)
+    }
     with_metal_cell(dev, queue) $(var mc : MetalCell) {
         var err : string
-        let st = stamp_of(@@enc_qsa_query)
         var pso = mc |> keep_stamp(st, err)
         return if (!pso_ok(t, tag, pso, err))
         let lead = row0 * QSA_NOUT
-        var inscope y <- [for (i in range(lead + rows * QSA_NOUT)); i < lead ? -7.0 : qsa_rand(i - lead, 41 + pos0, -2.0, 2.0)]
+        var inscope y <- [for (i in range(lead + rows * QSA_NOUT)); i < lead ? -7.0 : qsa_rand(i - lead, 41 + ps[0], -2.0, 2.0)]
         var inscope gain <- qsa_gain(43)
-        var inscope tb <- qsa_tables(pos0 + rows + 2)
+        var inscope tb <- qsa_tables(deepest + 3)
+        var inscope rt <- [for (i in range(rows * 4)); i % 4 != 3 ? 0xDEADBEEFu : uint(ps[i / 4] + 1)]
         let by = mc |> in_plain(y)
         let bc = mc |> in_plain(tb.c)
         let bs = mc |> in_plain(tb.s)
         let bg = mc |> in_plain(gain)
-        var qa = qsa_args(pos0, rows, 64)
+        let brt = mc |> in_plain(rt)
+        var qa = qsa_args(ps[0], rows, 64)
         qa.row0 = uint(row0)
-        let fb = uint64(QSA_LEAD * 4)
         let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
             stamp_run(st, pso) {
-                invoke(st.enc, enc, mc.buf[by], mc.buf[bg], fb, mc.buf[bc], fb, mc.buf[bs], fb, qa, int64(QSA_NH * rows))
+                invoke(run, enc, mc.buf[by], mc.buf[bg], mc.buf[bc], mc.buf[bs], mc.buf[brt], qa)
             }
         }
         return if (!ran)
@@ -2369,8 +2377,8 @@ def private qsa_query_gate(t : T?; var dev, queue; pos0, rows : int; row0 : int 
                 let at = lead + r * QSA_NOUT + QSA_HS + h * QSA_HS
                 var inscope o <- [for (i in range(QSA_HS)); y[at + i]]
                 var inscope o1 := o
-                qsa_row_norm_rope(o, gain, tb, pos0 + r)
-                qsa_row_norm_rope(o1, gain, tb, pos0 + r + 1)
+                qsa_row_norm_rope(o, gain, tb, ps[r])
+                qsa_row_norm_rope(o1, gain, tb, ps[r] + 1)
                 for (i in range(QSA_HS)) {
                     want[at + i] = o[i]
                     ctl[at + i] = o1[i]
@@ -2379,18 +2387,41 @@ def private qsa_query_gate(t : T?; var dev, queue; pos0, rows : int; row0 : int 
         }
         check_buf(t, tag, mc.buf[by], want, BAR_QSA_F32, Shape(row_width = QSA_NOUT))
         var inscope got <- buf_download(mc.buf[by], length(want), type<float>)
+        t |> success(got[lead + QSA_HS] != y[lead + QSA_HS], "{tag}: the first row's first head element left its input's value")
         check_exceeds(t, "{tag}: the heads at the next position (the rope position's control)", got, ctl, BAR_QSA_F32)
     }
 }
 
+//! the query heads of `rows` rows from `pos0` (`MetalQsaQuery`), the rows `row0` projected rows in
+def private qsa_query_gate(t : T?; var dev, queue; pos0, rows : int; row0 : int = 0) {
+    let st = stamp_of(@@enc_qsa_query)
+    let fb = uint64(QSA_LEAD * 4)
+    var inscope ps <- [for (r in range(rows)); pos0 + r]
+    qsa_query_stamp_gate(t, dev, queue, "qsa_query pos0={pos0} rows={rows} row0={row0}", st, ps, row0) $(enc; by, bg, bc, bs, brt; qa) {
+        invoke(st.enc, enc, by, bg, fb, bc, fb, bs, fb, qa, int64(QSA_NH * rows))
+    }
+}
+
+//! the query heads of several streams' rows in one dispatch (`MetalQsaQueryRouted`): a row's position its indexer route
+//! row's alone
+def private qsa_query_routed_gate(t : T?; var dev, queue; ps : array<int>) {
+    let st = stamp_of(@@enc_qsa_query_routed)
+    let fb = uint64(QSA_LEAD * 4)
+    qsa_query_stamp_gate(t, dev, queue, "qsa_query_routed positions={ps}", st, ps, 0) $(enc; by, bg, bc, bs, brt; qa) {
+        qa.pos0 = uint(QSA_POS_UNSEATED)
+        invoke(st.enc, enc, by, bg, fb, bc, fb, bs, fb, brt, qa, int64(QSA_NH * length(ps)))
+    }
+}
+
 //! The scores of `rows` rows from `pos0` - the queries in the projected rows from row `row0`, the keys between them NaN - each
-//! row's seen blocks against the double form, every other block of its row -1, the rows past the dispatch at the sentinel; the
-//! scores without the heads' rectification are the control
-def private qsa_score_gate(t : T?; var dev, queue; pos0, rows : int; row0 : int = 0) {
+//! row's seen blocks against the double form, every other block of its row -1, the rows ahead of the plane's row `srow0`, where
+//! the dispatch's scores start, and the row past the dispatch at the sentinel; the scores without the heads' rectification are
+//! the control
+def private qsa_score_gate(t : T?; var dev, queue; pos0, rows : int; row0 : int = 0; srow0 : int = 0) {
     let cap = 256
     let nblk = cap / QSA_RATIO
     let sw = nblk + 6
-    let tag = "qsa_score pos0={pos0} rows={rows} row0={row0}"
+    let tag = "qsa_score pos0={pos0} rows={rows} row0={row0} srow0={srow0}"
     with_metal_cell(dev, queue) $(var mc : MetalCell) {
         var err : string
         let st = stamp_of(@@enc_qsa_score)
@@ -2403,28 +2434,29 @@ def private qsa_score_gate(t : T?; var dev, queue; pos0, rows : int; row0 : int 
         var inscope y <- [for (i in range((row0 + rows) * QSA_NOUT)); i < row0 * QSA_NOUT || i % QSA_NOUT < QSA_HS ? NAN_SENTINEL : qsa_rand(i, 53, -1.0, 1.0)]
         let bq = mc |> in_plain(y)
         let bp = mc |> in_plain(ph)
-        let bs = mc |> out_words((rows + 1) * sw, -1000.0)
+        let nsc = (srow0 + rows + 1) * sw
+        let bs = mc |> out_words(nsc, -1000.0)
         var qa = qsa_args(pos0, rows, cap)
         qa.cap = uint(sw)
         qa.row0 = uint(row0)
         let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
             stamp_run(st, pso) {
-                invoke(st.enc, enc, mc.buf[bq], mc.buf[bp], uint64(QSA_LEAD * 2), mc.buf[bs], qa, int64(rows * sw))
+                invoke(st.enc, enc, mc.buf[bq], mc.buf[bp], uint64(QSA_LEAD * 2), mc.buf[bs], uint64(srow0 * sw * 4), qa, int64(rows * sw))
             }
         }
         return if (!ran)
-        var inscope want <- [for (i in range((rows + 1) * sw)); i < rows * sw ? -1.0 : -1000.0]
+        var inscope want <- [for (i in range(nsc)); i >= srow0 * sw && i < (srow0 + rows) * sw ? -1.0 : -1000.0]
         var inscope ctl := want
         for (r in range(rows)) {
             let seen = (pos0 + r + 1) / QSA_RATIO
             for (b in range(seen)) {
                 let s = qsa_score_ref(y, (row0 + r) * QSA_NOUT + QSA_HS, QSA_NH, QSA_HS, ph, QSA_LEAD + (QSA_SLOT * nblk + b) * QSA_HS)
-                want[r * sw + b] = s.sc
-                ctl[r * sw + b] = s.lin
+                want[(srow0 + r) * sw + b] = s.sc
+                ctl[(srow0 + r) * sw + b] = s.lin
             }
         }
         check_buf(t, tag, mc.buf[bs], want, BAR_QSA_F32, Shape(row_width = sw))
-        var inscope got <- buf_download(mc.buf[bs], (rows + 1) * sw, type<float>)
+        var inscope got <- buf_download(mc.buf[bs], nsc, type<float>)
         check_exceeds(t, "{tag}: the scores without the heads' rectification (its control)", got, ctl, BAR_QSA_F32)
     }
 }
@@ -2456,13 +2488,14 @@ def private qsa_mt_fix(pos0, rows, row0) : QsaMtFix {   //! untyped: the Apple h
 }
 
 //! the scores of the fixture `fx` through `pso`, dispatched by `run` (a score stamp's dispatch over the bound rows, keys and
-//! scores), into a fresh plane of `rows + 1` rows at the sentinel: the scores read back, empty where the dispatch did not run
-def private qsa_mt_run(t : T?; var mc; tag : string; st : auto(ST); var pso; fx : QsaMtFix; pos0, rows, row0 : int;
+//! scores), into a fresh plane of `srow0 + rows + 1` rows at the sentinel: the plane read back, empty where the dispatch did
+//! not run
+def private qsa_mt_run(t : T?; var mc; tag : string; st : auto(ST); var pso; fx : QsaMtFix; pos0, rows, row0, srow0 : int;
                        run : block<(enc : MetalComputeEncoder?; by, bp, bs : MetalBuffer?; var qa : GkQsaArgs) : void>) : array<float> {
     var got : array<float>
     let bq = mc |> in_plain(fx.y)
     let bp = mc |> in_plain(fx.ph)
-    let bs = mc |> out_words((rows + 1) * fx.cap, -1000.0)
+    let bs = mc |> out_words((srow0 + rows + 1) * fx.cap, -1000.0)
     var qa = qsa_args(pos0, rows, fx.nblk * QSA_RATIO)
     qa.cap = uint(fx.cap)
     qa.row0 = uint(row0)
@@ -2472,35 +2505,108 @@ def private qsa_mt_run(t : T?; var mc; tag : string; st : auto(ST); var pso; fx 
         }
     }
     if (ran) {
-        got <- buf_download(mc.buf[bs], (rows + 1) * fx.cap, type<float>)
+        got <- buf_download(mc.buf[bs], (srow0 + rows + 1) * fx.cap, type<float>)
     }
     return <- got
 }
 
 //! The matrix-unit scores (`enc_qsa_score_mt`) of `rows` rows from `pos0`, the queries `row0` projected rows in, the keys at a
 //! slot past a NaN lead: each row's seen blocks against the double form over the queries rounded to half, every other block
-//! of its row -1, the row past the dispatch at the sentinel; the scores without the heads' rectification are the control. A
-//! box whose toolchain has no Metal 4 tensor ops skips by name
-def private qsa_score_mt_gate(t : T?; var dev, queue; pos0, rows : int; row0 : int = 0) {
-    let tag = "qsa_score_mt pos0={pos0} rows={rows} row0={row0}"
+//! of its row -1, the rows ahead of the plane's row `srow0`, where the dispatch's scores start, and the row past the dispatch
+//! at the sentinel; the scores without the heads' rectification are the control. A box whose toolchain has no Metal 4 tensor
+//! ops skips by name
+def private qsa_score_mt_gate(t : T?; var dev, queue; pos0, rows : int; row0 : int = 0; srow0 : int = 0) {
+    let tag = "qsa_score_mt pos0={pos0} rows={rows} row0={row0} srow0={srow0}"
     with_metal_cell(dev, queue) $(var mc : MetalCell) {
         var err : string
         let st = stamp_of(@@enc_qsa_score_mt)
         var pso = mc |> keep_stamp(st, err)
         return if (!tensor_pso_or_skip(t, tag, pso, dev, err))
         var inscope fx <- qsa_mt_fix(pos0, rows, row0)
-        var inscope got <- qsa_mt_run(t, mc, tag, st, pso, fx, pos0, rows, row0) $(enc; by, bp, bs; qa) {
-            invoke(st.enc, enc, by, bp, uint64(QSA_LEAD * 2), bs, qa, int64(fx.cap), int64(rows))
+        var inscope got <- qsa_mt_run(t, mc, tag, st, pso, fx, pos0, rows, row0, srow0) $(enc; by, bp, bs; qa) {
+            invoke(st.enc, enc, by, bp, uint64(QSA_LEAD * 2), bs, uint64(srow0 * fx.cap * 4), qa, int64(fx.cap), int64(rows))
         }
         return if (empty(got))
         let cap = fx.cap
         var inscope yh <- [for (v in fx.y); float(float16(v))]
-        var inscope want <- [for (i in range((rows + 1) * cap)); i < rows * cap ? -1.0 : -1000.0]
+        var inscope want <- [for (i in range((srow0 + rows + 1) * cap)); i >= srow0 * cap && i < (srow0 + rows) * cap ? -1.0 : -1000.0]
         var inscope ctl := want
         for (r in range(rows)) {
             let seen = (pos0 + r + 1) / QSA_RATIO
             for (b in range(seen)) {
                 let s = qsa_score_ref(yh, (row0 + r) * QSA_NOUT + QSA_HS, QSA_NH, QSA_HS, fx.ph, QSA_LEAD + (QSA_SLOT * fx.nblk + b) * QSA_HS)
+                want[(srow0 + r) * cap + b] = s.sc
+                ctl[(srow0 + r) * cap + b] = s.lin
+            }
+        }
+        check(t, tag, got, want, BAR_QSA_F32, Shape(row_width = cap))
+        check_exceeds(t, "{tag}: the scores without the heads' rectification (its control)", got, ctl, BAR_QSA_F32)
+    }
+}
+
+//! The matrix-unit scores of several streams' rows in one dispatch (`enc_qsa_score_mt_routed`), the rows at the positions `ps`:
+//! each row a stream of its own, its pooled keys a region of one plane at the region's route entry, the region's rows a
+//! stream longer than the last, its first slot and the blocks past the row's seen line NaN. A row that sees more blocks than
+//! it keeps holds its seen blocks' scores against the double form over the queries rounded to half and -1 past them; a row
+//! that keeps every block it sees is -1 throughout, and the row past the dispatch stays at the sentinel. The control: the
+//! scores without the heads' rectification. A box whose toolchain has no Metal 4 tensor ops skips by name
+def private qsa_score_mt_routed_gate(t : T?; var dev, queue; ps : array<int>) {
+    let tag = "qsa_score_mt_routed positions={ps}"
+    let rows = length(ps)
+    with_metal_cell(dev, queue) $(var mc : MetalCell) {
+        var err : string
+        let st = stamp_of(@@enc_qsa_score_mt_routed)
+        var pso = mc |> keep_stamp(st, err)
+        return if (!tensor_pso_or_skip(t, tag, pso, dev, err))
+        var seenmax = 0
+        var inscope nblk : array<int>   //! a stream's blocks a slot
+        var inscope base : array<int>   //! ... and its region's first half in the plane
+        var halves = 0
+        for (r in range(rows)) {
+            let seen = (ps[r] + 1) / QSA_RATIO
+            seenmax = max(seenmax, seen)
+            nblk |> push(seen + 16 + 3 * r)
+            base |> push(halves)
+            halves += 2 * nblk[r] * QSA_HS
+        }
+        let cap = (seenmax + 32) / 32 * 32
+        var inscope ph <- probe_halves(halves, 0x2468aceu, 1.0)
+        for (r in range(rows)) {
+            let seen = (ps[r] + 1) / QSA_RATIO
+            for (i in range(2 * nblk[r] * QSA_HS)) {
+                let b = i / QSA_HS - QSA_SLOT * nblk[r]
+                if (b < 0 || b >= seen) {
+                    ph[base[r] + i] = float16(NAN_SENTINEL)
+                }
+            }
+        }
+        var inscope y <- [for (i in range(rows * QSA_NOUT)); i % QSA_NOUT < QSA_HS ? NAN_SENTINEL : qsa_rand(i, 73, -1.0, 1.0)]
+        var inscope rt : array<uint>
+        for (r in range(rows)) {
+            rt |> push_from([0xDEADBEEFu, route_entry(uint64(base[r]) * 2ul), uint(nblk[r] * QSA_RATIO), uint(ps[r] + 1)])
+        }
+        let bq = mc |> in_plain(y)
+        let bp = mc |> in_plain(ph)
+        let brt = mc |> in_plain(rt)
+        let bs = mc |> out_words((rows + 1) * cap, -1000.0)
+        var qa = qsa_args(QSA_POS_UNSEATED, rows, QSA_RATIO)
+        qa.pbase = uint(QSA_SLOT * QSA_HS)
+        qa.cap = uint(cap)
+        let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
+            stamp_run(st, pso) {
+                invoke(st.enc, enc, mc.buf[bq], mc.buf[brt], mc.buf[bp], 0ul, mc.buf[bs], 0ul, qa, int64(cap), int64(rows))
+            }
+        }
+        return if (!ran)
+        var inscope got <- buf_download(mc.buf[bs], (rows + 1) * cap, type<float>)
+        var inscope yh <- [for (v in y); float(float16(v))]
+        var inscope want <- [for (i in range((rows + 1) * cap)); i < rows * cap ? -1.0 : -1000.0]
+        var inscope ctl := want
+        for (r in range(rows)) {
+            let seen = (ps[r] + 1) / QSA_RATIO
+            continue if (seen <= QSA_KEEP)
+            for (b in range(seen)) {
+                let s = qsa_score_ref(yh, r * QSA_NOUT + QSA_HS, QSA_NH, QSA_HS, ph, base[r] + (QSA_SLOT * nblk[r] + b) * QSA_HS)
                 want[r * cap + b] = s.sc
                 ctl[r * cap + b] = s.lin
             }
@@ -2522,11 +2628,11 @@ def private qsa_score_mt_vs_stamp(t : T?; var dev, queue; pos0, rows : int) {
         var pst = mc |> keep_stamp(sst, err)
         return if (!pso_ok(t, tag, pst, err))
         var inscope fx <- qsa_mt_fix(pos0, rows, 1)
-        var inscope got <- qsa_mt_run(t, mc, tag, smt, pmt, fx, pos0, rows, 1) $(enc; by, bp, bs; qa) {
-            invoke(smt.enc, enc, by, bp, uint64(QSA_LEAD * 2), bs, qa, int64(fx.cap), int64(rows))
+        var inscope got <- qsa_mt_run(t, mc, tag, smt, pmt, fx, pos0, rows, 1, 0) $(enc; by, bp, bs; qa) {
+            invoke(smt.enc, enc, by, bp, uint64(QSA_LEAD * 2), bs, 0ul, qa, int64(fx.cap), int64(rows))
         }
-        var inscope ref <- qsa_mt_run(t, mc, "{tag} (the stamp)", sst, pst, fx, pos0, rows, 1) $(enc; by, bp, bs; qa) {
-            invoke(sst.enc, enc, by, bp, uint64(QSA_LEAD * 2), bs, qa, int64(rows * fx.cap))
+        var inscope ref <- qsa_mt_run(t, mc, "{tag} (the stamp)", sst, pst, fx, pos0, rows, 1, 0) $(enc; by, bp, bs; qa) {
+            invoke(sst.enc, enc, by, bp, uint64(QSA_LEAD * 2), bs, 0ul, qa, int64(rows * fx.cap))
         }
         return if (empty(got) || empty(ref))
         let n = rows * fx.cap   //! the sentinel row is the gate cells' to hold: its -1000 would swallow a relative poison
@@ -2543,12 +2649,12 @@ enum private QsaScores {
     zeros       //! 300 random scores, the rest 0: the bar at zero
 }
 
-//! `rows` rows' scores from `pos0`, `sw` a row, of `kind`; past a row's seen blocks huge, so a select reading them misses
-def private qsa_select_scores(pos0, rows, sw : int; kind : QsaScores) : array<float> {
+//! the scores of rows at the positions `ps`, `sw` a row, of `kind`; past a row's seen blocks huge, so a select reading them misses
+def private qsa_select_scores(ps : array<int>; sw : int; kind : QsaScores) : array<float> {
     var sc : array<float>
-    sc |> resize(rows * sw)
-    for (r in range(rows)) {
-        let seen = (pos0 + r + 1) / QSA_RATIO
+    sc |> resize(length(ps) * sw)
+    for (r in range(length(ps))) {
+        let seen = (ps[r] + 1) / QSA_RATIO
         for (b in range(sw)) {
             let i = r * sw + b
             var v = qsa_rand(i, 61, 0.0, 4.0)
@@ -2557,7 +2663,7 @@ def private qsa_select_scores(pos0, rows, sw : int; kind : QsaScores) : array<fl
             } elif (kind == QsaScores.equal) {
                 v = 0.5
             } elif (kind == QsaScores.zeros) {
-                v = (b * 7919) % seen < 300 ? qsa_rand(i, 71, 0.01, 4.0) : 0.0
+                v = (b * 7919) % max(seen, 1) < 300 ? qsa_rand(i, 71, 0.01, 4.0) : 0.0
             }
             sc[i] = b < seen ? v : 1.0e30
         }
@@ -2581,7 +2687,8 @@ def private qsa_select_bits_gate(t : T?; var dev, queue; pos0, rows : int; kind 
         let st = stamp_of(@@enc_qsa_select_bits)
         var pso = mc |> keep_stamp(st, err)
         return if (!pso_ok(t, tag, pso, err))
-        var inscope sc <- qsa_select_scores(pos0, rows, sw, kind)
+        var inscope ps <- [for (r in range(rows)); pos0 + r]
+        var inscope sc <- qsa_select_scores(ps, sw, kind)
         let bs = mc |> in_plain(sc)
         let nw = (lrow0 + rows) * mw + guard
         let bm = mc |> out_words(nw, sent)
@@ -2622,31 +2729,37 @@ def private qsa_select_bits_gate(t : T?; var dev, queue; pos0, rows : int; kind 
     }
 }
 
-//! The pick lists of `rows` rows from `pos0` against the CPU form (`qsa_kept_list`: the kept blocks, then the unfinished one),
-//! word for word, the sentinel past each row's list; the scores past a row's seen blocks are huge, so a select reading them
-//! misses. The control: the ties at the bar taken last-first where a row keeps fewer than it sees, else the row's kept blocks
-//! in descending order
-def private qsa_select_gate(t : T?; var dev, queue; pos0, rows : int; kind : QsaScores; lrow0 : int = 0) {
-    let seen_max = (pos0 + rows) / QSA_RATIO
+//! The pick lists of rows at the positions `ps` through the list stamp `st`, dispatched by `run` over the bound scores, route
+//! rows and lists, against the CPU form (`qsa_kept_list`: the kept blocks, then the unfinished one), word for word, the
+//! sentinel past each row's list and in the rows ahead of `lrow0`; the scores past a row's seen blocks are huge, so a select
+//! reading them misses. The indexer route rows hold each row's position + 1 behind three words of a sentinel. The control:
+//! the ties at the bar taken last-first where a row keeps fewer than it sees, else the row's kept blocks in descending order
+def private qsa_select_stamp_gate(t : T?; var dev, queue; tag : string; st : auto(ST); ps : array<int>; kind : QsaScores; lrow0 : int;
+                                  run : block<(enc : MetalComputeEncoder?; bs, brt, bl : MetalBuffer?; var qa : GkQsaArgs) : void>) {
+    let rows = length(ps)
+    var seen_max = 0
+    for (p in ps) {
+        seen_max = max(seen_max, (p + 1) / QSA_RATIO)
+    }
     let sw = seen_max + 5
     let lw = QSA_KEEP + 3
     let sent = 0xDEADBEEFu
-    let tag = "qsa_select pos0={pos0} rows={rows} scores={kind} lrow0={lrow0}"
     with_metal_cell(dev, queue) $(var mc : MetalCell) {
         var err : string
-        let st = stamp_of(@@enc_qsa_select)
         var pso = mc |> keep_stamp(st, err)
         return if (!pso_ok(t, tag, pso, err))
-        var inscope sc <- qsa_select_scores(pos0, rows, sw, kind)
+        var inscope sc <- qsa_select_scores(ps, sw, kind)
+        var inscope rt <- [for (i in range(rows * 4)); i % 4 != 3 ? sent : uint(ps[i / 4] + 1)]
         let bs = mc |> in_plain(sc)
+        let brt = mc |> in_plain(rt)
         let bl = mc |> out_words((lrow0 + rows) * lw, sent)
-        var qa = qsa_args(pos0, rows, 4 * sw)
+        var qa = qsa_args(ps[0], rows, 4 * sw)
         qa.cap = uint(sw)
         qa.lw = uint(lw)
         qa.row0 = uint(lrow0)
         let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
             stamp_run(st, pso) {
-                invoke(st.enc, enc, mc.buf[bs], mc.buf[bl], qa, int64(rows))
+                invoke(run, enc, mc.buf[bs], mc.buf[brt], mc.buf[bl], qa)
             }
         }
         return if (!ran)
@@ -2654,7 +2767,7 @@ def private qsa_select_gate(t : T?; var dev, queue; pos0, rows : int; kind : Qsa
         var inscope ctl := want
         for (r in range(rows)) {
             let lb = (lrow0 + r) * lw   //! the row's list: the rows ahead of `lrow0` keep their sentinel
-            let keys = pos0 + r + 1
+            let keys = ps[r] + 1
             let seen = keys / QSA_RATIO
             var inscope picks <- qsa_picks_ref(sc, r * sw, seen, QSA_KEEP, false)
             let cut = kind != QsaScores.spread && seen > QSA_KEEP
@@ -2676,7 +2789,25 @@ def private qsa_select_gate(t : T?; var dev, queue; pos0, rows : int; kind : Qsa
     }
 }
 
-[test(description = "The Metal QSA indexer's key-side kernels against double forms of the indexer's math: the projection over a slot's 640 half rows of 2560 within the f32 sum's envelope at one, five and nine rows from x's second row; the raw keys stored as halves bit for bit, the pooled block a row completes - its members straddling the dispatch's first row, two blocks in one dispatch, none, the rows three projected rows in - within a half step; the query heads normed and roped within 1e-5")]
+//! the pick lists of `rows` rows from `pos0` (`MetalQsaSelect`), a stream's lists from row `lrow0`
+def private qsa_select_gate(t : T?; var dev, queue; pos0, rows : int; kind : QsaScores; lrow0 : int = 0) {
+    let st = stamp_of(@@enc_qsa_select)
+    var inscope ps <- [for (r in range(rows)); pos0 + r]
+    qsa_select_stamp_gate(t, dev, queue, "qsa_select pos0={pos0} rows={rows} scores={kind} lrow0={lrow0}", st, ps, kind, lrow0) $(enc; bs, brt, bl; qa) {
+        invoke(st.enc, enc, bs, bl, qa, int64(rows))
+    }
+}
+
+//! the pick lists of several streams' rows in one dispatch (`MetalQsaSelectRouted`): a row's position its route row's alone
+def private qsa_select_routed_gate(t : T?; var dev, queue; ps : array<int>; kind : QsaScores) {
+    let st = stamp_of(@@enc_qsa_select_routed)
+    qsa_select_stamp_gate(t, dev, queue, "qsa_select_routed positions={ps} scores={kind}", st, ps, kind, 0) $(enc; bs, brt, bl; qa) {
+        qa.pos0 = uint(QSA_POS_UNSEATED)
+        invoke(st.enc, enc, bs, brt, bl, qa, int64(length(ps)))
+    }
+}
+
+[test(description = "The Metal QSA indexer's key-side kernels against double forms of the indexer's math: the projection over a slot's 640 half rows of 2560 within the f32 sum's envelope at one, five and nine rows from x's second row; the raw keys stored as halves bit for bit, the pooled block a row completes - its members straddling the dispatch's first row, two blocks in one dispatch, none, the rows three projected rows in - within a half step; the query heads normed and roped within 1e-5, and four streams' rows' heads in one dispatch, each roped at its indexer route row's position")]
 def test_metal_qsa_rows_kernels(t : T?) {
     t |> run("the indexer's projection, keys, pool and queries == their double forms") <| @(t : T?) {
         static_if (typeinfo builtin_module_exists(das_metal)) {
@@ -2692,6 +2823,8 @@ def test_metal_qsa_rows_kernels(t : T?) {
                 qsa_query_gate(t, dev, queue, 13, 1)
                 qsa_query_gate(t, dev, queue, 13, 5)
                 qsa_query_gate(t, dev, queue, 13, 5, 2)   //! the rows two projected rows in
+                var inscope depths <- [13, 2051, 7, 8203]   //! four streams' rows
+                qsa_query_routed_gate(t, dev, queue, depths)
             }
         } else {
             t |> skip("das_metal is not built on this platform; QSA indexer kernel checks skipped")
@@ -2699,7 +2832,7 @@ def test_metal_qsa_rows_kernels(t : T?) {
     }
 }
 
-[test(description = "The Metal QSA indexer's scores and picks: the scores of rows seeing different blocks against the double form within 1e-5, the heads' rectification told apart; the matrix-unit scores at 1, 5, 8 and 256 rows over runs and threadgroups straddling the seen line, against the double form over the half queries within 1e-5 and against the stamp within the half queries' bound, skipped by name without the Metal 4 tensor toolchain; the pick lists word for word the CPU form's over random scores, ties at the bar in quarters, every score equal and the bar at zero, at seen = keep - 1, keep, keep + 1, 4 keep + 3 and 32768, several rows a dispatch; the bit masks word for word the CPU picks' at keep - 1, keep, keep + 1, around a word's last block and across a 32-block edge and at 32768, from a mask row three rows in, the words ahead of it and the guard words past the last row untouched, each row against the next row's picks the control")]
+[test(description = "The Metal QSA indexer's scores and picks: the scores of rows seeing different blocks against the double form within 1e-5, the heads' rectification told apart; the matrix-unit scores at 1, 5, 8 and 256 rows over runs and threadgroups straddling the seen line, against the double form over the half queries within 1e-5 and against the stamp within the half queries' bound, and the routed form's scores of five streams' rows in one dispatch, each row against its own stream's keys at its route entry and a row that keeps every block it sees unscored, skipped by name without the Metal 4 tensor toolchain; the stamp's and the matrix-unit scores landing from a row four rows into the score plane, the rows ahead of it untouched; the pick lists word for word the CPU form's over random scores, ties at the bar in quarters, every score equal and the bar at zero, at seen = keep - 1, keep, keep + 1, 4 keep + 3 and 32768, several rows a dispatch; the routed lists of six streams' rows in one dispatch, each row's position read off its indexer route row, at none, keep - 1, keep, keep + 1, 4 keep + 3 and 32768 blocks; the bit masks word for word the CPU picks' at keep - 1, keep, keep + 1, around a word's last block and across a 32-block edge and at 32768, from a mask row three rows in, the words ahead of it and the guard words past the last row untouched, each row against the next row's picks the control")]
 def test_metal_qsa_select_kernels(t : T?) {
     t |> run("the indexer's scores and pick lists == their CPU forms") <| @(t : T?) {
         static_if (typeinfo builtin_module_exists(das_metal)) {
@@ -2707,13 +2840,17 @@ def test_metal_qsa_select_kernels(t : T?) {
                 qsa_score_gate(t, dev, queue, 13, 1)
                 qsa_score_gate(t, dev, queue, 150, 5)   //! 37 and 38 blocks: the rows' last blocks apart
                 qsa_score_gate(t, dev, queue, 150, 3, 2)   //! the queries two projected rows in
+                qsa_score_gate(t, dev, queue, 150, 3, 2, 4)   //! a stream's scores four rows into the step's
                 qsa_score_mt_gate(t, dev, queue, 63, 1)       //! sixteen blocks seen: the fewest the form serves, one run
                 qsa_score_mt_gate(t, dev, queue, 100, 1)      //! 25 blocks: the second run starts back over the seen line
                 qsa_score_mt_gate(t, dev, queue, 150, 5, 2)   //! 37 and 38 blocks, the queries two projected rows in
                 qsa_score_mt_gate(t, dev, queue, 507, 8, 3)   //! 127 and 128 blocks: the rows straddle a threadgroup's blocks
+                qsa_score_mt_gate(t, dev, queue, 150, 5, 2, 4)   //! a stream's scores four rows into the step's
                 qsa_score_mt_gate(t, dev, queue, 1000, 256, 1)   //! 250 to 314 blocks, 32 row tiles, three threadgroups of blocks
                 qsa_score_mt_vs_stamp(t, dev, queue, 1000, 256)
                 qsa_score_mt_vs_stamp(t, dev, queue, 2049, 9)  //! a verify's rows at the dense line
+                var inscope streams <- [2051, 8203, 2047, 4099, 2055]   //! five streams' rows: 513, 2051, 512 - every block kept, unscored -, 1025 and 514 blocks
+                qsa_score_mt_routed_gate(t, dev, queue, streams)
                 let k4 = 4 * QSA_KEEP
                 qsa_select_gate(t, dev, queue, k4 - 5, 8, QsaScores.spread)          //! keep - 1 and keep blocks: every block
                 qsa_select_gate(t, dev, queue, k4 + 3, 5, QsaScores.spread)          //! keep + 1, then keep + 2
@@ -2728,6 +2865,10 @@ def test_metal_qsa_select_kernels(t : T?) {
                 qsa_select_gate(t, dev, queue, 4 * (4 * QSA_KEEP + 3) - 3, 3, QsaScores.zeros)
                 qsa_select_gate(t, dev, queue, k4 + 3, 5, QsaScores.spread, 3)   //! a stream's lists three rows into the step's
                 qsa_select_gate(t, dev, queue, k4 - 5, 2, QsaScores.equal, 1)
+                var inscope depths <- [k4 + 3, 131071, k4 - 5, 4 * (4 * QSA_KEEP + 3) - 1, k4 - 1, 2]   //! six streams' rows: keep + 1, 32768, keep - 1, 4 keep + 3, keep and no block
+                qsa_select_routed_gate(t, dev, queue, depths, QsaScores.spread)
+                qsa_select_routed_gate(t, dev, queue, depths, QsaScores.quarters)
+                qsa_select_routed_gate(t, dev, queue, depths, QsaScores.zeros)
                 qsa_select_bits_gate(t, dev, queue, k4 - 5, 8, QsaScores.spread)      //! keep - 1 and keep blocks: every block
                 qsa_select_bits_gate(t, dev, queue, k4 + 3, 5, QsaScores.spread)      //! keep + 1, then keep + 2
                 qsa_select_bits_gate(t, dev, queue, k4 + 3, 5, QsaScores.quarters, 3)   //! ties at the bar, the masks three rows in

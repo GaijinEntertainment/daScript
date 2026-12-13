@@ -5101,12 +5101,20 @@ class template MetalWgRadix : GkWgScan {
 [ |> template_struct_instance]
 class template MetalQsaRowT : GkWgReduce {
     @template_constant HSMAX : int = 512   //!< the widest key a stamp stages
+    @template_constant ROUTED : bool = false   //!< the rows are several streams': a row's position is its route row's count less one
     @kargs pa : GkQsaArgs
     @workgroup xv : float[HSMAX]
     @ssbo @binding = 4 @role = "read" @off = "coff" tcos : array<float>   //! the rope table's cos rows
     @ssbo @binding = 5 @role = "read" @off = "soff" tsin : array<float>   //! ... and its sin rows
+    @ssbo @binding = 6 @role = "read" @template_gate = ROUTED rt : array<uint4>   //! a row's indexer route (`qsa_routes`)
 
-    def row_pos(row : uint) : uint => pa.pos0 + row   //! row `row`'s position
+    def row_pos(row : uint) : uint {
+        static_if (ROUTED) {
+            return rt[row].w - 1u
+        } else {
+            return pa.pos0 + row
+        }
+    }
     def rope_cs(pos, j : uint) : float2 => float2(tcos[pos * pa.half + j], tsin[pos * pa.half + j])   //! pair `j`'s cos and sin at position `pos`
 
     //! the staged row normed in place under the gain from `gb`: `ss` the thread's share of its squares, each thread's elements
@@ -5262,7 +5270,7 @@ class template MetalQsaScoreT {
     @template_constant LANES : uint = 1u
     @ssbo @binding = 0 @role = "read" y : array<float>                      //! the projected rows: the roped query heads
     @ssbo @binding = 2 @role = "read" @off = "poff" pool : array<float16>   //! the pooled-key plane
-    @ssbo @binding = 3 @role = "write" score : array<float>                 //! the scores [rows x cap]
+    @ssbo @binding = 3 @role = "write" @off = "scoff" score : array<float>  //! the scores [rows x cap], from the dispatch's first row
     @kargs pa : GkQsaArgs
 
     def row_pos(row : uint) : uint => pa.pos0 + row   //! row `row`'s position
@@ -5312,11 +5320,19 @@ def qsa_score_key(v : float) : uint => (float_bits_to_uint(v) & 0x80000000u) != 
 [ |> template_struct_instance]
 class template MetalQsaPickT : MetalWgRadix {
     @template_constant LIST : bool = false
+    @template_constant ROUTED : bool = false   //!< the rows are several streams': a row's position is its route row's count less one
     @ssbo @binding = 0 @role = "read" score : array<float>   //! the scores [rows x cap]
+    @ssbo @binding = 1 @role = "read" @template_gate = ROUTED rt : array<uint4>   //! a row's indexer route (`qsa_routes`): its raw and pooled planes, its slice's rows, its position + 1
     @ssbo @binding = 2 @role = "write" picks : array<uint>   //! the rows' lists or masks
     @kargs pa : GkQsaArgs
 
-    def row_pos(row : uint) : uint => pa.pos0 + row   //! row `row`'s position
+    def row_pos(row : uint) : uint {
+        static_if (ROUTED) {
+            return rt[row].w - 1u
+        } else {
+            return pa.pos0 + row
+        }
+    }
 
     //! whether block `b` of key `key` is kept: every block of a `whole` row, else one over the bar, else a tie at it while
     //! `at` (the ties at it in block order before it) is under `need`
@@ -5479,6 +5495,15 @@ def metal_qsa_args(c : Config; slot, seq, pos0, rows, sw, lw : int64) : GkQsaArg
         eps = c.norm_eps, wscale = 1.0 / sqrt(float(hs)), cap = uint(sw), lw = uint(lw))
 }
 
+//! the indexer kernels' arguments of a routed dispatch over `rows` rows of several streams, the scores `sw` a row and the pick
+//! lists `lw`: a row's position and planes are its indexer route row's, `pbase` the layer's slot `slot` in keys, which the
+//! routed scores scale by the blocks of the row's slice
+def metal_qsa_routed_args(c : Config; slot, rows, sw, lw : int64) : GkQsaArgs {
+    var pa = metal_qsa_args(c, slot, 0l, 0l, rows, sw, lw)
+    pa.pbase = uint(slot * c.indexer_head_size)
+    return pa
+}
+
 //! The indexer's raw keys and the blocks they complete in one dispatch, the stamp of the template both homes stamp
 //! (`MetalQsaKeyT`): row `r` at `pos0 + r`, the stream's planes at `rbase` and `pbase`, the rope off the model's table rows,
 //! `crow` a position. A threadgroup a row
@@ -5517,6 +5542,22 @@ class MetalQsaQuery : MetalQsaQueryT {
     }
 }
 
+//! The query heads of several streams' rows in one dispatch, the stamp of `MetalQsaQueryT`: row `r` at its indexer route
+//! row's position. A threadgroup a (row, head), `heads` of them
+[metal_dispatch(name = "enc_qsa_query_routed", pso = "g_pso_qsa_query_routed", tgmem = "metal_qsa_query_routed_msl_tgmem", tg = 128,
+    grid = "heads", params = "heads : int64", requires = "pa.hs % 32")]
+class MetalQsaQueryRouted : MetalQsaQueryT {
+    override RSQRT = true
+    override ROUTED = true
+
+    def override qgain_base : uint => 0u
+
+    [metal_kernel(name = "metal_qsa_query_routed_msl")]
+    def metal_qsa_query_routed {
+        qsa_query_body()
+    }
+}
+
 //! The indexer's scores, the stamp of `MetalQsaScoreT` with a simdgroup an item: row `r` at
 //! `pos0 + r`, the stream's pooled keys at `pbase`; `items` the rows' `rows x cap` (row, block) items
 [metal_dispatch(name = "enc_qsa_score", pso = "g_pso_qsa_score", tg = 256, grid = "items/8", params = "items : int64")]
@@ -5537,22 +5578,65 @@ class template MetalQsaScoreMtT {
     @template_constant HS : uint = 128u    //!< a head's dims: the product's depth
     @template_constant SG : uint = 4u      //!< simdgroups a threadgroup
     @template_constant RUNS : uint = 2u    //!< runs of sixteen blocks a simdgroup
+    @template_constant ROUTED : bool = false   //!< the rows are several streams': a threadgroup one row, its position and its stream's pooled keys its indexer route row's
     @ssbo @binding = 0 @role = "read" y : array<float>                      //! the projected rows: the roped query heads
-    @ssbo @binding = 2 @role = "read" @off = "poff" pool : array<float16>   //! the pooled-key plane
-    @ssbo @binding = 3 @role = "write" score : array<float>                 //! the scores [rows x cap]
+    @ssbo @binding = 1 @role = "read" @template_gate = ROUTED rt : array<uint4>   //! a row's indexer route (`qsa_routes`)
+    @ssbo @binding = 2 @role = "read" @off = "poff" pool : array<float16>   //! the pooled-key plane; under `ROUTED` the arena, stepped to the row's plane
+    @ssbo @binding = 3 @role = "write" @off = "scoff" score : array<float>  //! the scores [rows x cap], from the dispatch's first row
     @kargs pa : GkQsaArgs
     @workgroup qt : float16[int(HS) * 32]   //! the eight rows' four heads, the product's right operand in the weight layout
 
-    def row_pos(row : uint) : uint => pa.pos0 + row   //! row `row`'s position
-    [unused_argument(row)]
-    def pool_base(row : uint) : uint => pa.pbase      //! row `row`'s first element in the pooled-key plane
+    def row_pos(row : uint) : uint {
+        static_if (ROUTED) {
+            return rt[row].w - 1u
+        } else {
+            return pa.pos0 + row
+        }
+    }
+
+    def pool_base(row : uint) : uint {
+        static_if (ROUTED) {
+            // `pbase` is the layer's slot in keys: a block a key of the row's slice
+            return pa.pbase * (rt[row].z / pa.ratio)
+        } else {
+            return pa.pbase
+        }
+    }
+
+    def tile_row0 : uint {
+        static_if (ROUTED) {
+            return gl_WorkGroupID.y
+        } else {
+            return gl_WorkGroupID.y * 8u
+        }
+    }
+
+    def tile_rows(r0 : uint) : uint {
+        static_if (ROUTED) {
+            return min(1u, pa.rows - r0)
+        } else {
+            return min(8u, pa.rows - r0)
+        }
+    }
+
+    def tile_scored(last : uint) : uint {
+        static_if (ROUTED) {
+            // a row that keeps every block it sees: its selection reads no score
+            return (row_pos(last) + 1u) / pa.ratio <= pa.keep ? 0u : (row_pos(last) + 1u) / pa.ratio
+        } else {
+            return (row_pos(last) + 1u) / pa.ratio
+        }
+    }
 
     [arch(at="../ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa")]
     def qsa_score_mt_body {
         let sg = gl_SubgroupID
         let lane = gl_SubgroupInvocationID
-        let r0 = gl_WorkGroupID.y * 8u
-        let rn = min(8u, pa.rows - r0)
+        let r0 = tile_row0()
+        let rn = tile_rows(r0)
+        static_if (ROUTED) {
+            arena_step(pool, rt[r0].y)
+        }
         var e = gl_LocalInvocationID.x
         while (e < 32u * HS) {   //! a pad row stages as zero
             let r = e / (4u * HS)
@@ -5560,7 +5644,8 @@ class template MetalQsaScoreMtT {
             e += SG * 32u
         }
         barrier()
-        let seenmax = (row_pos(r0 + rn - 1u) + 1u) / pa.ratio
+        let last = r0 + rn - 1u
+        let seenmax = tile_scored(last)
         let m0 = rows8_m0(lane)
         let kq = rows8_kq(lane)
         let kb = pool_base(r0)
@@ -5613,13 +5698,65 @@ class MetalQsaScoreMt : MetalQsaScoreMtT {
     }
 }
 
+//! The matrix-unit scores of several streams' rows in one dispatch, the stamp of `MetalQsaScoreMtT` over a head of 128: a
+//! threadgroup one row's heads against 128 blocks of its stream's pooled keys, `blocks` the scores' `cap`, `nrows` the rows
+[metal_dispatch(name = "enc_qsa_score_mt_routed", pso = "g_pso_qsa_score_mt_routed", tgmem = "metal_qsa_score_mt_routed_msl_tgmem", tg = 128,
+    grid = "blocks/128, nrows", params = "blocks : int64, nrows : int64")]
+class MetalQsaScoreMtRouted : MetalQsaScoreMtT {
+    override ROUTED = true
+
+    [metal_kernel(name = "metal_qsa_score_mt_routed_msl")]
+    def metal_qsa_score_mt_routed {
+        qsa_score_mt_body()
+    }
+}
+
 let QSA_SCORE_MT_BLOCKS = 128l   //! the blocks a threadgroup of the matrix-unit scores takes: four simdgroups of two runs of sixteen
 
-//! whether an indexer score dispatch over `pa` takes the matrix-unit form: the seat, the stamp built and its probe passed, a
-//! key of 128 under four query heads, and a first row seeing a whole run of sixteen blocks
+var g_pso_qsa_select_routed, g_pso_qsa_query_routed, g_pso_qsa_score_mt_routed : MetalComputePipeline?   //! the routed indexer stamps; null where one did not build
+
+//! the matrix-unit scores serve an indexer of `pa`'s shape on this box: the seat, the stamp built and its probe passed, a key
+//! of 128 under four query heads
+def private qsa_score_mt_shape_ok(pa : GkQsaArgs) : bool => g_metal_qsa_score_mt && g_qsa_score_mt_ok && pa.hs == 128u && pa.nh == 4u
+
+//! whether a step's rows of several streams take their scores in the one routed matrix-unit dispatch: the form serving the
+//! shape, the routed stamp built, and a keep of sixteen blocks or more - a row it scores sees more blocks than it keeps, so
+//! a whole run
 [arch(at="../ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa")]
-def metal_qsa_score_mt_serves(pa : GkQsaArgs) : bool
-    => g_metal_qsa_score_mt && g_qsa_score_mt_ok && pa.hs == 128u && pa.nh == 4u && (pa.pos0 + 1u) / pa.ratio >= 16u
+def metal_qsa_score_mt_routed_serves(pa : GkQsaArgs) : bool
+    => qsa_score_mt_shape_ok(pa) && g_pso_qsa_score_mt_routed != null && pa.keep >= 16u
+
+//! whether an indexer score dispatch over `pa` takes the matrix-unit form: the form serving the shape, and a first row
+//! seeing a whole run of sixteen blocks
+[arch(at="../ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa")]
+def metal_qsa_score_mt_serves(pa : GkQsaArgs) : bool => qsa_score_mt_shape_ok(pa) && (pa.pos0 + 1u) / pa.ratio >= 16u
+
+//! An indexer layer's block scores over `pa.rows` rows at positions `pa.pos0` on, their query heads in the projected rows
+//! `by` from row `pa.row0`: `pa.cap` scores a row into `bsc` from its row `srow0`
+[arch(at="../ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa")]
+def metal_qsa_enc_score(enc : MetalComputeEncoder?; pa : GkQsaArgs; by : MetalBuffer?; qpool : uint64; bsc : MetalBuffer?; srow0 : int64 = 0l) {
+    let rows = int64(pa.rows)
+    var qa = pa
+    let scoff = uint64(srow0 * int64(pa.cap) * 4l)
+    if (metal_qsa_score_mt_serves(pa)) {
+        g_qsa_score_mt_served++
+        enc_qsa_score_mt(enc, by, g_arena, qpool, bsc, scoff, qa, int64(pa.cap), rows)
+    } else {
+        enc_qsa_score(enc, by, g_arena, qpool, bsc, scoff, qa, rows * int64(pa.cap))
+    }
+}
+
+//! An indexer layer's block scores over the `pa.rows` rows of several streams in one dispatch, where the routed matrix-unit
+//! form serves (`metal_qsa_score_mt_routed_serves`): a row's position and pooled keys its indexer route row's in `brt`, its
+//! scores at its row of `bsc`; false, nothing encoded, where it does not serve
+[arch(at="../ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa")]
+def metal_qsa_enc_score_routed(enc : MetalComputeEncoder?; pa : GkQsaArgs; by, brt, bsc : MetalBuffer?) : bool {
+    return false if (!metal_qsa_score_mt_routed_serves(pa))
+    var qa = pa
+    g_qsa_score_mt_served++
+    enc_qsa_score_mt_routed(enc, by, brt, g_arena, 0ul, bsc, 0ul, qa, int64(pa.cap), int64(pa.rows))
+    return true
+}
 
 let private QSA_MT_PROBE_ROWS = 9      //! a second row tile, one row of it live
 let private QSA_MT_PROBE_POS0 = 101    //! the rows see 25 to 27 blocks: the second run starts back over the seen line
@@ -5644,7 +5781,7 @@ def private qsa_score_mt_probe() : bool {
     var err = ""
     var ms = 0.0lf
     let ran = with_compute_encoder_timed(g_queue, err, ms) $(enc) {
-        enc_qsa_score_mt(enc, by, bp, 0ul, bs, pa, int64(cap), int64(rows))
+        enc_qsa_score_mt(enc, by, bp, 0ul, bs, 0ul, pa, int64(cap), int64(rows))
     }
     var worst = 0.0
     if (ran) {
@@ -5690,6 +5827,21 @@ class MetalQsaSelect : MetalQsaPickT {
 
     [metal_kernel(name = "metal_qsa_select_msl")]
     def metal_qsa_select {
+        qsa_pick_body()
+    }
+}
+
+//! The pick lists of several streams' rows in one dispatch, the stamp of `MetalQsaPickT`: row `r` at its indexer route
+//! row's position, a threadgroup of 1024 a row - the rows' selections run side by side where a dispatch a stream runs them in turn
+[metal_dispatch(name = "enc_qsa_select_routed", pso = "g_pso_qsa_select_routed", tgmem = "metal_qsa_select_routed_msl_tgmem", tg = 1024,
+    grid = "nrows", params = "nrows : int64")]
+class MetalQsaSelectRouted : MetalQsaPickT {
+    override WG = 1024u
+    override LIST = true
+    override ROUTED = true
+
+    [metal_kernel(name = "metal_qsa_select_routed_msl")]
+    def metal_qsa_select_routed {
         qsa_pick_body()
     }
 }
@@ -7095,11 +7247,15 @@ def metal_decode_init : bool {   // nolint:STYLE038 — a flat compile_pso per k
     g_pso_qsa_query = compile_stamp(metal_qsa_query_msl, qsa_ok)
     g_pso_qsa_score = compile_stamp(metal_qsa_score_msl, qsa_ok)
     g_pso_qsa_select = compile_stamp(metal_qsa_select_msl, qsa_ok)
+    g_pso_qsa_select_routed = compile_stamp(metal_qsa_select_routed_msl, qsa_ok)
+    g_pso_qsa_query_routed = compile_stamp(metal_qsa_query_routed_msl, qsa_ok)
     var bits_ok = true   //! its own flag: without it the window keeps the gather everywhere
     g_pso_qsa_select_bits = compile_stamp(metal_qsa_select_bits_msl, bits_ok)
     var mt_ok = true   //! its own flag: a box without the Metal 4 tensor toolchain keeps the stamp
     g_pso_qsa_score_mt = compile_stamp(metal_qsa_score_mt_msl, mt_ok)
     g_qsa_score_mt_ok = mt_ok && g_pso_qsa_score_mt != null && qsa_score_mt_probe()
+    var mtr_ok = true   //! its own flag: without it a step over several streams scores a stream a dispatch
+    g_pso_qsa_score_mt_routed = compile_stamp(metal_qsa_score_mt_routed_msl, mtr_ok)
     if (!g_env_metal.qsa_score_mt) {
         to_log(LOG_WARNING, "dasLLAMA metal: DASLLAMA_METAL_QSA_SCORE_MT=0 - the indexer's scores keep the simdgroup stamp, off the matrix-unit form (numerics move with the form)\n")
     }
@@ -9579,6 +9735,7 @@ def metal_kernels_release {   // nolint:STYLE038 - flat one-release-per-PSO list
     release_handles(g_pso_attndw16, g_pso_attndw32, g_pso_attndx16, g_pso_attndx32, g_pso_attn_tile16, g_pso_attn_tilepk16, g_pso_attn_all_q, g_pso_attn_all16)
     g_attn_all_ok = false
     release_handles(g_pso_qsa_proj, g_pso_qsa_key, g_pso_qsa_query, g_pso_qsa_score, g_pso_qsa_select, g_pso_attn_gather16)
+    release_handles(g_pso_qsa_select_routed, g_pso_qsa_query_routed, g_pso_qsa_score_mt_routed)
     release_handles(g_pso_attn_gather_q, g_pso_attn_gather128, g_pso_qsa_score_mt, g_pso_qsa_select_bits)
     release_handles(g_pso_attn_all_q8, g_pso_attn_all_tq4, g_pso_attn_all_nv4, g_pso_attn_gather_q8, g_pso_attn_gather_tq4, g_pso_attn_gather_nv4)
     release_handles(g_pso_attn_gather128_q8, g_pso_attn_gather128_tq4, g_pso_attn_gather128_nv4)

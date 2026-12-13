@@ -206,6 +206,8 @@ struct private StepRes {
     bqy : MetalBuffer?    //! the indexer's projected rows: a row's key, then its query heads, normed and rotated in place
     bqsc : MetalBuffer?   //! a row's block scores
     bqlst : MetalBuffer?  //! a row's pick list
+    bqrt : MetalBuffer?   //! several streams' rows: a row's indexer route (`qsa_routes`), null on one stream's step
+    bytes_qrt : uint64
     bytes_qy : uint64
     bytes_qsc : uint64
     bytes_qlst : uint64
@@ -610,6 +612,33 @@ def private acquire_qsa(t : Model; s : Session; var r : StepRes; top, nrows, str
     }
 }
 
+//! row `i` of a stream's rows `g` as its indexer route: the stream's raw and pooled planes as route entries, its slice's rows
+//! and the row's position + 1
+def private qsa_route(g : QsaRows; i : int64) : uint4
+    => uint4(route_entry(g.qraw), route_entry(g.qpool), uint(g.cap), uint(g.pos0 + i + 1l))
+
+//! The indexer routes of a step over several streams (`g_qsa_rows`), a `qsa_route` a row of its `nrows` in a buffer of
+//! `bytes`; the rows past the streams' take the first stream's first row's. One table serves every indexer layer: the
+//! layer's slot is the dispatch's.
+[arch(at="../ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa")]
+def private qsa_routes(nrows : int64; bytes : uint64) : MetalBuffer? {
+    var brt = pool_acquire_untracked(g_upool, g_dev, bytes)
+    unsafe {
+        var rte = reinterpret<uint4?>(metal_buffer_contents(brt))
+        var held = 0l
+        for (g in g_qsa_rows) {
+            for (i in range64(g.nrows)) {
+                rte[g.row0 + i] = qsa_route(g, i)
+            }
+            held += g.nrows
+        }
+        for (i in range64(held, nrows)) {
+            rte[i] = qsa_route(g_qsa_rows[0], 0l)
+        }
+    }
+    return brt
+}
+
 //! the indexer buffers of a step whose rows write their keys (`r.qsa`), its deepest row's count `top + nrows`
 [arch(at="../ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa")]
 def private qsa_step_bufs(t : Model; var r : StepRes; top, nrows : int64) {
@@ -619,6 +648,10 @@ def private qsa_step_bufs(t : Model; var r : StepRes; top, nrows : int64) {
     let nh = c.indexer_n_head
     r.bytes_qy = uint64(nrows * (hs + nh * hs) * 4l)
     r.bqy = pool_acquire(g_pool, g_dev, r.bytes_qy)
+    if (r.qsa_multi) {
+        r.bytes_qrt = uint64(nrows) * ROUTE_ROW_BYTES
+        r.bqrt = qsa_routes(nrows, r.bytes_qrt)
+    }
     r.qsa_picked = r.attn_d && top + nrows > qsa_dense_rows(c)
     return if (!r.qsa_picked)
     r.q_sw = qsa_score_cap(c, top + nrows)
@@ -1387,6 +1420,13 @@ def private rope_store_single(var e : SingleLayerEnc; t : Model; enc : MetalComp
     }
 }
 
+//! the indexer kernels' arguments over a stream's rows `g` of the step, their projected rows from row `g.row0`
+def private qsa_rows_args(c : Config; r : StepRes; slot : int64; g : QsaRows) : GkQsaArgs {
+    var pa = metal_qsa_args(c, slot, g.cap, g.pos0, g.nrows, r.q_sw, r.q_lw)
+    pa.row0 = uint(g.row0)
+    return pa
+}
+
 //! An indexer layer's dispatches over the step's rows, positions `pos` on, between its K/V store and its attention: the
 //! projections off the block input, the raw keys and the blocks they complete, and - a row past the dense rows - the query
 //! heads, every seen block's score and the picks as a list a row
@@ -1417,17 +1457,27 @@ def private encode_qsa(t : Model; var r : StepRes; enc : MetalComputeEncoder?; l
     for (g in g_qsa_rows) {
         encode_qsa_rows(t, r, enc, l, slot, g, gk.buf, gk.boff, tab.bcos, tab.bsin)
     }
+    return if (!r.qsa_picked)
+    var rpa = metal_qsa_routed_args(c, slot, r.nrows, r.q_sw, r.q_lw)
+    let gq = plane_of(g_dev, t, t.fblob, t.idx_qn_offs[l])
+    enc_qsa_query_routed(enc, r.bqy, gq.buf, gq.boff, tab.bcos, 0ul, tab.bsin, 0ul, r.bqrt, rpa, nh * r.nrows)
+    if (!metal_qsa_enc_score_routed(enc, rpa, r.bqy, r.bqrt, r.bqsc)) {
+        for (g in g_qsa_rows) {
+            metal_qsa_enc_score(enc, qsa_rows_args(c, r, slot, g), r.bqy, g.qpool, r.bqsc, g.row0)
+        }
+    }
+    enc_qsa_select_routed(enc, r.bqsc, r.bqrt, r.bqlst, rpa, r.nrows)
 }
 
 //! A stream's rows `g` of an indexer layer's dispatches, their projected rows from row `g.row0`: the raw keys into its planes
-//! and the blocks they complete, and - past the dense rows - its rows' queries, scores and pick lists, the lists at its rows
+//! and the blocks they complete, and - past the dense rows - its rows' queries, scores and pick lists at its rows; on a step
+//! over several streams the keys alone, `encode_qsa`'s routed dispatches writing the rest
 [arch(at="../ARCHITECTURE_GPU_METAL_QSA.md#metal-qsa")]
 def private encode_qsa_rows(t : Model; r : StepRes; enc : MetalComputeEncoder?; l, slot : int64; g : QsaRows; bgain : MetalBuffer?; goff : uint64;
                             bcos, bsin : MetalBuffer?) {
-    var pa = metal_qsa_args(t.config, slot, g.cap, g.pos0, g.nrows, r.q_sw, r.q_lw)
-    pa.row0 = uint(g.row0)
+    var pa = qsa_rows_args(t.config, r, slot, g)
     enc_qsa_key(enc, r.bqy, g_arena, g.qraw, g_arena, g.qpool, bgain, goff, bcos, 0ul, bsin, 0ul, pa, g.nrows)
-    return if (!r.qsa_picked)
+    return if (!r.qsa_picked || r.qsa_multi)
     metal_qsa_enc_picks(t, enc, l, pa, r.bqy, g.qpool, r.bqsc, r.bqlst, bcos, bsin, g.row0)
 }
 
@@ -5098,6 +5148,9 @@ def private release_step(var r : StepRes) {   // nolint:STYLE037,STYLE038 — fl
     if (r.qsa) {
         pool_release(g_pool, r.bqy, r.bytes_qy)
     }
+    if (r.bqrt != null) {
+        pool_release(g_upool, r.bqrt, r.bytes_qrt)
+    }
     if (r.qsa_picked) {
         pool_release(g_pool, r.bqsc, r.bytes_qsc)
         pool_release(g_pool, r.bqlst, r.bytes_qlst)
@@ -6752,6 +6805,7 @@ def batch_step_build(t : Model; ws : BatchWorkspace; var sessions : array<Sessio
     }
     if (r.qsa) {
         L.pooled |> push((buf = r.bqy, size = r.bytes_qy))
+        L.upooled |> push((buf = r.bqrt, size = r.bytes_qrt))
     }
     if (r.qsa_picked) {
         L.pooled |> push((buf = r.bqsc, size = r.bytes_qsc))   // nolint:STYLE012

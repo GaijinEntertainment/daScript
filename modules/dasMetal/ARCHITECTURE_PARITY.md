@@ -39,6 +39,10 @@ Cross-GPU parity of one source is secondary. Current entries:
   MSL has no per-buffer qualifier for either - a `device` buffer's stores reach another threadgroup
   through the device-scope fence the kernel already issues, so the last-arriving-workgroup hand-off
   needs no decoration there, and `msl_emit` reads the three annotations as no-ops.
+- **`arena_step` is Metal-only; the asymmetry is pending, not deliberate.** It moves a bound buffer on by a count of
+  32-byte steps for the thread, so a 32-bit index reaches a region of one buffer past 4 GiB; `msl_emit` lowers it as
+  pointer arithmetic. The CUDA emitter could lower it the same way and does not; `spirv_emit` has no buffer pointer to
+  move.
 - **The tmm2d tensor-GEMM builtin family is Metal-only; the asymmetry is pending, not
   deliberate.** The family - whole-GEMM helpers plus the staged threadgroup protocol - lowers
   MPP `matmul2d` cooperative tensors, and the CPU-replay bodies are its only cross-checked
