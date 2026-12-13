@@ -140,6 +140,28 @@ def test_jit_abi(t : T?) {
     test_func_abi(t)
 }
 
+[test(description = "a constant derived from another module's constant, read in an array dimension by three functions under the lint profile, still folds after the node collector has run between the functions", timeout = 1200)]
+def test_folded_const_survives_a_node_collect(t : T?) {
+    if (get_running_platform_name() == "emscripten") {
+        t |> skip("the fixtures sit outside the web build das root")
+        return
+    }
+    let path = path_join(get_das_root(), "tests/language/_fold_memo_fixture.das")
+    var inscope access <- make_file_access("")
+    using() $(var mg : ModuleGroup) {
+        using() $(var cop : CodeOfPolicies) {
+            cop.export_all = true
+            cop.lint_check = true
+            cop.no_optimizations = true
+            cop.no_infer_time_folding = true
+            cop.no_fold_unsafe = true
+            compile_file(path, access, unsafe(addr(mg)), cop) $(ok; _program; issues) {
+                t |> success(ok, "the fixture compiles: {issues}")
+            }
+        }
+    }
+}
+
 def return_path_errors(fixture : string; lint_profile : bool) : tuple<ok : bool; count : int> {
     var res = (ok = false, count = 0)
     let path = path_join(get_das_root(), "tests/language/{fixture}")

@@ -625,6 +625,7 @@ namespace das {
         if ( folded->rtti_isConstant() ) static_cast<ExprConst *>(folded)->isConstLiteral = false;
         return folded;
     }
+    // src/ast/ARCHITECTURE_INFER.md#fold-memo-collect
     ExpressionPtr FoldingVisitor::getConstExpr ( Expression * expr ) {
         if ( expr->rtti_isConstant() && expr->type && expr->type->isFoldable() ) {
             if ( expr->type->isEnum() ) {

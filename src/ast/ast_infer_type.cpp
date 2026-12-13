@@ -771,9 +771,12 @@ namespace das {
         verifyType(var->type);
         return Visitor::visitGlobalLet(var);
     }
+    // src/ast/ARCHITECTURE_INFER.md#fold-memo-collect
     bool InferTypes::canVisitFunction(Function *fun) {
         if ( gcLastCount ) {
+            gc_root * rootBefore = gc_root::gc_get_active_root();
             *gcLastCount = gcCollectModuleRoot(program, *gcLastCount, &extraFunctions);
+            if ( gc_root::gc_get_active_root() != rootBefore ) constExprFolded.clear();
         }
         if ( fatalAliasLoop ) return false;
         if (fun->stub)
@@ -6973,6 +6976,7 @@ namespace das {
         return failed;
     }
 
+    // src/ast/ARCHITECTURE_INFER.md#fold-memo-collect
     uint64_t gcCollectModuleRoot ( Program * program, uint64_t lastCount, const vector<FunctionPtr> * pendingFunctions ) {
         gc_root * cur = gc_root::gc_get_active_root();
         if ( !program->thisModule || cur != program->thisModule->module_gc_root.get() ) return lastCount;
