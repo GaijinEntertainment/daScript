@@ -1825,22 +1825,21 @@ namespace das
         ctx.instrumentFunction(0, true, 0ul, true);
     }
 
-    void instrument_all_functions_ex ( Context & ctx, const TBlock<uint64_t,Func,const SimFunction *> & blk, Context * context, LineInfoArg * arg ) {
+    static void instrumentAllFunctionsEx ( Context & ctx, const TBlock<uint64_t,Func,const SimFunction *> & blk, Context * context, LineInfoArg * arg, bool threadLocal ) {
         for ( int fni=0, fnis=ctx.getTotalFunctions(); fni!=fnis; ++fni ) {
             Func fn;
             fn.PTR = ctx.getFunction(fni);
             uint64_t userData = das_invoke<uint64_t>::invoke(context,arg,blk,fn,fn.PTR);
-            ctx.instrumentFunction(fn.PTR, true, userData, false);
+            ctx.instrumentFunction(fn.PTR, true, userData, threadLocal);
         }
     }
 
+    void instrument_all_functions_ex ( Context & ctx, const TBlock<uint64_t,Func,const SimFunction *> & blk, Context * context, LineInfoArg * arg ) {
+        instrumentAllFunctionsEx(ctx, blk, context, arg, false);
+    }
+
     void instrument_all_functions_thread_local_ex ( Context & ctx, const TBlock<uint64_t,Func,const SimFunction *> & blk, Context * context, LineInfoArg * arg ) {
-        for ( int fni=0, fnis=ctx.getTotalFunctions(); fni!=fnis; ++fni ) {
-            Func fn;
-            fn.PTR = ctx.getFunction(fni);
-            uint64_t userData = das_invoke<uint64_t>::invoke(context,arg,blk,fn,fn.PTR);
-            ctx.instrumentFunction(fn.PTR, true, userData, true);
-        }
+        instrumentAllFunctionsEx(ctx, blk, context, arg, true);
     }
 
     void clear_instruments ( Context & ctx ) {
