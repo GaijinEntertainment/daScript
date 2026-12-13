@@ -1078,8 +1078,8 @@ namespace das {
         }
 
     // ExprCopy
-        virtual void preVisit ( ExprCopy * expr ) override {
-            Visitor::preVisit(expr);
+        template <typename TT>
+        void preVisitCopyOrMove ( TT * expr ) {
             if ( inStruct ) return;
             if ( expr->right->rtti_isMakeLocal() ) {
                 auto mkl = static_cast<ExprMakeLocal*>(expr->right);
@@ -1114,6 +1114,10 @@ namespace das {
             }
             onPreExprCallFunc(expr);
             pushSp();
+        }
+        virtual void preVisit ( ExprCopy * expr ) override {
+            Visitor::preVisit(expr);
+            preVisitCopyOrMove(expr);
         }
         virtual ExpressionPtr visit ( ExprCopy * expr ) override {
             if (!inStruct) {
@@ -1126,40 +1130,7 @@ namespace das {
     // ExprMove
         virtual void preVisit ( ExprMove * expr ) override {
             Visitor::preVisit(expr);
-            if ( inStruct ) return;
-            if ( expr->right->rtti_isMakeLocal() ) {
-                auto mkl = static_cast<ExprMakeLocal*>(expr->right);
-                if ( mkl->alwaysAlias ) {
-                    expr->takeOverRightStack = false;
-                    mkl->doesNotNeedSp = false;
-                } else {
-                    uint32_t sz = sizeof(void *);
-                    expr->stackTop = allocateStack(sz);
-                    expr->takeOverRightStack = true;
-                    if ( log ) {
-                        logs << "\t" << expr->stackTop << "\t" << sz
-                            << "\tcopy [[ ]], line " << expr->at.line << "\n";
-                    }
-                    applySetRefSp(mkl, true, false, expr->stackTop, 0);
-                    mkl->doesNotNeedInit = false;
-                }
-            } else if ( expr->right->rtti_isCall() ) {
-                auto cll = static_cast<ExprCall*>(expr->right);
-                if ( cll->allowCmresSkip() ) {
-                    cll->doesNotNeedSp = true;
-                } else {
-                    cll->doesNotNeedSp = false;
-                }
-            } else if ( expr->right->rtti_isInvoke() ) {
-                auto cll = static_cast<ExprInvoke*>(expr->right);
-                if ( cll->allowCmresSkip() ) {
-                    cll->doesNotNeedSp = true;
-                } else  {
-                    cll->doesNotNeedSp = false;
-                }
-            }
-            onPreExprCallFunc(expr);
-            pushSp();
+            preVisitCopyOrMove(expr);
         }
         virtual ExpressionPtr visit ( ExprMove * expr ) override {
             if (!inStruct) {
