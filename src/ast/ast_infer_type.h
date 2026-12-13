@@ -588,6 +588,14 @@ namespace das {
                                         const vector<TypeDeclPtr> &types, const vector<TypeDeclPtr> &types2, bool inferAuto, bool inferBlocks, bool reportDetails,
                                         CompilationError cerror, int nExtra, const string &moreError);
 
+        void reportDualFunctionNotFound(const string &name, const string &extra,
+                                        const LineInfo &at, const MatchingFunctions &candidateFunctions,
+                                        const vector<TypeDeclPtr> &types, const vector<TypeDeclPtr> *types2, bool inferAuto, bool inferBlocks, bool reportDetails,
+                                        CompilationError cerror, int nExtra, const string &moreError);
+
+        template <typename TT>
+        bool writeCandidate(TextWriter &ss, Function *missFn, Module *inWhichModule, bool templateNote, TT &&details);
+
         void reportFunctionNotFound(const string &name, const string &extra,
                                     const LineInfo &at, const MatchingFunctions &candidateFunctions,
                                     const vector<TypeDeclPtr> &types, bool inferAuto, bool inferBlocks, bool reportDetails,

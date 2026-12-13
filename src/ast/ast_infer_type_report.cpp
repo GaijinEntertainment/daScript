@@ -318,170 +318,109 @@ namespace das {
         }
         return describeMismatchingFunction(pAddr->func, nna, arguments, false, false);
     }
+    static void writeCandidatesHeader(TextWriter &ss, const MatchingFunctions &candidateFunctions, int nExtra, const string &moreError) {
+        if (!moreError.empty()) {
+            ss << moreError;
+        }
+        if (candidateFunctions.size() == 0) {
+            ss << "there are no good matching candidates out of " << nExtra << " total functions with the same name\n";
+        } else if (candidateFunctions.size() > 1) {
+            ss << "candidates:\n";
+        } else if (candidateFunctions.size() == 1) {
+            ss << (nExtra ? "\nmost likely candidate:\n" : "\ncandidate function:\n");
+        }
+    }
+    template <typename TT>
+    bool InferTypes::writeCandidate(TextWriter &ss, Function *missFn, Module *inWhichModule, bool templateNote, TT &&details) {
+        auto visM = getFunctionVisModule(missFn);
+        bool isVisible = isVisibleFunc(inWhichModule, visM);
+        if (!reportInvisibleFunctions && !isVisible)
+            return false;
+        bool isPrivate = missFn->privateFunction && !canCallPrivate(missFn, inWhichModule, thisModule);
+        if (!reportPrivateFunctions && isPrivate)
+            return false;
+        ss << "\t" << describeCandidate(missFn) << "\n";
+        details();
+        if (!isVisible) {
+            ss << "\t\tmodule " << visM->name << " is not visible directly from ";
+            if (inWhichModule->name.empty()) {
+                ss << "the current module\n";
+            } else {
+                ss << inWhichModule->name << "\n";
+            }
+        }
+        if (isPrivate) {
+            ss << "\t\tfunction is private";
+            if (missFn->module && !missFn->module->name.empty()) {
+                ss << " to module " << missFn->module->name;
+            }
+            ss << "\n";
+        }
+        if (templateNote && missFn->isTemplate) {
+            ss << "\t\tfunction is part of a template, and can't be called without template instance\n";
+        }
+        return true;
+    }
     void InferTypes::reportDualFunctionNotFound(const string &name, const string &extra,
                                                 const LineInfo &at, const MatchingFunctions &candidateFunctions,
-                                                const vector<TypeDeclPtr> &types, const vector<TypeDeclPtr> &types2, bool inferAuto, bool inferBlocks, bool reportDetails,
+                                                const vector<TypeDeclPtr> &types, const vector<TypeDeclPtr> *types2, bool inferAuto, bool inferBlocks, bool reportDetails,
                                                 CompilationError cerror, int nExtra, const string &moreError) {
         if (verbose) {
             TextWriter ss;
+            auto writeTypes = [&](const vector<TypeDeclPtr> &list) {
+                bool first = true;
+                for (auto &it : list) {
+                    if (!first) {
+                        ss << ", ";
+                    }
+                    first = false;
+                    ss << it->describe();
+                }
+            };
             ss << name << "(";
-            bool first = true;
-            for (auto &it : types) {
-                if (!first) {
-                    ss << ", ";
-                }
-                first = false;
-                ss << it->describe();
-            }
-            ss << ") or (";
-            first = true;
-            for (auto &it : types2) {
-                if (!first) {
-                    ss << ", ";
-                }
-                first = false;
-                ss << it->describe();
+            writeTypes(types);
+            if (types2) {
+                ss << ") or (";
+                writeTypes(*types2);
             }
             ss << ")\n";
             if (func) {
                 ss << "while compiling: " << func->describe() << "\n";
             }
-            if (!moreError.empty()) {
-                ss << moreError;
-            }
-            if (candidateFunctions.size() == 0) {
-                ss << "there are no good matching candidates out of " << nExtra << " total functions with the same name\n";
-            } else if (candidateFunctions.size() > 1) {
-                ss << "candidates:\n";
-            } else if (candidateFunctions.size() == 1) {
-                ss << (nExtra ? "\nmost likely candidate:\n" : "\ncandidate function:\n");
-            }
+            writeCandidatesHeader(ss, candidateFunctions, nExtra, moreError);
             string moduleName, funcName;
             splitTypeName(name, moduleName, funcName);
             auto inWhichModule = getSearchModule(moduleName);
             for (auto &missFn : candidateFunctions) {
-                auto visM = getFunctionVisModule(missFn);
-                bool isVisible = isVisibleFunc(inWhichModule, visM);
-                if (!reportInvisibleFunctions && !isVisible)
-                    continue;
-                bool isPrivate = missFn->privateFunction && !canCallPrivate(missFn, inWhichModule, thisModule);
-                if (!reportPrivateFunctions && isPrivate)
-                    continue;
-                ss << "\t" << describeCandidate(missFn) << "\n";
-                if (missFn->name != funcName) {
-                    ss << "\t\tname is similar, typo?\n";
-                }
-                if (reportDetails) {
-                    if (missFn->arguments.size() == types2.size()) {
-                        ss << describeMismatchingFunction(missFn, types2, inferAuto, inferBlocks);
-                    } else {
-                        ss << describeMismatchingFunction(missFn, types, inferAuto, inferBlocks);
+                writeCandidate(ss, missFn, inWhichModule, true, [&]() {
+                    if (missFn->name != funcName) {
+                        ss << "\t\tname is similar, typo?\n";
                     }
-                }
-                if (!isVisible) {
-                    ss << "\t\tmodule " << visM->name << " is not visible directly from ";
-                    if (inWhichModule->name.empty()) {
-                        ss << "the current module\n";
-                    } else {
-                        ss << inWhichModule->name << "\n";
+                    if (reportDetails) {
+                        bool useTypes2 = types2 && missFn->arguments.size() == types2->size();
+                        ss << describeMismatchingFunction(missFn, useTypes2 ? *types2 : types, inferAuto, inferBlocks);
                     }
-                }
-                if (isPrivate) {
-                    ss << "\t\tfunction is private";
-                    if (missFn->module && !missFn->module->name.empty()) {
-                        ss << " to module " << missFn->module->name;
-                    }
-                    ss << "\n";
-                }
-                if (missFn->isTemplate) {
-                    ss << "\t\tfunction is part of a template, and can't be called without template instance\n";
-                }
+                });
             }
             if (nExtra > 0 && candidateFunctions.size() != 0) {
                 ss << "also " << nExtra << " more candidates\n";
             }
-            if (verbose) {
-                error(extra, ss.str(), "", at, cerror);
-            }
+            error(extra, ss.str(), "", at, cerror);
         } else {
             error(extra, "", "", at, cerror);
         }
+    }
+    void InferTypes::reportDualFunctionNotFound(const string &name, const string &extra,
+                                                const LineInfo &at, const MatchingFunctions &candidateFunctions,
+                                                const vector<TypeDeclPtr> &types, const vector<TypeDeclPtr> &types2, bool inferAuto, bool inferBlocks, bool reportDetails,
+                                                CompilationError cerror, int nExtra, const string &moreError) {
+        reportDualFunctionNotFound(name, extra, at, candidateFunctions, types, &types2, inferAuto, inferBlocks, reportDetails, cerror, nExtra, moreError);
     }
     void InferTypes::reportFunctionNotFound(const string &name, const string &extra,
                                             const LineInfo &at, const MatchingFunctions &candidateFunctions,
                                             const vector<TypeDeclPtr> &types, bool inferAuto, bool inferBlocks, bool reportDetails,
                                             CompilationError cerror, int nExtra, const string &moreError) {
-        if (verbose) {
-            TextWriter ss;
-            ss << name << "(";
-            bool first = true;
-            for (auto &it : types) {
-                if (!first) {
-                    ss << ", ";
-                }
-                first = false;
-                ss << it->describe();
-            }
-            ss << ")\n";
-            if (func) {
-                ss << "while compiling: " << func->describe() << "\n";
-            }
-            if (!moreError.empty()) {
-                ss << moreError;
-            }
-            if (candidateFunctions.size() == 0) {
-                ss << "there are no good matching candidates out of " << nExtra << " total functions with the same name\n";
-            } else if (candidateFunctions.size() > 1) {
-                ss << "candidates:\n";
-            } else if (candidateFunctions.size() == 1) {
-                ss << (nExtra ? "\nmost likely candidate:\n" : "\ncandidate function:\n");
-            }
-            string moduleName, funcName;
-            splitTypeName(name, moduleName, funcName);
-            auto inWhichModule = getSearchModule(moduleName);
-            for (auto &missFn : candidateFunctions) {
-                auto visM = getFunctionVisModule(missFn);
-                bool isVisible = isVisibleFunc(inWhichModule, visM);
-                if (!reportInvisibleFunctions && !isVisible)
-                    continue;
-                bool isPrivate = missFn->privateFunction && !canCallPrivate(missFn, inWhichModule, thisModule);
-                if (!reportPrivateFunctions && isPrivate)
-                    continue;
-                ss << "\t" << describeCandidate(missFn) << "\n";
-                if (missFn->name != funcName) {
-                    ss << "\t\tname is similar, typo?\n";
-                }
-                if (reportDetails) {
-                    ss << describeMismatchingFunction(missFn, types, inferAuto, inferBlocks);
-                }
-                if (!isVisible) {
-                    ss << "\t\tmodule " << visM->name << " is not visible directly from ";
-                    if (inWhichModule->name.empty()) {
-                        ss << "the current module\n";
-                    } else {
-                        ss << inWhichModule->name << "\n";
-                    }
-                }
-                if (isPrivate) {
-                    ss << "\t\tfunction is private";
-                    if (missFn->module && !missFn->module->name.empty()) {
-                        ss << " to module " << missFn->module->name;
-                    }
-                    ss << "\n";
-                }
-                if (missFn->isTemplate) {
-                    ss << "\t\tfunction is part of a template, and can't be called without template instance\n";
-                }
-            }
-            if (nExtra > 0 && candidateFunctions.size() != 0) {
-                ss << "also " << nExtra << " more candidates\n";
-            }
-            if (verbose) {
-                error(extra, ss.str(), "", at, cerror);
-            }
-        } else {
-            error(extra, "", "", at, cerror);
-        }
+        reportDualFunctionNotFound(name, extra, at, candidateFunctions, types, nullptr, inferAuto, inferBlocks, reportDetails, cerror, nExtra, moreError);
     }
     void InferTypes::reportFunctionNotFound(const string &name, const string &extra,
                                             const LineInfo &at, const MatchingFunctions &candidateFunctions,
@@ -490,53 +429,21 @@ namespace das {
                                             CompilationError cerror, int nExtra, const string &moreError) {
         if (verbose) {
             TextWriter ss;
-            if (!moreError.empty()) {
-                ss << moreError;
-            }
-            if (candidateFunctions.size() == 0) {
-                ss << "there are no good matching candidates out of " << nExtra << " total functions with the same name\n";
-            } else if (candidateFunctions.size() > 1) {
-                ss << "candidates:\n";
-            } else if (candidateFunctions.size() == 1) {
-                ss << (nExtra ? "\nmost likely candidate:\n" : "\ncandidate function:\n");
-            }
+            writeCandidatesHeader(ss, candidateFunctions, nExtra, moreError);
             string moduleName, funcName;
             splitTypeName(name, moduleName, funcName);
             auto inWhichModule = getSearchModule(moduleName);
             for (auto &missFn : candidateFunctions) {
-                auto visM = getFunctionVisModule(missFn);
-                bool isVisible = isVisibleFunc(inWhichModule, visM);
-                if (!reportInvisibleFunctions && !isVisible)
-                    continue;
-                bool isPrivate = missFn->privateFunction && !canCallPrivate(missFn, inWhichModule, thisModule);
-                if (!reportPrivateFunctions && isPrivate)
-                    continue;
-                ss << "\t" << describeCandidate(missFn) << "\n";
-                if (reportDetails) {
-                    ss << describeMismatchingFunction(missFn, nonNamedTypes, arguments, inferAuto, inferBlocks);
-                }
-                if (!isVisible) {
-                    ss << "\t\tmodule " << visM->name << " is not visible directly from ";
-                    if (inWhichModule->name.empty()) {
-                        ss << "the current module\n";
-                    } else {
-                        ss << inWhichModule->name << "\n";
+                if (!writeCandidate(ss, missFn, inWhichModule, false, [&]() {
+                    if (reportDetails) {
+                        ss << describeMismatchingFunction(missFn, nonNamedTypes, arguments, inferAuto, inferBlocks);
                     }
-                }
-                if (isPrivate) {
-                    ss << "\t\tfunction is private";
-                    if (missFn->module && !missFn->module->name.empty()) {
-                        ss << " to module " << missFn->module->name;
-                    }
-                    ss << "\n";
-                }
+                })) continue;
                 if (nExtra > 0 && candidateFunctions.size() != 0) {
                     ss << "also " << nExtra << " more candidates\n";
                 }
             }
-            if (verbose) {
-                error(extra, ss.str(), "", at, cerror);
-            }
+            error(extra, ss.str(), "", at, cerror);
         } else {
             error(extra, "", "", at, cerror);
         }
@@ -588,30 +495,7 @@ namespace das {
                     if ( itFnList ) {
                         auto & goodFunctions = itFnList->second;
                         for ( auto & missFn : goodFunctions ) {
-                            auto visM = getFunctionVisModule(missFn);
-                            bool isVisible = isVisibleFunc(inWhichModule,visM);
-                            if ( !reportInvisibleFunctions  && !isVisible ) continue;
-                            bool isPrivate = missFn->privateFunction && !canCallPrivate(missFn,inWhichModule,thisModule);
-                            if ( !reportPrivateFunctions && isPrivate ) continue;
-                            ss << "\t" << describeCandidate(missFn) << "\n";
-                            if ( !isVisible ) {
-                                ss << "\t\tmodule " << visM->name << " is not visible directly from ";
-                                if ( inWhichModule->name.empty()) {
-                                    ss << "the current module\n";
-                                } else {
-                                    ss << inWhichModule->name << "\n";
-                                }
-                            }
-                            if ( isPrivate ) {
-                                ss << "\t\tfunction is private";
-                                if ( missFn->module && !missFn->module->name.empty() ) {
-                                    ss << " to module " << missFn->module->name;
-                                }
-                                ss << "\n";
-                            }
-                            if ( missFn->isTemplate ) {
-                                ss << "\t\tfunction is part of a template, and can't be called without template instance\n";
-                            }
+                            writeCandidate(ss, missFn, inWhichModule, true, []() {});
                         }
                     }
                     return true; }, moduleName);
