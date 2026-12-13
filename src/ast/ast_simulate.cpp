@@ -2214,107 +2214,63 @@ namespace das
 
     void SimulateVisitor::visit(const ExprSafeAt * expr) {
         const auto &at = expr->at;
-        if ( expr->subexpr->type->isPointer() ) {
-            const auto & seT = expr->subexpr->type->firstType;
-            if ( seT->isGoodArrayType() ) {
-                auto prv = getE(expr->subexpr);
-                auto pidx = getE(expr->index);
-                uint32_t stride = seT->firstType->getSizeOf();
-                switch ( expr->index->type->baseType ) {
-                case Type::tInt64:  setE(expr, context.code->makeNode<SimNode_SafeArrayAt_I64>(at, prv, pidx, stride, 0)); break;
-                case Type::tUInt64: setE(expr, context.code->makeNode<SimNode_SafeArrayAt_U64>(at, prv, pidx, stride, 0)); break;
-                default:            setE(expr, context.code->makeNode<SimNode_SafeArrayAt>(at, prv, pidx, stride, 0)); break;
-                }
-            } else if ( seT->isGoodTableType() ) {
-                auto prv = getE(expr->subexpr);
-                uint32_t valueTypeSize = seT->secondType->getSizeOf();
-                uint64_t keyHash = 0u;
-                if ( char * keyStr = bakeConstStringKey(context, expr->index, seT->firstType, keyHash) ) {
-                    setE(expr, context.code->makeNode<SimNode_SafeTableIndex_WithHash>(at, prv, keyStr, keyHash, valueTypeSize));
-                } else {
-                    auto pidx = getE(expr->index);
-                    Type valueType = seT->firstType->getR2VType();
-                    if ( !seT->firstType->isWorkhorseType() && !seT->firstType->isWideVectorType() ) {
-                        pidx = context.code->makeNode<SimNode_CastToWorkhorse>(at, pidx);
-                    }
-                    setE(expr, context.code->makeTableKeyNode<SimNode_SafeTableIndex>(valueType, at, prv, pidx, valueTypeSize, 0));
-                }
-            } else if ( seT->baseType==Type::tFixedArray ) {
-                uint32_t range = uint32_t(seT->fixedDim);
-                uint32_t stride = seT->getStride();
-                auto prv = getE(expr->subexpr);
-                auto pidx = getE(expr->index);
-                switch ( expr->index->type->baseType ) {
-                case Type::tInt64:  setE(expr, context.code->makeNode<SimNode_SafeAt_I64>(at, prv, pidx, stride, 0, range)); break;
-                case Type::tUInt64: setE(expr, context.code->makeNode<SimNode_SafeAt_U64>(at, prv, pidx, stride, 0, range)); break;
-                default:            setE(expr, context.code->makeNode<SimNode_SafeAt>(at, prv, pidx, stride, 0, range)); break;
-                }
-            } else if ( seT->isVectorType() ) {
-                auto prv = getE(expr->subexpr);
-                auto pidx = getE(expr->index);
-                uint32_t range = seT->getVectorDim();
-                uint32_t stride = expr->type->firstType->getSizeOf();
-                setE(expr, context.code->makeNode<SimNode_SafeAt>(at, prv, pidx, stride, 0, range));
-            } else {
-                // pointer safe-at: null check + pointer arithmetic, no bounds check
-                uint32_t stride = seT->getSizeOf();
-                auto prv = getE(expr->subexpr);
-                auto pidx = getE(expr->index);
-                switch ( expr->index->type->baseType ) {
-                case Type::tInt:    setE(expr, context.code->makeNode<SimNode_PtrSafeAt<int32_t>>(at, prv, pidx, stride, 0)); break;
-                case Type::tUInt:   setE(expr, context.code->makeNode<SimNode_PtrSafeAt<uint32_t>>(at, prv, pidx, stride, 0)); break;
-                case Type::tInt64:  setE(expr, context.code->makeNode<SimNode_PtrSafeAt<int64_t>>(at, prv, pidx, stride, 0)); break;
-                case Type::tUInt64: setE(expr, context.code->makeNode<SimNode_PtrSafeAt<uint64_t>>(at, prv, pidx, stride, 0)); break;
-                default:
-                    DAS_VERIFY(0 && "unsupported index type for pointer safe-at");
-                    setE(expr, nullptr);
-                }
+        bool isPointer = expr->subexpr->type->isPointer();
+        const auto & seT = isPointer ? expr->subexpr->type->firstType : expr->subexpr->type;
+        if ( seT->isGoodArrayType() ) {
+            auto prv = getE(expr->subexpr);
+            auto pidx = getE(expr->index);
+            uint32_t stride = seT->firstType->getSizeOf();
+            switch ( expr->index->type->baseType ) {
+            case Type::tInt64:  setE(expr, context.code->makeNode<SimNode_SafeArrayAt_I64>(at, prv, pidx, stride, 0)); break;
+            case Type::tUInt64: setE(expr, context.code->makeNode<SimNode_SafeArrayAt_U64>(at, prv, pidx, stride, 0)); break;
+            default:            setE(expr, context.code->makeNode<SimNode_SafeArrayAt>(at, prv, pidx, stride, 0)); break;
             }
-        } else {
-            const auto & seT = expr->subexpr->type;
-            if ( seT->isGoodArrayType() ) {
-                auto prv = getE(expr->subexpr);
-                auto pidx = getE(expr->index);
-                uint32_t stride = seT->firstType->getSizeOf();
-                switch ( expr->index->type->baseType ) {
-                case Type::tInt64:  setE(expr, context.code->makeNode<SimNode_SafeArrayAt_I64>(at, prv, pidx, stride, 0)); break;
-                case Type::tUInt64: setE(expr, context.code->makeNode<SimNode_SafeArrayAt_U64>(at, prv, pidx, stride, 0)); break;
-                default:            setE(expr, context.code->makeNode<SimNode_SafeArrayAt>(at, prv, pidx, stride, 0)); break;
-                }
-            } else if ( expr->subexpr->type->isGoodTableType() ) {
-                auto prv = getE(expr->subexpr);
-                uint32_t valueTypeSize = seT->secondType->getSizeOf();
-                uint64_t keyHash = 0u;
-                if ( char * keyStr = bakeConstStringKey(context, expr->index, seT->firstType, keyHash) ) {
-                    setE(expr, context.code->makeNode<SimNode_SafeTableIndex_WithHash>(at, prv, keyStr, keyHash, valueTypeSize));
-                } else {
-                    auto pidx = getE(expr->index);
-                    Type valueType = seT->firstType->getR2VType();
-                    if ( !seT->firstType->isWorkhorseType() && !seT->firstType->isWideVectorType() ) {
-                        pidx = context.code->makeNode<SimNode_CastToWorkhorse>(at, pidx);
-                    }
-                    setE(expr, context.code->makeTableKeyNode<SimNode_SafeTableIndex>(valueType, at, prv, pidx, valueTypeSize, 0));
-                }
-            } else if ( seT->baseType==Type::tFixedArray ) {
-                uint32_t range = uint32_t(seT->fixedDim);
-                uint32_t stride = seT->getStride();
-                auto prv = getE(expr->subexpr);
-                auto pidx = getE(expr->index);
-                switch ( expr->index->type->baseType ) {
-                case Type::tInt64:  setE(expr, context.code->makeNode<SimNode_SafeAt_I64>(at, prv, pidx, stride, 0, range)); break;
-                case Type::tUInt64: setE(expr, context.code->makeNode<SimNode_SafeAt_U64>(at, prv, pidx, stride, 0, range)); break;
-                default:            setE(expr, context.code->makeNode<SimNode_SafeAt>(at, prv, pidx, stride, 0, range)); break;
-                }
-            } else if ( seT->isVectorType() && seT->ref ) {
-                auto prv = getE(expr->subexpr);
-                auto pidx = getE(expr->index);
-                uint32_t range = seT->getVectorDim();
-                uint32_t stride = getTypeBaseSize(seT->getVectorBaseType());
-                setE(expr, context.code->makeNode<SimNode_SafeAt>(at, prv, pidx, stride, 0, range));
+        } else if ( seT->isGoodTableType() ) {
+            auto prv = getE(expr->subexpr);
+            uint32_t valueTypeSize = seT->secondType->getSizeOf();
+            uint64_t keyHash = 0u;
+            if ( char * keyStr = bakeConstStringKey(context, expr->index, seT->firstType, keyHash) ) {
+                setE(expr, context.code->makeNode<SimNode_SafeTableIndex_WithHash>(at, prv, keyStr, keyHash, valueTypeSize));
             } else {
-                DAS_VERIFY(0 && "TODO: safe-at not implemented");
+                auto pidx = getE(expr->index);
+                Type valueType = seT->firstType->getR2VType();
+                if ( !seT->firstType->isWorkhorseType() && !seT->firstType->isWideVectorType() ) {
+                    pidx = context.code->makeNode<SimNode_CastToWorkhorse>(at, pidx);
+                }
+                setE(expr, context.code->makeTableKeyNode<SimNode_SafeTableIndex>(valueType, at, prv, pidx, valueTypeSize, 0));
+            }
+        } else if ( seT->baseType==Type::tFixedArray ) {
+            uint32_t range = uint32_t(seT->fixedDim);
+            uint32_t stride = seT->getStride();
+            auto prv = getE(expr->subexpr);
+            auto pidx = getE(expr->index);
+            switch ( expr->index->type->baseType ) {
+            case Type::tInt64:  setE(expr, context.code->makeNode<SimNode_SafeAt_I64>(at, prv, pidx, stride, 0, range)); break;
+            case Type::tUInt64: setE(expr, context.code->makeNode<SimNode_SafeAt_U64>(at, prv, pidx, stride, 0, range)); break;
+            default:            setE(expr, context.code->makeNode<SimNode_SafeAt>(at, prv, pidx, stride, 0, range)); break;
+            }
+        } else if ( isPointer ? seT->isVectorType() : (seT->isVectorType() && seT->ref) ) {
+            auto prv = getE(expr->subexpr);
+            auto pidx = getE(expr->index);
+            uint32_t range = seT->getVectorDim();
+            uint32_t stride = isPointer ? expr->type->firstType->getSizeOf() : getTypeBaseSize(seT->getVectorBaseType());
+            setE(expr, context.code->makeNode<SimNode_SafeAt>(at, prv, pidx, stride, 0, range));
+        } else if ( isPointer ) {
+            uint32_t stride = seT->getSizeOf();
+            auto prv = getE(expr->subexpr);
+            auto pidx = getE(expr->index);
+            switch ( expr->index->type->baseType ) {
+            case Type::tInt:    setE(expr, context.code->makeNode<SimNode_PtrSafeAt<int32_t>>(at, prv, pidx, stride, 0)); break;
+            case Type::tUInt:   setE(expr, context.code->makeNode<SimNode_PtrSafeAt<uint32_t>>(at, prv, pidx, stride, 0)); break;
+            case Type::tInt64:  setE(expr, context.code->makeNode<SimNode_PtrSafeAt<int64_t>>(at, prv, pidx, stride, 0)); break;
+            case Type::tUInt64: setE(expr, context.code->makeNode<SimNode_PtrSafeAt<uint64_t>>(at, prv, pidx, stride, 0)); break;
+            default:
+                DAS_VERIFY(0 && "unsupported index type for pointer safe-at");
                 setE(expr, nullptr);
             }
+        } else {
+            DAS_VERIFY(0 && "TODO: safe-at not implemented");
+            setE(expr, nullptr);
         }
     }
 
