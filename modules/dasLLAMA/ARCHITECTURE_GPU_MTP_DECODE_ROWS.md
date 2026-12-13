@@ -254,6 +254,13 @@ once. Each (row, slot) lands a row of the stream's width in the partial rows the
 expert's down runs as a row site of its own, and `MetalMoeCombineSh` sums the slots under their weights with the
 shared row under its gate's sigmoid into the FFN-out panel. The gate and up stay the fused pair's.
 
+**The tiles serve a routed block whose shared expert is in another member than its routed stacks**
+(`moe_rt_layer_tiled`): under the tiles the shared expert is a row site of its own, so only the fused gate and up and
+the tiles read the stack's member. The pair's fused down reads the shared down plane in the stack's member
+(`moe_down_fused_serves`), so at one row such a layer keeps the plain chain's wide gathered GEMVs. The Qwen4-35B's MLX
+pack is one - 4-bit routed stacks beside an 8-bit shared expert: on the Apple M5 Max its sixteen-stream step's routed
+block takes 12.9 ms under the tiles against 15.9 ms on the plain chain.
+
 `harness/moe_pair_race.das` (its affine mode, a trailing `35b` for the 35B MLX pack's block) times the routed down
 alone on both forms. On the Apple M5 Max at the 35B's shapes the row tiles take 16.4 us a layer at two rows against
 22.4, 34.9 at six against 65.3 and 42.3 at eight against 88.2; one row is within a microsecond, so the single row

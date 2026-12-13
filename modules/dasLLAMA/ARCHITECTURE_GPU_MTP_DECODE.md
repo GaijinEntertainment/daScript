@@ -229,7 +229,8 @@ rows are the plain chain's within the prologue norm's ulp (the kernel cell's bar
 **Two of the chain's pieces serve every row shape, outside the chain.** The deltanet step
 runs as the one fused dispatch wherever a group holds one row - the single row of any model and
 the batched step's rows - since it touches no weight format (`recurrent_layer`, mode 1 and up).
-The routed pair serves any step whose expert stacks and shared expert its stamps carry
+The routed pair serves any step whose expert stacks and shared expert its stamps carry - and, at two to sixteen rows, one
+whose gate and up they carry beside a down the row tiles carry (`ARCHITECTURE_GPU_MTP_DECODE_ROWS.md#moe-row-tiles`) -
 (`StepRes.moe_rt_fused`, `moe_rt_fused_ok` over `moe_gu_fused_serves` and `moe_down_fused_serves`:
 iq4xs gate and up, or iq3s through the staged grid under the box's `kq_gemv_iq3s_f4` crown
 (`MetalMoeGemvGuIq3sF4`); an iq4xs down with an iq4xs shared plane, or the 640-wide experts'
