@@ -552,6 +552,15 @@ def test_kqfmt_elems_and_stream(t : T?) {   // nolint:STYLE038 - one pin per KqF
         t |> equal(kq_elems(KqFmt.q8), 32l)
         t |> equal(kq_elems(KqFmt.q51), 32l)
     }
+    t |> run("a ModelOpt NVFP4 codes tensor counts two codes a byte, is the nv4 member's, and its superblock is the descriptor's") @(t : T?) {
+        t |> equal(ggml_type_bytes(GGML_TYPE_FP4_CODES, KQ_SB_ELEMS), 128l, "a superblock's codes are 128 bytes")
+        t |> equal(ggml_type_bytes(GGML_TYPE_FP4_CODES, KQ_SB_ELEMS), FP4_SB_CODES, "... the count the transcode strides its codes by")
+        t |> equal(gguf_kq_fmt_of_type(GGML_TYPE_FP4_CODES), KqFmt.nv4, "the type map names nv4")
+        t |> equal(FP4_SB_SCALES, NV4_SSB, "a block scale a sub-block, as the scale plane holds them")
+        t |> equal(NV4_BLOCK_ELEMS, 64l, "a disk block's weights")
+        t |> equal(NV4_BLOCK_BYTES, 36l, "a disk block's bytes: four scales and 32 nibble bytes")
+        t |> equal(NV4_DISK_SB, kq_desc(KqFmt.nv4).disk_bytes, "the disk superblock the codes are rebuilt into is the descriptor's")
+    }
     t |> run("every descriptor row's disk bytes are the ggml block bytes of its type, and its ids round-trip") @(t : T?) {
         for (f in type<KqFmt>) {
             let d = kq_desc(f)

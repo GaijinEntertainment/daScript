@@ -5814,6 +5814,27 @@ as one Q5_1 stack a kind, every weight its group's scale x code + bias in expert
 router in the trunk router's 8-bit member (a head norm as stored, the control), the router within a code step (the floats one
 column on outside it, the control), the runtime record's pre-norm hidden as the meta's key (absent once the record is
 removed, the control), and a head whose expert planes are 64-groups refused.
+`test_safetensors_qwen4_moe_checkpoint`: a one-layer `qwen4_moe` transformers checkpoint, loaded as `qwen4exp` - the text
+model under `model.language_model.` with the top-level `lm_head`, the model's name, the template off `tokenizer-compat/`, a
+zero-centred gain's 1 + w, each kind's ModelOpt NVFP4 expert modules as one stack a kind, each expert's codes tensor a run of
+it (every weight its e2m1 code times its block's E4M3 scale, the scale's sign bit dropped, each expert's `weight_scale_2` its
+entry of the stack's `.scale`; the nv4 planes the ones the nv4 transcode makes from GGUF disk blocks - a sub-block's byte
+holding its elements j and j + 8 - where the checkpoint's own pairing, a byte holding elements 2j and 2j + 1, gives other
+planes; the second expert alone and an expert's own codes tensor each their own planes; the codes read raw), the draft
+head's gate and up stacks off the fused float stack and a slice across two experts, the float indexer's two row windows, the
+head projection joined in the checkpoint's dtype, a torch conv's dims, the deltanet's float planes (the qkv value rows, the
+alpha rows, the out columns, `ssm_a`) with the value heads tiled - value head v of key head k at v x key heads + k - where
+the checkpoint groups them by key head, and the F8_E4M3 n-gram shards in index order off a file that holds them out of
+order, the shards' `weight_scale` the table's `.scale` - each plane's value read beside a control that misses, the raw code
+bytes, the second expert's planes and the scales asserted alone; the readers' refusals by name of a plane offset or an f32
+read inside a superblock, a permuted read inside a row, a whole-tensor reader on a stack of runs, and - over a copy of the
+meta - codes with no block scales, a permute on an expert's FP4 codes (neither a float nor a triplet), runs longer than their
+tensor. `test_safetensors_qwen4_moe_refusals`: the checkpoint refused by name for an expert projection with no block scales,
+float per-expert codes, block scales of another dtype, a head down stack of another shape, expert projections and head
+stacks that agree among themselves at another geometry than the config's, an n-gram shard of another dtype
+or a byte short of its shape, head projections of two dtypes, an indexer projection or a head projection half of another
+width than the config's hidden size, a float deltanet plane of another shape than the config's, a scale that is no float
+tensor and a scale of two values. Both cells pin the draft-head lever on (`with_nextn_head_`), so they hold under `DASLLAMA_NEXTN=0`.
 `test_mlx_qwen4exp.das` - model-free cells over a synthetic qwen4_exp snapshot (`test_qwen4exp_snapshot_meta`: the
 family's KVs, the I64 hash constants, the per-tensor quantization entry, the zero-centred gains, the indexer's row split,
 the draft head's column concat, the refuse-or-map rule under the head's prefix, the n-gram table's row shards and the

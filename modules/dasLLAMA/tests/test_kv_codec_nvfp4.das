@@ -12,6 +12,7 @@ require daslib/math_bits   // float_bits_to_uint: a decoded scale compared by it
 require dasllama/dasllama_gpu_math   // nvfp4kv_quant2, nvfp4kv_scale_half: the decode pair every home's kernels read
 require dasllama/dasllama_kqformat   // mx4_lut: the CPU codec's table of doubled e2m1 values
 require _compares   // sin_row
+require _kq_fixtures   // e4m3_value: an E4M3 byte's value by the format's definition
 require math
 
 //! The nvfp4 K/V codec's CPU units, model-free and never skipping: the scale byte's and the code's encoders against search
@@ -26,13 +27,6 @@ def private pow2(k : int) : float {
         v *= k < 0 ? 0.5 : 2.0
     }
     return v
-}
-
-//! An E4M3 byte's value by the format's definition: m x 2^-9 at exponent 0, (8 + m) x 2^(e - 10) above it.
-def private e4m3_value(b : int) : float {
-    let e = (b >> 3) & 15
-    let m = b & 7
-    return e == 0 ? float(m) * pow2(-9) : float(8 + m) * pow2(e - 10)
 }
 
 //! The finite E4M3 byte nearest `x` by search, a tie to the even byte: the encoder's independent reference.

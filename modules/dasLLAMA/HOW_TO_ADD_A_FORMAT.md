@@ -234,7 +234,17 @@ Every conversion lives in `dasllama_convert.das`; the GGUF container finds bytes
   no one-block codec: its `kq_transcode_p` panics, `gguf_transcode_kq` routes the member to its own
   whole-row transcode (`gguf_transcode_mlx`), and the meta carries the companion planes under
   `<name>.scales` / `<name>.biases` beside a loader type id outside ggml's range
-  (`ARCHITECTURE_ENGINE_FORMATS_MLX.md#mlx-affine-planes`). A new affine member joins the three
+  (`ARCHITECTURE_ENGINE_FORMATS_MLX.md#mlx-affine-planes`).
+- A second disk form of a member that already has a one-block codec (ModelOpt's NVFP4: the codes and the
+  block scales two tensors) adds no codec. It takes a loader type id outside ggml's range with its
+  `ggml_type_bytes` entry, its `GGML_TYPE_NAMES` row and its `gguf_kq_fmt_of_type` arm - each pinned in
+  `tests/test_kqformat.das` -, a meta table naming a codes tensor's companion (`GGUFMeta.fp4_block_scales`), a
+  codec in `dasllama_convert.das` that rebuilds one of the member's disk superblocks from the pair
+  (`fp4_disk_superblock`), and a `gguf_transcode_kq` arm keyed on the disk type that lays each rebuilt
+  superblock through the member's codec (`gguf_transcode_fp4`); `gguf_read_tensor_f32` reads it the same way
+  (`ARCHITECTURE_ENGINE_FORMATS_NV4.md#nv4-codes-apart`). A tensor the source splits over several tensors of
+  one type - a stack an expert a module - is one tensor of runs (`GGUFMeta.runs`), which every reader of
+  it walks. A new affine member joins the three
   `dasllama_kqformat.das` tables that name the affine members: `kq_mlx_affine`, `mlx_affine_bits`
   (its code width by loader type; `kq_mlx_bits` reads it through the descriptor row) and
   `kq_mlx_bf16` (the members whose scale and bias halves are BF16). Its hand-packed cell builds the planes in

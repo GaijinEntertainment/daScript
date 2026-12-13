@@ -16,7 +16,6 @@ require daslib/strings_convert     // try_to_int (validating shard-index parse)
 require dasllama/dasllama_env       // g_env_engine.mtp_head — the split NextN head sidecar override
 require daslib/f16_cvt public  // f16_to_f32 / f32_to_f16 (re-export: whisper/vad/parakeet/audio callers)
 require dasllama/dasllama_convert public   // the pure codec layer (readers/dequants/transcodes/encoder) — split out 2026-07-29
-require dasllama/dasllama_gpu_math   // ue4m3_half_f32 - the NVFP4 reader's sub-block scale decode
 require dasllama/dasllama_par       // maybe_parallel_for (+ its emitted dispatch counters) — the transcode hot loops thread when a jobque is up
 require dasllama/dasllama_math      // e8m0_half — the MXFP4 scale decode
 
@@ -74,6 +73,7 @@ def ggml_type_bytes(gt : int; n : int64) : int64 {   // nolint:STYLE037 - one ar
     if (gt == GGML_TYPE_IQ3_XXS) return n / 256l * 98l
     if (gt == GGML_TYPE_IQ4_XS) return n / 256l * 136l
     if (gt == GGML_TYPE_NGRAM_A4G32) return n / 32l * NGRAM_A4G32_BLOCK
+    if (gt == GGML_TYPE_FP4_CODES) return n / FP4_BYTE_CODES
     return n * mlx_affine_bits(gt) / 8l
 }
 
@@ -99,7 +99,8 @@ let private GGML_TYPE_NAMES <- {
     GGML_TYPE_Q4_1 => "Q4_1", GGML_TYPE_IQ1_S => "IQ1_S", GGML_TYPE_IQ1_M => "IQ1_M", GGML_TYPE_TQ1_0 => "TQ1_0", GGML_TYPE_TQ2_0 => "TQ2_0",
     GGML_TYPE_MLX4 => "affine4 (F16 scales)", GGML_TYPE_MLX8 => "affine8 (F16 scales)",
     GGML_TYPE_MLX4B => "affine4 (BF16 scales)", GGML_TYPE_MLX8B => "affine8 (BF16 scales)", GGML_TYPE_MLX6B => "affine6 (BF16 scales)",
-    GGML_TYPE_NGRAM_A4G32 => "affine4 group-32 row shards (BF16 scales)"
+    GGML_TYPE_NGRAM_A4G32 => "affine4 group-32 row shards (BF16 scales)",
+    GGML_TYPE_FP4_CODES => "NVFP4 (codes and block scales apart)"
 }
 
 //! The ggml type's upstream spelling for logs ("Q4_K", "IQ3_S"); "type N" for one the loader does not know.
@@ -180,6 +181,8 @@ struct GGUFMeta {
     permutes : table<string; GGUFRowPermute>   //! the planes whose stored row order is not the order the loader reads (`gguf_transcode_mlx` reads it)
     ngram_path : string                        //! the file holding an `GGML_TYPE_NGRAM_A4G32` n-gram table, which the model maps for its life
     ngram_shard_rows : int64                   //! that table's rows a shard
+    runs : table<string; array<int>>           //! a tensor stored as other tensors of this meta end to end: its name to their indices
+    fp4_block_scales : table<int; int>         //! a `GGML_TYPE_FP4_CODES` tensor's index to its F8_E4M3 block-scale tensor's
 }
 
 //! a plane whose stored rows the loader reads in another order: logical row `r` reads stored row `rows[r]` where `r` is
@@ -710,6 +713,9 @@ def private with_tensor_view(m : GGUFMeta; srcbytes : array<uint8> | #; ti : int
 //! `read_ahead` false: the caller reads the tensor ahead itself
 def private with_tensor_view_as(m : GGUFMeta; srcbytes : array<uint8> | #; ti : int; read_ahead : bool;
                                 blk : block<(bytes : array<uint8>; tbase : int64) : void>) {
+    if (!empty(m.runs) && key_exists(m.runs, m.tensors[ti].name)) {
+        panic("gguf: tensor '{m.tensors[ti].name}' is stored as runs of other tensors - its reader takes it a run at a time")
+    }
     if (empty(m.shard_base)) {
         let tbase = m.data_offset + m.tensors[ti].offset
         unsafe {
@@ -727,6 +733,49 @@ def private with_tensor_view_as(m : GGUFMeta; srcbytes : array<uint8> | #; ti : 
         invoke(blk, temp_array(reinterpret<uint8?>(m.shard_base[sh]), m.shard_size[sh], type<uint8>), tbase)
     }
     gguf_tensor_leave(m.shard_base[sh], entered)
+}
+
+//! the tensors whose bytes, end to end, are tensor `name`'s (`GGUFMeta.runs`); empty where it is stored whole
+def gguf_runs_of(m : GGUFMeta; name : string) : array<int> {
+    var runs : array<int>
+    if (!empty(m.runs)) {
+        get(m.runs, name) $(r) {
+            runs := r
+        }
+    }
+    return <- runs
+}
+
+//! tensor `ti`'s runs, or `ti` alone where it is stored whole
+def private gguf_runs_or_self(m : GGUFMeta; ti : int) : array<int> {
+    var runs <- gguf_runs_of(m, m.tensors[ti].name)
+    if (empty(runs)) {
+        runs |> push(ti)
+    }
+    return <- runs
+}
+
+//! a run's share of the element slice [src_off, +n) of the tensor its runs make up
+struct private GgufRunSlice {
+    run : int
+    run_off : int64     //!< the share's first element, counted in the run
+    count : int64
+    slice_off : int64   //!< ... and counted in the slice
+}
+
+def private gguf_run_slices(m : GGUFMeta; runs : array<int>; src_off, n : int64) : array<GgufRunSlice> {
+    var out : array<GgufRunSlice>
+    var run_start = 0l
+    for (run in runs) {
+        let rn = m.tensors[run].n_elem
+        let lo = max(src_off, run_start)
+        let hi = min(src_off + n, run_start + rn)
+        if (lo < hi) {
+            out |> push(GgufRunSlice(run = run, run_off = lo - run_start, count = hi - lo, slice_off = lo - src_off))
+        }
+        run_start += rn
+    }
+    return <- out
 }
 
 //! the in-process override of DASLLAMA_MTP_HEAD - for a trunk/head pair the adjacency rule cannot name
@@ -1342,13 +1391,19 @@ def private kq_transcode_check(m : GGUFMeta; name : string; want_type : int; typ
     if (m.tensors[ti].ggml_type != want_type) {
         panic("gguf: tensor '{name}' is not {type_name} (type {m.tensors[ti].ggml_type})")
     }
+    kq_slice_check(m, ti, type_name, src_off, expect_n, align)
+    return ti
+}
+
+//! tensor `ti`'s slice [src_off, +expect_n) tiles whole `align`-element blocks inside the tensor
+def private kq_slice_check(m : GGUFMeta; ti : int; type_name : string; src_off, expect_n, align : int64) {
+    let name = m.tensors[ti].name
     if (src_off % align != 0l || expect_n % align != 0l) {
         panic("gguf: tensor '{name}' {type_name} slice [{src_off}, +{expect_n}) is not block-aligned ({align})")
     }
     if (src_off + expect_n > m.tensors[ti].n_elem) {
         panic("gguf: tensor '{name}' slice [{src_off}, {src_off + expect_n}) exceeds {m.tensors[ti].n_elem} elems")
     }
-    return ti
 }
 
 //! the name of weight tensor `name`'s per-tensor scale companion (an NVFP4 plane's one f32 the whole tensor shares)
@@ -1357,6 +1412,11 @@ def gguf_scale_name(name : string) : string => "{trim_suffix(name, ".weight")}.s
 
 //! Transcode tensor `name`'s [src_off, +expect_n) slice, whole disk blocks of `fmt`, into its planes at block-boundary offset `eloff`
 def gguf_transcode_kq(m : GGUFMeta; srcbytes : array<uint8> | #; name : string; fmt : KqFmt; var kq : array<uint8>; var ks : array<uint8>; eloff, expect_n : int64; src_off : int64 = 0l) {
+    let fi = gguf_find_tensor(m, name)
+    if (fi >= 0 && m.tensors[fi].ggml_type == GGML_TYPE_FP4_CODES) {
+        gguf_transcode_fp4(m, srcbytes, fi, kq, ks, eloff, expect_n, src_off)
+        return
+    }
     if (kq_mlx_affine(fmt)) {
         gguf_transcode_mlx(m, srcbytes, name, fmt, kq, ks, eloff, expect_n, src_off)
         return
@@ -1373,6 +1433,73 @@ def gguf_transcode_kq(m : GGUFMeta; srcbytes : array<uint8> | #; name : string; 
     }
     let blk0 = eloff / d.elems
     transcode_kq_units(m, srcbytes, name, fmt, ti, kq, ks, blk0 * d.qsb, kq_soff(fmt, blk0), ng, src_off)
+}
+
+//! superblocks [sb0, +nsb) of codes tensor `ti` under its block scales `si` into the nv4 planes at `kqp` / `ksp`
+def private fp4_codes_units(m : GGUFMeta; srcbytes : array<uint8> | #; ti, si : int; var kqp, ksp : uint8?; sb0, nsb : int64) {
+    with_tensor_view(m, srcbytes, ti) $(cbytes, cbase) {
+        with_tensor_view(m, srcbytes, si) $(sbytes, sbase) {
+            unsafe {
+                let cp = addr<uint8 const?>(cbytes[cbase + sb0 * FP4_SB_CODES])
+                let sp = addr<uint8 const?>(sbytes[sbase + sb0 * FP4_SB_SCALES])
+                maybe_parallel_for(0, int(nsb), transcode_jobs(nsb, NV4_DISK_SB)) $(rb, re) {
+                    unsafe {
+                        var disk : uint8[int(NV4_DISK_SB)]
+                        for (k in range64(int64(rb), int64(re))) {
+                            fp4_disk_superblock(cp + k * FP4_SB_CODES, sp + k * FP4_SB_SCALES, addr(disk[0]))
+                            kq_transcode_units(KqFmt.nv4, addr(disk[0]), kqp + k * NV4_QSB, ksp + k * NV4_SSB, 0l, 1l, NV4_DISK_SB, NV4_QSB, NV4_SSB)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+[arch(at="../ARCHITECTURE_ENGINE_FORMATS_NV4.md#nv4-codes-apart")]
+def private gguf_transcode_fp4(m : GGUFMeta; srcbytes : array<uint8> | #; ti : int; var kq : array<uint8>; var ks : array<uint8>; eloff, expect_n, src_off : int64) {
+    let name = m.tensors[ti].name
+    kq_slice_check(m, ti, ggml_type_name(GGML_TYPE_FP4_CODES), src_off, expect_n, KQ_SB_ELEMS)
+    if (eloff % KQ_SB_ELEMS != 0l) {
+        panic("gguf: tensor '{name}' nv4 plane offset {eloff} is not superblock-aligned")
+    }
+    let sb0 = eloff / KQ_SB_ELEMS
+    let qoff = sb0 * NV4_QSB
+    let soff = kq_soff(KqFmt.nv4, sb0)
+    guard_dst(name, "quant plane", qoff, expect_n / KQ_SB_ELEMS * NV4_QSB, long_length(kq))
+    guard_dst(name, "scale plane", soff, expect_n / KQ_SB_ELEMS * NV4_SSB, long_length(ks))
+    var inscope runs <- gguf_runs_or_self(m, ti)
+    var inscope slices <- gguf_run_slices(m, runs, src_off, expect_n)
+    for (sl in slices) {
+        let si = m.fp4_block_scales?[sl.run] ?? -1
+        if (si < 0 || sl.run_off % KQ_SB_ELEMS != 0l || sl.count % KQ_SB_ELEMS != 0l) {
+            panic("gguf: tensor '{m.tensors[sl.run].name}' (of '{name}') is no whole superblocks of FP4 codes under block scales")
+        }
+        let dst_sb = sl.slice_off / KQ_SB_ELEMS
+        unsafe {
+            fp4_codes_units(m, srcbytes, sl.run, si, addr(kq[qoff + dst_sb * NV4_QSB]), addr(ks[soff + dst_sb * NV4_SSB]),
+                sl.run_off / KQ_SB_ELEMS, sl.count / KQ_SB_ELEMS)
+        }
+    }
+}
+
+//! superblocks [src_off, +expect_n) of FP4 codes tensor `ti` (its view `codes` at `cbase`) as f32, each through its disk blocks
+def private fp4_codes_f32(m : GGUFMeta; srcbytes : array<uint8> | #; ti : int; codes : array<uint8> | #; cbase : int64;
+                          var dst : array<float>; dst_off, expect_n, src_off : int64) {
+    let si = m.fp4_block_scales?[ti] ?? -1
+    if (si < 0 || src_off % KQ_SB_ELEMS != 0l || expect_n % KQ_SB_ELEMS != 0l) {
+        panic("gguf: tensor '{m.tensors[ti].name}' FP4 slice [{src_off}, +{expect_n}) is no whole superblocks under its block scales")
+    }
+    with_tensor_view(m, srcbytes, si) $(sbytes, sbase) {
+        unsafe {
+            var disk : uint8[int(NV4_DISK_SB)]
+            for (k in range64(expect_n / KQ_SB_ELEMS)) {
+                let sb = src_off / KQ_SB_ELEMS + k
+                fp4_disk_superblock(addr<uint8 const?>(codes[cbase + sb * FP4_SB_CODES]), addr<uint8 const?>(sbytes[sbase + sb * FP4_SB_SCALES]), addr(disk[0]))
+                nvfp4_blocks_f32(addr<uint8 const?>(disk[0]), addr(dst[dst_off + k * KQ_SB_ELEMS]), KQ_SB_ELEMS / NV4_BLOCK_ELEMS)
+            }
+        }
+    }
 }
 
 //! the whole rows [src_off, +expect_n) of affine tensor `name` (its codes, `.scales` and `.biases`) into the format's planes
@@ -1401,22 +1528,14 @@ def gguf_transcode_mlx(m : GGUFMeta; srcbytes : array<uint8> | #; name : string;
     let soff = eloff / KQ_B32_ELEMS * d.ssb
     guard_dst(name, "quant plane", qoff, rows * qrow, long_length(kq))
     guard_dst(name, "scale plane", soff, rows * groups * MLX_PAIR_BYTES, long_length(ks))
-    var prows, psegs : array<int64>
-    var seg = cols
-    get(m.permutes, name) $(p) {
-        prows := p.rows
-        psegs := p.segs
-        seg = p.seg_cols > 0l ? p.seg_cols : cols
-    }
-    if (cols % seg != 0l || seg % MLX_GROUP != 0l || (seg != cols && long_length(psegs) != cols / seg)) {
-        panic("gguf: affine '{name}' column segment {seg} does not tile its {cols}-wide rows in whole groups")
-    }
+    var inscope pm <- gguf_permute_of(m, name, cols, MLX_GROUP)
+    let seg = pm.seg
     let nseg = cols / seg
     let segq = seg / KQ_B32_ELEMS * d.qsb
     let segg = seg / MLX_GROUP
-    let nprows = long_length(prows)
-    let prp = nprows > 0l ? unsafe(addr<int64 const?>(prows[0])) : null
-    let psp = seg != cols ? unsafe(addr<int64 const?>(psegs[0])) : null
+    let nprows = long_length(pm.rows)
+    let prp = nprows > 0l ? unsafe(addr<int64 const?>(pm.rows[0])) : null
+    let psp = seg != cols ? unsafe(addr<int64 const?>(pm.segs[0])) : null
     with_tensor_view(m, srcbytes, ti) $(wbytes, wbase) {
         with_tensor_view(m, srcbytes, si) $(sbytes, sbase) {
             with_tensor_view(m, srcbytes, bi) $(bbytes, bbase) {
@@ -1499,7 +1618,7 @@ def gguf_kq_fmt_of_type(gtype : int) : KqFmt {   // nolint:STYLE037 - one arm pe
     if (gtype == GGML_TYPE_IQ2_S) return KqFmt.iq2s
     if (gtype == GGML_TYPE_IQ2_XS) return KqFmt.iq2xs
     if (gtype == GGML_TYPE_IQ2_XXS) return KqFmt.iq2xxs
-    if (gtype == GGML_TYPE_NVFP4) return KqFmt.nv4
+    if (gtype == GGML_TYPE_NVFP4 || gtype == GGML_TYPE_FP4_CODES) return KqFmt.nv4
     if (gtype == GGML_TYPE_TQ2_0) return KqFmt.tq2
     if (gtype == GGML_TYPE_TQ1_0) return KqFmt.tq1
     if (gtype == GGML_TYPE_MLX4) return KqFmt.mlx4
@@ -1512,6 +1631,90 @@ def gguf_kq_fmt_of_type(gtype : int) : KqFmt {   // nolint:STYLE037 - one arm pe
     if (gtype == GGML_TYPE_IQ1_S) return KqFmt.iq1s
     if (gtype == GGML_TYPE_IQ1_M) return KqFmt.iq1m
     return KqFmt.q8
+}
+
+//! tensor `name`'s row permute over its `cols`-wide rows (`GGUFRowPermute`); empty lists and `seg` = `cols` where it has none
+struct private GgufPermute {
+    rows : array<int64>
+    segs : array<int64>
+    seg : int64
+}
+
+//! `group`: the elements a column segment must tile in whole
+def private gguf_permute_of(m : GGUFMeta; name : string; cols, group : int64) : GgufPermute {
+    var out = GgufPermute(seg = cols)
+    get(m.permutes, name) $(p) {
+        out.rows := p.rows
+        out.segs := p.segs
+        out.seg = p.seg_cols > 0l ? p.seg_cols : cols
+    }
+    if (cols % out.seg != 0l || out.seg % group != 0l || (out.seg != cols && long_length(out.segs) != cols / out.seg)) {
+        panic("gguf: '{name}' column segment {out.seg} does not tile its {cols}-wide rows in whole groups of {group}")
+    }
+    return <- out
+}
+
+//! elements [src_off, +n) of a float tensor's bytes (`bytes` from `base`, type `gtype`) as f32 at dst[dst_off..)
+def private gguf_floats_f32(bytes : array<uint8> | #; base : int64; gtype : int; var dst : array<float>; dst_off, n, src_off : int64) {
+    if (gtype == GGML_TYPE_F32) {
+        unsafe {   // raw copy, threaded in u64 words (+ one odd-float tail)
+            let sp = addr<uint64 const?>(bytes[base + src_off * 4l])
+            var dp = addr<uint64?>(dst[dst_off])
+            let nw = n / 2l
+            maybe_parallel_for(0, int(nw), transcode_jobs(n, 4l)) $(rb, re) {
+                unsafe {
+                    for (i in range64(int64(rb), int64(re))) {
+                        dp[i] = sp[i]
+                    }
+                }
+            }
+            if (n % 2l != 0l) {
+                let spf = addr<float const?>(bytes[base + src_off * 4l])
+                var dpf = addr(dst[dst_off])
+                dpf[n - 1l] = spf[n - 1l]
+            }
+        }
+    } elif (gtype == GGML_TYPE_F16) {
+        unsafe {   // threaded 32-aligned chunks through the tuned cvt kernel (+ scalar tail)
+            let sp = addr<uint16 const?>(bytes[base + src_off * 2l])
+            var dp = addr(dst[dst_off])
+            let ng = n / 32l
+            maybe_parallel_for(0, int(ng), transcode_jobs(n, 2l)) $(rb, re) {
+                unsafe {
+                    cvt_f16_to_f32(dp + int64(rb) * 32l, sp + int64(rb) * 32l, (int64(re) - int64(rb)) * 32l)
+                }
+            }
+            for (i in range64(ng * 32l, n)) {
+                dp[i] = f16_to_f32(uint(sp[i]))
+            }
+        }
+    } else {
+        unsafe {
+            widen_bf16(addr(dst[dst_off]), addr<uint16 const?>(bytes[base + src_off * 2l]), n)
+        }
+    }
+}
+
+//! float tensor `ti`'s whole rows [src_off, +expect_n) as f32 in its `GGUFRowPermute` order - the reorder `gguf_transcode_mlx` gives a triplet
+def private gguf_read_f32_permuted(m : GGUFMeta; srcbytes : array<uint8> | #; ti : int; var dst : array<float>; dst_off, expect_n, src_off : int64) {
+    let name = m.tensors[ti].name
+    let cols = m.tensors[ti].dims[0]
+    if (src_off % cols != 0l || expect_n % cols != 0l) {
+        panic("gguf: float '{name}' slice [{src_off}, +{expect_n}) is not whole {cols}-wide rows")
+    }
+    var inscope pm <- gguf_permute_of(m, name, cols, 1l)
+    guard_dst(name, "f32 dst", dst_off, expect_n, long_length(dst))
+    let nprows = long_length(pm.rows)
+    with_tensor_view(m, srcbytes, ti) $(bytes, base) {
+        for (r in range64(expect_n / cols)) {
+            let lr = src_off / cols + r
+            let sr = lr < nprows ? pm.rows[lr] : lr
+            for (sg in range64(cols / pm.seg)) {
+                let ss = pm.seg != cols ? pm.segs[sg] : sg
+                gguf_floats_f32(bytes, base, m.tensors[ti].ggml_type, dst, dst_off + r * cols + sg * pm.seg, pm.seg, sr * cols + ss * pm.seg)
+            }
+        }
+    }
 }
 
 //! Decode tensor `name` into dst[dst_off ..] as fp32 from any on-disk type the native tier reads.
@@ -1528,49 +1731,26 @@ def gguf_read_tensor_f32(m : GGUFMeta; srcbytes : array<uint8> | #; name : strin
     if (src_off + expect_n > nelem) {
         panic("gguf: tensor '{name}' slice [{src_off}, {src_off + expect_n}) exceeds {nelem} elems")
     }
-    if (key_exists(m.permutes, name)) {
-        //! only the affine transcode reads a plane's stored row order; a plain-dtype read would keep the checkpoint's order
-        panic("gguf: tensor '{name}' is stored in another row order (a snapshot's grouped heads) and is not an affine triplet - the loader reorders affine planes alone")
+    var inscope runs <- gguf_runs_of(m, name)
+    if (!empty(runs)) {
+        var inscope slices <- gguf_run_slices(m, runs, src_off, expect_n)
+        for (sl in slices) {
+            gguf_read_tensor_f32(m, srcbytes, m.tensors[sl.run].name, dst, dst_off + sl.slice_off, sl.count, sl.run_off)
+        }
+        return
     }
     let gtype = m.tensors[ti].ggml_type
+    if (key_exists(m.permutes, name)) {
+        if (!ggml_float_type(gtype)) {
+            panic("gguf: tensor '{name}' ({ggml_type_name(gtype)}) is stored in another row order (a snapshot's grouped heads) - the loader reorders an affine triplet in its transcode and a float plane in its f32 read, no other type")
+        }
+        gguf_read_f32_permuted(m, srcbytes, ti, dst, dst_off, expect_n, src_off)
+        return
+    }
     guard_dst(name, "f32 dst", dst_off, expect_n, long_length(dst))
     with_tensor_view(m, srcbytes, ti) $(bytes, base) {   // nolint:STYLE037 — the upstream-type ladder; the arms share only the borrowed view
-    if (gtype == GGML_TYPE_F32) {
-        unsafe {   // raw copy, threaded in u64 words (+ one odd-float tail)
-            let sp = addr<uint64 const?>(bytes[base + src_off * 4l])
-            var dp = addr<uint64?>(dst[dst_off])
-            let nw = expect_n / 2l
-            maybe_parallel_for(0, int(nw), transcode_jobs(expect_n, 4l)) $(rb, re) {
-                unsafe {
-                    for (i in range64(int64(rb), int64(re))) {
-                        dp[i] = sp[i]
-                    }
-                }
-            }
-            if (expect_n % 2l != 0l) {
-                let spf = addr<float const?>(bytes[base + src_off * 4l])
-                var dpf = addr(dst[dst_off])
-                dpf[expect_n - 1l] = spf[expect_n - 1l]
-            }
-        }
-    } elif (gtype == GGML_TYPE_F16) {
-        unsafe {   // threaded 32-aligned chunks through the tuned cvt kernel (+ scalar tail)
-            let sp = addr<uint16 const?>(bytes[base + src_off * 2l])
-            var dp = addr(dst[dst_off])
-            let ng = expect_n / 32l
-            maybe_parallel_for(0, int(ng), transcode_jobs(expect_n, 2l)) $(rb, re) {
-                unsafe {
-                    cvt_f16_to_f32(dp + int64(rb) * 32l, sp + int64(rb) * 32l, (int64(re) - int64(rb)) * 32l)
-                }
-            }
-            for (i in range64(ng * 32l, expect_n)) {
-                dp[i] = f16_to_f32(uint(sp[i]))
-            }
-        }
-    } elif (gtype == GGML_TYPE_BF16) {
-        unsafe {
-            widen_bf16(addr(dst[dst_off]), addr<uint16 const?>(bytes[base + src_off * 2l]), expect_n)
-        }
+    if (ggml_float_type(gtype)) {
+        gguf_floats_f32(bytes, base, gtype, dst, dst_off, expect_n, src_off)
     } elif (gtype == GGML_TYPE_Q8_0) {
         // block of 32: fp16 scale d (2 bytes) + 32 int8 quants; x[i] = q[i] * d
         let nb = expect_n / 32l
@@ -1600,23 +1780,14 @@ def gguf_read_tensor_f32(m : GGUFMeta; srcbytes : array<uint8> | #; name : strin
             bo += 16l
         }
     } elif (gtype == GGML_TYPE_NVFP4) {
-        if (src_off % 64l != 0l || expect_n % 64l != 0l) {
+        if (src_off % NV4_BLOCK_ELEMS != 0l || expect_n % NV4_BLOCK_ELEMS != 0l) {
             panic("gguf: tensor '{name}' NVFP4 slice [{src_off}, +{expect_n}) is not block-aligned")
         }
-        let lut = mx4_lut()
-        let nb = expect_n / 64l
-        var bo = base + (src_off / 64l) * 36l
-        for (blk in range64(nb)) {
-            for (s in range64(4l)) {
-                let sc = ue4m3_half_f32(uint(bytes[bo + s]))
-                for (j in range64(8l)) {
-                    let b = int(bytes[bo + 4l + s * 8l + j])
-                    dst[dst_off + blk * 64l + s * 16l + j] = float(int(lut[b & 15])) * sc
-                    dst[dst_off + blk * 64l + s * 16l + 8l + j] = float(int(lut[b >> 4])) * sc
-                }
-            }
-            bo += 36l
+        unsafe {
+            nvfp4_blocks_f32(addr<uint8 const?>(bytes[base + src_off / NV4_BLOCK_ELEMS * NV4_BLOCK_BYTES]), addr(dst[dst_off]), expect_n / NV4_BLOCK_ELEMS)
         }
+    } elif (gtype == GGML_TYPE_FP4_CODES) {
+        fp4_codes_f32(m, srcbytes, ti, bytes, base, dst, dst_off, expect_n, src_off)
     } elif (gtype == GGML_TYPE_Q5_0) {
         // block of 32: fp16 scale d (2 bytes) + 4 bytes of high bits + 16 bytes (split-half
         // nibbles); x = ((nibble | high_bit << 4) - 16) * d
@@ -1851,10 +2022,13 @@ def gguf_stream_tensor_raw_no_read_ahead(m : GGUFMeta; srcbytes : array<uint8> |
 
 def private gguf_stream_tensor(m : GGUFMeta; srcbytes : array<uint8> | #; ti : int; read_ahead : bool;
                                sink : block<(p : void?; nbytes : uint64) : void>) {
-    let nbytes = ggml_type_bytes(m.tensors[ti].ggml_type, m.tensors[ti].n_elem)
-    with_tensor_view_as(m, srcbytes, ti, read_ahead) $(bytes, base) {
-        unsafe {
-            invoke(sink, reinterpret<void?>(addr<uint8 const?>(bytes[base])), uint64(nbytes))
+    var inscope runs <- gguf_runs_or_self(m, ti)
+    for (run in runs) {
+        let nbytes = ggml_type_bytes(m.tensors[run].ggml_type, m.tensors[run].n_elem)
+        with_tensor_view_as(m, srcbytes, run, read_ahead) $(bytes, base) {
+            unsafe {
+                invoke(sink, reinterpret<void?>(addr<uint8 const?>(bytes[base])), uint64(nbytes))
+            }
         }
     }
 }
@@ -1868,21 +2042,27 @@ def gguf_read_tensor_raw(m : GGUFMeta; srcbytes : array<uint8> | #; name : strin
     }
     let nbytes = ggml_type_bytes(m.tensors[ti].ggml_type, m.tensors[ti].n_elem)
     dst |> reserve_resize(nbytes)
-    with_tensor_view(m, srcbytes, ti) $(bytes, base) {
+    var at = 0l
+    gguf_stream_tensor(m, srcbytes, ti, true) $(p, n) {
+        let rbytes = int64(n)
+        if (at + rbytes > nbytes) {
+            panic("gguf: the runs of tensor '{name}' hold more than its {nbytes} bytes")
+        }
         unsafe {
-            let sp = addr < uint8 const? >(bytes[base])
-            var dp = addr(dst[0])
+            let sp = reinterpret<uint8 const?>(p)
+            var dp = addr(dst[at])
             let blk = 1l << 24l
-            let nblk = int((nbytes + blk - 1l) / blk)
-            maybe_parallel_for(0, nblk, transcode_jobs(nbytes, 1l)) $(rb, re) {
+            let nblk = int((rbytes + blk - 1l) / blk)
+            maybe_parallel_for(0, nblk, transcode_jobs(rbytes, 1l)) $(rb, re) {
                 unsafe {
                     for (b in range(rb, re)) {
                         let o = int64(b) * blk
-                        memcpy(reinterpret<void?>(dp + o), reinterpret<void const?>(sp + o), min(blk, nbytes - o))
+                        memcpy(reinterpret<void?>(dp + o), reinterpret<void const?>(sp + o), min(blk, rbytes - o))
                     }
                 }
             }
         }
+        at += rbytes
     }
     return nbytes
 }

@@ -6,11 +6,14 @@ require dastest/testing_boost public
 require dasllama/dasllama_gguf
 require dasllama/dasllama_safetensors
 require dasllama/dasllama_kqformat
+require dasllama/dasllama_convert   // kq_transcode_units: the nv4 codec over a reference disk form
 require daslib/fio
 require strings
+require daslib/rtti   // this_context().last_exception: a refusal's words
 require math
-require _gguf_writer   // write_safetensors, half_bytes: the synthetic files and their F16 planes
+require _gguf_writer   // write_safetensors, half_bytes, le_bytes: the synthetic files, their half planes and their scalar tensors
 require _compares   // nan_wide_diff: the head router's worst difference
+require _kq_fixtures   // e4m3_value, mx4_val: an NVFP4 weight by the formats' definitions
 
 // gguf_shard_paths: GGUF split-name expansion ("<prefix>-NNNNN-of-NNNNN.gguf"), the
 // non-split passthrough arms, the missing_ok presence gate model_available rides (incomplete
@@ -571,4 +574,479 @@ def test_safetensors_moe_head_file(t : T?) {
     }
     t |> success(refused, "a head expert plane off the 4-bit 32-group layout refuses the snapshot")
     rmdir_rec(wide)
+}
+
+// A `qwen4_moe` transformers checkpoint through the safetensors meta: one layer, QM_EXPERTS experts of QM_FFE x QM_DIM
+// projections, an n-gram table of two shards of QM_NG_ROWS rows.
+
+let private QM_DIM = 64
+let private QM_FFE = 16
+let private QM_EXPERTS = 2
+let private QM_NG_ROWS = 3
+let private QM_QK_ROWS = 64    //! the deltanet's q and k rows: 2 x key heads x key head dim
+let private QM_V_HEADS = 4
+let private QM_V_DIM = 16
+
+let private QM_CONFIG = "\{\"model_type\":\"qwen4_moe\",\"image_token_id\":77,\"text_config\":\{\"hidden_size\":64,\"num_hidden_layers\":1,\"num_attention_heads\":4,\"num_key_value_heads\":2,\"head_dim\":16,\"max_position_embeddings\":1024,\"rms_norm_eps\":1e-06,\"rope_parameters\":\{\"rope_theta\":10000000,\"partial_rotary_factor\":0.25,\"mrope_section\":[1,1,0]\},\"full_attention_interval\":1,\"linear_conv_kernel_dim\":4,\"linear_key_head_dim\":16,\"linear_num_key_heads\":2,\"linear_num_value_heads\":4,\"linear_value_head_dim\":16,\"num_experts\":2,\"num_experts_per_tok\":1,\"moe_intermediate_size\":16,\"output_gate_type\":\"sigmoid\",\"hc_count\":4,\"hc_lowrank\":32,\"indexer_n_heads\":2,\"indexer_head_dim\":2,\"indexer_kv_heads\":1,\"indexer_budget\":8,\"indexer_compress_ratio\":4,\"layer_types\":[\"full_attention\"],\"ple_layer_ids\":[1],\"ngram_size\":3,\"heads_per_ngram\":2,\"ple_embed_dim\":64,\"ple_conv_kernel_size\":4,\"eos_token_id\":5,\"mtp_num_hidden_layers\":1\}\}"
+
+enum private ExpertKind {
+    gate
+    up
+    down
+}
+
+//! what a written checkpoint gets wrong
+enum private QmDefect {
+    none
+    no_block_scales      //! expert 1's gate projection carries no block scales
+    float_experts        //! expert 0's gate codes are BF16
+    scales_dtype         //! expert 1's up block scales are U8
+    head_stack_shape     //! the draft head's down stack is half as wide
+    expert_geometry      //! every expert's gate projection is twice the config's rows
+    head_geometry        //! the draft head's stacks agree with each other at twice the config's ffe
+    ngram_shard_dtype    //! n-gram shard 1 is U8
+    ngram_shard_short    //! n-gram shard 1 holds a byte less than its shape
+    eh_dtypes            //! the head's hidden projection is F16 beside a BF16 embedding projection
+    indexer_width        //! the indexer's projection is twice the config's hidden size wide
+    eh_width             //! the head's embedding projection is twice the config's hidden size wide
+    deltanet_width       //! the deltanet's qkv plane holds its elements as twice the rows of half the width
+    scale_dtype          //! expert 0's gate scale is a U32 holding 1.0's bytes
+    scale_pair           //! expert 1's down scale holds two floats
+    ngram_scale_dtype    //! the n-gram table's scale is a U32 holding 1.0's bytes
+}
+
+typedef QmTensors = array<tuple<name : string; dtype : string; shape : string; data : array<uint8>>>
+
+let private QM_KINDS = fixed_array(ExpertKind.gate, ExpertKind.up, ExpertKind.down)
+
+def private kind_rows(kind : ExpertKind) : int => kind == ExpertKind.down ? QM_DIM : QM_FFE
+def private kind_cols(kind : ExpertKind) : int => kind == ExpertKind.down ? QM_FFE : QM_DIM
+
+//! code byte j of expert e's `kind` projection: two e2m1 codes, the even element's in the low nibble
+def private fp4_code(e : int; kind : ExpertKind; j : int) : int => (e * 53 + int(kind) * 17 + j * 7 + 5) & 255
+
+//! block scale byte g of the same projection: an E4M3 byte near 1, every fifth with the sign bit a converter drops
+def private fp4_scale(e : int; kind : ExpertKind; g : int) : int => (48 + ((e * 3 + int(kind) * 5 + g) & 31)) | (g % 5 == 0 ? 128 : 0)
+
+def private fp4_elem(e : int; kind : ExpertKind; i : int) : int => (fp4_code(e, kind, i / 2) >> ((i & 1) * 4)) & 15
+
+//! weight i of the projection by the formats' definitions: its e2m1 value times its 16-weight block's scale
+def private fp4_weight(e : int; kind : ExpertKind; i : int) : float
+    => float(mx4_val(fp4_elem(e, kind, i))) * e4m3_value(fp4_scale(e, kind, i / 16) & 127)
+
+enum private NibblePairing {
+    gguf          //! a sub-block's byte j holds its elements j and j + 8
+    checkpoint    //! ... its elements 2j and 2j + 1, as the checkpoint's own bytes do
+}
+
+//! experts [e0, e0 + n) of `kind` as NVFP4 disk blocks: four scales, then each sub-block's eight bytes under `pairing`
+def private fp4_ref_disk(e0, n : int; kind : ExpertKind; pairing : NibblePairing) : array<uint8> {
+    var d : array<uint8>
+    d |> reserve(n * QM_DIM * QM_FFE / 64 * 36)
+    for (e in range(e0, e0 + n)) {
+        for (blk in range(QM_DIM * QM_FFE / 64)) {
+            for (s in range(4)) {
+                d |> push(uint8(fp4_scale(e, kind, blk * 4 + s) & 127))
+            }
+            for (sub in range(4)) {
+                let at = blk * 64 + sub * 16
+                for (j in range(8)) {
+                    let lo = pairing == NibblePairing.gguf ? fp4_elem(e, kind, at + j) : fp4_elem(e, kind, at + 2 * j)
+                    let hi = pairing == NibblePairing.gguf ? fp4_elem(e, kind, at + j + 8) : fp4_elem(e, kind, at + 2 * j + 1)
+                    d |> push(uint8(lo | (hi << 4)))
+                }
+            }
+        }
+    }
+    return <- d
+}
+
+//! the nv4 planes of `disk` (whole 144-byte superblocks) through the format's codec
+def private nv4_planes(disk : array<uint8>) : tuple<kq : array<uint8>; ks : array<uint8>> {
+    let nsb = long_length(disk) / 144l
+    var kq, ks : array<uint8>
+    kq |> resize(nsb * NV4_QSB)
+    ks |> resize(nsb * NV4_SSB)
+    unsafe {
+        kq_transcode_units(KqFmt.nv4, addr<uint8 const?>(disk[0]), addr(kq[0]), addr(ks[0]), 0l, nsb, 144l, NV4_QSB, NV4_SSB)
+    }
+    return <- (kq <- kq, ks <- ks)
+}
+
+def private same_bytes(a, b : array<uint8>) : bool {
+    return false if (length(a) != length(b))
+    for (x, y in a, b) {
+        return false if (x != y)
+    }
+    return true
+}
+
+//! the elements of `a` that equal `ref` at their index
+def private matching(a : array<float>; ref : block<(i : int) : float>) : int {
+    var n = 0
+    for (x, i in a, count()) {
+        n += x == invoke(ref, i) ? 1 : 0
+    }
+    return n
+}
+
+//! the head's fused gate|up stack (experts, 2 x ffe rows, dim) and its down stack (experts, dim rows, ffe): integers BF16 holds exactly
+def private head_gate_up_value(e, r, k : int) : float => float(((e * 41 + r * 7 + k * 3) & 127) - 64)
+def private head_down_value(e, r, k : int) : float => float(((e * 29 + r * 3 + k * 11) & 127) - 64)
+
+//! the deltanet's stored planes: the qkv rows, the alpha rows and the out projection
+def private qkv_value(r, k : int) : float => float(((r * 3 + k * 5) & 127) - 64)
+def private alpha_value(r, k : int) : float => float((r * 17 + k) & 63)
+def private out_value(r, k : int) : float => float(((r * 7 + k * 9) & 127) - 64)
+
+//! the stored value head of tiled value head `vt`: two key heads, two value heads a key head
+def private stored_head(vt : int) : int => (vt % 2) * 2 + vt / 2
+
+//! the stored row of the qkv plane's tiled row `r`: the q and k rows as stored, the value rows a tiled head at a time
+def private qkv_stored_row(r : int) : int
+    => r < QM_QK_ROWS ? r : QM_QK_ROWS + stored_head((r - QM_QK_ROWS) / QM_V_DIM) * QM_V_DIM + (r - QM_QK_ROWS) % QM_V_DIM
+
+//! the head's two input projections, [dim, dim] each: integers BF16 holds exactly
+def private eh_embed_value(r, k : int) : float => float((r * 37 + k * 5) & 127)
+def private eh_hidden_value(r, k : int) : float => -float((r * 29 + k * 3) & 127) - 1.0
+
+//! the indexer's fused q|k projection: four query rows, then two key rows
+def private indexer_value(r, k : int) : float => float(((r * 9 + k * 5) & 127) - 64)
+
+def private f8_code(s, r, j : int) : int => (s * 91 + r * 13 + j * 3 + 1) & 255
+
+def private qm_expert_tensors(var ts : QmTensors; base : string; defect : QmDefect) {
+    ts |> reserve(length(ts) + QM_EXPERTS * 12)
+    for (e in range(QM_EXPERTS)) {
+        for (kind in QM_KINDS) {
+            let rows = kind_rows(kind) * (defect == QmDefect.expert_geometry && kind == ExpertKind.gate ? 2 : 1)
+            let cols = kind_cols(kind)
+            let mod = "{base}.{e}.{kind}_proj"
+            let floats = defect == QmDefect.float_experts && e == 0 && kind == ExpertKind.gate
+            ts |> emplace((name = "{mod}.weight", dtype = floats ? "BF16" : "U8", shape = "[{rows},{floats ? cols / 4 : cols / 2}]",
+                data <- [for (j in range(rows * cols / 2)); uint8(fp4_code(e, kind, j))]))
+            if (!(defect == QmDefect.no_block_scales && e == 1 && kind == ExpertKind.gate)) {
+                ts |> emplace((name = "{mod}.weight_scale", dtype = defect == QmDefect.scales_dtype && e == 1 && kind == ExpertKind.up ? "U8" : "F8_E4M3",
+                    shape = "[{rows},{cols / 16}]", data <- [for (g in range(rows * cols / 16)); uint8(fp4_scale(e, kind, g))]))
+            }
+            let pair = defect == QmDefect.scale_pair && e == 1 && kind == ExpertKind.down
+            ts |> emplace((name = "{mod}.weight_scale_2", dtype = defect == QmDefect.scale_dtype && e == 0 && kind == ExpertKind.gate ? "U32" : "F32",
+                shape = pair ? "[2]" : "[1]", data <- le_bytes(pair ? [1.0, 1.0] : [0.25 * float(1 + e + 2 * int(kind))])))
+            ts |> emplace((name = "{mod}.input_scale", dtype = "F32", shape = "[1]", data <- le_bytes([7.0])))
+        }
+    }
+}
+
+def private qm_deltanet_tensors(var ts : QmTensors; base : string; defect : QmDefect) {
+    let rows = QM_QK_ROWS + QM_V_HEADS * QM_V_DIM
+    let qkv_shape = defect == QmDefect.deltanet_width ? "[{2 * rows},{QM_DIM / 2}]" : "[{rows},{QM_DIM}]"
+    ts |> emplace((name = "{base}.A_log", dtype = "F32", shape = "[{QM_V_HEADS}]", data <- le_bytes([0.0, 0.5, 1.0, 1.5])))
+    ts |> emplace((name = "{base}.dt_bias", dtype = "F32", shape = "[{QM_V_HEADS}]", data <- le_bytes([1.0, 2.0, 3.0, 4.0])))
+    ts |> emplace((name = "{base}.conv1d.weight", dtype = "BF16", shape = "[{rows},1,4]", data <- half_bytes([for (i in range(rows * 4)); float(i & 127)], true)))
+    ts |> emplace((name = "{base}.in_proj_qkv.weight", dtype = "BF16", shape = qkv_shape,
+        data <- half_bytes([for (i in range(rows * QM_DIM)); qkv_value(i / QM_DIM, i % QM_DIM)], true)))
+    ts |> emplace((name = "{base}.in_proj_a.weight", dtype = "BF16", shape = "[{QM_V_HEADS},{QM_DIM}]",
+        data <- half_bytes([for (i in range(QM_V_HEADS * QM_DIM)); alpha_value(i / QM_DIM, i % QM_DIM)], true)))
+    ts |> emplace((name = "{base}.out_proj.weight", dtype = "BF16", shape = "[{QM_DIM},{QM_V_HEADS * QM_V_DIM}]",
+        data <- half_bytes([for (i in range(QM_DIM * QM_V_HEADS * QM_V_DIM)); out_value(i / (QM_V_HEADS * QM_V_DIM), i % (QM_V_HEADS * QM_V_DIM))], true)))
+}
+
+//! the draft head's tensors: its two input projections and its fused gate|up and down expert stacks
+def private qm_head_tensors(var ts : QmTensors; defect : QmDefect) {
+    let head_ffe = defect == QmDefect.head_geometry ? 2 * QM_FFE : QM_FFE
+    let eh_cols = defect == QmDefect.eh_width ? 2 * QM_DIM : QM_DIM
+    let down_cols = defect == QmDefect.head_stack_shape ? QM_FFE / 2 : head_ffe
+    ts |> reserve(length(ts) + 4)
+    ts |> emplace((name = "mtp.fc_embedding.weight", dtype = "BF16", shape = "[{QM_DIM},{eh_cols}]", data <- half_bytes([for (i in range(QM_DIM * eh_cols)); eh_embed_value(i / eh_cols, i % eh_cols)], true)))
+    ts |> emplace((name = "mtp.fc_hidden.weight", dtype = defect == QmDefect.eh_dtypes ? "F16" : "BF16", shape = "[{QM_DIM},{QM_DIM}]", data <- half_bytes([for (i in range(QM_DIM * QM_DIM)); eh_hidden_value(i / QM_DIM, i % QM_DIM)], true)))
+    ts |> emplace((name = "mtp.layers.0.mlp.experts.gate_up_proj", dtype = "BF16", shape = "[{QM_EXPERTS},{2 * head_ffe},{QM_DIM}]",
+            data <- half_bytes([for (i in range(QM_EXPERTS * 2 * head_ffe * QM_DIM)); head_gate_up_value(i / (2 * head_ffe * QM_DIM), i / QM_DIM % (2 * head_ffe), i % QM_DIM)], true)))
+    ts |> emplace((name = "mtp.layers.0.mlp.experts.down_proj", dtype = "BF16", shape = "[{QM_EXPERTS},{QM_DIM},{down_cols}]",
+            data <- half_bytes([for (i in range(QM_EXPERTS * QM_DIM * down_cols)); head_down_value(i / (QM_DIM * down_cols), i / down_cols % QM_DIM, i % down_cols)], true)))
+}
+
+//! a `qwen4_moe` checkpoint folder with `defect`, its Jinja template under `tokenizer-compat/`; "" where a write failed
+def private write_qm_checkpoint(defect : QmDefect) : string {
+    var err = ""
+    let dir = create_temp_directory("dasllama_st_qm_", err)
+    return "" if (!empty(err))
+    let lp = "model.language_model.layers.0"
+    let ng = "{lp}.ple.ple_embedding.ngram_embedding"
+    let qk_cols = defect == QmDefect.indexer_width ? 2 * QM_DIM : QM_DIM
+    var ng1 <- [for (i in range(QM_NG_ROWS * QM_DIM)); uint8(f8_code(1, i / QM_DIM, i % QM_DIM))]
+    if (defect == QmDefect.ngram_shard_short) {
+        ng1 |> pop()
+    }
+    var ts <- [(name = "model.language_model.embed_tokens.weight", dtype = "BF16", shape = "[2,{QM_DIM}]", data <- half_bytes([for (i in range(2 * QM_DIM)); float(i & 63)], true)),
+        (name = "lm_head.weight", dtype = "BF16", shape = "[2,{QM_DIM}]", data <- half_bytes([for (i in range(2 * QM_DIM)); float(100 - i)], true)),
+        (name = "{lp}.self_attn.q_norm.weight", dtype = "BF16", shape = "[4]", data <- half_bytes([0.25, -0.5, 0.125, 0.0], true)),
+        (name = "{lp}.ple.ple_embedding.layer_multipliers", dtype = "I64", shape = "[3]", data <- le_bytes([23703573157769l, 20109073645365l, 8052911324071l])),
+        (name = "{lp}.ple.ple_embedding.ngram_heads_offsets", dtype = "I64", shape = "[4]", data <- le_bytes([0l, 7l, 14l, 21l])),
+        (name = "{lp}.ple.ple_embedding.ngram_heads_vocab_sizes", dtype = "I64", shape = "[4]", data <- le_bytes([7l, 7l, 7l, 7l])),
+        (name = "{lp}.ple.conv1d.weight", dtype = "BF16", shape = "[8,1,4]", data <- half_bytes([for (i in range(32)); float(i)], true)),
+        (name = "{lp}.self_attn.indexer.index_qk_proj.weight", dtype = "BF16", shape = "[6,{qk_cols}]", data <- half_bytes([for (i in range(6 * qk_cols)); indexer_value(i / qk_cols, i % qk_cols)], true)),
+        (name = "{ng}.shard_1.weight", dtype = defect == QmDefect.ngram_shard_dtype ? "U8" : "F8_E4M3", shape = "[{QM_NG_ROWS},{QM_DIM}]", data <- ng1),
+        (name = "{ng}.weight_scale", dtype = defect == QmDefect.ngram_scale_dtype ? "U32" : "F32", shape = "[1]", data <- le_bytes([0.5])),
+        (name = "{ng}.shard_0.weight", dtype = "F8_E4M3", shape = "[{QM_NG_ROWS},{QM_DIM}]", data <- [for (i in range(QM_NG_ROWS * QM_DIM)); uint8(f8_code(0, i / QM_DIM, i % QM_DIM))])]
+    qm_expert_tensors(ts, "{lp}.mlp.experts", defect)
+    qm_deltanet_tensors(ts, "{lp}.linear_attn", defect)
+    qm_head_tensors(ts, defect)
+    let compat = path_join(dir, "tokenizer-compat")
+    mkdir(compat)
+    let ok = (write_safetensors(path_join(dir, "model.safetensors"), ts) && fwrite(path_join(dir, "config.json"), QM_CONFIG)
+        && fwrite(path_join(compat, "tokenizer.json"), "\{\}") && fwrite(path_join(compat, "chat_template.jinja"), QM_TEMPLATE))
+    return ok ? dir : ""
+}
+
+let private QM_TEMPLATE = "qm-template \{\{ messages \}\}"
+
+//! `blk` panics, and its message holds `says`
+def private panics_saying(t : T?; says, what : string; blk : block<void>) {
+    var why = ""
+    try {
+        invoke(blk)
+    } recover {
+        why = this_context().last_exception
+    }
+    t |> success(find(why, says) >= 0, "{what}: '{why}'")
+}
+
+//! the trunk's ModelOpt stacks: one tensor a kind, its values and its nv4 planes against the definitions
+def private qm_fp4_cells(t : T?; m : GGUFMeta; bytes : array<uint8>) {
+    let per = QM_DIM * QM_FFE
+    for (kind in QM_KINDS) {
+        let name = "blk.0.ffn_{kind}_exps.weight"
+        let ti = gguf_find_tensor(m, name)
+        t |> success(ti >= 0, "{name}: the experts' modules present one stack")
+        continue if (ti < 0)
+        t |> equal(m.tensors[ti].ggml_type, GGML_TYPE_FP4_CODES, "{name}: codes apart from their block scales")
+        t |> equal(m.tensors[ti].dims, [int64(kind_cols(kind)), int64(kind_rows(kind)), int64(QM_EXPERTS)], "{name}: [cols, rows, experts]")
+        t |> equal(length(gguf_runs_of(m, name)), QM_EXPERTS, "{name}: a run an expert")
+        var inscope sc <- gguf_read_f32_arr(m, bytes, "blk.0.ffn_{kind}_exps.scale", "test")
+        t |> success(length(sc) == QM_EXPERTS && sc[0] == 0.25 * float(1 + 2 * int(kind)) && sc[1] == 0.25 * float(2 + 2 * int(kind)) && sc[0] != sc[1],
+            "{name}: each expert's weight_scale_2 is its entry of the stack's .scale, the two apart")
+        var inscope w <- gguf_read_f32_arr(m, bytes, name, "test")
+        t |> equal(matching(w, $(i) => fp4_weight(i / per, kind, i % per)), QM_EXPERTS * per, "{name}: every weight its e2m1 code times its block's E4M3 scale, the sign bit dropped")
+        t |> success(matching(w, $(i) => fp4_weight(1 - i / per, kind, i % per)) < QM_EXPERTS * per, "{name}: the experts swapped miss (the control)")
+        var inscope raw : array<uint8>
+        t |> equal(gguf_read_tensor_raw(m, bytes, name, raw), int64(QM_EXPERTS * per / 2), "{name}: its bytes are two codes each")
+        var codes <- [for (j in range(QM_EXPERTS * per / 2)); uint8(fp4_code(j / (per / 2), kind, j % (per / 2)))]
+        t |> success(same_bytes(raw, codes), "{name}: read raw, the experts' code bytes end to end")
+        var kq, ks, lq, ls, pq, ps : array<uint8>
+        kq |> resize(QM_EXPERTS * per / 256 * int(NV4_QSB))
+        ks |> resize(QM_EXPERTS * per / 256 * int(NV4_SSB))
+        gguf_transcode_kq(m, bytes, name, KqFmt.nv4, kq, ks, 0l, int64(QM_EXPERTS * per))
+        var gdisk <- fp4_ref_disk(0, QM_EXPERTS, kind, NibblePairing.gguf)
+        var ref <- nv4_planes(gdisk)
+        t |> success(same_bytes(kq, ref.kq) && same_bytes(ks, ref.ks), "{name}: the nv4 planes are the ones the GGUF's disk blocks give")
+        var sdisk <- fp4_ref_disk(0, QM_EXPERTS, kind, NibblePairing.checkpoint)
+        var stored <- nv4_planes(sdisk)
+        t |> success(!same_bytes(kq, stored.kq), "{name}: the checkpoint's own nibble pairing gives other planes (the control)")
+        lq |> resize(per / 256 * int(NV4_QSB))
+        ls |> resize(per / 256 * int(NV4_SSB))
+        gguf_transcode_kq(m, bytes, name, KqFmt.nv4, lq, ls, 0l, int64(per), int64(per))
+        var ldisk <- fp4_ref_disk(1, 1, kind, NibblePairing.gguf)
+        var last <- nv4_planes(ldisk)
+        t |> success(same_bytes(lq, last.kq) && same_bytes(ls, last.ks), "{name}: the second expert alone reads its own run under its own block scales")
+        pq |> resize(per / 256 * int(NV4_QSB))
+        ps |> resize(per / 256 * int(NV4_SSB))
+        gguf_transcode_kq(m, bytes, "blk.0.ffn_{kind}_exps.0.weight", KqFmt.nv4, pq, ps, 0l, int64(per))
+        var fdisk <- fp4_ref_disk(0, 1, kind, NibblePairing.gguf)
+        var first <- nv4_planes(fdisk)
+        t |> success(same_bytes(pq, first.kq) && same_bytes(ps, first.ks) && !same_bytes(pq, last.kq), "{name}: an expert's own codes tensor, stored whole, gives its planes and not the other expert's")
+        panics_saying(t, "not superblock-aligned", "{name}: a plane offset inside a superblock is refused") {
+            gguf_transcode_kq(m, bytes, name, KqFmt.nv4, kq, ks, 64l, int64(per))
+        }
+        panics_saying(t, "no whole superblocks under its block scales", "{name}: an f32 read inside a superblock is refused") {
+            var inscope part : array<float>
+            part |> resize(256)
+            gguf_read_tensor_f32(m, bytes, "blk.0.ffn_{kind}_exps.0.weight", part, 0l, 256l, 16l)
+        }
+        delete codes
+        delete kq
+        delete ks
+        delete lq
+        delete ls
+        delete pq
+        delete ps
+        delete gdisk
+        delete sdisk
+        delete ldisk
+        delete fdisk
+        delete ref
+        delete stored
+        delete last
+        delete first
+    }
+}
+
+//! the draft head's planes: its stacks off the fused gate|up tensor, a slice across two experts, the joined input projection
+def private qm_head_cells(t : T?; m : GGUFMeta; bytes : array<uint8>) {
+    let per = QM_DIM * QM_FFE
+    for (kind, half in ["gate", "up"], [0, 1]) {
+        let name = "blk.1.ffn_{kind}_exps.weight"
+        t |> equal(gguf_tensor_type(m, name), GGML_TYPE_BF16, "{name}: the head's float stack keeps its dtype")
+        t |> equal(m.tensors[gguf_need_tensor(m, name, "test")].dims, [int64(QM_DIM), int64(QM_FFE), int64(QM_EXPERTS)], "{name}: [dim, ffe, experts]")
+        var inscope w <- gguf_read_f32_arr(m, bytes, name, "test")
+        t |> equal(matching(w, $(i) => head_gate_up_value(i / per, half * QM_FFE + i % per / QM_DIM, i % QM_DIM)), QM_EXPERTS * per, "{name}: an expert's {kind} rows off the fused stack")
+        t |> success(matching(w, $(i) => head_gate_up_value(i / per, (1 - half) * QM_FFE + i % per / QM_DIM, i % QM_DIM)) < QM_EXPERTS * per, "{name}: the other half's rows miss (the control)")
+    }
+    var inscope across : array<float>
+    across |> resize(2 * QM_DIM)
+    gguf_read_tensor_f32(m, bytes, "blk.1.ffn_gate_exps.weight", across, 0l, int64(2 * QM_DIM), int64(per - QM_DIM))
+    t |> equal(matching(across, $(i) => (i < QM_DIM ? head_gate_up_value(0, QM_FFE - 1, i) : head_gate_up_value(1, 0, i - QM_DIM))), 2 * QM_DIM,
+        "a slice across two experts: the first's last gate row, then the second's first")
+    t |> success(matching(across, $(i) => head_gate_up_value(0, QM_FFE - 1 + i / QM_DIM, i % QM_DIM)) < 2 * QM_DIM, "... and not the first expert's next stored row, an up row (the control)")
+    var inscope dn <- gguf_read_f32_arr(m, bytes, "blk.1.ffn_down_exps.weight", "test")
+    t |> equal(matching(dn, $(i) => head_down_value(i / per, i % per / QM_FFE, i % QM_FFE)), QM_EXPERTS * per, "the head's down stack reads as stored")
+    t |> success(matching(dn, $(i) => head_down_value(1 - i / per, i % per / QM_FFE, i % QM_FFE)) < QM_EXPERTS * per, "... the experts swapped miss (the control)")
+    panics_saying(t, "stored as runs of other tensors", "a reader that takes a tensor whole refuses a stack of runs") {
+        var inscope halves : array<uint16>
+        halves |> resize(QM_EXPERTS * per)
+        gguf_transcode_bf16(m, bytes, "blk.1.ffn_gate_exps.weight", halves, 0l, int64(QM_EXPERTS * per))
+    }
+    let ei = gguf_find_tensor(m, "blk.1.nextn.eh_proj.weight")
+    t |> success(ei >= 0, "float fc_embedding | fc_hidden -> nextn.eh_proj")
+    return if (ei < 0)
+    t |> equal(m.tensors[ei].ggml_type, GGML_TYPE_BF16, "the joined projection keeps the checkpoint's dtype")
+    t |> equal(m.tensors[ei].dims, [int64(2 * QM_DIM), int64(QM_DIM)], "the two halves' columns end to end")
+    var inscope eh <- gguf_read_f32_arr(m, bytes, "blk.1.nextn.eh_proj.weight", "test")
+    let wide = 2 * QM_DIM
+    t |> equal(matching(eh, $(i) => (i % wide < QM_DIM ? eh_embed_value(i / wide, i % wide) : eh_hidden_value(i / wide, i % wide - QM_DIM))),
+        QM_DIM * wide, "every row its embedding half, then its hidden half")
+    t |> success(matching(eh, $(i) => (i % wide < QM_DIM ? eh_hidden_value(i / wide, i % wide) : eh_embed_value(i / wide, i % wide - QM_DIM))) < QM_DIM * wide,
+        "... the halves swapped miss (the control)")
+}
+
+//! the layer's planes: the classifier, a zero-centred gain, the indexer's row windows, the conv's dims, the deltanet in the
+//! kernels' tiled order
+def private qm_layer_cells(t : T?; m : GGUFMeta; bytes : array<uint8>) {
+    t |> equal(m.tensors[gguf_need_tensor(m, "output.weight", "test")].dims, [int64(QM_DIM), 2l], "the top-level lm_head is the classifier")
+    var inscope qn <- gguf_read_f32_arr(m, bytes, "blk.0.attn_q_norm.weight", "test")
+    t |> equal(qn, [1.25, 0.5, 1.125, 1.0], "a zero-centred q_norm under model.language_model. reads 1 + w, not the stored w")
+    var inscope q <- gguf_read_f32_arr(m, bytes, "blk.0.indexer.q_proj.weight", "test")
+    var inscope k <- gguf_read_f32_arr(m, bytes, "blk.0.indexer.k_proj.weight", "test")
+    t |> success(length(q) == 4 * QM_DIM && length(k) == 2 * QM_DIM, "a float index_qk_proj is two row windows: four query rows, two key rows")
+    t |> equal(matching(k, $(i) => indexer_value(4 + i / QM_DIM, i % QM_DIM)), 2 * QM_DIM, "the key rows start four rows in")
+    t |> success(matching(k, $(i) => indexer_value(i / QM_DIM, i % QM_DIM)) < 2 * QM_DIM, "... and are not the first rows (the control)")
+    t |> equal(m.tensors[gguf_need_tensor(m, "blk.0.ple_conv1d.weight", "test")].dims, [4l, 8l], "a torch depthwise conv [channels, 1, taps] drops its unit dim")
+    var inscope qkv <- gguf_read_f32_arr(m, bytes, "blk.0.attn_qkv.weight", "test")
+    t |> equal(matching(qkv, $(i) => qkv_value(qkv_stored_row(i / QM_DIM), i % QM_DIM)), length(qkv), "the float qkv plane's value rows read in the tiled head order")
+    t |> success(matching(qkv, $(i) => qkv_value(i / QM_DIM, i % QM_DIM)) < length(qkv), "... not in the stored order (the control)")
+    var inscope al <- gguf_read_f32_arr(m, bytes, "blk.0.ssm_alpha.weight", "test")
+    t |> equal(matching(al, $(i) => alpha_value(stored_head(i / QM_DIM), i % QM_DIM)), length(al), "the alpha rows read a row a tiled head")
+    t |> success(matching(al, $(i) => alpha_value(i / QM_DIM, i % QM_DIM)) < length(al), "... not in the stored order (the control)")
+    let vcols = QM_V_HEADS * QM_V_DIM
+    var inscope ou <- gguf_read_f32_arr(m, bytes, "blk.0.ssm_out.weight", "test")
+    t |> equal(matching(ou, $(i) => out_value(i / vcols, stored_head(i % vcols / QM_V_DIM) * QM_V_DIM + i % QM_V_DIM)), length(ou), "the out projection reads its columns a tiled head's segment at a time")
+    t |> success(matching(ou, $(i) => out_value(i / vcols, i % vcols)) < length(ou), "... not in the stored order (the control)")
+    panics_saying(t, "is not whole", "a permuted float read inside a row is refused") {
+        var inscope part : array<float>
+        part |> resize(QM_DIM)
+        gguf_read_tensor_f32(m, bytes, "blk.0.attn_qkv.weight", part, 0l, int64(QM_DIM), 1l)
+    }
+    var inscope sa <- gguf_read_f32_arr(m, bytes, "blk.0.ssm_a", "test")
+    t |> equal(sa, [-exp(0.0), -exp(1.0), -exp(0.5), -exp(1.5)], "the deltanet's smalls under model.language_model. read in the tiled head order")
+}
+
+def private qm_ngram_cells(t : T?; m : GGUFMeta; bytes : array<uint8>) {
+    let ni = gguf_find_tensor(m, "per_layer_token_embd.weight")
+    t |> success(ni >= 0, "the F8_E4M3 shards present one per_layer_token_embd")
+    return if (ni < 0)
+    t |> equal(m.tensors[ni].ggml_type, GGML_TYPE_F8_E4M3, "the table keeps its F8_E4M3 bytes")
+    t |> equal(m.tensors[ni].dims, [int64(QM_DIM), int64(2 * QM_NG_ROWS)], "[row width, every shard's rows]")
+    var inscope raw : array<uint8>
+    let shard = QM_NG_ROWS * QM_DIM
+    t |> equal(gguf_read_tensor_raw(m, bytes, "per_layer_token_embd.weight", raw), int64(2 * shard), "a byte a weight")
+    var index_order <- [for (i in range(2 * shard)); uint8(f8_code(i / shard, i % shard / QM_DIM, i % QM_DIM))]
+    var file_order <- [for (i in range(2 * shard)); uint8(f8_code(1 - i / shard, i % shard / QM_DIM, i % QM_DIM))]
+    t |> success(same_bytes(raw, index_order) && !same_bytes(raw, file_order), "the shards' bytes in index order, not the order the file holds them in")
+    var inscope ns <- gguf_read_f32_arr(m, bytes, "per_layer_token_embd.scale", "test")
+    t |> equal(ns, [0.5], "the table's weight_scale is its .scale")
+    delete index_order
+    delete file_order
+}
+
+//! the readers' refusals of a meta no checkpoint gives: codes with no block scales, a permute on a plane that is no float,
+//! runs longer than their tensor
+def private qm_meta_tripwires(t : T?; m : GGUFMeta; bytes : array<uint8>) {
+    let per = QM_DIM * QM_FFE
+    var broken := m
+    broken.fp4_block_scales |> erase(gguf_find_tensor(broken, "blk.0.ffn_gate_exps.0.weight"))
+    var order = GGUFRowPermute()
+    broken.permutes |> emplace("blk.0.ffn_up_exps.0.weight", order)
+    broken.tensors[gguf_find_tensor(broken, "per_layer_token_embd.weight")].n_elem = int64(QM_DIM)
+    panics_saying(t, "is no whole superblocks of FP4 codes under block scales", "codes whose block scales the meta does not name are refused") {
+        var kq, ks : array<uint8>
+        kq |> resize(QM_EXPERTS * per / 256 * int(NV4_QSB))
+        ks |> resize(QM_EXPERTS * per / 256 * int(NV4_SSB))
+        gguf_transcode_kq(broken, bytes, "blk.0.ffn_gate_exps.weight", KqFmt.nv4, kq, ks, 0l, int64(QM_EXPERTS * per))
+    }
+    panics_saying(t, "is stored in another row order", "a permute on an expert's FP4 codes, neither a float nor a triplet, is refused") {
+        var part : array<float>
+        part |> resize(per)
+        gguf_read_tensor_f32(broken, bytes, "blk.0.ffn_up_exps.0.weight", part, 0l, int64(per))
+    }
+    panics_saying(t, "hold more than its", "runs longer than their tensor are refused") {
+        var raw : array<uint8>
+        gguf_read_tensor_raw(broken, bytes, "per_layer_token_embd.weight", raw)
+    }
+    broken.shard_base |> clear()
+    delete broken
+}
+
+//! the checkpoint with `defect` builds no meta, and the refusal holds `says`
+def private qm_refusal(t : T?; defect : QmDefect; says : string) {
+    let dir = write_qm_checkpoint(defect)
+    t |> success(!empty(dir), "{defect}: the checkpoint is written")
+    return if (empty(dir))
+    with_nextn_head_(true) {
+        panics_saying(t, says, "{defect} refuses the checkpoint by name") {
+            with_hf_snapshot(dir) $(_m, _bytes) {
+                t |> failure("{defect}: the checkpoint built a meta")
+            }
+        }
+    }
+    rmdir_rec(dir)
+}
+
+[test(description = "A synthetic one-layer qwen4_moe transformers checkpoint maps its ModelOpt NVFP4 expert modules to one stack a kind whose values and nv4 planes are the GGUF form's, its fused float head stacks, float indexer, joined head projection, torch conv, deltanet planes in the tiled head order and out-of-order F8_E4M3 n-gram shards to the GGUF names, each plane's value read beside a control that misses, and its template off tokenizer-compat")]
+def test_safetensors_qwen4_moe_checkpoint(t : T?) {
+    let dir = write_qm_checkpoint(QmDefect.none)
+    t |> success(!empty(dir), "the synthetic qwen4_moe checkpoint is written")
+    return if (empty(dir))
+    with_nextn_head_(true) {
+        with_hf_snapshot(dir) $(m, bytes) {
+            t |> equal(gguf_str(m, bytes, "general.architecture"), "qwen4exp", "model_type qwen4_moe loads as qwen4exp")
+            t |> equal(gguf_str_or(m, bytes, "general.name", ""), "Qwen4", "a qwen4_moe checkpoint carries the name the K/V codec's default reads")
+            t |> equal(gguf_int(m, bytes, "qwen4exp.block_count"), 1l, "one trunk layer")
+            t |> equal(gguf_str_or(m, bytes, "tokenizer.chat_template", ""), QM_TEMPLATE, "the Jinja template under tokenizer-compat/")
+            t |> success(gguf_find_tensor(m, "token_embd.weight") >= 0, "the text model under model.language_model. maps")
+            qm_fp4_cells(t, m, bytes)
+            qm_head_cells(t, m, bytes)
+            qm_layer_cells(t, m, bytes)
+            qm_ngram_cells(t, m, bytes)
+            qm_meta_tripwires(t, m, bytes)
+        }
+    }
+    rmdir_rec(dir)
+}
+
+[test(description = "A qwen4_moe checkpoint is refused by name for an expert projection with no block scales, float per-expert codes, block scales of another dtype, a draft-head down stack of another shape, expert projections and head stacks that agree among themselves at another geometry than the config's, an n-gram shard of another dtype or of a byte less than its shape, head projections of two dtypes, an indexer projection or a head projection half of another width than the config's hidden size, a float deltanet plane of another shape than the config's, a scale that is no float tensor and a scale of two values")]
+def test_safetensors_qwen4_moe_refusals(t : T?) {
+    qm_refusal(t, QmDefect.no_block_scales, "carries no codes (.weight) with their block scales (.weight_scale)")
+    qm_refusal(t, QmDefect.float_experts, "load as ModelOpt NVFP4 codes (U8) alone")
+    qm_refusal(t, QmDefect.scales_dtype, "is not whole superblocks of U8 FP4 codes")
+    qm_refusal(t, QmDefect.head_stack_shape, "are not [experts, 2 x ffe, dim] and [experts, dim, ffe]")
+    qm_refusal(t, QmDefect.expert_geometry, "of the config's 16 x 64 projection")
+    qm_refusal(t, QmDefect.head_geometry, "at the config's 2 experts, ffe 16, dim 64")
+    qm_refusal(t, QmDefect.ngram_shard_dtype, "is not F8_E4M3 rows")
+    qm_refusal(t, QmDefect.ngram_shard_short, "spans 191 bytes, its shape 192")
+    qm_refusal(t, QmDefect.eh_dtypes, "are no two float planes of one dtype")
+    qm_refusal(t, QmDefect.indexer_width, "is not 6 rows of the config's hidden size 64")
+    qm_refusal(t, QmDefect.eh_width, "are not [64, 64] each, the config's hidden size")
+    qm_refusal(t, QmDefect.deltanet_width, "is not 128 rows of 64, the deltanet plane of the config's geometry")
+    qm_refusal(t, QmDefect.scale_dtype, "weight_scale_2' is U32 - a tensor read as floats is F32, F16 or BF16")
+    qm_refusal(t, QmDefect.scale_pair, "weight_scale_2' holds 2 values - a scale is one float")
+    qm_refusal(t, QmDefect.ngram_scale_dtype, "ngram_embedding.weight_scale' is U32 - a tensor read as floats is F32, F16 or BF16")
 }

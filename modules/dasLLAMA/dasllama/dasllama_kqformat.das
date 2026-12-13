@@ -521,6 +521,8 @@ let GGML_TYPE_MLX6B = 1106   //! 6-bit codes under BF16 scales: no F16 6-bit mem
 //! the n-gram table's sharded affine rows: 4-bit codes in 32-groups under BF16 pairs, each row shard its codes, then its scales,
 //! then its biases; no member serves it - only the n-gram row gather reads it
 let GGML_TYPE_NGRAM_A4G32 = 1132
+let GGML_TYPE_FP4_CODES = 1040   //! ModelOpt NVFP4 codes, their block scales a tensor apart (`GGUFMeta.fp4_block_scales`): the nv4 member serves the pair
+let FP4_BYTE_CODES = 2l          //! the e2m1 codes a byte of such a tensor holds, the even element's in the low nibble
 //! the bytes one 32-group of an n-gram table row takes across the three planes: 16 code bytes, a BF16 scale, a BF16 bias
 let NGRAM_A4G32_BLOCK = 20l
 //! the weights one affine scale and bias pair covers
@@ -880,6 +882,13 @@ def lowbit_level(b : auto(BT); k : auto(KT); _f : KqTag_q20) : int => q20_level(
 def lowbit_level(b : auto(BT); k : auto(KT); _f : KqTag_q10) : int => q10_level(b, k)
 let NV4_QSB = 128l     //! NVFP4 quant plane: 128 nibble bytes a superblock, in the k4 tiling
 let NV4_SSB = 16l      //! NVFP4 scale plane: 16 UE4M3 bytes a superblock, one a 16-weight sub-block
+let NV4_SUB_ELEMS = KQ_SB_ELEMS / NV4_SSB   //! the weights one NVFP4 block scale covers: a sub-block
+let NV4_BLOCK_SUBS = 4l    //! NVFP4 disk block: four sub-blocks - their four scales, then their nibble bytes, a sub-block's byte j its weight j low and j + 8 high
+let NV4_BLOCK_ELEMS = NV4_BLOCK_SUBS * NV4_SUB_ELEMS                       //! ... its weights
+let NV4_BLOCK_BYTES = NV4_BLOCK_SUBS + NV4_BLOCK_ELEMS / FP4_BYTE_CODES    //! ... and its bytes
+let NV4_DISK_SB = KQ_SB_ELEMS / NV4_BLOCK_ELEMS * NV4_BLOCK_BYTES          //! a superblock's disk blocks' bytes
+let FP4_SB_CODES = KQ_SB_ELEMS / FP4_BYTE_CODES    //! a superblock's code bytes in a `GGML_TYPE_FP4_CODES` tensor
+let FP4_SB_SCALES = KQ_SB_ELEMS / NV4_SUB_ELEMS    //! ... and its bytes in the block-scale tensor
 let NV4_UNIT_QUADS = 9u    //! NVFP4 device unit: a superblock's eight nibble quads in the file's pairing, then its scale quad
 let NV4_SCALE_QUAD = 8u    //! ... the scale quad's place in the unit
 let NV4_DEV_QSB = NV4_QSB + NV4_SSB   //! ... the unit's bytes: the device quant plane's stride a superblock

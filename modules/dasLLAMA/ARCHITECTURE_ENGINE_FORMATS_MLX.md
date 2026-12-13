@@ -19,8 +19,8 @@ it: tensors renamed to their GGUF names (`hf_gguf_stem`; a vision tower or draft
 reversed to GGUF order, and the config's geometry written as the `{arch}.*` KVs a converter writes. The
 KVs, the chat template and the synthetic tensors (llama3's `rope_freqs.weight`) live in one extra buffer,
 the meta's last shard: its bytes are the `bytes` every KV getter reads. The family a
-`model_type` loads as is `hf_family` (`llama`; `qwen3_5` as qwen35, `qwen3_5_moe` as qwen35moe and `qwen4_exp` as qwen4exp,
-their geometry under `text_config`). A family that names a draft-head prefix (`mtp_prefix`) reads that head too.
+`model_type` loads as is `hf_family` (`llama`; `qwen3_5` as qwen35, `qwen3_5_moe` as qwen35moe, `qwen4_exp` and `qwen4_moe` as
+qwen4exp, their geometry under `text_config`). A family that names a draft-head prefix (`mtp_prefix`) reads that head too.
 
 An affine triplet's group is its own `quantization` entry's, else the block's default (`hf_quant_of`), and its width follows
 from the shapes under that group. A checkpoint that stores its RMSNorm gains zero-centred - w where the forward multiplies by
@@ -30,8 +30,8 @@ every unit-offset gain (`HF_UNIT_NORMS`; the deltanet's gated `ssm_norm` is stor
 
 A llama checkpoint keeps its q/k rows in the half-split rotary order (dims i and i + head/2 pair), where
 the converter permutes them to adjacent pairs; the meta marks it (`hf_rope_halves`) and the load ropes
-those rows as NEOX pairs, so no row moves. The streamed load does not arm on a snapshot (the transcode
-reads three tensors per plane); the image mint converts eagerly.
+those rows as NEOX pairs, so no row moves. A snapshot takes the streamed load as a GGUF does: a plane's
+fill job reads its tensors - a triplet's three, a stack's runs - off the mapped files at the sink.
 
 The tokenizer is a meta of its own (`with_hf_tokenizer`), built off config.json, tokenizer.json and
 tokenizer_config.json with no weight file read, so a directory holding those three files is a tokenizer
@@ -139,6 +139,26 @@ every tag that has a dense form (`#mlx-metal-forms`); a plane none reads decline
 naming the site (`hc_planes_metal_unserved`), and under the Metal mode the load or the call fails
 naming it. Off the native rail no tags exist, and
 `hc_planes_unserved` declines an affine mixer at config time, before a weight is read.
+
+### A transformers checkpoint of the family maps onto the same planes {#hf-native-checkpoint}
+
+A checkpoint written by transformers keeps the text model under `model.language_model.` and the classifier at the top level
+(`lm_head`), where an MLX conversion nests both under `language_model.`; the meta tells the two by the token table's name
+(`hf_family_layout`) and every rename reads the family's `text_prefix` and `lm_head`. `qwen4_moe` (a released Qwen4) loads as qwen4exp
+and its meta carries `general.name`, the name the K/V codec's default reads (`kv_trained_nvfp4_name`). Its tokenizer.json
+and Jinja template sit in `tokenizer-compat/` where the checkpoint's own tokenizer is code (`hf_tokenizer_dir`). Its dense
+planes are BF16, which a q8 load mints as q8 as it does a float GGUF's.
+
+| checkpoint | GGUF | how |
+|---|---|---|
+| `layers.N.mlp.experts.<e>.<kind>_proj` (U8 codes, F8_E4M3 `weight_scale`, F32 `weight_scale_2`) | `blk.N.ffn_<kind>_exps` + `.scale` | `hf_fp4_expert_stacks`: one stack of runs, an expert a run (`ARCHITECTURE_ENGINE_FORMATS_NV4.md#nv4-codes-apart`); a trunk expert module of any other dtype is refused |
+| `mtp.layers.0.mlp.experts.gate_up_proj`, `.down_proj` (float stacks) | `blk.<trunk>.ffn_{gate,up,down}_exps` | `hf_mtp_float_stacks`: gate and up each a stack of runs over the fused tensor - an expert's gate rows, then its up rows |
+| `layers.N.self_attn.indexer.index_qk_proj` (float) | `indexer.q_proj` + `indexer.k_proj` | two row windows of the one tensor |
+| `mtp.fc_embedding` + `mtp.fc_hidden` (float) | `nextn.eh_proj` | `hf_eh_proj_floats`: each row the embedding row's bytes then the hidden row's, in the checkpoint's dtype, in the meta's buffer |
+| `...ngram_embedding.shard_<i>` (F8_E4M3), `.weight_scale` | `per_layer_token_embd` + `.scale` | `hf_f8_ngram_table`: one tensor of runs, a shard a run in index order whatever order the files hold them in |
+| a depthwise conv `[channels, 1, taps]` | `[taps, channels]` | the unit dim dropped (`hf_plain_dims`) |
+
+The calibrated activation scales (`input_scale`) are not read.
 
 ### The affine planes are the triplet's codes and its group pairs {#mlx-affine-planes}
 

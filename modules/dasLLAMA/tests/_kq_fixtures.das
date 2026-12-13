@@ -275,6 +275,13 @@ def ref_dot_q8f_f64(wq : array<int8>; ws : array<float>; woff : int64;
 
 let MX4_E2M1 <- [0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0]
 
+//! an E4M3 byte's value by the format's definition: m x 2^-9 at exponent 0, (8 + m) x 2^(e - 10) above it
+def e4m3_value(b : int) : float {
+    let e = (b >> 3) & 15
+    let m = b & 7
+    return float(double(e == 0 ? m : 8 + m) * pow2d(e == 0 ? -9 : e - 10))
+}
+
 def mx4_val(nib : int) : double {
     let m = MX4_E2M1[nib & 7]
     return double((nib & 8) != 0 ? -m : m)

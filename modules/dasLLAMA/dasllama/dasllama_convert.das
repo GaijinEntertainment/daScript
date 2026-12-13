@@ -1275,6 +1275,47 @@ def dequant_nv4_plane_superblock(kq : array<uint8> | #; kqo : int64; ks : array<
     }
 }
 
+//! `nb` NVFP4 disk blocks at `src` as f32 at `dst`: a weight its e2m1 code times its sub-block's scale at half
+def nvfp4_blocks_f32(src : uint8 const?; var dst : float?; nb : int64) {
+    let lut = mx4_lut()
+    let half = NV4_SUB_ELEMS / FP4_BYTE_CODES
+    unsafe {
+        for (blk in range64(nb)) {
+            let b = src + blk * NV4_BLOCK_BYTES
+            var d = dst + blk * NV4_BLOCK_ELEMS
+            for (s in range64(NV4_BLOCK_SUBS)) {
+                let sc = ue4m3_half_f32(uint(b[s]))
+                for (j in range64(half)) {
+                    let c = int(b[NV4_BLOCK_SUBS + s * half + j])
+                    d[s * NV4_SUB_ELEMS + j] = float(int(lut[c & 15])) * sc
+                    d[s * NV4_SUB_ELEMS + half + j] = float(int(lut[c >> 4])) * sc
+                }
+            }
+        }
+    }
+}
+
+//! `FP4_SB_CODES` code bytes and `FP4_SB_SCALES` block scales in, `NV4_DISK_SB` disk bytes out: one superblock
+[arch(at="../ARCHITECTURE_ENGINE_FORMATS_NV4.md#nv4-codes-apart")]
+def fp4_disk_superblock(codes, scales : uint8 const?; var disk : uint8?) {
+    let half = NV4_SUB_ELEMS / FP4_BYTE_CODES
+    unsafe {
+        for (b in range64(KQ_SB_ELEMS / NV4_BLOCK_ELEMS)) {
+            var d = disk + b * NV4_BLOCK_BYTES
+            for (sub in range64(NV4_BLOCK_SUBS)) {
+                d[sub] = uint8(uint(scales[b * NV4_BLOCK_SUBS + sub]) & 0x7Fu)
+                let c = codes + (b * NV4_BLOCK_SUBS + sub) * half
+                for (j in range64(half)) {
+                    let sh = uint((j & 1l) * 4l)
+                    let lo = (uint(c[j / FP4_BYTE_CODES]) >> sh) & 15u
+                    let hi = (uint(c[(half + j) / FP4_BYTE_CODES]) >> sh) & 15u
+                    d[NV4_BLOCK_SUBS + sub * half + j] = uint8(lo | (hi << 4u))
+                }
+            }
+        }
+    }
+}
+
 //! Transcode one IQ3_XXS superblock (98 bytes at `src`) into the iq3xxs planes: qs+aux copy
 //! verbatim, the iq3s-shaped scale row carries d HALVED (f16_half_bits) and strips (2*ls + 1) -
 //! with the halved grid this absorbs upstream's 0.25 exactly.
