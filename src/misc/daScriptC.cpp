@@ -247,6 +247,43 @@ namespace {
     void initialize_modules_impl () {
         PULL_ALL_DEFAULT_MODULES;
     }
+    vec4f * alignedArguments ( vec4f_unaligned * arguments, int narguments, vec4f * scratch ) {
+        if ( !narguments ) return nullptr;
+        if ( !scratch ) return (vec4f *) arguments;
+        DAS_ASSERT((intptr_t(scratch) & 0xf) == 0);
+        for ( int i=0; i!=narguments; ++i ) {
+            scratch[i] = v_ldu((const float *)(arguments + i));
+        }
+        return scratch;
+    }
+
+    template <typename FnType, typename InteropFn>
+    void bindInteropFunction ( das_module * mod, das_module_group * lib, InteropFn * fun,
+                               const char * name, size_t name_length,
+                               const char * cppName, size_t cppName_length,
+                               uint32_t sideffects,
+                               const char * args, size_t args_length ) {
+        auto name_string = c_string_from_range(name, name_length, "name");
+        auto cpp_name_string = c_string_from_range(cppName, cppName_length, "cppName");
+        auto args_string = c_string_from_range(args, args_length, "args");
+        auto fn = new FnType(name_string.c_str(), *(ModuleLibrary *)lib, cpp_name_string.c_str(), fun);
+        fn->setSideEffects((das::SideEffects) sideffects);
+        vector <TypeDeclPtr> arguments;
+        MangledNameParser parser(cppBindingLineInfo((Module *)mod, name_string.c_str()));
+        const char * arg = args_string.c_str();
+        while ( *arg ) {
+            auto tt = parser.parseTypeFromMangledName(arg, *(ModuleLibrary*)lib,(Module *)mod);
+            bool isResult = arguments.empty();
+            if ( isResult && tt->getArgumentSlots()!=1 ) {
+                DAS_FATAL_ERROR("%s: a C function does not return %s by value through the C API\n",
+                    name_string.c_str(), tt->describe().c_str());
+            }
+            arguments.push_back(tt);
+            while (*arg==' ') arg ++;
+        }
+        fn->constructInterop(arguments);
+        ((Module *)mod)->addFunction(fn, false);
+    }
 }
 
 extern "C" {
@@ -562,18 +599,8 @@ das_function * das_context_find_function_n ( das_context * context, const char *
 void das_context_eval_with_catch_unaligned ( das_context * context, das_function * fun, vec4f_unaligned * arguments, int narguments, vec4f_unaligned * result ) {
     validate_unaligned_arguments(arguments, narguments);
     if ( !result ) DAS_FATAL_ERROR("result must not be null\n");
-    vec4f * args = nullptr;
-    if ( narguments ) {
-        if ( intptr_t(arguments) & 0xf ) {
-            args = (vec4f *) alloca(narguments * sizeof(vec4f));
-            DAS_ASSERT((intptr_t(args) & 0xf) == 0);
-            for ( int i=0; i!=narguments; ++i ) {
-                args[i] = v_ldu((const float *)(arguments + i));
-            }
-        } else {
-            args = (vec4f *) arguments;
-        }
-    }
+    bool misaligned = narguments && (intptr_t(arguments) & 0xf);
+    vec4f * args = alignedArguments(arguments, narguments, misaligned ? (vec4f *) alloca(narguments * sizeof(vec4f)) : nullptr);
     vec4f res = ((Context *)context)->evalWithCatch((SimFunction *)fun,args);
     v_stu((float *)result, res);
 }
@@ -584,18 +611,8 @@ void das_context_eval_with_catch_cmres ( das_context * context, das_function * f
 
 void das_context_eval_with_catch_cmres_unaligned ( das_context * context, das_function * fun, vec4f_unaligned * arguments, int narguments, void * cmres ) {
     validate_unaligned_arguments(arguments, narguments);
-    vec4f * args = nullptr;
-    if ( narguments ) {
-        if ( intptr_t(arguments) & 0xf ) {
-            args = (vec4f *) alloca(narguments * sizeof(vec4f));
-            DAS_ASSERT((intptr_t(args) & 0xf) == 0);
-            for ( int i=0; i!=narguments; ++i ) {
-                args[i] = v_ldu((const float *)(arguments + i));
-            }
-        } else {
-            args = (vec4f *) arguments;
-        }
-    }
+    bool misaligned = narguments && (intptr_t(arguments) & 0xf);
+    vec4f * args = alignedArguments(arguments, narguments, misaligned ? (vec4f *) alloca(narguments * sizeof(vec4f)) : nullptr);
     ((Context *)context)->evalWithCatch((SimFunction *)fun, args, cmres);
 }
 
@@ -620,18 +637,8 @@ vec4f das_context_eval_lambda ( das_context * context, das_lambda * lambda, vec4
 void das_context_eval_lambda_unaligned ( das_context * context, das_lambda * lambda, vec4f_unaligned * arguments, int narguments, vec4f_unaligned * result ) {
     validate_unaligned_arguments(arguments, narguments);
     if ( !result ) DAS_FATAL_ERROR("result must not be null\n");
-    vec4f * args = nullptr;
-    if ( narguments ) {
-        if ( intptr_t(arguments) & 0xf ) {
-            args = (vec4f *) alloca(narguments * sizeof(vec4f));
-            DAS_ASSERT((intptr_t(args) & 0xf) == 0);
-            for ( int i=0; i!=narguments; ++i ) {
-                args[i] = v_ldu((const float *)(arguments + i));
-            }
-        } else {
-            args = (vec4f *) arguments;
-        }
-    }
+    bool misaligned = narguments && (intptr_t(arguments) & 0xf);
+    vec4f * args = alignedArguments(arguments, narguments, misaligned ? (vec4f *) alloca(narguments * sizeof(vec4f)) : nullptr);
     vec4f res = das_context_eval_lambda(context, lambda, args);
     v_stu((float *)result, res);
 }
@@ -646,18 +653,8 @@ void das_context_eval_lambda_cmres ( das_context * context, das_lambda * lambda,
 
 void das_context_eval_lambda_cmres_unaligned ( das_context * context, das_lambda * lambda, vec4f_unaligned * arguments, int narguments, void * cmres ) {
     validate_unaligned_arguments(arguments, narguments);
-    vec4f * args = nullptr;
-    if ( narguments ) {
-        if ( intptr_t(arguments) & 0xf ) {
-            args = (vec4f *) alloca(narguments * sizeof(vec4f));
-            DAS_ASSERT((intptr_t(args) & 0xf) == 0);
-            for ( int i=0; i!=narguments; ++i ) {
-                args[i] = v_ldu((const float *)(arguments + i));
-            }
-        } else {
-            args = (vec4f *) arguments;
-        }
-    }
+    bool misaligned = narguments && (intptr_t(arguments) & 0xf);
+    vec4f * args = alignedArguments(arguments, narguments, misaligned ? (vec4f *) alloca(narguments * sizeof(vec4f)) : nullptr);
     das_context_eval_lambda_cmres(context, lambda, args, cmres);
 }
 
@@ -669,18 +666,8 @@ vec4f das_context_eval_block ( das_context * context, das_block * block, vec4f *
 void das_context_eval_block_unaligned ( das_context * context, das_block * block, vec4f_unaligned * arguments, int narguments, vec4f_unaligned * result ) {
     validate_unaligned_arguments(arguments, narguments);
     if ( !result ) DAS_FATAL_ERROR("result must not be null\n");
-    vec4f * args = nullptr;
-    if ( narguments ) {
-        if ( intptr_t(arguments) & 0xf ) {
-            args = (vec4f *) alloca(narguments * sizeof(vec4f));
-            DAS_ASSERT((intptr_t(args) & 0xf) == 0);
-            for ( int i=0; i!=narguments; ++i ) {
-                args[i] = v_ldu((const float *)(arguments + i));
-            }
-        } else {
-            args = (vec4f *) arguments;
-        }
-    }
+    bool misaligned = narguments && (intptr_t(arguments) & 0xf);
+    vec4f * args = alignedArguments(arguments, narguments, misaligned ? (vec4f *) alloca(narguments * sizeof(vec4f)) : nullptr);
     vec4f res = das_context_eval_block(context, block, args);
     v_stu((float *)result, res);
 }
@@ -692,18 +679,8 @@ void das_context_eval_block_cmres ( das_context * context, das_block * block, ve
 
 void das_context_eval_block_cmres_unaligned ( das_context * context, das_block * block, vec4f_unaligned * arguments, int narguments, void * cmres ) {
     validate_unaligned_arguments(arguments, narguments);
-    vec4f * args = nullptr;
-    if ( narguments ) {
-        if ( intptr_t(arguments) & 0xf ) {
-            args = (vec4f *) alloca(narguments * sizeof(vec4f));
-            DAS_ASSERT((intptr_t(args) & 0xf) == 0);
-            for ( int i=0; i!=narguments; ++i ) {
-                args[i] = v_ldu((const float *)(arguments + i));
-            }
-        } else {
-            args = (vec4f *) arguments;
-        }
-    }
+    bool misaligned = narguments && (intptr_t(arguments) & 0xf);
+    vec4f * args = alignedArguments(arguments, narguments, misaligned ? (vec4f *) alloca(narguments * sizeof(vec4f)) : nullptr);
     das_context_eval_block_cmres(context, block, args, cmres);
 }
 
@@ -760,26 +737,7 @@ void das_module_bind_interop_function_n ( das_module * mod, das_module_group * l
                                           const char * cppName, size_t cppName_length,
                                           uint32_t sideffects,
                                           const char * args, size_t args_length ) {
-    auto name_string = c_string_from_range(name, name_length, "name");
-    auto cpp_name_string = c_string_from_range(cppName, cppName_length, "cppName");
-    auto args_string = c_string_from_range(args, args_length, "args");
-    auto fn = new CFunction(name_string.c_str(), *(ModuleLibrary *)lib, cpp_name_string.c_str(), fun);
-    fn->setSideEffects((das::SideEffects) sideffects);
-    vector <TypeDeclPtr> arguments;
-    MangledNameParser parser(cppBindingLineInfo((Module *)mod, name_string.c_str()));
-    const char * arg = args_string.c_str();
-    while ( *arg ) {
-        auto tt = parser.parseTypeFromMangledName(arg, *(ModuleLibrary*)lib,(Module *)mod);
-        bool isResult = arguments.empty();
-        if ( isResult && tt->getArgumentSlots()!=1 ) {
-            DAS_FATAL_ERROR("%s: a C function does not return %s by value through the C API\n",
-                name_string.c_str(), tt->describe().c_str());
-        }
-        arguments.push_back(tt);
-        while (*arg==' ') arg ++;
-    }
-    fn->constructInterop(arguments);
-    ((Module *)mod)->addFunction(fn, false);
+    bindInteropFunction<CFunction>(mod, lib, fun, name, name_length, cppName, cppName_length, sideffects, args, args_length);
 }
 
 void das_module_bind_interop_function_unaligned ( das_module * mod, das_module_group * lib, das_interop_function_unaligned * fun, char * name, char * cppName, uint32_t sideffects, char* args ) {
@@ -794,26 +752,7 @@ void das_module_bind_interop_function_unaligned_n ( das_module * mod, das_module
                                                     const char * cppName, size_t cppName_length,
                                                     uint32_t sideffects,
                                                     const char * args, size_t args_length ) {
-    auto name_string = c_string_from_range(name, name_length, "name");
-    auto cpp_name_string = c_string_from_range(cppName, cppName_length, "cppName");
-    auto args_string = c_string_from_range(args, args_length, "args");
-    auto fn = new CFunction_Unaligned(name_string.c_str(), *(ModuleLibrary *)lib, cpp_name_string.c_str(), fun);
-    fn->setSideEffects((das::SideEffects) sideffects);
-    vector <TypeDeclPtr> arguments;
-    MangledNameParser parser(cppBindingLineInfo((Module *)mod, name_string.c_str()));
-    const char * arg = args_string.c_str();
-    while ( *arg ) {
-        auto tt = parser.parseTypeFromMangledName(arg, *(ModuleLibrary*)lib,(Module *)mod);
-        bool isResult = arguments.empty();
-        if ( isResult && tt->getArgumentSlots()!=1 ) {
-            DAS_FATAL_ERROR("%s: a C function does not return %s by value through the C API\n",
-                name_string.c_str(), tt->describe().c_str());
-        }
-        arguments.push_back(tt);
-        while (*arg==' ') arg ++;
-    }
-    fn->constructInterop(arguments);
-    ((Module *)mod)->addFunction(fn, false);
+    bindInteropFunction<CFunction_Unaligned>(mod, lib, fun, name, name_length, cppName, cppName_length, sideffects, args, args_length);
 }
 
 void das_module_bind_alias ( das_module * mod, das_module_group * lib, char * aname, char * tname ) {
