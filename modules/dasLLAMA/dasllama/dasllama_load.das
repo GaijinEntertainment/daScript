@@ -2584,7 +2584,7 @@ def private qsa_one_ratio(ratios : array<int64>; top_k : int64; arch : string) :
 
 // The load once metadata is parsed and the byte view carrying the KVs (shard 0 for splits) is
 // mapped — config, vocab, plane sizing, tensor reads/transcodes, repack, wscale.
-[mint_only(root = true, description = "this mints the CPU image off a parsed gguf")]
+[arch(at="../ARCHITECTURE_ENGINE_FORMATS.md#kq-token-table"), mint_only(root = true, description = "this mints the CPU image off a parsed gguf")]
 def private load_gguf_parsed(var t : Model; m : GGUFMeta; bytes : array<uint8> | #; var mode : QuantMode; ts_load : int64) {   // nolint:STYLE037,STYLE038 — the load pipeline: ordered phases over one shared cursor; splitting it needs its own pass
     var ts_stage = ref_time_ticks()
     gguf_decline_unread_types(m)
@@ -3136,12 +3136,14 @@ def private load_gguf_parsed(var t : Model; m : GGUFMeta; bytes : array<uint8> |
         // per-tensor K-quant format tags (no-op on an fp32 load or a file with no K-quant
         // tensors) — must precede layout_offsets, which walks the tags
         detect_kq_formats(t, m)
-        //! a q8 load holds a Q8_0 token table as its disk quants (`emb_q8`), and a tied table no K-quant plane carries as the
-        //! same q8 rows minted once from the file when the model loads an output layer: the embed and the classifier
-        //! (`cls_q8`) read that one table. An embedding model's table serves the embed alone
-        let emb_disk_q8 = gguf_tensor_type(m, "token_embd.weight") == GGML_TYPE_Q8_0
-        t.emb_q8 = mode == QuantMode.q8 && (emb_disk_q8 || (t.config.shared_weights && !embeds && !cls_kq(t)))
+        let emb_type = gguf_tensor_type(m, "token_embd.weight")
+        let emb_disk_q8 = emb_type == GGML_TYPE_Q8_0
+        let emb_minted_q8 = !embeds && (t.config.shared_weights ? !cls_kq(t) : ggml_float_type(emb_type))
+        t.emb_q8 = mode == QuantMode.q8 && (emb_disk_q8 || emb_minted_q8)
         t.cls_q8 = t.config.shared_weights && t.emb_q8 && !embeds
+        if (t.emb_q8 && !emb_disk_q8) {
+            to_log(LOG_INFO, "dasLLAMA load: the token table ({ggml_type_name(emb_type)}{t.cls_q8 ? ", tied" : ""}) mints as q8 rows\n")
+        }
         // fp32 serving: the PLE token table is STILL pinned to its disk format
         // (detect_kq_formats runs only on the q8 rail); same superblock-alignment gate
         if (t.quant != QuantMode.q8 && has_ple(t.config)

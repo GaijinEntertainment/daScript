@@ -229,7 +229,7 @@ drivers do. A q8 load holds a Q8_0 table as its q8 rows (`emb_q8`, at `emb_q8_of
 type no member carries (F16, BF16, F32), minted once as q8 on every home: one table, the classifier's plane at `wcls_off`
 (`cls_q8`, `emb_q8_off` = `wcls_off`, the CPU embed's row read through its grp<mr> interleave, `embed_q8_row`). A file declaring an embedding model (`{arch}.pooling_type`) loads no output layer (`no_output_layer`,
 `wcls_off` -1, logits fail by name): its table is held once, as the q8 rows of a Q8_0 file or the exact fp32 rows of a
-float one. An untied float table keeps its exact fp32 rows, and so does a tied one on an fp32 load, whose
+float one. An untied float table of a model with an output layer mints as q8 rows of its own on a q8 load (`emb_q8_off`), the plane a device's row gather reads; a float table keeps its exact fp32 rows on an fp32 load, whose
 classifier no device plane carries (`resident_cls_decline` names it). A float per-layer-embedding table (F16, BF16,
 F32) tags q8 and reads its q8 transcode at every home - a converted copy, the gap no stocked file
 reaches. The E-series per-layer `inp_gate` and `proj` planes carry one tag a layer from their disk type

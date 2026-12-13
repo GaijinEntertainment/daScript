@@ -1443,22 +1443,18 @@ def private token_table_load(path, home : string) : tuple<armed : bool; gathers 
     return (armed = armed, gathers = gathers, why = why)
 }
 
-[test(description = "On micro-qwen4exp's trunk on the CUDA home, whose untied F16 token table a q8 load keeps as fp32 rows with no plane the card gathers off: the table's homes `host` and `auto` arm the driver with the host embedding the rows, and `card` keeps the driver from arming, the load naming the token table and the missing plane")]
+[test(description = "On micro-qwen4exp's trunk on the CUDA home, whose untied F16 token table a q8 load mints as q8 rows of its own: the table's home `host` arms the driver with the host embedding the rows, and `auto` and `card` arm it with the N-row command gathering them on the card")]
 def test_gpu_resident_hc_micro_token_table(t : T?) {
     return if (!family_on(t, "qwen4exp"))
-    own_load("asserts on the load itself: what the token table's homes `host` and `auto` arm, and its refusal under `card`")
+    own_load("asserts on the load itself: what each of the token table's homes arms")
     t |> run("micro-qwen4exp's trunk on the CUDA home: the token table's three homes") @(t : T?) {
         let path = path_join(models_dir(), MICRO_TRUNK)
         if (!resident_ready(t, path) || !cuda_home_asked(t)) return
-        for (home in fixed_array("host", "auto")) {
+        for (home in fixed_array("host", "auto", "card")) {
             let leg = token_table_load(path, home)
             t |> success(leg.armed, "`{home}`: the driver arms (the load's decline: '{leg.why}')")
-            t |> success(!leg.gathers, "`{home}`: the host embeds the rows - this table has no plane the card gathers off")
+            t |> equal(leg.gathers, home != "host", "`{home}`: the card gathers the rows off the table's q8 plane, the host embeds them only where asked ('{leg.why}')")
         }
-        let card = token_table_load(path, "card")
-        t |> success(!card.armed, "`card`: the driver does not arm")
-        t |> success(find(card.why, "token table is asked onto the card") >= 0 && find(card.why, "no plane the device gathers off") >= 0,
-            "`card`: ... and the load names the table and the missing plane: '{card.why}'")
     }
 }
 

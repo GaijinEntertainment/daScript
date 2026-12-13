@@ -40,13 +40,14 @@ knob, and the Qwen4 file has cells in its category.
 reaches it.
 **Done when:** A cell serves the micro model under the seat on the CUDA home and holds it to the CPU chain.
 
-## No stocked model arms the hyper-connection row gather
+## No cell holds the hyper-connection row gather against the host's rows
 
 **Code:** `resident_emb_gather_want` (`dasllama/dasllama_gpu_resident.das`), `tests/test_gpu_resident_hc_micro.das`.
-**Problem:** The micro model's token table is an untied F16 table a q8 load keeps as fp32 rows, with no plane the card
-gathers off, so the cells reach the `auto` step-down and the `card` decline and never the gathered step.
-**Done when:** A stocked hyper-connection micro carries a quantized token table, and a batched cell holds its gathered
-rows against the host-embedded step's with the gather counted.
+**Problem:** The micro model's untied F16 token table mints as q8 rows, so its cells take the gathered step under the
+default home, but none holds the gathered rows against the host-embedded step's, and none reaches the `card` decline of a
+table with no plane.
+**Done when:** A batched cell holds the micro's gathered rows against the host-embedded step's with the gather counted,
+and a cell reaches the `card` decline.
 
 ## No model cell drives the CUDA n-gram gather
 
