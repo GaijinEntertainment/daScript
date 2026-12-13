@@ -554,8 +554,30 @@ namespace das
         return getSemanticHash(hb);
     }
 
-    uint64_t TypeDecl::getSemanticHash(HashBuilder & hb) const {
+    static uint64_t finishSemanticHash ( const TypeDecl * td, HashBuilder & hb ) {
         TextWriter wr;
+        for ( auto & argN : td->argNames ) {
+            hb.updateString(argN);
+        }
+        if ( td->baseType==Type::tFixedArray ) {
+            hb.update(td->fixedDim);
+            hb.update(td->fixedDimExpr != nullptr);
+            if ( td->fixedDimExpr ) {
+                wr << *td->fixedDimExpr;
+            }
+        }
+        for ( auto & de : td->typeMacroExpr ) {
+            hb.update(de != nullptr);
+            if ( de ) {
+                wr << *(de);
+            }
+        }
+        hb.update(flagsWithoutAliasCache(td));
+        hb.updateString(wr.str());
+        return hb.getHash();
+    }
+
+    uint64_t TypeDecl::getSemanticHash(HashBuilder & hb) const {
         hb.update(baseType);
         if ( structType ) {
             DAS_ASSERT(structType->ownSemanticHash!=0);
@@ -575,25 +597,7 @@ namespace das
         for ( auto & argT : argTypes ) {
             argT->getSemanticHash(hb);
         }
-        for ( auto & argN : argNames ) {
-            hb.updateString(argN);
-        }
-        if ( baseType==Type::tFixedArray ) {
-            hb.update(fixedDim);
-            hb.update(fixedDimExpr != nullptr);
-            if ( fixedDimExpr ) {
-                wr << *fixedDimExpr;
-            }
-        }
-        for ( auto & de : typeMacroExpr ) {
-            hb.update(de != nullptr);
-            if ( de ) {
-                wr << *(de);
-            }
-        }
-        hb.update(flagsWithoutAliasCache(this));
-        hb.updateString(wr.str());
-        return hb.getHash();
+        return finishSemanticHash(this, hb);
     }
 
     uint64_t TypeDecl::getOwnSemanticHash() const {
@@ -604,7 +608,6 @@ namespace das
     }
 
     uint64_t TypeDecl::getOwnSemanticHash(HashBuilder & hb,das_set<Structure *> & dep, das_set<Annotation *> & adep) const {
-        TextWriter wr;
         hb.update(baseType);
         if ( structType ) {
             if ( dep.find(structType) == dep.end() ) {
@@ -628,25 +631,7 @@ namespace das
         for ( auto & argT : argTypes ) {
             argT->getOwnSemanticHash(hb, dep, adep);
         }
-        for ( auto & argN : argNames ) {
-            hb.updateString(argN);
-        }
-        if ( baseType==Type::tFixedArray ) {
-            hb.update(fixedDim);
-            hb.update(fixedDimExpr != nullptr);
-            if ( fixedDimExpr ) {
-                wr << *fixedDimExpr;
-            }
-        }
-        for ( auto & de : typeMacroExpr ) {
-            hb.update(de != nullptr);
-            if ( de ) {
-                wr << *(de);
-            }
-        }
-        hb.update(flagsWithoutAliasCache(this));
-        hb.updateString(wr.str());
-        return hb.getHash();
+        return finishSemanticHash(this, hb);
     }
 
     // TypeDecl
