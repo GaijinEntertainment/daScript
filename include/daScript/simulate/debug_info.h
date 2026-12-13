@@ -599,5 +599,6 @@ namespace das
     };
 
     DAS_API string debug_type ( const TypeInfo * info );
+    DAS_API const char * getTypeMangledCode ( Type type );
     DAS_API string getTypeInfoMangledName ( TypeInfo * info );
 }
