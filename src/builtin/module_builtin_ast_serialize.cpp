@@ -712,8 +712,10 @@ namespace das {
         return *this;
     }
 
-    template <typename K, typename V, typename H, typename E>
-    void AstSerializer::serialize_hash_map ( das_hash_map<K, V, H, E> & value ) {
+    template <typename Map>
+    void AstSerializer::serialize_hash_map ( Map & value ) {
+        using K = typename Map::key_type;
+        using V = typename Map::mapped_type;
         dtag(HASH_TAG("DasHashmap"));
         DAS_SER_PROFILE(*this, "HashMap");
         if ( writing ) {
@@ -731,7 +733,7 @@ namespace das {
         }
         uint64_t size = 0; *this << size;
         verifyLength(size);
-        das_hash_map<K, V, H, E> deser;
+        Map deser;
         deser.reserve(size);
         for ( uint64_t i = 0; i < size; i++ ) {
             K k; V v; serializeTemp(k); serializeTemp(v);
@@ -742,7 +744,7 @@ namespace das {
 
     template <typename K, typename V, typename H, typename E>
     AstSerializer & AstSerializer::operator << ( das_hash_map<K, V, H, E> & value ) {
-        serialize_hash_map<K, V, H, E>(value);
+        serialize_hash_map(value);
         return *this;
     }
 
@@ -750,43 +752,15 @@ namespace das {
     // duplicate the das_hash_map definitions above (identical aliases).
 #if DAS_CUSTOM_HASH
     template <typename K, typename V, typename H, typename E>
-    void AstSerializer::serialize_hash_map ( das_insert_only_hash_map<K, V, H, E> & value ) {
-        dtag(HASH_TAG("DasHashmap"));
-        DAS_SER_PROFILE(*this, "HashMap");
-        if ( writing ) {
-            uint64_t size = value.size(); *this << size;
-            if constexpr ( std::is_pointer_v<K> ) {
-                for ( auto & item : ordered(value, StableOrder()) ) {
-                    serializeTemp(item.first); serializeTemp(item.second);
-                }
-            } else {
-                for ( auto & item : value ) {
-                    serializeTemp(item.first); serializeTemp(item.second);
-                }
-            }
-            return;
-        }
-        uint64_t size = 0; *this << size;
-        verifyLength(size);
-        das_insert_only_hash_map<K, V, H, E> deser;
-        deser.reserve(size);
-        for ( uint64_t i = 0; i < size; i++ ) {
-            K k; V v; serializeTemp(k); serializeTemp(v);
-            deser.emplace(das::move(k),das::move(v));
-        }
-        value = das::move(deser);
-    }
-
-    template <typename K, typename V, typename H, typename E>
     AstSerializer & AstSerializer::operator << ( das_insert_only_hash_map<K, V, H, E> & value ) {
-        serialize_hash_map<K, V, H, E>(value);
+        serialize_hash_map(value);
         return *this;
     }
 #endif
 
     template <typename V>
     AstSerializer & AstSerializer::operator << ( safebox_map<V> & box ) {
-        serialize_hash_map<uint64_t, V, skip_hash, das::equal_to<uint64_t>>(box);
+        serialize_hash_map(box);
         return *this;
     }
 
