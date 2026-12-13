@@ -1186,6 +1186,7 @@ include/daScript/simulate/interop.h
 include/daScript/simulate/runtime_string.h
 include/daScript/simulate/runtime_string_delete.h
 include/daScript/simulate/runtime_iterator.h
+include/daScript/simulate/for_loop_hooks.h
 include/daScript/simulate/runtime_array.h
 include/daScript/simulate/runtime_table.h
 include/daScript/simulate/runtime_table_nodes.h
@@ -2016,6 +2017,7 @@ SET(DAS_SIMULATE_INCLUDES
     include/daScript/simulate/debug_info.h
     include/daScript/simulate/debug_print.h
     include/daScript/simulate/for_each.h
+    include/daScript/simulate/for_loop_hooks.h
     include/daScript/simulate/fs_file_info.h
     include/daScript/simulate/hash.h
     include/daScript/simulate/heap.h

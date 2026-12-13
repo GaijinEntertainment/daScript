@@ -2,6 +2,7 @@
 
 #include "daScript/simulate/runtime_iterator.h"
 #include "daScript/simulate/simulate.h"
+#include "daScript/simulate/for_loop_hooks.h"
 #include "daScript/misc/arraytype.h"
 
 #include "daScript/simulate/simulate_visit_op.h"
@@ -255,6 +256,10 @@ namespace das
         }
         virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
             DAS_PROFILE_NODE
+            return evalLoop<ForLoopHooks>(context);
+        }
+        template <typename Hooks>
+        __forceinline vec4f evalLoop ( Context & context ) {
             Array * __restrict pha[totalCount];
             char * __restrict ph[totalCount];
             for ( int t=0; t!=totalCount; ++t ) {
@@ -277,7 +282,9 @@ namespace das
                     }
                     SimNode ** __restrict body = list;
                 loopbegin:;
+                    Hooks::iteration(context);
                     for (; body!=tail; ++body) {
+                        Hooks::step(context, (*body));
                         (*body)->eval(context);
                         DAS_PROCESS_LOOP_FLAGS(break);
                     }
@@ -291,7 +298,9 @@ namespace das
                     }
                     SimNode ** __restrict body = list;
                 loopbegin_fin:;
+                    Hooks::iteration(context);
                     for (; body!=tail; ++body) {
+                        Hooks::step(context, (*body));
                         (*body)->eval(context);
                         DAS_PROCESS_LOOP_FLAGS_LABELED(loopbegin_fin,loopend_fin,break);
                     }
@@ -332,6 +341,10 @@ namespace das
         }
         virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
             DAS_PROFILE_NODE
+            return evalLoop<ForLoopHooks>(context);
+        }
+        template <typename Hooks>
+        __forceinline vec4f evalLoop ( Context & context ) {
             Array * __restrict pha;
             char * __restrict ph;
             pha = cast<Array *>::to(sources[0]->eval(context));
@@ -348,7 +361,9 @@ namespace das
                     ph += stride;
                     SimNode ** __restrict body = list;
                 loopbegin:;
+                    Hooks::iteration(context);
                     for (; body!=tail; ++body) {
+                        Hooks::step(context, (*body));
                         (*body)->eval(context);
                         DAS_PROCESS_LOOP_FLAGS(break);
                     }
@@ -360,7 +375,9 @@ namespace das
                     ph += stride;
                     SimNode ** __restrict body = list;
                 loopbegin_fin:;
+                    Hooks::iteration(context);
                     for (; body!=tail; ++body) {
+                        Hooks::step(context, (*body));
                         (*body)->eval(context);
                         DAS_PROCESS_LOOP_FLAGS_LABELED(loopbegin_fin,loopend_fin,break);
                     }
@@ -384,6 +401,10 @@ namespace das
         }
         virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
             DAS_PROFILE_NODE
+            return evalLoop<ForLoopHooks>(context);
+        }
+        template <typename Hooks>
+        __forceinline vec4f evalLoop ( Context & context ) {
             Array * __restrict pha[totalCount];
             char * __restrict ph[totalCount];
             for ( int t=0; t!=totalCount; ++t ) {
@@ -404,7 +425,10 @@ namespace das
                         *pi[t] = ph[t];
                         ph[t] += strides[t];
                     }
-                    body->eval(context);
+                    auto cur = Hooks::body(body, this->list);
+                    Hooks::step(context, cur);
+                    cur->eval(context);
+                    Hooks::iteration(context);
                     DAS_PROCESS_LOOP1_FLAGS(continue);
                 }
             } else {
@@ -414,8 +438,11 @@ namespace das
                         *pi[t] = ph[t];
                         ph[t] += strides[t];
                     }
-                    body->eval(context);
+                    auto cur = Hooks::body(body, this->list);
+                    Hooks::step(context, cur);
+                    cur->eval(context);
                     this->evalFinal(context);
+                    Hooks::iteration(context);
                     DAS_PROCESS_LOOP1_FLAGS(continue);
                 }
             }
@@ -451,6 +478,10 @@ namespace das
         }
         virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
             DAS_PROFILE_NODE
+            return evalLoop<ForLoopHooks>(context);
+        }
+        template <typename Hooks>
+        __forceinline vec4f evalLoop ( Context & context ) {
             Array * __restrict pha;
             char * __restrict ph;
             pha = cast<Array *>::to(sources[0]->eval(context));
@@ -465,7 +496,10 @@ namespace das
                 for (uint64_t i = 0; i!=szz && !context.stopFlags; ++i) {
                     *pi = ph;
                     ph += stride;
-                    body->eval(context);
+                    auto cur = Hooks::body(body, this->list);
+                    Hooks::step(context, cur);
+                    cur->eval(context);
+                    Hooks::iteration(context);
                     DAS_PROCESS_LOOP1_FLAGS(continue);
                 }
             } else {
@@ -473,8 +507,11 @@ namespace das
                 for (uint64_t i = 0; i!=szz && !context.stopFlags; ++i) {
                     *pi = ph;
                     ph += stride;
-                    body->eval(context);
+                    auto cur = Hooks::body(body, this->list);
+                    Hooks::step(context, cur);
+                    cur->eval(context);
                     this->evalFinal(context);
+                    Hooks::iteration(context);
                     DAS_PROCESS_LOOP1_FLAGS(continue);
                 }
             }
@@ -496,59 +533,7 @@ namespace das
         SimNodeKeepAlive_ForGoodArray ( const LineInfo & at ) : SimNode_ForGoodArray<totalCount>(at) {}
         virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
             DAS_PROFILE_NODE
-            Array * __restrict pha[totalCount];
-            char * __restrict ph[totalCount];
-            for ( int t=0; t!=totalCount; ++t ) {
-                pha[t] = cast<Array *>::to(this->sources[t]->eval(context));
-                array_lock(context, *pha[t], &this->debugInfo);
-                ph[t]  = pha[t]->data;
-            }
-            char ** __restrict pi[totalCount];
-            uint64_t szz = ~uint64_t(0);
-            for ( int t=0; t!=totalCount; ++t ) {
-                pi[t] = (char **)(context.stack.sp() + this->stackTop[t]);
-                szz = das::min(szz, pha[t]->size);
-            }
-            if ( this->totalFinal == 0 ) {
-                SimNode ** __restrict tail = this->list + this->total;
-                for (uint64_t i = 0; i!=szz; ++i) {
-                    for (int t = 0; t != totalCount; ++t) {
-                        *pi[t] = ph[t];
-                        ph[t] += this->strides[t];
-                    }
-                    SimNode ** __restrict body = this->list;
-                loopbegin:;
-                    DAS_KEEPALIVE_LOOP(&context);
-                    for (; body!=tail; ++body) {
-                        (*body)->eval(context);
-                        DAS_PROCESS_LOOP_FLAGS(break);
-                    }
-                }
-            } else {
-                SimNode ** __restrict tail = this->list + this->total;
-                for (uint64_t i = 0; i!=szz; ++i) {
-                    for (int t = 0; t != totalCount; ++t) {
-                        *pi[t] = ph[t];
-                        ph[t] += this->strides[t];
-                    }
-                    SimNode ** __restrict body = this->list;
-                loopbegin_fin:;
-                    DAS_KEEPALIVE_LOOP(&context);
-                    for (; body!=tail; ++body) {
-                        (*body)->eval(context);
-                        DAS_PROCESS_LOOP_FLAGS_LABELED(loopbegin_fin,loopend_fin,break);
-                    }
-                loopend_fin:;
-                    this->evalFinal(context);
-                    if ( context.stopFlags & (EvalFlags::stopForBreak | EvalFlags::stopForReturn) ) goto loopend;
-                }
-            }
-        loopend:;
-            for ( int t=0; t!=totalCount; ++t ) {
-                array_unlock(context, *pha[t], &this->debugInfo);
-            }
-            context.stopFlags &= ~EvalFlags::stopForBreak;
-            return v_zero();
+            return this->template evalLoop<ForLoopKeepAliveHooks>(context);
         }
     };
 
@@ -557,148 +542,18 @@ namespace das
         SimNodeKeepAlive_ForGoodArray ( const LineInfo & at ) : SimNode_ForGoodArray<0>(at) {}
     };
 
-    template <>
-    struct SimNodeKeepAlive_ForGoodArray<1> : public SimNode_ForGoodArray<1> {
-        SimNodeKeepAlive_ForGoodArray ( const LineInfo & at ) : SimNode_ForGoodArray<1>(at) {}
-        virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
-            DAS_PROFILE_NODE
-            Array * __restrict pha;
-            char * __restrict ph;
-            pha = cast<Array *>::to(sources[0]->eval(context));
-            array_lock(context, *pha, &this->debugInfo);
-            ph = pha->data;
-            char ** __restrict pi;
-            uint64_t szz = pha->size;
-            pi = (char **)(context.stack.sp() + stackTop[0]);
-            auto stride = strides[0];
-            if ( this->totalFinal == 0 ) {
-                SimNode ** __restrict tail = list + total;
-                for (uint64_t i = 0; i!=szz; ++i) {
-                    *pi = ph;
-                    ph += stride;
-                    SimNode ** __restrict body = list;
-                loopbegin:;
-                    DAS_KEEPALIVE_LOOP(&context);
-                    for (; body!=tail; ++body) {
-                        (*body)->eval(context);
-                        DAS_PROCESS_LOOP_FLAGS(break);
-                    }
-                }
-            } else {
-                SimNode ** __restrict tail = list + total;
-                for (uint64_t i = 0; i!=szz; ++i) {
-                    *pi = ph;
-                    ph += stride;
-                    SimNode ** __restrict body = list;
-                loopbegin_fin:;
-                    DAS_KEEPALIVE_LOOP(&context);
-                    for (; body!=tail; ++body) {
-                        (*body)->eval(context);
-                        DAS_PROCESS_LOOP_FLAGS_LABELED(loopbegin_fin,loopend_fin,break);
-                    }
-                loopend_fin:;
-                    this->evalFinal(context);
-                    if ( context.stopFlags & (EvalFlags::stopForBreak | EvalFlags::stopForReturn) ) goto loopend;
-                }
-            }
-        loopend:;
-            array_unlock(context, *pha, &this->debugInfo);
-            context.stopFlags &= ~EvalFlags::stopForBreak;
-            return v_zero();
-        }
-    };
-
     template <int totalCount>
     struct SimNodeKeepAlive_ForGoodArray1 : public SimNode_ForGoodArray1<totalCount> {
         SimNodeKeepAlive_ForGoodArray1 ( const LineInfo & at ) : SimNode_ForGoodArray1<totalCount>(at) {}
         virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
             DAS_PROFILE_NODE
-            Array * __restrict pha[totalCount];
-            char * __restrict ph[totalCount];
-            for ( int t=0; t!=totalCount; ++t ) {
-                pha[t] = cast<Array *>::to(this->sources[t]->eval(context));
-                array_lock(context, *pha[t], &this->debugInfo);
-                ph[t]  = pha[t]->data;
-            }
-            char ** __restrict pi[totalCount];
-            uint64_t szz = ~uint64_t(0);
-            for ( int t=0; t!=totalCount; ++t ) {
-                pi[t] = (char **)(context.stack.sp() + this->stackTop[t]);
-                szz = das::min(szz, pha[t]->size);
-            }
-            if ( this->totalFinal == 0 ) {
-                SimNode * __restrict body = this->list[0];
-                for (uint64_t i = 0; i!=szz && !context.stopFlags; ++i) {
-                    for (int t = 0; t != totalCount; ++t) {
-                        *pi[t] = ph[t];
-                        ph[t] += this->strides[t];
-                    }
-                    body->eval(context);
-                    DAS_PROCESS_KEEPALIVE_LOOP1_FLAGS(continue);
-                }
-            } else {
-                SimNode * __restrict body = this->list[0];
-                for (uint64_t i = 0; i!=szz && !context.stopFlags; ++i) {
-                    for (int t = 0; t != totalCount; ++t) {
-                        *pi[t] = ph[t];
-                        ph[t] += this->strides[t];
-                    }
-                    body->eval(context);
-                    this->evalFinal(context);
-                    DAS_PROCESS_KEEPALIVE_LOOP1_FLAGS(continue);
-                }
-            }
-        loopend:;
-            for ( int t=0; t!=totalCount; ++t ) {
-                array_unlock(context, *pha[t], &this->debugInfo);
-            }
-            context.stopFlags &= ~EvalFlags::stopForBreak;
-            return v_zero();
+            return this->template evalLoop<ForLoopKeepAliveHooks>(context);
         }
     };
 
     template <>
     struct SimNodeKeepAlive_ForGoodArray1<0> : public SimNode_ForGoodArray1<0> {
         SimNodeKeepAlive_ForGoodArray1 ( const LineInfo & at ) : SimNode_ForGoodArray1<0>(at) {}
-    };
-
-    template <>
-    struct SimNodeKeepAlive_ForGoodArray1<1> : public SimNode_ForGoodArray1<1> {
-        SimNodeKeepAlive_ForGoodArray1 ( const LineInfo & at ) : SimNode_ForGoodArray1<1>(at) {}
-        virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
-            DAS_PROFILE_NODE
-            Array * __restrict pha;
-            char * __restrict ph;
-            pha = cast<Array *>::to(sources[0]->eval(context));
-            array_lock(context, *pha, &this->debugInfo);
-            ph = pha->data;
-            char ** __restrict pi;
-            uint64_t szz = pha->size;
-            pi = (char **)(context.stack.sp() + stackTop[0]);
-            auto stride = strides[0];
-            if ( this->totalFinal == 0 ) {
-                SimNode * __restrict body = list[0];
-                for (uint64_t i = 0; i!=szz && !context.stopFlags; ++i) {
-                    *pi = ph;
-                    ph += stride;
-                    body->eval(context);
-                    DAS_PROCESS_KEEPALIVE_LOOP1_FLAGS(continue);
-                }
-            } else {
-                SimNode * __restrict body = list[0];
-                for (uint64_t i = 0; i!=szz && !context.stopFlags; ++i) {
-                    *pi = ph;
-                    ph += stride;
-                    body->eval(context);
-                    this->evalFinal(context);
-                    DAS_PROCESS_KEEPALIVE_LOOP1_FLAGS(continue);
-                }
-            }
-        loopend:;
-            array_unlock(context, *pha, &this->debugInfo);
-            context.stopFlags &= ~EvalFlags::stopForBreak;
-            return v_zero();
-        }
     };
 
 #endif
@@ -714,59 +569,7 @@ namespace das
         SimNodeDebug_ForGoodArray ( const LineInfo & at ) : SimNode_ForGoodArray<totalCount>(at) {}
         virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
             DAS_PROFILE_NODE
-            Array * __restrict pha[totalCount];
-            char * __restrict ph[totalCount];
-            for ( int t=0; t!=totalCount; ++t ) {
-                pha[t] = cast<Array *>::to(this->sources[t]->eval(context));
-                array_lock(context, *pha[t], &this->debugInfo);
-                ph[t]  = pha[t]->data;
-            }
-            char ** __restrict pi[totalCount];
-            uint64_t szz = ~uint64_t(0);
-            for ( int t=0; t!=totalCount; ++t ) {
-                pi[t] = (char **)(context.stack.sp() + this->stackTop[t]);
-                szz = das::min(szz, pha[t]->size);
-            }
-            if ( this->totalFinal == 0 ) {
-                SimNode ** __restrict tail = this->list + this->total;
-                for (uint64_t i = 0; i!=szz; ++i) {
-                    for (int t = 0; t != totalCount; ++t) {
-                        *pi[t] = ph[t];
-                        ph[t] += this->strides[t];
-                    }
-                    SimNode ** __restrict body = this->list;
-                loopbegin:;
-                    for (; body!=tail; ++body) {
-                        DAS_SINGLE_STEP(context,(*body)->debugInfo,true);
-                        (*body)->eval(context);
-                        DAS_PROCESS_LOOP_FLAGS(break);
-                    }
-                }
-            } else {
-                SimNode ** __restrict tail = this->list + this->total;
-                for (uint64_t i = 0; i!=szz; ++i) {
-                    for (int t = 0; t != totalCount; ++t) {
-                        *pi[t] = ph[t];
-                        ph[t] += this->strides[t];
-                    }
-                    SimNode ** __restrict body = this->list;
-                loopbegin_fin:;
-                    for (; body!=tail; ++body) {
-                        DAS_SINGLE_STEP(context,(*body)->debugInfo,true);
-                        (*body)->eval(context);
-                        DAS_PROCESS_LOOP_FLAGS_LABELED(loopbegin_fin,loopend_fin,break);
-                    }
-                loopend_fin:;
-                    this->evalFinal(context);
-                    if ( context.stopFlags & (EvalFlags::stopForBreak | EvalFlags::stopForReturn) ) goto loopend;
-                }
-            }
-        loopend:;
-            for ( int t=0; t!=totalCount; ++t ) {
-                array_unlock(context, *pha[t], &this->debugInfo);
-            }
-            context.stopFlags &= ~EvalFlags::stopForBreak;
-            return v_zero();
+            return this->template evalLoop<ForLoopDebugHooks>(context);
         }
     };
 
@@ -775,152 +578,18 @@ namespace das
         SimNodeDebug_ForGoodArray ( const LineInfo & at ) : SimNode_ForGoodArray<0>(at) {}
     };
 
-    template <>
-    struct SimNodeDebug_ForGoodArray<1> : public SimNode_ForGoodArray<1> {
-        SimNodeDebug_ForGoodArray ( const LineInfo & at ) : SimNode_ForGoodArray<1>(at) {}
-        virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
-            DAS_PROFILE_NODE
-            Array * __restrict pha;
-            char * __restrict ph;
-            pha = cast<Array *>::to(sources[0]->eval(context));
-            array_lock(context, *pha, &this->debugInfo);
-            ph = pha->data;
-            char ** __restrict pi;
-            uint64_t szz = pha->size;
-            pi = (char **)(context.stack.sp() + stackTop[0]);
-            auto stride = strides[0];
-            if ( this->totalFinal == 0 ) {
-                SimNode ** __restrict tail = list + total;
-                for (uint64_t i = 0; i!=szz; ++i) {
-                    *pi = ph;
-                    ph += stride;
-                    SimNode ** __restrict body = list;
-                loopbegin:;
-                    for (; body!=tail; ++body) {
-                        DAS_SINGLE_STEP(context,(*body)->debugInfo,true);
-                        (*body)->eval(context);
-                        DAS_PROCESS_LOOP_FLAGS(break);
-                    }
-                }
-            } else {
-                SimNode ** __restrict tail = list + total;
-                for (uint64_t i = 0; i!=szz; ++i) {
-                    *pi = ph;
-                    ph += stride;
-                    SimNode ** __restrict body = list;
-                loopbegin_fin:;
-                    for (; body!=tail; ++body) {
-                        DAS_SINGLE_STEP(context,(*body)->debugInfo,true);
-                        (*body)->eval(context);
-                        DAS_PROCESS_LOOP_FLAGS_LABELED(loopbegin_fin,loopend_fin,break);
-                    }
-                loopend_fin:;
-                    this->evalFinal(context);
-                    if ( context.stopFlags & (EvalFlags::stopForBreak | EvalFlags::stopForReturn) ) goto loopend;
-                }
-            }
-        loopend:;
-            array_unlock(context, *pha, &this->debugInfo);
-            context.stopFlags &= ~EvalFlags::stopForBreak;
-            return v_zero();
-        }
-    };
-
     template <int totalCount>
     struct SimNodeDebug_ForGoodArray1 : public SimNode_ForGoodArray1<totalCount> {
         SimNodeDebug_ForGoodArray1 ( const LineInfo & at ) : SimNode_ForGoodArray1<totalCount>(at) {}
         virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
             DAS_PROFILE_NODE
-            Array * __restrict pha[totalCount];
-            char * __restrict ph[totalCount];
-            for ( int t=0; t!=totalCount; ++t ) {
-                pha[t] = cast<Array *>::to(this->sources[t]->eval(context));
-                array_lock(context, *pha[t], &this->debugInfo);
-                ph[t]  = pha[t]->data;
-            }
-            char ** __restrict pi[totalCount];
-            uint64_t szz = ~uint64_t(0);
-            for ( int t=0; t!=totalCount; ++t ) {
-                pi[t] = (char **)(context.stack.sp() + this->stackTop[t]);
-                szz = das::min(szz, pha[t]->size);
-            }
-            if ( this->totalFinal == 0 ) {
-                SimNode * __restrict body = this->list[0];
-                for (uint64_t i = 0; i!=szz && !context.stopFlags; ++i) {
-                    for (int t = 0; t != totalCount; ++t) {
-                        *pi[t] = ph[t];
-                        ph[t] += this->strides[t];
-                    }
-                    DAS_SINGLE_STEP(context,body->debugInfo,true);
-                    body->eval(context);
-                    DAS_PROCESS_LOOP1_FLAGS(continue);
-                }
-            } else {
-                SimNode * __restrict body = this->list[0];
-                for (uint64_t i = 0; i!=szz && !context.stopFlags; ++i) {
-                    for (int t = 0; t != totalCount; ++t) {
-                        *pi[t] = ph[t];
-                        ph[t] += this->strides[t];
-                    }
-                    DAS_SINGLE_STEP(context,body->debugInfo,true);
-                    body->eval(context);
-                    this->evalFinal(context);
-                    DAS_PROCESS_LOOP1_FLAGS(continue);
-                }
-            }
-        loopend:;
-            for ( int t=0; t!=totalCount; ++t ) {
-                array_unlock(context, *pha[t], &this->debugInfo);
-            }
-            context.stopFlags &= ~EvalFlags::stopForBreak;
-            return v_zero();
+            return this->template evalLoop<ForLoopDebugHooks>(context);
         }
     };
 
     template <>
     struct SimNodeDebug_ForGoodArray1<0> : public SimNode_ForGoodArray1<0> {
         SimNodeDebug_ForGoodArray1 ( const LineInfo & at ) : SimNode_ForGoodArray1<0>(at) {}
-    };
-
-    template <>
-    struct SimNodeDebug_ForGoodArray1<1> : public SimNode_ForGoodArray1<1> {
-        SimNodeDebug_ForGoodArray1 ( const LineInfo & at ) : SimNode_ForGoodArray1<1>(at) {}
-        virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
-            DAS_PROFILE_NODE
-            Array * __restrict pha;
-            char * __restrict ph;
-            pha = cast<Array *>::to(sources[0]->eval(context));
-            array_lock(context, *pha, &this->debugInfo);
-            ph = pha->data;
-            char ** __restrict pi;
-            uint64_t szz = pha->size;
-            pi = (char **)(context.stack.sp() + stackTop[0]);
-            auto stride = strides[0];
-            if ( this->totalFinal == 0 ) {
-                for (uint64_t i = 0; i!=szz && !context.stopFlags; ++i) {
-                    *pi = ph;
-                    ph += stride;
-                    SimNode * body = list[0];    // note: instruments
-                    DAS_SINGLE_STEP(context,body->debugInfo,true);
-                    body->eval(context);
-                    DAS_PROCESS_LOOP1_FLAGS(continue);
-                }
-            } else {
-                for (uint64_t i = 0; i!=szz && !context.stopFlags; ++i) {
-                    *pi = ph;
-                    ph += stride;
-                    SimNode * body = list[0];    // note: instruments
-                    DAS_SINGLE_STEP(context,body->debugInfo,true);
-                    body->eval(context);
-                    this->evalFinal(context);
-                    DAS_PROCESS_LOOP1_FLAGS(continue);
-                }
-            }
-        loopend:;
-            array_unlock(context, *pha, &this->debugInfo);
-            context.stopFlags &= ~EvalFlags::stopForBreak;
-            return v_zero();
-        }
     };
 
 #endif
@@ -938,6 +607,10 @@ namespace das
         }
         virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
             DAS_PROFILE_NODE
+            return evalLoop<ForLoopHooks>(context);
+        }
+        template <typename Hooks>
+        __forceinline vec4f evalLoop ( Context & context ) {
             char * __restrict ph[totalCount];
             for ( int t=0; t!=totalCount; ++t ) {
                 ph[t] = cast<char *>::to(sources[t]->eval(context));
@@ -955,7 +628,9 @@ namespace das
                     }
                     SimNode ** __restrict body = list;
                 loopbegin:;
+                    Hooks::iteration(context);
                     for (; body!=tail; ++body) {
+                        Hooks::step(context, (*body));
                         (*body)->eval(context);
                         DAS_PROCESS_LOOP_FLAGS(break);
                     }
@@ -969,7 +644,9 @@ namespace das
                     }
                     SimNode ** __restrict body = list;
                 loopbegin_fin:;
+                    Hooks::iteration(context);
                     for (; body!=tail; ++body) {
+                        Hooks::step(context, (*body));
                         (*body)->eval(context);
                         DAS_PROCESS_LOOP_FLAGS_LABELED(loopbegin_fin,loopend_fin,break);
                     }
@@ -1007,6 +684,10 @@ namespace das
         }
         virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
             DAS_PROFILE_NODE
+            return evalLoop<ForLoopHooks>(context);
+        }
+        template <typename Hooks>
+        __forceinline vec4f evalLoop ( Context & context ) {
             char * __restrict ph = cast<char *>::to(sources[0]->eval(context));
             char ** __restrict pi = (char **)(context.stack.sp() + stackTop[0]);
             auto stride = strides[0];
@@ -1017,7 +698,9 @@ namespace das
                     ph += stride;
                     SimNode ** __restrict body = list;
                 loopbegin:;
+                    Hooks::iteration(context);
                     for (; body!=tail; ++body) {
+                        Hooks::step(context, (*body));
                         (*body)->eval(context);
                         DAS_PROCESS_LOOP_FLAGS(break);
                     }
@@ -1029,7 +712,9 @@ namespace das
                     ph += stride;
                     SimNode ** __restrict body = list;
                 loopbegin_fin:;
+                    Hooks::iteration(context);
                     for (; body!=tail; ++body) {
+                        Hooks::step(context, (*body));
                         (*body)->eval(context);
                         DAS_PROCESS_LOOP_FLAGS_LABELED(loopbegin_fin,loopend_fin,break);
                     }
@@ -1053,6 +738,10 @@ namespace das
         }
         virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
             DAS_PROFILE_NODE
+            return evalLoop<ForLoopHooks>(context);
+        }
+        template <typename Hooks>
+        __forceinline vec4f evalLoop ( Context & context ) {
             char * __restrict ph[totalCount];
             for ( int t=0; t!=totalCount; ++t ) {
                 ph[t] = cast<char *>::to(sources[t]->eval(context));
@@ -1068,7 +757,10 @@ namespace das
                         *pi[t] = ph[t];
                         ph[t] += strides[t];
                     }
-                    body->eval(context);
+                    auto cur = Hooks::body(body, this->list);
+                    Hooks::step(context, cur);
+                    cur->eval(context);
+                    Hooks::iteration(context);
                     DAS_PROCESS_LOOP1_FLAGS(continue);
                 }
             } else {
@@ -1078,8 +770,11 @@ namespace das
                         *pi[t] = ph[t];
                         ph[t] += strides[t];
                     }
-                    body->eval(context);
+                    auto cur = Hooks::body(body, this->list);
+                    Hooks::step(context, cur);
+                    cur->eval(context);
                     this->evalFinal(context);
+                    Hooks::iteration(context);
                     DAS_PROCESS_LOOP1_FLAGS(continue);
                 }
             }
@@ -1112,6 +807,10 @@ namespace das
         }
         virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
             DAS_PROFILE_NODE
+            return evalLoop<ForLoopHooks>(context);
+        }
+        template <typename Hooks>
+        __forceinline vec4f evalLoop ( Context & context ) {
             char * __restrict ph = cast<char *>::to(sources[0]->eval(context));
             char ** __restrict pi = (char **)(context.stack.sp() + stackTop[0]);
             auto stride = strides[0];
@@ -1120,7 +819,10 @@ namespace das
                 for (uint32_t i=0, is=size; i!=is && !context.stopFlags; ++i) {
                     *pi = ph;
                     ph += stride;
-                    body->eval(context);
+                    auto cur = Hooks::body(body, this->list);
+                    Hooks::step(context, cur);
+                    cur->eval(context);
+                    Hooks::iteration(context);
                     DAS_PROCESS_LOOP1_FLAGS(continue);
                 }
             } else {
@@ -1128,8 +830,11 @@ namespace das
                 for (uint32_t i=0, is=size; i!=is && !context.stopFlags; ++i) {
                     *pi = ph;
                     ph += stride;
-                    body->eval(context);
+                    auto cur = Hooks::body(body, this->list);
+                    Hooks::step(context, cur);
+                    cur->eval(context);
                     this->evalFinal(context);
+                    Hooks::iteration(context);
                     DAS_PROCESS_LOOP1_FLAGS(continue);
                 }
             }
@@ -1151,101 +856,13 @@ namespace das
         SimNodeKeepAlive_ForFixedArray ( const LineInfo & at ) : SimNode_ForFixedArray<totalCount>(at) {}
         virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
             DAS_PROFILE_NODE
-            char * __restrict ph[totalCount];
-            for ( int t=0; t!=totalCount; ++t ) {
-                ph[t] = cast<char *>::to(this->sources[t]->eval(context));
-            }
-            char ** __restrict pi[totalCount];
-            for ( int t=0; t!=totalCount; ++t ) {
-                pi[t] = (char **)(context.stack.sp() + this->stackTop[t]);
-            }
-            if ( this->totalFinal == 0 ) {
-                SimNode ** __restrict tail = this->list + this->total;
-                for (uint32_t i=0, is=this->size; i!=is; ++i) {
-                    for (int t = 0; t != totalCount; ++t) {
-                        *pi[t] = ph[t];
-                        ph[t] += this->strides[t];
-                    }
-                    SimNode ** __restrict body = this->list;
-                loopbegin:;
-                    DAS_KEEPALIVE_LOOP(&context);
-                    for (; body!=tail; ++body) {
-                        (*body)->eval(context);
-                        DAS_PROCESS_LOOP_FLAGS(break);
-                    }
-                }
-            } else {
-                SimNode ** __restrict tail = this->list + this->total;
-                for (uint32_t i=0, is=this->size; i!=is; ++i) {
-                    for (int t = 0; t != totalCount; ++t) {
-                        *pi[t] = ph[t];
-                        ph[t] += this->strides[t];
-                    }
-                    SimNode ** __restrict body = this->list;
-                loopbegin_fin:;
-                    DAS_KEEPALIVE_LOOP(&context);
-                    for (; body!=tail; ++body) {
-                        (*body)->eval(context);
-                        DAS_PROCESS_LOOP_FLAGS_LABELED(loopbegin_fin,loopend_fin,break);
-                    }
-                loopend_fin:;
-                    this->evalFinal(context);
-                    if ( context.stopFlags & (EvalFlags::stopForBreak | EvalFlags::stopForReturn) ) goto loopend;
-                }
-            }
-        loopend:;
-            context.stopFlags &= ~EvalFlags::stopForBreak;
-            return v_zero();
+            return this->template evalLoop<ForLoopKeepAliveHooks>(context);
         }
     };
 
     template <>
     struct SimNodeKeepAlive_ForFixedArray<0> : SimNode_ForFixedArray<0> {
         SimNodeKeepAlive_ForFixedArray ( const LineInfo & at ) : SimNode_ForFixedArray<0>(at) {}
-    };
-
-    template <>
-    struct SimNodeKeepAlive_ForFixedArray<1> : SimNode_ForFixedArray<1> {
-        SimNodeKeepAlive_ForFixedArray ( const LineInfo & at ) : SimNode_ForFixedArray<1>(at) {}
-        virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
-            DAS_PROFILE_NODE
-            char * __restrict ph = cast<char *>::to(sources[0]->eval(context));
-            char ** __restrict pi = (char **)(context.stack.sp() + stackTop[0]);
-            auto stride = strides[0];
-            if ( this->totalFinal == 0 ) {
-                SimNode ** __restrict tail = list + total;
-                for (uint32_t i=0, is=size; i!=is; ++i) {
-                    *pi = ph;
-                    ph += stride;
-                    SimNode ** __restrict body = list;
-                loopbegin:;
-                    DAS_KEEPALIVE_LOOP(&context);
-                    for (; body!=tail; ++body) {
-                        (*body)->eval(context);
-                        DAS_PROCESS_LOOP_FLAGS(break);
-                    }
-                }
-            } else {
-                SimNode ** __restrict tail = list + total;
-                for (uint32_t i=0, is=size; i!=is; ++i) {
-                    *pi = ph;
-                    ph += stride;
-                    SimNode ** __restrict body = list;
-                loopbegin_fin:;
-                    DAS_KEEPALIVE_LOOP(&context);
-                    for (; body!=tail; ++body) {
-                        (*body)->eval(context);
-                        DAS_PROCESS_LOOP_FLAGS_LABELED(loopbegin_fin,loopend_fin,break);
-                    }
-                loopend_fin:;
-                    this->evalFinal(context);
-                    if ( context.stopFlags & (EvalFlags::stopForBreak | EvalFlags::stopForReturn) ) goto loopend;
-                }
-            }
-        loopend:;
-            context.stopFlags &= ~EvalFlags::stopForBreak;
-            return v_zero();
-        }
     };
 
     // FOR
@@ -1257,77 +874,13 @@ namespace das
         }
         virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
             DAS_PROFILE_NODE
-            char * __restrict ph[totalCount];
-            for ( int t=0; t!=totalCount; ++t ) {
-                ph[t] = cast<char *>::to(this->sources[t]->eval(context));
-            }
-            char ** __restrict pi[totalCount];
-            for ( int t=0; t!=totalCount; ++t ) {
-                pi[t] = (char **)(context.stack.sp() + this->stackTop[t]);
-            }
-            if ( this->totalFinal == 0 ) {
-                SimNode * __restrict body = this->list[0];
-                for (uint32_t i=0, is=this->size; i!=is && !context.stopFlags; ++i) {
-                    for (int t = 0; t != totalCount; ++t) {
-                        *pi[t] = ph[t];
-                        ph[t] += this->strides[t];
-                    }
-                    body->eval(context);
-                    DAS_PROCESS_KEEPALIVE_LOOP1_FLAGS(continue);
-                }
-            } else {
-                SimNode * __restrict body = this->list[0];
-                for (uint32_t i=0, is=this->size; i!=is && !context.stopFlags; ++i) {
-                    for (int t = 0; t != totalCount; ++t) {
-                        *pi[t] = ph[t];
-                        ph[t] += this->strides[t];
-                    }
-                    body->eval(context);
-                    this->evalFinal(context);
-                    DAS_PROCESS_KEEPALIVE_LOOP1_FLAGS(continue);
-                }
-            }
-        loopend:;
-            context.stopFlags &= ~EvalFlags::stopForBreak;
-            return v_zero();
+            return this->template evalLoop<ForLoopKeepAliveHooks>(context);
         }
     };
 
     template <>
     struct SimNodeKeepAlive_ForFixedArray1<0> : SimNode_ForFixedArray1<0> {
         SimNodeKeepAlive_ForFixedArray1 ( const LineInfo & at ) : SimNode_ForFixedArray1<0>(at) {}
-    };
-
-    template <>
-    struct SimNodeKeepAlive_ForFixedArray1<1> : SimNode_ForFixedArray1<1> {
-        SimNodeKeepAlive_ForFixedArray1 ( const LineInfo & at ) : SimNode_ForFixedArray1<1>(at) {}
-        virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
-            DAS_PROFILE_NODE
-            char * __restrict ph = cast<char *>::to(sources[0]->eval(context));
-            char ** __restrict pi = (char **)(context.stack.sp() + stackTop[0]);
-            auto stride = strides[0];
-            if ( this->totalFinal == 0 ) {
-                SimNode * __restrict body = list[0];
-                for (uint32_t i=0, is=size; i!=is && !context.stopFlags; ++i) {
-                    *pi = ph;
-                    ph += stride;
-                    body->eval(context);
-                    DAS_PROCESS_KEEPALIVE_LOOP1_FLAGS(continue);
-                }
-            } else {
-                SimNode * __restrict body = list[0];
-                for (uint32_t i=0, is=size; i!=is && !context.stopFlags; ++i) {
-                    *pi = ph;
-                    ph += stride;
-                    body->eval(context);
-                    this->evalFinal(context);
-                    DAS_PROCESS_KEEPALIVE_LOOP1_FLAGS(continue);
-                }
-            }
-        loopend:;
-            context.stopFlags &= ~EvalFlags::stopForBreak;
-            return v_zero();
-        }
     };
 
 
@@ -1345,51 +898,7 @@ namespace das
         SimNodeDebug_ForFixedArray ( const LineInfo & at ) : SimNode_ForFixedArray<totalCount>(at) {}
         virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
             DAS_PROFILE_NODE
-            char * __restrict ph[totalCount];
-            for ( int t=0; t!=totalCount; ++t ) {
-                ph[t] = cast<char *>::to(this->sources[t]->eval(context));
-            }
-            char ** __restrict pi[totalCount];
-            for ( int t=0; t!=totalCount; ++t ) {
-                pi[t] = (char **)(context.stack.sp() + this->stackTop[t]);
-            }
-            if ( this->totalFinal == 0 ) {
-                SimNode ** __restrict tail = this->list + this->total;
-                for (uint32_t i=0, is=this->size; i!=is; ++i) {
-                    for (int t = 0; t != totalCount; ++t) {
-                        *pi[t] = ph[t];
-                        ph[t] += this->strides[t];
-                    }
-                    SimNode ** __restrict body = this->list;
-                loopbegin:;
-                    for (; body!=tail; ++body) {
-                        DAS_SINGLE_STEP(context,(*body)->debugInfo,true);
-                        (*body)->eval(context);
-                        DAS_PROCESS_LOOP_FLAGS(break);
-                    }
-                }
-            } else {
-                SimNode ** __restrict tail = this->list + this->total;
-                for (uint32_t i=0, is=this->size; i!=is; ++i) {
-                    for (int t = 0; t != totalCount; ++t) {
-                        *pi[t] = ph[t];
-                        ph[t] += this->strides[t];
-                    }
-                    SimNode ** __restrict body = this->list;
-                loopbegin_fin:;
-                    for (; body!=tail; ++body) {
-                        DAS_SINGLE_STEP(context,(*body)->debugInfo,true);
-                        (*body)->eval(context);
-                        DAS_PROCESS_LOOP_FLAGS_LABELED(loopbegin_fin,loopend_fin,break);
-                    }
-                loopend_fin:;
-                    this->evalFinal(context);
-                    if ( context.stopFlags & (EvalFlags::stopForBreak | EvalFlags::stopForReturn) ) goto loopend;
-                }
-            }
-        loopend:;
-            context.stopFlags &= ~EvalFlags::stopForBreak;
-            return v_zero();
+            return this->template evalLoop<ForLoopDebugHooks>(context);
         }
     };
 
@@ -1398,131 +907,19 @@ namespace das
         SimNodeDebug_ForFixedArray ( const LineInfo & at ) : SimNode_ForFixedArray<0>(at) {}
     };
 
-    template <>
-    struct SimNodeDebug_ForFixedArray<1> : SimNode_ForFixedArray<1> {
-        SimNodeDebug_ForFixedArray ( const LineInfo & at ) : SimNode_ForFixedArray<1>(at) {}
-        virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
-            DAS_PROFILE_NODE
-            char * __restrict ph = cast<char *>::to(sources[0]->eval(context));
-            char ** __restrict pi = (char **)(context.stack.sp() + stackTop[0]);
-            auto stride = strides[0];
-            if ( this->totalFinal == 0 ) {
-                SimNode ** __restrict tail = list + total;
-                for (uint32_t i=0, is=size; i!=is; ++i) {
-                    *pi = ph;
-                    ph += stride;
-                    SimNode ** __restrict body = list;
-                loopbegin:;
-                    for (; body!=tail; ++body) {
-                        DAS_SINGLE_STEP(context,(*body)->debugInfo,true);
-                        (*body)->eval(context);
-                        DAS_PROCESS_LOOP_FLAGS(break);
-                    }
-                }
-            } else {
-                SimNode ** __restrict tail = list + total;
-                for (uint32_t i=0, is=size; i!=is; ++i) {
-                    *pi = ph;
-                    ph += stride;
-                    SimNode ** __restrict body = list;
-                loopbegin_fin:;
-                    for (; body!=tail; ++body) {
-                        DAS_SINGLE_STEP(context,(*body)->debugInfo,true);
-                        (*body)->eval(context);
-                        DAS_PROCESS_LOOP_FLAGS_LABELED(loopbegin_fin,loopend_fin,break);
-                    }
-                loopend_fin:;
-                    this->evalFinal(context);
-                    if ( context.stopFlags & (EvalFlags::stopForBreak | EvalFlags::stopForReturn) ) goto loopend;
-                }
-            }
-        loopend:;
-            context.stopFlags &= ~EvalFlags::stopForBreak;
-            return v_zero();
-        }
-    };
-
     // FOR
     template <int totalCount>
     struct SimNodeDebug_ForFixedArray1 : SimNode_ForFixedArray1<totalCount> {
         SimNodeDebug_ForFixedArray1 ( const LineInfo & at ) : SimNode_ForFixedArray1<totalCount>(at) {}
         virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
             DAS_PROFILE_NODE
-            char * __restrict ph[totalCount];
-            for ( int t=0; t!=totalCount; ++t ) {
-                ph[t] = cast<char *>::to(this->sources[t]->eval(context));
-            }
-            char ** __restrict pi[totalCount];
-            for ( int t=0; t!=totalCount; ++t ) {
-                pi[t] = (char **)(context.stack.sp() + this->stackTop[t]);
-            }
-            if ( this->totalFinal == 0 ) {
-                for (uint32_t i=0, is=this->size; i!=is && !context.stopFlags; ++i) {
-                    for (int t = 0; t != totalCount; ++t) {
-                        *pi[t] = ph[t];
-                        ph[t] += this->strides[t];
-                    }
-                    SimNode * body = this->list[0]; // note: instruments
-                    DAS_SINGLE_STEP(context,body->debugInfo,true);
-                    body->eval(context);
-                    DAS_PROCESS_LOOP1_FLAGS(continue);
-                }
-            } else {
-                for (uint32_t i=0, is=this->size; i!=is && !context.stopFlags; ++i) {
-                    for (int t = 0; t != totalCount; ++t) {
-                        *pi[t] = ph[t];
-                        ph[t] += this->strides[t];
-                    }
-                    SimNode * body = this->list[0]; // note: instruments
-                    DAS_SINGLE_STEP(context,body->debugInfo,true);
-                    body->eval(context);
-                    this->evalFinal(context);
-                    DAS_PROCESS_LOOP1_FLAGS(continue);
-                }
-            }
-        loopend:;
-            context.stopFlags &= ~EvalFlags::stopForBreak;
-            return v_zero();
+            return this->template evalLoop<ForLoopDebugHooks>(context);
         }
     };
 
     template <>
     struct SimNodeDebug_ForFixedArray1<0> : SimNode_ForFixedArray1<0> {
         SimNodeDebug_ForFixedArray1 ( const LineInfo & at ) : SimNode_ForFixedArray1<0>(at) {}
-    };
-
-    template <>
-    struct SimNodeDebug_ForFixedArray1<1> : SimNode_ForFixedArray1<1> {
-        SimNodeDebug_ForFixedArray1 ( const LineInfo & at ) : SimNode_ForFixedArray1<1>(at) {}
-        virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
-            DAS_PROFILE_NODE
-            char * __restrict ph = cast<char *>::to(sources[0]->eval(context));
-            char ** __restrict pi = (char **)(context.stack.sp() + stackTop[0]);
-            auto stride = strides[0];
-            if ( this->totalFinal == 0 ) {
-                for (uint32_t i=0, is=size; i!=is && !context.stopFlags; ++i) {
-                    *pi = ph;
-                    ph += stride;
-                    SimNode * body = list[0];    // note: instruments
-                    DAS_SINGLE_STEP(context,body->debugInfo,true);
-                    body->eval(context);
-                    DAS_PROCESS_LOOP1_FLAGS(continue);
-                }
-            } else {
-                for (uint32_t i=0, is=size; i!=is && !context.stopFlags; ++i) {
-                    *pi = ph;
-                    ph += stride;
-                    SimNode * body = list[0];    // note: instruments
-                    DAS_SINGLE_STEP(context,body->debugInfo,true);
-                    body->eval(context);
-                    this->evalFinal(context);
-                    DAS_PROCESS_LOOP1_FLAGS(continue);
-                }
-            }
-        loopend:;
-            context.stopFlags &= ~EvalFlags::stopForBreak;
-            return v_zero();
-        }
     };
 
 #endif

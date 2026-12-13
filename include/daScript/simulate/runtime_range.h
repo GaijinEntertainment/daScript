@@ -2,6 +2,7 @@
 
 #include "daScript/simulate/runtime_iterator.h"
 #include "daScript/simulate/simulate.h"
+#include "daScript/simulate/for_loop_hooks.h"
 
 namespace das
 {
@@ -62,6 +63,8 @@ namespace das
             : SimNode_ForRangeBase(at) {}
         virtual SimNode * visit ( SimVisitor & vis ) override;
         virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override;
+        template <typename Hooks>
+        __forceinline vec4f evalLoop ( Context & context );
     };
 
     template <typename TRange>
@@ -70,6 +73,8 @@ namespace das
             : SimNode_ForRangeBase(at) {}
         virtual SimNode * visit ( SimVisitor & vis ) override;
         virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override;
+        template <typename Hooks>
+        __forceinline vec4f evalLoop ( Context & context );
     };
 
     template <typename TRange>
@@ -78,6 +83,8 @@ namespace das
             : SimNode_ForRangeBase(at) {}
         virtual SimNode * visit ( SimVisitor & vis ) override;
         virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override;
+        template <typename Hooks>
+        __forceinline vec4f evalLoop ( Context & context );
     };
 
     template <typename TRange>
@@ -86,6 +93,8 @@ namespace das
             : SimNode_ForRangeBase(at) {}
         virtual SimNode * visit ( SimVisitor & vis ) override;
         virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override;
+        template <typename Hooks>
+        __forceinline vec4f evalLoop ( Context & context );
     };
 
     //////////////////
@@ -167,8 +176,14 @@ namespace das
 
     template <typename TRange>
     vec4f SimNode_ForRange<TRange>::eval ( Context & context ) {
-        using baseType = typename TRange::baseType;
         DAS_PROFILE_NODE
+        return this->template evalLoop<ForLoopHooks>(context);
+    }
+
+    template <typename TRange>
+    template <typename Hooks>
+    vec4f SimNode_ForRange<TRange>::evalLoop ( Context & context ) {
+        using baseType = typename TRange::baseType;
         vec4f ll = this->sources[0]->eval(context);
         TRange r = cast<TRange>::to(ll);
         baseType * pi = (baseType *)(context.stack.sp() + this->stackTop[0]);
@@ -180,7 +195,9 @@ namespace das
                 *pi = i;
                 SimNode ** __restrict body = this->list;
             loopbegin:;
+                Hooks::iteration(context);
                 for (; body!=tail; ++body) {
+                    Hooks::step(context, (*body));
                     (*body)->eval(context);
                     DAS_PROCESS_LOOP_FLAGS(break);
                 }
@@ -191,7 +208,9 @@ namespace das
                 *pi = i;
                 SimNode ** __restrict body = this->list;
             loopbegin_fin:;
+                Hooks::iteration(context);
                 for (; body!=tail; ++body) {
+                    Hooks::step(context, (*body));
                     (*body)->eval(context);
                     DAS_PROCESS_LOOP_FLAGS_LABELED(loopbegin_fin,loopend_fin,break);
                 }
@@ -207,8 +226,14 @@ namespace das
 
     template <typename TRange>
     vec4f SimNode_ForRangeNF<TRange>::eval ( Context & context ) {
-        using baseType = typename TRange::baseType;
         DAS_PROFILE_NODE
+        return this->template evalLoop<ForLoopHooks>(context);
+    }
+
+    template <typename TRange>
+    template <typename Hooks>
+    vec4f SimNode_ForRangeNF<TRange>::evalLoop ( Context & context ) {
+        using baseType = typename TRange::baseType;
         vec4f ll = this->sources[0]->eval(context);
         TRange r = cast<TRange>::to(ll);
         baseType * pi = (baseType *)(context.stack.sp() + this->stackTop[0]);
@@ -217,16 +242,20 @@ namespace das
         if ( this->totalFinal == 0 ) {
             SimNode ** __restrict tail = this->list + this->total;
             for (baseType i = r.from; i != r_to; ++i) {
+                Hooks::iteration(context);
                 *pi = i;
                 for (SimNode ** __restrict body = this->list; body!=tail; ++body) {
+                    Hooks::step(context, (*body));
                     (*body)->eval(context);
                 }
             }
         } else {
             SimNode ** __restrict tail = this->list + this->total;
             for (baseType i = r.from; i != r_to; ++i) {
+                Hooks::iteration(context);
                 *pi = i;
                 for (SimNode ** __restrict body = this->list; body!=tail; ++body) {
+                    Hooks::step(context, (*body));
                     (*body)->eval(context);
                 }
                 this->evalFinal(context);
@@ -239,8 +268,14 @@ namespace das
 
     template <typename TRange>
     vec4f SimNode_ForRange1<TRange>::eval ( Context & context ) {
-        using baseType = typename TRange::baseType;
         DAS_PROFILE_NODE
+        return this->template evalLoop<ForLoopHooks>(context);
+    }
+
+    template <typename TRange>
+    template <typename Hooks>
+    vec4f SimNode_ForRange1<TRange>::evalLoop ( Context & context ) {
+        using baseType = typename TRange::baseType;
         vec4f ll = this->sources[0]->eval(context);
         TRange r = cast<TRange>::to(ll);
         baseType * pi = (baseType *)(context.stack.sp() + this->stackTop[0]);
@@ -250,15 +285,21 @@ namespace das
             SimNode * __restrict pbody = this->list[0];
             for (baseType i = r.from; i != r_to; ++i) {
                 *pi = i;
-                pbody->eval(context);
+                auto cur = Hooks::body(pbody, this->list);
+                Hooks::step(context, cur);
+                cur->eval(context);
+                Hooks::iteration(context);
                 DAS_PROCESS_LOOP1_FLAGS(continue);
             }
         } else {
             SimNode * __restrict pbody = this->list[0];
             for (baseType i = r.from; i != r_to; ++i) {
                 *pi = i;
-                pbody->eval(context);
+                auto cur = Hooks::body(pbody, this->list);
+                Hooks::step(context, cur);
+                cur->eval(context);
                 this->evalFinal(context);
+                Hooks::iteration(context);
                 DAS_PROCESS_LOOP1_FLAGS(continue);
             }
         }
@@ -269,8 +310,14 @@ namespace das
 
     template <typename TRange>
     vec4f SimNode_ForRangeNF1<TRange>::eval ( Context & context ) {
-        using baseType = typename TRange::baseType;
         DAS_PROFILE_NODE
+        return this->template evalLoop<ForLoopHooks>(context);
+    }
+
+    template <typename TRange>
+    template <typename Hooks>
+    vec4f SimNode_ForRangeNF1<TRange>::evalLoop ( Context & context ) {
+        using baseType = typename TRange::baseType;
         vec4f ll = this->sources[0]->eval(context);
         TRange r = cast<TRange>::to(ll);
         baseType * pi = (baseType *)(context.stack.sp() + this->stackTop[0]);
@@ -280,14 +327,20 @@ namespace das
             SimNode * __restrict pbody = this->list[0];
             for (baseType i = r.from; i != r_to; ++i) {
                 *pi = i;
-                pbody->eval(context);
+                auto cur = Hooks::body(pbody, this->list);
+                Hooks::step(context, cur);
+                cur->eval(context);
+                Hooks::iteration(context);
             }
         } else {
             SimNode * __restrict pbody = this->list[0];
             for (baseType i = r.from; i != r_to; ++i) {
                 *pi = i;
-                pbody->eval(context);
+                auto cur = Hooks::body(pbody, this->list);
+                Hooks::step(context, cur);
+                cur->eval(context);
                 this->evalFinal(context);
+                Hooks::iteration(context);
             }
         }
     loopend:;
@@ -303,138 +356,26 @@ namespace das
 
     template <typename TRange>
     vec4f SimNodeKeepAlive_ForRange<TRange>::eval ( Context & context ) {
-        using baseType = typename TRange::baseType;
         DAS_PROFILE_NODE
-        vec4f ll = this->sources[0]->eval(context);
-        TRange r = cast<TRange>::to(ll);
-        baseType * pi = (baseType *)(context.stack.sp() + this->stackTop[0]);
-        baseType r_to = r.to;
-        if ( r.from >= r_to ) goto loopend;
-        if ( this->totalFinal == 0 ) {
-            SimNode ** __restrict tail = this->list + this->total;
-            for (baseType i = r.from; i != r_to; ++i) {
-                *pi = i;
-                SimNode ** __restrict body = this->list;
-            loopbegin:;
-                DAS_KEEPALIVE_LOOP(&context);
-                for (; body!=tail; ++body) {
-                    (*body)->eval(context);
-                    DAS_PROCESS_LOOP_FLAGS(break);
-                }
-            }
-        } else {
-            SimNode ** __restrict tail = this->list + this->total;
-            for (baseType i = r.from; i != r_to; ++i) {
-                *pi = i;
-                SimNode ** __restrict body = this->list;
-            loopbegin_fin:;
-                DAS_KEEPALIVE_LOOP(&context);
-                for (; body!=tail; ++body) {
-                    (*body)->eval(context);
-                    DAS_PROCESS_LOOP_FLAGS_LABELED(loopbegin_fin,loopend_fin,break);
-                }
-            loopend_fin:;
-                this->evalFinal(context);
-                if ( context.stopFlags & (EvalFlags::stopForBreak | EvalFlags::stopForReturn) ) goto loopend;
-            }
-        }
-    loopend:;
-        context.stopFlags &= ~EvalFlags::stopForBreak;
-        return v_zero();
+        return this->template evalLoop<ForLoopKeepAliveHooks>(context);
     }
 
     template <typename TRange>
     vec4f SimNodeKeepAlive_ForRangeNF<TRange>::eval ( Context & context ) {
-        using baseType = typename TRange::baseType;
         DAS_PROFILE_NODE
-        vec4f ll = this->sources[0]->eval(context);
-        TRange r = cast<TRange>::to(ll);
-        baseType * pi = (baseType *)(context.stack.sp() + this->stackTop[0]);
-        baseType r_to = r.to;
-        if ( r.from >= r_to ) goto loopend;
-        if ( this->totalFinal == 0 ) {
-            SimNode ** __restrict tail = this->list + this->total;
-            for (baseType i = r.from; i != r_to; ++i) {
-                DAS_KEEPALIVE_LOOP(&context);
-                *pi = i;
-                for (SimNode ** __restrict body = this->list; body!=tail; ++body) {
-                    (*body)->eval(context);
-                }
-            }
-        } else {
-            SimNode ** __restrict tail = this->list + this->total;
-            for (baseType i = r.from; i != r_to; ++i) {
-                DAS_KEEPALIVE_LOOP(&context);
-                *pi = i;
-                for (SimNode ** __restrict body = this->list; body!=tail; ++body) {
-                    (*body)->eval(context);
-                }
-                this->evalFinal(context);
-            }
-        }
-    loopend:;
-        context.stopFlags &= ~(EvalFlags::stopForBreak | EvalFlags::stopForContinue);
-        return v_zero();
+        return this->template evalLoop<ForLoopKeepAliveHooks>(context);
     }
 
     template <typename TRange>
     vec4f SimNodeKeepAlive_ForRange1<TRange>::eval ( Context & context ) {
-        using baseType = typename TRange::baseType;
         DAS_PROFILE_NODE
-        vec4f ll = this->sources[0]->eval(context);
-        TRange r = cast<TRange>::to(ll);
-        baseType * pi = (baseType *)(context.stack.sp() + this->stackTop[0]);
-        baseType r_to = r.to;
-        if ( r.from >= r_to ) goto loopend;
-        if ( this->totalFinal == 0 ) {
-            SimNode * __restrict pbody = this->list[0];
-            for (baseType i = r.from; i != r_to; ++i) {
-                *pi = i;
-                pbody->eval(context);
-                DAS_PROCESS_KEEPALIVE_LOOP1_FLAGS(continue);
-            }
-        } else {
-            SimNode * __restrict pbody = this->list[0];
-            for (baseType i = r.from; i != r_to; ++i) {
-                *pi = i;
-                pbody->eval(context);
-                this->evalFinal(context);
-                DAS_PROCESS_KEEPALIVE_LOOP1_FLAGS(continue);
-            }
-        }
-    loopend:;
-        context.stopFlags &= ~(EvalFlags::stopForBreak | EvalFlags::stopForContinue);
-        return v_zero();
+        return this->template evalLoop<ForLoopKeepAliveHooks>(context);
     }
 
     template <typename TRange>
     vec4f SimNodeKeepAlive_ForRangeNF1<TRange>::eval ( Context & context ) {
-        using baseType = typename TRange::baseType;
         DAS_PROFILE_NODE
-        vec4f ll = this->sources[0]->eval(context);
-        TRange r = cast<TRange>::to(ll);
-        baseType * pi = (baseType *)(context.stack.sp() + this->stackTop[0]);
-        baseType r_to = r.to;
-        if ( r.from >= r_to ) goto loopend;
-        if ( this->totalFinal == 0 ) {
-            SimNode * __restrict pbody = this->list[0];
-            for (baseType i = r.from; i != r_to; ++i) {
-                *pi = i;
-                pbody->eval(context);
-                DAS_KEEPALIVE_LOOP(&context);
-            }
-        } else {
-            SimNode * __restrict pbody = this->list[0];
-            for (baseType i = r.from; i != r_to; ++i) {
-                *pi = i;
-                pbody->eval(context);
-                this->evalFinal(context);
-                DAS_KEEPALIVE_LOOP(&context);
-            }
-        }
-    loopend:;
-        context.stopFlags &= ~(EvalFlags::stopForBreak | EvalFlags::stopForContinue);
-        return v_zero();
+        return this->template evalLoop<ForLoopKeepAliveHooks>(context);
     }
 
 #endif
@@ -447,140 +388,26 @@ namespace das
 
     template <typename TRange>
     vec4f SimNodeDebug_ForRange<TRange>::eval ( Context & context ) {
-        using baseType = typename TRange::baseType;
         DAS_PROFILE_NODE
-        vec4f ll = this->sources[0]->eval(context);
-        TRange r = cast<TRange>::to(ll);
-        baseType * pi = (baseType *)(context.stack.sp() + this->stackTop[0]);
-        baseType r_to = r.to;
-        if ( r.from >= r_to ) goto loopend;
-        if ( this->totalFinal == 0 ) {
-            SimNode ** __restrict tail = this->list + this->total;
-            for (baseType i = r.from; i != r_to; ++i) {
-                *pi = i;
-                SimNode ** __restrict body = this->list;
-            loopbegin:;
-                for (; body!=tail; ++body) {
-                    DAS_SINGLE_STEP(context,(*body)->debugInfo,true);
-                    (*body)->eval(context);
-                    DAS_PROCESS_LOOP_FLAGS(break);
-                }
-            }
-        } else {
-            SimNode ** __restrict tail = this->list + this->total;
-            for (baseType i = r.from; i != r_to; ++i) {
-                *pi = i;
-                SimNode ** __restrict body = this->list;
-            loopbegin_fin:;
-                for (; body!=tail; ++body) {
-                    DAS_SINGLE_STEP(context,(*body)->debugInfo,true);
-                    (*body)->eval(context);
-                    DAS_PROCESS_LOOP_FLAGS_LABELED(loopbegin_fin,loopend_fin,break);
-                }
-            loopend_fin:;
-                this->evalFinal(context);
-                if ( context.stopFlags & (EvalFlags::stopForBreak | EvalFlags::stopForReturn) ) goto loopend;
-            }
-        }
-    loopend:;
-        context.stopFlags &= ~EvalFlags::stopForBreak;
-        return v_zero();
+        return this->template evalLoop<ForLoopDebugHooks>(context);
     }
 
     template <typename TRange>
     vec4f SimNodeDebug_ForRangeNF<TRange>::eval ( Context & context ) {
-        using baseType = typename TRange::baseType;
         DAS_PROFILE_NODE
-        vec4f ll = this->sources[0]->eval(context);
-        TRange r = cast<TRange>::to(ll);
-        baseType * pi = (baseType *)(context.stack.sp() + this->stackTop[0]);
-        baseType r_to = r.to;
-        if ( r.from >= r_to ) goto loopend;
-        if ( this->totalFinal == 0 ) {
-            SimNode ** __restrict tail = this->list + this->total;
-            for (baseType i = r.from; i != r_to; ++i) {
-                *pi = i;
-                for (SimNode ** __restrict body = this->list; body!=tail; ++body) {
-                    DAS_SINGLE_STEP(context,(*body)->debugInfo,true);
-                    (*body)->eval(context);
-                }
-            }
-        } else {
-            SimNode ** __restrict tail = this->list + this->total;
-            for (baseType i = r.from; i != r_to; ++i) {
-                *pi = i;
-                for (SimNode ** __restrict body = this->list; body!=tail; ++body) {
-                    DAS_SINGLE_STEP(context,(*body)->debugInfo,true);
-                    (*body)->eval(context);
-                }
-                this->evalFinal(context);
-            }
-        }
-    loopend:;
-        context.stopFlags &= ~(EvalFlags::stopForBreak | EvalFlags::stopForContinue);
-        return v_zero();
+        return this->template evalLoop<ForLoopDebugHooks>(context);
     }
 
     template <typename TRange>
     vec4f SimNodeDebug_ForRange1<TRange>::eval ( Context & context ) {
-        using baseType = typename TRange::baseType;
         DAS_PROFILE_NODE
-        vec4f ll = this->sources[0]->eval(context);
-        TRange r = cast<TRange>::to(ll);
-        baseType * pi = (baseType *)(context.stack.sp() + this->stackTop[0]);
-        baseType r_to = r.to;
-        if ( r.from >= r_to ) goto loopend;
-        if ( this->totalFinal == 0 ) {
-            for (baseType i = r.from; i != r_to; ++i) {
-                *pi = i;
-                SimNode * pbody = this->list[0];   // note: instruments
-                DAS_SINGLE_STEP(context,pbody->debugInfo,true);
-                pbody->eval(context);
-                DAS_PROCESS_LOOP1_FLAGS(continue);
-            }
-        } else {
-            for (baseType i = r.from; i != r_to; ++i) {
-                *pi = i;
-                SimNode * pbody = this->list[0];   // note: instruments
-                DAS_SINGLE_STEP(context,pbody->debugInfo,true);
-                pbody->eval(context);
-                this->evalFinal(context);
-                DAS_PROCESS_LOOP1_FLAGS(continue);
-            }
-        }
-    loopend:;
-        context.stopFlags &= ~(EvalFlags::stopForBreak | EvalFlags::stopForContinue);
-        return v_zero();
+        return this->template evalLoop<ForLoopDebugHooks>(context);
     }
 
     template <typename TRange>
     vec4f SimNodeDebug_ForRangeNF1<TRange>::eval ( Context & context ) {
-        using baseType = typename TRange::baseType;
         DAS_PROFILE_NODE
-        vec4f ll = this->sources[0]->eval(context);
-        TRange r = cast<TRange>::to(ll);
-        baseType * pi = (baseType *)(context.stack.sp() + this->stackTop[0]);
-        baseType r_to = r.to;
-        if ( r.from >= r_to ) goto loopend;
-        if ( this->totalFinal == 0 ) {
-            for (baseType i = r.from; i != r_to; ++i) {
-                *pi = i;
-                SimNode * pbody = this->list[0];   // note: instruments
-                DAS_SINGLE_STEP(context,pbody->debugInfo,true);
-                pbody->eval(context);
-            }
-        } else {
-            for (baseType i = r.from; i != r_to; ++i) {
-                *pi = i;
-                SimNode * pbody = this->list[0];   // note: instruments
-                DAS_SINGLE_STEP(context,pbody->debugInfo,true);
-                pbody->eval(context);
-                this->evalFinal(context);
-            }
-        }
-    loopend:;
-        context.stopFlags &= ~(EvalFlags::stopForBreak | EvalFlags::stopForContinue);
-        return v_zero();
+        return this->template evalLoop<ForLoopDebugHooks>(context);
     }
 
 #endif

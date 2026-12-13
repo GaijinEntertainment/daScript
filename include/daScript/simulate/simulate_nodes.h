@@ -1,6 +1,7 @@
 #pragma once
 
 #include "simulate.h"
+#include "daScript/simulate/for_loop_hooks.h"
 
 #include "daScript/simulate/runtime_iterator.h"
 #include "daScript/simulate/simulate_visit_op.h"
@@ -4456,6 +4457,8 @@ SIM_NODE_AT_WIDE(Float, float)
         virtual SimNode * visit ( SimVisitor & vis ) override;
         virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override;
         void closeIterators ( Iterator ** sources, char ** pi, Context & context );
+        template <typename Hooks>
+        vec4f evalSlow ( Context & context );
         SimNode **  source_iterators = nullptr;
         uint32_t *  stackTop = nullptr;
         uint32_t    size = 0;
@@ -4475,6 +4478,10 @@ SIM_NODE_AT_WIDE(Float, float)
         }
         virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
             DAS_PROFILE_NODE
+            return evalLoop<ForLoopHooks>(context);
+        }
+        template <typename Hooks>
+        __forceinline vec4f evalLoop ( Context & context ) {
             char * pi[totalCount];
             for ( int t=0; t!=totalCount; ++t ) {
                 pi[t] = context.stack.sp() + stackTop[t];
@@ -4496,7 +4503,9 @@ SIM_NODE_AT_WIDE(Float, float)
                 while ( !context.stopFlags ) {
                     SimNode ** __restrict body = list;
                 loopbegin:;
+                    Hooks::iteration(context);
                     for (; body!=tail; ++body) {
+                        Hooks::step(context, (*body));
                         (*body)->eval(context);
                         DAS_PROCESS_LOOP_FLAGS(break);
                     }
@@ -4509,7 +4518,9 @@ SIM_NODE_AT_WIDE(Float, float)
                 while ( !context.stopFlags ) {
                     SimNode ** __restrict body = list;
                 loopbegin_fin:;
+                    Hooks::iteration(context);
                     for (; body!=tail; ++body) {
+                        Hooks::step(context, (*body));
                         (*body)->eval(context);
                         DAS_PROCESS_LOOP_FLAGS_LABELED(loopbegin_fin,loopend_fin,break);
                     }
@@ -4554,6 +4565,10 @@ SIM_NODE_AT_WIDE(Float, float)
         }
         virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
             DAS_PROFILE_NODE
+            return evalLoop<ForLoopHooks>(context);
+        }
+        template <typename Hooks>
+        __forceinline vec4f evalLoop ( Context & context ) {
             char * pi = (context.stack.sp() + stackTop[0]);
             Iterator * sources;
             vec4f ll = source_iterators[0]->eval(context);
@@ -4567,7 +4582,9 @@ SIM_NODE_AT_WIDE(Float, float)
                 while ( !context.stopFlags ) {
                     SimNode ** __restrict body = list;
                 loopbegin:;
+                    Hooks::iteration(context);
                     for (; body!=tail; ++body) {
+                        Hooks::step(context, (*body));
                         (*body)->eval(context);
                         DAS_PROCESS_LOOP_FLAGS(break);
                     }
@@ -4578,7 +4595,9 @@ SIM_NODE_AT_WIDE(Float, float)
                 while ( !context.stopFlags ) {
                     SimNode ** __restrict body = list;
                 loopbegin_fin:;
+                    Hooks::iteration(context);
                     for (; body!=tail; ++body) {
+                        Hooks::step(context, (*body));
                         (*body)->eval(context);
                         DAS_PROCESS_LOOP_FLAGS_LABELED(loopbegin_fin,loopend_fin,break);
                     }
@@ -4614,59 +4633,7 @@ SIM_NODE_AT_WIDE(Float, float)
             : SimNode_ForWithIterator<totalCount>(at) {}
         virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
             DAS_PROFILE_NODE
-            char * pi[totalCount];
-            for ( int t=0; t!=totalCount; ++t ) {
-                pi[t] = context.stack.sp() + this->stackTop[t];
-            }
-            Iterator * sources[totalCount] = {};
-            for ( int t=0; t!=totalCount; ++t ) {
-                vec4f ll = this->source_iterators[t]->eval(context);
-                sources[t] = cast<Iterator *>::to(ll);
-            }
-            bool needLoop = true;
-            SimNode ** __restrict tail = this->list + this->total;
-            for ( int t=0; t!=totalCount; ++t ) {
-                sources[t]->isOpen = true;
-                needLoop = sources[t]->first(context, pi[t]) && needLoop;
-                if ( context.stopFlags ) goto loopend;
-            }
-            if ( !needLoop ) goto loopend;
-            if ( this->totalFinal == 0 ) {
-                while ( !context.stopFlags ) {
-                    SimNode ** __restrict body = this->list;
-                loopbegin:;
-                    DAS_KEEPALIVE_LOOP(&context);
-                    for (; body!=tail; ++body) {
-                        (*body)->eval(context);
-                        DAS_PROCESS_LOOP_FLAGS(break);
-                    }
-                    for ( int t=0; t!=totalCount; ++t ){
-                        if ( !sources[t]->next(context, pi[t]) ) goto loopend;
-                        if ( context.stopFlags ) goto loopend;
-                    }
-                }
-            } else {
-                while ( !context.stopFlags ) {
-                    SimNode ** __restrict body = this->list;
-                loopbegin_fin:;
-                    DAS_KEEPALIVE_LOOP(&context);
-                    for (; body!=tail; ++body) {
-                        (*body)->eval(context);
-                        DAS_PROCESS_LOOP_FLAGS_LABELED(loopbegin_fin,loopend_fin,break);
-                    }
-                loopend_fin:;
-                    this->evalFinal(context);
-                    if ( context.stopFlags & (EvalFlags::stopForBreak | EvalFlags::stopForReturn) ) goto loopend;
-                    for ( int t=0; t!=totalCount; ++t ){
-                        if ( !sources[t]->next(context, pi[t]) ) goto loopend;
-                        if ( context.stopFlags ) goto loopend;
-                    }
-                }
-            }
-        loopend:
-            this->closeIterators(sources, pi, context);
-            context.stopFlags &= ~EvalFlags::stopForBreak;
-            return v_zero();
+            return this->template evalLoop<ForLoopKeepAliveHooks>(context);
         }
     };
 
@@ -4682,47 +4649,7 @@ SIM_NODE_AT_WIDE(Float, float)
             : SimNode_ForWithIterator<1>(at) {}
         virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
             DAS_PROFILE_NODE
-            char * pi = (context.stack.sp() + stackTop[0]);
-            Iterator * sources;
-            vec4f ll = source_iterators[0]->eval(context);
-            sources = cast<Iterator *>::to(ll);
-            bool needLoop = true;
-            SimNode ** __restrict tail = list + total;
-            sources->isOpen = true;
-            needLoop = sources->first(context, pi) && needLoop;
-            if ( context.stopFlags || !needLoop) goto loopend;
-            if ( this->totalFinal == 0 ) {
-                while ( !context.stopFlags ) {
-                    SimNode ** __restrict body = list;
-                loopbegin:;
-                    DAS_KEEPALIVE_LOOP(&context);
-                    for (; body!=tail; ++body) {
-                        (*body)->eval(context);
-                        DAS_PROCESS_LOOP_FLAGS(break);
-                    }
-                    if ( !sources->next(context, pi) ) goto loopend;
-                    if ( context.stopFlags ) goto loopend;
-                }
-            } else {
-                while ( !context.stopFlags ) {
-                    SimNode ** __restrict body = list;
-                loopbegin_fin:;
-                    DAS_KEEPALIVE_LOOP(&context);
-                    for (; body!=tail; ++body) {
-                        (*body)->eval(context);
-                        DAS_PROCESS_LOOP_FLAGS_LABELED(loopbegin_fin,loopend_fin,break);
-                    }
-                loopend_fin:;
-                    this->evalFinal(context);
-                    if ( context.stopFlags & (EvalFlags::stopForBreak | EvalFlags::stopForReturn) ) goto loopend;
-                    if ( !sources->next(context, pi) ) goto loopend;
-                    if ( context.stopFlags ) goto loopend;
-                }
-            }
-        loopend:
-            sources->close(context, pi);
-            context.stopFlags &= ~EvalFlags::stopForBreak;
-            return v_zero();
+            return this->template evalLoop<ForLoopKeepAliveHooks>(context);
         }
     };
 
@@ -4746,59 +4673,7 @@ SIM_NODE_AT_WIDE(Float, float)
             : SimNode_ForWithIterator<totalCount>(at) {}
         virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
             DAS_PROFILE_NODE
-            char * pi[totalCount];
-            for ( int t=0; t!=totalCount; ++t ) {
-                pi[t] = context.stack.sp() + this->stackTop[t];
-            }
-            Iterator * sources[totalCount] = {};
-            for ( int t=0; t!=totalCount; ++t ) {
-                vec4f ll = this->source_iterators[t]->eval(context);
-                sources[t] = cast<Iterator *>::to(ll);
-            }
-            bool needLoop = true;
-            SimNode ** __restrict tail = this-> list + this->total;
-            for ( int t=0; t!=totalCount; ++t ) {
-                sources[t]->isOpen = true;
-                needLoop = sources[t]->first(context, pi[t]) && needLoop;
-                if ( context.stopFlags ) goto loopend;
-            }
-            if ( !needLoop ) goto loopend;
-            if ( this->totalFinal == 0 ) {
-                while ( !context.stopFlags ) {
-                    SimNode ** __restrict body = this->list;
-                loopbegin:;
-                    for (; body!=tail; ++body) {
-                        DAS_SINGLE_STEP(context,(*body)->debugInfo,true);
-                        (*body)->eval(context);
-                        DAS_PROCESS_LOOP_FLAGS(break);
-                    }
-                    for ( int t=0; t!=totalCount; ++t ){
-                        if ( !sources[t]->next(context, pi[t]) ) goto loopend;
-                        if ( context.stopFlags ) goto loopend;
-                    }
-                }
-            } else {
-                while ( !context.stopFlags ) {
-                    SimNode ** __restrict body = this->list;
-                loopbegin_fin:;
-                    for (; body!=tail; ++body) {
-                        DAS_SINGLE_STEP(context,(*body)->debugInfo,true);
-                        (*body)->eval(context);
-                        DAS_PROCESS_LOOP_FLAGS_LABELED(loopbegin_fin,loopend_fin,break);
-                    }
-                loopend_fin:;
-                    this->evalFinal(context);
-                    if ( context.stopFlags & (EvalFlags::stopForBreak | EvalFlags::stopForReturn) ) goto loopend;
-                    for ( int t=0; t!=totalCount; ++t ){
-                        if ( !sources[t]->next(context, pi[t]) ) goto loopend;
-                        if ( context.stopFlags ) goto loopend;
-                    }
-                }
-            }
-        loopend:
-            this->closeIterators(sources, pi, context);
-            context.stopFlags &= ~EvalFlags::stopForBreak;
-            return v_zero();
+            return this->template evalLoop<ForLoopDebugHooks>(context);
         }
     };
 
@@ -4814,47 +4689,7 @@ SIM_NODE_AT_WIDE(Float, float)
             : SimNode_ForWithIterator<1>(at) {}
         virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
             DAS_PROFILE_NODE
-            char * pi = (context.stack.sp() + stackTop[0]);
-            Iterator * sources;
-            vec4f ll = source_iterators[0]->eval(context);
-            sources = cast<Iterator *>::to(ll);
-            bool needLoop = true;
-            SimNode ** __restrict tail = list + total;
-            sources->isOpen = true;
-            needLoop = sources->first(context, pi) && needLoop;
-            if ( context.stopFlags || !needLoop) goto loopend;
-            if ( this->totalFinal == 0 ) {
-                while ( !context.stopFlags ) {
-                    SimNode ** __restrict body = list;
-                loopbegin:;
-                    for (; body!=tail; ++body) {
-                        DAS_SINGLE_STEP(context,(*body)->debugInfo,true);
-                        (*body)->eval(context);
-                        DAS_PROCESS_LOOP_FLAGS(break);
-                    }
-                    if ( !sources->next(context, pi) ) goto loopend;
-                    if ( context.stopFlags ) goto loopend;
-                }
-            } else {
-                while ( !context.stopFlags ) {
-                    SimNode ** __restrict body = list;
-                loopbegin_fin:;
-                    for (; body!=tail; ++body) {
-                        DAS_SINGLE_STEP(context,(*body)->debugInfo,true);
-                        (*body)->eval(context);
-                        DAS_PROCESS_LOOP_FLAGS_LABELED(loopbegin_fin,loopend_fin,break);
-                    }
-                loopend_fin:;
-                    this->evalFinal(context);
-                    if ( context.stopFlags & (EvalFlags::stopForBreak | EvalFlags::stopForReturn) ) goto loopend;
-                    if ( !sources->next(context, pi) ) goto loopend;
-                    if ( context.stopFlags ) goto loopend;
-                }
-            }
-        loopend:
-            sources->close(context, pi);
-            context.stopFlags &= ~EvalFlags::stopForBreak;
-            return v_zero();
+            return this->template evalLoop<ForLoopDebugHooks>(context);
         }
     };
 
