@@ -284,3 +284,14 @@ about thirty errors, so it builds none of their text itself: `typeError`,
 `malformedTypeError` and `templateStructureError` do, in frames that exist only while an
 error is reported. With the text inline, one level costs 4176 bytes in a Debug build and a type
 at the limit needs more than 512 KB; with it in the helpers the same type compiles in 256 KB.
+
+## A folded constant's memo lives between node collections (`ast_infer_type.cpp`, `ast_const_folding.cpp`) {#fold-memo-collect}
+
+`FoldingVisitor` keeps what each global constant's initializer folds to (`constExprFolded`), so a
+constant read many times folds once, and every read takes a fresh clone of the kept value. The
+kept values are clones no module root reaches. `InferTypes::canVisitFunction` runs the module
+root's collection ahead of a function once the root has grown (`gcCollectModuleRoot`). A
+collection moves what the module and the pass's pending functions reach onto a fresh root and
+frees the rest - the kept values among them (`getConstExpr` fills and reads the memo). A
+collection always replaces the active root, so the visitor drops the memo whenever the active
+root changed across that call, and the next read of a constant folds its initializer again.
