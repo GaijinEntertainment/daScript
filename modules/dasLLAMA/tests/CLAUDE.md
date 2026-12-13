@@ -3005,9 +3005,9 @@ capture cell holds the n-gram ring a stop inside the window checkpoints against 
 third, the CUDA home's alone (`_pool_room_fails`, skipping off it), loads the trunk with a routed layer's experts asked onto
 the host - the ask keeps the chain's host form, every routed layer's experts there, asserted - under the pool's no-room seat
 (`set_cuda_hot_fault_`), where the load fails naming the pool and the plan that charged it, and with the seat back, where it
-arms the pool. A fourth, the CUDA home's too (`_token_table`), loads the trunk once a home of the token table: `host` and
-`auto` arm the driver with the host embedding the rows - the trunk's untied F16 table is fp32 rows under a q8 load, no plane
-the card gathers off - and `card` fails the load naming the table and the missing plane. The
+arms the pool. A fourth, the CUDA home's too (`_token_table`), loads the trunk once a home of the token table: `host`
+arms the driver with the host embedding the rows, and `auto` and `card` arm it with the N-row command gathering them on the
+card - the trunk's untied F16 table is q8 rows of its own under a q8 load. The
 carrier's `ssm_a` holds positive values (a decay past 1), so the window runs the per-token deltanet scan. Eight cells are
 the Vulkan tier's, each skipping off the Vulkan home (`vulkan_home_asked`) and in a build without dasVulkan; six of them
 compare the device's logits, not counters: the draft cut (`test_gpu_resident_hc_micro_draft_rows`: pinned at 4096 rows
