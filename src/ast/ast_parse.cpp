@@ -1188,16 +1188,15 @@ namespace das {
         return ok;
     }
 
-    bool detectGen2Syntax ( const char * text, uint32_t length, bool& value ) {
-        // we search for #gen2#, and return true if its there
-        // we skip /* */ and // comments
+    template <typename TT>
+    static bool scanOptionsKeyword ( const char * text, uint32_t length, TT && onOptions ) {
         bool in_single_line_comment = false;
         bool in_multi_line_comment = false;
         bool in_string = false;
         for (uint32_t i = 0; i < length; ++i) {
             if (in_string) {
                 if (text[i] == '\\' && i + 1 < length) {
-                    ++i; // skip escaped character
+                    ++i;
                 } else if (text[i] == '"') {
                     in_string = false;
                 }
@@ -1231,23 +1230,29 @@ namespace das {
                     continue;
                 }
             }
-            // check for options\s*gen2
             if (text[i] == 'o' && i + 7 < length && text[i + 1] == 'p' && text[i + 2] == 't' && text[i + 3] == 'i' && text[i + 4] == 'o' && text[i + 5] == 'n' && text[i + 6] == 's' && isspace(text[i + 7]) ) {
                 i += 7;
                 while (i < length && isspace(text[i])) {
                     ++i;
                 }
-                if (i + 5 < length && text[i] == 'g' && text[i + 1] == 'e' && text[i + 2] == 'n' && text[i + 3] == '2' && !isalnum(text[i + 4]) && text[i + 4] != '_') {
-                    i += 4;
-                    while (i < length && (isspace(text[i]) || text[i] == '=') && text[i] != '\n' && text[i] != '\r') {
-                        ++i;
-                    }
-                    value = !(i + 4 < length && text[i] == 'f' && text[i + 1] == 'a' && text[i + 2] == 'l' && text[i + 3] == 's' && text[i + 4] == 'e');
-                    return true;
-                }
+                if ( onOptions(i) ) return true;
             }
         }
         return false;
+    }
+
+    bool detectGen2Syntax ( const char * text, uint32_t length, bool& value ) {
+        return scanOptionsKeyword(text, length, [&]( uint32_t & i ) {
+            if (i + 5 < length && text[i] == 'g' && text[i + 1] == 'e' && text[i + 2] == 'n' && text[i + 3] == '2' && !isalnum(text[i + 4]) && text[i + 4] != '_') {
+                i += 4;
+                while (i < length && (isspace(text[i]) || text[i] == '=') && text[i] != '\n' && text[i] != '\r') {
+                    ++i;
+                }
+                value = !(i + 4 < length && text[i] == 'f' && text[i + 1] == 'a' && text[i + 2] == 'l' && text[i + 3] == 's' && text[i + 4] == 'e');
+                return true;
+            }
+            return false;
+        });
     }
 
     namespace {
@@ -1274,62 +1279,16 @@ namespace das {
 
     // the options the prerequisite walk reads from the file's text, before the file is parsed
     static PrereqOptions detectPrereqOptions ( const char * text, uint32_t length ) {
-        // search for `options <name>` outside of comments and strings
         auto found = PrereqOptions::none;
-        bool in_single_line_comment = false;
-        bool in_multi_line_comment = false;
-        bool in_string = false;
-        for (uint32_t i = 0; i < length; ++i) {
-            if (in_string) {
-                if (text[i] == '\\' && i + 1 < length) {
-                    ++i;
-                } else if (text[i] == '"') {
-                    in_string = false;
-                }
-                continue;
+        scanOptionsKeyword(text, length, [&]( uint32_t & i ) {
+            auto nameStart = i;
+            while (i < length && (isalnum(text[i]) || text[i] == '_')) {
+                ++i;
             }
-            if (in_single_line_comment) {
-                if (text[i] == '\n') {
-                    in_single_line_comment = false;
-                }
-                continue;
-            }
-            if (in_multi_line_comment) {
-                if (text[i] == '*' && i + 1 < length && text[i + 1] == '/') {
-                    in_multi_line_comment = false;
-                    ++i;
-                }
-                continue;
-            }
-            if (text[i] == '"') {
-                in_string = true;
-                continue;
-            }
-            if (text[i] == '/' && i + 1 < length) {
-                if (text[i + 1] == '/') {
-                    in_single_line_comment = true;
-                    ++i;
-                    continue;
-                } else if (text[i + 1] == '*') {
-                    in_multi_line_comment = true;
-                    ++i;
-                    continue;
-                }
-            }
-            // check for options\s+<name>
-            if (text[i] == 'o' && i + 7 < length && text[i + 1] == 'p' && text[i + 2] == 't' && text[i + 3] == 'i' && text[i + 4] == 'o' && text[i + 5] == 'n' && text[i + 6] == 's' && isspace(text[i + 7]) ) {
-                i += 7;
-                while (i < length && isspace(text[i])) {
-                    ++i;
-                }
-                auto nameStart = i;
-                while (i < length && (isalnum(text[i]) || text[i] == '_')) {
-                    ++i;
-                }
-                found = found | prereqOptionByName(text + nameStart, i - nameStart);
-                --i;
-            }
-        }
+            found = found | prereqOptionByName(text + nameStart, i - nameStart);
+            --i;
+            return false;
+        });
         return found;
     }
 
