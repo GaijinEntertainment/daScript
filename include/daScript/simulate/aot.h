@@ -3103,14 +3103,19 @@ namespace das {
     };
 
 
+    __forceinline SimFunction * lambdaSimFunction ( Context * __context__, LineInfo * __lineinfo__, const Lambda & blk ) {
+        SimFunction ** fnpp = (SimFunction **) blk.capture;
+        if (!fnpp) __context__->throw_error_at(__lineinfo__, "invoke null lambda");
+        SimFunction * simFunc = *fnpp;
+        if (!simFunc) __context__->throw_error_at(__lineinfo__, "invoke null function");
+        return simFunc;
+    }
+
     template <typename ResType>
     struct das_invoke_lambda {
         DAS_SUPPRESS_UB
         static __forceinline ResType invoke ( Context * __context__, LineInfo * __lineinfo__, const Lambda & blk ) {
-            SimFunction ** fnpp = (SimFunction **) blk.capture;
-            if (!fnpp) __context__->throw_error_at(__lineinfo__, "invoke null lambda");
-            SimFunction * simFunc = *fnpp;
-            if (!simFunc) __context__->throw_error_at(__lineinfo__, "invoke null function");
+            SimFunction * simFunc = lambdaSimFunction(__context__, __lineinfo__, blk);
             if ( simFunc->aotFunction ) {
                 using fnPtrType = ResType (*) ( Context *, void * );
                 auto fnPtr = (fnPtrType) simFunc->aotFunction;
@@ -3131,10 +3136,7 @@ namespace das {
         template <typename ...ArgType>
         DAS_SUPPRESS_UB
         static __forceinline ResType invoke ( Context * __context__, LineInfo * __lineinfo__, const Lambda & blk, ArgType ...arg ) {
-            SimFunction ** fnpp = (SimFunction **) blk.capture;
-            if (!fnpp) __context__->throw_error_at(__lineinfo__, "invoke null lambda");
-            SimFunction * simFunc = *fnpp;
-            if (!simFunc) __context__->throw_error_at(__lineinfo__, "invoke null function");
+            SimFunction * simFunc = lambdaSimFunction(__context__, __lineinfo__, blk);
             if ( simFunc->aotFunction ) {
                 using fnPtrType = ResType (*) ( Context *, void *, ArgType... );
                 auto fnPtr = (fnPtrType) simFunc->aotFunction;
@@ -3152,10 +3154,7 @@ namespace das {
         }
         DAS_SUPPRESS_UB
         static __forceinline ResType invoke_cmres ( Context * __context__, LineInfo * __lineinfo__, const Lambda & blk ) {
-            SimFunction ** fnpp = (SimFunction **) blk.capture;
-            if (!fnpp) __context__->throw_error_at(__lineinfo__, "invoke null lambda");
-            SimFunction * simFunc = *fnpp;
-            if (!simFunc) __context__->throw_error_at(__lineinfo__, "invoke null function");
+            SimFunction * simFunc = lambdaSimFunction(__context__, __lineinfo__, blk);
             if ( simFunc->aotFunction ) {
                 using fnPtrType = ResType (*) ( Context *, void * );
                 auto fnPtr = (fnPtrType) simFunc->aotFunction;
@@ -3178,10 +3177,7 @@ namespace das {
         template <typename ...ArgType>
         DAS_SUPPRESS_UB
         static __forceinline ResType invoke_cmres ( Context * __context__, LineInfo * __lineinfo__, const Lambda & blk, ArgType ...arg ) {
-            SimFunction ** fnpp = (SimFunction **) blk.capture;
-            if (!fnpp) __context__->throw_error_at(__lineinfo__, "invoke null lambda");
-            SimFunction * simFunc = *fnpp;
-            if (!simFunc) __context__->throw_error_at(__lineinfo__, "invoke null function");
+            SimFunction * simFunc = lambdaSimFunction(__context__, __lineinfo__, blk);
             if ( simFunc->aotFunction ) {
                 using fnPtrType = ResType (*) ( Context *, void *, ArgType... );
                 auto fnPtr = (fnPtrType) simFunc->aotFunction;
@@ -3205,10 +3201,7 @@ namespace das {
     struct das_invoke_lambda<void> {
         DAS_SUPPRESS_UB
         static __forceinline void invoke ( Context * __context__, LineInfo * __lineinfo__, const Lambda & blk ) {
-            SimFunction ** fnpp = (SimFunction **) blk.capture;
-            if (!fnpp) __context__->throw_error_at(__lineinfo__, "invoke null lambda");
-            SimFunction * simFunc = *fnpp;
-            if (!simFunc) __context__->throw_error_at(__lineinfo__, "invoke null function");
+            SimFunction * simFunc = lambdaSimFunction(__context__, __lineinfo__, blk);
             if ( simFunc->aotFunction ) {
                 using fnPtrType = void (*) ( Context *, void * );
                 auto fnPtr = (fnPtrType) simFunc->aotFunction;
@@ -3227,10 +3220,7 @@ namespace das {
         template <typename ...ArgType>
         DAS_SUPPRESS_UB
         static __forceinline void invoke ( Context * __context__, LineInfo * __lineinfo__, const Lambda & blk, ArgType ...arg ) {
-            SimFunction ** fnpp = (SimFunction **) blk.capture;
-            if (!fnpp) __context__->throw_error_at(__lineinfo__, "invoke null lambda");
-            SimFunction * simFunc = *fnpp;
-            if (!simFunc) __context__->throw_error_at(__lineinfo__, "invoke null function");
+            SimFunction * simFunc = lambdaSimFunction(__context__, __lineinfo__, blk);
             if ( simFunc->aotFunction ) {
                 using fnPtrType = void (*) ( Context *, void *, ArgType... );
                 auto fnPtr = (fnPtrType) simFunc->aotFunction;
