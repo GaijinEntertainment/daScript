@@ -1701,15 +1701,7 @@ namespace das
 
 #define MAX_DEBUG_AGENT_ARGS 16
 
-    vec4f invokeInDebugAgent ( Context & context, SimNode_CallBase * call, vec4f * args ) {
-        if ( call->nArguments>=MAX_DEBUG_AGENT_ARGS-3 ) context.throw_error_at(call->debugInfo, "too many arguments");
-        const char * category = cast<char *>::to(args[0]);
-        if ( !category ) category = "";
-        const char * function_name = cast<char *>::to(args[1]);
-        if ( !function_name ) context.throw_error_at(call->debugInfo, "need to specify method name");
-        g_DebugAgentMutex.lock();
-        Context * invCtx = nullptr;
-        DebugAgentAdapter * adapter = nullptr;
+    static void lockedDebugAgent ( Context & context, SimNode_CallBase * call, const char * category, Context * & invCtx, DebugAgentAdapter * & adapter ) {
         if ( !*category ) {
             if ( threadLocalDebugAgent() && threadLocalDebugAgent()->debugAgent ) {
                 invCtx = threadLocalDebugAgent()->debugAgentContext.get();
@@ -1731,6 +1723,18 @@ namespace das
             g_DebugAgentMutex.unlock();
             context.throw_error_at(call->debugInfo, "debug agent '%s' is a CPP-only agent", category);
         }
+    }
+
+    vec4f invokeInDebugAgent ( Context & context, SimNode_CallBase * call, vec4f * args ) {
+        if ( call->nArguments>=MAX_DEBUG_AGENT_ARGS-3 ) context.throw_error_at(call->debugInfo, "too many arguments");
+        const char * category = cast<char *>::to(args[0]);
+        if ( !category ) category = "";
+        const char * function_name = cast<char *>::to(args[1]);
+        if ( !function_name ) context.throw_error_at(call->debugInfo, "need to specify method name");
+        g_DebugAgentMutex.lock();
+        Context * invCtx = nullptr;
+        DebugAgentAdapter * adapter = nullptr;
+        lockedDebugAgent(context, call, category, invCtx, adapter);
         Func * func = nullptr;
         auto sinfo = adapter->classInfo;
         for ( uint32_t fi=0, fis=sinfo->count; fi!=fis; ++fi ) {
@@ -1766,27 +1770,7 @@ namespace das
         g_DebugAgentMutex.lock();
         Context * invCtx = nullptr;
         DebugAgentAdapter * adapter = nullptr;
-        if ( !*category ) {
-            if ( threadLocalDebugAgent() && threadLocalDebugAgent()->debugAgent ) {
-                invCtx = threadLocalDebugAgent()->debugAgentContext.get();
-                adapter = (DebugAgentAdapter *)threadLocalDebugAgent()->debugAgent.get();
-            } else {
-                g_DebugAgentMutex.unlock();
-                context.throw_error_at(call->debugInfo, "no thread-local debug agent available");
-            }
-        } else {
-            auto it = g_DebugAgents.find(category);
-            if ( it == g_DebugAgents.end() ) {
-                g_DebugAgentMutex.unlock();
-                context.throw_error_at(call->debugInfo, "can't get debug agent '%s'", category);
-            }
-            invCtx = it->second.debugAgentContext.get();
-            adapter = (DebugAgentAdapter *) it->second.debugAgent.get();
-        }
-        if ( !invCtx || !adapter ) {
-            g_DebugAgentMutex.unlock();
-            context.throw_error_at(call->debugInfo, "debug agent '%s' is a CPP-only agent", category);
-        }
+        lockedDebugAgent(context, call, category, invCtx, adapter);
         Func func;
         func.PTR = invCtx->findFunction(function_name);
         if ( !func.PTR ) {
