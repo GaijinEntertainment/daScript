@@ -637,22 +637,21 @@ namespace das
         return res;
     }
 
-    DAS_API vector<string> split ( const char * str, const char * delim ) {
+    template <typename Match>
+    static vector<string> splitWords ( const char * str, size_t strLen, size_t delimLen, Match && delimiterAt ) {
         vector<string> words;
         const char * ch = str;
-        auto delimLen = strlen(delim);
         if ( delimLen ) {
             while ( *ch ) {
                 const char * tok = ch;
-                while ( *ch && !strchr(delim,*ch) ) ch++;
+                while ( *ch && !delimiterAt(ch) ) ch++;
                 words.push_back(string(tok,ch-tok));
                 if ( !*ch ) break;
-                if ( strchr(delim,*ch) ) ch++;
+                ch += delimiterAt(ch);
                 if ( !*ch ) words.push_back("");
             }
         } else {
-            auto len = strlen(str);
-            words.reserve(len);
+            words.reserve(strLen);
             while ( *ch ) {
                 words.push_back(string(1,*ch));
                 ch ++;
@@ -661,28 +660,8 @@ namespace das
         return words;
     }
 
-    void builtin_string_split_by_char ( const char * str, const char * delim, const Block & block, Context * context, LineInfoArg * at ) {
+    static void invokeWithWords ( const vector<string> & words, const Block & block, Context * context, LineInfoArg * at ) {
         vector<const char *> tokens;
-        vector<string> words;
-        const char * ch = str;
-        auto delimLen = stringLength(*context,delim);
-        if ( delimLen ) {
-            while ( *ch ) {
-                const char * tok = ch;
-                while ( *ch && !strchr(delim,*ch) ) ch++;
-                words.push_back(string(tok,ch-tok));
-                if ( !*ch ) break;
-                if ( strchr(delim,*ch) ) ch++;
-                if ( !*ch ) words.push_back("");
-            }
-        } else {
-            auto len = stringLength(*context,str);
-            words.reserve(len);
-            while ( *ch ) {
-                words.push_back(string(1,*ch));
-                ch ++;
-            }
-        }
         tokens.reserve(words.size());
         for ( auto & tok : words ) {
             tokens.push_back(tok.c_str());
@@ -695,38 +674,21 @@ namespace das
         context->invoke(block, args, nullptr, at);
     }
 
+    DAS_API vector<string> split ( const char * str, const char * delim ) {
+        return splitWords(str, strlen(str), strlen(delim), [&]( const char * ch ) -> size_t { return strchr(delim,*ch) ? 1 : 0; });
+    }
+
+    void builtin_string_split_by_char ( const char * str, const char * delim, const Block & block, Context * context, LineInfoArg * at ) {
+        auto words = splitWords(str, stringLength(*context,str), stringLength(*context,delim),
+            [&]( const char * ch ) -> size_t { return strchr(delim,*ch) ? 1 : 0; });
+        invokeWithWords(words, block, context, at);
+    }
+
     void builtin_string_split ( const char * str, const char * delim, const Block & block, Context * context, LineInfoArg * at ) {
-        vector<const char *> tokens;
-        vector<string> words;
-        const char * ch = str;
         auto delimLen = stringLength(*context,delim);
-        if ( delimLen ) {
-            while ( *ch ) {
-                const char * tok = ch;
-                while ( *ch && strncmp(delim,ch,delimLen)!=0 ) ch++;
-                words.push_back(string(tok,ch-tok));
-                if ( !*ch ) break;
-                if ( strncmp(delim,ch,delimLen)==0 ) ch+=delimLen;
-                if ( !*ch ) words.push_back("");
-            }
-        } else {
-            auto len = stringLength(*context,str);
-            words.reserve(len);
-            while ( *ch ) {
-                words.push_back(string(1,*ch));
-                ch ++;
-            }
-        }
-        tokens.reserve(words.size());
-        for ( auto & tok : words ) {
-            tokens.push_back(tok.c_str());
-        }
-        if ( tokens.empty() ) tokens.push_back("");
-        Array arr;
-        array_mark_locked(arr, (char *)tokens.data(), uint32_t(tokens.size()));
-        vec4f args[1];
-        args[0] = cast<Array *>::from(&arr);
-        context->invoke(block, args, nullptr, at);
+        auto words = splitWords(str, stringLength(*context,str), delimLen,
+            [&]( const char * ch ) -> size_t { return strncmp(delim,ch,delimLen)==0 ? delimLen : 0; });
+        invokeWithWords(words, block, context, at);
     }
 
     static char * replace_core ( const char * str, uint32_t strLen, const char * toSearch, uint32_t toSearchLen,
