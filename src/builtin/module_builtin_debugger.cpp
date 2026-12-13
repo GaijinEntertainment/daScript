@@ -1255,6 +1255,28 @@ namespace debugger {
         }
     };
 
+    static vec4f runPinvoke ( Context * invCtx, SimFunction * simFn, PinvokeLayout & layout, LineInfo * at, LineInfo & exAt, string & exText ) {
+        vec4f res = v_zero();
+        invCtx->exception = nullptr;
+        auto run = [&]() {
+            invCtx->runWithCatch([&](){
+                res = callDroppingWideResult(*invCtx, simFn, layout.args, at);
+            });
+        };
+        if ( !invCtx->ownStack ) {
+            StackAllocator sharedStack(8*1024);
+            SharedStackGuard guard(*invCtx, sharedStack);
+            run();
+        } else {
+            run();
+        }
+        if ( invCtx->exception ) {
+            exAt = invCtx->exceptionAt;
+            exText = invCtx->exception;
+        }
+        return res;
+    }
+
     static bool pinvoke_named ( Context & context, SimNode_CallBase * call, vec4f * args, vec4f & res, bool tryLock ) {
         auto invCtx = cast<Context *>::to(args[0]);
         if ( !invCtx ) context.throw_error_at(call->debugInfo, "pinvoke with null context");
@@ -1290,22 +1312,7 @@ namespace debugger {
                 exText = string("pinvoke '") + fn + "', " + mismatch;
                 return;
             }
-            invCtx->exception = nullptr;
-            if ( !invCtx->ownStack ) {
-                StackAllocator sharedStack(8*1024);
-                SharedStackGuard guard(*invCtx, sharedStack);
-                invCtx->runWithCatch([&](){
-                    res = callDroppingWideResult(*invCtx, simFn, layout.args, &call->debugInfo);
-                });
-            } else {
-                invCtx->runWithCatch([&](){
-                    res = callDroppingWideResult(*invCtx, simFn, layout.args, &call->debugInfo);
-                });
-            }
-            if ( invCtx->exception ) {
-                exAt = invCtx->exceptionAt;
-                exText = invCtx->exception;
-            }
+            res = runPinvoke(invCtx, simFn, layout, &call->debugInfo, exAt, exText);
         };
         if ( tryLock ) {
             lock_guard<recursive_mutex> guard(*invCtx->contextMutex, std::adopt_lock);
@@ -1349,22 +1356,7 @@ namespace debugger {
         LineInfo exAt;
         string exText;
         invCtx->threadlock_context([&](){
-            invCtx->exception = nullptr;
-            if ( !invCtx->ownStack ) {
-                StackAllocator sharedStack(8*1024);
-                SharedStackGuard guard(*invCtx, sharedStack);
-                invCtx->runWithCatch([&](){
-                    res = callDroppingWideResult(*invCtx, simFn, layout.args, &call->debugInfo);
-                });
-            } else {
-                invCtx->runWithCatch([&](){
-                    res = callDroppingWideResult(*invCtx, simFn, layout.args, &call->debugInfo);
-                });
-            }
-            if ( invCtx->exception ) {
-                exAt = invCtx->exceptionAt;
-                exText = invCtx->exception;
-            }
+            res = runPinvoke(invCtx, simFn, layout, &call->debugInfo, exAt, exText);
         });
         if ( !exText.empty() ) context.throw_owned_error(&exAt, exText);
         return res;
@@ -1395,22 +1387,7 @@ namespace debugger {
         LineInfo exAt;
         string exText;
         invCtx->threadlock_context([&](){
-            invCtx->exception = nullptr;
-            if ( !invCtx->ownStack ) {
-                StackAllocator sharedStack(8*1024);
-                SharedStackGuard guard(*invCtx, sharedStack);
-                invCtx->runWithCatch([&](){
-                    res = callDroppingWideResult(*invCtx, simFn, layout.args, &call->debugInfo);
-                });
-            } else {
-                invCtx->runWithCatch([&](){
-                    res = callDroppingWideResult(*invCtx, simFn, layout.args, &call->debugInfo);
-                });
-            }
-            if ( invCtx->exception ) {
-                exAt = invCtx->exceptionAt;
-                exText = invCtx->exception;
-            }
+            res = runPinvoke(invCtx, simFn, layout, &call->debugInfo, exAt, exText);
         });
         if ( !exText.empty() ) context.throw_owned_error(&exAt, exText);
         return res;
