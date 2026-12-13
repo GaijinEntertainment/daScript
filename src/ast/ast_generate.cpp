@@ -1229,62 +1229,49 @@ namespace das {
         return blk;
     }
 
+    static ExprBlock * makeGotoBlock ( const LineInfo & at, int label ) {
+        auto blk = new ExprBlock();
+        blk->at = at;
+        blk->list.push_back(new ExprGoto(at, label));
+        return blk;
+    }
+
+    static void pushCollapsedBranch ( ExprBlock * blk, Expression * branch ) {
+        auto br = branch->clone();
+        if ( br->rtti_isBlock() ){
+            static_cast<ExprBlock*>(br)->isCollapseable = true;
+            giveBlockVariablesUniqueNames(br);
+        }
+        blk->list.push_back(br);
+    }
+
+    static void pushReturnCheck ( ExprBlock * blk, ExprBlock * rblk, const LineInfo & at, const FunctionPtr & func,
+            const string & returnFlag, const string & returnValueName ) {
+        auto pRet = new ExprReturn();
+        pRet->at = at;
+        if ( func->result && !func->result->isVoid() ) {
+            pRet->subexpr = new ExprVar(at, returnValueName);
+        }
+        rblk->list.push_back(pRet);
+        blk->list.push_back(new ExprIfThenElse(at, new ExprVar(at, returnFlag), rblk, nullptr));
+    }
+
     ExpressionPtr replaceGeneratorIfThenElse ( ExprIfThenElse * expr, const FunctionPtr & func ) {
         auto blk = new ExprBlock();
         blk->at = expr->at;
         blk->isCollapseable = true;
-        if ( expr->if_false ) {
-            auto else_label = func->totalGenLabel ++;
-            auto end_label = func->totalGenLabel ++;
-            auto gtel = new ExprGoto(expr->at, else_label);
-            auto btel = new ExprBlock();
-            btel->at = expr->at;
-            btel->list.push_back(gtel);
-            auto ncnd = new ExprOp1(expr->cond->at, "!", expr->cond->clone());
-            auto ifnc = new ExprIfThenElse(expr->at, ncnd, btel, nullptr);
-            blk->list.push_back(ifnc);
-            auto ift = expr->if_true->clone();
-            if ( ift->rtti_isBlock() ){
-                auto iftb = static_cast<ExprBlock*>(ift);
-                iftb->isCollapseable = true;
-                giveBlockVariablesUniqueNames(ift);
-            }
-            blk->list.push_back(ift);
-            auto gten = new ExprGoto(expr->at, end_label);
-            blk->list.push_back(gten);
-            auto elsel = new ExprLabel(expr->at, else_label,
-                                                "else if at line " + to_string(expr->at.line));
-            blk->list.push_back(elsel);
-            auto iff = expr->if_false->clone();
-            if ( iff->rtti_isBlock() ){
-                auto iffb = static_cast<ExprBlock*>(iff);
-                iffb->isCollapseable = true;
-                giveBlockVariablesUniqueNames(iff);
-            }
-            blk->list.push_back(iff);
-            auto enddl = new ExprLabel(expr->at, end_label,
-                                                "end if at line " + to_string(expr->at.line));
-            blk->list.push_back(enddl);
-        } else {
-            auto end_label = func->totalGenLabel ++;
-            auto gtel = new ExprGoto(expr->at, end_label);
-            auto btel = new ExprBlock();
-            btel->at = expr->at;
-            btel->list.push_back(gtel);
-            auto ncnd = new ExprOp1(expr->cond->at, "!", expr->cond->clone());
-            auto ifnc = new ExprIfThenElse(expr->at, ncnd, btel, nullptr);
-            blk->list.push_back(ifnc);
-            auto ift = expr->if_true->clone();
-            if ( ift->rtti_isBlock() ){
-                auto iftb = static_cast<ExprBlock*>(ift);
-                iftb->isCollapseable = true;
-                giveBlockVariablesUniqueNames(ift);
-            }
-            blk->list.push_back(ift);
-            auto enddl = new ExprLabel(expr->at, end_label,
-                                                "end if at line " + to_string(expr->at.line));
-            blk->list.push_back(enddl);
+        bool hasElse = expr->if_false != nullptr;
+        auto else_label = hasElse ? func->totalGenLabel ++ : 0;
+        auto end_label = func->totalGenLabel ++;
+        auto ncnd = new ExprOp1(expr->cond->at, "!", expr->cond->clone());
+        blk->list.push_back(new ExprIfThenElse(expr->at, ncnd, makeGotoBlock(expr->at, hasElse ? else_label : end_label), nullptr));
+        pushCollapsedBranch(blk, expr->if_true);
+        if ( hasElse ) {
+            blk->list.push_back(new ExprGoto(expr->at, end_label));
+            blk->list.push_back(new ExprLabel(expr->at, else_label, "else if at line " + to_string(expr->at.line)));
+            pushCollapsedBranch(blk, expr->if_false);
         }
+        blk->list.push_back(new ExprLabel(expr->at, end_label, "end if at line " + to_string(expr->at.line)));
         return blk;
     }
 
@@ -1404,22 +1391,9 @@ namespace das {
                 auto rblk = new ExprBlock();
                 rblk->at = expr->at;
                 rblk->isCollapseable = true;
-                auto pRet = new ExprReturn();
-                pRet->at = expr->at;
-                if ( func->result && !func->result->isVoid() ) {
-                    pRet->subexpr = new ExprVar(expr->at, returnValueName);
-                }
-                rblk->list.push_back(pRet);
-                auto rchk = new ExprIfThenElse(expr->at, new ExprVar(expr->at, returnFlag), rblk, nullptr);
-                blk->list.push_back(rchk);
+                pushReturnCheck(blk, rblk, expr->at, func, returnFlag, returnValueName);
             }
-            // if (__broke) goto end — else fall through to goto begin
-            auto gtef = new ExprGoto(expr->at, end_loop_label);
-            auto btef = new ExprBlock();
-            btef->at = expr->at;
-            btef->list.push_back(gtef);
-            auto fchk = new ExprIfThenElse(expr->at, new ExprVar(expr->at, breakFlag), btef, nullptr);
-            blk->list.push_back(fchk);
+            blk->list.push_back(new ExprIfThenElse(expr->at, new ExprVar(expr->at, breakFlag), makeGotoBlock(expr->at, end_loop_label), nullptr));
         }
         auto gbeg = new ExprGoto(expr->at, begin_loop_label);
         blk->list.push_back(gbeg);
@@ -1761,22 +1735,9 @@ namespace das {
                     cbif->arguments.push_back(new ExprVar(expr->at, pVarNames[si]));
                     rblk->list.push_back(cbif);
                 }
-                auto pRet = new ExprReturn();
-                pRet->at = expr->at;
-                if ( func->result && !func->result->isVoid() ) {
-                    pRet->subexpr = new ExprVar(expr->at, returnValueName);
-                }
-                rblk->list.push_back(pRet);
-                auto rchk = new ExprIfThenElse(expr->at, new ExprVar(expr->at, returnFlag), rblk, nullptr);
-                blk->list.push_back(rchk);
+                pushReturnCheck(blk, rblk, expr->at, func, returnFlag, returnValueName);
             }
-            // if (__broke) goto end — skip iterator_next
-            auto gtef = new ExprGoto(expr->at, end_loop_label);
-            auto btef = new ExprBlock();
-            btef->at = expr->at;
-            btef->list.push_back(gtef);
-            auto fchk = new ExprIfThenElse(expr->at, new ExprVar(expr->at, breakFlag), btef, nullptr);
-            blk->list.push_back(fchk);
+            blk->list.push_back(new ExprIfThenElse(expr->at, new ExprVar(expr->at, breakFlag), makeGotoBlock(expr->at, end_loop_label), nullptr));
         }
         // loop &= _builtin_iterator_next(it0,pvar0)
         for ( size_t si=0, sis=expr->sources.size(); si!=sis; ++si ) {
