@@ -29,63 +29,53 @@ namespace das {
         }
     };
 
-    template <typename K, typename V, typename Compare = std::less<K>>
-    vector<pair<K, V>> ordered(const das_hash_map<K, V> &unsorted_map, Compare cmp = {}) {
+    template <typename K, typename V, typename Compare, typename Map>
+    vector<pair<K, V>> orderedPairs(const Map &unsorted_map, Compare cmp) {
         static_assert(!is_pointer_v<K> ||
                       !is_same_v<Compare, less<K>>,
                       "When K is pointer you should provide user-defined comparator. "
                       "Because we use this method to avoid nondeterminism in map traversal.");
         vector<pair<K, V>> sorted_vector(unsorted_map.begin(), unsorted_map.end());
-
-        // Sort the vector by key
         sort(sorted_vector.begin(), sorted_vector.end(),
                   [&cmp](const auto &p1, const auto &p2) { return cmp(p1.first, p2.first); } );
         return sorted_vector;
     }
 
-    // Insert-only variant — same body, different parameter type. Two overloads
-    // rather than a generic template so the static_assert / signature stay symmetric.
+    template <typename K, typename Compare, typename Set>
+    vector<K> orderedKeys(const Set &unsorted_set, Compare cmp) {
+        static_assert(!is_pointer_v<K> ||
+                      !is_same_v<Compare, less<K>>,
+                      "When K is pointer you should provide user-defined comparator. "
+                      "Because we use this method to avoid nondeterminism in set traversal.");
+        vector<K> sorted_vector(unsorted_set.begin(), unsorted_set.end());
+        sort(sorted_vector.begin(), sorted_vector.end(), cmp);
+        return sorted_vector;
+    }
+
+    template <typename K, typename V, typename Compare = std::less<K>>
+    vector<pair<K, V>> ordered(const das_hash_map<K, V> &unsorted_map, Compare cmp = {}) {
+        return orderedPairs<K, V>(unsorted_map, cmp);
+    }
+
     // Guarded: under DAS_CUSTOM_HASH=0, das_insert_only_hash_map aliases to the
     // same std::unordered_map as das_hash_map, so the regular overload above
     // already serves insert-only args.
 #if DAS_CUSTOM_HASH
     template <typename K, typename V, typename Compare = std::less<K>>
     vector<pair<K, V>> ordered(const das_insert_only_hash_map<K, V> &unsorted_map, Compare cmp = {}) {
-        static_assert(!is_pointer_v<K> ||
-                      !is_same_v<Compare, less<K>>,
-                      "When K is pointer you should provide user-defined comparator. "
-                      "Because we use this method to avoid nondeterminism in map traversal.");
-        vector<pair<K, V>> sorted_vector(unsorted_map.begin(), unsorted_map.end());
-        sort(sorted_vector.begin(), sorted_vector.end(),
-                  [&cmp](const auto &p1, const auto &p2) { return cmp(p1.first, p2.first); } );
-        return sorted_vector;
+        return orderedPairs<K, V>(unsorted_map, cmp);
     }
 #endif
 
     template <typename K, typename Compare = less<K>>
     vector<K> ordered(const das_set<K> &unsorted_map, Compare cmp = {}) {
-        static_assert(!is_pointer_v<K> ||
-                      !is_same_v<Compare, less<K>>,
-                      "When K is pointer you should provide user-defined comparator. "
-                      "Because we use this method to avoid nondeterminism in set traversal.");
-        vector<K> sorted_vector(unsorted_map.begin(), unsorted_map.end());
-
-        // Sort the vector by key
-        sort(sorted_vector.begin(), sorted_vector.end(), cmp);
-        return sorted_vector;
+        return orderedKeys<K>(unsorted_map, cmp);
     }
 
-    // See note on the insert-only map overload above.
 #if DAS_CUSTOM_HASH
     template <typename K, typename Compare = less<K>>
     vector<K> ordered(const das_insert_only_hash_set<K> &unsorted_map, Compare cmp = {}) {
-        static_assert(!is_pointer_v<K> ||
-                      !is_same_v<Compare, less<K>>,
-                      "When K is pointer you should provide user-defined comparator. "
-                      "Because we use this method to avoid nondeterminism in set traversal.");
-        vector<K> sorted_vector(unsorted_map.begin(), unsorted_map.end());
-        sort(sorted_vector.begin(), sorted_vector.end(), cmp);
-        return sorted_vector;
+        return orderedKeys<K>(unsorted_map, cmp);
     }
 #endif
 
