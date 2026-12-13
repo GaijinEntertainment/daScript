@@ -506,16 +506,17 @@ namespace das {
         return info;
     }
 
-    VarInfo * DebugInfoHelper::makeVariableDebugInfo ( const Structure & st, const Structure::FieldDeclaration & var ) {
-        string mangledName = st.getMangledName() + " field " + var.name;
-        auto & cached = vmn2v[mangledName];
+    template <typename VarT>
+    static VarInfo * makeVarInfo ( DebugInfoHelper & helper, const string & mangledName, const VarT & var, uint32_t offset ) {
+        auto & cached = helper.vmn2v[mangledName];
         if ( cached ) return cached;
+        auto & debugInfo = helper.debugInfo;
         VarInfo * vi = debugInfo->makeNode<VarInfo>();
         cached = vi;
-        makeTypeInfo(vi, var.type);
+        helper.makeTypeInfo(vi, var.type);
         vi->name = debugInfo->allocateCachedName(var.name);
-        vi->offset = var.offset;
-        vi->annotation_arguments = makeAnnotationArguments(var.annotation, vi->annotation_argument_count);
+        vi->offset = offset;
+        vi->annotation_arguments = helper.makeAnnotationArguments(var.annotation, vi->annotation_argument_count);
         if ( var.init && var.init->constexpression ) {
             if ( var.init->rtti_isStringConstant() ) {
                 auto sval = static_cast<ExprConstString*>(var.init);
@@ -534,32 +535,12 @@ namespace das {
         return vi;
     }
 
+    VarInfo * DebugInfoHelper::makeVariableDebugInfo ( const Structure & st, const Structure::FieldDeclaration & var ) {
+        return makeVarInfo(*this, st.getMangledName() + " field " + var.name, var, var.offset);
+    }
+
     VarInfo * DebugInfoHelper::makeVariableDebugInfo ( const Variable & var ) {
-        string mangledName = var.getMangledName();
-        auto & cached = vmn2v[mangledName];
-        if ( cached ) return cached;
-        VarInfo * vi = debugInfo->makeNode<VarInfo>();
-        cached = vi;
-        makeTypeInfo(vi, var.type);
-        vi->name = debugInfo->allocateCachedName(var.name);
-        vi->offset = 0;
-        vi->annotation_arguments = makeAnnotationArguments(var.annotation, vi->annotation_argument_count);
-        if ( var.init && var.init->constexpression ) {
-            if ( var.init->rtti_isStringConstant() ) {
-                auto sval = static_cast<ExprConstString*>(var.init);
-                vi->sValue = debugInfo->allocateCachedName(sval->text);
-            } else if ( var.init->rtti_isConstant() ) {
-                auto cval = static_cast<ExprConst*>(var.init);
-                vi->value = cval->value;
-            } else {
-                vi->value = v_zero();
-            }
-            vi->flags |= TypeInfo::flag_hasInitValue;
-        } else {
-            vi->value = v_zero();
-        }
-        vi->hash = hash_blockz64((uint8_t *)mangledName.c_str());
-        return vi;
+        return makeVarInfo(*this, var.getMangledName(), var, 0);
     }
 
 }
