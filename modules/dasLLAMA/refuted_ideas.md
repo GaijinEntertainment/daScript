@@ -563,3 +563,14 @@ chain cut tests each draft's own probability.
 **Lost because:** on the CPU the round's second verify row costs about a second decode step, so the round loses on every
 carrier; the server's default arms it only on a one-stream GPU slot.
 **Where it lost:** CPU, Qwen3.5 0.8B to 9B and a 35B-A3B MoE at depth 1 - 0.69 to 0.89 of plain decode.
+
+## Other piece counts for the indexer gather of a batched step
+
+**Code:** `metal_qsa_gather_pieces` in `dasllama/dasllama_metal_kernels.das`, `harness/qsa_gather_race.das`.
+**Idea:** split each row's walk of its picked keys into fewer or more pieces where a step's rows are sixteen streams', as
+the CUDA home sizes its indexer attention's key split to the step's rows.
+**Lost because:** the gather's time follows the keys it reads - a row costs the same 14 to 15 us at eight streams and at
+sixteen - so the piece count moves it little.
+**Where it lost:** the Metal home, M5 Max, Flash-Next's shape at 2051 keys a row - the walk of a model's dense rows, the
+one length either stocked indexer model serves -, sixteen rows each over K/V planes of its own - 8 and 16 pieces within 3%
+of the kept 33, 4 pieces 6% slower, 64 pieces 10% slower.
