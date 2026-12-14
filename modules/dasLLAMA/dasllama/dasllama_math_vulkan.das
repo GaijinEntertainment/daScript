@@ -363,6 +363,7 @@ def vulkan_install_seats() {
     set_moe_gpu_budget_hooks(@@vk_weight_budget, @@vk_plane_bytes)
     set_moe_gpu_carve_fn(@@vk_weight_carve)
     set_moe_gpu_binding_cap(@@vk_binding_cap)
+    set_moe_gpu_mirror_regions_apart(false)
     set_moe_gpu_mirror_slack(@@vk_mirror_slack)
     install_rdec_prefill_ids(@@vk_rdec_prefill_ids, @@vk_rdec_set_emb)
     install_rdec_prefill_side_ids(@@vk_rdec_prefill_side_ids)

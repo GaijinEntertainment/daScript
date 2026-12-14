@@ -179,9 +179,10 @@ def private cud_dry_bake_arm(v : DlimVulkanConfig) : bool {
 [unused_argument(rows)]
 def private cud_moe_would_accept(n : int64; rows : int64; fmt : int; stream : bool) : bool => kq_rows_ok(n, fmt) && (stream || cud_serves_fmt(fmt))
 
-//! the driver API has no binding range, and the kernels reach a mirror slab through 32-bit offsets: a slab side stays under
-//! 4 GiB with every region's slack, so a mirror past it splits into slabs
-def private cud_binding_cap(regions : int64) : int64 => (1l << 32l) - RDEC_MIR_SLACK * 4l * regions
+//! the driver API has no binding range, and the kernels reach a region of a mirror slab by a 64-bit offset and the rows inside
+//! it by 32-bit ones: a region's slice of a slab side stays under 4 GiB with its slack, whatever the regions, and a mirror
+//! whose region passes it splits into slabs
+def private cud_binding_cap(regions : int64) : int64 => max(regions, 1l) * ((1l << 32l) - RDEC_MIR_SLACK * 4l)
 
 def private cud_mirror_slack : int64 => RDEC_MIR_SLACK
 
@@ -208,6 +209,7 @@ def cuda_install_seats() {
     set_moe_gpu_budget_hooks(@@cud_weight_budget, @@cud_plane_bytes)
     set_moe_gpu_carve_fn(@@cud_weight_carve)
     set_moe_gpu_binding_cap(@@cud_binding_cap)
+    set_moe_gpu_mirror_regions_apart(true)
     set_moe_gpu_mirror_slack(@@cud_mirror_slack)
     install_rdec_prefill_ids(@@cud_rdec_prefill_ids, @@cud_rdec_set_emb)
     install_rdec_prefill_side_ids(@@cud_rdec_prefill_side_ids)

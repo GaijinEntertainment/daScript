@@ -567,8 +567,9 @@ The IQ4_XS arms:
    superblock ladders' skips, and joins `GEMV_N_B32`, the Vulkan per-32 ladder's (CUDA's `CUD_SKIP_B32` is `!b32`,
    every format outside the per-32 set); a per-32 format joins the two superblock skip lists instead. The CUDA
    N-row command's rows tensor leaf is a ladder too (`dasllama_cuda_classes_rows.das`,
-   `ARCHITECTURE_GPU_ASYMMETRIES_CUDA.md#cuda-rows-leaf`): a superblock format of sixteen nibble bytes a 32-block takes
-   a `<Fmt>RowsMmaT` over `Sb16RowsMmaT` and its stamp `CuKqRowsMma<Fmt>` (`kq_rows_<fmt>_mma`), any other format joins
+   `ARCHITECTURE_GPU_ASYMMETRIES_CUDA_ROWS.md#cuda-rows-leaf`): a superblock format of sixteen nibble bytes a 32-block takes
+   a `<Fmt>RowsMmaT` over `Sb16RowsMmaT` and its two stamps, `CuKqRowsMma<Fmt>` (`kq_rows_<fmt>_mma`) and the thirty-two-column
+   `CuKqRowsMma<Fmt>32` (`kq_rows_<fmt>_mma32`), any other format joins
    `CUD_ROWS_MMA_SKIP`, and a format in neither fails the compile; the format joins `KQ_LEAF_FMTS` in `tests/test_vulkan_kernels.das`, which the ncol cell
    holds against `kq_gemv_fmts`. A codebook is
    packed into four `uint4` words and selected with a dynamic vector index plus a byte shift

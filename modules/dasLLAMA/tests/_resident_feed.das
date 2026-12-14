@@ -1665,18 +1665,32 @@ def greedy_chain_rows(var h : Held; tr : Model; path : string) {
 let private PEEL_OPEN = 40l
 let private PEEL_STEPS = 4l
 
+//! the scratch bytes one more vocabulary id adds to the resident plan of `tr` at its armed context: a float on every row the
+//! plan charges the N-row command's logits planes at - no other part of the scratch reads the vocabulary
+def private plan_vocab_id_bytes(var tr : Model) : int64 {
+    let kv = mirror_kv_dtype()
+    let cap = gpu_device_session_ctx()
+    let base = resident_plan(tr, cap, kv, kv)
+    tr.config.vocab_size++
+    let wider = resident_plan(tr, cap, kv, kv)
+    tr.config.vocab_size--
+    return wider.scratch_bytes - base.scratch_bytes
+}
+
 //! after a `PEEL_OPEN`-row opening, tails of 1, 2, 5 and 8 rows as one prefill call peel through the token commands - the in-order
 //! rows command past one row, every recurrent layer stepping the rows one after another in the region's slot - (a peel and a
 //! prefill counted, the recurrent state at the tail's end on a recurrent model), and four fed steps read within `rel` of the
 //! same tail stepped a row at a time on a second session, the row one step off the control; one row past the per-row planes
 //! takes the chain, as does the eight-row tail with the peel's lever off under `lever_off` - the chain's leg over the same rows,
-//! the peel counter's control; the plan charges the per-row planes at `RDEC_NROW_MAX` rows whatever the region count
+//! the peel counter's control; the plan charges the logits planes at the armed home's rows a command (`plan_vocab_id_bytes`)
+//! whatever the region count
 def peel_cell(t : T?; var tr : Model; rel : float; tag : string; lever_off : bool) {
     let at_once = rdec_token_n_rows()
     t |> success(at_once >= 8l, "the token commands step eight rows or more at once on the model ({at_once})")
-    var cap = 0l
-    let plan = resident_plan_pick(tr, mirror_kv_dtype(), cap, false)
-    t |> success(plan.scratch_bytes >= tr.config.vocab_size * 4l * RDEC_NROW_MAX, "the plan charges the per-row planes at {RDEC_NROW_MAX} rows whatever the region count ({plan.scratch_bytes} B of scratch)")
+    let home_rows = gpu_want_cuda() ? CUD_NROW_MAX : RDEC_NROW_MAX
+    let id_bytes = plan_vocab_id_bytes(tr)
+    t |> equal(id_bytes, 4l * home_rows, "the plan charges the logits planes at the {gpu_home_()} home's {home_rows} rows a command ({cuda_knob()}) whatever the region count: one more vocabulary id adds a float a row to its scratch")
+    t |> success(id_bytes >= 4l * at_once, "... a plane for every row the token commands step at once ({at_once})")
     let recurrent = tr.config.recr_mask != 0ul
     var opening <- resident_prompt(PEEL_OPEN)
     var feed <- resident_feed(at_once + 1l)

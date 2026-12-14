@@ -2390,12 +2390,39 @@ struct TokMeta {
     parity : uint
     mirbase : uint  //! the N-row command: this row's K/V mirror region as a unit offset; 0 in the one-row command, whose push carries the region
     dnslot : uint
-    pad0 : uint
+    mirhi : uint    //! `mirbase`'s high word, on a home whose kernels reach a mirror past 2^32 units (a `WIDE` stamp joins the two); 0 elsewhere
     pad1 : uint
     pad2 : uint
 }
 
 let public TOK_META_BYTES = 32l   //! one TokMeta row (the kernels index the block by row)
+
+let public TOK_WORD_MIRBASE = 3u   //! `TokMeta.mirbase` in a block read as words
+let public TOK_WORD_MIRHI = 5u     //! ... and `TokMeta.mirhi`
+
+//! a row's mirror region offset, in units, off the two words its token block holds
+def public tok_mir_wide(lo, hi : uint) : uint64 => uint64(lo) | (uint64(hi) << 32ul)
+
+//! ... and the two words of such an offset
+def public tok_mir_lo(off : uint64) : uint => uint(off & 0xFFFFFFFFul)
+
+def public tok_mir_hi(off : uint64) : uint => uint(off >> 32ul)
+
+//! the width of a row's offset into a K/V mirror or a key plane, for the kernel classes that reach one: 64 bits under
+//! `WIDE`, so a slab or a plane past 2^32 units stays in reach. A class with a base shell of its own (`KvTq4StoreT`,
+//! `QsaPoolT`) declares the constant and `mir` itself
+class template MirWideShellT {
+    @template_constant WIDE : bool = false   //!< a row's offset is 64 bits, its region off the token block's two mirror words
+
+    [spirv_inline]
+    def mir(x : uint) {
+        static_if (WIDE) {
+            return uint64(x)
+        } else {
+            return x
+        }
+    }
+}
 
 let KV_Q8_BLOCK_HALVES = 17u   //! a q8_0 K/V mirror block in halfwords: its f16 scale, then 32 quant bytes (the CPU cache's block)
 
@@ -2426,7 +2453,7 @@ struct KvQStoreArgs {
 //! max folds by xor shuffles that stay inside the half), each quant rounded under the unrounded f32 inverse scale as
 //! `quantize_q8kv_row` rounds it.
 [ |> template_struct_instance]
-class template KvQ8StoreT {
+class template KvQ8StoreT : MirWideShellT {
     @ssbo @binding = 0 kst : array<float>       //! the staged K rows [rows x kvd]
     @ssbo @binding = 1 vst : array<float>
     @ssbo @binding = 2 ksc : array<float16>
@@ -2436,6 +2463,17 @@ class template KvQ8StoreT {
     @ssbo @binding = 4 @template_gate = TOKROW tok : array<TokMeta>
     @push_constant pa : KvQStoreArgs
     @template_constant TOKROW : bool = true     //!< each staged row lands at the mirror position its token block names (its region in blocks); off, row `r` lands at position `pos0 + r`
+
+    [spirv_inline]
+    def row_mir(row : uint) {
+        static_if (TOKROW && WIDE) {
+            return tok_mir_wide(tok[row].mirbase, tok[row].mirhi)
+        } static_elif (TOKROW) {
+            return tok[row].mirbase
+        } else {
+            return mir(0u)
+        }
+    }
 
     [spirv_inline, arch(at="../ARCHITECTURE_GPU_SHARED_ATTN.md#vk-kv-block-codecs")]
     def store_body {
@@ -2451,20 +2489,20 @@ class template KvQ8StoreT {
             let vv0 = vst[src]
             let ks = q8_lane_scale(kv0)
             let vs = q8_lane_scale(vv0)
-            var mir_blk = pa.layerbase + blk
+            var mir_blk = mir(pa.layerbase) + mir(blk)
             static_if (TOKROW) {
-                mir_blk += tok[row].mirbase + kv_ring_row(tok[row].pos, pa.ring) * nblk
+                mir_blk += row_mir(row) + mir(kv_ring_row(tok[row].pos, pa.ring) * nblk)
             } else {
-                mir_blk += kv_ring_row(pa.pos0 + row, pa.ring) * nblk
+                mir_blk += mir(kv_ring_row(pa.pos0 + row, pa.ring) * nblk)
             }
-            let sc = mir_blk * KV_Q8_BLOCK_HALVES
+            let sc = mir_blk * mir(KV_Q8_BLOCK_HALVES)
             if (e == 0u) {
                 ksc[sc] = float16(min(ks.x, 65504.0))
                 vsc[sc] = float16(min(vs.x, 65504.0))
             }
-            let qb = sc * 2u + 2u
-            kq[qb + e] = q8_quant1(kv0, ks.y)
-            vq[qb + e] = q8_quant1(vv0, vs.y)
+            let qb = sc * mir(2u) + mir(2u)
+            kq[qb + mir(e)] = q8_quant1(kv0, ks.y)
+            vq[qb + mir(e)] = q8_quant1(vv0, vs.y)
         }
     }
 }
@@ -2481,7 +2519,7 @@ def kv_amax16(m0 : float) : float {
 
 //! The nvfp4 K/V store: a lane an element, sixteen lanes a sub-block; the CPU store's bytes, a row whole 64-element groups.
 [ |> template_struct_instance]
-class template KvNv4StoreT {
+class template KvNv4StoreT : MirWideShellT {
     @ssbo @binding = 0 kst : array<float>       //! the staged K rows [rows x kvd]
     @ssbo @binding = 1 vst : array<float>
     @ssbo @binding = 2 kq : array<int8>         //! the K mirror's bytes
@@ -2489,6 +2527,17 @@ class template KvNv4StoreT {
     @ssbo @binding = 4 @template_gate = TOKROW tok : array<TokMeta>
     @push_constant pa : KvQStoreArgs
     @template_constant TOKROW : bool = true     //!< each staged row lands at the mirror position its token block names (its region in blocks); off, row `r` lands at position `pos0 + r`
+
+    [spirv_inline]
+    def row_mir(row : uint) {
+        static_if (TOKROW && WIDE) {
+            return tok_mir_wide(tok[row].mirbase, tok[row].mirhi)
+        } static_elif (TOKROW) {
+            return tok[row].mirbase
+        } else {
+            return mir(0u)
+        }
+    }
 
     [arch(at="../ARCHITECTURE_GPU_SHARED_KV_NVFP4.md#kv-nvfp4-bytes")]
     def sub_scale_byte(v : float) : uint => nvfp4kv_scale_code(kv_amax16(abs(v)))
@@ -2509,20 +2558,20 @@ class template KvNv4StoreT {
             let vv0 = vst[src]
             let ksb = sub_scale_byte(kv0)
             let vsb = sub_scale_byte(vv0)
-            var row_blk0 = pa.layerbase
+            var row_blk0 = mir(pa.layerbase)
             static_if (TOKROW) {
-                row_blk0 += tok[row].mirbase + kv_ring_row(tok[row].pos, pa.ring) * nblk
+                row_blk0 += row_mir(row) + mir(kv_ring_row(tok[row].pos, pa.ring) * nblk)
             } else {
-                row_blk0 += kv_ring_row(pa.pos0 + row, pa.ring) * nblk
+                row_blk0 += mir(kv_ring_row(pa.pos0 + row, pa.ring) * nblk)
             }
-            let gb = row_blk0 * KV_NVFP4_BLOCK_BYTES + (blk >> 1u) * KV_NVFP4_GROUP_BYTES   // the element's group
+            let gb = row_blk0 * mir(KV_NVFP4_BLOCK_BYTES) + mir((blk >> 1u) * KV_NVFP4_GROUP_BYTES)   // the element's group
             let ge = (blk & 1u) * KQ_B32_ELEMS_U + e
             if ((e & 15u) == 0u) {
-                kq[gb + 32u + ge / 16u] = int8(int(ksb))
-                vq[gb + 32u + ge / 16u] = int8(int(vsb))
+                kq[gb + mir(32u) + mir(ge / 16u)] = int8(int(ksb))
+                vq[gb + mir(32u) + mir(ge / 16u)] = int8(int(vsb))
             }
             if ((e & 1u) == 0u) {
-                let at = gb + ge / 2u
+                let at = gb + mir(ge / 2u)
                 kq[at] = nibble_pair(kv0, kst[src + 1u], nvfp4kv_scale_inv(ksb))
                 vq[at] = nibble_pair(vv0, vst[src + 1u], nvfp4kv_scale_inv(vsb))
             }
@@ -2559,6 +2608,27 @@ class template KvTq4StoreT : GkTq4Wht {
     @ssbo @binding = 6 @template_gate = TOKROW tok : array<TokMeta>
     @push_constant pa : KvTqStoreArgs
     @template_constant TOKROW : bool = true     //!< each row lands at the mirror position its token block names (its region in blocks); off, row `r` lands at position `pos0 + r`
+    @template_constant WIDE : bool = false      //!< a row's mirror offset is 64 bits, its region off the token block's two words: a slab past 2^32 units stays in reach
+
+    [spirv_inline]
+    def mir(x : uint) {
+        static_if (WIDE) {
+            return uint64(x)
+        } else {
+            return x
+        }
+    }
+
+    [spirv_inline]
+    def row_mir(row : uint) {
+        static_if (TOKROW && WIDE) {
+            return tok_mir_wide(tok[row].mirbase, tok[row].mirhi)
+        } static_elif (TOKROW) {
+            return tok[row].mirbase
+        } else {
+            return mir(0u)
+        }
+    }
 
     def head_elem(is_q, is_v : bool; qb, sb, e : uint) : float => is_q ? q[qb + e] : (is_v ? vst[sb + e] : kst[sb + e])
 
@@ -2593,11 +2663,11 @@ class template KvTq4StoreT : GkTq4Wht {
             }
         } else {
             let nblk = pa.kvd / KQ_B32_ELEMS_U
-            var mir_blk = pa.layerbase + hh * (hs / KQ_B32_ELEMS_U)
+            var mir_blk = mir(pa.layerbase) + mir(hh * (hs / KQ_B32_ELEMS_U))
             static_if (TOKROW) {
-                mir_blk += tok[row].mirbase + kv_ring_row(tok[row].pos, pa.ring) * nblk
+                mir_blk += row_mir(row) + mir(kv_ring_row(tok[row].pos, pa.ring) * nblk)
             } else {
-                mir_blk += kv_ring_row(pa.pos0 + row, pa.ring) * nblk
+                mir_blk += mir(kv_ring_row(pa.pos0 + row, pa.ring) * nblk)
             }
             var e0 = 0u   // every lane walks: the shuffle fold needs a whole subgroup
             while (e0 < hs) {
@@ -2609,7 +2679,7 @@ class template KvTq4StoreT : GkTq4Wht {
                 blk_signed_max(e % KQ_B32_ELEMS_U, mval)
                 let d = tq4_scale(mval)
                 let id = d != 0.0 ? 1.0 / d : 0.0
-                let sc = (mir_blk + blk) * KV_TQ4_BLOCK_HALVES
+                let sc = (mir_blk + mir(blk)) * mir(KV_TQ4_BLOCK_HALVES)
                 let lane = e % KQ_B32_ELEMS_U
                 if (inside && lane == 0u) {
                     if (is_v) {
@@ -2621,7 +2691,7 @@ class template KvTq4StoreT : GkTq4Wht {
                 if (inside && (lane & 1u) == 0u) {
                     let q0 = tq4_code(buf[e] * pa.inv_sqrt_hs, id)
                     let q1 = tq4_code(buf[e + 1u] * pa.inv_sqrt_hs, id)
-                    let at = sc * 2u + 2u + lane / 2u
+                    let at = sc * mir(2u) + mir(2u) + mir(lane / 2u)
                     if (is_v) {
                         vq[at] = int8(q0 | (q1 << 4))
                     } else {
@@ -3526,7 +3596,7 @@ def da_rqk_pick(tq4 : bool; fo : int; hs : int64) : uint {
 }
 
 [ |> template_struct_instance]
-class template DaAttnT {
+class template DaAttnT : MirWideShellT {
     @template_constant KV16 : bool = false   //!< the f16-mirror stamp: a lane's eight halves of a K row load as one 16-byte word
     @template_constant KVQ8 : bool = false   //!< the q8_0-mirror stamp: the mirrors are 34-byte blocks read as words, `kbase` / `vbase` and the token's region in blocks
     @template_constant KVTQ4 : bool = false  //!< the tq4-mirror stamp: 18-byte blocks of 4-bit quants in the rotated basis - the query arrives rotated, the rows leave rotated
@@ -3572,6 +3642,15 @@ class template DaAttnT {
     @workgroup ml : float[16]      //! a head's [running max, running softmax denom, -, -], DA_G quads
     @workgroup arrived : uint[1]   //! the split form: the pieces of this group that finished before this one
 
+    [spirv_inline]
+    def row_mir(row : uint) {
+        static_if (WIDE) {
+            return tok_mir_wide(tok[row].mirbase, tok[row].mirhi)
+        } else {
+            return tok[row].mirbase
+        }
+    }
+
     //! the key row `row`'s cell `c` reads: the cell's own, or on an indexer layer the `c`-th cell of the row's listed blocks
     def cell_key(row, c : uint) : uint {
         static_if (QSA) {
@@ -3585,23 +3664,24 @@ class template DaAttnT {
     def nv4_pair(by : uint) : float2 => float2(nvfp4kv_quant2(by & 15u), nvfp4kv_quant2(by >> 4u)) * 0.5
 
     //! the scores of the chunk of `clen` cells from `c0` into `sc`, through the home's e2m1 product; a `KVNV4M` leaf's
-    [unused_argument(row, c0, clen, kbase, kvh)]
-    def nv4m_scores(row, c0, clen, kbase, kvh : uint) {}
+    [unused_argument(row, c0, clen, kvh)]
+    def nv4m_scores(row, c0, clen, kvh : uint) {}
 
-    //! word `wi` of head `kvh`'s K quants (its elements [8 wi, 8 wi + 8)) in the nvfp4 row at unit `ru`: word `wi % 8` of the
-    //! head's group `wi / 8`
-    def nv4_k_quants(ru, kvh, wi : uint) : uint {
+    //! word `wi` of head `kvh`'s K quants (its elements [8 wi, 8 wi + 8)) in row `row`'s nvfp4 K row at unit `ru` of its
+    //! region: word `wi % 8` of the head's group `wi / 8`
+    def nv4_k_quants(row, ru, kvh, wi : uint) : uint {
         static_if (KVNV4) {
-            return kmir[(((ru + kvh * (pa.hs / KQ_B32_ELEMS_U)) * KV_NVFP4_BLOCK_BYTES) >> 2u) + (wi >> 3u) * 9u + (wi & 7u)]
+            return kmir[(((row_mir(row) + mir(ru + kvh * (pa.hs / KQ_B32_ELEMS_U))) * mir(KV_NVFP4_BLOCK_BYTES)) >> mir(2u)) + mir((wi >> 3u) * 9u + (wi & 7u))]
         } else {
             return 0u
         }
     }
 
-    //! the four scale bytes of 64-element chunk `c` of head `kvh` in the nvfp4 K row at unit `ru`: its group's last word
-    def nv4_k_scales(ru, kvh, c : uint) : uint {
+    //! the four scale bytes of 64-element chunk `c` of head `kvh` in row `row`'s nvfp4 K row at unit `ru` of its region: its
+    //! group's last word
+    def nv4_k_scales(row, ru, kvh, c : uint) : uint {
         static_if (KVNV4) {
-            return kmir[(((ru + kvh * (pa.hs / KQ_B32_ELEMS_U)) * KV_NVFP4_BLOCK_BYTES) >> 2u) + c * 9u + 8u]
+            return kmir[(((row_mir(row) + mir(ru + kvh * (pa.hs / KQ_B32_ELEMS_U))) * mir(KV_NVFP4_BLOCK_BYTES)) >> mir(2u)) + mir(c * 9u + 8u)]
         } else {
             return 0u
         }
@@ -3838,8 +3918,8 @@ class template DaAttnT {
         let live = min(uint(G), pa.kv_mul - (kvslab % nslab) * uint(G))   // a group's last slab may be short
         let hflat0 = row * (pa.kvd / hs * pa.kv_mul) + h0   // the slab's first head in the attention-out and partial planes, whose row stride is the heads' width
         let qb = row * pa.qrow
-        let kbase = pa.kbase + tok[row].mirbase
-        let vbase = pa.vbase + tok[row].mirbase
+        let kbase = mir(pa.kbase) + row_mir(row)
+        let vbase = mir(pa.vbase) + row_mir(row)
         let tid = gl_LocalInvocationID.x
         let wide = hs > 256u
         let qstride = pa.qstride == 0u ? hs : pa.qstride
@@ -3938,25 +4018,25 @@ class template DaAttnT {
         let per = ((cells - cstart + nsplit - 1u) / nsplit + 31u) & ~31u
         var c0 = min(cells, cstart + sp * per)
         let cend = min(cells, cstart + (sp + 1u) * per)
-        let vec = KV16 && (kbase & 7u) == 0u && (vbase & 7u) == 0u && (pa.kvd & 7u) == 0u   // the f16 stamp with every mirror row on a 16-byte word: rows load as words
-        let vb = vbase + kvh * hs + w * 8u
+        let vec = KV16 && (uint(kbase) & 7u) == 0u && (uint(vbase) & 7u) == 0u && (pa.kvd & 7u) == 0u   // the f16 stamp with every mirror row on a 16-byte word: rows load as words
+        let vb = vbase + mir(kvh * hs) + mir(w * 8u)
         while (c0 < cend) {
             let clen = min(256u, cend - c0)
             let mykey = cell_key(row, c0 + min(tid, clen - 1u))
-            let krow = kbase + kv_ring_row(mykey, pa.ring) * pa.kvd + kvh * hs
+            let krow = kbase + mir(kv_ring_row(mykey, pa.ring) * pa.kvd) + mir(kvh * hs)
             var kw : uint4[8]   // nolint:LINT002,LINT019 -- the f32 stamp's static_if leaves the word batches unused; the rule fires in that stamp's compile alone
             var vw : uint4[8]   // nolint:LINT002,LINT019 -- the f32 stamp's static_if leaves the word batches unused; the rule fires in that stamp's compile alone
             static_if (KV16) {
                 if (vec) {
                     for [unroll] (b in range(8)) {
-                        kw[b] = kw4[krow / 8u + min(uint(b), vrow_words - 1u)]   // a head of 64 fills eight words, a wider one takes more batches
-                        vw[b] = vw4[(vb + kv_ring_row(cell_key(row, c0 + min(my_kgroup + uint(b) * kgroups, clen - 1u)), pa.ring) * pa.kvd) / 8u]
+                        kw[b] = kw4[krow / mir(8u) + mir(min(uint(b), vrow_words - 1u))]   // a head of 64 fills eight words, a wider one takes more batches
+                        vw[b] = vw4[(vb + mir(kv_ring_row(cell_key(row, c0 + min(my_kgroup + uint(b) * kgroups, clen - 1u)), pa.ring) * pa.kvd)) / mir(8u)]
                     }
                 }
             }
             let on = tid < clen
             static_if (KVNV4M) {
-                nv4m_scores(row, c0, clen, kbase, kvh)
+                nv4m_scores(row, c0, clen, kvh)
             }
             if (tid < clen) {
                 var pv : float[4]
@@ -3969,7 +4049,7 @@ class template DaAttnT {
                         while (wi < vrow_words) {
                             if (wi != 0u) {
                                 for [unroll] (b in range(8)) {
-                                    kw[b] = kw4[krow / 8u + min(wi + uint(b), vrow_words - 1u)]
+                                    kw[b] = kw4[krow / mir(8u) + mir(min(wi + uint(b), vrow_words - 1u))]
                                 }
                             }
                             for [unroll] (b in range(8)) {
@@ -3985,18 +4065,18 @@ class template DaAttnT {
                     }
                 }
                 static_if (KVNV4 && !KVNV4M) {
-                    let khw = ((kbase + kv_ring_row(mykey, pa.ring) * (pa.kvd / KQ_B32_ELEMS_U) + kvh * (hs / KQ_B32_ELEMS_U)) * KV_NVFP4_BLOCK_BYTES) >> 2u   // the head's run in words: nine a group
+                    let khw = ((kbase + mir(kv_ring_row(mykey, pa.ring) * (pa.kvd / KQ_B32_ELEMS_U)) + mir(kvh * (hs / KQ_B32_ELEMS_U))) * mir(KV_NVFP4_BLOCK_BYTES)) >> mir(2u)   // the head's run in words: nine a group
                     var bi = 0u
                     while (bi < hs / KQ_B32_ELEMS_U) {   // a half of a group: four words of quants, a pair of the scale word's bytes
-                        let gw = khw + (bi >> 1u) * 9u
-                        let sw = kmir[gw + 8u] >> ((bi & 1u) * 16u)
-                        let wq = gw + (bi & 1u) * 4u
+                        let gw = khw + mir((bi >> 1u) * 9u)
+                        let sw = kmir[gw + mir(8u)] >> ((bi & 1u) * 16u)
+                        let wq = gw + mir((bi & 1u) * 4u)
                         var fs : float[8]   // [sub-block * 4 + head]
                         for [unroll] (j in range(8)) {
                             fs[j] = 0.0
                         }
                         for [unroll] (wi in range(4)) {
-                            let word = kmir[wq + uint(wi)]
+                            let word = kmir[wq + mir(uint(wi))]
                             for [unroll] (bk in range(4)) {
                                 let pr = nv4_pair((word >> uint(bk * 8)) & 255u)
                                 let qo = bi * 32u + uint(wi * 8 + bk * 2)
@@ -4014,20 +4094,20 @@ class template DaAttnT {
                     }
                 }
                 static_if (KVQ8 || KVTQ4) {
-                    let kblk = kbase + kv_ring_row(mykey, pa.ring) * (pa.kvd / KQ_B32_ELEMS_U) + kvh * (hs / KQ_B32_ELEMS_U)
+                    let kblk = kbase + mir(kv_ring_row(mykey, pa.ring) * (pa.kvd / KQ_B32_ELEMS_U)) + mir(kvh * (hs / KQ_B32_ELEMS_U))
                     var bi = 0u
                     while (bi < hs / KQ_B32_ELEMS_U) {
-                        let bb = (kblk + bi) * (KVQ8 ? KV_Q8_BLOCK_BYTES : KV_TQ4_BLOCK_BYTES)
-                        let kd = kv_blk_scale(kmir[bb >> 2u], bb)
-                        let wq = (bb + 2u) >> 2u
+                        let bb = (kblk + mir(bi)) * mir(KVQ8 ? KV_Q8_BLOCK_BYTES : KV_TQ4_BLOCK_BYTES)
+                        let kd = kv_blk_scale(kmir[bb >> mir(2u)], uint(bb))
+                        let wq = (bb + mir(2u)) >> mir(2u)
                         var bs : int[4]
                         for [unroll] (j in range(G)) {
                             bs[j] = 0
                         }
                         var lo = kmir[wq]
                         for [unroll] (wi in range(KVQ8 ? 8 : 4)) {
-                            let hi = kmir[wq + uint(wi) + 1u]
-                            let word = kv_skew_word(lo, hi, bb + 2u)
+                            let hi = kmir[wq + mir(uint(wi)) + mir(1u)]
+                            let word = kv_skew_word(lo, hi, uint(bb) + 2u)
                             lo = hi
                             static_if (KVQ8) {
                                 for [unroll] (j in range(G)) {
@@ -4055,7 +4135,7 @@ class template DaAttnT {
                     if (!vec && !KVNV4) {
                         var di = 0u
                         while (di < hs) {
-                            let kv0 = float(kmir[krow + di])   // nolint:PERF020,LINT019 -- KT convert-on-load; a no-op only in the f32 stamp, which fires in the stamping module's compile alone
+                            let kv0 = float(kmir[krow + mir(di)])   // nolint:PERF020,LINT019 -- KT convert-on-load; a no-op only in the f32 stamp, which fires in the stamping module's compile alone
                             for [unroll] (j in range(G)) {
                                 pv[j] = mad(qrow[uint(j) * 512u + di], kv0, pv[j])
                             }
@@ -4121,7 +4201,7 @@ class template DaAttnT {
                     if (vec) {
                         if (jj != my_kgroup) {
                             for [unroll] (b in range(8)) {
-                                vw[b] = vw4[(vb + kv_ring_row(cell_key(row, c0 + min(jj + uint(b) * kgroups, clen - 1u)), pa.ring) * pa.kvd) / 8u]
+                                vw[b] = vw4[(vb + mir(kv_ring_row(cell_key(row, c0 + min(jj + uint(b) * kgroups, clen - 1u)), pa.ring) * pa.kvd)) / mir(8u)]
                             }
                         }
                         for [unroll] (b in range(8)) {
@@ -4150,9 +4230,9 @@ class template DaAttnT {
                     var vsw : uint[8]   // eight keys' scale and quant words, loaded ahead of the sums that read them
                     var vqw : uint[8]
                     for [unroll] (b in range(8)) {
-                        let vgw = (((vbase + kv_ring_row(cell_key(row, c0 + min(jj + uint(b) * kgroups, clen - 1u)), pa.ring) * (pa.kvd / KQ_B32_ELEMS_U) + kvh * (hs / KQ_B32_ELEMS_U)) * KV_NVFP4_BLOCK_BYTES) >> 2u) + (w >> 3u) * 9u
-                        vsw[b] = vmir[vgw + 8u]
-                        vqw[b] = vmir[vgw + (w & 7u)]
+                        let vgw = (((vbase + mir(kv_ring_row(cell_key(row, c0 + min(jj + uint(b) * kgroups, clen - 1u)), pa.ring) * (pa.kvd / KQ_B32_ELEMS_U)) + mir(kvh * (hs / KQ_B32_ELEMS_U))) * mir(KV_NVFP4_BLOCK_BYTES)) >> mir(2u)) + mir((w >> 3u) * 9u)
+                        vsw[b] = vmir[vgw + mir(8u)]
+                        vqw[b] = vmir[vgw + mir(w & 7u)]
                     }
                     for [unroll] (b in range(8)) {
                         let kb = jj + uint(b) * kgroups
@@ -4170,15 +4250,15 @@ class template DaAttnT {
                     }
                 }
                 static_if (KVQ8 || KVTQ4) {
-                    let vbb = (vbase + kv_ring_row(cell_key(row, c0 + jj), pa.ring) * (pa.kvd / KQ_B32_ELEMS_U) + kvh * (hs / KQ_B32_ELEMS_U) + w / 4u) * (KVQ8 ? KV_Q8_BLOCK_BYTES : KV_TQ4_BLOCK_BYTES)
-                    let vd = kv_blk_scale(vmir[vbb >> 2u], vbb)
-                    let vq0 = vbb + 2u + (w & 3u) * (KVQ8 ? 8u : 4u)
-                    let v0 = vmir[vq0 >> 2u]
-                    let v1 = vmir[(vq0 >> 2u) + 1u]
+                    let vbb = (vbase + mir(kv_ring_row(cell_key(row, c0 + jj), pa.ring) * (pa.kvd / KQ_B32_ELEMS_U)) + mir(kvh * (hs / KQ_B32_ELEMS_U)) + mir(w / 4u)) * mir(KVQ8 ? KV_Q8_BLOCK_BYTES : KV_TQ4_BLOCK_BYTES)
+                    let vd = kv_blk_scale(vmir[vbb >> mir(2u)], uint(vbb))
+                    let vq0 = vbb + mir(2u) + mir((w & 3u) * (KVQ8 ? 8u : 4u))
+                    let v0 = vmir[vq0 >> mir(2u)]
+                    let v1 = vmir[(vq0 >> mir(2u)) + mir(1u)]
                     static_if (KVQ8) {
-                        let v2 = vmir[(vq0 >> 2u) + 2u]
-                        let wlo = kv_skew_word(v0, v1, vq0)
-                        let whi = kv_skew_word(v1, v2, vq0)
+                        let v2 = vmir[(vq0 >> mir(2u)) + mir(2u)]
+                        let wlo = kv_skew_word(v0, v1, uint(vq0))
+                        let whi = kv_skew_word(v1, v2, uint(vq0))
                         for [unroll] (j in range(G)) {
                             let sj = sc[uint(j) * 256u + jj] * vd
                             for [unroll] (bk in range(4)) {
@@ -4187,7 +4267,7 @@ class template DaAttnT {
                             }
                         }
                     } else {
-                        let vword = kv_skew_word(v0, v1, vq0)
+                        let vword = kv_skew_word(v0, v1, uint(vq0))
                         for [unroll] (j in range(G)) {
                             let sj = sc[uint(j) * 256u + jj] * vd
                             for [unroll] (bk in range(4)) {
@@ -4199,11 +4279,18 @@ class template DaAttnT {
                     }
                 } else {
                     if (!vec && !KVNV4) {
-                        let vrow = vb + kv_ring_row(cell_key(row, c0 + jj), pa.ring) * pa.kvd
+                        let vrow = vb + mir(kv_ring_row(cell_key(row, c0 + jj), pa.ring) * pa.kvd)
                         for [unroll] (e in range(8)) {
-                            let v = vld(vrow + uint(e))
-                            for [unroll] (j in range(G)) {
-                                acc[j * 8 + e] = mad(sc[uint(j) * 256u + jj], v, acc[j * 8 + e])
+                            static_if (WIDE) {
+                                let v = float(vmir[vrow + uint64(e)])   // nolint:PERF020,LINT019 -- KT convert-on-load; a no-op only in the f32 stamp, which fires in the stamping module's compile alone
+                                for [unroll] (j in range(G)) {
+                                    acc[j * 8 + e] = mad(sc[uint(j) * 256u + jj], v, acc[j * 8 + e])
+                                }
+                            } else {
+                                let v = vld(vrow + uint(e))
+                                for [unroll] (j in range(G)) {
+                                    acc[j * 8 + e] = mad(sc[uint(j) * 256u + jj], v, acc[j * 8 + e])
+                                }
                             }
                         }
                     }
@@ -4303,6 +4390,16 @@ class template DaAttnT {
 [ |> template_struct_instance]
 class template RopeKvStoreT : GkRopeKvStore {
     @ssbo @binding = 8 tok : array<TokMeta>    //! the per-row token block: the row's mirror region base and position
+    @template_constant WIDE : bool = false   //!< a row's region is a 64-bit offset the stamp's own `st_k` / `st_v` add: the base handed them is the row's inside its region
+
+    [spirv_inline]
+    def row_units(row : uint) : uint {
+        static_if (WIDE) {
+            return 0u
+        } else {
+            return tok[row].mirbase
+        }
+    }
 
     [spirv_inline]
     def rope_kv_body {
@@ -4310,7 +4407,7 @@ class template RopeKvStoreT : GkRopeKvStore {
         let np = max(1u, pa.npairs)
         if (gid < np * max(pa.rows, 1u)) {
             let row = gid / np
-            let mir = pa.mirbase + tok[row].mirbase + kv_ring_row(tok[row].pos, pa.ring) * pa.kvd
+            let mir = pa.mirbase + row_units(row) + kv_ring_row(tok[row].pos, pa.ring) * pa.kvd
             rope_kv_pair(row, gid % np, mir, mir)
         }
     }
@@ -4337,11 +4434,21 @@ class template RopeKvStoreBT : GkRopeKvStore {
 [ |> template_struct_instance]
 class template QknRopeKvT : GkQknRopeKv {
     @ssbo @binding = 6 tok : array<TokMeta>    //! the shared per-token block
+    @template_constant WIDE : bool = false   //!< a row's region is a 64-bit offset the stamp's own `st_k` / `st_v` add: the base handed them is the row's inside its region
+
+    [spirv_inline]
+    def row_units(row : uint) : uint {
+        static_if (WIDE) {
+            return 0u
+        } else {
+            return tok[row].mirbase
+        }
+    }
 
     def override mir_base(rowi : uint) : uint2 {
         var mrow = pa.layerbase + kv_ring_row(pa.pos0 + rowi, pa.ring) * pa.kvd
         if (pa.win == 0u) {   // the token rows' block is read on that form alone: a window's rows run past its extent
-            mrow = pa.layerbase + tok[rowi].mirbase + kv_ring_row(tok[rowi].pos, pa.ring) * pa.kvd
+            mrow = pa.layerbase + row_units(rowi) + kv_ring_row(tok[rowi].pos, pa.ring) * pa.kvd
         }
         return uint2(mrow, mrow)
     }
@@ -4904,7 +5011,7 @@ class template FaGatherT {
 
 //! the flash pass over the f16 K/V shadows: one template, HS x KHR
 [ |> template_struct_instance]
-class template FaT {
+class template FaT : MirWideShellT {
     @ssbo @binding = 0 qpanel : array<float>     //! the prepped/roped window q rows (window-local)
     @ssbo @binding = 1 kh : array<float16>       //! f16 K shadow at absolute positions
     @ssbo @binding = 2 vh : array<float16>       //! f16 V shadow at absolute positions
@@ -4936,6 +5043,36 @@ class template FaT {
     @workgroup @template_gate = KHR fp : uint[int(FP_WORDS)]      //! P as f16 pairs, 16 x 64: 32 + FPAD words a row
     @workgroup @template_gate = "KHR&!PVHALF" fpv : uint[int(QPV_WORDS)]   //! the step's P x V as f16 pairs, 16 x HS: HS / 2 + FPAD words a row
     @workgroup @template_gate = "KHR&PVHALF" fpvh : uint[2048]  //! ... the 512 head's twin's: one half of the head a pass, HS / 4 words a row
+
+    //! a `WIDE` stamp's rows' region: the token block's, and none where a fixed-count dispatch's push carries the base whole
+    [spirv_inline]
+    def far_region() {
+        static_if (WIDE) {
+            return pa.fixcnt != 0u ? 0ul : tok_mir_wide(tok[0].mirbase, tok[0].mirhi)
+        } else {
+            return 0u
+        }
+    }
+
+    //! the K mirror's element base, a DEC stamp's past the rows' `region`
+    [spirv_inline]
+    def k_base(region : uint) {
+        static_if (WIDE) {
+            return uint64(pa.kvbase) + far_region()
+        } else {
+            return DEC ? pa.kvbase + region : pa.kvbase
+        }
+    }
+
+    //! ... and the V mirror's
+    [spirv_inline]
+    def v_base(region : uint) {
+        static_if (WIDE) {
+            return uint64(pa.vbase) + far_region()
+        } else {
+            return DEC ? pa.vbase + region : pa.kvbase
+        }
+    }
 
     //! the KHR arm's running max seed: the head's sink logit on the sink stamps (the phantom key), the floor elsewhere
     def seed_m(h : uint) : float {
@@ -5018,8 +5155,8 @@ class template FaT {
             let qbase = pa.w0 + q0
             let kend = DEC ? djend : (CAUSAL ? pa.w0 + min(q0 + 16u, pa.rows) : kvlen)
             var j = DEC ? dj0 : ((pa.window != 0u && qbase > pa.window) ? ((qbase - pa.window) / 64u) * 64u : 0u)
-            let kb0 = DEC ? pa.kvbase + dbase : pa.kvbase   // the K mirror's element base
-            let vb0 = DEC ? pa.vbase + dbase : pa.kvbase    // ... and the V mirror's
+            let kb0 = k_base(dbase)
+            let vb0 = v_base(dbase)
             var qsa_seen_blocks = 0u   // nolint:LINT010,LINT019 — the stamps with no indexer mask keep the zero
             var qsa_mask_word0 = 0u   // nolint:LINT010,LINT019 — as above
             static_if (QSA) {
@@ -5038,7 +5175,7 @@ class template FaT {
                         var qa : coopmatA_f16_16x16
                         coopmatLoad(qa, fq, int(d / 2u), int(hw + FPAD), 0)
                         var kb : coopmatB_f16_16x16
-                        coopmatLoad(kb, kh, kb0 + kv_ring_row(krow, pa.ring) * pa.kvd + kvh * HS + d, int(pa.kvd), 1)
+                        coopmatLoad(kb, kh, kb0 + mir(kv_ring_row(krow, pa.ring)) * mir(pa.kvd) + mir(kvh * HS) + mir(d), int(pa.kvd), 1)
                         s = coopmatMulAdd(qa, kb, s)
                         d += 16u
                     }
@@ -5125,7 +5262,7 @@ class template FaT {
                                 coopmatLoad(pf, fp, int(hk / 2u), int(32u + FPAD), 0)
                                 for [unroll_full] (f in range(int(HS / 128u))) {
                                     var vb : coopmatB_f16_16x16
-                                    coopmatLoad(vb, vh, vb0 + kv_ring_row(j + hk, pa.ring) * pa.kvd + kvh * HS + half0 + hcol0 + uint(f) * 16u, int(pa.kvd), 0)
+                                    coopmatLoad(vb, vh, vb0 + mir(kv_ring_row(j + hk, pa.ring)) * mir(pa.kvd) + mir(kvh * HS) + mir(half0) + mir(hcol0) + mir(uint(f) * 16u), int(pa.kvd), 0)
                                     hacc[f] = coopmatMulAdd(pf, vb, hacc[f])
                                 }
                             }
@@ -5156,7 +5293,7 @@ class template FaT {
                             coopmatLoad(pf, fp, int(kc / 2u), int(32u + FPAD), 0)
                             for [unroll_full] (f in range(int(HS / 64u))) {
                                 var vb : coopmatB_f16_16x16
-                                coopmatLoad(vb, vh, vb0 + kv_ring_row(j + kc, pa.ring) * pa.kvd + kvh * HS + sg_col0 + uint(f) * 16u, int(pa.kvd), 0)
+                                coopmatLoad(vb, vh, vb0 + mir(kv_ring_row(j + kc, pa.ring)) * mir(pa.kvd) + mir(kvh * HS) + mir(sg_col0) + mir(uint(f) * 16u), int(pa.kvd), 0)
                                 acc[f] = coopmatMulAdd(pf, vb, acc[f])
                             }
                         }
@@ -10002,13 +10139,27 @@ class template QsaProjT : GkWgReduce {
     }
 }
 
+//! a token-step row's region in the indexer's key rows (`treg`), off the 64-bit mirror offset its token block holds; 0 where
+//! the dispatch's rows are one region's
+def qsa_row_region_wide(tok : array<uint>; pa : GkQsaArgs; row : uint) : uint =>
+    pa.treg != 0u ? uint(tok_mir_wide(tok[row * QSA_TOK_WORDS + TOK_WORD_MIRBASE], tok[row * QSA_TOK_WORDS + TOK_WORD_MIRHI]) / uint64(pa.mir_units)) : 0u
+
 //! the rows' raw keys into the region's rows at the rows' positions, through a half float: an element an invocation
 [ |> template_struct_instance]
-class template QsaStoreT {
+class template QsaStoreT : MirWideShellT {
     @ssbo @binding = 0 @role = "read" y : array<float>         //! the projected rows: a row's key leads it
     @ssbo @binding = 1 @role = "read" tok : array<uint>        //! the token block as words
     @ssbo @binding = 2 @role = "write" raw : array<float16>    //! the raw-key rows
     @kargs pa : GkQsaArgs
+
+    [spirv_inline]
+    def row_region(row : uint) : uint {
+        static_if (WIDE) {
+            return qsa_row_region_wide(tok, pa, row)
+        } else {
+            return pa.treg != 0u ? tok[row * QSA_TOK_WORDS + TOK_WORD_MIRBASE] / pa.mir_units : 0u
+        }
+    }
 
     def qsa_store_body {
         let e = gl_GlobalInvocationID.x
@@ -10016,7 +10167,7 @@ class template QsaStoreT {
         if (row < pa.rows) {
             let d = e - row * pa.hs
             let pos = pa.wtok != 0u ? tok[row * QSA_TOK_WORDS] : pa.pos0 + row
-            raw[pa.rbase + (pa.treg != 0u ? tok[row * QSA_TOK_WORDS + 3u] / pa.mir_units : 0u) * pa.rstride + pos * pa.hs + d] = float16(y[row * pa.prow + d])
+            raw[mir(pa.rbase) + mir(row_region(row)) * mir(pa.rstride) + mir(pos * pa.hs) + mir(d)] = float16(y[row * pa.prow + d])
         }
     }
 }
@@ -10034,6 +10185,25 @@ class template QsaPoolT : GkWgReduce {
     @ssbo @binding = 5 @role = "write" @template_gate = F8 pool8 : array<uint8>   //! under `F8` the pooled-key rows as bytes, an element a byte
     @kargs pa : GkQsaArgs
     @workgroup kv : float[128]   //! the normed key, for the rotation to pair its dims
+    @template_constant WIDE : bool = false   //!< the key rows' index is 64 bits, a row's region off its token block's two mirror words: a plane past 2^32 elements stays in reach
+
+    [spirv_inline]
+    def mir(x : uint) {
+        static_if (WIDE) {
+            return uint64(x)
+        } else {
+            return x
+        }
+    }
+
+    [spirv_inline]
+    def row_region(row : uint) : uint {
+        static_if (WIDE) {
+            return qsa_row_region_wide(tok, pa, row)
+        } else {
+            return pa.treg != 0u ? tok[row * QSA_TOK_WORDS + TOK_WORD_MIRBASE] / pa.mir_units : 0u
+        }
+    }
 
     //! the FP8 E4M3 byte nearest `v`, saturated: a home's own convert (`F8` stamps)
     def pool_code(v : float) : uint => 0u
@@ -10049,7 +10219,7 @@ class template QsaPoolT : GkWgReduce {
         var m = 0.0
         var c = 0u
         while (c < members) {
-            m += float(raw[pa.rbase + (pa.treg != 0u ? tok[row * QSA_TOK_WORDS + 3u] / pa.mir_units : 0u) * pa.rstride + (p0 + c) * pa.hs + tid])
+            m += float(raw[mir(pa.rbase) + mir(row_region(row)) * mir(pa.rstride) + mir((p0 + c) * pa.hs) + mir(tid)])
             c++
         }
         m = m * (1.0 / float(pa.ratio))
@@ -10070,7 +10240,7 @@ class template QsaPoolT : GkWgReduce {
                 let v1 = kv[j + pa.half]
                 o = lo ? v0 * cs - v1 * sn : v0 * sn + v1 * cs
             }
-            let at = pa.pbase + (pa.treg != 0u ? tok[row * QSA_TOK_WORDS + 3u] / pa.mir_units : 0u) * pa.pstride + b * pa.hs + tid
+            let at = mir(pa.pbase) + mir(row_region(row)) * mir(pa.pstride) + mir(b * pa.hs) + mir(tid)
             static_if (F8) {
                 let code = pool_code(o)
                 pool8[at] = uint8(code)
@@ -10128,13 +10298,22 @@ class template QsaQueryT : GkWgReduce {
 //! a row's score of every block it sees whole: the heads' rectified dot products with the block's pooled key, summed and
 //! scaled; a block the row does not see scores under every seen one - a (row, block) an invocation
 [ |> template_struct_instance]
-class template QsaScoreT {
+class template QsaScoreT : MirWideShellT {
     @template_constant DOTS : bool = false   //!< the heads' dot products arrive computed, a matrix tile's rows [rows x nh x cap] in `y`: the body rectifies, sums and scales them
     @ssbo @binding = 0 @role = "read" y : array<float>          //! the projected rows: the roped query heads; under `DOTS` the heads' products
     @ssbo @binding = 1 @role = "read" tok : array<uint>         //! the token block as words
     @ssbo @binding = 2 @role = "read" @template_gate = "!DOTS" pool : array<float16>     //! the pooled-key rows
     @ssbo @binding = 3 @role = "write" score : array<float>     //! the scores [rows x cap]
     @kargs pa : GkQsaArgs
+
+    [spirv_inline]
+    def row_region(row : uint) : uint {
+        static_if (WIDE) {
+            return qsa_row_region_wide(tok, pa, row)
+        } else {
+            return pa.treg != 0u ? tok[row * QSA_TOK_WORDS + TOK_WORD_MIRBASE] / pa.mir_units : 0u
+        }
+    }
 
     def qsa_score_body {
         let e = gl_GlobalInvocationID.x
@@ -10153,13 +10332,13 @@ class template QsaScoreT {
                     }
                 } else {
                     let qb = (pa.row0 + row) * pa.prow + pa.hs
-                    let kb = pa.pbase + (pa.treg != 0u ? tok[row * QSA_TOK_WORDS + 3u] / pa.mir_units : 0u) * pa.pstride + b * pa.hs
+                    let kb = mir(pa.pbase) + mir(row_region(row)) * mir(pa.pstride) + mir(b * pa.hs)
                     var hh = 0u
                     while (hh < pa.nh) {
                         var acc = 0.0
                         var d = 0u
                         while (d < pa.hs) {
-                            acc = mad(y[qb + hh * pa.hs + d], float(pool[kb + d]), acc)
+                            acc = mad(y[qb + hh * pa.hs + d], float(pool[kb + mir(d)]), acc)
                             d++
                         }
                         s += max(acc, 0.0)

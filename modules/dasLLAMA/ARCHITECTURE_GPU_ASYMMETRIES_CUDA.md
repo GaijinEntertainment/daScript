@@ -4,7 +4,7 @@ Companion to `ARCHITECTURE_GPU_ASYMMETRIES.md`; a section is cited by its anchor
 carries the entries of the closed asymmetry list that are the CUDA home's alone - the int8 MMQ
 prefill, the MXFP4 expert pieces on the FP4 tensor rung, the nv4 nibble decode, the MMQ pin and the N-row form knees, the nvfp4 K/V cache's e2m1 product
 (`#cuda-asymmetries`) - and the home's own cm2 column pick (`#cuda-cm2-column`), its tower chains' graphs
-(`#cuda-chain-graphs`), its shared-memory carveout (`#cuda-carveout`), the rows tensor leaf (`#cuda-rows-leaf`) and its block drafter's round (`#cuda-dflash-pass`). The list's rule and the Metal and Vulkan entries stay in
+(`#cuda-chain-graphs`), its shared-memory carveout (`#cuda-carveout`) and its block drafter's round (`#cuda-dflash-pass`); the rows tensor leaf is `ARCHITECTURE_GPU_ASYMMETRIES_CUDA_ROWS.md#cuda-rows-leaf`. The list's rule and the Metal and Vulkan entries stay in
 `ARCHITECTURE_GPU_ASYMMETRIES.md#gpu-asymmetries`.
 
 ### The CUDA home's asymmetries {#cuda-asymmetries}
@@ -117,7 +117,8 @@ prefill, the MXFP4 expert pieces on the FP4 tensor rung, the nv4 nibble decode, 
   loads to a CPU reference in `tests/cuda/test_cuda_oracle.das`.
 - **`set_cuda_mmq_pin` and the N-row step's form knees are CUDA-only setters.** The pin holds the MMQ knob's answer ahead
   of a load, so one process can hold a carrier to the leaves and then to the tiles (the resident cells' knob-off control,
-  the W4A4 instrument); `set_cuda_rows_mma_min` sets the rows from which a site takes the rows leaf (`#cuda-rows-leaf`),
+  the W4A4 instrument); `set_cuda_rows_mma_min` sets the rows from which a site takes the rows leaf (`ARCHITECTURE_GPU_ASYMMETRIES_CUDA_ROWS.md#cuda-rows-leaf`),
+  `set_cuda_rows_mma_cols32` whether a site past sixteen rows takes the leaf's thirty-two-column tiles or a pass every sixteen columns,
   `set_cuda_moe_fp4_rows` / `set_cuda_moe_tile_rows` those from which an N-row routed site takes the FP4 expert chain or the f16
   tiles, each dropping the captured graphs. The Vulkan window's form follows its coopmat mode and its N-row command has no
   rows leaf or routed tile form; Metal has one window form and its row levers (`ARCHITECTURE_GPU_ASYMMETRIES.md#gpu-asymmetries`).
@@ -214,29 +215,6 @@ bit-identical. The f16 tile accumulates in f32, the reference lane's sum, where 
 card runs an f32-accumulate tensor product well under the f16-accumulate rate (the same m tile at 1500 x 1280 -> 5120: 34
 TFLOP/s against 55 with an f16 accumulator), so at whisper's 1500 rows the f16 lane's GEMMs trail the q8 lane's by that rate
 rather than by a tile.
-
-### Five to sixteen token rows take the rows tensor leaf {#cuda-rows-leaf}
-
-**A dense site at five to sixteen token rows runs one weight pass on the tensor cores, its time flat in the row count.** The leaf (`RowsMmaT`,
-`dasllama_cuda_classes_rows`) gives a block of eight warps sixteen weight rows, the warps splitting the rows' K; a 32-block is the int8
-product m16n8k32 twice - sixteen rows by sixteen token rows - its weight fragment filled from the lane's own plane words and its activation
-fragment one 16-byte load off the feed. The quant plane binds as 16-byte words, a lane loading its one word at the element's address: an arena
-past 2^32 words stays in reach. The feed holds the sixteen rows' quants in the product's lane order with their scales and block sums: the
-requant that made the rows writes it in the same launch (`GkQ8BlockStore`'s `OUT_FEED` stamps), and a site whose rows another launch followed
-re-lays them (`RowsMmaRelayT`; `crd_feed_stands` tracks which rows the feed holds). `crd_rows_mma_takes` admits a plane of a leaf format -
-Q8_0 and the superblock formats of sixteen nibble bytes a 32-block: Q4_K, Q5_K, Q6_K, NVFP4, Q4_0, IQ4_NL, IQ4_XS, IQ3_S4
-(`cud_rows_mma_stamped`, `kq_tile_stamp`'s `rows` family) - at the knee's rows and up, whole units wide past the floor (1024 for Q8_0, 2048
-for a superblock format), sixteen regions at the most, inside the feed's width; every other site takes the N-column GEMV
-(`ARCHITECTURE_GPU_SHARED_GEMM.md#ncol-load-waves`), which is the faster form to four rows. A format is its hooks alone: the lane's two words
-of a block through the word decode its GEMV reads (`nib_word`, `k5_word`, `k6_word`, a codebook's word map), and the block's scales. Q3_K,
-Q2_K, the grid formats (a codebook plane the leaf does not bind) and the per-32 formats have no leaf. The walk loads a plane word once: a
-turn's four blocks are two pairs of neighbours, and the words a pair shares - a K format's d | dmin, sc and mn, Q6_K's sub-scale word, d and
-qh words, NVFP4's scale word, an f16-d format's d word, IQ4_XS's two scale words, the pair's feed scale - load once a pair
-(`w_pair_raw`), a second load of one being a second wait on its plane's stream. An offset format keeps its nibbles unsigned and takes the
-offset as a min term against the feed's block sums (Q4_0's 8 d). The
-Q8_0 member has a second stamp for a plane of wide rows that waits on memory (`enc_q8_rows_mma`: 4096 wide and 16 MB at the least): a turn's
-four block scales in one load, a row's lane t taking block t's and shuffles handing them around the row. That form loses on the superblock
-formats and on a 2B model's Q8_0 planes, narrow or small, whose turn is not waiting on memory (the RTX PRO 4500).
 
 ### The block drafter's round on the CUDA home keeps its accept on the host {#cuda-dflash-pass}
 

@@ -288,6 +288,11 @@ build without it - the doc lane - fails to compile the engine module.
 **Every diff under this folder applies `REVIEW_FOLLOWUP.md` (beside this file) too.** Its rules bind a diff
 that fixes a problem, renames code, adds a rule or times a kernel form, whatever files the diff touches.
 
+**A diff that adds or changes code under this folder never lets a 32-bit index, offset, count, size or
+address limit what that code reaches - a context, a stream count, a plane, a buffer or a file past 2^32
+elements or bytes - compute the value in 64 bits instead.** A value that fits 32 bits at every size the
+model, the file format and the device allow is not a limit.
+
 **A diff never adds a confirm outside `harness/` - put it in `harness/`.** A confirm is an
 end-to-end A/B: a spawned child serves a real model file, runs two implementations the engine could
 ship, and picks the faster.

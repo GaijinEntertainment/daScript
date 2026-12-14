@@ -294,13 +294,6 @@ four; the margin is not kept.
 on real prompts, and a fed id that misses the pick runs a step twice; the chain ships off.
 **Where it lost:** the CUDA home, Qwen3.5-0.8B Q8_0 one-row decode on real prompts - about 5% slower.
 
-## A token command of 32 rows
-
-**Code:** `RDEC_NROW_MAX` in `dasllama/dasllama_gpu_tier.das`.
-**Idea:** widen the token command and its per-row planes from 16 rows to 32.
-**Lost because:** a 32-row command totals what two 16-row commands do, so the wider planes buy nothing.
-**Where it lost:** the CUDA home, tg128 at 32 streams - level with two 16-row commands, within about 2%.
-
 ## Other forms of the token step's indexer scores
 
 **Code:** `QsaScoreHeadsCuT` and `QsaScoreMmaCuT` in `dasllama/dasllama_cuda_classes.das`,
@@ -377,6 +370,18 @@ side by side and sum the columns by subgroup shuffles with no barrier between th
 shuffle form a subgroup's loads spread over sixteen rows a step in place of two.
 **Where it lost:** the CUDA home, RTX PRO 6000 and RTX 5060 Ti, a half state of 32 heads of 128 - the second read about
 5% slower, the shuffle form about 20% on the larger card and 10% on the smaller.
+
+## One tensor product a product in the chunked recurrent scan
+
+**Code:** `DnScanChunkCuT` in `dasllama/dasllama_cuda_classes.das` (the `a1 b0`, `a0 b1`, `a0 b0` products of every
+site, over `split_pair`'s halves and the halves of their residues).
+**Idea:** keep the halves' product alone, one tensor product a product where the scan runs three - a delta rule computed in one half-width product a site.
+**Lost because:** the products are not what the scan waits on, and the residues are what keeps the state a float's:
+the scan's launch moved 12%, a prompt add 1%, and the rows moved further than the model's own tolerances.
+**Where it lost:** RTX PRO 6000, Qwen4-35B NVFP4, an add of 3,800 tokens behind 39,500 - `dn_scan_chunk_pre_st16` 646
+us a layer to 567, the add 206.1 ms to 203.7; a 50,000-token prompt and sixteen fed steps against the three-product
+rows - a logit off by 1.4 to 4.5 a row, where a step's rows sit 8 to 22 apart, and the argmax changed on two of the
+seventeen rows.
 
 # Metal
 

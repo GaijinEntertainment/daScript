@@ -97,8 +97,9 @@ tile's planes - and takes the masked stamp.
 
 **A token step's kernel that memory does not bind is bound by its longest thread, so the CUDA home gives such a kernel
 the threads the card holds at once, each a short chain.** The times here are an RTX PRO 6000's (188 SMs) on the
-Qwen4-35B's sixteen-row step. A step of nine to sixteen rows runs a routed layer's router and
-its indexer projection on `TokRouterCuT`: a workgroup a weight row, a thread one word pair of the row against every token
+Qwen4-35B's sixteen-row step. A step of nine rows or more runs a routed layer's router and
+its indexer projection on `TokRouterCuT`, a launch every sixteen rows (`tok_router_rows_enc`: a tile's token rows and
+logits bound at its first row): a workgroup a weight row, a thread one word pair of the row against every token
 row, the column sums in registers. The router GEMV every home stamps (`GkRouterGemv`) is a workgroup of 256 a row, a
 thread walking four words a column at a time, eight columns a launch: 256 rows keep a tenth of a 188-SM card's warps
 busy, and the launch takes as long alone on the card as beside other work. The block is 512 threads a row where the rows
@@ -109,7 +110,15 @@ there, and the reverse alone on the card (17.2 against 11.7), so a lab that time
 block size. The indexer's pooled keys are FP8 E4M3, a plain cast
 of the normed key (`QsaPoolT` under `F8`; the halves beside them hold the bytes' values, for a prompt window's tile),
 and the token step scores them on the f16 product (`QsaScoreMmaCuT`): a warp takes sixteen of a row's blocks against
-the row's query heads, a lane's key words a hardware convert a pair of bytes (`cvt_e4m3x2_f16x2`). The scalar stamps
+the row's query heads, a lane's key words a hardware convert a pair of bytes (`cvt_e4m3x2_f16x2`). A prompt window
+scores a chunk of its rows on the same product with the keys read once (`QsaScoreRowsCuT`): a warp holds its sixteen
+blocks' key words in its registers and takes the chunk's rows a fragment's sixteen columns at a time, a seen block's
+score the token step's bit for bit. The rows' query heads reach it in fragment order (`QsaQueryFragCuT`, once a window
+segment): a lane's four words of a k step are one load and the warp's thirty-two sit in a row, where heads read as
+(row, head) vectors are four loads a lane over sixteen vectors - six tenths of the kernel with the products free, on an RTX PRO 6000
+Blackwell (188 SMs), the card of this section's figures. A
+workgroup is 128 threads: seven fit an SM where three of 256 do. The matrix tile over the halves (`DASLLAMA_CUDA_ALT`'s bit 33 cleared) reads the
+keys again every tile of rows and moves the heads' products through a plane four scores wide. The scalar stamps
 (`QsaScoreHeadsCuT`, a query head a lane) spend a convert and a multiply-add an element a head, and that instruction
 count, not the keys' bytes, is their time: FP8 keys under a scalar stamp score no faster than halves. A row's score
 launch covers the blocks its context reaches, not its score plane's row, and a workgroup past what its row sees writes
@@ -124,7 +133,20 @@ pick list too (`QsaListT`'s, word for word: a thread's kept blocks land past the
 no list kernel launches between the selection and the attention - a launch on this path costs its floor, two to three
 microseconds, whatever it computes. The 256-thread stamps
 (`QsaSelectT`: a bit a pass, two bits a pass under `PAIRS`, the histogram under `HIST`) serve a prompt window's rows,
-and every stamp writes their masks bit for bit. A step of several rows runs a superblock format's picked gate, up and activation in the fused launch
+and every stamp writes their masks bit for bit. The one workgroup a row holds a thread's scores in registers up to
+8,192 seen blocks; past them a thread re-reads its share of the plane every pass, on one SM - 1.3 ms a row at the
+270,336 blocks a row sees at a 1,048,576 context, seven tenths of that step. A context that reaches past 8,192 blocks
+takes the selection in parts (`QsaSelectPartsCuT`, `cud_qsa_select_parts_enc`; `DASLLAMA_CUDA_ALT`'s bit 32 cleared
+keeps the one workgroup): a workgroup every 8,192 blocks, a thread its eight scores in registers, a row's parts on as
+many SMs, in launches that meet in a row's scratch words - a part's largest score; the histogram under the row's
+largest; the bar's bin, found by every part alike, the part's scores of that bin, its count of the scores over it and
+its mask bytes with the blocks over the bin set; the bar by rank among the bin's scores, every part's scores at the bar
+and above it and the bin's kept blocks set in the mask, one workgroup a row (a bin past sixty-four, a row of ties,
+takes a bit a pass over the whole row there). Those four leave the masks; a token step's rows take a fifth for their
+pick lists, the list's places counted over the parts ahead of a part. A launch reads a thread's eight scores as two
+words: read a score at a time, a warp's load crosses sixteen lines eight times. The masks and lists are the one
+workgroup's bit for bit. A prompt window's rows past 8,192 blocks select through the first four, a chunk of rows at a
+time, where the window keeps pick lists: its list kernel reads the masks. A step of several rows runs a superblock format's picked gate, up and activation in the fused launch
 (`ARCHITECTURE_GPU_SHARED_GEMM.md#moe-gate-up-fused`): the stamp reads a slot's feed off its region record, so every
 row's slots ride it. The indexer attention's key split follows the step's rows (`crd_attn_step_nsplit`): the split raced over one row gives a
 sixteen-row step 1,024 workgroups where the stamp's registers leave 376 on a 188-SM card at once, three waves of

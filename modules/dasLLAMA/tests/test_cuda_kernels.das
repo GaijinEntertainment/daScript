@@ -18,7 +18,10 @@ options stack = 524288
 // capability 120 (`FP4_RUNG_SM`), which compiles no kernel for such a text; and the deltanet
 // family's chunked form where its stamp does not compile (the compile gate reds that); the n-gram
 // gather's table past 4 GiB where the card has no table's bytes free past a GiB, or refuses the
-// block. The leak gate never skips.
+// block; the indexer's selection in parts where `DASLLAMA_CUDA_ALT` has bit 32 clear
+// (`CUD_ALT_QSA_SELECT_PARTS`: the driver keeps one workgroup a row) or its five stamps do not load;
+// and a far cell - a mirror or a key plane whose rows sit past 4 GiB or 2^32 elements - where the
+// card has no room for its plane beside 512 MiB (`far_plane`). The leak gate never skips.
 
 require dastest/testing_boost public
 require math
@@ -99,6 +102,8 @@ def q8_gemv_run(t : T?; nreg, d, nb : int) {
     delete rec
     delete f
 }
+
+let private NAN_HALVES_FILL = 0x7Eu8   //! a fill byte two of which make a half that is a NaN
 
 //! why a stamp of the FP4 tensor rung is absent: the rung, on a card the home arms below it; `absent` on any other
 def private fp4_stamp_skip(absent : string) : string {
@@ -1447,6 +1452,81 @@ def private rows_mma_case(t : T?; var s : void?; fmt : KqFmt; n, d, nc : int; nr
     }
 }
 
+//! One format's rows tensor leaf past sixteen token rows: `nc` rows of `n` over two regions of `d` weight rows, the rows
+//! requantized on the device in one launch that writes every feed set beside them and held to the CPU oracle, then the leaf in tiles of sixteen columns
+//! and in tiles of thirty-two (`cud_rows_mma_tiles_enc`), each over feed sets its own re-lay wrote, and once more off the
+//! requant's sets. Both forms' rows are the N-column GEMV's over the same planes within the approx bar - the GEMV's the CPU
+//! oracle's - a row one column off outside it; the two forms' rows are equal bit for bit, a column's sum taking the same
+//! products in the same order in either, and so are the rows read off the requant's sets
+def private rows_mma_wide_case(t : T?; var s : void?; fmt : KqFmt; n, d, nc : int) {
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        let q8 = fmt == KqFmt.q8
+        let nreg = 2
+        verify(cud_rows_mma_ensure32(int(fmt)) && (q8 ? ensure_cls_dn_rq_feed() : ensure_cls_q8k_rq_feed()) && cud_gemv_ensure(int(fmt)),
+            "a leaf format's stamps must compile on a device that compiled the Q8_0 leaf")
+        let xunit = q8 ? 32 : 256
+        let wunits = n / xunit
+        var inscope wp <- leaf_weight_planes(fmt, n, nreg * d, 77777u)
+        var inscope regs <- [for (i in range(nreg * 2)); (i & 1) == 0 ? uint((i / 2) * d * wunits) : 0u]
+        var inscope xf <- row_fill(nc * n, 29, 0, 0.004, 1.9, 977)
+        let tag = "the rows leaf past sixteen rows, {fmt} at {nc} rows of {n} over {nreg} x {d} weight rows"
+        let dwq = buf_upload(wp.wq, s)
+        let dws = buf_upload(wp.ws, s)
+        let dregs = buf_upload(regs, s)
+        let dxf = buf_upload(xf, s)
+        let dxq = buf_fill(nc * n / 4, I8_SENTINEL_BITS, s)
+        let dxs = buf_fill(nc * n / xunit, NAN_SENTINEL, s)
+        let sets = int(rows_mma_feed_sets(int64(nc)))
+        let fb = rows_mma_feed_set_bytes(int64(n))
+        let rows = nreg * d
+        var feeds : uint64[3][3]   // the re-lay's sets under the sixteen-column tiles, under the thirty-two-column ones, and the requant's own
+        var ys : uint64[3]
+        for (k in range(3)) {
+            feeds[k][0] = buf_fill(sets * int(fb.q) / 4, I8_SENTINEL_BITS, s)
+            feeds[k][1] = buf_fill(sets * int(fb.s) / 4, NAN_SENTINEL, s)
+            feeds[k][2] = buf_fill(sets * int(fb.m) / 4, NAN_SENTINEL, s)
+            ys[k] = buf_fill(nc * rows, Y_SENTINEL, s)
+        }
+        var pcq = RqArgs(inbase = 0u, nblk = uint(nc * n / xunit), lo = 0.0, hi = 0.0, feed_units = uint(n / xunit))
+        let made = fixed_array(dxf, dxq, dxs, feeds[2][0], feeds[2][1], feeds[2][2])   // the rows' quants and every feed set of them, one launch
+        if (q8) {
+            enc_cls_dn_rq_feed(s, made, pcq, rq_wgs(false, int64(nc * n)))
+        } else {
+            enc_cls_q8k_rq_feed(s, made, pcq, rq_wgs(true, int64(nc * n)))
+        }
+        let y_gemv = buf_fill(nc * rows, Y_SENTINEL, s)
+        var pc = GemvArgs(n = uint(n), d = uint(d), nreg = uint(nreg), ybase = 0u, ncols = uint(nc), ystride = uint(rows))
+        cud_gemv_enc(int(fmt), s, fixed_array(dwq, dws, dregs, dxq, dxs, y_gemv), pc, int64(rows))
+        for (k in range(2)) {
+            cud_rows_mma_tiles_enc(int(fmt), s, dwq, dws, dregs, dxq, dxs, ys[k], feeds[k], pc, true, k == 1)
+        }
+        cud_rows_mma_tiles_enc(int(fmt), s, dwq, dws, dregs, dxq, dxs, ys[2], feeds[2], pc, false, true)   // off the sets the requant wrote: no re-lay
+        t |> success(cud_sync(), "{tag}: the launches complete ({cuda_last_error()})")
+        t |> equal(int(pc.ncols), nc, "{tag}: the tiles leave the site's row count as they found it")
+        var inscope yg <- buf_download(y_gemv, nc * rows, type<float>)
+        var inscope y16 <- buf_download(ys[0], nc * rows, type<float>)
+        var inscope y32 <- buf_download(ys[1], nc * rows, type<float>)
+        var inscope ymade <- buf_download(ys[2], nc * rows, type<float>)
+        var inscope xq_h <- buf_download(dxq, nc * n / 4, type<uint>)
+        var inscope xs_h <- buf_download(dxs, nc * n / xunit, type<float>)
+        float_requant_held(t, "{tag}: the requant's rows", xf, xq_h, xs_h, !q8)
+        var inscope y_ref <- gemv_n_oracle(fmt, wp.wq, wp.ws, xq_h, xs_h, regs, n, d, nreg, nc)
+        check_rows(t, "{tag}: the N-column GEMV's rows against the CPU oracle", yg, y_ref, oracle_bar(fmt), rows)
+        check_rows(t, "{tag}: the sixteen-column tiles' rows against the N-column GEMV's", y16, yg, BAR_APPROX_CTRL, rows)
+        check_rows(t, "{tag}: the thirty-two-column tiles' rows against the N-column GEMV's", y32, yg, BAR_APPROX_CTRL, rows)
+        check_exact(t, "{tag}: the thirty-two-column tiles' rows against the sixteen-column tiles', bit for bit", y32, y16)
+        check_exact(t, "{tag}: the leaf off the feed sets the requant wrote beside its rows against the re-lay's rows, bit for bit", ymade, y32)
+        var inscope shifted <- [for (i in range(nc * rows)); yg[(i + rows) % (nc * rows)]]
+        check_exceeds(t, "{tag}: the thirty-two-column rows against the GEMV's one token row off (the control)", y32, shifted, BAR_APPROX)
+        for (b in [dwq, dws, dregs, dxf, dxq, dxs, y_gemv, ys[0], ys[1], ys[2]]) {
+            cuda_mem_free(b)
+        }
+        for (k in range(3)) {
+            cuda_mem_free(feeds[k])
+        }
+    }
+}
+
 //! the gate / up act's feed-writing requant at `nc` token rows of `n` - into Q8_K superblocks, or under `q8` into Q8_0 blocks:
 //! its rows the plain act requant's word for word and the CPU oracle's, its feed the re-lay's over those rows word for word
 def private act_feed_case(t : T?; var s : void?; n, nc : int; q8 : bool = false) {
@@ -1608,7 +1688,7 @@ def test_cud_gemv_n_cols(t0 : T?) {
     }
 }
 
-[test(description = "The rows tensor leaf of every format it stamps (nine: Q8_0, Q4_K, Q5_K, Q6_K, NVFP4, Q4_0, IQ4_NL, IQ4_XS, IQ3_S4) reads the N-column GEMV's rows within 2e-3 at 1, 5, 8 and 16 token rows over two regions whose rows a tile straddles - the Q8_0 member also at rows of 2880 over ten regions, of 1056, whose last superblock is short, and of 5120 over 1664 weight rows on its big-plane stamp - the token rows one off outside the bar, the N-column GEMV's rows the CPU oracle's, the rows a feed-writing requant writes (the float rows', the gate / up act's into Q8_K and into Q8_0) the CPU oracle's at each case's shape - the float rows' Q8_K requant exactly, the others a quant within one step - and the feed it writes beside them is the re-lay's word for word, every word it writes moved off its sentinel.")]
+[test(description = "The rows tensor leaf of every format it stamps (nine: Q8_0, Q4_K, Q5_K, Q6_K, NVFP4, Q4_0, IQ4_NL, IQ4_XS, IQ3_S4) reads the N-column GEMV's rows within 2e-3 at 1, 5, 8 and 16 token rows over two regions whose rows a tile straddles - the Q8_0 member also at rows of 2880 over ten regions, of 1056, whose last superblock is short, of 512 and of 256, a block a warp, and of 5120 over 1664 weight rows on its big-plane stamp - the token rows one off outside the bar, the N-column GEMV's rows the CPU oracle's; past sixteen token rows - every format at 24 and 32, the Q8_0, Q4_K and NVFP4 members at 17, 33, 48 and 64, the Q8_0 member at 40 rows of 512 - the leaf in tiles of sixteen columns and in tiles of thirty-two reads the N-column GEMV's rows within the same bar, the two tile forms equal bit for bit, the leaf off the feed sets a requant wrote beside its rows in one launch the same bits, and the rows one token row off outside the bar; the rows a feed-writing requant writes (the float rows', the gate / up act's into Q8_K and into Q8_0) the CPU oracle's at each case's shape - the float rows' Q8_K requant exactly, the others a quant within one step - and the feed it writes beside them is the re-lay's word for word, every word it writes moved off its sentinel.")]
 def test_cud_rows_mma(t0 : T?) {
     t0 |> run("CUDA rows tensor leaf == the N-column GEMV, its feed the re-lay's") <| @(t : T?) {
         static_if (typeinfo builtin_module_exists(vulkan)) {
@@ -1632,7 +1712,21 @@ def test_cud_rows_mma(t0 : T?) {
             rows_mma_case(t, s, KqFmt.k4, 5120, 24, 8)   // the 27B's width: twenty superblocks, a warp's blocks past one turn
             rows_mma_case(t, s, KqFmt.q8, 5120, 1664, 8)   // the Q8_0 leaf's big-plane stamp (one scale load a turn): two regions past 16 MB
             rows_mma_case(t, s, KqFmt.q8, 2880, 22, 16, 10)   // gpt-oss's merged q/k/v: ninety blocks - a last superblock of two - over ten regions
-            rows_mma_case(t, s, KqFmt.q8, 1056, 20, 8)   // the Q8_0 floor's neighbour: thirty-three blocks, a last superblock of one
+            rows_mma_case(t, s, KqFmt.q8, 1056, 20, 8)   // thirty-three blocks, a last superblock of one
+            rows_mma_case(t, s, KqFmt.q8, 512, 20, 16)   // the 35B's shared expert width: sixteen blocks, two a warp
+            rows_mma_case(t, s, KqFmt.q8, 256, 20, 8)   // the Q8_0 floor: a block a warp
+            rows_mma_wide_case(t, s, KqFmt.q8, 512, 20, 40)
+            for (slot in range(KQ_FMT_COUNT)) {
+                continue if (!cud_rows_mma_stamped(slot))
+                for (nc in fixed_array(24, 32)) {
+                    rows_mma_wide_case(t, s, kq_fmt_of_slot(slot), 2048, 20, nc)
+                }
+            }
+            for (wide in fixed_array((fmt = KqFmt.q8, n = 5120), (fmt = KqFmt.k4, n = 2048), (fmt = KqFmt.nv4, n = 2048))) {
+                for (nc in fixed_array(17, 33, 48, 64)) {   // a lone row past a tile, a tile of thirty-two and one of one, three sets, four
+                    rows_mma_wide_case(t, s, wide.fmt, wide.n, 20, nc)
+                }
+            }
             act_feed_case(t, s, 2048, 8)
             act_feed_case(t, s, 2048, 13)
             act_feed_case(t, s, 2112, 13, true)   // gemma-4-26B's dense hidden: sixty-six Q8_0 blocks a row
@@ -1685,7 +1779,7 @@ def private hc_mix_site(var s : void?; dim, hc, lr, nr : int; head : bool; up_fm
     let upk = up_fmt != KqFmt.q8
     var dn <- mix_planes(KqFmt.q8, hcd, lead + lr, 4111u, 0.0005)
     var up <- mix_planes(up_fmt, lr, lead + hcd, 4222u, (upk ? 0.001 : 0.003) * (256.0 / float(lr)))
-    var res <- row_fill(16 * hcd, 31, 7, 0.004, 1.9, 977)
+    var res <- row_fill(max(nr, 16) * hcd, 31, 7, 0.004, 1.9, 977)
     var gam <- [for (i in range(2 * hcd)); i < hcd ? NAN_SENTINEL : 0.75 + float(i % 53) * 0.01]
     var wij <- [for (i in range(2 * hc * hcd)); i < hc * hcd ? NAN_SENTINEL : (float((i * 7) % 41) - 20.0) * 0.001]
     let dev = fixed_array(buf_upload(res, s), buf_upload(gam, s), buf_upload(wij, s), buf_upload(dn.wq, s), buf_upload(dn.ws, s), buf_upload(up.wq, s), buf_upload(up.ws, s))
@@ -1908,7 +2002,8 @@ def private hc_mix_one_grid(t : T?; var s : void?; c : HcMixSite; grid : int64; 
     let inj_o = buf_fill((nr + 1) * c.hc, Y_SENTINEL, s)
     var pco = HcMixOneArgs(dim = uint(c.dim), hc = uint(c.hc), lr = uint(c.lr), rows = uint(nr), nctas = uint(grid), woff = uint(hcd),
         ioff = c.head ? 0u : uint(c.hc * hcd), inj_on = c.head ? 0u : 1u, dblk = uint(c.dblk), ublk = uint(c.ublk), eps = HC_MIX_EPS)
-    hc_mix_one_enc(int(c.up_fmt), s, fixed_array(c.dres, c.dgam, c.dwij, c.ddq, c.dds, c.duq, c.dus, dsq, dsf, dcnt, inj_o, xb_o), pco, grid)
+    hc_mix_one_rows_enc(int(c.up_fmt), s, fixed_array(c.dres, c.dgam, c.dwij, c.ddq, c.dds, c.duq, c.dus, dsq, dsf, dcnt, inj_o, xb_o), pco, grid)
+    t |> equal(int(pco.rows), nr, "{gtag}: the tiles leave the site's row count as they found it")
     t |> success(cud_sync(), "{gtag}: the launch completes ({cuda_last_error()})")
     var inscope xo <- buf_download(xb_o, (nr + 1) * c.dim, type<float>)
     var inscope io <- buf_download(inj_o, (nr + 1) * c.hc, type<float>)
@@ -1960,7 +2055,7 @@ def private hc_mix_one_case(t : T?; var s : void?; dim, hc, lr, nr : int; head :
     }
 }
 
-[test(description = "The one-launch mixer site (CuHcMixOneQ8) reads the chain of launches it replaces - the grouped norm, the scatter logits, the Q8_0 requant, the down GEMV, the low-rank activation's requant, the up GEMV and the gated mean - within 1e-2 of the rows' largest, at least half of the rows within 1e-4 (a row off them holds a feed quant a step off at a rounding tie) and none within 1e-4 of the chain's half a row on, the chain's rows held to the site's CPU oracle within the same 1e-2 (the oracle's half a row on outside it) and its scatter logits within 2e-3: at 1, 5 and 16 rows of 4 streams of 2048 at low rank 256, at 9 rows of 4 streams of 2560 at low rank 320 (a stream of eighty blocks, a low rank of ten), at 2 rows of 3 streams of 256 at low rank 64, at 16 rows of one stream, and on a head site, which stores no logits; and over a Q4_K up plane, whose min term rides the up feed's block sums, at 1, 7 and 16 rows of the same site, on a head site and at a low rank of 512, against that format's GEMV over the same Q8_0 feed. Each on the driver's grid and then on a grid of five blocks over the counters the first launch cleared, each launch's feed scratch at its sentinel (-128 quants under NaN scales, the feeds of the rows past the count among them), the planes behind a lead of other weight rows and a NaN site ahead of the gamma and scatter rows; the row past the count keeps its sentinel, the counters read zero after each launch, and the chain's rows half a row on are outside the bar as the control.")]
+[test(description = "The one-launch mixer site (CuHcMixOneQ8) reads the chain of launches it replaces - the grouped norm, the scatter logits, the Q8_0 requant, the down GEMV, the low-rank activation's requant, the up GEMV and the gated mean - within 1e-2 of the rows' largest, at least half of the rows within 1e-4 (a row off them holds a feed quant a step off at a rounding tie) and none within 1e-4 of the chain's half a row on, the chain's rows held to the site's CPU oracle within the same 1e-2 (the oracle's half a row on outside it) and its scatter logits within 2e-3: at 1, 5 and 16 rows of 4 streams of 2048 at low rank 256, at 9 rows of 4 streams of 2560 at low rank 320 (a stream of eighty blocks, a low rank of ten), at 2 rows of 3 streams of 256 at low rank 64, at 16 rows of one stream, and on a head site, which stores no logits; past a launch's sixteen rows - at 17, 32 and 40 rows of the first site and 20 of a head site, a launch every sixteen rows over one feed scratch and one set of counters (`hc_mix_one_rows_enc`), 17 rows over a Q4_K up plane - the same compares; and over a Q4_K up plane, whose min term rides the up feed's block sums, at 1, 7 and 16 rows of the same site, on a head site and at a low rank of 512, against that format's GEMV over the same Q8_0 feed. Each on the driver's grid and then on a grid of five blocks over the counters the first launch cleared, each launch's feed scratch at its sentinel (-128 quants under NaN scales, the feeds of the rows past the count among them), the planes behind a lead of other weight rows and a NaN site ahead of the gamma and scatter rows; the row past the count keeps its sentinel, the counters read zero after each launch, and the chain's rows half a row on are outside the bar as the control.")]
 def test_cud_hc_mix_one(t0 : T?) {
     t0 |> run("CUDA one-launch mixer site == the chain of launches it replaces") <| @(t : T?) {
         static_if (typeinfo builtin_module_exists(vulkan)) {
@@ -1979,10 +2074,15 @@ def test_cud_hc_mix_one(t0 : T?) {
             hc_mix_one_case(t, s, 2560, 4, 320, 9, false)   // Flash-Next's site: a warp's blocks past one turn in every pass
             hc_mix_one_case(t, s, 256, 3, 64, 2, false)     // three streams: the fourth's loads redo the third's
             hc_mix_one_case(t, s, 512, 1, 256, 16, false)
+            for (nr in fixed_array(17, 32, 40)) {   // past a launch's sixteen rows: a tile of one row, two whole tiles, two and a half
+                hc_mix_one_case(t, s, 2048, 4, 256, nr, false)
+            }
+            hc_mix_one_case(t, s, 2048, 4, 256, 20, true)
             for (nr in fixed_array(1, 7, 16)) {
                 hc_mix_one_case(t, s, 2048, 4, 256, nr, false, KqFmt.k4)   // the Qwen4-35B K-quant files' site
             }
             hc_mix_one_case(t, s, 2048, 4, 256, 2, true, KqFmt.k4)
+            hc_mix_one_case(t, s, 2048, 4, 256, 17, false, KqFmt.k4)
             hc_mix_one_case(t, s, 2560, 4, 512, 5, false, KqFmt.k4)   // a low rank of two superblocks
         } else {
             t |> skip("dasVulkan not present: the cell's fixtures are the Vulkan cells'")
@@ -2192,7 +2292,9 @@ def test_cud_ple_finish(t0 : T?) {
 [test(description = "The f16 router GEMV stamps (pairs at dim 1536, halfword at odd dim 1537, and the routed layers' pairs under an x rounded to a half with a column past the half's range) match the CPU dot, the token router's two stamps over thirteen columns in one launch, of 32 rows over three columns at a row base and an output base under yscale within 2e-3, the sentinel outside kept.")]
 def test_cud_router_gemv_f16(t0 : T?) {
     for (spec in [(dim = 1536, hw = false, half_x = false, ncols = 3), (dim = 1537, hw = true, half_x = false, ncols = 3), (dim = 1536, hw = false, half_x = true, ncols = 3),
-            (dim = 1536, hw = false, half_x = true, ncols = 13), (dim = 1536, hw = false, half_x = false, ncols = 13)]) {   // thirteen columns: the token router's two stamps, short of their sixteen
+            (dim = 1536, hw = false, half_x = true, ncols = 13), (dim = 1536, hw = false, half_x = false, ncols = 13),   // thirteen columns: the token router's two stamps, short of their sixteen
+            (dim = 1536, hw = false, half_x = true, ncols = 17), (dim = 1536, hw = false, half_x = false, ncols = 17),   // past a launch's sixteen: a tile of one row
+            (dim = 1536, hw = false, half_x = true, ncols = 40), (dim = 1536, hw = false, half_x = false, ncols = 40)]) {   // two tiles and a half
         t0 |> run("router_gemv_f16{spec.hw ? "_hw" : ""}{spec.half_x ? " under a half x" : ""} (dim {spec.dim}) == the CPU dot at a row base, an output base and {spec.ncols} columns") <| @(t : T?) {
             if (!(spec.half_x ? ensure_router_gemv_half_cls() && ensure_tok_router_half_cls() && ensure_tok_router_half_256_cls() : (spec.hw ? ensure_router_gemv_f16_hw_cls() : ensure_router_gemv_f16_cls() && ensure_tok_router_cls() && ensure_tok_router_256_cls()))) {
                 t |> skip("no CUDA device with NVRTC")
@@ -2224,7 +2326,7 @@ def test_cud_router_gemv_f16(t0 : T?) {
             } elif (spec.hw) {
                 enc_router_gemv_f16_hw_cls(s, bufs, pc, int64(ne))
             } elif (wide) {
-                enc_tok_router_cls(s, fixed_array(bufs[0], bufs[1], bufs[2]), pc, int64(ne))
+                tok_router_rows_enc(false, s, fixed_array(bufs[0], bufs[1], bufs[2]), pc, int64(ne))
             } else {
                 enc_router_gemv_f16_cls(s, bufs, pc, int64(ne))
             }
@@ -2877,18 +2979,23 @@ def test_cud_fa_h64(t0 : T?) {
     }
 }
 
-//! the nvfp4 store's stamps: the token stamp or the window stamp, the mirror bytes against the CPU cache's own codec, every
-//! byte outside the stored rows left at its fill
-def private cud_nv4_store_arm(t : T?; window : bool) {
+//! one nvfp4 store arm: the token stamp (rows at their token blocks' positions, two regions) or the window stamp (rows from
+//! `pos0`), the mirror bytes against the CPU cache's own codec, every byte outside the stored rows left at its fill; under
+//! `plane` the token rows' regions start past 4 GiB of it
+def private cud_nv4_store_arm(t : T?; window : bool; plane : uint64 = 0ul) {
     let kv = KVDtype.nvfp4
     let pos0 = 4
     var st <- nv4_ks_staged()
     var sr <- store_rows(kv, NV4_KS_KVD, st, window, pos0)
-    let tag = "kv_nv4_store{window ? "_b rows from pos0" : " rows at their token positions"}"
+    let tag = "kv_nv4_store{window ? "_b rows from pos0" : " rows at their token positions"}{far_place(plane)}"
     let mir_bytes = mirror_bytes(kv, 2 * KS_POS_PER_REGION * NV4_KS_KVD / 32)
     var fill <- [for (_i in range(mir_bytes / 4)); MIRROR_FILL]
     var s = g_cud.stream
-    let bufs = fixed_array(buf_upload(sr.k, s), buf_upload(sr.v, s), buf_upload(fill, s), buf_upload(fill, s), buf_upload(sr.toks, s))
+    var toks := sr.toks
+    toks_move(toks, far_units_at(kv, plane))
+    let mir = store_mirror_binds(plane, fill)
+    let bufs = fixed_array(buf_upload(sr.k, s), buf_upload(sr.v, s), mir.k, mir.v, buf_upload(toks, s))
+    delete toks
     var pa = KvQStoreArgs(kvd = uint(NV4_KS_KVD), rows = uint(KS_ROWS), layerbase = uint(layer_base(kv)), pos0 = uint(pos0))
     let wgs = kv_store_wgs(int64(NV4_KS_KVD * KS_ROWS))
     if (window) {
@@ -2897,29 +3004,81 @@ def private cud_nv4_store_arm(t : T?; window : bool) {
         enc_kv_nv4_store_cls(s, bufs, pa, wgs)
     }
     t |> success(cud_sync(), "{tag}: the launch completes ({cuda_last_error()})")
-    var got_k <- buf_download(bufs[2], mir_bytes, type<uint8>)
-    var got_v <- buf_download(bufs[3], mir_bytes, type<uint8>)
+    far_store_fill(t, tag, kv, plane, mir_bytes)
+    var got_k <- buf_download(store_read_at(kv, plane, mir.k), mir_bytes, type<uint8>)
+    var got_v <- buf_download(store_read_at(kv, plane, mir.v), mir_bytes, type<uint8>)
     nv4_store_checks(t, tag, sr, mir_bytes, got_k, got_v)
-    cuda_mem_free(bufs)
+    mirror_cell_free([bufs[0], bufs[1], bufs[4]], plane, mir.k, mir.v)
     delete got_k
     delete got_v
     delete fill
     delete sr
 }
 
+//! a store cell's K and V binds: a plane of `fill` each, or under `plane` the far region's two (V `FAR_HALF_ROOM` after K)
+def private store_mirror_binds(plane : uint64; fill : array<uint>) : tuple<k : uint64; v : uint64> {
+    var s = g_cud.stream
+    return (k = plane, v = plane + FAR_HALF_ROOM) if (plane != 0ul)
+    return (k = buf_upload(fill, s), v = buf_upload(fill, s))
+}
+
+//! where a store cell reads a side's mirror back: the side's bind `own`, under `plane` at `kv`'s far region of it
+def private store_read_at(kv : KVDtype; plane, own : uint64) : uint64
+    => plane == 0ul ? own : own + far_bytes_of(kv)
+
+//! a far store cell's control: the bytes a 32-bit byte offset reaches in `plane` keep their fill; with no plane, no check
+def private far_store_fill(t : T?; tag : string; kv : KVDtype; plane : uint64; mir_bytes : int) {
+    return if (plane == 0ul)
+    var inscope near <- buf_download(plane + far_bytes_of(kv) - FAR_WRAP, mir_bytes + int(FAR_HALF_ROOM), type<uint8>)
+    var inscope kept <- [for (_i in range(length(near))); MIRROR_FILL_BYTE]
+    check_exact(t, "{tag}: the bytes a 32-bit byte offset reaches against their fill", near, kept)
+}
+
+//! every row of `toks` `units` further into the mirror
+def private toks_move(var toks : array<TokMeta>; units : uint) {
+    for (tk in toks) {
+        tk.mirbase += units
+    }
+}
+
+//! a mirror cell's planes freed: `others`, and the K and V binds - each its own block, or under `plane` that one block
+def private mirror_cell_free(others : array<uint64>; plane, k, v : uint64) {
+    for (b in others) {
+        cuda_mem_free(b)
+    }
+    if (plane != 0ul) {
+        cuda_mem_free(plane)
+    } else {
+        cuda_mem_free(k)
+        cuda_mem_free(v)
+    }
+}
+
+//! the q8_0 token store again at regions whose bytes start past 4 GiB of one plane; a skip where the card has no room
+def private cud_q8_store_far(t : T?) {
+    let plane = far_attn_plane(t, "kv_q8_store rows at regions past 4 GiB of the mirror", KVDtype.q8_0)
+    if (plane != 0ul) {
+        cud_q8_store_arm(t, false, plane)
+    }
+}
+
 //! one q8_0 store arm: the token stamp (rows at their token blocks' positions, two regions) or the window stamp (rows from
 //! `pos0`), the mirror bytes against the CPU cache's own codec, every byte outside the stored rows left at its fill
-def private cud_q8_store_arm(t : T?; window : bool) {
+def private cud_q8_store_arm(t : T?; window : bool; plane : uint64 = 0ul) {
     let kv = KVDtype.q8_0
     let pos0 = 4
+    let tag = (window ? "kv_q8_store_b rows from pos0" : "kv_q8_store rows at their token positions") + far_place(plane)
     var st <- ks_staged()
     var sr <- store_rows(kv, KS_KVD, st, window, pos0)
     let wgs = kv_store_wgs(int64(KS_ROW_BLOCKS * KS_ROWS * 32))
-    let tag = window ? "kv_q8_store_b rows from pos0" : "kv_q8_store rows at their token positions"
     let mir_bytes = mirror_bytes(kv, 2 * KS_REGION_BLOCKS)
     var fill <- [for (_i in range(mir_bytes / 4)); MIRROR_FILL]
     var s = g_cud.stream
-    let bufs = fixed_array(buf_upload(sr.k, s), buf_upload(sr.v, s), buf_upload(fill, s), buf_upload(fill, s), buf_upload(sr.toks, s))
+    var toks := sr.toks
+    toks_move(toks, far_units_at(kv, plane))
+    let mir = store_mirror_binds(plane, fill)
+    let bufs = fixed_array(buf_upload(sr.k, s), buf_upload(sr.v, s), mir.k, mir.v, buf_upload(toks, s))
+    delete toks
     var pa = KvQStoreArgs(kvd = uint(KS_KVD), rows = uint(KS_ROWS), layerbase = uint(ODD_LAYERBASE), pos0 = uint(pos0))
     if (window) {
         enc_kv_q8_store_b_cls(s, fixed_array(bufs[0], bufs[1], bufs[2], bufs[3]), pa, wgs)
@@ -2931,12 +3090,13 @@ def private cud_q8_store_arm(t : T?; window : bool) {
     var want_v <- codec_want(kv, sr.v, sr.blocks, mir_bytes, KS_KVD)
     t |> equal(clamp_inf_scales(want_k, kv), 1, "{tag}: the K fixture's one block past the half range reaches the scale clamp")
     t |> equal(clamp_inf_scales(want_v, kv), 1, "{tag}: the V fixture's one block past the half range reaches the scale clamp")
-    var got_k <- buf_download(bufs[2], mir_bytes, type<uint8>)
-    var got_v <- buf_download(bufs[3], mir_bytes, type<uint8>)
+    far_store_fill(t, tag, kv, plane, mir_bytes)
+    var got_k <- buf_download(store_read_at(kv, plane, mir.k), mir_bytes, type<uint8>)
+    var got_v <- buf_download(store_read_at(kv, plane, mir.v), mir_bytes, type<uint8>)
     check_exact(t, "{tag}, K vs the CPU cache's bytes (a scale past the half range clamped)", got_k, want_k)
     check_exact(t, "{tag}, V vs the CPU cache's bytes (a scale past the half range clamped)", got_v, want_v)
     t |> equal(int(int8(got_k[sr.blocks[0] * block_bytes(kv) + 2 + 5])), -127, "{tag}: the block's negative maximum quantizes to -127")
-    cuda_mem_free(bufs)
+    mirror_cell_free([bufs[0], bufs[1], bufs[4]], plane, mir.k, mir.v)
     delete want_k
     delete want_v
     delete got_k
@@ -2945,7 +3105,7 @@ def private cud_q8_store_arm(t : T?; window : bool) {
     delete sr
 }
 
-[test(description = "The q8_0 K/V store at token rows and at window rows writes the CPU cache codec's mirror bytes bit for bit, a block scale past the half range clamped and every byte outside the stored rows left at its fill.")]
+[test(description = "The q8_0 K/V store at token rows and at window rows writes the CPU cache codec's mirror bytes bit for bit, a block scale past the half range clamped and every byte outside the stored rows left at its fill; the token rows again at regions whose bytes start past 4 GiB of the mirror, the bytes a 32-bit byte offset would reach left at their fill.")]
 def test_cud_q8_kv_store(t0 : T?) {
     t0 |> run("CUDA q8_0 K/V store == the CPU cache's bytes, at token rows and at window rows; a block scale past the half range clamped") <| @(t : T?) {
         if (!ensure_kv_q8_store_cls() || !ensure_kv_q8_store_b_cls()) {
@@ -2954,6 +3114,7 @@ def test_cud_q8_kv_store(t0 : T?) {
         }
         cud_q8_store_arm(t, false)
         cud_q8_store_arm(t, true)
+        cud_q8_store_far(t)
     }
 }
 
@@ -2966,6 +3127,44 @@ def test_cud_nv4_kv_store(t0 : T?) {
         }
         cud_nv4_store_arm(t, false)
         cud_nv4_store_arm(t, true)
+    }
+}
+
+let private FAR_ROOM_BYTES = 536_870_912ul   //! the device memory a far cell leaves free beside its plane
+let private FAR_V_BYTES = 14_400ul           //! where a far rope cell's V rows start in its K rows' plane: whole 16-byte words, past the K rows' mirror
+let private FAR_WRAP = 4_294_967_296ul       //! what a 32-bit offset drops
+
+//! a far cell's plane, `bytes` of `fill`; 0 after a skip where the card has no room for it beside `FAR_ROOM_BYTES`, or refuses it
+def private far_plane(t : T?; what : string; bytes : uint64; fill : uint8) : uint64 {
+    if (cuda_device_free_memory() < bytes + FAR_ROOM_BYTES) {
+        t |> skip("{what}: a plane of {int64(bytes) >> 20l} MiB with {int64(FAR_ROOM_BYTES) >> 20l} MiB to spare is more than the card has free")
+        return 0ul
+    }
+    let plane = cuda_mem_alloc(bytes)
+    if (plane == 0ul) {
+        t |> skip("{what}: the card refused a plane of {int64(bytes) >> 20l} MiB ({cuda_last_error()})")
+        return 0ul
+    }
+    cuda_memset_d8(plane, fill, bytes, g_cud.stream)
+    return plane
+}
+
+//! the nvfp4 token store again at regions whose bytes start past 4 GiB of one plane; a skip where the card has no room
+def private cud_nv4_store_far(t : T?) {
+    let plane = far_attn_plane(t, "kv_nv4_store rows at regions past 4 GiB of the mirror", KVDtype.nvfp4)
+    if (plane != 0ul) {
+        cud_nv4_store_arm(t, false, plane)
+    }
+}
+
+[test(description = "The nvfp4 K/V token store lands its rows at regions whose bytes start past 4 GiB of the mirror plane, the CPU cache codec's bytes bit for bit, and leaves the bytes a 32-bit byte offset would reach at their fill.")]
+def test_cud_nv4_kv_store_far(t0 : T?) {
+    t0 |> run("CUDA nvfp4 K/V store past 4 GiB of the mirror == the CPU cache's bytes") <| @(t : T?) {
+        if (!ensure_kv_nv4_store_cls()) {
+            t |> skip("no CUDA device with NVRTC and the e2m1 converts")
+            return
+        }
+        cud_nv4_store_far(t)
     }
 }
 
@@ -3089,6 +3288,65 @@ def private cud_blk_attn_launch(t : T?; tag : string; kv : KVDtype; g2, product 
 }
 
 let private DA_QSA_RATIO = 4   //! the pick-list arms' cells an indexer block
+let private FAR_HALF_ROOM = 2_097_152ul   //! a far attention cell's room for one side's mirror: V starts this far after K, whole 16-byte words
+let private FAR_BYTES = 4_320_000_000l    //! where a far block-codec region starts, at the least: past what a 32-bit byte offset holds
+
+//! the units ahead of a far region of `kv`: its bytes start past `FAR_BYTES`, on a 16-byte word as a region's do (eight
+//! units of any block codec are whole words)
+def private far_units_of(kv : KVDtype) : int => (int(FAR_BYTES / int64(block_bytes(kv))) / 8 + 1) * 8
+
+//! the bytes ahead of a far region of `kv`
+def private far_bytes_of(kv : KVDtype) : uint64 => uint64(far_units_of(kv)) * uint64(block_bytes(kv))
+
+//! a far attention cell's plane - K's mirror `far_units_of(kv)` units in, V's `FAR_HALF_ROOM` after it; 0 after a skip
+def private far_attn_plane(t : T?; tag : string; kv : KVDtype) : uint64
+    => far_plane(t, tag, far_bytes_of(kv) + 2ul * FAR_HALF_ROOM, MIRROR_FILL_BYTE)
+
+//! what a far cell's tag ends on
+def private far_place(plane : uint64) : string => plane != 0ul ? ", its region past 4 GiB of the mirror" : ""
+
+//! the units a cell's rows' region sits at: `kv`'s far region under `plane`, the mirror's head with none
+def private far_units_at(kv : KVDtype; plane : uint64) : uint => plane != 0ul ? uint(far_units_of(kv)) : 0u
+
+//! `k` and `v`, each side's mirror - bytes or halves - at a plane's far region: K's at `at`, V's `FAR_HALF_ROOM` after it
+def private far_attn_put(t : T?; tag : string; at : uint64; k, v : array<auto(TT)>) {
+    var s = g_cud.stream
+    let kn = uint64(long_length(k)) * uint64(typeinfo sizeof(type<TT>))
+    let vn = uint64(long_length(v)) * uint64(typeinfo sizeof(type<TT>))
+    let put = (kn <= FAR_HALF_ROOM && vn <= FAR_HALF_ROOM && cuda_memcpy_htod(at, unsafe(addr<void?>(k[0])), kn, s)
+        && cuda_memcpy_htod(at + FAR_HALF_ROOM, unsafe(addr<void?>(v[0])), vn, s))
+    t |> success(put, "{tag}: both mirrors land at the far region ({cuda_last_error()})")
+}
+
+//! a decode attention cell's K and V binds: each side's own upload of its mirror, or under `plane` the far region's
+//! planes with both mirrors put there
+def private attn_mirror_binds(t : T?; tag : string; kv : KVDtype; plane : uint64; k, v : array<uint8>) : tuple<k : uint64; v : uint64> {
+    var s = g_cud.stream
+    return (k = buf_upload(k, s), v = buf_upload(v, s)) if (plane == 0ul)
+    far_attn_put(t, tag, plane + far_bytes_of(kv), k, v)
+    return (k = plane, v = plane + FAR_HALF_ROOM)
+}
+
+//! a block-codec decode attention arm again over a region whose bytes start past 4 GiB of one plane; a skip where the
+//! card has no room for it
+def private cud_blk_attn_far(t : T?; kv : KVDtype; nsplit : int = 1; product : bool = true; qsa : bool = false) {
+    let plane = far_attn_plane(t, "a decode attention arm of {kv} past 4 GiB of the mirror", kv)
+    if (plane != 0ul) {
+        cud_blk_attn_arm(t, nheads = 8, kv_mul = 4, nsplit = nsplit, kv = kv, product = product, qsa = qsa, plane = plane)
+    }
+}
+
+//! a decode attention cell's eight planes freed: every one its own block, or under `plane` the K and V binds that one block
+def private attn_planes_free(bufs : uint64[8]; plane : uint64) {
+    for (i in range(8)) {
+        if (plane == 0ul || (i != 1 && i != 2)) {
+            cuda_mem_free(bufs[i])
+        }
+    }
+    if (plane != 0ul) {
+        cuda_mem_free(plane)
+    }
+}
 
 //! the row's list plane over `keys` cells - its entry count, then every whole block but one of three, then the unfinished
 //! block, `qsa_lw` words as the decode driver sizes them - and the cells the pick-list stamp walks in order, the unfinished
@@ -3131,7 +3389,7 @@ def private heads_oracle(q, kk, vv : array<float>; nheads, kv_mul, hs, keys : in
 //! same rows with no sink under `sink`), under `qsa` the first keys in order, and on nvfp4 the query in the other stamp's form;
 //! `product` asks nvfp4's product stamp where the slab has one
 def private cud_blk_attn_arm(t : T?; nheads, kv_mul : int; sink : bool = false; nsplit : int = 1; kv : KVDtype = KVDtype.q8_0; hs : int = 64;
-                             product : bool = true; qsa : bool = false) {
+                             product : bool = true; qsa : bool = false; plane : uint64 = 0ul) {
     let g2 = !sink && da_slab_is_g2(int64(kv_mul))   // the sink stamp is the four-head slab's
     let nv4m = product && kv == KVDtype.nvfp4 && !sink && !g2
     let kvd = nheads / kv_mul * hs
@@ -3139,7 +3397,7 @@ def private cud_blk_attn_arm(t : T?; nheads, kv_mul : int; sink : bool = false; 
     let keys = qsa ? 450 : 300   // past the 256-key chunk, so the running max rescales; under eight pieces of 64 the last pieces are empty
     let base = layer_base(kv)
     let pieces = nsplit > 1 ? " in {nsplit} pieces" : ""
-    let tag = "da_attn_{kv == KVDtype.nvfp4 ? (nv4m ? "nv4m" : "nv4") : "q8"}{sink ? "_sink" : (g2 ? "_g2" : "")}{qsa ? "_qsa" : ""} {nheads} heads over {nheads / kv_mul} of {hs}, {keys} keys{pieces}"
+    let tag = "da_attn_{kv == KVDtype.nvfp4 ? (nv4m ? "nv4m" : "nv4") : "q8"}{sink ? "_sink" : (g2 ? "_g2" : "")}{qsa ? "_qsa" : ""} {nheads} heads over {nheads / kv_mul} of {hs}, {keys} keys{pieces}{far_place(plane)}"
     var q <- row_fill(qd, 41, 3, 0.05, 1.8, 73)
     for (i in range(qd)) {   // an irregular factor an element: the query's q8_0 quant off a regular ramp is a coin flip between two f32 orders
         q[i] *= 1.0 + 0.011 * float((i * 7919) % 97) / 97.0
@@ -3162,10 +3420,7 @@ def private cud_blk_attn_arm(t : T?; nheads, kv_mul : int; sink : bool = false; 
     var inscope kfq <- rows_at(kf, walk.cells, kvd)
     var inscope vfq <- rows_at(vf, walk.cells, kvd)
     var y_ctrl <- sink ? heads_oracle(qrt, kq, vq, nheads, kv_mul, hs, walked, scale, array<float>()) : heads_oracle(qrt, kfq, vfq, nheads, kv_mul, hs, walked, scale, array<float>())
-    var toks : array<TokMeta>
-    toks |> resize(1)
-    toks[0].pos = uint(keys - 1)
-    toks[0].cnt = uint(keys)
+    var toks <- [TokMeta(pos = uint(keys - 1), cnt = uint(keys), mirbase = far_units_at(kv, plane))]
     let rowwg = da_attn_row_wgs(int64(nheads), int64(kv_mul), int64(nsplit))
     let cntoff = nheads * nsplit * (hs + 2)   // the split form's partials, the arrival counters past them (the driver's `attn_cnt_off` at one row)
     var pa = DaAttnArgs(kvd = uint(kvd), hs = uint(hs), kv_mul = uint(kv_mul), kbase = uint(base), vbase = uint(base), scale = scale,
@@ -3176,7 +3431,8 @@ def private cud_blk_attn_arm(t : T?; nheads, kv_mul : int; sink : bool = false; 
         pa.qsa_lw = uint(length(walk.words))
     }
     var s = g_cud.stream
-    let bufs = fixed_array(buf_upload(q, s), buf_upload(km.bytes, s), buf_upload(vm.bytes, s), buf_fill(qd, Y_SENTINEL, s), buf_upload(toks, s),
+    let mir = attn_mirror_binds(t, tag, kv, plane, km.bytes, vm.bytes)
+    let bufs = fixed_array(buf_upload(q, s), mir.k, mir.v, buf_fill(qd, Y_SENTINEL, s), buf_upload(toks, s),
         buf_fill(cntoff + 64, 0.0, s), buf_fill(64, 0.0, s), buf_fill(64, 0.0, s))
     let qlst = qsa ? buf_upload(walk.words, s) : 0ul
     cud_blk_attn_launch(t, tag, kv, g2, nv4m, sinks, qlst, bufs, pa, rowwg)
@@ -3193,7 +3449,7 @@ def private cud_blk_attn_arm(t : T?; nheads, kv_mul : int; sink : bool = false; 
         var inscope y_other <- heads_oracle(q_other, kq, vq, nheads, kv_mul, hs, walked, scale, array<float>())
         check_exceeds(t, "{tag} control: the attention under the query's other form", y, y_other, bar)
     }
-    cuda_mem_free(bufs)
+    attn_planes_free(bufs, plane)
     if (qsa) {
         cuda_mem_free(qlst)
     }
@@ -3211,7 +3467,7 @@ def private cud_blk_attn_arm(t : T?; nheads, kv_mul : int; sink : bool = false; 
     delete q
 }
 
-[test(description = "The q8_0 decode attention stamps (four- and two-head slabs, the eight-piece split form, the gpt-oss sink stamp) match the CPU attention over the dequantized mirror rows at 300 keys within 1e-4, off the unquantized or sink-free control.")]
+[test(description = "The q8_0 decode attention stamps (four- and two-head slabs, the eight-piece split form, the gpt-oss sink stamp) match the CPU attention over the dequantized mirror rows at 300 keys within 1e-4, off the unquantized or sink-free control, the four-head stamp again over a region whose bytes start past 4 GiB of the mirror.")]
 def test_cud_q8_da_attn(t0 : T?) {
     t0 |> run("CUDA decode attention's q8_0 stamps == the CPU attention over the dequantized mirror rows, the four-head and the two-head slab, and the sink stamp (gpt-oss) under a per-head sink logit") <| @(t : T?) {
         if (!(ensure_da_attn_q8_cls() && ensure_da_attn_q8_g2_cls() && ensure_da_attn_q8_sink_cls())) {
@@ -3223,10 +3479,11 @@ def test_cud_q8_da_attn(t0 : T?) {
         cud_blk_attn_arm(t, nheads = 8, kv_mul = 4, nsplit = 8)   // the split form: eight pieces, the last-arriving one combining
         cud_blk_attn_arm(t, nheads = 8, kv_mul = 8, sink = true)
         cud_blk_attn_arm(t, nheads = 8, kv_mul = 8, sink = true, nsplit = 8)   // ... and the sink seeded at the combine
+        cud_blk_attn_far(t, KVDtype.q8_0)
     }
 }
 
-[test(description = "The nvfp4 decode attention stamps match the CPU attention over the dequantized mirror rows at 300 keys within 1e-4: the float-query stamps (four- and two-head slabs, the eight-piece split form, the sink stamp, a head of 128) under the query as it arrives, the product stamp (one piece and eight, heads of 64 and of 256 over an eight-head group) under the query rounded through the cache's codec - each off the unquantized or sink-free control and off the other stamp's query.")]
+[test(description = "The nvfp4 decode attention stamps match the CPU attention over the dequantized mirror rows at 300 keys within 1e-4: the float-query stamps (four- and two-head slabs, the eight-piece split form, the sink stamp, a head of 128) under the query as it arrives, the product stamp (one piece and eight, heads of 64 and of 256 over an eight-head group) under the query rounded through the cache's codec - each off the unquantized or sink-free control and off the other stamp's query; the float-query stamp and the product stamp, one piece and eight, again over a region whose bytes start past 4 GiB of the mirror.")]
 def test_cud_nv4_da_attn(t0 : T?) {
     t0 |> run("CUDA decode attention's nvfp4 stamps (float-query and product) == the CPU attention over the dequantized mirror rows") <| @(t : T?) {
         if (!(ensure_da_attn_nv4_cls() && ensure_da_attn_nv4_g2_cls() && ensure_da_attn_nv4_sink_cls() && ensure_da_attn_nv4m_cls())) {
@@ -3243,10 +3500,13 @@ def test_cud_nv4_da_attn(t0 : T?) {
         cud_blk_attn_arm(t, nheads = 8, kv_mul = 4, kv = nv4)
         cud_blk_attn_arm(t, nheads = 8, kv_mul = 4, nsplit = 8, kv = nv4)
         cud_blk_attn_arm(t, nheads = 16, kv_mul = 8, nsplit = 8, kv = nv4, hs = 256)
+        cud_blk_attn_far(t, nv4, 1, false)
+        cud_blk_attn_far(t, nv4)
+        cud_blk_attn_far(t, nv4, 8)
     }
 }
 
-[test(description = "The nvfp4 decode attention's pick-list stamps of an indexer layer - the float-query stamp and the product stamp, each in one piece and in eight - match the CPU attention over the row's listed cells in order at 450 keys within 1e-4: every whole block of four but one of three, then the unfinished block, whose cells past the row's position the walk drops - each off the attention over the unquantized cells, over the first keys in order, and under the other stamp's query.")]
+[test(description = "The nvfp4 decode attention's pick-list stamps of an indexer layer - the float-query stamp and the product stamp, each in one piece and in eight - match the CPU attention over the row's listed cells in order at 450 keys within 1e-4: every whole block of four but one of three, then the unfinished block, whose cells past the row's position the walk drops - each off the attention over the unquantized cells, over the first keys in order, and under the other stamp's query; both stamps again over a region whose bytes start past 4 GiB of the mirror.")]
 def test_cud_nv4_da_attn_qsa(t0 : T?) {
     t0 |> run("CUDA decode attention's nvfp4 pick-list stamps (float-query and product) == the CPU attention over the listed cells") <| @(t : T?) {
         if (!(ensure_da_attn_nv4_qsa_cls() && ensure_da_attn_nv4m_qsa_cls())) {
@@ -3258,6 +3518,8 @@ def test_cud_nv4_da_attn_qsa(t0 : T?) {
         cud_blk_attn_arm(t, nheads = 8, kv_mul = 4, nsplit = 8, kv = nv4, product = false, qsa = true)
         cud_blk_attn_arm(t, nheads = 8, kv_mul = 4, kv = nv4, qsa = true)
         cud_blk_attn_arm(t, nheads = 8, kv_mul = 4, nsplit = 8, kv = nv4, qsa = true)
+        cud_blk_attn_far(t, nv4, 1, false, true)
+        cud_blk_attn_far(t, nv4, 1, true, true)
     }
 }
 
@@ -3500,12 +3762,12 @@ let private TQ_ROWS = 2
 let private TQ_POS_PER_REGION = 9
 
 //! K's first head of row 1 and V's last sit past the half range
-def private cud_tq4_store_arm(t : T?; hs, nqh, nkh : int; window : bool = false) {
+def private cud_tq4_store_arm(t : T?; hs, nqh, nkh : int; window : bool = false; plane : uint64 = 0ul) {
     let qd = max(nqh, 1) * hs   // with no q head a dispatch still binds q, with no K head the stages
     let kvd = max(nkh, 1) * hs
     let nblk = kvd / 32
     let pos0 = 3
-    let tag = "kv_tq4_store{window ? "_b" : ""} hs {hs}, {nqh} q heads, {nkh} k/v heads"
+    let tag = "kv_tq4_store{window ? "_b" : ""} hs {hs}, {nqh} q heads, {nkh} k/v heads{far_place(plane)}"
     var signs <- tq4_sign_row()
     var q <- row_fill(TQ_ROWS * qd, 41, 3, 0.05, 1.8, 73)
     var kf <- row_fill(TQ_ROWS * kvd, 37, 11, 0.071, 3.3)
@@ -3524,6 +3786,7 @@ def private cud_tq4_store_arm(t : T?; hs, nqh, nkh : int; window : bool = false)
     toks[1].mirbase = uint(TQ_POS_PER_REGION * nblk)
     let mir_bytes = mirror_bytes(KVDtype.tq4, 2 * TQ_POS_PER_REGION * nblk)
     var blocks <- [for (r in range(TQ_ROWS)); ODD_LAYERBASE + (window ? (pos0 + r) * nblk : int(toks[r].mirbase) + int(toks[r].pos) * nblk)]
+    toks_move(toks, far_units_at(KVDtype.tq4, plane))   // the blocks above stay region-relative: a far arm reads its mirrors at the far region
     var want_q <- nqh > 0 ? tq4_rotated(q, TQ_ROWS, qd, hs, signs) : clone_to_move(q)
     var kr <- tq4_rotated(kf, TQ_ROWS, kvd, hs, signs)
     var vr <- tq4_rotated(vf, TQ_ROWS, kvd, hs, signs)
@@ -3534,7 +3797,8 @@ def private cud_tq4_store_arm(t : T?; hs, nqh, nkh : int; window : bool = false)
     t |> success(nkh == 0 || clamp_inf_scales(want_v, KVDtype.tq4) > 0, "{tag}: the V fixture's head past the half range reaches the scale clamp")
     var fill <- [for (_i in range(mir_bytes / 4)); MIRROR_FILL]
     var s = g_cud.stream
-    let bufs = fixed_array(buf_upload(q, s), buf_upload(kf, s), buf_upload(vf, s), buf_upload(fill, s), buf_upload(fill, s), buf_upload(signs, s), buf_upload(toks, s))
+    let mir = store_mirror_binds(plane, fill)
+    let bufs = fixed_array(buf_upload(q, s), buf_upload(kf, s), buf_upload(vf, s), mir.k, mir.v, buf_upload(signs, s), buf_upload(toks, s))
     var pa = KvTqStoreArgs(kvd = uint(kvd), hs = uint(hs), layerbase = uint(ODD_LAYERBASE), pos0 = uint(pos0),
         nqh = uint(nqh), nkh = uint(nkh), qrow = uint(qd), qstride = uint(hs), inv_sqrt_hs = 1.0 / sqrt(float(hs)))
     if (window) {
@@ -3544,15 +3808,16 @@ def private cud_tq4_store_arm(t : T?; hs, nqh, nkh : int; window : bool = false)
     }
     t |> success(cud_sync(), "{tag}: the launch completes ({cuda_last_error()})")
     var got_q <- buf_download(bufs[0], TQ_ROWS * qd, type<float>)
-    var got_k <- buf_download(bufs[3], mir_bytes, type<uint8>)
-    var got_v <- buf_download(bufs[4], mir_bytes, type<uint8>)
+    far_store_fill(t, tag, KVDtype.tq4, plane, mir_bytes)
+    var got_k <- buf_download(store_read_at(KVDtype.tq4, plane, mir.k), mir_bytes, type<uint8>)
+    var got_v <- buf_download(store_read_at(KVDtype.tq4, plane, mir.v), mir_bytes, type<uint8>)
     check_rows(t, "{tag}: the q rows{nqh > 0 ? " rotated in place vs the CPU rotation" : " left alone"}", got_q, want_q, BAR_EXACT, qd)
     if (nqh > 0) {
         check_exceeds(t, "{tag} control: the rotation moves the q rows off their input", got_q, q, BAR_EXACT)
     }
     check_exact(t, "{tag}: the K rows vs the CPU rotation and cache bytes (a scale past the half range clamped)", got_k, want_k)
     check_exact(t, "{tag}: the V rows vs the CPU rotation and cache bytes (a scale past the half range clamped)", got_v, want_v)
-    cuda_mem_free(bufs)
+    mirror_cell_free([bufs[0], bufs[1], bufs[2], bufs[5], bufs[6]], plane, mir.k, mir.v)
     delete got_q
     delete got_k
     delete got_v
@@ -3571,7 +3836,15 @@ def private cud_tq4_store_arm(t : T?; hs, nqh, nkh : int; window : bool = false)
     delete want_v
 }
 
-[test(description = "The tq4 K/V store at token and window rows writes the CPU rotation's cache bytes bit for bit and rotates the q rows in place exactly, heads 32 to 512, a scale past the half range clamped, shared-KV and no-q layers included.")]
+//! the tq4 token store again at regions whose bytes start past 4 GiB of one plane; a skip where the card has no room
+def private cud_tq4_store_far(t : T?) {
+    let plane = far_attn_plane(t, "kv_tq4_store rows at regions past 4 GiB of the mirror", KVDtype.tq4)
+    if (plane != 0ul) {
+        cud_tq4_store_arm(t, 64, 4, 2, false, plane)
+    }
+}
+
+[test(description = "The tq4 K/V store at token and window rows writes the CPU rotation's cache bytes bit for bit and rotates the q rows in place exactly, heads 32 to 512, a scale past the half range clamped, shared-KV and no-q layers included; the token rows again at regions whose bytes start past 4 GiB of the mirror, the bytes a 32-bit byte offset would reach left at their fill.")]
 def test_cud_tq4_kv_store(t0 : T?) {
     t0 |> run("CUDA tq4 K/V store == the CPU rotation and the CPU cache's bytes, the q rows rotated in place, at token rows and at window rows") <| @(t : T?) {
         if (!ensure_kv_tq4_store_cls() || !ensure_kv_tq4_store_b_cls()) {
@@ -3585,6 +3858,7 @@ def test_cud_tq4_kv_store(t0 : T?) {
         cud_tq4_store_arm(t, 64, 4, 0)    // a shared-KV layer: q rotates, nothing stores
         cud_tq4_store_arm(t, 64, 4, 2, true)
         cud_tq4_store_arm(t, 64, 0, 2, true)   // the NextN head's prompt warm: no q head to rotate
+        cud_tq4_store_far(t)
     }
 }
 
@@ -3646,14 +3920,14 @@ def test_cud_tq4_unrot(t0 : T?) {
 }
 
 //! everything in the rotated basis; the control is the attention under the unrotated query
-def private cud_tq4_attn_arm(t : T?; nheads, kv_mul : int) {
+def private cud_tq4_attn_arm(t : T?; nheads, kv_mul : int; plane : uint64 = 0ul) {
     let hs = 64
     let kvd = nheads / kv_mul * hs
     let qd = nheads * hs
     let keys = 300
     let base = ODD_LAYERBASE
     let g2 = da_slab_is_g2(int64(kv_mul))
-    let tag = "da_attn_tq4{g2 ? "_g2" : ""} {nheads} heads over {nheads / kv_mul}, {keys} keys"
+    let tag = "da_attn_tq4{g2 ? "_g2" : ""} {nheads} heads over {nheads / kv_mul}, {keys} keys{far_place(plane)}"
     var signs <- tq4_sign_row()
     var q0 <- row_fill(qd, 41, 3, 0.05, 1.8, 73)
     for (i in range(qd)) {
@@ -3675,16 +3949,14 @@ def private cud_tq4_attn_arm(t : T?; nheads, kv_mul : int) {
         attn_row_oracle(qrt, hh * hs, km.deq, 0, vm.deq, 0, kvd, hh, hs, kv_mul, keys, scale, y_ref, hh * hs)
         attn_row_oracle(q0, hh * hs, km.deq, 0, vm.deq, 0, kvd, hh, hs, kv_mul, keys, scale, y_ctrl, hh * hs)
     }
-    var toks : array<TokMeta>
-    toks |> resize(1)
-    toks[0].pos = uint(keys - 1)
-    toks[0].cnt = uint(keys)
+    var toks <- [TokMeta(pos = uint(keys - 1), cnt = uint(keys), mirbase = far_units_at(KVDtype.tq4, plane))]
     let rowwg = da_attn_row_wgs(int64(nheads), int64(kv_mul), 1l)
     var pa = DaAttnArgs(kvd = uint(kvd), hs = uint(hs), kv_mul = uint(kv_mul), kbase = uint(base), vbase = uint(base), scale = scale,
         qstride = uint(hs), gated = 0u, window = 0u, cap = 0.0, nsplit = 1u, rqk = DA_RQ_NONE, sinkoff = 0u, rowwg = uint(rowwg),
         qrow = uint(qd), cntoff = 0u, ring = 0u)
     var s = g_cud.stream
-    let bufs = fixed_array(buf_upload(q, s), buf_upload(km.bytes, s), buf_upload(vm.bytes, s), buf_fill(qd, Y_SENTINEL, s), buf_upload(toks, s),
+    let mir = attn_mirror_binds(t, tag, KVDtype.tq4, plane, km.bytes, vm.bytes)
+    let bufs = fixed_array(buf_upload(q, s), mir.k, mir.v, buf_fill(qd, Y_SENTINEL, s), buf_upload(toks, s),
         buf_fill(64, 0.0, s), buf_fill(64, 0.0, s), buf_fill(64, 0.0, s))
     if (g2) {
         enc_da_attn_tq4_g2_cls(s, bufs, pa, rowwg)
@@ -3696,7 +3968,7 @@ def private cud_tq4_attn_arm(t : T?; nheads, kv_mul : int) {
     let bar = Bar(rel = 1e-4, poison_of_max = true, poison_abs = 0.5)
     check_rows(t, "{tag} vs the CPU attention over the dequantized rotated rows", y, y_ref, bar, qd)
     check_exceeds(t, "{tag} control: the attention under the unrotated query", y, y_ctrl, bar)
-    cuda_mem_free(bufs)
+    attn_planes_free(bufs, plane)
     delete y
     delete y_ref
     delete y_ctrl
@@ -3713,7 +3985,80 @@ def private cud_tq4_attn_arm(t : T?; nheads, kv_mul : int) {
     delete signs
 }
 
-[test(description = "The tq4 decode attention stamps (four- and two-head slabs) match the CPU attention over the dequantized rotated mirror rows at 300 keys within 1e-4, the attention under the unrotated query the control that misses.")]
+let private F16_ATTN_BASE = 192   //! the elements ahead of the f16 attention cell's layer in a region
+
+//! `rows` as the f16 mirror holds them from element `F16_ATTN_BASE`: halves, a NaN in every element ahead of the layer
+def private f16_mirror_of(rows : array<float>) : array<uint16>
+    => <- [for (i in range(F16_ATTN_BASE + length(rows))); uint16(i < F16_ATTN_BASE ? 0x7E00u : f32_to_f16(rows[i - F16_ATTN_BASE]))]
+
+//! the f16 decode attention of one row over a mirror of halves against the CPU attention over those halves, off the
+//! attention with the key and the value rows swapped; `far` puts the row's region past 2^32 elements of the mirror, so
+//! its token block carries a high word
+def private cud_f16_attn_arm(t : T?; nheads, kv_mul : int; far : bool = false) {
+    let hs = 64
+    let kvd = nheads / kv_mul * hs
+    let qd = nheads * hs
+    let keys = 300
+    let g2 = da_slab_is_g2(int64(kv_mul))
+    let place = far ? ", its region past 2^32 elements of the mirror" : ""
+    let tag = "da_attn_f16{g2 ? "_g2" : ""} {nheads} heads over {nheads / kv_mul}, {keys} keys{place}"
+    let region = far ? uint64(FAR_ELEMS) : 0ul
+    let plane = far ? far_plane(t, tag, region * 2ul + 2ul * FAR_HALF_ROOM, NAN_HALVES_FILL) : 0ul
+    return if (far && plane == 0ul)
+    var inscope q <- row_fill(qd, 41, 3, 0.05, 1.8, 73)
+    var inscope kf <- row_fill(keys * kvd, 17, 5, 0.03, 1.4)
+    var inscope vf <- row_fill(keys * kvd, 53, 7, 0.04, 1.7, 89)
+    var inscope kh <- f16_mirror_of(kf)
+    var inscope vh <- f16_mirror_of(vf)
+    var inscope kq <- [for (x in kf); f16_to_f32(f32_to_f16(x))]
+    var inscope vq <- [for (x in vf); f16_to_f32(f32_to_f16(x))]
+    let scale = 1.0 / sqrt(float(hs))
+    var inscope none : array<float>
+    var inscope y_ref <- heads_oracle(q, kq, vq, nheads, kv_mul, hs, keys, scale, none)
+    var inscope y_ctrl <- heads_oracle(q, vq, kq, nheads, kv_mul, hs, keys, scale, none)
+    var inscope toks : array<TokMeta>
+    toks |> resize(1)
+    toks[0].pos = uint(keys - 1)
+    toks[0].cnt = uint(keys)
+    toks[0].mirbase = tok_mir_lo(region)
+    toks[0].mirhi = tok_mir_hi(region)
+    let rowwg = da_attn_row_wgs(int64(nheads), int64(kv_mul), 1l)
+    var pa = DaAttnArgs(kvd = uint(kvd), hs = uint(hs), kv_mul = uint(kv_mul), kbase = uint(F16_ATTN_BASE), vbase = uint(F16_ATTN_BASE), scale = scale,
+        qstride = uint(hs), gated = 0u, window = 0u, cap = 0.0, nsplit = 1u, rqk = DA_RQ_NONE, sinkoff = 0u, rowwg = uint(rowwg),
+        qrow = uint(qd), cntoff = 0u, ring = 0u)
+    var s = g_cud.stream
+    if (far) {
+        far_attn_put(t, tag, plane + region * 2ul, kh, vh)
+    }
+    let bufs = fixed_array(buf_upload(q, s), far ? plane : buf_upload(kh, s), far ? plane + FAR_HALF_ROOM : buf_upload(vh, s),
+        buf_fill(qd, Y_SENTINEL, s), buf_upload(toks, s), buf_fill(64, 0.0, s), buf_fill(64, 0.0, s), buf_fill(64, 0.0, s))
+    if (g2) {
+        enc_da_attn_f16_g2_cls(s, bufs, pa, rowwg)
+    } else {
+        enc_da_attn_f16_cls(s, bufs, pa, rowwg)
+    }
+    t |> success(cud_sync(), "{tag}: the launch completes ({cuda_last_error()})")
+    var inscope y <- buf_download(bufs[3], qd, type<float>)
+    let bar = Bar(rel = 1e-4, poison_of_max = true, poison_abs = 0.5)
+    check_rows(t, "{tag} vs the CPU attention over the mirror's halves", y, y_ref, bar, qd)
+    check_exceeds(t, "{tag} control: the attention with the key and the value rows swapped", y, y_ctrl, bar)
+    attn_planes_free(bufs, plane)
+}
+
+[test(description = "The f16 decode attention stamps (four- and two-head slabs) match the CPU attention over the mirror's halves at 300 keys within 1e-4, off the attention with the key and the value rows swapped, and the four-head stamp again over a region whose elements start past 2^32 of the mirror, the row's token block carrying the offset's high word.")]
+def test_cud_f16_da_attn(t0 : T?) {
+    t0 |> run("CUDA decode attention's f16 stamps == the CPU attention over the mirror's halves, near and past 2^32 elements") <| @(t : T?) {
+        if (!ensure_da_attn_f16_cls() || !ensure_da_attn_f16_g2_cls()) {
+            t |> skip("no CUDA device with NVRTC")
+            return
+        }
+        cud_f16_attn_arm(t, 8, 4)
+        cud_f16_attn_arm(t, 4, 2)
+        cud_f16_attn_arm(t, 8, 4, true)
+    }
+}
+
+[test(description = "The tq4 decode attention stamps (four- and two-head slabs) match the CPU attention over the dequantized rotated mirror rows at 300 keys within 1e-4, the attention under the unrotated query the control that misses, the four-head stamp again over a region whose bytes start past 4 GiB of the mirror.")]
 def test_cud_tq4_da_attn(t0 : T?) {
     t0 |> run("CUDA decode attention's tq4 stamps == the CPU attention over the dequantized rotated rows, the four-head and the two-head slab") <| @(t : T?) {
         if (!ensure_da_attn_tq4_cls() || !ensure_da_attn_tq4_g2_cls()) {
@@ -3722,6 +4067,132 @@ def test_cud_tq4_da_attn(t0 : T?) {
         }
         cud_tq4_attn_arm(t, 8, 4)
         cud_tq4_attn_arm(t, 4, 2)
+        let plane = far_attn_plane(t, "da_attn_tq4 past 4 GiB of the mirror", KVDtype.tq4)
+        if (plane != 0ul) {
+            cud_tq4_attn_arm(t, 8, 4, plane)
+        }
+    }
+}
+
+let private DT_HS = 256
+let private DT_HEADS = 8
+let private DT_KV_MUL = 4
+let private DT_KEYS = 384      //! the decode tile cell's keys: whole 64-key steps in both pieces, so no step loads a row past the stored ones, whose fill is a NaN
+let private DT_ROWS = 3
+let private DT_PIECES = 2
+let private DT_ROW_STEP = 7    //! the keys a row of the cell attends past the row before it
+
+//! the keys row `r` of the decode tile cell attends: the last row every key, each row before it `DT_ROW_STEP` fewer
+def private dt_cnt(r : int) : int => DT_KEYS - DT_ROW_STEP * (DT_ROWS - 1 - r)
+
+//! the words of the cell's pieces: the running max, the denominator and a head's accumulators a (row, head, piece)
+def private dt_part_words() : int => DT_ROWS * DT_HEADS * DT_PIECES * (DT_HS + 2)
+
+//! the CPU attention's rows of the decode tile cell on the tile's f16 grid (`fa_oracle`'s: `qs` the queries scaled then
+//! rounded to half, `kq` / `vq` the mirror's halves): row r over its own count of keys, or under `one_count` the last row's
+def private dt_rows_cpu(qs, kq, vq : array<float>; one_count : bool) : array<float> {
+    let qd = DT_HEADS * DT_HS
+    var out : array<float>
+    out |> resize(DT_ROWS * qd)
+    for (r in range(DT_ROWS)) {
+        attn_heads_oracle(qs, r * qd, kq, 0, vq, 0, DT_HEADS / DT_KV_MUL * DT_HS, DT_HEADS, DT_HS, DT_KV_MUL, one_count ? DT_KEYS : dt_cnt(r), 1.0, out, r * qd)
+    }
+    return <- out
+}
+
+//! One launch of the f16 decode tile (`fa_khr_dec_h256_cls`) over the cell's rows, then the decode attention's combine-only
+//! dispatch over the pieces it leaves: the partials plane - the pieces, then a row's words of slack, where the last tile's
+//! pairs past the rows would land - and the combined rows, both under a NaN sentinel before the launch. `kbind` / `vbind`
+//! bind the mirrors, the rows' region `region` elements into them, its two words in every row's token block
+def private dec_tile_launch(t : T?; tag : string; qp, kbind, vbind, region : uint64) : tuple<parts : array<uint>; y : array<float>> {
+    let nkv = DT_HEADS / DT_KV_MUL
+    let kvd = nkv * DT_HS
+    let qd = DT_HEADS * DT_HS
+    let part_words = dt_part_words()
+    let plane_words = part_words + part_words / DT_ROWS
+    let scale = 1.0 / sqrt(float(DT_HS))
+    var s = g_cud.stream
+    var inscope toks <- [for (r in range(DT_ROWS)); TokMeta(pos = uint(dt_cnt(r) - 1), cnt = uint(dt_cnt(r)),
+        mirbase = tok_mir_lo(region), mirhi = tok_mir_hi(region))]
+    let tp = buf_upload(toks, s)
+    let pp = buf_fill(plane_words, NAN_SENTINEL_BITS, s)
+    let yp = buf_fill(DT_ROWS * qd, NAN_SENTINEL_BITS, s)
+    let aq = buf_fill(64, 0.0, s)
+    let asc = buf_fill(64, 0.0, s)
+    var pt = FaArgs(rows = uint(DT_ROWS), qd = uint(qd), kvd = uint(kvd), kv_mul = uint(DT_KV_MUL), kvbase = uint(F16_ATTN_BASE), scale = scale,
+        qstride = uint(qd), qhs = uint(DT_HS), window = 0u, ring = 0u, vbase = uint(F16_ATTN_BASE), nsplit = uint(DT_PIECES))
+    enc_fa_khr_dec_h256_cls(s, fixed_array(qp, kbind, vbind, pp, tp), pt, fa_dec_groups(int64(nkv), int64(DT_ROWS), int64(DT_KV_MUL)) * int64(DT_PIECES))
+    let rowgroups = da_attn_comb_wgs(int64(DT_HEADS))
+    var pa = DaAttnArgs(kvd = uint(kvd), hs = uint(DT_HS), kv_mul = uint(DT_KV_MUL), kbase = uint(F16_ATTN_BASE), vbase = uint(F16_ATTN_BASE), scale = scale,
+        qstride = uint(DT_HS), gated = 0u, window = 0u, cap = 0.0, nsplit = da_attn_comb_pieces(int64(DT_PIECES)), rqk = DA_RQ_NONE, sinkoff = 0u,
+        rowwg = uint(rowgroups), qrow = uint(qd), cntoff = uint(part_words), ring = 0u, comb = 1u)
+    enc_da_attn_f16_cls(s, fixed_array(qp, kbind, vbind, yp, tp, pp, aq, asc), pa, rowgroups * int64(DT_ROWS))
+    t |> success(cud_sync(), "{tag}: the tile and the combine complete ({cuda_last_error()})")
+    var parts <- buf_download(pp, plane_words, type<uint>)
+    var y <- buf_download(yp, DT_ROWS * qd, type<float>)
+    for (b in fixed_array(tp, pp, yp, aq, asc)) {
+        cuda_mem_free(b)
+    }
+    return <- (parts <- parts, y <- y)
+}
+
+//! The f16 decode tile's pieces (`fa_khr_dec_h256_cls`) for three rows of one region, a row its own count of keys. The
+//! region at the mirror's head: every piece word written, the slack past the pieces kept, and the pieces combined the CPU
+//! attention a row, every row at the last row's count outside the bar. Then the region past 2^32 elements of a plane whose
+//! every other half is a NaN: the partials plane the near launch's word for word, its combined rows the CPU's again; a
+//! skip where the card has no room for that plane
+def private cud_dec_tile(t : T?) {
+    let kvd = DT_HEADS / DT_KV_MUL * DT_HS
+    let qd = DT_HEADS * DT_HS
+    let part_words = dt_part_words()
+    let tag = "fa_khr_dec_h256, {DT_ROWS} rows of one region, {DT_KEYS} keys in {DT_PIECES} pieces"
+    var inscope q <- row_fill(DT_ROWS * qd, 41, 3, 0.05, 1.8, 73)
+    var inscope kf <- row_fill(DT_KEYS * kvd, 17, 5, 0.03, 1.4)
+    var inscope vf <- row_fill(DT_KEYS * kvd, 53, 7, 0.04, 1.7, 89)
+    var inscope kh <- f16_mirror_of(kf)
+    var inscope vh <- f16_mirror_of(vf)
+    let scale = 1.0 / sqrt(float(DT_HS))
+    var inscope qs <- [for (x in q); f16r(x * scale)]
+    var inscope kq <- [for (x in kf); f16r(x)]
+    var inscope vq <- [for (x in vf); f16r(x)]
+    var inscope want <- dt_rows_cpu(qs, kq, vq, false)
+    var inscope one_count <- dt_rows_cpu(qs, kq, vq, true)
+    var s = g_cud.stream
+    let qp = buf_upload(q, s)
+    let kp = buf_upload(kh, s)
+    let vp = buf_upload(vh, s)
+    var inscope near <- dec_tile_launch(t, "{tag}, the region at the mirror's head", qp, kp, vp, 0ul)
+    var inscope pieces <- copy_span(near.parts, 0, part_words)
+    let unwritten = words_at(pieces, NAN_SENTINEL_BITS)
+    t |> equal(unwritten.n, 0, "{tag}: every word of every piece is written ({unwritten.n} of {part_words} still at the sentinel, the first at {unwritten.at})")
+    var inscope slack <- copy_span(near.parts, part_words, length(near.parts) - part_words)
+    var inscope kept <- [for (_i in range(length(slack))); NAN_SENTINEL_BITS]
+    check_exact(t, "{tag}: the words past the rows' pieces against their sentinel", slack, kept)
+    check_rows(t, "{tag}: the pieces combined against the CPU attention a row", near.y, want, TILE_BAR, qd, DT_HS)
+    check_exceeds(t, "{tag} control: every row at the last row's count", near.y, one_count, TILE_BAR)
+    let far_tag = "{tag}, the region past 2^32 elements of the mirror"
+    let region = uint64(FAR_ELEMS)
+    let plane = far_plane(t, far_tag, region * 2ul + 2ul * FAR_HALF_ROOM, NAN_HALVES_FILL)
+    if (plane != 0ul) {
+        far_attn_put(t, far_tag, plane + region * 2ul, kh, vh)
+        var inscope far <- dec_tile_launch(t, far_tag, qp, plane, plane + FAR_HALF_ROOM, region)
+        check_exact(t, "{far_tag}: the partials plane against the near launch's", far.parts, near.parts)
+        check_rows(t, "{far_tag}: the pieces combined against the CPU attention a row", far.y, want, TILE_BAR, qd, DT_HS)
+        cuda_mem_free(plane)
+    }
+    for (b in fixed_array(qp, kp, vp)) {
+        cuda_mem_free(b)
+    }
+}
+
+[test(description = "The f16 decode tile's pieces for three rows of one region, a row its own count of keys and two key pieces a head, combine through the decode attention's combine-only dispatch to the CPU attention a row within 2e-3 of the plane's largest magnitude, every row at the last row's count outside that bar, every piece word written and the words past the rows' pieces kept at their sentinel; the partials plane is the same words where the region starts past 2^32 elements of the mirror - the rows' token block carrying the offset's high word - as where it starts at the mirror's head; every half of the plane between the two is a NaN, so a 32-bit index would not read numbers.")]
+def test_cud_dec_tile_far(t0 : T?) {
+    t0 |> run("CUDA f16 decode tile == the CPU attention a row, at the mirror's head and past 2^32 elements of it") <| @(t : T?) {
+        if (!(ensure_fa_khr_dec_h256_cls() && ensure_da_attn_f16_cls())) {
+            t |> skip("no CUDA device with the decode tile's and the combine's stamps")
+            return
+        }
+        cud_dec_tile(t)
     }
 }
 
@@ -3854,6 +4325,20 @@ def private cud_mirror_floats(buf : uint64; n : int; f16 : bool) : array<float> 
     return <- buf_download(buf, n, type<float>)
 }
 
+//! a rope cell's sentinel scan: every element of the K and V mirrors `mk` / `mv` outside the stored rows `[lo, lo + n)` still
+//! at `kept` (any NaN under a NaN fill), each side's count moved and its first moved element logged
+def private mirror_fill_kept(t : T?; tag : string; mk, mv : array<float>; lo, n : int; kept : float) {
+    let k = kept_off(mk, lo, n, kept)
+    let v = kept_off(mv, lo, n, kept)
+    t |> equal(k.bad + v.bad, 0, "{tag}: the mirror elements outside the stored rows keep their fill ({k.bad} K elements moved, the first at {k.first}; {v.bad} V elements, the first at {v.first})")
+}
+
+//! a far rope cell's control: the halves `low` a 32-bit index would reach, widened, are all the plane's NaN fill
+def private wrap_reach_kept(t : T?; tag : string; low : array<float>) {
+    let off = kept_off(low, 0, 0, NAN_SENTINEL)
+    t |> equal(off.bad, 0, "{tag}: the elements a 32-bit index reaches keep their fill ({off.bad} moved, the first at {off.first})")
+}
+
 //! the fused q/k norm, rope and K/V store (`qkn_rope_cls`, or under `f16` its half-mirror twin) on one row, a head a workgroup, against `qkn_rope_rows`: four q heads in place, two k heads stored at mirror row `krow`, each copying its raw V row
 def private cud_qkn_rope_arm(t : T?; f16 : bool) {
     let nh = 4
@@ -3902,11 +4387,7 @@ def private cud_qkn_rope_arm(t : T?; f16 : bool) {
     var rv_rows <- [for (i in range(krow, mirn)); ref.mv[i]]
     check_rows(t, "{name}, the K mirror rows", mk_rows, rk_rows, BAR_APPROX_CTRL, hs)
     check_rows(t, "{name}, the V mirror rows", mv_rows, rv_rows, BAR_APPROX_CTRL, hs)
-    var untouched = 0
-    for (i in range(krow)) {
-        untouched += (f16 ? (is_nan(mk[i]) && is_nan(mv[i])) : (mk[i] == Y_SENTINEL && mv[i] == Y_SENTINEL)) ? 1 : 0
-    }
-    t |> equal(untouched, krow, "{name}: the mirror rows ahead of the layer's keep their fill")
+    mirror_fill_kept(t, name, mk, mv, krow, mirn - krow, f16 ? NAN_SENTINEL : Y_SENTINEL)
     delete mk_rows
     delete mv_rows
     delete rk_rows
@@ -3932,6 +4413,236 @@ def test_cud_qkn_rope(t0 : T?) {
         }
         cud_qkn_rope_arm(t, false)
         cud_qkn_rope_arm(t, true)
+    }
+}
+
+let private FAR_ELEMS = int64(FAR_WRAP) + 4096l   //! the elements ahead of a far row's region in an element-addressed mirror: its token block's high word 1, its low word 4096
+
+//! the f16 q/k norm, rope and K/V store of a token row whose region starts past 2^32 elements of the mirror: the K and V rows
+//! there `qkn_rope_rows`'s, the elements ahead of the layer's and the ones a 32-bit index reaches left at their fill
+def private cud_qkn_rope_far(t : T?) {
+    let nh = 4
+    let nkvh = 2
+    let hs = 64
+    let qd = nh * hs
+    let kvd = nkvh * hs
+    let krow = 192
+    let eps = 0.00001
+    let mirn = krow + nkvh * hs
+    let name = "qkn_rope_f16, a region past 2^32 elements"
+    let far = uint64(FAR_ELEMS) * 2ul
+    let plane = far_plane(t, name, far + FAR_V_BYTES + uint64(mirn * 2), NAN_HALVES_FILL)
+    return if (plane == 0ul)
+    var q0h <- row_fill(qd, 31, 0, 0.05, 1.6, 67)
+    var kvh <- row_fill(qd + 2 * kvd, 23, 0, 0.04, 1.5, 71)
+    var csh <- row_fill(hs, 13, 0, 0.045, 0.9, 41)
+    var wnh <- [for (i in range(2 * hs)); 0.75 + float(i % 11) * 0.05]
+    let bh : array<float>
+    var pc = GkQknRopeArgs(qd = uint(qd), kvd = uint(kvd), hs = uint(hs), half = uint(hs / 2), neox = 1u, nh = uint(nh),
+        layerbase = uint(krow), qwoff = 0u, kwoff = uint(hs), eps = eps, qstride = uint(hs), cosrow = uint(hs))
+    var s = g_cud.stream
+    var tok : array<TokMeta>
+    tok |> resize(1)
+    tok[0].mirbase = tok_mir_lo(uint64(FAR_ELEMS))
+    tok[0].mirhi = tok_mir_hi(uint64(FAR_ELEMS))
+    let pq = buf_upload(q0h, s)
+    let pkv = buf_upload(kvh, s)
+    let pcs = buf_upload(csh, s)
+    let pwn = buf_upload(wnh, s)
+    let ptok = buf_upload(tok, s)
+    enc_qkn_rope_f16_cls(s, fixed_array(pq, pkv, plane, plane + FAR_V_BYTES, pcs, pwn, ptok, pcs, pkv), pc, int64(nh + nkvh))
+    t |> success(cud_sync(), "{name}: the launch completes ({cuda_last_error()})")
+    var mk <- cud_mirror_floats(plane + far, mirn, true)
+    var mv <- cud_mirror_floats(plane + far + FAR_V_BYTES, mirn, true)
+    var low <- cud_mirror_floats(plane + far - 2ul * FAR_WRAP, mirn + int(FAR_V_BYTES) / 2, true)
+    cuda_mem_free(fixed_array(pq, pkv, pcs, pwn, ptok, plane))
+    var ref <- qkn_rope_rows(q0h, kvh, bh, wnh, csh, 0, nh, nkvh, hs, krow, mirn, eps) $(x : float) => f16_to_f32(f32_to_f16(x))
+    var mk_rows <- [for (i in range(krow, mirn)); mk[i]]
+    var mv_rows <- [for (i in range(krow, mirn)); mv[i]]
+    var rk_rows <- [for (i in range(krow, mirn)); ref.mk[i]]
+    var rv_rows <- [for (i in range(krow, mirn)); ref.mv[i]]
+    check_rows(t, "{name}, the K mirror rows", mk_rows, rk_rows, BAR_APPROX_CTRL, hs)
+    check_rows(t, "{name}, the V mirror rows", mv_rows, rv_rows, BAR_APPROX_CTRL, hs)
+    mirror_fill_kept(t, name, mk, mv, krow, mirn - krow, NAN_SENTINEL)
+    wrap_reach_kept(t, name, low)
+    delete mk_rows
+    delete mv_rows
+    delete rk_rows
+    delete rv_rows
+    delete ref
+    delete mk
+    delete mv
+    delete low
+    delete tok
+    delete q0h
+    delete kvh
+    delete csh
+    delete wnh
+}
+
+[test(description = "The f16 q/k norm, rope and K/V store lands a token row's K and V rows at a region whose elements start past 2^32 of the mirror plane - its token block's high word set - within 2e-3 of qkn_rope_rows, and leaves the elements a 32-bit index would reach at their fill.")]
+def test_cud_qkn_rope_far(t0 : T?) {
+    t0 |> run("CUDA f16 q/k norm + rope + K/V store past 2^32 elements of the mirror == the CPU oracle") <| @(t : T?) {
+        if (!ensure_qkn_rope_f16_cls()) {
+            t |> skip("no CUDA device with NVRTC")
+            return
+        }
+        cud_qkn_rope_far(t)
+    }
+}
+
+let private RK_HEADS = 4       //! the token command's rope cells: the q heads
+let private RK_KV_HEADS = 2    //! ... the K/V heads
+let private RK_HS = 64
+let private RK_ROWS = 2
+let private RK_POS0 = 2        //! ... the lowest position a row stores at: row r lands at `RK_POS0 + RK_ROWS - 1 - r`, the rows in reverse
+let private RK_LAYER = 192     //! ... the elements ahead of the layer's rows in a region
+let private RK_BPAD = 64       //! ... the elements ahead of the layer's bias row
+
+//! a projection row's width in the rope cells: [q | k | v]
+def private rk_prow() : int => (RK_HEADS + 2 * RK_KV_HEADS) * RK_HS
+
+//! the mirror elements the rope cells' rows span, and where they start in a region
+def private rk_stored() : tuple<at : int; n : int> => (at = RK_LAYER + RK_POS0 * RK_KV_HEADS * RK_HS, n = RK_ROWS * RK_KV_HEADS * RK_HS)
+
+//! the rope and K/V store's rows on the CPU, in `GkRopeKvStore`'s order - the bias row past `RK_BPAD` of `bh`, then the
+//! engine's NEOX table rope: the projection rows [q | k | v] of `kvh`, row r on the cos | sin row r of `csh`; q roped, k
+//! roped and v as it stands, k and v through `round`, the mirror's grid
+def private rope_kv_rows_cpu(kvh, bh, csh : array<float>; round : block<(x : float) : float>) : tuple<q : array<float>; k : array<float>; v : array<float>> {
+    let qd = RK_HEADS * RK_HS
+    let kvd = RK_KV_HEADS * RK_HS
+    var q, k, v : array<float>
+    q |> reserve(RK_ROWS * qd)
+    k |> reserve(RK_ROWS * kvd)
+    v |> reserve(RK_ROWS * kvd)
+    for (r in range(RK_ROWS)) {
+        var inscope cs <- cossin_rows(csh, r * RK_HS, RK_HS)
+        var inscope qr <- biased_row(kvh, r * rk_prow(), bh, RK_BPAD, qd)
+        var inscope kr <- biased_row(kvh, r * rk_prow() + qd, bh, RK_BPAD + qd, kvd)
+        var inscope vr <- biased_row(kvh, r * rk_prow() + qd + kvd, bh, RK_BPAD + qd + kvd, kvd)
+        rope_tab_ref(qr, 0, RK_HS, RK_HS, qd, true, cs.c, cs.s)
+        rope_tab_ref(kr, 0, RK_HS, RK_HS, kvd, true, cs.c, cs.s)
+        q |> push_from(qr)
+        for (i in range(kvd)) {
+            k |> push(invoke(round, kr[i]))
+            v |> push(invoke(round, vr[i]))
+        }
+    }
+    return <- (q <- q, k <- k, v <- v)
+}
+
+//! a rope cell's launch against `rope_kv_rows_cpu`: the projection plane `proj` after it - the q heads roped in place, off
+//! their input `kvh` - and the mirrors `mk` / `mv` of a region, each row's K and V rows at its token block's position, the
+//! second row a position ahead of the first, every other element at its fill
+def private rope_kv_rows_held(t : T?; name : string; f16 : bool; kvh, bh, csh, proj, mk, mv : array<float>) {
+    let qd = RK_HEADS * RK_HS
+    let kvd = RK_KV_HEADS * RK_HS
+    let prow = rk_prow()
+    let stored = rk_stored()
+    var inscope ref <- rope_kv_rows_cpu(kvh, bh, csh) $(x : float) => f16 ? f16r(x) : x
+    var inscope q_in <- [for (i in range(RK_ROWS * qd)); kvh[(i / qd) * prow + i % qd]]
+    var inscope q_got <- [for (i in range(RK_ROWS * qd)); proj[(i / qd) * prow + i % qd]]
+    t |> success(moved_off(ref.q, q_in, 3, BAR_APPROX_CTRL), "{name}: the roped q row differs from its input at a rotated index past the bar (the in-place compare has teeth)")
+    check_rows(t, "{name}, the q rows in place", q_got, ref.q, BAR_APPROX_CTRL, qd, RK_HS)
+    var inscope k_got <- copy_span(mk, stored.at, stored.n)
+    var inscope v_got <- copy_span(mv, stored.at, stored.n)
+    var inscope k_want <- [for (i in range(stored.n)); ref.k[(RK_ROWS - 1 - i / kvd) * kvd + i % kvd]]
+    var inscope v_want <- [for (i in range(stored.n)); ref.v[(RK_ROWS - 1 - i / kvd) * kvd + i % kvd]]
+    check_rows(t, "{name}, the K mirror rows at their token positions", k_got, k_want, BAR_APPROX_CTRL, kvd, RK_HS)
+    check_rows(t, "{name}, the V mirror rows at their token positions", v_got, v_want, BAR_APPROX_CTRL, kvd, RK_HS)
+    mirror_fill_kept(t, name, mk, mv, stored.at, stored.n, f16 ? NAN_SENTINEL : Y_SENTINEL)
+}
+
+//! the mirror elements of a region a rope cell reads back: the layer's lead, the rows, and a position of fill past them
+def private rk_mirn() : int => rk_stored().at + rk_stored().n + RK_KV_HEADS * RK_HS
+
+//! One launch of the token command's rope and K/V store (`rope_kv_cls`, or under `f16` its half-mirror twin) on two rows
+//! of one region, under the q/k/v bias, held by `rope_kv_rows_held`: the mirrors bound at `kbind` / `vbind`, the rows'
+//! region `region` elements into them - its two words in the rows' token blocks - and read back at `kread` / `vread`
+def private rope_kv_launch(t : T?; name : string; f16 : bool; kbind, vbind, kread, vread, region : uint64) {
+    let qd = RK_HEADS * RK_HS
+    let kvd = RK_KV_HEADS * RK_HS
+    let npairs = (qd + kvd) / 2
+    var inscope kvh <- row_fill(RK_ROWS * rk_prow(), 19, 0, 0.07, 2.9, 83)
+    var inscope csh <- row_fill(RK_ROWS * RK_HS, 13, 0, 0.045, 0.9, 41)
+    var inscope bias <- row_fill(rk_prow(), 13, 0, 0.05, 0.7, 29)
+    var inscope bh <- at_base(bias, RK_BPAD)
+    var inscope toks <- [for (r in range(RK_ROWS)); TokMeta(pos = uint(RK_POS0 + RK_ROWS - 1 - r), mirbase = tok_mir_lo(region), mirhi = tok_mir_hi(region))]
+    var s = g_cud.stream
+    let pkv = buf_upload(kvh, s)
+    let pb = buf_upload(bh, s)
+    let pcs = buf_upload(csh, s)
+    let ptok = buf_upload(toks, s)
+    var pc = gk_rope_kv_args(int64(qd), int64(kvd), int64(RK_HS), int64(qd / 2), int64(npairs), true, true, int64(RK_HS), int64(RK_BPAD), 0l,
+        int64(RK_ROWS), int64(rk_prow()), int64(rk_prow()), int64(RK_HS), int64(RK_LAYER), 0l)
+    let bufs = fixed_array(pkv, pkv, pkv, kbind, vbind, pb, pcs, pcs, ptok)
+    let wgs = int64((npairs * RK_ROWS + 255) / 256)
+    if (f16) {
+        enc_rope_kv_f16_cls(s, bufs, pc, wgs)
+    } else {
+        enc_rope_kv_cls(s, bufs, pc, wgs)
+    }
+    t |> success(cud_sync(), "{name}: the launch completes ({cuda_last_error()})")
+    var inscope proj <- buf_download(pkv, RK_ROWS * rk_prow(), type<float>)
+    var inscope mk <- cud_mirror_floats(kread, rk_mirn(), f16)
+    var inscope mv <- cud_mirror_floats(vread, rk_mirn(), f16)
+    rope_kv_rows_held(t, name, f16, kvh, bh, csh, proj, mk, mv)
+    for (b in fixed_array(pkv, pb, pcs, ptok)) {
+        cuda_mem_free(b)
+    }
+}
+
+//! a rope arm on a plane a mirror side: the rows' region at the planes' heads, or under `far` past 2^32 elements of them -
+//! the planes bound the region's bytes back (`far_bind`), so the rows land in them only under a 64-bit index
+def private cud_rope_kv_arm(t : T?; f16, far : bool) {
+    let name = "{f16 ? "rope_kv_f16" : "rope_kv"}{far ? ", a region past 2^32 elements, the mirrors bound its bytes back" : ""}"
+    let region = far ? uint64(FAR_ELEMS) : 0ul
+    var s = g_cud.stream
+    var inscope nanfill <- [for (_i in range(rk_mirn() / 2)); HALF_NAN_PAIR]
+    var own : uint64[2]
+    for (side in range(2)) {
+        own[side] = f16 ? buf_upload(nanfill, s) : buf_fill(rk_mirn(), Y_SENTINEL, s)
+    }
+    let esize = f16 ? 2 : 4
+    rope_kv_launch(t, name, f16, far_bind(own[0], region, esize), far_bind(own[1], region, esize), own[0], own[1], region)
+    cuda_mem_free(own)
+}
+
+//! the f16 rope arm on one real plane, the rows' region past 2^32 elements of it: the elements a 32-bit index reaches keep
+//! their fill; a skip where the card has no room for the plane
+def private cud_rope_kv_far_plane(t : T?) {
+    let name = "rope_kv_f16, a region past 2^32 elements of one plane"
+    let far = uint64(FAR_ELEMS) * 2ul
+    let plane = far_plane(t, name, far + FAR_V_BYTES + uint64(rk_mirn()) * 2ul, NAN_HALVES_FILL)
+    return if (plane == 0ul)
+    rope_kv_launch(t, name, true, plane, plane + FAR_V_BYTES, plane + far, plane + far + FAR_V_BYTES, uint64(FAR_ELEMS))
+    var inscope low <- cud_mirror_floats(plane + far - 2ul * FAR_WRAP, rk_mirn() + int(FAR_V_BYTES) / 2, true)
+    wrap_reach_kept(t, name, low)
+    cuda_mem_free(plane)
+}
+
+[test(description = "The token command's rope and K/V store, f32 and f16 mirror stamps (`rope_kv_cls`, `rope_kv_f16_cls`), on two rows of one region under the q/k/v bias past a pad matches the CPU rows - the bias, then the NEOX table rope on each row's own cos | sin row - within 2e-3: the q heads in place, each row's K and V rows at its token block's position past the layer's base, the second row a position ahead of the first, and every other mirror element at its fill.")]
+def test_cud_rope_kv(t0 : T?) {
+    t0 |> run("CUDA rope + K/V store of the token command == the CPU rows, the f32 and the f16 mirror stamps") <| @(t : T?) {
+        if (!ensure_rope_kv_cls() || !ensure_rope_kv_f16_cls()) {
+            t |> skip("no CUDA device with NVRTC")
+            return
+        }
+        cud_rope_kv_arm(t, false, false)
+        cud_rope_kv_arm(t, true, false)
+    }
+}
+
+[test(description = "The token command's rope and K/V store lands two rows' K and V rows at a region whose elements start past 2^32 of the mirror - the rows' token blocks' high word set - within 2e-3 of the CPU rows: each stamp into mirrors bound the region's bytes back, where the rows land only under a 64-bit index, and the f16 stamp again into one real plane, the elements a 32-bit index would reach left at their fill.")]
+def test_cud_rope_kv_far(t0 : T?) {
+    t0 |> run("CUDA rope + K/V store of the token command past 2^32 elements of the mirror == the CPU rows") <| @(t : T?) {
+        if (!ensure_rope_kv_cls() || !ensure_rope_kv_f16_cls()) {
+            t |> skip("no CUDA device with NVRTC")
+            return
+        }
+        cud_rope_kv_arm(t, false, true)
+        cud_rope_kv_arm(t, true, true)
+        cud_rope_kv_far_plane(t)
     }
 }
 
@@ -4992,7 +5703,7 @@ def private cud_ngram_case(t : T?; form : NgtForm; hd : int) {
     cud_ngram_held(t, "ngram_gather {form} at hd {hd} ({ngt_row_bytes(form, hd)}-byte rows)", got, tab, ctx, form, hd, hs)
 }
 
-let private NGRAM_PAST_4G = 4294967296l   //! byte 2^32: the offset a 32-bit row product wraps at
+let private NGRAM_PAST_4G = int64(FAR_WRAP)   //! byte 2^32: the offset a 32-bit row product wraps at
 let private NGRAM_PAST_4G_SPAN = 50000l    //! the heads' rows' bytes below it
 
 //! IQ4_NL's gather at hd 160 over a table of 4 GiB and more on the card: the heads' rows sit around byte 2^32 - the rows below it, the
@@ -5109,6 +5820,65 @@ def private qsa_tok_rows(pos, regs : array<int>) : array<uint> {
     return <- toks
 }
 
+//! the regions a far twin moves its rows on, for key planes `stride` elements a region: the fewest whose keys start past 2^32 elements
+def private far_regions_of(stride : uint) : int => int(FAR_WRAP / uint64(stride)) + 1
+
+//! a plane's bind in a far twin: `near` moved back by the `elems` elements, `elem` bytes each, a far row's region puts
+//! ahead of its rows - the far rows are then the near plane's own bytes, which a kernel reaches only where it sums its
+//! index in 64 bits
+def private far_bind(near, elems : uint64; elem : int) : uint64 => near - elems * uint64(elem)
+
+//! `far_bind` for a key plane `stride` elements a region, its rows `regions` regions on
+def private far_bind(near : uint64; regions : int; stride : uint; elem : int) : uint64
+    => far_bind(near, uint64(regions) * uint64(stride), elem)
+
+//! `toks` with every row's region `regions` on (a region a unit: `mir_units` 1)
+def private far_tok_rows(toks : array<uint>; regions : int) : array<uint> {
+    var moved := toks
+    for (r in range(length(moved) / int(QSA_TOK_WORDS))) {
+        moved[r * int(QSA_TOK_WORDS) + int(TOK_WORD_MIRBASE)] += uint(regions)
+    }
+    return <- moved
+}
+
+enum private QsaScoreStamp {
+    wide
+    heads
+    narrow
+    heads_f8
+    mma
+}
+
+//! One score stamp again as a far twin: its rows' regions moved past 2^32 elements of the pooled keys (`far_bind`), its
+//! score plane `near`'s word for word. `bufs` are the near launch's planes, the score plane filled again here
+def private qsa_score_far(t : T?; tag : string; stamp : QsaScoreStamp; var bufs : uint64[4]; toks : array<uint>; args : GkQsaArgs; elem : int; near : array<uint>) {
+    var s = g_cud.stream
+    var pa = args
+    let rows = int(pa.rows)
+    let cap = int(pa.cap)
+    let regions = far_regions_of(pa.pstride)
+    var inscope moved <- far_tok_rows(toks, regions)
+    let dtok = buf_upload(moved, s)
+    cuda_mem_free(bufs[3])
+    bufs[3] = buf_fill(rows * cap, Y_SENTINEL, s)
+    let far = fixed_array(bufs[0], dtok, far_bind(bufs[2], regions, pa.pstride, elem), bufs[3])
+    if (stamp == QsaScoreStamp.wide) {
+        enc_qsa_score_wide_cls(s, far, pa, int64((rows * cap + 255) / 256))
+    } elif (stamp == QsaScoreStamp.narrow) {
+        enc_qsa_score_cls(s, far, pa, int64((rows * cap + 255) / 256))
+    } elif (stamp == QsaScoreStamp.heads) {
+        enc_qsa_score_heads_cls(s, far, pa, int64((rows * cap * int(QSA_SCORE_HEAD_LANES) + 255) / 256))
+    } elif (stamp == QsaScoreStamp.heads_f8) {
+        enc_qsa_score_heads_f8_cls(s, far, pa, int64((rows * cap * int(QSA_SCORE_HEAD_LANES) + 255) / 256))
+    } else {
+        enc_qsa_score_mma_cls(s, far, pa, int64(rows * cap / int(QSA_SCORE_MMA_KEYS)))
+    }
+    t |> success(cud_sync(), "{tag}, regions past 2^32 elements: the launch completes ({cuda_last_error()})")
+    var inscope got <- buf_download(bufs[3], rows * cap, type<uint>)
+    check_exact(t, "{tag}, regions past 2^32 elements of the pooled keys: the score plane against the near launch's", got, near)
+    cuda_mem_free(dtok)
+}
+
 //! the blocks each row of `pos` sees, summed
 def private qsa_seen_blocks(pos : array<int>; ratio : int) : int {
     var n = 0
@@ -5143,7 +5913,7 @@ def private qsa_scores_seen(sc : array<uint>; pos : array<int>; pa : GkQsaArgs) 
     return <- seen
 }
 
-[test(description = "The token step's indexer score a query head a lane (`qsa_score_heads_cls`) writes the block-a-thread stamp's scores bit for bit, and the block-a-thread stamp's and the element-a-step stamp's (`qsa_score_cls`) sit at the CPU score: four query heads of 128 over rows of their own regions past a plane base, as the token step scores, and three over the one region, as a prompt window does; a plane of 2048 blocks, rows that see 10, 512, 1500 and every block, a block past a row's seen ones unwritten; the scores differ between blocks, so a lane reading its neighbour's block would show.")]
+[test(description = "The token step's indexer score a query head a lane (`qsa_score_heads_cls`) writes the block-a-thread stamp's scores bit for bit, and the block-a-thread stamp's and the element-a-step stamp's (`qsa_score_cls`) sit at the CPU score: four query heads of 128 over rows of their own regions past a plane base, as the token step scores, and three over the one region, as a prompt window does; a plane of 2048 blocks, rows that see 10, 512, 1500 and every block, a block past a row's seen ones unwritten; the scores differ between blocks, so a lane reading its neighbour's block would show. Each stamp again with its rows' regions past 2^32 elements of the pooled keys writes its near launch's score plane word for word.")]
 def test_cud_qsa_score_heads(t0 : T?) {
     t0 |> run("qsa_score_heads == qsa_score_wide, score bits; qsa_score_wide and qsa_score == the CPU score") <| @(t : T?) {
         if (!(ensure_qsa_score_wide_cls() && ensure_qsa_score_heads_cls() && ensure_qsa_score_cls())) {
@@ -5183,6 +5953,11 @@ def test_cud_qsa_score_heads(t0 : T?) {
             enc_qsa_score_cls(s, bufs, pa, int64((rows * cap + 255) / 256))
             t |> success(cud_sync(), "qsa_score, {nh} heads: the launch completes ({cuda_last_error()})")
             var inscope narrow <- buf_download(bufs[3], rows * cap, type<uint>)
+            if (treg) {
+                qsa_score_far(t, "qsa_score_wide", QsaScoreStamp.wide, bufs, toks, pa, 2, want)
+                qsa_score_far(t, "qsa_score_heads", QsaScoreStamp.heads, bufs, toks, pa, 2, got)
+                qsa_score_far(t, "qsa_score", QsaScoreStamp.narrow, bufs, toks, pa, 2, narrow)
+            }
             cuda_mem_free(bufs)
             var inscope want_seen <- qsa_scores_seen(want, pos, pa)
             var inscope got_seen <- qsa_scores_seen(got, pos, pa)
@@ -5206,6 +5981,166 @@ def test_cud_qsa_score_heads(t0 : T?) {
             t |> success(length(distinct) > 400, "qsa_score_heads, {nh} heads: a row's blocks score apart ({length(distinct)} values in 512)")
             delete distinct
         }
+    }
+}
+
+[test(description = "The N-row command steps the home's rows where their picks fit the routed slots and the rows the slots hold where they do not: sixty-four rows at ten picks, fifty-eight at eleven, twenty at thirty-two, one at a pick count past the slots")]
+def test_cud_nrow_fit(t : T?) {
+    t |> equal(crd_nrow_fit(CUD_NROW_MAX, 10l), CUD_NROW_MAX, "ten picks a row fill the slots at the home's rows")
+    t |> equal(crd_nrow_fit(CUD_NROW_MAX, 11l), CUD_ROUTED_SLOTS / 11l, "eleven picks: the rows the slots hold")
+    t |> equal(crd_nrow_fit(CUD_NROW_MAX, 32l), 20l, "thirty-two picks: twenty rows")
+    t |> equal(crd_nrow_fit(CUD_NROW_MAX, CUD_ROUTED_SLOTS + 1l), 1l, "picks past the slots: one row")
+    t |> equal(crd_nrow_fit(16l, 32l), 16l, "sixteen rows of thirty-two picks fit as they are")
+}
+
+[test(description = "The rows tensor leaf's narrowest site is 256 wide on a Q8_0 feed under the narrow form and 1024 with it off, and 2048 on a superblock format either way")]
+def test_cud_rows_mma_floor(t : T?) {
+    t |> equal(crd_rows_mma_floor(true, true), 256l, "Q8_0, the narrow form on")
+    t |> equal(crd_rows_mma_floor(true, false), 1024l, "Q8_0, the narrow form off")
+    t |> equal(crd_rows_mma_floor(false, true), 2048l, "a superblock format, the narrow form on")
+    t |> equal(crd_rows_mma_floor(false, false), 2048l, "a superblock format, the narrow form off")
+}
+
+[test(description = "One region's indexer raw keys fit the kernels' 32-bit argument fields under 2^32 halves: ten, twelve and thirty-one layers at a 1M context fit; thirty-two layers at 1M and one layer of 2^25 rows do not")]
+def test_cud_qsa_region_fits(t : T?) {
+    t |> success(crd_qsa_region_fits(10l, 1048576l, 128l), "ten layers at a 1M context")
+    t |> success(crd_qsa_region_fits(12l, 1048576l, 128l), "twelve layers at a 1M context")
+    t |> success(crd_qsa_region_fits(31l, 1048576l, 128l), "thirty-one layers at 1M: a layer under 2^32 halves")
+    t |> success(!crd_qsa_region_fits(32l, 1048576l, 128l), "thirty-two layers at 1M are 2^32 halves")
+    t |> success(!crd_qsa_region_fits(1l, 33554432l, 128l), "one layer of 2^25 rows")
+}
+
+[test(description = "The indexer selection over a workgroup every 8,192 score blocks (five launches, `cud_qsa_select_parts_enc`) writes the bit-a-pass stamp's masks word for word and the list kernel's pick lists over them, the masks the CPU picks' and the lists the CPU list's, over a plane of 32,768 blocks in four parts, keep 16, 512 and 2048, its scratch words at a sentinel before the first launch: a row that keeps every seen block, rows that see 512, 8,194, 10,000 and 17,500 blocks - their last part short or empty - a row that sees the whole plane, a row whose bar is zero among eighty-eight zeros (the bar's bin past the rank: the pass search), and a row of five score values over 20,000 blocks, whose bar's bin holds thousands of equal scores across the parts and whose ties are kept in block order; every row keeps the lesser of its seen blocks and keep. Then six rows of a prompt window from position 39,997 - their positions the push's, their masks and lists three rows into their planes - against the bit-a-pass stamp and the window's list kernel, that stamp's masks the CPU picks' at those positions and that kernel's lists the CPU list over them, the rows ahead of them at their sentinel.")]
+def test_cud_qsa_select_parts(t0 : T?) {
+    t0 |> run("the selection in parts == qsa_select and qsa_list_tok, word for word") <| @(t : T?) {
+        let cap = 32768
+        let parts = 4l
+        if (!(ensure_qsa_select_cls() && ensure_qsa_list_tok_cls())) {
+            t |> skip("no CUDA device with NVRTC")
+            return
+        }
+        if (!cud_alt(CUD_ALT_QSA_SELECT_PARTS)) {
+            t |> skip("DASLLAMA_CUDA_ALT has bit 32 clear (CUD_ALT_QSA_SELECT_PARTS): the driver selects on one workgroup a row, never in parts")
+            return
+        }
+        if (!qsa_select_parts_fits(int64(cap), parts)) {
+            t |> skip("the five stamps of the selection in parts did not load on this device ({cuda_last_error()})")
+            return
+        }
+        var s = g_cud.stream
+        let words = cap / 32
+        let ratio = 4
+        var inscope pos <- [39, 2047, 131071, 70003, 399, 40003, 32779, 80003]   // 10, 512, 32767, 17500, 100, 10000, 8194 and 20000 seen blocks
+        let rows = length(pos)
+        var inscope sc <- hash_fill(rows * cap, 777u, 1000u, 500.0, 1.0)
+        for (i in range(rows * cap)) {
+            sc[i] = abs(sc[i])   // a score is never negative
+        }
+        for (b in range(cap)) {
+            sc[4 * cap + b] = b % 9 == 0 ? sc[4 * cap + b] : 0.0   // row 4: twelve of its hundred seen blocks score, the bar is zero
+            sc[7 * cap + b] = float(b % 5) + 1.0                   // row 7: five values, four thousand blocks each
+        }
+        var inscope no_regs : array<int>
+        var inscope toks <- qsa_tok_rows(pos, no_regs)
+        for (keep in fixed_array(16, 512, 2048)) {
+            let lw = (keep + 2 + 15) / 16 * 16
+            var pa = GkQsaArgs(ratio = uint(ratio), keep = uint(keep), cap = uint(cap), rows = uint(rows), wtok = 1u, lw = uint(lw))
+            var bufs = fixed_array(buf_upload(sc, s), buf_upload(toks, s), buf_fill(rows * words, NAN_SENTINEL_BITS, s))
+            enc_qsa_select_cls(s, bufs, pa, int64(rows))
+            let want_list_dev = buf_fill(rows * lw, NAN_SENTINEL_BITS, s)
+            enc_qsa_list_tok_cls(s, fixed_array(bufs[2], want_list_dev, bufs[1]), pa, int64(rows))
+            t |> success(cud_sync(), "keep {keep}: the bit-a-pass stamp and the list kernel complete ({cuda_last_error()})")
+            var inscope want <- buf_download(bufs[2], rows * words, type<uint>)
+            var inscope want_list <- buf_download(want_list_dev, rows * lw, type<uint>)
+            var inscope cpu_mask <- qsa_select_ref(sc, pos, keep, cap, ratio)
+            check_exact(t, "keep {keep}: the bit-a-pass stamp's masks against the CPU picks'", want, cpu_mask)
+            var inscope cpu_list <- qsa_list_ref(want, words, pos, 0, ratio, keep, lw, rows, NAN_SENTINEL_BITS)
+            check_exact(t, "keep {keep}: the list kernel's pick lists against the CPU list over the same masks", want_list, cpu_list)
+            let dmask = buf_fill(rows * words, NAN_SENTINEL_BITS, s)
+            let dlist = buf_fill(rows * lw, NAN_SENTINEL_BITS, s)
+            let dscr = buf_fill(rows * int(QSA_SELP_WORDS), NAN_SENTINEL_BITS, s)
+            cud_qsa_select_parts_enc(s, fixed_array(bufs[0], bufs[1], dmask, dlist, dscr), pa, int64(rows), parts)
+            t |> success(cud_sync(), "keep {keep}: the five launches complete ({cuda_last_error()})")
+            var inscope got <- buf_download(dmask, rows * words, type<uint>)
+            var inscope got_list <- buf_download(dlist, rows * lw, type<uint>)
+            check_exact(t, "keep {keep}: the parts' masks against the bit-a-pass stamp's", got, want)
+            check_exact(t, "keep {keep}: the parts' pick lists against the list kernel's over the same masks", got_list, want_list)
+            for (r, at in range(rows), pos) {
+                let seen = (at + 1) / ratio
+                var kept = 0
+                for (w in range(words)) {
+                    kept += int(popcnt(got[r * words + w]))
+                }
+                t |> equal(kept, min(seen, keep), "keep {keep}: row {r} of {seen} seen blocks keeps {min(seen, keep)}")
+            }
+            cuda_mem_free(bufs)
+            for (b in [want_list_dev, dmask, dlist, dscr]) {
+                cuda_mem_free(b)
+            }
+        }
+        qsa_select_parts_window(t, s, cap, parts)
+    }
+}
+
+//! the parts selection over a prompt window's rows: six rows from position 39,997 - the rows of a window count from the
+//! push's position, their masks and lists sit `row0` rows into their planes - against the bit-a-pass stamp and the window's
+//! list kernel over the same push, the bit-a-pass stamp's masks the CPU picks' at those positions and the list kernel's
+//! lists the CPU list over them; the mask and list rows ahead of `row0` keep their sentinel
+def private qsa_select_parts_window(t : T?; var s : void?; cap : int; parts : int64) {
+    if (!ensure_qsa_list_cls()) {
+        t |> skip("no CUDA device with NVRTC")
+        return
+    }
+    let words = cap / 32
+    let rows = 6
+    let row0 = 3
+    let keep = 512
+    let lw = (keep + 2 + 15) / 16 * 16
+    var inscope sc <- hash_fill(rows * cap, 4242u, 1000u, 500.0, 1.0)
+    for (i in range(rows * cap)) {
+        sc[i] = abs(sc[i])
+    }
+    for (b in range(cap)) {
+        sc[4 * cap + b] = float(b % 5) + 1.0                       // row 4: five values, two thousand blocks each - a row of ties
+        sc[5 * cap + b] = b % 9 == 0 ? sc[5 * cap + b] : 0.0       // row 5: a block in nine scores, the rest are zeros
+    }
+    var inscope no_toks : array<uint>
+    no_toks |> push(0u)
+    var pa = GkQsaArgs(ratio = 4u, keep = uint(keep), cap = uint(cap), rows = uint(rows), wtok = 0u, pos0 = 39997u, row0 = uint(row0), lw = uint(lw))
+    let dsc = buf_upload(sc, s)
+    let dtok = buf_upload(no_toks, s)
+    var masks, lists : uint64[2]
+    for (k in range(2)) {
+        masks[k] = buf_fill((row0 + rows) * words, NAN_SENTINEL_BITS, s)
+        lists[k] = buf_fill((row0 + rows) * lw, NAN_SENTINEL_BITS, s)
+    }
+    let dscr = buf_fill(rows * int(QSA_SELP_WORDS), NAN_SENTINEL_BITS, s)
+    enc_qsa_select_cls(s, fixed_array(dsc, dtok, masks[0]), pa, int64(rows))
+    enc_qsa_list_cls(s, fixed_array(masks[0], lists[0]), pa, int64(rows))
+    cud_qsa_select_parts_enc(s, fixed_array(dsc, dtok, masks[1], lists[1], dscr), pa, int64(rows), parts, false)   // the window's form: four launches, the masks alone
+    enc_qsa_list_cls(s, fixed_array(masks[1], lists[1]), pa, int64(rows))
+    t |> success(cud_sync(), "a window's rows: the launches complete ({cuda_last_error()})")
+    var inscope want <- buf_download(masks[0], (row0 + rows) * words, type<uint>)
+    var inscope got <- buf_download(masks[1], (row0 + rows) * words, type<uint>)
+    var inscope want_list <- buf_download(lists[0], (row0 + rows) * lw, type<uint>)
+    var inscope got_list <- buf_download(lists[1], (row0 + rows) * lw, type<uint>)
+    var inscope pos <- [for (r in range(rows)); int(pa.pos0) + r]
+    var inscope cpu_mask <- [for (_i in range(row0 * words)); NAN_SENTINEL_BITS]
+    var inscope cpu_rows <- qsa_select_ref(sc, pos, keep, cap, int(pa.ratio))
+    cpu_mask |> push_from(cpu_rows)
+    check_exact(t, "a window's rows: the bit-a-pass stamp's masks against the CPU picks' at the push's positions, the rows ahead of row0 at their sentinel", want, cpu_mask)
+    var inscope cpu_list <- qsa_list_ref(want, words, rows, row0, int(pa.pos0), int(pa.ratio), keep, lw, row0 + rows, NAN_SENTINEL_BITS)
+    check_exact(t, "a window's rows: the window's list kernel's pick lists against the CPU list over the same masks", want_list, cpu_list)
+    check_exact(t, "a window's rows: the parts' masks against the bit-a-pass stamp's, the rows ahead of row0 at their sentinel in both", got, want)
+    check_exact(t, "a window's rows: the parts' pick lists against the window's list kernel's", got_list, want_list)
+    var kept = 0
+    for (w in range(words)) {
+        kept += int(popcnt(got[row0 * words + w]))
+    }
+    t |> equal(kept, keep, "a window's first row sees 9,999 blocks and keeps {keep}")
+    t |> equal(got[0], NAN_SENTINEL_BITS, "the mask rows ahead of row0 keep their sentinel")
+    for (b in [dsc, dtok, masks[0], masks[1], lists[0], lists[1], dscr]) {
+        cuda_mem_free(b)
     }
 }
 
@@ -5314,6 +6249,19 @@ def private qsa_score_mma_bars(yh, vals : array<float>; pos, poff : array<int>; 
     return <- bars
 }
 
+//! the f16 product's score plane `plane` against the CPU score (`qsa_scores_cpu` over the keys' values `vals`, each exact in
+//! a half) at the blocks each row sees, a bar a block (`qsa_score_mma_bars`: the product rounds the query heads to halves,
+//! the CPU score does not)
+def private qsa_score_mma_cpu_held(t : T?; tag : string; plane : array<uint>; yh, vals : array<float>; pos, poff : array<int>; pa : GkQsaArgs) {
+    var inscope halves <- cvt_f32_to_f16_sat_array(vals)
+    var inscope seen <- qsa_scores_seen(plane, pos, pa)
+    var inscope prod <- [for (w in seen); uint_bits_to_float(w)]
+    var inscope cpu <- qsa_scores_cpu(yh, halves, pos, poff, pa)
+    var inscope bars <- qsa_score_mma_bars(yh, vals, pos, poff, pa)
+    check(t, "{tag}: the seen blocks' scores against the CPU score, a bar a block", prod, cpu,
+        Bar(kind = BarKind.per_element, poison_of_max = true, poison_abs = 0.5), FLAT_SHAPE, bars)
+}
+
 //! what the stamps leave where no score belongs: the product's plane `prod` unwritten past a row's seen blocks, and the
 //! short launch's plane `near` holding the whole launch's score (`want`) at a seen block within `reach` and nothing else
 def private qsa_score_unseen_cells(t : T?; prod, near, want : array<uint>; pos : array<int>; pa : GkQsaArgs; reach : int) {
@@ -5337,7 +6285,7 @@ def private qsa_score_unseen_cells(t : T?; prod, near, want : array<uint>; pos :
     t |> equal(noff, 0, "qsa_score_heads_f8, a launch of {reach} blocks a row: {noff} slots differ, the first at {first_off} - a seen block in reach scores as the whole launch's, every other slot stays unwritten")
 }
 
-[test(description = "The token step's scores over FP8 pooled keys, four query heads of 128 over rows of their own regions past a plane base, a plane of 2048 blocks, rows that see 10, 512 and every block. The halves stamp over halves holding the bytes' values sits at the CPU score, and the scalar stamp over the bytes (`qsa_score_heads_f8_cls`) equals it bit for bit; a launch of the blocks a context reaches scores those blocks alike and writes no other. The f16 product's (`qsa_score_mma_cls`) sits within its heads' rounding to halves of the scalar stamp's - a head element moves by 2^-11 of itself at most - and writes no block a row does not see.")]
+[test(description = "The token step's scores over FP8 pooled keys, four query heads of 128 over rows of their own regions past a plane base, a plane of 2048 blocks, rows that see 10, 512 and every block. The halves stamp over halves holding the bytes' values sits at the CPU score, and the scalar stamp over the bytes (`qsa_score_heads_f8_cls`) equals it bit for bit; a launch of the blocks a context reaches scores those blocks alike and writes no other. The f16 product's (`qsa_score_mma_cls`) sits within its heads' rounding to halves of the scalar stamp's - a head element moves by 2^-11 of itself at most - and writes no block a row does not see. The scalar stamp and the product again with their rows' regions past 2^32 bytes of the pooled keys write their near launches' score planes word for word.")]
 def test_cud_qsa_score_f8(t0 : T?) {
     t0 |> run("qsa_score_heads_f8 over bytes == qsa_score_heads over the bytes' values as halves == the CPU score") <| @(t : T?) {
         if (!(ensure_qsa_score_heads_cls() && ensure_qsa_score_heads_f8_cls())) {
@@ -5375,6 +6323,7 @@ def test_cud_qsa_score_f8(t0 : T?) {
         t |> success(cud_sync(), "qsa_score_heads_f8 over bytes: the launch completes ({cuda_last_error()})")
         var inscope got <- buf_download(bufs[3], rows * cap, type<uint>)
         check_exact(t, "qsa_score_heads_f8: the score plane against the halves stamp's over the same values", got, want)
+        qsa_score_far(t, "qsa_score_heads_f8", QsaScoreStamp.heads_f8, bufs, toks, pa, 1, got)
         var inscope want_seen <- qsa_scores_seen(want, pos, pa)
         var inscope scalar <- [for (w in want_seen); uint_bits_to_float(w)]
         var inscope cpu <- qsa_scores_cpu(yh, halves, pos, poff, pa)
@@ -5391,6 +6340,7 @@ def test_cud_qsa_score_f8(t0 : T?) {
         enc_qsa_score_mma_cls(s, bufs, pa, int64(rows * cap / int(QSA_SCORE_MMA_KEYS)))
         t |> success(cud_sync(), "qsa_score_mma: the launch completes ({cuda_last_error()})")
         var inscope prod_words <- buf_download(bufs[3], rows * cap, type<uint>)
+        qsa_score_far(t, "qsa_score_mma", QsaScoreStamp.mma, bufs, toks, pa, 1, prod_words)
         cuda_mem_free(bufs)
         var inscope prod_seen <- qsa_scores_seen(prod_words, pos, pa)
         var inscope prod <- [for (w in prod_seen); uint_bits_to_float(w)]
@@ -5409,6 +6359,83 @@ def test_cud_qsa_score_f8(t0 : T?) {
     }
 }
 
+[test(description = "A chunk of a prompt window's rows scored with the keys read once (qsa_score_rows), their query heads laid in fragment order first (qsa_query_frag): eleven rows from position 4,093 - rows that see 1,023, 1,024 and 1,025 blocks of a capacity of 2,048, the last fragment of rows short - over FP8 keys in a plane past its base, with four, two and eight query heads of 128. A seen block's score is the token step's product stamp's (qsa_score_mma) over the same rows, bit for bit, and that stamp's scores sit within its heads' rounding to halves of the CPU score at each head count; a block a row does not see holds -1 over the whole capacity.")]
+def test_cud_qsa_score_rows(t0 : T?) {
+    t0 |> run("qsa_score_rows == qsa_score_mma a seen block, -1 an unseen one") <| @(t : T?) {
+        if (!(ensure_qsa_score_rows_cls() && ensure_qsa_query_frag_cls() && ensure_qsa_score_mma_cls())) {
+            t |> skip("no CUDA device with NVRTC")
+            return
+        }
+        var s = g_cud.stream
+        let hs = 128
+        let cap = 2048
+        let ratio = 4
+        let rows = 11
+        let pos0 = 4093
+        var inscope pos <- [for (r in range(rows)); pos0 + r]
+        var inscope regs <- [for (_r in range(rows)); 0]
+        var inscope toks <- qsa_tok_rows(pos, regs)
+        var inscope vals : array<float>
+        var inscope codes <- fp8_key_codes(2 * cap * hs, vals)
+        var inscope poff <- [for (_r in range(rows)); cap * hs]
+        for (nh in fixed_array(4, 2, 8)) {
+            let prow = hs + nh * hs
+            var inscope yh <- hash_fill(rows * prow, uint(57 + nh), 1000u, 500.0, 1.0)
+            var inscope heads : array<float>
+            heads |> reserve(rows * nh * hs)
+            for (r in range(rows)) {
+                for (e in range(nh * hs)) {
+                    heads |> push(yh[r * prow + hs + e])
+                }
+            }
+            var inscope q16 <- cvt_f32_to_f16_sat_array(heads)
+            var pa = GkQsaArgs(hs = uint(hs), nh = uint(nh), prow = uint(prow), ratio = uint(ratio), cap = uint(cap), rows = uint(rows), wtok = 0u,
+                pos0 = uint(pos0), treg = 0u, mir_units = 1u, pstride = uint(cap * hs), pbase = uint(cap * hs), wscale = 1.0 / sqrt(float(hs)))
+            var bufs = fixed_array(buf_upload(yh, s), buf_upload(toks, s), buf_upload(codes, s), buf_fill(rows * cap, Y_SENTINEL, s))
+            enc_qsa_score_mma_cls(s, bufs, pa, int64(rows * cap / int(QSA_SCORE_MMA_KEYS)))
+            t |> success(cud_sync(), "{nh} heads, qsa_score_mma: the launch completes ({cuda_last_error()})")
+            var inscope want <- buf_download(bufs[3], rows * cap, type<uint>)
+            qsa_score_mma_cpu_held(t, "{nh} heads, qsa_score_mma over the window's rows", want, yh, vals, pos, poff, pa)
+            let dq = buf_upload(q16, s)
+            let frags = (rows * nh + 15) / 16   // the last fragment of rows is short: its rows past the eleventh lay zeros
+            let dqf = buf_fill(frags * int(QSA_FRAG_BYTES) / 4, Y_SENTINEL, s)
+            enc_qsa_query_frag_cls(s, fixed_array(dq, dqf), pa, int64(frags))
+            let dscore = buf_fill(rows * cap, Y_SENTINEL, s)
+            enc_qsa_score_rows_cls(s, fixed_array(dqf, bufs[2], dscore), pa, qsa_score_rows_wgs(int64(cap), int64(rows), int64(nh)))   // the rows in slices: a fragment of rows a slice at this capacity
+            t |> success(cud_sync(), "{nh} heads, qsa_score_rows: the launch completes ({cuda_last_error()})")
+            var inscope got <- buf_download(dscore, rows * cap, type<uint>)
+            let under = float_bits_to_uint(-1.0)
+            var seen_off = 0
+            var unseen_off = 0
+            var first_off = -1
+            var distinct : table<uint>
+            for (r, p in count(), pos) {
+                let seen = (p + 1) / ratio
+                for (b in range(cap)) {
+                    let i = r * cap + b
+                    let off = b < seen ? got[i] != want[i] : got[i] != under
+                    if (off) {
+                        first_off = first_off < 0 ? i : first_off
+                        seen_off += b < seen ? 1 : 0
+                        unseen_off += b < seen ? 0 : 1
+                    }
+                    if (b < seen) {
+                        distinct |> insert(got[i])
+                    }
+                }
+            }
+            t |> equal(seen_off, 0, "{nh} heads: {seen_off} seen blocks score apart from the product stamp's, the first slot {first_off}")
+            t |> equal(unseen_off, 0, "{nh} heads: {unseen_off} blocks a row does not see hold something else than -1, the first slot {first_off}")
+            t |> success(length(distinct) > rows * 500, "{nh} heads: the rows' blocks score apart ({length(distinct)} values in {rows} rows of 1,024)")
+            delete distinct
+            cuda_mem_free(bufs)
+            cuda_mem_free(dq)
+            cuda_mem_free(dqf)
+            cuda_mem_free(dscore)
+        }
+    }
+}
+
 //! the halves pool stamp's keys of the pool cell's completed blocks (`base`, a block `key.hs` halves) against the CPU pool over
 //! the raw keys `raw16`
 def private qsa_pool_cpu_cells(t : T?; base, raw16 : array<uint16>; gains, freq : array<float>; key : QsaKeyShape) {
@@ -5420,7 +6447,41 @@ def private qsa_pool_cpu_cells(t : T?; base, raw16 : array<uint16>; gains, freq 
     check_rows(t, "qsa_pool: the completed blocks' keys against the CPU pool", pooled, pooled_cpu, BAR_APPROX_CTRL, key.hs)
 }
 
-[test(description = "The indexer's halves pool stamp (`qsa_pool_cls`) writes the CPU pool's keys, and its FP8 stamp (`qsa_pool_f8_cls`) writes a byte and a half an element that name one value, within an E4M3 step of the halves stamp's key, for rows that complete a block; a row that completes none writes nothing.")]
+//! The two pool stamps again as far twins: the rows in a region past 2^32 elements of the raw and the pooled keys
+//! (`far_bind`), each stamp's pooled planes its near launch's - `base` the halves stamp's, `h8` and `b8` the FP8 stamp's
+def private qsa_pool_far(t : T?; bufs16 : uint64[5]; toks : array<uint>; pa : GkQsaArgs; npos : int; base, h8 : array<uint16>; b8 : array<uint8>) {
+    var s = g_cud.stream
+    let hs = int(pa.hs)
+    let blocks = npos / int(pa.ratio)
+    var fa = pa
+    fa.treg = 1u
+    fa.rstride = uint(npos * hs)
+    fa.pstride = uint(blocks * hs)
+    let regions = far_regions_of(fa.pstride)
+    var inscope moved <- far_tok_rows(toks, regions)
+    let dtok = buf_upload(moved, s)
+    let nan16 = 0x7E00u
+    let raw = far_bind(bufs16[0], regions, fa.rstride, 2)
+    let p16 = buf_fill(blocks * hs / 2, nan16 | (nan16 << 16u), s)
+    enc_qsa_pool_cls(s, fixed_array(raw, dtok, bufs16[2], bufs16[3], far_bind(p16, regions, fa.pstride, 2)), fa, int64(pa.rows))
+    t |> success(cud_sync(), "qsa_pool, a region past 2^32 elements: the launch completes ({cuda_last_error()})")
+    var inscope far_base <- buf_download(p16, blocks * hs, type<uint16>)
+    check_exact(t, "qsa_pool, a region past 2^32 elements of the raw and the pooled keys: the pooled halves against the near launch's", far_base, base)
+    cuda_mem_free(p16)
+    let q16 = buf_fill(blocks * hs / 2, nan16 | (nan16 << 16u), s)
+    let q8 = buf_fill(blocks * hs / 4, 0x7F7F7F7Fu, s)
+    enc_qsa_pool_f8_cls(s, fixed_array(raw, dtok, bufs16[2], bufs16[3], far_bind(q16, regions, fa.pstride, 2), far_bind(q8, regions, fa.pstride, 1)), fa, int64(pa.rows))
+    t |> success(cud_sync(), "qsa_pool_f8, a region past 2^32 elements: the launch completes ({cuda_last_error()})")
+    var inscope far_h8 <- buf_download(q16, blocks * hs, type<uint16>)
+    var inscope far_b8 <- buf_download(q8, blocks * hs, type<uint8>)
+    check_exact(t, "qsa_pool_f8, a region past 2^32 elements: the pooled halves against the near launch's", far_h8, h8)
+    check_exact(t, "qsa_pool_f8, a region past 2^32 elements: the pooled bytes against the near launch's", far_b8, b8)
+    cuda_mem_free(q16)
+    cuda_mem_free(q8)
+    cuda_mem_free(dtok)
+}
+
+[test(description = "The indexer's halves pool stamp (`qsa_pool_cls`) writes the CPU pool's keys, and its FP8 stamp (`qsa_pool_f8_cls`) writes a byte and a half an element that name one value, within an E4M3 step of the halves stamp's key, for rows that complete a block; a row that completes none writes nothing. Both stamps again with the rows in a region past 2^32 elements of the raw and the pooled keys write their near launches' planes bit for bit.")]
 def test_cud_qsa_pool_f8(t0 : T?) {
     t0 |> run("qsa_pool_f8: a byte and a half an element name one value, an E4M3 step from the halves stamp's key") <| @(t : T?) {
         if (!(ensure_qsa_pool_cls() && ensure_qsa_pool_f8_cls())) {
@@ -5460,6 +6521,7 @@ def test_cud_qsa_pool_f8(t0 : T?) {
         t |> success(cud_sync(), "qsa_pool_f8: the launch completes ({cuda_last_error()})")
         var inscope h8 <- buf_download(p16, blocks * hs, type<uint16>)
         var inscope b8 <- buf_download(p8, blocks * hs, type<uint8>)
+        qsa_pool_far(t, bufs16, toks, pa, npos, base, h8, b8)
         cuda_mem_free(bufs16)
         cuda_mem_free(p16)
         cuda_mem_free(p8)
@@ -5591,10 +6653,23 @@ def test_cud_hc_comb_slots(t0 : T?) {
 }
 
 //! the three kernels' planes of the prep cell against their CPU forms: the projected rows (`planes[0]`) at the CPU queries, and
-//! the block a row completes, in its region of the pooled halves (`planes[2]`), at the CPU pool over the stored raw keys (`planes[1]`)
+//! the block a row completes, in its region of the pooled halves (`planes[2]`), at the CPU pool over the stored raw keys
+//! (`planes[1]`); and the one launch's raw keys (`planes[5]`) at the store's CPU form - a row's key, the first `hs` of its
+//! projection, as halves at its position of its region
 def private qsa_prep_cpu_cells(t : T?; planes : array<array<uint>>; yh, gains, freq : array<float>; pos : array<int>; pa : GkQsaArgs) {
     let hs = int(pa.hs)
     let ratio = int(pa.ratio)
+    var inscope slots : array<uint16>
+    var inscope keys : array<float>
+    slots |> reserve(length(pos) * hs)
+    for (r, p in count(), pos) {
+        for (d in range(hs)) {
+            let at = r * int(pa.rstride) + p * hs + d
+            slots |> push(uint16((planes[5][at / 2] >> uint(16 * (at % 2))) & 0xFFFFu))
+        }
+        keys |> push_from(copy_span(yh, r * int(pa.prow), hs))
+    }
+    check_halves(t, "qsa_prep: the rows' raw-key slots against their keys as halves", slots, keys)
     let key = QsaKeyShape(hs = hs, nh = int(pa.nh), ratio = ratio, half = int(pa.half), eps = pa.eps, mscale = pa.mscale)
     var inscope heads <- [for (w in planes[0]); uint_bits_to_float(w)]
     var inscope heads_cpu <- qsa_query_ref(yh, pos, gains, 0, freq, key)
@@ -5612,7 +6687,35 @@ def private qsa_prep_cpu_cells(t : T?; planes : array<array<uint>>; yh, gains, f
     check_rows(t, "qsa_pool_f8's halves: the completed blocks' keys within an E4M3 step of the CPU pool", pooled, pooled_cpu, Bar(rel = 0.0626, abs_floor = 0.001, poison_of_max = true, poison_abs = 0.5), hs)
 }
 
-[test(description = "The token step's indexer prep as one launch (`qsa_prep_cls`) leaves the raw keys, the pooled keys' bytes and halves and the projected rows' query heads as the three kernels it replaces leave them (`qsa_store_cls`, `qsa_pool_f8_cls`, `qsa_query_cls`), bit for bit, the three kernels' stored keys, queries and pooled keys at their CPU forms: five rows of distinct regions, four heads of 128, rows that complete a block and rows that do not.")]
+//! The one-launch prep again as a far twin: its rows' regions past 2^32 elements of the raw and the pooled keys
+//! (`far_bind`), its four planes the near launch's - `planes[4]` on - bit for bit
+def private qsa_prep_far(t : T?; yh : array<float>; toks : array<uint>; raw16 : array<uint16>; gains, freq : array<float>; args : GkQsaArgs; planes : array<array<uint>>) {
+    var s = g_cud.stream
+    var pa = args
+    let rows = int(pa.rows)
+    let lanes = int(pa.nh) + 1   // a row's workgroups: its key, then a query head each
+    let pooled = rows * int(pa.pstride)
+    let regions = far_regions_of(pa.pstride)
+    var inscope moved <- far_tok_rows(toks, regions)
+    let bufs = fixed_array(buf_upload(yh, s), buf_upload(moved, s), buf_upload(raw16, s), buf_upload(gains, s), buf_upload(freq, s),
+        buf_fill(pooled / 2, 0x7E007E00u, s), buf_fill(pooled / 4, 0x7F7F7F7Fu, s))
+    enc_qsa_prep_cls(s, fixed_array(bufs[0], bufs[1], far_bind(bufs[2], regions, pa.rstride, 2), bufs[3], bufs[4],
+        far_bind(bufs[5], regions, pa.pstride, 2), far_bind(bufs[6], regions, pa.pstride, 1)), pa, int64(rows * lanes))
+    t |> success(cud_sync(), "qsa_prep, regions past 2^32 elements of the keys: the launch completes ({cuda_last_error()})")
+    var got : array<array<uint>>
+    got |> reserve(4)
+    got |> emplace <| buf_download(bufs[0], rows * int(pa.prow), type<uint>)
+    got |> emplace <| buf_download(bufs[2], rows * int(pa.rstride) / 2, type<uint>)
+    got |> emplace <| buf_download(bufs[5], pooled / 2, type<uint>)
+    got |> emplace <| buf_download(bufs[6], pooled / 4, type<uint>)
+    for (name, at in fixed_array("the projected rows", "the raw keys", "the pooled keys' halves", "the pooled keys' bytes"), range(4)) {
+        check_exact(t, "qsa_prep, regions past 2^32 elements of the keys: {name} against the near launch's", got[at], planes[at + 4])
+    }
+    cuda_mem_free(bufs)
+    delete got
+}
+
+[test(description = "The token step's indexer prep as one launch (`qsa_prep_cls`) leaves the raw keys, the pooled keys' bytes and halves and the projected rows' query heads as the three kernels it replaces leave them (`qsa_store_cls`, `qsa_pool_f8_cls`, `qsa_query_cls`), bit for bit, the three kernels' stored keys, queries and pooled keys at their CPU forms: five rows of distinct regions, four heads of 128, rows that complete a block and rows that do not; the one launch again with its rows' regions past 2^32 elements of the raw and the pooled keys writes the same four planes bit for bit.")]
 def test_cud_qsa_prep(t0 : T?) {
     t0 |> run("qsa_prep == qsa_store, qsa_pool_f8 and qsa_query, every plane's bits") <| @(t : T?) {
         if (!(ensure_qsa_store_cls() && ensure_qsa_pool_f8_cls() && ensure_qsa_query_cls() && ensure_qsa_prep_cls())) {
@@ -5675,20 +6778,67 @@ def test_cud_qsa_prep(t0 : T?) {
         for (name, at in fixed_array("the projected rows", "the raw keys", "the pooled keys' halves", "the pooled keys' bytes"), range(4)) {
             check_exact(t, "qsa_prep: {name} against the three kernels'", planes[at + 4], planes[at])
         }
-        var unstored = 0
-        for (r, p in range(rows), pos) {   // the store's CPU form: a row's key, the first `hs` of its projection, as halves at its position
-            for (d in range(hs)) {
-                let w = planes[5][((r * npos + p) * hs + d) / 2]
-                unstored += ((w >> uint(16 * (d % 2))) & 0xFFFFu) == f32_to_f16(yh[r * prow + d]) ? 0 : 1
-            }
-        }
-        t |> equal(unstored, 0, "qsa_prep: {unstored} elements of the rows' raw-key slots are not their keys' halves")
+        qsa_prep_far(t, yh, toks, raw16, gains, freq, pa, planes)
         qsa_prep_cpu_cells(t, planes, yh, gains, freq, pos, pa)
         let headed = length([for (i in range(rows * prow)); i; where planes[4][i] != float_bits_to_uint(yh[i])])
         t |> success(headed > rows * nh * hs / 2, "qsa_prep: the query heads moved off their projections ({headed} elements)")
         let pooled = length([for (w in planes[7]); w; where w != 0x7F7F7F7Fu])
         t |> equal(pooled, 3 * hs / 4, "qsa_prep: three rows complete a block, their keys' bytes written and no other ({pooled} words)")
         delete planes
+    }
+}
+
+let private FAR_QSA_REGION = 524_290       //! the far indexer rows' first region: its raw keys start past 2^32 halves of the plane
+let private FAR_QSA_MIR_UNITS = 1048576u   //! a region's mirror units in the far cell: a region's offset then carries a high word
+
+[test(description = "The indexer's raw-key store lands three token rows of three regions at keys past 2^32 halves of the raw-key plane - each row's region read off its token block's two mirror words - the rows' key halves bit for bit, and leaves the halves a 32-bit index would reach at their fill.")]
+def test_cud_qsa_store_far(t0 : T?) {
+    t0 |> run("qsa_store past 2^32 halves of the raw keys == the rows' keys as halves") <| @(t : T?) {
+        if (!ensure_qsa_store_cls()) {
+            t |> skip("no CUDA device with NVRTC")
+            return
+        }
+        let tag = "qsa_store, regions past 2^32 halves"
+        let hs = 128
+        let nh = 4
+        let npos = 64
+        let prow = hs + nh * hs
+        var inscope pos <- [3, 7, 9]
+        let rows = length(pos)
+        let plane = far_plane(t, tag, uint64(FAR_QSA_REGION + rows) * uint64(npos * hs) * 2ul, NAN_HALVES_FILL)
+        return if (plane == 0ul)
+        var s = g_cud.stream
+        var inscope toks : array<uint>
+        toks |> resize(rows * int(QSA_TOK_WORDS))
+        for (r, p in range(rows), pos) {
+            let off = uint64(FAR_QSA_REGION + r) * uint64(FAR_QSA_MIR_UNITS)
+            toks[r * int(QSA_TOK_WORDS)] = uint(p)
+            toks[r * int(QSA_TOK_WORDS) + int(TOK_WORD_MIRBASE)] = tok_mir_lo(off)
+            toks[r * int(QSA_TOK_WORDS) + int(TOK_WORD_MIRHI)] = tok_mir_hi(off)
+        }
+        var inscope yh <- hash_fill(rows * prow, 57u, 1000u, 500.0, 1.0)
+        var pa = GkQsaArgs(hs = uint(hs), nh = uint(nh), prow = uint(prow), ratio = 4u, rows = uint(rows), wtok = 1u, treg = 1u, mir_units = FAR_QSA_MIR_UNITS,
+            rstride = uint(npos * hs), pstride = uint(npos / 4 * hs), half = uint(hs / 2), eps = 0.000001, mscale = 1.0)
+        let dy = buf_upload(yh, s)
+        let dtok = buf_upload(toks, s)
+        enc_qsa_store_cls(s, fixed_array(dy, dtok, plane), pa, int64((rows * hs + 255) / 256))
+        t |> success(cud_sync(), "{tag}: the launch completes ({cuda_last_error()})")
+        var inscope slots, lows : array<uint16>
+        var inscope keys : array<float>
+        for (r, p in range(rows), pos) {
+            let at = (uint64(FAR_QSA_REGION + r) * uint64(npos) + uint64(p)) * uint64(hs)
+            var inscope slot <- buf_download(plane + at * 2ul, hs, type<uint16>)
+            var inscope low <- buf_download(plane + (at - FAR_WRAP) * 2ul, hs, type<uint16>)
+            slots |> push_from(slot)
+            lows |> push_from(low)
+            keys |> push_from(copy_span(yh, r * prow, hs))
+        }
+        check_halves(t, "{tag}: the rows' raw-key slots against their keys as halves", slots, keys)
+        var inscope fill <- [for (_i in range(length(lows))); uint16(0x7E7E)]
+        check_exact(t, "{tag}: the halves a 32-bit index reaches against their fill", lows, fill)
+        for (b in fixed_array(dy, dtok, plane)) {
+            cuda_mem_free(b)
+        }
     }
 }
 

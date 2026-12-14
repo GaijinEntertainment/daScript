@@ -53,9 +53,11 @@ struct RdecDnGeom {
     state_f16 : bool   //! the load keeps the state on the device as half floats: the plan charges and the driver stamps an element of two bytes
 }
 let public RDEC_NROW_MAX = 16l   //! the rows the N-row token command steps at once, the per-row planes' height: two of the N-column GEMV leaves' eight-column tiles, the depth-8 verify's nine rows and the short window's peel
-let public RDEC_CODEC_BYTE_SPAN = 4_294_967_296l   //! one side of a block-codec K/V mirror, at most: its kernels address a block by a 32-bit byte offset
+let public CUD_NROW_MAX = 64l   //! ... on the CUDA home: four of its rows tensor leaf's sixteen-column feed sets, two of its thirty-two-column tiles
+let public RDEC_CODEC_BYTE_SPAN = 4_294_967_296l   //! the bytes of a block-codec K/V mirror side its kernels address by a 32-bit byte offset: the whole side, or one region's slice of it (`moe_gpu_mirror_regions_apart`)
 let public RDEC_EXPERTS_MAX = 512l   //! the experts a routed layer's select and bucket schedule reach on the device: a workgroup of 256 threads two logits deep, or of 512
 let public RDEC_ROUTED_SLOTS = 160l   //! the routed slots a decode step stages: every row's k picks fit in them (the N-row command's sixteen rows at ten picks), and the hot expert pool takes no more picks a step
+let public CUD_ROUTED_SLOTS = 640l   //! ... on the CUDA home: its sixty-four rows at ten picks
 let public RDEC_NORM_ROWS = 10l   //! rms_att, rms_ffn, post-attention, post-FFN, the per-layer-embedding post norm, then the gemma-4 MoE layer's router scale, routed pre norm, dense post norm and routed post norm, then the attention output bias row (gpt-oss) - zero rows where a model lacks them
 //! the per-layer row indices in the norms plane; a zero row where a model lacks the row
 let public RDEC_NORM_ATT = 0l
@@ -1205,6 +1207,12 @@ def gpu_home_() : string {
 
 //! the CUDA home takes the tier's seats in place of the Vulkan home (DASLLAMA_CUDA, or `set_gpu_home("cuda")`), read at both entries' [init]
 def public gpu_want_cuda : bool => gpu_home_() == "cuda"
+
+//! the rows the N-row token command steps at once on the home the box asks for
+def public rdec_home_nrow_max() : int64 => gpu_want_cuda() ? CUD_NROW_MAX : RDEC_NROW_MAX
+
+//! ... and the routed slots that home's decode step stages
+def public rdec_home_routed_slots() : int64 => gpu_want_cuda() ? CUD_ROUTED_SLOTS : RDEC_ROUTED_SLOTS
 
 //! a home's entry, and every driver with seats of its own (the assistant drafter's), registers its seat installer under the
 //! home's name at [init]; where the home is asked for, the registrant runs it there as well
@@ -3119,6 +3127,17 @@ def public set_moe_gpu_binding_cap(f : function<(regions : int64) : int64>) {
 }
 
 def public moe_gpu_binding_cap(regions : int64) : int64 => invoke(g_moe_gpu_binding_cap, regions)
+
+var private g_moe_gpu_mirror_regions_apart = false
+
+//! Whether the home's kernels reach each region of a K/V mirror slab by a 64-bit offset: a block codec's 32-bit byte span
+//! (`RDEC_CODEC_BYTE_SPAN`) then bounds one region's slice of a slab side, where it bounds the whole side on a home that
+//! addresses the side from its start. A home's seats set it either way.
+def public set_moe_gpu_mirror_regions_apart(apart : bool) {
+    g_moe_gpu_mirror_regions_apart = apart
+}
+
+def public moe_gpu_mirror_regions_apart() : bool => g_moe_gpu_mirror_regions_apart
 
 def private moe_gpu_no_mirror_slack : int64 => 0l
 var private g_moe_gpu_mirror_slack = @@moe_gpu_no_mirror_slack

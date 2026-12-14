@@ -103,7 +103,12 @@ upload - and a window whose planes are missing refuses by name (`crd_pf_ready`):
 bytes of the halves' plane beside it: regions x indexer layers x (seq / ratio + 1) x key width bytes, plus
 `QSA_POOL_SLACK` rows - 80 MiB at sixteen regions of 32,768 rows, ten indexer layers, a key width of 128 and a block of
 eight rows, 20 MiB at four regions. The home's scratch counts it beside the halves (`cud_rdec_home_scratch`). The n-gram gather's ctx words stage on the card (`side_ctx_stage`,
-`cud_rdec_ngram_table`): `NGRAM_CTX_WORDS` words a row of the token command, 512 bytes at its sixteen rows.
+`cud_rdec_ngram_table`): `NGRAM_CTX_WORDS` words a row of the token command, 32 bytes a row: 2,048 at the CUDA home's sixty-four rows. The
+selection in parts keeps a scratch row a selecting row (`qsa_selp`): `QSA_SELP_WORDS` words, 9,764 bytes, for the wider of
+the token command's rows and a window chunk's 1,024 - 9.5 MiB. A window's query heads in fragment order (`pf_qsa_qf`)
+take `QSA_FRAG_BYTES` a sixteen (row, head) pairs, 1,024 bytes a window row at four heads. The rows tensor leaf's feed
+(`mmf_q`, `mmf_s`, `mmf_m`) is a set every sixteen token rows, four on this home, a set 20 bytes a column of the widest
+site it serves (`rows_mma_feed_set_bytes`): 2.5 MiB at a site of 32,768.
 
 ### A trimmed lane's token table is touched at load {#token-table-page-touch}
 

@@ -1028,6 +1028,13 @@ def test_resident_binding_ctx(t : T?) {
         t |> equal(resident_binding_ctx(hy, KVDtype.q8_0, wide), resident_binding_ctx(hy, KVDtype.q8_0, BLOCK_CODEC_SIDE_BYTES), "a q8_0 mirror stops at the byte cap on a device that binds four times it")
         t |> equal(resident_binding_ctx(hy, KVDtype.tq4, wide), resident_binding_ctx(hy, KVDtype.tq4, BLOCK_CODEC_SIDE_BYTES), "... and a tq4 mirror")
         t |> equal(resident_binding_ctx(hy, KVDtype.f16, wide), wide / 2048l, "control: an f16 mirror, addressed by element, takes the wider range over its 2048-byte row")
+        let was_apart = moe_gpu_mirror_regions_apart()
+        set_moe_gpu_mirror_regions_apart(true)
+        t |> equal(resident_binding_ctx(hy, KVDtype.q8_0, wide, 4l), wide / 1088l, "regions apart: a q8_0 mirror of four regions takes the whole range over its 1088-byte row")
+        t |> equal(resident_binding_ctx(hy, KVDtype.q8_0, wide, 1l), resident_binding_ctx(hy, KVDtype.q8_0, BLOCK_CODEC_SIDE_BYTES), "... and one region stops at the byte span")
+        set_moe_gpu_mirror_regions_apart(false)
+        t |> equal(resident_binding_ctx(hy, KVDtype.q8_0, wide, 4l), resident_binding_ctx(hy, KVDtype.q8_0, BLOCK_CODEC_SIDE_BYTES), "control: a home that addresses the side from its start stops four regions at one span")
+        set_moe_gpu_mirror_regions_apart(was_apart)
         t |> success(resident_binding_ctx(hy, KVDtype.tq4, bcap) > resident_binding_ctx(hy, KVDtype.q8_0, bcap)
             && resident_binding_ctx(hy, KVDtype.q8_0, bcap) > resident_binding_ctx(hy, KVDtype.f16, bcap), "under the cap one range holds more tq4 positions than q8_0, and more q8_0 than f16")
         delete hy

@@ -2786,7 +2786,7 @@ against its session alone on the CPU chain. The carry gate runs the
 same prefill and steps with speculation off: the resident driver lands no carry (the watermark 0
 after the prefill and every step) while the same driver with it on lands one, and the spec-off
 logits sit within the deltanet bar of the spec-on run's at every row with the one-step-off control
-past it. The peel cell holds the short window's peel on the Q8 carrier and on the NextN-headed twin with speculation off (with it on, a two-token prompt takes the chain, which warms the head's rows): after a 40-row opening, tails of 1, 2, 5 and 8 rows as one prefill call peel through the token commands - the in-order rows command past one row, every recurrent layer stepping the rows in the region's slot - (a peel and a prefill counted, `dn_pos` at the tail's end) and with four fed steps read within the split bar of the same tail stepped a row at a time on a second session, the row one step off the control; a tail one row past the per-row planes takes the chain, no peel counted; every call served; The draft cell holds the NextN
+past it. The peel cell holds the short window's peel on the Q8 carrier and on the NextN-headed twin with speculation off (with it on, a two-token prompt takes the chain, which warms the head's rows): after a 40-row opening, tails of 1, 2, 5 and 8 rows as one prefill call peel through the token commands - the in-order rows command past one row, every recurrent layer stepping the rows in the region's slot - (a peel and a prefill counted, `dn_pos` at the tail's end) and with four fed steps read within the split bar of the same tail stepped a row at a time on a second session, the row one step off the control; a tail one row past the per-row planes takes the chain, no peel counted; the plan charges the logits planes at the armed home's rows a command (`plan_vocab_id_bytes`); every call served; The draft cell holds the NextN
 draft the driver's head serves: after a 40-token resident prefill with the speculative warm on (so
 the head's host rows the draft hydrates hold history), one draft at the prompt's last row through
 the seat against the CPU `forward_mtp` on the same token, carry and row - the seat unset on the tier
@@ -3119,8 +3119,9 @@ over f16 activations) at the dense bar as the leaf's control. On the one-region 
 up by one, one prefill counted) and, with four fed steps, reads within the split bar of the same tail stepped a row at a time
 on a second session, the row one step off the control, both sides' argmax rows decoded; a tail one row past the N-row
 command's rows takes the chain, no peel counted, as does the eight-row tail with the peel's lever off
-(`set_vulkan_prefill_peel`, put back as found) - the peel counter's control; the plan (`resident_plan_pick`) charges the
-per-row planes at `RDEC_NROW_MAX` rows - and the greedy chain on the Q8_0 file (`greedy_chain_rows`: the chained walks'
+(`set_vulkan_prefill_peel`, put back as found) - the peel counter's control; the plan (`resident_plan`) charges the
+logits planes at the armed home's rows a command, 16 on the Vulkan home and 64 on the CUDA home (`plan_vocab_id_bytes`: one
+more vocabulary id adds a float a row to the plan's scratch) - and the greedy chain on the Q8_0 file (`greedy_chain_rows`: the chained walks'
 tokens and logits bit for bit the plain walks', the hits and misses counted, the mode pinned through the armed home's setter
 and put back). On the Vulkan home the Q5_1 mint keeps every dense plane's q51 tag (`dense_planes_tagged`), and the 1B Q8_0
 runs the batched bench row (`bench_tg_batched_rep`) at two regions: a row asking more streams than the device homes refuses
@@ -3133,7 +3134,13 @@ row, the N-row counter unmoved by the sessions alone, its row counter (`rdec_nro
 every call served - two rows at two regions (the q8 two-column stamp launched, the rows leaf's knees at 0 through
 `with_rows_leaf(false)`) and twelve at twelve regions (one command of twelve rows a step on the rows tensor leaf - a leaf
 stamp launched, the eight- and four-column stamps none - then with the knees at 0 a tile of eight columns and one of four,
-the q8 eight- and four-column stamps launched and no leaf stamp); the q8_0 K/V mirror's forced feed at one window and two
+the q8 eight- and four-column stamps launched and no leaf stamp) and forty at forty regions, past the leaf's sixteen columns (one
+command of forty rows a step with the thirty-two-column tiles unpinned, `set_cuda_rows_mma_cols32(-1)`, the driver's default:
+where `DASLLAMA_CUDA_ALT` keeps bit 30, as it does unset, a thirty-two-column stamp launched, the eight- and four-column
+stamps none, and where it clears the bit the pinned-off cell's stamps - then with the tiles pinned off,
+`set_cuda_rows_mma_cols32(0)`, a pass every sixteen columns: a sixteen-column leaf stamp launched and no thirty-two-column
+one, the pin put back as found after each; off the CUDA home the forty-region form is a skipped cell
+of its own naming the file, the form and the home's ask - `wide_rows_form` through `forms_or_skips`); the q8_0 K/V mirror's forced feed at one window and two
 (the codec rig's form, a 10% bar - both chains quantize each query, each its own); on a card at the FP4 rung (compute
 capability 120, `fp4_rung_why`; a held skip naming the card elsewhere) the nvfp4 mirror's distance form at 40 tokens and two
 windows - the device's distance from the f16 chain no further than the CPU chain's on nvfp4 sessions by the distance form's
@@ -3265,7 +3272,7 @@ schedule also skip without dasVulkan, and the routing cell's bucket-schedule arm
 rows tensor leaf and the one-launch mixer also skip on a device whose tensor rung's stamps do not build
 (`ensure_q8_rows_mma`, `hc_mix_one_grid_cap`); the FP4 leaves and the nvfp4 K/V cells - the
 store, the shadow, the decode attention's stamps and the window tiles' product stamps, whose texts are FP4-rung ones -
-also skip on a card below the FP4 rung (`FP4_RUNG_SM`: the card compiles no kernel for such a text), and the deltanet family's chunked form where its stamp does not compile, which the compile gate reds): a zeroed device
+also skip on a card below the FP4 rung (`FP4_RUNG_SM`: the card compiles no kernel for such a text), the deltanet family's chunked form where its stamp does not compile, which the compile gate reds, and the indexer's selection in parts (`test_cud_qsa_select_parts`) where `DASLLAMA_CUDA_ALT` has bit 32 clear (`CUD_ALT_QSA_SELECT_PARTS`: the driver keeps one workgroup a row) or its five stamps do not load, each under its own skip text): a zeroed device
 allocation past any card's memory returning no plane and counting one failure (`test_cud_dev_zeroed_counts_a_failure`), the q8 GEMV and its rate, the MMQ int8 GEMM's leaves against their references - the Q8_0 one and
 the superblock ones without a min term (IQ4_XS and IQ4_NL through the codebook, Q4_0's nibbles less eight) per element
 against the block-scaled fold, the Q4_K one (its min terms f16-staged and folded sixteen blocks at a time over four
@@ -3293,7 +3300,12 @@ the two-phase scan with the
 silu and sigmoid out-norm (`dn_gate_ref` of `_kernel_oracles.das`, the Vulkan cell's oracle) and its state moved off its
 input, and the ring tail at 5 and 2 rows bit for bit the per-channel CPU form), the fused q/k norm + rope + K/V store on the f32 and the f16 mirror stamps against the
 oracle the Vulkan cell holds it to (`qkn_rope_rows` of `_kernel_oracles.das`, the rows ahead of the layer's kept at their
-fill), the mx4 expert rail (the GEMV at 704 and gpt-oss's 2880 against the scalar dot in the per-32 GEMV cell, the s and e
+fill), the token command's rope and K/V store on the f32 and the f16 mirror stamps (`test_cud_rope_kv`: `rope_kv_cls` and
+`rope_kv_f16_cls`, whose stores this home overrides to add a row's 64-bit region - two rows of one region under the q/k/v
+bias past a pad against `rope_kv_rows_cpu`, the bias then the NEOX table rope on each row's own cos | sin row: the q heads
+in place and moved off their input, each row's K and V rows at its token block's position past the layer's base, the
+second row a position ahead of the first, every other mirror element at its fill, the count moved and the first logged),
+the mx4 expert rail (the GEMV at 704 and gpt-oss's 2880 against the scalar dot in the per-32 GEMV cell, the s and e
 tiles in the cm2 family cell, and the FP4 tensor leaf fed from the expert schedule - `test_cud_mx4_fp4_mmq_moe`: three buckets of
 20, 150 and 300 rows interleaved and packed by the CPU schedule twin's ladder (the s column alone; one m column and a 22-row s
 piece; three m columns, the last partial, its tile running past the window into a sentinel tail held unwritten - the store's
@@ -3327,7 +3339,32 @@ expert and under the down biases over twelve slots), the compile gate over every
 `[cuda_dispatch]` kernel of the home, the first arm's kernel prewarm (`test_cud_first_arm_prewarm`: a child on the test child's
 `cuda-cache` verb, `DASLLAMA_CUDA_CACHE_DIR` at an empty folder, arms the home and loads every kernel twice - the first load's
 prewarm compiles every kernel text the card runs, the texts seeded after the arm included, one cubin a row at the path its load
-reads, reads none, and every kernel loads; the second arm's compiles none), the shutdown leak gate, the worker-thread bind (`test_cud_worker_thread_binds`: a
+reads, reads none, and every kernel loads; the second arm's compiles none), the far cells - each skips where the card has no room
+for its plane beside 512 MiB (`far_plane`): the block-codec decode attention (`cud_blk_attn_arm` and `cud_tq4_attn_arm` under
+`far`: q8_0, the nvfp4 float-query, product and pick-list stamps, tq4) and the q8_0, tq4 and nvfp4 token stores over a region whose
+bytes start past 4 GiB of one real plane, a region on a 16-byte word as the driver's are (one arm a codec, near or far by
+its `plane`: `toks_move` moves the rows' token blocks, `far_store_fill` reads the bytes a 32-bit byte offset reaches back
+against their fill); the f16 decode attention
+(`test_cud_f16_da_attn`, its near stamps too), the f16 rope stores (`test_cud_qkn_rope_far`; `test_cud_rope_kv_far`'s
+`cud_rope_kv_far_plane`), the indexer's store
+(`test_cud_qsa_store_far`: the rows' slots against their keys as halves through `check_halves`) and the f16 decode tile
+(`test_cud_dec_tile_far`: `fa_khr_dec_h256_cls` over three rows of one region, a row its own count of keys, two key pieces a
+head - at the mirror's head, on every card, the pieces combined through the decode attention's combine-only dispatch against
+the CPU attention a row on the tile's f16 grid at the flash tiles' bar, every row at the last row's count the control, every
+piece word written off its NaN sentinel and a row's words of slack past the pieces kept at it; then the partials plane at a
+far region word for word the near launch's, its combined rows the CPU's again) over a region whose elements start past 2^32,
+the token block carrying the offset's high word; a real plane's bytes a
+32-bit offset would reach are a fill the cell reads back, or a NaN the kernel would read; and the far twins that need no
+plane - the indexer's score, pool and fused-prep stamps (`qsa_score_far`, `qsa_pool_far`, `test_cud_qsa_prep`'s third
+launch), each launch its near launch's planes bit for bit, and the token command's rope and K/V store on both mirror stamps
+(`test_cud_rope_kv_far`'s `cud_rope_kv_arm` under `far`: an f32 mirror past 2^32 floats is 16 GiB), held to the CPU rows -
+the planes bound moved back by the region's bytes (`far_bind`), so a row lands in them only under a 64-bit index -, the
+indexer's cells against their CPU forms of `_kernel_oracles.das` - the selection in parts (`test_cud_qsa_select_parts`: the
+bit-a-pass stamp's masks `qsa_select_ref`'s and the list kernels' lists `qsa_list_ref`'s, for the token rows and for a
+prompt window's six rows at the push's positions, the parts' masks and lists those kernels' word for word) and a window's
+scores with the keys read once (`test_cud_qsa_score_rows`: at four, two and eight query heads the product stamp
+`qsa_score_mma` over the window's eleven rows within its heads' rounding to halves of `qsa_score_ref`, a bar a block, and
+`qsa_score_rows` after `qsa_query_frag` that stamp's bits) -, the shutdown leak gate, the worker-thread bind (`test_cud_worker_thread_binds`: a
 `new_thread` worker's own context enters the tier and reads the device's free memory as the main thread does), the short
 window's s column (`test_cud_q8_cm2s_split`: the q8 s tile split in two and four k chunks through the reduce against the
 f16-feed oracle, the last chunk short; `test_cud_cm2s_short_split_family`: every per-format tile row's s column split along
@@ -3335,9 +3372,12 @@ K at 31 rows against its own oracle; `test_cud_short_window_pick`: `cud_cm2_pick
 `32x2x768` at knee 256, a full column the wave model's whatever the knee), the E-series pre-step's kernels
 (`test_cud_ple_finish`: three layers' slices of 256 over two rows in place against the CPU finish a slice at a time, one
 norm over every slice the control; `test_cud_router_gemv_f16`: the f16 pair and halfword router GEMV stamps at an even
-and an odd dim, three columns at a row and an output base under the output scale against the CPU dot, the sentinel past
-the last column kept, and the routed layers' stamp under a half x with a column past the half's range, the dot of the
-unrounded x the control; `test_cud_f16_gemm`: the small f16 x f16 GEMM on the cm2 tile at five shapes up to the E2B
+and an odd dim, three columns at a row and an output base under the output scale against the CPU dot (`tok_router_want`),
+the sentinel outside the columns kept, the routed layers' stamp under a half x with a column past the half's range, and -
+with no output scale, as the driver calls them - the token router's rows on whole and on rounded token rows at thirteen
+columns (short of a launch's sixteen), seventeen (a tile of one row past it) and forty (two tiles and a half:
+`tok_router_rows_enc`, `cud_router_half_enc_cols`), each case asserting `tok_router_takes` reads the dispatch as the token
+router's where its alt bit is on; `test_cud_f16_gemm`: the small f16 x f16 GEMM on the cm2 tile at five shapes up to the E2B
 projection's whole window against the f32 dot, the header under the output base kept), the K-quant and per-32
 GEMV leaves and cm2 tiles against the Vulkan cells' oracles, the token-table gathers (the per-32 leaves against the
 engine's plane dequant), the
@@ -3365,7 +3405,8 @@ groups - at widths of 512, 2048 and 5120, within one FMA contraction a term (`ge
 as separate modules under fast math, and either may fuse a term's multiply-add; the Vulkan twin `test_vkd_gemv_ncol` stays
 bit for bit), the one-column rows against the CPU oracle (`q8_gemm_oracle`, `kq_gemv_oracle`) and the next token row's rows
 outside the bar as the control; `test_cud_rows_mma` the rows tensor leaf to that N-column GEMV, the GEMV's rows against the
-same oracle, the feed-writing requants' rows against the CPU oracle at each case's shape (`requant_oracle`, `actrq_oracle`:
+same oracle, past sixteen token rows (every format at 24 and 32, Q8_0, Q4_K and NVFP4 at 17, 33, 48 and 64;
+`rows_mma_wide_case`) the leaf's tiles of sixteen columns and of thirty-two both to that GEMV and to each other bit for bit, the feed-writing requants' rows against the CPU oracle at each case's shape (`requant_oracle`, `actrq_oracle`:
 the float rows' Q8_K quants exact, the others a quant within one step), their rows and feed planes under their sentinels
 where they write; `test_cud_moe_share` the routed step's sharing count to the distinct experts among its
 slots, one slot on a fresh expert counting one more; `test_cud_hc_mix_one` the one-launch mixer site (`CuHcMixOneQ8`,
@@ -3373,7 +3414,9 @@ slots, one slot on a fresh expert counting one more; `test_cud_hc_mix_one` the o
 GEMV, the low-rank activation's requant, the up GEMV (a Q4_K up plane's over the same Q8_0 feed) and the gated mean - and
 that chain to the site's CPU oracle (`hc_mix_oracle`: the chain's order, its sums in double, each feed on its Q8_0 steps,
 the Q4_K weights d sc q - dmin mn off the plane): at 1 to 16 rows of 1, 3 and 4 streams at low ranks of 64 to 512, on a
-head site, the planes behind a lead of three weight rows and a NaN site ahead of the gamma and scatter rows; the rows of
+head site, and past a launch's sixteen rows - 17, 32 and 40 rows of the first site, 20 of a head site and 17 over a Q4_K up
+plane, a launch every sixteen rows over one feed scratch and one set of counters (`hc_mix_one_rows_enc`) -, the planes
+behind a lead of three weight rows and a NaN site ahead of the gamma and scatter rows; the rows of
 each compare within 1e-2 of the rows' largest (a feed quant a step off at a rounding tie) with the other side half a row
 on outside it, at least half of the one launch's rows within 1e-4 of the chain's and none within it of the chain's half a
 row on, the chain's scatter logits within 2e-3 of the oracle's; each launch on the driver's grid and then on five blocks

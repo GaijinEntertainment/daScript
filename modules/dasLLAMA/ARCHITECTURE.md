@@ -61,7 +61,7 @@ any sibling companion that sends a reader to it.
 - `ARCHITECTURE_GPU_ASYMMETRIES_CUDA.md` - the entries of that list that are the CUDA home's alone: the int8 MMQ prefill,
   the FP4 expert rung, the nv4 nibble decode, the MMQ pin and the N-row form knees, the nvfp4 K/V cache (`ARCHITECTURE_GPU_ASYMMETRIES_CUDA.md#cuda-asymmetries`);
   the home's cm2 column pick (`#cuda-cm2-column`), its tower chains' graphs (`#cuda-chain-graphs`), its shared-memory carveout
-  (`#cuda-carveout`), rows tensor leaf (`#cuda-rows-leaf`), block drafter's round (`#cuda-dflash-pass`) and context binding (`#cuda-thread-binding`).
+  (`#cuda-carveout`), block drafter's round (`#cuda-dflash-pass`) and context binding (`#cuda-thread-binding`); its rows tensor leaf and the leaf's tiles past sixteen rows are `ARCHITECTURE_GPU_ASYMMETRIES_CUDA_ROWS.md#cuda-rows-leaf`.
 - `ARCHITECTURE_GPU_SHARED_KERNELS.md` - the kernels more than one GPU home stamps: the shared templates' mechanism
   (`ARCHITECTURE_GPU_SHARED_KERNELS.md#gpu-shared-kernels`), the kernel pairs, their stamps and the pairs that stay
   per home (`ARCHITECTURE_GPU_SHARED_KERNELS.md#gpu-kernel-pairs`), the routed block's routing kernels both discrete
