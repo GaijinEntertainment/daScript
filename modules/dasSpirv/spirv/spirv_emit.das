@@ -161,6 +161,8 @@ struct EmitCtx {
     //! the [spirv_inline] bodies being visited in place, innermost
     //! last: each slot takes its tail return's value id
     inline_ret     : array<uint>
+    //! a struct or array load's result id -> the type id it loaded as
+    loaded_agg_ty  : table<uint; uint>
 }
 
 // A user-defined daslang function called from a shader: emitted as its own OpFunction. Ids are
@@ -3426,7 +3428,6 @@ class SpirvEmit : AstVisitor {
     e2id    : table<uint64; uint>        // intptr(Expression) -> rvalue SSA result-id
     e2ptr   : table<uint64; uint>        // intptr(Expression) -> lvalue pointer result-id
     e2pty   : table<uint64; uint>        // intptr(Expression) -> pointee type-id (paired with e2ptr)
-    id2agg_ty  : table<uint; uint>
     ite_ids : table<uint64; IteIds>      // intptr(ExprIfThenElse) -> its {merge, then, else} labels
     lazy_ids : table<uint64; IteIds>     //!< intptr(ExprOp3 / ExprOp2 &&,||) lowered as a branch (ctx.lazy_temps) -> its labels
     loop_ids : table<uint64; LoopIds>    // intptr(ExprWhile/ExprFor) -> its 5 loop-skeleton labels
@@ -3463,7 +3464,7 @@ class SpirvEmit : AstVisitor {
                 emit(bm, SEC_FUNCS, SpvOp.Load, pty, res, pid)
             }
             if (is_aggregate(e._type)) {
-                id2agg_ty[res] = pty
+                ctx.loaded_agg_ty[res] = pty
             }
             return res
         }
@@ -3483,14 +3484,28 @@ class SpirvEmit : AstVisitor {
         return cv
     }
 
-    def retype_to(want, v : uint) : uint => copy_logical(want, id2agg_ty?[v] ?? 0u, v)
+    def retype_to(want, v : uint) : uint => copy_logical(want, ctx.loaded_agg_ty?[v] ?? 0u, v)
 
-    def retype_plain(v : uint; t : TypeDecl?) : uint {
-        let have = id2agg_ty?[v] ?? 0u
-        return v if (have == 0u)
+    def plain_type_of(t : TypeDecl?) : uint {
         var bm & = unsafe(*m)
         let lowers = t.baseType == Type.tStructure || is_emittable_value_type(t)
-        return copy_logical(lowers ? emit_value_type(bm, t, errs) : 0u, have, v)
+        return lowers ? emit_value_type(bm, t, errs) : 0u
+    }
+
+    def retype_plain(v : uint; t : TypeDecl?) : uint {
+        let have = ctx.loaded_agg_ty?[v] ?? 0u
+        return v if (have == 0u)
+        return copy_logical(plain_type_of(t), have, v)
+    }
+
+    //! a value no load made is plain: a store into a block re-types it
+    def retype_store(dst : ExpressionPtr; want, v : uint; t : TypeDecl?) : uint {
+        var have = ctx.loaded_agg_ty?[v] ?? 0u
+        if (have == 0u && is_aggregate(t)
+                && root_storage_of(dst) == SpvStorageClass.StorageBuffer) {
+            have = plain_type_of(t)
+        }
+        return copy_logical(want, have, v)
     }
 
     // Does this expression name MEMORY -- something an OpAccessChain can chain a component off?
@@ -4475,9 +4490,6 @@ class SpirvEmit : AstVisitor {
         ctx.terminated = false
         let res = alloc_id(bm)
         emit(bm, SEC_FUNCS, SpvOp.Load, ct.value_type, res, ct.ptr_id)
-        if (is_aggregate(last._type)) {
-            id2agg_ty[res] = ct.value_type
-        }
         return res
     }
 
@@ -4540,7 +4552,7 @@ class SpirvEmit : AstVisitor {
             return expr
         }
         let p = ptr_of(expr.left)
-        let val = retype_to(p.pty, value_of(expr.right))
+        let val = retype_store(expr.left, p.pty, value_of(expr.right), expr.right._type)
         if (p.id != 0u && val != 0u) {
             emit(bm, SEC_FUNCS, SpvOp.Store, p.id, val)
         }
@@ -4927,9 +4939,6 @@ class SpirvEmit : AstVisitor {
         delete ref_temps
         if (!uf.is_void) {
             e2id[resKey] = res
-        }
-        if (is_aggregate(f.result)) {
-            id2agg_ty[res] = uf.ret_type
         }
     }
 
@@ -6938,13 +6947,11 @@ class SpirvEmit : AstVisitor {
         var probe : array<string>
         let r = emit_const(bm, expr, probe)
         delete probe
-        let arr_ty = emit_type(bm, expr._type)
         if (r.ok) {
             e2id[intptr(expr)] = r.id
-            id2agg_ty[r.id] = arr_ty
             return expr
         }
-        var cons <- [arr_ty, 0u]
+        var cons <- [emit_type(bm, expr._type), 0u]
         cons |> reserve(2 + length(expr.values))
         for (v in expr.values) {
             let vid = value_of(v)
@@ -6960,7 +6967,6 @@ class SpirvEmit : AstVisitor {
         emit_n(bm, SEC_FUNCS, SpvOp.CompositeConstruct, cons)
         delete cons
         e2id[intptr(expr)] = res
-        id2agg_ty[res] = arr_ty
         return expr
     }
 
@@ -7522,7 +7528,6 @@ class SpirvEmit : AstVisitor {
         delete ops
         delete vals
         e2id[intptr(expr)] = res
-        id2agg_ty[res] = sid
         return expr
     }
     def override preVisitExprArrayComprehension(expr : ExprArrayComprehension?) : void {
