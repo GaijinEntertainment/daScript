@@ -1357,6 +1357,7 @@ SET(LIBDASCRIPT_COMPILER_SRC
     ${PARSER_GENERATED_SRC}
     ${PARSER_SRC}
     src/ast/ast_parse.cpp
+    src/ast/ast_get_file_access.cpp
     src/ast/ast_simulate.cpp
     src/ast/ast_link.cpp
     src/simulate/simulate.cpp
