@@ -93,7 +93,10 @@ let private CHILD_EXE_DIR = ".cache/daslang/dasllama_child"
 let private CHILD_BUILD_SECONDS = 1800l   //! the two builds' cap: an engine compile on the slowest box, several times over
 //! the source folders the test child's build reads, by their `.das` files: an edit under one re-keys the exe
 let private CHILD_SOURCE_DIRS = fixed_array("daslib", "dastest", "modules/dasLLAMA/dasllama", "modules/dasLLAMA/tests",
-    "modules/dasLLVM/daslib", "modules/dasMetal/metal", "modules/dasVulkan/daslib", "modules/dasCUDA/daslib")
+    "modules/dasLLVM/daslib", "modules/dasMetal/metal", "modules/dasVulkan/daslib", "modules/dasSpirv/spirv", "modules/dasCUDA/cuda")
+
+//! the folders the exe's key reads. Non-private: the runner's tests read it
+def child_source_dirs() : array<string> => [for (rel in CHILD_SOURCE_DIRS); rel]
 //! the environment a build bakes into the exe: the tune and JIT settings macros read at compile time
 let private CHILD_BUILD_ENVS = fixed_array("DAS_TUNE_MANIFEST", "DAS_TUNE_FORCE", "DAS_TUNE_POLICY", "DAS_TUNE_MODE", "DAS_JIT_BASELINE",
     "DASLLAMA_DISABLE_MODULES")
