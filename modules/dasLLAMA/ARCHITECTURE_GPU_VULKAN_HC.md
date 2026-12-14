@@ -120,8 +120,9 @@ a set error word ends every later wait at once.
 
 ### On the CUDA home a mixer site is one launch {#cuda-hc-mix-one}
 
-**A token step's mixer site, at up to sixteen rows, is one launch whose blocks meet on counters in device
-memory** (`HcMixOneT`, `crd_hc_mix`; `DASLLAMA_CUDA_ALT` with bit 12 cleared puts the chain of launches back) where
+**A token step's mixer site is one launch every sixteen rows, its blocks meeting on counters in device
+memory** (`HcMixOneT`, `crd_hc_mix`; a step past sixteen rows launches a tile after a tile over the one feed scratch
+and the one set of counters, each tile's rows bound at its first, `hc_mix_one_rows_enc`; `DASLLAMA_CUDA_ALT` with bit 12 cleared puts the chain of launches back) where
 its planes have a stamp
 (`hc_mix_one_stamped`: a Q8_0 down plane under a Q8_0 or a Q4_K up plane); a site with none keeps its chain of
 launches, and the load says how many sites take the one launch. A meet is a barrier, one

@@ -98,7 +98,11 @@ quarter of the f16 row's bytes. The tile's query rows quantize in the tile as th
 fragment words and reads the scale words off the stage (`stg_word`). A key's two threads decode its V run into the f16
 row the P x V product loads: a byte's two quants through the card's convert (`cvt_e2m1x2_f16x2`), times the sub-block's
 scale as a pair of halves (`f16x2_mul`) - exact in a half, so no value passes through a float. The rows equal the f16
-stamp's over the shadows under the same quantized query bit for bit.
+stamp's over the shadows under the same quantized query bit for bit. The stage holds the two raw runs of a step's 32
+keys and the V rows of sixteen keys at a time - the step's second sixteen decode once the first are read - and no K row
+of halves: 24 KB a block with its scores and P, four blocks an SM. Sized as the f16 pair's stage it held 39 KB, two
+blocks of 64 threads an SM where the registers allow eight, and a launch waited on its keys' loads with two blocks to
+hide them behind: 3.66 ms a window layer against 2.38 on an RTX PRO 6000 Blackwell (188 SMs).
 
 **A gathering window on the product pair runs no shadow pass (`crd_window_kv_codec`).** The shadow holds one layer's rows at a time, so on a
 flat layer the pass decodes the layer's whole context at every window - a cost that grows with the prompt, and one the

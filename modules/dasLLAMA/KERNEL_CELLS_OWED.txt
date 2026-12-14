@@ -128,8 +128,6 @@ da_attn_b_f16_cls
 da_attn_bw_cls
 da_attn_bw_f16_cls
 da_attn_cls
-da_attn_f16_cls
-da_attn_f16_g2_cls
 da_attn_f16_qsa_cls
 da_attn_f16_sink_cls
 da_attn_g2_cls
@@ -156,7 +154,6 @@ f32_gemm_bf16_cls
 fa_gather_h256_cls
 fa_gather_h256_f16_cls
 fa_khr_dec_h128_cls
-fa_khr_dec_h256_cls
 fa_khr_dec_h512_cls
 fa_khr_dec_h64_cls
 fa_mma_h256_f16_qsa_cls
@@ -240,13 +237,10 @@ q8_tts_pkst_ln_gelu_cls
 q8_tts_pkst_ln_qkv_cls
 q8_tts_pkst_ln_silu_cls
 q8_tts_pkst_tail_cls
-qsa_list_cls
 qsa_query_f16_cls
 qsa_score_dots_cls
 rope_kv_b_cls
 rope_kv_b_f16_cls
-rope_kv_cls
-rope_kv_f16_cls
 router_gemv_v4_cls
 topk_n2_cls
 topk_n_cls

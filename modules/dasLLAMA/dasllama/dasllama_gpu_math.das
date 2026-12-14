@@ -68,6 +68,16 @@ def each_col_tile(var pc : auto(PC)&; total, tile : uint; blk : block<() : void>
     pc.ncols = total
 }
 
+//! `blk` over `total` rows, a tile of `tile` at the most: the tile's first row and its rows. For a launch that takes a
+//! tile's rows by rebinding its planes, where `each_col_tile` pushes a column base
+def each_row_tile(total, tile : int64; blk : block<(row0, rows : int64) : void>) {
+    var row0 = 0l
+    while (row0 < total) {
+        invoke(blk, row0, min(tile, total - row0))
+        row0 += tile
+    }
+}
+
 let DA_NSPLIT_MAX = 16l   //! the decode attention's key splits a head, at most (the partials plane sizes to it)
 
 def da_nsplit(wgs, sm_count : int64) : int64 {

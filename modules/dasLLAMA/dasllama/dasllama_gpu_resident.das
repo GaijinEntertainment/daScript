@@ -1204,7 +1204,7 @@ def private rdec_scratch_parts(t : Model; seq_cap : int64) : RdecScratchParts {
         moe = ((nk + TILE_READ_SLACK) * (c.dim + nfe) * 2l + nk * (2l * nfe + c.dim) * 4l
             + rows * (c.n_expert + 1l) * 4l + nk * 12l)
     }
-    let nb = RDEC_NROW_MAX
+    let nb = rdec_home_nrow_max()
     let pieces = hs > 0l ? (qd / hs) * RDEC_ATTN_SPLIT_CAP * (hs + 2l) * 4l : 0l
     return RdecScratchParts(rows = rows,
         window = rows * (16l * c.dim + 2l * wide + 10l * qd + 12l * kvd + 8l * hid + 4l * resident_cos_elems(c) + 4l * hs),
@@ -1297,19 +1297,23 @@ def resident_region_ctx_declines(asked, region_ctx : int64; asked_whole : bool) 
 //! flat layer's row bounds every slab's context, whatever the layer count (a ring's rows are its own count); 0 = no cap known,
 //! or no flat attention layer
 [arch(at="../ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#resident-plan"), arch(at="../ARCHITECTURE_GPU_KV_RING.md#kv-sliding-ring")]
-def resident_binding_ctx(t : Model; dt : KVDtype; bcap : int64) : int64 {
+def resident_binding_ctx(t : Model; dt : KVDtype; bcap : int64; regions : int64 = 1l) : int64 {
     let row_bytes = kv_row_bytes(dt, resident_widest_kv_row(t, true))
-    let cap = resident_slab_cap_bytes(dt, bcap)
+    let cap = resident_slab_cap_bytes(dt, bcap, regions)
     return (cap > 0l && row_bytes > 0l) ? cap / row_bytes : 0l
 }
 
-//! the bytes one slab's binding may hold over every region: the device's range, and under a block codec the kernels' 32-bit byte index
-def private resident_slab_cap_bytes(dt : KVDtype; bcap : int64) : int64 => kv_block_codec(dt) ? min(bcap, BLOCK_CODEC_SIDE_BYTES) : bcap
+//! the bytes one slab's binding may hold over its `regions`: the device's range, and under a block codec the kernels' 32-bit
+//! byte span - the whole side's, or a region's slice of it where the home's kernels reach the regions apart
+def private resident_slab_cap_bytes(dt : KVDtype; bcap, regions : int64) : int64 {
+    return bcap if (!kv_block_codec(dt))
+    return min(bcap, BLOCK_CODEC_SIDE_BYTES * (moe_gpu_mirror_regions_apart() ? max(regions, 1l) : 1l))
+}
 
 //! the units one slab holds a region under the device's binding cap; 0 = no cap known
 [arch(at="../ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#resident-plan")]
 def resident_slab_cap_units(dt : KVDtype; regions : int64) : int64 {
-    let cap = resident_slab_cap_bytes(dt, moe_gpu_binding_cap(regions))
+    let cap = resident_slab_cap_bytes(dt, moe_gpu_binding_cap(regions), regions)
     return cap > 0l ? cap / (max(regions, 1l) * kv_unit_bytes(dt)) : 0l
 }
 
@@ -1742,7 +1746,7 @@ def private resident_whole_ctx_note() : string
 def resident_plan_pick(t : Model; rkdt : KVDtype; var seq_cap : int64&; announce : bool = true) : ResidentPlan {
     seq_cap = resident_pinned_seq_cap(t, announce)
     let asked = seq_cap
-    let bctx = resident_binding_ctx(t, rkdt, moe_gpu_binding_cap(g_rdec_regions_want))
+    let bctx = resident_binding_ctx(t, rkdt, moe_gpu_binding_cap(g_rdec_regions_want), g_rdec_regions_want)
     seq_cap = resident_region_ctx(seq_cap, bctx, g_rdec_regions_want)
     let shadow_ctx = resident_shadow_ctx(t, rkdt, moe_gpu_binding_cap(1l))
     if (shadow_ctx > 0l) {
@@ -5022,7 +5026,7 @@ let private RDEC_HOT_DECAY = 256l         //! a layer's pick counts halve every 
 let private RDEC_HOT_SWAPS_STEP = 1l      //! experts a decode step may swap into a full pool
 let private RDEC_HOT_FILLS_STEP = 2l      //! ... and into free slots
 let private RDEC_HOT_SWAPS_WINDOW = 8l    //! experts a window's host step may swap into a full pool
-let private RDEC_HOT_PICKS = int(RDEC_ROUTED_SLOTS)   //! a step's picks at most: the device's routed slots
+let private RDEC_HOT_PICKS = int(max(RDEC_ROUTED_SLOTS, CUD_ROUTED_SLOTS))   //! a step's picks at most: the routed slots of the home that stages the most
 let HOT_SLOTS_AUTO = -1l                  //! the pool's slot count unasked: the plan sizes it
 let HOT_SLOTS_NONE = 0l                   //! ... asked away
 let RDEC_HOT_WINDOW_MIN = 32l     //! under this many rows a window's picks stay the host's: the chain's submit costs more than their sums
@@ -7885,7 +7889,7 @@ def rdec_peel_shape_why(c : Config) : string {
 }
 
 def private rdec_peel_fits(t : Model; npos : int64) : bool {
-    return false if (!g_vulkan_prefill_peel || !(npos == 1l || npos <= rdec_token_n_rows()))
+    return false if (!g_vulkan_prefill_peel || !(npos == 1l || npos <= min(rdec_token_n_rows(), RDEC_NROW_MAX)))   // the peel's knee is the sixteen rows its race times, whatever a home's command holds
     var why = rdec_peel_shape_why(t.config)
     if (empty(why) && g_rdec_experts_host) {
         why = "routed experts on the host"

@@ -190,7 +190,9 @@ def private lane_steps(tr : Model; var s : Session; tok0, tok1, k : int64; carry
 //! the speculative round's device half: the round on the device, its rows and its picks kept; where the host selects, the two
 //! verify rows against the split command's one-row steps on the round's pick lanes too
 def private hc_round_device(t : T?; tr : Model; var d : HcDeviceHalf) {
-    t |> equal(rdec_token_n_rows(), RDEC_ROUTED_SLOTS / 10l, "the N-row command steps the rows the routed slot planes hold a row's ten picks for: {RDEC_ROUTED_SLOTS} over 10")
+    let home_rows = rdec_home_nrow_max()
+    let home_slots = rdec_home_routed_slots()
+    t |> equal(rdec_token_n_rows(), min(home_rows, home_slots / 10l), "the N-row command steps the {gpu_home()} home's {home_rows} rows where the routed slot planes hold their ten picks a row: {home_slots} slots (the GPU home, by DASLLAMA_CUDA={g_env_gpu.cuda ? 1 : 0} or set_gpu_home, sets both counts)")
     let tape_before = moe_pick_tape_mode()
     var prompt <- resident_prompt(HC_PROMPT)
     d.round <- hc_round(t, tr, prompt, d.whole, d.round_tape)

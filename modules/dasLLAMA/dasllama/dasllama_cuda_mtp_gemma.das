@@ -13,7 +13,7 @@ require dasllama/dasllama_kv_dtype
 require dasllama/dasllama_gemm_schema   // Q8_BLOCK_ELEMS - the activation scale rows
 require dasllama/dasllama_mtp_gemma
 require dasllama/dasllama_gpu_math   // ACT_GELU
-require dasllama/dasllama_gpu_tier   // rdec_mir_region_base, gpu_said_once
+require dasllama/dasllama_gpu_tier   // moe_gpu_resident_active
 require dasllama/dasllama_gpu_kernels_common   // GkAddRmsArgs
 require dasllama/dasllama_gpu_kernels_discrete   // the token step's args structs, the attention's row workgroups
 require dasllama/dasllama_gpu_resident   // the tier's assistant seams: the bind, the N-row verify, the commit, the rope row
@@ -245,8 +245,9 @@ def private rq_site(var s : void?; src, outq, outs : uint64; elems : int64) {
     enc_cls_dn_rq(s, fixed_array(src, outq, outs), pcq, rq_wgs(false, elems))
 }
 
-//! the decode attention of drafter layer `l` over its capture layer's rows in region `r`: the pass the token step runs, one row
-def private attn_site(g : GemmaDrafterCud; dr : GemmaDrafter; var s : void?; l, r : int64) {
+//! the decode attention of drafter layer `l` over its capture layer's rows, in the region the row's token block names: the pass
+//! the token step runs, one row
+def private attn_site(g : GemmaDrafterCud; dr : GemmaDrafter; var s : void?; l : int64) {
     let hs = uint(dr.hs[l])
     let qd = uint(dr.n_heads) * hs
     let kv_mul = dr.n_heads / dr.kvh[l]
@@ -255,7 +256,7 @@ def private attn_site(g : GemmaDrafterCud; dr : GemmaDrafter; var s : void?; l, 
     let kmir = g_crd.k_slabs[L.mir_slab]
     let vmir = g_crd.v_slabs[L.mir_slab]
     let rowwg = da_attn_row_wgs(dr.n_heads, kv_mul, 1l)
-    let mirbase = uint(rdec_mir_region_base(L.mir_base, r, g_crd.mir_units))
+    let mirbase = uint(L.mir_base)
     // the pass's count is the anchor and its query a row past the last key, so a sliding layer reads one key short of its window
     let win = dr.sliding[l] && L.window > 0l ? uint(L.window - 1l) : 0u
     var pca = DaAttnArgs(kvd = uint(L.kvd), hs = hs, kv_mul = uint(kv_mul), kbase = mirbase, vbase = mirbase, scale = 1.0, qstride = 0u, gated = 0u,
@@ -295,7 +296,7 @@ def private attn_site(g : GemmaDrafterCud; dr : GemmaDrafter; var s : void?; l, 
 }
 
 [arch(at="../ARCHITECTURE_GPU_MTP_ASSISTANT.md#assistant-drafter-step")]
-def private cud_encode_layer(g : GemmaDrafterCud; dr : GemmaDrafter; var s : void?; l, r : int64) {
+def private cud_encode_layer(g : GemmaDrafterCud; dr : GemmaDrafter; var s : void?; l : int64) {
     let hs = dr.hs[l]
     let qd = dr.n_heads * hs
     let L & = unsafe(g_crd.layers[dr.kv.layer[l]])
@@ -312,7 +313,7 @@ def private cud_encode_layer(g : GemmaDrafterCud; dr : GemmaDrafter; var s : voi
             qrow = uint(qd), qstride = uint(hs), inv_sqrt_hs = 1.0 / sqrt(float(hs)), ring = 0u)
         enc_kv_tq4_store_cls(s, fixed_array(g.q, g.q, g.q, g.q, g.q, g_crd.tq4_signs, g.tok.dev), pct, dr.n_heads)
     }
-    attn_site(g, dr, s, l, r)
+    attn_site(g, dr, s, l)
     if (dt == KVDtype.tq4) {
         var pcu = KvTqUnrotArgs(hs = uint(hs), nh = uint(dr.n_heads), orow = uint(qd), qrow = uint(qd), qstride = uint(hs), inv_sqrt_hs = 1.0 / sqrt(float(hs)))
         enc_kv_tq4_unrot_cls(s, fixed_array(g.attn, g.q, g_crd.tq4_signs), pcu, dr.n_heads)
@@ -336,11 +337,11 @@ def private land(var s : void?; m : CudMapped; off : int64; src : uint64; bytes 
     }
 }
 
-//! the draft graph of region `r` at depth `k`: the seed and the carried hidden off the mapped in block, then `k` chained steps -
+//! the draft graph at depth `k`: the seed and the carried hidden off the mapped in block, then `k` chained steps -
 //! step i gathers the token row its id names (the seed's at step 0, the last step's pick after it) beside h (the carry at step 0,
 //! the last step's post-projection after it), runs the drafter, picks its argmax into the next step's id and lands it in `picks[i + 1]`
 [arch(at="../ARCHITECTURE_GPU_MTP.md#mtp-round-one-join"), arch(at="../ARCHITECTURE_GPU_VULKAN_MTP.md#resident-assistant-drafter")]
-def private cud_encode_chain(g : GemmaDrafterCud; dr : GemmaDrafter; r, k : int64) {
+def private cud_encode_chain(g : GemmaDrafterCud; dr : GemmaDrafter; k : int64) {
     var s = g_cud.stream
     let tb = dr.tdim * 4l
     cud_words(s, g.inp.dev, g.ids, 1l)
@@ -354,7 +355,7 @@ def private cud_encode_chain(g : GemmaDrafterCud; dr : GemmaDrafter; r, k : int6
         gemv_site(g, s, G_PRE, g.catq, g.cats, g.xin)
         ar_site(g, dr, s, false, dr.attn_norm_offs[0], 0l, 1.0)
         for (l in range64(dr.n_layers)) {
-            cud_encode_layer(g, dr, s, l, r)
+            cud_encode_layer(g, dr, s, l)
         }
         gemv_site(g, s, G_CLS, g.xq, g.xs, g.logits)
         var pcp = ArgmaxArgs(vocab = uint(dr.vocab))
@@ -372,7 +373,7 @@ def private cud_encode_chain(g : GemmaDrafterCud; dr : GemmaDrafter; r, k : int6
 def private cud_draft_graph(var g : GemmaDrafterCud; dr : GemmaDrafter; r, k : int64) {
     let ci = r * (DRAFT_K_MAX + 1l) + k
     g.graphs[ci] = cuda_graph_capture(g_cud.stream) {
-        cud_encode_chain(g, dr, r, k)
+        cud_encode_chain(g, dr, k)
     }
     if (g.graphs[ci] == null) {
         panic("dasLLAMA cuda gemma drafter: the draft graph did not capture (region {r}, depth {k}): {cuda_last_error()}")
@@ -387,7 +388,7 @@ def private cud_draft_chain(t : Model; r, seed, anchor, k : int64; h : array<flo
     let ci = r * (DRAFT_K_MAX + 1l) + k
     unsafe {
         var tm = reinterpret<TokMeta?>(g.tok.host)
-        tm[0] = TokMeta(pos = uint(anchor), cnt = uint(anchor))
+        tm[0] = TokMeta(pos = uint(anchor), cnt = uint(anchor), mirbase = crd_mir_lo(*g_crd, r), mirhi = crd_mir_hi(*g_crd, r))
         var ip = reinterpret<uint8?>(g.inp.host)
         *reinterpret<uint?>(ip) = uint(seed)
         memcpy(reinterpret<void?>(ip + 16l), addr<void?>(h[0]), dr.tdim * 4l)

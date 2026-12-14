@@ -7,7 +7,7 @@ options disable_auto_inline
 
 module dasllama_cuda_classes_rows shared public
 
-//! The rows tensor leaf's family: the decode GEMV on the tensor cores at up to sixteen token rows, its feed's writers, and the
+//! The rows tensor leaf's family: the decode GEMV on the tensor cores at up to sixteen token rows a tile, or thirty-two, its feed's writers, and the
 //! format templates that stamp it. The module is the family's carveout policy too (`cud_class_fn`): every tile re-reads the
 //! rows' feed, so its kernels leave the L1 / shared split to the driver
 
@@ -110,7 +110,7 @@ class CuRowsMmaRelayQ8 : RowsMmaRelayT {
     }
 }
 
-//! A decode GEMV on the tensor cores at up to sixteen token rows, one weight pass, the body every format stamps: a block of
+//! A decode GEMV on the tensor cores at up to sixteen token rows - thirty-two under `COLS32` - one weight pass, the body every format stamps: a block of
 //! eight warps owns sixteen weight rows, warp w the 32-blocks w, w + 8, .. of the row - K split inside the block, so the
 //! warps stream neighbouring lines of the same sixteen rows - and each 32-block is the int8 product m16n8k32 twice, sixteen
 //! rows by sixteen tokens. The weight fragment fills from registers: lane (g, t) holds bytes 4t..4t+3 and 16+4t.. of rows
@@ -129,7 +129,12 @@ class template RowsMmaT {
     @ssbo @binding = 5 y : array<float>
     @ssbo @binding = 6 @readonly xm4 : array<float4>                  //! the feed's block sums, lane t's four columns at blk * 4 + t
     @kargs pa : GemvArgs
-    @workgroup red : float[2048]   //! the warps' accumulators, [warp][lane][element]
+    @template_constant COLS32 : bool = false   //!< thirty-two token columns a weight pass: a block's weight fragment against a second activation fragment, off the feed set of columns 16 on, into a second accumulator
+    @template_constant RED_FLOATS : uint = 2048u   //!< the warps' accumulators in shared memory, [warp][lane][element]: eight elements a lane, sixteen under `COLS32`
+    @ssbo @binding = 7 @readonly @template_gate = COLS32 xq4b : array<uint4>    //! the feed set of columns 16 to 31: its quants, laid out as `xq4`
+    @ssbo @binding = 8 @readonly @template_gate = COLS32 cs4b : array<float4>   //! ... its scales, as `cs4`
+    @ssbo @binding = 9 @readonly @template_gate = COLS32 xm4b : array<float4>   //! ... its block sums, as `xm4`
+    @workgroup red : float[int(RED_FLOATS)]
 
     def abstract w_row_units : uint                             //! the plane units a weight row spans (a region record counts in them)
     def abstract x_scale_at(blk, t : uint) : uint               //! where lane t's column scales of block `blk` sit in the feed
@@ -154,8 +159,8 @@ class template RowsMmaT {
     //! `wrow0`: a region is one plane, so its rows read one word; a `SITE_SCALE` stamp's store multiplies it in
     def plane_site_scale(wrow0 : uint) : float => 1.0
 
-    [spirv_inline, arch(at="../ARCHITECTURE_GPU_ASYMMETRIES_CUDA.md#cuda-rows-leaf")]
-    def rows_mma_body {   // nolint:STYLE038 - one register-coupled product loop: the fragments, their scales and the accumulators ride the same lanes
+    [spirv_inline, arch(at="../ARCHITECTURE_GPU_ASYMMETRIES_CUDA_ROWS.md#cuda-rows-leaf")]
+    def rows_mma_body {   // nolint:STYLE037,STYLE038 - one register-coupled product loop: the fragments, their scales and the accumulators ride the same lanes, both column halves
         let nblk = pa.n / 32u
         let tid = gl_LocalInvocationID.x
         let warp = tid >> 5u
@@ -169,7 +174,7 @@ class template RowsMmaT {
         let wa0 = regions[(ra / pa.d) * 2u] + (ra % pa.d) * w_row_units()
         let wb0 = regions[(rb / pa.d) * 2u] + (rb % pa.d) * w_row_units()
         tile_begin()
-        var f : coopmatAcc_f32_16x16
+        var f, f_hi_cols : coopmatAcc_f32_16x16
         var bi = 0u
         while (warp_blk(warp, bi) < nblk) {
             // four of the warp's blocks a turn, their loads issued together ahead of the products: the memory in flight a warp
@@ -257,27 +262,93 @@ class template RowsMmaT {
                         mma_acc_set(f, 6, mma_acc_get(f, 6) - smb[u].y * xm[u].z)
                         mma_acc_set(f, 7, mma_acc_get(f, 7) - smb[u].y * xm[u].w)
                     }
+                    static_if (COLS32) {
+                        let blkb = warp_blk(warp, bi + uint(u))
+                        let xb = xq4b[blkb * 32u + lane]
+                        let cb = cs4b[x_scale_at(blkb, t)]
+                        var bxb : coopmatB_s8_32x16
+                        mma_frag_set(bxb, 0, xb.x)
+                        mma_frag_set(bxb, 1, xb.y)
+                        mma_frag_set(bxb, 2, xb.z)
+                        mma_frag_set(bxb, 3, xb.w)
+                        if (halves()) {   // the low half's product, then the high half's, as columns 0 to 15 take them: a column's sum is the sixteen-column leaf's bit for bit
+                            mma_frag_set(a, 0, qa[u].x)
+                            mma_frag_set(a, 1, qb[u].x)
+                            mma_frag_set(a, 2, 0u)
+                            mma_frag_set(a, 3, 0u)
+                            var slb : coopmatAcc_s32_16x16
+                            slb = coopmatMulAdd(a, bxb, slb)   // nolint:STYLE011 - MulAdd seeds from its own zero-filled tile
+                            mma_scale_acc(f_hi_cols, slb, float2(sma[u].x, smb[u].x), cb)
+                            mma_frag_set(a, 0, 0u)
+                            mma_frag_set(a, 1, 0u)
+                            mma_frag_set(a, 2, qa[u].y)
+                            mma_frag_set(a, 3, qb[u].y)
+                            var shb : coopmatAcc_s32_16x16
+                            shb = coopmatMulAdd(a, bxb, shb)   // nolint:STYLE011 - MulAdd seeds from its own zero-filled tile
+                            mma_scale_acc(f_hi_cols, shb, float2(sma[u].y, smb[u].y), cb)
+                        } else {
+                            var sdb : coopmatAcc_s32_16x16
+                            sdb = coopmatMulAdd(a, bxb, sdb)   // nolint:STYLE011 - MulAdd seeds from its own zero-filled tile
+                            mma_scale_acc(f_hi_cols, sdb, float2(sma[u].x, smb[u].x), cb)
+                        }
+                        if (mins()) {
+                            let mb = xm4b[blkb * 4u + t]
+                            mma_acc_set(f_hi_cols, 0, mma_acc_get(f_hi_cols, 0) - sma[u].y * mb.x)
+                            mma_acc_set(f_hi_cols, 1, mma_acc_get(f_hi_cols, 1) - sma[u].y * mb.y)
+                            mma_acc_set(f_hi_cols, 2, mma_acc_get(f_hi_cols, 2) - smb[u].y * mb.x)
+                            mma_acc_set(f_hi_cols, 3, mma_acc_get(f_hi_cols, 3) - smb[u].y * mb.y)
+                            mma_acc_set(f_hi_cols, 4, mma_acc_get(f_hi_cols, 4) - sma[u].y * mb.z)
+                            mma_acc_set(f_hi_cols, 5, mma_acc_get(f_hi_cols, 5) - sma[u].y * mb.w)
+                            mma_acc_set(f_hi_cols, 6, mma_acc_get(f_hi_cols, 6) - smb[u].y * mb.z)
+                            mma_acc_set(f_hi_cols, 7, mma_acc_get(f_hi_cols, 7) - smb[u].y * mb.w)
+                        }
+                    }
                 }
             }
             bi += 4u
         }
-        for [unroll] (k in range(8)) {
-            red[tid * 8u + uint(k)] = mma_acc_get(f, k)
-        }
-        barrier()
-        if (warp == 0u) {
+        static_if (COLS32) {
             for [unroll] (k in range(8)) {
-                var v = 0.0
-                for [unroll] (w in range(8)) {
-                    v += red[(uint(w) * 32u + lane) * 8u + uint(k)]
+                red[tid * 16u + uint(k)] = mma_acc_get(f, k)
+                red[tid * 16u + 8u + uint(k)] = mma_acc_get(f_hi_cols, k)
+            }
+            barrier()
+            if (warp == 0u) {
+                for [unroll] (k in range(16)) {
+                    var v = 0.0
+                    for [unroll] (w in range(8)) {
+                        v += red[(uint(w) * 32u + lane) * 16u + uint(k)]
+                    }
+                    let row = m0 + mma_acc_row(lane, k & 7)
+                    let col = uint(k >> 3) * 16u + mma_acc_col(lane, k & 7)
+                    if (row < total && col < pa.ncols) {
+                        static_if (SITE_SCALE) {
+                            y[pa.ybase + col * pa.ystride + row] = v * plane_site_scale(regions[(row / max(1u, pa.d)) * 2u])
+                        } else {
+                            y[pa.ybase + col * pa.ystride + row] = v
+                        }
+                    }
                 }
-                let row = m0 + mma_acc_row(lane, k)
-                let col = mma_acc_col(lane, k)
-                if (row < total && col < pa.ncols) {
-                    static_if (SITE_SCALE) {
-                        y[pa.ybase + col * pa.ystride + row] = v * plane_site_scale(regions[(row / max(1u, pa.d)) * 2u])
-                    } else {
-                        y[pa.ybase + col * pa.ystride + row] = v
+            }
+        } else {
+            for [unroll] (k in range(8)) {
+                red[tid * 8u + uint(k)] = mma_acc_get(f, k)
+            }
+            barrier()
+            if (warp == 0u) {
+                for [unroll] (k in range(8)) {
+                    var v = 0.0
+                    for [unroll] (w in range(8)) {
+                        v += red[(uint(w) * 32u + lane) * 8u + uint(k)]
+                    }
+                    let row = m0 + mma_acc_row(lane, k)
+                    let col = mma_acc_col(lane, k)
+                    if (row < total && col < pa.ncols) {
+                        static_if (SITE_SCALE) {
+                            y[pa.ybase + col * pa.ystride + row] = v * plane_site_scale(regions[(row / max(1u, pa.d)) * 2u])
+                        } else {
+                            y[pa.ybase + col * pa.ystride + row] = v
+                        }
                     }
                 }
             }
@@ -595,6 +666,118 @@ class CuKqRowsMmaIq3s4 : Iq3s4RowsMmaT {
     }
 }
 
+//! the leaf at thirty-two token columns a weight pass (`COLS32`), a stamp a format: a tile of the rows past sixteen
+[cuda_dispatch(name = "kq_rows_k4_mma32", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class CuKqRowsMmaK432 : K4RowsMmaT {
+    override COLS32 = true
+    override RED_FLOATS = 4096u
+
+    [cuda_kernel(local_size_x = 256, name = "kq_rows_k4_mma32_cuda")]
+    def run {
+        rows_mma_body()
+    }
+}
+
+[cuda_dispatch(name = "kq_rows_k5_mma32", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class CuKqRowsMmaK532 : K5RowsMmaT {
+    override COLS32 = true
+    override RED_FLOATS = 4096u
+
+    [cuda_kernel(local_size_x = 256, name = "kq_rows_k5_mma32_cuda")]
+    def run {
+        rows_mma_body()
+    }
+}
+
+[cuda_dispatch(name = "kq_rows_k6_mma32", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class CuKqRowsMmaK632 : K6RowsMmaT {
+    override COLS32 = true
+    override RED_FLOATS = 4096u
+
+    [cuda_kernel(local_size_x = 256, name = "kq_rows_k6_mma32_cuda")]
+    def run {
+        rows_mma_body()
+    }
+}
+
+[cuda_dispatch(name = "kq_rows_nv4_mma32", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class CuKqRowsMmaNv432 : Nv4RowsMmaT {
+    override COLS32 = true
+    override RED_FLOATS = 4096u
+
+    [cuda_kernel(local_size_x = 256, name = "kq_rows_nv4_mma32_cuda")]
+    def run {
+        rows_mma_body()
+    }
+}
+
+[cuda_dispatch(name = "kq_rows_q40_mma32", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class CuKqRowsMmaQ4032 : Q40RowsMmaT {
+    override COLS32 = true
+    override RED_FLOATS = 4096u
+
+    [cuda_kernel(local_size_x = 256, name = "kq_rows_q40_mma32_cuda")]
+    def run {
+        rows_mma_body()
+    }
+}
+
+[cuda_dispatch(name = "kq_rows_iq4nl_mma32", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class CuKqRowsMmaIq4nl32 : Iq4nlRowsMmaT {
+    override COLS32 = true
+    override RED_FLOATS = 4096u
+
+    [cuda_kernel(local_size_x = 256, name = "kq_rows_iq4nl_mma32_cuda")]
+    def run {
+        rows_mma_body()
+    }
+}
+
+[cuda_dispatch(name = "kq_rows_iq4xs_mma32", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class CuKqRowsMmaIq4xs32 : Iq4xsRowsMmaT {
+    override COLS32 = true
+    override RED_FLOATS = 4096u
+
+    [cuda_kernel(local_size_x = 256, name = "kq_rows_iq4xs_mma32_cuda")]
+    def run {
+        rows_mma_body()
+    }
+}
+
+[cuda_dispatch(name = "kq_rows_iq3s4_mma32", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class CuKqRowsMmaIq3s432 : Iq3s4RowsMmaT {
+    override COLS32 = true
+    override RED_FLOATS = 4096u
+
+    [cuda_kernel(local_size_x = 256, name = "kq_rows_iq3s4_mma32_cuda")]
+    def run {
+        rows_mma_body()
+    }
+}
+
+[cuda_dispatch(name = "q8_rows_mma_n32", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class CuQ8RowsMmaN32 : Q8RowsMmaT {
+    override COLS32 = true
+    override RED_FLOATS = 4096u
+
+    [cuda_kernel(local_size_x = 256, name = "q8_rows_mma_n32_cuda")]
+    def run {
+        rows_mma_body()
+    }
+}
+
+[cuda_dispatch(name = "q8_rows_mma_w32", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class CuQ8RowsMmaW32 : Q8RowsMmaT {
+    override COOP = true
+    override COLS32 = true
+    override RED_FLOATS = 4096u
+
+    [cuda_kernel(local_size_x = 256, name = "q8_rows_mma_w32_cuda")]
+    def run {
+        rows_mma_body()
+    }
+}
+
 [cuda_dispatch(name = "q8_rows_mma_n", kernel = "run", grid = "wgs", params = "wgs : int64")]
 class CuQ8RowsMmaN : Q8RowsMmaT {
     [cuda_kernel(local_size_x = 256, name = "q8_rows_mma_n_cuda")]
@@ -632,6 +815,18 @@ def enc_q8_rows_mma(var s : void?; bufs : uint64 const[7]; var pc : GemvArgs; wg
     }
 }
 
+//! both Q8_0 thirty-two-column stamps made ready
+def ensure_q8_rows_mma32 : bool => ensure_q8_rows_mma_n32() && ensure_q8_rows_mma_w32()
+
+//! the Q8_0 leaf's thirty-two-column launch, the big-plane stamp by `enc_q8_rows_mma`'s rule
+def enc_q8_rows_mma32(var s : void?; bufs : uint64 const[10]; var pc : GemvArgs; wgs : int64) {
+    if (pc.n >= CUD_Q8_ROWS_COOP_N && int64(pc.n) * int64(pc.d) * int64(pc.nreg) >= CUD_Q8_ROWS_COOP_BYTES) {
+        enc_q8_rows_mma_w32(s, bufs, pc, wgs)
+    } else {
+        enc_q8_rows_mma_n32(s, bufs, pc, wgs)
+    }
+}
+
 //! the formats with no rows tensor leaf: the superblock formats off the sixteen-nibble block (Q3_K, Q2_K), the grid formats
 //! (a codebook the leaf binds no plane for), the per-32 formats and MXFP4 (no dense plane)
 let private CUD_ROWS_MMA_SKIP = "k3 k2 tq2 tq1 iq3s iq3xxs iq2s iq2xs iq2xxs iq1s iq1m q51 q4032 q5032 iq4nl32 mx4 q20 q10"
@@ -661,6 +856,69 @@ def cud_rows_mma_enc(fmt : int; var s : void?; bufs : uint64 const[7]; var pc : 
     kq_tile_stamp(fmt, CUD_ROWS_MMA_SKIP, "rows") <| $() {
         tile_enc_mma(s, bufs, pc, wgs)
     }
+}
+
+//! the leaf's thirty-two-column stamp of `fmt` made ready
+def cud_rows_mma_ensure32(fmt : int) : bool {
+    return false if (!cud_rows_mma_ensure(fmt))
+    var r = false
+    kq_tile_stamp(fmt, CUD_ROWS_MMA_SKIP, "rows") <| $() {
+        r = tile_ensure_mma32()
+    }
+    return r
+}
+
+//! the leaf's thirty-two-column launch of `fmt` over its ten planes: the sixteen-column leaf's seven, then the feed set of
+//! columns 16 on
+def cud_rows_mma_enc32(fmt : int; var s : void?; bufs : uint64 const[10]; var pc : GemvArgs; wgs : int64) {
+    kq_tile_stamp(fmt, CUD_ROWS_MMA_SKIP, "rows") <| $() {
+        tile_enc_mma32(s, bufs, pc, wgs)
+    }
+}
+
+//! the bytes one feed set of `n`-wide rows spans in each feed plane - the quants, the scales, the block sums: sixteen
+//! columns' quants, and a float a 32-block a column at the most (a Q8_0 feed's scales, a superblock row's sums)
+def rows_mma_feed_set_bytes(n : int64) : tuple<q : int64; s : int64; m : int64> => (q = n * 16l, s = (n / 32l) * 64l, m = (n / 32l) * 64l)
+
+//! the feed sets `ncols` token rows fill: a set sixteen columns
+def rows_mma_feed_sets(ncols : int64) : int64 => (ncols + 15l) / 16l
+
+//! The leaf of `fmt` over `pc.ncols` token rows of any count, a tile sixteen columns - or under `cols32` thirty-two, one weight
+//! pass - each tile reading its own feed sets, set k of the planes `feed` at k sets' bytes (`rows_mma_feed_set_bytes`). With
+//! `relay` the rows (xq, xs) are first re-laid into the sets, a launch a set; without it the sets stand as the caller left
+//! them. A tile's rows land at its first column's y rows
+def cud_rows_mma_tiles_enc(fmt : int; var s : void?; wq, ws, regs, xq, xs, y : uint64; feed : uint64 const[3]; var pc : GemvArgs; relay, cols32 : bool) {
+    let n = int64(pc.n)
+    let ncols = int64(pc.ncols)
+    let ybase = pc.ybase
+    let sets = rows_mma_feed_sets(ncols)
+    let fb = rows_mma_feed_set_bytes(n)
+    let row_scales = cud_rows_mma_q8_feed(fmt) ? n / 32l : (n + 255l) / 256l
+    if (relay) {
+        for (k in range64(sets)) {
+            let src = fixed_array(xq + uint64(k * 16l * n), xs + uint64(k * 16l * row_scales * 4l), feed[0] + uint64(k * fb.q), feed[1] + uint64(k * fb.s), feed[2] + uint64(k * fb.m))
+            cud_rows_mma_relay_enc(fmt, s, src, n, uint(min(16l, ncols - k * 16l)))
+        }
+    }
+    let wgs = rows_mma_wgs(int64(pc.nreg) * int64(pc.d))
+    var k = 0l
+    while (k < sets) {
+        let left = ncols - k * 16l
+        let wide = cols32 && left > 16l
+        pc.ybase = ybase + uint(k * 16l) * pc.ystride
+        pc.ncols = uint(min(wide ? 32l : 16l, left))
+        let fq = feed[0] + uint64(k * fb.q)
+        let fs = feed[1] + uint64(k * fb.s)
+        let fm = feed[2] + uint64(k * fb.m)
+        if (wide) {
+            cud_rows_mma_enc32(fmt, s, fixed_array(wq, ws, regs, fq, fs, y, fm, fq + uint64(fb.q), fs + uint64(fb.s), fm + uint64(fb.m)), pc, wgs)
+        } else {
+            cud_rows_mma_enc(fmt, s, fixed_array(wq, ws, regs, fq, fs, y, fm), pc, wgs)
+        }
+        k += wide ? 2l : 1l
+    }
+    pc.ybase = ybase
+    pc.ncols = uint(ncols)
 }
 
 //! the re-lay of rows already quantized into the leaf's feed, in the feed class `fmt`'s leaf reads
@@ -747,7 +1005,7 @@ struct HcMixOneArgs {
     dim : uint       //! a stream's width, whole 32-blocks
     hc : uint        //! the residual streams, four at most
     lr : uint        //! the low rank, whole 32-blocks
-    rows : uint      //! the live rows, sixteen at most
+    rows : uint      //! the live rows, sixteen at most a launch (`hc_mix_one_rows_enc` tiles a step's rows)
     nctas : uint     //! the grid: every block resident at once (`cud_kernel_grid_cap`)
     woff : uint      //! the site's gamma rows in wn
     ioff : uint      //! the site's scatter rows in winj; a site with no logits passes rows inside the plane
@@ -1204,4 +1462,25 @@ def hc_mix_one_enc(fup : int; var s : void?; bufs : uint64 const[12]; var pc : H
     } else {
         enc_hc_mix_one_q8(s, bufs, pc, grid)
     }
+}
+
+//! The one launch over `pc.rows` rows of any count: a launch every `HC_MIX_ONE_ROWS` rows, a tile's wide rows, scatter
+//! logits and block input rows bound at its first row - the three planes are a row after a row - over the feeds and the
+//! counters each launch leaves as it found them
+def hc_mix_one_rows_enc(fup : int; var s : void?; bufs : uint64 const[12]; var pc : HcMixOneArgs; grid : int64) {
+    let rows = int64(pc.rows)
+    let hc = int64(pc.hc)
+    let dim = int64(pc.dim)
+    var tile : uint64[12]
+    for (to, from in tile, bufs) {
+        to = from
+    }
+    each_row_tile(rows, HC_MIX_ONE_ROWS) $(row0, n) {
+        pc.rows = uint(n)
+        tile[0] = bufs[0] + uint64(row0 * hc * dim * 4l)
+        tile[10] = bufs[10] + uint64(row0 * hc * 4l)
+        tile[11] = bufs[11] + uint64(row0 * dim * 4l)
+        hc_mix_one_enc(fup, s, tile, pc, grid)
+    }
+    pc.rows = uint(rows)
 }

@@ -1693,7 +1693,7 @@ class template GkWdecAttnPart : GkWgReduce {
 class template GkQ8BlockStore : GkWgReduce {
     @template_constant OUT_Q8 : bool = false   //!< the stamp quantizes its rows into Q8_0 blocks: `outq` and the block scales `outs`
     @template_constant OUT_SUM : bool = false  //!< beside the scales, each block's scale x the sum of its quants (`outsum`): the int8 GEMM's min-term feed
-    @template_constant OUT_FEED : bool = false //!< beside the rows, the rows tensor leaf's feed of them (`fq`, `fs`, `fm`): up to sixteen token rows' quants in the product's lane order, their scales a (block, token slot) and, on superblocks, each 32-block's scale x quant sum - the stamp binds the three and answers `feed_units`
+    @template_constant OUT_FEED : bool = false //!< beside the rows, the rows tensor leaf's feed of them (`fq`, `fs`, `fm`): the token rows' quants in the product's lane order, sixteen rows a feed set, their scales a (block, token slot) and, on superblocks, each 32-block's scale x quant sum - the stamp binds the three and answers `feed_units`
 
     def feed_units : uint => 0u   //! the blocks (Q8_0) or superblocks (Q8_K) a token row spans: a block's token row is its index over them
 
@@ -1719,17 +1719,17 @@ class template GkQ8BlockStore : GkWgReduce {
             outq[qb + 2u] = q2
             outq[qb + 3u] = q3
             static_if (OUT_FEED) {   // the lane's four bytes are a 4-byte group of the product's fragment: token c's k 4t.. or its k 16 + 4t..
-                let c = b / max(1u, feed_units())
-                let blk = b % max(1u, feed_units())
-                if (c < 16u) {
-                    let fw = gk_feed_byte(blk, c, lane8 * 4u)
-                    fq[fw] = q0
-                    fq[fw + 1u] = q1
-                    fq[fw + 2u] = q2
-                    fq[fw + 3u] = q3
-                    if (lane8 == 0u) {
-                        fs[blk * 16u + feed_slot(c)] = d
-                    }
+                let units = max(1u, feed_units())
+                let c = b / units
+                let blk = b % units
+                let set = c / 16u   // sixteen token rows a feed set, a set the bytes a row's blocks take (`rows_mma_feed_set_bytes`)
+                let fw = set * units * 512u + gk_feed_byte(blk, c % 16u, lane8 * 4u)
+                fq[fw] = q0
+                fq[fw + 1u] = q1
+                fq[fw + 2u] = q2
+                fq[fw + 3u] = q3
+                if (lane8 == 0u) {
+                    fs[(set * units + blk) * 16u + feed_slot(c % 16u)] = d
                 }
             }
             static_if (OUT_SUM) {
@@ -1763,21 +1763,22 @@ class template GkQ8BlockStore : GkWgReduce {
             }
             let id = d != 0.0 ? 1.0 / d : 0.0
             static_if (OUT_FEED) {
-                let c = b / max(1u, feed_units())
-                let sb = b % max(1u, feed_units())
-                let slot = feed_slot(c)
-                if (c < 16u && lane == 0u) {
-                    fs[sb * 16u + slot] = d
+                let units = max(1u, feed_units())
+                let c = b / units
+                let sb = b % units
+                let slot = feed_slot(c % 16u)
+                let set_blk = (c / 16u) * units * 8u   // the 32-blocks ahead of the token row's feed set: sixteen rows a set
+                if (lane == 0u) {
+                    fs[set_blk * 16u + sb * 16u + slot] = d
                 }
                 for [unroll] (r in range(8)) {
                     let q = q8_quant1(vals[r], id)
                     outq[e0 + uint(r) * 32u] = q
-                    if (c < 16u) {   // one superblock a subgroup, so the lanes agree on c: the block's sum folds over them
-                        fq[gk_feed_byte(sb * 8u + uint(r), c, lane)] = q
-                        let bs = gk_subgroup_add(float(int(q)))
-                        if (lane == 0u) {
-                            fm[(sb * 8u + uint(r)) * 16u + slot] = d * bs
-                        }
+                    // one superblock a subgroup, so the lanes agree on c: the block's sum folds over them
+                    fq[set_blk * 512u + gk_feed_byte(sb * 8u + uint(r), c % 16u, lane)] = q
+                    let bs = gk_subgroup_add(float(int(q)))
+                    if (lane == 0u) {
+                        fm[(set_blk + sb * 8u + uint(r)) * 16u + slot] = d * bs
                     }
                 }
             } else {

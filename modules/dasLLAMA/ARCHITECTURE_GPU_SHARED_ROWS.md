@@ -51,6 +51,18 @@ The row-parallel kernels take the rows' planes whole; the rope, the mirror store
 position, cached count and mirror region, which ride the shared `TokMeta` block a row (`mirbase` an offset in mirror units;
 `DaAttnArgs.rowwg` and `qrow` carry the row stride into the attention, `rowwg` 0 naming a one-row dispatch).
 
+**A row's region offset is 64 bits in the block, and a template's `WIDE` constant says whether a stamp reads both words.**
+`mirbase` is the offset's low word and `mirhi` its high word. With `WIDE` off a row's index is the 32-bit sum of the
+layer's base and `mirbase`; with it on the stamp joins the two words (`tok_mir_wide`) and sums the row's unit, element or
+byte index in 64 bits through the template's `mir` and `row_mir` hooks, every loop inside the row staying 32-bit. The
+Vulkan stamps leave it off - a slab's regions share one binding, whose range a 32-bit offset covers - and with it off `mir` is the
+identity: a Vulkan stamp holds the instructions of the body with no hook. The CUDA stamps of the token stores, the decode attention and the indexer's key
+kernels turn it on, so on that home 2^32 units bound one region and not a slab (`cud_binding_cap`,
+`moe_gpu_mirror_regions_apart`), and the indexer's raw and pooled keys take a 64-bit region offset; one region's
+raw-key rows stay under 2^32 halves, past which the arm declines (`crd_qsa_region_fits`). A prefill window serves one
+region a dispatch: the CUDA home binds the slab's planes at that region's bytes (`crd_region_bind`), and the window
+stamps' 32-bit base counts from there.
+
 ### A token table's gather is its format's {#token-table-gather}
 
 Which gather a table takes is its disk type's:
