@@ -154,3 +154,21 @@ def smmla(acc : int4; a : int8 const?; b : int8 const?) : int4 {
     }
     return acc + int4(d00, d01, d10, d11)
 }
+
+//! Each byte of `v` shifted by its own count (`USHL`): left by
+//! `counts[i]` if positive, right by its magnitude if negative; a
+//! count of 8+ either way gives 0. aarch64 JIT: one op, else a loop.
+def ushl(v : ubyte16; counts : byte16) : ubyte16 {
+    var r : ubyte16
+    for (i in range(16)) {
+        let c = int(counts[i])
+        if (c >= 8 || c <= -8) {
+            r[i] = 0u8
+        } elif (c >= 0) {
+            r[i] = uint8((uint(v[i]) << uint(c)) & 255u)
+        } else {
+            r[i] = uint8(uint(v[i]) >> uint(-c))
+        }
+    }
+    return r
+}

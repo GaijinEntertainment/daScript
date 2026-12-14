@@ -18,7 +18,7 @@ shader emitters share - applies `modules/REVIEW_SHADER_EMITTERS.md` (repo root) 
 a file listed in `RULE_MODULES` of `utils/lint/REVIEW.das` (repo root) applies
 `utils/lint/REVIEW.md` (repo root) too.
 
-**A diff that changes a `.das` here that an `AOT_*_MODULE_FILES` variable of
+**A diff that adds or changes a `.das` here that an `AOT_*_MODULE_FILES` variable of
 `tests/aot/CMakeLists.txt` (repo root) picks up, and that is not marked `options no_aot`, states in
 the PR body that the full `test_aot` lane (`preflight --full`, or a manual dispatch of
 `.github/workflows/nightly.yml` (repo root) on the branch) ran green on the diff's head commit.**
@@ -57,12 +57,12 @@ survives into the sibling construct's exit path and unbalances it.
 
 **A diff that adds or changes a daslib fact a second site must agree with - code or a `//!`
 contract here, or what a C++ name `aot_cpp.das` writes into generated code does or returns -
-where no lint, compile error or test that every flagless `dastest` run over `tests/` (repo
-root) executes fails when either side changes alone, records the pair in an `ARCHITECTURE*.md`
-of this folder, naming both sides by symbol name.** A second site is code, a generated file or
-an outside consumer, never a document restating the fact; it may be outside this repository. A
-property every member of a set must hold is not a pair; two named sites that must list the same
-members are.
+where no lint, no daslang compile error, no test that every flagless `dastest` run over
+`tests/` (repo root) executes fails when either side changes alone, records the pair in an
+`ARCHITECTURE*.md` of this folder, naming both sides by symbol.** A second site is code, a
+generated file or an outside consumer, never a document restating the fact, possibly outside
+this repository. A property every member of a set must hold is not a pair; two named sites that
+must list the same members are.
 
 **A diff that records a pair puts it in the section that holds its daslib file (for a C++ name, the
 emitter file that writes it), or in a new section of `ARCHITECTURE.md` or a companion when no
@@ -285,12 +285,12 @@ will type.
 **A diff that adds a numeric value form to the toml lexer routes it through `rewind_to_bare` on a
 bare-key character.** Without the rewind, a bare key that starts like a number lexes as a value.
 
-**A diff that adds or renames a public intrinsic in `aarch64_neon.das`, `x64_avx.das` or
-`f16_cvt.das` changes its row in the lookup table of `modules/dasLLVM/daslib/llvm_jit_intrin.das`
-(repo root) that is gated on the CPU feature the instruction needs, in the same change.** The JIT
-matches these calls by function name alone: a missing row silently runs the portable fallback, and a
-row gated on a weaker feature emits an instruction LLVM cannot select for a CPU without that
-feature.
+**A diff that adds or renames a public function in `aarch64_neon.das`, `x64_avx.das`,
+`x64_amx.das` or `f16_cvt.das`, or renames a public function here that a lookup table of
+`modules/dasLLVM/daslib/llvm_jit_intrin.das` (repo root) keys by name, changes its row in that
+table in the same change, gated on the CPU feature its instruction needs.** The JIT matches these
+calls by function name alone: a missing row silently runs the portable fallback, and a row gated
+on a weaker feature emits an instruction LLVM cannot select for a CPU without that feature.
 
 **A diff that adds or changes a function in `aarch64_neon.das`, `x64_avx.das` or `f16_cvt.das` that
 computes the same math as another function in that file on a wider or newer instruction set makes

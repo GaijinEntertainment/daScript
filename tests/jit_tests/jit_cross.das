@@ -204,6 +204,232 @@ def test_wasm_lowerings(t : T?) {
     remove("{dump}.host", terr)
 }
 
+// x64_avx verbs on an x86_64 cross target lower to the instruction
+// each row names (ARCHITECTURE_TARGET_FEATURES.md#isa-verb-rows)
+// given the gate: x86-amx all, x86-avx2 avx2 only; aarch64 none.
+
+let X64_VERBS_FIXTURE = "{get_das_root()}/tests/jit_tests/_x64_verbs_fixture.das"
+
+let X64_AVX2_ROWS = fixed_array("llvm.x86.avx2.pmadd.ub.sw", "llvm.x86.avx2.psign.b")
+let X64_WIDE_ROWS = fixed_array("llvm.x86.avx512.vpdpbusd.256",
+    "llvm.x86.avx512.pmultishift.qb.512", "llvm.x86.avx512.vpermi2var.qi.512", "to bfloat")
+
+//! the IR lines of a compile of the x64 verb fixture with `jit_args`
+//! after the separator
+def private x64_verbs_dump(bin, dump, jit_args : string) : array<string> {
+    var out : array<string>
+    spawn_in_temp("\"{bin}\" {NO_DLL_CACHE_JIT} \"{X64_VERBS_FIXTURE}\" -- {jit_args} "
+        + "--jit-compile-only --jit-dump=\"{dump}\"", out)
+    return <- split(fread(dump), "\n")
+}
+
+[test(description = "on an x86_64 cross target the x86-amx class lowers maddubs to pmaddubsw, sign_apply to psignb, a wide unsigned idot4 to vpdpbusd, multishift and permute2 to the VBMI pair and to_bf16 to a bfloat narrowing; the x86-avx2 class keeps only the avx2 rows; the x86-vnni512 class lowers the VBMI rows and no bfloat narrowing; an aarch64 compile emits no x86 intrinsic", timeout = 1200)]
+def test_x64_verb_lowering(t : T?) {
+    if (!llvm_jit_enabled()) {
+        t |> skip("the IR dump comes from the LLVM JIT, which this run does not drive")
+        return
+    }
+    let bin = get_host_binary()
+    var terr : string
+    mkdir_rec(OUTPUT_DIR)
+    let dump = path_join(OUTPUT_DIR, "x64_verbs_{ref_time_ticks()}")
+    let triple = "--jit-target=x86_64-unknown-linux-gnu"
+    t |> run("the x86-amx class lowers every row") @(t : T?) {
+        let ln <- x64_verbs_dump(bin, "{dump}.amx", "{triple} --jit-target-arch=x86-amx")
+        for (row in X64_AVX2_ROWS) {
+            t |> success(count_with(ln, row) >= 1, "{row} is in the dump ({length(ln)} lines)")
+        }
+        for (row in X64_WIDE_ROWS) {
+            t |> success(count_with(ln, row) >= 1, "{row} is in the dump ({length(ln)} lines)")
+        }
+    }
+    t |> run("the x86-avx2 class lowers the avx2 rows and none above them") @(t : T?) {
+        let ln <- x64_verbs_dump(bin, "{dump}.avx2", "{triple} --jit-target-arch=x86-avx2")
+        for (row in X64_AVX2_ROWS) {
+            t |> success(count_with(ln, row) >= 1, "{row} is in the dump ({length(ln)} lines)")
+        }
+        for (row in X64_WIDE_ROWS) {
+            t |> equal(count_with(ln, row), 0, "{row} needs a gate the class lacks")
+        }
+    }
+    t |> run("the x86-vnni512 class, with no bf16 unit, keeps to_bf16 a loop") @(t : T?) {
+        let ln <- x64_verbs_dump(bin, "{dump}.v512", "{triple} --jit-target-arch=x86-vnni512")
+        t |> success(count_with(ln, "llvm.x86.avx512.pmultishift.qb.512") >= 1,
+            "the VBMI rows lower ({length(ln)} lines)")
+        t |> equal(count_with(ln, "to bfloat"), 0, "no bfloat narrowing without avx512bf16")
+    }
+    t |> run("an aarch64 compile emits no x86 intrinsic") @(t : T?) {
+        let ln <- x64_verbs_dump(bin, "{dump}.arm",
+            "--jit-target=aarch64-unknown-linux-gnu --jit-target-arch=arm-neon")
+        t |> success(length(ln) > 20, "the aarch64 dump printed ({length(ln)} lines)")
+        t |> equal(count_with(ln, "llvm.x86."), 0, "no x86 intrinsic on aarch64")
+    }
+    remove("{dump}.amx", terr)
+    remove("{dump}.avx2", terr)
+    remove("{dump}.v512", terr)
+    remove("{dump}.arm", terr)
+}
+
+// avg, idot2 and shuffle pick the x86 instruction by width and class
+// tier (ARCHITECTURE_TARGET_FEATURES.md#idot-lowerings): 16 bytes
+// SSE, 32 AVX2, 64 AVX-512 BW; generic if the class lacks it.
+
+let X64_WIDTHS_FIXTURE = "{get_das_root()}/tests/jit_tests/_x64_widths_fixture.das"
+
+let X64_XMM_ROWS = fixed_array("llvm.x86.sse2.pavg.b", "llvm.x86.sse2.pmadd.wd")
+let X64_YMM_ROWS = fixed_array("llvm.x86.avx2.pavg.b", "llvm.x86.avx2.pmadd.wd",
+    "llvm.x86.avx2.pshuf.b", "llvm.x86.ssse3.pshuf.b.128")
+let X64_ZMM_ROWS = fixed_array("llvm.x86.avx512.pavg.b.512", "llvm.x86.avx512.pmaddw.d.512",
+    "llvm.x86.avx512.pshuf.b.512")
+
+//! the IR lines of a compile of the widths fixture with `jit_args`
+//! after the separator
+def private x64_widths_dump(bin, dump, jit_args : string) : array<string> {
+    var out : array<string>
+    spawn_in_temp("\"{bin}\" {NO_DLL_CACHE_JIT} \"{X64_WIDTHS_FIXTURE}\" -- {jit_args} "
+        + "--jit-compile-only --jit-dump=\"{dump}\"", out)
+    return <- split(fread(dump), "\n")
+}
+
+//! every row of `rows` is in `ln` when `present`, none of them
+//! otherwise
+def private check_rows(t : T?; ln : array<string>; rows; present : bool) {
+    for (row in rows) {
+        if (present) {
+            t |> success(count_with(ln, row) >= 1, "{row} is in the dump ({length(ln)} lines)")
+        } else {
+            t |> equal(count_with(ln, row), 0, "{row} needs a tier the class lacks")
+        }
+    }
+}
+
+[test(description = "on an x86_64 cross target avg, idot2 and shuffle of 16, 32 and 64 bytes lower to the SSE, AVX2 and AVX-512 instruction on the x86-amx class; the x86-avx2 class has none of the 512-bit ones, the x86-base class only the SSE avg and pmaddwd and no pshufb; a wasm compile lowers the 4-lane idot2 to its dot and names no x86 intrinsic", timeout = 1200)]
+def test_x64_width_lowering(t : T?) {
+    if (!llvm_jit_enabled()) {
+        t |> skip("the IR dump comes from the LLVM JIT, which this run does not drive")
+        return
+    }
+    let bin = get_host_binary()
+    var terr : string
+    mkdir_rec(OUTPUT_DIR)
+    let dump = path_join(OUTPUT_DIR, "x64_widths_{ref_time_ticks()}")
+    let triple = "--jit-target=x86_64-unknown-linux-gnu"
+    t |> run("the x86-amx class has every width's instruction") @(t : T?) {
+        let ln <- x64_widths_dump(bin, "{dump}.amx", "{triple} --jit-target-arch=x86-amx")
+        check_rows(t, ln, X64_XMM_ROWS, true)
+        check_rows(t, ln, X64_YMM_ROWS, true)
+        check_rows(t, ln, X64_ZMM_ROWS, true)
+    }
+    t |> run("the x86-avx2 class stops at 32 bytes") @(t : T?) {
+        let ln <- x64_widths_dump(bin, "{dump}.avx2", "{triple} --jit-target-arch=x86-avx2")
+        check_rows(t, ln, X64_XMM_ROWS, true)
+        check_rows(t, ln, X64_YMM_ROWS, true)
+        check_rows(t, ln, X64_ZMM_ROWS, false)
+    }
+    t |> run("the x86-base class keeps the SSE forms and shuffles a lane at a time") @(t : T?) {
+        let ln <- x64_widths_dump(bin, "{dump}.base", "{triple} --jit-target-arch=x86-base")
+        check_rows(t, ln, X64_XMM_ROWS, true)
+        check_rows(t, ln, X64_YMM_ROWS, false)
+        check_rows(t, ln, X64_ZMM_ROWS, false)
+    }
+    t |> run("a wasm compile lowers the 4-lane idot2 to its dot") @(t : T?) {
+        let ln <- x64_widths_dump(bin, "{dump}.wasm", "--jit-target=wasm64-unknown-emscripten")
+        t |> success(count_with(ln, "llvm.wasm.dot") >= 1,
+            "llvm.wasm.dot is in the dump ({length(ln)} lines)")
+        t |> equal(count_with(ln, "llvm.x86."), 0, "no x86 intrinsic on wasm")
+    }
+    remove("{dump}.amx", terr)
+    remove("{dump}.avx2", terr)
+    remove("{dump}.base", terr)
+    remove("{dump}.wasm", terr)
+}
+
+// Name-keyed rows beside x64_avx: x64_amx tile verbs on x86-amx (on
+// Linux the permission request is a syscall), NEON zip / unzip and
+// ushl; jit_converts_halves folds true on aarch64 and x86 with F16C.
+
+let ISA_ROWS_FIXTURE = "{get_das_root()}/tests/jit_tests/_isa_rows_fixture.das"
+let ISA_TILE_NUMBER_FIXTURE = "{get_das_root()}/tests/jit_tests/_isa_tile_number_fixture.das"
+
+let AMX_ROWS = fixed_array("llvm.x86.ldtilecfg", "llvm.x86.tilezero", "llvm.x86.tileloadd64",
+    "llvm.x86.tilestored64", "llvm.x86.tdpbf16ps", "@syscall")
+let NEON_SHUFFLE_ROWS = fixed_array("%zip_low", "%zip_high", "%unzip_even", "%unzip_odd")
+let NEON_USHL = "llvm.aarch64.neon.ushl"
+//! what `halves_marker` of the fixture returns when
+//! jit_converts_halves answers true, and false
+let HALVES_TRUE = "7340033"
+let HALVES_FALSE = "9437189"
+
+//! the IR lines of a compile of the ISA rows fixture with `jit_args`
+//! after the separator
+def private isa_rows_dump(bin, dump, jit_args : string) : array<string> {
+    var out : array<string>
+    spawn_in_temp("\"{bin}\" {NO_DLL_CACHE_JIT} \"{ISA_ROWS_FIXTURE}\" -- {jit_args} "
+        + "--jit-compile-only --jit-dump=\"{dump}\"", out)
+    return <- split(fread(dump), "\n")
+}
+
+[test(description = "the x86-amx class on a Linux triple lowers the six x64_amx verbs to ldtilecfg, tilezero, tileloadd64, tilestored64, tdpbf16ps and the permission syscall, on a Windows triple the tile verbs with no syscall, and a tile numbered by a variable fails the compile naming the rule; an aarch64 class lowers zip_low, zip_high, unzip_even and unzip_odd to their named shuffles and ushl to the NEON intrinsic; jit_converts_halves is constant true on aarch64 and on x86 with F16C, false on x86 without it", timeout = 1200)]
+def test_isa_row_lowering(t : T?) {
+    if (!llvm_jit_enabled()) {
+        t |> skip("the IR dump comes from the LLVM JIT, which this run does not drive")
+        return
+    }
+    let bin = get_host_binary()
+    var terr : string
+    mkdir_rec(OUTPUT_DIR)
+    let dump = path_join(OUTPUT_DIR, "isa_rows_{ref_time_ticks()}")
+    let linux_x64 = "--jit-target=x86_64-unknown-linux-gnu"
+    t |> run(
+        "the x86-amx class lowers every tile verb; F16C makes the halves answer true") @(t : T?) {
+        let ln <- isa_rows_dump(bin, "{dump}.amx", "{linux_x64} --jit-target-arch=x86-amx")
+        for (row in AMX_ROWS) {
+            t |> success(count_with(ln, row) >= 1, "{row} is in the dump ({length(ln)} lines)")
+        }
+        t |> equal(count_with(ln, NEON_USHL), 0, "ushl keeps its loop off aarch64")
+        t |> success(count_with(ln, HALVES_TRUE) >= 1 && count_with(ln, HALVES_FALSE) == 0,
+            "jit_converts_halves is constant true")
+    }
+    t |> run(
+        "off a Linux triple the tile verbs lower and the permission request does not") @(t : T?) {
+        let ln <- isa_rows_dump(bin, "{dump}.win",
+            "--jit-target=x86_64-pc-windows-msvc --jit-target-arch=x86-amx")
+        t |> success(count_with(ln, "llvm.x86.tilezero") >= 1,
+            "tile_zero lowers ({length(ln)} lines)")
+        t |> equal(count_with(ln, "@syscall"), 0, "no permission call off Linux")
+    }
+    t |> run("a tile named by anything but a literal fails the compile") @(t : T?) {
+        var out : array<string>
+        spawn_in_temp("\"{bin}\" {NO_DLL_CACHE_JIT} \"{ISA_TILE_NUMBER_FIXTURE}\" -- {linux_x64} "
+            + "--jit-target-arch=x86-amx --jit-compile-only --jit-dump=\"{dump}.tile\"", out)
+        t |> success(count_with(out, "a tile is named by a literal 0 .. 7") >= 1,
+            "the compile names the rule: {join(out, "\n")}")
+    }
+    t |> run("an aarch64 class lowers the NEON rows and answers true for halves") @(t : T?) {
+        let ln <- isa_rows_dump(bin, "{dump}.arm",
+            "--jit-target=aarch64-unknown-linux-gnu --jit-target-arch=arm-neon")
+        for (row in NEON_SHUFFLE_ROWS) {
+            t |> success(count_with(ln, row, "shufflevector") >= 1,
+                "{row} is a shuffle in the dump ({length(ln)} lines)")
+        }
+        t |> success(count_with(ln, NEON_USHL) >= 1, "ushl lowers to {NEON_USHL}")
+        t |> equal(count_with(ln, "llvm.x86."), 0, "no tile instruction on aarch64")
+        t |> success(count_with(ln, HALVES_TRUE) >= 1 && count_with(ln, HALVES_FALSE) == 0,
+            "jit_converts_halves is constant true")
+    }
+    t |> run("the x86-base class, without F16C, answers false for halves") @(t : T?) {
+        let ln <- isa_rows_dump(bin, "{dump}.base", "{linux_x64} --jit-target-arch=x86-base")
+        t |> success(count_with(ln, HALVES_FALSE) >= 1 && count_with(ln, HALVES_TRUE) == 0,
+            "jit_converts_halves is constant false")
+        t |> equal(count_with(ln, "llvm.x86.t"), 0, "no tile instruction without the matrix unit")
+    }
+    remove("{dump}.amx", terr)
+    remove("{dump}.win", terr)
+    remove("{dump}.tile", terr)
+    remove("{dump}.arm", terr)
+    remove("{dump}.base", terr)
+}
+
 // The target-side folds: get_target_triple /
 // get_target_architecture_name answer for the artifact a compile
 // EMITS (the --jit-target triple), the host's values with no triple,
