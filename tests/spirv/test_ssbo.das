@@ -320,6 +320,25 @@ def rt_ret {
     rt_o[i] = uint(s.d)
 }
 
+[compute_shader(local_size_x=64, name="rt_call_spv"), marker(no_coverage)]
+def rt_call {
+    let i = gl_GlobalInvocationID.x
+    rt_a[i + 1u] = rt_get(i)
+}
+
+[compute_shader(local_size_x=64, name="rt_merge_spv"), marker(no_coverage)]
+def rt_merge {
+    let i = gl_GlobalInvocationID.x
+    rt_a[i + 2u].qs = (i > 3u) ? rt_a[i].qs : rt_a[i + 1u].qs
+}
+
+[compute_shader(local_size_x=64, name="rt_nest_spv"), marker(no_coverage)]
+def rt_nest {
+    let i = gl_GlobalInvocationID.x
+    let n = fixed_array(rt_a[i].qs, rt_a[i + 1u].qs)
+    rt_o[i] = n[1][i & 3u]
+}
+
 [compute_shader(local_size_x=64, name="rt_make_spv"), marker(no_coverage)]
 def rt_make {
     let i = gl_GlobalInvocationID.x
@@ -347,11 +366,14 @@ def test_ssbo_retype(t : T?) {
         check_retype(t, rt_lit_spv, 1, "literal")
         check_retype(t, rt_lit_const_spv, 1, "constant literal")
         check_retype(t, rt_ternary_spv, 2, "ternary")
+        check_retype(t, rt_merge_spv, 3, "ternary into the block")
+        check_retype(t, rt_nest_spv, 2, "nested literal")
     }
     t |> run("struct: var, store back, by-ref argument, return, literal field") <| @(t : T?) {
         check_retype(t, rt_struct_spv, 2, "var")
         check_retype(t, rt_ref_spv, 2, "ref")
         check_retype(t, rt_ret_spv, 1, "return")
+        check_retype(t, rt_call_spv, 2, "call result into the block")
         check_retype(t, rt_make_spv, 2, "make")
     }
     t |> run("one layout on both sides: no copy, SPIR-V 1.3") <| @(t : T?) {
