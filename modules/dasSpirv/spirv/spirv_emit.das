@@ -4475,6 +4475,9 @@ class SpirvEmit : AstVisitor {
         ctx.terminated = false
         let res = alloc_id(bm)
         emit(bm, SEC_FUNCS, SpvOp.Load, ct.value_type, res, ct.ptr_id)
+        if (is_aggregate(last._type)) {
+            id2agg_ty[res] = ct.value_type
+        }
         return res
     }
 
@@ -4924,6 +4927,9 @@ class SpirvEmit : AstVisitor {
         delete ref_temps
         if (!uf.is_void) {
             e2id[resKey] = res
+        }
+        if (is_aggregate(f.result)) {
+            id2agg_ty[res] = uf.ret_type
         }
     }
 
@@ -6947,7 +6953,7 @@ class SpirvEmit : AstVisitor {
                 delete cons
                 return expr
             }
-            cons |> push(vid)
+            cons |> push(retype_plain(vid, v._type))
         }
         let res = alloc_id(bm)
         cons[1] = res
