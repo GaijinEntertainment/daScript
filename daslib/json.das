@@ -445,10 +445,12 @@ def private _lexer(var stext : string implicit; strict : bool = false; max_strin
                     next(tin, ahead, line, row)
                     if (ahead == '+' || ahead == '-' || is_number(ahead)) {
                         push(str, uint8(ahead))
-                    }
-                    while (next(tin, ahead, line, row) && is_number(ahead)) {
-                        push(str, uint8(ahead))
-                        anyNumbers = true
+                        while (next(tin, ahead, line, row) && is_number(ahead)) {
+                            push(str, uint8(ahead))
+                            anyNumbers = true
+                        }
+                    } else {
+                        anyNumbers = false
                     }
                 }
                 if (strict && !valid_number_spelling(str)) {
