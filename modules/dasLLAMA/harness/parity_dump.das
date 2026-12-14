@@ -8,7 +8,7 @@ options _dasllama_internal = true
 // routing; the CPU arm runs once with `--ref` (the same prompt, feed and routing tape, replayed) and dumps; `--compare` reads
 // both and applies the row bar with the one-step-off control.
 //
-//   DASLLAMA_GPU=1 daslang -jit modules/dasLLAMA/harness/parity_dump.das -- --model <gguf> --out dev.pd [--prompt "..."] [--steps N]
+//   DASLLAMA_GPU=1 daslang -jit modules/dasLLAMA/harness/parity_dump.das -- --model <gguf> --out dev.pd [--prompt "..." | --prompt-file <txt> [--prompt-tokens N]] [--steps N]
 //   daslang -jit modules/dasLLAMA/harness/parity_dump.das -- --model <gguf> --ref dev.pd --out cpu.pd
 //   daslang -jit modules/dasLLAMA/harness/parity_dump.das -- --compare-a dev.pd --compare-b cpu.pd [--bar 0.2]
 
@@ -39,6 +39,14 @@ struct Args {
 
     @clarg_doc = "The prompt text where no --ref gives one (default: a counting prompt)"
     prompt : string
+
+    @clarg_name = "prompt-file"
+    @clarg_doc = "A text file whose contents are the prompt where no --ref gives one: a prompt longer than a command line holds"
+    prompt_file : string
+
+    @clarg_name = "prompt-tokens"
+    @clarg_doc = "The prompt cut to its first N tokens (0 = whole)"
+    prompt_tokens : int = 0
 
     @clarg_doc = "The fed steps where no --ref gives them: the run's own greedy continuation"
     steps : int = 8
@@ -136,7 +144,11 @@ def main() : int {
         print("PARITY replaying '{cfg.ref}' ({ref.arm}): prompt {length(prompt)}, feed {length(feed)}, tape {length(tape)} picks\n")
         delete ref
     } else {
-        var enc <- encode(tr.tok, empty(cfg.prompt) ? "Count from one to thirty: {counting_prompt(1, 24)}" : cfg.prompt, true, false)
+        let own = empty(cfg.prompt_file) ? cfg.prompt : fread(cfg.prompt_file)
+        var enc <- encode(tr.tok, empty(own) ? "Count from one to thirty: {counting_prompt(1, 24)}" : own, true, false)
+        if (cfg.prompt_tokens > 0 && length(enc) > cfg.prompt_tokens) {
+            enc |> resize(cfg.prompt_tokens)
+        }
         prompt |> push_from(enc)
         delete enc
     }
