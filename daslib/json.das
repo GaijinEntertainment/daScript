@@ -15,6 +15,7 @@ module json shared public
 
 require daslib/strings_boost
 require daslib/utf8_utils
+require daslib/result
 
 variant JsValue {
     //! Single JSON element.
@@ -50,6 +51,7 @@ struct TokenAt {
 }
 
 let private {
+    JSON_RECURSION_LIMIT = 16
     Token_string = typeinfo variant_index<_string>(type<Token>) //! index of the
     Token_symbol = typeinfo variant_index<_symbol>(type<Token>)
     HIGH_SURROGATE_FIRST = 0xD800u
@@ -89,6 +91,7 @@ def private push_utf8(var str : array<uint8>; codepoint : uint) {
     }
 }
 
+[never_inline]
 def private flush_unpaired_surrogate(var str : array<uint8>; var pending : uint&) {
     //! emits U+FFFD for a high surrogate that never got its low half, and clears `pending`.
     if (!is_high_surrogate(pending)) return
@@ -245,34 +248,6 @@ def JV(val : uint64) : JsonValue? {
     return new JsonValue(value <- JsValue(_longint = int64(val)))
 }
 
-def private lexer(text : string) {
-    //! creates a lexer generator from the input `text` string.
-    let stext = clone_string(text)
-    return <- _lexer(stext)
-}
-
-def private lexer(text : array<uint8>) {
-    //! creates a lexer generator from the input `text` array of uint8.
-    let stext = string(text)
-    return <- _lexer(stext)
-}
-
-def private next(var text : iterator<int>; var character, line, row : int&) : bool {
-    //! advances the `text` iterator, updates `character`, `line` and `row`.
-    if (next(text, character)) {
-        if (is_new_line(character)) {
-            line++
-            row = 0
-        } else {
-            row++
-        }
-        return true
-    }
-    return false
-}
-
-def private is_json_white_space(ch : int) : bool => ch == ' ' || ch == '\n' || ch == '\r' || ch == '\t'
-
 def private valid_number_spelling(text : array<uint8>) : bool {
     var i = 0
     let n = length(text)
@@ -298,360 +273,568 @@ def private valid_number_spelling(text : array<uint8>) : bool {
     return i == n
 }
 
-def private _lexer(var stext : string implicit; strict : bool = false; max_string_bytes : int = -1) {  // nolint:STYLE038 - one linear lexer state machine
-    //! creates a lexer generator from the input `stext` string.
-    return <- generator<TokenAt> {
-        var tin : iterator<int>
-        tin <- unsafe(each(stext))
-        var ahead : int = ' '
-        var str : array<uint8>
-        var pending_high = 0u
-        var line : int = 1
-        var row : int = 0
-        while (!empty(tin)) {
-            while (is_json_white_space(ahead) && next(tin, ahead, line, row)) {
-                pass
-            }
-            if (empty(tin)) return false
-            if (ahead == '[' || ahead == ']' || ahead == '{' || ahead == '}' || ahead == ':' || ahead == ',') {
-                yield TokenAt(value = Token(_symbol = ahead), line = line, row = row)
-                next(tin, ahead)
-            } elif (ahead == '"') {
-                while (next(tin, ahead, line, row) && ahead != '"') {
-                    if (strict && ahead < 32) {
-                        yield TokenAt(value = Token(_error = "unescaped control character"), line = line, row = row)
-                        return false
-                    }
-                    if (max_string_bytes >= 0 && length(str) > max_string_bytes) {
-                        yield TokenAt(value = Token(_error = "string byte limit exceeded"), line = line, row = row)
-                        return false
-                    }
-                    if (ahead == '\\') {
-                        if (next(tin, ahead, line, row)) {
-                            if (ahead == 'u') {
-                                var hex_str : array<uint8>
-                                var valid_hex = true
-                                for (_ in range(4)) {
-                                    if (!next(tin, ahead, line, row)) {
-                                        yield TokenAt(value = Token(_error = "incomplete \\u escape"), line = line, row = row)
-                                        return false
-                                    }
-                                    if (!is_hex(ahead)) {
-                                        valid_hex = false
-                                        break
-                                    }
-                                    push(hex_str, uint8(ahead))
-                                }
-                                if (valid_hex && length(hex_str) == 4) {
-                                    let codepoint = hex4_codepoint(hex_str)
-                                    if (strict && (codepoint == 0u || (is_high_surrogate(pending_high) && !is_low_surrogate(codepoint)) || (is_low_surrogate(codepoint) && !is_high_surrogate(pending_high)))) {
-                                        yield TokenAt(value = Token(_error = "invalid or unsupported Unicode escape"), line = line, row = row)
-                                        return false
-                                    }
-                                    if (is_high_surrogate(codepoint)) {
-                                        flush_unpaired_surrogate(str, pending_high)
-                                        pending_high = codepoint
-                                    } elif (is_low_surrogate(codepoint) && is_high_surrogate(pending_high)) {
-                                        push_utf8(str, SUPPLEMENTARY_FIRST + ((pending_high - HIGH_SURROGATE_FIRST) << 10u) + (codepoint - LOW_SURROGATE_FIRST))
-                                        pending_high = 0u
-                                    } elif (is_low_surrogate(codepoint)) {
-                                        push_utf8(str, REPLACEMENT_CODEPOINT)
-                                    } else {
-                                        flush_unpaired_surrogate(str, pending_high)
-                                        push_utf8(str, codepoint)
-                                    }
-                                } else {
-                                    if (strict) {
-                                        yield TokenAt(value = Token(_error = "invalid Unicode escape"), line = line, row = row)
-                                        return false
-                                    }
-                                    flush_unpaired_surrogate(str, pending_high)
-                                    push(str, uint8('\\')) // nolint:STYLE012 the unparsed escape appends to the accumulating token buffer
-                                    push(str, uint8('u'))
-                                    str |> push_from(hex_str) // nolint:PERF006,LINT019 hex_str is 4 bytes max; PERF006 fires only in downstream compiles
-                                    if (!valid_hex) {
-                                        push(str, uint8(ahead))
-                                    }
-                                }
-                                continue
-                            }
-                            if (strict && (is_high_surrogate(pending_high) || !(ahead == '"' || ahead == '\\' || ahead == '/' || ahead == 'b' || ahead == 'f' || ahead == 'n' || ahead == 'r' || ahead == 't'))) {
-                                yield TokenAt(value = Token(_error = "invalid string escape"), line = line, row = row)
-                                return false
-                            }
-                            flush_unpaired_surrogate(str, pending_high)
-                            if (ahead == 'b') {
-                                ahead = '\b'
-                            } elif (ahead == 'f') {
-                                ahead = '\f'
-                            } elif (ahead == 'n') {
-                                ahead = '\n'
-                            } elif (ahead == 'r') {
-                                ahead = '\r'
-                            } elif (ahead == 't') {
-                                ahead = '\t'
-                            } elif (ahead == '/') {
-                                ahead = '/'
-                            }
-                            push(str, uint8(ahead))
-                        } else {
-                            yield TokenAt(value = Token(_error = "string escape sequence exceeds text"), line = line, row = row)
-                            return false
-                        }
-                    } else {
-                        if (strict && is_high_surrogate(pending_high)) {
-                            yield TokenAt(value = Token(_error = "unpaired high surrogate"), line = line, row = row)
-                            return false
-                        }
-                        flush_unpaired_surrogate(str, pending_high)
-                        push(str, uint8(ahead))
-                    }
-                }
-                if (empty(tin)) {
-                    yield TokenAt(value = Token(_error = "string exceeds text"), line = line, row = row)
-                    return false
-                }
-                if (strict && is_high_surrogate(pending_high)) {
-                    yield TokenAt(value = Token(_error = "unpaired high surrogate"), line = line, row = row)
-                    return false
-                }
-                flush_unpaired_surrogate(str, pending_high)
-                if (max_string_bytes >= 0 && length(str) > max_string_bytes) {
-                    yield TokenAt(value = Token(_error = "string byte limit exceeded"), line = line, row = row)
-                    return false
-                }
-                yield TokenAt(value = Token(_string = string(str)), line = line, row = row)
-                clear(str)
-                next(tin, ahead)
-            } elif (ahead == '-' || is_number(ahead)) {
-                push(str, uint8(ahead))
-                var anyNumbers = is_number(ahead)
-                while (next(tin, ahead, line, row) && is_number(ahead)) {
-                    push(str, uint8(ahead))
-                    anyNumbers = true
-                }
-                var is_integer = true
-                if (!empty(tin) && ahead == '.') {
-                    is_integer = false
-                    push(str, uint8(ahead))
-                    while (next(tin, ahead, line, row) && is_number(ahead)) {
-                        push(str, uint8(ahead))
-                        anyNumbers = true
-                    }
-                }
-                if (!empty(tin) && (ahead == 'e' || ahead == 'E')) {
-                    is_integer = false
-                    push(str, uint8(ahead))
-                    next(tin, ahead, line, row)
-                    if (ahead == '+' || ahead == '-' || is_number(ahead)) {
-                        push(str, uint8(ahead))
-                        while (next(tin, ahead, line, row) && is_number(ahead)) {
-                            push(str, uint8(ahead))
-                            anyNumbers = true
-                        }
-                    } else {
-                        anyNumbers = false
-                    }
-                }
-                if (strict && !valid_number_spelling(str)) {
-                    yield TokenAt(value = Token(_error = "invalid number spelling"), line = line, row = row)
-                    return false
-                }
-                var num = string(str)
-                if (!anyNumbers) {
-                    yield TokenAt(value = Token(_error = "number {num} is invalid"), line = line, row = row)
-                    return false
-                }
-                if (is_integer && fits_int64(num)) {
-                    yield TokenAt(value = Token(_longint = to_int64(num)), line = line, row = row)
-                } else {
-                    var conversion : ConversionResult
-                    var consumed = 0
-                    let wide = double(num, conversion, consumed)
-                    if (conversion != ConversionResult.ok || consumed != length(num)) {
-                        let verdict = conversion == ConversionResult.out_of_range ? "out of range" : "invalid"
-                        yield TokenAt(value = Token(_error = "number {num} is {verdict}"), line = line, row = row)
-                        return false
-                    }
-                    yield TokenAt(value = Token(_number = wide), line = line, row = row)
-                }
-                clear(str)
-                unsafe(delete_string(num))
-            } elif (is_alpha(ahead)) {
-                push(str, uint8(ahead))
-                while (next(tin, ahead, line, row) && is_alpha(ahead)) {
-                    push(str, uint8(ahead))
-                }
-                var name = string(str)
-                if (name == "true") {
-                    yield TokenAt(value = Token(_bool = true), line = line, row = row)
-                } elif (name == "false") {
-                    yield TokenAt(value = Token(_bool = false), line = line, row = row)
-                } elif (name == "null") {
-                    yield TokenAt(value = Token(_null), line = line, row = row)
-                } else {
-                    yield TokenAt(value = Token(_error = "invalid name {name}"), line = line, row = row)
-                    return false
-                }
-                unsafe(delete_string(name))
-                clear(str)
-            } else {
-                yield TokenAt(value = Token(_error = "invalid character `{to_char(ahead)}` aka ASCII {ahead}"), line = line, row = row)
-                return false
-            }
-        }
-        return false
-    } finally {
-        unsafe {
-            delete_string(stext)
-        }
-    }
+struct private JsonLexer {
+    ahead : int
+    line : int
+    row : int
+    pos : int
+    eof : bool
+    strict : bool
+    max_string_bytes : int
+    pending_high : uint
+    str : array<uint8>
 }
 
-def private expect_token(var itv : iterator<TokenAt>; var ahead : TokenAt; vindex : int; var error : string&) : bool {
-    //! expects the next token to be of variant index `vindex`.
-    if (!next(itv, ahead)) {
-        error = "unexected eos"
+[never_inline]
+def private make_lexer(strict : bool = false; max_string_bytes : int = -1) : JsonLexer =>
+    <- JsonLexer(ahead = ' ', line = 1, strict = strict, max_string_bytes = max_string_bytes)
+
+def private advance(var lx : JsonLexer; d : array<uint8> implicit) : bool {
+    if (lx.pos >= length(d) || d[lx.pos] == 0u8) {
+        lx.eof = true
         return false
-    } elif (variant_index(ahead.value) != vindex) {
-        error = "unexpected {ahead.value}, expecting variant {vindex} at {ahead.line}:{ahead.row}"
-        return false
+    }
+    lx.ahead = int(d[lx.pos])
+    lx.pos++
+    return true
+}
+
+def private advance_pos(var lx : JsonLexer; d : array<uint8> implicit) : bool {
+    if (!advance(lx, d)) return false
+    if (is_new_line(lx.ahead)) {
+        lx.line++
+        lx.row = 0
     } else {
-        return true
-    }
-}
-
-def private expect_symbol(var itv : iterator<TokenAt>; var ahead : TokenAt; sym : int; var error : string&) : bool {
-    //! expects the next token to be symbol `sym`.
-    if (!next(itv, ahead)) {
-        error = "unexected eos"
-        return false
-    } elif (!ahead.value is _symbol) {
-        error = "unexpected {ahead.value}, expecting symbol at {ahead.line}:{ahead.row}"
-        return false
-    } elif (!(ahead.value as _symbol == sym)) {
-        error = "unexpected {ahead.value}, expecting symbol `{to_char(sym)}` aka ASCII {sym} at {ahead.line}:{ahead.row}"
-        return false
-    } else {
-        return true
-    }
-}
-
-def private parse_value(var itv : iterator<TokenAt>; var error : string&) : JsonValue? {
-    //! parses a JSON value from the token iterator `itv`.
-    var ahead : TokenAt
-    if (!next(itv, ahead)) {
-        error = "unexpected eos"
-        return null
-    }
-    return parse_value(itv, ahead, error)
-}
-
-def private parse_array_items(var itv : iterator<TokenAt>; var ahead : TokenAt; var arr : array<JsonValue?>; var error : string&) : bool {
-    //! parses the elements after `[` into `arr`; false sets `error`, and the caller frees what `arr` holds.
-    var element : TokenAt
-    while (next(itv, element)) {
-        if (empty(arr) && (element.value is _symbol) && (element.value as _symbol) == ']') return true
-        var value = parse_value(itv, element, error)
-        if (value == null) return false
-        push(arr, value)
-        if (!expect_token(itv, ahead, Token_symbol, error)) return false
-        let sepsym = ahead.value as _symbol
-        if (sepsym == ']') return true
-        if (sepsym != ',') {
-            error = "unexpected array separator symbol `{to_char(sepsym)}` aka ASCII {sepsym} at {ahead.line}:{ahead.row}"
-            return false
-        }
-    }
-    error = "unexpected eos"
-    return false
-}
-
-def private parse_object_items(var itv : iterator<TokenAt>; var ahead : TokenAt; var tab : table<string; JsonValue?>; var error : string&) : bool {
-    //! parses the key/value pairs after `{` into `tab`; false sets `error`, and the caller frees what `tab` holds.
-    while (!empty(itv)) {
-        if (!expect_token(itv, ahead, Token_string, error)) {
-            if ((ahead.value is _symbol) && (ahead.value as _symbol) == '}' && empty(tab)) {
-                error = ""
-                return true
-            }
-            return false
-        }
-        let key = ahead.value as _string
-        if (!expect_symbol(itv, ahead, ':', error)) return false
-        var value = parse_value(itv, error)
-        if (value == null) return false
-        if (!allow_duplicate_keys && key_exists(tab, key)) {
-            delete_json(value)
-            error = "duplicate key {key} at {ahead.line}:{ahead.row}"
-            return false
-        }
-        tab |> insert(key, value)
-        if (!expect_token(itv, ahead, Token_symbol, error)) return false
-        let sepsym = ahead.value as _symbol
-        if (sepsym == '}') {
-            break
-        } elif (sepsym != ',') {
-            error = "unexpected object separator symbol `{to_char(sepsym)}` aka ASCII {sepsym} at {ahead.line}:{ahead.row}"
-            return false
-        }
-    }
-    if (empty(itv)) {
-        error = "unexpected eos"
-        return false
+        lx.row++
     }
     return true
 }
 
-def private parse_value(var itv : iterator<TokenAt>; var ahead : TokenAt; var error : string&) : JsonValue? {
-    //! parses a JSON value whose first token `ahead` has already been read.
-    if (ahead.value is _symbol) {
-        let sym = ahead.value as _symbol
-        if (sym == ']') {
-            error = "unexpected ] at {ahead.line}:{ahead.row}";
-            return null;
+typedef private MaybeError = Option<string>
+typedef private PlainEnd = Option<int>
+typedef private MaybeToken = Option<TokenAt>
+typedef private LexResult = Result<TokenAt; string>
+typedef private ValueResult = Result<JsonValue?; string>
+
+[never_inline]
+def private lex_error(lx : JsonLexer; message : string) : LexResult =>
+    LexResult(err = "{message} at {lx.line}:{lx.row}")
+
+def private is_json_white_space(ch : int) : bool => ch == ' ' || ch == '\n' || ch == '\r' || ch == '\t'
+
+def private lex_unicode_escape(var lx : JsonLexer; d : array<uint8> implicit) : MaybeError {
+    var hex_str : array<uint8>
+    var valid_hex = true
+    for (_ in range(4)) {
+        if (!advance_pos(lx, d)) return MaybeError(some = "incomplete \\u escape")
+        if (!is_hex(lx.ahead)) {
+            valid_hex = false
+            break
         }
-        if (sym == '[') {
-            var arr : array<JsonValue?>
-            if (parse_array_items(itv, ahead, arr, error)) return JV(arr)
-            unsafe {
-                delete arr
-            }
-            return null
-        } elif (sym == '{') {
-            var tab : table<string; JsonValue?>
-            if (parse_object_items(itv, ahead, tab, error)) return JV(tab)
-            unsafe {
-                delete tab
-            }
-            return null
-        } else {
-            error = "unexpected symbol `{to_char(sym)}` aka ASCII {sym} at {ahead.line}:{ahead.row}";
-            return null;
-        }
-    } elif (ahead.value is _string) {
-        return JV(ahead.value as _string);
-    } elif (ahead.value is _number) {
-        return JV(ahead.value as _number);
-    } elif (ahead.value is _longint) {
-        return JV(ahead.value as _longint)
-    } elif (ahead.value is _bool) {
-        return JV(ahead.value as _bool);
-    } elif (ahead.value is _null) {
-        return JVNull();
-    } else {
-        error = "{ahead.value} at {ahead.line}:{ahead.row}";
-        return null;
+        push(hex_str, uint8(lx.ahead))
     }
+    if (valid_hex && length(hex_str) == 4) {
+        let codepoint = hex4_codepoint(hex_str)
+        if (lx.strict && (codepoint == 0u
+                || (is_high_surrogate(lx.pending_high) && !is_low_surrogate(codepoint))
+                || (is_low_surrogate(codepoint) && !is_high_surrogate(lx.pending_high)))) {
+            return MaybeError(some = "invalid or unsupported Unicode escape")
+        }
+        if (is_high_surrogate(codepoint)) {
+            flush_unpaired_surrogate(lx.str, lx.pending_high)
+            lx.pending_high = codepoint
+        } elif (is_low_surrogate(codepoint) && is_high_surrogate(lx.pending_high)) {
+            let high_bits = (lx.pending_high - HIGH_SURROGATE_FIRST) << 10u
+            push_utf8(lx.str, SUPPLEMENTARY_FIRST + high_bits + (codepoint - LOW_SURROGATE_FIRST))
+            lx.pending_high = 0u
+        } elif (is_low_surrogate(codepoint)) {
+            push_utf8(lx.str, REPLACEMENT_CODEPOINT)
+        } else {
+            flush_unpaired_surrogate(lx.str, lx.pending_high)
+            push_utf8(lx.str, codepoint)
+        }
+    } else {
+        if (lx.strict) return MaybeError(some = "invalid Unicode escape")
+        flush_unpaired_surrogate(lx.str, lx.pending_high)
+        push(lx.str, uint8('\\')) // nolint:STYLE012 appends to the token buffer
+        push(lx.str, uint8('u'))
+        lx.str |> push_from(hex_str) // nolint:PERF006,LINT019 at most 4 bytes
+        if (!valid_hex) {
+            push(lx.str, uint8(lx.ahead))
+        }
+    }
+    return default<MaybeError>
+}
+
+def private lex_escape(var lx : JsonLexer; d : array<uint8> implicit) : MaybeError {
+    if (!advance_pos(lx, d)) return MaybeError(some = "string escape sequence exceeds text")
+    if (lx.ahead == 'u') return lex_unicode_escape(lx, d)
+    let ahead = lx.ahead
+    if (lx.strict && (is_high_surrogate(lx.pending_high)
+            || !(ahead == '"' || ahead == '\\' || ahead == '/' || ahead == 'b' || ahead == 'f'
+                 || ahead == 'n' || ahead == 'r' || ahead == 't'))) {
+        return MaybeError(some = "invalid string escape")
+    }
+    flush_unpaired_surrogate(lx.str, lx.pending_high)
+    if (ahead == 'b') {
+        lx.ahead = '\b'
+    } elif (ahead == 'f') {
+        lx.ahead = '\f'
+    } elif (ahead == 'n') {
+        lx.ahead = '\n'
+    } elif (ahead == 'r') {
+        lx.ahead = '\r'
+    } elif (ahead == 't') {
+        lx.ahead = '\t'
+    }
+    push(lx.str, uint8(lx.ahead))
+    return default<MaybeError>
+}
+
+def private plain_string_end(lx : JsonLexer; d : array<uint8> implicit) : PlainEnd {
+    if (lx.pending_high != 0u || !empty(lx.str)) return default<PlainEnd>
+    let n = length(d)
+    var p = lx.pos
+    while (p < n) {
+        let c = int(d[p])
+        if (c == '"' || c == '\\' || c < 32) break
+        p++
+    }
+    if (p >= n || d[p] != '"'u8 || (lx.max_string_bytes >= 0 && p - lx.pos > lx.max_string_bytes)) {
+        return default<PlainEnd>
+    }
+    return PlainEnd(some = p)
+}
+
+def private lex_string(var lx : JsonLexer; d : array<uint8> implicit) : LexResult {
+    let plain = plain_string_end(lx, d)
+    if (plain is some) {
+        let start = lx.pos
+        let plain_end = plain as some
+        lx.row += plain_end - start + 1
+        lx.pos = plain_end + 1
+        lx.ahead = '"'
+        let tok = TokenAt(value = Token(_string = clone_string(slice(d, start, plain_end))),
+                          line = lx.line, row = lx.row)
+        advance(lx, d)
+        return LexResult(ok = tok)
+    }
+    while (advance_pos(lx, d) && lx.ahead != '"') {
+        if (lx.strict && lx.ahead < 32) return lex_error(lx, "unescaped control character")
+        if (lx.max_string_bytes >= 0 && length(lx.str) > lx.max_string_bytes) {
+            return lex_error(lx, "string byte limit exceeded")
+        }
+        if (lx.ahead == '\\') {
+            let escape_error = lex_escape(lx, d)
+            if (escape_error is some) return lex_error(lx, escape_error as some)
+        } else {
+            if (lx.strict && is_high_surrogate(lx.pending_high)) {
+                return lex_error(lx, "unpaired high surrogate")
+            }
+            flush_unpaired_surrogate(lx.str, lx.pending_high)
+            push(lx.str, uint8(lx.ahead))
+        }
+    }
+    if (lx.eof) return lex_error(lx, "string exceeds text")
+    if (lx.strict && is_high_surrogate(lx.pending_high)) {
+        return lex_error(lx, "unpaired high surrogate")
+    }
+    flush_unpaired_surrogate(lx.str, lx.pending_high)
+    if (lx.max_string_bytes >= 0 && length(lx.str) > lx.max_string_bytes) {
+        return lex_error(lx, "string byte limit exceeded")
+    }
+    let tok = TokenAt(value = Token(_string = string(lx.str)), line = lx.line, row = lx.row)
+    clear(lx.str)
+    advance(lx, d)
+    return LexResult(ok = tok)
+}
+
+def private lex_digits(var lx : JsonLexer; d : array<uint8> implicit) : bool {
+    let n = length(d)
+    let start = lx.pos
+    var p = start
+    while (p < n) {
+        let c = int(d[p])
+        if (!is_number(c)) break
+        lx.str |> push(uint8(c))
+        p++
+    }
+    if (p > start) {
+        lx.ahead = int(d[p - 1])
+        lx.row += p - start
+        lx.pos = p
+    }
+    advance_pos(lx, d)
+    return p > start
+}
+
+[never_inline]
+def private number_error(lx : JsonLexer; num : string; conversion : ConversionResult) : LexResult {
+    let verdict = conversion == ConversionResult.out_of_range ? "out of range" : "invalid"
+    return lex_error(lx, "number {num} is {verdict}")
+}
+
+def private lex_number(var lx : JsonLexer; d : array<uint8> implicit) : LexResult {
+    push(lx.str, uint8(lx.ahead))
+    var anyNumbers = is_number(lx.ahead)
+    anyNumbers = lex_digits(lx, d) || anyNumbers
+    var is_integer = true
+    if (!lx.eof && lx.ahead == '.') {
+        is_integer = false
+        push(lx.str, uint8(lx.ahead))
+        anyNumbers = lex_digits(lx, d) || anyNumbers
+    }
+    if (!lx.eof && (lx.ahead == 'e' || lx.ahead == 'E')) {
+        is_integer = false
+        push(lx.str, uint8(lx.ahead))
+        advance_pos(lx, d)
+        if (lx.ahead == '+' || lx.ahead == '-' || is_number(lx.ahead)) {
+            push(lx.str, uint8(lx.ahead))
+            anyNumbers = lex_digits(lx, d) || anyNumbers
+        } else {
+            anyNumbers = false
+        }
+    }
+    if (lx.strict && !valid_number_spelling(lx.str)) return lex_error(lx, "invalid number spelling")
+    var num = string(lx.str)
+    if (!anyNumbers) return lex_error(lx, "number {num} is invalid")
+    clear(lx.str)
+    if (is_integer && fits_int64(num)) {
+        let whole = to_int64(num)
+        unsafe(delete_string(num))
+        return LexResult(ok = TokenAt(value = Token(_longint = whole), line = lx.line,
+                                      row = lx.row))
+    }
+    var conversion : ConversionResult
+    var consumed = 0
+    let wide = double(num, conversion, consumed)
+    if (conversion != ConversionResult.ok || consumed != length(num)) {
+        return number_error(lx, num, conversion)
+    }
+    unsafe(delete_string(num))
+    return LexResult(ok = TokenAt(value = Token(_number = wide), line = lx.line, row = lx.row))
+}
+
+def private lex_name(var lx : JsonLexer; d : array<uint8> implicit) : LexResult {
+    push(lx.str, uint8(lx.ahead))
+    while (advance_pos(lx, d) && is_alpha(lx.ahead)) {
+        push(lx.str, uint8(lx.ahead))
+    }
+    var name = string(lx.str)
+    var tok : TokenAt
+    if (name == "true") {
+        tok = TokenAt(value = Token(_bool = true), line = lx.line, row = lx.row)
+    } elif (name == "false") {
+        tok = TokenAt(value = Token(_bool = false), line = lx.line, row = lx.row)
+    } elif (name == "null") {
+        tok = TokenAt(value = Token(_null), line = lx.line, row = lx.row)
+    } else {
+        return lex_error(lx, "invalid name {name}")
+    }
+    unsafe(delete_string(name))
+    clear(lx.str)
+    return LexResult(ok = tok)
+}
+
+def private at_end(var lx : JsonLexer; d : array<uint8> implicit) : bool {
+    if (!lx.eof && is_json_white_space(lx.ahead)) {
+        let n = length(d)
+        var p = lx.pos
+        while (p < n) {
+            let c = int(d[p])
+            if (c == '\n' || c == '\r') {
+                lx.line++
+                lx.row = 0
+            } elif (c == ' ' || c == '\t') {
+                lx.row++
+            } else {
+                break
+            }
+            p++
+        }
+        lx.pos = p
+        advance_pos(lx, d)
+    }
+    return lx.eof
+}
+
+def private lex_token(var lx : JsonLexer; d : array<uint8> implicit) : LexResult {
+    let ahead = lx.ahead
+    if (ahead == '[' || ahead == ']' || ahead == '{' || ahead == '}' || ahead == ':' || ahead == ',') {
+        let line = lx.line
+        let row = lx.row
+        advance(lx, d)
+        return LexResult(ok = TokenAt(value = Token(_symbol = ahead), line = line, row = row))
+    } elif (ahead == '"') {
+        return lex_string(lx, d)
+    } elif (ahead == '-' || is_number(ahead)) {
+        return lex_number(lx, d)
+    } elif (is_alpha(ahead)) {
+        return lex_name(lx, d)
+    }
+    return lex_error(lx, "invalid character `{to_char(ahead)}` aka ASCII {ahead}")
+}
+
+def private present_token(var lx : JsonLexer; d : array<uint8> implicit;
+                          missing : string) : LexResult {
+    if (at_end(lx, d)) return LexResult(err = missing)
+    return lex_token(lx, d)
+}
+
+[never_inline]
+def private token_of_variant(ahead : TokenAt; vindex : int) : LexResult {
+    if (variant_index(ahead.value) == vindex) return LexResult(ok = ahead)
+    let at = "{ahead.line}:{ahead.row}"
+    return LexResult(err = "unexpected {ahead.value}, expecting variant {vindex} at {at}")
+}
+
+def private expect_token(var lx : JsonLexer; d : array<uint8> implicit; vindex : int) : LexResult {
+    //! expects the next token to be of variant index `vindex`.
+    if (at_end(lx, d)) return LexResult(err = "unexected eos")
+    let next = lex_token(lx, d)
+    if (next is err) return next
+    return token_of_variant(next as ok, vindex)
+}
+
+[never_inline]
+def private symbol_error(ahead : TokenAt; sym : int) : LexResult {
+    let at = "{ahead.line}:{ahead.row}"
+    let got = "unexpected {ahead.value}"
+    if (!(ahead.value is _symbol)) return LexResult(err = "{got}, expecting symbol at {at}")
+    return LexResult(err = "{got}, expecting symbol `{to_char(sym)}` aka ASCII {sym} at {at}")
+}
+
+def private expect_symbol(var lx : JsonLexer; d : array<uint8> implicit; sym : int) : LexResult {
+    //! expects the next token to be symbol `sym`.
+    if (at_end(lx, d)) return LexResult(err = "unexected eos")
+    let next = lex_token(lx, d)
+    if (next is err || is_symbol(next as ok, sym)) return next
+    return symbol_error(next as ok, sym)
+}
+
+struct private OpenValue {
+    node : JsonValue?
+    key : string
+    line, row : int
+}
+
+struct private Member {
+    key : string
+    line, row : int
+    value : TokenAt
+}
+
+typedef private MemberResult = Result<Member; string>
+typedef private MaybeMember = Option<Member>
+typedef private NextMember = Result<MaybeMember; string>
+typedef private NextElement = Result<MaybeToken; string>
+typedef private SeparatorResult = Result<bool; string>
+
+def private is_symbol(tok : TokenAt; sym : int) : bool =>
+    tok.value is _symbol && tok.value as _symbol == sym
+
+[never_inline]
+def private scalar_value(tok : TokenAt) : ValueResult {
+    if (tok.value is _string) return ValueResult(ok = JV(tok.value as _string))
+    if (tok.value is _number) return ValueResult(ok = JV(tok.value as _number))
+    if (tok.value is _longint) return ValueResult(ok = JV(tok.value as _longint))
+    if (tok.value is _bool) return ValueResult(ok = JV(tok.value as _bool))
+    if (tok.value is _null) return ValueResult(ok = JVNull())
+    if (tok.value is _symbol) {
+        let sym = tok.value as _symbol
+        if (sym == ']') return ValueResult(err = "unexpected ] at {tok.line}:{tok.row}")
+        let at = "{tok.line}:{tok.row}"
+        return ValueResult(err = "unexpected symbol `{to_char(sym)}` aka ASCII {sym} at {at}")
+    }
+    return ValueResult(err = "{tok.value} at {tok.line}:{tok.row}")
+}
+
+def private read_member(var lx : JsonLexer; d : array<uint8> implicit;
+                        key : TokenAt) : MemberResult {
+    if (!(key.value is _string)) {
+        return MemberResult(err = token_of_variant(key, Token_string) as err)
+    }
+    let colon = expect_symbol(lx, d, ':')
+    if (colon is err) return MemberResult(err = colon as err)
+    if (at_end(lx, d)) return MemberResult(err = "unexpected eos")
+    let value = lex_token(lx, d)
+    if (value is err) return MemberResult(err = value as err)
+    return MemberResult(ok = Member(key = key.value as _string, line = (colon as ok).line,
+                                    row = (colon as ok).row, value = value as ok))
+}
+
+[never_inline]
+def private separator_error(ahead : TokenAt; kind : string) : SeparatorResult {
+    let sepsym = ahead.value as _symbol
+    let at = "{ahead.line}:{ahead.row}"
+    let symbol = "`{to_char(sepsym)}` aka ASCII {sepsym}"
+    return SeparatorResult(err = "unexpected {kind} separator symbol {symbol} at {at}")
+}
+
+def private separator(var lx : JsonLexer; d : array<uint8> implicit; close : int;
+                      kind : string) : SeparatorResult {
+    let sep = expect_token(lx, d, Token_symbol)
+    if (sep is err) return SeparatorResult(err = sep as err)
+    if (is_symbol(sep as ok, close)) return SeparatorResult(ok = true)
+    if (is_symbol(sep as ok, ',')) return SeparatorResult(ok = false)
+    return separator_error(sep as ok, kind)
+}
+
+def private next_element(var lx : JsonLexer; d : array<uint8> implicit) : NextElement {
+    let closed = separator(lx, d, ']', "array")
+    if (closed is err) return NextElement(err = closed as err)
+    if (closed as ok) return NextElement(ok = default<MaybeToken>)
+    if (at_end(lx, d)) return NextElement(err = "unexpected eos")
+    let value = lex_token(lx, d)
+    if (value is err) return NextElement(err = value as err)
+    return NextElement(ok = MaybeToken(some = value as ok))
+}
+
+def private next_member(var lx : JsonLexer; d : array<uint8> implicit) : NextMember {
+    let closed = separator(lx, d, '}', "object")
+    if (closed is err) return NextMember(err = closed as err)
+    if (closed as ok) return NextMember(ok = default<MaybeMember>)
+    let key = present_token(lx, d, "unexected eos")
+    if (key is err) return NextMember(err = key as err)
+    let member = read_member(lx, d, key as ok)
+    if (member is err) return NextMember(err = member as err)
+    return NextMember(ok = MaybeMember(some = member as ok))
+}
+
+[never_inline]
+def private open_member(var open : OpenValue; member : Member) : TokenAt {
+    open.key = member.key
+    open.line = member.line
+    open.row = member.row
+    return member.value
+}
+
+[never_inline]
+def private add_to_open(var open : OpenValue; var value : JsonValue?) : MaybeError {
+    if (open.node.value is _array) {
+        push(open.node.value as _array, value)
+        return default<MaybeError>
+    }
+    if (!allow_duplicate_keys && key_exists(open.node.value as _object, open.key)) {
+        delete_json(value)
+        return MaybeError(some = "duplicate key {open.key} at {open.line}:{open.row}")
+    }
+    (open.node.value as _object) |> insert(open.key, value)
+    return default<MaybeError>
+}
+
+variant private Step {
+    next : TokenAt
+    complete : JsonValue?
+}
+
+typedef private StepResult = Result<Step; string>
+
+[never_inline]
+def private pop_complete(var stack : array<OpenValue>) : StepResult {
+    var node = stack |> back() |> get_node()
+    stack |> pop()
+    return StepResult(ok = Step(complete = node))
+}
+
+def private start_value(var lx : JsonLexer; d : array<uint8> implicit; var stack : array<OpenValue>;
+                        tok : TokenAt) : StepResult {
+    if (is_symbol(tok, '[')) {
+        stack |> emplace(OpenValue(node = JV(array<JsonValue?>())))
+        let elem = present_token(lx, d, "unexpected eos")
+        if (elem is err) return StepResult(err = elem as err)
+        if (is_symbol(elem as ok, ']')) return pop_complete(stack)
+        return StepResult(ok = Step(next = elem as ok))
+    }
+    if (is_symbol(tok, '{')) {
+        stack |> emplace(OpenValue(node = JV(table<string; JsonValue?>())))
+        let key = present_token(lx, d, "unexected eos")
+        if (key is err) return StepResult(err = key as err)
+        if (is_symbol(key as ok, '}')) return pop_complete(stack)
+        let member = read_member(lx, d, key as ok)
+        if (member is err) return StepResult(err = member as err)
+        return StepResult(ok = Step(next = open_member(stack[length(stack) - 1], member as ok)))
+    }
+    var scalar = scalar_value(tok)
+    if (scalar is err) return StepResult(err = scalar as err)
+    return StepResult(ok = Step(complete = scalar as ok))
+}
+
+def private finish_value(var lx : JsonLexer; d : array<uint8> implicit;
+                         var stack : array<OpenValue>; var value : JsonValue?) : StepResult {
+    while (!empty(stack)) {
+        var open & = unsafe(stack[length(stack) - 1])
+        let added = add_to_open(open, value)
+        if (added is some) return StepResult(err = added as some)
+        if (open.node.value is _array) {
+            let next = next_element(lx, d)
+            if (next is err) return StepResult(err = next as err)
+            if ((next as ok) is some) return StepResult(ok = Step(next = (next as ok) as some))
+        } else {
+            let next = next_member(lx, d)
+            if (next is err) return StepResult(err = next as err)
+            if ((next as ok) is some) {
+                return StepResult(ok = Step(next = open_member(open, (next as ok) as some)))
+            }
+        }
+        value = stack |> back() |> get_node()
+        stack |> pop()
+    }
+    return StepResult(ok = Step(complete = value))
+}
+
+def private parse_value(var lx : JsonLexer; d : array<uint8> implicit) : ValueResult {
+    //! parses a JSON value from the lexer `lx`.
+    let first = present_token(lx, d, "unexpected eos")
+    if (first is err) return ValueResult(err = first as err)
+    var stack : array<OpenValue>
+    var step = start_value(lx, d, stack, first as ok)
+    while (step is ok) {
+        if ((step as ok) is next) {
+            let tok = (step as ok) as next
+            step = start_value(lx, d, stack, tok)
+        } elif (empty(stack)) {
+            break
+        } else {
+            var value = (step as ok) as complete
+            step = finish_value(lx, d, stack, value)
+        }
+    }
+    for (open in stack) {
+        delete_json(get_node(open))
+    }
+    unsafe {
+        delete stack
+    }
+    if (step is err) return ValueResult(err = step as err)
+    return ValueResult(ok = (step as ok) as complete)
+}
+
+def private get_node(var open : OpenValue) : JsonValue? {
+    var node = open.node
+    open.node = null
+    return node
+}
+
+def private read_parsed(var lx : JsonLexer; d : array<uint8> implicit;
+                        var error : string&) : JsonValue? {
+    var parsed = parse_value(lx, d)
+    if (parsed is err) {
+        error = parsed as err
+        return null
+    }
+    return parsed as ok
 }
 
 def read_json(text : string implicit; var error : string&) : JsonValue? {
     //! reads JSON from the `text` string.
     //! if `error` is not empty, it contains the parsing error message.
     error = ""
-    var lex <- lexer(text)
-    var res = parse_value(lex, error)
-    delete lex
+    var res : JsonValue?
+    peek_data(text) $(d) {
+        var inscope lx <- make_lexer()
+        res = read_parsed(lx, d, error)
+    }
     return res
 }
 
@@ -659,10 +842,8 @@ def read_json(text : array<uint8>; var error : string&) : JsonValue? {
     //! reads JSON from the `text` array of uint8.
     //! if `error` is not empty, it contains the parsing error message.
     error = ""
-    var lex <- lexer(text)
-    var res = parse_value(lex, error)
-    delete lex
-    return res
+    var inscope lx <- make_lexer()
+    return read_parsed(lx, text, error)
 }
 
 var private no_trailing_zeros = false
@@ -675,29 +856,28 @@ struct JsonReadLimits {
     max_string_bytes : int = 65536 //! Maximum bytes per decoded JSON string.
 }
 
-def private check_json_tokens(text : string; limits : JsonReadLimits; var error : string&) : bool {
-    var lex <- _lexer(clone_string(text), true, limits.max_string_bytes)
-    {
-        var token : TokenAt
-        var count = 0; var depth = 0
-        while (next(lex, token)) {
-            if (count >= limits.max_tokens) { error = "token limit exceeded"; return false }
-            count++
-            if (token.value is _error) { error = token.value as _error; return false }
-            if (token.value is _symbol) {
-                let symbol = token.value as _symbol
-                if (symbol == '[' || symbol == '{') {
-                    depth++
-                    if (depth > limits.max_depth) { error = "nesting limit exceeded"; return false }
-                } elif (symbol == ']' || symbol == '}') {
-                    depth--
-                    if (depth < 0) { error = "unexpected closing delimiter"; return false }
-                }
+def private check_json_tokens(text : array<uint8> implicit; limits : JsonReadLimits) : MaybeError {
+    var inscope lx <- make_lexer(true, limits.max_string_bytes)
+    var count = 0; var depth = 0
+    while (!at_end(lx, text)) {
+        let next = lex_token(lx, text)
+        if (next is err) return MaybeError(some = next as err)
+        let token = next as ok
+        if (count >= limits.max_tokens) return MaybeError(some = "token limit exceeded")
+        count++
+        if (token.value is _symbol) {
+            let symbol = token.value as _symbol
+            if (symbol == '[' || symbol == '{') {
+                depth++
+                if (depth > limits.max_depth) return MaybeError(some = "nesting limit exceeded")
+            } elif (symbol == ']' || symbol == '}') {
+                depth--
+                if (depth < 0) return MaybeError(some = "unexpected closing delimiter")
             }
         }
-        if (count == 0 || depth != 0) { error = "incomplete JSON value"; return false }
-        return true
-    } finally { delete lex }
+    }
+    if (count == 0 || depth != 0) return MaybeError(some = "incomplete JSON value")
+    return default<MaybeError>
 }
 
 def read_json_bounded(text : array<uint8> const implicit; limits : JsonReadLimits; var error : string&) : JsonValue? {
@@ -711,24 +891,25 @@ def read_json_bounded(text : array<uint8> const implicit; limits : JsonReadLimit
     if (length(text) > limits.max_bytes) { error = "input byte limit exceeded"; return null }
     if (!is_utf8_string_valid(text)) { error = "invalid UTF-8"; return null }
     for (byte in text) { if (byte == 0u8) { error = "raw NUL in JSON input"; return null } }
-    var input = string(text)
+    let token_error = check_json_tokens(text, limits)
+    if (token_error is some) {
+        error = token_error as some
+        return null
+    }
+    var inscope lx <- make_lexer(true, limits.max_string_bytes)
+    let previous_duplicates = set_allow_duplicate_keys(false)
     {
-        if (!check_json_tokens(input, limits, error)) { return null }
-        var lex <- _lexer(clone_string(input), true, limits.max_string_bytes)
-        let previous_duplicates = set_allow_duplicate_keys(false)
-        {
-            var result = parse_value(lex, error)
-            var trailing : TokenAt
-            if (result != null && next(lex, trailing)) {
+        var result = read_parsed(lx, text, error)
+        if (result != null) {
+            if (!at_end(lx, text)) {
                 delete_json(result); result = null; error = "trailing JSON input"
             }
-            if (result == null && empty(error)) { error = "missing JSON value" }
-            return result
-        } finally {
-            set_allow_duplicate_keys(previous_duplicates)
-            delete lex
         }
-    } finally { unsafe(delete_string(input)) }
+        if (result == null && empty(error)) { error = "missing JSON value" }
+        return result
+    } finally {
+        set_allow_duplicate_keys(previous_duplicates)
+    }
 }
 
 def read_json_bounded(text : string implicit; limits : JsonReadLimits; var error : string&) : JsonValue? {
@@ -771,8 +952,112 @@ def sorted_keys(tab : table<string; JsonValue?>) : array<string> {
     return <- ks
 }
 
+struct private WriteItem {
+    @do_not_delete node : JsonValue const?
+    key : string
+    depth : int
+    close : int
+    member, first : bool
+}
+
+def private is_open_container(jsv : JsonValue const?) : bool {
+    if (jsv == null) return false
+    if (jsv.value is _array) return !empty(jsv.value as _array)
+    if (jsv.value is _object) return !empty(jsv.value as _object)
+    return false
+}
+
+def private push_member(var stack : array<WriteItem>; start : int; key : string;
+                        value : JsonValue const?; depth : int) {
+    if (no_empty_arrays && value.value is _array && empty(value.value as _array)) return
+    stack |> push(WriteItem(node = value, key = key, depth = depth, member = true,
+                            first = length(stack) == start))
+}
+
+def private reverse_from(var stack : array<WriteItem>; start : int) {
+    var i = start
+    var j = length(stack) - 1
+    while (i < j) {
+        let t = stack[i]
+        stack[i] = stack[j]
+        stack[j] = t
+        i++
+        j--
+    }
+}
+
+def private push_children(var writer : StringBuilderWriter; var stack : array<WriteItem>;
+                          jsv : JsonValue const?; depth : int; sort_keys, pretty : bool) {
+    if (jsv.value is _array) {
+        write(writer, pretty ? "[\n" : "[")
+        stack |> push(WriteItem(depth = depth, close = ']'))
+        let start = length(stack)
+        stack |> reserve(start + length(jsv.value as _array))
+        for (elem in jsv.value as _array) {
+            stack |> push(WriteItem(node = elem, depth = depth + 1, first = length(stack) == start))
+        }
+        reverse_from(stack, start)
+    } else {
+        write(writer, pretty ? "\{\n" : "\{")
+        stack |> push(WriteItem(depth = depth, close = '}'))
+        let start = length(stack)
+        if (sort_keys) {
+            var inscope ks <- sorted_keys(jsv.value as _object)
+            for (elemK in ks) {
+                (jsv.value as _object) |> get(elemK) $(elemV) {
+                    push_member(stack, start, elemK, elemV, depth + 1)
+                }
+            }
+        } else {
+            for (elemK, elemV in keys(jsv.value as _object), values(jsv.value as _object)) {
+                push_member(stack, start, elemK, elemV, depth + 1)
+            }
+        }
+        reverse_from(stack, start)
+    }
+}
+
+def private write_deep(var writer : StringBuilderWriter; jsv : JsonValue const?; depth : int;
+                       sort_keys, pretty : bool) {
+    var stack : array<WriteItem>
+    stack |> push(WriteItem(node = jsv, depth = depth, first = true))
+    while (!empty(stack)) {
+        let item = stack |> back()
+        stack |> pop()
+        if (item.close != 0) {
+            if (pretty) {
+                write(writer, "\n")
+                write_chars(writer, '\t', item.depth)
+            }
+            write_char(writer, item.close)
+            continue
+        }
+        if (!item.first) {
+            write(writer, pretty ? ",\n" : ", ")
+        }
+        if (pretty && item.depth != depth) {
+            write_chars(writer, '\t', item.depth)
+        }
+        if (item.member) {
+            write(writer, "\"")
+            write_escape_string(writer, item.key)
+            write(writer, pretty ? "\" : " : "\": ")
+        }
+        if (!is_open_container(item.node)) {
+            if (pretty) {
+                write_value(writer, item.node, item.depth, sort_keys)
+            } else {
+                write_value_compact(writer, item.node, item.depth)
+            }
+        } else {
+            push_children(writer, stack, item.node, item.depth, sort_keys, pretty)
+        }
+    }
+    delete stack
+}
+
 def private write_member(var writer : StringBuilderWriter; first : bool; elemK : string;
-                         elemV : JsonValue?; depth : int; sort_keys : bool) : bool {
+                         elemV : JsonValue const?; depth : int; sort_keys : bool) : bool {
     //! writes one object member after the comma its predecessor owes;
     //! returns whether the next member is still the first one written
     if (no_empty_arrays && elemV.value is _array && empty(elemV.value as _array)) return first
@@ -787,10 +1072,14 @@ def private write_member(var writer : StringBuilderWriter; first : bool; elemK :
     return false
 }
 
-def private write_value(var writer : StringBuilderWriter; jsv : JsonValue?; depth : int;
+def private write_value(var writer : StringBuilderWriter; jsv : JsonValue const?; depth : int;
                         sort_keys : bool) {
     //! writes JSON value `jsv` into the `writer` at indentation `depth`,
     //! an object's keys sorted under `sort_keys`.
+    if (depth >= JSON_RECURSION_LIMIT && is_open_container(jsv)) {
+        write_deep(writer, jsv, depth, sort_keys, true)
+        return
+    }
     if (jsv == null) {
         write(writer, "null")
     } elif (jsv.value is _string) {
@@ -870,7 +1159,12 @@ def write_json(val : JsonValue?; sort_keys : bool = false) : string {
     return st
 }
 
-def private write_value_compact(var writer : StringBuilderWriter; jsv : JsonValue?) {
+def private write_value_compact(var writer : StringBuilderWriter; jsv : JsonValue const?;
+                                depth : int) {
+    if (depth >= JSON_RECURSION_LIMIT && is_open_container(jsv)) {
+        write_deep(writer, jsv, depth, false, false)
+        return
+    }
     if (jsv == null) {
         write(writer, "null")
     } elif (jsv.value is _string) {
@@ -894,7 +1188,7 @@ def private write_value_compact(var writer : StringBuilderWriter; jsv : JsonValu
             } else {
                 write(writer, ", ")
             }
-            write_value_compact(writer, elem)
+            write_value_compact(writer, elem, depth + 1)
         }
         write(writer, "]")
     } elif (jsv.value is _object) {
@@ -912,7 +1206,7 @@ def private write_value_compact(var writer : StringBuilderWriter; jsv : JsonValu
             write(writer, "\"")
             write_escape_string(writer, elemK)
             write(writer, "\": ")
-            write_value_compact(writer, elemV)
+            write_value_compact(writer, elemV, depth + 1)
         }
         write(writer, "\}")
     } elif (jsv.value is _bool) {
@@ -929,7 +1223,7 @@ def write_json_compact(val : JsonValue?) : string {
     //! ``write_json`` on one line: no newlines or indentation, ``", "`` / ``": "`` separators —
     //! the python ``json.dumps`` / jinja ``tojson`` shape chat templates and wire protocols carry.
     let st = build_string() $(var writer) {
-        write_value_compact(writer, val)
+        write_value_compact(writer, val, 0)
     }
     return st
 }
@@ -939,6 +1233,47 @@ def write_json(val : JsonValue?#; sort_keys : bool = false) : string {
     unsafe {
         return write_json(reinterpret<JsonValue?>(val), sort_keys)
     }
+}
+
+[inline]
+def private free_child(var elem : JsonValue?; var stack : array<JsonValue?>) {
+    if (elem == null) return
+    if (elem.value is _array || elem.value is _object) {
+        stack |> push(elem)
+    } else {
+        unsafe { delete elem }
+    }
+}
+
+def private free_children(var jv : JsonValue; var stack : array<JsonValue?>) {
+    if (jv.value is _array) {
+        for (elem in jv.value as _array) {
+            free_child(elem, stack)
+        }
+        (jv.value as _array) |> clear()
+        unsafe { delete jv.value as _array }
+    } else {
+        for (elem in values(jv.value as _object)) {
+            free_child(elem, stack)
+        }
+        (jv.value as _object) |> clear()
+        unsafe { delete jv.value as _object }
+    }
+    jv.value <- JsValue(_null)
+}
+
+def finalize(var jv : JsonValue) {
+    //! frees the tree under `jv` from a heap stack, without recursion
+    if (!(jv.value is _array) && !(jv.value is _object)) return
+    var stack : array<JsonValue?>
+    free_children(jv, stack)
+    while (!empty(stack)) {
+        var node = stack |> back()
+        stack |> pop()
+        free_children(*node, stack)
+        unsafe { delete node }
+    }
+    unsafe { delete stack }
 }
 
 def delete_json(var jsv : JsonValue?) {
@@ -1050,3 +1385,4 @@ def try_fixing_broken_json(var bad : string) {  // nolint:STYLE038 - one linear 
         }
     }
 }
+

@@ -497,6 +497,43 @@ def test_roundtrip(t : T?) {
 //  json_boost: safe access operators
 // ============================================================
 
+def nested_text(open, inner, close : string; depth : int) : string {
+    return build_string() $(var w) {
+        for (_ in range(depth)) {
+            write(w, open)
+        }
+        write(w, inner)
+        for (_ in range(depth)) {
+            write(w, close)
+        }
+    }
+}
+
+[test(description = "delete frees a tree nested far deeper than the context stack fits a recursive walk")]
+def test_delete_deep_tree(t : T?) {
+    for (open, close in ["[", "\{\"a\":"], ["]", "\}"]) {
+        var error : string
+        var js = read_json(nested_text(open, "1", close, 100000), error)
+        t |> equal(error, "")
+        t |> equal(js != null, true)
+        delete_json(js)
+    }
+}
+
+[test(description = "write_json and write_json_compact write a tree nested far deeper than the context stack fits a recursive walk")]
+def test_write_deep_tree(t : T?) {
+    for (open, compact, close in ["[", "\{\"a\":"], ["[", "\{\"a\": "], ["]", "\}"]) {
+        var error : string
+        var js = read_json(nested_text(open, "1", close, 3000), error)
+        t |> equal(write_json_compact(js), nested_text(compact, "1", close, 3000))
+        var back = read_json(write_json(js), error)
+        t |> equal(error, "")
+        t |> equal(write_json_compact(back), nested_text(compact, "1", close, 3000))
+        delete_json(js)
+        delete_json(back)
+    }
+}
+
 [test(description = "the safe operators read present values, return null for missing keys and indices, and apply defaults and coercions")]
 def test_safe_access(t : T?) {
     t |> run("?[] on object") @(t : T?) {
