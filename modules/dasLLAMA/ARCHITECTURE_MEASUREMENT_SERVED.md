@@ -4,7 +4,7 @@ Companion to `ARCHITECTURE_MEASUREMENT.md`; a section is cited by its anchor. Th
 carries the client clock around a live chat server's turns and what its figures are
 (`#served-turn-instrument`), the third-party servers it reads under the same clock,
 and the model bench, which reads a model's own rates through a server
-(`#model-bench`, `#model-bench-runner`), and the load bench, a server's throughput under a standing load of agents (`#load-bench`). The benchmark rig, the tune gate and the instrumentation rails stay in
+(`#model-bench`, `#model-bench-runner`), and the load bench, a server's throughput under a standing load of agents (`#load-bench`); the bench's shared-base pass, the runner's card pass and the load bench's long system prompt are `ARCHITECTURE_MEASUREMENT_SERVED_BASE.md`. The benchmark rig, the tune gate and the instrumentation rails stay in
 `ARCHITECTURE_MEASUREMENT.md`.
 
 ### The served-turn instrument {#served-turn-instrument}
@@ -295,4 +295,4 @@ at once for `--minutes`, each a coding agent's script of tool steps the bench an
 `pp-total`, the prompt tokens the server prefilled (a turn's prompt less what its usage chunk reports cached),
 `tg-total`, the reply tokens, and the turns that ended inside the window (`totals_of`); a turn in flight at the window's
 end counts in part, by time from its first reply text, and a reply that began past the window not at all (`reply_share`).
-Every request is greedy and the counts are the server's own, so two servers of one model are asked for the same work.
+Every request is greedy and the counts are the server's own, so two servers of one model are asked for the same work. One turn alone prefills the opening ahead of the window (`ARCHITECTURE_MEASUREMENT_SERVED_BASE.md#load-bench-base`).

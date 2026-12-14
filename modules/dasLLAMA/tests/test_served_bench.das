@@ -22,6 +22,7 @@ require daslib/command_line   // get_das_exe: the fake's child runs on this proc
 require ../harness/_model_bench.das   // its settings
 require ../harness/_model_bench_report.das   // its page
 require ../harness/_corpus.das   // corpus_text
+require ../harness/_shared_base.das   // the shared-base pass's sections and quotes
 require ../harness/_prompt_files.das   // id_list, read_ids: the harness's comma lists of numbers
 require ../../../tests/dasHV/_dashv_test_common.das   // with_test_server: a server on its own thread and port
 require _fake_chat_server   // FakeChatServer and the SSE lines it answers with
@@ -598,7 +599,7 @@ def test_model_bench_rules(t : T?) {
     }
     t |> run("a wave's streams each take a task of their own, every one asking for code alone") @(t : T?) {
         var seen : table<string>
-        for (i in range(32)) {
+        for (i in range(64)) {
             let task = wave_task(i)
             t |> success(!key_exists(seen, task), "stream {i}'s task is no earlier stream's: {task}")
             t |> success(ends_with(task, "no introduction.") && find(task, "at least 600 lines") >= 0, "stream {i} asks for a long reply of code alone")
@@ -787,6 +788,17 @@ def test_load_bench_rules(t : T?) {
         t |> equal(totals_of(turns, window).off_script, 1, "a counted reply that calls no tool is off script")
         delete turns
     }
+    t |> run("a conversation's first turn reads the primed opening off the cache") @(t : T?) {
+        var turns <- [
+            LoadTurn(prompt_tokens = 5000l, cached_tokens = 100l),
+            LoadTurn(prompt_tokens = 16000l, cached_tokens = 4180l),
+            LoadTurn(prompt_tokens = 5000l, cached_tokens = -1l),
+            LoadTurn(step = 1, prompt_tokens = 9000l, cached_tokens = 100l),
+            LoadTurn(prompt_tokens = 5000l, cached_tokens = 0l, error = "HTTP 500")]
+        t |> equal(unshared_openings(turns, 4200l), 1, "one first turn read under half the primed opening off the cache; one that read it under a long first message of its own, one with no cached count, a later step and a failed turn do not count")
+        t |> equal(unshared_openings(turns, 150l), 0, "control: under a short primed opening the same turn read over half of it")
+        delete turns
+    }
     t |> run("the settings check") @(t : T?) {
         var args = LoadArgs()
         t |> equal(unfit_why(args), "", "the defaults run")
@@ -828,6 +840,8 @@ def test_load_bench_against_a_fake_server(t : T?) {
         t |> success((js?["totals"]?["generated"] ?? 0) > 0, "and reply tokens generated")
         t |> equal(js?["totals"]?["off_script"] ?? -1, turns, "the fake calls no tool: every counted turn is off script")
         t |> equal(js?["agents"] ?? 0, 2, "the run file names its agents")
+        t |> success((js?["primed_tokens"] ?? 0) > 3000, "the system prompt and the tool list were prefilled ahead of the window ({js?["primed_tokens"] ?? 0} tokens)")
+        t |> success(find(fread(raw), "\"step\":0,") >= 0 && count(fread(raw), "\"cached_tokens\":0,") == 0, "every turn of the window read its opening off the cache")
         t |> equal(count(fread(raw), "\n"), turns + late, "the raw file holds one line a turn, the in-flight ones with them")
         unsafe {
             delete js
@@ -841,6 +855,25 @@ def test_load_bench_against_a_fake_server(t : T?) {
         let unfit = LoadArgs(url = url, model_id = "fakesized", agents = 0)
         t |> equal(run_load(unfit), 1, "and so are settings that cannot run")
         remove(raw)
+        remove(out)
+        args.model_id = "fakesized fakecoldbase"
+        t |> equal(run_load(args), 1, "a server that prefills the system prompt again where it held it refuses the run")
+        t |> equal(fread(out), "", "... and writes no run file")
+        let dir = path_join(test_temp_dir(), "load_corpus_{ref_time_ticks()}")
+        mkdir_rec(dir)
+        var named = LoadArgs(url = url, model_id = "fakesized", minutes = 0.03, agents = 2, out = out)
+        named.corpus <- [path_join(dir, "a.txt"), path_join(dir, "b.txt")]
+        for (path, salt in named.corpus, count()) {
+            write_corpus_file(path, salt, 1500)
+        }
+        t |> equal(run_load(named), 0, "a load over the corpus files a run names")
+        remove(out)
+        named.system = 100000
+        t |> equal(run_load(named), 1, "a system prompt longer than the corpus's text is refused, never repeated")
+        t |> equal(fread(out), "", "... with no run file")
+        delete named
+        var err2 = ""
+        rmdir_rec(dir, err2)
     }
 }
 
@@ -859,10 +892,11 @@ let BENCH_TEST_CONFIG = ("\{\"defaults\":\{\"lengths\":[0,400,800],\"widths\":[1
     "\"reps\":1,\"cell_seconds\":120,\"cliff_share\":0.6,\"stall_times\":10,\"unfair_times\":2,\"arms\":[\"off\",\"x\"],\"server\":\{\"ctx\":4096,\"streams\":2}," +
     "\"wide_server\":\{\"ctx\":2048,\"streams\":4}},\"arm_flags\":\{\"x\":\{\"das\":[\"--arm-mark\"],\"llama\":[\"--spec\",\"\{drafter\}\"]}},\"models\":\{\"stub\":\{\"drafter\":\"d.gguf\"}}}")
 
-//! `BENCH_TEST_CONFIG` written under the test's temp folder; its path
-def private bench_test_config(t : T?; name : string) : string {
+//! `BENCH_TEST_CONFIG`, its reply `reply` tokens, written under the test's temp folder; its path
+def private bench_test_config(t : T?; name : string; reply : int = 3) : string {
     let path = path_join(test_temp_dir(), "{name}_{ref_time_ticks()}.json")
-    t |> success(fwrite(path, BENCH_TEST_CONFIG), "the config is written at {path}")
+    let text = replace(BENCH_TEST_CONFIG, "\"reply_tokens\":3,\"arm_reply_tokens\"", "\"reply_tokens\":{reply},\"arm_reply_tokens\"")
+    t |> success(fwrite(path, text), "the config is written at {path}")
     return path
 }
 
@@ -1039,6 +1073,253 @@ def test_model_bench_driver(t : T?) {
             delete res
         }
     }
+    remove(config)
+}
+
+//! a based wave's short replies: the reply that counts at its own rate (`wave_short`), the share of them a wave takes
+//! (`wave_short_over`), and whether a wave of sixteen replies of 128 tokens is short of its rows (`wave_short_of_rows`), a
+//! reply changed at a time
+def private wave_rows_cell(t : T?) {
+    var ended = BenchTurn(finish = "stop", completion_tokens = 67l, ttft_us = 1000l)
+    t |> success(wave_short(ended, 128), "a reply the model ended by itself at 67 of 128 tokens counts at its own rate")
+    ended.completion_tokens = 3l
+    t |> success(!wave_short(ended, 128), "one of 3 tokens has no rate to count")
+    ended.completion_tokens = 67l
+    ended.finish = "length"
+    t |> success(!wave_short(ended, 128), "one the context cut off is not the model's own end")
+    t |> success(!wave_short_over(4, 64) && wave_short_over(5, 64) && wave_short_over(1, 8), "a wave takes one such reply in sixteen: four of 64, none of 8")
+    var wave <- [for (_stream in range(16)); BenchTurn(finish = "length", completion_tokens = 128l, ttft_us = 1000l)]
+    t |> success(!wave_short_of_rows(wave, 128, 16), "a wave of whole replies has its rows")
+    wave[3] = BenchTurn(finish = "stop", completion_tokens = 67l, ttft_us = 1000l)
+    t |> success(!wave_short_of_rows(wave, 128, 16), "... and so has a wave of sixteen with one reply that ended by itself")
+    wave[9] = wave[3]
+    t |> success(wave_short_of_rows(wave, 128, 16), "two such replies leave it short of its rows")
+    wave[9] = BenchTurn(error = "down", completion_tokens = 67l)
+    t |> success(!wave_short_of_rows(wave, 128, 16), "a turn that was not served is the cell's refusal, no reply short of its length")
+    wave[3] = BenchTurn(finish = "stop", completion_tokens = 3l, ttft_us = 1000l)
+    wave[9] = wave[0]
+    t |> success(wave_short_of_rows(wave, 128, 16), "one reply too short to have a rate leaves the wave short, where one that ended by itself at a rate is taken")
+    wave[3] = BenchTurn(finish = "length", completion_tokens = 67l, ttft_us = 1000l)
+    t |> success(wave_short_of_rows(wave, 128, 16), "... as does one cut off short by something other than the model's own stop")
+    delete wave
+}
+
+[test(description = "A shared base is its corpus cut into numbered sections with a short last one, a stream's section is its own and spreads over the base's depth, a reply opens on its section through a code fence, the section's head and white space and not on another section's text, the text a turn adds wraps at the corpus's end, a wave is short of its rows on a reply too short to rate, one cut off by something other than the model's stop, or more replies that ended by themselves than it takes, a long text's ruler is its samples' characters over their tokens, and a base that leaves its turn no room under the context or names no streams is refused")]
+def test_shared_base_rules(t : T?) {
+    t |> equal(base_cached_why(BenchTurn(prompt_tokens = 6200l, cached_tokens = 0l), 2000l), "the base did not come off the cache: 0 of its 2000 tokens cached",
+        "a short base prefilled again is refused, though its turn fits the behind allowance of fresh tokens")
+    t |> equal(base_cached_why(BenchTurn(prompt_tokens = 6200l, cached_tokens = 2010l), 2000l), "", "a base read off the cache")
+    t |> equal(base_cached_why(BenchTurn(prompt_tokens = 6200l, cached_tokens = -1l), 2000l), "", "a server that reports no cache")
+    let text = build_string() $(var w) {
+        for (i in range(700)) {
+            w |> write("line {i}: alpha_{i} = beta_{i * 31}\n")
+        }
+    }
+    let head = length(section_head(0)) + 3
+    t |> run("the sections") @(t : T?) {
+        let s1 = section_start(text, 1)
+        let s2 = section_start(text, 2)
+        t |> success(section_start(text, 0) == 0 && s1 >= SECTION_CHARS && s1 < SECTION_CHARS + 64 && slice(text, s1 - 1, s1) == "\n", "a section starts on the first whole line at or past its {SECTION_CHARS} characters ({s1})")
+        let two = sectioned(text, 0, 2)
+        t |> success(starts_with(two, "{section_head(0)}\n{slice(text, 0, 64)}") && find(two, "\n\n{section_head(1)}\n{slice(text, s1, s1 + 64)}") > 0, "each section's text under its numbered head")
+        t |> equal(length(two), s2 + 2 * head, "two whole sections")
+        let tailed = sectioned(text, 0, 2, 100)
+        t |> success(length(tailed) == s2 + 2 * head + head + 100 && find(tailed, section_head(2)) > 0, "a tail of 100 characters is one more section, short")
+        t |> success(starts_with(sectioned(text, 1, 1), section_head(1)), "a sample starts at its own section")
+        t |> equal(section_text(text, 1), slice(text, s1, s2), "a section's text read back")
+        t |> success(joined_files([path_join(test_temp_dir(), "no_such_corpus.txt")]) == "", "a corpus file that does not read gives no text")
+    }
+    t |> run("a stream's section and its quote") @(t : T?) {
+        t |> success(quoted_section(0, 4, 0, 100) == 12 && quoted_section(1, 4, 0, 100) == 37 && quoted_section(3, 4, 0, 100) == 87, "four streams spread over a hundred sections")
+        t |> success(quoted_section(0, 4, 1, 100) == 13 && quoted_section(3, 4, 13, 100) == 0, "a rep moves a stream one section on, around the base's end")
+        t |> success(find(quote_task(7, "a module"), section_head(7)) >= 0 && find(quote_task(7, "a module"), "write a module: at least 600 lines") > 0, "the task names its section's head line, then the long work that carries the reply to its length")
+        t |> success(find(based_message(3, "n1", "more text", 7), wave_module(3)) > 0 && wave_module(3) != wave_module(4), "a stream's task ends on a module of its own")
+        t |> success(find(wave_task(3), wave_module(3)) > 0, "a wave's task builds the same module")
+        let body = section_text(text, 1)
+        t |> success(quotes_section(slice(body, 0, 120), body), "a reply that opens on the section quotes it")
+        t |> success(quotes_section("```c\n{section_head(1)}\n{slice(body, 0, 120)}", body), "... through a code fence and the section's head")
+        t |> success(quotes_section(replace(slice(body, 0, 120), " ", "  "), body), "... and white space apart")
+        t |> success(!quotes_section(slice(section_text(text, 0), 0, 120), body), "control: another section's text does not")
+        let fenced = "    ```\n\nTo retrieve the device ID you will need to perform device enumeration, however this requires more"
+        t |> success(quotes_section(slice(fenced, 0, 100), fenced) && quotes_section("{section_head(3)}\n{slice(fenced, 0, 100)}", fenced), "a section that itself opens on a fence line is quoted by a reply that opens on that line, under its head too")
+        t |> success(!quotes_section(slice(body, 0, 12), body), "control: a reply under {QUOTE_MIN_CHARS} characters of text quotes nothing")
+    }
+    t |> run("the text a turn adds, and the ruler") @(t : T?) {
+        t |> equal(based_extra(text, 2, 0, 200, 200), slice(text, 2 * SECTION_CHARS, 2 * SECTION_CHARS + 200), "the first added text follows the base's sections")
+        wave_rows_cell(t)
+        let halved = add_cut_next(30000, 8192l, 30000)
+        t |> success(halved.cut == 15000 && !halved.near, "a text of twice its tokens halves its cut")
+        let near = add_cut_next(15000, 4100l, 30000)
+        t |> success(near.cut == 14985 && near.near, "a count within a fiftieth of its tokens is near")
+        let grown = add_cut_next(15000, 2048l, 20000)
+        t |> success(grown.cut == 20000 && !grown.near, "a sparse text grows to the texts' stride and no further")
+        let wrapped = based_extra(text, 2, 1000, 200, 200)
+        t |> success(length(wrapped) == 200 && find(text, wrapped) >= 0, "a later one wraps inside the corpus")
+        t |> success(sample_start(0, 8, 100, 4) == 0 && sample_start(7, 8, 100, 4) == 96, "the samples run from the text's start to its end")
+        t |> success(ruler_samples(400, 4) == 25 && ruler_samples(40, 4) == RULER_MIN_SAMPLES && ruler_samples(4000, 4) == RULER_MAX_SAMPLES, "a quarter of a long text is sampled, between the fewest samples and the most")
+        t |> success(ruler_samples(9, 4) == 3 && sample_start(2, 3, 9, 4) == 8 && sample_units(2, 3, 9, 4) == 1 && sample_units(1, 3, 9, 4) == 4, "a short text is read whole, a sample a tile and the last tile what is left")
+        var counted : table<int>
+        for (j in range(ruler_samples(40, 4))) {
+            for (u in range(sample_units(j, ruler_samples(40, 4), 40, 4))) {
+                t |> success(!key_exists(counted, sample_start(j, ruler_samples(40, 4), 40, 4) + u), "no unit is in two samples")
+                counted |> insert(sample_start(j, ruler_samples(40, 4), 40, 4) + u)
+            }
+        }
+        delete counted
+        let ratio = sampled_chars_per_token(8) $(j : int) : tuple<chars : int; tokens : int64> {
+            return (chars = 40 + j, tokens = 10l)
+        }
+        t |> success(abs(ratio - float(40 * 8 + 28) / float(10 * 8)) < 1.0e-5, "the ruler is the samples' characters over their tokens ({ratio})")
+        let failed = sampled_chars_per_token(8) $(j : int) : tuple<chars : int; tokens : int64> {
+            return (chars = 40, tokens = j == 3 ? 0l : 10l)
+        }
+        t |> equal(failed, 0.0, "control: a sample that counted no tokens gives no ruler")
+    }
+    t |> run("the fit under a context") @(t : T?) {
+        t |> equal(shared_base_unfit(6000, 4, 16384, 3), "", "a base with room runs")
+        t |> equal(shared_base_unfit(6000, 4, 0, 3), "", "no context named: not checked")
+        t |> success(find(shared_base_unfit(6000, 4, 7000, 3), "past --ctx 7000") > 0, "a base that leaves its turn no room is refused: {shared_base_unfit(6000, 4, 7000, 3)}")
+        t |> success(find(shared_base_unfit(6000, 0, 16384, 3), "--streams") >= 0, "the pass takes the server's streams")
+    }
+}
+
+//! a shared base's corpus, two files of source-like lines in the folder `dir`, made here; their paths
+def private base_corpus_files(dir : string) : array<string> {
+    mkdir_rec(dir)
+    var files <- [path_join(dir, "base_a.txt"), path_join(dir, "base_b.txt")]
+    for (path, salt in files, count()) {
+        write_corpus_file(path, salt, 900)
+    }
+    return <- files
+}
+
+[test(description = "Against the fake server the shared-base pass prefills its base once by a turn alone and then reads every stream of a wave off the cache - the cold row, the wave's prefill row with the cached tokens a stream, and the decode row with the replies asked to quote; an arm's run on the same server finds the base held and records its decode row alone; a server that never serves the base from its cache refuses the wave's cell, a corpus under the base is refused at the cut, ahead of the base's turn, and a run beside another pass is refused")]
+def test_model_bench_shared_base(t : T?) {
+    let config = bench_test_config(t, "model_bench_shared_base")
+    let dir = path_join(test_temp_dir(), "shared_base_{ref_time_ticks()}")
+    var files <- base_corpus_files(dir)
+    with_test_server(type<FakeChatServer>) $(base_url) {
+        var first : RunOut
+        var asked <- BenchArgs(url = base_url, model_id = "fakesized", config = config, entry = "stub", shared_base = 6000, streams = 2, ctx = 16384)
+        asked.base_corpus := files
+        t |> equal(run_bench(asked, first), 0, "the first run")
+        var first_names <- row_names(first)
+        t |> equal(join(first_names, " "), "cold6000@2 pp4096+6000@2 tg3+4096+6000@2", "the base prefilled cold by a turn alone, then the wave's rows")
+        let cold = first.tests?["cold6000@2"] ?? TestRow()
+        t |> success(abs(float(cold.prompt_tokens) - 6000.0) < BASE_OFF_SHARE * 6000.0, "the base came to the tokens its rows are named by ({cold.prompt_tokens})")
+        let timed = first.tests?["pp4096+6000@2"] ?? TestRow()
+        t |> success(timed.cached_tokens > 5000l && timed.prompt_tokens - timed.cached_tokens < int64(BEHIND_FRESH_MAX * BEHIND_EXTRA), "a stream read the base off the cache ({timed.cached_tokens} of {timed.prompt_tokens})")
+        let decoded = first.tests?["tg3+4096+6000@2"] ?? TestRow()
+        t |> success(decoded.quotes == 2 && decoded.quotes_right == 0, "the decode row counts the replies asked to quote, and the fake's quote none ({decoded.quotes_right} of {decoded.quotes})")
+        t |> success(find(first.bench.corpus, "base_a.txt") >= 0 && find(first.bench.corpus, "base_b.txt") >= 0, "the run names its corpus files: {first.bench.corpus}")
+        var armed : RunOut
+        asked.arm = "x"
+        t |> equal(run_bench(asked, armed), 0, "an arm's run at the server that holds the base")
+        var armed_names <- row_names(armed)
+        t |> equal(join(armed_names, " "), "tg3+4096+6000@2:x", "... records its decode row alone: no cold row, no prefill row")
+        asked.arm = ""
+        var cold_run : RunOut
+        asked.model_id = "fakesized fakecoldbase"
+        t |> equal(run_bench(asked, cold_run), 1, "a server that never serves the base from its cache")
+        t |> success(length(cold_run.refused) == 1 && cold_run.refused[0].cell == "pp4096+6000@2" && find(cold_run.refused[0].why, "the base did not come off the cache") >= 0, "... refuses the wave's cell by name: {cold_run.refused}")
+        var none : RunOut
+        asked.model_id = "fakesized"
+        asked.shared_base = 60000
+        asked.ctx = 0   // no context named: the base's fit is not what refuses it
+        t |> equal(run_bench(asked, none), 1, "a base longer than its corpus is refused, never repeated")
+        t |> success(none.bench.chars_per_token > 0.0 && empty(none.refused) && find(none.bench.corpus, "base_a.txt") < 0, "... by the cut, past the calibration and ahead of the base's turn: no cell's refusal filed ({none.refused}), the run's corpus not yet the base's ({none.bench.corpus})")
+        asked.shared_base = 6000
+        asked.ctx = 16384
+        asked.wide = true
+        t |> equal(run_bench(asked, none), 1, "the pass is not the wide pass's")
+        t |> success(empty(none.tests), "... and neither sent a timed turn")
+        delete none
+        delete cold_run
+        delete armed_names
+        delete armed
+        delete first_names
+        delete first
+        delete asked
+    }
+    delete files
+    var err = ""
+    rmdir_rec(dir, err)
+    remove(config)
+}
+
+[test(description = "A base the corpus cuts but the server counts, behind a system message, at half again its named tokens is refused at its cold turn by that count, with no row recorded and no wave sent")]
+def test_model_bench_base_off_length(t : T?) {
+    let config = bench_test_config(t, "model_bench_base_off_length")
+    let dir = path_join(test_temp_dir(), "base_off_length_{ref_time_ticks()}")
+    var files <- base_corpus_files(dir)
+    with_test_server(type<FakeChatServer>) $(base_url) {
+        var res : RunOut
+        var asked <- BenchArgs(url = base_url, model_id = "fakesized fakedensebase", config = config, entry = "stub", shared_base = 6000, streams = 2, ctx = 16384)
+        asked.base_corpus := files
+        t |> equal(run_bench(asked, res), 1, "a base whose served count misses its named length")
+        t |> success(find(res.bench.corpus, "base_a.txt") >= 0, "the corpus cut the base: the run names the base's files ({res.bench.corpus})")
+        t |> equal(length(res.refused), 1, "one cell is refused: {res.refused}")
+        if (length(res.refused) == 1) {
+            let why = res.refused[0].why
+            t |> success(res.refused[0].cell == "cold6000@2" && find(why, "the base came to ") >= 0 && find(why, "not the 6000 its rows are named by") > 0, "... the cold turn's, by the count it came to: {res.refused[0]}")
+        }
+        t |> success(empty(res.tests), "... and the run recorded no row behind it")
+        delete res
+        delete asked
+    }
+    delete files
+    var err = ""
+    rmdir_rec(dir, err)
+    remove(config)
+}
+
+let RETAKE_REPLY = 32   //! the retake cells' reply: past the 16 tokens a reply that ended by itself counts a rate from
+
+//! one shared-base run of `streams` streams against the fake at `base_url` under `model`, in replies of `RETAKE_REPLY`
+//! tokens; its exit code, the run in `res`
+def private retake_run(base_url, config, model : string; files : array<string>; streams : int; var res : RunOut) : int {
+    var asked <- BenchArgs(url = base_url, model_id = model, config = config, entry = "stub", shared_base = 6000, streams = streams, ctx = 16384)
+    asked.base_corpus := files
+    let rc = run_bench(asked, res)
+    delete asked
+    return rc
+}
+
+//! the flags of the shared-base decode row of `res` at `streams` streams; "absent" where the run recorded none
+def private retake_decode_flags(res : RunOut; streams : int) : string
+    => (res.tests?["tg{RETAKE_REPLY}+4096+6000@{streams}"] ?? TestRow(flags = "absent")).flags
+
+[test(description = "Against the fake server a shared-base wave whose reply was cut after one token, or ended by itself where the wave takes no such reply, is sent again: a whole retake is the cell's wave with no short flag, a wave still short after the retakes the bench allows is refused by name where one early take fewer passes, and a wave of sixteen keeps one reply that ended by itself, counted at its own length under the short flag", timeout = 1200)]
+def test_model_bench_wave_retakes(t : T?) {
+    let config = bench_test_config(t, "model_bench_wave_retakes", RETAKE_REPLY)
+    let dir = path_join(test_temp_dir(), "wave_retakes_{ref_time_ticks()}")
+    var files <- base_corpus_files(dir)
+    with_test_server(type<FakeChatServer>) $(base_url) {
+        var cut : RunOut
+        t |> equal(retake_run(base_url, config, "fakesized fakecut1", files, 2, cut), 0, "a wave whose first take holds a reply cut at one token: the retake is whole")
+        t |> success(empty(cut.refused) && retake_decode_flags(cut, 2) == "", "... and is the cell's wave: no refusal ({cut.refused}), no short flag ('{retake_decode_flags(cut, 2)}')")
+        var thrice : RunOut
+        t |> equal(retake_run(base_url, config, "fakesized fakestop{WAVE_RETAKES}", files, 2, thrice), 0, "a wave of two whose stream 0 ends by itself on {WAVE_RETAKES} takes: the take after them is whole")
+        t |> success(empty(thrice.refused) && retake_decode_flags(thrice, 2) == "", "... and is the cell's wave: no refusal ({thrice.refused}), no short flag ('{retake_decode_flags(thrice, 2)}')")
+        var over : RunOut
+        t |> equal(retake_run(base_url, config, "fakesized fakestop{WAVE_RETAKES + 1}", files, 2, over), 1, "one early take more: the wave is not sent a fifth time")
+        t |> equal(length(over.refused), 1, "its cell is refused: {over.refused}")
+        if (length(over.refused) == 1) {
+            let why = over.refused[0].why
+            t |> success(over.refused[0].cell == "pp4096+6000@2" && find(why, "1 of 2 replies ended by themselves short of {RETAKE_REPLY} tokens, past one in {WAVE_SHORT_SHARE}") > 0, "... by the replies that ended by themselves: {over.refused[0]}")
+        }
+        var kept : RunOut
+        t |> equal(retake_run(base_url, config, "fakesized fakestop9 kept", files, WAVE_SHORT_SHARE, kept), 0, "a wave of {WAVE_SHORT_SHARE} takes one reply that ended by itself at {FAKE_STOP_TOKENS} of {RETAKE_REPLY} tokens")
+        t |> success(empty(kept.refused) && retake_decode_flags(kept, WAVE_SHORT_SHARE) == "short", "... counted at its own length, the decode row flagged short: no refusal ({kept.refused}), flags '{retake_decode_flags(kept, WAVE_SHORT_SHARE)}'")
+        t |> success(key_exists(kept.tests, "pp4096+6000@{WAVE_SHORT_SHARE}"), "... beside the wave's prefill row")
+        delete cut
+        delete thrice
+        delete over
+        delete kept
+    }
+    delete files
+    var err = ""
+    rmdir_rec(dir, err)
     remove(config)
 }
 
@@ -1230,6 +1511,57 @@ def private runner_only_cell(t : T?) {
     delete picked_arm
 }
 
+//! a card start's lines and file names, and the shipped cards: every cell fits its own context
+def private runner_card_lines_cell(t : T?) {
+    let cell = CardCell(streams = 4, ctx = 16384, base = 6000)
+    var flags <- RunnerArgs(models_dir = "M")
+    var corpus <- card_corpus_files(flags)
+    var plain <- bench_argv(flags, "e", "stem", "off", 8911, 4, false, 16384, "", cell)
+    let base_flags = "--shared-base 6000 --ctx 16384 --base-corpus {corpus[0]} --base-corpus {corpus[1]}"
+    t |> success(find(join(plain, " "), base_flags) >= 0 && find(join(plain, " "), "--arm") < 0 && find(join(plain, " "), "--streams 4") >= 0, "a card start's bench: its base, its context, the corpus files and the cell's streams: {join(plain, " ")}")
+    t |> success(length(corpus) == 2 && corpus[0] == path_join("M", CARD_CORPUS[0]), "the corpus files sit under the models directory")
+    var armed <- bench_argv(flags, "e", "stem", "x", 8911, 4, false, 16384, "", cell)
+    var long_plain <- bench_argv(flags, "e", "stem", "off", 8911, 4, true, 16384, "", cell)
+    t |> success(find(join(armed, " "), "{base_flags} --arm x") >= 0 && find(join(long_plain, " "), "{base_flags} --arm off") >= 0, "an arm's start names its arm, the plain long-reply run `off`")
+    t |> success(card_stem(cell, "off") == "card.4x6000" && card_stem(cell, "x") == "card.4x6000.x", "a card start's files are named by its cell, an arm's by the arm too")
+    t |> equal(start_stem("d", "e", "x", false, cell), path_join("d", "e.card.4x6000.x"), "... under the side's name")
+    t |> equal(start_stem("d", "e", "x", false), path_join("d", "e.x"), "control: an arm's start outside the pass")
+    var extra : array<string>
+    pass_flags(flags, "off", "d", extra, false, true)
+    t |> equal(join(extra, " "), "--mtp=false", "a plain card start runs with speculation off")
+    var entry : Settings
+    t |> equal(model_path(flags, "e", entry), path_join("M", "e.gguf"), "an entry's model is its gguf under the models directory")
+    entry.file = "ckpt/folder"
+    t |> equal(model_path(flags, "e", entry), path_join("M", "ckpt/folder"), "... or the file its entry names")
+    var none : array<string>
+    t |> equal(only_unknown("card", none), "", "--only takes the card pass's name")
+    var shipped : BenchConfig
+    t |> success(read_config(default_config_path(), shipped) && key_exists(shipped.cards, "check") && key_exists(shipped.cards, "rtx6000") && key_exists(shipped.cards, "b200") && key_exists(shipped.cards, "b300"), "the shipped config names its cards")
+    for (name, plan in keys(shipped.cards), values(shipped.cards)) {
+        for (at in plan.cells) {
+            let reply = max(shipped.defaults.reply_tokens, shipped.defaults.arm_reply_tokens)
+            t |> equal(shared_base_unfit(at.base, at.streams, at.ctx, reply), "", "card {name}: {at.streams} streams on a base of {at.base} fit a context of {at.ctx}")
+        }
+    }
+    var suffixes <- run_file_suffixes(shipped, shipped.defaults)
+    var suffix_seen : table<string>
+    for (part in suffixes) {
+        t |> success(!key_exists(suffix_seen, part), "a page reads the file {part} once, though several cards hold its cell")
+        suffix_seen |> insert(part)
+    }
+    delete suffix_seen
+    t |> success(find_index(suffixes, ".card.4x8192") >= 0 && find_index(suffixes, ".card.4x8192.long") >= 0 && find_index(suffixes, ".behind") >= 0, "a page reads every card's cells beside the other passes' files")
+    delete suffixes
+    delete shipped
+    delete none
+    delete extra
+    delete long_plain
+    delete armed
+    delete plain
+    delete corpus
+    delete flags
+}
+
 //! the runner's command lines for the bench and for each kind of server, from flags and a config
 def private runner_lines_cell(t : T?; dir, config_path : string) {
     var config : BenchConfig
@@ -1242,6 +1574,7 @@ def private runner_lines_cell(t : T?; dir, config_path : string) {
     var long_plain <- bench_argv(flags, "e", "stem", "off", 8911, 0, true)
     t |> success(find(join(wide, " "), "--wide") >= 0 && find(join(wide, " "), "--arm") < 0 && find(join(wide, " "), "--streams") < 0, "the wide pass, no stream cap at 0")
     t |> success(find(join(plain, " "), "--arm") < 0 && find(join(plain, " "), "--wide") < 0 && find(join(long_plain, " "), "--arm off") >= 0, "the plain ladder, and the arms' plain rows")
+    runner_card_lines_cell(t)
     runner_only_cell(t)
     var ours <- arm_flags(config, "x", "D.gguf", false)
     var theirs <- arm_flags(config, "x", "D.gguf", true)
@@ -1317,6 +1650,32 @@ def private row_lines_of(page, name : string) : string {
     delete lines
     delete hits
     return text
+}
+
+//! the shared-base pass's rows read back - the streams in the name even at one - and their section of the page
+def private runner_based_page_cell(t : T?) {
+    let cold = row_key("cold1000000@16")
+    t |> success(cold.known && cold.based && cold.slot && cold.behind == 1000000 && cold.width == 16, "the shared base's cold row reads back its base and its streams")
+    let pp = row_key("pp4096+1000000@16")
+    t |> success(pp.known && pp.based && !pp.decode && pp.length == 4096 && pp.behind == 1000000 && pp.width == 16, "its prefill row")
+    let one = row_key("tg128+4096+1000000@1")
+    t |> success(one.known && one.based && one.decode && one.reply == 128 && one.width == 1, "a one-stream cell's decode row is the pass's too")
+    t |> success(!row_key("pp4096+131072").based && !row_key("cold32768").based && !row_key("pp4096@4").based, "control: a behind row and a width row are not")
+    t |> success(!row_key("restore131072@2").known && !row_key("save65536@2").known, "control: a slot route's row carries no streams")
+    var ours : ReportSide
+    ours.run.tests |> insert("cold6000@4", TestRow(tok_s = 900.0lf, prompt_tokens = 6010l, reps = 1))
+    ours.run.tests |> insert("pp4096+6000@4", TestRow(tok_s = 2000.0lf, prompt_tokens = 10200l, cached_tokens = 6012l))
+    ours.run.tests |> insert("tg128+4096+6000@4", TestRow(tok_s = 80.0lf, prompt_tokens = 10200l, cached_tokens = 6012l, stream_tok_s = 20.0lf, done_ms = 7000.0lf, quotes = 4, quotes_right = 3))
+    ours.run.tests |> insert("pp4096+131072", TestRow(tok_s = 500.0lf, prompt_tokens = 135000l, cached_tokens = 131000l))
+    var theirs : ReportSide
+    let page = model_report("m", ours, theirs)
+    let based = find(page, "## Streams on one shared base")
+    t |> success(based > find(page, "## Behind a long context") && find(page, "## Behind a long context") >= 0, "the page gains the section after the rows behind a long context")
+    let row = row_lines_of(page, "tg128+4096+6000@4")
+    t |> success(find(row, "| 4 ") >= 0 && find(row, "| 6012 / - ") >= 0 && find(row, "| 3 of 4 / - ") >= 0, "a row names its streams, the tokens a stream read off the cache and the sections quoted right: {row}")
+    t |> success(find(page, "pp4096+131072") < based, "control: the behind pass's row stays in its own section")
+    delete ours
+    delete theirs
 }
 
 //! a row's name read back, and the page of two sides: a cell of both, a row one side lacks, an arm against its plain row,
@@ -1418,12 +1777,12 @@ def private runner_page_files_cell(t : T?; dir, config_path : string) {
     ref.tests |> insert("tg3", TestRow(tok_s = 20.0lf))
     t |> success((fwrite(path_join(dir, "paged.bench.json"), sprint_json(plain, false)) && fwrite(path_join(dir, "paged.x.bench.json"), sprint_json(spec, false))
         && fwrite(path_join(dir, "paged.ref.bench.json"), sprint_json(ref, false))), "three run files written")
-    t |> success(write_report(dir, "paged", picked.s), "the page writes")
+    t |> success(write_report(dir, "paged", config, picked.s), "the page writes")
     let page = fread(path_join(dir, "paged.md"))
     t |> success(find(row_lines_of(page, "tg3"), "| 10.0 / 20.0 ") >= 0 && find(row_lines_of(page, "tg3"), "| 0.50 ") >= 0, "both sides' plain rows in one cell")
     t |> success(find(row_lines_of(page, "tg3:x"), "| 30.0 / - ") >= 0 && find(row_lines_of(page, "tg3:x"), "| 3.00x / - ") >= 0, "the arm's file joins its side")
     t |> success(find(page, "`ours / reference`") >= 0 && find(row_lines_of(page, "reps a cell"), "| 7 ") >= 0, "sides with no card are named by their place; the first file's reps stand for the side")
-    t |> success(!write_report(dir, "nofile", picked.s) && !fexist(path_join(dir, "nofile.md")), "control: a model with no run file gets no page")
+    t |> success(!write_report(dir, "nofile", config, picked.s) && !fexist(path_join(dir, "nofile.md")), "control: a model with no run file gets no page")
     delete plain
     delete spec
     delete ref
@@ -1463,11 +1822,52 @@ def private runner_card_cell(t : T?; dir, config_path : string) {
     delete config
 }
 
+//! `lines` lines of source-like text at `path`, no two alike: a shared base's corpus
+def private write_corpus_file(path : string; salt, lines : int) {
+    let text = build_string() $(var w) {
+        for (i in range(lines)) {
+            w |> write("f{salt}_{i} = value_{(i * 7919) % 1000} + offset_{i}   # a source line\n")
+        }
+    }
+    fwrite(path, text)
+}
+
+//! the card pass end to end against the fake as a child: a start a cell, one more its arm, the cell's rows in the card
+//! and the page; a card the config lacks and a corpus that is not there start nothing
+def private runner_card_pass_cell(t : T?; dir, config_path : string; var config : BenchConfig) {
+    var sized <- ["--sized"]
+    var carded <- runner_args(dir, config_path, sized)
+    carded.only = "card"
+    carded.card = "tiny"
+    t |> equal(run_models(carded, config), 1, "a card pass with no corpus under the models directory is refused")
+    t |> success(!fexist(path_join(dir, "stub.card.2x6000.server.log")), "... before any server starts")
+    mkdir_rec(path_join(dir, "corpus"))
+    for (rel, salt in CARD_CORPUS, count()) {
+        write_corpus_file(path_join(dir, rel), salt, 900)
+    }
+    t |> equal(run_models(carded, config), 0, "the card pass alone")
+    let card = fread(path_join(dir, "stub.card.json"))
+    t |> success(find(card, "\"cold6000@2\"") >= 0 && find(card, "\"pp4096+6000@2\"") >= 0 && find(card, "\"tg3+4096+6000@2\"") >= 0, "the cell's rows in the card: the base's cold prefill, then the wave behind it")
+    t |> success(find(card, "\"tg3+4096+6000@2:x\"") >= 0, "the cell asks for the arms: the arm's row on a start of its own")
+    t |> success((fexist(path_join(dir, "stub.card.2x6000.bench.json")) && fexist(path_join(dir, "stub.card.2x6000.long.bench.json"))
+        && fexist(path_join(dir, "stub.card.2x6000.x.server.log"))), "a cell's files carry its streams and base, the plain long-reply run and the arm's start beside them")
+    t |> success(find(fread(path_join(dir, "stub.md")), "## Streams on one shared base") >= 0, "the page gains the pass's section")
+    var absent <- runner_args(dir, config_path, sized)
+    absent.only = "card"
+    absent.card = "nosuch"
+    t |> equal(run_models(absent, config), 1, "a card the config does not name is refused")
+    t |> success(empty(server_models(RUNNER_TEST_PORT)), "no server is left on the port")
+    delete absent
+    delete carded
+    delete sized
+}
+
 //! the runner's passes end to end against the fake as a child, under a config whose entry names an ultralong server: each
 //! pass a start of its own that `--only` picks alone, and `--report` writing the page with no start
 def private runner_passes_cell(t : T?; dir : string) {
     let config_path = path_join(dir, "passes.json")
     fwrite(config_path, replace(BENCH_TEST_CONFIG, "\"wide_server\":", "\"ultralong_server\":\{\"ctx\":12000,\"streams\":1},\"wide_server\":"))
+    fwrite(config_path, replace(fread(config_path), "\"models\":", "\"cards\":\{\"tiny\":\{\"cells\":[\{\"streams\":2,\"ctx\":16384,\"base\":6000,\"arms\":true}]}},\"models\":"))
     var config : BenchConfig
     t |> success(read_config(config_path, config), "the passes' config reads")
     var sized <- ["--sized"]
@@ -1492,6 +1892,7 @@ def private runner_passes_cell(t : T?; dir : string) {
     t |> equal(run_models(report, config), 0, "--report")
     t |> success(find(fread(page_path), "## Behind a long context") >= 0 && !fexist(path_join(dir, "stub.server.log")), "... writes the page again from the folder's files and starts no server")
     t |> success(empty(server_models(RUNNER_TEST_PORT)), "no server is left on the port")
+    runner_card_pass_cell(t, dir, config_path, config)
     delete report
     delete behind
     delete deep
@@ -1556,6 +1957,7 @@ def test_model_bench_runner(t : T?) {
     }
     t |> run("the page of two sides") @(t : T?) {
         runner_page_cell(t)
+        runner_based_page_cell(t)
     }
     t |> run("a folder's run files as a page") @(t : T?) {
         runner_page_files_cell(t, dir, config_path)

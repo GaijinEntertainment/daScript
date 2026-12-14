@@ -133,6 +133,9 @@ struct RunnerArgs {
     @clarg_doc = "Add the behind pass: a server start under the entry's ultralong_server with a slot directory (--slot-save-path, ours and llama-server's alike), and the bench's --behind rows - a long base restored off its slot file or recorded once, then turns timed after it. --only behind runs it alone"
     behind : bool
 
+    @clarg_doc = "Add the card pass: the config's `cards` profile of this name, a server start a cell - that many streams of that context, every stream opening on one base of the cell's tokens - and the bench's --shared-base rows there. The base is cut from the corpus files under the models directory (corpus/, `fetch_models.das -- -o corpus/ --fetch`). --only card runs the pass alone"
+    card : string
+
     @clarg_name = "slot-dir"
     @clarg_doc = "Where the behind pass keeps its slot files from run to run (default: slots under --out-dir)"
     slot_dir : string
@@ -334,16 +337,37 @@ def behind_arm_runs(only, arm : string; arms : array<string>) : bool {
 def only_unknown(only : string; arms : array<string>) : string {
     var inscope words <- split(only, ",")
     for (w in words) {
-        return w if (!is_bench_kind(w) && w != "long" && w != "ultralong" && w != "behind" && (w == "off" || find_index(arms, w) < 0))
+        return w if (!is_bench_kind(w) && w != "long" && w != "ultralong" && w != "behind" && w != "card" && (w == "off" || find_index(arms, w) < 0))
     }
     return ""
 }
 
+//! a card start's bench flags: the cell's base and context, the corpus files, and the arm of a start that speculates -
+//! `off` for the plain long-reply run
+def card_bench_flags(args : RunnerArgs; arm : string; long_plain : bool; cell : CardCell) : array<string> {
+    var inscope files <- card_corpus_files(args)
+    var flags <- ["--shared-base", "{cell.base}", "--ctx", "{cell.ctx}"]
+    flags |> reserve(6 + 2 * length(files))
+    for (file in files) {
+        flags |> push("--base-corpus")
+        flags |> push(file)
+    }
+    if (long_plain || arm != "off") {
+        flags |> push("--arm")
+        flags |> push(long_plain ? "off" : arm)
+    }
+    return <- flags
+}
+
 //! the bench child's command line against the server at `port`, the runner's own bench flags passed on
-def bench_argv(args : RunnerArgs; entry, stem, arm : string; port, streams : int; long_plain : bool = false; ctx : int = 0; behind_tag : string = "") : array<string> {
+def bench_argv(args : RunnerArgs; entry, stem, arm : string; port, streams : int; long_plain : bool = false; ctx : int = 0; behind_tag : string = "";
+               cell : CardCell = CardCell()) : array<string> {
     var a <- [get_das_exe(), path_join(get_das_root(), "modules/dasLLAMA/harness/model_bench.das"), "-dasroot", get_das_root(), "--",
         "--url", "http://127.0.0.1:{port}", "--model", entry, "--out", "{stem}.bench.json", "--raw", "{stem}.requests.jsonl"]
-    if (long_plain) {
+    if (cell.streams > 0) {
+        var inscope flags <- card_bench_flags(args, arm, long_plain, cell)
+        a |> push_from(flags)
+    } elif (long_plain) {
         a |> push_from(["--arm", "off"])
     } elif (arm == "wide") {
         a |> push("--wide")
@@ -389,6 +413,13 @@ def bench_argv(args : RunnerArgs; entry, stem, arm : string; port, streams : int
     return <- a
 }
 
+//! where the run's model files are: the folder asked, else the box's
+def run_models_dir(args : RunnerArgs) : string => empty(args.models_dir) ? models_dir() : args.models_dir
+
+//! the card pass's corpus files under the run's models directory, in `CARD_CORPUS`'s order
+def card_corpus_files(args : RunnerArgs) : array<string>
+    => <- [for (rel in CARD_CORPUS); path_join(run_models_dir(args), rel)]
+
 //! the entries a run covers: the ones named, else every model of the config by name
 def entries_of(config : BenchConfig; named : array<string>) : array<string> {
     return clone_to_move(named) if (!empty(named))
@@ -423,20 +454,42 @@ def take_run(path : string; var into : RunOut) : bool {
     return true
 }
 
-//! the parts of a model's file names past its side: the plain run, its long-reply rows, the wide, ultralong and behind passes, an arm each
-def run_file_suffixes(s : Settings) : array<string> {
+//! the parts of a model's file names past its side: the plain run, its long-reply rows, the wide, ultralong and behind
+//! passes, an arm each, and every card's cells - each with its long-reply rows and an arm each, a cell several cards
+//! hold once
+def run_file_suffixes(config : BenchConfig; s : Settings) : array<string> {
     var parts <- ["", ".long", ".wide", ".ultralong", ".behind"]
     for (arm in s.arms) {
         if (arm != "off") {
             parts |> push(".{arm}")
         }
     }
+    var cells = 0
+    for (plan in values(config.cards)) {
+        cells += length(plan.cells)
+    }
+    parts |> reserve(length(parts) + cells * (1 + length(s.arms)))
+    var seen : table<string>
+    for (plan in values(config.cards)) {
+        for (cell in plan.cells) {
+            continue if (key_exists(seen, card_stem(cell, "off")))
+            seen |> insert(card_stem(cell, "off"))
+            parts |> push(".{card_stem(cell, "off")}")
+            parts |> push(".{card_stem(cell, "off")}.long")
+            for (arm in s.arms) {
+                if (arm != "off") {
+                    parts |> push(".{card_stem(cell, arm)}")
+                }
+            }
+        }
+    }
+    delete seen
     return <- parts
 }
 
 //! one side of `entry`'s page from the files under `dir`: `side` is "" for ours and ".ref" for the reference's. The card
 //! says who ran; the rows are every run file's of the side, joined.
-def report_side(dir, entry, side : string; s : Settings) : ReportSide {
+def report_side(dir, entry, side : string; config : BenchConfig; s : Settings) : ReportSide {
     var page : ReportSide
     var models : array<BenchModel>
     if (read_bench_records(path_join(dir, "{entry}{side}.card.json"), models) && !empty(models) && !empty(models[0].runs)) {
@@ -450,7 +503,7 @@ def report_side(dir, entry, side : string; s : Settings) : ReportSide {
         page.gpu = run.hardware.gpu
     }
     delete models
-    var parts <- run_file_suffixes(s)
+    var parts <- run_file_suffixes(config, s)
     for (part in parts) {
         let path = path_join(dir, "{entry}{side}{part}.bench.json")
         if (fexist(path)) {
@@ -462,9 +515,9 @@ def report_side(dir, entry, side : string; s : Settings) : ReportSide {
 }
 
 //! `entry`'s page written under `dir` from both sides' files; false when neither side holds a row or the page does not write
-def write_report(dir, entry : string; s : Settings) : bool {
-    var ours <- report_side(dir, entry, "", s)
-    var theirs <- report_side(dir, entry, ".ref", s)
+def write_report(dir, entry : string; config : BenchConfig; s : Settings) : bool {
+    var ours <- report_side(dir, entry, "", config, s)
+    var theirs <- report_side(dir, entry, ".ref", config, s)
     let path = path_join(dir, "{entry}.md")
     let wrote = (!empty(ours.run.tests) || !empty(theirs.run.tests)) && fwrite(path, model_report(entry, ours, theirs))
     if (wrote) {
@@ -568,8 +621,8 @@ def run_server(server : Server; port, boot_secs : int; log, model : string; benc
 
 //! `--mtp=false` stays one argument: our server reads the flag alone as on
 [arch(at = "../ARCHITECTURE_MEASUREMENT_SERVED.md#model-bench")]
-def pass_flags(args : RunnerArgs; arm, out_dir : string; var extra : array<string>; behind_arm : bool = false) {
-    if ((arm == "behind" || arm == "ultralong") && empty(args.llama_server) && empty(args.server_arg)) {
+def pass_flags(args : RunnerArgs; arm, out_dir : string; var extra : array<string>; behind_arm : bool = false; card_plain : bool = false) {
+    if ((arm == "behind" || arm == "ultralong" || card_plain) && empty(args.llama_server) && empty(args.server_arg)) {
         extra |> push("--mtp=false")
     }
     if (arm == "behind" || behind_arm) {
@@ -579,22 +632,26 @@ def pass_flags(args : RunnerArgs; arm, out_dir : string; var extra : array<strin
     }
 }
 
-//! a start's files under `out_dir`: the side's name for the plain start, the arm or pass after it for another, and an
-//! arm's start of the behind pass under that pass's name
-def start_stem(out_dir, side, arm : string; behind_arm : bool) : string
-    => path_join(out_dir, arm == "off" ? side : (behind_arm ? "{side}.behind.{arm}" : "{side}.{arm}"))
+//! a start's files under `out_dir`: the side's name for the plain start, the arm or pass after it for another, an
+//! arm's start of the behind pass under that pass's name, and a card start under its cell (`card_stem`)
+def start_stem(out_dir, side, arm : string; behind_arm : bool; cell : CardCell = CardCell()) : string {
+    return path_join(out_dir, "{side}.{card_stem(cell, arm)}") if (cell.streams > 0)
+    return path_join(out_dir, arm == "off" ? side : (behind_arm ? "{side}.behind.{arm}" : "{side}.{arm}"))
+}
 
 //! One arm or pass of one model: its server up, the bench against it, the server down - or no start at all, and true, where
 //! `--only` leaves this start no row. The rows join `into`; false when the server did not serve or stop, or the bench
 //! refused a cell. `card` takes the server and command line. `behind_arm` is an arm's start of the behind pass: `s.server`
-//! is that pass's, with its slot folder, and the bench runs the arm behind the plain pass's bases.
-def run_arm(args : RunnerArgs; var config : BenchConfig; entry, arm, gguf, out_dir : string; s : Settings; var card : CardServer&; var into : RunOut; behind_arm : bool = false) : bool {
+//! is that pass's, with its slot folder, and the bench runs the arm behind the plain pass's bases. `cell` is a card start's:
+//! `s.server` is the cell's, `arm` its speculative arm or `off`, and the bench runs its shared-base rows.
+def run_arm(args : RunnerArgs; var config : BenchConfig; entry, arm, gguf, out_dir : string; s : Settings; var card : CardServer&; var into : RunOut; behind_arm : bool = false;
+            cell : CardCell = CardCell()) : bool {
     let port = args.port > 0 ? args.port : DEFAULT_PORT
     let named = drafter_of(s, arm)
-    let drafter = empty(named) ? "" : path_join(empty(args.models_dir) ? models_dir() : args.models_dir, named)
+    let drafter = empty(named) ? "" : path_join(run_models_dir(args), named)
     let drafting = arm != "off" && arm != "wide" && arm != "ultralong" && arm != "behind"
     var inscope extra <- arm_flags(config, arm, drafter, reference_side(args))
-    pass_flags(args, arm, out_dir, extra, behind_arm)
+    pass_flags(args, arm, out_dir, extra, behind_arm, cell.streams > 0 && arm == "off")
     if (drafting && empty(extra)) {
         print("model_bench_run: {entry} arm {arm} SKIPPED - the config's arm_flags name no flags for it on this server\n")
         return false
@@ -609,24 +666,26 @@ def run_arm(args : RunnerArgs; var config : BenchConfig; entry, arm, gguf, out_d
         return false
     }
     let side = reference_side(args) ? "{entry}.ref" : entry
-    let stem = start_stem(out_dir, side, arm, behind_arm)
+    let stem = start_stem(out_dir, side, arm, behind_arm, cell)
     let behind_tag = behind_arm || arm == "behind" ? "{side}.behind" : ""   // the plain pass's slot files serve every start of the pass
     let line = line_of(server.argv)
     card = CardServer(engine = server.engine, flavor = server.flavor, sha = server.sha, versioned = server.versioned,
         line = empty(card.line) ? line : "{card.line} ; {line}")
     print("model_bench_run: {entry} [{arm}]: {line}\n")
-    let long_plain = length(s.arms) > 1 && (arm == "behind" || (arm == "off" && (empty(args.only) || only_names(args.only, "long"))))
-    let main_run = arm != "off" || empty(args.only) || !empty(bench_kinds_of(args.only))
+    let carded = cell.streams > 0
+    let long_plain = (length(s.arms) > 1 && (carded ? cell.arms && arm == "off"
+        : (arm == "behind" || (arm == "off" && (empty(args.only) || only_names(args.only, "long"))))))
+    let main_run = carded || arm != "off" || empty(args.only) || !empty(bench_kinds_of(args.only))
     var inscope benches : array<array<string>>
     remove("{stem}.requests.jsonl")
     remove("{stem}.bench.json")
     if (main_run) {
-        benches |> emplace(bench_argv(args, entry, stem, arm, port, s.server.streams, false, s.server.ctx, behind_arm ? behind_tag : ""))
+        benches |> emplace(bench_argv(args, entry, stem, arm, port, s.server.streams, false, s.server.ctx, behind_arm ? behind_tag : "", cell))
     }
     if (long_plain) {
         remove("{stem}.long.bench.json")
         remove("{stem}.long.requests.jsonl")
-        benches |> emplace(bench_argv(args, entry, "{stem}.long", arm, port, s.server.streams, true, s.server.ctx, behind_tag))
+        benches |> emplace(bench_argv(args, entry, "{stem}.long", arm, port, s.server.streams, true, s.server.ctx, behind_tag, cell))
     }
     if (empty(benches)) {   // --only long at a model with one arm: no long-reply rows to read
         print("model_bench_run: {entry} [{arm}] SKIPPED - nothing of --only {args.only} runs at this start\n")
@@ -650,14 +709,48 @@ def run_arm(args : RunnerArgs; var config : BenchConfig; entry, arm, gguf, out_d
     return took && run.rc == 0 && run.stopped
 }
 
+//! false where the config names no such card, a corpus file is not under the models directory, or a start failed
+[arch(at = "../ARCHITECTURE_MEASUREMENT_SERVED_BASE.md#card-pass")]
+def run_card(args : RunnerArgs; var config : BenchConfig; entry, gguf, out_dir : string; s : Settings; var card : CardServer&; var into : RunOut) : bool {
+    if (!key_exists(config.cards, args.card)) {
+        print("model_bench_run: {entry} REFUSED - the config names no card '{args.card}'\n")
+        return false
+    }
+    for (file in card_corpus_files(args)) {
+        if (!fexist(file)) {
+            print("model_bench_run: {entry} REFUSED - the card pass's corpus file {file} is not there (fetch_models.das -- -o corpus/ --fetch)\n")
+            return false
+        }
+    }
+    var ok = true
+    var cells := unsafe(config.cards[args.card]).cells
+    for (cell in cells) {
+        var at := s
+        at.server.ctx = cell.ctx
+        at.server.streams = cell.streams
+        at.server.flags := cell.flags
+        for (arm in s.arms) {
+            continue if (arm != "off" && !(cell.arms && behind_arm_runs(args.only, arm, s.arms)))
+            ok = run_arm(args, config, entry, arm, gguf, out_dir, at, card, into, false, cell) && ok
+        }
+        delete at
+    }
+    delete cells
+    return ok
+}
+
+//! the model file or folder of `entry` under the run's models directory: `<entry>.gguf`, or the entry's own `file`
+def model_path(args : RunnerArgs; entry : string; s : Settings) : string
+    => path_join(run_models_dir(args), empty(s.file) ? "{entry}.gguf" : s.file)
+
 //! One model: the arms of its entry and the passes that `--only` and the flags start, then its card and page over their
 //! rows; `--report` writes the page alone. False when a start failed, or a run that times rows wrote no card
 [arch(at = "../ARCHITECTURE_MEASUREMENT_SERVED.md#model-bench-runner")]
 def run_model(args : RunnerArgs; var config : BenchConfig; entry : string; s : Settings; hardware : HardwareInfo) : bool {
-    let gguf = path_join(empty(args.models_dir) ? models_dir() : args.models_dir, "{entry}.gguf")
+    let gguf = model_path(args, entry, s)
     let out_dir = empty(args.out_dir) ? path_join(get_das_root(), "logs/model_bench") : args.out_dir
-    return write_report(out_dir, entry, s) if (args.report)
-    if (!fexist(gguf)) {
+    return write_report(out_dir, entry, config, s) if (args.report)
+    if (!stat(gguf).is_valid) {
         print("model_bench_run: {entry} SKIPPED - {gguf} is not there\n")
         return false
     }
@@ -667,7 +760,7 @@ def run_model(args : RunnerArgs; var config : BenchConfig; entry : string; s : S
     var ok = true
     let unknown = only_unknown(args.only, s.arms)
     if (!empty(unknown)) {
-        print("model_bench_run: {entry} REFUSED - --only names '{unknown}', which is no kind (pp, tg, width, eyeball), not long, not ultralong, not behind and no arm of the entry ({join(s.arms, ", ")})\n")
+        print("model_bench_run: {entry} REFUSED - --only names '{unknown}', which is no kind (pp, tg, width, eyeball), not long, not ultralong, not behind, not card and no arm of the entry ({join(s.arms, ", ")})\n")
         return false
     }
     for (arm in s.arms) {
@@ -696,6 +789,9 @@ def run_model(args : RunnerArgs; var config : BenchConfig; entry : string; s : S
         }
         delete whole
     }
+    if (!empty(args.card)) {
+        ok = run_card(args, config, entry, gguf, out_dir, s, card, all) && ok
+    }
     let stem = path_join(out_dir, reference_side(args) ? "{entry}.ref" : entry)
     let history = empty(args.history_dir) ? bench_history_root() : args.history_dir
     let carded = !empty(all.tests) && write_card("{stem}.card.json", gguf, empty(args.gpu) ? "vulkan" : args.gpu, args.note, history, card, hardware, all)
@@ -704,7 +800,7 @@ def run_model(args : RunnerArgs; var config : BenchConfig; entry : string; s : S
     print("model_bench_run: {entry}: {length(all.eyeball)} eyeball replies, {length(all.tests)} row(s) over {length(s.arms)} arm(s), {length(all.refused)} refused, {card_note}\n")
     delete all
     if (carded) {
-        write_report(out_dir, entry, s)
+        write_report(out_dir, entry, config, s)
     }
     return ok && (carded || eyes_alone)
 }

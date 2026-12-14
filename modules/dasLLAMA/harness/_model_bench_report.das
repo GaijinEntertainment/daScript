@@ -34,6 +34,7 @@ struct RowKey {
     arm : string
     behind : int   //! a behind row's base length (`pp4096+131072`, `tg128+4096+131072`, `restore131072`, `save131072`, `cold131072`); 0 for any other row
     slot : bool    //! a row of the behind pass's base itself: a slot route's, or its cold prefill
+    based : bool   //! a row of the shared-base pass (`cold1000000@16`, `pp4096+1000000@16`): the base is every stream's, and the name carries the streams even at one
 }
 
 enum private Section {
@@ -42,6 +43,7 @@ enum private Section {
     streams
     arms
     behind
+    based
     other
 }
 
@@ -70,7 +72,8 @@ def row_key(name : string) : RowKey {
         if (starts_with(rest, route)) {
             key.slot = true
             key.behind = count_of(slice(rest, length(route)))
-            key.known = key.behind > 0 && key.width == 1 && empty(key.arm)
+            key.based = at >= 0 && route == "cold"
+            key.known = key.behind > 0 && empty(key.arm) && (key.based ? key.width > 0 : at < 0)
             return key
         }
     }
@@ -83,6 +86,7 @@ def row_key(name : string) : RowKey {
         if (key.behind <= 0) {
             return key
         }
+        key.based = at >= 0
     }
     let lead = key.decode ? find(rest, "+") : -1
     if (lead >= 0) {
@@ -102,6 +106,7 @@ def row_key(name : string) : RowKey {
 def private section_of(key : RowKey) : Section {
     return Section.other if (!key.known)
     return Section.arms if (!empty(key.arm))
+    return Section.based if (key.based)
     return Section.behind if (key.behind > 0)
     return Section.streams if (key.width > 1)
     return key.decode ? Section.decode : Section.prefill
@@ -167,6 +172,10 @@ def private row_cells(row : PageRow; ours, theirs : ReportSide) : array<string> 
             both_sides_cell(seconds_text(a.done_ms), seconds_text(b.done_ms)), flags]
     } elif (row.section == Section.behind) {
         return <- [row.name, "{prompt}", both_sides_cell(cached_text(a), cached_text(b)), rates, times, both_sides_cell(seconds_text(a.ttft_ms), seconds_text(b.ttft_ms)), flags]
+    } elif (row.section == Section.based) {
+        return <- [row.name, "{row.key.width}", "{prompt}", both_sides_cell(cached_text(a), cached_text(b)), rates, times,
+            both_sides_cell(rate_text(a.stream_tok_s), rate_text(b.stream_tok_s)), both_sides_cell(seconds_text(a.done_ms), seconds_text(b.done_ms)),
+            both_sides_cell(quotes_text(a), quotes_text(b)), flags]
     } elif (row.section == Section.arms) {
         let plain = slice(row.name, 0, find(row.name, ":"))
         return <- [row.name, rates, times,
@@ -182,9 +191,13 @@ def private wave_rate(key : RowKey; row : TestRow) : double
 
 def private cached_text(row : TestRow) : string => row.cached_tokens > 0l ? "{row.cached_tokens}" : "-"
 
+def private quotes_text(row : TestRow) : string => row.quotes > 0 ? "{row.quotes_right} of {row.quotes}" : "-"
+
 def private section_title(section : Section) : string {
     if (section == Section.behind) {
         return "Behind a long context"
+    } elif (section == Section.based) {
+        return "Streams on one shared base"
     } elif (section == Section.prefill) {
         return "Prefill, one stream"
     } elif (section == Section.decode) {
@@ -200,6 +213,8 @@ def private section_title(section : Section) : string {
 def private section_headers(section : Section) : array<string> {
     if (section == Section.behind) {
         return <- ["row", "prompt tokens", "off the cache", "tok/s", "x", "first text, s", "flags"]
+    } elif (section == Section.based) {
+        return <- ["row", "streams", "prompt tokens", "off the cache", "tok/s, the streams summed", "x", "tok/s, one stream", "wave done, s", "sections quoted right", "flags"]
     } elif (section == Section.prefill) {
         return <- ["row", "prompt tokens", "tok/s", "x", "flags"]
     } elif (section == Section.decode) {
@@ -293,7 +308,7 @@ def model_report(entry : string; ours, theirs : ReportSide) : string {
     let text = build_string() $(writer) {
         writer |> write("# {entry}\n\n{sides_text(ours, theirs)}\n\n")
         writer |> write("Every rate cell reads `{a} / {b}`, in tokens a second; `x` is {a} over {b}, and `-` is a row that side did not run.\n\n")
-        for (section in [Section.prefill, Section.decode, Section.streams, Section.arms, Section.behind, Section.other]) {
+        for (section in [Section.prefill, Section.decode, Section.streams, Section.arms, Section.behind, Section.based, Section.other]) {
             writer |> write(section_text(section, rows, ours, theirs))
         }
         writer |> write(refused_text(ours, theirs))

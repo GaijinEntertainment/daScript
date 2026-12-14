@@ -15,6 +15,7 @@ require daslib/json_boost   // a slot route's body
 // process (`with_test_server`) or as a child (`_fake_chat_root.das`).
 
 let ROLE = "data: \{\"choices\":[\{\"index\":0,\"delta\":\{\"role\":\"assistant\"}}]}"
+let STOPPED = "data: \{\"choices\":[\{\"index\":0,\"delta\":\{},\"finish_reason\":\"stop\"}]}"
 let USAGE = "data: \{\"choices\":[],\"usage\":\{\"prompt_tokens\":100,\"completion_tokens\":3,\"total_tokens\":103,\"prompt_tokens_details\":\{\"cached_tokens\":40}},\"timings\":\{\"ttft_ms\":12.5,\"gen_ms\":20}}"
 
 let SEEN = "\{\"id\":\"c\",\"object\":\"chat.completion\",\"created\":0,\"model\":\"m\",\"choices\":[\{\"index\":0,\"message\":\{\"role\":\"assistant\",\"content\":\"cats\"},\"finish_reason\":\"length\"}],\"usage\":\{\"prompt_tokens\":300,\"completion_tokens\":1,\"total_tokens\":301}}"
@@ -87,11 +88,75 @@ def private fake_replayed_tokens(body : string) : int {
     return at < 0 || uncached ? 0 : at / 4
 }
 
+var private g_fake_openings : table<uint64>   //! the system openings this server's life has served, by their text's hash
+
+//! the prompt tokens a sized turn reads off the cache as a shared opening: the request's bytes ahead of its first user
+//! message, four a token, where an earlier turn of this life opened on the same system message - none under
+//! `fakecoldbase`, none where the request says `cache_prompt` false, none for a turn with no system message. The
+//! opening is the server's from this turn on
+def private fake_opening_tokens(body : string) : int {
+    let sys = max(find(body, "\"role\":\"system\""), find(body, "\"role\": \"system\""))
+    let user = max(find(body, "\"role\":\"user\""), find(body, "\"role\": \"user\""))
+    let uncached = find(body, "fakecoldbase") >= 0 || find(body, "\"cache_prompt\":false") >= 0 || find(body, "\"cache_prompt\": false") >= 0
+    return 0 if (sys < 0 || user < sys || uncached)
+    let key = hash(slice(body, sys, user))
+    let held = key_exists(g_fake_openings, key)
+    g_fake_openings |> insert(key)
+    return held ? user / 4 : 0
+}
+
+let FAKE_STOP_TOKENS = 20   //! the completion tokens of a reply `fakestop` ends by itself
+
+var private g_fake_early : table<uint64; int>   //! the replies this server's life has ended early, by the mode and what follows it in the model field
+
+//! whether the reply to the request `body` ends early under `mode`, a name the model field follows with one digit
+//! (`fakestop3`): the request is stream 0 of a based wave - its message opens on that label - and this server's life has
+//! ended fewer than that many of the mode's replies early. The count is kept by the model field from the mode's name on,
+//! so two runs told apart by a word after the digit each get their own
+def private fake_ends_early(body, mode : string) : bool {
+    let at = find(body, mode)
+    return false if (at < 0 || find(body, "Stream 0, reference id") < 0)
+    let most = to_int(slice(body, at + length(mode), at + length(mode) + 1))
+    let key = hash(slice(body, at, find(body, "\"", at)))
+    let ended = g_fake_early?[key] ?? 0
+    return false if (ended >= most)
+    g_fake_early |> insert(key, ended + 1)
+    return true
+}
+
+//! the request's `max_tokens`, in either client's JSON spacing; 0 where it names none
+def private fake_max_tokens(body : string) : int {
+    let at = find(body, "\"max_tokens\":")
+    return at < 0 ? 0 : to_int(strip(slice(body, at + 13, at + 25)))
+}
+
+//! the usage line of a reply under `fakecut` or `fakestop`: a reply `fakecut` cut after its first word counts that one
+//! token, one `fakestop` ended by itself `FAKE_STOP_TOKENS`, and a whole reply the request's `max_tokens`; any other
+//! request's line is `usage` as it stands
+def private fake_early_usage(usage, body : string; cut, stopped : bool) : string {
+    return usage if (find(body, "fakecut") < 0 && find(body, "fakestop") < 0)
+    let tokens = cut ? 1 : (stopped ? FAKE_STOP_TOKENS : fake_max_tokens(body))
+    return replace(usage, "\"completion_tokens\":3", "\"completion_tokens\":{tokens}")
+}
+
+//! the prompt tokens a sized turn counts: a quarter of the request's bytes - under `fakedensebase` with an eighth of the
+//! bytes ahead of its first user message on top, so a text counts half again as many tokens in a system message as the
+//! same text does in a user message
+def private fake_sized_tokens(body : string) : int {
+    let sys = max(find(body, "\"role\":\"system\""), find(body, "\"role\": \"system\""))
+    let user = max(find(body, "\"role\":\"user\""), find(body, "\"role\": \"user\""))
+    let dense = find(body, "fakedensebase") >= 0 && sys >= 0 && user > sys
+    return length(body) / 4 + (dense ? (user - sys) / 8 : 0)
+}
+
 //! a chat server that answers by the request's "model" field: `fail` every turn an error, `fakefailreps` every turn but
 //! an 8-token one, `fakefaileight` every 8-token turn, `fakefailkept` every turn that replays an assistant message, `notext`, `oneword`, `nousage`, `cached` (90 cached tokens), `fakenocache` (90 unless the request says
 //! `cache_prompt` false), `drafts`, `fakestall` (a pause ahead of the last word), `fakellama` (llama.cpp's timing names),
-//! `fakesized` (prompt tokens a quarter of the request's bytes); the model bench's eyeball asks get a working model's replies,
-//! but under `fakewrongeyes`, `fakefailreps` serves them, and `fakedrift` words every sky reply apart from the one before
+//! `fakesized` (prompt tokens a quarter of the request's bytes, a replayed turn or a system opening an earlier turn sent
+//! read off the cache), `fakedensebase` (a sized turn's system message counts half again as many tokens), `fakecut<n>` and
+//! `fakestop<n>` (the first n replies to stream 0 of a based wave end early - cut after one token, or ended by the model's
+//! own stop at `FAKE_STOP_TOKENS` - and every whole reply counts the request's `max_tokens`); the model bench's eyeball
+//! asks get a working model's replies, but under `fakewrongeyes`, `fakefailreps` serves them, and `fakedrift` words every sky reply apart from the one before
 class FakeChatServer : HvWebServer {
     def override onInit {
         POST("/slots/0") <| @(var req : HttpRequest?; var resp : HttpResponse?) : http_status {
@@ -117,7 +182,9 @@ class FakeChatServer : HvWebServer {
                 return
             }
             sse_event(server, writer, slice(ROLE, 6), "")
-            let oneword = find(body, "\"model\":\"oneword\"") >= 0
+            let cut = fake_ends_early(body, "fakecut")
+            let stopped = !cut && fake_ends_early(body, "fakestop")
+            let oneword = cut || find(body, "\"model\":\"oneword\"") >= 0
             if (find(body, "\"model\":\"notext\"") < 0) {
                 var inscope words <- eyeball_words(sees)
                 if (sees == 0 && find(body, "fakedrift") >= 0) {
@@ -129,8 +196,11 @@ class FakeChatServer : HvWebServer {
                     break if (oneword)
                 }
             }
+            if (stopped) {
+                sse_event(server, writer, slice(STOPPED, 6), "")
+            }
             if (find(body, "\"model\":\"nousage\"") < 0) {
-                var usage = oneword ? replace(USAGE, "\"completion_tokens\":3", "\"completion_tokens\":1") : USAGE
+                var usage = oneword && !cut ? replace(USAGE, "\"completion_tokens\":3", "\"completion_tokens\":1") : fake_early_usage(USAGE, body, cut, stopped)
                 if (find(body, "\"model\":\"cached\"") >= 0) {
                     usage = replace(usage, "\"cached_tokens\":40", "\"cached_tokens\":90")
                 }
@@ -138,7 +208,7 @@ class FakeChatServer : HvWebServer {
                     usage = replace(usage, "\"cached_tokens\":40", "\"cached_tokens\":90")
                 }
                 if (g_fake_sized || find(body, "fakesized") >= 0) {
-                    usage = replace(replace(usage, "\"prompt_tokens\":100", "\"prompt_tokens\":{length(body) / 4}"), "\"cached_tokens\":40", "\"cached_tokens\":{fake_replayed_tokens(body)}")
+                    usage = replace(replace(usage, "\"prompt_tokens\":100", "\"prompt_tokens\":{fake_sized_tokens(body)}"), "\"cached_tokens\":40", "\"cached_tokens\":{max(fake_replayed_tokens(body), fake_opening_tokens(body))}")
                 }
                 if (find(body, "fakellama") >= 0) {
                     usage = replace(usage, "\"ttft_ms\":12.5,\"gen_ms\":20", "\"prompt_ms\":12.5,\"predicted_ms\":20")
