@@ -103,22 +103,22 @@ jobs:
         path: vcpkg
         key: vcpkg-${{ matrix.architecture == 32 && 'x86' || 'x64' }}-windows-v2
 
-    - name: "Restore local vcpkg"
-      if: runner.os == 'Windows' && runner.environment == 'self-hosted'
-      run: bash ci/local_slot.sh restore vcpkg-${{ matrix.architecture == 32 && 'x86' || 'x64' }} vcpkg
-
     - name: "Install openssl windows"
       if: runner.os == 'Windows'
+      env:
+        # the self-hosted image carries vcpkg and its openssl
+        VCPKG_DIR: ${{ runner.environment == 'self-hosted' && 'C:/vcpkg' || 'vcpkg' }}
       run: |
         echo "/c/Strawberry/perl/bin" >> $GITHUB_PATH
-        if [ ! -x vcpkg/vcpkg.exe ] && [ ! -x vcpkg/vcpkg ]; then
-            git clone https://github.com/microsoft/vcpkg && ./vcpkg/bootstrap-vcpkg.sh
+        if [ ! -x "$VCPKG_DIR/vcpkg.exe" ] && [ ! -x "$VCPKG_DIR/vcpkg" ]; then
+            git clone https://github.com/microsoft/vcpkg "$VCPKG_DIR" && "$VCPKG_DIR/bootstrap-vcpkg.sh"
         fi
-        ./vcpkg/vcpkg install openssl:${{ matrix.architecture == 32 && 'x86' || 'x64' }}-windows --binarycaching
-        echo "VCPKG_ROOT=$(pwd)/vcpkg" >> $GITHUB_ENV
-        echo "CMAKE_TOOLCHAIN_FILE=$(pwd)/vcpkg/scripts/buildsystems/vcpkg.cmake" >> $GITHUB_ENV
+        "$VCPKG_DIR/vcpkg" install openssl:${{ matrix.architecture == 32 && 'x86' || 'x64' }}-windows --binarycaching
+        root=$(cd "$VCPKG_DIR" && pwd)
+        echo "VCPKG_ROOT=$root" >> $GITHUB_ENV
+        echo "CMAKE_TOOLCHAIN_FILE=$root/scripts/buildsystems/vcpkg.cmake" >> $GITHUB_ENV
         # Drop build intermediates so the saved cache holds only installed/ — ~1.2GiB -> ~0.1GiB.
-        rm -rf vcpkg/buildtrees vcpkg/downloads vcpkg/packages
+        rm -rf "$root/buildtrees" "$root/downloads" "$root/packages"
 
     # Master only, so the entry lands on refs/heads/master where every branch and
     # PR can read it. One writer per arch key: the Release cell of each Windows
@@ -130,10 +130,6 @@ jobs:
       with:
         path: vcpkg
         key: vcpkg-${{ matrix.architecture == 32 && 'x86' || 'x64' }}-windows-v2
-
-    - name: "Save local vcpkg"
-      if: runner.os == 'Windows' && runner.environment == 'self-hosted'
-      run: bash ci/local_slot.sh save vcpkg-${{ matrix.architecture == 32 && 'x86' || 'x64' }} vcpkg
 
     - name: "Install: Required Dev Packages"
       run: |
