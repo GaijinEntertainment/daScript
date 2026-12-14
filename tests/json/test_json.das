@@ -203,7 +203,7 @@ def test_floats_within_range_still_parse(t : T?) {
 [test(description = "a truncated exponent reports an invalid number while true overflow reports out of range")]
 def test_number_error_messages_distinguish_invalid_from_range(t : T?) {
     t |> run("truncated exponents are invalid, not out of range") @(t : T?) {
-        for (text in ["1e", "1e+", "1.5e-", "[1e]"]) {
+        for (text in ["1e", "1e+", "1.5e-", "[1e]", "1eE2", "[1eE2]", "1eu308", "1.5ex"]) {
             expect_number_error_matching(t, text, "is invalid")
         }
     }
