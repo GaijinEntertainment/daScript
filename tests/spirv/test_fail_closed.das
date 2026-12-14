@@ -174,6 +174,7 @@ def test_fail_closed_rejections(t : T?) {   // nolint:STYLE038 — flat one-chec
         // cooperative matrices are subgroup-scoped -> compute-only; a coopmat
         // op in a fragment shader is rejected
         check_rejects(t, "_fc_coopmat_stage", "coopmatLoad is only valid in a compute shader")
+        check_rejects(t, "_fc_coopmat_index64", "coopmatLoad: the index must be int or uint")
         check_rejects(t, "_fc_coopmat_elem_stage", "coopmatElem is only valid in a compute shader")
         check_rejects(t, "_fc_coopmat_elem_arity", "coopmatElem expects (mat, e)")
         check_rejects(t, "_fc_coopmat_elem_type",

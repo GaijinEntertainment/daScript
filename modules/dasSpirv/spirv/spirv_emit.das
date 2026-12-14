@@ -5308,6 +5308,11 @@ class SpirvEmit : AstVisitor {
                 errs |> push("{origin_name} expects ({origin_name == "coopmatLoad" ? "dst, src" : "mat, dst"}, idx, stride, layout)")
                 return expr
             }
+            let idx_bt = expr.arguments[2]._type.baseType
+            if (idx_bt == Type.tInt64 || idx_bt == Type.tUInt64) {
+                errs |> push("{origin_name}: the index must be int or uint, not {idx_bt}")
+                return expr
+            }
             let idx = value_of(expr.arguments[2])
             let stride_id = value_of(expr.arguments[3])
             let lay = const_uint_value(expr.arguments[4])

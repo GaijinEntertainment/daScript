@@ -212,6 +212,20 @@ def private register_helper(var ctx : CudaCtx; key, text : string) {
     }
 }
 
+//! ahead of every unranked helper: a type the others name
+let private HELPER_RANK_TYPE = "0."
+
+let private WIDE_INT_PRELUDE = "typedef long long int64;\ntypedef unsigned long long uint64;"
+
+//! the CUDA spelling of a scalar or vector type; a 64-bit integer brings its typedefs into the prelude
+def private type_name(var ctx : CudaCtx; t : TypeDecl?) : string {
+    if (t != null && cuda_is_wide_int(t.baseType)) {
+        register_helper(ctx, "{HELPER_RANK_TYPE}wide_int", WIDE_INT_PRELUDE)
+        census_kind(ctx, "prelude.wide_int")
+    }
+    return cuda_type_name(t)
+}
+
 //! the one dynamic shared block every shared declaration is carved from, 16-aligned; the kernel's
 //! `_smem` companion is the carve's end and the launch passes it
 let private SMEM_PRELUDE = "extern __shared__ __align__(16) char __das_smem[];"
@@ -245,6 +259,10 @@ def private elem_struct(var ctx : CudaCtx; st : StructurePtr; at : LineInfo) : s
         return ""
     }
     let sname = safe_name(string(st.name))
+    if (key_exists(ctx.arg_structs, sname)) {
+        census_kind(ctx, "decl.elem_struct.kargs")
+        return sname
+    }
     if (key_exists(ctx.elem_structs, sname)) {
         return empty(ctx.elem_structs[sname].decl) ? "" : sname
     }
@@ -275,6 +293,11 @@ def private elem_struct(var ctx : CudaCtx; st : StructurePtr; at : LineInfo) : s
         var falign = 0
         var fsize = 0
         if (et.baseType == Type.tStructure) {
+            if (et.structType != null && key_exists(ctx.arg_structs, safe_name(string(et.structType.name)))) {
+                shader_error(ctx, at, "struct `{st.name}` field `{f.name}` is the @kargs struct `{et.structType.name}` - its declaration is aligned to 8 bytes, where a field takes its packed size; give the field a struct of its own")
+                bad = true
+                continue
+            }
             tn = elem_struct(ctx, et.structType, at)
             if (empty(tn)) {
                 bad = true
@@ -283,19 +306,19 @@ def private elem_struct(var ctx : CudaCtx; st : StructurePtr; at : LineInfo) : s
             falign = ctx.elem_structs[tn].align
             fsize = ctx.elem_structs[tn].size
         } else {
-            tn = et.baseType == Type.tBool ? "" : shader_type_name(et)
+            tn = et.baseType == Type.tBool ? "" : type_name(ctx, et)
             if (empty(tn)) {
-                shader_error(ctx, at, "struct `{st.name}` field `{f.name}` type {describe(et)} has no CUDA form (int/uint/float scalars, the 16/8-bit lattice, their 2/4 vectors, fixed arrays and structs of those)")
+                shader_error(ctx, at, "struct `{st.name}` field `{f.name}` type {describe(et)} has no CUDA form (int/uint/float scalars, int64/uint64, the 16/8-bit lattice, their 2/4 vectors, fixed arrays and structs of those)")
                 bad = true
                 continue
             }
-            let lanes = component_count(et.baseType)
+            let lanes = cuda_lane_count(et.baseType)
             if (lanes == 3) {
                 shader_error(ctx, at, "struct `{st.name}` field `{f.name}` is a 3-lane vector - std430 aligns it to 4 lanes and CUDA to 1, so the two homes read different bytes; spell it as 4 lanes or as scalars")
                 bad = true
                 continue
             }
-            fsize = (scalar_width(et.baseType) / 8) * lanes
+            fsize = int(cuda_elem_bytes(et))
             falign = fsize
             if (cuda_is_half_family(et)) {
                 need_half(ctx, et)
@@ -361,7 +384,7 @@ def private type_spell(var ctx : CudaCtx; t : TypeDecl?; at : LineInfo) : string
         }
         return elem_struct(ctx, t.structType, at)
     }
-    return shader_type_name(t)
+    return type_name(ctx, t)
 }
 
 //! a binding two members view through their own element types: a write through any view marks the whole group
@@ -422,7 +445,7 @@ def private scan_members(var ctx : CudaCtx; fn : FunctionPtr) {
                 if (reject_cpu_only_width(ctx, fld.at, fld._type.firstType)) {
                     continue
                 }
-                wgElem = shader_type_name(fld._type.firstType)
+                wgElem = type_name(ctx, fld._type.firstType)
                 wgElemBytes = cuda_elem_bytes(fld._type.firstType)
                 wgIsArray = true
                 wgLen = fld._type.fixedDim
@@ -430,7 +453,7 @@ def private scan_members(var ctx : CudaCtx; fn : FunctionPtr) {
                 if (reject_cpu_only_width(ctx, fld.at, fld._type)) {
                     continue
                 }
-                wgElem = shader_type_name(fld._type)
+                wgElem = type_name(ctx, fld._type)
                 wgElemBytes = cuda_elem_bytes(fld._type)
             }
             if (empty(wgElem) || wgLen == 0) {
@@ -471,10 +494,15 @@ def private scan_members(var ctx : CudaCtx; fn : FunctionPtr) {
         if (reject_cpu_only_width(ctx, fld.at, fld._type.firstType)) {
             continue
         }
-        let elem = type_spell(ctx, fld._type.firstType, fld.at)
+        let ft = fld._type.firstType
+        if (ft != null && ft.baseType == Type.tStructure && ft.structType != null && key_exists(ctx.arg_structs, safe_name(string(ft.structType.name)))) {
+            shader_error(ctx, fld.at, "@ssbo member `{fld.name}` element type is the @kargs struct `{ft.structType.name}` - its declaration is aligned to 8 bytes, where a buffer element takes its packed size; give the buffer a struct of its own")
+            continue
+        }
+        let elem = type_spell(ctx, ft, fld.at)
         if (empty(elem)) {
             if (fld._type.firstType == null || fld._type.firstType.baseType != Type.tStructure) {
-                shader_error(ctx, fld.at, "@ssbo member `{fld.name}` element type {describe(fld._type.firstType)} has no CUDA form (int/uint/float scalars, the 16/8-bit lattice, their 2/3/4 vectors, structs of those)")
+                shader_error(ctx, fld.at, "@ssbo member `{fld.name}` element type {describe(fld._type.firstType)} has no CUDA form (int/uint/float scalars, int64/uint64, the 16/8-bit lattice, their 2/3/4 vectors, structs of those)")
             }
             continue
         }
@@ -2991,6 +3019,14 @@ def private emit_value(var ctx : CudaCtx; e : Expression?) : string {
     } elif (e is ExprConstUInt) {
         census_kind(ctx, "const.uint")
         return uint_literal((e as ExprConstUInt).value)
+    } elif (e is ExprConstInt64) {
+        let v = (e as ExprConstInt64).value
+        let lowest = v == -9223372036854775807l - 1l   // its magnitude is past a signed literal's range
+        census_kind(ctx, lowest ? "const.int64.min" : "const.int64")
+        return lowest ? "(-9223372036854775807ll - 1ll)" : "{v}ll"
+    } elif (e is ExprConstUInt64) {
+        census_kind(ctx, "const.uint64")
+        return "{(e as ExprConstUInt64).value}ull"
     } elif (e is ExprConstUInt8) {
         census_kind(ctx, "const.uint8")
         return "((unsigned char){int((e as ExprConstUInt8).value)})"
@@ -3173,7 +3209,7 @@ def private emit_value(var ctx : CudaCtx; e : Expression?) : string {
         }
         let cmp = cmp_census_name(op)
         if (!empty(cmp)) {
-            let lcls = census_class(op2.left._type)
+            let lcls = cuda_census_class(op2.left._type)
             let l = emit_value(ctx, op2.left)
             let r = emit_value(ctx, op2.right)
             if (is_vec_class(lcls)) {
@@ -3206,7 +3242,7 @@ def private emit_value(var ctx : CudaCtx; e : Expression?) : string {
             shader_error(ctx, op2.at, "operator `{op}` is not in the supported CUDA set")
             return "/*op {op}*/"
         }
-        let cls = census_class(op2._type)
+        let cls = cuda_census_class(op2._type)
         if (cls == "?") {
             shader_error(ctx, op2.at, "operator `{op}` result type {describe(op2._type)} has no CUDA form")
             return "/*op {op}*/"
@@ -3236,7 +3272,7 @@ def private emit_value(var ctx : CudaCtx; e : Expression?) : string {
         }
         let sub = emit_value(ctx, op1.subexpr)
         if (op == "-") {
-            let cls = census_class(op1._type)
+            let cls = cuda_census_class(op1._type)
             if (is_vec_class(cls)) {
                 need_vec_ops(ctx, op1._type)
             } elif (cls == "f16") {
@@ -3248,7 +3284,7 @@ def private emit_value(var ctx : CudaCtx; e : Expression?) : string {
             census_kind(ctx, "op.lnot")
             return "(!{sub})"
         } elif (op == "~") {
-            let cls = census_class(op1._type)
+            let cls = cuda_census_class(op1._type)
             if (is_vec_class(cls)) {
                 need_vec_ops(ctx, op1._type)
             }
@@ -3326,7 +3362,7 @@ def private math_call(var ctx : CudaCtx; ec : ExprCall?; cname : string; arity :
         return "/*call {cname}*/"
     }
     let at = ec.arguments[0]._type
-    let acls = census_class(at)
+    let acls = cuda_census_class(at)
     let isF = acls |> starts_with("f")
     let isI = acls |> starts_with("i")
     let isU = acls |> starts_with("u")
@@ -3338,7 +3374,10 @@ def private math_call(var ctx : CudaCtx; ec : ExprCall?; cname : string; arity :
     } elif (cname == "mad") {
         fn = isF ? "fmaf" : ""
     } elif (cname == "clamp") {
-        fn = (isF || isI || isU) ? need_clamp(ctx, shader_scalar_name(at)) : ""
+        fn = (isF || isI || isU) ? need_clamp(ctx, is_vec_class(acls) ? shader_scalar_name(at) : type_name(ctx, at)) : ""
+    }
+    if (!empty(fn) && cname != "clamp" && cuda_is_wide_int(at.baseType)) {
+        fn = "{isU ? "ull" : "ll"}{fn}"
     }
     if (empty(fn)) {
         shader_error(ctx, ec.at, "{cname} lowers for {arity == 1 && cname != "abs" ? "float" : "numeric"} classes only - argument is {acls}")
@@ -3364,7 +3403,7 @@ def private atomic_call(var ctx : CudaCtx; ec : ExprCall?; cname : string) : str
         shader_error(ctx, ec.at, "{cname} takes exactly {want} arguments")
         return "/*call {cname}*/"
     }
-    let acls = census_class(ec.arguments[0]._type)
+    let acls = cuda_census_class(ec.arguments[0]._type)
     if (!(acls == "i32" || acls == "u32" || (acls == "f32" && (cname == "atomicAdd" || cname == "atomicExchange")))) {
         shader_error(ctx, ec.at, "{cname} lowers on int/uint memory (atomicAdd and atomicExchange on float too) - the operand is {acls}")
         return "/*call {cname}*/"
@@ -3811,12 +3850,12 @@ def private emit_call_value(var ctx : CudaCtx; ec : ExprCall?) : string {
     if (ec._type != null && reject_cpu_only_width(ctx, ec.at, ec._type)) {
         return "/*call {cname}*/"
     }
-    let result_type_spelling = ec._type != null ? das_type_spelling(ec._type.baseType) : ""
+    let result_type_spelling = ec._type != null ? cuda_type_spelling(ec._type.baseType) : ""
     if (!empty(result_type_spelling) && na >= 1
             && (cname == result_type_spelling || (cname == "half" && result_type_spelling == "float16"))) {
-        let dstT = shader_type_name(ec._type)
-        let lanes = component_count(ec._type.baseType)
-        let dst = census_class(ec._type)
+        let dstT = type_name(ctx, ec._type)
+        let lanes = cuda_lane_count(ec._type.baseType)
+        let dst = cuda_census_class(ec._type)
         if (cuda_is_half_family(ec._type)) {
             need_half(ctx, ec._type)
         }
@@ -3825,7 +3864,7 @@ def private emit_call_value(var ctx : CudaCtx; ec : ExprCall?) : string {
                 shader_error(ctx, ec.at, "{cname} takes exactly one argument")
                 return "/*call {cname}*/"
             }
-            let src = census_class(ec.arguments[0]._type)
+            let src = cuda_census_class(ec.arguments[0]._type)
             if (ec.arguments[0]._type != null && cuda_is_half_family(ec.arguments[0]._type)) {
                 need_half(ctx, ec.arguments[0]._type)
             }
@@ -3975,7 +4014,7 @@ def private hoist_const_table(var ctx : CudaCtx; v : VariablePtr) {
     if (reject_cpu_only_width(ctx, v.at, et)) {
         return
     }
-    let ename = shader_type_name(et)
+    let ename = type_name(ctx, et)
     if (empty(ename)) {
         shader_error(ctx, v.at, "local array `{v.name}` element type {describe(et)} has no CUDA form")
         return
@@ -3996,8 +4035,8 @@ def private hoist_const_table(var ctx : CudaCtx; v : VariablePtr) {
     var vals : array<string>
     vals |> reserve(n)
     for (el in mk.values) {
-        if (!(el is ExprConstInt || el is ExprConstUInt || el is ExprConstFloat || el is ExprConstInt8 || el is ExprConstUInt8 ||
-                el is ExprConstInt16 || el is ExprConstUInt16)) {
+        if (!(el is ExprConstInt || el is ExprConstUInt || el is ExprConstInt64 || el is ExprConstUInt64 || el is ExprConstFloat ||
+                el is ExprConstInt8 || el is ExprConstUInt8 || el is ExprConstInt16 || el is ExprConstUInt16)) {
             shader_error(ctx, v.at, "fixed-array local `{v.name}` hoists to a __constant__ table - every element must be an integer or float scalar literal")
             return
         }
@@ -4215,7 +4254,7 @@ def private emit_stmt_inner(var ctx : CudaCtx; e : Expression?; indent : string;
         }
         let l = emit_store_target(ctx, op2.left)
         let r = emit_value(ctx, op2.right)
-        let cls = census_class(op2.left._type)
+        let cls = cuda_census_class(op2.left._type)
         census_kind(ctx, "op.{op2_census_name(base)}_assign.{cls}")
         if (is_vec_class(cls)) {
             need_vec_ops(ctx, op2.left._type)
@@ -4524,7 +4563,7 @@ def private emit_one_ufn(var ctx : CudaCtx; idx : int) {
     var ret = "void"
     if (fn.result != null && fn.result.baseType != Type.tVoid) {
         if (!reject_cpu_only_width(ctx, fn.at, fn.result)) {
-            ret = shader_type_name(fn.result)
+            ret = type_name(ctx, fn.result)
             if (empty(ret)) {
                 shader_error(ctx, fn.at, "return type of `{ctx.user_fns[idx].name}` has no CUDA form")
                 ret = "void"

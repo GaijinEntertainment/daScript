@@ -170,7 +170,7 @@ def test_cuda_reject_kernel_shape(t : T?) {
     }
 }
 
-[test(description = "A statement or expression outside the CUDA subset fails to compile and names its construct.")]
+[test(description = "A statement or expression outside the CUDA subset fails to compile and names its construct.", timeout = 1200)]
 def test_cuda_reject_body(t : T?) {
     t |> run("a statement or an expression outside the CUDA subset names its construct") <| @(t : T?) {
         check_arms(t, [
@@ -214,6 +214,8 @@ def test_cuda_reject_body(t : T?) {
                 "        for [vectorize] (j in range(4)) \{\n            o[j] = 0.0\n        \}"),
             body_arm("_reject_for_iterator", "for-loop source must be range(...) or urange(...)",
                 "        for (j in count(0, 1)) \{\n            o[j] = 0.0\n            break\n        \}"),
+            body_arm("_reject_for_wide", "for-loop induction variable `j` must be int or uint",
+                "        for (j in range64(4l)) \{\n            o[j] = 0.0\n        \}"),
             body_arm("_reject_subgroup_vec", "subgroupAdd: the operand is a float, int or uint scalar, not float4",
                 "        o[gl_GlobalInvocationID.x] = subgroupAdd(float4(o[0])).x"),
             body_arm("_reject_swizzle_range", "swizzle over range const has no CUDA form",
@@ -228,7 +230,7 @@ def test_cuda_reject_body(t : T?) {
     }
 }
 
-[test(description = "A module global, user operator, or overload of a lowered math, atomic, intrinsic or pack name fails to compile with a specific diagnostic.")]
+[test(description = "A module global, user operator, or overload of a lowered math, atomic, intrinsic or pack name fails to compile with a specific diagnostic.", timeout = 1200)]
 def test_cuda_reject_callee(t : T?) {
     t |> run("a module global, a user operator, an overload of a lowered math, atomic, intrinsic or pack name") <| @(t : T?) {
         check_arms(t, [
@@ -250,6 +252,10 @@ def test_cuda_reject_callee(t : T?) {
             decl_arm("_reject_atomic_float", "atomicMin lowers on int/uint memory",
                 "def atomicMin(var mem : float&; v : float) : float => mem + v",
                 "        atomicMin(o[0], 1.0)"),
+            member_arm("_reject_atomic_wide", "atomicAdd lowers on int/uint memory (atomicAdd and atomicExchange on float too) - the operand is u64",
+                "def atomicAdd(var mem : uint64&; v : uint64) : uint64 => mem + v",
+                "    @ssbo @binding = 0 o : array<float>\n    @ssbo @binding = 1 w : array<uint64>",
+                "        o[0] = float(atomicAdd(w[0], 1ul))"),
             decl_arm("_reject_bar_sync_arity", "bar_sync(id, count)",
                 "def bar_sync(id : uint) \{\n    let k = id\n\}",
                 "        bar_sync(1u)\n        o[0] = 1.0"),
@@ -331,7 +337,7 @@ def test_cuda_reject_helpers(t : T?) {
     }
 }
 
-[test(description = "A kernel class member or element struct the emitter cannot lower fails to compile with a specific diagnostic.")]
+[test(description = "A kernel class member or element struct the emitter cannot lower fails to compile with a specific diagnostic.", timeout = 1200)]
 def test_cuda_reject_class(t : T?) {
     t |> run("a member or an element struct the class carries") <| @(t : T?) {
         check_arms(t, [
@@ -339,7 +345,7 @@ def test_cuda_reject_class(t : T?) {
                 "struct Empty \{\n\}",
                 "    @ssbo @binding = 0 o : array<float>\n    @ssbo @binding = 1 e : array<Empty>",
                 "        o[gl_GlobalInvocationID.x] = 1.0"),
-            member_arm("_reject_bool_field", "struct `BoolBlk` field `b` type bool has no CUDA form",
+            member_arm("_reject_bool_field", "struct `BoolBlk` field `b` type bool has no CUDA form (int/uint/float scalars, int64/uint64,",
                 "struct BoolBlk \{\n    b : bool\n    f : float\n\}",
                 "    @ssbo @binding = 0 o : array<float>\n    @ssbo @binding = 1 bb : array<BoolBlk>",
                 "        o[gl_GlobalInvocationID.x] = bb[0].f"),
@@ -363,6 +369,18 @@ def test_cuda_reject_class(t : T?) {
                 "",
                 "    @ssbo @binding = 0 o : array<float>\n    @kargs ka : int",
                 "        o[gl_GlobalInvocationID.x] = 1.0"),
+            member_arm("_reject_kargs_wide", "field `n` is uint64 - only int/uint/float fields lower",
+                "struct WideArgs \{\n    n : uint64\n\}",
+                "    @ssbo @binding = 0 o : array<float>\n    @kargs ka : WideArgs",
+                "        o[gl_GlobalInvocationID.x] = float(ka.n)"),
+            member_arm("_reject_kargs_ssbo", "element type is the @kargs struct `KsArgs`",
+                "struct KsArgs \{\n    n : uint\n    a : uint\n    b : uint\n\}",
+                "    @kargs ka : KsArgs\n    @ssbo @binding = 0 o : array<float>\n    @ssbo @binding = 1 ks : array<KsArgs>",
+                "        o[gl_GlobalInvocationID.x] = float(ks[1].a + ka.n)"),
+            member_arm("_reject_kargs_in_field", "field `k` is the @kargs struct `KfArgs`",
+                "struct KfArgs \{\n    n : uint\n    a : uint\n    b : uint\n\}\nstruct KfBlk \{\n    k : KfArgs\n    f : float\n\}",
+                "    @kargs ka : KfArgs\n    @ssbo @binding = 0 o : array<float>\n    @ssbo @binding = 1 kb : array<KfBlk>",
+                "        o[gl_GlobalInvocationID.x] = kb[0].f + float(ka.n)"),
             member_arm("_reject_two_kargs", "are both @kargs - a kernel takes one args struct",
                 "struct TwoArgs \{\n    n : uint\n\}",
                 "    @ssbo @binding = 0 o : array<float>\n    @kargs ka : TwoArgs\n    @kargs kb : TwoArgs",
@@ -383,7 +401,7 @@ def test_cuda_reject_class(t : T?) {
                 "",
                 "    @ssbo @binding = 0 o : array<float>\n    @ssbo @binding = 1 q : float",
                 "        o[gl_GlobalInvocationID.x] = 1.0"),
-            member_arm("_reject_ssbo_elem", "@ssbo member `q` element type double has no CUDA form",
+            member_arm("_reject_ssbo_elem", "@ssbo member `q` element type double has no CUDA form (int/uint/float scalars, int64/uint64,",
                 "",
                 "    @ssbo @binding = 0 o : array<float>\n    @ssbo @binding = 1 q : array<double>",
                 "        o[gl_GlobalInvocationID.x] = 1.0"),

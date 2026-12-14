@@ -58,8 +58,10 @@ A `[cuda_kernel]` class method lowers to one self-contained CUDA C++ text:
   and the members it touches (transitively through its callees) as hidden trailing parameters:
   a buffer as its pointer, the args struct by const reference, a shared array as its pointer;
   a free function takes the builtins. `array<T>` parameters lower to `T*`, `T[N]` to a pointer
-  into shared memory, `T?` to a pointer, a non-const `&` to a reference. A plain class member is
-  rejected: a function cannot see it.
+  into shared memory, `T?` to a pointer, a non-const `&` to a reference. A struct parameter is a
+  const reference, and one of the `@kargs` struct's type reads the kernel's one declaration of
+  that struct (census kind `decl.elem_struct.kargs`). A plain class member is rejected: a function
+  cannot see it.
 - **The prelude is generated on demand and emitted key-sorted.** `typedef`s for `uint`, `ushort`,
   `uchar` always; per vector type the lane-wise operators CUDA's own types lack (vector-vector,
   vector-scalar, scalar-vector, compound, unary minus, the scalar-bool `==` / `!=` helpers);
@@ -67,6 +69,18 @@ A `[cuda_kernel]` class method lowers to one self-contained CUDA C++ text:
   `half2/3/4` over it; splat, convert, multi-lane swizzle, lane-wise math, saturating-narrow and
   clamp helpers per type; the warp reductions (`__das_warp_add_T`, a xor-shuffle butterfly over
   32 lanes) and the clustered add; `usdot4`. A text names only what its kernel uses.
+- **The 64-bit integer scalars are `int64` and `uint64` over `long long`.** The prelude types the
+  two where a kernel names one (`type_name` in `cuda/cuda_emit.das` adds them, spelled by
+  `cuda_type_name` in `cuda/cuda_types.das`; census kind
+  `prelude.wide_int`); NVRTC's `long` is 4 bytes on Windows, so `long long` is the spelling that
+  is 8 on every host. They lower as buffer elements, struct fields, `@workgroup` memory, locals,
+  constant tables, a function's parameters and result, literals (`ll` and `ull`, the lowest
+  `int64` as `(-9223372036854775807ll - 1ll)`), the casts across the 32-bit line, the integer
+  operators, `clamp`, and `min` / `max` / `abs` under their 64-bit names (`llmin`, `ullmin`,
+  `llmax`, `ullmax`, `llabs`), where the plain names pick a width by overload. A buffer takes an
+  index of either width, and a 64-bit one reaches an element past 2^32 of them. The `@kargs`
+  struct, a `for` loop's induction variable, the atomics, the subgroup ops, the packs and the
+  bitcasts stay 32-bit and refuse a 64-bit operand by name.
 - **The lowering table.** `barrier()` and `memoryBarrierShared()` are `__syncthreads()`,
   `memoryBarrierBuffer()` is `__threadfence()`; `subgroupShuffle` / `Broadcast` /
   `BroadcastFirst` are `__shfl_sync`, `subgroupShuffleXor` is `__shfl_xor_sync`,

@@ -152,6 +152,156 @@ class FArith {
     }
 }
 
+struct WideArgs {
+    nelem : uint
+    base_hi : uint   //! the high word of the base the kernel's 64-bit index starts at
+    base_lo : uint
+}
+
+struct WideRec {
+    key : uint64
+    delta : int64
+}
+
+let WIDE_MASK = 0x00ffffff00fffffful
+
+def wide_mix(x : uint64; s : int64) : uint64 => (x ^ (x >> 29ul)) * 0x9e3779b97f4a7c15ul + uint64(s)
+
+//! the args struct handed to a function: the kernel's own declaration serves the parameter
+def wide_at(ka : WideArgs; i : uint) : uint64 => ((uint64(ka.base_hi) << 32ul) | uint64(ka.base_lo)) + uint64(i)
+
+//! the 64-bit integer scalars: buffer elements, a struct's fields, a shared array, a constant table, locals, literals, a
+//! function's parameters and result, the casts across the 32-bit line, the integer operators and a buffer's 64-bit index
+class WideInt {
+    @ssbo @binding = 0 a : array<uint>
+    @ssbo @binding = 1 m : array<uint64>
+    @ssbo @binding = 2 d : array<int64>
+    @ssbo @binding = 3 o : array<uint64>
+    @ssbo @binding = 4 recs : array<WideRec>
+    @ssbo @binding = 5 f : array<float>
+    @kargs ka : WideArgs
+    @workgroup sh : uint64[64]
+
+    [cuda_kernel(name="wide_cuda", local_size_x = 64), marker(no_coverage)]
+    def wide {
+        let i = gl_GlobalInvocationID.x
+        return if (i >= ka.nelem)
+        let tab = fixed_array<uint64>(1ul, 0x100000000ul, 0xfffffffffffffffful, 3ul)
+        let x = uint64(a[i]) * m[i & 3u] + tab[i & 3u]
+        var y = wide_mix(x, int64(int(a[i])) - 5000000000l)
+        y ^= (y << 7ul) | (y >> 57ul)
+        y += x / (m[1] | 1ul) + x % 1000003ul
+        y -= ~x & WIDE_MASK
+        sh[gl_LocalInvocationID.x] = y ^ x
+        barrier()
+        let peer = sh[gl_LocalInvocationID.x] + 1ul
+        var s = int64(int(a[i])) * 3000000000l - int64(peer >> 40ul)
+        s = -s
+        s = clamp(s, -9223372036854775807l - 1l, 4000000000000l)
+        let lo = min(x, peer)
+        let hi = max(x, peer)
+        let at = wide_at(ka, i)
+        o[at] = y + (hi - lo)
+        d[int64(i)] = abs(s) + (x > peer ? 1l : 0l) + (s != 0l && lo <= hi ? int64(i) : 0l)
+        recs[i].key = lo
+        recs[i].delta = s
+        f[i] = float(s >> 20l) + float(y >> 44ul) + float(uint(y) & 255u) + float(int(s) & 255)
+    }
+}
+
+struct WideOpsArgs {
+    nelem : uint
+}
+
+//! the 64-bit integer forms `WideInt` leaves: the signed divide, remainder, shifts, bit operators and ordered compares, the
+//! signed min and max, the unsigned clamp and compares, every compound assignment, and the casts from a float, from the
+//! narrow integers and back across the 32-bit line
+class WideOps {
+    @ssbo @binding = 0 a : array<uint>
+    @ssbo @binding = 1 fin : array<float>
+    @ssbo @binding = 2 b8 : array<uint8>
+    @ssbo @binding = 3 so : array<int64>
+    @ssbo @binding = 4 uo : array<uint64>
+    @ssbo @binding = 5 no : array<uint>
+    @kargs ka : WideOpsArgs
+
+    [cuda_kernel(name="wide_ops_cuda", local_size_x = 64), marker(no_coverage)]
+    def wide_ops {
+        let i = gl_GlobalInvocationID.x
+        return if (i >= ka.nelem)
+        let s = int64(int(a[i])) * 1000003l + 77l
+        let q = int64(i) + 3l
+        var r = s / q + s % q
+        r = (r & 17592186044415l) | (s ^ q)
+        r = ~(r << 3l)
+        let lo = min(s, r)
+        let hi = max(s, r)
+        var flags = 0l
+        flags += s == r ? 1l : 0l
+        flags += s < r ? 2l : 0l
+        flags += s <= r ? 4l : 0l
+        flags += s > r ? 8l : 0l
+        flags += s >= r ? 16l : 0l
+        var acc = hi
+        acc -= lo
+        acc *= 3l
+        acc /= q
+        acc %= 1000003l
+        acc &= 16777215l
+        acc |= 256l
+        acc ^= flags
+        acc <<= 2l
+        acc >>= 1l
+        so[i] = acc + flags + int64(fin[i]) + int64(b8[i & 7u])
+        let u = uint64(int(a[i] & 0x7fffffffu))
+        let v = uint64(a[i]) * 0x9e3779b97f4a7c15ul
+        var ub = clamp(v, 1000ul, 0xffffffffff000000ul)
+        var uf = 0ul
+        uf += u == v ? 1ul : 0ul
+        uf += u != v ? 2ul : 0ul
+        uf += u < v ? 4ul : 0ul
+        uf += u >= v ? 8ul : 0ul
+        ub *= 3ul
+        ub /= 7ul
+        ub %= 0x100000001ul
+        ub &= 0xffffffffff00ul
+        ub |= uf
+        ub <<= 3ul
+        ub >>= 1ul
+        uo[i] = ub + uint64(abs(fin[i])) + uint64(b8[i & 7u])
+        no[i] = uint(s) ^ uint(uint8(v)) ^ uint(uint8(s))
+    }
+}
+
+struct FarArgs {
+    nelem : uint
+    base_hi : uint   //! the high word of the first byte the kernel reaches
+    base_lo : uint
+    store : uint     //! 1: the pattern into the bytes from the base; 0: those bytes back, and the bytes a 32-bit index reaches
+}
+
+//! a buffer past 4 GiB under a 64-bit index: the bytes from a base no 32-bit index holds, beside the bytes the same
+//! index reaches once it is narrowed to 32 bits
+class FarIndex {
+    @ssbo @binding = 0 big : array<uint8>
+    @ssbo @binding = 1 got : array<uint>
+    @ssbo @binding = 2 near : array<uint>
+    @kargs ka : FarArgs
+
+    [cuda_kernel(name="far_index_cuda", local_size_x = 64), marker(no_coverage)]
+    def far_index {
+        let i = gl_GlobalInvocationID.x
+        return if (i >= ka.nelem)
+        let at = ((uint64(ka.base_hi) << 32ul) | uint64(ka.base_lo)) + uint64(i)
+        if (ka.store != 0u) {
+            big[at] = uint8(i * 7u + 1u)
+        } else {
+            got[i] = uint(big[at])
+            near[i] = uint(big[uint(at)])
+        }
+    }
+}
+
 //! `precise = true`: every scalar f32 add, subtract, multiply and divide, the compound forms included, through the
 //! correctly rounded intrinsics - the stored bytes are the CPU's
 class Precise {
@@ -1861,6 +2011,91 @@ def public declared_cuda_census : table<string> {   // nolint:STYLE038 - one fla
         "param.kargs",
         "preamble",
         "prelude.half",
+        "decl.elem_struct.kargs",
+        "call.math.abs.i64",
+        "call.math.clamp.i64",
+        "call.math.clamp.u64",
+        "call.math.max.i64",
+        "call.math.max.u64",
+        "call.math.min.i64",
+        "call.math.min.u64",
+        "const.int64",
+        "const.int64.min",
+        "const.uint64",
+        "cvt.f32.i64",
+        "cvt.f32.u64",
+        "cvt.i32.i64",
+        "cvt.i32.u64",
+        "cvt.i64.f32",
+        "cvt.i64.i32",
+        "cvt.i64.u32",
+        "cvt.i64.u64",
+        "cvt.i64.u8",
+        "cvt.u32.i64",
+        "cvt.u32.u64",
+        "cvt.u32.u8",
+        "cvt.u64.f32",
+        "cvt.u64.i64",
+        "cvt.u64.u32",
+        "cvt.u64.u8",
+        "cvt.u8.i64",
+        "cvt.u8.u64",
+        "op.add.i64",
+        "op.add.u64",
+        "op.add_assign.i64",
+        "op.add_assign.u64",
+        "op.band.i64",
+        "op.band.u64",
+        "op.band_assign.i64",
+        "op.band_assign.u64",
+        "op.bnot.i64",
+        "op.bnot.u64",
+        "op.bor.i64",
+        "op.bor.u64",
+        "op.bor_assign.i64",
+        "op.bor_assign.u64",
+        "op.bxor.i64",
+        "op.bxor.u64",
+        "op.bxor_assign.i64",
+        "op.bxor_assign.u64",
+        "op.div.i64",
+        "op.div.u64",
+        "op.div_assign.i64",
+        "op.div_assign.u64",
+        "op.eq.i64",
+        "op.eq.u64",
+        "op.ge.i64",
+        "op.ge.u64",
+        "op.gt.i64",
+        "op.gt.u64",
+        "op.le.i64",
+        "op.le.u64",
+        "op.lt.i64",
+        "op.lt.u64",
+        "op.mod.i64",
+        "op.mod.u64",
+        "op.mod_assign.i64",
+        "op.mod_assign.u64",
+        "op.mul.i64",
+        "op.mul.u64",
+        "op.mul_assign.i64",
+        "op.mul_assign.u64",
+        "op.ne.i64",
+        "op.ne.u64",
+        "op.neg.i64",
+        "op.shl.i64",
+        "op.shl.u64",
+        "op.shl_assign.i64",
+        "op.shl_assign.u64",
+        "op.shr.i64",
+        "op.shr.u64",
+        "op.shr_assign.i64",
+        "op.shr_assign.u64",
+        "op.sub.i64",
+        "op.sub.u64",
+        "op.sub_assign.i64",
+        "op.sub_assign.u64",
+        "prelude.wide_int",
         "prelude.no_fast_math",
         "stmt.assign",
         "stmt.break",
@@ -1906,7 +2141,8 @@ def public all_cuda_censuses : array<string> {
         userfns_cuda_census, atomics_cuda_census, consttab_cuda_census, lattice_cuda_census, ptrs_cuda_census,
         alias_cuda_census, blocks_cuda_census, packs_cuda_census, coop_cuda_census, cm2_cuda_census, cm2flash_cuda_census, cm2flash_loads_first_cuda_census, cm2w8_cuda_census,
         cm2dec_cuda_census, cm2deck_cuda_census, cm2raw_cuda_census, cm2i8_cuda_census, intrin_cuda_census, intrin_fp4_cuda_census,
-        intrin_k16_cuda_census, diverge_cuda_census, pins_cuda_census, pvkid_cuda_census, pbkid_cuda_census]
+        intrin_k16_cuda_census, diverge_cuda_census, pins_cuda_census, pvkid_cuda_census, pbkid_cuda_census, wide_cuda_census,
+        far_index_cuda_census, wide_ops_cuda_census]
 }
 
 //! `min_cc`: the lowest compute capability whose NVRTC target compiles the text, 0 for every card
@@ -1918,6 +2154,9 @@ def public all_cuda_texts : array<tuple<name : string; text : string; entry : st
         (name = "uarith", text = uarith_cuda, entry = uarith_cuda_entry, min_cc = 0),
         (name = "iarith", text = iarith_cuda, entry = iarith_cuda_entry, min_cc = 0),
         (name = "farith", text = farith_cuda, entry = farith_cuda_entry, min_cc = 0),
+        (name = "wide", text = wide_cuda, entry = wide_cuda_entry, min_cc = 0),
+        (name = "far_index", text = far_index_cuda, entry = far_index_cuda_entry, min_cc = 0),
+        (name = "wide_ops", text = wide_ops_cuda, entry = wide_ops_cuda_entry, min_cc = 0),
         (name = "precise", text = precise_cuda, entry = precise_cuda_entry, min_cc = 0),
         (name = "nofastmath", text = nofastmath_cuda, entry = nofastmath_cuda_entry, min_cc = 0),
         (name = "vecarith", text = vecarith_cuda, entry = vecarith_cuda_entry, min_cc = 0),
