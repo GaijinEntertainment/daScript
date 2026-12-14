@@ -6,6 +6,7 @@ options strict_smart_pointers = false
 options relaxed_pointer_const
 options unsafe_table_lookup = false
 options no_global_variables = false
+options no_aliasing = false
 options stack = 4_194_304 // On huge files we need huge stack for jit
 
 module llvm_exe shared private
