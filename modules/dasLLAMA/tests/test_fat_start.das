@@ -728,3 +728,21 @@ def test_child_exe_key_takes_the_cpu(t : T?) {
     t |> success(find_index(libs, ".") < 0 && find_index(libs, "..") < 0,
         "the key reads no `.` or `..` of lib/: their times move with the tree's root, a new key a session")
 }
+
+[test(description = "Every folder the test child's exe key reads holds daslang sources, and the three kernel emitters' folders are among them, so an emitter edit makes the exe stale.")]
+def test_child_exe_key_reads_the_emitters(t : T?) {
+    var emitters = 0
+    for (rel in child_source_dirs()) {
+        var sources = 0
+        dir("{get_das_root()}/{rel}") $(name) {
+            if (name |> ends_with(".das")) {
+                sources++
+            }
+        }
+        t |> success(sources > 0, "the key's folder {rel} holds sources: a folder with none keys nothing")
+        if (rel == "modules/dasCUDA/cuda" || rel == "modules/dasSpirv/spirv" || rel == "modules/dasMetal/metal") {
+            emitters++
+        }
+    }
+    t |> equal(emitters, 3, "the key reads the Metal, SPIR-V and CUDA emitters' folders")
+}
