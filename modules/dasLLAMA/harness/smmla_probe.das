@@ -5,11 +5,11 @@ require daslib/aarch64_neon
 require dasllama/dasllama_env
 
 // SMMLA (i8mm) single-core scout: correctness + ALU-throughput ratio vs SDOT on the same
-// synthetic Q8 bytes. Run with -jit on i8mm silicon ONLY (M2/M3+/A15+ — the emitter is
-// aarch64-gated, not i8mm-gated, so pre-i8mm cores SIGILL); interpreted anywhere for the
-// scalar-body correctness half. This is the M3-Air scout for a future dot="smmla" generator
-// leg: smmla = 32 MACs/instr vs sdot4's 16 with no horizontal reduce — the register-resident
-// ratio here is the ceiling the leg chases (2.0 nominal).
+// synthetic Q8 bytes. Run with -jit on i8mm silicon ONLY (M2/M3+/A15+ — the JIT lowers
+// smmla on any aarch64 target, so pre-i8mm cores SIGILL); interpreted anywhere for the
+// scalar-body correctness half. The probe behind refuted_ideas.md's smmla entry: smmla = 32
+// MACs/instr vs sdot4's 16 with no horizontal reduce — the register-resident ratio here is
+// the ceiling a tile leg would chase (2.0 nominal).
 //
 //   bin/daslang -jit modules/dasLLAMA/harness/smmla_probe.das
 

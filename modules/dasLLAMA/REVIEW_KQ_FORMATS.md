@@ -2,11 +2,11 @@
 
 **Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture docs:
 `ARCHITECTURE_ENGINE_FORMATS.md`, `ARCHITECTURE_ENGINE_FORMATS_TERMS.md`, `ARCHITECTURE_CPU_KERNELS.md`,
-`ARCHITECTURE_GPU_ASYMMETRIES.md`, `ARCHITECTURE_GPU_QUANT_PLANES.md`, `ARCHITECTURE_MEASUREMENT.md`. Planned
-work: the `followup_<theme>.md` files beside this file.
+`ARCHITECTURE_GPU_ASYMMETRIES.md`, `ARCHITECTURE_GPU_QUANT_PLANES.md`, `ARCHITECTURE_MEASUREMENT.md`,
+`ARCHITECTURE_CPU_KERNELS_TEMPLATES.md`. Planned work: the `followup_<theme>.md` files beside this file.
 
 **A diff that adds or changes a function in `dasllama/` that maps a format id - the int a
-generated kernel takes as its format parameter (`KqDesc.schema_id`) - or a format slot - the
+CPU kernel entry or reference body takes as its format parameter (`kq_schema_id`) - or a format slot - the
 `int(KqFmt)` the GPU drivers carry - to a `KqFmt`, a per-format value or a per-format predicate
 through its own table or branch is a defect - resolve an id through `kq_fmt_of_id`
 (`dasllama/dasllama_kqformat.das`: the panicking overload `kq_fmt_of_id(id, what)`, or the `bool`
@@ -16,8 +16,14 @@ slot-taking accessor (`kq_sb(int)`, `kq_unit(int)`).**
 
 **A diff that adds or changes a function in `dasllama/` that picks among the per-format functions
 or kernel stamps of two or more `KqFmt` members other than `KqFmt.q8`, through its own table or
-branch over a `KqFmt`, a format id or a format slot, is a defect - generate the arms with
-`kq_fmt_stamp` or `kq_tile_stamp` (`dasllama/dasllama_kqformat.das`) instead.**
+branch over a format id, a format slot, or a `KqFmt` other than the `fmt` a stamp binds in a
+`dasllama/dasllama_gemm_*.das` function, is a defect - generate the arms with `kq_fmt_stamp` or
+`kq_tile_stamp` (`dasllama/dasllama_kqformat.das`) instead.**
+
+**A diff that adds or changes a branch ladder over the `fmt` a stamp binds, in a `dasllama/dasllama_gemm_*.das`
+function, that returns a per-format number or table ends it in an arm that calls `kq_ladder_unnamed(fmt)`, never in
+a member's value (`ARCHITECTURE_CPU_KERNELS_TEMPLATES.md#template-format-ladder`).** A last arm that returns a
+value serves a member no arm names with another member's number, and the stamp compiles.
 
 **Narrowing `check_kq_form_matrix` (`REVIEW.das`;
 `ARCHITECTURE_GPU_QUANT_PLANES.md#metal-kq-form-matrix`) is a defect.**
@@ -121,7 +127,8 @@ serves every file's plane as that one format, whatever its disk type.
 **A diff that adds a `KqFmt` member that is not on `KQ_DISCRETE_UNSTAMPED`
 (`dasllama/dasllama_kqformat.das`), or takes a member off that list, gives the member, in the same
 change, one device plane layout that the Vulkan and the CUDA kernels both read and a CPU row-major
-kernel family (`dasllama/dasllama_gemm_gen.das`) that reads those planes in place.** The CPU reads a
+kernel family (a `[tune]` family in `dasllama/dasllama_math_gen.das` stamping
+`dasllama/dasllama_gemm_rows_sb.das` or `dasllama/dasllama_gemm_rows_rm.das`) that reads those planes in place.** The CPU reads a
 streamed MoE expert's weights from the device planes, so a member with no such kernel needs a second
 copy of them (`ARCHITECTURE_CPU_KERNELS.md#row-major-walk`).
 

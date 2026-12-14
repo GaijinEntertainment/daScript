@@ -11,8 +11,10 @@ anchor.
 - **`dasllama_kqformat.das`** - format IDENTITY: the `KqFmt` enum, the per-format descriptor table
   (plane strides, block geometry, stream codes), format predicates, and the shared decode
   tables the grid and codebook formats key off - each as a builder function (`iq3s_grid()`,
-  `iq4nl_lut()`) for kernels that may run on a team lane, plus a global twin for tests,
-  oracles and the emitter's constant bake, the `KqTag_<fmt>` tag family (one empty struct per
+  `iq4nl_lut()`) for kernels that may run on a team lane, plus a global twin - a `let shared`
+  table the stamped row kernels read (`IQ3S_GRID`, `IQ1_EIGHTHS_GRID`), or a plain `let` for tests and
+  oracles; a stamped kernel reads the nibble levels from `rm_levels16` instead
+  (`ARCHITECTURE_CPU_KERNELS_TEMPLATES.md#template-nibble-levels`) - the `KqTag_<fmt>` tag family (one empty struct per
   member, the LAST parameter of every per-format overload family), the `kq_fmt_stamp` call
   macro that binds a member's tag per arm, the `kq_tile_stamp` call macro that stamps a kernel
   home's per-member pick ladders over the enum (with `kq_tile_stem`, the per-32 formats' stamp
@@ -157,7 +159,7 @@ serves as, `q20` and `q10` the members every Q2_0 and Q1_0 row serves as:
 | disk type | GGML Q4_0, 18 bytes a 32-block (f16 d, 16 nibble bytes) | GGML Q5_0, 22 bytes a 32-block (f16 d, qh u32, 16 nibble bytes) | GGML Q2_0, 18 bytes a 64-weight block (f16 d, 16 code bytes) | GGML Q1_0, 18 bytes a 128-weight block (f16 d, 16 sign bytes) |
 | planes | `q4032q` 16 nibble bytes a block (`Q4032_QB`), `q4032s` the f16 d (`Q4032_SB`) - iq4nl32's split | `q5032q` the 16 nibble bytes then the qh word (`Q5032_QB`, q51's quant form), `q5032s` the f16 d (`Q5032_SB`) | `q20q` 8 code bytes a block in the disk order (`Q20_QB`), `q20s` the group's f16 d (`Q20_SB`), one a 2-block unit (`Q20_SGROUP`) | `q10q` 4 sign bytes a block in the disk order (`Q10_QB`), `q10s` the group's f16 d (`Q10_SB`), one a 4-block unit (`Q10_SGROUP`) |
 | code | `q - 8` (`q40_lut`, -8..7), the linear twin of iq4nl32's codebook | `q - 16`, q = nibble \| qh bit << 4 (-16..15), signed: no activation sum enters the fold | `q - 1` (-1..2), element j's 2-bit code at bits (j % 4) x 2 of byte j / 4 (`q20_level`) | +1 where element j's bit (bit j % 8 of byte j / 8) is set, -1 where it is clear (`q10_level`); the plane dequant and the scalar dot are q20's bodies over the tag (`lowbit_level`) |
-| CPU | the `q4032q8_tile_gen` `[tune]` family (iq4nl32's permutations and fallback, its own layout and GEMV companions, the generator's `q40` code), the portable per-32 bodies the hand tiers' slots and the controls | the `q5032q8_tile_gen` family (q51's grid and fallback, the emitter's `emit_block_q5032`: q51's nibble+qh unpack re-centred, the signed lattice, iq4nl32's fold), the portable bodies (`expand_q5032_row`, `dot_iq4nl32e`) | the row-major `q20q8_rm_gemv_gen` family (`rm_b32_gen`'s q20 arm, its `lev` x `spread` grid, `ARCHITECTURE_CPU_KERNELS.md#q20-code-spreads`) and its reference `dot_q20q8_scalar`, serving every CPU site through the gen tier's `B32Slots` row over the disk-order planes (interleave 1, no repack, `ARCHITECTURE_CPU_KERNELS.md#q20-device-layout-walk`); the portable bodies (`expand_q20_row`, and `dot_iq4nl32e` over the row's units spread a block each in the worker's scratch, `b32_block_scales`) every other backend's slots | the row-major `q10q8_rm_gemv_gen` family (`rm_b32_gen`'s q10 arm, its `lev` x `spread` grid, `ARCHITECTURE_CPU_KERNELS.md#q10-sign-tests`) and its reference `dot_q10q8_scalar`, on q20's walk and `B32Slots` row over the tag; the portable bodies (`expand_q10_row`, `dot_iq4nl32e` over the spread units) every other backend's slots |
+| CPU | the `q4032q8_tile_gen` `[tune]` family (iq4nl32's permutations and fallback, its own layout and GEMV companions, `b32g_tile_template` bound to the format), the portable per-32 bodies the hand tiers' slots and the controls | the `q5032q8_tile_gen` family (q51's grid and fallback, `b32g_tile_template` bound to the format: q51's nibble+qh unpack re-centred, the signed lattice, iq4nl32's fold), the portable bodies (`expand_q5032_row`, `dot_iq4nl32e`) | the row-major `q20q8_rm_gemv_gen` family (`b32_rm_gemv_template` bound to the format, its width deciding the form, `ARCHITECTURE_CPU_KERNELS.md#q20-code-spreads`) and its reference `dot_q20q8_scalar`, serving every CPU site through the gen tier's `B32Slots` row over the disk-order planes (interleave 1, no repack, `ARCHITECTURE_CPU_KERNELS.md#q20-device-layout-walk`); the portable bodies (`expand_q20_row`, and `dot_iq4nl32e` over the row's units spread a block each in the worker's scratch, `b32_block_scales`) every other backend's slots | the row-major `q10q8_rm_gemv_gen` family (`b32_rm_gemv_template` bound to the format, its width deciding the form, `ARCHITECTURE_CPU_KERNELS.md#q10-sign-tests`) and its reference `dot_q10q8_scalar`, on q20's walk and `B32Slots` row over the tag; the portable bodies (`expand_q10_row`, `dot_iq4nl32e` over the spread units) every other backend's slots |
 | Vulkan | the Blk32 leaves (`q40_signed_word`), the cm2 S/E stamps and the KHR tile (`Q4032Cm2T`), the `EMB` gather | the Blk32 leaves, the cm2 S/E stamps and the KHR tile (`Q5032Cm2T`), the `EMB` gather | the Blk32 leaves over the half's one code word (`blk32_q20_quad`: each byte's four codes spread to byte lanes, `q20_byte_lanes`, then signed, `q20_signed_word`), the group's d a half-word by the group's parity, the cm2 l/m/s stamps and the KHR tile (`Q20Cm2T`, over `LowbitCm2BaseT`), the int8 tiles (`Q20MmqT`, over `LowbitMmqBaseT`) - both bases reading the group's d through `blk32_sword` / `blk32_scale`, the `EMB` gather; CUDA stamps the same Blk32 and cm2 templates, no MMQ or rows leaf | the Blk32 leaves over the block's one sign word (`blk32_q10_quad`: each nibble's four bits spread to 0/1 byte lanes, `q10_bit_lanes`, then signed +-1, `q10_signed_word` over q20's recentring), the four-block group's d a half-word by the group's parity, the cm2 l/m/s stamps and the KHR tile (`Q10Cm2T`, over `LowbitCm2BaseT`), the int8 tiles (`Q10MmqT` over `LowbitMmqBaseT`, +-1 lanes; `BITS01` the 0/1 staging under the min term), the `EMB` gather; CUDA stamps the same Blk32 and cm2 templates, no MMQ or rows leaf |
 | Metal | iq4nl32's stamps under `Q40L`: the GEMV and its K-split, the small-batch forms, `mul_mm`, the routed GEMV and tiles, the gather | iq4nl32's stamps under `Q50`: the GEMV, its K-split, the routed GEMV and the small-batch forms over a 32-entry `q - 16` table; the gather and `mul_mm` decode `q - 16` directly; the routed tensor twins on q51's staging under `Q50` | the affine per-32 stamps under `LB = 2`: the raw 2-bit codes through the (scale, bias) arm, the pair `lowbit_unit` times the group's d (`lowbit_group`, one d a two-block unit; `b32_lowbit_q4` a lane's four codes) - the GEMV with its K-split, wide and fused forms, the small-batch forms, `mul_mm` and its tensor twins, the routed GEMV and tiles, the gather; a plane binds on a whole scale group whose bytes sit on the 16-byte grid (a 512-element offset) | q20's stamps under `LB = 1`: one sign word a block, `2 d q - d`, one d a four-block unit; a plane binds on a 1024-element offset, a row and a routed expert whole 128-weight groups |
 | ids | enum 18, stream tag `Q4032_STREAM_TAG`, no gemm schema | enum 19, stream tag `Q5032_STREAM_TAG`, no gemm schema | enum 26, stream tag `Q20_STREAM_TAG`, no gemm schema | enum 27, stream tag `Q10_STREAM_TAG`, no gemm schema |
@@ -260,7 +262,7 @@ repack walks that plane's region alone (`shexp_plane_q8`).
   it per (dot, split) and per weight-scale plane (the f32 plane and the wscale_f16 halfword plane,
   bit-identical over the widened plane). The idot4 stamps the arm64 tier registers live here too:
   the `idot4` builtin is plain das that every target lowers for itself. Its q8 batch slots and
-  disk-order kq GEMM try the generated tier first, through the hooks it holds (`set_q8_batch_gen`,
+  disk-order kq GEMM try the stamped tier first, through the hooks it holds (`set_q8_batch_gen`,
   `set_kq_gemm_gen`): the portable module sits below that tier and cannot name it.
 - **`dasllama_math_aarch64_neon.das`** - the arm64 lane-indexed SDOT tier: the `sdot4_laneq` /
   `tbl16` composers only, plus the registration of the idot4 stamps as "arm64-sdot". Its `[init]`
@@ -269,21 +271,18 @@ repack walks that plane's region alone (`shexp_plane_q8`).
 - **`dasllama_math_accelerate.das`** - the Accelerate/BNNS float tier (AMX on M1-M3, SME on M4+),
   for genuinely-float planes only. BLAS-for-quant is ruled out structurally
   (`ARCHITECTURE_INVARIANTS.md#inherited-invariants`).
-- **`dasllama_math_gen.das`** / **`dasllama_gemm_gen.das`** / **`dasllama_gemm_gen_f32.das`** /
-  **`dasllama_gemm_schema.das`** / **`dasllama_gemm_register.das`** - the generated GEMM tier: the runtime
-  registration, the tile generator, the f32 GEMM family's generator (`ARCHITECTURE_CPU_KERNELS_TILES.md#f32-gemm-tile-family`),
-  the layout/perm schema shared by generator and runtime, and the `[tune]` family registration. A hand-written tile that the generator could emit belongs in the generator.
+- **`dasllama_math_gen.das`** / **`dasllama_gemm_schema.das`** - the stamped GEMM tier: the `[tune]`
+  families with their reference stubs and the runtime registration, and the layout descriptor the stamped
+  kernels and the load-time repack share. The bodies a perm stamps are `def template`s in the
+  `dasllama_gemm_<shape>.das` files (`ARCHITECTURE_CPU_KERNELS_TEMPLATES.md`, their charters); a CPU
+  kernel body a family stamps never lands in `dasllama_math_gen.das`. A template body is ordinary source,
+  so an edit to it moves the stamped function's own hash and re-keys the cached JIT output.
   The bf16 tile's operand builders - the activation widen (`xbf16_build`, its `bf16_bits`
   narrow, the f32 plane's `xbf16_build_f32`), the row-dequant reference panel
   (`kq_panel_rows_bf16`), the native bf16 plane's k-pair panel (`bf16w_panel_build`) and the
   16-bit rows kernels' activation image (`x16_image`) - sit in
   `dasllama_math_gen.das` beside the walk that runs them once per batch call, in its JIT
-  partition (`ARCHITECTURE_CPU_KERNELS.md#jit-partition-inlining`). The JIT cache keys a
-  generated kernel by its stub's hash and its perm's arguments, never by the generator's text,
-  so `REVIEW.das`'s `check_gemm_gen_stamp` pins one hash over `dasllama_gemm_gen.das`,
-  `dasllama_gemm_gen_f32.das` and `dasllama_gemm_schema.das` with their comments and blank lines cut: a code edit to either is red until the stamp
-  moves, and the finding asks for the `LLVM_JIT_CODEGEN_VERSION` bump that re-keys the cached
-  kernels. The check licenses no names.
+  partition (`ARCHITECTURE_CPU_KERNELS.md#jit-partition-inlining`).
 - **`dasllama_tune.das`** - the per-box loop-hint tuner (`[tuned]` / `[dasllama_grid]`) and the
   perm-less clone `[from_template]` (a template body into an empty stub, placeholder calls
   renamed to the annotation's targets - the kernel shapes' stamp). Tuning

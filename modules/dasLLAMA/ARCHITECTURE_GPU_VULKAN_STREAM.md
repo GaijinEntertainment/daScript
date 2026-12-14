@@ -138,7 +138,7 @@ carries has a row-major kernel (`rm_dev_serves`), and the trim's admission names
 (`resident_host_fmt_unread`) and fails the load. The row-major bodies trail the planar kernels: on the reference box
 (RTX 5060 Ti) the 35B UD-Q4_K_M's host step reads 354 us a layer-token through the rail against 305 on
 the planar k4/k5 kernels - the cost of the one copy.
-Every generated CPU kernel
+Every stamped CPU tile and GEMV
 walks the grp<mr> interleave the CPU repack lays rows out in, and the device planes are row-major -
 a row's blocks one after another - so the rare rail reads them through a second kernel shape
 (`ARCHITECTURE_CPU_KERNELS.md#row-major-walk`). The rail's device arm (`rare_plane`, `rm_dev_serves`,

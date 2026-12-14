@@ -3,7 +3,7 @@ options persistent_heap
 options _jit_fast_math = true   // match gemm_1core_probe / the end-to-end config
 options _dasllama_internal = true
 
-// M3/M4 grid gates (gemm_generator_plan.md): run with DAS_TUNE_MODE=test or =tune, -jit.
+// Grid gates: run with DAS_TUNE_MODE=test or =tune, -jit.
 // Layout is per-variant: each variant's mr comes off its q8q8_layout_gen__<suffix>
 // companion (declined perms report the reference grp4 — the lockstep rail), and the probe
 // repacks a fresh copy of the row-major master into that variant's grp<mr> before running it.
@@ -20,9 +20,8 @@ options _dasllama_internal = true
 //         CLOSE_REL/CLOSE_ABS on nb-even, nb-odd and a production-ish slice. Tolerance, not
 //         equality: variants run under full fast-math, so the backend may legally regroup a
 //         fold per loop shape (~1e-6 relative; the reference holds no cross-kernel bit-parity
-//         either) — real generator bugs (wrong stride/lane/scale) are orders louder and
-//         still die here. Declining perms (mr8_budget, and every ISA-gated row the box
-//         fails) run the reference bodies.
+//         either) — real kernel bugs (wrong stride/lane/scale) are orders louder and
+//         still die here. A perm whose `requires=` the box fails runs the reference bodies.
 //   The twenty-six row-major families (<fmt>q8_rm_gemv_gen) race on one streamed shape: the baseline
 //         arm is the registry's first row, `reference`, held to the generator fixture's scalar
 //         oracle; the compare region is the d outputs of the one token row; every perm is held
@@ -69,7 +68,7 @@ require daslib/strings_boost   // split — the confirm pass parses child output
 require daslib/command_line    // get_das_exe — the confirm pass spawns daslang children
 require tuner_noise            // the noise gate, shared with tune_kernels
 require _gen_probe_fixture     // the q8 fixture, its oracle, the tile/gemv sweeps and the compare, shared with gen_parity_probe
-require _rm_fixture            // the mx4, kq, per-32 and row-major fixtures and their oracles, shared with rm_row_jam_race
+require _rm_fixture            // the mx4, kq, per-32 and row-major fixtures and their oracles
 require dasllama/dasllama_common   // Model, kq_plane_pair, layout_gather_dispatch - the row-major fixtures ride a Model shell through the engine's own gather
 require dasllama/dasllama_layout   // installs the layout hooks layout_gather_dispatch dispatches through
 require math
@@ -634,7 +633,7 @@ def private rm_variants(f : KqFmt) : RmVariants {
     }
     var wkeys <- by_suffix(rv.witness)
     rv.unwitnessed <- [for (nm in rv.names); nm; where nm != "reference" && !(wkeys |> key_exists(nm))]
-    rv.emits <- [for (nm in rv.names); emits_of(rv.witness, nm)]
+    rv.emits <- [for (nm in rv.names); stamped_of(rv.witness, nm)]
     delete wkeys
     return <- rv
 }
@@ -1156,7 +1155,7 @@ let X16_SERVED_TOKENS = 128l  //! the token count the race serves: a ten-second 
 
 //! the seats of a 16-bit rows family that emit on this target, in the registry's order; the reference row is no seat
 def private x16_emits(names : array<string>; wvs : array<tuple<string; function<() : bool>>>) : array<bool> =>
-    <- [for (nm in names); nm != "reference" && emits_of(wvs, nm)]
+    <- [for (nm in names); nm != "reference" && stamped_of(wvs, nm)]
 
 def private kqx16_fmt(fmt : int64) : KqFmt => kq_fmt_of_id(int(fmt), "the 16-bit rows family")
 
@@ -1274,7 +1273,7 @@ def private x16_test_rows(tag : string; vs; wvs; fx) : bool {
     var y : array<float>
     y |> resize(fx.ntok * fx.d)
     for (v in vs) {
-        continue if (v._0 == "reference" || !emits_of(wvs, v._0))
+        continue if (v._0 == "reference" || !stamped_of(wvs, v._0))
         var maxdiff = 0.0
         x16_run(v._1, fx, y)
         let ok = close_to_ref_magnitude(fx, y, maxdiff)
@@ -1402,7 +1401,7 @@ def kq_test_family(fmt : int64; kfxs : array<KqFixture>) : bool {
         if (form > 0l) {
             arm_of(regs.witness, regs.amx_cfg, v._0)
         }
-        let live = emits_of(regs.witness, v._0)
+        let live = stamped_of(regs.witness, v._0)
         liveRows += live ? 1 : 0
         var maxdiff = 0.0
         let ok = kq_gate_variant(v._0, v._1, gtab[v._0], t4tab[v._0], panel_of(regs.panel, v._0), kfxs, mr, maxdiff, form)
@@ -1535,7 +1534,7 @@ def kq_tune_family(fmt : int64; var rows_out : table<string; JsonValue?>; var ge
     let hmacs = double(khfx.n * khfx.d)
     let gwbytes = double(kgfx.d * kgfx.nsb * (kq_qsb(fmt) + kq_ssb(fmt)))
     // a declined variant runs the reference body - the race times it, but never crowns its name
-    var emits <- [for (t in tvs); emits_of(regs.witness, t._0)]
+    var emits <- [for (t in tvs); stamped_of(regs.witness, t._0)]
     var winner = 0
     for (vi in range(nv)) {
         if (emits[vi] && (!emits[winner] || best[vi] < best[winner])) {
@@ -1652,7 +1651,7 @@ def test_mode : bool { // nolint:STYLE037,STYLE038 — flat per-variant correctn
     var t4tab <- by_suffix(q8q8_tile4_gen_variants())
     var mtab <- by_suffix(mx4q8_gemv_gen_variants())
     var wtab <- by_suffix(q8q8_family_live_variants())
-    // cfg before every tile sweep, as the batch wrapper does: an internal-substrate amx tile's exit TILERELEASE leaves a latch tile no palette
+    // cfg before every tile sweep, as the batch wrapper does: the amx bf16 tile reads the palette the cfg companion loads
     var ctab <- by_suffix(q8q8_amx_cfg_gen_variants())
     var ptab <- by_suffix(q8q8_panel_gen_variants())
     var allok = true
@@ -1669,8 +1668,8 @@ def test_mode : bool { // nolint:STYLE037,STYLE038 — flat per-variant correctn
         verify(wtab |> key_exists(v._0))
         verify(ctab |> key_exists(v._0))
         // witness-lockstep invariants: the reference row is never "live", and a
-        // non-reference layout, a biased plane, a kg8 plane or a non-4 tokstep proves the
-        // family emitted — the witness must agree
+        // non-reference layout, a biased plane or a non-4 tokstep proves
+        // the family stamped — the witness must agree
         let live = invoke(wtab[v._0])
         if (v._0 == "reference") {
             verify(!live)
@@ -1681,10 +1680,6 @@ def test_mode : bool { // nolint:STYLE037,STYLE038 — flat per-variant correctn
         }
         if (wbias != 0l && !live) {
             print("  WBIAS DESYNC {v._0}: wbias={wbias} but witness says not live\n")
-            allok = false
-        }
-        if (kgv != 4l && !live) {
-            print("  KGROUP DESYNC {v._0}: kgroup={kgv} but witness says not live\n")
             allok = false
         }
         if (tsv != 4l && !live) {
@@ -2389,17 +2384,16 @@ def tune_mode_run : bool { // nolint:STYLE037,STYLE038 — flat family-by-family
 [export, cold_path, tune_policy(missing = "fallback")]
 def main : int {
     if (!jit_enabled()) {
-        print("run with -jit - the generator only fires under the LLVM JIT\n")
+        print("run with -jit - the [tune] stamps exist only under the LLVM JIT\n")
         return 1
     }
     if (tuner_paranoid_requested()) {
         tune_detail("gen tuner: --tune-paranoid is retired - one screened best-of protocol; running it\n")
     }
-    // pre-i8mm mint rail (the slice J no-linker-on-target recipe): the JIT has already
-    // linked + installed the full grid DLL by the time main runs — this gate skips
-    // EXECUTION only (forced smmla variants would SIGILL on a dotprod-only host). Ship
-    // .cache/daslang to the i8mm box and run there with the same env minus this one —
-    // the cache key matches, dlopen, no linker needed on the target.
+    // compile-only mint rail: the JIT has already linked + installed the full grid DLL by
+    // the time main runs — this gate skips EXECUTION only (forced variants of a foreign ISA
+    // would SIGILL here). Ship .cache/daslang to the target box and run there with the same
+    // env minus this one — the cache key matches, dlopen, no linker needed on the target.
     if (g_env_harness.gen_tune_compile_only) {
         var vs <- q8q8_tile_gen_variants()
         print("compile-only: DLL linked, {length(vs)} tile variants, execution skipped\n")

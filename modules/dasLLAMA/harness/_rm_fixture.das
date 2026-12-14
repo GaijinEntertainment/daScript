@@ -5,10 +5,10 @@ options _dasllama_internal = true
 
 module _rm_fixture public
 
-//! The quantized fixtures gen_tune_probe and rm_row_jam_race share: the mx4, kq and per-32 planes with their scalar
+//! The quantized fixtures of gen_tune_probe: the mx4, kq and per-32 planes with their scalar
 //! oracles, the row-major families' fixture (disk planes through the engine's gather, one activation row, the oracle),
-//! the streamed shape the tuner races each family at, the family's bar, and the witness read that tells a stamp that
-//! emitted from one that declined to its reference body.
+//! the streamed shape the tuner races each family at, the family's bar, and the witness read that tells a perm that
+//! stamped from one that kept its reference body.
 
 require _gen_probe_fixture
 require ../tests/_kq_dot.das    // kq_grp_row_dot_rt - the kq fixture's reference body
@@ -336,8 +336,8 @@ def build_kq_fixture(fmt : int64; n, d, ntok : int64) : KqFixture {
     return <- fx
 }
 
-//! whether a variant's stamp emitted on this box - its witness companion's answer; the reference row counts, being the body every declined variant also runs
-def emits_of(wvs : array<tuple<string; function<() : bool>>>; suffix : string) : bool {
+//! whether a variant stamped on this box - its witness companion's answer; the reference row counts, being the body every unstamped variant also runs
+def stamped_of(wvs : array<tuple<string; function<() : bool>>>; suffix : string) : bool {
     return true if (suffix == "reference")
     for (v in wvs) {
         if (v._0 == suffix) {
@@ -349,7 +349,7 @@ def emits_of(wvs : array<tuple<string; function<() : bool>>>; suffix : string) :
 
 // k6's signed sub-scales cancel within a row, so element-relative tolerance is too strict at
 // production shapes (intermediate terms are large, the sum is small) — gate against the
-// fixture's magnitude instead; a real generator bug (wrong stride/lane/scale) is orders louder
+// fixture's magnitude instead; a real kernel bug (wrong stride/lane/scale) is orders louder
 // than fast-math fold-order noise
 def kq_tol(yref : array<float>; count : int) : float => close_tol(max_abs(yref, count))
 

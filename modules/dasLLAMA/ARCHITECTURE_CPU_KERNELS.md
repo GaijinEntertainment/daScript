@@ -16,24 +16,26 @@ the row-interleaved disk order cost one load per `j`. The layout is CPU-flavor: 
 bakes is for the hardware that runs it, so a CPU plane owes nothing to the GPU tiers' shapes.
 The layout is part of what `IMAGE_VERSION` stamps.
 
-### A grid format's CPU gemv decodes as a panel or as row groups {#grid-decode-forms}
+### A grid format's CPU gemv decodes three ways {#grid-decode-forms}
 
-Five formats (iq3s, iq3xxs, iq2s, iq2xs, iq2xxs) have two gemv decode forms. The PANEL form gathers
-a superblock into an alloca panel first and reads packed positions through one dword load per
-4-byte column, the four positions of a column sharing the load. The ROW-GROUP form composes a
-weight-width vector straight from the grid words - width/64 rows x 8 weights, one u64 grid entry
-per iq2 row - and reverts to byte loads, because the column dword read only pays inside the panel.
-The sdot lattice always takes row groups; on x86 the panel's latency chain does not scale with the
-core, so `x86-vnni512` takes row groups for iq2xxs and `x86-amx` for iq2xxs and iq3xxs, everything
-else the panel. A VBMI seat (`ARCHITECTURE_CPU_KERNELS.md#vbmi-lattice`) takes row groups unconditionally.
+Five formats (iq3s, iq3xxs, iq2s, iq2xs, iq2xxs) have three gemv forms over their grouped planes
+(`dasllama_gemm_tile_sb.das`). The PANEL form (`tsb_grid_panel_gemv`) takes a row group at a time: a
+superblock's magnitudes go to a byte panel on the stack, and each dword group meets the activations under the
+group's signs - the signs on the activations, so the weights stay the unsigned side of the dot. The ROWS form
+(`tsb_grid_rows_gemv`) puts the group's rows side by side, a grid entry a row. The ROW form (`tsb_grid_gemv`)
+reads one row at a time through the planes' four-byte columns. `sbg_grid_gemv_template` picks by width and
+format: at 512 bits the iq2 formats take rows and the iq3 formats the panel; at 256 bits iq2xxs and iq2xs take
+rows, iq2s takes rows off the maddubs perm, and the rest the panel; at 128 bits iq3s takes the row form and the
+rest rows. A perm whose `grid` is `vbmi` takes the symbol lattice (`ARCHITECTURE_CPU_KERNELS.md#vbmi-lattice`).
 
 ### The VBMI symbol lattice {#vbmi-lattice}
 
-On a zmm VBMI target a grid block decodes as row groups through a symbol lattice. Every grid byte
-comes from a tiny alphabet (three symbols for the iq2 family, eight for iq3), so the grid is baked
-as two compact code planes - entry `e`'s low and high half, four 2-bit symbols each for iq2, two
-3-bit for iq3 - plus the alphabet as a per-lane `vpshufb` table and `ksigns_iq2xs` whole (128 bytes:
-exactly the two registers one `VPERMI2B` indexes). Per format the block's index bytes gather into one
+On a zmm VBMI target a grid block decodes as row groups through a symbol lattice (`tsb_lattice_gemv`).
+Every grid byte comes from a tiny alphabet (three symbols for the iq2 family, eight for iq3), so the grid
+is held as two compact symbol planes (`TSB_PLANES_<fmt>`, shared tables `tsb_symbol_planes` builds) -
+entry `e`'s low and high half, four 2-bit symbols each for iq2, two 3-bit for iq3 - plus the alphabet as a
+per-lane `vpshufb` table and `KSIGNS_IQ2XS` whole (128 bytes: exactly the two registers one `VPERMI2B`
+indexes). Per format the block's index bytes gather into one
 64-lane vector per column (lane `r*4 + position`) and look up in the code planes - `VPERMI2B` per 128
 entries, index bit 7 blends the pairs, the 9th and 10th index bits arrive as lane masks (iq3s and iq2s
 from the row's qh byte, iq2xs from bit 0 of its u16 word's high byte). The row's sign bytes land in
@@ -47,58 +49,52 @@ its tile body and planes with the 512/mr16 row, so only the gemv differs - what 
 ### q20's 2-bit codes reach the dot three ways {#q20-code-spreads}
 
 A q20 block's eight code bytes hold element j at bits (j % 4) x 2 of byte j / 4, four consecutive
-elements a byte. `rm_b32_gen`'s q20 arm turns them into byte lanes by one of three spreads, the
-`spread` knob of the `q20q8_rm_gemv_gen` grid (`q20_spread`):
+elements a byte. The row-major kernel (`dasllama_gemm_rows_rm.das`) turns them into byte lanes by the
+width of the perm's vector:
 
-- `mshift` - each 16-byte group of lanes takes its block's code word in both qwords, one
-  `VPMULTISHIFTQB` pulls element c from bit 2c and a mask keeps two bits: k order, AVX-512 VBMI at
-  width 512 only.
-- `shuf` - a byte shuffle replicates each code byte over its four lanes, one 16-bit shift (0 or 4,
-  by word) and a fixed shift of two place a word's two fields at bits 0 and 8, two masks keep them:
-  k order. The IR is generic, so NEON reads it as `tbl` and `ushl`.
-- `shift` - a dword shuffle copies a code dword over the four dwords of a 16-byte group and a dword
-  shift by 0, 2, 4, 6 under one mask leaves element 4t + s at byte 4s + t: the transposed order.
-  The activation bytes take the same transpose (`rm_x_order`), one byte shuffle a vector, which the
-  rows of a row-lane group share.
+- 512 bits - each 16-byte group of lanes takes its block's code word, one `VPMULTISHIFTQB` pulls
+  element c from bit 2c (`rm_q20_bit_starts`) and a mask keeps two bits: k order. The codes 0..3 are
+  the unsigned side of `vpdpbusd`, and the fold subtracts the block's activation sum.
+- 256 bits - a dword copy of the codes shifted by 0, 2, 4, 6 under one mask leaves element 4t + s at
+  byte 4s + t, the transposed order, and one less is the level (`rm_q20_shift_levels`). The activation
+  bytes take the same transpose (`rm_q20_order`), one byte shuffle a vector, and the levels take the
+  signed path.
+- 128 bits - a byte shuffle copies each code byte over its four lanes and a per-lane shift places its
+  field (`rm_half_weights`): k order, the levels signed into `sdot`.
 
-The levels are the second knob, `lev`. `u` dots the codes 0..3 as the unsigned side of
-`vpdpbusd` / `maddubs` and subtracts the block's activation sum, a ones dot the rows of a row-lane
-group share; `s` subtracts one in the lanes and takes the signed path - the sign trick on x64,
-`sdot` direct on NEON. A block pair of the one-row form starts on an even block, so its two blocks
-read the group's one f16 d (`emit_soff`).
+NEON's GEMV takes the plane form instead (`#plane-gemv`); a perm's `spread` names it, and the template
+reads no other knob of the q20 grid. A block pair of the one-row form shares its group's one f16 d
+(`Q20_SGROUP`).
 
 ### q10's sign bits reach the dot three ways {#q10-sign-tests}
 
 A q10 block's sign word holds element j at bit j % 8 of byte j / 8, bit j of the little-endian
-word. `rm_b32_gen`'s q10 arm turns the words into a lane mask by one of three tests, the `spread` knob
-of the `q10q8_rm_gemv_gen` grid (`q10_signs`):
+word. The row-major kernel turns the words into lane masks by the width of the perm's vector:
 
-- `mask` - the words' halfwords picked into lane order and read as an `i1` vector: a mask-register
-  move a vector, AVX-512 BW only, and VL at width 256.
-- `shuf` - a byte shuffle replicates each sign byte over its eight lanes and a per-lane bit test
-  sets the lane: the reference's AVX2 and NEON form, in generic IR.
+- 256 and 512 bits - a byte shuffle copies each sign byte over its eight lanes and a per-lane bit test
+  sets the lane (`rm_bit_mask`). The dot is the sign flip: the activation negated where a bit is
+  clear, dotted against ones (`rm_block_dot`).
+- 128 bits - the same mask as +1 and -1 bytes (`rm_half_weights`), signed weights into `sdot`.
 - `plane` - NEON's GEMV: one bit of the span's sixteen sign bytes a plane, no shuffle
-  (`rm_q10_plane_span`, `#plane-gemv`). The four-token tile keeps `shuf`.
+  (`rm_plane_span`, `#plane-gemv`). The four-token tile keeps the 128-bit form.
 
-The levels are the second knob, `lev`. `u` dots the bits as 0/1 on the unsigned side of
-`vpdpbusd` / `maddubs`, doubles the dot and subtracts the block's activation sum; `s` is the sign
-flip on x64 - the activation negated where a bit is clear, dotted against ones - and the bits as signed
-weights +-1 into `sdot` on NEON. Each is the exact integer sum `dot_q10q8_scalar` folds once a
-block under the group's d. A block pair of the one-row form shares its group's one f16 d, as q20's.
+Each is the exact integer sum `dot_q10q8_scalar` folds once a block under the group's d. A block pair
+of the one-row form shares its group's one f16 d, as q20's.
 
 ### NEON's low-bit GEMV reorders the activation, not the codes {#plane-gemv}
 
 A q20 or q10 byte packs the codes of 4 or 8 consecutive weights, so the block walk spreads sixteen
 bytes over their weights' lanes before every dot. The `plane` spread of the two GEMV grids moves
-that cost to the activation, once a call: `rm_emit_xplanes` rewrites the row into the kernel's
-frame a span of sixteen code bytes at a time, plane k the activation bytes of each byte's code k,
-with the span's four quarter sums. A row then dots plane k against code k of the bytes in place -
-a shift and mask for q20, a bit test for q10 - and folds the sums once a span.
+that cost to the activation, once a call: `rm_planes_of` rewrites the row into the kernel's frame a
+span of sixteen code bytes at a time, plane k the activation bytes of each byte's code k, with the
+span's four quarter sums. A row then dots plane k against code k of the bytes in place - a shift and
+mask for q20, a bit test for q10 - and folds the sums once a span (`rm_plane_rows`). A row longer than
+`RM_PLANE_CAP` elements takes the block walk.
 
 ### The low-bit CPU rows decode a row group into the q8 tile's plane {#q20-device-layout-walk}
 
 The CPU planes of q20 and q10 are their device planes and their disk order - interleave 1, no
-repack - so neither has a grp<mr> tile family. Their `B32Slots` rows in the generated tier
+repack - so neither has a grp<mr> tile family. Their `B32Slots` rows in the stamped tier
 (`gen_b32_slots`) run the per-32 walks (`b32g_batch`, `b32g_groupn`, `b32g_batch_groupn`) with a
 walk group of the stamped q8 tile's rows (`q8q8_layout_gen`) where a grp family's interleave would
 be, one body over the member's tag. A group's GEMV is the member's stamped row-major GEMV
@@ -135,11 +131,12 @@ layout, and reaches the k4 arm of `dot_kq` only on the disk-order arm.
 Wasm SIMD128 has one cheap widening multiply-add, `i32x4.dot_i16x8_s`: sixteen-bit lanes in, pair
 sums out. The int8 `idot` costs more there - an unsigned nibble against a signed activation has no
 `extmul`, so each half is two extends and an `i16x8.mul`, then a pairwise add. x86 below AVX2 is
-the same machine for this purpose: `pmaddwd` is that multiply-add, lane for lane, and no generated
+the same machine for this purpose: `pmaddwd` is that multiply-add, lane for lane, and no stamped
 family has a 128-bit integer row. The disk-order
-GEMM of Q4_K, Q5_K and Q6_K on those targets therefore leaves `dot_kq` for a generated rows
+GEMM of Q4_K, Q5_K and Q6_K on those targets therefore leaves `dot_kq` for a stamped rows
 kernel over operands already sixteen bits wide: `k4x16_rows_gen`, `k5x16_rows_gen` and
-`k6x16_rows_gen` (`dasllama_gemm_gen::<fmt>_x16rows`, one generator keyed by format).
+`k6x16_rows_gen`, which stamp `k4x16_rows_template`, `k5x16_rows_template` and `k6x16_rows_template`
+(`dasllama_gemm_rows_x16.das`).
 
 `kqx16_batch` builds the activation side once a call: the Q8_K quants widened to int16, and the
 sums of each 32-element block (the per-16 sums added in pairs, which fit int16). The kernel
@@ -156,31 +153,32 @@ The integer sums are `dot_kq`'s and the float fold is its fold in its order, so 
 agrees with the portable rows kernel bit for bit. The Q6_K sum is `dot_kq`'s scaled dots less 32
 times its scaled sums, as one integer: the per-16 sums are the sums of the quants the image
 widens. The reference body of each family is the same arithmetic over the widened image, and on
-every other target the generator declines: the family's witness (`k4x16_witness_gen` and its
+every other target the rows' `requires=` fails and the stub keeps that body: the family's witness (`k4x16_witness_gen` and its
 twins) answers false there, `kqx16_batch` returns false, and the portable walk serves the call.
-The generated tier reaches the portable GEMM through one function slot (`set_kq_gemm_gen`),
+The stamped tier reaches the portable GEMM through one function slot (`set_kq_gemm_gen`),
 because the portable module sits below it.
 
-The portable q8 batch GEMM has the same twin, `q8x16_rows_gen`, over either scale plane (f32 or
+The portable q8 batch GEMM has the same twin, `q8x16_rows_gen` (`q8x16_rows_template`), over either scale plane (f32 or
 f16; the stub's scale type picks the load). Its weights need no scratch: eight bytes sign-extend
 into one operand, shared by the `nt` tokens of the walk. A Q8_0 block folds to float every 32
 weights, so the kernel keeps the block's four pair-sum lanes, scales them into four float lanes
 and sums the lanes once, at the row's end. That grouping is its own - lane l holds weight pairs
 l, l + 4, l + 8 and l + 12 of each block - so it agrees with the portable kernel to float
 reassociation, not bit for bit, and its reference body states the grouping. It reaches the
-portable backend through `set_q8_batch_gen`: the backend's batch slots try the generated kernel
+portable backend through `set_q8_batch_gen`: the backend's batch slots try the stamped kernel
 first, and the backend keeps its name, so an image baked for `portable` still loads.
 
 The four kernels are `[tune]` families whose seats differ in `nt` and are gated on
 `simd128|f16c,simd128|!avx2`: a wasm target, or an x86 class with hardware half converts and no
-AVX2 (`x86-avx`). The emitter reads its scales as halves, so it declines an x86 target without
-F16C; an AVX2 class is served by the 256-bit families, so the gate names the absence and the
-emitter declines there too - a whole-grid tune build on an AVX2 box races no 16-bit seat. Every
+AVX2 (`x86-avx`). The kernels read their scales as halves, so the gate needs F16C on x86; an AVX2
+class is served by the 256-bit families, so the gate names the absence - a whole-grid tune build on an
+AVX2 box races no 16-bit seat. Every
 other family's rows are gated on their own instruction set too - the NEON-shaped rows on `neon`,
 the x64 rows on theirs - so on a wasm target those families have no seat: they stamp their
 reference bodies, owe a wasm profile no entry, and gain one when a wasm seat is added to them.
-The one ungated row is the bf16-weight tile's `mr16`: no target emits it, and a profile of a
-class with no bf16 tile names it to say so, which is why it stays a seat on every class.
+The one ungated row is the bf16-weight tile's `mr16`: it stamps the plain float tile, which no walk
+calls (its tile form is 0), and a profile of a class with no bf16 tile names it to say so, which is
+why it stays a seat on every class.
 
 ### Classic prefill scores through the decode's own dot {#prefill-decode-same-score-dot}
 
@@ -244,51 +242,47 @@ another; what differs is only the lane split over (token, head) and the projecti
 ### A row-major kernel walks a row's blocks one after another {#row-major-walk}
 
 The rare rail's CPU kernels read the device planes, which are row-major - a row's blocks one after another -
-where every other generated CPU kernel walks the grp<mr> interleave (`dasllama_gemm_gen.das`, `rm_rows_walk` and
-its bodies): a vector holds 32 weights of one row, the
-lanes are k chunks, each block's lane dot folds under its scale, a row's lanes sum in order. A fold is one
+where every other stamped CPU tile and GEMV walks the grp<mr> interleave. Two bodies serve them: `rm_rows`
+(`dasllama_gemm_rows_rm.das`) for q8, the per-32, MXFP4 and affine planes, and `sb_rows`
+(`dasllama_gemm_rows_sb.das`) for the superblock formats. A vector holds 32 weights of one row - in `rm_rows`
+at 256 and 512 bits, off the affine members, sixteen weights of each of two or four rows side by side - the
+lanes are k chunks, each block's lane dot folds under its scale, and a row's lanes sum in order. A fold is one
 fused multiply-add a block on a loop-carried accumulator, so a row's chain is latency-bound alone; the
-block loop runs the body on several accumulator sets abreast (`rm_block_loop`: four in the GEMV; two in
-the four-token tile on x64, whose four tokens already run four chains; one in the NEON tile, where a
-second set spills its 32 vector registers; the sets summed once after the loop, the blocks past the last
-whole group one set at a time). On x64 the row loop carries `llvm.loop.unroll_and_jam.disable` (`attach_loop_flags`, `llvm_jit_common.das`):
-the parameters' `noalias` hints make jamming rows legal, and a jammed row pair or triple shares only the activation
-load while adding each row's sign and unpack work on the ports the dot fills. On zen4 (AMD Ryzen 7 PRO 8700GE,
-class `x86-vnni512`) the jam loses on six of 81 rows - mlx8 `vpdpbusd_width256_mr8_accs1` reads 1.099
-ms jammed against 0.959 unjammed at 640 x 32768 - wins on one and is level on the rest (`harness/rm_row_jam_race.das`;
-`row_jam = true` on the `[llvm_code]` stub jams again); nv4 folds a strip - sixteen a superblock against q40's eight - off its sixteen scales
-decoded once as vectors and picked by shuffle a block. One body
-a family: q8 (int8 rows, one f16 scale a block), the per-32 and MXFP4 planes (16 nibble bytes a block
-as 32 codes in k order, the codebook formats' weights off the LUT under the signed lattice, the 5-bit
-codes under the unsigned one with q51's m term on the activation sum), and the superblock formats
-(a superblock an iteration, its eight blocks' codes off the device's k / k+16 nibble pairing with the
-fifth and high bits deposited from the block's qh bytes and the 2-bit lanes off their byte fields,
-each vector's dot widened through the sub-scales a quarter, the min and offset terms as scalars off
-the Q8_K sums, one fold a superblock under d times the activation scale). On the 256-bit x64 arm k4 and k5 take
-the pair form (`rm_pair_codes`, `rm_sb_min_vec`): one 32-byte load holds two blocks, its low nibbles both blocks'
-low strips and its high nibbles their high strips (the k / k+16 pairing), the activation's two blocks re-split the
-same way, the two strips' pmaddubsw pair sums added in i16 and widened under the pair's sub-scales by one pmaddwd,
-k5's fifth bits off the two blocks' eight qh bytes in one spread, and the min term one vector a superblock - the
-eight mins times the eight 32-blocks' activation sums off the Q8_K strip sums - folded under -dmin x xs; the
-other widths and NEON keep the block-a-vector walk. The pair form halves a core's time over the 35B's K-quant
-planes (k4 80 -> 48 us, k5 100 -> 64 at n=2048 d=768, one thread); the token's host step at sixteen lanes streams a
-layer's picks at the box's DRAM ceiling either way, so what the rail still trails the planar path by on a token is its
+block loop runs the body on `accs` accumulator sets abreast (0 picks four in the GEMV and two in the
+four-token tile, whose four tokens already run four chains; the 128-bit tile keeps one set whatever the perm
+asks, since a second set spills its 32 vector registers; the sets summed once after the loop, the blocks past
+the last whole group one set at a time). The 256- and 512-bit row loops are `for [unroll_and_jam_disable]`:
+the parameters' `noalias` hints make jamming rows legal, but a jammed row pair or triple shares only the activation
+load, and it puts each row's sign and unpack work on the ports the dot already fills, so jamming saves a load and
+adds no free port (`tests/_rm_row_jam_ir_root.das` is the program whose compile shows which row loop carries the
+flag). nv4 folds
+a strip - sixteen a superblock against q40's eight - off its sixteen scales decoded once as vectors
+(`sb_ue4m3_halves`) and picked by shuffle a block. The formats: q8 (int8 rows, one f16 scale a block), the
+per-32 and MXFP4 planes (16 nibble bytes a block as 32 codes in k order, the codebook formats' weights off the
+LUT under the signed lattice, the 5-bit codes under the unsigned one with q51's m term on the activation sum),
+and the superblock formats (a superblock an iteration, its eight blocks' codes off the device's k / k+16 nibble
+pairing with the fifth and high bits deposited from the block's qh bytes and the 2-bit lanes off their byte
+fields, each vector's dot widened through the sub-scales, the min and offset terms off the Q8_K sums, one fold
+a superblock under d times the activation scale). At 256 bits a vector of a nibble format holds two blocks
+(`sb_scaled_dot`, the second block's sub-scales `s2` and `s3`), and on the maddubs perm their pmaddubsw pair
+sums widen under the two blocks' sub-scales in one pmaddwd. The token's host step at sixteen lanes streams a
+layer's picks at the box's DRAM ceiling, so what the rail trails the planar path by on a token is its
 per-layer structure. Each format is its own
 `[tune]` family (`<fmt>q8_rm_gemv_gen`, `dasllama_math_gen.das`, the shared perms over the maddubs,
 vpdpbusd and sdot lattices, a scalar decode of the device layout the reference) with its four-token
 tile as the companion (`<fmt>q8_rm_tile4_gen`: every row against four activation rows at a row's
 stride, the weights decoded once a block) and a witness companion (`<fmt>q8_rm_witness_gen`), raced
-by the generator half on the streamed shape alone
-(`ARCHITECTURE_MEASUREMENT_KERNEL_RACE.md#rm-family-race`). At the rail's many-lane,
+on the streamed shape alone (`ARCHITECTURE_MEASUREMENT_KERNEL_RACE.md#rm-family-race`). At the rail's many-lane,
 DRAM-bound regime the row-major shape costs what the interleaved one does (llama.cpp's row-major
 kernels read even with ours there, `harness/kernel_ladder.sh` at sixteen lanes), and the tile reads
 an expert's planes once a tile where a GEMV a row read them once a row. The five codebook-grid
 formats (iq3s, iq3xxs, iq2s, iq2xs, iq2xxs) take the superblock body with the block's weights gathered
-off the module's grid table (`rm_grid_block`: the iq3 formats eight words of four magnitudes, the iq2
-formats four word pairs of eight) and its signs - the plane's own sign bytes, or the ksigns rows of
-its 7-bit codes - applied as one masked negate, the sub-scales 1 + 2 x the two-word row's fields or
-the per-16 strips after d. The 1-bit grid members (iq1s, iq1m) take the same body over their own planes, their
-weights unsigned eighths under an offset term (`ARCHITECTURE_ENGINE_FORMATS_IQ1.md#iq1-delta-fold`).
+off the format's shared grid table (`sb_grid_weights` over `sb_tables`: the iq3 formats eight words of four
+magnitudes, the iq2 formats four word pairs of eight) and its signs - the plane's own sign bytes, or the ksigns
+rows of its 7-bit codes - applied as one masked negate, the sub-scales 1 + 2 x the two-word row's fields or
+the per-16 strips after d. The 1-bit grid members (iq1s, iq1m) take the same body over their own planes
+(`sb_iq1_weights` over `IQ1_EIGHTHS_GRID`), their weights unsigned eighths under an offset term
+(`ARCHITECTURE_ENGINE_FORMATS_IQ1.md#iq1-delta-fold`).
 
 The rail admits a format by name (`rm_dev_serves`, `dasllama_blocks.das`): the members a discrete home stamps,
 which are the members that have a device layout, each with a row-major family that reads it. Vulkan and CUDA

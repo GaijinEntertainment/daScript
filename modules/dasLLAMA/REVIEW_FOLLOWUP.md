@@ -53,5 +53,7 @@ much it lost, rounded, or that the margin is not kept.**
 or algorithm - deletes or rewrites that entry in the same change.**
 
 **A diff that times a kernel's or a serving path's shape, layout or algorithm - never one constant's value -
-against the current one, finds it slower or worse, and lands without that form's code, adds a `refuted_ideas.md`
-entry for it in the same change.** A form that lost leaves no code behind, so the entry is the only trace.
+against the current one, finds it slower or worse, and lands without that form's code, or that deletes a kernel
+form - a `[tune_perm]` row of a `[tune]` family - that no `performance/defaults/` profile picks, adds a
+`refuted_ideas.md` entry for it in the same change.** A form that lost leaves no code behind, so the entry is the
+only trace.

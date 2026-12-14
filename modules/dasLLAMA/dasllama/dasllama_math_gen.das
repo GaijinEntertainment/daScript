@@ -3,7 +3,7 @@ options _comment_hygiene = true
 options _dasllama_internal = true
 
 module dasllama_math_gen shared public
-options _function_length = 0   // kernel generator bodies are the domain shape
+options _function_length = 0   // kernel stub bodies are the domain shape
 
 require dasllama/dasllama_lint public
 require dasllama/dasllama_math
@@ -15,47 +15,36 @@ require dasllama/dasllama_tune  // [from_template]: the slot walks stamped per s
 require dasllama/dasllama_repack  // the grp<mr> repack family + kq panel unpack (pure transforms; the _gen/_bake twins below feed them numbers)
 require daslib/f16_cvt  // the kq reference bodies widen the f16 (s, o) scale pairs
 require daslib/enum_trait  // for (kf in type<KqFmt>) - the family census walk
-require daslib/tune public  // [tune]/[tune_perm]/[tune_companion] + [llvm_code], inert without dasLLVM; PUBLIC so the auto-policy infer pass reaches app roots that require this module
+require daslib/tune public  // [tune]/[tune_perm]/[tune_companion], inert without dasLLVM; PUBLIC so the auto-policy infer pass reaches app roots that require this module
 require [tune_framework] public  // PUBLIC so tune_status reaches app roots that require this module; the one framework call below sits under static_if
 require dasllama/dasllama_tune_scope  // nolint:STYLE029,LINT019 — an ORDER dependency, not a symbol use: the dasllama [tune_scope] must be on the AST before this module's [tune] kernels pick their perms
 require dasllama/dasllama_gemm_schema
+require dasllama/dasllama_gemm_rows_x16  // nolint:STYLE030 — its `def template` bodies are named by this module's [tune] rows (`src=`), not by a symbol
+require dasllama/dasllama_gemm_rows_rm  // nolint:STYLE030 — its `def template` bodies are named by this module's [tune] rows (`src=`), not by a symbol
+require dasllama/dasllama_gemm_rows_sb  // nolint:STYLE030 — its `def template` bodies are named by this module's [tune] rows (`src=`), not by a symbol
+require dasllama/dasllama_gemm_tile_grp  // nolint:STYLE030 — its `def template` bodies are named by this module's [tune] rows (`src=`), not by a symbol
+require dasllama/dasllama_gemm_tile_sb  // nolint:STYLE030 — its `def template` bodies are named by this module's [tune] rows (`src=`), not by a symbol
+require dasllama/dasllama_gemm_panel_bf16  // nolint:STYLE030 — its `def template` bodies are named by this module's [tune] rows (`src=`), not by a symbol
+require dasllama/dasllama_gemm_tile_amx
 require dasllama/dasllama_convert  // widen_bf16 - the bf16w family's rounded activations widened for its tails
 require daslib/jobque_boost public
 require dasllama/dasllama_par
 require dasllama/dasllama_env  // DASLLAMA_ALLOW_UNTUNED wires tune_suppress_mint at [init]
 require math
 
-// The GEMM family as a [tune] client (gemm_generator_plan.md part 3; promoted from the M2
-// GO/NO-GO experiment): the perm grid below stamps dasllama_gemm_gen::q8q8_tile perms through
-// [llvm_code], and the [tune_companion] rows stamp q8q8_layout_gen + q8q8_wbias_gen +
-// q8q8_kgroup_gen + q8q8_tokstep_gen + q8q8_gemv_gen + mx4q8_gemv_gen + q8q8_family_live from
-// the same entry — the eight-function stamp: the runtime repacks (Q8 AND mx4 planes) ask the
-// layout companion which interleave the stamped cores read, the wbias companion how the plane
-// bytes are baked (bias128), the kgroup companion how the plane groups its k-bytes (kg8 on
-// smmla stamps), the tokstep companion how many tokens one tile call covers (16·nrsplit on
-// amx stamps — the batch wrapper walks its space off it), the witness answers "did the family
-// actually emit", the q8q8_tile_s16_gen/q8q8_gemv_s16_gen twins serve the wscale_f16 rail
-// (same perm, only the scale-fold load widens binary16), and ALL the generators share one
-// decline predicate, so kernels, repacks, walk shape and availability cannot desync on any
-// tier. Normal runs stamp exactly one winner (manifest > the per-ISA fallback chain:
-// biased busd512 on AVX512-VNNI boxes / biased busd256 on VEX-VNNI / maddubs on plain AVX2 /
-// kstep2 elsewhere — each ISA's measured tune winner as the manifest-less default);
-// DAS_TUNE_MODE=tune/test stamps the grid + the *_variants() registries for the harness
-// (gen_parity_probe / gen_tune_probe). The K-quant kernels are their OWN four [tune]
-// families (k4/k5/k6/q40q8_tile_gen + gemv/layout companions, one manifest entry per format) —
-// the kq tiles measurably prefer different (mr, nrsplit) than the q8 crown (M1 2026-07-12:
-// k5 tile +30% on grp4/single-unpack vs the q8 grp8/nrsplit2 stamp), and per-format layout
-// companions let each format's planes take their own interleave. This module registers TWO
-// backends over the SAME
-// ISA-agnostic slot traversals: "arm64-gen" (priority 25, the arm64 load-select tier since
-// slice C) and "x64-gen" (priority 25, witness-gated — only selectable when the stamped
-// family emitted). dasllama_common requires it, so any Q8/mx4 model load on a gen-capable box
-// runs the generated family. The generators live in dasllama/dasllama_gemm_gen.das (llvm-jit
-// context, reached through the llvm_code_generator group).
+// The GEMM families as [tune] clients: each family's rows stamp a `def template` of the
+// dasllama_gemm_<shape>.das files onto its reference stub, and its [tune_companion] rows stamp the
+// layout, bias, k-group, token-step, config, tile-form, panel, GEMV and witness companions from the same
+// entry, so kernels, repacks, walk shape and availability follow one perm on every tier
+// (ARCHITECTURE_CPU_KERNELS_TEMPLATES.md). Normal runs stamp exactly one winner (manifest > the per-ISA
+// fallback chain); DAS_TUNE_MODE=tune/test stamps the grid and the *_variants() registries for the
+// harness (gen_parity_probe / gen_tune_probe). This module registers two backends over the same
+// slot traversals: "arm64-gen" and "x64-gen" (witness-gated: selectable only where the family stamped).
+// dasllama_common requires it, so any Q8/mx4 model load on a JIT box runs the stamped family.
 
 //! The layout companion (six-function stamp): the repack interleave (mr) the stamped tile reads.
-//! Reference body = the reference tile's grp4; generator declines in lockstep with the tile
-//! generator, so a perm the tile can't emit keeps the grp4 reference pair on both sides.
+//! Reference body = the reference tile's grp4; a perm whose `requires=` fails keeps the grp4
+//! reference pair on both sides.
 def q8q8_layout_gen() : int => q8q8_repack_type(GEMM_REFERENCE_MR()).interleave
 
 //! The wbias companion (slice H): additive bias baked into the grp<mr> plane's GROUP-row bytes —
@@ -63,17 +52,15 @@ def q8q8_layout_gen() : int => q8q8_repack_type(GEMM_REFERENCE_MR()).interleave
 //! body = the unbiased grp4 pair, declining in lockstep so plane bytes and kernels never disagree.
 def q8q8_wbias_gen() : int => q8q8_repack_type(GEMM_REFERENCE_MR()).wbias
 
-//! The kgroup companion (slice J): k-bytes per row per interleave group — 8 for smmla perms
-//! (row-pair × 8-k MMA operands), 4 for every vector-dot perm. Reference body = the kg4 grp4
+//! The kgroup companion: k-bytes per row per interleave group — 4 on every perm. Reference body = the kg4 grp4
 //! pair, declining in lockstep so plane byte order and kernels never disagree.
 def q8q8_kgroup_gen() : int => q8q8_repack_type(GEMM_REFERENCE_MR()).kgroup
 
-//! The tokstep companion (slice I): tokens one stamped tile call covers — 16·nrsplit for amx int8
-//! perms (TMUL macro is square in tile units), 32 for amx bf16, 4 for every vector perm; the batch wrapper walks
+//! The tokstep companion: tokens one stamped tile call covers — 32 for amx bf16, 4 for every vector perm; the batch wrapper walks
 //! its (token, row-group) space off it. Reference body = the 4-token contract.
 def q8q8_tokstep_gen() : int => 4
 
-//! The tile-config companion (slice K I1): a raw-tile stamp (int8 latch=1, every bf16 perm) carries
+//! The tile-config companion: the amx bf16 stamp carries
 //! no per-call ldtilecfg/tilerelease, so the batch wrapper calls this once per dispatch chunk to load
 //! the stamp's static TMUL palette. Reference body — and every other stamp — is a no-op.
 def q8q8_amx_cfg_gen() : void {}
@@ -114,9 +101,10 @@ def q8q8_panel_s16_gen(wg : int8 const?; sg : uint16 const?; mr, nb, n, ngr : in
     }
 }
 
-//! The witness companion: did the stamped family actually EMIT here? true ⟺ every slot below is
-//! generated code. Read at backend SELECTION time only, never [init] (the slice C rule) — a
-//! declined stamp keeps x64-gen unavailable (slow NEON fallback) but arm64-gen stays available.
+//! The witness companion: did the family stamp here? true ⟺ every slot below is
+//! stamped code. Read at backend SELECTION time only, never [init] — a
+//! stub with no stamp keeps x64-gen unavailable (slow NEON fallback) but arm64-gen stays available.
+[hint(cold)]
 def q8q8_family_live() : bool => false
 
 //! The GEMV companion (nr=1 sub-family, slice D): a rows-range core over rows [rb, re) of one
@@ -189,7 +177,7 @@ def mx4q8_tile_gen(var yp : float?; wn : uint8 const?; we : uint8 const?; xqp : 
 }
 
 //! One row's dot off the grp<mr> K-quant planes, scalar — the kq stubs' reference body (runs
-//! only when the stamp declined) and the tests' repack oracle; bit-exact vs the portable disk
+//! where no perm stamps) and the tests' repack oracle; bit-exact vs the portable disk
 //! dots. Activations are Q8_K-form: xsp per-superblock scale, xbsp per-16 quant sums.
 [arch(at = "../ARCHITECTURE_CPU_KERNELS.md#kq-subblock-planes")]
 def kq_grp_row_dot(fmt : int64; kqg : uint8 const?; ksg : uint8 const?; r, mr : int64; xqp : int8 const?; xsp : float const?; xbsp : int const?; n : int64) : float {
@@ -277,24 +265,28 @@ def k4q8_tileform_gen() : int => 0
 
 def k4q8_amx_cfg_gen() : void {}
 
+[hint(cold)]
 def k4q8_witness_gen() : bool => false
 
 def k5q8_tileform_gen() : int => 0
 
 def k5q8_amx_cfg_gen() : void {}
 
+[hint(cold)]
 def k5q8_witness_gen() : bool => false
 
 def k6q8_tileform_gen() : int => 0
 
 def k6q8_amx_cfg_gen() : void {}
 
+[hint(cold)]
 def k6q8_witness_gen() : bool => false
 
 def q40q8_tileform_gen() : int => 0
 
 def q40q8_amx_cfg_gen() : void {}
 
+[hint(cold)]
 def q40q8_witness_gen() : bool => false
 
 def q40q8_panel_gen(kqg : uint8 const?; ksg : uint8 const?; mr, nsb, n, ngr : int64; var dst : uint16?) : void {
@@ -305,6 +297,7 @@ def nv4q8_tileform_gen() : int => 0
 
 def nv4q8_amx_cfg_gen() : void {}
 
+[hint(cold)]
 def nv4q8_witness_gen() : bool => false
 
 def nv4q8_panel_gen(kqg : uint8 const?; ksg : uint8 const?; mr, nsb, n, ngr : int64; var dst : uint16?) : void {
@@ -315,6 +308,7 @@ def iq4xsq8_tileform_gen() : int => 0
 
 def iq4xsq8_amx_cfg_gen() : void {}
 
+[hint(cold)]
 def iq4xsq8_witness_gen() : bool => false
 
 def iq4xsq8_panel_gen(kqg : uint8 const?; ksg : uint8 const?; mr, nsb, n, ngr : int64; var dst : uint16?) : void {
@@ -325,6 +319,7 @@ def iq3s4q8_tileform_gen() : int => 0
 
 def iq3s4q8_amx_cfg_gen() : void {}
 
+[hint(cold)]
 def iq3s4q8_witness_gen() : bool => false
 
 def iq3s4q8_panel_gen(kqg : uint8 const?; ksg : uint8 const?; mr, nsb, n, ngr : int64; var dst : uint16?) : void {
@@ -335,6 +330,7 @@ def k3q8_tileform_gen() : int => 0
 
 def k3q8_amx_cfg_gen() : void {}
 
+[hint(cold)]
 def k3q8_witness_gen() : bool => false
 
 def k3q8_panel_gen(kqg : uint8 const?; ksg : uint8 const?; mr, nsb, n, ngr : int64; var dst : uint16?) : void {
@@ -345,6 +341,7 @@ def iq3sq8_tileform_gen() : int => 0
 
 def iq3sq8_amx_cfg_gen() : void {}
 
+[hint(cold)]
 def iq3sq8_witness_gen() : bool => false
 
 def iq3sq8_panel_gen(kqg : uint8 const?; ksg : uint8 const?; mr, nsb, n, ngr : int64; var dst : uint16?) : void {
@@ -355,6 +352,7 @@ def iq3xxsq8_tileform_gen() : int => 0
 
 def iq3xxsq8_amx_cfg_gen() : void {}
 
+[hint(cold)]
 def iq3xxsq8_witness_gen() : bool => false
 
 def iq3xxsq8_panel_gen(kqg : uint8 const?; ksg : uint8 const?; mr, nsb, n, ngr : int64; var dst : uint16?) : void {
@@ -365,6 +363,7 @@ def iq4nlq8_tileform_gen() : int => 0
 
 def iq4nlq8_amx_cfg_gen() : void {}
 
+[hint(cold)]
 def iq4nlq8_witness_gen() : bool => false
 
 def iq4nlq8_panel_gen(kqg : uint8 const?; ksg : uint8 const?; mr, nsb, n, ngr : int64; var dst : uint16?) : void {
@@ -375,6 +374,7 @@ def k2q8_tileform_gen() : int => 0
 
 def k2q8_amx_cfg_gen() : void {}
 
+[hint(cold)]
 def k2q8_witness_gen() : bool => false
 
 def k2q8_panel_gen(kqg : uint8 const?; ksg : uint8 const?; mr, nsb, n, ngr : int64; var dst : uint16?) : void {
@@ -405,6 +405,7 @@ def iq2sq8_tileform_gen() : int => 0
 
 def iq2sq8_amx_cfg_gen() : void {}
 
+[hint(cold)]
 def iq2sq8_witness_gen() : bool => false
 
 def iq2sq8_panel_gen(kqg : uint8 const?; ksg : uint8 const?; mr, nsb, n, ngr : int64; var dst : uint16?) : void {
@@ -415,6 +416,7 @@ def iq2xsq8_tileform_gen() : int => 0
 
 def iq2xsq8_amx_cfg_gen() : void {}
 
+[hint(cold)]
 def iq2xsq8_witness_gen() : bool => false
 
 def iq2xsq8_panel_gen(kqg : uint8 const?; ksg : uint8 const?; mr, nsb, n, ngr : int64; var dst : uint16?) : void {
@@ -425,6 +427,7 @@ def iq2xxsq8_tileform_gen() : int => 0
 
 def iq2xxsq8_amx_cfg_gen() : void {}
 
+[hint(cold)]
 def iq2xxsq8_witness_gen() : bool => false
 
 def iq2xxsq8_panel_gen(kqg : uint8 const?; ksg : uint8 const?; mr, nsb, n, ngr : int64; var dst : uint16?) : void {
@@ -769,8 +772,7 @@ def kq_layout_of(fmt : int) : int64 {
     return int64(k6q8_layout_gen())
 }
 
-//! The stamped witness of a runtime-dispatched format: true where the family's generators emitted
-//! on this target, false where its stubs declined and the reference bodies run (kq_layout_of's twin).
+[arch(at = "../ARCHITECTURE_CPU_KERNELS_TEMPLATES.md#template-stamp")]
 def kq_witness_of(fmt : int) : bool {
     if (fmt == 4) return k4q8_witness_gen()
     if (fmt == 5) return k5q8_witness_gen()
@@ -1049,27 +1051,24 @@ def q40q8_gemv_gen(var yp : float?; kqp : uint8 const?; ksp : uint8 const?; xqp 
 
 // The kq tune grids (one [tune] family per format): kstep pinned 1, ONE seat per ISA tier —
 // mr4/nrsplit clones pruned (no box ever crowned one outside noise; the race exists only where
-// an ISA unlock changes the kernel). bias128/smmla/amx rows absent — kq planes are natively unsigned.
+// an ISA unlock changes the kernel). bias128 rows absent — kq planes are natively unsigned.
 
 //! The K-quant TILE kernels (kq batch family): 4 tokens x mr rows per call — kqg is the group's
 //! QUANT panel (k4 the packed grp<mr> plane; k5/k6 a BYTE-EXPANDED scratch unpacked once per
 //! (group, token-block)). One call is bit-exact vs 4 per-token GEMVs over the same weights.
 [tune_perm(mr = 8, requires = "neon"),
  tune_perm(dot = "maddubs", width = 256, mr = 8, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
  tune_perm(dot = "vpdpbusd", width = 512, mr = 16, requires = "avx512vnni,avx512bw"),
  tune_perm(dot = "vpdpbusd", width = 256, mr = 16, requires = "avx512vnni,avx512bw"),
  tune_perm(dot = "amx_bf16", width = 512, mr = 16, kstep = 1, nrsplit = 2, requires = "amx-bf16,avx512bf16,avx512vnni"),
- tune_perm(dot = "amx_bf16", width = 512, mr = 16, kstep = 1, nrsplit = 1, requires = "amx-bf16,avx512bf16,avx512vnni"),
- tune_companion(fn = "k4q8_gemv_gen", gen = "dasllama_gemm_gen::k4_gemv"),
- tune_companion(fn = "k4q8_layout_gen", gen = "dasllama_gemm_gen::q8q8_layout"),
- tune_companion(fn = "k4q8_tileform_gen", gen = "dasllama_gemm_gen::kq_tileform"),
- tune_companion(fn = "k4q8_amx_cfg_gen", gen = "dasllama_gemm_gen::kq_amx_cfg"),
- tune_companion(fn = "k4q8_witness_gen", gen = "dasllama_gemm_gen::kq_witness"),
- tune_companion(fn = "k4q8_panel_gen", gen = "dasllama_gemm_gen::k4_panel"),
- tune_companion(fn = "k4q8_tile4_gen", gen = "dasllama_gemm_gen::k4_tile4"),
- tune(gen = "dasllama_gemm_gen::k4_tile",
-      fallback = "dot_vpdpbusd_width512_mr16;dot_vpdpbusd_width256_mr8;dot_maddubs_width256_mr8;mr8"),
+ tune_companion(fn = "k4q8_gemv_gen", src = "sbg_gemv_template", bind = "fmt=k4"),
+ tune_companion(fn = "k4q8_layout_gen", src = "grp_layout_template"),
+ tune_companion(fn = "k4q8_tileform_gen", src = "sbg_tileform_template"),
+ tune_companion(fn = "k4q8_amx_cfg_gen", src = "amx_cfg_template"),
+ tune_companion(fn = "k4q8_witness_gen", src = "amx_witness_template"),
+ tune_companion(fn = "k4q8_panel_gen", src = "sbg_panel_template", bind = "fmt=k4"),
+ tune_companion(fn = "k4q8_tile4_gen", src = "sbg_tile_template", bind = "fmt=k4;form=tile4"),
+ tune(src = "sbg_tile_template", bind = "fmt=k4", fallback = "dot_vpdpbusd_width512_mr16;dot_maddubs_width256_mr8;mr8"),
  hint(unsafe_range_check, noalias = kqg, noalias = ksg, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def k4q8_tile_gen(var yp : float?; kqg : uint8 const?; ksg : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, d, g, t0 : int64) : void {
     kq_tile_ref(4, yp, kqg, ksg, xqp, xsp, xbsp, n, d, g, t0)
@@ -1077,20 +1076,16 @@ def k4q8_tile_gen(var yp : float?; kqg : uint8 const?; ksg : uint8 const?; xqp :
 
 [tune_perm(mr = 8, requires = "neon"),
  tune_perm(dot = "maddubs", width = 256, mr = 8, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
  tune_perm(dot = "vpdpbusd", width = 512, mr = 16, requires = "avx512vnni,avx512bw"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 16, requires = "avx512vnni,avx512bw"),
  tune_perm(dot = "amx_bf16", width = 512, mr = 16, kstep = 1, nrsplit = 2, requires = "amx-bf16,avx512bf16,avx512vnni"),
- tune_perm(dot = "amx_bf16", width = 512, mr = 16, kstep = 1, nrsplit = 1, requires = "amx-bf16,avx512bf16,avx512vnni"),
- tune_companion(fn = "k5q8_gemv_gen", gen = "dasllama_gemm_gen::k5_gemv"),
- tune_companion(fn = "k5q8_layout_gen", gen = "dasllama_gemm_gen::q8q8_layout"),
- tune_companion(fn = "k5q8_tileform_gen", gen = "dasllama_gemm_gen::kq_tileform"),
- tune_companion(fn = "k5q8_amx_cfg_gen", gen = "dasllama_gemm_gen::kq_amx_cfg"),
- tune_companion(fn = "k5q8_witness_gen", gen = "dasllama_gemm_gen::kq_witness"),
- tune_companion(fn = "k5q8_panel_gen", gen = "dasllama_gemm_gen::k5_panel"),
- tune_companion(fn = "k5q8_tile4_gen", gen = "dasllama_gemm_gen::k5_tile4"),
- tune(gen = "dasllama_gemm_gen::k5_tile",
-      fallback = "dot_vpdpbusd_width512_mr16;dot_vpdpbusd_width256_mr8;dot_maddubs_width256_mr8;mr8"),
+ tune_companion(fn = "k5q8_gemv_gen", src = "sbg_gemv_template", bind = "fmt=k5"),
+ tune_companion(fn = "k5q8_layout_gen", src = "grp_layout_template"),
+ tune_companion(fn = "k5q8_tileform_gen", src = "sbg_tileform_template"),
+ tune_companion(fn = "k5q8_amx_cfg_gen", src = "amx_cfg_template"),
+ tune_companion(fn = "k5q8_witness_gen", src = "amx_witness_template"),
+ tune_companion(fn = "k5q8_panel_gen", src = "sbg_panel_template", bind = "fmt=k5"),
+ tune_companion(fn = "k5q8_tile4_gen", src = "sbg_tile_template", bind = "fmt=k5;form=tile4"),
+ tune(src = "sbg_tile_template", bind = "fmt=k5", fallback = "dot_vpdpbusd_width512_mr16;dot_maddubs_width256_mr8;mr8"),
  hint(unsafe_range_check, noalias = kqg, noalias = ksg, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def k5q8_tile_gen(var yp : float?; kqg : uint8 const?; ksg : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, d, g, t0 : int64) : void {
     kq_tile_ref(5, yp, kqg, ksg, xqp, xsp, xbsp, n, d, g, t0)
@@ -1098,20 +1093,16 @@ def k5q8_tile_gen(var yp : float?; kqg : uint8 const?; ksg : uint8 const?; xqp :
 
 [tune_perm(mr = 8, requires = "neon"),
  tune_perm(dot = "maddubs", width = 256, mr = 8, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
  tune_perm(dot = "vpdpbusd", width = 512, mr = 16, requires = "avx512vnni,avx512bw"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 16, requires = "avx512vnni,avx512bw"),
  tune_perm(dot = "amx_bf16", width = 512, mr = 16, kstep = 1, nrsplit = 2, requires = "amx-bf16,avx512bf16,avx512vnni"),
- tune_perm(dot = "amx_bf16", width = 512, mr = 16, kstep = 1, nrsplit = 1, requires = "amx-bf16,avx512bf16,avx512vnni"),
- tune_companion(fn = "k6q8_gemv_gen", gen = "dasllama_gemm_gen::k6_gemv"),
- tune_companion(fn = "k6q8_layout_gen", gen = "dasllama_gemm_gen::q8q8_layout"),
- tune_companion(fn = "k6q8_tileform_gen", gen = "dasllama_gemm_gen::kq_tileform"),
- tune_companion(fn = "k6q8_amx_cfg_gen", gen = "dasllama_gemm_gen::kq_amx_cfg"),
- tune_companion(fn = "k6q8_witness_gen", gen = "dasllama_gemm_gen::kq_witness"),
- tune_companion(fn = "k6q8_panel_gen", gen = "dasllama_gemm_gen::k6_panel"),
- tune_companion(fn = "k6q8_tile4_gen", gen = "dasllama_gemm_gen::k6_tile4"),
- tune(gen = "dasllama_gemm_gen::k6_tile",
-      fallback = "dot_vpdpbusd_width512_mr16;dot_vpdpbusd_width256_mr8;dot_maddubs_width256_mr8;mr8"),
+ tune_companion(fn = "k6q8_gemv_gen", src = "sbg_gemv_template", bind = "fmt=k6"),
+ tune_companion(fn = "k6q8_layout_gen", src = "grp_layout_template"),
+ tune_companion(fn = "k6q8_tileform_gen", src = "sbg_tileform_template"),
+ tune_companion(fn = "k6q8_amx_cfg_gen", src = "amx_cfg_template"),
+ tune_companion(fn = "k6q8_witness_gen", src = "amx_witness_template"),
+ tune_companion(fn = "k6q8_panel_gen", src = "sbg_panel_template", bind = "fmt=k6"),
+ tune_companion(fn = "k6q8_tile4_gen", src = "sbg_tile_template", bind = "fmt=k6;form=tile4"),
+ tune(src = "sbg_tile_template", bind = "fmt=k6", fallback = "dot_vpdpbusd_width512_mr16;dot_maddubs_width256_mr8;mr8"),
  hint(unsafe_range_check, noalias = kqg, noalias = ksg, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def k6q8_tile_gen(var yp : float?; kqg : uint8 const?; ksg : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, d, g, t0 : int64) : void {
     kq_tile_ref(6, yp, kqg, ksg, xqp, xsp, xbsp, n, d, g, t0)
@@ -1119,20 +1110,16 @@ def k6q8_tile_gen(var yp : float?; kqg : uint8 const?; ksg : uint8 const?; xqp :
 
 [tune_perm(mr = 8, requires = "neon"),
  tune_perm(dot = "maddubs", width = 256, mr = 8, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
  tune_perm(dot = "vpdpbusd", width = 512, mr = 16, requires = "avx512vnni,avx512bw"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 16, requires = "avx512vnni,avx512bw"),
  tune_perm(dot = "amx_bf16", width = 512, mr = 16, kstep = 1, nrsplit = 2, requires = "amx-bf16,avx512bf16,avx512vnni"),
- tune_perm(dot = "amx_bf16", width = 512, mr = 16, kstep = 1, nrsplit = 1, requires = "amx-bf16,avx512bf16,avx512vnni"),
- tune_companion(fn = "q40q8_gemv_gen", gen = "dasllama_gemm_gen::q40_gemv"),
- tune_companion(fn = "q40q8_layout_gen", gen = "dasllama_gemm_gen::q8q8_layout"),
- tune_companion(fn = "q40q8_tileform_gen", gen = "dasllama_gemm_gen::kq_tileform"),
- tune_companion(fn = "q40q8_amx_cfg_gen", gen = "dasllama_gemm_gen::kq_amx_cfg"),
- tune_companion(fn = "q40q8_witness_gen", gen = "dasllama_gemm_gen::kq_witness"),
- tune_companion(fn = "q40q8_panel_gen", gen = "dasllama_gemm_gen::q40_panel"),
- tune_companion(fn = "q40q8_tile4_gen", gen = "dasllama_gemm_gen::q40_tile4"),
- tune(gen = "dasllama_gemm_gen::q40_tile",
-      fallback = "dot_vpdpbusd_width512_mr16;dot_vpdpbusd_width256_mr8;dot_maddubs_width256_mr8;mr8"),
+ tune_companion(fn = "q40q8_gemv_gen", src = "sbg_gemv_template", bind = "fmt=q40"),
+ tune_companion(fn = "q40q8_layout_gen", src = "grp_layout_template"),
+ tune_companion(fn = "q40q8_tileform_gen", src = "sbg_tileform_template"),
+ tune_companion(fn = "q40q8_amx_cfg_gen", src = "amx_cfg_template"),
+ tune_companion(fn = "q40q8_witness_gen", src = "amx_witness_template"),
+ tune_companion(fn = "q40q8_panel_gen", src = "sbg_panel_template", bind = "fmt=q40"),
+ tune_companion(fn = "q40q8_tile4_gen", src = "sbg_tile_template", bind = "fmt=q40;form=tile4"),
+ tune(src = "sbg_tile_template", bind = "fmt=q40", fallback = "dot_vpdpbusd_width512_mr16;dot_maddubs_width256_mr8;mr8"),
  hint(unsafe_range_check, noalias = kqg, noalias = ksg, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def q40q8_tile_gen(var yp : float?; kqg : uint8 const?; ksg : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, d, g, t0 : int64) : void {
     kq_tile_ref(40, yp, kqg, ksg, xqp, xsp, xbsp, n, d, g, t0)
@@ -1145,20 +1132,16 @@ def nv4q8_gemv_gen(var yp : float?; kqp : uint8 const?; ksp : uint8 const?; xqp 
 
 [tune_perm(mr = 8, requires = "neon"),
  tune_perm(dot = "maddubs", width = 256, mr = 8, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
  tune_perm(dot = "vpdpbusd", width = 512, mr = 16, requires = "avx512vnni,avx512bw"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 16, requires = "avx512vnni,avx512bw"),
  tune_perm(dot = "amx_bf16", width = 512, mr = 16, kstep = 1, nrsplit = 2, requires = "amx-bf16,avx512bf16,avx512vnni"),
- tune_perm(dot = "amx_bf16", width = 512, mr = 16, kstep = 1, nrsplit = 1, requires = "amx-bf16,avx512bf16,avx512vnni"),
- tune_companion(fn = "nv4q8_gemv_gen", gen = "dasllama_gemm_gen::nv4_gemv"),
- tune_companion(fn = "nv4q8_layout_gen", gen = "dasllama_gemm_gen::q8q8_layout"),
- tune_companion(fn = "nv4q8_tileform_gen", gen = "dasllama_gemm_gen::kq_tileform"),
- tune_companion(fn = "nv4q8_amx_cfg_gen", gen = "dasllama_gemm_gen::kq_amx_cfg"),
- tune_companion(fn = "nv4q8_witness_gen", gen = "dasllama_gemm_gen::kq_witness"),
- tune_companion(fn = "nv4q8_panel_gen", gen = "dasllama_gemm_gen::nv4_panel"),
- tune_companion(fn = "nv4q8_tile4_gen", gen = "dasllama_gemm_gen::nv4_tile4"),
- tune(gen = "dasllama_gemm_gen::nv4_tile",
-      fallback = "dot_vpdpbusd_width512_mr16;dot_vpdpbusd_width256_mr8;dot_maddubs_width256_mr8;mr8"),
+ tune_companion(fn = "nv4q8_gemv_gen", src = "sbg_gemv_template", bind = "fmt=nv4"),
+ tune_companion(fn = "nv4q8_layout_gen", src = "grp_layout_template"),
+ tune_companion(fn = "nv4q8_tileform_gen", src = "sbg_tileform_template"),
+ tune_companion(fn = "nv4q8_amx_cfg_gen", src = "amx_cfg_template"),
+ tune_companion(fn = "nv4q8_witness_gen", src = "amx_witness_template"),
+ tune_companion(fn = "nv4q8_panel_gen", src = "sbg_panel_template", bind = "fmt=nv4"),
+ tune_companion(fn = "nv4q8_tile4_gen", src = "sbg_tile_template", bind = "fmt=nv4;form=tile4"),
+ tune(src = "sbg_tile_template", bind = "fmt=nv4", fallback = "dot_vpdpbusd_width512_mr16;dot_maddubs_width256_mr8;mr8"),
  hint(unsafe_range_check, noalias = kqg, noalias = ksg, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def nv4q8_tile_gen(var yp : float?; kqg : uint8 const?; ksg : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, d, g, t0 : int64) : void {
     kq_tile_ref(49, yp, kqg, ksg, xqp, xsp, xbsp, n, d, g, t0)
@@ -1171,20 +1154,16 @@ def iq4xsq8_gemv_gen(var yp : float?; kqp : uint8 const?; ksp : uint8 const?; xq
 
 [tune_perm(mr = 8, requires = "neon"),
  tune_perm(dot = "maddubs", width = 256, mr = 8, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
  tune_perm(dot = "vpdpbusd", width = 512, mr = 16, requires = "avx512vnni,avx512bw"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 16, requires = "avx512vnni,avx512bw"),
- tune_companion(fn = "iq4xsq8_gemv_gen", gen = "dasllama_gemm_gen::iq4xs_gemv"),
- tune_companion(fn = "iq4xsq8_layout_gen", gen = "dasllama_gemm_gen::q8q8_layout"),
+ tune_companion(fn = "iq4xsq8_gemv_gen", src = "sbg_gemv_template", bind = "fmt=iq4xs"),
+ tune_companion(fn = "iq4xsq8_layout_gen", src = "grp_layout_template"),
  tune_perm(dot = "amx_bf16", width = 512, mr = 16, kstep = 1, nrsplit = 2, requires = "amx-bf16,avx512bf16,avx512vnni"),
- tune_perm(dot = "amx_bf16", width = 512, mr = 16, kstep = 1, nrsplit = 1, requires = "amx-bf16,avx512bf16,avx512vnni"),
- tune_companion(fn = "iq4xsq8_tileform_gen", gen = "dasllama_gemm_gen::kq_tileform"),
- tune_companion(fn = "iq4xsq8_amx_cfg_gen", gen = "dasllama_gemm_gen::kq_amx_cfg"),
- tune_companion(fn = "iq4xsq8_witness_gen", gen = "dasllama_gemm_gen::kq_witness"),
- tune_companion(fn = "iq4xsq8_panel_gen", gen = "dasllama_gemm_gen::iq4xs_panel"),
- tune_companion(fn = "iq4xsq8_tile4_gen", gen = "dasllama_gemm_gen::iq4xs_tile4"),
- tune(gen = "dasllama_gemm_gen::iq4xs_tile",
-      fallback = "dot_vpdpbusd_width512_mr16;dot_vpdpbusd_width256_mr8;dot_maddubs_width256_mr8;mr8"),
+ tune_companion(fn = "iq4xsq8_tileform_gen", src = "sbg_tileform_template"),
+ tune_companion(fn = "iq4xsq8_amx_cfg_gen", src = "amx_cfg_template"),
+ tune_companion(fn = "iq4xsq8_witness_gen", src = "amx_witness_template"),
+ tune_companion(fn = "iq4xsq8_panel_gen", src = "sbg_panel_template", bind = "fmt=iq4xs"),
+ tune_companion(fn = "iq4xsq8_tile4_gen", src = "sbg_tile_template", bind = "fmt=iq4xs;form=tile4"),
+ tune(src = "sbg_tile_template", bind = "fmt=iq4xs", fallback = "dot_vpdpbusd_width512_mr16;dot_maddubs_width256_mr8;mr8"),
  hint(unsafe_range_check, noalias = kqg, noalias = ksg, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def iq4xsq8_tile_gen(var yp : float?; kqg : uint8 const?; ksg : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, d, g, t0 : int64) : void {
     kq_tile_ref(44, yp, kqg, ksg, xqp, xsp, xbsp, n, d, g, t0)
@@ -1198,20 +1177,16 @@ def iq3s4q8_gemv_gen(var yp : float?; kqp : uint8 const?; ksp : uint8 const?; xq
 //! iq3s4's tile: iq4xs's grid over the iq3s4 codebook (the served form of an IQ3_S expert stack on the CPU rail).
 [tune_perm(mr = 8, requires = "neon"),
  tune_perm(dot = "maddubs", width = 256, mr = 8, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
  tune_perm(dot = "vpdpbusd", width = 512, mr = 16, requires = "avx512vnni,avx512bw"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 16, requires = "avx512vnni,avx512bw"),
- tune_companion(fn = "iq3s4q8_gemv_gen", gen = "dasllama_gemm_gen::iq3s4_gemv"),
- tune_companion(fn = "iq3s4q8_layout_gen", gen = "dasllama_gemm_gen::q8q8_layout"),
+ tune_companion(fn = "iq3s4q8_gemv_gen", src = "sbg_gemv_template", bind = "fmt=iq3s4"),
+ tune_companion(fn = "iq3s4q8_layout_gen", src = "grp_layout_template"),
  tune_perm(dot = "amx_bf16", width = 512, mr = 16, kstep = 1, nrsplit = 2, requires = "amx-bf16,avx512bf16,avx512vnni"),
- tune_perm(dot = "amx_bf16", width = 512, mr = 16, kstep = 1, nrsplit = 1, requires = "amx-bf16,avx512bf16,avx512vnni"),
- tune_companion(fn = "iq3s4q8_tileform_gen", gen = "dasllama_gemm_gen::kq_tileform"),
- tune_companion(fn = "iq3s4q8_amx_cfg_gen", gen = "dasllama_gemm_gen::kq_amx_cfg"),
- tune_companion(fn = "iq3s4q8_witness_gen", gen = "dasllama_gemm_gen::kq_witness"),
- tune_companion(fn = "iq3s4q8_panel_gen", gen = "dasllama_gemm_gen::iq3s4_panel"),
- tune_companion(fn = "iq3s4q8_tile4_gen", gen = "dasllama_gemm_gen::iq3s4_tile4"),
- tune(gen = "dasllama_gemm_gen::iq3s4_tile",
-      fallback = "dot_vpdpbusd_width512_mr16;dot_vpdpbusd_width256_mr8;dot_maddubs_width256_mr8;mr8"),
+ tune_companion(fn = "iq3s4q8_tileform_gen", src = "sbg_tileform_template"),
+ tune_companion(fn = "iq3s4q8_amx_cfg_gen", src = "amx_cfg_template"),
+ tune_companion(fn = "iq3s4q8_witness_gen", src = "amx_witness_template"),
+ tune_companion(fn = "iq3s4q8_panel_gen", src = "sbg_panel_template", bind = "fmt=iq3s4"),
+ tune_companion(fn = "iq3s4q8_tile4_gen", src = "sbg_tile_template", bind = "fmt=iq3s4;form=tile4"),
+ tune(src = "sbg_tile_template", bind = "fmt=iq3s4", fallback = "dot_vpdpbusd_width512_mr16;dot_maddubs_width256_mr8;mr8"),
  hint(unsafe_range_check, noalias = kqg, noalias = ksg, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def iq3s4q8_tile_gen(var yp : float?; kqg : uint8 const?; ksg : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, d, g, t0 : int64) : void {
     kq_tile_ref(35, yp, kqg, ksg, xqp, xsp, xbsp, n, d, g, t0)
@@ -1224,20 +1199,16 @@ def k3q8_gemv_gen(var yp : float?; kqp : uint8 const?; ksp : uint8 const?; xqp :
 
 [tune_perm(mr = 8, requires = "neon"),
  tune_perm(dot = "maddubs", width = 256, mr = 8, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
  tune_perm(dot = "vpdpbusd", width = 512, mr = 16, requires = "avx512vnni,avx512bw"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 16, requires = "avx512vnni,avx512bw"),
- tune_companion(fn = "k3q8_gemv_gen", gen = "dasllama_gemm_gen::k3_gemv"),
- tune_companion(fn = "k3q8_layout_gen", gen = "dasllama_gemm_gen::q8q8_layout"),
+ tune_companion(fn = "k3q8_gemv_gen", src = "sbg_gemv_template", bind = "fmt=k3"),
+ tune_companion(fn = "k3q8_layout_gen", src = "grp_layout_template"),
  tune_perm(dot = "amx_bf16", width = 512, mr = 16, kstep = 1, nrsplit = 2, requires = "amx-bf16,avx512bf16,avx512vnni"),
- tune_perm(dot = "amx_bf16", width = 512, mr = 16, kstep = 1, nrsplit = 1, requires = "amx-bf16,avx512bf16,avx512vnni"),
- tune_companion(fn = "k3q8_tileform_gen", gen = "dasllama_gemm_gen::kq_tileform"),
- tune_companion(fn = "k3q8_amx_cfg_gen", gen = "dasllama_gemm_gen::kq_amx_cfg"),
- tune_companion(fn = "k3q8_witness_gen", gen = "dasllama_gemm_gen::kq_witness"),
- tune_companion(fn = "k3q8_panel_gen", gen = "dasllama_gemm_gen::k3_panel"),
- tune_companion(fn = "k3q8_tile4_gen", gen = "dasllama_gemm_gen::k3_tile4"),
- tune(gen = "dasllama_gemm_gen::k3_tile",
-      fallback = "dot_vpdpbusd_width512_mr16;dot_vpdpbusd_width256_mr8;dot_maddubs_width256_mr8;mr8"),
+ tune_companion(fn = "k3q8_tileform_gen", src = "sbg_tileform_template"),
+ tune_companion(fn = "k3q8_amx_cfg_gen", src = "amx_cfg_template"),
+ tune_companion(fn = "k3q8_witness_gen", src = "amx_witness_template"),
+ tune_companion(fn = "k3q8_panel_gen", src = "sbg_panel_template", bind = "fmt=k3"),
+ tune_companion(fn = "k3q8_tile4_gen", src = "sbg_tile_template", bind = "fmt=k3;form=tile4"),
+ tune(src = "sbg_tile_template", bind = "fmt=k3", fallback = "dot_vpdpbusd_width512_mr16;dot_maddubs_width256_mr8;mr8"),
  hint(unsafe_range_check, noalias = kqg, noalias = ksg, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def k3q8_tile_gen(var yp : float?; kqg : uint8 const?; ksg : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, d, g, t0 : int64) : void {
     kq_tile_ref(3, yp, kqg, ksg, xqp, xsp, xbsp, n, d, g, t0)
@@ -1250,21 +1221,16 @@ def iq3sq8_gemv_gen(var yp : float?; kqp : uint8 const?; ksp : uint8 const?; xqp
 
 [tune_perm(mr = 8, requires = "neon"),
  tune_perm(dot = "maddubs", width = 256, mr = 8, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
  tune_perm(dot = "vpdpbusd", width = 512, mr = 16, requires = "avx512vnni,avx512bw"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 16, requires = "avx512vnni,avx512bw"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, grid = "vbmi", requires = "avx512vnni,avx512bw,avx512vbmi"),
- tune_companion(fn = "iq3sq8_gemv_gen", gen = "dasllama_gemm_gen::iq3s_gemv"),
- tune_companion(fn = "iq3sq8_layout_gen", gen = "dasllama_gemm_gen::q8q8_layout"),
+ tune_companion(fn = "iq3sq8_gemv_gen", src = "sbg_grid_gemv_template", bind = "fmt=iq3s"),
+ tune_companion(fn = "iq3sq8_layout_gen", src = "grp_layout_template"),
  tune_perm(dot = "amx_bf16", width = 512, mr = 16, kstep = 1, nrsplit = 2, requires = "amx-bf16,avx512bf16,avx512vnni"),
- tune_perm(dot = "amx_bf16", width = 512, mr = 16, kstep = 1, nrsplit = 1, requires = "amx-bf16,avx512bf16,avx512vnni"),
- tune_companion(fn = "iq3sq8_tileform_gen", gen = "dasllama_gemm_gen::kq_tileform"),
- tune_companion(fn = "iq3sq8_amx_cfg_gen", gen = "dasllama_gemm_gen::kq_amx_cfg"),
- tune_companion(fn = "iq3sq8_witness_gen", gen = "dasllama_gemm_gen::kq_witness"),
- tune_companion(fn = "iq3sq8_panel_gen", gen = "dasllama_gemm_gen::iq3s_panel"),
- tune_companion(fn = "iq3sq8_tile4_gen", gen = "dasllama_gemm_gen::iq3s_tile4"),
- tune(gen = "dasllama_gemm_gen::iq3s_tile",
-      fallback = "dot_vpdpbusd_width512_mr16;dot_vpdpbusd_width256_mr8;dot_maddubs_width256_mr8;mr8"),
+ tune_companion(fn = "iq3sq8_tileform_gen", src = "sbg_tileform_template"),
+ tune_companion(fn = "iq3sq8_amx_cfg_gen", src = "amx_cfg_template"),
+ tune_companion(fn = "iq3sq8_witness_gen", src = "amx_witness_template"),
+ tune_companion(fn = "iq3sq8_panel_gen", src = "sbg_panel_template", bind = "fmt=iq3s"),
+ tune_companion(fn = "iq3sq8_tile4_gen", src = "sbg_tile_template", bind = "fmt=iq3s;form=tile4"),
+ tune(src = "sbg_tile_template", bind = "fmt=iq3s", fallback = "dot_vpdpbusd_width512_mr16;dot_maddubs_width256_mr8;mr8"),
  hint(unsafe_range_check, noalias = kqg, noalias = ksg, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def iq3sq8_tile_gen(var yp : float?; kqg : uint8 const?; ksg : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, d, g, t0 : int64) : void {
     kq_tile_ref(33, yp, kqg, ksg, xqp, xsp, xbsp, n, d, g, t0)
@@ -1315,21 +1281,17 @@ def iq3xxsq8_gemv_gen(var yp : float?; kqp : uint8 const?; ksp : uint8 const?; x
 
 [tune_perm(mr = 8, requires = "neon"),
  tune_perm(dot = "maddubs", width = 256, mr = 8, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
  tune_perm(dot = "vpdpbusd", width = 512, mr = 16, requires = "avx512vnni,avx512bw"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 16, requires = "avx512vnni,avx512bw"),
  tune_perm(dot = "vpdpbusd", width = 512, mr = 16, grid = "vbmi", requires = "avx512vnni,avx512bw,avx512vbmi"),
- tune_companion(fn = "iq3xxsq8_gemv_gen", gen = "dasllama_gemm_gen::iq3xxs_gemv"),
- tune_companion(fn = "iq3xxsq8_layout_gen", gen = "dasllama_gemm_gen::q8q8_layout"),
+ tune_companion(fn = "iq3xxsq8_gemv_gen", src = "sbg_grid_gemv_template", bind = "fmt=iq3xxs"),
+ tune_companion(fn = "iq3xxsq8_layout_gen", src = "grp_layout_template"),
  tune_perm(dot = "amx_bf16", width = 512, mr = 16, kstep = 1, nrsplit = 2, requires = "amx-bf16,avx512bf16,avx512vnni"),
- tune_perm(dot = "amx_bf16", width = 512, mr = 16, kstep = 1, nrsplit = 1, requires = "amx-bf16,avx512bf16,avx512vnni"),
- tune_companion(fn = "iq3xxsq8_tileform_gen", gen = "dasllama_gemm_gen::kq_tileform"),
- tune_companion(fn = "iq3xxsq8_amx_cfg_gen", gen = "dasllama_gemm_gen::kq_amx_cfg"),
- tune_companion(fn = "iq3xxsq8_witness_gen", gen = "dasllama_gemm_gen::kq_witness"),
- tune_companion(fn = "iq3xxsq8_panel_gen", gen = "dasllama_gemm_gen::iq3xxs_panel"),
- tune_companion(fn = "iq3xxsq8_tile4_gen", gen = "dasllama_gemm_gen::iq3xxs_tile4"),
- tune(gen = "dasllama_gemm_gen::iq3xxs_tile",
-      fallback = "dot_vpdpbusd_width512_mr16;dot_vpdpbusd_width256_mr8;dot_maddubs_width256_mr8;mr8"),
+ tune_companion(fn = "iq3xxsq8_tileform_gen", src = "sbg_tileform_template"),
+ tune_companion(fn = "iq3xxsq8_amx_cfg_gen", src = "amx_cfg_template"),
+ tune_companion(fn = "iq3xxsq8_witness_gen", src = "amx_witness_template"),
+ tune_companion(fn = "iq3xxsq8_panel_gen", src = "sbg_panel_template", bind = "fmt=iq3xxs"),
+ tune_companion(fn = "iq3xxsq8_tile4_gen", src = "sbg_tile_template", bind = "fmt=iq3xxs;form=tile4"),
+ tune(src = "sbg_tile_template", bind = "fmt=iq3xxs", fallback = "dot_vpdpbusd_width512_mr16;dot_maddubs_width256_mr8;mr8"),
  hint(unsafe_range_check, noalias = kqg, noalias = ksg, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def iq3xxsq8_tile_gen(var yp : float?; kqg : uint8 const?; ksg : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, d, g, t0 : int64) : void {
     kq_tile_ref(34, yp, kqg, ksg, xqp, xsp, xbsp, n, d, g, t0)
@@ -1373,20 +1335,16 @@ def iq4nlq8_gemv_gen(var yp : float?; kqp : uint8 const?; ksp : uint8 const?; xq
 
 [tune_perm(mr = 8, requires = "neon"),
  tune_perm(dot = "maddubs", width = 256, mr = 8, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
  tune_perm(dot = "vpdpbusd", width = 512, mr = 16, requires = "avx512vnni,avx512bw"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 16, requires = "avx512vnni,avx512bw"),
- tune_companion(fn = "iq4nlq8_gemv_gen", gen = "dasllama_gemm_gen::iq4nl_gemv"),
- tune_companion(fn = "iq4nlq8_layout_gen", gen = "dasllama_gemm_gen::q8q8_layout"),
+ tune_companion(fn = "iq4nlq8_gemv_gen", src = "sbg_gemv_template", bind = "fmt=iq4nl"),
+ tune_companion(fn = "iq4nlq8_layout_gen", src = "grp_layout_template"),
  tune_perm(dot = "amx_bf16", width = 512, mr = 16, kstep = 1, nrsplit = 2, requires = "amx-bf16,avx512bf16,avx512vnni"),
- tune_perm(dot = "amx_bf16", width = 512, mr = 16, kstep = 1, nrsplit = 1, requires = "amx-bf16,avx512bf16,avx512vnni"),
- tune_companion(fn = "iq4nlq8_tileform_gen", gen = "dasllama_gemm_gen::kq_tileform"),
- tune_companion(fn = "iq4nlq8_amx_cfg_gen", gen = "dasllama_gemm_gen::kq_amx_cfg"),
- tune_companion(fn = "iq4nlq8_witness_gen", gen = "dasllama_gemm_gen::kq_witness"),
- tune_companion(fn = "iq4nlq8_panel_gen", gen = "dasllama_gemm_gen::iq4nl_panel"),
- tune_companion(fn = "iq4nlq8_tile4_gen", gen = "dasllama_gemm_gen::iq4nl_tile4"),
- tune(gen = "dasllama_gemm_gen::iq4nl_tile",
-      fallback = "dot_vpdpbusd_width512_mr16;dot_vpdpbusd_width256_mr8;dot_maddubs_width256_mr8;mr8"),
+ tune_companion(fn = "iq4nlq8_tileform_gen", src = "sbg_tileform_template"),
+ tune_companion(fn = "iq4nlq8_amx_cfg_gen", src = "amx_cfg_template"),
+ tune_companion(fn = "iq4nlq8_witness_gen", src = "amx_witness_template"),
+ tune_companion(fn = "iq4nlq8_panel_gen", src = "sbg_panel_template", bind = "fmt=iq4nl"),
+ tune_companion(fn = "iq4nlq8_tile4_gen", src = "sbg_tile_template", bind = "fmt=iq4nl;form=tile4"),
+ tune(src = "sbg_tile_template", bind = "fmt=iq4nl", fallback = "dot_vpdpbusd_width512_mr16;dot_maddubs_width256_mr8;mr8"),
  hint(unsafe_range_check, noalias = kqg, noalias = ksg, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def iq4nlq8_tile_gen(var yp : float?; kqg : uint8 const?; ksg : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, d, g, t0 : int64) : void {
     kq_tile_ref(45, yp, kqg, ksg, xqp, xsp, xbsp, n, d, g, t0)
@@ -1447,20 +1405,16 @@ def k2q8_gemv_gen(var yp : float?; kqp : uint8 const?; ksp : uint8 const?; xqp :
 
 [tune_perm(mr = 8, requires = "neon"),
  tune_perm(dot = "maddubs", width = 256, mr = 8, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, requires = "avx512vnni,avx512bw"),
  tune_perm(dot = "vpdpbusd", width = 256, mr = 16, requires = "avx512vnni,avx512bw"),
- tune_companion(fn = "k2q8_gemv_gen", gen = "dasllama_gemm_gen::k2_gemv"),
- tune_companion(fn = "k2q8_layout_gen", gen = "dasllama_gemm_gen::q8q8_layout"),
+ tune_companion(fn = "k2q8_gemv_gen", src = "sbg_gemv_template", bind = "fmt=k2"),
+ tune_companion(fn = "k2q8_layout_gen", src = "grp_layout_template"),
  tune_perm(dot = "amx_bf16", width = 512, mr = 16, kstep = 1, nrsplit = 2, requires = "amx-bf16,avx512bf16,avx512vnni"),
- tune_perm(dot = "amx_bf16", width = 512, mr = 16, kstep = 1, nrsplit = 1, requires = "amx-bf16,avx512bf16,avx512vnni"),
- tune_companion(fn = "k2q8_tileform_gen", gen = "dasllama_gemm_gen::kq_tileform"),
- tune_companion(fn = "k2q8_amx_cfg_gen", gen = "dasllama_gemm_gen::kq_amx_cfg"),
- tune_companion(fn = "k2q8_witness_gen", gen = "dasllama_gemm_gen::kq_witness"),
- tune_companion(fn = "k2q8_panel_gen", gen = "dasllama_gemm_gen::k2_panel"),
- tune_companion(fn = "k2q8_tile4_gen", gen = "dasllama_gemm_gen::k2_tile4"),
- tune(gen = "dasllama_gemm_gen::k2_tile",
-      fallback = "dot_vpdpbusd_width512_mr16;dot_vpdpbusd_width256_mr8;dot_maddubs_width256_mr8;mr8"),
+ tune_companion(fn = "k2q8_tileform_gen", src = "sbg_tileform_template"),
+ tune_companion(fn = "k2q8_amx_cfg_gen", src = "amx_cfg_template"),
+ tune_companion(fn = "k2q8_witness_gen", src = "amx_witness_template"),
+ tune_companion(fn = "k2q8_panel_gen", src = "sbg_panel_template", bind = "fmt=k2"),
+ tune_companion(fn = "k2q8_tile4_gen", src = "sbg_tile_template", bind = "fmt=k2;form=tile4"),
+ tune(src = "sbg_tile_template", bind = "fmt=k2", fallback = "dot_maddubs_width256_mr8;mr8"),
  hint(unsafe_range_check, noalias = kqg, noalias = ksg, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def k2q8_tile_gen(var yp : float?; kqg : uint8 const?; ksg : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, d, g, t0 : int64) : void {
     kq_tile_ref(2, yp, kqg, ksg, xqp, xsp, xbsp, n, d, g, t0)
@@ -1471,23 +1425,17 @@ def tq2q8_gemv_gen(var yp : float?; kqp : uint8 const?; ksp : uint8 const?; xqp 
     kq_gemv_ref(yp, kqp, ksp, xqp, xsp, xbsp, n, rb, re, int64(tq2q8_layout_gen()), TQ2_QSB, TQ2_SSB, KqTag_tq2())
 }
 
-//! tq2's tile: k2's grid - TQ2_0 is k2's block under sub-scale 1 and min 1, so the k2 emitter body serves it under constants
 [tune_perm(mr = 8, requires = "neon"),
  tune_perm(dot = "maddubs", width = 256, mr = 8, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
  tune_perm(dot = "vpdpbusd", width = 512, mr = 16, requires = "avx512vnni,avx512bw"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 16, requires = "avx512vnni,avx512bw"),
- tune_companion(fn = "tq2q8_gemv_gen", gen = "dasllama_gemm_gen::tq2_gemv"),
- tune_companion(fn = "tq2q8_layout_gen", gen = "dasllama_gemm_gen::q8q8_layout"),
- tune_perm(dot = "amx_bf16", width = 512, mr = 16, kstep = 1, nrsplit = 2, requires = "amx-bf16,avx512bf16,avx512vnni"),
- tune_perm(dot = "amx_bf16", width = 512, mr = 16, kstep = 1, nrsplit = 1, requires = "amx-bf16,avx512bf16,avx512vnni"),
- tune_companion(fn = "tq2q8_tileform_gen", gen = "dasllama_gemm_gen::kq_tileform"),
- tune_companion(fn = "tq2q8_amx_cfg_gen", gen = "dasllama_gemm_gen::kq_amx_cfg"),
- tune_companion(fn = "tq2q8_witness_gen", gen = "dasllama_gemm_gen::kq_witness"),
- tune_companion(fn = "tq2q8_panel_gen", gen = "dasllama_gemm_gen::tq2_panel"),
- tune_companion(fn = "tq2q8_tile4_gen", gen = "dasllama_gemm_gen::tq2_tile4"),
- tune(gen = "dasllama_gemm_gen::tq2_tile",
-      fallback = "dot_vpdpbusd_width512_mr16;dot_vpdpbusd_width256_mr8;dot_maddubs_width256_mr8;mr8"),
+ tune_companion(fn = "tq2q8_gemv_gen", src = "sbg_gemv_template", bind = "fmt=tq2"),
+ tune_companion(fn = "tq2q8_layout_gen", src = "grp_layout_template"),
+ tune_companion(fn = "tq2q8_tileform_gen", src = "sbg_tileform_template"),
+ tune_companion(fn = "tq2q8_amx_cfg_gen", src = "sbg_cfg_template"),
+ tune_companion(fn = "tq2q8_witness_gen", src = "rm_witness_template"),
+ tune_companion(fn = "tq2q8_panel_gen", src = "sbg_panel_template"),
+ tune_companion(fn = "tq2q8_tile4_gen", src = "sbg_tile_template", bind = "fmt=tq2"),
+ tune(src = "sbg_tile_template", bind = "fmt=tq2", fallback = "dot_vpdpbusd_width512_mr16;dot_maddubs_width256_mr8;mr8"),
  hint(unsafe_range_check, noalias = kqg, noalias = ksg, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def tq2q8_tile_gen(var yp : float?; kqg : uint8 const?; ksg : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, d, g, t0 : int64) : void {
     kq_tile_ref(22, yp, kqg, ksg, xqp, xsp, xbsp, n, d, g, t0)
@@ -1498,29 +1446,17 @@ def tq1q8_gemv_gen(var yp : float?; kqp : uint8 const?; ksp : uint8 const?; xqp 
     kq_gemv_ref(yp, kqp, ksp, xqp, xsp, xbsp, n, rb, re, int64(tq1q8_layout_gen()), TQ1_QSB, TQ1_SSB, KqTag_tq1())
 }
 
-//! the tq1 tile: the tq2 grid over the tq1 columns' trits; the x64 rows race the digit extraction's three spellings (`trit`)
 [tune_perm(mr = 8, requires = "neon"),
  tune_perm(dot = "maddubs", width = 256, mr = 8, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
  tune_perm(dot = "vpdpbusd", width = 512, mr = 16, requires = "avx512vnni,avx512bw"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 16, requires = "avx512vnni,avx512bw"),
- tune_perm(dot = "maddubs", width = 256, mr = 8, trit = "mulhi", requires = "avx2"),
- tune_perm(dot = "maddubs", width = 256, mr = 8, trit = "shuf", requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, trit = "mulhi", requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, trit = "shuf", requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, trit = "mulhi", requires = "avx512vnni,avx512bw"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, trit = "shuf", requires = "avx512vnni,avx512bw"),
- tune_companion(fn = "tq1q8_gemv_gen", gen = "dasllama_gemm_gen::tq1_gemv"),
- tune_companion(fn = "tq1q8_layout_gen", gen = "dasllama_gemm_gen::q8q8_layout"),
- tune_perm(dot = "amx_bf16", width = 512, mr = 16, kstep = 1, nrsplit = 2, requires = "amx-bf16,avx512bf16,avx512vnni"),
- tune_perm(dot = "amx_bf16", width = 512, mr = 16, kstep = 1, nrsplit = 1, requires = "amx-bf16,avx512bf16,avx512vnni"),
- tune_companion(fn = "tq1q8_tileform_gen", gen = "dasllama_gemm_gen::kq_tileform"),
- tune_companion(fn = "tq1q8_amx_cfg_gen", gen = "dasllama_gemm_gen::kq_amx_cfg"),
- tune_companion(fn = "tq1q8_witness_gen", gen = "dasllama_gemm_gen::kq_witness"),
- tune_companion(fn = "tq1q8_panel_gen", gen = "dasllama_gemm_gen::tq1_panel"),
- tune_companion(fn = "tq1q8_tile4_gen", gen = "dasllama_gemm_gen::tq1_tile4"),
- tune(gen = "dasllama_gemm_gen::tq1_tile",
-      fallback = "dot_vpdpbusd_width512_mr16;dot_vpdpbusd_width256_mr8;dot_maddubs_width256_mr8;mr8"),
+ tune_companion(fn = "tq1q8_gemv_gen", src = "sbg_gemv_template", bind = "fmt=tq1"),
+ tune_companion(fn = "tq1q8_layout_gen", src = "grp_layout_template"),
+ tune_companion(fn = "tq1q8_tileform_gen", src = "sbg_tileform_template"),
+ tune_companion(fn = "tq1q8_amx_cfg_gen", src = "sbg_cfg_template"),
+ tune_companion(fn = "tq1q8_witness_gen", src = "rm_witness_template"),
+ tune_companion(fn = "tq1q8_panel_gen", src = "sbg_panel_template"),
+ tune_companion(fn = "tq1q8_tile4_gen", src = "sbg_tile_template", bind = "fmt=tq1"),
+ tune(src = "sbg_tile_template", bind = "fmt=tq1", fallback = "dot_vpdpbusd_width512_mr16;dot_maddubs_width256_mr8;mr8"),
  hint(unsafe_range_check, noalias = kqg, noalias = ksg, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def tq1q8_tile_gen(var yp : float?; kqg : uint8 const?; ksg : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, d, g, t0 : int64) : void {
     kq_tile_ref(21, yp, kqg, ksg, xqp, xsp, xbsp, n, d, g, t0)
@@ -1567,21 +1503,16 @@ def iq2sq8_gemv_gen(var yp : float?; kqp : uint8 const?; ksp : uint8 const?; xqp
 
 [tune_perm(mr = 8, requires = "neon"),
  tune_perm(dot = "maddubs", width = 256, mr = 8, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, requires = "avx512vnni,avx512bw"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 16, requires = "avx512vnni,avx512bw"),
  tune_perm(dot = "vpdpbusd", width = 512, mr = 16, grid = "vbmi", requires = "avx512vnni,avx512bw,avx512vbmi"),
- tune_companion(fn = "iq2sq8_gemv_gen", gen = "dasllama_gemm_gen::iq2s_gemv"),
- tune_companion(fn = "iq2sq8_layout_gen", gen = "dasllama_gemm_gen::q8q8_layout"),
+ tune_companion(fn = "iq2sq8_gemv_gen", src = "sbg_grid_gemv_template", bind = "fmt=iq2s"),
+ tune_companion(fn = "iq2sq8_layout_gen", src = "grp_layout_template"),
  tune_perm(dot = "amx_bf16", width = 512, mr = 16, kstep = 1, nrsplit = 2, requires = "amx-bf16,avx512bf16,avx512vnni"),
- tune_perm(dot = "amx_bf16", width = 512, mr = 16, kstep = 1, nrsplit = 1, requires = "amx-bf16,avx512bf16,avx512vnni"),
- tune_companion(fn = "iq2sq8_tileform_gen", gen = "dasllama_gemm_gen::kq_tileform"),
- tune_companion(fn = "iq2sq8_amx_cfg_gen", gen = "dasllama_gemm_gen::kq_amx_cfg"),
- tune_companion(fn = "iq2sq8_witness_gen", gen = "dasllama_gemm_gen::kq_witness"),
- tune_companion(fn = "iq2sq8_panel_gen", gen = "dasllama_gemm_gen::iq2s_panel"),
- tune_companion(fn = "iq2sq8_tile4_gen", gen = "dasllama_gemm_gen::iq2s_tile4"),
- tune(gen = "dasllama_gemm_gen::iq2s_tile",
-      fallback = "dot_vpdpbusd_width512_mr16;dot_vpdpbusd_width256_mr8;dot_maddubs_width256_mr8;mr8"),
+ tune_companion(fn = "iq2sq8_tileform_gen", src = "sbg_tileform_template"),
+ tune_companion(fn = "iq2sq8_amx_cfg_gen", src = "amx_cfg_template"),
+ tune_companion(fn = "iq2sq8_witness_gen", src = "amx_witness_template"),
+ tune_companion(fn = "iq2sq8_panel_gen", src = "sbg_panel_template", bind = "fmt=iq2s"),
+ tune_companion(fn = "iq2sq8_tile4_gen", src = "sbg_tile_template", bind = "fmt=iq2s;form=tile4"),
+ tune(src = "sbg_tile_template", bind = "fmt=iq2s", fallback = "dot_maddubs_width256_mr8;mr8"),
  hint(unsafe_range_check, noalias = kqg, noalias = ksg, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def iq2sq8_tile_gen(var yp : float?; kqg : uint8 const?; ksg : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, d, g, t0 : int64) : void {
     kq_tile_ref(23, yp, kqg, ksg, xqp, xsp, xbsp, n, d, g, t0)
@@ -1627,21 +1558,16 @@ def iq2xsq8_gemv_gen(var yp : float?; kqp : uint8 const?; ksp : uint8 const?; xq
 
 [tune_perm(mr = 8, requires = "neon"),
  tune_perm(dot = "maddubs", width = 256, mr = 8, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, requires = "avx512vnni,avx512bw"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 16, requires = "avx512vnni,avx512bw"),
  tune_perm(dot = "vpdpbusd", width = 512, mr = 16, grid = "vbmi", requires = "avx512vnni,avx512bw,avx512vbmi"),
- tune_companion(fn = "iq2xsq8_gemv_gen", gen = "dasllama_gemm_gen::iq2xs_gemv"),
- tune_companion(fn = "iq2xsq8_layout_gen", gen = "dasllama_gemm_gen::q8q8_layout"),
+ tune_companion(fn = "iq2xsq8_gemv_gen", src = "sbg_grid_gemv_template", bind = "fmt=iq2xs"),
+ tune_companion(fn = "iq2xsq8_layout_gen", src = "grp_layout_template"),
  tune_perm(dot = "amx_bf16", width = 512, mr = 16, kstep = 1, nrsplit = 2, requires = "amx-bf16,avx512bf16,avx512vnni"),
- tune_perm(dot = "amx_bf16", width = 512, mr = 16, kstep = 1, nrsplit = 1, requires = "amx-bf16,avx512bf16,avx512vnni"),
- tune_companion(fn = "iq2xsq8_tileform_gen", gen = "dasllama_gemm_gen::kq_tileform"),
- tune_companion(fn = "iq2xsq8_amx_cfg_gen", gen = "dasllama_gemm_gen::kq_amx_cfg"),
- tune_companion(fn = "iq2xsq8_witness_gen", gen = "dasllama_gemm_gen::kq_witness"),
- tune_companion(fn = "iq2xsq8_panel_gen", gen = "dasllama_gemm_gen::iq2xs_panel"),
- tune_companion(fn = "iq2xsq8_tile4_gen", gen = "dasllama_gemm_gen::iq2xs_tile4"),
- tune(gen = "dasllama_gemm_gen::iq2xs_tile",
-      fallback = "dot_vpdpbusd_width512_mr16;dot_vpdpbusd_width256_mr8;dot_maddubs_width256_mr8;mr8"),
+ tune_companion(fn = "iq2xsq8_tileform_gen", src = "sbg_tileform_template"),
+ tune_companion(fn = "iq2xsq8_amx_cfg_gen", src = "amx_cfg_template"),
+ tune_companion(fn = "iq2xsq8_witness_gen", src = "amx_witness_template"),
+ tune_companion(fn = "iq2xsq8_panel_gen", src = "sbg_panel_template", bind = "fmt=iq2xs"),
+ tune_companion(fn = "iq2xsq8_tile4_gen", src = "sbg_tile_template", bind = "fmt=iq2xs;form=tile4"),
+ tune(src = "sbg_tile_template", bind = "fmt=iq2xs", fallback = "dot_maddubs_width256_mr8;mr8"),
  hint(unsafe_range_check, noalias = kqg, noalias = ksg, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def iq2xsq8_tile_gen(var yp : float?; kqg : uint8 const?; ksg : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, d, g, t0 : int64) : void {
     kq_tile_ref(24, yp, kqg, ksg, xqp, xsp, xbsp, n, d, g, t0)
@@ -1690,28 +1616,23 @@ def iq2xxsq8_gemv_gen(var yp : float?; kqp : uint8 const?; ksp : uint8 const?; x
 
 [tune_perm(mr = 8, requires = "neon"),
  tune_perm(dot = "maddubs", width = 256, mr = 8, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, requires = "avx512vnni,avx512bw"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 16, requires = "avx512vnni,avx512bw"),
  tune_perm(dot = "vpdpbusd", width = 512, mr = 16, grid = "vbmi", requires = "avx512vnni,avx512bw,avx512vbmi"),
- tune_companion(fn = "iq2xxsq8_gemv_gen", gen = "dasllama_gemm_gen::iq2xxs_gemv"),
- tune_companion(fn = "iq2xxsq8_layout_gen", gen = "dasllama_gemm_gen::q8q8_layout"),
+ tune_companion(fn = "iq2xxsq8_gemv_gen", src = "sbg_grid_gemv_template", bind = "fmt=iq2xxs"),
+ tune_companion(fn = "iq2xxsq8_layout_gen", src = "grp_layout_template"),
  tune_perm(dot = "amx_bf16", width = 512, mr = 16, kstep = 1, nrsplit = 2, requires = "amx-bf16,avx512bf16,avx512vnni"),
- tune_perm(dot = "amx_bf16", width = 512, mr = 16, kstep = 1, nrsplit = 1, requires = "amx-bf16,avx512bf16,avx512vnni"),
- tune_companion(fn = "iq2xxsq8_tileform_gen", gen = "dasllama_gemm_gen::kq_tileform"),
- tune_companion(fn = "iq2xxsq8_amx_cfg_gen", gen = "dasllama_gemm_gen::kq_amx_cfg"),
- tune_companion(fn = "iq2xxsq8_witness_gen", gen = "dasllama_gemm_gen::kq_witness"),
- tune_companion(fn = "iq2xxsq8_panel_gen", gen = "dasllama_gemm_gen::iq2xxs_panel"),
- tune_companion(fn = "iq2xxsq8_tile4_gen", gen = "dasllama_gemm_gen::iq2xxs_tile4"),
- tune(gen = "dasllama_gemm_gen::iq2xxs_tile",
-      fallback = "dot_vpdpbusd_width512_mr16;dot_vpdpbusd_width256_mr8;dot_maddubs_width256_mr8;mr8"),
+ tune_companion(fn = "iq2xxsq8_tileform_gen", src = "sbg_tileform_template"),
+ tune_companion(fn = "iq2xxsq8_amx_cfg_gen", src = "amx_cfg_template"),
+ tune_companion(fn = "iq2xxsq8_witness_gen", src = "amx_witness_template"),
+ tune_companion(fn = "iq2xxsq8_panel_gen", src = "sbg_panel_template", bind = "fmt=iq2xxs"),
+ tune_companion(fn = "iq2xxsq8_tile4_gen", src = "sbg_tile_template", bind = "fmt=iq2xxs;form=tile4"),
+ tune(src = "sbg_tile_template", bind = "fmt=iq2xxs", fallback = "dot_maddubs_width256_mr8;mr8"),
  hint(unsafe_range_check, noalias = kqg, noalias = ksg, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def iq2xxsq8_tile_gen(var yp : float?; kqg : uint8 const?; ksg : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, d, g, t0 : int64) : void {
     kq_tile_ref(25, yp, kqg, ksg, xqp, xsp, xbsp, n, d, g, t0)
 }
 
 //! The f16-scale GEMV companion (wscale_f16 rail): q8q8_gemv_gen's twin over the raw binary16
-//! group-scale plane. Same rows-range contract; the generated body differs only in the scale
+//! group-scale plane. Same rows-range contract; the stamped body differs only in the scale
 //! fold's widen (fcvtl/vcvtph2ps). Not `private`: it IS the mm_rows_s16 slot.
 [hint(unsafe_range_check, noalias = wp, noalias = sp, noalias = xqp, noalias = xsp)]
 def q8q8_gemv_s16_gen(var yp : float?; wp : int8 const?; sp : uint16 const?; xqp : int8 const?; xsp : float const?; n, rb, re : int64) : void {
@@ -1790,20 +1711,13 @@ def q8q8_rm_tile4_gen(var yp : float?; wp : int8 const?; sp : uint16 const?; xqp
 
 [tune_perm(dot = "maddubs", width = 256, mr = 8, requires = "avx2"),
  tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, requires = "avx512vnni,avx512bw"),
- tune_perm(mr = 4, requires = "neon"),
- tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 1, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 1, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, accs = 1, requires = "avx512vnni,avx512bw"),
- tune_perm(mr = 4, accs = 1, requires = "neon"),
- tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 2, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 2, requires = "avxvnni|avx512vnni"),
  tune_perm(dot = "vpdpbusd", width = 512, mr = 16, accs = 2, requires = "avx512vnni,avx512bw"),
+ tune_perm(mr = 4, requires = "neon"),
  tune_perm(mr = 4, accs = 2, requires = "neon"),
- tune_companion(fn = "q8q8_rm_tile4_gen", gen = "dasllama_gemm_gen::q8q8_rm_tile4"),
- tune_companion(fn = "q8q8_rm_witness_gen", gen = "dasllama_gemm_gen::q8q8_witness"),
- tune(gen = "dasllama_gemm_gen::q8q8_rm_gemv",
-      fallback = "dot_vpdpbusd_width512_mr16;dot_vpdpbusd_width256_mr8;dot_maddubs_width256_mr8;mr4"),
+ tune_companion(fn = "q8q8_rm_tile4_gen", src = "q8q8_rm_tile4_template"),
+ tune_companion(fn = "q8q8_rm_witness_gen", src = "rm_witness_template"),
+ tune(src = "q8q8_rm_gemv_template",
+      fallback = "dot_vpdpbusd_width512_mr16_accs2;dot_vpdpbusd_width256_mr8;dot_maddubs_width256_mr8;mr4"),
  hint(unsafe_range_check, noalias = wp, noalias = sp, noalias = xqp, noalias = xsp)]
 def q8q8_rm_gemv_gen(var yp : float?; wp : int8 const?; sp : uint16 const?; xqp : int8 const?; xsp : float const?; n, rb, re : int64) : void {
     let nb = n / 32l
@@ -1827,22 +1741,15 @@ def iq4nl32q8_rm_tile4_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?
     }
 }
 
-[tune_perm(dot = "maddubs", width = 256, mr = 8, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, requires = "avx512vnni,avx512bw"),
+[tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
  tune_perm(mr = 4, requires = "neon"),
  tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 1, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 1, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, accs = 1, requires = "avx512vnni,avx512bw"),
- tune_perm(mr = 4, accs = 1, requires = "neon"),
- tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 2, requires = "avx2"),
  tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 2, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, accs = 2, requires = "avx512vnni,avx512bw"),
  tune_perm(mr = 4, accs = 2, requires = "neon"),
- tune_companion(fn = "iq4nl32q8_rm_tile4_gen", gen = "dasllama_gemm_gen::iq4nl32_rm_tile4"),
- tune_companion(fn = "iq4nl32q8_rm_witness_gen", gen = "dasllama_gemm_gen::kq_witness"),
- tune(gen = "dasllama_gemm_gen::iq4nl32_rm_gemv",
-      fallback = "dot_vpdpbusd_width512_mr16;dot_vpdpbusd_width256_mr8;dot_maddubs_width256_mr8;mr4"),
+ tune_companion(fn = "iq4nl32q8_rm_tile4_gen", src = "b32_rm_tile4_template", bind = "fmt=iq4nl32"),
+ tune_companion(fn = "iq4nl32q8_rm_witness_gen", src = "rm_witness_template"),
+ tune(src = "b32_rm_gemv_template", bind = "fmt=iq4nl32",
+      fallback = "dot_vpdpbusd_width256_mr8;dot_maddubs_width256_mr8_accs1;mr4"),
  unused_argument(xbsp), hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def iq4nl32q8_rm_gemv_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, rb, re : int64) : void {
     let nb = n / 32l
@@ -1865,22 +1772,15 @@ def q4032q8_rm_tile4_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; 
     }
 }
 
-[tune_perm(dot = "maddubs", width = 256, mr = 8, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, requires = "avx512vnni,avx512bw"),
- tune_perm(mr = 4, requires = "neon"),
- tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 1, requires = "avx2"),
+[tune_perm(mr = 4, requires = "neon"),
  tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 1, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, accs = 1, requires = "avx512vnni,avx512bw"),
- tune_perm(mr = 4, accs = 1, requires = "neon"),
  tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 2, requires = "avx2"),
  tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 2, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, accs = 2, requires = "avx512vnni,avx512bw"),
  tune_perm(mr = 4, accs = 2, requires = "neon"),
- tune_companion(fn = "q4032q8_rm_tile4_gen", gen = "dasllama_gemm_gen::q4032_rm_tile4"),
- tune_companion(fn = "q4032q8_rm_witness_gen", gen = "dasllama_gemm_gen::kq_witness"),
- tune(gen = "dasllama_gemm_gen::q4032_rm_gemv",
-      fallback = "dot_vpdpbusd_width512_mr16;dot_vpdpbusd_width256_mr8;dot_maddubs_width256_mr8;mr4"),
+ tune_companion(fn = "q4032q8_rm_tile4_gen", src = "b32_rm_tile4_template", bind = "fmt=q4032"),
+ tune_companion(fn = "q4032q8_rm_witness_gen", src = "rm_witness_template"),
+ tune(src = "b32_rm_gemv_template", bind = "fmt=q4032",
+      fallback = "dot_vpdpbusd_width256_mr8_accs1;dot_maddubs_width256_mr8_accs2;mr4"),
  unused_argument(xbsp), hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def q4032q8_rm_gemv_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, rb, re : int64) : void {
     let nb = n / 32l
@@ -1903,22 +1803,13 @@ def q51q8_rm_tile4_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xq
     }
 }
 
-[tune_perm(dot = "maddubs", width = 256, mr = 8, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, requires = "avx512vnni,avx512bw"),
- tune_perm(mr = 4, requires = "neon"),
- tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 1, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 1, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, accs = 1, requires = "avx512vnni,avx512bw"),
- tune_perm(mr = 4, accs = 1, requires = "neon"),
+[tune_perm(mr = 4, requires = "neon"),
  tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 2, requires = "avx2"),
  tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 2, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, accs = 2, requires = "avx512vnni,avx512bw"),
- tune_perm(mr = 4, accs = 2, requires = "neon"),
- tune_companion(fn = "q51q8_rm_tile4_gen", gen = "dasllama_gemm_gen::q51_rm_tile4"),
- tune_companion(fn = "q51q8_rm_witness_gen", gen = "dasllama_gemm_gen::kq_witness"),
- tune(gen = "dasllama_gemm_gen::q51_rm_gemv",
-      fallback = "dot_vpdpbusd_width512_mr16;dot_vpdpbusd_width256_mr8;dot_maddubs_width256_mr8;mr4"),
+ tune_companion(fn = "q51q8_rm_tile4_gen", src = "b32_rm_tile4_template", bind = "fmt=q51"),
+ tune_companion(fn = "q51q8_rm_witness_gen", src = "rm_witness_template"),
+ tune(src = "b32_rm_gemv_template", bind = "fmt=q51",
+      fallback = "dot_vpdpbusd_width256_mr8_accs2;dot_maddubs_width256_mr8_accs2;mr4"),
  unused_argument(xbsp), hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def q51q8_rm_gemv_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, rb, re : int64) : void {
     let nb = n / 32l
@@ -1941,22 +1832,16 @@ def q5032q8_rm_tile4_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; 
     }
 }
 
-[tune_perm(dot = "maddubs", width = 256, mr = 8, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, requires = "avx512vnni,avx512bw"),
+[tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
  tune_perm(mr = 4, requires = "neon"),
- tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 1, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 1, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, accs = 1, requires = "avx512vnni,avx512bw"),
  tune_perm(mr = 4, accs = 1, requires = "neon"),
  tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 2, requires = "avx2"),
  tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 2, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, accs = 2, requires = "avx512vnni,avx512bw"),
  tune_perm(mr = 4, accs = 2, requires = "neon"),
- tune_companion(fn = "q5032q8_rm_tile4_gen", gen = "dasllama_gemm_gen::q5032_rm_tile4"),
- tune_companion(fn = "q5032q8_rm_witness_gen", gen = "dasllama_gemm_gen::kq_witness"),
- tune(gen = "dasllama_gemm_gen::q5032_rm_gemv",
-      fallback = "dot_vpdpbusd_width512_mr16;dot_vpdpbusd_width256_mr8;dot_maddubs_width256_mr8;mr4"),
+ tune_companion(fn = "q5032q8_rm_tile4_gen", src = "b32_rm_tile4_template", bind = "fmt=q5032"),
+ tune_companion(fn = "q5032q8_rm_witness_gen", src = "rm_witness_template"),
+ tune(src = "b32_rm_gemv_template", bind = "fmt=q5032",
+      fallback = "dot_vpdpbusd_width256_mr8;dot_maddubs_width256_mr8_accs2;mr4"),
  unused_argument(xbsp), hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def q5032q8_rm_gemv_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, rb, re : int64) : void {
     let nb = n / 32l
@@ -1980,22 +1865,14 @@ def mx4q8_rm_tile4_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xq
     }
 }
 
-[tune_perm(dot = "maddubs", width = 256, mr = 8, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, requires = "avx512vnni,avx512bw"),
+[tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
  tune_perm(mr = 4, requires = "neon"),
  tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 1, requires = "avx2"),
  tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 1, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, accs = 1, requires = "avx512vnni,avx512bw"),
- tune_perm(mr = 4, accs = 1, requires = "neon"),
- tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 2, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 2, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, accs = 2, requires = "avx512vnni,avx512bw"),
- tune_perm(mr = 4, accs = 2, requires = "neon"),
- tune_companion(fn = "mx4q8_rm_tile4_gen", gen = "dasllama_gemm_gen::mx4_rm_tile4"),
- tune_companion(fn = "mx4q8_rm_witness_gen", gen = "dasllama_gemm_gen::kq_witness"),
- tune(gen = "dasllama_gemm_gen::mx4_rm_gemv",
-      fallback = "dot_vpdpbusd_width512_mr16;dot_vpdpbusd_width256_mr8;dot_maddubs_width256_mr8;mr4"),
+ tune_companion(fn = "mx4q8_rm_tile4_gen", src = "b32_rm_tile4_template", bind = "fmt=mx4"),
+ tune_companion(fn = "mx4q8_rm_witness_gen", src = "rm_witness_template"),
+ tune(src = "b32_rm_gemv_template", bind = "fmt=mx4",
+      fallback = "dot_vpdpbusd_width256_mr8;dot_maddubs_width256_mr8_accs1;mr4"),
  unused_argument(xbsp), hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def mx4q8_rm_gemv_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, rb, re : int64) : void {
     let nb = n / 32l
@@ -2034,22 +1911,14 @@ def mlx4q8_rm_tile4_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; x
     mlx_rm_tile4_ref(yp, qp, sp, xqp, xsp, n, d, KqTag_mlx4())
 }
 
-[tune_perm(dot = "maddubs", width = 256, mr = 8, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, requires = "avx512vnni,avx512bw"),
- tune_perm(mr = 4, requires = "neon"),
- tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 1, requires = "avx2"),
+[tune_perm(mr = 4, requires = "neon"),
  tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 1, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, accs = 1, requires = "avx512vnni,avx512bw"),
- tune_perm(mr = 4, accs = 1, requires = "neon"),
  tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 2, requires = "avx2"),
  tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 2, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, accs = 2, requires = "avx512vnni,avx512bw"),
- tune_perm(mr = 4, accs = 2, requires = "neon"),
- tune_companion(fn = "mlx4q8_rm_tile4_gen", gen = "dasllama_gemm_gen::mlx4_rm_tile4"),
- tune_companion(fn = "mlx4q8_rm_witness_gen", gen = "dasllama_gemm_gen::kq_witness"),
- tune(gen = "dasllama_gemm_gen::mlx4_rm_gemv",
-      fallback = "dot_vpdpbusd_width512_mr16;dot_vpdpbusd_width256_mr8;dot_maddubs_width256_mr8;mr4"),
+ tune_companion(fn = "mlx4q8_rm_tile4_gen", src = "b32_rm_tile4_template", bind = "fmt=mlx4"),
+ tune_companion(fn = "mlx4q8_rm_witness_gen", src = "rm_witness_template"),
+ tune(src = "b32_rm_gemv_template", bind = "fmt=mlx4",
+      fallback = "dot_vpdpbusd_width256_mr8_accs1;dot_maddubs_width256_mr8_accs2;mr4"),
  unused_argument(xbsp), hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def mlx4q8_rm_gemv_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, rb, re : int64) : void {
     mlx_rm_rows_ref(yp, qp, sp, xqp, xsp, n, rb, re, KqTag_mlx4())
@@ -2060,22 +1929,15 @@ def mlx8q8_rm_tile4_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; x
     mlx_rm_tile4_ref(yp, qp, sp, xqp, xsp, n, d, KqTag_mlx8())
 }
 
-[tune_perm(dot = "maddubs", width = 256, mr = 8, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, requires = "avx512vnni,avx512bw"),
- tune_perm(mr = 4, requires = "neon"),
- tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 1, requires = "avx2"),
+[tune_perm(mr = 4, requires = "neon"),
  tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 1, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, accs = 1, requires = "avx512vnni,avx512bw"),
- tune_perm(mr = 4, accs = 1, requires = "neon"),
  tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 2, requires = "avx2"),
  tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 2, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, accs = 2, requires = "avx512vnni,avx512bw"),
  tune_perm(mr = 4, accs = 2, requires = "neon"),
- tune_companion(fn = "mlx8q8_rm_tile4_gen", gen = "dasllama_gemm_gen::mlx8_rm_tile4"),
- tune_companion(fn = "mlx8q8_rm_witness_gen", gen = "dasllama_gemm_gen::kq_witness"),
- tune(gen = "dasllama_gemm_gen::mlx8_rm_gemv",
-      fallback = "dot_vpdpbusd_width512_mr16;dot_vpdpbusd_width256_mr8;dot_maddubs_width256_mr8;mr4"),
+ tune_companion(fn = "mlx8q8_rm_tile4_gen", src = "b32_rm_tile4_template", bind = "fmt=mlx8"),
+ tune_companion(fn = "mlx8q8_rm_witness_gen", src = "rm_witness_template"),
+ tune(src = "b32_rm_gemv_template", bind = "fmt=mlx8",
+      fallback = "dot_vpdpbusd_width256_mr8_accs1;dot_maddubs_width256_mr8_accs2;mr4"),
  unused_argument(xbsp), hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def mlx8q8_rm_gemv_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, rb, re : int64) : void {
     mlx_rm_rows_ref(yp, qp, sp, xqp, xsp, n, rb, re, KqTag_mlx8())
@@ -2086,22 +1948,15 @@ def mlx4bq8_rm_tile4_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; 
     mlx_rm_tile4_ref(yp, qp, sp, xqp, xsp, n, d, KqTag_mlx4b())
 }
 
-[tune_perm(dot = "maddubs", width = 256, mr = 8, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, requires = "avx512vnni,avx512bw"),
- tune_perm(mr = 4, requires = "neon"),
- tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 1, requires = "avx2"),
+[tune_perm(mr = 4, requires = "neon"),
  tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 1, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, accs = 1, requires = "avx512vnni,avx512bw"),
- tune_perm(mr = 4, accs = 1, requires = "neon"),
  tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 2, requires = "avx2"),
  tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 2, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, accs = 2, requires = "avx512vnni,avx512bw"),
  tune_perm(mr = 4, accs = 2, requires = "neon"),
- tune_companion(fn = "mlx4bq8_rm_tile4_gen", gen = "dasllama_gemm_gen::mlx4b_rm_tile4"),
- tune_companion(fn = "mlx4bq8_rm_witness_gen", gen = "dasllama_gemm_gen::kq_witness"),
- tune(gen = "dasllama_gemm_gen::mlx4b_rm_gemv",
-      fallback = "dot_vpdpbusd_width512_mr16;dot_vpdpbusd_width256_mr8;dot_maddubs_width256_mr8;mr4"),
+ tune_companion(fn = "mlx4bq8_rm_tile4_gen", src = "b32_rm_tile4_template", bind = "fmt=mlx4b"),
+ tune_companion(fn = "mlx4bq8_rm_witness_gen", src = "rm_witness_template"),
+ tune(src = "b32_rm_gemv_template", bind = "fmt=mlx4b",
+      fallback = "dot_vpdpbusd_width256_mr8_accs1;dot_maddubs_width256_mr8_accs2;mr4"),
  unused_argument(xbsp), hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def mlx4bq8_rm_gemv_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, rb, re : int64) : void {
     mlx_rm_rows_ref(yp, qp, sp, xqp, xsp, n, rb, re, KqTag_mlx4b())
@@ -2112,22 +1967,15 @@ def mlx8bq8_rm_tile4_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; 
     mlx_rm_tile4_ref(yp, qp, sp, xqp, xsp, n, d, KqTag_mlx8b())
 }
 
-[tune_perm(dot = "maddubs", width = 256, mr = 8, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, requires = "avx512vnni,avx512bw"),
- tune_perm(mr = 4, requires = "neon"),
- tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 1, requires = "avx2"),
+[tune_perm(mr = 4, requires = "neon"),
  tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 1, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, accs = 1, requires = "avx512vnni,avx512bw"),
- tune_perm(mr = 4, accs = 1, requires = "neon"),
  tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 2, requires = "avx2"),
  tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 2, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, accs = 2, requires = "avx512vnni,avx512bw"),
  tune_perm(mr = 4, accs = 2, requires = "neon"),
- tune_companion(fn = "mlx8bq8_rm_tile4_gen", gen = "dasllama_gemm_gen::mlx8b_rm_tile4"),
- tune_companion(fn = "mlx8bq8_rm_witness_gen", gen = "dasllama_gemm_gen::kq_witness"),
- tune(gen = "dasllama_gemm_gen::mlx8b_rm_gemv",
-      fallback = "dot_vpdpbusd_width512_mr16;dot_vpdpbusd_width256_mr8;dot_maddubs_width256_mr8;mr4"),
+ tune_companion(fn = "mlx8bq8_rm_tile4_gen", src = "b32_rm_tile4_template", bind = "fmt=mlx8b"),
+ tune_companion(fn = "mlx8bq8_rm_witness_gen", src = "rm_witness_template"),
+ tune(src = "b32_rm_gemv_template", bind = "fmt=mlx8b",
+      fallback = "dot_vpdpbusd_width256_mr8_accs1;dot_maddubs_width256_mr8_accs2;mr4"),
  unused_argument(xbsp), hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def mlx8bq8_rm_gemv_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, rb, re : int64) : void {
     mlx_rm_rows_ref(yp, qp, sp, xqp, xsp, n, rb, re, KqTag_mlx8b())
@@ -2138,22 +1986,15 @@ def mlx6bq8_rm_tile4_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; 
     mlx_rm_tile4_ref(yp, qp, sp, xqp, xsp, n, d, KqTag_mlx6b())
 }
 
-[tune_perm(dot = "maddubs", width = 256, mr = 8, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, requires = "avx512vnni,avx512bw"),
- tune_perm(mr = 4, requires = "neon"),
- tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 1, requires = "avx2"),
+[tune_perm(mr = 4, requires = "neon"),
  tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 1, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, accs = 1, requires = "avx512vnni,avx512bw"),
- tune_perm(mr = 4, accs = 1, requires = "neon"),
  tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 2, requires = "avx2"),
  tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 2, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, accs = 2, requires = "avx512vnni,avx512bw"),
  tune_perm(mr = 4, accs = 2, requires = "neon"),
- tune_companion(fn = "mlx6bq8_rm_tile4_gen", gen = "dasllama_gemm_gen::mlx6b_rm_tile4"),
- tune_companion(fn = "mlx6bq8_rm_witness_gen", gen = "dasllama_gemm_gen::kq_witness"),
- tune(gen = "dasllama_gemm_gen::mlx6b_rm_gemv",
-      fallback = "dot_vpdpbusd_width512_mr16;dot_vpdpbusd_width256_mr8;dot_maddubs_width256_mr8;mr4"),
+ tune_companion(fn = "mlx6bq8_rm_tile4_gen", src = "b32_rm_tile4_template", bind = "fmt=mlx6b"),
+ tune_companion(fn = "mlx6bq8_rm_witness_gen", src = "rm_witness_template"),
+ tune(src = "b32_rm_gemv_template", bind = "fmt=mlx6b",
+      fallback = "dot_vpdpbusd_width256_mr8_accs1;dot_maddubs_width256_mr8_accs2;mr4"),
  unused_argument(xbsp), hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def mlx6bq8_rm_gemv_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, rb, re : int64) : void {
     mlx_rm_rows_ref(yp, qp, sp, xqp, xsp, n, rb, re, KqTag_mlx6b())
@@ -2190,59 +2031,13 @@ def q20q8_rm_tile4_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xq
 
 def q20q8_rm_witness_gen() : bool => false
 
-[tune_perm(dot = "maddubs", width = 256, mr = 8, lev = "u", spread = "shift", requires = "avx2"),
- tune_perm(dot = "maddubs", width = 256, mr = 8, lev = "u", spread = "shuf", requires = "avx2"),
- tune_perm(dot = "maddubs", width = 256, mr = 8, lev = "s", spread = "shift", requires = "avx2"),
- tune_perm(dot = "maddubs", width = 256, mr = 8, lev = "s", spread = "shuf", requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, lev = "u", spread = "shift", requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, lev = "u", spread = "shuf", requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, lev = "s", spread = "shift", requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, lev = "s", spread = "shuf", requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, lev = "u", spread = "shift", requires = "avx512vnni,avx512bw"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, lev = "u", spread = "shuf", requires = "avx512vnni,avx512bw"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, lev = "u", spread = "mshift", requires = "avx512vnni,avx512bw,avx512vbmi"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, lev = "s", spread = "shift", requires = "avx512vnni,avx512bw"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, lev = "s", spread = "shuf", requires = "avx512vnni,avx512bw"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, lev = "s", spread = "mshift", requires = "avx512vnni,avx512bw,avx512vbmi"),
- tune_perm(mr = 4, lev = "s", spread = "shift", requires = "neon"),
- tune_perm(mr = 4, lev = "s", spread = "shuf", requires = "neon"),
- tune_perm(dot = "maddubs", width = 256, mr = 8, lev = "u", spread = "shift", accs = 1, requires = "avx2"),
- tune_perm(dot = "maddubs", width = 256, mr = 8, lev = "u", spread = "shuf", accs = 1, requires = "avx2"),
- tune_perm(dot = "maddubs", width = 256, mr = 8, lev = "s", spread = "shift", accs = 1, requires = "avx2"),
- tune_perm(dot = "maddubs", width = 256, mr = 8, lev = "s", spread = "shuf", accs = 1, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, lev = "u", spread = "shift", accs = 1, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, lev = "u", spread = "shuf", accs = 1, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, lev = "s", spread = "shift", accs = 1, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, lev = "s", spread = "shuf", accs = 1, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, lev = "u", spread = "shift", accs = 1, requires = "avx512vnni,avx512bw"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, lev = "u", spread = "shuf", accs = 1, requires = "avx512vnni,avx512bw"),
+[tune_perm(dot = "maddubs", width = 256, mr = 8, lev = "s", spread = "shift", requires = "avx2"),
  tune_perm(dot = "vpdpbusd", width = 512, mr = 16, lev = "u", spread = "mshift", accs = 1, requires = "avx512vnni,avx512bw,avx512vbmi"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, lev = "s", spread = "shift", accs = 1, requires = "avx512vnni,avx512bw"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, lev = "s", spread = "shuf", accs = 1, requires = "avx512vnni,avx512bw"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, lev = "s", spread = "mshift", accs = 1, requires = "avx512vnni,avx512bw,avx512vbmi"),
- tune_perm(mr = 4, lev = "s", spread = "shift", accs = 1, requires = "neon"),
- tune_perm(mr = 4, lev = "s", spread = "shuf", accs = 1, requires = "neon"),
- tune_perm(dot = "maddubs", width = 256, mr = 8, lev = "u", spread = "shift", accs = 2, requires = "avx2"),
- tune_perm(dot = "maddubs", width = 256, mr = 8, lev = "u", spread = "shuf", accs = 2, requires = "avx2"),
- tune_perm(dot = "maddubs", width = 256, mr = 8, lev = "s", spread = "shift", accs = 2, requires = "avx2"),
- tune_perm(dot = "maddubs", width = 256, mr = 8, lev = "s", spread = "shuf", accs = 2, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, lev = "u", spread = "shift", accs = 2, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, lev = "u", spread = "shuf", accs = 2, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, lev = "s", spread = "shift", accs = 2, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, lev = "s", spread = "shuf", accs = 2, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, lev = "u", spread = "shift", accs = 2, requires = "avx512vnni,avx512bw"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, lev = "u", spread = "shuf", accs = 2, requires = "avx512vnni,avx512bw"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, lev = "u", spread = "mshift", accs = 2, requires = "avx512vnni,avx512bw,avx512vbmi"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, lev = "s", spread = "shift", accs = 2, requires = "avx512vnni,avx512bw"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, lev = "s", spread = "shuf", accs = 2, requires = "avx512vnni,avx512bw"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, lev = "s", spread = "mshift", accs = 2, requires = "avx512vnni,avx512bw,avx512vbmi"),
- tune_perm(mr = 4, lev = "s", spread = "shift", accs = 2, requires = "neon"),
- tune_perm(mr = 4, lev = "s", spread = "shuf", accs = 2, requires = "neon"),
  tune_perm(mr = 4, lev = "s", spread = "plane", requires = "neon"),
- tune_companion(fn = "q20q8_rm_tile4_gen", gen = "dasllama_gemm_gen::q20_rm_tile4"),
- tune_companion(fn = "q20q8_rm_witness_gen", gen = "dasllama_gemm_gen::kq_witness"),
- tune(gen = "dasllama_gemm_gen::q20_rm_gemv",
-      fallback = "dot_vpdpbusd_width512_mr16_lev_u_spread_mshift;dot_vpdpbusd_width512_mr16_lev_u_spread_shuf;dot_vpdpbusd_width256_mr8_lev_u_spread_shuf;dot_maddubs_width256_mr8_lev_u_spread_shuf;mr4_lev_s_spread_shuf"),
+ tune_companion(fn = "q20q8_rm_tile4_gen", src = "b32_rm_tile4_template", bind = "fmt=q20"),
+ tune_companion(fn = "q20q8_rm_witness_gen", src = "rm_witness_template"),
+ tune(src = "b32_rm_gemv_template", bind = "fmt=q20",
+      fallback = "dot_vpdpbusd_width512_mr16_lev_u_spread_mshift_accs1;dot_maddubs_width256_mr8_lev_s_spread_shift;mr4_lev_s_spread_plane"),
  unused_argument(xbsp), hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def q20q8_rm_gemv_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, rb, re : int64) : void {
     lowbit_rm_rows_ref(yp, qp, sp, xqp, xsp, n, rb, re, KqTag_q20())
@@ -2255,47 +2050,13 @@ def q10q8_rm_tile4_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xq
 
 def q10q8_rm_witness_gen() : bool => false
 
-[tune_perm(dot = "maddubs", width = 256, mr = 8, lev = "u", spread = "shuf", requires = "avx2"),
- tune_perm(dot = "maddubs", width = 256, mr = 8, lev = "s", spread = "shuf", requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, lev = "u", spread = "shuf", requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, lev = "s", spread = "shuf", requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, lev = "u", spread = "mask", requires = "avx512vnni,avx512bw,avx512vl"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, lev = "s", spread = "mask", requires = "avx512vnni,avx512bw,avx512vl"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, lev = "u", spread = "shuf", requires = "avx512vnni,avx512bw"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, lev = "s", spread = "shuf", requires = "avx512vnni,avx512bw"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, lev = "u", spread = "mask", requires = "avx512vnni,avx512bw"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, lev = "s", spread = "mask", requires = "avx512vnni,avx512bw"),
- tune_perm(mr = 4, lev = "u", spread = "shuf", requires = "neon"),
- tune_perm(mr = 4, lev = "s", spread = "shuf", requires = "neon"),
- tune_perm(dot = "maddubs", width = 256, mr = 8, lev = "u", spread = "shuf", accs = 1, requires = "avx2"),
- tune_perm(dot = "maddubs", width = 256, mr = 8, lev = "s", spread = "shuf", accs = 1, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, lev = "u", spread = "shuf", accs = 1, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, lev = "s", spread = "shuf", accs = 1, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, lev = "u", spread = "mask", accs = 1, requires = "avx512vnni,avx512bw,avx512vl"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, lev = "s", spread = "mask", accs = 1, requires = "avx512vnni,avx512bw,avx512vl"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, lev = "u", spread = "shuf", accs = 1, requires = "avx512vnni,avx512bw"),
+[tune_perm(dot = "maddubs", width = 256, mr = 8, lev = "s", spread = "shuf", accs = 2, requires = "avx2"),
  tune_perm(dot = "vpdpbusd", width = 512, mr = 16, lev = "s", spread = "shuf", accs = 1, requires = "avx512vnni,avx512bw"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, lev = "u", spread = "mask", accs = 1, requires = "avx512vnni,avx512bw"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, lev = "s", spread = "mask", accs = 1, requires = "avx512vnni,avx512bw"),
- tune_perm(mr = 4, lev = "u", spread = "shuf", accs = 1, requires = "neon"),
- tune_perm(mr = 4, lev = "s", spread = "shuf", accs = 1, requires = "neon"),
- tune_perm(dot = "maddubs", width = 256, mr = 8, lev = "u", spread = "shuf", accs = 2, requires = "avx2"),
- tune_perm(dot = "maddubs", width = 256, mr = 8, lev = "s", spread = "shuf", accs = 2, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, lev = "u", spread = "shuf", accs = 2, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, lev = "s", spread = "shuf", accs = 2, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, lev = "u", spread = "mask", accs = 2, requires = "avx512vnni,avx512bw,avx512vl"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, lev = "s", spread = "mask", accs = 2, requires = "avx512vnni,avx512bw,avx512vl"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, lev = "u", spread = "shuf", accs = 2, requires = "avx512vnni,avx512bw"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, lev = "s", spread = "shuf", accs = 2, requires = "avx512vnni,avx512bw"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, lev = "u", spread = "mask", accs = 2, requires = "avx512vnni,avx512bw"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, lev = "s", spread = "mask", accs = 2, requires = "avx512vnni,avx512bw"),
- tune_perm(mr = 4, lev = "u", spread = "shuf", accs = 2, requires = "neon"),
- tune_perm(mr = 4, lev = "s", spread = "shuf", accs = 2, requires = "neon"),
  tune_perm(mr = 4, lev = "s", spread = "plane", requires = "neon"),
- tune_companion(fn = "q10q8_rm_tile4_gen", gen = "dasllama_gemm_gen::q10_rm_tile4"),
- tune_companion(fn = "q10q8_rm_witness_gen", gen = "dasllama_gemm_gen::kq_witness"),
- tune(gen = "dasllama_gemm_gen::q10_rm_gemv",
-      fallback = "dot_vpdpbusd_width512_mr16_lev_s_spread_shuf_accs1;dot_vpdpbusd_width256_mr8_lev_s_spread_shuf;dot_maddubs_width256_mr8_lev_s_spread_shuf;mr4_lev_s_spread_shuf"),
+ tune_companion(fn = "q10q8_rm_tile4_gen", src = "b32_rm_tile4_template", bind = "fmt=q10"),
+ tune_companion(fn = "q10q8_rm_witness_gen", src = "rm_witness_template"),
+ tune(src = "b32_rm_gemv_template", bind = "fmt=q10",
+      fallback = "dot_vpdpbusd_width512_mr16_lev_s_spread_shuf_accs1;dot_maddubs_width256_mr8_lev_s_spread_shuf_accs2;mr4_lev_s_spread_plane"),
  unused_argument(xbsp), hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def q10q8_rm_gemv_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, rb, re : int64) : void {
     lowbit_rm_rows_ref(yp, qp, sp, xqp, xsp, n, rb, re, KqTag_q10())
@@ -2556,22 +2317,15 @@ def k4q8_rm_tile4_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xqp
     }
 }
 
-[tune_perm(dot = "maddubs", width = 256, mr = 8, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, requires = "avx512vnni,avx512bw"),
- tune_perm(mr = 4, requires = "neon"),
+[tune_perm(mr = 4, requires = "neon"),
  tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 1, requires = "avx2"),
  tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 1, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, accs = 1, requires = "avx512vnni,avx512bw"),
  tune_perm(mr = 4, accs = 1, requires = "neon"),
  tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 2, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 2, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, accs = 2, requires = "avx512vnni,avx512bw"),
- tune_perm(mr = 4, accs = 2, requires = "neon"),
- tune_companion(fn = "k4q8_rm_tile4_gen", gen = "dasllama_gemm_gen::k4_rm_tile4"),
- tune_companion(fn = "k4q8_rm_witness_gen", gen = "dasllama_gemm_gen::kq_witness"),
- tune(gen = "dasllama_gemm_gen::k4_rm_gemv",
-      fallback = "dot_vpdpbusd_width512_mr16;dot_vpdpbusd_width256_mr8;dot_maddubs_width256_mr8;mr4"),
+ tune_companion(fn = "k4q8_rm_tile4_gen", src = "sb_rm_tile4_template", bind = "fmt=k4"),
+ tune_companion(fn = "k4q8_rm_witness_gen", src = "rm_witness_template"),
+ tune(src = "sb_rm_gemv_template", bind = "fmt=k4",
+      fallback = "dot_vpdpbusd_width256_mr8_accs1;dot_maddubs_width256_mr8_accs1;mr4"),
  hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def k4q8_rm_gemv_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, rb, re : int64) : void {
     rm_kq_rows_ref(KqFmt.k4, yp, qp, sp, xqp, xsp, xbsp, n, rb, re)
@@ -2586,22 +2340,14 @@ def k5q8_rm_tile4_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xqp
     }
 }
 
-[tune_perm(dot = "maddubs", width = 256, mr = 8, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, requires = "avx512vnni,avx512bw"),
- tune_perm(mr = 4, requires = "neon"),
+[tune_perm(mr = 4, requires = "neon"),
  tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 1, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 1, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, accs = 1, requires = "avx512vnni,avx512bw"),
  tune_perm(mr = 4, accs = 1, requires = "neon"),
  tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 2, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 2, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, accs = 2, requires = "avx512vnni,avx512bw"),
- tune_perm(mr = 4, accs = 2, requires = "neon"),
- tune_companion(fn = "k5q8_rm_tile4_gen", gen = "dasllama_gemm_gen::k5_rm_tile4"),
- tune_companion(fn = "k5q8_rm_witness_gen", gen = "dasllama_gemm_gen::kq_witness"),
- tune(gen = "dasllama_gemm_gen::k5_rm_gemv",
-      fallback = "dot_vpdpbusd_width512_mr16;dot_vpdpbusd_width256_mr8;dot_maddubs_width256_mr8;mr4"),
+ tune_companion(fn = "k5q8_rm_tile4_gen", src = "sb_rm_tile4_template", bind = "fmt=k5"),
+ tune_companion(fn = "k5q8_rm_witness_gen", src = "rm_witness_template"),
+ tune(src = "sb_rm_gemv_template", bind = "fmt=k5",
+      fallback = "dot_maddubs_width256_mr8_accs1;mr4"),
  hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def k5q8_rm_gemv_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, rb, re : int64) : void {
     rm_kq_rows_ref(KqFmt.k5, yp, qp, sp, xqp, xsp, xbsp, n, rb, re)
@@ -2617,21 +2363,14 @@ def k6q8_rm_tile4_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xqp
 }
 
 [tune_perm(dot = "maddubs", width = 256, mr = 8, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, requires = "avx512vnni,avx512bw"),
  tune_perm(mr = 4, requires = "neon"),
- tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 1, requires = "avx2"),
  tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 1, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, accs = 1, requires = "avx512vnni,avx512bw"),
  tune_perm(mr = 4, accs = 1, requires = "neon"),
- tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 2, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 2, requires = "avxvnni|avx512vnni"),
  tune_perm(dot = "vpdpbusd", width = 512, mr = 16, accs = 2, requires = "avx512vnni,avx512bw"),
- tune_perm(mr = 4, accs = 2, requires = "neon"),
- tune_companion(fn = "k6q8_rm_tile4_gen", gen = "dasllama_gemm_gen::k6_rm_tile4"),
- tune_companion(fn = "k6q8_rm_witness_gen", gen = "dasllama_gemm_gen::kq_witness"),
- tune(gen = "dasllama_gemm_gen::k6_rm_gemv",
-      fallback = "dot_vpdpbusd_width512_mr16;dot_vpdpbusd_width256_mr8;dot_maddubs_width256_mr8;mr4"),
+ tune_companion(fn = "k6q8_rm_tile4_gen", src = "sb_rm_tile4_template", bind = "fmt=k6"),
+ tune_companion(fn = "k6q8_rm_witness_gen", src = "rm_witness_template"),
+ tune(src = "sb_rm_gemv_template", bind = "fmt=k6",
+      fallback = "dot_vpdpbusd_width512_mr16_accs2;dot_vpdpbusd_width256_mr8_accs1;dot_maddubs_width256_mr8;mr4"),
  hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def k6q8_rm_gemv_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, rb, re : int64) : void {
     rm_kq_rows_ref(KqFmt.k6, yp, qp, sp, xqp, xsp, xbsp, n, rb, re)
@@ -2646,22 +2385,15 @@ def k3q8_rm_tile4_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xqp
     }
 }
 
-[tune_perm(dot = "maddubs", width = 256, mr = 8, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, requires = "avx512vnni,avx512bw"),
- tune_perm(mr = 4, requires = "neon"),
+[tune_perm(mr = 4, requires = "neon"),
  tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 1, requires = "avx2"),
  tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 1, requires = "avxvnni|avx512vnni"),
  tune_perm(dot = "vpdpbusd", width = 512, mr = 16, accs = 1, requires = "avx512vnni,avx512bw"),
  tune_perm(mr = 4, accs = 1, requires = "neon"),
- tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 2, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 2, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, accs = 2, requires = "avx512vnni,avx512bw"),
- tune_perm(mr = 4, accs = 2, requires = "neon"),
- tune_companion(fn = "k3q8_rm_tile4_gen", gen = "dasllama_gemm_gen::k3_rm_tile4"),
- tune_companion(fn = "k3q8_rm_witness_gen", gen = "dasllama_gemm_gen::kq_witness"),
- tune(gen = "dasllama_gemm_gen::k3_rm_gemv",
-      fallback = "dot_vpdpbusd_width512_mr16;dot_vpdpbusd_width256_mr8;dot_maddubs_width256_mr8;mr4"),
+ tune_companion(fn = "k3q8_rm_tile4_gen", src = "sb_rm_tile4_template", bind = "fmt=k3"),
+ tune_companion(fn = "k3q8_rm_witness_gen", src = "rm_witness_template"),
+ tune(src = "sb_rm_gemv_template", bind = "fmt=k3",
+      fallback = "dot_vpdpbusd_width512_mr16_accs1;dot_vpdpbusd_width256_mr8_accs1;dot_maddubs_width256_mr8_accs1;mr4"),
  hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def k3q8_rm_gemv_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, rb, re : int64) : void {
     rm_kq_rows_ref(KqFmt.k3, yp, qp, sp, xqp, xsp, xbsp, n, rb, re)
@@ -2677,21 +2409,14 @@ def k2q8_rm_tile4_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xqp
 }
 
 [tune_perm(dot = "maddubs", width = 256, mr = 8, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, requires = "avx512vnni,avx512bw"),
  tune_perm(mr = 4, requires = "neon"),
  tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 1, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 1, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, accs = 1, requires = "avx512vnni,avx512bw"),
  tune_perm(mr = 4, accs = 1, requires = "neon"),
- tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 2, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 2, requires = "avxvnni|avx512vnni"),
  tune_perm(dot = "vpdpbusd", width = 512, mr = 16, accs = 2, requires = "avx512vnni,avx512bw"),
- tune_perm(mr = 4, accs = 2, requires = "neon"),
- tune_companion(fn = "k2q8_rm_tile4_gen", gen = "dasllama_gemm_gen::k2_rm_tile4"),
- tune_companion(fn = "k2q8_rm_witness_gen", gen = "dasllama_gemm_gen::kq_witness"),
- tune(gen = "dasllama_gemm_gen::k2_rm_gemv",
-      fallback = "dot_vpdpbusd_width512_mr16;dot_vpdpbusd_width256_mr8;dot_maddubs_width256_mr8;mr4"),
+ tune_companion(fn = "k2q8_rm_tile4_gen", src = "sb_rm_tile4_template", bind = "fmt=k2"),
+ tune_companion(fn = "k2q8_rm_witness_gen", src = "rm_witness_template"),
+ tune(src = "sb_rm_gemv_template", bind = "fmt=k2",
+      fallback = "dot_vpdpbusd_width512_mr16_accs2;dot_maddubs_width256_mr8;mr4"),
  hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def k2q8_rm_gemv_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, rb, re : int64) : void {
     rm_kq_rows_ref(KqFmt.k2, yp, qp, sp, xqp, xsp, xbsp, n, rb, re)
@@ -2706,22 +2431,14 @@ def tq2q8_rm_tile4_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xq
     }
 }
 
-[tune_perm(dot = "maddubs", width = 256, mr = 8, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, requires = "avx512vnni,avx512bw"),
- tune_perm(mr = 4, requires = "neon"),
+[tune_perm(mr = 4, requires = "neon"),
  tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 1, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 1, requires = "avxvnni|avx512vnni"),
  tune_perm(dot = "vpdpbusd", width = 512, mr = 16, accs = 1, requires = "avx512vnni,avx512bw"),
- tune_perm(mr = 4, accs = 1, requires = "neon"),
- tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 2, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 2, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, accs = 2, requires = "avx512vnni,avx512bw"),
  tune_perm(mr = 4, accs = 2, requires = "neon"),
- tune_companion(fn = "tq2q8_rm_tile4_gen", gen = "dasllama_gemm_gen::tq2_rm_tile4"),
- tune_companion(fn = "tq2q8_rm_witness_gen", gen = "dasllama_gemm_gen::kq_witness"),
- tune(gen = "dasllama_gemm_gen::tq2_rm_gemv",
-      fallback = "dot_vpdpbusd_width512_mr16;dot_vpdpbusd_width256_mr8;dot_maddubs_width256_mr8;mr4"),
+ tune_companion(fn = "tq2q8_rm_tile4_gen", src = "sb_rm_tile4_template", bind = "fmt=tq2"),
+ tune_companion(fn = "tq2q8_rm_witness_gen", src = "rm_witness_template"),
+ tune(src = "sb_rm_gemv_template", bind = "fmt=tq2",
+      fallback = "dot_vpdpbusd_width512_mr16_accs1;dot_maddubs_width256_mr8_accs1;mr4"),
  hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def tq2q8_rm_gemv_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, rb, re : int64) : void {
     rm_kq_rows_ref(KqFmt.tq2, yp, qp, sp, xqp, xsp, xbsp, n, rb, re)
@@ -2736,22 +2453,13 @@ def tq1q8_rm_tile4_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xq
     }
 }
 
-[tune_perm(dot = "maddubs", width = 256, mr = 8, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, requires = "avx512vnni,avx512bw"),
- tune_perm(mr = 4, requires = "neon"),
- tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 1, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 1, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, accs = 1, requires = "avx512vnni,avx512bw"),
- tune_perm(mr = 4, accs = 1, requires = "neon"),
+[tune_perm(dot = "vpdpbusd", width = 512, mr = 16, accs = 1, requires = "avx512vnni,avx512bw"),
  tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 2, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 2, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, accs = 2, requires = "avx512vnni,avx512bw"),
  tune_perm(mr = 4, accs = 2, requires = "neon"),
- tune_companion(fn = "tq1q8_rm_tile4_gen", gen = "dasllama_gemm_gen::tq1_rm_tile4"),
- tune_companion(fn = "tq1q8_rm_witness_gen", gen = "dasllama_gemm_gen::kq_witness"),
- tune(gen = "dasllama_gemm_gen::tq1_rm_gemv",
-      fallback = "dot_vpdpbusd_width512_mr16;dot_vpdpbusd_width256_mr8;dot_maddubs_width256_mr8;mr4"),
+ tune_companion(fn = "tq1q8_rm_tile4_gen", src = "sb_rm_tile4_template", bind = "fmt=tq1"),
+ tune_companion(fn = "tq1q8_rm_witness_gen", src = "rm_witness_template"),
+ tune(src = "sb_rm_gemv_template", bind = "fmt=tq1",
+      fallback = "dot_vpdpbusd_width512_mr16_accs1;dot_maddubs_width256_mr8_accs2;mr4_accs2"),
  hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def tq1q8_rm_gemv_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, rb, re : int64) : void {
     rm_kq_rows_ref(KqFmt.tq1, yp, qp, sp, xqp, xsp, xbsp, n, rb, re)
@@ -2767,21 +2475,14 @@ def q40q8_rm_tile4_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xq
 }
 
 [tune_perm(dot = "maddubs", width = 256, mr = 8, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, requires = "avx512vnni,avx512bw"),
  tune_perm(mr = 4, requires = "neon"),
- tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 1, requires = "avx2"),
  tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 1, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, accs = 1, requires = "avx512vnni,avx512bw"),
- tune_perm(mr = 4, accs = 1, requires = "neon"),
- tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 2, requires = "avx2"),
  tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 2, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, accs = 2, requires = "avx512vnni,avx512bw"),
  tune_perm(mr = 4, accs = 2, requires = "neon"),
- tune_companion(fn = "q40q8_rm_tile4_gen", gen = "dasllama_gemm_gen::q40_rm_tile4"),
- tune_companion(fn = "q40q8_rm_witness_gen", gen = "dasllama_gemm_gen::kq_witness"),
- tune(gen = "dasllama_gemm_gen::q40_rm_gemv",
-      fallback = "dot_vpdpbusd_width512_mr16;dot_vpdpbusd_width256_mr8;dot_maddubs_width256_mr8;mr4"),
+ tune_companion(fn = "q40q8_rm_tile4_gen", src = "sb_rm_tile4_template", bind = "fmt=q40"),
+ tune_companion(fn = "q40q8_rm_witness_gen", src = "rm_witness_template"),
+ tune(src = "sb_rm_gemv_template", bind = "fmt=q40",
+      fallback = "dot_vpdpbusd_width256_mr8_accs1;dot_maddubs_width256_mr8;mr4"),
  hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def q40q8_rm_gemv_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, rb, re : int64) : void {
     rm_kq_rows_ref(KqFmt.q40, yp, qp, sp, xqp, xsp, xbsp, n, rb, re)
@@ -2796,22 +2497,14 @@ def nv4q8_rm_tile4_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xq
     }
 }
 
-[tune_perm(dot = "maddubs", width = 256, mr = 8, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, requires = "avx512vnni,avx512bw"),
- tune_perm(mr = 4, requires = "neon"),
+[tune_perm(mr = 4, requires = "neon"),
  tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 1, requires = "avx2"),
  tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 1, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, accs = 1, requires = "avx512vnni,avx512bw"),
- tune_perm(mr = 4, accs = 1, requires = "neon"),
- tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 2, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 2, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, accs = 2, requires = "avx512vnni,avx512bw"),
  tune_perm(mr = 4, accs = 2, requires = "neon"),
- tune_companion(fn = "nv4q8_rm_tile4_gen", gen = "dasllama_gemm_gen::nv4_rm_tile4"),
- tune_companion(fn = "nv4q8_rm_witness_gen", gen = "dasllama_gemm_gen::kq_witness"),
- tune(gen = "dasllama_gemm_gen::nv4_rm_gemv",
-      fallback = "dot_vpdpbusd_width512_mr16;dot_vpdpbusd_width256_mr8;dot_maddubs_width256_mr8;mr4"),
+ tune_companion(fn = "nv4q8_rm_tile4_gen", src = "sb_rm_tile4_template", bind = "fmt=nv4"),
+ tune_companion(fn = "nv4q8_rm_witness_gen", src = "rm_witness_template"),
+ tune(src = "sb_rm_gemv_template", bind = "fmt=nv4",
+      fallback = "dot_vpdpbusd_width256_mr8_accs1;dot_maddubs_width256_mr8_accs1;mr4"),
  hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def nv4q8_rm_gemv_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, rb, re : int64) : void {
     rm_kq_rows_ref(KqFmt.nv4, yp, qp, sp, xqp, xsp, xbsp, n, rb, re)
@@ -2827,21 +2520,14 @@ def iq4nlq8_rm_tile4_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; 
 }
 
 [tune_perm(dot = "maddubs", width = 256, mr = 8, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, requires = "avx512vnni,avx512bw"),
  tune_perm(mr = 4, requires = "neon"),
- tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 1, requires = "avx2"),
  tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 1, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, accs = 1, requires = "avx512vnni,avx512bw"),
- tune_perm(mr = 4, accs = 1, requires = "neon"),
- tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 2, requires = "avx2"),
  tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 2, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, accs = 2, requires = "avx512vnni,avx512bw"),
  tune_perm(mr = 4, accs = 2, requires = "neon"),
- tune_companion(fn = "iq4nlq8_rm_tile4_gen", gen = "dasllama_gemm_gen::iq4nl_rm_tile4"),
- tune_companion(fn = "iq4nlq8_rm_witness_gen", gen = "dasllama_gemm_gen::kq_witness"),
- tune(gen = "dasllama_gemm_gen::iq4nl_rm_gemv",
-      fallback = "dot_vpdpbusd_width512_mr16;dot_vpdpbusd_width256_mr8;dot_maddubs_width256_mr8;mr4"),
+ tune_companion(fn = "iq4nlq8_rm_tile4_gen", src = "sb_rm_tile4_template", bind = "fmt=iq4nl"),
+ tune_companion(fn = "iq4nlq8_rm_witness_gen", src = "rm_witness_template"),
+ tune(src = "sb_rm_gemv_template", bind = "fmt=iq4nl",
+      fallback = "dot_vpdpbusd_width256_mr8_accs1;dot_maddubs_width256_mr8;mr4"),
  hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def iq4nlq8_rm_gemv_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, rb, re : int64) : void {
     rm_kq_rows_ref(KqFmt.iq4nl, yp, qp, sp, xqp, xsp, xbsp, n, rb, re)
@@ -2856,22 +2542,13 @@ def iq4xsq8_rm_tile4_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; 
     }
 }
 
-[tune_perm(dot = "maddubs", width = 256, mr = 8, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, requires = "avx512vnni,avx512bw"),
- tune_perm(mr = 4, requires = "neon"),
+[tune_perm(mr = 4, requires = "neon"),
  tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 1, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 1, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, accs = 1, requires = "avx512vnni,avx512bw"),
  tune_perm(mr = 4, accs = 1, requires = "neon"),
- tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 2, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 2, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, accs = 2, requires = "avx512vnni,avx512bw"),
- tune_perm(mr = 4, accs = 2, requires = "neon"),
- tune_companion(fn = "iq4xsq8_rm_tile4_gen", gen = "dasllama_gemm_gen::iq4xs_rm_tile4"),
- tune_companion(fn = "iq4xsq8_rm_witness_gen", gen = "dasllama_gemm_gen::kq_witness"),
- tune(gen = "dasllama_gemm_gen::iq4xs_rm_gemv",
-      fallback = "dot_vpdpbusd_width512_mr16;dot_vpdpbusd_width256_mr8;dot_maddubs_width256_mr8;mr4"),
+ tune_companion(fn = "iq4xsq8_rm_tile4_gen", src = "sb_rm_tile4_template", bind = "fmt=iq4xs"),
+ tune_companion(fn = "iq4xsq8_rm_witness_gen", src = "rm_witness_template"),
+ tune(src = "sb_rm_gemv_template", bind = "fmt=iq4xs",
+      fallback = "dot_maddubs_width256_mr8_accs1;mr4"),
  hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def iq4xsq8_rm_gemv_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, rb, re : int64) : void {
     rm_kq_rows_ref(KqFmt.iq4xs, yp, qp, sp, xqp, xsp, xbsp, n, rb, re)
@@ -2886,22 +2563,13 @@ def iq3s4q8_rm_tile4_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; 
     }
 }
 
-[tune_perm(dot = "maddubs", width = 256, mr = 8, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, requires = "avx512vnni,avx512bw"),
- tune_perm(mr = 4, requires = "neon"),
+[tune_perm(mr = 4, requires = "neon"),
  tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 1, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 1, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, accs = 1, requires = "avx512vnni,avx512bw"),
  tune_perm(mr = 4, accs = 1, requires = "neon"),
- tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 2, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 2, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, accs = 2, requires = "avx512vnni,avx512bw"),
- tune_perm(mr = 4, accs = 2, requires = "neon"),
- tune_companion(fn = "iq3s4q8_rm_tile4_gen", gen = "dasllama_gemm_gen::iq3s4_rm_tile4"),
- tune_companion(fn = "iq3s4q8_rm_witness_gen", gen = "dasllama_gemm_gen::kq_witness"),
- tune(gen = "dasllama_gemm_gen::iq3s4_rm_gemv",
-      fallback = "dot_vpdpbusd_width512_mr16;dot_vpdpbusd_width256_mr8;dot_maddubs_width256_mr8;mr4"),
+ tune_companion(fn = "iq3s4q8_rm_tile4_gen", src = "sb_rm_tile4_template", bind = "fmt=iq3s4"),
+ tune_companion(fn = "iq3s4q8_rm_witness_gen", src = "rm_witness_template"),
+ tune(src = "sb_rm_gemv_template", bind = "fmt=iq3s4",
+      fallback = "dot_maddubs_width256_mr8_accs1;mr4"),
  hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def iq3s4q8_rm_gemv_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, rb, re : int64) : void {
     rm_kq_rows_ref(KqFmt.iq3s4, yp, qp, sp, xqp, xsp, xbsp, n, rb, re)
@@ -2917,21 +2585,13 @@ def iq3sq8_rm_tile4_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; x
 }
 
 [tune_perm(dot = "maddubs", width = 256, mr = 8, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, requires = "avx512vnni,avx512bw"),
  tune_perm(mr = 4, requires = "neon"),
- tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 1, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 1, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, accs = 1, requires = "avx512vnni,avx512bw"),
  tune_perm(mr = 4, accs = 1, requires = "neon"),
  tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 2, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 2, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, accs = 2, requires = "avx512vnni,avx512bw"),
- tune_perm(mr = 4, accs = 2, requires = "neon"),
- tune_companion(fn = "iq3sq8_rm_tile4_gen", gen = "dasllama_gemm_gen::iq3s_rm_tile4"),
- tune_companion(fn = "iq3sq8_rm_witness_gen", gen = "dasllama_gemm_gen::kq_witness"),
- tune(gen = "dasllama_gemm_gen::iq3s_rm_gemv",
-      fallback = "dot_vpdpbusd_width512_mr16;dot_vpdpbusd_width256_mr8;dot_maddubs_width256_mr8;mr4"),
+ tune_companion(fn = "iq3sq8_rm_tile4_gen", src = "sb_rm_tile4_template", bind = "fmt=iq3s"),
+ tune_companion(fn = "iq3sq8_rm_witness_gen", src = "rm_witness_template"),
+ tune(src = "sb_rm_gemv_template", bind = "fmt=iq3s",
+      fallback = "dot_maddubs_width256_mr8;mr4"),
  hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def iq3sq8_rm_gemv_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, rb, re : int64) : void {
     rm_kq_rows_ref(KqFmt.iq3s, yp, qp, sp, xqp, xsp, xbsp, n, rb, re)
@@ -2947,21 +2607,13 @@ def iq3xxsq8_rm_tile4_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?;
 }
 
 [tune_perm(dot = "maddubs", width = 256, mr = 8, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, requires = "avx512vnni,avx512bw"),
  tune_perm(mr = 4, requires = "neon"),
  tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 1, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 1, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, accs = 1, requires = "avx512vnni,avx512bw"),
  tune_perm(mr = 4, accs = 1, requires = "neon"),
- tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 2, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 2, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, accs = 2, requires = "avx512vnni,avx512bw"),
- tune_perm(mr = 4, accs = 2, requires = "neon"),
- tune_companion(fn = "iq3xxsq8_rm_tile4_gen", gen = "dasllama_gemm_gen::iq3xxs_rm_tile4"),
- tune_companion(fn = "iq3xxsq8_rm_witness_gen", gen = "dasllama_gemm_gen::kq_witness"),
- tune(gen = "dasllama_gemm_gen::iq3xxs_rm_gemv",
-      fallback = "dot_vpdpbusd_width512_mr16;dot_vpdpbusd_width256_mr8;dot_maddubs_width256_mr8;mr4"),
+ tune_companion(fn = "iq3xxsq8_rm_tile4_gen", src = "sb_rm_tile4_template", bind = "fmt=iq3xxs"),
+ tune_companion(fn = "iq3xxsq8_rm_witness_gen", src = "rm_witness_template"),
+ tune(src = "sb_rm_gemv_template", bind = "fmt=iq3xxs",
+      fallback = "dot_maddubs_width256_mr8;mr4"),
  hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def iq3xxsq8_rm_gemv_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, rb, re : int64) : void {
     rm_kq_rows_ref(KqFmt.iq3xxs, yp, qp, sp, xqp, xsp, xbsp, n, rb, re)
@@ -2976,22 +2628,16 @@ def iq2sq8_rm_tile4_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; x
     }
 }
 
-[tune_perm(dot = "maddubs", width = 256, mr = 8, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, requires = "avx512vnni,avx512bw"),
- tune_perm(mr = 4, requires = "neon"),
+[tune_perm(mr = 4, requires = "neon"),
  tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 1, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 1, requires = "avxvnni|avx512vnni"),
  tune_perm(dot = "vpdpbusd", width = 512, mr = 16, accs = 1, requires = "avx512vnni,avx512bw"),
  tune_perm(mr = 4, accs = 1, requires = "neon"),
  tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 2, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 2, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, accs = 2, requires = "avx512vnni,avx512bw"),
  tune_perm(mr = 4, accs = 2, requires = "neon"),
- tune_companion(fn = "iq2sq8_rm_tile4_gen", gen = "dasllama_gemm_gen::iq2s_rm_tile4"),
- tune_companion(fn = "iq2sq8_rm_witness_gen", gen = "dasllama_gemm_gen::kq_witness"),
- tune(gen = "dasllama_gemm_gen::iq2s_rm_gemv",
-      fallback = "dot_vpdpbusd_width512_mr16;dot_vpdpbusd_width256_mr8;dot_maddubs_width256_mr8;mr4"),
+ tune_companion(fn = "iq2sq8_rm_tile4_gen", src = "sb_rm_tile4_template", bind = "fmt=iq2s"),
+ tune_companion(fn = "iq2sq8_rm_witness_gen", src = "rm_witness_template"),
+ tune(src = "sb_rm_gemv_template", bind = "fmt=iq2s",
+      fallback = "dot_vpdpbusd_width512_mr16_accs1;dot_maddubs_width256_mr8_accs1;mr4"),
  hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def iq2sq8_rm_gemv_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, rb, re : int64) : void {
     rm_kq_rows_ref(KqFmt.iq2s, yp, qp, sp, xqp, xsp, xbsp, n, rb, re)
@@ -3006,22 +2652,14 @@ def iq2xsq8_rm_tile4_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; 
     }
 }
 
-[tune_perm(dot = "maddubs", width = 256, mr = 8, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, requires = "avx512vnni,avx512bw"),
- tune_perm(mr = 4, requires = "neon"),
- tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 1, requires = "avx2"),
+[tune_perm(mr = 4, requires = "neon"),
  tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 1, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, accs = 1, requires = "avx512vnni,avx512bw"),
- tune_perm(mr = 4, accs = 1, requires = "neon"),
  tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 2, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 2, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, accs = 2, requires = "avx512vnni,avx512bw"),
  tune_perm(mr = 4, accs = 2, requires = "neon"),
- tune_companion(fn = "iq2xsq8_rm_tile4_gen", gen = "dasllama_gemm_gen::iq2xs_rm_tile4"),
- tune_companion(fn = "iq2xsq8_rm_witness_gen", gen = "dasllama_gemm_gen::kq_witness"),
- tune(gen = "dasllama_gemm_gen::iq2xs_rm_gemv",
-      fallback = "dot_vpdpbusd_width512_mr16;dot_vpdpbusd_width256_mr8;dot_maddubs_width256_mr8;mr4"),
+ tune_companion(fn = "iq2xsq8_rm_tile4_gen", src = "sb_rm_tile4_template", bind = "fmt=iq2xs"),
+ tune_companion(fn = "iq2xsq8_rm_witness_gen", src = "rm_witness_template"),
+ tune(src = "sb_rm_gemv_template", bind = "fmt=iq2xs",
+      fallback = "dot_vpdpbusd_width256_mr8_accs1;dot_maddubs_width256_mr8_accs2;mr4"),
  hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def iq2xsq8_rm_gemv_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, rb, re : int64) : void {
     rm_kq_rows_ref(KqFmt.iq2xs, yp, qp, sp, xqp, xsp, xbsp, n, rb, re)
@@ -3037,21 +2675,13 @@ def iq2xxsq8_rm_tile4_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?;
 }
 
 [tune_perm(dot = "maddubs", width = 256, mr = 8, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, requires = "avx512vnni,avx512bw"),
  tune_perm(mr = 4, requires = "neon"),
  tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 1, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 1, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, accs = 1, requires = "avx512vnni,avx512bw"),
  tune_perm(mr = 4, accs = 1, requires = "neon"),
- tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 2, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 2, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, accs = 2, requires = "avx512vnni,avx512bw"),
- tune_perm(mr = 4, accs = 2, requires = "neon"),
- tune_companion(fn = "iq2xxsq8_rm_tile4_gen", gen = "dasllama_gemm_gen::iq2xxs_rm_tile4"),
- tune_companion(fn = "iq2xxsq8_rm_witness_gen", gen = "dasllama_gemm_gen::kq_witness"),
- tune(gen = "dasllama_gemm_gen::iq2xxs_rm_gemv",
-      fallback = "dot_vpdpbusd_width512_mr16;dot_vpdpbusd_width256_mr8;dot_maddubs_width256_mr8;mr4"),
+ tune_companion(fn = "iq2xxsq8_rm_tile4_gen", src = "sb_rm_tile4_template", bind = "fmt=iq2xxs"),
+ tune_companion(fn = "iq2xxsq8_rm_witness_gen", src = "rm_witness_template"),
+ tune(src = "sb_rm_gemv_template", bind = "fmt=iq2xxs",
+      fallback = "dot_maddubs_width256_mr8;mr4"),
  hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def iq2xxsq8_rm_gemv_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, rb, re : int64) : void {
     rm_kq_rows_ref(KqFmt.iq2xxs, yp, qp, sp, xqp, xsp, xbsp, n, rb, re)
@@ -3107,8 +2737,8 @@ def iq1sq8_panel_gen(kqg : uint8 const?; ksg : uint8 const?; mr, nsb, n, ngr : i
     kq_panel_rows_bf16(13, kqg, ksg, mr, nsb, n, ngr, dst)
 }
 
-//! the iq1s tile panel decode, a group of `mr` rows: `unpack_grid1_panel` (`dasllama_gemm_gen::grid1_unpack_gen` emits it)
-[hint(unsafe_range_check, noalias = kqg, noalias = ksg, noalias = dst)]
+//! the iq1s tile panel decode, a group of `mr` rows (`tsb_unpack_bits`); its table indices stay scalars
+[hint(no_auto_vectors, unsafe_range_check, noalias = kqg, noalias = ksg, noalias = dst)]
 def iq1sq8_unpack_gen(kqg : uint8 const?; ksg : uint8 const?; var dst : uint8?; mr, nsb : int64) : void {
     unpack_grid1_panel(kqg, ksg, dst, mr, nsb, IQ1S_QSB, IQ1S_SSB, KqTag_iq1s())
 }
@@ -3117,26 +2747,23 @@ def iq1sq8_tile4_gen(var yp : float?; kqg : uint8 const?; ksg : uint8 const?; xq
     kq_tile_ref(13, yp, kqg, ksg, xqp, xsp, xbsp, n, d, g, t0)
 }
 
-[hint(unsafe_range_check, noalias = kqp, noalias = ksp, noalias = xqp, noalias = xsp, noalias = xbsp)]
-def iq1sq8_gemv_gen(var yp : float?; kqp : uint8 const?; ksp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, rb, re : int64) : void {
-    kq_gemv_ref(yp, kqp, ksp, xqp, xsp, xbsp, n, rb, re, int64(iq1sq8_layout_gen()), IQ1S_QSB, IQ1S_SSB, KqTag_iq1s())
+[hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
+def iq1sq8_gemv_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, rb, re : int64) : void {
+    kq_gemv_ref(yp, qp, sp, xqp, xsp, xbsp, n, rb, re, int64(iq1sq8_layout_gen()), IQ1S_QSB, IQ1S_SSB, KqTag_iq1s())
 }
 
 [tune_perm(mr = 8, requires = "neon"),
  tune_perm(dot = "maddubs", width = 256, mr = 8, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
  tune_perm(dot = "vpdpbusd", width = 512, mr = 16, requires = "avx512vnni,avx512bw"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 16, requires = "avx512vnni,avx512bw"),
- tune_companion(fn = "iq1sq8_gemv_gen", gen = "dasllama_gemm_gen::iq1s_gemv"),
- tune_companion(fn = "iq1sq8_layout_gen", gen = "dasllama_gemm_gen::q8q8_layout"),
- tune_companion(fn = "iq1sq8_tileform_gen", gen = "dasllama_gemm_gen::kq_tileform"),
- tune_companion(fn = "iq1sq8_amx_cfg_gen", gen = "dasllama_gemm_gen::kq_amx_cfg"),
- tune_companion(fn = "iq1sq8_witness_gen", gen = "dasllama_gemm_gen::kq_witness"),
- tune_companion(fn = "iq1sq8_panel_gen", gen = "dasllama_gemm_gen::iq1s_panel"),
- tune_companion(fn = "iq1sq8_tile4_gen", gen = "dasllama_gemm_gen::iq1s_tile4"),
- tune_companion(fn = "iq1sq8_unpack_gen", gen = "dasllama_gemm_gen::iq1s_unpack"),
- tune(gen = "dasllama_gemm_gen::iq1s_tile",
-      fallback = "dot_vpdpbusd_width512_mr16;dot_vpdpbusd_width256_mr8;dot_maddubs_width256_mr8;mr8"),
+ tune_companion(fn = "iq1sq8_gemv_gen", src = "sb_rm_gemv_template", bind = "fmt=iq1s"),
+ tune_companion(fn = "iq1sq8_layout_gen", src = "grp_layout_template"),
+ tune_companion(fn = "iq1sq8_tileform_gen", src = "sbg_tileform_template"),
+ tune_companion(fn = "iq1sq8_amx_cfg_gen", src = "sbg_cfg_template"),
+ tune_companion(fn = "iq1sq8_witness_gen", src = "rm_witness_template"),
+ tune_companion(fn = "iq1sq8_panel_gen", src = "sbg_panel_template"),
+ tune_companion(fn = "iq1sq8_tile4_gen", src = "sbg_tile_template", bind = "fmt=iq1s"),
+ tune_companion(fn = "iq1sq8_unpack_gen", src = "sbg_unpack_template", bind = "fmt=iq1s"),
+ tune(src = "sbg_tile_template", bind = "fmt=iq1s", fallback = "dot_vpdpbusd_width512_mr16;dot_maddubs_width256_mr8;mr8"),
  hint(unsafe_range_check, noalias = kqg, noalias = ksg, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def iq1sq8_tile_gen(var yp : float?; kqg : uint8 const?; ksg : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, d, g, t0 : int64) : void {
     kq_tile_ref(13, yp, kqg, ksg, xqp, xsp, xbsp, n, d, g, t0)
@@ -3154,8 +2781,8 @@ def iq1mq8_panel_gen(kqg : uint8 const?; ksg : uint8 const?; mr, nsb, n, ngr : i
     kq_panel_rows_bf16(16, kqg, ksg, mr, nsb, n, ngr, dst)
 }
 
-//! the iq1m tile panel decode, a group of `mr` rows: `unpack_grid1_panel` (`dasllama_gemm_gen::grid1_unpack_gen` emits it)
-[hint(unsafe_range_check, noalias = kqg, noalias = ksg, noalias = dst)]
+//! the iq1m tile panel decode, a group of `mr` rows (`tsb_unpack_bits`); its table indices stay scalars
+[hint(no_auto_vectors, unsafe_range_check, noalias = kqg, noalias = ksg, noalias = dst)]
 def iq1mq8_unpack_gen(kqg : uint8 const?; ksg : uint8 const?; var dst : uint8?; mr, nsb : int64) : void {
     unpack_grid1_panel(kqg, ksg, dst, mr, nsb, IQ1M_QSB, IQ1M_SSB, KqTag_iq1m())
 }
@@ -3164,26 +2791,23 @@ def iq1mq8_tile4_gen(var yp : float?; kqg : uint8 const?; ksg : uint8 const?; xq
     kq_tile_ref(16, yp, kqg, ksg, xqp, xsp, xbsp, n, d, g, t0)
 }
 
-[hint(unsafe_range_check, noalias = kqp, noalias = ksp, noalias = xqp, noalias = xsp, noalias = xbsp)]
-def iq1mq8_gemv_gen(var yp : float?; kqp : uint8 const?; ksp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, rb, re : int64) : void {
-    kq_gemv_ref(yp, kqp, ksp, xqp, xsp, xbsp, n, rb, re, int64(iq1mq8_layout_gen()), IQ1M_QSB, IQ1M_SSB, KqTag_iq1m())
+[hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
+def iq1mq8_gemv_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, rb, re : int64) : void {
+    kq_gemv_ref(yp, qp, sp, xqp, xsp, xbsp, n, rb, re, int64(iq1mq8_layout_gen()), IQ1M_QSB, IQ1M_SSB, KqTag_iq1m())
 }
 
 [tune_perm(mr = 8, requires = "neon"),
  tune_perm(dot = "maddubs", width = 256, mr = 8, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
  tune_perm(dot = "vpdpbusd", width = 512, mr = 16, requires = "avx512vnni,avx512bw"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 16, requires = "avx512vnni,avx512bw"),
- tune_companion(fn = "iq1mq8_gemv_gen", gen = "dasllama_gemm_gen::iq1m_gemv"),
- tune_companion(fn = "iq1mq8_layout_gen", gen = "dasllama_gemm_gen::q8q8_layout"),
- tune_companion(fn = "iq1mq8_tileform_gen", gen = "dasllama_gemm_gen::kq_tileform"),
- tune_companion(fn = "iq1mq8_amx_cfg_gen", gen = "dasllama_gemm_gen::kq_amx_cfg"),
- tune_companion(fn = "iq1mq8_witness_gen", gen = "dasllama_gemm_gen::kq_witness"),
- tune_companion(fn = "iq1mq8_panel_gen", gen = "dasllama_gemm_gen::iq1m_panel"),
- tune_companion(fn = "iq1mq8_tile4_gen", gen = "dasllama_gemm_gen::iq1m_tile4"),
- tune_companion(fn = "iq1mq8_unpack_gen", gen = "dasllama_gemm_gen::iq1m_unpack"),
- tune(gen = "dasllama_gemm_gen::iq1m_tile",
-      fallback = "dot_vpdpbusd_width512_mr16;dot_vpdpbusd_width256_mr8;dot_maddubs_width256_mr8;mr8"),
+ tune_companion(fn = "iq1mq8_gemv_gen", src = "sb_rm_gemv_template", bind = "fmt=iq1m"),
+ tune_companion(fn = "iq1mq8_layout_gen", src = "grp_layout_template"),
+ tune_companion(fn = "iq1mq8_tileform_gen", src = "sbg_tileform_template"),
+ tune_companion(fn = "iq1mq8_amx_cfg_gen", src = "sbg_cfg_template"),
+ tune_companion(fn = "iq1mq8_witness_gen", src = "rm_witness_template"),
+ tune_companion(fn = "iq1mq8_panel_gen", src = "sbg_panel_template"),
+ tune_companion(fn = "iq1mq8_tile4_gen", src = "sbg_tile_template", bind = "fmt=iq1m"),
+ tune_companion(fn = "iq1mq8_unpack_gen", src = "sbg_unpack_template", bind = "fmt=iq1m"),
+ tune(src = "sbg_tile_template", bind = "fmt=iq1m", fallback = "dot_vpdpbusd_width512_mr16;dot_maddubs_width256_mr8;mr8"),
  hint(unsafe_range_check, noalias = kqg, noalias = ksg, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def iq1mq8_tile_gen(var yp : float?; kqg : uint8 const?; ksg : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, d, g, t0 : int64) : void {
     kq_tile_ref(16, yp, kqg, ksg, xqp, xsp, xbsp, n, d, g, t0)
@@ -3196,22 +2820,14 @@ def iq1sq8_rm_tile4_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; x
 
 def iq1sq8_rm_witness_gen() : bool => false
 
-[tune_perm(dot = "maddubs", width = 256, mr = 8, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, requires = "avx512vnni,avx512bw"),
- tune_perm(mr = 4, requires = "neon"),
+[tune_perm(dot = "vpdpbusd", width = 512, mr = 16, requires = "avx512vnni,avx512bw"),
  tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 1, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 1, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, accs = 1, requires = "avx512vnni,avx512bw"),
  tune_perm(mr = 4, accs = 1, requires = "neon"),
- tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 2, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 2, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, accs = 2, requires = "avx512vnni,avx512bw"),
  tune_perm(mr = 4, accs = 2, requires = "neon"),
- tune_companion(fn = "iq1sq8_rm_tile4_gen", gen = "dasllama_gemm_gen::iq1s_rm_tile4"),
- tune_companion(fn = "iq1sq8_rm_witness_gen", gen = "dasllama_gemm_gen::kq_witness"),
- tune(gen = "dasllama_gemm_gen::iq1s_rm_gemv",
-      fallback = "dot_vpdpbusd_width512_mr16;dot_vpdpbusd_width256_mr8;dot_maddubs_width256_mr8;mr4"),
+ tune_companion(fn = "iq1sq8_rm_tile4_gen", src = "sb_rm_tile4_template", bind = "fmt=iq1s"),
+ tune_companion(fn = "iq1sq8_rm_witness_gen", src = "rm_witness_template"),
+ tune(src = "sb_rm_gemv_template", bind = "fmt=iq1s",
+      fallback = "dot_vpdpbusd_width512_mr16;dot_maddubs_width256_mr8_accs1;mr4_accs1"),
  hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def iq1sq8_rm_gemv_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, rb, re : int64) : void {
     grid1_rm_rows_ref(yp, qp, sp, xqp, xsp, xbsp, n, rb, re, KqFmt.iq1s, KqTag_iq1s())
@@ -3225,28 +2841,19 @@ def iq1mq8_rm_tile4_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; x
 def iq1mq8_rm_witness_gen() : bool => false
 
 [tune_perm(dot = "maddubs", width = 256, mr = 8, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, requires = "avx512vnni,avx512bw"),
- tune_perm(mr = 4, requires = "neon"),
  tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 1, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 1, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, accs = 1, requires = "avx512vnni,avx512bw"),
  tune_perm(mr = 4, accs = 1, requires = "neon"),
- tune_perm(dot = "maddubs", width = 256, mr = 8, accs = 2, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, accs = 2, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, accs = 2, requires = "avx512vnni,avx512bw"),
- tune_perm(mr = 4, accs = 2, requires = "neon"),
- tune_companion(fn = "iq1mq8_rm_tile4_gen", gen = "dasllama_gemm_gen::iq1m_rm_tile4"),
- tune_companion(fn = "iq1mq8_rm_witness_gen", gen = "dasllama_gemm_gen::kq_witness"),
- tune(gen = "dasllama_gemm_gen::iq1m_rm_gemv",
-      fallback = "dot_vpdpbusd_width512_mr16;dot_vpdpbusd_width256_mr8;dot_maddubs_width256_mr8;mr4"),
+ tune_companion(fn = "iq1mq8_rm_tile4_gen", src = "sb_rm_tile4_template", bind = "fmt=iq1m"),
+ tune_companion(fn = "iq1mq8_rm_witness_gen", src = "rm_witness_template"),
+ tune(src = "sb_rm_gemv_template", bind = "fmt=iq1m",
+      fallback = "dot_maddubs_width256_mr8;mr4_accs1"),
  hint(unsafe_range_check, noalias = qp, noalias = sp, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def iq1mq8_rm_gemv_gen(var yp : float?; qp : uint8 const?; sp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, rb, re : int64) : void {
     grid1_rm_rows_ref(yp, qp, sp, xqp, xsp, xbsp, n, rb, re, KqFmt.iq1m, KqTag_iq1m())
 }
 
 //! The f16-scale tile companion: q8q8_tile_gen's twin over the binary16 group-scale plane — same
-//! 4-token contract, same stamped perm (bias128/amx/smmla included), only the scale-fold load
+//! 4-token contract, same stamped perm (bias128/amx included), only the scale-fold load
 //! differs. Not `private`: called from inside the lifted parallel_for worker lambdas.
 [unused_argument(xbsp), hint(unsafe_range_check, noalias = wg, noalias = sg, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def q8q8_tile_s16_gen(var yp : float?; wg : int8 const?; sg : uint16 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, d, g, t0 : int64) : void {
@@ -3281,50 +2888,32 @@ def q8q8_tile4_gen(var yp : float?; wg : int8 const?; sg : float const?; xqp : i
     q8q8_tile_ref(yp, wg, sg, xqp, xsp, n, d, g, t0)
 }
 
-//! The generated tile: mr interleaved rows x 4 tokens (the q8q8_repack_type(mr) layout). Reference
-//! body = 4 single-token laneq4 dots, runs on interp/AOT/non-arm64 JIT/generator-declined; ignores
+//! The stamped tile: mr interleaved rows x 4 tokens (the q8q8_repack_type(mr) layout). Reference
+//! body = 4 single-token laneq4 dots, runs on interp/AOT and where no perm stamps; ignores
 //! xbsp unless a biased stamp reads it. dot=/width= rows are the x64 legs (slice F), one grid per ISA.
-[tune_perm(kstep = 2, requires = "neon"), tune_perm(suffix = "mr8_budget", mr = 8, requires = "neon"),
+[tune_perm(kstep = 2, requires = "neon"),
+ tune_perm(suffix = "mr8_budget", mr = 8, requires = "neon"),
  tune_perm(dot = "maddubs", width = 256, mr = 8, kstep = 2, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, kstep = 2, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, kstep = 2, gkstep = 2, bias = 128, requires = "avxvnni|avx512vnni"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, kstep = 2, requires = "avx512vnni,avx512bw"),
  tune_perm(dot = "vpdpbusd", width = 512, mr = 16, kstep = 2, gkstep = 2, bias = 128, requires = "avx512vnni,avx512bw"),
- tune_perm(dot = "vpdpbusd", width = 512, mr = 16, kstep = 2, gkstep = 2, bias = 128, prefetch = 2048, requires = "avx512vnni,avx512bw"),   // the crown with a 2 KB software prefetch on the gemv stream (lab row)
- tune_perm(dot = "vpdpbssd", width = 256, mr = 8, kstep = 2, requires = "avxvnniint8"),
- tune_perm(dot = "smmla", mr = 4, kstep = 2, requires = "i8mm"), tune_perm(dot = "smmla", mr = 4, kstep = 2, nrsplit = 2, requires = "i8mm"),
- tune_perm(dot = "smmla", mr = 8, kstep = 2, nrsplit = 2, requires = "i8mm"), tune_perm(dot = "smmla", mr = 8, kstep = 4, nrsplit = 2, requires = "i8mm"),
- tune_perm(dot = "smmla", mr = 8, kstep = 2, nrsplit = 2, gkstep = 2, requires = "i8mm"),
- tune_perm(dot = "amx_int8", width = 512, mr = 16, kstep = 1, nrsplit = 1, requires = "amx-int8"),
- tune_perm(dot = "amx_int8", width = 512, mr = 16, kstep = 1, nrsplit = 2, requires = "amx-int8"),
- tune_perm(dot = "amx_int8", width = 512, mr = 16, kstep = 1, nrsplit = 2, gkstep = 2, requires = "amx-int8"),
- tune_perm(dot = "amx_int8", width = 512, mr = 16, kstep = 1, nrsplit = 2, pipe = 1, requires = "amx-int8"),
- tune_perm(dot = "amx_int8", width = 512, mr = 16, kstep = 1, nrsplit = 2, latch = 1, requires = "amx-int8"),
- tune_perm(dot = "amx_int8", width = 512, mr = 16, kstep = 1, nrsplit = 2, bias = 128, requires = "amx-int8"),
- tune_perm(dot = "amx_int8", width = 512, mr = 16, kstep = 1, nrsplit = 2, pipe = 1, latch = 1, requires = "amx-int8"),
- tune_perm(dot = "amx_int8", width = 512, mr = 16, kstep = 1, nrsplit = 2, pipe = 1, bias = 128, requires = "amx-int8"),
- tune_perm(dot = "amx_int8", width = 512, mr = 16, kstep = 1, nrsplit = 2, latch = 1, bias = 128, requires = "amx-int8"),
- tune_perm(dot = "amx_int8", width = 512, mr = 16, kstep = 1, nrsplit = 2, pipe = 1, latch = 1, bias = 128, requires = "amx-int8"),
  tune_perm(dot = "amx_bf16", width = 512, mr = 16, kstep = 1, nrsplit = 2, requires = "amx-bf16,avx512bf16,avx512vnni"),
- tune_perm(dot = "amx_bf16", width = 512, mr = 16, kstep = 1, nrsplit = 1, requires = "amx-bf16,avx512bf16,avx512vnni"),
- tune_companion(fn = "q8q8_layout_gen", gen = "dasllama_gemm_gen::q8q8_layout"),
- tune_companion(fn = "q8q8_wbias_gen", gen = "dasllama_gemm_gen::q8q8_wbias"),
- tune_companion(fn = "q8q8_kgroup_gen", gen = "dasllama_gemm_gen::q8q8_kgroup"),
- tune_companion(fn = "q8q8_tokstep_gen", gen = "dasllama_gemm_gen::q8q8_tokstep"),
- tune_companion(fn = "q8q8_amx_cfg_gen", gen = "dasllama_gemm_gen::q8q8_amx_cfg"),
- tune_companion(fn = "q8q8_tileform_gen", gen = "dasllama_gemm_gen::kq_tileform"),
- tune_companion(fn = "q8q8_panel_gen", gen = "dasllama_gemm_gen::q8_panel"),
- tune_companion(fn = "q8q8_panel_s16_gen", gen = "dasllama_gemm_gen::q8_panel_s16"),
- tune_companion(fn = "q8q8_gemv_gen", gen = "dasllama_gemm_gen::q8q8_gemv"),
- tune_companion(fn = "q8q8_tile_s16_gen", gen = "dasllama_gemm_gen::q8q8_tile_s16"),
- tune_companion(fn = "q8q8_gemv_s16_gen", gen = "dasllama_gemm_gen::q8q8_gemv_s16"),
- tune_companion(fn = "q8q8_tile4_gen", gen = "dasllama_gemm_gen::q8q8_tile4"),
- tune_companion(fn = "q8q8_tile4_s16_gen", gen = "dasllama_gemm_gen::q8q8_tile4_s16"),
- tune_companion(fn = "mx4q8_gemv_gen", gen = "dasllama_gemm_gen::mx4_gemv"),
- tune_companion(fn = "mx4q8_tile_gen", gen = "dasllama_gemm_gen::mx4_tile"),
- tune_companion(fn = "q8q8_family_live", gen = "dasllama_gemm_gen::q8q8_witness"),
- tune(gen = "dasllama_gemm_gen::q8q8_tile",
-      fallback = "dot_vpdpbusd_width512_mr16_kstep2_gkstep2_bias128;dot_vpdpbusd_width256_mr8_kstep2_gkstep2_bias128;dot_maddubs_width256_mr8_kstep2;kstep2"), unused_argument(xbsp),
+ tune_companion(fn = "q8q8_layout_gen", src = "grp_layout_template"),
+ tune_companion(fn = "q8q8_wbias_gen", src = "q8q8_wbias_template"),
+ tune_companion(fn = "q8q8_kgroup_gen", src = "q8q8_kgroup_template"),
+ tune_companion(fn = "q8q8_tokstep_gen", src = "amx_tokstep_template"),
+ tune_companion(fn = "q8q8_amx_cfg_gen", src = "amx_cfg_template"),
+ tune_companion(fn = "q8q8_tileform_gen", src = "sbg_tileform_template"),
+ tune_companion(fn = "q8q8_panel_gen", src = "q8q8_panel_template"),
+ tune_companion(fn = "q8q8_panel_s16_gen", src = "q8q8_panel_template"),
+ tune_companion(fn = "q8q8_gemv_gen", src = "q8q8_gemv_template"),
+ tune_companion(fn = "q8q8_tile_s16_gen", src = "q8q8_tile_template"),
+ tune_companion(fn = "q8q8_gemv_s16_gen", src = "q8q8_gemv_template"),
+ tune_companion(fn = "q8q8_tile4_gen", src = "q8q8_tile_template", bind = "form=tile4"),
+ tune_companion(fn = "q8q8_tile4_s16_gen", src = "q8q8_tile_template", bind = "form=tile4"),
+ tune_companion(fn = "mx4q8_gemv_gen", src = "mx4q8_gemv_template"),
+ tune_companion(fn = "mx4q8_tile_gen", src = "mx4q8_tile_template"),
+ tune_companion(fn = "q8q8_family_live", src = "amx_witness_template"),
+ tune(src = "q8q8_tile_template", fallback = "dot_vpdpbusd_width512_mr16_kstep2_gkstep2_bias128;dot_maddubs_width256_mr8_kstep2;kstep2"),
+ unused_argument(xbsp),
  hint(unsafe_range_check, noalias = wg, noalias = sg, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def q8q8_tile_gen(var yp : float?; wg : int8 const?; sg : float const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, d, g, t0 : int64) : void {
     q8q8_tile_ref(yp, wg, sg, xqp, xsp, n, d, g, t0)
@@ -3358,7 +2947,7 @@ def private repack_mx4_bake(var np : uint8?; var ep : uint8?; snp, sep : uint8 c
 // stamps from the tile family's own grid, both platforms) =====
 
 //! The q51 layout companion: the grp interleave the stamped q51 rows core reads. Reference
-//! body = 1 (grp1 IS the disk order byte-for-byte), so a declined stamp keeps the verbatim
+//! body = 1 (grp1 IS the disk order byte-for-byte), so a stub with no stamp keeps the verbatim
 //! planes and the scalar walk coherent.
 def q51q8_layout_gen() : int => 1
 
@@ -3428,13 +3017,10 @@ def q51q8_gemv_gen(var yp : float?; qgp : uint8 const?; sgp : uint8 const?; xqp 
 //! activations: per-32 xs and per-32 asum planes). Bit-exact vs 4 per-token GEMVs.
 [tune_perm(mr = 8, requires = "neon"),
  tune_perm(dot = "maddubs", width = 256, mr = 8, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
  tune_perm(dot = "vpdpbusd", width = 512, mr = 16, requires = "avx512vnni,avx512bw"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 16, requires = "avx512vnni,avx512bw"),
- tune_companion(fn = "q51q8_gemv_gen", gen = "dasllama_gemm_gen::q51_gemv"),
- tune_companion(fn = "q51q8_layout_gen", gen = "dasllama_gemm_gen::q8q8_layout"),
- tune(gen = "dasllama_gemm_gen::q51_tile",
-      fallback = "dot_vpdpbusd_width512_mr16;dot_vpdpbusd_width256_mr8;dot_maddubs_width256_mr8;mr8"),
+ tune_companion(fn = "q51q8_gemv_gen", src = "b32g_gemv_template", bind = "fmt=q51"),
+ tune_companion(fn = "q51q8_layout_gen", src = "grp_layout_template"),
+ tune(src = "b32g_tile_template", bind = "fmt=q51", fallback = "dot_vpdpbusd_width512_mr16;dot_maddubs_width256_mr8;mr8"),
  hint(unsafe_range_check, noalias = qgp, noalias = sgp, noalias = xqp, noalias = xsp, noalias = xbsp)]
 def q51q8_tile_gen(var yp : float?; qgp : uint8 const?; sgp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, d, g, t0 : int64) : void {
     let mr = int64(q51q8_layout_gen())
@@ -3506,14 +3092,12 @@ def iq4nl32q8_gemv_gen(var yp : float?; qgp : uint8 const?; sgp : uint8 const?; 
 //! grp<mr> plane pair — q51's contract over the codebook planes. Bit-exact vs 4 per-token GEMVs.
 [tune_perm(mr = 8, requires = "neon"),
  tune_perm(dot = "maddubs", width = 256, mr = 8, requires = "avx2"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
  tune_perm(dot = "vpdpbusd", width = 512, mr = 16, requires = "avx512vnni,avx512bw"),
- tune_perm(dot = "vpdpbusd", width = 256, mr = 16, requires = "avx512vnni,avx512bw"),
- tune_companion(fn = "iq4nl32q8_gemv_gen", gen = "dasllama_gemm_gen::iq4nl32_gemv"),
- tune_companion(fn = "iq4nl32q8_layout_gen", gen = "dasllama_gemm_gen::q8q8_layout"),
- tune(gen = "dasllama_gemm_gen::iq4nl32_tile",
-      fallback = "dot_vpdpbusd_width512_mr16;dot_vpdpbusd_width256_mr8;dot_maddubs_width256_mr8;mr8"),
- hint(unsafe_range_check, noalias = qgp, noalias = sgp, noalias = xqp, noalias = xsp, noalias = xbsp), unused_argument(xbsp)]
+ tune_companion(fn = "iq4nl32q8_gemv_gen", src = "b32g_gemv_template", bind = "fmt=iq4nl32"),
+ tune_companion(fn = "iq4nl32q8_layout_gen", src = "grp_layout_template"),
+ tune(src = "b32g_tile_template", bind = "fmt=iq4nl32", fallback = "dot_vpdpbusd_width512_mr16;dot_maddubs_width256_mr8;mr8"),
+ hint(unsafe_range_check, noalias = qgp, noalias = sgp, noalias = xqp, noalias = xsp, noalias = xbsp),
+ unused_argument(xbsp)]
 def iq4nl32q8_tile_gen(var yp : float?; qgp : uint8 const?; sgp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, d, g, t0 : int64) : void {
     let mr = int64(iq4nl32q8_layout_gen())
     unsafe {
@@ -3556,9 +3140,9 @@ def q4032q8_gemv_gen(var yp : float?; qgp : uint8 const?; sgp : uint8 const?; xq
  tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
  tune_perm(dot = "vpdpbusd", width = 512, mr = 16, requires = "avx512vnni,avx512bw"),
  tune_perm(dot = "vpdpbusd", width = 256, mr = 16, requires = "avx512vnni,avx512bw"),
- tune_companion(fn = "q4032q8_gemv_gen", gen = "dasllama_gemm_gen::q4032_gemv"),
- tune_companion(fn = "q4032q8_layout_gen", gen = "dasllama_gemm_gen::q8q8_layout"),
- tune(gen = "dasllama_gemm_gen::q4032_tile",
+ tune_companion(fn = "q4032q8_gemv_gen", src = "b32g_gemv_template", bind = "fmt=q4032"),
+ tune_companion(fn = "q4032q8_layout_gen", src = "grp_layout_template"),
+ tune(src = "b32g_tile_template", bind = "fmt=q4032",
       fallback = "dot_vpdpbusd_width512_mr16;dot_vpdpbusd_width256_mr8;dot_maddubs_width256_mr8;mr8"),
  hint(unsafe_range_check, noalias = qgp, noalias = sgp, noalias = xqp, noalias = xsp, noalias = xbsp), unused_argument(xbsp)]
 def q4032q8_tile_gen(var yp : float?; qgp : uint8 const?; sgp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, d, g, t0 : int64) : void {
@@ -3610,9 +3194,9 @@ def q5032q8_gemv_gen(var yp : float?; qgp : uint8 const?; sgp : uint8 const?; xq
  tune_perm(dot = "vpdpbusd", width = 256, mr = 8, requires = "avxvnni|avx512vnni"),
  tune_perm(dot = "vpdpbusd", width = 512, mr = 16, requires = "avx512vnni,avx512bw"),
  tune_perm(dot = "vpdpbusd", width = 256, mr = 16, requires = "avx512vnni,avx512bw"),
- tune_companion(fn = "q5032q8_gemv_gen", gen = "dasllama_gemm_gen::q5032_gemv"),
- tune_companion(fn = "q5032q8_layout_gen", gen = "dasllama_gemm_gen::q8q8_layout"),
- tune(gen = "dasllama_gemm_gen::q5032_tile",
+ tune_companion(fn = "q5032q8_gemv_gen", src = "b32g_gemv_template", bind = "fmt=q5032"),
+ tune_companion(fn = "q5032q8_layout_gen", src = "grp_layout_template"),
+ tune(src = "b32g_tile_template", bind = "fmt=q5032",
       fallback = "dot_vpdpbusd_width512_mr16;dot_vpdpbusd_width256_mr8;dot_maddubs_width256_mr8;mr8"),
  hint(unsafe_range_check, noalias = qgp, noalias = sgp, noalias = xqp, noalias = xsp, noalias = xbsp), unused_argument(xbsp)]
 def q5032q8_tile_gen(var yp : float?; qgp : uint8 const?; sgp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, d, g, t0 : int64) : void {
@@ -3982,7 +3566,7 @@ def private repack_kq_bake(fmt : int; var kq : uint8?; var ks : uint8?; skq, sks
 
 //! Generic grp<mr> single-token dot for mr != 4 slots and tails: scalar, correct anywhere, same
 //! per-block fold order as the tile. wbias un-biases bias128 planes byte-wise (identity at
-//! wbias=0); kgroup selects the plane's k-byte grouping (4 = dword, 8 = smmla row-pair).
+//! wbias=0); kgroup selects the plane's k-byte grouping (4 = dword, 8 = the row-pair form no stamp lays).
 def q8q8_token_grp_generic(var yp : float?; wg : int8 const?; sg : float const?; xq : int8 const?; xs : float const?; n, d, col, trow, mr : int64; wbias : int64 = 0l; kgroup : int64 = 4l) {
     let nb = n / 32l
     let wb0 = int(wbias)
@@ -4186,7 +3770,7 @@ def template q8q8_batch_kernel_gen_template(var yp : float ?; wp : int8 const ?;
         let grid = matmul_grid(int(ngu), gs * mr, get_q8_batch_chunks_per_job(), n * d * ntok, ntok, int(ts))
         if (grid.y <= 1) {
             maybe_parallel_for(0, int(ngu), grid.x) $(ub, ue) {
-                q8q8_amx_cfg_gen()      // latch stamps: load the TMUL palette on this worker
+                q8q8_amx_cfg_gen()      // the amx bf16 stamp: load the TMUL palette on this worker
                 Q8AMXCELL(myp, wp, sp, xqp, xsp, xbsp, n, d, nb, mr, TBa, ts, gs, ub, ue, 0l, ntok)
             }
         } else {
@@ -4194,7 +3778,7 @@ def template q8q8_batch_kernel_gen_template(var yp : float ?; wp : int8 const ?;
             let ntile = ntok / ts
             let cells = grid.x * grid.y
             maybe_parallel_for(0, cells, cells) $(cb, ce) {
-                q8q8_amx_cfg_gen()      // latch stamps: load the TMUL palette on this worker
+                q8q8_amx_cfg_gen()      // the amx bf16 stamp: load the TMUL palette on this worker
                 for (ci in range(cb, ce)) {
                     let ri = ci % grid.x
                     let ti = ci / grid.x
@@ -4254,7 +3838,7 @@ def private q8q8_batch_kernel_neon_laneq_gen(var yp : float?; wp : int8 const?; 
 [hot_path, from_template(src = "q8q8_batch_kernel_gen_template", Q8CELLBF16 = "q8q8_batch_cell_bf16_s16", Q8AMXCELL = "q8q8_batch_amx_cell_s16_gen", Q8CELL = "q8q8_batch_cell_s16_gen", Q8GEMV = "q8q8_gemv_s16_gen", Q8DOT = "dot_q8q8_f16s")]
 def private q8q8_batch_kernel_s16_gen(var yp : float?; wp : int8 const?; sp : uint16 const?; xqp : int8 const?; xsp : float const?; n, d, ntok : int64) {}
 
-// mm slot: the hand laneq dispatch shape with the group walk handed to the generated rows core —
+// mm slot: the hand laneq dispatch shape with the group walk handed to the stamped rows core —
 // ONE core call per chunk. Strides come off the layout companion, so the same wrapper serves
 // both stamped layouts; the row tail (d % mr) stays row-major and rides the tail dot.
 def template q8q8_kernel_gen_template(var yp : float ?; wp : int8 const ?; sp : float const ?; xqp : int8 const ?; xsp : float const ?; n, d : int64) : void {
@@ -4380,7 +3964,7 @@ def private q8q8_group3_s16_gen(var y0p : float?; var y1p : float?; var y2p : fl
 [from_template(src = "q8q8_groupn_gen_template", Q8GEMV = "q8q8_gemv_s16_gen", Q8DOT = "dot_q8q8_f16s")]
 def private q8q8_groupn_s16_gen(var yp : float?; wp : int8 const?; sp : uint16 const?; offs : int64 const?; nregions : int64; xqp : int8 const?; xsp : float const?; bp : float const?; boffs : int64 const?; n, d : int64) {}
 
-// mm_mx4 slot: the mx4 twin of q8q8_kernel_gen — group chunks handed to the generated mx4
+// mm_mx4 slot: the mx4 twin of q8q8_kernel_gen — group chunks handed to the stamped mx4
 // rows core, row tail (d % mr) row-major via dot_mx4q8 (tail planes stay row-major in the
 // repack)
 def private mx4q8_kernel_gen(var yp : float?; wn : uint8 const?; we : uint8 const?; xqp : int8 const?; xsp : float const?; n, d : int64) {
@@ -5529,7 +5113,7 @@ def kq_panel_bf16(fmt : int; kqg : uint8 const?; ksg : uint8 const?; mr, nsb, n,
     }
 }
 
-//! the panel's reference body, the row dequant scattered into the pair layout: no walk runs it - a bf16 stamp emits its panel, and under any other stamp the tile form is 0 and the walk builds none
+//! the panel's reference body, the row dequant scattered into the pair layout: no walk runs it - a bf16 stamp runs its panel template, and under any other stamp the tile form is 0 and the walk builds none
 [cold_path]
 def kq_panel_rows_bf16(fmt : int; kqg : uint8 const?; ksg : uint8 const?; mr, nsb, n, ngr : int64; var dst : uint16?) {
     let qsb = kq_qsb(fmt)
@@ -5636,36 +5220,20 @@ def private kq_batch_cell_gen(fmt : int; var myp : float?; kqp : uint8 const?; k
 def bf16w_tokstep_gen() : int => 4
 def bf16w_tileform_gen() : int => 0
 def bf16w_amx_cfg_gen() : void {}
+[hint(cold)]
 def bf16w_witness_gen() : bool => false
 
 [tune_perm(mr = 16),
  tune_perm(dot = "amx_bf16", width = 512, mr = 16, kstep = 1, nrsplit = 2, requires = "amx-bf16,avx512bf16,avx512vnni"),
- tune_perm(dot = "amx_bf16", width = 512, mr = 16, kstep = 1, nrsplit = 1, requires = "amx-bf16,avx512bf16,avx512vnni"),
- tune_companion(fn = "bf16w_tokstep_gen", gen = "dasllama_gemm_gen::q8q8_tokstep"),
- tune_companion(fn = "bf16w_tileform_gen", gen = "dasllama_gemm_gen::kq_tileform"),
- tune_companion(fn = "bf16w_amx_cfg_gen", gen = "dasllama_gemm_gen::kq_amx_cfg"),
- tune_companion(fn = "bf16w_witness_gen", gen = "dasllama_gemm_gen::kq_witness"),
- tune(gen = "dasllama_gemm_gen::bf16w_tile", fallback = "mr16"),
- hint(unsafe_range_check, noalias = yp, noalias = panel, noalias = xb), unused_argument(_sp, _xs, _xbs)]
+ tune_companion(fn = "bf16w_tokstep_gen", src = "amx_tokstep_template"),
+ tune_companion(fn = "bf16w_tileform_gen", src = "sbg_tileform_template"),
+ tune_companion(fn = "bf16w_amx_cfg_gen", src = "amx_cfg_template"),
+ tune_companion(fn = "bf16w_witness_gen", src = "amx_witness_template"),
+ tune(src = "bf16w_tile_template", fallback = "mr16"),
+ hint(unsafe_range_check, noalias = yp, noalias = panel, noalias = xb),
+ unused_argument(_sp, _xs, _xbs)]
 def bf16w_tile_gen(var yp : float?; panel : uint8 const?; _sp : float const?; xb : int8 const?; _xs : float const?; _xbs : int const?; n, d, g, t0 : int64) : void {
-    // the reference: group g's sixteen rows by four tokens from t0, every product the widened bf16 pair
-    unsafe {
-        let pw = reinterpret<uint16 const?>(panel)
-        let xw = reinterpret<uint16 const?>(xb)
-        for (c in range64(16l)) {
-            for (t in range64(4l)) {
-                var acc = 0.0
-                let xrow = xw + (t0 + t) * n
-                for (kp in range64(n / 2l)) {
-                    let w0 = reinterpret<float>(uint(pw[kp * 32l + c * 2l]) << 16u)
-                    let w1 = reinterpret<float>(uint(pw[kp * 32l + c * 2l + 1l]) << 16u)
-                    acc = mad(w0, reinterpret<float>(uint(xrow[2l * kp]) << 16u), acc)
-                    acc = mad(w1, reinterpret<float>(uint(xrow[2l * kp + 1l]) << 16u), acc)
-                }
-                yp[(t0 + t) * d + g * 16l + c] = acc
-            }
-        }
-    }
+    bf16_plain_tile(yp, panel, xb, n, d, g, t0)
 }
 
 var private @scratch @exact_size g_bf16w_xr : array<float>
@@ -5754,7 +5322,7 @@ def bf16w_walk(var yp : float?; wp : uint16 const?; xrc : float const?; n, d, g0
     })
 }
 
-//! the witness companions of the 16-bit rows families: true where the stamped kernel emitted
+//! the witness companions of the 16-bit rows families: true where the kernel stamped
 def k4x16_witness_gen() : bool => false
 def k5x16_witness_gen() : bool => false
 def k6x16_witness_gen() : bool => false
@@ -5813,9 +5381,9 @@ def private k45x16_rows_ref(var yp : float?; kqp : uint8 const?; ksp : uint8 con
     }
 }
 
-[tune_perm(nt = 4, requires = "simd128|f16c,simd128|!avx2"), tune_perm(nt = 2, requires = "simd128|f16c,simd128|!avx2"), tune_perm(nt = 1, requires = "simd128|f16c,simd128|!avx2"),
- tune_companion(fn = "k4x16_witness_gen", gen = "dasllama_gemm_gen::x16_witness"),
- tune(gen = "dasllama_gemm_gen::k4_x16rows", fallback = "nt4"),
+[tune_perm(nt = 4, requires = "simd128|f16c,simd128|!avx2"), tune_perm(nt = 2, requires = "simd128|f16c,simd128|!avx2"),
+ tune_companion(fn = "k4x16_witness_gen", src = "rm_witness_template"),
+ tune(src = "k4x16_rows_template", fallback = "nt4"),
  hint(unsafe_range_check, noalias = yp, noalias = kqp, noalias = ksp, noalias = x16, noalias = xsp, noalias = xb16), unused_argument(_scratch)]
 def k4x16_rows_gen(var yp : float?; kqp : uint8 const?; ksp : uint8 const?; x16 : int16 const?; xsp : float const?; xb16 : int16 const?; var _scratch : uint8?; n, d, ntok, rb, re : int64) : void {
     //! Rows [rb, re) of a disk-order Q4_K plane against `ntok` tokens of a 16-bit activation image (`x16` the Q8_K quants
@@ -5825,17 +5393,17 @@ def k4x16_rows_gen(var yp : float?; kqp : uint8 const?; ksp : uint8 const?; x16 
 }
 
 //! `k4x16_rows_gen`'s Q5_K twin, by `dot_kq`'s k5 arithmetic: the same scale block, a five-bit quant
-[tune_perm(nt = 4, requires = "simd128|f16c,simd128|!avx2"), tune_perm(nt = 2, requires = "simd128|f16c,simd128|!avx2"), tune_perm(nt = 1, requires = "simd128|f16c,simd128|!avx2"),
- tune_companion(fn = "k5x16_witness_gen", gen = "dasllama_gemm_gen::x16_witness"),
- tune(gen = "dasllama_gemm_gen::k5_x16rows", fallback = "nt4"),
+[tune_perm(nt = 4, requires = "simd128|f16c,simd128|!avx2"), tune_perm(nt = 2, requires = "simd128|f16c,simd128|!avx2"),
+ tune_companion(fn = "k5x16_witness_gen", src = "rm_witness_template"),
+ tune(src = "k5x16_rows_template", fallback = "nt4"),
  hint(unsafe_range_check, noalias = yp, noalias = kqp, noalias = ksp, noalias = x16, noalias = xsp, noalias = xb16), unused_argument(_scratch)]
 def k5x16_rows_gen(var yp : float?; kqp : uint8 const?; ksp : uint8 const?; x16 : int16 const?; xsp : float const?; xb16 : int16 const?; var _scratch : uint8?; n, d, ntok, rb, re : int64) : void {
     k45x16_rows_ref(yp, kqp, ksp, x16, xsp, xb16, n, d, ntok, rb, re, K5_QSB, KqTag_k5())
 }
 
-[tune_perm(nt = 4, requires = "simd128|f16c,simd128|!avx2"), tune_perm(nt = 2, requires = "simd128|f16c,simd128|!avx2"), tune_perm(nt = 1, requires = "simd128|f16c,simd128|!avx2"),
- tune_companion(fn = "k6x16_witness_gen", gen = "dasllama_gemm_gen::x16_witness"),
- tune(gen = "dasllama_gemm_gen::k6_x16rows", fallback = "nt4"),
+[tune_perm(nt = 4, requires = "simd128|f16c,simd128|!avx2"), tune_perm(nt = 2, requires = "simd128|f16c,simd128|!avx2"),
+ tune_companion(fn = "k6x16_witness_gen", src = "rm_witness_template"),
+ tune(src = "k6x16_rows_template", fallback = "nt4"),
  hint(unsafe_range_check, noalias = yp, noalias = kqp, noalias = ksp, noalias = x16, noalias = xsp), unused_argument(_xb16, _scratch)]
 def k6x16_rows_gen(var yp : float?; kqp : uint8 const?; ksp : uint8 const?; x16 : int16 const?; xsp : float const?; _xb16 : int16 const?; var _scratch : uint8?; n, d, ntok, rb, re : int64) : void {
     //! `k4x16_rows_gen`'s Q6_K twin, by `dot_kq`'s k6 arithmetic: sixteen signed scales a superblock over 16-element
@@ -5919,18 +5487,18 @@ def kqx16_batch_with(rows : Kqx16RowsFn; var yp : float?; kqp : uint8 const?; ks
     }
 }
 
-//! `rows` where its kernel emitted, else null
-def private kqx16_emitted(emits : bool; rows : Kqx16RowsFn) : Kqx16RowsFn {
+//! `rows` where its kernel stamped, else null
+def private kqx16_if_stamped(stamped : bool; rows : Kqx16RowsFn) : Kqx16RowsFn {
     let none : Kqx16RowsFn
-    return emits ? rows : none
+    return stamped ? rows : none
 }
 
-//! the stamped 16-bit rows kernel of a format: null where the format has none or it did not emit
-def private kqx16_stamped(_f : KqTag_k4) : Kqx16RowsFn => kqx16_emitted(k4x16_witness_gen(), @@k4x16_rows_gen)
+//! the stamped 16-bit rows kernel of a format: null where the format has none or it did not stamp
+def private kqx16_stamped(_f : KqTag_k4) : Kqx16RowsFn => kqx16_if_stamped(k4x16_witness_gen(), @@k4x16_rows_gen)
 
-def private kqx16_stamped(_f : KqTag_k5) : Kqx16RowsFn => kqx16_emitted(k5x16_witness_gen(), @@k5x16_rows_gen)
+def private kqx16_stamped(_f : KqTag_k5) : Kqx16RowsFn => kqx16_if_stamped(k5x16_witness_gen(), @@k5x16_rows_gen)
 
-def private kqx16_stamped(_f : KqTag_k6) : Kqx16RowsFn => kqx16_emitted(k6x16_witness_gen(), @@k6x16_rows_gen)
+def private kqx16_stamped(_f : KqTag_k6) : Kqx16RowsFn => kqx16_if_stamped(k6x16_witness_gen(), @@k6x16_rows_gen)
 
 def private kqx16_stamped(_f : auto(TT)) : Kqx16RowsFn {
     let none : Kqx16RowsFn
@@ -5947,7 +5515,7 @@ def private kqx16_stamped_of(fmt : KqFmt) : Kqx16RowsFn {   // nolint:STYLE037 -
 
 [hot_path]
 def kqx16_batch(fmt : KqFmt; var yp : float?; kqp : uint8 const?; ksp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, d, ntok : int64) : bool {
-    //! the generated tier's take on the disk-order kq GEMM (`set_kq_gemm_gen`): Q4_K, Q5_K and Q6_K through their
+    //! the stamped tier's take on the disk-order kq GEMM (`set_kq_gemm_gen`): Q4_K, Q5_K and Q6_K through their
     //! stamped 16-bit rows kernels; false where the format has none or the row is not whole superblocks
     let rows = kqx16_stamped_of(fmt)
     if (rows == null || n % KQ_SB_ELEMS != 0l) return false
@@ -5989,10 +5557,10 @@ def q8x16_rows_s16_gen(var yp : float?; wp : int8 const?; sp : uint16 const?; x1
     q8x16_rows_ref(yp, wp, sp, x16, xsp, n, d, ntok, rb, re)
 }
 
-[tune_perm(nt = 4, requires = "simd128|f16c,simd128|!avx2"), tune_perm(nt = 2, requires = "simd128|f16c,simd128|!avx2"), tune_perm(nt = 1, requires = "simd128|f16c,simd128|!avx2"),
- tune_companion(fn = "q8x16_rows_s16_gen", gen = "dasllama_gemm_gen::q8x16_rows"),
- tune_companion(fn = "q8x16_witness_gen", gen = "dasllama_gemm_gen::x16_witness"),
- tune(gen = "dasllama_gemm_gen::q8x16_rows", fallback = "nt4"),
+[tune_perm(nt = 4, requires = "simd128|f16c,simd128|!avx2"),
+ tune_companion(fn = "q8x16_rows_s16_gen", src = "q8x16_rows_template"),
+ tune_companion(fn = "q8x16_witness_gen", src = "rm_witness_template"),
+ tune(src = "q8x16_rows_template", fallback = "nt4"),
  hint(unsafe_range_check, noalias = yp, noalias = wp, noalias = sp, noalias = x16, noalias = xsp)]
 def q8x16_rows_gen(var yp : float?; wp : int8 const?; sp : float const?; x16 : int16 const?; xsp : float const?; n, d, ntok, rb, re : int64) : void {
     //! Rows [rb, re) of a Q8_0 plane against `ntok` tokens of a 16-bit activation image (`x16` the quants widened,
@@ -6017,8 +5585,8 @@ def q8x16_batch_with(rows : auto(FN); var yp : float?; wp : int8 const?; sp : au
     }
 }
 
-//! the generated tier's take on the portable q8 batch GEMM (`set_q8_batch_gen`), either scale plane; false where
-//! the kernel did not emit or the row is not whole 32-blocks
+//! the stamped tier's take on the portable q8 batch GEMM (`set_q8_batch_gen`), either scale plane; false where
+//! the kernel did not stamp or the row is not whole 32-blocks
 def private q8x16_batch_any(var yp : float?; wp : int8 const?; sp : auto(ST); xqp : int8 const?; xsp : float const?; n, d, ntok : int64) : bool {
     if (n % Q8_BLOCK_ELEMS != 0l || !q8x16_witness_gen()) return false
     q8x16_batch_with(q8x16_stamped(sp), yp, wp, sp, xqp, xsp, n, d, ntok)
@@ -6497,12 +6065,12 @@ def dasllama_math_gen_register() {
     set_bake_kq_repack(@@repack_kq_bake)
     // needs_repack keeps this out of auto-select (direct callers stay on arm64-sdot). q8_layout
     // must be evaluated at selection time, not [init] — [init]s run before the JIT installs
-    // generated code (the slice C mr8 bug); arm64 needs no availability predicate.
+    // stamped code; arm64 needs no availability predicate.
     if (get_target_architecture_name() == "arm64" && jit_enabled()) {
         register_kernel_backend(gen_backend("arm64-gen"))
     }
     // x64 twin: the ONLY x64-specific wiring is the availability predicate — the witness must
-    // be true only if the family actually emitted (a declined stamp falls back to slow NEON
+    // be true only if the family stamped (a perm whose `requires=` fails falls back to slow NEON
     // scalar bodies here). avx2 is the family's minimum tier.
     if (get_target_architecture_name() == "x86_64" && jit_enabled() && cpu_supports("avx2")) {
         var x64 = gen_backend("x64-gen")
@@ -6511,7 +6079,7 @@ def dasllama_math_gen_register() {
     }
 }
 
-//! the generated tier's per-32 slots by int(KqFmt): the `[tune]` sets
+//! the stamped tier's per-32 slots by int(KqFmt): the `[tune]` sets
 def private gen_b32_slots() : B32Slots[KQ_FMT_COUNT] {
     var slots : B32Slots[KQ_FMT_COUNT]
     slots[int(KqFmt.q51)] = B32Slots(batch = @@q51q8_batch_kernel_gen,
@@ -6533,7 +6101,7 @@ def private gen_b32_slots() : B32Slots[KQ_FMT_COUNT] {
     return slots
 }
 
-//! The generated tier's slot set, one literal for both ISA registrations (arm64-gen, x64-gen).
+//! The stamped tier's slot set, one literal for both ISA registrations (arm64-gen, x64-gen).
 def private gen_backend(name : string) : KernelBackend {
     return KernelBackend(name = name, mm = @@q8q8_kernel_gen,
             batch = @@q8q8_batch_kernel_neon_laneq_gen, group3 = @@q8q8_group3_gen,
@@ -6546,7 +6114,7 @@ def private gen_backend(name : string) : KernelBackend {
             mm_s16 = @@q8q8_kernel_s16_gen, batch_s16 = @@q8q8_batch_kernel_s16_gen,
             group3_s16 = @@q8q8_group3_s16_gen, groupn_s16 = @@q8q8_groupn_s16_gen,
             mm_rows_s16 = @@q8q8_gemv_s16_gen,
-            // kq family: its generic-IR unpacks decline in lockstep with the q8 family, so arm64-gen's no-witness stance covers kq too
+            // kq family: it stamps wherever the q8 family stamps, so arm64-gen's no-witness stance covers kq too
             mm_kq = @@kq_kernel_gen, repack_kq = @@repack_kq_gen,
             kq_rows_k4 = @@k4q8_gemv_gen, kq_rows_k5 = @@k5q8_gemv_gen,
             kq_rows_k6 = @@k6q8_gemv_gen, kq_rows_q40 = @@q40q8_gemv_gen, kq_rows_iq4xs = @@iq4xsq8_gemv_gen, kq_rows_k3 = @@k3q8_gemv_gen, kq_rows_iq3s = @@iq3sq8_gemv_gen, kq_rows_iq3xxs = @@iq3xxsq8_gemv_gen, kq_rows_iq4nl = @@iq4nlq8_gemv_gen, kq_rows_k2 = @@k2q8_gemv_gen, kq_rows_tq2 = @@tq2q8_gemv_gen, kq_rows_tq1 = @@tq1q8_gemv_gen, kq_rows_iq2s = @@iq2sq8_gemv_gen, kq_rows_iq2xs = @@iq2xsq8_gemv_gen, kq_rows_iq2xxs = @@iq2xxsq8_gemv_gen,

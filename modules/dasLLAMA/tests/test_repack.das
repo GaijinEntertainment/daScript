@@ -903,7 +903,7 @@ def test_unpack_kq_panel(t : T?) {
     }
 }
 
-// kg8 plane rail: repack_q8q8_grp at kgroup=8 writes [kg8][r][8 bytes]
+// the repack's kgroup 8 form, which no stamp reads: repack_q8q8_grp at kgroup=8 writes [kg8][r][8 bytes]
 // groups; q8q8_token_grp_generic reads kg4 and kg8 planes to the same
 // floats (same int accumulators, same fold order). Pure das, no i8mm.
 

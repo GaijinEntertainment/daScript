@@ -53,3 +53,15 @@ cm2 arm alone.
 knob or a model shape no stocked carrier takes stay compiled, tested and maintained.
 **Done when:** each stamp's dispatch predicate is audited, and each stamp either has a carrier that reaches it or is
 deleted with its kernel cell and its builder.
+
+# CPU kernels
+
+## The k-group-8 Q8 plane has no perm that asks for it
+
+**Code:** the `colw == 8` arm of `repack_columns` (`dasllama/dasllama_repack.das`), the `kgv == 8` arm of the MXFP4
+expand (`dasllama/dasllama_blocks.das`), the `kgroup == 8` arm of `put_grp_levels8` and the k-group-8 read of
+`q8q8_token_grp_generic` (`dasllama/dasllama_math_gen.das`), and the k-group-8 cases of `tests/test_repack.das`.
+**Problem:** `q8q8_kgroup_template` answers 4 on every perm, so no stamp mints or reads a plane with eight K bytes a
+group, and the arms stay compiled and tested.
+**Done when:** no stored serving image is shown to carry a k-group-8 plane, and the arms and their cases are deleted.
+

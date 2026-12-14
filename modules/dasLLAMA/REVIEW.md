@@ -3,7 +3,8 @@
 **Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture docs:
 `ARCHITECTURE.md`, `ARCHITECTURE_ENGINE.md`, `ARCHITECTURE_ENGINE_SUPPORT.md`, `ARCHITECTURE_MEASUREMENT.md`.
 Planned work: the `followup_<theme>.md` files beside this file. `tests/`, `benchmarks/`, `performance/` and
-`harness/` carry their own `REVIEW.md`.
+`harness/` carry their own `REVIEW.md`; a diff that removes or renames a `[tune]` perm or kernel family applies
+`harness/REVIEW.md` too.
 
 **A change to the tokenizer - `dasllama/dasllama_tokenizer.das`, `dasllama/dasllama_spm.das`,
 `dasllama/dasllama_bpe.das` or `dasllama/dasllama_pretok.das` - or to a string any `special_id` overload
@@ -75,9 +76,10 @@ GGUF's `general.architecture`.
 every `dasllama/` change answer to this folder's `tests/REVIEW.md`; every PR touching this module
 applies `tests/REVIEW_RUNS.md` too.**
 
-**A diff that adds a CPU kernel, or changes the body, parameters or return type of one or the code
-`dasllama/dasllama_gemm_gen*.das` emits for one - a function in `dasllama/dasllama_math*.das` that runs
-on the CPU and writes an output buffer from operand buffers - applies `tests/REVIEW_KERNEL_CELLS.md`.**
+**A diff that adds a CPU kernel - a function in `dasllama/dasllama_math*.das` that runs on the CPU and writes
+an output buffer from operand buffers - or changes the body, parameters or return type of one or of any
+function in a `dasllama/dasllama_gemm_*.das` file, applies `tests/REVIEW_KERNEL_CELLS.md`.** A template or a
+helper it calls there changes every kernel stamped from it.
 
 **A new pre-tokenizer family, or a new tokenizer backend, behind the LLM `Tokenizer` facade ships a
 `corpus_case(...)` call for it in `tests/test_tokenizer.das`, naming its `ggml-vocab-*.gguf` fixture.**
@@ -165,8 +167,8 @@ a weight format in a form other than its disk bytes; or states, in checked-in te
 message or the PR body, that a backend serves a weight format.**
 
 **A diff that does any of these, wherever it sits, applies `REVIEW_KQ_FORMATS.md` too: turns a
-weight-format id (a `KqFmt` member, a GGUF type number, or the int a generated kernel takes as its
-format parameter) into plane strides; reads a per-block or per-element byte count of one weight
+weight-format id (a `KqFmt` member, a GGUF type number, or the int a CPU kernel entry takes as its
+format parameter, `kq_schema_id`) into plane strides; reads a per-block or per-element byte count of one weight
 format; writes as a literal a number fixed by one weight format (its kernel format id, its element
 or word count per block, a plane stride); or adds or changes a `stamp = "<family>:<fmt>:<form>"`
 kernel class, a `kq_mulmm_<fmt>` or `moe_mulmm_<fmt>` race, a dev-W dequant pass (the pass that

@@ -15,6 +15,8 @@ require daslib/jobque_boost public  // matmul's threaded path expands parallel_f
 require daslib/jobque_profile  // named trace categories + unit markers (set_trace_tags registers them)
 require dasllama/dasllama_par  // maybe_parallel_for: thread-or-inline a kernel body on a runtime size flag
 require dasllama/dasllama_tune  // [tuned]: reconstitute dot from dot_template with per-box loop hints
+require dasllama/dasllama_gemm_tile_f32  // nolint:STYLE030 — its `def template` bodies are named by this module's [tune] rows (`src=`), not by a symbol
+require dasllama/dasllama_gemm_tile_grp  // nolint:STYLE030 — its `def template` bodies are named by this module's [tune] rows (`src=`), not by a symbol
 require dasllama/dasllama_tune_scope  // nolint:STYLE029 — an ORDER dependency: the dasllama [tune_scope] must be on the AST before this module's [tune] and [tuned] kernels pick their perms
 require dasllama/dasllama_gemm_schema  // kq_qsb/kq_ssb — the fmt-id kq plane strides
 require dasllama/dasllama_gpu_tier public  // the device-cooperation seam (split out 2026-07-29) — re-exported for the 112 requirers
@@ -1190,29 +1192,16 @@ def gemm_f32_row_gen(var cp : float?; ap, bp : float const?; i0, j0, nc, kn, cs,
 def target_half_converts_gen() : int => 0
 
 [never_fast_math,
- tune_perm(width = 128, mr = 4, nv = 4, kstep = 2),
- tune_perm(width = 128, mr = 4, nv = 4, kstep = 1),
- tune_perm(width = 128, mr = 6, nv = 4, kstep = 1),
- tune_perm(width = 128, mr = 8, nv = 3, kstep = 1),
- tune_perm(width = 128, mr = 8, nv = 2, kstep = 1),
+ tune_perm(width = 128, mr = 4, nv = 4, kstep = 1, requires = "neon"),
  tune_perm(width = 128, mr = 6, nv = 2, kstep = 1),
  tune_perm(width = 128, mr = 4, nv = 2, kstep = 1),
  tune_perm(width = 256, mr = 6, nv = 2, kstep = 1, requires = "avx2"),
- tune_perm(width = 256, mr = 4, nv = 2, kstep = 1, requires = "avx2"),
- tune_perm(width = 256, mr = 4, nv = 3, kstep = 1, requires = "avx2"),
- tune_perm(width = 256, mr = 2, nv = 4, kstep = 1, requires = "avx2"),
- tune_perm(width = 256, mr = 6, nv = 2, kstep = 2, requires = "avx2"),
- tune_perm(width = 512, mr = 6, nv = 4, kstep = 1, requires = "avx512bw"),
  tune_perm(width = 512, mr = 8, nv = 3, kstep = 1, requires = "avx512bw"),
- tune_perm(width = 512, mr = 4, nv = 4, kstep = 1, requires = "avx512bw"),
- tune_perm(width = 512, mr = 8, nv = 2, kstep = 1, requires = "avx512bw"),
- tune_perm(width = 512, mr = 6, nv = 2, kstep = 1, requires = "avx512bw"),
- tune_perm(width = 512, mr = 4, nv = 2, kstep = 1, requires = "avx512bw"),
- tune_companion(fn = "gemm_f32_row_gen", gen = "dasllama_gemm_gen::f32_row"),
- tune_companion(fn = "gemm_f32_mr_gen", gen = "dasllama_gemm_gen::f32_mr"),
- tune_companion(fn = "gemm_f32_cols_gen", gen = "dasllama_gemm_gen::f32_cols"),
- tune_companion(fn = "target_half_converts_gen", gen = "dasllama_gemm_gen::half_converts"),
- tune(gen = "dasllama_gemm_gen::f32_tile", fallback = "width512_mr6_nv4_kstep1;width256_mr6_nv2_kstep1;width128_mr4_nv4_kstep2"),
+ tune_companion(fn = "gemm_f32_row_gen", src = "gemm_f32_row_template"),
+ tune_companion(fn = "gemm_f32_mr_gen", src = "grp_layout_template"),
+ tune_companion(fn = "gemm_f32_cols_gen", src = "gemm_f32_cols_template"),
+ tune_companion(fn = "target_half_converts_gen", src = "half_converts_template"),
+ tune(src = "gemm_f32_tile_template", fallback = "width512_mr8_nv3_kstep1;width256_mr6_nv2_kstep1;width128_mr4_nv4_kstep1;width128_mr6_nv2_kstep1"),
  hint(unsafe_range_check, noalias = cp, noalias = ap, noalias = bp)]
 def gemm_f32_tile_gen(var cp : float?; ap, bp : float const?; i0, j0, nc, kn, cs, astride, bs : int64) : void {
     for (r in range64(4l)) {
@@ -1650,11 +1639,11 @@ struct KernelBackend {
     // grp layouts can differ from the q8 family's and from each other)
     kq_layout : function<(fmt : int) : int> = @@kq_layout_grp4_fmt
     // The additive bias the backend's repack bakes into GROUP-row weight bytes (128 for a
-    // bias128 gen stamp, 0 everywhere else). Same activation-time contract as q8_layout;
+    // bias128 stamp, 0 everywhere else). Same activation-time contract as q8_layout;
     // the mx4->Q8 expand reads the cached value via active_q8_wbias().
     q8_wbias : function<() : int> = @@q8_wbias_zero
-    // K-bytes per row per interleave group of the backend's Q8 plane (4 everywhere; 8 on an
-    // smmla gen stamp — the row-pair × 8-k layout). Same activation-time contract; the mx4->Q8
+    // K-bytes per row per interleave group of the backend's Q8 plane (4 on every backend and
+    // stamp). Same activation-time contract; the mx4->Q8
     // expand map and the token-tail generic read the cached value via active_q8_kgroup().
     q8_kgroup : function<() : int> = @@q8_kgroup_four
 }
@@ -1928,7 +1917,7 @@ def active_kq_layout_mr(fmt : int) : int64 {
 }
 
 //! The weight-plane bias of the ACTIVE backend's Q8 layout — cached at activation from
-//! KernelBackend.q8_wbias (0 for every hand tier; 128 on a bias128 gen stamp). The mx4->Q8
+//! KernelBackend.q8_wbias (0 for every hand tier; 128 on a bias128 stamp). The mx4->Q8
 //! expand biases its LUT writes to match.
 def active_q8_wbias() : int64 => g_bake_cpu_override ? g_bake_cpu.q8_wbias : g_active_q8_wbias
 
@@ -1955,7 +1944,7 @@ def active_rows_f32() : bool {
 }
 
 //! The plane kgroup of the ACTIVE backend's Q8 layout — cached at activation from
-//! KernelBackend.q8_kgroup (4 for every hand tier; 8 on an smmla gen stamp). The mx4->Q8
+//! KernelBackend.q8_kgroup (4 on every backend and stamp). The mx4->Q8
 //! expand's positional map and the batch token-tail generic read it.
 def active_q8_kgroup() : int64 => g_bake_cpu_override ? g_bake_cpu.q8_kgroup : g_active_q8_kgroup
 

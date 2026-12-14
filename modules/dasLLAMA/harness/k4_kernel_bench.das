@@ -9,7 +9,7 @@ require math
 
 // Q4_K (k4q8) kernel microbench — the seam-bisection ground floor: raw kernel, one thread,
 // no jobque, synthetic planes (timing is data-independent). GEMV = decode shape, TILE = the
-// prefill batch shape (64 tokens). Run under -jit (the generators only fire there).
+// prefill batch shape (64 tokens). Run under -jit (the [tune] stamps exist only there).
 // Usage: bin/daslang -jit modules/dasLLAMA/harness/k4_kernel_bench.das
 
 let N = 2560    // Qwen3-4B dim
@@ -20,7 +20,7 @@ let ROUNDS = 5
 [export]
 def main {   // nolint:STYLE038 — flat microbench driver: synthetic planes, then the two timed arms on them
     if (!jit_enabled()) {
-        print("run with -jit: the kq generators only fire under the JIT\n")
+        print("run with -jit: the [tune] stamps exist only under the LLVM JIT\n")
         return
     }
     let mr = int64(q8q8_layout_gen())

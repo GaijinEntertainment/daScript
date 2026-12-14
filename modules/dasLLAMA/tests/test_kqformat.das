@@ -91,7 +91,7 @@ def test_kqfmt_iq1_rows(t : T?) {
             t |> success(kq_dev_is_plane(f) && !kq_discrete_unstamped(f), "{f}: read in place, stamped on the discrete homes")
             t |> equal(int64(IQ1_QWORDS) * 4l, kq_dev_qsb(f), "{f}: IQ1_QWORDS is the device quant row in words")
             t |> equal(int64(IQ1_QH_WORD) * 4l, IQ1_QS_BYTES, "{f}: IQ1_QH_WORD is the word its qh bytes start at")
-            t |> success(kq_is_grid1(id) && !kq_reads_packed_planes(int64(id)) && kq_has_emitter(id), "{f}: a 1-bit grid id whose tile reads a decoded panel, with an emitter arm")
+            t |> success(kq_is_grid1(id) && !kq_reads_packed_planes(int64(id)), "{f}: a 1-bit grid id whose tile reads a decoded panel")
             t |> equal(gguf_kq_fmt_of_type(gt), f, "{f}: the ggml type maps to the member")
         }
         t |> equal(int64(IQ1M_SWORDS) * 4l, kq_dev_ssb(KqFmt.iq1m), "iq1m: IQ1M_SWORDS is its device scale row in words")

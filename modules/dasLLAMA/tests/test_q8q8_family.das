@@ -224,7 +224,7 @@ def private q8q8_stamped_gate(t : T?; n : int64) {
         t |> skip("the stamped tile is the bf16 tile - it reads a bf16 panel, not the int8 planes; the mm/batch cell reaches it through the batch kernel")
         return
     }
-    q8q8_family_live()   //! on an amx stamp the witness is the tile unit's grant: a tile called with no backend selected faults without it
+    q8q8_family_live()   // the witness a selected backend asks before its tiles run
     q8q8_amx_cfg_gen()
     stamp_tile_walk(ytile, q, s, xq, xs, xbs, ntok, d, n, mr, ts, gs, false)
     identical(t, ytile, ygemv, "q8q8 tile (mr={mr} tokstep={ts}) bit-matches the per-token GEMV, n={n}")
@@ -410,7 +410,7 @@ def private s16_stamped_gate(t : T?; n : int64) {
         t |> skip("the stamped s16 tile is the bf16 tile - it reads a bf16 panel, not the int8 planes; the overloads cell reaches it through the batch kernel")
         return
     }
-    q8q8_family_live()   //! on an amx stamp the witness is the tile unit's grant: a tile called with no backend selected faults without it
+    q8q8_family_live()   // the witness a selected backend asks before its tiles run
     q8q8_amx_cfg_gen()
     stamp_tile_walk(ytile, q, s16, xq, xs, xbs, ntok, d, n, mr, ts, gs, false)
     identical(t, ytile, ygemv, "q8q8 s16 tile (mr={mr} tokstep={ts}) bit-matches the per-token s16 GEMV, n={n}")

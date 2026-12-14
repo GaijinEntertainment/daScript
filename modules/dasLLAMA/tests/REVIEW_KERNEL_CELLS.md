@@ -6,8 +6,10 @@
 Terms this checklist does not define are as `REVIEW.md` (beside this file) defines them.
 
 - A CPU kernel is a function in `../dasllama/dasllama_math*.das` that writes an output buffer from
-  operand buffers; a function that only invokes an existing kernel-backend slot (a function
-  pointer the active backend fills) is a router, not a CPU kernel.
+  operand buffers; a stub a `[tune]` row or a `tune_companion` stamps is one together with the
+  `def template` it is stamped from and the `../dasllama/dasllama_gemm_*.das` functions that template calls. A function that only
+  invokes an existing kernel-backend slot (a function pointer the active backend fills) is a router,
+  not a CPU kernel.
 - A CPU oracle is the same computation written in plain code in this checklist's folder - a cell,
   or a `_*.das` helper module here; only its operands may be built, quantized, widened or read
   through `../dasllama/` functions, and a kernel under `../dasllama/` is never one.
@@ -34,7 +36,7 @@ Terms this checklist does not define are as `REVIEW.md` (beside this file) defin
   kargs or any buffer it reads selects, and each trip-count regime of each loop whose bound such a
   value sets - read against the loop's stride: zero, under one stride, a whole number of strides,
   and past a whole number of strides (the tail). A branch or loop inside a function the kernel
-  calls, other than a method of the class, is not its path - covering it is the job of that
+  calls, other than a method of the class or a function that is part of the CPU kernel, is not its path - covering it is the job of that
   function's cells. A branch or regime is a path only where a serving call in `../dasllama/` can
   reach it on some shape that call does not decline, whether or not any model file the box holds
   has that shape.
@@ -115,6 +117,13 @@ its body has - a sibling stamp's cell counts, and for a stamp whose override cha
 `static_if` arms, none holding a branch or loop a kargs or bound-buffer value sets, a cell counts
 that dispatches it at the arguments of sibling cells that together reach every sibling path.** A
 merge can drop a path no cell reaches, and every cell still passes.
+
+**A diff that adds or changes a CPU `[tune]` perm whose `requires=` some CPU class fails, or CPU kernel code only
+that perm's arguments reach, names in the PR body a kernel-unit cell run under `DAS_TUNE_MODE=test` on a box whose
+class passes that `requires=`; for an x64 perm no box at hand passes, it names a run of
+`../harness/gen_x64_emission_check.sh` with a gate on the perm's symbol.** Under the default mode a box stamps only
+its profile's pick, and a class that fails the `requires=` keeps the reference body. The script compiles that perm
+but runs none of it.
 
 **A diff that adds or changes a stamp's override of a template constant the class's code reads
 ships a kernel-unit cell that runs that stamp, or names the existing cell that does.** The override

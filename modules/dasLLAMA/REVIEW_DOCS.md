@@ -3,9 +3,9 @@
 **Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture docs:
 `ARCHITECTURE.md`, `ARCHITECTURE_DOCS.md`. Planned work: the `followup_<theme>.md` files beside this file.
 
-**A diff that adds a file under `dasllama/` adds, in the same change, its charter line - text naming
-the file and what it holds, as a line, a list item or a table row - to the companion section the
-routing block of `ARCHITECTURE.md#file-charters` sends that file to, never to `ARCHITECTURE.md`.**
+**A diff that adds a file under `dasllama/` adds its charter line - text naming the file and what it
+holds - to a companion's charters section, never to `ARCHITECTURE.md`, and names the file, or a name
+pattern it matches, in that companion's line of the routing block of `ARCHITECTURE.md#file-charters`.**
 
 **A time, rate, ratio or error a diff writes into an `ARCHITECTURE*.md` - one whose value depends on the box
 that measured it - names each box it holds on.** A parity claim (X runs at Y's time) and a measured ordering

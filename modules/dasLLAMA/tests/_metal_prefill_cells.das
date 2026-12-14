@@ -1804,7 +1804,7 @@ struct private ShortLegs {
     held_sk16 : int64
     off_engaged : int64
     held_gap : float
-    short16 : bool
+    short_window : bool
 }
 
 def private short_engaged(route : bool) : int64 {   // nolint:LINT012,LINT019 - das_metal half
@@ -1821,7 +1821,7 @@ def private short_held(m : Model; w1, w2 : array<int64>; var r : ShortLegs;
     static_if (typeinfo builtin_module_exists(das_metal)) {
         let held_split0 = metal_prefill_split_k_sites()
         let held_sk16_0 = split16_dispatches()
-        if (r.short16) {
+        if (r.short_window) {
             let prior_held = set_metal_prefill_held("split_k16", true)
             var inscope gpu_held <- two_window_logits(m, w1, w2)
             set_metal_prefill_held("split_k16", prior_held)
@@ -1853,7 +1853,7 @@ def private short_legs(t : T?; m : Model; p : PrefillRow; w1, w2, w2_ctrl : arra
             r.engaged = short_engaged(route) - engaged0
             r.split_sites = metal_prefill_split_k_sites() - split0
             r.sk16 = split16_dispatches() - sk16_0
-            r.short16 = !route && n > 4l && n <= 16l && prior_split
+            r.short_window = !route && n > 4l && n <= 16l && prior_split
             short_held(m, w1, w2, r, win.gpu)
             win.ctrl <- two_window_logits(m, w1, w2_ctrl)
             let prior_tail = get_metal_prefill_mm_tail()
@@ -1887,7 +1887,7 @@ def private peel_asserts(t : T?; tag : string; n : int64; r : ShortLegs; prior_s
     } elif (n > 4l && prior_split) {   //! the split-K tile takes the sites under its knee
         t |> success(r.split_sites > 0l, ("{tag}/{n}: the split-K tile took the sites under its " +
             "knee ({r.split_sites}), the row forms the rest ({r.engaged})"))
-        if (r.short16) {   //! one 32-row tile holds the window: the 16-row split stamps
+        if (r.short_window) {   //! one 32-row tile holds the window: the 16-row split stamps
             t |> success(r.sk16 > 0l,
                 ("{tag}/{n}: the {n}-row window's split sites rode the 16-row split stamps " +
                     "({r.sk16} dispatches)"))

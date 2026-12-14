@@ -103,7 +103,7 @@ def build_fixture(n, d, ntok : int64) : Fixture {
 def run_tile(tile, cfg; fx : Fixture; q : array<int8>; s : array<float>; mr, ts, gs : int64; var y : array<float>) {
     let ng = fx.d / mr
     verify(fx.ntok % ts == 0l && ng % gs == 0l)
-    invoke(cfg)     // latch rows: load the TMUL palette (the wrapper's per-chunk call)
+    invoke(cfg)     // the amx rows: load the TMUL palette (the wrapper's per-chunk call)
     unsafe {
         let wp = addr(q[0])
         let sp = addr(s[0])
