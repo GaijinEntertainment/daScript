@@ -3,10 +3,14 @@
 #include "daScript/daslang_driver.h"
 #include "asan_options.h"
 
+#if __has_include("modules/external_declare.inc")
 #include "modules/external_declare.inc"
+#endif
 
 static void require_static_modules() {
+#if __has_include("modules/external_pull.inc")
     #include "modules/external_pull.inc"
+#endif
 }
 
 static int daslang_entry ( int argc, char * argv[] ) {
