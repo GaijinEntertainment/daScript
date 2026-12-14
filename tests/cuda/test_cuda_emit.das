@@ -70,7 +70,7 @@ def test_cuda_signature(t : T?) {
     }
 }
 
-[test(description = "The emitted CUDA spells vectors, control flow with loop hints and the math names, with the right operators, swizzles and bitcasts.")]
+[test(description = "The emitted CUDA spells vectors, control flow with loop hints and the math names, with the right operators, swizzles and bitcasts, and the 64-bit integers: the prelude's types, struct fields, shared memory, constant tables, literals, casts, the 64-bit math names, a 64-bit index and the argument struct's one declaration.")]
 def test_cuda_constructs(t : T?) {
     t |> run("vectors: make_, operators from the prelude, swizzles, splat, convert, scalar-bool compares") <| @(t : T?) {
         has(t, vecarith_cuda, "__device__ __forceinline__ float4 operator+(float4 a, float4 b)", "vec ops prelude")
@@ -109,6 +109,32 @@ def test_cuda_constructs(t : T?) {
         has(t, mathcalls_cuda, "__das_lw_fmaf_float4(v, v, v)", "lane-wise mad")
         has(t, mathcalls_cuda, "__float_as_uint(a[i])", "bitcast")
         has(t, mathcalls_cuda, "__int_as_float((ia[i] & 1073741823))", "bitcast")
+    }
+    t |> run("the 64-bit integers: the prelude's types, literals, casts, the 64-bit math names, a 64-bit index") <| @(t : T?) {
+        has(t, wide_cuda, "typedef long long int64;\ntypedef unsigned long long uint64;", "the prelude's types")
+        lacks(t, uarith_cuda, "int64", "a kernel with no 64-bit integer carries no 64-bit type")
+        has(t, wide_cuda, "const uint64* __restrict__ m = __das_b.m;", "buffer element")
+        has(t, wide_cuda, "struct WideRec \{\n    uint64 key;\n    int64 delta;\n\};", "struct fields")
+        has(t, wide_cuda, "uint64* sh = (uint64*)(__das_smem + 0);", "shared array")
+        has(t, wide_cuda, "__constant__ uint64 tab[4] = \{\n    0x1ull, 0x100000000ull, 0xffffffffffffffffull, 0x3ull\n\};", "constant table")
+        has(t, wide_cuda, "__device__ __forceinline__ uint64 wide_mix(uint64 x, int64 s)", "parameters and result")
+        has(t, wide_cuda, "(int64(int(a[i])) - 5000000000ll)", "signed literal and widening cast")
+        has(t, wide_cuda, "__das_clamp_int64(s, (-9223372036854775807ll - 1ll), 4000000000000ll)", "the lowest int64 and clamp")
+        has(t, wide_cuda, "ullmin(x, peer)", "unsigned min")
+        has(t, wide_cuda, "ullmax(x, peer)", "unsigned max")
+        has(t, wide_cuda, "llabs(s)", "signed abs")
+        has(t, wide_cuda, "float((uint(y) & 255u))", "narrowing cast")
+        has(t, wide_cuda, "o[at] = ", "a 64-bit index")
+        has(t, wide_cuda, "__device__ __forceinline__ uint64 wide_at(const WideArgs& ka, uint i)", "the args struct as a function's parameter")
+        has(t, wide_cuda, "struct __align__(8) WideArgs ", "the args struct's own declaration")
+        lacks(t, wide_cuda, "\nstruct WideArgs", "no second declaration as a plain struct")
+        has(t, far_index_cuda, "near[i] = uint(big[uint(at)]);", "the index narrowed to 32 bits")
+        has(t, wide_ops_cuda, "int64 lo = llmin(s, r);", "signed min")
+        has(t, wide_ops_cuda, "int64 hi = llmax(s, r);", "signed max")
+        has(t, wide_ops_cuda, "__das_clamp_uint64(v, 0x3e8ull, 0xffffffffff000000ull)", "unsigned clamp")
+        has(t, wide_ops_cuda, "int64(fin[i])", "a float cast to a signed 64-bit integer")
+        has(t, wide_ops_cuda, "uint64(fabsf(fin[i]))", "a float cast to an unsigned one")
+        has(t, wide_ops_cuda, "uint(uchar(v))", "a 64-bit integer narrowed to a byte")
     }
 }
 

@@ -13,10 +13,12 @@ Cross-GPU parity of one source is secondary. Current entries:
 
 - **The 64-bit integer scalars are not level across the emitters; pending, not deliberate.** `msl_emit` lowers `int64` and
   `uint64` - locals, literals, the casts across the 32-bit line, the integer operators, buffer elements, uniform members and
-  threadgroup memory - to MSL's `long` and `ulong` (`msl_wide_int_name`, `metal/msl_types.das`). `spirv_emit` takes the two
-  as buffer elements, atomics and constants on a path of its own, and the CUDA emitter takes neither in a kernel body; a
-  kernel-argument struct takes 4-byte scalars on every emitter. The shared type-name rail (`daslib/shader_emit_common.das`)
-  stops at 32 bits. The two 64-bit-arithmetic builtins on 32-bit operands, `umulhi` (the high word of a 32-bit product)
+  threadgroup memory - to MSL's `long` and `ulong` (`msl_wide_int_name`, `metal/msl_types.das`). The CUDA emitter lowers the same set except uniform members - and struct fields, constant tables, a function's parameters and result - to `int64`
+  and `uint64`, its prelude's types over `long long` (`cuda_type_name`, `cuda/cuda_types.das`;
+  `dasCUDA/ARCHITECTURE_EMIT.md`, the emitted kernel). `spirv_emit` takes the two on a path of its own - buffer elements, atomics, constants, conversions, the shift and
+  bitwise operators, uniform-block members; a kernel-argument struct takes 4-byte scalars on every emitter. The shared type-name
+  rail (`daslib/shader_emit_common.das`) stops at 32 bits, so the MSL and the CUDA emitter each carry the 64-bit names,
+  census classes and das spellings as their own. The two 64-bit-arithmetic builtins on 32-bit operands, `umulhi` (the high word of a 32-bit product)
   and `umod64` (a `hi:lo` pair modulo a 32-bit divisor), are SPIR-V-only: `spirv_emit` lowers them to `OpUMulExtended`
   and a 64-bit `OpUMod`, and neither `msl_emit` nor the CUDA emitter lowers either name. Done = one set of forms on the
   three emitters, spelled through the shared rail.

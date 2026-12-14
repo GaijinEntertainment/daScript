@@ -159,6 +159,185 @@ def test_arith_gpu_vs_cpu(t : T?) {
     }
 }
 
+struct WideParams {
+    a : uint64
+    m : uint64
+    d : uint64
+    o : uint64
+    recs : uint64
+    f : uint64
+    ka : WideArgs
+}
+
+let WIDE_BASE = 3   //! the 64-bit index's base: the kernel's o rows start this many elements in
+
+[test(description = "64-bit integer buffers, struct fields, shared memory, literals, casts, operators and a 64-bit index run on the GPU equal the CPU reference.")]
+def test_wide_int_gpu_vs_cpu(t : T?) {
+    t |> run("the 64-bit integer scalars: GPU == CPU-reference") <| @(t : T?) {
+        var w = new WideInt()
+        w.a |> resize(N)
+        w.m |> resize(4)
+        w.d |> resize(N)
+        w.o |> resize(N + WIDE_BASE)
+        w.recs |> resize(N)
+        w.f |> resize(N)
+        w.ka = WideArgs(nelem = uint(N - 6), base_hi = 0u, base_lo = uint(WIDE_BASE))
+        for (k in range(N)) {
+            w.a[k] = uint(k) * 2654435761u + 0x80000001u
+        }
+        w.m[0] = 0x100000001ul
+        w.m[1] = 0xfedcba9876543210ul
+        w.m[2] = 3ul
+        w.m[3] = 0xfffffffffffffffful
+        for (k in range(N)) {
+            gl_GlobalInvocationID = uint3(uint(k), 0u, 0u)
+            gl_LocalInvocationID = uint3(uint(k) % TPB, 0u, 0u)
+            w->wide()
+        }
+        t |> success(w.o[WIDE_BASE] > 0xfffffffful, "the reference's first row is past 32 bits")
+        t |> equal(w.o[N + WIDE_BASE - 1], 0ul, "past nelem the row is untouched")
+        with_cuda_context() $(cc : CudaContext?) {
+            if (cc == null || !cuda_available() || !cuda_nvrtc_available()) {
+                t |> skip("no CUDA device with NVRTC on this box; the 64-bit GPU compare skipped")
+                return
+            }
+            var err : string
+            var p = WideParams(a = buf_upload(w.a), m = buf_upload(w.m), d = buf_fill(N, 0l), o = buf_fill(N + WIDE_BASE, 0ul),
+                recs = buf_fill(N, WideRec()), f = buf_fill(N, 0.0), ka = w.ka)
+            t |> success(launch(cc, wide_cuda, "wide", wide_cuda_entry, p, uint(N), err, wide_cuda_smem), "wide launch: {err}")
+            t |> equal(mismatch_exact(buf_download(p.o, N + WIDE_BASE, type<uint64>), w.o), 0, "the uint64 rows")
+            t |> equal(mismatch_exact(buf_download(p.d, N, type<int64>), w.d), 0, "the int64 rows")
+            var bad_recs = 0
+            for (g, r in buf_download(p.recs, N, type<WideRec>), w.recs) {
+                if (g.key != r.key || g.delta != r.delta) {
+                    bad_recs++
+                }
+            }
+            t |> equal(bad_recs, 0, "the struct rows")
+            t |> equal(mismatch_approx(buf_download(p.f, N, type<float>), w.f), 0, "the float rows")
+            for (b in [p.a, p.m, p.d, p.o, p.recs, p.f]) {
+                cuda_mem_free(b)
+            }
+        }
+        t |> equal(cuda_log_leaks_if_any(), 0l)
+        unsafe {
+            delete w
+        }
+    }
+}
+
+struct WideOpsParams {
+    a : uint64
+    fin : uint64
+    b8 : uint64
+    so : uint64
+    uo : uint64
+    no : uint64
+    ka : WideOpsArgs
+}
+
+[test(description = "The 64-bit signed divide, remainder, shifts, bit operators and compares, signed min and max, the unsigned clamp and compares, every compound assignment and the casts from a float and the narrow integers run on the GPU equal the CPU reference bit for bit.")]
+def test_wide_ops_gpu_vs_cpu(t : T?) {
+    t |> run("the 64-bit integer forms past the first fixture: GPU == CPU-reference") <| @(t : T?) {
+        var w = new WideOps()
+        w.a |> resize(N)
+        w.fin |> resize(N)
+        w.b8 |> resize(8)
+        w.so |> resize(N)
+        w.uo |> resize(N)
+        w.no |> resize(N)
+        w.ka = WideOpsArgs(nelem = uint(N - 6))
+        for (k in range(N)) {
+            w.a[k] = uint(k) * 2654435761u + 0x80000001u
+            w.fin[k] = float(k - N / 2) * 1099511627776.0
+        }
+        for (k in range(8)) {
+            w.b8[k] = uint8(k * 37 + 129)
+        }
+        for (k in range(N)) {
+            gl_GlobalInvocationID = uint3(uint(k), 0u, 0u)
+            gl_LocalInvocationID = uint3(uint(k) % TPB, 0u, 0u)
+            w->wide_ops()
+        }
+        t |> success(w.uo[1] > 0xfffffffful, "the reference's unsigned rows pass 32 bits")
+        t |> equal(w.so[N - 1], 0l, "past nelem the row is untouched")
+        with_cuda_context() $(cc : CudaContext?) {
+            if (cc == null || !cuda_available() || !cuda_nvrtc_available()) {
+                t |> skip("no CUDA device with NVRTC on this box; the 64-bit forms' GPU compare skipped")
+                return
+            }
+            var err : string
+            var p = WideOpsParams(a = buf_upload(w.a), fin = buf_upload(w.fin), b8 = buf_upload(w.b8), so = buf_fill(N, 0l),
+                uo = buf_fill(N, 0ul), no = buf_fill(N, 0u), ka = w.ka)
+            t |> success(launch(cc, wide_ops_cuda, "wide_ops", wide_ops_cuda_entry, p, uint(N), err), "wide_ops launch: {err}")
+            t |> equal(mismatch_exact(buf_download(p.so, N, type<int64>), w.so), 0, "the int64 rows")
+            t |> equal(mismatch_exact(buf_download(p.uo, N, type<uint64>), w.uo), 0, "the uint64 rows")
+            t |> equal(mismatch_exact(buf_download(p.no, N, type<uint>), w.no), 0, "the narrowed rows")
+            for (b in [p.a, p.fin, p.b8, p.so, p.uo, p.no]) {
+                cuda_mem_free(b)
+            }
+        }
+        t |> equal(cuda_log_leaks_if_any(), 0l)
+        unsafe {
+            delete w
+        }
+    }
+}
+
+struct FarParams {
+    big : uint64
+    got : uint64
+    near : uint64
+    ka : FarArgs
+}
+
+let FAR_ROWS = 4096             //! the bytes the far kernel writes and reads back
+let FAR_BASE = 0x100000400ul    //! their base: 4 GiB and 1024 bytes, past any 32-bit index
+let FAR_HEADROOM = 0x20000000ul //! the device memory left free beside the buffer for the cell to run
+
+[test(description = "A kernel's 64-bit index stores and loads bytes past 4 GiB of a buffer, and the bytes a 32-bit index reaches stay as they were.")]
+def test_far_index_gpu(t : T?) {
+    t |> run("a buffer past 4 GiB under a 64-bit index: GPU == hand-computed") <| @(t : T?) {
+        with_cuda_context() $(cc : CudaContext?) {
+            if (cc == null || !cuda_available() || !cuda_nvrtc_available()) {
+                t |> skip("no CUDA device with NVRTC on this box; the far index skipped")
+                return
+            }
+            let big_bytes = FAR_BASE + uint64(FAR_ROWS)
+            if (cuda_device_free_memory() < big_bytes + FAR_HEADROOM) {
+                t |> skip("the far index needs {int64(big_bytes + FAR_HEADROOM) / 1048576l} MB of free device memory; skipped")
+                return
+            }
+            var p = FarParams(big = cuda_mem_alloc(big_bytes), got = buf_fill(FAR_ROWS, 0u), near = buf_fill(FAR_ROWS, 0u),
+                ka = FarArgs(nelem = uint(FAR_ROWS), base_hi = uint(FAR_BASE >> 32ul), base_lo = uint(FAR_BASE), store = 1u))
+            t |> success(p.big != 0ul, "the buffer past 4 GiB allocates")
+            if (p.big != 0ul) {
+                t |> success(cuda_memset_d8(p.big, 0xa5u8, big_bytes), "the buffer fills")
+                var err : string
+                t |> success(launch(cc, far_index_cuda, "far_index", far_index_cuda_entry, p, uint(FAR_ROWS), err), "far store launch: {err}")
+                p.ka.store = 0u
+                t |> success(launch(cc, far_index_cuda, "far_index", far_index_cuda_entry, p, uint(FAR_ROWS), err), "far load launch: {err}")
+                var bad_far = 0
+                var bad_near = 0
+                for (k, g, n in range(FAR_ROWS), buf_download(p.got, FAR_ROWS, type<uint>), buf_download(p.near, FAR_ROWS, type<uint>)) {
+                    if (g != ((uint(k) * 7u + 1u) & 255u)) {
+                        bad_far++
+                    }
+                    if (n != 0xa5u) {
+                        bad_near++
+                    }
+                }
+                t |> equal(bad_far, 0, "the bytes past 4 GiB hold the pattern")
+                t |> equal(bad_near, 0, "the bytes the narrowed index reaches hold the fill")
+            }
+            for (b in [p.big, p.got, p.near]) {
+                cuda_mem_free(b)
+            }
+        }
+        t |> equal(cuda_log_leaks_if_any(), 0l)
+    }
+}
+
 [test(description = "A precise kernel f32 sums, products and quotients on the GPU equal the CPU reference bit for bit.")]
 def test_precise_gpu_vs_cpu(t : T?) {
     t |> run("a precise kernel's f32 sums, products and quotients: GPU == CPU-reference bit for bit") <| @(t : T?) {
