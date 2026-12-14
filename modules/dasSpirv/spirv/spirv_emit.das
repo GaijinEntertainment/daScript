@@ -98,7 +98,8 @@ struct LocalVar {
     ptr_id     : uint    // OpVariable result-id (Function storage)
     value_type : uint    // SPIR-V type-id of the pointee
     is_opaque  : bool    // an opaque handle (rayQueryEXT): declared but never zero-initialized -- no OpStore of an OpConstantNull (opaque types have no constants)
-    storage    : SpvStorageClass = SpvStorageClass.Function     // almost always Function; PhysicalStorageBuffer for a cm2 decode function's block-pointer parameter (chains + loads through it are PSB-classed and Aligned)
+    //! Function, else the storage a reference or block pointer names
+    storage    : SpvStorageClass = SpvStorageClass.Function
 }
 
 struct EmitCtx {
@@ -4602,7 +4603,8 @@ class SpirvEmit : AstVisitor {
                 errs |> push("reference local '{arg.name}' must bind an addressable expression (a global, a `var` local, or an SSBO / UBO element)")
                 return arg
             }
-            ctx.local_vars |> insert(intptr(arg), LocalVar(ptr_id = rp.id, value_type = rp.pty))
+            ctx.local_vars |> insert(intptr(arg), LocalVar(ptr_id = rp.id, value_type = rp.pty,
+                                                           storage = root_storage_of(arg.init)))
             return arg
         }
         if (arg.init == null) {
