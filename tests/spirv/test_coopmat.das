@@ -390,6 +390,12 @@ def cm2_wide_local_decode(blk : Cm2WideBlk; bc, cib : uint2) : float16 {
     return s
 }
 
+[spirv_decode, unused_argument(bc)]
+def cm2_wide_copy_decode(blk : Cm2WideBlk; bc, cib : uint2) : float16 {
+    let q = blk.qs
+    return blk.d * float16(float(uint(q[int(cib.y & 3u)])))
+}
+
 [compute_shader(local_size_x=128, name="cm2_wide_spv"), marker(no_coverage)]
 def cm2_wide_kernel {
     var tla : tensorLayout2DPad
@@ -400,6 +406,7 @@ def cm2_wide_kernel {
     var a : coopmatWgA_f16_64x16
     coopmatLoadTensorDecode(a, wide_a, 0u, tla, 0u, 64u, 0u, 16u, @@cm2_wide_decode)
     coopmatLoadTensorDecode(a, wide_a, 0u, tla, 0u, 64u, 0u, 16u, @@cm2_wide_local_decode)
+    coopmatLoadTensorDecode(a, wide_a, 0u, tla, 0u, 64u, 0u, 16u, @@cm2_wide_copy_decode)
 }
 
 //! Aligned literals of the OpLoads whose type `pred` takes; 0 = none
@@ -487,6 +494,19 @@ def test_coopmat2_decode_locals(t : T?) {
     t |> run("decode body local: OpVariable first in the entry block") <| @(t : T?) {
         t |> success(variables_lead_first_blocks(cm2_wide_spv),
             "every function's OpVariables lead its first block")
+        check_cm2_wide_words(t)
+    }
+}
+
+[test(description = "A whole array read through a decode block pointer loads Aligned and re-types with one OpCopyLogical into a local.", timeout = 1200)]
+def test_coopmat2_psb_retype(t : T?) {
+    t |> run("PSB array copy: Aligned load, one OpCopyLogical") <| @(t : T?) {
+        var inscope arrs <- type_ids_of(cm2_wide_spv, SpvOp.TypeArray)
+        var inscope arr_al <- load_aligns(cm2_wide_spv) $(ty : uint) : bool => key_exists(arrs, ty)
+        t |> success(length(arr_al) == 1 && key_exists(arr_al, 2u),
+            "every uint16[4] load carries Aligned 2")
+        t |> equal(count_op(cm2_wide_spv, SpvOp.CopyLogical), 1,
+            "the laid-out array re-types once for its local copy")
         check_cm2_wide_words(t)
     }
 }
