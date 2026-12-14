@@ -284,12 +284,11 @@ inline auto addExternHost(Module &mod, const ModuleLibrary &lib, const char *nam
 #if DAS_SHOULD_USE_STUBS && defined(_MSC_VER) && !defined(__clang__)
 #define DAS_HOST_FN(...)                   static_cast<decltype(&__VA_ARGS__)>(nullptr)
 #define DAS_PROP_FN(GETTER, ...)           static_cast<decltype(das::detail::GETTER(&__VA_ARGS__))>(nullptr)
-#define DAS_OVERLOAD_EX(TYPE, ...)         das::detail::FunOverloadWrap<TYPE, static_cast<TYPE>(nullptr)>()
 #else
 #define DAS_HOST_FN(...)                   &__VA_ARGS__
 #define DAS_PROP_FN(GETTER, ...)           &__VA_ARGS__
-#define DAS_OVERLOAD_EX(TYPE, ...)         das::detail::FunOverloadWrap<TYPE, __VA_ARGS__>()
 #endif
+#define DAS_OVERLOAD_EX(TYPE, ...)         das::detail::FunOverloadWrap<TYPE, __VA_ARGS__>()
 #define DAS_OVERLOAD(FUNC, ...)            DAS_OVERLOAD_EX(decltype(das::detail::ResolveOverload<__VA_ARGS__>::find_overload(&::FUNC)), &::FUNC)
 #define DAS_METHOD_OVERLOAD_CONST(...)     DAS_OVERLOAD_EX(decltype(das::detail::get_const_method(&__VA_ARGS__)), &__VA_ARGS__)
 #define DAS_METHOD_OVERLOAD_NON_CONST(...) DAS_OVERLOAD_EX(decltype(das::detail::get_non_const_method(&__VA_ARGS__)), &__VA_ARGS__)
