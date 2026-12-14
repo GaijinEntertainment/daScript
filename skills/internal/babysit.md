@@ -65,7 +65,8 @@ everything. Two consecutive "still waiting" updates mean the loop stalled - act.
 **Iterate against Copilot (~5 min), not the CI matrix (~30 min)** - never sit through a full
 matrix between rounds.
 
-1. Tip unreviewed and no unresolved threads from the prior round -> re-request (see *Re-request*).
+1. Tip's code unreviewed and no unresolved threads from the prior round -> re-request (see
+   *Re-request*).
 2. ~5 min later, triage every comment and apply its disposition per `review_triage.md`.
 3. If fixes changed the branch, run focused gates for the affected surface and push.
 4. Reply to and resolve every thread of that round (see *Fix, reply, resolve*).
@@ -152,8 +153,8 @@ commit is indistinguishable from a live one.
 daslang utils/internal/pr-babysit/main.das -- --pr <N> --request-review --watch
 ```
 
-Requests, then blocks until something needs action. A review on an older SHA never satisfies
-the round. If the round produced no push, do not re-request merely because threads got
-resolved - the trigger is a changed tip.
+Requests, then blocks until something needs action. A review on an older SHA satisfies the
+round only when every push after it changed no code. If the round produced no push, do not
+re-request merely because threads got resolved - the trigger is changed code.
 
 Zero new comments = Copilot is done; the merge gate stays the stop rule's.
