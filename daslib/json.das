@@ -540,7 +540,10 @@ def private expect_symbol(var itv : iterator<TokenAt>; var ahead : TokenAt; sym 
 def private parse_value(var itv : iterator<TokenAt>; var error : string&) : JsonValue? {
     //! parses a JSON value from the token iterator `itv`.
     var ahead : TokenAt
-    if (!next(itv, ahead)) return null
+    if (!next(itv, ahead)) {
+        error = "unexpected eos"
+        return null
+    }
     return parse_value(itv, ahead, error)
 }
 

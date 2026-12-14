@@ -242,12 +242,25 @@ def test_parse_objects(t : T?) {
 //  Parsing: error handling
 // ============================================================
 
+[test(description = "read_json reports unexpected eos when the input ends where a value belongs")]
+def test_parse_missing_value(t : T?) {
+    t |> run("input that ends where a value belongs") @(t : T?) {
+        for (text in ["\{\"a\":", "\{\"a\": ", "[\{\"a\":"]) {
+            var error : string
+            var js = read_json(text, error)
+            t |> equal(js == null, true)
+            t |> equal(error, "unexpected eos")
+        }
+    }
+}
+
 [test(description = "read_json reports an error for malformed documents and accepts only JSON whitespace between tokens")]
 def test_parse_errors(t : T?) {
     t |> run("empty input") @(t : T?) {
         var error : string
         var js = read_json("", error)
         t |> equal(js == null, true)
+        t |> equal(error, "unexpected eos")
     }
     t |> run("just whitespace") @(t : T?) {
         var error : string
