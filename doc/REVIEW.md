@@ -22,11 +22,15 @@ after a package-manager install, the `ci/` test (repo root) that asserts the nam
 manifest that ships it.** The build proves the page renders, never that what it points a reader at
 is there.
 
-**A diff that adds to an `.rst` under `source` either a name, syntax, option, or command the tree
-ships, shown for a reader to use, or a sentence stating what such a name does - whether the name is
-new to the page or already on it - names in the PR body, for each, a test or CI step anywhere in the
-tree that runs the shown use or asserts the stated behavior.** The build proves the page renders,
-never that what it shows works.
+**A diff that adds to an `.rst` under `source` a name, syntax, option, or command the tree
+ships, shown for a reader to use, names in the PR body, for each, a test or CI step anywhere in
+the tree that runs the shown use.** The build proves the page renders, never that what it shows
+works.
+
+**A diff that adds to an `.rst` under `source` a sentence stating what a name the tree ships
+does, or that the compiler rejects it, or that changes the words of such a sentence - a reflow
+that keeps them does not - names in the PR body, for each, a test or CI step anywhere in the tree
+that asserts the stated behavior.**
 
 **A diff that changes a file under `reflections/` states, in the PR body, that every name the
 change newly places on a page resolves in the tree, and where that was checked** - a name the

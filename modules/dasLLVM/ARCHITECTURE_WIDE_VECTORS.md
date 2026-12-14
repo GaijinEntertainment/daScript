@@ -1,20 +1,24 @@
 # dasLLVM architecture - wide vectors
 
-Companion to `ARCHITECTURE.md`: how the emitter compiles the six wide vector types - `vfloat8`,
-`vfloat16`, `vint8`, `vint16`, `vuint8`, `vuint16`. What the types are, and how the interpreter
-runs them, is `include/daScript/simulate/ARCHITECTURE_WIDE_VECTORS.md` (repo root).
+Companion to `ARCHITECTURE.md`: how the emitter compiles the sixteen wide vector types - a
+vector of 32 or 64 bytes. Six have 32-bit lanes: `vfloat8`, `vfloat16`, `vint8`, `vint16`,
+`vuint8`, `vuint16`. Ten have 8-bit, 16-bit or half lanes: `byte32`, `byte64`, `ubyte32`,
+`ubyte64`, `short16`, `short32`, `ushort16`, `ushort32`, `half16`, `half32`. What the types are,
+and how the interpreter runs them, is `include/daScript/simulate/ARCHITECTURE_WIDE_VECTORS.md`
+(repo root).
 
 ## A wide value is an SSA vector {#wide-jit-values}
 
-A wide vector by value is an LLVM vector of 8 or 16 lanes: `<8 x float>`, `<16 x i32>`
+A wide vector by value is an LLVM vector of 32 or 64 bytes: `<8 x float>`, `<16 x i32>`,
+`<32 x i8>`, `<64 x i8>`, `<16 x i16>`, `<32 x i16>`, `<16 x half>`, `<32 x half>`
 (`base_type_to_llvm_type`, `daslib/llvm_jit_common.das`). It is not a workhorse type and not a
 reference type, so `type_to_llvm_type` and `type_to_llvm_abi_type` name it beside the workhorse
 arm, and `is_wide_value` (`daslib/llvm_boost.das`) is the test the emitter uses: a wide type
 that is not a reference.
 
 The operators, the lane index, the swizzles and the constructors are the emitters every other
-vector uses: each reads the lane count from the type, so 8 and 16 lanes need no emitter of
-their own - one row a type in `base_type_to_llvm_type`, in the intrinsic table
+vector uses: each reads the lane count from the type, so a wide lane count needs no emitter of
+its own - one row a type in `base_type_to_llvm_type`, in the intrinsic table
 (`daslib/llvm_jit_intrin.das`) and in `di_lane_shape` (`daslib/llvm_jit_di.das`). A half of a
 16-lane vector is a shuffle of eight lanes, or an offset from the address of an lvalue.
 
@@ -91,13 +95,14 @@ key by value, so its wrapper takes a pointer too: `table_key_llvm_type` declares
 parameter as one and `table_key_param` spills the key to an aligned temp. The three 8-lane key
 types share one helper and the three 16-lane types another; the helper reads bytes only.
 
-The intrinsic table is keyed by the function's name alone, and its rows are written for 4
-lanes. So `has_intrinsic` answers no for every call with a wide signature except a constructor
-whose arguments are all scalars of the lane type - none, one, or one per lane
-(`is_wide_lane_constructor`), which the emitter builds itself. Every other builtin function
-over a wide vector is therefore one C++ function: compiled code calls what the interpreter
-runs. A builtin operator is not a call: the emitter lowers `& | ^ << >>` on an integer wide
-vector as it lowers `+`.
+The intrinsic table is keyed by the function's name alone, and most of its rows are written for
+4 lanes. So `has_intrinsic` answers no for a call with a wide signature unless the call is one of
+the shapes `#wide-intrinsic-rows` below lists. Every other builtin function over a wide vector is
+one C++ function: compiled code calls what the interpreter runs. A builtin operator is not a
+call: the emitter lowers `& | ^ << >>` on an integer wide vector as it lowers `+`, and `+ - *`
+and unary `-` on a vector of 8-bit or 16-bit lanes are the integer add, subtract, multiply and
+negate. A shift by a vector of counts masks each count to its lane's width - 7, 15 or 31 - as the
+interpreter does; an unmasked count past the lane width is poison in LLVM.
 
 A builtin that is a node in the interpreter and has no C++ address cannot be called. The gate
 (`DisableJitVisitor`) does not decline a function that calls one: it reports an error that
@@ -105,10 +110,38 @@ names the builtin, and the compile fails. A silent decline would leave the funct
 interpreter, and nothing would tell the user. `wide_bump_no_intrinsic` of the `UnitTest` module
 (`modules/dasUnitTest`, repo root) is such a builtin, kept so a test can see the error.
 
+## Which builtins keep a row on a wide signature {#wide-intrinsic-rows}
+
+`has_intrinsic` (`daslib/llvm_jit_intrin.das`) lets a call with a wide signature reach the table
+in three shapes:
+
+- A constructor whose arguments are all scalars of the lane type - none, one, or one per lane
+  (`is_wide_lane_constructor`). The emitter builds it itself.
+- A builtin constructor of a 32-bit-lane wide vector whose arguments are vectors with lane counts
+  that sum to the result's (`wide_make_of`, emitted by `intrinsic_wide_from_small`). Several
+  parts of the result's own lane type join, low first, as a tree of shuffles. One vector of 8-bit
+  or 16-bit lanes widens by its sign to int lanes, one half vector widens to float, and one int or
+  uint vector converts to float.
+- A name on the allow-list `g_wide_intrin_rows`. Its rows take their widths from the type or
+  the LLVM value they are given, never from a fixed 4 lanes: `math::mad` (`fmuladd` on
+  every float vector), `math::abs` (`llvm.abs` on 8-bit and 16-bit lanes), the `x64_avx` verbs
+  `maddubs`, `sign_apply`, `multishift`, `permute2` and `to_bf16`, `cmp_eq` .. `cmp_ge`, `select`,
+  `avg`, `sub_sat`, `idot4`, `idot2`, `shuffle`; the constructors `half8`, `short8`, `ushort8`,
+  `byte8`, `ubyte8`, `byte16`, `ubyte16` and the ten wide small-lane types'; the saturating
+  narrows `byte8_sat`, `ubyte8_sat`, `short8_sat`, `ushort8_sat`, `byte16_sat`, `ubyte16_sat`,
+  `short16_sat`, `ushort16_sat`, `byte32_sat`, `ubyte32_sat`. A small-lane constructor of two
+  halves joins them low first, and one between `byteN` and `ubyteN`, or `shortN` and `ushortN`,
+  keeps the lanes' bits.
+
+The list is opt-in because the table is keyed by name: a builtin with both a 4-lane and a wide
+overload reaches the same row, and a row written for 4 lanes would emit a 4-lane instruction on
+a wide value. A row joins the list once its emitter takes its widths from the value it is given.
+The target lowerings behind these rows are `ARCHITECTURE_TARGET_FEATURES.md`'s.
+
 ## A small-lane value crosses a C++ function in a vec4f {#small-lane-externs}
 
 A small-lane vector - `half2` .. `half8`, `short2` .. `ushort8`, `byte2` .. `ubyte16` - is 16
-bytes or fewer, and its C++ type converts to and from a `vec4f` by copying its bytes into the
+bytes or fewer (the 32-byte and 64-byte ones are wide), and its C++ type converts to and from a `vec4f` by copying its bytes into the
 low end. A scalar `float16` converts as the interop slot carries it: its bits, widened, in lane
 0 (`HalfInSlot`). `ResolvedWrapType` (`jit_abi.h`) names `vec4f` as the wrapper
 form of each, so the wrapper of a bound C++ function takes and returns one in a `vec4f`.

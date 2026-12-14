@@ -409,6 +409,8 @@ def test_cuda_reject_class(t : T?) {
                 "",
                 "    @ssbo @binding = 0 o : array<float>\n    @ssbo @binding = 1 q : array<byte8>",
                 "        o[gl_GlobalInvocationID.x] = 1.0"),
+            member_arm("_reject_cpu_only_width32", "is CPU-only (8/16-lane lattice forms do not exist in shaders", "",
+                "    @ssbo @binding = 0 o : array<float>\n    @ssbo @binding = 1 q : array<byte32>", "        o[gl_GlobalInvocationID.x] = 1.0"),
             member_arm("_reject_no_ssbo", "kernel class `K` has no @ssbo members",
                 "",
                 "    @workgroup w : float[4]",

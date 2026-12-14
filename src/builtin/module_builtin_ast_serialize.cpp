@@ -1811,6 +1811,16 @@ namespace das {
             case tVInt16:
             case tVUInt8:
             case tVUInt16:
+            case tByte32:
+            case tByte64:
+            case tUByte32:
+            case tUByte64:
+            case tShort16:
+            case tShort32:
+            case tUShort16:
+            case tUShort32:
+            case tHalf16:
+            case tHalf32:
                 DAS_VERIFYF_MULTI(!annotation, !structType, !enumType, !firstType, !secondType,
                                 argTypes.empty(), argNames.empty());
                 break;

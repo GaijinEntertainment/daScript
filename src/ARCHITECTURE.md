@@ -49,9 +49,10 @@ Ruled exceptions:
 
 Two things have to agree across the sites that read a `require`.
 
-The text. The grammar - the `require_module`, `require_module_name` and `optional_require_guard`
-productions of `parser/ds2_parser.ypp` - and the source-text collector `getAllRequireReq`
-(`ast/ast_parse.cpp`) each decide what a `require` line names.
+The text. The grammars - the `require_module`, `require_module_name` and `optional_require_guard`
+productions of `parser/ds2_parser.ypp`, and the `require_module` and `require_module_name`
+productions of the gen-1 `parser/ds_parser.ypp` - and the source-text collector
+`getAllRequireReq` (`ast/ast_parse.cpp`) each decide what a `require` line names.
 
 The guard. The collector, the parser's `ast_requireGuardAvailable` (`parser/parser_impl.cpp`) and
 the member walk `moduleGroupMemberAvailable` (`builtin/module_builtin_rtti.cpp`) each decide
@@ -65,3 +66,9 @@ disagreement is a module that is missing at run time:
   module behind it;
 - a group member the member walk takes but the require did not is a call into a module that is
   not there.
+
+One disagreement is ruled acceptable: a keyword built into the lexers, a type name such as
+`half16` among them, is never a path segment. Each lexer returns such a keyword as its own token,
+which no `require_module_name` takes, so the grammars reject `require half16` or `require x/byte32` with a parse error, while
+the collector, which reads any run of letters, digits, `_`, `.` and `/`, still collects it. The
+parse error stops the compile, so no module goes missing without a message.

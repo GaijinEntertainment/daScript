@@ -5,34 +5,34 @@ where they differ from every other value type.
 
 ## Wide vector types {#wide-vector-types}
 
-Six base types hold 8 or 16 lanes of 32 bits: `vfloat8`, `vfloat16`, `vint8`, `vint16`,
-`vuint8`, `vuint16` (`Type::tVFloat8` .. `Type::tVUInt16`, C++ storage `wvec<TT,N>` in
-`misc/vectypes.h`). An 8-lane value is 32 bytes and a 16-lane value is 64.
+Sixteen base types are wide, 32 or 64 bytes in a `wvec<TT,N>` (`misc/vectypes.h`). Six have 8
+or 16 lanes of 32 bits, `vfloat8` .. `vuint16` (`Type::tVFloat8` .. `Type::tVUInt16`); ten have
+8- or 16-bit lanes, `byte32 byte64 ubyte32 ubyte64 short16 short32 ushort16 ushort32 half16
+half32` (`Type::tByte32` .. `Type::tHalf32`).
 
 A wide vector is a value type that is not a workhorse type. A workhorse value fits the 16-byte
 `vec4f` a node's `eval` returns; a wide value does not. So `isRefType()` and
-`isWorkhorseType()` are both false for the six, and `TypeDecl::isWideVectorType()` is the
-test for them. They have no `cast<T>` and no row in `makeValueNode`. A wide vector is a table
-key: `ARCHITECTURE_WIDE_SERVICES.md#wide-table-key`. A C++ function bound through the interop
-templates takes and returns one through `evalTo` (`ARCHITECTURE_WIDE_EXTERNS.md#wide-externs`).
+`isWorkhorseType()` are both false for the sixteen, and `TypeDecl::isWideVectorType()` is the
+test for them. They have no `cast<T>` and no row in `makeValueNode`. One of 32-bit lanes is a
+table key (`ARCHITECTURE_WIDE_SERVICES.md#wide-table-key`); one of small lanes is not. A C++
+function bound through the interop templates takes and returns one through `evalTo`
+(`ARCHITECTURE_WIDE_EXTERNS.md#wide-externs`).
 
 They are vectors for the dimension helpers: `isVectorType()` is true, `getVectorDim()`
-answers 8 or 16, `getVectorBaseType()` answers the lane type, and a lane sits at
-`index * 4`. `hasVectorType` answers yes for 8 and 16 lanes of `float`, `int` and `uint`, so a
-swizzle that yields that many lanes is a wide vector (`#wide-operations`). They are
-constructor types (`isCtorType`), so an alias of one is a constructor for it.
+answers the lane count, `getVectorBaseType()` answers the lane type, and a lane sits at
+`index` times the lane's size. `hasVectorType` answers yes for 8 and 16 lanes of `float`,
+`int` and `uint`, so a swizzle that yields that many lanes is a wide vector (`#wide-operations`).
+They are constructor types (`isCtorType`), so an alias of one is a constructor for it.
 
-Their alignment is 16, not 32 or 64. The heap, the globals block, a stack frame and the
-`vec4f` argument slots all align to 16, so a wide value needs nothing more from any of
-them. A stack local's address is the stack pointer plus a fixed offset, and the stack pointer
-moves by each function's frame size; one 64-aligned local would need every frame of the
-program to be a multiple of 64.
+Their alignment is 16, not 32 or 64: the heap, the globals block, a stack frame and the `vec4f`
+argument slots all align to 16. A stack local is the stack pointer plus a fixed offset, so one
+64-aligned local would need every frame of the program to be a multiple of 64.
 
 Mangled names are `g`, the lane's scalar code, then the lane count: `gf8`, `gf16`, `gi8`,
-`gi16`, `gu8`, `gu16`. No other base code or prefix starts with `g`, and `i8` / `u16` alone
-are the small integer scalars.
-
-Each of the six names is a keyword of both grammars and of the tree-sitter grammar.
+`gi16`, `gu8`, `gu16`; the ten use `c q w x h` for `byte ubyte short ushort half` (`gc32`,
+`gq64`, `gh16`). No other base code or prefix starts with `g`, and `i8` / `u16` alone are the
+small integer scalars. Each of the sixteen names is a keyword of both grammars and of the
+tree-sitter grammar.
 
 ## Eval into a pointer {#eval-to}
 
@@ -61,7 +61,7 @@ about to replace.
 
 A wide lvalue copied to another place never passes through `evalTo`: its type is a reference,
 so the store is the size-based `SimNode_CopyRefValue`. A lane read or write `v[i]` on a wide
-lvalue is `SimNode_At` over the value's address with a stride of 4.
+lvalue is `SimNode_At` over the value's address with a stride of the lane's size.
 
 A wide value whose result nobody takes - a call written as a statement - sits under
 `SimNode_DiscardWide`, which evaluates it into a buffer and drops it. A block runs a statement
@@ -73,8 +73,9 @@ the `r2v` form of a variable.
 ## Wide calls {#wide-calls}
 
 The argument array of a call stays an array of `vec4f` slots. An argument takes one slot,
-except a wide vector passed by value: 8 lanes take two slots and 16 lanes take four
-(`TypeDecl::getArgumentSlots`). The slots of one argument are contiguous, so the callee reads
+except a wide vector passed by value, which takes one slot per 16 bytes: a 32-byte one takes two
+slots and a 64-byte one four, whatever its lane count (`getWideArgumentSlots`,
+`TypeDecl::getArgumentSlots`). The slots of one argument are contiguous, so the callee reads
 a wide argument through the address of its first slot (`SimNode_GetArgumentRef`), and the
 by-value read above that is `SimNode_Ref2ValueWide`. `Function::getArgumentSlot(index)` is the
 first slot of an argument; simulation uses it in place of the argument's index, and inference
@@ -152,12 +153,14 @@ which invokes the comparator.
 
 ## Wide operations {#wide-operations}
 
-The vector by vector operators and the lane constructors over a wide vector are nodes of
-their own, because the policy nodes behind every other builtin go through `cast<T>` and
-`eval`. They live with the functions they serve: the operators in
+The vector by vector operators and the lane constructors of the six 32-bit-lane types are
+nodes of their own, because the policy nodes behind every other builtin go through `cast<T>`
+and `eval`. They live with the functions they serve: the operators in
 `src/builtin/module_builtin_vector.cpp`, the constructors in `module_builtin_vector_ctor.cpp`.
-Every other builtin over a wide vector is a bound C++ function
-(`ARCHITECTURE_WIDE_EXTERNS.md#wide-externs`).
+The ten small-lane types have no such nodes: their operators (`das_sv_add` and its siblings,
+`misc/vectypes.h`) and their lane constructors (`wide_splat`, `wide_join`, `wide_bits`,
+`das_svec_zero`) are bound C++ functions, as is every other builtin over a wide vector
+(`ARCHITECTURE_WIDE_EXTERNS.md#wide-externs`). The list below is the six types' nodes.
 
 - `+ - * /` are `SimNode_WideAdd` and its three siblings. Each evaluates its left side
   straight into `dst`, its right side into a buffer, and then works lane by lane in `dst`.
@@ -168,8 +171,10 @@ Every other builtin over a wide vector is a bound C++ function
   takes one scalar per lane (`SimNode_WVecCtor`). The scalars are of the lane type.
 
 A lane read `v[i]` on a wide value that is not an lvalue - a call result, an arithmetic result -
-is `SimNode_AtWide`: the value goes into a buffer, the index is checked against the lane
-count, and the lane comes back through the typed `eval`.
+puts the value into a buffer and checks the index against the lane count. Simulation picks the
+node by the lane type: `SimNode_AtWide` for a 32-bit lane, which comes back through the typed
+`eval`, and `SimNode_AtWideSmall<T>` for an 8- or 16-bit lane, which reads the lane at its own
+size from a buffer of 64 bytes.
 
 `type<vfloat8>` and `default<vfloat8>` used as a value are `SimNode_ZeroWide`, which fills
 `dst` with zero.
@@ -187,9 +192,11 @@ twice (`TypeDecl::hasVectorType`). A swizzle of a wide vector to four lanes or f
 A sequential swizzle of an lvalue (`.x`, `.s7`, `.lo`, `.hi`) is an offset from the value's
 address, as on any vector, and can be stored into; a wide result is such a place only when it
 starts at a multiple of four lanes, where it is aligned to 16. Every other swizzle - lanes out of
-order, or a source that is not an lvalue - puts the source into a buffer: `SimNode_SwizzleWide`
-hands the picked lanes back in a `vec4f`, and `SimNode_SwizzleWideToWide` writes a wide result
-to `dst`; `SimNode_SwizzleVecToWide` does that from a source that fits a `vec4f`.
+order, or a source that is not an lvalue - puts the source into a buffer. A result that fits a
+`vec4f` comes back in one: `SimNode_SwizzleWide` picks 32-bit lanes, and
+`SimNode_SwizzleWideSmall<T,N>` picks lanes of the source's own size, up to `N` of them - 8 for
+16-bit lanes, 16 for 8-bit ones. `SimNode_SwizzleWideToWide` writes a wide result to `dst`;
+`SimNode_SwizzleVecToWide` does that from a source that fits a `vec4f`.
 
 The vector-scalar operators, unary plus and the compound assignments are bound C++ functions
 over the same lane arithmetic (`wide_op_scalar`, `wide_set_op` and their two siblings in
@@ -204,7 +211,7 @@ the scalar `int` messages. A float division checks nothing.
 
 The operator nodes name themselves `AddWide`, `EquWide` and so on to the node visitor, so no
 fusion pattern written for `Add` or `Equ` matches one. A wide value never folds into a
-constant node: `TypeDecl::isFoldable` is false for the six types
+constant node: `TypeDecl::isFoldable` is false for the sixteen types
 (`ARCHITECTURE_WIDE_SERVICES.md#wide-folding`).
 
 `vfloat4`, `vint4` and `vuint4` are aliases of `float4`, `int4` and `uint4` in the builtin
@@ -240,8 +247,8 @@ A stack walk steps the argument array by slot width (`walkArgument`): the frame 
 root walk and the debugger's `onArgument` all read an argument at the sum of the slots before
 it, and report a wide one as the address of its first slot.
 
-`DataWalker` has a leaf per wide type (`VFloat8` .. `VUInt16`). The das class
-`DapiDataWalker` has the same six, and `src/builtin/debugapi_gen.inc` is generated from it.
+`DataWalker` has a leaf per wide type (`VFloat8` .. `VUInt16`, `Byte32` .. `Half32`). The das
+class `DapiDataWalker` has the same sixteen, and `src/builtin/debugapi_gen.inc` is generated from it.
 
 ## Wide values and the JIT {#wide-jit}
 
@@ -257,43 +264,3 @@ Compiled code that calls an interpreted function with a wide result goes through
 `jit_call_wide` (`src/builtin/jit_runtime.cpp`), which is one call of
 `Context::callOrFastcallTo` (`#wide-calls`), the call `evalTo` of `SimNode_InvokeFunctionWide`
 makes.
-
-## Wide values and AOT {#wide-aot}
-
-AOT C++ holds a wide value in `wvec<ET, N>` (`vfloat8` .. `vuint16`, the names
-`type_cpp_names` in `daslib/aot_cpp.das` gives the emitter). Its constructors are the
-two das constructors, one value for every lane or one value per lane, so the emitter writes
-`vfloat8(...)` for either. The operators are `SimPolicy<wvec<ET, N>>`, over the lane loops the
-interpreter's nodes run (`#wide-operations`). A lane read or write is `das_index`, and a
-swizzle goes through the element-pointer helpers the small-element vectors use.
-
-A function takes a wide argument as `const T &` and returns a wide result by value. The
-64-bit calling conventions (Windows, System V, AArch64) pass a struct that size through memory,
-so by value would be the same pointer plus a copy. An argument declared `var` is copied into a
-local at the top of the body, because the callee may write it.
-
-The slot layout of `#wide-calls` appears only where AOT code meets the interpreter, and
-`das_arg_slots<T>` is the one description of it: the slot count, `put` into a slot array, `get`
-from one. `das_packed_args` lays out the arguments of a call into interpreted code,
-`das_arg_slot_offset` finds an argument of a block the interpreter invokes (`das_make_block`),
-and the registration wrapper of a function reads each argument at its slot. In those template
-argument lists a wide type by value is spelled `T` and a reference to one `T &`: both are
-references in C++ (`das_arg_param<T>`), and they take different slots.
-
-An `invoke` whose signature has a wide argument or result is `das_invoke_wide`,
-`das_invoke_function_wide`, `das_invoke_lambda_wide` or `das_invoke_method_wide`. They are
-separate from `das_invoke` and its siblings because their argument types cannot be deduced,
-and hand-written C++ calls those with deduced ones. Each calls AOT code directly when the
-callee has it. Otherwise it packs the slots. A block goes through `Context::invoke`, with a
-result pointer when its result is wide; a function, a lambda or a method with a wide result
-goes through `Context::callOrFastcallTo`, which also runs a callee the JIT compiled.
-
-A function with a wide result registers as copy-on-return (`returnsByAddress` in
-`daslib/aot_cpp.das`), so its wrapper stores the result through `Context::abiCMRES`.
-`SimNode_AotCMRES::evalTo` serves a fast call: it points `abiCMRES` at `dst` for the call. A
-block with a wide result is `das_make_block_cmres` for the same reason. A standalone context
-carries `SimFunction::wide` in its function table (`FunctionInfo::wide`) and no `FuncInfo`, so
-a call by name that involves a wide vector panics there.
-
-A wide value in an `any` slot (`#wide-any`) is the address of the C++ value: the emitter
-writes `cast<T &>` for it, and a temporary lives until the consumer returns.

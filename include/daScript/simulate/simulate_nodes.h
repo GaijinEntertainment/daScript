@@ -715,6 +715,32 @@ namespace das {
         uint8_t     count;
     };
 
+    template <typename TT, int maxLanes>
+    struct SimNode_SwizzleWideSmall : SimNode {
+        SimNode_SwizzleWideSmall ( const LineInfo & at, SimNode * rv, const uint8_t * fi, uint8_t cnt )
+            : SimNode(at), value(rv), count(cnt) {
+            for ( int i = 0; i != maxLanes; ++i ) fields[i] = i < cnt ? fi[i] : 0;
+        }
+        virtual SimNode * visit ( SimVisitor & vis ) override {
+            V_BEGIN();
+            V_OP_TT(SwizzleWideSmall);
+            V_SUB(value);
+            V_END();
+        }
+        virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
+            DAS_PROFILE_NODE
+            alignas(16) TT lanes[64/sizeof(TT)];
+            value->evalTo(context, (char *) lanes);
+            vec4f r = v_zero();
+            TT * d = (TT *) &r;
+            for ( int i = 0; i != count; ++i ) d[i] = lanes[fields[i]];
+            return r;
+        }
+        SimNode *   value;
+        uint8_t     fields[maxLanes];
+        uint8_t     count;
+    };
+
     // FIELD .
     struct SimNode_FieldDeref : SimNode {
         DAS_PTR_NODE;
@@ -1289,6 +1315,32 @@ SIM_NODE_AT_WIDE(Float, float)
                 return v_zero();
             }
             return cast<TT>::from(vec.T[idx]);
+        }
+        SimNode * value, * index;
+        uint32_t  range;
+    };
+    template <typename TT>
+    struct SimNode_AtWideSmall : SimNode_WithErrorMessage {
+        SimNode_AtWideSmall ( const LineInfo & at, SimNode * rv, SimNode * idx, uint32_t rng, const char * msg )
+            : SimNode_WithErrorMessage(at,msg), value(rv), index(idx), range(rng) {}
+        virtual SimNode * visit ( SimVisitor & vis ) override {
+            V_BEGIN();
+            V_OP_TT(AtWideSmall);
+            V_SUB(value);
+            V_SUB(index);
+            V_ARG(range);
+            V_END();
+        }
+        virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override {
+            DAS_PROFILE_NODE
+            alignas(16) TT lanes[64/sizeof(TT)];
+            value->evalTo(context, (char *) lanes);
+            int32_t idx = index->evalInt(context);
+            if (idx<0 || uint32_t(idx) >= range) {
+                context.throw_error_at(debugInfo,"vector index out of range, %d of %u%s", idx, range, errorMessage);
+                return v_zero();
+            }
+            return cast<TT>::from(lanes[idx]);
         }
         SimNode * value, * index;
         uint32_t  range;

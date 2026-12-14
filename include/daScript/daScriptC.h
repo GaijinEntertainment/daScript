@@ -974,7 +974,17 @@ typedef enum das_base_type {
     DAS_TYPE_VINT8,
     DAS_TYPE_VINT16,
     DAS_TYPE_VUINT8,
-    DAS_TYPE_VUINT16
+    DAS_TYPE_VUINT16,
+    DAS_TYPE_BYTE32,
+    DAS_TYPE_BYTE64,
+    DAS_TYPE_UBYTE32,
+    DAS_TYPE_UBYTE64,
+    DAS_TYPE_SHORT16,
+    DAS_TYPE_SHORT32,
+    DAS_TYPE_USHORT16,
+    DAS_TYPE_USHORT32,
+    DAS_TYPE_HALF16,
+    DAS_TYPE_HALF32
 } das_base_type;
 
 // --- Type introspection: flag constants ---

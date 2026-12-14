@@ -21,6 +21,15 @@ def modes_kv() : int => -1  // reference tier sentinel
  tune(gen = "llvm_code_selftest::add_plus_k", fallback = "k1")]
 def modes_add(a, b : int) : int => a + b
 
+// a template family: the k2 row requires a feature no box has, so its
+// grid clone keeps the reference body instead of racing the
+// template's portable form under the row's name
+def template modes_tpl_template(a, b : int; k : int = 0) : int => a + b + k * 10
+
+[tune_perm(k = 1), tune_perm(k = 2, requires = "llvm-tune-test-no-such-feature"),
+ tune(src = "modes_tpl_template", fallback = "k1")]
+def modes_tpl(a, b : int) : int => a + b
+
 [export]
 def main {
     static_if (typeinfo module_exists(llvm_tune)) {
@@ -35,5 +44,10 @@ def main {
             print("KVARIANT {v._0} -> {invoke(v._1)}\n")
         }
         delete kvs
+        var tvs <- modes_tpl_variants()
+        for (v in tvs) {
+            print("TVARIANT {v._0} -> {invoke(v._1, n, 3)}\n")
+        }
+        delete tvs
     }
 }

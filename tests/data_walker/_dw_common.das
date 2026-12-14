@@ -174,6 +174,36 @@ class LogWalker : DapiDataWalker {
     def override UByte16(var value : ubyte16&) : void {
         log += "UByte16:{value}\n"
     }
+    def override Byte32(var value : byte32&) : void {
+        log += "Byte32:{value}\n"
+    }
+    def override Byte64(var value : byte64&) : void {
+        log += "Byte64:{value}\n"
+    }
+    def override UByte32(var value : ubyte32&) : void {
+        log += "UByte32:{value}\n"
+    }
+    def override UByte64(var value : ubyte64&) : void {
+        log += "UByte64:{value}\n"
+    }
+    def override Short16(var value : short16&) : void {
+        log += "Short16:{value}\n"
+    }
+    def override Short32(var value : short32&) : void {
+        log += "Short32:{value}\n"
+    }
+    def override UShort16(var value : ushort16&) : void {
+        log += "UShort16:{value}\n"
+    }
+    def override UShort32(var value : ushort32&) : void {
+        log += "UShort32:{value}\n"
+    }
+    def override Half16(var value : half16&) : void {
+        log += "Half16:{value}\n"
+    }
+    def override Half32(var value : half32&) : void {
+        log += "Half32:{value}\n"
+    }
 
     // --- enum/bitfield ---
     def override WalkEnumeration(var value : int&; ei : EnumInfo) : void {

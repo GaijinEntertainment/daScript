@@ -218,6 +218,11 @@ let CANARY_SECTIONS : array<CanarySection> <- [
         snippet = "def can_comment_else(a : int) \{\n    if (a == 0) \{\n        print(\"zero\\n\")\n    \} else/* nothing to do */ \{\n    \}\n\}"),
     CanarySection(name = "wide vector types",
         snippet = "var can_wide : vfloat8\n\ndef can_wide_lane(a : vint16) : vuint8 => vuint8(1u)"),
+    CanarySection(name = "wide small-lane vector types",
+        snippet = ("var can_small_wide : byte32\n\n" +
+            "def can_small_lane(a : short16; b : half32) : ubyte64 => ubyte64(1u)\n\n" +
+            "def can_small_pair(a : ushort16; b : short32) : byte64 => byte64(1)\n\n" +
+            "def can_small_rest(a : ubyte32; b : ushort32) : half16 => half16(1.0)")),
     CanarySection(name = "lambda capture list",
         snippet = "def can_lambda_capture() \{\n    let total = 1\n    let lam = @ capture(copy(total)) () \{\n        print(\"\{total\}\\n\")\n    \}\n    invoke(lam)\n\}")
 ]

@@ -86,19 +86,10 @@ def public mod(x, y : float) : float => 0.0
 def public mod(x, y : float3) : float3 => float3(0.0, 0.0, 0.0)
 
 def public operator +(a, b : int16) : int16 => int16(int(a) + int(b))
-def public operator +(a, b : short2) : short2 => short2(int2(a) + int2(b))
-def public operator +(a, b : short3) : short3 => short3(int3(a) + int3(b))
-def public operator +(a, b : short4) : short4 => short4(int4(a) + int4(b))
 
 def public operator -(a, b : int16) : int16 => int16(int(a) - int(b))
-def public operator -(a, b : short2) : short2 => short2(int2(a) - int2(b))
-def public operator -(a, b : short3) : short3 => short3(int3(a) - int3(b))
-def public operator -(a, b : short4) : short4 => short4(int4(a) - int4(b))
 
 def public operator -(a : int16) : int16 => int16(-int(a))
-def public operator -(a : short2) : short2 => short2(-int2(a))
-def public operator -(a : short3) : short3 => short3(-int3(a))
-def public operator -(a : short4) : short4 => short4(-int4(a))
 
 def public operator <(a, b : int16) : bool => int(a) < int(b)
 def public operator <=(a, b : int16) : bool => int(a) <= int(b)

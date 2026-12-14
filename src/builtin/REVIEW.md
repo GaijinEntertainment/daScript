@@ -1,12 +1,10 @@
 # Builtin Modules Code Review Checklist
 
 **Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture
-docs: `ARCHITECTURE.md`, `ARCHITECTURE_DASBIND.md`, `ARCHITECTURE_FIO.md`,
-`ARCHITECTURE_JOBQUE.md`, `ARCHITECTURE_SORT.md`.
+docs: `ARCHITECTURE.md`, `ARCHITECTURE_DASBIND.md`, `ARCHITECTURE_JOBQUE.md`.
 
-**Weakening the bind-flavor scan in `review_nttp.das`, which `REVIEW.das` runs, is a defect -
-adding a prefix to `is_shared_generic_helper`, loosening `is_plain_value_bind`, or dropping from
-its `require` list a module the diff keeps under this folder weakens it.**
+**Weakening the bind-flavor scan in `review_nttp.das`, which `REVIEW.das` runs, is a defect - a
+diff after which the scan flags fewer binds of the same tree weakens it.**
 
 **A diff that adds a module under this folder adds it to the `require` list of `review_nttp.das`
 in the same change - directly, or through the daslib wrapper that requires it.** The list sets
@@ -30,6 +28,12 @@ or `ModuleFileCache` (`module_builtin_ast_serialize.cpp`) a diagnostic the defau
 compiles, without the serializer's `quietCache` gate - or drops that gate from one already
 there - is a defect** - the module cache is on by default, so an ungated line prints on an
 ordinary run.
+
+**A diff that adds an `addExtern*` or `addInterop` call passes a `SideEffects` bit for every
+effect its C++ function has - `modifyArgument` for a write through an argument, `modifyExternal`
+for a read or write of state outside its arguments, `invoke` for a call of a block or function it
+was handed - and `none` only when it has none.** The optimizer drops, or runs at compile time, a
+call to a `none` function, so a wrong `none` loses a write.
 
 **A diff that adds a builtin a `.das_module` descriptor can call, whose effect is a row in a
 process-wide registration table, records each call between `begin_dynamic_module_recording`

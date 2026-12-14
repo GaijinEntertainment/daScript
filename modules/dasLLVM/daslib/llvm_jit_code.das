@@ -66,6 +66,15 @@ def public llvm_code_generator_name(ann : AnnotationDeclaration const?) : string
     return ""
 }
 
+//! True for a `[tune]` template's stamp, whose daslang body the JIT
+//! compiles as it compiles any function.
+def public llvm_code_is_template(ann : AnnotationDeclaration const?) : bool {
+    for (arg in ann.arguments) {
+        if (arg.name == "tune_template" && arg.basicType == Type.tBool) return arg.bValue
+    }
+    return false
+}
+
 //! The CPU class a fat-mode clone is stamped for (`tune_class=`), "" for every other function.
 def public llvm_code_class_name(ann : AnnotationDeclaration const?) : string {
     for (arg in ann.arguments) {

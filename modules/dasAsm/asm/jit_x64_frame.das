@@ -769,6 +769,11 @@ def wide_floats(t : TypeDeclPtr) : bool =>
 
 def wide_signed(t : TypeDeclPtr) : bool => t.baseType == Type.tVInt8 || t.baseType == Type.tVInt16
 
+//! a 32- or 64-byte vector of 8-bit or 16-bit lanes: no code here
+//! works on one
+def wide_small_lanes(t : TypeDeclPtr) : bool =>
+    int(t.baseType) >= int(Type.tByte32) && int(t.baseType) <= int(Type.tHalf32)
+
 //! notes in `slots` the slot of every argument that is not at its own
 //! index: those after a wide vector passed by value, which takes two
 //! or four slots

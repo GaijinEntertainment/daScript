@@ -79,6 +79,16 @@ namespace das
         {   Type::tVInt16,      "vint16"},
         {   Type::tVUInt8,      "vuint8"},
         {   Type::tVUInt16,     "vuint16"},
+        {   Type::tByte32,        "byte32"},
+        {   Type::tByte64,        "byte64"},
+        {   Type::tUByte32,       "ubyte32"},
+        {   Type::tUByte64,       "ubyte64"},
+        {   Type::tShort16,       "short16"},
+        {   Type::tShort32,       "short32"},
+        {   Type::tUShort16,      "ushort16"},
+        {   Type::tUShort32,      "ushort32"},
+        {   Type::tHalf16,        "half16"},
+        {   Type::tHalf32,        "half32"},
         {   Type::tDouble,      "double" },
         {   Type::tRange,       "range" },
         {   Type::tURange,      "urange"},
@@ -180,6 +190,16 @@ namespace das
             case tVInt16:       return sizeof(vint16);
             case tVUInt8:       return sizeof(vuint8);
             case tVUInt16:      return sizeof(vuint16);
+            case tByte32:       return sizeof(byte32);
+            case tByte64:       return sizeof(byte64);
+            case tUByte32:      return sizeof(ubyte32);
+            case tUByte64:      return sizeof(ubyte64);
+            case tShort16:      return sizeof(short16);
+            case tShort32:      return sizeof(short32);
+            case tUShort16:     return sizeof(ushort16);
+            case tUShort32:     return sizeof(ushort32);
+            case tHalf16:       return sizeof(half16);
+            case tHalf32:       return sizeof(half32);
             case tDouble:       return sizeof(double);
             case tRange:        return sizeof(range);
             case tURange:       return sizeof(urange);
@@ -269,6 +289,16 @@ namespace das
             case tVInt16:       return alignof(vint16);
             case tVUInt8:       return alignof(vuint8);
             case tVUInt16:      return alignof(vuint16);
+            case tByte32:       return alignof(byte32);
+            case tByte64:       return alignof(byte64);
+            case tUByte32:      return alignof(ubyte32);
+            case tUByte64:      return alignof(ubyte64);
+            case tShort16:      return alignof(short16);
+            case tShort32:      return alignof(short32);
+            case tUShort16:     return alignof(ushort16);
+            case tUShort32:     return alignof(ushort32);
+            case tHalf16:       return alignof(half16);
+            case tHalf32:       return alignof(half32);
             case tDouble:       return alignof(double);
             case tRange:        return alignof(range);
             case tURange:       return alignof(urange);
@@ -802,6 +832,16 @@ namespace das
                 case Type::tVInt16:         ss << "gi16"; break;
                 case Type::tVUInt8:         ss << "gu8"; break;
                 case Type::tVUInt16:        ss << "gu16"; break;
+                case Type::tByte32:         ss << "gc32"; break;
+                case Type::tByte64:         ss << "gc64"; break;
+                case Type::tUByte32:        ss << "gq32"; break;
+                case Type::tUByte64:        ss << "gq64"; break;
+                case Type::tShort16:        ss << "gw16"; break;
+                case Type::tShort32:        ss << "gw32"; break;
+                case Type::tUShort16:       ss << "gx16"; break;
+                case Type::tUShort32:       ss << "gx32"; break;
+                case Type::tHalf16:         ss << "gh16"; break;
+                case Type::tHalf32:         ss << "gh32"; break;
                 case Type::tRange:          ss << "r"; break;
                 case Type::tURange:         ss << "z"; break;
                 case Type::tRange64:        ss << "r64"; break;

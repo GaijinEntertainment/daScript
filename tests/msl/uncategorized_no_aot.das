@@ -28,6 +28,8 @@ require strings
 let private NO_FORM = ("has no MSL form (int/uint/float scalars, " +
     "the 16/8-bit lattice, their 2/3/4 vectors, int64/uint64)")
 
+let private LATTICE_CPU_ONLY = "is CPU-only (8/16-lane lattice forms do not exist in shaders"
+
 def private check_rejects(t : T?; fixture, needle : string) {
     // fixtures live in a non-globbed subdir so the tests/msl/*.das AOT glob never tries to compile
     // these intentionally-failing kernels
@@ -73,8 +75,9 @@ def test_fail_closed_rejections(t : T?) {
         check_rejects(t, "_fc_wg_type", "@workgroup member `tile` must be a scalar, vector, or single-dimension fixed array")
         check_rejects(t, "_fc_ssbo_elem_double", "@ssbo member `src` element type double {NO_FORM}")
         check_rejects(t, "_fc_uniform_elem_double", "@uniform member `k` type double {NO_FORM}")
-        check_rejects(t, "_fc_lattice_wide", "is CPU-only (8/16-lane lattice forms do not exist in shaders")
-        check_rejects(t, "_fc_lattice_wide_local", "is CPU-only (8/16-lane lattice forms do not exist in shaders")
+        check_rejects(t, "_fc_lattice_wide", LATTICE_CPU_ONLY)
+        check_rejects(t, "_fc_lattice_wide_local", LATTICE_CPU_ONLY)
+        check_rejects(t, "_fc_lattice_wide32_local", LATTICE_CPU_ONLY)
         check_rejects(t, "_fc_packed_partial", "component or swizzle writes into a packed 3-lane buffer element")
         check_rejects(t, "_fc_sgmat_field", "field access `.data` is not a kernel-class member access")
         check_rejects(t, "_fc_sgmat_member", "element type metal_builtins::simdgroup_float8x8 has no MSL form")

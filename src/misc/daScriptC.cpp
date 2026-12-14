@@ -1286,6 +1286,16 @@ static_assert(DAS_TYPE_VINT8 == (int)Type::tVInt8, "DAS_TYPE_VINT8 mismatch");
 static_assert(DAS_TYPE_VINT16 == (int)Type::tVInt16, "DAS_TYPE_VINT16 mismatch");
 static_assert(DAS_TYPE_VUINT8 == (int)Type::tVUInt8, "DAS_TYPE_VUINT8 mismatch");
 static_assert(DAS_TYPE_VUINT16 == (int)Type::tVUInt16, "DAS_TYPE_VUINT16 mismatch");
+static_assert(DAS_TYPE_BYTE32 == (int)Type::tByte32, "DAS_TYPE_BYTE32 mismatch");
+static_assert(DAS_TYPE_BYTE64 == (int)Type::tByte64, "DAS_TYPE_BYTE64 mismatch");
+static_assert(DAS_TYPE_UBYTE32 == (int)Type::tUByte32, "DAS_TYPE_UBYTE32 mismatch");
+static_assert(DAS_TYPE_UBYTE64 == (int)Type::tUByte64, "DAS_TYPE_UBYTE64 mismatch");
+static_assert(DAS_TYPE_SHORT16 == (int)Type::tShort16, "DAS_TYPE_SHORT16 mismatch");
+static_assert(DAS_TYPE_SHORT32 == (int)Type::tShort32, "DAS_TYPE_SHORT32 mismatch");
+static_assert(DAS_TYPE_USHORT16 == (int)Type::tUShort16, "DAS_TYPE_USHORT16 mismatch");
+static_assert(DAS_TYPE_USHORT32 == (int)Type::tUShort32, "DAS_TYPE_USHORT32 mismatch");
+static_assert(DAS_TYPE_HALF16 == (int)Type::tHalf16, "DAS_TYPE_HALF16 mismatch");
+static_assert(DAS_TYPE_HALF32 == (int)Type::tHalf32, "DAS_TYPE_HALF32 mismatch");
 
 // --- Type introspection: entry points ---
 

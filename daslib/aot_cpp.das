@@ -80,6 +80,16 @@ def private wide_type_cpp_names(t : Type) : tuple<cpp : string; ctype : string> 
         Type.tVInt16 => (cpp = "vint16", ctype = "tVInt16")
         Type.tVUInt8 => (cpp = "vuint8", ctype = "tVUInt8")
         Type.tVUInt16 => (cpp = "vuint16", ctype = "tVUInt16")
+        Type.tByte32 => (cpp = "byte32", ctype = "tByte32")
+        Type.tByte64 => (cpp = "byte64", ctype = "tByte64")
+        Type.tUByte32 => (cpp = "ubyte32", ctype = "tUByte32")
+        Type.tUByte64 => (cpp = "ubyte64", ctype = "tUByte64")
+        Type.tShort16 => (cpp = "short16", ctype = "tShort16")
+        Type.tShort32 => (cpp = "short32", ctype = "tShort32")
+        Type.tUShort16 => (cpp = "ushort16", ctype = "tUShort16")
+        Type.tUShort32 => (cpp = "ushort32", ctype = "tUShort32")
+        Type.tHalf16 => (cpp = "half16", ctype = "tHalf16")
+        Type.tHalf32 => (cpp = "half32", ctype = "tHalf32")
         _ => (cpp = "", ctype = "")
     }
 }

@@ -3242,6 +3242,46 @@
                     },
                     {
                       "type": "STRING",
+                      "value": "byte32"
+                    },
+                    {
+                      "type": "STRING",
+                      "value": "byte64"
+                    },
+                    {
+                      "type": "STRING",
+                      "value": "ubyte32"
+                    },
+                    {
+                      "type": "STRING",
+                      "value": "ubyte64"
+                    },
+                    {
+                      "type": "STRING",
+                      "value": "short16"
+                    },
+                    {
+                      "type": "STRING",
+                      "value": "short32"
+                    },
+                    {
+                      "type": "STRING",
+                      "value": "ushort16"
+                    },
+                    {
+                      "type": "STRING",
+                      "value": "ushort32"
+                    },
+                    {
+                      "type": "STRING",
+                      "value": "half16"
+                    },
+                    {
+                      "type": "STRING",
+                      "value": "half32"
+                    },
+                    {
+                      "type": "STRING",
                       "value": "range"
                     },
                     {
@@ -4072,6 +4112,46 @@
                                         {
                                           "type": "STRING",
                                           "value": "vuint16"
+                                        },
+                                        {
+                                          "type": "STRING",
+                                          "value": "byte32"
+                                        },
+                                        {
+                                          "type": "STRING",
+                                          "value": "byte64"
+                                        },
+                                        {
+                                          "type": "STRING",
+                                          "value": "ubyte32"
+                                        },
+                                        {
+                                          "type": "STRING",
+                                          "value": "ubyte64"
+                                        },
+                                        {
+                                          "type": "STRING",
+                                          "value": "short16"
+                                        },
+                                        {
+                                          "type": "STRING",
+                                          "value": "short32"
+                                        },
+                                        {
+                                          "type": "STRING",
+                                          "value": "ushort16"
+                                        },
+                                        {
+                                          "type": "STRING",
+                                          "value": "ushort32"
+                                        },
+                                        {
+                                          "type": "STRING",
+                                          "value": "half16"
+                                        },
+                                        {
+                                          "type": "STRING",
+                                          "value": "half32"
                                         },
                                         {
                                           "type": "STRING",
@@ -13661,6 +13741,46 @@
         },
         {
           "type": "STRING",
+          "value": "byte32"
+        },
+        {
+          "type": "STRING",
+          "value": "byte64"
+        },
+        {
+          "type": "STRING",
+          "value": "ubyte32"
+        },
+        {
+          "type": "STRING",
+          "value": "ubyte64"
+        },
+        {
+          "type": "STRING",
+          "value": "short16"
+        },
+        {
+          "type": "STRING",
+          "value": "short32"
+        },
+        {
+          "type": "STRING",
+          "value": "ushort16"
+        },
+        {
+          "type": "STRING",
+          "value": "ushort32"
+        },
+        {
+          "type": "STRING",
+          "value": "half16"
+        },
+        {
+          "type": "STRING",
+          "value": "half32"
+        },
+        {
+          "type": "STRING",
           "value": "void"
         },
         {
@@ -15493,6 +15613,46 @@
       {
         "type": "STRING",
         "value": "vuint16"
+      },
+      {
+        "type": "STRING",
+        "value": "byte32"
+      },
+      {
+        "type": "STRING",
+        "value": "byte64"
+      },
+      {
+        "type": "STRING",
+        "value": "ubyte32"
+      },
+      {
+        "type": "STRING",
+        "value": "ubyte64"
+      },
+      {
+        "type": "STRING",
+        "value": "short16"
+      },
+      {
+        "type": "STRING",
+        "value": "short32"
+      },
+      {
+        "type": "STRING",
+        "value": "ushort16"
+      },
+      {
+        "type": "STRING",
+        "value": "ushort32"
+      },
+      {
+        "type": "STRING",
+        "value": "half16"
+      },
+      {
+        "type": "STRING",
+        "value": "half32"
       },
       {
         "type": "STRING",

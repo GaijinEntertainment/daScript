@@ -3,8 +3,9 @@
 `daslib/tune` turns **one reference function into a tuned kernel family**: a
 grid of code-generation permutations, a per-app record of which one wins, and
 a small policy rail that keeps an application honest about whether it is
-running tuned code. It sits on top of `[llvm_code]` (the JIT-time external
-code generator), so the family only *generates* under the LLVM JIT; on every
+running tuned code. A permutation's body comes from an `[llvm_code]` generator
+(the JIT-time external code generator, `gen=`) or from a `def template`
+function (`src=`), so the family only *generates* under the LLVM JIT; on every
 other tier the reference body runs verbatim.
 
 `daslib/tune` registers all six annotations - `[tune]`, `[tune_perm]`,
@@ -38,7 +39,7 @@ applies nothing on `foreign_box` or `unreadable`.
 
 ```{note}
 
-This is the `[tune]` framework (the `[llvm_code]` generator grid). An
+This is the `[tune]` framework (a grid of generated or template bodies). An
 application's own loop-hint profile (e.g. dasLLAMA's `[tuned]` macro)
 tunes a different thing, but shares the same sidecar file - perm winners
 under `"kernels"`, library runtime knobs under `"runtime"`.
@@ -80,8 +81,9 @@ changes - the annotated function *is* the real symbol.
 ### `[tune_perm(...)]`
 
 One grid row. Its arguments are passed verbatim to the `[llvm_code]`
-generator (they become the generator's parameters and fold into the JIT DLL
-cache key). `suffix="..."` overrides the auto-derived variant name;
+generator, or replace the template's parameters of the same names for a
+`src=` family (*Template families* below); either way they fold into the JIT
+DLL cache key. `suffix="..."` overrides the auto-derived variant name;
 `requires="feat"` is a fallback-eligibility hint (a comma-separated AND of
 `|`-separated OR alternatives, matched against the host CPU features plus the
 `DAS_JIT_*_FORCE_FEATURES` overrides; `!feat` passes where the feature is
@@ -95,7 +97,10 @@ on, still gets a per-ISA default.
 
 Closes a bracket of `[tune_perm]` rows (annotations apply in declaration
 order; `tune` consumes the rows banked before it). `gen=` is the
-`[llvm_code]` generator key. `fallback=` is a `;`-separated chain tried in
+`[llvm_code]` generator key; `src="template"` in its place names a
+`def template` function, and one of the two is required. Beside `src=`,
+`bind="name=value;name=value"` sets template parameters the rows do not
+carry (*Template families* below). `fallback=` is a `;`-separated chain tried in
 declaration order - the first permutation whose `requires=` hint passes on
 this box is the manifest-less default; `reference` forces the original body.
 The tuned function needs an **explicit return type**.
@@ -106,7 +111,8 @@ Listed between the `[tune_perm]` rows and `tune(...)`. Stamps a sibling
 function with the **same** permutation from the same manifest entry - the
 two-function stamp, so a kernel and (say) its repack-layout query can never
 desync, JIT-time declines included. The sibling is a plain function declared
-earlier in the same module, with an explicit return type.
+earlier in the same module, with an explicit return type. `src=` and `bind=`
+take the place of `gen=` here exactly as on `tune`.
 
 A companion may carry its **own** manifest entry, keyed by its function name:
 when that entry names a permutation of the same grid that this box can run,
@@ -114,7 +120,63 @@ the companion stamps it instead of the main entry's. The harness writes one
 only where it measured a different winner for the sibling - the dasLLAMA tuner
 gives the kq gemv its own seat among the rows sharing the tile winner's plane
 layout - and never for a companion whose choice must follow the main (the
-layout query). No entry = the companion follows, as before.
+layout query). No entry = the companion follows the main entry.
+
+### Template families - `src=` and `bind=`
+
+A family can be written in daslang instead of a generator. `src=` names a
+`def template` function - one the compiler never compiles by itself - declared
+before the tuned function, in its module or in a module the program requires.
+Each stamp is the template's body with the perm's values in it:
+
+```das
+
+options gen2
+require daslib/tune
+
+def template scale_template(var dst : float?; src : float const?; n : int64;
+                            width : int = 4) : void {
+    static_if (width == 8) {
+        // the eight-lane body
+    } else {
+        // the four-lane body
+    }
+}
+
+[tune_perm(width = 4), tune_perm(width = 8, requires = "avx2"),
+ tune(src = "scale_template", fallback = "width8;width4")]
+def scale(var dst : float?; src : float const?; n : int64) : void {
+    // reference implementation
+}
+```
+
+* **The parameter rule.** The template's leading parameters are the tuned
+  function's own, by name and in order, and every parameter after them has a
+  default. The body reads the function's arguments through the leading ones.
+  A template that breaks the rule, or a `src=` that names no `def template`,
+  fails the compile at the annotation. The rule holds for each companion too.
+* **The values.** Each parameter after the leading ones becomes the perm row's
+  argument of that name; else its `bind=` value; else its default.
+  `bind = "name=value;name=value"` gives values the rows do not carry: an
+  enumerator's name where the parameter's default is an enumerator, else a
+  string. A `bind=` name that is not one of those parameters fails the
+  compile at the annotation. Two binds of one template are two separate
+  families.
+* **Other tiers.** Only the LLVM JIT compiles a stamp. Under the interpreter
+  and AOT the function keeps its reference body.
+* **`requires=` in the grid.** A generator declines a row its target cannot
+  run; a template body compiles anywhere, its verbs falling to their portable
+  loops. So in the `tune` and `test` grids a template row whose `requires=`
+  this box fails keeps the reference body instead of racing a slow stand-in.
+* **A stamped kernel makes no call.** After the optimizer runs, a template
+  stamp may call only LLVM intrinsics, the runtime's shared-global lookup and
+  exception throw, and its own implementation. A helper that did not inline,
+  or a builtin with no JIT intrinsic, fails the compile with a list of each
+  kernel, callee and count. Mark the body's helpers `[hint(alwaysinline)]`. A
+  stamp whose function says `[hint(cold)]` is not checked: it is a witness that
+  asks the system a question, not a kernel. Under `DAS_TUNE_MODE=fat` each
+  class's clone gets its own copy of every always-inline helper it calls,
+  compiled for that class.
 
 ## The mode contract
 
@@ -713,10 +775,11 @@ same protocol; the debugging concession is accepting an existing sidecar.
 
 ## Adding a kernel family
 
-1. Write the reference `def` with an **explicit return type**, and register
-   its generator key under `[llvm_code]` (`llvm/daslib/llvm_jit_code.das`).
-2. Add the `[tune_perm]` grid, then `tune(gen=, fallback=)`; any
-   `[tune_companion]` rows go between the two.
+1. Write the reference `def` with an **explicit return type**. Then either
+   write a `def template` for the bodies (*Template families* above), or
+   register a generator key under `[llvm_code]` (`llvm/daslib/llvm_jit_code.das`).
+2. Add the `[tune_perm]` grid, then `tune(src=, fallback=)` or
+   `tune(gen=, fallback=)`; any `[tune_companion]` rows go between the two.
 3. A library that already declares a `[tune_scope]` absorbs the new family
    automatically - same sidecar, same tuner. Otherwise declare one scope on a
    dummy struct in that module.

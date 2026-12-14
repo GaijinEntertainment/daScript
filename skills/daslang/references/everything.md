@@ -382,32 +382,56 @@ The BUILTIN module contains core runtime functions available in all daslang prog
 
 ### 16/8-bit lattice converts
 
-- `byte16_sat` - Converts a `vint16` to `byte16` with saturation: each lane is clamped to the `int8` range instead of truncating.
+- `byte16_sat` - Narrows each lane to the lane type of the result, clamping it to that type's range.
 - `byte2_sat` - Converts an `int2` to `byte2` with saturation: each lane is clamped to the `int8` range instead of truncating.
+- `byte32_sat` - Narrows each lane to the lane type of the result, clamping it to that type's range.
 - `byte3_sat` - Converts an `int3` to `byte3` with saturation: each lane is clamped to the `int8` range instead of truncating.
 - `byte4_sat` - Converts an `int4` to `byte4` with saturation: each lane is clamped to the `int8` range instead of truncating.
 - `byte8_sat` - Converts a `short8` to `byte8` with saturation: each lane is clamped to the `int8` range instead of truncating.
 - `half8_hi` - Unpacks the high four fp16 lanes of a `half8` into a `float4` (exact widening).
 - `half8_lo` - Unpacks the low four fp16 lanes of a `half8` into a `float4` (exact widening).
+- `short16_sat` - Narrows each lane to the lane type of the result, clamping it to that type's range.
 - `short2_sat` - Converts a `int2` to `short2` with saturation: each lane is clamped to the `int16` range instead of truncating.
 - `short3_sat` - Converts a `int3` to `short3` with saturation: each lane is clamped to the `int16` range instead of truncating.
 - `short4_sat` - Converts a `int4` to `short4` with saturation: each lane is clamped to the `int16` range instead of truncating.
 - `short8_sat` - Converts a `vint8` to `short8` with saturation: each lane is clamped to the `int16` range instead of truncating.
-- `ubyte16_sat` - Converts a `vuint16` to `ubyte16` with saturation: each lane is clamped to the `uint8` range instead of truncating.
+- `ubyte16_sat` - Narrows each lane to the lane type of the result, clamping it to that type's range.
 - `ubyte2_sat` - Converts a `uint2` to `ubyte2` with saturation: each lane is clamped to the `uint8` range instead of truncating.
+- `ubyte32_sat` - Narrows each lane to the lane type of the result, clamping it to that type's range.
 - `ubyte3_sat` - Converts a `uint3` to `ubyte3` with saturation: each lane is clamped to the `uint8` range instead of truncating.
 - `ubyte4_sat` - Converts a `uint4` to `ubyte4` with saturation: each lane is clamped to the `uint8` range instead of truncating.
 - `ubyte8_sat` - Converts a `ushort8` to `ubyte8` with saturation: each lane is clamped to the `uint8` range instead of truncating.
+- `ushort16_sat` - Narrows each lane to the lane type of the result, clamping it to that type's range.
 - `ushort2_sat` - Converts a `uint2` to `ushort2` with saturation: each lane is clamped to the `uint16` range instead of truncating.
 - `ushort3_sat` - Converts a `uint3` to `ushort3` with saturation: each lane is clamped to the `uint16` range instead of truncating.
 - `ushort4_sat` - Converts a `uint4` to `ushort4` with saturation: each lane is clamped to the `uint16` range instead of truncating.
 - `ushort8_sat` - Converts a `vuint8` to `ushort8` with saturation: each lane is clamped to the `uint16` range instead of truncating.
 
-### 16/8-bit lattice integer dots
+### Small-lane integer dots and byte shuffles
 
 - `idot` - Exact integer dot product of all 16 signed int8 lanes: widens each lane pair to 32-bit, multiplies, and sums into a single `int`.
-- `idot4` - Packed integer dot product in groups of four: lane `i` of the result is the exact sum `a[4i]*b[4i] + ...
-- `shuffle` - Per-lane byte table select: lane `i` of the result is `lut[idx[i] & 15]` — the NEON `tbl1` / SSE `pshufb` semantic with the index masked to the 16-entry table.
+- `idot2` - Dots `a` and `b` in pairs of 16-bit lanes into 32-bit lanes: lane `i` is `a[2i] * b[2i] + a[2i+1] * b[2i+1]`, added to `acc` when given.
+- `idot4` - Packed integer dot product in groups of four byte lanes: lane `i` of the result is `a[4i]*b[4i] + a[4i+1]*b[4i+1] + a[4i+2]*b[4i+2] + a[4i+3]*b[4i+3]`, each product computed at 32-bit, plus `acc[i]` when `acc` is given; `a` is signed or unsigned, `b` is signed, and the result has one `int` lane per four byte lanes (`int4`, `vint8` or `vint16`).
+- `shuffle` - Per-lane byte table select inside each 16-byte block: lane `i` of the result is `lut[(i & ~15) + (idx[i] & 15)]`, so a `byte16` table is one block and a `byte32` or `byte64` table is two or four blocks, each lane reading only its own - the NEON `tbl1` and x86 `pshufb` semantic.
+- `unzip_even` - Takes the even-indexed bytes of two 16-byte vectors of one type: `a[0], a[2]` up to `a[14]`, then `b[0], b[2]` up to `b[14]`.
+- `unzip_odd` - Takes the odd-indexed bytes of two 16-byte vectors of one type: `a[1], a[3]` up to `a[15]`, then `b[1], b[3]` up to `b[15]`.
+- `zip_high` - Interleaves the high eight bytes of two 16-byte vectors of one type: the result is `a[8], b[8], a[9], b[9]` and so on up to `a[15], b[15]`.
+- `zip_low` - Interleaves the low eight bytes of two 16-byte vectors of one type: the result is `a[0], b[0], a[1], b[1]` and so on up to `a[7], b[7]`.
+
+### Lane compares and select
+
+- `cmp_eq` - Compares `a` and `b` lane by lane with `==`: a lane of the result mask is all ones where the comparison holds and zero where it does not.
+- `cmp_ge` - Compares `a` and `b` lane by lane with `>=`: a lane of the result mask is all ones where the comparison holds and zero where it does not.
+- `cmp_gt` - Compares `a` and `b` lane by lane with `>`: a lane of the result mask is all ones where the comparison holds and zero where it does not.
+- `cmp_le` - Compares `a` and `b` lane by lane with `<=`: a lane of the result mask is all ones where the comparison holds and zero where it does not.
+- `cmp_lt` - Compares `a` and `b` lane by lane with `<`: a lane of the result mask is all ones where the comparison holds and zero where it does not.
+- `cmp_ne` - Compares `a` and `b` lane by lane with `!=`: a lane of the result mask is all ones where the comparison holds and zero where it does not.
+- `select` - Takes each bit from `a` where the same bit of `mask` is set and from `b` where it is clear; with a compare's mask it picks whole lanes.
+
+### Unsigned small-lane average and saturating subtract
+
+- `avg` - Lane-by-lane unsigned average `(a + b + 1) >> 1`, computed without overflow, so a half rounds up.
+- `sub_sat` - Lane-by-lane unsigned `a - b`, clamped at zero.
 
 ### GC0 infrastructure
 
@@ -485,8 +509,11 @@ The BUILTIN module contains core runtime functions available in all daslang prog
 - `memcmp` - Compares `size` bytes of memory at `left` and `right`, returning -1 if `left` is less, 1 if `left` is greater, or 0 if both regions are identical.
 - `memcpy` - Copies `size` bytes of memory from the address pointed to by `right` into the address pointed to by `left`.
 - `memmove` - Copies `size` bytes of memory from the address pointed to by `right` into the address pointed to by `left`; the two ranges may overlap, which `memcpy` does not allow.
+- `prefetch` - Hints that the memory at `p` is about to be read so the CPU may start loading it into cache; it reads nothing, so any pointer, null included, is safe to pass.
 - `set_variant_index` - Overwrites the internal type discriminator of `variant` to `index`, changing which alternative the variant is considered to hold.
 - `variant_index` - Returns the zero-based index indicating which alternative the variant currently holds.
+- `vload` - Reads one value of type `VT` - a vector of any lane type and count, or a scalar - from the bytes at `p`, which needs no alignment.
+- `vstore` - Writes `v` - a vector of any lane type and count, or a scalar - to the bytes at `p`, which needs no alignment.
 
 ### Binary serializer
 
@@ -521,6 +548,7 @@ The BUILTIN module contains core runtime functions available in all daslang prog
 - `get_target_architecture_name` - Returns the architecture component of the compile target: `"wasm64"`, `"wasm32"`, `"x86_64"`, `"arm64"` (for both the `aarch64-` and `arm64-` triples), `"x86"`, `"arm"`, or `"unknown"`; the host's own architecture when no `--jit-target` names another.
 - `get_target_triple` - Returns the LLVM target triple the program is being compiled for, such as `"wasm64-unknown-emscripten"`, read from the command line's `--jit-target` (the last one wins); `""` for the host.
 - `is_standalone_exe` - Returns `true` when the current binary was produced by `daslang -exe` (a standalone executable).
+- `jit_converts_halves` - True in code the LLVM JIT compiled for a target that converts between half and float in hardware - any aarch64, x86-64 with F16C.
 
 ### String formatting
 
@@ -629,7 +657,7 @@ The MATH module contains floating point math functions and constants (trigonomet
 
 ### float* and double
 
-- `abs` - Returns the absolute value of x, component-wise for vectors and across numeric scalar overloads.
+- `abs` - Returns the absolute value of `x`, lane by lane for vectors; an unsigned value comes back unchanged.
 - `acos` - Returns the arccosine of x in radians, component-wise for float2/float3/float4 vectors, and for float/double scalars.
 - `acosh` - Returns the inverse hyperbolic cosine of x, component-wise for float2/float3/float4 vectors, and for float/double scalars.
 - `asin` - Returns the arc sine of x in radians, for double precision argument.

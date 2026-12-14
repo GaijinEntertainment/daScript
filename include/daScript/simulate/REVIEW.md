@@ -9,15 +9,14 @@ the signature, return type, overload set or existence of a C++ name `daslib/aot_
 root) writes into generated code, whole or built from a prefix, or what that name does or
 returns, applies `daslib/REVIEW.md` too; so does a diff that renames, retypes or removes a flag
 or field a function under `daslib/` (repo root) reads. A diff that adds, reorders or retypes a
-member of a C++ type das binds through an annotation applies `src/builtin/REVIEW.md` too; so does
-a diff to a template in `aot_builtin_jobque.h` that calls daslang code. Checklist discovery walks
-changed paths only, so it never opens either checklist on its own.
+data member of a C++ type das binds through an annotation applies `src/builtin/REVIEW.md` too; so
+does a diff to a template in `aot_builtin_jobque.h` that calls daslang code.
 
-**A diff that makes a layout change to a struct or class a header under this folder declares - a
-data member added, removed, reordered, renamed or retyped, a virtual function that overrides no base
-virtual added, removed or reordered, or a base changed - applies
-`skills/internal/abi_break_sweep.md` too.** Every header here ships with the SDK, `DAS_API` or not,
-so an out-of-tree module compiled against the old layout reads the new one wrong.
+**A diff that changes the layout of a struct or class a header under this folder declares - a
+data member added, removed, reordered, renamed or retyped, a virtual overriding no base virtual
+added, removed or reordered, or a base changed - names in the PR description the out-of-tree
+modules it searched for a use of that type, and what it found.** Every header here ships with
+the SDK.
 
 **A diff that adds a virtual function overriding no base virtual, removes or reorders a virtual
 function, or changes a virtual function's signature, in any class declared under this folder,

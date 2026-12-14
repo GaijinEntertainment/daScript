@@ -2228,6 +2228,16 @@ namespace das
             case tVInt16:
             case tVUInt8:
             case tVUInt16:
+            case tByte32:
+            case tByte64:
+            case tUByte32:
+            case tUByte64:
+            case tShort16:
+            case tShort32:
+            case tUShort16:
+            case tUShort32:
+            case tHalf16:
+            case tHalf32:
                 return true;
             default:
                 return false;
@@ -2281,7 +2291,19 @@ namespace das
             case tVFloat16:
             case tVInt16:
             case tVUInt16:
+            case tShort16:
+            case tUShort16:
+            case tHalf16:
                 return 16;
+            case tByte32:
+            case tUByte32:
+            case tShort32:
+            case tUShort32:
+            case tHalf32:
+                return 32;
+            case tByte64:
+            case tUByte64:
+                return 64;
             default:
                 DAS_ASSERTF(0,
                         "we should not even be here. we are calling getVectorDim on an unsupported baseType."
@@ -2308,25 +2330,35 @@ namespace das
             case tHalf2:
             case tHalf3:
             case tHalf4:
-            case tHalf8:    return Type::tFloat16;
+            case tHalf8:
+            case tHalf16:
+            case tHalf32:   return Type::tFloat16;
             case tShort2:
             case tShort3:
             case tShort4:
-            case tShort8:   return Type::tInt16;
+            case tShort8:
+            case tShort16:
+            case tShort32:  return Type::tInt16;
             case tUShort2:
             case tUShort3:
             case tUShort4:
-            case tUShort8:  return Type::tUInt16;
+            case tUShort8:
+            case tUShort16:
+            case tUShort32: return Type::tUInt16;
             case tByte2:
             case tByte3:
             case tByte4:
             case tByte8:
-            case tByte16:   return Type::tInt8;
+            case tByte16:
+            case tByte32:
+            case tByte64:   return Type::tInt8;
             case tUByte2:
             case tUByte3:
             case tUByte4:
             case tUByte8:
-            case tUByte16:  return Type::tUInt8;
+            case tUByte16:
+            case tUByte32:
+            case tUByte64:  return Type::tUInt8;
             case tVFloat8:
             case tVFloat16: return Type::tFloat;
             case tVInt8:
@@ -2382,6 +2414,8 @@ namespace das
                 case 3:     return Type::tHalf3;
                 case 4:     return Type::tHalf4;
                 case 8:     return Type::tHalf8;
+                case 16:    return Type::tHalf16;
+                case 32:    return Type::tHalf32;
                 default:    DAS_ASSERTF(0, "no half vector of dim %d", dim);
                     return Type::none;
             }
@@ -2391,6 +2425,8 @@ namespace das
                 case 3:     return Type::tShort3;
                 case 4:     return Type::tShort4;
                 case 8:     return Type::tShort8;
+                case 16:    return Type::tShort16;
+                case 32:    return Type::tShort32;
                 default:    DAS_ASSERTF(0, "no short vector of dim %d", dim);
                     return Type::none;
             }
@@ -2400,6 +2436,8 @@ namespace das
                 case 3:     return Type::tUShort3;
                 case 4:     return Type::tUShort4;
                 case 8:     return Type::tUShort8;
+                case 16:    return Type::tUShort16;
+                case 32:    return Type::tUShort32;
                 default:    DAS_ASSERTF(0, "no ushort vector of dim %d", dim);
                     return Type::none;
             }
@@ -2410,6 +2448,8 @@ namespace das
                 case 4:     return Type::tByte4;
                 case 8:     return Type::tByte8;
                 case 16:    return Type::tByte16;
+                case 32:    return Type::tByte32;
+                case 64:    return Type::tByte64;
                 default:    DAS_ASSERTF(0, "no byte vector of dim %d", dim);
                     return Type::none;
             }
@@ -2420,6 +2460,8 @@ namespace das
                 case 4:     return Type::tUByte4;
                 case 8:     return Type::tUByte8;
                 case 16:    return Type::tUByte16;
+                case 32:    return Type::tUByte32;
+                case 64:    return Type::tUByte64;
                 default:    DAS_ASSERTF(0, "no ubyte vector of dim %d", dim);
                     return Type::none;
             }
@@ -2901,6 +2943,16 @@ namespace das
             case Type::tVInt16:
             case Type::tVUInt8:
             case Type::tVUInt16:
+            case Type::tByte32:
+            case Type::tByte64:
+            case Type::tUByte32:
+            case Type::tUByte64:
+            case Type::tShort16:
+            case Type::tShort32:
+            case Type::tUShort16:
+            case Type::tUShort32:
+            case Type::tHalf16:
+            case Type::tHalf32:
             // case Type::tPointer:
                 return true;
             default:
@@ -2911,8 +2963,8 @@ namespace das
     bool TypeDecl::isTableKeyType() const {
         if ( baseType==Type::tDistinct ) {
             return firstType && firstType->isTableKeyType();
-        } else if ( baseType>=Type::tFloat16 && baseType<=Type::tUByte16 ) {
-            // 16/8-bit lattice types are workhorse but not table keys (yet) — the runtime
+        } else if ( (baseType>=Type::tFloat16 && baseType<=Type::tUByte16) || (baseType>=Type::tByte32 && baseType<=Type::tHalf32) ) {
+            // 16/8-bit lane types are not table keys (yet) — the runtime
             // table key machinery (runtime_table.cpp, jit_abi.h, daScriptC.cpp) has no rows
             // for them; rejecting here makes it a clean compile error instead of a throw
             return false;
@@ -3545,7 +3597,7 @@ namespace das
     }
 
     int TypeDecl::getVectorFieldOffset ( int index ) const {
-        DAS_ASSERT(index>=0 && index<=15);
+        DAS_ASSERT(index>=0 && index<=63);
         switch ( baseType ) {
             case Type::tRange64:
             case Type::tURange64:
@@ -3580,6 +3632,12 @@ namespace das
             case Type::tUShort3:
             case Type::tUShort4:
             case Type::tUShort8:
+            case Type::tShort16:
+            case Type::tShort32:
+            case Type::tUShort16:
+            case Type::tUShort32:
+            case Type::tHalf16:
+            case Type::tHalf32:
                 return index * 2;
             case Type::tByte2:
             case Type::tByte3:
@@ -3591,6 +3649,10 @@ namespace das
             case Type::tUByte4:
             case Type::tUByte8:
             case Type::tUByte16:
+            case Type::tByte32:
+            case Type::tByte64:
+            case Type::tUByte32:
+            case Type::tUByte64:
                 return index;
             default:
                 return -1;
@@ -4030,6 +4092,16 @@ namespace das
                 case Type::tVInt16:         ss << "gi16"; break;
                 case Type::tVUInt8:         ss << "gu8"; break;
                 case Type::tVUInt16:        ss << "gu16"; break;
+                case Type::tByte32:         ss << "gc32"; break;
+                case Type::tByte64:         ss << "gc64"; break;
+                case Type::tUByte32:        ss << "gq32"; break;
+                case Type::tUByte64:        ss << "gq64"; break;
+                case Type::tShort16:        ss << "gw16"; break;
+                case Type::tShort32:        ss << "gw32"; break;
+                case Type::tUShort16:       ss << "gx16"; break;
+                case Type::tUShort32:       ss << "gx32"; break;
+                case Type::tHalf16:         ss << "gh16"; break;
+                case Type::tHalf32:         ss << "gh32"; break;
                 case Type::tRange:          ss << "r"; break;
                 case Type::tURange:         ss << "z"; break;
                 case Type::tRange64:        ss << "r64"; break;
@@ -4253,6 +4325,16 @@ namespace das
         {   Type::tVInt16,      "tVInt16"},
         {   Type::tVUInt8,      "tVUInt8"},
         {   Type::tVUInt16,     "tVUInt16"},
+        {   Type::tByte32,        "tByte32"},
+        {   Type::tByte64,        "tByte64"},
+        {   Type::tUByte32,       "tUByte32"},
+        {   Type::tUByte64,       "tUByte64"},
+        {   Type::tShort16,       "tShort16"},
+        {   Type::tShort32,       "tShort32"},
+        {   Type::tUShort16,      "tUShort16"},
+        {   Type::tUShort32,      "tUShort32"},
+        {   Type::tHalf16,        "tHalf16"},
+        {   Type::tHalf32,        "tHalf32"},
         {   Type::tDouble,      "tDouble" },
         {   Type::tRange,       "tRange" },
         {   Type::tURange,      "tURange"},
@@ -4323,6 +4405,16 @@ namespace das
         {   Type::tVInt16,      "vint16"   },
         {   Type::tVUInt8,      "vuint8"   },
         {   Type::tVUInt16,     "vuint16"  },
+        {   Type::tByte32,        "byte32"   },
+        {   Type::tByte64,        "byte64"   },
+        {   Type::tUByte32,       "ubyte32"  },
+        {   Type::tUByte64,       "ubyte64"  },
+        {   Type::tShort16,       "short16"  },
+        {   Type::tShort32,       "short32"  },
+        {   Type::tUShort16,      "ushort16" },
+        {   Type::tUShort32,      "ushort32" },
+        {   Type::tHalf16,        "half16"   },
+        {   Type::tHalf32,        "half32"   },
         {   Type::tDouble,      "double"   },
         {   Type::tRange,       "range"    },
         {   Type::tURange,      "urange"   },
@@ -4819,6 +4911,16 @@ namespace das
                 else    if ( ch[1]=='i' && ch[2]=='1' && ch[3]=='6' )   { ch+=4; return new TypeDecl(Type::tVInt16, at); }
                 else    if ( ch[1]=='u' && ch[2]=='8' )                 { ch+=3; return new TypeDecl(Type::tVUInt8, at); }
                 else    if ( ch[1]=='u' && ch[2]=='1' && ch[3]=='6' )   { ch+=4; return new TypeDecl(Type::tVUInt16, at); }
+                else    if ( ch[1]=='c' && ch[2]=='3' && ch[3]=='2' ) { ch+=4; return new TypeDecl(Type::tByte32, at); }
+                else    if ( ch[1]=='c' && ch[2]=='6' && ch[3]=='4' ) { ch+=4; return new TypeDecl(Type::tByte64, at); }
+                else    if ( ch[1]=='q' && ch[2]=='3' && ch[3]=='2' ) { ch+=4; return new TypeDecl(Type::tUByte32, at); }
+                else    if ( ch[1]=='q' && ch[2]=='6' && ch[3]=='4' ) { ch+=4; return new TypeDecl(Type::tUByte64, at); }
+                else    if ( ch[1]=='w' && ch[2]=='1' && ch[3]=='6' ) { ch+=4; return new TypeDecl(Type::tShort16, at); }
+                else    if ( ch[1]=='w' && ch[2]=='3' && ch[3]=='2' ) { ch+=4; return new TypeDecl(Type::tShort32, at); }
+                else    if ( ch[1]=='x' && ch[2]=='1' && ch[3]=='6' ) { ch+=4; return new TypeDecl(Type::tUShort16, at); }
+                else    if ( ch[1]=='x' && ch[2]=='3' && ch[3]=='2' ) { ch+=4; return new TypeDecl(Type::tUShort32, at); }
+                else    if ( ch[1]=='h' && ch[2]=='1' && ch[3]=='6' ) { ch+=4; return new TypeDecl(Type::tHalf16, at); }
+                else    if ( ch[1]=='h' && ch[2]=='3' && ch[3]=='2' ) { ch+=4; return new TypeDecl(Type::tHalf32, at); }
                 else                                                    { error("unsupported mangled name format - expecting wide vector", ch); return new TypeDecl(); }
             }
             case 'h': {

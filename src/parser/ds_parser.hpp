@@ -231,101 +231,111 @@ extern int das_yydebug;
     DAS_TVINT16 = 383,             /* "vint16"  */
     DAS_TVUINT8 = 384,             /* "vuint8"  */
     DAS_TVUINT16 = 385,            /* "vuint16"  */
-    DAS_TTUPLE = 386,              /* "tuple"  */
-    DAS_TVARIANT = 387,            /* "variant"  */
-    DAS_GENERATOR = 388,           /* "generator"  */
-    DAS_YIELD = 389,               /* "yield"  */
-    DAS_SEALED = 390,              /* "sealed"  */
-    DAS_TEMPLATE = 391,            /* "template"  */
-    ADDEQU = 392,                  /* "+="  */
-    SUBEQU = 393,                  /* "-="  */
-    DIVEQU = 394,                  /* "/="  */
-    MULEQU = 395,                  /* "*="  */
-    MODEQU = 396,                  /* "%="  */
-    ANDEQU = 397,                  /* "&="  */
-    OREQU = 398,                   /* "|="  */
-    XOREQU = 399,                  /* "^="  */
-    SHL = 400,                     /* "<<"  */
-    SHR = 401,                     /* ">>"  */
-    ADDADD = 402,                  /* "++"  */
-    SUBSUB = 403,                  /* "--"  */
-    LEEQU = 404,                   /* "<="  */
-    SHLEQU = 405,                  /* "<<="  */
-    SHREQU = 406,                  /* ">>="  */
-    GREQU = 407,                   /* ">="  */
-    EQUEQU = 408,                  /* "=="  */
-    NOTEQU = 409,                  /* "!="  */
-    RARROW = 410,                  /* "->"  */
-    LARROW = 411,                  /* "<-"  */
-    QQ = 412,                      /* "??"  */
-    QDOT = 413,                    /* "?."  */
-    QBRA = 414,                    /* "?["  */
-    LPIPE = 415,                   /* "<|"  */
-    LBPIPE = 416,                  /* " <|"  */
-    LLPIPE = 417,                  /* "$ <|"  */
-    LAPIPE = 418,                  /* "@ <|"  */
-    LFPIPE = 419,                  /* "@@ <|"  */
-    RPIPE = 420,                   /* "|>"  */
-    CLONEEQU = 421,                /* ":="  */
-    ROTL = 422,                    /* "<<<"  */
-    ROTR = 423,                    /* ">>>"  */
-    ROTLEQU = 424,                 /* "<<<="  */
-    ROTREQU = 425,                 /* ">>>="  */
-    MAPTO = 426,                   /* "=>"  */
-    COLCOL = 427,                  /* "::"  */
-    ANDAND = 428,                  /* "&&"  */
-    OROR = 429,                    /* "||"  */
-    XORXOR = 430,                  /* "^^"  */
-    ANDANDEQU = 431,               /* "&&="  */
-    OROREQU = 432,                 /* "||="  */
-    XORXOREQU = 433,               /* "^^="  */
-    DOTDOT = 434,                  /* ".."  */
-    MTAG_E = 435,                  /* "$$"  */
-    MTAG_I = 436,                  /* "$i"  */
-    MTAG_V = 437,                  /* "$v"  */
-    MTAG_B = 438,                  /* "$b"  */
-    MTAG_A = 439,                  /* "$a"  */
-    MTAG_T = 440,                  /* "$t"  */
-    MTAG_C = 441,                  /* "$c"  */
-    MTAG_F = 442,                  /* "$f"  */
-    MTAG_DOTDOTDOT = 443,          /* "..."  */
-    BRABRAB = 444,                 /* "[["  */
-    BRACBRB = 445,                 /* "[{"  */
-    CBRCBRB = 446,                 /* "{{"  */
-    OPEN_BRACE = 447,              /* "new scope"  */
-    CLOSE_BRACE = 448,             /* "close scope"  */
-    SEMICOLON = 449,               /* "end of line"  */
-    INTEGER = 450,                 /* "integer constant"  */
-    LONG_INTEGER = 451,            /* "long integer constant"  */
-    LONG_INTEGER_MIN = 452,        /* "int64 minimum magnitude (requires minus)"  */
-    UNSIGNED_INTEGER = 453,        /* "unsigned integer constant"  */
-    UNSIGNED_LONG_INTEGER = 454,   /* "unsigned long integer constant"  */
-    UNSIGNED_INT8 = 455,           /* "unsigned int8 constant"  */
-    DAS_FLOAT = 456,               /* "floating point constant"  */
-    DAS_FLOAT16_CONST = 457,       /* "float16 constant"  */
-    DOUBLE = 458,                  /* "double constant"  */
-    NAME = 459,                    /* "name"  */
-    KEYWORD = 460,                 /* "keyword"  */
-    TYPE_FUNCTION = 461,           /* "type function"  */
-    BEGIN_STRING = 462,            /* "start of the string"  */
-    STRING_CHARACTER = 463,        /* STRING_CHARACTER  */
-    STRING_CHARACTER_ESC = 464,    /* STRING_CHARACTER_ESC  */
-    END_STRING = 465,              /* "end of the string"  */
-    BEGIN_STRING_EXPR = 466,       /* "{"  */
-    END_STRING_EXPR = 467,         /* "}"  */
-    END_OF_READ = 468,             /* "end of failed eader macro"  */
-    SEMICOLON_CUR_CUR = 469,       /* ";}}"  */
-    SEMICOLON_CUR_SQR = 470,       /* ";}]"  */
-    SEMICOLON_SQR_SQR = 471,       /* ";]]"  */
-    COMMA_SQR_SQR = 472,           /* ",]]"  */
-    COMMA_CUR_SQR = 473,           /* ",}]"  */
-    UNARY_MINUS = 474,             /* UNARY_MINUS  */
-    UNARY_PLUS = 475,              /* UNARY_PLUS  */
-    PRE_INC = 476,                 /* PRE_INC  */
-    PRE_DEC = 477,                 /* PRE_DEC  */
-    POST_INC = 478,                /* POST_INC  */
-    POST_DEC = 479,                /* POST_DEC  */
-    DEREF = 480                    /* DEREF  */
+    DAS_TBYTE32 = 386,             /* "byte32"  */
+    DAS_TBYTE64 = 387,             /* "byte64"  */
+    DAS_TUBYTE32 = 388,            /* "ubyte32"  */
+    DAS_TUBYTE64 = 389,            /* "ubyte64"  */
+    DAS_TSHORT16 = 390,            /* "short16"  */
+    DAS_TSHORT32 = 391,            /* "short32"  */
+    DAS_TUSHORT16 = 392,           /* "ushort16"  */
+    DAS_TUSHORT32 = 393,           /* "ushort32"  */
+    DAS_THALF16 = 394,             /* "half16"  */
+    DAS_THALF32 = 395,             /* "half32"  */
+    DAS_TTUPLE = 396,              /* "tuple"  */
+    DAS_TVARIANT = 397,            /* "variant"  */
+    DAS_GENERATOR = 398,           /* "generator"  */
+    DAS_YIELD = 399,               /* "yield"  */
+    DAS_SEALED = 400,              /* "sealed"  */
+    DAS_TEMPLATE = 401,            /* "template"  */
+    ADDEQU = 402,                  /* "+="  */
+    SUBEQU = 403,                  /* "-="  */
+    DIVEQU = 404,                  /* "/="  */
+    MULEQU = 405,                  /* "*="  */
+    MODEQU = 406,                  /* "%="  */
+    ANDEQU = 407,                  /* "&="  */
+    OREQU = 408,                   /* "|="  */
+    XOREQU = 409,                  /* "^="  */
+    SHL = 410,                     /* "<<"  */
+    SHR = 411,                     /* ">>"  */
+    ADDADD = 412,                  /* "++"  */
+    SUBSUB = 413,                  /* "--"  */
+    LEEQU = 414,                   /* "<="  */
+    SHLEQU = 415,                  /* "<<="  */
+    SHREQU = 416,                  /* ">>="  */
+    GREQU = 417,                   /* ">="  */
+    EQUEQU = 418,                  /* "=="  */
+    NOTEQU = 419,                  /* "!="  */
+    RARROW = 420,                  /* "->"  */
+    LARROW = 421,                  /* "<-"  */
+    QQ = 422,                      /* "??"  */
+    QDOT = 423,                    /* "?."  */
+    QBRA = 424,                    /* "?["  */
+    LPIPE = 425,                   /* "<|"  */
+    LBPIPE = 426,                  /* " <|"  */
+    LLPIPE = 427,                  /* "$ <|"  */
+    LAPIPE = 428,                  /* "@ <|"  */
+    LFPIPE = 429,                  /* "@@ <|"  */
+    RPIPE = 430,                   /* "|>"  */
+    CLONEEQU = 431,                /* ":="  */
+    ROTL = 432,                    /* "<<<"  */
+    ROTR = 433,                    /* ">>>"  */
+    ROTLEQU = 434,                 /* "<<<="  */
+    ROTREQU = 435,                 /* ">>>="  */
+    MAPTO = 436,                   /* "=>"  */
+    COLCOL = 437,                  /* "::"  */
+    ANDAND = 438,                  /* "&&"  */
+    OROR = 439,                    /* "||"  */
+    XORXOR = 440,                  /* "^^"  */
+    ANDANDEQU = 441,               /* "&&="  */
+    OROREQU = 442,                 /* "||="  */
+    XORXOREQU = 443,               /* "^^="  */
+    DOTDOT = 444,                  /* ".."  */
+    MTAG_E = 445,                  /* "$$"  */
+    MTAG_I = 446,                  /* "$i"  */
+    MTAG_V = 447,                  /* "$v"  */
+    MTAG_B = 448,                  /* "$b"  */
+    MTAG_A = 449,                  /* "$a"  */
+    MTAG_T = 450,                  /* "$t"  */
+    MTAG_C = 451,                  /* "$c"  */
+    MTAG_F = 452,                  /* "$f"  */
+    MTAG_DOTDOTDOT = 453,          /* "..."  */
+    BRABRAB = 454,                 /* "[["  */
+    BRACBRB = 455,                 /* "[{"  */
+    CBRCBRB = 456,                 /* "{{"  */
+    OPEN_BRACE = 457,              /* "new scope"  */
+    CLOSE_BRACE = 458,             /* "close scope"  */
+    SEMICOLON = 459,               /* "end of line"  */
+    INTEGER = 460,                 /* "integer constant"  */
+    LONG_INTEGER = 461,            /* "long integer constant"  */
+    LONG_INTEGER_MIN = 462,        /* "int64 minimum magnitude (requires minus)"  */
+    UNSIGNED_INTEGER = 463,        /* "unsigned integer constant"  */
+    UNSIGNED_LONG_INTEGER = 464,   /* "unsigned long integer constant"  */
+    UNSIGNED_INT8 = 465,           /* "unsigned int8 constant"  */
+    DAS_FLOAT = 466,               /* "floating point constant"  */
+    DAS_FLOAT16_CONST = 467,       /* "float16 constant"  */
+    DOUBLE = 468,                  /* "double constant"  */
+    NAME = 469,                    /* "name"  */
+    KEYWORD = 470,                 /* "keyword"  */
+    TYPE_FUNCTION = 471,           /* "type function"  */
+    BEGIN_STRING = 472,            /* "start of the string"  */
+    STRING_CHARACTER = 473,        /* STRING_CHARACTER  */
+    STRING_CHARACTER_ESC = 474,    /* STRING_CHARACTER_ESC  */
+    END_STRING = 475,              /* "end of the string"  */
+    BEGIN_STRING_EXPR = 476,       /* "{"  */
+    END_STRING_EXPR = 477,         /* "}"  */
+    END_OF_READ = 478,             /* "end of failed eader macro"  */
+    SEMICOLON_CUR_CUR = 479,       /* ";}}"  */
+    SEMICOLON_CUR_SQR = 480,       /* ";}]"  */
+    SEMICOLON_SQR_SQR = 481,       /* ";]]"  */
+    COMMA_SQR_SQR = 482,           /* ",]]"  */
+    COMMA_CUR_SQR = 483,           /* ",}]"  */
+    UNARY_MINUS = 484,             /* UNARY_MINUS  */
+    UNARY_PLUS = 485,              /* UNARY_PLUS  */
+    PRE_INC = 486,                 /* PRE_INC  */
+    PRE_DEC = 487,                 /* PRE_DEC  */
+    POST_INC = 488,                /* POST_INC  */
+    POST_DEC = 489,                /* POST_DEC  */
+    DEREF = 490                    /* DEREF  */
   };
   typedef enum das_yytokentype das_yytoken_kind_t;
 #endif

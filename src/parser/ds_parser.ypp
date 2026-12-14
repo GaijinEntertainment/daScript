@@ -286,6 +286,16 @@
 %token  DAS_TVINT16         "vint16"
 %token  DAS_TVUINT8         "vuint8"
 %token  DAS_TVUINT16        "vuint16"
+%token  DAS_TBYTE32          "byte32"
+%token  DAS_TBYTE64          "byte64"
+%token  DAS_TUBYTE32         "ubyte32"
+%token  DAS_TUBYTE64         "ubyte64"
+%token  DAS_TSHORT16         "short16"
+%token  DAS_TSHORT32         "short32"
+%token  DAS_TUSHORT16        "ushort16"
+%token  DAS_TUSHORT32        "ushort32"
+%token  DAS_THALF16          "half16"
+%token  DAS_THALF32          "half32"
 %token  DAS_TTUPLE          "tuple"
 %token  DAS_TVARIANT        "variant"
 %token  DAS_GENERATOR       "generator"
@@ -1374,6 +1384,16 @@ function_name
     |   DAS_TVINT16 { $$ = new string("vint16"); }
     |   DAS_TVUINT8 { $$ = new string("vuint8"); }
     |   DAS_TVUINT16 { $$ = new string("vuint16"); }
+    |   DAS_TBYTE32 { $$ = new string("byte32"); }
+    |   DAS_TBYTE64 { $$ = new string("byte64"); }
+    |   DAS_TUBYTE32 { $$ = new string("ubyte32"); }
+    |   DAS_TUBYTE64 { $$ = new string("ubyte64"); }
+    |   DAS_TSHORT16 { $$ = new string("short16"); }
+    |   DAS_TSHORT32 { $$ = new string("short32"); }
+    |   DAS_TUSHORT16 { $$ = new string("ushort16"); }
+    |   DAS_TUSHORT32 { $$ = new string("ushort32"); }
+    |   DAS_THALF16 { $$ = new string("half16"); }
+    |   DAS_THALF32 { $$ = new string("half32"); }
     ;
 
 optional_template
@@ -3149,6 +3169,16 @@ basic_type_declaration
     |   DAS_TVINT16     { $$ = Type::tVInt16; }
     |   DAS_TVUINT8     { $$ = Type::tVUInt8; }
     |   DAS_TVUINT16    { $$ = Type::tVUInt16; }
+    |   DAS_TBYTE32      { $$ = Type::tByte32; }
+    |   DAS_TBYTE64      { $$ = Type::tByte64; }
+    |   DAS_TUBYTE32     { $$ = Type::tUByte32; }
+    |   DAS_TUBYTE64     { $$ = Type::tUByte64; }
+    |   DAS_TSHORT16     { $$ = Type::tShort16; }
+    |   DAS_TSHORT32     { $$ = Type::tShort32; }
+    |   DAS_TUSHORT16    { $$ = Type::tUShort16; }
+    |   DAS_TUSHORT32    { $$ = Type::tUShort32; }
+    |   DAS_THALF16      { $$ = Type::tHalf16; }
+    |   DAS_THALF32      { $$ = Type::tHalf32; }
     |   DAS_TVOID       { $$ = Type::tVoid; }
     |   DAS_TRANGE      { $$ = Type::tRange; }
     |   DAS_TURANGE     { $$ = Type::tURange; }

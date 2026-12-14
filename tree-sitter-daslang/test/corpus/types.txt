@@ -494,3 +494,27 @@ var c : vuint8
     variables: (variable_declaration
       name: (identifier)
       type: (basic_type))))
+
+================================================================================
+Wide small-lane vector types
+================================================================================
+
+var a : byte32
+var b : ushort32
+var c : half16
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (global_let
+    variables: (variable_declaration
+      name: (identifier)
+      type: (basic_type)))
+  (global_let
+    variables: (variable_declaration
+      name: (identifier)
+      type: (basic_type)))
+  (global_let
+    variables: (variable_declaration
+      name: (identifier)
+      type: (basic_type))))

@@ -28,6 +28,27 @@ def function_ir(dump : string; name_end : string) : string {
     return close < 0 ? body : slice(body, 0, close)
 }
 
+//! the `attributes #N = { ... }` line of the IR function whose
+//! `define` line carries `needle`, "" when absent
+def attr_group_of(lines : array<string>; needle : string) : string {
+    for (i, ln in count(), lines) {
+        continue if (!(ln |> starts_with("define")) || find(ln, needle) < 0)
+        let hashAt = rfind(ln, " #")
+        continue if (hashAt < 0)
+        let rest = slice(ln, hashAt + 1)
+        let sp = find(rest, " ")
+        let group = sp < 0 ? rest : slice(rest, 0, sp)
+        let key = "attributes {group} = "
+        for (j in range(i + 1, length(lines))) {
+            break if (lines[j] |> starts_with("; ModuleID"))
+            if (lines[j] |> starts_with(key)) {
+                return lines[j]
+            }
+        }
+    }
+    return ""
+}
+
 //! the signature line of a dumped function: everything before its
 //! first newline
 def signature_ir(fn_ir : string) : string {
@@ -62,17 +83,23 @@ def scale_loop_of(t : T?; out : string; name : string) : tuple<ir : string; body
     return (ir = ir, body = body)
 }
 
-//! the output of `root` run under -jit, checked to exit non-zero:
-//! a fixture the JIT must refuse to compile
-def jit_compile_fails(t : T?; root : string) : string {
+//! the output of `root` run under -jit with the `KEY=VALUE`
+//! overrides of `env`, checked to exit non-zero: a fixture the JIT
+//! must refuse to compile
+def jit_compile_fails(t : T?; root : string; env : array<string>) : string {
     var out = ""
     var rc = 0
     with_child_log_info() {
         rc = run_and_capture([das_exe(), "-no-module-cache", "-jit", "-jit-no-cache", root],
-            out, 300.0)
+            "", env, out, 300.0)
     }
     t |> success(rc != 0, "the compile fails: {tail(out)}")
     return out
+}
+
+def jit_compile_fails(t : T?; root : string) : string {
+    let noenv : array<string>
+    return jit_compile_fails(t, root, noenv)
 }
 
 //! the output of `root` run under -jit with --jit-dump and `extra`

@@ -479,7 +479,17 @@ namespace das {
             case Type::tVInt8:
             case Type::tVInt16:
             case Type::tVUInt8:
-            case Type::tVUInt16:        return nullptr;
+            case Type::tVUInt16:
+            case Type::tByte32:
+            case Type::tByte64:
+            case Type::tUByte32:
+            case Type::tUByte64:
+            case Type::tShort16:
+            case Type::tShort32:
+            case Type::tUShort16:
+            case Type::tUShort32:
+            case Type::tHalf16:
+            case Type::tHalf32:         return nullptr;
             case Type::tPointer: {
                 auto res = new ExprConstPtr(at, cast<void *>::to(value));
                 res->isSmartPtr = type->smartPtr;

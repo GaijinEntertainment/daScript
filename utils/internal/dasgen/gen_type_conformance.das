@@ -44,7 +44,7 @@ def lit(kind : string; v : int) : string {
         return "uint16({v})"
     }
     if (kind == "ubyte") {
-        return "uint8({v})"
+        return "{v}u8"
     }
     return kind == "uint" ? "{v}u" : "{v}"
 }
@@ -136,16 +136,82 @@ def emit_s_swizzle_section(var writer; spec : TypeSpec) {
     writer |> write("    \}\n")
 }
 
+def lane_bits(spec : TypeSpec) : int => spec.size_bytes * 8 / spec.arity
+
+// the 8- and 16-bit integer families: their arithmetic wraps each
+// lane, and they have no vector-by-scalar operators
+def is_small_int(spec : TypeSpec) : bool {
+    return (spec.family == "short" || spec.family == "ushort" || spec.family == "byte"
+            || spec.family == "ubyte")
+}
+
+def other_sign_name(spec : TypeSpec) : string =>
+    spec.kind == "int" ? "u{spec.name}" : slice(spec.name, 1)
+
+// the lane edges wrap: max + 1 is min, 0 - 1 is the all-ones lane,
+// and negating min keeps min. Expected lanes are computed here in
+// das int.
+def emit_small_wrap_section(var writer; spec : TypeSpec) {
+    let bits = lane_bits(spec)
+    let signed_kind = spec.kind == "int"
+    let lo = signed_kind ? -(1 << (bits - 1)) : 0
+    let hi = signed_kind ? (1 << (bits - 1)) - 1 : (1 << bits) - 1
+    writer |> write("    t |> run(\"arithmetic wraps at the lane edges\") @(t : T?) \{\n")
+    writer |> write("        let top = {ctor_gen(spec) $(_i) => hi}\n")
+    writer |> write("        let bottom = {ctor_gen(spec) $(_i) => lo}\n")
+    writer |> write("        let one = {ctor_gen(spec) $(_i) => 1}\n")
+    writer |> write("        let two = {ctor_gen(spec) $(_i) => 2}\n")
+    writer |> write("        t |> success(top + one == bottom, \"max + 1 is min\")\n")
+    writer |> write("        t |> success(bottom - one == top, \"min - 1 is max\")\n")
+    let top_twice = ctor_gen(spec) $(_i) => wrap_lane(hi * 2, bits, signed_kind)
+    writer |> write("        t |> success(top * two == {top_twice}, \"max * 2 wraps\")\n")
+    let minus_one = ctor_gen(spec) $(_i) => wrap_lane(-1, bits, signed_kind)
+    writer |> write("        t |> success(-one == {minus_one}, \"negate one\")\n")
+    writer |> write("        t |> success(-bottom == bottom, \"negate min\")\n")
+    writer |> write("    \}\n")
+}
+
+// the other signedness at the same width keeps every lane's bits, and
+// casting back restores the source
+def emit_sign_cast_section(var writer; spec : TypeSpec) {
+    let bits = lane_bits(spec)
+    let signed_kind = spec.kind == "int"
+    var other = spec
+    other.name = other_sign_name(spec)
+    other.kind = signed_kind ? "uint" : "int"
+    writer |> write("    t |> run(\"same-width sign cast\") @(t : T?) \{\n")
+    let source_lanes = ctor_gen(spec) $(i) => wrap_lane(i % 2 == 0 ? -(3 + i * 5) : 100 + i * 7,
+        bits, signed_kind)
+    writer |> write("        let a = {source_lanes}\n")
+    writer |> write("        let o = {other.name}(a)\n")
+    let kept_lanes = ctor_gen(other) $(i) => wrap_lane(i % 2 == 0 ? -(3 + i * 5) : 100 + i * 7,
+        bits, !signed_kind)
+    writer |> write("        t |> success(o == {kept_lanes}, \"bits kept\")\n")
+    writer |> write("        t |> success({spec.name}(o) == a, \"cast back\")\n")
+    writer |> write("    \}\n")
+}
+
 def emit_arith_section(var writer; spec : TypeSpec) {
     // lane values stay small integers so every op below is EXACT in fp16
     // — the checks pin semantics across interp/jit/aot without rounding
-    // sensitivity
+    // sensitivity; the 8- and 16-bit integer lanes wrap the expected
+    // value to the lane width
+    let small = is_small_int(spec)
+    let bits = lane_bits(spec)
+    let signed_kind = spec.kind == "int"
     writer |> write("    t |> run(\"arithmetic\") @(t : T?) \{\n")
     writer |> write("        let a = {ctor(spec, 1)}\n")
     writer |> write("        let b = {ctor_gen(spec) $(i) => (1 + i) * 2}\n")
     writer |> write("        t |> success(a + b == {ctor_gen(spec) $(i) => (1 + i) * 3}, \"add\")\n")
     writer |> write("        t |> success(b - a == {ctor(spec, 1)}, \"sub\")\n")
-    writer |> write("        t |> success(a * b == {ctor_gen(spec) $(i) => (1 + i) * (1 + i) * 2}, \"mul\")\n")
+    if (small) {
+        let below = ctor_gen(spec) $(i) => wrap_lane(-(1 + i), bits, signed_kind)
+        writer |> write("        t |> success(a - b == {below}, \"sub below zero\")\n")
+        let product = ctor_gen(spec) $(i) => wrap_lane((1 + i) * (1 + i) * 2, bits, signed_kind)
+        writer |> write("        t |> success(a * b == {product}, \"mul\")\n")
+    } else {
+        writer |> write("        t |> success(a * b == {ctor_gen(spec) $(i) => (1 + i) * (1 + i) * 2}, \"mul\")\n")
+    }
     if (spec.kind == "float") {
         writer |> write("        t |> success(b / a == {ctor_gen(spec) $(_i) => 2}, \"div\")\n")
     }
@@ -154,10 +220,15 @@ def emit_arith_section(var writer; spec : TypeSpec) {
     writer |> write("        t |> success(c == a + b, \"add assign\")\n")
     writer |> write("        c -= b\n")
     writer |> write("        t |> success(c == a, \"sub assign\")\n")
-    if (spec.kind != "uint") {
+    if (small) {
+        writer |> write("        c *= b\n")
+        writer |> write("        t |> success(c == a * b, \"mul assign\")\n")
+        let negated = ctor_gen(spec) $(i) => wrap_lane(-(1 + i), bits, signed_kind)
+        writer |> write("        t |> success(-a == {negated}, \"unary minus\")\n")
+    } elif (spec.kind != "uint") {
         writer |> write("        t |> success(-a == {ctor_gen(spec) $(i) => -(1 + i)}, \"unary minus\")\n")
     }
-    if (spec.arity > 1) {
+    if (spec.arity > 1 && !small) {
         let s = lit(spec.ekind, 2)
         writer |> write("        t |> success(a * {s} == a + a, \"vec mul scalar\")\n")
         writer |> write("        t |> success({s} * a == a + a, \"scalar mul vec\")\n")
@@ -422,6 +493,12 @@ def emit_type_block(var writer; spec : TypeSpec) {  // nolint:STYLE038 - one wri
     writer |> write("    \}\n")
     if (spec.has_arith) {
         emit_arith_section(writer, spec)
+        if (is_small_int(spec)) {
+            emit_small_wrap_section(writer, spec)
+        }
+    }
+    if (is_small_int(spec)) {
+        emit_sign_cast_section(writer, spec)
     }
     if (spec.has_bitops) {
         emit_bitops_section(writer, spec)
@@ -475,8 +552,8 @@ def main {
                  has_arith = false, size_bytes = 1, align_bytes = 1),
         TypeSpec(name = "uint16", family = "uint16", arity = 1, kind = "uint", ekind = "uint",
                  has_arith = false, size_bytes = 2, align_bytes = 2),
-        // the 16/8-bit lattice — fp16 family has closed arithmetic; int
-        // families are storage
+        // the 16/8-bit lattice — fp16 family has closed arithmetic; the int
+        // families add, subtract and multiply with wrapping lanes
         TypeSpec(name = "float16", family = "float16", arity = 1, kind = "float", ekind = "half",
                  has_arith = true, size_bytes = 2, align_bytes = 2),
         TypeSpec(name = "half2", family = "half", arity = 2, kind = "float", ekind = "half",
@@ -488,41 +565,41 @@ def main {
         TypeSpec(name = "half8", family = "half", arity = 8, kind = "float", ekind = "half",
                  has_arith = true, size_bytes = 16, align_bytes = 2),
         TypeSpec(name = "short2", family = "short", arity = 2, kind = "int", ekind = "short",
-                 has_arith = false, has_bitops = true, size_bytes = 4, align_bytes = 2),
+                 has_arith = true, has_bitops = true, size_bytes = 4, align_bytes = 2),
         TypeSpec(name = "short3", family = "short", arity = 3, kind = "int", ekind = "short",
-                 has_arith = false, has_bitops = true, size_bytes = 6, align_bytes = 2),
+                 has_arith = true, has_bitops = true, size_bytes = 6, align_bytes = 2),
         TypeSpec(name = "short4", family = "short", arity = 4, kind = "int", ekind = "short",
-                 has_arith = false, has_bitops = true, size_bytes = 8, align_bytes = 2),
+                 has_arith = true, has_bitops = true, size_bytes = 8, align_bytes = 2),
         TypeSpec(name = "short8", family = "short", arity = 8, kind = "int", ekind = "short",
-                 has_arith = false, has_bitops = true, size_bytes = 16, align_bytes = 2),
+                 has_arith = true, has_bitops = true, size_bytes = 16, align_bytes = 2),
         TypeSpec(name = "ushort2", family = "ushort", arity = 2, kind = "uint", ekind = "ushort",
-                 has_arith = false, has_bitops = true, size_bytes = 4, align_bytes = 2),
+                 has_arith = true, has_bitops = true, size_bytes = 4, align_bytes = 2),
         TypeSpec(name = "ushort3", family = "ushort", arity = 3, kind = "uint", ekind = "ushort",
-                 has_arith = false, has_bitops = true, size_bytes = 6, align_bytes = 2),
+                 has_arith = true, has_bitops = true, size_bytes = 6, align_bytes = 2),
         TypeSpec(name = "ushort4", family = "ushort", arity = 4, kind = "uint", ekind = "ushort",
-                 has_arith = false, has_bitops = true, size_bytes = 8, align_bytes = 2),
+                 has_arith = true, has_bitops = true, size_bytes = 8, align_bytes = 2),
         TypeSpec(name = "ushort8", family = "ushort", arity = 8, kind = "uint", ekind = "ushort",
-                 has_arith = false, has_bitops = true, size_bytes = 16, align_bytes = 2),
+                 has_arith = true, has_bitops = true, size_bytes = 16, align_bytes = 2),
         TypeSpec(name = "byte2", family = "byte", arity = 2, kind = "int", ekind = "byte",
-                 has_arith = false, has_bitops = true, size_bytes = 2, align_bytes = 1),
+                 has_arith = true, has_bitops = true, size_bytes = 2, align_bytes = 1),
         TypeSpec(name = "byte3", family = "byte", arity = 3, kind = "int", ekind = "byte",
-                 has_arith = false, has_bitops = true, size_bytes = 3, align_bytes = 1),
+                 has_arith = true, has_bitops = true, size_bytes = 3, align_bytes = 1),
         TypeSpec(name = "byte4", family = "byte", arity = 4, kind = "int", ekind = "byte",
-                 has_arith = false, has_bitops = true, size_bytes = 4, align_bytes = 1),
+                 has_arith = true, has_bitops = true, size_bytes = 4, align_bytes = 1),
         TypeSpec(name = "byte8", family = "byte", arity = 8, kind = "int", ekind = "byte",
-                 has_arith = false, has_bitops = true, size_bytes = 8, align_bytes = 1),
+                 has_arith = true, has_bitops = true, size_bytes = 8, align_bytes = 1),
         TypeSpec(name = "byte16", family = "byte", arity = 16, kind = "int", ekind = "byte",
-                 has_arith = false, has_bitops = true, size_bytes = 16, align_bytes = 1),
+                 has_arith = true, has_bitops = true, size_bytes = 16, align_bytes = 1),
         TypeSpec(name = "ubyte2", family = "ubyte", arity = 2, kind = "uint", ekind = "ubyte",
-                 has_arith = false, has_bitops = true, size_bytes = 2, align_bytes = 1),
+                 has_arith = true, has_bitops = true, size_bytes = 2, align_bytes = 1),
         TypeSpec(name = "ubyte3", family = "ubyte", arity = 3, kind = "uint", ekind = "ubyte",
-                 has_arith = false, has_bitops = true, size_bytes = 3, align_bytes = 1),
+                 has_arith = true, has_bitops = true, size_bytes = 3, align_bytes = 1),
         TypeSpec(name = "ubyte4", family = "ubyte", arity = 4, kind = "uint", ekind = "ubyte",
-                 has_arith = false, has_bitops = true, size_bytes = 4, align_bytes = 1),
+                 has_arith = true, has_bitops = true, size_bytes = 4, align_bytes = 1),
         TypeSpec(name = "ubyte8", family = "ubyte", arity = 8, kind = "uint", ekind = "ubyte",
-                 has_arith = false, has_bitops = true, size_bytes = 8, align_bytes = 1),
+                 has_arith = true, has_bitops = true, size_bytes = 8, align_bytes = 1),
         TypeSpec(name = "ubyte16", family = "ubyte", arity = 16, kind = "uint", ekind = "ubyte",
-                 has_arith = false, has_bitops = true, size_bytes = 16, align_bytes = 1)
+                 has_arith = true, has_bitops = true, size_bytes = 16, align_bytes = 1)
     ]
     emit_conformance_file(specs)
     to_log(LOG_INFO, "[gen_type_conformance] generated {length(specs)} row(s)\n")

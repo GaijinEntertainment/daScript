@@ -75,7 +75,9 @@ functions, and use them instead of the interpreter at runtime.
 `[hint(...)]` on a function or a block literal is inert to the interpreter and to C++ AOT; the
 LLVM tiers (`-jit`, `-exe`, `-lib`) read its arguments as LLVM attributes. Function attributes:
 `alwaysinline`, `noinline`, `optnone`, `hot`, `cold`, `mustprogress`, `minsize`, `nofree`,
-`norecurse`. Checks: `unsafe_range_check` and `unsafe_division_check` drop the bounds and the
+`norecurse`, and `no_auto_vectors`, which stamps `noimplicitfloat`: the optimizer adds no vector
+or float instruction the source does not write, so it auto-vectorizes nothing, while vector code
+the source writes stays as written. Checks: `unsafe_range_check` and `unsafe_division_check` drop the bounds and the
 division checks inside the function. Parameters: `noalias = p` and `nocapture = p` stamp one
 parameter, `align16 = p` promises a 16-byte aligned pointer, `unsafe_alias` and `unsafe_capture`
 stamp every parameter; a name that is not a parameter is a compile error on every target.

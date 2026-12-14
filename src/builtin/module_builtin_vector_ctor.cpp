@@ -458,7 +458,6 @@ addFunction ( (makeBuiltInFn<SimNode_WVecCtor<VTYPE,ETYPE,16>,const VTYPE,ETYPE,
 #undef ADD_WVEC_BITS
 #undef ADD_WVEC_CONVERT
 #undef ADD_WVEC_FROM_SCALAR
-#undef ADD_WVEC_EXTERN
         // float2
         ADD_VEC_CTOR_1(float2,"v_splats");
         ADD_VEC_CTOR_2(float2,"float2");
@@ -615,6 +614,19 @@ addFunction ( (makeBuiltInFn<SimNode_WVecCtor<VTYPE,ETYPE,16>,const VTYPE,ETYPE,
         ADD_SVEC_CVT(ushort3, uint16_t, ubyte3, uint8_t);
         ADD_SVEC_CVT(ushort4, uint16_t, ubyte4, uint8_t);
         ADD_SVEC_CVT(ushort8, uint16_t, ubyte8, uint8_t);
+#define ADD_SVEC_SIGN(SVT,SET,UVT,UET) \
+        ADD_SVEC_CVT(SVT, SET, UVT, UET); \
+        ADD_SVEC_CVT(UVT, UET, SVT, SET);
+        ADD_SVEC_SIGN(byte2, int8_t, ubyte2, uint8_t)
+        ADD_SVEC_SIGN(byte3, int8_t, ubyte3, uint8_t)
+        ADD_SVEC_SIGN(byte4, int8_t, ubyte4, uint8_t)
+        ADD_SVEC_SIGN(byte8, int8_t, ubyte8, uint8_t)
+        ADD_SVEC_SIGN(byte16, int8_t, ubyte16, uint8_t)
+        ADD_SVEC_SIGN(short2, int16_t, ushort2, uint16_t)
+        ADD_SVEC_SIGN(short3, int16_t, ushort3, uint16_t)
+        ADD_SVEC_SIGN(short4, int16_t, ushort4, uint16_t)
+        ADD_SVEC_SIGN(short8, int16_t, ushort8, uint16_t)
+#undef ADD_SVEC_SIGN
         // narrow, truncating + saturating
         ADD_SVEC_CVT(short2, int16_t, int2, int32_t);      ADD_SVEC_CVT_SAT(short2, int16_t, int2, int32_t);
         ADD_SVEC_CVT(short3, int16_t, int3, int32_t);      ADD_SVEC_CVT_SAT(short3, int16_t, int3, int32_t);
@@ -666,6 +678,43 @@ addFunction ( (makeBuiltInFn<SimNode_WVecCtor<VTYPE,ETYPE,16>,const VTYPE,ETYPE,
         addExternInline<DAS_BIND_FUN(das_idot_ss)>(*this, lib, "idot", SideEffects::none, "das_idot_ss")->args({"a","b"});
         addExternInline<DAS_BIND_FUN(das_idot_us)>(*this, lib, "idot", SideEffects::none, "das_idot_us")->args({"a","b"});
         addExternInline<DAS_BIND_FUN(das_shuffle_b16)>(*this, lib, "shuffle", SideEffects::none, "das_shuffle_b16")->args({"lut","idx"});
+        addExternInline<DAS_BIND_FUN((das_sv_zip_low<byte16>))>(*this, lib, "zip_low", SideEffects::none, "das_sv_zip_low<byte16>")->args({"a","b"});
+        addExternInline<DAS_BIND_FUN((das_sv_zip_low<ubyte16>))>(*this, lib, "zip_low", SideEffects::none, "das_sv_zip_low<ubyte16>")->args({"a","b"});
+        addExternInline<DAS_BIND_FUN((das_sv_zip_high<byte16>))>(*this, lib, "zip_high", SideEffects::none, "das_sv_zip_high<byte16>")->args({"a","b"});
+        addExternInline<DAS_BIND_FUN((das_sv_zip_high<ubyte16>))>(*this, lib, "zip_high", SideEffects::none, "das_sv_zip_high<ubyte16>")->args({"a","b"});
+        addExternInline<DAS_BIND_FUN((das_sv_unzip_even<byte16>))>(*this, lib, "unzip_even", SideEffects::none, "das_sv_unzip_even<byte16>")->args({"a","b"});
+        addExternInline<DAS_BIND_FUN((das_sv_unzip_even<ubyte16>))>(*this, lib, "unzip_even", SideEffects::none, "das_sv_unzip_even<ubyte16>")->args({"a","b"});
+        addExternInline<DAS_BIND_FUN((das_sv_unzip_odd<byte16>))>(*this, lib, "unzip_odd", SideEffects::none, "das_sv_unzip_odd<byte16>")->args({"a","b"});
+        addExternInline<DAS_BIND_FUN((das_sv_unzip_odd<ubyte16>))>(*this, lib, "unzip_odd", SideEffects::none, "das_sv_unzip_odd<ubyte16>")->args({"a","b"});
+        addExternInline<DAS_BIND_FUN(das_prefetch)>(*this, lib, "prefetch", SideEffects::modifyExternal, "das_prefetch")->arg("p");
+        addExternInline<DAS_BIND_FUN(das_idot2)>(*this, lib, "idot2", SideEffects::none, "das_idot2")->args({"acc","a","b"});
+        addExternInline<DAS_BIND_FUN(das_idot2z)>(*this, lib, "idot2", SideEffects::none, "das_idot2z")->args({"a","b"});
+#define ADD_SVEC_ARITH(VTYPE,ETYPE) \
+    addExternInline<DAS_BIND_FUN((das_sv_add<VTYPE,ETYPE>))>(*this, lib, "+", SideEffects::none, "das_sv_add<" #VTYPE "," #ETYPE ">")->args({"a","b"}); \
+    addExternInline<DAS_BIND_FUN((das_sv_sub<VTYPE,ETYPE>))>(*this, lib, "-", SideEffects::none, "das_sv_sub<" #VTYPE "," #ETYPE ">")->args({"a","b"}); \
+    addExternInline<DAS_BIND_FUN((das_sv_mul<VTYPE,ETYPE>))>(*this, lib, "*", SideEffects::none, "das_sv_mul<" #VTYPE "," #ETYPE ">")->args({"a","b"}); \
+    addExternInline<DAS_BIND_FUN((das_sv_neg<VTYPE,ETYPE>))>(*this, lib, "-", SideEffects::none, "das_sv_neg<" #VTYPE "," #ETYPE ">")->args({"a"}); \
+    addExternInline<DAS_BIND_FUN((das_sv_set_add<VTYPE,ETYPE>))>(*this, lib, "+=", SideEffects::modifyArgument, "das_sv_set_add<" #VTYPE "," #ETYPE ">")->args({"a","b"}); \
+    addExternInline<DAS_BIND_FUN((das_sv_set_sub<VTYPE,ETYPE>))>(*this, lib, "-=", SideEffects::modifyArgument, "das_sv_set_sub<" #VTYPE "," #ETYPE ">")->args({"a","b"}); \
+    addExternInline<DAS_BIND_FUN((das_sv_set_mul<VTYPE,ETYPE>))>(*this, lib, "*=", SideEffects::modifyArgument, "das_sv_set_mul<" #VTYPE "," #ETYPE ">")->args({"a","b"});
+        ADD_SVEC_ARITH(byte2, int8_t);
+        ADD_SVEC_ARITH(byte3, int8_t);
+        ADD_SVEC_ARITH(byte4, int8_t);
+        ADD_SVEC_ARITH(byte8, int8_t);
+        ADD_SVEC_ARITH(byte16, int8_t);
+        ADD_SVEC_ARITH(ubyte2, uint8_t);
+        ADD_SVEC_ARITH(ubyte3, uint8_t);
+        ADD_SVEC_ARITH(ubyte4, uint8_t);
+        ADD_SVEC_ARITH(ubyte8, uint8_t);
+        ADD_SVEC_ARITH(ubyte16, uint8_t);
+        ADD_SVEC_ARITH(short2, int16_t);
+        ADD_SVEC_ARITH(short3, int16_t);
+        ADD_SVEC_ARITH(short4, int16_t);
+        ADD_SVEC_ARITH(short8, int16_t);
+        ADD_SVEC_ARITH(ushort2, uint16_t);
+        ADD_SVEC_ARITH(ushort3, uint16_t);
+        ADD_SVEC_ARITH(ushort4, uint16_t);
+        ADD_SVEC_ARITH(ushort8, uint16_t);
         // the integer-lattice bit surface, parity with addFunctionVecBit on the 32-bit vector
         // families: per-lane <<//>> by a scalar count (masked to lane width; signed >> is
         // arithmetic), bitwise & | ^, and the five compound assigns — the JIT overrides all
@@ -705,6 +754,161 @@ addFunction ( (makeBuiltInFn<SimNode_WVecCtor<VTYPE,ETYPE,16>,const VTYPE,ETYPE,
         ADD_SVEC_BITOPS(vint16, int32_t);
         ADD_SVEC_BITOPS(vuint8, uint32_t);
         ADD_SVEC_BITOPS(vuint16, uint32_t);
+#define ADD_SVEC_LANE_SHIFTS(VTYPE,ETYPE) \
+    addExternInline<DAS_BIND_FUN((das_sv_shrv<VTYPE,ETYPE>))>(*this, lib, ">>", SideEffects::none, "das_sv_shrv<" #VTYPE "," #ETYPE ">")->args({"v","counts"}); \
+    addExternInline<DAS_BIND_FUN((das_sv_shlv<VTYPE,ETYPE>))>(*this, lib, "<<", SideEffects::none, "das_sv_shlv<" #VTYPE "," #ETYPE ">")->args({"v","counts"});
+        ADD_SVEC_LANE_SHIFTS(int2, int32_t);
+        ADD_SVEC_LANE_SHIFTS(int3, int32_t);
+        ADD_SVEC_LANE_SHIFTS(int4, int32_t);
+        ADD_SVEC_LANE_SHIFTS(uint2, uint32_t);
+        ADD_SVEC_LANE_SHIFTS(uint3, uint32_t);
+        ADD_SVEC_LANE_SHIFTS(uint4, uint32_t);
+        ADD_SVEC_LANE_SHIFTS(vint8, int32_t);
+        ADD_SVEC_LANE_SHIFTS(vint16, int32_t);
+        ADD_SVEC_LANE_SHIFTS(vuint8, uint32_t);
+        ADD_SVEC_LANE_SHIFTS(vuint16, uint32_t);
+#define ADD_SVEC_UNSIGNED_LANES(VTYPE,ETYPE) \
+    addExternInline<DAS_BIND_FUN((das_sv_avg<VTYPE,ETYPE>))>(*this, lib, "avg", SideEffects::none, "das_sv_avg<" #VTYPE "," #ETYPE ">")->args({"a","b"}); \
+    addExternInline<DAS_BIND_FUN((das_sv_sub_sat<VTYPE,ETYPE>))>(*this, lib, "sub_sat", SideEffects::none, "das_sv_sub_sat<" #VTYPE "," #ETYPE ">")->args({"a","b"});
+        ADD_SVEC_UNSIGNED_LANES(ubyte2, uint8_t);
+        ADD_SVEC_UNSIGNED_LANES(ubyte3, uint8_t);
+        ADD_SVEC_UNSIGNED_LANES(ubyte4, uint8_t);
+        ADD_SVEC_UNSIGNED_LANES(ubyte8, uint8_t);
+        ADD_SVEC_UNSIGNED_LANES(ubyte16, uint8_t);
+        ADD_SVEC_UNSIGNED_LANES(ubyte32, uint8_t);
+        ADD_SVEC_UNSIGNED_LANES(ubyte64, uint8_t);
+        ADD_SVEC_UNSIGNED_LANES(ushort2, uint16_t);
+        ADD_SVEC_UNSIGNED_LANES(ushort3, uint16_t);
+        ADD_SVEC_UNSIGNED_LANES(ushort4, uint16_t);
+        ADD_SVEC_UNSIGNED_LANES(ushort8, uint16_t);
+        ADD_SVEC_UNSIGNED_LANES(ushort16, uint16_t);
+        ADD_SVEC_UNSIGNED_LANES(ushort32, uint16_t);
+#define ADD_WLANE_CTORS(VT, HALF, SPLAT1, SPLAT2) \
+    ADD_WVEC_EXTERN(VT, "das_svec_zero<" #VT ">", das_svec_zero<VT>) \
+    ADD_WVEC_EXTERN(VT, "wide_bits<" #VT "," #VT ">", wide_bits<VT,VT>) \
+    ADD_WVEC_EXTERN(VT, "wide_splat<" #VT "," #SPLAT1 ">", wide_splat<VT,SPLAT1>) \
+    ADD_WVEC_EXTERN(VT, "wide_splat<" #VT "," #SPLAT2 ">", wide_splat<VT,SPLAT2>) \
+    ADD_WVEC_EXTERN(VT, "wide_join<" #VT ">", wide_join<VT,HALF,HALF>)
+#define ADD_WLANE_SIGN(SVT, UVT) \
+    ADD_WVEC_EXTERN(SVT, "wide_bits<" #SVT "," #UVT ">", wide_bits<SVT,UVT>) \
+    ADD_WVEC_EXTERN(UVT, "wide_bits<" #UVT "," #SVT ">", wide_bits<UVT,SVT>)
+#define ADD_WLANE_INT(VT, ET) \
+    ADD_SVEC_ARITH(VT, ET) \
+    ADD_SVEC_BITOPS(VT, ET)
+        ADD_WLANE_CTORS(byte32,   byte16,   int32_t, uint32_t)
+        ADD_WLANE_CTORS(byte64,   byte32,   int32_t, uint32_t)
+        ADD_WLANE_CTORS(ubyte32,  ubyte16,  int32_t, uint32_t)
+        ADD_WLANE_CTORS(ubyte64,  ubyte32,  int32_t, uint32_t)
+        ADD_WLANE_CTORS(short16,  short8,   int32_t, uint32_t)
+        ADD_WLANE_CTORS(short32,  short16,  int32_t, uint32_t)
+        ADD_WLANE_CTORS(ushort16, ushort8,  int32_t, uint32_t)
+        ADD_WLANE_CTORS(ushort32, ushort16, int32_t, uint32_t)
+        ADD_WLANE_CTORS(half16,   half8,    float,   double)
+        ADD_WLANE_CTORS(half32,   half16,   float,   double)
+        ADD_WLANE_SIGN(byte32, ubyte32)
+        ADD_WLANE_SIGN(byte64, ubyte64)
+        ADD_WLANE_SIGN(short16, ushort16)
+        ADD_WLANE_SIGN(short32, ushort32)
+        ADD_WLANE_INT(byte32, int8_t)
+        ADD_WLANE_INT(byte64, int8_t)
+        ADD_WLANE_INT(ubyte32, uint8_t)
+        ADD_WLANE_INT(ubyte64, uint8_t)
+        ADD_WLANE_INT(short16, int16_t)
+        ADD_WLANE_INT(short32, int16_t)
+        ADD_WLANE_INT(ushort16, uint16_t)
+        ADD_WLANE_INT(ushort32, uint16_t)
+        ADD_SVEC_CVT(short16, int16_t, byte16, int8_t);
+        ADD_SVEC_CVT(ushort16, uint16_t, ubyte16, uint8_t);
+        ADD_SVEC_CVT(short32, int16_t, byte32, int8_t);
+        ADD_SVEC_CVT(ushort32, uint16_t, ubyte32, uint8_t);
+        ADD_SVEC_CVT(vint8, int32_t, ushort8, uint16_t);
+        ADD_SVEC_CVT(vint16, int32_t, short16, int16_t);
+        ADD_SVEC_CVT(vint16, int32_t, ushort16, uint16_t);
+        ADD_SVEC_CVT(vint16, int32_t, ubyte16, uint8_t);
+        ADD_SVEC_CVT(vuint16, uint32_t, ushort16, uint16_t);
+        ADD_SVEC_CVT(byte16, int8_t, short16, int16_t);       ADD_SVEC_CVT_SAT(byte16, int8_t, short16, int16_t);
+        ADD_SVEC_CVT(ubyte16, uint8_t, ushort16, uint16_t);   ADD_SVEC_CVT_SAT(ubyte16, uint8_t, ushort16, uint16_t);
+        ADD_SVEC_CVT(byte32, int8_t, short32, int16_t);       ADD_SVEC_CVT_SAT(byte32, int8_t, short32, int16_t);
+        ADD_SVEC_CVT(ubyte32, uint8_t, ushort32, uint16_t);   ADD_SVEC_CVT_SAT(ubyte32, uint8_t, ushort32, uint16_t);
+        ADD_SVEC_CVT(short16, int16_t, vint16, int32_t);      ADD_SVEC_CVT_SAT(short16, int16_t, vint16, int32_t);
+        ADD_SVEC_CVT(ushort16, uint16_t, vuint16, uint32_t);  ADD_SVEC_CVT_SAT(ushort16, uint16_t, vuint16, uint32_t);
+        ADD_SVEC_CVT(half16, float16_t, vfloat16, float);
+        ADD_SVEC_CVT(vfloat16, float, half16, float16_t);
+        addExternInline<DAS_BIND_FUN((das_widot4<vint8,byte32,byte32>))>(*this, lib, "idot4", SideEffects::none, "das_widot4<vint8,byte32,byte32>")->args({"acc","a","b"});
+        addExternInline<DAS_BIND_FUN((das_widot4<vint8,ubyte32,byte32>))>(*this, lib, "idot4", SideEffects::none, "das_widot4<vint8,ubyte32,byte32>")->args({"acc","a","b"});
+        addExternInline<DAS_BIND_FUN((das_widot4z<vint8,byte32,byte32>))>(*this, lib, "idot4", SideEffects::none, "das_widot4z<vint8,byte32,byte32>")->args({"a","b"});
+        addExternInline<DAS_BIND_FUN((das_widot4z<vint8,ubyte32,byte32>))>(*this, lib, "idot4", SideEffects::none, "das_widot4z<vint8,ubyte32,byte32>")->args({"a","b"});
+        addExternInline<DAS_BIND_FUN((das_widot4<vint16,byte64,byte64>))>(*this, lib, "idot4", SideEffects::none, "das_widot4<vint16,byte64,byte64>")->args({"acc","a","b"});
+        addExternInline<DAS_BIND_FUN((das_widot4<vint16,ubyte64,byte64>))>(*this, lib, "idot4", SideEffects::none, "das_widot4<vint16,ubyte64,byte64>")->args({"acc","a","b"});
+        addExternInline<DAS_BIND_FUN((das_widot4z<vint16,byte64,byte64>))>(*this, lib, "idot4", SideEffects::none, "das_widot4z<vint16,byte64,byte64>")->args({"a","b"});
+        addExternInline<DAS_BIND_FUN((das_widot4z<vint16,ubyte64,byte64>))>(*this, lib, "idot4", SideEffects::none, "das_widot4z<vint16,ubyte64,byte64>")->args({"a","b"});
+        addExternInline<DAS_BIND_FUN((das_widot2<vint8,short16>))>(*this, lib, "idot2", SideEffects::none, "das_widot2<vint8,short16>")->args({"acc","a","b"});
+        addExternInline<DAS_BIND_FUN((das_widot2z<vint8,short16>))>(*this, lib, "idot2", SideEffects::none, "das_widot2z<vint8,short16>")->args({"a","b"});
+        addExternInline<DAS_BIND_FUN((das_widot2<vint16,short32>))>(*this, lib, "idot2", SideEffects::none, "das_widot2<vint16,short32>")->args({"acc","a","b"});
+        addExternInline<DAS_BIND_FUN((das_widot2z<vint16,short32>))>(*this, lib, "idot2", SideEffects::none, "das_widot2z<vint16,short32>")->args({"a","b"});
+        addExternInline<DAS_BIND_FUN((das_wshuffle<byte32,ubyte32>))>(*this, lib, "shuffle", SideEffects::none, "das_wshuffle<byte32,ubyte32>")->args({"lut","idx"});
+        addExternInline<DAS_BIND_FUN((das_wshuffle<byte64,ubyte64>))>(*this, lib, "shuffle", SideEffects::none, "das_wshuffle<byte64,ubyte64>")->args({"lut","idx"});
+#define ADD_VCMP(VT, ET, MT, MET) \
+    addExternInline<DAS_BIND_FUN((das_vcmp<MT,MET,VT,ET,0>))>(*this, lib, "cmp_eq", SideEffects::none, "das_vcmp<" #MT "," #MET "," #VT "," #ET ",0>")->args({"a","b"}); \
+    addExternInline<DAS_BIND_FUN((das_vcmp<MT,MET,VT,ET,1>))>(*this, lib, "cmp_ne", SideEffects::none, "das_vcmp<" #MT "," #MET "," #VT "," #ET ",1>")->args({"a","b"}); \
+    addExternInline<DAS_BIND_FUN((das_vcmp<MT,MET,VT,ET,2>))>(*this, lib, "cmp_lt", SideEffects::none, "das_vcmp<" #MT "," #MET "," #VT "," #ET ",2>")->args({"a","b"}); \
+    addExternInline<DAS_BIND_FUN((das_vcmp<MT,MET,VT,ET,3>))>(*this, lib, "cmp_le", SideEffects::none, "das_vcmp<" #MT "," #MET "," #VT "," #ET ",3>")->args({"a","b"}); \
+    addExternInline<DAS_BIND_FUN((das_vcmp<MT,MET,VT,ET,4>))>(*this, lib, "cmp_gt", SideEffects::none, "das_vcmp<" #MT "," #MET "," #VT "," #ET ",4>")->args({"a","b"}); \
+    addExternInline<DAS_BIND_FUN((das_vcmp<MT,MET,VT,ET,5>))>(*this, lib, "cmp_ge", SideEffects::none, "das_vcmp<" #MT "," #MET "," #VT "," #ET ",5>")->args({"a","b"}); \
+    addExternInline<DAS_BIND_FUN((das_vselect<MT,VT>))>(*this, lib, "select", SideEffects::none, "das_vselect<" #MT "," #VT ">")->args({"mask","a","b"});
+        ADD_VCMP(float2, float, int2, int32_t)
+        ADD_VCMP(int2, int32_t, int2, int32_t)
+        ADD_VCMP(uint2, uint32_t, uint2, uint32_t)
+        ADD_VCMP(float3, float, int3, int32_t)
+        ADD_VCMP(int3, int32_t, int3, int32_t)
+        ADD_VCMP(uint3, uint32_t, uint3, uint32_t)
+        ADD_VCMP(float4, float, int4, int32_t)
+        ADD_VCMP(int4, int32_t, int4, int32_t)
+        ADD_VCMP(uint4, uint32_t, uint4, uint32_t)
+        ADD_VCMP(half2, float16_t, short2, int16_t)
+        ADD_VCMP(short2, int16_t, short2, int16_t)
+        ADD_VCMP(ushort2, uint16_t, ushort2, uint16_t)
+        ADD_VCMP(half3, float16_t, short3, int16_t)
+        ADD_VCMP(short3, int16_t, short3, int16_t)
+        ADD_VCMP(ushort3, uint16_t, ushort3, uint16_t)
+        ADD_VCMP(half4, float16_t, short4, int16_t)
+        ADD_VCMP(short4, int16_t, short4, int16_t)
+        ADD_VCMP(ushort4, uint16_t, ushort4, uint16_t)
+        ADD_VCMP(half8, float16_t, short8, int16_t)
+        ADD_VCMP(short8, int16_t, short8, int16_t)
+        ADD_VCMP(ushort8, uint16_t, ushort8, uint16_t)
+        ADD_VCMP(byte2, int8_t, byte2, int8_t)
+        ADD_VCMP(ubyte2, uint8_t, ubyte2, uint8_t)
+        ADD_VCMP(byte3, int8_t, byte3, int8_t)
+        ADD_VCMP(ubyte3, uint8_t, ubyte3, uint8_t)
+        ADD_VCMP(byte4, int8_t, byte4, int8_t)
+        ADD_VCMP(ubyte4, uint8_t, ubyte4, uint8_t)
+        ADD_VCMP(byte8, int8_t, byte8, int8_t)
+        ADD_VCMP(ubyte8, uint8_t, ubyte8, uint8_t)
+        ADD_VCMP(byte16, int8_t, byte16, int8_t)
+        ADD_VCMP(ubyte16, uint8_t, ubyte16, uint8_t)
+        ADD_VCMP(vfloat8, float, vint8, int32_t)
+        ADD_VCMP(vint8, int32_t, vint8, int32_t)
+        ADD_VCMP(vuint8, uint32_t, vuint8, uint32_t)
+        ADD_VCMP(vfloat16, float, vint16, int32_t)
+        ADD_VCMP(vint16, int32_t, vint16, int32_t)
+        ADD_VCMP(vuint16, uint32_t, vuint16, uint32_t)
+        ADD_VCMP(byte32, int8_t, byte32, int8_t)
+        ADD_VCMP(ubyte32, uint8_t, ubyte32, uint8_t)
+        ADD_VCMP(byte64, int8_t, byte64, int8_t)
+        ADD_VCMP(ubyte64, uint8_t, ubyte64, uint8_t)
+        ADD_VCMP(short16, int16_t, short16, int16_t)
+        ADD_VCMP(ushort16, uint16_t, ushort16, uint16_t)
+        ADD_VCMP(half16, float16_t, short16, int16_t)
+        ADD_VCMP(short32, int16_t, short32, int16_t)
+        ADD_VCMP(ushort32, uint16_t, ushort32, uint16_t)
+        ADD_VCMP(half32, float16_t, short32, int16_t)
+#undef ADD_VCMP
+#undef ADD_WLANE_INT
+#undef ADD_WLANE_SIGN
+#undef ADD_WLANE_CTORS
+#undef ADD_WVEC_EXTERN
+#undef ADD_SVEC_ARITH
 #undef ADD_SVEC_BITOPS
 #undef ADD_SVEC_CVT
 #undef ADD_SVEC_CVT_SAT

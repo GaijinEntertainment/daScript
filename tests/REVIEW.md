@@ -31,16 +31,18 @@ module cache folder (`.cache/daslang/module_cache/`) lives in `module_cache/`, o
 
 **A `[test]` without `standalone` that a diff adds goes into the file of its topic and fence
 signature (the file's program-changing `options`, `ARCHITECTURE.md#fence-signature`) in the
-folder the diff adds it to.**
+folder whose files hold its topic's tests, or, when no folder does, into the uncategorized file
+of its fence signature in the folder the diff adds it to (`ARCHITECTURE.md#file-shape`).**
 
 **A diff that adds a program-changing option (`ARCHITECTURE.md#fence-signature`) to an existing
 test file moves the tests that do not need it to a file of the file's former fence signature, or
 names in the PR body why the whole file takes it, in the same change.**
 
 **A run file (a `.das` file whose name and every directory on whose path do not start with
-`_`, other than `REVIEW.das`; `ARCHITECTURE.md#run-file`, `ARCHITECTURE.md#file-classes`) a diff
-creates for a `[test]` holds a topic or fence signature no other file in the run file's own
-folder holds, or holds tests that carry `standalone` (`ARCHITECTURE.md#file-shape`).**
+`_`, other than `REVIEW.das`; `ARCHITECTURE.md#run-file`, `ARCHITECTURE.md#file-classes`) that
+a diff creates and that holds a `[test]` holds a topic or fence signature no other file in the
+run file's own folder holds, or holds tests that carry `standalone`
+(`ARCHITECTURE.md#file-shape`).**
 
 **A diff that adds a `[test]` to one of a folder's uncategorized files, making three or more
 tests there on one topic, moves those tests into a category file, new or existing, in the same
@@ -112,6 +114,10 @@ of `_`, `failed_`, `cant_`, `invalid_`, and that `test_aot` does not compile or 
 `AOT_*_FILES` filter in `aot/CMakeLists.txt`, or the `--use-aot` skip in `.das_test` - what would
 stop an AOT build compiling or running the file, or, when nothing would, why an AOT build of it
 tests nothing.** Without a stated reason no later diff can tell whether the opt-out is still needed.
+
+**A diff that adds a `[test]` to a file `test_aot` does not compile or does not run checks that the
+reason written beside the opt-out holds for that test; a test whose assertions an AOT build would
+exercise goes into a file `test_aot` runs instead.**
 
 **A CMake regex match (`MATCHES`, or any `REGEX` form of `list` or `string`) over `.das` paths
 that a diff adds or changes never runs on an absolute path: the diff keeps or drops paths with a

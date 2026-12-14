@@ -104,7 +104,17 @@ namespace das {
         tVInt8,
         tVInt16,
         tVUInt8,
-        tVUInt16
+        tVUInt16,
+        tByte32,
+        tByte64,
+        tUByte32,
+        tUByte64,
+        tShort16,
+        tShort32,
+        tUShort16,
+        tUShort32,
+        tHalf16,
+        tHalf32
         // (reserved next: bfloat16 family — bfloat, bfloat2/3/4/8 — decided OUT for now)
     };
 
@@ -171,6 +181,8 @@ namespace das {
         switch ( t ) {
             case Type::tVFloat8: case Type::tVInt8: case Type::tVUInt8:     return 2;
             case Type::tVFloat16: case Type::tVInt16: case Type::tVUInt16:  return 4;
+            case Type::tByte32: case Type::tUByte32: case Type::tShort16: case Type::tUShort16: case Type::tHalf16:  return 2;
+            case Type::tByte64: case Type::tUByte64: case Type::tShort32: case Type::tUShort32: case Type::tHalf32:  return 4;
             default:                                                        return 1;
         }
     }
@@ -270,6 +282,16 @@ namespace das {
     template<> struct ToBasicType<vint16>       { enum { type = Type::tVInt16 }; };
     template<> struct ToBasicType<vuint8>       { enum { type = Type::tVUInt8 }; };
     template<> struct ToBasicType<vuint16>      { enum { type = Type::tVUInt16 }; };
+    template<> struct ToBasicType<byte32>        { enum { type = Type::tByte32 }; };
+    template<> struct ToBasicType<byte64>        { enum { type = Type::tByte64 }; };
+    template<> struct ToBasicType<ubyte32>       { enum { type = Type::tUByte32 }; };
+    template<> struct ToBasicType<ubyte64>       { enum { type = Type::tUByte64 }; };
+    template<> struct ToBasicType<short16>       { enum { type = Type::tShort16 }; };
+    template<> struct ToBasicType<short32>       { enum { type = Type::tShort32 }; };
+    template<> struct ToBasicType<ushort16>      { enum { type = Type::tUShort16 }; };
+    template<> struct ToBasicType<ushort32>      { enum { type = Type::tUShort32 }; };
+    template<> struct ToBasicType<half16>        { enum { type = Type::tHalf16 }; };
+    template<> struct ToBasicType<half32>        { enum { type = Type::tHalf32 }; };
     template<> struct ToBasicType<range>        { enum { type = Type::tRange }; };
     template<> struct ToBasicType<urange>       { enum { type = Type::tURange }; };
     template<> struct ToBasicType<range64>      { enum { type = Type::tRange64 }; };

@@ -6,7 +6,7 @@ using namespace das;
 namespace {
 
 template <typename TT>
-void checkWideVectorType ( Type bt, int size, int dim, Type laneType, const char * name ) {
+void checkWideVectorType ( Type bt, int size, int dim, Type laneType, const char * name, int laneSize = 4, bool tableKey = true ) {
     CHECK_EQ(sizeof(TT), size_t(size));
     CHECK_EQ(alignof(TT), size_t(16));
     CHECK_EQ(Type(ToBasicType<TT>::type), bt);
@@ -15,7 +15,7 @@ void checkWideVectorType ( Type bt, int size, int dim, Type laneType, const char
     CHECK_EQ(t->getAlignOf(), 16);
     CHECK_FALSE(t->isRefType());
     CHECK_FALSE(t->isWorkhorseType());
-    CHECK(t->isTableKeyType());
+    CHECK_EQ(t->isTableKeyType(), tableKey);
     CHECK_FALSE(t->isFoldable());
     CHECK(t->isPod());
     CHECK(t->isRawPod());
@@ -30,7 +30,7 @@ void checkWideVectorType ( Type bt, int size, int dim, Type laneType, const char
     CHECK_EQ(t->getVectorDim(), dim);
     CHECK_EQ(t->getVectorBaseType(), laneType);
     CHECK_EQ(TypeDecl::getVectorType(laneType, dim), bt);
-    CHECK_EQ(t->getVectorFieldOffset(dim - 1), (dim - 1) * 4);
+    CHECK_EQ(t->getVectorFieldOffset(dim - 1), (dim - 1) * laneSize);
     CHECK_EQ(t->describe(), string(name));
     CHECK_EQ(nameToBasicType(name), bt);
     auto mangled = t->getMangledName();
@@ -52,6 +52,16 @@ TEST_CASE("wide vector base types") {
     SUBCASE("vint16")   { checkWideVectorType<vint16>(Type::tVInt16, 64, 16, Type::tInt, "vint16"); }
     SUBCASE("vuint8")   { checkWideVectorType<vuint8>(Type::tVUInt8, 32, 8, Type::tUInt, "vuint8"); }
     SUBCASE("vuint16")  { checkWideVectorType<vuint16>(Type::tVUInt16, 64, 16, Type::tUInt, "vuint16"); }
+    SUBCASE("byte32") { checkWideVectorType<byte32>(Type::tByte32, 32, 32, Type::tInt8, "byte32", 1, false); }
+    SUBCASE("byte64") { checkWideVectorType<byte64>(Type::tByte64, 64, 64, Type::tInt8, "byte64", 1, false); }
+    SUBCASE("ubyte32") { checkWideVectorType<ubyte32>(Type::tUByte32, 32, 32, Type::tUInt8, "ubyte32", 1, false); }
+    SUBCASE("ubyte64") { checkWideVectorType<ubyte64>(Type::tUByte64, 64, 64, Type::tUInt8, "ubyte64", 1, false); }
+    SUBCASE("short16") { checkWideVectorType<short16>(Type::tShort16, 32, 16, Type::tInt16, "short16", 2, false); }
+    SUBCASE("short32") { checkWideVectorType<short32>(Type::tShort32, 64, 32, Type::tInt16, "short32", 2, false); }
+    SUBCASE("ushort16") { checkWideVectorType<ushort16>(Type::tUShort16, 32, 16, Type::tUInt16, "ushort16", 2, false); }
+    SUBCASE("ushort32") { checkWideVectorType<ushort32>(Type::tUShort32, 64, 32, Type::tUInt16, "ushort32", 2, false); }
+    SUBCASE("half16") { checkWideVectorType<half16>(Type::tHalf16, 32, 16, Type::tFloat16, "half16", 2, false); }
+    SUBCASE("half32") { checkWideVectorType<half32>(Type::tHalf32, 64, 32, Type::tFloat16, "half32", 2, false); }
 }
 
 TEST_CASE("isWideVectorType is exactly the wide vector tags") {

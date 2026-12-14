@@ -141,7 +141,7 @@ Companion to `ARCHITECTURE.md` in this folder.
   `das_arg_slots<T>::get`. `returnsByAddress` pairs with `SimNode_AotCMRES::evalTo`,
   `isPassedByAddress` with `das_make_block_cmres`, the `_wide` invoke names with
   `das_invoke*_wide`, the `debug` arm with `das_debug_value`, `GetFunctionInfo` with
-  `FunctionInfo::wide`. `include/daScript/simulate/ARCHITECTURE_WIDE_VECTORS.md#wide-aot`.
+  `FunctionInfo::wide`. `include/daScript/simulate/ARCHITECTURE_WIDE_AOT.md#wide-aot`.
 
 ## aot_standalone
 

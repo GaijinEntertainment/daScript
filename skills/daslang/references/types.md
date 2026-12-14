@@ -80,14 +80,30 @@ int8, `ubyte` unsigned.
 
 - **fp16 arithmetic is closed**: `half4 * half4 + half4` is a `half4`, bit-identical to native
   fp16. `half4(f4)` / `float4(h4)` convert; `half8(lo_float4, hi_float4)` packs.
-- **The integer families are storage, converts, and bits only** - `byte4 + byte4` and ordering
-  compares are compile errors. Widen (`int4(b4)` sign-extends, `uint4(us4)`) and narrow
-  (`short4(i4)`, C truncation) with the target constructor, or saturate (`short4_sat`,
-  `byte8_sat`). `<< >> & | ^` and compound assigns work, scalar `int` shift count masked to the
-  lane width.
+- **The integer families add, subtract and multiply**: `+ - *`, unary `-` and `+= -= *=`,
+  each lane wrapping to its width; `/` is a compile error. Widen (`int4(b4)` sign-extends,
+  `uint4(us4)`) and narrow (`short4(i4)`, C truncation) with the target constructor, or
+  saturate (`short4_sat`, `byte8_sat`). The other signedness at the same width keeps the bits
+  (`ubyte8(b8)`, `short4(us4)`). `<< >> & | ^` and compound assigns work, scalar `int` shift
+  count masked to the lane width. `abs` (`require math`) takes `byteN` / `shortN` and wraps
+  (`-128` stays `-128`).
+- Unsigned lanes add `avg(a, b)` - `(a + b + 1) >> 1` without overflow, so it rounds up - and
+  `sub_sat(a, b)` - `a - b` clamped at zero.
 - 16-lane 8-bit forms carry exact dot products (`idot4(a, b)` -> `int4`, `idot4(acc, a, b)`
   accumulates, `idot(a, b)` reduces to one `int`) and `shuffle(lut, idx)` - bytes out of a
-  16-entry `byte16` by `ubyte16` index.
+  16-entry `byte16` by `ubyte16` index. `idot2(a, b)` / `idot2(acc, a, b)` dot `short8` lanes
+  in pairs into `int4`, wrapping.
+- Built-in byte interleaves on two `byte16` or two `ubyte16`: `zip_low(a, b)` is `a[0], b[0],
+  a[1], b[1], .. a[7], b[7]`, `zip_high(a, b)` the same over lanes 8-15, `unzip_even(a, b)` the
+  even lanes of `a` then of `b`, `unzip_odd(a, b)` the odd lanes. `prefetch(p)` hints that
+  memory at `p` is about to be read; it reads nothing, so any pointer is safe to pass.
+
+Every float, int, uint, half, short, ushort, byte and ubyte vector compares lane by lane:
+`cmp_eq`, `cmp_ne`, `cmp_lt`, `cmp_le`, `cmp_gt`, `cmp_ge` return a mask whose lane is all ones
+where the comparison holds and zero where it does not. An integer vector's mask is its own
+type; `floatN` / `vfloatN` give `intN` / `vintN`, `halfN` gives `shortN`. `select(mask, a, b)`
+takes each bit from `a` where the mask bit is set, else from `b`:
+`select(cmp_gt(a, b), a, b)` is the lane-wise maximum.
 
 Wide vectors - `vfloat8`, `vfloat16`, `vint8`, `vint16`, `vuint8`, `vuint16` - hold 8 or 16
 lanes of 32 bits and pass by value. `vfloat8(1.0)` copies one scalar to every lane, the 8- or
@@ -98,13 +114,34 @@ small-lane forms of the same lane count (`vint8(s8)`, `byte16(i16)`, `byte16_sat
 `half8(f8)`). Two of one type take `+ - * /`, unary minus and plus, `==` and `!=`, lane by
 lane, and integer lanes `& | ^` and `<< >>` by a scalar; `v * s`, `s * v`, `v / s`, `s / v`
 take a scalar of the lane type, and every operator has its compound form (`+=`, `*= s`,
-`&=`, `<<=`). Integer lanes wrap and an integer division by zero panics. `math` works lane by lane as on `float4` / `int4` / `uint4` (`sin`, `min`,
+`&=`, `<<=`). Integer lanes wrap and an integer division by zero panics. `intN`, `uintN`, `vintN`
+and `vuintN` also shift by a vector of counts (`v << counts`, each count masked to 31).
+`math` works lane by lane as on `float4` / `int4` / `uint4` (`sin`, `min`,
 `clamp`, `mad`, `floori`, ...); `dot`, `hadd`, `hmin`, `hmax`, `length`, `distance` and
 `normalize` take all lanes. A swizzle that yields 8 or 16 lanes of `float` / `int` / `uint`
 is the wide vector of that lane type, from any source (`v8.s76543210`, `f4.s01230123`,
 `v16.hi`); the low or high half of a 16-lane variable is writable
 (`v16.hi = vfloat8(0.0)`). `vfloat4`, `vint4` and `vuint4` are other names for
 `float4`, `int4` and `uint4`. The JIT and AOT compile them like any other value type.
+
+Wide small-lane vectors - `byte32`, `byte64`, `ubyte32`, `ubyte64`, `short16`, `short32`,
+`ushort16`, `ushort32`, `half16`, `half32` - are 32 or 64 bytes and pass by value, but are not
+table keys. `byte32()` is zeros, `byte32(x)` truncates one `int` / `uint` into every lane
+(`half16(x)` takes a `float` / `double`), `byte32(lo, hi)` joins two halves (`byte16`,
+`short8`, `half8`, ...). Integer ones take `+ - *`, unary `-`, `& | ^`, `<< >>` by a scalar
+and the compound forms, all wrapping, plus the compares and, as on the narrow forms, `avg` /
+`sub_sat` (unsigned) and `abs` (signed); there is no `==` - use `cmp_eq`. Same-lane-count converts: `short16(b16)`, `ushort32(ub32)`,
+`vint16(s16)`, `vint16(ub16)`, `vuint16(us16)` widen; `byte16(s16)`, `ubyte32(us32)`,
+`short16(i16)`, `ushort16(u16)` truncate and their `_sat` forms clamp; `half16(f16)` /
+`vfloat16(h16)` convert floats. `half16` / `half32` have no arithmetic. `idot4` on `byte32` /
+`byte64` (first operand also `ubyte32` / `ubyte64`) gives `vint8` / `vint16`, `idot2` on
+`short16` / `short32` gives `vint8` / `vint16`, and `shuffle` on `byte32` / `byte64` with an
+unsigned index looks up within each 16-byte block.
+
+`vload(p, type<VT>)` reads a raw value of type `VT` - a vector, a scalar, a plain-data struct -
+from the bytes at pointer `p`, and `vstore(p, v)` writes one through a `var` pointer; neither
+needs alignment, and both are unsafe:
+`let v = unsafe(vload(p, type<vfloat16>))`.
 
 ## Enumerations
 

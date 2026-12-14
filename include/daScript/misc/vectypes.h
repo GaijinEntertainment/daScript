@@ -409,7 +409,7 @@ namespace das
         __forceinline friend StringWriter & operator<< (StringWriter & stream, const wvec<TT,N> & vec) {
             for ( int i = 0; i != N; ++i ) {
                 if ( i ) stream << DAS_PRINT_VEC_SEPARATROR;
-                stream << vec.s[i];
+                stream << typename svec_print<TT>::type(vec.s[i]);
             }
             return stream;
         }
@@ -428,6 +428,18 @@ namespace das
     typedef wvec<int32_t, 16> vint16;
     typedef wvec<uint32_t, 8> vuint8;
     typedef wvec<uint32_t, 16> vuint16;
+    typedef wvec<int8_t, 32> byte32;
+    typedef wvec<int8_t, 64> byte64;
+    typedef wvec<uint8_t, 32> ubyte32;
+    typedef wvec<uint8_t, 64> ubyte64;
+    typedef wvec<int16_t, 16> short16;
+    typedef wvec<int16_t, 32> short32;
+    typedef wvec<uint16_t, 16> ushort16;
+    typedef wvec<uint16_t, 32> ushort32;
+    typedef wvec<float16_t, 16> half16;
+    typedef wvec<float16_t, 32> half32;
+    static_assert(sizeof(byte32) == 32 && sizeof(byte64) == 64 && sizeof(ubyte32) == 32 && sizeof(ubyte64) == 64 && sizeof(short16) == 32 && sizeof(short32) == 64 && sizeof(ushort16) == 32 && sizeof(ushort32) == 64 && sizeof(half16) == 32 && sizeof(half32) == 64,
+        "wide small-lane vectors must be tightly packed");
 
     static_assert(sizeof(vfloat8) == 32 && sizeof(vint8) == 32 && sizeof(vuint8) == 32
         && sizeof(vfloat16) == 64 && sizeof(vint16) == 64 && sizeof(vuint16) == 64,
@@ -568,6 +580,31 @@ namespace das
         for ( int i = 0; i != 16; ++i ) r.s[i] = lut.s[idx.s[i] & 15];
         return r;
     }
+    template <typename VT>
+    __forceinline VT das_sv_zip_low ( VT a, VT b ) {
+        VT r;
+        for ( int i = 0; i != 8; ++i ) { r.s[2*i] = a.s[i]; r.s[2*i+1] = b.s[i]; }
+        return r;
+    }
+    template <typename VT>
+    __forceinline VT das_sv_zip_high ( VT a, VT b ) {
+        VT r;
+        for ( int i = 0; i != 8; ++i ) { r.s[2*i] = a.s[8+i]; r.s[2*i+1] = b.s[8+i]; }
+        return r;
+    }
+    template <typename VT>
+    __forceinline VT das_sv_unzip_even ( VT a, VT b ) {
+        VT r;
+        for ( int i = 0; i != 8; ++i ) { r.s[i] = a.s[2*i]; r.s[8+i] = b.s[2*i]; }
+        return r;
+    }
+    template <typename VT>
+    __forceinline VT das_sv_unzip_odd ( VT a, VT b ) {
+        VT r;
+        for ( int i = 0; i != 8; ++i ) { r.s[i] = a.s[2*i+1]; r.s[8+i] = b.s[2*i+1]; }
+        return r;
+    }
+    __forceinline void das_prefetch ( const void * ) {}
     // the integer-lattice bit surface (parity with the 32-bit vector families): per-lane
     // shifts by a scalar count masked to the LANE width (the scalar &31 rule at lane size;
     // signed >> is arithmetic, unsigned logical; << wraps lanes like the C cast), and the
@@ -588,6 +625,41 @@ namespace das
         constexpr int n = int(sizeof(VT) / sizeof(ET));
         ET * d = (ET *) &v;
         for ( int i = 0; i != n; ++i ) d[i] = ET(uint32_t(d[i]) << s);
+        return v;
+    }
+    template <typename VT, typename ET>
+    __forceinline VT das_sv_shrv ( VT v, VT counts ) {
+        constexpr int bits = int(sizeof(ET) * 8);
+        constexpr int n = int(sizeof(VT) / sizeof(ET));
+        ET * d = (ET *) &v;
+        const ET * c = (const ET *) &counts;
+        for ( int i = 0; i != n; ++i ) d[i] = ET(d[i] >> (int(c[i]) & (bits - 1)));
+        return v;
+    }
+    template <typename VT, typename ET>
+    __forceinline VT das_sv_avg ( VT a, VT b ) {
+        constexpr int n = int(sizeof(VT) / sizeof(ET));
+        ET * d = (ET *) &a;
+        const ET * c = (const ET *) &b;
+        for ( int i = 0; i != n; ++i ) d[i] = ET((uint32_t(d[i]) + uint32_t(c[i]) + 1u) >> 1);
+        return a;
+    }
+    template <typename VT, typename ET>
+    __forceinline VT das_sv_sub_sat ( VT a, VT b ) {
+        constexpr int n = int(sizeof(VT) / sizeof(ET));
+        ET * d = (ET *) &a;
+        const ET * c = (const ET *) &b;
+        for ( int i = 0; i != n; ++i ) d[i] = d[i] > c[i] ? ET(d[i] - c[i]) : ET(0);
+        return a;
+    }
+    template <typename VT, typename ET>
+    __forceinline VT das_sv_shlv ( VT v, VT counts ) {
+        constexpr int bits = int(sizeof(ET) * 8);
+        constexpr int n = int(sizeof(VT) / sizeof(ET));
+        typedef typename std::make_unsigned<ET>::type UT;
+        ET * d = (ET *) &v;
+        const ET * c = (const ET *) &counts;
+        for ( int i = 0; i != n; ++i ) d[i] = ET(UT(d[i]) << (int(c[i]) & (bits - 1)));
         return v;
     }
     template <typename VT, typename ET>
@@ -621,6 +693,134 @@ namespace das
     __forceinline void das_sv_set_or ( VT & a, VT b ) { a = das_sv_or(a, b); }
     template <typename VT>
     __forceinline void das_sv_set_xor ( VT & a, VT b ) { a = das_sv_xor(a, b); }
+
+    template <typename VT, typename ET>
+    __forceinline VT das_sv_add ( VT a, VT b ) {
+        constexpr int n = int(sizeof(VT) / sizeof(ET));
+        ET * pa = (ET *) &a;
+        const ET * pb = (const ET *) &b;
+        for ( int i = 0; i != n; ++i ) pa[i] = ET(uint32_t(pa[i]) + uint32_t(pb[i]));
+        return a;
+    }
+    template <typename VT, typename ET>
+    __forceinline VT das_sv_sub ( VT a, VT b ) {
+        constexpr int n = int(sizeof(VT) / sizeof(ET));
+        ET * pa = (ET *) &a;
+        const ET * pb = (const ET *) &b;
+        for ( int i = 0; i != n; ++i ) pa[i] = ET(uint32_t(pa[i]) - uint32_t(pb[i]));
+        return a;
+    }
+    template <typename VT, typename ET>
+    __forceinline VT das_sv_mul ( VT a, VT b ) {
+        constexpr int n = int(sizeof(VT) / sizeof(ET));
+        ET * pa = (ET *) &a;
+        const ET * pb = (const ET *) &b;
+        for ( int i = 0; i != n; ++i ) pa[i] = ET(uint32_t(pa[i]) * uint32_t(pb[i]));
+        return a;
+    }
+    template <typename VT, typename ET>
+    __forceinline VT das_sv_neg ( VT a ) {
+        constexpr int n = int(sizeof(VT) / sizeof(ET));
+        ET * pa = (ET *) &a;
+        for ( int i = 0; i != n; ++i ) pa[i] = ET(0u - uint32_t(pa[i]));
+        return a;
+    }
+    template <typename VT, typename ET>
+    __forceinline VT das_sv_abs ( VT a ) {
+        constexpr int n = int(sizeof(VT) / sizeof(ET));
+        ET * pa = (ET *) &a;
+        for ( int i = 0; i != n; ++i ) pa[i] = pa[i] < 0 ? ET(0u - uint32_t(pa[i])) : pa[i];
+        return a;
+    }
+    template <typename VT, typename ET>
+    __forceinline void das_sv_set_add ( VT & a, VT b ) { a = das_sv_add<VT,ET>(a, b); }
+    template <typename VT, typename ET>
+    __forceinline void das_sv_set_sub ( VT & a, VT b ) { a = das_sv_sub<VT,ET>(a, b); }
+    template <typename VT, typename ET>
+    __forceinline void das_sv_set_mul ( VT & a, VT b ) { a = das_sv_mul<VT,ET>(a, b); }
+
+    __forceinline int4 das_idot2 ( int4 acc, short8 a, short8 b ) {
+        int32_t * r = &acc.x;
+        for ( int i = 0; i != 4; ++i ) {
+            const uint32_t lo = uint32_t(int32_t(a.s[i * 2]) * int32_t(b.s[i * 2]));
+            const uint32_t hi = uint32_t(int32_t(a.s[i * 2 + 1]) * int32_t(b.s[i * 2 + 1]));
+            r[i] = int32_t(uint32_t(r[i]) + lo + hi);
+        }
+        return acc;
+    }
+    __forceinline int4 das_idot2z ( short8 a, short8 b ) {
+        return das_idot2(int4(0, 0, 0, 0), a, b);
+    }
+
+    template <typename RT, typename AT, typename BT>
+    __forceinline RT das_widot4 ( RT acc, AT a, BT b ) {
+        constexpr int n = int(sizeof(RT) / sizeof(int32_t));
+        for ( int i = 0; i != n; ++i ) {
+            uint32_t s = uint32_t(acc.s[i]);
+            for ( int j = 0; j != 4; ++j ) s += uint32_t(int32_t(a.s[i * 4 + j]) * int32_t(b.s[i * 4 + j]));
+            acc.s[i] = int32_t(s);
+        }
+        return acc;
+    }
+    template <typename RT, typename AT, typename BT>
+    __forceinline RT das_widot4z ( AT a, BT b ) {
+        RT zero;
+        memset(&zero, 0, sizeof(RT));
+        return das_widot4<RT,AT,BT>(zero, a, b);
+    }
+    template <typename RT, typename VT>
+    __forceinline RT das_widot2 ( RT acc, VT a, VT b ) {
+        constexpr int n = int(sizeof(RT) / sizeof(int32_t));
+        for ( int i = 0; i != n; ++i ) {
+            const uint32_t lo = uint32_t(int32_t(a.s[i * 2]) * int32_t(b.s[i * 2]));
+            const uint32_t hi = uint32_t(int32_t(a.s[i * 2 + 1]) * int32_t(b.s[i * 2 + 1]));
+            acc.s[i] = int32_t(uint32_t(acc.s[i]) + lo + hi);
+        }
+        return acc;
+    }
+    template <typename RT, typename VT>
+    __forceinline RT das_widot2z ( VT a, VT b ) {
+        RT zero;
+        memset(&zero, 0, sizeof(RT));
+        return das_widot2<RT,VT>(zero, a, b);
+    }
+    __forceinline float das_lane_value ( float16_t v ) { return v.toFloat(); }
+    template <typename TT>
+    __forceinline TT das_lane_value ( TT v ) { return v; }
+
+    template <typename MT, typename MET, typename VT, typename ET, int OP>
+    __forceinline MT das_vcmp ( VT a, VT b ) {
+        MT r;
+        memset(&r, 0, sizeof(MT));
+        constexpr int n = int(sizeof(VT) / sizeof(ET));
+        static_assert(n * sizeof(MET) == sizeof(MT), "lane count mismatch");
+        const ET * pa = (const ET *) &a;
+        const ET * pb = (const ET *) &b;
+        MET * pr = (MET *) &r;
+        for ( int i = 0; i != n; ++i ) {
+            const auto x = das_lane_value(pa[i]);
+            const auto y = das_lane_value(pb[i]);
+            const bool t = OP==0 ? x==y : OP==1 ? x!=y : OP==2 ? x<y : OP==3 ? x<=y : OP==4 ? x>y : x>=y;
+            pr[i] = MET(t ? -1 : 0);
+        }
+        return r;
+    }
+    template <typename MT, typename VT>
+    __forceinline VT das_vselect ( MT mask, VT a, VT b ) {
+        static_assert(sizeof(MT) == sizeof(VT), "a mask has its vector's size");
+        const uint8_t * pm = (const uint8_t *) &mask;
+        const uint8_t * pb = (const uint8_t *) &b;
+        uint8_t * pa = (uint8_t *) &a;
+        for ( int i = 0; i != int(sizeof(VT)); ++i ) pa[i] = uint8_t((pm[i] & pa[i]) | (~pm[i] & pb[i]));
+        return a;
+    }
+
+    template <typename LT, typename IT>
+    __forceinline LT das_wshuffle ( LT lut, IT idx ) {
+        LT r;
+        for ( int i = 0; i != int(sizeof(LT)); ++i ) r.s[i] = lut.s[(i & ~15) + (idx.s[i] & 15)];
+        return r;
+    }
 
     template <typename TO, typename TOE, typename FROM, typename FE>
     __forceinline TO das_sv_cvt_sat ( FROM v ) {

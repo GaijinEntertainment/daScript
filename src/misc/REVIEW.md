@@ -3,15 +3,16 @@
 **Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture doc:
 `ARCHITECTURE.md`.
 
-**A diff that makes `JobQue::is_slow_tier_compute` treat a perflevel name outside the list it
-carries ("Performance", "Super") as compute is a defect.**
+**A diff that makes `JobQue::is_slow_tier_compute` treat as compute a perflevel name that is not
+exactly equal to an entry of `computeTiers` (`apple_slow_tier_is_compute`, `job_que.cpp`) is a
+defect.**
 
 **A diff that makes `JobQue::get_num_perf_cores` return nonzero on a platform that reports fewer
 than two CPU performance levels is a defect.**
 
-**A fixed-length copy in `luau_float2string.cpp` stays fixed-length.** `DAS_F2S_MEMCPY` and
-`DAS_F2S_MEMSET` write the constant `sizefast` bytes, not the requested `size`; a diff that
-switches either to `size` is a defect - the constant length is what the compiler inlines.
+**A diff that makes `DAS_F2S_MEMCPY` or `DAS_F2S_MEMSET` (`luau_float2string.cpp`) write `size`
+bytes instead of the constant `sizefast` is a defect.** The constant length is what the compiler
+inlines.
 
 **A diff that raises a `sizefast` constant in `luau_float2string.cpp` also raises
 `DAS_F2S_BUFFER_SIZE` (`include/daScript/misc/float2string.h`), which sizes every caller's

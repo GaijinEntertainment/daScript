@@ -15,6 +15,7 @@ require llvm/daslib/llvm_boost
 require llvm/daslib/llvm_cpu_class
 require llvm/daslib/llvm_jit_common
 require llvm/daslib/llvm_jit_runtime
+require llvm/daslib/ir_dsl
 require daslib/ast_boost
 require strings
 
@@ -26,11 +27,17 @@ struct public JitCtx {
 }
 
 let g_intrin_lookup <- {
+    "$::prefetch" => @@intrinsic_prefetch,
+    "$::zip_low" => @@intrinsic_zip_low,
+    "$::zip_high" => @@intrinsic_zip_high,
+    "$::unzip_even" => @@intrinsic_unzip_even,
+    "$::unzip_odd" => @@intrinsic_unzip_odd,
 // $, aka builtin
     // misc
         "$::length" => @@intrinsic_builtin_length,
         "$::empty" => @@intrinsic_builtin_empty,
         "$::is_standalone_exe" => @@intrinsic_is_standalone_exe,
+        "builtin::jit_converts_halves" => @@intrinsic_jit_converts_halves,
         "$::hash" => @@intrinsic_builtin_hash_string,
     // pointer math
         "$::i_das_ptr_set_add" => @@intrinsic_das_ptr_set_add,
@@ -88,11 +95,39 @@ let g_intrin_lookup <- {
         "$::ubyte4" => @@intrinsic_builtin_lattice_vec,
         "$::ubyte8" => @@intrinsic_builtin_lattice_vec,
         "$::ubyte16" => @@intrinsic_builtin_lattice_vec,
+        "$::byte32" => @@intrinsic_builtin_lattice_vec,
+        "$::byte64" => @@intrinsic_builtin_lattice_vec,
+        "$::ubyte32" => @@intrinsic_builtin_lattice_vec,
+        "$::ubyte64" => @@intrinsic_builtin_lattice_vec,
+        "$::short16" => @@intrinsic_builtin_lattice_vec,
+        "$::short32" => @@intrinsic_builtin_lattice_vec,
+        "$::ushort16" => @@intrinsic_builtin_lattice_vec,
+        "$::ushort32" => @@intrinsic_builtin_lattice_vec,
+        "$::half16" => @@intrinsic_builtin_lattice_vec,
+        "$::half32" => @@intrinsic_builtin_lattice_vec,
     // the idot family (integer dots on the 8-bit lattice) + the byte table select
         "$::idot4" => @@intrinsic_lattice_idot4,
         "$::idot" => @@intrinsic_lattice_idot,
+        "$::idot2" => @@intrinsic_lattice_idot2,
+        "$::cmp_eq" => @@intrinsic_vector_cmp,
+        "$::cmp_ne" => @@intrinsic_vector_cmp,
+        "$::cmp_lt" => @@intrinsic_vector_cmp,
+        "$::cmp_le" => @@intrinsic_vector_cmp,
+        "$::cmp_gt" => @@intrinsic_vector_cmp,
+        "$::cmp_ge" => @@intrinsic_vector_cmp,
+        "$::select" => @@intrinsic_vector_select,
+        "$::avg" => @@intrinsic_lattice_avg,
+        "$::sub_sat" => @@intrinsic_lattice_sub_sat,
         "$::shuffle" => @@intrinsic_lattice_shuffle,
     // saturating narrows (clamp+trunc — backends select sqxtn/packs natively)
+        "$::short8_sat" => @@intrinsic_builtin_lattice_sat,
+        "$::ushort8_sat" => @@intrinsic_builtin_lattice_sat,
+        "$::byte16_sat" => @@intrinsic_builtin_lattice_sat,
+        "$::ubyte16_sat" => @@intrinsic_builtin_lattice_sat,
+        "$::short16_sat" => @@intrinsic_builtin_lattice_sat,
+        "$::ushort16_sat" => @@intrinsic_builtin_lattice_sat,
+        "$::byte32_sat" => @@intrinsic_builtin_lattice_sat,
+        "$::ubyte32_sat" => @@intrinsic_builtin_lattice_sat,
         "$::short2_sat" => @@intrinsic_builtin_lattice_sat,
         "$::short3_sat" => @@intrinsic_builtin_lattice_sat,
         "$::short4_sat" => @@intrinsic_builtin_lattice_sat,
@@ -195,7 +230,8 @@ let g_intrin_lookup <- {
 // That silent degrade-to-fallback contract holds for every table in this section.
 let g_aarch64_intrin_lookup <- {
     "aarch64_neon::tbl16_lo" => @@intrinsic_tbl16,
-    "aarch64_neon::tbl16_hi" => @@intrinsic_tbl16
+    "aarch64_neon::tbl16_hi" => @@intrinsic_tbl16,
+    "aarch64_neon::ushl" => @@intrinsic_ushl
 }
 let g_aarch64_dotprod_intrin_lookup <- {   // ARMv8.2 DotProd
     "aarch64_neon::sdot4" => @@intrinsic_sdot4,
@@ -220,7 +256,9 @@ let g_x64_intrin_lookup <- {
     "x64_avx::dot32_ps" => @@intrinsic_dot32_ps_x64,
     "x64_avx::dot32_acc8" => @@intrinsic_dot32_acc8_x64,
     "x64_avx::dot32_mx4" => @@intrinsic_dot32_mx4_x64,
-    "x64_avx::mx4_dequant32" => @@intrinsic_mx4_dequant32_x64
+    "x64_avx::mx4_dequant32" => @@intrinsic_mx4_dequant32_x64,
+    "x64_avx::maddubs" => @@intrinsic_maddubs_x64,
+    "x64_avx::sign_apply" => @@intrinsic_sign_apply_x64
 }
 
 // AVX kernel-matrix tiers — same contract, finer gates (see the
@@ -239,6 +277,23 @@ let g_x64_avx512bw_intrin_lookup <- {   // zmm byte ops (VPABSB/VPMADDUBSW/VPSHU
 }
 let g_x64_avx512vnni_intrin_lookup <- {   // zmm VPDPBUSD (the bw gate is a prerequisite)
     "x64_avx::dot64_acc16_vnni" => @@intrinsic_dot64_acc16_vnni_x64
+}
+let g_x64_avx512bf16_intrin_lookup <- {
+    "x64_avx::to_bf16" => @@intrinsic_to_bf16_x64
+}
+let g_x64_amx_bf16_intrin_lookup <- {
+    "x64_amx::tile_config" => @@intrinsic_tile_config_x64,
+    "x64_amx::tile_zero" => @@intrinsic_tile_zero_x64,
+    "x64_amx::tile_load" => @@intrinsic_tile_load_x64,
+    "x64_amx::tile_store" => @@intrinsic_tile_store_x64,
+    "x64_amx::tile_dot_bf16" => @@intrinsic_tile_dot_bf16_x64
+}
+let g_x64_amx_linux_intrin_lookup <- {
+    "x64_amx::tile_permission" => @@intrinsic_tile_permission_x64
+}
+let g_x64_avx512vbmi_intrin_lookup <- {
+    "x64_avx::multishift" => @@intrinsic_multishift_x64,
+    "x64_avx::permute2" => @@intrinsic_permute2_x64
 }
 
 let g_f16_cvt_intrin_lookup <- {
@@ -263,7 +318,7 @@ let g_f16_lattice_intrin_lookup <- {
 typedef IntrinsicFn = function<(var ctx : JitCtx; expr : ExprCallFunc?; arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue?>
 
 //! the intrinsic `name` lowers to on this target: the generic table, then the tables of its features
-[arch(at = "../ARCHITECTURE_TARGET_FEATURES.md#wasm-lowerings")]
+[arch(at = "../ARCHITECTURE_TARGET_FEATURES.md#wasm-lowerings"), arch(at = "../ARCHITECTURE_TARGET_FEATURES.md#isa-verb-rows")]
 def private get_intrinsic(target : JitTarget; name : string) : IntrinsicFn {
     var fn : IntrinsicFn
     let find_in = $(tab : table<string; IntrinsicFn>) {
@@ -296,6 +351,18 @@ def private get_intrinsic(target : JitTarget; name : string) : IntrinsicFn {
     if (tiers.avx512vnni) {
         invoke(find_in, g_x64_avx512vnni_intrin_lookup)
     }
+    if (tiers.avx512vbmi) {
+        invoke(find_in, g_x64_avx512vbmi_intrin_lookup)
+    }
+    if (tiers.avx512bw && target.features.avx512bf16) {
+        invoke(find_in, g_x64_avx512bf16_intrin_lookup)
+    }
+    if (tiers.amx_bf16) {
+        invoke(find_in, g_x64_amx_bf16_intrin_lookup)
+        if (target.os_linux) {
+            invoke(find_in, g_x64_amx_linux_intrin_lookup)
+        }
+    }
     invoke(find_in, target_has_half_converts(target) ? g_f16_cvt_intrin_lookup
         : g_f16_soft_intrin_lookup)
     invoke(find_in, g_f16_lattice_intrin_lookup)
@@ -310,10 +377,130 @@ def private is_wide_lane_constructor(expr : ExprCallFunc?) : bool {
     return true
 }
 
+let private g_wide_intrin_rows <- {
+    "math::mad",
+    "math::abs",
+    "x64_avx::maddubs",
+    "x64_avx::sign_apply",
+    "x64_avx::multishift",
+    "x64_avx::permute2",
+    "x64_avx::to_bf16",
+    "$::cmp_eq",
+    "$::cmp_ne",
+    "$::cmp_lt",
+    "$::cmp_le",
+    "$::cmp_gt",
+    "$::cmp_ge",
+    "$::select",
+    "$::avg",
+    "$::sub_sat",
+    "$::idot4",
+    "$::idot2",
+    "$::shuffle",
+    "$::half8",
+    "$::short8",
+    "$::ushort8",
+    "$::byte8",
+    "$::ubyte8",
+    "$::byte16",
+    "$::ubyte16",
+    "$::byte32",
+    "$::byte64",
+    "$::ubyte32",
+    "$::ubyte64",
+    "$::short16",
+    "$::short32",
+    "$::ushort16",
+    "$::ushort32",
+    "$::half16",
+    "$::half32",
+    "$::byte8_sat",
+    "$::ubyte8_sat",
+    "$::short8_sat",
+    "$::ushort8_sat",
+    "$::byte16_sat",
+    "$::ubyte16_sat",
+    "$::short16_sat",
+    "$::ushort16_sat",
+    "$::byte32_sat",
+    "$::ubyte32_sat"
+}
+
+//! how the JIT builds a 32-bit-lane wide vector out of vectors,
+//! where it does
+enum private WideMake {
+    none
+    //! one vector of 8-bit, 16-bit or half lanes: `vint16(s16)`,
+    //! `vfloat16(h16)`
+    widen
+    to_float    //! one vector of int or uint lanes: `vfloat8(i8)`
+    //! halves or quarters of its own lane type, low first:
+    //! `vfloat16(lo8, hi8)`
+    join
+}
+
+def private wide_make_of(expr : ExprCallFunc?) : WideMake {
+    return WideMake.none if (empty(expr.arguments) || !expr._type.isWideVectorType
+        || expr.func._module.name != "$")
+    let rb = expr._type.vectorBaseType
+    return WideMake.none if (rb != Type.tInt && rb != Type.tUInt && rb != Type.tFloat)
+    var lanes = 0
+    var same = true
+    for (arg in expr.arguments) {
+        return WideMake.none if (!arg._type.isVectorType)
+        lanes += arg._type.vectorDim
+        same &&= arg._type.vectorBaseType == rb
+    }
+    return WideMake.none if (lanes != expr._type.vectorDim)
+    return same ? WideMake.join : WideMake.none if (length(expr.arguments) > 1)
+    let ab = expr.arguments[0]._type.vectorBaseType
+    if (rb == Type.tFloat) {
+        return (ab == Type.tFloat16 ? WideMake.widen
+            : (ab == Type.tInt || ab == Type.tUInt) ? WideMake.to_float : WideMake.none)
+    }
+    return ((ab == Type.tInt8 || ab == Type.tUInt8 || ab == Type.tInt16 || ab == Type.tUInt16)
+        ? WideMake.widen : WideMake.none)
+}
+
+def private is_wide_from_small(expr : ExprCallFunc?) : bool => wide_make_of(expr) != WideMake.none
+
+[arch(at = "../ARCHITECTURE_WIDE_VECTORS.md#wide-intrinsic-rows")]
+def private intrinsic_wide_from_small(var ctx : JitCtx; expr : ExprCallFunc?;
+                                      arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
+    let kind = wide_make_of(expr)
+    if (kind == WideMake.join) {
+        var parts := arguments
+        while (length(parts) > 1) {
+            let n = int(LLVMGetVectorSize(LLVMTypeOf(parts[0])))
+            var inscope mask <- [for (i in range(n * 2)); i]
+            let pairs = length(parts) / 2
+            for (i in range(pairs)) {
+                parts[i] = LLVMBuildShuffleVector(ctx.builder, ctx.types, parts[i * 2],
+                    parts[i * 2 + 1], mask, "join")
+            }
+            parts |> resize(pairs)
+        }
+        return parts[0]
+    }
+    let ab = expr.arguments[0]._type.vectorBaseType
+    let to = type_to_llvm_type(expr._type)
+    let unsigned = ab == Type.tUInt || ab == Type.tUInt8 || ab == Type.tUInt16
+    if (kind == WideMake.to_float) {
+        return (unsigned ? LLVMBuildUIToFP(ctx.builder, arguments[0], to, "")
+            : LLVMBuildSIToFP(ctx.builder, arguments[0], to, ""))
+    }
+    return build_fp_convert(ctx.target, ctx.builder, arguments[0], to, "") if (ab == Type.tFloat16)
+    return (unsigned ? LLVMBuildZExt(ctx.builder, arguments[0], to, "")
+        : LLVMBuildSExt(ctx.builder, arguments[0], to, ""))
+}
+
+[arch(at = "../ARCHITECTURE_WIDE_VECTORS.md#wide-intrinsic-rows")]
 def public has_intrinsic(target : JitTarget; expr : ExprCallFunc?) {
-    if (expr.func.hasWideSignature && !is_wide_lane_constructor(expr)) return false
-    assume argType = expr.arguments[0]._type
+    return true if (is_wide_from_small(expr))
     let call_name = "{expr.func._module.name}::{expr.func.name}"
+    if (expr.func.hasWideSignature && !is_wide_lane_constructor(expr)
+        && !key_exists(g_wide_intrin_rows, call_name)) return false
+    assume argType = expr.arguments[0]._type
 
     // Name match alone is not enough — argument types narrow it: $::length only handles arrays
     // (not table<...> or dasvector wrappers), intrinsics never take handle types (int64(clock)),
@@ -331,7 +518,8 @@ def public lookup_intinsic(target : JitTarget; g_ctx : LLVMContextRef;
                            expr : ExprCallFunc?;
                            arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
     var result : LLVMOpaqueValue?
-    let fn = get_intrinsic(target, "{expr.func._module.name}::{expr.func.name}")
+    let fn = (is_wide_from_small(expr) ? @@intrinsic_wide_from_small
+        : get_intrinsic(target, "{expr.func._module.name}::{expr.func.name}"))
     if (fn != null) {
         var jit = JitCtx(ctx = g_ctx, builder = g_builder, types = types, target = target)
         result = fn |> invoke(jit, expr, arguments)
@@ -380,6 +568,11 @@ def intrinsic_builtin_empty(var ctx : JitCtx; expr : ExprCallFunc?; arguments : 
 def intrinsic_is_standalone_exe(var ctx : JitCtx; _expr : ExprCallFunc?; _arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {   // nolint:LINT014 — table-uniform signature required by g_intrin_lookup
     return LLVMConstInt(ctx.types.t_int1, g_jit_exe_mode ? 1ul : 0ul, 0)
 }
+
+def intrinsic_jit_converts_halves(var ctx : JitCtx; // nolint:LINT014 — g_intrin_lookup signature
+                                  _expr : ExprCallFunc?;
+                                  _arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? =>
+    LLVMConstInt(ctx.types.t_int1, target_has_half_converts(ctx.target) ? 1ul : 0ul, 0)
 
 // Inlined hash(string) -> uint64, reproducing hash_blockz64 (anyhash.h) bit-for-bit:
 // FNV-1a over a zero-terminated 16-bit word stream; null -> FNV basis; final clamp
@@ -709,6 +902,7 @@ def lattice_scalar_to_elem(var ctx : JitCtx; val : LLVMOpaqueValue?; srcBt : Typ
     return LLVMBuildTruncOrBitCast(ctx.builder, val, dstT, "")      // int/uint -> C truncation
 }
 
+[arch(at = "../ARCHITECTURE_WIDE_VECTORS.md#wide-intrinsic-rows")]
 def intrinsic_builtin_lattice_vec(var ctx : JitCtx; expr : ExprCallFunc?; arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
     assume resType = expr._type
     let dstVecT = type_to_llvm_type(resType)
@@ -739,6 +933,12 @@ def intrinsic_builtin_lattice_vec(var ctx : JitCtx; expr : ExprCallFunc?; argume
             if (srcBt == Type.tUInt8 && dstBt == Type.tUInt16) {
                 return LLVMBuildZExt(ctx.builder, arguments[0], dstVecT, string(expr.name))     // ubyte -> ushort widen
             }
+            let bytes = srcBt == Type.tInt8 || srcBt == Type.tUInt8
+            let same_width = (bytes ? (dstBt == Type.tInt8 || dstBt == Type.tUInt8)
+                : (dstBt == Type.tInt16 || dstBt == Type.tUInt16))
+            if (same_width) {
+                return arguments[0]
+            }
             failed_E(expr, "unsupported lattice convert {expr.name}({describe(argType)})")
             return null
         }
@@ -751,6 +951,11 @@ def intrinsic_builtin_lattice_vec(var ctx : JitCtx; expr : ExprCallFunc?; argume
         var lo = build_fp_convert(ctx.target, ctx.builder, arguments[0], half4T, "half8_pack_lo")
         var hi = build_fp_convert(ctx.target, ctx.builder, arguments[1], half4T, "half8_pack_hi")
         return LLVMBuildShuffleVector(ctx.builder, ctx.types, lo, hi, [0, 1, 2, 3, 4, 5, 6, 7], "half8_pack")
+    }
+    if (length(arguments) == 2 && argType.isVectorType) {
+        let mask <- [for (i in range(resType.vectorDim)); i]
+        return LLVMBuildShuffleVector(ctx.builder, ctx.types, arguments[0], arguments[1], mask,
+            "join")
     }
     // per-lane ctor (registrations are scalar-args-only for the lattice families)
     var vres = LLVMGetUndef(dstVecT)
@@ -1665,7 +1870,288 @@ def intrinsic_lattice_idot(var ctx : JitCtx; expr : ExprCallFunc?; arguments : a
     return LLVMBuildCall2(ctx.builder, ftyp, decl, fargs, "idot")
 }
 
+//! the call of the intrinsic `name` over the first `arity` of
+//! `arguments`; `overload` is the type an overloaded intrinsic is
+//! declared for
+def private call_intrinsic(ctx : JitCtx; name : string; arguments : array<LLVMOpaqueValue?>;
+                           arity : int; var overload : LLVMOpaqueType? = null) : LLVMOpaqueValue? {
+    var res : LLVMOpaqueValue?
+    ir_at(ctx.builder, null, null) {
+        res = intrinsic(name, overload, [for (i in range(arity)); ir(arguments[i])]).v
+    }
+    return res
+}
+
+def intrinsic_maddubs_x64(var ctx : JitCtx; // nolint:LINT014 — g_intrin_lookup signature
+                          _expr : ExprCallFunc?;
+                          arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? =>
+    call_intrinsic(ctx, "llvm.x86.avx2.pmadd.ub.sw", arguments, 2)
+
+def intrinsic_sign_apply_x64(var ctx : JitCtx; // nolint:LINT014 — g_intrin_lookup signature
+                             _expr : ExprCallFunc?;
+                             arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? =>
+    call_intrinsic(ctx, "llvm.x86.avx2.psign.b", arguments, 2)
+
+def intrinsic_to_bf16_x64(var ctx : JitCtx; // nolint:LINT014 — g_intrin_lookup signature
+                          _expr : ExprCallFunc?;
+                          arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
+    var res : LLVMOpaqueValue?
+    ir_at(ctx.builder, null, null) {
+        let narrow = fptrunc(ir(arguments[0]),
+            LLVMVectorType(LLVMBFloatTypeInContext(ctx.ctx), 16u))
+        res = bits_as(narrow, LLVMVectorType(ctx.types.t_int16, 16u)).v
+    }
+    return res
+}
+
+//! a tile's register number as the immediate its instruction takes;
+//! null, with an error, unless it is a literal
+def private tile_number(ctx : JitCtx; v : LLVMOpaqueValue?) : LLVMOpaqueValue? {
+    if (LLVMIsAConstantInt(v) == null) {
+        failed("x64_amx: a tile is named by a literal 0 .. 7")
+        return null
+    }
+    return LLVMConstInt(ctx.types.t_int8, LLVMConstIntGetZExtValue(v), 0)
+}
+
+//! null where an argument is null; else the call itself, the
+//! caller's "emitted" marker though the das call is void
+def private tile_instruction(ctx : JitCtx; name : string;
+                             args : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
+    for (a in args) {
+        return null if (a == null)
+    }
+    return call_intrinsic(ctx, name, args, length(args))
+}
+
+def intrinsic_tile_config_x64(var ctx : JitCtx; // nolint:LINT014 — g_intrin_lookup signature
+                              _expr : ExprCallFunc?;
+                              arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
+    let args <- [arguments[0]]
+    return tile_instruction(ctx, "llvm.x86.ldtilecfg", args)
+}
+
+def intrinsic_tile_zero_x64(var ctx : JitCtx; // nolint:LINT014 — g_intrin_lookup signature
+                            _expr : ExprCallFunc?;
+                            arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
+    let args <- [tile_number(ctx, arguments[0])]
+    return tile_instruction(ctx, "llvm.x86.tilezero", args)
+}
+
+def intrinsic_tile_load_x64(var ctx : JitCtx; // nolint:LINT014 — g_intrin_lookup signature
+                            _expr : ExprCallFunc?;
+                            arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
+    let args <- [tile_number(ctx, arguments[0]), arguments[1], arguments[2]]
+    return tile_instruction(ctx, "llvm.x86.tileloadd64", args)
+}
+
+def intrinsic_tile_store_x64(var ctx : JitCtx; // nolint:LINT014 — g_intrin_lookup signature
+                             _expr : ExprCallFunc?;
+                             arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
+    let args <- [tile_number(ctx, arguments[0]), arguments[1], arguments[2]]
+    return tile_instruction(ctx, "llvm.x86.tilestored64", args)
+}
+
+def intrinsic_tile_dot_bf16_x64(var ctx : JitCtx; // nolint:LINT014 — g_intrin_lookup signature
+                                _expr : ExprCallFunc?;
+                                arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
+    let args <- [tile_number(ctx, arguments[0]), tile_number(ctx, arguments[1]),
+        tile_number(ctx, arguments[2])]
+    return tile_instruction(ctx, "llvm.x86.tdpbf16ps", args)
+}
+
+def intrinsic_tile_permission_x64(var ctx : JitCtx; _expr : ExprCallFunc?;
+                                  _arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
+    var types <- [ctx.types.t_int64, ctx.types.t_int64, ctx.types.t_int64]
+    var call_type = LLVMFunctionType(ctx.types.t_int64, types)
+    var syscall = LLVMGetNamedFunction(g_mod, "syscall")
+    if (syscall == null) {
+        syscall = LLVMAddFunction(g_mod, "syscall", call_type)
+    }
+    var res : LLVMOpaqueValue?
+    ir_at(ctx.builder, null, null) {
+        var args <- [ir(ctx.types.ConstI64(158ul)), ir(ctx.types.ConstI64(0x1023ul)),
+            ir(ctx.types.ConstI64(18ul))]
+        res = (call(call_type, ir(syscall), args) == ir(ctx.types.ConstI64(0ul))).v
+    }
+    return res
+}
+
+def intrinsic_unzip_even(var ctx : JitCtx; _expr : ExprCallFunc?;
+                         arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? =>
+    LLVMBuildShuffleVector(ctx.builder, ctx.types, arguments[0], arguments[1],
+        [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30], "unzip_even")
+
+def intrinsic_unzip_odd(var ctx : JitCtx; _expr : ExprCallFunc?;
+                        arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? =>
+    LLVMBuildShuffleVector(ctx.builder, ctx.types, arguments[0], arguments[1],
+        [1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31], "unzip_odd")
+
+def intrinsic_ushl(var ctx : JitCtx; // nolint:LINT014 — g_intrin_lookup signature
+                   _expr : ExprCallFunc?; arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? =>
+    call_intrinsic(ctx, "llvm.aarch64.neon.ushl", arguments, 2, LLVMTypeOf(arguments[0]))
+
+def intrinsic_zip_low(var ctx : JitCtx; _expr : ExprCallFunc?;
+                      arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? =>
+    LLVMBuildShuffleVector(ctx.builder, ctx.types, arguments[0], arguments[1],
+        [0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23], "zip_low")
+
+def intrinsic_zip_high(var ctx : JitCtx; _expr : ExprCallFunc?;
+                       arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? =>
+    LLVMBuildShuffleVector(ctx.builder, ctx.types, arguments[0], arguments[1],
+        [8, 24, 9, 25, 10, 26, 11, 27, 12, 28, 13, 29, 14, 30, 15, 31], "zip_high")
+
+def intrinsic_prefetch(var ctx : JitCtx; _expr : ExprCallFunc?;
+                       arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
+    let args <- [arguments[0], ctx.types.ConstI32(0ul), ctx.types.ConstI32(3ul),
+        ctx.types.ConstI32(1ul)]
+    return call_intrinsic(ctx, "llvm.prefetch", args, 4, ctx.types.LLVMVoidPtrType())
+}
+
+def intrinsic_permute2_x64(var ctx : JitCtx; // nolint:LINT014 — g_intrin_lookup signature
+                           _expr : ExprCallFunc?;
+                           arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? =>
+    call_intrinsic(ctx, "llvm.x86.avx512.vpermi2var.qi.512", arguments, 3)
+
+def intrinsic_multishift_x64(var ctx : JitCtx; // nolint:LINT014 — g_intrin_lookup signature
+                             _expr : ExprCallFunc?;
+                             arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? =>
+    call_intrinsic(ctx, "llvm.x86.avx512.pmultishift.qb.512", arguments, 2)
+
+//! float lanes compare ordered, so a NaN lane is false - and true
+//! under `cmp_ne`, as `!=` is
+def intrinsic_vector_cmp(var ctx : JitCtx; // nolint:LINT014 — g_intrin_lookup signature
+                         expr : ExprCallFunc?;
+                         arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
+    let op = "{expr.func.name}"
+    let bt = expr.arguments[0]._type.vectorBaseType
+    let is_float = bt == Type.tFloat || bt == Type.tFloat16
+    let signed = bt == Type.tInt || bt == Type.tInt8 || bt == Type.tInt16
+    var fpred = LLVMRealPredicate.LLVMRealOGE
+    var ipred = signed ? LLVMIntPredicate.LLVMIntSGE : LLVMIntPredicate.LLVMIntUGE
+    if (op == "cmp_eq") {
+        fpred = LLVMRealPredicate.LLVMRealOEQ
+        ipred = LLVMIntPredicate.LLVMIntEQ
+    } elif (op == "cmp_ne") {
+        fpred = LLVMRealPredicate.LLVMRealUNE
+        ipred = LLVMIntPredicate.LLVMIntNE
+    } elif (op == "cmp_lt") {
+        fpred = LLVMRealPredicate.LLVMRealOLT
+        ipred = signed ? LLVMIntPredicate.LLVMIntSLT : LLVMIntPredicate.LLVMIntULT
+    } elif (op == "cmp_le") {
+        fpred = LLVMRealPredicate.LLVMRealOLE
+        ipred = signed ? LLVMIntPredicate.LLVMIntSLE : LLVMIntPredicate.LLVMIntULE
+    } elif (op == "cmp_gt") {
+        fpred = LLVMRealPredicate.LLVMRealOGT
+        ipred = signed ? LLVMIntPredicate.LLVMIntSGT : LLVMIntPredicate.LLVMIntUGT
+    }
+    var res : LLVMOpaqueValue?
+    ir_at(ctx.builder, null, null) {
+        let a = ir(arguments[0])
+        let b = ir(arguments[1])
+        res = sext(is_float ? fcmp(a, b, fpred) : icmp(a, b, ipred),
+            type_to_llvm_type(expr._type)).v
+    }
+    return res
+}
+
+//! the x64 intrinsic of a `bytes`-wide vector out of the three an
+//! operation has - `xmm`, `ymm` under AVX2, `zmm` under AVX-512 BW;
+//! empty off x64 and where the target lacks the tier
+def private x64_width_name(target : JitTarget; bytes : int; xmm, ymm, zmm : string) : string {
+    return "" if (!target_x64(target))
+    if (bytes == 16) {
+        return xmm
+    } elif (bytes == 32) {
+        return target.features.avx2 ? ymm : ""
+    }
+    return bytes == 64 && x64_tiers(target.features).avx512bw ? zmm : ""
+}
+
+[arch(at = "../ARCHITECTURE_TARGET_FEATURES.md#idot-lowerings")]
+def intrinsic_lattice_avg(var ctx : JitCtx; // nolint:LINT014 — g_intrin_lookup signature
+                          _expr : ExprCallFunc?;
+                          arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
+    var lanes = LLVMTypeOf(arguments[0])
+    let count = LLVMGetVectorSize(lanes)
+    let bits = int(LLVMGetIntTypeWidth(LLVMGetElementType(lanes)))
+    return call_intrinsic(ctx, "llvm.aarch64.neon.urhadd", arguments, 2,
+        lanes) if (target_aarch64(ctx.target) && int(count) * bits == 128)
+    let lane = bits == 8 ? "b" : "w"
+    let name = x64_width_name(ctx.target, int(count) * bits / 8, "llvm.x86.sse2.pavg.{lane}",
+        "llvm.x86.avx2.pavg.{lane}", "llvm.x86.avx512.pavg.{lane}.512")
+    return call_intrinsic(ctx, name, arguments, 2) if (!empty(name))
+    var res : LLVMOpaqueValue?
+    ir_at(ctx.builder, null, null) {
+        var wide_lane = bits == 8 ? ctx.types.t_int16 : ctx.types.t_int32
+        var wide = LLVMVectorType(wide_lane, count)
+        var one = ir(build_const_int_splat(wide_lane, int(count), 1))
+        res = trunc((zext(ir(arguments[0]), wide) + zext(ir(arguments[1]), wide) + one) >> one,
+            lanes).v
+    }
+    return res
+}
+
+[arch(at = "../ARCHITECTURE_TARGET_FEATURES.md#idot-lowerings")]
+def intrinsic_lattice_sub_sat(var ctx : JitCtx; // nolint:LINT014 — g_intrin_lookup signature
+                              _expr : ExprCallFunc?;
+                              arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? =>
+    call_intrinsic(ctx, "llvm.usub.sat", arguments, 2, LLVMTypeOf(arguments[0]))
+
+def intrinsic_vector_select(var ctx : JitCtx; // nolint:LINT014 — g_intrin_lookup signature
+                            _expr : ExprCallFunc?;
+                            arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
+    var res : LLVMOpaqueValue?
+    ir_at(ctx.builder, null, null) {
+        let lanes = LLVMTypeOf(arguments[0])
+        var mask = ir(arguments[0])
+        var picked = ((mask & bits_as(ir(arguments[1]), lanes))
+            | (!mask & bits_as(ir(arguments[2]), lanes)))
+        res = bits_as(picked, LLVMTypeOf(arguments[1])).v
+    }
+    return res
+}
+
+//! lane j of the result: the sum of lanes j * group ..
+//! j * group + group - 1 of `prod`
+def private ir_group_sums(prod : Ir; lanes, group : int) : Ir {
+    var sum : Ir
+    for (g in range(group)) {
+        var inscope mask <- [for (j in range(lanes)); j * group + g]
+        let part = shuffle(prod, prod, mask)
+        sum = g == 0 ? part : sum + part
+    }
+    return sum
+}
+
+[arch(at = "../ARCHITECTURE_TARGET_FEATURES.md#idot-lowerings")]
+def private wide_idot4(ctx : JitCtx; expr : ExprCallFunc?;
+                       arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
+    let first = length(arguments) - 2
+    let lanes = expr._type.vectorDim
+    let a_unsigned = expr.arguments[first]._type.vectorBaseType == Type.tUInt8
+    let tiers = x64_tiers(ctx.target.features)
+    let vni32 = LLVMVectorType(ctx.types.t_int32, uint(lanes))
+    let vnni = a_unsigned && (lanes == 8 ? tiers.vnni256 : tiers.avx512vnni)
+    var res : LLVMOpaqueValue?
+    ir_at(ctx.builder, null, null) {
+        var acc = ir(first == 1 ? arguments[0] : LLVMConstNull(vni32))
+        var a = ir(arguments[first])
+        var b = ir(arguments[first + 1])
+        if (vnni) {
+            res = intrinsic(lanes == 8 ? "llvm.x86.avx512.vpdpbusd.256"
+                : "llvm.x86.avx512.vpdpbusd.512", null, [acc, a, b]).v
+        } else {
+            let wide = LLVMVectorType(ctx.types.t_int32, uint(lanes * 4))
+            var prod = (a_unsigned ? zext(a, wide) : sext(a, wide)) * sext(b, wide)
+            res = (acc + ir_group_sums(prod, lanes, 4)).v
+        }
+    }
+    return res
+}
+
 def intrinsic_lattice_idot4(var ctx : JitCtx; expr : ExprCallFunc?; arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
+    return wide_idot4(ctx, expr, arguments) if (expr._type.isWideVectorType)
     let hasAcc = length(arguments) == 3
     let aIdx = hasAcc ? 1 : 0
     let aUnsigned = expr.arguments[aIdx]._type.vectorBaseType == Type.tUInt8
@@ -1698,31 +2184,71 @@ def intrinsic_lattice_idot4(var ctx : JitCtx; expr : ExprCallFunc?; arguments : 
     return s
 }
 
-// dynamic table select: idx masked to 16 entries. aarch64 emits one @llvm.aarch64.neon.tbl1
-// (baseline NEON — same gate as the tbl16 intrinsics); elsewhere 16 dynamically-indexed lane
-// reads, generic IR every backend accepts (pshufb single-op = the x64 wave)
-[unused_argument(expr)]
-def intrinsic_lattice_shuffle(var ctx : JitCtx; expr : ExprCallFunc?; arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
-    let v16i8 = LLVMVectorType(ctx.types.t_int8, 16u)
-    var idx = LLVMBuildAnd(ctx.builder, arguments[1], splat_v16i8(ctx, 15), "shuffle_idx")
-    if (target_aarch64(ctx.target)) {
-        let id = LLVMLookupIntrinsicID("llvm.aarch64.neon.tbl1")
-        var declTypes <- [v16i8]
-        var decl = id != 0u ? LLVMGetIntrinsicDeclaration(g_mod, id, declTypes) : null
-        if (decl != null) {
-            var fnArgTypes <- [v16i8, v16i8]
-            var fnTy = LLVMFunctionType(v16i8, fnArgTypes)
-            var callArgs <- [arguments[0], idx]
-            return LLVMBuildCall2(ctx.builder, fnTy, decl, callArgs, "shuffle")
+[arch(at = "../ARCHITECTURE_TARGET_FEATURES.md#idot-lowerings")]
+def intrinsic_lattice_idot2(var ctx : JitCtx; // nolint:LINT014 — g_intrin_lookup signature
+                            expr : ExprCallFunc?;
+                            arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
+    let first = length(arguments) - 2
+    let lanes = expr._type.vectorDim
+    let name = (target_wasm(ctx.target) ? (lanes == 4 ? "llvm.wasm.dot" : "")
+        : x64_width_name(ctx.target, lanes * 4, "llvm.x86.sse2.pmadd.wd", "llvm.x86.avx2.pmadd.wd",
+            "llvm.x86.avx512.pmaddw.d.512"))
+    var res : LLVMOpaqueValue?
+    ir_at(ctx.builder, null, null) {
+        var sum : Ir
+        if (!empty(name)) {
+            sum = intrinsic(name, null, [ir(arguments[first]), ir(arguments[first + 1])])
+        } else {
+            let wide = LLVMVectorType(ctx.types.t_int32, uint(lanes * 2))
+            var prod = sext(ir(arguments[first]), wide) * sext(ir(arguments[first + 1]), wide)
+            sum = ir_group_sums(prod, lanes, 2)
         }
+        res = first == 1 ? (ir(arguments[0]) + sum).v : sum.v
     }
-    var vres = LLVMGetUndef(v16i8)
-    for (i in range(16)) {
-        var lane = LLVMBuildExtractElement(ctx.builder, idx, ctx.types.ConstI32(uint64(i)), "")
-        var val = LLVMBuildExtractElement(ctx.builder, arguments[0], lane, "")
-        vres = LLVMBuildInsertElement(ctx.builder, vres, val, ctx.types.ConstI32(uint64(i)), "")
+    return res
+}
+
+//! a byte shuffle a lane at a time: lane i of the result is
+//! `args[0]` at its 16-byte block's start plus `args[1]`'s lane i
+def private shuffle_by_lane(ctx : JitCtx; args : array<LLVMOpaqueValue?>;
+                            lanes : int) : LLVMOpaqueValue? {
+    var res : LLVMOpaqueValue?
+    ir_at(ctx.builder, null, null) {
+        var out = ir(LLVMGetUndef(LLVMTypeOf(args[0])))
+        for (i in range(lanes)) {
+            let from = zext32(element(ir(args[1]), ir(uint(i)))) + ir(uint(i & ~15))
+            out = with_element(out, element(ir(args[0]), from), ir(uint(i)))
+        }
+        res = out.v
     }
-    return vres
+    return res
+}
+
+[arch(at = "../ARCHITECTURE_TARGET_FEATURES.md#idot-lowerings")]
+def private wide_shuffle(ctx : JitCtx; expr : ExprCallFunc?;
+                         arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
+    let lanes = expr._type.vectorDim
+    var idx = LLVMBuildAnd(ctx.builder, arguments[1],
+        build_const_int_splat(ctx.types.t_int8, lanes, 15), "shuffle_idx")
+    let callArgs <- [arguments[0], idx]
+    let name = x64_width_name(ctx.target, lanes, "", "llvm.x86.avx2.pshuf.b",
+        "llvm.x86.avx512.pshuf.b.512")
+    return (empty(name) ? shuffle_by_lane(ctx, callArgs, lanes)
+        : call_intrinsic(ctx, name, callArgs, 2))
+}
+
+[arch(at = "../ARCHITECTURE_TARGET_FEATURES.md#idot-lowerings")]
+def intrinsic_lattice_shuffle(var ctx : JitCtx; // nolint:LINT014 — g_intrin_lookup signature
+                              expr : ExprCallFunc?;
+                              arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
+    return wide_shuffle(ctx, expr, arguments) if (expr._type.isWideVectorType)
+    var idx = LLVMBuildAnd(ctx.builder, arguments[1], splat_v16i8(ctx, 15), "shuffle_idx")
+    let callArgs <- [arguments[0], idx]
+    return call_intrinsic(ctx, "llvm.aarch64.neon.tbl1", callArgs, 2,
+        LLVMTypeOf(idx)) if (target_aarch64(ctx.target))
+    return call_intrinsic(ctx, "llvm.x86.ssse3.pshuf.b.128", callArgs, 2) if (target_x64(ctx.target)
+        && ctx.target.features.avx2)
+    return shuffle_by_lane(ctx, callArgs, 16)
 }
 
 def intrinsic_math_mad_op3(var ctx : JitCtx; expr : ExprCallFunc?; arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
@@ -1732,8 +2258,8 @@ def intrinsic_math_mad_op3(var ctx : JitCtx; expr : ExprCallFunc?; arguments : a
         b = expand_scalar(ctx.builder, b, expr.arguments[0]._type)
     }
     var c = arguments[2]
-    let bt = expr._type.baseType
-    if (bt == Type.tFloat || bt == Type.tDouble || bt == Type.tFloat2 || bt == Type.tFloat3 || bt == Type.tFloat4) {
+    assume rt = expr._type
+    if (rt.isFloatOrDouble || (rt.isVectorType && rt.vectorBaseType == Type.tFloat)) {
         // a*b+c as @llvm.fmuladd — the backend fuses to one fmla (mad is a MAC by contract)
         let lt = type_to_llvm_abi_type(expr._type)
         let id = intrinsic_id(build_op_name("fmuladd", expr._type))
@@ -1757,6 +2283,10 @@ def intrinsic_math_abs(var ctx : JitCtx; expr : ExprCallFunc?; arguments : array
     var int_name = ""
     if (opType.baseType == Type.tUInt || opType.baseType == Type.tUInt64
         || (opType.isVectorType && opType.vectorBaseType == Type.tUInt)) return arguments[0]
+    if (opType.isVectorType && (opType.vectorBaseType == Type.tInt8
+            || opType.vectorBaseType == Type.tInt16)) {
+        return intrinsic_math_abs_int("llvm.abs", ctx, expr, arguments)
+    }
     if (opType.isInteger || (opType.isVectorType && opType.vectorBaseType == Type.tInt)) {
         if (opType.baseType == Type.tInt64 || opType.baseType == Type.tUInt64) {
             int_name = "llvm.abs.i64"

@@ -167,6 +167,9 @@ class JitVisitor : JitFrame {
 
     def override preVisitExpression(expr : Expression const?) : void {
         panicked()
+        if (expr._type != null && wide_small_lanes(expr._type)) {
+            fail("a value of type {describe(expr._type)}", expr.at)
+        }
         entered = expr
         prefer = Reg.none
         if (!empty(asked_in)) {

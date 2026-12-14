@@ -6,8 +6,9 @@ require _dw_common
 
 // Tests for DapiDataWalker — 16/8-bit type lattice leaves
 //
-// Covers: Float16, Half2/3/4/8, Short2/3/4/8, UShort2/3/4/8,
-//         Byte2/3/4/8/16, UByte2/3/4/8/16 dispatch to das-side walkers,
+// Covers: Float16, Half2/3/4/8/16/32, Short2/3/4/8/16/32,
+//         UShort2/3/4/8/16/32, Byte2/3/4/8/16/32/64,
+//         UByte2/3/4/8/16/32/64 dispatch to das-side walkers,
 //         lattice fields inside structs, fixed/dynamic arrays of lattice
 //         elements, and mutation through the by-ref leaf callbacks
 
@@ -26,6 +27,14 @@ struct LatticeStruct {
     ubv : ubyte16
 }
 
+struct WideLatticeStruct {
+    tag : int
+    b64 : byte64
+    us16 : ushort16
+    h32 : half32
+    tail : int
+}
+
 
 // ============================================================
 // Local walker classes
@@ -38,6 +47,12 @@ class LatticeMutator : DapiDataWalker {
     }
     def override Byte4(var value : byte4&) : void {
         value = byte4(1, 2, 3, 4)
+    }
+    def override Byte64(var value : byte64&) : void {
+        value[63] = int8(-7)
+    }
+    def override Half16(var value : half16&) : void {
+        value[0] = 2.5h
     }
 }
 
@@ -147,6 +162,48 @@ def test_walk_lattice_leaves(t : T?) { // nolint:STYLE038 - flat list of indepen
         t |> equal(walker.log, expected)
         unsafe { delete walker; }
     }
+    t |> run("wide small-lane family") @(t : T?) {
+        var walker = new LogWalker()
+        var b32 = byte32(-3)
+        var b64 = byte64(4)
+        var ub32 = ubyte32(250u)
+        var ub64 = ubyte64(6u)
+        var s16 = short16(-300)
+        var s32 = short32(8)
+        var us16 = ushort16(65000u)
+        var us32 = ushort32(10u)
+        var h16 = half16(1.5)
+        var h32 = half32(-2.0)
+        b32[31] = int8(127)
+        us32[0] = uint16(1)
+        var expected = ""
+        make_data_walker(walker) $(adapter) {
+            unsafe {
+                adapter |> walk_data(addr(b32), typeinfo rtti_typeinfo(b32))
+                adapter |> walk_data(addr(b64), typeinfo rtti_typeinfo(b64))
+                adapter |> walk_data(addr(ub32), typeinfo rtti_typeinfo(ub32))
+                adapter |> walk_data(addr(ub64), typeinfo rtti_typeinfo(ub64))
+                adapter |> walk_data(addr(s16), typeinfo rtti_typeinfo(s16))
+                adapter |> walk_data(addr(s32), typeinfo rtti_typeinfo(s32))
+                adapter |> walk_data(addr(us16), typeinfo rtti_typeinfo(us16))
+                adapter |> walk_data(addr(us32), typeinfo rtti_typeinfo(us32))
+                adapter |> walk_data(addr(h16), typeinfo rtti_typeinfo(h16))
+                adapter |> walk_data(addr(h32), typeinfo rtti_typeinfo(h32))
+            }
+        }
+        expected += "Byte32:{b32}\n"
+        expected += "Byte64:{b64}\n"
+        expected += "UByte32:{ub32}\n"
+        expected += "UByte64:{ub64}\n"
+        expected += "Short16:{s16}\n"
+        expected += "Short32:{s32}\n"
+        expected += "UShort16:{us16}\n"
+        expected += "UShort32:{us32}\n"
+        expected += "Half16:{h16}\n"
+        expected += "Half32:{h32}\n"
+        t |> equal(walker.log, expected)
+        unsafe { delete walker; }
+    }
 }
 
 
@@ -154,7 +211,7 @@ def test_walk_lattice_leaves(t : T?) { // nolint:STYLE038 - flat list of indepen
 // Lattice fields inside a struct
 // ============================================================
 
-[test(description = "lattice-typed fields inside a struct are visited")]
+[test(description = "lattice-typed fields inside a struct are visited, the 32- and 64-lane ones and the fields after them too")]
 def test_walk_lattice_struct(t : T?) {
     t |> run("struct with lattice fields") @(t : T?) {
         var walker = new LogWalker()
@@ -174,6 +231,20 @@ def test_walk_lattice_struct(t : T?) {
         t |> equal(find(walker.log, "Byte4:{s.bv}") != -1, true)
         t |> equal(find(walker.log, "UByte16:{s.ubv}") != -1, true)
         t |> equal(find(walker.log, "afterStruct:LatticeStruct") != -1, true)
+        unsafe { delete walker; }
+    }
+    t |> run("struct with wide small-lane fields") @(t : T?) {
+        var walker = new LogWalker()
+        var s = WideLatticeStruct(tag = 5, b64 = byte64(-1), us16 = ushort16(2u), h32 = half32(0.5),
+                                  tail = 7)
+        make_data_walker(walker) $(adapter) {
+            adapter |> walk_data(unsafe(addr(s)), typeinfo rtti_typeinfo(s))
+        }
+        t |> equal(find(walker.log, "Int:5") != -1, true)
+        t |> equal(find(walker.log, "Byte64:{s.b64}") != -1, true)
+        t |> equal(find(walker.log, "UShort16:{s.us16}") != -1, true)
+        t |> equal(find(walker.log, "Half32:{s.h32}") != -1, true)
+        t |> equal(find(walker.log, "Int:7") != -1, true)
         unsafe { delete walker; }
     }
 }
@@ -219,7 +290,7 @@ def test_walk_lattice_arrays(t : T?) {
 // Mutation through by-ref leaves
 // ============================================================
 
-[test(description = "by-ref lattice leaf callbacks overwrite half2 and byte4 values in place")]
+[test(description = "by-ref lattice leaf callbacks overwrite half2, byte4, byte64 and half16 values in place, and a wide leaf's write touches only the lane it names")]
 def test_walk_lattice_mutation(t : T?) {
     t |> run("mutate half2 and byte4") @(t : T?) {
         var walker = new LatticeMutator()
@@ -233,6 +304,26 @@ def test_walk_lattice_mutation(t : T?) {
         }
         t |> equal(h == half2(9., 9.), true)
         t |> equal(b == byte4(1, 2, 3, 4), true)
+        unsafe { delete walker; }
+    }
+    t |> run("mutate byte64 and half16") @(t : T?) {
+        var walker = new LatticeMutator()
+        var b = byte64(9)
+        var h = half16(1.0)
+        make_data_walker(walker) $(adapter) {
+            unsafe {
+                adapter |> walk_data(addr(b), typeinfo rtti_typeinfo(b))
+                adapter |> walk_data(addr(h), typeinfo rtti_typeinfo(h))
+            }
+        }
+        for (i in range(63)) {
+            t |> equal(int(b[i]), 9)
+        }
+        t |> equal(int(b[63]), -7)
+        t |> equal(float(h[0]), 2.5)
+        for (i in range(1, 16)) {
+            t |> equal(float(h[i]), 1.0)
+        }
         unsafe { delete walker; }
     }
 }

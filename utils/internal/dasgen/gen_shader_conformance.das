@@ -16,8 +16,8 @@ require strings
 //! utils/internal/dasgen/gen_shader_conformance.das The generated
 //! files are checked in; regenerate whenever the spec table changes.
 
-let REJECTS_BEGIN = ("// GENERATED conf-rejects BEGIN " +
-    "(utils/internal/dasgen/gen_shader_conformance.das) — DO NOT EDIT")
+let REJECTS_BEGIN = "// GENERATED conf-rejects BEGIN"
+let REJECTS_NOTE = "DO NOT EDIT"   // closes the opening marker, on its line or the next
 let REJECTS_END = "// GENERATED conf-rejects END"
 
 struct ShaderTypeSpec {
@@ -52,6 +52,10 @@ def lit(kind : string; v : int) : string {
 def ctor_gen(spec : ShaderTypeSpec; lane : block<(i : int) : int>) : string {
     if (spec.arity == 1 && spec.kind == "half") {
         return lit(spec.kind, invoke(lane, 0))      // bare literal: no float16(float16) ctor exists
+    }
+    if (spec.arity > 16) {
+        // a splat: no ctor takes 32 scalars
+        return "{spec.name}({spec.kind == "half" ? "1.5" : "1"})"
     }
     if (spec.arity == 1) {
         // scalars whose literal already IS the type (double's `1.lf` too) — a
@@ -313,12 +317,9 @@ def emit_reject_fixture(spec : ShaderTypeSpec; rail : string) {
             // runs post-optimization, so an unused local is DCE'd before the
             // emitter can reject it (dasSpirv's patch runs pre-DCE — but keep
             // both rails uniform)
-            var elem = "v"
-            if (spec.arity > 4) {
-                elem = "v.s0"       // xyzw stays <= 4 lanes; .s namespace covers 8/16
-            } elif (spec.arity > 1) {
-                elem = "v.x"
-            }
+            // xyzw stays <= 4 lanes; .s covers 8/16; a wider one reads by index
+            let elem = (spec.arity > 16 ? "v[0]" : spec.arity > 4 ? "v.s0"
+                : spec.arity > 1 ? "v.x" : "v")
             if (spec.kind == "memzero") {
                 // side-effecting statement on a consumed value — optimizer-proof
                 writer |> write("    var v = float4(0., 0., 0., 1.)\n")
@@ -545,10 +546,12 @@ def emit_reject_runner(specs : array<ShaderTypeSpec>; rail : string) : bool {
     to_log(LOG_INFO, "[gen_shader_conformance] START {path} (conf-rejects region)\n")
     let text = fread(path)
     let begin = find(text, REJECTS_BEGIN)
+    let note = begin < 0 ? -1 : find(text, REJECTS_NOTE, begin)
     let end = find(text, REJECTS_END)
-    if (begin < 0 || end < begin) {
-        to_log(LOG_ERROR, "[gen_shader_conformance] {host} lacks the `{REJECTS_BEGIN}` " +
-            "... `{REJECTS_END}` markers; add them around the test_conf_rejects_{rail} test\n")
+    if (note < 0 || end < note) {
+        to_log(LOG_ERROR, "[gen_shader_conformance] {host} lacks the `{REJECTS_BEGIN}` ... " +
+            "`{REJECTS_NOTE}` ... `{REJECTS_END}` markers; add them around the " +
+            "test_conf_rejects_{rail} test\n")
         return false
     }
     var claim = ("The over-wide conformance types, memzero and the lattice layouts the " +
@@ -578,7 +581,7 @@ def emit_reject_runner(specs : array<ShaderTypeSpec>; rail : string) : bool {
         writer |> write("    \}\n")
         writer |> write("\}\n")
     }
-    let updated = slice(text, 0, begin + length(REJECTS_BEGIN)) + "\n" + region + slice(text, end)
+    let updated = slice(text, 0, note + length(REJECTS_NOTE)) + "\n" + region + slice(text, end)
     if (!fwrite(path, updated)) {
         to_log(LOG_ERROR, "[gen_shader_conformance] cannot write {path}\n")
         return false
@@ -641,6 +644,9 @@ def push_lattice_rows(var specs : array<ShaderTypeSpec>) {
     push_lattice_row(specs, "ubyte4", "u8vec4", "uint", 4, false, false, "tUByte4")
     push_lattice_row(specs, "ubyte8", "", "uint", 8, true, false, "tUByte8")
     push_lattice_row(specs, "ubyte16", "", "uint", 16, true, false, "tUByte16")
+    // the wide small-lane types, one `Type` range: its first and last
+    push_lattice_row(specs, "byte32", "", "int", 32, true, false, "tByte32")
+    push_lattice_row(specs, "half32", "", "half", 32, true, false, "tHalf32")
 }
 
 [export]

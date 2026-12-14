@@ -4,11 +4,11 @@
 docs: `ARCHITECTURE.md`, `ARCHITECTURE_CODEGEN_IDENTITY.md`, `ARCHITECTURE_CPU_CLASSES.md`,
 `ARCHITECTURE_DEBUG_INFO.md`, `ARCHITECTURE_EXE.md`, `ARCHITECTURE_FAST_MATH.md`,
 `ARCHITECTURE_JIT_ENTRY.md`, `ARCHITECTURE_LIB.md`, `ARCHITECTURE_SOLID_CONTEXT.md`,
-`ARCHITECTURE_TARGET_FEATURES.md`, `ARCHITECTURE_VECTOR_MATH.md`, `ARCHITECTURE_WIDE_VECTORS.md`.
-Planned work: `LEDGER.md`.
+`ARCHITECTURE_TARGET_FEATURES.md`, `ARCHITECTURE_TUNE_TEMPLATES.md`, `ARCHITECTURE_VECTOR_MATH.md`,
+`ARCHITECTURE_WIDE_VECTORS.md`. Planned work: `LEDGER.md`.
 The `tests/` subfolder has its own checklist, `tests/REVIEW.md`: a `[test]` file, or a file that
 exists only for tests to build, run or require (a program root, a client, a fixture module),
-answers to it wherever the diff puts it under this module.
+answers to it wherever the diff puts it under this module, and to this checklist as well.
 
 - **A diff that changes how the compile handles a function because it carries `[tune]`,
   `[tune_perm]`, `[tune_companion]`, `[tune_scope]`, `[tune_policy]` or `[llvm_code]` - the body
@@ -34,10 +34,12 @@ answers to it wherever the diff puts it under this module.
   `dastest/dastest.das -jit -- --test tests` (repo root).**
 
 - **A diff that adds or changes a branch keyed on what `get_platform_name()`,
-  `get_architecture_name()`, `cpu_supports()`, or `host_llvm_feature()` returns, directly or
-  through a value built from it, in a file outside `tests/`, runs the module-owned suite on a
-  machine that takes that branch, when a build that targets the machine it runs on can take
-  that branch, and names in the PR body the cell of that run that executed the changed arm.
+  `get_architecture_name()`, `cpu_supports()`, `cpu_features_native()` or
+  `LLVMGetHostCPUFeatures()` returns, directly or through a value built from it - a host
+  target's `JitTarget.features`, `klass` or `os_linux` - in a file outside `tests/`, runs the
+  module-owned suite on a machine that takes that branch, when a build that targets the machine
+  it runs on can take that branch, and names in the PR body the cell of that run that executed
+  the changed arm.
   Such a branch in a file under `tests/` that does more than skip a test (a test's own
   platform-dependent setup) runs that file on a machine that takes each arm.** A check that
   only skips a test on other platforms is not such a branch.
@@ -172,12 +174,13 @@ answers to it wherever the diff puts it under this module.
   `ConstantExpr`, and the setter's cast writes through the wrong type into it
   (`ARCHITECTURE.md#gep-constant-fold`).
 
-- **A feature name a file under this module uses in a `requires=` list or a `g_target_*` tier
-  gate (`daslib/llvm_jit_common.das`) has its cpuid line in `das_cpu_supports`
+- **A feature name a file under this module, `tests/` included, uses in a `requires=` list or a
+  `JitTarget.features` / `x64_tiers` tier gate (`daslib/llvm_jit_common.das`,
+  `daslib/llvm_cpu_class.das`) has its cpuid line in `das_cpu_supports`
   (`src/builtin/module_builtin_runtime.cpp`, repo root) in the same diff**
-  (`ARCHITECTURE_TARGET_FEATURES.md#x64-tier-gates`). A name the cpuid table does not know
-  answers false on every box, so every perm that requires it silently declines to its fallback
-  and no error names the cause.
+  (`ARCHITECTURE_TARGET_FEATURES.md#x64-tier-gates`, which ledgers the one test sentinel). A
+  name the cpuid table does not know answers false on every box, so every perm that requires it
+  silently declines to its fallback and no error names the cause.
 
 - **An emitter under `daslib/` that uses a call's name as a KEY - an intrinsic-name fragment, a
   lookup-table key, a branch on one spelling - reads `expr.func.name`, never `expr.name`;
@@ -196,10 +199,16 @@ answers to it wherever the diff puts it under this module.
   `[test]` comparing the emitted result with the interpreted result over the operand range that
   emitter serves (every vector width for a vector emitter, every operand value for one over
   8-bit operands, each operand class its arms branch on otherwise), adding the comparison in
-  the same change when none covers that range.** A twinned emitter is a `build_vector_*`
-  emitter (`daslib/llvm_jit_intrin.das`) or an `[llvm_code]` generator under this module: the
-  interpreter computes the same answer through a das body or a builtin, so the two can drift
-  apart.
+  the same change when none covers that range.** A twinned emitter - a `daslib/llvm_jit_intrin.das`
+  table row, a `build_vector_*` emitter, an `[llvm_code]` generator, a template stamp - emits a
+  call the interpreter also answers, so the two can drift apart.
+
+- **A diff that lets a class copy - a callee `generate_class_copies` (`daslib/llvm_jit.das`)
+  compiles again for a fat clone's class - be emitted in a compile the JIT cache serves (the DLL
+  cache or the split-obj cache) is a defect; class copies stay in the `-exe` and `-lib` builds a
+  fat clone is made for** (`ARCHITECTURE_CPU_CLASSES.md#fat-class-copies`). A copy reads its
+  callee's marks into its caller's code, and the cache keys fold only each function's own, so a
+  cached copy would outlive a change to its callee.
 
 - **Weakening `REVIEW.das` (beside this file) is a defect** - dropping a check, shrinking a
   scanned set or the tracked-fixture directory list, widening an exemption list without the

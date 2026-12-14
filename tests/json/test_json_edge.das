@@ -949,3 +949,48 @@ def test_wide_vector_json(t : T?) {
     let back = from_JV(JV(holder), type<WideJsonHolder>)
     t |> success(back.f8 == holder.f8 && back.u16 == holder.u16, "wide fields of a struct")
 }
+
+struct WideSmallLaneJsonHolder {
+    b64 : byte64
+    us16 : ushort16
+}
+
+def private small_lanes_equal(a, b : auto(VT)) : bool {
+    for (i in range(typeinfo vector_dim(type<VT>))) {
+        return false if (a[i] != b[i])
+    }
+    return true
+}
+
+[test(description = "an integer vector of 32 or 64 lanes of 8 or 16 bits (byte32, ubyte64, short16, ushort32, and byte64 and ushort16 struct fields) converts through JV to a JSON array of its lanes and back through from_JV lane for lane, edge values included; sprint_json and sscan_json round-trip a byte32 and a half16, which has no JV form")]
+def test_wide_small_lane_json(t : T?) {
+    var b32 = byte32(-128)
+    b32[31] = int8(127)
+    let js = JV(b32)
+    t |> equal(length(js as _array), 32)
+    t |> equal((js as _array)[0] ?? 0, -128)
+    t |> equal((js as _array)[31] ?? 0, 127)
+    t |> success(small_lanes_equal(from_JV(js, type<byte32>), b32), "byte32")
+    var ub64 = ubyte64(255u)
+    ub64[63] = 0u8
+    t |> success(small_lanes_equal(from_JV(JV(ub64), type<ubyte64>), ub64), "ubyte64")
+    var s16 = short16(-32768)
+    s16[15] = int16(32767)
+    t |> success(small_lanes_equal(from_JV(JV(s16), type<short16>), s16), "short16")
+    let us32 = ushort32(65535u)
+    t |> success(small_lanes_equal(from_JV(JV(us32), type<ushort32>), us32), "ushort32")
+    let holder = WideSmallLaneJsonHolder(b64 = byte64(-5), us16 = ushort16(7u))
+    let back = from_JV(JV(holder), type<WideSmallLaneJsonHolder>)
+    t |> success(small_lanes_equal(back.b64, holder.b64), "byte64 field")
+    t |> success(small_lanes_equal(back.us16, holder.us16), "ushort16 field")
+    t |> equal(sprint_json(b32, false), "[-128{repeat(",-128", 30)},127]")
+    var scanned : byte32
+    t |> equal(sscan_json(sprint_json(b32, false), scanned), true)
+    t |> success(small_lanes_equal(scanned, b32), "sscan_json byte32")
+    var h16 = half16(1.5)
+    h16[15] = -0.25h
+    t |> equal(sprint_json(h16, false), "[{repeat("1.5,", 15)}-0.25]")
+    var scannedHalf : half16
+    t |> equal(sscan_json(sprint_json(h16, false), scannedHalf), true)
+    t |> success(small_lanes_equal(scannedHalf, h16), "sscan_json half16")
+}
