@@ -1904,6 +1904,9 @@ def prefix_state_budget_mb(requested_mb, ram_gb : int64) : int64 {
     return ram_gb > 0l ? ram_gb * 1024l / 4l : 4096l
 }
 
+//! the requests a slot's scheduler holds waiting before a 503: the depth asked, never under two waves of its streams
+def sched_queue_depth(max_streams, max_queue : int64) : int64 => max(max_queue, 2l * max_streams)
+
 //! the lanes the kernels actually dispatch on: the jobque workers plus the calling thread,
 //! narrowed by the dispatch cap when one is set (the cap sentinel 0 means all of them)
 def private served_lanes() : int {
@@ -8465,7 +8468,7 @@ def private init_one_scheduler(var s : ModelSlot) {
     if (s_pages > 0l && s.model.config.recr_mask != 0ul) {
         to_log(LOG_INFO, "dasllama-server: {s.name}: a recurrent model's checkpoints: up to {states} within {g_sched_defaults.prefix_state_bytes / 1048576l} MB\n")
     }
-    s.sched <- create_scheduler(s.model, s_streams, g_sched_defaults.max_queue, s_chunk, s_pages, pfx, s_kv, spec, s_idle,
+    s.sched <- create_scheduler(s.model, s_streams, sched_queue_depth(s_streams, g_sched_defaults.max_queue), s_chunk, s_pages, pfx, s_kv, spec, s_idle,
                                 states, g_sched_defaults.prefix_state_bytes,
                                 [regions_checked = false,   //! the slot refusal names an unserved shape (`slot_card_refusal`)
                                 kv_fixed = g_slot.kv_fixed,   //! the slot's context is the one it serves: the device K/V is sized once at it

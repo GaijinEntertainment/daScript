@@ -522,7 +522,9 @@ decode step per tick. A prompt prefills ahead of decode, in
 streams wait, and its reply then decodes in one batch with theirs.
 ``--prefill-decode-steps N`` gives the running streams N decode steps between
 two slices instead, a slice then ``--chunk`` tokens while a stream is running.
-Requests beyond ``--streams`` queue (up to 32; then 503). KV is paged by
+Requests beyond a slot's streams wait in its queue: 32 requests, or twice the
+slot's streams (``--streams``, or its ``[[models]]`` entry's ``streams``) when
+that is more; past it a request is a 503. KV is paged by
 default - cache memory tracks each stream's actual context, and finished
 streams donate their pages to a prefix cache, so a repeated prompt prefix (a
 shared system prompt, the next turn of the same conversation) attaches instead
