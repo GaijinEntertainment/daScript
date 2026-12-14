@@ -374,6 +374,13 @@ def rt_inline_load {
     rt_f[i + 1u] = rt_load_flat(i)
 }
 
+[compute_shader(local_size_x=64, name="rt_alias_spv"), marker(no_coverage)]
+def rt_alias {
+    let i = gl_GlobalInvocationID.x
+    var dst & = unsafe(rt_f[i])
+    dst = RtFlat(d = 1.0, n = i)
+}
+
 [compute_shader(local_size_x=64, name="rt_make_spv"), marker(no_coverage)]
 def rt_make {
     let i = gl_GlobalInvocationID.x
@@ -411,6 +418,7 @@ def test_ssbo_retype(t : T?) {
         check_retype(t, rt_call_spv, 2, "call result into the block")
         check_retype(t, rt_param_spv, 2, "parameter into the block")
         check_retype(t, rt_inline_spv, 1, "inline result into the block")
+        check_retype(t, rt_alias_spv, 1, "literal through a reference local")
         check_retype(t, rt_make_spv, 2, "make")
     }
     t |> run("one layout on both sides: no copy, SPIR-V 1.3") <| @(t : T?) {
