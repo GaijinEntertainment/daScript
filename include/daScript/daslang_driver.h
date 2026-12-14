@@ -7,6 +7,8 @@ namespace das {
         bool version2syntax = true;
         bool gen2MakeSyntax = false;
         bool aotMacros = false;
+        bool exitOnLeaks = true;
+        bool quietModuleCache = false;
         void (*requireStaticModules)() = nullptr;
     };
     DAS_CC_API int daslang_main ( int argc, char * argv[], const DaslangMainOptions & options = DaslangMainOptions() );
