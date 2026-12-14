@@ -161,6 +161,26 @@ def public block_array_element_stride(bt : Type; rules : BlockLayoutRules) : int
     return round_up(block_scalar_size(bt), block_scalar_align(bt, rules))
 }
 
+//! aggregate alignment: std140 rounds the widest member's up to 16
+def private aggregate_align(member_align : int; rules : BlockLayoutRules) : int =>
+    rules == BlockLayoutRules.std140 ? round_up(member_align, 16) : member_align
+
+//! The alignment compute_block_layout gives a member of type `t`.
+def public block_member_align(t : TypeDecl?; rules : BlockLayoutRules) : int {
+    if (matrix_info(t).ok) return 16
+    if (t.baseType == Type.tFixedArray) {
+        return aggregate_align(block_member_align(t.firstType, rules), rules)
+    }
+    if (t.baseType == Type.tStructure) {
+        var inscope fields : array<BlockField>
+        var inscope errors : array<string>
+        let st = t.structType
+        let layout = compute_block_layout("{st.name}", st, fields, errors, rules)
+        return aggregate_align(layout.align, rules)
+    }
+    return block_scalar_align(value_base_type(t), rules)
+}
+
 //! Compute the std140 layout of one interface block. Pure: takes a Structure?, fills `fields` with per-field offsets / sizes / matrix and composite flags, returns the block total size and max member alignment. Used by build_block_struct (SPIR-V type emit), the OpenGL UBO pack binder, and dasVulkan's mapped-memory binder. Rejects bool and non-numeric fields fail-closed (no physical std140 layout). `sname` is only used in error messages. `fields` is cleared at entry so reuse across calls and partial-failure returns can't bleed. Supported field shapes (PR-G complete):
 [macro_function]
 def public compute_block_layout(sname : string; st : Structure?; var fields : array<BlockField>; var errors : array<string>; rules : BlockLayoutRules = BlockLayoutRules.std140) : tuple<ok : bool; size : int; align : int> {  // nolint:STYLE038 - one arm per field shape, each advancing the shared offset/alignment cursor and fail-closing the whole layout
@@ -189,7 +209,7 @@ def public compute_block_layout(sname : string; st : Structure?; var fields : ar
                 fields |> clear
                 return (ok = false, size = 0, align = 0)
             }
-            let struct_align = rules == BlockLayoutRules.std140 ? round_up(inner_layout.align, 16) : inner_layout.align
+            let struct_align = aggregate_align(inner_layout.align, rules)
             off = round_up(off, struct_align)
             let struct_size = round_up(inner_layout.size, struct_align)
             fields |> emplace(BlockField(name = string(fld.name), offset = off, size = struct_size,
@@ -216,7 +236,7 @@ def public compute_block_layout(sname : string; st : Structure?; var fields : ar
                     return (ok = false, size = 0, align = 0)
                 }
                 let stride = block_array_element_stride(ebt, rules)
-                let abase = rules == BlockLayoutRules.std140 ? 16 : block_scalar_align(ebt, rules)
+                let abase = aggregate_align(block_scalar_align(ebt, rules), rules)
                 off = round_up(off, abase)
                 let total = stride * nelem
                 fields |> emplace(BlockField(name = string(fld.name), offset = off, size = total,
@@ -235,7 +255,7 @@ def public compute_block_layout(sname : string; st : Structure?; var fields : ar
                     fields |> clear
                     return (ok = false, size = 0, align = 0)
                 }
-                let struct_align = rules == BlockLayoutRules.std140 ? round_up(inner_layout.align, 16) : inner_layout.align
+                let struct_align = aggregate_align(inner_layout.align, rules)
                 let stride = round_up(inner_layout.size, struct_align)
                 off = round_up(off, struct_align)
                 let total = stride * nelem
