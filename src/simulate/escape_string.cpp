@@ -15,7 +15,7 @@ namespace das {
                 case '\"':  result.append("\\\"");  break;
                 case '\\':  result.append("\\\\");  break;
                 case '\b':  result.append("\\b");   break;
-                case '\v':  result.append("\\v");   break;
+                case '\v':  if (das_escape) result.append("\\v"); else result.append("\\u000b");  break;
                 case '\f':  result.append("\\f");   break;
                 case '\n':  result.append("\\n");   break;
                 case '\r':  result.append("\\r");   break;
