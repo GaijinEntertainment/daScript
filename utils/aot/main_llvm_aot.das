@@ -29,6 +29,9 @@ struct Config {
     @clarg_doc = "Parse gen2 constructor syntax inside gen1 sources"
     gen2_make : bool
 
+    @clarg_doc = "Set a code policy, name=value (repeatable); match the host runtime's policies"
+    policy : array<string>
+
     @clarg_short = "?"
     @clarg_name = "show-help"
     @clarg_doc = "Show this help and exit"
@@ -39,7 +42,8 @@ struct Config {
 // Compile `input` jit-aware and emit `<output>.o`. The jit_llvm macro emits the object during
 // simulate() (jit_emit_object gate); no explicit run_jit needed. Uses make_file_access("") so
 // module resolution matches the C++-AOT path.
-def aot_object_one(input : string, output : string, gen2 : bool, gen2_make : bool) : bool {
+def aot_object_one(input : string, output : string, gen2 : bool, gen2_make : bool;
+                   policies : array<string>) : bool {
     var success = true
     var inscope access <- make_file_access("")
     access |> add_extra_module("just_in_time", "{get_das_root()}/daslib/just_in_time.das")
@@ -61,6 +65,10 @@ def aot_object_one(input : string, output : string, gen2 : bool, gen2_make : boo
             cop.no_lint = true
             cop.tune_frozen = true            // AOT is a cross-box artifact (see utils/aot/main.das)
             cop.jit_output_path := output     // the macro appends the .o suffix
+            let refused = set_policies(cop, policies)
+            if (!empty(refused)) {
+                panic("--policy: {refused}")
+            }
             compile_file(input, access, unsafe(addr(mg)), cop) $(ok; var program : smart_ptr<Program>; issues) {
                 if (!ok || program == null) {
                     to_log(LOG_ERROR, "aot-object: failed to compile `{input}`\n{issues}\n")
@@ -99,7 +107,8 @@ def main() {
     var result = true
     for (i in range(length(cfg.aot_in))) {
         ast_gc_guard() {
-            let ok = aot_object_one(cfg.aot_in[i], cfg.aot_out[i], !cfg.gen1, cfg.gen2_make)
+            let ok = aot_object_one(cfg.aot_in[i], cfg.aot_out[i], !cfg.gen1, cfg.gen2_make,
+                                    cfg.policy)
             result = ok && result
         }
     }
