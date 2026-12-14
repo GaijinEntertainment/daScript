@@ -8,11 +8,8 @@ require dasllama/dasllama_lint public
 require dasllama/dasllama_kqformat public
 require daslib/enum_trait   // the format taxonomy + typed stride truth these int-id forms delegate to
 
-// The one place the Q8 interleaved-weight layout is defined (gemm_generator_plan.md part 3):
-// the [llvm_code] tile generator derives its strides from q8q8_repack_type at emit time, and
-// the load-time repack implements the same descriptor — one source, two callers, no desync.
-// Pure das, no dependencies: required by both the llvm-jit-context generator module
-// (dasllama_gemm_gen) and the runtime kernel module (dasllama_math_gen).
+//! The one place the Q8 interleaved-weight layout and the K-quant plane strides are defined: the stamped
+//! kernels and the load-time repack read the same descriptor.
 
 //! Layout descriptor for an mr-row register-tile repack.
 struct Q8RepackType {
@@ -25,8 +22,8 @@ struct Q8RepackType {
     //! additive bias baked into every GROUP-row weight byte (`w ^ 0x80` when 128 — the
     //! vpdpbusd bias128 perms; 0 = plain s8). Row-major tail rows always stay unbiased.
     wbias : int
-    //! k-bytes per row per interleave group: 4 = dword-group layout ([kg4][r][4b]); 8 = smmla
-    //! row-pair layout ([kg8][r][8b] — a row PAIR's 8 k-bytes form one 16-byte MMA operand).
+    //! k-bytes per row per interleave group: 4 = dword-group layout ([kg4][r][4b]), what every stamp
+    //! reads; 8 = row-pair layout ([kg8][r][8b] — a row PAIR's 8 k-bytes one 16-byte operand).
     //! Tail rows stay row-major at any kgroup.
     kgroup : int
 }
@@ -38,8 +35,8 @@ def q8q8_repack_type(mr : int; wbias : int = 0; kgroup : int = 4) : Q8RepackType
     Q8RepackType(interleave = mr, f32_scales = true, wbias = wbias, kgroup = kgroup)
 
 //! The mr of the REFERENCE tier's layout (q8q8_repack_type(4), the old hand arm64-laneq layout
-//! the reference stub bodies read). Non-reference mr runs the generated grp<mr> kernel/layout pair,
-//! stamped from one manifest entry so both decline in lockstep (M4).
+//! the reference stub bodies read). Non-reference mr runs the stamped grp<mr> kernel/layout pair,
+//! both from one manifest entry.
 def GEMM_REFERENCE_MR : int => 4
 
 //! GPU-tier device-plane shape of the Q8 rail: 32-weight blocks (the alias of KQ_B32_ELEMS), 32B
@@ -135,47 +132,3 @@ def kq_reads_packed_planes(fmt : int64) : bool =>
 
 //! the kq ids of the 1-bit grid formats (iq1s, iq1m): their block body is iq2xs's panel body over a decoded panel and scale rows
 def kq_is_grid1(fmt : int) : bool => fmt == kq_schema_id(KqFmt.iq1s) || fmt == kq_schema_id(KqFmt.iq1m)
-
-//! the kq ids whose block body decodes a codebook grid (iq3s, iq3xxs, iq2s, iq2xs, iq2xxs)
-def kq_is_grid(fmt : int) : bool => fmt == 33 || fmt == 34 || fmt == 23 || fmt == 24 || fmt == 25
-
-//! the kq ids whose nibbles pass a 16-entry codebook (iq4xs, iq4nl, iq3s4, nv4)
-def kq_is_lut(fmt : int) : bool => fmt == 44 || fmt == 45 || fmt == 35 || fmt == 49
-
-//! the kq ids whose tile reads nibble planes (k4, k5, k6, q40 and the codebook formats)
-def panel_is_nibble(fmt : int) : bool => fmt == 4 || fmt == 5 || fmt == 6 || fmt == 40 || kq_is_lut(fmt)
-
-//! True for the kq ids `dasllama_gemm_gen` carries a block body for: their generators and every
-//! companion stamp a perm together. Any other member's stubs decline on every rail, the layout
-//! companion included, so its planes stay at the reference interleave the reference bodies read.
-def kq_has_emitter(fmt : int) : bool => panel_is_nibble(fmt) || kq_is_grid(fmt) || fmt == 3 || fmt == 2 || kq_is_grid1(fmt) || fmt == 22 || fmt == 21
-
-//! eight +-1 bytes for sign byte `sb`, lane k negative when bit k is set
-def pm1_of(sb : int) : uint64 {
-    var v = 0ul
-    for (k in range(8)) {
-        v |= uint64(((sb >> k) & 1) != 0 ? 0xFF : 0x01) << uint64(8 * k)
-    }
-    return v
-}
-
-//! the grid's symbol alphabet: the halved iq3xxs magnitudes, iq3s's odd magnitudes, the iq2 family's three
-def vbmi_alphabet(kq : int) : array<int> {
-    if (kq == 34) return <- [2, 6, 10, 14, 18, 22, 26, 31]
-    if (kq == 33) return <- [1, 3, 5, 7, 9, 11, 13, 15]
-    return <- [8, 25, 43]
-}
-
-//! a grid word's low `nbytes` weight bytes as packed symbols (weight t at bits t*bits); a byte outside the alphabet is a broken table
-def vbmi_pack_word(word : uint; alpha : array<int>; bits, nbytes : int) : int {
-    var code = 0
-    for (t in range(nbytes)) {
-        let wb = int((word >> uint(8 * t)) & 0xFFu)
-        let si = alpha |> find_index(wb)
-        if (si < 0) {
-            panic("vbmi lattice: grid byte {wb} is outside the alphabet")
-        }
-        code |= si << (bits * t)
-    }
-    return code
-}

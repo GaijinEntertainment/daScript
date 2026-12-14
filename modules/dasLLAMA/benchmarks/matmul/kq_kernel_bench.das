@@ -471,7 +471,7 @@ def companion_row(vs : array<tuple<string; auto(FT)>>; suffix : string) : FT {
     return fn
 }
 
-//! the generated tier's kernel backend on this machine's architecture
+//! the stamped tier's kernel backend on this machine's architecture
 def private gen_tier_backend : string => get_target_architecture_name() == "arm64" ? "arm64-gen" : "x64-gen"
 
 def private engine_batch_timed(var rows : int&; cfg : BenchArgs; target : TuneTarget; name : string; fmt : int; var p : Planes; nsb : int64; sh : PlaneShape; perm : string; tier : BenchTier) {
@@ -942,7 +942,7 @@ def main : int {
     }
     return rc if (rc >= 0)
     if (!jit_enabled()) {
-        to_log(LOG_ERROR, "run with -jit: the kq generators only fire under the JIT\n")
+        to_log(LOG_ERROR, "run with -jit: the stamped kq kernels exist only under the JIT\n")
         return 2
     }
     var fs <- formats_of(cfg.fmt)

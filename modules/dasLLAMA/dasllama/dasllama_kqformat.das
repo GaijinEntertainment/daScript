@@ -768,20 +768,22 @@ def kq_dense_b32(fmt : KqFmt) : bool => (fmt == KqFmt.q51 || fmt == KqFmt.iq4nl3
 def kq_grouped_b32(fmt : KqFmt) : bool => kq_sgroup(fmt) > 1l
 
 //! an affine member: per-32 planes whose block pair shares one 64-group (scale, bias) pair
-def kq_mlx_affine(fmt : KqFmt) : bool => fmt == KqFmt.mlx4 || fmt == KqFmt.mlx8 || fmt == KqFmt.mlx4b || fmt == KqFmt.mlx8b || fmt == KqFmt.mlx6b
+[hint(alwaysinline)]
+def kq_mlx_affine(fmt : auto(F)) : bool => fmt == KqFmt.mlx4 || fmt == KqFmt.mlx8 || fmt == KqFmt.mlx4b || fmt == KqFmt.mlx8b || fmt == KqFmt.mlx6b
 
 //! an affine member's code width - 4, 6 or 8 - and 0 off the affine members
 def kq_mlx_bits(fmt : KqFmt) : int => int(mlx_affine_bits(kq_desc(fmt).ggml_type))
 
 //! an affine member whose scale and bias halves are BF16; the other affine members carry F16 halves
-def kq_mlx_bf16(fmt : KqFmt) : bool => fmt == KqFmt.mlx4b || fmt == KqFmt.mlx8b || fmt == KqFmt.mlx6b
+[hint(alwaysinline)]
+def kq_mlx_bf16(fmt : auto(F)) : bool => fmt == KqFmt.mlx4b || fmt == KqFmt.mlx8b || fmt == KqFmt.mlx6b
 
 //! The same predicate over the int slot space the GPU drivers carry.
 def kq_dense_b32(fmt : int) : bool => (fmt >= 0 && fmt < KQ_FMT_COUNT
     && kq_dense_b32(kq_fmt_of_slot(fmt)))
 
-//! KqFmt -> the kernel/IR format id space — the ONE bridge between the enum and the int ids the
-//! generated kernels take as runtime params. Mnemonic ids: a K-quant is its bit width (3/4/5/6),
+//! KqFmt -> the kernel format id space — the ONE bridge between the enum and the int ids the
+//! stamped kernels take as runtime params. Mnemonic ids: a K-quant is its bit width (3/4/5/6),
 //! Q4_0 is 40, an i-quant is bit width x 10 + a variant digit (IQ4_XS = 44, IQ3_S = 33). q8/q51 panic.
 def kq_schema_id(f : KqFmt) : int {
     let id = kq_desc(f).schema_id
@@ -932,6 +934,14 @@ let TQ1_QSB = 52l      //! TQ1_0 quant plane: the 48 qs bytes (five trits each) 
 let TQ1_SSB = 2l       //! TQ1_0 scale plane: the f16 d, nothing else - tq2's row
 let TQ1_QWORDS = 13u   //! TQ1_0 quant plane words a superblock (`TQ1_QSB` / 4): the device kernels' quant row stride
 
+//! the last arm of a kernel helper's per-format ladder, for a member the ladder does not name. A stamp binds its
+//! format, so every named arm folds and this call is gone; a stamp of an unnamed member keeps it, and the JIT refuses a
+//! stamped kernel that makes a call - the stamp fails to compile instead of reading another member's number.
+[arch(at = "../ARCHITECTURE_CPU_KERNELS_TEMPLATES.md#template-format-ladder")]
+def kq_ladder_unnamed(f : KqFmt) : int {
+    panic("a kernel helper's per-format ladder does not name {f}")
+}
+
 // IQ4_NL reuses Q40_QSB/Q40_SSB outright: the disk bytes are q40's (f16 d + 16 nibble bytes
 // per 32-block, the k/k+16 pairing) — only the nibble SEMANTICS differ (IQ4NL_LUT, no -8).
 
@@ -944,7 +954,8 @@ let TQ1_QS_DWORDS = 60     //! ... then `TQ1_MID_COLS` x 5
 let TQ1_QH_BYTE = 48       //! the qh bytes' first byte in the quant row: `TQ1_QH_COL` x 4
 
 //! the column (`.x`, of the TQ1_0 quant row's 13 four-byte ones) and trit (`.y`) carrying superblock elements 4 w .. 4 w + 3
-def tq1_dword_trit(w : int) : int2 =>
+[hint(alwaysinline)]
+def tq1_dword_trit(w : auto(TW)) : int2 =>
     w < TQ1_HEAD_DWORDS ? int2(w % TQ1_HEAD_COLS, w / TQ1_HEAD_COLS) : (w < TQ1_QS_DWORDS ? int2((w - TQ1_HEAD_DWORDS) % TQ1_MID_COLS + TQ1_HEAD_COLS, (w - TQ1_HEAD_DWORDS) / TQ1_MID_COLS) : int2(TQ1_QH_COL, w - TQ1_QS_DWORDS))
 
 //! 3^n, the multiplier of TQ1_0 digit n (0 to 4): byte n of 0x1B090301, then 81 - 32-bit words, so a shader body reads it too
@@ -959,7 +970,7 @@ def tq1_trit(b : auto(TB); n : int) : int => (((int(b) * tq1_pow3(n)) & 255) * 3
 //! a per-call local (16 bytes on the caller's frame) - the form every worker-run kernel reads.
 def iq4nl_lut() : int8[16] => fixed_array<int8>(-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113)
 
-//! The codebook's main-context copy (tests, oracles, the emitter's constant bake): a kernel that
+//! The codebook's main-context copy (tests, oracles): a kernel that
 //! can run on a forked worker reads a module global as zeros - kernels take `iq4nl_lut()`.
 let IQ4NL_LUT = iq4nl_lut()
 
@@ -990,7 +1001,8 @@ def iq3s4_index(v : int) : int => (v + 15) / 2
 
 //! The 6-bit sub-scale/min pair j of a 12-byte packed Q4_K/Q5_K scale block at sp - the one
 //! decode the dots, repacks, dequants and the Q5_K encoder share.
-def k4_sc_mn(sp : uint8 const?; j : int64) : int2 {
+[hint(alwaysinline)]
+def k4_sc_mn(sp : uint8 const?; j : auto(TJ)) : int2 {
     unsafe {
         if (j < 4l) {
             return int2(int(sp[j]) & 63, int(sp[j + 4l]) & 63)
@@ -1072,9 +1084,8 @@ def iq3s_grid() : uint[512] {
         0x0f090307u, 0x0f090501u, 0x0f090b01u, 0x0f0b0505u, 0x0f0b0905u, 0x0f0d0105u, 0x0f0d0703u, 0x0f0f0101u)
 }
 
-//! Main-context use only (tests, oracles, the emitter's constant bake) - a forked worker reads
-//! a module global as zeros; kernels take `iq3s_grid()` instead.
-let IQ3S_GRID = iq3s_grid()
+//! The grid as one shared copy every context reads, a forked worker's among them: the row kernels' table.
+let shared IQ3S_GRID = iq3s_grid()
 
 //! The IQ3_XXS grid, every byte HALVED (upstream levels are even, 4..62 -> 2..31): one qs byte =
 //! FOUR magnitudes; the halved grid + halved stored d absorb upstream's 0.25 exactly, so the fold
@@ -1115,8 +1126,8 @@ def iq3xxs_grid() : uint[256] {
         0x1f0e0e0eu, 0x1f0e1a02u, 0x1f120a06u, 0x1f121206u, 0x1f160202u, 0x1f16020au, 0x1f160a12u, 0x1f1a0e02u)
 }
 
-//! Main-context copy of the halved IQ3_XXS grid (tests, oracles, emitter bakes).
-let IQ3XXS_GRID = iq3xxs_grid()
+//! The halved IQ3_XXS grid as one shared copy every context reads: the row kernels' table.
+let shared IQ3XXS_GRID = iq3xxs_grid()
 
 //! upstream's ksigns_iq2xs: 7-bit sign index -> 8 sign bits (bit 7 = even parity). Shared by the
 //! IQ3_XXS and IQ2 families. Per-call local - the worker-safe form.
@@ -1132,8 +1143,8 @@ def ksigns_iq2xs() : uint8[128] {
         0xf0, 0x71, 0x72, 0xf3, 0x74, 0xf5, 0xf6, 0x77, 0x78, 0xf9, 0xfa, 0x7b, 0xfc, 0x7d, 0x7e, 0xff)
 }
 
-//! Main-context copy of ksigns_iq2xs.
-let KSIGNS_IQ2XS = ksigns_iq2xs()
+//! ksigns_iq2xs as one shared copy every context reads: the row kernels' table.
+let shared KSIGNS_IQ2XS = ksigns_iq2xs()
 
 //! The signed-grid octet the grid formats share (iq3s, iq3xxs, iq2s, iq2xs, iq2xxs): two grid
 //! words carry eight magnitudes and `sgn`'s bit j flips element j. Generic in the operand.
@@ -1460,9 +1471,8 @@ def iq2s_grid2() : uint[2048] {   // nolint:STYLE038 - a 2048-word data table, n
         0x082b082b, 0x2b2b2b2b, 0x082b2b08, 0x2b2b2b2b, 0x2b082b08, 0x2b2b2b2b, 0x2b2b2b2b, 0x2b2b2b2b)
 }
 
-//! Main-context use only (tests, oracles, the emitter's constant bake) - a forked worker reads
-//! a module global as zeros; kernels take `iq2s_grid2()` instead.
-let IQ2S_GRID = iq2s_grid2()
+//! The grid as one shared copy every context reads, a forked worker's among them: the row kernels' table.
+let shared IQ2S_GRID = iq2s_grid2()
 
 
 //! The IQ2_XS grid (upstream's iq2xs_grid, 512 u64 entries as low/high uint pairs): the u16 word's
@@ -1600,9 +1610,8 @@ def iq2xs_grid2() : uint[1024] {   // nolint:STYLE038 - a 1024-word data table, 
         0x082b2b08, 0x2b2b2b2b, 0x082b2b2b, 0x2b2b2b2b, 0x2b190819, 0x2b2b2b2b, 0x2b2b2b2b, 0x2b2b2b2b)
 }
 
-//! Main-context use only (tests, oracles, the emitter's constant bake) - a forked worker reads
-//! a module global as zeros; kernels take `iq2xs_grid2()` instead.
-let IQ2XS_GRID = iq2xs_grid2()
+//! The grid as one shared copy every context reads, a forked worker's among them: the row kernels' table.
+let shared IQ2XS_GRID = iq2xs_grid2()
 
 
 //! The IQ2_XXS grid (upstream's iq2xxs_grid, 256 u64 entries as low/high uint pairs): a block's
@@ -1676,9 +1685,8 @@ def iq2xxs_grid2() : uint[512] {
         0x08080808, 0x2b2b082b, 0x08192b08, 0x2b2b1908, 0x19190808, 0x2b2b2b08, 0x08081908, 0x2b2b2b19)
 }
 
-//! Main-context use only (tests, oracles, the emitter's constant bake) - a forked worker reads
-//! a module global as zeros; kernels take `iq2xxs_grid2()` instead.
-let IQ2XXS_GRID = iq2xxs_grid2()
+//! The grid as one shared copy every context reads, a forked worker's among them: the row kernels' table.
+let shared IQ2XXS_GRID = iq2xxs_grid2()
 
 //! The packed IQ1_S / IQ1_M grid, a per-call local kernels read on any lane: entry e at bits 16 x (e % 2) of word e / 2
 def iq1s_grid() : uint[1024] {   // nolint:STYLE038 - a 1024-word data table, not splittable
@@ -1847,6 +1855,27 @@ def grid1_code_bytes(x, add : uint) : uint {
     let codes = (x | (x << 6u) | (x << 12u) | (x << 18u)) & 0x03030303u
     return ((codes << 3u) + (add & 0x7F7F7F7Fu)) ^ (add & 0x80808080u)
 }
+
+//! the entries of the row kernels' 1-bit table, two words an entry: the first 2048 an octet's weights in eighths
+//! with a delta of plus an eighth, 8 x code + 2 a byte; the next 2048 the same octets with minus an eighth, 8 x code
+let IQ1_EIGHTHS_ENTRIES = 4096
+
+[arch(at = "../ARCHITECTURE_ENGINE_FORMATS_IQ1.md#iq1-grid")]
+def private iq1_eighths_table() : uint[IQ1_EIGHTHS_ENTRIES * 2] {
+    var entries : uint[IQ1_EIGHTHS_ENTRIES * 2]
+    let grid = iq1s_grid()
+    for (e in range(IQ1_EIGHTHS_ENTRIES)) {
+        let entry = iq1_grid_entry(grid, e & 2047)
+        let plus = e < 2048 ? 0x02020202u : 0u
+        entries[2 * e] = grid1_code_bytes(entry & 0xFFu, 0u) | plus
+        entries[2 * e + 1] = grid1_code_bytes(entry >> 8u, 0u) | plus
+    }
+    return entries
+}
+
+//! The 1-bit grid as the row kernels look it up: an octet's eight unsigned weight bytes an entry. Shared, so a
+//! kernel on a forked worker reads the one copy.
+let shared IQ1_EIGHTHS_GRID = iq1_eighths_table()
 
 //! IQ1_S: octet `l`'s three index high bits off its block's 16 qh bits
 def iq1s_hi(qh, l : uint) : uint => (qh >> (3u * l)) & 7u

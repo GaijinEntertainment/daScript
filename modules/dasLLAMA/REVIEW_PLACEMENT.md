@@ -2,7 +2,7 @@
 
 **Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture docs:
 `ARCHITECTURE.md`, `ARCHITECTURE_ENGINE.md`, `ARCHITECTURE_ENGINE_SERVING.md`,
-`ARCHITECTURE_ENGINE_FORMATS.md`, `ARCHITECTURE_GPU.md`, `ARCHITECTURE_GPU_SHARED_KERNELS.md`,
+`ARCHITECTURE_ENGINE_FORMATS.md`, `ARCHITECTURE_CPU_KERNELS_TEMPLATES.md`, `ARCHITECTURE_GPU.md`, `ARCHITECTURE_GPU_SHARED_KERNELS.md`,
 `ARCHITECTURE_MEDIA.md`, `ARCHITECTURE_MEDIA_VISION.md`, `ARCHITECTURE_TTS.md`,
 `ARCHITECTURE_TTS_FRONT_END.md`, `ARCHITECTURE_POCKET.md`. Planned work: the `followup_<theme>.md` files
 beside this file.
@@ -130,15 +130,20 @@ stamp it, whether or not the CUDA home does
 (`ARCHITECTURE_GPU_SHARED_KERNELS.md#gpu-shared-kernels`).** Weakening `REVIEW.das`'s
 `check_shared_template_homes` is a defect.
 
-**A CPU kernel body under `dasllama/` - a function whose loop reads a weight format's packed bytes
+**A `def template` that a CPU `[tune]` row or `tune_companion` stamps, and a function only such templates call,
+lands in a template file, `dasllama/dasllama_gemm_<shape>.das`
+(`ARCHITECTURE_CPU_KERNELS_TEMPLATES.md#template-file-charters`), never in a `dasllama/dasllama_math*.das` file.**
+
+**A CPU kernel body under `dasllama/` that is no stamped `def template` and no function only such templates
+call - a function whose loop reads a weight format's packed bytes
 (block-quantized bytes with their scales, not an f16, bf16 or f32 element plane) into a dot product
 or a dequantized f32 row, a `[tune]` variant of one, a function with such operands that a
 `register_kernel_backend` call or a `KernelBackend` field default names, or a scalar body those
 call - lands in a tier file, `dasllama/dasllama_math_<tier>.das`, never in
 `dasllama/dasllama_math.das`.**
 
-**A CPU math function under `dasllama/` that is no CPU kernel body and whose operands are all f32
-lands in `dasllama/dasllama_math.das`.**
+**A CPU math function under `dasllama/` that is no CPU kernel body, no stamped `def template` and no function
+only such templates call, and whose operands are all f32, lands in `dasllama/dasllama_math.das`.**
 
 **A CPU kernel body that a `register_kernel_backend` call in a tier file other than the one holding
 it names, or that two tier files' calls name, lands in `dasllama/dasllama_math_default.das`.**

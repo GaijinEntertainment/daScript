@@ -322,14 +322,33 @@ def private module_folders() : table<string; string> {
     return <- out
 }
 
+//! the members of each optional require group, by group name: what the
+//! `register_module_group("<group>", "<member>", ...)` rows of the
+//! module descriptors name
+def private module_group_members(folders : table<string; string>) : table<string; array<string>> {
+    var out : table<string; array<string>>
+    for (folder in values(folders)) {
+        let descriptor = "{folder}/.das_module"
+        continue if (!fexist(descriptor))
+        for (raw in split(fread(descriptor), "\n")) {
+            var inscope parts <- split(strip(raw), "\"")
+            continue if (length(parts) < 4 || parts[0] != "register_module_group(")
+            out[parts[1]] |> push(parts[3])
+        }
+    }
+    return <- out
+}
+
 //! The CMake files whose doc-root notices the bundle answers for: the core, plus every module
 //! folder a `require` of a baked program reaches - transitively through the `.das` files the
-//! requires name. A C++ module ships as a shared module beside the exe, a daslang-only one is
+//! requires name, a `require [group]` reaching every member of the group. A C++ module ships as a shared module beside the exe, a daslang-only one is
 //! compiled into it; either way its notices' terms ride along. Every platform's branch counts:
 //! the set is the union over the guarded requires, so a notice a platform's bundle does not need
 //! still ships there.
 def private bundle_license_owners() : array<string> {
     var inscope folders <- module_folders()
+    var inscope groups <- module_group_members(folders)
+    let no_members : array<string>
     var owners : table<string>
     owners |> insert("CMakeLists.txt")
     var seen : table<string>
@@ -340,8 +359,17 @@ def private bundle_license_owners() : array<string> {
         continue if (key_exists(seen, f) || !fexist(f))
         seen |> insert(f)
         let fdir = dir_name(f)
+        var inscope reaches : array<string>
         for (r in das_requires(f)) {
-            continue if (r |> starts_with("[") || r |> starts_with("daslib/") || r |> starts_with("dastest/"))
+            if (r |> starts_with("[")) {
+                let close_at = find(r, "]")
+                reaches |> push_from(groups?[slice(r, 1, close_at)] ?? no_members) if (close_at > 1)
+            } else {
+                reaches |> push(r)
+            }
+        }
+        for (r in reaches) {
+            continue if (r |> starts_with("daslib/") || r |> starts_with("dastest/"))
             if (r |> ends_with(".das")) {
                 queue |> push(path_join(fdir, r))
                 continue

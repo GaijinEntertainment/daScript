@@ -24,9 +24,9 @@ Q8_K scale: q40's per-block fold order over two scales. The codes are signed, so
 The grp<mr> repack keeps q40's plane shapes: the k4 nibble tiling as a column gather, and the scale row
 interleaved per block as [blk 0..7][mr x (low, high) UE4M3 byte pair], the pair sitting where q40 carries
 its f16 d. The grp dequant and the device gather (`moe_gpu_gather_stack_kq`) read the pair from there.
-The generated tile and GEMV (`nv4q8_tile_gen`, `nv4q8_gemv_gen`) are the iq4nl block body under the mx4
+The stamped tile and GEMV (`nv4q8_tile_gen`, `nv4q8_gemv_gen`) are the iq4nl block body under the mx4
 codebook with the two strips' dots kept apart: each block folds its lo and hi integer dots by the pair's
-UE4M3 scales (decoded in IR as `ue4m3_half_f32`'s bit form) into one float partial a superblock, and the
+UE4M3 scales (decoded by `ue4m3_half_f32`'s bit form, `sb_ue4m3_halves`) into one float partial a superblock, and the
 token's Q8_K scale multiplies that partial once at the superblock's end - the disk-order dot's fold order,
 no superblock d.
 
@@ -41,7 +41,7 @@ scale.
 
 The row-major kernels (`nv4q8_rm_gemv_gen`, `nv4q8_rm_tile4_gen`) read that row - a block's codes
 shuffled from the pairing to k order, the sixteen scales off the unit's last quad, the factor off the
-scale plane's word - and fold as the generated tile does, each strip's scale multiplied by that word;
+scale plane's word - and fold as the stamped tile does (`sb_ue4m3_halves`), each strip's scale multiplied by that word;
 the one-copy rare rail serves a streamed nv4 expert stack through them (`rm_dev_serves`).
 
 ### A checkpoint that keeps the codes and the block scales apart mints the same planes {#nv4-codes-apart}

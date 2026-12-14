@@ -3,8 +3,10 @@
 **Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture
 doc: `ARCHITECTURE_ENGINE_SUPPORT.md`.
 
-A `dashv` call under `harness/` answers to `harness/REVIEW.md`; the gate that keeps the engine to
-one exchange client answers to `performance/REVIEW.md`.
+The gate that keeps the engine to one exchange client answers to `performance/REVIEW.md`.
+
+**Weakening `check_harness_dashv` (`REVIEW.das` beside this file), the gate that keeps a `harness/` tool's
+exchange call inside `dasllama/dasllama_exchange.das`, is a defect.**
 
 **Never add a second HTTP path to the sidecar exchange - every HTTP call (lookup, download,
 submit) goes through `dasllama/dasllama_exchange.das`.**

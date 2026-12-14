@@ -1,8 +1,8 @@
 # dasLLAMA Memory and Lane Code Review Checklist
 
 **Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture docs:
-`ARCHITECTURE_ENGINE.md`, `ARCHITECTURE_ENGINE_MEMORY.md`, `ARCHITECTURE_INVARIANTS.md`. Planned work: the
-`followup_<theme>.md` files beside this file.
+`ARCHITECTURE_ENGINE.md`, `ARCHITECTURE_ENGINE_MEMORY.md`, `ARCHITECTURE_INVARIANTS.md`,
+`ARCHITECTURE_CPU_KERNELS_TEMPLATES.md`. Planned work: the `followup_<theme>.md` files beside this file.
 
 An allocation is one buffer, or one sub-range of a buffer shared by several uses; a buffer that
 replaces buffers the diff removes counts as added. An allocation that a path, a model class or a
@@ -39,11 +39,13 @@ one that restores its built program, globals included, from a saved image at sta
 context restore globals as data, so a declaration initializer alone arrives null and dies at the
 first invoke while every `-jit` gate stays green.
 
-**A module-level value that a team-lane body reads is a `def` returning it, or a module `let` of a
+**A module-level value that a team-lane body reads is a `def` returning it, a module `let` of a
 bool, number, number-vector (`float2`-`float4`, `int2`-`int4`, `uint2`-`uint4`), enum or bitfield
-type whose initializer is a constant or a vector constructor over constants - never a module `var`
-or any other module `let`.** A pooled lane runs in another context, so a module global it reads
-comes back zero; the optimizer, when on, folds such a `let` into its literal at each read.
+type initialized by a constant or a vector constructor over constants, or a kernel table in a
+module `let shared` whose address the kernel takes once a call
+(`ARCHITECTURE_CPU_KERNELS_TEMPLATES.md#template-shared-tables`) - never a module `var` or any other
+module `let`.** A pooled lane runs in another context, so a plain module global it reads comes back
+zero; the optimizer folds a constant `let` into its literal.
 
 **Nothing in a team-lane body names a module global it writes or resizes - write into a buffer the
 dispatching caller sizes and passes in instead.** A pooled lane runs in another context, so a

@@ -8,17 +8,19 @@ whose code no longer exists is deleted.
 
 ## The smmla tile seats on Apple cores
 
-**Code:** the `smmla` seats of `q8q8_tile_gen` in `dasllama/dasllama_gemm_gen.das`, `harness/smmla_probe.das`,
-`performance/defaults/arm-i8mm.tune-defaults.json`.
-**Idea:** run the q8q8 and kq tiles on the i8mm `smmla` instruction instead of the NEON `sdot` tiles on Apple M-series.
+**Code:** `harness/smmla_probe.das`, `performance/defaults/arm-i8mm.tune-defaults.json`.
+**Idea:** run the q8q8 and kq tiles on the i8mm `smmla` instruction instead of the NEON `sdot` tiles on Apple M-series,
+over a k-group-8 plane (kg8: each row pair's eight k bytes side by side, the operand `smmla`'s 2x2 multiply reads), at
+four and eight rows, two or four K blocks a step and one or two row groups a tile.
 **Lost because:** an Apple core issues `smmla` on one NEON pipe (32 MACs a cycle) while `sdot` issues across four pipes
-(16 MACs each), and the tile's memory traffic and the kg8 re-layout eat the rest of `smmla`'s register-level lead.
+(16 MACs each), and the tile's memory traffic and the kg8 re-layout eat the rest of `smmla`'s register-level lead. The
+`arm-i8mm` profile picks an `sdot` perm for every tile, so the stamped families carry no `smmla` perm and no kg8 plane.
 **Where it lost:** Apple M3 and M5 CPU, the q8q8 tile race - the best `smmla` seat about 21% slower than the NEON seat
-on M5; the seats stay in the grid for server arm64, where the tuner decides per box.
+on M5.
 
 ## Byte-expanded K5 and K6 planes in memory
 
-**Code:** `unpack_kq_panel_grp` in `dasllama/dasllama_gemm_gen.das`.
+**Code:** `unpack_kq_panel_grp` in `dasllama/dasllama_repack.das`.
 **Idea:** store K5 and K6 weight planes one byte a weight in memory, so neither prefill nor decode unpacks bits.
 **Lost because:** CPU decode is bound by the plane bytes it streams, so wider planes cost decode in direct proportion;
 the batch walk instead unpacks a per-token-block byte panel from the packed planes and gets the same prefill.
@@ -76,6 +78,29 @@ with one vector load.
 **Lost because:** the per-strip fold of the offset term (`9 x` the strip's activation sum) is already cheap, and
 either reshaping costs more than it saves.
 **Where it lost:** Zen 5, one lane - 13 to 25% slower.
+
+## The int8 matrix-unit tile
+
+**Code:** `amx_bf16_tile` in `dasllama/dasllama_gemm_tile_amx.das`, the q8 and superblock tile families in
+`dasllama/dasllama_math_gen.das`, `performance/defaults/x86-amx.tune-defaults.json`.
+**Idea:** run the q8 and superblock tiles on the AMX int8 tile multiply (`TDPBSSD`): a value form, a `latch` form that
+names fixed tile registers and leaves the tile config to a companion, and a `pipe` form that folds one block's scales
+while the next block multiplies.
+**Lost because:** the int8 tile sums in int32 and every quant format carries a scale every 32 weights, so the tile is
+stored and its sum scale-folded every block (`ARCHITECTURE_CPU_KERNELS_TILES.md#amx-bf16-tile`), where the bf16 tile
+folds every scale into its panel once and keeps its sum in the unit across all of K.
+**Where it lost:** CPU, the `x86-amx` class, the q8 and superblock tiles - its profile picks no int8 matrix perm; the
+margin is not kept.
+
+## Other digit extractions in the x64 TQ1_0 tile
+
+**Code:** `tq1q8_tile_gen` in `dasllama/dasllama_math_gen.das`, `tsb_trits` in `dasllama/dasllama_gemm_tile_sb.das`.
+**Idea:** take a TQ1_0 trit on the 256- and 512-bit perms by a 16-bit multiply-high (`mulhi`) or by nibble tables
+(`shuf`), in place of the two rounding byte averages (`ARCHITECTURE_ENGINE_FORMATS_TQ2.md#tq1-trit-columns`).
+**Lost because:** the rounding averages and the saturated subtract are the target's own byte instructions (VPAVGB,
+VPSUBUSB), where the multiply-high (VPMULHUW) works in 16-bit lanes and the tables add a shuffle a nibble.
+**Where it lost:** CPU, the `x86-avx2` and `x86-vnni512` classes - each profile picks the rounding-average perm; the
+margin is not kept.
 
 # Vulkan
 

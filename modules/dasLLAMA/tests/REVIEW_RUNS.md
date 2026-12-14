@@ -37,11 +37,11 @@ compare's match, the rig's WER and UTMOS) - and each NOT RUN entry with its reas
 reached cells it skips, runs on its own where those cells do not skip, and the PR body cites that
 run.**
 
-**A final PR whose change reaches a cell that skips on, or picks its tolerance or its code path by,
-a hardware or build capability one native box has and another lacks - a device, a module the build
-may omit, a kernel the instruction sets of the box's CPU do not carry - runs that cell on a box that
-has it, and names that box in the PR body.** A reached cell run without the capability did not run
-what the capability selects.
+**A final PR whose change reaches a cell that skips on, or picks its tolerance or code path by, a
+hardware or build capability one native box has and another lacks - a device, a module the build may
+omit, a CPU `[tune]` perm the box's class profile or tune file does not seat - runs that cell on a box
+that has it, and names that box in the PR body - and, for a perm, the perm the box seats.** Elsewhere it
+runs another path.
 
 **A final PR whose change reaches a cell that skips on, or picks its tolerance or its code path by,
 a capability no native box has and a wasm build does - a kernel only the wasm64 release seats - runs

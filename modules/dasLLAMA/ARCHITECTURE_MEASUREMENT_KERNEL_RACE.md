@@ -170,11 +170,11 @@ and every perm to the reference row, at the kq race's bar
 tile race's (`b32_tol`, `close_to_b32_ref`'s), since they fold the block scale in float; a miss
 rejects the family and the scope completes on the reference body, and every report row carries
 its row's largest miss and the bound. The crown is the
-fastest generated perm whose witness companion (`<fmt>q8_rm_witness_gen`, the same `kq_witness`
-generator the tiles carry) says it emitted - a declined perm's clone runs the reference row and
+fastest stamped perm whose witness companion (`<fmt>q8_rm_witness_gen`, stamped from
+`rm_witness_template`) says it stamped - a declined perm's clone runs the reference row and
 would otherwise win or lose on noise. The reference row takes the crown only by the win margin:
-the streamed rows tie at the DRAM ceiling, and a generated perm brings the four-token tile
-companion the reference row lacks. The sticky margin keeps the incumbent only while it emitted
+the streamed rows tie at the DRAM ceiling, and a stamped perm brings the four-token tile
+companion the reference row lacks. The sticky margin keeps the incumbent only while it stamped
 too, and the transcript says so when it did not. The TEST gate walks the same families on two
 shapes a format and names every perm without a witness row as a desync;
 `tests/test_kernel_backend.das` holds the same lockstep without a model over the formats
@@ -194,9 +194,9 @@ widens, the row scratch of a dispatch slot and the lanes' share of the cache all
 seat, so the bare kernel's order of seats on one thread is not the batch call's.
 
 The fallback keeps the seat inside the win margin, the incumbent after that
-(`x16_crown`). Every emitting seat is held to its fixture's oracle before any is timed: a K-quant
+(`x16_crown`). Every stamped seat is held to its fixture's oracle before any is timed: a K-quant
 family within the kq families' bar, q8 within the same bar over the fixture's magnitude, because its lanes
-group a block their own way. On a target where no seat emits - every native one - the families
+group a block their own way. On a target where no seat stamps - every native one - the families
 race nothing and write nothing.
 
 ### A family with no seat races nothing {#seated-families}

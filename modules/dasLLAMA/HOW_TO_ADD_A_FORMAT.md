@@ -137,8 +137,8 @@ borrowed shape's stamps with its own codebook - Metal's iq4 family under `IQODD`
 stamp, *End to end*). A tier that does not leaves the member off its roster and the knob's `auto` serves
 the native form under it. A tier never half-joins: a member on some of a tier's ladders and on the
 skip list of the others serves a load that passes admission and then has no kernel. The kernels are
-the shape it borrows (iq3s4: the iq4xs LUT kernels over its own codebook, the *CPU kernels* and *The JIT emitter* steps), and the tune
-family is its own (`<fmt>q8_tile_gen` with the borrowed emitter's `fallback`, its two class-profile
+the shape it borrows (iq3s4: the iq4xs LUT kernels over its own codebook, the *CPU kernels* and *The kernel templates* steps), and the tune
+family is its own (`<fmt>q8_tile_gen` with the borrowed family's `fallback`, its two class-profile
 rows copied from the shape it borrows).
 
 ## Identity - `dasllama/dasllama_kqformat.das`
@@ -177,13 +177,14 @@ per-format accessor (`kq_sb`, `kq_qsb`, `kq_ssb`, `kq_elems`, `kq_schema_id`, `k
   `kq_group_elems` weights), `kq_fmt_row_ok` admits whole groups alone, the portable kernels spread its row's units a block each
   (`b32_block_scales`), and its planes stay in disk order - `repack_grp` refuses an interleave past 1
   (`ARCHITECTURE_CPU_KERNELS.md#q20-device-layout-walk`).
-- A codebook goes here too; a grid or codebook table reaches worker lanes only as a function
+- A codebook goes here too; a grid or codebook table reaches worker lanes as a function
   returning the literal (`iq4nl_lut()`, `iq3s_grid()`, `iq2s_grid2()`: a direct
-  `return fixed_array<T>(...)`, no local), never as a module global - a team-lane kernel reads a
-  `let` global as zero; the global twin (`IQ4NL_LUT = iq4nl_lut()`) serves tests and oracles. A grid
-  of small values may pack (`iq1s_grid()`: two bits a weight, 4 KB - the size the device table
-  takes); every reader then decodes an entry where it reads it, the emitter's bake included
-  (`ARCHITECTURE_ENGINE_FORMATS_IQ1.md#iq1-grid`).
+  `return fixed_array<T>(...)`, no local), or as a `let shared` global the stamped kernels read
+  (`IQ3S_GRID`, `ARCHITECTURE_CPU_KERNELS_TEMPLATES.md#template-shared-tables`) - a team-lane kernel
+  reads a plain `let` global as zero; a plain twin (`IQ4NL_LUT = iq4nl_lut()`) serves tests and
+  oracles. A grid of small values may pack (`iq1s_grid()`: two bits a weight, 4 KB - the size the
+  device table takes); every reader then decodes an entry where it reads it, the row kernels' wider
+  table (`IQ1_EIGHTHS_GRID`) excepted (`ARCHITECTURE_ENGINE_FORMATS_IQ1.md#iq1-grid`).
 - A signed-grid format (two grid words per octet, a sign byte flipping element j) shares the
   octet with the five it joins: `grid_octet_dot` (the dot), `store_grid_pair` (the dequant),
   `store_grid_panel_pair` + `sign_masks_iq` (the panel unpack) - what a new member writes is
@@ -322,15 +323,15 @@ resident plan seats the table under).
   `tests/_kq_dot.das`, never in `dasllama_math_default`: a stamp there adds sixteen call sites
   to the dots in their own JIT partition, and the inliner's decisions over the leaves follow
   their call-site count. A
-  kernel that can run on a forked worker takes its table as a per-call local or a pointer
-  argument, never a module global: the fused chains invoke the rows cores inside job contexts,
-  where a `let` global reads zero, so a codebook format's rows come out zero on every worker row
+  kernel that can run on a forked worker takes its table as a per-call local, a pointer
+  argument or a `let shared` global, never a plain `let` global: the fused chains invoke the rows
+  cores inside job contexts, where a plain `let` global reads zero, so a codebook format's rows come out zero on every worker row
   and right on the main-context rows - the GEMV probes (no job queue) pass, the forward is
   garbage. The probe that catches it is any kernel gate run under
   `with_job_que() { setup_dasllama_jobque() ... }` with enough rows to fork. A superblock member whose
   block is another member's under constants shares that member's bodies through one overload set on the
   two tags rather than a second body - tq2 is k2's block under sub-scale 1, min 1 and dmin = d, and the
-  dot, the grp row dot and dequant, the plane dequant and the emitter's block body are k2's
+  dot, the grp row dot and dequant, the plane dequant and the stamped tile's body are k2's
   (`ARCHITECTURE_ENGINE_FORMATS_TQ2.md#tq2-k2-lattice`).
 - `dequant_<fmt>_row_grp` - the grp<mr> row dequant (own helper; `dequant_kq_row_grp` dispatches).
 - `repack_grp(kq, ks, n, d, mr; _f : KqTag_<fmt>)` (`dasllama_repack.das`) - disk-order ->
@@ -346,8 +347,9 @@ resident plan seats the table under).
   scalar grp reference = the stubs' body and the repack oracle) with its `KqTag_<fmt>` overload of
   `grp_row_dot` - `tests/_kq_dot.das` stamps that family over every `KqFmt` member, so a format
   without one fails the compile - `<fmt>q8_gemv_gen` (body `kq_gemv_ref(..., KqTag_<fmt>())`, which
-  walks rows through that overload) + `<fmt>q8_tile_gen` with the `[tune_perm]` grid copied from
-  q40's and `tune(gen = "dasllama_gemm_gen::<fmt>_tile", ...)`, the format's `KqTag_<fmt>` overloads
+  walks rows through that overload) + `<fmt>q8_tile_gen` with the `[tune_perm]` grid and the
+  companion rows copied from q40's family, every template row bound to the format (*The kernel
+  templates* step), the format's `KqTag_<fmt>` overloads
   of `kq_gemv_gen` and `kq_tile_gen` (the same stamp binds them), `kq_layout_of` (`repack_kq_gen` /
   `repack_kq_bake` route through `repack_kq_grp` and need no arm), `kq_kernel_gen` (two ladders),
   `kq_batch_cell_gen` (`packed` + tile + tail ladders - a packed format with no arm here
@@ -355,44 +357,35 @@ resident plan seats the table under).
   silently decodes as k6), `kq_batch_kernel_gen` tail, `kq_batch_groupn_gen` tail, `kq_groupn_gen`
   (two ladders), both `register_kernel_backend` rows (`kq_rows_<fmt> = @@<fmt>q8_gemv_gen`). The
   tile's `tile4` companion (`ARCHITECTURE_CPU_KERNELS_TILES.md#amx-bf16-tile`): the stub
-  `<fmt>q8_tile4_gen` (body `kq_tile_ref(<id>, ...)`) with its `tune_companion` row (`<fmt>_tile4`),
+  `<fmt>q8_tile4_gen` (body `kq_tile_ref(<id>, ...)`) with its `tune_companion` row
+  (`src = "sbg_tile_template"`, `bind = "fmt=<fmt>;form=tile4"`),
   the format's `KqTag_<fmt>` overload of `kq_tile4_gen` - a `KqFmt` member without one fails the
   compile - and, for a format whose tile reads the packed planes (`kq_reads_packed_planes`), its arm
   in `kq_ref_row_dot`: a packed format with no arm there reads its group as a byte panel in every
   tile stub's reference body.
 - `dasllama_math.das`: the `KernelBackend.kq_rows_<fmt>` slot, its `g_kq_rows_<fmt>` global,
   the activation copy, `kq_rows_fn`, the null-guard, the bake arm in `active_kq_layout_mr`.
-- `dasllama_gemm_gen.das`: nothing to register - `register_dasllama_gemm_generators` walks
-  `KqFmt` and registers `<fmt>_gemv`, `<fmt>_tile`, `<fmt>_tile4` and `<fmt>_panel` for every
-  member with a schema id, each generator reading its format off its own key.
-  Until the emitter arm exists, leave the format out of `kq_has_emitter`
-  (`dasllama_gemm_schema.das`): every stub of the family then declines on every rail - the gemv,
-  tile, tile4 and panel generators AND the shared companions (`perm_declines` reads the stub's
-  format off its `<fmt>q8_` name), so the layout stays at the reference interleave the reference
-  bodies read - a declined generator IS the framework's fallback, so the stubs are the cheapest
-  way to have a real family; the `[tune]` family must exist before the emitter does because the
-  loader's kq dispatch, the layout companion and the tuner's completeness check all resolve it
-  by name. `test_kquant`'s declined-family cell holds that lockstep: a format outside
-  `kq_has_emitter` reads a false witness and layout 4.
-- The AMX bf16 leg (`ARCHITECTURE_CPU_KERNELS_TILES.md#amx-bf16-tile`): q40's grid carries two
-  `amx_bf16` rows, and a family that copies them owes the leg's companions. In
+- The `[tune]` family must exist before the template arms do: the loader's kq dispatch, the
+  layout companion and the tuner's completeness check all resolve it by name, and its stubs'
+  reference bodies serve every tier where nothing stamps.
+- The AMX bf16 leg (`ARCHITECTURE_CPU_KERNELS_TILES.md#amx-bf16-tile`): q40's grid carries an
+  `amx_bf16` row, and a family that copies it owes the leg's companions. In
   `dasllama_math_gen.das`: the stubs `<fmt>q8_tileform_gen` (returns 0), `<fmt>q8_amx_cfg_gen`,
   `<fmt>q8_witness_gen` and `<fmt>q8_panel_gen` (body `kq_panel_rows_bf16(<id>, ...)`) with
-  their `tune_companion` rows (`kq_tileform`, `kq_amx_cfg`, `kq_witness`, `<fmt>_panel`), and
-  the format's `KqTag_<fmt>` overload of `kq_tileform`, `kq_amx_arm` and `kq_panel_gen` - a
-  `KqFmt` member without one fails the compile. In `dasllama_gemm_gen.das`: the format's
-  arm in `panel_scales`, `panel_quads` and `panel_ioff` (the `<fmt>_panel`
-  generator registers with the format). In
-  `harness/gen_x64_emission_probe.das` and `gen_x64_emission_check.sh`: the panel registry and
-  its gate row. A format whose panel is not written yet leaves the two rows out of its grid.
+  their `tune_companion` rows (`sbg_tileform_template`, `amx_cfg_template`, `amx_witness_template`,
+  and `sbg_panel_template` bound to the format), and the format's `KqTag_<fmt>` overload of
+  `kq_tileform`, `kq_amx_arm` and `kq_panel_gen` - a `KqFmt` member without one fails the compile.
+  In `dasllama_gemm_panel_bf16.das`: the format's arm in `pnl_scale` and in `amx_kq_panel`'s
+  decode. In
+  `harness/gen_x64_emission_probe.das`: the panel registry; in `harness/gen_x64_emission_check.sh`, which
+  cross-compiles the probe for the `x86-amx` class: the format in the panel gate's format list (and the
+  codebook list, for a LUT format). A format whose panel is not written yet leaves the row out of its grid.
 - `dasllama_math_gen.das`: the format's `kq_registries` overload, returning every registry of
   its family (tile, tile4, gemv by suffix, panel, the tileform and arm companions). The tuner
   walk, the TEST gate and `benchmarks/matmul/kq_kernel_bench.das` read the family from it - a
-  format whose tile registry is non-empty is in the TEST gate and the tune rail, and a format
-  with no emitter arm passes both at the reference layout (every seat reports `mr=4`, maxdiff
-  0), since its companions decline with its tile.
-- `harness/gen_tune_probe.das`: `pack_kq_disk_block`, `repack_kq_grp_fmt`, `build_kq_fixture`
-  (block size, transcode, the yref oracle), `b32_layout_mrs`; and the
+  format whose tile registry is non-empty is in the TEST gate and the tune rail.
+- `harness/_rm_fixture.das`: `pack_kq_disk_block`, `repack_kq_grp_fmt`, `build_kq_fixture`
+  (block size, transcode, the yref oracle); `harness/gen_tune_probe.das`: `b32_layout_mrs`; and the
   `<fmt>q8_tile4_gen_variants()` term in `harness/gen_x64_emission_probe.das`, so the emission
   rail dumps the companion. Without these the scope's completeness check demands a sidecar
   entry the tuner never writes, and every start re-tunes.
@@ -445,22 +438,21 @@ one-line overloads, never a kernel shape:
   `set_bake_b32_repack` line, and the groupn / batch / batch-groupn slots - the slots are ONE body
   over the tag (`b32g_*`: layout, the tile and GEMV stamps, the scalar tail dot, and whether the
   fold reads the per-32 activation sums), so a per-32 format writes its leaves and those one-line
-  overloads. In `dasllama_gemm_gen.das`: a `TileEmit` flag, a block body composed of the shared
-  block pieces (iq4nl32's is the mx4 nibble+LUT dots, `emit_lut_nibble_dots`, under the f16 d
-  rows `load_d16_rows` and the fold `emit_block_fold`; q5032's is q51's code loader
-  `load_b5_codes` re-centred to q - 16, the signed `emit_block_dots` over `load_x_halves`, and the
-  same d fold), the `emit_one_block` arm, the `nibblePlane` set in `setup_tile_emit`, and the
-  `b32_gemv_gen_impl` / `b32_tile_gen_impl` walks parameterized on the block strides.
+  overloads. The tile row is `tune(src = "b32g_tile_template", bind = "fmt=<fmt>")` with
+  `b32g_gemv_template` (bound) and `grp_layout_template` companions, and the format's arms go in the
+  `fmt` ladders of `dasllama_gemm_tile_grp.das` (`grp_block_bytes`, `grp_scale_elems`,
+  `grp_scales`, `grp_weights`): iq4nl32 and q4032 read nibbles through their table, q5032 reads
+  q51's nibble and fifth bit as q - 16.
 - **Then** the registration rows, the probe's per-32 family (`b32_tune_family` over `KqFmt.q51`
   and `KqFmt.iq4nl32` - the fixture width is the expert width the rail exists for), the
   `kq_kernel_bench` variant arms and the class-profile entries (`<fmt>q8_tile_gen`, `dot_<fmt>e`)
   in every `performance/defaults/*.json`.
-- **A per-32 member whose gen tier declines** (the affine members) writes no `B32Slots` row: every
+- **A per-32 member with no grouped tile family** (the affine members) writes no `B32Slots` row: every
   backend's unset slot takes the portable kernels, `b32_layout_mr` answers 1 (disk order), the
   lattice / panel overloads panic by name, and its `kq_registries` carries the row-major rows alone -
   every format but q8 does (`tests/test_kernel_backend.das` counts them), so the *Vulkan* step's one-copy rare
-  rail lands for it too: the `[tune]` family over its disk-order dot, the code-generator rows (the
-  affine members' `rm_aff_gen`), the registry and `rm_gemv_gen` / `rm_tile4_gen` rows, the probe
+  rail lands for it too: the `[tune]` family over its disk-order dot, the template rows (the
+  affine members' arms of `b32_rm_gemv_template`, `kq_mlx_affine`), the registry and `rm_gemv_gen` / `rm_tile4_gen` rows, the probe
   fixture's planes (`build_b32_fixture`) and the class-profile entries; `rm_dev_serves` names it only
   once a discrete home stamps it (`check_rail_names_stamped_members`, `REVIEW.das`, holds the two sets equal). A member the discrete homes do not stamp joins `KQ_DISCRETE_UNSTAMPED`
   (`dasllama_kqformat.das`): every Vulkan and CUDA `kq_tile_stamp` ladder skips it (a Metal ladder names
@@ -474,59 +466,52 @@ one-line overloads, never a kernel shape:
   planes (iq1s, iq1m, `kq_dev_is_plane`) keeps them in disk order at every interleave and still carries a
   grp tile family: its tile reads a panel decoded off a group's rows, its GEMV slots are the stamped
   row-major GEMVs (`ARCHITECTURE_ENGINE_FORMATS_IQ1.md#iq1-grp-cpu`). A per-32
-  member's emitter arm is `rm_b32_gen`'s: a `TileEmit`
-  flag, a code loader the shared block body calls (q20's `rm_q20_codes` / `rm_rows_q20` over `q20_spread`, q10's
-  `rm_q10_signs` / `rm_rows_q10` over `q10_signs`),
-  and each knob its grid races in `TilePerm`, `parse_perm` and `perm_declines` - a rail outside
-  `perm_declines` leaves the witness companion answering for a perm the kernel declined. `test_kquant`'s
-  gen-slot cell holds the slots to the stamps bit for bit.
+  member's row-major arms are in `dasllama_gemm_rows_rm.das`: its predicate (`rm_lut_fmt`, `rm_q5_fmt`,
+  `kq_mlx_affine`), its strides in `rm_rows`, its weight bytes in `rm_half_weights`, `rm_block_weights` and
+  `rm_block_pair_weights`, and its dot shape in `rm_dot_of` (q20's and q10's by width,
+  `ARCHITECTURE_CPU_KERNELS.md#q20-code-spreads`). A perm argument no template parameter names races as a
+  name only. `test_kquant`'s gen-slot cell holds the slots to the stamps bit for bit.
 
-Gate: `test_kqformat` + `test_kquant` under `-jit` (the stubs decline, so their reference bodies
-run either way; every dasLLAMA test run is a `-jit` run). A new `[tune]` family re-tunes every
+Gate: `test_kqformat` + `test_kquant` under `-jit` (every dasLLAMA test run is a `-jit` run). A new `[tune]` family re-tunes every
 application on its first start unless the checked-in class profiles cover it, so land the family
 in `performance/defaults/<class>.tune-defaults.json` (re-export on the reference boxes) in the
 same arc, and never read a first end-to-end wall time as a load-time regression.
 
-## The JIT emitter - `dasllama_gemm_gen.das`
+## The kernel templates - `dasllama_gemm_*.das`
 
-`ARCHITECTURE_ENGINE_FORMATS.md#cpu-kernel-tiers` names the generated GEMM tier's files and the
-stamp that pins them. `kq_tile_gen` / `kq_gemv_gen` are one emitter
-specialized on the format their key names
-(`kq_gen_fmt`) at generation time: the group walk, the slice/loop machinery (`emit_slice`) and
-the store epilogue are format-agnostic; only the block body and the primitives `setup_tile_emit`
-wires differ. The IQ4_XS arms:
+`ARCHITECTURE_CPU_KERNELS_TEMPLATES.md` charters the template files and says how a stamp turns a template
+into a kernel (`ARCHITECTURE_CPU_KERNELS_TEMPLATES.md#template-stamp`). A shape has one body for every
+format: a format adds its arms to the `fmt` ladders of the files its planes fit and binds the templates in
+its `[tune]` rows. The IQ4_XS arms:
 
-1. A block body, `emit_block_iq4xs`: `emit_block_mx4`'s nibble unpack + `lut_lookup` (`tbl1`
-   / `pshufb`, the codebook baked as a constant vector) + `dot_lane` with `abs_w` - the SIGNED
-   sign-trick lattice, because LUT weights are int8; `emit_block_kqv2`'s `kq_dot_lane` /
-   `kq_dot_mem` run the unsigned-nibble lattice and do not apply - then k4's fold with the min
-   term dropped: per block `iacc += sext(sc) * (idot_lo + idot_hi)`, per superblock
-   `f += iacc * (d * d8)`. Plane addressing is the repack's: nibbles at
-   `wb + ((blk*16 + j*4)*mr + qd*w8)`, `sc` at `sb + 4*mr + blk*mr + r`, `d` at `sb + 2*r`.
-   The sub-scale granularity, not the family, decides the accumulator split: per-16 strips
-   (k6, k3, k2, the iq2 family) force split lo/hi accumulators and two strip vector loads, a
-   per-32 strip format rides the shared single `SExt` load and needs no new fold.
-2. `emit_one_block`: `te.kq == 44` routes to the new body ahead of the `te.kq != 0` arm.
-3. `setup_tile_emit(te, gc, p, needMx4 = fmt == 44)`: the mx4 primitive wiring is reused as
-   is; the LUT bake picks `iq4nl_lut()` over the e2m1 table on `te.kq == 44`.
-4. `kq_has_emitter` (`dasllama_gemm_schema.das`) admits 44, so the registered generators and the
-   shared companions emit instead of declining.
-5. No `perm_declines` change: the tbl1 rail already sits on every sdot perm (it is the mx4
-   companion's), and pshufb is implied by the x64 tiers.
+1. The tile and grouped GEMV (`dasllama_gemm_tile_sb.das`, `ARCHITECTURE_CPU_KERNELS_TEMPLATES.md#tsb-block-unroll`):
+   iq4xs in `tsb_signed_fmt` - its LUT weights are int8, so the signed sign-trick lattice with a signed
+   sub-scale byte a block - its nibbles through `tsb_table` (the levels `rm_levels16` holds,
+   `ARCHITECTURE_CPU_KERNELS_TEMPLATES.md#template-nibble-levels`), and arms in `tsb_quant_bytes` and
+   `tsb_scale_bytes` returning the format home's stride constants (`IQ4XS_QSB`, `IQ4XS_SSB`). A per-format ladder
+   the format's planes reach and you leave without an arm fails that stamp's compile on its `kq_ladder_unnamed` call
+   (`ARCHITECTURE_CPU_KERNELS_TEMPLATES.md#template-format-ladder`).
+2. The row-major body (`dasllama_gemm_rows_sb.das`, `ARCHITECTURE_CPU_KERNELS_TEMPLATES.md#sb-sub-scale-forms`):
+   iq4xs in `sb_table_fmt`, its six-bit block sub-scales in `sb_sub_scales` and `sb_block_scales`, and no arm in
+   `sb_min_term`: k4's fold with the min term dropped.
+3. The bf16 panel (`dasllama_gemm_panel_bf16.das`, `ARCHITECTURE_CPU_KERNELS_TILES.md#amx-bf16-tile`), for the
+   AMX leg: the format's scale row in `pnl_scale`.
+4. The `[tune]` rows (`dasllama_math_gen.das`, `ARCHITECTURE_CPU_KERNELS_TEMPLATES.md#template-stamp`): the tile binds `fmt=iq4xs` on `sbg_tile_template`, and the
+   `iq4xsq8_*` companions bind it on `sbg_gemv_template`, `sbg_panel_template` and, with `form=tile4`, on
+   `sbg_tile_template` again;
+   the layout, tile-form, config and witness companions take `grp_layout_template`,
+   `sbg_tileform_template`, `amx_cfg_template` and `amx_witness_template` unbound. The row-major family
+   binds `sb_rm_gemv_template` and `sb_rm_tile4_template`, and its witness takes `rm_witness_template`.
 
-After ANY emitter change, `rm -rf .cache/daslang` (or bump `LLVM_JIT_CODEGEN_VERSION`) before
-trusting a probe or bench: the registered generators run at codegen time and their bodies do not
-fold into the cached DLL's hash, so a cache hit executes the OLD stamps with no signal - the
-same numbers across every edit, the `DLL cache hit` line the only tell. A sidecar minted while the
-stubs declined pins the family to `"reference"` and the emitter landing invalidates nothing;
-re-mint with `-- --tune-only <fmt>q8_tile_gen` on the app (each app roots its own sidecar) or
-delete the sidecar.
+A template body is ordinary source, so the JIT cache re-keys on any edit to it. A sidecar minted before the
+family's rows existed pins it to `"reference"`; re-mint with `-- --tune-only <fmt>q8_tile_gen` on the app
+(each app roots its own sidecar) or delete the sidecar.
 
 Gates, in order: `DAS_TUNE_MODE=test bin/Release/daslang.exe -jit harness/gen_tune_probe.das`
 (the family must be in BOTH of the probe's lists) gates every perm of the family's grid against
-the scalar oracle - a stamped perm reports its layout companion's `mr` (never 4) and a
-fast-math-sized maxdiff (1.5e-5), a declined one `mr=4` and maxdiff 0 (that is the reference body
-answering, not the emitter); then `test_kquant` under `-jit` (the tile-vs-GEMV gate is bit-exact
+the scalar oracle - a stamped perm reports its layout companion's `mr` and a fast-math-sized
+maxdiff (1.5e-5), a perm whose `requires=` the box fails `mr=4` and maxdiff 0 (that is the reference
+body answering); then `test_kquant` under `-jit` (the tile-vs-GEMV gate is bit-exact
 by construction); then the end-to-end run.
 
 ## Vulkan - `dasllama_vulkan_classes.das`, `dasllama_vulkan_common.das`
@@ -612,16 +597,15 @@ The IQ4_XS arms:
    `enc` ladder lacks the new arm dispatches the else format's pipeline over the new planes and
    reads byte-stable across fix rounds.
 7. The one-copy rare rail (`ARCHITECTURE_GPU_VULKAN_STREAM.md#streamed-layer-arena`): the CPU reads a streamed
-   layer's experts off the tier's pinned device-layout planes through the format's ROW-MAJOR kernel. In
-   `dasllama_gemm_gen.das` the format takes an arm of the family body its planes fit - `rm_kq_gen` for a
+   layer's experts off the tier's pinned device-layout planes through the format's ROW-MAJOR kernel. The
+   format takes arms in the row-major body its planes fit - `sb_rows` (`dasllama_gemm_rows_sb.das`) for a
    superblock format (its codes, sub-scales and the min or offset term; a codebook-grid block's weights come off
-   `rm_grid_block`), `rm_b32_gen` for a per-32 one, `rm_aff_gen` for an affine member (its codes unsigned, the
-(scale, bias) pair a 64-group, the bias term over the activation sum) - and a
-   `register_llvm_code_generator` row for its `<fmt>_rm_gemv` and `<fmt>_rm_tile4` keys (the row-major perms emit only
-   once *The JIT emitter* step's emitter admits the format: `perm_declines` reads `kq_has_emitter` for every family a format's stubs name,
-   so a row-major arm landed ahead of the grp-tier arm reads "(ref)" on every perm with no other sign); in
-   `dasllama_math_gen.das` the `[tune]` family `<fmt>q8_rm_gemv_gen` (the shared perms, the tile stub
-   `<fmt>q8_rm_tile4_gen` and the witness stub `<fmt>q8_rm_witness_gen` ahead of it as its companions, the
+   `sb_grid_weights` and the format's table in `sb_tables`), `rm_rows` (`dasllama_gemm_rows_rm.das`) for a
+   per-32 one or an affine member (`kq_mlx_affine`: its codes unsigned, the (scale, bias) pair a 64-group, the
+   bias term over the activation sum); in `dasllama_math_gen.das` the `[tune]` family `<fmt>q8_rm_gemv_gen`
+   (`sb_rm_gemv_template` or `b32_rm_gemv_template` bound to the format; the shared perms; the tile stub
+   `<fmt>q8_rm_tile4_gen`, bound the same way, and the witness stub `<fmt>q8_rm_witness_gen`
+   (`rm_witness_template`) ahead of it as its companions, the
    reference `rm_kq_rows_ref` over the device-plane decode `rm_kq_dev_row`, which takes the format's arm, or the
    per-32 family's disk-order dot) and the `rm_gemv` / `rm_witness` rows of the format's `kq_registries`, which
    `gen_tune_probe` reads to gate and race the family

@@ -43,6 +43,7 @@ any sibling companion that sends a reader to it.
   (`ARCHITECTURE_ENGINE_FORMATS.md#bpe-merge-heap`), the one RoPE fill over a position source
   (`ARCHITECTURE_ENGINE_FORMATS.md#rope-one-fill`), and the Model's per-format plane table, its
   only `dim` field (`ARCHITECTURE_ENGINE_FORMATS.md#model-plane-table-dim`).
+- `ARCHITECTURE_CPU_KERNELS_TEMPLATES.md` - the charters of the `dasllama_gemm_<shape>.das` template files (`ARCHITECTURE_CPU_KERNELS_TEMPLATES.md#template-file-charters`), how a `[tune]` family stamps a template, the per-format ladder's last arm, the nibble levels, and the shape every kernel body keeps.
 - `ARCHITECTURE_ENGINE_FORMATS_NV4.md` - the nv4 member: its planes as NVFP4's disk bytes in the k4
   tiling (`#nv4-planes`) and the per-tensor scale beside them (`#nv4-site-scale`).
 - `ARCHITECTURE_ENGINE_FORMATS_IQ1.md` - the iq1s and iq1m members: their planes as the disk bytes (`#iq1-planes`), the one
@@ -279,8 +280,7 @@ Each companion's sections are anchored by topic; a citation spells `<doc>.md#<an
   worker lambda needs of its kernel, the two interleaves a grp<mr> repack is made of, the JIT partition a
   hot leaf instantiates in; the q8 chain's activation forms against the reference's
   (`ARCHITECTURE_CPU_KERNELS.md#q8-activation-forms`); the 16-bit activation image the disk-order K-quant and q8 batch GEMMs read on wasm and on x86 without AVX2 (`ARCHITECTURE_CPU_KERNELS.md#x16-rows`); q20's code spreads (`#q20-code-spreads`), q10's sign tests (`#q10-sign-tests`), NEON's low-bit plane GEMV (`#plane-gemv`) and the low-bit rows' row-group decode into the q8 tile's plane (`#q20-device-layout-walk`).
-- `ARCHITECTURE_CPU_KERNELS_TILES.md` - the CPU tile families: the bf16 tile that keeps its sum in the matrix
-  unit, the batch tile's lattice (`ARCHITECTURE_CPU_KERNELS_TILES.md#f32-batch-tile-lattice`), the generated f32
+- `ARCHITECTURE_CPU_KERNELS_TILES.md` - the CPU tile families: the bf16 tile that keeps its sum in the matrix unit, the batch tile's lattice (`ARCHITECTURE_CPU_KERNELS_TILES.md#f32-batch-tile-lattice`), the stamped f32
   GEMM family, the half-float weight rows and the bf16 weight plane's matrix-unit family.
 
 - `ARCHITECTURE_TTS.md` - the TTS block home's two layouts, tap stacking, the padded concat width, the served carrier

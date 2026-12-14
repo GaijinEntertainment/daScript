@@ -37,10 +37,10 @@ holds it once, as `iq1s_grid()` - two bits a weight (the code `g + 1`, 0 to 2), 
 entries a word, 4 KB in all - returned as a literal so a worker lane reads it from its own frame
 (`IQ1S_GRID` is the main-context copy). Every reader decodes the entry where it reads it:
 `iq1_grid_entry` takes the 16 bits out, the portable dots and the dequant take a weight's two bits
-from them, and the emitter bakes the table into each module it emits as `[2048 x i64]` of the bytes
-`8 x code + 1 + delta` - the eight-byte gather the reference's x86 kernels run, its codes already in
-eighths and the delta folded in: `[4096 x i64]`, index bit 11 the delta's sign, so a lookup carries the
-delta with no vector work.
+from them, and the stamped row kernels read `IQ1_EIGHTHS_GRID`, a `let shared` table of the entries as
+eight bytes `8 x code + 1 + delta` - one eight-byte gather an octet, its codes already
+in eighths and the delta folded in: 4096 entries of two words, index bit 11 the delta's sign, so a lookup
+carries the delta with no vector work.
 The device table is the 4 KB form: the discrete homes' grid buffer holds it at `KQ_GRID_IQ1`
 (`kq_grid_dev`, `ARCHITECTURE_GPU_VULKAN.md#kq-gemv-grid-buffer`), and the tiles stage it from its per-word accessor
 (`iq1s_grid_word`); no wider copy of it exists on a device.
@@ -66,18 +66,18 @@ in the quant plane (IQ1_S) or in fields of packed words (IQ1_M), so the body can
 they lie: the tile reads a panel the walk decodes once a group and token block (`unpack_kq_tile_panel`)
 - the weights as signed eighths in the grid members' panel form, then the scale rows in iq2xs's grp
 scale form: the f16 `d` undivided at `2r`, two pad bytes, the sixteen strip scales `2s + 1` from
-`4mr`. The decode is emitted (`grid1_unpack_gen`, a tile companion; `unpack_grid1_panel` is its
-reference body): a row's blocks through the row-major body's own block decode less 9, the strips and
+`4mr`. The decode is a stamped tile companion (`iq1sq8_unpack_gen` and `iq1mq8_unpack_gen` from
+`sbg_unpack_template`, the body `tsb_unpack_bits`; `unpack_grid1_panel` is its reference body): a row's blocks through the row-major body's own block decode less 9, the strips and
 `d` off its own scale helpers. The walk repeats it every token block, so its cost counts once a block
 in the prefill pass. The decoded form is working memory; the planes keep the disk bytes. The planes
 stay in disk order because the GEMV reads them there: the GEMV slots and the grp GEMV companion are the
-row-major body (`iq1sq8_rm_gemv_gen`, `iq1mq8_rm_gemv_gen`, `rm_kq_emit`), which decodes a row's blocks
+row-major body (`iq1sq8_rm_gemv_gen`, `iq1mq8_rm_gemv_gen`, stamped from `sb_rm_gemv_template`), which decodes a row's blocks
 straight into its dot. Read off a grp interleave the same body loses up to 40% at one lane on rizen's Zen 5 cores - a row's
 48 bytes a superblock spread over twelve cache lines - and a panel gathered a superblock costs more
 than the decode the dot runs on. The reference rows, GEMV and tile alike, are the panel's
 dot under the `d` eighth (`grid1_grp_row_dot`), so the gates hold the reference tile to the reference
-GEMV bit for bit. The members have no AMX leg: their tile-form and AMX companions decline
-(`iq1sq8_tileform_gen` answers 0), and the bf16 panel companion is the row dequant (`kq_panel_rows_bf16`), the
+GEMV bit for bit. The members have no AMX leg: their grids carry no `amx_bf16` row, so their tile-form companion
+answers 0 (`iq1sq8_tileform_gen`), and the bf16 panel companion is the row dequant (`kq_panel_rows_bf16`), the
 reference.
 
 ### The discrete homes read the planes in place off one grid {#iq1-device-row}

@@ -34,7 +34,7 @@ file that holds more than one race or A/B, the header comment of each is the fil
 together with the doc comment of every function between `main` and its rounds; a fact stated in
 either counts. A run of an arm refuses when it produces no figure or output, runs on a backend
 other than the backend name the report row records, or runs a form other than the one the report
-row names (a generator stamp that declined to its reference body).
+row names - a stamped kernel whose witness says it did not stamp ran its reference body.
 
 A board cell is a run whose reading lands as a records row of `../performance/records/<box>.json`.
 

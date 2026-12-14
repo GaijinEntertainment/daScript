@@ -4,6 +4,8 @@ options persistent_heap   // a dastest root frees what it deletes only on this h
 
 require dastest/testing_boost public
 require dasllama/dasllama_math
+require dasllama/dasllama_gemm_tile_f32   // nolint:STYLE030,LINT019 — f32_tile_kstep2 stamps its template: the body's names resolve here, under the JIT only
+require daslib/tune   // [tune] / [tune_perm] on f32_tile_kstep2
 require dasllama/dasllama_par
 require daslib/f16_cvt   // f32_to_f16 / f16_to_f32: the half-weight GEMM cell's planes
 require daslib/jobque_boost
@@ -636,6 +638,42 @@ def test_gemm_f32_family(t : T?) {
     t |> equal(r.off_cols, 0, "the column-blocks-outer walk: outputs off the ordered sum, of {r.elems}")
     t |> success(r.reversed_same * 4 < r.elems, "control: the reverse-order sum lands on other bits ({r.reversed_same} of {r.elems} equal)")
     feint("f32 tile family: mr {gemm_f32_mr_gen()}, {gemm_f32_cols_gen()} columns a tile, {r.elems} outputs, {r.off_rows} / {r.off_cols} off the ordered sum on the two walks, the first at shape {r.first_shape} element {r.first_elem}\n")
+}
+
+// no shipped perm takes two k steps a pass, so this stamp is the walk's only caller with a k remainder
+[never_fast_math, tune_perm(width = 128, mr = 4, nv = 2, kstep = 2),
+ tune(src = "gemm_f32_tile_template", fallback = "width128_mr4_nv2_kstep2"),
+ hint(unsafe_range_check, noalias = cp, noalias = ap, noalias = bp)]
+def f32_tile_kstep2(var cp : float?; ap, bp : float const?; i0, j0, nc, kn, cs, astride, bs : int64) : void {
+    for (r in range64(4l)) {
+        gemm_f32_row_gen(cp, ap, bp, i0 + r, j0, nc, kn, cs, astride, bs)
+    }
+}
+
+//! outputs of the two-step tile off the ordered sum over 4 rows by `N` columns at depth `K`
+def private kstep2_off(K, N : int) : int {
+    var inscope a <- lcg_pm(4 * K, opaque(0x7d7du) + uint(K), 0.25, 1.0)
+    var inscope b <- lcg_pm(K * N, opaque(0x8e8eu) + uint(N), 0.25, 1.0)
+    var inscope c0 <- lcg_pm(4 * N, opaque(0x9f9fu), 0.25, 1.0)
+    var inscope want <- gemm_chain(c0, a, b, 4, K, N, false)
+    var inscope c := c0
+    f32_tile_kstep2(unsafe(addr(c[0])), unsafe(addr(a[0])), unsafe(addr(b[0])), 0l, 0l, int64(N), int64(K), int64(N), int64(K), int64(N))
+    var off = 0
+    for (g, w in c, want) {
+        off += g != w ? 1 : 0
+    }
+    return off
+}
+
+[test(description = "The f32 tile stamped at two k steps a pass lands every output on the bits of one fused sum in k order at an even depth, at an odd one - the single-step remainder - and at a depth of one")]
+def test_gemm_f32_tile_kstep2(t : T?) {
+    if (gemm_f32_mr_gen() <= 0) {
+        t |> skip("no f32 tile is stamped on this tier (the family generates under the LLVM JIT)")
+        return
+    }
+    t |> equal(kstep2_off(8, 11), 0, "an even depth")
+    t |> equal(kstep2_off(7, 11), 0, "an odd depth: the last k is the remainder")
+    t |> equal(kstep2_off(1, 5), 0, "a depth of one is all remainder")
 }
 
 //! the tiles and tail rows `gemm_f32_walk` visits over 10 rows by 7 columns in blocks of 4 rows and 3 columns, each tile as

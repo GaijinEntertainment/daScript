@@ -3,15 +3,15 @@ options persistent_heap
 options _jit_fast_math = true   // match gemm_1core_probe / the end-to-end config
 options _dasllama_internal = true
 
-// M2/M4 parity gate (gemm_generator_plan.md): the [llvm_code]-generated tile (q8q8_tile_gen,
+// Parity gate: the stamped tile (q8q8_tile_gen,
 // whatever perm is stamped — fallback or manifest) vs the hand laneq semantics. The oracle is
 // computed ONCE from a grp4 copy via dot_q8q8_laneq4 — the per-block fold order is layout-
 // independent, so the same oracle serves every stamped mr. The gate is a TOLERANCE
 // (CLOSE_REL/CLOSE_ABS), not equality: under full fast-math the backend may legally regroup
 // a fold per loop shape (~1e-6 relative — the same laxity the reference runs with); real
-// generator bugs are orders louder. The working buffers go through the backend repack, which
+// kernel bugs are orders louder. The working buffers go through the backend repack, which
 // reads the q8q8_layout_gen companion — so this probe exercises the production two-function
-// coherence: manifest stamp -> layout report -> grp<mr> repack -> generated tile. Shapes
+// coherence: manifest stamp -> layout report -> grp<mr> repack -> stamped tile. Shapes
 // cover the paired-block loop (nb even), the odd-block tail (nb odd), and a production-ish
 // slice. Run: daslang -jit gen_parity_probe.das
 // (--jit-dump to eyeball the generated IR — look for the "sdot" calls + "wv0..." loads)
@@ -55,7 +55,7 @@ def test_shape(n, d, ntok : int64) : bool {
 [export]
 def main {
     if (!jit_enabled()) {
-        print("run with -jit - the generator only fires under the LLVM JIT\n")
+        print("run with -jit - the [tune] stamps exist only under the LLVM JIT\n")
         return
     }
     if (!kernel_backend_available_("arm64-gen")) {

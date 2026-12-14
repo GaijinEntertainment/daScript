@@ -175,10 +175,16 @@ modules/dasLLAMA/
     dasllama_gpu_math.das     #   the ALU helpers both kernel homes splice into shader bodies (ksign7, iq3s_signed, softcap_exp)
     dasllama_gpu_kernels_common.das # the kernels both GPU homes stamp from one class template
     dasllama_gpu_resident.das #   the whole-model resident driver both discrete homes share — residency plan, upload, a MoE's host layers, a declined load failing by name
-    dasllama_math_gen.das     #   the generated GEMM tier — registers "arm64-gen"/"x64-gen" (load-select repack backends; traversals read the stamped layout)
-    dasllama_gemm_schema.das  #   tune_perm grid + layout schema shared by the generator and the runtime
-    dasllama_gemm_gen.das     #   the GEMM tile generator (emits per-perm kernels under llvm_tune)
-    dasllama_gemm_register.das #  [tune] family registration — manifest > per-ISA fallback chain
+    dasllama_math_gen.das     #   the stamped GEMM tier — the [tune] families, manifest > per-ISA fallback chain; registers "arm64-gen"/"x64-gen" (load-select repack backends; traversals read the stamped layout)
+    dasllama_gemm_schema.das  #   the layout descriptor the stamped kernels and the load-time repack share
+    dasllama_gemm_tile_f32.das #  the f32 GEMM tile templates and the half-convert answer
+    dasllama_gemm_rows_x16.das #  the 16-bit rows kernels' templates (wasm, x86 without AVX2)
+    dasllama_gemm_rows_rm.das #   the row-major body of q8, per-32, MXFP4 and affine planes; the low-bit plane GEMV
+    dasllama_gemm_rows_sb.das #   the row-major body of the superblock formats and their shared decode helpers
+    dasllama_gemm_tile_grp.das #  the grouped-plane tile and GEMV of q8, MXFP4 and the per-32 grouped formats
+    dasllama_gemm_tile_sb.das #   the superblock tile and GEMV over grouped planes, the grid GEMVs and symbol lattice
+    dasllama_gemm_panel_bf16.das # the bf16 panel the matrix-unit tile reads
+    dasllama_gemm_tile_amx.das #  the matrix-unit bf16 tile and its config, witness and token-step templates
     dasllama_par.das          #   maybe_parallel_for threading macro
     dasllama_boot_restore.das #   [boot_restore] - writes a module's boot-restore guards for its @@-initialized function globals
     dasllama_lever.das        #   [lever] - a knob's getter gains its in-process set / reset / pin / restore / with functions

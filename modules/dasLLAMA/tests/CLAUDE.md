@@ -2147,7 +2147,8 @@ cards a git listing names, their `git add` and the commit's message.
 `test_exchange_schema.das` - model-free: the exchange validator, sweeping the ENTIRE in-tree
 records/sidecar corpus, so a writer-schema change reds here first; and hostile documents refused
 by named path - among them a `held` annotation that is a number or past its length bound, a
-ledger-row hold the control.
+ledger-row hold the control; and the exchange module compiled and run with dasLLVM left out
+(`_exchange_no_framework_root.das`, a child of its own: the claim is its compile).
 `test_fat_start.das` - model-free: the runtime section's writer and a fat exe's first-start race
 (`dasllama_fat_start`) - the snapshot's crowns and knobs, the writer (`dasllama_write_runtime_section`) writing the
 redirected sidecar's runtime section and the checked apply reading it back, and the same asserts over the race itself
@@ -6707,9 +6708,8 @@ outside it), since the tile rounds every weight and activation to bf16 before th
 stamp the two stamped-tile cells assert their GEMV and the tile4 companion (the perm's 4-token
 vector tile over the int8 planes, bit-exact against the per-token GEMV on every stamp, held to
 the fp64 bar with its poison) and then register a skip and return, the stamped tile reading a
-bf16 panel where the cell holds int8 planes. On an int8 amx stamp the two cells run the tile
-itself, and call the family's witness first: it is the tile unit's grant, which a cell that
-selects no backend would otherwise never ask for. The f32 batch cell runs at d=64 and again at d=48
+bf16 panel where the cell holds int8 planes. Under every other stamp the two cells run the
+tile itself, and call the family's witness first (`q8q8_family_live`), as a selected backend does. The f32 batch cell runs at d=64 and again at d=48
 (on a grp16 bf16 stamp: a two-group tile and a one-group tail), its batch output NaN-filled
 before the run; the wrapper cells also run at ntok 4 and 9 (the decode step's shapes), where a
 bf16 stamp's batch never reaches the panel and is bit-exact against ntok GEMVs.

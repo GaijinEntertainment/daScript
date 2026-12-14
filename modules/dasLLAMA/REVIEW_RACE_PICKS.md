@@ -27,7 +27,7 @@ defaults profile entry is the tuner's pick, whose backing tuner line `performanc
 **A diff whose race picks a numeric threshold - a cutoff a predicate compares against, or any
 integer compiled into a kernel variant as a constant - that lands outside the
 `performance/defaults/` profile entries, between candidates that differ in that number alone, times
-the chosen value and, on each side of it where the variant's emitter accepts a value, at least one
+the chosen value and, on each side of it where the variant's template or emitter accepts a value, at least one
 such value, in that race.**
 
 **A diff that picks one candidate for several GPU backends off a race whose winner differs between

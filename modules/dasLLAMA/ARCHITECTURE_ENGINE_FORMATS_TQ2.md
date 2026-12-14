@@ -27,9 +27,8 @@ superblock, d x d8 x (sum(q x) - sum(x)), the activation sum taken off the Q8_K 
 `ggml_vec_dot_tq2_0_q8_K` folds. The plane dequant's d x q - d equals `dequantize_row_tq2_0`'s
 (q - 1) x d bit for bit: q is at most 3, so every product is exact.
 
-The generated tier's block body is k2's in `emit_block_kqv2` under the same constants: the sub-scale and
-min splats fold the multiplies away, the d row is the one f16 row, and the superblock fold is k6's at
-offset `TQ2_ZERO`. The `tq2q8_tile_gen` family carries k2's grid and class-profile rows.
+The stamped tile's body is k2's (`sbg_tile_template` bound to tq2) under the same constants: the sub-scale
+and min fold away, the d row is the one f16 row, and the superblock fold is k6's at offset `TQ2_ZERO`. The `tq2q8_tile_gen` family carries k2's grid and class-profile rows.
 
 ### The discrete homes read the plane bytes, through k2's templates {#tq2-device-row}
 
@@ -50,8 +49,8 @@ of its scale planes. tq2 has no int8 window tiles (`MMQ_SKIP`), no CUDA rows ten
 takes the k-lattice side of the lanes rule (`gemv_lanes_per_row`).
 
 The one-copy rare rail reads a streamed layer's experts off that device layout on the CPU: the
-row-major family `tq2q8_rm_gemv_gen` (k2's arm of `rm_kq_gen` under sub-scale 1, min 1 and dmin = d, its
-reference `rm_kq_dev_row`) is admitted by `rm_dev_serves`, and the host twin stamps `K2GemvT` under `TQ2`
+row-major family `tq2q8_rm_gemv_gen` (k2's body of `sb_rm_gemv_template` under sub-scale 1, min 1 and dmin = d,
+its reference `rm_kq_dev_row`) is admitted by `rm_dev_serves`, and the host twin stamps `K2GemvT` under `TQ2`
 as `HostKqGemvTq2`.
 
 ### The tq1 planes are TQ1_0's disk bytes, read as trits of four-byte columns {#tq1-trit-columns}
@@ -76,18 +75,15 @@ plane dequant at mr 1 and the grp row dequant at the group's mr - `dequantize_ro
 plane dequant is the file dequant bit for bit. tq1 folds as tq2 does, once a superblock: d x d8 x
 (sum(q x) - sum(x)), the sum(x) off the Q8_K form's per-16 sums.
 
-The generated tier's block body is tq2's in `emit_block_kqv2` with each quant vector a column's trit: the
-multiply by 3^n is the NEON byte multiply or the x64 adds and masked word shifts of `ggml_vec_dot_tq1_0_q8_K`,
-and the times-three high part the NEON halving add of q and q >> 1 or the x64 rounding halving adds over q - 1
-saturated, then >> 6. The x64 halving adds and the saturated subtract are the target's own intrinsics
-(VPAVGB, VPSUBUSB): spelled as widened adds, the combiner folds the pair into a 16-bit multiply by three and the
-kernel runs at a third of the speed. Two more x64 spellings race in the grid (`trit`): the word multiply-high,
-where (b << 8) x 3^n keeps b x 3^n mod 256 in a word's high byte and VPMULHUW by 3 leaves the digit, and two
-nibble tables through VPSHUFB for the multiply by 3^n ahead of the halving adds. Blocks 5 and 6 read one column
+The stamped tile's body is tq2's (`sbg_tile_template` bound to tq1) with each quant vector a column's trit: at
+128 bits the multiply by 3^n is one byte multiply and the trit a halving add of the product and its half; wider,
+where no byte multiply exists, the multiply is shifts and adds and the trit two rounding averages of the product
+less one, saturated, then >> 6. The averages and the saturated
+subtract are the target's own instructions (VPAVGB, VPSUBUSB): spelled as widened adds, the combiner folds the
+pair into a 16-bit multiply by three and the kernel runs at a third of the speed. Blocks 5 and 6 read one column
 twice and share its load. Every sub-scale is 1, so the x64 maddubs body runs each i16 chain across the whole
 superblock (32 pair sums of at most 512 a chain) and reads the activation sums once a superblock, the sixteen
-per-16 sums added, where tq2 folds per block. The `tq1q8_tile_gen` family carries tq2's grid, the trit rows and
-class-profile rows.
+per-16 sums added, where tq2 folds per block. The `tq1q8_tile_gen` family carries tq2's grid and class-profile rows.
 
 ### The discrete homes read tq1's plane bytes, the trits taken in the kernel {#tq1-device-row}
 
@@ -112,8 +108,8 @@ or summed down GEMV (`GEMV_SHELL_SKIP`) and no rotated N leaves (`GEMV_N_ROT`: i
 apart), and takes the k-lattice side of the lanes rule (`gemv_lanes_per_row`).
 
 The one-copy rare rail reads a streamed layer's experts off the same device layout on the CPU: the row-major family
-`tq1q8_rm_gemv_gen` (tq2's arm of `rm_kq_gen` with each 32-block's codes the trits of its dwords' bytes, `rm_tq1_block`, its
-reference `rm_kq_dev_row`) is admitted by `rm_dev_serves`, and the host twin stamps `K2GemvT` under `TQ2` and `TQ1` as
+`tq1q8_rm_gemv_gen` (tq2's body of `sb_rm_gemv_template` with each 32-block's codes the trits of
+its dwords' bytes, `sb_tq1_bytes` and `sb_trits`, its reference `rm_kq_dev_row`) is admitted by `rm_dev_serves`, and the host twin stamps `K2GemvT` under `TQ2` and `TQ1` as
 `HostKqGemvTq1`.
 
 ### Metal reads the ternary planes in place, through k2's templates {#tq-metal-row}

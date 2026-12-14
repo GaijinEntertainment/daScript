@@ -5,7 +5,8 @@ options persistent_heap   // the layout arm loads a multi-GB model; explicit del
 options _dasllama_internal = true
 
 require dastest/testing_boost public
-require dasllama/dasllama_gemm_schema   // vbmi_pack_word / vbmi_alphabet / pm1_of - the lattice's pure table builders
+require dasllama/dasllama_gemm_tile_sb   // TSB_PLANES_* - the lattice kernel's symbol planes
+require dasllama/dasllama_gemm_rows_rm   // RM_PLANE_CAP - the plane GEMV's longest row
 require dasllama/dasllama_layout   // moe_gpu_gather_stack_kq - the device-plane gather oracle
 require _model_tier
 require _kq_fixtures   // the synthetic superblocks and plane regions; dot_kq and the kernel stamps on the run-time format
@@ -652,7 +653,7 @@ def private p32_batch_gate(t : T?; f : auto(TT); bar : Bar = BAR_EXACT; d : int6
     check(t, "{kf} batch-groupn cells against the scalar row dots", yg, wantg, bar, Shape(row_width = int(d)))
 }
 
-// the grp<mr> per-32 layout (the emitter family's plane): repack round-trip, the grp scalar walk,
+// the grp<mr> per-32 layout (the stamped family's plane): repack round-trip, the grp scalar walk,
 // the grp expand twins, and the untouched disk-order tail rows — all bit-exact vs disk
 def private p32_grp_gate(t : T?; f : auto(TT)) {
     let n = p32_n(f)
@@ -1026,6 +1027,48 @@ def test_q20_kernels(t : T?) {
 [test(description = "Under the portable backend at a 1408-wide row, the q10 scalar dot matches an fp64 plane-dequant reference, its groupn, batch, batch-groupn and dense-router kernels bit-match the disk-order scalar dots, and every row-major perm over 13 rows - the row-lane form and its one-row tail - lands within the row-major bar")]
 def test_q10_kernels(t : T?) {
     lowbit_cells(t, KqTag_q10(), 13l)
+}
+
+//! every stamped row-major GEMV perm of a low-bit member against the scalar row dots at row length `n`. On an arm64 box
+//! the stamp is the grid's one neon perm, the plane GEMV: it keeps its activation planes in the smallest stack tier that
+//! holds `n`, and past `RM_PLANE_CAP` takes the block walk
+def private lowbit_plane_tier_gate(t : T?; f : auto(TT); n : int64) {
+    let kf = p32_fmt(f)
+    let d = 5l
+    var regs <- kq_registries(f)
+    var inscope kq, ks : array<uint8>
+    p32_fill_planes(kq, ks, d, n, f)
+    var inscope xq : array<int8>
+    var inscope xs : array<float>
+    q51_fill_acts(xq, xs, 1l, n)
+    var inscope want <- p32_row_dots(kq, ks, xq, xs, n, d, $(i) => i, $(_i) => 0l, f)
+    var stamped = 0
+    for (row, wit in regs.rm_gemv, regs.rm_witness) {
+        continue if (!invoke(wit._1))
+        stamped++
+        var inscope y <- nan_plane(int(d))
+        unsafe {
+            invoke(row._1, addr(y[0]), addr<uint8 const?>(kq[0]), addr<uint8 const?>(ks[0]), addr<int8 const?>(xq[0]),
+                addr<float const?>(xs[0]), null, n, 0l, d)
+        }
+        check(t, "{kf}q8_rm_gemv_gen {row._0} at n={n} against the scalar row dots", y, want, BAR_ROW_MAJOR, Shape(row_width = int(d)))
+    }
+    if (stamped == 0) {
+        t |> skip("{kf}: no row-major GEMV perm is stamped here (no LLVM JIT, or no perm this box carries)")
+    }
+    delete regs
+}
+
+[test(description = "The stamped q20 and q10 row-major GEMV perms - on arm64 the plane GEMV - match the scalar row dots over 5 rows at the top of each activation-plane stack tier (n = 1024, 2048, 4096, 8192 and the 16384 cap) and one 128-element span past the cap, where the perm takes the block walk")]
+def test_lowbit_plane_gemv_tiers(t : T?) {
+    for (n in [1024l, 2048l, 4096l, 8192l, RM_PLANE_CAP, RM_PLANE_CAP + 128l]) {
+        t |> run("the q20 plane GEMV at n={n}") @(t : T?) {
+            lowbit_plane_tier_gate(t, KqTag_q20(), n)
+        }
+        t |> run("the q10 plane GEMV at n={n}") @(t : T?) {
+            lowbit_plane_tier_gate(t, KqTag_q10(), n)
+        }
+    }
 }
 
 //! rows [0, d) of a low-bit plane pair through the stamped q8 tile at tokens 0..3, built the long way: every row's levels
@@ -1407,7 +1450,7 @@ def private bf16_panel_cell(t : T?; fmt : int; kq : array<uint8>; ks : array<uin
 // Stage-4 repack oracle core: build a d-row disk plane of `fmt` (transcoded synthetic
 // superblocks, per-row LCG-perturbed quant payloads — every quant bit pattern is valid),
 // capture the portable disk dots + row dequants, repack in place at `mr`, and require the
-// grp<mr> scalar row dot (the stamped cores' decline body, the kernel under test) and the grp
+// grp<mr> scalar row dot (the stamped cores' reference body, the kernel under test) and the grp
 // row dequant to reproduce them BIT-EXACTLY (same block order, exact integer sub-sums — only the
 // plane layout moved).
 def private kq_repack_gate(t : T?; fmt : int; mr : int64; n : int64 = 512l) {
@@ -1564,25 +1607,6 @@ def test_kq_tile(t : T?) {
             t |> run("{kf} 4-token tile bit-matches per-token GEMVs at n={int(nn)}") @(t : T?) {
                 kq_tile_gate(t, fmt, nn)
             }
-        }
-    }
-}
-
-// A format without an emitter arm (`kq_has_emitter`) stamps nothing: its witness reads false and
-// its layout companion the reference interleave, whatever perm the box's profile or fallback list
-// names. A shared companion that generated for such a format would repack its planes at the
-// perm's mr while the tuner's per-variant clones of its reference bodies read the reference one.
-[test(description = "A superblock format with no emitter arm reads a false witness and keeps the reference layout companion mr = 4, whatever perm the profile names")]
-def test_kq_declined_family_keeps_the_reference_layout(t : T?) {
-    for (fmt in KQ_IDS) {
-        let kf = kq_fmt_of_id(fmt, "test_kq_declined_family_keeps_the_reference_layout")
-        t |> run("{kf}: no emitter arm means no witness and the reference layout") @(t : T?) {
-            if (kq_has_emitter(fmt)) {
-                t |> skip("{kf} carries an emitter arm - its stamps are the tile gate's business")
-                return
-            }
-            t |> success(!kq_witness_of(fmt), "{kf}: the witness reads false where the tile declined")
-            t |> equal(kq_layout_of(fmt), 4l, "{kf}: the layout companion declined with the tile")
         }
     }
 }
@@ -2138,9 +2162,8 @@ def test_kq_plane_sb_metal_blob_form(t : T?) {
     }
 }
 
-// The VBMI lattice's tables are pure host-side data - prove them on any box, no VBMI needed:
-// every grid entry's packed code decodes back to the grid's own bytes through the alphabet,
-// and the ksigns +-1 expansion matches a scalar re-derivation.
+// The lattice kernel's symbol planes are pure host-side data - prove them on any box, no VBMI needed:
+// every grid entry's packed symbols decode back to the grid's own bytes through the format's magnitudes.
 def private grid_words(kq : int) : array<uint> {
     if (kq == 34) {
         return <- [for (w in iq3xxs_grid()); w]
@@ -2154,51 +2177,53 @@ def private grid_words(kq : int) : array<uint> {
     return <- [for (w in iq2s_grid2()); w]
 }
 
-def private vbmi_plane_gate(t : T?; kq : int) {
-    let alpha <- vbmi_alphabet(kq)
-    let iq3 = kq == 33 || kq == 34
-    let bits = iq3 ? 3 : 2
-    let nbytes = iq3 ? 2 : 4
-    let mask = iq3 ? 7 : 3
-    let words <- grid_words(kq)
-    var bad = 0
-    for (word in words) {
-        for (half in range(iq3 ? 2 : 1)) {   // iq3: one word = two plane bytes (low/high pair); iq2: one word = one plane byte
-            let w = half == 0 ? word : (word >> 16u)
-            let code = vbmi_pack_word(w, alpha, bits, nbytes)
-            for (tb in range(nbytes)) {
-                let sym = (code >> (bits * tb)) & mask
-                let back = alpha[sym]
-                let orig = int((w >> uint(8 * tb)) & 0xFFu)
-                if (back != orig) {
-                    bad++
-                }
-            }
-        }
-    }
-    t |> equal(bad, 0, "kq {kq}: every grid byte round-trips through the code plane and alphabet")
+def private lattice_magnitudes(kq : int) : array<int> {
+    if (kq == 34) return <- [2, 6, 10, 14, 18, 22, 26, 31]
+    if (kq == 33) return <- [1, 3, 5, 7, 9, 11, 13, 15]
+    return <- [8, 25, 43]
 }
 
-[test(description = "The VBMI lattice tables are self-consistent on any box: every iq2 and iq3 grid byte round-trips through its packed code and alphabet, and `pm1_of` matches the scalar +-1 expansion of all 256 ksigns bytes")]
-def test_vbmi_lattice_tables(t : T?) {
-    for (kq in [25, 24, 23, 34, 33]) {
-        t |> run("vbmi code planes round-trip the kq {kq} grid") @(t : T?) {
-            vbmi_plane_gate(t, kq)
-        }
-    }
-    t |> run("pm1_of matches the scalar +-1 expansion of every ksigns byte") @(tt : T?) {
-        var bad = 0
-        for (sb in range(256)) {
-            let packed = pm1_of(sb)
-            for (k in range(8)) {
-                let lane = int8(int(packed >> uint64(8 * k)) & 0xFF)
-                let want = int8((sb & (1 << k)) != 0 ? -1 : 1)
-                if (lane != want) {
+def private lattice_plane_gate(t : T?; kq : int; planes : auto) {
+    let magnitudes <- lattice_magnitudes(kq)
+    let iq3 = kq == 33 || kq == 34
+    let bits = iq3 ? 3 : 2
+    let per_plane = iq3 ? 2 : 4
+    let words <- grid_words(kq)
+    let entries = iq3 ? length(words) : length(words) / 2
+    var bad = 0
+    for (e in range(entries)) {
+        for (half in range(2)) {   // iq3: an entry is one word, two bytes a plane; iq2: two words, one a plane
+            let w = iq3 ? (words[e] >> uint(16 * half)) : words[2 * e + half]
+            let code = int(planes[half * TSB_SYMBOL_PLANE + e])
+            for (tb in range(per_plane)) {
+                let sym = (code >> (bits * tb)) & ((1 << bits) - 1)
+                let orig = int((w >> uint(8 * tb)) & 0xFFu)
+                if (sym >= length(magnitudes) || magnitudes[sym] != orig) {
                     bad++
                 }
             }
         }
-        tt |> equal(bad, 0)
+    }
+    t |> success(entries > 0, "kq {kq}: the grid has entries")
+    t |> equal(bad, 0, "kq {kq}: every grid byte round-trips through its symbol plane and the magnitudes")
+}
+
+[test(description = "The lattice kernel's symbol planes are self-consistent on any box: every iq2 and iq3 grid byte round-trips through its packed symbol and the format's magnitudes")]
+def test_lattice_symbol_planes(t : T?) {
+    t |> run("the iq2xxs planes round-trip the grid") @(t : T?) {
+        lattice_plane_gate(t, 25, TSB_PLANES_IQ2XXS)
+    }
+    t |> run("the iq2xs planes round-trip the grid") @(t : T?) {
+        lattice_plane_gate(t, 24, TSB_PLANES_IQ2XS)
+    }
+    t |> run("the iq2s planes round-trip the grid") @(t : T?) {
+        lattice_plane_gate(t, 23, TSB_PLANES_IQ2S)
+    }
+    t |> run("the iq3xxs planes round-trip the grid") @(t : T?) {
+        lattice_plane_gate(t, 34, TSB_PLANES_IQ3XXS)
+    }
+    t |> run("the iq3s planes round-trip the grid") @(t : T?) {
+        lattice_plane_gate(t, 33, TSB_PLANES_IQ3S)
     }
 }
 
@@ -2668,10 +2693,12 @@ def test_tied_q8_embed_reads_the_classifier_plane(t : T?) {
     t |> success(ran > 0, "at least one repacking backend ran ({ran})")
 }
 
-//! whether a loop of the dumped function `fname` (`_rm_row_jam_ir_root.das`'s stubs, every one on the q8 row
-//! signature) carries `llvm.loop.unroll_and_jam.disable`; false where `dump` defines no such function
+//! whether a loop of the dumped function `fname` (`_rm_row_jam_ir_root.das`'s two, each on the q8 row
+//! signature) carries `llvm.loop.unroll_and_jam.disable`; false where `dump` defines no such function. The function is
+//! its wrapper and, where the optimizer kept the body apart, its implementation.
 def private row_loop_unjammed(dump : string; fname : string) : bool {
-    let ir = function_ir(dump, "`{fname} 1`Lt`f`Gt`? C1`Lt`Ci8`Gt`? C1`Lt`Cu16`Gt`? C1`Lt`Ci8`Gt`? C1`Lt`Cf`Gt`? Ci64 Ci64 Ci64")
+    let sig = "`{fname} 1`Lt`f`Gt`? C1`Lt`Ci8`Gt`? C1`Lt`Cu16`Gt`? C1`Lt`Ci8`Gt`? C1`Lt`Cf`Gt`? Ci64 Ci64 Ci64"
+    let ir = function_ir(dump, sig) + function_ir(dump, "{sig} implementation")
     var unjammed = false
     peek_data(dump) $(d) {
         let flag_at = find(d, "!\{!\"llvm.loop.unroll_and_jam.disable\"\}")
@@ -2702,10 +2729,10 @@ def private row_loop_unjammed(dump : string; fname : string) : bool {
     return unjammed
 }
 
-[test(description = "The row-major GEMV generator marks its row loop `llvm.loop.unroll_and_jam.disable` where the target is x64 or the stub says `row_jam = false`, and nowhere else: an aarch64 compile-only dump carries it on the `row_jam = false` NEON row alone, an x64 one on the default maddubs row and not on the `row_jam = true` one", timeout = 1200)]
+[test(description = "The row-major q8 kernel marks the row loop of its 256-bit form `llvm.loop.unroll_and_jam.disable` and leaves the 128-bit form's to the optimizer, on an aarch64 and on an x86-64 compile-only dump alike - the dumped functions' own loop nodes are read, so a kernel that lost the hint or grew it on the narrow form reds", timeout = 1200)]
 def test_rm_row_loop_unjam_metadata(t : T?) {
     if (!jit_enabled()) {
-        t |> skip("an interpreted run: the generator stamps under the LLVM JIT alone")
+        t |> skip("an interpreted run: a [tune] family stamps under the LLVM JIT alone")
         return
     }
     let dirRes = create_temp_directory_result("rm_row_jam_ir_")
@@ -2714,8 +2741,9 @@ def test_rm_row_loop_unjam_metadata(t : T?) {
         return
     }
     let work = dirRes as value
-    for (triple, stamped, bare in fixed_array("aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"),
-            fixed_array("neon_row_unjammed", "x64_row_default"), fixed_array("neon_row_default", "x64_row_jammed")) {
+    let stamped = "wide_row"
+    let bare = "narrow_row"
+    for (triple in fixed_array("aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu")) {
         let dump = path_join(work, "{triple}.ll")
         var out = ""
         let cmd = child_cmd("_rm_row_jam_ir_root.das", [(name = "DAS_JIT_X64_FORCE_FEATURES", value = "avx2,f16c,fma")],
@@ -2729,3 +2757,19 @@ def test_rm_row_loop_unjam_metadata(t : T?) {
     }
     rmdir_rec(work)
 }
+
+[test(description = "A stamp that binds a format a kernel helper's stride ladder does not name fails the JIT compile, naming the stamp and `kq_ladder_unnamed`: the ladder's last arm stays a call, which a stamped kernel may not make.", timeout = 1200)]
+def test_kq_ladder_unnamed_fails_the_stamp(t : T?) {
+    if (!jit_enabled()) {
+        t |> skip("a stamp exists only under the JIT")
+        return
+    }
+    var out = ""
+    let none : array<tuple<name : string; value : string>>
+    let cmd = child_cmd("_ladder_unnamed_root.das", none, "", true)
+    let rc = run_child(replace(cmd, " -jit ", " -jit -jit-no-cache -no-module-cache "), out)
+    t |> success(rc != 0, "the compile fails: {out}")
+    t |> success(find(out, "a stamped kernel makes a call:") >= 0, "the error says why: {out}")
+    t |> success(find(out, "`ladder_stamp Ci calls ") >= 0 && find(out, "kq_ladder_unnamed") >= 0, "it names the stamp and the ladder's last arm: {out}")
+}
+

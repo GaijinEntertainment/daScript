@@ -27,7 +27,7 @@ IF(DAS_LLAMA_INCLUDED AND NOT ${DAS_AOT_EXAMPLES_DISABLED} AND NOT (WIN32 AND CM
     endif()
 
     FILE(GLOB DASLLAMA_AOT_ENGINE_FILES RELATIVE ${PROJECT_SOURCE_DIR} CONFIGURE_DEPENDS "modules/dasLLAMA/dasllama/*.das")
-    list(FILTER DASLLAMA_AOT_ENGINE_FILES EXCLUDE REGEX "dasllama_(vulkan|metal|math_vulkan|gemm_gen|gemm_register|exchange)")
+    list(FILTER DASLLAMA_AOT_ENGINE_FILES EXCLUDE REGEX "dasllama_(vulkan|metal|math_vulkan|exchange)")
     if(NOT DAS_ACCELERATE_INCLUDED)
         # the Accelerate driver's C++ calls the das_accelerate binding by symbol; without the
         # module (every non-Apple build, wasm included) the guarded require never loads it
@@ -38,6 +38,7 @@ IF(DAS_LLAMA_INCLUDED AND NOT ${DAS_AOT_EXAMPLES_DISABLED} AND NOT (WIN32 AND CM
     SET(DASLLAMA_AOT_DASLIB_FILES
         daslib/aarch64_neon.das
         daslib/x64_avx.das
+        daslib/x64_amx.das
         daslib/f16_cvt.das
         daslib/fp4_cvt.das
         daslib/jobque_boost.das
