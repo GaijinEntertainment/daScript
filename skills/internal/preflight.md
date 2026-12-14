@@ -110,9 +110,10 @@ jobs used to save. So the same nightly runs two hosted jobs that compile, run no
 `build_windows_release_llvm_nightly (exceptions ON, seed)`.
 
 On the self-hosted runner every cache a job keeps between runs - its sccache objects, the result
-caches under `.cache/daslang/`, vcpkg where the job builds it - lives in the folder the runner's
-`DASCI_CACHE` environment variable names, not in GitHub cache entries. Each "Restore local ..."
-step copies its local slot - its folder under `DASCI_CACHE` - into the checkout with
+caches under `.cache/daslang/` - lives in the folder the runner's `DASCI_CACHE` environment
+variable names, not in GitHub cache entries. vcpkg and its x64 openssl are no cache there: the
+Windows runner's image carries them at `C:/vcpkg`, and the openssl step installs into that copy.
+Each "Restore local ..." step copies its local slot - its folder under `DASCI_CACHE` - into the checkout with
 `bash ci/local_slot.sh restore`, each "Save local ..." step writes it back with
 `bash ci/local_slot.sh save` on every run of any branch, and the GitHub cache restore, save and
 prune steps run on hosted runners only. Two jobs on the box can use one slot at the same time, so

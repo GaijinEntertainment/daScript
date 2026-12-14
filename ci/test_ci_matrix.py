@@ -338,8 +338,13 @@ class WorkflowShapes(unittest.TestCase):
                     self.assertIn("runner.environment != 'self-hosted'", step, (name, step))
                 if "ci/local_slot.sh" in step:
                     self.assertIn("runner.environment == 'self-hosted'", step, (name, step))
-            # the nightly job only reads the vcpkg slot, which the per-PR Windows job writes
-            self.assertIn("ci/local_slot.sh " + ("restore" if name == "nightly.yml" else "save"), text, name)
+            # the nightly job keeps no slot: its sccache sits in DASCI_CACHE directly
+            if name != "nightly.yml":
+                self.assertIn("ci/local_slot.sh save", text, name)
+            # vcpkg on the box is the Windows image's own copy, never a slot
+            self.assertNotRegex(text, r"local_slot\.sh \w+ vcpkg", name)
+        for name in ("build_matrix.yml", "nightly.yml"):
+            self.assertIn("runner.environment == 'self-hosted' && 'C:/vcpkg'", routed[name], name)
 
     def test_role_conditions_only_exclude(self):
         # `matrix.role == 'core'` would drop the step from the nightly `all` job; the only admitted

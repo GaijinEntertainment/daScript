@@ -395,20 +395,20 @@ jobs:
         path: vcpkg
         key: vcpkg-x64-windows-v2
 
-    - name: "Restore local vcpkg"
-      if: runner.environment == 'self-hosted'
-      run: bash ci/local_slot.sh restore vcpkg-x64 vcpkg
-
     - name: "Install openssl windows"
+      env:
+        # the self-hosted image carries vcpkg and its openssl
+        VCPKG_DIR: ${{ runner.environment == 'self-hosted' && 'C:/vcpkg' || 'vcpkg' }}
       run: |
-        if [ ! -x vcpkg/vcpkg.exe ] && [ ! -x vcpkg/vcpkg ]; then
-            git clone https://github.com/microsoft/vcpkg && ./vcpkg/bootstrap-vcpkg.sh
+        if [ ! -x "$VCPKG_DIR/vcpkg.exe" ] && [ ! -x "$VCPKG_DIR/vcpkg" ]; then
+            git clone https://github.com/microsoft/vcpkg "$VCPKG_DIR" && "$VCPKG_DIR/bootstrap-vcpkg.sh"
         fi
-        ./vcpkg/vcpkg install openssl:x64-windows --binarycaching
-        echo "VCPKG_ROOT=$(pwd)/vcpkg" >> $GITHUB_ENV
+        "$VCPKG_DIR/vcpkg" install openssl:x64-windows --binarycaching
+        root=$(cd "$VCPKG_DIR" && pwd)
+        echo "VCPKG_ROOT=$root" >> $GITHUB_ENV
         # libhv's own sub-build finds vcpkg's openssl through it; only a hosted image has one to fall back on
-        echo "CMAKE_TOOLCHAIN_FILE=$(pwd)/vcpkg/scripts/buildsystems/vcpkg.cmake" >> $GITHUB_ENV
-        rm -rf vcpkg/buildtrees vcpkg/downloads vcpkg/packages
+        echo "CMAKE_TOOLCHAIN_FILE=$root/scripts/buildsystems/vcpkg.cmake" >> $GITHUB_ENV
+        rm -rf "$root/buildtrees" "$root/downloads" "$root/packages"
 
     - uses: mozilla-actions/sccache-action@v0.0.10
 
