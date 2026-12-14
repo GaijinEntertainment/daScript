@@ -765,6 +765,14 @@ def test_residency_ask_speculation(t : T?) {
     }
 }
 
+[test(description = "sched_queue_depth answers the depth asked, and twice the streams where that is more")]
+def test_sched_queue_depth(t : T?) {
+    t |> equal(sched_queue_depth(4l, 32l), 32l, "four streams keep the depth asked")
+    t |> equal(sched_queue_depth(16l, 32l), 32l, "sixteen streams: two waves are the depth asked")
+    t |> equal(sched_queue_depth(48l, 32l), 96l, "forty-eight streams: two waves of them, past the depth asked")
+    t |> equal(sched_queue_depth(64l, 256l), 256l, "a deeper depth asked stands")
+}
+
 [test(description = "the checkpoint budget is the MB asked, else a quarter of RAM, else 4 GB, and the count follows that byte budget")]
 def test_prefix_state_budget(t : T?) {
     t |> run("the checkpoint budget: the MB asked, else a quarter of RAM, else 4 GB") @(t : T?) {
