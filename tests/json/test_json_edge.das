@@ -460,6 +460,16 @@ def test_roundtrip(t : T?) {
         t |> equal(js2?.x ?? -1, 1)
         t |> equal(js2?.y ?? "", "test")
     }
+    t |> run("every control character writes as a JSON escape") @(t : T?) {
+        for (code in range(1, 32)) {
+            let text = to_char(code)
+            let written = write_json(JV(text))
+            var error : string
+            var js = read_json(written, error)
+            t |> success(js != null, "U+{code} writes as {written}: <{error}>")
+            t |> equal(js ?? "", text)
+        }
+    }
     t |> run("roundtrip nested") @(t : T?) {
         let input = "\{ \"a\": [1, 2], \"b\": \{ \"c\": true \} \}"
         var error : string
