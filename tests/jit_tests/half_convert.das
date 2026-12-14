@@ -288,3 +288,18 @@ def test_half_by_value_into_interop_stays_jitted(t : T?) {
     t |> success(!jit_enabled() || is_jit_function(@@direct_half_json),
         "a by-value half into an interop builtin no longer declines the function")
 }
+
+[never_inline]
+def private halves_convert_here() : bool => jit_converts_halves()
+
+[test(description = "jit_converts_halves answers false off the JIT and true in JIT-compiled code on arm64; on an x86-64 JIT, whose answer follows the target's F16C, it checks only that the probe is JIT-compiled")]
+def test_jit_converts_halves(t : T?) {
+    if (jit_enabled()) {
+        t |> success(is_jit_function(@@halves_convert_here), "halves_convert_here is compiled")
+        if (get_architecture_name() == "arm64") {
+            t |> equal(halves_convert_here(), true)
+        }
+    } else {
+        t |> equal(halves_convert_here(), false)
+    }
+}

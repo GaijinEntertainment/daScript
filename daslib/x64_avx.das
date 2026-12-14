@@ -18,6 +18,77 @@ module x64_avx shared public
 //   into an FMA — the laxity every float kernel gets, never on tests.
 // - Pointer arguments are passed pre-offset by the caller; stores need no alignment.
 
+//! Pair multiply-add of bytes (VPMADDUBSW): lane j is
+//! `u[2j] * s[2j] + u[2j+1] * s[2j+1]`, the bytes of `u` unsigned and
+//! of `s` signed, saturated to int16.
+def maddubs(u : ubyte32; s : byte32) : short16 {
+    var r : short16
+    for (j in range(16)) {
+        let sum = int(u[2 * j]) * int(s[2 * j]) + int(u[2 * j + 1]) * int(s[2 * j + 1])
+        r[j] = int16(sum > 32767 ? 32767 : sum < -32768 ? -32768 : sum)
+    }
+    return r
+}
+
+//! `x` under the sign of `w`, a byte a lane (VPSIGNB): negated where
+//! `w` is negative, zero where `w` is zero.
+def sign_apply(x : byte32; w : byte32) : byte32 {
+    var r : byte32
+    for (i in range(32)) {
+        let wi = int(w[i])
+        r[i] = wi < 0 ? int8(-int(x[i])) : (wi == 0 ? int8(0) : x[i])
+    }
+    return r
+}
+
+//! Bit-field extract a byte (VPMULTISHIFTQB): byte i of each quadword
+//! is the eight bits of that quadword of `v` from bit `at[i] & 63`
+//! up, wrapping past bit 63.
+def multishift(at : ubyte64; v : ubyte64) : ubyte64 {
+    var r : ubyte64
+    for (q in range(8)) {
+        var word = 0ul
+        for (b in range(8)) {
+            word |= uint64(v[q * 8 + b]) << uint64(8 * b)
+        }
+        for (b in range(8)) {
+            let s = uint64(at[q * 8 + b]) & 63ul
+            r[q * 8 + b] = uint8(((word >> s) | (word << ((64ul - s) & 63ul))) & 0xFFul)
+        }
+    }
+    return r
+}
+
+//! Sixteen floats rounded to bf16 (VCVTNEPS2BF16), nearest even: the
+//! high half of the float's bits. A zero or a denormal keeps only its
+//! sign; a NaN is made quiet.
+def to_bf16(v : vfloat16) : ushort16 {
+    var r : ushort16
+    for (i in range(16)) {
+        let u = unsafe(reinterpret<uint>(v[i]))
+        let exponent = (u >> 23u) & 255u
+        if (exponent == 0u) {
+            r[i] = uint16((u >> 16u) & 0x8000u)
+        } elif (exponent == 255u) {
+            r[i] = uint16((u >> 16u) | ((u & 0x007FFFFFu) != 0u ? 0x0040u : 0u))
+        } else {
+            r[i] = uint16((u + 0x7FFFu + ((u >> 16u) & 1u)) >> 16u)
+        }
+    }
+    return r
+}
+
+//! Two-table byte permute (VPERMI2B): byte i is byte `at[i] & 63` of
+//! `lo`, or of `hi` where bit 6 of `at[i]` is set; bit 7 is ignored.
+def permute2(lo, at, hi : ubyte64) : ubyte64 {
+    var r : ubyte64
+    for (i in range(64)) {
+        let k = int(at[i])
+        r[i] = (k & 64) != 0 ? hi[k & 63] : lo[k & 63]
+    }
+    return r
+}
+
 //! Signed dot-product (the SDOT shape on x86): 16 int8 from each of `w` and `x`, multiplied
 //! elementwise and accumulated in groups of 4 — lane j += sum over e in 0..3 of w[4j+e]*x[4j+e],
 //! exact int32, no horizontal reduce. x86-64 lowers it via the header's sign trick (ggml's path).
