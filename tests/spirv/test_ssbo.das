@@ -86,8 +86,8 @@ def test_ssbo_array(t : T?) {
 // field access lowers to chained OpAccessChain/OpLoad/OpStore. Also gates the @readonly access
 // qualifier -> a variable-level NonWritable decoration (not member-level: the block struct is deduped).
 // Every emitted module passes spirv-val.
-def private validate(t : T?; words : array<uint>; lbl : string) {
-    let r = validate_spirv(words)
+def private validate(t : T?; words : array<uint>; lbl : string; target_env : string = "vulkan1.1") {
+    let r = validate_spirv(words, target_env)
     if (r.ran) {
         t |> success(r.ok, "{lbl}: spirv-val: {r.msg}")
     } else {
@@ -240,5 +240,121 @@ def test_ssbo_struct(t : T?) {
             "the wrapper struct is Block-decorated, the nested payload is not")
         // the two-level member read (g_ssb.payload.a) lowers to an OpAccessChain in StorageBuffer.
         t |> success(has_op(words, SpvOp.AccessChain), "g_ssb.payload.a lowers to an OpAccessChain")
+    }
+}
+
+struct RtBlk {
+    d : float
+    qs : uint[4]
+}
+
+var @ssbo @binding = 0 rt_a : array<RtBlk>
+var @ssbo @binding = 1 rt_o : array<uint>
+
+def rt_bump(var s : RtBlk&) {
+    s.d = 2.0
+}
+
+def rt_get(j : uint) : RtBlk => rt_a[j]
+
+[compute_shader(local_size_x=64, name="rt_let_spv"), marker(no_coverage)]
+def rt_let {
+    let i = gl_GlobalInvocationID.x
+    let q = rt_a[i].qs
+    rt_o[i] = q[i & 3u]
+}
+
+[compute_shader(local_size_x=64, name="rt_assign_spv"), marker(no_coverage)]
+def rt_assign {
+    let i = gl_GlobalInvocationID.x
+    var q : uint[4]
+    q = rt_a[i].qs      // nolint:STYLE011 - pins the assignment path
+    rt_o[i] = q[i & 3u]
+}
+
+[compute_shader(local_size_x=64, name="rt_store_spv"), marker(no_coverage)]
+def rt_store {
+    let i = gl_GlobalInvocationID.x
+    var q : uint[4]
+    q[2] = i
+    rt_a[i].qs = q
+}
+
+[compute_shader(local_size_x=64, name="rt_lit_spv"), marker(no_coverage)]
+def rt_lit {
+    let i = gl_GlobalInvocationID.x
+    rt_a[i].qs = fixed_array(1u, 2u, 3u, i)
+}
+
+[compute_shader(local_size_x=64, name="rt_lit_const_spv"), marker(no_coverage)]
+def rt_lit_const {
+    let i = gl_GlobalInvocationID.x
+    rt_a[i].qs = fixed_array(1u, 2u, 3u, 4u)
+}
+
+[compute_shader(local_size_x=64, name="rt_struct_spv"), marker(no_coverage)]
+def rt_struct {
+    let i = gl_GlobalInvocationID.x
+    var s = rt_a[i]
+    s.d = 1.0
+    rt_a[i + 1u] = s
+}
+
+[compute_shader(local_size_x=64, name="rt_ternary_spv"), marker(no_coverage)]
+def rt_ternary {
+    let i = gl_GlobalInvocationID.x
+    let q = (i > 3u) ? rt_a[i].qs : rt_a[i + 1u].qs
+    rt_o[i] = q[i & 3u]
+}
+
+[compute_shader(local_size_x=64, name="rt_ref_spv"), marker(no_coverage)]
+def rt_ref {
+    let i = gl_GlobalInvocationID.x
+    rt_bump(rt_a[i])
+}
+
+[compute_shader(local_size_x=64, name="rt_ret_spv"), marker(no_coverage)]
+def rt_ret {
+    let i = gl_GlobalInvocationID.x
+    let s = rt_get(i)
+    rt_o[i] = uint(s.d)
+}
+
+[compute_shader(local_size_x=64, name="rt_make_spv"), marker(no_coverage)]
+def rt_make {
+    let i = gl_GlobalInvocationID.x
+    rt_a[i + 1u] = RtBlk(d = 1.0, qs = rt_a[i].qs)
+}
+
+[compute_shader(local_size_x=64, name="rt_same_spv"), marker(no_coverage)]
+def rt_same {
+    let i = gl_GlobalInvocationID.x
+    rt_a[i + 1u].qs = rt_a[i].qs
+}
+
+def private check_retype(t : T?; words : array<uint>; copies : int; lbl : string) {
+    t |> equal(count_op(words, SpvOp.CopyLogical), copies, "{lbl}: OpCopyLogical count")
+    t |> equal(words[1], copies > 0 ? SPV_VERSION_1_4 : SPV_VERSION_1_3, "{lbl}: module version")
+    validate(t, words, lbl, "vulkan1.2")
+}
+
+[test(description = "A struct or array copied between an @ssbo layout and a local, parameter, return or literal re-types with OpCopyLogical; a same-layout copy does not.", timeout = 1200)]
+def test_ssbo_retype(t : T?) {
+    t |> run("array: let, assign, store back, literal store, ternary") <| @(t : T?) {
+        check_retype(t, rt_let_spv, 1, "let")
+        check_retype(t, rt_assign_spv, 1, "assign")
+        check_retype(t, rt_store_spv, 1, "store")
+        check_retype(t, rt_lit_spv, 1, "literal")
+        check_retype(t, rt_lit_const_spv, 1, "constant literal")
+        check_retype(t, rt_ternary_spv, 2, "ternary")
+    }
+    t |> run("struct: var, store back, by-ref argument, return, literal field") <| @(t : T?) {
+        check_retype(t, rt_struct_spv, 2, "var")
+        check_retype(t, rt_ref_spv, 2, "ref")
+        check_retype(t, rt_ret_spv, 1, "return")
+        check_retype(t, rt_make_spv, 2, "make")
+    }
+    t |> run("one layout on both sides: no copy, SPIR-V 1.3") <| @(t : T?) {
+        check_retype(t, rt_same_spv, 0, "same")
     }
 }

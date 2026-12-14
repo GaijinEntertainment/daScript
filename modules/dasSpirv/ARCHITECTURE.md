@@ -43,8 +43,8 @@ compute test as a ready-made end-to-end gate.
    path), lavapipe advertises >= 1.2, and at `<= 1.3` the entry-point interface lists only
    Input/Output globals (1.4 requires *all* globals, which would churn every stage's
    interface). The version is a per-module field, `SpirvModule.version`: a mesh or task stage
-   raises it to 1.4 because `SPV_EXT_mesh_shader` requires it, a call that re-types a
-   Block-laid-out struct with `OpCopyLogical` (`ARCHITECTURE_COOPMAT.md#direct-decode-call`) raises it to
+   raises it to 1.4 because `SPV_EXT_mesh_shader` requires it, a copy that re-types a
+   Block-laid-out struct or array with `OpCopyLogical` (`#block-layout-retype`) raises it to
    1.4 because that opcode requires it, a few subgroup ops raise it to 1.5, and the
    cooperative-matrix ops raise it to 1.6. Every other stage stays at 1.3.
 
@@ -202,6 +202,18 @@ calls, at 6.1 us where the same words with the calls inlined beforehand (`spirv-
 --inline-entry-points-exhaustive`) run at 4.3 us; the `Inline` function-control hint leaves it at 6.1 us. The calls
 that cost it are the one-instruction subgroup wrappers (`subgroupAdd` behind a helper): with every method inlined but
 those, the body still reads 6.1 us, and with them inlined too, 4.4.
+
+### A struct or array crosses a block layout with `OpCopyLogical` {#block-layout-retype}
+
+A struct or fixed array read out of a `Block` - an ssbo element or field, a decode block - carries
+the block's laid-out type id (`Offset` members, an `ArrayStride` array), a different id from the
+plain one a local, a parameter, a return and a literal take. Every copy across that line - a
+store, a `let` or `var` initializer, a lazy ternary's temp, a by-value or by-reference argument
+in and out, a return, a struct-literal field - re-types the value with `OpCopyLogical`, which
+raises the module's version floor to 1.4 (*Settled decisions*). The emitter records the type id
+each struct or array value was made as - a load, a struct or array literal - and copies only when
+that id differs from the destination's, so a copy within one layout emits nothing, and a value
+whose making it did not record passes through as it always did.
 
 ### Every load through a decode block pointer carries `Aligned` {#psb-aligned}
 

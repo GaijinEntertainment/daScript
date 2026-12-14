@@ -107,14 +107,8 @@ path, and its members extract. A `let` copy of a block element in a body stays a
 scalar and vector members extract, and its array and struct members are refused - because reading
 it whole and then storing it would double every element load, while the parameter form pays the
 store once per call. The Metal emitter needs no arm for this: an MSL function takes a struct by
-value and its members are addressable as written.
-
-**A struct loaded out of a `Block` re-types at the call.** A struct loaded out of a `Block` - an
-ssbo element - carries the Block's laid-out `OpTypeStruct`, a different type id from the plain
-struct a parameter takes. A call passing one re-types the value with `OpCopyLogical` first, which
-raises the module's version floor to 1.4 (`ARCHITECTURE.md`, *Settled decisions*). The emitter remembers the
-struct type each loaded id was read as and copies only when the two ids differ, so a struct
-already at the plain type passes through untouched.
+value and its members are addressable as written. A block element passed by value re-types to
+the parameter's plain struct (`ARCHITECTURE.md#block-layout-retype`).
 
 ### `for [unroll_full]` unrolls at emission {#unroll-full}
 
