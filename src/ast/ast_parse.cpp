@@ -45,32 +45,6 @@ int das_yyparse(yyscan_t yyscanner);
 void das2_yybegin(const char * str, uint32_t len, yyscan_t yyscanner);
 int das2_yyparse(yyscan_t yyscanner);
 
-// get_file_access lives in the compiler lib: when given a pak it compiles the
-// project-config .das (compileDaScript), so it must sit on the compiler side.
-// The project-specific override stays in HAL (project_specific_file_info.cpp),
-// reached here via get_project_specific_file_access().
-DAS_CC_API das::smart_ptr<das::FileAccess> get_file_access( char * pak ) {
-    if ( auto specific = das::get_project_specific_file_access() )
-        return specific(pak);
-#if !DAS_NO_FILEIO
-    if ( pak && *pak ) {
-        das::ModuleGroup dummyLibGroup;
-        das::TextWriter tout;
-        auto access = das::make_smart<das::FsFileAccess>();
-        auto program = das::compileDaScript(pak, access, tout, dummyLibGroup);
-        return das::make_smart<das::FsFileAccess>(pak, program);
-    } else {
-        return das::make_smart<das::FsFileAccess>();
-    }
-#else
-    DAS_FATAL_ERROR(
-        "daslang is configured with DAS_NO_FILEIO. However file access is not specified."
-        "set_project_specific_fs_callbacks or link-time dependency needs to be specified."
-    )
-    return nullptr;
-#endif
-}
-
 namespace das {
 
     static recursive_mutex g_commentReadersMutex;
