@@ -381,6 +381,15 @@ def cm2_wide_decode(blk : Cm2WideBlk; bc, cib : uint2) : float16 {
     return whole.d * inn.s * float16(m[1].x + float(uint(blk.big >> 32ul)))
 }
 
+[spirv_decode, unused_argument(bc)]
+def cm2_wide_local_decode(blk : Cm2WideBlk; bc, cib : uint2) : float16 {
+    var s = blk.d
+    if (cib.y > 3u) {
+        s = -s
+    }
+    return s
+}
+
 [compute_shader(local_size_x=128, name="cm2_wide_spv"), marker(no_coverage)]
 def cm2_wide_kernel {
     var tla : tensorLayout2DPad
@@ -390,6 +399,7 @@ def cm2_wide_kernel {
     tensorLayoutSetStride(tla, 2u, 1u)
     var a : coopmatWgA_f16_64x16
     coopmatLoadTensorDecode(a, wide_a, 0u, tla, 0u, 64u, 0u, 16u, @@cm2_wide_decode)
+    coopmatLoadTensorDecode(a, wide_a, 0u, tla, 0u, 64u, 0u, 16u, @@cm2_wide_local_decode)
 }
 
 //! Aligned literals of the OpLoads whose type `pred` takes; 0 = none
@@ -442,6 +452,41 @@ def test_coopmat2_psb_aligned(t : T?) {
         var inscope st_al <- load_aligns(cm2_wide_spv) $(ty : uint) : bool => key_exists(stys, ty)
         t |> success(length(st_al) == 2 && key_exists(st_al, 2u) && key_exists(st_al, 16u),
             "the two-half struct loads Aligned 2 and the whole block Aligned 16")
+        check_cm2_wide_words(t)
+    }
+}
+
+def private variables_lead_first_blocks(words : array<uint>) : bool {
+    var ok = true
+    var in_fn = false
+    var labels = 0
+    var leading = false
+    foreach_inst(words) $(opcode : uint; _w : array<uint>; _s, _n : int) {
+        return if (!ok)
+        if (opcode == uint(SpvOp.Function)) {
+            in_fn = true
+            labels = 0
+        } elif (opcode == uint(SpvOp.FunctionEnd)) {
+            in_fn = false
+        } elif (in_fn && opcode == uint(SpvOp.Label)) {
+            labels++
+            leading = labels == 1
+        } elif (in_fn && labels > 0) {
+            if (opcode == uint(SpvOp.Variable)) {
+                ok = leading
+            } else {
+                leading = false
+            }
+        }
+    }
+    return ok
+}
+
+[test(description = "A decode function with a memory local declares its OpVariable ahead of the coordinate rebuild that opens its body.", timeout = 1200)]
+def test_coopmat2_decode_locals(t : T?) {
+    t |> run("decode body local: OpVariable first in the entry block") <| @(t : T?) {
+        t |> success(variables_lead_first_blocks(cm2_wide_spv),
+            "every function's OpVariables lead its first block")
         check_cm2_wide_words(t)
     }
 }

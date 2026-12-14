@@ -7910,6 +7910,8 @@ def private emit_decode_function(var m : SpirvModule; var ctx : EmitCtx; df : De
         ctx.self_arg = saved_self
         return
     }
+    collect_locals(m, ctx, f.body, errors)
+    alloc_call_temps(m, ctx, f, errors)
     // The das body types the coords as uint2, but the spec-mandated params are uint[2] ARRAYS —
     // rebuild each as a uvec2 SSA value at entry and bind THAT, so any vector op in the body
     // (not just .x/.y extracts) lowers against the type the AST believes in.
@@ -7925,8 +7927,6 @@ def private emit_decode_function(var m : SpirvModule; var ctx : EmitCtx; df : De
         ctx.locals |> insert(intptr(f.arguments[ab + i]), vid)
     }
     ctx.terminated = false
-    collect_locals(m, ctx, f.body, errors)
-    alloc_call_temps(m, ctx, f, errors)
     drive_emit(m, ctx, f, errors)
     if (!ctx.terminated) {
         errors |> push("decode function '{f.name}': not every control-flow path returns a value")
